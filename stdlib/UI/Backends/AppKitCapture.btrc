@@ -7,13 +7,12 @@ import Library.Image.Color;
 import Library.UI.Backends.AppKitControls;
 import Library.UI.FrameBuffer;
 import Library.UI.RawAppKit;
-import Library.UI.ThemeCatalog;
 
 const u32 CG_ALPHA_PREMULTIPLIED_LAST = 1;
 
 /// Draws the live AppKit view `rootView` into `into`, at logical `(logW, logH)` and `backingScale`. What the view leaves free
-/// has the color of the theme's canvas, so every pixel is opaque.
-void captureNativeView(NSView rootView, f64 logW, f64 logH, f64 backingScale, ThemeMode theme, FrameBuffer into) {
+/// has the color `behind`, so every pixel is opaque.
+void captureNativeView(NSView rootView, f64 logW, f64 logH, f64 backingScale, CGColor? behind, FrameBuffer into) {
 	if (!Math.isFinite(logW) || !Math.isFinite(logH) || logW < 1.0 || logH < 1.0) {
 		throw StateError("AppKitBackend.captureFrame requires a non-empty root view frame");
 	}
@@ -40,7 +39,7 @@ void captureNativeView(NSView rootView, f64 logW, f64 logH, f64 backingScale, Th
 	if (context == null) {
 		throw PlatformError("CGBitmapContextCreate", -1);
 	}
-	CGContextSetFillColorWithColor(context, cgColorOf(themeColor(theme, Ink.Canvas)));
+	CGContextSetFillColorWithColor(context, behind);
 	CGContextFillRect(context, CGRect(CGPoint(0.0, 0.0), CGSize(f64(width), f64(height))));
 	// A layer's y goes down, and a bitmap's goes up.
 	CGContextTranslateCTM(context, 0.0, f64(height));

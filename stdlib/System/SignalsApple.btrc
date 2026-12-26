@@ -1,0 +1,106 @@
+//! Signals on Apple's systems.
+//!
+//! The kernel reports a signal through a queue even if the program ignores it. So a listener ignores its signals and reads the queue,
+//! and no code of this program ever runs in the middle of another thread's work.
+
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Time.{Clock, Duration};
+import Library.Interop.Posix.FileDescriptor;
+import Library.Interop.Posix.Raw;
+import Library.System.RawAppleKqueue;
+import Library.System.RawAppleSignals;
+import Library.System.RawPosix;
+import Library.System.Signal;
+
+/// The bits of the signals that this program ignores already.
+u32 ignoredSignals() {
+	MemoryRange<i32> question = MemoryRange.allocate<i32>(4);
+	question[0] = i32(CTL_KERN());
+	question[1] = i32(KERN_PROC());
+	question[2] = i32(KERN_PROC_PID());
+	question[3] = getpid();
+	kinfo_proc own = kinfo_proc();
+	readProcess(question, u32(question.length), own, kinfo_proc.byteSize(), 0);
+	return own.kp_proc.p_sigignore << 1;
+}
+
+/// The signals of one listener.
+class PlatformSignalListener {
+	private const Vector<Signal> signals = [];
+	/// What the system did with each of them before.
+	private const Vector<sigaction> before = [];
+	@closes private const FileDescriptor queue;
+	private const Atomic<bool> isOpen = Atomic<bool>(true);
+
+	PlatformSignalListener(Vector<Signal> signals) {
+		self.queue = FileDescriptor(kqueue());
+		try {
+			fcntl(self.queue.raw(), i32(F_SETFD()), i32(FD_CLOEXEC()));
+			for each in signals {
+				self.take(each);
+			}
+		} catch (IError e) {
+			self.close();
+			throw e;
+		}
+	}
+
+	~PlatformSignalListener() {
+		self.close();
+	}
+
+	private void take(Signal signal) {
+		i32 number = hostSignalNumber(signal);
+		sigaction before = sigaction();
+		setAction(number, null, before);
+		kevent change = kevent();
+		change.ident = u64(number);
+		change.filter = i16(EVFILT_SIGNAL());
+		change.flags = u16(EV_ADD());
+		kqueueWait(self.queue.raw(), change, null, null);
+		self.signals.push(signal);
+		self.before.push(before);
+		if (signal != Signal.SIGCHLD) {
+			// Without it, nobody could wait for a child any more.
+			sigignore(number);
+		}
+	}
+
+	/// `deadline` is a time of `Clock.monotonicNanos`.
+	@send Signal? next(i64? deadline) {
+		kevent event = kevent();
+		KqueueTimespec time = KqueueTimespec();
+		while (true) {
+			if (deadline != null) {
+				i64 left = Math.max(0, deadline - Clock.monotonicNanos());
+				time.tv_sec = left / NANOS_PER_SECOND;
+				time.tv_nsec = left % NANOS_PER_SECOND;
+			}
+			try {
+				if (kqueueWait(self.queue.raw(), null, event, deadline == null ? null : time) == 0) {
+					return null;
+				}
+				for each in self.signals {
+					if (u64(hostSignalNumber(each)) == event.ident) {
+						return each;
+					}
+				}
+			} catch (PlatformError e) {
+				passInterrupted(e);
+			}
+		}
+		return null;
+	}
+
+	@closes @noThrow @send void close() {
+		// The second time there is nothing to give back.
+		i64 count = self.isOpen.trySet(true, false) ? self.before.length : 0;
+		try {
+			for (i64 i = 0; i < count; i += 1) {
+				setAction(hostSignalNumber(self.signals[i]), self.before[i], null);
+			}
+		} catch (IError ignored) {} finally {
+			self.queue.close();
+		}
+	}
+}

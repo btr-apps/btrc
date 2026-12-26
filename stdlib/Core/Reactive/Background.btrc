@@ -34,7 +34,8 @@ const i64 BACKGROUND_ROOM = 2;
 const string REPLACED = "newer work has replaced this";
 const string ENDED = "nobody needs the result any more";
 
-/// One piece of work in the background, for those who wait for its end, such as a command.
+/// One piece of work in the background, for those who wait for its end, such as a command. What it says of itself isn't a state: use
+/// `whenDone`, or show the `isRunning`, `value` and `error` of its `Background`.
 public class Run {
 	public bool isDone { get; private set; } = false;
 	/// Why the work failed, or "" if it didn't, or if it still runs. Work that newer work has replaced has failed.
@@ -184,6 +185,9 @@ public class Background<T> {
 
 	/// Whether the newest work isn't done yet.
 	public bool isRunning { get => self.running.value; }
+
+	/// The same, without following it.
+	bool isBusy { get => self.current != null; }
 
 	/// Why the newest work failed, or "".
 	public string error { get => self.problem.value; }

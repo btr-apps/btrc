@@ -1,7 +1,9 @@
 //! CoreAudioPlatform on macOS: the HAL's devices, what they offer, and what a stream opens with.
 
 import Library.Audio.Devices.AppleMicrophone;
+import Library.Audio.Devices.AppleNotifications;
 import Library.Audio.Devices.AudioDevice;
+import Library.Audio.Devices.AudioSystemEvents;
 import Library.Audio.Devices.CoreAudioChannels;
 import Library.Audio.Devices.CoreAudioConstants;
 import Library.Audio.Devices.CoreAudioEndpoint;
@@ -117,12 +119,79 @@ AudioDeviceChannels halChannels(u32 id, bool isInput) {
 	return channels;
 }
 
-/// The devices of this Mac, and what the streams of one host change about them.
+/// A property of an object of the HAL that a `HALWatch` listens to.
+struct HALProperty {
+	const u32 object;
+	const AudioObjectPropertyAddress address;
+}
+
+/// Has the HAL say when a device comes, goes, changes or becomes the default.
+class HALWatch {
+	private const HALPropertyCallback callback;
+	private Vector<HALProperty> watched = [];
+	/// The devices that were there at the last `follow`.
+	private Vector<u32> devices = [];
+
+	HALWatch(AudioSystemNews news) {
+		self.callback = HALPropertyCallback((u32 object, u32 count, ForeignReadView addresses) => {
+			try {
+				news.tell(AudioSystemEvent.Devices);
+			} catch (IError outOfMemory) {}
+			return i32(0);
+		});
+		for property in [kAudioHardwarePropertyDevices(), kAudioHardwarePropertyDefaultOutputDevice(), kAudioHardwarePropertyDefaultInputDevice()] {
+			self.add(kAudioObjectSystemObject(), property, kAudioObjectPropertyScopeGlobal());
+		}
+	}
+
+	/// Ends the calls. Once this has returned, the HAL makes no other.
+	@send ~HALWatch() {
+		for each in self.watched {
+			try {
+				removePropertyListener(self.callback, each.object, each.address);
+			} catch (IError unplugged) {}
+		}
+		self.callback.close();
+	}
+
+	private void add(u32 object, u32 property, u32 scope) {
+		AudioObjectPropertyAddress address = halAddress(property, scope);
+		try {
+			addPropertyListener(self.callback, object, address);
+			self.watched.push(HALProperty(object, address));
+		} catch (IError unplugged) {}
+	}
+
+	/// Watches the devices that there are now. The HAL forgets what was watched of one that went.
+	void follow(Vector<u32> ids) {
+		self.watched.removeWhere((each) => each.object != kAudioObjectSystemObject() && !ids.contains(each.object));
+		for id in ids {
+			if (!self.devices.contains(id)) {
+				self.add(id, kAudioDevicePropertyNominalSampleRate(), kAudioObjectPropertyScopeGlobal());
+				self.add(id, kAudioDevicePropertyPreferredChannelsForStereo(), kAudioObjectPropertyScopeOutput());
+			}
+		}
+		self.devices = ids;
+	}
+}
+
+/// The devices of this Mac.
 class CoreAudioPlatformDevices {
-	Vector<HALDeviceUse> uses = [];
+	private const AudioSystemNews news;
+	private const HALWatch watch;
+	private const AppleNotifications notifications;
+	/// The version of the devices, and what the HAL had said when it was read.
+	private i64 known = 0;
+	private i64? knownAt = null;
 
 	/// macOS shows every input at once, and asks the user when a stream records for the first time.
-	CoreAudioPlatformDevices(bool records) {}
+	CoreAudioPlatformDevices(bool records, AudioSystemNews news) {
+		self.news = news;
+		self.watch = HALWatch(news);
+		self.notifications = AppleNotifications(["NSApplicationDidBecomeActiveNotification"], (name, numbers) => {
+			news.tell(AudioSystemEvent.Returned);
+		});
+	}
 
 	/// Every device of the HAL that plays or records.
 	Vector<AudioDevice> list() {
@@ -146,9 +215,16 @@ class CoreAudioPlatformDevices {
 	/// A number that differs once a device came, went, became the default, runs at another rate or plays stereo sound on
 	/// other channels.
 	i64 version() {
+		i64 count = self.news.changeCount;
+		if (self.knownAt == count) {
+			return self.known;
+		}
+		// The HAL also says what doesn't matter here, such as a rate that is set to what it was.
 		Hash hash = Hash();
+		Vector<u32> ids = halDeviceIds();
+		self.watch.follow(ids);
 		hash.add(u64(halDefaultDevice(false)) << 32 | u64(halDefaultDevice(true)));
-		for id in halDeviceIds() {
+		for id in ids {
 			hash.add(u64(id));
 			try {
 				hash.add(Math.f64ToBits(halSampleRate(id)));
@@ -158,7 +234,9 @@ class CoreAudioPlatformDevices {
 				continue;
 			}
 		}
-		return i64(hash.value >> 1);
+		self.known = i64(hash.value >> 1);
+		self.knownAt = count;
+		return self.known;
 	}
 
 	/// The unit converts the rate of its output but not of its input, so both have to run at the stream's. An exclusive
@@ -171,18 +249,6 @@ class CoreAudioPlatformDevices {
 		}
 		f64 rate = request.sampleRate;
 		return request.exclusive ? output.outputs.offers(rate) && input.inputs.offers(rate) : output.outputs.sampleRate == rate && input.inputs.sampleRate == rate;
-	}
-
-	private HALDeviceUse useOf(u32 id, string name) {
-		for use in self.uses {
-			if (use.id == id) {
-				return use;
-			}
-		}
-		HALDeviceUse made = HALDeviceUse(id, name);
-		self.uses = self.uses.filter((use) => use.isNeeded);
-		self.uses.push(made);
-		return made;
 	}
 
 	/// Finds the device of `request` and sets it up. The unit converts the rate of an output; an input runs at the device's.
@@ -203,10 +269,9 @@ class CoreAudioPlatformDevices {
 		if (id == 0) {
 			throw StateError(f"there is no audio device '{device.name}' any more");
 		}
-		HALDeviceUse use = self.useOf(id, device.name);
 		CoreAudioEndpoint endpoint = CoreAudioEndpoint(kAudioUnitSubType_HALOutput(), id, DeviceFormat(), 0, 0);
 		endpoint.mayBeRefused = request.input != null && AppleMicrophone.isUndecided();
-		HALHold hold = HALHold(use);
+		HALHold hold = HALHold(id, device.name);
 		endpoint.hold = hold;
 		try {
 			if (request.exclusive) {
@@ -214,8 +279,7 @@ class CoreAudioPlatformDevices {
 				if (!channels.offers(request.sampleRate)) {
 					throw DeviceRequest.wrongRate(device.name, channels.rateList, request.sampleRate);
 				}
-				use.take(request.sampleRate);
-				hold.isExclusive = true;
+				hold.take(request.sampleRate);
 			}
 			describeHALDevice(request, endpoint, hold);
 		} catch (IError e) {
@@ -223,30 +287,6 @@ class CoreAudioPlatformDevices {
 			throw e;
 		}
 		return endpoint;
-	}
-}
-
-/// What one stream changed about its device.
-class HALHold extends CoreAudioHold {
-	HALDeviceUse use;
-	bool isExclusive = false;
-	i64? wish = null;
-
-	HALHold(HALDeviceUse use) {
-		super();
-		self.use = use;
-	}
-
-	@noThrow override void release() {
-		i64? wish = self.wish;
-		self.wish = null;
-		if (wish != null) {
-			self.use.leave(wish);
-		}
-		if (self.isExclusive) {
-			self.isExclusive = false;
-			self.use.giveBack();
-		}
 	}
 }
 
@@ -288,7 +328,7 @@ class CoreAudioLateBlocks {
 	}
 
 	/// Call it after the device's last block.
-	@closes @noThrow void close() {
+	@closes @noThrow @send void close() {
 		HALOverloadCallback? ending = self.listener;
 		self.listener = null;
 		if (ending != null) {
@@ -322,8 +362,7 @@ void describeHALDevice(DeviceRequest request, CoreAudioEndpoint endpoint, HALHol
 	f64 rate = request.input == null ? request.sampleRate : deviceRate;
 	// The device counts in its own rate, the stream in the one it was opened with.
 	f64 ratio = rate / deviceRate;
-	hold.wish = hold.use.join(i64(Math.round(f64(request.bufferFrames) / ratio)));
-	i64 deviceFrames = hold.use.bufferFrames;
+	i64 deviceFrames = hold.join(i64(Math.round(f64(request.bufferFrames) / ratio)));
 	if (deviceFrames <= 0) {
 		throw StateError("CoreAudio: the device reports no buffer size");
 	}

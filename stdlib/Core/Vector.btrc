@@ -8,6 +8,9 @@ import Library.Core.Memory.Memory;
 import Library.Core.MemoryRange;
 import Library.Core.Memory.Storage;
 
+/// How many values next to each other are sorted by insertion, before a sort merges such parts.
+const i64 SORTED_SINGLY = 16;
+
 /// A list that grows at the end. An index must be at least 0 and less than the length.
 public class Vector<T> implements IIterable<T> {
 	Storage<T> storage;
@@ -97,7 +100,7 @@ public class Vector<T> implements IIterable<T> {
 			throw RangeOpenError();
 		}
 		if (self.storage.count == self.storage.capacity) {
-			self.grow();
+			self.makeRoom();
 		}
 		Memory.put(self.storage, self.storage.start, self.storage.count, value);
 		self.storage.count += 1;
@@ -124,7 +127,7 @@ public class Vector<T> implements IIterable<T> {
 			throw IndexError(index, self.storage.count);
 		}
 		if (self.storage.count == self.storage.capacity) {
-			self.grow();
+			self.makeRoom();
 		}
 		i64 tail = self.storage.count - index;
 		if (tail > 0) {
@@ -176,6 +179,17 @@ public class Vector<T> implements IIterable<T> {
 		storage.shorten(0);
 	}
 
+	/// Gives this list the values of `other`, and `other` those of this one. No value moves, so it takes the same time for lists of any
+	/// length. A loop over either list has to be over, or this throws a `RangeOpenError`.
+	public void exchangeWith(Vector<T> other) {
+		if (self.isOpen || other.isOpen) {
+			throw RangeOpenError();
+		}
+		Storage<T> own = self.storage;
+		self.storage = other.storage;
+		other.storage = own;
+	}
+
 	/// Makes room for `minCapacity` values in all. Where that needs new storage, it has at least twice the room of the last one,
 	/// so a list that many others are added to doesn't move its values each time.
 	public void reserve(i64 minCapacity) {
@@ -186,6 +200,68 @@ public class Vector<T> implements IIterable<T> {
 			throw RangeOpenError();
 		}
 		self.storage = self.storage.moved(Math.max(minCapacity, Math.min(self.storage.capacity, I64_MAX / 2) * 2));
+	}
+
+	/// Makes room for `added` more values, so that adding them can't fail. It grows as `push` does: the room doubles at least, so a list
+	/// can ask for this before each value.
+	public void makeRoom(i64 added = 1) {
+		if (added > self.storage.capacity - self.storage.count) {
+			self.reserve(Math.max(8, added > I64_MAX - self.storage.count ? I64_MAX : self.storage.count + added));
+		}
+	}
+
+	/// Ends the values from `newLength` on and keeps the room. A list that is shorter stays as it is.
+	public void truncate(i64 newLength) {
+		if (newLength < 0) {
+			throw IndexError(newLength, self.storage.count);
+		}
+		if (newLength < self.storage.count) {
+			if (self.isOpen) {
+				throw RangeOpenError();
+			}
+			Storage<T> storage = self.storage;
+			storage.shorten(newLength);
+		}
+	}
+
+	/// Removes the values for which `predicate` returns `true`, and returns how many those were. All others keep their order, and the room
+	/// stays. It goes over the list once, where `removeAt` in a loop moves the rest for each value. When `predicate` throws, those are
+	/// gone that it returned `true` for, and no others.
+	public i64 removeWhere(Function<bool(T)> predicate) {
+		if (self.isOpen) {
+			throw RangeOpenError();
+		}
+		Storage<T> storage = self.storage;
+		i64 count = storage.count;
+		i64 kept = 0;
+		i64 next = 0;
+		storage.pin();
+		try {
+			while (next < count) {
+				if (!predicate(Memory.read(storage.start, next))) {
+					Vector.exchange(storage, kept, next);
+					kept += 1;
+				}
+				next += 1;
+			}
+		} finally {
+			while (next < count) {
+				Vector.exchange(storage, kept, next);
+				kept += 1;
+				next += 1;
+			}
+			storage.unpin();
+			storage.shorten(kept);
+		}
+		return count - kept;
+	}
+
+	@inline private static void exchange(Storage<T> storage, i64 one, i64 other) {
+		if (one != other) {
+			T value = Memory.take(storage.start, one);
+			Memory.move(Memory.offset(storage.start, one), Memory.offset(storage.start, other), 1);
+			Memory.put(storage, storage.start, other, value);
+		}
 	}
 
 	/// Resizes to `newLength`, filling new slots with `fill` or destroying excess elements.
@@ -202,9 +278,8 @@ public class Vector<T> implements IIterable<T> {
 				Memory.put(self.storage, self.storage.start, i, fill);
 			}
 			self.storage.count = newLength;
-		} else if (newLength < self.storage.count) {
-			Storage<T> storage = self.storage;
-			storage.shorten(newLength);
+		} else {
+			self.truncate(newLength);
 		}
 	}
 
@@ -265,6 +340,10 @@ public class Vector<T> implements IIterable<T> {
 
 	/// Index of the first element equal to `target`, or `-1` if absent.
 	@when(T : IEquatable) public i64 indexOf(T target) {
+		if (!Memory.holdsReferences(self.storage.start)) {
+			Storage<T> storage = self.storage;
+			return Memory.firstOf(storage.start, 0, storage.count, target);
+		}
 		for (i64 i = 0; i < self.storage.count; i += 1) {
 			if (Memory.read(self.storage.start, i) == target) {
 				return i;
@@ -276,6 +355,37 @@ public class Vector<T> implements IIterable<T> {
 	/// Whether any element equals `target`.
 	@when(T : IEquatable) public bool contains(T target) {
 		return self.indexOf(target) >= 0;
+	}
+
+	/// Where the first value of a sorted list is that isn't less than `target`, or `length` if all are less. So `target` is in the list if
+	/// the value there equals it, and this is also where it can be inserted. The time grows with the number of digits of `length`.
+	@when(T : IComparable) public i64 lowerBound(T target) {
+		i64 low = 0;
+		i64 left = self.storage.count;
+		// Without a branch on what comes out, which nothing could predict.
+		while (left > 1) {
+			i64 half = left >> 1;
+			low += self.get(low + half - 1) < target ? half : 0;
+			left -= half;
+		}
+		return left == 1 && self.get(low) < target ? low + 1 : low;
+	}
+
+	/// Where the first value is for which `isBefore` returns `false`, or `length` if there is none. It has to return `true` for all values
+	/// before that one and `false` for all from it on: `events.lowerBoundBy((event) => event.time < now)`.
+	public i64 lowerBoundBy(Function<bool(T)> isBefore) {
+		i64 low = 0;
+		i64 left = self.storage.count;
+		while (left > 0) {
+			i64 half = left >> 1;
+			if (isBefore(self.get(low + half))) {
+				low += half + 1;
+				left -= half + 1;
+			} else {
+				left = half;
+			}
+		}
+		return low;
 	}
 
 	/// Stable in-place ascending sort using `<` (`O(n log n)` bottom-up merge sort).
@@ -294,8 +404,7 @@ public class Vector<T> implements IIterable<T> {
 		}
 		self.storage.pin();
 		try {
-			// Insertion sort small runs of size 16 for cache locality.
-			i64 run = 16;
+			i64 run = SORTED_SINGLY;
 			for (i64 start = 0; start < n; start += run) {
 				i64 end = Math.min(start + run, n);
 				for (i64 i = start + 1; i < end; i += 1) {
@@ -363,6 +472,36 @@ public class Vector<T> implements IIterable<T> {
 		}
 	}
 
+	/// Stable in-place ascending sort by what `key` returns for each value: `files.sortByKey((file) => file.name)`. It asks once for each
+	/// value, and a list that is in order already stays where it is. When `key` throws, nothing has moved.
+	public void sortByKey<K : IComparable>(Function<K(T)> key) {
+		i64 count = self.storage.count;
+		Vector<K> keys = Vector<K>(count);
+		bool isSorted = true;
+		for (i64 i = 0; i < count; i += 1) {
+			keys.push(key(self.get(i)));
+			isSorted = isSorted && (i == 0 || !(keys[i] < keys[i - 1]));
+		}
+		if (isSorted) {
+			return;
+		}
+		const MemoryRange<i64> places = placesInOrder<K>(keys);
+		if (self.isOpen) {
+			throw RangeOpenError();
+		}
+		if (self.storage.count != count) {
+			throw StateError("the list changed while its values were asked for their keys");
+		}
+		Storage<T> sorted = Storage.withRoom<T>(self.storage.capacity);
+		Storage<T> before = self.storage;
+		for (i64 i = 0; i < count; i += 1) {
+			Memory.move(Memory.offset(sorted.start, i), Memory.offset(before.start, places[i]), 1);
+		}
+		sorted.count = count;
+		before.count = 0;
+		self.storage = sorted;
+	}
+
 	/// Transforms each element with `transform`, returning a new vector.
 	public Vector<U> map<U>(Function<U(T)> transform) {
 		Vector<U> result = Vector<U>(self.storage.count);
@@ -406,10 +545,46 @@ public class Vector<T> implements IIterable<T> {
 	/// Whether a range over the values is open, or a method is changing one of them. While that is so, the values stay
 	/// where they are, and none comes or goes.
 	@inline @realtime private bool isOpen { get => self.changes > 0 || Memory.atomicLoad(self.storage.pins, i32(MemoryOrder.Acquire)) > 0; }
+}
 
-	private void grow() {
-		self.reserve(Math.max(8, self.storage.count + 1));
+/// The places of the keys in ascending order. Those of equal ones are in ascending order too.
+const MemoryRange<i64> placesInOrder<K : IComparable>(Vector<K> keys) {
+	i64 count = keys.length;
+	MemoryRange<i64> places = MemoryRange.allocate<i64>(count);
+	MemoryRange<i64> merged = MemoryRange.allocate<i64>(count);
+	for (i64 i = 0; i < count; i += 1) {
+		places[i] = i;
 	}
+	for (i64 start = 0; start < count; start += SORTED_SINGLY) {
+		i64 end = Math.min(start + SORTED_SINGLY, count);
+		for (i64 i = start + 1; i < end; i += 1) {
+			i64 place = i;
+			i64 at = i;
+			while (at > start && keys[place] < keys[places[at - 1]]) {
+				places[at] = places[at - 1];
+				at -= 1;
+			}
+			places[at] = place;
+		}
+	}
+	for (i64 width = SORTED_SINGLY; width < count; width *= 2) {
+		for (i64 left = 0; left < count; left += width * 2) {
+			i64 middle = Math.min(left + width, count);
+			i64 end = Math.min(left + width * 2, count);
+			i64 first = left;
+			i64 second = middle;
+			for (i64 at = left; at < end; at += 1) {
+				bool isSecond = first >= middle || second < end && keys[places[second]] < keys[places[first]];
+				merged[at] = places[isSecond ? second : first];
+				first += isSecond ? 0 : 1;
+				second += isSecond ? 1 : 0;
+			}
+		}
+		MemoryRange<i64> before = places;
+		places = merged;
+		merged = before;
+	}
+	return places;
 }
 
 /// What a range over the values of a list keeps alive: until its last copy ends, the list can't change its length.

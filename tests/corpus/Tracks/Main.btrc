@@ -1,0 +1,59 @@
+//! Main: something to stop in.
+
+import Tracks.Track;
+
+enum State { Idle, Playing, Stopped }
+
+enum Edit { Trim(i64 start, i64 end), Undo }
+
+enum Tag : u8 { Kick = 7, Snare = 65 }
+
+i64 twice(i64 number) {
+	i64 made = number * 2;
+	return made;
+}
+
+i64 depth(i64 left) {
+	if (left == 0) {
+		return 0;
+	}
+	return depth(left - 1) + 1;
+}
+
+void main() {
+	Track first = Track("drums", 3);
+	string sign = "𝄞 \"a\"";
+	Map<string, i64> counts = {"kick": 3, "snare": 5, "hat": 8};
+	Map<i64, string> many = Map<i64, string>();
+	for (i64 at = 0; at < 100; at += 1) {
+		many[at] = f"{at}";
+	}
+	many.remove(1);
+	many.remove(70);
+	Set<i64> beats = Set<i64>();
+	beats.add(4);
+	beats.add(2);
+	State state = State.Playing;
+	Edit trim = Edit.Trim(1, 20);
+	Edit undo = Edit.Undo;
+	Tag tag = Tag.Snare;
+	u8 byte = 200;
+	i64? none = null;
+	i64? some = 4;
+	Track? other = null;
+	Place place = Place(1.5, 2);
+	Vector<Place> places = [place, Place(3.0, 4)];
+	bool isLoud = true;
+	i64 sum = first.sum(1);
+	Vector<string> names = ["a", "b"];
+	Function<i64(i64)> scaled = (each) => each * sum;
+	i64 result = scaled(2) + twice(4);
+	for each in first.beats {
+		sum += each;
+	}
+	Console.print(f"{sign} {sum} {counts.length} {names.length} {result} {depth(60)} {many.length} {beats.length} {places.length}");
+	if (sum > 100000) {
+		Console.print(f"{none == null} {some == null} {other == null} {isLoud} {state} {trim} {undo} {tag} {byte}");
+	}
+	first.fail();
+}

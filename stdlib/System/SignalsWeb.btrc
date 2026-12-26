@@ -1,0 +1,21 @@
+//! Signals on the web, where nothing sends a program one.
+
+import Library.System.Signal;
+
+/// None that this could ask for.
+@inline u32 ignoredSignals() {
+	return 0;
+}
+
+/// Nothing can make one.
+class PlatformSignalListener {
+	PlatformSignalListener(Vector<Signal> signals) {
+		throw PlatformError("SignalListener", kind = ErrorKind.Unsupported, detail = "WebAssembly has no signals");
+	}
+
+	@send Signal? next(i64? deadline) {
+		return null;
+	}
+
+	@closes @noThrow @send void close() {}
+}

@@ -69,10 +69,10 @@ def sdk_folders(conv: Convention, role: str) -> list[Path]:
             and p.is_relative_to(root)]
 
 
-def sdk_flags(conv: Convention, cc: str, is_sdk: bool = True) -> list[str]:
+def sdk_flags(conv: Convention, cc: list[str], is_sdk: bool = True) -> list[str]:
     """What tells a compiler for another system where the headers in `$SDKROOT` are, and the ones that come with any
     compiler, such as stddef.h."""
-    basic = subprocess.run([cc, "-print-file-name=include"], capture_output=True, text=True).stdout.strip()
+    basic = subprocess.run([*cc, "-print-file-name=include"], capture_output=True, text=True).stdout.strip()
     folders = [(flag, str(each)) for flag, role in (("-isystem", "sdk_folders"), ("-iframework", "sdk_frameworks"))
                for each in sdk_folders(conv, role)] if is_sdk else []
     return [part for pair in [*folders, ("-isystem", basic)] for part in pair]
@@ -220,5 +220,8 @@ def read_files(conv: Convention, files: list[tuple[str, bool, str]], wanted: set
     unit.functions |= {name: fn for name in wanted if "." in name and (fn := unit.message(name)) is not None}
     if statements is not None:
         statements.update(*(Rows(each).items() for each in kinds[5:]))
-    conv = replace(conv, syntax={**conv.syntax, "predefined": tuple(said["macros"])})  # what the compiler really has
-    return conv.with_macros(said["held"]), unit
+    # A type with one of the compiler's macros in `when` is `then` there.
+    types = {name: {**each, "to": each["then"]} if each.get("when") in said["held"] else each
+             for name, each in conv.type_maps.items()}
+    has = {**conv.syntax, "predefined": tuple(said["macros"])}  # what the compiler really has
+    return replace(conv, syntax=has, type_maps=types), unit

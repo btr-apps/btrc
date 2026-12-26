@@ -2,54 +2,19 @@
 //! prediction subframes, Rice residuals and the three stereo forms, for 4 to 32 bits per sample.
 //! `FLACCodec.decode` reads a file with it.
 
+import Library.Audio.AudioReader;
 import Library.Audio.ContainerHeaders;
-import Library.Core.Bytes.{Bits, BitStream, Bytes};
+import Library.Core.Bytes.{Bits, BitStream, Bytes, CRC8, CRC16};
 import Library.Core.Error;
 import Library.Core.MemoryRange;
 import Library.Core.Vector;
 
+/// The first four bytes of a stream, `fLaC`, as a big-endian number.
+const u32 FLAC_MAGIC = 0x664C6143;
 const u64 FLAC_SYNC = 0x3FFE;
 const i64 FLAC_MAX_PREDICTOR_ORDER = 32;
 const i64 FLAC_MAX_SAMPLE_RATE = 655350;
 const i64 FLAC_MD5_SIZE = 16;
-
-/// The two checksums of a FLAC frame: CRC-8 of its header and CRC-16 of all of it.
-struct FLACChecksums {
-	private MemoryRange<u8> headerTable = MemoryRange.allocate<u8>(256);
-	private MemoryRange<u16> frameTable = MemoryRange.allocate<u16>(256);
-
-	public FLACChecksums() {
-		for (i64 value = 0; value < 256; value += 1) {
-			self.headerTable[value] = u8(FLACChecksums.remainder(value, 8, 0x07));
-			self.frameTable[value] = u16(FLACChecksums.remainder(value << 8, 16, 0x8005));
-		}
-	}
-
-	private static i64 remainder(i64 value, i64 width, i64 polynomial) {
-		i64 top = 1 << (width - 1);
-		i64 crc = value;
-		for (i64 bit = 0; bit < 8; bit += 1) {
-			crc = (crc & top) != 0 ? (crc << 1) ^ polynomial : crc << 1;
-		}
-		return crc & ((top << 1) - 1);
-	}
-
-	public u8 ofHeader(const MemoryRange<u8> data) {
-		u8 crc = 0;
-		for (i64 i = 0; i < data.length; i += 1) {
-			crc = self.headerTable[i64(crc ^ data[i])];
-		}
-		return crc;
-	}
-
-	public u16 ofFrame(const MemoryRange<u8> data) {
-		u16 crc = 0;
-		for (i64 i = 0; i < data.length; i += 1) {
-			crc = (crc << 8) ^ self.frameTable[i64((crc >> 8) ^ u16(data[i]))];
-		}
-		return crc;
-	}
-}
 
 /// What the STREAMINFO block says about the whole stream.
 struct FLACStreamInfo {
@@ -84,17 +49,68 @@ struct FLACStreamInfo {
 	}
 }
 
+/// Wire-level FLAC metadata block type codes (RFC 9639, package-private).
+enum FLACMetaBlockType : u8 { StreamInfo = 0 }
+
+/// What stands in front of the frames of a FLAC stream.
+struct FLACStart {
+	const FLACStreamInfo info;
+	/// The first byte of the first frame.
+	const i64 frames;
+
+	/// Goes through all metadata blocks.
+	static FLACStart read(IAudioBytes bytes) {
+		i64 magicLen = 4;
+		i64 metaHdrLen = 4;
+		if (bytes.length < magicLen + metaHdrLen + Bytes.sizeOf<FLACStreamInfoHeader>() + FLAC_MD5_SIZE) {
+			throw FormatError("FLAC stream too short");
+		}
+		MemoryRange<u8> header = MemoryRange.allocate<u8>(metaHdrLen);
+		bytes.readAt(0, header);
+		if (Bytes.readU32BE(header, 0) != FLAC_MAGIC) {
+			throw FormatError("FLAC stream doesn't start with fLaC");
+		}
+		i64 pos = magicLen;
+		FLACStreamInfo? info = null;
+		bool lastBlock = false;
+		while (!lastBlock) {
+			if (bytes.readAt(pos, header) < metaHdrLen) {
+				throw FormatError("FLAC truncated metadata block header");
+			}
+			// One bit that says whether this is the last block, 7 of its type, and 24 of its length.
+			u32 metaPacked = Bytes.readU32BE(header, 0);
+			pos += metaHdrLen;
+			lastBlock = (metaPacked & 0x80000000) != u32(0);
+			u32 blockType = (metaPacked >> 24) & 0x7F;
+			i64 blockLen = i64(metaPacked & 0xFFFFFF);
+			if (blockLen > bytes.length - pos) {
+				throw FormatError("FLAC metadata block exceeds stream bounds");
+			}
+			if (blockType == u32(u8(FLACMetaBlockType.StreamInfo))) {
+				MemoryRange<u8> block = MemoryRange.allocate<u8>(blockLen);
+				bytes.readAt(pos, block);
+				info = FLACStreamInfo(block);
+			}
+			pos += blockLen;
+		}
+		if (info == null) {
+			throw FormatError("FLAC missing STREAMINFO metadata block");
+		}
+		return FLACStart(info, pos);
+	}
+}
+
 /// Decodes one frame after another. The blocks it decodes into are allocated once, for the stream's largest block.
 class FLACFrameDecoder {
-	private const MemoryRange<u8> data;
 	private BitReader bits;
-	private FLACChecksums checksums = FLACChecksums();
 	private const FLACStreamInfo info;
 	private Vector<MemoryRange<i64>> blocks;
 	private MemoryRange<i64> coefficients = MemoryRange.allocate<i64>(FLAC_MAX_PREDICTOR_ORDER);
 
+	/// The number of the first sample of the last frame, as its header has it.
+	i64 firstSample { get; private set; } = 0;
+
 	public FLACFrameDecoder(const MemoryRange<u8> data, i64 offset, FLACStreamInfo info) {
-		self.data = data;
 		self.bits = BitReader(data, offset, "FLAC file ends inside a frame");
 		self.info = info;
 		self.blocks = Vector<MemoryRange<i64>>(info.channels);
@@ -118,8 +134,16 @@ class FLACFrameDecoder {
 		return (folded >> 1) ^ -(folded & 1);
 	}
 
+	/// Goes on with the frame at `offset` of other bytes.
+	void moveTo(const MemoryRange<u8> data, i64 offset) {
+		self.bits = BitReader(data, offset, "FLAC file ends inside a frame");
+	}
+
+	/// The first byte that isn't read yet.
+	i64 bytePosition { get => self.bits.bytePosition; }
+
 	/// Whether every byte of the stream was read.
-	public bool atEnd { get => self.bits.bytePosition >= self.data.length; }
+	public bool atEnd { get => self.bits.isEOF; }
 
 	/// Decodes the next frame and returns its length in samples per channel. `copyTo` gives the samples.
 	public i64 decodeFrame() {
@@ -127,8 +151,7 @@ class FLACFrameDecoder {
 		if (self.read(14) != i64(FLAC_SYNC) || self.read(1) != 0) {
 			throw FormatError("FLAC frame doesn't start with a sync code");
 		}
-		// Whether the coded number counts frames or samples. Frames follow each other here, so it isn't needed.
-		self.read(1);
+		bool countsSamples = self.read(1) != 0;
 		i64 blockCode = self.read(4);
 		i64 rateCode = self.read(4);
 		i64 channelCode = self.read(4);
@@ -136,7 +159,7 @@ class FLACFrameDecoder {
 		if (self.read(1) != 0) {
 			throw FormatError("FLAC frame header has its reserved bit set");
 		}
-		self.skipCodedNumber();
+		i64 number = self.readCodedNumber();
 		i64 count = self.readBlockSize(blockCode);
 		if (count > self.info.maxBlock) {
 			throw FormatError("FLAC frame is longer than STREAMINFO allows");
@@ -147,8 +170,8 @@ class FLACFrameDecoder {
 		if (self.sampleBitsOf(sizeCode) != self.info.bitsPerSample) {
 			throw FormatError("FLAC frame changes the bits per sample");
 		}
-		i64 headerEnd = self.bits.bytePosition;
-		if (self.read(8) != i64(self.checksums.ofHeader(self.data.subrange(start, headerEnd - start)))) {
+		i64 headerSum = i64(CRC8.compute(self.bits.bytesSince(start)));
+		if (self.read(8) != headerSum) {
 			throw FormatError("FLAC frame header CRC-8 mismatch");
 		}
 		// 8: left and difference, 9: difference and right, 10: middle and difference. The difference has one bit more.
@@ -161,13 +184,15 @@ class FLACFrameDecoder {
 			self.decodeSubframe(self.blocks[channel], count, difference ? self.info.bitsPerSample + 1 : self.info.bitsPerSample);
 		}
 		self.bits.alignToByte();
-		i64 end = self.bits.bytePosition;
-		if (self.read(16) != i64(self.checksums.ofFrame(self.data.subrange(start, end - start)))) {
+		i64 sum = i64(CRC16.compute(self.bits.bytesSince(start)));
+		if (self.read(16) != sum) {
 			throw FormatError("FLAC frame footer CRC-16 mismatch");
 		}
 		if (channelCode >= 8) {
 			FLACFrameDecoder.joinStereo(self.blocks[0], self.blocks[1], count, channelCode);
 		}
+		// The number of a frame counts frames when all but the last have the same length.
+		self.firstSample = countsSamples ? number : number * self.info.maxBlock;
 		return count;
 	}
 
@@ -184,18 +209,32 @@ class FLACFrameDecoder {
 		}
 	}
 
+	/// Copies `count` samples of `channel` in the last frame, from sample `from` of it on, to `out` from `offset` on, as numbers from -1
+	/// to 1.
+	void copySound(MemoryRange<f32> out, i64 offset, i64 channel, i64 from, i64 count) {
+		f64 scale = 1.0 / f64(1 << (self.info.bitsPerSample - 1));
+		MemoryRange<i64> block = self.blocks[channel];
+		for (i64 i = 0; i < count; i += 1) {
+			out[offset + i] = f32(f64(block[from + i]) * scale);
+		}
+	}
+
 	/// The frame or sample number, coded like UTF-8 in one to seven bytes.
-	private void skipCodedNumber() {
+	private i64 readCodedNumber() {
 		i64 first = self.read(8);
 		i64 ones = Bits.clz64(~(u64(first) << 56));
 		if (ones == 1 || ones > 7) {
 			throw FormatError("FLAC frame number is malformed");
 		}
+		i64 number = first & (0x7F >> ones);
 		for (i64 i = 1; i < ones; i += 1) {
-			if ((self.read(8) & 0xC0) != 0x80) {
+			i64 next = self.read(8);
+			if ((next & 0xC0) != 0x80) {
 				throw FormatError("FLAC frame number is malformed");
 			}
+			number = number << 6 | next & 0x3F;
 		}
+		return number;
 	}
 
 	private i64 readBlockSize(i64 code) {

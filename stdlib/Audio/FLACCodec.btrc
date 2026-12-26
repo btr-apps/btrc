@@ -1,5 +1,5 @@
 //! FLACCodec: reads FLAC files (RFC 9639) of any encoder with 4 to 32 bits per sample, and checks every checksum in them.
-//! It writes files that any decoder reads, but stores the samples without compressing them.
+//! It writes files that any decoder reads, with fixed prediction and Rice codes.
 //! ```btrc
 //! import Library.Audio.FLACCodec;
 //!
@@ -16,26 +16,15 @@
 //! }
 //! ```
 
-import Library.Audio.ContainerHeaders;
+import Library.Audio.AudioReader;
+import Library.Audio.AudioWriter;
 import Library.Audio.FLACFrameDecoder;
-import Library.Core.Bytes.BitStream;
-import Library.Core.Bytes.Bytes;
-import Library.Core.Bytes.ByteWriter;
-import Library.Crypto.Legacy;
+import Library.Audio.FLACWriter;
 
-/// The first four bytes of a stream, `fLaC`, as a big-endian number.
-const u32 FLAC_MAGIC = 0x664C6143;
-const i64 FLAC_BLOCK_SIZE_16_BIT = 7;
 /// How many frames go into the MD5 sum at a time.
 const i64 FLAC_MD5_FRAMES = 1024;
 /// Default safety cap on decoded i32 PCM output bytes (2 GiB; ~46 min stereo at 96 kHz, ~101 min at 44.1 kHz).
 const i64 FLAC_DEFAULT_MAX_OUTPUT_BYTES = 2147483648;
-
-/// Wire-level FLAC metadata block type codes (RFC 9639, package-private).
-enum FLACMetaBlockType : u8 { StreamInfo = 0 }
-
-/// The FLAC subframe types that `FLACCodec.encode` writes.
-enum FLACSubframeType : u8 { Constant = 0, Verbatim = 1 }
 
 /// The sound of a FLAC file: whole-number samples of 4 to 32 bits in 1 to 8 channels.
 public struct FLACAudio {
@@ -80,145 +69,21 @@ public struct FLACAudio {
 
 /// Reads and writes FLAC files in memory.
 public class FLACCodec {
-	/// The MD5 sum of the samples in whole little-endian bytes, channel by channel within each frame.
-	private static MemoryRange<u8> computeAudioMD5(FLACAudio audio) {
-		i64 width = (audio.bitsPerSample + 7) / 8;
-		MD5 digest = MD5();
-		MemoryRange<u8> part = MemoryRange.allocate<u8>(FLAC_MD5_FRAMES * audio.channels * width);
-		i64 filled = 0;
-		for (i64 f = 0; f < audio.frameCount; f += 1) {
-			for samples in audio.channelPCM {
-				for (i64 b = 0; b < width; b += 1) {
-					part[filled] = u8((i64(samples[f]) >> (8 * b)) & 0xFF);
-					filled += 1;
-				}
-			}
-			if (filled == part.length) {
-				digest.update(part);
-				filled = 0;
-			}
-		}
-		digest.update(part.sliceTo(filled));
-		return digest.finish();
-	}
-
-	/// Writes the number of a frame as UTF-8 would write a character, which goes on to six bytes here.
-	private static void writeCodedNumber(ByteWriter out, i64 number) {
-		if (number < 0 || number > 0x7FFFFFFF) {
-			throw InvalidArgumentError("FLAC frame number must be in [0, 0x7FFFFFFF]");
-		}
-		if (number < 0x80) {
-			out.writeU8(u8(number));
-			return;
-		}
-		// Each byte after the first has six bits, and with each the first has one bit less than six for the number.
-		i64 more = 1;
-		while (number >> (5 * more + 6) != 0) {
-			more += 1;
-		}
-		out.writeU8(u8((0xFF << (7 - more)) & 0xFF | number >> (6 * more)));
-		for (i64 i = more - 1; i >= 0; i -= 1) {
-			out.writeU8(u8(0x80 | (number >> (6 * i)) & 0x3F));
-		}
-	}
-
-	private static bool isConstant(const MemoryRange<i32> samples) {
-		for (i64 i = 1; i < samples.length; i += 1) {
-			if (samples[i] != samples[0]) {
-				return false;
-			}
-		}
-		return true;
-	}
-
-	/// Writes `audio` as a FLAC file with every checksum. A channel that is constant over a block takes one sample,
-	/// everything else is stored as it is.
-	public static MemoryRange<u8> encode(FLACAudio audio, i64 blockSize = 1024) {
-		i64 bs = Math.clamp(blockSize, 16, 65535);
-		i64 longest = audio.frameCount == 0 ? bs : Math.clamp(audio.frameCount, 16, bs);
-		i64 sampleBits = audio.bitsPerSample;
-		i64 bpsBytes = (sampleBits + 7) / 8;
-		i64 streamInfoLen = Bytes.sizeOf<FLACStreamInfoHeader>() + FLAC_MD5_SIZE;
-		ByteWriter out = ByteWriter(64 + audio.frameCount * audio.channels * bpsBytes);
-		out.writeU32BE(FLAC_MAGIC);
-
-		u32 metaPacked = u32(0x80000000) | (u32(u8(FLACMetaBlockType.StreamInfo)) << 24) | u32(streamInfoLen);
-		out.writeU32BE(metaPacked);
-
-		u64 streamPacked = (u64(audio.sampleRate) << 44) | (u64(audio.channels - 1) << 41) | (u64(audio.bitsPerSample - 1) << 36) | (u64(audio.frameCount) & 0xFFFFFFFFF);
-		out.write(FLACStreamInfoHeader(u16(longest), u16(longest), streamPacked = streamPacked));
-		out.writeBytes(FLACCodec.computeAudioMD5(audio));
-
-		FLACChecksums checksums = FLACChecksums();
-		i64 frameIdx = 0;
-		i64 offset = 0;
-		Vector<MemoryRange<i32>> channels = audio.channelPCM;
-		while (offset < audio.frameCount) {
-			i64 count = Math.min(audio.frameCount - offset, bs);
-			// The sync code of a stream with fixed block sizes. Zero for the sample rate and the sample size: see STREAMINFO.
-			ByteWriter header = ByteWriter(16);
-			header.writeU16BE(u16(FLAC_SYNC << 2));
-			header.writeU8(u8(FLAC_BLOCK_SIZE_16_BIT << 4));
-			header.writeU8(u8((audio.channels - 1) << 4));
-			FLACCodec.writeCodedNumber(header, frameIdx);
-			header.writeU16BE(u16(count - 1));
-			MemoryRange<u8> headerBytes = header.toMemoryRange();
-			header.writeU8(checksums.ofHeader(headerBytes));
-
-			BitWriter body = BitWriter(16 + count * audio.channels * bpsBytes);
-			body.writeAlignedBytes(header.toMemoryRange());
-			for src in channels {
-				MemoryRange<i32> samples = src.subrange(offset, count);
-				bool constant = FLACCodec.isConstant(samples);
-				body.writeBitsMSB(u64(u8(constant ? FLACSubframeType.Constant : FLACSubframeType.Verbatim)) << 1, 8);
-				for (i64 i = 0; i < (constant ? 1 : count); i += 1) {
-					body.writeBitsMSB(u64(i64(samples[i])), sampleBits);
-				}
-			}
-			MemoryRange<u8> frame = body.finishMSB();
-			out.writeBytes(frame);
-			out.writeU16BE(checksums.ofFrame(frame));
-			offset += count;
-			frameIdx += 1;
-		}
-		return out.toMemoryRange();
+	/// Writes `audio` as a FLAC file with every checksum.
+	public static MemoryRange<u8> encode(FLACAudio audio, i64 blockSize = FLAC_WRITER_BLOCK) {
+		AudioStoreInMemory out = AudioStoreInMemory(64 + audio.frameCount * audio.channels * audio.bitsPerSample / 16);
+		FLACWriter writer = FLACWriter(out, f64(audio.sampleRate), audio.channels, audio.bitsPerSample, Math.clamp(blockSize, 16, 65535));
+		writer.writeAll(audio.channelPCM, audio.frameCount);
+		writer.finish();
+		return out.bytes;
 	}
 
 	/// Reads a FLAC file and checks every checksum in it, enforcing `maxOutputBytes` on the decoded PCM buffers.
 	/// A stream that doesn't give its length or its MD5 sum, as an encoder writes it into a pipe, is read to the end of `bytes`.
 	public static FLACAudio decode(const MemoryRange<u8> bytes, i64 maxOutputBytes = FLAC_DEFAULT_MAX_OUTPUT_BYTES) {
-		i64 magicLen = 4;
-		i64 metaHdrLen = 4;
-		if (bytes.length < magicLen + metaHdrLen + Bytes.sizeOf<FLACStreamInfoHeader>() + FLAC_MD5_SIZE) {
-			throw FormatError("FLAC stream too short");
-		}
-		if (Bytes.readU32BE(bytes, 0) != FLAC_MAGIC) {
-			throw FormatError("FLAC stream doesn't start with fLaC");
-		}
-		i64 pos = magicLen;
-		FLACStreamInfo? info = null;
-		bool lastBlock = false;
-		while (!lastBlock) {
-			if (bytes.length - pos < metaHdrLen) {
-				throw FormatError("FLAC truncated metadata block header");
-			}
-			// One bit that says whether this is the last block, 7 of its type, and 24 of its length.
-			u32 metaPacked = Bytes.readU32BE(bytes, pos);
-			pos += metaHdrLen;
-			lastBlock = (metaPacked & 0x80000000) != u32(0);
-			u32 blockType = (metaPacked >> 24) & 0x7F;
-			i64 blockLen = i64(metaPacked & 0xFFFFFF);
-			if (blockLen > bytes.length - pos) {
-				throw FormatError("FLAC metadata block exceeds stream bounds");
-			}
-			if (blockType == u32(u8(FLACMetaBlockType.StreamInfo))) {
-				info = FLACStreamInfo(bytes.subrange(pos, blockLen));
-			}
-			pos += blockLen;
-		}
-		if (info == null) {
-			throw FormatError("FLAC missing STREAMINFO metadata block");
-		}
+		FLACStart start = FLACStart.read(AudioBytesInMemory(bytes));
+		FLACStreamInfo info = start.info;
+		i64 pos = start.frames;
 		i64 channels = info.channels;
 		i64 totalSamples = info.sampleCount;
 		i64 maxFrames = maxOutputBytes < 0 ? 0 : maxOutputBytes / (channels * 4);
@@ -265,7 +130,11 @@ public class FLACCodec {
 		for value in info.md5 {
 			hasMD5 = hasMD5 || value != u8(0);
 		}
-		if (hasMD5 && FLACCodec.computeAudioMD5(decoded) != info.md5) {
+		FLACDigest digest = FLACDigest(info.bitsPerSample);
+		for (i64 at = 0; hasMD5 && at < written; at += FLAC_MD5_FRAMES) {
+			digest.add(pcm, at, Math.min(written - at, FLAC_MD5_FRAMES));
+		}
+		if (hasMD5 && digest.finish() != info.md5) {
 			throw FormatError("FLAC STREAMINFO MD5 checksum mismatch");
 		}
 		return decoded;

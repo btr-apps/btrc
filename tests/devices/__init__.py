@@ -39,7 +39,7 @@ from typing import BinaryIO, NamedTuple
 ROOT = Path(__file__).resolve().parents[2]
 HOME = Path(os.environ.get("BTRC_DEVICES_HOME") or Path.home() / ".cache/btrc/devices")
 DEVICES = {  # the module of each device
-    "iphone": "iphone", "safari": "safari", "android": "android", "android-10": "android", "chrome": "chrome",
+    "iphone": "iphone", "iphone27": "iphone", "ipad": "iphone", "safari": "safari", "android": "android", "android-10": "android", "chrome": "chrome",
     "chrome-swiftshader": "chrome", "chrome-one-thread": "chrome", "linux-arm64": "linux", "linux-arm64-glibc": "linux", "windows": "windows"}
 SIGNAL = re.compile(rb"(?m)^(Child process terminated with signal \d+: .*|Aborted|Segmentation fault|Killed|Terminated|Bus error|"
                     rb"Illegal instruction|Floating point exception)( \(core dumped\))? *\n\Z")
@@ -93,23 +93,32 @@ class Device:
         """The program of a package, built for the device."""
         self.home.mkdir(parents=True, exist_ok=True)
         command, headers = self.compiler()
-        variables = {**os.environ, "PYTHONPATH": str(ROOT / "engine/python"), "BTRC_CC": script(self.home / "cc", command),
-                     "ZIG_GLOBAL_CACHE_DIR": str(HOME / "zig"), "ZIG_LOCAL_CACHE_DIR": str(HOME / "zig")}
-        variables.pop("SDKROOT", None)
-        if headers:
-            variables["SDKROOT"] = str(headers)
-        done = subprocess.run([sys.executable, "-B", "-c", BUILD, package, os.environ.get("BTRC_DEVICES_STORE") or HOME / "store",
-                               self.target, self.processor], env=variables, capture_output=True, text=True)
-        executable, wrong = json.loads(done.stdout) if done.returncode == 0 else (None, [done.stderr])
-        if executable is None or any(wrong):
-            raise RuntimeError(f"{package.name} doesn't build for {self.name}:\n" + "\n".join(wrong))
-        return Path(executable)
+        return made(package, self.name, self.target, self.processor, BTRC_CC=script(self.home / "cc", command), SDKROOT=str(headers or ""),
+                    ZIG_GLOBAL_CACHE_DIR=str(HOME / "zig"), ZIG_LOCAL_CACHE_DIR=str(HOME / "zig"))
 
     def running(self) -> bool:
         return True
 
     def start(self) -> None:
         """Starts it, and waits until it can run a program."""
+
+    def threads(self, process: str) -> str:
+        """Where the threads are of the program whose command line has `process`, for a device that can tell."""
+        return ""
+
+    def memory(self, number: int) -> bytes:
+        """What a program has in the memory that it can write. `number` is that of the process here that runs it there."""
+        raise NotImplementedError
+
+    @contextlib.contextmanager
+    def reached(self, there: str):
+        """Gives a function. After its call, this computer reaches the TCP ports on which the program in the folder `there` listens, by the
+        same numbers, until the end of `with`."""
+        yield lambda: None
+
+    def senders(self) -> str:
+        """Who sent SIGTERM to a program last, for a device that can tell."""
+        return ""
 
     def tidy(self) -> None:
         """Ends what was left there when a test ended the command that had started it."""
@@ -156,6 +165,17 @@ def run_on(name: str, package: str | Path, arguments: Iterable = (), timeout: fl
         return Run(status, text(output), {at: data for at, data in contents(room).items() if given.get(at) != data})
 
 
+def made(package: str | Path, name: str = "this computer", target: str = "", processor: str = "", **variables: str) -> Path:
+    """The program of a package, built for this computer or for a device."""
+    given = {**os.environ, "PYTHONPATH": str(ROOT / "engine/python"), **variables}
+    done = subprocess.run([sys.executable, "-B", "-c", BUILD, package, os.environ.get("BTRC_DEVICES_STORE") or HOME / "store", target, processor],
+                          env={name: value for name, value in given.items() if value or name != "SDKROOT"}, capture_output=True, text=True)
+    executable, wrong = json.loads(done.stdout) if done.returncode == 0 else (None, [done.stderr])
+    if executable is None or any(wrong):
+        raise RuntimeError(f"{Path(package).name} doesn't build for {name}:\n" + "\n".join(wrong))
+    return Path(executable)
+
+
 def text(file: Path) -> str:
     return file.read_bytes().decode(errors="replace")
 
@@ -198,17 +218,24 @@ def started(here: Device) -> bool:
 def through(command: list, streams: Streams, variables: dict[str, str]):
     """Starts a command that runs a program on the device, and passes its output on. That a signal ended the program isn't
     part of the output, though the command says so in the last line: the exit status tells it."""
-    merged, pieces = streams.errors == subprocess.STDOUT, []
+    merged = streams.errors == subprocess.STDOUT
     with subprocess.Popen(command, stdin=streams.input, stdout=subprocess.PIPE if merged else streams.output,
                           stderr=subprocess.STDOUT if merged else subprocess.PIPE, env=variables) as process:
-        pipe = process.stdout if merged else process.stderr
-        reader = threading.Thread(target=lambda: pieces.extend(iter(lambda: pipe.read1(1 << 16), b"")), daemon=True)
+
+        def pass_on() -> None:
+            held = b""
+            while piece := (process.stdout if merged else process.stderr).read1(1 << 16):
+                held += piece
+                last = SIGNAL.search(held)  # it's the program's own if more comes after it
+                streams.write(held[:last.start()] if last else held, errors=True)
+                held = last[0] if last else b""
+
+        reader = threading.Thread(target=pass_on, daemon=True)
         reader.start()
         try:
             yield process
         finally:
             reader.join(10)
-            streams.write(SIGNAL.sub(b"", b"".join(pieces)), errors=True)
 
 
 def wait(ended: Callable[[], bool], timeout: float, room: Path, picture: Callable[[Path], None]) -> None:

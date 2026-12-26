@@ -28,22 +28,35 @@ public class SHA256 implements IDigest {
 	/// The words of a block's schedule. The first sixteen are the block itself, and bytes go straight into them.
 	private u32[SHA256_ROUNDS] schedule = [0; SHA256_ROUNDS];
 	private u64 totalBytes = 0;
+	/// What `reset()` goes back to.
+	private u32[8] start = SHA256_START;
+	private u64 startBytes = 0;
 	/// Whether the processor's own instructions work the blocks in. A test sets it to false for the other way.
 	bool usesInstructions = @hasInstructions(sha256);
 
 	/// Creates a new SHA-256 hasher initialized to the FIPS 180-4 IV.
 	public SHA256() {}
 
-	~SHA256() {
+	@send ~SHA256() {
 		@wipe(self.state);
+		@wipe(self.start);
 		@wipe(self.schedule);
 	}
 
-	/// Resets this hasher to its initial state without heap allocation, wiping any buffered message schedule.
+	/// Goes back to the initial state, or to the one that `rememberState()` kept, and wipes the block. Allocates nothing.
 	@realtime public void reset() {
-		self.state = SHA256_START;
+		self.state = self.start;
 		@wipe(self.schedule);
-		self.totalBytes = 0;
+		self.totalBytes = self.startBytes;
+	}
+
+	/// From now on `reset()` and the end of a digest go back to the state after the bytes so far, which end with a whole block.
+	public void rememberState() {
+		if ((self.totalBytes & 63) != 0) {
+			throw StateError("a digest can only go back to the end of a block");
+		}
+		self.start = self.state;
+		self.startBytes = self.totalBytes;
 	}
 
 	/// SHA-256 digest length in bytes (`32`).

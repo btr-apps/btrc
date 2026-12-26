@@ -13,7 +13,7 @@ const i32 MAX_SAMPLER_ANISOTROPY = 16;
 
 /// Throws unless each limit is at least 1 and each alignment a power of two.
 void requireLimits(GPULimits limits) {
-	i64[17] counts = [limits.maxBufferBytes, i64(limits.maxTextureDimension2D), i64(limits.maxTextureDimension3D), i64(limits.maxTextureArrayLayers), i64(limits.maxBindGroups), i64(limits.maxVertexBuffers), i64(limits.maxColorAttachments), i64(limits.maxComputeWorkgroupSizeX), i64(limits.maxComputeWorkgroupSizeY), i64(limits.maxComputeWorkgroupSizeZ), i64(limits.maxComputeInvocationsPerWorkgroup), i64(limits.maxComputeWorkgroupsPerDimension), i64(limits.maxStorageBuffersPerStage), i64(limits.maxStorageTexturesPerStage), limits.maxUniformBufferBindingBytes, limits.maxColorAttachmentBytesPerSample, limits.maxStorageBufferBindingBytes];
+	i64[18] counts = [limits.maxBufferBytes, i64(limits.maxTextureDimension2D), i64(limits.maxTextureDimension3D), i64(limits.maxTextureArrayLayers), i64(limits.maxBindGroups), i64(limits.maxVertexBuffers), i64(limits.maxColorAttachments), i64(limits.maxComputeWorkgroupSizeX), i64(limits.maxComputeWorkgroupSizeY), i64(limits.maxComputeWorkgroupSizeZ), i64(limits.maxComputeInvocationsPerWorkgroup), i64(limits.maxComputeWorkgroupsPerDimension), i64(limits.maxStorageBuffersPerStage), i64(limits.maxStorageTexturesPerStage), limits.maxUniformBufferBindingBytes, limits.maxColorAttachmentBytesPerSample, limits.maxStorageBufferBindingBytes, limits.maxComputeWorkgroupStorageBytes];
 	for count in counts {
 		if (count < 1) {
 			throw InvalidArgumentError(f"GPULimits has a size or count of {count}, and each is at least 1: leave out those that you don't ask for");
@@ -104,11 +104,17 @@ void requireSamples(GPUTextureDesc desc, GPUFeatures features) {
 	}
 }
 
-void requireSamplerDesc(SamplerDesc desc) {
+void requireSamplerDesc(SamplerDesc desc, GPUFeatures features) {
+	if (desc.magFilter != desc.minFilter && !features.magFilter) {
+		throw InvalidArgumentError("this device has one filter for textures that are shown larger and smaller: give the sampler's minFilter and magFilter the same");
+	}
+	if (desc.compareOp != null && !features.comparisonSamplers) {
+		throw InvalidArgumentError("this device has no samplers with a compareOp");
+	}
 	if (desc.maxAnisotropy < 1 || desc.maxAnisotropy > MAX_SAMPLER_ANISOTROPY) {
 		throw InvalidArgumentError(f"a sampler's maxAnisotropy is 1 to {MAX_SAMPLER_ANISOTROPY}, and not {desc.maxAnisotropy}");
 	}
-	if (!Math.isFinite(f64(desc.lodMinClamp)) || !Math.isFinite(f64(desc.lodMaxClamp)) || desc.lodMinClamp < 0.0 || desc.lodMaxClamp < desc.lodMinClamp) {
+	if (!Math.isFinite(desc.lodMinClamp) || !Math.isFinite(desc.lodMaxClamp) || desc.lodMinClamp < 0.0 || desc.lodMaxClamp < desc.lodMinClamp) {
 		throw InvalidArgumentError("a sampler goes from the mip level lodMinClamp, at least 0, to lodMaxClamp, at least as much");
 	}
 	if (desc.maxAnisotropy > 1 && (desc.minFilter != GPUFilterMode.Linear || desc.magFilter != GPUFilterMode.Linear || desc.mipFilter != GPUFilterMode.Linear)) {
@@ -166,7 +172,7 @@ void requireDepthStencilAttachment(DepthStencilAttachmentDesc depth) {
 }
 
 void requireFiniteColor(string what, f32x4 color) {
-	if (!Math.isFinite(f64(color.x)) || !Math.isFinite(f64(color.y)) || !Math.isFinite(f64(color.z)) || !Math.isFinite(f64(color.w))) {
+	if (!Math.isFinite(color.x) || !Math.isFinite(color.y) || !Math.isFinite(color.z) || !Math.isFinite(color.w)) {
 		throw InvalidArgumentError(f"{what} got {color.x}, {color.y}, {color.z}, {color.w}, and it needs finite numbers");
 	}
 }

@@ -158,8 +158,54 @@ class TextSearch {
 		return -1;
 	}
 
+	/// Up to seven bytes as one number, the first one highest, so that the numbers of two texts of one size are in the order of the texts.
+	/// From four bytes on it holds the first four and the last four, and below that the first, the middle and the last.
+	@inline @noThrow private static u64 shortNumber(Address<u8> text, i64 size) {
+		if (size >= 4) {
+			return u64(Bits.bswap32(Bytes.load<u32>(text, 0))) << 32 | u64(Bits.bswap32(Bytes.load<u32>(text, size - 4)));
+		}
+		if (size <= 0) {
+			return 0;
+		}
+		return u64(Memory.read(text, 0)) << 16 | u64(Memory.read(text, size / 2)) << 8 | u64(Memory.read(text, size - 1));
+	}
+
+	/// Whether `size` bytes are the same in both. The last eight are compared as one number too, together with some that were before.
+	@noThrow static bool areSame(Address<u8> left, Address<u8> right, i64 size) {
+		if (size < 8) {
+			return TextSearch.shortNumber(left, size) == TextSearch.shortNumber(right, size);
+		}
+		i64 last = size - 8;
+		for (i64 at = 0; at < last; at += 8) {
+			if (Bytes.load<u64>(left, at) != Bytes.load<u64>(right, at)) {
+				return false;
+			}
+		}
+		return Bytes.load<u64>(left, last) == Bytes.load<u64>(right, last);
+	}
+
+	/// Less than 0 if the `size` bytes at `left` come before those at `right`, 0 if they are the same, and more than 0 if they come after.
+	@noThrow static i64 order(Address<u8> left, Address<u8> right, i64 size) {
+		u64 mine = 0;
+		u64 its = 0;
+		if (size < 8) {
+			mine = TextSearch.shortNumber(left, size);
+			its = TextSearch.shortNumber(right, size);
+		} else {
+			i64 last = size - 8;
+			i64 at = 0;
+			while (at < last && Bytes.load<u64>(left, at) == Bytes.load<u64>(right, at)) {
+				at += 8;
+			}
+			at = Math.min(at, last);
+			mine = Bits.bswap64(Bytes.load<u64>(left, at));
+			its = Bits.bswap64(Bytes.load<u64>(right, at));
+		}
+		return (mine > its ? 1 : 0) - (mine < its ? 1 : 0);
+	}
+
 	/// How many bytes are the same at the start of both.
-	@noThrow private static i64 sameBytes(Address<u8> left, Address<u8> right, i64 size) {
+	@noThrow static i64 sameBytes(Address<u8> left, Address<u8> right, i64 size) {
 		i64 at = 0;
 		while (size - at >= 8) {
 			u64 differ = Bytes.load<u64>(left, at) ^ Bytes.load<u64>(right, at);

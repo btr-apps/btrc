@@ -17,6 +17,7 @@ c-name = ['[A-Za-z_][A-Za-z0-9_]*(?: +[A-Za-z_][A-Za-z0-9_]*)*', "the name of a 
 file = ['[A-Za-z0-9_][A-Za-z0-9_+.-]*', "the name of a file: the system decides in which folders it looks"]
 library = ['[A-Za-z0-9_][A-Za-z0-9_+.-]*', "the name of a library"]
 path = ['(?:[\w+@][\w+@. -]*/)*[\w+@][\w+@. -]*', "a path inside the package"]
+brought = ['(?:[\w+@][\w+@. -]*/)*[\w+@][\w+@. -]*/?', "a file or a folder inside the package"]
 input = ['[^\x00-\x1f]+', "a path from the package's folder"]
 conventions-input = ['[^\x00-\x1f]+', "a path from the package's folder"]
 module = ['[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*', "the name of a module"]
@@ -44,12 +45,18 @@ native = false
 
 # How a person and the system name the app that the package is: under its icon, by an identifier like com.example.counter, and its
 # version with the number that grows with each one. What Android can be asked for and `asks` has no word for is in
-# `android.permissions`, by Android's names.
+# `android.permissions`, by Android's names. `many-windows` says that a person can open more windows of the app, for which it gives
+# `UI.run` a `newWindow`: a system wants to know that before the app runs. `icon` is a square PNG in the package with 1024
+# pixels on each side or more, from which the tools make the sizes that each system wants. `files` are the files and folders that the app
+# brings with it, such as `["Inter.ttf", "help/"]`. A system knows the fonts among them by the names of their families when the app starts.
 [app]
 name = "{text}"
 identifier = '(?a:[A-Za-z][\w-]*(?:\.[A-Za-z][\w-]*)+)'
 version = "{text}"
 build = 0
+many-windows = false
+icon = "{path}"
+files = ["{brought}"]
 android.permissions = ['(?a:[A-Za-z]\w*(?:\.[A-Za-z]\w*)*)']
 
 # What the app asks a person for, each with the reason that the system shows. tools/app-facts has Apple's names for these, and
@@ -145,6 +152,10 @@ error-text = ["{text}"]
 # `release` if it counts them, and ownership = "borrowed" if something else ends it. Without `types` the class has the
 # name of the C type. What isn't said is as the system's own convention has it for these types. A class that another
 # binding has made is taken from there with `module` alone: one above in this file, or one of a package in `uses`.
+#
+# With `closes = true` the program has to call `close` on every path. An AutoCloseable of Java has a `close` that calls Java's. Its
+# destructor does that too if the program made the object, which the name of the method says (`open`, `new`, `obtain`, ...) or else
+# `result = "owned"` or "borrowed" of the override. `closes = false` leaves both to somebody else.
 [native.bindings.resources."*"]
 module = "{module}"
 types = ["{text}"]
@@ -178,6 +189,8 @@ realtime = false
 newer = false
 variadic = ["{c-type}"]
 
+# `text` gives C the string's own bytes and a 0, or UTF-16 where C has units of 16 bits, or an object of the system for an
+# `NSString *` and a CFStringRef.
 [native.bindings.overrides."*".parameters]
 "*" = """
 text|nullable_text|wide_text|nullable_wide_text|str_array|nullable_str_array|raw_buffer|nullable_raw_buffer\
@@ -203,6 +216,8 @@ c-type = "{c-type}"
 handle-pattern = "{text}"
 handle-c-type = "{text}"
 
+# A parameter can be a number, or a structure of numbers that C gives by its value: { name = "size", c-type = "CGSize" }.
+# Then a method for Objective-C says its `encoding`. A result can be such a structure too, but not from COM.
 [[native.bindings.callbacks]]
 "name!" = "{name}"
 sig-type = "{text}"

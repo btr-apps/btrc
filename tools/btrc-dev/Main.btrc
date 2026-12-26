@@ -1,13 +1,18 @@
 //! btrc-dev: the commands `live`, `watch`, `debug` and `bundle` of `btrc-build`.
 
-import BtrcDev.{Bundle, LiveSession};
-import EngineClient.{EngineClient, ProgramRun};
+import AppleApp.AppSignature;
+import BtrcDev.Bundle;
+import EngineClient.{EngineClient, LiveSession, ProgramRun};
 import Library.Commands.{Command, CommandArguments, CommandLine};
 import Library.Core.Data.{JSON, JSONNode};
 import Library.Core.Time.Clock;
-import Library.System.{Directory, File, Path, Process};
+import Library.System.{Directory, File, Path, Process, Signal, SignalListener};
 
 const i64 RUN_MILLISECONDS = 60000;
+/// How long the end of the debugger can go unnoticed.
+const i32 DEBUGGER_MILLISECONDS = 20;
+/// The exit code of a program that a signal has ended is this and the signal's number.
+const i32 SIGNAL_EXIT_CODE = 128;
 
 /// Builds the package that a command was given, as its options say, and returns the engine's answer.
 JSONNode build(EngineClient engine, CommandArguments args, string profile) {
@@ -25,32 +30,62 @@ string errorsOf(JSONNode built) {
 	return string.join(lines, "\n");
 }
 
-/// Runs a package's program and puts the edits of its code into it, until it ends or `most` looks were taken. Returns its exit code,
-/// and 1 if it can't be built at first.
+/// Prints the errors of a live session, and writes a line of JSON for each thing that it does into the file `log`, if that is a name.
+void note(string log, string event, Map<string, JSONValue> more) {
+	JSONNode errors = JSON.view(JSONValue.Object(more))["errors"];
+	if (errors.exists) {
+		for each in errors.items {
+			Console.printError(each.text);
+		}
+	}
+	if (log.isEmpty) {
+		return;
+	}
+	more["event"] = JSONValue.Text(event);
+	File file = File.openAppend(log);
+	try {
+		file.writeAll(f"{JSON.stringify(JSONValue.Object(more), sortKeys = true)}\n".toBytes());
+	} finally {
+		file.close();
+	}
+}
+
+/// Runs a package's program and puts the edits of its code into it, until it ends or `most` looks were taken. A signal ends the program
+/// too, also if only this command gets it. Returns the program's exit code, and 1 if it can't be built at first.
 i32 runLive(CommandArguments args) {
 	i64 most = args.integer("maxCycles");
-	EngineClient engine = EngineClient(args.text("package"));
+	SignalListener signals = SignalListener();
 	try {
-		LiveSession session = LiveSession(engine, File.realPath(args.text("package")), args.text("log"));
+		EngineClient engine = EngineClient(args.text("package"));
 		try {
-			session.update();
-			if (!session.hasProgram) {
-				return 1;
-			}
-			for (i64 cycles = 0; most == 0 || cycles < most; cycles += 1) {
-				i32? code = session.exitCode();
-				if (code != null) {
-					return code;
-				}
+			string log = args.text("log");
+			LiveSession session = LiveSession(engine, File.realPath(args.text("package")), (event, more) => { note(log, event, more); });
+			try {
 				session.update();
-				Clock.sleepMillis(args.integer("interval"));
+				if (!session.hasProgram) {
+					return 1;
+				}
+				for (i64 cycles = 0; most == 0 || cycles < most; cycles += 1) {
+					i32? code = session.exitCode();
+					if (code != null) {
+						return code;
+					}
+					session.update();
+					Signal? signal = signals.next(timeoutMs = i32(args.integer("interval")));
+					if (signal != null) {
+						// A terminal gives Ctrl-C to the program as well, which may still have something to save.
+						return (signal == Signal.SIGINT ? session.waitForEnd() : null) || SIGNAL_EXIT_CODE + Process.signalNumber(signal);
+					}
+				}
+				return 0;
+			} finally {
+				session.close();
 			}
-			return 0;
 		} finally {
-			session.close();
+			engine.close();
 		}
 	} finally {
-		engine.close();
+		signals.close();
 	}
 }
 
@@ -118,15 +153,38 @@ i32 debugProgram(CommandArguments args) {
 		Console.print(string.join(command, " "));
 		return 0;
 	}
-	ChildProcess debugger = Process.spawn(command[0], command.sliceFrom(1));
+	SignalListener signals = SignalListener();
 	try {
-		return debugger.wait();
+		ChildProcess debugger = Process.spawn(command[0], command.sliceFrom(1));
+		try {
+			return waitForDebugger(debugger, signals);
+		} finally {
+			debugger.close();
+		}
 	} finally {
-		debugger.close();
+		signals.close();
 	}
 }
 
-/// Builds a package and copies what the build made into a folder. Returns whether there was nothing wrong.
+/// Returns the debugger's exit code. Ctrl-C is for the debugger, which gets it from the terminal and stops the program then. It gets any
+/// other signal from here.
+i32 waitForDebugger(ChildProcess debugger, SignalListener signals) {
+	while (true) {
+		i32? code = debugger.tryWait();
+		if (code != null) {
+			return code;
+		}
+		Signal? signal = signals.next(timeoutMs = DEBUGGER_MILLISECONDS);
+		if (signal != null && signal != Signal.SIGINT) {
+			debugger.kill(signal);
+		}
+	}
+	return 0;
+}
+
+/// Builds a package and copies what the build made into a folder. Returns whether there was nothing wrong. An app for Linux is a folder and a
+/// .tar.gz. Unpacked into ~/.local with tar's --strip-components=1, it's among the apps of the desktop, and in any other folder a person
+/// starts the program in `bin`.
 bool bundle(CommandArguments args) {
 	string package = args.text("package");
 	string profile = args.text("profile");
@@ -139,7 +197,10 @@ bool bundle(CommandArguments args) {
 			return false;
 		}
 		string out = args.text("out");
-		writeBundle(built, package, profile, out.isEmpty ? Path.joinAll([package, "build", "bundle"]) : out);
+		string left = writeBundle(built, package, profile, out.isEmpty ? Path.joinAll([package, "build", "bundle"]) : out, Signer(args.text("identity"), args.text("provisioning")));
+		if (!left.isEmpty) {
+			Console.printError(left);
+		}
 		return true;
 	} finally {
 		engine.close();
@@ -178,6 +239,8 @@ i32 main(Vector<string> args) {
 	});
 	line.register(Command("bundle", description = "Builds a package, and copies the results into a folder with a list of them", parameters = [
 		package, option("profile", "release", "The target's profile"), processor, library, option("out", "", "The folder, build/bundle by itself"),
+		option("identity", "", "The name of the certificate in this Mac's keychain that signs an app for Apple's systems"),
+		option("provisioning", "", "Apple's file that lets an iPhone or an iPad run the app, whose name ends in .mobileprovision"),
 	]), (given) => {
 		result = bundle(given) ? 0 : 1;
 		return JSONValue.Null;

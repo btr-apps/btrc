@@ -9,9 +9,6 @@ import Library.GPU.OpenRanges;
 import Library.GPU.RawVulkan;
 import Library.GPU.VulkanHelpers;
 
-// The most pieces of memory that btrc takes, where the device allows more. Vulkan promises 4,096 to a whole program, and
-// other libraries in it take some too.
-const i64 VK_MOST_BLOCKS = 2048;
 // The largest `bufferImageGranularity` that the allocator keeps to. On a device with a larger one, which Vulkan allows,
 // each image has memory of its own.
 const u64 VK_MOST_GRANULARITY = 65536;
@@ -38,15 +35,34 @@ struct VkPlace {
 struct VkMemoryTypes {
 	const Vector<u32> flags;
 	const Vector<i64> heapBytes;
+	// How much of the GPU's own memory there is, and how much of it the CPU can reach.
+	private const i64 ownBytes;
+	private const i64 reachedBytes;
 
 	VkMemoryTypes(VkPhysicalDeviceMemoryProperties told) {
-		self.flags = Vector<u32>();
-		self.heapBytes = Vector<i64>();
+		Vector<u32> flags = Vector<u32>();
+		Vector<i64> heapBytes = Vector<i64>();
+		i64 own = 0;
+		i64 reached = 0;
 		for (i64 i = 0; i < i64(told.memoryTypeCount); i += 1) {
 			VkMemoryType type = told.memoryTypes[i];
-			self.flags.push(type.propertyFlags);
-			self.heapBytes.push(clampVkLimit64(told.memoryHeaps[i64(type.heapIndex)].size));
+			i64 bytes = clampVkLimit64(told.memoryHeaps[i64(type.heapIndex)].size);
+			flags.push(type.propertyFlags);
+			heapBytes.push(bytes);
+			if ((type.propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0) {
+				own = Math.max(own, bytes);
+				reached = (type.propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0 ? Math.max(reached, bytes) : reached;
+			}
 		}
+		self.flags = flags;
+		self.heapBytes = heapBytes;
+		self.ownBytes = own;
+		self.reachedBytes = reached;
+	}
+
+	/// Whether the CPU can reach all of the GPU's own memory. On many cards it reaches only a small part.
+	bool reachesAll() {
+		return self.reachedBytes == self.ownBytes;
 	}
 
 	/// Whether type `kind` has all the properties `wanted`, and none that needs a feature.
@@ -62,8 +78,6 @@ class VkBlocks implements IGPUBlockSource {
 	VkMemoryTypes types;
 	Vector<VkMemoryBlock?> blocks;
 	VkMemoryAllocateInfo info;
-	// Whether the device was lost. It gives no memory then, and that isn't a full heap.
-	bool lost = false;
 
 	VkBlocks(VkDevice device, VkMemoryTypes types) {
 		self.device = device;
@@ -75,9 +89,6 @@ class VkBlocks implements IGPUBlockSource {
 	/// Takes `bytes` of memory type `kind`, and maps them if the CPU can reach them. Returns null if that heap is full.
 	/// `owner` names the image that has the memory to itself.
 	VkMemoryBlock? take(i32 kind, i64 bytes, VkMemoryDedicatedAllocateInfo? owner = null) {
-		if (self.lost) {
-			throw StateError("the Vulkan device was lost, and makes no more resources");
-		}
 		self.info.pNext = owner;
 		self.info.allocationSize = u64(bytes);
 		self.info.memoryTypeIndex = u32(kind);
@@ -167,7 +178,8 @@ class VkMemory {
 		}
 		u64 granularity = Math.max(limits.bufferImageGranularity, u64(1));
 		bool coarse = granularity > VK_MOST_GRANULARITY;
-		i64 most = Math.min(i64(limits.maxMemoryAllocationCount) / 2, VK_MOST_BLOCKS);
+		// The device says how many pieces of memory a whole program can have, at least 4,096. Other libraries in it take some too.
+		i64 most = i64(limits.maxMemoryAllocationCount) / 2;
 		self.device = device;
 		self.blocks = blocks;
 		self.imagesAlone = coarse;
@@ -257,13 +269,6 @@ class VkMemory {
 			vkFreeMemory(self.device, at.block.memory);
 		}
 		self.allocator.free(at.placement);
-	}
-
-	/// Remembers that the device was lost, if `code` says so.
-	void noteFailure(i32 code) {
-		if (code == VK_ERROR_DEVICE_LOST) {
-			self.blocks.lost = true;
-		}
 	}
 
 	/// Leaves the memory of a buffer to the ranges that are open over it, because the backend closes.

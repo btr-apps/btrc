@@ -104,7 +104,7 @@ public class ChannelHandshake {
 		self.ownProof = MemoryRange.allocate<u8>(0);
 	}
 
-	~ChannelHandshake() {
+	@send ~ChannelHandshake() {
 		self.wipe();
 	}
 
@@ -122,7 +122,7 @@ public class ChannelHandshake {
 		return ChannelHandshake(isInitiator, identity, null);
 	}
 
-	@noThrow private void wipe() {
+	@dsp private void wipe() {
 		self.exchange.wipe();
 		self.sender?.close();
 		self.receiver?.close();
@@ -352,11 +352,11 @@ public class SecureChannel {
 		self.isConfirmed = confirmed;
 	}
 
-	~SecureChannel() {
+	@send ~SecureChannel() {
 		self.wipe();
 	}
 
-	@noThrow private void wipe() {
+	@dsp private void wipe() {
 		self.isClosed = true;
 		self.sender.close();
 		self.receiver.close();
@@ -441,7 +441,7 @@ public class SecureChannel {
 	}
 
 	/// Closes the channel and wipes its keys. Safe to call more than once.
-	@closes @noThrow public void close() {
+	@closes @dsp public void close() {
 		self.wipe();
 	}
 }

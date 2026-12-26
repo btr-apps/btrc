@@ -13,6 +13,7 @@
 //!
 //! States belong to the main thread. Work on another thread hands its result over, and the main thread writes it.
 
+import Library.Core.Concurrency.Pool;
 import Library.Core.Error;
 import Library.Core.Math;
 import Library.Core.Vector;
@@ -38,6 +39,8 @@ class Writes {
 	static i64 count = 0;
 	/// The last write that somebody knew of when they looked. While no one has looked, a state is noted only once.
 	static i64 looked = 0;
+	/// Whether some `Bindings` have a watcher, so that a write looks for those that show its state.
+	static bool isWatched = false;
 	private static i64[RECENT_WRITES] recent = [0; RECENT_WRITES];
 	private static i64[WRITE_PLACES] last = [0; WRITE_PLACES];
 
@@ -52,6 +55,9 @@ class Writes {
 		Writes.recent[number & (RECENT_WRITES - 1)] = state;
 		Writes.last[state & (WRITE_PLACES - 1)] = number;
 		Writes.count = number;
+		if (Writes.isWatched) {
+			Pool.readyReceivers().watchers.tell(state);
+		}
 		return number;
 	}
 
@@ -184,16 +190,75 @@ struct Kept<T> {
 	T value;
 }
 
+/// The states that some work has read, for whoever keeps its result until one of them changes.
+class ReadStates {
+	private Vector<i64> states = [];
+	/// Every write until this one is in the result.
+	private i64 upTo = 0;
+	/// The number of the last recording that has the states.
+	private i64 readIn = 0;
+
+	ReadStates() {}
+
+	/// Whether none of them was written since the result was worked out.
+	bool areCurrent() {
+		i64 now = Writes.count;
+		if (self.upTo != now) {
+			for state in self.states {
+				if (Writes.changedSince(state, self.upTo)) {
+					return false;
+				}
+			}
+			self.note(now);
+		}
+		return true;
+	}
+
+	private void note(i64 upTo) {
+		self.upTo = upTo;
+		Writes.looked = upTo;
+	}
+
+	/// Forgets the states, before the work begins again. Returns the number of the last write so far.
+	void clear() {
+		self.states.clear();
+		self.readIn = 0;
+		self.note(Writes.count);
+	}
+
+	/// Adds what was read since `outer` ended. The work can have parts, each with a recording of its own.
+	void add(Recording outer) {
+		i64 known = self.states.length;
+		for (i64 i = 0; i < Reads.countSince(outer.first); i += 1) {
+			i64 state = Reads.at(outer.first, i);
+			bool isKnown = false;
+			for (i64 at = 0; at < known && !isKnown; at += 1) {
+				isKnown = self.states[at] == state;
+			}
+			if (!isKnown) {
+				self.states.push(state);
+				self.readIn = 0;
+			}
+		}
+	}
+
+	/// Lets the function that runs now follow them.
+	void follow() {
+		if (Reads.recording != self.readIn) {
+			for state in self.states {
+				Reads.add(state);
+			}
+			self.readIn = Reads.recording;
+		}
+	}
+}
+
 /// A value that is worked out from states, when it's read and one of them has changed.
 public class Computed<T> {
-	@ui Function<T()> work;
-	Kept<T>? kept = null;
-	Vector<i64> states = [];
-	/// Every write until this one is in the value.
-	i64 upTo = 0;
-	/// The number of the last recording that has its states.
-	i64 readIn = 0;
-	bool isRunning = false;
+	private @ui Function<T()> work;
+	private Kept<T>? kept = null;
+	private ReadStates reads = ReadStates();
+	private bool isRunning = false;
 
 	/// Works the value out with `work`, but not before it's read.
 	public Computed(@ui Function<T()> work) {
@@ -208,11 +273,8 @@ public class Computed<T> {
 				Reads.refuseWhileBuilding();
 			}
 			T now = self.current(followed);
-			if (followed && Reads.recording != self.readIn) {
-				for state in self.states {
-					Reads.add(state);
-				}
-				self.readIn = Reads.recording;
+			if (followed) {
+				self.reads.follow();
 			}
 			return now;
 		}
@@ -223,44 +285,25 @@ public class Computed<T> {
 		return self.current(false);
 	}
 
-	private bool isCurrent() {
-		i64 now = Writes.count;
-		if (self.upTo != now) {
-			for state in self.states {
-				if (Writes.changedSince(state, self.upTo)) {
-					return false;
-				}
-			}
-			self.upTo = now;
-			Writes.looked = now;
-		}
-		return true;
-	}
-
 	/// The value, worked out if it has to be. After an error a function that follows this one has read the same states, so
 	/// it runs again when one of them changes.
 	private T current(bool followed) {
 		Kept<T>? kept = self.kept;
-		if (kept != null && self.isCurrent()) {
+		if (kept != null && self.reads.areCurrent()) {
 			return kept.value;
 		}
 		if (self.isRunning) {
 			throw StateError("a Computed needs its own value");
 		}
-		i64 upTo = Writes.count;
-		Writes.looked = upTo;
+		self.kept = null;
+		self.reads.clear();
 		self.isRunning = true;
 		Recording outer = Reads.begin();
 		bool done = false;
 		try {
 			T made = self.work();
-			self.kept = null;
-			self.states.clear();
-			for (i64 i = 0; i < Reads.countSince(outer.first); i += 1) {
-				self.states.push(Reads.at(outer.first, i));
-			}
+			self.reads.add(outer);
 			self.kept = Kept<T>(made);
-			self.upTo = upTo;
 			done = true;
 			return made;
 		} finally {

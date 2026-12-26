@@ -1,5 +1,6 @@
 //! The signals of POSIX, with the numbers they have on Linux and on Apple's systems.
 
+import Library.Core.Concurrency.Atomic;
 import Library.System.CurrentTarget;
 import Library.System.TargetOS;
 
@@ -11,6 +12,8 @@ struct SignalFacts {
 	i32 apple;
 	/// Whether a program that doesn't handle the signal ends.
 	bool isEnd = true;
+	/// Whether a program can wait for it. The system keeps two for itself, and others tell of a mistake that the program has just made.
+	bool isTakeable = true;
 }
 
 SignalFacts signalFacts(Signal sig) {
@@ -22,25 +25,25 @@ SignalFacts signalFacts(Signal sig) {
 		case Signal.SIGQUIT:
 			return SignalFacts(3, 3);
 		case Signal.SIGILL:
-			return SignalFacts(4, 4);
+			return SignalFacts(4, 4, isTakeable = false);
 		case Signal.SIGTRAP:
-			return SignalFacts(5, 5);
+			return SignalFacts(5, 5, isTakeable = false);
 		case Signal.SIGABRT:
-			return SignalFacts(6, 6);
+			return SignalFacts(6, 6, isTakeable = false);
 		case Signal.SIGBUS:
-			return SignalFacts(7, 10);
+			return SignalFacts(7, 10, isTakeable = false);
 		case Signal.SIGFPE:
-			return SignalFacts(8, 8);
+			return SignalFacts(8, 8, isTakeable = false);
 		case Signal.SIGKILL:
-			return SignalFacts(9, 9);
+			return SignalFacts(9, 9, isTakeable = false);
 		case Signal.SIGUSR1:
 			return SignalFacts(10, 30);
 		case Signal.SIGSEGV:
-			return SignalFacts(11, 11);
+			return SignalFacts(11, 11, isTakeable = false);
 		case Signal.SIGUSR2:
 			return SignalFacts(12, 31);
 		case Signal.SIGPIPE:
-			return SignalFacts(13, 13);
+			return SignalFacts(13, 13, isTakeable = false);
 		case Signal.SIGALRM:
 			return SignalFacts(14, 14);
 		case Signal.SIGTERM:
@@ -50,7 +53,7 @@ SignalFacts signalFacts(Signal sig) {
 		case Signal.SIGCONT:
 			return SignalFacts(18, 19, isEnd = false);
 		case Signal.SIGSTOP:
-			return SignalFacts(19, 17, isEnd = false);
+			return SignalFacts(19, 17, isEnd = false, isTakeable = false);
 		case Signal.SIGTSTP:
 			return SignalFacts(20, 18, isEnd = false);
 		case Signal.SIGTTIN:
@@ -81,5 +84,31 @@ SignalFacts signalFacts(Signal sig) {
 			return signalFacts(sig).linux;
 		case TargetOS.Windows, TargetOS.Web:
 			return 0;
+	}
+}
+
+/// Which signals the open listener takes. A child gets them all back.
+class ListenedSignals {
+	/// The bit of each signal's number, and bit 0 as long as a listener is open.
+	private static Atomic<u32> taken = Atomic<u32>(0);
+
+	/// Throws if another listener is open.
+	static void take(Vector<Signal> signals) {
+		u32 bits = 1;
+		for each in signals {
+			bits |= u32(1) << u32(hostSignalNumber(each));
+		}
+		if (!ListenedSignals.taken.trySet(0, bits)) {
+			throw StateError("a program can have one SignalListener at a time, and another one is open");
+		}
+	}
+
+	@noThrow @send static void leave() {
+		ListenedSignals.taken.set(0);
+	}
+
+	/// The bits of the signals that are taken.
+	static u32 bits() {
+		return ListenedSignals.taken.get() & ~u32(1);
 	}
 }

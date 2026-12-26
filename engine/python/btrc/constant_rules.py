@@ -1,6 +1,7 @@
 """The build's queries for the constants of modules and of types, and for the other names of types.
 
-    const value(path, name)  the whole number that a constant is, for a length and for a proof about an index
+    const value(path, name)  the whole number that a constant is, for a length and for a proof about an index, or the
+                             text in quotes, for a branch of a `switch`
     alias(path, name)        the type that another name for one stands for
 
 And whether the target can write a value as data, for one that is stored so, and what the constants of a program need of
@@ -23,10 +24,12 @@ class Constants:
 
     def const_value(self, path: str, word: str, seen: tuple = ()):
         """The whole number that a constant of a module or of a type is, if it is written as numbers, other such
-        constants and the steps of @bounds, and none of them leaves the range of their types."""
+        constants and the steps of @bounds, and none of them leaves the range of their types. A text is as written."""
         [own] = yield [("module variables", path)]
         if (path, word) in seen or not (text := own.get(word, {}).get("whole")):
             return None
+        if text.startswith('"'):
+            return text
         names, files, others = type_names.names(text), [path], []
         if names:
             table = yield from self.near(path)
@@ -38,6 +41,8 @@ class Constants:
         if None in found:
             return None
         values = yield [("const value", file, name, (*seen, (path, word))) for name, (file, _) in zip(names, found)]
+        if any(isinstance(each, str) for each in values):  # another text's name
+            return values[0] if text == names[0] else None
         return type_names.whole(self.language.types, text, dict(zip(names, values)),
                                 [own[word]["type"], *(type for _, type in found)])
 
@@ -85,9 +90,15 @@ def needs(checker, declaration: Core) -> list[list]:
 
 @functools.cache
 def _inits(target, count: int) -> list:
-    """The templates for one kind of type that have a form for data, of all those that a target has now."""
-    return [e for emits in target.emits.values() for e in emits
-            if not e.partial and len(e.when) == 1 and "init" in e.named]
+    """The templates for a value of one kind of type that have a form for data, of all those that a target has now."""
+    return [e for name, emits in target.emits.items() for e in emits if not e.partial and "init" in e.named
+            and [*e.when] == [target.language.by_name[name].result]]
+
+
+def form(target, type) -> bool:
+    """Whether the target writes a value of this type as data in another way than in code."""
+    return target is not None and type is not None and any(
+        each.takes(next(iter(each.when)), type) for each in _inits(target, len(target.emits)))
 
 
 def static_node_ok(core: Core, types, target, ok_ctor: bool) -> bool:
@@ -96,9 +107,8 @@ def static_node_ok(core: Core, types, target, ok_ctor: bool) -> bool:
             core.feature.annotation("extern")):
         return False
     type = types.get(core.type) if types is not None and core.type else None
-    form = target is not None and type is not None and any(  # whether its type has one for data
-        each.takes(next(iter(each.when)), type) for each in _inits(target, len(target.emits)))
-    if ok_ctor and not form:
+    own = form(target, type)
+    if ok_ctor and not own:
         return True
     try:
         emit = target.type_emit(type, types, core.word) if ok_ctor else target.emit(core, types)
@@ -107,7 +117,7 @@ def static_node_ok(core: Core, types, target, ok_ctor: bool) -> bool:
     if ok_ctor:
         return "braceInit" in emit.named
     init = emit.named.get("init")
-    if init is None and (emit.needs or emit.around or form) or emit.partial:
+    if init is None and (emit.needs or emit.around or own) or emit.partial:
         return False
     calls = [part for _, line in (init or emit.template).lines for part, after in zip(line, [*line[1:], ""])
              if isinstance(part, Slot) and (

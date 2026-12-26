@@ -76,13 +76,13 @@ class ShortWeierstrass<N : Number> {
 		LimbArray<N> x = LimbArray<N>();
 		LimbArray<N> y = LimbArray<N>();
 		for (i64 i = 0; i < LIMB_CHOICES; i += 1) {
-			u64 mask = 0 - ConstantTime.isZeroU64(choice ^ u64(i));
+			u64 mask = ConstantTime.maskIfEqual(choice, u64(i));
 			i64 at = (side * LIMB_CHOICES + i) & 31;
 			x = LimbArray<N>(self.base[at][0]).addedIf(mask, x);
 			y = LimbArray<N>(self.base[at][1]).addedIf(mask, y);
 		}
 		// The first is the point at infinity, (0 : 1 : 0). The others have a Z of 1.
-		u64 first = 0 - ConstantTime.isZeroU64(choice);
+		u64 first = ConstantTime.maskIfEqual(choice, 0);
 		return CurvePoint<N>(x, self.field.one.addedIf(first, y), self.field.one.addedIf(~first, LimbArray<N>()));
 	}
 
@@ -145,7 +145,7 @@ class CurveMultiple<N : Number> {
 		}
 	}
 
-	~CurveMultiple() {
+	@send ~CurveMultiple() {
 		self.wipe();
 	}
 
@@ -153,7 +153,7 @@ class CurveMultiple<N : Number> {
 	@realtime private CurvePoint<N> pick(u64 choice) {
 		CurvePoint<N> picked = CurvePoint<N>();
 		for (i64 i = 0; i < LIMB_CHOICES; i += 1) {
-			u64 mask = 0 - ConstantTime.isZeroU64(choice ^ u64(i));
+			u64 mask = ConstantTime.maskIfEqual(choice, u64(i));
 			picked.x = self.multiples[i].x.addedIf(mask, picked.x);
 			picked.y = self.multiples[i].y.addedIf(mask, picked.y);
 			picked.z = self.multiples[i].z.addedIf(mask, picked.z);
@@ -163,7 +163,7 @@ class CurveMultiple<N : Number> {
 
 	@realtime CurvePoint<N> point { get => self.sum; }
 
-	@realtime void wipe() {
+	@dsp void wipe() {
 		@wipe(self.sum);
 		@wipe(self.multiples);
 	}

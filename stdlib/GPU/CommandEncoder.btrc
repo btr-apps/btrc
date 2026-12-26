@@ -55,10 +55,6 @@ i32 pixelEdge(f64 edge) {
 	return i32(Math.clamp(edge, 0.0, FARTHEST_PIXEL));
 }
 
-bool isFinite32(f32 x) {
-	return Math.isFinite(f64(x));
-}
-
 /// The error for a resource that a command can't take: none, or one at a slot or an offset below 0.
 InvalidArgumentError wrongBinding(string command, bool isNone, i32 slot, i64 offset = 0) {
 	if (isNone) {
@@ -91,16 +87,16 @@ void requireRegion(string command, TextureRegion region) {
 /// Recorded commands, for `GPUQueue.submit`. The queue is done with them when `submit` returns, so a program that records
 /// in every frame keeps one of these and fills it again with `GPUCommandEncoder.finishInto`. `GPUQueue.drawFrame` does so.
 public class GPUCommandBuffer implements IIterable<GPUCommand> {
-	CommandList list;
+	const CommandList list;
 
-	GPUCommandBuffer(CommandList list, string label) {
-		self.list = list;
+	GPUCommandBuffer(string label) {
+		self.list = CommandList();
 		self.label = label;
 	}
 
 	/// Makes one without commands, for `finishInto`.
 	public static GPUCommandBuffer empty(string label = "") {
-		return GPUCommandBuffer(CommandList(), label);
+		return GPUCommandBuffer(label);
 	}
 
 	/// The label of the encoder that recorded it.
@@ -128,15 +124,12 @@ public class GPUCommandBuffer implements IIterable<GPUCommand> {
 		self.submissionCount += 1;
 	}
 
-	/// Takes the list that an encoder has recorded, and returns the one that it had.
-	CommandList replace(CommandList recorded, string label) {
-		CommandList old = self.list;
-		old.reserveLike(recorded);
-		self.list = recorded;
+	/// Takes what an encoder has recorded, and gives it what this one had.
+	void take(CommandList recorded, string label) {
+		self.list.exchangeWith(recorded);
 		self.label = label;
 		self.submittedTicket = 0;
 		self.submissionCount = 0;
-		return old;
 	}
 
 	/// Drops the commands. What they had of an `UploadRing`, a `ReadbackRing` or a `TileStore` is free again. A program that
@@ -168,7 +161,7 @@ public class GPUCommandBuffer implements IIterable<GPUCommand> {
 ///     encoder.endRenderPass();
 ///     device.queue.submit(encoder.finish());
 public class GPUCommandEncoder {
-	CommandList list;
+	const CommandList list;
 	EncoderPassState state = EncoderPassState.Outside;
 
 	/// Makes an encoder without commands.
@@ -399,7 +392,7 @@ public class GPUCommandEncoder {
 		f32 width = f32(area.width);
 		f32 height = f32(area.height);
 		// A number that is none fails each comparison.
-		if (!isFinite32(x) || !isFinite32(y) || !isFinite32(width) || !isFinite32(height) || !(width > 0.0) || !(height > 0.0)) {
+		if (!Math.isFinite(x) || !Math.isFinite(y) || !Math.isFinite(width) || !Math.isFinite(height) || !(width > 0.0) || !(height > 0.0)) {
 			throw InvalidArgumentError(f"setViewport got {area.width}x{area.height} at ({area.x}, {area.y}): the sides are finite and above 0");
 		}
 		if (!(minDepth >= 0.0 && minDepth <= 1.0 && maxDepth >= 0.0 && maxDepth <= 1.0)) {
@@ -439,7 +432,7 @@ public class GPUCommandEncoder {
 	/// one.
 	public void setDepthBias(DepthBias bias) {
 		self.requireRender("setDepthBias");
-		if (!isFinite32(bias.amount) || !isFinite32(bias.slopeScale) || !isFinite32(bias.clamp)) {
+		if (!Math.isFinite(bias.amount) || !Math.isFinite(bias.slopeScale) || !Math.isFinite(bias.clamp)) {
 			throw InvalidArgumentError(f"setDepthBias got {bias.amount}, {bias.slopeScale} and {bias.clamp}, and it needs finite numbers");
 		}
 		self.list.commands.push(GPUCommand.SetDepthBias(bias));
@@ -534,7 +527,8 @@ public class GPUCommandEncoder {
 		self.countCopy();
 	}
 
-	/// Makes the smaller mip levels of a texture from its first. It needs `GPUFeatures.mipmaps`.
+	/// Makes the smaller mip levels of a texture from its first, on every device. Its format has to be one that a linear
+	/// sampler can read there: `formatSupport` tells.
 	public void generateMipmaps(Handle<GPUTexture> textureId) {
 		self.requireOutside("generateMipmaps");
 		if (textureId.isNone) {
@@ -555,15 +549,15 @@ public class GPUCommandEncoder {
 	/// record again.
 	public void finishInto(GPUCommandBuffer reusable) {
 		self.requireOutside("finish");
-		self.list = reusable.replace(self.list, self.label);
+		reusable.take(self.list, self.label);
 		self.state = EncoderPassState.Finished;
 	}
 
 	/// Returns what was recorded as a new command buffer. The encoder needs `reset` to record again.
 	public GPUCommandBuffer finish() {
 		self.requireOutside("finish");
-		GPUCommandBuffer out = GPUCommandBuffer(self.list, self.label);
-		self.list = CommandList();
+		GPUCommandBuffer out = GPUCommandBuffer(self.label);
+		out.take(self.list, self.label);
 		self.state = EncoderPassState.Finished;
 		return out;
 	}

@@ -1,0 +1,82 @@
+//! Signals, which a child of this program gets, so that nothing else ends with it.
+
+import Library.Core.Concurrency.MainQueue;
+import Library.Core.Text.ConsoleOutput;
+import Library.Core.Time.Clock;
+import Library.System.{EndRequest, Process, Signal, SignalListener};
+import SystemChecks.{Checks, ConsoleWindow};
+
+const i32 LONG_MILLIS = 60000;
+
+/// What a listener refuses, in a word.
+string refusal(Vector<Signal>? signals) {
+	try {
+		SignalListener listener = SignalListener(signals);
+		listener.close();
+		return "nothing";
+	} catch (StateError e) {
+		return "another is open";
+	} catch (InvalidArgumentError e) {
+		return "not that signal";
+	}
+}
+
+/// Asks itself to end, first with a listener, then without one.
+public i32 signalChild(string own) {
+	takeOwnConsole();
+	SignalListener signals = SignalListener();
+	try {
+		Signal sent = askOneselfToEnd();
+		Console.print(signals.next(timeoutMs = LONG_MILLIS) == sent ? "asked" : "nothing came");
+		i64 began = Clock.monotonicMillis();
+		Signal? second = signals.next(timeoutMs = 50);
+		Console.print(second == null && Clock.monotonicMillis() - began >= 50 ? "once" : "again, or too early");
+		Console.print(refusal(null));
+		// A program that this one starts gets its signals as ever.
+		ChildProcess below = Process.spawn(own, ["sleep", f"{LONG_MILLIS}"]);
+		try {
+			below.kill(Signal.SIGTERM);
+			Console.print(below.wait());
+		} finally {
+			below.close();
+		}
+	} finally {
+		signals.close();
+	}
+	Console.print(refusal([Signal.SIGKILL]));
+	Console.print(refusal([Signal.SIGTERM]));
+	ConsoleOutput.flush();
+	askOneselfToEnd();
+	Clock.sleepMillis(i64(LONG_MILLIS));
+	Console.print("still there");
+	return 0;
+}
+
+/// Asks itself to end, and has time for what it does then.
+public i32 endRequestChild() {
+	takeOwnConsole();
+	Console.print(EndRequest.send() ? "nobody listens" : "quiet");
+	Vector<string> said = [];
+	EndRequest.handle(() => {
+		said.push("asked");
+	});
+	askOneselfToEnd();
+	i64 end = Clock.monotonicMillis() + i64(LONG_MILLIS);
+	while (said.isEmpty && Clock.monotonicMillis() < end) {
+		MainThread.waitForValues(100000000);
+	}
+	Console.print(EndRequest.send() ? "heard" : "nobody listens");
+	MainThread.waitForValues(100000000);
+	Console.print(said.length);
+	return 7;
+}
+
+public void checkSignals(Checks check, string own) {
+	ProcessOutput asked = Process.run(own, ["endRequest"], timeoutMs = LONG_MILLIS * 5);
+	string told = asked.stdout.replace("\r", "").trim().replace("\n", ", ");
+	check.that(told == "quiet, heard, 1" && asked.exitCode == 7, f"a request to end: {told}, {asked.exitCode} {asked.stderr}");
+	ProcessOutput child = Process.run(own, ["signals"], timeoutMs = LONG_MILLIS * 5);
+	string got = child.stdout.replace("\r", "").trim().replace("\n", ", ");
+	check.that(got == "asked, once, another is open, 143, not that signal, nothing", f"signals: {got} {child.stderr}");
+	check.that(!child.isSuccess, "without a listener, the request ends the program");
+}

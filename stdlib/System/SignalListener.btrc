@@ -1,0 +1,84 @@
+//! SignalListener: the signals that would end this program, for the program to act on.
+
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Time.{Clock, Duration};
+import Library.System.Signal;
+import Library.System.SignalBackend;
+
+/// Tells this program of signals, so that it can end what it has started and save what it holds before it ends itself.
+///
+/// While a listener is open, its signals no longer do what the system does by itself, which for most is to end the program. They wait
+/// until `next` returns them, and each kind waits at most once. A program that this one starts isn't affected: a signal ends it as
+/// ever. A signal that was turned off before this program began, as `nohup` does with `SIGHUP`, stays off.
+///
+/// Without `signals` a listener takes Ctrl-C (`SIGINT`), the request to end (`SIGTERM`) and the end of the terminal (`SIGHUP`).
+///
+/// ```btrc
+/// import Library.System.{Process, Signal, SignalListener};
+///
+/// void main() {
+/// 	SignalListener signals = SignalListener([Signal.SIGTERM]);
+/// 	try {
+/// 		Process.run("kill", [f"{Process.pid()}"]);
+/// 		Console.print(signals.next() == Signal.SIGTERM); // => true
+/// 		Console.print(signals.next(timeoutMs = 10) == null); // => true
+/// 	} finally {
+/// 		signals.close();
+/// 	}
+/// }
+/// ```
+///
+/// Windows has no signals, but its console tells a program of much the same: Ctrl-C and Ctrl-Break come as `SIGINT`, a closed window as
+/// `SIGHUP`, and the end of the session as `SIGTERM`. After the last two, Windows ends the program when the listener is closed, and after
+/// five seconds at the latest. A program that gets another console, with `AllocConsole` or `AttachConsole`, makes its listener after that,
+/// because Windows then forgets the one before. WebAssembly has nothing of the kind, so there this throws `ErrorKind.Unsupported`.
+public class SignalListener {
+	@closes private const PlatformSignalListener inner;
+	private const Atomic<bool> closed = Atomic<bool>(false);
+
+	/// Throws an `InvalidArgumentError` for a signal that no program can take (`SIGKILL` and `SIGSTOP`), and for one that tells of a
+	/// mistake that the program has just made, such as `SIGSEGV`. Throws a `StateError` as long as another listener is open, and on Linux
+	/// and Android once the program has a second thread. So make it at the start of `main`.
+	public SignalListener(Vector<Signal>? signals = null) {
+		u32 ignored = ignoredSignals();
+		Vector<Signal> taken = [];
+		for each in signals || [Signal.SIGINT, Signal.SIGTERM, Signal.SIGHUP] {
+			SignalFacts facts = signalFacts(each);
+			if (!facts.isTakeable) {
+				throw InvalidArgumentError(f"no program can wait for {each}");
+			}
+			if (!facts.isEnd || (ignored >> u32(hostSignalNumber(each)) & 1) == 0) {
+				taken.push(each);
+			}
+		}
+		ListenedSignals.take(taken);
+		try {
+			self.inner = PlatformSignalListener(taken);
+		} catch (IError e) {
+			ListenedSignals.leave();
+			throw e;
+		}
+	}
+
+	~SignalListener() {
+		self.close();
+	}
+
+	/// Waits for the next signal, for up to `timeoutMs` milliseconds if that is given. Returns `null` if none has come until then. Another
+	/// thread can do this than the one that made the listener, but only one at a time.
+	@send public Signal? next(i32? timeoutMs = null) {
+		if (self.closed.get()) {
+			throw StateError("this SignalListener is closed");
+		}
+		return self.inner.next(timeoutMs == null ? null : Clock.monotonicNanos() + i64(Math.max(0, timeoutMs)) * NANOS_PER_MILLI);
+	}
+
+	/// From now on the signals do again what they did before. On Linux and Android that holds for the thread that calls this, and one such
+	/// thread is enough for a signal to end the program. Safe to call more than once, but not while another thread waits in `next`.
+	@closes @noThrow @send public void close() {
+		self.inner.close();
+		if (self.closed.trySet(false, true)) {
+			ListenedSignals.leave();
+		}
+	}
+}

@@ -47,9 +47,8 @@ public class D3D12Backend implements IGPUBackend {
 		self.adapterInfo = gpu.info;
 		self.limits = gpu.limits;
 		GPUResourceTable table = GPUResourceTable();
-		// Filtering one mip level into the next takes a shader, and Direct3D compiles constants into a shader. A view of
-		// a multisampled array would need another kind of table.
-		table.features.mipmaps = false;
+		table.loss.reader = gpu;
+		// Direct3D compiles constants into a shader. A view of a multisampled array would need another kind of table.
 		table.features.stencilReferencePerFace = false;
 		table.features.sampledMultisampledArrays = false;
 		table.features.specializationConstants = false;
@@ -72,6 +71,14 @@ public class D3D12Backend implements IGPUBackend {
 	public GPUAdapterInfo adapterInfo { get; private set; }
 	@inline @realtime public bool isClosed { get => self.objects == null; }
 	@realtime public GPUCounts executed { get; private set; } = GPUCounts();
+	@realtime public GPUCounts added {
+		get {
+			D3D12Objects? d3d = self.objects;
+			return self.ownWork + GPUCounts(copies = d3d == null ? 0 : d3d.submits.addedCopies);
+		}
+	}
+	// The zeros for new textures, and once it's closed the copies too.
+	GPUCounts ownWork = GPUCounts();
 
 	private D3D12Objects live() {
 		D3D12Objects? open = self.objects;
@@ -151,6 +158,7 @@ public class D3D12Backend implements IGPUBackend {
 			d3d.submits.sync.nextCommand();
 			d3d.encoder.copy.bufferToBuffer(d3d.submits.recording, buf, at, staging, 0, dst.length);
 			d3d.submits.submit(slot, 0);
+			d3d.submits.addedCopies += 1;
 		} catch (IError err) {
 			d3d.submits.abandon();
 			throw err;
@@ -201,9 +209,9 @@ public class D3D12Backend implements IGPUBackend {
 		// The stencil is a plane of its own. It goes behind the depth, at an offset that Direct3D 12 can copy to.
 		bool both = tex.planes > 1;
 		i64 rowBytes = width * d3d12CopyTexelBytes(tex.format, 0);
-		i64 pitch = d3d12AlignUp(rowBytes, D3D12_ROW_PITCH_ALIGNMENT);
-		i64 stencilPitch = d3d12AlignUp(width, D3D12_ROW_PITCH_ALIGNMENT);
-		i64 stencilAt = d3d12AlignUp(pitch * height, D3D12_PLACEMENT_ALIGNMENT);
+		i64 pitch = Math.alignUp(rowBytes, D3D12_ROW_PITCH_ALIGNMENT);
+		i64 stencilPitch = Math.alignUp(width, D3D12_ROW_PITCH_ALIGNMENT);
+		i64 stencilAt = Math.alignUp(pitch * height, D3D12_PLACEMENT_ALIGNMENT);
 		D3D12BufferEntry staging = self.readbackOf(d3d, both ? stencilAt + stencilPitch * height : pitch * height);
 		TextureRegion whole = TextureRegion(textureId, 0, 0, i32(width), i32(height), mipLevel, layer);
 		D3D12SubmitSlot slot = d3d.submits.begin();
@@ -215,6 +223,7 @@ public class D3D12Backend implements IGPUBackend {
 				d3d.encoder.copy.textureToBuffer(d3d.submits.recording, tex, 1, whole, staging, ownRows(stencilPitch, stencilAt));
 			}
 			d3d.submits.submit(slot, 0);
+			d3d.submits.addedCopies += both ? 2 : 1;
 		} catch (IError err) {
 			d3d.submits.abandon();
 			throw err;
@@ -262,7 +271,7 @@ public class D3D12Backend implements IGPUBackend {
 		D3D12_SAMPLER_DESC described = describeD3D12Sampler(desc);
 		i32 index = d3d.heaps.samplers.take();
 		ID3D12Device_CreateSampler(d3d.gpu.device, described, d3d.heaps.samplers.at(index));
-		Handle<GPUSampler> id = self.resources.addSampler();
+		Handle<GPUSampler> id = self.resources.addSampler(desc);
 		d3d.entries.samplers[id] = index;
 		return id;
 	}
@@ -339,17 +348,19 @@ public class D3D12Backend implements IGPUBackend {
 
 	/// The submission also puts the back buffer of `frame` in the state for presenting, so `present` has nothing left
 	/// to submit.
-	public void submitCommandBuffer(GPUCommandBuffer cmdBuf, i64 fenceTicket, SwapchainFrame? frame) {
+	public void submitCommandBuffer(GPUCommandBuffer cmdBuf, i64 fenceTicket, SwapchainFrame? frame, GPUCommandBuffer? zeros) {
 		D3D12Objects d3d = self.live();
 		D3D12SwapchainState? target = frame == null ? null : d3d.entries.swapchains[frame.textureId];
 		D3D12SubmitSlot slot = d3d.submits.begin();
 		try {
-			GPUCounts counts = d3d.encoder.encode(slot, d3d.submits.recording, cmdBuf);
+			GPUCounts filling = zeros == null ? GPUCounts() : d3d.encoder.encode(slot, d3d.submits.recording, zeros);
+			GPUCounts counts = d3d.encoder.encode(slot, d3d.submits.recording, cmdBuf, isMore = zeros != null);
 			if (target != null && frame != null) {
 				target.recordHandover(d3d.submits.recording, frame);
 			}
 			d3d.submits.submit(slot, fenceTicket);
 			self.executed += counts;
+			self.ownWork += filling;
 		} catch (IError err) {
 			d3d.submits.abandon();
 			throw err;
@@ -389,14 +400,13 @@ public class D3D12Backend implements IGPUBackend {
 			return;
 		}
 		// Swapchains first: they still need the queue.
-		for (i64 slot = 0; slot < d3d.entries.swapchains.slotCount; slot += 1) {
-			d3d.entries.swapchains.valueAt(slot)?.close();
+		for swapchain in d3d.entries.swapchains.slots {
+			swapchain?.close();
 		}
 		d3d.submits.waitForEnd(presents = false);
 		try {
 			d3d.submits.leaveOpen();
-			for (i64 slot = 0; slot < d3d.entries.buffers.slotCount; slot += 1) {
-				D3D12BufferEntry? entry = d3d.entries.buffers.valueAt(slot);
+			for entry in d3d.entries.buffers.slots {
 				OpenRanges? open = entry == null ? null : entry.ranges;
 				if (entry != null && open != null) {
 					open.left = D3D12LeftMemory(entry.placed);
@@ -404,7 +414,9 @@ public class D3D12Backend implements IGPUBackend {
 			}
 		} catch (IError ignored) {}
 		self.lastTicket = d3d.submits.finishedTicket;
+		self.ownWork = self.added;
 		self.readback = null;
+		self.resources.loss.reader = null;
 		self.objects = null;
 	}
 }

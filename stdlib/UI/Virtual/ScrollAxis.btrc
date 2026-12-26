@@ -1,0 +1,96 @@
+//! ScrollAxis: one direction of a system's scroll view whose content can be longer than the system can scroll.
+
+/// How far the document may be from where its scroll bar should be, before it is moved there.
+const f64 MOST_DRIFT = 1000.0;
+
+/// Keeps a document of at most `limit` points over a content of any length. A scroll moves the content as far as the document,
+/// so it follows the finger. Only when the scroll bar is dragged far does the content move more than that.
+///
+/// The first and the last quarter of the document are at the ends of the content, point for point. The part between them
+/// stands for the rest. There the document is moved to its proper place now and then, and what it shows stays.
+///
+/// ```btrc
+/// import Library.UI.Virtual.ScrollAxis;
+///
+/// void main() {
+/// 	ScrollAxis rows = ScrollAxis(1100.0);
+/// 	rows.resize(100000.0, 100.0);
+/// 	Console.print(rows.show(49950.0)); // => 500
+/// 	Console.print(rows.follow(510.0)); // => 49960
+/// }
+/// ```
+public class ScrollAxis {
+	private const f64 limit;
+	/// How long the content is, and how much of it is seen.
+	public f64 content { get; private set; } = 0.0;
+	private f64 seen = 0.0;
+	/// Where the document is scrolled to, as the system said it last, or where it has to be scrolled to.
+	public f64 document { get; private set; } = 0.0;
+	/// Where the content is scrolled to.
+	public f64 shown { get; private set; } = 0.0;
+	/// What point of the content is at the start of the document.
+	public f64 start { get; private set; } = 0.0;
+
+	public ScrollAxis(f64 limit) {
+		self.limit = limit;
+	}
+
+	/// How long the document has to be.
+	public f64 length { get => Math.max(self.seen, Math.min(self.content, self.limit)); }
+
+	private f64 lastDocument { get => self.length - self.seen; }
+	private f64 lastContent { get => Math.max(0.0, self.content - self.seen); }
+
+	/// Says how long the content is, and how much of it is seen. False if that is nothing new.
+	public bool resize(f64 content, f64 seen) {
+		if (content == self.content && seen == self.seen) {
+			return false;
+		}
+		self.content = content;
+		self.seen = seen;
+		return true;
+	}
+
+	/// Where `place` is that lies between the ends of a line of length `last`, on one of length `other`. A quarter of the
+	/// document at each end has the same length on both.
+	private f64 across(f64 place, f64 last, f64 other) {
+		f64 same = self.lastDocument / 4.0;
+		if (last == other || place <= same) {
+			return place;
+		}
+		if (place >= last - same) {
+			return other - (last - place);
+		}
+		return same + (place - same) / (last - 2.0 * same) * (other - 2.0 * same);
+	}
+
+	/// Shows the content from `place` on, and returns where the document has to be scrolled to.
+	public f64 show(f64 place) {
+		self.shown = place;
+		self.document = self.across(place, self.lastContent, self.lastDocument);
+		self.start = place - self.document;
+		return self.document;
+	}
+
+	/// Follows the system, which has scrolled the document to `now`, and returns where the content is now. After that,
+	/// `document` is another place than `now` if the document has to be moved.
+	public f64 follow(f64 now) {
+		// The scroll bar was dragged, or something else went far.
+		bool isFar = Math.abs(now - self.document) > self.seen;
+		f64 place = isFar ? self.across(now, self.lastDocument, self.lastContent) : now + self.start;
+		self.document = now;
+		// A document that is pulled over its end still shows the end.
+		self.shown = Math.clamp(place, 0.0, self.lastContent);
+		if (isFar) {
+			self.start = self.shown - now;
+		}
+		f64 proper = self.across(self.shown, self.lastContent, self.lastDocument);
+		f64 same = self.lastDocument / 4.0;
+		bool isAtEnd = proper <= same || proper >= self.lastDocument - same;
+		f64 drift = Math.abs(self.shown - self.start - proper);
+		if (drift > (isAtEnd ? 0.5 : MOST_DRIFT)) {
+			self.show(self.shown);
+		}
+		return self.shown;
+	}
+}

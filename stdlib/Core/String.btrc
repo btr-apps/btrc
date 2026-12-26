@@ -21,13 +21,14 @@ const u64 I64_MIN_MAGNITUDE = 9223372036854775808;
 
 /// Text: an immutable sequence of UTF-8 bytes. They are in the same block of memory as the string, so making one takes
 /// one allocation. A literal is in static storage and takes none, and a slice shares the bytes of the string it is from.
+/// Behind the bytes of each string that is no slice stands a 0, so C can read it where it is.
 ///
 /// A string is UTF-8 unless it was cut inside a character by `slice`, built byte by byte with `StringBuilder.appendByte`,
 /// or kept as the system has it by `fromSystemBytes`; each part of it that is no character then counts as one. Comparing,
 /// searching, joining and printing go by the bytes and pass them on as they are. `split("")`, `Regex`, `Unicode` and
 /// `UTF8` go by characters. `JSON.stringify`, `TOML.stringify` and the changes of case and form in `Unicode` write U+FFFD
 /// for such a part, and `JSON.parse` and `TOML.parse` refuse it.
-public class string implements IFormattable, IHashable {
+public class string implements IFormattable, IHashable, IStoragePin {
 	string? whole;
 	Address<u8> start;
 	i64 bytes;
@@ -43,9 +44,10 @@ public class string implements IFormattable, IHashable {
 		return string(null, start, length);
 	}
 
-	/// A string with room for `length` bytes, which the caller writes before anyone else sees it. With none it is a constant.
+	/// A string with room for `length` bytes and the 0 behind them, which the caller writes before anyone else sees it. With none
+	/// it is a constant.
 	static string withRoom(i64 length) {
-		string? made = Memory.allocateObject<string, u8>(length);
+		string? made = Memory.allocateObject<string, u8>(length > 0 && length < I64_MAX ? length + 1 : length);
 		if (made == null) {
 			throw OutOfMemory(length);
 		}
@@ -98,13 +100,65 @@ public class string implements IFormattable, IHashable {
 		}
 	}
 
-	/// Copies this string's bytes into a fresh zero-terminated `MemoryRange<u8>`, as C takes text. Throws
-	/// `NULError` if one of them is a NUL: bytes with a NUL inside go to C as a `MemoryRange<u8>`.
+	/// This text with a 0 behind its bytes, as C takes text: the string itself if one stands there, as it does behind each string
+	/// but a slice that ends before the end, and otherwise a copy. With `isOwn` it's always a copy, for a function that can write
+	/// into it. Throws `NULError` if one of the bytes is a NUL: bytes with a NUL inside go to C as a `MemoryRange<u8>`.
+	@ui public string nullTerminated(bool isOwn = false) {
+		self.requireNoNUL();
+		if (!isOwn && self.bytes == 0) {
+			return "";
+		}
+		if (!isOwn && Memory.read(self.start, self.bytes) == 0) {
+			return self;
+		}
+		string copy = string.withRoom(Math.max(1, self.bytes));
+		self.copyInto(copy.start, 0);
+		copy.endAt(self.bytes);
+		return copy;
+	}
+
+	/// The same bytes as C gets them for one call: where they are, or in `room` if they fit its `count` bytes and are a slice's or
+	/// go to a function that can write into them, and a copy otherwise. In `room` the range is valid as long as that is. Without
+	/// `isOwn` it's only to read, since the memory can be the string's.
+	@ui public MemoryRange<u8> nullTerminatedIn(Address<u8> room, i64 count, bool isOwn = false) {
+		if (self.bytes >= count || !isOwn && self.bytes > 0 && Memory.read(self.start, self.bytes) == 0) {
+			string text = self.nullTerminated(isOwn);
+			return MemoryRange<u8>(text, text.start, text.bytes + 1);
+		}
+		self.requireNoNUL();
+		self.copyInto(room, 0);
+		Memory.initialize(room, self.bytes, 0);
+		return MemoryRange<u8>(null, room, self.bytes + 1);
+	}
+
+	/// This text in UTF-16 with a 0 behind it, as Windows takes text for one call: in `room`, if it surely fits its `count` units, and
+	/// in new memory otherwise. In `room` the range is valid as long as that is. See `UTF8.writeUTF16`.
+	@ui public MemoryRange<u16> utf16In(Address<u16> room, i64 count) {
+		MemoryRange<u16> units = self.bytes < count ? MemoryRange<u16>(null, room, count) : MemoryRange.allocate<u16>(self.bytes + 1);
+		return units.sliceTo(UTF8.writeUTF16(self, units) + 1);
+	}
+
+	/// Copies this string's bytes into a fresh zero-terminated `MemoryRange<u8>`. Throws `NULError` if one of them is a NUL.
 	@ui public MemoryRange<u8> toNullTerminatedBytes() {
 		self.requireNoNUL();
 		Storage<u8> storage = Storage.zeroed<u8>(self.bytes + 1);
 		self.copyInto(storage.start, 0);
 		return MemoryRange<u8>(storage, storage.start, self.bytes + 1);
+	}
+
+	/// The bytes are this string's, so nobody can take its memory over.
+	@realtime @send public u64 backingStartAddress() {
+		return 0;
+	}
+
+	@realtime @send public i64 backingByteCapacity() {
+		return 0;
+	}
+
+	/// Ends the text after `count` bytes, which fit the room that it was made with.
+	@noThrow void endAt(i64 count) {
+		self.bytes = count;
+		Memory.initialize(self.start, count, 0);
 	}
 
 	/// Copies this string's UTF-8 bytes into a fresh `MemoryRange<u8>` (not null-terminated).
@@ -219,29 +273,13 @@ public class string implements IFormattable, IHashable {
 
 	/// Whether this string starts with `prefix`.
 	@noThrow public bool startsWith(string prefix) {
-		if (prefix.bytes > self.bytes) {
-			return false;
-		}
-		for (i64 i = 0; i < prefix.bytes; i += 1) {
-			if (Memory.read(self.start, i) != Memory.read(prefix.start, i)) {
-				return false;
-			}
-		}
-		return true;
+		return prefix.bytes <= self.bytes && TextSearch.areSame(self.start, prefix.start, prefix.bytes);
 	}
 
 	/// Whether this string ends with `suffix`.
 	@noThrow public bool endsWith(string suffix) {
-		if (suffix.bytes > self.bytes) {
-			return false;
-		}
-		i64 off = self.bytes - suffix.bytes;
-		for (i64 i = 0; i < suffix.bytes; i += 1) {
-			if (Memory.read(self.start, off + i) != Memory.read(suffix.start, i)) {
-				return false;
-			}
-		}
-		return true;
+		i64 before = self.bytes - suffix.bytes;
+		return before >= 0 && TextSearch.areSame(Memory.offset(self.start, before), suffix.start, suffix.bytes);
 	}
 
 	/// First byte offset of `needle` at or after `from`, or `-1` if absent.
@@ -504,27 +542,12 @@ public class string implements IFormattable, IHashable {
 
 	/// Whether the bytes are those of another string of the same length.
 	@noThrow private bool sameBytes(string other) {
-		if (@addressInt(self.start) == @addressInt(other.start)) {
-			return true;
-		}
-		for (i64 index = 0; index < self.bytes; index += 1) {
-			if (Memory.read(self.start, index) != Memory.read(other.start, index)) {
-				return false;
-			}
-		}
-		return true;
+		return @addressInt(self.start) == @addressInt(other.start) || TextSearch.areSame(self.start, other.start, self.bytes);
 	}
 
 	/// Lexicographic ordering by UTF-8 bytes.
 	@noThrow public bool operator <(string other) {
-		i64 limit = Math.min(self.bytes, other.bytes);
-		for (i64 index = 0; index < limit; index += 1) {
-			u8 left = Memory.read(self.start, index);
-			u8 right = Memory.read(other.start, index);
-			if (left != right) {
-				return left < right;
-			}
-		}
-		return self.bytes < other.bytes;
+		i64 order = TextSearch.order(self.start, other.start, Math.min(self.bytes, other.bytes));
+		return order == 0 ? self.bytes < other.bytes : order < 0;
 	}
 }

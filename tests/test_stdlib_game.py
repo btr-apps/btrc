@@ -14,8 +14,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
+import real_headers  # noqa: E402
 from btrc.build import build  # noqa: E402
-from test_stdlib_gpu_xplat import cross_target_sdkroot  # noqa: E402
 from manifests import manifest  # noqa: E402
 from test_build import run_program  # noqa: E402
 
@@ -134,7 +134,7 @@ void main() {
         lines = _run_game_prog("""import Library.Core.Error;
 import Library.Core.Math;
 import Library.Core.MemoryRange;
-import Library.Geometry.{Bounds, Quaternion, Transform, Vectors};
+import Library.Geometry.{Bounds, Quaternion, Transform};
 import Library.Game.SpatialHash2D;
 
 @realtime Quaternion rtComposeQuat(f32x3 axis, f32 angle) {
@@ -248,7 +248,7 @@ import Library.Core.Math;
 import Library.Geometry.{Camera2D, Camera3D, Frustum};
 import Library.Game.Collider;
 import Library.Geometry.Camera3D;
-import Library.Geometry.{Bounds, Quaternion, Transform, Vectors};
+import Library.Geometry.{Bounds, Quaternion, Transform};
 
 void main() {
 	// 1. Camera2D pan, zoom, rotation, world bounds clamping, screen<->world round-trip, throwing setter validation.
@@ -270,7 +270,7 @@ void main() {
 	ovCam.position = f32x2(3.0e38, 0.0);
 	bool panOvErr = false;
 	try { ovCam.pan(f32x2(3.0e38, 0.0)); } catch (InvalidArgumentError e) { panOvErr = true; }
-	bool c2Ok = clampOk && c2SetterErrs && panOvErr && isFiniteVec2(ovCam.position)
+	bool c2Ok = clampOk && c2SetterErrs && panOvErr && Math.isFiniteVec2(ovCam.position)
 		&& Math.abs(f64(backWorld.x - sampleWorld.x)) < 1e-3
 		&& Math.abs(f64(backWorld.y - sampleWorld.y)) < 1e-3;
 
@@ -399,7 +399,7 @@ import Library.Core.MemoryRange;
 import Library.Game.ComponentStore;
 import Library.Game.Collider;
 import Library.Geometry.Camera3D;
-import Library.Geometry.{Bounds, Quaternion, Transform, Vectors};
+import Library.Geometry.{Bounds, Quaternion, Transform};
 import Library.Core.Collections.Handle;
 import Library.Game.Scene;
 
@@ -515,7 +515,7 @@ void main() {
         lines = _run_game_prog("""import Library.Core.Math;
 import Library.Core.MemoryRange;
 import Library.Geometry.{Camera2D, Camera3D, Frustum};
-import Library.Geometry.{Bounds, Quaternion, Transform, Vectors};
+import Library.Geometry.{Bounds, Quaternion, Transform};
 import Library.Game.Tilemap;
 
 void main() {
@@ -663,7 +663,7 @@ import Library.Game.Collider;
 import Library.Geometry.Camera3D;
 import Library.Game.FixedTimestepClock;
 import Library.Game.InputMap;
-import Library.Geometry.{Bounds, Quaternion, Transform, Vectors};
+import Library.Geometry.{Bounds, Quaternion, Transform};
 import Library.Core.Collections.Handle;
 import Library.Game.Scene;
 import Library.Game.SceneRenderer;
@@ -878,7 +878,7 @@ void main() {
             game_copy = td / "GameCopy"
             shutil.copytree(ROOT / "stdlib" / "Game", game_copy, ignore=shutil.ignore_patterns("build"))
             for tgt in (("macos", "ios", "ipados") if sys.platform == "darwin" else ()) + ("linux", "android", "windows", "web"):
-                with self.subTest(target=tgt), cross_target_sdkroot(tgt, td):
+                with self.subTest(target=tgt), real_headers.for_target(tgt, self):
                     res = build(game_copy, td / f"store_{tgt}", target=tgt, jobs=2, check_only=True)
                     self.assertEqual(res.diagnostics, [], f"Library.Game check_only failed on target={tgt}: {res.diagnostics}")
             self.assertFalse((game_copy / "build").exists())

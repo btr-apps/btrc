@@ -1,0 +1,63 @@
+//! Spring: how something gets to where it has to be: fast at first, and then slower.
+
+/// A spring, by what a person sees of it.
+///
+/// ```btrc
+/// import Library.UI.Motion.Spring;
+///
+/// void main() {
+/// 	// 100 points are left at the start, and a spring without bounce never goes past the end.
+/// 	SpringStep step = Spring.Quick.step(0.1);
+/// 	Console.print(f"{step.away(100.0, 0.0) > 0.0} {step.away(100.0, 0.0) < 50.0}");
+/// 	// Output: true true
+/// }
+/// ```
+public struct Spring {
+	/// About how long the way takes, in seconds, however long the way is.
+	public const f64 seconds;
+	/// How far it goes past the end before it comes back: 0 is not at all, and just below 1 is again and again.
+	public const f64 bounce;
+
+	/// For what answers a person at once, such as a panel that a click opens.
+	public static const Spring Quick = Spring(0.3, 0.0);
+	/// For something large, or something that a person only sees happen.
+	public static const Spring Gentle = Spring(0.5, 0.0);
+	/// Goes a little past the end and comes back.
+	public static const Spring Bouncy = Spring(0.4, 0.3);
+
+	/// Whether something comes to rest on it.
+	bool isUsable { get => Math.isFinite(self.seconds) && self.seconds > 0.0 && self.bounce >= 0.0 && self.bounce < 1.0; }
+
+	/// How fast it swings, in radians a second.
+	@realtime f64 frequency { get => 2.0 * Math.pi() / self.seconds; }
+
+	/// What `time` seconds do to all that moves on this spring. It's exact for any time, so the way is the same on every display.
+	@realtime public SpringStep step(f64 time) {
+		f64 natural = self.frequency;
+		f64 ratio = 1.0 - self.bounce;
+		f64 swing = natural * Math.sqrt(Math.max(0.0, 1.0 - ratio * ratio));
+		f64 decay = Math.exp(-ratio * natural * time);
+		f64 cosine = Math.cos(swing * time);
+		// Without a swing, the sine over it is the time.
+		f64 sine = swing > 0.0 ? Math.sin(swing * time) / swing : time;
+		return SpringStep(decay * (cosine + ratio * natural * sine), decay * sine, -decay * natural * natural * sine, decay * (cosine - ratio * natural * sine));
+	}
+}
+
+/// What a time does to anything that moves on one spring: where it is and how fast after that, from both before.
+public struct SpringStep {
+	const f64 kept;
+	const f64 carried;
+	const f64 pulled;
+	const f64 slowed;
+
+	/// How far something is from its end after the time, when it was so far away and moved with `speed`.
+	@inline @realtime public f64 away(f64 away, f64 speed) {
+		return self.kept * away + self.carried * speed;
+	}
+
+	/// How fast it is then, by the second.
+	@inline @realtime public f64 speed(f64 away, f64 speed) {
+		return self.pulled * away + self.slowed * speed;
+	}
+}

@@ -1,0 +1,24 @@
+//! The signals of a child on Linux.
+
+import Library.System.ChildSignals;
+import Library.System.RawSpawn;
+import Library.System.Signal;
+
+/// Makes a child hold back every signal, for as long as it runs. Returns the flag for `attributes`.
+i16 holdAllSignals(posix_spawnattr_t attributes) {
+	sigset_t all = sigset_t();
+	sigfillset(all);
+	posix_spawnattr_setsigmask(attributes, all);
+	return i16(POSIX_SPAWN_SETSIGMASK());
+}
+
+/// Gives a child its signals back, if this thread holds any back for its listener. Returns the flag for `attributes`.
+i16 childSignals(posix_spawnattr_t attributes) {
+	if (ListenedSignals.bits() == 0) {
+		return 0;
+	}
+	sigset_t held = sigset_t();
+	readChildMask(held);
+	posix_spawnattr_setsigmask(attributes, held);
+	return i16(POSIX_SPAWN_SETSIGMASK());
+}

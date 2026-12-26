@@ -29,6 +29,7 @@ STORE = Path("/nix/store")
 # The folders of zig's headers that together are one system's.
 LINUX_PARTS = {"x86_64": ("x86_64-linux-musl", "generic-musl", "x86-linux-any", "any-linux-any"),
                "aarch64": ("aarch64-linux-musl", "generic-musl", "aarch64-linux-any", "any-linux-any")}
+WASI_PARTS = ("wasm-wasi-musl", "generic-musl")
 PROCESSORS = ("x86_64", "aarch64")
 APPLE = ("macos", "ios", "ipados")
 # Whether programs for Windows run on Windows itself: here, or in the guest that a `wine` first on PATH stands for.
@@ -104,8 +105,14 @@ def run_windows(test: unittest.TestCase, program: Path, folder: Path, seconds: i
                    "WINEDLLOVERRIDES": "winemenubuilder.exe=d;mscoree=d;mshtml=d"}
     # A run that is ended leaves the processes behind that Wine started for it.
     test.addCleanup(subprocess.run, [Path(runner).with_name("wineserver"), "-k"], env=environment, timeout=60, check=False)
-    return subprocess.run([runner, program], cwd=folder, env=environment, capture_output=True, encoding="utf-8", errors="replace",
-                          timeout=seconds)
+    # Into files: one of those processes can go on for good, and would hold the end of a pipe.
+    code = None
+    with (home / "output").open("wb") as output, (home / "errors").open("wb") as errors, contextlib.suppress(subprocess.TimeoutExpired):
+        code = subprocess.run([runner, program], cwd=folder, env=environment, stdout=output, stderr=errors, timeout=seconds).returncode
+    said = [(home / name).read_text(encoding="utf-8", errors="replace") for name in ("output", "errors")]
+    if code is None:
+        test.fail("\n".join((f"{program.name} doesn't end within {seconds} s. It has said:", *said)))
+    return subprocess.CompletedProcess([runner, program], code, *said)
 
 
 @functools.cache
@@ -194,6 +201,7 @@ def _find(target: str, test: unittest.TestCase, root: Path, processor: str) -> S
         return System(test, root, processor,
                       [str(program), "cc", "-target", f"{processor}-linux-musl", "-D_GNU_SOURCE", "-pthread"])
     if target == "web":
+        _together(WASI_PARTS, headers, root)
         return System(test, root, "wasm32", [str(program), "cc", "-target", "wasm32-wasi-musl"])
     if target in APPLE:  # only to read: these are the C library's headers, without frameworks
         (root / "usr").mkdir()
@@ -223,6 +231,6 @@ def system(target: str, test: unittest.TestCase, processor: str = "x86_64"):
 
 
 def for_target(target: str, test: unittest.TestCase):
-    """What a loop over several targets needs for `target`: the headers of Windows, and of Apple's systems where this isn't a Mac."""
-    needed = target == "windows" or target in APPLE and sys.platform != "darwin"
-    return system(target, test) if needed else contextlib.nullcontext()
+    """What a loop over several targets needs for `target`: the headers of each system but this computer's."""
+    here = target in APPLE if sys.platform == "darwin" else target == "linux"
+    return contextlib.nullcontext() if here else system(target, test)

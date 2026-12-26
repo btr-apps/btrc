@@ -1,0 +1,202 @@
+//! D3D12Mipmaps: makes the smaller mip levels of a texture. Direct3D 12 has no command for that, so they are drawn: each
+//! texel is a linear sample of the level above at its own center, as `vkCmdBlitImage` takes it.
+
+import Library.Core.Collections.Handle;
+import Library.Core.GPU.GPUArguments;
+import Library.GPU.CommandEncoder;
+import Library.GPU.D3D12Copies;
+import Library.GPU.D3D12Frames;
+import Library.GPU.D3D12Helpers;
+import Library.GPU.D3D12Pipelines;
+import Library.GPU.D3D12Resources;
+import Library.GPU.D3D12Tables;
+import Library.GPU.Device;
+import Library.GPU.FormatMath;
+import Library.GPU.Format;
+import Library.GPU.PipelineDesc;
+import Library.GPU.RawD3D12;
+import Library.GPU.RenderPassDesc;
+import Library.GPU.ResourceTable;
+import Library.GPU.Settings;
+import Library.GPU.ShaderCalls;
+
+/// A corner of the triangle that covers a mip level.
+struct MipCorner {
+	@position f32x4 position;
+	f32x2 at;
+	// The layer, or the slice of a 3D texture.
+	u32 slice;
+}
+
+@gpu(vertex) MipCorner mipCorner() {
+	u32 vertex = GPU.vertexIndex();
+	f32x2 at = f32x2(vertex == 1 ? f32(2.0) : f32(0.0), vertex == 2 ? f32(2.0) : f32(0.0));
+	return MipCorner(f32x4(at.x * 2.0 - 1.0, 1.0 - at.y * 2.0, 0.0, 1.0), at, GPU.instanceIndex());
+}
+
+/// A texel of a layer. `above` has only the level above.
+@gpu(pixel) f32x4 mipOfLayer(MipCorner corner, Texture2DArray<f32> above, Sampler smooth) {
+	return sampleLevel(above, smooth, corner.at, corner.slice, 0.0);
+}
+
+/// A texel of a slice of a 3D texture, which has half as many of them as the level above, and at least one.
+@gpu(pixel) f32x4 mipOfSlice(MipCorner corner, Texture3D<f32> above, Sampler smooth) {
+	f32 slices = f32(max(size(above, 0).z / 2, 1));
+	return sampleLevel(above, smooth, f32x3(corner.at.x, corner.at.y, (f32(corner.slice) + 0.5) / slices), 0.0);
+}
+
+/// The pipeline that draws mip levels of one format.
+struct D3D12MipPipeline {
+	const GPUFormat format;
+	const bool isD3;
+	const ID3D12PipelineState pipeline;
+	const D3D12Layout layout;
+}
+
+/// Records the draws. A texture that passes can draw to gets its levels straight away. Any other is drawn elsewhere and
+/// copied, because Direct3D gives a texture that can be drawn to memory of its own, which most textures don't need.
+class D3D12Mipmaps {
+	private ID3D12Device device;
+	private D3D12CPUHeaps heaps;
+	private D3D12SubmitQueue submits;
+	private D3D12CopyEncoder copy;
+	// The layouts of these pipelines alone: the views in their tables have one mip level, which no binding can say.
+	private D3D12LayoutCache layouts = D3D12LayoutCache();
+	private Vector<D3D12MipPipeline> pipelines = [];
+	// Where levels are drawn that have to be copied, one for each format. It grows to the largest level.
+	private Vector<D3D12TextureEntry> canvases = [];
+	private Vector<u64> key = [0, 0];
+	private MemoryRange<D3D12_CPU_DESCRIPTOR_HANDLE> target = MemoryRange.allocate<D3D12_CPU_DESCRIPTOR_HANDLE>(1);
+
+	D3D12Mipmaps(ID3D12Device device, D3D12CPUHeaps heaps, D3D12SubmitQueue submits, D3D12CopyEncoder copy) {
+		self.device = device;
+		self.heaps = heaps;
+		self.submits = submits;
+		self.copy = copy;
+	}
+
+	/// The pipeline for a texture of `format`, compiled at its first use.
+	D3D12MipPipeline pipelineFor(GPUFormat format, bool isD3) {
+		for made in self.pipelines {
+			if (made.format == format && made.isD3 == isD3) {
+				return made;
+			}
+		}
+		// Nothing is passed here: the calls only name the shaders.
+		Handle<GPUTexture> above = Handle<GPUTexture>();
+		Sampler smooth = GPUArguments.sampler(Handle<GPUSampler>());
+		GPUCall color = isD3 ? GPU.call(mipOfSlice, GPUArguments.texture(above), smooth) : GPU.call(mipOfLayer, GPUArguments.texture(above), smooth);
+		RenderPipelineDesc desc = RenderPipelineDesc(compiledShader(GPU.call(mipCorner), GPUBackendKind.D3D12), compiledShader(color, GPUBackendKind.D3D12), [ColorTargetState(format)], label = "mipmaps");
+		D3D12RenderPipelineEntry entry = buildD3D12RenderPipeline(self.device, self.submits, self.layouts, desc, GPUPipelineFacts.ofRender(desc));
+		D3D12MipPipeline made = D3D12MipPipeline(format, isD3, entry.variant(self.device, self.submits, entry.own(D3D12_STRIP_CUT_NONE)), entry.layout);
+		self.pipelines.push(made);
+		return made;
+	}
+
+	/// A texture of `format` with room for `width` by `height` texels, to draw on.
+	private D3D12TextureEntry canvasFor(GPUFormat format, i32 width, i32 height) {
+		i64 at = 0;
+		while (at < self.canvases.length && self.canvases[at].format != format) {
+			at += 1;
+		}
+		D3D12TextureEntry? have = at < self.canvases.length ? self.canvases[at] : null;
+		if (have != null && have.width >= width && have.height >= height) {
+			return have;
+		}
+		GPUTextureDesc desc = GPUTextureDesc(Math.max(width, have.width || 0), Math.max(height, have.height || 0), format, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC);
+		D3D12TextureEntry made = createD3D12Texture(self.submits.gpu.memory, self.heaps, desc, []);
+		if (have == null) {
+			self.canvases.push(made);
+			return made;
+		}
+		// The commands that are being recorded may use it.
+		self.submits.retire(self.submits.nextSerial, have.placed, null);
+		have.release(self.heaps);
+		self.canvases[at] = made;
+		return made;
+	}
+
+	/// Writes the view of level `mipLevel` of a texture, unless it's there, and returns where it is.
+	private D3D12_GPU_DESCRIPTOR_HANDLE viewOf(D3D12ShaderHeap views, D3D12TableSet tables, Handle<GPUTexture> id, D3D12TextureEntry tex, i32 mipLevel) {
+		self.key[0] = id.bits;
+		self.key[1] = u64(mipLevel);
+		i64? at = tables.find(views, self.key);
+		if (at == null) {
+			at = tables.take(views, self.submits.finishedSerial, self.submits.nextSerial);
+			createD3D12LevelView(self.device, tex, mipLevel, views.cpuAt(tables.starts[at]));
+			tables.table.keep(at, self.key);
+		}
+		tables.table.use(at, self.submits.nextSerial);
+		return views.gpuAt(tables.starts[at]);
+	}
+
+	/// Writes the linear sampler, unless it's there, and returns where it is.
+	private D3D12_GPU_DESCRIPTOR_HANDLE samplerIn(D3D12ShaderHeap samplers, D3D12TableSet tables) {
+		self.key[0] = 0;
+		self.key[1] = 0;
+		i64? at = tables.find(samplers, self.key);
+		if (at == null) {
+			at = tables.take(samplers, self.submits.finishedSerial, self.submits.nextSerial);
+			ID3D12Device_CreateSampler(self.device, describeD3D12Sampler(SamplerDesc()), samplers.cpuAt(tables.starts[at]));
+			tables.table.keep(at, self.key);
+		}
+		tables.table.use(at, self.submits.nextSerial);
+		return samplers.gpuAt(tables.starts[at]);
+	}
+
+	/// Sets what the draws of all layers of level `mipLevel` have in common.
+	void prepareLevel(ID3D12GraphicsCommandList cl, D3D12Layout layout, D3D12ShaderHeap views, D3D12ShaderHeap samplers, Handle<GPUTexture> id, D3D12TextureEntry tex, i32 mipLevel) {
+		D3D12_GPU_DESCRIPTOR_HANDLE view = self.viewOf(views, layout.pixel.views, id, tex, mipLevel - 1);
+		D3D12_GPU_DESCRIPTOR_HANDLE sampler = self.samplerIn(samplers, layout.pixel.samplers);
+		ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(cl, layout.pixel.views.parameter, view);
+		ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(cl, layout.pixel.samplers.parameter, sampler);
+		i32 layers = tex.dimension == GPUTextureDimension.D3 ? 1 : tex.arrayLayers;
+		for (i32 layer = 0; layer < layers; layer += 1) {
+			tex.prepareSlice(self.submits.sync, cl, mipLevel - 1, layer, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
+		}
+	}
+
+	/// Draws one layer or slice of level `mipLevel`.
+	void drawSlice(ID3D12GraphicsCommandList cl, D3D12Layout layout, D3D12TextureEntry tex, i32 mipLevel, i32 slice) {
+		i32 width = textureMipExtent(tex.width, mipLevel);
+		i32 height = textureMipExtent(tex.height, mipLevel);
+		D3D12TextureEntry onto = tex.isTarget ? tex : self.canvasFor(tex.format, width, height);
+		i32 ontoLevel = tex.isTarget ? mipLevel : 0;
+		i32 ontoSlice = tex.isTarget ? slice : 0;
+		self.target[0] = onto.attachment(self.device, self.heaps, ontoLevel, ontoSlice);
+		self.submits.sync.nextCommand();
+		onto.prepareSlice(self.submits.sync, cl, ontoLevel, ontoSlice, D3D12_RESOURCE_STATE_RENDER_TARGET);
+		self.submits.sync.flush(cl);
+		ID3D12GraphicsCommandList_OMSetRenderTargets(cl, 1, self.target, 0, null);
+		ID3D12GraphicsCommandList_RSSetViewports(cl, 1, D3D12_VIEWPORT(0.0, 0.0, f32(width), f32(height), 0.0, 1.0));
+		ID3D12GraphicsCommandList_RSSetScissorRects(cl, 1, RECT(0, 0, width, height));
+		u32? start = layout.first.startRoot;
+		if (start != null) {
+			ID3D12GraphicsCommandList_SetGraphicsRoot32BitConstant(cl, start, 0, 0);
+			ID3D12GraphicsCommandList_SetGraphicsRoot32BitConstant(cl, start, u32(slice), 1);
+		}
+		ID3D12GraphicsCommandList_DrawInstanced(cl, 3, 1, 0, u32(slice));
+		if (!tex.isTarget) {
+			self.submits.sync.nextCommand();
+			Handle<GPUTexture> none = Handle<GPUTexture>();
+			self.copy.textureToTexture(cl, onto, TextureRegion(none, 0, 0, width, height), tex, TextureRegion(none, 0, 0, width, height, mipLevel, slice));
+		}
+	}
+}
+
+/// The descriptor through which a shader reads one mip level of a texture with one sample: all slices of a 3D texture, and
+/// otherwise all layers as those of an array.
+void createD3D12LevelView(ID3D12Device dev, D3D12TextureEntry tex, i32 mipLevel, D3D12_CPU_DESCRIPTOR_HANDLE to) {
+	D3D12_SHADER_RESOURCE_VIEW_DESC d = D3D12_SHADER_RESOURCE_VIEW_DESC();
+	d.Format = dxgiFormat(tex.format);
+	d.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+	if (tex.dimension == GPUTextureDimension.D3) {
+		d.ViewDimension = d3d12TextureDimension(GPUTextureDimension.D3);
+		// The mip levels are in the same place for 2D and 3D textures.
+		d.Texture2D_p = D3D12_TEX2D_SRV(u32(mipLevel), 1, 0, 0.0);
+	} else {
+		d.ViewDimension = d3d12TextureDimension(GPUTextureDimension.D2Array);
+		d.Texture2DArray_p = D3D12_TEX2D_ARRAY_SRV(u32(mipLevel), 1, 0, u32(tex.arrayLayers), 0, 0.0);
+	}
+	ID3D12Device_CreateShaderResourceView(dev, tex.live(), d, to);
+}

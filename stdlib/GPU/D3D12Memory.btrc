@@ -14,8 +14,6 @@ const i32 D3D12_KIND_BUFFERS = 0;
 const i32 D3D12_KIND_UPLOADS = 1;
 const i32 D3D12_KIND_READBACKS = 2;
 const i32 D3D12_KIND_TEXTURES = 3;
-// The most heaps and resources with memory of their own that can be open. Direct3D has no limit.
-const i64 D3D12_MOST_BLOCKS = 65536;
 // The part of the GPU's memory from which the heaps for the CPU get their size.
 const i64 D3D12_CPU_HEAP_PART = 4;
 
@@ -124,13 +122,14 @@ class D3D12Memory {
 		i64 small = GPUMemoryAllocator.blockBytesFor(gpuBytes / D3D12_CPU_HEAP_PART);
 		self.device = device;
 		self.heaps = made;
-		self.allocator = GPUMemoryAllocator(made, [large, small, small, large], 1, D3D12_MOST_BLOCKS);
+		// Direct3D has no limit for heaps and for resources with memory of their own.
+		self.allocator = GPUMemoryAllocator(made, [large, small, small, large], 1, I64_MAX);
 	}
 
 	/// Makes a buffer of `byteLength` bytes, whose first state is `state`.
 	D3D12Placed makeBuffer(D3D12_RESOURCE_DESC desc, i32 heap, i64 byteLength, i32 state, bool alone = false) {
 		// Direct3D gives every buffer whole pieces of 64 KB.
-		return self.make(desc, d3d12BufferKind(heap), d3d12AlignUp(byteLength, D3D12_PLACE_BYTES), D3D12_PLACE_BYTES, state, alone);
+		return self.make(desc, d3d12BufferKind(heap), Math.alignUp(byteLength, D3D12_PLACE_BYTES), D3D12_PLACE_BYTES, state, alone);
 	}
 
 	/// Makes a texture in the common state. A `small` one can start at any multiple of 4 KB, if the device agrees. One

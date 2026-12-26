@@ -2,13 +2,18 @@
 
 import Library.Core.Concurrency.Task;
 import Library.Core.Time.Clock;
-import Library.System.{ChildPipe, Directory, Env, File, Path, Process, ProcessMetrics};
+import Library.System.{ChildPipe, Directory, Env, File, Path, Process, ProcessMetrics, Signal, TargetOS};
 import SystemChecks.Checks;
 
 const i64 ORDERED_LINES = 20000;
 
 i64 openFiles() {
 	return hostPathStyle() == PathStyle.Posix && File.exists("/proc/self/fd") ? Directory.list("/proc/self/fd").length : 0;
+}
+
+/// Android lets no app start a program that the app itself has written.
+bool startsNothingOfItsOwn() {
+	return PlatformInfo.current().target == TargetOS.Android;
 }
 
 /// A relative path of a program starts from the folder of the one that starts it, even if the child begins in another folder.
@@ -24,19 +29,21 @@ void checkRelativePrograms(Checks check, string own, string top) {
 	for copy in copies {
 		File.copy(own, Path.join(top, copy + suffix));
 	}
-	Function<void(string, string, string?)> starts = (string program, string want, string? path) => {
+	// `file` is what `program` stands for in the folder `here`.
+	Function<void(string, string, string?, string)> starts = (string program, string want, string? path, string file) => {
 		Map<string, string>? env = path != null ? {"PATH": path} : null;
 		string got = Process.run(own, ["startIn", there, program], env, here).stdout.trim();
-		check.that(got == want, f"{program} started in another folder, PATH {path || "as it is"}: {got}");
+		string wanted = startsNothingOfItsOwn() && file != "" ? f"execve '{here}/{file}': permission denied (code 13)" : want;
+		check.that(got == wanted, f"{program} started in another folder, PATH {path || "as it is"}: {got}");
 	};
-	starts("./both", "here in there", null);
-	starts("below/near", "below in there", null);
-	starts("../there/far", "there in there", null);
-	starts("./far", "NotFound", null);
-	starts("both", "NotFound", null);
-	starts("both", "here in there", ".");
-	starts("near", "below in there", "below");
-	starts("far", "NotFound", ".");
+	starts("./both", "here in there", null, "./both");
+	starts("below/near", "below in there", null, "below/near");
+	starts("../there/far", "there in there", null, "../there/far");
+	starts("./far", "NotFound", null, "");
+	starts("both", "NotFound", null, "");
+	starts("both", "here in there", ".", "./both");
+	starts("near", "below in there", "below", "below/near");
+	starts("far", "NotFound", ".", "");
 }
 
 /// Runs `command`, which `/bin/sh` or a batch file takes, with a time limit.
@@ -110,18 +117,17 @@ void checkWindowsRuns(Checks check, string own, string top) {
 	string beats = Path.join(top, "beats");
 	ChildProcess parent = Process.spawn(own, ["runs", "beat", beats]);
 	try {
-		for (i32 i = 0; i < 400 && !File.exists(beats); i += 1) {
-			Clock.sleepMillis(50);
-		}
+		check.that(soon(() => File.exists(beats) && File.info(beats).size > 0), "a program runs a child that writes");
 		parent.kill();
 		parent.wait();
 	} finally {
 		parent.close();
 	}
-	Clock.sleepMillis(1000);
-	i64 size = File.info(beats).size;
-	Clock.sleepMillis(1000);
-	check.that(size > 0 && File.info(beats).size == size, "a child ends with the program that ran it");
+	check.that(soon(() => {
+		i64 size = File.info(beats).size;
+		Clock.sleepMillis(1000);
+		return File.info(beats).size == size;
+	}), "a child ends with the program that ran it");
 }
 
 /// What the child wrote, byte by byte, and what isn't a program.
@@ -131,14 +137,15 @@ void checkBytesAndKinds(Checks check, string own, string top) {
 	string text = Path.join(top, hostPathStyle() == PathStyle.Windows ? "text.exe" : "text");
 	File.copy(own, text);
 	File.writeText(text, "echo no program");
-	check.kind(ErrorKind.Unsupported, "a file that is no program", () => {
+	ErrorKind kind = startsNothingOfItsOwn() ? ErrorKind.PermissionDenied : ErrorKind.Unsupported;
+	check.kind(kind, "a file that is no program", () => {
 		Process.run(text);
 	});
-	check.kind(ErrorKind.Unsupported, "a file that is no program, to spawn", () => {
+	check.kind(kind, "a file that is no program, to spawn", () => {
 		Process.spawn(text, []).close();
 	});
 	i64 before = openFiles();
-	check.kind(ErrorKind.Unsupported, "a file that is no program, to spawn with pipes", () => {
+	check.kind(kind, "a file that is no program, to spawn with pipes", () => {
 		Process.spawn(text, [], pipes = true).close();
 	});
 	check.that(openFiles() == before, "a child that didn't start leaves no pipe open");
@@ -220,7 +227,73 @@ string readFrom(ChildPipe pipe, i64 count) {
 	return string.fromBytes(bytes, have);
 }
 
-/// A child that this program talks to while it runs.
+/// Waiting for a child with a limit, and ending one that doesn't end by itself.
+void checkStop(Checks check, string own) {
+	for (i64 round = 0; round < 3; round += 1) {
+		ChildProcess waiting = Process.spawn(own, ["cat"], pipes = true);
+		try {
+			i64 began = Clock.monotonicMillis();
+			i32? none = waiting.waitFor(30);
+			i64 waited = Clock.monotonicMillis() - began;
+			check.that(none == null && waited >= 30 && waiting.waitFor(0) == null && waiting.waitFor(-1) == null, f"a child that runs has no exit code after {waited} ms");
+			if (round == 0) {
+				waiting.input.close();
+				check.that(waiting.waitFor(60000) == 0 && waiting.waitFor(0) == 0, "waiting ends with the child");
+				check.that(waiting.stop() == 0, "stopping a child that has ended gives its exit code");
+			} else {
+				check.that(waiting.stop() != 0 && Clock.monotonicMillis() - began < 60000, "a child that is asked to end");
+				check.that(waiting.wait() != 0, "its exit code stays");
+			}
+		} finally {
+			waiting.close();
+		}
+	}
+	if (hostPathStyle() == PathStyle.Posix) {
+		ChildProcess stubborn = Process.spawn(own, ["stubborn"], pipes = true);
+		try {
+			check.that(readFrom(stubborn.output, 5) == "ready", "it listens");
+			stubborn.stop(50);
+			check.that(stubborn.terminationSignal == Process.signalNumber(Signal.SIGKILL), "a child that doesn't end when it's asked to is ended");
+		} finally {
+			stubborn.close();
+		}
+	}
+}
+
+/// The errors of a child: in the pipe of its output, in one of their own, or where those of this program go.
+void checkErrors(Checks check, string own) {
+	ChildProcess together = Process.spawn(own, ["both"], pipes = true, errors = ChildErrors.WithOutput);
+	try {
+		string all = "";
+		for (i64 i = 0; i < 3; i += 1) {
+			all += f"out {i}\nerror {i}\n";
+		}
+		string got = readFrom(together.output, all.length);
+		check.that(got == all && together.wait() == 0, f"output and errors in the order in which they were written: {got}");
+		check.that(together.output.read(MemoryRange.allocate<u8>(8)) == 0, "one pipe for both comes to its end");
+		try {
+			together.errors.close();
+			check.that(false, "one pipe for both has no second one");
+		} catch (StateError e) {
+			check.that(true, "one pipe for both has no second one");
+		}
+	} finally {
+		together.close();
+	}
+	ChildProcess apart = Process.spawn(own, ["both"], pipes = true, errors = ChildErrors.Piped);
+	try {
+		string output = readFrom(apart.output, 18);
+		string errors = readFrom(apart.errors, 24);
+		check.that(output == "out 0\nout 1\nout 2\n" && errors == "error 0\nerror 1\nerror 2\n", f"each in its own pipe: {output} {errors}");
+		check.that(apart.errors.read(MemoryRange.allocate<u8>(8)) == 0 && apart.wait() == 0, "the pipe of the errors comes to its end");
+	} finally {
+		apart.close();
+	}
+	check.refuses("errors in a pipe without pipes", () => {
+		Process.spawn(own, ["both"], errors = ChildErrors.Piped).close();
+	});
+}
+
 /// What a child reads and writes with `Stdio.stream()`: a cut character comes back at once, and bytes that are no UTF-8 stay as they are.
 void checkStream(Checks check, string own) {
 	ChildProcess echo = Process.spawn(own, ["echo"], pipes = true);
@@ -375,7 +448,9 @@ public void checkProcesses(Checks check, string own, string top) {
 	});
 
 	checkPipes(check, own);
+	checkStop(check, own);
 	checkStream(check, own);
+	checkErrors(check, own);
 
 	i64 began = Clock.monotonicNanos();
 	check.kind(ErrorKind.TimedOut, "deadline", () => {
@@ -435,7 +510,8 @@ public void checkProcesses(Checks check, string own, string top) {
 	check.that(found == "none\nNotFound", f"a program in the current folder: {found}");
 	string searched = f"{inner}{windows ? ";" : ":"}{Env.getOr("PATH", "")}";
 	found = Process.run(own, ["find", "btrcplanted"], {"PATH": searched}).stdout.replace("\r\n", "\n").trim();
-	check.that(found.toLowerASCII() == f"{planted.toLowerASCII()}\n0", f"a program in PATH: {found}");
+	string ended = startsNothingOfItsOwn() ? f"execve '{planted}': permission denied (code 13)" : "0";
+	check.that(found.toLowerASCII() == f"{planted}\n{ended}".toLowerASCII(), f"a program in PATH: {found}");
 	if (windows) {
 		found = Process.run(own, ["find", "btrcplanted"], {"PATH": f";\"{inner}\";"}, inner).stdout.replace("\r\n", "\n").trim();
 		check.that(found.toLowerASCII() == f"{planted.toLowerASCII()}\n0", f"a program in a quoted folder of PATH: {found}");
@@ -477,10 +553,16 @@ public void checkProcesses(Checks check, string own, string top) {
 	Directory.createAll(deep);
 	string far = Path.join(deep, f"far{windows ? ".exe" : ""}");
 	File.copy(own, far);
-	check.works("a program with a long path", () => {
-		string said = Process.run(Path.join(deep, "far"), ["own"]).stdout.trim();
-		check.that(said == far || said == File.realPath(far), f"what a program with a long path says of it: {said}");
-	});
+	if (startsNothingOfItsOwn()) {
+		check.kind(ErrorKind.PermissionDenied, "a program with a long path", () => {
+			Process.run(far, ["own"]);
+		});
+	} else {
+		check.works("a program with a long path", () => {
+			string said = Process.run(Path.join(deep, "far"), ["own"]).stdout.trim();
+			check.that(said == far || said == File.realPath(far), f"what a program with a long path says of it: {said}");
+		});
+	}
 
 	checkBytesAndKinds(check, own, inner);
 	checkLeftBehind(check, own, inner);

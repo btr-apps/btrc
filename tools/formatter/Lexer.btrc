@@ -47,6 +47,8 @@ class Lexer {
 	private i64 at = 0;
 	/// For each string that is open here: how many braces are open in the code inside it.
 	private Vector<i64> braces = [];
+	/// Where the outermost of them starts, or the last one that did.
+	private i64 firstString = 0;
 
 	Lexer(Words words) {
 		self.words = words;
@@ -62,7 +64,7 @@ class Lexer {
 			self.readToken();
 		}
 		if (!self.braces.isEmpty) {
-			throw SourceError(self.at, NOT_CLOSED);
+			throw SourceError(self.firstString, NOT_CLOSED);
 		}
 		self.tokens.push(Token(TokenKind.End, NO_WORD, self.at, self.at));
 	}
@@ -139,6 +141,9 @@ class Lexer {
 		}
 		self.tokens.push(Token(TokenKind.Symbol, symbol, start, self.at));
 		if (isTextNext) {
+			if (bracket >= 0 && self.braces.isEmpty) {
+				self.firstString = start;
+			}
 			self.readText();
 		}
 	}
@@ -148,16 +153,13 @@ class Lexer {
 		i64 start = self.at;
 		while (true) {
 			u8 letter = self.peek();
-			if (self.at == self.source.length) {
-				throw SourceError(start, NOT_CLOSED);
-			}
-			if (letter == '\n') {
-				throw SourceError(self.at, NOT_CLOSED);
+			if (self.at == self.source.length || letter == '\n') {
+				throw SourceError(self.firstString, NOT_CLOSED);
 			}
 			if (letter == '\\') {
 				i64 end = self.endOfEscape(self.at);
 				if (end < 0) {
-					throw SourceError(self.at, NOT_CLOSED);
+					throw SourceError(self.firstString, NOT_CLOSED);
 				}
 				self.checkEscapes(self.at, end, LAST_CHARACTER);
 				self.at = end;

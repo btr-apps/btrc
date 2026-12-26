@@ -1,0 +1,33 @@
+[package]
+name = "DeviceAgent"
+stdlib = ["Library.Core", "Library.Net", "Library.System"]
+
+# The memory of another process.
+[[native.bindings]]
+module = "DeviceAgent.RawMemory"
+os = ["windows"]
+conventions = "windows"
+sdk-header = ["windows.h"]
+symbols = [
+	"OpenProcess", "CloseHandle", "VirtualQueryEx", "ReadProcessMemory",
+	"PROCESS_VM_READ", "PROCESS_QUERY_INFORMATION", "MEM_COMMIT", "PAGE_READWRITE", "PAGE_WRITECOPY", "PAGE_EXECUTE_READWRITE",
+]
+
+[native.bindings.resources]
+Handle = { types = ["HANDLE"], release = "CloseHandle", closes = true }
+# An address in the other process is only a number here.
+ProgramAddress = { types = ["LPCVOID", "const void *"], ownership = "borrowed" }
+
+[native.bindings.overrides.OpenProcess]
+status = "nullWin"
+[native.bindings.overrides.VirtualQueryEx]
+status = "none"
+[native.bindings.overrides.VirtualQueryEx.parameters]
+arg1 = "as:u64"
+arg2 = "handle:MEMORY_BASIC_INFORMATION"
+[native.bindings.overrides.ReadProcessMemory]
+status = "none"
+[native.bindings.overrides.ReadProcessMemory.parameters]
+arg1 = "as:u64"
+arg2 = "raw_buffer"
+arg4 = "out"

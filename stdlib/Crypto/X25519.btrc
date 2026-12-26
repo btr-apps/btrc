@@ -19,7 +19,7 @@ class X25519Ladder {
 		self.x3 = u;
 	}
 
-	~X25519Ladder() {
+	@send ~X25519Ladder() {
 		self.wipe();
 	}
 
@@ -53,7 +53,7 @@ class X25519Ladder {
 		return (self.x2 * self.z2.inverse()).toBytes();
 	}
 
-	@realtime void wipe() {
+	@dsp void wipe() {
 		@wipe(self.x2);
 		@wipe(self.z2);
 		@wipe(self.x3);
@@ -92,7 +92,7 @@ public class X25519 {
 		for b in shared {
 			acc |= b;
 		}
-		if (ConstantTime.isZeroU8(acc) == 1) {
+		if (ConstantTime.isZeroU64(u64(acc)) == 1) {
 			shared.wipe();
 			throw InvalidKeyError("X25519 peer public key produced all-zero low-order shared secret");
 		}

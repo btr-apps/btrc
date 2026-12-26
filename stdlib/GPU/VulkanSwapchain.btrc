@@ -2,6 +2,7 @@
 //! offscreen images without one. `FrameStream` paces it to the display.
 
 import Library.GPU.Device;
+import Library.GPU.DeviceLoss;
 import Library.GPU.FormatMath;
 import Library.GPU.Format;
 import Library.GPU.FrameRing;
@@ -66,7 +67,7 @@ class VkSwapchainImages {
 			}
 			self.images.push(image);
 			self.tracks.push(VkSyncTrack(1));
-			self.views.push(createVkImageView(dev, image, GPUTextureDimension.D2, format, VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1));
+			self.views.push(createVkImageView(dev, image, GPUTextureDimension.D2, vulkanFormat(format), VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1));
 			self.rendered.push(createVkSemaphore(dev));
 			self.acquired.push(createVkSemaphore(dev));
 		}
@@ -92,7 +93,7 @@ class VkSwapchainImages {
 			return null;
 		}
 		if (rc < 0) {
-			throw PlatformError("vkAcquireNextImageKHR", rc);
+			throw vulkanFailure("vkAcquireNextImageKHR", rc);
 		}
 		i64 at = i64(index);
 		self.spare = self.acquired[at];
@@ -283,7 +284,7 @@ class VulkanSwapchainState {
 		Vector<VkTextureEntry> made = Vector<VkTextureEntry>();
 		try {
 			for frame in self.ring.frames {
-				made.push(createVkTexture(self.gpu.physical, self.gpu.memory, texture, mips));
+				made.push(createVkTexture(self.gpu, texture, mips));
 			}
 		} catch (IError err) {
 			for entry in made {
@@ -370,7 +371,7 @@ class VulkanSwapchainState {
 		GPUTextureDesc texture = GPUTextureDesc(width, height, self.ring.format, TEXTURE_USAGE_RENDER_TARGET);
 		var (mips, _) = buildMipChain(width, height, 1, 1, self.ring.format, self.gpu.limits.copyRowPitchAlignment, GPUTextureDimension.D2);
 		for frame in self.ring.frames {
-			VkTextureEntry entry = VkTextureEntry(null, null, null, texture, mips);
+			VkTextureEntry entry = VkTextureEntry(null, null, null, texture, vulkanFormat(texture.format), mips);
 			entry.presentable = true;
 			self.objects.textures[frame.textureId] = entry;
 		}
@@ -388,19 +389,13 @@ class VulkanSwapchainState {
 
 	/// Destroys the earlier swapchains that nothing uses any more.
 	private void collect() {
-		i64 kept = 0;
-		for (i64 i = 0; i < self.former.length; i += 1) {
-			VkSwapchainImages chain = self.former[i];
-			if (chain.lastUse() <= self.submits.finishedSerial) {
-				chain.destroy(self.gpu.device);
-			} else {
-				self.former[kept] = chain;
-				kept += 1;
+		self.former.removeWhere((chain) => {
+			if (chain.lastUse() > self.submits.finishedSerial) {
+				return false;
 			}
-		}
-		while (self.former.length > kept) {
-			VkSwapchainImages? dropped = self.former.pop();
-		}
+			chain.destroy(self.gpu.device);
+			return true;
+		});
 	}
 
 	/// Takes an image of the display without waiting. Returns null if there's none now.
@@ -528,7 +523,7 @@ class VulkanSwapchainState {
 		if (rc == VK_ERROR_OUT_OF_DATE_KHR || (rc == VK_SUBOPTIMAL_KHR && self.surfaceResized(window))) {
 			chain.outdated = true;
 		} else if (rc < 0) {
-			throw PlatformError("vkQueuePresentKHR", rc);
+			throw vulkanFailure("vkQueuePresentKHR", rc);
 		}
 	}
 
@@ -678,11 +673,21 @@ class VulkanSwapchain implements IGPUSwapchain {
 	@inline @realtime public FrameStream frameStream { get => self.state.ring.stream; }
 
 	public SwapchainFrame? acquireNextDrawable(i64 completedFence = 0, i64? nowNs = null) {
-		return self.state.acquireNextDrawable(completedFence, nowNs);
+		GPUDeviceLoss loss = self.state.ring.resources.loss;
+		loss.requireDevice();
+		try {
+			return self.state.acquireNextDrawable(completedFence, nowNs);
+		} catch (PlatformError failure) {
+			throw loss.named(failure);
+		}
 	}
 
 	public void present(SwapchainFrame frame, i64 submittedFence, i64? nowNs = null) {
-		self.state.present(frame, submittedFence, nowNs);
+		try {
+			self.state.present(frame, submittedFence, nowNs);
+		} catch (PlatformError failure) {
+			throw self.state.ring.resources.loss.named(failure);
+		}
 	}
 
 	public void requireAcquired(SwapchainFrame frame) {
@@ -694,7 +699,13 @@ class VulkanSwapchain implements IGPUSwapchain {
 	}
 
 	public void resize(i32 width, i32 height) {
-		self.state.resize(width, height);
+		GPUDeviceLoss loss = self.state.ring.resources.loss;
+		loss.requireDevice();
+		try {
+			self.state.resize(width, height);
+		} catch (PlatformError failure) {
+			throw loss.named(failure);
+		}
 	}
 
 	@closes @noThrow public void close() {

@@ -1,64 +1,188 @@
 //! Filtered: the items of a list that a function picks.
 
 import Library.Core.Collections.Handle;
-import Library.Core.Reactive.State;
-import Library.Core.Reactive.StateList;
+import Library.Core.Error;
+import Library.Core.Reactive.{FilterPlace, FilterWave, FilteredRows, ItemSource, StateList, ViewPlace};
 import Library.Core.Vector;
 
-/// The items that a function picks, in the order that they have. `StateList.filtered` and `StateRing.filtered` make one.
+/// The items that a function picks, in the order that they have. `filtered` and `filteredBy` of a `StateList` or a `StateRing`
+/// make one.
 ///
-/// The function runs for every item after a change of the items or of a state that it reads, when somebody reads this.
+/// An item that changes, comes or goes costs the same however many there are: the function runs for that one alone. A new filter,
+/// which is there after a change of a state that the function reads, has to look at all of them.
+///
+/// What a program reads here is always right. The first read after a new filter looks at every item before it returns, and takes as
+/// long as that does. `UI.items` doesn't wait for it: it shows `soFar`, and the rest in the next frames.
 public class Filtered<T> implements IItems<T> {
-	private IItems<T> items;
-	private Computed<Vector<i64>> places;
+	private const FilteredRows<T> rows;
+	/// The same rows for each view that shows them. It gets them in every frame, so they're made once.
+	private Vector<RowsSoFar<T>> shown = [];
 
-	Filtered(IItems<T> items, @ui Function<bool(T)> isShown) {
-		self.items = items;
-		self.places = Computed(() => {
-			Vector<i64> places = [];
-			for (i64 i = 0; i < items.length; i += 1) {
-				if (isShown(items.get(i))) {
-					places.push(i);
-				}
-			}
-			return places;
-		});
+	private Filtered(FilteredRows<T> rows) {
+		self.rows = rows;
+	}
+
+	/// With a function that only the main thread can run, because it reads states.
+	static Filtered<T> onMain(ItemSource<T> items, @ui Function<bool(T)> isShown) {
+		return Filtered<T>(FilteredRows<T>(items, () => FilterTest<T>(isShown, null), null));
+	}
+
+	static Filtered<T> onThreads(ItemSource<T> items, @ui Function<@ui @send Function<bool(T)>()> filter) {
+		return Filtered<T>(FilteredRows<T>(items, () => {
+			@ui @send Function<bool(T)> test = filter();
+			return FilterTest<T>(test, test);
+		}, (hear) => FilterThreads<T>(hear)));
 	}
 
 	/// How many items are picked.
-	@range(min = 0) public i64 length { get => self.places.value.length; }
+	@range(min = 0) public i64 length { get => self.rows.count(null); }
 
 	public bool isEmpty { get => self.length == 0; }
 
 	public T operator [](i64 index) {
-		return self.get(index);
+		return self.rows.get(index, null);
 	}
 
 	public T get(i64 index) {
-		return self.items.get(self.places.value[index]);
+		return self.rows.get(index, null);
 	}
 
 	public Handle<T> keyAt(i64 index) {
-		return self.items.keyAt(self.places.value[index]);
+		return self.rows.keyAt(index, null);
 	}
 
 	public i64 revisionAt(i64 index) {
-		return self.items.revisionAt(self.places.value[index]);
+		return self.rows.revisionAt(index, null);
 	}
 
 	public i64 placeOf(Handle<T> key) {
-		Vector<i64> places = self.places.value;
-		i64 wanted = self.items.placeOf(key);
-		i64 low = 0;
-		i64 high = places.length;
-		while (low < high) {
-			i64 middle = (low + high) / 2;
-			if (places[middle] < wanted) {
-				low = middle + 1;
-			} else {
-				high = middle;
+		return self.rows.placeOf(key, null);
+	}
+
+	/// The rows for a view that can't wait for a new filter. `UI.items` calls this in each frame before it reads rows.
+	///
+	/// `place.first` is the number of the view's first row as the view knows it, and here it gets the number that this row has now. A new
+	/// filter or a change of the list can give it another one. If the row isn't there any more, it's the next one that is, or the last one.
+	/// A view that is at the start of the list stays there. The first view of a new filter gets the row with its number, if that is found in
+	/// the time of this frame, or else the last one that is.
+	///
+	/// The rows from `place.first` on that the view has room for are right at once, and if too few follow, so are those above that fill the
+	/// view. All others stay as they were until it's their turn in one of the next frames, and what reads them runs again then. If the
+	/// filter lets so few items through that there's no time to fill the view, these are only the rows that have been found, until there
+	/// are enough.
+	///
+	/// The main thread takes half a millisecond of each frame for them, which is enough for about twenty thousand quick looks. With
+	/// `filteredBy` it does that in the first frame only, and other threads look at the items that are left then, where the list has them.
+	/// So a short list never waits for a thread, and a long one is done sooner whatever a look costs. The time decides only how many items
+	/// are looked at in a frame, and never which rows are right.
+	///
+	/// ```btrc
+	/// import Library.Core.Reactive.{Filtered, State, StateList, ViewPlace};
+	///
+	/// /// Shows as many names as there is room for.
+	/// void show(Filtered<string> names, ViewPlace place) {
+	/// 	IItems<string> rows = names.soFar(place);
+	/// 	place.first = Math.clamp(place.first, 0, Math.max(0, rows.length - place.room));
+	/// 	Vector<string> shown = [];
+	/// 	for (i64 i = place.first; i < Math.min(rows.length, place.first + place.room); i += 1) {
+	/// 		shown.push(rows.get(i));
+	/// 	}
+	/// 	Console.print(f"{place.first}: {shown}");
+	/// }
+	///
+	/// void main() {
+	/// 	StateList<string> all = StateList<string>(["ant", "cat", "bee", "bat", "cow", "bug"]);
+	/// 	State<string> letter = State("");
+	/// 	Filtered<string> names = all.filtered((name) => name.startsWith(letter.value));
+	/// 	ViewPlace place = ViewPlace(3, 2);
+	/// 	show(names, place); // => 3: ["bat", "cow"]
+	/// 	letter.value = "b";
+	/// 	show(names, place); // => 1: ["bat", "bug"]
+	/// }
+	/// ```
+	public IItems<T> soFar(ViewPlace place) {
+		RowsSoFar<T> shown = self.shownAt(place);
+		self.rows.show(shown.place, place);
+		return shown;
+	}
+
+	private RowsSoFar<T> shownAt(ViewPlace place) {
+		for (i64 i = self.shown.length - 1; i >= 0; i -= 1) {
+			ViewPlace? view = self.shown[i].place.view;
+			if (view === place) {
+				return self.shown[i];
+			}
+			if (view == null) {
+				self.shown.removeAt(i);
 			}
 		}
-		return wanted >= 0 && low < places.length && places[low] == wanted ? low : -1;
+		RowsSoFar<T> rows = RowsSoFar<T>(self.rows, self.rows.addPlace(place));
+		self.shown.push(rows);
+		return rows;
+	}
+
+	/// Whether there are items left that `soFar` doesn't know the newest filter's answer for.
+	public bool isRunning { get => self.rows.isRunning(); }
+}
+
+/// What a view asks the rows of a filter, beside the rows. What `Filtered.soFar` returns is one.
+///
+/// How long a frame lasts and how fast the threads are decide only how many items have been looked at, and with that `isRunning`,
+/// `isFilled` and how many rows there are. They never decide which rows are right: among those that the view has room for, none is missing
+/// and none is there that the newest filter leaves out.
+public interface IFilteredItems<T> {
+	/// Whether there are items left that the newest filter hasn't looked at.
+	bool isRunning { get; }
+
+	/// Whether the view has rows for all of its room, or all that there are. While it hasn't, more of them can come below the last one.
+	bool isFilled { get; }
+
+	/// Where the item with this key is, or the next row after it if the filter has taken it away. Behind the last row that's their
+	/// number, and -1 if the list doesn't have the item any more.
+	i64 placeFrom(Handle<T> key);
+}
+
+/// The rows of a `Filtered` as far as they're known.
+class RowsSoFar<T> implements IItems<T>, IFilteredItems<T> {
+	private const FilteredRows<T> rows;
+	const FilterPlace<T> place;
+
+	RowsSoFar(FilteredRows<T> rows, FilterPlace<T> place) {
+		self.rows = rows;
+		self.place = place;
+	}
+
+	@range(min = 0) public i64 length { get => self.rows.count(self.place); }
+
+	public T get(i64 index) {
+		return self.rows.get(index, self.place);
+	}
+
+	public Handle<T> keyAt(i64 index) {
+		return self.rows.keyAt(index, self.place);
+	}
+
+	public i64 revisionAt(i64 index) {
+		return self.rows.revisionAt(index, self.place);
+	}
+
+	public i64 placeOf(Handle<T> key) {
+		return self.rows.placeOf(key, self.place);
+	}
+
+	public bool isRunning { get => self.rows.isRunning(); }
+
+	public bool isFilled { get => self.rows.isFilled(self.place); }
+
+	public i64 placeFrom(Handle<T> key) {
+		return self.rows.placeFrom(key, self.place);
+	}
+
+	public IItems<T> soFar(ViewPlace place) {
+		if (!(place === self.place.view)) {
+			throw InvalidArgumentError("these rows are those of another view, so ask the list for them");
+		}
+		self.rows.show(self.place, place);
+		return self;
 	}
 }

@@ -146,16 +146,16 @@ struct PushPlace {
 /// What an encoder records and a command buffer keeps: commands in their order, with the render passes and the push
 /// constants that they name by number. Recording again into a list that had as much before allocates nothing.
 class CommandList {
-	Vector<GPUCommand> commands = [];
+	const Vector<GPUCommand> commands = [];
 	// The passes up to `passCount`. Those behind it are from earlier frames, whose lists of colors are used again.
-	Vector<RenderPassDesc> passes = [];
+	const Vector<RenderPassDesc> passes = [];
 	i64 passCount = 0;
 	MemoryRange<u8> pushBytes = MemoryRange.allocate<u8>(INITIAL_PUSH_BYTES);
 	i64 pushUsed = 0;
-	Vector<PushPlace> pushes = [];
+	const Vector<PushPlace> pushes = [];
 	GPUCounts counts = GPUCounts();
 	// The memory that others have given to these commands for one submission.
-	Vector<TransientPart> parts = [];
+	const Vector<TransientPart> parts = [];
 	// A tile can ask for room for two parts before it knows whether it will get a slot.
 	i64 partsRequested = 0;
 	// Whether such memory was given back, so that these commands can't run again.
@@ -188,6 +188,29 @@ class CommandList {
 		if (self.pushBytes.length < recorded.pushUsed) {
 			self.pushBytes = MemoryRange.allocate<u8>(recorded.pushBytes.length);
 		}
+	}
+
+	/// Gives this list what `other` has recorded, and `other` what this one has. Both have room for the same frame then.
+	void exchangeWith(CommandList other) {
+		self.reserveLike(other);
+		self.commands.exchangeWith(other.commands);
+		self.passes.exchangeWith(other.passes);
+		self.pushes.exchangeWith(other.pushes);
+		self.parts.exchangeWith(other.parts);
+		var (passCount, pushBytes, pushUsed, counts) = (self.passCount, self.pushBytes, self.pushUsed, self.counts);
+		var (partsRequested, isSpent) = (self.partsRequested, self.isSpent);
+		self.passCount = other.passCount;
+		self.pushBytes = other.pushBytes;
+		self.pushUsed = other.pushUsed;
+		self.counts = other.counts;
+		self.partsRequested = other.partsRequested;
+		self.isSpent = other.isSpent;
+		other.passCount = passCount;
+		other.pushBytes = pushBytes;
+		other.pushUsed = pushUsed;
+		other.counts = counts;
+		other.partsRequested = partsRequested;
+		other.isSpent = isSpent;
 	}
 
 	/// Makes sure that `usePart` allocates nothing `count` times.
@@ -249,11 +272,7 @@ class CommandList {
 	/// Copies `bytes`, and returns the number that a command names them by.
 	i32 addPush(const MemoryRange<u8> bytes) {
 		i64 need = self.pushUsed + bytes.length;
-		if (need > self.pushBytes.length) {
-			MemoryRange<u8> grown = MemoryRange.allocate<u8>(Math.max(need, self.pushBytes.length * 2));
-			grown.copyRange(0, self.pushBytes, 0, self.pushUsed);
-			self.pushBytes = grown;
-		}
+		self.pushBytes = self.pushBytes.grown(need);
 		self.pushBytes.copyRange(self.pushUsed, bytes, 0, bytes.length);
 		self.pushes.push(PushPlace(self.pushUsed, bytes.length));
 		self.pushUsed = need;

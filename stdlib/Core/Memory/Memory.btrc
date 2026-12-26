@@ -28,6 +28,9 @@ const i32 OWN_LINES = 7;
 const i32 OWN_HELD = 8;
 /// An `i64` that nothing changes: 1 where the system runs threads beside this one, and 0 in a page without threads.
 const i32 OWN_THREADS = 9;
+/// The function that waits until the pool's threads have nothing of the program any more, a `PoolRest`, or 0 without a pool. When
+/// `main` has returned, the report of a debug build calls it, and then looks for objects that are never freed.
+const i32 OWN_REST = 13;
 
 /// The program has no such function, and each line is written at once.
 const i32 LINES_AT_ONCE = 1;
@@ -38,6 +41,10 @@ const i32 LINES_TAKEN = 2;
 /// Takes a line that the program prints, on the thread that prints it: where it begins, how many bytes it has, and whether it
 /// is for standard error. With -1 bytes there is no line, and it returns once those that came before are written.
 alias LineTaker = @noThrow @send Function<void(Address<u8>, i64, bool)>;
+
+/// Waits as long as a thread of the pool works or has a job to do, but not much longer than so many milliseconds. Returns whether all
+/// of them have finished.
+alias PoolRest = @noThrow @send Function<bool(i64)>;
 
 /// Memory by its address. The target supplies most of these.
 class Memory {
@@ -103,6 +110,30 @@ class Memory {
 	/// Whether the values at `start` hold references, so that a copy has to retain what each of them refers to.
 	@realtime @inline @noThrow static bool holdsReferences<T>(Address<T> start) {
 		return !Memory.move(start, start, 0);
+	}
+
+	/// Where the first of the values from `from` to `end` is that equals `value`, or -1. It compares sixteen before it looks at what came
+	/// out, which the C compiler turns into a few instructions for a plain number. `==` can be code of the program, so the caller makes
+	/// sure that the memory stays.
+	static i64 firstOf<T : IEquatable>(Address<T> start, i64 from, i64 end, T value) {
+		i64 at = from;
+		while (end - at >= 16) {
+			u32 there = 0;
+			for (i64 i = 0; i < 16; i += 1) {
+				there |= Memory.read(start, at + i) == value ? 1 : 0;
+			}
+			if (there != 0) {
+				break;
+			}
+			at += 16;
+		}
+		while (at < end) {
+			if (Memory.read(start, at) == value) {
+				return at;
+			}
+			at += 1;
+		}
+		return -1;
 	}
 
 	/// Prints `length` bytes and a newline, to standard error if `toError` says so. The function at `OWN_LINES` gets them if the

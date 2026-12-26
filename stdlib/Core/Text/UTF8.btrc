@@ -1,7 +1,7 @@
 //! UTF8: converts between text, its bytes, its code points and the UTF-16 of Windows and Java. `string.fromBytes` is enough for
 //! bytes that are text.
 
-import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.{Bits, Bytes};
 import Library.Core.Bytes.ByteWriter;
 import Library.Core.Error;
 import Library.Core.IIterable;
@@ -11,7 +11,7 @@ import Library.Core.String;
 import Library.Core.StringBuilder;
 import Library.Core.Vector;
 
-/// Strict RFC 3629 UTF-8 codec and UTF-16LE conversion utilities.
+/// Strict RFC 3629 UTF-8 codec, and conversions between it and UTF-16.
 public class UTF8 {
 	/// Decodes one scalar or returns `(-1, maximalSubpartLen)` per Unicode §3.9 maximal-subpart U+FFFD rules.
 	@inline @realtime private static (i32, i64) decodeScalar(u8 b0, u8 b1, u8 b2, u8 b3, i64 avail) {
@@ -204,28 +204,19 @@ public class UTF8 {
 		return sb.toString();
 	}
 
-	/// Encodes UTF-8 `text` as little-endian UTF-16 bytes (`UTF-16LE`), using maximal-subpart U+FFFD replacement.
+	/// The UTF-16 of `text` in bytes, the low one of each unit first, as Windows has it. Each part that is no UTF-8 becomes U+FFFD, as in
+	/// `decodeLossy`.
 	public static MemoryRange<u8> encodeUTF16LE(string text) {
-		if (text.length > I64_MAX / 2) {
-			throw OutOfMemory(text.length);
+		return UTF8.encodeUTF16Units(text).asBytes();
+	}
+
+	/// The same with the high byte of each unit first, as in certificates, fonts and color profiles.
+	public static MemoryRange<u8> encodeUTF16BE(string text) {
+		MemoryRange<u16> units = UTF8.encodeUTF16Units(text);
+		for (i64 i = 0; i < units.length; i += 1) {
+			units[i] = Bits.bswap16(units[i]);
 		}
-		ByteWriter out = ByteWriter(text.length * 2);
-		i64 i = 0;
-		while (i < text.length) {
-			var (cp, step) = UTF8.decodeNextString(text, i);
-			i32 ch = cp < 0 ? 0xFFFD : cp;
-			i += Math.max(1, step);
-			if (ch < 0x10000) {
-				out.writeU16LE(u16(ch));
-			} else {
-				i32 v = ch - 0x10000;
-				u16 hi = u16(0xD800 | (v >> 10));
-				u16 lo = u16(0xDC00 | (v & 0x3FF));
-				out.writeU16LE(hi);
-				out.writeU16LE(lo);
-			}
-		}
-		return out.toMemoryRange();
+		return units.asBytes();
 	}
 
 	/// The UTF-16 code units of `text`, for an interface that takes them with their count, so a NUL is a character like
@@ -240,17 +231,69 @@ public class UTF8 {
 	/// replacing ill-formed UTF-8 byte subsequences per Unicode maximal-subpart U+FFFD rules. Throws
 	/// `NULError` if `text` has a NUL, which would end it early.
 	public static MemoryRange<u16> encodeUTF16UnitsNullTerminated(string text) {
-		text.requireNoNUL();
 		if (text.length == I64_MAX) {
 			throw OutOfMemory(text.length);
 		}
-		Vector<u16> units = Vector<u16>(text.length + 1);
-		UTF8.pushUTF16Units(units, text);
-		units.push(u16(0));
-		return units.memoryRange();
+		MemoryRange<u16> units = MemoryRange.allocate<u16>(text.length + 1);
+		return units.sliceTo(UTF8.writeUTF16(text, units, false) + 1);
 	}
 
-	private static void pushUTF16Units(Vector<u16> units, string text) {
+	/// Writes `text` in UTF-16 and a 0 behind it into `into`, which needs room for `text.length + 1` units, and returns how many there are
+	/// before the 0. It allocates nothing. A name in Windows may have half of a surrogate pair in it, which UTF-8 can't hold: it stands in a
+	/// string as the three bytes that UTF-8 would use for its number, and `keepsHalves` makes the half of them again. All else that is no
+	/// UTF-8 becomes U+FFFD, as in `decodeLossy`. Throws `NULError` if `text` has a NUL, which would end it early.
+	public static i64 writeUTF16(string text, MemoryRange<u16> into, bool keepsHalves = true) {
+		if (into.length <= text.length) {
+			throw IndexError(text.length, into.length);
+		}
+		i64 written = 0;
+		i64 at = 0;
+		while (at < text.length) {
+			u8 first = text.byteAt(at);
+			if (first == 0) {
+				throw NULError(at);
+			}
+			if (first < 0x80) {
+				into[written] = u16(first);
+				written += 1;
+				at += 1;
+				continue;
+			}
+			if (keepsHalves && UTF8.isHalf(text, at)) {
+				into[written] = u16(0xD000 | (u16(text.byteAt(at + 1) & 0x3F) << 6) | u16(text.byteAt(at + 2) & 0x3F));
+				written += 1;
+				at += 3;
+				continue;
+			}
+			var (decoded, step) = UTF8.decodeNextString(text, at);
+			i32 char = decoded < 0 ? 0xFFFD : decoded;
+			at += Math.max(1, step);
+			if (char < 0x10000) {
+				into[written] = u16(char);
+				written += 1;
+			} else {
+				into[written] = u16(0xD800 | ((char - 0x10000) >> 10));
+				into[written + 1] = u16(0xDC00 | ((char - 0x10000) & 0x3FF));
+				written += 2;
+			}
+		}
+		into[written] = 0;
+		return written;
+	}
+
+	/// Whether the three bytes of half a surrogate pair are at `at`.
+	private static bool isHalf(string text, i64 at) {
+		return at + 2 < text.length && text.byteAt(at) == 0xED && text.byteAt(at + 1) >= 0xA0 && text.byteAt(at + 1) <= 0xBF && (text.byteAt(at + 2) & 0xC0) == 0x80;
+	}
+
+	/// Adds the UTF-16 code units of `text` to `units`, as `encodeUTF16Units` gives them. Who converts many texts clears `units` before
+	/// each and asks for no memory again.
+	/// ```btrc
+	/// Vector<u16> units = [];
+	/// UTF8.pushUTF16Units(units, "a😀");
+	/// Console.print(units.length); // => 3
+	/// ```
+	public static void pushUTF16Units(Vector<u16> units, string text) {
 		i64 i = 0;
 		while (i < text.length) {
 			var (cp, step) = UTF8.decodeNextString(text, i);
@@ -269,70 +312,55 @@ public class UTF8 {
 	/// Decodes a UTF-16 code unit range (stopping at the first NUL unit if present) to UTF-8,
 	/// replacing unpaired surrogates with U+FFFD.
 	public static string decodeUTF16UnitsNullTerminated(const MemoryRange<u16> wide) {
-		StringBuilder sb = StringBuilder(wide.length);
-		i64 i = 0;
-		i64 n = wide.length;
-		while (i < n) {
-			u16 u = wide[i];
-			if (u == 0) {
-				break;
-			}
-			i += 1;
-			if (u >= 0xD800 && u <= 0xDBFF) {
-				if (i < n) {
-					u16 low = wide[i];
-					if (low >= 0xDC00 && low <= 0xDFFF) {
-						i += 1;
-						i32 cp = 0x10000 + ((i32(u - 0xD800) << 10) | i32(low - 0xDC00));
-						sb.appendChar(cp);
-						continue;
-					}
-				}
-				sb.appendChar(0xFFFD);
-			} else if (u >= 0xDC00 && u <= 0xDFFF) {
-				sb.appendChar(0xFFFD);
-			} else {
-				sb.appendChar(i32(u));
-			}
-		}
-		return sb.toString();
+		return UTF8.decodeUTF16Units(Bytes.beforeZero(wide), false, true);
 	}
 
-	/// Decodes little-endian UTF-16 bytes into a UTF-8 `string`, rejecting odd byte lengths or unpaired surrogates unless `lossy` is true.
+	/// The text of UTF-16 bytes, the low one of each unit first. A `FormatError` if one is left over or if half of a surrogate pair is
+	/// missing, but U+FFFD in their place if `lossy` is true.
 	public static string decodeUTF16LE(const MemoryRange<u8> bytes, bool lossy = false) {
-		if ((bytes.length & 1) != 0 && !lossy) {
-			throw FormatError("UTF-16LE byte length must be even");
+		return UTF8.decodeUTF16Bytes(bytes, false, lossy);
+	}
+
+	/// The same with the high byte of each unit first.
+	public static string decodeUTF16BE(const MemoryRange<u8> bytes, bool lossy = false) {
+		return UTF8.decodeUTF16Bytes(bytes, true, lossy);
+	}
+
+	private static string decodeUTF16Bytes(const MemoryRange<u8> bytes, bool highFirst, bool lossy) {
+		bool isOdd = (bytes.length & 1) != 0;
+		if (isOdd && !lossy) {
+			throw FormatError("UTF-16 has an even number of bytes");
 		}
-		i64 units = bytes.length >> 1;
-		StringBuilder sb = StringBuilder(units);
-		i64 i = 0;
-		while (i < units) {
-			u16 u = Bytes.readU16LE(bytes, i * 2);
-			i += 1;
-			if (u >= 0xD800 && u <= 0xDBFF) {
-				if (i < units) {
-					u16 low = Bytes.readU16LE(bytes, i * 2);
-					if (low >= 0xDC00 && low <= 0xDFFF) {
-						i += 1;
-						i32 cp = 0x10000 + ((i32(u - 0xD800) << 10) | i32(low - 0xDC00));
-						sb.appendChar(cp);
-						continue;
-					}
-				}
-				if (!lossy) {
-					throw FormatError("unpaired high UTF-16 surrogate");
-				}
-				sb.appendChar(0xFFFD);
-			} else if (u >= 0xDC00 && u <= 0xDFFF) {
-				if (!lossy) {
-					throw FormatError("unpaired low UTF-16 surrogate");
-				}
-				sb.appendChar(0xFFFD);
-			} else {
-				sb.appendChar(i32(u));
+		string text = UTF8.decodeUTF16Units(bytes.viewAs<u16>(), highFirst, lossy);
+		return isOdd ? text + "\u{FFFD}" : text;
+	}
+
+	private static string decodeUTF16Units(const MemoryRange<u16> units, bool highFirst, bool lossy) {
+		StringBuilder sb = StringBuilder(units.length);
+		i32 high = 0;
+		for (i64 i = 0; i < units.length; i += 1) {
+			i32 unit = i32(highFirst ? Bits.bswap16(units[i]) : units[i]);
+			bool isHigh = unit >= 0xD800 && unit <= 0xDBFF;
+			bool isLow = unit >= 0xDC00 && unit <= 0xDFFF;
+			if (!lossy && (high != 0) != isLow) {
+				throw FormatError("half of a UTF-16 surrogate pair is missing");
 			}
+			if (high != 0 && isLow) {
+				sb.appendChar(0x10000 + ((high - 0xD800) << 10) + (unit - 0xDC00));
+			} else {
+				if (high != 0) {
+					sb.appendChar(0xFFFD);
+				}
+				if (!isHigh) {
+					sb.appendChar(unit);
+				}
+			}
+			high = isHigh ? unit : 0;
 		}
-		if (lossy && (bytes.length & 1) != 0) {
+		if (high != 0) {
+			if (!lossy) {
+				throw FormatError("half of a UTF-16 surrogate pair is missing");
+			}
 			sb.appendChar(0xFFFD);
 		}
 		return sb.toString();

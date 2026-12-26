@@ -1,35 +1,26 @@
 """What an editor asks the engine, each question and answer a line of JSON. tools/btrc-editor is the server that asks.
 
-Reuses the build's query engine with in-memory buffer overlays and `recovery.parse_recovering`,
-caching position-independent per-declaration type, definition, and scope facts under declaration
-cache keys.
+The answers come from the queries in editing.py, and those about a place in a text from places.py. A question that has
+`droppable` ends when another one comes, and its answer then says `dropped`: what it found out by then stays.
 """
 
 import json
 import os
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterator
+from contextlib import suppress
 from functools import cached_property
 from pathlib import Path
 
-from . import bounds, jobs, live, outline, ownership, rules, symbol_table
-from .build import LANGUAGE, Inputs, build
+from . import jobs, live, outline
+from .build import LANGUAGE, ROOT, Damaged, Inputs, build
+from .editing import Dropped, OverlayProgram
 from .formatter import grammar_of
-from .lexer import Tokens, lex, location
-from .lowering import located
-from .program import Program
-from .queries import ACTIONS, SIGNATURES, Engine
-from .recovery import (
-    collect_facts, extract_doc, fmt_sig, incomplete, left_out, offset_of, parse_recovering, tok_span,
-)
+from .recovery import incomplete
 from .run import BuildError
-from .scheduler import Job, Pool
-from .store import digest, key
-from .types import Checker
-
-
-def last_word(text: str) -> str:
-    return re.search(r"\w*\Z", text)[0]
+from .scheduler import Again
+from .store import digest
+from .uses import Uses
 
 
 def library_profile(kind: str, language: str, target: str) -> str:
@@ -43,72 +34,7 @@ def library_profile(kind: str, language: str, target: str) -> str:
     return kind
 
 
-class OverlayProgram(Program):
-    """In-memory incremental Program using open buffer overlays and error-recovering parsing."""
-
-    def __init__(self, package: str, store: str, inputs: Inputs, overlays: dict[str, str]):
-        super().__init__(package, store, 1, inputs, 30 * 86400, None)
-        self.overlays = overlays
-        self.tokens_by_path: dict[str, Tokens | None] = {}
-        self.identify()
-        self.setup()
-        self.target_name = self.target.name
-        self.base["target"] = self.target_name
-        self.flags = self.target.flags_for("") or []
-        self.compiles, self.tools = False, None if self.inputs.cc else self.tools
-        stale, graph = self.prepare()
-        self.pool = Pool(self.store, 1, "")
-        self.engine = Engine(self.rules(), graph, stale, self.pool, self.store)
-        self.start()
-
-    def read(self, path: str) -> str:
-        return self.overlays[path] if path in self.overlays else super().read(path)
-
-    def rules(self) -> dict:
-        return {**super().rules(), "given": self.given}
-
-    def tokens(self, path: str) -> Tokens | None:
-        """The tokens of a file that is parsed. The parse can be from the store, or from before this process began."""
-        if path not in self.tokens_by_path:
-            self.tokens_by_path[path] = lex(self.read(path), self.language.symbols)
-        return self.tokens_by_path[path]
-
-    def starts(self, path: str) -> list[int]:
-        tokens = self.tokens(path)
-        return tokens.starts if tokens else super().starts(path)
-
-    def parse(self, path: str):
-        """A file of the package or one that is open can have mistakes. For the others a build's parse will do."""
-        self.tokens_by_path.pop(path, None)
-        if path not in self.overlays and not path.startswith(self.package + os.sep):
-            return (yield from super().parse(path))
-        [file_digest] = yield [("file", path)]
-        if file_digest is None:
-            return None
-        parsed, tokens = parse_recovering(self.language, self.read(path))
-        self.tokens_by_path[path] = tokens
-        self.trees[path] = {(e["label"], e["n"]): e.pop("tree") for e in parsed.get("declarations", [])}
-        parsed["key"] = key("ide-parse", self.identity, file_digest)
-        return parsed
-
-    def healthy(self, path: str):
-        [scope] = yield [("scope", path)]
-        return not scope["unknown"]
-
-    def given(self, path: str, label: str, n: int):
-        """What a declaration is checked with."""
-        rule, answer, found = self.check(path, label, n), None, None
-        while True:
-            try:
-                asked = rule.send(answer)
-            except StopIteration:
-                return found
-            if isinstance(asked, Job):
-                found = asked.input
-            answer = yield asked
-
-
-class IdeWorkspace:
+class IdeWorkspace(Uses):
     """Incremental IDE query engine backed by in-memory buffer overlays and cached check facts. It reads the package
     when a query first needs that: a build and the outline of one file don't."""
 
@@ -118,33 +44,26 @@ class IdeWorkspace:
         self.store_path = os.path.realpath(store)
         self.language, self.target, self.jobs, self.keep_days = os.path.realpath(language), target, jobs, keep_days
         self.overlays: dict[str, str] = {}
-        self.facts_cache: dict[tuple[str, ...], dict] = {}
-        self.in_edit = False
+        super().__init__()
+        self.droppable, self.others = False, lambda: False  # this question, and whether another one is there
 
     @cached_property
     def prog(self) -> OverlayProgram:
         inputs = Inputs(self.package, self.language, self.target)
-        return OverlayProgram(self.package, self.store_path, inputs, self.overlays)
+        return OverlayProgram(self.package, self.store_path, inputs, self.overlays,
+                              lambda: self.droppable and self.others())
 
     def norm(self, path: str | Path) -> str:
         p = str(path)
         return os.path.realpath(p if os.path.isabs(p) else os.path.join(self.package, p))
 
     def set_buffer(self, path: str | Path, text: str | None) -> str:
-        real, eng = self.norm(path), self.prog.engine
-        if not self.in_edit:
-            stale = set(eng.stale())
-            forced = {n for n in eng.forced if n not in eng.done and n in eng.graph}
-            forced |= {dep for x, ch in eng.done.items() if ch and x in eng.graph
-                       for dep in eng.graph[x][2] if dep not in eng.done}
-            eng.maybe = stale | forced
-            for col in (eng.done, eng.ran, eng.touched, eng.waits, eng.ready, eng.used):
-                col.clear()
-            eng.forced = forced
-            self.in_edit = True
+        real, engine = self.norm(path), self.prog.engine
+        engine.begin()
         if text is None:
             self.overlays.pop(real, None)
             self.prog.loaded.pop(real, None)
+            self.prog.readings.pop(real, None)
             raw = Path(real).read_bytes() if os.path.exists(real) else None
             d = digest(raw) if raw is not None else None
         else:
@@ -155,9 +74,9 @@ class IdeWorkspace:
                 and real.endswith(f".{self.prog.language.name}") and (real in listing) == (d is None)):
             listing = sorted({*listing, real} - ({real} if d is None else set()))
             self.prog.listing[self.package] = listing
-            eng.change(("files", self.package), listing)
+            engine.change(("files", self.package), listing)
         self.prog.digests[real] = d
-        eng.change(("file", real), d)
+        engine.change(("file", real), d)
         return real
 
     def close(self, path: str | Path, text: str | None = None) -> bool:
@@ -190,10 +109,10 @@ class IdeWorkspace:
 
     def live(self) -> dict | None:
         """Builds the package, and says what that changes for the program that runs: see live.py."""
-        return self.edits.next(self.build(self.package, "debug")["diagnostics"])
+        return self.edits.next(self.build(self.package, "patch")["diagnostics"])
 
-    def patch(self, source: str, output: str, program: str) -> str | None:
-        return self.edits.patch(source, output, program)
+    def patch(self, sources: list[str], output: str, program: str) -> str | None:
+        return self.edits.patch(sources, output, program)
 
     def dependencies(self) -> dict:
         """The package's name, and the folder of each package that it depends on."""
@@ -202,207 +121,126 @@ class IdeWorkspace:
                 "uses": {table["packages"][root]: root for root in table["uses"][self.package]}}
 
     def query(self, node: tuple):
-        self.in_edit = False
-        return self.prog.engine.run(node, SIGNATURES)
+        for _ in range(4):
+            try:
+                return self.prog.engine.run(node)
+            except Again as changed:  # somebody has written this file since it was hashed
+                self.set_buffer(str(changed), None)
+            except Damaged:
+                os.unlink(self.prog.state)
+                del self.prog
+        return self.prog.engine.run(node)
 
-    def diagnostics(self, path: str | Path) -> list[dict]:
+    def keep(self) -> None:
+        """Saves what is known, for the next start."""
+        self.prog.keep()
+
+    def can_change(self, path: str) -> bool:
+        """Whether a file is the user's own: of this package or one in another folder, not the stdlib's or fetched."""
+        table = self.query(("table",))
+        root = table["owner"][path]
+        return path not in table["generated"] and (root == self.package or not (
+            self.prog.fetched(root) or root.startswith(os.path.join(ROOT, "stdlib", ""))))
+
+    def rest(self, path: str | Path, save: bool = False) -> None:
+        self.prog.rest(self.norm(path), save)
+
+    def diagnostics(self, path: str | Path, whole: bool = True) -> list[dict]:
+        """A file's errors, the first one of each declaration. `whole` includes those that only the whole program shows,
+        and those in a declaration's other statements."""
         real = self.norm(path)
+        if os.path.basename(real) == "btrc.toml":
+            return self.package_errors()
         parsed = self.query(("parse", real))
         if parsed is None:
             return []
-        raw = list(self.query(("diagnostics", real)))
+        raw, table, missing = list(self.query(("diagnostics", real))), self.query(("table",)), []
+        for name, line, column in parsed["imports"]:  # what is wrong with a binding stands where the file needs it
+            bound = table["names"].get(name) in table["generated"]
+            missing += [[self.prog.display(real), line, column, *each[3:]]
+                        for each in (self.query(("diagnostics", table["names"][name])) if bound else ())]
         used = self.query(("module", real)) is not None  # a file for another system isn't
-        if used and not raw:  # what a GPU can't do in the file's shaders
+        if used and whole and not raw:  # what a GPU can't do in the file's shaders
             raw += self.query(("compiled errors", real))
-        if used and parsed["diagnostics"]:
-            tokens = self.prog.tokens(real)
+        found = self.query(("effect diagnostics",)) if used and whole else []
+        program = [each for each in found if each[0] == self.prog.display(real) and each not in raw]
+        if used and (parsed["diagnostics"] or whole and raw):
+            reading = self.prog.reading(real)
             # What else is wrong on a broken line, or in a declaration that something was left out of comes from that.
-            broken, partial = {line for line, *_ in parsed["diagnostics"]}, incomplete(parsed["declarations"], tokens)
+            broken, partial = {line for line, *_ in parsed["diagnostics"]}, incomplete(
+                reading.declarations, reading.tokens)
             for number, d in enumerate(parsed["declarations"]):
                 checked = self.query(("check", real, d["label"], d["n"])) if number not in partial else None
-                reports = [(d["label"], d["n"], *each) for each in (checked or {}).get("diagnostics", ())]
-                for item in self.prog.format_diags(real, parsed, reports) if reports and tokens else ():
-                    if item not in raw and item[1] not in broken:
-                        raw.append(item)
-        return [{"path": f, "line": ln, "column": col, "code": code, "message": msg} for f, ln, col, code, msg in raw]
+                first = (checked or {}).get("diagnostics", ())
+                more = self.decl_facts(real, reading.declarations[number])["errors"] if first and whole else ()
+                for errors, into in (first, raw), (more, program):
+                    items = self.prog.format_diags(real, parsed, [(d["label"], d["n"], *each) for each in errors])
+                    into += [item for item in items if item not in raw and item[1] not in broken]
+        # Without a binding, that its names aren't there is no news.
+        shown = [each for each in [*missing, *raw] if not missing or each[3] not in ("E0101", "E0102")]
+        return [{"path": f, "line": ln, "column": col, "code": code, "message": msg, "whole": number >= len(shown)}
+                for number, (f, ln, col, code, msg) in enumerate([*shown, *program])]
+
+    def package_errors(self) -> list[dict]:
+        """What is wrong with the package's manifest, or missing that it asks for, each at its line there if one is
+        known. What is wrong with the manifest of another package names that."""
+        wrong, found = [each for node in [*(("package", root) for root in self.prog.roots), ("table",)]
+                        for each in self.query(node)["diagnostics"]], []
+        for path, line, column, code, message in wrong:
+            if path not in ("", "btrc.toml"):
+                line, column, message = 1, 0, f"{path}:{line}: {message}"
+            elif named := re.match(r"btrc\.toml:(\d+): ", message):
+                line, message = int(named[1]), message[named.end():]
+            found.append({"path": "btrc.toml", "line": line or 1, "column": column, "code": code, "message": message})
+        return found
+
+    def tests(self, path: str) -> list[dict]:
+        """The tests in a file, each with the name that a run of only this one takes, and its line."""
+        real, table = self.norm(path), self.query(("table",))
+        if (module := table["modules"].get(real)) is None:
+            return []
+        suite = module.removeprefix(table["packages"][table["owner"][real]] + ".")
+        return [{"name": ".".join(filter(None, [suite, owner, name])), "line": line} for each, owner, name, _, line in
+                self.query(("tests", table["owner"][real])) if each == module]
 
     def symbols(self, path: str | Path) -> list[dict]:
         real = self.norm(path)
-        parsed = self.query(("parse", real))
-        if not parsed or (tokens := self.prog.tokens(real)) is None:
+        if self.query(("parse", real)) is None:
             return []
-        return outline.symbols(self.prog.language, self.prog.read(real), parsed, tokens)
+        reading = self.prog.reading(real)
+        return outline.symbols(self.prog.language, reading.source, reading.declarations, reading.tokens)
 
-    def decl_facts(self, real: str, decl: dict) -> dict:
-        """Type-checks one declaration with caching and returns its relative-token IDE facts."""
-        checked = real, decl["label"], decl["n"]
-        self.query(("check", *checked))
-        ck = tuple(self.prog.engine.graph["check", *checked][ACTIONS])
-        if ck in self.facts_cache:
-            return self.facts_cache[ck]
-        if (job := self.query(("given", *checked))) is None:
-            return {"hovers": [], "defs": [], "locals": [], "table": None}
-        tree, facts, tries = json.loads(job["tree"]), None, 9
-        while facts is None:
-            st = symbol_table.SymbolTable(self.prog.language, job)
-            checker = Checker(self.prog.language, st, self.prog.target)
-            try:
-                checked = checker.declaration(tree)
-                rules.check(checker, checked)
-                ownership.check(checker, checked)
-                bounds.check(checker, checked)
-                facts = collect_facts(self.prog.language, checker, checked, self.labels)
-            except symbol_table.CheckError as error:  # the facts are those of what has no error
-                tries -= 1
-                if not tries or not left_out(self.prog.language, tree, located(error)[0]):
-                    facts = {"hovers": [], "defs": [], "locals": []}
-        facts["table"] = st
-        self.facts_cache[ck] = facts
-        return facts
 
-    def labels(self, function: dict) -> Iterable[str]:
-        """The names of a function's parameters. A checked declaration knows them only where it uses them."""
-        path = self.query(("table",))["names"].get(function.get("module"))
-        found = self.query(("signatures", path)) if path else None
-        named = [one["functions"].get(function["name"].rpartition(".")[2], ())
-                 for one in (found, *found["types"].values())] if found else []
-        return next((each.get("labels", ()) for row in named for each in row if all(
-            each.get(part) == function.get(part) for part in ("name", "n"))), function.get("labels", ()))
+class Lines:
+    """The lines on this process's input, and whether another one is there already."""
 
-    def enclosing_decl(self, real: str, off: int) -> tuple[dict | None, Tokens | None]:
-        parsed = self.query(("module", real)) and self.query(("parse", real))  # no module: a file for another system
-        if not parsed or (tokens := self.prog.tokens(real)) is None:
-            return None, None
-        lim, best, best_span, fallback = len(tokens.starts) - 1, None, None, None
-        for d in parsed["declarations"]:
-            if d.get("implicit"):
-                continue
-            s_off = tokens.starts[min(d["first"], lim)]
-            if s_off <= off:
-                fallback = d
-            end_tok = d.get("end", d["first"] + 1)
-            e_off = tokens.ends[min(max(d["first"], end_tok - 1), max(0, lim - 1))] if lim > 0 else s_off
-            if s_off <= off <= e_off and (best_span is None or (e_off - s_off) <= best_span):
-                best, best_span = d, e_off - s_off
-        return best or fallback, tokens
+    def __init__(self, file: int = 0):
+        self.file, self.data, self.ended = file, b"", False
 
-    def spot(self, path: str | Path, line: int, column: int, facts: str) -> tuple | None:
-        """The smallest of a declaration's `facts` at a place in a file: the file's path and text, the
-        declaration, the file's tokens, and where the fact starts and ends with the rest of it."""
-        real = self.norm(path)
-        source = self.prog.read(real)
-        off = offset_of(source, line, column)
-        decl, tokens = self.enclosing_decl(real, off)
-        if decl is None or tokens is None:
-            return None
-        hits = [(sp[0], sp[1], *rest) for tok, *rest in self.decl_facts(real, decl)[facts]
-                if (sp := tok_span(decl, tokens, tok)) is not None and sp[0] <= off <= sp[1]]
-        hits.sort(key=lambda h: (not h[0] <= off < h[1], h[1] - h[0], not any(h[3:4])))
-        return (real, source, decl, tokens, hits[0]) if hits else None
+    def read(self, wait: bool) -> bool:
+        if b"\n" not in self.data and not self.ended:
+            os.set_blocking(self.file, wait)
+            with suppress(BlockingIOError):
+                found = os.read(self.file, 1 << 20)
+                self.data, self.ended = self.data + found, not found
+        return self.ended or b"\n" in self.data
 
-    def hover(self, path: str | Path, line: int, column: int) -> dict | None:
-        if (found := self.spot(path, line, column, "hovers")) is None:
-            return None
-        real, source, _, _, (s, e, ty, sym, detail) = found
-        df = self.definition(real, line, column)
-        doc = extract_doc(self.prog.read(self.norm(df["path"])), df["line"]) if df is not None else ""
-        return {"type": ty, "symbol": sym, "detail": detail or ty, "doc": doc,
-                "range": [*location(source, s), *location(source, e)]}
-
-    def place(self, path: str, source: str, offset: int, symbol: str) -> dict:
-        line, column = location(source, offset)
-        return {"path": self.prog.display(path), "line": line, "column": column, "symbol": symbol}
-
-    def definition(self, path: str | Path, line: int, column: int) -> dict | None:
-        if (found := self.spot(path, line, column, "defs")) is None:
-            return None
-        real, source, decl, tokens, (_, _, target) = found
-        if target[0] == "local":
-            span = tok_span(decl, tokens, target[1])
-            return self.place(real, source, span[0], target[2]) if span is not None else None
-        _, mod, owner, sym = target
-        tpath = self.query(("table",))["names"].get(mod)
-        if not tpath:
-            return None
-        tparsed = self.query(("parse", tpath))
-        if not tparsed or (ttokens := self.prog.tokens(tpath)) is None:
-            return None
-        tsrc, lim = self.prog.read(tpath), len(ttokens.starts) - 1
-        decls = [d for d in tparsed["declarations"] if not d.get("implicit")]
-        want_label = sym if (sym and owner == sym) else owner
-        for d in decls:
-            iface = d["declares"]
-            if d["label"] != want_label:
-                continue
-            if sym and owner != sym and iface.get("kind") == "TypeName" and any(
-                    fname == sym for fname, *_ in iface.get("fields", ())):
-                return self.place(tpath, tsrc, ttokens.starts[min(d["first"], lim)], sym)
-            tok = d["first"] + (d["tokens"][iface["token"]] if d["tokens"] else iface["token"])
-            return self.place(tpath, tsrc, ttokens.starts[min(tok, lim)], sym or owner)
-        return None
-
-    def completions(self, path: str | Path, line: int, column: int) -> list[dict]:
-        real = self.norm(path)
-        if self.query(("module", real)) is None:
-            return []
-        source = self.prog.read(real)
-        off = offset_of(source, line, column)
-        prefix_s = source[source.rfind("\n", 0, off) + 1:off]
-        dot_pos, typed = prefix_s.rfind("."), last_word(prefix_s)
-        decl, tokens = self.enclosing_decl(real, off)
-        facts = self.decl_facts(real, decl) if decl is not None else {"locals": [], "hovers": [], "table": None}
-        loc_list = [(sp[0], ln, ty, rt) for tok, ln, ty, rt in facts["locals"]
-                    if decl is not None and tokens is not None and (sp := tok_span(decl, tokens, tok)) is not None]
-        items, seen = [], set()
-
-        def add(label: str, kind: str, detail: str) -> None:
-            if label.startswith(typed) and label not in seen:
-                seen.add(label)
-                items.append({"label": label, "kind": kind, "detail": detail})
-
-        def add_function(label: str, function: dict) -> None:
-            add(label, "Function", fmt_sig(self.prog.language, label, function["parameters"], function["result"],
-                                           self.labels(function)))
-
-        if dot_pos >= 0 and prefix_s[dot_pos + 1:] == typed:
-            rname = last_word(prefix_s[:dot_pos].rstrip())
-            tname = next((lt for lo, ln, _, lt in reversed(loc_list) if ln == rname and lo <= off), None)
-            if tname is None and facts["table"] is not None:
-                v = facts["table"].variables.get(rname)
-                tname = v.type if v else facts["table"].type_names.get(rname)
-            st = facts["table"]
-            if tname and st is not None and isinstance(ut := st.types.get(tname), symbol_table.UserType):
-                for each in [ut, *st.types.inherited(ut.name)]:
-                    for fn, (ft, *_) in sorted(each.fields.items()):
-                        if "." not in fn:
-                            add(fn, "Field", self.prog.language.spell(ft))
-                    for mn, mlist in sorted(each.functions.items()):
-                        add_function(mn, mlist[0])
-                return items
-        for lo, ln, ty, _ in loc_list:
-            if lo <= off:
-                add(ln, "Variable", ty)
-        for vn, vi in sorted((self.query(("variables", real)) or {}).items()):
-            add(vn, "Variable", self.prog.language.spell(vi["type"]))
-        scope = self.query(("scope", real)) or {"visible": []}
-        for mod_p in [real, *scope["visible"]]:
-            for fn, flist in sorted((self.query(("signatures", mod_p)) or {"functions": {}})["functions"].items()):
-                add_function(fn, flist[0])
-            for word in sorted(self.query(("annotations", mod_p)) or ()):
-                add(word, "Annotation", f"@{word}")
-        for tn in sorted(self.query(("types", real)) or ()):
-            add(tn, "TypeName", tn)
-        for kw in sorted(self.prog.language.keywords):
-            add(kw, "keyword", "")
-        return items
+    def __iter__(self) -> Iterator[str]:
+        while self.data or not self.ended:
+            if self.read(wait=True):
+                line, _, self.data = self.data.partition(b"\n")
+                yield line.decode(errors="replace")
 
 
 QUERIES = {
-    "shutdown": IdeWorkspace.shutdown, "open": IdeWorkspace.open, "change": IdeWorkspace.open,
-    "text": IdeWorkspace.close, "close": IdeWorkspace.close, "files": IdeWorkspace.files,
+    "shutdown": IdeWorkspace.shutdown, "keep": IdeWorkspace.keep, "rest": IdeWorkspace.rest, "open": IdeWorkspace.open,
+    "change": IdeWorkspace.open, "text": IdeWorkspace.close, "close": IdeWorkspace.close, "files": IdeWorkspace.files,
     "syntax": lambda ws: grammar_of(ws.prog.language, ws.prog.store.root),  # the file for the formatter
     "diagnostics": IdeWorkspace.diagnostics, "symbols": IdeWorkspace.symbols, "hover": IdeWorkspace.hover,
-    "definition": IdeWorkspace.definition, "completions": IdeWorkspace.completions, "build": IdeWorkspace.build,
+    "definition": IdeWorkspace.definition, "completions": IdeWorkspace.completions,
+    "arguments": IdeWorkspace.arguments, "doc": IdeWorkspace.doc, "build": IdeWorkspace.build,
+    "uses": IdeWorkspace.uses, "rename": IdeWorkspace.rename, "kinds": IdeWorkspace.kinds,
+    "variables": IdeWorkspace.variables, "cases": IdeWorkspace.cases, "tests": IdeWorkspace.tests,
     "dependencies": IdeWorkspace.dependencies, "live": IdeWorkspace.live, "patch": IdeWorkspace.patch,
     "language": lambda ws: outline.entry(ws.language),
     "outline": lambda ws, **given: outline.outline(ws.language, **given)}
@@ -414,7 +252,10 @@ def dispatch(ws: IdeWorkspace, req: dict) -> tuple[dict, bool]:
     try:
         if q not in QUERIES:
             return {"id": req_id, "error": f"unknown query '{q}'"}, False
+        ws.droppable = bool(req.get("droppable"))
         return {"id": req_id, "result": QUERIES[q](ws, **params)}, q == "shutdown"
+    except Dropped:
+        return {"id": req_id, "dropped": True}, False
     except Exception as err:
         return {"id": req_id, "error": str(err)}, False
 
@@ -422,7 +263,9 @@ def dispatch(ws: IdeWorkspace, req: dict) -> tuple[dict, bool]:
 def serve(ws: IdeWorkspace, stdin=None, stdout=None) -> int:
     """Answers each question on the input, a line of JSON, with a line, until `shutdown` or the end of the input."""
     out = stdout or open(1, "w", encoding="utf-8", errors="replace", newline="\n", closefd=False)
-    for line in stdin or open(0, encoding="utf-8", errors="replace", closefd=False):
+    lines = Lines()
+    ws.others = (lambda: False) if stdin else lambda: lines.read(wait=False)
+    for line in stdin or lines:
         if not line.strip():
             continue
         try:

@@ -4,6 +4,8 @@
 import Library.Core.Bytes.Bytes;
 import Library.GPU.Command;
 import Library.GPU.Device;
+import Library.GPU.DeviceLoss;
+import Library.GPU.FormatMath;
 import Library.GPU.FrameClock;
 import Library.GPU.RawVulkan;
 import Library.GPU.RenderPassDesc;
@@ -15,57 +17,73 @@ import Library.GPU.VulkanSync;
 import Library.Core.Time.Clock;
 
 const i64 VK_PUSH_CHUNK_BYTES = 65536;
+const i64 VK_STAGING_CHUNK_BYTES = 1048576;
+// Writes to memory that the CPU can't reach wait for the next submission, and get one of their own once this much waits.
+const i64 VK_MAX_STAGED_BYTES = 67108864;
+// Vulkan copies from any byte on. This is for the CPU, which writes faster there.
+const i64 VK_STAGED_ALIGNMENT = 16;
 // Swapchain images that one submission can wait for.
 const i64 VK_MAX_ACQUIRE_WAITS = 8;
 const i64 VK_TIMESTAMP_BYTES = 8;
 
-/// Where a push constant payload went: `offset` bytes into a chunk.
-struct VkPushPlace {
+/// Where bytes went in an arena: `offset` bytes into a chunk.
+struct VkUploadPlace {
 	// The number of the chunk on the device: the submission slot's in the upper half, and in the lower its place there.
 	i64 memory;
 	i64 offset;
 	i64 byteLength;
 }
 
-/// Memory for the push constants of one command buffer, for shaders that read them as a buffer.
-class VkPushArena {
+/// Mapped memory for what one submission reads: its push constants, or the bytes for buffers that the CPU can't reach. It
+/// allocates only when no earlier submission needed as much.
+class VkUploadArena {
 	// The number of the slot that it belongs to.
-	i64 owner;
-	Vector<VkBufferEntry> chunks;
+	const i64 owner;
+	const i64 chunkBytes;
+	// What its buffers are for: `BUFFER_USAGE_*` bits.
+	const u32 usage;
+	const Vector<VkBufferEntry> chunks;
 	i64 chunk = 0;
 	i64 used = 0;
 
-	VkPushArena(i64 owner) {
+	VkUploadArena(i64 owner, i64 chunkBytes, u32 usage) {
 		self.owner = owner;
+		self.chunkBytes = chunkBytes;
+		self.usage = usage;
 		self.chunks = Vector<VkBufferEntry>();
 	}
 
-	void reset() {
+	/// Starts over, once the GPU has read everything. A larger chunk that wasn't needed this time is let go.
+	void reset(VkMemory memory) {
+		i64 needed = self.used > 0 ? self.chunk + 1 : 0;
+		for (i64 at = self.chunks.length - 1; at >= needed; at -= 1) {
+			if (self.chunks[at].byteLength > self.chunkBytes) {
+				VkRetired.ofBuffer(0, self.chunks[at]).destroy(memory);
+				self.chunks.removeAt(at);
+			}
+		}
 		self.chunk = 0;
 		self.used = 0;
 	}
 
-	/// Copies `bytes` into the arena. It allocates only when no earlier command buffer needed as much.
-	VkPushPlace place(VkOpenDevice gpu, MemoryRange<u8> bytes) {
-		i64 alignment = Math.max(gpu.limits.uniformAlignment, gpu.limits.storageAlignment);
-		// A uniform block's size is a multiple of 16 bytes, and the bound range has to cover it.
-		i64 length = (bytes.length + 15) / 16 * 16;
-		i64 at = (self.used + alignment - 1) / alignment * alignment;
-		if (self.chunk < self.chunks.length && at + length > VK_PUSH_CHUNK_BYTES) {
+	/// Copies `bytes` into the arena, at a multiple of `alignment`, and keeps `length` bytes for them.
+	VkUploadPlace place(VkMemory memory, const MemoryRange<u8> bytes, i64 length, i64 alignment) {
+		i64 at = Math.alignUp(self.used, alignment);
+		while (self.chunk < self.chunks.length && at + length > self.chunks[self.chunk].byteLength) {
 			self.chunk += 1;
 			at = 0;
 		}
 		if (self.chunk == self.chunks.length) {
-			self.chunks.push(createVkBuffer(gpu.memory, VK_PUSH_CHUNK_BYTES, VK_PUSH_CHUNK_BYTES, BUFFER_USAGE_UNIFORM | BUFFER_USAGE_STORAGE));
+			i64 size = Math.max(length, self.chunkBytes);
+			self.chunks.push(createVkBuffer(memory, size, size, self.usage));
 			at = 0;
 		}
-		VkBufferEntry buffer = self.chunks[self.chunk];
-		buffer.write(at, bytes);
+		self.chunks[self.chunk].write(at, bytes);
 		self.used = at + length;
-		return VkPushPlace((self.owner << 32) | self.chunk, at, length);
+		return VkUploadPlace((self.owner << 32) | self.chunk, at, length);
 	}
 
-	/// The chunk that `VkPushPlace.memory` names.
+	/// The chunk that `VkUploadPlace.memory` names.
 	VkBufferEntry chunkAt(i64 memory) {
 		return self.chunks[memory & 0xFFFFFFFF];
 	}
@@ -78,16 +96,29 @@ class VkPushArena {
 	}
 }
 
+/// A write to a buffer that the CPU can't reach. It waits for the next submission, and its bytes are in `source` already.
+struct VkStagedWrite {
+	const VkBufferEntry target;
+	i64 offset;
+	const VkBuffer source;
+	i64 sourceOffset;
+	i64 byteCount;
+	// Whether it's the first for its buffer, or goes where an earlier one that waits too has written.
+	bool needsBarrier;
+}
+
 /// Everything one command buffer needs from recording until the GPU has run it.
 class VkSubmitSlot {
-	VkCommandPool pool;
-	VkCommandBuffer commands;
-	VkCommandBufferArray commandArray;
-	VkFence fence;
-	VkFenceArray fenceArray;
-	VkPushArena pushes;
+	const VkCommandPool pool;
+	const VkCommandBuffer commands;
+	const VkCommandBufferArray commandArray;
+	const VkFence fence;
+	const VkFenceArray fenceArray;
+	const VkUploadArena pushes;
+	// The bytes of the staged writes.
+	const VkUploadArena staging;
 	// Two timestamps: when the device began the command buffer and when it finished. Null if its queue has none.
-	VkQueryPool? times;
+	const VkQueryPool? times;
 	i64 submittedNs = 0;
 	// The submission in flight, or zero while the slot is free.
 	i64 serial = 0;
@@ -105,7 +136,8 @@ class VkSubmitSlot {
 		VkFenceArray fences = VkFenceArray(1);
 		fences.set(0, fence);
 		self.fenceArray = fences;
-		self.pushes = VkPushArena(number);
+		self.pushes = VkUploadArena(number, VK_PUSH_CHUNK_BYTES, BUFFER_USAGE_UNIFORM | BUFFER_USAGE_STORAGE);
+		self.staging = VkUploadArena(number, VK_STAGING_CHUNK_BYTES, VK_UPLOAD_USAGES);
 	}
 
 	static VkSubmitSlot create(VkOpenDevice gpu, i64 number) {
@@ -142,14 +174,21 @@ class VkSubmitSlot {
 		}
 	}
 
-	void reset(VkDevice dev) {
-		vkResetCommandPool(dev, self.pool, 0);
-		self.pushes.reset();
+	void reset(VkMemory memory) {
+		vkResetCommandPool(memory.device, self.pool, 0);
+		self.pushes.reset(memory);
+	}
+
+	/// Copies push constants to where shaders read them as a buffer.
+	VkUploadPlace push(VkOpenDevice gpu, const MemoryRange<u8> bytes) {
+		// A uniform block's size is a multiple of 16 bytes, and the bound range has to cover it.
+		return self.pushes.place(gpu.memory, bytes, Math.alignUp(bytes.length, 16), Math.max(gpu.limits.uniformAlignment, gpu.limits.storageAlignment));
 	}
 
 	void destroy(VkMemory memory) {
 		VkDevice dev = memory.device;
 		self.pushes.destroyAll(memory);
+		self.staging.destroyAll(memory);
 		VkQueryPool? pair = self.times;
 		if (pair != null) {
 			vkDestroyQueryPool(dev, pair);
@@ -172,10 +211,15 @@ VkQueryPool createVkTimestampPool(VkDevice dev) {
 
 /// The device's queue. It numbers submissions with consecutive serials, maps them to the caller's
 /// tickets, and frees slots and closed resources once the GPU has finished with them.
-class VkSubmitQueue {
+class VkSubmitQueue implements IGPULossReader {
 	VkOpenDevice gpu;
 	VkSyncRecorder sync;
 	Vector<VkSubmitSlot> slots;
+	// The slot of the next submission, once something waits for it.
+	VkSubmitSlot? next = null;
+	const Vector<VkStagedWrite> staged;
+	MemoryRange<VkBufferCopy> stagedCopy;
+	i64 stagedBytes = 0;
 	VkRetireQueue retired;
 	VkCommandBufferBeginInfo beginInfo;
 	VkSubmitInfo submitInfo;
@@ -187,11 +231,15 @@ class VkSubmitQueue {
 	i64 lastSerial = 0;
 	i64 finishedSerial = 0;
 	i64 finishedTicket = 0;
+	// The copies that no command of the program asked for.
+	i64 addedCopies = 0;
 
 	VkSubmitQueue(VkOpenDevice gpu) {
 		self.gpu = gpu;
 		self.sync = VkSyncRecorder();
 		self.slots = Vector<VkSubmitSlot>();
+		self.staged = Vector<VkStagedWrite>();
+		self.stagedCopy = MemoryRange.allocate<VkBufferCopy>(1);
 		self.retired = VkRetireQueue();
 		self.finishTimes = FinishTimes();
 		self.clock = DeviceClock();
@@ -212,6 +260,19 @@ class VkSubmitQueue {
 		self.submitInfo = si;
 	}
 
+	/// A call on a lost device can end with another error, as a present does whose surface went with it. So a fence is
+	/// asked too. Nothing was submitted before the first one exists.
+	public PlatformError? lossBehind(PlatformError failure) {
+		if (failure.code == VK_ERROR_DEVICE_LOST) {
+			return failure;
+		}
+		if (self.slots.isEmpty) {
+			return null;
+		}
+		i32 status = vkGetFenceStatus(self.gpu.device, self.slots[0].fence);
+		return status == VK_ERROR_DEVICE_LOST ? vulkanFailure("vkGetFenceStatus", status) : null;
+	}
+
 	private VkSubmitSlot? slotOf(i64 serial) {
 		for s in self.slots {
 			if (s.serial == serial) {
@@ -221,9 +282,13 @@ class VkSubmitQueue {
 		return null;
 	}
 
-	/// Starts a command buffer in a slot the GPU has finished with. It adds a slot only when every one
-	/// is in flight, and never waits.
-	VkSubmitSlot begin() {
+	/// The slot of the next submission, which the GPU has finished with. It adds one only when all are in flight, and never
+	/// waits.
+	private VkSubmitSlot nextSlot() {
+		VkSubmitSlot? started = self.next;
+		if (started != null) {
+			return started;
+		}
 		self.poll();
 		VkSubmitSlot? free = self.slotOf(0);
 		if (free == null) {
@@ -231,7 +296,57 @@ class VkSubmitQueue {
 			self.slots.push(made);
 			free = made;
 		}
-		free.reset(self.gpu.device);
+		free.staging.reset(self.gpu.memory);
+		self.next = free;
+		return free;
+	}
+
+	/// Copies `src` into memory that the GPU reads now, and into `buffer` from `at` on in front of the next submission's
+	/// commands.
+	void stage(VkBufferEntry buffer, i64 at, const MemoryRange<u8> src) {
+		requireByteRange(at, src.length, buffer.alignedByteLength);
+		if (self.stagedBytes > 0 && self.stagedBytes + src.length > VK_MAX_STAGED_BYTES) {
+			self.submitStaged();
+		}
+		// The buffer notes the write, so nothing can fail from there on.
+		self.staged.reserve(self.staged.length + 1);
+		VkSubmitSlot slot = self.nextSlot();
+		VkUploadPlace place = slot.staging.place(self.gpu.memory, src, src.length, VK_STAGED_ALIGNMENT);
+		i64 serial = self.lastSerial + 1;
+		self.staged.push(VkStagedWrite(buffer, at, slot.staging.chunkAt(place.memory).buffer, place.offset, src.length, buffer.noteStaged(serial, at, at + src.length)));
+		self.stagedBytes += src.length;
+		buffer.sync.lastSerial = serial;
+		if (src.length >= buffer.alignedByteLength) {
+			buffer.sync.unfilled = null;
+		}
+	}
+
+	/// Submits the staged writes without waiting for more commands.
+	private void submitStaged() {
+		VkSubmitSlot slot = self.begin();
+		try {
+			self.submit(slot, 0, null);
+		} catch (IError err) {
+			self.abandon();
+			throw err;
+		}
+	}
+
+	private void recordStaged(VkCommandBuffer commands) {
+		for write in self.staged {
+			if (write.needsBarrier) {
+				self.sync.useBuffer(write.target.sync, VkUse.copyTarget());
+				self.sync.flush(commands);
+			}
+			self.stagedCopy[0] = VkBufferCopy(srcOffset = u64(write.sourceOffset), dstOffset = u64(write.offset), size = u64(write.byteCount));
+			vkCmdCopyBuffer(commands, write.source, write.target.buffer, self.stagedCopy);
+		}
+	}
+
+	/// Starts the command buffer of the next submission with the writes that wait for it.
+	VkSubmitSlot begin() {
+		VkSubmitSlot free = self.nextSlot();
+		free.reset(self.gpu.memory);
 		free.nextSerial = self.lastSerial + 1;
 		free.finishedSerial = self.finishedSerial;
 		vkBeginCommandBuffer(free.commands, self.beginInfo);
@@ -239,6 +354,12 @@ class VkSubmitQueue {
 		if (times != null) {
 			vkCmdResetQueryPool(free.commands, times, 0, 2);
 			vkCmdWriteTimestamp(free.commands, i32(VK_STAGE_TOP_OF_PIPE_BIT), times, 0);
+		}
+		try {
+			self.recordStaged(free.commands);
+		} catch (IError err) {
+			self.abandon();
+			throw err;
 		}
 		return free;
 	}
@@ -271,18 +392,18 @@ class VkSubmitQueue {
 		self.submitInfo.pCommandBuffers = slot.commandArray;
 		vkResetFences(self.gpu.device, slot.fenceArray);
 		slot.submittedNs = Clock.monotonicNanos();
-		try {
-			vkQueueSubmit(self.gpu.queue, self.submitInfo, slot.fence);
-		} catch (PlatformError err) {
-			throw self.failed("vkQueueSubmit", err.code);
-		}
+		vkQueueSubmit(self.gpu.queue, self.submitInfo, slot.fence);
 		self.lastSerial += 1;
+		self.addedCopies += self.staged.length;
+		self.staged.clear();
+		self.stagedBytes = 0;
+		self.next = null;
 		slot.serial = self.lastSerial;
 		slot.ticket = ticket;
 		self.sync.commit(self.lastSerial);
 	}
 
-	/// Drops a command buffer that was not submitted and puts the resource states back.
+	/// Drops a command buffer that was not submitted and puts the resource states back. The staged writes stay for the next.
 	void abandon() {
 		self.sync.rollback();
 	}
@@ -299,7 +420,7 @@ class VkSubmitQueue {
 		}
 		i32 status = vkGetQueryPoolResults(self.gpu.device, times, 0, 2, self.timestamps, u64(VK_TIMESTAMP_BYTES), VK_QUERY_RESULT_64_BIT);
 		if (status != VK_SUCCESS) {
-			throw PlatformError("vkGetQueryPoolResults", status);
+			throw vulkanFailure("vkGetQueryPoolResults", status);
 		}
 		u64 mask = self.gpu.timestampBits >= 64 ? ~u64(0) : (u64(1) << u64(self.gpu.timestampBits)) - 1;
 		u64 started = Bytes.readU64LE(self.timestamps, 0) & mask;
@@ -307,12 +428,6 @@ class VkSubmitQueue {
 		u64 ran = (Bytes.readU64LE(self.timestamps, VK_TIMESTAMP_BYTES) - started) & mask;
 		f64 startedNs = f64(started) * self.gpu.limits.timestampPeriodNs;
 		self.finishTimes.record(slot.ticket, self.clock.place(slot.submittedNs, startedNs, startedNs + f64(ran) * self.gpu.limits.timestampPeriodNs, Clock.monotonicNanos()));
-	}
-
-	/// The error for a call that failed. A lost device makes no more resources: what it had to do is never finished.
-	private PlatformError failed(string call, i32 status) {
-		self.gpu.memory.noteFailure(status);
-		return PlatformError(call, status);
 	}
 
 	/// Notes every finished submission, oldest first, and destroys what only they used.
@@ -325,7 +440,7 @@ class VkSubmitQueue {
 			}
 			i32 status = vkGetFenceStatus(self.gpu.device, oldest.fence);
 			if (status < 0) {
-				throw self.failed("vkGetFenceStatus", status);
+				throw vulkanFailure("vkGetFenceStatus", status);
 			}
 			if (status != VK_SUCCESS) {
 				break;
@@ -346,7 +461,7 @@ class VkSubmitQueue {
 			}
 			i32 status = vkWaitForFences(self.gpu.device, oldest.fenceArray, 1, VK_WAIT_FOREVER);
 			if (status != VK_SUCCESS) {
-				throw self.failed("vkWaitForFences", status);
+				throw vulkanFailure("vkWaitForFences", status);
 			}
 			self.finish(oldest);
 		}

@@ -36,9 +36,11 @@ import Library.System.Directory;
 import Library.System.Env;
 import Library.System.File;
 import Library.System.MappedFile;
+import Library.System.OtherProcess;
 import Library.System.Path;
 import Library.System.Process;
 import Library.System.ProcessMetrics;
+import Library.System.Signal;
 import Library.System.Terminal;
 import ProcessTool.RawSignal;
 
@@ -216,6 +218,19 @@ void run(string command, string a, string b) {
 		Console.print(f"{clocks} {infos} {Runtime.allocationCount() - start} {sum >= 0}");
 	} else if (command == "peak") {
 		Console.print(ProcessMetrics.sample().peakRSSBytes / 1048576);
+	} else if (command == "end") {
+		i32 pid = i32(a.parseI64() || 0);
+		OtherProcess? found = OtherProcess.find(pid);
+		if (found == null) {
+			Console.print("none");
+			return;
+		}
+		bool ran = found.isRunning;
+		found.kill(Signal.SIGKILL);
+		while (found.isRunning) {
+			Clock.sleepMillis(1);
+		}
+		Console.print(f"{ran} {OtherProcess.find(pid) == null}");
 	} else if (command == "sample") {
 		ProcessMetrics.sample();
 		i64 start = Runtime.allocationCount();
@@ -256,7 +271,7 @@ void run(string command, string a, string b) {
 	} else if (command == "read") {
 		string text = Stdio.readStdin(i64(a.parseI64() || 0));
 		while (!text.isEmpty) {
-			Console.print(f"[{text}]");
+			Stdio.writeStdout(f"[{text}]\n");
 			text = Stdio.readStdin(i64(a.parseI64() || 0));
 		}
 	} else if (command == "list") {
@@ -413,7 +428,8 @@ class TestSystemProcess(unittest.TestCase):
                                      ("TooMuchOutput", "(sleep 0.2; head -c 5000 /dev/zero; @) & exit 3", "1000")):
             with self.subTest(kind):
                 number = self.check_late_runs(kind, script, *limit)
-                self.assertEqual([each for each in self.processes() if each[0] == number], [])
+                # The guard of the tool ends after the tool.
+                self.assertEqual([each for each in self.processes() if each[0] == number and not each[3].startswith("btrc-guard")], [])
 
     def test_a_child_that_ends_just_when_its_time_is_up(self):
         # It starts what it leaves behind while the run already looks for that.
@@ -551,6 +567,8 @@ class TestSystemProcess(unittest.TestCase):
         child = self.number_in("number")
         self.addCleanup(self.end, child)
         os.write(ours, b"\x03")
+        # On macOS the end of a terminal's first program waits until its last output is read, and holds up its child for as long.
+        self.read_until(ours, "^C")
         self.assertFalse(self.is_running(number))
         self.assertFalse(self.is_running(child))
 
@@ -660,6 +678,14 @@ class TestSystemProcess(unittest.TestCase):
         child = self.start("full", "echo started", through=(sys.executable, "-c", self.LOWERED))
         self.assertRegex(child.communicate(timeout=60)[0], "^error .* 24\n$")
 
+    def test_a_process_of_another_program_can_be_ended(self):
+        with subprocess.Popen(["sleep", "60"]) as other:
+            self.addCleanup(other.kill)
+            self.assertEqual(self.run_tool("end", str(other.pid)), "true true")  # though nobody has waited for it
+            self.assertEqual(other.wait(60), -signal.SIGKILL)
+            self.assertEqual(self.run_tool("end", str(other.pid)), "none")
+        self.assertEqual(self.run_tool("end", "0"), "none")
+
     @unittest.skipUnless(sys.platform == "darwin", "Linux keeps them")
     def test_a_child_gets_every_byte_of_a_variable(self):
         done = subprocess.run([self.tool, "shell", "printf %s \"$ODD\" | od -An -tx1"], capture_output=True, text=True,
@@ -669,7 +695,8 @@ class TestSystemProcess(unittest.TestCase):
     # Memory and streams
 
     def test_a_clock_read_and_a_question_about_a_file_allocate_nothing(self):
-        clocks, open_files, _, _ = self.run_tool("allocations", self.tool).split()
+        (self.dir / "file").write_text("a file")
+        clocks, open_files, _, _ = self.run_tool("allocations", "file").split()
         self.assertEqual((clocks, open_files), ("0", "0"))
 
     def test_a_sample_allocates_little(self):
@@ -732,10 +759,14 @@ class TestSystemProcess(unittest.TestCase):
     def test_a_character_that_arrives_in_parts_is_read_whole(self):
         child = self.start("read", "4096", stdin=subprocess.PIPE)
         self.addCleanup(child.stdin.close)
-        for part in (b"a\xe2", b"\x82", b"\xac b\xff", b"\xc3"):
+        os.write(child.stdin.fileno(), b"a\xe2")
+        self.assertEqual(child.stdout.readline(), "[a]\n")
+        for part in (b"\x82", b"\xac b\xff"):
             os.write(child.stdin.fileno(), part)
             time.sleep(0.5)
-        self.assertEqual(child.communicate(timeout=60)[0], "[a]\n[\u20ac b\ufffd]\n[\ufffd]\n")
+        self.assertEqual(child.stdout.readline(), "[\u20ac b\ufffd]\n")
+        os.write(child.stdin.fileno(), b"\xc3")
+        self.assertEqual(child.communicate(timeout=60)[0], "[\ufffd]\n")
 
     def test_a_short_read_returns_whole_characters(self):
         self.assertEqual(self.run_tool("read", "1", given="a\u20acb"), "[a]\n[\u20ac]\n[b]")

@@ -146,7 +146,9 @@ Subject make(i64 kind, End end) {
 """
 
 
-class OutOfMemory(unittest.TestCase):
+class FailingMemory(unittest.TestCase):
+    """Programs that choose the storage that there is no memory for."""
+
     @classmethod
     def setUpClass(cls):
         folder = tempfile.TemporaryDirectory(prefix="btrc-test-")
@@ -171,11 +173,12 @@ class OutOfMemory(unittest.TestCase):
             text = text.replace(old, new)
         runtime.write_text(text)
 
-    def prints(self, expected: list[str], packages: str, imports: str, code: str) -> None:
+    def prints(self, expected: list[str], packages: str, imports: str, code: str, folders: dict | None = None) -> None:
+        """`folders` are packages by path, a folder for each name."""
         with tempfile.TemporaryDirectory(dir=self.root) as folder:
             program = Path(folder) / "Failing"
             program.mkdir()
-            (program / "btrc.toml").write_text(manifest("Failing", *(f"Library.{name}" for name in ("Core", *packages.split()))))
+            (program / "btrc.toml").write_text(manifest("Failing", *(f"Library.{name}" for name in ("Core", *packages.split())), folders=folders))
             names = "".join(f"import Library.{name};\n" for name in imports.split())
             (program / "Main.btrc").write_text(f"{names}{FAILING}{code}")
             result = build(program, self.root / "store", jobs=2, language=self.root / "spec")
@@ -183,6 +186,8 @@ class OutOfMemory(unittest.TestCase):
             done = subprocess.run([result.executable], capture_output=True, text=True, timeout=120)
         self.assertEqual((done.stdout.splitlines(), done.stderr, done.returncode), (expected, "", 0))
 
+
+class OutOfMemory(FailingMemory):
     COLLECTIONS = "Core.Collections.WeightedCache Core.Collections.FlatIntMap Core.Collections.Handle Core.Collections.HandleTable Core.Collections.Deque"
 
     def test_a_call_that_fails_changes_nothing(self):
@@ -683,7 +688,8 @@ class Holder {
 	}
 	/// Only the menus from `first` up to `end` and their children should respond.
 	public bool has(i64 first, i64 end) {
-		bool isRight = self.bar.menuCount == end - first;
+		// "Edit" is always there.
+		bool isRight = self.bar.menuCount == 1 + end - first;
 		for (i64 index = 0; index < end; index += 1) {
 			for path in [f"Menu {index}", f"Menu {index}/More"] {
 				self.chosen.clear();
@@ -706,7 +712,7 @@ bool isFailing(i64 size, i64 at, i64 again, Count wrong) {
 		hasFailed = true;
 	}
 	failAt(0);
-	bool isRight = holder.bar.menuCount == (hasFailed ? size : size + 1);
+	bool isRight = holder.bar.menuCount == 1 + (hasFailed ? size : size + 1);
 	holder.bar.update();
 	isRight = isRight && holder.has(0, size + 1);
 	// The first menu goes and another one comes, then all go.
@@ -719,7 +725,7 @@ bool isFailing(i64 size, i64 at, i64 again, Count wrong) {
 	isRight = isRight && holder.has(size + 2, size + 2);
 	for (i64 index = 0; index < size + 2; index += 1) { holder.take(index, false); }
 	holder.bar.update();
-	isRight = isRight && holder.bar.menuCount == 0 && !holder.bar.triggerItem(f"Menu {size + 1}") && !holder.bar.triggerItem(f"Menu {size + 1}/More");
+	isRight = isRight && holder.bar.menuCount == 1 && !holder.bar.triggerItem(f"Menu {size + 1}") && !holder.bar.triggerItem(f"Menu {size + 1}/More");
 	holder.bar.close();
 	wrong.count += isRight && holder.bar.isClosed ? 0 : 1;
 	return hasFailed;

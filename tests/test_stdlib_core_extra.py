@@ -16,7 +16,6 @@ import json
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 import zipfile
 import zlib
@@ -29,9 +28,8 @@ from btrc.build import build  # noqa: E402
 from manifests import manifest  # noqa: E402
 
 
-def _run_prog(code: str, args: list[str] | None = None, no_rings: bool = False) -> tuple[list[str], float]:
-    """What a program prints, and how long it ran. With `no_rings` it is an error if it leaves objects that keep each
-    other."""
+def _run_prog(code: str, args: list[str] | None = None, no_rings: bool = False) -> list[str]:
+    """What a program prints. With `no_rings` it is an error if it leaves objects that keep each other."""
     with tempfile.TemporaryDirectory() as raw:
         td = Path(raw)
         pkg = td / "CoreExtraTest"
@@ -41,17 +39,15 @@ def _run_prog(code: str, args: list[str] | None = None, no_rings: bool = False) 
         res = build(pkg, td / "store", jobs=4, profile="debug" if no_rings else "")
         if res.diagnostics:
             raise AssertionError("\n".join(res.diagnostics))
-        t0 = time.perf_counter()
         proc = subprocess.run([res.executable, *(args or [])], capture_output=True, text=True)
-        elapsed_ms = (time.perf_counter() - t0) * 1000.0
         if proc.returncode != 0 or no_rings and proc.stderr:
             raise AssertionError(f"exit {proc.returncode}\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}")
-        return proc.stdout.splitlines(), elapsed_ms
+        return proc.stdout.splitlines()
 
 
 class TestStdlibCoreExtra(unittest.TestCase):
     def test_collections_all_and_weighted_cache_zero_cycles(self):
-        lines, _ = _run_prog("""
+        lines = _run_prog("""
 import Library.Core.Collections.{Array, Deque, FlatIntMap, Handle, Heap, HandleTable, PersistentMap, WeightedCache, IntervalIndex, RangeMaximum};
 @realtime i64 flatIntLookupRt(FlatIntMap m, i64 k) { return m.has(k) ? (m[k] || -1) : -1; }
 @realtime bool flatIntRemoveRt(FlatIntMap m, i64 k) { return m.remove(k); }
@@ -174,7 +170,7 @@ void main() {
         ])
 
     def test_pools_all(self):
-        lines, _ = _run_prog("""
+        lines = _run_prog("""
 import Library.Core.Collections.RingWindow;
 import Library.Core.Memory.{ByteArena, BufferPool, SlotPool};
 @realtime i64 findSlotRt(SlotPool<string> sp, i64 key) { return sp.findSlot(key); }
@@ -248,7 +244,7 @@ void main() {
         big_a = (1 << 100) + 9876543210123456789
         big_b = (1 << 40) + 1234567890123
 
-        lines, _ = _run_prog("""
+        lines = _run_prog("""
 import Library.Core.Memory.Runtime;
 import Library.Core.Bytes.{Base64, Bits, BitStream, ByteReader, Bytes, ByteWriter, CRC32, Hash, Hex};
 import Library.Core.Math.{Int128, Random};
@@ -367,7 +363,7 @@ void main() {
             self.assertEqual(lines[8 + idx], f"vec:true:{exp_b64}:{exp_url}:{exp_crc}")
 
     def test_text_utf8_unicode_plurals_glob_and_regex_redos(self):
-        lines, elapsed_ms = _run_prog("""
+        lines = _run_prog("""
 import Library.Core.Bytes.Bits;
 import Library.Core.Bytes.ByteReader;
 import Library.Core.Bytes.Bytes;
@@ -379,6 +375,7 @@ import Library.Core.Text.Unicode;
 import Library.Core.Text.Plurals;
 import Library.Core.Text.Glob;
 import Library.Core.Text.Regex;
+import Library.Core.Time.Clock;
 
 void main() {
 	// UTF8 strict validation + Unicode §3.9 maximal-subpart lossy + UTF-16LE surrogate pairs + Locale
@@ -447,16 +444,18 @@ void main() {
 	Regex redos = Regex.compile("a?".repeat(25) + "a".repeat(25));
 	string a25 = "a".repeat(25);
 	string a24b = "a".repeat(24) + "b";
+	// Trying each way would take 2^25 steps.
+	i64 before = Clock.monotonicMillis();
+	bool isMatched = redos.isMatch(a25) && !redos.isMatch(a24b);
+	bool isQuick = Clock.monotonicMillis() - before < 5000;
 	var mf = reHex.find("zz 0xDEADBEEF!");
-	Console.print(f"regex:{re1.isMatch(\"abc123\")}:{re1.isMatch(\"xyz bar\")}:{!re1.isMatch(\"NOPE\")}:{mf != null && mf.text == \"0\"}:{reHex.findAll(\"g 1a f9 z\").length}:{reWs.replaceAll(\"a   b\\tc\", \"-\")}:{redos.isMatch(a25)}:{!redos.isMatch(a24b)}");
+	Console.print(f"regex:{re1.isMatch(\"abc123\")}:{re1.isMatch(\"xyz bar\")}:{!re1.isMatch(\"NOPE\")}:{mf != null && mf.text == \"0\"}:{reHex.findAll(\"g 1a f9 z\").length}:{reWs.replaceAll(\"a   b\\tc\", \"-\")}:{isMatched}:{isQuick}");
 }
 """)
         self.assertEqual(lines, [
             "utf8:true:true:true:true:5:true:true", "uni:true:true:true:true:true:7:true:true:4",
             "plurals:true", "glob:true", "regex:true:true:true:true:2:a-b-c:true:true",
         ])
-        # Full binary including Thompson NFA a?^25 a^25 must avoid exponential backtracking (2^25 steps).
-        self.assertLess(elapsed_ms, 5000.0)
 
     def test_json_python_parity_toml_and_time_pre1970(self):
         # Verify exact Python json.dumps parity across compact, indented, sorted, and ensure_ascii modes.
@@ -476,7 +475,7 @@ void main() {
         ]
         ts_args = [str(int(datetime.datetime(*d, tzinfo=datetime.timezone.utc).timestamp())) for d in test_dates]
 
-        lines, _ = _run_prog("""
+        lines = _run_prog("""
 import Library.Core.Memory.Runtime;
 import Library.Core.Data.{JSON, JSONTape, TOML};
 import Library.Core.Time.{DateTime, Duration, ManualClock, Stopwatch};
@@ -604,7 +603,7 @@ void main() {
             zf.writestr("pkg/Data.bin", payload, compress_type=zipfile.ZIP_DEFLATED)
         py_zip = zbuf.getvalue()
 
-        lines, _ = _run_prog("""
+        lines = _run_prog("""
 import Library.Core.Memory.Runtime;
 import Library.Core.Bytes.Bits;
 import Library.Core.Bytes.ByteReader;
@@ -691,7 +690,7 @@ void main() {
             self.assertEqual(zf.read("blob.bin"), payload)
 
     def test_reactive_diamond_weak_cycle(self):
-        lines, _ = _run_prog("""
+        lines = _run_prog("""
 import Library.Core.Reactive.Bindings;
 import Library.Core.Reactive.State;
 
@@ -802,7 +801,7 @@ void main() {
             + [(1, 2), (0, 2), (32, 10), (1, 2), (0, 2), (0, 6), (0b00, 2), (0b10, 2), (0b01, 2), (0b11, 2)]
         )
 
-        lines, _ = _run_prog("""
+        lines = _run_prog("""
 import Library.Core.Memory.Runtime;
 import Library.Core.Bytes.{Bits, BitStream, ByteReader, Bytes, ByteWriter, Hex};
 import Library.Core.Memory.BufferPool;
@@ -890,7 +889,7 @@ void main() {
 	bool u16Bad = false; try { UTF8.decodeUTF16LE(Hex.decode("00d8"), false); } catch (FormatError e) { u16Bad = true; }
 	string u16Odd = UTF8.decodeUTF16LE(Hex.decode("4100ff"), true);
 	bool u8Trunc = !UTF8.isValid(Hex.decode("e282"));
-	bool misc = Bits.bitReverseLow(1, 0) == 0 && Duration(-9223372036854775808).toString().startsWith("-");
+	bool misc = Bits.bitReverseLow(1, 0) == 0 && Duration(-9223372036854775808).toString().startsWith("-") && Duration(1).inMillisRoundedUp() == 1 && Duration(1000000).inMillisRoundedUp() == 1 && Duration(-1).inMillisRoundedUp() == 0;
 	// Round-1 regression checks: Regex NFA budget, JSON finite/UTF-8, TOML 4-5 quotes/UTF-8, BufferPool double-release.
 	bool reBomb = regexFails("((((a{10}){10}){10}){10})");
 	JSONValue j0 = JSON.parse("0e999");

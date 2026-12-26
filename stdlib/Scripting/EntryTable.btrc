@@ -11,13 +11,6 @@ class TableChanges {
 	i64 newEntries = 0;
 }
 
-/// A copy of `range` with room for `room` values.
-MemoryRange<T> largerRange<T : plain>(MemoryRange<T> range, i64 room) {
-	MemoryRange<T> made = MemoryRange.allocate<T>(room);
-	made.copyRange(0, range, 0, range.length);
-	return made;
-}
-
 /// Entries that the collector frees. An entry keeps its place, and a free place is used again.
 class EntryTable<T : plain> {
 	MemoryRange<T> entries = MemoryRange.allocate<T>(ENTRY_TABLE_FIRST_ROOM);
@@ -68,22 +61,17 @@ class EntryTable<T : plain> {
 	}
 
 	private void grow() {
-		i64 room = self.entries.length * 2;
-		if (room > I32_MAX) {
-			throw OutOfMemory(room);
+		if (self.end >= I32_MAX) {
+			throw OutOfMemory(self.end);
 		}
-		MemoryRange<T> entries = largerRange<T>(self.entries, room);
-		MemoryRange<i32> items = largerRange<i32>(self.items, room);
-		MemoryRange<i32> uncounted = largerRange<i32>(self.uncounted, room);
-		MemoryRange<i32> references = largerRange<i32>(self.references, room);
-		MemoryRange<i32> generations = largerRange<i32>(self.generations, room);
-		MemoryRange<i32> marks = largerRange<i32>(self.marks, room);
-		self.entries = entries;
-		self.items = items;
-		self.uncounted = uncounted;
-		self.references = references;
-		self.generations = generations;
-		self.marks = marks;
+		i64 room = self.end + 1;
+		self.items = self.items.grown(room);
+		self.uncounted = self.uncounted.grown(room);
+		self.references = self.references.grown(room);
+		self.generations = self.generations.grown(room);
+		self.marks = self.marks.grown(room);
+		// The entries say how much room there is, so they come last: there may be no memory for them.
+		self.entries = self.entries.grown(room);
 		self.changes.haveMoved = true;
 	}
 

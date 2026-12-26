@@ -26,6 +26,7 @@ from .reader import Parameter
 from .releases import called as called_function, is_weak_expr, owns
 from .symbol_table import CheckError, Local, Types
 from .templates import Slot, Target
+from .type_text import float_bits
 from .unwind import Control
 
 
@@ -123,7 +124,7 @@ class Writer(Control):
         entries of its virtual table that are instances of generic functions. Each of those is the
         functions whose call can reach the entry, the entry's function, and the lines that the
         entry's node has for the sections of the file: see @synthesized(virtualTable)."""
-        definition = self.finish_section(core, self.on_line(core, self.emit(core)[0]))
+        definition = self.finish_section(core, self.emit(core)[0])
         self.emit_lines = self.placed = False
         entries = [[sorted({node.use for node in nodes}), use, {
             name: text for name in self.target.sections for text in [self.named(nodes[0], name)] if text}]
@@ -298,8 +299,8 @@ class Writer(Control):
                 [local] = flow_analysis.declared(core)
                 return (closure_emit.lent(self, self.enclosing, self.item_number) if slot.name == "lent"
                         else str(int(local in self.only_called))), 0, ""
-            if slot.name in ("owner", "inside"):
-                return ownership.owner_slot(self, core, slot), 0, ""
+            if slot.name in ("owner", "inside", "final"):
+                return self.final(self.own) if slot.name == "final" else ownership.owner_slot(self, core, slot), 0, ""
             if slot.name in ("n", "enclosing", "place", "visit", "unwind"):
                 return (self.item_number if slot.name == "n" else self.enclosing if slot.name == "enclosing"
                         else self.places[id(core)] if slot.name == "place"
@@ -391,9 +392,7 @@ class Writer(Control):
             return ownership.handed(self, core, value, text, True) or text, 0, ""
         if parameter.takes in (TYPE, "TypeName"):
             type = core.types.get(parameter.of, value.text)
-            if parameter.has("declares"):
-                return self.symbol(self.types[type]), 0, ""
-            return self.type(type, slot.named), 0, ""
+            return self.symbol(self.types[type]) if parameter.has("declares") else self.type(type, slot.named), 0, ""
         if parameter.takes == "Variable" or parameter.has("self"):
             # Or a node that reads it, where ownership.first found it before the rest of the node.
             value = self.held.get(value, value).values[0] if isinstance(value, Core) else value
@@ -426,15 +425,15 @@ class Writer(Control):
                 self.uses.add(use)
             return self.target.symbol(value["module"], value["name"], types, value["n"]), 0, ""
         if parameter.takes == "Field":  # a field with a reserved name or dotted synthetic name uses the separator
-            if "." in value.text:
-                return self.target.separator.join(value.text.split(".")) + self.target.separator, 0, ""
-            return value.text + self.target.separator * self.target.reserves(value.text), 0, ""
+            names, between = value.text.split("."), self.target.separator
+            return between.join(names) + between * (len(names) > 1 or self.target.reserves(value.text)), 0, ""
         if parameter.takes == "String":
             text = unescape(value.text)
             text = slot.separator.join(map(str, text.encode())) if slot.separator else self.target.escape(text)
             return hashlib.sha256(text.encode()).hexdigest()[:24] if slot.named else text, 0, ""
         if not isinstance(value, Core):
-            return value.text, 0, ""
+            return float_bits(value.text, self.types[core.resolve(parameter.of)[1]].mantissa) if (
+                slot.named == "bits") else value.text, 0, ""
         saved_weak, self.in_weak = self.in_weak, False
         text, precedence, operator = self.emit(value)
         self.in_weak = saved_weak

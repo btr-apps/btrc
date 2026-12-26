@@ -1,0 +1,341 @@
+//! Runs programs on a system that this computer reaches only through one TCP port, for tests/devices/windows.py. It stays there, because
+//! each session of ssh takes seconds and this takes milliseconds. It answers one connection at a time, so several of it stay there.
+//!
+//! A connection begins with 8 bytes that say how long the JSON after them is.
+//!
+//! With `program` it is one run. After the JSON come the bytes of the files that it lists, in that order, where a size of -1 stands for a
+//! folder. While the program runs, its input comes in parts, each after 8 bytes with its length, and one without bytes is the end. What it
+//! writes goes back in parts too, each after 8 bytes with an `Answer` and 8 with the length. The last one is JSON, and the files follow.
+//!
+//! With `of` it asks about the program that another one of these runs in the folder whose name begins so. `what` is `memory` or `ports`.
+
+import DeviceAgent.ProcessMemory;
+import Library.Core.Bytes.{ByteReader, ByteWriter};
+import Library.Core.Concurrency.{BlockingQueue, Task};
+import Library.Core.Data.{JSON, JSONNode};
+import Library.Core.Memory.Runtime;
+import Library.Core.Time.Clock;
+import Library.Net.{SocketAddr, TCP};
+import Library.System.{ChildPipe, Directory, File, Path, Process};
+
+/// How long nobody has to ask for anything until this program ends.
+const i32 IDLE_MILLIS = 1800000;
+/// How long it waits for output before it looks at the connection and at the clock.
+const i64 LOOK_NANOS = 2000000;
+/// After as many looks without output, the beginning of a line goes too. It can be a question that waits for an answer.
+const i64 QUIET_LOOKS = 10;
+/// How many bytes of a line wait at most.
+const i64 MAX_WAITING = 65536;
+
+/// What a part of an answer is, as the runner has it too.
+const i64 OUTPUT = 0;
+const i64 ERRORS = 1;
+const i64 LAST = 2;
+
+/// A part of what a program writes. One without bytes says that no more comes.
+class Part {
+	const i64 kind;
+	const MemoryRange<u8> data;
+
+	Part(i64 kind, MemoryRange<u8> data) {
+		self.kind = kind;
+		self.data = data;
+	}
+}
+
+/// One of a program's two streams on its way to the runner. Whole lines go at once. The beginning of one waits for the rest, so that the
+/// other stream's lines don't get into it.
+class Lines {
+	const i64 kind;
+	private MemoryRange<u8> begun = MemoryRange.allocate<u8>(0);
+
+	Lines(i64 kind) {
+		self.kind = kind;
+	}
+
+	void add(const MemoryRange<u8> data, TCPStream to) {
+		ByteWriter both = ByteWriter();
+		both.writeBytes(self.begun);
+		both.writeBytes(data);
+		MemoryRange<u8> all = both.take();
+		i64 end = all.length;
+		while (end > 0 && all[end - 1] != 10) {
+			end -= 1;
+		}
+		if (all.length - end > MAX_WAITING) {
+			end = all.length;
+		}
+		if (end > 0) {
+			send(to, self.kind, all.subrange(0, end));
+		}
+		self.begun = all.sliceFrom(end);
+	}
+
+	/// Sends the beginning of a line too.
+	void flush(TCPStream to) {
+		if (self.begun.length > 0) {
+			send(to, self.kind, self.begun);
+			self.begun = MemoryRange.allocate<u8>(0);
+		}
+	}
+}
+
+i64 readLength(TCPStream from) {
+	return ByteReader(from.readExact(8)).readI64LE();
+}
+
+void send(TCPStream to, i64 kind, const MemoryRange<u8> data) {
+	ByteWriter head = ByteWriter();
+	head.writeI64LE(kind);
+	head.writeI64LE(data.length);
+	to.writeAll(head.take());
+	to.writeAll(data);
+}
+
+MemoryRange<u8> received(TCPStream from, i64 count) {
+	return count == 0 ? MemoryRange.allocate<u8>(0) : from.readExact(count);
+}
+
+/// Puts the files of a request into its folder, and returns what they hold, by name. Folders are in it with nothing.
+Map<string, MemoryRange<u8>?> unpack(TCPStream from, string folder, JSONNode files) {
+	Map<string, MemoryRange<u8>?> given = {};
+	for file in files.items {
+		string name = file["name"].text;
+		i64 size = file["size"].integer;
+		string path = Path.join(folder, name);
+		if (size < 0) {
+			Directory.createAll(path);
+			given[name] = null;
+			continue;
+		}
+		MemoryRange<u8> data = received(from, size);
+		Directory.createAll(Path.parent(path));
+		File.writeBytes(path, data);
+		given[name] = data;
+	}
+	return given;
+}
+
+/// What is in `work` now. A file that is as it was given has no bytes in the answer: `isSame` says so.
+void pack(string work, Map<string, MemoryRange<u8>?> given, Vector<JSONValue> files, Vector<MemoryRange<u8>> bytes) {
+	for each in Directory.walk(work, skipUnreadable = true) {
+		string name = Path.relativeTo(each.path, work).replace("\\", "/");
+		if (each.isDirectory) {
+			files.push(JSONValue.Object({"name": JSONValue.Text(name), "size": JSONValue.Int(-1)}));
+			continue;
+		}
+		MemoryRange<u8> data = File.readBytes(each.path);
+		MemoryRange<u8>? before = given[f"work/{name}"];
+		bool isSame = before != null && before == data;
+		files.push(JSONValue.Object({"name": JSONValue.Text(name), "size": JSONValue.Int(isSame ? 0 : data.length), "isSame": JSONValue.Bool(isSame)}));
+		if (!isSame) {
+			bytes.push(data);
+		}
+	}
+}
+
+/// Reads what a program writes to one of its two streams until nothing more comes.
+void passOn(ChildPipe from, i64 kind, BlockingQueue<Part> to) {
+	while (true) {
+		MemoryRange<u8> room = MemoryRange.allocate<u8>(65536);
+		i64 count = from.read(room);
+		to.push(Part(kind, room.subrange(0, count)));
+		if (count == 0) {
+			return;
+		}
+	}
+}
+
+/// Gives a program its input.
+void feed(BlockingQueue<MemoryRange<u8>> from, @closes ChildPipe to) {
+	try {
+		while (true) {
+			MemoryRange<u8>? data = from.pop();
+			if (data == null || data.length == 0) {
+				return;
+			}
+			to.writeAll(data);
+		}
+	} catch (IError error) {
+		// The program has ended, or reads no more.
+	} finally {
+		to.close();
+	}
+}
+
+/// Runs a program and passes on what it reads and writes, until it and both of its streams have ended. Returns its exit status, or null
+/// if it was ended because `millis` were over or because nobody listens any more.
+i32? run(TCPStream stream, ChildProcess child, i64 millis) {
+	BlockingQueue<Part> written = BlockingQueue<Part>();
+	BlockingQueue<MemoryRange<u8>> read = BlockingQueue<MemoryRange<u8>>();
+	ChildPipe input = child.input;
+	ChildPipe output = child.output;
+	ChildPipe errors = child.errors;
+	spawn(() => {
+		feed(read, input);
+	}).detach();
+	VoidTask first = spawn(() => {
+		passOn(output, OUTPUT, written);
+	});
+	VoidTask second = spawn(() => {
+		passOn(errors, ERRORS, written);
+	});
+	i64 end = Clock.monotonicMillis() + millis;
+	i64 open = 2;
+	i64 quiet = 0;
+	bool isOver = false;
+	Vector<Lines> lines = [Lines(OUTPUT), Lines(ERRORS)]; // by their kind
+	while (open > 0) {
+		Part? part = written.popWithin(LOOK_NANOS);
+		quiet = part == null ? quiet + 1 : 0;
+		try {
+			if (part != null && !isOver) {
+				lines[part.kind].add(part.data, stream);
+			}
+			for each in lines {
+				if (!isOver && (quiet == QUIET_LOOKS || part != null && part.data.length == 0 && part.kind == each.kind)) {
+					each.flush(stream);
+				}
+			}
+		} catch (PlatformError gone) {
+			isOver = true;
+		}
+		if (part != null && part.data.length == 0) {
+			open -= 1;
+		}
+		if (!isOver && stream.pollReadable(0)) {
+			try {
+				MemoryRange<u8> come = received(stream, readLength(stream));
+				MemoryRange<u8> data = MemoryRange.allocate<u8>(come.length); // one that only the other thread has
+				data.copyFrom(come);
+				read.push(data);
+			} catch (IError gone) { // the runner was ended
+				isOver = true;
+			}
+		}
+		if (isOver || Clock.monotonicMillis() > end) {
+			isOver = true;
+			// Ends what the program has started too, which can hold its output open.
+			Process.runStatus("taskkill", ["/T", "/F", "/PID", f"{child.pid}"]);
+			if (child.waitFor(1000) != null) {
+				break;
+			}
+		}
+	}
+	read.close();
+	if (isOver) {
+		first.detach();
+		second.detach();
+		return null;
+	}
+	first.join();
+	second.join();
+	return child.wait();
+}
+
+void answerRun(TCPStream stream, JSONNode asked) {
+	string folder = asked["folder"].text;
+	Directory.createAll(folder);
+	Vector<JSONValue> files = [];
+	Vector<MemoryRange<u8>> bytes = [];
+	Map<string, JSONValue> said = {};
+	try {
+		Map<string, MemoryRange<u8>?> given = unpack(stream, folder, asked["files"]);
+		Vector<string> arguments = [];
+		for each in asked["arguments"].items {
+			arguments.push(each.text);
+		}
+		Map<string, string> variables = {};
+		for each in asked["variables"].fields {
+			variables[each.key] = each.value.text;
+		}
+		string work = Path.join(folder, "work");
+		try {
+			ChildProcess child = Process.spawn(asked["program"].text, arguments, env = variables, cwd = Path.join(work, asked["place"].text), pipes = true, errors = ChildErrors.Piped);
+			try {
+				File.atomicWriteText(Path.join(folder, "pid"), f"{child.pid}");
+				i32? status = run(stream, child, asked["millis"].integer);
+				said["isLate"] = JSONValue.Bool(status == null);
+				said["exit"] = JSONValue.Int(status || 0);
+			} finally {
+				child.close();
+			}
+			pack(work, given, files, bytes);
+		} catch (PlatformError error) {
+			said["why"] = JSONValue.Text(error.message());
+		}
+	} finally {
+		Directory.removeAll(folder);
+	}
+	said["files"] = JSONValue.Array(files);
+	send(stream, LAST, JSON.stringify(JSONValue.Object(said)).toBytes());
+	for each in bytes {
+		stream.writeAll(each);
+	}
+}
+
+/// The process that runs in the folder `parent` below the one whose name begins with `prefix`, or null if there's none.
+i32? processIn(string parent, string prefix) {
+	for each in Directory.list(parent) {
+		string pid = Path.join(Path.join(parent, each.name), "pid");
+		if (each.name.startsWith(prefix) && File.exists(pid)) {
+			return i32(File.readText(pid).parseI64() || 0);
+		}
+	}
+	return null;
+}
+
+/// The TCP ports on which the process `pid` listens, with the addresses.
+Vector<JSONValue> portsOf(i32 pid) {
+	Vector<JSONValue> found = [];
+	for kind in ["TCP", "TCPv6"] {
+		for line in Process.run("netstat", ["-ano", "-p", kind]).stdout.split("\r\n") {
+			Vector<string> words = line.split(" ").filter((word) => !word.isEmpty);
+			if (words.length == 5 && words[3] == "LISTENING" && words[4] == f"{pid}") {
+				found.push(JSONValue.Text(words[1]));
+			}
+		}
+	}
+	return found;
+}
+
+void answer(TCPStream stream) {
+	JSONNode asked = JSON.read(string.fromBytes(stream.readExact(readLength(stream))));
+	if (asked["program"].exists) {
+		answerRun(stream, asked);
+		return;
+	}
+	i32? pid = processIn(asked["in"].text, asked["of"].text);
+	if (pid == null) {
+		send(stream, LAST, MemoryRange.allocate<u8>(0));
+	} else if (asked["what"].text == "memory") {
+		send(stream, LAST, memoryOf(pid));
+	} else {
+		send(stream, LAST, JSON.stringify(JSONValue.Array(portsOf(pid))).toBytes());
+	}
+}
+
+/// The argument is the file that gets the number of the port, which the system chooses.
+void main() {
+	TCPListener listener = TCPListener.bind(SocketAddr.parse("127.0.0.1:0"));
+	try {
+		File.atomicWriteText(Runtime.arg(1), f"{listener.localAddr().port}");
+		while (listener.pollAcceptable(IDLE_MILLIS)) {
+			TCPStream stream = listener.accept();
+			try {
+				stream.setNoDelay(true);
+				answer(stream);
+				// The runner closes the connection when it has everything. To close it here first can lose the last bytes.
+				stream.shutdown(ShutdownMode.Write);
+				stream.setReadTimeout(10000);
+				stream.readAll();
+			} catch (IError error) {
+				Console.printError(error.message());
+			} finally {
+				stream.close();
+			}
+		}
+	} finally {
+		listener.close();
+	}
+}
