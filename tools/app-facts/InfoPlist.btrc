@@ -15,6 +15,9 @@ public string writeInfoPlist(AppFacts app, string program, string platform, stri
 		// Always there, so that the running program can tell a no from a program that no tool has packed.
 		entry("UIApplicationSceneManifest", f"<dict>{entry("UIApplicationSupportsMultipleScenes", app.hasManyWindows ? "<true/>" : "<false/>")}</dict>"),
 	];
+	if (app.hasBackgroundSound) {
+		lines.push(entry("UIBackgroundModes", f"<array>{textValue("audio")}</array>"));
+	}
 	for word, reason in app.asks {
 		string? key = applePurposeKey(word);
 		if (key != null) {
