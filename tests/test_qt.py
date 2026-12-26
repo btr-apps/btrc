@@ -132,14 +132,17 @@ void errors(Qt qt) {
 	Console.print(f"without the lambda: {messageOf(() => box.setChecked(false))}, checked: {box.isChecked()}");
 	Named broken = Named(qt, "a broken widget");
 	broken.isBroken = true;
-	Console.print(f"grab throws: {messageOf(() => { QPixmap _seen = broken.grab(QRect(0, 0, 9, 9)); })}");
+	string grabbed = messageOf(() => {
+		QPixmap _seen = broken.grab(QRect(0, 0, 9, 9));
+	});
+	Console.print(f"grab throws: {grabbed}");
 }
 
 i32 main() {
 	if (!Qt.isThere()) {
 		return NO_QT;
 	}
-	Qt qt = Qt.start(BOUND_VERSION);
+	Qt qt = startQt();
 	QApplication application = makeQApplication(qt);
 	QGuiApplication.setQuitOnLastWindowClosed(qt, false);
 	alone(qt);
