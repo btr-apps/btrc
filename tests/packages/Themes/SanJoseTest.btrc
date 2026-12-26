@@ -3,8 +3,8 @@
 import Library.Core.Math.Curve;
 import Library.Image.Color;
 import Library.Testing.{Expect, Test};
-import Library.UI.ThemeCatalog;
-import Library.UI.Themes.{Look, Move, Paint, Part, SanJose};
+import Library.UI.{Person, ThemeCatalog};
+import Library.UI.Themes.{Appearance, Look, Move, Paint, Part, SanJose, SoMa};
 
 @test void aPressPushesASmallControlFurther() {
 	SanJose theme = SanJose();
@@ -108,4 +108,25 @@ EdgeSpan? spanOf(Look look) {
 	Expect.equal(theme.arriving(Piece.Tooltip, part).y, 4.0);
 	Expect.equal(theme.arriving(Piece.Dialog, part).y, 20.0);
 	Expect.equal(theme.leaving(Piece.Dialog, part).y, 0.0);
+}
+
+/// The mark of the chosen part of a segmented control goes to the next one, and the words on it have no ground of their own. A theme without
+/// such a mark keeps the ground at the words.
+@test void aSegmentedControlHasOneMarkThatGlides() {
+	Appearance shown = Appearance(SanJose(), Person());
+	Part part = shown.theme.part(Piece.Segment, 80.0);
+	part.isOn = true;
+	Expect.isTrue(shown.hasSegmentThumb);
+	Expect.isTrue(shown.look(Piece.Segment, part).ground == null);
+	Expect.isTrue(shown.look(Piece.SegmentThumb, part).ground != null);
+	Expect.equal(shown.move(Change.Place, Piece.SegmentThumb, part, 84.0).seconds, 0.2);
+	Appearance calm = Appearance(SanJose(), Person(lessMotion = true));
+	Expect.equal(calm.move(Change.Place, Piece.SegmentThumb, part, 84.0).seconds, 0.0);
+	part.mode = ThemeMode.HighContrast;
+	Appearance strong = Appearance(SanJose(), Person(moreContrast = true));
+	Expect.isTrue(strong.look(Piece.Segment, part).ground == null);
+	Expect.isTrue(strong.look(Piece.SegmentThumb, part).ground != null);
+	Appearance other = Appearance(SoMa(), Person(moreContrast = true));
+	Expect.isFalse(other.hasSegmentThumb);
+	Expect.isTrue(other.look(Piece.Segment, part).ground != null);
 }
