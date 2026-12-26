@@ -23,7 +23,7 @@ struct AskedConfirmation {
 		}
 		for name, secret in self.secrets {
 			SecretText? other = now.secrets[name];
-			if (other == null || other.bytes != secret.bytes) {
+			if (other == null || other != secret) {
 				return false;
 			}
 		}
