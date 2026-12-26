@@ -1,7 +1,9 @@
-"""What functions with `@dataIndependentTiming` leave behind when they return: on the stack below them, and in the processor's registers.
+"""What functions with `@dataIndependentTiming` leave behind when they return: on the stack below them, in the processor's registers, and in
+memory that they have given back.
 
 A program is started twice with different secrets at the same addresses, does one thing, and sleeps. Whatever is different then on its
-stack or in its registers comes from the secret, in whatever form it is there. It needs no list of the forms.
+stack, in its registers or in the rest of its memory comes from the secret, in whatever form it is there. It needs no list of the forms. A
+signature and a public key come from the secret too, and may stay.
 
     nix develop -c env PYTHONPATH=.:tests:engine/python python3 -B -m unittest tests.test_crypto_stack
 """
@@ -9,6 +11,7 @@ stack or in its registers comes from the secret, in whatever form it is there. I
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import os
 import platform
 import random
@@ -79,7 +82,8 @@ void chacha(MemoryRange<u8> key, MemoryRange<u8> text) {
 	ChaCha20Poly1305.openInPlace(key, nonce, text, nonce, scratch);
 }
 
-void curve(NISTCurve curve, string what, MemoryRange<u8> key) {
+/// Gives the signature, if there is one.
+MemoryRange<u8> curve(NISTCurve curve, string what, MemoryRange<u8> key) {
 	if (what == "publicKey") {
 		curve.publicKey(key).wipe();
 	} else if (what == "sharedSecret") {
@@ -89,8 +93,9 @@ void curve(NISTCurve curve, string what, MemoryRange<u8> key) {
 	} else {
 		MemoryRange<u8> hash = key.clone();
 		hash.fill(2);
-		curve.signHash(key, hash).wipe();
+		return curve.signHash(key, hash);
 	}
+	return MemoryRange.allocate<u8>(0);
 }
 
 void privateKey(string what, MemoryRange<u8> text) {
@@ -100,10 +105,12 @@ void privateKey(string what, MemoryRange<u8> text) {
 	}
 }
 
-void mlkem(string what, MemoryRange<u8> secret) {
+/// Gives the public key that belongs to a secret one.
+MemoryRange<u8> mlkem(string what, MemoryRange<u8> secret) {
 	if (what == "keyGen") {
-		MLKEM768.keyGenFromSeeds(secret.subrange(0, 32), secret.subrange(32, 32)).wipe();
-		return;
+		KeyPair made = MLKEM768.keyGenFromSeeds(secret.subrange(0, 32), secret.subrange(32, 32));
+		made.wipe();
+		return made.publicKey;
 	}
 	MemoryRange<u8> fixed = MemoryRange.allocate<u8>(32);
 	KeyPair pair = MLKEM768.keyGenFromSeeds(fixed, fixed);
@@ -113,6 +120,7 @@ void mlkem(string what, MemoryRange<u8> secret) {
 		MLKEM768.decapsulate(pair.secretKey, ciphertext).wipe();
 	}
 	ciphertext.wipe();
+	return MemoryRange.allocate<u8>(0);
 }
 
 void stream(MemoryRange<u8> key, MemoryRange<u8> text) {
@@ -135,7 +143,9 @@ void stream(MemoryRange<u8> key, MemoryRange<u8> text) {
 	frame.wipe();
 }
 
-void run(string what, MemoryRange<u8> secret) {
+/// Gives what isn't secret in the result: a signature or a public key.
+MemoryRange<u8> run(string what, MemoryRange<u8> secret) {
+	MemoryRange<u8> shown = MemoryRange.allocate<u8>(0);
 	Vector<string> words = what.split(" ");
 	MemoryRange<u8> key = secret.length == 96 ? secret.subrange(0, 32) : secret;
 	MemoryRange<u8> fixed = MemoryRange.allocate<u8>(32);
@@ -181,16 +191,16 @@ void run(string what, MemoryRange<u8> secret) {
 		}
 	} else if (words[0] == "ed25519") {
 		if (words[1] == "publicKey") {
-			Ed25519.publicKeyFromSeed(key).wipe();
+			shown = Ed25519.publicKeyFromSeed(key);
 		} else {
-			Ed25519.sign(key, fixed).wipe();
+			shown = Ed25519.sign(key, fixed);
 		}
 	} else if (words[0] == "p256") {
-		curve(NISTCurve.p256(), words[1], key);
+		shown = curve(NISTCurve.p256(), words[1], key);
 	} else if (words[0] == "p384") {
-		curve(NISTCurve.p384(), words[1], secret.subrange(0, 48));
+		shown = curve(NISTCurve.p384(), words[1], secret.subrange(0, 48));
 	} else if (words[0] == "mlkem") {
-		mlkem(words[1], secret);
+		shown = mlkem(words[1], secret);
 	} else if (words[0] == "record") {
 		record(words[1] == "aes" ? TLSCipherSuite.Aes128GcmSha256 : TLSCipherSuite.ChaCha20Poly1305Sha256, key, text);
 	} else if (words[0] == "stream") {
@@ -202,11 +212,16 @@ void run(string what, MemoryRange<u8> secret) {
 	}
 	text.wipe();
 	secret.wipe();
+	return shown;
 }
 
 void main() {
-	run(Runtime.arg(1).trim(), read(Runtime.arg(2).parseI64() || 0));
-	Clock.sleepMillis(SECONDS000);
+	MemoryRange<u8> shown = run(Runtime.arg(1).trim(), read(Runtime.arg(2).parseI64() || 0));
+	if (Runtime.arg(3) == "show") {
+		Console.print(Hex.encode(shown));
+	} else {
+		Clock.sleepMillis(SECONDS000);
+	}
 }
 """.replace("SECONDS", str(SECONDS))
 OPERATIONS = (
@@ -218,7 +233,8 @@ ADDR_NO_RANDOMIZE, FUTEX = 0x0040000, 202
 FS_BASE, GUARD = 21 * 8, 0x28  # where the register is in the kernel's list, and the C library's random number behind its address
 PTRACE_ATTACH, PTRACE_DETACH, PTRACE_GETREGSET = 16, 17, 0x4204
 NT_PRSTATUS, NT_X86_XSTATE = 1, 0x202
-WORD = 8
+WORD, PAGE = 8, 4096
+DIGITS = re.compile(rb"[0-9a-f\0]{8}")  # of the program's own input
 
 
 class IOVec(ctypes.Structure):
@@ -254,9 +270,10 @@ def registers(pid: int) -> bytes:
     return found
 
 
-def left(program: Path, operation: str, secret: bytes) -> tuple[int, list[bytes], list[bytes]]:
-    """Where the stack pointer of the program is while it sleeps, counted from the stack's end, and the words of its stack and its registers."""
-    child = subprocess.Popen([program, operation.ljust(24), str(len(secret))], preexec_fn=fixed_addresses, env={}, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+def left(program: Path, operation: str, secret: bytes) -> tuple[int, list[bytes], list[bytes], dict[int, bytes]]:
+    """Where the stack pointer of the program is while it sleeps, counted from the stack's end, the words of its stack and its registers, and the
+    rest of the memory that it can write, by address."""
+    child = subprocess.Popen([program, operation.ljust(24), str(len(secret)), "wait"], preexec_fn=fixed_addresses, env={}, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
     try:
         child.stdin.write(secret.hex().encode())
         child.stdin.flush()
@@ -269,15 +286,23 @@ def left(program: Path, operation: str, secret: bytes) -> tuple[int, list[bytes]
             asleep = asleep + 1 if call[0] == str(FUTEX) and call == before else 0
             if child.poll() is not None or time.monotonic() > end:
                 raise AssertionError(f"{operation}: {child.stderr.read()}")
-        [line] = [line for line in Path(f"/proc/{child.pid}/maps").read_text().splitlines() if line.endswith("[stack]")]
-        start, stop = (int(address, 16) for address in line.split()[0].split("-"))
+        places = {}
+        for line in Path(f"/proc/{child.pid}/maps").read_text().splitlines():
+            if line.split()[1].startswith("rw"):
+                places[tuple(int(address, 16) for address in line.split()[0].split("-"))] = line.split()[-1]
+        [(start, stop)] = [place for place, name in places.items() if name == "[stack]"]
         with open(f"/proc/{child.pid}/mem", "rb") as opened:
             opened.seek(start)
             stack, held = opened.read(stop - start), registers(child.pid)
             # Some frames of the C library have its random number, to notice a write behind the end of an array.
             opened.seek(int.from_bytes(held[FS_BASE:FS_BASE + WORD], "little") + GUARD)
             guard = opened.read(WORD)
-        return int(call[-2], 16) - stop, words(stack, guard), words(held, guard)
+            memory = {}
+            for (first, last), name in places.items():
+                if name != "[stack]":
+                    opened.seek(first)
+                    memory[first] = opened.read(last - first)
+        return int(call[-2], 16) - stop, words(stack, guard), words(held, guard), memory
     finally:
         child.kill()
         child.wait()
@@ -297,6 +322,26 @@ def changing(runs: list[tuple], part: int) -> dict[int, list[str]]:
     """The words that the last run alone has, by the byte where they are, on the stack for part 1 and in the registers for part 2. The runs before
     it had another secret. If one of those has the same word as the last, no secret made the difference: something only came at another time."""
     return {at * WORD: [word.hex() for word in each] for at, each in enumerate(zip(*(run[part] for run in runs), strict=True)) if each[-1] not in each[:-1]}
+
+
+def kept(runs: list[tuple], public: bytes) -> dict[int, str]:
+    """The words of the memory outside of the stack that the last run alone has, by their address, without those of `public` in either order of
+    bytes. No secret are the lengths of a key's parts either, which are one or two small numbers or an address in a word, nor the program's input."""
+    one, two, last = (run[3] for run in runs)
+    known = {each[at:at + WORD] for each in (public, public[::-1]) for at in range(len(each) - WORD + 1)}
+    found = {}
+    for start, memory in last.items():
+        for page in range(0, len(memory), PAGE):
+            if memory[page:page + PAGE] == two[start][page:page + PAGE]:
+                continue
+            for at in range(page, page + PAGE, WORD):
+                word = memory[at:at + WORD]
+                if word == two[start][at:at + WORD] or one[start][at:at + WORD] != two[start][at:at + WORD] or word in known or DIGITS.fullmatch(word):
+                    continue
+                number = int.from_bytes(word, "little")
+                if number & 0xffff0000ffff0000 and not any(first <= number <= first + len(each) for first, each in last.items()):
+                    found[start + at] = word.hex()
+    return found
 
 
 @unittest.skipUnless(sys.platform == "linux" and platform.machine() == "x86_64", "reads another process's registers with ptrace")
@@ -325,6 +370,23 @@ class TestNothingIsLeftBehind(LimitsTestCase):
         used = {at for at in changing(idle, 1) if at >= top}
         return {at - top: each for at, each in changing(runs, 1).items() if at not in used}, changing(runs, 2)
 
+    def public(self, program: Path, operation: str, secret: bytes) -> bytes:
+        """What everybody may know after an operation: its result, unless that is secret, and what follows from that alone."""
+        def shown(operation: str) -> bytes:
+            ran = subprocess.run([program, operation, str(len(secret)), "show"], input=secret.hex().encode(), check=True, capture_output=True, timeout=KILL_AFTER)
+            return bytes.fromhex(ran.stdout.decode())
+        if operation.startswith("rsa"):
+            [line] = subprocess.run([_find_openssl3(), "rsa", "-noout", "-modulus"], input=secret, check=True, capture_output=True, timeout=KILL_AFTER).stdout.splitlines()
+            n = int(line.removeprefix(b"Modulus="), 16)
+            return n.to_bytes(256, "big") + (-pow(n, -1, 1 << 64) % (1 << 64)).to_bytes(WORD, "big")
+        result = shown(operation)
+        if operation == "ed25519 sign":
+            key = shown("ed25519 publicKey")
+            return result + key + hashlib.sha512(result[:32] + key + bytes(32)).digest()
+        if operation == "mlkem keyGen":  # the matrix comes from the last 32 bytes of the public key
+            return result + b"".join(hashlib.shake_128(result[-32:] + bytes([column, row])).digest(1680) for row in range(3) for column in range(3))
+        return result
+
     def program(self, name: str, options: str) -> Path:
         with mock.patch.dict(os.environ, compiler(self.tmp, name, options)):
             return self.build(re.sub(r"\W", "", f"Left{name}{options}"), PROGRAM, profile="release")
@@ -345,6 +407,17 @@ class TestNothingIsLeftBehind(LimitsTestCase):
                 self.assertTrue(self.differing(program, "copy", secrets[""])[1] or not has_high, "the search finds nothing in registers")
                 found = {operation: self.differing(program, operation, secrets.get(operation.split()[0], secrets[""])) for operation in OPERATIONS}
                 self.assertEqual({operation: each for operation, each in found.items() if each != ({}, {})}, {})
+
+    def test_no_secret_stays_in_memory_that_was_given_back(self) -> None:
+        secrets, program = self.secrets(), self.program("cc", "-O2")
+        found = {}
+        for operation in OPERATIONS:
+            own = secrets.get(operation.split()[0], secrets[""])
+            runs = [left(program, operation, secret) for secret in own]
+            if operation == "ed25519 sign":
+                self.assertGreater(len(kept(runs, b"")), 8, "the search finds nothing")
+            found[operation] = kept(runs, self.public(program, operation, own[-1]))
+        self.assertEqual({operation: each for operation, each in found.items() if each}, {})
 
 
 if __name__ == "__main__":

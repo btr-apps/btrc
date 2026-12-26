@@ -455,6 +455,7 @@ public class MLKEM768 {
 			dk.copyRange(MLKEM_VEC_BYTES + MLKEM768_EK_BYTES + 32, z, 0, 32);
 			return KeyPair(ek, dk);
 		} finally {
+			dk.wipe();
 			dkPke.wipe();
 			hEk.wipe();
 		}
