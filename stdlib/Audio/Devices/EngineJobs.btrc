@@ -8,6 +8,7 @@ import Library.Audio.Devices.AudioStream;
 import Library.Audio.Devices.AudioStreamStatus;
 import Library.Audio.Devices.AudioSystemEvents;
 import Library.Audio.Devices.DeviceBackend;
+import Library.Audio.Devices.SoundTape;
 import Library.Audio.Devices.StreamSignals;
 import Library.Core.Concurrency.{Atomic, AtomicSlot, JobQueue, JobTable, MainQueue, Slot, Timer};
 import Library.Core.Time.Clock;
@@ -70,6 +71,8 @@ enum EngineRequest {
 	/// Starts or stops the stream, as its signals say now.
 	Follow(i64 stream),
 	Move(i64 stream, AtomicSlot<StreamMove> to),
+	/// Records a stream.
+	Record(i64 stream, AtomicSlot<RecordingOrder> order),
 	Close(i64 stream),
 	/// Somebody looks at the lists of devices.
 	Watch,
@@ -110,6 +113,9 @@ class EngineStream {
 	/// Whether somebody listens to it for itself.
 	const bool isListenedTo;
 	AudioStream? stream = null;
+	/// The tapes on their way to the audio thread and back, and the recordings that wait for the stream to be open.
+	const TapeExchange tapes = TapeExchange();
+	private Vector<RecordingOrder> recordings = [];
 	/// The start of the app's that a call or another app has interrupted, and the one that the system has ended for good. The next
 	/// start is another one, so the app can always try.
 	i64 interrupted = 0;
@@ -124,7 +130,7 @@ class EngineStream {
 		self.signals = opening.signals;
 		self.records = opening.config.input != null;
 		self.isThrough = opening.config.input != null && opening.config.output != null;
-		self.isListenedTo = isListenedTo(opening.config.purpose);
+		self.isListenedTo = opening.config.output != null && isListenedTo(opening.config.purpose);
 		self.opening = opening;
 	}
 
@@ -142,9 +148,29 @@ class EngineStream {
 	/// Whether the system ended what the app had started last.
 	bool isHalted { get => self.halted != 0 && Math.abs(self.signals.start) == self.halted; }
 
-	/// Fades out and closes the devices.
+	void record(@exclusive RecordingOrder order) {
+		self.signals.addOrders(-1);
+		self.recordings.push(order);
+	}
+
+	/// Gives the recordings that wait their tapes, and lets go of those that are over.
+	void followRecordings() {
+		self.tapes.clear();
+		self.recordings.removeWhere((each) => each.signals.isClosed);
+		AudioStream? stream = self.stream;
+		if (stream != null) {
+			for each in self.recordings {
+				each.follow(stream.sampleRate, stream.inputChannels, stream.outputChannels, stream.bufferFrames, self.tapes);
+			}
+		}
+	}
+
+	/// Fades out and closes the devices. The recordings end with the stream.
 	@send ~EngineStream() {
 		self.stream?.close();
+		for each in self.recordings {
+			each.end();
+		}
 	}
 }
 
@@ -247,6 +273,14 @@ class EngineJobs {
 				}
 			case EngineRequest.Move(number, slot):
 				self.move(number, slot.tryTake());
+			case EngineRequest.Record(number, slot):
+				RecordingOrder? order = slot.tryTake();
+				for each in self.streams {
+					if (order != null && each.number == number) {
+						each.record(order);
+						break;
+					}
+				}
 			case EngineRequest.Close(number):
 				self.streams.removeWhere((each) => each.number == number);
 			case EngineRequest.Watch:
@@ -406,11 +440,15 @@ class EngineJobs {
 			if (each.stream == null) {
 				self.open(each);
 			}
+			each.followRecordings();
 			AudioStream? stream = each.stream;
 			if (stream == null) {
 				return;
 			}
 			bool shouldRun = each.shouldRun;
+			if (shouldRun && !stream.isStarted && each.signals.hasOrders) {
+				return; // The request for the recording comes next, and starts the stream.
+			}
 			if (shouldRun && !stream.isStarted) {
 				stream.startWhenReady();
 				if (stream.isLost) {
@@ -450,7 +488,7 @@ class EngineJobs {
 		}
 		i64 number = each.number;
 		UnstartedJobQueue<i64> levels = self.levels;
-		each.stream = host.openLater(opening.config, MeteredCallback(callback, each.signals, () => !levels.add(number).isNone));
+		each.stream = host.openLater(opening.config, MeteredCallback(callback, each.signals, each.tapes, () => !levels.add(number).isNone));
 		each.opening = null;
 		each.stream?.reconnect(host.knownDevices());
 	}

@@ -1,6 +1,6 @@
-//! AudioFileBytes: a sound file on a disk, for a reader of `Library.Audio`.
+//! AudioFileBytes: sound files on a disk, for the readers and writers of `Library.Audio`.
 
-import Library.Audio.AudioReader;
+import Library.Audio.{AudioReader, AudioWriter};
 import Library.System.File;
 
 /// The bytes of a file on a disk. It closes the file when nothing has it any more.
@@ -24,5 +24,24 @@ public class AudioFileBytes implements IAudioBytes {
 			done += count;
 		}
 		return done;
+	}
+}
+
+/// A new file on a disk, which `createAudio` writes sound into. It closes the file when nothing has it any more.
+public class AudioFileStore implements IAudioStore {
+	private const File file;
+
+	/// Makes the file. It throws if there is one with that name already, so that a new take never replaces an old one.
+	public AudioFileStore(string path) {
+		self.file = File.createNew(path);
+	}
+
+	public void writeAt(i64 offset, const MemoryRange<u8> bytes) {
+		self.file.writeAt(offset, bytes);
+	}
+
+	/// Waits until the disk has all that was written, so that it's there after a power cut too. Without this only the program may crash.
+	public void sync() {
+		self.file.sync();
 	}
 }

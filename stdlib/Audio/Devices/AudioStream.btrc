@@ -450,6 +450,10 @@ public class AudioStream {
 		}
 	}
 
+	/// How many channels the blocks of the callback have. Zero until the stream was open.
+	i64 inputChannels { get; private set; } = 0;
+	i64 outputChannels { get; private set; } = 0;
+
 	/// Whether the stream waits for a device that isn't there, so that only another device can change that.
 	bool lacksDevice { get; private set; } = false;
 
@@ -732,6 +736,8 @@ public class AudioStream {
 		ChosenChannels outputs = self.channelsOf(config.output, output, false);
 		ChosenChannels inputs = self.channelsOf(config.input, input, true);
 		AudioBlock block = AudioBlock(inputs.numbers.length, outputs.numbers.length, self.bufferFrames, rate);
+		self.inputChannels = inputs.numbers.length;
+		self.outputChannels = outputs.numbers.length;
 		block.place(inputs.positions.clone(), outputs.positions.clone(), self.sideOf(output, outputs, false), self.sideOf(output, outputs, true));
 		// The device gets its samples as `format` says, and the callback's blocks are made of samples like these.
 		DeviceFormat samples = format;

@@ -1,10 +1,13 @@
 //! AudioStreamControls: what an app with a window has of a stream that an `AudioEngine` runs.
 
 import Library.Audio.Devices.AudioEngine;
+import Library.Audio.Devices.AudioRecorder;
 import Library.Audio.Devices.AudioStream;
 import Library.Audio.Devices.AudioStreamStatus;
 import Library.Audio.Devices.EngineJobs;
+import Library.Audio.Devices.SoundTape;
 import Library.Audio.Devices.StreamSignals;
+import Library.Audio.SampleFormat;
 import Library.Core.Reactive.{State, StateList};
 import Library.Core.Time.Clock;
 
@@ -102,6 +105,20 @@ public class AudioStreamControls {
 		if (!self.signals.isOver && self.signals.start == start) {
 			self.follow(false);
 		}
+	}
+
+	/// Records the stream into a new WAV or FLAC file, as the end of `path` says, from now until `stop` or the end of the stream. It takes
+	/// what the inputs hear, or with `RecordedSound.Output` what the callback plays, whenever the stream runs. `channels` chooses some of
+	/// the callback's channels, counted from 0; without it the file has all. A stream can have many recordings at a time, such as one
+	/// for each track. `whenSaved` is called when the file is finished.
+	public AudioRecorder record(string path, RecordedSound sound = RecordedSound.Input, Vector<i64>? channels = null, SampleFormat format = SampleFormat.I24, @ui Function<void()>? whenSaved = null) {
+		if (self.signals.isOver) {
+			throw StateError("the audio stream is closed");
+		}
+		if ((sound == RecordedSound.Input ? self.input : self.output) == null || channels != null && channels.isEmpty) {
+			throw InvalidArgumentError("the stream has no such sound to record");
+		}
+		return self.engine.record(self, false, path, sound, channels, format, whenSaved);
 	}
 
 	/// Goes on with another device, or with other channels of the same one, and fades out and in. What is `null` stays as it is.

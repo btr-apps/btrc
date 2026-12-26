@@ -1,5 +1,5 @@
 """Three small apps with sound, as an app would write them: a play button for a file, a synth with a knob and a list of
-devices, and a guitar amplifier. Each runs in a window without a screen and plays into devices that only the test has.
+devices, and a guitar amplifier that records. Each runs in a window without a screen and plays into devices that only the test has.
 
 From the repository root:
     nix develop -c env PYTHONPATH=.:tests:engine/python python3 -B -m unittest tests.test_audio_apps
@@ -9,8 +9,8 @@ import unittest
 
 from tests.test_audio_engine import EngineProgram
 
-APP = """import Library.Audio.{SampleFormat, WAVCodec};
-import Library.Audio.Devices.{AudioPlayer, AudioValue};
+APP = """import Library.Audio.{AudioReader, SampleFormat, WAVCodec};
+import Library.Audio.Devices.{AudioFileBytes, AudioPlayer, AudioPurpose, AudioRecorder, AudioValue, SoundTape};
 import Library.Commands.{Command, Commands, CommandArguments, Field, Parameter};
 import Library.Core.Data.JSON;
 import Library.Core.Math.ParameterRange;
@@ -118,7 +118,8 @@ class DeviceSwitch implements IValue<bool> {
 /// A window with a knob and a list of the devices that play.
 View synthView(Commands commands, AudioEngine audio) {
 	AudioValue pitch = AudioValue(440.0, commands);
-	AudioStreamControls sound = audio.open(AudioStreamConfig(output = AudioEndpoint()), Tone(pitch.heard));
+	AudioStreamConfig instrument = AudioStreamConfig(AudioEndpoint(), purpose = AudioPurpose.Instrument);
+	AudioStreamControls sound = audio.open(instrument, Tone(pitch.heard));
 	sound.start();
 	Parameter knob = commands.number("pitch", "Pitch", 440.0, 55.0, 1760.0, Unit.Hertz, Taper.Logarithmic, read = () => pitch.value, write = (hertz) => { pitch.value = hertz; });
 	Text output = commands.text("output", "Output Device", read = () => sound.status.outputId, write = (id) => { sound.move(AudioEndpoint(id)); });
@@ -170,13 +171,33 @@ string stateOf(AudioEngine audio, AudioStreamControls sound) {
 	}
 }
 
-/// A window that plays the guitar through an amplifier with the least delay.
-View guitarView(Commands commands, AudioEngine audio) {
+/// What the window says about the last take.
+string takeText(AudioRecorder? take) {
+	if (take == null) { return "No take yet"; }
+	if (take.failure != "") { return take.failure; }
+	return take.isSaved ? f"Saved {i64(take.seconds)} s" : f"Recording {i64(take.seconds)} s";
+}
+
+/// A window that plays the guitar through an amplifier with the least delay, and records what it plays.
+View guitarView(Commands commands, AudioEngine audio, string folder) {
 	AudioValue gain = AudioValue(4.0, commands);
-	AudioStreamControls sound = audio.open(AudioStreamConfig(output = AudioEndpoint(), input = AudioEndpoint(), leastDelay = true), Amplifier(gain.heard));
+	AudioStreamConfig both = AudioStreamConfig(AudioEndpoint(), AudioEndpoint(), purpose = AudioPurpose.Instrument, leastDelay = true);
+	AudioStreamControls sound = audio.open(both, Amplifier(gain.heard));
+	State<AudioRecorder?> take = State(null);
+	State<i64> count = State(0);
+	Command record = commands.action("record", "Record", () => {
+		AudioRecorder? last = take.value;
+		if (last != null && last.isRecording) {
+			last.stop();
+		} else {
+			count.value += 1;
+			take.value = sound.record(f"{folder}/Take {count.value}.wav", RecordedSound.Output);
+		}
+	}, "r");
 	Parameter knob = commands.number("gain", "Gain", 4.0, 1.0, 100.0, taper = Taper.Logarithmic, read = () => gain.value, write = (next) => { gain.value = next; });
 	return UI.column([
-		UI.button(commands.action("play", "Play Through", () => sound.toggle(), "space")),
+		UI.row([UI.button(commands.action("play", "Play Through", () => sound.toggle(), "space")), UI.button(record)]),
+		UI.label(takeText(take.value)),
 		UI.slider(knob),
 		UI.progress(sound.inputLevel),
 		UI.label(stateOf(audio, sound)),
@@ -256,7 +277,8 @@ void main() {
 	devices.setMicrophoneAccess(MicrophoneAccess.Undecided);
 	devices.setSound("virtual", (channel, seconds) => f32(0.1 * Math.sin(Math.tau() * 220.0 * seconds)));
 	AudioEngine audio = AudioEngine(records = true, connect = () => devices);
-	inWindow((commands) => guitarView(commands, audio), (session) => {
+	string folder = Directory.makeTempDir();
+	inWindow((commands) => guitarView(commands, audio, folder), (session) => {
 		session.commands.press("play");
 		frames(session, devices, "the question", () => texts(session).contains("Allow this app"));
 		devices.setMicrophoneAccess(MicrophoneAccess.Refused);
@@ -272,13 +294,24 @@ void main() {
 		f32 loudest = 0.0;
 		for sample in devices.played("virtual", 0) { loudest = Math.max(loudest, sample); }
 		Console.print(Math.round(loudest * 100.0));
+		Console.print(texts(session).contains("No take yet"));
+		session.commands.press("record");
+		frames(session, devices, "a second on the disk", () => texts(session).contains("Recording 1 s"));
+		session.commands.press("record");
+		frames(session, devices, "the file", () => texts(session).contains("Saved 1 s"));
+		IAudioReader reader = openAudio(AudioFileBytes(f"{folder}/Take 1.wav"));
+		MemoryRange<f32> heard = MemoryRange.allocate<f32>(reader.frameCount);
+		reader.read([heard], 0, reader.frameCount);
+		loudest = 0.0;
+		for sample in heard { loudest = Math.max(loudest, sample); }
+		Console.print(f"{reader.channels} {reader.frameCount > 48000} {Math.round(loudest * 100.0)}");
 		session.commands.press("play");
 		frames(session, devices, "silence", () => !texts(session).contains(" ms"));
 	});
 }
 """, imports=APP)
         self.assertRegex(lines[0], r"Virtual virtual to Virtual virtual, \d+\.\d ms$")
-        self.assertEqual(lines[1:], ["29"])
+        self.assertEqual(lines[1:], ["29", "true", "2 true 29"])
 
 
 if __name__ == "__main__":

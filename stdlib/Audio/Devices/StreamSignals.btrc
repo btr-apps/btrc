@@ -2,6 +2,7 @@
 
 import Library.Audio.DSP.AudioMath;
 import Library.Audio.Devices.AudioBlock;
+import Library.Audio.Devices.SoundTape;
 import Library.Core.Concurrency.Atomic;
 
 /// Any thread can use this.
@@ -9,6 +10,8 @@ class StreamSignals {
 	/// How often the app has started the stream, as a negative number while it's stopped. The main thread writes it.
 	private const Atomic<i64> starts = Atomic<i64>(0);
 	private const Atomic<bool> over = Atomic<bool>(false);
+	/// Recordings that the app has asked for and that the jobs don't know yet.
+	private const Atomic<i64> orders = Atomic<i64>(0);
 	/// Whether the window has shown the last levels and wants the next ones.
 	private const Atomic<bool> asked = Atomic<bool>(false);
 	private const Atomic<f32> outputPeak = Atomic<f32>(0.0);
@@ -28,6 +31,14 @@ class StreamSignals {
 	@noThrow @realtime @send void setStarted(bool isStarted) {
 		i64 before = Math.abs(self.starts.get());
 		self.starts.set(isStarted ? before + 1 : -before);
+	}
+
+	/// Whether a recording is still on its way to the jobs. Then the stream doesn't start yet, since the recording has its first block.
+	@noThrow @realtime @send bool hasOrders { get => self.orders.get() > 0; }
+
+	/// Counts one more recording that is on its way, or with -1 one that has come.
+	@noThrow @realtime @send void addOrders(i64 count) {
+		self.orders.add(count);
 	}
 
 	/// Whether the app has closed the stream.
@@ -67,24 +78,29 @@ class StreamSignals {
 	}
 }
 
-/// Calls the app's callback, and measures its sound for a window that shows it.
+/// Calls the app's callback, records its sound, and measures it for a window that shows it.
 class MeteredCallback implements IAudioCallback {
 	private const IAudioCallback callback;
 	private const StreamSignals signals;
+	private const RunningTapes tapes;
 	/// Has the main thread read the levels. It gives a job, and returns false if there was no room for it.
 	private const @dsp @send Function<bool()> tell;
 	/// The loudest samples since the last time that the main thread was told.
 	private f32 output = 0.0;
 	private f32 input = 0.0;
 
-	MeteredCallback(@exclusive IAudioCallback callback, StreamSignals signals, @dsp @send Function<bool()> tell) {
+	MeteredCallback(@exclusive IAudioCallback callback, StreamSignals signals, TapeExchange tapes, @dsp @send Function<bool()> tell) {
 		self.callback = callback;
+		self.tapes = RunningTapes(tapes);
 		self.signals = signals;
 		self.tell = tell;
 	}
 
 	@dsp public void process(AudioBlock block) {
+		self.tapes.change();
+		self.tapes.record(block, RecordedSound.Input);
 		self.callback.process(block);
+		self.tapes.record(block, RecordedSound.Output);
 		f32 output = MeteredCallback.loudest(block.outputs, block.frames);
 		f32 input = MeteredCallback.loudest(block.inputs, block.frames);
 		self.signals.noteBlock(output, input);
