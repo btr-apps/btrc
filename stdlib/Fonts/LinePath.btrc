@@ -17,7 +17,7 @@ const f64 PEN_TOLERANCE = 0.0004;
 const i64 MOST_PEN_STEPS = 32;
 
 /// Reads the letters and numbers of a path. It takes them as closely written as SVG allows, such as `a1 1 0 01.5.5`.
-class PathText {
+struct PathText {
 	private const string text;
 	private i64 at = 0;
 
