@@ -87,6 +87,7 @@ class Safari(Browser):
 
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.server.daemon_threads = True
+        self.server.handle_error = lambda *_given: None  # a page that is gone ends its requests
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self._simctl("openurl", self.phone, f"http://127.0.0.1:{self.server.server_address[1]}/")
 
