@@ -150,6 +150,48 @@ class Rings(Programs):
             Console.print(reading.join());
             Console.print(taken.isEmpty && taken.availableRead == 0);""", before=IMPORTS)
 
+    def test_every_reader_gets_all_that_every_thread_puts_in(self):
+        self.prints(["true", "false 6 4 5 true", "0 0 100000 100000"], """
+            BroadcastRing small = BroadcastRing(6);
+            BroadcastReader early = small.newReader();
+            for (i64 i = 0; i < 12; i += 1) { small.tryPush(i64x4(i, i, i, i)); }
+            BroadcastReader late = small.newReader();
+            Console.print(small.capacity == 8 && late.tryPop() == null);
+            // Of the twelve the last four are left for whoever was away.
+            Vec4<i64>? first = early.tryPop();
+            i64 rest = 0;
+            while (early.tryPop() != null) { rest += 1; }
+            small.tryPush(i64x4(5, 0, 0, 0));
+            Vec4<i64>? both = late.tryPop();
+            Console.print(f"{first == null} {early.missCount - 2} {rest + 1} {both == null ? 0 : both.x} {early.tryPop() != null}");
+            // Four threads put items in, and two read. A reader that misses some says how many, and the others come whole and in order.
+            BroadcastRing ring = BroadcastRing(1024);
+            Vector<Task<(i64, i64)>> readers = [];
+            for (i64 i = 0; i < 2; i += 1) {
+                BroadcastReader reader = ring.newReader();
+                readers.push(spawn(() => {
+                    MemoryRange<i64> next = MemoryRange.allocate<i64>(4);
+                    next.fill(0);
+                    i64 wrong = 0;
+                    i64 count = 0;
+                    while (count + reader.missCount < 100000) {
+                        Vec4<i64>? item = reader.tryPop();
+                        if (item != null) {
+                            count += 1;
+                            wrong += item.x < 0 || item.x > 3 || item.y < next[Math.clamp(item.x, 0, 3)] || item.z != item.x + item.y || item.w != item.x * item.y ? 1 : 0;
+                            next[Math.clamp(item.x, 0, 3)] = item.y + 1;
+                        }
+                    }
+                    return (wrong, count + reader.missCount);
+                }));
+            }
+            Parallel.forRange(0, 4, (i64 thread) => {
+                for (i64 i = 0; i < 25000; i += 1) { while (!ring.tryPush(i64x4(thread, i, thread + i, thread * i))) {} }
+            });
+            var (wrongOne, countOne) = readers[0].join();
+            var (wrongTwo, countTwo) = readers[1].join();
+            Console.print(f"{wrongOne} {wrongTwo} {countOne} {countTwo}");""", before=IMPORTS.replace("{MPSC", "{BroadcastRing, MPSC"))
+
 
 if __name__ == "__main__":
     unittest.main()
