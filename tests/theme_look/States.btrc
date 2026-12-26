@@ -1,0 +1,97 @@
+//! States: the window of the controls in one picture in which every control looks as it does while a person points at it, presses it or has gone to
+//! it with Tab.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.{Point, Rect};
+import Library.Image.Image;
+import Library.UI.{ControlCatalog, FrameBuffer, Inspection};
+import Library.UI.Drawn.DrawnBackend;
+import Library.UI.Layout.LayoutFrame;
+import Library.UI.Tree.Session;
+import Library.UI.View.View;
+
+/// How much around a control belongs to its picture, in points: a focus frame and a shape that grows stand out of it.
+const f64 AROUND = 4.0;
+/// The most frames that a change of state gets to end, a tenth of a second each.
+const i64 MOST_FRAMES = 40;
+
+/// The words for the states, as an argument of the program.
+const string HOVER = "hover";
+const string PRESSED = "pressed";
+const string FOCUS = "focus";
+
+bool isState(string word) {
+	return word == HOVER || word == PRESSED || word == FOCUS;
+}
+
+/// The picture for `state`. Only one control can be in it at a time, so each is brought into it by itself, drawn, and copied into the picture of all.
+Image pictureOfState(UISession session, DrawnBackend backend, string state, f64 scale) {
+	FrameBuffer frame = FrameBuffer();
+	backend.captureFrame(frame);
+	Image all = frame.copy();
+	if (state == FOCUS) {
+		Handle<View> first = Handle();
+		while (session.dispatchEvent(UISyntheticEvent.KeyPress("Tab"))) {
+			Handle<View> focused = session.host.focusedHandle;
+			if (focused.isNone || focused == first) {
+				break;
+			}
+			first = first.isNone ? focused : first;
+			take(session, backend, focused, frame, all, scale);
+		}
+		return all;
+	}
+	for node in controlsIn(session) {
+		Rect? place = session.host.layout.frame.rectOf(session.tree, node);
+		if (place == null) {
+			continue;
+		}
+		Point middle = Point(place.x + place.width / 2.0, place.y + place.height / 2.0);
+		if (state == PRESSED) {
+			backend.pointerDown(middle, 0);
+		} else {
+			backend.point(middle);
+		}
+		take(session, backend, node, frame, all, scale);
+		// Nothing gets clicked.
+		session.dispatchEvent(UISyntheticEvent.PointerCancel(0));
+		backend.point(null);
+	}
+	return all;
+}
+
+/// The controls that a person can use now.
+Vector<Handle<View>> controlsIn(UISession session) {
+	LayoutFrame frame = session.host.layout.frame;
+	Vector<Handle<View>> found = [];
+	for (i64 i = 0; i < frame.visibleNodeCount; i += 1) {
+		Handle<View> node = session.tree.handleAtSlot(frame.topoSlotAt(i));
+		if (!node.isNone && controlIsInteractive(session.tree.kindOf(node)) && session.tree.isEnabled(node)) {
+			found.push(node);
+		}
+	}
+	return found;
+}
+
+/// Lets `node` come to rest in its state and copies it into `all`.
+void take(UISession session, DrawnBackend backend, Handle<View> node, FrameBuffer frame, Image all, f64 scale) {
+	for (i64 i = 0; i < MOST_FRAMES; i += 1) {
+		session.frame(0.1, () => { backend.advance(0.1); });
+		if (!backend.advance(0.0)) {
+			break;
+		}
+	}
+	backend.captureFrame(frame);
+	Rect? place = session.host.layout.frame.rectOf(session.tree, node);
+	if (place == null) {
+		return;
+	}
+	i64 left = Math.max(0, i64((place.x - AROUND) * scale));
+	i64 right = Math.min(all.width, i64((place.x + place.width + AROUND) * scale));
+	i64 top = Math.max(0, i64((place.y - AROUND) * scale));
+	i64 bottom = Math.min(all.height, i64((place.y + place.height + AROUND) * scale));
+	for (i64 y = top; y < bottom; y += 1) {
+		i64 begins = (y * all.width + left) * 4;
+		all.bytes.copyRange(begins, frame.pixels(), begins, Math.max(0, right - left) * 4);
+	}
+}

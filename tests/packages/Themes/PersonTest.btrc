@@ -119,9 +119,9 @@ string shown(Look look) {
 	Vector<string> wrong = [];
 	for (i64 i = 0; i < themes.length; i += 1) {
 		Legibility found = Legibility(themes[i]);
-		wrong.push(f"{names[i]}: {found.faults.length} of {found.asked} looks");
-		for (i64 at = 0; at < Math.min(30, found.faults.length); at += 1) {
-			wrong.push(f"  {found.faults[at]}");
+		wrong.push(f"{names[i]}: {found.faults.length} pairs of colors in {found.asked} looks");
+		for fault in found.faults {
+			wrong.push(f"  {fault.toString()}");
 		}
 	}
 	Expect.isTrue(wrong.length == themes.length, string.join(wrong, "\n"));

@@ -43,7 +43,7 @@ const i64 GRADIENT_STEPS = 8;
 /// a ground of its own, which is measured over white and over black.
 public class Legibility {
 	private const DrawnTheme theme;
-	/// Each one once, in the first place and size in which it is so.
+	/// For each piece every pair of colors once, in the first state in which it has them.
 	public const Vector<Unreadable> faults = [];
 	/// How many looks it has asked for.
 	public i64 asked { get; private set; } = 0;
@@ -149,12 +149,21 @@ public class Legibility {
 				}
 				Unreadable? fault = self.faultOf(shown, piece, asked);
 				if (fault != null) {
-					self.faults.push(fault);
+					self.keep(fault);
 					return true;
 				}
 			}
 		}
 		return false;
+	}
+
+	private void keep(Unreadable fault) {
+		for known in self.faults {
+			if (known.piece == fault.piece && known.color == fault.color && known.ground == fault.ground) {
+				return;
+			}
+		}
+		self.faults.push(fault);
 	}
 
 	/// The worst contrast of `piece` in this state, if it's too little.
