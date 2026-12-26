@@ -216,7 +216,7 @@ public class Redmond extends DrawnTheme {
 			return self.inset(self.plate(part, STANDING_DISABLED, DISABLED, CONTROL), self.paint(part, LINE)).withQuiet(quiet);
 		}
 		if (part.isFocused || part.isWrong) {
-			Paint below = part.isWrong ? self.paint(part, FAILED) : self.accent(part);
+			Paint below = part.isWrong ? self.paint(part, FAILED) : self.accentOf(part);
 			return self.plate(part, part.isFocused ? WRITING : STANDING, TEXT, CONTROL).bordered(Edge(self.paint(part, LINE), 1.0)).lined(Edge(below, part.isFocused ? 2.0 : 1.0, span = EdgeSpan.Bottom)).withQuiet(quiet);
 		}
 		Paint edge = Paint.gradient(part.color(STRONG), part.color(LINE), 270.0, length = 1.0, start = 1.0);
@@ -249,7 +249,7 @@ public class Redmond extends DrawnTheme {
 	}
 
 	public override Look sliderFill(Part part) {
-		return Look.on(part.isEnabled ? self.accent(part) : self.paint(part, ACCENT_DISABLED), self.paint(part, TEXT), part.height / 2.0);
+		return Look.on(part.isEnabled ? self.accentOf(part) : self.paint(part, ACCENT_DISABLED), self.paint(part, TEXT), part.height / 2.0);
 	}
 
 	/// A dot of the accent in a disc. The dot is the surface and the disc is a line around it, so the dot can get larger under the pointer and
@@ -268,7 +268,7 @@ public class Redmond extends DrawnTheme {
 	}
 
 	public override Look progressFill(Part part) {
-		Paint done = part.isWrong ? self.paint(part, FAILED) : self.accent(part);
+		Paint done = part.isWrong ? self.paint(part, FAILED) : self.accentOf(part);
 		return Look.on(done, self.paint(part, TEXT), part.height / 2.0);
 	}
 
@@ -281,7 +281,7 @@ public class Redmond extends DrawnTheme {
 		bool isTouched = part.isHovered || part.isPressed;
 		Look look = Look.bare(self.paint(part, !part.isEnabled ? DISABLED : isTouched ? SECONDARY : TEXT)).round(Corners.all(CONTROL));
 		f64 length = part.isOn ? BAR_LENGTH : 4.0;
-		Paint below = part.isEnabled ? self.accent(part) : self.paint(part, ACCENT_DISABLED);
+		Paint below = part.isEnabled ? self.accentOf(part) : self.paint(part, ACCENT_DISABLED);
 		return self.ringed(look.lined(Edge(part.isOn ? below : below.faded(0.0), BAR_WIDTH, span = EdgeSpan.Bottom, inset = Math.max(0.0, (part.width - length) / 2.0))), part, 0.0);
 	}
 
@@ -327,7 +327,7 @@ public class Redmond extends DrawnTheme {
 		}
 		f64 high = part.height - 4.0;
 		f64 length = !part.isOn ? 0.0 : part.isPressed ? BAR_LENGTH_PRESSED : BAR_LENGTH;
-		Paint beside = part.isEnabled ? self.accent(part) : self.paint(part, ACCENT_DISABLED);
+		Paint beside = part.isEnabled ? self.accentOf(part) : self.paint(part, ACCENT_DISABLED);
 		look = look.lined(Edge(part.isOn ? beside : beside.faded(0.0), BAR_WIDTH, span = EdgeSpan.Start, inset = Math.max(0.0, (high - length) / 2.0)));
 		return self.ringed(look, part, 0.0).grown(-8.0, -4.0).withQuiet(self.paint(part, part.isEnabled ? SECONDARY : DISABLED));
 	}
@@ -358,7 +358,7 @@ public class Redmond extends DrawnTheme {
 	/// The ground and the icon have the color of what it is about, and the text stays black or white.
 	public override Look message(Part part) {
 		Tone ground = OPENED;
-		Paint icon = self.accent(part);
+		Paint icon = self.accentOf(part);
 		switch (part.meaning) {
 			case Meaning.Done:
 				ground = DONE_SOFT;
@@ -380,7 +380,7 @@ public class Redmond extends DrawnTheme {
 	public override Look badge(Part part) {
 		switch (part.meaning) {
 			case Meaning.None, Meaning.Info:
-				return Look.on(self.accent(part), Paint.flat(part.ink(Ink.AccentForeground)), part.height / 2.0);
+				return Look.on(self.accentOf(part), Paint.flat(part.ink(Ink.AccentForeground)), part.height / 2.0);
 			case Meaning.Done:
 				return self.plate(part, DONE, ON_ACCENT, part.height / 2.0);
 			case Meaning.Warning:
@@ -492,7 +492,7 @@ public class Redmond extends DrawnTheme {
 	}
 
 	/// The accent of the app, weaker while it's touched.
-	private Paint accent(Part part, f64 strength = 1.0) {
+	private Paint accentOf(Part part, f64 strength = 1.0) {
 		return Paint.flat(faded(part.ink(Ink.Accent), strength));
 	}
 
@@ -529,11 +529,11 @@ public class Redmond extends DrawnTheme {
 			return self.plate(part, ACCENT_DISABLED, ON_ACCENT_DISABLED, CONTROL);
 		}
 		if (part.isPressed) {
-			return Look.on(self.accent(part, part.isDark ? ACCENT_PRESSED : ACCENT_PRESSED_LIGHT), self.paint(part, ON_ACCENT_PRESSED), CONTROL);
+			return Look.on(self.accentOf(part, part.isDark ? ACCENT_PRESSED : ACCENT_PRESSED_LIGHT), self.paint(part, ON_ACCENT_PRESSED), CONTROL);
 		}
 		f64 strength = part.isHovered || part.isOpen || part.isTarget ? ACCENT_HOVER : 1.0;
 		Paint edge = Paint.gradient(part.color(LINE_LIT_ON_ACCENT), part.color(LINE_ON_ACCENT), 270.0, length = 2.0, start = 1.0);
-		return Look.on(self.accent(part, strength), Paint.flat(part.ink(Ink.AccentForeground)), CONTROL).bordered(Edge(edge, 1.0));
+		return Look.on(self.accentOf(part, strength), Paint.flat(part.ink(Ink.AccentForeground)), CONTROL).bordered(Edge(edge, 1.0));
 	}
 
 	/// What shows its ground only while it's touched.
@@ -553,7 +553,7 @@ public class Redmond extends DrawnTheme {
 				return self.plate(part, ACCENT_DISABLED, ON_ACCENT_DISABLED, corner);
 			}
 			f64 strength = part.isPressed ? ACCENT_PRESSED : part.isHovered ? ACCENT_HOVER : 1.0;
-			return Look.on(self.accent(part, strength), self.paint(part, part.isPressed ? MARK_PRESSED : ON_ACCENT), corner);
+			return Look.on(self.accentOf(part, strength), self.paint(part, part.isPressed ? MARK_PRESSED : ON_ACCENT), corner);
 		}
 		if (!part.isEnabled) {
 			return self.plate(part, HOLLOW, DISABLED, corner).bordered(Edge(self.paint(part, STRONG_DISABLED), 1.0));
