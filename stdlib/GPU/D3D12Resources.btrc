@@ -30,11 +30,11 @@ ID3D12DescriptorHeap createD3D12Heap(ID3D12Device dev, i32 type, i64 slots, bool
 /// Descriptors of one type in CPU memory. Commands copy a descriptor when they are recorded, so a slot
 /// can be used again right after its owner is gone.
 class D3D12CPUHeap {
-	ID3D12Device device;
+	const ID3D12Device device;
 	i32 type;
 	i64 stride;
-	Vector<ID3D12DescriptorHeap> heaps;
-	Vector<u64> starts;
+	const Vector<ID3D12DescriptorHeap> heaps;
+	const Vector<u64> starts;
 	Vector<i32> free;
 
 	D3D12CPUHeap(ID3D12Device device, i32 type) {
@@ -98,15 +98,15 @@ ID3D12Resource requireD3D12Resource(D3D12Placed placed) {
 
 /// A Direct3D 12 buffer. In CPU memory it stays mapped and its state never changes.
 class D3D12BufferEntry {
-	ID3D12Resource resource;
-	D3D12Placed placed;
+	const ID3D12Resource resource;
+	const D3D12Placed placed;
 	i32 heap;
 	ForeignWriteView? mapped;
 	u64 address;
 	i64 byteLength;
 	// What the resource has: `byteLength` rounded up, so that constant buffer views fit.
 	i64 allocated;
-	D3D12Track sync;
+	const D3D12Track sync;
 	// What the ranges over the memory hold, while there are any.
 	@weak OpenRanges? ranges = null;
 
@@ -179,15 +179,17 @@ D3D12BufferEntry createD3D12Buffer(D3D12Memory memory, i32 heap, i64 byteLength,
 class D3D12TextureEntry {
 	ID3D12Resource? resource;
 	// Null for a texture of a swapchain, whose memory the system has.
-	D3D12Placed? placed;
+	const D3D12Placed? placed;
 	i32 width;
 	i32 height;
 	i32 arrayLayers;
 	i32 mipLevels;
 	i32 sampleCount;
-	GPUTextureDimension dimension;
+	const GPUTextureDimension dimension;
 	GPUFormat format;
-	Vector<MipLevelLayout> mips;
+	// Whether passes can draw to it.
+	bool isTarget;
+	const Vector<MipLevelLayout> mips;
 	D3D12Track sync;
 	// A format with depth and stencil has two planes, each with subresources of its own.
 	i64 planes;
@@ -196,7 +198,7 @@ class D3D12TextureEntry {
 	i32? sampledView = null;
 	i32? storageView = null;
 	// One slot in the target or depth heap for each mip level and slice, made at its first use.
-	Vector<i32?> attachments = [];
+	const Vector<i32?> attachments = [];
 
 	D3D12TextureEntry(ID3D12Resource? resource, D3D12Placed? placed, GPUTextureDesc desc, Vector<MipLevelLayout> mips) {
 		self.resource = resource;
@@ -208,6 +210,7 @@ class D3D12TextureEntry {
 		self.sampleCount = desc.sampleCount;
 		self.dimension = desc.dimension;
 		self.format = desc.format;
+		self.isTarget = (desc.usage & TEXTURE_USAGE_RENDER_TARGET) != 0;
 		self.mips = mips;
 		i64 layers = desc.dimension == GPUTextureDimension.D3 ? 1 : i64(desc.depthOrArrayLayers);
 		i64 perPlane = i64(desc.mipLevels) * layers;
@@ -406,14 +409,14 @@ D3D12TextureEntry createD3D12Texture(D3D12Memory memory, D3D12CPUHeaps heaps, GP
 
 /// The native objects of every open resource, by its handle.
 class D3D12Entries {
-	HandleMap<GPUBuffer, D3D12BufferEntry> buffers;
-	HandleMap<GPUTexture, D3D12TextureEntry> textures;
+	const HandleMap<GPUBuffer, D3D12BufferEntry> buffers;
+	const HandleMap<GPUTexture, D3D12TextureEntry> textures;
 	// Slots in `D3D12CPUHeaps.samplers`.
-	HandleMap<GPUSampler, i32> samplers;
-	HandleMap<GPURenderPipeline, D3D12RenderPipelineEntry> renderPipelines;
-	HandleMap<GPUComputePipeline, D3D12ComputePipelineEntry> computePipelines;
+	const HandleMap<GPUSampler, i32> samplers;
+	const HandleMap<GPURenderPipeline, D3D12RenderPipelineEntry> renderPipelines;
+	const HandleMap<GPUComputePipeline, D3D12ComputePipelineEntry> computePipelines;
 	// The swapchain that a texture belongs to, if it's one's.
-	HandleMap<GPUTexture, D3D12SwapchainState> swapchains;
+	const HandleMap<GPUTexture, D3D12SwapchainState> swapchains;
 
 	D3D12Entries() {
 		self.buffers = HandleMap<GPUBuffer, D3D12BufferEntry>();
@@ -445,9 +448,9 @@ class D3D12Entries {
 /// CPU while one of the `ranges` over it is open.
 struct D3D12Retired {
 	i64 serial;
-	D3D12Placed? placed;
+	const D3D12Placed? placed;
 	ID3D12PipelineState? pipeline;
-	ID3D12DescriptorHeap? heap;
+	const ID3D12DescriptorHeap? heap;
 	@weak OpenRanges? ranges;
 
 	/// Whether the CPU may still write its memory. Nobody can make a new range over a closed buffer.

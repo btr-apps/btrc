@@ -204,6 +204,11 @@ void requireByteRange(i64 offset, i64 count, i64 length) {
 const u32 D24_DEPTH_MASK = 0xFFFFFF;
 const u32 D24_STENCIL_SHIFT = 24;
 
+/// The bits of a `D24PlusStencil8` depth that a device without this format keeps as the bits of an `f32`.
+u32 depth24(u32 bits) {
+	return u32(f64(Math.clamp01(Math.f32FromBits(bits))) * f64(D24_DEPTH_MASK) + 0.5);
+}
+
 /// Writes one texel of `format` to `out` at `at`: `depth` has the depth's bits as the format stores them.
 void writeDepthStencil(MemoryRange<u8> out, i64 at, GPUFormat format, u32 depth, u8 stencil) {
 	if (format == GPUFormat.D24PlusStencil8) {
@@ -212,4 +217,16 @@ void writeDepthStencil(MemoryRange<u8> out, i64 at, GPUFormat format, u32 depth,
 	}
 	Bytes.writeU32LE(out, at, depth);
 	out[at + 4] = stencil;
+}
+
+/// Sets the depth of one texel of `format` to 0, or its stencil value if `depth` is `false`.
+void clearDepthStencilPart(MemoryRange<u8> out, i64 at, GPUFormat format, bool depth) {
+	if (format == GPUFormat.D24PlusStencil8) {
+		u32 texel = Bytes.readU32LE(out, at);
+		Bytes.writeU32LE(out, at, depth ? texel & ~D24_DEPTH_MASK : texel & D24_DEPTH_MASK);
+	} else if (depth) {
+		Bytes.writeU32LE(out, at, 0);
+	} else {
+		out[at + 4] = 0;
+	}
 }

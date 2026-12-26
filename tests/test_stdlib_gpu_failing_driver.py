@@ -119,8 +119,8 @@ METAL_ERRORS = {
     ("show a frame", "CAMetalDrawable_texture"): "the swapchain has no frame",
     ("show a frame", "MTLCommandQueue_commandBuffer"): "Metal gave no command buffer",
     ("show a frame", "MTLCommandBuffer_renderCommandEncoderWithDescriptor"): "Metal gave no encoder for a render pass",
-    ("show a frame", "MTLCommandBuffer_commit"): "the GPU gave up a command buffer: the test's reason",
-    ("read back", "MTLCommandBuffer_commit"): "the GPU gave up a command buffer: the test's reason",
+    ("show a frame", "MTLCommandBuffer_commit"): "the GPU gave up a command buffer: the test's reason (code 1)",
+    ("read back", "MTLCommandBuffer_commit"): "the GPU gave up a command buffer: the test's reason (code 1)",
 }
 
 

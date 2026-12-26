@@ -19,6 +19,9 @@ from gpu_expected import no_gpu
 from test_stdlib_gpu_faults import copy_gpu, vulkan_drivers
 from test_stdlib_gpu_rules import find_glslang
 
+# The references that one more call of a frame takes on Vulkan, and gives back. Fewer is better: put the new number here then.
+REFERENCES = {"draw": 1, "offset and draw": 4, "texture and draw": 9, "dispatch": 5}
+
 
 def run_bindings(name: str, source: str) -> list[str]:
     """Run the check in Library.GPU, where it can use the private binding tables."""
@@ -212,6 +215,9 @@ void main() {
                     for frame in equal:
                         self.assertEqual(frame["sets written"], 0, f"{loop}: an equal frame wrote sets")
                         self.assertEqual(frame["allocations"], 0, f"{loop}: an equal frame allocated")
+                    # References for one more call, without those that a frame takes once.
+                    taken = (equal[-1]["retain"] * 200 - few[loop][-1]["retain"] * 50) / 150
+                    self.assertLessEqual(round(taken, 1), REFERENCES[loop], f"{loop}: references for each call")
                     # One set for each stage, and with other textures one for each of these.
                     most = 2 + (24 if loop == "texture and draw" else 0)
                     self.assertLessEqual(first["sets written"] * 200, most, f"{loop}: a new offset wrote sets")
