@@ -87,7 +87,8 @@ class QtTextMeasurer implements ITextMeasurer {
 	}
 
 	private f64 widthOf(QtTextFont font, string text) {
-		return f64(font.metrics.horizontalAdvance(text, -1));
+		// The other metrics give the nearest whole point, which can be less than the text needs.
+		return Math.ceil(font.exact.horizontalAdvance(text, -1));
 	}
 
 	private QtSetText set(Handle<View> label, string text, TextFont font) {

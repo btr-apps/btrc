@@ -309,6 +309,13 @@ public class QWidget extends QObject {
 		self.qt.settle();
 	}
 
+	/// `activateWindow()`.
+	@inline
+	public void activateWindow() {
+		QWidget_activateWindow(self.address);
+		self.qt.settle();
+	}
+
 	/// `setWindowTitle(const QString &)`.
 	@inline
 	public void setWindowTitle(string value0) {
@@ -617,6 +624,14 @@ public class QPalette extends QtValue {
 		self.qt.settle();
 	}
 
+}
+
+/// Makes an object with `QPalette.QPalette(QColor, QColor)`.
+public QPalette makeQPalette(Qt qt, QColor button, QColor window) {
+	u64 place = qt.space(16);
+	new_makeQPalette(place, button.address, window.address);
+	qt.settle();
+	return QPalette(QtMade.value(qt, place, (u64 at) => endOfQPalette(at)));
 }
 
 /// `QStyleHints`.
@@ -2168,6 +2183,33 @@ public QFontMetrics makeQFontMetrics(Qt qt, QFont value0) {
 	new_makeQFontMetrics(place, value0.address);
 	qt.settle();
 	return QFontMetrics(QtMade.value(qt, place, (u64 at) => endOfQFontMetrics(at)));
+}
+
+/// `QFontMetricsF`.
+/// These functions are only in the headers of C++, so this can't have them: `QFontMetricsF(QFontMetricsF)`, `swap(QFontMetricsF)`.
+public class QFontMetricsF extends QtValue {
+	public QFontMetricsF(QtMade made) {
+		super(made);
+	}
+
+	/// `horizontalAdvance(const QString & string, int length)`.
+	@inline
+	public f64 horizontalAdvance(string string0, i32 length = -1) {
+		u64 string0Text = self.qt.newText(string0);
+		f64 answer = QFontMetricsF_horizontalAdvance(self.address, string0Text, length);
+		self.qt.endText(string0Text);
+		self.qt.settle();
+		return answer;
+	}
+
+}
+
+/// Makes an object with `QFontMetricsF.QFontMetricsF(QFont)`.
+public QFontMetricsF makeQFontMetricsF(Qt qt, QFont font) {
+	u64 place = qt.space(8);
+	new_makeQFontMetricsF(place, font.address);
+	qt.settle();
+	return QFontMetricsF(QtMade.value(qt, place, (u64 at) => endOfQFontMetricsF(at)));
 }
 
 /// `Qt::ColorScheme`.

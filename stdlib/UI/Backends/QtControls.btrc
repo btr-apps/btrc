@@ -115,7 +115,7 @@ class QtControls {
 		Color? text = tree.foregroundOf(node);
 		Color? ground = tree.backgroundOf(node);
 		if (peer.kind == ControlKind.Label) {
-			peer.core.setPalette(self.colors.paletteWith([(QPaletteColorRole.WindowText, text)]));
+			peer.core.setPalette(self.colors.paletteOfText(text || self.colors.of(Ink.TextPrimary)));
 			return;
 		}
 		if (!isQtControl(peer.kind)) {

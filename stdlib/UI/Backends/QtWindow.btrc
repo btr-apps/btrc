@@ -120,11 +120,18 @@ class QtWindow {
 		}
 	}
 
+	/// Shows the window in front and gives it the keys, as far as the desktop lets it. With `BTRC_GUI_BACKGROUND=1` it's shown behind the
+	/// others.
 	void show() {
-		if (qtWorksInBackground()) {
+		bool isBehind = qtWorksInBackground();
+		if (isBehind) {
 			self.whole.lower();
 		}
 		self.whole.show();
+		if (!isBehind) {
+			self.whole.raise();
+			self.whole.activateWindow();
+		}
 		self.fit();
 	}
 

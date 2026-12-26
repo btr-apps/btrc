@@ -531,7 +531,28 @@ public class QtBackend implements IUIBackend, IFrameCapture {
 		if (peer.parent.isNone || peer.kind == ControlKind.Window) {
 			return null;
 		}
-		return peer.isLayer ? self.window.root : self.peers[peer.parent].inside;
+		return self.isInRoot(peer) ? self.window.root : self.peers[peer.parent].inside;
+	}
+
+	/// Whether it's in the window itself. A dialog is in its dark layer, and comes and goes with that.
+	private bool isInRoot(QtPeer peer) {
+		return peer.isLayer && (peer.coversWindow || self.peers[peer.parent].coversWindow != true);
+	}
+
+	/// Puts the dark layer of a dialog over the whole window, and the dialog into it.
+	private void cover(QtPeer peer) {
+		peer.coversWindow = true;
+		if (!peer.parent.isNone) {
+			peer.view.putInto(self.window.root);
+			peer.view.setVisible(peer.isShown);
+		}
+		for child in peer.children {
+			QtPeer? inner = self.peers[child];
+			if (inner != null && inner.isLayer) {
+				inner.view.putInto(peer.inside);
+				inner.view.setVisible(inner.isShown);
+			}
+		}
 	}
 
 	public void attachChild(Handle<View> parent, Handle<View> child) {
@@ -612,13 +633,16 @@ public class QtBackend implements IUIBackend, IFrameCapture {
 		}
 	}
 
-	public void updateProps(ViewTree tree, Handle<View> handle, u64 dirtyMask) {
+	public void updateProps(ViewTree tree, Handle<View> handle, u64 changed) {
 		self.ensureOpen();
 		self.tree = tree;
 		QtPeer? peer = self.peers[handle];
 		if (peer == null) {
 			return;
 		}
+		// A new widget has the colors that Qt gives it, and its card or its own look isn't something that has changed.
+		u64 dirtyMask = changed | (peer.isNew ? QT_BOX_BITS | PROP_BIT_FOREGROUND : 0);
+		peer.isNew = false;
 		if (peer.kind == ControlKind.Window) {
 			if ((dirtyMask & PROP_BIT_TITLE) != 0) {
 				self.window.setTitle(tree.titleOf(handle));
@@ -626,15 +650,14 @@ public class QtBackend implements IUIBackend, IFrameCapture {
 			return;
 		}
 		if (tree.coversWindow(handle) && !peer.coversWindow) {
-			peer.coversWindow = true;
-			if (!peer.parent.isNone) {
-				peer.view.putInto(self.window.root);
-				peer.view.setVisible(peer.isShown);
-			}
+			self.cover(peer);
 		}
 		if ((dirtyMask & PROP_BIT_VISIBLE) != 0) {
 			peer.isShown = tree.isVisible(handle);
 			peer.view.setVisible(peer.isShown);
+			if (peer.isShown && self.isInRoot(peer)) {
+				peer.view.raise();
+			}
 		}
 		if ((dirtyMask & (PROP_BIT_OPACITY | PROP_BIT_ENABLED)) != 0) {
 			bool isOn = tree.isEnabled(handle);
@@ -824,7 +847,7 @@ public class QtBackend implements IUIBackend, IFrameCapture {
 
 	/// Puts the widget of `node` where its node is. Both edges are at whole points, so neighbours still touch.
 	private void placeAgain(Handle<View> node, QtPeer peer) {
-		Point origin = peer.isLayer ? Point(0.0, 0.0) : self.originIn(peer.parent);
+		Point origin = self.isInRoot(peer) ? Point(0.0, 0.0) : self.originIn(peer.parent);
 		f64 left = Math.round(peer.rect.x - origin.x);
 		f64 top = Math.round(peer.rect.y - origin.y);
 		f64 width = Math.max(0.0, Math.round(peer.rect.right - origin.x) - left);

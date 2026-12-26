@@ -73,6 +73,8 @@ class QtPeer {
 	const Vector<Handle<View>> children = [];
 	i64 order = 0;
 	bool isShown = true;
+	/// Whether its widget has nothing yet of what the tree says.
+	bool isNew = true;
 	/// Whether it goes and is only seen until it has faded.
 	bool isLeaving = false;
 	/// What makes it less than opaque, once it has been that.
