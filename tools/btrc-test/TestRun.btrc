@@ -78,8 +78,11 @@ struct TestOutcome {
 		own.append(parts[0]);
 		for part in parts.sliceFrom(1) {
 			i64 line = part.indexOf("\n");
-			JSONNode record = JSON.read(line < 0 ? part : part.slice(0, line));
-			own.append(line < 0 ? "" : part.sliceFrom(line + 1));
+			if (line < 0) {
+				break; // the program ended while it wrote this record
+			}
+			JSONNode record = JSON.read(part.slice(0, line));
+			own.append(part.sliceFrom(line + 1));
 			for field in record.fields {
 				switch (field.key) {
 					case "needs":
@@ -111,6 +114,8 @@ struct TestOutcome {
 		} else if (ended.exitCode != 0 || ended.signal != 0 || end.isEmpty) {
 			string how = ended.signal != 0 ? f"signal {ended.signal} ended it" : f"it ended with exit code {ended.exitCode}";
 			result = TestResult.Failed(errors.trim().isEmpty ? how : f"{how}: {errors.trim()}");
+		} else if (!errors.trim().isEmpty) {
+			result = TestResult.Failed(f"it writes to its error output: {errors.trim()}");
 		} else if (expected != null) {
 			string? other = difference(linesOf(printed), expected);
 			result = other == null ? TestResult.Passed : TestResult.Failed(other);

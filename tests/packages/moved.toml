@@ -551,7 +551,10 @@
 "test_arc_shared.RealtimeCode.test_a_weak_reference_to_what_it_drops" = ["Memory aWeakReferenceToWhatItDrops"]
 "test_arc_shared.RealtimeCode.test_it_ends_nothing" = ["Memory itEndsNothing"]
 "test_arc_shared.RealtimeCode.test_what_it_drops_ends_beside_another_thread" = ["Memory whatItDropsEndsBesideAnotherThread"]
+"test_arc_shared.SharedObjects.test_a_destructor_that_locks_what_main_has_locked" = ["Memory aDestructorThatLocksWhatMainHasLocked"]
 "test_arc_shared.SharedObjects.test_a_valid_index_allocates_nothing_when_storing_a_reference" = ["Memory aValidIndexAllocatesNothingWhenStoringAReference"]
+"test_arc_shared.SharedObjects.test_an_object_that_its_parent_shared_before_its_fields_had_values" = ["Memory anObjectThatItsParentSharedBeforeItsFieldsHadValues"]
+"test_arc_shared.SharedObjects.test_main_ends_what_realtime_code_let_go_of_when_it_sleeps" = ["Memory mainEndsWhatRealtimeCodeLetGoOfWhenItSleeps"]
 "test_weak.WeakReferences.test_a_structure_with_a_weak_field_keeps_nothing_alive" = ["Memory aStructureWithAWeakFieldKeepsNothingAlive"]
 "test_weak.WeakReferences.test_back_pointer_breaks_cycle_and_expires_on_drop" = ["Memory backPointerBreaksCycleAndExpiresOnDrop"]
 "test_weak.WeakReferences.test_weak_cleared_before_destructor_runs" = ["Memory weakClearedBeforeDestructorRuns"]
@@ -829,20 +832,17 @@
 [left.ML]
 
 [left.Memory]
+"test_storage.Containers.test_a_copy_of_a_writer_keeps_its_own_text_when_the_other_is_finished" = "changes Library.Core"
+"test_storage.Containers.test_a_finished_text_never_changes" = "changes Library.Core"
+"test_pool.Pools.test_an_item_may_hold_a_mutex_around_a_loop" = "changes Library.Core"
+"test_pool.Pools.test_every_item_is_done_once" = "changes Library.Core"
+"test_pool.Pools.test_every_piece_is_taken_once_and_whole" = "changes Library.Core"
+"test_pool.Pools.test_every_processor_has_a_thread_that_takes_part" = "changes Library.Core"
+"test_pool.Pools.test_no_piece_allocates" = "changes Library.Core"
+"test_pool.Pools.test_the_first_item_with_an_error_ends_the_loop_with_it" = "changes Library.Core"
+"test_pool.Pools.test_the_owner_takes_the_newest_piece_and_a_thief_the_oldest" = "changes Library.Core"
 "test_storage.Containers.test_a_container_is_whole_wherever_a_destructor_can_run" = "no main without arguments"
-"test_storage.Containers.test_a_copy_of_a_writer_keeps_its_own_text_when_the_other_is_finished" = "aCopyOfAWriterKeepsItsOwnTextWhenTheOtherIsFinished: error E0112: there's no module 'Library.Core.Shown'"
-"test_storage.Containers.test_a_finished_text_never_changes" = "aFinishedTextNeverChanges: error E0112: there's no module 'Library.Core.Shown'"
-"test_pool.Pools.test_an_item_may_hold_a_mutex_around_a_loop" = "anItemMayHoldAMutexAroundALoop: error E0112: there's no module 'Library.Core.Probe'"
-"test_pool.Pools.test_every_item_is_done_once" = "everyItemIsDoneOnce: error E0112: there's no module 'Library.Core.Probe'"
-"test_pool.Pools.test_every_piece_is_taken_once_and_whole" = "everyPieceIsTakenOnceAndWhole: error E0112: there's no module 'Library.Core.Probe'"
-"test_pool.Pools.test_every_processor_has_a_thread_that_takes_part" = "everyProcessorHasAThreadThatTakesPart: error E0112: there's no module 'Library.Core.Probe'"
-"test_pool.Pools.test_no_piece_allocates" = "noPieceAllocates: error E0112: there's no module 'Library.Core.Probe'"
-"test_pool.Pools.test_the_first_item_with_an_error_ends_the_loop_with_it" = "theFirstItemWithAnErrorEndsTheLoopWithIt: error E0112: there's no module 'Library.Core.Probe'"
-"test_pool.Pools.test_the_owner_takes_the_newest_piece_and_a_thief_the_oldest" = "theOwnerTakesTheNewestPieceAndAThiefTheOldest: error E0112: there's no module 'Library.Core.Probe'"
 "test_arc_shared.SharedObjects.test_what_a_thread_lets_go_of_in_realtime_code_ends_on_the_thread_of_main" = "whatAThreadLetsGoOfInRealtimeCodeEndsOnTheThreadOfMain2: error E0136: closure in 'whatAThreadLetsGoOfInRealtimeCodeEndsOnTheThreadOfMain2' forbids 'sharedMut', reached 'sharedMut' via whatAThreadLetsGoOfInRealtimeCodeEndsOnTheThreadOfMain2 > Box.clear > Function<void()> > IStoragePin > Storage > Ite"
-"test_arc_shared.SharedObjects.test_main_ends_what_realtime_code_let_go_of_when_it_sleeps" = "mainEndsWhatRealtimeCodeLetGoOfWhenItSleeps: it ended with exit code 1: btrc: these objects are never freed, because C still has them: 1 x Atomic<i64>, made at SharedObjects/MainEndsWhatRealtimeCodeLetGoOfWhenItSleeps.btrc:8"
-"test_arc_shared.SharedObjects.test_an_object_that_its_parent_shared_before_its_fields_had_values" = "anObjectThatItsParentSharedBeforeItsFieldsHadValues: it ended with exit code 1: btrc: these objects are never freed, because C still has them: 1 x Atomic<i64>, made at SharedObjects/AnObjectThatItsParentSharedBeforeItsFieldsHadValues.btrc:8"
-"test_arc_shared.SharedObjects.test_a_destructor_that_locks_what_main_has_locked" = "aDestructorThatLocksWhatMainHasLocked: it ended with exit code 1: btrc: these objects are never freed, because C still has them: 1 x Mutex<i64>, made at SharedObjects/ADestructorThatLocksWhatMainHasLocked.btrc:7"
 "test_cycles.Report.test_no_other_build_lists_anything" = "noOtherBuildListsAnything: it ended with exit code 1: btrc: these objects are never freed, because they keep each other: 1 x Node.next -> Node made at ReportTest.btrc:16; '@weak' on Node.next ends this"
 
 [left.Net]

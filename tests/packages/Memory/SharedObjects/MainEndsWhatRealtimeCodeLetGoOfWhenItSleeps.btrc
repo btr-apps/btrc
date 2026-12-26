@@ -1,0 +1,20 @@
+//! Moved from test_arc_shared.SharedObjects.
+
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Concurrency.Task;
+import Library.Core.Time.Clock;
+import Library.Testing.Test;
+
+class Log { public static Atomic<i64> gone = Atomic<i64>(0); }
+
+class Note { public Note() {} ~Note() { Log.gone.add(1); } }
+
+class Holder { public Note? held = Note(); @send @realtime public void clear() { self.held = null; } }
+
+@test void mainEndsWhatRealtimeCodeLetGoOfWhenItSleeps() {
+	Test.prints(["gone"]);
+	Holder holder = Holder();
+	VoidTask other = spawn(() => holder.clear());
+	while (Log.gone.get() == 0) { Clock.sleepMillis(1); }
+	Console.print("gone");
+}

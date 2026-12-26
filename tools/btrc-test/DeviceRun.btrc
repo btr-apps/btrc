@@ -63,14 +63,16 @@ struct DeviceRun {
 	const Vector<TestRun> tests;
 	/// Parts of the names of the tests that `chosen` finds, or none for all.
 	const Vector<string> names = [];
+	/// The program that was built for the device before, or empty.
+	const string program = "";
 
 	private TestOutcome failed(string test, string why, string output) {
 		return TestOutcome(self.package, test, TestResult.Failed(f"on {self.device}: {why}"), 0, output, self.need);
 	}
 
-	/// Starts the package's program on the device, and returns what the bridge says about it.
-	private JSONNode start(Vector<string> arguments, i64 limit) {
-		Vector<string> words = ["-B", self.bridge, self.device, self.folder, f"{limit / 1000}"];
+	/// Starts the package's program on the device, and returns what the bridge says about it. It builds the program if `program` is empty.
+	private JSONNode start(string program, Vector<string> arguments, i64 limit) {
+		Vector<string> words = ["-B", self.bridge, self.device, self.folder, program, f"{limit / 1000}"];
 		words.extend(arguments);
 		ProcessOutput ended = Process.run(JSON.read(Env.getOr("BTRC_ENGINE", "[\"python3\"]")).items[0].text, words, timeoutMs = DEVICE_MILLISECONDS, maxOutputBytes = MOST_OUTPUT);
 		if (!ended.isSuccess) {
@@ -83,26 +85,49 @@ struct DeviceRun {
 		return answer;
 	}
 
-	/// The tests that the package's program has on the device, if their names have a part of `names`.
-	Vector<TestRun> chosen() {
-		JSONNode answer = self.start(["--list"], START_MILLISECONDS);
+	/// This run with the tests that the package's program has on the device, if their names have a part of `names`.
+	DeviceRun chosen() {
+		JSONNode answer = self.start("", ["--list"], START_MILLISECONDS);
 		if (answer["exit"].integerOr(1) != 0) {
 			throw StateError(f"on {self.device}: the program can't list its tests: {answer["output"].text}{answer["errors"].textOr("")}");
+		}
+		Vector<string> lacks = [];
+		for each in answer["lacks"].fields {
+			lacks.push(each.key);
 		}
 		Vector<TestRun> found = [];
 		for line in linesOf(answer["output"].text) {
 			JSONNode test = JSON.read(line);
 			string name = test["test"].text;
 			if (self.names.isEmpty || self.names.filter((part) => name.contains(part)).length > 0) {
-				found.push(TestRun(self.package, name, "", self.folder, test["limit"].integerOr(USUAL_MILLISECONDS), ""));
+				found.push(TestRun(self.package, name, "", self.folder, test["limit"].integerOr(USUAL_MILLISECONDS), string.join(lacks, ",")));
 			}
 		}
-		return found;
+		return DeviceRun(self.package, self.folder, self.need, self.device, self.bridge, found, self.names.clone(), answer["program"].textOr(""));
 	}
 
-	/// What came of each test. A test that ends the program is the last one of that start, and the others run in the next.
+	/// What came of each test. A test that ends the program is the last one of that start, and the others run in the next. One that fails
+	/// runs once more by itself, and that counts: the tests before it can have changed what it uses.
 	Vector<TestOutcome> run() {
+		if (self.tests.length < 2) {
+			return self.together();
+		}
 		Vector<TestOutcome> outcomes = [];
+		for outcome in self.together() {
+			switch (outcome.result) {
+				case TestResult.Failed(_):
+					Vector<TestRun> one = self.tests.filter((test) => test.name == outcome.name);
+					outcomes.extend(DeviceRun(self.package, self.folder, self.need, self.device, self.bridge, one, [], self.program).together());
+				default:
+					outcomes.push(outcome);
+			}
+		}
+		return outcomes;
+	}
+
+	private Vector<TestOutcome> together() {
+		Vector<TestOutcome> outcomes = [];
+		string program = self.program;
 		Vector<TestRun> left = self.tests.clone();
 		while (!left.isEmpty) {
 			i64 limit = Math.min(MOST_MILLISECONDS, left.reduce<i64>(START_MILLISECONDS, (sum, test) => sum + test.limitMilliseconds));
@@ -110,7 +135,8 @@ struct DeviceRun {
 			try {
 				Vector<string> words = ["--records", f"--without={left[0].missing}"];
 				words.extend(left.map((test) => test.name));
-				answer = self.start(words, limit);
+				answer = self.start(program, words, limit);
+				program = answer["program"].textOr("");
 			} catch (MissingDeviceError error) {
 				outcomes.extend(left.map((test) => TestOutcome(self.package, test.name, TestResult.Needs(f"{self.need}: {error.message()}"), 0, "", self.need)));
 				return outcomes;
@@ -119,9 +145,10 @@ struct DeviceRun {
 				return outcomes;
 			}
 			string output = answer["output"].text;
-			Vector<TestOutcome> ended = self.read(output, answer["errors"].textOr(""), i32(answer["exit"].integerOr(0)), answer["late"].exists ? f"it didn't end in {Duration.fromMillis(limit)}" : null);
+			Vector<TestOutcome> ended = self.read(output, answer, answer["late"].exists ? f"it didn't end in {Duration.fromMillis(limit)}" : null);
 			if (ended.isEmpty) {
-				outcomes.extend(left.map((test) => self.failed(test.name, "the program ran no test", output)));
+				string why = f"the program ran no test and ended with exit code {answer["exit"].integerOr(0)}: {output}{answer["errors"].textOr("")}";
+				outcomes.extend(left.map((test) => self.failed(test.name, why, output)));
 				return outcomes;
 			}
 			outcomes.extend(ended);
@@ -130,12 +157,17 @@ struct DeviceRun {
 		return outcomes;
 	}
 
-	/// The tests that a program ran, from what it printed.
-	private Vector<TestOutcome> read(string output, string errors, i32 exitCode, string? late) {
+	/// The tests that a program ran, from what it printed and what the bridge said about its end.
+	private Vector<TestOutcome> read(string output, JSONNode answer, string? late) {
+		string errors = answer["errors"].textOr("");
+		i32 exitCode = i32(answer["exit"].integerOr(0));
 		Vector<TestOutcome> outcomes = [];
 		Vector<string> parts = output.split(MARK);
 		i64 at = 1;
 		while (at < parts.length) {
+			if (!parts[at].contains("\n")) {
+				break; // the program ended while it wrote this record
+			}
 			string name = JSON.read(linesOf(parts[at])[0])["test"].textOr("");
 			i64 first = at;
 			at += 1;
@@ -148,6 +180,9 @@ struct DeviceRun {
 			switch (outcome.result) {
 				case TestResult.Failed(why):
 					outcomes.push(self.failed(name, isLast && late != null ? late : why, outcome.output));
+				case TestResult.Needs(need):
+					string reason = answer["lacks"][need].textOr("");
+					outcomes.push(TestOutcome(self.package, name, TestResult.Needs(reason.isEmpty ? need : f"{need}: {reason}"), 0, "", outcome.needs));
 				default:
 					outcomes.push(outcome);
 			}

@@ -21,8 +21,7 @@ void answerAll(BlockingQueue<DeviceRun> runs, BlockingQueue<DeviceAnswer> answer
 	DeviceRun? next = runs.pop();
 	while (next != null) {
 		try {
-			DeviceRun chosen = DeviceRun(next.package, next.folder, next.need, next.device, next.bridge, next.chosen());
-			for outcome in chosen.run() {
+			for outcome in next.chosen().run() {
 				answers.push(DeviceAnswer.Ran(next.device, outcome));
 			}
 			answers.push(DeviceAnswer.Done(next.device, next.package, "", false));

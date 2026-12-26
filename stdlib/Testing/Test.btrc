@@ -19,6 +19,12 @@ public enum TestNeed : u8 {
 	IPhone,
 	Android,
 	Browser,
+	/// Programs that it starts, which iOS and browsers refuse.
+	ChildProcesses,
+	/// Files, which a browser hasn't got.
+	Files,
+	/// Files with two names, which Android refuses.
+	HardLinks,
 }
 
 /// The name of `need` alone, such as `GPU`.
@@ -38,8 +44,8 @@ public class TestNeedError extends Error {
 	}
 }
 
-/// The system that `need` asks for, or null if it is about something else.
-@noThrow bool? isThisSystem(TestNeed need) {
+/// Whether this system meets `need`, or null if that isn't a matter of the system.
+@noThrow bool? systemHas(TestNeed need) {
 	TargetOS system = PlatformInfo.current().target;
 	switch (need) {
 		case TestNeed.Linux:
@@ -54,6 +60,12 @@ public class TestNeedError extends Error {
 			return system == TargetOS.Android;
 		case TestNeed.Browser:
 			return system == TargetOS.Web;
+		case TestNeed.ChildProcesses:
+			return system != TargetOS.Web && system != TargetOS.IOS && system != TargetOS.IPadOS;
+		case TestNeed.Files:
+			return system != TargetOS.Web;
+		case TestNeed.HardLinks:
+			return system != TargetOS.Web && system != TargetOS.Android;
 		case TestNeed.GPU, TestNeed.Window, TestNeed.Network, TestNeed.Alone:
 			return null;
 	}
@@ -121,8 +133,8 @@ public class Test {
 	/// program.
 	public static void needs(TestNeed need) {
 		TestRecords.write({"needs": JSONValue.Text(nameOf(need))});
-		bool? system = isThisSystem(need);
-		if (system != null ? !system : TestRecords.lacks(need)) {
+		bool? system = systemHas(need);
+		if (system == false || TestRecords.lacks(need)) {
 			throw TestNeedError(need);
 		}
 	}

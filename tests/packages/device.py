@@ -1,9 +1,9 @@
 """Runs the program of a package of tests on a device, for `btrc-build test`.
 
-    python3 -B tests/packages/device.py <device> <package> <seconds> [arguments]
+    python3 -B tests/packages/device.py <device> <package> <program> <seconds> [arguments]
 
-Prints a line of JSON: the exit status, the output and the error output of the program, `late` if it was ended after these
-seconds, or `missing` with the reason if the device isn't here. A build for the device that BTRC_DEVICES_STORE has isn't made again.
+The program is the one that an earlier run named, or empty for a build. Prints a line of JSON: that program, the exit status, the
+output and the error output, `late` if it was ended after these seconds, or `missing` with the reason if the device isn't here.
 """
 
 import json
@@ -20,11 +20,11 @@ sys.path[:0] = [str(ROOT), str(ROOT / "tests"), str(ROOT / "engine" / "python")]
 from tests.devices import Streams, device, started  # noqa: E402
 
 
-def main(name: str, package: str, seconds: str, *arguments: str) -> dict:
+def main(name: str, package: str, built: str, seconds: str, *arguments: str) -> dict:
     here = device(name)
     if why := here.missing():
         return {"missing": why}
-    program, data = here.built(Path(package).resolve()), Path(package, "data")
+    program, data = Path(built) if built else here.built(Path(package).resolve()), Path(package, "data")
     started(here)
     with tempfile.TemporaryDirectory(prefix="btrc-device-", ignore_cleanup_errors=True) as folder:
         room = Path(os.path.realpath(folder), "room")
@@ -37,7 +37,7 @@ def main(name: str, package: str, seconds: str, *arguments: str) -> dict:
                 status = here.run(program, list(arguments), float(seconds), room, Streams(subprocess.DEVNULL, output, errors), {})
             except TimeoutError:
                 status, late = 124, {"late": True}
-        return {"exit": status, **late, **{each.name: each.read_text(errors="replace") for each in texts}}
+        return {"program": str(program), "lacks": getattr(here, "lacks", {}), "exit": status, **late, **{each.name: each.read_text(errors="replace") for each in texts}}
 
 
 if __name__ == "__main__":
