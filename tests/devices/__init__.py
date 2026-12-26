@@ -71,6 +71,22 @@ class Device:
         """The start of a command that compiles C for the device, and the folder with its headers that SDKROOT names."""
         raise NotImplementedError
 
+    def built(self, package: Path) -> Path:
+        """The program of a package, built for the device."""
+        self.home.mkdir(parents=True, exist_ok=True)
+        command, headers = self.compiler()
+        variables = {**os.environ, "PYTHONPATH": str(ROOT / "engine/python"), "BTRC_CC": script(self.home / "cc", command),
+                     "ZIG_GLOBAL_CACHE_DIR": str(HOME / "zig"), "ZIG_LOCAL_CACHE_DIR": str(HOME / "zig")}
+        variables.pop("SDKROOT", None)
+        if headers:
+            variables["SDKROOT"] = str(headers)
+        done = subprocess.run([sys.executable, "-B", "-c", BUILD, package, os.environ.get("BTRC_DEVICES_STORE") or HOME / "store",
+                               self.target, self.processor], env=variables, capture_output=True, text=True)
+        executable, wrong = json.loads(done.stdout) if done.returncode == 0 else (None, [done.stderr])
+        if executable is None or any(wrong):
+            raise RuntimeError(f"{package.name} doesn't build for {self.name}:\n" + "\n".join(wrong))
+        return Path(executable)
+
     def running(self) -> bool:
         return True
 
@@ -103,7 +119,7 @@ def run_on(name: str, package: str | Path, arguments: Iterable = (), timeout: fl
         raise Missing(f"no {name} here: {why}")
     if (files := [*map(Path, files)]) and not here.has_files:
         raise ValueError(f"btrc has no files on {name}, so it can't have {files[0].name}")
-    program = built(here, Path(package).resolve())
+    program = here.built(Path(package).resolve())
     started(here)
     with tempfile.TemporaryDirectory(prefix="btrc-device-", ignore_cleanup_errors=True) as folder:
         room = Path(os.path.realpath(folder), "room")
@@ -118,23 +134,6 @@ def run_on(name: str, package: str | Path, arguments: Iterable = (), timeout: fl
 def contents(folder: Path) -> dict[str, bytes]:
     return {str(file.relative_to(folder)): file.read_bytes() for file in sorted(folder.rglob("*"))
             if file.is_file() and not file.is_symlink()}
-
-
-def built(here: Device, package: Path) -> Path:
-    """The program of a package, built for the device."""
-    here.home.mkdir(parents=True, exist_ok=True)
-    command, headers = here.compiler()
-    variables = {**os.environ, "PYTHONPATH": str(ROOT / "engine/python"), "BTRC_CC": script(here.home / "cc", command),
-                 "ZIG_GLOBAL_CACHE_DIR": str(HOME / "zig"), "ZIG_LOCAL_CACHE_DIR": str(HOME / "zig")}
-    variables.pop("SDKROOT", None)
-    if headers:
-        variables["SDKROOT"] = str(headers)
-    done = subprocess.run([sys.executable, "-B", "-c", BUILD, package, os.environ.get("BTRC_DEVICES_STORE") or HOME / "store",
-                           here.target, here.processor], env=variables, capture_output=True, text=True)
-    executable, wrong = json.loads(done.stdout) if done.returncode == 0 else (None, [done.stderr])
-    if executable is None or any(wrong):
-        raise RuntimeError(f"{package.name} doesn't build for {here.name}:\n" + "\n".join(wrong))
-    return Path(executable)
 
 
 def script(path: Path, command: list[str]) -> str:
