@@ -20,9 +20,41 @@ LONGEST = 100
 KEY, AAD = bytes(range(32)), bytes(range(99, 119))
 TEXT = bytes(i * 7 & 0xff for i in range(LONGEST))
 
+# This module goes into the copy, since only the package can call the steps of a cipher.
+STEPS = """//! Steps: the steps of a cipher in a wrong order.
+
+import Library.Crypto.AEAD;
+
+/// How many of three calls of `finishTag` are refused that no `startTag` precedes: the first of an object, the second after one
+/// `startTag`, and one after a call that ended between the two.
+public i64 refusedSteps(AEAD cipher, const MemoryRange<u8> nonce) {
+	i64 refused = 0;
+	for (i64 way = 0; way < 3; way += 1) {
+		cipher.start(nonce);
+		if (way == 1) {
+			cipher.startTag(nonce);
+			cipher.finishTag(nonce, nonce.length);
+		}
+		if (way == 2) {
+			cipher.startTag(nonce);
+			cipher.forget();
+			cipher.start(nonce);
+		}
+		try {
+			cipher.finishTag(nonce, nonce.length);
+		} catch (StateError e) {
+			refused += 1;
+		} finally {
+			cipher.forget();
+		}
+	}
+	return refused;
+}
+"""
+
 PROGRAM = """import Library.Core.Memory.Runtime;
 import Library.Core.Bytes.Hex;
-import Library.Crypto.{AEAD, AESGCM, ChaCha20, ConstantTime};
+import Library.Crypto.{AEAD, AESGCM, ChaCha20, ConstantTime, Steps};
 
 AEAD cipherWith(string name, MemoryRange<u8> key) {
 	switch (name) {
@@ -150,6 +182,7 @@ class Calls {
 
 void main() {
 	MemoryRange<u8> key = Hex.decode(Runtime.arg(2));
+	Console.print(refusedSteps(cipherWith(Runtime.arg(1), key), Hex.decode(Runtime.arg(3))));
 	Calls calls = Calls(cipherWith(Runtime.arg(1), key), Hex.decode(Runtime.arg(3)), Hex.decode(Runtime.arg(4)), Hex.decode(Runtime.arg(5)));
 	calls.overlaps();
 	calls.wrongTexts();
@@ -180,13 +213,14 @@ class TestCallersRanges(LimitsTestCase):
             text, count = re.subn(rf"(const i64 {limit} = )\d+;", rf"\g<1>{LONGEST};", module.read_text())
             assert count == 1, limit
             module.write_text(text)
+        (copy / "Steps.btrc").write_text(STEPS)
         cls.program = cls.build("Ranges", PROGRAM, {"Library.Crypto": copy}, uses="Core")
 
     def calls(self, name: str, key: bytes, nonce: bytes, model, *wrong: int) -> None:
         arguments = [name, key.hex(), nonce.hex(), TEXT.hex(), AAD.hex(), *map(str, wrong)]
         done = subprocess.run([self.program, *arguments], capture_output=True, text=True, timeout=KILL_AFTER, check=False)
         self.assertEqual((done.returncode, done.stderr), (0, ""))
-        self.assertEqual(done.stdout.splitlines(), [model(key, nonce, TEXT, AAD).hex(), "done"])
+        self.assertEqual(done.stdout.splitlines(), ["3", model(key, nonce, TEXT, AAD).hex(), "done"])
 
     def test_aes_gcm(self) -> None:
         for key, nonce in ((KEY[:16], KEY[:12]), (KEY, KEY[:12]), (KEY, KEY[:16]), (KEY, KEY[:7])):

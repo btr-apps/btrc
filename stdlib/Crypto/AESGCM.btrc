@@ -38,6 +38,8 @@ public class AESGCM extends AEAD {
 	const AESGCMKey key;
 	/// The counter of the block that hides the tag. The text starts at the next.
 	private u32 counter = 1;
+	/// Whether `hash` has the additional data of a text whose tag isn't finished.
+	private bool hasTag = false;
 
 	@dataIndependentTiming public AESGCM(const MemoryRange<u8> key) {
 		super("AES-GCM", AESGCM_NONCE_BYTES, AESGCM_MAX_PLAINTEXT_BYTES);
@@ -76,9 +78,14 @@ public class AESGCM extends AEAD {
 	override void startTag(const MemoryRange<u8> aad) {
 		self.hash.reset();
 		self.hash.update(self.key.hash, aad);
+		self.hasTag = true;
 	}
 
 	override (u64, u64) finishTag(const MemoryRange<u8> text, i64 aadLength) {
+		if (!self.hasTag) {
+			throw StateError("AES-GCM has no tag to finish");
+		}
+		self.hasTag = false;
 		self.hash.update(self.key.hash, text);
 		self.hash.updateBlock(self.key.hash, u64(aadLength) << 3, u64(text.length) << 3);
 		var (high, low) = self.hash.value();
@@ -89,6 +96,7 @@ public class AESGCM extends AEAD {
 	@noThrow override void forget() {
 		self.blocks.wipe();
 		self.hash.wipe();
+		self.hasTag = false;
 		@wipe(self.counter);
 	}
 }

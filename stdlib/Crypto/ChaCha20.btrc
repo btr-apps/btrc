@@ -265,6 +265,11 @@ class ChaCha20Poly1305Parts {
 	ChaCha20Blocks blocks = ChaCha20Blocks();
 	Poly1305 poly = Poly1305(MemoryRange.allocate<u8>(CHACHA_KEY_BYTES));
 
+	/// The authenticator has no key until `startTag`, so that nothing makes a tag with a key of zeros.
+	ChaCha20Poly1305Parts() {
+		self.poly.wipe();
+	}
+
 	@dsp void wipe() {
 		self.blocks.wipe();
 		self.poly.wipe();
