@@ -182,11 +182,11 @@ class OverlayProgram(Program):
         if "tree" not in each:  # as the graph has it
             return self.started(self.check(*place), {})
         declared = self.started(self.declaration(*place), {("parse", path): {"declarations": [each]}})
-        trees, self.trees = self.trees, {path: {place[1:]: each["tree"]}}
+        trees, self.trees[path] = self.trees.get(path, {}), {place[1:]: each["tree"]}
         try:
             return self.started(self.check(*place), {("declaration", *place): declared})
         finally:
-            self.trees = trees
+            self.trees[path] = trees  # and not those of other files, which can be new
 
     def started(self, rule: Generator, instead: dict[tuple, object]):
         """Runs a rule with other values for some queries, up to its first job, which it returns, or to its end."""

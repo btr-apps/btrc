@@ -98,9 +98,12 @@ struct DeviceRun {
 	/// This run with the tests that the package's program has on the device, if their names have a part of `names`. Each module that
 	/// doesn't compile for the device goes into `left`.
 	DeviceRun chosen(Vector<LeftModule> left) {
-		JSONNode answer = self.start("", ["--list"], START_MILLISECONDS);
+		JSONNode answer = self.start("", ["--list"], MOST_MILLISECONDS);
+		if (answer["late"].exists) {
+			throw StateError(f"on {self.device}: the program didn't list its tests in {Duration.fromMillis(MOST_MILLISECONDS)}");
+		}
 		if (answer["exit"].integerOr(1) != 0) {
-			throw StateError(f"on {self.device}: the program can't list its tests: {answer["output"].text}{answer["errors"].textOr("")}");
+			throw StateError(f"on {self.device}: the program can't list its tests, and ended with exit code {answer["exit"].integerOr(1)}: {answer["errors"].textOr("")}{answer["output"].text}");
 		}
 		for each in answer["left"].fields {
 			left.push(LeftModule(each.key, each.value.text, lackedBy(File.readText(Path.join(self.folder, each.key)), answer["lacks"])));

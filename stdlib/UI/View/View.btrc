@@ -171,6 +171,21 @@ public class View {
 		});
 	}
 
+	/// Takes all the room of a row or a column, for a view that has no size of its own. The size and the place that the app gives count.
+	View fill() {
+		return self.grow().withAll((host, node) => {
+			fillAcross(host.tree, node);
+		});
+	}
+
+	/// Makes the view a row of a list, whose node reaches from side to side also when it's a text, so that all of it can be pressed.
+	void beRow() {
+		if (!controlIsContainer(self.kind) && !self.hasRoom) {
+			self.hasRoom = true;
+			self.room = 0.0;
+		}
+	}
+
 	/// Leaves `points` of room between the view's edges and its content, or without a number what the system leaves. A text, a picture
 	/// or a control gets the room around it, and the view is larger by that. What `background` gives a text is behind that room too.
 	public View pad(f64? points = null) {
