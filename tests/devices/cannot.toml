@@ -27,7 +27,7 @@ tests = [
 
 [[cannot]]
 why = "looks at this computer: its signal reaches the command that starts the program, and not the program"
-on = ["iphone"]
+on = ["iphone", "android", "android-10"]
 tests = [
 	"tests.test_system_process.TestSystemProcess.test_a_signal_does_not_shorten_a_sleep",
 ]
@@ -147,6 +147,67 @@ tests = [
 ]
 
 [[cannot]]
+why = "its Vulkan is older than 1.3"
+on = ["android-10"]
+tests = [
+	"tests.test_stdlib_cpu_stages.CpuStages.test_the_gpu_draws_the_same",
+]
+
+[[cannot]]
+why = "looks at this computer: at a terminal of it"
+on = ["android", "android-10"]
+tests = [
+	"tests.test_system_process.TestSystemProcess.test_a_child_reads_from_the_terminal",
+	"tests.test_system_process.TestSystemProcess.test_control_c_ends_the_child_too",
+]
+
+[[cannot]]
+why = "looks at this computer: starts its Python or a copy of its `sleep`"
+on = ["android", "android-10"]
+tests = [
+	"tests.test_system_process.TestSystemProcess.test_a_deadline_does_not_wait_for_a_neighbour_that_cannot_be_read",
+	"tests.test_system_process.TestSystemProcess.test_a_deadline_ends_a_program_whose_first_thread_has_ended",
+	"tests.test_system_process.TestSystemProcess.test_a_deadline_leaves_others_that_hold_the_output_alone",
+]
+
+[[cannot]]
+why = "looks at this computer: at a file while the program runs, and a phone gives files back at the end"
+on = ["android", "android-10"]
+tests = [
+	"tests.test_system_process.TestSystemProcess.test_a_deadline_ends_processes_that_keep_handing_over",
+]
+
+[[cannot]]
+why = "looks at this computer: at a folder that it may not read, so that it isn't copied to the phone"
+on = ["android", "android-10"]
+tests = [
+	"tests.test_system_process.TestSystemProcess.test_a_folder_that_may_be_written_but_not_read_takes_a_copy",
+]
+
+[[cannot]]
+why = "no file there can be longer than what a program can address"
+on = ["android", "android-10"]
+tests = [
+	"tests.test_system_process.TestSystemProcess.test_a_file_that_is_too_large_to_map_says_so",
+]
+
+[[cannot]]
+why = "looks at this computer: with `strace` at the command that starts the program"
+on = ["android", "android-10"]
+tests = [
+	"tests.test_system_process.TestSystemProcess.test_a_folder_that_cannot_be_read_to_its_end_is_an_error",
+	"tests.test_system_process.TestSystemProcess.test_a_long_sleep_is_one_call",
+	"tests.test_system_process.TestSystemProcess.test_a_run_on_a_linux_without_process_descriptors",
+]
+
+[[cannot]]
+why = "looks at this computer: what it says of signals holds for the command that starts the program, and not for the program"
+on = ["android", "android-10"]
+tests = [
+	"tests.test_system_process.TestSystemProcess.test_a_program_that_ignores_its_children_gets_no_wrong_code",
+]
+
+[[cannot]]
 why = "looks at this computer: at the C of a build for it, or at its C compiler"
 on = ["chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
@@ -185,7 +246,9 @@ tests = [
 	"setUpClass (tests.test_net_trust.TestTrust)",
 	"setUpClass (tests.test_stdlib_tls_records.TestRecordPath)",
 	"tests.test_crypto_answers.TestBrokenRandomSource.test_nothing_goes_on_without_random_numbers",
-	"tests.test_crypto_pqc.TestPostQuantumCrypto.test_tls13_hybrid_x25519mlkem768_openssl_and_hrr",
+	"tests.test_crypto_pqc.TestPostQuantumCrypto.test_tls13_hybrid_x25519mlkem768_after_a_second_hello",
+	"tests.test_crypto_pqc.TestPostQuantumCrypto.test_tls13_hybrid_x25519mlkem768_openssl_client",
+	"tests.test_crypto_pqc.TestPostQuantumCrypto.test_tls13_hybrid_x25519mlkem768_openssl_server",
 	"tests.test_net_limits.TestInsideSpawn.test_channel",
 	"tests.test_net_limits.TestInsideSpawn.test_http",
 	"tests.test_net_limits.TestInsideSpawn.test_tcp",
@@ -195,7 +258,8 @@ tests = [
 	"tests.test_net_limits.TestWriteDeadline.test_tcp_write_to_a_slow_peer_has_one_deadline",
 	"tests.test_net_limits.TestWriteDeadline.test_tls_write_to_a_peer_that_never_reads",
 	"tests.test_net_limits.TestWriteDeadline.test_tls_write_to_a_slow_peer_has_one_deadline",
-	"tests.test_stdlib_system_net.TestLibraryNet.test_live_tcp_udp_unix_loopback_and_dns",
+	"tests.test_stdlib_system_net.TestLibraryNet.test_live_tcp_udp_loopback_and_dns",
+	"tests.test_stdlib_system_net.TestLibraryNet.test_live_unix_loopback",
 	"tests.test_stdlib_tls.TestStdlibTls13.test_adversarial_memory_transport_tls_and_http_framing",
 	"tests.test_stdlib_tls.TestStdlibTls13.test_closes_obligations_and_cross_target_check_only",
 	"tests.test_stdlib_tls.TestStdlibTls13.test_hello_retry_request_key_share_rules",
