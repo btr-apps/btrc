@@ -87,7 +87,7 @@ import Library.GPU.ShaderModule;
 import Library.GPU.SPIRVReflect;
 
 public void printFacts(const MemoryRange<u8> code) {
-\tSPIRVInterface found = reflectSPIRV(code, "main");
+\tSPIRVInterface found = reflectSPIRV(code, "main", "main");
 \tfor each in found.bindings {
 \t\tif (each.samplers != 0) {
 \t\t\tConsole.print(f"binding {each.slot} is read with samplers {each.samplers}");
