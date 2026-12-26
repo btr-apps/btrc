@@ -97,7 +97,7 @@ class Recorder implements IUIBackend {
 	public Color colorOf(Ink ink) { return themeColor(ThemeMode.Dark, ink); }
 	public FormLook formLook { get => desktopFormLook(); }
 	public ViewLook viewLook { get => ViewLook(); }
-	public Person person { get => Person.Usual; }
+	public Person person { get => Person(); }
 	public void useTheme(Theme? _theme) {}
 	public void resizeSurface(f64 width, f64 height) {}
 	public void setBackingScale(f64 scale) {}
