@@ -19,10 +19,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 import manifests  # noqa: E402
-from header_text import HeaderReader  # noqa: E402
+from header_text import HeaderReader, macros  # noqa: E402
 from shared_tools import thread_sanitizer  # noqa: E402
 
-from btrc import bind_pp, build, conventions, loader, templates  # noqa: E402
+from btrc import bind_headers, build, conventions, loader, templates  # noqa: E402
 
 BINDING = (
     '[[native.bindings]]\nmodule = "App.Raw"\nconventions = "box"\nconventions-file = "box.btrd"\n'
@@ -979,10 +979,10 @@ class WhatTheCompilerSees(Interop):
         for target, processor in (("android", "__aarch64__"), ("web", "__wasm32__"), ("windows", "__x86_64__")):
             targets = {name: language.targets[name] for name in ("c", host, target)}
             flags = templates.load(language, target).flags_for("")
-            source = bind_pp.Source(posix.compiled_for(targets, target, flags), "")
+            source = bind_headers.Source(posix.compiled_for(targets, target, flags), "")
             self.assertEqual(source.error, "", target)
-            self.assertEqual(source.macros.keys() & posix.syntax_set("processors"), {processor}, target)
-            self.assertEqual("__LP64__" in source.macros, target == "android", target)
+            self.assertEqual(macros(source).keys() & posix.syntax_union("processors"), {processor}, target)
+            self.assertEqual("__LP64__" in macros(source), target == "android", target)
 
     def test_a_macro_that_a_flag_defines_is_defined_for_the_targets_with_the_flag(self):
         language = loader.load(ROOT / "spec")
@@ -990,5 +990,5 @@ class WhatTheCompilerSees(Interop):
         for name, flag in (("c", True), ("linux", True), ("android", True), ("windows", False), ("web", False)):
             flags = templates.load(language, name).flags_for("")
             self.assertEqual(flag, "-D_GNU_SOURCE" in flags, name)
-            macros = bind_pp.Source(posix.compiled_for(language.targets, name, flags), "").macros
-            self.assertEqual(flag, "_GNU_SOURCE" in macros, name)
+            source = bind_headers.Source(posix.compiled_for(language.targets, name, flags), "")
+            self.assertEqual(flag, "_GNU_SOURCE" in macros(source), name)

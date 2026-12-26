@@ -11,21 +11,21 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 
-from . import (bind_c, bind_cb, bind_checks, bind_emit, bind_load, bind_pp, bind_scan, bind_structs, bind_views,
-               conventions, jobs, reader, templates, tools)
+from . import (bind_cb, bind_checks, bind_emit, bind_headers, bind_load, bind_structs, bind_views, conventions, jobs,
+               reader, templates, tools)
 from .bind_classify import Classifier
 from .bind_com import c_name
 from .bind_emit import emit_module  # noqa: F401
 from .bind_shared import check_bind, dedup_link_flags, finalize_flags
 from .bind_resources import name_errors
-from .conventions import BindingError, RawConst, RawFunc, RawParam, RawType, RawTypeRef, RawUnit
+from .conventions import BindingError, RawUnit
 from .queries import Untracked
 from .scheduler import Again, Job
 from .store import digest, key
 
+READERS = "declaration-readers", "header-reader", "tool-requests"  # the tools that read declarations, and what they use
 EXTRAS = ("resources", "errors", "error-text", "infallible", "handle-arrays", "callbacks", "delegates",
-          "com-sinks", "fields", "tables")
-FOUND = {"RawConst": RawConst, "RawFunc": RawFunc, "RawParam": RawParam, "RawType": RawType, "RawTypeRef": RawTypeRef}
+          "com-sinks", "fields", "tables", "thread")
 
 
 def bind_dir(run, root: str) -> str:
@@ -46,11 +46,14 @@ def _names(part) -> set[str]:
 
 
 def entry_on(entry: dict, system: str) -> dict:
-    """The entry for one system. What `on.<system>` lists comes after the rest, and its texts replace the entry's."""
+    """The entry for one system. What `on.<system>` lists comes after the rest, and its texts replace the entry's. Each
+    closure that says no thread gets the entry's."""
     out = {k: v for k, v in entry.items() if k != "on"}
     for k, more in entry.get("on", {}).get(system, {}).items():
         out[k] = {**out.get(k, {}), **more} if isinstance(more, dict) else [*out.get(k, ()), *more] if isinstance(
             more, list) else more
+    for k in {"callbacks", "delegates", "com-sinks"} & out.keys() if "thread" in out else ():
+        out[k] = [each if each.get("realtime") else {"thread": out["thread"], **each} for each in out[k]]
     return out
 
 
@@ -124,7 +127,7 @@ def resolve_inputs(root: str, entry: dict, loaded, target: str = "") -> tuple[
         files += [(name, key == "sdk-header", "") for key in takes["c"] for name in entry.get(key, ())]
         files += [(name, False, path) for name in entry.get("declarations", ())
                   for path in locate(name, f"there's no {name}, and `btrc-build bind` writes it")]
-        other = bind_scan.system_of_headers(conv, target, active_os(conventions.load_surface(loaded)))
+        other = bind_headers.system_of_headers(conv, target, active_os(conventions.load_surface(loaded)))
     elif not wrong:
         files = [(name, False, path) for key in ("jar", "idl") for name in entry.get(key, ())
                  for path in locate(name, f"cannot locate {key} file '{name}'")]
@@ -147,7 +150,7 @@ def sdk_note(target: str, other: str) -> str:
 
 
 def read_c(job: dict, conv: conventions.Convention, type_ranges: dict, bool_type: str,
-           seen: tuple[dict, dict], statements: dict | None) -> bind_c.CReader:
+           seen: tuple[dict, dict], statements: dict | None) -> tuple[conventions.Convention, RawUnit]:
     """Reads the headers of a job as the C compiler for its target does. Without that one, another compiler reads the
     target's SDK. If only the SDK of another system is there, a header that needs one is read as that system's compiler
     does: a program can be checked with it, not built."""
@@ -167,10 +170,11 @@ def read_c(job: dict, conv: conventions.Convention, type_ranges: dict, bool_type
         folders += [part for d in job["search_dirs"] for part in ("-isystem", d)]
         if not native:
             flags = compiler.command[1:]
-            folders += bind_scan.sdk_flags(compiler, job["cc"], system == (other or target))
+            folders += bind_headers.sdk_flags(compiler, job["cc"], system == (other or target))
         try:
-            made = bind_c.read_files(replace(compiler, command=(job["cc"], *flags, *folders)), job["files"], wanted,
-                                     named, sources, type_ranges, bool_type, statements)
+            made = bind_headers.read_files(
+                replace(compiler, command=(job["cc"], *flags, *folders)), job["files"], wanted, named, sources,
+                type_ranges, bool_type, statements)
             for source in sources if job.get("inside") else ():
                 stays_inside(source, job["inside"])
             return made
@@ -178,7 +182,7 @@ def read_c(job: dict, conv: conventions.Convention, type_ranges: dict, bool_type
             missing = isinstance(err, conventions.MissingHeader)
             if system == other or not (other and missing):
                 said = str(err)
-                if missing and said.startswith(bind_pp.MANIFEST):  # it has the name of a file, and the line in it
+                if missing and said.startswith(bind_headers.MANIFEST):  # it has the name of a file, and the line in it
                     name, is_sdk, _ = job["files"][int(said.split(":")[1]) - 1]
                     said = f"cannot locate {'sdk-' * is_sdk}header '{name}'"
                 raise BindingError(said + sdk_note(target, other)) from None
@@ -187,17 +191,17 @@ def read_c(job: dict, conv: conventions.Convention, type_ranges: dict, bool_type
                 note_files(source, [Path(each).resolve() for each in own], [name for name, *_ in job["files"]], seen)
 
 
-def stays_inside(source: bind_pp.Source, root: str) -> None:
+def stays_inside(source: bind_headers.Source, root: str) -> None:
     """A header of a package from a repository includes the package's own, and those that the compiler finds."""
     folders = [Path(root).resolve(), *(folder.resolve() for folder, _ in source.folders)]
     for by, path in source.included:
         if (by is None or by.is_relative_to(root)) and not any(
                 Path(path).resolve().is_relative_to(each) for each in folders):
-            who = by.relative_to(root) if by else bind_pp.MANIFEST
+            who = by.relative_to(root) if by else bind_headers.MANIFEST
             raise BindingError(f"{who} includes {path}, which is outside of its package")
 
 
-def note_files(source: bind_pp.Source, own: list[Path], names: list[str], seen: tuple[dict, dict]) -> None:
+def note_files(source: bind_headers.Source, own: list[Path], names: list[str], seen: tuple[dict, dict]) -> None:
     """Notes the files that were read, each with its digest, and the places where a header that one asks for isn't. In
     the binding's `own` folders that's any header, and in others the ones that `__has_include` names."""
     folders = [*((each, False) for each in own), *source.folders]
@@ -205,9 +209,9 @@ def note_files(source: bind_pp.Source, own: list[Path], names: list[str], seen: 
     for path in source.files:
         text = path.read_bytes()
         seen[0][path] = digest(text)
-        asks = bind_pp.NAMED if any(path.is_relative_to(each) for each in own) else bind_pp.ASKED
+        asks = bind_headers.NAMED if any(path.is_relative_to(each) for each in own) else bind_headers.ASKED
         asked |= {(path.parent, name.decode(errors="replace")) for name in asks.findall(text)}
-    for near, name in asked:
+    for near, name in sorted(asked, key=str):  # so that a job gives the same bytes each time
         head, _, rest = name.partition("/")
         for folder, framework in [(near, False)] * (near is not None) + folders:
             place = folder / f"{head}.framework" / "Headers" / rest if framework else folder / name
@@ -215,26 +219,18 @@ def note_files(source: bind_pp.Source, own: list[Path], names: list[str], seen: 
                 seen[1][place] = None
 
 
-def declared(each: dict):
-    """One object of a tool's answer, which says of which kind it is."""
-    kind = FOUND.get(each.pop("is", ""), dict)
-    if kind is RawType and "variants" in each:
-        each["variants"] = [(name, value) for value, name in enumerate(each["variants"])]
-    return kind(**each)
-
-
-def read_foreign(conv: conventions.Convention, store: str, names: list[str], paths: list[str]) -> RawUnit:
+def ask_reader(conv: conventions.Convention, names: list[str], paths: list[str], module="") -> list[bind_headers.Rows]:
     """What tools/declaration-readers finds in files that aren't C headers: the functions and constants with these
-    names, and the types that they need. No package that a tool is built from has a binding of such a file."""
+    names, and the types that they need, or the files of a package with this name, each with its text."""
     wanted = {"reader": conv.reader, "syntax": conv.syntax, "types": [*conv.type_maps], "names": names,
-              "threads": conv.rules_of("thread")}
-    try:
-        [said] = tools.ask(store, "declaration-readers", json.dumps(wanted).encode(), *(
-            part for path in paths for part in (os.fsencode(path), Path(path).read_bytes())))
-    except tools.Refused as error:
-        raise BindingError(": ".join(error.args)) from None
-    found = json.loads(said, object_hook=declared)
-    return RawUnit(**{kind: dict(rows) for kind, rows in found.items()})
+              "threads": conv.rules_of("thread"), "module": module}
+    return [*map(bind_headers.Rows, bind_headers.ask(conv, "declaration-readers", json.dumps(wanted).encode(), *(
+        part for path in paths for part in (os.fsencode(path), Path(path).read_bytes()))))]
+
+
+def read_foreign(conv: conventions.Convention, names: list[str], paths: list[str]) -> RawUnit:
+    """The declarations in such files. No package that a tool is built from has a binding of one."""
+    return RawUnit(*ask_reader(conv, names, paths))
 
 
 def read_unit(job: dict, loaded, surf: conventions.Surface, seen: tuple[dict, dict] = ({}, {}),
@@ -243,12 +239,16 @@ def read_unit(job: dict, loaded, surf: conventions.Surface, seen: tuple[dict, di
     without one. `statements` gets the tokens of each name's declaration."""
     all_convs = conventions.load_conventions(loaded, [(rel, Path(real)) for rel, real in job.get("conv_files", ())])
     check_bind((conv := all_convs.get(job["conventions"])) is None, f"unknown convention '{job['conventions']}'")
+    conv = replace(conv, store=job["store"])
     if conv.reader != "c":
         paths = [real for _, _, real in job["files"]]
-        return conv, read_foreign(conv, job["store"], job["symbols"], paths) if paths else RawUnit()
-    c_reader = read_c(job, conv, surf.ranges, surf.part("module", "rawBool"), seen, statements)
-    c_reader.unit.declared = [row for name, _, real in job["files"] if real for row in bind_pp.rows(real)]
-    return c_reader.conv, c_reader.unit
+        overrides = [f"-{owner}.{method['selector']}" for each in job.get("extras", {}).get("delegates", ())
+                     for owner in (*each.get("protocols", ()), *filter(None, [each.get("super")]))
+                     for method in each.get("methods", ())]
+        return conv, read_foreign(conv, [*job["symbols"], *overrides], paths) if paths else RawUnit()
+    conv, unit = read_c(job, conv, surf.ranges, surf.part("module", "rawBool"), seen, statements)
+    unit.declared = [row for name, _, real in job["files"] if real for row in bind_headers.rows(real)]
+    return conv, unit
 
 
 def run_bind_job(job: dict) -> bytes:
@@ -267,7 +267,7 @@ def run_bind_job(job: dict) -> bytes:
             extras_cfg = {**extras_cfg, "structs": more}
             aug_conv = bind_cb.prepare_convention(conv, extras_cfg, surf, unit)
             clf = Classifier(job["module"], aug_conv, surf, unit, job.get("overrides", {}),
-                             extras_cfg.get("callbacks", ()), facts)
+                             extras_cfg.get("callbacks", ()), facts, extras_cfg.get("thread", ""))
             if more or conv.reader != "c":
                 break
             more, symbols = bind_structs.read(clf, list(symbols))
@@ -340,8 +340,7 @@ def bind_entry(run, root: str, _, host: str, entry_json: str):
     known = conventions.load_surface(run.language).part("host", "targets").split(",")
     target = host if host in known else run.target.name
     files, convs, absent, wrong, other = resolve_inputs(root, entry, run.language, target)
-    asks = any(entry.get(each) for each in ("idl", "jar", "sdk-jar"))  # a tool, which is one of the inputs then
-    paths = [real for _, real in convs] + ([] if wrong else [real for _, _, real in files]) + asks * tools.tool_files()
+    paths = [real for _, real in convs] + ([] if wrong else [real for _, _, real in files]) + tools.tool_files(READERS)
     run.stamp(paths)
     digests = yield [("file", p) for p in paths + absent]
     if wrong:
@@ -355,7 +354,7 @@ def bind_entry(run, root: str, _, host: str, entry_json: str):
     found = None
     while True:  # a result names the headers that it depends on, and counts only for the files that it read
         reads = {path: run.stamps.get(path) for path in paths}
-        res = json.loads((yield Job("bind", mod_name, jobs.bind, job, bkey, process=asks, reads=reads)))
+        res = json.loads((yield Job("bind", mod_name, jobs.bind, job, bkey, reads=reads)))
         run.stamp([*res["files"], *res["absent"]])
         last, found = found, (yield [("file", p) for p in [*res["files"], *res["absent"]]])
         if found == [*res["files"].values(), *(None for _ in res["absent"])]:

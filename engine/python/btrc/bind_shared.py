@@ -33,14 +33,19 @@ def check_bind(bad: bool, msg: str) -> None:
         raise BindingError(msg)
 
 
+def whole(text: str) -> int | None:
+    """The whole number that a text is, in the digits of C."""
+    found = re.fullmatch(r"-?(?:0[xX][0-9a-fA-F]+|(0[0-7]*)|[1-9][0-9]*)", text)
+    return None if found is None else int(text, 8 if found[1] else 0)
+
+
 def waits(surf: Surface, kind: str | None) -> str:
     """What a declaration says of work that its caller waits for, if there is any."""
     return surf.part("wrapper", "attrBlocking").format(kind=kind) if kind else ""
 
 
 def hlp_name(sym: str) -> str:
-    clean = re.sub(r"_+", "_", re.sub(r"[^A-Za-z0-9_]+", "_", sym)).strip("_") or "fn"
-    return f"hlp_{clean}"
+    return "hlp_" + (re.sub(r"[^A-Za-z0-9]+", "_", sym).strip("_") or "fn")
 
 
 def wrap_opt_handle(surf: Surface, hname: str, is_ptr: bool, retain_sym: str,

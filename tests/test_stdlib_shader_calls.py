@@ -13,7 +13,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from test_stdlib_gpu_faults import find_lavapipe
+from gpu_expected import needs_gpu, no_gpu
+from test_stdlib_gpu_faults import vulkan_drivers
 from test_stdlib_gpu_vk_d3d12 import build_d3d12_program, find_wine, find_zig_bin, run_windows_program
 from test_stdlib_gpu_xplat import LANGUAGE, build, cross_target_sdkroot, find_vulkan_loader, make_gpu_app
 
@@ -182,8 +183,7 @@ class ShaderCalls(unittest.TestCase):
                                   env={**os.environ, "BTRC_GUI_BACKGROUND": "1", **environment}))
 
     def right(self, ran: subprocess.CompletedProcess) -> None:
-        if "found no GPU" in ran.stderr:
-            self.skipTest(ran.stderr.strip())
+        needs_gpu(ran)
         self.assertEqual((ran.returncode, ran.stderr), (0, ""))
         self.assertRegex(ran.stdout, r"^.+: true true true\n$")
 
@@ -195,19 +195,19 @@ class ShaderCalls(unittest.TestCase):
     @unittest.skipUnless(sys.platform.startswith("linux"), "needs Linux with a Vulkan driver")
     def test_vulkan_gets_what_the_calls_pass(self):
         if (loader := find_vulkan_loader()) is None:
-            self.skipTest("found no Vulkan loader")
+            no_gpu("vulkan", "found no Vulkan loader")
         with tempfile.TemporaryDirectory() as folder:
             tmp = Path(folder)
             with cross_target_sdkroot("linux", tmp):
                 executable = self.built(tmp)
-            for driver in (None, *filter(None, [find_lavapipe()])):
+            for driver in vulkan_drivers():
                 with self.subTest(driver=driver or "this computer's"):
                     self.check(executable, LD_LIBRARY_PATH=str(loader), **({"VK_DRIVER_FILES": driver} if driver else {}))
 
     @unittest.skipUnless(sys.platform == "win32" or sys.platform.startswith("linux"), "needs Windows, or Linux with Wine")
     def test_direct3d_12_gets_what_the_calls_pass(self):
         if find_zig_bin() is None or (find_wine() is None and sys.platform != "win32"):
-            self.skipTest("found no zig to link a Windows program with, or no Wine to run it")
+            no_gpu("d3d12", "found no zig to link a Windows program with, or no Wine to run it")
         with tempfile.TemporaryDirectory() as folder:
             tmp = Path(folder)
             (tmp / "Calls").mkdir()

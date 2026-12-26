@@ -1,6 +1,5 @@
 //! X509Chain: bounded DFS backtracking X.509 v3 chain builder and RFC 5280 path verifier.
 
-import Library.Crypto.ConstantTime;
 import Library.Crypto.X509Certificate;
 import Library.Crypto.X509Name;
 import Library.Crypto.X509Policies;
@@ -89,7 +88,7 @@ public class X509Chain {
 		}
 		// Self-signed leaf directly pinned in trustedRoots (still enforcing anchor EKU/trust and critical extensions).
 		for root in trustedRoots {
-			if (ConstantTime.equals(root.rawDER, leaf.rawDER)) {
+			if (root.rawDER == leaf.rawDER) {
 				if (!root.unsupportedCriticalOID.isEmpty) {
 					return X509VerifyResult(X509VerifyStatus.CriticalExtensionUnsupported, f"pinned certificate has unsupported critical extension '{root.unsupportedCriticalOID}'");
 				}
@@ -127,7 +126,7 @@ class X509PathSearch {
 	/// Whether the roots say that `cert` isn't to be trusted for this purpose.
 	bool isDistrusted(X509Certificate cert) {
 		for anchor in self.roots {
-			if (ConstantTime.equals(anchor.rawDER, cert.rawDER) || ConstantTime.equals(anchor.tbsRaw, cert.tbsRaw)) {
+			if (anchor.rawDER == cert.rawDER || anchor.tbsRaw == cert.tbsRaw) {
 				if (anchor.isUniversallyDistrusted()) {
 					return true;
 				}
@@ -145,12 +144,12 @@ class X509PathSearch {
 	private static bool keyIdMatches(X509Certificate child, X509Certificate issuer) {
 		const MemoryRange<u8>? aki = child.authorityKeyId;
 		const MemoryRange<u8>? ski = issuer.subjectKeyId;
-		return aki != null && ski != null && ConstantTime.equals(aki, ski);
+		return aki != null && ski != null && aki == ski;
 	}
 
 	private bool pathContains(X509Certificate cert) {
 		for item in self.path {
-			if (ConstantTime.equals(item.rawDER, cert.rawDER)) {
+			if (item.rawDER == cert.rawDER) {
 				return true;
 			}
 		}

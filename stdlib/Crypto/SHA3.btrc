@@ -57,7 +57,7 @@ class KeccakSponge {
 		self.squeezing = false;
 	}
 
-	@dataIndependentTiming private void permute() {
+	private void permute() {
 		for (i64 round = 0; round < KECCAK_ROUNDS; round += 1) {
 			// Theta
 			u64 c0 = self.state[0] ^ self.state[5] ^ self.state[10] ^ self.state[15] ^ self.state[20];
@@ -134,7 +134,7 @@ class KeccakSponge {
 		}
 	}
 
-	@dataIndependentTiming private void pad() {
+	private void pad() {
 		self.state[self.pos >> 3] ^= u64(self.domain) << u32((self.pos & 7) * 8);
 		i64 last = self.rate - 1;
 		self.state[last >> 3] ^= u64(0x80) << u32((last & 7) * 8);

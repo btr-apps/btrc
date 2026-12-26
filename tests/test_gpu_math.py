@@ -5,6 +5,7 @@ compute kernel on the GPU, and compares the bits: Metal on a Mac, PTX and Vulkan
 NVIDIA's driver. WGSL runs through naga on Metal, and is held to the bound that the language states.
 """
 
+import os
 import struct
 import subprocess
 import tempfile
@@ -12,6 +13,7 @@ import unittest
 from pathlib import Path
 
 import gpu_devices
+from gpu_expected import no_gpu
 from ptx_text import verify_ptx
 from test_gpu import ROOT, build, find_oracle, in_sandbox, verify_spirv
 from manifests import manifest
@@ -190,6 +192,13 @@ class GpuCase(unittest.TestCase):
         cls.addClassCleanup(folder.cleanup)
         cls.store = folder.name  # one for all tests of the class, so that Library.Core is compiled once
 
+    def setUp(self) -> None:
+        self.addCleanup(self.leaves, dict(os.environ))
+
+    def leaves(self, environment: dict[str, str]) -> None:
+        """What a test sets for itself reaches the programs of every later test."""
+        self.assertEqual(dict(os.environ), environment)
+
     def package(self, name: str, files: dict[str, str]) -> Path:
         folder = tempfile.TemporaryDirectory(prefix="btrc-gpu-math-")
         self.addCleanup(folder.cleanup)
@@ -265,7 +274,7 @@ public void table(WriteBuffer<u32> output) {{
             with self.subTest(target=target, fast=fast):
                 got = self.on_the_gpu(target, cases, inputs, fast)
                 if got is None:
-                    self.skipTest(f"no device for {target} here")
+                    no_gpu(gpu_devices.KINDS[target], f"no device for {target} here")
                 wrong = {name: sum(abs(a - b) > (ROUNDED.get(name, 0) if target == "spirv" else 0)
                                    for a, b in zip(wanted[n * COUNT:(n + 1) * COUNT], got[n * COUNT:(n + 1) * COUNT]))
                          for n, name in enumerate(cases)}
@@ -298,7 +307,7 @@ class GpuMath(GpuCase):
         subprocess.run([naga, path, f"{path}.spv"], check=True, timeout=60)
         made = gpu_devices.run("spirv", f"{path}.spv", "Shaders_qKernels_qtable", [bytes(4 * size)], size)
         if made is None:
-            self.skipTest("no Vulkan here")
+            no_gpu("vulkan", "no Vulkan here")
         got = memoryview(made[0]).cast("I")
         far = dict.fromkeys(SHARED, 0)
         for n, (a, b) in enumerate(zip(wanted, got)):
@@ -386,7 +395,7 @@ class GpuTextures(GpuCase):
                 self.validate(target, path)
                 made = gpu_devices.run(target, path, "Shaders_qKernels_qreadAll", given, 128)
                 if made is None:
-                    self.skipTest(f"no device for {target} here")
+                    no_gpu(gpu_devices.KINDS[target], f"no device for {target} here")
                 numbers = struct.unpack("<512f", made[-1])
                 self.assertEqual([list(numbers[4 * n:4 * n + 4]) for n in range(112)], wanted)
 
@@ -454,7 +463,7 @@ class GpuArrays(GpuCase):
                 self.validate(target, path)
                 made = gpu_devices.run(target, path, "Shaders_qKernels_qstep", given, 64)
                 if made is None:
-                    self.skipTest(f"no device for {target} here")
+                    no_gpu(gpu_devices.KINDS[target], f"no device for {target} here")
                 self.assertEqual(list(struct.unpack("<64f", made[2])), wanted)
                 self.assertEqual(list(struct.unpack("<256f", made[1])), wanted_rows)
 

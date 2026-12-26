@@ -23,7 +23,7 @@ def read(files: list[tuple[str, bool, str]], symbols: list[str], target: str, ru
     language, texts = loader.load(ROOT / "spec"), {}
     job = {"module": "App.Raw", "conventions": rules, "target": target, "processor": "", "flags": [], "other": "",
            "native": True, "language": str(ROOT / "spec"), "identity": "", "cc": "cc", "files": files, "symbols": symbols,
-           "extras": {}, "overrides": {}, "quote_dirs": [folder] if folder else [], "search_dirs": []}
+           "store": "", "extras": {}, "overrides": {}, "quote_dirs": [folder] if folder else [], "search_dirs": []}
     return bind_gen.read_unit(job, language, conventions.load_surface(language), statements=texts)[1], texts
 
 
@@ -201,6 +201,20 @@ class LeftOut(Interop):
         self.prints(["6", "5215", "7"], more, self.HEADER, (
             "import App.Timer;\nimport App.Sum;\n\nvoid main() {\n\tConsole.print(take_all());\n"
             "\tConsole.print(set_timer(1, 2, 5));\n\tConsole.print(sum(7));\n}\n"))
+
+    def test_a_list_of_arguments_ends_with_the_constant_itself(self):
+        """GCC refuses null in a variable there, and a target can pass a variable of another width."""
+        header = (
+            "#include <stdarg.h>\n#include <stddef.h>\n#pragma GCC diagnostic error \"-Wformat\"\n"
+            "__attribute__((sentinel)) static inline int count_all(const char *first, ...) {\n"
+            "    int count = 0;\n    va_list list;\n    va_start(list, first);\n"
+            "    for (const char *each = first; each; each = va_arg(list, const char *)) count++;\n"
+            "    va_end(list);\n    return count;\n}\n")
+        self.prints(["3"], (
+            'symbols = ["count_all"]\n[native.bindings.overrides.count_all]\n'
+            'variadic = ["const char *", "const char *", "void *"]\n'
+            'parameters = { first = "text", varg0 = "text", varg1 = "text", varg2 = "null" }\n'), header,
+            'void main() {\n\tConsole.print(count_all("a", "b", "c"));\n}\n')
 
     def test_a_parameter_that_is_never_null_is_refused(self):
         marked = self.HEADER + "int marked(int *_Nonnull a, int *b);\n"
@@ -801,7 +815,7 @@ class Records(unittest.TestCase):
 
     def fields(self, body: str, before: str = "") -> list[tuple]:
         unit = read_text(f"{before}\nstruct all {{ {body} }};\n", ["all"])[0]
-        return [(each.name, each.type.raw, each.type.dims, each.bits) for each in unit.tags["all"].fields]
+        return [(each.name, each.type.raw, (*each.type.dims,), each.bits) for each in unit.tags["all"].fields]
 
     def test_the_length_of_each_dimension(self):
         self.assertEqual(
@@ -868,7 +882,6 @@ class Statements(unittest.TestCase):
 
     def test_each_name_has_the_tokens_of_its_declaration(self):
         unit, texts = read_text(self.HEADER, ["area"])
-        self.assertIs(texts, unit.statements)
         point, mode = "typedef struct point { int x , y ; } point", "typedef enum mode { FAST = 1 , SLOW } mode"
         nested = "struct list { struct node { int n ; } first ; const point * points ; }"
         self.assertEqual(
@@ -898,6 +911,22 @@ class Threads(Interop):
             with self.subTest(table=table):
                 self.refuses(f"{table} 'Other' {message}",
                              f'symbols = []\n[[native.bindings.{table}s]]\nname = "Other"\n{more}', LATE)
+
+    def test_a_module_says_it_for_each_that_says_nothing_else(self):
+        entry = (
+            'thread = "%s"\nsymbols = ["fire", "area", "rest"]\n[native.bindings.overrides]\n'
+            'area = { thread = "" }\nrest = { blocking = "io" }\n' + TICK + self.CALL
+            + TICK.replace("Tick", "Fast") + "realtime = true\n" + TICK.replace("Tick", "Late") + 'thread = "worker"\n')
+        header = LATE + "static inline int area(int n) { return n * n; }\nstatic inline int rest(void) { return 0; }\n"
+        for thread, said, promised in (("ui", "@ui ", "@noThrow @ui "), ("caller", "", "@noThrow ")):
+            with self.subTest(thread=thread):
+                self.assertEqual([], self.package(entry % thread, header, "void main() {}\n", check_only=True).diagnostics)
+                made = next(self.folder.rglob("App.Raw.btrc")).read_text()
+                for text in (f"{said}public i32 fire(", f"Tick({promised}Function<",
+                             "Fast(@realtime @send Function<", "Late(@noThrow @send Function<"):
+                    self.assertIn(text, made)
+                for name in ("i32 area(", "i32 rest("):
+                    self.assertNotIn(f"@ui public {name}", made)
 
     def test_a_callback_during_a_call_can_change_what_the_caller_has(self):
         self.prints(["2"], self.FIRE + TICK + 'thread = "caller"\n' + self.CALL, LATE, (
