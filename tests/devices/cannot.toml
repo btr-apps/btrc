@@ -81,6 +81,13 @@ tests = [
 
 [[cannot]]
 why = "looks at this computer: at the C of a build for it, or at its C compiler"
+on = ["iphone", "android", "android-10", "windows", "linux-arm64", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
+tests = [
+	"tests.test_counts.Counts.test_what_a_round_counts",
+]
+
+[[cannot]]
+why = "looks at this computer: at the C of a build for it, or at its C compiler"
 on = ["android", "android-10", "windows", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
 	"setUpClass (tests.test_crypto_branches.TestNoBranchOnSecrets)",

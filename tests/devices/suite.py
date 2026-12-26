@@ -7,6 +7,7 @@ a script in place of the program, with the same arguments, input, output and exi
 system, or that looks into the files of the build, checks nothing about the device: it's "here" if it passes and has
 started no program on the device. One line says how each test ended.
 `cannot.toml` names the tests that a device can't run, and why: one of them that passes is a failure.
+A test whose program reached a time limit, or that the device didn't get to run, is "unsettled" and has to run again.
 """
 
 from __future__ import annotations
@@ -40,14 +41,16 @@ if __name__ == "__main__" and not __package__:  # a program's script starts this
     os.environ.clear()  # what a test gives its program is for the device, and the file has what the runner itself needs here
     os.environ.update(json.loads(Path(sys.argv[3]).read_text()))
 
-from tests.devices import HOME, ROOT, Missing, Streams, alone, device, script, started
+from tests.devices import HOME, ROOT, Missing, Streams, Unsettled, alone, device, preparing, script, started
 
 PACKAGES = ["Core", "System", "Crypto", "Net", "Image", "Audio", "GPU", "Testing"]  # what the tests needn't build again
 LIMIT = 3600  # seconds for a class of tests
 ROOM = 200 << 20  # what the tests may add to the store on a Mac
 FREE = 82e9  # bytes of the disk that stay free
 PATIENCE = 300  # seconds that a program may take at least: a test's own limit is for this computer when it does nothing else
+UNSETTLED = 75  # the exit status of a program that the device didn't get to run
 LEFT_OUT = "cannot.toml leaves it out"
+RUNNING: set[int] = set()  # the classes of tests that run now, each a group of processes
 
 
 @functools.cache
@@ -56,10 +59,10 @@ def guard() -> int:
     return os.pipe()[0]
 
 
-def child(command: list[str], **options) -> subprocess.Popen:
+def child(command: list[str], more: dict[str, str] | None = None, **options) -> subprocess.Popen:
     """Starts a program that calls `end_with_runner`, with a session of its own."""
     return subprocess.Popen(command, stdin=subprocess.DEVNULL, start_new_session=True, pass_fds=[guard()],
-                            env={**os.environ, "BTRC_DEVICES_GUARD": str(guard())}, **options)
+                            env={**os.environ, "BTRC_DEVICES_GUARD": str(guard()), **(more or {})}, **options)
 
 
 def end_with_runner() -> None:
@@ -67,6 +70,42 @@ def end_with_runner() -> None:
     if held := os.environ.pop("BTRC_DEVICES_GUARD", ""):  # without one it was started by hand
         end = os.killpg
         threading.Thread(target=lambda: (os.read(int(held), 1), end(0, signal.SIGKILL)), daemon=True).start()
+
+
+def end_all_of(folder: str | Path) -> None:
+    """Ends what still runs from a folder of tests. A program on the simulator isn't a child of the command that started it."""
+    subprocess.run(["pkill", "-KILL", "-f", re.escape(str(folder))], check=False)
+
+
+@contextlib.contextmanager
+def scratch():
+    """A folder for the temporary files of the tests, which is gone when this process ends. A process that is killed can't remove its
+    own, so the next one does it."""
+    kept = HOME / "scratch"  # has a link to each such folder, whose name is the number of its process
+    kept.mkdir(parents=True, exist_ok=True)
+    for link in kept.iterdir():
+        if subprocess.run(["ps", "-p", link.name], stdout=subprocess.DEVNULL).returncode:
+            shutil.rmtree(link.readlink(), ignore_errors=True)
+            link.unlink(missing_ok=True)
+    folder, link = Path(tempfile.mkdtemp(prefix="btrc-")), kept / str(os.getpid())
+    link.unlink(missing_ok=True)
+    link.symlink_to(folder)
+
+    def end() -> None:
+        for tests in list(RUNNING):
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(tests, signal.SIGKILL)
+        end_all_of(folder)
+        shutil.rmtree(folder, ignore_errors=True)
+        if not folder.exists():
+            link.unlink(missing_ok=True)
+
+    before = signal.signal(signal.SIGTERM, lambda *_: (end(), os._exit(128 + signal.SIGTERM)))
+    try:
+        yield folder
+    finally:
+        end()
+        signal.signal(signal.SIGTERM, before)
 
 
 def parent(number: int) -> int:
@@ -209,7 +248,11 @@ def program(name: str, executable: str, arguments: list[str]) -> int:
     with open(os.environ["BTRC_DEVICES_STARTED"], "a") as started:
         started.write(".")
     if here.shares_files:
-        return here.run(Path(executable), arguments, 600, own, Streams(0, 1, 2), variables)
+        try:
+            return here.run(Path(executable), arguments, 600, own, Streams(0, 1, 2), variables)
+        except Unsettled as error:
+            Path(f"{os.environ['BTRC_DEVICES_STARTED']}.unsettled").write_text(str(error))
+            return UNSETTLED
     # The phone gets the temporary folders of the test that its program knows of, one beside the other, and finds each by a
     # relative path. What the program changes there is changed here at its end.
     temporary = os.path.realpath(tempfile.gettempdir())
@@ -247,7 +290,8 @@ def program(name: str, executable: str, arguments: list[str]) -> int:
         late = threading.Timer(PATIENCE - 60, report, [here, [executable, *arguments], lambda: here.threads(on_phone)])  # the test ends it soon
         late.daemon = True
         late.start()
-        awaited(here)
+        with preparing():
+            awaited(here)
         names = b"|".join(re.escape(each).encode() for each in known if Path(temporary, each).is_dir()) or b"$."
         # What the program says of a path is what the test would read of its own program.
         words = [(re.compile(re.escape(on_phone).encode() + rb"/program\b"), f"{executable}.on-{name}".encode()),
@@ -326,7 +370,12 @@ def be_patient(names: list[str]) -> None:
         def longer(self, *words, original=original, **options):
             if (options.get("timeout") or 0) >= 5:  # a shorter one looks whether the program still runs
                 options["timeout"] = max(options["timeout"], PATIENCE)
-            return original(self, *words, **options)
+            while True:
+                try:
+                    return original(self, *words, **options)
+                except subprocess.TimeoutExpired:
+                    if options["timeout"] < PATIENCE or not list(Lines.started.parent.glob(f"{Lines.started.name}.busy-*")):
+                        raise
 
         setattr(subprocess.Popen, name, longer)
     for name in names:
@@ -375,6 +424,10 @@ class Lines(unittest.TextTestResult):
         if not self.prepared and self.started.stat().st_size == self.before:
             how, why = self.how
             self.how = ("here", "") if how == "passed" else (how, f"before it started a program there: {why}" if how == "FAILED" else why)
+        said = Path(f"{self.started}.unsettled")
+        if self.how[0] == "FAILED" and (said.exists() or "TimeoutExpired" in self.how[1]):
+            self.how = "unsettled", said.read_text() if said.exists() else self.how[1]
+        said.unlink(missing_ok=True)
         print("\nRESULT", json.dumps([self.how[0], test.id(), self.how[1][-3000:]]), flush=True)
 
 
@@ -472,15 +525,18 @@ def main(words: list[str]) -> int:
         while shutil.disk_usage(HOME).free < FREE:
             print(f"# {each} waits: the disk has only {shutil.disk_usage(HOME).free / 1e9:.1f} GB free", file=sys.stderr, flush=True)
             time.sleep(60)
-        with (logs / f"{each}.txt").open("w") as log:
-            tests = child([*again, "tests", name, each], cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
+        with (logs / f"{each}.txt").open("w") as log, tempfile.TemporaryDirectory(prefix="", dir=folder, ignore_cleanup_errors=True) as own:
+            tests = child([*again, "tests", name, each], {"TMPDIR": own}, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
+            RUNNING.add(tests.pid)
             try:
                 late = tests.wait(LIMIT) < -1
             except subprocess.TimeoutExpired:
                 late = True
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(tests.pid, signal.SIGKILL)
+            RUNNING.discard(tests.pid)
             tests.wait()
+            end_all_of(own)
         said = (logs / f"{each}.txt").read_text(errors="replace")
         lines = [json.loads(line[7:]) for line in said.splitlines() if line.startswith("RESULT ")]
         if late or not lines:
@@ -492,11 +548,11 @@ def main(words: list[str]) -> int:
         print(f"# {each}: {time.monotonic() - began:.0f} s", file=sys.stderr, flush=True)
         return lines
 
-    with ThreadPoolExecutor(jobs) as pool:
+    with scratch() as folder, ThreadPoolExecutor(jobs) as pool:
         every = [line for lines in pool.map(run, classes(names)) for line in lines]
-    counts = {how: sum(line[0] == how for line in every) for how in ("passed", "here", "FAILED", "can't", "skipped")}
+    counts = {how: sum(line[0] == how for line in every) for how in ("passed", "here", "FAILED", "can't", "skipped", "unsettled")}
     print(f"{name}: " + ", ".join(f"{count} {how}" for how, count in counts.items()) + f". The whole output is in {logs}.")
-    return 1 if counts["FAILED"] else 0
+    return 1 if counts["FAILED"] or counts["unsettled"] else 0
 
 
 if __name__ == "__main__":

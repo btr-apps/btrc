@@ -4,6 +4,7 @@ output and a file.
     nix develop -c env PYTHONPATH=.:tests:engine/python python3 -B -m unittest tests.test_devices
 """
 
+import json
 import os
 import signal
 import subprocess
@@ -29,6 +30,14 @@ print(subprocess.Popen(["sleep", "90"]).pid, flush=True)
 time.sleep(90)
 """
 RUNNER = f"import sys, time; from tests.devices import suite; suite.child([sys.executable, '-c', {CHILD!r}]); time.sleep(90)"
+SCRATCH = """import subprocess, sys, time
+from tests.devices import suite
+with suite.scratch() as folder:
+    (folder / "big").write_text("text")
+    suite.RUNNING.add(suite.child([sys.executable, "-c", "import time; time.sleep(90)", folder]).pid)
+    print(folder, flush=True)
+    time.sleep(90)
+"""
 STORE = """import os, time, shared_store
 from concurrent.futures import ProcessPoolExecutor
 if __name__ == "__main__":
@@ -37,7 +46,40 @@ if __name__ == "__main__":
 """
 
 
+# A program that the device doesn't get to run, one that takes too long, and one that waits longer than its limit for its place there.
+UNSETTLED = """import subprocess, sys, unittest
+from pathlib import Path
+from unittest import mock
+from tests.devices import suite
+class Kinds(unittest.TestCase):
+    def start(self, code, limit):
+        suite.Lines.started.write_bytes(suite.Lines.started.read_bytes() + b".")
+        subprocess.run([sys.executable, "-c", code], check=True, timeout=limit)
+    def test_no_place(self):
+        self.start(f"open('{suite.Lines.started}.unsettled', 'w').write('no place'); raise SystemExit({suite.UNSETTLED})", 5)
+    def test_too_long(self):
+        self.start("import time; time.sleep(60)", 5)
+    def test_waits(self):
+        self.start("import os, time; from tests.devices import preparing\\nwith preparing(): time.sleep(8)", 5)
+suite.PATIENCE = 5
+suite.be_patient(["tests.test_devices"])
+suite.Lines.started = Path(sys.argv[1])
+unittest.main(argv=["kinds"], testRunner=unittest.TextTestRunner(resultclass=suite.Lines))
+"""
+
+
 class TestDevices(unittest.TestCase):
+    def test_what_a_device_had_no_time_for_is_unsettled(self):
+        with tempfile.TemporaryDirectory() as folder:
+            (started := Path(folder, "started")).touch()
+            said = subprocess.run([sys.executable, "-c", UNSETTLED, started], capture_output=True, text=True,
+                                  env={**os.environ, "BTRC_DEVICES_STARTED": str(started)})
+            found = {test.rpartition(".")[2]: (how, why) for how, test, why in (
+                json.loads(line[7:]) for line in said.stdout.splitlines() if line.startswith("RESULT "))}
+            self.assertEqual({test: how for test, (how, _) in found.items()}, {
+                "test_no_place": "unsettled", "test_too_long": "unsettled", "test_waits": "passed"}, said.stderr)
+            self.assertEqual(found["test_no_place"][1], "no place")
+
     def test_a_runner_that_is_killed_leaves_nothing_behind(self):
         for name, script in (("a class of tests", RUNNER), ("a worker that fills the store", STORE)):
             with self.subTest(name), subprocess.Popen(
@@ -49,6 +91,27 @@ class TestDevices(unittest.TestCase):
                 while subprocess.run(["ps", "-p", number, "-o", "stat="], capture_output=True, text=True).stdout.strip(" \nZ"):
                     self.assertLess(time.monotonic(), end, f"{name} still runs")
                     time.sleep(0.05)
+
+    def test_a_runner_that_is_stopped_leaves_no_files(self):
+        with tempfile.TemporaryDirectory() as home:
+            def begin():
+                started = subprocess.Popen([sys.executable, "-c", SCRATCH], stdout=subprocess.PIPE, text=True, env={
+                    **os.environ, "BTRC_DEVICES_HOME": home, "TMPDIR": home})
+                return started, Path(started.stdout.readline().strip())
+            first, left = begin()
+            with first:
+                first.terminate()
+                self.assertEqual(first.wait(60), 128 + signal.SIGTERM)
+            self.assertFalse(left.exists())
+            killed, left = begin()
+            with killed:
+                killed.kill()
+            self.assertTrue(left.exists())
+            last, own = begin()
+            with last:
+                self.assertFalse(left.exists())
+                last.terminate()
+            self.assertEqual((own.exists(), list(Path(home, "scratch").iterdir())), (False, []))
 
     def test_a_program_on_each_device(self):
         with tempfile.TemporaryDirectory(prefix="btrc-devices-") as folder:
