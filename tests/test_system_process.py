@@ -567,6 +567,8 @@ class TestSystemProcess(unittest.TestCase):
         child = self.number_in("number")
         self.addCleanup(self.end, child)
         os.write(ours, b"\x03")
+        # On macOS the end of a terminal's first program waits until its last output is read, and holds up its child for as long.
+        self.read_until(ours, "^C")
         self.assertFalse(self.is_running(number))
         self.assertFalse(self.is_running(child))
 

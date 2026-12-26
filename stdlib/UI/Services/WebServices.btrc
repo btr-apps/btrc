@@ -1,0 +1,67 @@
+//! WebServices: what a browser gives an app besides its page.
+//!
+//! It answers later, and gives the clipboard and files only to a page that a person has just clicked or pressed a key in.
+
+import Library.Core.Reactive.Background;
+import Library.UI.RawDom;
+import Library.UI.Services.{FilePicker, PickedFile, UIServices, WebFiles, WebMenu, WebPromise};
+
+const string NO_NAMED_CLIPBOARD = "a browser has only one clipboard";
+const string NO_CLIPBOARD = "a browser gives the clipboard only to a page from a safe address, such as one with https";
+const string NO_FOLDERS = "a browser gives an app files, but no folders";
+
+class WebServices implements IUIServices {
+	WebServices() {}
+
+	public void readClipboard(string? name, @ui Function<void(string?, string)> answer) {
+		Clipboard? board = name == null ? Navigator_clipboard() : null;
+		if (board == null) {
+			answer(null, name == null ? NO_CLIPBOARD : NO_NAMED_CLIPBOARD);
+			return;
+		}
+		await(Clipboard_readText(board), (text, error) => {
+			answer(text == null || error != "" ? null : Result_toString(text), error);
+		});
+	}
+
+	public void writeClipboard(string? text, string? name, @ui Function<void(string)> answer) {
+		Clipboard? board = name == null ? Navigator_clipboard() : null;
+		if (board == null) {
+			answer(name == null ? NO_CLIPBOARD : NO_NAMED_CLIPBOARD);
+			return;
+		}
+		await(Clipboard_writeText(board, text || ""), (_nothing, error) => {
+			answer(error);
+		});
+	}
+
+	public void askOpen(FilePickerOptions options, @ui Function<void(Vector<PickedFile>)> answer) {
+		if (!options.canChooseFiles) {
+			throw PlatformError("FilePicker.open", kind = ErrorKind.Unsupported, detail = NO_FOLDERS);
+		}
+		FileQuestion(options, answer).ask();
+	}
+
+	/// The browser downloads what `write` writes. It asks for the place itself, or takes the folder that the person has chosen for all
+	/// downloads, and doesn't tell the page.
+	public void askSave(FilePickerOptions options, @ui Function<Run(PickedFile)> write, @ui Function<void(PickedFile?, string)> answer) {
+		string name = options.defaultFileName.isEmpty ? "download" : options.defaultFileName;
+		PickedFile file = PickedFile(name, WebDownload(name));
+		write(file).whenDone((run) => {
+			answer(run.error == "" ? file : null, run.error);
+		});
+	}
+
+	/// A page can't open a file again without asking.
+	public void reopen(string _kept, @ui Function<void(Vector<PickedFile>)> answer) {
+		answer([]);
+	}
+
+	public IMenuPeer? newMenu(string title, @ui Function<void(string)> onInvoke, @ui Function<(bool, bool)(string)> stateOf) {
+		return WebMenu(title, onInvoke, stateOf);
+	}
+
+	public ITrayPeer? newTray(string _title, string _tooltip, string _symbol) {
+		return null;
+	}
+}
