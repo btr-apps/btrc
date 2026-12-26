@@ -1,0 +1,179 @@
+//! `GPU.call(brighten, input, output, 1.5)`: a `@gpu` function and its arguments. The call has what the shader reads, in the shader's layout.
+
+import Library.Core.Bytes.Bytes;
+import Library.Core.Collections.Handle;
+import Library.Core.GPU.GPUArguments;
+import Library.Core.MemoryRange;
+import Library.GPU.{CommandEncoder, Device, Queue, Settings, ShaderCalls};
+import Library.Testing.{Expect, Test};
+import GPUTests.Devices;
+
+struct Look {
+	f32x3 tint;
+	f32 gain;
+	f32x2 at;
+	u32 mode;
+
+	Look(f32x3 tint, f32 gain, f32x2 at, u32 mode) {
+		self.tint = tint;
+		self.gain = gain;
+		self.at = at;
+		self.mode = mode;
+	}
+}
+
+@gpu(compute)
+void brighten(ReadBuffer<f32x4> input, WriteBuffer<f32x4> output, f32 amount, Look look, f32x4x4 turn, f32x3 lift, u32x2 size) {
+	u32 i = GPU.globalId().x;
+	f32x4 c = turn * input[i];
+	f32x4 made = f32x4(c.x * look.tint.x + lift.x, c.y * look.tint.y + lift.y, c.z * look.tint.z + lift.z, f32(look.mode));
+	if (i < size.x * size.y) {
+		output[i] = made * (amount * look.gain) + f32x4(look.at.x, look.at.y, 0.0, 0.0);
+	}
+}
+
+@gpu(pixel)
+f32x4 shade(Texture2D<f32> picture, Sampler smooth, f32 amount) {
+	return sample(picture, smooth, f32x2(0.5, 0.5)) * amount;
+}
+
+@gpu(compute)
+void clear(ReadWriteBuffer<f32x4> output) { output[GPU.globalId().x] = f32x4(0.0); }
+
+struct Point {
+	f32 x;
+	Point(f32 x) { self.x = x; }
+}
+
+/// A shader can call the constructor of a struct.
+@gpu(compute) void write(WriteBuffer<f32> output, f32 x) { output[0] = Point(x).x; }
+
+struct LargePoint { f32x4 place; f32 size; }
+struct LargeSprite { f32x4 move; f32 scale; }
+
+/// Its vertices and instances have 32 bytes each.
+@gpu(vertex) f32x4 moved(@vertexInput LargePoint point, @vertexInput(instance) LargeSprite sprite) {
+	return point.place * (point.size * sprite.scale) + sprite.move;
+}
+
+class Stored { Stored() {} }
+class Picture { Picture() {} }
+
+/// Each argument of a call in words, and the bytes of the values one after the other.
+Vector<string> argumentsOf(GPUCall call, Vector<u8> values) {
+	Vector<string> found = [];
+	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(1024);
+	for (u32 n = 0; n < GPUArguments.count(call); n += 1) {
+		switch (GPUArguments.at(call, n)) {
+			case GPUArgument.Buffer(id, offset, read, written, elementBytes): found.push(f"buffer {id} {offset} {read} {written} {elementBytes}");
+			case GPUArgument.Texture(id): found.push(f"texture {id}");
+			case GPUArgument.WriteTexture(id, _format): found.push(f"written {id}");
+			case GPUArgument.Sampler(id): found.push(f"sampler {id}");
+			case GPUArgument.Value(size): {
+				Expect.isTrue(GPUArguments.copyValue(call, n, bytes));
+				// Where the value doesn't fit, nothing is copied.
+				for at in [i64(1021), -1, I64_MAX] {
+					Expect.isFalse(GPUArguments.copyValue(call, n, bytes, at), f"{size} bytes at {at}");
+				}
+				found.push(f"value {size}");
+				for (i64 at = 0; at < i64(size); at += 1) { values.push(bytes[at]); }
+			}
+			case GPUArgument.None: found.push("none");
+		}
+	}
+	return found;
+}
+
+const Look LOOK = Look(f32x3(1.0, 2.0, 3.0), 2.0, f32x2(0.5, 0.25), 3);
+const f32x4x4 TURN = f32x4x4(f32x4(0.0, 1.0, 0.0, 0.0), f32x4(1.0, 0.0, 0.0, 0.0), f32x4(0.0, 0.0, 2.0, 0.0), f32x4(0.0, 0.0, 0.0, 1.0));
+
+@test void aCallHasEachArgumentInTheLayoutOfTheShader() {
+	ReadWriteBuffer<f32x4> input = GPUArguments.buffer(Handle<Stored>());
+	ReadWriteBuffer<f32x4> output = GPUArguments.buffer(Handle<Stored>(1), 256);
+	GPUCall call = GPU.call(brighten, input, output, 1.5, LOOK, TURN, f32x3(4.0, 5.0, 6.0), u32x2(8, 4));
+	Expect.equal(GPUArguments.name(call), "GPUTests_qCallsTest_qbrighten");
+	Expect.isTrue(GPUArguments.isCompute(call));
+	Vector<u8> values = [];
+	Expect.equalItems(argumentsOf(call, values), ["buffer 0 0 true false 16", "buffer 1 256 false true 16", "value 4", "value 48", "value 64", "value 16", "value 8"]);
+	// A vector of three numbers takes 16 bytes, and one of two starts at a multiple of 8.
+	Expect.equalItems(floatsAt(values, 0, 1), [1.5]);
+	Expect.equalItems(floatsAt(values, 4, 3), [1.0, 2.0, 3.0]);
+	Expect.equalItems(floatsAt(values, 4 + 16, 1), [2.0]);
+	Expect.equalItems(floatsAt(values, 4 + 24, 2), [0.5, 0.25]);
+	Expect.equalItems(values.slice(4 + 32, 4 + 36), [3, 0, 0, 0]);
+	Expect.equalItems(floatsAt(values, 52, 16), [0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 1.0]);
+	Expect.equalItems(floatsAt(values, 116, 3), [4.0, 5.0, 6.0]);
+	Expect.equalItems(values.sliceFrom(132), [8, 0, 0, 0, 4, 0, 0, 0]);
+}
+
+Vector<f32> floatsAt(Vector<u8> bytes, i64 at, i64 count) {
+	MemoryRange<u8> all = bytes.toMemoryRange();
+	Vector<f32> found = [];
+	for (i64 n = 0; n < count; n += 1) {
+		found.push(Bytes.readF32LE(all, at + n * 4));
+	}
+	return found;
+}
+
+@test void texturesAndSamplersAreArgumentsToo() {
+	Texture2D<f32> picture = GPUArguments.texture(Handle<Picture>(5));
+	Sampler smooth = GPUArguments.sampler(Handle<Picture>(6));
+	GPUCall shading = GPU.call(shade, picture, smooth, 1.0);
+	Vector<u8> values = [];
+	Expect.equal(GPUArguments.name(shading), "GPUTests_qCallsTest_qshade");
+	Expect.isFalse(GPUArguments.isCompute(shading));
+	Expect.equalItems(argumentsOf(shading, values), ["texture 5", "sampler 6", "value 4"]);
+	Expect.equalItems(floatsAt(values, 0, 1), [1.0]);
+	GPUCall clearing = GPU.call(clear, GPUArguments.buffer(Handle<Stored>(1), 256));
+	Expect.equalItems(argumentsOf(clearing, values), ["buffer 1 256 true true 16"]);
+}
+
+@test void aVertexCallReadsLargeVerticesAndInstances() {
+	GPUCall call = GPU.call(moved, GPUArguments.buffer(Handle<Stored>(1)), GPUArguments.buffer(Handle<Stored>(2)));
+	Expect.equalItems(argumentsOf(call, []), ["buffer 1 0 true false 32", "buffer 2 0 true false 32"]);
+}
+
+/// The shader finds each value where the call put it.
+void brightens(GPUDevice device) {
+	const u32 usage = BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST;
+	MemoryRange<u8> given = MemoryRange.allocate<u8>(512);
+	for (i64 n = 0; n < 128; n += 1) {
+		Bytes.writeF32LE(given, n * 4, f32(n));
+	}
+	ShaderCalls shaders = ShaderCalls(device);
+	GPUBuffer input = device.createBuffer(512, usage); try {
+	GPUBuffer output = device.createBuffer(512, usage); try {
+		input.writeBytes(0, given);
+		GPUCommandEncoder encoder = device.createCommandEncoder();
+		encoder.beginComputePass();
+		shaders.dispatch(encoder, GPU.call(brighten, input.argument(), output.argument(), 1.5, LOOK, TURN, f32x3(4.0, 5.0, 6.0), u32x2(8, 4)), 32);
+		encoder.endComputePass();
+		device.queue.submit(encoder.finish());
+		MemoryRange<u8> made = output.readBytes(0, 512);
+		for (i64 i = 0; i < 32; i += 1) {
+			// The turn swaps x and y and doubles z. The amount and the gain make 3.
+			f32 x = f32(i * 4);
+			Vector<f32> wanted = [(x + 1.0 + 4.0) * 3.0 + 0.5, (x * 2.0 + 5.0) * 3.0 + 0.25, ((x + 2.0) * 6.0 + 6.0) * 3.0, 9.0];
+			Expect.equalItems([Bytes.readF32LE(made, i * 16), Bytes.readF32LE(made, i * 16 + 4), Bytes.readF32LE(made, i * 16 + 8), Bytes.readF32LE(made, i * 16 + 12)], wanted, f"{i} on {device.adapterInfo.name}");
+		}
+		GPUCommandEncoder next = device.createCommandEncoder();
+		next.beginComputePass();
+		shaders.dispatch(next, GPU.call(clear, input.argument()), 4);
+		shaders.dispatch(next, GPU.call(write, output.argument(), 7.5), 1);
+		next.endComputePass();
+		device.queue.submit(next.finish());
+		Expect.isTrue(input.readBytes(0, 64) == MemoryRange.allocate<u8>(64), "cleared");
+		Expect.isTrue(input.readBytes(64, 448) == given.sliceFrom(64), "and nothing after it");
+		Expect.equal(Bytes.readF32LE(output.readBytes(0, 4), 0), 7.5);
+	} finally { output.close(); } } finally { input.close(); }
+	shaders.clear();
+}
+
+@test void eachGPUFindsTheArguments() {
+	Test.needs(TestNeed.GPU);
+	onEachGPU(brightens);
+}
+
+@test void theSoftwareDeviceFindsTheArguments() {
+	onSoftware(brightens);
+}

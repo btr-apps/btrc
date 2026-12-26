@@ -1,0 +1,145 @@
+//! What `PNGCodec` writes: the rows with the filters that the format defines, and the same file on one thread, on many and into a stream.
+
+import Library.Core.Bytes.ByteWriter;
+import Library.Core.Concurrency.{Atomic, Progress};
+import Library.Image.{Image, PixelFormat, PNGCodec};
+import Library.System.File;
+import Library.Testing.{Expect, TestRunner};
+import ImageTests.{MadeBytes, MadePNG};
+
+/// How many bytes a pixel has.
+i64 stepOf(PixelFormat format) {
+	return format == PixelFormat.Gray8 ? 1 : format == PixelFormat.RGB8 ? 3 : format == PixelFormat.RGBA8 ? 4 : 8;
+}
+
+/// `bytes` with the two bytes of each number in the other order: a PNG has the high one first.
+MemoryRange<u8> swapped(const MemoryRange<u8> bytes) {
+	MemoryRange<u8> out = zeros(bytes.length);
+	for (i64 i = 0; i < bytes.length; i += 1) { out[i] = bytes[i ^ 1]; }
+	return out;
+}
+
+/// Writes an image in all three ways and reads it back without the library's reader. Returns the sizes of the parts of its data.
+Vector<i64> written(i64 width, i64 height, PixelFormat format) {
+	string what = f"{width} x {height} {format.name}";
+	Noise source = Noise(width * 7 + height);
+	Image image = Image.allocate(width, height, format);
+	i64 stride = width * stepOf(format);
+	MemoryRange<u8> noise = source.bytes(stride + height);
+	for (i64 y = 0; y < height; y += 1) {
+		MemoryRange<u8> row = image.bytes.subrange(y * stride, stride);
+		if (y % 7 == 1 || y % 7 == 2) {
+			row.copyFrom(noise.subrange(y, stride));
+		} else if (y % 7 != 0) {
+			row.fill(u8(i64(noise[0]) + y & 255));
+		}
+	}
+	MemoryRange<u8> file = PNGCodec.encode(image);
+	Atomic<f64> last = Atomic<f64>(0.0);
+	Atomic<bool> grew = Atomic<bool>(true);
+	Expect.isTrue(PNGCodec.encodeOnThreads(image, progress = Progress((share) => {
+		grew.set(grew.get() && share > last.get());
+		last.set(share);
+	})) == file, f"{what} on threads");
+	Expect.isTrue(grew.get() && last.get() == 1.0, f"{what}: its progress grows to 1");
+	TestDir folder = TestDir.create();
+	try {
+		string path = folder.path("image.png");
+		File stream = File.openWrite(path);
+		try {
+			PNGCodec.writeOnThreads(image, stream);
+		} finally {
+			stream.close();
+		}
+		Expect.isTrue(File.readBytes(path) == file, f"{what} into a stream");
+	} finally {
+		folder.close();
+	}
+	ReadPNG read = ReadPNG(file);
+	Expect.equal(read.width, width);
+	Expect.equal(read.height, height);
+	MemoryRange<u8> pixels = unfilteredRows(read.lines, stride, stepOf(format));
+	Expect.isTrue((format == PixelFormat.RGBA16 ? swapped(pixels) : pixels) == image.bytes, f"the pixels of {what}");
+	return read.sizes;
+}
+
+/// A row of 1,023 pixels has 1,024 bytes in the file, so a part has 1,024 rows, and 32 rows are the window of Deflate.
+@test(timeoutMs = 60000) void heightsAroundThoseOfTheParts() {
+	for height in [i64(1), 31, 32, 33, 1023, 1024, 1025, 1055, 1056, 1057, 2047, 2048, 2049] {
+		Expect.equal(written(1023, height, PixelFormat.Gray8).length, (height + 1023) / 1024, f"parts of {height} rows");
+	}
+}
+
+@test(timeoutMs = 60000) void everyFormatAndRowsLongerThanTheWindow() {
+	written(700, 800, PixelFormat.RGB8);
+	written(640, 900, PixelFormat.RGBA8);
+	written(300, 900, PixelFormat.RGBA16);
+	written(12000, 60, PixelFormat.RGB8);
+	written(20000, 14, PixelFormat.RGBA16);
+	written(30000, 4, PixelFormat.RGBA8);
+	written(1, 5, PixelFormat.Gray8);
+}
+
+/// The rows as a file has them: with filter `mode`, or with the one for each row that leaves the least.
+MemoryRange<u8> filtered(const MemoryRange<u8> raw, i64 stride, i64 step, i64 mode) {
+	ByteWriter out = ByteWriter();
+	MemoryRange<u8> above = zeros(stride);
+	for (i64 at = 0; at < raw.length; at += stride) {
+		MemoryRange<u8> row = raw.subrange(at, stride).clone();
+		i64 used = mode;
+		i64 least = I64_MAX;
+		for (i64 tried = 0; tried < 5 && mode == 5; tried += 1) {
+			i64 left = 0;
+			for byte in filteredRow(tried, row, above, step) { left += Math.min(i64(byte), 256 - i64(byte)); }
+			if (left < least) {
+				least = left;
+				used = tried;
+			}
+		}
+		out.writeU8(u8(used));
+		out.writeBytes(filteredRow(used, row, above, step));
+		above = row;
+	}
+	return out.toMemoryRange();
+}
+
+@test void eachRowOfAPngHasTheFilterThatTheFormatDefines() {
+	Noise source = Noise(3);
+	Vector<PNGFilterMode> modes = [PNGFilterMode.None, PNGFilterMode.Sub, PNGFilterMode.Up, PNGFilterMode.Average, PNGFilterMode.Paeth, PNGFilterMode.Adaptive];
+	Set<i64> chosen = Set<i64>();
+	for format in [PixelFormat.Gray8, PixelFormat.RGB8, PixelFormat.RGBA8, PixelFormat.RGBA16] {
+		for width in [i64(1), 5, 43] {
+			i64 step = stepOf(format);
+			i64 stride = step * width;
+			Image image = Image.allocate(width, 13, format);
+			// A row of zeros, the same row twice, noise twice, a slope, soft rows, and a last one of few values.
+			MemoryRange<u8> noise = source.bytes(stride);
+			for (i64 y = 0; y < 13; y += 1) {
+				for (i64 i = 0; i < stride; i += 1) {
+					i64 value = 0;
+					if (y == 1 || y == 2) {
+						value = i / step * 9 + i % step * 50;
+					} else if (y == 3 || y == 4) {
+						value = i64(noise[i]);
+					} else if (y >= 5 && y < 9) {
+						value = i / step * 7 + y * 11 + source.below(3);
+					} else if (y >= 9 && y < 12) {
+						value = 128 + (i64(noise[i]) + source.below(80)) / 2 % 100;
+					} else if (y == 12) {
+						value = [0, 1, 255][source.below(3)];
+					}
+					image.bytes[y * stride + i] = u8(value & 255);
+				}
+			}
+			MemoryRange<u8> raw = format == PixelFormat.RGBA16 ? swapped(image.bytes) : image.bytes.clone();
+			for (i64 mode = 0; mode < 6; mode += 1) {
+				MemoryRange<u8> lines = ReadPNG(PNGCodec.encode(image, modes[mode])).lines;
+				Expect.isTrue(lines == filtered(raw, stride, step, mode), f"{format.name}, {width} wide, mode {mode}");
+				if (mode == 5) {
+					for (i64 y = 0; y < 13; y += 1) { chosen.add(i64(lines[y * (stride + 1)])); }
+				}
+			}
+		}
+	}
+	Expect.equal(chosen.length, 5);
+}

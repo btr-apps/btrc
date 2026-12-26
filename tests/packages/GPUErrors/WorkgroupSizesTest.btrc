@@ -1,0 +1,11 @@
+//! The size of a workgroup is three numbers from 1.
+
+const u32 TILE = 4;
+
+@gpu(compute, workgroup = [0, 1, 1]) void noThreads(ReadWriteBuffer<u32> _output) {} // 27: error E0102: a length is a whole number from 1, not 0
+
+@gpu(compute, workgroup = [8, 8, TILE - 4]) void noLayers(ReadWriteBuffer<u32> _output) {} // 27: error E0102: a length is a whole number from 1, not 0
+
+@gpu(compute, workgroup = [70000, 1, 1]) void tooManyThreads(ReadWriteBuffer<u32> _output) {} // 27: error E0105: 70000 doesn't fit in u16
+
+@gpu(compute, workgroup = [8, SIDE, 1]) void anUnknownName(ReadWriteBuffer<u32> _output) {} // 27: error E0102: a length is a whole number, or a constant that is one, not 'SIDE'

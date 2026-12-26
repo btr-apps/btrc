@@ -1,0 +1,198 @@
+//! PNG files, made by hand from the rules of the format (https://www.w3.org/TR/png-3/).
+
+import Library.Core.Bytes.{ByteWriter, CRC32};
+import Library.Core.Compression.Zlib;
+import ImageTests.MadeBytes;
+
+const i64 PNG_GRAY = 0;
+const i64 PNG_RGB = 2;
+const i64 PNG_PALETTE = 3;
+const i64 PNG_GRAY_ALPHA = 4;
+const i64 PNG_RGBA = 6;
+
+MemoryRange<u8> chunk(string kind, const MemoryRange<u8> content) {
+	MemoryRange<u8> named = joined([kind.toBytes(), content]);
+	return joined([be32([content.length]), named, be32([i64(CRC32.compute(named))])]);
+}
+
+/// The beginning of a file, up to its first chunk after the header.
+MemoryRange<u8> pngHead(i64 width, i64 height, i64 colorType, i64 depth = 8, bool isInterlaced = false) {
+	return joined([
+		bytesOf([0x89, 0x50, 0x4E, 0x47, 13, 10, 26, 10]),
+		chunk("IHDR", joined([be32([width, height]), bytesOf([depth, colorType, 0, 0, isInterlaced ? 1 : 0])])),
+	]);
+}
+
+MemoryRange<u8> pngEnd() {
+	return chunk("IEND", zeros(0));
+}
+
+/// `rows`, each with the filter 0 in front.
+MemoryRange<u8> unfiltered(Vector<MemoryRange<u8>> rows) {
+	return made((out) => {
+		for row in rows {
+			out.writeU8(0);
+			out.writeBytes(row);
+		}
+	});
+}
+
+/// A whole file. `more` are chunks in front of the image's data.
+MemoryRange<u8> png(i64 width, i64 colorType, Vector<MemoryRange<u8>> rows, Vector<const MemoryRange<u8>> more = [], i64 depth = 8) {
+	return joined([
+		pngHead(width, rows.length, colorType, depth), joined(more), chunk("IDAT", Zlib.compress(unfiltered(rows))), pngEnd(),
+	]);
+}
+
+MemoryRange<u8> profileChunk(const MemoryRange<u8> profile) {
+	return chunk("iCCP", joined(["profile\0\0".toBytes(), Zlib.compress(profile)]));
+}
+
+/// One of the seven passes of an interlaced image: its first pixel, and the steps to the next ones.
+struct Pass {
+	public i64 x;
+	public i64 y;
+	public i64 dx;
+	public i64 dy;
+}
+
+Vector<Pass> passes() {
+	return [Pass(0, 0, 8, 8), Pass(4, 0, 8, 8), Pass(0, 4, 4, 8), Pass(2, 0, 4, 4), Pass(0, 2, 2, 4), Pass(1, 0, 2, 2), Pass(0, 1, 1, 2)];
+}
+
+/// The one of the three neighbors that is nearest to left + up - corner: the first of those that are as near.
+i64 paeth(i64 left, i64 up, i64 corner) {
+	i64 guess = left + up - corner;
+	i64 a = Math.abs(guess - left);
+	i64 b = Math.abs(guess - up);
+	i64 c = Math.abs(guess - corner);
+	return a <= b && a <= c ? left : b <= c ? up : corner;
+}
+
+/// What filter `mode` expects of byte `i` of a row, whose pixels are `step` bytes apart.
+i64 guess(i64 mode, const MemoryRange<u8> row, const MemoryRange<u8> above, i64 i, i64 step) {
+	i64 left = i >= step ? i64(row[i - step]) : 0;
+	i64 corner = i >= step ? i64(above[i - step]) : 0;
+	i64 up = i64(above[i]);
+	switch (mode) {
+		case 0: return 0;
+		case 1: return left;
+		case 2: return up;
+		case 3: return (left + up) / 2;
+		case 4: return paeth(left, up, corner);
+		default: throw StateError(f"a PNG has no filter {mode}");
+	}
+}
+
+/// `row` as filter `mode` stores it.
+MemoryRange<u8> filteredRow(i64 mode, const MemoryRange<u8> row, const MemoryRange<u8> above, i64 step) {
+	MemoryRange<u8> out = zeros(row.length);
+	for (i64 i = 0; i < row.length; i += 1) {
+		out[i] = u8((i64(row[i]) - guess(mode, row, above, i, step)) & 255);
+	}
+	return out;
+}
+
+/// The rows of an image, from what the format stores of them.
+MemoryRange<u8> unfilteredRows(const MemoryRange<u8> lines, i64 stride, i64 step) {
+	if (lines.length % (stride + 1) != 0) {
+		throw StateError("a part of a row");
+	}
+	MemoryRange<u8> out = zeros(lines.length / (stride + 1) * stride);
+	MemoryRange<u8> above = zeros(stride);
+	for (i64 y = 0; y < lines.length / (stride + 1); y += 1) {
+		MemoryRange<u8> row = out.subrange(y * stride, stride);
+		for (i64 i = 0; i < stride; i += 1) {
+			i64 stored = i64(lines[y * (stride + 1) + 1 + i]);
+			row[i] = u8((stored + guess(i64(lines[y * (stride + 1)]), row, above, i, step)) & 255);
+		}
+		above = row;
+	}
+	return out;
+}
+
+/// What a file has, read without the library's reader of images. Throws for a file that isn't right.
+class ReadPNG {
+	public i64 width = 0;
+	public i64 height = 0;
+	public i64 depth = 0;
+	public i64 colorType = 0;
+	/// How many bytes each IDAT chunk has.
+	public Vector<i64> sizes = [];
+	/// The rows as the file stores them, each with its filter in front.
+	public MemoryRange<u8> lines = zeros(0);
+
+	ReadPNG(const MemoryRange<u8> file) {
+		Vector<string> names = [];
+		ByteWriter packed = ByteWriter();
+		i64 at = 8;
+		while (at < file.length) {
+			i64 size = 0;
+			for (i64 i = 0; i < 4; i += 1) { size = size * 256 + i64(file[at + i]); }
+			string name = string.fromBytes(file.subrange(at + 4, 4));
+			const MemoryRange<u8> content = file.subrange(at + 8, size);
+			if (chunk(name, content) != file.subrange(at, 12 + size)) {
+				throw StateError(f"the checksum of {name}");
+			}
+			at += 12 + size;
+			names.push(name);
+			if (name == "IHDR") {
+				self.width = i64(content[0]) * 16777216 + i64(content[1]) * 65536 + i64(content[2]) * 256 + i64(content[3]);
+				self.height = i64(content[4]) * 16777216 + i64(content[5]) * 65536 + i64(content[6]) * 256 + i64(content[7]);
+				self.depth = i64(content[8]);
+				self.colorType = i64(content[9]);
+			} else if (name == "IDAT") {
+				self.sizes.push(size);
+				packed.writeBytes(content);
+			}
+		}
+		if (file.sliceTo(8) != pngHead(1, 1, 0).sliceTo(8) || names[0] != "IHDR" || names.indexOf("IEND") != names.length - 1) {
+			throw StateError(f"chunks {string.join(names, " ")}");
+		}
+		self.lines = Zlib.decompress(packed.toMemoryRange());
+	}
+}
+
+/// How many numbers a pixel has.
+i64 channelsOf(i64 colorType) {
+	return colorType == PNG_RGB ? 3 : colorType == PNG_GRAY_ALPHA ? 2 : colorType == PNG_RGBA ? 4 : 1;
+}
+
+/// An image of any kind. `samples` has the numbers of its pixels in reading order. The rows of each pass take the five filters in turn, and
+/// the data is in two chunks.
+MemoryRange<u8> pngOfKind(i64 width, i64 height, Vector<i64> samples, i64 colorType, i64 depth, bool isInterlaced, Vector<const MemoryRange<u8>> more = []) {
+	i64 channels = channelsOf(colorType);
+	i64 step = Math.max(1, depth * channels / 8);
+	ByteWriter data = ByteWriter();
+	Vector<Pass> parts = isInterlaced ? passes() : [Pass(0, 0, 1, 1)];
+	for pass in parts {
+		if (pass.x >= width) {
+			continue;
+		}
+		i64 across = (width - pass.x + pass.dx - 1) / pass.dx;
+		MemoryRange<u8> above = zeros((across * channels * depth + 7) / 8);
+		i64 number = 0;
+		for (i64 y = pass.y; y < height; y += pass.dy) {
+			MemoryRange<u8> row = zeros(above.length);
+			i64 bit = 0;
+			for (i64 x = pass.x; x < width; x += pass.dx) {
+				for (i64 c = 0; c < channels; c += 1) {
+					i64 value = samples[(y * width + x) * channels + c];
+					for (i64 k = depth - 1; k >= 0; k -= 1) {
+						row[bit / 8] = u8(i64(row[bit / 8]) + ((value >> k & 1) << 7 - bit % 8));
+						bit += 1;
+					}
+				}
+			}
+			data.writeU8(u8(number % 5));
+			data.writeBytes(filteredRow(number % 5, row, above, step));
+			above = row;
+			number += 1;
+		}
+	}
+	MemoryRange<u8> packed = Zlib.compress(data.toMemoryRange());
+	return joined([
+		pngHead(width, height, colorType, depth, isInterlaced), joined(more), chunk("IDAT", packed.sliceTo(7)), chunk("IDAT", packed.sliceFrom(7)),
+		pngEnd(),
+	]);
+}

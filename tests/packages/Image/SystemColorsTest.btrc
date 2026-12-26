@@ -1,0 +1,50 @@
+//! The color profiles of macOS, and what macOS makes of those that btrc writes.
+
+import Library.Image.{Color, ColorProfile, ColorSpace, Image, JPEGCodec, PixelFormat, PNGCodec};
+import Library.System.{File, Process};
+import Library.Testing.{Expect, Test, TestRunner};
+import ImageTests.MadeProfile;
+
+const string PROFILES = "/System/Library/ColorSync/Profiles";
+
+@test void theProfilesOfMacOSAreRecognized() {
+	Test.needs(TestNeed.MacOS);
+	Function<string(string)> spaceOf = (file) => {
+		ColorProfile profile = ColorProfile.fromICC(File.readBytes(f"{PROFILES}/{file}.icc"));
+		ColorSpace? space = profile.colorSpace;
+		return f"{space == null ? "none" : space.name}, {profile.problem || "readable"}";
+	};
+	Expect.equal(ColorProfile.fromICC(File.readBytes(f"{PROFILES}/Display P3.icc")).name, "Display P3");
+	Expect.equal(spaceOf("Display P3"), "Display P3, readable");
+	Expect.equal(spaceOf("sRGB Profile"), "sRGB, readable");
+	Expect.equal(spaceOf("AdobeRGB1998"), "Adobe RGB (1998), readable");
+	Expect.equal(spaceOf("ITU-2020"), "Rec. 2020, readable");
+	Expect.equal(spaceOf("Generic RGB Profile"), "none, readable");
+	// Despite its name, this profile holds the sRGB curve, to within 0.00001.
+	Expect.equal(spaceOf("Generic Gray Gamma 2.2 Profile"), "sRGB, readable");
+	Expect.contains(spaceOf("Generic CMYK Profile"), "none, the profile is for CMYK values");
+}
+
+@test(timeoutMs = 60000) void macOSReadsTheProfilesThatBtrcWrites() {
+	Test.needs(TestNeed.MacOS);
+	Image image = Image.allocate(8, 8, PixelFormat.RGB8, ColorSpace.DisplayP3);
+	for (i64 y = 0; y < 8; y += 1) {
+		for (i64 x = 0; x < 8; x += 1) { image.setColorAt(x, y, Color(204, 100, 50)); }
+	}
+	RGB wanted = asSRGB(RGB(204, 100, 50), P3_PRIMARIES, (v) => srgbDecoded(v));
+	TestDir folder = TestDir.create();
+	try {
+		folder.writeBytes("p3.png", PNGCodec.encode(image));
+		folder.writeBytes("p3.jpg", JPEGCodec.encode(image, 100));
+		for name in ["p3.png", "p3.jpg"] {
+			Expect.contains(Process.run("/usr/bin/sips", ["-g", "profile", folder.path(name)]).stdout, "profile: Display P3", name);
+			ProcessOutput result = Process.run("/usr/bin/sips",
+				["-s", "format", "png", "--matchTo", f"{PROFILES}/sRGB Profile.icc", folder.path(name), "--out", folder.path("srgb.png")]);
+			Expect.equal(result.exitCode, 0, result.stderr);
+			Color color = PNGCodec.decode(folder.readBytes("srgb.png")).colorAt(0, 0);
+			Expect.lessOrEqual(wanted.distanceTo(f"{color.r} {color.g} {color.b}"), 2, f"{name}: {color.r} {color.g} {color.b}, not {wanted.shown}");
+		}
+	} finally {
+		folder.close();
+	}
+}

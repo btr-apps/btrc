@@ -1,0 +1,107 @@
+//! Bytes for the files that the tests make by hand from the rules of the formats.
+
+import Library.Core.Bytes.{ByteWriter, CRC32};
+
+/// The bytes that `write` writes.
+MemoryRange<u8> made(Function<void(ByteWriter)> write) {
+	ByteWriter out = ByteWriter();
+	write(out);
+	return out.toMemoryRange();
+}
+
+/// These parts, one after the other.
+MemoryRange<u8> joined(Vector<const MemoryRange<u8>> parts) {
+	return made((out) => { for part in parts { out.writeBytes(part); } });
+}
+
+MemoryRange<u8> zeros(i64 count) {
+	return MemoryRange.allocate<u8>(count);
+}
+
+MemoryRange<u8> bytesOf(Vector<i64> values) {
+	return made((out) => { for value in values { out.writeU8(u8(value)); } });
+}
+
+/// Numbers of 16 and 32 bits, the high byte first or the low one.
+MemoryRange<u8> be16(Vector<i64> values) {
+	return made((out) => { for value in values { out.writeU16BE(u16(value)); } });
+}
+
+MemoryRange<u8> be32(Vector<i64> values) {
+	return made((out) => { for value in values { out.writeU32BE(u32(value)); } });
+}
+
+MemoryRange<u8> le16(Vector<i64> values) {
+	return made((out) => { for value in values { out.writeU16LE(u16(value)); } });
+}
+
+MemoryRange<u8> le32(Vector<i64> values) {
+	return made((out) => { for value in values { out.writeU32LE(u32(value)); } });
+}
+
+/// Where `what` begins in `bytes` for the first time after `from`, which has to have it.
+i64 placeOf(const MemoryRange<u8> bytes, const MemoryRange<u8> what, i64 from = 0) {
+	for (i64 at = from; at + what.length <= bytes.length; at += 1) {
+		if (bytes.subrange(at, what.length) == what) {
+			return at;
+		}
+	}
+	throw StateError("the bytes aren't there");
+}
+
+/// `bytes` with `content` in place of what is from `at` to `end`.
+MemoryRange<u8> replaced(const MemoryRange<u8> bytes, i64 at, i64 end, const MemoryRange<u8> content) {
+	return joined([bytes.sliceTo(at), content, bytes.sliceFrom(end)]);
+}
+
+/// `bytes` with one bit of the byte at `at` changed.
+MemoryRange<u8> flipped(const MemoryRange<u8> bytes, i64 at) {
+	MemoryRange<u8> out = bytes.clone();
+	out[at] = out[at] ^ 1;
+	return out;
+}
+
+/// A Zlib stream (RFC 1950) that has `plain` as it is, in stored blocks (RFC 1951, 3.2.4). Byte n of the first 65,535 is byte n + 7 of it.
+MemoryRange<u8> storedZlib(const MemoryRange<u8> plain) {
+	return made((out) => {
+		out.writeU16BE(0x7801);
+		i64 at = 0;
+		while (true) {
+			i64 count = Math.min(65535, plain.length - at);
+			out.writeU8(at + count == plain.length ? 1 : 0);
+			out.writeU16LE(u16(count));
+			out.writeU16LE(u16(65535 - count));
+			out.writeBytes(plain.subrange(at, count));
+			at += count;
+			if (at == plain.length) {
+				break;
+			}
+		}
+		u32 low = 1;
+		u32 high = 0;
+		for byte in plain {
+			low = (low + u32(byte)) % 65521;
+			high = (high + low) % 65521;
+		}
+		out.writeU32BE((high << 16) + low);
+	});
+}
+
+/// Numbers without an order, and the same ones in each run: a linear congruential generator, whose upper bits count.
+class Noise {
+	private u64 state;
+
+	Noise(i64 seed) { self.state = u64(seed); }
+
+	/// A number from 0 to `count` - 1.
+	i64 below(i64 count) {
+		self.state = self.state * 6364136223846793005 + 1442695040888963407;
+		return i64(self.state >> 33) % count;
+	}
+
+	MemoryRange<u8> bytes(i64 count) {
+		MemoryRange<u8> out = zeros(count);
+		for (i64 i = 0; i < count; i += 1) { out[i] = u8(self.below(256)); }
+		return out;
+	}
+}

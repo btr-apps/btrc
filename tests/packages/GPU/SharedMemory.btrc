@@ -1,0 +1,149 @@
+//! Compute functions whose threads share memory, atomic numbers and waits, and the numbers that the tests give them.
+
+import Library.Core.Bytes.Bytes;
+import Library.Core.MemoryRange;
+/// How often each number from 0 to 63 is there. `threads` is how many threads the call has in all.
+@gpu(compute)
+public void histogram(ReadBuffer<u32> values, ReadWriteBuffer<GPUAtomic<u32>> bins, u32 count, u32 threads) {
+	@shared GPUAtomic<u32>[64] tally;
+	for (u32 at = GPU.globalId().x; at < count; at += threads) {
+		tally[values[at] & 63].add(1);
+	}
+	GPU.waitForWorkgroup();
+	u32 bin = GPU.localId().x;
+	bins[bin].add(tally[bin].get());
+}
+
+/// The sum of each number and those before it in its block of 64.
+@gpu(compute)
+public void blockSums(ReadBuffer<u32> input, WriteBuffer<u32> output, u32 count) {
+	@shared u32[64] tile;
+	u32 i = GPU.globalId().x;
+	u32 me = GPU.localId().x;
+	if (i < count) {
+		tile[me] = input[i];
+	}
+	GPU.waitForWorkgroup();
+	for (u32 step = 1; step < 64; step *= 2) {
+		if ((me & step) != 0) {
+			tile[me] += tile[(me & ~(step * 2 - 1)) + step - 1];
+		}
+		GPU.waitForWorkgroup();
+	}
+	if (i < count) {
+		output[i] = tile[me];
+	}
+}
+
+/// Each operation on a number that all threads change, and what the threads got back, added up.
+@gpu(compute, workgroup = [4, 2, 2])
+public void operations(ReadWriteBuffer<GPUAtomic<u32>> whole, ReadWriteBuffer<GPUAtomic<i32>> signed) {
+	@shared GPUAtomic<i32>[4] mine;
+	i32 me = i32(GPU.localId().x + GPU.localId().y * 4 + GPU.localId().z * 8);
+	whole[0].add(u32(me));
+	whole[1].sub(1);
+	whole[2].min(u32(me) + 7);
+	whole[3].max(u32(me) + 7);
+	whole[4].and(~(u32(1) << u32(me)));
+	whole[5].or(u32(1) << u32(me));
+	whole[6].xor(u32(1) << u32(me));
+	if (whole[7].trySet(0, u32(me) + 1)) {
+		whole[8].add(1);
+	}
+	signed[0].min(-me);
+	signed[1].max(me - 100);
+	signed[2].add(mine[0].exchange(me + 1));
+	mine[1].add(-me);
+	mine[2].min(-me);
+	mine[3].max(me);
+	GPU.waitForWorkgroup();
+	if (me == 5) {
+		signed[2].add(mine[0].get());
+		signed[3].add(mine[1].get());
+		signed[4].min(mine[2].get());
+		signed[5].set(mine[3].get());
+	}
+}
+
+public struct Light {
+	public f32x3 place;
+	public f32 power;
+}
+
+/// Structures, vectors and matrices in shared memory, and loops of every kind around a wait.
+@gpu(compute, workgroup = [8, 1, 1])
+public void mixed(ReadBuffer<Light> lights, WriteBuffer<f32x4> output) {
+	@shared Light[8] near;
+	@shared f32x3x3[8] turns;
+	const u32 me = GPU.localId().x;
+	var sum = f32x3(0.0, 0.0, 0.0);
+	near[me] = lights[GPU.globalId().x];
+	f32 scale = near[me].power;
+	turns[me] = f32x3x3(f32x3(scale, 0.0, 0.0), f32x3(0.0, scale, 0.0), f32x3(0.0, 0.0, scale));
+	GPU.waitForWorkgroup();
+	u32 round = 0;
+	while (round < 3) {
+		u32 other = (me + round + 1) % 8;
+		sum += turns[other] * near[other].place;
+		{
+			u32 again = other;
+			GPU.waitForWorkgroup();
+			if (again == me) {
+				sum = f32x3(0.0, 0.0, 0.0);
+			}
+		}
+		near[me].power += 1.0;
+		round += 1;
+		GPU.waitForWorkgroup();
+	}
+	do {
+		near[me].place = near[me].place + f32x3(1.0, 0.0, 0.0);
+		round -= 1;
+		GPU.waitForWorkgroup();
+	} while (round > 0);
+	output[GPU.globalId().x] = f32x4(sum.x, sum.y, near[(me + 1) % 8].place.x, near[(me + 1) % 8].power);
+}
+/// What a thread writes to a buffer and the others read there after a wait: the sum of each block of 64 numbers, in all of its places. In each round, a thread adds what another one has.
+@gpu(compute)
+public void handed(ReadWriteBuffer<u32> numbers) {
+	u32 first = GPU.workgroupId().x * 64;
+	u32 me = GPU.localId().x;
+	for (u32 far = 1; far < 64; far *= 2) {
+		u32 other = numbers[first + ((me + far) & 63)];
+		GPU.waitForWorkgroup();
+		numbers[first + me] = numbers[first + me] + other;
+		GPU.waitForWorkgroup();
+	}
+}
+
+/// Each thread sets the number that the next one reads after a wait.
+@gpu(compute)
+public void told(ReadWriteBuffer<GPUAtomic<u32>> numbers, WriteBuffer<u32> output) {
+	@shared GPUAtomic<u32>[64] near;
+	u32 first = GPU.workgroupId().x * 64;
+	u32 me = GPU.localId().x;
+	numbers[first + me].set(first * 3 + me);
+	near[me].set(me * me);
+	GPU.waitForWorkgroup();
+	u32 next = (me + 1) & 63;
+	output[first + me] = numbers[first + next].get() * 10000 + near[next].get();
+}
+/// A buffer of whole numbers, and what each is at first.
+MemoryRange<u8> numbers(i64 count, Function<u32(i64)> each) {
+	MemoryRange<u8> made = MemoryRange.allocate<u8>(count * 4);
+	for (i64 n = 0; n < count; n += 1) {
+		Bytes.writeU32LE(made, n * 4, each(n));
+	}
+	return made;
+}
+
+/// `count` lights as `mixed` reads them, 32 bytes for each: the place (n, 1, 0), and a power from 1 to 8.
+MemoryRange<u8> lightsOf(i64 count) {
+	MemoryRange<u8> lights = MemoryRange.allocate<u8>(count * 32);
+	for (i64 n = 0; n < count; n += 1) {
+		Bytes.writeF32LE(lights, n * 32, f32(n));
+		Bytes.writeF32LE(lights, n * 32 + 4, 1.0);
+		Bytes.writeF32LE(lights, n * 32 + 16, f32(n % 8) + 1.0);
+	}
+	return lights;
+}

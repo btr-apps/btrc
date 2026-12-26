@@ -1,0 +1,87 @@
+//! PNGs from every filter come back whole, and those that break the rules of the format are refused.
+
+import Library.Core.Compression.Zlib;
+import Library.Image.{Color, ColorSpace, Image, PixelFormat, PNGCodec};
+import Library.Testing.Expect;
+import ImageTests.{MadeBytes, MadePNG};
+
+Image colorful() {
+	Image image = Image.allocate(11, 9);
+	for (i64 y = 0; y < 9; y += 1) {
+		for (i64 x = 0; x < 11; x += 1) {
+			image.setColorAt(x, y, Color(u8(x * 23 + y * 17 & 255), u8(x * 7 + y * 41 + 33 & 255), u8((x ^ y) * 29 + 11 & 255), u8(200 + (x + y) % 56)));
+		}
+	}
+	return image;
+}
+
+@test void everyFilterComesBackWhole() {
+	Image rgba = colorful();
+	Image rgb = Image.allocate(7, 5, PixelFormat.RGB8);
+	Image gray = Image.allocate(7, 5, PixelFormat.Gray8);
+	for (i64 y = 0; y < 5; y += 1) {
+		for (i64 x = 0; x < 7; x += 1) {
+			rgb.setColorAt(x, y, Color(u8(x * 30), u8(y * 50), u8((x + y) * 20)));
+			gray.bytes[y * 7 + x] = u8(x * 19 + y * 37 & 255);
+		}
+	}
+	for image in [rgba, rgb, gray] {
+		for mode in [PNGFilterMode.None, PNGFilterMode.Sub, PNGFilterMode.Up, PNGFilterMode.Average, PNGFilterMode.Paeth, PNGFilterMode.Adaptive] {
+			Image again = PNGCodec.decode(PNGCodec.encode(image, mode));
+			Expect.equal(f"{again.width} x {again.height} {again.format.name}", f"{image.width} x {image.height} {image.format.name}");
+			Expect.isTrue(again.bytes == image.bytes, f"{image.format.name}, {mode}");
+		}
+	}
+	ReadPNG read = ReadPNG(PNGCodec.encode(rgba));
+	Expect.equalItems([read.width, read.height, read.depth, read.colorType, read.lines.length], [11, 9, 8, PNG_RGBA, 9 * (1 + 11 * 4)]);
+}
+
+@test void aDamagedPngIsRefusedOrSaysWhatIsMissing() {
+	MemoryRange<u8> file = PNGCodec.encode(colorful());
+	// A bit of the width, which the checksum of the header covers.
+	Expect.throws(() => { PNGCodec.decode(flipped(file, 16)); }, "CRC-32");
+	Image cut = PNGCodec.decode(file.sliceTo(file.length - 10));
+	Expect.notNull(cut.problem);
+	Expect.equal(cut.completeRows, 9);
+	MemoryRange<u8> large = PNGCodec.encode(Image.allocate(64, 64), PNGFilterMode.None);
+	bool isLimited = false;
+	try {
+		PNGCodec.decode(large, 1024);
+	} catch (OutOfMemory error) {
+		isLimited = true;
+	}
+	Expect.isTrue(isLimited, "a small file with a large image");
+	// The last byte of the data is one of its Adler-32, and the chunk has the right checksum for the wrong data.
+	Vector<MemoryRange<u8>> rows = [];
+	for (i64 y = 0; y < 9; y += 1) { rows.push(zeros(44)); }
+	MemoryRange<u8> data = storedZlib(unfiltered(rows));
+	Image unsure = PNGCodec.decode(joined([pngHead(11, 9, PNG_RGBA), chunk("IDAT", flipped(data, data.length - 1)), pngEnd()]));
+	Expect.notNull(unsure.problem);
+	Expect.equal(unsure.completeRows, 0);
+}
+
+@test void whatBreaksTheOrderOfAPngIsRefused() {
+	// 272 bytes of data are under the limit of 512, and the 1,024 of the image aren't.
+	Vector<MemoryRange<u8>> rows = [];
+	for (i64 y = 0; y < 16; y += 1) { rows.push(zeros(16)); }
+	MemoryRange<u8> palette = chunk("PLTE", bytesOf([255, 0, 0]));
+	bool isLimited = false;
+	try {
+		PNGCodec.decode(png(16, PNG_PALETTE, rows, [palette]), 512);
+	} catch (OutOfMemory error) {
+		isLimited = true;
+	}
+	Expect.isTrue(isLimited, "a palette's image");
+	MemoryRange<u8> head = pngHead(1, 1, PNG_RGBA);
+	MemoryRange<u8> header = head.sliceFrom(8);
+	MemoryRange<u8> packed = Zlib.compress(zeros(5));
+	MemoryRange<u8> data = chunk("IDAT", packed);
+	Image one = PNGCodec.decode(joined([head, data, pngEnd()]));
+	Expect.equal(one.problem || "whole", "whole");
+	Expect.throws(() => { PNGCodec.decode(joined([head, header, data, pngEnd()])); }, "PNG", "two headers");
+	Expect.throws(() => {
+		PNGCodec.decode(joined([head, chunk("IDAT", packed.sliceTo(2)), chunk("tEXt", zeros(0)), chunk("IDAT", packed.sliceFrom(2)), pngEnd()]));
+	}, "PNG", "a chunk between those of the data");
+	Expect.throws(() => { PNGCodec.decode(joined([head, data, palette, pngEnd()])); }, "PNG", "a palette after the data");
+	Expect.throws(() => { PNGCodec.decode(joined([head, chunk("sRGB", bytesOf([9])), data, pngEnd()])); }, "PNG", "no such intent");
+}

@@ -1,0 +1,184 @@
+//! GGUF and Safetensors files, made byte by byte from the rules of the two formats, for the tests.
+//!
+//! GGUF (ggml's docs/gguf.md): "GGUF", u32 version, u64 tensor count, u64 key count, then the keys, then for each tensor its name, u32
+//! dimension count, u64 dimensions, u32 type and u64 offset. The first dimension is the innermost one, the length of a row. Data starts
+//! at the next multiple of the alignment, and so does each tensor, the end included.
+//!
+//! Safetensors (https://github.com/huggingface/safetensors): u64 length of the header, the header in JSON, then the data.
+
+import Library.Core.Bytes.{ByteWriter, Hex};
+import Library.ML.{GGUF, Safetensors};
+
+const i64 ALIGNMENT = 32;
+
+/// The numbers of the types of a key's value.
+const u32 KEY_U32 = 4;
+const u32 KEY_BOOL = 7;
+const u32 KEY_STRING = 8;
+const u32 KEY_ARRAY = 9;
+
+/// The numbers of ggml's types.
+const u32 GGML_F32 = 0;
+const u32 GGML_F16 = 1;
+const u32 GGML_Q4_0 = 2;
+const u32 GGML_Q4_K = 12;
+
+/// The bytes that `write` writes.
+MemoryRange<u8> made(Function<void(ByteWriter)> write) {
+	ByteWriter out = ByteWriter();
+	write(out);
+	return out.toMemoryRange();
+}
+
+/// These parts, one after the other.
+MemoryRange<u8> joined(Vector<MemoryRange<u8>> parts) {
+	return made((out) => { for part in parts { out.writeBytes(part); } });
+}
+
+/// As many bytes of 0.
+MemoryRange<u8> zeros(i64 count) {
+	return MemoryRange.allocate<u8>(count);
+}
+
+MemoryRange<u8> u32Bytes(u32 value) {
+	return made((out) => { out.writeU32LE(value); });
+}
+
+MemoryRange<u8> f32Bytes(Vector<f32> values) {
+	return made((out) => { for value in values { out.writeF32LE(value); } });
+}
+
+/// A text of GGUF from its bytes: how many, and then these.
+MemoryRange<u8> textOf(MemoryRange<u8> bytes) {
+	return made((out) => {
+		out.writeU64LE(u64(bytes.length));
+		out.writeBytes(bytes);
+	});
+}
+
+MemoryRange<u8> text(string value) {
+	return textOf(value.toBytes());
+}
+
+/// A key with the number of its value's type, and the value.
+MemoryRange<u8> keyOf(MemoryRange<u8> name, u32 type, MemoryRange<u8> value) {
+	return joined([textOf(name), u32Bytes(type), value]);
+}
+
+MemoryRange<u8> key(string name, u32 type, MemoryRange<u8> value) {
+	return keyOf(name.toBytes(), type, value);
+}
+
+/// The value of a key that is an array: the type of its items, how many they are, and their bytes.
+MemoryRange<u8> array(u32 type, i64 count, MemoryRange<u8> content) {
+	return made((out) => {
+		out.writeU32LE(type);
+		out.writeU64LE(u64(count));
+		out.writeBytes(content);
+	});
+}
+
+/// What a GGUF file says about a tensor.
+MemoryRange<u8> infoOf(MemoryRange<u8> name, Vector<i64> dimensions, u32 type, i64 offset) {
+	return made((out) => {
+		out.writeBytes(textOf(name));
+		out.writeU32LE(u32(dimensions.length));
+		for dimension in dimensions {
+			out.writeU64LE(u64(dimension));
+		}
+		out.writeU32LE(type);
+		out.writeU64LE(u64(offset));
+	});
+}
+
+MemoryRange<u8> info(string name, Vector<i64> dimensions, u32 type, i64 offset) {
+	return infoOf(name.toBytes(), dimensions, type, offset);
+}
+
+/// The first bytes of a GGUF file, before its keys.
+MemoryRange<u8> counts(i64 tensors, i64 keys) {
+	return made((out) => {
+		out.writeString("GGUF");
+		out.writeU32LE(3);
+		out.writeU64LE(u64(tensors));
+		out.writeU64LE(u64(keys));
+	});
+}
+
+void writePadding(ByteWriter out) {
+	while (out.length % ALIGNMENT != 0) {
+		out.writeU8(0);
+	}
+}
+
+/// A GGUF file up to its data.
+MemoryRange<u8> header(Vector<MemoryRange<u8>> keys, i64 tensors, Vector<MemoryRange<u8>> infos) {
+	return made((out) => {
+		out.writeBytes(counts(tensors, keys.length));
+		for each in keys {
+			out.writeBytes(each);
+		}
+		for each in infos {
+			out.writeBytes(each);
+		}
+		writePadding(out);
+	});
+}
+
+/// A tensor of a GGUF file.
+struct Made {
+	public string name;
+	public Vector<i64> dimensions;
+	public u32 type;
+	public MemoryRange<u8> content;
+}
+
+/// A whole GGUF file.
+MemoryRange<u8> gguf(Vector<MemoryRange<u8>> keys, Vector<Made> tensors) {
+	Vector<MemoryRange<u8>> infos = [];
+	ByteWriter data = ByteWriter();
+	for tensor in tensors {
+		infos.push(info(tensor.name, tensor.dimensions, tensor.type, data.length));
+		data.writeBytes(tensor.content);
+		writePadding(data);
+	}
+	return joined([header(keys, tensors.length, infos), data.toMemoryRange()]);
+}
+
+/// A Safetensors file with this header and as many bytes of 0 as its data.
+MemoryRange<u8> safetensors(string head, i64 size) {
+	return joined([text(head), zeros(size)]);
+}
+
+/// What the header of a Safetensors file says about a tensor whose data is there.
+string entry(string name, string type, string shape, i64 from, i64 end) {
+	return "\"" + name + "\":{\"dtype\":\"" + type + "\",\"shape\":[" + shape + f"],\"data_offsets\":[{from},{end}]" + "}";
+}
+
+/// What reading a GGUF file says: `read` and the bytes of each tensor, or why it is refused.
+string readGGUF(MemoryRange<u8> bytes) {
+	try {
+		GGUFFile file = GGUFCodec.decode(bytes);
+		StringBuilder out = StringBuilder();
+		for tensor in file.tensors {
+			out.append(f" {tensor.name} {file.tensorBytes(tensor.name).length}");
+		}
+		return f"read{out.toString()}";
+	} catch (FormatError error) {
+		return error.message();
+	}
+}
+
+/// The same of a Safetensors file.
+string readSafetensors(MemoryRange<u8> bytes) {
+	try {
+		SafetensorsFile file = SafetensorsCodec.decode(bytes);
+		StringBuilder out = StringBuilder();
+		for tensor in file.tensors {
+			out.append(f" {tensor.name} {file.tensorBytes(tensor.name).length}");
+		}
+		return f"read{out.toString()}";
+	} catch (FormatError error) {
+		return error.message();
+	}
+}

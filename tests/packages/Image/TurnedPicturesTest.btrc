@@ -1,0 +1,97 @@
+//! Pictures that are stored sideways or mirrored, and say so in their EXIF or in a tag.
+
+import Library.Image.{Color, Image, JPEGCodec, PixelFormat, PNGCodec, QOICodec, TIFFCodec};
+import Library.Testing.Expect;
+import ImageTests.{MadeBytes, MadeJPEG, MadePNG, MadeTIFF};
+
+/// An EXIF block with only the orientation, whose low bytes come first.
+MemoryRange<u8> oriented(i64 turn) {
+	return joined(["II*\0".toBytes(), le32([8]), le16([1, 0x0112, 3]), le32([1]), le16([turn, 0]), le32([0])]);
+}
+
+/// The place in a picture of 3 x 2 pixels that is at `x` and `y` of the stored one (EXIF 2.32, 4.6.4, tag 274).
+i64 stored(i64 turn, i64 x, i64 y) {
+	i64 w = 3;
+	i64 h = 2;
+	switch (turn) {
+		case 1: return y * w + x;
+		case 2: return y * w + w - 1 - x;
+		case 3: return (h - 1 - y) * w + w - 1 - x;
+		case 4: return (h - 1 - y) * w + x;
+		case 5: return x * w + y;
+		case 6: return x * w + w - 1 - y;
+		case 7: return (h - 1 - x) * w + w - 1 - y;
+		case 8: return (h - 1 - x) * w + y;
+		default: throw StateError(f"there is no orientation {turn}");
+	}
+}
+
+/// The three colors of one pixel of the picture.
+Vector<i64> colorsAt(i64 place) {
+	return [40 * (place % 3) + 10, 90 * (place / 3) + 20, 7];
+}
+
+/// Whether an image is the picture as it should be seen.
+void shows(Image image, string what) {
+	Expect.equal(f"{image.width} x {image.height}", "3 x 2", what);
+	for (i64 place = 0; place < 6; place += 1) {
+		Color color = image.colorAt(place % 3, place / 3);
+		Expect.equalItems([i64(color.r), i64(color.g), i64(color.b)], colorsAt(place), f"{what}, pixel {place}");
+	}
+}
+
+/// The TIFF with an orientation in place of the planar configuration, whose default is what the file has.
+MemoryRange<u8> turnedTIFF(MemoryRange<u8> file, i64 turn) {
+	i64 planar = entryOf(file, 284);
+	// The entries are in the order of their tags, so those after 273 move back by one.
+	i64 next = entryOf(file, 273) + 12;
+	return joined([
+		file.sliceTo(next), le16([274, 3]), le32([1]), le16([turn, 0]), file.subrange(next, planar - next), file.sliceFrom(planar + 12),
+	]);
+}
+
+@test void aDecodedPictureSaysHowToTurnIt() {
+	for (i64 turn = 1; turn <= 8; turn += 1) {
+		i64 across = turn > 4 ? 2 : 3;
+		i64 down = turn > 4 ? 3 : 2;
+		Vector<MemoryRange<u8>> rows = [];
+		Vector<f64> values = [];
+		for (i64 y = 0; y < down; y += 1) {
+			Vector<i64> row = [];
+			for (i64 x = 0; x < across; x += 1) { row.extend(colorsAt(stored(turn, x, y))); }
+			rows.push(bytesOf(row));
+			for value in row { values.push(f64(value)); }
+		}
+		MemoryRange<u8> file = png(across, PNG_RGB, rows, [chunk("eXIf", oriented(turn))]);
+		Image image = PNGCodec.decode(file);
+		Expect.equal(image.orientation, turn);
+		Expect.equal(PNGCodec.readInfo(file).orientation, turn);
+		Expect.equal(image.upright().orientation, 1);
+		shows(image.upright(), f"PNG {turn}");
+		Image other = TIFFCodec.decode(turnedTIFF(tiff(across, down, values, 8, 2), turn));
+		Expect.equal(other.orientation, turn);
+		shows(other.upright(), f"TIFF {turn}");
+		// What is written is upright too, since none of these files says how to turn it.
+		shows(PNGCodec.decode(PNGCodec.encode(image)), f"PNG again {turn}");
+		shows(TIFFCodec.decode(TIFFCodec.encode(image.toFormat(PixelFormat.RGBA16))), f"TIFF again {turn}");
+		shows(QOICodec.decode(QOICodec.encode(image)), f"QOI again {turn}");
+	}
+}
+
+@test void theExifOfAPictureGoesIntoANewFile() {
+	MemoryRange<u8> photo = jpeg([flat(8, 8, 90), flat(8, 8, 100), flat(8, 8, 110)], JPEGLayout(),
+		[segment(0xE1, joined(["Exif\0\0".toBytes(), oriented(6)]))]);
+	var (image, metadata) = JPEGCodec.decodeWithMetadata(photo);
+	Expect.equal(image.orientation, 6);
+	Expect.equal(JPEGCodec.decodeScaled(photo, 1, 1).orientation, 6);
+	Expect.equal(JPEGCodec.readInfo(photo).orientation, 6);
+	Expect.equal(image.toFormat(PixelFormat.RGBA32F).orientation, 6);
+	Function<i64(Image, bool)> written = (each, hasExif) =>
+		JPEGCodec.decode(JPEGCodec.encode(each, 90, false, hasExif ? metadata.exifPayload : null)).orientation;
+	// The EXIF that goes with a decoded picture into a new file says how that is stored.
+	Expect.equal(written(image, true), 6);
+	Expect.equal(written(image.upright(), true), 1);
+	Expect.equal(written(image, false), 1);
+	// Nobody said how an image made here is stored, so its EXIF is taken as it is.
+	Expect.equal(written(Image.allocate(2, 2), true), 6);
+}

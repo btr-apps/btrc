@@ -1,0 +1,56 @@
+//! What the threads of a workgroup can't do. The rules hold on every target.
+
+@gpu(compute) void waitInAnIf(ReadWriteBuffer<GPUAtomic<u32>> bins, u32 n) {
+	if (n > 0) { GPU.waitForWorkgroup(); } // 2: error E0149: reworded
+}
+
+@gpu(compute) void sharedInALoop(ReadWriteBuffer<GPUAtomic<u32>> bins, u32 n) {
+	for (u32 i = 0; i < 4; i += 1) { @shared u32[4] tile; } // 2: error E0149: reworded
+}
+
+@gpu(compute) void leavesEarly(ReadWriteBuffer<GPUAtomic<u32>> bins, u32 n) {
+	@shared u32[4] tile;
+	if (n > 0) { return; } // 2: error E0149: reworded
+}
+
+@gpu(compute) void breaksOutOfALoopWithAWait(ReadWriteBuffer<GPUAtomic<u32>> bins, u32 n) {
+	for (u32 i = 0; i < 4; i += 1) { if (i > n) { break; } GPU.waitForWorkgroup(); } // 2: error E0149: reworded
+}
+
+@gpu(compute) void assignsToAParameter(ReadWriteBuffer<GPUAtomic<u32>> bins, u32 n) {
+	GPU.waitForWorkgroup();
+	n += 1; // 2: error E0149: reworded
+}
+
+@gpu(compute) void sharesTooMuch(ReadWriteBuffer<GPUAtomic<u32>> bins, u32 n) {
+	@shared f32x3[1025] tile; // 2: error E0103: reworded
+}
+
+@gpu(compute) void sharesTooMuchInTwoParts(ReadWriteBuffer<GPUAtomic<u32>> bins, u32 n) {
+	@shared u32[4000] tile;
+	@shared f32[97] other; // 2: error E0103: reworded
+}
+
+@gpu(compute) void copiesAnAtomicNumber(ReadWriteBuffer<GPUAtomic<u32>> bins, u32 n) {
+	var one = bins[0]; // 2: error E0108: reworded
+}
+
+@gpu(compute) void assignsAnAtomicNumber(ReadWriteBuffer<GPUAtomic<u32>> bins, u32 n) {
+	bins[0] = bins[1]; // 2: error E0108: reworded
+}
+
+@gpu(compute) void callsWhatAnAtomicNumberLacks(ReadWriteBuffer<GPUAtomic<u32>> bins, u32 n) {
+	bins[0].increase(1); // 2: error E0101: reworded
+}
+
+@gpu(compute) void addsAnotherKindOfNumber(ReadWriteBuffer<GPUAtomic<u32>> bins, u32 n) {
+	bins[0].add(1.5); // 2: error E0105: reworded
+}
+
+void helper() {
+	GPU.waitForWorkgroup(); // 2: error E0149: reworded
+}
+
+@gpu(compute) void calls(ReadWriteBuffer<u32> _output) {
+	helper();
+}

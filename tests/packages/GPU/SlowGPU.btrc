@@ -1,0 +1,45 @@
+//! A device that has finished nothing until the test says so, and on which waiting is an error.
+
+import Library.Core.Math;
+import Library.Core.Memory.Runtime;
+import Library.Core.MemoryRange;
+import Library.GPU.{Backend, CommandEncoder, Device, Queue, Settings, SoftwareBackend};
+
+class SlowGPU extends SoftwareBackend {
+	i64 done = 0;
+	i64 refusalAllocations = 0;
+	bool refuses = false;
+
+	public SlowGPU() { super(); }
+	public override void submitCommandBuffer(GPUCommandBuffer cmd, i64 ticket, SwapchainFrame? frame, GPUCommandBuffer? zeros) {
+		if (self.refuses) { throw StateError("the GPU refuses it"); }
+		super.submitCommandBuffer(cmd, ticket, frame, zeros);
+	}
+	public override i64 pollCompletedFence() { return self.done; }
+	public override void waitForFence(i64 ticket) { throw StateError("the frame waited for the GPU"); }
+
+	/// Makes the GPU `behind` submissions late, but never undoes what it has finished.
+	void follow(GPUDevice dev, i64 behind) {
+		self.done = Math.max(self.done, dev.queue.fence.submittedValue - behind);
+		dev.queue.poll();
+	}
+
+	/// Submits what `enc` has, and returns the ticket, or 0 if the GPU refuses it. What the error then takes is counted.
+	i64 submit(GPUDevice dev, GPUCommandEncoder enc, GPUCommandBuffer cmd) {
+		enc.finishInto(cmd);
+		i64 before = Runtime.allocationCount();
+		try { return dev.queue.submit(cmd); } catch (IError refused) {}
+		self.refusalAllocations += Runtime.allocationCount() - before;
+		return 0;
+	}
+
+	GPUDevice open() {
+		return GPUDevice.create(self, GPULimits());
+	}
+}
+
+MemoryRange<u8> filled(i64 length, u8 value) {
+	MemoryRange<u8> out = MemoryRange.allocate<u8>(length);
+	out.fill(value);
+	return out;
+}

@@ -1,0 +1,269 @@
+//! `Inflater`: a Deflate or Zlib stream read a part at a time, and all at once through `Deflate` and `Zlib`. The streams in data/MediaInflater
+//! are zlib's own (version 1.4), and `PlainInflate` reads the others a bit at a time.
+
+import Library.Core.Bytes.CRC32;
+import Library.Core.Compression.{CompressionError, Deflate, Inflater, Zlib};
+import Library.Core.Memory.Runtime;
+import Library.System.File;
+import Library.Testing.Expect;
+import CoreTests.MediaPlainInflate;
+
+/// Reads the whole stream, `step` bytes at a time.
+string readBy(const MemoryRange<u8> packed, bool isZlib, i64 step, Vector<i64> cuts) {
+	Vector<const MemoryRange<u8>> parts = [];
+	i64 from = 0;
+	for cut in cuts {
+		parts.push(packed.subrange(from, cut - from));
+		from = cut;
+	}
+	parts.push(packed.sliceFrom(from));
+	MemoryRange<u8> into = MemoryRange.allocate<u8>(step + 2);
+	CRC32 sum = CRC32();
+	i64 total = 0;
+	try {
+		Inflater stream = isZlib ? Inflater.zlib(parts) : Inflater.raw(parts);
+		i64 before = Runtime.allocationCount();
+		MemoryRange<u8> output = into.subrange(1, step);
+		while (true) {
+			i64 count = stream.read(output);
+			for (i64 i = 1; i <= count; i += 1) {
+				sum.updateByte(into[i]);
+			}
+			total += count;
+			if (count < step) {
+				break;
+			}
+		}
+		i64 allocated = Runtime.allocationCount() - before;
+		if (into[0] != 0 || into[step + 1] != 0) {
+			return "wrote beside the range";
+		}
+		return f"{total} {sum.finish()} finished={stream.isFinished} used={stream.inputUsed} allocated={allocated}";
+	} catch (CompressionError error) {
+		return f"error after {total}: {error.message()}";
+	}
+}
+
+string whole(const MemoryRange<u8> packed, bool isZlib, i64? most = null) {
+	try {
+		if (isZlib) {
+			MemoryRange<u8> plain = Zlib.decompress(packed, most);
+			return f"{plain.length} {CRC32.compute(plain)}";
+		}
+		var (plain, used) = Deflate.decompressWithConsumed(packed, most);
+		return f"{plain.length} {CRC32.compute(plain)} used={used}";
+	} catch (CompressionError error) {
+		return f"error: {error.message()}";
+	}
+}
+
+/// What `readBy` says of a stream that is right.
+string right(const MemoryRange<u8> plain, i64 used) {
+	return f"{plain.length} {CRC32.compute(plain)} finished=true used={used} allocated=0";
+}
+
+/// A text, and a stream that has it, without the header and the checksum of Zlib.
+struct Stream {
+	public const MemoryRange<u8> plain;
+	public const MemoryRange<u8> raw;
+}
+
+/// The text that is in zlib's streams.
+MemoryRange<u8> wordsOfZlib() {
+	return Noise(1951).words(3000);
+}
+
+/// zlib's stream of `wordsOfZlib()`, as it is in the file.
+MemoryRange<u8> streamOfZlib(string name) {
+	return File.readBytes(f"data/MediaInflater/{name}.z");
+}
+
+const string[5] FILES = ["level1", "level9", "fixed", "huffman", "blocks"];
+
+/// zlib's streams, and streams of texts of many kinds: stored in one block and in many, with the fixed codes, and with codes of their own.
+Vector<Stream> streams() {
+	Vector<Stream> made = [];
+	MemoryRange<u8> words = wordsOfZlib();
+	for name in FILES {
+		MemoryRange<u8> file = streamOfZlib(name);
+		made.push(Stream(words, file.subrange(2, file.length - 6)));
+	}
+	Noise source = Noise(32768);
+	MemoryRange<u8> noise = source.bytes(70000);
+	MemoryRange<u8> run = MemoryRange.allocate<u8>(200000);
+	MemoryRange<u8> high = MemoryRange.allocate<u8>(100000);
+	for (i64 i = 0; i < run.length; i += 1) { run[i] = u8(97 + i % 2); }
+	high.fill(255);
+	// Copies of every distance up to 32768, over places where a read ends too.
+	Vector<const MemoryRange<u8>> far = [noise.sliceTo(32768)];
+	for (i64 at = 0; at < 32400; at += 50) { far.push(noise.subrange(at, 300)); }
+	far.push(noise.sliceTo(32768));
+	far.push(noise.sliceTo(32768));
+	for plain in [run.sliceTo(0), run.sliceTo(1), run, source.words(40000), noise, inOrder(far), high] {
+		made.push(Stream(plain, stored(plain)));
+		made.push(Stream(plain, stored(plain, 5000)));
+		PlainDeflate fixed = PlainDeflate();
+		fixed.plain(plain);
+		made.push(Stream(plain, fixed.finish()));
+		made.push(Stream(plain, Deflate.compress(plain)));
+	}
+	return made;
+}
+
+/// `stream` with other bytes after it, which aren't part of it.
+MemoryRange<u8> withMore(const MemoryRange<u8> stream) {
+	return inOrder([stream, "\0rest".toBytes()]);
+}
+
+@test(timeoutMs = 120000) void readsOfEverySizeGiveTheWholeStreamWithoutAnAllocation() {
+	for each in streams() {
+		MemoryRange<u8> zlib = asZlib(each.raw, each.plain);
+		for step in [i64(1), 7, 32769, 1000000] {
+			Expect.equal(readBy(withMore(each.raw), false, step, []), right(each.plain, each.raw.length));
+			Expect.equal(readBy(zlib, true, step, []), right(each.plain, zlib.length));
+		}
+	}
+	for name in FILES {
+		MemoryRange<u8> file = streamOfZlib(name);
+		Expect.equal(readBy(file, true, 7, []), right(wordsOfZlib(), file.length), name);
+	}
+}
+
+@test(timeoutMs = 60000) void allAtOnce() {
+	for each in streams() {
+		string sum = f"{each.plain.length} {CRC32.compute(each.plain)}";
+		Expect.equal(whole(asZlib(each.raw, each.plain), true), sum);
+		Expect.equal(whole(withMore(each.raw), false), f"{sum} used={each.raw.length}");
+	}
+}
+
+@test(timeoutMs = 60000) void copiesOfEveryLengthFromNearAndFromAsFarAsTheyGo() {
+	Noise source = Noise(32768);
+	Vector<i64> lengths = [3, 4, 5, 7, 8, 9, 10, 11, 15, 16, 17, 18, 100, 257, 258];
+	Vector<MemoryRange<u8>> made = [];
+	for (i64 distance = 1; distance <= 20; distance += 1) {
+		PlainDeflate stream = PlainDeflate();
+		stream.plain(source.bytes(distance));
+		for length in lengths { stream.copy(length, distance); }
+		made.push(stream.finish());
+	}
+	PlainDeflate far = PlainDeflate();
+	far.plain(source.bytes(32768));
+	for length in lengths {
+		for distance in [i64(32768), 32767, 32761, 1] { far.copy(length, distance); }
+	}
+	made.push(far.finish());
+	PlainDeflate any = PlainDeflate();
+	any.plain(source.bytes(40000));
+	for (i64 i = 0; i < 3000; i += 1) { any.copy(3 + source.below(256), 1 + source.below(32768)); }
+	made.push(any.finish());
+	for stream in made {
+		PlainInflate reader = PlainInflate(stream);
+		MemoryRange<u8> plain = reader.read();
+		Expect.equal(reader.used, stream.length);
+		for step in [i64(1), 7, 32769, 1000000] {
+			Expect.equal(readBy(stream, false, step, []), right(plain, stream.length));
+		}
+	}
+	PlainDeflate before = PlainDeflate();
+	before.plain("abc".toBytes());
+	before.copy(3, 4);
+	Expect.isTrue(whole(before.finish(), false).startsWith("error"), "one byte before the first");
+}
+
+/// A text of words and noise, in blocks with codes of their own, stored, and with the fixed codes.
+Vector<Stream> short(i64 words, i64 noise) {
+	Noise source = Noise(7);
+	MemoryRange<u8> plain = inOrder([source.words(400).sliceTo(words), source.bytes(noise), source.words(400).sliceTo(words)]);
+	PlainDeflate fixed = PlainDeflate();
+	fixed.plain(plain.sliceTo(plain.length / 2));
+	for (i64 at = plain.length / 2; at < plain.length; at += 1) { fixed.plain(plain.subrange(at, 1)); }
+	return [Stream(plain, Deflate.compress(plain)), Stream(plain, stored(plain, 700)), Stream(plain, fixed.finish())];
+}
+
+@test(timeoutMs = 60000) void theInputCanBeCutAtEveryByte() {
+	for each in short(1500, 200) {
+		MemoryRange<u8> stream = asZlib(each.raw, each.plain);
+		string wanted = right(each.plain, stream.length);
+		Vector<i64> everywhere = [];
+		for (i64 cut = 0; cut <= stream.length; cut += 1) {
+			Expect.equal(readBy(stream, true, 1000, [cut]), wanted, f"cut at {cut}");
+			everywhere.push(cut);
+			everywhere.push(cut);
+		}
+		Expect.equal(readBy(stream, true, 1000, everywhere), wanted);
+	}
+}
+
+@test(timeoutMs = 60000) void aStreamThatWasCutShortIsAnError() {
+	for each in short(450, 0) {
+		MemoryRange<u8> stream = asZlib(each.raw, each.plain);
+		for (i64 length = 0; length < stream.length; length += 1) {
+			Expect.isTrue(readBy(stream.sliceTo(length), true, 7, []).startsWith("error"), f"{length} bytes of {stream.length}");
+			Expect.isTrue(whole(stream.sliceTo(length), true).startsWith("error"), f"{length} bytes of {stream.length}");
+		}
+	}
+}
+
+@test void aWrongChecksumIsAnError() {
+	for plain in [wordsOfZlib(), wordsOfZlib().sliceTo(0)] {
+		MemoryRange<u8> stream = asZlib(Deflate.compress(plain), plain);
+		stream[stream.length - 1] = stream[stream.length - 1] ^ 1;
+		for step in [i64(1), 7, 32769, 1000000] {
+			Expect.isTrue(readBy(stream, true, step, []).endsWith(": Zlib Adler-32 checksum mismatch"), f"{step} at a time");
+		}
+		Expect.equal(whole(stream, true), "error: Zlib Adler-32 checksum mismatch");
+	}
+}
+
+@test void nothingCanBeReadAfterAnError() {
+	MemoryRange<u8> plain = Noise(9).bytes(150);
+	MemoryRange<u8> packed = asZlib(stored(plain), plain);
+	packed[packed.length - 1] = packed[packed.length - 1] ^ 1;
+	Inflater stream = Inflater.zlib([packed]);
+	MemoryRange<u8> into = MemoryRange.allocate<u8>(100);
+	Expect.equal(stream.read(into), 100);
+	Expect.equal(Expect.throws(() => { stream.read(into); }), "Zlib Adler-32 checksum mismatch");
+	Expect.equal(Expect.throws(() => { stream.read(into); }), "the stream is damaged");
+}
+
+@test void theLimitOnWhatComesOut() {
+	for each in streams() {
+		if (each.plain.length == 0) {
+			continue;
+		}
+		MemoryRange<u8> stream = asZlib(each.raw, each.plain);
+		i64 length = each.plain.length;
+		for most in [i64(0), length - 1] {
+			Expect.equal(whole(stream, true, most), "error: Deflate output exceeds maximum allowed size", f"{length} bytes, at most {most}");
+		}
+		for most in [length, length + 1] {
+			Expect.equal(whole(stream, true, most), f"{length} {CRC32.compute(each.plain)}", f"{length} bytes, at most {most}");
+		}
+	}
+}
+
+/// zlib refuses the same ones: `PlainInflate` has its rules about codes, lengths and distances.
+@test(timeoutMs = 60000) void damagedStreamsAreThoseThatThePlainReaderRefuses() {
+	Noise source = Noise(7);
+	i64 errors = 0;
+	Vector<Stream> all = short(1000, 100);
+	all.extend(short(600, 0));
+	for each in all {
+		for (i64 i = 0; i < 60; i += 1) {
+			MemoryRange<u8> broken = each.raw.clone();
+			i64 place = source.below(Math.min(broken.length, 400));
+			broken[place] = broken[place] ^ u8(1 << source.below(8));
+			string wanted = "error";
+			try {
+				PlainInflate reader = PlainInflate(broken);
+				MemoryRange<u8> plain = reader.read();
+				wanted = f"{plain.length} {CRC32.compute(plain)} used={reader.used}";
+			} catch (PlainInflateError refused) {
+				errors += 1;
+			}
+			Expect.equal(whole(broken, false).split(":")[0], wanted, f"bit of byte {place}");
+		}
+	}
+	Expect.greaterThan(errors, 40);
+}

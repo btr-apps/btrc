@@ -1,0 +1,7 @@
+//! What a program can't do with the metadata of a model.
+
+import Library.ML.GGUF;
+
+void theNumbersOfAnArrayCannotBeChanged(GGUFNumbers numbers) {
+	numbers.length = 100; // 2: error E0000: reworded by the first run
+}

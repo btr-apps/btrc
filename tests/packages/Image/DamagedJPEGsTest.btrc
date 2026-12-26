@@ -1,0 +1,168 @@
+//! Which blocks of a JPEG are shown and counted when a part of its data is missing, damaged or too much. The files have 6 x 12 blocks.
+
+import Library.Core.Bytes.ByteWriter;
+import Library.Image.{Image, JPEGCodec};
+import Library.System.File;
+import Library.Testing.Expect;
+import ImageTests.{MadeBytes, MadeJPEG};
+
+const i64 WIDTH = 48;
+const i64 HEIGHT = 96;
+
+Plane light() {
+	return Plane(WIDTH, HEIGHT, (x, y) => i64(Math.round(128.0 + 40.0 * Math.sin(f64(x) / 5.0) + 30.0 * Math.cos(f64(y) / 7.0))));
+}
+
+/// What the decoder says about a damaged file, and which of its blocks don't look like the whole one's.
+struct Outcome {
+	public string said;
+	public Vector<i64> blocks;
+}
+
+Outcome decoded(MemoryRange<u8> whole, MemoryRange<u8> damaged) {
+	Image right = JPEGCodec.decode(whole);
+	Vector<i64> blocks = [];
+	try {
+		Image image = JPEGCodec.decode(damaged);
+		for (i64 block = 0; block < image.width * image.height / 64; block += 1) {
+			bool isSame = true;
+			for (i64 i = 0; i < 64; i += 1) {
+				i64 x = block * 8 % image.width + i % 8;
+				i64 y = block * 8 / image.width * 8 + i / 8;
+				isSame = isSame && image.colorAt(x, y).r == right.colorAt(x, y).r;
+			}
+			if (!isSame) { blocks.push(block); }
+		}
+		return Outcome(f"{image.completeRows} rows, {image.problem || "whole"}", blocks);
+	} catch (FormatError error) {
+		return Outcome(error.message(), blocks);
+	}
+}
+
+/// Where each interval of a file begins: the first one, with everything before it, and those after a restart marker.
+Vector<i64> startsOf(MemoryRange<u8> file) {
+	Vector<i64> starts = [0];
+	for at in restartsOf(file) { starts.push(at + 2); }
+	return starts;
+}
+
+/// The file without the restart markers of these numbers, from 1.
+MemoryRange<u8> without(MemoryRange<u8> file, Vector<i64> markers) {
+	Vector<const MemoryRange<u8>> parts = [];
+	Vector<i64> starts = startsOf(file);
+	for (i64 n = 0; n < starts.length; n += 1) {
+		i64 end = n + 1 < starts.length ? starts[n + 1] : file.length;
+		parts.push(file.subrange(starts[n], end - (markers.contains(n + 1) ? 2 : 0) - starts[n]));
+	}
+	return joined(parts);
+}
+
+/// Removes markers from a file with one after each `restart` blocks. Interval `first` is the first one that can't be told to be right: the one
+/// before the marker, because some of its data can be gone too. The `lost` ones have other pixels.
+void losesIntervals(i64 restart, i64 first, Vector<i64> lost, bool progressive = false) {
+	MemoryRange<u8> whole = jpeg([light()], JPEGLayout(progressive = progressive, restart = restart));
+	Outcome found = decoded(whole, without(whole, lost));
+	string what = f"a marker after each {restart} blocks, without {lost}";
+	i64 rows = first * restart / 6 * 8;
+	Expect.equal(found.said, f"{rows} rows, JPEG: expected restart marker, so only {rows} of 96 rows are whole", what);
+	Vector<i64> blocks = [];
+	for n in lost {
+		for (i64 block = n * restart; block < Math.min((n + 1) * restart, 72); block += 1) { blocks.push(block); }
+	}
+	Expect.equalItems(found.blocks, blocks, what);
+}
+
+@test(timeoutMs = 30000) void aMissingRestartMarkerCostsOneInterval() {
+	losesIntervals(6, 4, [5]);
+	losesIntervals(4, 6, [7]);
+	losesIntervals(9, 2, [3]);
+	losesIntervals(6, 0, [1]);
+	losesIntervals(6, 4, [5, 6]);
+	losesIntervals(6, 1, [2, 9]);
+	losesIntervals(4, 16, [17]);
+	losesIntervals(6, 10, [11]);
+	losesIntervals(6, 4, [5], true);
+	MemoryRange<u8> whole = jpeg([light()], JPEGLayout(restart = 6));
+	i64 fifth = startsOf(whole)[5];
+	Outcome found = decoded(whole, replaced(whole, fifth - 1, fifth, bytesOf([0xD1])));
+	Expect.equal(found.said, "40 rows, JPEG: mismatched restart marker sequence, so only 40 of 96 rows are whole");
+	Expect.equal(found.blocks.length, 0);
+}
+
+@test(timeoutMs = 30000) void anIntervalWhoseOwnDataIsDamagedCostsNoOther() {
+	MemoryRange<u8> whole = jpeg([light()], JPEGLayout(restart = 6));
+	Vector<i64> markers = restartsOf(whole);
+	for damage in [bytesOf([0xFE, 0xFE, 0xFE]), zeros(0), zeros(40), bytesOf([0xFF, 0xD7])] {
+		Outcome found = decoded(whole, replaced(whole, markers[2] + 8, markers[3] - (damage.length > 0 ? 6 : 0), damage));
+		Expect.isTrue(found.said.startsWith("24 rows, JPEG: ") && found.said.endsWith(", so only 24 of 96 rows are whole"), found.said);
+		Expect.greaterThan(found.blocks.length, 0);
+		for block in found.blocks { Expect.isTrue(block >= 18 && block < 24, f"block {block}"); }
+	}
+}
+
+@test(timeoutMs = 30000) void damageCountsFromWhereItCanHaveBegun() {
+	MemoryRange<u8> plain = jpeg([light()]);
+	MemoryRange<u8> marked = jpeg([light()], JPEGLayout(restart = 6));
+	MemoryRange<u8> fine = jpeg([light()], JPEGLayout(progressive = true));
+	Vector<i64> scans = scansOf(fine);
+	MemoryRange<u8> end = bytesOf([0xFF, 0xD9]);
+	string unsure = ", so only 0 of 96 rows are whole, and no checksum confirms ";
+	// A few bytes are missing in the middle: they can be missing anywhere before the place where the data ends.
+	i64 middle = (scansOf(plain)[0] + 10 + plain.length) / 2;
+	Outcome gone = decoded(plain, replaced(plain, middle, middle + 9, zeros(0)));
+	Expect.isTrue(gone.said.startsWith("0 rows, JPEG: ") && gone.said.contains(unsure) && gone.said.endsWith(" others that are shown"), gone.said);
+	Expect.isFalse(gone.said.contains(unsure + "0 "), gone.said);
+	Expect.greaterThan(gone.blocks.length, 0);
+	Function<void(MemoryRange<u8>, MemoryRange<u8>, string)> looksWhole = (whole, damaged, said) => {
+		Outcome found = decoded(whole, damaged);
+		Expect.equal(found.said, said);
+		Expect.equal(found.blocks.length, 0, said);
+	};
+	string more = "JPEG: a scan has more data than the image";
+	looksWhole(plain, joined([plain.sliceTo(plain.length - 2), zeros(9), end]), f"0 rows, {more}{unsure}96 others that are shown");
+	string last = f"88 rows, {more}, so only 88 of 96 rows are whole";
+	looksWhole(marked, joined([marked.sliceTo(marked.length - 2), zeros(9), end]), last);
+	Vector<i64> markers = restartsOf(marked);
+	looksWhole(marked, joined([marked.sliceTo(marked.length - 2), marked.sliceFrom(markers[markers.length - 1])]), last);
+	for file in [plain, marked, fine] {
+		looksWhole(file, file.sliceTo(file.length - 2), "96 rows, JPEG: the file ends without an end marker (EOI)");
+	}
+	Expect.equal(decoded(fine, replaced(fine, scans[scans.length - 2], scans[scans.length - 1], zeros(0))).said,
+		"0 rows, JPEG: a scan is missing, so only 0 of 96 rows are whole");
+	// The sixth scan of this file has the last bits of the coefficients whose bits before these are in the fourth.
+	MemoryRange<u8> file = File.readBytes("data/Libjpeg/progressive-gray.jpg");
+	Vector<i64> six = scansOf(file);
+	Expect.equal(JPEGCodec.decode(replaced(file, six[3], six[4], zeros(0))).problem || "whole", "JPEG: a scan is missing, so only 0 of 27 rows are whole");
+}
+
+@test void scansThatGoOverTheImageTooOftenAreRefused() {
+	MemoryRange<u8> file = jpeg([flat(16, 16)], JPEGLayout(progressive = true));
+	Function<MemoryRange<u8>(i64)> again = (times) => made((out) => {
+		out.writeBytes(file.sliceTo(file.length - 2));
+		for (i64 i = 0; i < times; i += 1) {
+			out.writeBytes(segment(0xDA, bytesOf([1, 1, 0, 0, 0, 0x10])));
+			out.writeU8(0x0F);
+		}
+		out.writeBytes(bytesOf([0xFF, 0xD9]));
+	});
+	Expect.equal(JPEGCodec.decode(again(500)).problem || "whole", "JPEG: a scan comes again, so only 0 of 16 rows are whole");
+	Function<string(MemoryRange<u8>)> refused = (each) => {
+		try {
+			return JPEGCodec.decode(each).problem || "whole";
+		} catch (FormatError error) {
+			return error.message();
+		}
+	};
+	Expect.equal(refused(again(1100)), "JPEG: its scans go over more than 4096 blocks of the image");
+	MemoryRange<u8> three = jpeg([flat(16, 16), flat(16, 16), flat(16, 16)]);
+	Expect.equal(refused(joined([
+		three.sliceTo(scansOf(three)[0]), segment(0xDA, bytesOf([1, 1, 0, 0, 63, 0])), zeros(6), bytesOf([0xFF, 0xD9]),
+	])), "JPEG: there is no scan for component 2 of 3");
+	// The marker of the frame says which kind of JPEG it is.
+	MemoryRange<u8> small = jpeg([flat(8, 8)]);
+	i64 frame = placeOf(small, bytesOf([0xFF, 0xC0]));
+	for marker in [i64(0xC9), 0xCA, 0xCD, 0xC5] {
+		Expect.equal(refused(replaced(small, frame + 1, frame + 2, bytesOf([marker]))),
+			marker == 0xC5 ? "JPEG: hierarchical images aren't supported" : "JPEG: arithmetic coding isn't supported");
+	}
+}

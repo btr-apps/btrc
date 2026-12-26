@@ -1,0 +1,43 @@
+//! The inputs of the tests of shader math: numbers of every kind, each made from its place.
+
+import Library.Core.Math;
+
+/// A number that looks random, from any other one.
+u32 mixed(u32 seed) {
+	u32 h = seed * 747796405 + 2891336453;
+	h = ((h >> ((h >> 28) + 4)) ^ h) * 277803737;
+	return (h >> 22) ^ h;
+}
+
+/// A number between 1/2 and 4 with a random fraction and sign: products of them fuse visibly.
+f32 near(u32 seed) {
+	u32 h = mixed(seed);
+	return Math.f32FromBits(1056964608 + (h & 16777215) + (h & 2147483648));
+}
+
+/// The first 4096: every exponent with either sign and eight fractions, so zeros, subnormal numbers, infinities
+/// and NaN too. Then numbers between 2^-12 and 2^11, and whole numbers with halves.
+f32 wide(u32 i) {
+	u32 h = mixed(i);
+	u32 kind = i & 7;
+	u32 fraction = kind == 0 ? 0 : kind == 1 ? 1 : kind == 2 ? 0x7FFFFF : kind == 3 ? 0x400000 : h & 0x7FFFFF;
+	if (i < 4096) {
+		return Math.f32FromBits((i >> 3 << 23) | fraction);
+	}
+	return kind < 2 ? f32(h & 255) * 0.5 - 64.0 : Math.f32FromBits(0x39800000 + (h % 0x0B800000) + (h & 0x80000000));
+}
+
+/// The same without subnormal numbers, which a GPU may take as zero.
+f32 normal(u32 i) { return (Math.f32ToBits(wide(i)) & 0x7F800000) == 0 ? 0.0 : wide(i); }
+
+f32 other(u32 i) { return normal(mixed(i) & 8191); }
+
+f32x4 lanes(u32 seed) { return f32x4(near(seed), near(seed + 1000003), near(seed + 2000003), near(seed + 3000017)); }
+
+f32x4x4 columns(u32 seed) {
+	return f32x4x4(lanes(seed), lanes(seed + 11), lanes(seed + 101), lanes(seed + 1009));
+}
+
+f32 whole(f32 y) { return round(clamp(y, -9.0, 9.0)); }
+
+u32 bits(f32 x) { return x != x ? 0x7FC00000 : Math.f32ToBits(x); }

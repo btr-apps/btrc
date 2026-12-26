@@ -1,0 +1,32 @@
+//! What the picture of a damaged file is against that of the whole one.
+
+import Library.Image.{Image, JPEGCodec, PNGCodec, QOICodec, TIFFCodec};
+import ImageTests.MadeBytes;
+
+/// Reads a file of any kind. `Image.decode` finds the kind by the first bytes.
+string compared(MemoryRange<u8> whole, MemoryRange<u8> damaged) {
+	Image right = Image.decode(whole);
+	try {
+		Image image = Image.decode(damaged);
+		i64 end = image.completeRows * image.strideBytes;
+		i64 wrong = 0;
+		for (i64 at = 0; at < end; at += 1) { wrong += image.bytes[at] == right.bytes[at] ? 0 : 1; }
+		i64 shown = image.bytes.length;
+		while (shown > end && image.bytes[shown - 1] == 0) { shown -= 1; }
+		i64 more = (shown + image.strideBytes - 1) / image.strideBytes - image.completeRows;
+		i64 far = 0;
+		for (i64 at = end; at < shown; at += 1) { far = Math.max(far, Math.abs(i64(image.bytes[at]) - i64(right.bytes[at]))); }
+		string rest = more == 0 ? "then nothing" : far == 0 ? f"then {more} more" : far < 90 ? "then less detail" : "then something else";
+		return f"{image.completeRows} rows{wrong == 0 ? "" : " with errors"}, {rest}: {image.problem || "whole"}";
+	} catch (FormatError error) {
+		return error.message();
+	}
+}
+
+/// Rows of numbers without an order, `stride` bytes each.
+Vector<MemoryRange<u8>> noiseRows(i64 seed, i64 stride, i64 height) {
+	Noise random = Noise(seed);
+	Vector<MemoryRange<u8>> rows = [];
+	for (i64 y = 0; y < height; y += 1) { rows.push(random.bytes(stride)); }
+	return rows;
+}

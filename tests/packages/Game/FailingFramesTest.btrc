@@ -21,7 +21,7 @@ import Library.Game.SceneRenderer;
 import Library.Geometry.Camera3D;
 import Library.Geometry.{Bounds, Quaternion, Transform};
 import Library.Geometry.{Camera2D, Camera3D, Frustum};
-import Library.Testing.Test;
+import Library.Testing.{Expect, Test};
 
 const i32 SIZE = 64;
 
@@ -220,4 +220,21 @@ void check(LateBackend late, Stage stage) {
 	]);
 	LateBackend late = LateBackend();
 	onDevice(late, (Stage stage) => { check(late, stage); });
+}
+
+/// Renders 300 frames at a time that no clock has.
+@test void aTimeThatIsRefusedLeavesTheViewFree() {
+	onStage((Stage stage) => {
+		Scene scene = Scene();
+		Handle<Entity> square = place(scene, stage, f32x3(0.0, 0.0, 0.0));
+		Camera3D cam = front();
+		FrameStream stream = FrameStream(60.0);
+		for (i64 i = 0; i < 300; i += 1) {
+			scene.setPosition(square, f32x3(f32(i) * f32(0.001), 0.0, 0.0));
+			Expect.equal(frame(stage, scene, cam, stream, -1), "refused");
+		}
+		Expect.lessOrEqual(stage.renderer.instanceBufferCount, 1);
+		Expect.equal(stream.inFlightCount + stream.presentedCount + stream.droppedFrameCount, 0);
+		Expect.equal(frame(stage, scene, cam, stream, null), "frame 1");
+	});
 }

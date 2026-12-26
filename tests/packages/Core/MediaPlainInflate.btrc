@@ -1,0 +1,323 @@
+//! Deflate and Zlib streams for the tests, made and read by the text of RFC 1951 and 1950 in the plainest way: a bit at a time, and with
+//! nothing of `Library.Core.Compression`.
+
+import Library.Core.Bytes.ByteWriter;
+
+/// A stream that `PlainInflate` refuses.
+class PlainInflateError extends FormatError {
+	PlainInflateError(string text) { super(text); }
+}
+
+/// The codes of an alphabet from the length of each, as RFC 1951, 3.2.2 numbers them.
+class PlainCodes {
+	/// How many codes have each length.
+	private Vector<i64> counts = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+	/// The symbols in the order of their codes.
+	private Vector<i64> symbols = [];
+
+	/// An alphabet whose codes leave some bits without a meaning is wrong, except one of a single code with one bit.
+	PlainCodes(Vector<i64> lengths) {
+		for length in lengths {
+			self.counts[length] += 1;
+		}
+		i64 left = 1;
+		for (i64 length = 1; length < 16; length += 1) {
+			left = left * 2 - self.counts[length];
+			if (left < 0) {
+				throw PlainInflateError("too many codes");
+			}
+			for (i64 symbol = 0; symbol < lengths.length; symbol += 1) {
+				if (lengths[symbol] == length) {
+					self.symbols.push(symbol);
+				}
+			}
+		}
+		if (left > 0 && !(self.symbols.length == 0 || self.symbols.length == 1 && self.counts[1] == 1)) {
+			throw PlainInflateError("too few codes");
+		}
+	}
+
+	i64 next(PlainInflate from) {
+		i64 code = 0;
+		i64 first = 0;
+		i64 index = 0;
+		for (i64 length = 1; length < 16; length += 1) {
+			code = code * 2 + from.bits(1);
+			first *= 2;
+			i64 count = self.counts[length];
+			if (code < first + count) {
+				return self.symbols[index + code - first];
+			}
+			index += count;
+			first += count;
+		}
+		throw PlainInflateError("bits that are no code");
+	}
+}
+
+/// Reads one raw Deflate stream.
+class PlainInflate {
+	private const MemoryRange<u8> packed;
+	private i64 bit = 0;
+	private ByteWriter out = ByteWriter();
+
+	PlainInflate(const MemoryRange<u8> packed) {
+		self.packed = packed;
+	}
+
+	/// How many bytes the stream took.
+	i64 used { get => (self.bit + 7) / 8; }
+
+	/// The next `count` bits, the first one the lowest.
+	i64 bits(i64 count) {
+		i64 value = 0;
+		for (i64 i = 0; i < count; i += 1) {
+			if (self.bit >= self.packed.length * 8) {
+				throw PlainInflateError("the stream ends too early");
+			}
+			value += (i64(self.packed[self.bit / 8]) >> self.bit % 8 & 1) << i;
+			self.bit += 1;
+		}
+		return value;
+	}
+
+	/// All that the stream has.
+	MemoryRange<u8> read() {
+		bool isLast = false;
+		while (!isLast) {
+			isLast = self.bits(1) == 1;
+			i64 kind = self.bits(2);
+			if (kind == 0) {
+				self.bit = self.used * 8;
+				i64 length = self.bits(16);
+				if (self.bits(16) != 65535 - length) {
+					throw PlainInflateError("a stored block without its length");
+				}
+				for (i64 i = 0; i < length; i += 1) {
+					self.out.writeU8(u8(self.bits(8)));
+				}
+			} else if (kind == 1) {
+				Vector<i64> lengths = [];
+				for (i64 symbol = 0; symbol < 288; symbol += 1) {
+					lengths.push(symbol < 144 ? 8 : symbol < 256 ? 9 : symbol < 280 ? 7 : 8);
+				}
+				Vector<i64> distances = [];
+				distances.resize(32, 5);
+				self.readBlock(PlainCodes(lengths), PlainCodes(distances));
+			} else if (kind == 2) {
+				self.readCodesAndBlock();
+			} else {
+				throw PlainInflateError("no kind of block");
+			}
+		}
+		return self.out.toMemoryRange();
+	}
+
+	private void readCodesAndBlock() {
+		i64 symbols = self.bits(5) + 257;
+		i64 distances = self.bits(5) + 1;
+		i64 given = self.bits(4) + 4;
+		if (symbols > 286 || distances > 30) {
+			throw PlainInflateError("too many symbols");
+		}
+		Vector<i64> order = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+		Vector<i64> lengths = [];
+		lengths.resize(19, 0);
+		for (i64 i = 0; i < given; i += 1) {
+			lengths[order[i]] = self.bits(3);
+		}
+		i64 some = 0;
+		for length in lengths { some += length; }
+		if (some == 0) {
+			throw PlainInflateError("too few codes");
+		}
+		PlainCodes codes = PlainCodes(lengths);
+		lengths = [];
+		while (lengths.length < symbols + distances) {
+			i64 symbol = codes.next(self);
+			i64 again = 1;
+			i64 length = symbol;
+			if (symbol == 16) {
+				length = lengths.last() || -1;
+				again = 3 + self.bits(2);
+			} else if (symbol > 16) {
+				length = 0;
+				again = symbol == 17 ? 3 + self.bits(3) : 11 + self.bits(7);
+			}
+			if (length < 0 || lengths.length + again > symbols + distances) {
+				throw PlainInflateError("lengths that repeat nothing, or too often");
+			}
+			for (i64 i = 0; i < again; i += 1) { lengths.push(length); }
+		}
+		if (lengths[256] == 0) {
+			throw PlainInflateError("no code for the end");
+		}
+		self.readBlock(PlainCodes(lengths.slice(0, symbols)), PlainCodes(lengths.sliceFrom(symbols)));
+	}
+
+	private void readBlock(PlainCodes codes, PlainCodes distances) {
+		while (true) {
+			i64 symbol = codes.next(self);
+			if (symbol < 256) {
+				self.out.writeU8(u8(symbol));
+				continue;
+			}
+			if (symbol == 256) {
+				return;
+			}
+			if (symbol > 285) {
+				throw PlainInflateError("no length");
+			}
+			// RFC 1951, 3.2.5: eight lengths without more bits, then four each with one bit more than the four before, and 258 on its own.
+			i64 more = symbol < 265 || symbol == 285 ? 0 : (symbol - 261) / 4;
+			i64 length = symbol == 285 ? 258 : symbol < 265 ? symbol - 254 : ((4 + (symbol - 261) % 4) << more) + 3 + self.bits(more);
+			i64 place = distances.next(self);
+			if (place > 29) {
+				throw PlainInflateError("no distance");
+			}
+			more = place < 4 ? 0 : place / 2 - 1;
+			i64 distance = place < 4 ? place + 1 : ((2 + place % 2) << more) + 1 + self.bits(more);
+			if (distance > self.out.length) {
+				throw PlainInflateError("a copy from before the start");
+			}
+			for (i64 i = 0; i < length; i += 1) {
+				self.out.writeU8(self.out[self.out.length - distance]);
+			}
+		}
+	}
+}
+
+/// The same bytes in each run: a linear congruential generator, whose upper bits count.
+class Noise {
+	private u64 state;
+
+	Noise(u64 seed) { self.state = seed; }
+
+	/// A number from 0 to `count` - 1.
+	i64 below(i64 count) {
+		self.state = self.state * 6364136223846793005 + 1442695040888963407;
+		return i64(self.state >> 33) % count;
+	}
+
+	MemoryRange<u8> bytes(i64 count) {
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(count);
+		for (i64 i = 0; i < count; i += 1) { out[i] = u8(self.below(256)); }
+		return out;
+	}
+
+	/// As many of 300 words of 2 to 8 letters, with a space between two.
+	MemoryRange<u8> words(i64 count) {
+		Vector<MemoryRange<u8>> known = [];
+		for (i64 i = 0; i < 300; i += 1) {
+			MemoryRange<u8> word = MemoryRange.allocate<u8>(2 + self.below(7));
+			for (i64 k = 0; k < word.length; k += 1) { word[k] = u8(97 + self.below(26)); }
+			known.push(word);
+		}
+		ByteWriter out = ByteWriter();
+		for (i64 i = 0; i < count; i += 1) {
+			if (i > 0) { out.writeU8(32); }
+			out.writeBytes(known[self.below(300)]);
+		}
+		return out.toMemoryRange();
+	}
+}
+
+/// These ranges, one after the other.
+MemoryRange<u8> inOrder(Vector<const MemoryRange<u8>> parts) {
+	ByteWriter out = ByteWriter();
+	for part in parts { out.writeBytes(part); }
+	return out.toMemoryRange();
+}
+
+/// Writes a raw stream of one block with the fixed codes.
+class PlainDeflate {
+	private ByteWriter out = ByteWriter();
+	private i64 last = 0;
+	private i64 count = 0;
+
+	PlainDeflate() { self.number(3, 3); }
+
+	private void bit(i64 value) {
+		self.last += value << self.count;
+		self.count += 1;
+		if (self.count == 8) {
+			self.out.writeU8(u8(self.last));
+			self.last = 0;
+			self.count = 0;
+		}
+	}
+
+	/// A code, the highest bit first.
+	private void code(i64 value, i64 size) {
+		for (i64 n = size - 1; n >= 0; n -= 1) { self.bit(value >> n & 1); }
+	}
+
+	private void number(i64 value, i64 size) {
+		for (i64 n = 0; n < size; n += 1) { self.bit(value >> n & 1); }
+	}
+
+	void plain(const MemoryRange<u8> bytes) {
+		for byte in bytes {
+			if (byte < 144) { self.code(0x30 + i64(byte), 8); } else { self.code(0x190 + i64(byte) - 144, 9); }
+		}
+	}
+
+	/// The number of bits after the first `kept` of `value`.
+	private static i64 bitsAfter(i64 value, i64 kept) {
+		i64 more = 0;
+		while (value >> more >= 1 << kept) { more += 1; }
+		return more;
+	}
+
+	void copy(i64 length, i64 distance) {
+		if (length == 258) {
+			self.code(0b11000101, 8);
+		} else {
+			i64 more = PlainDeflate.bitsAfter(length - 3, 3);
+			i64 symbol = 257 + 4 * more + (length - 3 >> more);
+			if (symbol < 280) { self.code(symbol - 256, 7); } else { self.code(0b11000000 + symbol - 280, 8); }
+			self.number(length - 3 & (1 << more) - 1, more);
+		}
+		i64 more = PlainDeflate.bitsAfter(distance - 1, 2);
+		self.code(2 * more + (distance - 1 >> more), 5);
+		self.number(distance - 1 & (1 << more) - 1, more);
+	}
+
+	MemoryRange<u8> finish() {
+		self.code(0, 7);
+		while (self.count > 0) { self.bit(0); }
+		return self.out.toMemoryRange();
+	}
+}
+
+/// `plain` in stored blocks of at most `size` bytes.
+MemoryRange<u8> stored(const MemoryRange<u8> plain, i64 size = 65535) {
+	ByteWriter out = ByteWriter();
+	i64 at = 0;
+	bool isLast = false;
+	while (!isLast) {
+		i64 count = Math.min(size, plain.length - at);
+		isLast = at + count == plain.length;
+		out.writeU8(isLast ? 1 : 0);
+		out.writeU16LE(u16(count));
+		out.writeU16LE(u16(65535 - count));
+		out.writeBytes(plain.subrange(at, count));
+		at += count;
+	}
+	return out.toMemoryRange();
+}
+
+/// A raw stream of `plain` as Zlib has it: two bytes in front, and the Adler-32 of RFC 1950, 8.2 after it.
+MemoryRange<u8> asZlib(const MemoryRange<u8> raw, const MemoryRange<u8> plain) {
+	u32 low = 1;
+	u32 high = 0;
+	for byte in plain {
+		low = (low + u32(byte)) % 65521;
+		high = (high + low) % 65521;
+	}
+	ByteWriter out = ByteWriter();
+	out.writeU16BE(0x789C);
+	out.writeBytes(raw);
+	out.writeU32BE((high << 16) + low);
+	return out.toMemoryRange();
+}

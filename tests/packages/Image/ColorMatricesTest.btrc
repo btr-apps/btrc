@@ -1,0 +1,33 @@
+//! The matrices of the color spaces against the standards that they come from.
+
+import Library.Image.ColorSpace;
+import Library.Testing.Expect;
+import ImageTests.MadeProfile;
+
+/// Compares both matrices of a color space with those that follow from its primaries and its white.
+void follows(ColorSpace space, Rows toXYZ) {
+	Rows back = toXYZ.inverse();
+	for (i64 column = 0; column < 3; column += 1) {
+		for way in [false, true] {
+			f32x3 stored = way ? space.gamut.fromXYZ[column] : space.gamut.toXYZ[column];
+			Light wanted = (way ? back : toXYZ).column(column);
+			string what = f"{space.name}, {way ? "from" : "to"} XYZ, column {column}";
+			Expect.near(f64(stored.x), wanted.x, 5e-7, what);
+			Expect.near(f64(stored.y), wanted.y, 5e-7, what);
+			Expect.near(f64(stored.z), wanted.z, 5e-7, what);
+		}
+	}
+}
+
+@test void eachMatrixFollowsFromThePrimaries() {
+	// ITU-R BT.2020, Adobe RGB (1998) and ISO 22028-2, whose white of 5000 K becomes daylight.
+	Primaries wide = Primaries(Point(0.708, 0.292), Point(0.170, 0.797), Point(0.131, 0.046));
+	Primaries adobe = Primaries(Point(0.64, 0.33), Point(0.21, 0.71), Point(0.15, 0.06));
+	Primaries photo = Primaries(Point(0.7347, 0.2653), Point(0.1596, 0.8404), Point(0.0366, 0.0001), Point(0.3457, 0.3585));
+	for space in [ColorSpace.SRGB, ColorSpace.LinearSRGB, ColorSpace.Oklab] { follows(space, SRGB_PRIMARIES.toXYZ()); }
+	for space in [ColorSpace.DisplayP3, ColorSpace.LinearDisplayP3] { follows(space, P3_PRIMARIES.toXYZ()); }
+	for space in [ColorSpace.Rec2020, ColorSpace.Rec2020PQ, ColorSpace.Rec2020HLG] { follows(space, wide.toXYZ()); }
+	follows(ColorSpace.AdobeRGB, adobe.toXYZ());
+	follows(ColorSpace.ProPhotoRGB, adaptation(photo.white.light(), daylight()).with(photo.toXYZ()));
+	follows(ColorSpace.XYZ_D65, scaling(Light(1.0, 1.0, 1.0)));
+}
