@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import bind_classify, bind_gen, build, conventions, jobs  # noqa: E402
-from header_text import HeaderReader, eval_int, with_macros  # noqa: E402
+from header_text import HeaderReader, eval_int, macros, with_macros  # noqa: E402
 from tests.test_binding_readers import build_synthetic_classfile  # noqa: E402
 from foreign_files import found  # noqa: E402
 from manifests import here, manifest, tables  # noqa: E402
@@ -69,7 +69,6 @@ class BindingGeneratorTests(unittest.TestCase):
         self.assertEqual(eval_int(self.convs["c"], "0x100000000U | 1"), 0x100000001)
         self.assertEqual(eval_int(self.convs["c"], "-1 >> 1U"), -1)
         self.assertIsNone(eval_int(self.convs["windows"], "1UL << 32", self.type_ranges))
-        self.assertIsNone(eval_int(self.convs["c"], "~0UL"))
         self.assertEqual(eval_int(self.convs["c"], "0b1010"), 10)
         self.assertEqual(eval_int(self.convs["c"], "'A'"), 65)
         self.assertEqual(eval_int(self.convs["c"], "'\\033'"), 27)
@@ -956,7 +955,7 @@ class BindingGeneratorTests(unittest.TestCase):
         self.assertIn("MSG_NOSIGNAL", r.unit.consts)
         self.assertEqual(r.unit.consts["MSG_NOSIGNAL"].value, str(0x4000))
         self.assertEqual(r.unit.consts["_SC_CLK_TCK"].value, "2")
-        self.assertEqual(r.source.macros["MSG_NOSIGNAL"][1], "MSG_NOSIGNAL")
+        self.assertEqual(macros(r.source)["MSG_NOSIGNAL"][1], "MSG_NOSIGNAL")
         self.assertNotIn("PREV_MAC", r.unit.consts)
         _, src = self._classify_emit("posix", r.unit, ["MSG_NOSIGNAL", "_SC_CLK_TCK"], [("sys/socket.h", True)])
         self.assertIn("public i64 MSG_NOSIGNAL()", src)

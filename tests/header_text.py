@@ -8,6 +8,7 @@ The macros that a system's own headers define, such as WINAPI, have the definiti
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -20,7 +21,7 @@ import real_headers
 import shared_tools  # noqa: F401
 
 from btrc import bind_headers, loader
-from btrc.conventions import Convention, RawUnit
+from btrc.conventions import BindingError, Convention, RawUnit
 
 MACROS = {
     "API_AVAILABLE(...)": "__attribute__((availability(macos,introduced=10.15)))",
@@ -110,7 +111,10 @@ def eval_int(convention: Convention, expr: str, type_ranges: dict | None = None,
 def answered(convention: Convention, ranges: dict, bool_type: str, header: str, text: bytes) -> RawUnit:
     """What the tool finds in the output of a compiler."""
     said, *kinds = ask(convention, bind_headers.request(convention, ranges, bool_type, header=header, stated=False, divided=False), text)
-    return RawUnit(*map(bind_headers.Rows, kinds), macros=frozenset(bind_headers.json.loads(said)["macros"]))
+    said = json.loads(said)
+    unit = RawUnit(*map(bind_headers.Rows, kinds), macros=frozenset(said["macros"]))
+    unit.c_included_paths = {None, *(path for _, path in said["included"][0])}
+    return unit
 
 
 def with_macros(text: str) -> str:
@@ -164,5 +168,7 @@ class HeaderReader:
             names = [name for name, (parameters, _) in macros(bind_headers.Source(convention, text, language=language)).items()
                      if parameters is None and name in own]
         self.source = bind_headers.Source(convention, with_macros(text), names, language)
+        if self.source.error:
+            raise BindingError(self.source.error)
         self.unit = answered(convention, self.ranges, self.bool_type, logical, self.source.text)
         return self

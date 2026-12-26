@@ -16,7 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
-from header_text import MOST_TOKENS, TOKEN, HeaderReader, macros, tokens  # noqa: E402
+from header_text import MOST_TOKENS, TOKEN, HeaderReader, macros, own_ranges, tokens  # noqa: E402
 from test_interop_safety import Interop  # noqa: E402
 
 from btrc import bind_headers, conventions, loader  # noqa: E402
@@ -54,7 +54,7 @@ def read_c_headers(convention, headers: list[tuple[str, bool]], folders=(), type
     own = source.text.decode(errors="replace").partition(f'# 1 "{bind_headers.MANIFEST}"')[2]
     named = {name for name, (parameters, _) in macros(source).items() if parameters is None and f"#define {name}" in own}
     return bind_headers.read_files(dataclasses.replace(convention, store=os.environ["BTRC_TOOL_STORE"]), files, set(symbols), named, [],
-                                   type_ranges or {}, "bool")[1]
+                                   type_ranges or own_ranges(), "bool")[1]
 
 
 @unittest.skipUnless(CLANG and "version 21." in subprocess.run([CLANG, "--version"], capture_output=True, text=True).stdout,

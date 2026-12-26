@@ -207,7 +207,8 @@ class Reader extends Grammar {
 		Number? given = isFixed && tokens != null ? self.valueOf(tokens) : null;
 		string number = self.scalarOf(type);
 		IntegerType? integer = self.convention.integers[number];
-		bool isBool = self.convention.typeOf(number) == self.convention.boolType;
+		string flag = self.convention.boolType;
+		bool isBool = flag != "" && self.convention.typeOf(number) == flag;
 		Number? value = null;
 		if (given != null && isBool) {
 			value = given.bits <= 1 ? Number(given.bits, INT) : null;

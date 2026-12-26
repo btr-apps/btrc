@@ -35,7 +35,8 @@ def check_bind(bad: bool, msg: str) -> None:
 
 def whole(text: str) -> int | None:
     """The whole number that a text is, in the digits of C."""
-    return int(text, 0) if re.fullmatch(r"-?(?:0[xX][0-9a-fA-F]+|0|[1-9][0-9]*)", text) else None
+    found = re.fullmatch(r"-?(?:0[xX][0-9a-fA-F]+|(0[0-7]*)|[1-9][0-9]*)", text)
+    return None if found is None else int(text, 8 if found[1] else 0)
 
 
 def waits(surf: Surface, kind: str | None) -> str:

@@ -437,7 +437,7 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
         self.assertNotIn("BadU", r_uc.unit.tags)
         self.assertNotIn("Stolen", r_uc.unit.tags)
         self.assertNotIn("BadCF", r_uc2.unit.types)
-        self.assertEqual(r_init.unit.tags["RealE"].variants, [("X", 10), ("Y", 20)])
+        self.assertEqual(r_init.unit.tags["RealE"].variants, [["X", 10], ["Y", 20]])
         self.assertEqual(r_init.unit.consts["X"].value, "10")
         self.assertEqual([f.name for f in r_init.unit.tags["RealS"].fields], ["a", "b"])
         self.assertEqual([f.name for f in r_init.unit.tags["RealU"].fields], ["p"])
@@ -840,9 +840,9 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
                 ('typedef int D;\n#define D (A + 0)\n#define B ((D)1)\n#define A (B + 0)\n#define D (B + 0)\n', "B"),
             ):
                 rc_st = HeaderReader(self.convs["apple"], type_ranges=self.tr)
-                rc_st.read_text(csrc)
+                rc_st.read_text(f"{csrc}enum Later {{ LATER = {sym} }};\n")
                 self.assertNotIn(sym, rc_st.unit.consts, csrc)
-                self.assertNotIn(sym, rc_st.enum_vals, csrc)
+                self.assertTrue(rc_st.unit.tags["Later"].eval_failed, csrc)
             # Round-42/43: enum/const shadowing, plain-enum underlying promotion, and multi-declarator typedef casts.
             for esrc, want in (
                 ("#define A 5\n#undef A\nenum { A = 10, E2 = A };\n", {"A": "10", "E2": "10"}),

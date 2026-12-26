@@ -143,7 +143,7 @@ class Tools(unittest.TestCase):
         def ask(*parts: bytes) -> list[bytes]:
             return tools.ask(self.store, "answers", *parts)
 
-        self.addCleanup(lambda: [each.communicate() for each in tools.OPEN.values()] and tools.OPEN.clear())
+        self.addCleanup(lambda: [tools.OPEN.pop(each).communicate() for each in list(tools.OPEN) if each[1] == "answers"])
         every = bytes(range(256)) * 4096
         self.assertEqual(ask(b"", every), [b"1", every])
         self.assertEqual(ask(b""), [b"2", b""])
@@ -155,7 +155,7 @@ class Tools(unittest.TestCase):
             made = list(threads.map(lambda n: ask(b"", str(n).encode()), range(64)))
         self.assertEqual([each[1] for each in made], [str(n).encode() for n in range(64)])
         self.assertEqual(sorted(int(each[0]) for each in made), list(range(5, 69)))
-        next(iter(tools.OPEN.values())).kill()
+        next(process for (_, name, _), process in tools.OPEN.items() if name == "answers").kill()
         with self.assertRaisesRegex(BuildError, "tools/answers ended before it answered"):
             ask(b"")
         self.assertEqual(ask(b""), [b"1", b""])
