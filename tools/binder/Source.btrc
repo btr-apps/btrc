@@ -1,6 +1,6 @@
 //! Source: what the C compiler makes of the headers (`-E -dD -dI`), as tokens, and where each header starts and ends.
 
-import HeaderReader.Names;
+import Binder.Names;
 import Library.Core.Bytes.ASCII;
 
 /// The name of the lines that include the headers, and of those after them, one for each macro that is asked for.
