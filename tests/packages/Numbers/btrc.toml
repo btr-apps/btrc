@@ -2,6 +2,7 @@
 [package]
 name = "NumbersTests"
 stdlib = ["Library.Core", "Library.Crypto", "Library.Testing"]
+modules = [{ module = "NumbersTests.LocaleTest", os = ["macos", "ios", "ipados", "linux", "android"], file = "LocaleTest.btrc" }]
 
 [[native.bindings]]
 module = "NumbersTests.RawLocale"
