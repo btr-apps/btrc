@@ -12,20 +12,32 @@ import Library.UI.View.View;
 class GtkRows {
 	/// The row that has GTK's focus, or none.
 	private Handle<View> focused = Handle();
-	/// The row that was chosen last since `follow`, or none.
-	private Handle<View> chosen = Handle();
+	/// The key of the item that was chosen last since `follow`, or null. Until then it may go to another cell.
+	private u64? chosen = null;
 	/// Whether the widget with the focus shows another item now, which nobody has chosen.
 	private bool isLeft = false;
 
-	/// Takes that `cell` shows another item, or one that is chosen now. True if the focus may have to move, which `follow` does with the
-	/// next picture.
-	bool take(Handle<View> cell, bool isChosen) {
-		if (isChosen) {
-			self.chosen = cell;
+	/// Takes that the `cell` with the widgets `peer` shows another item, or one that is chosen now. True if the focus may have to move,
+	/// which `follow` does with the next picture.
+	bool take(Handle<View> cell, NodePeer peer) {
+		if (peer.isChosen) {
+			self.chosen = peer.itemKey;
 		} else if (cell == self.focused) {
 			self.isLeft = true;
 		}
-		return isChosen || self.isLeft;
+		return peer.isChosen || self.isLeft;
+	}
+
+	/// The cell in `list` that shows a chosen item, which is the one with `key` if it isn't null. None if there is no such cell.
+	private static Handle<View> cellOf(HandleMap<View, NodePeer> peers, ControlHost host, Handle<View> list, u64? key) {
+		Handle<View> found = Handle();
+		for (i64 slot = 0; slot < peers.slotCount; slot += 1) {
+			NodePeer? peer = peers.valueAt(slot);
+			if (peer != null && peer.isChosen && (key == null || peer.itemKey == key) && host.tree.isVisible(peers.handleAt(slot)) && FocusScopes.isIn(host.tree, peers.handleAt(slot), list)) {
+				found = peers.handleAt(slot);
+			}
+		}
+		return found;
 	}
 
 	/// Another node has got the keys. If it's a `list` with a chosen row in view, that row gets the focus.
@@ -34,26 +46,22 @@ class GtkRows {
 		if (host == null || !isListOf(host, list)) {
 			return;
 		}
-		for (i64 slot = 0; slot < peers.slotCount; slot += 1) {
-			if (peers.valueAt(slot).isChosen == true && FocusScopes.isIn(host.tree, peers.handleAt(slot), list)) {
-				self.chosen = peers.handleAt(slot);
-			}
-		}
+		self.chosen = peers[GtkRows.cellOf(peers, host, list, null)].itemKey;
 	}
 
 	/// Moves GTK's focus to what was chosen in the frame, if the `list` has the keys.
 	void follow(HandleMap<View, NodePeer> peers, ControlHost? host, Handle<View> list, GtkWindow? window) {
-		Handle<View> row = self.chosen;
+		u64? key = self.chosen;
 		bool isLeft = self.isLeft;
-		self.chosen = Handle();
+		self.chosen = null;
 		self.isLeft = false;
-		if (row.isNone && !isLeft || host == null || !host.tree.isValid(list) || !isListOf(host, list)) {
+		if (key == null && !isLeft || host == null || !host.tree.isValid(list) || !isListOf(host, list)) {
 			return;
 		}
-		bool isInList = host.tree.isValid(row) && FocusScopes.isIn(host.tree, row, list);
-		if (isInList || isLeft) {
-			self.focused = isInList ? row : Handle();
-			window?.focus(peers[isInList ? row : list].widget);
+		Handle<View> row = key == null ? Handle() : GtkRows.cellOf(peers, host, list, key);
+		if (!row.isNone || isLeft) {
+			self.focused = row;
+			window?.focus(peers[row.isNone ? list : row].widget);
 		}
 	}
 }

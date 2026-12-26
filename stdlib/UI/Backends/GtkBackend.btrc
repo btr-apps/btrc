@@ -854,7 +854,7 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 		if ((dirtyMask & PROP_BIT_ENABLED) != 0) {
 			gtk_widget_set_sensitive(peer.widget, tree.isEnabled(handle) ? 1 : 0);
 		}
-		if (peer.syncItem(self.peers, self.eventHost, handle, dirtyMask) && self.rows.take(handle, peer.isChosen)) {
+		if (peer.syncItem(self.peers, self.eventHost, handle, dirtyMask) && self.rows.take(handle, peer)) {
 			self.askForFrame();
 		}
 		if ((dirtyMask & nameBits(kind)) != 0 && kind != ControlKind.Window) {
