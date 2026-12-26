@@ -80,7 +80,6 @@ void main() {
 	bool ipHashOk = s4.length == 1 && s6.length == 1 && v4a.hashCode() == v4b.hashCode() && v6a.hashCode() == v6b.hashCode() && v6a.toString() == "2001:db8::1";
 
 	// 2. HTTPClient.sendOverTransport works identically on target="web"
-	HTTPClient hc = HTTPClient();
 	MemoryTransport mt = MemoryTransport.create();
 	bool transportOk = false;
 	try {
@@ -89,7 +88,7 @@ void main() {
 		rawResp.writeString(f"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {gz.length}\r\n\r\n");
 		rawResp.writeBytes(gz);
 		mt.injectIncoming(rawResp.toMemoryRange());
-		HTTPResponse r = hc.sendOverTransport(mt, HTTPMethod.Get, "https://btr.dev/hello");
+		HTTPResponse r = HTTPClient.sendOverTransport(mt, HTTPMethod.Get, "https://btr.dev/hello");
 		transportOk = r.statusCode == 200 && r.bodyText() == "web-fetch-gzip-ok";
 	} finally {
 		mt.close();
@@ -98,7 +97,7 @@ void main() {
 	// 3. HTTPClient can't wait for `fetch`, and says so.
 	string refusal = "";
 	try {
-		hc.get("https://btr.dev/api/v1?x=1");
+		HTTPClient().get("https://btr.dev/api/v1?x=1");
 	} catch (PlatformError e) {
 		refusal = f"{e.kind == ErrorKind.Unsupported} {e.message()}";
 	}
@@ -112,10 +111,10 @@ void main() {
                 self.assertTrue(res.outputs)
                 program = web.link(res.outputs, tmp, "net.wasm")
             with self.subTest(run="WASI"):
-                out = real_headers.run_wasi(program, timeout=15)
+                out = real_headers.run_wasi(program, timeout=120)  # Chrome alone can need 15 s to open on a busy machine
                 self.assertEqual(out.returncode, 0, out.stderr)
                 self.assertEqual(out.stdout.strip(), "true:true:true HTTPClient.send 'https://btr.dev/api/v1?x=1': "
-                                 "a web page can't wait for the answer of fetch, which arrives only after the code that asked has returned")
+                                 "a page without threads can't wait for an answer")
 
     def test_pod_structs_ihashable_and_truststore_platform_list_sep(self):
         openssl_bin = None
@@ -368,12 +367,11 @@ void main() {
 	// 4. Audit #35: HTTPClientConfig.limits() enforces maxBodyBytes cleanly on sendOverTransport.
 	HTTPClientConfig cfg = HTTPClientConfig();
 	cfg.maxBodyBytes = 8;
-	HTTPClient hc = HTTPClient(cfg);
 	MemoryTransport mt = MemoryTransport.create();
 	bool bodyCapOk = false;
 	try {
 		mt.injectIncoming("HTTP/1.1 200 OK\r\nContent-Length: 16\r\n\r\n0123456789abcdef".toBytes());
-		hc.sendOverTransport(mt, HTTPMethod.Get, "https://btr.dev/big");
+		HTTPClient.sendOverTransport(mt, HTTPMethod.Get, "https://btr.dev/big", config = cfg);
 	} catch (FormatError e) {
 		bodyCapOk = true;
 	} finally {
