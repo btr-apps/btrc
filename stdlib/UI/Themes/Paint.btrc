@@ -177,6 +177,11 @@ public struct Corners {
 		return Corners(self.next(self.topStart, distance), self.next(self.topEnd, distance), self.next(self.bottomEnd, distance), self.next(self.bottomStart, distance), self.smooth);
 	}
 
+	/// The corners of an outline that is `factor` times as large.
+	public Corners scaled(f64 factor) {
+		return Corners(factor * self.topStart, factor * self.topEnd, factor * self.bottomEnd, factor * self.bottomStart, self.smooth);
+	}
+
 	private f64 next(f64 radius, f64 distance) {
 		return radius == 0.0 ? 0.0 : Math.max(0.0, radius + distance);
 	}

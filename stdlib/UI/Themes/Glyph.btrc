@@ -1,6 +1,7 @@
 //! How a theme draws an icon.
 
 import Library.UI.IconCatalog;
+import Library.UI.Models.Model;
 
 /// `Object` is a small thing with light on it, which moves once when it's chosen.
 public enum GlyphForm : u8 { Outline = 0, Filled = 1, Object = 2 }
@@ -18,13 +19,21 @@ public struct Glyph {
 	public const f64? cut;
 	/// Whether it stands after the words of its control, as the magnifier of a search field does in some themes. The arrow of a picker always does.
 	public const bool isAtEnd;
+	/// The object, for `GlyphForm.Object`. A theme makes each once and keeps it as a field.
+	public const Model? model;
 
-	public Glyph(IconKind icon, f64 size, GlyphForm form = GlyphForm.Outline, f64 stroke = 1.5, f64? cut = null, bool isAtEnd = false) {
+	public Glyph(IconKind icon, f64 size, GlyphForm form = GlyphForm.Outline, f64 stroke = 1.5, f64? cut = null, bool isAtEnd = false, Model? model = null) {
 		self.icon = icon;
 		self.size = size;
 		self.form = form;
 		self.stroke = stroke;
 		self.cut = cut;
 		self.isAtEnd = isAtEnd;
+		self.model = model;
+	}
+
+	/// `model` as the drawing for `icon`, whose square has sides of `size`. Its shadow and its move can reach beyond that square.
+	public static Glyph object(IconKind icon, f64 size, Model model) {
+		return Glyph(icon, size, GlyphForm.Object, model = model);
 	}
 }
