@@ -191,9 +191,13 @@ class TestTrustOnWindows(LimitsTestCase):
         made.make("mail", "ca", names.replace("serverAuth", "emailProtection"))
         made.make("no_ca", "ca", names)
         made.make("under_no_ca", "no_ca", names)
+        made.make("limited_ca", "root", CA + "nameConstraints=critical,permitted;DNS:allowed.test\n")
+        made.make("outside", "limited_ca", names)
+        made.make("unknown", "ca", names + "1.2.3.4=critical,DER:05:00\n")
         shutil.copy(made.chain("leaf", "ca"), folder / "server.chain")
         good = ("root.pem", "leaf-ca.chain")
-        for chain in (("other",), ("client", "ca"), ("mail", "ca"), ("under_no_ca", "no_ca", "ca"), ("leaf",)):
+        for chain in (("other",), ("client", "ca"), ("mail", "ca"), ("under_no_ca", "no_ca", "ca"), ("leaf",), ("leaf", "ca", "root"), ("outside", "limited_ca"),
+                      ("unknown", "ca")):
             made.chain(*chain)
         # name: (roots, chain, host, days from now, side), our status, whose words they are, the chain's bits, the policy's error
         ours, chains, both = "", "Windows doesn't trust", "0 0"
@@ -215,13 +219,27 @@ class TestTrustOnWindows(LimitsTestCase):
             "usage_of_client": (("root.pem", "client-ca.chain", "localhost", 0, "server"), "ExtendedKeyUsageViolation", ours, f"10 {WRONG_USAGE}"),
             "usage_of_server": ((*good, "-", 0, "client"), "ExtendedKeyUsageViolation", ours, f"10 {WRONG_USAGE}"),
             "usage_of_mail": (("root.pem", "mail-ca.chain", "localhost", 0, "server"), "ExtendedKeyUsageViolation", ours, f"10 {WRONG_USAGE}"),
+            "issuer_is_no_ca": (("root.pem", "under_no_ca-no_ca-ca.chain", "localhost", 0, "server"), "NotCA", chains, f"410 {WRONG_USAGE}"),
+            "issuer_not_sent": (("root.pem", "leaf.chain", "localhost", 0, "server"), "UntrustedRoot", chains, f"10000 {UNTRUSTED}"),
+            "root_sent_by_peer": (("other_root.pem", "leaf-ca-root.chain", "localhost", 0, "server"), "UntrustedRoot", chains, f"20 {UNTRUSTED}"),
+            "name_outside_of_ca": (("root.pem", "outside-limited_ca.chain", "localhost", 0, "server"), "NameConstraintsViolation", chains, f"4000 {WRONG_NAME}"),
+            "unknown_extension": (("root.pem", "unknown-ca.chain", "localhost", 0, "server"), "CriticalExtensionUnsupported", ours, "8000100 800b0105"),
+            "not_valid_yet": ((*good, "localhost", -1, "server"), "NotYetValid", ours, f"1 {EXPIRED}"),
+            "upper_case": ((*good, "LOCALHOST", 0, "server"), "Valid", "trusted", both),
+            # Windows alone accepts the first two, so our own check of the name has to stay.
+            "name_in_brackets": ((*good, "[localhost]", 0, "server"), "HostnameMismatch", ours, both),
+            "name_is_a_pattern": ((*good, "*.example.com", 0, "server"), "HostnameMismatch", ours, both),
+            "empty_brackets": ((*good, "[]", 0, "server"), "HostnameMismatch", ours, f"0 {WRONG_NAME}"),
+            "only_a_dot": ((*good, ".", 0, "server"), "HostnameMismatch", ours, f"0 {WRONG_NAME}"),
+            "two_dots": ((*good, "localhost..", 0, "server"), "HostnameMismatch", ours, f"0 {WRONG_NAME}"),
+            "mapped_address": ((*good, "::ffff:127.0.0.1", 0, "server"), "HostnameMismatch", ours, f"0 {WRONG_NAME}"),
         }
         if not real_headers.REAL_WINDOWS:
-            # Wine's policy knows no addresses in a certificate, so our verifier refuses them there. It doesn't look at an unknown root itself.
+            # Wine's policy knows no addresses in a certificate, so our verifier refuses them there. It doesn't look at the rest of the chain.
             for name in [name for name in cases if name.startswith("address")]:
                 cases[name] = (cases[name][0], "HostnameMismatch", "Windows' policy for TLS", f"0 {WRONG_NAME}")
-            for name in ("unknown_root", "machines_roots"):
-                cases[name] = (*cases[name][:3], "10000 0")
+            for name, bits in {"unknown_root": 10000, "machines_roots": 10000, "issuer_not_sent": 10000, "issuer_is_no_ca": 400, "name_outside_of_ca": 4000}.items():
+                cases[name] = (*cases[name][:3], f"{bits} 0")
         (folder / "cases.txt").write_text("".join(f"{name} {' '.join(map(str, words))}\n" for name, (words, *_) in cases.items()))
         program = self.program(folder, "x86_64")
         wine = real_headers.wine()
