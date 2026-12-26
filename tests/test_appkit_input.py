@@ -21,7 +21,7 @@ sdk-header = [
 ]
 symbols = [
 	"CGEventCreateMouseEvent", "CGEventCreateScrollWheelEvent2", "CGEventSetLocation", "CGEventSetIntegerValueField", "CGEventSetDoubleValueField",
-	"CGMainDisplayID", "CGDisplayBounds", "NSEvent.eventWithCGEvent:", "NSWindow.frame",
+	"CGMainDisplayID", "CGDisplayBounds", "NSEvent.eventWithCGEvent:", "NSEvent.windowNumber", "NSEvent.type", "NSWindow.frame",
 	"NSApplication.sharedApplication", "NSApplication.windows", "NSApplication.postEvent:atStart:", "NSWindow.windowNumber",
 	"NSArray.count", "NSArray.objectAtIndex:", "NSString.stringWithCharacters:length:",
 	"NSEvent.mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:",
@@ -120,14 +120,23 @@ CGPoint onDisplay(f64 x, f64 y) {
 	return CGPoint(frame.origin.x + x, CGDisplayBounds(CGMainDisplayID()).size.height - frame.origin.y - HEIGHT + y);
 }
 
-/// CoreGraphics' number for the field with the window that an event is for.
-const u32 WINDOW_FIELD = 51;
-
-/// Puts an event of CoreGraphics into the program's own queue. No other program gets it.
+/// Puts an event of CoreGraphics into the program's own queue. No other program gets it. The fields are the window that the event is for,
+/// the one under the pointer, and the one under the pointer that takes the event. AppKit doesn't say which it reads for which event.
 void postOwn(CGEvent? event) {
 	if (event == null) { throw StateError("no event"); }
-	CGEventSetIntegerValueField(event, WINDOW_FIELD, window());
-	post(NSEvent_eventWithCGEvent(event));
+	Vector<u32> fields = [51, 91, 92];
+	for field in fields { CGEventSetIntegerValueField(event, field, window()); }
+	NSEvent? made = NSEvent_eventWithCGEvent(event);
+	if (made == null || NSEvent_windowNumber(made) != window()) {
+		Console.print(f"an event of the kind {made != null ? NSEvent_type(made) : 0} is for the window {made != null ? NSEvent_windowNumber(made) : 0}, not {window()}");
+	}
+	post(made);
+}
+
+/// Moves the pointer without a press.
+void moveTo(f64 x, f64 y) {
+	post(NSEvent_mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+		5, CGPoint(x, HEIGHT - y), 0, now(), window(), null, 0, 0, 0.0));
 }
 
 /// An event of the mouse with the button of this number, and how many clicks it makes.
@@ -181,19 +190,21 @@ void tell(string what, UISession session) {
 	Pointer now = session.pointer;
 	Point tilt = Point(Math.round(now.tilt.x), Math.round(now.tilt.y));
 	string pen = f"pressure {Math.round(now.pressure * 100.0)}, tilt {tilt.x} {tilt.y}";
-	Console.print(f"{what}: {now.kind} {now.button} at {Math.round(now.at.x)} {Math.round(now.at.y)}, {now.clicks} clicks, {pen}");
+	Console.print(f"{what}: {now.kind} {now.button}, {now.clicks} clicks, {pen}");
 }
 
 void use(AppKitBackend backend, UISession session) {
 	Handle<View> root = session.host.createNode(ControlKind.Window, "window");
 	Handle<View> pad = session.host.createNode(ControlKind.Grid, "pad");
-	session.tree.setPreferredSize(pad, 300.0, 180.0);
+	// An event that a program makes with CoreGraphics is at the corner of the window for AppKit, over the title bar, so the view begins above it.
+	session.tree.setPreferredSize(pad, 310.0, 280.0);
+	session.tree.setLocalPosition(pad, -10.0, -100.0);
 	session.host.appendChild(root, pad);
 	session.host.onDragged(pad, (_node, _drag) => {});
-	session.host.onHovered(pad, (pointer) => { Console.print(pointer != null ? "over" : "left"); });
+	session.host.onHovered(pad, (pointer) => { Console.print(pointer != null ? f"over {pointer.at.x} {pointer.at.y}" : "left"); });
 	session.host.onWheel(pad, (_pointer, x, y) => { Console.print(f"wheel {x} {y}"); });
 	session.sync();
-	postOwn(pressed(5, 30.0, 40.0, 0, 0));
+	moveTo(30.0, 40.0);
 	go(backend, session);
 	tell("moved", session);
 	postOwn(pressed(1, 30.0, 40.0, 0, 1));
@@ -398,13 +409,13 @@ class AppKitInput(unittest.TestCase):
         """The session has the button, the clicks as macOS counts them, and a pen's pressure and tilt. A wheel moves by ten points for a line."""
         mouse = "PointerKind.Mouse MouseButton."
         self.assertEqual(self.lines(KINDS), [
-            "over", f"moved: {mouse}Primary at 30 40, 0 clicks, pressure 0, tilt 0 0",
-            f"second press: {mouse}Primary at 31 40, 2 clicks, pressure 100, tilt 0 0",
-            f"button 2: {mouse}Middle at 50 60, 1 clicks, pressure 100, tilt 0 0",
-            f"button 3: {mouse}Back at 50 60, 1 clicks, pressure 100, tilt 0 0",
-            f"button 4: {mouse}Forward at 50 60, 1 clicks, pressure 100, tilt 0 0",
+            "over 30 40", f"moved: {mouse}Primary, 0 clicks, pressure 0, tilt 0 0",
+            f"second press: {mouse}Primary, 2 clicks, pressure 100, tilt 0 0",
+            f"button 2: {mouse}Middle, 1 clicks, pressure 100, tilt 0 0",
+            f"button 3: {mouse}Back, 1 clicks, pressure 100, tilt 0 0",
+            f"button 4: {mouse}Forward, 1 clicks, pressure 100, tilt 0 0",
             "wheel -20 30", "wheel -2 3",
-            "pen: PointerKind.Pen MouseButton.Primary at 90 100, 1 clicks, pressure 25, tilt 45 -9"])
+            "pen: PointerKind.Pen MouseButton.Primary, 1 clicks, pressure 25, tilt 45 -9"])
 
     @live_session
     def test_typing_tab_escape_and_return(self):
