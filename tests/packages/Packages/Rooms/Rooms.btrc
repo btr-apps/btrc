@@ -1,0 +1,16 @@
+//! Rooms, whose walls are in the package that uses them.
+
+import Deep.Numbers;
+import PackagesTests.Walls;
+
+public i64 chairs() {
+	return 3;
+}
+
+public i64 room() {
+	return wall() * 4;
+}
+
+public i64 sum() {
+	return two() + 1;
+}
