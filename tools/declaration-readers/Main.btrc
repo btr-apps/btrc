@@ -1,5 +1,5 @@
 //! Main: the program `declaration-readers`. A request has what the binding wants, as JSON, and then two parts for each file, its
-//! path and its bytes. The answer has one part, the declarations as JSON. bind_gen.py is the other side.
+//! path and its bytes. The answer has a part for each kind of declaration: see `Found.parts`. bind_headers.py is the other side.
 //!
 //! This opens no file by itself, because Library.System can't be built without a reader of headers.
 
@@ -7,7 +7,7 @@ import DeclarationReaders.{ClassPath, Declarations, WebIDL};
 import ToolRequests.Requests;
 
 /// What the files of one binding declare.
-MemoryRange<u8> declarations(Vector<MemoryRange<u8>> parts) {
+Vector<MemoryRange<u8>> declarations(Vector<MemoryRange<u8>> parts) {
 	Wanted wanted = Wanted(string.fromBytes(parts[0]));
 	Found found = Found();
 	if (wanted.reader == "java") {
@@ -23,9 +23,9 @@ MemoryRange<u8> declarations(Vector<MemoryRange<u8>> parts) {
 	} else {
 		throw FormatError(f"nothing here reads files for the reader '{wanted.reader}'");
 	}
-	return found.text().toBytes();
+	return found.parts();
 }
 
 void main() {
-	answerRequests((Vector<MemoryRange<u8>> parts) => [declarations(parts)]);
+	answerRequests(declarations);
 }
