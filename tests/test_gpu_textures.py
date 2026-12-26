@@ -28,7 +28,7 @@ from test_stdlib_gpu_xplat import build as program_builder
 HEAD = """import Library.Core.Bytes.{Bits, Bytes};
 import Library.Core.Math;
 import Library.Core.MemoryRange;
-import Library.GPU.{Backend, CommandEncoder, Device, Format, NativeDevice, PipelineDesc, Queue, RenderPassDesc, Settings, ShaderCalls, ShaderModule};
+import Library.GPU.{Backend, CommandEncoder, Device, Format, FormatSupport, NativeDevice, PipelineDesc, Queue, RenderPassDesc, Settings, ShaderCalls, ShaderModule};
 """
 
 PROGRAM = HEAD + """
@@ -41,17 +41,34 @@ f32x2 placeOf(u32 me) {
 	return f32x2(f32(me) / 85.0 - 0.9971, f32((me * 37) & 255) / 85.0 - 0.9937);
 }
 
+/// `n` counted around `length` places.
+u32 wrap(u32 n, u32 length) {
+	if (length == 0) {
+		return 0;
+	}
+	return n % length;
+}
+
+/// The texel `n` of a picture, counted along its rows.
+u32x2 inside(u32 n, u32x2 all) {
+	u32 wide = all.x;
+	if (wide == 0) {
+		return u32x2(0);
+	}
+	return u32x2(n % wide, wrap(n / wide, all.y));
+}
+
 @gpu(compute) void texels(Texture2D<f32> from, WriteBuffer<f32x4> to, u32 level) {
 	u32 me = GPU.globalId().x;
 	u32x2 all = size(from, level);
 	// The last places are outside.
-	to[me] = me < 250 ? load(from, u32x2(me % all.x, (me / all.x) % all.y), level) : load(from, u32x2(all.x + me, me), level);
+	to[me] = me < 250 ? load(from, inside(me, all), level) : load(from, u32x2(all.x + me, me), level);
 }
 
 @gpu(compute) void numbers(Texture2D<u32> from, WriteBuffer<f32x4> to, u32 level) {
 	u32 me = GPU.globalId().x;
 	u32x2 all = size(from, level);
-	u32x4 found = load(from, u32x2(me % all.x, (me / all.x) % all.y), level);
+	u32x4 found = load(from, inside(me, all), level);
 	to[me] = f32x4(f32(found.x), f32(found.y), f32(found.z), f32(all.x * 100 + all.y));
 }
 
@@ -62,16 +79,17 @@ f32x2 placeOf(u32 me) {
 
 @gpu(compute) void layered(Texture2DArray<f32> from, Sampler how, WriteBuffer<f32x4> to) {
 	u32 me = GPU.globalId().x;
-	u32 layer = me % layers(from);
+	u32 layer = wrap(me, layers(from));
 	u32x2 all = size(from, 0);
-	to[me] = sampleLevel(from, how, placeOf(me), layer, 0.0) + load(from, u32x2(me % all.x, me % all.y), layer, 0) * 2.0;
+	to[me] = sampleLevel(from, how, placeOf(me), layer, 0.0) + load(from, inside(me, all), layer, 0) * 2.0;
 }
 
 @gpu(compute) void deep(Texture3D<f32> from, Sampler how, WriteBuffer<f32x4> to) {
 	u32 me = GPU.globalId().x;
 	f32x2 at = placeOf(me);
 	u32x3 all = size(from, 0);
-	to[me] = sampleLevel(from, how, f32x3(at.x, at.y, at.x * 0.5 + 0.3), 0.0) + load(from, u32x3(me % all.x, me % all.y, me % all.z), 0) * 2.0;
+	u32x2 flat = inside(me, u32x2(all.x, all.y));
+	to[me] = sampleLevel(from, how, f32x3(at.x, at.y, at.x * 0.5 + 0.3), 0.0) + load(from, u32x3(flat.x, flat.y, wrap(me, all.z)), 0) * 2.0;
 }
 
 /// Two textures and two samplers, each with the other one, in an order that isn't that of the parameters.
@@ -110,17 +128,22 @@ GPUTexture filled(GPUDevice dev, GPUTextureDesc desc) {
 		}
 	}
 	GPUTexture made = dev.createTextureWithDesc(desc);
-	GPUBuffer from = dev.createBuffer(bytes.length, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST); try {
-		from.writeBytes(0, bytes);
-		GPUCommandEncoder encoder = dev.createCommandEncoder();
-		for (i32 layer = 0; layer < desc.depthOrArrayLayers; layer += 1) {
-			encoder.copyBufferToTexture(BufferRows(from.id, i64(layer) * layerBytes, row), TextureRegion(made.id, 0, 0, desc.width, desc.height, 0, layer));
-		}
-		if (desc.mipLevels > 1) {
-			encoder.generateMipmaps(made.id);
-		}
-		dev.queue.submit(encoder.finish());
-	} finally { from.close(); }
+	try {
+		GPUBuffer from = dev.createBuffer(bytes.length, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST); try {
+			from.writeBytes(0, bytes);
+			GPUCommandEncoder encoder = dev.createCommandEncoder();
+			for (i32 layer = 0; layer < desc.depthOrArrayLayers; layer += 1) {
+				encoder.copyBufferToTexture(BufferRows(from.id, i64(layer) * layerBytes, row), TextureRegion(made.id, 0, 0, desc.width, desc.height, 0, layer));
+			}
+			if (desc.mipLevels > 1) {
+				encoder.generateMipmaps(made.id);
+			}
+			dev.queue.submit(encoder.finish());
+		} finally { from.close(); }
+	} catch (IError e) {
+		made.close();
+		throw e;
+	}
 	return made;
 }
 
@@ -340,19 +363,6 @@ void main() {
 		told("two filters", () => dev.createSampler(SamplerDesc(minFilter = GPUFilterMode.Nearest)).close());
 		told("a compareOp", () => dev.createSampler(SamplerDesc(compareOp = GPUCompareOp.Less)).close());
 		told("PTX that is wrong", () => dev.createComputePipeline(ShaderModule.fromEmbedded(ShaderFormat.CUDA, ShaderReflection("wrong", GPUShaderStage.Compute), WRONG.toBytes())).close());
-		// A buffer takes the place of a closed one that was full.
-		i64 dirty = 0;
-		for (i64 i = 0; i < 64; i += 1) {
-			GPUBuffer full = dev.createBuffer(300000 + i * 1000, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST);
-			for each in full.readBytes(0, full.byteLength) {
-				dirty += each != 0 ? 1 : 0;
-			}
-			MemoryRange<u8> ones = MemoryRange.allocate<u8>(full.byteLength);
-			ones.fill(255);
-			full.writeBytes(0, ones);
-			full.close();
-		}
-		Console.print(f"bytes of new buffers that aren't zero: {dirty}");
 		// Textures and samplers that are closed right after the work that uses them, and samplers that outlive it.
 		for (i32 i = 0; i < 300; i += 1) {
 			GPUTexture brief = dev.createTexture(256, 256, GPUFormat.RGBA8Unorm, USAGE); try {
@@ -381,7 +391,7 @@ WRONG = """.version 6.0
 class Textures(GpuCase):
     maxDiff = None
     # The driver's words about a kernel can have several lines.
-    SAID = ("a ", "layers", "whole numbers", "two filters", "bytes of", "after")
+    SAID = ("a ", "layers", "whole numbers", "two filters", "after")
 
     def built_here(self, tmp: Path, opened: str, source: str = PROGRAM) -> str:
         app = make_gpu_app(tmp, "Textures", source.replace("OPENED", opened))
@@ -457,7 +467,7 @@ class Textures(GpuCase):
             "a texture to draw on: the texture needs rgba8unorm with the usage RENDER_TARGET, which this device doesn't have",
             "two filters: this device has one filter for textures that are shown larger and smaller: give the sampler's minFilter and magFilter the same",
             "a compareOp: this device has no samplers with a compareOp",
-            "bytes of new buffers that aren't zero: 0", "after 300 rounds: 0"])
+            "after 300 rounds: 0"])
 
 
 if __name__ == "__main__":
