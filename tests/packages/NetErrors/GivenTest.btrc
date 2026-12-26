@@ -1,0 +1,51 @@
+//! A request takes over its body and its headers, so that nobody changes them while they're on their way.
+
+import Library.Net.{HTTP, HTTPClient};
+
+void nobodyChangesABodyThatIsSent(HTTPClient client, string url) {
+	MemoryRange<u8> body = MemoryRange.allocate<u8>(8);
+	client.post(url, body);
+	body[0] = 1; // 2: error E0148: 'body' was handed over to 'post' above, so it can't be used here
+}
+
+void nobodyReadsABodyThatIsSent(HTTPClient client, string url) {
+	MemoryRange<u8> body = MemoryRange.allocate<u8>(8);
+	client.post(url, body);
+	Console.print(f"{body.length} {body[0]}"); // 19: error E0148: 'body' was handed over to 'post' above, so it can't be used here
+}
+
+void nobodyKeepsAPartOfABodyThatIsSent(HTTPClient client, string url) {
+	MemoryRange<u8> body = MemoryRange.allocate<u8>(8);
+	MemoryRange<u8> part = body.sliceTo(4);
+	client.post(url, body);
+	part[0] = 1; // 2: error E0148: 'part' leads to what was handed over to 'post' above, so it can't be used here
+}
+
+void nobodyChangesHeadersThatAreSent(HTTPClient client, string url) {
+	HTTPHeaders headers = HTTPHeaders();
+	client.get(url, headers);
+	headers.set("X-Later", "1"); // 2: error E0148: 'headers' was handed over to 'get' above, so it can't be used here
+}
+
+void nobodySendsHeadersTwice(HTTPClient client, string url) {
+	HTTPHeaders headers = HTTPHeaders();
+	client.get(url, headers);
+	client.get(url, headers); // 18: error E0148: 'headers' was handed over to 'get' above, so it can't be used here
+}
+
+class Keeper {
+	public HTTPHeaders headers = HTTPHeaders();
+}
+
+void nobodySendsHeadersThatAnotherHas(HTTPClient client, string url, Keeper keeper) {
+	client.get(url, keeper.headers); // 24: error E0148: this can't be handed over to 'get', because 'keeper' came from the caller, which can go on using it: mark the parameter with '@exclusive', or hand over a copy
+}
+
+/// Copies are free of all that.
+void copiesCanBeSentAgain(HTTPClient client, string url, Keeper keeper) {
+	MemoryRange<u8> body = MemoryRange.allocate<u8>(8);
+	client.post(url, body.clone(), keeper.headers.clone());
+	client.post(url, body.clone(), keeper.headers.clone());
+	body[0] = 1;
+	keeper.headers.set("X-Later", "1");
+}

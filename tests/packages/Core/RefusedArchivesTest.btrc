@@ -1,0 +1,50 @@
+//! Archives and settings that would do more than their reader expects.
+
+import Library.Core.Bytes.Hex;
+import Library.Core.Compression.{CompressionError, Zip};
+import Library.Core.Data.{ParseError, TOML};
+import Library.Testing.Expect;
+
+/// Made with Python's zipfile: "link", a symbolic link to /etc/passwd.
+const string LINK = "504b0304140000000000000021000ab91f290b0000000b000000040000006c696e6b2f6574632f706173737764504b01021403140000000000000021000ab91f290b0000000b000000040000000000000000000000ffa1000000006c696e6b504b05060000000001000100320000002d0000000000";
+/// "same.txt" with "first", and once more with "second".
+const string TWICE = "504b03041400000000000000210057ee719205000000050000000800000073616d652e7478746669727374504b03041400000000000000210069111fb606000000060000000800000073616d652e7478747365636f6e64504b010214031400000000000000210057ee7192050000000500000008000000000000000000000080010000000073616d652e747874504b010214031400000000000000210069111fb6060000000600000008000000000000000000000080012b00000073616d652e747874504b050600000000020002006c000000570000000000";
+/// "big.bin" with 16384 times "A", compressed.
+const string BIG = "504b030414000000080000002100acc34a962200000000400000070000006269672e62696eedc13101000000c2a06ceb5fca183e40010000000000000000000000000000006f03504b0102140314000000080000002100acc34a9622000000004000000700000000000000000000008001000000006269672e62696e504b0506000000000100010035000000470000000000";
+
+void expectRefused(string archive, Function<void(ZipReader)> use) {
+	try {
+		use(ZipReader.open(Hex.decode(archive)));
+	} catch (CompressionError refused) {
+		return;
+	}
+	Expect.fail("the archive was read");
+}
+
+/// What is unpacked later could write through a link to a place outside.
+@test void anArchiveWithALinkIsRefused() {
+	expectRefused(LINK, (reader) => {});
+}
+
+/// Two readers could take a different one of the two.
+@test void anArchiveWithANameTwiceIsRefused() {
+	expectRefused(TWICE, (reader) => {});
+}
+
+@test void aFileOfAnArchiveHasTheSizeThatItsReaderAllowsAtMost() {
+	expectRefused(BIG, (reader) => { reader.readEntry("big.bin", 16383); });
+	Expect.equal(ZipReader.open(Hex.decode(BIG)).readEntry("big.bin", 16384).length, 16384);
+}
+
+/// Names with dots go as deep as tables in tables do.
+@test void namesWithDotsCountAsDepth() {
+	for text in ["a.b.c.d.e.f = 1", "[a.b]\nc.d.e = 1"] {
+		try {
+			TOML.parse(text, maxDepth = 3);
+		} catch (ParseError refused) {
+			continue;
+		}
+		Expect.fail(text);
+	}
+	TOML.parse("[a]\nb = 1", maxDepth = 3);
+}

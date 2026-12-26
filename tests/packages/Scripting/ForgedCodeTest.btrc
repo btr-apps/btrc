@@ -1,0 +1,83 @@
+//! Code for scripts that no compiler has made, and scripts that want more memory than they may have.
+
+import Library.Scripting.{Bytecode, Engine, Error, Opcode, Permissions, Value};
+import Library.Testing.Expect;
+
+/// One function with these instructions, of which each has an operand.
+CompiledScript forged(Vector<(ScriptOpcode, i64)> code, i64 locals = 0, ScriptValue? constant = null) {
+	CompiledFunction made = CompiledFunction("forged");
+	made.localCount = locals;
+	if (constant != null) {
+		made.chunk.constants.push(constant);
+	}
+	for each in code {
+		var (opcode, operand) = each;
+		made.chunk.emit(opcode, operand, 0, 1);
+	}
+	return CompiledScript([made]);
+}
+
+void expectError(string what, Function<void()> run) {
+	try {
+		run();
+	} catch (ScriptRuntimeError refused) {
+		return;
+	}
+	Expect.fail(what);
+}
+
+void expectNoBudget(string what, Function<void()> run) {
+	try {
+		run();
+	} catch (ScriptBudgetError refused) {
+		return;
+	}
+	Expect.fail(what);
+}
+
+@test void codeThatNoCompilerMadeIsRefused() {
+	ScriptEngine engine = ScriptEngine(ScriptPermissions.strict(5000, 16, 200));
+	expectError("50000 locals", () => { engine.run(forged([(ScriptOpcode.LoadNull, i64(0)), (ScriptOpcode.Return, 0)], 50000)); });
+	expectError("a function among the constants", () => {
+		engine.run(forged([(ScriptOpcode.Const, i64(0)), (ScriptOpcode.Call, 0), (ScriptOpcode.Return, 0)], constant = ScriptValue.ofFunc(0)));
+	});
+	expectError("a call with more arguments than a number has room for", () => { forged([(ScriptOpcode.Call, i64(I32_MAX) + 1)]).verify(); });
+}
+
+/// Each `try` that begins has a place in memory until it ends, and this code begins one after the other.
+@test void everyTryCounts() {
+	ScriptEngine engine = ScriptEngine(ScriptPermissions.strict(5000, 4, 20));
+	expectNoBudget("5000 of them", () => { engine.run(forged([(ScriptOpcode.PushTry, i64(0)), (ScriptOpcode.Jump, 0)], 1)); });
+}
+
+@test void theLocalsOfEveryCallCount() {
+	ScriptEngine engine = ScriptEngine(ScriptPermissions.strict(10000, 16, 20));
+	expectNoBudget("eleven calls with seven each", () => {
+		engine.eval("fn f(n) { let a=1; let b=2; let c=3; let d=4; let e=5; let g=6; if (n > 0) { return f(n - 1); } return a+b+c+d+e+g; } f(10)");
+	});
+}
+
+@test void thePartsOfATextCount() {
+	ScriptPermissions permissions = ScriptPermissions.strict(5000, 16, 20);
+	permissions.allowBuiltin("split");
+	ScriptEngine engine = ScriptEngine(permissions);
+	expectNoBudget("36 letters", () => { engine.eval("split(\"abcdefghijklmnopqrstuvwxyz0123456789\", \"\")"); });
+}
+
+/// A text of 4096 letters goes from one engine to another that has room for 16 things.
+@test void aTextFromAnotherEngineCounts() {
+	ScriptValue box = ScriptEngine().eval("let s = \"0123456789abcdef\"; for (let i = 0; i < 8; i += 1) { s = s + s; } [s]");
+	ScriptPermissions few = ScriptPermissions();
+	few.maxMemoryItems = 16;
+	ScriptEngine small = ScriptEngine(few);
+	expectNoBudget("the text", () => {
+		small.setGlobal("box", box);
+		small.eval("box[0]");
+	});
+}
+
+@test void aPartThatBeginsBehindTheEndIsEmpty() {
+	ScriptEngine engine = ScriptEngine();
+	Expect.equal(engine.eval("slice(\"abc\", 10)").toString(), "");
+	Expect.equal(engine.eval("str(slice([1, 2], 5))").toString(), "[]");
+}

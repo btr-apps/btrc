@@ -6,12 +6,10 @@
 from __future__ import annotations
 
 import base64
-import bisect
 import contextlib
 import gzip
 import hashlib
 import os
-import re
 import socket
 import ssl
 import struct
@@ -137,59 +135,6 @@ void main(Vector<string> args) {
 }
 """
 
-# The functions whose names begin with `wrong` use something that they have given to the client, or give what another object has.
-GIVEN = """import Library.Net.{HTTP, HTTPClient};
-
-void wrongChangesBody(HTTPClient client, string url) {
-	MemoryRange<u8> body = MemoryRange.allocate<u8>(8);
-	client.post(url, body);
-	body[0] = 1;
-}
-
-void wrongReadsBody(HTTPClient client, string url) {
-	MemoryRange<u8> body = MemoryRange.allocate<u8>(8);
-	client.post(url, body);
-	Console.print(f"{body.length} {body[0]}");
-}
-
-void wrongKeepsPartOfBody(HTTPClient client, string url) {
-	MemoryRange<u8> body = MemoryRange.allocate<u8>(8);
-	MemoryRange<u8> part = body.sliceTo(4);
-	client.post(url, body);
-	part[0] = 1;
-}
-
-void wrongChangesHeaders(HTTPClient client, string url) {
-	HTTPHeaders headers = HTTPHeaders();
-	client.get(url, headers);
-	headers.set("X-Later", "1");
-}
-
-void wrongSendsHeadersTwice(HTTPClient client, string url) {
-	HTTPHeaders headers = HTTPHeaders();
-	client.get(url, headers);
-	client.get(url, headers);
-}
-
-class Keeper {
-	public HTTPHeaders headers = HTTPHeaders();
-}
-
-void wrongSendsWhatAnotherHas(HTTPClient client, string url, Keeper keeper) {
-	client.get(url, keeper.headers);
-}
-
-void fineSendsCopies(HTTPClient client, string url, Keeper keeper) {
-	MemoryRange<u8> body = MemoryRange.allocate<u8>(8);
-	client.post(url, body.clone(), keeper.headers.clone());
-	client.post(url, body.clone(), keeper.headers.clone());
-	body[0] = 1;
-	keeper.headers.set("X-Later", "1");
-}
-
-void main() {}
-"""
-
 Serve = Callable[[Wire, int], None]
 
 
@@ -266,15 +211,6 @@ class TestClientConnections(LimitsTestCase):
         self.client.stdin.write(" ".join(map(str, words)) + "\n")
         self.client.stdin.flush()
         return self.client.stdout.readline().rstrip("\n")
-
-    def test_the_compiler_refuses_what_would_change_a_request_that_is_sent(self) -> None:
-        with self.assertRaises(AssertionError) as refused:
-            self.build("GivenProgram", GIVEN)
-        found, functions = refused.exception.args[0], re.split(r"\n(?=void )", GIVEN)
-        starts = [GIVEN[:GIVEN.index(each)].count("\n") + 1 for each in functions]
-        names = [re.match(r"void (\w+)", functions[bisect.bisect(starts, int(each.split(":")[1])) - 1])[1] for each in found]
-        self.assertEqual(names, re.findall(r"void (wrong\w+)", GIVEN), found)
-        self.assertTrue(all(" E0148:" in each for each in found), found)
 
     def test_a_connection_carries_one_request_after_the_other(self) -> None:
         def serve(wire: Wire, number: int) -> None:
