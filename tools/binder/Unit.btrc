@@ -55,12 +55,11 @@ class Unit {
 	/// The places of the headers that the C file of the binding includes. A declaration without a header stands in the C file itself.
 	Set<string> included = Set<string>();
 	bool hasOwn = false;
-	/// The headers of the manifest that the C file doesn't include, since they are Objective-C.
+	/// The headers of the manifest that the C file doesn't include, since they are Objective-C. A system's name is in angle brackets.
 	Set<string> objectiveC = Set<string>();
-	/// Where each header of the manifest is, a system's by its name in angle brackets.
-	Map<string, string> places = Map<string, string>();
 	/// A class's protocols, and its superclass at the end.
 	Map<string, Vector<string>> parents = Map<string, Vector<string>>();
+	/// The macros that the compiler has after the last header.
 	Set<string> macros = Set<string>();
 	/// The types and tags that only Objective-C headers declare, and the names of its classes and protocols.
 	Set<string> foreignTypes = Set<string>();
@@ -80,8 +79,7 @@ class Unit {
 
 	/// Whether a header of the manifest is Objective-C, which the C file of the binding doesn't include.
 	bool isObjectiveC(string name, bool isSystem) {
-		string? place = self.places[isSystem ? f"<{name}>" : name];
-		return place != null && self.objectiveC.has(place);
+		return self.objectiveC.has(isSystem ? f"<{name}>" : name);
 	}
 
 	/// Whether the C file of the binding has nothing from the header at `path`. Without headers nothing is known.
@@ -202,6 +200,8 @@ CTypeKind kindOf(string name) {
 			return CTypeKind.Signature;
 		case "type_alias":
 			return CTypeKind.Alias;
+		case "contract":
+			return CTypeKind.Contract;
 		default:
 			throw Refusal([f"no reader has a type of the kind '{name}'"]);
 	}

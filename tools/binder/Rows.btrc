@@ -438,7 +438,8 @@ struct Variant {
 }
 
 /// What a type is: another name of one, a type of functions, a struct, a union, a union that stands for a pointer, or an enum.
-enum CTypeKind { Alias, Signature, Struct, Union, PointerUnion, Enum }
+/// A contract is a class or an interface of Java or of the web.
+enum CTypeKind { Alias, Signature, Struct, Union, PointerUnion, Enum, Contract }
 
 class CType {
 	string name;
@@ -504,6 +505,8 @@ class CType {
 				return "ptr_union";
 			case CTypeKind.Enum:
 				return "choice_set";
+			case CTypeKind.Contract:
+				return "contract";
 		}
 	}
 

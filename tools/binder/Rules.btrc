@@ -169,6 +169,16 @@ class Rules {
 		}
 	}
 
+	/// Takes the macros that the compiler really has. The types of the `held` rows are then the ones in `then`.
+	void know(Vector<string> macros, Set<string> held) {
+		self.syntax["predefined"] = macros;
+		for name, type in self.types {
+			if (held.has(type["when"])) {
+				self.types[name] = type.with({"to": type["then"]});
+			}
+		}
+	}
+
 	bool isC { get => self.reader == "c"; }
 
 	bool isJava { get => self.reader == "java"; }

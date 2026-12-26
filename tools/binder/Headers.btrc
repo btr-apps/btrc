@@ -38,10 +38,25 @@ class Answer {
 	}
 }
 
-/// Adds what only the Objective-C headers declare. The C file includes none of these, so a declaration there has no path.
-void merge(Reader plain, Reader full, Answer answer) {
-	Declarations found = plain.found;
+/// What the headers of a request declare.
+class HeadersRead {
+	const Answer answer = Answer();
+	const Source source;
+	/// Null if lines include headers with words of Objective-C, which a text for C can't have.
+	Reader? plain = null;
+	/// What only the Objective-C headers have: functions that can't be called from another file, types and tags, and classes and protocols.
 	Vector<string> hidden = [];
+	Vector<string> foreignTypes = [];
+	Vector<string> classes = [];
+
+	HeadersRead(Source source) {
+		self.source = source;
+	}
+}
+
+/// Adds what only the Objective-C headers declare. The C file includes none of these, so a declaration there has no path.
+void merge(HeadersRead read, Declarations found, Reader full) {
+	Vector<string> hidden = read.hidden;
 	// A declaration in the C file can't make a definition visible that only its own file has. A known number can still be inlined.
 	for name in full.local {
 		if (found.functions.has(name)) {
@@ -64,7 +79,7 @@ void merge(Reader plain, Reader full, Answer answer) {
 	}
 	addConstants(found.constants, full.found.constants);
 	addConstants(found.sized, full.found.sized);
-	Vector<string> added = [];
+	Vector<string> added = read.foreignTypes;
 	addTypes(found.types, full.found.types, added);
 	addTypes(found.tags, full.found.tags, added);
 	Map<string, Vector<i64>>? stated = found.statements;
@@ -76,14 +91,8 @@ void merge(Reader plain, Reader full, Answer answer) {
 			}
 		}
 	}
-	Map<string, JSONValue> parents = {};
-	for name, each in full.found.parents {
-		parents[name] = JSONValue.Array(each.map((string parent) => JSONValue.Text(parent)));
-	}
-	answer.set("extends", JSONValue.Object(parents));
-	answer.texts("hidden", hidden);
-	answer.texts("objc_types", added);
-	answer.texts("classes", full.classes.toVector());
+	found.parents = full.found.parents;
+	read.classes = full.classes.toVector();
 }
 
 void addConstants(Map<string, Constant> here, Map<string, Constant> there) {
@@ -113,30 +122,52 @@ JSONValue includedIn(Source source) {
 	return JSONValue.Array(all);
 }
 
-/// The answer to a request for what the headers declare: its JSON, and then a part for each kind of declaration.
-public Vector<MemoryRange<u8>> declarations(JSONNode said, Vector<MemoryRange<u8>> texts) {
+/// Reads the text of the headers as C, and the one as Objective-C if there is one.
+HeadersRead readHeaders(JSONNode said, Vector<MemoryRange<u8>> texts) {
 	Names names = Names();
 	for role in said["syntax"].fields { // so these words have the lowest numbers, and a set of them is small
 		for word in role.value.items {
 			names.of(word.text);
 		}
 	}
-	Answer answer = Answer();
 	Vector<Source> sources = texts.map((MemoryRange<u8> text) => sourceOf(names, said, text));
 	Source source = sources[0];
-	answer.set("included", JSONValue.Array(sources.map((Source each) => includedIn(each))));
+	HeadersRead read = HeadersRead(source);
+	read.answer.set("included", JSONValue.Array(sources.map((Source each) => includedIn(each))));
 	if (said["divided"].boolean) {
 		Vector<i64> lines = source.linesWith(Convention(names, said, source.macros).tokens(["objc_interface", "objc_protocol", "objc_class_fwd"]));
 		if (!lines.isEmpty) {
-			answer.set("lines", JSONValue.Array(lines.map((i64 line) => JSONValue.Int(line))));
-			return [answer.toBytes()];
+			read.answer.set("lines", JSONValue.Array(lines.map((i64 line) => JSONValue.Int(line))));
+			return read;
 		}
 	}
 	Reader plain = readText(names, said, source);
 	if (texts.length > 1) {
-		merge(plain, readText(names, said, sources[1]), answer);
+		merge(read, plain.found, readText(names, said, sources[1]));
 	}
-	answer.texts("macros", source.macros.keys());
+	read.plain = plain;
+	return read;
+}
+
+/// The answer to a request for what the headers declare: its JSON, and then a part for each kind of declaration.
+public Vector<MemoryRange<u8>> declarations(JSONNode said, Vector<MemoryRange<u8>> texts) {
+	HeadersRead read = readHeaders(said, texts);
+	const Answer answer = read.answer;
+	const Reader? plain = read.plain;
+	if (plain == null) {
+		return [answer.toBytes()];
+	}
+	if (texts.length > 1) {
+		Map<string, JSONValue> parents = {};
+		for name, each in plain.found.parents {
+			parents[name] = JSONValue.Array(each.map((string parent) => JSONValue.Text(parent)));
+		}
+		answer.set("extends", JSONValue.Object(parents));
+		answer.texts("hidden", read.hidden);
+		answer.texts("objc_types", read.foreignTypes);
+		answer.texts("classes", read.classes);
+	}
+	answer.texts("macros", read.source.macros.keys());
 	answer.texts("held", plain.convention.held.toVector());
 	Declarations found = plain.found;
 	RowWriter functions = RowWriter();
@@ -169,7 +200,7 @@ public Vector<MemoryRange<u8>> declarations(JSONNode said, Vector<MemoryRange<u8
 		RowWriter rows = RowWriter();
 		for name, each in stated {
 			rows.begin(name);
-			rows.texts(each.map((i64 token) => names[token]));
+			rows.texts(each.map((i64 token) => plain.convention.names[token]));
 			rows.end();
 		}
 		parts.push(rows.toString().toBytes());

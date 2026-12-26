@@ -1,0 +1,245 @@
+//! Checks: what the C compiler has to agree with in a binding: the functions, numbers and constants as the binder has read them. What only
+//! an Objective-C header declares can't be included, so the C file declares it again.
+
+import Binder.{Bound, Constants, Language, Matching, Rows, Rules, Structs, Templates, Types, Unit, Values, Words};
+
+/// The roles that have a length beside them.
+bool isPaired(string role) {
+	return role == "buffer" || role == "text" || role == "utf16" || role == "inout_buffer" || role == "handle";
+}
+
+Vector<string> sortedOf(Set<string> names) {
+	Vector<string> made = names.toVector();
+	made.sort();
+	return made;
+}
+
+class Checks {
+	private const Matcher matcher;
+	private const Types types;
+	private const Language language;
+	private const Rules rules;
+	private const Unit unit;
+	private const BoundModule module;
+	/// The declarations of what the C file can't include, by their names.
+	private const Map<string, string> copies = {};
+
+	Checks(Matcher matcher) {
+		self.matcher = matcher;
+		self.types = matcher.types;
+		self.language = matcher.language;
+		self.rules = matcher.rules;
+		self.unit = matcher.unit;
+		self.module = matcher.module;
+	}
+
+	/// A type with the number that the binder saw in it. A check of a typedef against itself would miss a change in the C file.
+	private string checkedType(TypeName type) {
+		string word = self.rules.constWord;
+		if (self.unit.types.has(type.base) && type.tag.isEmpty && type.function == null && type.dimensions.isEmpty && !type.isMiddleConst) {
+			TypeName found = self.matcher.unfold(type);
+			bool isPlain = found.tag.isEmpty && found.function == null && found.dimensions.isEmpty;
+			if (self.rules.types.has(found.base) && found.pointers == type.pointers && isPlain) {
+				return found.declared(word);
+			}
+		}
+		return type.declared(word);
+	}
+
+	private void addFunctions(Set<string> symbols, Vector<string> blocks) {
+		for symbol in sortedOf(symbols) {
+			CFunction? function = self.unit.functions[symbol];
+			if (function == null) {
+				continue;
+			}
+			Vector<string> given = [];
+			bool isUnnamed = function.result.base.startsWith(ANONYMOUS);
+			for each in function.parameters {
+				given.push(self.checkedType(each.type));
+				isUnnamed = isUnnamed || each.type.base.startsWith(ANONYMOUS);
+			}
+			if (function.isVariadic) {
+				given.push(self.rules.word("varargs"));
+			}
+			refuse(isUnnamed, () => f"'{symbol}' has a type without a name, which no other C file can write");
+			string takes = quotable(string.join(given, ", "), "abi");
+			blocks.push(self.language.module("functionCheck", {
+				"symbol": symbol, "c_result": quotable(self.checkedType(function.result), "abi"), "c_types": takes.isEmpty ? self.language.empty : takes,
+			}));
+		}
+	}
+
+	/// The C for a type of an Objective-C header. `copies` get the structs that it needs.
+	private string inC(TypeName type) {
+		if (type.pointers > 0 || type.function != null) {
+			return self.rules.word("any_pointer");
+		}
+		CType? known = self.types.known(type.base, type.tag);
+		string name = withTag(type.base, type.tag, "");
+		if (known == null || !self.unit.foreignTypes.has(type.base)) {
+			return name;
+		}
+		TypeName? target = known.target;
+		if (known.kind == CTypeKind.Alias && target != null) {
+			return self.inC(target);
+		}
+		if (known.kind == CTypeKind.Enum) {
+			string under = self.types.typeOfEnum(known);
+			return self.inC(TypeName(under, under));
+		}
+		bool isOther = known.kind != CTypeKind.Struct;
+		for each in known.fields {
+			isOther = isOther || each.bits == -1 || each.name.isEmpty && each.bits == null;
+		}
+		refuse(isOther, () => f"'{name}' is declared in Objective-C, and is no structure that C can have too");
+		if (!self.copies.has(name)) {
+			string fields = "";
+			for each in known.fields {
+				string cType = self.inC(each.type);
+				i64? bits = each.bits;
+				string length = bits == null ? string.join(each.type.dimensions.map((i64 one) => f"[{one}]"), "") : f" : {bits}";
+				fields += self.language.module("recordCopyField", {"c_type": cType, "name": each.name, "length": length});
+			}
+			self.copies[name] = self.language.module(type.tag.isEmpty ? "recordCopy" : "recordCopyTag", {
+				"c_type": name, "guard": name.replace(" ", "_"), "fields": quotable(fields, "abi"), "limit": known.pack == 0 ? "" : f", {known.pack}",
+			});
+		}
+		return name;
+	}
+
+	private CFunction? headerOf(BoundFunction function) {
+		return self.unit.functions[function.key] || self.unit.functions[function.name];
+	}
+
+	/// Declares the functions and variables again that only Objective-C headers have, and gives the module's functions the types that C has
+	/// for theirs.
+	private void declareAgain() {
+		for bound in self.module.functions {
+			CFunction? function = bound.isNamed ? self.headerOf(bound) : null;
+			if (function == null || !self.unit.isOutsideC(function.path)) {
+				continue;
+			}
+			string result = self.passed(function.result);
+			Vector<string> given = function.parameters.map((Parameter each) => self.passed(each.type));
+			bound.cResult = result;
+			for each in bound.parameters {
+				each.cType = given[each.place];
+			}
+			string takes = quotable(string.join(given, ", "), "abi");
+			self.copies[function.name] = self.language.module("functionCopy", {
+				"symbol": function.name, "c_result": quotable(result, "abi"), "c_types": takes.isEmpty ? self.language.empty : takes,
+			});
+		}
+		for each in self.module.constants {
+			Constant? constant = self.unit.constants[each.symbol];
+			if (constant != null && constant.isVariable && self.unit.isOutsideC(constant.path)) {
+				TypeName type = tagged(constant.type, constant.tag);
+				type.base = baseOf(constant.type, self.rules.constWord);
+				type.pointers = countOf(constant.type, '*');
+				self.copies[each.symbol] = self.language.module("variableCopy", {"symbol": each.symbol, "c_type": quotable(self.inC(type), "abi")});
+			}
+		}
+	}
+
+	/// An array is given by its address.
+	private string passed(TypeName type) {
+		return type.arrayLength == null ? self.inC(type) : self.rules.word("any_pointer");
+	}
+
+	/// The structs of the module, with the names that C has for them, that only Objective-C headers declare.
+	private void declareStructs(Vector<string> structs) {
+		for each in structs {
+			string base = lastPart(each, " ");
+			if (self.unit.foreignTypes.has(base)) {
+				string word = partBefore(each, " ");
+				self.inC(tagged(base, self.rules.isWord(word, ["struct_kw", "union_kw"]) ? word : ""));
+			}
+		}
+	}
+
+	/// The number that the headers have for a type of C.
+	private string numberOf(string name) {
+		Row known = self.rules.type(name);
+		string raw = name;
+		while (!known["compat"].isEmpty) { // the header has another width than the convention, which allows that
+			CType? alias = self.unit.types[raw];
+			TypeName? target = alias == null ? null : alias.target;
+			if (target == null) {
+				break;
+			}
+			raw = target.raw;
+		}
+		known = self.rules.types[raw] || known;
+		string number = known["to"];
+		Range? limits = self.language.ranges[number];
+		if (limits == null) {
+			return "";
+		}
+		if (known["check"] == "nonNegative") {
+			for each, range in self.language.ranges {
+				if (!range.isSigned && range.high.size == limits.width) {
+					return each;
+				}
+			}
+		}
+		return number;
+	}
+
+	/// All checks of the module. `structs` are the names that C has for its structs.
+	Vector<string> text(Vector<string> structs) {
+		self.declareStructs(structs);
+		self.declareAgain();
+		Set<string> called = Set<string>();
+		for each in self.module.handles.values() {
+			called.add(each.retain);
+			called.add(each.release);
+		}
+		Set<string> cTypes = Set<string>();
+		for function in self.module.functions {
+			if (function.kind != "c_fn") {
+				continue;
+			}
+			if (!function.isMethod) {
+				called.add(function.name);
+			}
+			CFunction? known = self.headerOf(function);
+			for each in function.parameters {
+				if (each.role != "text") {
+					cTypes.add(each.cType);
+				}
+				if (each.lengthPlace >= 0 && isPaired(each.role)) {
+					cTypes.add(each.lengthCType.isEmpty && known != null ? known.parameters[each.lengthPlace].type.raw : each.lengthCType);
+				}
+			}
+			if (function.role != "text") {
+				cTypes.add(function.cResult);
+			}
+		}
+		Vector<string> blocks = self.copies.values();
+		self.addFunctions(called.differenceWith(setFrom(self.copies.keys())), blocks);
+		Set<string> names = Set<string>();
+		for each in cTypes.toVector() {
+			names.add(baseOf(each, self.rules.constWord));
+		}
+		for name in sortedOf(names) {
+			string number = self.numberOf(name);
+			if (!number.isEmpty) {
+				blocks.push(self.language.module("numberCheck", {"c_type": name, "type": number}));
+			}
+		}
+		for each in self.module.constants {
+			Constant? constant = self.copies.has(each.symbol) ? null : self.unit.constants[each.symbol];
+			if (constant == null) {
+				continue;
+			}
+			Whole? value = wholeIn(constant.value);
+			if (constant.isVariable) {
+				string cType = quotable(self.checkedType(tagged(constant.type, constant.tag)), "abi");
+				blocks.push(self.language.module("variableCheck", {"symbol": each.symbol, "c_type": cType}));
+			} else if (value != null) {
+				blocks.push(self.language.module("valueCheck", {"symbol": each.symbol, "value": numberInC(value, self.language)}));
+			}
+		}
+		return blocks;
+	}
+}

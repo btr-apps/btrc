@@ -107,9 +107,15 @@ class Closures {
 	void write(JSONNode entry, Vector<HandleClass> structs, Vector<ValueStruct> values) {
 		const BoundModule module = self.module;
 		self.nameClasses(entry, structs);
-		module.taken.unionWith(setFrom(module.functions.map((BoundFunction each) => each.safeName)));
-		module.taken.unionWith(setFrom(module.constants.map((BoundConstant each) => each.name)));
-		module.taken.unionWith(setFrom(module.enums.map((BoundEnum each) => each.name)));
+		for each in module.functions {
+			module.taken.add(each.safeName);
+		}
+		for each in module.constants {
+			module.taken.add(each.name);
+		}
+		for each in module.enums {
+			module.taken.add(each.name);
+		}
 		for name, handle in module.handles {
 			if (!handle.isSynthetic) {
 				module.taken.add(name);
