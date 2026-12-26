@@ -249,11 +249,7 @@ class CommandList {
 	/// Copies `bytes`, and returns the number that a command names them by.
 	i32 addPush(const MemoryRange<u8> bytes) {
 		i64 need = self.pushUsed + bytes.length;
-		if (need > self.pushBytes.length) {
-			MemoryRange<u8> grown = MemoryRange.allocate<u8>(Math.max(need, self.pushBytes.length * 2));
-			grown.copyRange(0, self.pushBytes, 0, self.pushUsed);
-			self.pushBytes = grown;
-		}
+		self.pushBytes = self.pushBytes.grown(need);
 		self.pushBytes.copyRange(self.pushUsed, bytes, 0, bytes.length);
 		self.pushes.push(PushPlace(self.pushUsed, bytes.length));
 		self.pushUsed = need;

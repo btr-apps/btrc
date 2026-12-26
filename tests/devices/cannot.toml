@@ -1,6 +1,7 @@
 # The Python tests that a device can't run, and why. `suite.py` reports them as "can't" with the reason, and calls it a failure
 # when one of them passes: then its line has to go. A reason that begins with "looks at this computer:" says that the
-# system could do it, but that the test doesn't look there. A test that has moved to tests/packages says there itself what it needs.
+# system could do it, but that the test doesn't look there. With `run = false` the test isn't even started, because it
+# passes there or not by chance. A test that has moved to tests/packages says there itself what it needs.
 
 [[cannot]]
 why = "iOS lets no app start another program"
@@ -20,14 +21,22 @@ tests = [
 	"tests.test_system_process.TestSystemProcess.test_a_deadline_ends_what_the_child_started",
 	"tests.test_system_process.TestSystemProcess.test_a_limit_after_the_child_has_ended",
 	"tests.test_system_process.TestSystemProcess.test_a_program_that_this_user_may_not_run_is_passed_over",
-	"tests.test_system_process.TestSystemProcess.test_control_c_ends_the_child_too",
+	"tests.test_system_process.TestSystemProcess.test_a_deadline_leaves_others_that_hold_the_output_alone",
 	"tests.test_system_process.TestSystemProcess.test_more_output_than_the_limit_is_an_error",
 	"tests.test_system_process.TestSystemProcess.test_programs_are_found_without_the_variable_path",
 ]
 
 [[cannot]]
-why = "looks at this computer: its signal reaches the command that starts the program, and not the program"
+why = "iOS lets no app start another program"
 on = ["iphone"]
+run = false
+tests = [
+	"tests.test_system_process.TestSystemProcess.test_control_c_ends_the_child_too",
+]
+
+[[cannot]]
+why = "looks at this computer: its signal reaches the command that starts the program, and not the program"
+on = ["iphone", "android", "android-10"]
 tests = [
 	"tests.test_system_process.TestSystemProcess.test_a_signal_does_not_shorten_a_sleep",
 ]
@@ -63,6 +72,13 @@ tests = [
 
 [[cannot]]
 why = "looks at this computer: at the C of a build for it, or at its C compiler"
+on = ["windows"]
+tests = [
+	"tests.test_core_bytes.Ranges.test_a_big_endian_processor_is_refused",
+]
+
+[[cannot]]
+why = "looks at this computer: at the C of a build for it, or at its C compiler"
 on = ["iphone", "android", "android-10", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
 	"tests.test_core_bytes.Ranges.test_a_big_endian_processor_is_refused",
@@ -82,15 +98,6 @@ why = "looks at this computer: at the C of a build for it, or at its C compiler"
 on = ["iphone", "android", "android-10", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
 	"tests.test_audio_threads.AudioThreadsTest.test_the_reader_gives_a_plan_back_with_its_only_reference",
-]
-
-[[cannot]]
-why = "looks at this computer: at the program's memory in its /proc"
-on = ["android", "android-10"]
-tests = [
-	"tests.test_crypto_memory.TestNoCompilerRemovesAWipe.test_a_wiped_key_is_gone",
-	"tests.test_crypto_memory.TestSecretsAreWiped.test_a_private_key_leaves_nothing",
-	"tests.test_crypto_memory.TestSecretsAreWiped.test_a_tls_connection_leaves_nothing",
 ]
 
 [[cannot]]
@@ -130,13 +137,11 @@ tests = [
 ]
 
 [[cannot]]
-why = "looks at this computer: connects from there to a port of the phone. tests/net has both sides on the phone"
+why = "looks at this computer: sends a datagram or a reset from there, which `adb` doesn't pass on. tests/net has both sides on the phone"
 on = ["android", "android-10"]
 tests = [
 	"tests.test_net_sockets.TestSockets.test_a_client_that_gave_up_does_not_end_the_listener",
 	"tests.test_net_sockets.TestSockets.test_a_datagram_says_when_it_was_cut",
-	"tests.test_stdlib_tls_interop.TestStdlibTls13Interop.test_an_openssl_client_with_p384_and_a_certificate_of_its_own",
-	"tests.test_crypto_pqc.TestPostQuantumCrypto.test_tls13_hybrid_x25519mlkem768_openssl_client",
 ]
 
 [[cannot]]
@@ -144,6 +149,67 @@ why = "looks at this computer: at its link-local addresses"
 on = ["android", "android-10"]
 tests = [
 	"tests.test_net_sockets.TestSockets.test_an_address_keeps_its_interface",
+]
+
+[[cannot]]
+why = "its Vulkan is older than 1.3"
+on = ["android-10"]
+tests = [
+	"tests.test_stdlib_cpu_stages.CpuStages.test_the_gpu_draws_the_same",
+]
+
+[[cannot]]
+why = "looks at this computer: at a terminal of it"
+on = ["android", "android-10"]
+tests = [
+	"tests.test_system_process.TestSystemProcess.test_a_child_reads_from_the_terminal",
+	"tests.test_system_process.TestSystemProcess.test_control_c_ends_the_child_too",
+]
+
+[[cannot]]
+why = "looks at this computer: starts its Python or a copy of its `sleep`"
+on = ["android", "android-10"]
+tests = [
+	"tests.test_system_process.TestSystemProcess.test_a_deadline_does_not_wait_for_a_neighbour_that_cannot_be_read",
+	"tests.test_system_process.TestSystemProcess.test_a_deadline_ends_a_program_whose_first_thread_has_ended",
+	"tests.test_system_process.TestSystemProcess.test_a_deadline_leaves_others_that_hold_the_output_alone",
+]
+
+[[cannot]]
+why = "looks at this computer: at a file while the program runs, and a phone gives files back at the end"
+on = ["android", "android-10"]
+tests = [
+	"tests.test_system_process.TestSystemProcess.test_a_deadline_ends_processes_that_keep_handing_over",
+]
+
+[[cannot]]
+why = "looks at this computer: at a folder that it may not read, so that it isn't copied to the phone"
+on = ["android", "android-10"]
+tests = [
+	"tests.test_system_process.TestSystemProcess.test_a_folder_that_may_be_written_but_not_read_takes_a_copy",
+]
+
+[[cannot]]
+why = "no file there can be longer than what a program can address"
+on = ["android", "android-10"]
+tests = [
+	"tests.test_system_process.TestSystemProcess.test_a_file_that_is_too_large_to_map_says_so",
+]
+
+[[cannot]]
+why = "looks at this computer: with `strace` at the command that starts the program"
+on = ["android", "android-10"]
+tests = [
+	"tests.test_system_process.TestSystemProcess.test_a_folder_that_cannot_be_read_to_its_end_is_an_error",
+	"tests.test_system_process.TestSystemProcess.test_a_long_sleep_is_one_call",
+	"tests.test_system_process.TestSystemProcess.test_a_run_on_a_linux_without_process_descriptors",
+]
+
+[[cannot]]
+why = "looks at this computer: what it says of signals holds for the command that starts the program, and not for the program"
+on = ["android", "android-10"]
+tests = [
+	"tests.test_system_process.TestSystemProcess.test_a_program_that_ignores_its_children_gets_no_wrong_code",
 ]
 
 [[cannot]]
@@ -185,7 +251,9 @@ tests = [
 	"setUpClass (tests.test_net_trust.TestTrust)",
 	"setUpClass (tests.test_stdlib_tls_records.TestRecordPath)",
 	"tests.test_crypto_answers.TestBrokenRandomSource.test_nothing_goes_on_without_random_numbers",
-	"tests.test_crypto_pqc.TestPostQuantumCrypto.test_tls13_hybrid_x25519mlkem768_openssl_and_hrr",
+	"tests.test_crypto_pqc.TestPostQuantumCrypto.test_tls13_hybrid_x25519mlkem768_after_a_second_hello",
+	"tests.test_crypto_pqc.TestPostQuantumCrypto.test_tls13_hybrid_x25519mlkem768_openssl_client",
+	"tests.test_crypto_pqc.TestPostQuantumCrypto.test_tls13_hybrid_x25519mlkem768_openssl_server",
 	"tests.test_net_limits.TestInsideSpawn.test_channel",
 	"tests.test_net_limits.TestInsideSpawn.test_http",
 	"tests.test_net_limits.TestInsideSpawn.test_tcp",
@@ -195,7 +263,8 @@ tests = [
 	"tests.test_net_limits.TestWriteDeadline.test_tcp_write_to_a_slow_peer_has_one_deadline",
 	"tests.test_net_limits.TestWriteDeadline.test_tls_write_to_a_peer_that_never_reads",
 	"tests.test_net_limits.TestWriteDeadline.test_tls_write_to_a_slow_peer_has_one_deadline",
-	"tests.test_stdlib_system_net.TestLibraryNet.test_live_tcp_udp_unix_loopback_and_dns",
+	"tests.test_stdlib_system_net.TestLibraryNet.test_live_tcp_udp_loopback_and_dns",
+	"tests.test_stdlib_system_net.TestLibraryNet.test_live_unix_loopback",
 	"tests.test_stdlib_tls.TestStdlibTls13.test_adversarial_memory_transport_tls_and_http_framing",
 	"tests.test_stdlib_tls.TestStdlibTls13.test_closes_obligations_and_cross_target_check_only",
 	"tests.test_stdlib_tls.TestStdlibTls13.test_hello_retry_request_key_share_rules",
@@ -207,11 +276,10 @@ tests = [
 ]
 
 [[cannot]]
-why = "a browser lets a page read the answers only of servers that allow it, which the servers of these tests don't"
+why = "a browser follows redirects, checks certificates and ends uploads itself, which these tests decide or look at. test_web_page has what a page can do"
 on = ["chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
 	"tests.test_net_http.TestHttp.test_a_redirect_out_of_https_is_refused",
-	"tests.test_net_http.TestHttp.test_one_limit_holds_for_the_whole_request",
 	"tests.test_net_http.TestHttp.test_redirects_to_another_server",
 	"tests.test_net_http.TestHttp.test_redirects_to_the_same_server",
 	"tests.test_net_uploads.TestUploads.test_a_refusal_ends_the_upload",
@@ -297,4 +365,11 @@ why = "btrc has no WebGPU backend yet, so a page has only the software device"
 on = ["chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
 	"tests.test_stdlib_cpu_stages.CpuStages.test_the_gpu_draws_the_same",
+]
+
+[[cannot]]
+why = "looks at this computer: at its clock"
+on = ["android", "android-10"]
+tests = [
+	"tests.test_system_process.TestSystemProcess.test_the_clock_stands_still_while_the_machine_sleeps",
 ]

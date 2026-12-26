@@ -55,10 +55,6 @@ i32 pixelEdge(f64 edge) {
 	return i32(Math.clamp(edge, 0.0, FARTHEST_PIXEL));
 }
 
-bool isFinite32(f32 x) {
-	return Math.isFinite(f64(x));
-}
-
 /// The error for a resource that a command can't take: none, or one at a slot or an offset below 0.
 InvalidArgumentError wrongBinding(string command, bool isNone, i32 slot, i64 offset = 0) {
 	if (isNone) {
@@ -399,7 +395,7 @@ public class GPUCommandEncoder {
 		f32 width = f32(area.width);
 		f32 height = f32(area.height);
 		// A number that is none fails each comparison.
-		if (!isFinite32(x) || !isFinite32(y) || !isFinite32(width) || !isFinite32(height) || !(width > 0.0) || !(height > 0.0)) {
+		if (!Math.isFinite(x) || !Math.isFinite(y) || !Math.isFinite(width) || !Math.isFinite(height) || !(width > 0.0) || !(height > 0.0)) {
 			throw InvalidArgumentError(f"setViewport got {area.width}x{area.height} at ({area.x}, {area.y}): the sides are finite and above 0");
 		}
 		if (!(minDepth >= 0.0 && minDepth <= 1.0 && maxDepth >= 0.0 && maxDepth <= 1.0)) {
@@ -439,7 +435,7 @@ public class GPUCommandEncoder {
 	/// one.
 	public void setDepthBias(DepthBias bias) {
 		self.requireRender("setDepthBias");
-		if (!isFinite32(bias.amount) || !isFinite32(bias.slopeScale) || !isFinite32(bias.clamp)) {
+		if (!Math.isFinite(bias.amount) || !Math.isFinite(bias.slopeScale) || !Math.isFinite(bias.clamp)) {
 			throw InvalidArgumentError(f"setDepthBias got {bias.amount}, {bias.slopeScale} and {bias.clamp}, and it needs finite numbers");
 		}
 		self.list.commands.push(GPUCommand.SetDepthBias(bias));

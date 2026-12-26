@@ -16,6 +16,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -46,19 +47,25 @@ LOOK = """look() {{
 """
 RUN = LOOK + """umask 022
 mkdir -p {0}/room/{1} && cd {0}/room/{1} || exit 125
-while sleep 0.05; do look; done > /dev/null 2>&1 < /dev/null &
-looking=$!
+while [ -e {0}/command ] && sleep 0.05; do look; done > /dev/null 2>&1 < /dev/null &
 sh {0}/command
 status=$?
-kill $looking 2> /dev/null
+rm -f {0}/command
 exit $status"""
 # Lets the phone's firewall lead a connection to 127.0.0.1 to this computer, which the emulator has at 10.0.2.2. The phone hands out port
-# numbers of its own that this computer doesn't, so that no program there gets one that leads here.
+# numbers of its own that this computer doesn't, so that no program there gets one that leads here. And it doesn't ask the emulator for
+# the hardware address of 10.0.2.2, which is always the same: a busy emulator answers late, and then there is "no route to host".
 REACHING = """echo 1 > /proc/sys/net/ipv4/conf/all/route_localnet
+ip -4 -o addr | grep -F ' 10.0.2.' | while read number card rest; do ip neigh replace 10.0.2.2 lladdr 52:55:0a:00:02:02 nud permanent dev $card; done
 echo 10000 32000 > /proc/sys/net/ipv4/ip_local_port_range
 back="POSTROUTING -s 127.0.0.1 -d 10.0.2.2 -j MASQUERADE"
 iptables -w 60 -t nat -C $back 2> /dev/null || iptables -w 60 -t nat -A $back
 """
+# Lets the kernel note who sends SIGTERM to whom.
+NOTING = """cd /sys/kernel/tracing 2> /dev/null && [ -e events ] || cd /sys/kernel/debug/tracing || exit 0
+echo 'sig == 15' > events/signal/signal_generate/filter
+echo 1 > events/signal/signal_generate/enable
+echo 1 > tracing_on"""
 # Starts the app {0} with the activity {1} and the extras {2}, and waits until its process has ended. The property makes the
 # system start the process with a script, which goes to the folder and takes a file for the output. The files get the owner
 # and the label of the app's own folder. What the app ended with stands in the log of Zygote, which starts all apps: there
@@ -217,9 +224,12 @@ class Emulator(Device):
         for setting in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale"):
             self.adb("shell", "settings", "put", "global", setting, 0)
         self.adb("shell", "svc power stayon true; wm dismiss-keyguard")
+        self.adb("shell", f"su 0 sh -c {shlex.quote(NOTING)}")
 
     def stop(self) -> None:
-        self.adb("emu", "kill")
+        process = self.home / f"{self.name}.pid"  # `adb emu kill` needs a password from the home folder, which another emulator may have changed
+        if self.booting(process):
+            os.kill(int(process.read_text()), signal.SIGTERM)
 
     def built(self, package: Path) -> Path:
         return package if package.suffix == ".apk" else super().built(package)
@@ -277,7 +287,7 @@ class Emulator(Device):
         for each in self.adb("shell", "ls", "/data/local/tmp").split():
             if (made := re.fullmatch(r"btrc-(\d+)-\w+", each)) and not Path(f"/proc/{made[1]}").exists():
                 self.adb("shell", f"pkill -KILL -f /data/local/tmp/{each}", check=False)  # which ends its own shell too
-                self.adb("shell", "rm", "-rf", f"/data/local/tmp/{each}")
+                self.adb("shell", "rm", "-rf", f"/data/local/tmp/{each}", check=False)
 
     def app(self, apk: Path, arguments: list[str], timeout: float, there: str, streams: Streams) -> int:
         """Installs an app, runs it until its process ends, and takes it off again."""
@@ -294,6 +304,48 @@ class Emulator(Device):
         finally:
             self.adb("uninstall", name, check=False)
 
+    def threads(self, process: str) -> str:
+        """Where the threads of a program are, and which processes there are for it."""
+        return self.adb("shell", f"for p in $(pgrep -f '^{process}(/program|$)'); do su 0 debuggerd -b $p; done; "
+                                 f"ps -A -o PID,PPID,ETIME,STAT,WCHAN,ARGS | grep -F {process} | cut -c1-300", check=False)
+
+    def memory(self, number: int) -> bytes:
+        said = self.adb("shell", f"for p in $(pgrep -f '^/data/local/tmp/btrc-{number}-[^/]*/program'); do echo $p; su 0 cat /proc/$p/maps; done")
+        process, *lines = said.splitlines()
+        reads = []
+        for line in lines:  # Android's shell counts with 32 bits, so that the numbers of the pages are made here
+            place, mode = line.split()[:2]
+            start, end = (int(address, 16) >> 12 for address in place.split("-"))
+            if mode.startswith("rw"):
+                reads.append(f"dd if=/proc/{process}/mem bs=4096 skip={start} count={end - start} 2> /dev/null")
+        with subprocess.Popen([self.parts["platform-tools"] / "adb", "-s", f"emulator-{self.port}", "shell", "-T", "su 0 sh"], env=self.variables,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE) as shell:
+            return shell.communicate("\n".join(reads).encode(), BUSY)[0]
+
+    @contextlib.contextmanager
+    def reached(self, there: str):
+        ports = set()
+
+        def look() -> None:
+            said = self.adb("shell", f"for p in $(pgrep -f '^{there}/program'); do su 0 ls -l /proc/$p/fd; done; su 0 cat /proc/net/tcp /proc/net/tcp6",
+                            check=False)
+            own = set(re.findall(r"socket:\[(\d+)\]", said))
+            for line in map(str.split, said.splitlines()):
+                if len(line) > 9 and line[3] == "0A" and line[9] in own and (port := int(line[1].rpartition(":")[2], 16)) not in ports:
+                    print(self.adb("forward", "--no-rebind", f"tcp:{port}", f"tcp:{port}", check=False), end="", file=sys.stderr)
+                    ports.add(port)
+
+        try:
+            yield look
+        finally:
+            for port in ports:
+                self.adb("forward", "--remove", f"tcp:{port}", check=False)
+
+    def senders(self) -> str:
+        """Who sent SIGTERM last, and which processes the system itself has ended."""
+        noted = "cat /sys/kernel/tracing/trace /sys/kernel/debug/tracing/trace 2> /dev/null | grep sig=15 | tail -n 20; cut -d ' ' -f 1 /proc/uptime"
+        return self.adb("shell", f"su 0 sh -c {shlex.quote(noted)}; logcat -d -v time | grep -iE 'lmkd|lowmemorykiller|killing' | tail -n 20", check=False)
+
     def shell(self, command: str, timeout: float, process: str, streams: Streams) -> int:
         """Runs a command on the phone. When the time is over, it ends each process with `process` in its command line, and says where the
         threads of the program were."""
@@ -301,7 +353,7 @@ class Emulator(Device):
             try:
                 return shell.wait(timeout)
             except subprocess.TimeoutExpired:
-                threads = self.adb("shell", f"for p in $(pgrep -f '^{process}(/program|$)'); do su 0 debuggerd -b $p; done", check=False)
+                threads = self.threads(process)
                 self.adb("shell", f"su 0 cat /data/data/{process}/output 2> /dev/null; su 0 pkill -KILL -f {process}", check=False)
                 shell.kill()
                 raise TimeoutError(f"Its threads were here:\n{threads}\nIt wrote:") from None

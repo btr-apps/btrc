@@ -3,7 +3,7 @@
 
 import Library.Core.Memory.Runtime;
 import Library.System.{Directory, Env, Path, Process, TargetOS};
-import SystemChecks.{Checks, Child, ClockChecks, FileChecks, FileLimitChecks, ProcessChecks, ReplaceChecks, WindowsChecks};
+import SystemChecks.{Checks, Child, ClockChecks, FileChecks, FileLimitChecks, OtherChecks, ProcessChecks, ReplaceChecks, SignalChecks, VersionChecks, WindowsChecks};
 
 i32 main() {
 	Vector<string> args = Runtime.args();
@@ -20,6 +20,7 @@ i32 main() {
 	};
 	try {
 		checkClocks(check);
+		checkVersions(check);
 		checkFiles(check, room("files"));
 		checkFileLimits(check, room("limits"));
 		checkReplacing(check, own, room("replacing"));
@@ -27,6 +28,8 @@ i32 main() {
 			Console.print("NOT TESTED: child processes: iOS lets no app start another program");
 		} else {
 			checkProcesses(check, own, room("processes"));
+			checkOthers(check, own);
+			checkSignals(check, own);
 		}
 		if (hostPathStyle() == PathStyle.Windows) {
 			checkWindows(check, own, room("windows"));

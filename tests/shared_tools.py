@@ -6,10 +6,13 @@ never write it.
 """
 
 import atexit
+import contextlib
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
+from collections.abc import Iterator
 from pathlib import Path
 from unittest import mock
 
@@ -17,6 +20,37 @@ if "BTRC_TOOL_STORE" not in os.environ:
     STORE = tempfile.TemporaryDirectory(prefix="btrc-tools-", ignore_cleanup_errors=True)
     atexit.register(STORE.cleanup)
     os.environ["BTRC_TOOL_STORE"] = STORE.name
+
+# A sanitizer ends a program that asks for more memory than there is, unless this has it answer as the system does.
+for name in ("ASAN_OPTIONS", "TSAN_OPTIONS"):
+    os.environ[name] = f"allocator_may_return_null=1:{os.environ.get(name, '')}"
+
+
+def for_one_line(arguments: list[str], together: int = 1) -> Iterator[list[str]]:
+    """The arguments in parts that each fit into one command line, which has at most 32767 characters on Windows. `together` neighbours
+    stay in one part."""
+    part, length = [], 0
+    for at in range(0, len(arguments), together):
+        next_ones = arguments[at:at + together]
+        size = sum(len(subprocess.list2cmdline([each])) + 1 for each in next_ones)
+        if part and length + size > 32000:  # the program's own path is in the line too
+            yield part
+            part, length = [], 0
+        part, length = part + next_ones, length + size
+    yield part
+
+
+def memory_of(process: subprocess.Popen) -> bytes:
+    """What a program on Linux has in the memory that it can write. tests/devices/suite.py reads it on the phone instead."""
+    held = b""
+    with open(f"/proc/{process.pid}/mem", "rb") as opened:
+        for line in Path(f"/proc/{process.pid}/maps").read_text().splitlines():
+            start, end = (int(address, 16) for address in line.split()[0].split("-"))
+            if "rw" in line.split()[1]:
+                opened.seek(start)
+                with contextlib.suppress(OSError):
+                    held += opened.read(end - start)
+    return held
 
 
 def own_store(test: unittest.TestCase) -> None:
@@ -30,15 +64,45 @@ def own_store(test: unittest.TestCase) -> None:
 def thread_sanitizer(test: unittest.TestCase, folder: Path):
     """Inside of `with`, builds have ThreadSanitizer. It writes a compiler for that in `folder`, and skips the test if none
     here makes a program that runs with it."""
+    return _sanitizer(test, folder, "thread")
+
+
+def address_sanitizer(test: unittest.TestCase, folder: Path):
+    """The same with AddressSanitizer."""
+    return _sanitizer(test, folder, "address")
+
+
+def _sanitizer(test: unittest.TestCase, folder: Path, kind: str):
     source, probe = folder / "probe.c", folder / "probe"
     source.write_text("int main(void) { return 0; }\n")
-    # Apple's own compiler looks for its SDK in these variables, which the development shell points elsewhere.
-    for number, compiler in enumerate(("cc", "clang", "env -u DEVELOPER_DIR -u SDKROOT /usr/bin/clang")):
-        wrapper = folder / f"tsan-{number}"
-        # With ThreadSanitizer, gcc no longer sees that the end of `JSONTape.toValue` can't be reached.
-        wrapper.write_text(f'#!/bin/sh\nexec {compiler} -fsanitize=thread -g "$@" -Wno-error=return-type\n')
+    # Apple's own compiler looks for its SDK in these variables, which the development shell points elsewhere. It comes first,
+    # since on macOS 27 a program with another one's sanitizer crashes or hangs before its `main`.
+    compilers = ("env -u DEVELOPER_DIR -u SDKROOT /usr/bin/clang",) if sys.platform == "darwin" else ()
+    for number, compiler in enumerate((*compilers, "cc", "clang")):
+        wrapper = folder / f"{kind}-sanitizer-{number}"
+        # With a sanitizer, gcc no longer sees that the end of `JSONTape.toValue` can't be reached.
+        wrapper.write_text(f'#!/bin/sh\nexec {compiler} -fsanitize={kind} -g "$@" -Wno-error=return-type\n')
         wrapper.chmod(0o755)
-        if not subprocess.run([wrapper, source, "-o", probe], capture_output=True).returncode and (
-                not subprocess.run([probe], capture_output=True).returncode):
+        if not subprocess.run([wrapper, source, "-o", probe], capture_output=True).returncode and _runs(probe):
             return mock.patch.dict(os.environ, BTRC_CC=str(wrapper))
-    test.skipTest("no compiler here makes a program that runs with ThreadSanitizer")
+    test.skipTest(f"no compiler here makes a program that runs with -fsanitize={kind}")
+
+
+def _runs(probe: Path) -> bool:
+    try:
+        return not subprocess.run([probe], capture_output=True, timeout=60).returncode
+    except subprocess.TimeoutExpired:
+        return False
+
+
+def without_sanitizer(reason: str) -> None:
+    """Skips a test, or a class in its setUpClass, that fails because of the sanitizer alone, if the compiler that BTRC_CC
+    names adds one for addresses or threads."""
+    compiler = os.environ.get("BTRC_CC")
+    if not compiler:
+        return
+    names = " || ".join(f"defined(__SANITIZE_{name.upper()}__) || __has_feature({name}_sanitizer)" for name in ("address", "thread"))
+    asked = f"#ifndef __has_feature\n#define __has_feature(name) 0\n#endif\n#if {names}\nsanitized\n#endif\n"
+    said = subprocess.run([compiler, "-E", "-x", "c", "-"], input=asked, capture_output=True, text=True).stdout
+    if "sanitized" in said.splitlines():
+        raise unittest.SkipTest(f"a sanitizer is on: {reason}")

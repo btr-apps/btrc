@@ -14,7 +14,7 @@
 import Library.Core.Collections.Handle;
 import Library.GPU.Device;
 import Library.Game.Collider;
-import Library.Geometry.{Bounds, Quaternion, Transform, Vectors};
+import Library.Geometry.{Bounds, Quaternion, Transform};
 
 /// What an entity has, as bits of `Scene.componentMaskAt`.
 public const u32 COMP_TRANSFORM = 1;
@@ -349,21 +349,17 @@ public class Scene {
 	/// with the same room, none gives any back, and `masks` grows last: when it has room, all have.
 	private void makeRoom() {
 		// There can be more slots than rows, because a slot that was used too often rests.
-		if (self.rows.length == self.rows.capacity) {
-			self.rows.reserve(Math.max(8, self.rows.length * 2));
-		}
-		i64 count = self.handles.length;
-		if (count < self.masks.capacity) {
+		self.rows.makeRoom();
+		if (self.masks.length < self.masks.capacity) {
 			return;
 		}
-		i64 room = Math.max(8, count * 2);
-		self.handles.reserve(room);
-		self.entities.reserve(room);
-		self.transforms.reserve(room);
-		self.bounds.reserve(room);
-		self.velocities.reserve(room);
-		self.layerMasks.reserve(room);
-		self.masks.reserve(room);
+		self.handles.makeRoom();
+		self.entities.makeRoom();
+		self.transforms.makeRoom();
+		self.bounds.makeRoom();
+		self.velocities.makeRoom();
+		self.layerMasks.makeRoom();
+		self.masks.makeRoom();
 	}
 
 	/// A new entity in the last row, inside of `parent` if there is one. More than 256 inside each other are a `StateError`.
@@ -453,7 +449,7 @@ public class Scene {
 	/// Moves `id` to `pos` inside of its parent.
 	public void setPosition(Handle<Entity> id, f32x3 pos) {
 		i64 row = self.requireRow(id);
-		if (!isFiniteVec3(pos)) {
+		if (!Math.isFiniteVec3(pos)) {
 			throw InvalidArgumentError("Scene.setPosition requires finite coordinates");
 		}
 		self.transforms[row].position = pos;
@@ -469,7 +465,7 @@ public class Scene {
 	/// Gives `id` a scale inside of its parent.
 	public void setScale(Handle<Entity> id, f32x3 scale) {
 		i64 row = self.requireRow(id);
-		if (!isFiniteVec3(scale)) {
+		if (!Math.isFiniteVec3(scale)) {
 			throw InvalidArgumentError("Scene.setScale requires finite coordinates");
 		}
 		self.transforms[row].scale = scale;
@@ -538,7 +534,7 @@ public class Scene {
 	/// Says how far `id` moves in a second, inside of its parent. `integrateVelocities` moves it.
 	public void setVelocity(Handle<Entity> id, f32x3 velocity) {
 		i64 row = self.requireRow(id);
-		if (!isFiniteVec3(velocity)) {
+		if (!Math.isFiniteVec3(velocity)) {
 			throw InvalidArgumentError("Scene.setVelocity requires finite coordinates");
 		}
 		self.velocities[row] = velocity;
@@ -612,7 +608,7 @@ public class Scene {
 
 	/// Moves every entity that has a velocity by what it moves in `dtSec` seconds. A time that isn't above 0 moves nothing.
 	@realtime public void integrateVelocities(f32 dtSec) {
-		if (!Math.isFinite(f64(dtSec)) || dtSec <= 0.0) {
+		if (!Math.isFinite(dtSec) || dtSec <= 0.0) {
 			return;
 		}
 		Vector<u32> masks = self.masks;

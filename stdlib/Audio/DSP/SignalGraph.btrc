@@ -179,7 +179,7 @@ public class SignalGraph implements ISignalRouting {
 
 	/// Adds a deterministic sine-wave oscillator node and returns its generational node handle.
 	public Handle<SignalNode> addSineOsc(f64 freqHz, f32 amplitude = 0.5) {
-		if (!Math.isFinite(freqHz) || !Math.isFinite(f64(amplitude))) {
+		if (!Math.isFinite(freqHz) || !Math.isFinite(amplitude)) {
 			throw InvalidArgumentError("SignalGraph.addSineOsc: freqHz and amplitude must be finite");
 		}
 		SignalNode node = SignalNode(SignalNodeKind.SineOsc);
@@ -221,7 +221,7 @@ public class SignalGraph implements ISignalRouting {
 
 	/// Adds a summing mixer bus node with master `gain` and returns its generational node handle.
 	public Handle<SignalNode> addMixer(f32 gain = 1.0) {
-		if (!Math.isFinite(f64(gain))) {
+		if (!Math.isFinite(gain)) {
 			throw InvalidArgumentError("SignalGraph.addMixer: gain must be finite");
 		}
 		return self.insertNode(SignalNode(SignalNodeKind.Mixer, gain));
@@ -237,7 +237,7 @@ public class SignalGraph implements ISignalRouting {
 	/// Sets the linear gain of a live `Mixer` node. A playing graph uses it from the next block on.
 	public bool setMixerGain(Handle<SignalNode> nodeHandle, f32 gain) {
 		SignalNode? node = self.nodeTable[nodeHandle];
-		if (!Math.isFinite(f64(gain)) || node == null || node.kind != SignalNodeKind.Mixer) {
+		if (!Math.isFinite(gain) || node == null || node.kind != SignalNodeKind.Mixer) {
 			return false;
 		}
 		node.gain.set(gain);
@@ -262,12 +262,9 @@ public class SignalGraph implements ISignalRouting {
 		if (removed == null) {
 			return false;
 		}
-		for (i64 i = self.nodes.length - 1; i >= 0; i -= 1) {
-			if (self.nodes[i] === removed) {
-				self.nodes.removeAt(i);
-			} else {
-				self.dropInputs(self.nodes[i], nodeHandle);
-			}
+		self.nodes.removeWhere((node) => node === removed);
+		for node in self.nodes {
+			self.dropInputs(node, nodeHandle);
 		}
 		self.edgeTotal -= removed.inputs.length;
 		self.edits += 1;
@@ -280,7 +277,7 @@ public class SignalGraph implements ISignalRouting {
 	/// Connects `fromNode` -> `toNode` with finite edge `gain`. Rejects stale handles (`InvalidArgumentError`)
 	/// and cycles (`StateError`).
 	public void connect(Handle<SignalNode> fromNode, Handle<SignalNode> toNode, f32 gain = 1.0) {
-		if (!Math.isFinite(f64(gain))) {
+		if (!Math.isFinite(gain)) {
 			throw InvalidArgumentError("SignalGraph.connect: edge gain must be finite");
 		}
 		SignalNode? source = self.nodeTable[fromNode];
@@ -330,13 +327,7 @@ public class SignalGraph implements ISignalRouting {
 	}
 
 	private bool dropInputs(SignalNode node, Handle<SignalNode> fromNode) {
-		i64 before = node.inputs.length;
-		for (i64 i = before - 1; i >= 0; i -= 1) {
-			if (node.inputs[i].source.handle == fromNode) {
-				node.inputs.removeAt(i);
-			}
-		}
-		i64 dropped = before - node.inputs.length;
+		i64 dropped = node.inputs.removeWhere((input) => input.source.handle == fromNode);
 		if (dropped > 0) {
 			self.edgeTotal -= dropped;
 			self.edits += 1;

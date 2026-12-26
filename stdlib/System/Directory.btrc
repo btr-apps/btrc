@@ -116,7 +116,7 @@ public class Directory {
 	/// What `list` returns. Without `followLink` it throws `NotDirectory` for a link to a folder.
 	static Vector<DirEntry> listSorted(string path, bool followLink) {
 		Vector<DirEntry> entries = platformListDirectory(path, followLink);
-		entries.sortBy((a, b) => a.name < b.name ? -1 : (b.name < a.name ? 1 : 0));
+		entries.sortByKey((entry) => entry.name);
 		return entries;
 	}
 
@@ -201,8 +201,8 @@ public class Directory {
 	}
 
 	/// The folder for temporary files, without a separator at the end: what `TMPDIR`, `TEMP` or `TMP` names, or else `/tmp`, and
-	/// on Windows what `GetTempPathW` says. Android has no such folder for every program, so without one of the variables it throws:
-	/// an app sets `TMPDIR` to its own cache folder, `Context.getCacheDir()`.
+	/// on Windows what `GetTempPathW` says. Android has no such folder for every program. In an app this is the app's own cache folder,
+	/// and a program that a shell started gets the one that the shell names. If none is named there, this throws `ErrorKind.NotFound`.
 	public static string tempDir() {
 		return Path.trimTrailingSeps(platformTempDirectory(), hostPathStyle());
 	}

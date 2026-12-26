@@ -4,17 +4,51 @@ output and a file.
     nix develop -c env PYTHONPATH=.:tests:engine/python python3 -B -m unittest tests.test_devices
 """
 
+import os
+import signal
+import subprocess
+import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from tests.devices import DEVICES, Missing, available, device, run_on
+from tests.devices import DEVICES, Missing, available, device, run_on, suite
 
 HERE = Path(__file__).parent / "devices"
 PROGRAM, RANDOM = HERE / "program", HERE / "random"
 
 
+# Each prints the number of a process that it started, or that this one started, and waits.
+CHILD = """import subprocess, time
+from tests.devices import suite
+suite.end_with_runner()
+print(subprocess.Popen(["sleep", "90"]).pid, flush=True)
+time.sleep(90)
+"""
+RUNNER = f"import sys, time; from tests.devices import suite; suite.child([sys.executable, '-c', {CHILD!r}]); time.sleep(90)"
+STORE = """import os, time, shared_store
+from concurrent.futures import ProcessPoolExecutor
+if __name__ == "__main__":
+    print(ProcessPoolExecutor(2, initializer=shared_store.leave_with_parent).submit(os.getpid).result(), flush=True)
+    time.sleep(90)
+"""
+
+
 class TestDevices(unittest.TestCase):
+    def test_a_runner_that_is_killed_leaves_nothing_behind(self):
+        for name, script in (("a class of tests", RUNNER), ("a worker that fills the store", STORE)):
+            with self.subTest(name), subprocess.Popen(
+                    [sys.executable, "-c", script], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True) as runner:
+                number = runner.stdout.readline().strip()
+                self.assertTrue(number)
+                runner.kill()
+                end = time.monotonic() + 30
+                while subprocess.run(["ps", "-p", number, "-o", "stat="], capture_output=True, text=True).stdout.strip(" \nZ"):
+                    self.assertLess(time.monotonic(), end, f"{name} still runs")
+                    time.sleep(0.05)
+
     def test_a_program_on_each_device(self):
         with tempfile.TemporaryDirectory(prefix="btrc-devices-") as folder:
             given = Path(folder, "given.txt")
@@ -45,6 +79,20 @@ class TestDevices(unittest.TestCase):
             if not available(name):
                 with self.assertRaisesRegex(Missing, f"no {name} here: ."):
                     run_on(name, PROGRAM)
+
+    @unittest.skipUnless(Path("/proc").exists(), "the only device of a Mac is the simulator, whose programs are processes of the Mac")
+    def test_a_process_number_of_a_device_ends_nothing_here(self):
+        with mock.patch.multiple(os, kill=os.kill, killpg=os.killpg), subprocess.Popen(["sleep", "60"], start_new_session=True) as own:
+            # One that has lost its parent.
+            other = subprocess.run(["sh", "-c", "sleep 60 > /dev/null 2>&1 & echo $!"], capture_output=True, text=True, check=True).stdout
+            suite.spare_others("toaster")
+            for number in (int(other), os.getppid(), 1, 0, -1, -own.pid):
+                with self.subTest(number), self.assertRaisesRegex(RuntimeError, f"didn't start process {number}: is it a number from toaster"):
+                    os.kill(number, signal.SIGKILL if number == int(other) else 0)
+            self.assertTrue(Path("/proc", other.strip()).exists())
+            os.killpg(own.pid, signal.SIGKILL)
+            self.assertEqual(own.wait(60), -signal.SIGKILL)
+        os.kill(int(other), signal.SIGKILL)
 
     def test_a_device_that_nobody_knows(self):
         with self.assertRaisesRegex(ValueError, "there's no device 'toaster'"):

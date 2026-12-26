@@ -25,7 +25,7 @@ from .store import Store, digest, saved, write
 OUTPUT, OBJECT = "{btrc output}", "{btrc object}"  # where a command takes its output file and its objects
 ONE = ["-c", "-o", "0.o"]  # how `cc` compiles the only file
 NAMED = b'#line 1 "0.c"\n'  # in front of each file: a debugger's data has its name, and no object depends on its place
-SECONDS = 120  # how long a program may take
+SECONDS = 600  # how long a program may take: zig compiles the whole C library of a system when it first needs it
 ENDED = {-9: 9, -15: 15, 128 + 9: 9, 128 + 15: 15}  # what a program returns that somebody ended, or a script around it
 DIRECTORY = "{directory}"  # in a target's @flags too: the folder that the command runs in, which holds its output
 

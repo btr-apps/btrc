@@ -18,8 +18,10 @@ const i32 HTTP_REDIRECT_PERM = 308;
 ///
 /// Every request opens a connection of its own and closes it again. Proxy settings, of the system or in the environment, aren't read.
 ///
-/// On the web only `sendOverTransport` works: a page has no sockets, and `send` and the calls that use it throw a `PlatformError` of kind
-/// `Unsupported`.
+/// On the web the browser sends the request as it does for every page, and only a program with threads can wait for the answer. The server
+/// has to allow the page to read it if it's another one than that of the page. The browser follows redirects and checks certificates
+/// itself. So `send` throws a `PlatformError` of kind `Unsupported` in a page without threads, without `followRedirects`, and with a setting
+/// for certificates.
 public class HTTPClient {
 	private HTTPClientConfig config;
 	private PlatformHTTPTransportSession session;
@@ -81,9 +83,6 @@ public class HTTPClient {
 	/// that `config` doesn't allow is a `PlatformError` of kind `PermissionDenied`.
 	///
 	/// A server that refuses the request, with a status of 300 or more, before it has all of it gets no more of it.
-	///
-	/// On the web this always throws a `PlatformError` of kind `Unsupported`: the answer of `fetch` arrives only after the code that asked has
-	/// returned to the browser.
 	public HTTPResponse send(HTTPMethod method, string urlText, MemoryRange<u8>? body = null, HTTPHeaders? headers = null) {
 		if (HTTPClient.handsOver(method, headers)) {
 			throw PlatformError("HTTPClient.send", path = urlText, kind = ErrorKind.Unsupported, detail = "this call closes its connection; use sendOverTransport for CONNECT and for an upgrade");

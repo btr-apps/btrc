@@ -311,6 +311,12 @@ bool externSamePtr<T>(Address<T> a, Address<T> b);
 @extern @irreducible("@externStrLen(ptr)")
 i64 externStrLen(Address<u8> ptr);
 
+/// The address of a fixed array in a variable, for as long as the call runs that has the variable.
+@extern @reducible("@externArrayStart(name)")
+Address<T> externArrayStart<T, N : Number>(Variable<FixedArray<T, N>> name) {
+	@arrayStart(name)
+}
+
 /// Raw starting address of a `MemoryRange<T>` for foreign buffer calls.
 @extern @irreducible("@externRangeStart(range)")
 Address<T> externRangeStart<T>(@forbids(writes) MemoryRange<T> range);
@@ -671,7 +677,17 @@ surface host;
 	rcRelease = "if (!self.closed && !@externIsNull(self.raw)) {{\n\t\t\t{release_fn}(self.raw);\n\t\t\tself.closed = true;\n\t\t}}",
 	scalarRelease = "if (!self.closed) {{\n\t\t\t{release_fn}(self.raw);\n\t\t\tself.closed = true;\n\t\t}}",
 	noopRelease = "self.closed = true;",
-	closeMethod = "\n\t@closes @noThrow {waits}public void close() {{\n\t\t{close_body}\n\t}}\n",
+	closerRelease = "if (!self.closed && !@externIsNull(self.raw)) {{\n\t\t\tif (!self.isLent) {{\n\t\t\t\t{close_fn}(self.raw);\n\t\t\t}}\n\t\t\t{release_fn}(self.raw);\n\t\t\tself.closed = true;\n\t\t}}",
+	closerFirst = "self.isLent = false;\n\t\t",
+	lentState = "\n\t// Whether somebody else goes on using it: then only `close` closes it.\n\tprivate bool isLent = false;\n",
+	lentCount = ", bool isLent = false",
+	lentField = "\n\t\tself.isLent = isLent;",
+	lentArgument = ", true",
+	value = "/// The address of something that a system or a library ends. It's only a value: it keeps nothing alive, and nothing\n/// notices when a program keeps it longer than it is valid.\npublic struct {name}{holds} {{\n\tprivate {raw_type} raw;\n\n\t@noThrow {name}({raw_type} raw{count}) {{\n\t\tself.raw = raw;{bytes}\n\t}}\n{extra}}}",
+	valueGetter = "\n\t@realtime @noThrow {send}{raw_type} rawHandle() {{\n\t\treturn {handle};\n\t}}\n",
+	valueRtGetter = "\n\t@realtime @noThrow {send}{raw_type} rawHandleRt() {{\n\t\treturn {handle};\n\t}}\n",
+	closesMark = "@closes ",
+	closeMethod = "\n\t{mark}@noThrow {waits}public void close() {{\n\t\t{close_body}\n\t}}\n",
 	sendMark = "@send ",
 	sharedHandle = "self.raw",
 	localHandle = "@externLocalHandle(self.raw)",
@@ -699,21 +715,29 @@ surface handle;
 	choiceElemCheck = "\t@externEnumElemCheck(\"{c_elem}\", {elem});",
 	nullResGuard = "\tif (@externIsNull(raw_res)) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}",
 	bufferMostPrep = "\tif ({name}.length > {max_val}) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}",
-	textKeptDecl = "\tMemoryRange<u8>? {name}_buf = null;\n\tAddress<u8> {name}_raw = @externNull<u8>();",
-	textKeptPrep = "\tvar {name}_tmp = {name}.toNullTerminatedBytes();\n\t{name}_buf = {name}_tmp;\n\t{name}_raw = @externRangeStart({name}_tmp);",
-	textOptPrep = "\tif ({name} != null) {{\n\t\tvar {name}_tmp = {name}.toNullTerminatedBytes();\n\t\t{name}_buf = {name}_tmp;\n\t\t{name}_raw = @externRangeStart({name}_tmp);\n\t}}",
-	textPrep = "\tMemoryRange<u8> {name}_buf = {name}.toNullTerminatedBytes();",
-	textMostPrep = "\tMemoryRange<u8> {name}_buf = {name}.toNullTerminatedBytes();\n\tif ({name}_buf.length > {max_val}) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}",
+	textKeptDecl = "\tu8[256] {name}_room = [0; 256];\n\tMemoryRange<u8>? {name}_buf = null;\n\tAddress<u8> {name}_raw = @externNull<u8>();",
+	textKeptPrep = "\tvar {name}_tmp = {name}.nullTerminatedIn(@externArrayStart({name}_room), 256, {own});\n\t{name}_buf = {name}_tmp;\n\t{name}_raw = @externRangeStart({name}_tmp);",
+	textOptPrep = "\tif ({name} != null) {{\n\t\tvar {name}_tmp = {name}.nullTerminatedIn(@externArrayStart({name}_room), 256, {own});\n\t\t{name}_buf = {name}_tmp;\n\t\t{name}_raw = @externRangeStart({name}_tmp);\n\t}}",
+	textPrep = "\tu8[256] {name}_room = [0; 256];\n\tMemoryRange<u8> {name}_buf = {name}.nullTerminatedIn(@externArrayStart({name}_room), 256, {own});",
+	textMostPrep = "\tu8[256] {name}_room = [0; 256];\n\tMemoryRange<u8> {name}_buf = {name}.nullTerminatedIn(@externArrayStart({name}_room), 256, {own});\n\tif ({name}.length >= {max_val}) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}",
 	textArg = "@externRangeStart({name}_buf)",
 	textPaired = "{len_type}({name}_buf.length - 1)",
 	textKeptArg = "{name}_raw",
+	utf16KeptDecl = "\tu16[256] {name}_room = [0; 256];\n\tMemoryRange<u16>? {name}_buf = null;\n\tAddress<u16> {name}_raw = @externNull<u16>();",
+	utf16KeptPrep = "\tvar {name}_tmp = {name}.utf16In(@externArrayStart({name}_room), 256);\n\t{name}_buf = {name}_tmp;\n\t{name}_raw = @externRangeStart({name}_tmp);",
+	utf16OptPrep = "\tif ({name} != null) {{\n\t\tvar {name}_tmp = {name}.utf16In(@externArrayStart({name}_room), 256);\n\t\t{name}_buf = {name}_tmp;\n\t\t{name}_raw = @externRangeStart({name}_tmp);\n\t}}",
+	utf16Prep = "\tu16[256] {name}_room = [0; 256];\n\tMemoryRange<u16> {name}_buf = {name}.utf16In(@externArrayStart({name}_room), 256);",
+	utf16MostPrep = "\tu16[256] {name}_room = [0; 256];\n\tMemoryRange<u16> {name}_buf = {name}.utf16In(@externArrayStart({name}_room), 256);\n\tif ({name}_buf.length > {max_val}) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}",
+	utf16Arg = "@externRangeStart({name}_buf)",
+	utf16Paired = "{len_type}({name}_buf.length - 1)",
+	utf16KeptArg = "{name}_raw",
 	wide_textPrep = "\tif ({name}.length == 0 || {name}[{name}.length - 1] != 0) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}",
 	wide_textOptDecl = "\tAddress<u16> {name}_raw = @externNull<u16>();",
 	wide_textOptPrep = "\tif ({name} != null) {{\n\t\tif ({name}.length == 0 || {name}[{name}.length - 1] != 0) {{\n\t\t\tthrow PlatformError(\"{op}\", -1);\n\t\t}}\n\t\t{name}_raw = @externRangeStart({name});\n\t}}",
 	wide_textOptArg = "{name}_raw",
-	str_arrayDecl = "\tVector<MemoryRange<u8>> {name}_bufs = Vector<MemoryRange<u8>>();\n\tAddress<Address<u8>> {name}_ptrs = @externNull<Address<u8>>();",
-	str_arrayPrep = "\t{name}_ptrs = @externPtrListAlloc({name}.length + 1);\n\tfor (i64 {name}_i = 0; {name}_i < {name}.length; {name}_i += 1) {{\n\t\tvar {name}_tmp = {name}[{name}_i].toNullTerminatedBytes();\n\t\t{name}_bufs.push({name}_tmp);\n\t\t@externPtrListSet({name}_ptrs, {name}_i, @externRangeStart({name}_tmp));\n\t}}\n\t@externPtrListSet({name}_ptrs, {name}.length, @externNull<u8>());",
-	str_arrayOptPrep = "\tif ({name} != null) {{\n\t\t{name}_ptrs = @externPtrListAlloc({name}.length + 1);\n\t\tfor (i64 {name}_i = 0; {name}_i < {name}.length; {name}_i += 1) {{\n\t\t\tvar {name}_tmp = {name}[{name}_i].toNullTerminatedBytes();\n\t\t\t{name}_bufs.push({name}_tmp);\n\t\t\t@externPtrListSet({name}_ptrs, {name}_i, @externRangeStart({name}_tmp));\n\t\t}}\n\t\t@externPtrListSet({name}_ptrs, {name}.length, @externNull<u8>());\n\t}}",
+	str_arrayDecl = "\tVector<string> {name}_bufs = Vector<string>();\n\tAddress<Address<u8>> {name}_ptrs = @externNull<Address<u8>>();",
+	str_arrayPrep = "\t{name}_ptrs = @externPtrListAlloc({name}.length + 1);\n\tfor (i64 {name}_i = 0; {name}_i < {name}.length; {name}_i += 1) {{\n\t\tvar {name}_tmp = {name}[{name}_i].nullTerminated({own});\n\t\t{name}_bufs.push({name}_tmp);\n\t\t@externPtrListSet({name}_ptrs, {name}_i, @externRangeStart({name}_tmp.viewBytes()));\n\t}}\n\t@externPtrListSet({name}_ptrs, {name}.length, @externNull<u8>());",
+	str_arrayOptPrep = "\tif ({name} != null) {{\n\t\t{name}_ptrs = @externPtrListAlloc({name}.length + 1);\n\t\tfor (i64 {name}_i = 0; {name}_i < {name}.length; {name}_i += 1) {{\n\t\t\tvar {name}_tmp = {name}[{name}_i].nullTerminated({own});\n\t\t\t{name}_bufs.push({name}_tmp);\n\t\t\t@externPtrListSet({name}_ptrs, {name}_i, @externRangeStart({name}_tmp.viewBytes()));\n\t\t}}\n\t\t@externPtrListSet({name}_ptrs, {name}.length, @externNull<u8>());\n\t}}",
 	str_arrayArg = "{name}_ptrs",
 	str_arrayFree = "\t\t@externPtrListFree({name}_ptrs);",
 	left_outArg = "@externNull<u8>()",
@@ -828,8 +852,8 @@ surface handle;
 	in_arrayPrep = "\tif ({name}.length != {count}) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}",
 	inout_scalarDecl = "\t{elem} {name}_out = {name};",
 	textJvmDecl = "\tAddress<u8> {name}_jref = @externNull<u8>();",
-	textJvmPrep = "\tvar {name}_tmp = {name}.toBytes();\n\tif ({name}_tmp.length > 2147483647) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}\n\t{name}_jref = @externJniStrNew(@externRangeStart({name}_tmp), {name}_tmp.length);",
-	textOptJvmPrep = "\tif ({name} != null) {{\n\t\tvar {name}_tmp = {name}.toBytes();\n\t\tif ({name}_tmp.length > 2147483647) {{\n\t\t\tthrow PlatformError(\"{op}\", -1);\n\t\t}}\n\t\t{name}_jref = @externJniStrNew(@externRangeStart({name}_tmp), {name}_tmp.length);\n\t}}",
+	textJvmPrep = "\tif ({name}.length > 2147483647) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}\n\t{name}_jref = @externJniStrNew(@externRangeStart({name}.viewBytes()), {name}.length);",
+	textOptJvmPrep = "\tif ({name} != null) {{\n\t\tif ({name}.length > 2147483647) {{\n\t\t\tthrow PlatformError(\"{op}\", -1);\n\t\t}}\n\t\t{name}_jref = @externJniStrNew(@externRangeStart({name}.viewBytes()), {name}.length);\n\t}}",
 	jni_bytesPrep = "\tif ({name}.length > 2147483647) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}\n\t{name}_jref = @externJniBytesNew(@externRangeStart({name}), {name}.length);",
 	jni_bytesOptPrep = "\tif ({name} != null) {{\n\t\tif ({name}.length > 2147483647) {{\n\t\t\tthrow PlatformError(\"{op}\", -1);\n\t\t}}\n\t\t{name}_jref = @externJniBytesNew(@externRangeStart({name}), {name}.length);\n\t}}",
 	textJvmArg = "{name}_jref",

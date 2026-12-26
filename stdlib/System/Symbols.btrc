@@ -522,16 +522,7 @@ public struct SymbolResolver {
 	/// The symbol that covers `address`, or the one right before it if the file doesn't say how large that is.
 	public SymbolEntry? findEntry(u64 address) {
 		// How many of them start at `address` or before it.
-		i64 count = 0;
-		i64 end = self.sorted.length;
-		while (count < end) {
-			i64 middle = count + (end - count) / 2;
-			if (self.sorted[middle].address <= address) {
-				count = middle + 1;
-			} else {
-				end = middle;
-			}
-		}
+		i64 count = self.sorted.lowerBoundBy((symbol) => symbol.address <= address);
 		if (count == 0) {
 			return null;
 		}
