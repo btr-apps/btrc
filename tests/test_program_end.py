@@ -17,6 +17,7 @@ import sys
 import tempfile
 import time
 import unittest
+from collections import deque
 from pathlib import Path
 
 from btrc import build
@@ -272,14 +273,18 @@ class TestProgramEnd(unittest.TestCase):
             self.assertTrue(self.soon(lambda: there.exists() and len(self.running()) == 2))
             program.kill()
             program.wait()
-            others = []
+            open_ones, said = deque(), []
             end = time.monotonic() + 2
-            while time.monotonic() < end:
-                for script in ("sleep 0.3 && echo on", "(sleep 0.3 && echo on) &"):
-                    others.append(subprocess.Popen(["/bin/sh", "-c", script], stdout=subprocess.PIPE, text=True))
-            said = [(other.communicate()[0], other.returncode) for other in others]
+            while open_ones or time.monotonic() < end:
+                # Each has a pipe, and the system gives a process only so many of them at once.
+                if time.monotonic() < end and len(open_ones) < 64:
+                    for script in ("sleep 0.3 && echo on", "(sleep 0.3 && echo on) &"):
+                        open_ones.append(subprocess.Popen(["/bin/sh", "-c", script], stdout=subprocess.PIPE, text=True))
+                else:
+                    other = open_ones.popleft()
+                    said.append((other.communicate()[0], other.returncode))
             wrong = [f"{'orphan' if i % 2 else 'program'} {one}" for i, one in enumerate(said) if one != ("on\n", 0)]
-            self.assertEqual(wrong, [], f"of {len(others)} that others started")
+            self.assertEqual(wrong, [], f"of {len(said)} that others started")
             self.all_end()
 
     @unittest.skipUnless(can_make_containers(), "only where this user can make a container")
