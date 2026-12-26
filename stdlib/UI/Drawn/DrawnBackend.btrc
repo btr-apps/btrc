@@ -1,0 +1,215 @@
+//! DrawnBackend: a window whose controls btrc draws itself, in a theme.
+
+import Library.Commands.{Command, Commands};
+import Library.Core.Collections.Handle;
+import Library.Geometry.{Point, Rect};
+import Library.Image.Color;
+import Library.UI.{ControlCatalog, FrameBuffer, Person, Theme, ThemeCatalog};
+import Library.UI.Backends.UIBackend;
+import Library.UI.Drawn.{ControlState, DrawnControls, DrawnTexts};
+import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
+import Library.UI.Painter.SoftwarePainter;
+import Library.UI.Themes.{Appearance, DrawnTheme, Look, Paint, Part};
+import Library.UI.Tree.{ControlHost, Session, ViewTree};
+import Library.UI.View.View;
+
+/// The views of one window, drawn in the look of a `DrawnTheme` and the same on every system. It hears of the views as the backend of a
+/// system does, and what each control does with a press or a key is the library's.
+///
+/// ```btrc ignore
+/// DrawnBackend backend = DrawnBackend(SoMa(), 960.0, 640.0);
+/// UISession session = UISession.withBackend(backend, 960.0, 640.0, 120.0, backend, ThemeMode.Light, 2.0);
+/// ```
+///
+/// Whoever has the window of the system calls `point` for the pointer and `show` for each frame.
+public class DrawnBackend implements IUIBackend, IFrameCapture {
+	private DrawnTheme theme;
+	private ThemeMode mode;
+	private Appearance appearance;
+	private const DrawnControls controls;
+	private const DrawnTexts measurer;
+	private const SoftwarePainter painter = SoftwarePainter();
+	@weak private UISession? session = null;
+	private f64 width;
+	private f64 height;
+	private f64 scale;
+	/// Where the pointer is in the window, or null when it's outside or a finger that is lifted.
+	private Point? pointer = null;
+	private bool isFinger = false;
+	/// Called when the window needs a frame.
+	public @noThrow @ui Function<void()>? onFrameAsked = null;
+
+	public DrawnBackend(DrawnTheme theme, f64 width, f64 height, f64 scale = 2.0, ThemeMode mode = ThemeMode.Light, Person person = Person()) {
+		self.theme = theme;
+		self.mode = mode;
+		self.width = width;
+		self.height = height;
+		self.scale = scale;
+		Appearance appearance = Appearance(theme, person);
+		self.appearance = appearance;
+		self.controls = DrawnControls(appearance);
+		self.measurer = DrawnTexts(appearance);
+	}
+
+	public UIBackendKind backendKind { get => UIBackendKind.Drawn; }
+	public ITextMeasurer texts { get => self.measurer; }
+	public Person person { get => self.appearance.person; }
+
+	/// Takes what the person has chosen in the system now.
+	public void usePerson(Person person) {
+		self.useAppearance(Appearance(self.theme, person));
+		self.session?.followPerson();
+	}
+
+	private void useAppearance(Appearance appearance) {
+		self.appearance = appearance;
+		self.controls.useAppearance(appearance);
+		self.measurer.appearance = appearance;
+	}
+
+	public Color colorOf(Ink ink) {
+		return self.theme.colorOf(ink, self.mode) || themeColor(self.mode, ink);
+	}
+
+	/// Another `DrawnTheme` takes the place of this one. A plain `Theme` can't draw a control, so it changes nothing here.
+	public void useTheme(Theme? theme) {
+		DrawnTheme? drawn = theme as DrawnTheme?;
+		if (drawn != null && drawn !== self.theme) {
+			self.theme = drawn;
+			self.useAppearance(Appearance(drawn, self.appearance.person));
+		}
+	}
+
+	/// What a theme is asked with for the rooms that belong to no control.
+	private Part anywhere(Place place) {
+		Part part = Part();
+		part.theme = self.theme;
+		part.mode = self.mode;
+		part.place = place;
+		part.isTouched = self.isFinger;
+		return part;
+	}
+
+	public FormLook formLook {
+		get {
+			Room row = self.appearance.room(Piece.Row, self.anywhere(Place.Card));
+			Room card = self.appearance.room(Piece.Card, self.anywhere(Place.Window));
+			return FormLook(Insets.uniform(card.padding), row.height, Insets.symmetric(row.padding, 6.0), sectionGap = card.padding, headingFont = Font.Headline);
+		}
+	}
+
+	public ViewLook viewLook {
+		get {
+			Part part = self.anywhere(Place.List);
+			Room row = self.appearance.room(Piece.Row, part);
+			Room bar = self.appearance.room(Piece.Bar, part);
+			Room dialog = self.appearance.room(Piece.Dialog, part);
+			// The shade behind a dialog is a part of the theme, so the window needs no darkness of its own.
+			return ViewLook(padding = dialog.padding, toolbarInsets = Insets.symmetric(bar.padding, 8.0), rowHeight = row.height, rowMargin = row.padding, dimming = 0.0);
+		}
+	}
+
+	public void attachSession(UISession? session) {
+		self.session = session;
+	}
+
+	@noThrow public void askForFrame() {
+		@noThrow @ui Function<void()>? ask = self.onFrameAsked;
+		if (ask != null) {
+			ask();
+		}
+	}
+
+	public void showWindow() {}
+
+	public void closeWindow() {}
+
+	public void createNativeNode(Handle<View> handle, ControlKind _kind) {
+		self.controls.begin(handle);
+	}
+
+	public void destroyNativeNode(Handle<View> handle) {
+		self.controls.end(handle);
+	}
+
+	public void attachChild(Handle<View> _parent, Handle<View> child) {
+		// Where a control stands is something that its look can depend on.
+		self.controls.change(child);
+	}
+
+	public void detachChild(Handle<View> _parent, Handle<View> _child) {}
+
+	public void updateProps(ViewTree _tree, Handle<View> handle, u64 _dirtyMask) {
+		self.controls.change(handle);
+	}
+
+	/// Our own menus aren't drawn yet, so none opens.
+	public void setMenu(Handle<View> _handle, @ui Function<Vector<Command>(Point?)>? _shown, Commands _commands) {}
+
+	public void beginBatchArrange() {}
+
+	public void arrangeNode(Handle<View> handle, f64 x, f64 y, f64 width, f64 height) {
+		self.controls.place(handle, Rect(x, y, width, height));
+	}
+
+	public void shiftNode(Handle<View> handle, f64 x, f64 y) {
+		self.controls.shift(handle, Point(x, y));
+	}
+
+	public void endBatchArrange() {}
+
+	public void setThemeMode(ThemeMode mode) {
+		if (mode != self.mode) {
+			self.mode = mode;
+			self.controls.useAppearance(self.appearance);
+		}
+	}
+
+	public void resizeSurface(f64 width, f64 height) {
+		self.width = width;
+		self.height = height;
+	}
+
+	public void setBackingScale(f64 scale) {
+		self.scale = scale;
+	}
+
+	/// Hears where the pointer is, in points from the upper left corner of the window, or that it's nowhere. The session gets the presses
+	/// as events, from which it knows what is pressed.
+	public void point(Point? at, bool isFinger = false) {
+		self.pointer = at;
+		if (isFinger != self.isFinger) {
+			self.isFinger = isFinger;
+			self.measurer.isTouched = isFinger;
+			self.session?.measureAgain();
+		}
+	}
+
+	/// Brings all that is drawn up to date for a frame that is seen `seconds` after the last one. Returns whether something still moves, so
+	/// that the window needs another frame.
+	public bool advance(f64 seconds) {
+		UISession? session = self.session;
+		if (session == null) {
+			return false;
+		}
+		ControlHost host = session.host;
+		Point? at = self.pointer;
+		// Nothing is under a finger before it presses.
+		Handle<View> hovered = at == null || self.isFinger ? Handle() : host.pressedBy(host.hitTest(at.x, at.y));
+		self.controls.useTouch(Touch(hovered, host.pressedBy(session.pressedNode), self.isFinger));
+		return self.controls.refresh(host, seconds);
+	}
+
+	/// Draws the window into `into` as it's seen now.
+	public void captureFrame(FrameBuffer into) {
+		self.advance(0.0);
+		into.resize(i64(Math.ceil(self.width * self.scale)), i64(Math.ceil(self.height * self.scale)), self.scale);
+		self.controls.rows.pixelsPerPoint = f32(self.scale);
+		self.controls.rows.background = self.colorOf(Ink.Canvas).values;
+		self.painter.draw(self.controls.rows, into.surface);
+		UISession? session = self.session;
+		if (session != null) {
+			self.controls.writeTexts(session.host, into.surface, self.scale);
+		}
+	}
+}

@@ -1,0 +1,44 @@
+//! TestLetters: the texts of a drawn window in the font of dots that comes with btrc, over the finished picture. It shows where each text is
+//! and in which color, but not how it looks.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.Rect;
+import Library.Image.{Color, Image};
+import Library.UI.{BitmapFont, ControlCatalog, ThemeCatalog};
+import Library.UI.Drawn.{ControlPieces, ControlState, ControlTexts};
+import Library.UI.Items.ShownItem;
+import Library.UI.Layout.LayoutFrame;
+import Library.UI.Themes.{Appearance, Look, Paint, Part};
+import Library.UI.Tree.{ControlHost, ViewTree};
+import Library.UI.View.View;
+
+/// Writes the texts of `node`, which is at `place`, into `image` with `scale` pixels for a point. `around` is the look that a label stands on.
+void writeLetters(ControlHost host, Handle<View> node, Rect place, Appearance appearance, Touch touch, Look around, Image image, f64 scale) {
+	ViewTree tree = host.tree;
+	Part part = stateOf(host, node, appearance.theme, appearance.person, touch);
+	bool isLabel = tree.kindOf(node) == ControlKind.Label;
+	bool isItem = shownItemOf(host, node) != null;
+	OwnLook own = ownLookOf(tree, node, isItem);
+	for text in textsOf(tree, node, appearance, Piece.Window, part, Size(place.width, place.height)) {
+		Look look = around;
+		if (!isLabel) {
+			Part asked = text.at > 0 ? choiceOf(part, tree, node, text.at - 1) : part;
+			asked.width = place.width;
+			asked.height = place.height;
+			look = appearance.look(pieceAt(tree, node, text.at, isItem), asked);
+		}
+		Paint? paint = text.isQuiet ? look.quiet || look.text : look.text;
+		Color? ink = own.text || paint.from;
+		if (ink == null || text.text.isEmpty) {
+			continue;
+		}
+		// A dot is as large as makes a capital as high as in a real font, about 0.7 of the size.
+		i64 dot = Math.max(1, i64(Math.floor(text.style.size * 0.7 * scale / f64(BITMAP_FONT_HEIGHT))));
+		f64 wide = f64(text.text.length * BITMAP_FONT_ADVANCE * dot) / scale;
+		f64 share = text.align == TextAlign.Center ? 0.5 : text.align == TextAlign.End ? 1.0 : 0.0;
+		f64 x = place.x + text.area.x + share * Math.max(0.0, text.area.width - wide);
+		f64 y = place.y + text.area.y + (text.area.height - f64(BITMAP_FONT_HEIGHT * dot) / scale) / 2.0;
+		i64 right = i64((place.x + text.area.x + text.area.width) * scale);
+		BitmapFont.drawText5x7(image, i64(Math.round(x * scale)), i64(Math.round(y * scale)), text.text, ink.withAlpha(u8(Math.round(f64(ink.a) * Math.clamp01(look.opacity)))), dot, clipX1 = right);
+	}
+}
