@@ -6,6 +6,7 @@ From the repository root:
 
 import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -20,6 +21,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 from btrc.build import build  # noqa: E402
 from manifests import manifest  # noqa: E402
+from real_headers import zig  # noqa: E402
 
 KINDS = (("U16", "u16", 2), ("I16", "i16", 2), ("U32", "u32", 4), ("I32", "i32", 4), ("U64", "u64", 8),
          ("I64", "i64", 8))
@@ -331,8 +333,8 @@ def orders() -> str:
 
 
 class Ranges(unittest.TestCase):
-    def built(self, folder: str, code: str, compiler: str = ""):
-        """Builds a program, with another C compiler command when one is given."""
+    def built(self, folder: str, code: str, compiler: str = "", command: str = "cc"):
+        """Builds a program, with more options for the C compiler or with another one when they are given."""
         package = Path(folder) / "Bytes"
         package.mkdir()
         (package / "btrc.toml").write_text(manifest("Bytes", "Library.Core"))
@@ -340,7 +342,7 @@ class Ranges(unittest.TestCase):
         environment = {}
         if compiler:
             script = Path(folder) / "compiler"
-            script.write_text(f'#!/bin/sh\nexec cc "$@" {compiler}\n')
+            script.write_text(f'#!/bin/sh\nexec {command} "$@" {compiler}\n')
             script.chmod(0o755)
             environment["BTRC_CC"] = str(script)
         with mock.patch.dict(os.environ, environment):
@@ -466,12 +468,20 @@ void main() {
             self.assertEqual((done.stdout, done.returncode), ("wrong 0 of 85000\n", 0))
 
     def test_writes_of_two_types_keep_their_order(self):
-        for options in ("-O1", "-O2", "-O3", "-O3 -march=native", "-O3 -fsanitize=undefined -fno-sanitize-recover=undefined"):
-            with tempfile.TemporaryDirectory() as folder:
-                result = self.built(folder, orders(), options)
-                self.assertEqual(result.diagnostics, [], options)
+        kinds = [("cc", options) for options in ("-O1", "-O2", "-O3", "-O3 -march=native", "-O3 -fsanitize=undefined -fno-sanitize-recover=undefined")]
+        cache = tempfile.TemporaryDirectory()
+        self.addCleanup(cache.cleanup)
+        # The programs for Windows, Android and the web are made by zig's clang. Nix has its clang add an option that the binder can't read.
+        if sys.platform == "linux":
+            others = [f"env ZIG_GLOBAL_CACHE_DIR={cache.name} {found[0]} cc" for found in [zig()] if found]
+            others += ["env NIX_HARDENING_ENABLE= clang"] if shutil.which("clang") else []
+            kinds += [(each, options) for each in others for options in ("-O2", "-O3")]
+        for command, options in kinds:
+            with self.subTest(command=command, options=options), tempfile.TemporaryDirectory() as folder:
+                result = self.built(folder, orders(), options, command)
+                self.assertEqual(result.diagnostics, [])
                 done = subprocess.run([result.executable], capture_output=True, text=True, timeout=60)
-                self.assertEqual((done.stdout, done.stderr, done.returncode), ("ran 288\n", "", 0), options)
+                self.assertEqual((done.stdout, done.stderr, done.returncode), ("ran 288\n", "", 0))
 
     def test_words_of_three_bytes(self):
         self.prints(["wrong 0"], """import Library.Core.Bytes.Bytes;
