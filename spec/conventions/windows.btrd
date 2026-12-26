@@ -158,7 +158,7 @@ handle win_bcrypt_hash;
 handle win_bcrypt_key;
 @map(pattern = "^(HWND|HMODULE|HINSTANCE|HDC)$", ownership = "borrowed", rawType = "Address<u8>")
 handle win_borrowed_handle;
-@map(pattern = "^I[A-Z][A-Za-z0-9_]*\\s*\\*$", ownership = "rc", retain = "btrc__com_addref_call__", release = "btrc__com_release_call__", rawType = "Address<u8>", cType = "void *")
+@map(pattern = "^I[A-Z][A-Z0-9_]*[a-z][A-Za-z0-9_]*\\s*\\*$", ownership = "rc", retain = "btrc__com_addref_call__", release = "btrc__com_release_call__", rawType = "Address<u8>", cType = "void *")
 handle win_com_interface;
 
 // Pure-C11 COM AddRef/Release inline vtable prelude when Windows COM handles are emitted.
