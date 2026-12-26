@@ -73,6 +73,8 @@ class DomPeer {
 	bool isFading = false;
 	/// Whether a popover is a sheet at the lower edge of the page, and how far down a finger has it now.
 	bool isSheet = false;
+	/// Whether it's the layer behind a dialog, which is as large as the window.
+	bool isCover = false;
 	f64 swiped = 0.0;
 	/// Whether Tab stops here, at a view that scrolls.
 	bool isStop = false;

@@ -176,8 +176,8 @@ void main() {
 				UI.row([UI.button(more), UI.button(ask)]),
 				UI.label("It fades").height(100).visible(isOpen.value).id("fading"),
 				UI.label("It moves").id("moving"),
+				UI.scroll(UI.column([UI.label("A list"), UI.dialog(UI.column([UI.label("Really?"), UI.button(no)]), isAsked).animate(Spring(1.0, 0.0))])).height(60),
 			]).animate(Spring(1.0, 0.0)),
-			UI.dialog(UI.column([UI.label("Really?"), UI.button(no)]), isAsked).animate(Spring(1.0, 0.0)),
 		]))];
 	});
 }
@@ -274,6 +274,10 @@ class UIWebTest(ChromeTest):
         self.assertLess(chrome.ask("document.querySelectorAll('main *').length"), few * 1.2)
         chrome.ask("document.querySelector('.scroll').scrollTop = 1e9")
         self.shows(chrome, "[...document.querySelectorAll('[role=option]')].some((each) => each.checkVisibility() && each.innerText.startsWith('Row " + str(size - 1) + "'))", True)
+        # The rows that the list has above what it shows lie behind the button, and take none of its presses.
+        self.press(chrome, "Ten Times More")
+        size *= 10
+        self.says(chrome, f"0 of {size} are selected")
         chrome.ask("document.querySelector('.scroll').scrollTop = 0")
         self.shows(chrome, place, 1)
         self.assertLess(chrome.ask("document.querySelectorAll('main *').length"), few * 1.3)
@@ -386,6 +390,9 @@ class UIWebTest(ChromeTest):
         # While a dialog fades, the page behind it can be used again.
         self.press(chrome, "Ask")
         self.shows(chrome, "document.querySelector('dialog').matches(':modal')", True)
+        # The layer behind it covers the whole page, although both belong to a list that is 60 points high.
+        self.shows(chrome, "(() => { const at = document.querySelector('.cover').getBoundingClientRect(); return [at.x, at.y, at.width - innerWidth, at.height - innerHeight]; })()", [0, 0, 0, 0])
+        self.shows(chrome, "document.querySelector('.cover').matches(':popover-open')", True)
         chrome.wait(1.5)
         self.press(chrome, "No")
         self.shows(chrome, "document.querySelector('dialog').matches(':modal')", False)

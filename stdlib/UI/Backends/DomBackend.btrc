@@ -41,7 +41,7 @@ class DomBackend implements IUIBackend {
 	private const Options keepsPlace = JSON_parse("{\"preventScroll\":true}");
 	/// The node that has the keys in the browser, or none.
 	private Handle<View> focusShown = Handle();
-	/// The dialogs and the popovers, which lie over the page when they're open.
+	/// The dialogs, the layers behind them and the popovers, which lie over the page when they're open.
 	private Vector<Handle<View>> layers = [];
 	private const DomItems items = DomItems();
 	/// The lists whose cells have other items than before.
@@ -285,7 +285,7 @@ class DomBackend implements IUIBackend {
 		self.focusShown = self.focusShown == handle ? Handle() : self.focusShown;
 		if (peer != null) {
 			self.takeFromScroll(peer.parent, handle);
-			i64 layer = peer.kind == ControlKind.Dialog || peer.kind == ControlKind.Popover ? self.layers.indexOf(handle) : -1;
+			i64 layer = peer.kind == ControlKind.Dialog || peer.kind == ControlKind.Popover || peer.isCover ? self.layers.indexOf(handle) : -1;
 			if (layer >= 0) {
 				self.layers.removeAt(layer);
 			}
@@ -430,7 +430,7 @@ class DomBackend implements IUIBackend {
 
 	private void place(DomPeer peer, Rect rect) {
 		// A dialog or a sheet lies over the whole page, wherever it's in the tree.
-		Point origin = peer.kind == ControlKind.Dialog || peer.isSheet ? Point() : self.originIn(self.peers[peer.parent]);
+		Point origin = peer.kind == ControlKind.Dialog || peer.isSheet || peer.isCover ? Point() : self.originIn(self.peers[peer.parent]);
 		Rect frame = Rect(rect.x - origin.x, rect.y - origin.y, rect.width, rect.height);
 		Size? own = peer.kind == ControlKind.Switch ? self.measurer.switchSize : null;
 		if (own != null) {
@@ -488,6 +488,9 @@ class DomBackend implements IUIBackend {
 	/// Tells the browser how a person uses `node`. A view that a finger drags or zooms gets the moves of the finger, which would scroll the
 	/// page or zoom it otherwise. Tab stops at a drawing that does something. The button that opens a row has the name of what is beside it.
 	private void showUse(ControlHost host, Handle<View> node, DomPeer peer) {
+		if (!peer.isCover && host.tree.coversWindow(node)) {
+			self.makeCover(node, peer);
+		}
 		if (host.handlers[node].drag != null) {
 			Element_setAttribute(peer.element, "data-touch", "none");
 		} else if (host.handlers[node].pinch != null) {
@@ -536,6 +539,19 @@ class DomBackend implements IUIBackend {
 		return (false, false);
 	}
 
+	/// Puts the layer `node` behind a dialog over the page, where the view that it's in doesn't cut it off. It opens before its dialog,
+	/// because what opens last is in front.
+	private void makeCover(Handle<View> node, DomPeer peer) {
+		peer.isCover = true;
+		Element_setClassName(peer.element, "n cover");
+		Element_setAttribute(peer.element, "popover", "manual");
+		i64 at = 0;
+		while (at < self.layers.length && self.peers[self.layers[at]].parent != node) {
+			at += 1;
+		}
+		self.layers.insert(at, node);
+	}
+
 	/// Opens the dialogs and the sheets that are seen now, and closes the others: an open one takes all presses of the page. The browser
 	/// gives the keys to something in a dialog that it opens, and to nothing behind an open one. So what the session has said comes after.
 	/// A dialog that fades is closed already, so the page can be used, and has `open` as a dialog that takes no presses from others.
@@ -546,11 +562,11 @@ class DomBackend implements IUIBackend {
 		bool hasChanged = false;
 		for node in self.layers {
 			DomPeer? peer = self.peers[node];
-			if (peer == null || peer.kind != ControlKind.Dialog && !peer.isSheet) {
+			if (peer == null || peer.kind != ControlKind.Dialog && !peer.isSheet && !peer.isCover) {
 				continue;
 			}
 			var (isSeen, isUsed) = self.presenceOf(node);
-			bool isOpen = peer.isSheet ? isSeen : isUsed;
+			bool isOpen = peer.kind == ControlKind.Dialog ? isUsed : isSeen;
 			if (peer.isFading && (isOpen || !isSeen)) {
 				peer.isFading = false;
 				Element_removeAttribute(peer.element, "open");
@@ -560,7 +576,7 @@ class DomBackend implements IUIBackend {
 			}
 			peer.isOpen = isOpen;
 			hasChanged = true;
-			if (peer.isSheet) {
+			if (peer.kind != ControlKind.Dialog) {
 				if (isOpen) {
 					HTMLElement_showPopover(peer.element);
 				} else {
