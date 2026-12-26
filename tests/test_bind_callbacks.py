@@ -257,25 +257,20 @@ class BindCallbackTests(unittest.TestCase):
                       + ('closed-value = "-7"\n' if name == "number" else 'closed-value = "0"\n')
                       + f'calls = [{{ symbol = "set_{name}", fn = "fn" }}]\n' for name in names)
         )
-        main = (
-            "import FormsApp.Raw;\n"
-            "void main() {\n"
-            "\tVector<u64> heard = [];\n"
-            "\tSmallCall small = SmallCall((u64 at) => small_t(u8(at), u8(at + 1)));\n"
-            "\tLargeCall large = LargeCall((u64 at) => large_t(at, at + 1, at + 2));\n"
-            "\tNumberCall number = NumberCall((u64 at) => i64(at) * 2);\n"
-            "\tNothingCall nothing = NothingCall((u64 at) => {\n\t\ttry { heard.push(at); } catch (IError ignored) {}\n\t});\n"
-            + "".join(f"\tset_{name}({name});\n" for name in names)
-            + '\task_nothing(5);\n\tConsole.print(f"{ask_small(7)} {ask_large(7)} {ask_number(7)} {heard}");\n'
-            + "".join(f"\t{name}.close();\n" for name in names)
-            + '\task_nothing(6);\n\tConsole.print(f"{ask_small(7)} {ask_large(7)} {ask_number(7)} {heard}");\n'
-            "}\n"
-        )
+        closures = {"small": "(u64 at) => small_t(u8(at), u8(at + 1))", "large": "(u64 at) => large_t(at, at + 1, at + 2)",
+                    "number": "(u64 at) => i64(at) * 2",
+                    "nothing": "(u64 at) => {\n\t\ttry { heard.push(at); } catch (IError ignored) {}\n\t}"}
+        main = "import FormsApp.Raw;\n"
+        for name, closure in closures.items():
+            tell = "ask_nothing(7);\n\tConsole.print(f\"{heard}\");" if name == "nothing" else f"Console.print(f\"{{ask_{name}(7)}}\");"
+            main += (f"void {name}() {{\n\tVector<u64> heard = [];\n\t{name.capitalize()}Call call = {name.capitalize()}Call({closure});\n"
+                     f"\ttry {{\n\tset_{name}(call);\n\t{tell}\n\t}} finally {{\n\t\tcall.close();\n\t}}\n\t{tell}\n}}\n")
+        main += "void main() {\n" + "".join(f"\t{name}();\n" for name in names) + "}\n"
         with tempfile.TemporaryDirectory(prefix="btrc-forms-") as td:
             pkg = _make_pkg(Path(td), "FormsApp", {"forms.h": hdr, "btrc.toml": toml, "Main.btrc": main})
             res, out = _run_pkg(pkg, Path(td) / "store")
         self.assertEqual(res.diagnostics, [])
-        self.assertEqual(out, "708 70809 114 [5]\n0 0 93 [5]\n")
+        self.assertEqual(out, "708\n0\n70809\n0\n114\n93\n[7]\n[7]\n")
 
     def test_com_sink_and_its_methods_live_c11(self):
         """Live pure ISO C11 COM IUnknown sink (multi-IID QueryInterface, AddRef/Release,

@@ -31,6 +31,8 @@ const i32 OWN_THREADS = 9;
 /// The function that waits until the pool's threads have nothing of the program any more, a `PoolRest`, or 0 without a pool. When
 /// `main` has returned, the report of a debug build calls it, and then looks for objects that are never freed.
 const i32 OWN_REST = 13;
+/// How many patches live reload has brought into the program, a cell of `i64`. It's -1 in a program that doesn't run under live reload.
+const i32 OWN_PATCHES = 14;
 
 /// The program has no such function, and each line is written at once.
 const i32 LINES_AT_ONCE = 1;
