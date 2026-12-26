@@ -15,42 +15,59 @@ struct HTTPKeptPlace {
 	const Slot<HTTP1ClientConnection> slot;
 }
 
-/// Any thread can use it.
-class HTTPKeptConnections {
+/// The connections that wait, for one thread at a time.
+class HTTPKeptPlaces {
 	/// The one that has waited longest comes first.
-	private const Mutex<Vector<HTTPKeptPlace>> places = Mutex<Vector<HTTPKeptPlace>>(Vector<HTTPKeptPlace>());
+	private const Vector<HTTPKeptPlace> places = Vector<HTTPKeptPlace>();
 
-	HTTPKeptConnections() {}
+	HTTPKeptPlaces() {}
 
-	/// The connection to `origin` that was used last, or null if there is none.
-	@exclusive @send HTTP1ClientConnection? take(string origin) {
-		MutexGuard<Vector<HTTPKeptPlace>> places = self.places.lock();
-		HTTPKeptConnections.dropOld(places);
-		for (i64 i = places.value.length - 1; i >= 0; i -= 1) {
-			if (places.value[i].origin == origin) {
-				HTTP1ClientConnection? connection = places.value[i].slot.take();
-				places.value.removeAt(i);
-				return connection;
+	@exclusive HTTP1ClientConnection? take(string origin) {
+		self.dropOld();
+		for (i64 i = self.places.length - 1; i >= 0; i -= 1) {
+			HTTPKeptPlace place = self.places[i];
+			if (place.origin == origin) {
+				self.places.removeAt(i);
+				return place.slot.take();
 			}
 		}
 		return null;
 	}
 
-	/// Keeps a connection to `origin`, in place of the oldest one if there are too many.
-	@send void put(string origin, @exclusive HTTP1ClientConnection connection) {
+	void put(string origin, @exclusive HTTP1ClientConnection connection) {
+		self.dropOld();
+		if (self.places.length == HTTP_KEPT_CONNECTIONS) {
+			self.places.removeAt(0);
+		}
 		HTTPKeptPlace place = HTTPKeptPlace(origin, Clock.monotonicNanos(), Slot<HTTP1ClientConnection>());
 		place.slot.put(connection);
-		MutexGuard<Vector<HTTPKeptPlace>> places = self.places.lock();
-		HTTPKeptConnections.dropOld(places);
-		if (places.value.length == HTTP_KEPT_CONNECTIONS) {
-			places.value.removeAt(0);
-		}
-		places.value.push(place);
+		self.places.push(place);
 	}
 
-	@send private static void dropOld(MutexGuard<Vector<HTTPKeptPlace>> places) {
+	private void dropOld() {
 		i64 oldest = Clock.monotonicNanos() - HTTP_KEPT_NANOS;
-		places.value.removeWhere((place) => place.since < oldest);
+		self.places.removeWhere((place) => place.since < oldest);
+	}
+
+	void clear() {
+		self.places.clear();
+	}
+}
+
+/// Any thread can use it.
+class HTTPKeptConnections {
+	private const Mutex<HTTPKeptPlaces> places = Mutex<HTTPKeptPlaces>(HTTPKeptPlaces());
+
+	HTTPKeptConnections() {}
+
+	/// The connection to `origin` that was used last, or null if there is none.
+	@exclusive @send HTTP1ClientConnection? take(string origin) {
+		return self.places.lock().value.take(origin);
+	}
+
+	/// Keeps a connection to `origin`, in place of the oldest one if there are too many.
+	@send void put(string origin, @exclusive HTTP1ClientConnection connection) {
+		self.places.lock().value.put(origin, connection);
 	}
 
 	@send void clear() {
