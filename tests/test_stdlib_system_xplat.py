@@ -198,7 +198,10 @@ void main() {
                         "GetConsoleMode",
                     ):
                         self.assertIn(api, joined_c, f"Expected real Win32 API `{api}` in emitted C")
-                    for forbidden in ("SetStdHandle", "PeekNamedPipe", "OpenProcess", "SetFilePointer(", "STILL_ACTIVE", "fmemopen", "__BTRC_TRACKED_ENV_KEYS"):
+                    # Only a process that another program started is opened by its number. A child's handle comes with it.
+                    self.assertEqual([p for p in r_app.outputs if "OpenProcess" in Path(p).read_text()
+                                      and "ProcessTable" not in p and "RawWinProc" not in p], [])
+                    for forbidden in ("SetStdHandle", "PeekNamedPipe", "SetFilePointer(", "STILL_ACTIVE", "fmemopen", "__BTRC_TRACKED_ENV_KEYS"):
                         self.assertNotIn(forbidden, joined_c, f"Forbidden workaround `{forbidden}` still present in Windows C")
 
                     windows.compile(r_app.outputs, td)
@@ -262,8 +265,8 @@ void main() {
 	MutexGuard<bool> guard = isReady.lock();
 	try {
 		cv.wait(guard);
-	} catch (StateError e) {
-		waitUnsupported = e.message().contains("unsupported");
+	} catch (PlatformError e) {
+		waitUnsupported = e.kind == ErrorKind.Unsupported;
 	}
 
 	PowerState ps = PowerState.current();
