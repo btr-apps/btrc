@@ -12,3 +12,7 @@ file = "OtherGPUsLinux.btrc"
 module = "GPUTests.OtherGPUs"
 os = ["macos", "ios", "ipados", "android", "windows", "web"]
 file = "OtherGPUsNone.btrc"
+
+[[platform.modules]]
+os = ["macos"]
+modules = ["MetalBackendTest.btrc", "MetalFeaturesTest.btrc", "MetalSceneTest.btrc", "MetalShapesTest.btrc"]

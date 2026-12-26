@@ -1,0 +1,312 @@
+//! What the software device refuses, and that it then has done nothing. Its samples of 1D, 3D, cube and depth textures.
+
+import Library.Core.Bytes.Bytes;
+import Library.Core.Concurrency.Atomic;
+import Library.GPU.Backend;
+import Library.GPU.CommandEncoder;
+import Library.GPU.Device;
+import Library.GPU.Format;
+import Library.GPU.PipelineDesc;
+import Library.GPU.RenderPassDesc;
+import Library.GPU.Settings;
+import Library.GPU.ShaderModule;
+import Library.GPU.SoftwareBackend;
+import Library.GPU.SoftwareCompute;
+import Library.GPU.SoftwareRaster;
+
+bool isAcquired(IGPUSwapchain chain, SwapchainFrame frame) {
+	try {
+		chain.requireAcquired(frame);
+		return true;
+	} catch (StateError err) {
+		return false;
+	}
+}
+
+bool isRefused(GPUDevice device, Function<void(GPUDevice)> make) {
+	try {
+		make(device);
+		return false;
+	} catch (InvalidArgumentError err) {
+		return true;
+	}
+}
+
+/// The rules for descriptions, which the device checks.
+@test void descriptionsThatNoDeviceHasAreRefused() {
+	GPUDevice dev = GPUDevice.create(SoftwareBackend(), GPULimits());
+	try {
+		// The rules for descriptions, which the device checks.
+		ShaderModule vert = ShaderModule.fromSoftware("v", GPUShaderStage.Vertex);
+		ShaderModule frag = ShaderModule.fromSoftware("p", GPUShaderStage.Pixel);
+		bool badStepRate = isRefused(dev, (GPUDevice d) => d.createRenderPipeline(RenderPipelineDesc(vert, frag, vertexLayouts = [VertexBufferLayoutDesc(0, 16, stepRate = 2)])).close());
+		bool badAttrLoc = isRefused(dev, (GPUDevice d) => d.createRenderPipeline(RenderPipelineDesc(vert, frag, vertexLayouts = [VertexBufferLayoutDesc(0, 16)], vertexAttributes = [VertexAttributeDesc(16, 0, 0, VertexFormat.Float4)])).close());
+		bool badD1Mips = isRefused(dev, (GPUDevice d) => d.createTextureWithDesc(GPUTextureDesc(8, 1, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, GPUTextureDimension.D1, mipLevels = 2)).close());
+		bool badD2Layers = isRefused(dev, (GPUDevice d) => d.createTextureWithDesc(GPUTextureDesc(4, 4, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, depthOrArrayLayers = 2)).close());
+		bool badSRGBStorage = isRefused(dev, (GPUDevice d) => d.createTextureWithDesc(GPUTextureDesc(4, 4, GPUFormat.RGBA8UnormSRGB, TEXTURE_USAGE_STORAGE)).close());
+		if (!badStepRate || !badAttrLoc || !badD1Mips || !badD2Layers || !badSRGBStorage) {
+			throw StateError("descriptor guard failed");
+		}
+	} finally {
+		dev.close();
+	}
+}
+
+@test void aCopyWithinOneLayerIsRefusedWithItsFrame() {
+	GPUDevice dev = GPUDevice.create(SoftwareBackend(), GPULimits());
+	try {
+		// A copy within one mip level and layer is refused, and the frame with it. The rest of the frame then runs.
+		GPUTexture selfTex = dev.createTexture(4, 4, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_COPY_SRC | TEXTURE_USAGE_COPY_DST);
+		try {
+			GPUBuffer upBuf = dev.createBuffer(4 * 16, BUFFER_USAGE_COPY_SRC);
+			try {
+				MemoryRange<u8> rows = MemoryRange.allocate<u8>(64);
+				for (i32 y = 0; y < 4; y += 1) {
+					for (i32 x = 0; x < 4; x += 1) {
+						i64 o = i64(y) * 16 + i64(x) * 4;
+						rows[o] = u8((y + 1) * 40);
+						rows[o + 1] = u8(x * 10);
+						rows[o + 2] = 7;
+						rows[o + 3] = 255;
+					}
+				}
+				upBuf.writeBytes(0, rows);
+				GPUCommandEncoder enc = dev.createCommandEncoder();
+				enc.copyBufferToTexture(BufferRows(upBuf.id, 0, 16), TextureRegion(selfTex.id, 0, 0, 4, 4));
+				enc.copyTextureToTexture(TextureRegion(selfTex.id, 0, 0, 4, 2), TextureRegion(selfTex.id, 0, 1, 4, 2));
+				bool refused = false;
+				try {
+					dev.queue.submit(enc.finish());
+				} catch (InvalidArgumentError err) {
+					refused = true;
+				}
+				GPUCommandEncoder alone = dev.createCommandEncoder();
+				alone.copyBufferToTexture(BufferRows(upBuf.id, 0, 16), TextureRegion(selfTex.id, 0, 0, 4, 4));
+				dev.queue.submit(alone.finish());
+				MemoryRange<u8> out = selfTex.readMipBytes(0, 0);
+				i64 rp = selfTex.mipRowPitch(0);
+				if (!refused || out[0] != 40 || out[rp] != 80 || out[rp * 2] != 120 || out[rp * 3] != 160) {
+					throw StateError(f"copy within one layer: {refused}, {out[0]},{out[rp]},{out[rp * 2]},{out[rp * 3]}");
+				}
+			} finally {
+				upBuf.close();
+			}
+		} finally {
+			selfTex.close();
+		}
+	} finally {
+		dev.close();
+	}
+}
+
+/// Levels of detail are clamped by the sampler, and beyond the border is its color.
+@test void texturesOfEveryShapeAreSampledAndWrongSlotsRefused() {
+	SoftwareBackend sw = SoftwareBackend();
+	GPUDevice dev = GPUDevice.create(sw, GPULimits());
+	try {
+		// Software 1D / 3D / Cube / Compare ClampToBorder+LOD sampling + OOB shader IO throws.
+		GPUTexture t1d = dev.createTextureWithDesc(GPUTextureDesc(4, 1, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_SAMPLED, GPUTextureDimension.D1));
+		try {
+			GPUTexture t3d = dev.createTextureWithDesc(GPUTextureDesc(2, 2, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_SAMPLED, GPUTextureDimension.D3, depthOrArrayLayers = 2));
+			try {
+				GPUTexture tCube = dev.createTextureWithDesc(GPUTextureDesc(2, 2, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_SAMPLED, GPUTextureDimension.Cube, depthOrArrayLayers = 6));
+				try {
+					GPUTexture tCmp = dev.createTextureWithDesc(GPUTextureDesc(2, 2, GPUFormat.R32Float, TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_SAMPLED, mipLevels = 2));
+					try {
+						GPUTexture outTex = dev.createTexture(4, 1, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC);
+						try {
+							GPUBuffer stg = dev.createBuffer(256, BUFFER_USAGE_COPY_SRC);
+							try {
+								GPUSampler sampBorder = dev.createSampler(SamplerDesc(minFilter = GPUFilterMode.Nearest, magFilter = GPUFilterMode.Nearest, addressU = GPUAddressMode.ClampToBorder, addressV = GPUAddressMode.ClampToBorder, addressW = GPUAddressMode.ClampToBorder, compareOp = GPUCompareOp.Less, lodMinClamp = 0.5, lodMaxClamp = 1.0, borderColor = GPUBorderColor.OpaqueWhite));
+								try {
+									GPUSampler sampLin = dev.createSampler(SamplerDesc(mipFilter = GPUFilterMode.Nearest));
+									try {
+										MemoryRange<u8> d1 = MemoryRange.allocate<u8>(16);
+										for (i32 x = 0; x < 4; x += 1) {
+											d1[i64(x) * 4] = u8(x * 80);
+											d1[i64(x) * 4 + 3] = 255;
+										}
+										stg.writeBytes(0, d1);
+										GPUCommandEncoder enc = dev.createCommandEncoder();
+										enc.copyBufferToTexture(BufferRows(stg.id, 0, 16), TextureRegion(t1d.id, 0, 0, 4, 1));
+										dev.queue.submit(enc.finish());
+
+										MemoryRange<u8> s0 = MemoryRange.allocate<u8>(16);
+										MemoryRange<u8> s1 = MemoryRange.allocate<u8>(16);
+										for (i32 i = 0; i < 4; i += 1) {
+											s0[i64(i) * 4] = 20;
+											s0[i64(i) * 4 + 3] = 255;
+											s1[i64(i) * 4] = 220;
+											s1[i64(i) * 4 + 3] = 255;
+										}
+										stg.writeBytes(0, s0);
+										stg.writeBytes(32, s1);
+										enc.reset();
+										enc.copyBufferToTexture(BufferRows(stg.id, 0, 8), TextureRegion(t3d.id, 0, 0, 2, 2));
+										enc.copyBufferToTexture(BufferRows(stg.id, 32, 8), TextureRegion(t3d.id, 0, 0, 2, 2, 0, 1));
+										for (i32 face = 0; face < 6; face += 1) {
+											enc.copyBufferToTexture(BufferRows(stg.id, face == 0 ? 32 : 0, 8), TextureRegion(tCube.id, 0, 0, 2, 2, 0, face));
+										}
+										// Compare texture: mip0 = 0.2, mip1 = 0.8 -> with lodMinClamp=0.5, mipFilter=Linear, ref=0.5: mip0 fails (0.5<0.2=0), mip1 passes (0.5<0.8=1), blend=0.5!
+										MemoryRange<u8> c0 = MemoryRange.allocate<u8>(16);
+										for (i32 i = 0; i < 4; i += 1) {
+											Bytes.writeF32LE(c0, i64(i) * 4, 0.2);
+										}
+										MemoryRange<u8> c1 = MemoryRange.allocate<u8>(4);
+										Bytes.writeF32LE(c1, 0, 0.8);
+										stg.writeBytes(64, c0);
+										stg.writeBytes(96, c1);
+										enc.copyBufferToTexture(BufferRows(stg.id, 64, 8), TextureRegion(tCmp.id, 0, 0, 2, 2));
+										enc.copyBufferToTexture(BufferRows(stg.id, 96, 4), TextureRegion(tCmp.id, 0, 0, 1, 1, 1));
+										dev.queue.submit(enc.finish());
+
+										Atomic<bool> oobAttrCaught = Atomic<bool>(false);
+										Atomic<bool> oobVarCaught = Atomic<bool>(false);
+										Atomic<bool> oobEmitCaught = Atomic<bool>(false);
+										sw.registerVertexShader("sampV", (SoftwareVertexInput inp, SoftwareVertexOutput out) => {
+											try {
+												f32x4 ignored = inp.attribute(16);
+											} catch (IndexError err) {
+												oobAttrCaught.set(true);
+											}
+											try {
+												out.setVarying(16, f32x4(0.0));
+											} catch (IndexError err) {
+												oobVarCaught.set(true);
+											}
+											i32 vid = inp.vertexId;
+											if (vid == 0) {
+												out.position = f32x4(-1.0, -1.0, 0.5, 1.0);
+											} else if (vid == 1) {
+												out.position = f32x4(3.0, -1.0, 0.5, 1.0);
+											} else {
+												out.position = f32x4(-1.0, 3.0, 0.5, 1.0);
+											}
+										});
+										sw.registerPixelShader("sampP", (SoftwareFragmentInput fi) => {
+											try {
+												fi.emitAt(8, f32x4(0.0));
+											} catch (IndexError err) {
+												oobEmitCaught.set(true);
+											}
+											i32 x = i32(fi.fragCoord.x);
+											if (x == 0) {
+												fi.emit(fi.sampleTexture1D(0, 0, 0.875));
+											} else if (x == 1) {
+												fi.emit(fi.sampleTexture3D(1, 0, 0.5, 0.5, 0.5));
+											} else if (x == 2) {
+												fi.emit(fi.sampleTextureCube(2, 0, 1.0, 0.0, 0.0));
+											} else {
+												f32 inMid = fi.sampleTexture2DCompare(3, 1, 0.5, 0.5, 0.5, 0.0);
+												f32 outBorder = fi.sampleTexture2DCompare(3, 1, -0.5, 0.5, 0.5, 0.0);
+												fi.emit(f32x4(inMid, outBorder, 0.0, 1.0));
+											}
+										});
+										GPURenderPipeline pipe = dev.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware("sampV", GPUShaderStage.Vertex), ShaderModule.fromSoftware("sampP", GPUShaderStage.Pixel), label = "samp"));
+										try {
+											enc.reset();
+											enc.beginRenderPass(ColorAttachmentDesc(outTex.id));
+											enc.setRenderPipeline(pipe.id);
+											enc.bindTexture(0, t1d.id);
+											enc.bindTexture(1, t3d.id);
+											enc.bindTexture(2, tCube.id);
+											enc.bindTexture(3, tCmp.id);
+											enc.bindSampler(0, sampLin.id);
+											enc.bindSampler(1, sampBorder.id);
+											enc.draw(3);
+											enc.endRenderPass();
+											dev.queue.submit(enc.finish());
+										} finally {
+											pipe.close();
+										}
+										MemoryRange<u8> px = outTex.readMipBytes(0, 0);
+										// x=0: 1D texel 3 (240); x=1: 3D z=0.5 blends 20 & 220 -> 120; x=2: Cube +X face0 (220); x=3: compare mid=0.5(128), border OpaqueWhite=1.0 -> 0.5<1.0 => 1.0(255)
+										if (px[0] < 235 || px[4] < 115 || px[4] > 125 || px[8] < 215 || px[12] < 124 || px[12] > 132 || px[13] < 250) {
+											throw StateError(f"sample mismatch: p0={px[0]} p1={px[4]} p2={px[8]} p3=({px[12]},{px[13]})");
+										}
+										if (!oobAttrCaught.get() || !oobVarCaught.get() || !oobEmitCaught.get()) {
+											throw StateError("expected IndexError on OOB shader IO");
+										}
+									} finally {
+										sampLin.close();
+									}
+								} finally {
+									sampBorder.close();
+								}
+							} finally {
+								stg.close();
+							}
+						} finally {
+							outTex.close();
+						}
+					} finally {
+						tCmp.close();
+					}
+				} finally {
+					tCube.close();
+				}
+			} finally {
+				t3d.close();
+			}
+		} finally {
+			t1d.close();
+		}
+	} finally {
+		dev.close();
+	}
+}
+
+@test void aFrameThatCannotBeShownIsNotDrawn() {
+	GPUDevice dev = GPUDevice.create(SoftwareBackend(), GPULimits());
+	try {
+		// Software submitAndPresent atomic pre-validation: must NOT execute buffer copy when timestamp or frame is invalid.
+		GPUBuffer srcB = dev.createBuffer(16, BUFFER_USAGE_COPY_SRC);
+		try {
+			GPUBuffer dstB = dev.createBuffer(16, BUFFER_USAGE_COPY_DST);
+			try {
+				IGPUSwapchain sc = dev.createSwapchain(SwapchainDesc(8, 8));
+				try {
+					MemoryRange<u8> ones = MemoryRange.allocate<u8>(16);
+					ones.fill(0x5A);
+					srcB.writeBytes(0, ones);
+					SwapchainFrame? fr = sc.acquireNextDrawable(0, 1000);
+					if (fr == null) {
+						throw StateError("acquire returned null");
+					}
+					GPUCommandEncoder enc = dev.createCommandEncoder();
+					enc.copyBufferToBuffer(srcB.id, 0, dstB.id, 0, 16);
+					GPUCommandBuffer mutCmd = enc.finish();
+					bool rejectedBadTime = false;
+					try {
+						dev.queue.submitAndPresent(mutCmd, sc, fr, -5);
+					} catch (InvalidArgumentError err) {
+						rejectedBadTime = isAcquired(sc, fr);
+					}
+					GPUCommandEncoder clearing = dev.createCommandEncoder();
+					clearing.beginRenderPass(ColorAttachmentDesc(fr.textureId));
+					clearing.endRenderPass();
+					sc.present(fr, dev.queue.submit(clearing.finish()), 1500);
+					bool rejectedNotAcq = false;
+					try {
+						dev.queue.submitAndPresent(mutCmd, sc, fr, 2000);
+					} catch (StateError err) {
+						rejectedNotAcq = true;
+					}
+					MemoryRange<u8> checkDst = MemoryRange.allocate<u8>(16);
+					dstB.readInto(0, checkDst);
+					if (!rejectedBadTime || !rejectedNotAcq || checkDst[0] != 0) {
+						throw StateError(f"submitAndPresent executed GPU work before validation! dst0={checkDst[0]}");
+					}
+				} finally {
+					sc.close();
+				}
+			} finally {
+				dstB.close();
+			}
+		} finally {
+			srcB.close();
+		}
+	} finally {
+		dev.close();
+	}
+}
