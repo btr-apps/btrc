@@ -37,8 +37,8 @@ VALUE, DEPENDENCIES, DEPENDENTS, ACTIONS, STEPS = range(5)
 
 
 # What an edit of a file usually leaves as it was, and most of a program reads. A build settles the first group of
-# these, then the next, and marks what reads one of them only if it has changed. No query of a group reads one of its own or a
-# later group, not even through others. This is for edits after which the package has the same modules.
+# these, then the next, and marks what reads one of them only if it has changed. No query of a group reads one of its
+# own or a later group, not even through others. This is for edits after which the package has the same modules.
 FIRST = ("declarations", "imports", "parsed ok", "replaces"), ("declaration", "signatures"), ("used",)
 
 # The queries about a file or a package that a build asks for many of them, whatever the edit, and those that mostly the
