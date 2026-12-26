@@ -12,6 +12,10 @@
 //! a parent that runs and doesn't belong to the program. The number of a pipe alone says little, because macOS gives it to the next pipe
 //! once this one is closed. So the pipe's reading end has to be closed as well: only the program had it.
 //!
+//! So the guard leaves a process running that has lost its parent and has closed the pipes that it got: nothing shows any more whose it
+//! was. And it can end a process of others in one case: a child without pipes was just starting when the program ended, and an orphan of
+//! others started in the same group in these milliseconds.
+//!
 //! macOS shows a sandboxed app no list of the processes. There the guard ends only those that the program has told of.
 
 import Library.Core.Bytes.ByteReader;

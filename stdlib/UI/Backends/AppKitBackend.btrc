@@ -1,11 +1,8 @@
 //! AppKitBackend: live macOS AppKit UI backend implementing `IUIBackend` and `IFrameCapture`.
 //!
-//! Mounts real native AppKit controls (`NSButton`, `NSSwitch`, `NSSlider`, `NSTextField`,
-//! `NSSearchField`, `NSPopUpButton`, `NSSegmentedControl`, `NSProgressIndicator`,
-//! `NSLevelIndicator`, `NSVisualEffectView`, `NSScrollView`, `NSImageView`), wires real
-//! `BtrcUiActionTarget` ObjC delegates into `ControlHost`, pumps AppKit events non-blockingly,
-//! positions views via direct by-value `CGRect`/`CGSize`/`CGPoint` messaging inside `CATransaction` (zero Auto
-//! Layout), and captures live snapshots without Screen Recording permission.
+//! Each node has a view of AppKit's own: `NSButton`, `NSSwitch`, `NSSlider`, `NSTextField`, `NSSearchField`, `NSPopUpButton`, `NSSegmentedControl`,
+//! `NSProgressIndicator`, `NSLevelIndicator`, `NSVisualEffectView`, `NSScrollView` or `NSImageView`. The library's layout places them, without Auto
+//! Layout. `BtrcUiActionTarget` tells `ControlHost` what a person does. A picture of the window needs no permission to record the screen.
 
 import Library.Commands.{Command, Commands};
 import Library.Core.Collections.{Handle, HandleMap};
@@ -14,11 +11,12 @@ import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
 import Library.UI.Backends.AppKitCapture;
 import Library.UI.Backends.AppKitControls;
-import Library.UI.Backends.{AppKitDrags, AppKitDrawing, AppKitFields, AppKitForm, AppKitFrames, AppKitInput, AppKitLook, AppKitPeers, AppKitReader, AppKitText, AppKitWake, AppKitWindow, UIBackend};
+import Library.UI.Backends.{AppKitDrags, AppKitDrawing, AppKitFields, AppKitForm, AppKitFrames, AppKitInput, AppKitLook, AppKitPeers, AppKitQuestion, AppKitReader, AppKitText, AppKitWake, AppKitWindow, UIBackend};
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.Inspection;
 import Library.UI.Layout.{EdgeRoom, FormLook, TextMeasurer, ViewLook};
+import Library.UI.Question;
 import Library.UI.RawAppKit;
 import Library.UI.Services.{AppKitServices, Menu};
 import Library.UI.Theme;
@@ -34,9 +32,9 @@ const f64 SAME_PLACE = 0.01;
 const u64 APPKIT_EVENT_MASK_ANY = 0xFFFFFFFFFFFFFFFF;
 const i64 DEFAULT_PUMP_EVENT_LIMIT = 64;
 
-/// Live macOS AppKit `IUIBackend` and `IFrameCapture` with native interactive controls,
-/// `BtrcUiActionTarget` dispatch into `ControlHost`, non-blocking event pumping, and offscreen capture.
-public class AppKitBackend implements IUIBackend, IFrameCapture {
+/// The windows and controls of macOS.
+public class AppKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
+	private const AppKitQuestion alert = AppKitQuestion();
 	HandleMap<View, NodePeer> peers = HandleMap<View, NodePeer>();
 	HandleMap<View, NodePlace> places = HandleMap<View, NodePlace>();
 	const ObjcSel action = actionSelector();
@@ -935,22 +933,10 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 	/// Draws the live window or root view into `into`, which needs no Screen Recording permission.
 	public void captureFrame(FrameBuffer into) {
 		self.ensureOpen();
-		NSView? rootView = null;
-		f64 scale = 1.0;
-		AppKitWindow? hw = self.hostWindow;
-		if (hw != null && !hw.isClosed) {
-			hw.displayIfNeeded();
-			rootView = hw.rootView;
-			f64 ws = hw.backingScaleFactor;
-			if (Math.isFinite(ws) && ws > 0.0) {
-				scale = ws;
-			}
-		}
-		f64? ov = self.scaleOverride;
-		if (ov != null) {
-			scale = ov;
-		}
-		rootView = rootView || self.viewOf(self.windowNodeHandle);
+		AppKitWindow? window = self.hostWindow.isClosed == false ? self.hostWindow : null;
+		window?.displayIfNeeded();
+		f64 scale = self.scaleOverride || window.backingScaleFactor || 1.0;
+		NSView? rootView = window.rootView || self.viewOf(self.windowNodeHandle);
 		if (rootView == null) {
 			throw StateError("AppKitBackend.captureFrame requires a mounted Window node or attached AppKitWindow");
 		}
@@ -958,7 +944,18 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 		if (r.width < 1.0 || r.height < 1.0) {
 			r = self.rectOf(self.windowNodeHandle) || r;
 		}
-		captureNativeView(rootView, r.width, r.height, scale, self.colors.of(Ink.Canvas), into);
+		captureNativeView(rootView, r.width, r.height, scale, self.colors.of(Ink.Canvas), into, (context) => {
+			self.alert.draw(context, r.height, self.colors);
+		});
+	}
+
+	public bool showQuestion(Question question) {
+		NSView? window = self.hostWindow.handle;
+		return window != null && self.alert.show(question, window, appearanceFor(self.themeMode));
+	}
+
+	@noThrow public void closeQuestion() {
+		self.alert.close();
 	}
 
 	@closes @noThrow public void close() {
@@ -982,6 +979,7 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 			self.peers.clear();
 			self.places.clear();
 			self.scrollers.clear();
+			self.alert.close();
 		} catch (IError ignored) {}
 		self.frames?.close();
 		self.frames = null;
@@ -990,7 +988,6 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 		} catch (IError ignored) {}
 		self.hostWindow = null;
 		self.session = null;
-
 		self.windowNodeHandle = Handle();
 	}
 
