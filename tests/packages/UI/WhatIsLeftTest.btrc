@@ -11,7 +11,7 @@ import Library.Image.Color;
 import Library.Testing.Test;
 import Library.UI.Backends.UIBackend;
 import Library.UI.ControlCatalog;
-import Library.UI.Input.Drag;
+import Library.UI.Input.{Drag, Pointer};
 import Library.UI.Items.{Item, ItemLayout};
 import Library.UI.Layout.GridTrack;
 import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
@@ -256,7 +256,7 @@ void useSession(Vector<IWatched> all) {
 		State<Curve> tones = State(Curve.through([(0.0, 0.0), (1.0, 1.0)]));
 		View curve = UI.curveEditor(tones);
 		curve.mount(host, root);
-		host.dispatchDrag(curve.handle, Drag(DragPhase.End, Point(10.0, 10.0), Point(20.0, 20.0)));
+		host.dispatchDrag(curve.handle, Drag(DragPhase.End, Point(10.0, 10.0), Pointer(Point(20.0, 20.0))));
 		all.push(Watched<View>("curve", curve));
 		all.push(Watched<State<Curve>>("tones", tones));
 	});
