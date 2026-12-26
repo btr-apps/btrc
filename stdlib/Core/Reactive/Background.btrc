@@ -45,7 +45,9 @@ struct RunEnd {
 /// One piece of work in the background, for whoever shows it, cancels it or waits for its end. A view that reads something of it changes
 /// with it. Nothing replaces the work of `Run.start`: it's done unless it's canceled or the program ends.
 public class Run {
-	private State<RunEnd> ending = State(RunEnd());
+	private RunEnd ending = RunEnd();
+	/// The same, for what follows it.
+	private State<RunEnd> shown = State(RunEnd());
 	private State<f64> share = State(0.0);
 	private Vector<@ui Function<void(Run)>> waiting = [];
 	/// What the use of the result is a part of, such as a command.
@@ -57,16 +59,21 @@ public class Run {
 	/// when somebody cancels it.
 	public Run(@ui Function<void()>? stop = null) {
 		self.stop = stop;
+		// A destructor of a `Background` calls `end`, and may write no state itself, because an object can end on any thread. A function for
+		// the main thread can.
+		self.whenDone((run) => {
+			run.shown.value = run.ending;
+		});
 	}
 
 	/// Whether the work has ended, however it did.
-	public bool isDone { get => self.ending.value.isDone; }
+	public bool isDone { get => self.shown.value.isDone; }
 
 	/// Why the work failed, or "" if it didn't, or if it still runs. Work that was canceled or replaced has failed.
-	public string error { get => self.ending.value.error; }
+	public string error { get => self.shown.value.error; }
 
 	/// Whether it failed only because newer work has replaced it, or because somebody has canceled it. Nobody has to hear of that.
-	public bool isCanceled { get => self.ending.value.isCanceled; }
+	public bool isCanceled { get => self.shown.value.isCanceled; }
 
 	/// How much of the work is done, from 0 to 1, as the work of `startWithProgress` says.
 	public f64 progress {
@@ -136,7 +143,7 @@ public class Run {
 		Run? work = self.work;
 		if (work != null) {
 			work.cancel();
-		} else if (!self.ending.peek().isDone) {
+		} else if (!self.ending.isDone) {
 			@ui Function<void()>? stop = self.stop;
 			if (stop != null) {
 				stop();
@@ -164,7 +171,7 @@ public class Run {
 	/// Calls `change`, which does something with the result, and returns why that failed, or "". If the run has been canceled, it doesn't
 	/// call it.
 	public string use(@ui Function<void()> change) {
-		RunEnd ending = self.ending.peek();
+		RunEnd ending = self.ending;
 		if (ending.isDone) {
 			return ending.error;
 		}
@@ -184,7 +191,7 @@ public class Run {
 
 	/// Calls `then` when the work has ended, or at once if it has.
 	public void whenDone(@ui Function<void(Run)> then) {
-		if (self.ending.peek().isDone) {
+		if (self.ending.isDone) {
 			then(self);
 		} else {
 			self.waiting.push(then);
@@ -193,10 +200,10 @@ public class Run {
 
 	/// Says that the work has ended, with an error unless `error` is "". Only the first call counts.
 	public void end(string error = "", bool isCanceled = false) {
-		if (self.ending.peek().isDone) {
+		if (self.ending.isDone) {
 			return;
 		}
-		self.ending.value = RunEnd(true, error, isCanceled);
+		self.ending = RunEnd(true, error, isCanceled);
 		self.around = null;
 		self.stop = null;
 		Vector<@ui Function<void(Run)>> waiting = self.waiting;
