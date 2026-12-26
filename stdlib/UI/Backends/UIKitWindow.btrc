@@ -98,9 +98,13 @@ class UIKitWindow {
 		}, () => true, (presses, event) => {
 			@weak(self)?.press(presses, event);
 		}, (row) => {
-			tellMenuBar(row, (bar, chosen) => { bar.choose(chosen); });
+			tellMenuBar(row, (bar, chosen) => {
+				bar.choose(chosen);
+			});
 		}, (row) => {
-			tellMenuBar(row, (bar, asked) => { bar.validate(asked); });
+			tellMenuBar(row, (bar, asked) => {
+				bar.validate(asked);
+			});
 		}, () => @weak(self).tabKeys, (command) => {
 			quietly(() => {
 				bool isBack = command != null && (UIKeyCommand_modifierFlags(command) & UIKIT_SHIFT) != 0;

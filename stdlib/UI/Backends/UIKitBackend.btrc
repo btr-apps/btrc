@@ -17,7 +17,7 @@ import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
 import Library.UI.Services.{Menu, UIKitServices};
 import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{ControlHost, Session, ViewTree};
+import Library.UI.Tree.{ControlHost, Session, ValueText, ViewTree};
 import Library.UI.UIKit.RawUIKit;
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
@@ -111,6 +111,8 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 	public FormLook formLook { get => self.forms.look; }
 	public ViewLook viewLook { get => self.forms.viewLook(self.window.isDark); }
 	public bool reducesMotion { get => UIAccessibilityIsReduceMotionEnabled(); }
+	/// The traits say what the person has chosen, whichever mode the app has asked for.
+	public bool hasHighContrast { get => modeOf(self.window.traits) == ThemeMode.HighContrast; }
 
 	private void ensureOpen() {
 		if (self.isClosed) {
@@ -398,7 +400,20 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 			@weak(self).fields?.followFocus(handle, false);
 		}, (_field, _start, _length, typed) => @weak(self).fields?.takesTab(typed) != true) : null, kind == ControlKind.Picker ? UIKitMenuChoice((entry) => {
 			@weak(self)?.choose(handle, entry);
+		}) : null, kind == ControlKind.Slider ? UIKitValueAsked(() => {
+			try {
+				string text = @weak(self)?.wordsFor(handle) || "";
+				return text.isEmpty ? null : makeNSString(text);
+			} catch (IError ignored) {
+				return null;
+			}
 		}) : null);
+	}
+
+	/// What the app says for the value of `handle`, or "" when the words of the system are right.
+	private string wordsFor(Handle<View> handle) {
+		UISession? session = self.live;
+		return session != null && session.host.tree.isValid(handle) ? valueTextOf(session.host, handle) : "";
 	}
 
 	public void destroyNativeNode(Handle<View> handle) {
