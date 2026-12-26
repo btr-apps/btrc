@@ -276,6 +276,60 @@ class IdeTests(unittest.TestCase):
             found = renamed(before, name)
             self.assertTrue(found.startswith(why) if why else not found, (before, name, found))
 
+    def test_a_new_name_checks_only_what_it_can_change(self):
+        """What is private to a type is looked for in no other file, and of a file only the declarations with the name are
+        checked, once with each name. Nothing that somebody asks for later has to be found out again."""
+        ws = Workspace(self)
+        hall = ("public class Hall {\n\tprivate i64 count = 0;\n\n\tprivate i64 left() {\n\t\treturn 9 - self.count;\n\t}\n\n"
+                "\tpublic i64 loud(i64 times) {\n\t\ti64 most = times * 2;\n\t\treturn most + self.left();\n\t}\n\n"
+                + "".join(f"\tpublic i64 row{n}() {{\n\t\treturn {n};\n\t}}\n\n" for n in range(20)) + "}\n")
+        ws.write("Hall.btrc", hall)
+        ws.write("Shop.btrc", "import Hello.Hall;\n\npublic i64 shop() {\n\treturn Hall().loud(times = 3);\n}\n\n"
+                              "public i64 door() {\n\ti64 count = Hall().row1();\n\ti64 left = Hall().loud(4);\n\treturn count + left;\n}\n")
+        ws.write("Other.btrc", "import Hello.Hall;\n\npublic i64 count(i64 most, i64 left) {\n\ti64 times = most;\n\treturn times + left;\n}\n")
+        server = ide.IdeWorkspace(ws.package, ws.store, ws.language)
+        self.addCleanup(server.shutdown)
+        names = "Hall.btrc", "Shop.btrc", "Other.btrc"
+        for name in names:
+            self.assertEqual(server.diagnostics(name), [])
+        facts, checked = server.decl_facts, set()
+
+        def noted(path: str, declared: dict) -> dict:
+            checked.add((Path(path).stem, (declared["label"].partition(".")[2] or declared["label"]).replace("fresh", word)))
+            return facts(path, declared)
+
+        for before, files, bodies in (
+                ("i64 left", 1, {"Hall.left", "Hall.loud"}), ("i64 count", 1, {"Hall.Hall", "Hall.left"}),
+                ("i64 most", 1, {"Hall.loud"}), ("i64 times", 1, {"Hall.loud", "Shop.shop"}),
+                ("i64 loud", 2, {"Hall.loud", "Shop.shop", "Shop.door"}), ("i64 row1", 2, {"Hall.row1", "Shop.door"})):
+            offset, word = hall.index(before) + len(before), before[4:]
+            checked.clear()
+            server.prog.engine.begin()
+            with mock.patch.object(server, "decl_facts", noted):
+                found = server.rename("Hall.btrc", hall[:offset].count("\n") + 1, offset - hall.rfind("\n", 0, offset) - 1, "fresh")
+            if word == "times":
+                self.assertEqual(found, {"why": "Shop.btrc:4: 'Hall.loud' has no parameter 'times'"})
+            else:
+                self.assertEqual(len({each["path"] for each in found["places"]}), files, (before, found))
+            self.assertEqual({".".join(each) for each in checked}, bodies, before)
+            server.prog.engine.begin()
+            for name in names:
+                self.assertEqual(server.diagnostics(name), [])
+            self.assertEqual(server.prog.engine.ran, set(), before)
+
+    def test_a_new_name_where_a_type_inherits_from_two(self):
+        """`Both` gets from `Plain` what it needs for `Drawn`, and a file for that has neither the old nor the new name."""
+        ws = Workspace(self)
+        ws.write("Drawn.btrc", "public interface Drawn {\n\ti64 draw();\n}\n")
+        ws.write("Plain.btrc", "public class Plain {\n\tpublic i64 draw() {\n\t\treturn 1;\n\t}\n}\n")
+        ws.write("Both.btrc", "import Hello.Drawn;\nimport Hello.Plain;\n\npublic class Both extends Plain implements Drawn {}\n")
+        server = ide.IdeWorkspace(ws.package, ws.store, ws.language)
+        self.addCleanup(server.shutdown)
+        self.assertEqual(server.diagnostics("Both.btrc"), [])
+        for place in (("Drawn.btrc", 2, 6), ("Plain.btrc", 2, 13)):
+            found = server.rename(*place, "paint")
+            self.assertEqual([(each["path"], each["line"]) for each in found.get("places", ())], [("Drawn.btrc", 2), ("Plain.btrc", 2)], found)
+
     def test_two_files_go_back_to_the_disk(self):
         """A question about the one may see the other's new text first, and has to leave it for that file's own errors."""
         ws = Workspace(self)
