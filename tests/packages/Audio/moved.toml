@@ -1,0 +1,54 @@
+# The tests in Python that btrc tests have taken the place of, each with a digest of what it was then, and the literal ones that
+# stay, with the reason. move.py writes this file.
+
+[moved]
+"test_audio_destructors.DestructorsInside.test_a_plan_that_is_published_while_another_one_is" = { digest = "b536db8a99ddd2ee", tests = ["Audio aPlanThatIsPublishedWhileAnotherOneIs"] }
+"test_audio_destructors.DestructorsInside.test_an_edit_of_a_bus_mixer" = { digest = "9459ec1364508109", tests = ["Audio anEditOfABusMixer"] }
+"test_audio_destructors.DestructorsInside.test_an_edit_of_a_signal_graph" = { digest = "fa85b8f78bdf19e4", tests = ["Audio anEditOfASignalGraph"] }
+"test_audio_destructors.DestructorsInside.test_an_edit_of_an_effect_chain" = { digest = "a114e6daeb73cf18", tests = ["Audio anEditOfAnEffectChain"] }
+"test_audio_devices.OneDeviceTests.test_a_mono_output_gets_the_mean_of_a_stereo_source" = { digest = "s278dd94ece9c57d", tests = ["Audio aMonoOutputGetsTheMeanOfAStereoSource"] }
+"test_audio_devices.OneDeviceTests.test_a_stream_uses_the_channels_it_chose_in_their_order" = { digest = "s2c020f233153882", tests = ["Audio aStreamUsesTheChannelsItChoseInTheirOrder"] }
+"test_audio_devices.OneDeviceTests.test_eight_channels_in_and_out_in_one_callback_reach_it_unchanged" = { digest = "s6e4adc5973e2ae7", tests = ["Audio eightChannelsInAndOutInOneCallbackReachItUnchanged"] }
+"test_audio_devices.OneDeviceTests.test_what_a_device_does_not_give_is_converted_and_said" = { digest = "s8b88cc3817d74fd", tests = ["Audio whatADeviceDoesNotGiveIsConvertedAndSaid"] }
+"test_audio_devices.TwoDeviceTests.test_an_input_that_goes_is_an_xrun_and_silence_not_a_stop" = { digest = "04a4630def5e5fdd", tests = ["Audio anInputThatGoesIsAnXrunAndSilenceNotAStop"] }
+"test_audio_devices.ChangeTests.test_a_stream_on_the_default_device_moves_with_it_and_fades" = { digest = "scc747d4258e54f4", tests = ["Audio aStreamOnTheDefaultDeviceMovesWithItAndFades"] }
+"test_audio_devices.ChangeTests.test_a_stream_without_updates_fails_when_its_device_goes" = { digest = "030c52dcb1619044", tests = ["Audio aStreamWithoutUpdatesFailsWhenItsDeviceGoes"] }
+"test_audio_devices.UpdateTests.test_a_change_is_not_lost_when_the_devices_cannot_be_listed" = { digest = "edc4ae002b95375c", tests = ["Audio aChangeIsNotLostWhenTheDevicesCannotBeListed"] }
+"test_audio_devices.UpdateTests.test_a_failed_stream_does_not_list_the_devices_at_each_update" = { digest = "0bb3cde205c27fe4", tests = ["Audio aFailedStreamDoesNotListTheDevicesAtEachUpdate"] }
+"test_audio_devices.UpdateTests.test_a_stream_keeps_its_rate_and_its_longest_block_when_it_moves" = { digest = "4a74625182a4fe54", tests = ["Audio aStreamKeepsItsRateAndItsLongestBlockWhenItMoves"] }
+"test_audio_devices.ReviewTests.test_a_pause_of_a_stream_on_two_clocks_is_no_gap" = { digest = "8d70649840682d3e", tests = ["Audio aPauseOfAStreamOnTwoClocksIsNoGap"] }
+"test_audio_devices.ReviewTests.test_a_stream_says_why_it_cannot_move" = { digest = "29528fcc4134e843", tests = ["Audio aStreamSaysWhyItCannotMove"] }
+"test_audio_devices.ReviewTests.test_channels_say_where_they_play_and_stereo_goes_to_the_front" = { digest = "s940d59a082c5666", tests = ["Audio channelsSayWhereTheyPlayAndStereoGoesToTheFront"] }
+"test_audio_devices.ReviewTests.test_the_output_fades_when_only_the_input_goes" = { digest = "27425279890f4f01", tests = ["Audio theOutputFadesWhenOnlyTheInputGoes"] }
+"test_audio_devices.ResamplerTests.test_the_resampler_is_as_quiet_and_as_quick_as_it_says" = { digest = "s8870c36e601f70c", tests = ["Audio theResamplerIsAsQuietAndAsQuickAsItSays"] }
+"test_audio_graph.PlayingGraphTests.test_a_block_longer_than_the_prepared_one_is_whole" = { digest = "955742ae1f06ce11", tests = ["Audio aBlockLongerThanThePreparedOneIsWhole"] }
+"test_audio_graph.PlayingGraphTests.test_a_chain_keeps_state_until_the_rate_changes" = { digest = "6389aabc22e20aa3", tests = ["Audio aChainKeepsStateUntilTheRateChanges"] }
+"test_audio_graph.PlayingGraphTests.test_a_filter_takes_a_parameter_up_with_its_next_block" = { digest = "6eb411c32c271c90", tests = ["Audio aFilterTakesAParameterUpWithItsNextBlock"] }
+"test_audio_graph.PlayingGraphTests.test_a_graph_plays_on_while_it_is_edited" = { digest = "db039a4d890ea93b", tests = ["Audio aGraphPlaysOnWhileItIsEdited"] }
+"test_audio_graph.PlayingGraphTests.test_a_processor_on_two_buses_has_a_tail_on_each" = { digest = "s7d38dddfbfb6495", tests = ["Audio aProcessorOnTwoBusesHasATailOnEach"] }
+"test_audio_graph.PlayingGraphTests.test_bus_edits_keep_every_tail_and_prepare_only_new_processors" = { digest = "58c8d61112e526c7", tests = ["Audio busEditsKeepEveryTailAndPrepareOnlyNewProcessors"] }
+"test_audio_graph.SoundFileTest.test_a_flac_stream_of_unknown_length_decodes_to_its_end" = { digest = "a1c5c02d0fa61d33", tests = ["Audio aFlacStreamOfUnknownLengthDecodesToItsEnd"] }
+"test_audio_graph.SoundFileTest.test_a_wav_file_written_into_a_pipe_decodes_to_its_end" = { digest = "bf9add9d27c1f398", tests = ["Audio aWavFileWrittenIntoAPipeDecodesToItsEnd"] }
+"test_audio_graph.SoundFileTest.test_flac_files_of_the_reference_encoder_decode" = { digest = "500a7cdec87971f8", tests = ["Audio flacFilesOfTheReferenceEncoderDecode"] }
+"test_audio_graph.SoundFileTest.test_wav_takes_the_extensible_header_and_every_sample_format" = { digest = "f076b44d2cf20583", tests = ["Audio wavTakesTheExtensibleHeaderAndEverySampleFormat"] }
+"test_audio_graph.DeviceStreamTest.test_a_stream_reports_latency_time_and_the_loss_of_its_device" = { digest = "03df3a64b8bb829a", tests = ["Audio aStreamReportsLatencyTimeAndTheLossOfItsDevice"] }
+"test_audio_players.PlayerTest.test_a_second_player_waits_for_the_end_of_the_first_and_goes_on_from_there" = { digest = "9a790e29050f61e8", tests = ["Audio aSecondPlayerWaitsForTheEndOfTheFirstAndGoesOnFromThere"] }
+"test_audio_players.PlayerTest.test_an_edit_while_a_block_plays_makes_neither_side_wait" = { digest = "269ca422ac4b4122", tests = ["Audio anEditWhileABlockPlaysMakesNeitherSideWait"] }
+"test_audio_players.PlayerTest.test_an_object_comes_back_through_a_base_class" = { digest = "d306cf4d90f5570d", tests = ["Audio anObjectComesBackThroughABaseClass"] }
+"test_audio_players.PlayerTest.test_an_object_that_was_handed_over_ends_with_its_new_owner" = { digest = "b1bb766843672592", tests = ["Audio anObjectThatWasHandedOverEndsWithItsNewOwner"] }
+"test_stdlib_audio.TestLibraryAudio.test_a_ducked_bus_plays_at_exactly_the_gain_that_it_reports" = { digest = "cd3a5e5fecadc3a3", tests = ["Audio aDuckedBusPlaysAtExactlyTheGainThatItReports"] }
+"test_stdlib_audio.TestLibraryAudio.test_a_meter_holds_a_peak_and_remembers_that_the_sound_clipped" = { digest = "62b5efa397b86ad4", tests = ["Audio aMeterHoldsAPeakAndRemembersThatTheSoundClipped"] }
+"test_stdlib_audio.TestLibraryAudio.test_a_voice_in_space_is_loud_near_the_listener_and_on_its_side" = { digest = "cb54e3188524def9", tests = ["Audio aVoiceInSpaceIsLoudNearTheListenerAndOnItsSide"] }
+"test_stdlib_audio.TestLibraryAudio.test_audio_bus_mixer_hierarchy_ducking_spatial_and_processors" = { digest = "c0c46cba090167a7", tests = ["Audio audioBusMixerHierarchyDuckingSpatialAndProcessors"] }
+"test_stdlib_audio.TestLibraryAudio.test_biquad_smoothing_and_automation_parity" = { digest = "eaf58805e153f97a", tests = ["Audio biquadSmoothingAndAutomationParity"] }
+"test_stdlib_audio.TestLibraryAudio.test_composable_processors_effect_chain_and_signal_graph" = { digest = "4fb9ff73d23a7a4d", tests = ["Audio composableProcessorsEffectChainAndSignalGraph"] }
+"test_stdlib_audio.TestLibraryAudio.test_formats_and_audio_math_parity" = { digest = "575da2545ba3fc26", tests = ["Audio formatsAndAudioMathParity"] }
+"test_stdlib_audio.TestLibraryAudio.test_midi_mpe_and_transport" = { digest = "a046b9883dfaf4f5", tests = ["Audio midiMpeAndTransport"] }
+"test_stdlib_audio.TestLibraryAudio.test_realtime_dsp_effect_enforcement" = { digest = "f2082be4482264f1", tests = ["Audio realtimeDspEffectEnforcement"] }
+"test_stdlib_audio.TestLibraryAudio.test_wav_and_flac_codecs" = { digest = "344c4a1de3dd7e01", tests = ["Audio wavAndFlacCodecs"] }
+"test_audio_players.PlayerTest.test_an_audio_thread_cannot_edit_a_graph" = { digest = "s6a839edbf0643e6", tests = ["AudioErrors anAudioThreadCannotEditAGraph"] }
+"test_audio_players.PlayerTest.test_the_error_for_a_graph_in_place_of_its_player_names_the_method_that_gives_one" = { digest = "sacebf21fe253140", tests = ["AudioErrors theErrorForAGraphInPlaceOfItsPlayerNamesTheMethodThatGivesOne1", "AudioErrors theErrorForAGraphInPlaceOfItsPlayerNamesTheMethodThatGivesOne2", "AudioErrors theErrorForAGraphInPlaceOfItsPlayerNamesTheMethodThatGivesOne3", "AudioErrors theErrorForAGraphInPlaceOfItsPlayerNamesTheMethodThatGivesOne4"] }
+"test_audio_players.PlayerTest.test_two_threads_cannot_have_one_player" = { digest = "s797e5bd5d64a501", tests = ["AudioErrors twoThreadsCannotHaveOnePlayer1", "AudioErrors twoThreadsCannotHaveOnePlayer2", "AudioErrors twoThreadsCannotHaveOnePlayer3"] }
+
+[left]
+"test_audio_devices.TwoDeviceTests.test_an_input_on_another_clock_follows_the_output" = "anInputOnAnotherClockFollowsTheOutput: it didn't end in 10s"

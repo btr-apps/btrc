@@ -23,7 +23,7 @@ public struct MemoryRange<T> implements IIterable<T>, IHashable {
 	}
 
 	/// Allocates a new zero-initialized range of `count` plain value elements.
-	@when(T : plain) public static MemoryRange<T> allocate(i64 count) {
+	@when(T : plain) @exclusive public static MemoryRange<T> allocate(i64 count) {
 		Storage<T> storage = Storage.zeroed<T>(count);
 		return MemoryRange<T>(storage, storage.start, count);
 	}
@@ -198,6 +198,8 @@ public struct MemoryRange<T> implements IIterable<T>, IHashable {
 	/// It reaches this memory alone. What was read out of it can have left copies in registers and on the stack, and
 	/// `@dataIndependentTiming` clears those. A secret number that is passed as an argument stays with the caller, above all in
 	/// builds without optimization: the default, debug and live ones. So a secret is passed as a `MemoryRange`.
+	///
+	/// Nothing keeps the system from writing memory to a disk before it is wiped: as swap, for hibernation, or when the program crashes.
 	@when(T : bitwise) @realtime @send @writes public void wipe() {
 		@wipeBytes(@reinterpretAddress<u8>(self.rangeAddr), self.length * @sizeOf<T>());
 	}

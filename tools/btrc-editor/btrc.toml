@@ -6,3 +6,4 @@ stdlib = ["Library.Core", "Library.Commands", "Library.Net", "Library.System"]
 [dependencies]
 EngineClient = { path = "../engine-client" }
 Formatter = { path = "../formatter" }
+BtrcTest = { path = "../btrc-test" }

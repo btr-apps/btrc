@@ -18,11 +18,10 @@ import resource
 import signal
 import subprocess
 import sys
-import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from own import Own
+from own import Own, lists
 
 ROOT = Path(__file__).resolve().parents[2]
 MARK = "\x1e"
@@ -190,7 +189,7 @@ def main(folder: str, names: list[str]) -> int:
     if whole >= CELLS * 32:
         raise SystemExit(f"{whole} lines are too many at once: there is room for {CELLS * 32 - 1}")
     settle(copy, modules, places, "check", "stdlib/Core")
-    packages = [each for each in tomllib.loads((ROOT / "tests/packages/moved.toml").read_text())["moved"] if (copy / "tests/packages" / each).is_dir()]
+    packages = [each for each in lists(ROOT / "tests/packages") if (copy / "tests/packages" / each).is_dir()]
     said = settle(copy, modules, places, "test", *(f"tests/packages/{each}" for each in packages), "--all")
     print(f"{whole} lines can go, {len(places)} of them without a compile error. Unchanged: {said.strip().splitlines()[-1]}", flush=True)
 
