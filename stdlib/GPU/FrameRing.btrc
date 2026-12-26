@@ -125,14 +125,14 @@ class FrameRing {
 	/// Checks what `present` is called with, before the backend shows anything.
 	void requirePresent(SwapchainFrame frame, i64 submittedFence, i64? nowNs) {
 		self.required(frame);
-		if (self.resources.lacksContent(frame.textureId)) {
-			throw StateError("nothing was drawn into the frame to present: begin a render pass with it, or use GPUQueue.submitAndPresent, which fills it with zeros");
-		}
 		if (submittedFence <= 0 || submittedFence > self.resources.submittedTicket) {
 			throw InvalidArgumentError(f"no submission got the ticket {submittedFence}: the last one got {self.resources.submittedTicket}");
 		}
 		if (nowNs != null && nowNs < 0) {
 			throw InvalidArgumentError("present timestamp must be non-negative");
+		}
+		if (self.resources.lacksContent(frame.textureId)) {
+			throw StateError("nothing was drawn into the frame to present: begin a render pass with it, or use GPUQueue.submitAndPresent, which fills it with zeros");
 		}
 	}
 
