@@ -49,10 +49,13 @@ class DebianNeeds {
 				names.add(name);
 			}
 			for library in file.needed {
+				if (brought.contains(library) || isOfCLibrary(library)) {
+					continue;
+				}
 				string? package = linked[library];
 				if (package != null) {
 					addOnce(self.depends, package);
-				} else if (!isOfCLibrary(library) && !brought.contains(library)) {
+				} else {
 					addOnce(self.unknown, library);
 				}
 			}
@@ -144,6 +147,7 @@ void addPart(ByteWriter archive, string name, const MemoryRange<u8> data) {
 	}
 }
 
+/// A text without the ends of lines, at which a field would end.
 string lineOf(string text) {
 	return text.replace("\r", "").replace("\n", " ");
 }

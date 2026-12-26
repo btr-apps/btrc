@@ -1,4 +1,5 @@
-# Makes an app for iOS, iPadOS and macOS from a program that btrc has built: the folder that these systems call an app.
+# Makes an app for iOS, iPadOS and macOS from a program that btrc has built: the folder that these systems call an app. The libraries that an app
+# brings stand beside its program. Apple supports that on macOS alone: on iOS each has to be a framework in `Frameworks` (Technical Note TN2435).
 [package]
 name = "AppleApp"
 stdlib = ["Library.Core", "Library.Commands", "Library.System"]
