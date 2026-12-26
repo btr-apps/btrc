@@ -1,4 +1,4 @@
-//! Moved from test_testing_tools.Windows.
+//! The test tools tell the truth: each check here is shown failing when what it checks is wrong or was never measured.
 
 import Library.Core.Collections.Handle;
 import Library.Core.Reactive.{Outline, Selection, StateList, StateRing};

@@ -81,12 +81,17 @@ def reasons(file: str) -> list[tuple[str, int, bool, str]]:
     literal.read = read
     arm(SECONDS)
     found = []
-    for test in literal.every([file]):
+    try:
+        tests = literal.every([file])
+    except TimeoutError as error:  # what the file does when it's imported, or what a class prepares
+        return [(f"{file}.{kind}.{name}", line, False, str(error)) for (kind, name), line in lines(file).items() if name.startswith("test")]
+    finally:
+        arm(0)
+    for test in tests:
         _, kind, name = test.name.split(".")
         skipped = SKIPPED.get(f"{kind}.{name}") or SKIPPED.get(kind)
         why = [*test.why[:1], *([f"skips itself: {skipped}"] if skipped else [])] if test.why else []
         found.append((test.name, lines(file).get((kind, name), 0), not test.refused and bool(test.made), " | ".join(" ".join(each.split())[:160] for each in why)))
-    arm(0)
     return found
 
 
@@ -107,33 +112,38 @@ def lines(file: str) -> dict[tuple[str, str], int]:
             if isinstance(kind, ast.ClassDef) for each in kind.body if isinstance(each, ast.FunctionDef)}
 
 
-def judged(test: str, canTry: bool, why: str, tried: set[str]) -> tuple[str, str]:
-    """The word for a test, and the reason. `tried` has the files that the mover has gone through already."""
+def judged(test: str, canTry: bool, why: str, tried: set[str]) -> tuple[str, str, str]:
+    """The word for a test, the kind of reason, and what else there is to say. `tried` has the files that the mover has gone through."""
     for word, table in (("stays", "stays"), ("goes", "goes")):
-        if said := NOTES[table].get(test) or NOTES[table].get(test.partition(".")[0]):
-            return word, said
+        if test in NOTES[table]:
+            return word, "said in notes.toml", NOTES[table][test]
+        if said := NOTES[table].get(test.partition(".")[0]):
+            return word, said, ""
     if test in NOTES["compiled"]:
-        return "goes", f"once these have passed on {', '.join(NOTES['compiled'][test]['on'])}: {', '.join(NOTES['compiled'][test]['runs'])}"
+        return "goes", "once its tests have passed on a device", f"{', '.join(NOTES['compiled'][test]['on'])}: {', '.join(NOTES['compiled'][test]['runs'])}"
     first = why.partition(" | ")[0]
     word, short = next((word, short) for pattern, word, short in RULES if pattern.search(first))
     if not first or canTry and word != "stays" and test.partition(".")[0] not in tried:
-        return "tool", f"it may move with real answers ({why})" if first else "literal"
-    return word, f"{short} ({why})"
+        return "tool", "it may move with real answers" if first else "literal", why
+    return word, short, why
 
 
 def show(files: list[str]) -> None:
-    """Prints a line for each test that hasn't moved, and the sums for each file."""
+    """Prints a line for each test that hasn't moved, the sums for each file, and how often there is each reason."""
     moved = {test for each in lists(literal.ROOT / "tests" / "packages").values() for test in each["moved"]} | {*NOTES["written"]}
     tried = {test.partition(".")[0] for test in moved}
     files = files or sorted(path.stem for path in (ROOT / "tests").glob("test_*.py"))
-    total = collections.Counter()
+    total, kinds = collections.Counter(), collections.Counter()
     with ProcessPoolExecutor(8, mp_context=get_context("spawn")) as pool:
         for file, tests in zip(files, pool.map(reasons, files)):
             words = [(judged(test, canTry, why, tried), test, line) for test, line, canTry, why in tests if test not in moved]
-            count = collections.Counter(word for (word, _), *_ in words)
+            count = collections.Counter(word for (word, *_), *_ in words)
+            kinds.update((word, kind) for (word, kind, _), *_ in words)
             total += count + collections.Counter(moved=len(tests) - len(words))
             if words:
                 print(f"{file}: {len(words)} of {len(tests)}: {', '.join(f'{number} {word}' for word, number in count.most_common())}")
-            for (word, why), test, line in words:
-                print(f"  tests/{file}.py:{line}: {word}: {test.partition('.')[2]}: {why}", flush=True)
+            for (word, kind, why), test, line in words:
+                print(f"  tests/{file}.py:{line}: {word}: {test.partition('.')[2]}: {kind}{f' ({why})' if why else ''}", flush=True)
+    for (word, kind), number in sorted(kinds.items(), key=lambda each: (each[0][0], -each[1])):
+        print(f"{number:5} {word}: {kind}")
     print(", ".join(f"{number} {word}" for word, number in total.most_common()))

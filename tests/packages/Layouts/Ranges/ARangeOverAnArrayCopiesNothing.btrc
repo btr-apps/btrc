@@ -1,0 +1,36 @@
+//! Fixed arrays, `T[N]`: values of one type, one after the other, whose number is part of the type.
+
+import Library.Core.MemoryRange;
+import Library.Testing.Test;
+
+class Track { public u8[4] name = [1, 2, 3, 4]; }
+
+struct Digest { public u8[4] bytes; }
+
+i64 sum(MemoryRange<u8> bytes) { i64 total = 0; for (i64 i = 0; i < bytes.length; i += 1) { total += i64(bytes[i]); } return total; }
+
+void clear(MemoryRange<u8> bytes) { bytes.fill(9); }
+
+MemoryRange<i32> made() { i32[3] here = [5, 6, 7]; return @memoryRange(here); }
+
+@test void aRangeOverAnArrayCopiesNothing() {
+	Test.prints(["10", "9 9", "40 4", "5 6 7", "77", "77 1", "9"]);
+	u8[4] taps = [1, 2, 3, 4];
+	Console.print(f"{sum(@memoryRange(taps))}");
+	clear(@memoryRange(taps));
+	Console.print(f"{taps[0]} {taps[3]}");
+	MemoryRange<u8> view = @memoryRange(taps);
+	taps[1] = 40;
+	Console.print(f"{view[1]} {view.length}");
+	MemoryRange<i32> kept = made();
+	Console.print(f"{kept[0]} {kept[1]} {kept[2]}");
+	Track t = Track();
+	MemoryRange<u8> name = @memoryRange(t.name);
+	name[0] = 77;
+	Console.print(f"{t.name[0]}");
+	t = Track();
+	Console.print(f"{name[0]} {t.name[0]}");
+	Digest d = Digest([3, 3, 3, 3]);
+	clear(@memoryRange(d.bytes));
+	Console.print(f"{d.bytes[2]}");
+}

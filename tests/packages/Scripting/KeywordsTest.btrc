@@ -1,0 +1,35 @@
+//! Every keyword of the scripting language is read as one.
+
+import Library.Scripting.{Engine, Error};
+import Library.Testing.Expect;
+
+/// What the compiler says of a script that has `word` after a `.`, where a name belongs, or nothing if it is a name.
+string refusal(string word) {
+	ScriptEngine engine = ScriptEngine();
+	try {
+		engine.compile(f"let x = 1; x.{word};");
+	} catch (ScriptCompileError error) {
+		return error.message();
+	}
+	return "";
+}
+
+@test void aKeywordIsNoName() {
+	for word in [
+		"let", "var", "fn", "if", "else", "while", "for", "in", "return", "break", "continue", "try", "catch", "throw", "true", "false", "null",
+	] {
+		Expect.contains(refusal(word), f"(got '{word}')");
+	}
+	Expect.equal(refusal("name"), "");
+	Expect.equal(refusal("letter"), "");
+}
+
+@test void anErrorShowsTheWholeCharacter() {
+	string why = "";
+	try {
+		ScriptEngine().eval("1 + é");
+	} catch (IError error) {
+		why = error.message();
+	}
+	Expect.contains(why, "unexpected character 'é'");
+}

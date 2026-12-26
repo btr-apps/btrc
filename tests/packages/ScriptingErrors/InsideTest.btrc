@@ -1,0 +1,17 @@
+//! What only Library.Scripting itself can use.
+
+import Library.Scripting.{Engine, Lexer, Value};
+
+void noOtherPackageReadsScriptsAsWords() {
+	ScriptLexer lexer = ScriptLexer("1"); // 2: error E0102: unknown type 'ScriptLexer'
+}
+
+void noOtherPackageReachesTheMachine() {
+	ScriptEngine engine = ScriptEngine();
+	Console.print(engine.machine.isOpen); // 23: error E0115: 'machine' is private to 'ScriptEngine'
+}
+
+void nobodyChangesWhatAValueHolds() {
+	ScriptValue value = ScriptValue.ofInt(1);
+	value.data = ScriptData.Null; // 13: error E0108: 'data' has no setter, so it can't be assigned
+}
