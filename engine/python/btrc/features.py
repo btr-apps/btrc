@@ -42,6 +42,7 @@ def facts(feature: Feature) -> Counter[str]:
              else each.takes for each in feature.parameters]
     found = Counter({f"{result} ({', '.join(kinds)})": 1, feature.kind: 1})
     found[f"({', '.join(each.takes for each in feature.parameters)})"] += 1
+    found["top"] += feature.kind == feature.language.top
     found["once"] = len({*feature.order} - feature.repeats)
     found["variadic"] += feature.variadic is not None
     found["generic"] += "<" in feature.result
@@ -63,6 +64,12 @@ def parts(what: str) -> list[list[tuple[str, int | None]]]:
     """What the file asks in one place: one of these lists has to hold as a whole. Each part has its number, if any."""
     return [[(part, int(count)) if count.isdecimal() else (each, None) for each in one.split(" and ")
              for count, _, part in [each.partition(" ")]] for one in what.split(" or ")]
+
+
+def holds(found: dict[str, int], what: str) -> bool:
+    """Whether that is so for the facts `found`."""
+    return any(all(found.get(part, 0) == count if count is not None else found.get(part) for part, count in one)
+               for one in parts(what))
 
 
 def names(language, feature: Feature, owner, said, value, split) -> set[str]:
@@ -95,19 +102,17 @@ def check_values(language, feature: Feature, split, where: str) -> None:
 
 
 def check_needs(feature: Feature, where: str) -> None:
-    """Refuses an annotation on a feature that isn't what spec/schema/features.toml says it has to be."""
+    """Refuses an annotation on a feature that isn't what spec/schema/features.toml says it has to be, and keeps what
+    that says of the declarations that a program can use the feature on."""
     names = {each.name for owner in (feature, *feature.parameters) for each in owner.annotations}
-    asked = sorted({rule for name in names for rule in rules("features").get(name, ())})
-    found = facts(feature) if asked else {}
-
-    def holds(what: str) -> bool:
-        return any(all(found[part] == count if count is not None else found[part] for part, count in one)
-                   for one in parts(what))
-
+    asked, uses = (sorted({rule for name in names for rule in rules(table).get(name, ())}) for table in (
+        "features", "uses"))
+    found = facts(feature) if asked or uses else {}
     for _, on, needs, says in asked:
-        if holds(on) and not holds(needs):
+        if holds(found, on) and not holds(found, needs):
             said = feature.annotation(on.lstrip("@").partition(" ")[0])
             raise LanguageError(f"{where}: {says.replace('{word}', next(iter(said.words()), '') if said else '')}")
+    feature.asks = [(needs, says) for _, on, needs, says in uses if holds(found, on)]
 
 
 def resolve(language, feature: Feature, split, a) -> None:

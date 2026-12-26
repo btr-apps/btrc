@@ -14,6 +14,7 @@
 #     variadic value, fixed value      a parameter is an expression of the variadic type parameter, or of another type
 #     wraps                            a parameter is for the node that the feature belongs to
 #     once                             a parameter that the pattern has, and that doesn't repeat
+#     top                              it's a declaration of a file, or wraps one
 #     @name()                          the feature has this annotation without a value
 #     A (Variable<B>, B, A)            its result and its parameters, with a letter for each type, in the order they come
 #
@@ -206,4 +207,65 @@ values = [
      "@arity names a repeating parameter and a positive count on @irreducible"],
     ["@arity.2", "whole number",
      "@arity names a repeating parameter and a positive count on @irreducible"],
+]
+
+# Where a program can use a feature that declares something or wraps a declaration. A rule says for which features it is, in the words
+# of the first table, what the declaration has to be, and the error if it isn't. The second is made of these parts:
+#
+#     kind Function, kind TypeName     it declares a function, which a constructor and a property are too, or a type
+#     alone                            the feature is on the whole declaration, not on a field or a parameter of it
+#     parameter, field, const          it's on a parameter, on a field of an object or on a `const` field
+#     name, body, entry                it has a name or a body, or the program starts there
+#     object                           it's a member that is called on an object
+#     constructor, operator, native    it's one of these
+#     accessor, accessor get           it's a getter or setter of a property, or this one
+#     overrides, inline                it has a feature with this annotation
+#     access public                    any program can use it
+#     constructed, reference_counted   a type that has constructors, or whose values are counted objects
+#     parameters, generics, defaults   how many it has: parameters, type parameters and parameters with a default value
+#     void                             it has no result
+#     result                           its last parameter is a function with a result
+#     refused effect                   it does what it isn't allowed to do
+#
+# {label} in an error is the feature, {name} the name of the declaration, and {void} the type without values.
+
+uses = [
+    ["@public and top", "name",
+     "'{label}' is for a declaration with a name, which other code can use"],
+    ["@abstract and 0 declares TypeName", "kind TypeName",
+     "'{label}' is for the declaration of a type"],
+    ["@abstract and 0 declares TypeName", "0 kind TypeName or constructed and reference_counted",
+     "'{label}' can't go on '{name}'"],
+    ["@align or @derives and 0 declares TypeName", "kind TypeName and 0 reference_counted",
+     "'{label}' is for a value type declaration"],
+    ["@mutating", "alone and kind Function and object and body and 0 constructor and 0 accessor and 0 overrides",
+     "'{label}' is for a value type member function"],
+    ["@inline", "name and body and 0 kind TypeName and 0 refused effect",
+     "'{label}' is for a function or property with a body"],
+    ["@forbids and top", "kind Function and body or entry and body",
+     "'{label}' is for a function with a body"],
+    ["@contract", "alone and body and 0 kind TypeName",
+     "'{label}' is for a function or constructor with a body"],
+    ["@constraint", "alone and kind Function and 0 constructor and 0 overrides and body or alone and kind Function and 0 constructor and 0 overrides and native",
+     "'{label}' is for a non-overriding member function"],
+    ["@closes", "parameter or field or alone and kind Function and object and 0 constructor and 0 accessor",
+     "'{label}' is for a function or a field of an object, or a parameter"],
+    ["@lazy", "kind Function and result",
+     "'{label}' is for a parameter that is a function with a result"],
+    ["@bounds(min) or @bounds(range)", "const or parameter or alone and kind Function and 0 constructor",
+     "'{label}' is for a function, property, parameter or const field"],
+    ["@proven", "alone and kind Function and 0 constructor",
+     "'{label}' is for a member function"],
+    ["@exclusive", "0 alone or accessor set or kind Function and 0 constructor and 0 void",
+     "'{label}' is for a parameter, or a function with a result"],
+    ["@accessor(get)", "kind Function and object and 0 constructor and 0 operator and 0 generics and 0 defaults and 0 parameters",
+     "'{label}' is for an object property getter with no parameters"],
+    ["@accessor(set)", "kind Function and object and void and 0 constructor and 0 operator and 0 generics and 0 defaults and 1 parameters",
+     "'{label}' is for an object property {void} setter with one parameter"],
+    ["@test and top", "kind Function and body and void and 0 object and 0 constructor and 0 accessor and 0 generics and 0 parameters",
+     "'{label}' is for a function or a member function that takes nothing and returns nothing"],
+    ["@test and 0 top", "kind Function and body and void and object and 0 constructor and 0 accessor and 0 generics and 0 parameters",
+     "'{label}' is for a function or a member function that takes nothing and returns nothing"],
+    ["@exported", "kind Function and access public and body and 0 generics and 0 inline",
+     "'{label}' is for a function that other packages can use, without type parameters and not inline"],
 ]

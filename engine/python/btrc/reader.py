@@ -131,6 +131,7 @@ class Feature:
         # What a core feature assigns: each parameter that is a place, with the one for the value it keeps there.
         self.assigns: list[tuple] = []
         self.language = None  # the Language it is a feature of, once that is loaded
+        self.asks: list[tuple[str, str]] = []  # what a declaration has to be to have it, and the error if it isn't
         self.prelude: tuple[str, ...] = ()  # the @prelude types this feature requires (signature + body)
         self.sig_prelude: tuple[str, ...] = ()  # @prelude types required by this feature's signature alone
         # `annotation(name)` is its first annotation of that name, or None.
