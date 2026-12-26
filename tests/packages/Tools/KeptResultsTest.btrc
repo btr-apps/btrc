@@ -23,12 +23,12 @@ Vector<KnownTest> passed() {
 	File.writeText("other", "of somebody");
 	KeptResults kept = KeptResults("store");
 	for name in ["../../../other", "..", "", "a/b", File.realPath("other")] {
-		Expect.throws<StateError>(() => {
+		Expect.throws(() => {
 			kept.keep(name, "SomeTests", passed());
-		});
-		Expect.throws<StateError>(() => {
+		}, "nothing was changed");
+		Expect.throws(() => {
 			kept.keep("0a1b", name, passed());
-		});
+		}, "nothing was changed");
 	}
 	Expect.equal(File.readText("other"), "of somebody");
 }
@@ -39,9 +39,9 @@ Vector<KnownTest> passed() {
 	Directory.createAll("others");
 	File.writeText("others/old", "of somebody");
 	File.symlink(File.realPath("others"), "store/tests/programs");
-	Expect.throws<StateError>(() => {
+	Expect.throws(() => {
 		KeptResults("store").sweep(4000000000);
-	});
+	}, "nothing was changed");
 	Expect.equal(File.readText("others/old"), "of somebody");
 }
 
@@ -51,7 +51,7 @@ Vector<KnownTest> passed() {
 	kept.keep("0a1b", "SomeTests", passed());
 	i64 now = File.info("store/tests/programs/0a1b").modifiedSec;
 	kept.sweep(now + 86400);
-	Expect.true(kept.ofProgram("0a1b") != null);
+	Expect.isTrue(kept.ofProgram("0a1b") != null);
 	kept.sweep(now + 40 * 86400);
-	Expect.true(kept.ofProgram("0a1b") == null);
+	Expect.isTrue(kept.ofProgram("0a1b") == null);
 }

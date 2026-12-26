@@ -9,7 +9,7 @@ import Library.System.{Directory, Env, File, Path};
 const i64 KEEP_SECONDS = 2592000;
 
 /// A test of a program, and what came of it the last time.
-struct KnownTest {
+public struct KnownTest {
 	const string name;
 	/// Its own limit in milliseconds, or 0.
 	const i64 limit;
@@ -34,11 +34,11 @@ struct KnownTest {
 }
 
 /// The files in the store that have the results of tests.
-class KeptResults {
+public class KeptResults {
 	private const string programs;
 	private const string packages;
 
-	KeptResults(string store) {
+	public KeptResults(string store) {
 		self.programs = KeptResults.folderIn(store, "programs");
 		self.packages = KeptResults.folderIn(store, "packages");
 	}
@@ -90,16 +90,16 @@ class KeptResults {
 	}
 
 	/// The tests of the program with this hash, or null if it never ran.
-	Vector<KnownTest>? ofProgram(string hash) {
+	public Vector<KnownTest>? ofProgram(string hash) {
 		return KeptResults.read(Path.join(self.programs, hash));
 	}
 
 	/// The tests of a package when it last ran, with whatever program.
-	Vector<KnownTest> ofPackage(string name) {
+	public Vector<KnownTest> ofPackage(string name) {
 		return KeptResults.read(Path.join(self.packages, name)) || [];
 	}
 
-	void keep(string hash, string package, Vector<KnownTest> tests) {
+	public void keep(string hash, string package, Vector<KnownTest> tests) {
 		string text = JSON.stringify(JSONValue.Array(tests.map((test) => test.toJSON())));
 		KeptResults.put(self.programs, hash, text);
 		KeptResults.put(self.packages, package, text);
@@ -115,7 +115,7 @@ class KeptResults {
 	}
 
 	/// Deletes the results of programs that nobody has built for a month.
-	void sweep(i64 nowSeconds) {
+	public void sweep(i64 nowSeconds) {
 		for each in Directory.list(self.programs) {
 			if (each.isFile && File.info(each.path).modifiedSec < nowSeconds - KEEP_SECONDS) {
 				File.remove(KeptResults.fileIn(self.programs, each.name));
