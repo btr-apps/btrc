@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import threading
+from collections.abc import Iterable
 
 from .build import ENGINE, ROOT, build, executable_on_path, sources
 from .run import BuildError
@@ -27,10 +28,10 @@ def store_of(store) -> str:
     return os.path.realpath(os.environ.get("BTRC_TOOL_STORE") or store)
 
 
-def tool_files() -> list[str]:
-    """The files that the tools are built from. What a job makes of a tool's answer depends on them."""
-    return [path for folder in sorted(each.path for each in os.scandir(FOLDER) if each.is_dir())
-            for path in sources(folder, folder, ("",))]
+def tool_files(names: Iterable[str] = ()) -> list[str]:
+    """The files of the packages with these names, or of all tools. What a job makes of a tool's answer depends on them."""
+    return [path for folder in sorted(each.path for each in os.scandir(FOLDER) if each.is_dir() and (
+        not names or each.name in names)) for path in sources(folder, folder, ("",))]
 
 
 def tool(store, name: str) -> str:

@@ -1,0 +1,577 @@
+//! Numbers: what a constant expression of C is worth, with the conversions of C11 6.3.1.8 and the types of 6.4.4.1.
+
+import HeaderReader.Convention;
+import HeaderReader.Names;
+import Library.Core.Bytes.ASCII;
+
+/// The most tokens of one constant expression.
+const i64 MAX_TOKENS = 65536;
+
+/// Whether a value is there. One whose size only the C compiler knows is `Unknown`. A division by zero or an overflow is
+/// `Undefined`, which C refuses only where it is evaluated.
+enum Worth { Known, Unknown, Undefined }
+
+/// The kinds of whole numbers that C computes with: `int`, `unsigned`, and both with 64 bits. A type has a higher number than
+/// one that is converted to it.
+const i64 INT = 0;
+const i64 UNSIGNED = 1;
+const i64 LONG = 2;
+const i64 UNSIGNED_LONG = 3;
+
+const u64 LOW_HALF = 0xFFFFFFFF;
+const u64 TOP_BIT = 0x8000000000000000;
+
+/// A whole number: 64 bits, which are below zero with the top bit unless the kind is `UNSIGNED_LONG`.
+struct Number {
+	const u64 bits;
+	const i64 kind;
+	const Worth worth;
+
+	Number(u64 bits, i64 kind, Worth worth = Worth.Known) {
+		self.bits = bits;
+		self.kind = kind;
+		self.worth = worth;
+	}
+
+	bool isBelowZero { get => self.kind != UNSIGNED_LONG && (self.bits & TOP_BIT) != 0; }
+
+	bool isBelow(Number other) {
+		return self.isBelowZero == other.isBelowZero ? self.bits < other.bits : self.isBelowZero;
+	}
+
+	bool isTrue { get => self.bits != 0; }
+
+	/// Whether it is from the lowest `int` to the highest.
+	bool isInt { get => self.isBelowZero ? self.bits >= 0xFFFFFFFF80000000 : self.bits <= 0x7FFFFFFF; }
+
+	/// The value for another kind, where each kind of the same size or a larger one has all of it or wraps it.
+	Number converted(i64 kind) {
+		if (self.worth != Worth.Known) {
+			return Number(0, kind, self.worth);
+		}
+		if (kind == UNSIGNED || kind == UNSIGNED_LONG) {
+			return Number(kind == UNSIGNED ? self.bits & LOW_HALF : self.bits, kind);
+		}
+		bool fits = kind == INT ? self.isInt : self.isBelowZero || (self.bits & TOP_BIT) == 0;
+		return Number(self.bits, kind, fits ? Worth.Known : Worth.Undefined);
+	}
+
+	/// The value as a cast to a type gives it: every compiler wraps one that a signed type can't hold.
+	Number cast(IntegerType type) {
+		i64 kind = type.isSigned ? type.bits > 32 ? LONG : INT : type.bits == 64 ? UNSIGNED_LONG : type.bits == 32 ? UNSIGNED : INT;
+		if (self.worth != Worth.Known) {
+			return Number(0, kind, self.worth);
+		}
+		if (type.bits == 64) {
+			return Number(self.bits, kind);
+		}
+		u64 mask = (u64(1) << u64(type.bits)) - 1;
+		u64 low = self.bits & mask;
+		return Number(type.isSigned && (low >> u64(type.bits - 1)) != 0 ? low | ~mask : low, kind);
+	}
+
+	/// Whether a type has this value. With `isLoose`, an unsigned type also has a negative one that it wraps.
+	bool isIn(IntegerType type, bool isLoose) {
+		if (type.isSigned) {
+			u64 highest = (u64(1) << u64(type.bits - 1)) - 1;
+			return self.isBelowZero ? self.bits >= ~highest : self.bits <= highest;
+		}
+		if (self.isBelowZero) {
+			return isLoose && self.bits >= ~((u64(1) << u64(type.bits - 1)) - 1);
+		}
+		return type.bits == 64 || self.bits >> u64(type.bits) == 0;
+	}
+
+	string digits() {
+		return self.isBelowZero ? f"{i64(self.bits)}" : f"{self.bits}";
+	}
+}
+
+/// The kind of the result of an operator with operands of two kinds.
+@inline i64 commonKind(i64 left, i64 right) {
+	return Math.max(left, right);
+}
+
+Number unknown(i64 kind) {
+	return Number(0, kind, Worth.Unknown);
+}
+
+Number undefined(i64 kind) {
+	return Number(0, kind, Worth.Undefined);
+}
+
+Number truth(bool value) {
+	return Number(value ? 1 : 0, INT);
+}
+
+/// How tightly an operator with two operands binds, or -1 for any other token.
+i64 rankOf(i64 token) {
+	switch (token) {
+		case EITHER:
+			return 0;
+		case BOTH:
+			return 1;
+		case BIT_OR:
+			return 2;
+		case BIT_XOR:
+			return 3;
+		case BIT_AND:
+			return 4;
+		case SAME, OTHER:
+			return 5;
+		case LESS, MORE, AT_MOST, AT_LEAST:
+			return 6;
+		case SHIFT_LEFT, SHIFT_RIGHT:
+			return 7;
+		case PLUS, MINUS:
+			return 8;
+		case STAR, DIVIDE, REMAINDER:
+			return 9;
+		default:
+			return -1;
+	}
+}
+
+const i64 ONE_OPERAND = 10;
+
+Number applyOne(i64 sign, Number value) {
+	if (sign == NOT) {
+		return value.worth == Worth.Known ? truth(!value.isTrue) : Number(0, INT, value.worth);
+	}
+	if (sign == PLUS || value.worth != Worth.Known) {
+		return value;
+	}
+	if (sign == INVERT) {
+		return Number(~value.bits, value.kind).converted(value.kind);
+	}
+	if (value.kind == LONG && value.bits == TOP_BIT) {
+		return undefined(LONG);
+	}
+	return Number(0 - value.bits, value.kind == UNSIGNED ? LONG : value.kind).converted(value.kind);
+}
+
+Number compare(i64 sign, Number left, Number right) {
+	bool isLess = left.isBelow(right);
+	bool isSame = left.bits == right.bits;
+	switch (sign) {
+		case SAME:
+			return truth(isSame);
+		case OTHER:
+			return truth(!isSame);
+		case LESS:
+			return truth(isLess);
+		case AT_MOST:
+			return truth(isLess || isSame);
+		case MORE:
+			return truth(!isLess && !isSame);
+		default:
+			return truth(!isLess);
+	}
+}
+
+/// A quotient without its fraction, or what is left.
+Number divide(i64 sign, Number left, Number right, i64 kind) {
+	if (!right.isTrue) {
+		return undefined(kind);
+	}
+	u64 above = left.isBelowZero ? 0 - left.bits : left.bits;
+	u64 below = right.isBelowZero ? 0 - right.bits : right.bits;
+	if (sign == REMAINDER) {
+		u64 rest = above % below;
+		return Number(left.isBelowZero ? 0 - rest : rest, kind);
+	}
+	u64 whole = above / below;
+	bool isNegative = left.isBelowZero != right.isBelowZero && whole != 0;
+	if (kind == LONG && !isNegative && whole >= TOP_BIT) {
+		return undefined(kind);
+	}
+	return Number(isNegative ? 0 - whole : whole, kind).converted(kind);
+}
+
+Number shift(i64 sign, Number left, Number right) {
+	i64 kind = left.kind;
+	u64 size = kind == LONG || kind == UNSIGNED_LONG ? 64 : 32;
+	if (right.isBelowZero || right.bits >= size || sign == SHIFT_LEFT && left.isBelowZero) {
+		return undefined(kind);
+	}
+	if (sign == SHIFT_RIGHT) {
+		u64 moved = left.bits >> right.bits;
+		return Number(left.isBelowZero && right.bits > 0 ? moved | ~(~u64(0) >> right.bits) : moved, kind);
+	}
+	u64 moved = left.bits << right.bits;
+	if (kind == LONG && (moved >> right.bits != left.bits || (moved & TOP_BIT) != 0)) {
+		return undefined(kind);
+	}
+	return Number(moved, kind).converted(kind);
+}
+
+Number applyTwo(i64 sign, Number left, Number right) {
+	if ((sign == EITHER || sign == BOTH) && left.worth == Worth.Known && left.isTrue == (sign == EITHER)) {
+		return truth(sign == EITHER);
+	}
+	i64 rank = rankOf(sign);
+	bool isShift = rank == 7;
+	bool isTest = rank < 2 || rank == 5 || rank == 6;
+	i64 kind = isShift ? left.kind : commonKind(left.kind, right.kind);
+	if (left.worth != Worth.Known || right.worth != Worth.Known) {
+		bool isUndefined = left.worth == Worth.Undefined || right.worth == Worth.Undefined;
+		return Number(0, isTest ? INT : kind, isUndefined ? Worth.Undefined : Worth.Unknown);
+	}
+	if (rank < 2) {
+		return truth(right.isTrue);
+	}
+	if (isShift) {
+		return shift(sign, left, right);
+	}
+	Number first = left.converted(kind);
+	Number second = right.converted(kind);
+	if (isTest) {
+		return compare(sign, first, second);
+	}
+	u64 a = first.bits;
+	u64 b = second.bits;
+	switch (sign) {
+		case BIT_OR:
+			return Number(a | b, kind);
+		case BIT_XOR:
+			return Number(a ^ b, kind);
+		case BIT_AND:
+			return Number(a & b, kind);
+		case PLUS:
+			return kind == LONG && ((a ^ (a + b)) & (b ^ (a + b)) & TOP_BIT) != 0 ? undefined(kind) : wrapped(a + b, kind);
+		case MINUS:
+			return kind == LONG && ((a ^ b) & (a ^ (a - b)) & TOP_BIT) != 0 ? undefined(kind) : wrapped(a - b, kind);
+		case STAR:
+			if (kind != LONG) {
+				return wrapped(a * b, kind);
+			}
+			bool isNegative = first.isBelowZero != second.isBelowZero;
+			var (high, low) = Math.mulU64Wide(first.isBelowZero ? 0 - a : a, second.isBelowZero ? 0 - b : b);
+			bool fits = high == 0 && (low < TOP_BIT || low == TOP_BIT && isNegative);
+			return fits ? Number(isNegative ? 0 - low : low, kind) : undefined(kind);
+		default:
+			return divide(sign, first, second, kind);
+	}
+}
+
+/// The 64 bits of a result, for its kind.
+Number wrapped(u64 bits, i64 kind) {
+	return kind == INT ? Number(bits, LONG).converted(INT) : Number(bits, kind).converted(kind);
+}
+
+/// What waits for the operand after it.
+class Waiting {
+	/// How tightly it binds.
+	const i64 rank;
+	const i64 token;
+	/// The first operand, or the test of `?` and `:`.
+	const Number left;
+	/// The operand between `?` and `:`.
+	const Number yes;
+	/// The type of a cast.
+	const IntegerType? type;
+
+	Waiting(i64 rank, i64 token, Number left, Number? yes = null, IntegerType? type = null) {
+		self.rank = rank;
+		self.token = token;
+		self.left = left;
+		self.yes = yes || left;
+		self.type = type;
+	}
+
+	/// The result with `value` as the operand, or null if the type of a cast is no whole number.
+	Number? apply(Number value) {
+		if (self.token == OPEN) {
+			IntegerType? type = self.type;
+			return type == null ? null : value.cast(type);
+		}
+		if (self.rank == ONE_OPERAND) {
+			return applyOne(self.token, value);
+		}
+		if (self.token != COLON) {
+			return applyTwo(self.token, self.left, value);
+		}
+		i64 kind = commonKind(self.yes.kind, value.kind);
+		if (self.left.worth != Worth.Known) {
+			return Number(0, kind, self.left.worth);
+		}
+		return (self.left.isTrue ? self.yes : value).converted(kind);
+	}
+}
+
+/// Works out constant expressions. `known` has the values of the names of enums.
+class Evaluator {
+	const Convention convention;
+	const Names names;
+	const Map<string, Number> known = Map<string, Number>();
+	private const TokenSet sizes;
+	private const i64 lowest;
+
+	Evaluator(Convention convention) {
+		self.convention = convention;
+		self.names = convention.names;
+		self.sizes = convention.tokens(["size_op"]);
+		self.lowest = convention.names.of("9223372036854775808");
+	}
+
+	private bool isCastWord(i64 token) {
+		string word = self.names[token];
+		return self.convention.castWords.has(word) && !self.known.has(word);
+	}
+
+	/// The type that the words between two places are, if it is a whole number.
+	private IntegerType? typeIn(Vector<i64> tokens, i64 start, i64 end) {
+		StringBuilder name = StringBuilder();
+		for (i64 at = start; at < end; at += 1) {
+			string word = self.names[tokens[at]];
+			if (!self.convention.dropped.has(word)) {
+				if (!name.isEmpty) {
+					name.appendByte(' ');
+				}
+				name.append(word);
+			}
+		}
+		return self.convention.integers[name.toString()];
+	}
+
+	private static i64 afterParentheses(Vector<i64> tokens, i64 start) {
+		i64 depth = 0;
+		for (i64 at = start; at < tokens.length; at += 1) {
+			depth += tokens[at] == OPEN ? 1 : tokens[at] == CLOSE ? -1 : 0;
+			if (depth == 0) {
+				return at + 1;
+			}
+		}
+		return tokens.length;
+	}
+
+	/// Whether a `(` starts a cast, whose `)` is before `end`.
+	private bool isCast(Vector<i64> tokens, i64 start, i64 end) {
+		if (end >= tokens.length) {
+			return false;
+		}
+		for (i64 at = start; at < end - 1; at += 1) {
+			if (!self.isCastWord(tokens[at])) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/// The value of an expression and its kind, or null if it isn't one that this reads. Only the C compiler knows the size of a
+	/// struct or a pointer: what depends on one is `Unknown`.
+	Number? evaluate(Vector<i64> tokens) {
+		if (tokens.isEmpty || tokens.length > MAX_TOKENS) {
+			return null;
+		}
+		Vector<Waiting> waiting = [];
+		Number none = Number(0, INT);
+		i64 at = 0;
+		while (at < tokens.length) {
+			i64 token = tokens[at];
+			at += 1;
+			i64 after = at < tokens.length ? tokens[at] : END;
+			Number? value = null;
+			if (token == MINUS && self.isLowest(after)) {
+				value = Number(TOP_BIT, LONG);
+				at += 1;
+			} else if (token == MINUS || token == PLUS || token == INVERT || token == NOT) {
+				waiting.push(Waiting(ONE_OPERAND, token, none));
+				continue;
+			} else if (token == OPEN) {
+				i64 end = self.convention.castWords.has(self.names[after]) ? Evaluator.afterParentheses(tokens, at - 1) : tokens.length;
+				if (self.isCast(tokens, at, end)) {
+					waiting.push(Waiting(ONE_OPERAND, OPEN, none, type = self.typeIn(tokens, at, end - 1)));
+					at = end;
+				} else {
+					waiting.push(Waiting(-2, CLOSE, none));
+				}
+				continue;
+			} else if (self.sizes.has(token) && after == OPEN) {
+				i64 start = at + 1;
+				at = Evaluator.afterParentheses(tokens, at);
+				IntegerType? type = self.typeIn(tokens, start, at - 1);
+				value = type == null ? unknown(UNSIGNED_LONG) : Number(u64(type.bits / 8), UNSIGNED_LONG);
+			} else {
+				value = self.literal(self.names[token]) || self.known[self.names[token]];
+			}
+			// `value` is an operand, and what binds it more tightly than the next operator takes it.
+			while (true) {
+				i64 next = at < tokens.length ? tokens[at] : END;
+				i64 rank = next == QUESTION ? 0 : rankOf(next);
+				while (value != null && waiting.length > 0 && waiting[waiting.length - 1].rank >= rank) {
+					Waiting? last = waiting.pop();
+					value = last == null ? null : last.apply(value);
+				}
+				if (value == null) {
+					return null;
+				}
+				if (next == END) {
+					return waiting.isEmpty && value.worth != Worth.Undefined ? value : null;
+				}
+				at += 1;
+				if (next == CLOSE && waiting.length > 0) {
+					Waiting? open = waiting.pop();
+					if (open != null && open.token == CLOSE) {
+						continue;
+					}
+					return null;
+				}
+				Waiting? last = waiting.last();
+				if (next == QUESTION) {
+					waiting.push(Waiting(-2, QUESTION, value));
+				} else if (rank >= 0) {
+					waiting.push(Waiting(rank, next, value));
+				} else if (next == COLON && last != null && last.token == QUESTION) {
+					waiting.pop();
+					waiting.push(Waiting(-1, COLON, last.left, value));
+				} else {
+					return null;
+				}
+				break;
+			}
+		}
+		return null;
+	}
+
+	/// Whether a token is 2 to the power of 63 without a `u`, which only has a value behind a minus sign.
+	private bool isLowest(i64 token) {
+		if (token == self.lowest) {
+			return true;
+		}
+		string text = self.names[token];
+		return text.startsWith("9223372036854775808") && (text.sliceFrom(19).toLowerASCII() == "l" || text.sliceFrom(19).toLowerASCII() == "ll");
+	}
+
+	private Number? literal(string text) {
+		if (text.startsWith("'")) {
+			return self.character(text);
+		}
+		if (text.isEmpty || !ASCII.isDigit(text.byteAt(0))) {
+			return null;
+		}
+		i64 end = text.length;
+		while (end > 1 && (ASCII.toLowerByte(text.byteAt(end - 1)) == 'u' || ASCII.toLowerByte(text.byteAt(end - 1)) == 'l')) {
+			end -= 1;
+		}
+		string suffix = text.sliceFrom(end).toLowerASCII();
+		u64 radix = 10;
+		i64 start = 0;
+		if (end > 1 && text.byteAt(0) == '0') {
+			u8 mark = ASCII.toLowerByte(text.byteAt(1));
+			radix = mark == 'x' ? 16 : mark == 'b' ? 2 : 8;
+			start = radix == 8 ? 1 : 2;
+		}
+		if (start == end) {
+			return null;
+		}
+		u64 number = 0;
+		for (i64 at = start; at < end; at += 1) {
+			u8 letter = text.byteAt(at);
+			if (!ASCII.isHexDigit(letter) || u64(ASCII.hexNibble(letter)) >= radix) {
+				return null;
+			}
+			u64 digit = u64(ASCII.hexNibble(letter));
+			if (number > (~u64(0) - digit) / radix) {
+				return null;
+			}
+			number = number * radix + digit;
+		}
+		// The first type of a list that holds the number, where a decimal one without a `u` is never unsigned.
+		bool isLong = suffix.contains("ll") || suffix.contains("l") && self.convention.isLongWide;
+		bool isUnsigned = suffix.contains("u");
+		if (!isUnsigned && !isLong && number <= 0x7FFFFFFF) {
+			return Number(number, INT);
+		}
+		if (!isLong && (isUnsigned || radix != 10) && number <= LOW_HALF) {
+			return Number(number, UNSIGNED);
+		}
+		if (!isUnsigned && number < TOP_BIT) {
+			return Number(number, LONG);
+		}
+		return isUnsigned || radix != 10 ? Number(number, UNSIGNED_LONG) : null;
+	}
+
+	/// The value of a character constant.
+	private Number? character(string text) {
+		if (text.length < 3 || !text.endsWith("'")) {
+			return null;
+		}
+		u64 whole = 0;
+		i64 count = 0;
+		i64 at = 1;
+		while (at < text.length - 1) {
+			i64 value = i64(text.byteAt(at));
+			at += 1;
+			if (value == '\\') {
+				if (at >= text.length - 1) {
+					return null;
+				}
+				i64 begin = at;
+				u8 kind = text.byteAt(at);
+				value = 0;
+				if (kind == 'x') {
+					at += 1;
+					while (at < text.length - 1 && ASCII.isHexDigit(text.byteAt(at)) && value < 256) {
+						value = value * 16 + i64(ASCII.hexNibble(text.byteAt(at)));
+						at += 1;
+					}
+					if (at == begin + 1) {
+						return null;
+					}
+				} else if (kind >= '0' && kind < '8') {
+					while (at < text.length - 1 && at < begin + 3 && text.byteAt(at) >= '0' && text.byteAt(at) < '8') {
+						value = value * 8 + i64(text.byteAt(at) - '0');
+						at += 1;
+					}
+				} else {
+					i64 place = "nrt\\'\"abfv".indexOf(string.fromByte(kind));
+					if (place < 0) {
+						return null;
+					}
+					value = i64("\n\r\t\\'\"\u{7}\u{8}\u{c}\u{b}".byteAt(place));
+					at += 1;
+				}
+			} else if (value >= 128) {
+				return null;
+			}
+			if (value > 255) {
+				return null;
+			}
+			whole = whole << 8 | u64(value);
+			count += 1;
+		}
+		if (count == 0 || count > 4) {
+			return null;
+		}
+		if (count == 1 && whole >= 128) {
+			return Number(self.convention.isCharUnsigned ? whole : whole | ~u64(0xFF), INT);
+		}
+		return Number(whole >= 0x80000000 ? whole | ~LOW_HALF : whole, INT);
+	}
+}
+
+/// The value after one, in the type that has it, or null after the highest.
+Number? nextValue(Number value) {
+	if (value.kind == UNSIGNED_LONG && value.bits == ~u64(0)) {
+		return null;
+	}
+	u64 next = value.bits + 1;
+	bool isOver = value.kind == INT ? next == 0x80000000 : value.kind == UNSIGNED ? next > LOW_HALF : value.kind == LONG && next == TOP_BIT;
+	return Number(next, !isOver ? value.kind : value.kind == INT ? LONG : UNSIGNED_LONG);
+}
+
+/// The type of an enum that is declared without one, by its values, or null if no type has all of them.
+i64? kindOfAll(Vector<Number> values) {
+	bool isInt = true;
+	bool isUnsigned = true;
+	bool isLong = true;
+	bool isUnsignedLong = true;
+	for value in values {
+		isInt = isInt && value.isInt;
+		isUnsigned = isUnsigned && !value.isBelowZero && value.bits <= LOW_HALF;
+		isLong = isLong && (value.isBelowZero || value.bits < TOP_BIT);
+		isUnsignedLong = isUnsignedLong && !value.isBelowZero;
+	}
+	return isInt ? INT : isUnsigned ? UNSIGNED : isUnsignedLong ? UNSIGNED_LONG : isLong ? LONG : null;
+}

@@ -220,11 +220,11 @@ class RawUnit:
     types: dict[str, RawType] = field(default_factory=dict)
     tags: dict[str, RawType] = field(default_factory=dict)
     consts: dict[str, RawConst] = field(default_factory=dict)
+    sized: dict[str, RawConst] = field(default_factory=dict)  # macros whose value only the C compiler knows
     objc_headers: set[tuple[str, bool]] = field(default_factory=set)  # the ones that the C file doesn't include
     c_included_paths: set[Path] = field(default_factory=set)
     protocols: set[str] = field(default_factory=set)
     extends: dict[str, list[str]] = field(default_factory=dict)  # a class's protocols, and its superclass at the end
-    sized: dict[str, RawConst] = field(default_factory=dict)  # macros whose value only the C compiler knows
     macros: frozenset[str] = frozenset()
     objc_types: set[str] = field(default_factory=set)  # the types and tags that only Objective-C headers declare
     classes: set[str] = field(default_factory=set)  # and the names of its classes and protocols

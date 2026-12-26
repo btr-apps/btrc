@@ -33,6 +33,11 @@ def check_bind(bad: bool, msg: str) -> None:
         raise BindingError(msg)
 
 
+def whole(text: str) -> int | None:
+    """The whole number that a text is, in the digits of C."""
+    return int(text, 0) if re.fullmatch(r"-?(?:0[xX][0-9a-fA-F]+|0|[1-9][0-9]*)", text) else None
+
+
 def waits(surf: Surface, kind: str | None) -> str:
     """What a declaration says of work that its caller waits for, if there is any."""
     return surf.part("wrapper", "attrBlocking").format(kind=kind) if kind else ""
