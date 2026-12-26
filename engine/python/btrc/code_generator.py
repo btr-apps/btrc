@@ -173,17 +173,19 @@ class Writer(Control):
                 self.in_inline = self.in_inline or self.failing or name == "inlineHelpers"
                 self.in_weak = self.in_weak or feature.weak
                 clean_key = f"{name}Cleanup" if f"{name}Cleanup" in emit.named else "cleanup"
-                if (not feature.exits and name != "cleanup" and (clean_key in emit.named or len(self.statements) == 1)
-                        and any(feature.parameters[i].takes == "value" for s in template.slots
-                                if (i := feature.by_name.get(s.name)) is not None)):
+                value = next((core.values[i] for s in template.slots if (i := feature.by_name.get(
+                    s.name)) is not None and feature.parameters[i].takes == "value"), None)
+                if value is not None and not feature.exits and name != "cleanup" and (
+                        clean_key in emit.named or len(self.statements) == 1):
                     self.statements.append(([], []))
                     once = self.once(core, template)
                     before, after = self.statement()
                     if (before or after) and clean_key not in emit.named:
                         self.cannot_hoist(core)
                     lines = {"before": before, "cleanup": after}
-                    return (emit.named[clean_key] if before or after else template).fill(
+                    text = (emit.named[clean_key] if before or after else template).fill(
                         lambda s: s.separator.join(lines[s.name]) if s.name in lines else once(s))
+                    return self.on_line(value, text) if "Field" in feature.declares or feature.default_value else text
                 text = template.fill(lambda slot: self.slot(core, slot)[0])
                 return text if text or name != "init" else self.emit(core)[0]  # the node's own text is data
         if name in ("init", "written"):  # a place without a form of its own is written as it is read

@@ -106,6 +106,22 @@ class Secret { View? view = null; public void attach(View view) { self.view = vi
 class More extends Secret { public More? me = null; }
 """)
 
+    def test_what_an_initial_value_makes_is_from_its_line(self):
+        """The value of a field and of a parameter that a call leaves out stands outside of every statement."""
+        rings = "".join(f"class Ring{i} {{ public Ring{i}? me = null; public Ring{i}() {{ self.me = self; }} }}\n" for i in range(5))
+        self.leaves([line for ring, at in ((0, 7), (1, 8), (2, 9), (3, 12), (4, 14)) for line in (
+            f"1 x Ring{ring}.me -> Ring{ring}", f"made at Program.btrc:{at}; '@weak' on Ring{ring}.me ends this")],
+            "Child child = Child();", "Part part = Part();", "take();", before=rings + """class Parent {
+    public Ring0 first = Ring0();
+    @weak public Ring1? second = Ring1();
+    public Vector<Ring2> all = [Ring2()];
+}
+class Child extends Parent { public i64 more = 0; }
+struct Part { public Ring3 ring = Ring3(); }
+void take(
+    Ring4 given = Ring4()) {}
+""")
+
     def test_places_in_and_after_statements_of_several_lines(self):
         self.leaves(["1 x Loop.work -> the function at Program.btrc:9 -> Loop",
                      "made at Program.btrc:6; '@weak' in the function at Program.btrc:9 ends this",
