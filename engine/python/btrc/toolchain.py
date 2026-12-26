@@ -65,7 +65,7 @@ def ask(cc: list[str], store: Store, process: subprocess.Popen | None) -> tuple[
         lines = process.communicate(timeout=SECONDS)[1].splitlines()
     except subprocess.TimeoutExpired:
         process.kill()
-        raise Stopped(cc) from None
+        raise Stopped(cc[0]) from None
     names, paths = [line for line in lines if " version " in line], []
     for word in dict.fromkeys([*cc, *(word for line in lines if line.startswith(" ") for word in shlex.split(line))]):
         option, _, place = word.partition("=")
