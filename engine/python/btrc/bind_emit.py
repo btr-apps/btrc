@@ -73,7 +73,7 @@ def emit_extern(surf: Surface, conv: Convention, fn: BoundFunc, unit: RawUnit) -
     is_c = fn.kind in ("c_fn", "objc_msg")
     chk_abi = _check_c_abi if is_c else (lambda v: _check_lit(v, "abi"))
     ordered = (_abi_order(fn, unit) if is_c
-               else [(p.orig_idx, p, p.c_type, "", False) for p in fn.params])
+               else [(p.orig_idx, p, p.c_type, "", False) for p in sorted(fn.params, key=lambda each: each.orig_idx)])
     raw_i64, addr_t = surf.part("module", "rawI64"), surf.part("module", "addrType")
     for _, item, c_type, len_btrc, is_inout in ordered:
         if isinstance(item, BoundParam):
