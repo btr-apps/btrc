@@ -1,6 +1,7 @@
 //! What a thread can go on using after the function that started it: an object of which nothing changes that its `@send` code reads.
 //! `sum`, `last` and `count` aren't `@send`, so the functions that get the objects are asked about them.
 
+import Library.Core.Concurrency.Mutex;
 import Library.Core.Concurrency.Task;
 import Library.Testing.Expect;
 import Library.Testing.Test;
@@ -47,6 +48,55 @@ class WipedRoom {
 	}
 }
 
+/// Changes what it shares only while it holds the mutex for it.
+class SignsOut {
+	private const Mutex<i64> present;
+
+	SignsOut(Mutex<i64> present) {
+		self.present = present;
+		present.lock().value += 1;
+	}
+
+	@send ~SignsOut() {
+		try {
+			self.present.lock().value -= 1;
+		} catch (IError e) {
+			// Only a guard that is already unlocked throws.
+		}
+	}
+
+	@send i64 count() {
+		return self.present.lock().value;
+	}
+}
+
+/// Gives back what the system knows by a number.
+class NumberedHandle {
+	private i64 handle;
+
+	NumberedHandle(i64 handle) {
+		self.handle = handle;
+	}
+
+	@send ~NumberedHandle() {
+		giveBack(self.handle);
+	}
+
+	@send i64 number() {
+		return self.handle;
+	}
+}
+
+@send void giveBack(i64 handle) {}
+
+Task<i64> countLater(SignsOut it) {
+	return spawn(() => it.count());
+}
+
+Task<i64> numberLater(NumberedHandle it) {
+	return spawn(() => it.number());
+}
+
 /// Has copies of two lists. The numbers and texts that go out of them lead back to neither.
 class CopiedLists {
 	private const Vector<i64> numbers;
@@ -70,6 +120,64 @@ class CopiedLists {
 	}
 }
 
+/// Fills its bytes before anything else has it, and gives them out only to read.
+class ShownBytes {
+	private MemoryRange<u8> bytes = MemoryRange.allocate<u8>(2);
+
+	ShownBytes(u8 last) {
+		self.bytes[1] = last;
+	}
+
+	@send const MemoryRange<u8> all() {
+		return self.bytes;
+	}
+
+	@send i64 last() {
+		return i64(self.bytes[1]);
+	}
+
+	i64 total() {
+		return sumOf(self.bytes);
+	}
+}
+
+/// Wipes the bytes that its caller handed over. Other code gets them only to read, and only for a call.
+class TakenBytes {
+	private MemoryRange<u8> bytes;
+
+	TakenBytes(@exclusive MemoryRange<u8> bytes) {
+		self.bytes = bytes;
+	}
+
+	@send ~TakenBytes() {
+		self.bytes.wipe();
+	}
+
+	@send i64 first() {
+		return i64(self.bytes[0]);
+	}
+
+	i64 total() {
+		return sumOf(self.bytes);
+	}
+}
+
+i64 sumOf(const MemoryRange<u8> bytes) {
+	i64 sum = 0;
+	for each in bytes {
+		sum += i64(each);
+	}
+	return sum;
+}
+
+Task<i64> readLastLater(ShownBytes it) {
+	return spawn(() => it.last());
+}
+
+Task<i64> readTakenLater(TakenBytes it) {
+	return spawn(() => it.first());
+}
+
 Task<i64> readLater(WipedCopy it) {
 	return spawn(() => it.first());
 }
@@ -90,9 +198,33 @@ Task<string> askLater(CopiedLists it) {
 	Expect.equal(WipedCopy(bytes).sum(), 14);
 }
 
+@test void aDestructorThatHoldsTheMutexCanRunOnAnyThread() {
+	Mutex<i64> present = Mutex<i64>(0);
+	Expect.equal(countLater(SignsOut(present)).join(), 1);
+	Expect.equal(present.lock().value, 0);
+}
+
+@test void aDestructorThatGivesBackANumberCanRunOnAnyThread() {
+	Expect.equal(numberLater(NumberedHandle(3)).join(), 3);
+}
+
 @test void anObjectWithNewBytesCanGoToAThread() {
 	WipedRoom room = WipedRoom();
 	Expect.equal(readRoomLater(room).join() + room.last(), 0);
+}
+
+@test void anObjectThatGivesOutItsBytesOnlyToReadCanGoToAThread() {
+	ShownBytes shown = ShownBytes(4);
+	Task<i64> last = readLastLater(shown);
+	Expect.equal(i64(shown.all()[1]) + shown.total(), 8);
+	Expect.equal(last.join(), 4);
+}
+
+@test void anObjectThatWipesWhatItTookCanGoToAThread() {
+	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(1);
+	bytes[0] = 7;
+	TakenBytes taken = TakenBytes(bytes);
+	Expect.equal(readTakenLater(taken).join() + taken.total(), 14);
 }
 
 @test void anObjectWithCopiesOfListsCanGoToAThread() {

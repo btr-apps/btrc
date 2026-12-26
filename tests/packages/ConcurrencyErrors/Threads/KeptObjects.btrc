@@ -1,5 +1,4 @@
 //! What a thread can't go on using after the function that started it: an object of which other code can change what its `@send` code reads.
-//! `touch` isn't `@send`: a type without such a method is asked about where its object is made, and not in a function that gets it.
 
 import Library.Core.Concurrency.Task;
 
@@ -18,8 +17,6 @@ class WipesGivenBytes {
 	@send i64 first() {
 		return i64(self.bytes[0]);
 	}
-
-	void touch() {}
 }
 
 Task<i64> readsGivenBytes(WipesGivenBytes it) {
@@ -43,8 +40,6 @@ class ClearsGivenList {
 	@send i64 count() {
 		return self.lines.length;
 	}
-
-	void touch() {}
 }
 
 Task<i64> countsGivenList(ClearsGivenList it) {
@@ -62,8 +57,6 @@ class KeepsList {
 	@send i64 number(i64 at) {
 		return self.numbers[at];
 	}
-
-	void touch() {}
 }
 
 Task<i64> readsKeptList(KeepsList it) {
@@ -85,8 +78,6 @@ class KeepsWhatAFunctionGives {
 	@send i64 number(i64 at) {
 		return self.numbers[at];
 	}
-
-	void touch() {}
 }
 
 Task<i64> readsWhatAFunctionGave(KeepsWhatAFunctionGives it) {
@@ -110,8 +101,6 @@ class CopiesListOfObjects {
 	@send i64 first() {
 		return self.items[0].n;
 	}
-
-	void touch() {}
 }
 
 Task<i64> readsSharedObjects(CopiesListOfObjects it) {
@@ -127,8 +116,6 @@ class HandsOutObjects {
 	@send Item at(i64 place) {
 		return self.items[place];
 	}
-
-	void touch() {}
 }
 
 Task<i64> readsObjectThatWentOut(HandsOutObjects it) {
@@ -261,8 +248,6 @@ class SharesItsCopy {
 	@send i64 first() {
 		return self.list[0];
 	}
-
-	void touch() {}
 }
 
 Task<i64> readsSharesItsCopy(SharesItsCopy it) {
@@ -271,6 +256,22 @@ Task<i64> readsSharesItsCopy(SharesItsCopy it) {
 /// Says that only the caller has what it gives, but that has the caller's list.
 @exclusive KeepsList wrapped(Vector<i64> numbers) {
 	return KeepsList(numbers); // 2: error E0148: '@exclusive' says that only the caller has the result, and 'numbers' leads to it too
+}
+
+/// Keeps the task for later.
+class NumberReader {
+	private Task<i64>? task = null;
+
+	NumberReader() {}
+
+	void start(KeepsList it) {
+		self.task = spawn(() => it.number(0)); // 13: error E0136: another thread still uses 'it' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+	}
+}
+
+/// Lets go of the task at once.
+void startsAndForgets(KeepsList it) {
+	spawn(() => it.number(0)); // 2: error E0136: another thread still uses 'it' when this function has ended, and other code could change it then: join the task on every way out of the function, as a 'finally' does, or leave what it does with that to @send code
 }
 
 /// Makes one of each, since a constructor that nobody calls is nobody's.
@@ -287,5 +288,7 @@ void keptObjects(MemoryRange<u8> bytes, Vector<i64> numbers, Vector<Item> items,
 	readsReadsAtItsEnd(ReadsAtItsEnd()).join();
 	readsCopiesListOfRanges(CopiesListOfRanges(all)).join();
 	readsSharesItsCopy(SharesItsCopy(numbers, NumberHolder())).join();
-	wrapped(numbers).touch();
+	wrapped(numbers).number(0);
+	NumberReader().start(KeepsList(numbers));
+	startsAndForgets(KeepsList(numbers));
 }

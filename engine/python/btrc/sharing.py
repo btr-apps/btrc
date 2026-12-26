@@ -16,10 +16,12 @@ from .symbol_table import Local, TypeParameter, UserType
 
 READ, CHANGED, OUT = "", "=", ">"  # code for any thread has the field, other code changes it, or hands its object out
 LAST = "~"  # a destructor has the field, on the thread that has the object last
-FILLED = "~="  # a constructor or destructor writes to the range in its object's field
-HELD = ">~"  # something else than the object can have the memory of the range in its field
+FILLED = "~="  # a constructor or destructor changes what is in its object's field
+HELD = ">~"  # something else than the object can have what is in its field, as far as the code shows
+SHOWN = ">="  # code hands out the range in the field as a read-only one, through which nothing can change
 SENT = ("", "", 0, False)  # in place of a type, for a closure that any thread can run
 GIVEN = ("", "", 1, False)  # the same for the type arguments of the type that has the field
+READS = (("", "", 2, False),)  # in place of all the types in a field, for a range that is read-only from there on
 
 
 def vouches(language, function: dict) -> bool:
@@ -208,15 +210,16 @@ class Fields:
         self.checker, self.types, self.release, self.callee = checker, checker.types, release, callee
         self.given = given  # whether a value was made by other code than a constructor
         nodes, self.new = every(declaration), alone(checker, declaration)
+        self.result = checker.table.own.get("result")  # the type of what the code itself returns
         self.destroys = self.new is not None and not checker.table.own.get("constructor")
         self.has: dict[Local, set[tuple]] = {}  # the fields that a variable's object can have come from
         self.found: set[tuple] = set()
-        self.others: set[tuple] = set()  # the fields with a range that this code reads of other objects than its own
+        self.others: set[tuple] = set()  # the fields that this code reads of other objects than its own
         while self.learn(nodes):
             pass
         own = checker.table.own
         sent = checker.language.box_effects <= {*own.get("forbids", ())}
-        self.note(declaration, sent, vouches(checker.language, own))
+        self.note(declaration, sent, vouches(checker.language, own) and not self.destroys)
         self.add(HELD, *self.others.intersection(set().union(*self.has.values())))
 
     def field(self, node: Core) -> tuple | None:
@@ -238,13 +241,20 @@ class Fields:
         found = self.types[type]
         return not isinstance(found, UserType) and self.checker.language.box_effects <= found.forbids
 
+    def seen(self, fields: set[tuple], type: str | None, given: str = "") -> set[tuple]:
+        """Some fields, for code that has what was in them as a type: only to read, if that is a read-only range of
+        what can't change either. `given` is the type that the value had before."""
+        reads = is_range(self.types, type) and not writable(self.types, type) and not any(
+            releases.counted(self.types, each) for each in releases.arguments(self.types[given or type]))
+        return {(*each[:2], READS) for each in fields} if reads else fields
+
     def source(self, node) -> set[tuple]:
         """The fields that a value's object can have come from, or belong to: none for what a guard gives, which is
         under its lock."""
         if isinstance(node, list):
             return set().union(*map(self.source, node))
         if isinstance(node, Local):
-            return self.has.get(node.source or node, set())
+            return self.seen(self.has.get(node.source or node, set()), node.type)
         if not isinstance(node, Core) or node.values is None or not releases.counted(self.types, node.type) or (
                 releases.called(node).get("exclusive")):
             return set()
@@ -252,7 +262,15 @@ class Fields:
         if leads and leads <= {*self.checker.language.texts} and not self.open(node.type):
             return set()  # nothing changes a text, and nothing gets from there to what it was in
         own, taken = self.field(node), (node.closure or {}).get("captures", ())
-        return {each for each in [own] if each and each[2]}.union(*map(self.source, [*node.values, *taken]))
+        return self.seen({each for each in [own] if each and each[2]}.union(*map(self.source, taken), *(
+            self.gets(node, node.values))), node.type)
+
+    def gets(self, node: Core, values: Iterable) -> list[set[tuple]]:
+        """What the values of a node come from, as the function that it calls gets them."""
+        types = dict(zip(releases.gets(node), releases.called(node).get("parameters", ())))
+        return [set().union(*(self.seen(self.source(one), types[one], one.type) if isinstance(
+            one, Core) and one in types else self.source(one) for one in (
+                each if isinstance(each, list) else [each]))) for each in values]
 
     def learn(self, nodes: Iterable[Core]) -> bool:
         """Follows the objects into variables once, and says whether that found anything new."""
@@ -270,7 +288,8 @@ class Fields:
         return sum(map(len, self.has.values())) > before
 
     def add(self, kind, *fields: tuple) -> None:
-        self.found.update((type, name, kind, objects) for type, name, objects in fields)
+        self.found.update((type, name, SHOWN if objects == READS else kind, objects) for type, name, objects in fields
+                          if objects != READS or kind == OUT)
 
     def note(self, node, sent: bool, vouched: bool) -> None:
         """Adds what some code does. `sent` is whether another thread can run it, and `vouched` whether its author
@@ -285,48 +304,73 @@ class Fields:
         if feature.callable == "statements" and node.closure is not None:
             other = self.checker.language.box_effects <= {*node.closure["forbids"]}
             new, self.new = self.new, None  # it can run after the constructor
+            result, self.result = self.result, None
             self.note(marked(node, "body"), sent or other, vouched or other)
-            self.new = new
+            self.new, self.result = new, result
             return
         if own := self.field(node):
-            self.add(READ if sent else LAST, *[own] * (sent or self.destroys))
-            if is_range(self.types, node.type) and variable(receiver(node)) is not self.checker.object:
+            last = self.destroys and (self.new is not None or not sent)  # but for a thread that a destructor starts
+            self.add(LAST if last else READ, *[own] * (sent or self.destroys))
+            if variable(receiver(node)) is not self.checker.object:
                 self.others.add(own)
         for index in releases.changed(node):
             self.change(node.values[index], vouched)
-        sets = [(self.field(node.values[place]), node.values[value]) for place, value in feature.assigns
-                if value is not None and isinstance(node.values[place], Core)]
+        sets = [(self.field(node.values[place]), node.values[value], node.values[place].type)
+                for place, value in feature.assigns if value is not None and isinstance(node.values[place], Core)]
         if "Field" in feature.declares and isinstance(first := marked(node, "retains"), Core) and first.type:
-            sets.append((self.named(self.checker.owner, marked(node, "declares").text, first.type), first))
-        for own, value in sets:
+            sets.append((self.named(self.checker.owner, marked(node, "declares").text, first.type), first, first.type))
+        for own, value, type in sets:
             if own:
                 given = own[2] != (SENT,) and self.given(value)  # groups.py checks what such a closure has
-                self.add(OUT, *self.source(value), *[own] * given)
-                new = isinstance(value, Core) and releases.called(value).get("exclusive")
-                self.add(HELD, *[own] * (is_range(self.types, value.type) and not new))
-        has = [has for _, each in in_order(node) for has in self.source(each)]
+                self.add(OUT, *self.seen(self.source(value), type), *[own] * given)
+                self.add(HELD, *[own] * (not self.makes(value)))
+        has = set().union(*self.gets(node, [each for _, each in in_order(node)]))
         if (feature.exits or feature.callable == "apply" or marked(node, "result") is not None) and not (
                 self.checker.table.own.get("exclusive")):  # only the caller has the result, and groups.py checks that
             gives = self.source([*node.values]) if feature.exits else has
+            if marked(node, "result") is not None:
+                gives = self.seen(gives, self.result)
             self.add(OUT, *(each for each in gives if sent or feature.callable != "apply" or each[2] != (SENT,)))
         elif function and not waits(self.checker.language, function):
             self.add(OUT, *(each for each in has if SENT in each[2]))
         if feature.callable != "apply" and feature.kind == VALUE and not vouched and function.get("module") and not (
                 {"names", "tag"} & {*function} or vouches(self.checker.language, function)):
-            self.add(self.callee(node, function), *has)
+            on = next((each for each in node.values if isinstance(each, Core | Local)), None)
+            own = self.owned(on) & has if function.get("object") and not any(  # else what it gets can lead to it
+                map(self.given, releases.gets(node))) else set()
+            self.add(self.callee(node, function), *has - own)
+            self.add(FILLED, *own)
         for each in () if vouched else filled(self.types, node):
-            own = {self.field(each)} if self.new is not None and variable(receiver(each)) is self.new else set()
-            self.add(CHANGED, *self.source(each) - own)
-            self.add(FILLED, *own & self.source(each))
+            self.changes(each)
         for each in node.values:
             self.note(each, sent, vouched)
+
+    def owned(self, node) -> set[tuple]:
+        """The field that a node reads of the object that only this code has, if it does."""
+        return {self.field(node)} if self.new is not None and variable(receiver(node)) is self.new else set()
+
+    def makes(self, value) -> bool:
+        """Whether a value is new, so that only what it was given can lead to it, or handed over by the caller."""
+        if isinstance(value, Core) and variable(releases.itself(self.checker.language, value)) in self.checker.owned:
+            return True
+        value = releases.source(self.types, value) if isinstance(value, Core) else None
+        function = releases.called(value) if value is not None else {}
+        return value is not None and value.feature.calls and bool(
+            not function.get("module") or function.get("exclusive") or function.get("constructor"))
+
+    def changes(self, value) -> None:
+        """Code changes what a value leads to."""
+        found, own = self.source(value), self.owned(value)
+        self.add(CHANGED, *found - own)
+        self.add(FILLED, *own & found)
 
     def change(self, place, vouched: bool) -> None:
         """Code writes to a place: to a field, and with that to the object that the field is in."""
         while not vouched and isinstance(value := receiver(place), Core):
             if self.types[value.type].heap:
                 if self.new is None or variable(value) is not self.new:
-                    self.add(CHANGED, *filter(None, [self.field(place)]), *self.source(value))
+                    self.add(CHANGED, *filter(None, [self.field(place)]))
+                    self.changes(value)
                 return
             place = value
 
@@ -356,9 +400,10 @@ def unsafe(facts: Iterable[tuple], below: Callable, above: Callable, writes: Cal
             for other in reached(reached([each], below), above):
                 for uses in [*fields.get(other, {}).values(), *fields.get(other[:3], {}).values()]:
                     kinds = {kind for kind, _ in uses}
-                    if READ in kinds or LAST in kinds and (OUT in kinds or each != type):
-                        if CHANGED in kinds or FILLED in kinds and kinds & {HELD, OUT} or any(
-                                map(writes, kinds - {READ, LAST, FILLED, HELD, OUT})):
+                    if READ in kinds or LAST in kinds and (kinds & {OUT, SHOWN} or each != type):
+                        if CHANGED in kinds or FILLED in kinds and (
+                                kinds & {HELD, OUT} or kinds >= {LAST, SHOWN}) or any(
+                                map(writes, kinds - {READ, LAST, FILLED, HELD, OUT, SHOWN})):
                             return True
                         ahead = [one for kind, objects in uses if kind == OUT for has in objects
                                  for one in ([has] if has[:3] != GIVEN[:3] else keys(other[3:] or each[3:]))]
