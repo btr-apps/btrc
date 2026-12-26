@@ -1,0 +1,154 @@
+//! Moved from test_audio_players.PlayerTest.
+
+import Library.Audio.DSP.AudioBusMixer;
+import Library.Audio.DSP.AudioParameters;
+import Library.Audio.DSP.AudioProcessor;
+import Library.Audio.DSP.BiquadFilter;
+import Library.Audio.DSP.EffectChain;
+import Library.Audio.DSP.Effects;
+import Library.Audio.DSP.SignalGraph;
+import Library.Audio.Realtime.PlanSwitch;
+import Library.Core.Collections.Handle;
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Concurrency.AtomicSlot;
+import Library.Core.Concurrency.Slot;
+import Library.Core.Concurrency.{AtomicSlot, Task};
+import Library.Core.Math.ParameterRange;
+import Library.Testing.Test;
+
+f32 play(@exclusive SignalGraphPlayer player, MemoryRange<f32> left) {
+	player.processBlock(left, MemoryRange.allocate<f32>(64), 64);
+	return left[0];
+}
+
+@test void aSecondPlayerWaitsForTheEndOfTheFirstAndGoesOnFromThere() {
+	Test.prints(["one thread at a time plays this, and it has the reader already", "true", "a chain too", "a mixer too"]);
+	SignalGraph graph = SignalGraph(48000.0);
+	graph.connect(graph.addSineOsc(750.0, 0.5), graph.addOutput()); // one turn in 64 samples
+	graph.prepare(48);
+	SignalGraphPlayer first = graph.takePlayer();
+	try { graph.takePlayer(); } catch (StateError e) { Console.print(e.message()); }
+	MemoryRange<f32> left = MemoryRange.allocate<f32>(48);
+	play(first, left);
+	// A new player goes on where the first one stopped, after 48 samples: the lowest point of the wave.
+	Console.print(Math.abs(f64(play(graph.takePlayer(), left)) + 0.5) < 1e-6);
+
+	EffectChain chain = EffectChain();
+	EffectChainPlayer stages = chain.takePlayer();
+	try { chain.takePlayer(); } catch (StateError e) { Console.print("a chain too"); }
+	AudioBusMixer mixer = AudioBusMixer(48000.0, 64);
+	AudioBusMixerPlayer buses = mixer.takePlayer();
+	try { mixer.takePlayer(); } catch (StateError e) { Console.print("a mixer too"); }
+	stages.reset();
+	AtomicSlot<AudioBusMixerPlayer> slot = AtomicSlot<AudioBusMixerPlayer>();
+	slot.tryPut(buses);
+	spawn(() => {
+		AudioBusMixerPlayer? player = slot.tryTake();
+		if (player == null) { throw StateError("missing player"); }
+		player.clearBusInputs();
+	}).join();
+	mixer.takePlayer().clearBusInputs();
+}
+
+class Plan {
+	private const Atomic<i64> ended;
+	const i64 number;
+	Plan(i64 number, Atomic<i64> ended) { self.number = number; self.ended = ended; }
+	~Plan() { self.ended.add(1); }
+}
+
+i64 nextBlock(PlanReader<Plan> reader) {
+	Plan? plan = reader.take();
+	if (plan == null) { return -1; }
+	i64 number = plan.number;
+	reader.put(plan);
+	return number;
+}
+
+/// Publishes 100 plans while the reader has plan 0, which it then gives back.
+void inTheMiddle(PlanSwitch<Plan> plans, PlanReader<Plan> reader, Atomic<i64> ended) {
+	Plan? held = reader.take();
+	for (i64 i = 1; i <= 100; i += 1) { plans.publish(Plan(i, ended)); }
+	Console.print(f"{held == null ? -1 : held.number} {ended.get()}");
+	if (held != null) { reader.put(held); }
+}
+
+/// A second edit arrives while the reader is switching to the first one.
+void betweenBlocks(PlanSwitch<Plan> plans, PlanReader<Plan> reader, Atomic<i64> ended, i64 last) {
+	plans.publish(Plan(last + 1, ended));
+	Plan? next = reader.tryTakeNext();
+	Plan? before = reader.takeKept();
+	plans.publish(Plan(last + 2, ended));
+	if (before != null) { reader.leave(before); }
+	if (next != null) { reader.put(next); }
+}
+
+/// One thread stands for both and stops in the middle of a block, so a side that waited for the other would never go on.
+@test void anEditWhileABlockPlaysMakesNeitherSideWait() {
+	Test.prints(["-1", "0 99", "100 99", "100 100", "true true", "true"]);
+	Atomic<i64> ended = Atomic<i64>(0);
+	PlanSwitch<Plan> plans = PlanSwitch<Plan>();
+	PlanReader<Plan> reader = plans.takeReader();
+	Console.print(nextBlock(reader));
+	plans.publish(Plan(0, ended));
+	inTheMiddle(plans, reader, ended);
+	Console.print(f"{nextBlock(reader)} {ended.get()}");
+	plans.freeReplaced();
+	Console.print(f"{nextBlock(reader)} {ended.get()}");
+	i64 last = ended.get();
+	betweenBlocks(plans, reader, ended, last);
+	Console.print(f"{nextBlock(reader) == last + 2} {ended.get() == last}");
+	plans.freeReplaced();
+	Console.print(ended.get() == last + 2);
+}
+
+abstract class Device {
+	Device() {}
+	abstract void start(@exclusive Vector<i64> numbers);
+	@exclusive @noThrow abstract Vector<i64>? stop();
+}
+
+class Speaker extends Device {
+	private const Slot<Vector<i64>> slot = Slot<Vector<i64>>();
+	Speaker() { super(); }
+	override void start(@exclusive Vector<i64> numbers) { self.slot.put(numbers); }
+	@exclusive @noThrow override Vector<i64>? stop() { return self.slot.take(); }
+}
+
+i64 lengthAfter(Device device) {
+	Vector<i64>? numbers = device.stop();
+	if (numbers == null) { return -1; }
+	numbers.push(3);
+	i64 length = numbers.length;
+	device.start(numbers);
+	return length;
+}
+
+/// As a device gives its callback back: the abstract method can't throw, and its result is for the caller alone.
+@test void anObjectComesBackThroughABaseClass() {
+	Test.prints(["-1", "3 4"]);
+	Device device = Speaker();
+	Console.print(lengthAfter(device));
+	device.start([1, 2]);
+	Console.print(f"{lengthAfter(device)} {lengthAfter(device)}");
+}
+
+class Item {
+	Item() {}
+	~Item() { Console.print("ended"); }
+}
+
+void empty(AtomicSlot<Item> slot) { Item? taken = slot.tryTake(); }
+
+void give() {
+	AtomicSlot<Item> slot = AtomicSlot<Item>();
+	Item item = Item();
+	slot.tryPut(item);
+	empty(slot);
+	Console.print("emptied");
+}
+
+@test void anObjectThatWasHandedOverEndsWithItsNewOwner() {
+	Test.prints(["ended", "emptied"]);
+	give();
+}

@@ -1,0 +1,4 @@
+
+public f32 twice(f32 x) { return x * 2.0; }
+public string words(f32 x) { return f"{x}"; }
+public f32 letters(f32 x) { return f32(words(x).length); }

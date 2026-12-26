@@ -4,6 +4,7 @@ From the repository root:
     nix develop -c python3 -B -m unittest tests/test_effects.py
 """
 
+import re
 import unittest
 
 from test_build import run_program
@@ -239,7 +240,9 @@ class Name implements IHashable {
             with self.subTest(code):
                 workspace = self.workspace("Gallery")
                 workspace.write("Program.btrc", f"{before}{code}\nvoid main() {{}}\n")
-                self.assertEqual([each.partition(" error E0136: ")[2] for each in workspace.build().diagnostics], [expected])
+                # How the library waits is its own affair, so the path counts up to the function that the program calls.
+                said = [re.sub(r"(?<=Clock\.waitMillis)( > [\w.]+)+", "", each) for each in workspace.build().diagnostics]
+                self.assertEqual([each.partition(" error E0136: ")[2] for each in said], [expected])
 
     def test_a_call_counts_the_overrides_of_the_class_that_its_object_can_have(self):
         items = """

@@ -1,0 +1,7 @@
+//! Moved from test_vectors.Vectors.
+
+import Hello.Geometry;
+
+void vectorSwizzleArityAndAssignabilityErrors7() {
+	Mat4<i32> m = Mat4<i32>(1); // 2: error E0102: 'Mat4<i32>' is no type: it takes a floating, not i32
+}

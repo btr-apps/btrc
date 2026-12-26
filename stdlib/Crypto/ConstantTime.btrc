@@ -6,6 +6,11 @@
 //! has the annotation, and so does one that calls several others with it. A function inside needs it if its variables, or those of what it
 //! calls, reach further than 2 KiB below the last one that has it, as those that add points of a curve do. tests/test_crypto_stack.py finds
 //! the ones that need it.
+//!
+//! A C compiler may make a jump of code that has none. So every mask that chooses between two numbers comes from `mask`, and every comparison
+//! ends in `isZeroU64`: neither is compiled into its caller. ML-KEM's reductions modulo 3329 make their own masks, because there are
+//! thousands in each key and a call for each would cost too much. tests/test_crypto_machine_code.py compares the machine code that runs for
+//! different secrets.
 
 /// Constant-time primitives safe for secrets and authentication tags.
 public class ConstantTime {
@@ -32,16 +37,24 @@ public class ConstantTime {
 		return ((difference | (0 - difference)) >> 63) ^ 1;
 	}
 
+	/// All bits if the lowest bit of `bit` is 1, else 0: the mask that chooses between two numbers.
+	///
+	/// This must not be `@inline`. A C compiler that sees how a mask is made knows that it has two values, and may jump to one of two copies
+	/// of what follows: clang does with -O3, on a bit of a private key. The C of each module is compiled by itself, so a caller in another
+	/// module knows nothing about the result. Nor is it `@realtime`, whose checks take longer than the two instructions here.
+	public static u64 mask(u64 bit) {
+		return 0 - (bit & 1);
+	}
+
 	/// All bits if `a == b`, else 0, for reading every entry of a table and keeping one.
 	@inline @realtime public static u64 maskIfEqual(u64 a, u64 b) {
 		u64 difference = a ^ b;
-		return ((difference | (0 - difference)) >> 63) - 1;
+		return ConstantTime.mask(((difference | (0 - difference)) >> 63) ^ 1);
 	}
 
 	/// Returns `0xFFFFFFFF` if `flag != 0` and `0` if `flag == 0`.
 	@inline @realtime public static u32 maskU32(u32 flag) {
-		u32 nz = (flag | (0 - flag)) >> 31;
-		return 0 - nz;
+		return u32(ConstantTime.mask(u64((flag | (0 - flag)) >> 31)) & 0xFFFFFFFF);
 	}
 
 	/// `a` when `chooseA` is true, else `b`. Not for a secret choice: turning a `bool` into a mask may branch.
@@ -63,7 +76,7 @@ public class ConstantTime {
 
 	/// Constant-time conditional swap of `(a, b)` when the low bit of `swap` is `1`.
 	@inline @realtime public static (u64, u64) cswapU64(u64 swap, u64 a, u64 b) {
-		u64 mask = 0 - (swap & 1);
+		u64 mask = ConstantTime.mask(swap);
 		u64 diff = mask & (a ^ b);
 		return (a ^ diff, b ^ diff);
 	}

@@ -1,0 +1,19 @@
+//! Moved from test_language.Errors.
+
+i64 f(void x) { // 12: error E0103: 'x' can't be void, which has no values
+	return 1;
+}
+
+void nothingHasTheTypeVoid3() {
+	Console.print(true);
+}
+
+i32 half(i32 n) { // 5: error E0109: 'half' returns i32, but it can reach its end without returning
+	if (n < 1) {
+		return n;
+	}
+}
+
+void returns4() {
+	Console.print(half(4));
+}

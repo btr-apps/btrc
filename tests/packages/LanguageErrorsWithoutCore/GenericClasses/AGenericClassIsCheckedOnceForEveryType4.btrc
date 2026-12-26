@@ -1,0 +1,48 @@
+//! Moved from test_generic_classes.GenericClasses.
+
+class Box<T> {
+	public T value;
+	private i32 reads = 0;
+
+	public Box(T value) {
+		self.value = value;
+	}
+
+	public ~Box() {
+		Console.print(1000 + self.reads);
+	}
+
+	public T get() {
+		self.reads += 1;
+		return self.value;
+	}
+
+	public void set(T value) {
+		self.value = value;
+	}
+
+	public Box<T> copy() {
+		return self.value; // 14: error E0103: expected Box<T>, found T
+	}
+
+	public bool readAsOften(Box<T> other) {
+		return self.reads == other.reads;
+	}
+
+	public static Box<T> of(T value) {
+		return Box(value);
+	}
+}
+
+class Plain<T> {
+	public T value;
+
+	public Plain(T value) {
+		self.value = value;
+	}
+}
+
+void aGenericClassIsCheckedOnceForEveryType4() {
+	Box<i64> whole = Box(5);
+	Box<bool> flag = Box(true);
+}

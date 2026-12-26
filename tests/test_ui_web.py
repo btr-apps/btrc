@@ -246,7 +246,16 @@ class UIWebTest(ChromeTest):
             self.assertIn(each, found)
         self.assertEqual(chrome.ask("document.title"), "Sound")
         self.says(chrome, "80")
+        ends = chrome.ask("[document.querySelector('#n0 select'), document.querySelector('#n0 input.switch'), document.querySelector('#n0 button'), "
+                          "(() => { const range = document.createRange(); range.selectNodeContents([...document.querySelectorAll('#n0 .label')]"
+                          ".find((each) => each.textContent == '80%')); return range; })()].map((each) => Math.round(each.getBoundingClientRect().right))")
+        self.assertEqual(len(set(ends)), 1, ends)
         switch, slider = "#n0 input.switch", "#n0 input[type=range]"
+        # Every control is as large as the browser makes it, and lies in the box of its section.
+        self.assertEqual(chrome.ask("(() => { const boxes = [...document.querySelectorAll('#n0 .section')].map((each) => each.getBoundingClientRect()); "
+                                    "return [...document.querySelectorAll('#n0 :is(input, select, button)')].filter((each) => { const { left, top, right, bottom } = "
+                                    "each.getBoundingClientRect(); return right - left < 20 || bottom - top < 12 || !boxes.some((box) => box.left < left && "
+                                    "right < box.right && box.top < top && bottom < box.bottom); }).map((each) => each.outerHTML); })()"), [])
         chrome.click(*chrome.center(switch))
         self.shows(chrome, f"document.querySelector({switch!r}).checked", True)
         chrome.ask(f"document.querySelector({slider!r}).focus()")

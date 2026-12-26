@@ -1,0 +1,9 @@
+//! Moved from test_generic_classes.GenericClasses.
+
+class Two<T, T> { // 14: error E0111: 'T' is already declared in 'Two'
+	public T? value = null;
+}
+
+void aWrongUseOfAGenericClassIsReported18() {
+	Two<i64, i64> two = Two();
+}

@@ -74,6 +74,22 @@ def changed(path: str, known: list | None) -> bool:
         return True
 
 
+def bring(files: list[str], package: str, beside: str) -> None:
+    """Makes the folder `Files` beside a program have a link to each file and folder of the package that `files` names,
+    and no other link. The program finds there what the app brings, and a change in one of them needs no build.
+    A computer with Windows refuses links unless its Developer Mode is on, and then the build fails with its error."""
+    for at, _, _ in os.walk(folder := os.path.join(beside, "Files"), topdown=False):
+        for each in [entry.path for entry in os.scandir(at) if entry.is_symlink()]:
+            os.unlink(each)
+        if not os.listdir(at):
+            os.rmdir(at)
+    names = {each.rstrip("/") for each in files}
+    for name in names:
+        if not any(name.startswith(f"{each}/") for each in names):
+            os.makedirs(os.path.dirname(place := os.path.join(folder, name)), exist_ok=True)
+            os.symlink(os.path.join(package, name), place)
+
+
 def write(path: str | os.PathLike, data: bytes, replace: bool = True) -> list | None:
     """Writes a file under a temporary name and renames it. Returns the stamp of the file it wrote, which can
     already be another build's when this returns."""

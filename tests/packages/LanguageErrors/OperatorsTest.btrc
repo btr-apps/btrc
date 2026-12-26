@@ -1,0 +1,24 @@
+//! Moved from test_operators.Operators.
+
+class Box {
+	public i64 v;
+	public Box(i64 v) {
+		self.v = v;
+	}
+}
+
+void operatorMisusesReportRealNames1() {
+	Map<Box, i64> m = Map<Box, i64>(4); // 2: error E0102: 'Map<Box, i64>' is no type: it takes an IKey, not Box: 'Box' has no '=='
+}
+
+void operatorMisusesReportRealNames2() {
+	Vector<i64> xs = [1, 2];
+	i64? idx = null;
+	Console.print(xs[idx]); // 19: error E0119: this may have no value: check it with `!= null` first
+}
+
+void operatorMisusesReportRealNames3() {
+	Vector<i64> xs = [1, 2];
+	i64? v = null;
+	xs[0] = v; // 10: error E0119: this may have no value: check it with `!= null` first
+}
