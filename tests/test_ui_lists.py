@@ -769,6 +769,7 @@ class Lists(test_stdlib_ui.UiProgram):
             "'' ran on true: 1 bar, as before false; 1 first row; then 2000140 of 4000000, Song 100007 at 0; Song 100007 has the focus true",
             "from 2000140 of 4000000, Song 100007 at 0 to 2000180 of 4000000, Song 100027 at 0, runs true"]
         self.assertEqual(self._run_ui_prog(BAR), ["rows of different heights: Song 100002, by two people 100002, stays and has no gaps true"] * 2 + [
+            "a jump with a new filter: only its rows true, and in the end Song 5 at 0"] * 3 + [
             "the next row is far below: Song 3980! at 0, and no other was there before true"] * 2 + half * 2)
 
 

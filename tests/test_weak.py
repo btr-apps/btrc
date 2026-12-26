@@ -57,6 +57,47 @@ class Track {
             before=before,
         )
 
+    def test_whether_two_fields_have_the_same_object(self):
+        # A weak field reads as null once its object is gone, and a call beside an operand can take that operand's object
+        # away and make another one, which can get the same address.
+        self.prints(
+            ["true true false", "true true false", "ends 2", "false false true", "true true", "ends 1", "false 3",
+             "ends 3", "false 4", "ends 4", "ends 5"], """Holder all = Holder();
+	Item one = Item(1);
+	all.kept = one;
+	{
+		Item two = Item(2);
+		all.last = two;
+		Console.print(f"{all.last === two} {two === all.last} {all.last === one}");
+		Console.print(f"{all.last === all.last} {all.last !== all.kept} {all.last === all.none}");
+	}
+	Console.print(f"{all.last === one} {all.kept === all.last} {all.last === all.none}");
+	Console.print(f"{all.none === all.last} {all.kept === one}");
+	one = Item(5);
+	bool same = all.kept === all.replace(3);
+	Console.print(f"{same} {all.kept.n || 0}");
+	same = all.replace(4) !== all.kept;
+	Console.print(f"{same} {all.kept.n || 0}");
+	all.kept = null;""", before="""class Item {
+	public i64 n;
+	private string end;
+	public Item(i64 n) { self.n = n; self.end = f"ends {n}"; }
+	~Item() { Console.print(self.end); }
+}
+
+class Holder {
+	public Item? kept = null;
+	public Item? none = null;
+	@weak public Item? last = null;
+	public Holder() {}
+	public Item? replace(i64 n) {
+		self.kept = null;
+		self.kept = Item(n);
+		return self.kept;
+	}
+}
+""")
+
     def test_a_structure_with_a_weak_field_keeps_nothing_alive(self):
         # In a list, a map, a field, an array, a closure and on other threads, copied and replaced.
         self.prints(

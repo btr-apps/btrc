@@ -29,8 +29,9 @@ class ItemSlot<T> {
 	/// Where the item was placed in the content the last time, and how far it was from there to the next line.
 	f64 start = 0.0;
 	f64 step = 0.0;
-	/// Where the heights of fitted rows have the item, or -1.
+	/// Where the heights of fitted rows have the item, or -1, and how high it was measured to be, or 0 before that.
 	i64 row = -1;
+	f64 height = 0.0;
 	/// Whether a person uses this cell out of view, while a filter hasn't looked at its item yet.
 	bool isHeld = false;
 
@@ -172,6 +173,7 @@ class ItemsView<T> {
 				i64 slot = self.free.pop() || self.addSlot(host, items, index);
 				self.slots[slot].index = index;
 				self.slots[slot].row = index;
+				self.slots[slot].height = 0.0;
 				self.slotOf[index] = slot;
 			}
 		}
@@ -299,6 +301,9 @@ class ItemsView<T> {
 		VirtualIndex? known = self.heights;
 		if (known == null || self.usualHeight != expected || !self.moveHeights(known, items)) {
 			known = VirtualIndex.variable(items.length, expected);
+			for slot in self.slots {
+				slot.height = 0.0;
+			}
 			self.heights = known;
 			self.usualHeight = expected;
 		}
@@ -347,6 +352,12 @@ class ItemsView<T> {
 		} else if (left < 0) {
 			heights.remove(Math.min(before + 1, items.length), -left);
 		}
+		// With thousands of new items the index can let go of some heights. Those of the rows that are seen have to stay, or the view would move.
+		for slot in self.slots {
+			if (slot.row >= 0 && slot.height > 0.0 && Math.abs(slot.height - heights.heightOf(slot.row)) > SAME_HEIGHT) {
+				heights.updateHeight(slot.row, slot.height);
+			}
+		}
 		return before >= 0 || last < 0;
 	}
 
@@ -366,6 +377,7 @@ class ItemsView<T> {
 			}
 			// In whole pixels, as the layout draws it, or a row would end one pixel after the start of the next one.
 			f64 height = Math.max(1.0, snapToBackingScale(host.layout.frame.measH[node], host.backingScale)) + self.gap;
+			slot.height = height;
 			if (Math.abs(height - heights.heightOf(slot.index)) > SAME_HEIGHT) {
 				heights.updateHeight(slot.index, height);
 				isChanged = true;
