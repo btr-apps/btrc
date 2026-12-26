@@ -127,6 +127,7 @@ modules = [
 	"Backends/AppKitFrames.btrc",
 	"Backends/AppKitControls.btrc",
 	"Backends/AppKitFields.btrc",
+	"Backends/AppKitDrags.btrc",
 	"Backends/AppKitPeers.btrc",
 	"Backends/AppKitCapture.btrc",
 	"Backends/AppKitDrawing.btrc", "Backends/AppKitText.btrc", "Backends/AppKitLook.btrc",
