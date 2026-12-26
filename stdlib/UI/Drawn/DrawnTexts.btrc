@@ -1,0 +1,114 @@
+//! DrawnTexts: how much room the texts and the controls of a drawn window take, as its theme says.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.Rect;
+import Library.UI.{ControlCatalog, IconCatalog, ThemeCatalog};
+import Library.UI.Layout.{TextLines, TextMeasurer};
+import Library.UI.Themes.{Appearance, Look, Part, TextStyle};
+import Library.UI.Tree.ViewTree;
+import Library.UI.View.View;
+
+/// How wide a field and a slider like to be when nobody says it. They get as long as the place that they have.
+const f64 FIELD_WIDTH = 180.0;
+const f64 SLIDER_WIDTH = 140.0;
+/// How wide a letter of the test font is, for a font size of 1.
+const f64 DRAWN_COLUMN_SHARE = 0.62;
+/// How wide the sign is that says that a picker opens.
+const f64 PICKER_SIGN = 16.0;
+
+/// The style of a text that the view says with `font`: that of the theme for what it's for, or the app's own size and weight in the theme's
+/// family. `scale` is how much larger the person has the texts.
+TextStyle styleOf(Appearance appearance, Piece piece, TextFont font, Part part, f64 scale) {
+	TextStyle style = appearance.text(piece, font.role || Font.Body, TextUse.Control, part);
+	f64 size = font.role == null ? font.size : style.size;
+	f64 weight = font.role == null ? TextStyle.weightOf(font.weight) : style.weight;
+	return TextStyle(style.face, size * scale, style.line / style.size * size * scale, weight, style.tracking, style.wordSpace, style.cut, font.hasEqualDigits);
+}
+
+/// Measures texts and controls for the layout.
+class DrawnTexts implements ITextMeasurer {
+	Appearance appearance;
+	/// Whether a finger uses the window, which needs larger rooms.
+	bool isTouched = false;
+
+	DrawnTexts(Appearance appearance) {
+		self.appearance = appearance;
+	}
+
+	@ui public f64 textScale { get => self.appearance.person.textSize; }
+
+	/// What a theme is told when it's asked for a size. Where a control stands and what a person does with it changes no size.
+	private Part measured(ViewTree tree, Handle<View> control) {
+		Part part = Part();
+		part.theme = self.appearance.theme;
+		part.isTouched = self.isTouched;
+		part.role = tree.isDestructive(control) ? Role.Danger : Role.Plain;
+		return part;
+	}
+
+	@ui public Size sizeOfControl(ViewTree tree, Handle<View> control) {
+		Part part = self.measured(tree, control);
+		TextFont font = tree.fontOf(control);
+		ControlKind kind = tree.kindOf(control);
+		switch (kind) {
+			case ControlKind.Button, ControlKind.Disclosure:
+				Room room = self.appearance.room(Piece.Button, part);
+				string title = tree.titleOf(control);
+				string text = title.isEmpty ? tree.textOf(control) : title;
+				f64 words = text.isEmpty ? 0.0 : self.extentOf(text, Piece.Button, font, part).width;
+				f64 icon = tree.iconOf(control) == IconKind.None ? 0.0 : self.appearance.glyph(Piece.Button, tree.iconOf(control), part).size;
+				if (words == 0.0) {
+					// A button with only an icon is as wide as it's high.
+					return Size(room.height, room.height);
+				}
+				return Size(Math.max(room.width, Math.ceil(words + icon + (icon > 0.0 ? room.gap : 0.0) + 2.0 * room.padding)), room.height);
+			case ControlKind.TextField:
+				return Size(FIELD_WIDTH, self.appearance.room(Piece.Field, part).height);
+			case ControlKind.SearchField:
+				return Size(FIELD_WIDTH, self.appearance.room(Piece.SearchField, part).height);
+			case ControlKind.Switch:
+				Room track = self.appearance.room(Piece.SwitchTrack, part);
+				return Size(track.width, Math.max(track.height, self.appearance.room(Piece.SwitchThumb, part).height));
+			case ControlKind.Slider:
+				return Size(SLIDER_WIDTH, Math.max(self.appearance.room(Piece.SliderTrack, part).height, self.appearance.room(Piece.SliderThumb, part).height));
+			case ControlKind.ProgressIndicator, ControlKind.LevelIndicator:
+				return Size(SLIDER_WIDTH, self.appearance.room(Piece.ProgressTrack, part).height);
+			case ControlKind.Picker:
+				Room box = self.appearance.room(Piece.Picker, part);
+				return Size(Math.ceil(self.widestOption(tree, control, Piece.Picker, font, part) + 2.0 * box.padding + box.gap + PICKER_SIGN), box.height);
+			case ControlKind.SegmentedControl:
+				Room track = self.appearance.room(Piece.SegmentTrack, part);
+				f64 choices = f64(Math.max(1, tree.optionsOf(control).length));
+				f64 choice = Math.ceil(self.widestOption(tree, control, Piece.Segment, font, part) + 2.0 * self.appearance.room(Piece.Segment, part).padding);
+				return Size(choices * choice + (choices - 1.0) * track.gap + 2.0 * track.padding, track.height);
+			default:
+				return desktopControlSize(tree, control, (text, own) => self.extentOf(text, Piece.Window, own, part));
+		}
+	}
+
+	private f64 widestOption(ViewTree tree, Handle<View> control, Piece piece, TextFont font, Part part) {
+		f64 widest = 0.0;
+		for option in tree.optionsOf(control) {
+			widest = Math.max(widest, self.extentOf(option, piece, font, part).width);
+		}
+		return widest;
+	}
+
+	private TextExtent extentOf(string text, Piece piece, TextFont font, Part part) {
+		TextStyle style = styleOf(self.appearance, piece, font, part, self.textScale);
+		TextExtent extent = drawnTextExtent(text, style.size);
+		return TextExtent(extent.width, extent.lines, style.line);
+	}
+
+	@ui public TextExtent measure(Handle<View> _label, string text, TextFont font) {
+		Part part = Part();
+		part.theme = self.appearance.theme;
+		return self.extentOf(text, Piece.Window, font, part);
+	}
+
+	@ui public i64 countLines(Handle<View> _label, string text, TextFont font, f64 width) {
+		Part part = Part();
+		TextStyle style = styleOf(self.appearance, Piece.Window, font, part, self.textScale);
+		return countTextLines(text, i64(Math.floor(width / (style.size * DRAWN_COLUMN_SHARE) + 1.0e-6)));
+	}
+}

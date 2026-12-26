@@ -126,6 +126,8 @@ public class SoMa extends DrawnTheme {
 				return Room(part.isTouched || part.place == Place.Card ? 44.0 : 36.0, 10.0);
 			case Piece.Header:
 				return Room(34.0, 10.0);
+			case Piece.Divider:
+				return Room(HAIRLINE, 0.0);
 			case Piece.Bar:
 				return Room(46.0, 24.0);
 			case Piece.Sidebar:

@@ -21,7 +21,7 @@ const i64 UNCHANGED = 0xFFFF;
 class FontVariations {
 	private const FontPart store;
 	/// How much each of its regions counts at this setting.
-	private const MemoryRange<f32> shares;
+	private MemoryRange<f32> shares;
 
 	FontVariations(FontPart store, const MemoryRange<f32> places) {
 		self.store = store;

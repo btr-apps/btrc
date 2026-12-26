@@ -1,0 +1,102 @@
+//! ThemeLook: one window with the controls that a theme draws, as pictures in the light and in the dark. Its arguments are the folder for the
+//! pictures and the names of the themes, and it says where each control is. At the top of a worktree:
+//!
+//!     PYTHONPATH=engine/python python3 -B -m btrc.cli run tests/theme_look -- <folder> SoMa
+//!
+//! The pictures are `<folder>/SoMa-light.png` and `SoMa-dark.png`. A new theme gets a line in `themeNamed`.
+
+import Library.Commands.{Command, Commands, Field, Parameter};
+import Library.Core.Collections.Handle;
+import Library.Core.Memory.Runtime;
+import Library.Core.Reactive.State;
+import Library.Geometry.Rect;
+import Library.Image.{Image, PNGCodec};
+import Library.System.File;
+import Library.UI.{ControlCatalog, FrameBuffer, ThemeCatalog};
+import Library.UI.Drawn.DrawnBackend;
+import Library.UI.Layout.LayoutFrame;
+import Library.UI.Themes.{DrawnTheme, MountainView, SoMa};
+import Library.UI.Tree.Session;
+import Library.UI.View.{UI, View, Window};
+
+const f64 WIDTH = 640.0;
+const f64 HEIGHT = 600.0;
+const f64 SCALE = 2.0;
+
+Window controlsOf(Commands commands) {
+	Command save = commands.action("save", "Save", () => {});
+	Command cancel = commands.action("cancel", "Cancel", () => {});
+	Command off = commands.action("off", "Can't be used", () => {}, isEnabled = () => false);
+	Command remove = commands.action("remove", "Delete", () => {}, destructive = true);
+	State<string> name = State("Late Night");
+	State<string> nothing = State("");
+	State<bool> isOn = State(true);
+	State<bool> isOff = State(false);
+	State<f64> volume = State(0.5);
+	Choice order = Choice(commands, "order", "Order", ["Title", "Artist", "Year"]);
+	Choice view = Choice(commands, "view", "View", ["Songs", "Albums", "Artists"]);
+	View buttons = UI.row([UI.button(save).background(Ink.Accent), UI.button(cancel), UI.button(remove), UI.button(off)], gap = 8.0);
+	View fields = UI.row([UI.textField(name, "Name").grow(), UI.searchField(nothing, "Search songs").grow()], gap = 12.0);
+	View choices = UI.row([UI.picker(view, PickerStyle.Segments), UI.picker(order), UI.spacer()], gap = 12.0);
+	View form = UI.form([UI.section("Playback", [UI.toggle(isOn).labeled("Crossfade"), UI.toggle(isOff).labeled("Mono"), UI.slider(volume).labeled("Volume"), UI.textField(name, "Name").labeled("Playlist")])]);
+	return UI.window("Settings", WIDTH, HEIGHT).body(UI.column([
+		UI.label("Library").font(Font.LargeTitle), UI.label("Five scales, one after another.").color(Ink.TextSecondary), buttons, fields, choices,
+		UI.slider(volume), UI.progress(volume.value), form.grow(),
+	], gap = 16.0).pad(24.0));
+}
+
+/// Says where each node is that a person can see, so that another picture can have the same controls at the same places.
+void tellPlaces(UISession session) {
+	LayoutFrame frame = session.host.layout.frame;
+	for (i64 i = 0; i < frame.visibleNodeCount; i += 1) {
+		i64 slot = frame.topoSlotAt(i);
+		Handle<View> node = session.tree.handleAtSlot(slot);
+		if (!node.isNone) {
+			Rect at = frame.rectAtSlot(slot);
+			string title = session.tree.titleOf(node);
+			Console.print(f"place {session.tree.kindOf(node)} {at.x} {at.y} {at.width} {at.height} {title.isEmpty ? session.tree.textOf(node) : title}");
+		}
+	}
+}
+
+DrawnTheme themeNamed(string name) {
+	switch (name) {
+		case "SoMa":
+			return SoMa();
+		case "MountainView":
+			return MountainView();
+		default:
+			throw InvalidArgumentError(f"there's no theme '{name}' in themeNamed of tests/theme_look");
+	}
+}
+
+void picture(string folder, string theme, string name, ThemeMode mode) {
+	Commands commands = Commands();
+	DrawnBackend backend = DrawnBackend(themeNamed(theme), WIDTH, HEIGHT, SCALE, mode);
+	UISession session = UISession.withBackend(backend, WIDTH, HEIGHT, 120.0, backend, mode, SCALE, commands = commands);
+	try {
+		backend.attachSession(session);
+		controlsOf(commands).mount(session.host);
+		session.sync();
+		FrameBuffer frame = FrameBuffer();
+		backend.captureFrame(frame);
+		Image image = Image.allocate(frame.width, frame.height);
+		image.bytes.copyRange(0, frame.pixels(), 0, frame.width * frame.height * 4);
+		File.writeBytes(f"{folder}/{name}.png", PNGCodec.encode(image));
+		Console.print(f"{name}: {frame.width} by {frame.height}");
+		tellPlaces(session);
+	} finally {
+		session.close();
+	}
+}
+
+void main() {
+	Vector<string> words = Runtime.args();
+	if (words.length < 3) {
+		throw InvalidArgumentError("give a folder and the names of the themes");
+	}
+	for theme in words.slice(2, words.length) {
+		picture(words[1], theme, f"{theme}-light", ThemeMode.Light);
+		picture(words[1], theme, f"{theme}-dark", ThemeMode.Dark);
+	}
+}

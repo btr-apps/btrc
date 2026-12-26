@@ -31,9 +31,6 @@ public const u32 DRAWS_GLYPH = 3;
 public const u32 DRAWS_PICTURE = 4;
 /// One of the look's other lines along the outline: the one with the number `first`, a `LINE_` number.
 public const u32 DRAWS_EDGE = 5;
-/// A straight line between two corners of `place`: from the upper left one, or from the lower left one if `first` is 1.
-public const u32 DRAWS_LINE = 6;
-
 /// Added to the layer of a glyph that has the color of the icons.
 public const u32 GLYPH_IS_ICON = 65536;
 
@@ -95,4 +92,3 @@ public struct DrawnGroup {
 	public u32 unused2 = 0;
 	public u32 unused3 = 0;
 }
-
