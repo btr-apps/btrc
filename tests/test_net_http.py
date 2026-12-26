@@ -236,7 +236,64 @@ void slowEnd(i64 size) {
 	}
 }
 
+string attempted(Function<string()> work) {
+	try {
+		return work();
+	} catch (HTTPError e) {
+		return f"status {e.statusCode}";
+	} catch (FormatError e) {
+		return "refused";
+	}
+}
+
+/// The collection of headers by itself, and what a request says of its target.
+void headers() {
+	HTTPHeaders headers = HTTPHeaders();
+	for (i64 round = 0; round < 2; round += 1) {
+		headers.add("Connection", "keep-alive ,\\tUpGrade");
+		headers.add("X-Tag", "one");
+		headers.add("connection", "close");
+		headers.add("x-tag", "two, three");
+		Console.print(f"{headers.length} {headers.count("CONNECTION")} {string.join(headers.getAll("X-TAG"), "|")} {headers.lists("connection", "upgrade")} {headers.lists("Connection", "close")} {headers.lists("Connection", "clos")} {headers.lists("X-Tag", "")} {headers.lists("none", "a")}");
+		headers.set("X-Tag", "four");
+		headers.remove("absent");
+		Vector<string> all = [];
+		for each in headers.entries() {
+			var (name, value) = each;
+			all.push(f"{name}={value}");
+		}
+		Console.print(string.join(all, "|"));
+		headers.remove("connection");
+		Console.print(f"{headers.length} {headers["x-tag"] || "-"} {headers["connection"] || "-"}");
+		headers.clear();
+		Console.print(f"{headers.isEmpty} {headers["x-tag"] || "-"}");
+	}
+	for i in ["", "a b", "a:", "\\u{e9}", "a\\r\\nb"] {
+		Console.print(attempted(() => { headers.set(i, "1"); return "taken"; }));
+	}
+	for i in ["a\\r\\nb: c", "a\\nb", "a\\u{0}", "a\\u{7f}", "a\\tb"] {
+		Console.print(attempted(() => { headers.set("X", i); return "taken"; }));
+	}
+	Console.print(f"{headers.length} {headers["X"] || "-"}");
+	i64 made = Runtime.allocationCount();
+	i64 found = 0;
+	for (i64 i = 0; i < 100; i += 1) {
+		found += headers.has("X") && !headers.lists("X", "b") && headers.count("X") == 1 ? 1 : 0;
+	}
+	made = Runtime.allocationCount() - made;
+	Console.print(f"{found} {made}");
+	HTTPRequest request = HTTPRequest(HTTPMethod.Get, "/a%20b?x=1&y=%c3%a9+2&x=3&z");
+	Console.print(f"{request.path} {request.query("x") || "-"} {request.query("y") || "-"} [{request.query("z") || "-"}] {request.query("w") || "-"}");
+	request.target = "/c?x=%zz";
+	Console.print(f"{request.path} {attempted(() => request.query("x") || "-")}");
+	Console.print(HTTPRequest(HTTPMethod.Get, "*").query("x") || "-");
+}
+
 void main() {
+	if (Runtime.arg(1) == "headers") {
+		headers();
+		return;
+	}
 	if (Runtime.arg(1) == "slow end") {
 		slowEnd(20000);
 		return;
@@ -385,6 +442,13 @@ class TestHttp(LimitsTestCase):
         for kind, cases in (("request", REQUESTS), ("response", RESPONSES)):
             got = self.lines(*(f"{kind} {raw.hex()}" for raw in cases))
             self.assertEqual(dict(zip(cases, got, strict=True)), cases)
+
+    def test_headers_and_the_target_of_a_request(self) -> None:
+        once = ["4 2 one|two, three true true false false false",
+                "Connection=keep-alive ,\tUpGrade|connection=close|X-Tag=four", "1 four -", "true -"]
+        self.assertEqual(self.lines("headers"), [
+            *once, *once, *["refused"] * 5, *["refused"] * 4, "taken", "1 a\tb", "100 0",
+            "/a%20b 1 \xe9 2 [] -", "/c status 400", "-"])
 
     def test_answers_without_a_body(self) -> None:
         got = self.lines(*(f"to-{method} {raw.hex()}" for method, raw in ANSWERS))

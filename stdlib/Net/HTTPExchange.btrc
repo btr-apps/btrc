@@ -112,7 +112,7 @@ class HTTPExchange {
 		return statusCode < HTTP_STATUS_OK && statusCode != HTTP_STATUS_SWITCHING;
 	}
 
-	private void passOver(Vector<string> interimHead) {
+	private void passOver(MemoryRange<u8> interimHead) {
 		HTTPReader.headersOf(interimHead, true);
 		self.interimAnswers += 1;
 		if (self.interimAnswers > self.limits.maxInterimResponses) {
@@ -136,12 +136,12 @@ class HTTPExchange {
 
 	/// Reads the answer, passing over interim ones.
 	HTTPResponse receive() {
-		Vector<string> head = self.reader.readHead(self.limits.maxHeaderBytes);
-		while (HTTPExchange.isInterim(head[0])) {
+		MemoryRange<u8> head = self.reader.readHead(self.limits.maxHeaderBytes);
+		while (HTTPExchange.isInterim(HTTPReader.startLine(head))) {
 			self.passOver(head);
 			head = self.reader.readHead(self.limits.maxHeaderBytes);
 		}
-		var (version, statusCode, reason) = HTTPCodec.parseStatusLine(head[0]);
+		var (version, statusCode, reason) = HTTPCodec.parseStatusLine(HTTPReader.startLine(head));
 		if (statusCode == HTTP_STATUS_SWITCHING && !self.handsOver) {
 			throw FormatError("the HTTP server switched protocols without being asked");
 		}
