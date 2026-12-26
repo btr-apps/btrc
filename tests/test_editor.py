@@ -97,13 +97,14 @@ i32 main(Vector<string> args) {
 		return summary.allPassed ? 0 : 1;
 	}
 	i64 last = 0;
-	while (true) {
+	while (count() > 0) {
 		if (count() != last) {
 			last = count();
 			Console.print(f"beat {last}");
 		}
 		Clock.sleepMillis(5);
 	}
+	return 0;
 }
 """
 
@@ -325,10 +326,10 @@ class EditorServer(unittest.TestCase):
         self.assertEqual([*found], [(5, "TrackTest.TrackTest.addsAll"), (9, "TrackTest.TrackTest.isWrong")])
         self.assertEqual([each["title"] for each in found.values()], ["Run", "Run"])
         ended = run("TrackTest", good)
+        self.assertEqual((ended["passed"], ended["line"]), (True, 0), ended)
         said = [each["params"]["value"] for each in editor.requests if each["method"] == "$/progress"]
         self.assertEqual([each["message"] for each in said], ["builds Drum kit", "runs", "passed"])
         self.assertEqual(said[0]["title"], "TrackTest.TrackTest.addsAll")
-        self.assertEqual((ended["passed"], ended["line"]), (True, 0), ended)
         self.assertEqual([each["title"] for each in marks("TrackTest").values()], ["\u2713 Run again", "Run"])
         ended = run("TrackTest", wrong)
         self.assertEqual((ended["passed"], ended["line"]), (False, 11), ended)

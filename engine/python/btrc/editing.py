@@ -96,6 +96,9 @@ class OverlayProgram(Program):
         self.pool = Pool(self.store, 1, "")
         self.engine = Turns(self.rules(), graph, stale, self.pool, self.store, stops=stops)
         self.start()
+        for name, path in [node for node in self.engine.graph if node[0] == "file"]:  # `start` has loaded these
+            if path not in self.digests and not os.path.exists(path):  # it came after the last start and is gone
+                self.engine.change((name, path), None)
         for node in self.record.get("owed", ()):
             self.engine.force(node)
 
