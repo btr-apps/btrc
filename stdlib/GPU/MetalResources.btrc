@@ -130,6 +130,9 @@ struct MetalFacts {
 	/// has only the buffers.
 	@inline bool writesFromDraws { get => self.family >= 4; }
 
+	/// Whether a texture can have several samples and several layers: "Layered rendering to multisample textures".
+	@inline bool layersSamples { get => self.family >= 7; }
+
 	GPUFormatSupport of(GPUFormat format) {
 		var (stores, samples, filters, resolves) = metalFormatFamilies(format);
 		u32 without = self.can(stores) ? 0 : TEXTURE_USAGE_STORAGE;

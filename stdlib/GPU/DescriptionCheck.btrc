@@ -95,6 +95,9 @@ void requireSamples(GPUTextureDesc desc, GPUFeatures features) {
 	if (desc.dimension != GPUTextureDimension.D2 && desc.dimension != GPUTextureDimension.D2Array) {
 		throw InvalidArgumentError("a texture with several samples has to be D2 or D2Array");
 	}
+	if (desc.dimension == GPUTextureDimension.D2Array && !features.multisampledArrays) {
+		throw InvalidArgumentError("this device has no D2Array texture with several samples: draw each layer from a D2 texture with several samples");
+	}
 	if ((desc.usage & TEXTURE_USAGE_RENDER_TARGET) == 0) {
 		throw InvalidArgumentError("a texture with several samples needs TEXTURE_USAGE_RENDER_TARGET: nothing else fills it");
 	}
