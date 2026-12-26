@@ -124,7 +124,7 @@ MemoryRange<u8> ofGzip() {
 		}
 		Expect.isTrue(isRefused);
 	}
-	Vector<Function<void()>> readers = [
+	Vector<Function<void()>> readersWithoutRoom = [
 		() => {
 			Deflate.decompress(deflate, -1);
 		}, () => {
@@ -136,7 +136,7 @@ MemoryRange<u8> ofGzip() {
 			Brotli.decompress(brotli, -2);
 		},
 	];
-	for read in readers {
+	for read in readersWithoutRoom {
 		bool isRefused = false;
 		try {
 			read();

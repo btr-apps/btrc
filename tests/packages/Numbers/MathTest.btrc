@@ -248,7 +248,7 @@ void checkRoot(u64 bits, u64 root, NumberForm form, string name) {
 @test(timeoutMs = 60000) void squareRootsAreCorrectlyRounded() {
 	Random source = Random(5);
 	Vector<u64> doubles = [1, 2, 3, (u64(1) << 52) - 1, u64(1) << 52, F64.infinity - 1];
-	for near in [2.0, 9.0, 1.0] {
+	for near in [f64(2.0), 9.0, 1.0] {
 		doubles.extend([Math.f64ToBits(near) - 1, Math.f64ToBits(near), Math.f64ToBits(near) + 1]);
 	}
 	for (i64 i = 0; i < 4000; i += 1) {
@@ -303,7 +303,7 @@ void same(f64 found, f64 wanted, string call) {
 @test void wholeNumbers() {
 	Arguments some = Arguments(13);
 	Vector<f64> numbers = [1.7976931348623157e308];
-	for middle in [0.0, 0.5, 1.0, 1.5, 2.5, 1000000000000000.5, 2251799813685248.5, 4503599627370495.5, 4503599627370496.0, 9007199254740992.0, 9223372036854775808.0, 5e-324] {
+	for middle in [f64(0.0), 0.5, 1.0, 1.5, 2.5, 1000000000000000.5, 2251799813685248.5, 4503599627370495.5, 4503599627370496.0, 9007199254740992.0, 9223372036854775808.0, 5e-324] {
 		u64 bits = Math.f64ToBits(middle);
 		numbers.extend([middle, Math.f64FromBits(bits + 1), Math.f64FromBits(bits == 0 ? 0 : bits - 1)]);
 	}
@@ -363,7 +363,7 @@ void same(f64 found, f64 wanted, string call) {
 	same(Math.log10(-inf), nan, "log10(-inf)");
 	same(Math.log10(nan), nan, "log10(nan)");
 	for each in [
-		(nan, 0.0, 1.0), (1.0, nan, 1.0), (-2.0, 3.0, -8.0), (-2.0, 0.5, nan), (-0.0, -3.0, -inf), (0.0, -2.0, inf), (2.0, 1e300, inf), (2.0, -1e300, 0.0),
+		(nan, f64(0.0), f64(1.0)), (1.0, nan, 1.0), (-2.0, 3.0, -8.0), (-2.0, 0.5, nan), (-0.0, -3.0, -inf), (0.0, -2.0, inf), (2.0, 1e300, inf), (2.0, -1e300, 0.0),
 		(0.5, inf, 0.0), (-1.0, inf, 1.0), (-inf, 3.0, -inf), (inf, -1.0, 0.0),
 	] {
 		var (x, y, wanted) = each;

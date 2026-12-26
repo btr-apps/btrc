@@ -1,5 +1,6 @@
 //! Memory, clocks, the standard streams and a few files of a program, seen by the program that has started it.
 
+import Library.Core.Bytes.Hex;
 import Library.Core.Memory.Runtime;
 import Library.Core.Time.{Clock, Duration, Stopwatch};
 import Library.System.{File, MappedFile, Path, ProcessMetrics, Signal, TargetOS};
@@ -113,13 +114,13 @@ import SystemTests.RunningTool;
 	Test.needs(TestNeed.POSIX);
 	Test.needs(TestNeed.ChildProcesses);
 	RunningTool tool = RunningTool(["read", "4096"]);
-	tool.give([u8(0x61), 0xE2]);
+	tool.give(Hex.decode("61e2"));
 	Expect.equal(tool.line(), "[a]");
-	tool.give([u8(0x82)]);
+	tool.give(Hex.decode("82"));
 	Clock.sleepMillis(500);
-	tool.give([u8(0xAC), 0x20, 0x62, 0xFF]);
+	tool.give(Hex.decode("ac2062ff"));
 	Expect.equal(tool.line(), "[\u{20ac} b\u{fffd}]");
-	tool.give([u8(0xC3)]);
+	tool.give(Hex.decode("c3"));
 	tool.endInput();
 	Expect.equal(tool.line(), "[\u{fffd}]");
 	Expect.equal(tool.line(), "");

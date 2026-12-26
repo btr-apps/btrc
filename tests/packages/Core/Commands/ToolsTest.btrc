@@ -57,7 +57,7 @@ string sorted(string text) {
 	return JSON.stringify(JSON.parse(text), sortKeys = true);
 }
 
-string sorted(JSONNode node) {
+string ordered(JSONNode node) {
 	return JSON.stringify(node.value, sortKeys = true);
 }
 
@@ -68,7 +68,7 @@ string sorted(JSONNode node) {
 	MCPServer server = MCPServer([sample(Counter()), tools], "Counter", "1.2");
 	JSONNode started = JSON.read(ask(server, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\"}}") || "")["result"];
 	Expect.equal(started["protocolVersion"].text, "2024-11-05");
-	Expect.equal(sorted(started["serverInfo"]), sorted("{\"name\": \"Counter\", \"version\": \"1.2\"}"));
+	Expect.equal(ordered(started["serverInfo"]), sorted("{\"name\": \"Counter\", \"version\": \"1.2\"}"));
 	Expect.equal(ask(server, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"), null);
 	Expect.equal(sorted(ask(server, "{\"jsonrpc\":\"2.0\",\"id\":\"p\",\"method\":\"ping\"}") || ""), sorted("{\"jsonrpc\": \"2.0\", \"id\": \"p\", \"result\": {}}"));
 	JSONItems listed = JSON.read(ask(server, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}") || "")["result"]["tools"].items;
@@ -79,7 +79,7 @@ string sorted(JSONNode node) {
 	// The second list also has a `count.add`, and the first one has it already.
 	Expect.equalItems(names, ["count.add", "count.reset", "count.fail", "look", "undo", "redo"]);
 	JSONNode add = listed[0];
-	Expect.equal(sorted(add["inputSchema"]), sorted("{\"type\": \"object\", \"required\": [], \"additionalProperties\": false, \"properties\": {\"amount\": {\"type\": \"integer\", \"description\": \"How much\", \"default\": 1}}}"));
+	Expect.equal(ordered(add["inputSchema"]), sorted("{\"type\": \"object\", \"required\": [], \"additionalProperties\": false, \"properties\": {\"amount\": {\"type\": \"integer\", \"description\": \"How much\", \"default\": 1}}}"));
 	Expect.equal(add["title"].text, "Add");
 	Expect.equal(add["_meta"]["shortcut"].text, "Primary+A");
 	Expect.isTrue(listed[1]["annotations"]["destructiveHint"].boolean);
@@ -97,7 +97,7 @@ string sorted(JSONNode node) {
 		hidden += 1;
 	});
 	MCPServer server = MCPServer([sample(Counter()), tools], "Counter", "1.2");
-	Expect.equal(sorted(call(server, "count.add", "{\"amount\":4}")["result"]), sorted("{\"content\": [{\"type\": \"text\", \"text\": \"4\"}], \"structuredContent\": {\"result\": 4}, \"isError\": false, \"_meta\": {\"revision\": 1}}"));
+	Expect.equal(ordered(call(server, "count.add", "{\"amount\":4}")["result"]), sorted("{\"content\": [{\"type\": \"text\", \"text\": \"4\"}], \"structuredContent\": {\"result\": 4}, \"isError\": false, \"_meta\": {\"revision\": 1}}"));
 	Expect.equal(call(server, "look")["result"]["content"].items[0]["text"].text, "null");
 	Expect.equal(looks, 1);
 	JSONNode undone = call(server, "undo")["result"];
@@ -108,7 +108,7 @@ string sorted(JSONNode node) {
 	Expect.equal(failed["content"].items[0]["text"].text, "no more");
 	// A command that needs a confirmation gives a word for it, which counts once.
 	JSONNode asked = call(server, "count.reset")["result"]["structuredContent"];
-	Expect.equal(sorted(asked), sorted("{\"needsConfirmation\": true, \"confirmation\": \"count.reset:2:1\"}"));
+	Expect.equal(ordered(asked), sorted("{\"needsConfirmation\": true, \"confirmation\": \"count.reset:2:1\"}"));
 	JSONNode reset = call(server, "count.reset", "{\"confirmation\":\"count.reset:2:1\"}")["result"];
 	Expect.isFalse(reset["isError"].boolean);
 	Expect.equal(reset["_meta"]["revision"].integer, 3);
@@ -117,7 +117,7 @@ string sorted(JSONNode node) {
 	// A client can say which revision it knows. A change after the confirmation was given ends it.
 	JSONNode conflict = call(server, "count.add", "{}", "{\"expectRevision\":1}")["error"];
 	Expect.equal(conflict["code"].integer, -32001);
-	Expect.equal(sorted(conflict["data"]), sorted("{\"revision\": 3}"));
+	Expect.equal(ordered(conflict["data"]), sorted("{\"revision\": 3}"));
 	Expect.equal(call(server, "count.add", "{}", "{\"expectRevision\":3}")["result"]["_meta"]["revision"].integer, 4);
 	Expect.equal(call(server, "count.reset", "{\"confirmation\":\"count.reset:3:2\"}")["error"]["code"].integer, -32602);
 	Expect.equal(hidden, 0);
@@ -132,7 +132,7 @@ string sorted(JSONNode node) {
 		Expect.equal(answer["error"]["code"].integer, -32602, name);
 	}
 	for each in [
-		("{not json", "null", -32700), ("[]", "null", -32600), ("{\"jsonrpc\":\"1.0\",\"id\":2,\"method\":\"tools/list\"}", "2", -32600),
+		("{not json", "null", i64(-32700)), ("[]", "null", -32600), ("{\"jsonrpc\":\"1.0\",\"id\":2,\"method\":\"tools/list\"}", "2", -32600),
 		("{\"id\":3,\"method\":\"tools/none\"}", "3", -32601),
 	] {
 		var (message, id, code) = each;

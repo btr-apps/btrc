@@ -11,7 +11,9 @@ import Library.Core.Text.ConsoleOutput;
 import Library.Core.Time.Clock;
 import Library.Interop.Posix.Raw;
 import Library.System.{Directory, File, MappedFile, OtherProcess, Process, ProcessMetrics, Signal, Terminal};
+import SystemTests.HandedOver;
 import SystemTests.LinuxTool;
+import SystemTests.RawHanding;
 import SystemTests.RawSignalAction;
 import SystemTests.RawTool;
 import SystemTests.Room;
@@ -123,7 +125,7 @@ void end(i32 pid) {
 void sleepThrough(i64 nanos) {
 	SignalHandler handler = SignalHandler((number) => {});
 	try {
-		handleSignal(i32(SIGUSR1()), handler);
+		handleSignal(handler, i32(SIGUSR1()), null);
 		Stdio.writeStdout("asleep\n");
 		i64 start = Clock.monotonicNanos();
 		Clock.sleepNanos(nanos);
@@ -216,6 +218,17 @@ void doAs(string command, string a, string b) {
 			Console.print(f"{mapped} {now.rssBytes || 0} {now.peakRSSBytes}");
 		case "sleep":
 			sleepThrough(number);
+		case "hold":
+			takeDescriptors(a);
+			Clock.sleepMillis(60000);
+		case "give":
+			giveOutputs(a);
+		case "apart":
+			setsid();
+			File.writeText(a, f"{Process.pid()}\n");
+			Clock.sleepMillis(60000);
+		case "clock":
+			Console.print(Clock.monotonicNanos());
 		case "leader":
 			leaveOneThread();
 		case "tempDir":

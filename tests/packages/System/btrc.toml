@@ -10,6 +10,11 @@ modules = [
 	{ module = "SystemTests.ProcessTool", os = ["windows", "web"], file = "ProcessToolElsewhere.btrc" },
 	{ module = "SystemTests.LinuxTool", os = ["linux", "android"], file = "LinuxTool.btrc" },
 	{ module = "SystemTests.LinuxTool", os = ["macos", "ios", "ipados", "windows", "web"], file = "LinuxToolElsewhere.btrc" },
+	{ module = "SystemTests.ClockTest", os = ["macos", "ios", "ipados", "linux", "android"], file = "ClockTest.btrc" },
+	{ module = "SystemTests.HandedOver", os = ["macos", "ios", "ipados", "linux", "android"], file = "HandedOver.btrc" },
+	{ module = "SystemTests.NamesForCTest", os = ["macos", "ios", "ipados", "linux", "android"], file = "NamesForCTest.btrc" },
+	{ module = "SystemTests.TerminalTest", os = ["macos", "ios", "ipados", "linux", "android"], file = "TerminalTest.btrc" },
+	{ module = "SystemTests.UsbFoldersTest", os = ["linux"], file = "UsbFoldersTest.btrc" },
 ]
 
 # What the tests need of the system that Library.System has no call for.
@@ -35,10 +40,6 @@ module = "SystemTests.RawSignalAction"
 os = ["linux"]
 conventions = "posix"
 sdk-header = ["signal.h"]
-symbols = ["handleSignal"]
-
-[native.bindings.overrides]
-handleSignal = { of = "sigaction", parameters = { arg2 = "null" } }
 
 [[native.bindings.callbacks]]
 name = "SignalHandler"
@@ -46,17 +47,13 @@ realtime = true
 contextless = true
 c-result = "void"
 params = [{ name = "number", c-type = "int" }]
-calls = [{ name = "handleSignal", symbol = "sigaction", fn = "arg1.__sigaction_handler.sa_handler", values = { "__sigaction_handler.sa_sigaction" = "null", sa_restorer = "null" } }]
+calls = [{ name = "handleSignal", symbol = "sigaction", nullable = ["arg2"], fn = "arg1.__sigaction_handler.sa_handler", values = { "__sigaction_handler.sa_sigaction" = "null", sa_restorer = "null" } }]
 
 [[native.bindings]]
 module = "SystemTests.RawSignalAction"
 os = ["android"]
 conventions = "posix"
 sdk-header = ["signal.h"]
-symbols = ["handleSignal"]
-
-[native.bindings.overrides]
-handleSignal = { of = "sigaction", parameters = { arg2 = "null" } }
 
 [[native.bindings.callbacks]]
 name = "SignalHandler"
@@ -64,17 +61,13 @@ realtime = true
 contextless = true
 c-result = "void"
 params = [{ name = "number", c-type = "int" }]
-calls = [{ name = "handleSignal", symbol = "sigaction", fn = "arg1.sa_handler", values = { sa_sigaction = "null", sa_restorer = "null" } }]
+calls = [{ name = "handleSignal", symbol = "sigaction", nullable = ["arg2"], fn = "arg1.sa_handler", values = { sa_sigaction = "null", sa_restorer = "null" } }]
 
 [[native.bindings]]
 module = "SystemTests.RawSignalAction"
 os = ["macos", "ios", "ipados"]
 conventions = "posix"
 sdk-header = ["signal.h"]
-symbols = ["handleSignal"]
-
-[native.bindings.overrides]
-handleSignal = { of = "sigaction", parameters = { arg2 = "null" } }
 
 [[native.bindings.callbacks]]
 name = "SignalHandler"
@@ -82,7 +75,7 @@ realtime = true
 contextless = true
 c-result = "void"
 params = [{ name = "number", c-type = "int" }]
-calls = [{ name = "handleSignal", symbol = "sigaction", fn = "arg1.__sigaction_u.__sa_handler", values = { "__sigaction_u.__sa_sigaction" = "null" } }]
+calls = [{ name = "handleSignal", symbol = "sigaction", nullable = ["arg2"], fn = "arg1.__sigaction_u.__sa_handler", values = { "__sigaction_u.__sa_sigaction" = "null" } }]
 
 [[native.bindings]]
 module = "SystemTests.RawLinuxTool"
@@ -94,6 +87,29 @@ symbols = ["setProcessOption", "PR_SET_CHILD_SUBREAPER", "endThread", "SYS_exit"
 [native.bindings.overrides]
 setProcessOption = { of = "prctl", status = "errno", variadic = ["unsigned long"] }
 endThread = { of = "syscall", status = "none", variadic = ["int"] }
+
+# How one program hands descriptors to another one.
+[[native.bindings]]
+module = "SystemTests.RawHanding"
+os = ["macos", "ios", "ipados", "linux", "android"]
+conventions = "posix"
+sdk-header = ["sys/socket.h", "sys/un.h", "string.h", "unistd.h"]
+symbols = [
+	"socket", "bind", "listen", "accept", "connect", "sendmsg", "recvmsg", "AF_UNIX", "SOCK_STREAM", "SOL_SOCKET", "SCM_RIGHTS", "addressOf",
+	"addressOfPieces", "setsid",
+]
+
+[native.bindings.fields]
+"sockaddr_un.sun_path" = "memory"
+
+[native.bindings.overrides]
+accept.parameters = { arg1 = "null", arg2 = "null" }
+bind.parameters = { arg1 = "handle:sockaddr_un" }
+connect.parameters = { arg1 = "handle:sockaddr_un" }
+sendmsg.parameters = { arg1 = "raw_buffer" }
+recvmsg.parameters = { arg1 = "raw_buffer" }
+addressOf = { of = "memmove", result = "view:ForeignReadView", parameters = { arg0 = "raw_buffer" } }
+addressOfPieces = { of = "memmove", result = "view:ForeignReadView", parameters = { arg0 = "raw_buffer" } }
 
 # Swaps two names in one step.
 [[native.bindings]]

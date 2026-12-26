@@ -8,7 +8,7 @@ void aValueThatAThreadReads() {
 	VoidTask reader = spawn(() => {
 		Console.print(value.isList);
 	});
-	value.asList().clear(); // 1: error E0136: another thread uses
+	value.asList().clear(); // 16: error E0136: 'aValueThatAThreadReads' reaches a write to an object via aValueThatAThreadReads > Vector.clear > Storage.shorten: another thread uses 'value' until 'reader' is joined
 	reader.join();
 }
 
@@ -17,7 +17,7 @@ void aListThatAThreadReads() {
 	VoidTask reader = spawn(() => {
 		Console.print(value.length);
 	});
-	value.clear(); // 1: error E0136: another thread uses
+	value.clear(); // 2: error E0136: 'aListThatAThreadReads' reaches a write to an object via aListThatAThreadReads > Vector.clear > Storage.shorten: another thread uses 'value' until 'reader' is joined
 	reader.join();
 }
 
@@ -26,6 +26,6 @@ void aMapThatAThreadReads() {
 	VoidTask reader = spawn(() => {
 		Console.print(value.length);
 	});
-	value.clear(); // 1: error E0136: another thread uses
+	value.clear(); // 2: error E0136: 'aMapThatAThreadReads' reaches a write to an object via aMapThatAThreadReads > KeyTable.clear: another thread uses 'value' until 'reader' is joined
 	reader.join();
 }

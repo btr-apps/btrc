@@ -5,7 +5,7 @@ import Library.Core.Data.{JSON, JSONTape, TOML};
 import Library.Core.Math.{Int128, Random};
 import Library.Core.Memory.BufferPool;
 import Library.Core.Text.UTF8;
-import Library.Core.Time.{Clock, DateTime, Duration, Stopwatch};
+import Library.Core.Time.{Clock, DateTime, Duration, ManualClock, Stopwatch};
 import Library.Testing.Expect;
 
 /// Whether `body` throws a FormatError.
@@ -188,7 +188,7 @@ i64 numberOf(TOMLValue? value) {
 /// The seconds, the text and the day of the week are those of Python's `datetime`. Sunday is 0.
 @test void datesBeforeAndAfter1970() {
 	for each in [
-		(-1, "1969-12-31T23:59:59Z", 3), (-86400, "1969-12-31T00:00:00Z", 3), (-310476555, "1960-02-29T12:30:45Z", 1), (-2203891200, "1900-03-01T00:00:00Z", 4),
+		(i64(-1), "1969-12-31T23:59:59Z", i64(3)), (-86400, "1969-12-31T00:00:00Z", 3), (-310476555, "1960-02-29T12:30:45Z", 1), (-2203891200, "1900-03-01T00:00:00Z", 4),
 		(0, "1970-01-01T00:00:00Z", 4), (951804900, "2000-02-29T06:15:00Z", 2), (1797972526, "2026-12-22T20:48:46Z", 2),
 	] {
 		var (seconds, text, day) = each;
@@ -197,7 +197,7 @@ i64 numberOf(TOMLValue? value) {
 		Expect.equal(DateTime.parseISO8601(text).toUnixSeconds(), seconds);
 		Expect.equal(i64(date.dayOfWeek()), day, text);
 	}
-	for each in [(1900, false), (2000, true), (1600, true), (1960, true), (2023, false)] {
+	for each in [(i64(1900), false), (2000, true), (1600, true), (1960, true), (2023, false)] {
 		var (year, isLeap) = each;
 		Expect.equal(DateTime.isLeapYear(year), isLeap, f"{year}");
 	}

@@ -16,10 +16,11 @@ class ToolInTerminal {
 	@closes private const ChildProcess child;
 
 	ToolInTerminal(Vector<string> words) {
-		self.ours = FileDescriptor(posix_openpt(i32(O_RDWR())));
-		grantpt(self.ours.raw());
-		unlockpt(self.ours.raw());
-		Vector<string> command = toolCommand([f"--in-terminal={ptsname(self.ours.raw())}"]);
+		i32 ours = posix_openpt(i32(O_RDWR()));
+		self.ours = FileDescriptor(ours);
+		grantpt(ours);
+		unlockpt(ours);
+		Vector<string> command = toolCommand([f"--in-terminal={ptsname(ours)}"]);
 		command.extend(words);
 		// A program that keeps running has a session of its own, so the terminal that it opens becomes that of the session.
 		self.child = Process.spawn(command[0], command.sliceFrom(1), keepsRunning = true);

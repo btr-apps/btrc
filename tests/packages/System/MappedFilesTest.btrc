@@ -30,7 +30,7 @@ void isTheFile(const MemoryRange<u8> piece, i64 from) {
 		try {
 			Expect.equal(file.length, 20480);
 			Expect.isFalse(file.isClosed);
-			for each in [(0, 16), (8193, 64), (20464, 16), (20480, 0)] {
+			for each in [(i64(0), i64(16)), (8193, 64), (20464, 16), (20480, 0)] {
 				var (from, length) = each;
 				MemoryRange<u8> piece = file.readSlice(from, length);
 				Expect.equal(piece.length, length);

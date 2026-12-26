@@ -198,6 +198,24 @@ RunningTool checkLateRuns(string kind, string script, Vector<string> limit = [],
 	Expect.equal(other.join(), "0 now\nlate\n");
 }
 
+/// A program that was there before gets the outputs of the child over a socket, as the first `ssh` to a computer does from the next one.
+/// Another one, which the child has started in a session of its own, only holds what it was given.
+@test(timeoutMs = 60000) void aDeadlineLeavesOthersThatHoldTheOutputAlone() {
+	Test.needs(TestNeed.POSIX);
+	Test.needs(TestNeed.ChildProcesses);
+	Room room = Room();
+	RunningTool holder = RunningTool(["hold", "s"]);
+	Expect.equal(holder.line(), "ready");
+	string give = string.join(toolCommand(["give", "s"]), " ");
+	string apart = string.join(toolCommand(["apart", "number"]), " ");
+	Leftovers left = Leftovers();
+	Expect.equal(ranShell(f"{give} && echo x > given; ({apart} &); sleep 60", 10000).split(" ")[1], "TimedOut");
+	Expect.isTrue(room.has("given"));
+	i32 pid = left.add(numberIn("number"));
+	Expect.isTrue(isRunning(pid, 1000), "the one in a session of its own has ended");
+	Expect.isTrue(isRunning(holder.pid, 100), "the one that was there before has ended");
+}
+
 /// `strace` lets the system refuse to end the child.
 @test(timeoutMs = 60000) void aDeadlineEndsARunWhoseChildItMayNotEnd() {
 	Test.needs(TestNeed.Linux);
@@ -311,7 +329,6 @@ i64 longestRun(i64 count) {
 		other.close();
 	}
 	Expect.equal(runTool(["end", "0"]).stdout, "none\n");
-	other.close();
 }
 
 /// Linux keeps them.

@@ -73,9 +73,10 @@ bool waitFor(Function<bool()> isSo) {
 		}));
 	}
 	Vector<VoidTask> setting = [];
-	for (i64 thread = 0; thread < 8; thread += 1) {
+	for (i64 each = 0; each < 8; each += 1) {
+		i64 first = each;
 		setting.push(spawn(() => {
-			for (i64 i = thread; i < 6400; i += 8) {
+			for (i64 i = first; i < 6400; i += 8) {
 				timers[i % 64].setAfter(i % 100 * 1000);
 			}
 		}));

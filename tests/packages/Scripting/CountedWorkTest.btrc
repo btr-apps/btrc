@@ -3,6 +3,7 @@
 import Library.Core.Time.Duration;
 import Library.Scripting.Bytecode;
 import Library.Scripting.{Canceller, Engine, Error, Permissions, Value};
+import Library.System.ProcessMetrics;
 import Library.Testing.Expect;
 import ScriptingTests.Limited;
 
@@ -78,7 +79,7 @@ i64 counted(string setup, string step) {
 @test(timeoutMs = 60000) void aStepThatGoesThroughAListOrAScriptCountsItsLength() {
 	i64 empty = counted("0", "0;");
 	for each in [
-		("text of 1,600 values", 1600, "let xs = []; for (let i = 0; i < 1600; i += 1) { push(xs, 1); }", "str(xs);"),
+		("text of 1,600 values", i64(1600), "let xs = []; for (let i = 0; i < 1600; i += 1) { push(xs, 1); }", "str(xs);"),
 		("a script of 32,772 instructions", 32772 / 16, "0", "again();"),
 		("a call with 1,000 variables", 1000 / 16, "fn f(stop) { if (stop) { return 0; } LOCALS return 0; }", "f(true);"),
 		("a function that captures 256 variables", 256 / 16, "fn f() { LOCALS return () => { return () => { return SUM; }; }; } let g = f();", "g();"),
@@ -118,7 +119,7 @@ i64 comparing(i64 bytes) {
 
 /// A token costs a sixteenth of an instruction, and each 64 bytes of the source cost one.
 @test(timeoutMs = 60000) void theCompilerCountsTokensThatMakeNoInstruction() {
-	Expect.near(compiling(";".repeat(1048576)), 1048576 / 16 + 1048576 / 64, 100);
+	Expect.near(f64(compiling(";".repeat(1048576))), f64(1048576 / 16 + 1048576 / 64), 100.0);
 }
 
 /// Which line of a script an error of a limit names.
@@ -164,4 +165,32 @@ string where(ScriptPermissions permissions, string source) {
 		line = error.line;
 	}
 	Expect.equal(line, 1);
+}
+
+/// 1,000 iterations with a name of 1 MB take at most 200 times as long as going over it once. The time is what the processor worked, so
+/// other programs don't count.
+@test(timeoutMs = 120000) void theLengthOfANameCostsNothingWhenTheScriptRuns() {
+	string name = "n".repeat(1048576);
+	i64 start = ProcessMetrics.sample().cpuNanos;
+	u64 hash = 0;
+	for (i64 i = 0; i < 10; i += 1) {
+		hash += name.hashCode();
+	}
+	i64 tenTimes = ProcessMetrics.sample().cpuNanos - start;
+	ScriptEngine engine = ScriptEngine(granting(["run"]));
+	Vector<CompiledScript> scripts = [];
+	engine.registerHostFunction("run", (_args) => engine.run(scripts[0]));
+	string there = "let NAME = 0; for (let i = 0; i < 1000; i += 1) { NAME = NAME + 1; } NAME";
+	string absent = "let total = 0; for (let i = 0; i < 1000; i += 1) { try { NAME; } catch (e) { total += 1; } } total";
+	Vector<string> said = [];
+	for source in [there.replace("NAME", name), absent.replace("NAME", name + "2")] {
+		scripts.clear();
+		scripts.push(engine.compile(source));
+		start = ProcessMetrics.sample().cpuNanos;
+		said.push(attempt(engine, "run()"));
+		i64 taken = ProcessMetrics.sample().cpuNanos - start;
+		Expect.lessOrEqual(taken, tenTimes * 20, f"the name takes {tenTimes / 10} ns ({hash})");
+	}
+	Expect.equal(said[0], "1000");
+	Expect.equal(said[1].split(":")[0], "limit");
 }

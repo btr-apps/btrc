@@ -10,7 +10,7 @@ const i64 MOST_SEARCH_WORK = 64;
 
 @test(timeoutMs = 60000) void scriptsStopWhereTheyShould() {
 	for each in [
-		(385, "line 16: memory item budget exceeded (35)", 110),
+		(i64(385), "line 16: memory item budget exceeded (35)", i64(110)),
 		(434, "line 14: instruction budget exceeded (100000)", 100001),
 		(445, "line 46: memory item budget exceeded (33)", 103),
 		(515, "line 10: memory item budget exceeded (46)", 880),

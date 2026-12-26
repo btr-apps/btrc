@@ -138,7 +138,7 @@ struct Take {
 	for (i64 i = 0; i < failing.length; i += 1) {
 		i64 space = wanted[i].indexOf(" ");
 		string why = Expect.throws(failing[i]);
-		Expect.equal(why, f"assertion failed {wanted[i].slice(0, space)} at {at.module}:{at.line + 2 + i}: expected{wanted[i].sliceFrom(space)}");
+		Expect.equal(why, f"assertion failed {wanted[i].slice(0, space)} at {at.module}:{at.line + 3 + i * 3}: expected{wanted[i].sliceFrom(space)}");
 	}
 }
 

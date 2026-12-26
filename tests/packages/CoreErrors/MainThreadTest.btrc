@@ -11,56 +11,56 @@ class Watcher implements IWriteWatcher {
 
 void aQueueOfItsOwn() {
 	VoidTask other = spawn(() => {
-		MainQueue<i64> own = MainQueue<i64>((value) => {});
-	}); // 1: error E0136: sharedMut
+		MainQueue<i64> own = MainQueue<i64>((value) => {}); // 24: error E0136: closure in 'aQueueOfItsOwn' forbids 'sharedMut', reached 'sharedMut' via aQueueOfItsOwn > MainQueue.MainQueue > Pool.receivers
+	});
 	other.join();
 }
 
 void anObjectToKeep() {
 	VoidTask other = spawn(() => {
-		MainThread.keep(Working());
-	}); // 1: error E0136: sharedMut
+		MainThread.keep(Working()); // 3: error E0136: closure in 'anObjectToKeep' forbids 'sharedMut', reached 'sharedMut' via anObjectToKeep > MainThread.keep > Pool.receivers
+	});
 	other.join();
 }
 
 void anObjectToLetGo() {
 	VoidTask other = spawn(() => {
-		MainThread.letGo(Working());
-	}); // 1: error E0136: sharedMut
+		MainThread.letGo(Working()); // 3: error E0136: closure in 'anObjectToLetGo' forbids 'sharedMut', reached 'sharedMut' via anObjectToLetGo > MainThread.letGo > Pool.receivers
+	});
 	other.join();
 }
 
 void whatIsKept() {
 	VoidTask other = spawn(() => {
-		Console.print(MainThread.kept((thing) => true) == null);
-	}); // 1: error E0136: sharedMut
+		Console.print(MainThread.kept((thing) => true) == null); // 17: error E0136: closure in 'whatIsKept' forbids 'sharedMut', reached 'sharedMut' via whatIsKept > MainThread.kept > Pool.receivers
+	});
 	other.join();
 }
 
 void allThatWaits() {
 	VoidTask other = spawn(() => {
-		MainThread.takeAll();
-	}); // 1: error E0136: sharedMut
+		MainThread.takeAll(); // 3: error E0136: closure in 'allThatWaits' forbids 'sharedMut', reached 'sharedMut' via allThatWaits > MainThread.takeAll
+	});
 	other.join();
 }
 
 void waitingForMore() {
 	VoidTask other = spawn(() => {
-		MainThread.waitForValues(1);
-	}); // 1: error E0136: sharedMut
+		MainThread.waitForValues(1); // 3: error E0136: closure in 'waitingForMore' forbids 'sharedMut', reached 'sharedMut' via waitingForMore > MainThread.waitForValues
+	});
 	other.join();
 }
 
 void watchingWrites() {
 	VoidTask other = spawn(() => {
-		Bindings().watchWrites(Watcher());
-	}); // 1: error E0136: sharedMut
+		Bindings().watchWrites(Watcher()); // 13: error E0136: closure in 'watchingWrites' forbids 'sharedMut', reached 'sharedMut' via watchingWrites > Bindings.watchWrites
+	});
 	other.join();
 }
 
 void aStateOfItsOwn() {
 	VoidTask other = spawn(() => {
-		State<i64> own = State(1);
-	}); // 1: error E0136: sharedMut
+		State<i64> own = State(1); // 20: error E0136: closure in 'aStateOfItsOwn' forbids 'sharedMut', reached 'sharedMut' via aStateOfItsOwn > State.State > Writes.newState
+	});
 	other.join();
 }

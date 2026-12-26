@@ -26,9 +26,9 @@ void aDeviceOnBluetooth() { // 1: error E0141: 'device' must be closed before le
 	Console.print(device.isClosed);
 }
 
-void aFolderOfATest() { // 1: error E0141: 'folder' must be closed before leaving this scope
+void aFolderOfATest() {
 	TestDir folder = TestDir.create("leak_");
-	Console.print(folder.root);
+	Console.print(folder.root); // 2: error E0141: 'folder' may not be closed if an error occurs
 }
 
 void aThreadThatWatchesTheFrames() { // 1: error E0141: 'dog' must be closed before leaving this scope

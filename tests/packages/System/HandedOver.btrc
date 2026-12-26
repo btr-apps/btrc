@@ -1,0 +1,75 @@
+//! Hands descriptors of one program to another one over a socket with a path, as `ssh` does with those of its later runs.
+//!
+//! C's `msghdr` and `cmsghdr` are written byte by byte here: a pointer and a `size_t` have 8 bytes on every system that the tests run on.
+
+import Library.Core.Bytes.ByteWriter;
+import Library.Interop.Posix.Raw;
+import Library.System.{Env, TargetOS};
+import SystemTests.RawHanding;
+
+(sockaddr_un, u32) placeOf(string path) {
+	sockaddr_un place = sockaddr_un();
+	place.sun_family = u8(AF_UNIX());
+	path.copyIntoRange(place.sun_path, 0);
+	return (place, u32(2 + path.length + 1));
+}
+
+/// A message of one byte, `byte`, with room for two descriptors in `control`.
+MemoryRange<u8> messageOf(MemoryRange<u8> byte, MemoryRange<u64> piece, MemoryRange<u8> control) {
+	MemoryRange<u8> nothing = byte.sliceTo(0);
+	piece[0] = addressOf(byte, nothing).rawAddress();
+	piece[1] = u64(byte.length);
+	ByteWriter message = ByteWriter();
+	message.writeU64LE(0); // no address
+	message.writeU64LE(0);
+	message.writeU64LE(addressOfPieces(piece, nothing).rawAddress());
+	message.writeU64LE(1);
+	message.writeU64LE(addressOf(control, nothing).rawAddress());
+	message.writeU64LE(u64(control.length)); // macOS has 4 bytes for the length and 4 for the flags, which are 0
+	message.writeU64LE(0);
+	return message.take();
+}
+
+/// Descriptors as they go with a message: the length of all, the level, the type, and the numbers.
+MemoryRange<u8> controlOf(i32 first, i32 second) {
+	bool isApple = PlatformInfo.current().target == TargetOS.MacOS;
+	ByteWriter control = ByteWriter();
+	if (isApple) {
+		control.writeU32LE(20);
+	} else {
+		control.writeU64LE(24);
+	}
+	control.writeU32LE(u32(SOL_SOCKET()));
+	control.writeU32LE(u32(SCM_RIGHTS()));
+	control.writeU32LE(u32(first));
+	control.writeU32LE(u32(second));
+	return control.take();
+}
+
+/// Waits at `path` for somebody who hands over two descriptors, answers, and keeps them until the program ends.
+void takeDescriptors(string path) {
+	i32 listener = socket(i32(AF_UNIX()), i32(SOCK_STREAM()), 0);
+	var (place, length) = placeOf(path);
+	bind(listener, place, length);
+	listen(listener, 1);
+	Stdio.writeStdout("ready\n");
+	i32 other = accept(listener);
+	MemoryRange<u8> byte = MemoryRange.allocate<u8>(1);
+	MemoryRange<u64> piece = MemoryRange.allocate<u64>(2);
+	MemoryRange<u8> control = controlOf(0, 0);
+	recvmsg(other, messageOf(byte, piece, control), 0);
+	write(other, byte);
+}
+
+/// Hands the output and the error output of this program to the one that waits at `path`, and returns once that has them.
+void giveOutputs(string path) {
+	i32 other = socket(i32(AF_UNIX()), i32(SOCK_STREAM()), 0);
+	var (place, length) = placeOf(path);
+	connect(other, place, length);
+	MemoryRange<u8> byte = MemoryRange.allocate<u8>(1);
+	MemoryRange<u64> piece = MemoryRange.allocate<u64>(2);
+	sendmsg(other, messageOf(byte, piece, controlOf(1, 2)), 0);
+	if (read(other, byte) != 1) {
+		throw StateError("nobody took the descriptors");
+	}
+}

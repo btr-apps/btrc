@@ -23,7 +23,7 @@ void padTo(ByteWriter out, i64 length) {
 /// The header of an ELF file with 64 bits whose sections start at `sections`.
 ByteWriter elfHeader(u64 sections, u64 count) {
 	ByteWriter out = ByteWriter();
-	out.writeBytes([u8(0x7F), 0x45, 0x4C, 0x46, 2, 1, 1]);
+	out.writeBytes(Hex.decode("7f454c46020101"));
 	padTo(out, 16);
 	writeAll(out, [(2, 2), (2, 0x3E), (4, 1), (8, 0), (8, 0), (8, sections), (4, 0), (2, 64), (2, 0), (2, 0), (2, 64), (2, count), (2, 0)]);
 	return out;
@@ -114,7 +114,8 @@ Vector<string> symbolsOf(const MemoryRange<u8> program) {
 @test void anAddressIsNamedByTheSymbolAroundIt() {
 	SymbolResolver resolver = SymbolResolver.fromBinaryBytes(elf());
 	Expect.equal(resolver.length, 2);
-	Expect.equal(resolver.findEntry(0x401010)?.name || "none", "exported_fn");
+	SymbolEntry? around = resolver.findEntry(0x401010);
+	Expect.equal(around == null ? "none" : around.name, "exported_fn");
 	Expect.equalItems([u64(0x401000), 0x401010, 0x401050, 0x999999].map((address) => resolver.resolve(address) || "none"), ["exported_fn", "exported_fn+0x10", "internal_fn+0x10", "none"]);
 	// A symbol without a size goes on to the next one, and the inner of two that have the address names it.
 	SymbolResolver mixed = SymbolResolver.fromSymbols([
@@ -142,7 +143,7 @@ Vector<string> symbolsOf(const MemoryRange<u8> program) {
 	writeAll(out, [(4, 0), (4, 4), (4, 32), (2, 1), (2, 0), (1, 2), (1, 0)]);
 	writeAll(out, [(4, 4 + 14)]);
 	out.writeString("a_long_name_");
-	out.writeBytes([u8(0xFF), 0]);
+	out.writeBytes(Hex.decode("ff00"));
 	Expect.equalItems(BinarySymbols.parse(out.toMemoryRange()).map((each) => f"{each.address} {Hex.encode(each.name.toBytes())}"), ["16 66e9", "32 615f6c6f6e675f6e616d655fff"]);
 }
 

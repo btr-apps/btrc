@@ -1,6 +1,7 @@
 //! The command line that a list of commands gives a program: its mistakes and its help.
 
 import Library.Commands.{Command, CommandArguments, CommandLine, Commands, Parameter};
+import Library.Core.Data.JSON;
 import Library.Testing.{Expect, Test};
 
 CommandLine drive() {
