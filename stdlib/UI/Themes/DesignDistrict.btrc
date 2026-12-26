@@ -2,6 +2,7 @@
 //! they are on, and small lit things as icons.
 
 import Library.Core.Math.Curve;
+import Library.Fonts.Figtree.FigtreeFamily;
 import Library.Image.Color;
 import Library.UI.{IconCatalog, ThemeCatalog};
 import Library.UI.Themes.{DrawnTheme, Glyph, Look, Move, Paint, Palette, Part, TextStyle};
@@ -111,8 +112,8 @@ public class DesignDistrict extends DrawnTheme {
 	private const Move appear = Move.along(0.075, Curve.bezier(0.0, 0.0, 1.0, 1.0));
 	private const Move leave = Move.along(0.2, Curve.bezier(0.4, 0.0, 1.0, 1.0));
 
-	/// The free family that comes closest, set a little larger, with lines as high as the original's.
-	private const Typeface sans = Typeface("Figtree", size = 1.03, ascent = 0.9806, descent = 0.2913);
+	/// The free family that comes closest, set a little larger, with lines as high as the original's and as much ink at each weight.
+	private const Typeface sans = Typeface(figtree(), size = 1.03, ascent = 0.9806, descent = 0.2913, fits = [Fit(400.0, 370.0), Fit(500.0, 520.0, 0.0035), Fit(600.0, 610.0, 0.0025), Fit(700.0, 710.0)]);
 
 	public DesignDistrict() {
 		super();
@@ -465,29 +466,29 @@ public class DesignDistrict extends DrawnTheme {
 	public override TextStyle text(Piece piece, Font role, TextUse use, Part part) {
 		switch (role) {
 			case Font.Caption:
-				return piece == Piece.Badge ? self.set(11.0, 13.0, 610.0, 0.0025) : self.set(12.0, 16.0, 370.0);
+				return piece == Piece.Badge ? self.set(11.0, 13.0, 600.0) : self.set(12.0, 16.0, 400.0);
 			case Font.Body:
 				if (use != TextUse.Control) {
-					return self.set(16.0, 24.0, 370.0);
+					return self.set(16.0, 24.0, 400.0);
 				}
 				switch (piece) {
 					case Piece.Button:
-						return part.scale == Scale.Small ? self.set(14.0, 18.0, 520.0, 0.0035) : self.set(16.0, 20.0, 520.0, 0.0035);
+						return part.scale == Scale.Small ? self.set(14.0, 18.0, 500.0) : self.set(16.0, 20.0, 500.0);
 					case Piece.Field, Piece.SearchField, Piece.Picker:
-						return part.scale == Scale.Small ? self.set(14.0, 18.0, 370.0) : self.set(16.0, 20.0, 370.0);
+						return part.scale == Scale.Small ? self.set(14.0, 18.0, 400.0) : self.set(16.0, 20.0, 400.0);
 					case Piece.Segment, Piece.Tab, Piece.Row, Piece.Message:
-						return self.set(14.0, 18.0, 520.0, 0.0035);
+						return self.set(14.0, 18.0, 500.0);
 					default:
-						return self.set(14.0, 18.0, 370.0);
+						return self.set(14.0, 18.0, 400.0);
 				}
 			case Font.Subheadline:
-				return self.set(14.0, 18.0, 520.0, 0.0035);
+				return self.set(14.0, 18.0, 500.0);
 			case Font.Headline:
-				return piece == Piece.Header ? self.set(20.0, 24.0, 610.0, -0.009) : self.set(18.0, 24.0, 610.0, 0.0025);
+				return piece == Piece.Header ? self.set(20.0, 24.0, 600.0, -0.009) : self.set(18.0, 24.0, 600.0);
 			case Font.Title:
-				return piece == Piece.Dialog || piece == Piece.Popover ? self.set(22.0, 26.0, 520.0, -0.02) : self.set(26.0, 30.0, 520.0, -0.02);
+				return piece == Piece.Dialog || piece == Piece.Popover ? self.set(22.0, 26.0, 500.0, -0.02) : self.set(26.0, 30.0, 500.0, -0.02);
 			case Font.LargeTitle:
-				return self.set(32.0, 36.0, 610.0, 0.0025);
+				return self.set(32.0, 36.0, 600.0);
 		}
 	}
 
