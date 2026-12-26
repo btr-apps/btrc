@@ -200,7 +200,8 @@ annotation escape;
 ///   method that can release something, `inlineDeclarationsEntered` and `inlineHelpersEntered` replace the templates
 ///   without `Entered`: they add the function that an object's table has, which has these lines around the call.
 ///   If the effect also has a template `apart`, the template `apart` of the function replaces its own: the body is then a
-///   function that no C compiler puts into another, and `{before}` and `{after}` are the lines around its call.
+///   function that no C compiler puts into another, `{before}` and `{after}` are the lines around its call, and it begins
+///   with the effect's `apart`.
 /// - A template of a call may define `entry`, which calls an `@inline` method as the object's table would, for a call
 ///   through an interface whose object is known, and `inline`, for one of an `@inline` method that skips the table.
 /// - A target template may define a `profile_<name>` named template (such as `profile_live`) which

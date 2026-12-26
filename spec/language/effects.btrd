@@ -72,9 +72,15 @@ Effect uiEffect();
 /// void main() { Console.print(equal([1, 2, 3], [1, 2, 4])); } // => false
 /// ```
 ///
-/// It only concerns single instructions. A branch or an index that depends on a secret still shows in the time. On an x86
-/// processor, on Windows, and on an ARM processor without the bit it does nothing. An `@inline` function is code of its caller, so
-/// the caller has the annotation.
+/// This only concerns single instructions. A branch or an index that depends on a secret still shows in the time. An x86
+/// processor doesn't need the bit; on Windows, and on an ARM processor without it, the time stays as it is.
+///
+/// The function also leaves no copies of the secrets behind that the C compiler made, on any processor. When it ends, and no
+/// other function with the annotation called it, it clears the registers and the part of the stack below it that was in use.
+/// That part ends 2 KiB below the variables of the deepest function with the annotation that ran, so a function that computes
+/// with the secret further down needs it too. What the program keeps in memory of its own it wipes itself, with `@wipe`.
+///
+/// An `@inline` function is code of its caller, so the caller has the annotation.
 @irreducible("@dataIndependentTiming")
 Effect dataIndependentTimingEffect();
 

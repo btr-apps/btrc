@@ -1,7 +1,8 @@
 //! ConstantTime: constant-time comparisons, selections and swaps without a branch.
 //!
 //! In this package `@dataIndependentTiming` is on every function that computes with a key, a private number or a tag itself, so that no
-//! instruction takes longer for some values on an ARM processor. One that only passes a secret on to such a function doesn't have it.
+//! instruction takes longer for some values on an ARM processor, and no copy that the C compiler made is left on the stack or in a
+//! register. One that only passes a secret on to such a function doesn't have it.
 
 /// Constant-time primitives safe for secrets and authentication tags.
 public class ConstantTime {
