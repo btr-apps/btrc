@@ -9,6 +9,7 @@ import Library.UI.View.View;
 /// Lets the backend of `host`, which has no views any more, make those of all nodes. The next frame gives them what they show and
 /// their places.
 void renewViewsOf(ControlHost host) {
+	host.motions.finish(host);
 	ViewTree tree = host.tree;
 	i64 top = tree.slotOf(host.root) || -1;
 	i64 slot = top;
@@ -21,7 +22,7 @@ void renewViewsOf(ControlHost host) {
 		host.giveMenu(node);
 		tree.markDirtySlot(slot, ALL_PROPS);
 		host.layout.frame.invalidateSlot(slot);
-		slot = nextOf(tree, slot, top);
+		slot = tree.storage.nextIn(slot, top);
 	}
 }
 
@@ -39,23 +40,6 @@ void changeAll(ControlHost host, u64 props) {
 	i64 slot = top;
 	while (slot >= 0) {
 		host.tree.markDirtySlot(slot, props);
-		slot = nextOf(host.tree, slot, top);
+		slot = host.tree.storage.nextIn(slot, top);
 	}
-}
-
-/// The node after `slot` in the tree under `top`, a parent before its children, or -1 at the end.
-i64 nextOf(ViewTree tree, i64 slot, i64 top) {
-	i64 child = tree.storage.firstChildren[slot];
-	if (child >= 0) {
-		return child;
-	}
-	i64 at = slot;
-	while (at >= 0 && at != top) {
-		i64 next = tree.storage.nextSiblings[at];
-		if (next >= 0) {
-			return next;
-		}
-		at = tree.storage.parentSlots[at];
-	}
-	return -1;
 }
