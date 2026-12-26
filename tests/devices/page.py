@@ -52,7 +52,7 @@ return { system, arguments: ARGUMENTS,
 }; })();</script>"""
 ERRORS = {errno.EACCES: 2, errno.EBADF: 8, errno.EEXIST: 20, errno.EINVAL: 28, errno.EIO: 29, errno.EISDIR: 31, errno.ELOOP: 32,
           errno.ENAMETOOLONG: 37, errno.ENOENT: 44, errno.ENOSPC: 51, errno.ENOTDIR: 54, errno.ENOTEMPTY: 55, errno.EPERM: 63}  # in WASI
-FOLDERS = {3: b"/", 4: b"."}  # what the program gets at its start
+FOLDER = 3  # the number of the folder that the program gets at its start, which is `/`
 CREATES, ONLY_FOLDER, EXCLUSIVE, EMPTIES = 1, 2, 4, 8
 READS, WRITES = 1 << 1, 1 << 6
 
@@ -62,7 +62,7 @@ class Files:
 
     def __init__(self):
         self.open: dict[int, int] = {}
-        self.next, self.inside, self.lock = 5, Path(tempfile.gettempdir()).resolve(), threading.Lock()
+        self.next, self.inside, self.lock = FOLDER + 1, Path(tempfile.gettempdir()).resolve(), threading.Lock()
 
     def call(self, name: str, given: list[int], body: bytes) -> bytes:
         try:
@@ -76,33 +76,34 @@ class Files:
             raise OSError(errno.EBADF, "no such file")
         return self.open[number]
 
-    def path(self, folder: int, name: bytes) -> Path:
-        path = Path(os.fsdecode(FOLDERS.get(folder, b"/")), os.fsdecode(name))
-        if not Path(os.path.realpath(path.parent)).is_relative_to(self.inside) and Path(os.path.realpath(path)) != self.inside:
-            raise PermissionError(errno.EACCES, "only temporary files")
-        return path
+    def path(self, name: bytes) -> Path:
+        """WASI's C library leaves out the `/` at the start, so a path can also be from the current folder."""
+        for path in (Path("/", os.fsdecode(name)), Path.cwd() / os.fsdecode(name)):
+            if any(Path(os.path.realpath(each)).is_relative_to(self.inside) for each in (path, path.parent)):
+                return path
+        raise PermissionError(errno.EACCES, "only temporary files")
 
     def fd_prestat_get(self, number: int, _to, _body) -> bytes:
-        if number not in FOLDERS:
+        if number != FOLDER:
             raise OSError(errno.EBADF, "no such folder")
-        return struct.pack("<II", 0, len(FOLDERS[number]))
+        return struct.pack("<II", 0, 1)
 
-    def fd_prestat_dir_name(self, number: int, _to, _length, _body) -> bytes:
-        return FOLDERS[number]
+    def fd_prestat_dir_name(self, _number, _to, _length, _body) -> bytes:
+        return b"/"
 
     def fd_fdstat_get(self, number: int, _to, _body) -> bytes:
-        kind = 3 if number in FOLDERS else self.kind(os.fstat(self.file(number)))
+        kind = 3 if number == FOLDER else self.kind(os.fstat(self.file(number)))
         return struct.pack("<BxHxxxxQQ", kind, 0, (1 << 30) - 1, (1 << 30) - 1)
 
     def fd_fdstat_set_flags(self, number: int, _flags, _body) -> None:
         self.file(number)
 
-    def path_open(self, folder: int, follow: int, _at, _length, how: int, rights: int, _more, flags: int, _to, name: bytes) -> bytes:
+    def path_open(self, _folder, follow: int, _at, _length, how: int, rights: int, _more, flags: int, _to, name: bytes) -> bytes:
         can = rights & (READS | WRITES)
         mode = os.O_RDWR if can == READS | WRITES else os.O_WRONLY if can == WRITES else os.O_RDONLY
         for bit, word in ((CREATES, os.O_CREAT), (ONLY_FOLDER, os.O_DIRECTORY), (EXCLUSIVE, os.O_EXCL), (EMPTIES, os.O_TRUNC)):
             mode |= word if how & bit else 0
-        file = os.open(self.path(folder, name), mode | (os.O_APPEND if flags & 1 else 0) | (0 if follow & 1 else os.O_NOFOLLOW), 0o666)
+        file = os.open(self.path(name), mode | (os.O_APPEND if flags & 1 else 0) | (0 if follow & 1 else os.O_NOFOLLOW), 0o666)
         with self.lock:
             number, self.next = self.next, self.next + 1
             self.open[number] = file
@@ -137,16 +138,16 @@ class Files:
         os.ftruncate(self.file(number), size)
 
     def fd_filestat_get(self, number: int, _to, _body) -> bytes:
-        return self.about(os.stat("/") if number in FOLDERS else os.fstat(self.file(number)))
+        return self.about(os.stat("/") if number == FOLDER else os.fstat(self.file(number)))
 
-    def path_filestat_get(self, folder: int, follow: int, _at, _length, _to, name: bytes) -> bytes:
-        return self.about(os.stat(self.path(folder, name), follow_symlinks=bool(follow & 1)))
+    def path_filestat_get(self, _folder, follow: int, _at, _length, _to, name: bytes) -> bytes:
+        return self.about(os.stat(self.path(name), follow_symlinks=bool(follow & 1)))
 
-    def path_unlink_file(self, folder: int, _at, _length, name: bytes) -> None:
-        self.path(folder, name).unlink()
+    def path_unlink_file(self, _folder, _at, _length, name: bytes) -> None:
+        self.path(name).unlink()
 
-    def path_rename(self, folder: int, _at, length: int, to: int, _to_at, _to_length, names: bytes) -> None:
-        self.path(folder, names[:length]).rename(self.path(to, names[length:]))
+    def path_rename(self, _folder, _at, length: int, _to, _to_at, _to_length, names: bytes) -> None:
+        self.path(names[:length]).rename(self.path(names[length:]))
 
     def about(self, found: os.stat_result) -> bytes:
         return struct.pack("<QQBxxxxxxxQQQQQ", found.st_dev, found.st_ino, self.kind(found), found.st_nlink, found.st_size,

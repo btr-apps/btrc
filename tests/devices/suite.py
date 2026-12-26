@@ -4,7 +4,8 @@
 
 The number says how many test classes run at once. A build for this computer becomes one for the device, and the test gets
 a script in place of the program, with the same arguments, input, output and exit status. A test that builds for another
-system, or that looks into the files of the build, checks nothing about the device. One line says how each test ended.
+system, or that looks into the files of the build, checks nothing about the device. One line says how each test ended:
+passed, FAILED, skipped, or "can't" for one that failed because the device doesn't have what the test is about (`lacks`).
 """
 
 from __future__ import annotations
@@ -248,6 +249,11 @@ def main(words: list[str]) -> int:
                 running.remove(each)
                 gate.notify_all()
 
+    def lacking(test: str) -> str:
+        """What the device doesn't have for a test or a class of them, or "" if nobody said so."""
+        name = test.removeprefix("setUpClass (").rstrip(")") + "."
+        return next((why for why, tests in here.lacks.items() for each in tests if name.startswith(f"tests.{each}.")), "")
+
     def result(each: str) -> list[list[str]]:
         began = time.monotonic()
         while shutil.disk_usage(HOME).free < FREE:
@@ -267,15 +273,17 @@ def main(words: list[str]) -> int:
         lines = [json.loads(line[7:]) for line in said.splitlines() if line.startswith("RESULT ")]
         if late or not lines:
             lines.append(["FAILED", each, f"it didn't end in {LIMIT} s" if late else f"no result: {said[-500:]}"])
+        for line in lines:  # such a test runs too, and can pass
+            line[0] = "can't" if line[0] == "FAILED" and lacking(line[1]) else line[0]
         for how, test, why in lines:
-            first = next((line for line in reversed(why.splitlines()) if line.strip()), "")
+            first = f"{lacking(test)}: " * (how == "can't") + next((line for line in reversed(why.splitlines()) if line.strip()), "")
             print(f"{how}\t{test}\t{first[:300]}", flush=True)
         print(f"# {each}: {time.monotonic() - began:.0f} s", file=sys.stderr, flush=True)
         return lines
 
     with ThreadPoolExecutor(jobs) as pool:
         every = [line for lines in pool.map(run, classes(names)) for line in lines]
-    counts = {how: sum(line[0] == how for line in every) for how in ("passed", "FAILED", "skipped")}
+    counts = {how: sum(line[0] == how for line in every) for how in ("passed", "FAILED", "skipped", "can't")}
     print(f"{name}: " + ", ".join(f"{count} {how}" for how, count in counts.items()) + f". The whole output is in {logs}.")
     return 1 if counts["FAILED"] else 0
 
