@@ -650,6 +650,13 @@ irreducible externCbClosed;
 @include("stdint.h")
 irreducible externCbParam;
 
+@when(T, struct) @when(T, 17)
+@emit("{cType} {name}", pass = ", (const {type}[1]){{ btrc__from_c__{type}__({name}) }}", ctx = "")
+irreducible externCbParam;
+@when(T, struct)
+@emit("{cType} {name}", pass = ", btrc__from_c__{type}__({name})", ctx = "")
+irreducible externCbParam;
+
 @emit("{cType} {name}", pass = ", ({type}){name}", ctx = "")
 irreducible externCbParam;
 
@@ -675,6 +682,12 @@ irreducible externCbComSelf;
 @include("stddef.h")
 irreducible externCbTrampoline;
 
+@when(R, struct)
+@emit("{cResult} {name}__tramp__({parameters:, |void}) {{\n\tbtrc__cb_frame__ frame__ = {{ NULL, NULL }};\n\tvoid *cl__ = {helper.cbSlot}__enter__({parameters.ctx:}, &frame__);\n\tif (cl__ == NULL) {{\n\t\t(void)\"{fallback}\";\n\t\treturn ({cResult}){{ 0 }};\n\t}}\n\t{result} res__ = {dispatch}(cl__{parameters.pass:});\n\t{helper.cbSlot}__leave__(&frame__);\n\treturn btrc__to_c__{result}__(res__);\n}}",
+	declarations = "{cResult} {name}__tramp__({parameters:, |void});")
+@include("stddef.h")
+irreducible externCbTrampoline;
+
 @when(R, address)
 @emit("{cResult} {name}__tramp__({parameters:, |void}) {{\n\tbtrc__cb_frame__ frame__ = {{ NULL, NULL }};\n\tvoid *cl__ = {helper.cbSlot}__enter__({parameters.ctx:}, &frame__);\n\tif (cl__ == NULL) {{\n\t\treturn ({cResult})(uintptr_t)({fallback});\n\t}}\n\t{result} res__ = {dispatch}(cl__{parameters.pass:});\n\t{helper.cbSlot}__leave__(&frame__);\n\treturn ({cResult})(uintptr_t)res__;\n}}",
 	declarations = "{cResult} {name}__tramp__({parameters:, |void});")
@@ -688,6 +701,12 @@ irreducible externCbTrampoline;
 
 @when(R, void)
 @emit("static _Atomic(uintptr_t) {name}__st__ = 0U;\n{cResult} {name}__tramp__({parameters:, |void}) {{\n\tbtrc__cb_frame__ frame__ = {{ NULL, NULL }};\n\tvoid *cl__ = {helper.cbSlot}__enter__(atomic_load_explicit(&{name}__st__, memory_order_acquire), &frame__);\n\tif (cl__ == NULL) {{\n\t\t(void)\"{fallback}\";\n\t\treturn;\n\t}}\n\t{dispatch}(cl__{parameters.pass:});\n\t{helper.cbSlot}__leave__(&frame__);\n}}",
+	declarations = "static _Atomic(uintptr_t) {name}__st__;\n{cResult} {name}__tramp__({parameters:, |void});")
+@include("stdatomic.h", "stddef.h")
+irreducible externCbStaticTrampoline;
+
+@when(R, struct)
+@emit("static _Atomic(uintptr_t) {name}__st__ = 0U;\n{cResult} {name}__tramp__({parameters:, |void}) {{\n\tbtrc__cb_frame__ frame__ = {{ NULL, NULL }};\n\tvoid *cl__ = {helper.cbSlot}__enter__(atomic_load_explicit(&{name}__st__, memory_order_acquire), &frame__);\n\tif (cl__ == NULL) {{\n\t\t(void)\"{fallback}\";\n\t\treturn ({cResult}){{ 0 }};\n\t}}\n\t{result} res__ = {dispatch}(cl__{parameters.pass:});\n\t{helper.cbSlot}__leave__(&frame__);\n\treturn btrc__to_c__{result}__(res__);\n}}",
 	declarations = "static _Atomic(uintptr_t) {name}__st__;\n{cResult} {name}__tramp__({parameters:, |void});")
 @include("stdatomic.h", "stddef.h")
 irreducible externCbStaticTrampoline;

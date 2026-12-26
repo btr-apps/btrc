@@ -181,6 +181,8 @@ length = "{text}"
 realtime = false
 variadic = ["{c-type}"]
 
+# `text` gives C the string's own bytes and a 0, or UTF-16 where C has units of 16 bits, or an object of the system for an
+# `NSString *` and a CFStringRef.
 [native.bindings.overrides."*".parameters]
 "*" = """
 text|nullable_text|wide_text|nullable_wide_text|str_array|nullable_str_array|raw_buffer|nullable_raw_buffer\
@@ -206,6 +208,8 @@ c-type = "{c-type}"
 handle-pattern = "{text}"
 handle-c-type = "{text}"
 
+# A parameter can be a number, or a structure of numbers that C gives by its value: { name = "size", c-type = "CGSize" }.
+# Then a method for Objective-C says its `encoding`. A result can be such a structure too, but not from COM.
 [[native.bindings.callbacks]]
 "name!" = "{name}"
 sig-type = "{text}"
