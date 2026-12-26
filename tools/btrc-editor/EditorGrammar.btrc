@@ -1,0 +1,93 @@
+//! EditorGrammar: the words and signs of the language as an editor with TextMate grammars colors them, before the server says what each
+//! name is.
+
+import Library.Core.Data.{JSON, JSONNode};
+
+/// Words that don't steer the program. All that aren't here or below have the color of `while`.
+const string VALUES = "true|false|null";
+const string OBJECTS = "self|super";
+const string DECLARING = "class|struct|enum|interface|var|import";
+const string CHANGING = "public|private|static|const|abstract|override|extends|implements|operator";
+/// Names that the language knows, which look like any other.
+const string PLAIN = "main|print|printError|Console|Function";
+
+const string ESCAPES = "\\\\(?:[ntr0\"'\\\\\\{\\}]|u\\{[0-9A-Fa-f]{1,6}\\})";
+const string NUMBERS = "\\b(?:0[xX][0-9A-Fa-f](?:_?[0-9A-Fa-f])*|0[bB][01](?:_?[01])*|0[oO][0-7](?:_?[0-7])*|(?:0|[1-9](?:_?\\d)*)(?:\\.\\d(?:_?\\d)*)?(?:[eE][+-]?\\d+)?)\\b";
+
+JSONValue listOf(Vector<string> texts) {
+	return JSONValue.Array(texts.map((text) => JSONValue.Text(text)));
+}
+
+/// What `match` finds gets the color that a theme has for `name`.
+JSONValue colored(string name, string match) {
+	return JSONValue.Object({"name": JSONValue.Text(f"{name}.btrc"), "match": JSONValue.Text(match)});
+}
+
+/// The whole words of a list with `|` between them.
+JSONValue coloredWords(string name, string words) {
+	return colored(name, f"\\b(?:{words})\\b");
+}
+
+/// All from `begin` to `end`, with the patterns inside it.
+JSONValue between(string name, string begin, string end, Vector<JSONValue> inside) {
+	JSONValue quotes = JSONValue.Object({"0": JSONValue.Object({"name": JSONValue.Text("punctuation.definition.string.btrc")})});
+	return JSONValue.Object({
+		"name": JSONValue.Text(f"{name}.btrc"), "begin": JSONValue.Text(begin), "end": JSONValue.Text(end),
+		"beginCaptures": quotes, "endCaptures": quotes, "patterns": JSONValue.Array(inside),
+	});
+}
+
+JSONValue include(string name) {
+	return JSONValue.Object({"include": JSONValue.Text(name)});
+}
+
+/// The words of a list, but none that is also in `known`, which has `|` between its words.
+string wordsOf(JSONNode words, string known = "") {
+	Vector<string> others = known.split("|");
+	Vector<string> found = [];
+	for each in words.items {
+		if (!others.contains(each.text)) {
+			found.push(each.text);
+		}
+	}
+	return string.join(found, "|");
+}
+
+/// The grammar for `language`, which is the engine's answer to that question.
+JSONValue grammarOf(JSONNode language) {
+	JSONValue escapes = colored("constant.character.escape", ESCAPES);
+	Vector<JSONValue> code = [
+		colored("comment.line.documentation", "//[/!].*$"),
+		colored("comment.line.double-slash", "//.*$"),
+		include("#texts"),
+		colored("string.quoted.single", f"'(?:[^'\\\\]|{ESCAPES})'"),
+		colored("constant.numeric", NUMBERS),
+		colored("storage.modifier.annotation", "@[A-Za-z_]\\w*"),
+		coloredWords("constant.language", VALUES),
+		coloredWords("variable.language", OBJECTS),
+		coloredWords("storage.type", DECLARING),
+		coloredWords("storage.modifier", CHANGING),
+		coloredWords("keyword.control", wordsOf(language["keywords"], f"{VALUES}|{OBJECTS}|{DECLARING}|{CHANGING}|{PLAIN}")),
+		// The two parts of a property, which are names everywhere else.
+		colored("keyword.other", "\\b(?:get|set)\\b(?=\\s*(?:;|=>|\\{))"),
+		coloredWords("storage.type.builtin", f"{wordsOf(language["types"])}|string"),
+		colored("constant.other.caps", "\\b[A-Z][A-Z0-9_]{2,}\\b"),
+		colored("entity.name.type", "\\b[A-Z]\\w*\\b"),
+		colored("entity.name.function", "\\b[A-Za-z_]\\w*(?=\\s*\\()"),
+		colored("keyword.operator", "[-+*/%=<>!&|^~?:]+"),
+	];
+	JSONValue value = JSONValue.Object({"name": JSONValue.Text("meta.interpolation.btrc"), "begin": JSONValue.Text("\\{"), "end": JSONValue.Text("\\}"), "patterns": JSONValue.Array([include("#code")])});
+	return JSONValue.Object({
+		"name": language["name"].value, "scopeName": JSONValue.Text("source.btrc"), "patterns": JSONValue.Array([include("#code")]),
+		"repository": JSONValue.Object({
+			"code": JSONValue.Object({"patterns": JSONValue.Array([
+				// The brackets of a value in a text have to pair up inside it.
+				JSONValue.Object({"begin": JSONValue.Text("\\{"), "end": JSONValue.Text("\\}"), "patterns": JSONValue.Array([include("#code")])}), include("#words"),
+			])}),
+			"words": JSONValue.Object({"patterns": JSONValue.Array(code)}),
+			"texts": JSONValue.Object({"patterns": JSONValue.Array([
+				between("string.interpolated", "\\bf\"", "\"|$", [escapes, value]), between("string.quoted.double", "\"", "\"|$", [escapes]),
+			])}),
+		}),
+	});
+}

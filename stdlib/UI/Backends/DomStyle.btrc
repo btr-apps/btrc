@@ -97,8 +97,8 @@ string boxRules() {
 		// The shade lies over the background, which can also be one of the app.
 		f"@media (hover:hover)\{{pressed}:enabled:hover\{box-shadow:inset 0 0 0 100vmax color-mix(in srgb,var(--ink3) 5%,transparent)\}\}",
 		f"{pressed}:enabled:active\{box-shadow:inset 0 0 0 100vmax color-mix(in srgb,var(--ink3) 12%,transparent)\}",
-		"input.n:is([type=text],[type=search]){padding:0 8px}select.n{padding:0 8px}",
-		"@supports (appearance:base-select){@media (pointer:fine){main select.n{appearance:base-select;min-width:0;min-height:0;align-items:center}",
+		"input.n:is([type=text],[type=search]){padding:0 8px}select.n{padding:0 4px}",
+		"@supports (appearance:base-select){@media not (pointer:coarse){main select.n{appearance:base-select;min-width:0;min-height:0;padding:0 8px;align-items:center}",
 		"select.n::picker-icon{content:'';width:.4em;height:.4em;margin-inline:auto .15em;border:solid;border-width:0 1.5px 1.5px 0;rotate:45deg;translate:0 -.1em}}}",
 		"}}",
 	], "");

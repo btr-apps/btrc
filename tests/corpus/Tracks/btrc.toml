@@ -1,0 +1,4 @@
+# A program for the debugger to stop in: it has a value of each kind.
+[package]
+name = "Tracks"
+stdlib = ["Library.Core"]

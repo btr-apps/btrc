@@ -114,6 +114,7 @@ class DomBackend implements IUIBackend {
 	public FormLook formLook { get => self.look.form; }
 	public ViewLook viewLook { get => self.look.view; }
 	public bool reducesMotion { get => self.look.isStill; }
+	public bool hasHighContrast { get => themeOfPage() == ThemeMode.HighContrast; }
 	Element root { get => self.window.root; }
 
 	public Color colorOf(Ink ink) {
@@ -443,8 +444,8 @@ class DomBackend implements IUIBackend {
 		if (tree.kindOf(line) != ControlKind.Row && (!tree.isValid(around) || tree.kindOf(around) != ControlKind.Row || tree.isValid(tree.nextSiblingOf(line)))) {
 			return false;
 		}
-		Rect? first = self.peers[tree.firstChildOf(line)].rect;
-		return first != null && first.right <= x;
+		Rect? whole = self.peers[line].rect;
+		return whole != null && x > whole.x;
 	}
 
 	/// The point of the window at which the places in the element of `parent` begin.
