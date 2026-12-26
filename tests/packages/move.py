@@ -171,6 +171,8 @@ def program(test: Literal, made: Made, name: str) -> Program:
         files = {file: text for file, text in files.items() if file not in same}
         if same:
             made.corpus.append(made.name)
+    if any("@tests()" in text for text in files.values()):
+        raise Unmovable("a list of the package's tests")
     if any(text.count("\n") > MOST_LINES for text in files.values()):
         raise Unmovable("a program that Python makes, too long for a module")
     mains = [file for file, text in files.items() if MAIN.search(text)]
@@ -258,12 +260,15 @@ class Module:
         self.words |= new.words | {new.name}
         self.programs.append(new)
 
-    def text(self, errors: bool) -> str:
+    def text(self, errors: bool, name: str) -> str:
+        """The module, which has this full name. An error that names the module of the Python test names this one."""
         imports = [*self.imports]
         if not errors and not any("Library.Testing.Test;" in each for each in imports):
             imports.append("import Library.Testing.Test;")
         whole = [f"//! {self.about}", "\n".join(sorted(imports)), *self.parts]
-        return "\n\n".join(each for each in whole if each) + "\n"
+        old = "|".join(sorted({new.made.name for new in self.programs}))
+        lines = "\n\n".join(each for each in whole if each).split("\n")
+        return "\n".join(re.sub(rf"\b({old})\.Program\b", name, each) if "error E" in each else each for each in lines) + "\n"
 
 
 def split(tests: list[Literal], apart: set[str]) -> tuple[list[Program], dict[str, str]]:
@@ -363,8 +368,8 @@ def write(package: str, programs: list[Program], errors: bool) -> dict[str, Modu
         (folder / "Main.btrc").write_text("//! The program of these tests.\n\nimport Library.Testing.TestProgram;\n\n"
                                           "i32 main(Vector<string> args) {\n\treturn TestProgram.run(@tests(), args);\n}\n")
     for path, module in found.items():
-        (folder / path).parent.mkdir(exist_ok=True)
-        (folder / path).write_text(module.text(errors))
+        (folder / path).parent.mkdir(parents=True, exist_ok=True)
+        (folder / path).write_text(module.text(errors, f"{name}.{path.removesuffix('.btrc').replace('/', '.')}"))
         for new in module.programs:
             for file, text in new.others.items():
                 (folder / Path(path).parent / file).parent.mkdir(parents=True, exist_ok=True)

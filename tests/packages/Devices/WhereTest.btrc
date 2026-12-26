@@ -1,0 +1,21 @@
+//! Each test runs on the system that it needs.
+
+import Library.System.{Env, TargetOS};
+import Library.Testing.{Expect, Test};
+
+@test void runsInABrowser() {
+	Test.needs(TestNeed.Browser);
+	Test.prints(["in a browser"]);
+	Expect.isTrue(PlatformInfo.current().target == TargetOS.Web);
+	Console.print("in a browser");
+}
+
+@test void runsOnAnIPhone() {
+	Test.needs(TestNeed.IPhone);
+	Expect.isTrue(PlatformInfo.current().target == TargetOS.IOS);
+}
+
+@test void runsOnAndroid() {
+	Test.needs(TestNeed.Android);
+	Expect.isTrue(PlatformInfo.current().target == TargetOS.Android);
+}

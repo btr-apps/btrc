@@ -174,6 +174,12 @@ def place() -> int:
     return next((frame.lineno for frame in inspect.stack(0) if frame.function == method), 0)
 
 
+def sources(package: Path) -> dict[str, bytes]:
+    """The files of a package, without what a build has written."""
+    return {str(path.relative_to(package)): path.read_bytes() for path in package.rglob("*")
+            if path.is_file() and path.relative_to(package).parts[0] != "build"}
+
+
 def corpus_packages(package: Path, manifest: dict) -> tuple[list[str], list[str]]:
     """The packages of the standard library and those of tests/corpus that a package names."""
     stdlib, corpus = list(manifest["package"].get("stdlib", [])), []
@@ -181,7 +187,9 @@ def corpus_packages(package: Path, manifest: dict) -> tuple[list[str], list[str]
         folder = (package / where.get("path", "?")).resolve()
         if name == "Library.Core" and folder.name == "Core":
             stdlib.append(name)
-        elif (ROOT / "tests" / "corpus" / folder.name).is_dir():
+        elif (known := ROOT / "tests" / "corpus" / folder.name).is_dir():
+            if sources(folder) != sources(known):
+                refuse("changes another package")
             corpus.append(folder.name)
         else:
             refuse("uses another package that it writes")

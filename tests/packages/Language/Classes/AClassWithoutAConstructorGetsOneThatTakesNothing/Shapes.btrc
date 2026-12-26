@@ -1,0 +1,3 @@
+public class Box {
+	public i32 v = 3;
+}

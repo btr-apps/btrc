@@ -1,0 +1,9 @@
+//! Moved from test_language.Errors.
+
+i64 f(void x) { // 12: error E0103: 'x' can't be void, which has no values
+	return 1;
+}
+
+void nothingHasTheTypeVoid3() {
+	Console.print(true);
+}

@@ -405,7 +405,7 @@ class Fails extends Base {
                          "self.start();\n\t}\n", "self.begin();\n\t}\n\n\tprivate void begin() {\n\t\tself.start();\n\t}\n",
                          1) + kid.format("start"), corpus="Gallery")
         for mark in ("", "@ui "):
-            self.prints(["1"], "Console.print(Kid().n);", before=base.replace(
+            self.prints(["1"], "Kid kid = Kid();", "Console.print(kid.n);", "kid.kept.clear(); // its function has the kid", before=base.replace(
                 "self.start();", "self.n = 1;\n\t\tself.kept.push(() => { self.start(); });").replace(
                 "i64 n = 0;", f"i64 n = 0;\n\tVector<{mark}Function<void()>> kept = [];") + kid.format("start"),
                 corpus="Gallery")

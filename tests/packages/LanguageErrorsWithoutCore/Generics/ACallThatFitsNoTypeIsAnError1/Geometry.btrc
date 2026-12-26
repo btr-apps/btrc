@@ -1,0 +1,28 @@
+//! Small integer helpers.
+
+/// The square of a number. Overflow wraps.
+public i32 square(i32 x) {
+	return x * x;
+}
+
+/// 1 + 4 + 9 + ... + n * n.
+public i32 sumOfSquares(i32 n) {
+	i32 total = 0;
+	for (i32 i = 1; i <= n; i += 1) {
+		total += square(i);
+	}
+	return total;
+}
+
+/// The larger of two numbers.
+public T larger<T : integer>(T lhs, T rhs) {
+	if (lhs > rhs) {
+		return lhs;
+	}
+	return rhs;
+}
+
+/// The largest of three, through `larger`.
+public T largest<T : integer>(T lhs, T rhs, T c) {
+	return larger(larger(lhs, rhs), c);
+}

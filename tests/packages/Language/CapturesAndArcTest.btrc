@@ -1,0 +1,110 @@
+//! Moved from test_functions.CapturesAndArc.
+
+import Library.Testing.Test;
+
+@test void forInPerIterationCaptureAndLoopSharedCapture() {
+	Test.prints(["10", "20", "30", "3", "3"]);
+	Vector<i64> xs = [10, 20, 30];
+	Vector<Function<i64()>> eachIter = [];
+	for x in xs { eachIter.push(() => x); }
+	Console.print(eachIter[0]());
+	Console.print(eachIter[1]());
+	Console.print(eachIter[2]());
+	Vector<Function<i64()>> shared = [];
+	for (i64 i = 0; i < 2; i += 1) { shared.push(() => i); }
+	shared.push(() => 3);
+	Console.print(shared[0]() + 1);
+	Console.print(shared[1]() + 1);
+}
+
+class Note {
+	public i64 id;
+	public Note(i64 id) { self.id = id; }
+	~Note() { Console.print(-self.id); }
+}
+
+Function<i64()> makeReader(i64 id) {
+	Note n = Note(id);
+	return () => n.id;
+}
+
+class Counter {
+	public i64 count;
+	public Counter(i64 start) { self.count = start; }
+	public Function<i64(i64)> adder() {
+		return (i64 step) => { self.count += step; return self.count; };
+	}
+	~Counter() { Console.print(i64(-99)); }
+}
+
+@test void immutableRcAndSelfCapturesDropOnce() {
+	Test.prints(["7", "-7", "15", "20", "-99"]);
+	{ var r = makeReader(7); Console.print(r()); }
+	{ var add = Counter(10).adder(); Console.print(add(5)); Console.print(add(5)); }
+}
+
+enum E { Val(i64 n) }
+
+class Boom extends Error {
+	public Boom(string m) { super(m); }
+}
+
+@test void mutableCaptureInDestructureCaseCatchLambdaParamAndUnwind() {
+	Test.prints(["11", "21", "4", "-6", "-5", "99", "caught"]);
+	var (a, _) = (i64(10), i64(0));
+	var bumpA = () => { a += 1; return a; };
+	Console.print(bumpA());
+	E e = E.Val(20);
+	switch (e) { case E.Val(v): var bumpV = () => { v += 1; return v; }; Console.print(bumpV()); }
+	var makeLamParam = (i64 p) => { return () => { p += 1; return p; }; };
+	var lp = makeLamParam(3);
+	Console.print(lp());
+	try {
+	Note kept = Note(5);
+	var fail = () => {
+		Note inner = Note(6);
+		if (kept.id > 0 && inner.id > 0) { throw Boom("bad"); }
+		return i64(0);
+	};
+	Console.print(fail());
+} catch (Boom err) {
+	var reset = () => { err = Boom("other"); return i64(99); };
+	Console.print(reset());
+	Console.print("caught");
+}
+}
+
+i64 callBoth(Note first, Function<i64()> mutate) {
+	i64 after = mutate();
+	return first.id + after;
+}
+
+Function<i64()> makeParamCounter(i64 start) {
+	return () => { start += 1; return start; };
+}
+
+Function<Function<i64()>()> makeNested(i64 base) {
+	i64 total = base;
+	return () => {
+		return () => { total += 10; return total; };
+	};
+}
+
+@test void mutableCapturesSharedCellsRcReassignmentAnd3Levels() {
+	Test.prints(["1", "1", "102", "103", "11", "12", "15", "25", "-1", "3", "-2"]);
+	i64 count = 0;
+	var inc = () => { count += 1; return count; };
+	var peek = () => count;
+	Console.print(inc());
+	Console.print(peek());
+	count = 102;
+	Console.print(peek());
+	Console.print(inc());
+	var pc = makeParamCounter(10);
+	Console.print(pc());
+	Console.print(pc());
+	var inner = makeNested(5)();
+	Console.print(inner());
+	Console.print(inner());
+	{ Note cur = Note(1); var swap = () => { cur = Note(2); return cur.id; }; i64 r = callBoth(cur, swap); Console.print(r); }
+}

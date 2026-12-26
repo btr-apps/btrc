@@ -1,0 +1,7 @@
+//! Moved from test_enums.Enums.
+
+enum Bad : u8 { Hi = 256 } // 22: error E0105: 256 doesn't fit in u8
+
+/// Out-of-range explicit and auto-incremented values.
+void enumErrors3() {
+}

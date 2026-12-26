@@ -1,0 +1,19 @@
+//! Moved from test_language.Errors.
+
+i32 f(huge x) { // 7: error E0102: unknown type 'huge'
+	return 1;
+}
+
+void names5() {
+	Console.print(true);
+}
+
+i32 half(i32 n) { // 5: error E0109: 'half' returns i32, but it can reach its end without returning
+	if (n < 1) {
+		return n;
+	}
+}
+
+void returns4() {
+	Console.print(half(4));
+}

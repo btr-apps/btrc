@@ -1,0 +1,10 @@
+//! Moved from test_language.Classes.
+
+import LanguageTests.Classes.AnArgumentOutlivesTheFieldItWasReadFrom.Counters;
+import Library.Testing.Test;
+
+@test void anArgumentOutlivesTheFieldItWasReadFrom() {
+	Test.prints(["true", "1", "1", "99"]);
+	Box box = Box(Counter(1));
+	box.replace(box.item);
+}

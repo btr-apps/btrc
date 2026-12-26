@@ -1,0 +1,9 @@
+//! Moved from test_tuples.Tuples.
+
+(i64, string) pair() {
+	return (1, "a");
+}
+
+void tupleErrors8() {
+	Tuple<i64> bad = i64(1); // 2: error E0102: 'Tuple' takes at least 2 type arguments, not 1
+}
