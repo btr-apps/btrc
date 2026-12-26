@@ -78,7 +78,7 @@ class Win32Look {
 			return own;
 		}
 		if (material != MaterialKind.None) {
-			return materialTint(self.colors.theme, material);
+			return self.colors.of(inkOfMaterial(material));
 		}
 		switch (kind) {
 			case ControlKind.Window:
@@ -116,7 +116,7 @@ class Win32Look {
 		f64 width = tree.borderWidthOf(node);
 		MaterialKind material = tree.materialOf(node);
 		if (material != MaterialKind.None) {
-			border = border || materialBorder(self.colors.theme, material);
+			border = border || self.colors.of(Ink.Border);
 			width = Math.max(1.0, width);
 		}
 		if (kind == ControlKind.Row && !isLoneButton(tree, node)) {
@@ -250,4 +250,9 @@ string symbolOf(IconKind icon) {
 		code = code * 16 + (digit >= 'a' ? digit - 'a' + 10 : digit - '0');
 	}
 	return characterOf(code);
+}
+
+/// The color of a surface. Windows blurs what is behind some of its own ones, and has these colors where it doesn't.
+Ink inkOfMaterial(MaterialKind material) {
+	return material == MaterialKind.Sidebar || material == MaterialKind.Toolbar ? Ink.Canvas : Ink.Elevated;
 }

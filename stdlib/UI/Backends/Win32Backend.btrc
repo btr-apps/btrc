@@ -794,6 +794,9 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 		}
 		node = peer == null ? Handle() : node;
 		Rect rect = peer == null ? Rect() : (isWhole ? widened(peer.rect, -RING_REACH) : peer.rect);
+		if (peer != null && peer.kind == ControlKind.Switch) {
+			rect = Rect(rect.x, rect.y, Math.min(rect.width, SWITCH_WIDTH), rect.height);
+		}
 		if (rect == self.ring && node == self.ringed) {
 			return;
 		}
