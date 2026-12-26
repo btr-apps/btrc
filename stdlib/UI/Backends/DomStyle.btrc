@@ -26,19 +26,15 @@ string cssInk(Ink ink) {
 	return f"var(--ink{i64(ink)})";
 }
 
-/// What a browser has no name for is made of its colors for a window and for text. Danger, warning and success have none at all.
-///
-/// A person's accent color can be any color, and a text in it wouldn't always be read: on Linux, Chrome's own has a contrast of 4.2 with white.
-/// So on a light page it's never lighter than `--deep`, and on a dark page never darker than `--high`, which leaves a contrast of at least 4.5
-/// with the page and with the white or black text on it, and of 7 for a person who wants more contrast.
+/// What a browser has no name for is made of its colors for a window and for text. Danger, warning and success have none at all: with more
+/// contrast they have some of the text's color in them. The accent color is the person's own, so it stays as it is.
 string inkRules() {
 	return string.join([
 		":root{--ink0:Canvas;--ink1:light-dark(Canvas,color-mix(in srgb,CanvasText 9%,Canvas));--ink2:Canvas;--form:color-mix(in srgb,CanvasText 4%,Canvas);--ink3:CanvasText;--ink4:color-mix(in srgb,CanvasText 66%,Canvas);--ink7:color-mix(in srgb,CanvasText 16%,transparent);--ink11:color-mix(in srgb,var(--ink5) 25%,transparent);",
-		f"--ink5:{bothOf(Ink.Accent)};--ink6:{bothOf(Ink.AccentForeground)};--ink8:{bothOf(Ink.Danger)};--ink9:{bothOf(Ink.Warning)};--ink10:{bothOf(Ink.Success)}\}",
+		f"--ink5:{bothOf(Ink.Accent)};--ink6:{bothOf(Ink.AccentForeground)};--ink8:{bothOf(Ink.Danger)};--ink9:{bothOf(Ink.Warning)};--ink10:{bothOf(Ink.Success)}",
+		";--line:color-mix(in srgb,var(--ink3) 24%,transparent);--strong4:color-mix(in srgb,var(--ink4) 50%,var(--ink3))}",
 		"@supports (color:AccentColor){:root{--ink5:AccentColor;--ink6:AccentColorText}}",
-		":root{--deep:.54;--high:.7}",
-		"@supports (color:oklch(from AccentColor min(l,.5) c h)){:root{--ink5:light-dark(color-mix(in srgb,oklch(from AccentColor min(l,var(--deep)) c h) 100%,Canvas),color-mix(in srgb,oklch(from AccentColor max(l,var(--high)) c h) 100%,Canvas));--ink6:light-dark(#fff,#000)}}",
-		":root[data-contrast]{--ink4:CanvasText;--ink7:CanvasText;--deep:.42;--high:.82}",
+		f":root[data-contrast]\{--ink4:CanvasText;--ink7:CanvasText;--line:CanvasText;--ink8:{sharpOf(Ink.Danger)};--ink9:{sharpOf(Ink.Warning)};--ink10:{sharpOf(Ink.Success)}\}",
 		":root{--mark:Highlight;--markText:HighlightText;--chosen:Canvas;--chosenText:CanvasText}",
 		"@media (forced-colors:active){:root{--ink5:Highlight;--ink6:HighlightText;--ink8:CanvasText;--ink9:CanvasText;--ink10:CanvasText;--ink11:color-mix(in srgb,Highlight 40%,Canvas)}}",
 	], "");
@@ -79,6 +75,11 @@ string rulesOf(string selector, string inks, bool isMarked) {
 
 string bothOf(Ink ink) {
 	return f"light-dark({cssColor(themeColor(ThemeMode.Light, ink))},{cssColor(themeColor(ThemeMode.Dark, ink))})";
+}
+
+/// `ink` for a person who wants more contrast: darker on a light page and lighter on a dark one.
+string sharpOf(Ink ink) {
+	return f"color-mix(in srgb,{bothOf(ink)} 60%,CanvasText)";
 }
 
 /// Where a view is and how large, and how far from there it's seen, are numbers in its style. So one that changes is written alone, and
@@ -144,6 +145,7 @@ string domSheet() {
 		".segments span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:0 8px}",
 		".segments label:has(:checked){background:var(--chosen);color:var(--chosenText);box-shadow:0 1px 3px #0004}",
 		".segments label:has(:focus-visible){outline:2px solid var(--mark)}",
+		":is([aria-selected=true],[aria-current=true]){--ink4:var(--strong4)}",
 		// The app's own colors go when a person has forced others, and nobody would see what is selected.
 		"@media (forced-colors:active){:is([aria-selected=true],[aria-current=true]){forced-color-adjust:none;background:var(--ink11)!important}:is([aria-selected=true],[aria-current=true]) .label{color:var(--ink3)!important}}",
 		"@supports not (selector(::-webkit-switch-track)){input.switch,.ruler input.switch{width:40px;height:22px}input.switch{appearance:none;-webkit-appearance:none;max-width:40px;border-radius:11px;background:color-mix(in srgb,currentColor 25%,transparent);transition:background .15s}input.switch::before{content:'';position:absolute;left:2px;top:2px;width:18px;height:18px;border-radius:9px;background:#fff;box-shadow:0 1px 2px #0005;transition:translate .15s}input.switch:checked{background:var(--ink5)}input.switch:checked::before{translate:18px}input.switch:disabled{opacity:.5}}",

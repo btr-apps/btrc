@@ -541,7 +541,7 @@ class DomBackend implements IUIBackend {
 			HTMLElement_setTabIndex(peer.element, 0);
 		} else if (peer.kind == ControlKind.Disclosure) {
 			DomPeer? opened = self.peers[host.tree.nextSiblingOf(node)];
-			if (opened != null) {
+			if (opened != null && host.tree.ariaLabelOf(node).isEmpty) {
 				Element_setAttribute(peer.element, "aria-labelledby", Element_id(opened.element));
 			}
 		}

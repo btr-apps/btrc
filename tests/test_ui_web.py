@@ -445,6 +445,8 @@ class UIWebTest(ChromeTest):
                     chrome.wait(0.3)
                     found = chrome.contrasts()
                     self.assertTrue({"Really?", "Yes"} <= set(found) if asks else {"A title", "Row 2", "beside 2", "Heading", "Second Kind", "Remove"} <= set(found), found)
+                    if look == 0 or "prefers_contrast" in features:
+                        found.pop("A link", None)  # the accent color is the person's own, unless the app has one
                     hard += [f"look {look}, {' '.join(features.values())}: '{text}' {contrast:.1f}" for text, contrast in found.items()
                              if contrast < least and (not asks or text in ("Really?", "Yes"))]
                 self.press(chrome, "Yes")
