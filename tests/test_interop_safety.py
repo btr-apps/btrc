@@ -20,6 +20,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 import manifests  # noqa: E402
 from header_text import HeaderReader  # noqa: E402
+from shared_tools import thread_sanitizer  # noqa: E402
 
 from btrc import bind_pp, build, conventions, loader, templates  # noqa: E402
 
@@ -196,19 +197,12 @@ class LateCallbacks(Interop):
             '\tConsole.print(f"{finish()} wrong");\n}\n')
 
     def test_threads_share_callbacks_without_a_race(self):
-        checked = self.folder / "checked-cc"
-        checked.write_text('#!/bin/sh\nexec cc -fsanitize=thread "$@"\n')
-        checked.chmod(0o755)
-        trial = subprocess.run([str(checked), "-x", "c", "-", "-o", str(self.folder / "trial")], text=True,
-                               input="int main(void) { return 0; }\n", capture_output=True)
-        if trial.returncode or subprocess.run([str(self.folder / "trial")], capture_output=True).returncode:
-            self.skipTest("a program with ThreadSanitizer does not build or run here")
         manifest = (
             'symbols = ["keep_one", "kept", "note", "wrong_calls"]\n[native.bindings.overrides.keep_one]\n'
             'realtime = true\nparameters = { ctx = "callback_ctx:Tick" }\n' + TICK + "realtime = true\n" + self.CALL
             + '[[native.bindings.callbacks]]\nname = "Work"\nthread = "worker"\nsig-type = "work_fn"\n'
             + self.CALL.replace("keep", "run_all"))
-        with mock.patch.dict(os.environ, BTRC_CC=str(checked)):
+        with thread_sanitizer(self, self.folder):
             self.prints(
                 ["0 wrong, 0 kept"], manifest, STRESS,
                 "class Noisy {\n\tpublic i32 own = 5;\n\n\t~Noisy() {\n\t\tnote();\n\t}\n}\n\n"

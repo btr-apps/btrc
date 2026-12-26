@@ -205,9 +205,14 @@ public class CUDABackend implements IGPUBackend {
 	public Handle<GPUBuffer> createBuffer(i64 byteLength, i64 alignedByteLength, u32 usage, string label) {
 		self.ensureOpen();
 		CUDABuffer made = CUDABuffer(cuMemAlloc(alignedByteLength), byteLength);
-		// The memory may have what a closed buffer left there.
-		self.launcher.use(made, true);
-		cuMemsetD8Async(made.address, 0, alignedByteLength, self.stream);
+		try {
+			// The driver gives out memory again as a closed buffer left it.
+			cuMemsetD8Async(made.address, 0, alignedByteLength, self.stream);
+			self.launcher.use(made, true);
+		} catch (IError e) {
+			cuMemFree(made.address);
+			throw e;
+		}
 		Handle<GPUBuffer> id = self.resources.addBuffer(byteLength, usage);
 		self.buffers[id] = made;
 		return id;
