@@ -1,6 +1,6 @@
 """Windows of WinUI 3 that use themselves as a person does: `tests/winui_settings` with a list and with controls of several sizes, and
-`tests/winui_look`. Both are built here. They run only where BTRC_WINUI=yes says that the runtime of the Windows App SDK is installed and its
-licence is accepted.
+`tests/winui_look`, and what a screen reader gets of `tests/winui_spoken`. All are built here. They run only where BTRC_WINUI=yes says that the
+runtime of the Windows App SDK is installed and its licence is accepted.
 
 From the repository root:
     env PYTHONPATH=.:tests:engine/python python3 -B -m unittest tests/test_winui.py
@@ -47,6 +47,9 @@ class TestWinUI(unittest.TestCase):
 
     def test_the_look(self) -> None:
         self._use("winui_look", "20 of 20 steps")
+
+    def test_a_screen_reader_gets_the_words_for_a_value(self) -> None:
+        self._use("winui_spoken", "the reader has the words")
 
 
 if __name__ == "__main__":

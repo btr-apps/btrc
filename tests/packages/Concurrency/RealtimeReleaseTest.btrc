@@ -1,4 +1,5 @@
-//! Moved from test_realtime_release.RealtimeRelease.
+//! Read the destructor count twice, just after the drop and back in ordinary code. A realtime call prints 01. A direct inline call from
+//! ordinary code prints 11.
 
 import Library.Core.Collections.Array;
 import Library.Core.Concurrency.Atomic;

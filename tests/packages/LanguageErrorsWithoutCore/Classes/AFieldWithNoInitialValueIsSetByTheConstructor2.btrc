@@ -1,4 +1,4 @@
-//! Moved from test_language.Classes.
+//! Classes. Their objects are reference counted: each is destroyed when its last reference is dropped.
 
 class Gain { // 7: error E0116: the constructor must set 'decibels'
 	public f64 decibels;

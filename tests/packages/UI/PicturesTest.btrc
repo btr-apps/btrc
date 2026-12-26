@@ -1,4 +1,4 @@
-//! Moved from test_layout_audit.Pictures.
+//! Pictures that differ and layouts with faults: what `ImageDiff` and `LayoutAudit` of `Library.Testing.UI` say about them.
 
 import Library.Core.Data.JSON;
 import Library.Geometry.Rect;

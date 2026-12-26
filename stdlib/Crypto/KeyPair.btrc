@@ -21,10 +21,10 @@ public class KeyPair {
 	}
 
 	/// Defensive copy of the public key bytes.
-	public MemoryRange<u8> publicKey { get => self.pubBytes.clone(); }
+	@exclusive public MemoryRange<u8> publicKey { get => self.pubBytes.clone(); }
 
 	/// Defensive copy of the secret key bytes (throws `StateError` after `wipe()`).
-	public MemoryRange<u8> secretKey {
+	@exclusive public MemoryRange<u8> secretKey {
 		get {
 			if (self.isWiped) {
 				throw StateError("KeyPair secret key has been wiped");
