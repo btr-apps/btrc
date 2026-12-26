@@ -1,0 +1,44 @@
+//! What a page asks a server for. The browser sends the request itself, and the thread waits for the answer.
+
+import Library.Core.Memory.Runtime;
+import Library.Interop.Web.RawRequest;
+
+/// What a server answered.
+public class WebAnswer {
+	public const i32 status;
+	public const string statusText;
+	/// The headers that a page may read, in lines that end with "\r\n".
+	public const string headers;
+	public const MemoryRange<u8> body;
+
+	WebAnswer(i32 status, string statusText, string headers, MemoryRange<u8> body) {
+		self.status = status;
+		self.statusText = statusText;
+		self.headers = headers;
+		self.body = body;
+	}
+}
+
+/// Sends a request, and waits for the answer: for at most `timeoutMs`, or as long as the browser does if that is 0. Returns null if there is
+/// no answer that the page may read. A browser doesn't say why.
+///
+/// A page without threads has only its own thread, which may not wait. There it throws `ErrorKind.Unsupported` for `operation` and `path`.
+public WebAnswer? waitForAnswer(string operation, string path, string method, string address, Vector<(string, string)> headers, const MemoryRange<u8>? body = null, u32 timeoutMs = 0) {
+	if (!Runtime.hasThreads()) {
+		throw PlatformError(operation, path = path, kind = ErrorKind.Unsupported, detail = "a page without threads can't wait for an answer");
+	}
+	XMLHttpRequest request = XMLHttpRequest_constructor();
+	XMLHttpRequest_open(request, method, address, false);
+	XMLHttpRequest_setResponseType(request, "arraybuffer");
+	XMLHttpRequest_setTimeout(request, timeoutMs);
+	for header in headers {
+		var (name, value) = header;
+		XMLHttpRequest_setRequestHeader(request, name, value);
+	}
+	XMLHttpRequest_send(request, body || MemoryRange.allocate<u8>(0));
+	i32 status = i32(XMLHttpRequest_status(request));
+	if (status == 0) {
+		return null;
+	}
+	return WebAnswer(status, XMLHttpRequest_statusText(request), XMLHttpRequest_getAllResponseHeaders(request), XMLHttpRequest_response(request).toBytes());
+}

@@ -1,17 +1,81 @@
-//! The files that an app brings, on the web.
+//! The files that an app brings, on the web. The server has them in the folder `Files` beside the program, and `bundle.json` there names
+//! each with its length. `btrc-build bundle` makes both.
 
 import Library.Core.Bytes.ByteStream;
+import Library.Core.Concurrency.Mutex;
+import Library.Core.Data.JSON;
+import Library.Core.Memory.Runtime;
+import Library.Interop.Web.WebRequest;
 
-PlatformError notYet(string operation, string name) {
-	return PlatformError(operation, path = name, kind = ErrorKind.Unsupported, detail = "btrc does not get the files of an app over the network yet");
+const string BESIDE = "Files/";
+const string LIST = "bundle.json";
+/// How many bytes a stream asks the server for at a time.
+const i64 PIECE = 1048576;
+
+const i32 WHOLE = 200;
+const i32 PART = 206;
+const i32 NOT_FOUND = 404;
+
+/// The files that the server has for the app, and how long each is. A program asks for the list once.
+class BroughtFiles {
+	private Map<string, i64>? lengths = null;
+
+	private static Mutex<BroughtFiles> all = Mutex<BroughtFiles>(BroughtFiles());
+
+	BroughtFiles() {}
+
+	/// Each file by its name in the package. `operation` and `name` are for an error.
+	static Map<string, i64> read(string operation, string name) {
+		MutexGuard<BroughtFiles> files = BroughtFiles.all.lock();
+		Map<string, i64>? known = files.value.lengths;
+		if (known != null) {
+			return known;
+		}
+		Map<string, i64> found = {};
+		for each in JSON.read(string.fromBytes(ask(operation, name, LIST).body))["outputs"].items {
+			string place = each["name"].text;
+			if (place.startsWith(BESIDE)) {
+				found[place.sliceFrom(BESIDE.length)] = each["bytes"].integer;
+			}
+		}
+		files.value.lengths = found;
+		return found;
+	}
+}
+
+/// Gets `place`, a path from the folder with the program. `range` is what to ask for of it, or "" for everything.
+WebAnswer ask(string operation, string name, string place, string range = "") {
+	string program = Runtime.arg(0);
+	string folder = program.slice(0, program.lastIndexOf("/") + 1);
+	// A browser writes the other letters of an address as a server wants them. These three would end the path or begin a letter.
+	string address = folder + place.replace("%", "%25").replace("?", "%3F").replace("#", "%23");
+	Vector<(string, string)> headers = [];
+	if (!range.isEmpty) {
+		headers.push(("Range", range));
+	}
+	WebAnswer? answer = waitForAnswer(operation, name, "GET", address, headers);
+	if (answer == null) {
+		throw PlatformError(operation, path = name, detail = f"no answer from {address}");
+	}
+	if (answer.status != WHOLE && answer.status != PART) {
+		throw PlatformError(operation, path = name, kind = answer.status == NOT_FOUND ? ErrorKind.NotFound : ErrorKind.Other,
+			detail = f"the server answered {answer.status} for {address}. It has to give out the whole folder that `btrc-build bundle` makes");
+	}
+	return answer;
 }
 
 bool hasAppFile(string name) {
-	throw notYet("App.file", name);
+	return BroughtFiles.read("App.file", name)[name] != null;
 }
 
+/// The names of all files that the app brings, in the order of the alphabet.
 Vector<string> appFileNames() {
-	return [];
+	Vector<string> names = [];
+	for name, _ in BroughtFiles.read("App.file", "") {
+		names.push(name);
+	}
+	names.sort();
+	return names;
 }
 
 string? appFilePath(string name) {
@@ -19,9 +83,64 @@ string? appFilePath(string name) {
 }
 
 IByteStream openAppFile(string name) {
-	throw notYet("AppFile.openRead", name);
+	return AppFileStream(name, BroughtFiles.read("AppFile.openRead", name)[name] || 0);
 }
 
 MemoryRange<u8> readAppFile(string name) {
-	throw notYet("AppFile.readBytes", name);
+	return ask("AppFile.readBytes", name, BESIDE + name).body;
+}
+
+/// A file on the server, read in pieces.
+class AppFileStream extends ByteStream {
+	private const string name;
+	private const i64 length;
+	/// What has come last, and where that begins in the file.
+	private MemoryRange<u8> piece = MemoryRange.allocate<u8>(0);
+	private i64 start = 0;
+	private i64 place = 0;
+	private bool isOver = false;
+
+	AppFileStream(string name, i64 length) {
+		self.name = name;
+		self.length = length;
+	}
+
+	/// Reads up to `buffer.length` bytes and returns how many, or 0 at the end. It waits for the server if the piece is used up.
+	public override i64 read(MemoryRange<u8> buffer) {
+		if (self.isOver) {
+			throw StateError(f"the file {self.name} of the app is closed");
+		}
+		if (buffer.length == 0 || self.place >= self.length) {
+			return 0;
+		}
+		if (self.place >= self.start + self.piece.length) {
+			self.next();
+		}
+		i64 from = self.place - self.start;
+		i64 count = Math.min(buffer.length, self.piece.length - from);
+		buffer.subrange(0, count).copyFrom(self.piece.subrange(from, count));
+		self.place += count;
+		return count;
+	}
+
+	/// Gets the piece at `place`. A server that gives out no parts of a file gives all of it.
+	private void next() {
+		WebAnswer answer = ask("AppFile.openRead", self.name, BESIDE + self.name, f"bytes={self.place}-{Math.min(self.place + PIECE, self.length) - 1}");
+		self.start = answer.status == PART ? self.place : 0;
+		self.piece = answer.body;
+		if (self.place >= self.start + self.piece.length) {
+			throw PlatformError("AppFile.openRead", path = self.name, detail = f"the server's file ends at {self.place}, and its {LIST} says {self.length} bytes");
+		}
+	}
+
+	/// Throws, because an app can't change what it brings.
+	public override i64 write(const MemoryRange<u8> data) {
+		throw PlatformError("AppFile.openRead", path = self.name, kind = ErrorKind.Unsupported, detail = "a file that the app brings can only be read");
+	}
+
+	@realtime public override bool isClosed { get => self.isOver; }
+
+	@closes @noThrow public override void close() {
+		self.isOver = true;
+	}
 }
