@@ -162,7 +162,12 @@ class PlacedBox {
 			i32 givenHeight = Math.max(high, leastHeight);
 			f64 x = f64(left - (givenWidth - wide) / 2) + child.shift.x;
 			f64 y = f64(top - (givenHeight - high) / 2) + child.shift.y;
-			gtk_widget_allocate(child.widget, givenWidth, givenHeight, -1, gsk_transform_translate(graphene_point_t(f32(x), f32(y))));
+			if (x == Math.floor(x) && y == Math.floor(y)) {
+				gtk_widget_size_allocate(child.widget, GdkRectangle(i32(x), i32(y), givenWidth, givenHeight), -1);
+			} else {
+				// Between two points, while it moves on a display with more pixels than that. Only this needs an object.
+				gtk_widget_allocate(child.widget, givenWidth, givenHeight, -1, gsk_transform_translate(graphene_point_t(f32(x), f32(y))));
+			}
 		}
 	}
 
