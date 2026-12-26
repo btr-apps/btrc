@@ -1,0 +1,32 @@
+//! Moved from test_generic_classes.GenericClasses.
+
+import Library.Testing.Test;
+
+class Plain<T> {
+	public T value;
+
+	public Plain(T value) {
+		self.value = value;
+	}
+}
+
+class Slot<T> {
+	public T? value = null;
+}
+
+Plain<T> boxed<T>(T value) {
+	Plain<T> made = Plain(value);
+	return made;
+}
+
+@test void theTypeArgumentsAreInferredFromTheArgumentsOrFromTheTypeThatIsExpected() {
+	Test.prints(["5", "7", "4", "9"]);
+	i64 n = 5;
+	var box = Plain(n);
+	Console.print(box.value);
+	Plain<i64> other = Plain(7);
+	Console.print(other.value);
+	Slot<i32> slot = Slot();
+	Console.print(slot.value || 4);
+	Console.print(boxed(n).value + 4);
+}

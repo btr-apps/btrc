@@ -5,7 +5,7 @@ import Library.Core.Collections.Handle;
 import Library.Core.Reactive.State;
 import Library.Geometry.{PanZoom, Point, Rect};
 import Library.UI.ControlCatalog;
-import Library.UI.Tree.ControlHost;
+import Library.UI.Tree.{ControlHost, ViewportScroll};
 import Library.UI.Layout.LayoutAlign;
 import Library.UI.View.Axis;
 import Library.UI.View.View;
@@ -50,7 +50,7 @@ class ScrolledContent {
 	/// would show something outside of the content.
 	void zoom(ControlHost host, Point at, f64 factor) {
 		State<PanZoom>? camera = self.camera;
-		Rect? shown = host.layout.frame.rectOf(host.tree, self.view);
+		Rect? shown = host.layout.shownOf(host.tree, self.view);
 		if (camera == null || shown == null) {
 			return;
 		}
@@ -87,7 +87,7 @@ class ScrolledContent {
 
 	/// Shows the end of the content when the view or the content has another size, and nothing would be seen beyond it.
 	void keepInside(ControlHost host) {
-		Rect? shown = host.layout.frame.rectOf(host.tree, self.view);
+		Rect? shown = host.layout.shownOf(host.tree, self.view);
 		Rect? content = host.layout.frame.rectOf(host.tree, self.held);
 		if (self.camera != null || shown == null || content == null) {
 			return;
@@ -115,9 +115,10 @@ View scrollView(View content, Axis axis, State<PanZoom>? camera = null, Size ful
 		host.tree.setLocalPosition(node, 0.0, 0.0);
 		placeOnResize(host, node, place);
 	});
-	View view = View(ControlKind.Viewport, [holder]).grow().with((host, node) => {
+	View view = View(ControlKind.Viewport, [holder]).fill().with((host, node) => {
 		scrolled.view = node;
 		host.tree.setViewportMode(node, scrollMode(axis));
+		leaveBars(host.tree, node);
 		host.tree.setAlign(node, LayoutAlign.Stretch);
 		placeOnResize(host, node, place);
 		host.placeOnScroll(node, (live, moved) => {

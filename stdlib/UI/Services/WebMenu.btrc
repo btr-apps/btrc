@@ -139,7 +139,7 @@ class WebMenu implements IMenuPeer {
 				continue;
 			}
 			var (canRun, isOn) = self.stateNow(row.name);
-			Element button = makeBox("button", isOn ? "on" : "", isOn ? "menuitemcheckbox" : "menuitem");
+			Element button = makeBox("button", isOn ? "on" : row.isDestructive ? "danger" : "", isOn ? "menuitemcheckbox" : "menuitem");
 			if (isOn) {
 				Element_setAttribute(button, "aria-checked", "true");
 			}

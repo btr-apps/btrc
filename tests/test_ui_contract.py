@@ -278,6 +278,7 @@ class Told implements IUIBackend {
 	public FormLook formLook { get => desktopFormLook(); }
 	public ViewLook viewLook { get => ViewLook(); }
 	public bool reducesMotion { get => false; }
+	public bool hasHighContrast { get => false; }
 	public void useTheme(Theme? _theme) {}
 	public void resizeSurface(f64 _width, f64 _height) {}
 	public void setBackingScale(f64 _scale) {}
@@ -387,6 +388,207 @@ void showCorners() {
 }
 """
 
+# A size that follows a state, with the room around a label and without, and what stands behind the views.
+SIZES = """import Library.Core.Math;
+import Library.Core.Reactive.State;
+import Library.Geometry.Rect;
+import Library.UI.Tree.Session;
+import Library.UI.View.{UI, View};
+
+void main() {
+	State<f64> width = State(0.0);
+	State<bool> isHigh = State(false);
+	View bar = UI.label("a text").width(width.value).height(isHigh.value ? 40.0 : 20.0);
+	View padded = UI.label("b").pad(4.0).size(width.value + 10.0, 30.0);
+	View behind = UI.label("behind");
+	UISession session = UISession.headless(600, 200, 120.0);
+	try {
+		UI.window("Sizes", 600, 200).body(UI.column([UI.row([bar, padded, behind], gap = 5.0)])).mount(session.host);
+		Vector<f64> widths = [0.0, 200.0, 50.0, 0.0];
+		for next in widths {
+			width.value = next;
+			isHigh.value = next == 50.0;
+			session.sync();
+			Vector<string> places = [];
+			for each in [bar, padded, behind] {
+				Rect at = session.host.layout.frame.rectOf(session.tree, each.handle) || Rect();
+				places.push(f"{Math.round(at.x)} {Math.round(at.width)} by {Math.round(at.height)}");
+			}
+			Console.print(string.join(places, ", "));
+		}
+	} finally { session.close(); }
+}
+"""
+
+# A backend whose scroll bars take room, until its person chooses ones that lie over the content.
+BARS = RENEWED[:RENEWED.index("void main()")].replace("ViewLook viewLook { get => ViewLook(); }", """ViewLook viewLook { get; private set; } = ViewLook(barRoom = 15.0);
+	public void lieOver() { self.viewLook = ViewLook(); }""").replace("import Library.UI.Layout.{", "import Library.UI.Items.ItemLayout;\nimport Library.UI.Layout.{").replace("View.{UI, View, Window};", "View.{Axis, UI, View, Window};") + """
+string barsOf(UISession session, View view) {
+	var (isDown, isAcross) = session.tree.barsOf(view.handle);
+	return (isDown ? "|" : "") + (isAcross ? "_" : "") + (isDown || isAcross ? "" : "none");
+}
+
+f64 widthOf(UISession session, View view) {
+	Rect? place = session.host.layout.frame.rectOf(session.tree, view.handle);
+	return place == null ? -1.0 : place.width;
+}
+
+/// The bars of a scroll view with this content in a window that is 200 points wide and high, and how wide the content is.
+void show(string name, View content, Axis axis = Axis.Vertical) {
+	Told backend = Told();
+	UISession session = UISession.withBackend(backend, 200.0, 200.0, 60.0);
+	try {
+		View view = UI.scroll(content, axis);
+		UI.window("Bars", 200.0, 200.0).body(view).mount(session.host);
+		session.sync();
+		string before = f"{barsOf(session, view)} {widthOf(session, content)}";
+		backend.lieOver();
+		session.measureAgain();
+		session.sync();
+		Console.print(f"{name}: {before}, over it {barsOf(session, view)} {widthOf(session, content)}");
+	} finally { session.close(); }
+}
+
+View listOf(i64 count, ItemLayout layout) {
+	StateList<string> songs = StateList<string>();
+	for (i64 i = 0; i < count; i += 1) {
+		songs.add(f"Song {i}");
+	}
+	return UI.items<string>(songs, (song) => UI.label(song.value), layout);
+}
+
+void showList(string name, View list) {
+	Told backend = Told();
+	UISession session = UISession.withBackend(backend, 200.0, 200.0, 60.0);
+	try {
+		UI.window("Bars", 200.0, 200.0).body(list).mount(session.host);
+		session.sync();
+		Rect? first = session.host.layout.frame.rectOf(session.tree, session.tree.firstChildOf(list.handle));
+		string cell = first == null ? "none" : f"{first.width} by {first.height}";
+		session.dispatchEvent(UISyntheticEvent.Scroll(list.handle, 100000.0, 100000.0));
+		session.sync();
+		Console.print(f"{name}: {barsOf(session, list)}, a cell {cell}, scrolled to {session.tree.viewportScrollXOf(list.handle)} {session.tree.viewportScrollYOf(list.handle)}");
+	} finally { session.close(); }
+}
+
+/// In windows of each height, first higher and higher and then lower again, how often the bar comes and goes.
+void resize() {
+	Told backend = Told();
+	UISession session = UISession.withBackend(backend, 200.0, 40.0, 60.0);
+	try {
+		View text = UI.label("a text that is so long that it has to be broken into some more lines than it has in a view that is wider");
+		View view = UI.scroll(text);
+		UI.window("Bars", 200.0, 40.0).body(view).mount(session.host);
+		session.sync();
+		Vector<string> bars = [];
+		i64 changes = 0;
+		i64 cutOff = 0;
+		i64 others = 0;
+		for (i64 step = 0; step <= 320; step += 1) {
+			f64 height = step <= 160 ? 40.0 + f64(step) : 40.0 + f64(320 - step);
+			session.dispatchEvent(UISyntheticEvent.Resize(200.0, height));
+			session.sync();
+			string now = barsOf(session, view);
+			Rect place = session.host.layout.frame.rectOf(session.tree, text.handle) || Rect();
+			cutOff += now == "none" && place.height > height + 0.5 ? 1 : 0;
+			if (step > 0 && now != bars[bars.length - 1]) {
+				changes += 1;
+			}
+			if (step > 160 && now != bars[320 - step]) {
+				others += 1;
+			}
+			bars.push(now);
+		}
+		Console.print(f"higher and lower: {changes} changes, {others} heights with another bar than before, {cutOff} cut off, {bars[0]} and {bars[160]}");
+	} finally { session.close(); }
+}
+
+void main() {
+	Vector<View> many = [];
+	for (i64 i = 0; i < 40; i += 1) {
+		many.push(UI.label(f"line {i}").height(20.0));
+	}
+	show("a long content", UI.column(many));
+	show("a short content", UI.column([UI.label("one").height(20.0)]));
+	show("a wide content", UI.label("wide").size(500.0, 20.0), Axis.Horizontal);
+	show("as large as the view", UI.label("whole").size(200.0, 200.0), Axis.Both);
+	show("a bit higher", UI.label("higher").size(200.0, 210.0), Axis.Both);
+	show("narrower and higher", UI.label("higher").size(150.0, 210.0), Axis.Both);
+	showList("many rows", listOf(1000, ItemLayout.Rows(20.0)));
+	showList("few rows", listOf(10, ItemLayout.Rows(20.0)));
+	showList("one more", listOf(11, ItemLayout.Rows(20.0)));
+	showList("beside each other", listOf(30, ItemLayout.Strip(50.0)));
+	showList("a grid", listOf(30, ItemLayout.Grid(37.0)));
+	resize();
+}
+"""
+
+# Lists on systems whose selected row goes from side to side, or stays away from them.
+FILLED = """import Library.Core.Reactive.StateList;
+import Library.UI.Layout.LayoutAlign;
+import Library.UI.Tree.Session;
+import Library.UI.View.{UI, View};
+
+void main() {
+	StateList<string> songs = StateList<string>(["So What", "Blue in Green"]);
+	Vector<View> views = [UI.items<string>(songs, (song) => UI.label(song.value)), UI.scroll(UI.label("Notes")), UI.scroll(UI.label("Low")).height(40.0),
+		UI.scroll(UI.label("End")).height(30.0).align(LayoutAlign.End)];
+	UISession session = UISession.headless(430, 100, 60.0);
+	try {
+		UI.window("Music", 430, 100).body(UI.row(views, gap = 10.0)).mount(session.host);
+		session.sync();
+		for view in views { Console.print(f"{session.inspectNode(view.handle).frame}"); }
+	} finally { session.close(); }
+}
+"""
+
+MARGINS = RENEWED[:RENEWED.index("void main()")].replace("ViewLook viewLook { get => ViewLook(); }", """ViewLook viewLook { get; private set; } = ViewLook();
+	public void lookLike(ViewLook look) { self.viewLook = look; }""").replace("import Library.Core.Reactive.{State, StateList};", "import Library.Core.Reactive.{Selection, State, StateList};").replace(
+    "import Library.UI.Layout.{", "import Library.UI.Items.ItemLayout;\nimport Library.UI.Layout.{") + """
+string placeOf(UISession session, Handle<View> node) {
+	Rect place = session.host.layout.frame.rectOf(session.tree, node) || Rect();
+	return f"{place.x} to {place.right}";
+}
+
+/// Where the first row of a list is that is 200 points wide, and where what it shows is.
+void show(string name, ViewLook look, ItemLayout layout, f64? margin, @ui Function<View()> cell) {
+	Told backend = Told();
+	backend.lookLike(look);
+	UISession session = UISession.withBackend(backend, 200.0, 200.0, 60.0);
+	try {
+		StateList<i64> numbers = StateList<i64>([1, 2, 3]);
+		View list = UI.items<i64>(numbers, (_number) => cell(), layout, Selection(), margin = margin);
+		UI.window("Margins", 200.0, 200.0).body(list).mount(session.host);
+		session.sync();
+		Handle<View> row = session.tree.firstChildOf(list.handle);
+		Handle<View> inside = session.tree.firstChildOf(row);
+		string before = f"{placeOf(session, row)}, {inside.isNone ? "nothing in it" : placeOf(session, inside)}";
+		// The system says another number while the app runs.
+		backend.lookLike(ViewLook(rowMargin = 30.0));
+		session.measureAgain();
+		session.sync();
+		row = session.tree.firstChildOf(list.handle);
+		inside = session.tree.firstChildOf(row);
+		Console.print(f"{name}: {before}; then {placeOf(session, row)}, {inside.isNone ? "nothing in it" : placeOf(session, inside)}");
+	} finally { session.close(); }
+}
+
+void main() {
+	ViewLook phone = ViewLook(rowMargin = 16.0);
+	ViewLook mac = ViewLook(rowMargin = 16.0, selectionMargin = 10.0);
+	@ui Function<View()> text = () => UI.label("text").grow();
+	@ui Function<View()> padded = () => UI.row([UI.label("text").grow()]).pad(8.0);
+	@ui Function<View()> further = () => UI.row([UI.label("text").grow()]).pad(24.0);
+	show("a text on a phone", phone, ItemLayout.SystemRows, null, text);
+	show("a text on a Mac", mac, ItemLayout.Rows(24.0), null, text);
+	show("a row", mac, ItemLayout.Rows(60.0), null, padded);
+	show("a row with more room", mac, ItemLayout.FittedRows(60.0), null, further);
+	show("none", mac, ItemLayout.Rows(24.0), 0.0, text);
+	show("less than the selection", mac, ItemLayout.Rows(24.0), 4.0, text);
+	show("a grid", mac, ItemLayout.Grid(90.0), null, text);
+}
+"""
+
 WINDOWS = WINDOWS.replace("TOLD", RENEWED[RENEWED.index("class Told"):RENEWED.index("void main()")])
 
 
@@ -405,6 +607,12 @@ class Contract(test_stdlib_ui.UiProgram):
             "work ends: revision 4, journal 4, working 0, isRunning false, result 7",
             "one is selected, and one more there: selection 1, isSelected true, list 3, filtered 2",
             "another display and theme: refreshHz 120, scale 2, theme light"])
+
+    def test_a_size_follows_a_state_and_moves_what_stands_behind(self):
+        """0 is no width at all, and not the width of the content."""
+        self.assertEqual(self._run_ui_prog(SIZES), [
+            "0 0 by 20, 5 10 by 30, 20 49 by 18", "0 200 by 20, 205 210 by 30, 420 49 by 18", "0 50 by 40, 55 60 by 30, 120 49 by 18",
+            "0 0 by 20, 5 10 by 30, 20 49 by 18"])
 
     def test_keys_that_the_system_keeps_and_an_app_that_its_package_knows(self):
         """A command whose keys the system keeps has none. The package and `UI.run` have to say the same of more windows."""
@@ -437,6 +645,31 @@ class Contract(test_stdlib_ui.UiProgram):
             "tool 16 4 33 20, padded 0 28 800 66, own 0 100 800 25, sheet 300 164 200 300 false", "open false",
             "window 0, dimming 0, dialog 30, list 0, row 4, column 0, button 6",
             "a button with IconKind.Play, then IconKind.Pause, Play"])
+
+    def test_the_rows_of_a_list_keep_off_its_sides(self):
+        """The system says how far, or the app. What a cell leaves itself counts too, and a grid goes up to the sides."""
+        self.assertEqual(self._run_ui_prog(MARGINS), [
+            "a text on a phone: 0 to 200, 16 to 184; then 0 to 200, 30 to 170", "a text on a Mac: 10 to 190, 16 to 184; then 0 to 200, 30 to 170",
+            "a row: 10 to 190, 24 to 176; then 0 to 200, 38 to 162", "a row with more room: 10 to 190, 40 to 160; then 0 to 200, 54 to 146",
+            "none: 0 to 200, nothing in it; then 0 to 200, nothing in it", "less than the selection: 4 to 196, 4 to 196; then 0 to 200, 4 to 196",
+            "a grid: 0 to 100, nothing in it; then 0 to 100, nothing in it"])
+
+    def test_a_list_and_a_scrolled_view_fill_the_height_of_a_row(self):
+        """They have no height of their own, so in the middle of the row nobody would see them. What the app says counts."""
+        self.assertEqual(self._run_ui_prog(FILLED), [
+            "Rect(0, 0, 100, 100)", "Rect(110, 0, 100, 100)", "Rect(220, 30, 100, 40)", "Rect(330, 70, 100, 30)"])
+
+    def test_the_room_of_a_scroll_bar(self):
+        """Bars that take room get it from the content, and only where there is something to scroll. A text that is longer beside its bar
+        keeps the bar, so the same size of the view always has the same one."""
+        self.assertEqual(self._run_ui_prog(BARS), [
+            "a long content: | 185, over it none 200", "a short content: none 200, over it none 200",
+            "a wide content: _ 500, over it none 500", "as large as the view: none 200, over it none 200",
+            "a bit higher: |_ 200, over it none 200", "narrower and higher: | 185, over it none 200",
+            "many rows: |, a cell 185 by 20, scrolled to 0 19800", "few rows: none, a cell 200 by 20, scrolled to 0 0",
+            "one more: |, a cell 185 by 20, scrolled to 0 20", "beside each other: _, a cell 50 by 185, scrolled to 1300 0",
+            "a grid: |, a cell 37 by 37, scrolled to 0 22",
+            "higher and lower: 2 changes, 0 heights with another bar than before, 0 cut off, | and none"])
 
     def test_a_circle_in_an_icon_is_whole(self):
         """One arc of a path is at most a half here, so a part that begins with an arc has as many as it takes to come back to its start."""

@@ -1,0 +1,51 @@
+//! Moved from test_errors.Errors.
+
+import LanguageTests.Errors.TryCastAsOptional.Other;
+import Library.Testing.Test;
+
+interface INamed { string name(); }
+
+class Animal implements INamed {
+	public string title;
+	public Animal(string title) { self.title = title; }
+	public string name() { return self.title; }
+}
+
+class Dog extends Animal implements ITagged {
+	public Dog(string title) { super(title); }
+	public i64 tag() { return 7; }
+}
+
+class Cat extends Animal {
+	public Cat(string title) { super(title); }
+}
+
+class Box<T> {
+	public T item;
+	public Box(T item) { self.item = item; }
+}
+
+@test void tryCastAsOptional() {
+	Test.prints(["rex", "false", "7", "true", "true", "false", "99", "9", "-9"]);
+	Animal a = Dog("rex");
+	Dog? d = a as Dog?;
+	if (d != null) { Console.print(d.name()); }
+	Cat? c = a as Cat?;
+	Console.print(c != null);
+	INamed named = a;
+	ITagged? tagged = named as ITagged?;
+	if (tagged != null) { Console.print(tagged.tag()); }
+	Animal? opt = a;
+	Console.print((opt as Dog?) != null);
+	Animal? empty = null;
+	Console.print((empty as Dog?) == null);
+	Console.print((empty as Dog?) != null);
+	Box<i64> b = Box(99);
+	Box<i64>? b2 = b as Box<i64>?;
+	if (b2 != null) { Console.print(b2.item); }
+	{
+		ITagged w = Widget(9);
+		Widget? w2 = w as Widget?;
+		if (w2 != null) { Console.print(w2.n); }
+	}
+}

@@ -1,0 +1,8 @@
+//! Moved from test_enums.Enums.
+
+enum A { ToB(B b), EndA } // 6: error E0134: 'A' contains itself by value
+
+enum B { ToA(A a), EndB } // 6: error E0134: 'B' contains itself by value
+
+void mutualValueCyclesAreRejected1() {
+}

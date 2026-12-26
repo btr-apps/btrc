@@ -1,0 +1,21 @@
+//! Moved from test_arguments.Arguments.
+
+i64 bad(i64 a, i64 b = a) { // 24: error E0101: a default value can't use 'a'
+	return a + b;
+}
+
+void namedAndDefaultArgumentMisusesAreReported3() {
+	Console.print(true);
+}
+
+class A {
+	public i64 clamp(i64 x = 0) { return x; }
+}
+
+class B extends A {
+	public override i64 clamp(i64 x = 1) { return x; } // 22: error E0103: 'clamp' can't declare default values when overriding
+}
+
+void namedAndDefaultArgumentMisusesAreReported4() {
+	Console.print(true);
+}

@@ -1,0 +1,7 @@
+//! Moved from test_enums.Enums.
+
+enum Empty { } // 1: error E0122: 'Empty' needs at least one variant
+
+/// Empty enum.
+void enumErrors1() {
+}

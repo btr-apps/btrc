@@ -54,6 +54,14 @@ View answerButton(string label, Ink background, Ink ink, @ui Function<void()> ch
 	});
 }
 
+/// The buttons of a question, beside each other and equally wide. Where one of them has no room for its title they stand above each other,
+/// with the last one on top, as in the system's own questions.
+View answers(Vector<View> buttons) {
+	return UI.row(buttons).with((host, node) => {
+		host.tree.setStacks(node, true);
+	});
+}
+
 /// Asks in a dialog over the window whether `command` should run, and returns the dialog's node. The button with the command's
 /// label calls `run`. Both buttons take the dialog away.
 Handle<View> askBefore(ControlHost host, Command command, @ui Function<void()> run) {
@@ -86,11 +94,15 @@ Handle<View> tellFailure(ControlHost host, Command command, string error) {
 
 /// Shows a dialog with a title, a text and buttons over all that the window has.
 Handle<View> overWindow(ControlHost host, string title, string text, Vector<View> buttons, @ui Function<void()> leave) {
-	Vector<View> parts = [UI.label(title).font(Font.Title)];
+	Vector<View> parts = [UI.label(title).with((_live, node) => {
+		host.bind(node, (live) => {
+			live.tree.setFont(node, TextFont.of(live.look.view.questionFont));
+		});
+	})];
 	if (!text.isEmpty) {
 		parts.push(UI.label(text).color(Ink.TextSecondary));
 	}
-	parts.push(UI.row(buttons));
+	parts.push(answers(buttons));
 	return dialogView(UI.column(parts).width(QUESTION_WIDTH), leave).with((_host, node) => {
 		host.tree.setZIndex(node, QUESTION_LEVEL);
 	}).mount(host, host.root);

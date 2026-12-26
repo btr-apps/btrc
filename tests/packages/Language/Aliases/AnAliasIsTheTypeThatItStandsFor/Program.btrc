@@ -1,0 +1,30 @@
+//! Moved from test_alias.Aliases.
+
+import LanguageTests.Aliases.AnAliasIsTheTypeThatItStandsFor.Kinds;
+import Library.Testing.Test;
+
+class Leaf extends Root {
+	public Leaf(i64 n) {
+		super(n);
+	}
+}
+
+i64 run(Work work, i64 n) {
+	return work(n);
+}
+
+@test void anAliasIsTheTypeThatItStandsFor() {
+	Test.prints(["true", "3", "5", "5", "2", "11", "Pair<i64>"]);
+	Shade shade = Color.Green;
+	Console.print(shade == Shade.Green);
+	Row row = [1.0, 2.0, 3.0, 4.0];
+	Console.print(row[2]);
+	Console.print(run((n) => n + 1, 4));
+	Wholes pairs = [Whole(1, 2), Pair(3, 4)];
+	Console.print(pairs[0].second + pairs[1].first);
+	Vector<Pair<i64>> same = pairs;
+	Console.print(same.length);
+	Root root = Leaf(5);
+	Console.print(root.n + Root(6).n);
+	Console.print(Whole.name);
+}

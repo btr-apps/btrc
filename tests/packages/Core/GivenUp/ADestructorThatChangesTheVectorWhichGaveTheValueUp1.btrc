@@ -1,0 +1,70 @@
+//! Moved from test_core_containers.GivenUp.
+
+import Library.Testing.Test;
+
+class Item {
+	public i64 id;
+	Function<void(i64)>? end;
+	public Item? other = null;
+	public static i64 failed = 0;
+	public Item(i64 id, Function<void(i64)>? end = null) {
+		self.id = id;
+		self.end = end;
+	}
+	public ~Item() {
+		try {
+			Function<void(i64)>? end = self.end;
+			if (end != null) {
+				end(self.id);
+			}
+		} catch (IError error) {
+			Item.failed += 1;
+		}
+	}
+}
+
+string ids(IIterable<Item> items) {
+	StringBuilder out = StringBuilder();
+	for item in items {
+		out.append(f"{item.id} ");
+	}
+	return out.toString();
+}
+
+i64 idOf(Item? item) {
+	return item == null ? 0 : item.id;
+}
+
+class Round { public i64 ended = 0; public i64 seen = 0; public string left = ""; }
+
+Round play() {
+	Round round = Round();
+	Vector<Item> list = [];
+	Function<void(i64)> end = (id) => {
+		round.ended += 1;
+		if (round.ended > 1) { return; }
+		// The first one that ends takes two more out, and each has its own number and finds a vector without a gap.
+		round.seen = list.length;
+		list.pop();
+		list.pop();
+		for item in list { if (item.id < 1 || item.id > 4) { round.seen = -1; } }
+	};
+	for (i64 id = 1; id <= 4; id += 1) { list.push(Item(id, end)); }
+	list.pop();
+	round.left = ids(list);
+	list.clear();
+	return round;
+}
+
+void run() {
+	Round round = play();
+	// Three items end in the calls, and the last one when the list is cleared.
+	i64 wrong = round.ended == 4 && round.seen == 3 ? 0 : 1;
+	Console.print(f"wrong {wrong}, left {round.left}");
+}
+
+@test void aDestructorThatChangesTheVectorWhichGaveTheValueUp1() {
+	Test.prints(["wrong 0, left 1 ", "errors in destructors: 0"]);
+	run();
+	Console.print(f"errors in destructors: {Item.failed}");
+}

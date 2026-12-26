@@ -1,0 +1,251 @@
+//! WebSocketFrames: the frames of a web socket (RFC 6455, 5), and the messages that they are made of.
+
+import Library.Core.Bytes.{ByteQueue, Bytes};
+import Library.Core.Text.UTF8;
+import Library.Crypto.SystemRandom;
+
+const u8 WS_CONTINUATION = 0;
+const u8 WS_TEXT = 1;
+const u8 WS_BINARY = 2;
+const u8 WS_CLOSE = 8;
+const u8 WS_PING = 9;
+const u8 WS_PONG = 10;
+/// The first byte of a frame has a bit for the end of its message and three that stay 0, and the second one says whether it's masked.
+const u8 WS_FINAL = 0x80;
+const u8 WS_RESERVED = 0x70;
+const u8 WS_MASKED = 0x80;
+const i64 WS_LENGTH_IN_TWO = 126;
+const i64 WS_LENGTH_IN_EIGHT = 127;
+/// The most bytes that a header has, and that the payload of a frame like ping or close has.
+const i64 WS_MAX_HEADER_BYTES = 14;
+const i64 WS_MAX_CONTROL_BYTES = 125;
+
+const i32 WS_CLOSE_NORMAL = 1000;
+const i32 WS_CLOSE_GOING_AWAY = 1001;
+const i32 WS_CLOSE_PROTOCOL = 1002;
+const i32 WS_CLOSE_NO_CODE = 1005;
+const i32 WS_CLOSE_LOST = 1006;
+const i32 WS_CLOSE_NOT_TEXT = 1007;
+const i32 WS_CLOSE_TOO_LARGE = 1009;
+const i32 WS_CLOSE_INTERNAL = 1011;
+
+/// What the other side did wrong, with the code that a close frame tells it.
+class WebSocketError extends Error {
+	const i32 code;
+
+	WebSocketError(i32 code, string text) {
+		super(text);
+		self.code = code;
+	}
+}
+
+/// Writes the header of a frame with all of a message to the start of `into`, and returns how long it is. A client's frame has a `mask`.
+@send i64 writeWebSocketHeader(MemoryRange<u8> into, u8 kind, i64 length, const MemoryRange<u8>? mask) {
+	into[0] = WS_FINAL | kind;
+	u8 masked = mask == null ? 0 : WS_MASKED;
+	i64 used = 2;
+	if (length < WS_LENGTH_IN_TWO) {
+		into[1] = masked | u8(length);
+	} else if (length <= 0xFFFF) {
+		into[1] = masked | u8(WS_LENGTH_IN_TWO);
+		into[2] = u8(length >> 8);
+		into[3] = u8(length & 0xFF);
+		used = 4;
+	} else {
+		into[1] = masked | u8(WS_LENGTH_IN_EIGHT);
+		for (i64 i = 0; i < 8; i += 1) {
+			into[2 + i] = u8((length >> (56 - 8 * i)) & 0xFF);
+		}
+		used = 10;
+	}
+	if (mask != null) {
+		into.copyRange(used, mask, 0, 4);
+		used += 4;
+	}
+	return used;
+}
+
+/// Masks `bytes`, or takes the mask away: byte `i` with byte `(at + i) % 4` of the mask, whose first byte is the lowest of `mask`.
+@send void maskWebSocketBytes(MemoryRange<u8> bytes, u32 mask, i64 at) {
+	for (i64 i = 0; i < bytes.length; i += 1) {
+		bytes[i] = bytes[i] ^ u8((mask >> u32(((at + i) & 3) * 8)) & 0xFF);
+	}
+}
+
+/// What has come in full.
+struct WebSocketEvent {
+	/// `WS_TEXT` or `WS_BINARY` for a message, otherwise `WS_CLOSE`, `WS_PING` or `WS_PONG`.
+	const u8 kind;
+	/// It holds until the next read from the queue that it came from.
+	const MemoryRange<u8> bytes;
+}
+
+/// Puts the frames that come in together to messages. It checks what RFC 6455 has as an error, and never keeps more than one message.
+class WebSocketReader {
+	private const bool isServer;
+	private const i64 maxMessageBytes;
+	/// The parts of a message that came in more than one frame, or whose frame is too long to wait for it in one piece.
+	private ByteQueue parts;
+	/// The kind of the message whose parts these are, or 0.
+	private u8 kind = 0;
+	/// What is left of a frame of which only the start has come, how much of it came, and its mask.
+	private i64 left = 0;
+	private i64 taken = 0;
+	private u32 mask = 0;
+	private bool isFinal = false;
+
+	/// A server takes only masked frames, and a client only those that aren't.
+	WebSocketReader(bool isServer, i64 maxMessageBytes) {
+		self.isServer = isServer;
+		self.maxMessageBytes = maxMessageBytes;
+		self.parts = ByteQueue(0, limit = maxMessageBytes);
+	}
+
+	/// The next message or control frame in `input`, or null if none is there in full. A long message is taken bit by bit.
+	WebSocketEvent? next(ByteQueue input) {
+		while (true) {
+			if (self.left > 0) {
+				i64 count = Math.min(self.left, input.length);
+				if (count == 0) {
+					return null;
+				}
+				self.takePart(input.take(count));
+				if (self.left > 0) {
+					return null;
+				}
+				if (self.isFinal) {
+					return self.whole();
+				}
+				continue;
+			}
+			i64? headerLength = self.headerLength(input);
+			if (headerLength == null) {
+				return null;
+			}
+			MemoryRange<u8> header = input.waiting(headerLength);
+			u8 first = header[0];
+			u8 code = first & 0x0F;
+			bool isFinal = (first & WS_FINAL) != 0;
+			i64 length = WebSocketReader.payloadLength(header);
+			u32 mask = 0;
+			if (self.isServer) {
+				for (i64 i = 0; i < 4; i += 1) {
+					mask |= u32(header[headerLength - 4 + i]) << u32(8 * i);
+				}
+			}
+			if (code >= WS_CLOSE) {
+				if (code > WS_PONG || !isFinal || length > WS_MAX_CONTROL_BYTES) {
+					throw WebSocketError(WS_CLOSE_PROTOCOL, "a wrong control frame");
+				}
+				if (input.length < headerLength + length) {
+					return null;
+				}
+				input.drop(headerLength);
+				MemoryRange<u8> payload = input.take(length);
+				maskWebSocketBytes(payload, mask, 0);
+				return WebSocketEvent(code, payload);
+			}
+			if (code > WS_BINARY || (code == WS_CONTINUATION) != (self.kind != 0)) {
+				throw WebSocketError(WS_CLOSE_PROTOCOL, "a frame that doesn't belong here");
+			}
+			if (length > self.maxMessageBytes - self.parts.length) {
+				throw WebSocketError(WS_CLOSE_TOO_LARGE, f"a message of more than {self.maxMessageBytes} bytes");
+			}
+			if (isFinal && self.kind == 0 && input.length >= headerLength + length) {
+				// The usual case: all of a message in one piece, which needs no copy.
+				input.drop(headerLength);
+				MemoryRange<u8> payload = input.take(length);
+				maskWebSocketBytes(payload, mask, 0);
+				return WebSocketReader.checked(code, payload);
+			}
+			input.drop(headerLength);
+			if (code != WS_CONTINUATION) {
+				self.kind = code;
+			}
+			self.isFinal = isFinal;
+			self.left = length;
+			self.taken = 0;
+			self.mask = mask;
+			if (length == 0 && isFinal) {
+				return self.whole();
+			}
+		}
+		return null;
+	}
+
+	private void takePart(MemoryRange<u8> part) {
+		maskWebSocketBytes(part, self.mask, self.taken);
+		self.parts.push(part);
+		self.taken += part.length;
+		self.left -= part.length;
+	}
+
+	private WebSocketEvent whole() {
+		u8 kind = self.kind;
+		self.kind = 0;
+		return WebSocketReader.checked(kind, self.parts.take(self.parts.length));
+	}
+
+	private static WebSocketEvent checked(u8 kind, MemoryRange<u8> bytes) {
+		if (kind == WS_TEXT && !UTF8.isValid(bytes)) {
+			throw WebSocketError(WS_CLOSE_NOT_TEXT, "a text message that isn't UTF-8");
+		}
+		return WebSocketEvent(kind, bytes);
+	}
+
+	/// How long the header of the next frame is, or null if it hasn't come in full.
+	private i64? headerLength(ByteQueue input) {
+		if (input.length < 2) {
+			return null;
+		}
+		MemoryRange<u8> start = input.waiting(2);
+		if ((start[0] & WS_RESERVED) != 0) {
+			throw WebSocketError(WS_CLOSE_PROTOCOL, "a frame with bits that mean nothing here");
+		}
+		if (((start[1] & WS_MASKED) != 0) != self.isServer) {
+			throw WebSocketError(WS_CLOSE_PROTOCOL, self.isServer ? "a frame of a client without a mask" : "a frame of a server with a mask");
+		}
+		i64 length = i64(start[1] & ~WS_MASKED);
+		i64 bytes = 2 + (length == WS_LENGTH_IN_TWO ? 2 : length == WS_LENGTH_IN_EIGHT ? 8 : 0) + (self.isServer ? 4 : 0);
+		return input.length < bytes ? null : bytes;
+	}
+
+	private static i64 payloadLength(const MemoryRange<u8> header) {
+		i64 length = i64(header[1] & ~WS_MASKED);
+		if (length < WS_LENGTH_IN_TWO) {
+			return length;
+		}
+		i64 count = length == WS_LENGTH_IN_TWO ? 2 : 8;
+		length = 0;
+		for (i64 i = 0; i < count; i += 1) {
+			if (length > I64_MAX >> 8) {
+				throw WebSocketError(WS_CLOSE_PROTOCOL, "a frame with an impossible length");
+			}
+			length = (length << 8) | i64(header[2 + i]);
+		}
+		if (length < (count == 2 ? WS_LENGTH_IN_TWO : 0x10000)) {
+			throw WebSocketError(WS_CLOSE_PROTOCOL, "a length that isn't written as short as it could be");
+		}
+		return length;
+	}
+
+	/// The code and the reason in a close frame.
+	static (i32, string) closeReason(const MemoryRange<u8> payload) {
+		if (payload.isEmpty) {
+			return (WS_CLOSE_NO_CODE, "");
+		}
+		if (payload.length == 1) {
+			throw WebSocketError(WS_CLOSE_PROTOCOL, "a close frame with half a code");
+		}
+		i32 code = i32(Bytes.readU16BE(payload, 0));
+		bool isKnown = code >= 1000 && code <= 1014 && code != 1004 && code != WS_CLOSE_NO_CODE && code != WS_CLOSE_LOST;
+		if (!isKnown && (code < 3000 || code > 4999)) {
+			throw WebSocketError(WS_CLOSE_PROTOCOL, f"a close frame with the code {code}");
+		}
+		const MemoryRange<u8> reason = payload.sliceFrom(2);
+		if (!UTF8.isValid(reason)) {
+			throw WebSocketError(WS_CLOSE_NOT_TEXT, "a close frame whose reason isn't UTF-8");
+		}
+		return (code, UTF8.decodeLossy(reason));
+	}
+}

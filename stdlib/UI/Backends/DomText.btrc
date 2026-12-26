@@ -190,7 +190,9 @@ class DomTextMeasurer implements ITextMeasurer {
 			}
 		}
 		for copy in copies {
-			self.sizes[copy.name] = Size(f64(HTMLElement_offsetWidth(copy.element)), f64(HTMLElement_offsetHeight(copy.element)));
+			// The browser cuts a text that lacks half a pixel, so a width is rounded up.
+			f64 width = Math.ceil(DOMRect_width(Element_getBoundingClientRect(copy.element)));
+			self.sizes[copy.name] = Size(width, f64(HTMLElement_offsetHeight(copy.element)));
 		}
 		for copy in copies {
 			Element_remove(copy.element);

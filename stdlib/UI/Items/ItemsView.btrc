@@ -7,8 +7,9 @@ import Library.Image.Color;
 import Library.UI.ControlCatalog;
 import Library.UI.Input.{HeldKeys, Keymap};
 import Library.UI.Items.{Item, ItemLayout, ScrollPosition, ShownItem};
+import Library.UI.Layout.ViewLook;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{ControlHost, LookParts};
+import Library.UI.Tree.{ControlHost, LookParts, ViewportScroll};
 import Library.UI.View.View;
 import Library.UI.Virtual.{ViewportMode, VirtualIndex};
 
@@ -48,7 +49,8 @@ class ItemsView<T> {
 	@ui Function<View(Item<T>)> cell;
 	@ui Function<ItemLayout()> layout;
 	Selection? selection;
-	f64 gap;
+	f64 askedGap;
+	f64? askedMargin;
 	@ui Function<bool()> followsEnd;
 	Handle<View> node = Handle();
 	State<Size> size = State(Size());
@@ -73,6 +75,16 @@ class ItemsView<T> {
 	private i64 measurement = 0;
 	/// How high the system makes a row that a person presses.
 	private f64 rowHeight = 0.0;
+	/// How many pixels a point has, and the room between two lines in whole pixels.
+	private f64 scale = 1.0;
+	private f64 gap = 0.0;
+	/// How far a row stays from the sides of the list, and how far what it shows stays from its own sides.
+	private f64 outside = 0.0;
+	private f64 inside = 0.0;
+	private bool hasRows = false;
+	/// How much room the system's scroll bar takes beside the items, and whether it's there, since there are more than the view shows.
+	private f64 barRoom = 0.0;
+	private bool hasBar = false;
 	/// Another number whenever the items get new places without a change of a list or of the size.
 	private State<i64> moved = State(0);
 	/// The item that a person selected last, and the one from which a selection of several goes to it.
@@ -88,14 +100,15 @@ class ItemsView<T> {
 	private FlatIntMap slotOf = FlatIntMap();
 	private Vector<i64> free = [];
 
-	ItemsView(@ui Function<IItems<T>()> items, @ui Function<View(Item<T>)> cell, @ui Function<ItemLayout()> layout, Selection? selection, f64 gap, @ui Function<bool()> followsEnd, ScrollPosition? position) {
+	ItemsView(@ui Function<IItems<T>()> items, @ui Function<View(Item<T>)> cell, @ui Function<ItemLayout()> layout, Selection? selection, f64 gap, @ui Function<bool()> followsEnd, ScrollPosition? position, f64? margin) {
 		self.items = items;
 		self.cell = cell;
 		self.layout = layout;
 		self.selection = selection;
-		self.gap = gap;
+		self.askedGap = gap;
 		self.followsEnd = followsEnd;
 		self.position = position;
+		self.askedMargin = margin;
 	}
 
 	/// Shows the items from `place` on, where a person has scrolled to.
@@ -114,6 +127,10 @@ class ItemsView<T> {
 		IFilteredItems<T>? filter = items as IFilteredItems<T>?;
 		ItemLayout layout = self.layout();
 		self.rowHeight = host.look.view.rowHeight;
+		self.scale = host.backingScale;
+		self.gap = snapToBackingScale(self.askedGap, self.scale);
+		self.barRoom = host.look.view.barRoom;
+		self.findMargins(host, layout);
 		if (self.measurement != host.measurement) {
 			// The rows have another font, so none is as high as it was.
 			self.measurement = host.measurement;
@@ -142,7 +159,9 @@ class ItemsView<T> {
 		}
 		var (bar, barLength) = isRunning && self.places != null ? self.barWhileRunning(places, from, moved) : (from, places.length);
 		host.tree.setViewportMode(self.node, places.isSideways ? ViewportMode.ScrollX : ViewportMode.ScrollY);
-		host.tree.setViewportContentSize(self.node, places.isSideways ? barLength : size.width, places.isSideways ? size.height : barLength);
+		f64 beside = self.hasBar ? self.barRoom : 0.0;
+		setBars(host.tree, self.node, self.hasBar && !places.isSideways, self.hasBar && places.isSideways);
+		host.tree.setViewportContentSize(self.node, places.isSideways ? barLength : Math.max(1.0, size.width - beside), places.isSideways ? Math.max(1.0, size.height - beside) : barLength);
 		host.tree.setViewportCamera(self.node, places.isSideways ? bar : 0.0, places.isSideways ? 0.0 : bar);
 		if (places.mostSeen > self.slots.length) {
 			self.reserve(places.mostSeen);
@@ -190,6 +209,7 @@ class ItemsView<T> {
 		f64 highest = Math.inf();
 		for slot in self.slots {
 			host.tree.setVisible(slot.view.handle, slot.index >= 0 || slot.isHeld);
+			setSides(host.tree, slot.view.handle, self.inside);
 			if (slot.index >= 0) {
 				self.place(host, slot, places, from);
 				if (slot.start + slot.step > from && slot.start < highest) {
@@ -201,6 +221,28 @@ class ItemsView<T> {
 		// The slots that a scroll can need are made now, so a scroll makes none.
 		for (i64 i = self.slots.length; i < places.mostSeen; i += 1) {
 			host.tree.setVisible(self.slots[self.addSlot(host, items, first)].view.handle, false);
+		}
+	}
+
+	/// Finds how far the rows stay from the sides of the list. The items of a grid and of a strip go up to them.
+	private void findMargins(ControlHost host, ItemLayout layout) {
+		ViewLook look = host.look.view;
+		bool isRow = true;
+		switch (layout) {
+			case ItemLayout.Grid(_least):
+				isRow = false;
+			case ItemLayout.Strip(_width):
+				isRow = false;
+			default:
+				isRow = true;
+		}
+		f64 margin = isRow ? snapToBackingScale(self.askedMargin || look.rowMargin, self.scale) : 0.0;
+		self.outside = Math.min(margin, snapToBackingScale(look.selectionMargin, self.scale));
+		self.inside = margin - self.outside;
+		if (self.hasRows != margin > 0.0) {
+			// The cells of rows are made in another way.
+			self.hasRows = margin > 0.0;
+			self.removeSlots(host);
 		}
 	}
 
@@ -230,11 +272,11 @@ class ItemsView<T> {
 	/// Where the items are, how far they're scrolled then, and where a bar is that goes only as far as they do. `wanted` is where a
 	/// person has scrolled the bar to. `into` is how far that is into the row where the filter says that `viewPlace` is now.
 	private (ItemPlaces, f64, f64) settle(IItems<T> items, IFilteredItems<T>? filter, ItemLayout layout, Size size, f64 wanted, bool followsEnd, f64? into = null) {
-		ItemPlaces places = ItemPlaces.of(layout, items.length, size, self.gap, self.heightsFor(layout, items), self.rowHeight);
-		f64 kept = self.keptPlace(items, filter, places, wanted, followsEnd, into);
 		// While a filter runs there can be fewer items than the view has room for. Those that are there stay where they are then, and
 		// the space below them is for the next ones, but nobody can scroll further into it.
 		bool isRunning = filter != null && filter.isRunning;
+		ItemPlaces places = self.placesFor(layout, items, size, isRunning);
+		f64 kept = self.keptPlace(items, filter, places, wanted, followsEnd, into);
 		f64 from = Math.clamp(kept, 0.0, isRunning ? Math.max(places.end, kept - Math.max(0.0, wanted - self.bar)) : places.end);
 		f64 bar = Math.clamp(wanted + from - kept, Math.min(self.bar, wanted), Math.max(self.bar, wanted));
 		i64 revealed = items.placeOf(self.revealed);
@@ -243,6 +285,22 @@ class ItemsView<T> {
 		}
 		f64 there = Math.clamp(places.revealing(revealed, from), 0.0, places.end);
 		return (places, there, bar + there - from);
+	}
+
+	/// Where the items are in a view of size `size`: beside the scroll bar, if that takes room and there are more items than the view shows.
+	/// Cells of another width can need fewer lines or more, so without the bar there has to be room for all of them both ways. A bar that
+	/// is there stays while a filter runs, since nobody knows yet how many items it lets through.
+	private ItemPlaces placesFor(ItemLayout layout, IItems<T> items, Size size, bool isRunning) {
+		VirtualIndex? heights = self.heightsFor(layout, items);
+		ItemPlaces whole = ItemPlaces.of(layout, items.length, size, self.gap, heights, self.rowHeight, self.scale);
+		if (self.barRoom <= 0.0 || size.isEmpty) {
+			self.hasBar = false;
+			return whole;
+		}
+		Size rest = whole.isSideways ? Size(size.width, Math.max(1.0, size.height - self.barRoom)) : Size(Math.max(1.0, size.width - self.barRoom), size.height);
+		ItemPlaces beside = ItemPlaces.of(layout, items.length, rest, self.gap, heights, self.rowHeight, self.scale);
+		self.hasBar = whole.end > 0.0 || beside.end > 0.0 || isRunning && self.hasBar;
+		return self.hasBar ? beside : whole;
 	}
 
 	/// Where the scroll bar is while a filter runs, and how long the content is that it's for: as before, and it moves as far as a
@@ -487,6 +545,9 @@ class ItemsView<T> {
 
 	private void place(ControlHost host, ItemSlot<T> slot, ItemPlaces places, f64 from) {
 		Rect at = places.at(slot.index);
+		if (self.outside > 0.0) {
+			at = Rect(at.x + self.outside, at.y, Math.max(0.0, at.width - 2.0 * self.outside), at.height);
+		}
 		slot.start = places.isSideways ? at.x : at.y;
 		slot.step = places.stepOf(slot.index);
 		Rect seen = (places.isSideways ? Rect(at.x - from, at.y, at.width, at.height) : Rect(at.x, at.y - from, at.width, at.height)).snapped(host.backingScale);
@@ -534,8 +595,14 @@ class ItemsView<T> {
 				return ShownItem(item.currentKey.bits, item.currentIndex, list != null ? list.count : 0, selection != null ? selection.has<T>(item.currentKey) : null, null, null);
 			};
 		});
+		if (self.hasRows) {
+			view.beRow();
+		}
 		self.reserve(self.slots.length + 1);
 		view.mount(host, self.node);
+		// The list says how large a cell is, also of one that would fill the room of a row.
+		host.tree.setFlexGrow(view.handle, 0.0);
+		setSides(host.tree, view.handle, self.inside);
 		self.slots.push(ItemSlot<T>(item, view));
 		return self.slots.length - 1;
 	}
@@ -621,7 +688,7 @@ class ItemsView<T> {
 				return true;
 			}
 			ItemLayout layout = self.layout();
-			places = ItemPlaces.of(layout, items.length, self.size.peek(), self.gap, self.heightsFor(layout, items), self.rowHeight);
+			places = self.placesFor(layout, items, self.size.peek(), false);
 			to = self.target(places, pressed.move, self.leadIn(selection, items), items.length - 1);
 		}
 		Handle<T> reached = items.keyAt(to);

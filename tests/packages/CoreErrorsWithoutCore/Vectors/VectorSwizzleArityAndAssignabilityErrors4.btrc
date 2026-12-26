@@ -1,0 +1,8 @@
+//! Moved from test_vectors.Vectors.
+
+import Hello.Geometry;
+
+void vectorSwizzleArityAndAssignabilityErrors4() {
+	f32x4 a = f32x4(1.0);
+	(a + a).x = 2.0; // 5: error E0108: '=' needs an expression that can be assigned to
+}

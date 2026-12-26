@@ -1,0 +1,126 @@
+//! Moved from test_commands.Commands.
+
+import Library.Commands.{Command, CommandArguments, CommandJournal, CommandLine, Commands, Field, MCPServer};
+import Library.Core.Data.JSON;
+import Library.Core.Reactive.{Background, State};
+import Library.Core.Time.Clock;
+import Library.Testing.Test;
+
+/// What the commands of these tests change.
+class Counter {
+	public i64 now = 0;
+}
+
+/// Runs `body` and returns the text of the error that it throws, or nothing.
+string failure(Function<void()> body) {
+	try {
+		body();
+	} catch (IError error) {
+		return error.message();
+	}
+	return "";
+}
+
+/// Commands that add to `counter`, which can be undone, that reset it, which can't, and that fail after a change.
+Commands sample(Counter counter, i64 undoLimit = 512) {
+	Commands commands = Commands(undoLimit);
+	commands.register(Command("count.add", "Add", shortcut = "Primary+A", menu = "Count", parameters = [
+		CommandParameter("amount", ParameterKind.Integer, description = "How much", fallback = JSONValue.Int(1))
+	]), (args) => {
+		i64 before = counter.now;
+		i64 after = before + args.integer("amount");
+		counter.now = after;
+		args.commands.record(() => { counter.now = before; }, () => { counter.now = after; });
+		return JSONValue.Int(after);
+	});
+	commands.register(Command("count.reset", "Reset", destructive = true, needsConfirmation = true), (args) => {
+		counter.now = 0;
+		return JSONValue.Null;
+	});
+	commands.register(Command("count.fail", "Fail"), (args) => {
+		args.commands.execute("count.add", {"amount": JSONValue.Int(100)});
+		throw StateError("no more");
+		return JSONValue.Null;
+	});
+	return commands;
+}
+
+@test void previews() {
+	Test.prints([
+		"7 1 false 0 0", "7 1 1 {\"amount\": 7} true 0", "5", "0 0 2", "1 1", "lost 1 1",
+		"'count.reset' can't be undone, so it has no preview", "a preview can't run while a command runs",
+	]);
+	Counter counter = Counter();
+	Commands commands = sample(counter);
+	Vector<i64> runs = [];
+	Function<void(i64)> drag = (to) => {
+		commands.preview("count.add", () => {
+			i64 before = counter.now;
+			if (runs.isEmpty || runs[runs.length - 1] != commands.runNumber) {
+				commands.record(() => { counter.now = before; }, () => { counter.now = to; });
+				runs.push(commands.runNumber);
+			}
+			counter.now = to;
+		});
+	};
+	drag(3);
+	drag(4);
+	drag(7);
+	Console.print(f"{counter.now} {runs.length} {commands.isRunning} {commands.undoCount} {commands.journal.length}");
+	commands.keepPreview("count.add", {"amount": JSONValue.Int(7)});
+	Console.print(f"{counter.now} {commands.undoCount} {commands.journal.length} {commands.journal[0].arguments} {commands.undo()} {counter.now}");
+	drag(5);
+	commands.dropPreview("other");
+	Console.print(f"{counter.now}");
+	commands.dropPreview("count.add");
+	commands.keepPreview("count.add");
+	Console.print(f"{counter.now} {commands.undoCount} {commands.revision}");
+	// A command drops the preview that is open before it runs.
+	drag(50);
+	commands.execute("count.add");
+	Console.print(f"{counter.now} {commands.undoCount}");
+	drag(60);
+	Console.print(f"{failure(() => { commands.preview("count.add", () => { throw StateError("lost"); }); })} {counter.now} {commands.undoCount}");
+	Console.print(failure(() => { commands.preview("count.reset", () => {}); }));
+	Console.print(failure(() => { commands.preview("count.add", () => { commands.preview("count.add", () => {}); }); }));
+}
+
+@test void runningAndUndo() {
+	Test.prints([
+		"11 2 Add none", "true 1 Add true 11 false", "true true false 1 2", "0 false 2", "no more 2 1",
+		"'count.reset' needs a confirmation 2", "0 false 0", "there is no command 'count.none'",
+		"only a command that is running can record a step", "1+ 2+ 3u 4r 5+ 6u 7u 8+ 9! {\"amount\": 10} 9",
+		"{\"arguments\": \"{}\", \"command\": \"count.add\", \"kind\": \"undo\", \"number\": 3}", "9",
+		"count.add:Primary+A, count.reset:, count.fail:", "a history keeps one step or more",
+	]);
+	Counter counter = Counter();
+	Commands commands = sample(counter, 2);
+	commands.execute("count.add");
+	commands.execute("count.add", {"amount": JSONValue.Int(10)});
+	Console.print(f"{counter.now} {commands.undoCount} {commands.undoLabel || "none"} {commands.redoLabel || "none"}");
+	Console.print(f"{commands.undo()} {counter.now} {commands.redoLabel || "none"} {commands.redo()} {counter.now} {commands.redo()}");
+	// Only the last two steps are kept.
+	commands.execute("count.add", {"amount": JSONValue.Int(5)});
+	Console.print(f"{commands.undo()} {commands.undo()} {commands.undo()} {counter.now} {commands.redoCount}");
+	// Something new ends what could be redone.
+	commands.execute("count.add");
+	Console.print(f"{commands.redoCount} {commands.redo()} {counter.now}");
+	// A command that fails is taken back, with what it ran.
+	Console.print(f"{failure(() => { commands.execute("count.fail"); })} {counter.now} {commands.undoCount}");
+	// Nobody agreed, so nothing ran. Then nothing can be undone any more.
+	Console.print(f"{failure(() => { commands.execute("count.reset"); })} {counter.now}");
+	commands.execute("count.reset", confirmed = true);
+	Console.print(f"{counter.now} {commands.undo()} {commands.undoCount}");
+	Console.print(failure(() => { commands.execute("count.none"); }));
+	Console.print(failure(() => { commands.record(() => {}, () => {}); }));
+	Vector<string> journal = [];
+	for (i64 i = 0; i < commands.journal.length; i += 1) {
+		JournalEntry entry = commands.journal[i];
+		journal.push(f"{entry.number}{entry.kind == JournalKind.Run ? "+" : entry.kind == JournalKind.Undo ? "u" : entry.kind == JournalKind.Redo ? "r" : "!"}");
+	}
+	Console.print(f"{string.join(journal, " ")} {commands.journal[1].arguments} {commands.revision}");
+	Console.print(JSON.stringify(commands.journal[2].toJSONValue(), sortKeys = true));
+	Console.print((JSON.asArray(commands.journal.toJSONValue()) || Vector<JSONValue>()).length);
+	Console.print(string.join(commands.all().map((each) => f"{each.name}:{each.shortcut}"), ", "));
+	Console.print(failure(() => { Commands(0); }));
+}

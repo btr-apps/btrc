@@ -72,7 +72,7 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 		ensureFlippedViewClass();
 		self.themeMode = theme;
 		self.systemMode = systemTheme();
-		self.colors = AppKitColors(appearanceForTheme(theme), theme);
+		self.colors = AppKitColors(appearanceFor(theme), theme);
 		self.runLoopDefaultModeStr = makeAppKitString("kCFRunLoopDefaultMode");
 		self.labelTexts.backend = self;
 	}
@@ -122,6 +122,7 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 	}
 
 	public bool reducesMotion { get => NSWorkspace_accessibilityDisplayShouldReduceMotion(NSWorkspace_sharedWorkspace()); }
+	public bool hasHighContrast { get => systemTheme() == ThemeMode.HighContrast; }
 
 	public Color colorOf(Ink ink) {
 		return self.colors.colorOf(ink);
@@ -150,9 +151,7 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 
 	private const FormLook rows = desktopFormLook();
 	public FormLook formLook { get => self.rows; }
-	/// No call of AppKit gives these.
-	private const ViewLook room = ViewLook(padding = 16.0, smallCorner = 6.0, mediumCorner = 10.0, largeCorner = 16.0);
-	public ViewLook viewLook { get => self.room; }
+	public ViewLook viewLook { get => appKitViewLook(); }
 
 	public void showWindow() {
 		self.hostWindow?.show();
@@ -552,8 +551,12 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 			}
 			host.dispatchToggle(handle);
 		} else if (k == ControlKind.Slider) {
-			host.dispatchSlider(handle, NSControl_doubleValue(v), !isPointerPressed());
+			bool isEnd = !isPointerPressed();
+			host.dispatchSlider(handle, NSControl_doubleValue(v), isEnd);
 			self.showNow();
+			if (isEnd) {
+				tellSliderValue(host, handle, v);
+			}
 		} else if (k == ControlKind.Picker) {
 			i64 idx = NSPopUpButton_indexOfSelectedItem(v);
 			if (idx >= 0) {
@@ -838,6 +841,9 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 			shownBits |= tree.showsFocus(handle) ? 0 : PROP_BIT_BORDER_COLOR;
 		}
 		syncControlVisualProps(tree, handle, kind, v, shownBits, self.colors);
+		if (kind == ControlKind.Slider && (dirtyMask & PROP_BIT_VALUE) != 0) {
+			tellSliderValue(self.eventHost, handle, v);
+		}
 		if (kind == ControlKind.Label && (dirtyMask & LABEL_BITS) != 0) {
 			self.labelTexts.follow(tree, handle, dirtyMask);
 			self.placeAgain(handle);
@@ -859,9 +865,7 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 		}
 		ScrollPeer? scroll = peer.scroll;
 		if (scroll != null && (dirtyMask & PROP_BIT_LAYOUT) != 0) {
-			ViewportMode vm = tree.viewportModeOf(handle);
-			NSScrollView_setHasVerticalScroller(v, vm == ViewportMode.ScrollY || vm == ViewportMode.PanZoom2D);
-			NSScrollView_setHasHorizontalScroller(v, vm == ViewportMode.ScrollX || vm == ViewportMode.PanZoom2D);
+			scroll.showBars(v, tree, handle);
 			f64 zoom = tree.viewportZoomOf(handle);
 			Size content = Size(tree.viewportContentWidthOf(handle) * zoom, tree.viewportContentHeightOf(handle) * zoom);
 			self.showContent(handle, peer, scroll, content, Point(tree.viewportScrollXOf(handle) * zoom, tree.viewportScrollYOf(handle) * zoom));
@@ -894,6 +898,11 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 		}
 		ScrollPeer? scroll = peer.scroll;
 		if (scroll != null) {
+			ControlHost? host = self.eventHost;
+			if (host != null && host.tree.isValid(handle)) {
+				// The layout can have given the view another bar.
+				scroll.showBars(peer.view, host.tree, handle);
+			}
 			self.showContent(handle, peer, scroll, Size(scroll.across.content, scroll.down.content), Point(scroll.across.shown, scroll.down.shown));
 		}
 	}

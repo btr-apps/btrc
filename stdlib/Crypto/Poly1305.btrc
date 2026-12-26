@@ -202,7 +202,7 @@ public class Poly1305 {
 		u64 carry = g4 >> 26;
 		g4 &= 0x3ffffff;
 
-		u64 mask = 0 - carry;
+		u64 mask = ConstantTime.mask(carry);
 		h0 = ConstantTime.selectU64Mask(mask, g0, h0);
 		h1 = ConstantTime.selectU64Mask(mask, g1, h1);
 		h2 = ConstantTime.selectU64Mask(mask, g2, h2);

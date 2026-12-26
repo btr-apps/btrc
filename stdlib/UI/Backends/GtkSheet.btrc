@@ -1,0 +1,116 @@
+//! GtkSheet: what lies over a whole window with its header bar: libadwaita's sheet, and the shade of a dialog.
+
+import Library.Geometry.Rect;
+import Library.UI.Backends.{GtkLibrary, GtkPlacing, GtkSignals};
+import Library.UI.Gtk.RawGtk;
+
+/// The room over the content and the header bar of a window, which only a window of libadwaita has.
+struct WindowCover {
+	const GtkObject over;
+	const GtkObject header;
+
+	/// Puts `widget` in front of the window.
+	void add(GtkObject widget) {
+		gtk_overlay_add_overlay(self.over, widget);
+	}
+
+	@noThrow void remove(GtkObject widget) {
+		try {
+			gtk_overlay_remove_overlay(self.over, widget);
+		} catch (IError ignored) {}
+	}
+
+	i32 headerHeight { get => gtk_widget_get_height(self.header); }
+}
+
+/// Makes the header bar as dark as a layer of the app makes the content below it, as long as the layer is seen. It takes no presses, so a
+/// person can still move and close the window.
+class HeaderShade {
+	private const WindowCover cover;
+	private const GtkObject widget;
+	private const Vector<KeptHandler> handlers = [];
+
+	HeaderShade(WindowCover cover, GtkObject layer) {
+		GtkObject widget = need(gtk_box_new(code(GTK_ORIENTATION_VERTICAL()), 0), "gtk_box_new");
+		gtk_widget_add_css_class(widget, "btrc-over-header");
+		gtk_widget_set_valign(widget, code(GTK_ALIGN_START()));
+		gtk_widget_set_can_target(widget, 0);
+		gtk_widget_set_visible(widget, gtk_widget_get_mapped(layer));
+		cover.add(widget);
+		self.cover = cover;
+		self.widget = widget;
+		for signal in ["map", "unmap"] {
+			self.handlers.push(KeptHandler(GtkHandler.tell(layer, signal, () => {
+				gtk_widget_set_visible(widget, signal == "map" ? 1 : 0);
+			})));
+		}
+	}
+
+	/// Shows it from 0 for not at all to 1 for black.
+	void show(f64 amount) {
+		gtk_widget_set_size_request(self.widget, -1, self.cover.headerHeight);
+		gtk_widget_set_opacity(self.widget, amount);
+	}
+
+	@noThrow void end() {
+		closeAll(self.handlers);
+		self.cover.remove(self.widget);
+	}
+}
+
+/// An `AdwBottomSheet` over the window, which moves the sheet, makes the window behind it darker, and takes the swipe that closes it.
+class GtkSheet {
+	/// What is in the sheet.
+	const PlacedBox content;
+	private const GtkObject widget;
+	private const WindowCover cover;
+	private const Vector<KeptHandler> handlers = [];
+	/// Whether the app shows it. A person can close it before the app knows.
+	private bool isShown = false;
+
+	/// Puts a closed sheet over the window that `cover` belongs to. `leave` runs when a person has closed it.
+	GtkSheet(WindowCover cover, PlacingCalls calls, @ui Function<void()> leave) {
+		PlacedBox content = PlacedBox(calls);
+		GtkObject widget = need(adw_bottom_sheet_new(), "adw_bottom_sheet_new");
+		adw_bottom_sheet_set_sheet(widget, content.widget);
+		self.content = content;
+		self.widget = widget;
+		self.cover = cover;
+		cover.add(widget);
+		self.takePresses(false);
+		self.handlers.push(KeptHandler(GtkHandler.tell(widget, "notify::open", () => {
+			GtkSheet? sheet = @weak(self);
+			if (sheet != null && sheet.isShown && !sheet.isOpen) {
+				sheet.isShown = false;
+				sheet.takePresses(false);
+				leave();
+			}
+		})));
+	}
+
+	bool isOpen { get => adw_bottom_sheet_get_open(self.widget) != 0; }
+
+	/// A closed sheet still covers the window, and leaves the presses to what is behind it.
+	private void takePresses(bool isTaking) {
+		gtk_widget_set_can_target(self.widget, isTaking ? 1 : 0);
+	}
+
+	/// Opens or closes it, as libadwaita moves a sheet.
+	void show(bool isShown) {
+		if (isShown != self.isShown) {
+			self.isShown = isShown;
+			self.takePresses(isShown);
+			adw_bottom_sheet_set_open(self.widget, isShown ? 1 : 0);
+		}
+	}
+
+	void resize(Size size) {
+		self.content.setLeast(size);
+	}
+
+	@noThrow void end() {
+		closeAll(self.handlers);
+		self.cover.remove(self.widget);
+		self.content.end();
+	}
+}

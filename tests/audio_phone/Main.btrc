@@ -10,7 +10,9 @@ import Library.System.File;
 class Silent implements IAudioCallback {
 	const Atomic<i64> frames;
 
-	Silent(Atomic<i64> frames) { self.frames = frames; }
+	Silent(Atomic<i64> frames) {
+		self.frames = frames;
+	}
 
 	@dsp public void process(AudioBlock block) {
 		self.frames.add(block.frames);
@@ -39,7 +41,9 @@ string wordsOf(AudioStreamStatus status) {
 	return player;
 }
 
-@ui void drop(Vector<AudioPlayer> players) { players.clear(); }
+@ui void drop(Vector<AudioPlayer> players) {
+	players.clear();
+}
 
 void main() {
 	File.writeBytes("silence.wav", WAVCodec.encode(WAVAudio(44100, SampleFormat.I16, [MemoryRange.allocate<f32>(44100 * 5)])));
@@ -66,7 +70,9 @@ void main() {
 	}
 
 	i64 ends = 0;
-	AudioPlayer player = audio.openFile("silence.wav", whenEnded = () => { ends += 1; });
+	AudioPlayer player = audio.openFile("silence.wav", whenEnded = () => {
+		ends += 1;
+	});
 	player.play();
 	Function<string()> state = () => f"{player.seconds.value} s, {player.failure}, {wordsOf(player.sound.status)}";
 	until("a second of a file", () => player.seconds.value > 1.0, state);

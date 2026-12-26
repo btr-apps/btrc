@@ -1,0 +1,10 @@
+//! Moved from test_language.Generics.
+
+import LanguageErrorsWithoutCore.Generics.AnErrorInAGenericFunctionIsReportedOnceWhereItIsWritten2.Geometry;
+
+void anErrorInAGenericFunctionIsReportedOnceWhereItIsWritten2() {
+	i32 small = 3;
+	i64 big = 3000000000;
+	Console.print(broken(small));
+	Console.print(broken(big));
+}

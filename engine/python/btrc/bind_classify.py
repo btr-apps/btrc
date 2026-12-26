@@ -300,7 +300,7 @@ class Classifier:
                        and br.is_ptr_union_val(rref.base, rref.c_tag, self.unit)),
                        f"structure or union result of '{sym_key}' (type '{fn.result.raw}') is not bindable")
             ret_own, named = br.ret_ownership(fn, h, ov, self.conv), ov_res not in ("", "text")
-            check_bind(ret_own == "borrowed" and h.release and not (h.ownership == "rc" and h.retain),
+            check_bind(ret_own == "borrowed" and h.release and not (h.ownership == "rc" and h.retain or h.closer),
                        f"borrowed result '{sym_key}' cannot wrap releasing handle '{h.name}' without retain")
             ret_null = not no_null_chk and (
                 rref.nullable is True or h.raw_type == self._mp("rawPtr") and rref.can_be_null)
@@ -355,7 +355,7 @@ class Classifier:
                 funcs.append(self.classify_func(fn, of, "" if fn.owner and of == sym else sym))
             else:
                 raise BindingError(f"symbol '{sym}' not found in declared headers/sources")
-        funcs += [bcom.classify_call(self, cb, call) for cb in self.callbacks for call in cb.get("calls", ())]
+        bcom.classify_calls(self, funcs)
         bmem.resolve_lengths(self.surf, self.conv, funcs, self.handles)
         if collide := sorted(set(self.handles) & self.used_fns):
             raise BindingError(f"handle '{collide[0]}' collides with another symbol in module")

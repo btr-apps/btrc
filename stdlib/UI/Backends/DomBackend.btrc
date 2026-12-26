@@ -17,7 +17,7 @@ import Library.UI.RawDom;
 import Library.UI.Services.{Menu, WebMenu};
 import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{ControlHost, Session, ViewportScroll, ViewTree};
+import Library.UI.Tree.{ControlHost, Session, ValueText, ViewportScroll, ViewTree};
 import Library.UI.View.View;
 
 /// Closer places in a content are the same one.
@@ -114,6 +114,7 @@ class DomBackend implements IUIBackend {
 	public FormLook formLook { get => self.look.form; }
 	public ViewLook viewLook { get => self.look.view; }
 	public bool reducesMotion { get => self.look.isStill; }
+	public bool hasHighContrast { get => themeOfPage() == ThemeMode.HighContrast; }
 	Element root { get => self.window.root; }
 
 	public Color colorOf(Ink ink) {
@@ -129,7 +130,7 @@ class DomBackend implements IUIBackend {
 				DomPeer? peer = self.peers.valueAt(slot);
 				if (peer != null) {
 					// The first views were made before anyone could ask the session about them.
-					self.showUse(session.host, self.peers.handleAt(slot), peer);
+					self.showUse(session.host, self.peers.handleAt(slot), peer, peer.rect.x || 0.0);
 					self.showPlace(session.host, self.peers.handleAt(slot), peer);
 				}
 			}
@@ -271,7 +272,10 @@ class DomBackend implements IUIBackend {
 		if (!before.isNone) {
 			self.destroyNativeNode(before);
 		}
-		DomPeer peer = DomPeer(kind, kind == ControlKind.Window ? self.root : makeControl(kind), f"n{handle.slot}");
+		@noThrow @ui Function<void()>? scrolled = kind != ControlKind.Viewport ? null : () => {
+			@weak(self)?.followScroll(handle);
+		};
+		DomPeer peer = DomPeer(kind, kind == ControlKind.Window ? self.root : makeControl(kind), f"n{handle.slot}", scrolled);
 		Element_setId(peer.element, peer.id);
 		self.peers[handle] = peer;
 		if (kind == ControlKind.Dialog || kind == ControlKind.Popover) {
@@ -290,6 +294,7 @@ class DomBackend implements IUIBackend {
 				self.layers.removeAt(layer);
 			}
 			peer.menu.menu?.close();
+			peer.scroll?.close();
 			if (peer.kind == ControlKind.Window) {
 				Node_setTextContent(peer.element, "");
 			} else {
@@ -341,6 +346,9 @@ class DomBackend implements IUIBackend {
 			self.window.setTitle(tree.titleOf(handle));
 		}
 		syncDomControl(tree, handle, peer, dirtyMask);
+		if (kind == ControlKind.Slider && (dirtyMask & PROP_BIT_VALUE) != 0) {
+			self.tellValue(handle);
+		}
 		UISession? session = (dirtyMask & PROP_BIT_ITEM) != 0 ? self.session : null;
 		if (session != null) {
 			self.showPlace(session.host, handle, peer);
@@ -352,11 +360,7 @@ class DomBackend implements IUIBackend {
 		if ((dirtyMask & PROP_BIT_MATERIAL) != 0 && kind == ControlKind.Popover) {
 			makeSheet(peer, tree.isSheet(handle));
 		}
-		bool isOther = kind == ControlKind.Viewport && peer.mode != tree.viewportModeOf(handle);
-		if (isOther) {
-			peer.mode = tree.viewportModeOf(handle);
-		}
-		if ((isOther || (dirtyMask & (STYLE_BITS | PROP_BIT_MOST_LINES)) != 0) && kind != ControlKind.Window) {
+		if ((dirtyMask & (STYLE_BITS | PROP_BIT_MOST_LINES)) != 0 && kind != ControlKind.Window) {
 			string look = styleOf(tree, handle, kind, self.themeMode, self.look);
 			if (look != peer.look || kind == ControlKind.Label && (dirtyMask & PROP_BIT_MOST_LINES) != 0) {
 				peer.look = look;
@@ -408,7 +412,7 @@ class DomBackend implements IUIBackend {
 		if (scroll != null && (dirtyMask & PROP_BIT_LAYOUT) != 0) {
 			f64 zoom = tree.viewportZoomOf(handle);
 			Size content = Size(tree.viewportContentWidthOf(handle) * zoom, tree.viewportContentHeightOf(handle) * zoom);
-			self.showContent(handle, peer, scroll, content, Point(tree.viewportScrollXOf(handle) * zoom, tree.viewportScrollYOf(handle) * zoom));
+			self.showContent(tree, handle, peer, scroll, content, Point(tree.viewportScrollXOf(handle) * zoom, tree.viewportScrollYOf(handle) * zoom));
 		}
 	}
 
@@ -427,6 +431,21 @@ class DomBackend implements IUIBackend {
 			peer.isBelow = isBelow;
 			Element_setClassName(peer.element, isBelow ? "n row below" : "n row");
 		}
+	}
+
+	/// Whether the label `node` at `x` is the last thing in a row of a form, beside another one, such as the value of a slider. Its text ends
+	/// where the row ends then, like every control in a form.
+	private bool endsRow(ViewTree tree, Handle<View> node, f64 x) {
+		Handle<View> line = tree.parentOf(node);
+		if (!tree.isValid(line) || tree.isValid(tree.nextSiblingOf(node))) {
+			return false;
+		}
+		Handle<View> around = tree.parentOf(line);
+		if (tree.kindOf(line) != ControlKind.Row && (!tree.isValid(around) || tree.kindOf(around) != ControlKind.Row || tree.isValid(tree.nextSiblingOf(line)))) {
+			return false;
+		}
+		Rect? whole = self.peers[line].rect;
+		return whole != null && x > whole.x;
 	}
 
 	/// The point of the window at which the places in the element of `parent` begin.
@@ -469,7 +488,7 @@ class DomBackend implements IUIBackend {
 		}
 		UISession? session = self.session;
 		if (peer.rect == null && session != null) {
-			self.showUse(session.host, handle, peer);
+			self.showUse(session.host, handle, peer, x);
 		}
 		if (peer.kind == ControlKind.Row && session != null) {
 			self.showLine(session.host.tree, handle, peer);
@@ -480,8 +499,8 @@ class DomBackend implements IUIBackend {
 			self.painter.draw(peer, self.window.scale);
 		}
 		DomScroll? scroll = peer.scroll;
-		if (scroll != null) {
-			self.showContent(handle, peer, scroll, Size(scroll.across.content, scroll.down.content), Point(scroll.across.shown, scroll.down.shown));
+		if (scroll != null && session != null) {
+			self.showContent(session.host.tree, handle, peer, scroll, Size(scroll.across.content, scroll.down.content), Point(scroll.across.shown, scroll.down.shown));
 		}
 	}
 
@@ -496,9 +515,30 @@ class DomBackend implements IUIBackend {
 		self.measurer.endFrame();
 	}
 
+	/// Tells a screen reader the value of a slider as the app writes it. While a person drags the slider that waits for the end, so a drag
+	/// makes no texts.
+	void tellValue(Handle<View> node) {
+		ControlHost? host = self.session.host;
+		DomPeer? peer = self.peers[node];
+		if (host == null || peer == null || !host.tree.isValid(node) || host.sliders.of(node) != null) {
+			return;
+		}
+		string text = valueTextOf(host, node);
+		if (text == peer.text) {
+			return;
+		}
+		peer.text = text;
+		if (text.isEmpty) {
+			Element_removeAttribute(peer.element, "aria-valuetext");
+		} else {
+			Element_setAttribute(peer.element, "aria-valuetext", text);
+		}
+	}
+
 	/// Tells the browser how a person uses `node`. A view that a finger drags or zooms gets the moves of the finger, which would scroll the
 	/// page or zoom it otherwise. Tab stops at a drawing that does something. The button that opens a row has the name of what is beside it.
-	private void showUse(ControlHost host, Handle<View> node, DomPeer peer) {
+	/// A label at `x` can be the value of a setting.
+	private void showUse(ControlHost host, Handle<View> node, DomPeer peer, f64 x) {
 		if (!peer.isCover && host.tree.coversWindow(node)) {
 			self.makeCover(node, peer);
 		}
@@ -518,9 +558,11 @@ class DomBackend implements IUIBackend {
 			HTMLElement_setTabIndex(peer.element, 0);
 		} else if (peer.kind == ControlKind.Disclosure) {
 			DomPeer? opened = self.peers[host.tree.nextSiblingOf(node)];
-			if (opened != null) {
+			if (opened != null && host.tree.ariaLabelOf(node).isEmpty) {
 				Element_setAttribute(peer.element, "aria-labelledby", Element_id(opened.element));
 			}
+		} else if (peer.kind == ControlKind.Label && self.endsRow(host.tree, node, x)) {
+			Element_setAttribute(peer.element, "data-end", "");
 		}
 	}
 
@@ -654,10 +696,13 @@ class DomBackend implements IUIBackend {
 
 	/// Shows a content of the size `content` from `at` on in a scroll view. When the browser has scrolled there itself, it isn't told,
 	/// so it goes on with the momentum of the fingers.
-	private void showContent(Handle<View> node, DomPeer peer, DomScroll scroll, Size content, Point at) {
-		Rect seen = peer.rect || Rect();
-		bool isWider = scroll.across.resize(content.width, Math.max(1.0, seen.width));
-		bool isLonger = scroll.down.resize(content.height, Math.max(1.0, seen.height));
+	private void showContent(ViewTree tree, Handle<View> node, DomPeer peer, DomScroll scroll, Size content, Point at) {
+		Rect whole = peer.rect || Rect();
+		f64 room = self.look.barRoom;
+		var (isDown, isAcross) = tree.barsOf(node);
+		peer.scrollIn(overflowOf(tree.viewportModeOf(node), room > 0.0 ? (isDown, isAcross) : null));
+		bool isWider = scroll.across.resize(content.width, Math.max(1.0, whole.width - (isDown ? room : 0.0)));
+		bool isLonger = scroll.down.resize(content.height, Math.max(1.0, whole.height - (isAcross ? room : 0.0)));
 		if (isWider || isLonger) {
 			HTMLElement_setStyle(scroll.document, f"width:{scroll.across.length}px;height:{scroll.down.length}px");
 			UISession? session = self.session;
@@ -691,12 +736,21 @@ class DomBackend implements IUIBackend {
 	}
 
 	/// Tells the session where the browser has scrolled `node`. That is in the same frame, since a browser says it right before.
-	void followScroll(ControlHost host, Handle<View> node) {
+	@noThrow private void followScroll(Handle<View> node) {
+		UISession? session = self.session;
 		DomPeer? peer = self.peers[node];
 		DomScroll? scroll = peer.scroll;
-		if (peer == null || scroll == null || !host.tree.isValid(node)) {
+		if (session == null || session.isClosed || peer == null || scroll == null || !session.host.tree.isValid(node)) {
 			return;
 		}
+		try {
+			self.takeScroll(session.host, node, peer, scroll);
+		} catch (IError error) {
+			session.report(error);
+		}
+	}
+
+	private void takeScroll(ControlHost host, Handle<View> node, DomPeer peer, DomScroll scroll) {
 		f64 nowX = Element_scrollLeft(peer.element);
 		f64 nowY = Element_scrollTop(peer.element);
 		bool wasOwn = scroll.isOwn;
@@ -869,6 +923,7 @@ class DomBackend implements IUIBackend {
 		self.window.close();
 		for peer in self.peers.slots {
 			peer.menu.menu?.close();
+			peer.scroll?.close();
 		}
 		self.peers.clear();
 	}

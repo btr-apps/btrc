@@ -1,0 +1,56 @@
+//! Moved from test_arc_weak.WeakCaptures.
+
+import Library.Testing.Test;
+
+class Button {
+	public Function<void()>? onClick = null;
+	public Button() {}
+	public void click() {
+		Function<void()>? run = self.onClick;
+		if (run != null) { run(); }
+	}
+	~Button() { Console.print("button ends"); }
+}
+
+class View {
+	public i64 clicks = 0;
+	public Button button = Button();
+	public View() {}
+	public void count() { self.clicks += 1; Console.print(self.clicks); }
+	~View() { Console.print("view ends"); }
+
+	public i64 more() { self.clicks += 1; return self.clicks; }
+	public Function<Function<i64()>()> weakOuter() {
+		return () => {
+			Function<i64()> inner = () => @weak(self)?.more() || -1;
+			return inner;
+		};
+	}
+	public Function<Function<i64()>()> strongOuter() {
+		return () => {
+			i64 before = self.clicks;
+			return () => @weak(self)?.more() || -1 - before;
+		};
+	}
+}
+
+/// The outer lambda has no reference of its own to `self` in the first, and one in the second.
+@test void lambdasInLambdas() {
+	Test.prints(["1", "view ends", "button ends", "inner ends with", "-1", "1", "2", "view ends", "button ends", "-1"]);
+	Vector<Function<i64()>> made = [];
+	{
+		View view = View();
+		Function<Function<i64()>()> outer = view.weakOuter();
+		made.push(outer());
+		Console.print(made[0]());
+	}
+	Console.print("inner ends with");
+	Console.print(made[0]());
+	{
+		Function<Function<i64()>()> keeps = View().strongOuter();
+		made.push(keeps());
+		Console.print(made[1]());
+		Console.print(made[1]());
+	}
+	Console.print(made[1]());
+}

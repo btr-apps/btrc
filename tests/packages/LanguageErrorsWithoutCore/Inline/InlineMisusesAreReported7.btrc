@@ -1,0 +1,13 @@
+//! Moved from test_inline.Inline.
+
+class A {
+	@inline public i64 f() { return 1; }
+}
+
+class B extends A {
+	public override i64 f() { return 2; } // 22: error E0128: 'f' replaces nothing: no type that 'B' extends has a function 'f' that can be replaced
+}
+
+void inlineMisusesAreReported7() {
+	Console.print(true);
+}

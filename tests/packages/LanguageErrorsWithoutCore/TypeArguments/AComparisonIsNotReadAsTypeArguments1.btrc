@@ -1,0 +1,95 @@
+//! Moved from test_generic_classes.TypeArguments.
+
+bool both(bool x, bool y) {
+	return x && y;
+}
+
+/// A name, `<`, types, `>` and `(` are a call with type arguments, as they are in C#.
+void aComparisonIsNotReadAsTypeArguments1() {
+	i64 a = 1;
+	i64 b = 2;
+	i64 c = 3;
+	i64 d = 4;
+	Console.print(both(a < b, c > (d))); // 25: error E0102: unknown type 'b'
+}
+
+class Cell<T> {
+	public T value;
+
+	public Cell(T value) {
+		self.value = value;
+	}
+
+	public U wrong<U>(U other) {
+		return other + 1; // 16: error E0106: no '+' takes (U, a number)
+	}
+}
+
+/// `U` can be any type, so the body can't add to one. The error is the method's, not each call's.
+void aGenericMethodIsCheckedOnceForEveryType() {
+	Cell<i64> cell = Cell(5);
+	Console.print(cell.wrong(true));
+	Console.print(cell.wrong<f64>(2.5));
+}
+
+T first<T>(T a, T b) {
+	return a;
+}
+
+U outer<U>(U a) {
+	return first<i64>(a, a); // 20: error E0103: expected i64, found U
+}
+
+void aTypeArgumentCanBeATypeParameterOfTheFunctionItIsWrittenIn() {
+	i64 n = 3;
+	Console.print(outer(n));
+}
+
+i64 twice(i64 a) {
+	return a + a;
+}
+
+void wrongTypeArgumentsAreReported1() {
+	i64 n = 3;
+	Console.print(first<i64, bool>(n, 4)); // 22: error E0103: 'first' takes 1 type argument, not 2
+}
+
+void wrongTypeArgumentsAreReported2() {
+	i64 n = 3;
+	Console.print(twice<i64>(n)); // 22: error E0103: 'twice' takes 0 type arguments, not 1
+}
+
+void wrongTypeArgumentsAreReported3() {
+	i64 n = 3;
+	Console.print(first<Missing>(n, 4)); // 22: error E0102: unknown type 'Missing'
+}
+
+void wrongTypeArgumentsAreReported4() {
+	i64 n = 3;
+	Console.print(first<n>(n, 4)); // 22: error E0102: unknown type 'n'
+}
+
+void wrongTypeArgumentsAreReported5() {
+	i64 n = 3;
+	Console.print(first<bool>(n, 4)); // 28: error E0103: expected bool, found i64
+}
+
+void wrongTypeArgumentsAreReported6() {
+	i64 n = 3;
+	Console.print(n<i64>(4)); // 16: error E0101: unknown name 'n'
+}
+
+void wrongTypeArgumentsAreReported7() {
+	i64 n = 3;
+	bool flag = first<i64>(n, 4); // 14: error E0103: expected bool, found i64
+}
+
+void wrongTypeArgumentsAreReported8() {
+	i64 n = 3;
+	Console.print(first<>(1, 2)); // 16: error E0104: can't infer which number type this is
+}
+
+void wrongTypeArgumentsAreReported9() {
+	i64 n = 3;
+	Console.print(first<i64(n, 4)); // 22: error E0106: no 'i64' takes (i64, a number)
+}

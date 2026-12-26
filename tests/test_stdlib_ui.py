@@ -65,13 +65,13 @@ class UiProgram(unittest.TestCase):
             kw["target"] = target
         return td, build(pkg, self._store, **kw)
 
-    def _run_ui_prog(self, code: str, target: str = "", env_extra: dict[str, str] | None = None) -> list[str]:
+    def _run_ui_prog(self, code: str, target: str = "", env_extra: dict[str, str] | None = None, arguments: tuple[str, ...] = ()) -> list[str]:
         td, res = self._build_ui_prog(code, target=target)
         try:
             if res.diagnostics:
                 raise AssertionError("\n".join(res.diagnostics))
             env = {**os.environ, **(env_extra or {})}
-            proc = subprocess.run([res.executable], cwd=td.name, capture_output=True, text=True, timeout=30, env=env)
+            proc = subprocess.run([res.executable, *arguments], cwd=td.name, capture_output=True, text=True, timeout=30, env=env)
             if proc.returncode != 0:
                 raise AssertionError(f"exit={proc.returncode}\nstdout:\n{proc.stdout}\nstderr:\n{proc.stderr}")
             return proc.stdout.splitlines()
@@ -105,7 +105,7 @@ void main() {
 	Console.print(f"{rolesOk}:{matOk}:{wcagOk}:{sizesOk}:{rateOk && rejZero && rejNeg && rejNan}");
 }
 """)
-        self.assertEqual(lines, ["true"])
+        self.assertEqual(lines, ["true:true:true:true:true"])
 
     def test_what_has_to_be_closed_is_not_left_open(self):
         """One line for each class of UI with `@closes`. What else E0141 refuses is in test_closes."""
@@ -393,7 +393,7 @@ void main() {
 		session.sync();
 		Function<Rect?(string)> placeOf = (name) => {
 			Handle<View> cell = host.tree.firstChildOf(list.handle);
-			while (!cell.isNone && (!host.tree.isVisible(cell) || host.tree.ariaLabelOf(cell) != name)) {
+			while (!cell.isNone && (!host.tree.isVisible(cell) || host.tree.ariaLabelOf(host.tree.firstChildOf(cell)) != name)) {
 				cell = host.tree.nextSiblingOf(cell);
 			}
 			return cell.isNone ? null : host.layout.frame.rectOf(host.tree, cell);
@@ -402,10 +402,10 @@ void main() {
 		Rect? top = placeOf("#999500");
 		// The row that a person types in is kept when it's scrolled away, above the others, and never over them.
 		Handle<View> cell = host.tree.firstChildOf(list.handle);
-		while (host.tree.ariaLabelOf(cell) != "#999500") {
+		while (host.tree.ariaLabelOf(host.tree.firstChildOf(cell)) != "#999500") {
 			cell = host.tree.nextSiblingOf(cell);
 		}
-		host.setFocus(cell);
+		host.setFocus(host.tree.firstChildOf(cell));
 		scrollTo(session, list, 999520, 32.0);
 		Rect? kept = placeOf("#999500");
 		millionOk = built <= 25 && top != null && Math.abs(top.y) < 1.0 && top.height == 32.0 && kept != null && kept.y < -100.0;
@@ -434,7 +434,7 @@ void main() {
 		try {
 			ref.setVisibleWindow(0, 16);
 			ref.requestRefinePhysical(7, LODStage.Full, 0, 160.0, 1.5, 2.0, (i64 px) => px * 2);
-			for (i64 t = 0; t < 4000; t += 1) {
+			while (true) { // the job comes at some time, and the test has a limit
 				ref.drainCompleted(16);
 				var (st, v) = ref.bestAvailable(7);
 				if (st == LODStage.Full && v == 960) {
@@ -509,11 +509,12 @@ void main() {
 		bool escOk = ses.dispatchEvent(UISyntheticEvent.KeyPress("Escape")) && Math.abs(g.previewValue - 50.0) < 1e-6;
 		KeyChord kChord = KeyChord.parse("Primary+K") || KeyChord(KeyName.of("k"));
 		inputOk = dragCommitOk && undoRestored && escOk && kChord.format(true) == "⌘K" && kChord.format(false) == "Ctrl+K";
+		cmds.unregister("param.setGain"); // its function has the commands
 	} finally { ses.close(); }
 	Console.print(inputOk);
 }
 """)
-        self.assertEqual(lines, ["true:true:true:true:true"])
+        self.assertEqual(lines, ["true"])
 
     def test_gpu_sdf_rgba_frame_scaling_and_inspection_contract(self):
         """Tests DrawnUIBackend's frames at 1x & 2x backingScale, Light vs Dark tints, undo pixel restore, and UIInspectNode.parentHandle."""
@@ -596,6 +597,7 @@ void main() {
 		UIInspectNode? hidSnap = ses.inspectNode(hiddenChild);
 		bool inspectOk = nodes.length == 4 && winSnap != null && winSnap.parentHandle.isNone && btnSnap != null && btnSnap.parentHandle == surf && btnSnap.fontSize > 0.0 && btnSnap.foreground != null && btnSnap.background != null && hidSnap != null && hidSnap.parentHandle == win && !hidSnap.visible && ses.viewRebuildCount == 0;
 		Console.print(f"{isoOk}:{undoOk}:{themeDiffOk}:{scaleOk}:{inspectOk}");
+		sesCmds.unregister("demo.toggle"); // its function has the commands
 	} finally { ses.close(); }
 }
 """)

@@ -4,9 +4,8 @@
 //! sockets too (`afunix.h`), but the framing, deadlines and closing here wait on POSIX descriptors, so a program there uses TCP on the
 //! loopback interface instead.
 
-import Library.Core.Bytes.{Bytes, ByteStream};
+import Library.Core.Bytes.{ByteQueue, Bytes, ByteStream};
 import Library.Core.Text.UTF8;
-import Library.Net.ReceiveBuffer;
 import Library.Net.SocketDeadline;
 import Library.Net.UnixSocketBackend;
 
@@ -24,7 +23,7 @@ public void validateUnixSocketPath(string path) {
 		throw InvalidArgumentError("Unix socket path must not be empty");
 	}
 	if (path.length > UNIX_SOCKET_MAX_PATH_BYTES) {
-		throw InvalidArgumentError(f"Unix socket path length {path.length} exceeds {UNIX_SOCKET_MAX_PATH_BYTES}-byte limit");
+		throw InvalidArgumentError(f"the path of a Unix socket has at most {UNIX_SOCKET_MAX_PATH_BYTES} bytes, and this one has {path.length}: {path}");
 	}
 	for (i64 i = 0; i < path.length; i += 1) {
 		if (path.byteAt(i) == 0) {
@@ -36,7 +35,7 @@ public void validateUnixSocketPath(string path) {
 /// A connection over a socket file, whose bytes can be read and written as they are, as lines of text or as frames with their length in front.
 public class UnixStream extends ByteStream {
 	@closes private PlatformUnixStream backend;
-	private ReceiveBuffer incoming = ReceiveBuffer(UNIX_READ_CHUNK_BYTES);
+	private ByteQueue incoming = ByteQueue(UNIX_READ_CHUNK_BYTES);
 
 	UnixStream(@closes PlatformUnixStream backend) {
 		self.backend = backend;
@@ -55,8 +54,8 @@ public class UnixStream extends ByteStream {
 	/// Whether this stream has been closed.
 	@inline @realtime @send public bool isClosed { get => self.backend.isClosed; }
 
-	/// Polls for readability up to `timeoutMs` milliseconds (`< 0` blocks indefinitely).
-	@send public bool pollReadable(i32 timeoutMs = 0) {
+	/// Polls for readability up to `timeoutMs` milliseconds (null for no limit).
+	@send public bool pollReadable(i32? timeoutMs = 0) {
 		return self.incoming.length > 0 || self.backend.isReadable(SocketDeadline.after(timeoutMs));
 	}
 
@@ -106,7 +105,7 @@ public class UnixStream extends ByteStream {
 	/// Takes in what a read brings by `deadlineNs`. Returns whether anything came before the end.
 	@send private bool fill(i64? deadlineNs) {
 		i64 count = self.backend.read(self.incoming.room(UNIX_READ_CHUNK_BYTES), deadlineNs);
-		self.incoming.add(count);
+		self.incoming.keep(count);
 		return count > 0;
 	}
 
@@ -155,14 +154,14 @@ public class UnixStream extends ByteStream {
 			return null;
 		}
 		MemoryRange<u8> payload = MemoryRange.allocate<u8>(length);
-		self.incoming.take(UNIX_FRAME_LENGTH_BYTES);
+		self.incoming.drop(UNIX_FRAME_LENGTH_BYTES);
 		self.incoming.moveTo(payload);
 		return payload;
 	}
 
 	/// Receives one line of UTF-8, without the line break at its end. Returns `null` when the peer ends the stream before a line,
-	/// and throws once `timeoutMs` have passed (never for a negative number). After that, call it again: what has arrived of a line is kept.
-	@send public string? recvLine(i64 maxBytes = UNIX_DEFAULT_MAX_LINE_BYTES, i32 timeoutMs = 5000) {
+	/// and throws once `timeoutMs` have passed (never for null). After that, call it again: what has arrived of a line is kept.
+	@send public string? recvLine(i64 maxBytes = UNIX_DEFAULT_MAX_LINE_BYTES, i32? timeoutMs = 5000) {
 		i64? deadlineNs = SocketDeadline.after(timeoutMs);
 		string? line = self.takeLine(maxBytes);
 		while (line == null) {
@@ -187,7 +186,7 @@ public class UnixStream extends ByteStream {
 	}
 
 	/// Receives one frame that the peer sent with `sendFrame`. It ends and times out like `recvLine`.
-	@send public MemoryRange<u8>? recvFrame(i64 maxBytes = UNIX_DEFAULT_MAX_FRAME_BYTES, i32 timeoutMs = 5000) {
+	@send public MemoryRange<u8>? recvFrame(i64 maxBytes = UNIX_DEFAULT_MAX_FRAME_BYTES, i32? timeoutMs = 5000) {
 		i64? deadlineNs = SocketDeadline.after(timeoutMs);
 		MemoryRange<u8>? frame = self.takeFrame(maxBytes);
 		while (frame == null) {
@@ -240,13 +239,13 @@ public class UnixListener {
 	@inline @realtime @send public bool isClosed { get => self.backend.isClosed; }
 
 	/// Polls for an incoming connection up to `timeoutMs` milliseconds.
-	@send public bool pollAcceptable(i32 timeoutMs = 0) {
+	@send public bool pollAcceptable(i32? timeoutMs = 0) {
 		return self.backend.isReadable(SocketDeadline.after(timeoutMs));
 	}
 
-	/// Accepts an incoming connection, waiting at most `timeoutMs` milliseconds (`< 0` blocks indefinitely).
-	/// Returns `null` when `timeoutMs >= 0` expires without an incoming client, and after `stop`.
-	@send public UnixStream? accept(i32 timeoutMs = -1) {
+	/// Accepts an incoming connection, waiting at most `timeoutMs` milliseconds (null for no limit).
+	/// Returns `null` when that time is over without a client, and after `stop`.
+	@send public UnixStream? accept(i32? timeoutMs = null) {
 		PlatformUnixStream? accepted = self.backend.accept(SocketDeadline.after(timeoutMs));
 		return accepted == null ? null : UnixStream(accepted);
 	}
