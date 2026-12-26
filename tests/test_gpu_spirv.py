@@ -88,7 +88,7 @@ import Library.GPU.ShaderModule;
 import Library.GPU.SPIRVReflect;
 
 public void printFacts(const MemoryRange<u8> code) {
-\tSPIRVInterface found = reflectSPIRV(code, "main");
+\tSPIRVInterface found = reflectSPIRV(code, "main", "main");
 \tfor each in found.bindings {
 \t\tif (each.samplers != 0) {
 \t\t\tConsole.print(f"binding {each.slot} is read with samplers {each.samplers}");
@@ -98,7 +98,11 @@ public void printFacts(const MemoryRange<u8> code) {
 \t\t\tConsole.print(f"binding {each.slot} compares: {compares}");
 \t\t}
 \t}
-\tfor each in found.inputs {
+\tVector<ShaderVariable>? inputs = found.inputs;
+\tif (inputs == null) {
+\t\tthrow StateError("the inputs aren't known");
+\t}
+\tfor each in inputs {
 \t\tConsole.print(f"input {each.location} is flat: {each.isFlat}");
 \t}
 \tConsole.print(f"shares {found.workgroupBytes} bytes");
@@ -210,11 +214,11 @@ ERRORS = [
     "shared too much: the threads of a workgroup share 488 bytes in this shader, and the device allows 480",
     "smooth colors: no error",
     "sharp counts: no error",
-    "smooth counts: this device can't filter rgba32uint, the format of texture 0 of the shader 'main': give its sampler 0 the filters GPUFilterMode.Nearest",
-    "compared colors: the shader's sampler 0 has a compareOp, and the shader reads plain texels with it",
+    "smooth counts: this device can't filter rgba32uint, the format of texture 0 of the shader 'main': give its sampler 0 the filters GPUFilterMode.Nearest (command 7, dispatch)",
+    "compared colors: the shader's sampler 0 has a compareOp, and the shader reads plain texels with it (command 5, dispatch)",
     "compared depths: no error",
-    "depths without a comparison: the shader compares with sampler 0, which has no compareOp",
-    "comparison with colors: the shader 'main' compares its texture 0 with sampler 0, and rgba8unorm isn't a depth format",
+    "depths without a comparison: the shader compares with sampler 0, which has no compareOp (command 5, dispatch)",
+    "comparison with colors: the shader compares depths in its texture 0, and rgba8unorm isn't a depth format (command 5, dispatch)",
     "whole numbers between corners: the pixel shader reads input 0 as whole numbers, which can't be interpolated: declare it flat",
 ]
 CORNER = """#version 450
@@ -267,7 +271,8 @@ class SpirvFacts(unittest.TestCase):
         gpu = copy_gpu(self.tmp)
         (gpu / "SpirvFacts.btrc").write_text(FACTS_SRC)
         with mock.patch.object(gpu_apps, "STDLIB_GPU", gpu):
-            self.assertEqual(self.lines(self.program("Facts", FACTS_MAIN)), FACTS)
+            found = self.lines(self.program("Facts", FACTS_MAIN))
+        self.assertEqual(sorted(found[:8]) + found[8:], FACTS, "each glslang numbers the bindings and inputs in its own order")
 
     def test_the_errors_name_what_does_not_fit(self) -> None:
         loader = find_vulkan_loader()

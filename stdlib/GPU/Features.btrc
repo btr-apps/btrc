@@ -11,9 +11,14 @@ public struct GPUFeatures {
 	public bool magFilter = true;
 	/// A sampler with a `compareOp`.
 	public bool comparisonSamplers = true;
+	/// A sampler with `GPUAddressMode.ClampToBorder`. Apple has it from the A14 and M1 on.
+	public bool borderColors = true;
 	/// `setStencilReference` with another value for the back than for the front.
 	public bool stencilReferencePerFace = true;
-	/// A texture with several samples and several layers that a shader samples.
+	/// A `D2Array` texture with several samples. A device without it draws each layer from a `D2` texture with several samples.
+	/// Apple's table names only the drawing to such a texture, from the A14 and M1 on, and Metal devices follow that.
+	public bool multisampledArrays = true;
+	/// One that a shader samples.
 	public bool sampledMultisampledArrays = true;
 	/// Values for a shader's `@specialize` constants when the pipeline is made.
 	public bool specializationConstants = true;

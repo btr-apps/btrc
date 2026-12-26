@@ -1,0 +1,7 @@
+# The settings window of the UI contract with Qt 6.
+[package]
+name = "QtSettings"
+stdlib = ["Library.Core", "Library.Geometry", "Library.System", "Library.Commands", "Library.Image", "Library.Testing", "Library.UI"]
+
+[dependencies]
+UILook = { path = "../ui_look" }

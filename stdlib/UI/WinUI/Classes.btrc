@@ -1,0 +1,4420 @@
+//! The classes of the Windows Runtime that this package uses. `btrc-build bind` wrote this file from Microsoft.UI.Xaml.winmd, Microsoft.UI.Text.winmd, Microsoft.UI.winmd, Microsoft.Graphics.winmd, Microsoft.Foundation.winmd, Windows.Foundation.winmd, Windows.UI.winmd, Windows.Graphics.winmd, Windows.System.winmd, Windows.ApplicationModel.winmd, Windows.Storage.winmd: don't edit it.
+
+import Library.Interop.WindowsRuntime.{Raw, RawText, RuntimeList, RuntimeObject, RuntimeOuter, RuntimeTexts};
+import Library.UI.WinUI.Raw;
+
+/// `Microsoft.UI.Xaml.Application`.
+public class Application extends RuntimeObject {
+	private IInspectable? iApplicationKept = null;
+	private IInspectable? iApplication3Kept = null;
+
+	public Application(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iApplication() {
+		IInspectable part = self.iApplicationKept || asMicrosoft_UI_Xaml_IApplication(self.object);
+		self.iApplicationKept = part;
+		return part;
+	}
+
+	private IInspectable iApplication3() {
+		IInspectable part = self.iApplication3Kept || asMicrosoft_UI_Xaml_IApplication3(self.object);
+		self.iApplication3Kept = part;
+		return part;
+	}
+
+	/// `Exit`.
+	public void exit() {
+		IWinRT_Microsoft_UI_Xaml_IApplication_Exit(self.iApplication());
+	}
+
+	/// `Resources`.
+	public ResourceDictionary? resources {
+		get => resourceDictionaryOf(IWinRT_Microsoft_UI_Xaml_IApplication_get_Resources(self.iApplication()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_IApplication_put_Resources(self.iApplication(), value == null ? null : asMicrosoft_UI_Xaml_IResourceDictionary(value.object));
+		}
+	}
+
+	/// Calls `handler` at each `UnhandledException` as long as `handlers` is there, or until `offUnhandledException` gets the number that this gives.
+	public i64 onUnhandledException(RuntimeHandlers handlers, @ui Function<void(RuntimeObject? sender, UnhandledExceptionEventArgs? e)> handler) {
+		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
+			try {
+				handler(objectOf(value0), unhandledExceptionEventArgsOf(value1));
+				return 0;
+			} catch (IError error) {
+				return statusOf(error);
+			}
+		}));
+		i64 token = IWinRT_Microsoft_UI_Xaml_IApplication_add_UnhandledException(self.iApplication(), kept.handler);
+		handlers.keep(self.object, "UnhandledException", token, kept);
+		return token;
+	}
+
+	/// Takes a handler of `UnhandledException` away.
+	public void offUnhandledException(RuntimeHandlers handlers, i64 token) {
+		IWinRT_Microsoft_UI_Xaml_IApplication_remove_UnhandledException(self.iApplication(), token);
+		handlers.drop(self.object, "UnhandledException", token);
+	}
+
+	/// `DispatcherShutdownMode`.
+	public DispatcherShutdownMode dispatcherShutdownMode {
+		get => DispatcherShutdownMode(IWinRT_Microsoft_UI_Xaml_IApplication3_get_DispatcherShutdownMode(self.iApplication3()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_IApplication3_put_DispatcherShutdownMode(self.iApplication3(), i32(value));
+		}
+	}
+}
+
+/// The object as a `Application`. Using it is an error if it isn't one.
+public Application? applicationOf(IInspectable? object) {
+	return object == null ? null : Application(object);
+}
+
+/// What the class `Microsoft.UI.Xaml.Application` has for all of its objects, and what makes them.
+public class ApplicationStatics extends RuntimeObject {
+	private IInspectable? iApplicationFactoryKept = null;
+	private IInspectable? iApplicationStaticsKept = null;
+
+	public ApplicationStatics() {
+		super(factoryOf("Microsoft.UI.Xaml.Application"));
+	}
+
+	private IInspectable iApplicationFactory() {
+		IInspectable part = self.iApplicationFactoryKept || asMicrosoft_UI_Xaml_IApplicationFactory(self.object);
+		self.iApplicationFactoryKept = part;
+		return part;
+	}
+
+	private IInspectable iApplicationStatics() {
+		IInspectable part = self.iApplicationStaticsKept || asMicrosoft_UI_Xaml_IApplicationStatics(self.object);
+		self.iApplicationStaticsKept = part;
+		return part;
+	}
+
+	/// Makes an object.
+	public Application make() {
+		var (inside, object) = IWinRT_Microsoft_UI_Xaml_IApplicationFactory_CreateInstance(self.iApplicationFactory(), null); // no object is around this one, so what's inside isn't needed
+		IInspectable made = madeObject(object, "Microsoft.UI.Xaml.Application");
+		return Application(made);
+	}
+
+	/// `Start`.
+	public void start(ObjectHandler? callback) {
+		IWinRT_Microsoft_UI_Xaml_IApplicationStatics_Start(self.iApplicationStatics(), callback);
+	}
+
+	/// Makes an object that calls these functions of the program in place of the ones that the class has. They work as long as
+	/// this object is there. It also has the interfaces of the objects in `also`.
+	public Application makeWith(@ui Function<void(LaunchActivatedEventArgs? args)> onLaunched, Vector<RuntimeObject> also) {
+		RuntimeOuter around = RuntimeOuter(also);
+		KeptOuterApplication kept = KeptOuterApplication(OuterApplication(
+			(u64 count, u64 ids) => -2147467263,
+			(u64 result) => around.name(result),
+			(u64 result) => -2147467263,
+			(IInspectable? value0) => {
+				try {
+					onLaunched(launchActivatedEventArgsOf(value0));
+					return 0;
+				} catch (IError error) {
+					return statusOf(error);
+				}
+			},
+			(ForeignReadView id, u64 result) => {
+				id.copyBytesAt(0, around.asked);
+				return around.ask(result);
+			},
+		));
+		var (inside, object) = IWinRT_Microsoft_UI_Xaml_IApplicationFactory_CreateInstance(self.iApplicationFactory(), objectOfOuterApplication(kept.handler));
+		around.begin(inside);
+		Application made = Application(asMicrosoft_UI_Xaml_IApplication(madeObject(object, "Microsoft.UI.Xaml.Application")));
+		made.keep(kept);
+		return made;
+	}
+}
+
+/// `Microsoft.UI.Xaml.ResourceDictionary`.
+public class ResourceDictionary extends DependencyObject {
+	private IInspectable? iResourceDictionaryKept = null;
+	private IInspectable? iMapKept = null;
+
+	public ResourceDictionary(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iResourceDictionary() {
+		IInspectable part = self.iResourceDictionaryKept || asMicrosoft_UI_Xaml_IResourceDictionary(self.object);
+		self.iResourceDictionaryKept = part;
+		return part;
+	}
+
+	private IInspectable iMap() {
+		IInspectable part = self.iMapKept || asWindows_Foundation_Collections_IMap_Object_Object(self.object);
+		self.iMapKept = part;
+		return part;
+	}
+
+	/// `MergedDictionaries`.
+	public VectorOfResourceDictionary? mergedDictionaries { get => vectorOfResourceDictionaryOf(IWinRT_Microsoft_UI_Xaml_IResourceDictionary_get_MergedDictionaries(self.iResourceDictionary())); }
+
+	/// `ThemeDictionaries`.
+	public MapOfObjectAndObject? themeDictionaries { get => mapOfObjectAndObjectOf(IWinRT_Microsoft_UI_Xaml_IResourceDictionary_get_ThemeDictionaries(self.iResourceDictionary())); }
+
+	/// `Lookup`.
+	public RuntimeObject? lookup(RuntimeObject? key) {
+		return objectOf(IWinRT_Windows_Foundation_Collections_IMap_Object_Object_Lookup(self.iMap(), key.object));
+	}
+}
+
+/// The object as a `ResourceDictionary`. Using it is an error if it isn't one.
+public ResourceDictionary? resourceDictionaryOf(IInspectable? object) {
+	return object == null ? null : ResourceDictionary(object);
+}
+
+/// `Microsoft.UI.Xaml.DependencyObject`.
+public class DependencyObject extends RuntimeObject {
+	public DependencyObject(IInspectable object) {
+		super(object);
+	}
+}
+
+/// The object as a `DependencyObject`. Using it is an error if it isn't one.
+public DependencyObject? dependencyObjectOf(IInspectable? object) {
+	return object == null ? null : DependencyObject(object);
+}
+
+/// `Microsoft.UI.Xaml.UnhandledExceptionEventArgs`.
+public class UnhandledExceptionEventArgs extends RuntimeObject {
+	private IInspectable? iUnhandledExceptionEventArgsKept = null;
+
+	public UnhandledExceptionEventArgs(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iUnhandledExceptionEventArgs() {
+		IInspectable part = self.iUnhandledExceptionEventArgsKept || asMicrosoft_UI_Xaml_IUnhandledExceptionEventArgs(self.object);
+		self.iUnhandledExceptionEventArgsKept = part;
+		return part;
+	}
+
+	/// `Message`.
+	public string message { get => textOf(IWinRT_Microsoft_UI_Xaml_IUnhandledExceptionEventArgs_get_Message(self.iUnhandledExceptionEventArgs())); }
+
+	/// `Handled`.
+	public bool handled {
+		get => IWinRT_Microsoft_UI_Xaml_IUnhandledExceptionEventArgs_get_Handled(self.iUnhandledExceptionEventArgs());
+		set {
+			IWinRT_Microsoft_UI_Xaml_IUnhandledExceptionEventArgs_put_Handled(self.iUnhandledExceptionEventArgs(), value);
+		}
+	}
+}
+
+/// The object as a `UnhandledExceptionEventArgs`. Using it is an error if it isn't one.
+public UnhandledExceptionEventArgs? unhandledExceptionEventArgsOf(IInspectable? object) {
+	return object == null ? null : UnhandledExceptionEventArgs(object);
+}
+
+/// `Windows.Foundation.Collections.IVector`1`.
+public class VectorOfResourceDictionary extends RuntimeObject {
+	private IInspectable? iVectorKept = null;
+
+	public VectorOfResourceDictionary(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iVector() {
+		IInspectable part = self.iVectorKept || asWindows_Foundation_Collections_IVector_Microsoft_UI_Xaml_ResourceDictionary(self.object);
+		self.iVectorKept = part;
+		return part;
+	}
+
+	/// `GetAt`.
+	public ResourceDictionary? getAt(u32 index) {
+		return resourceDictionaryOf(IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_ResourceDictionary_GetAt(self.iVector(), index));
+	}
+
+	/// `Size`.
+	public u32 size { get => IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_ResourceDictionary_get_Size(self.iVector()); }
+
+	/// `GetView`.
+	public VectorViewOfResourceDictionary? getView() {
+		return vectorViewOfResourceDictionaryOf(IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_ResourceDictionary_GetView(self.iVector()));
+	}
+
+	/// `IndexOf`.
+	public (u32, bool) indexOf(ResourceDictionary? value) {
+		var (given0, given1) = IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_ResourceDictionary_IndexOf(self.iVector(), value == null ? null : asMicrosoft_UI_Xaml_IResourceDictionary(value.object));
+		return (given0, given1);
+	}
+
+	/// `SetAt`.
+	public void setAt(u32 index, ResourceDictionary? value) {
+		IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_ResourceDictionary_SetAt(self.iVector(), index, value == null ? null : asMicrosoft_UI_Xaml_IResourceDictionary(value.object));
+	}
+
+	/// `InsertAt`.
+	public void insertAt(u32 index, ResourceDictionary? value) {
+		IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_ResourceDictionary_InsertAt(self.iVector(), index, value == null ? null : asMicrosoft_UI_Xaml_IResourceDictionary(value.object));
+	}
+
+	/// `RemoveAt`.
+	public void removeAt(u32 index) {
+		IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_ResourceDictionary_RemoveAt(self.iVector(), index);
+	}
+
+	/// `Append`.
+	public void append(ResourceDictionary? value) {
+		IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_ResourceDictionary_Append(self.iVector(), value == null ? null : asMicrosoft_UI_Xaml_IResourceDictionary(value.object));
+	}
+
+	/// `RemoveAtEnd`.
+	public void removeAtEnd() {
+		IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_ResourceDictionary_RemoveAtEnd(self.iVector());
+	}
+
+	/// `Clear`.
+	public void clear() {
+		IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_ResourceDictionary_Clear(self.iVector());
+	}
+}
+
+/// The object as a `VectorOfResourceDictionary`. Using it is an error if it isn't one.
+public VectorOfResourceDictionary? vectorOfResourceDictionaryOf(IInspectable? object) {
+	return object == null ? null : VectorOfResourceDictionary(object);
+}
+
+/// `Windows.Foundation.Collections.IVectorView`1`.
+public class VectorViewOfResourceDictionary extends RuntimeObject {
+	private IInspectable? iVectorViewKept = null;
+
+	public VectorViewOfResourceDictionary(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iVectorView() {
+		IInspectable part = self.iVectorViewKept || asWindows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_ResourceDictionary(self.object);
+		self.iVectorViewKept = part;
+		return part;
+	}
+
+	/// `GetAt`.
+	public ResourceDictionary? getAt(u32 index) {
+		return resourceDictionaryOf(IWinRT_Windows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_ResourceDictionary_GetAt(self.iVectorView(), index));
+	}
+
+	/// `Size`.
+	public u32 size { get => IWinRT_Windows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_ResourceDictionary_get_Size(self.iVectorView()); }
+
+	/// `IndexOf`.
+	public (u32, bool) indexOf(ResourceDictionary? value) {
+		var (given0, given1) = IWinRT_Windows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_ResourceDictionary_IndexOf(self.iVectorView(), value == null ? null : asMicrosoft_UI_Xaml_IResourceDictionary(value.object));
+		return (given0, given1);
+	}
+}
+
+/// The object as a `VectorViewOfResourceDictionary`. Using it is an error if it isn't one.
+public VectorViewOfResourceDictionary? vectorViewOfResourceDictionaryOf(IInspectable? object) {
+	return object == null ? null : VectorViewOfResourceDictionary(object);
+}
+
+/// `Windows.Foundation.Collections.IMap`2`.
+public class MapOfObjectAndObject extends RuntimeObject {
+	private IInspectable? iMapKept = null;
+
+	public MapOfObjectAndObject(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iMap() {
+		IInspectable part = self.iMapKept || asWindows_Foundation_Collections_IMap_Object_Object(self.object);
+		self.iMapKept = part;
+		return part;
+	}
+
+	/// `Lookup`.
+	public RuntimeObject? lookup(RuntimeObject? key) {
+		return objectOf(IWinRT_Windows_Foundation_Collections_IMap_Object_Object_Lookup(self.iMap(), key.object));
+	}
+
+	/// `Size`.
+	public u32 size { get => IWinRT_Windows_Foundation_Collections_IMap_Object_Object_get_Size(self.iMap()); }
+
+	/// `HasKey`.
+	public bool hasKey(RuntimeObject? key) {
+		return IWinRT_Windows_Foundation_Collections_IMap_Object_Object_HasKey(self.iMap(), key.object);
+	}
+
+	/// `GetView`.
+	public MapViewOfObjectAndObject? getView() {
+		return mapViewOfObjectAndObjectOf(IWinRT_Windows_Foundation_Collections_IMap_Object_Object_GetView(self.iMap()));
+	}
+
+	/// `Insert`.
+	public bool insert(RuntimeObject? key, RuntimeObject? value) {
+		return IWinRT_Windows_Foundation_Collections_IMap_Object_Object_Insert(self.iMap(), key.object, value.object);
+	}
+
+	/// `Remove`.
+	public void remove(RuntimeObject? key) {
+		IWinRT_Windows_Foundation_Collections_IMap_Object_Object_Remove(self.iMap(), key.object);
+	}
+
+	/// `Clear`.
+	public void clear() {
+		IWinRT_Windows_Foundation_Collections_IMap_Object_Object_Clear(self.iMap());
+	}
+}
+
+/// The object as a `MapOfObjectAndObject`. Using it is an error if it isn't one.
+public MapOfObjectAndObject? mapOfObjectAndObjectOf(IInspectable? object) {
+	return object == null ? null : MapOfObjectAndObject(object);
+}
+
+/// `Windows.Foundation.Collections.IMapView`2`.
+public class MapViewOfObjectAndObject extends RuntimeObject {
+	private IInspectable? iMapViewKept = null;
+
+	public MapViewOfObjectAndObject(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iMapView() {
+		IInspectable part = self.iMapViewKept || asWindows_Foundation_Collections_IMapView_Object_Object(self.object);
+		self.iMapViewKept = part;
+		return part;
+	}
+
+	/// `Lookup`.
+	public RuntimeObject? lookup(RuntimeObject? key) {
+		return objectOf(IWinRT_Windows_Foundation_Collections_IMapView_Object_Object_Lookup(self.iMapView(), key.object));
+	}
+
+	/// `Size`.
+	public u32 size { get => IWinRT_Windows_Foundation_Collections_IMapView_Object_Object_get_Size(self.iMapView()); }
+
+	/// `HasKey`.
+	public bool hasKey(RuntimeObject? key) {
+		return IWinRT_Windows_Foundation_Collections_IMapView_Object_Object_HasKey(self.iMapView(), key.object);
+	}
+
+	/// `Split`.
+	public (MapViewOfObjectAndObject?, MapViewOfObjectAndObject?) split() {
+		var (given0, given1) = IWinRT_Windows_Foundation_Collections_IMapView_Object_Object_Split(self.iMapView());
+		return (mapViewOfObjectAndObjectOf(given0), mapViewOfObjectAndObjectOf(given1));
+	}
+}
+
+/// The object as a `MapViewOfObjectAndObject`. Using it is an error if it isn't one.
+public MapViewOfObjectAndObject? mapViewOfObjectAndObjectOf(IInspectable? object) {
+	return object == null ? null : MapViewOfObjectAndObject(object);
+}
+
+/// `Microsoft.UI.Xaml.Media.LinearGradientBrush`.
+public class LinearGradientBrush extends GradientBrush {
+	public LinearGradientBrush(IInspectable object) {
+		super(object);
+	}
+}
+
+/// The object as a `LinearGradientBrush`. Using it is an error if it isn't one.
+public LinearGradientBrush? linearGradientBrushOf(IInspectable? object) {
+	return object == null ? null : LinearGradientBrush(object);
+}
+
+/// `Microsoft.UI.Xaml.Media.GradientBrush`.
+public class GradientBrush extends Brush {
+	private IInspectable? iGradientBrushKept = null;
+
+	public GradientBrush(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iGradientBrush() {
+		IInspectable part = self.iGradientBrushKept || asMicrosoft_UI_Xaml_Media_IGradientBrush(self.object);
+		self.iGradientBrushKept = part;
+		return part;
+	}
+
+	/// `GradientStops`.
+	public GradientStopCollection? gradientStops {
+		get => gradientStopCollectionOf(IWinRT_Microsoft_UI_Xaml_Media_IGradientBrush_get_GradientStops(self.iGradientBrush()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_Media_IGradientBrush_put_GradientStops(self.iGradientBrush(), value == null ? null : asWindows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Media_GradientStop(value.object));
+		}
+	}
+}
+
+/// The object as a `GradientBrush`. Using it is an error if it isn't one.
+public GradientBrush? gradientBrushOf(IInspectable? object) {
+	return object == null ? null : GradientBrush(object);
+}
+
+/// `Microsoft.UI.Xaml.Media.Brush`.
+public class Brush extends DependencyObject {
+	public Brush(IInspectable object) {
+		super(object);
+	}
+}
+
+/// The object as a `Brush`. Using it is an error if it isn't one.
+public Brush? brushOf(IInspectable? object) {
+	return object == null ? null : Brush(object);
+}
+
+/// What the class `Microsoft.UI.Xaml.Media.LinearGradientBrush` has for all of its objects, and what makes them.
+public class LinearGradientBrushStatics extends RuntimeObject {
+	public LinearGradientBrushStatics() {
+		super(factoryOf("Microsoft.UI.Xaml.Media.LinearGradientBrush"));
+	}
+
+	/// Makes an object.
+	public LinearGradientBrush make() {
+		IInspectable made = activatedBy(self.object, "Microsoft.UI.Xaml.Media.LinearGradientBrush");
+		return LinearGradientBrush(made);
+	}
+}
+
+/// `Microsoft.UI.Xaml.Media.GradientStopCollection`.
+public class GradientStopCollection extends RuntimeObject {
+	private IInspectable? iVectorKept = null;
+
+	public GradientStopCollection(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iVector() {
+		IInspectable part = self.iVectorKept || asWindows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Media_GradientStop(self.object);
+		self.iVectorKept = part;
+		return part;
+	}
+
+	/// `GetAt`.
+	public GradientStop? getAt(u32 index) {
+		return gradientStopOf(IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Media_GradientStop_GetAt(self.iVector(), index));
+	}
+
+	/// `Size`.
+	public u32 size { get => IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Media_GradientStop_get_Size(self.iVector()); }
+}
+
+/// The object as a `GradientStopCollection`. Using it is an error if it isn't one.
+public GradientStopCollection? gradientStopCollectionOf(IInspectable? object) {
+	return object == null ? null : GradientStopCollection(object);
+}
+
+/// `Microsoft.UI.Xaml.Media.GradientStop`.
+public class GradientStop extends DependencyObject {
+	private IInspectable? iGradientStopKept = null;
+
+	public GradientStop(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iGradientStop() {
+		IInspectable part = self.iGradientStopKept || asMicrosoft_UI_Xaml_Media_IGradientStop(self.object);
+		self.iGradientStopKept = part;
+		return part;
+	}
+
+	/// `Color`.
+	public Color color {
+		get => IWinRT_Microsoft_UI_Xaml_Media_IGradientStop_get_Color(self.iGradientStop());
+		set {
+			IWinRT_Microsoft_UI_Xaml_Media_IGradientStop_put_Color(self.iGradientStop(), value);
+		}
+	}
+}
+
+/// The object as a `GradientStop`. Using it is an error if it isn't one.
+public GradientStop? gradientStopOf(IInspectable? object) {
+	return object == null ? null : GradientStop(object);
+}
+
+/// `Microsoft.UI.Xaml.Controls.XamlControlsResources`.
+public class XamlControlsResources extends ResourceDictionary {
+	public XamlControlsResources(IInspectable object) {
+		super(object);
+	}
+}
+
+/// The object as a `XamlControlsResources`. Using it is an error if it isn't one.
+public XamlControlsResources? xamlControlsResourcesOf(IInspectable? object) {
+	return object == null ? null : XamlControlsResources(object);
+}
+
+/// What the class `Microsoft.UI.Xaml.Controls.XamlControlsResources` has for all of its objects, and what makes them.
+public class XamlControlsResourcesStatics extends RuntimeObject {
+	public XamlControlsResourcesStatics() {
+		super(factoryOf("Microsoft.UI.Xaml.Controls.XamlControlsResources"));
+	}
+
+	/// Makes an object.
+	public XamlControlsResources make() {
+		IInspectable made = activatedBy(self.object, "Microsoft.UI.Xaml.Controls.XamlControlsResources");
+		return XamlControlsResources(made);
+	}
+}
+
+/// `Microsoft.UI.Xaml.XamlTypeInfo.XamlControlsXamlMetaDataProvider`.
+public class XamlControlsXamlMetaDataProvider extends RuntimeObject {
+	public XamlControlsXamlMetaDataProvider(IInspectable object) {
+		super(object);
+	}
+}
+
+/// The object as a `XamlControlsXamlMetaDataProvider`. Using it is an error if it isn't one.
+public XamlControlsXamlMetaDataProvider? xamlControlsXamlMetaDataProviderOf(IInspectable? object) {
+	return object == null ? null : XamlControlsXamlMetaDataProvider(object);
+}
+
+/// What the class `Microsoft.UI.Xaml.XamlTypeInfo.XamlControlsXamlMetaDataProvider` has for all of its objects, and what makes them.
+public class XamlControlsXamlMetaDataProviderStatics extends RuntimeObject {
+	public XamlControlsXamlMetaDataProviderStatics() {
+		super(factoryOf("Microsoft.UI.Xaml.XamlTypeInfo.XamlControlsXamlMetaDataProvider"));
+	}
+
+	/// Makes an object.
+	public XamlControlsXamlMetaDataProvider make() {
+		IInspectable made = activatedBy(self.object, "Microsoft.UI.Xaml.XamlTypeInfo.XamlControlsXamlMetaDataProvider");
+		return XamlControlsXamlMetaDataProvider(made);
+	}
+}
+
+/// What the class `Microsoft.UI.Xaml.Markup.XamlReader` has for all of its objects, and what makes them.
+public class XamlReaderStatics extends RuntimeObject {
+	private IInspectable? iXamlReaderStaticsKept = null;
+
+	public XamlReaderStatics() {
+		super(factoryOf("Microsoft.UI.Xaml.Markup.XamlReader"));
+	}
+
+	private IInspectable iXamlReaderStatics() {
+		IInspectable part = self.iXamlReaderStaticsKept || asMicrosoft_UI_Xaml_Markup_IXamlReaderStatics(self.object);
+		self.iXamlReaderStaticsKept = part;
+		return part;
+	}
+
+	/// `Load`.
+	public RuntimeObject? load(string xaml) {
+		return objectOf(IWinRT_Microsoft_UI_Xaml_Markup_IXamlReaderStatics_Load(self.iXamlReaderStatics(), textFor(xaml)));
+	}
+}
+
+/// `Microsoft.UI.Xaml.Controls.Control`.
+public class Control extends FrameworkElement {
+	private IInspectable? iControlKept = null;
+
+	public Control(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iControl() {
+		IInspectable part = self.iControlKept || asMicrosoft_UI_Xaml_Controls_IControl(self.object);
+		self.iControlKept = part;
+		return part;
+	}
+
+	/// `Template`.
+	public ControlTemplate? template {
+		get => controlTemplateOf(IWinRT_Microsoft_UI_Xaml_Controls_IControl_get_Template(self.iControl()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_IControl_put_Template(self.iControl(), value == null ? null : asMicrosoft_UI_Xaml_Controls_IControlTemplate(value.object));
+		}
+	}
+
+	/// `ApplyTemplate`.
+	public bool applyTemplate() {
+		return IWinRT_Microsoft_UI_Xaml_Controls_IControl_ApplyTemplate(self.iControl());
+	}
+
+	/// `IsEnabled`.
+	public bool isEnabled {
+		get => IWinRT_Microsoft_UI_Xaml_Controls_IControl_get_IsEnabled(self.iControl());
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_IControl_put_IsEnabled(self.iControl(), value);
+		}
+	}
+
+	/// `FontSize`.
+	public f64 fontSize {
+		get => IWinRT_Microsoft_UI_Xaml_Controls_IControl_get_FontSize(self.iControl());
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_IControl_put_FontSize(self.iControl(), value);
+		}
+	}
+
+	/// `FontFamily`.
+	public FontFamily? fontFamily {
+		get => fontFamilyOf(IWinRT_Microsoft_UI_Xaml_Controls_IControl_get_FontFamily(self.iControl()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_IControl_put_FontFamily(self.iControl(), value == null ? null : asMicrosoft_UI_Xaml_Media_IFontFamily(value.object));
+		}
+	}
+
+	/// `FontWeight`.
+	public FontWeight fontWeight {
+		get => IWinRT_Microsoft_UI_Xaml_Controls_IControl_get_FontWeight(self.iControl());
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_IControl_put_FontWeight(self.iControl(), value);
+		}
+	}
+
+	/// `Foreground`.
+	public Brush? foreground {
+		get => brushOf(IWinRT_Microsoft_UI_Xaml_Controls_IControl_get_Foreground(self.iControl()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_IControl_put_Foreground(self.iControl(), value == null ? null : asMicrosoft_UI_Xaml_Media_IBrush(value.object));
+		}
+	}
+
+	/// `Background`.
+	public Brush? background {
+		get => brushOf(IWinRT_Microsoft_UI_Xaml_Controls_IControl_get_Background(self.iControl()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_IControl_put_Background(self.iControl(), value == null ? null : asMicrosoft_UI_Xaml_Media_IBrush(value.object));
+		}
+	}
+
+	/// `Padding`.
+	public Thickness padding {
+		get => IWinRT_Microsoft_UI_Xaml_Controls_IControl_get_Padding(self.iControl());
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_IControl_put_Padding(self.iControl(), value);
+		}
+	}
+
+	/// `BorderThickness`.
+	public Thickness borderThickness {
+		get => IWinRT_Microsoft_UI_Xaml_Controls_IControl_get_BorderThickness(self.iControl());
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_IControl_put_BorderThickness(self.iControl(), value);
+		}
+	}
+
+	/// `CornerRadius`.
+	public CornerRadius cornerRadius {
+		get => IWinRT_Microsoft_UI_Xaml_Controls_IControl_get_CornerRadius(self.iControl());
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_IControl_put_CornerRadius(self.iControl(), value);
+		}
+	}
+
+	/// `IsTextScaleFactorEnabled`.
+	public bool isTextScaleFactorEnabled {
+		get => IWinRT_Microsoft_UI_Xaml_Controls_IControl_get_IsTextScaleFactorEnabled(self.iControl());
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_IControl_put_IsTextScaleFactorEnabled(self.iControl(), value);
+		}
+	}
+}
+
+/// The object as a `Control`. Using it is an error if it isn't one.
+public Control? controlOf(IInspectable? object) {
+	return object == null ? null : Control(object);
+}
+
+/// `Microsoft.UI.Xaml.FrameworkElement`.
+public class FrameworkElement extends UIElement {
+	private IInspectable? iFrameworkElementKept = null;
+
+	public FrameworkElement(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iFrameworkElement() {
+		IInspectable part = self.iFrameworkElementKept || asMicrosoft_UI_Xaml_IFrameworkElement(self.object);
+		self.iFrameworkElementKept = part;
+		return part;
+	}
+
+	/// `Width`.
+	public f64 width {
+		get => IWinRT_Microsoft_UI_Xaml_IFrameworkElement_get_Width(self.iFrameworkElement());
+		set {
+			IWinRT_Microsoft_UI_Xaml_IFrameworkElement_put_Width(self.iFrameworkElement(), value);
+		}
+	}
+
+	/// `Height`.
+	public f64 height {
+		get => IWinRT_Microsoft_UI_Xaml_IFrameworkElement_get_Height(self.iFrameworkElement());
+		set {
+			IWinRT_Microsoft_UI_Xaml_IFrameworkElement_put_Height(self.iFrameworkElement(), value);
+		}
+	}
+
+	/// `MinWidth`.
+	public f64 minWidth {
+		get => IWinRT_Microsoft_UI_Xaml_IFrameworkElement_get_MinWidth(self.iFrameworkElement());
+		set {
+			IWinRT_Microsoft_UI_Xaml_IFrameworkElement_put_MinWidth(self.iFrameworkElement(), value);
+		}
+	}
+
+	/// `MinHeight`.
+	public f64 minHeight {
+		get => IWinRT_Microsoft_UI_Xaml_IFrameworkElement_get_MinHeight(self.iFrameworkElement());
+		set {
+			IWinRT_Microsoft_UI_Xaml_IFrameworkElement_put_MinHeight(self.iFrameworkElement(), value);
+		}
+	}
+
+	/// `RequestedTheme`.
+	public ElementTheme requestedTheme {
+		get => ElementTheme(IWinRT_Microsoft_UI_Xaml_IFrameworkElement_get_RequestedTheme(self.iFrameworkElement()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_IFrameworkElement_put_RequestedTheme(self.iFrameworkElement(), i32(value));
+		}
+	}
+
+	/// `Resources`.
+	public ResourceDictionary? resources {
+		get => resourceDictionaryOf(IWinRT_Microsoft_UI_Xaml_IFrameworkElement_get_Resources(self.iFrameworkElement()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_IFrameworkElement_put_Resources(self.iFrameworkElement(), value == null ? null : asMicrosoft_UI_Xaml_IResourceDictionary(value.object));
+		}
+	}
+
+	/// Calls `handler` at each `Loaded` as long as `handlers` is there, or until `offLoaded` gets the number that this gives.
+	public i64 onLoaded(RuntimeHandlers handlers, @ui Function<void(RuntimeObject? sender, RoutedEventArgs? e)> handler) {
+		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
+			try {
+				handler(objectOf(value0), routedEventArgsOf(value1));
+				return 0;
+			} catch (IError error) {
+				return statusOf(error);
+			}
+		}));
+		i64 token = IWinRT_Microsoft_UI_Xaml_IFrameworkElement_add_Loaded(self.iFrameworkElement(), kept.handler);
+		handlers.keep(self.object, "Loaded", token, kept);
+		return token;
+	}
+
+	/// Takes a handler of `Loaded` away.
+	public void offLoaded(RuntimeHandlers handlers, i64 token) {
+		IWinRT_Microsoft_UI_Xaml_IFrameworkElement_remove_Loaded(self.iFrameworkElement(), token);
+		handlers.drop(self.object, "Loaded", token);
+	}
+
+	/// `HorizontalAlignment`.
+	public HorizontalAlignment horizontalAlignment {
+		get => HorizontalAlignment(IWinRT_Microsoft_UI_Xaml_IFrameworkElement_get_HorizontalAlignment(self.iFrameworkElement()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_IFrameworkElement_put_HorizontalAlignment(self.iFrameworkElement(), i32(value));
+		}
+	}
+
+	/// `VerticalAlignment`.
+	public VerticalAlignment verticalAlignment {
+		get => VerticalAlignment(IWinRT_Microsoft_UI_Xaml_IFrameworkElement_get_VerticalAlignment(self.iFrameworkElement()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_IFrameworkElement_put_VerticalAlignment(self.iFrameworkElement(), i32(value));
+		}
+	}
+}
+
+/// The object as a `FrameworkElement`. Using it is an error if it isn't one.
+public FrameworkElement? frameworkElementOf(IInspectable? object) {
+	return object == null ? null : FrameworkElement(object);
+}
+
+/// `Microsoft.UI.Xaml.UIElement`.
+public class UIElement extends DependencyObject {
+	private IInspectable? iuiElementKept = null;
+
+	public UIElement(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iuiElement() {
+		IInspectable part = self.iuiElementKept || asMicrosoft_UI_Xaml_IUIElement(self.object);
+		self.iuiElementKept = part;
+		return part;
+	}
+
+	/// `XamlRoot`.
+	public XamlRoot? xamlRoot {
+		get => xamlRootOf(IWinRT_Microsoft_UI_Xaml_IUIElement_get_XamlRoot(self.iuiElement()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_IUIElement_put_XamlRoot(self.iuiElement(), value == null ? null : asMicrosoft_UI_Xaml_IXamlRoot(value.object));
+		}
+	}
+
+	/// `Opacity`.
+	public f64 opacity {
+		get => IWinRT_Microsoft_UI_Xaml_IUIElement_get_Opacity(self.iuiElement());
+		set {
+			IWinRT_Microsoft_UI_Xaml_IUIElement_put_Opacity(self.iuiElement(), value);
+		}
+	}
+
+	/// `Visibility`.
+	public Visibility visibility {
+		get => Visibility(IWinRT_Microsoft_UI_Xaml_IUIElement_get_Visibility(self.iuiElement()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_IUIElement_put_Visibility(self.iuiElement(), i32(value));
+		}
+	}
+
+	/// `IsHitTestVisible`.
+	public bool isHitTestVisible {
+		get => IWinRT_Microsoft_UI_Xaml_IUIElement_get_IsHitTestVisible(self.iuiElement());
+		set {
+			IWinRT_Microsoft_UI_Xaml_IUIElement_put_IsHitTestVisible(self.iuiElement(), value);
+		}
+	}
+
+	/// `IsTabStop`.
+	public bool isTabStop {
+		get => IWinRT_Microsoft_UI_Xaml_IUIElement_get_IsTabStop(self.iuiElement());
+		set {
+			IWinRT_Microsoft_UI_Xaml_IUIElement_put_IsTabStop(self.iuiElement(), value);
+		}
+	}
+
+	/// `UseSystemFocusVisuals`.
+	public bool useSystemFocusVisuals {
+		get => IWinRT_Microsoft_UI_Xaml_IUIElement_get_UseSystemFocusVisuals(self.iuiElement());
+		set {
+			IWinRT_Microsoft_UI_Xaml_IUIElement_put_UseSystemFocusVisuals(self.iuiElement(), value);
+		}
+	}
+
+	/// `Focus`.
+	public bool focus(FocusState value) {
+		return IWinRT_Microsoft_UI_Xaml_IUIElement_Focus(self.iuiElement(), i32(value));
+	}
+
+	/// `UpdateLayout`.
+	public void updateLayout() {
+		IWinRT_Microsoft_UI_Xaml_IUIElement_UpdateLayout(self.iuiElement());
+	}
+
+	/// `Measure`.
+	public void measure(Size availableSize) {
+		IWinRT_Microsoft_UI_Xaml_IUIElement_Measure(self.iuiElement(), availableSize);
+	}
+
+	/// `Arrange`.
+	public void arrange(Rect finalRect) {
+		IWinRT_Microsoft_UI_Xaml_IUIElement_Arrange(self.iuiElement(), finalRect);
+	}
+
+	/// `DesiredSize`.
+	public Size desiredSize { get => IWinRT_Microsoft_UI_Xaml_IUIElement_get_DesiredSize(self.iuiElement()); }
+
+	/// `Translation`.
+	public Vector3 translation {
+		get => IWinRT_Microsoft_UI_Xaml_IUIElement_get_Translation(self.iuiElement());
+		set {
+			IWinRT_Microsoft_UI_Xaml_IUIElement_put_Translation(self.iuiElement(), value);
+		}
+	}
+
+	/// `Shadow`.
+	public Shadow? shadow {
+		get => shadowOf(IWinRT_Microsoft_UI_Xaml_IUIElement_get_Shadow(self.iuiElement()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_IUIElement_put_Shadow(self.iuiElement(), value == null ? null : asMicrosoft_UI_Xaml_Media_IShadow(value.object));
+		}
+	}
+
+	/// `CapturePointer`.
+	public bool capturePointer(Pointer? value) {
+		return IWinRT_Microsoft_UI_Xaml_IUIElement_CapturePointer(self.iuiElement(), value == null ? null : asMicrosoft_UI_Xaml_Input_IPointer(value.object));
+	}
+
+	/// `ReleasePointerCapture`.
+	public void releasePointerCapture(Pointer? value) {
+		IWinRT_Microsoft_UI_Xaml_IUIElement_ReleasePointerCapture(self.iuiElement(), value == null ? null : asMicrosoft_UI_Xaml_Input_IPointer(value.object));
+	}
+
+	/// `PointerCaptures`.
+	public VectorViewOfPointer? pointerCaptures { get => vectorViewOfPointerOf(IWinRT_Microsoft_UI_Xaml_IUIElement_get_PointerCaptures(self.iuiElement())); }
+
+	/// Calls `handler` at each `PointerPressed` as long as `handlers` is there, or until `offPointerPressed` gets the number that this gives.
+	public i64 onPointerPressed(RuntimeHandlers handlers, @ui Function<void(RuntimeObject? sender, PointerRoutedEventArgs? e)> handler) {
+		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
+			try {
+				handler(objectOf(value0), pointerRoutedEventArgsOf(value1));
+				return 0;
+			} catch (IError error) {
+				return statusOf(error);
+			}
+		}));
+		i64 token = IWinRT_Microsoft_UI_Xaml_IUIElement_add_PointerPressed(self.iuiElement(), kept.handler);
+		handlers.keep(self.object, "PointerPressed", token, kept);
+		return token;
+	}
+
+	/// Takes a handler of `PointerPressed` away.
+	public void offPointerPressed(RuntimeHandlers handlers, i64 token) {
+		IWinRT_Microsoft_UI_Xaml_IUIElement_remove_PointerPressed(self.iuiElement(), token);
+		handlers.drop(self.object, "PointerPressed", token);
+	}
+
+	/// Calls `handler` at each `PointerMoved` as long as `handlers` is there, or until `offPointerMoved` gets the number that this gives.
+	public i64 onPointerMoved(RuntimeHandlers handlers, @ui Function<void(RuntimeObject? sender, PointerRoutedEventArgs? e)> handler) {
+		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
+			try {
+				handler(objectOf(value0), pointerRoutedEventArgsOf(value1));
+				return 0;
+			} catch (IError error) {
+				return statusOf(error);
+			}
+		}));
+		i64 token = IWinRT_Microsoft_UI_Xaml_IUIElement_add_PointerMoved(self.iuiElement(), kept.handler);
+		handlers.keep(self.object, "PointerMoved", token, kept);
+		return token;
+	}
+
+	/// Takes a handler of `PointerMoved` away.
+	public void offPointerMoved(RuntimeHandlers handlers, i64 token) {
+		IWinRT_Microsoft_UI_Xaml_IUIElement_remove_PointerMoved(self.iuiElement(), token);
+		handlers.drop(self.object, "PointerMoved", token);
+	}
+
+	/// Calls `handler` at each `PointerReleased` as long as `handlers` is there, or until `offPointerReleased` gets the number that this gives.
+	public i64 onPointerReleased(RuntimeHandlers handlers, @ui Function<void(RuntimeObject? sender, PointerRoutedEventArgs? e)> handler) {
+		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
+			try {
+				handler(objectOf(value0), pointerRoutedEventArgsOf(value1));
+				return 0;
+			} catch (IError error) {
+				return statusOf(error);
+			}
+		}));
+		i64 token = IWinRT_Microsoft_UI_Xaml_IUIElement_add_PointerReleased(self.iuiElement(), kept.handler);
+		handlers.keep(self.object, "PointerReleased", token, kept);
+		return token;
+	}
+
+	/// Takes a handler of `PointerReleased` away.
+	public void offPointerReleased(RuntimeHandlers handlers, i64 token) {
+		IWinRT_Microsoft_UI_Xaml_IUIElement_remove_PointerReleased(self.iuiElement(), token);
+		handlers.drop(self.object, "PointerReleased", token);
+	}
+
+	/// Calls `handler` at each `PointerCanceled` as long as `handlers` is there, or until `offPointerCanceled` gets the number that this gives.
+	public i64 onPointerCanceled(RuntimeHandlers handlers, @ui Function<void(RuntimeObject? sender, PointerRoutedEventArgs? e)> handler) {
+		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
+			try {
+				handler(objectOf(value0), pointerRoutedEventArgsOf(value1));
+				return 0;
+			} catch (IError error) {
+				return statusOf(error);
+			}
+		}));
+		i64 token = IWinRT_Microsoft_UI_Xaml_IUIElement_add_PointerCanceled(self.iuiElement(), kept.handler);
+		handlers.keep(self.object, "PointerCanceled", token, kept);
+		return token;
+	}
+
+	/// Takes a handler of `PointerCanceled` away.
+	public void offPointerCanceled(RuntimeHandlers handlers, i64 token) {
+		IWinRT_Microsoft_UI_Xaml_IUIElement_remove_PointerCanceled(self.iuiElement(), token);
+		handlers.drop(self.object, "PointerCanceled", token);
+	}
+
+	/// Calls `handler` at each `PointerCaptureLost` as long as `handlers` is there, or until `offPointerCaptureLost` gets the number that this gives.
+	public i64 onPointerCaptureLost(RuntimeHandlers handlers, @ui Function<void(RuntimeObject? sender, PointerRoutedEventArgs? e)> handler) {
+		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
+			try {
+				handler(objectOf(value0), pointerRoutedEventArgsOf(value1));
+				return 0;
+			} catch (IError error) {
+				return statusOf(error);
+			}
+		}));
+		i64 token = IWinRT_Microsoft_UI_Xaml_IUIElement_add_PointerCaptureLost(self.iuiElement(), kept.handler);
+		handlers.keep(self.object, "PointerCaptureLost", token, kept);
+		return token;
+	}
+
+	/// Takes a handler of `PointerCaptureLost` away.
+	public void offPointerCaptureLost(RuntimeHandlers handlers, i64 token) {
+		IWinRT_Microsoft_UI_Xaml_IUIElement_remove_PointerCaptureLost(self.iuiElement(), token);
+		handlers.drop(self.object, "PointerCaptureLost", token);
+	}
+
+	/// Calls `handler` at each `PointerWheelChanged` as long as `handlers` is there, or until `offPointerWheelChanged` gets the number that this gives.
+	public i64 onPointerWheelChanged(RuntimeHandlers handlers, @ui Function<void(RuntimeObject? sender, PointerRoutedEventArgs? e)> handler) {
+		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
+			try {
+				handler(objectOf(value0), pointerRoutedEventArgsOf(value1));
+				return 0;
+			} catch (IError error) {
+				return statusOf(error);
+			}
+		}));
+		i64 token = IWinRT_Microsoft_UI_Xaml_IUIElement_add_PointerWheelChanged(self.iuiElement(), kept.handler);
+		handlers.keep(self.object, "PointerWheelChanged", token, kept);
+		return token;
+	}
+
+	/// Takes a handler of `PointerWheelChanged` away.
+	public void offPointerWheelChanged(RuntimeHandlers handlers, i64 token) {
+		IWinRT_Microsoft_UI_Xaml_IUIElement_remove_PointerWheelChanged(self.iuiElement(), token);
+		handlers.drop(self.object, "PointerWheelChanged", token);
+	}
+
+	/// Calls `handler` at each `PreviewKeyDown` as long as `handlers` is there, or until `offPreviewKeyDown` gets the number that this gives.
+	public i64 onPreviewKeyDown(RuntimeHandlers handlers, @ui Function<void(RuntimeObject? sender, KeyRoutedEventArgs? e)> handler) {
+		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
+			try {
+				handler(objectOf(value0), keyRoutedEventArgsOf(value1));
+				return 0;
+			} catch (IError error) {
+				return statusOf(error);
+			}
+		}));
+		i64 token = IWinRT_Microsoft_UI_Xaml_IUIElement_add_PreviewKeyDown(self.iuiElement(), kept.handler);
+		handlers.keep(self.object, "PreviewKeyDown", token, kept);
+		return token;
+	}
+
+	/// Takes a handler of `PreviewKeyDown` away.
+	public void offPreviewKeyDown(RuntimeHandlers handlers, i64 token) {
+		IWinRT_Microsoft_UI_Xaml_IUIElement_remove_PreviewKeyDown(self.iuiElement(), token);
+		handlers.drop(self.object, "PreviewKeyDown", token);
+	}
+
+	/// Calls `handler` at each `GotFocus` as long as `handlers` is there, or until `offGotFocus` gets the number that this gives.
+	public i64 onGotFocus(RuntimeHandlers handlers, @ui Function<void(RuntimeObject? sender, RoutedEventArgs? e)> handler) {
+		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
+			try {
+				handler(objectOf(value0), routedEventArgsOf(value1));
+				return 0;
+			} catch (IError error) {
+				return statusOf(error);
+			}
+		}));
+		i64 token = IWinRT_Microsoft_UI_Xaml_IUIElement_add_GotFocus(self.iuiElement(), kept.handler);
+		handlers.keep(self.object, "GotFocus", token, kept);
+		return token;
+	}
+
+	/// Takes a handler of `GotFocus` away.
+	public void offGotFocus(RuntimeHandlers handlers, i64 token) {
+		IWinRT_Microsoft_UI_Xaml_IUIElement_remove_GotFocus(self.iuiElement(), token);
+		handlers.drop(self.object, "GotFocus", token);
+	}
+
+	/// Calls `handler` at each `LostFocus` as long as `handlers` is there, or until `offLostFocus` gets the number that this gives.
+	public i64 onLostFocus(RuntimeHandlers handlers, @ui Function<void(RuntimeObject? sender, RoutedEventArgs? e)> handler) {
+		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
+			try {
+				handler(objectOf(value0), routedEventArgsOf(value1));
+				return 0;
+			} catch (IError error) {
+				return statusOf(error);
+			}
+		}));
+		i64 token = IWinRT_Microsoft_UI_Xaml_IUIElement_add_LostFocus(self.iuiElement(), kept.handler);
+		handlers.keep(self.object, "LostFocus", token, kept);
+		return token;
+	}
+
+	/// Takes a handler of `LostFocus` away.
+	public void offLostFocus(RuntimeHandlers handlers, i64 token) {
+		IWinRT_Microsoft_UI_Xaml_IUIElement_remove_LostFocus(self.iuiElement(), token);
+		handlers.drop(self.object, "LostFocus", token);
+	}
+
+	/// Calls `handler` at each `ContextRequested` as long as `handlers` is there, or until `offContextRequested` gets the number that this gives.
+	public i64 onContextRequested(RuntimeHandlers handlers, @ui Function<void(UIElement? sender, ContextRequestedEventArgs? args)> handler) {
+		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
+			try {
+				handler(uiElementOf(value0), contextRequestedEventArgsOf(value1));
+				return 0;
+			} catch (IError error) {
+				return statusOf(error);
+			}
+		}));
+		i64 token = IWinRT_Microsoft_UI_Xaml_IUIElement_add_ContextRequested(self.iuiElement(), kept.handler);
+		handlers.keep(self.object, "ContextRequested", token, kept);
+		return token;
+	}
+
+	/// Takes a handler of `ContextRequested` away.
+	public void offContextRequested(RuntimeHandlers handlers, i64 token) {
+		IWinRT_Microsoft_UI_Xaml_IUIElement_remove_ContextRequested(self.iuiElement(), token);
+		handlers.drop(self.object, "ContextRequested", token);
+	}
+
+	/// Calls `handler` at each `BringIntoViewRequested` as long as `handlers` is there, or until `offBringIntoViewRequested` gets the number that this gives.
+	public i64 onBringIntoViewRequested(RuntimeHandlers handlers, @ui Function<void(UIElement? sender, BringIntoViewRequestedEventArgs? args)> handler) {
+		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
+			try {
+				handler(uiElementOf(value0), bringIntoViewRequestedEventArgsOf(value1));
+				return 0;
+			} catch (IError error) {
+				return statusOf(error);
+			}
+		}));
+		i64 token = IWinRT_Microsoft_UI_Xaml_IUIElement_add_BringIntoViewRequested(self.iuiElement(), kept.handler);
+		handlers.keep(self.object, "BringIntoViewRequested", token, kept);
+		return token;
+	}
+
+	/// Takes a handler of `BringIntoViewRequested` away.
+	public void offBringIntoViewRequested(RuntimeHandlers handlers, i64 token) {
+		IWinRT_Microsoft_UI_Xaml_IUIElement_remove_BringIntoViewRequested(self.iuiElement(), token);
+		handlers.drop(self.object, "BringIntoViewRequested", token);
+	}
+
+	/// Calls `handler` at each `DoubleTapped` as long as `handlers` is there, or until `offDoubleTapped` gets the number that this gives.
+	public i64 onDoubleTapped(RuntimeHandlers handlers, @ui Function<void(RuntimeObject? sender, DoubleTappedRoutedEventArgs? e)> handler) {
+		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
+			try {
+				handler(objectOf(value0), doubleTappedRoutedEventArgsOf(value1));
+				return 0;
+			} catch (IError error) {
+				return statusOf(error);
+			}
+		}));
+		i64 token = IWinRT_Microsoft_UI_Xaml_IUIElement_add_DoubleTapped(self.iuiElement(), kept.handler);
+		handlers.keep(self.object, "DoubleTapped", token, kept);
+		return token;
+	}
+
+	/// Takes a handler of `DoubleTapped` away.
+	public void offDoubleTapped(RuntimeHandlers handlers, i64 token) {
+		IWinRT_Microsoft_UI_Xaml_IUIElement_remove_DoubleTapped(self.iuiElement(), token);
+		handlers.drop(self.object, "DoubleTapped", token);
+	}
+}
+
+/// The object as a `UIElement`. Using it is an error if it isn't one.
+public UIElement? uiElementOf(IInspectable? object) {
+	return object == null ? null : UIElement(object);
+}
+
+/// `Microsoft.UI.Xaml.Controls.ControlTemplate`.
+public class ControlTemplate extends FrameworkTemplate {
+	public ControlTemplate(IInspectable object) {
+		super(object);
+	}
+}
+
+/// The object as a `ControlTemplate`. Using it is an error if it isn't one.
+public ControlTemplate? controlTemplateOf(IInspectable? object) {
+	return object == null ? null : ControlTemplate(object);
+}
+
+/// `Microsoft.UI.Xaml.FrameworkTemplate`.
+public class FrameworkTemplate extends DependencyObject {
+	public FrameworkTemplate(IInspectable object) {
+		super(object);
+	}
+}
+
+/// The object as a `FrameworkTemplate`. Using it is an error if it isn't one.
+public FrameworkTemplate? frameworkTemplateOf(IInspectable? object) {
+	return object == null ? null : FrameworkTemplate(object);
+}
+
+/// `Microsoft.UI.Xaml.Controls.ItemContainer`.
+public class ItemContainer extends Control {
+	private IInspectable? iItemContainerKept = null;
+
+	public ItemContainer(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iItemContainer() {
+		IInspectable part = self.iItemContainerKept || asMicrosoft_UI_Xaml_Controls_IItemContainer(self.object);
+		self.iItemContainerKept = part;
+		return part;
+	}
+
+	/// `Child`.
+	public UIElement? child {
+		get => uiElementOf(IWinRT_Microsoft_UI_Xaml_Controls_IItemContainer_get_Child(self.iItemContainer()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_IItemContainer_put_Child(self.iItemContainer(), value == null ? null : asMicrosoft_UI_Xaml_IUIElement(value.object));
+		}
+	}
+
+	/// `IsSelected`.
+	public bool isSelected {
+		get => IWinRT_Microsoft_UI_Xaml_Controls_IItemContainer_get_IsSelected(self.iItemContainer());
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_IItemContainer_put_IsSelected(self.iItemContainer(), value);
+		}
+	}
+}
+
+/// The object as a `ItemContainer`. Using it is an error if it isn't one.
+public ItemContainer? itemContainerOf(IInspectable? object) {
+	return object == null ? null : ItemContainer(object);
+}
+
+/// What the class `Microsoft.UI.Xaml.Controls.ItemContainer` has for all of its objects, and what makes them.
+public class ItemContainerStatics extends RuntimeObject {
+	private IInspectable? iItemContainerFactoryKept = null;
+
+	public ItemContainerStatics() {
+		super(factoryOf("Microsoft.UI.Xaml.Controls.ItemContainer"));
+	}
+
+	private IInspectable iItemContainerFactory() {
+		IInspectable part = self.iItemContainerFactoryKept || asMicrosoft_UI_Xaml_Controls_IItemContainerFactory(self.object);
+		self.iItemContainerFactoryKept = part;
+		return part;
+	}
+
+	/// Makes an object.
+	public ItemContainer make() {
+		var (inside, object) = IWinRT_Microsoft_UI_Xaml_Controls_IItemContainerFactory_CreateInstance(self.iItemContainerFactory(), null); // no object is around this one, so what's inside isn't needed
+		IInspectable made = madeObject(object, "Microsoft.UI.Xaml.Controls.ItemContainer");
+		return ItemContainer(made);
+	}
+}
+
+/// `Microsoft.UI.Xaml.Window`.
+public class Window extends RuntimeObject {
+	private IInspectable? iWindowKept = null;
+	private IInspectable? iWindow2Kept = null;
+
+	public Window(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iWindow() {
+		IInspectable part = self.iWindowKept || asMicrosoft_UI_Xaml_IWindow(self.object);
+		self.iWindowKept = part;
+		return part;
+	}
+
+	private IInspectable iWindow2() {
+		IInspectable part = self.iWindow2Kept || asMicrosoft_UI_Xaml_IWindow2(self.object);
+		self.iWindow2Kept = part;
+		return part;
+	}
+
+	/// `Content`.
+	public UIElement? content {
+		get => uiElementOf(IWinRT_Microsoft_UI_Xaml_IWindow_get_Content(self.iWindow()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_IWindow_put_Content(self.iWindow(), value == null ? null : asMicrosoft_UI_Xaml_IUIElement(value.object));
+		}
+	}
+
+	/// Calls `handler` at each `Activated` as long as `handlers` is there, or until `offActivated` gets the number that this gives.
+	public i64 onActivated(RuntimeHandlers handlers, @ui Function<void(RuntimeObject? sender, WindowActivatedEventArgs? args)> handler) {
+		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
+			try {
+				handler(objectOf(value0), windowActivatedEventArgsOf(value1));
+				return 0;
+			} catch (IError error) {
+				return statusOf(error);
+			}
+		}));
+		i64 token = IWinRT_Microsoft_UI_Xaml_IWindow_add_Activated(self.iWindow(), kept.handler);
+		handlers.keep(self.object, "Activated", token, kept);
+		return token;
+	}
+
+	/// Takes a handler of `Activated` away.
+	public void offActivated(RuntimeHandlers handlers, i64 token) {
+		IWinRT_Microsoft_UI_Xaml_IWindow_remove_Activated(self.iWindow(), token);
+		handlers.drop(self.object, "Activated", token);
+	}
+
+	/// `Title`.
+	public string title {
+		get => textOf(IWinRT_Microsoft_UI_Xaml_IWindow_get_Title(self.iWindow()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_IWindow_put_Title(self.iWindow(), textFor(value));
+		}
+	}
+
+	/// `Activate`.
+	public void activate() {
+		IWinRT_Microsoft_UI_Xaml_IWindow_Activate(self.iWindow());
+	}
+
+	/// `Close`.
+	public void close() {
+		IWinRT_Microsoft_UI_Xaml_IWindow_Close(self.iWindow());
+	}
+
+	/// Calls `handler` at each `Closed` as long as `handlers` is there, or until `offClosed` gets the number that this gives.
+	public i64 onClosed(RuntimeHandlers handlers, @ui Function<void(RuntimeObject? sender, WindowEventArgs? args)> handler) {
+		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
+			try {
+				handler(objectOf(value0), windowEventArgsOf(value1));
+				return 0;
+			} catch (IError error) {
+				return statusOf(error);
+			}
+		}));
+		i64 token = IWinRT_Microsoft_UI_Xaml_IWindow_add_Closed(self.iWindow(), kept.handler);
+		handlers.keep(self.object, "Closed", token, kept);
+		return token;
+	}
+
+	/// Takes a handler of `Closed` away.
+	public void offClosed(RuntimeHandlers handlers, i64 token) {
+		IWinRT_Microsoft_UI_Xaml_IWindow_remove_Closed(self.iWindow(), token);
+		handlers.drop(self.object, "Closed", token);
+	}
+
+	/// Calls `handler` at each `SizeChanged` as long as `handlers` is there, or until `offSizeChanged` gets the number that this gives.
+	public i64 onSizeChanged(RuntimeHandlers handlers, @ui Function<void(RuntimeObject? sender, WindowSizeChangedEventArgs? args)> handler) {
+		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
+			try {
+				handler(objectOf(value0), windowSizeChangedEventArgsOf(value1));
+				return 0;
+			} catch (IError error) {
+				return statusOf(error);
+			}
+		}));
+		i64 token = IWinRT_Microsoft_UI_Xaml_IWindow_add_SizeChanged(self.iWindow(), kept.handler);
+		handlers.keep(self.object, "SizeChanged", token, kept);
+		return token;
+	}
+
+	/// Takes a handler of `SizeChanged` away.
+	public void offSizeChanged(RuntimeHandlers handlers, i64 token) {
+		IWinRT_Microsoft_UI_Xaml_IWindow_remove_SizeChanged(self.iWindow(), token);
+		handlers.drop(self.object, "SizeChanged", token);
+	}
+
+	/// `AppWindow`.
+	public AppWindow? appWindow { get => appWindowOf(IWinRT_Microsoft_UI_Xaml_IWindow2_get_AppWindow(self.iWindow2())); }
+}
+
+/// The object as a `Window`. Using it is an error if it isn't one.
+public Window? windowOf(IInspectable? object) {
+	return object == null ? null : Window(object);
+}
+
+/// What the class `Microsoft.UI.Xaml.Window` has for all of its objects, and what makes them.
+public class WindowStatics extends RuntimeObject {
+	private IInspectable? iWindowFactoryKept = null;
+
+	public WindowStatics() {
+		super(factoryOf("Microsoft.UI.Xaml.Window"));
+	}
+
+	private IInspectable iWindowFactory() {
+		IInspectable part = self.iWindowFactoryKept || asMicrosoft_UI_Xaml_IWindowFactory(self.object);
+		self.iWindowFactoryKept = part;
+		return part;
+	}
+
+	/// Makes an object.
+	public Window make() {
+		var (inside, object) = IWinRT_Microsoft_UI_Xaml_IWindowFactory_CreateInstance(self.iWindowFactory(), null); // no object is around this one, so what's inside isn't needed
+		IInspectable made = madeObject(object, "Microsoft.UI.Xaml.Window");
+		return Window(made);
+	}
+}
+
+/// `Microsoft.UI.Xaml.XamlRoot`.
+public class XamlRoot extends RuntimeObject {
+	private IInspectable? iXamlRootKept = null;
+
+	public XamlRoot(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iXamlRoot() {
+		IInspectable part = self.iXamlRootKept || asMicrosoft_UI_Xaml_IXamlRoot(self.object);
+		self.iXamlRootKept = part;
+		return part;
+	}
+
+	/// `RasterizationScale`.
+	public f64 rasterizationScale { get => IWinRT_Microsoft_UI_Xaml_IXamlRoot_get_RasterizationScale(self.iXamlRoot()); }
+}
+
+/// The object as a `XamlRoot`. Using it is an error if it isn't one.
+public XamlRoot? xamlRootOf(IInspectable? object) {
+	return object == null ? null : XamlRoot(object);
+}
+
+/// `Microsoft.UI.Xaml.WindowActivatedEventArgs`.
+public class WindowActivatedEventArgs extends RuntimeObject {
+	private IInspectable? iWindowActivatedEventArgsKept = null;
+
+	public WindowActivatedEventArgs(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iWindowActivatedEventArgs() {
+		IInspectable part = self.iWindowActivatedEventArgsKept || asMicrosoft_UI_Xaml_IWindowActivatedEventArgs(self.object);
+		self.iWindowActivatedEventArgsKept = part;
+		return part;
+	}
+
+	/// `WindowActivationState`.
+	public WindowActivationState windowActivationState { get => WindowActivationState(IWinRT_Microsoft_UI_Xaml_IWindowActivatedEventArgs_get_WindowActivationState(self.iWindowActivatedEventArgs())); }
+}
+
+/// The object as a `WindowActivatedEventArgs`. Using it is an error if it isn't one.
+public WindowActivatedEventArgs? windowActivatedEventArgsOf(IInspectable? object) {
+	return object == null ? null : WindowActivatedEventArgs(object);
+}
+
+/// `Microsoft.UI.Xaml.Controls.MenuBar`.
+public class MenuBar extends Control {
+	private IInspectable? iMenuBarKept = null;
+
+	public MenuBar(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iMenuBar() {
+		IInspectable part = self.iMenuBarKept || asMicrosoft_UI_Xaml_Controls_IMenuBar(self.object);
+		self.iMenuBarKept = part;
+		return part;
+	}
+
+	/// `Items`.
+	public VectorOfMenuBarItem? items { get => vectorOfMenuBarItemOf(IWinRT_Microsoft_UI_Xaml_Controls_IMenuBar_get_Items(self.iMenuBar())); }
+}
+
+/// The object as a `MenuBar`. Using it is an error if it isn't one.
+public MenuBar? menuBarOf(IInspectable? object) {
+	return object == null ? null : MenuBar(object);
+}
+
+/// What the class `Microsoft.UI.Xaml.Controls.MenuBar` has for all of its objects, and what makes them.
+public class MenuBarStatics extends RuntimeObject {
+	private IInspectable? iMenuBarFactoryKept = null;
+
+	public MenuBarStatics() {
+		super(factoryOf("Microsoft.UI.Xaml.Controls.MenuBar"));
+	}
+
+	private IInspectable iMenuBarFactory() {
+		IInspectable part = self.iMenuBarFactoryKept || asMicrosoft_UI_Xaml_Controls_IMenuBarFactory(self.object);
+		self.iMenuBarFactoryKept = part;
+		return part;
+	}
+
+	/// Makes an object.
+	public MenuBar make() {
+		var (inside, object) = IWinRT_Microsoft_UI_Xaml_Controls_IMenuBarFactory_CreateInstance(self.iMenuBarFactory(), null); // no object is around this one, so what's inside isn't needed
+		IInspectable made = madeObject(object, "Microsoft.UI.Xaml.Controls.MenuBar");
+		return MenuBar(made);
+	}
+}
+
+/// `Windows.Foundation.Collections.IVector`1`.
+public class VectorOfMenuBarItem extends RuntimeObject {
+	private IInspectable? iVectorKept = null;
+
+	public VectorOfMenuBarItem(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iVector() {
+		IInspectable part = self.iVectorKept || asWindows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuBarItem(self.object);
+		self.iVectorKept = part;
+		return part;
+	}
+
+	/// `GetAt`.
+	public MenuBarItem? getAt(u32 index) {
+		return menuBarItemOf(IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuBarItem_GetAt(self.iVector(), index));
+	}
+
+	/// `Size`.
+	public u32 size { get => IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuBarItem_get_Size(self.iVector()); }
+
+	/// `GetView`.
+	public VectorViewOfMenuBarItem? getView() {
+		return vectorViewOfMenuBarItemOf(IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuBarItem_GetView(self.iVector()));
+	}
+
+	/// `IndexOf`.
+	public (u32, bool) indexOf(MenuBarItem? value) {
+		var (given0, given1) = IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuBarItem_IndexOf(self.iVector(), value == null ? null : asMicrosoft_UI_Xaml_Controls_IMenuBarItem(value.object));
+		return (given0, given1);
+	}
+
+	/// `SetAt`.
+	public void setAt(u32 index, MenuBarItem? value) {
+		IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuBarItem_SetAt(self.iVector(), index, value == null ? null : asMicrosoft_UI_Xaml_Controls_IMenuBarItem(value.object));
+	}
+
+	/// `InsertAt`.
+	public void insertAt(u32 index, MenuBarItem? value) {
+		IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuBarItem_InsertAt(self.iVector(), index, value == null ? null : asMicrosoft_UI_Xaml_Controls_IMenuBarItem(value.object));
+	}
+
+	/// `RemoveAt`.
+	public void removeAt(u32 index) {
+		IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuBarItem_RemoveAt(self.iVector(), index);
+	}
+
+	/// `Append`.
+	public void append(MenuBarItem? value) {
+		IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuBarItem_Append(self.iVector(), value == null ? null : asMicrosoft_UI_Xaml_Controls_IMenuBarItem(value.object));
+	}
+
+	/// `RemoveAtEnd`.
+	public void removeAtEnd() {
+		IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuBarItem_RemoveAtEnd(self.iVector());
+	}
+
+	/// `Clear`.
+	public void clear() {
+		IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuBarItem_Clear(self.iVector());
+	}
+}
+
+/// The object as a `VectorOfMenuBarItem`. Using it is an error if it isn't one.
+public VectorOfMenuBarItem? vectorOfMenuBarItemOf(IInspectable? object) {
+	return object == null ? null : VectorOfMenuBarItem(object);
+}
+
+/// `Microsoft.UI.Xaml.Controls.MenuBarItem`.
+public class MenuBarItem extends Control {
+	private IInspectable? iMenuBarItemKept = null;
+
+	public MenuBarItem(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iMenuBarItem() {
+		IInspectable part = self.iMenuBarItemKept || asMicrosoft_UI_Xaml_Controls_IMenuBarItem(self.object);
+		self.iMenuBarItemKept = part;
+		return part;
+	}
+
+	/// `Title`.
+	public string title {
+		get => textOf(IWinRT_Microsoft_UI_Xaml_Controls_IMenuBarItem_get_Title(self.iMenuBarItem()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_IMenuBarItem_put_Title(self.iMenuBarItem(), textFor(value));
+		}
+	}
+
+	/// `Items`.
+	public VectorOfMenuFlyoutItemBase? items { get => vectorOfMenuFlyoutItemBaseOf(IWinRT_Microsoft_UI_Xaml_Controls_IMenuBarItem_get_Items(self.iMenuBarItem())); }
+}
+
+/// The object as a `MenuBarItem`. Using it is an error if it isn't one.
+public MenuBarItem? menuBarItemOf(IInspectable? object) {
+	return object == null ? null : MenuBarItem(object);
+}
+
+/// `Windows.Foundation.Collections.IVectorView`1`.
+public class VectorViewOfMenuBarItem extends RuntimeObject {
+	private IInspectable? iVectorViewKept = null;
+
+	public VectorViewOfMenuBarItem(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iVectorView() {
+		IInspectable part = self.iVectorViewKept || asWindows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Controls_MenuBarItem(self.object);
+		self.iVectorViewKept = part;
+		return part;
+	}
+
+	/// `GetAt`.
+	public MenuBarItem? getAt(u32 index) {
+		return menuBarItemOf(IWinRT_Windows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Controls_MenuBarItem_GetAt(self.iVectorView(), index));
+	}
+
+	/// `Size`.
+	public u32 size { get => IWinRT_Windows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Controls_MenuBarItem_get_Size(self.iVectorView()); }
+
+	/// `IndexOf`.
+	public (u32, bool) indexOf(MenuBarItem? value) {
+		var (given0, given1) = IWinRT_Windows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Controls_MenuBarItem_IndexOf(self.iVectorView(), value == null ? null : asMicrosoft_UI_Xaml_Controls_IMenuBarItem(value.object));
+		return (given0, given1);
+	}
+}
+
+/// The object as a `VectorViewOfMenuBarItem`. Using it is an error if it isn't one.
+public VectorViewOfMenuBarItem? vectorViewOfMenuBarItemOf(IInspectable? object) {
+	return object == null ? null : VectorViewOfMenuBarItem(object);
+}
+
+/// What the class `Microsoft.UI.Xaml.Controls.MenuBarItem` has for all of its objects, and what makes them.
+public class MenuBarItemStatics extends RuntimeObject {
+	private IInspectable? iMenuBarItemFactoryKept = null;
+
+	public MenuBarItemStatics() {
+		super(factoryOf("Microsoft.UI.Xaml.Controls.MenuBarItem"));
+	}
+
+	private IInspectable iMenuBarItemFactory() {
+		IInspectable part = self.iMenuBarItemFactoryKept || asMicrosoft_UI_Xaml_Controls_IMenuBarItemFactory(self.object);
+		self.iMenuBarItemFactoryKept = part;
+		return part;
+	}
+
+	/// Makes an object.
+	public MenuBarItem make() {
+		var (inside, object) = IWinRT_Microsoft_UI_Xaml_Controls_IMenuBarItemFactory_CreateInstance(self.iMenuBarItemFactory(), null); // no object is around this one, so what's inside isn't needed
+		IInspectable made = madeObject(object, "Microsoft.UI.Xaml.Controls.MenuBarItem");
+		return MenuBarItem(made);
+	}
+}
+
+/// `Windows.Foundation.Collections.IVector`1`.
+public class VectorOfMenuFlyoutItemBase extends RuntimeObject {
+	private IInspectable? iVectorKept = null;
+
+	public VectorOfMenuFlyoutItemBase(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iVector() {
+		IInspectable part = self.iVectorKept || asWindows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuFlyoutItemBase(self.object);
+		self.iVectorKept = part;
+		return part;
+	}
+
+	/// `GetAt`.
+	public MenuFlyoutItemBase? getAt(u32 index) {
+		return menuFlyoutItemBaseOf(IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuFlyoutItemBase_GetAt(self.iVector(), index));
+	}
+
+	/// `Size`.
+	public u32 size { get => IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuFlyoutItemBase_get_Size(self.iVector()); }
+
+	/// `GetView`.
+	public VectorViewOfMenuFlyoutItemBase? getView() {
+		return vectorViewOfMenuFlyoutItemBaseOf(IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuFlyoutItemBase_GetView(self.iVector()));
+	}
+
+	/// `IndexOf`.
+	public (u32, bool) indexOf(MenuFlyoutItemBase? value) {
+		var (given0, given1) = IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuFlyoutItemBase_IndexOf(self.iVector(), value == null ? null : asMicrosoft_UI_Xaml_Controls_IMenuFlyoutItemBase(value.object));
+		return (given0, given1);
+	}
+
+	/// `SetAt`.
+	public void setAt(u32 index, MenuFlyoutItemBase? value) {
+		IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuFlyoutItemBase_SetAt(self.iVector(), index, value == null ? null : asMicrosoft_UI_Xaml_Controls_IMenuFlyoutItemBase(value.object));
+	}
+
+	/// `InsertAt`.
+	public void insertAt(u32 index, MenuFlyoutItemBase? value) {
+		IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuFlyoutItemBase_InsertAt(self.iVector(), index, value == null ? null : asMicrosoft_UI_Xaml_Controls_IMenuFlyoutItemBase(value.object));
+	}
+
+	/// `RemoveAt`.
+	public void removeAt(u32 index) {
+		IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuFlyoutItemBase_RemoveAt(self.iVector(), index);
+	}
+
+	/// `Append`.
+	public void append(MenuFlyoutItemBase? value) {
+		IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuFlyoutItemBase_Append(self.iVector(), value == null ? null : asMicrosoft_UI_Xaml_Controls_IMenuFlyoutItemBase(value.object));
+	}
+
+	/// `RemoveAtEnd`.
+	public void removeAtEnd() {
+		IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuFlyoutItemBase_RemoveAtEnd(self.iVector());
+	}
+
+	/// `Clear`.
+	public void clear() {
+		IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuFlyoutItemBase_Clear(self.iVector());
+	}
+}
+
+/// The object as a `VectorOfMenuFlyoutItemBase`. Using it is an error if it isn't one.
+public VectorOfMenuFlyoutItemBase? vectorOfMenuFlyoutItemBaseOf(IInspectable? object) {
+	return object == null ? null : VectorOfMenuFlyoutItemBase(object);
+}
+
+/// `Microsoft.UI.Xaml.Controls.MenuFlyoutItemBase`.
+public class MenuFlyoutItemBase extends Control {
+	public MenuFlyoutItemBase(IInspectable object) {
+		super(object);
+	}
+}
+
+/// The object as a `MenuFlyoutItemBase`. Using it is an error if it isn't one.
+public MenuFlyoutItemBase? menuFlyoutItemBaseOf(IInspectable? object) {
+	return object == null ? null : MenuFlyoutItemBase(object);
+}
+
+/// `Windows.Foundation.Collections.IVectorView`1`.
+public class VectorViewOfMenuFlyoutItemBase extends RuntimeObject {
+	private IInspectable? iVectorViewKept = null;
+
+	public VectorViewOfMenuFlyoutItemBase(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iVectorView() {
+		IInspectable part = self.iVectorViewKept || asWindows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Controls_MenuFlyoutItemBase(self.object);
+		self.iVectorViewKept = part;
+		return part;
+	}
+
+	/// `GetAt`.
+	public MenuFlyoutItemBase? getAt(u32 index) {
+		return menuFlyoutItemBaseOf(IWinRT_Windows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Controls_MenuFlyoutItemBase_GetAt(self.iVectorView(), index));
+	}
+
+	/// `Size`.
+	public u32 size { get => IWinRT_Windows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Controls_MenuFlyoutItemBase_get_Size(self.iVectorView()); }
+
+	/// `IndexOf`.
+	public (u32, bool) indexOf(MenuFlyoutItemBase? value) {
+		var (given0, given1) = IWinRT_Windows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Controls_MenuFlyoutItemBase_IndexOf(self.iVectorView(), value == null ? null : asMicrosoft_UI_Xaml_Controls_IMenuFlyoutItemBase(value.object));
+		return (given0, given1);
+	}
+}
+
+/// The object as a `VectorViewOfMenuFlyoutItemBase`. Using it is an error if it isn't one.
+public VectorViewOfMenuFlyoutItemBase? vectorViewOfMenuFlyoutItemBaseOf(IInspectable? object) {
+	return object == null ? null : VectorViewOfMenuFlyoutItemBase(object);
+}
+
+/// `Microsoft.UI.Xaml.WindowEventArgs`.
+public class WindowEventArgs extends RuntimeObject {
+	public WindowEventArgs(IInspectable object) {
+		super(object);
+	}
+}
+
+/// The object as a `WindowEventArgs`. Using it is an error if it isn't one.
+public WindowEventArgs? windowEventArgsOf(IInspectable? object) {
+	return object == null ? null : WindowEventArgs(object);
+}
+
+/// `Microsoft.UI.Xaml.WindowSizeChangedEventArgs`.
+public class WindowSizeChangedEventArgs extends RuntimeObject {
+	public WindowSizeChangedEventArgs(IInspectable object) {
+		super(object);
+	}
+}
+
+/// The object as a `WindowSizeChangedEventArgs`. Using it is an error if it isn't one.
+public WindowSizeChangedEventArgs? windowSizeChangedEventArgsOf(IInspectable? object) {
+	return object == null ? null : WindowSizeChangedEventArgs(object);
+}
+
+/// `Microsoft.UI.Windowing.AppWindow`.
+public class AppWindow extends RuntimeObject {
+	private IInspectable? iAppWindow2Kept = null;
+	private IInspectable? iAppWindowKept = null;
+
+	public AppWindow(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iAppWindow2() {
+		IInspectable part = self.iAppWindow2Kept || asMicrosoft_UI_Windowing_IAppWindow2(self.object);
+		self.iAppWindow2Kept = part;
+		return part;
+	}
+
+	private IInspectable iAppWindow() {
+		IInspectable part = self.iAppWindowKept || asMicrosoft_UI_Windowing_IAppWindow(self.object);
+		self.iAppWindowKept = part;
+		return part;
+	}
+
+	/// `ResizeClient`.
+	public void resizeClient(SizeInt32 size) {
+		IWinRT_Microsoft_UI_Windowing_IAppWindow2_ResizeClient(self.iAppWindow2(), size);
+	}
+
+	/// `TitleBar`.
+	public AppWindowTitleBar? titleBar { get => appWindowTitleBarOf(IWinRT_Microsoft_UI_Windowing_IAppWindow_get_TitleBar(self.iAppWindow())); }
+
+	/// Calls `handler` at each `Changed` as long as `handlers` is there, or until `offChanged` gets the number that this gives.
+	public i64 onChanged(RuntimeHandlers handlers, @ui Function<void(AppWindow? sender, AppWindowChangedEventArgs? args)> handler) {
+		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
+			try {
+				handler(appWindowOf(value0), appWindowChangedEventArgsOf(value1));
+				return 0;
+			} catch (IError error) {
+				return statusOf(error);
+			}
+		}));
+		i64 token = IWinRT_Microsoft_UI_Windowing_IAppWindow_add_Changed(self.iAppWindow(), kept.handler);
+		handlers.keep(self.object, "Changed", token, kept);
+		return token;
+	}
+
+	/// Takes a handler of `Changed` away.
+	public void offChanged(RuntimeHandlers handlers, i64 token) {
+		IWinRT_Microsoft_UI_Windowing_IAppWindow_remove_Changed(self.iAppWindow(), token);
+		handlers.drop(self.object, "Changed", token);
+	}
+}
+
+/// The object as a `AppWindow`. Using it is an error if it isn't one.
+public AppWindow? appWindowOf(IInspectable? object) {
+	return object == null ? null : AppWindow(object);
+}
+
+/// `Microsoft.UI.Xaml.Media.Shadow`.
+public class Shadow extends DependencyObject {
+	public Shadow(IInspectable object) {
+		super(object);
+	}
+}
+
+/// The object as a `Shadow`. Using it is an error if it isn't one.
+public Shadow? shadowOf(IInspectable? object) {
+	return object == null ? null : Shadow(object);
+}
+
+/// `Microsoft.UI.Xaml.Input.Pointer`.
+public class Pointer extends RuntimeObject {
+	public Pointer(IInspectable object) {
+		super(object);
+	}
+}
+
+/// The object as a `Pointer`. Using it is an error if it isn't one.
+public Pointer? pointerOf(IInspectable? object) {
+	return object == null ? null : Pointer(object);
+}
+
+/// `Windows.Foundation.Collections.IVectorView`1`.
+public class VectorViewOfPointer extends RuntimeObject {
+	private IInspectable? iVectorViewKept = null;
+
+	public VectorViewOfPointer(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iVectorView() {
+		IInspectable part = self.iVectorViewKept || asWindows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Input_Pointer(self.object);
+		self.iVectorViewKept = part;
+		return part;
+	}
+
+	/// `GetAt`.
+	public Pointer? getAt(u32 index) {
+		return pointerOf(IWinRT_Windows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Input_Pointer_GetAt(self.iVectorView(), index));
+	}
+
+	/// `Size`.
+	public u32 size { get => IWinRT_Windows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Input_Pointer_get_Size(self.iVectorView()); }
+
+	/// `IndexOf`.
+	public (u32, bool) indexOf(Pointer? value) {
+		var (given0, given1) = IWinRT_Windows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Input_Pointer_IndexOf(self.iVectorView(), value == null ? null : asMicrosoft_UI_Xaml_Input_IPointer(value.object));
+		return (given0, given1);
+	}
+}
+
+/// The object as a `VectorViewOfPointer`. Using it is an error if it isn't one.
+public VectorViewOfPointer? vectorViewOfPointerOf(IInspectable? object) {
+	return object == null ? null : VectorViewOfPointer(object);
+}
+
+/// `Microsoft.UI.Xaml.Input.PointerRoutedEventArgs`.
+public class PointerRoutedEventArgs extends RoutedEventArgs {
+	private IInspectable? iPointerRoutedEventArgsKept = null;
+
+	public PointerRoutedEventArgs(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iPointerRoutedEventArgs() {
+		IInspectable part = self.iPointerRoutedEventArgsKept || asMicrosoft_UI_Xaml_Input_IPointerRoutedEventArgs(self.object);
+		self.iPointerRoutedEventArgsKept = part;
+		return part;
+	}
+
+	/// `Pointer`.
+	public Pointer? pointer { get => pointerOf(IWinRT_Microsoft_UI_Xaml_Input_IPointerRoutedEventArgs_get_Pointer(self.iPointerRoutedEventArgs())); }
+
+	/// `Handled`.
+	public bool handled {
+		get => IWinRT_Microsoft_UI_Xaml_Input_IPointerRoutedEventArgs_get_Handled(self.iPointerRoutedEventArgs());
+		set {
+			IWinRT_Microsoft_UI_Xaml_Input_IPointerRoutedEventArgs_put_Handled(self.iPointerRoutedEventArgs(), value);
+		}
+	}
+
+	/// `GetCurrentPoint`.
+	public PointerPoint? getCurrentPoint(UIElement? relativeTo) {
+		return pointerPointOf(IWinRT_Microsoft_UI_Xaml_Input_IPointerRoutedEventArgs_GetCurrentPoint(self.iPointerRoutedEventArgs(), relativeTo == null ? null : asMicrosoft_UI_Xaml_IUIElement(relativeTo.object)));
+	}
+}
+
+/// The object as a `PointerRoutedEventArgs`. Using it is an error if it isn't one.
+public PointerRoutedEventArgs? pointerRoutedEventArgsOf(IInspectable? object) {
+	return object == null ? null : PointerRoutedEventArgs(object);
+}
+
+/// `Microsoft.UI.Xaml.RoutedEventArgs`.
+public class RoutedEventArgs extends RuntimeObject {
+	private IInspectable? iRoutedEventArgsKept = null;
+
+	public RoutedEventArgs(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iRoutedEventArgs() {
+		IInspectable part = self.iRoutedEventArgsKept || asMicrosoft_UI_Xaml_IRoutedEventArgs(self.object);
+		self.iRoutedEventArgsKept = part;
+		return part;
+	}
+
+	/// `OriginalSource`.
+	public RuntimeObject? originalSource { get => objectOf(IWinRT_Microsoft_UI_Xaml_IRoutedEventArgs_get_OriginalSource(self.iRoutedEventArgs())); }
+}
+
+/// The object as a `RoutedEventArgs`. Using it is an error if it isn't one.
+public RoutedEventArgs? routedEventArgsOf(IInspectable? object) {
+	return object == null ? null : RoutedEventArgs(object);
+}
+
+/// `Microsoft.UI.Xaml.Input.KeyRoutedEventArgs`.
+public class KeyRoutedEventArgs extends RoutedEventArgs {
+	private IInspectable? iKeyRoutedEventArgsKept = null;
+
+	public KeyRoutedEventArgs(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iKeyRoutedEventArgs() {
+		IInspectable part = self.iKeyRoutedEventArgsKept || asMicrosoft_UI_Xaml_Input_IKeyRoutedEventArgs(self.object);
+		self.iKeyRoutedEventArgsKept = part;
+		return part;
+	}
+
+	/// `Key`.
+	public VirtualKey key { get => VirtualKey(IWinRT_Microsoft_UI_Xaml_Input_IKeyRoutedEventArgs_get_Key(self.iKeyRoutedEventArgs())); }
+
+	/// `KeyStatus`.
+	public CorePhysicalKeyStatus keyStatus { get => IWinRT_Microsoft_UI_Xaml_Input_IKeyRoutedEventArgs_get_KeyStatus(self.iKeyRoutedEventArgs()); }
+
+	/// `Handled`.
+	public bool handled {
+		get => IWinRT_Microsoft_UI_Xaml_Input_IKeyRoutedEventArgs_get_Handled(self.iKeyRoutedEventArgs());
+		set {
+			IWinRT_Microsoft_UI_Xaml_Input_IKeyRoutedEventArgs_put_Handled(self.iKeyRoutedEventArgs(), value);
+		}
+	}
+}
+
+/// The object as a `KeyRoutedEventArgs`. Using it is an error if it isn't one.
+public KeyRoutedEventArgs? keyRoutedEventArgsOf(IInspectable? object) {
+	return object == null ? null : KeyRoutedEventArgs(object);
+}
+
+/// `Microsoft.UI.Xaml.Input.ContextRequestedEventArgs`.
+public class ContextRequestedEventArgs extends RoutedEventArgs {
+	private IInspectable? iContextRequestedEventArgsKept = null;
+
+	public ContextRequestedEventArgs(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iContextRequestedEventArgs() {
+		IInspectable part = self.iContextRequestedEventArgsKept || asMicrosoft_UI_Xaml_Input_IContextRequestedEventArgs(self.object);
+		self.iContextRequestedEventArgsKept = part;
+		return part;
+	}
+
+	/// `TryGetPosition`.
+	public (Point, bool) tryGetPosition(UIElement? relativeTo) {
+		var (given0, given1) = IWinRT_Microsoft_UI_Xaml_Input_IContextRequestedEventArgs_TryGetPosition(self.iContextRequestedEventArgs(), relativeTo == null ? null : asMicrosoft_UI_Xaml_IUIElement(relativeTo.object));
+		return (given0, given1);
+	}
+
+	/// `Handled`.
+	public bool handled {
+		get => IWinRT_Microsoft_UI_Xaml_Input_IContextRequestedEventArgs_get_Handled(self.iContextRequestedEventArgs());
+		set {
+			IWinRT_Microsoft_UI_Xaml_Input_IContextRequestedEventArgs_put_Handled(self.iContextRequestedEventArgs(), value);
+		}
+	}
+}
+
+/// The object as a `ContextRequestedEventArgs`. Using it is an error if it isn't one.
+public ContextRequestedEventArgs? contextRequestedEventArgsOf(IInspectable? object) {
+	return object == null ? null : ContextRequestedEventArgs(object);
+}
+
+/// `Microsoft.UI.Xaml.BringIntoViewRequestedEventArgs`.
+public class BringIntoViewRequestedEventArgs extends RoutedEventArgs {
+	private IInspectable? iBringIntoViewRequestedEventArgsKept = null;
+
+	public BringIntoViewRequestedEventArgs(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iBringIntoViewRequestedEventArgs() {
+		IInspectable part = self.iBringIntoViewRequestedEventArgsKept || asMicrosoft_UI_Xaml_IBringIntoViewRequestedEventArgs(self.object);
+		self.iBringIntoViewRequestedEventArgsKept = part;
+		return part;
+	}
+
+	/// `Handled`.
+	public bool handled {
+		get => IWinRT_Microsoft_UI_Xaml_IBringIntoViewRequestedEventArgs_get_Handled(self.iBringIntoViewRequestedEventArgs());
+		set {
+			IWinRT_Microsoft_UI_Xaml_IBringIntoViewRequestedEventArgs_put_Handled(self.iBringIntoViewRequestedEventArgs(), value);
+		}
+	}
+}
+
+/// The object as a `BringIntoViewRequestedEventArgs`. Using it is an error if it isn't one.
+public BringIntoViewRequestedEventArgs? bringIntoViewRequestedEventArgsOf(IInspectable? object) {
+	return object == null ? null : BringIntoViewRequestedEventArgs(object);
+}
+
+/// `Microsoft.UI.Input.PointerPoint`.
+public class PointerPoint extends RuntimeObject {
+	private IInspectable? iPointerPointKept = null;
+
+	public PointerPoint(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iPointerPoint() {
+		IInspectable part = self.iPointerPointKept || asMicrosoft_UI_Input_IPointerPoint(self.object);
+		self.iPointerPointKept = part;
+		return part;
+	}
+
+	/// `Position`.
+	public Point position { get => IWinRT_Microsoft_UI_Input_IPointerPoint_get_Position(self.iPointerPoint()); }
+
+	/// `Timestamp`.
+	public u64 timestamp { get => IWinRT_Microsoft_UI_Input_IPointerPoint_get_Timestamp(self.iPointerPoint()); }
+
+	/// `Properties`.
+	public PointerPointProperties? properties { get => pointerPointPropertiesOf(IWinRT_Microsoft_UI_Input_IPointerPoint_get_Properties(self.iPointerPoint())); }
+}
+
+/// The object as a `PointerPoint`. Using it is an error if it isn't one.
+public PointerPoint? pointerPointOf(IInspectable? object) {
+	return object == null ? null : PointerPoint(object);
+}
+
+/// What the class `Microsoft.UI.Xaml.Automation.AutomationProperties` has for all of its objects, and what makes them.
+public class AutomationPropertiesStatics extends RuntimeObject {
+	private IInspectable? iAutomationPropertiesStaticsKept = null;
+	private IInspectable? iAutomationPropertiesStatics2Kept = null;
+
+	public AutomationPropertiesStatics() {
+		super(factoryOf("Microsoft.UI.Xaml.Automation.AutomationProperties"));
+	}
+
+	private IInspectable iAutomationPropertiesStatics() {
+		IInspectable part = self.iAutomationPropertiesStaticsKept || asMicrosoft_UI_Xaml_Automation_IAutomationPropertiesStatics(self.object);
+		self.iAutomationPropertiesStaticsKept = part;
+		return part;
+	}
+
+	private IInspectable iAutomationPropertiesStatics2() {
+		IInspectable part = self.iAutomationPropertiesStatics2Kept || asMicrosoft_UI_Xaml_Automation_IAutomationPropertiesStatics2(self.object);
+		self.iAutomationPropertiesStatics2Kept = part;
+		return part;
+	}
+
+	/// `SetName`.
+	public void setName(DependencyObject? element, string value) {
+		IWinRT_Microsoft_UI_Xaml_Automation_IAutomationPropertiesStatics_SetName(self.iAutomationPropertiesStatics(), element == null ? null : asMicrosoft_UI_Xaml_IDependencyObject(element.object), textFor(value));
+	}
+
+	/// `SetPositionInSet`.
+	public void setPositionInSet(DependencyObject? element, i32 value) {
+		IWinRT_Microsoft_UI_Xaml_Automation_IAutomationPropertiesStatics_SetPositionInSet(self.iAutomationPropertiesStatics(), element == null ? null : asMicrosoft_UI_Xaml_IDependencyObject(element.object), value);
+	}
+
+	/// `SetSizeOfSet`.
+	public void setSizeOfSet(DependencyObject? element, i32 value) {
+		IWinRT_Microsoft_UI_Xaml_Automation_IAutomationPropertiesStatics_SetSizeOfSet(self.iAutomationPropertiesStatics(), element == null ? null : asMicrosoft_UI_Xaml_IDependencyObject(element.object), value);
+	}
+
+	/// `SetLevel`.
+	public void setLevel(DependencyObject? element, i32 value) {
+		IWinRT_Microsoft_UI_Xaml_Automation_IAutomationPropertiesStatics_SetLevel(self.iAutomationPropertiesStatics(), element == null ? null : asMicrosoft_UI_Xaml_IDependencyObject(element.object), value);
+	}
+
+	/// `SetAutomationControlType`.
+	public void setAutomationControlType(UIElement? element, AutomationControlType value) {
+		IWinRT_Microsoft_UI_Xaml_Automation_IAutomationPropertiesStatics2_SetAutomationControlType(self.iAutomationPropertiesStatics2(), element == null ? null : asMicrosoft_UI_Xaml_IUIElement(element.object), i32(value));
+	}
+
+	/// `SetAccessibilityView`.
+	public void setAccessibilityView(DependencyObject? element, AccessibilityView value) {
+		IWinRT_Microsoft_UI_Xaml_Automation_IAutomationPropertiesStatics_SetAccessibilityView(self.iAutomationPropertiesStatics(), element == null ? null : asMicrosoft_UI_Xaml_IDependencyObject(element.object), i32(value));
+	}
+}
+
+/// `Microsoft.UI.Xaml.Media.FontFamily`.
+public class FontFamily extends RuntimeObject {
+	public FontFamily(IInspectable object) {
+		super(object);
+	}
+}
+
+/// The object as a `FontFamily`. Using it is an error if it isn't one.
+public FontFamily? fontFamilyOf(IInspectable? object) {
+	return object == null ? null : FontFamily(object);
+}
+
+/// `Microsoft.UI.Xaml.Controls.Panel`.
+public class Panel extends FrameworkElement {
+	private IInspectable? iPanelKept = null;
+
+	public Panel(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iPanel() {
+		IInspectable part = self.iPanelKept || asMicrosoft_UI_Xaml_Controls_IPanel(self.object);
+		self.iPanelKept = part;
+		return part;
+	}
+
+	/// `Children`.
+	public UIElementCollection? children { get => uiElementCollectionOf(IWinRT_Microsoft_UI_Xaml_Controls_IPanel_get_Children(self.iPanel())); }
+
+	/// `Background`.
+	public Brush? background {
+		get => brushOf(IWinRT_Microsoft_UI_Xaml_Controls_IPanel_get_Background(self.iPanel()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_IPanel_put_Background(self.iPanel(), value == null ? null : asMicrosoft_UI_Xaml_Media_IBrush(value.object));
+		}
+	}
+}
+
+/// The object as a `Panel`. Using it is an error if it isn't one.
+public Panel? panelOf(IInspectable? object) {
+	return object == null ? null : Panel(object);
+}
+
+/// `Microsoft.UI.Xaml.Controls.UIElementCollection`.
+public class UIElementCollection extends RuntimeObject {
+	private IInspectable? iVectorKept = null;
+
+	public UIElementCollection(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iVector() {
+		IInspectable part = self.iVectorKept || asWindows_Foundation_Collections_IVector_Microsoft_UI_Xaml_UIElement(self.object);
+		self.iVectorKept = part;
+		return part;
+	}
+
+	/// `Append`.
+	public void append(UIElement? value) {
+		IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_UIElement_Append(self.iVector(), value == null ? null : asMicrosoft_UI_Xaml_IUIElement(value.object));
+	}
+
+	/// `RemoveAt`.
+	public void removeAt(u32 index) {
+		IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_UIElement_RemoveAt(self.iVector(), index);
+	}
+
+	/// `IndexOf`.
+	public (u32, bool) indexOf(UIElement? value) {
+		var (given0, given1) = IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_UIElement_IndexOf(self.iVector(), value == null ? null : asMicrosoft_UI_Xaml_IUIElement(value.object));
+		return (given0, given1);
+	}
+
+	/// `InsertAt`.
+	public void insertAt(u32 index, UIElement? value) {
+		IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_UIElement_InsertAt(self.iVector(), index, value == null ? null : asMicrosoft_UI_Xaml_IUIElement(value.object));
+	}
+}
+
+/// The object as a `UIElementCollection`. Using it is an error if it isn't one.
+public UIElementCollection? uiElementCollectionOf(IInspectable? object) {
+	return object == null ? null : UIElementCollection(object);
+}
+
+/// `Microsoft.UI.Xaml.Controls.Canvas`.
+public class Canvas extends Panel {
+	public Canvas(IInspectable object) {
+		super(object);
+	}
+}
+
+/// The object as a `Canvas`. Using it is an error if it isn't one.
+public Canvas? canvasOf(IInspectable? object) {
+	return object == null ? null : Canvas(object);
+}
+
+/// What the class `Microsoft.UI.Xaml.Controls.Canvas` has for all of its objects, and what makes them.
+public class CanvasStatics extends RuntimeObject {
+	private IInspectable? iCanvasFactoryKept = null;
+	private IInspectable? iCanvasStaticsKept = null;
+
+	public CanvasStatics() {
+		super(factoryOf("Microsoft.UI.Xaml.Controls.Canvas"));
+	}
+
+	private IInspectable iCanvasFactory() {
+		IInspectable part = self.iCanvasFactoryKept || asMicrosoft_UI_Xaml_Controls_ICanvasFactory(self.object);
+		self.iCanvasFactoryKept = part;
+		return part;
+	}
+
+	private IInspectable iCanvasStatics() {
+		IInspectable part = self.iCanvasStaticsKept || asMicrosoft_UI_Xaml_Controls_ICanvasStatics(self.object);
+		self.iCanvasStaticsKept = part;
+		return part;
+	}
+
+	/// Makes an object.
+	public Canvas make() {
+		var (inside, object) = IWinRT_Microsoft_UI_Xaml_Controls_ICanvasFactory_CreateInstance(self.iCanvasFactory(), null); // no object is around this one, so what's inside isn't needed
+		IInspectable made = madeObject(object, "Microsoft.UI.Xaml.Controls.Canvas");
+		return Canvas(made);
+	}
+
+	/// `SetLeft`.
+	public void setLeft(UIElement? element, f64 length) {
+		IWinRT_Microsoft_UI_Xaml_Controls_ICanvasStatics_SetLeft(self.iCanvasStatics(), element == null ? null : asMicrosoft_UI_Xaml_IUIElement(element.object), length);
+	}
+
+	/// `SetTop`.
+	public void setTop(UIElement? element, f64 length) {
+		IWinRT_Microsoft_UI_Xaml_Controls_ICanvasStatics_SetTop(self.iCanvasStatics(), element == null ? null : asMicrosoft_UI_Xaml_IUIElement(element.object), length);
+	}
+
+	/// `SetZIndex`.
+	public void setZIndex(UIElement? element, i32 value) {
+		IWinRT_Microsoft_UI_Xaml_Controls_ICanvasStatics_SetZIndex(self.iCanvasStatics(), element == null ? null : asMicrosoft_UI_Xaml_IUIElement(element.object), value);
+	}
+}
+
+/// `Microsoft.UI.Xaml.Controls.Border`.
+public class Border extends FrameworkElement {
+	private IInspectable? iBorderKept = null;
+
+	public Border(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iBorder() {
+		IInspectable part = self.iBorderKept || asMicrosoft_UI_Xaml_Controls_IBorder(self.object);
+		self.iBorderKept = part;
+		return part;
+	}
+
+	/// `Background`.
+	public Brush? background {
+		get => brushOf(IWinRT_Microsoft_UI_Xaml_Controls_IBorder_get_Background(self.iBorder()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_IBorder_put_Background(self.iBorder(), value == null ? null : asMicrosoft_UI_Xaml_Media_IBrush(value.object));
+		}
+	}
+
+	/// `BorderBrush`.
+	public Brush? borderBrush {
+		get => brushOf(IWinRT_Microsoft_UI_Xaml_Controls_IBorder_get_BorderBrush(self.iBorder()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_IBorder_put_BorderBrush(self.iBorder(), value == null ? null : asMicrosoft_UI_Xaml_Media_IBrush(value.object));
+		}
+	}
+
+	/// `BorderThickness`.
+	public Thickness borderThickness {
+		get => IWinRT_Microsoft_UI_Xaml_Controls_IBorder_get_BorderThickness(self.iBorder());
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_IBorder_put_BorderThickness(self.iBorder(), value);
+		}
+	}
+
+	/// `CornerRadius`.
+	public CornerRadius cornerRadius {
+		get => IWinRT_Microsoft_UI_Xaml_Controls_IBorder_get_CornerRadius(self.iBorder());
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_IBorder_put_CornerRadius(self.iBorder(), value);
+		}
+	}
+}
+
+/// The object as a `Border`. Using it is an error if it isn't one.
+public Border? borderOf(IInspectable? object) {
+	return object == null ? null : Border(object);
+}
+
+/// What the class `Microsoft.UI.Xaml.Controls.Border` has for all of its objects, and what makes them.
+public class BorderStatics extends RuntimeObject {
+	public BorderStatics() {
+		super(factoryOf("Microsoft.UI.Xaml.Controls.Border"));
+	}
+
+	/// Makes an object.
+	public Border make() {
+		IInspectable made = activatedBy(self.object, "Microsoft.UI.Xaml.Controls.Border");
+		return Border(made);
+	}
+}
+
+/// `Microsoft.UI.Xaml.Controls.StackPanel`.
+public class StackPanel extends Panel {
+	private IInspectable? iStackPanelKept = null;
+
+	public StackPanel(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iStackPanel() {
+		IInspectable part = self.iStackPanelKept || asMicrosoft_UI_Xaml_Controls_IStackPanel(self.object);
+		self.iStackPanelKept = part;
+		return part;
+	}
+
+	/// `Orientation`.
+	public Orientation orientation {
+		get => Orientation(IWinRT_Microsoft_UI_Xaml_Controls_IStackPanel_get_Orientation(self.iStackPanel()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_IStackPanel_put_Orientation(self.iStackPanel(), i32(value));
+		}
+	}
+
+	/// `Spacing`.
+	public f64 spacing {
+		get => IWinRT_Microsoft_UI_Xaml_Controls_IStackPanel_get_Spacing(self.iStackPanel());
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_IStackPanel_put_Spacing(self.iStackPanel(), value);
+		}
+	}
+}
+
+/// The object as a `StackPanel`. Using it is an error if it isn't one.
+public StackPanel? stackPanelOf(IInspectable? object) {
+	return object == null ? null : StackPanel(object);
+}
+
+/// What the class `Microsoft.UI.Xaml.Controls.StackPanel` has for all of its objects, and what makes them.
+public class StackPanelStatics extends RuntimeObject {
+	private IInspectable? iStackPanelFactoryKept = null;
+
+	public StackPanelStatics() {
+		super(factoryOf("Microsoft.UI.Xaml.Controls.StackPanel"));
+	}
+
+	private IInspectable iStackPanelFactory() {
+		IInspectable part = self.iStackPanelFactoryKept || asMicrosoft_UI_Xaml_Controls_IStackPanelFactory(self.object);
+		self.iStackPanelFactoryKept = part;
+		return part;
+	}
+
+	/// Makes an object.
+	public StackPanel make() {
+		var (inside, object) = IWinRT_Microsoft_UI_Xaml_Controls_IStackPanelFactory_CreateInstance(self.iStackPanelFactory(), null); // no object is around this one, so what's inside isn't needed
+		IInspectable made = madeObject(object, "Microsoft.UI.Xaml.Controls.StackPanel");
+		return StackPanel(made);
+	}
+}
+
+/// `Microsoft.UI.Xaml.Controls.ContentControl`.
+public class ContentControl extends Control {
+	private IInspectable? iContentControlKept = null;
+
+	public ContentControl(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iContentControl() {
+		IInspectable part = self.iContentControlKept || asMicrosoft_UI_Xaml_Controls_IContentControl(self.object);
+		self.iContentControlKept = part;
+		return part;
+	}
+
+	/// `Content`.
+	public RuntimeObject? content {
+		get => objectOf(IWinRT_Microsoft_UI_Xaml_Controls_IContentControl_get_Content(self.iContentControl()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_IContentControl_put_Content(self.iContentControl(), value.object);
+		}
+	}
+}
+
+/// The object as a `ContentControl`. Using it is an error if it isn't one.
+public ContentControl? contentControlOf(IInspectable? object) {
+	return object == null ? null : ContentControl(object);
+}
+
+/// `Microsoft.UI.Xaml.Controls.Button`.
+public class Button extends ButtonBase {
+	public Button(IInspectable object) {
+		super(object);
+	}
+}
+
+/// The object as a `Button`. Using it is an error if it isn't one.
+public Button? buttonOf(IInspectable? object) {
+	return object == null ? null : Button(object);
+}
+
+/// `Microsoft.UI.Xaml.Controls.Primitives.ButtonBase`.
+public class ButtonBase extends ContentControl {
+	private IInspectable? iButtonBaseKept = null;
+
+	public ButtonBase(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iButtonBase() {
+		IInspectable part = self.iButtonBaseKept || asMicrosoft_UI_Xaml_Controls_Primitives_IButtonBase(self.object);
+		self.iButtonBaseKept = part;
+		return part;
+	}
+
+	/// Calls `handler` at each `Click` as long as `handlers` is there, or until `offClick` gets the number that this gives.
+	public i64 onClick(RuntimeHandlers handlers, @ui Function<void(RuntimeObject? sender, RoutedEventArgs? e)> handler) {
+		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
+			try {
+				handler(objectOf(value0), routedEventArgsOf(value1));
+				return 0;
+			} catch (IError error) {
+				return statusOf(error);
+			}
+		}));
+		i64 token = IWinRT_Microsoft_UI_Xaml_Controls_Primitives_IButtonBase_add_Click(self.iButtonBase(), kept.handler);
+		handlers.keep(self.object, "Click", token, kept);
+		return token;
+	}
+
+	/// Takes a handler of `Click` away.
+	public void offClick(RuntimeHandlers handlers, i64 token) {
+		IWinRT_Microsoft_UI_Xaml_Controls_Primitives_IButtonBase_remove_Click(self.iButtonBase(), token);
+		handlers.drop(self.object, "Click", token);
+	}
+}
+
+/// The object as a `ButtonBase`. Using it is an error if it isn't one.
+public ButtonBase? buttonBaseOf(IInspectable? object) {
+	return object == null ? null : ButtonBase(object);
+}
+
+/// What the class `Microsoft.UI.Xaml.Controls.Button` has for all of its objects, and what makes them.
+public class ButtonStatics extends RuntimeObject {
+	private IInspectable? iButtonFactoryKept = null;
+
+	public ButtonStatics() {
+		super(factoryOf("Microsoft.UI.Xaml.Controls.Button"));
+	}
+
+	private IInspectable iButtonFactory() {
+		IInspectable part = self.iButtonFactoryKept || asMicrosoft_UI_Xaml_Controls_IButtonFactory(self.object);
+		self.iButtonFactoryKept = part;
+		return part;
+	}
+
+	/// Makes an object.
+	public Button make() {
+		var (inside, object) = IWinRT_Microsoft_UI_Xaml_Controls_IButtonFactory_CreateInstance(self.iButtonFactory(), null); // no object is around this one, so what's inside isn't needed
+		IInspectable made = madeObject(object, "Microsoft.UI.Xaml.Controls.Button");
+		return Button(made);
+	}
+}
+
+/// `Microsoft.UI.Xaml.Controls.ToggleSwitch`.
+public class ToggleSwitch extends Control {
+	private IInspectable? iToggleSwitchKept = null;
+
+	public ToggleSwitch(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iToggleSwitch() {
+		IInspectable part = self.iToggleSwitchKept || asMicrosoft_UI_Xaml_Controls_IToggleSwitch(self.object);
+		self.iToggleSwitchKept = part;
+		return part;
+	}
+
+	/// `IsOn`.
+	public bool isOn {
+		get => IWinRT_Microsoft_UI_Xaml_Controls_IToggleSwitch_get_IsOn(self.iToggleSwitch());
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_IToggleSwitch_put_IsOn(self.iToggleSwitch(), value);
+		}
+	}
+
+	/// `OnContent`.
+	public RuntimeObject? onContent {
+		get => objectOf(IWinRT_Microsoft_UI_Xaml_Controls_IToggleSwitch_get_OnContent(self.iToggleSwitch()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_IToggleSwitch_put_OnContent(self.iToggleSwitch(), value.object);
+		}
+	}
+
+	/// `OffContent`.
+	public RuntimeObject? offContent {
+		get => objectOf(IWinRT_Microsoft_UI_Xaml_Controls_IToggleSwitch_get_OffContent(self.iToggleSwitch()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_IToggleSwitch_put_OffContent(self.iToggleSwitch(), value.object);
+		}
+	}
+
+	/// Calls `handler` at each `Toggled` as long as `handlers` is there, or until `offToggled` gets the number that this gives.
+	public i64 onToggled(RuntimeHandlers handlers, @ui Function<void(RuntimeObject? sender, RoutedEventArgs? e)> handler) {
+		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
+			try {
+				handler(objectOf(value0), routedEventArgsOf(value1));
+				return 0;
+			} catch (IError error) {
+				return statusOf(error);
+			}
+		}));
+		i64 token = IWinRT_Microsoft_UI_Xaml_Controls_IToggleSwitch_add_Toggled(self.iToggleSwitch(), kept.handler);
+		handlers.keep(self.object, "Toggled", token, kept);
+		return token;
+	}
+
+	/// Takes a handler of `Toggled` away.
+	public void offToggled(RuntimeHandlers handlers, i64 token) {
+		IWinRT_Microsoft_UI_Xaml_Controls_IToggleSwitch_remove_Toggled(self.iToggleSwitch(), token);
+		handlers.drop(self.object, "Toggled", token);
+	}
+}
+
+/// The object as a `ToggleSwitch`. Using it is an error if it isn't one.
+public ToggleSwitch? toggleSwitchOf(IInspectable? object) {
+	return object == null ? null : ToggleSwitch(object);
+}
+
+/// What the class `Microsoft.UI.Xaml.Controls.ToggleSwitch` has for all of its objects, and what makes them.
+public class ToggleSwitchStatics extends RuntimeObject {
+	public ToggleSwitchStatics() {
+		super(factoryOf("Microsoft.UI.Xaml.Controls.ToggleSwitch"));
+	}
+
+	/// Makes an object.
+	public ToggleSwitch make() {
+		IInspectable made = activatedBy(self.object, "Microsoft.UI.Xaml.Controls.ToggleSwitch");
+		return ToggleSwitch(made);
+	}
+}
+
+/// `Microsoft.UI.Xaml.Controls.TextBox`.
+public class TextBox extends Control {
+	private IInspectable? iTextBoxKept = null;
+
+	public TextBox(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iTextBox() {
+		IInspectable part = self.iTextBoxKept || asMicrosoft_UI_Xaml_Controls_ITextBox(self.object);
+		self.iTextBoxKept = part;
+		return part;
+	}
+
+	/// `Text`.
+	public string text {
+		get => textOf(IWinRT_Microsoft_UI_Xaml_Controls_ITextBox_get_Text(self.iTextBox()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_ITextBox_put_Text(self.iTextBox(), textFor(value));
+		}
+	}
+
+	/// `PlaceholderText`.
+	public string placeholderText {
+		get => textOf(IWinRT_Microsoft_UI_Xaml_Controls_ITextBox_get_PlaceholderText(self.iTextBox()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_ITextBox_put_PlaceholderText(self.iTextBox(), textFor(value));
+		}
+	}
+
+	/// Calls `handler` at each `TextChanged` as long as `handlers` is there, or until `offTextChanged` gets the number that this gives.
+	public i64 onTextChanged(RuntimeHandlers handlers, @ui Function<void(RuntimeObject? sender, TextChangedEventArgs? e)> handler) {
+		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
+			try {
+				handler(objectOf(value0), textChangedEventArgsOf(value1));
+				return 0;
+			} catch (IError error) {
+				return statusOf(error);
+			}
+		}));
+		i64 token = IWinRT_Microsoft_UI_Xaml_Controls_ITextBox_add_TextChanged(self.iTextBox(), kept.handler);
+		handlers.keep(self.object, "TextChanged", token, kept);
+		return token;
+	}
+
+	/// Takes a handler of `TextChanged` away.
+	public void offTextChanged(RuntimeHandlers handlers, i64 token) {
+		IWinRT_Microsoft_UI_Xaml_Controls_ITextBox_remove_TextChanged(self.iTextBox(), token);
+		handlers.drop(self.object, "TextChanged", token);
+	}
+
+	/// Calls `handler` at each `TextCompositionStarted` as long as `handlers` is there, or until `offTextCompositionStarted` gets the number that this gives.
+	public i64 onTextCompositionStarted(RuntimeHandlers handlers, @ui Function<void(TextBox? sender, TextCompositionStartedEventArgs? args)> handler) {
+		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
+			try {
+				handler(textBoxOf(value0), textCompositionStartedEventArgsOf(value1));
+				return 0;
+			} catch (IError error) {
+				return statusOf(error);
+			}
+		}));
+		i64 token = IWinRT_Microsoft_UI_Xaml_Controls_ITextBox_add_TextCompositionStarted(self.iTextBox(), kept.handler);
+		handlers.keep(self.object, "TextCompositionStarted", token, kept);
+		return token;
+	}
+
+	/// Takes a handler of `TextCompositionStarted` away.
+	public void offTextCompositionStarted(RuntimeHandlers handlers, i64 token) {
+		IWinRT_Microsoft_UI_Xaml_Controls_ITextBox_remove_TextCompositionStarted(self.iTextBox(), token);
+		handlers.drop(self.object, "TextCompositionStarted", token);
+	}
+
+	/// Calls `handler` at each `TextCompositionEnded` as long as `handlers` is there, or until `offTextCompositionEnded` gets the number that this gives.
+	public i64 onTextCompositionEnded(RuntimeHandlers handlers, @ui Function<void(TextBox? sender, TextCompositionEndedEventArgs? args)> handler) {
+		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
+			try {
+				handler(textBoxOf(value0), textCompositionEndedEventArgsOf(value1));
+				return 0;
+			} catch (IError error) {
+				return statusOf(error);
+			}
+		}));
+		i64 token = IWinRT_Microsoft_UI_Xaml_Controls_ITextBox_add_TextCompositionEnded(self.iTextBox(), kept.handler);
+		handlers.keep(self.object, "TextCompositionEnded", token, kept);
+		return token;
+	}
+
+	/// Takes a handler of `TextCompositionEnded` away.
+	public void offTextCompositionEnded(RuntimeHandlers handlers, i64 token) {
+		IWinRT_Microsoft_UI_Xaml_Controls_ITextBox_remove_TextCompositionEnded(self.iTextBox(), token);
+		handlers.drop(self.object, "TextCompositionEnded", token);
+	}
+
+	/// `SelectAll`.
+	public void selectAll() {
+		IWinRT_Microsoft_UI_Xaml_Controls_ITextBox_SelectAll(self.iTextBox());
+	}
+}
+
+/// The object as a `TextBox`. Using it is an error if it isn't one.
+public TextBox? textBoxOf(IInspectable? object) {
+	return object == null ? null : TextBox(object);
+}
+
+/// What the class `Microsoft.UI.Xaml.Controls.TextBox` has for all of its objects, and what makes them.
+public class TextBoxStatics extends RuntimeObject {
+	private IInspectable? iTextBoxFactoryKept = null;
+
+	public TextBoxStatics() {
+		super(factoryOf("Microsoft.UI.Xaml.Controls.TextBox"));
+	}
+
+	private IInspectable iTextBoxFactory() {
+		IInspectable part = self.iTextBoxFactoryKept || asMicrosoft_UI_Xaml_Controls_ITextBoxFactory(self.object);
+		self.iTextBoxFactoryKept = part;
+		return part;
+	}
+
+	/// Makes an object.
+	public TextBox make() {
+		var (inside, object) = IWinRT_Microsoft_UI_Xaml_Controls_ITextBoxFactory_CreateInstance(self.iTextBoxFactory(), null); // no object is around this one, so what's inside isn't needed
+		IInspectable made = madeObject(object, "Microsoft.UI.Xaml.Controls.TextBox");
+		return TextBox(made);
+	}
+}
+
+/// `Microsoft.UI.Xaml.Controls.TextChangedEventArgs`.
+public class TextChangedEventArgs extends RoutedEventArgs {
+	public TextChangedEventArgs(IInspectable object) {
+		super(object);
+	}
+}
+
+/// The object as a `TextChangedEventArgs`. Using it is an error if it isn't one.
+public TextChangedEventArgs? textChangedEventArgsOf(IInspectable? object) {
+	return object == null ? null : TextChangedEventArgs(object);
+}
+
+/// `Microsoft.UI.Xaml.Controls.TextCompositionStartedEventArgs`.
+public class TextCompositionStartedEventArgs extends RuntimeObject {
+	public TextCompositionStartedEventArgs(IInspectable object) {
+		super(object);
+	}
+}
+
+/// The object as a `TextCompositionStartedEventArgs`. Using it is an error if it isn't one.
+public TextCompositionStartedEventArgs? textCompositionStartedEventArgsOf(IInspectable? object) {
+	return object == null ? null : TextCompositionStartedEventArgs(object);
+}
+
+/// `Microsoft.UI.Xaml.Controls.TextCompositionEndedEventArgs`.
+public class TextCompositionEndedEventArgs extends RuntimeObject {
+	public TextCompositionEndedEventArgs(IInspectable object) {
+		super(object);
+	}
+}
+
+/// The object as a `TextCompositionEndedEventArgs`. Using it is an error if it isn't one.
+public TextCompositionEndedEventArgs? textCompositionEndedEventArgsOf(IInspectable? object) {
+	return object == null ? null : TextCompositionEndedEventArgs(object);
+}
+
+/// `Microsoft.UI.Xaml.Controls.Slider`.
+public class Slider extends RangeBase {
+	private IInspectable? iSliderKept = null;
+
+	public Slider(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iSlider() {
+		IInspectable part = self.iSliderKept || asMicrosoft_UI_Xaml_Controls_ISlider(self.object);
+		self.iSliderKept = part;
+		return part;
+	}
+
+	/// `StepFrequency`.
+	public f64 stepFrequency {
+		get => IWinRT_Microsoft_UI_Xaml_Controls_ISlider_get_StepFrequency(self.iSlider());
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_ISlider_put_StepFrequency(self.iSlider(), value);
+		}
+	}
+
+	/// `IsThumbToolTipEnabled`.
+	public bool isThumbToolTipEnabled {
+		get => IWinRT_Microsoft_UI_Xaml_Controls_ISlider_get_IsThumbToolTipEnabled(self.iSlider());
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_ISlider_put_IsThumbToolTipEnabled(self.iSlider(), value);
+		}
+	}
+}
+
+/// The object as a `Slider`. Using it is an error if it isn't one.
+public Slider? sliderOf(IInspectable? object) {
+	return object == null ? null : Slider(object);
+}
+
+/// `Microsoft.UI.Xaml.Controls.Primitives.RangeBase`.
+public class RangeBase extends Control {
+	private IInspectable? iRangeBaseKept = null;
+
+	public RangeBase(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iRangeBase() {
+		IInspectable part = self.iRangeBaseKept || asMicrosoft_UI_Xaml_Controls_Primitives_IRangeBase(self.object);
+		self.iRangeBaseKept = part;
+		return part;
+	}
+
+	/// `Minimum`.
+	public f64 minimum {
+		get => IWinRT_Microsoft_UI_Xaml_Controls_Primitives_IRangeBase_get_Minimum(self.iRangeBase());
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_Primitives_IRangeBase_put_Minimum(self.iRangeBase(), value);
+		}
+	}
+
+	/// `Maximum`.
+	public f64 maximum {
+		get => IWinRT_Microsoft_UI_Xaml_Controls_Primitives_IRangeBase_get_Maximum(self.iRangeBase());
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_Primitives_IRangeBase_put_Maximum(self.iRangeBase(), value);
+		}
+	}
+
+	/// `Value`.
+	public f64 value {
+		get => IWinRT_Microsoft_UI_Xaml_Controls_Primitives_IRangeBase_get_Value(self.iRangeBase());
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_Primitives_IRangeBase_put_Value(self.iRangeBase(), value);
+		}
+	}
+
+	/// Calls `handler` at each `ValueChanged` as long as `handlers` is there, or until `offValueChanged` gets the number that this gives.
+	public i64 onValueChanged(RuntimeHandlers handlers, @ui Function<void(RuntimeObject? sender, RangeBaseValueChangedEventArgs? e)> handler) {
+		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
+			try {
+				handler(objectOf(value0), rangeBaseValueChangedEventArgsOf(value1));
+				return 0;
+			} catch (IError error) {
+				return statusOf(error);
+			}
+		}));
+		i64 token = IWinRT_Microsoft_UI_Xaml_Controls_Primitives_IRangeBase_add_ValueChanged(self.iRangeBase(), kept.handler);
+		handlers.keep(self.object, "ValueChanged", token, kept);
+		return token;
+	}
+
+	/// Takes a handler of `ValueChanged` away.
+	public void offValueChanged(RuntimeHandlers handlers, i64 token) {
+		IWinRT_Microsoft_UI_Xaml_Controls_Primitives_IRangeBase_remove_ValueChanged(self.iRangeBase(), token);
+		handlers.drop(self.object, "ValueChanged", token);
+	}
+
+	/// `SmallChange`.
+	public f64 smallChange {
+		get => IWinRT_Microsoft_UI_Xaml_Controls_Primitives_IRangeBase_get_SmallChange(self.iRangeBase());
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_Primitives_IRangeBase_put_SmallChange(self.iRangeBase(), value);
+		}
+	}
+
+	/// `LargeChange`.
+	public f64 largeChange {
+		get => IWinRT_Microsoft_UI_Xaml_Controls_Primitives_IRangeBase_get_LargeChange(self.iRangeBase());
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_Primitives_IRangeBase_put_LargeChange(self.iRangeBase(), value);
+		}
+	}
+}
+
+/// The object as a `RangeBase`. Using it is an error if it isn't one.
+public RangeBase? rangeBaseOf(IInspectable? object) {
+	return object == null ? null : RangeBase(object);
+}
+
+/// What the class `Microsoft.UI.Xaml.Controls.Slider` has for all of its objects, and what makes them.
+public class SliderStatics extends RuntimeObject {
+	private IInspectable? iSliderFactoryKept = null;
+
+	public SliderStatics() {
+		super(factoryOf("Microsoft.UI.Xaml.Controls.Slider"));
+	}
+
+	private IInspectable iSliderFactory() {
+		IInspectable part = self.iSliderFactoryKept || asMicrosoft_UI_Xaml_Controls_ISliderFactory(self.object);
+		self.iSliderFactoryKept = part;
+		return part;
+	}
+
+	/// Makes an object.
+	public Slider make() {
+		var (inside, object) = IWinRT_Microsoft_UI_Xaml_Controls_ISliderFactory_CreateInstance(self.iSliderFactory(), null); // no object is around this one, so what's inside isn't needed
+		IInspectable made = madeObject(object, "Microsoft.UI.Xaml.Controls.Slider");
+		return Slider(made);
+	}
+}
+
+/// `Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs`.
+public class RangeBaseValueChangedEventArgs extends RoutedEventArgs {
+	public RangeBaseValueChangedEventArgs(IInspectable object) {
+		super(object);
+	}
+}
+
+/// The object as a `RangeBaseValueChangedEventArgs`. Using it is an error if it isn't one.
+public RangeBaseValueChangedEventArgs? rangeBaseValueChangedEventArgsOf(IInspectable? object) {
+	return object == null ? null : RangeBaseValueChangedEventArgs(object);
+}
+
+/// `Microsoft.UI.Xaml.Controls.Primitives.Thumb`.
+public class Thumb extends Control {
+	private IInspectable? iThumbKept = null;
+
+	public Thumb(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iThumb() {
+		IInspectable part = self.iThumbKept || asMicrosoft_UI_Xaml_Controls_Primitives_IThumb(self.object);
+		self.iThumbKept = part;
+		return part;
+	}
+
+	/// `IsDragging`.
+	public bool isDragging { get => IWinRT_Microsoft_UI_Xaml_Controls_Primitives_IThumb_get_IsDragging(self.iThumb()); }
+}
+
+/// The object as a `Thumb`. Using it is an error if it isn't one.
+public Thumb? thumbOf(IInspectable? object) {
+	return object == null ? null : Thumb(object);
+}
+
+/// `Microsoft.UI.Xaml.Controls.ComboBox`.
+public class ComboBox extends Selector {
+	private IInspectable? iComboBoxKept = null;
+
+	public ComboBox(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iComboBox() {
+		IInspectable part = self.iComboBoxKept || asMicrosoft_UI_Xaml_Controls_IComboBox(self.object);
+		self.iComboBoxKept = part;
+		return part;
+	}
+
+	/// `IsDropDownOpen`.
+	public bool isDropDownOpen {
+		get => IWinRT_Microsoft_UI_Xaml_Controls_IComboBox_get_IsDropDownOpen(self.iComboBox());
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_IComboBox_put_IsDropDownOpen(self.iComboBox(), value);
+		}
+	}
+}
+
+/// The object as a `ComboBox`. Using it is an error if it isn't one.
+public ComboBox? comboBoxOf(IInspectable? object) {
+	return object == null ? null : ComboBox(object);
+}
+
+/// `Microsoft.UI.Xaml.Controls.Primitives.Selector`.
+public class Selector extends ItemsControl {
+	private IInspectable? iSelectorKept = null;
+
+	public Selector(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iSelector() {
+		IInspectable part = self.iSelectorKept || asMicrosoft_UI_Xaml_Controls_Primitives_ISelector(self.object);
+		self.iSelectorKept = part;
+		return part;
+	}
+
+	/// `SelectedIndex`.
+	public i32 selectedIndex {
+		get => IWinRT_Microsoft_UI_Xaml_Controls_Primitives_ISelector_get_SelectedIndex(self.iSelector());
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_Primitives_ISelector_put_SelectedIndex(self.iSelector(), value);
+		}
+	}
+
+	/// Calls `handler` at each `SelectionChanged` as long as `handlers` is there, or until `offSelectionChanged` gets the number that this gives.
+	public i64 onSelectionChanged(RuntimeHandlers handlers, @ui Function<void(RuntimeObject? sender, SelectionChangedEventArgs? e)> handler) {
+		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
+			try {
+				handler(objectOf(value0), selectionChangedEventArgsOf(value1));
+				return 0;
+			} catch (IError error) {
+				return statusOf(error);
+			}
+		}));
+		i64 token = IWinRT_Microsoft_UI_Xaml_Controls_Primitives_ISelector_add_SelectionChanged(self.iSelector(), kept.handler);
+		handlers.keep(self.object, "SelectionChanged", token, kept);
+		return token;
+	}
+
+	/// Takes a handler of `SelectionChanged` away.
+	public void offSelectionChanged(RuntimeHandlers handlers, i64 token) {
+		IWinRT_Microsoft_UI_Xaml_Controls_Primitives_ISelector_remove_SelectionChanged(self.iSelector(), token);
+		handlers.drop(self.object, "SelectionChanged", token);
+	}
+}
+
+/// The object as a `Selector`. Using it is an error if it isn't one.
+public Selector? selectorOf(IInspectable? object) {
+	return object == null ? null : Selector(object);
+}
+
+/// `Microsoft.UI.Xaml.Controls.ItemsControl`.
+public class ItemsControl extends Control {
+	private IInspectable? iItemsControlKept = null;
+
+	public ItemsControl(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iItemsControl() {
+		IInspectable part = self.iItemsControlKept || asMicrosoft_UI_Xaml_Controls_IItemsControl(self.object);
+		self.iItemsControlKept = part;
+		return part;
+	}
+
+	/// `Items`.
+	public ItemCollection? items { get => itemCollectionOf(IWinRT_Microsoft_UI_Xaml_Controls_IItemsControl_get_Items(self.iItemsControl())); }
+}
+
+/// The object as a `ItemsControl`. Using it is an error if it isn't one.
+public ItemsControl? itemsControlOf(IInspectable? object) {
+	return object == null ? null : ItemsControl(object);
+}
+
+/// What the class `Microsoft.UI.Xaml.Controls.ComboBox` has for all of its objects, and what makes them.
+public class ComboBoxStatics extends RuntimeObject {
+	private IInspectable? iComboBoxFactoryKept = null;
+
+	public ComboBoxStatics() {
+		super(factoryOf("Microsoft.UI.Xaml.Controls.ComboBox"));
+	}
+
+	private IInspectable iComboBoxFactory() {
+		IInspectable part = self.iComboBoxFactoryKept || asMicrosoft_UI_Xaml_Controls_IComboBoxFactory(self.object);
+		self.iComboBoxFactoryKept = part;
+		return part;
+	}
+
+	/// Makes an object.
+	public ComboBox make() {
+		var (inside, object) = IWinRT_Microsoft_UI_Xaml_Controls_IComboBoxFactory_CreateInstance(self.iComboBoxFactory(), null); // no object is around this one, so what's inside isn't needed
+		IInspectable made = madeObject(object, "Microsoft.UI.Xaml.Controls.ComboBox");
+		return ComboBox(made);
+	}
+}
+
+/// `Microsoft.UI.Xaml.Controls.ItemCollection`.
+public class ItemCollection extends RuntimeObject {
+	private IInspectable? iVectorKept = null;
+
+	public ItemCollection(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iVector() {
+		IInspectable part = self.iVectorKept || asWindows_Foundation_Collections_IVector_Object(self.object);
+		self.iVectorKept = part;
+		return part;
+	}
+
+	/// `Append`.
+	public void append(RuntimeObject? value) {
+		IWinRT_Windows_Foundation_Collections_IVector_Object_Append(self.iVector(), value.object);
+	}
+
+	/// `Clear`.
+	public void clear() {
+		IWinRT_Windows_Foundation_Collections_IVector_Object_Clear(self.iVector());
+	}
+}
+
+/// The object as a `ItemCollection`. Using it is an error if it isn't one.
+public ItemCollection? itemCollectionOf(IInspectable? object) {
+	return object == null ? null : ItemCollection(object);
+}
+
+/// `Microsoft.UI.Xaml.Controls.SelectionChangedEventArgs`.
+public class SelectionChangedEventArgs extends RoutedEventArgs {
+	public SelectionChangedEventArgs(IInspectable object) {
+		super(object);
+	}
+}
+
+/// The object as a `SelectionChangedEventArgs`. Using it is an error if it isn't one.
+public SelectionChangedEventArgs? selectionChangedEventArgsOf(IInspectable? object) {
+	return object == null ? null : SelectionChangedEventArgs(object);
+}
+
+/// `Microsoft.UI.Xaml.Controls.SelectorBar`.
+public class SelectorBar extends Control {
+	private IInspectable? iSelectorBarKept = null;
+
+	public SelectorBar(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iSelectorBar() {
+		IInspectable part = self.iSelectorBarKept || asMicrosoft_UI_Xaml_Controls_ISelectorBar(self.object);
+		self.iSelectorBarKept = part;
+		return part;
+	}
+
+	/// `Items`.
+	public VectorOfSelectorBarItem? items { get => vectorOfSelectorBarItemOf(IWinRT_Microsoft_UI_Xaml_Controls_ISelectorBar_get_Items(self.iSelectorBar())); }
+
+	/// `SelectedItem`.
+	public SelectorBarItem? selectedItem {
+		get => selectorBarItemOf(IWinRT_Microsoft_UI_Xaml_Controls_ISelectorBar_get_SelectedItem(self.iSelectorBar()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_ISelectorBar_put_SelectedItem(self.iSelectorBar(), value == null ? null : asMicrosoft_UI_Xaml_Controls_ISelectorBarItem(value.object));
+		}
+	}
+
+	/// Calls `handler` at each `SelectionChanged` as long as `handlers` is there, or until `offSelectionChanged` gets the number that this gives.
+	public i64 onSelectionChanged(RuntimeHandlers handlers, @ui Function<void(SelectorBar? sender, SelectorBarSelectionChangedEventArgs? args)> handler) {
+		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
+			try {
+				handler(selectorBarOf(value0), selectorBarSelectionChangedEventArgsOf(value1));
+				return 0;
+			} catch (IError error) {
+				return statusOf(error);
+			}
+		}));
+		i64 token = IWinRT_Microsoft_UI_Xaml_Controls_ISelectorBar_add_SelectionChanged(self.iSelectorBar(), kept.handler);
+		handlers.keep(self.object, "SelectionChanged", token, kept);
+		return token;
+	}
+
+	/// Takes a handler of `SelectionChanged` away.
+	public void offSelectionChanged(RuntimeHandlers handlers, i64 token) {
+		IWinRT_Microsoft_UI_Xaml_Controls_ISelectorBar_remove_SelectionChanged(self.iSelectorBar(), token);
+		handlers.drop(self.object, "SelectionChanged", token);
+	}
+}
+
+/// The object as a `SelectorBar`. Using it is an error if it isn't one.
+public SelectorBar? selectorBarOf(IInspectable? object) {
+	return object == null ? null : SelectorBar(object);
+}
+
+/// What the class `Microsoft.UI.Xaml.Controls.SelectorBar` has for all of its objects, and what makes them.
+public class SelectorBarStatics extends RuntimeObject {
+	private IInspectable? iSelectorBarFactoryKept = null;
+
+	public SelectorBarStatics() {
+		super(factoryOf("Microsoft.UI.Xaml.Controls.SelectorBar"));
+	}
+
+	private IInspectable iSelectorBarFactory() {
+		IInspectable part = self.iSelectorBarFactoryKept || asMicrosoft_UI_Xaml_Controls_ISelectorBarFactory(self.object);
+		self.iSelectorBarFactoryKept = part;
+		return part;
+	}
+
+	/// Makes an object.
+	public SelectorBar make() {
+		var (inside, object) = IWinRT_Microsoft_UI_Xaml_Controls_ISelectorBarFactory_CreateInstance(self.iSelectorBarFactory(), null); // no object is around this one, so what's inside isn't needed
+		IInspectable made = madeObject(object, "Microsoft.UI.Xaml.Controls.SelectorBar");
+		return SelectorBar(made);
+	}
+}
+
+/// `Windows.Foundation.Collections.IVector`1`.
+public class VectorOfSelectorBarItem extends RuntimeObject {
+	private IInspectable? iVectorKept = null;
+
+	public VectorOfSelectorBarItem(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iVector() {
+		IInspectable part = self.iVectorKept || asWindows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_SelectorBarItem(self.object);
+		self.iVectorKept = part;
+		return part;
+	}
+
+	/// `GetAt`.
+	public SelectorBarItem? getAt(u32 index) {
+		return selectorBarItemOf(IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_SelectorBarItem_GetAt(self.iVector(), index));
+	}
+
+	/// `Size`.
+	public u32 size { get => IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_SelectorBarItem_get_Size(self.iVector()); }
+
+	/// `GetView`.
+	public VectorViewOfSelectorBarItem? getView() {
+		return vectorViewOfSelectorBarItemOf(IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_SelectorBarItem_GetView(self.iVector()));
+	}
+
+	/// `IndexOf`.
+	public (u32, bool) indexOf(SelectorBarItem? value) {
+		var (given0, given1) = IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_SelectorBarItem_IndexOf(self.iVector(), value == null ? null : asMicrosoft_UI_Xaml_Controls_ISelectorBarItem(value.object));
+		return (given0, given1);
+	}
+
+	/// `SetAt`.
+	public void setAt(u32 index, SelectorBarItem? value) {
+		IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_SelectorBarItem_SetAt(self.iVector(), index, value == null ? null : asMicrosoft_UI_Xaml_Controls_ISelectorBarItem(value.object));
+	}
+
+	/// `InsertAt`.
+	public void insertAt(u32 index, SelectorBarItem? value) {
+		IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_SelectorBarItem_InsertAt(self.iVector(), index, value == null ? null : asMicrosoft_UI_Xaml_Controls_ISelectorBarItem(value.object));
+	}
+
+	/// `RemoveAt`.
+	public void removeAt(u32 index) {
+		IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_SelectorBarItem_RemoveAt(self.iVector(), index);
+	}
+
+	/// `Append`.
+	public void append(SelectorBarItem? value) {
+		IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_SelectorBarItem_Append(self.iVector(), value == null ? null : asMicrosoft_UI_Xaml_Controls_ISelectorBarItem(value.object));
+	}
+
+	/// `RemoveAtEnd`.
+	public void removeAtEnd() {
+		IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_SelectorBarItem_RemoveAtEnd(self.iVector());
+	}
+
+	/// `Clear`.
+	public void clear() {
+		IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_SelectorBarItem_Clear(self.iVector());
+	}
+}
+
+/// The object as a `VectorOfSelectorBarItem`. Using it is an error if it isn't one.
+public VectorOfSelectorBarItem? vectorOfSelectorBarItemOf(IInspectable? object) {
+	return object == null ? null : VectorOfSelectorBarItem(object);
+}
+
+/// `Microsoft.UI.Xaml.Controls.SelectorBarItem`.
+public class SelectorBarItem extends ItemContainer {
+	private IInspectable? iSelectorBarItemKept = null;
+
+	public SelectorBarItem(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iSelectorBarItem() {
+		IInspectable part = self.iSelectorBarItemKept || asMicrosoft_UI_Xaml_Controls_ISelectorBarItem(self.object);
+		self.iSelectorBarItemKept = part;
+		return part;
+	}
+
+	/// `Text`.
+	public string text {
+		get => textOf(IWinRT_Microsoft_UI_Xaml_Controls_ISelectorBarItem_get_Text(self.iSelectorBarItem()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_ISelectorBarItem_put_Text(self.iSelectorBarItem(), textFor(value));
+		}
+	}
+}
+
+/// The object as a `SelectorBarItem`. Using it is an error if it isn't one.
+public SelectorBarItem? selectorBarItemOf(IInspectable? object) {
+	return object == null ? null : SelectorBarItem(object);
+}
+
+/// `Windows.Foundation.Collections.IVectorView`1`.
+public class VectorViewOfSelectorBarItem extends RuntimeObject {
+	private IInspectable? iVectorViewKept = null;
+
+	public VectorViewOfSelectorBarItem(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iVectorView() {
+		IInspectable part = self.iVectorViewKept || asWindows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Controls_SelectorBarItem(self.object);
+		self.iVectorViewKept = part;
+		return part;
+	}
+
+	/// `GetAt`.
+	public SelectorBarItem? getAt(u32 index) {
+		return selectorBarItemOf(IWinRT_Windows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Controls_SelectorBarItem_GetAt(self.iVectorView(), index));
+	}
+
+	/// `Size`.
+	public u32 size { get => IWinRT_Windows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Controls_SelectorBarItem_get_Size(self.iVectorView()); }
+
+	/// `IndexOf`.
+	public (u32, bool) indexOf(SelectorBarItem? value) {
+		var (given0, given1) = IWinRT_Windows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Controls_SelectorBarItem_IndexOf(self.iVectorView(), value == null ? null : asMicrosoft_UI_Xaml_Controls_ISelectorBarItem(value.object));
+		return (given0, given1);
+	}
+}
+
+/// The object as a `VectorViewOfSelectorBarItem`. Using it is an error if it isn't one.
+public VectorViewOfSelectorBarItem? vectorViewOfSelectorBarItemOf(IInspectable? object) {
+	return object == null ? null : VectorViewOfSelectorBarItem(object);
+}
+
+/// `Microsoft.UI.Xaml.Controls.SelectorBarSelectionChangedEventArgs`.
+public class SelectorBarSelectionChangedEventArgs extends RuntimeObject {
+	public SelectorBarSelectionChangedEventArgs(IInspectable object) {
+		super(object);
+	}
+}
+
+/// The object as a `SelectorBarSelectionChangedEventArgs`. Using it is an error if it isn't one.
+public SelectorBarSelectionChangedEventArgs? selectorBarSelectionChangedEventArgsOf(IInspectable? object) {
+	return object == null ? null : SelectorBarSelectionChangedEventArgs(object);
+}
+
+/// What the class `Microsoft.UI.Xaml.Controls.SelectorBarItem` has for all of its objects, and what makes them.
+public class SelectorBarItemStatics extends RuntimeObject {
+	private IInspectable? iSelectorBarItemFactoryKept = null;
+
+	public SelectorBarItemStatics() {
+		super(factoryOf("Microsoft.UI.Xaml.Controls.SelectorBarItem"));
+	}
+
+	private IInspectable iSelectorBarItemFactory() {
+		IInspectable part = self.iSelectorBarItemFactoryKept || asMicrosoft_UI_Xaml_Controls_ISelectorBarItemFactory(self.object);
+		self.iSelectorBarItemFactoryKept = part;
+		return part;
+	}
+
+	/// Makes an object.
+	public SelectorBarItem make() {
+		var (inside, object) = IWinRT_Microsoft_UI_Xaml_Controls_ISelectorBarItemFactory_CreateInstance(self.iSelectorBarItemFactory(), null); // no object is around this one, so what's inside isn't needed
+		IInspectable made = madeObject(object, "Microsoft.UI.Xaml.Controls.SelectorBarItem");
+		return SelectorBarItem(made);
+	}
+}
+
+/// `Microsoft.UI.Xaml.Controls.ProgressBar`.
+public class ProgressBar extends RangeBase {
+	public ProgressBar(IInspectable object) {
+		super(object);
+	}
+}
+
+/// The object as a `ProgressBar`. Using it is an error if it isn't one.
+public ProgressBar? progressBarOf(IInspectable? object) {
+	return object == null ? null : ProgressBar(object);
+}
+
+/// What the class `Microsoft.UI.Xaml.Controls.ProgressBar` has for all of its objects, and what makes them.
+public class ProgressBarStatics extends RuntimeObject {
+	private IInspectable? iProgressBarFactoryKept = null;
+
+	public ProgressBarStatics() {
+		super(factoryOf("Microsoft.UI.Xaml.Controls.ProgressBar"));
+	}
+
+	private IInspectable iProgressBarFactory() {
+		IInspectable part = self.iProgressBarFactoryKept || asMicrosoft_UI_Xaml_Controls_IProgressBarFactory(self.object);
+		self.iProgressBarFactoryKept = part;
+		return part;
+	}
+
+	/// Makes an object.
+	public ProgressBar make() {
+		var (inside, object) = IWinRT_Microsoft_UI_Xaml_Controls_IProgressBarFactory_CreateInstance(self.iProgressBarFactory(), null); // no object is around this one, so what's inside isn't needed
+		IInspectable made = madeObject(object, "Microsoft.UI.Xaml.Controls.ProgressBar");
+		return ProgressBar(made);
+	}
+}
+
+/// `Microsoft.UI.Xaml.Controls.TextBlock`.
+public class TextBlock extends FrameworkElement {
+	private IInspectable? iTextBlockKept = null;
+
+	public TextBlock(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iTextBlock() {
+		IInspectable part = self.iTextBlockKept || asMicrosoft_UI_Xaml_Controls_ITextBlock(self.object);
+		self.iTextBlockKept = part;
+		return part;
+	}
+
+	/// `Text`.
+	public string text {
+		get => textOf(IWinRT_Microsoft_UI_Xaml_Controls_ITextBlock_get_Text(self.iTextBlock()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_ITextBlock_put_Text(self.iTextBlock(), textFor(value));
+		}
+	}
+
+	/// `FontSize`.
+	public f64 fontSize {
+		get => IWinRT_Microsoft_UI_Xaml_Controls_ITextBlock_get_FontSize(self.iTextBlock());
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_ITextBlock_put_FontSize(self.iTextBlock(), value);
+		}
+	}
+
+	/// `FontFamily`.
+	public FontFamily? fontFamily {
+		get => fontFamilyOf(IWinRT_Microsoft_UI_Xaml_Controls_ITextBlock_get_FontFamily(self.iTextBlock()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_ITextBlock_put_FontFamily(self.iTextBlock(), value == null ? null : asMicrosoft_UI_Xaml_Media_IFontFamily(value.object));
+		}
+	}
+
+	/// `FontWeight`.
+	public FontWeight fontWeight {
+		get => IWinRT_Microsoft_UI_Xaml_Controls_ITextBlock_get_FontWeight(self.iTextBlock());
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_ITextBlock_put_FontWeight(self.iTextBlock(), value);
+		}
+	}
+
+	/// `Foreground`.
+	public Brush? foreground {
+		get => brushOf(IWinRT_Microsoft_UI_Xaml_Controls_ITextBlock_get_Foreground(self.iTextBlock()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_ITextBlock_put_Foreground(self.iTextBlock(), value == null ? null : asMicrosoft_UI_Xaml_Media_IBrush(value.object));
+		}
+	}
+
+	/// `TextWrapping`.
+	public TextWrapping textWrapping {
+		get => TextWrapping(IWinRT_Microsoft_UI_Xaml_Controls_ITextBlock_get_TextWrapping(self.iTextBlock()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_ITextBlock_put_TextWrapping(self.iTextBlock(), i32(value));
+		}
+	}
+
+	/// `TextTrimming`.
+	public TextTrimming textTrimming {
+		get => TextTrimming(IWinRT_Microsoft_UI_Xaml_Controls_ITextBlock_get_TextTrimming(self.iTextBlock()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_ITextBlock_put_TextTrimming(self.iTextBlock(), i32(value));
+		}
+	}
+
+	/// `IsTextTrimmed`.
+	public bool isTextTrimmed { get => IWinRT_Microsoft_UI_Xaml_Controls_ITextBlock_get_IsTextTrimmed(self.iTextBlock()); }
+
+	/// `MaxLines`.
+	public i32 maxLines {
+		get => IWinRT_Microsoft_UI_Xaml_Controls_ITextBlock_get_MaxLines(self.iTextBlock());
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_ITextBlock_put_MaxLines(self.iTextBlock(), value);
+		}
+	}
+
+	/// `LineHeight`.
+	public f64 lineHeight {
+		get => IWinRT_Microsoft_UI_Xaml_Controls_ITextBlock_get_LineHeight(self.iTextBlock());
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_ITextBlock_put_LineHeight(self.iTextBlock(), value);
+		}
+	}
+
+	/// `LineStackingStrategy`.
+	public LineStackingStrategy lineStackingStrategy {
+		get => LineStackingStrategy(IWinRT_Microsoft_UI_Xaml_Controls_ITextBlock_get_LineStackingStrategy(self.iTextBlock()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_ITextBlock_put_LineStackingStrategy(self.iTextBlock(), i32(value));
+		}
+	}
+
+	/// `IsTextScaleFactorEnabled`.
+	public bool isTextScaleFactorEnabled {
+		get => IWinRT_Microsoft_UI_Xaml_Controls_ITextBlock_get_IsTextScaleFactorEnabled(self.iTextBlock());
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_ITextBlock_put_IsTextScaleFactorEnabled(self.iTextBlock(), value);
+		}
+	}
+}
+
+/// The object as a `TextBlock`. Using it is an error if it isn't one.
+public TextBlock? textBlockOf(IInspectable? object) {
+	return object == null ? null : TextBlock(object);
+}
+
+/// What the class `Microsoft.UI.Xaml.Controls.TextBlock` has for all of its objects, and what makes them.
+public class TextBlockStatics extends RuntimeObject {
+	public TextBlockStatics() {
+		super(factoryOf("Microsoft.UI.Xaml.Controls.TextBlock"));
+	}
+
+	/// Makes an object.
+	public TextBlock make() {
+		IInspectable made = activatedBy(self.object, "Microsoft.UI.Xaml.Controls.TextBlock");
+		return TextBlock(made);
+	}
+}
+
+/// `Microsoft.UI.Xaml.Controls.FontIcon`.
+public class FontIcon extends IconElement {
+	private IInspectable? iFontIconKept = null;
+
+	public FontIcon(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iFontIcon() {
+		IInspectable part = self.iFontIconKept || asMicrosoft_UI_Xaml_Controls_IFontIcon(self.object);
+		self.iFontIconKept = part;
+		return part;
+	}
+
+	/// `Glyph`.
+	public string glyph {
+		get => textOf(IWinRT_Microsoft_UI_Xaml_Controls_IFontIcon_get_Glyph(self.iFontIcon()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_IFontIcon_put_Glyph(self.iFontIcon(), textFor(value));
+		}
+	}
+
+	/// `FontSize`.
+	public f64 fontSize {
+		get => IWinRT_Microsoft_UI_Xaml_Controls_IFontIcon_get_FontSize(self.iFontIcon());
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_IFontIcon_put_FontSize(self.iFontIcon(), value);
+		}
+	}
+
+	/// `FontFamily`.
+	public FontFamily? fontFamily {
+		get => fontFamilyOf(IWinRT_Microsoft_UI_Xaml_Controls_IFontIcon_get_FontFamily(self.iFontIcon()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_IFontIcon_put_FontFamily(self.iFontIcon(), value == null ? null : asMicrosoft_UI_Xaml_Media_IFontFamily(value.object));
+		}
+	}
+}
+
+/// The object as a `FontIcon`. Using it is an error if it isn't one.
+public FontIcon? fontIconOf(IInspectable? object) {
+	return object == null ? null : FontIcon(object);
+}
+
+/// `Microsoft.UI.Xaml.Controls.IconElement`.
+public class IconElement extends FrameworkElement {
+	private IInspectable? iIconElementKept = null;
+
+	public IconElement(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iIconElement() {
+		IInspectable part = self.iIconElementKept || asMicrosoft_UI_Xaml_Controls_IIconElement(self.object);
+		self.iIconElementKept = part;
+		return part;
+	}
+
+	/// `Foreground`.
+	public Brush? foreground {
+		get => brushOf(IWinRT_Microsoft_UI_Xaml_Controls_IIconElement_get_Foreground(self.iIconElement()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_IIconElement_put_Foreground(self.iIconElement(), value == null ? null : asMicrosoft_UI_Xaml_Media_IBrush(value.object));
+		}
+	}
+}
+
+/// The object as a `IconElement`. Using it is an error if it isn't one.
+public IconElement? iconElementOf(IInspectable? object) {
+	return object == null ? null : IconElement(object);
+}
+
+/// What the class `Microsoft.UI.Xaml.Controls.FontIcon` has for all of its objects, and what makes them.
+public class FontIconStatics extends RuntimeObject {
+	private IInspectable? iFontIconFactoryKept = null;
+
+	public FontIconStatics() {
+		super(factoryOf("Microsoft.UI.Xaml.Controls.FontIcon"));
+	}
+
+	private IInspectable iFontIconFactory() {
+		IInspectable part = self.iFontIconFactoryKept || asMicrosoft_UI_Xaml_Controls_IFontIconFactory(self.object);
+		self.iFontIconFactoryKept = part;
+		return part;
+	}
+
+	/// Makes an object.
+	public FontIcon make() {
+		var (inside, object) = IWinRT_Microsoft_UI_Xaml_Controls_IFontIconFactory_CreateInstance(self.iFontIconFactory(), null); // no object is around this one, so what's inside isn't needed
+		IInspectable made = madeObject(object, "Microsoft.UI.Xaml.Controls.FontIcon");
+		return FontIcon(made);
+	}
+}
+
+/// `Microsoft.UI.Xaml.Controls.Image`.
+public class Image extends FrameworkElement {
+	private IInspectable? iImageKept = null;
+
+	public Image(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iImage() {
+		IInspectable part = self.iImageKept || asMicrosoft_UI_Xaml_Controls_IImage(self.object);
+		self.iImageKept = part;
+		return part;
+	}
+
+	/// `Source`.
+	public ImageSource? source {
+		get => imageSourceOf(IWinRT_Microsoft_UI_Xaml_Controls_IImage_get_Source(self.iImage()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_IImage_put_Source(self.iImage(), value == null ? null : asMicrosoft_UI_Xaml_Media_IImageSource(value.object));
+		}
+	}
+
+	/// `Stretch`.
+	public Stretch stretch {
+		get => Stretch(IWinRT_Microsoft_UI_Xaml_Controls_IImage_get_Stretch(self.iImage()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_IImage_put_Stretch(self.iImage(), i32(value));
+		}
+	}
+}
+
+/// The object as a `Image`. Using it is an error if it isn't one.
+public Image? imageOf(IInspectable? object) {
+	return object == null ? null : Image(object);
+}
+
+/// What the class `Microsoft.UI.Xaml.Controls.Image` has for all of its objects, and what makes them.
+public class ImageStatics extends RuntimeObject {
+	public ImageStatics() {
+		super(factoryOf("Microsoft.UI.Xaml.Controls.Image"));
+	}
+
+	/// Makes an object.
+	public Image make() {
+		IInspectable made = activatedBy(self.object, "Microsoft.UI.Xaml.Controls.Image");
+		return Image(made);
+	}
+}
+
+/// `Microsoft.UI.Xaml.Media.ImageSource`.
+public class ImageSource extends DependencyObject {
+	public ImageSource(IInspectable object) {
+		super(object);
+	}
+}
+
+/// The object as a `ImageSource`. Using it is an error if it isn't one.
+public ImageSource? imageSourceOf(IInspectable? object) {
+	return object == null ? null : ImageSource(object);
+}
+
+/// `Microsoft.UI.Xaml.Media.Imaging.WriteableBitmap`.
+public class WriteableBitmap extends BitmapSource {
+	private IInspectable? iWriteableBitmapKept = null;
+
+	public WriteableBitmap(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iWriteableBitmap() {
+		IInspectable part = self.iWriteableBitmapKept || asMicrosoft_UI_Xaml_Media_Imaging_IWriteableBitmap(self.object);
+		self.iWriteableBitmapKept = part;
+		return part;
+	}
+
+	/// `PixelBuffer`.
+	public BufferInterface? pixelBuffer { get => bufferInterfaceOf(IWinRT_Microsoft_UI_Xaml_Media_Imaging_IWriteableBitmap_get_PixelBuffer(self.iWriteableBitmap())); }
+
+	/// `Invalidate`.
+	public void invalidate() {
+		IWinRT_Microsoft_UI_Xaml_Media_Imaging_IWriteableBitmap_Invalidate(self.iWriteableBitmap());
+	}
+}
+
+/// The object as a `WriteableBitmap`. Using it is an error if it isn't one.
+public WriteableBitmap? writeableBitmapOf(IInspectable? object) {
+	return object == null ? null : WriteableBitmap(object);
+}
+
+/// `Microsoft.UI.Xaml.Media.Imaging.BitmapSource`.
+public class BitmapSource extends ImageSource {
+	public BitmapSource(IInspectable object) {
+		super(object);
+	}
+}
+
+/// The object as a `BitmapSource`. Using it is an error if it isn't one.
+public BitmapSource? bitmapSourceOf(IInspectable? object) {
+	return object == null ? null : BitmapSource(object);
+}
+
+/// `Windows.Storage.Streams.IBuffer`.
+public class BufferInterface extends RuntimeObject {
+	public BufferInterface(IInspectable object) {
+		super(object);
+	}
+}
+
+/// The object as a `BufferInterface`. Using it is an error if it isn't one.
+public BufferInterface? bufferInterfaceOf(IInspectable? object) {
+	return object == null ? null : BufferInterface(object);
+}
+
+/// `Microsoft.UI.Xaml.Media.SolidColorBrush`.
+public class SolidColorBrush extends Brush {
+	private IInspectable? iSolidColorBrushKept = null;
+
+	public SolidColorBrush(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iSolidColorBrush() {
+		IInspectable part = self.iSolidColorBrushKept || asMicrosoft_UI_Xaml_Media_ISolidColorBrush(self.object);
+		self.iSolidColorBrushKept = part;
+		return part;
+	}
+
+	/// `Color`.
+	public Color color {
+		get => IWinRT_Microsoft_UI_Xaml_Media_ISolidColorBrush_get_Color(self.iSolidColorBrush());
+		set {
+			IWinRT_Microsoft_UI_Xaml_Media_ISolidColorBrush_put_Color(self.iSolidColorBrush(), value);
+		}
+	}
+}
+
+/// The object as a `SolidColorBrush`. Using it is an error if it isn't one.
+public SolidColorBrush? solidColorBrushOf(IInspectable? object) {
+	return object == null ? null : SolidColorBrush(object);
+}
+
+/// What the class `Microsoft.UI.Xaml.Media.SolidColorBrush` has for all of its objects, and what makes them.
+public class SolidColorBrushStatics extends RuntimeObject {
+	public SolidColorBrushStatics() {
+		super(factoryOf("Microsoft.UI.Xaml.Media.SolidColorBrush"));
+	}
+
+	/// Makes an object.
+	public SolidColorBrush make() {
+		IInspectable made = activatedBy(self.object, "Microsoft.UI.Xaml.Media.SolidColorBrush");
+		return SolidColorBrush(made);
+	}
+}
+
+/// `Microsoft.UI.Xaml.Media.ThemeShadow`.
+public class ThemeShadow extends Shadow {
+	public ThemeShadow(IInspectable object) {
+		super(object);
+	}
+}
+
+/// The object as a `ThemeShadow`. Using it is an error if it isn't one.
+public ThemeShadow? themeShadowOf(IInspectable? object) {
+	return object == null ? null : ThemeShadow(object);
+}
+
+/// What the class `Microsoft.UI.Xaml.Media.ThemeShadow` has for all of its objects, and what makes them.
+public class ThemeShadowStatics extends RuntimeObject {
+	private IInspectable? iThemeShadowFactoryKept = null;
+
+	public ThemeShadowStatics() {
+		super(factoryOf("Microsoft.UI.Xaml.Media.ThemeShadow"));
+	}
+
+	private IInspectable iThemeShadowFactory() {
+		IInspectable part = self.iThemeShadowFactoryKept || asMicrosoft_UI_Xaml_Media_IThemeShadowFactory(self.object);
+		self.iThemeShadowFactoryKept = part;
+		return part;
+	}
+
+	/// Makes an object.
+	public ThemeShadow make() {
+		var (inside, object) = IWinRT_Microsoft_UI_Xaml_Media_IThemeShadowFactory_CreateInstance(self.iThemeShadowFactory(), null); // no object is around this one, so what's inside isn't needed
+		IInspectable made = madeObject(object, "Microsoft.UI.Xaml.Media.ThemeShadow");
+		return ThemeShadow(made);
+	}
+}
+
+/// What the class `Microsoft.UI.Xaml.Media.VisualTreeHelper` has for all of its objects, and what makes them.
+public class VisualTreeHelperStatics extends RuntimeObject {
+	private IInspectable? iVisualTreeHelperStaticsKept = null;
+
+	public VisualTreeHelperStatics() {
+		super(factoryOf("Microsoft.UI.Xaml.Media.VisualTreeHelper"));
+	}
+
+	private IInspectable iVisualTreeHelperStatics() {
+		IInspectable part = self.iVisualTreeHelperStaticsKept || asMicrosoft_UI_Xaml_Media_IVisualTreeHelperStatics(self.object);
+		self.iVisualTreeHelperStaticsKept = part;
+		return part;
+	}
+
+	/// `GetChildrenCount`.
+	public i32 getChildrenCount(DependencyObject? reference) {
+		return IWinRT_Microsoft_UI_Xaml_Media_IVisualTreeHelperStatics_GetChildrenCount(self.iVisualTreeHelperStatics(), reference == null ? null : asMicrosoft_UI_Xaml_IDependencyObject(reference.object));
+	}
+
+	/// `GetChild`.
+	public DependencyObject? getChild(DependencyObject? reference, i32 childIndex) {
+		return dependencyObjectOf(IWinRT_Microsoft_UI_Xaml_Media_IVisualTreeHelperStatics_GetChild(self.iVisualTreeHelperStatics(), reference == null ? null : asMicrosoft_UI_Xaml_IDependencyObject(reference.object), childIndex));
+	}
+}
+
+/// `Microsoft.UI.Xaml.Controls.ScrollViewer`.
+public class ScrollViewer extends ContentControl {
+	private IInspectable? iScrollViewerKept = null;
+
+	public ScrollViewer(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iScrollViewer() {
+		IInspectable part = self.iScrollViewerKept || asMicrosoft_UI_Xaml_Controls_IScrollViewer(self.object);
+		self.iScrollViewerKept = part;
+		return part;
+	}
+
+	/// `HorizontalOffset`.
+	public f64 horizontalOffset { get => IWinRT_Microsoft_UI_Xaml_Controls_IScrollViewer_get_HorizontalOffset(self.iScrollViewer()); }
+
+	/// `VerticalOffset`.
+	public f64 verticalOffset { get => IWinRT_Microsoft_UI_Xaml_Controls_IScrollViewer_get_VerticalOffset(self.iScrollViewer()); }
+
+	/// `HorizontalScrollMode`.
+	public ScrollMode horizontalScrollMode {
+		get => ScrollMode(IWinRT_Microsoft_UI_Xaml_Controls_IScrollViewer_get_HorizontalScrollMode(self.iScrollViewer()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_IScrollViewer_put_HorizontalScrollMode(self.iScrollViewer(), i32(value));
+		}
+	}
+
+	/// `VerticalScrollMode`.
+	public ScrollMode verticalScrollMode {
+		get => ScrollMode(IWinRT_Microsoft_UI_Xaml_Controls_IScrollViewer_get_VerticalScrollMode(self.iScrollViewer()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_IScrollViewer_put_VerticalScrollMode(self.iScrollViewer(), i32(value));
+		}
+	}
+
+	/// `HorizontalScrollBarVisibility`.
+	public ScrollBarVisibility horizontalScrollBarVisibility {
+		get => ScrollBarVisibility(IWinRT_Microsoft_UI_Xaml_Controls_IScrollViewer_get_HorizontalScrollBarVisibility(self.iScrollViewer()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_IScrollViewer_put_HorizontalScrollBarVisibility(self.iScrollViewer(), i32(value));
+		}
+	}
+
+	/// `VerticalScrollBarVisibility`.
+	public ScrollBarVisibility verticalScrollBarVisibility {
+		get => ScrollBarVisibility(IWinRT_Microsoft_UI_Xaml_Controls_IScrollViewer_get_VerticalScrollBarVisibility(self.iScrollViewer()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_IScrollViewer_put_VerticalScrollBarVisibility(self.iScrollViewer(), i32(value));
+		}
+	}
+
+	/// Calls `handler` at each `ViewChanged` as long as `handlers` is there, or until `offViewChanged` gets the number that this gives.
+	public i64 onViewChanged(RuntimeHandlers handlers, @ui Function<void(RuntimeObject? sender, ScrollViewerViewChangedEventArgs? args)> handler) {
+		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
+			try {
+				handler(objectOf(value0), scrollViewerViewChangedEventArgsOf(value1));
+				return 0;
+			} catch (IError error) {
+				return statusOf(error);
+			}
+		}));
+		i64 token = IWinRT_Microsoft_UI_Xaml_Controls_IScrollViewer_add_ViewChanged(self.iScrollViewer(), kept.handler);
+		handlers.keep(self.object, "ViewChanged", token, kept);
+		return token;
+	}
+
+	/// Takes a handler of `ViewChanged` away.
+	public void offViewChanged(RuntimeHandlers handlers, i64 token) {
+		IWinRT_Microsoft_UI_Xaml_Controls_IScrollViewer_remove_ViewChanged(self.iScrollViewer(), token);
+		handlers.drop(self.object, "ViewChanged", token);
+	}
+
+	/// `ScrollToHorizontalOffset`.
+	public void scrollToHorizontalOffset(f64 offset) {
+		IWinRT_Microsoft_UI_Xaml_Controls_IScrollViewer_ScrollToHorizontalOffset(self.iScrollViewer(), offset);
+	}
+
+	/// `ScrollToVerticalOffset`.
+	public void scrollToVerticalOffset(f64 offset) {
+		IWinRT_Microsoft_UI_Xaml_Controls_IScrollViewer_ScrollToVerticalOffset(self.iScrollViewer(), offset);
+	}
+}
+
+/// The object as a `ScrollViewer`. Using it is an error if it isn't one.
+public ScrollViewer? scrollViewerOf(IInspectable? object) {
+	return object == null ? null : ScrollViewer(object);
+}
+
+/// What the class `Microsoft.UI.Xaml.Controls.ScrollViewer` has for all of its objects, and what makes them.
+public class ScrollViewerStatics extends RuntimeObject {
+	public ScrollViewerStatics() {
+		super(factoryOf("Microsoft.UI.Xaml.Controls.ScrollViewer"));
+	}
+
+	/// Makes an object.
+	public ScrollViewer make() {
+		IInspectable made = activatedBy(self.object, "Microsoft.UI.Xaml.Controls.ScrollViewer");
+		return ScrollViewer(made);
+	}
+}
+
+/// `Microsoft.UI.Xaml.Controls.ScrollViewerViewChangedEventArgs`.
+public class ScrollViewerViewChangedEventArgs extends RuntimeObject {
+	public ScrollViewerViewChangedEventArgs(IInspectable object) {
+		super(object);
+	}
+}
+
+/// The object as a `ScrollViewerViewChangedEventArgs`. Using it is an error if it isn't one.
+public ScrollViewerViewChangedEventArgs? scrollViewerViewChangedEventArgsOf(IInspectable? object) {
+	return object == null ? null : ScrollViewerViewChangedEventArgs(object);
+}
+
+/// `Microsoft.UI.Xaml.Controls.MenuFlyout`.
+public class MenuFlyout extends FlyoutBase {
+	private IInspectable? iMenuFlyoutKept = null;
+
+	public MenuFlyout(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iMenuFlyout() {
+		IInspectable part = self.iMenuFlyoutKept || asMicrosoft_UI_Xaml_Controls_IMenuFlyout(self.object);
+		self.iMenuFlyoutKept = part;
+		return part;
+	}
+
+	/// `Items`.
+	public VectorOfMenuFlyoutItemBase? items { get => vectorOfMenuFlyoutItemBaseOf(IWinRT_Microsoft_UI_Xaml_Controls_IMenuFlyout_get_Items(self.iMenuFlyout())); }
+
+	/// `ShowAt`.
+	public void showAt(UIElement? targetElement, Point point) {
+		IWinRT_Microsoft_UI_Xaml_Controls_IMenuFlyout_ShowAt(self.iMenuFlyout(), targetElement == null ? null : asMicrosoft_UI_Xaml_IUIElement(targetElement.object), point);
+	}
+}
+
+/// The object as a `MenuFlyout`. Using it is an error if it isn't one.
+public MenuFlyout? menuFlyoutOf(IInspectable? object) {
+	return object == null ? null : MenuFlyout(object);
+}
+
+/// `Microsoft.UI.Xaml.Controls.Primitives.FlyoutBase`.
+public class FlyoutBase extends DependencyObject {
+	public FlyoutBase(IInspectable object) {
+		super(object);
+	}
+}
+
+/// The object as a `FlyoutBase`. Using it is an error if it isn't one.
+public FlyoutBase? flyoutBaseOf(IInspectable? object) {
+	return object == null ? null : FlyoutBase(object);
+}
+
+/// What the class `Microsoft.UI.Xaml.Controls.MenuFlyout` has for all of its objects, and what makes them.
+public class MenuFlyoutStatics extends RuntimeObject {
+	private IInspectable? iMenuFlyoutFactoryKept = null;
+
+	public MenuFlyoutStatics() {
+		super(factoryOf("Microsoft.UI.Xaml.Controls.MenuFlyout"));
+	}
+
+	private IInspectable iMenuFlyoutFactory() {
+		IInspectable part = self.iMenuFlyoutFactoryKept || asMicrosoft_UI_Xaml_Controls_IMenuFlyoutFactory(self.object);
+		self.iMenuFlyoutFactoryKept = part;
+		return part;
+	}
+
+	/// Makes an object.
+	public MenuFlyout make() {
+		var (inside, object) = IWinRT_Microsoft_UI_Xaml_Controls_IMenuFlyoutFactory_CreateInstance(self.iMenuFlyoutFactory(), null); // no object is around this one, so what's inside isn't needed
+		IInspectable made = madeObject(object, "Microsoft.UI.Xaml.Controls.MenuFlyout");
+		return MenuFlyout(made);
+	}
+}
+
+/// `Microsoft.UI.Xaml.Controls.MenuFlyoutItem`.
+public class MenuFlyoutItem extends MenuFlyoutItemBase {
+	private IInspectable? iMenuFlyoutItemKept = null;
+
+	public MenuFlyoutItem(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iMenuFlyoutItem() {
+		IInspectable part = self.iMenuFlyoutItemKept || asMicrosoft_UI_Xaml_Controls_IMenuFlyoutItem(self.object);
+		self.iMenuFlyoutItemKept = part;
+		return part;
+	}
+
+	/// `Text`.
+	public string text {
+		get => textOf(IWinRT_Microsoft_UI_Xaml_Controls_IMenuFlyoutItem_get_Text(self.iMenuFlyoutItem()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_IMenuFlyoutItem_put_Text(self.iMenuFlyoutItem(), textFor(value));
+		}
+	}
+
+	/// Calls `handler` at each `Click` as long as `handlers` is there, or until `offClick` gets the number that this gives.
+	public i64 onClick(RuntimeHandlers handlers, @ui Function<void(RuntimeObject? sender, RoutedEventArgs? e)> handler) {
+		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
+			try {
+				handler(objectOf(value0), routedEventArgsOf(value1));
+				return 0;
+			} catch (IError error) {
+				return statusOf(error);
+			}
+		}));
+		i64 token = IWinRT_Microsoft_UI_Xaml_Controls_IMenuFlyoutItem_add_Click(self.iMenuFlyoutItem(), kept.handler);
+		handlers.keep(self.object, "Click", token, kept);
+		return token;
+	}
+
+	/// Takes a handler of `Click` away.
+	public void offClick(RuntimeHandlers handlers, i64 token) {
+		IWinRT_Microsoft_UI_Xaml_Controls_IMenuFlyoutItem_remove_Click(self.iMenuFlyoutItem(), token);
+		handlers.drop(self.object, "Click", token);
+	}
+
+	/// `KeyboardAcceleratorTextOverride`.
+	public string keyboardAcceleratorTextOverride {
+		get => textOf(IWinRT_Microsoft_UI_Xaml_Controls_IMenuFlyoutItem_get_KeyboardAcceleratorTextOverride(self.iMenuFlyoutItem()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_IMenuFlyoutItem_put_KeyboardAcceleratorTextOverride(self.iMenuFlyoutItem(), textFor(value));
+		}
+	}
+}
+
+/// The object as a `MenuFlyoutItem`. Using it is an error if it isn't one.
+public MenuFlyoutItem? menuFlyoutItemOf(IInspectable? object) {
+	return object == null ? null : MenuFlyoutItem(object);
+}
+
+/// What the class `Microsoft.UI.Xaml.Controls.MenuFlyoutItem` has for all of its objects, and what makes them.
+public class MenuFlyoutItemStatics extends RuntimeObject {
+	private IInspectable? iMenuFlyoutItemFactoryKept = null;
+
+	public MenuFlyoutItemStatics() {
+		super(factoryOf("Microsoft.UI.Xaml.Controls.MenuFlyoutItem"));
+	}
+
+	private IInspectable iMenuFlyoutItemFactory() {
+		IInspectable part = self.iMenuFlyoutItemFactoryKept || asMicrosoft_UI_Xaml_Controls_IMenuFlyoutItemFactory(self.object);
+		self.iMenuFlyoutItemFactoryKept = part;
+		return part;
+	}
+
+	/// Makes an object.
+	public MenuFlyoutItem make() {
+		var (inside, object) = IWinRT_Microsoft_UI_Xaml_Controls_IMenuFlyoutItemFactory_CreateInstance(self.iMenuFlyoutItemFactory(), null); // no object is around this one, so what's inside isn't needed
+		IInspectable made = madeObject(object, "Microsoft.UI.Xaml.Controls.MenuFlyoutItem");
+		return MenuFlyoutItem(made);
+	}
+}
+
+/// `Microsoft.UI.Xaml.Controls.ToggleMenuFlyoutItem`.
+public class ToggleMenuFlyoutItem extends MenuFlyoutItem {
+	private IInspectable? iToggleMenuFlyoutItemKept = null;
+
+	public ToggleMenuFlyoutItem(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iToggleMenuFlyoutItem() {
+		IInspectable part = self.iToggleMenuFlyoutItemKept || asMicrosoft_UI_Xaml_Controls_IToggleMenuFlyoutItem(self.object);
+		self.iToggleMenuFlyoutItemKept = part;
+		return part;
+	}
+
+	/// `IsChecked`.
+	public bool isChecked {
+		get => IWinRT_Microsoft_UI_Xaml_Controls_IToggleMenuFlyoutItem_get_IsChecked(self.iToggleMenuFlyoutItem());
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_IToggleMenuFlyoutItem_put_IsChecked(self.iToggleMenuFlyoutItem(), value);
+		}
+	}
+}
+
+/// The object as a `ToggleMenuFlyoutItem`. Using it is an error if it isn't one.
+public ToggleMenuFlyoutItem? toggleMenuFlyoutItemOf(IInspectable? object) {
+	return object == null ? null : ToggleMenuFlyoutItem(object);
+}
+
+/// What the class `Microsoft.UI.Xaml.Controls.ToggleMenuFlyoutItem` has for all of its objects, and what makes them.
+public class ToggleMenuFlyoutItemStatics extends RuntimeObject {
+	private IInspectable? iToggleMenuFlyoutItemFactoryKept = null;
+
+	public ToggleMenuFlyoutItemStatics() {
+		super(factoryOf("Microsoft.UI.Xaml.Controls.ToggleMenuFlyoutItem"));
+	}
+
+	private IInspectable iToggleMenuFlyoutItemFactory() {
+		IInspectable part = self.iToggleMenuFlyoutItemFactoryKept || asMicrosoft_UI_Xaml_Controls_IToggleMenuFlyoutItemFactory(self.object);
+		self.iToggleMenuFlyoutItemFactoryKept = part;
+		return part;
+	}
+
+	/// Makes an object.
+	public ToggleMenuFlyoutItem make() {
+		var (inside, object) = IWinRT_Microsoft_UI_Xaml_Controls_IToggleMenuFlyoutItemFactory_CreateInstance(self.iToggleMenuFlyoutItemFactory(), null); // no object is around this one, so what's inside isn't needed
+		IInspectable made = madeObject(object, "Microsoft.UI.Xaml.Controls.ToggleMenuFlyoutItem");
+		return ToggleMenuFlyoutItem(made);
+	}
+}
+
+/// `Microsoft.UI.Xaml.Controls.MenuFlyoutSeparator`.
+public class MenuFlyoutSeparator extends MenuFlyoutItemBase {
+	public MenuFlyoutSeparator(IInspectable object) {
+		super(object);
+	}
+}
+
+/// The object as a `MenuFlyoutSeparator`. Using it is an error if it isn't one.
+public MenuFlyoutSeparator? menuFlyoutSeparatorOf(IInspectable? object) {
+	return object == null ? null : MenuFlyoutSeparator(object);
+}
+
+/// What the class `Microsoft.UI.Xaml.Controls.MenuFlyoutSeparator` has for all of its objects, and what makes them.
+public class MenuFlyoutSeparatorStatics extends RuntimeObject {
+	private IInspectable? iMenuFlyoutSeparatorFactoryKept = null;
+
+	public MenuFlyoutSeparatorStatics() {
+		super(factoryOf("Microsoft.UI.Xaml.Controls.MenuFlyoutSeparator"));
+	}
+
+	private IInspectable iMenuFlyoutSeparatorFactory() {
+		IInspectable part = self.iMenuFlyoutSeparatorFactoryKept || asMicrosoft_UI_Xaml_Controls_IMenuFlyoutSeparatorFactory(self.object);
+		self.iMenuFlyoutSeparatorFactoryKept = part;
+		return part;
+	}
+
+	/// Makes an object.
+	public MenuFlyoutSeparator make() {
+		var (inside, object) = IWinRT_Microsoft_UI_Xaml_Controls_IMenuFlyoutSeparatorFactory_CreateInstance(self.iMenuFlyoutSeparatorFactory(), null); // no object is around this one, so what's inside isn't needed
+		IInspectable made = madeObject(object, "Microsoft.UI.Xaml.Controls.MenuFlyoutSeparator");
+		return MenuFlyoutSeparator(made);
+	}
+}
+
+/// `Microsoft.UI.Windowing.AppWindowTitleBar`.
+public class AppWindowTitleBar extends RuntimeObject {
+	private IInspectable? iAppWindowTitleBar3Kept = null;
+	private IInspectable? iAppWindowTitleBarKept = null;
+
+	public AppWindowTitleBar(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iAppWindowTitleBar3() {
+		IInspectable part = self.iAppWindowTitleBar3Kept || asMicrosoft_UI_Windowing_IAppWindowTitleBar3(self.object);
+		self.iAppWindowTitleBar3Kept = part;
+		return part;
+	}
+
+	private IInspectable iAppWindowTitleBar() {
+		IInspectable part = self.iAppWindowTitleBarKept || asMicrosoft_UI_Windowing_IAppWindowTitleBar(self.object);
+		self.iAppWindowTitleBarKept = part;
+		return part;
+	}
+
+	/// `PreferredTheme`.
+	public TitleBarTheme preferredTheme {
+		get => TitleBarTheme(IWinRT_Microsoft_UI_Windowing_IAppWindowTitleBar3_get_PreferredTheme(self.iAppWindowTitleBar3()));
+		set {
+			IWinRT_Microsoft_UI_Windowing_IAppWindowTitleBar3_put_PreferredTheme(self.iAppWindowTitleBar3(), i32(value));
+		}
+	}
+
+	/// `IconShowOptions`.
+	public IconShowOptions iconShowOptions {
+		get => IconShowOptions(IWinRT_Microsoft_UI_Windowing_IAppWindowTitleBar_get_IconShowOptions(self.iAppWindowTitleBar()));
+		set {
+			IWinRT_Microsoft_UI_Windowing_IAppWindowTitleBar_put_IconShowOptions(self.iAppWindowTitleBar(), i32(value));
+		}
+	}
+}
+
+/// The object as a `AppWindowTitleBar`. Using it is an error if it isn't one.
+public AppWindowTitleBar? appWindowTitleBarOf(IInspectable? object) {
+	return object == null ? null : AppWindowTitleBar(object);
+}
+
+/// `Microsoft.UI.Input.PointerPointProperties`.
+public class PointerPointProperties extends RuntimeObject {
+	private IInspectable? iPointerPointPropertiesKept = null;
+
+	public PointerPointProperties(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iPointerPointProperties() {
+		IInspectable part = self.iPointerPointPropertiesKept || asMicrosoft_UI_Input_IPointerPointProperties(self.object);
+		self.iPointerPointPropertiesKept = part;
+		return part;
+	}
+
+	/// `IsLeftButtonPressed`.
+	public bool isLeftButtonPressed { get => IWinRT_Microsoft_UI_Input_IPointerPointProperties_get_IsLeftButtonPressed(self.iPointerPointProperties()); }
+
+	/// `MouseWheelDelta`.
+	public i32 mouseWheelDelta { get => IWinRT_Microsoft_UI_Input_IPointerPointProperties_get_MouseWheelDelta(self.iPointerPointProperties()); }
+}
+
+/// The object as a `PointerPointProperties`. Using it is an error if it isn't one.
+public PointerPointProperties? pointerPointPropertiesOf(IInspectable? object) {
+	return object == null ? null : PointerPointProperties(object);
+}
+
+/// What the class `Windows.Foundation.PropertyValue` has for all of its objects, and what makes them.
+public class PropertyValueStatics extends RuntimeObject {
+	private IInspectable? iPropertyValueStaticsKept = null;
+
+	public PropertyValueStatics() {
+		super(factoryOf("Windows.Foundation.PropertyValue"));
+	}
+
+	private IInspectable iPropertyValueStatics() {
+		IInspectable part = self.iPropertyValueStaticsKept || asWindows_Foundation_IPropertyValueStatics(self.object);
+		self.iPropertyValueStaticsKept = part;
+		return part;
+	}
+
+	/// `CreateString`.
+	public RuntimeObject? createString(string value) {
+		return objectOf(IWinRT_Windows_Foundation_IPropertyValueStatics_CreateString(self.iPropertyValueStatics(), textFor(value)));
+	}
+}
+
+/// What the class `Microsoft.UI.Xaml.Media.Imaging.WriteableBitmap` has for all of its objects, and what makes them.
+public class WriteableBitmapStatics extends RuntimeObject {
+	private IInspectable? iWriteableBitmapFactoryKept = null;
+
+	public WriteableBitmapStatics() {
+		super(factoryOf("Microsoft.UI.Xaml.Media.Imaging.WriteableBitmap"));
+	}
+
+	private IInspectable iWriteableBitmapFactory() {
+		IInspectable part = self.iWriteableBitmapFactoryKept || asMicrosoft_UI_Xaml_Media_Imaging_IWriteableBitmapFactory(self.object);
+		self.iWriteableBitmapFactoryKept = part;
+		return part;
+	}
+
+	/// `CreateInstanceWithDimensions`.
+	public WriteableBitmap? createInstanceWithDimensions(i32 pixelWidth, i32 pixelHeight) {
+		return writeableBitmapOf(IWinRT_Microsoft_UI_Xaml_Media_Imaging_IWriteableBitmapFactory_CreateInstanceWithDimensions(self.iWriteableBitmapFactory(), pixelWidth, pixelHeight));
+	}
+}
+
+/// `Microsoft.UI.Xaml.Input.DoubleTappedRoutedEventArgs`.
+public class DoubleTappedRoutedEventArgs extends RoutedEventArgs {
+	public DoubleTappedRoutedEventArgs(IInspectable object) {
+		super(object);
+	}
+}
+
+/// The object as a `DoubleTappedRoutedEventArgs`. Using it is an error if it isn't one.
+public DoubleTappedRoutedEventArgs? doubleTappedRoutedEventArgsOf(IInspectable? object) {
+	return object == null ? null : DoubleTappedRoutedEventArgs(object);
+}
+
+/// `Microsoft.UI.Xaml.Controls.MenuFlyoutSubItem`.
+public class MenuFlyoutSubItem extends MenuFlyoutItemBase {
+	private IInspectable? iMenuFlyoutSubItemKept = null;
+
+	public MenuFlyoutSubItem(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iMenuFlyoutSubItem() {
+		IInspectable part = self.iMenuFlyoutSubItemKept || asMicrosoft_UI_Xaml_Controls_IMenuFlyoutSubItem(self.object);
+		self.iMenuFlyoutSubItemKept = part;
+		return part;
+	}
+
+	/// `Text`.
+	public string text {
+		get => textOf(IWinRT_Microsoft_UI_Xaml_Controls_IMenuFlyoutSubItem_get_Text(self.iMenuFlyoutSubItem()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_IMenuFlyoutSubItem_put_Text(self.iMenuFlyoutSubItem(), textFor(value));
+		}
+	}
+
+	/// `Items`.
+	public VectorOfMenuFlyoutItemBase? items { get => vectorOfMenuFlyoutItemBaseOf(IWinRT_Microsoft_UI_Xaml_Controls_IMenuFlyoutSubItem_get_Items(self.iMenuFlyoutSubItem())); }
+}
+
+/// The object as a `MenuFlyoutSubItem`. Using it is an error if it isn't one.
+public MenuFlyoutSubItem? menuFlyoutSubItemOf(IInspectable? object) {
+	return object == null ? null : MenuFlyoutSubItem(object);
+}
+
+/// What the class `Microsoft.UI.Xaml.Controls.MenuFlyoutSubItem` has for all of its objects, and what makes them.
+public class MenuFlyoutSubItemStatics extends RuntimeObject {
+	public MenuFlyoutSubItemStatics() {
+		super(factoryOf("Microsoft.UI.Xaml.Controls.MenuFlyoutSubItem"));
+	}
+
+	/// Makes an object.
+	public MenuFlyoutSubItem make() {
+		IInspectable made = activatedBy(self.object, "Microsoft.UI.Xaml.Controls.MenuFlyoutSubItem");
+		return MenuFlyoutSubItem(made);
+	}
+}
+
+/// `Microsoft.UI.Windowing.AppWindowChangedEventArgs`.
+public class AppWindowChangedEventArgs extends RuntimeObject {
+	public AppWindowChangedEventArgs(IInspectable object) {
+		super(object);
+	}
+}
+
+/// The object as a `AppWindowChangedEventArgs`. Using it is an error if it isn't one.
+public AppWindowChangedEventArgs? appWindowChangedEventArgsOf(IInspectable? object) {
+	return object == null ? null : AppWindowChangedEventArgs(object);
+}
+
+/// `Microsoft.UI.Xaml.LaunchActivatedEventArgs`.
+public class LaunchActivatedEventArgs extends RuntimeObject {
+	public LaunchActivatedEventArgs(IInspectable object) {
+		super(object);
+	}
+}
+
+/// The object as a `LaunchActivatedEventArgs`. Using it is an error if it isn't one.
+public LaunchActivatedEventArgs? launchActivatedEventArgsOf(IInspectable? object) {
+	return object == null ? null : LaunchActivatedEventArgs(object);
+}
+
+class KeptObjectHandler implements IKeptHandler {
+	const ObjectHandler handler;
+
+	@noThrow KeptObjectHandler(@closes ObjectHandler handler) {
+		self.handler = handler;
+	}
+
+	@ui public void end() {
+		self.handler.close();
+	}
+}
+
+class KeptObjectObjectHandler implements IKeptHandler {
+	const ObjectObjectHandler handler;
+
+	@noThrow KeptObjectObjectHandler(@closes ObjectObjectHandler handler) {
+		self.handler = handler;
+	}
+
+	@ui public void end() {
+		self.handler.close();
+	}
+}
+
+class KeptOuterApplication implements IKeptHandler {
+	const OuterApplication handler;
+
+	@noThrow KeptOuterApplication(@closes OuterApplication handler) {
+		self.handler = handler;
+	}
+
+	@ui public void end() {
+		self.handler.close();
+	}
+}
+
+/// `Microsoft.UI.Xaml.DispatcherShutdownMode`.
+public enum DispatcherShutdownMode : i32 { OnLastWindowClose = 0, OnExplicitShutdown = 1 }
+
+/// `Microsoft.UI.Xaml.WindowActivationState`.
+public enum WindowActivationState : i32 { CodeActivated = 0, Deactivated = 1, PointerActivated = 2 }
+
+/// `Microsoft.UI.Xaml.Visibility`.
+public enum Visibility : i32 { Visible = 0, Collapsed = 1 }
+
+/// `Microsoft.UI.Xaml.FocusState`.
+public enum FocusState : i32 { Unfocused = 0, Pointer = 1, Keyboard = 2, Programmatic = 3 }
+
+/// `Windows.System.VirtualKey`. `Hangul` is `Kana`. `Kanji` is `Hanja`.
+public enum VirtualKey : i32 { None = 0, LeftButton = 1, RightButton = 2, Cancel = 3, MiddleButton = 4, XButton1 = 5, XButton2 = 6, Back = 8, Tab = 9, Clear = 12, Enter = 13, Shift = 16, Control = 17, Menu = 18, Pause = 19, CapitalLock = 20, Kana = 21, ImeOn = 22, Junja = 23, Final = 24, Hanja = 25, ImeOff = 26, Escape = 27, Convert = 28, NonConvert = 29, Accept = 30, ModeChange = 31, Space = 32, PageUp = 33, PageDown = 34, End = 35, Home = 36, Left = 37, Up = 38, Right = 39, Down = 40, Select = 41, Print = 42, Execute = 43, Snapshot = 44, Insert = 45, Delete = 46, Help = 47, Number0 = 48, Number1 = 49, Number2 = 50, Number3 = 51, Number4 = 52, Number5 = 53, Number6 = 54, Number7 = 55, Number8 = 56, Number9 = 57, A = 65, B = 66, C = 67, D = 68, E = 69, F = 70, G = 71, H = 72, I = 73, J = 74, K = 75, L = 76, M = 77, N = 78, O = 79, P = 80, Q = 81, R = 82, S = 83, T = 84, U = 85, V = 86, W = 87, X = 88, Y = 89, Z = 90, LeftWindows = 91, RightWindows = 92, Application = 93, Sleep = 95, NumberPad0 = 96, NumberPad1 = 97, NumberPad2 = 98, NumberPad3 = 99, NumberPad4 = 100, NumberPad5 = 101, NumberPad6 = 102, NumberPad7 = 103, NumberPad8 = 104, NumberPad9 = 105, Multiply = 106, Add = 107, Separator = 108, Subtract = 109, Decimal = 110, Divide = 111, F1 = 112, F2 = 113, F3 = 114, F4 = 115, F5 = 116, F6 = 117, F7 = 118, F8 = 119, F9 = 120, F10 = 121, F11 = 122, F12 = 123, F13 = 124, F14 = 125, F15 = 126, F16 = 127, F17 = 128, F18 = 129, F19 = 130, F20 = 131, F21 = 132, F22 = 133, F23 = 134, F24 = 135, NavigationView = 136, NavigationMenu = 137, NavigationUp = 138, NavigationDown = 139, NavigationLeft = 140, NavigationRight = 141, NavigationAccept = 142, NavigationCancel = 143, NumberKeyLock = 144, Scroll = 145, LeftShift = 160, RightShift = 161, LeftControl = 162, RightControl = 163, LeftMenu = 164, RightMenu = 165, GoBack = 166, GoForward = 167, Refresh = 168, Stop = 169, Search = 170, Favorites = 171, GoHome = 172, GamepadA = 195, GamepadB = 196, GamepadX = 197, GamepadY = 198, GamepadRightShoulder = 199, GamepadLeftShoulder = 200, GamepadLeftTrigger = 201, GamepadRightTrigger = 202, GamepadDPadUp = 203, GamepadDPadDown = 204, GamepadDPadLeft = 205, GamepadDPadRight = 206, GamepadMenu = 207, GamepadView = 208, GamepadLeftThumbstickButton = 209, GamepadRightThumbstickButton = 210, GamepadLeftThumbstickUp = 211, GamepadLeftThumbstickDown = 212, GamepadLeftThumbstickRight = 213, GamepadLeftThumbstickLeft = 214, GamepadRightThumbstickUp = 215, GamepadRightThumbstickDown = 216, GamepadRightThumbstickRight = 217, GamepadRightThumbstickLeft = 218 }
+
+/// `Microsoft.UI.Xaml.ElementTheme`.
+public enum ElementTheme : i32 { Default = 0, Light = 1, Dark = 2 }
+
+/// `Microsoft.UI.Xaml.HorizontalAlignment`.
+public enum HorizontalAlignment : i32 { Left = 0, Center = 1, Right = 2, Stretch = 3 }
+
+/// `Microsoft.UI.Xaml.VerticalAlignment`.
+public enum VerticalAlignment : i32 { Top = 0, Center = 1, Bottom = 2, Stretch = 3 }
+
+/// `Microsoft.UI.Xaml.Automation.Peers.AutomationControlType`.
+public enum AutomationControlType : i32 { Button = 0, Calendar = 1, CheckBox = 2, ComboBox = 3, Edit = 4, Hyperlink = 5, Image = 6, ListItem = 7, List = 8, Menu = 9, MenuBar = 10, MenuItem = 11, ProgressBar = 12, RadioButton = 13, ScrollBar = 14, Slider = 15, Spinner = 16, StatusBar = 17, Tab = 18, TabItem = 19, Text = 20, ToolBar = 21, ToolTip = 22, Tree = 23, TreeItem = 24, Custom = 25, Group = 26, Thumb = 27, DataGrid = 28, DataItem = 29, Document = 30, SplitButton = 31, Window = 32, Pane = 33, Header = 34, HeaderItem = 35, Table = 36, TitleBar = 37, Separator = 38, SemanticZoom = 39, AppBar = 40, FlipView = 41 }
+
+/// `Microsoft.UI.Xaml.Automation.Peers.AccessibilityView`.
+public enum AccessibilityView : i32 { Raw = 0, Control = 1, Content = 2 }
+
+/// `Microsoft.UI.Xaml.Controls.Orientation`.
+public enum Orientation : i32 { Vertical = 0, Horizontal = 1 }
+
+/// `Microsoft.UI.Xaml.TextWrapping`.
+public enum TextWrapping : i32 { NoWrap = 1, Wrap = 2, WrapWholeWords = 3 }
+
+/// `Microsoft.UI.Xaml.TextTrimming`.
+public enum TextTrimming : i32 { None = 0, CharacterEllipsis = 1, WordEllipsis = 2, Clip = 3 }
+
+/// `Microsoft.UI.Xaml.LineStackingStrategy`.
+public enum LineStackingStrategy : i32 { MaxHeight = 0, BlockLineHeight = 1, BaselineToBaseline = 2 }
+
+/// `Microsoft.UI.Xaml.Media.Stretch`.
+public enum Stretch : i32 { None = 0, Fill = 1, Uniform = 2, UniformToFill = 3 }
+
+/// `Microsoft.UI.Xaml.Controls.ScrollMode`.
+public enum ScrollMode : i32 { Disabled = 0, Enabled = 1, Auto = 2 }
+
+/// `Microsoft.UI.Xaml.Controls.ScrollBarVisibility`.
+public enum ScrollBarVisibility : i32 { Disabled = 0, Auto = 1, Hidden = 2, Visible = 3 }
+
+/// `Microsoft.UI.Windowing.TitleBarTheme`.
+public enum TitleBarTheme : i32 { Legacy = 0, UseDefaultAppMode = 1, Light = 2, Dark = 3 }
+
+/// `Microsoft.UI.Windowing.IconShowOptions`.
+public enum IconShowOptions : i32 { ShowIconAndSystemMenu = 0, HideIconAndSystemMenu = 1 }

@@ -447,6 +447,41 @@ class EditorServer(unittest.TestCase):
         refused = editor.ask("textDocument/rename", {**at("Play", "left.isLoudest", "isLoudest"), "newName": "most"})["error"]
         self.assertIn("Kit.btrc:12: 'Meter.most' is already declared", refused["message"])
 
+    def test_a_long_rename_shows_how_far_it_is(self):
+        """And whoever sees that can stop it there. Then the engine works on it no longer: it answers the next question."""
+        text = "//! Many: names one thing in many places.\n\npublic i64 one() {\n\treturn 1;\n}\n" + "".join(
+            f"\npublic i64 more{n}() {{\n\treturn one() + {n};\n}}\n" for n in range(600))
+        (self.package / "Many.btrc").write_text(text)
+        editor, rename = self.editor, {**self.at("Many", 2, 12), "newName": "first"}
+        editor.answer("initialize", {"capabilities": {"window": {"workDoneProgress": True}}})
+        editor.send("initialized", {})
+        self.open("Many", text)
+        editor.shown(self.uri("Many"), lambda errors: errors == [])
+
+        def shown() -> list[dict]:
+            return [each["params"] for each in editor.requests if each["method"] == "$/progress"]
+
+        editor.send("textDocument/rename", rename, id="long")
+        while not shown():
+            self.assertNotEqual(editor.next()[1].get("id"), "long")
+        first = shown()[0]
+        self.assertEqual((first["value"]["title"], first["value"]["cancellable"]), ("Renames to first", True))
+        self.assertRegex(first["value"]["message"], r"^(reads file|checks declaration) \d+ of \d+")
+        editor.send("window/workDoneProgress/cancel", {"token": first["token"]})
+        while (message := editor.next()[1]).get("id") != "long":
+            pass
+        self.assertEqual(message["error"]["message"], "cancelled")
+        editor.send("$/setTrace", {"value": "messages"})
+        self.assertIn("i64 one()", editor.answer("textDocument/hover", self.at("Many", 2, 12))["contents"]["value"])
+        self.assertEqual({each["value"]["message"] for each in shown() if each["value"]["kind"] == "end"}, {"stopped"})
+        while not any(each["method"] == "$/logTrace" and "Stop" in each["params"]["message"] for each in editor.requests):
+            editor.next()  # the engine has ended the long question
+        editor.requests.clear()
+        made = editor.answer("textDocument/rename", rename)["changes"][self.uri("Many")]
+        self.assertEqual(len(made), text.count("one()"))
+        said = [each["value"] for each in shown()]
+        self.assertEqual((said[0]["kind"], said[-1]["kind"], said[-1]["message"]), ("begin", "end", "done"))
+
     def test_tests_and_a_program_that_runs(self):
         """A mark at each test and sample, which runs it, and a program that gets each edit while it runs."""
         elsewhere = "Linux" if sys.platform == "darwin" else "MacOS"

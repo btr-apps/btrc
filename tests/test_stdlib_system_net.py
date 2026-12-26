@@ -515,7 +515,7 @@ void main() {
 			break;
 		}
 	}
-	Console.print((selfFmt == BinaryFormat.MachO64 || selfFmt == BinaryFormat.ELF64) && selfSyms.length > 0 && foundMain);
+	Console.print((selfFmt == BinaryFormat.MachO64 || selfFmt == BinaryFormat.ELF64 || selfFmt == BinaryFormat.PeCoff) && selfSyms.length > 0 && foundMain);
 }
 """, args=[str(elf_p), str(macho_p), str(pe_p), str(bad_elf_p), str(bad_pe_p)])
             self.assertEqual(lines, ["true"] * 9)

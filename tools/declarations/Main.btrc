@@ -1,12 +1,14 @@
 //! declarations: writes the C declarations that a binding uses into TOML, so that a build needs no header. declarations.py of the
 //! engine asks for it, with one text of JSON: for each binding what its btrc.toml says and what the headers have.
 //!
+//! A binding of classes has a `package` in place of that: the folder for the files that `foreignFiles` makes.
+//!
 //! The answer has a line about each file. If the headers don't have a name, no file is written, and the refusal has a line for each.
 
-import Declarations.{Header, Statement};
+import Declarations.{ForeignPackage, Header, Statement};
 import Library.Core.Data.{JSON, JSONNode};
 import Library.Core.Text.{Regex, UTF8};
-import Library.System.{File, Path, Process};
+import Library.System.{Directory, File, Path, Process};
 import ToolRequests.Requests;
 
 /// What one file gets.
@@ -101,11 +103,21 @@ string versionOf(Vector<string> files) {
 
 Vector<MemoryRange<u8>> answer(Vector<MemoryRange<u8>> parts) {
 	Map<string, Declarations> files = Map<string, Declarations>();
+	Map<string, string> written = {};
 	for binding in JSON.read(UTF8.decodeLossy(parts[0])).items {
-		addFiles(files, binding);
+		if (binding["package"].exists) {
+			for name, text in foreignFiles(binding) {
+				written[Path.join(binding["package"].text, name)] = text;
+			}
+		} else {
+			addFiles(files, binding);
+		}
 	}
 	Vector<string> missing = [];
 	Vector<string> said = [];
+	for path, text in written {
+		said.push(f"{path}: {text.split("\n").length - 1} lines");
+	}
 	for path in files.keys() {
 		Declarations? made = files[path];
 		if (made != null) {
@@ -119,6 +131,10 @@ Vector<MemoryRange<u8>> answer(Vector<MemoryRange<u8>> parts) {
 	}
 	if (!missing.isEmpty) {
 		throw Refusal(missing);
+	}
+	for path, text in written {
+		Directory.createAll(Path.parent(path));
+		File.writeText(path, text);
 	}
 	for path in files.keys() {
 		Declarations? made = files[path];

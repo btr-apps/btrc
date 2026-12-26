@@ -109,6 +109,11 @@ public struct ShaderReflection {
 	/// The numbered inputs and outputs, or null if nobody knows them.
 	public const Vector<ShaderVariable>? inputs = null;
 	public const Vector<ShaderVariable>? outputs = null;
+	/// What the source calls the shader, if the compiler gave its entry point another name.
+	public const string writtenName = "";
+
+	/// What messages call the shader.
+	public string name { get => self.writtenName.isEmpty ? self.entryPoint : self.writtenName; }
 }
 
 /// The constants of a shader with the values that a pipeline gives them, which win.
@@ -133,6 +138,8 @@ public struct ShaderModule {
 
 	@inline @realtime public string entryPoint { get => self.reflection.entryPoint; }
 	@inline @realtime public GPUShaderStage stage { get => self.reflection.stage; }
+	/// What messages call the shader.
+	public string name { get => self.reflection.name; }
 
 	/// Creates a Metal Shading Language (`ShaderFormat.MSL`) shader module from source text.
 	public static ShaderModule fromMSL(string entryPoint, GPUShaderStage stage, string mslSource, i32 workgroupX = 64, i32 workgroupY = 1, i32 workgroupZ = 1, u32 flatVaryingMask = 0, string label = "") {
