@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from collections.abc import Iterator
 from pathlib import Path
 from unittest import mock
 
@@ -23,6 +24,20 @@ if "BTRC_TOOL_STORE" not in os.environ:
 # A sanitizer ends a program that asks for more memory than there is, unless this has it answer as the system does.
 for name in ("ASAN_OPTIONS", "TSAN_OPTIONS"):
     os.environ[name] = f"allocator_may_return_null=1:{os.environ.get(name, '')}"
+
+
+def for_one_line(arguments: list[str], together: int = 1) -> Iterator[list[str]]:
+    """The arguments in parts that each fit into one command line, which has at most 32767 characters on Windows. `together` neighbours
+    stay in one part."""
+    part, length = [], 0
+    for at in range(0, len(arguments), together):
+        next_ones = arguments[at:at + together]
+        size = sum(len(subprocess.list2cmdline([each])) + 1 for each in next_ones)
+        if part and length + size > 32000:  # the program's own path is in the line too
+            yield part
+            part, length = [], 0
+        part, length = part + next_ones, length + size
+    yield part
 
 
 def memory_of(process: subprocess.Popen) -> bytes:
