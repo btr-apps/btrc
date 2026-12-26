@@ -32,7 +32,7 @@ from .build import (ENGINE, ROOT, Damaged, Inputs, Result, Step, joined, kept, p
                     stdlib_files)
 from .queries import FIRST, Engine, Peek, Untracked, as_rules
 from .scheduler import STAGES, Again, Job, Pool
-from .store import Store, bring, digest, key, read_settled, settled, write
+from .store import Store, bring, digest, key, read_settled, settled, other_place, write
 
 NATIVE = (  # in bind_gen.py and libraries.py
     "bindings", "bind entry", "link flags", "manifest", "libraries", "linked", "c source", "exports", "header",
@@ -248,9 +248,11 @@ class Run:
             "outputs": self.outputs, "saved": time.time_ns(), "steps": [(step.stage, step.name) for step in steps],
             "diagnostics": value["diagnostics"], "executable": value["executable"], "owed": value.get("owed", ()),
             "direct": (tools := graph.get(("toolchain",))) and tools[0]["compile"]}
-        data = packed(record, (self.engine.stale(), graph.keep(self.state)))
+        data = packed(record, (self.engine.stale(), pieces := graph.keep(self.state)))
         write(self.state, data)
         write(state_key(self.store.root, data), b"")
+        with suppress(OSError):
+            os.unlink(other_place(self.state, pieces))
         if not self.inputs.target:
             write(os.path.join(self.output, "default-target"), self.target.name.encode())
         write(self.store.root / "live" / key(self.state), packed({"graph": self.state}))

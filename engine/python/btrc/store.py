@@ -125,26 +125,34 @@ def write(path: str | os.PathLike, data: bytes, replace: bool = True) -> list | 
     return stamp
 
 
-def placed(state: str, pieces: dict[str, tuple]) -> dict[str, tuple]:
-    """The pieces of a graph, each with its place in a file beside `state` instead of its bytes. Those that have no place
-    yet are written behind the others, so a build writes only what it has changed, and one that ends in the middle
-    changes nothing for the next. If more than half of the file would be of no use, all pieces go to a new one."""
+def place_of(pieces: dict[str, tuple]) -> str:
+    """The file that a graph's pieces are in, or nothing if none of them has a place yet."""
+    return next((data[0] for data, _ in pieces.values() if isinstance(data, tuple)), "")
+
+
+def other_place(state: str, pieces: dict[str, tuple]) -> str:
+    """The file beside `state` that the pieces go to when they are all written again. Until then nobody needs it."""
     folder, name = os.path.split(state)
-    path = next((data[0] for data, _ in pieces.values() if isinstance(data, tuple)), "")
-    other = os.path.join(folder, f"graph-{'b' if path.startswith(os.path.join(folder, 'graph-a')) else 'a'}-{name}")
-    new = {name: checked(piece) for name, piece in pieces.items() if isinstance(piece[0], bytes)}
+    first, second = (os.path.join(folder, f"graph-{each}-{name}") for each in "ab")
+    return second if place_of(pieces) == first else first
+
+
+def placed(state: str, pieces: dict[str, tuple]) -> dict[str, tuple]:
+    """The pieces of a graph, each with its place in a file beside `state` instead of its bytes. Those without a place
+    are written behind the others, so a build writes only what it has changed, and one that ends in the middle changes
+    nothing for the next. If more than half of the file would be of no use, all pieces go to the other one."""
+    path, new = place_of(pieces), {name: checked(piece) for name, piece in pieces.items() if isinstance(piece[0], bytes)}
     end, used = (stamp_of(path) or (0,))[0], sum(data[2] for data, _ in pieces.values() if isinstance(data, tuple))
     if not path or os.path.islink(path) or end > 2 * used + sum(map(len, new.values())):
-        path, end, new = other, 0, {name: checked(piece) for name, piece in pieces.items()}
+        path, end, new = other_place(state, pieces), 0, {name: checked(piece) for name, piece in pieces.items()}
         write(path, b"".join(new.values()))
     else:
         with open(path, "ab") as file:
             file.writelines(new.values())
-        with suppress(OSError):
-            os.unlink(other)  # which the state before this one doesn't use any more
+    places = {**pieces}
     for name, data in new.items():
-        pieces, end = pieces | {name: ((path, end, len(data)), pieces[name][1])}, end + len(data)
-    return pieces
+        places[name], end = ((path, end, len(data)), pieces[name][1]), end + len(data)
+    return places
 
 
 def keep(place: str, files: dict[str, bytes]) -> None:

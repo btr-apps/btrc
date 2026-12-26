@@ -458,7 +458,7 @@ class Scale(unittest.TestCase):
                 files.add(graph)
                 now, used = Path(graph).read_bytes(), sum(place[2] for place, _ in pieces.values())
                 self.assertLessEqual(len(now), 2 * used)
-                self.assertLessEqual(len(list((workspace.package / "build").glob("graph-*"))), 2)
+                self.assertEqual([str(each) for each in (workspace.package / "build").glob("graph-*")], [graph])
                 if (old := before.get(Path(graph))) and now.startswith(old):
                     sizes.append(len(now) - len(old))
             self.assertEqual(len(files), 2)  # once half of one is of no use, the other one takes its place
@@ -602,14 +602,20 @@ class Cache(unittest.TestCase):
         workspace = Workspace(self)
         self.assertEqual(workspace.build().diagnostics, [])
         path = Path(state_path(str(workspace.package), here(), ""))
-        state = path.read_bytes()
-        workspace.edit("Geometry.btrc", "x * x;", "x * x + 1;")
-        with mock.patch.object(run, "packed", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
-            workspace.build()  # the graph is written, and the state that names its new pieces isn't
-        self.assertEqual(path.read_bytes(), state)
-        result = workspace.build()
-        self.assertEqual((result.diagnostics, workspace.output(result)[0]), ([], "395"))
-        self.assertEqual(workspace.build().ran(), [])
+        for old, new, files in (("x * x;", "x * x + 1;", 1), ("x * x + 1;", "x * x + 2;", 2)):
+            with self.subTest(new):
+                state, (graph,) = path.read_bytes(), (workspace.package / "build").glob("graph-*")
+                if files == 2:  # so much of it is of no use that all goes to another file
+                    graph.write_bytes(graph.read_bytes() * 3)
+                workspace.edit("Geometry.btrc", old, new)
+                with mock.patch.object(run, "packed", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                    workspace.build()  # the graph is written, and the state that names its new pieces isn't
+                self.assertEqual((path.read_bytes(), graph.exists()), (state, True))
+                self.assertEqual(len(list((workspace.package / "build").glob("graph-*"))), files)
+                result = workspace.build()
+                self.assertEqual((result.diagnostics, workspace.output(result)[0]), ([], {1: "395", 2: "405"}[files]))
+                self.assertEqual(len(list((workspace.package / "build").glob("graph-*"))), 1)
+                self.assertEqual(workspace.build().ran(), [])
 
     def test_a_state_whose_graph_does_not_fit_is_thrown_away(self):
         """As after a crash of the computer between the two writes, or in a copy that has only one of the two files."""
