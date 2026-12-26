@@ -773,12 +773,12 @@
 "test_stdlib_system_win_oracle.TestLibrarySystemWindowsRealSdkAndFormat.test_win_process_format_and_path_root_live_host" = "965fd021baf3db9d"
 
 [Testing]
-"test_stdlib_testing.TestLibraryTesting.test_qa_suite_pcg32_and_live_hz_budget" = "d8c7d172c9a5870e"
-"test_stdlib_testing.TestLibraryTesting.test_ui_driver_output_path_drive_traversal_and_ancestor_symlinks" = "dbbea218b05d0619"
+"test_stdlib_testing.TestLibraryTesting.test_qa_suite_pcg32_and_live_hz_budget" = "75b8876225e73419"
+"test_stdlib_testing.TestLibraryTesting.test_ui_driver_output_path_drive_traversal_and_ancestor_symlinks" = "b5480a5155d16a07"
 "test_testing_checks.Input.test_a_click_ends_where_it_began" = "754442645adb8856"
 "test_testing_checks.Input.test_a_press_ends_with_its_node" = "70a259071c432653"
 "test_testing_checks.Input.test_a_shortcut_on_space_or_return" = "95da54bcb95fe36b"
-"test_testing_checks.Input.test_the_driver_says_when_nothing_took_the_input" = "64348d8be263d1b3"
+"test_testing_checks.Input.test_the_driver_says_when_nothing_took_the_input" = "707261ba5ccf3ace"
 "test_testing_checks.Input.test_the_monkey_fails_when_the_app_took_nothing" = "bb24611516c53781"
 "test_testing_checks.Runs.test_a_run_that_did_nothing_fails" = "317b7068afae0263"
 "test_testing_checks.Runs.test_a_stall_says_when_nobody_gave_its_address" = "a33ddb9e39d1d830"
