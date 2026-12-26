@@ -5,7 +5,7 @@ import Library.Testing.Test;
 
 enum Work {
 	Answer(string text),
-	Ask(Function<string(string)> open, Function<bool(string)> allows)
+	Ask(Function<string(string)> open, Function<bool(string)> allows),
 }
 
 struct Row {
