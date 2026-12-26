@@ -1,0 +1,210 @@
+//! GtkApplication: an app of Linux with windows of GTK 4, and its event loop.
+
+import Library.Core.Concurrency.{Atomic, MainQueue};
+import Library.UI.Backends.{GtkBackend, GtkInstance, GtkKeys, GtkLibrary, GtkLooks, GtkWindow, UIBackend};
+import Library.UI.Services.{GtkServices, UIServices};
+import Library.UI.Gtk.RawGtk;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.{Session, Values};
+
+/// What a session starts with as the rate of a window that is on no display, until `followWindow` tells the real one. No picture is
+/// shown until then.
+const f64 RATE_WITHOUT_DISPLAY = 1.0;
+
+struct GtkPlace {
+	const GtkWindow window;
+	const GtkBackend backend;
+
+	@noThrow GtkPlace(@closes GtkWindow window, @closes GtkBackend backend) {
+		self.window = window;
+		self.backend = backend;
+	}
+}
+
+/// Takes what other threads have for the program, in the loop of GTK, whatever its windows do.
+///
+/// Each source is for one time. The next one is in the loop before the values are taken, so what comes meanwhile wakes that one, also
+/// in a loop that a function of the app runs. GLib gives a source that stays its next time after the function, and would lose the wake.
+class ValueSource {
+	/// The number of the source that waits, by which any thread finds it.
+	private const Atomic<u32> number = Atomic<u32>(0);
+	private const GtkTaking taking;
+
+	ValueSource() {
+		self.taking = GtkTaking(() => {
+			@weak(self)?.take();
+			return 0;
+		});
+		self.addNext();
+		Atomic<u32> number = self.number;
+		MainThread.wakeWith(() => {
+			wake(number.get());
+		});
+	}
+
+	/// Puts a source in the loop that sleeps until `wake`.
+	private void addNext() {
+		GtkSource? made = g_timeout_source_new(u32.max);
+		if (made == null) {
+			throw PlatformError("g_timeout_source_new", detail = "GLib gave none");
+		}
+		g_source_set_callback(self.taking, made);
+		self.number.set(g_source_attach(made));
+	}
+
+	private void take() {
+		try {
+			self.addNext();
+			if (!takeValues()) {
+				wake(self.number.get());
+			}
+		} catch (IError error) {
+			tellOfError(error);
+		}
+	}
+
+	@closes @noThrow void close() {
+		try {
+			MainThread.wakeWith(null);
+			g_source_remove(self.number.get());
+		} catch (IError ignored) {}
+		self.taking.close();
+	}
+}
+
+/// Makes the source `number` ready at once, from any thread: its time is in the past then.
+@send void wake(u32 number) {
+	GtkSource? waiting = g_main_context_find_source_by_id(number);
+	if (waiting != null) {
+		g_source_set_ready_time(waiting, 0);
+	}
+}
+
+class GtkApplication implements IUIApplication {
+	private Vector<GtkPlace> places = [];
+	private Function<void()>? another = null;
+	/// What the desktop knows of the app. Null for one that isn't installed.
+	private InstalledApp? installed = null;
+	/// How many windows the app has asked for, which the loop opens next.
+	private i64 wanted = 0;
+
+	public IUIServices services { get; private set; } = GtkServices();
+
+	GtkApplication() {}
+
+	public bool isApple { get => false; }
+	public bool hasManyWindows { get => true; }
+	public bool? isPackedForManyWindows { get => self.installed.hasNewWindow; }
+
+	public bool keepsKeys(string shortcut) {
+		return desktopKeeps(shortcut);
+	}
+
+	/// Throws where GTK or a display is missing, and says which. If an installed app runs already, this asks that one for a window, and
+	/// returns without opening any.
+	public void run(Function<void()> open, Function<void()>? another, Function<void()> end) {
+		Gtk.open();
+		self.another = another;
+		InstalledApp? installed = installedApp();
+		self.installed = installed;
+		nameApp(installed);
+		if (installed == null) {
+			self.takeValuesAndShow(open, end);
+			return;
+		}
+		GtkInstance instance = GtkInstance(installed.identifier, another != null, () => {
+			@weak(self)?.answerStart();
+		});
+		try {
+			if (instance.isSecond) {
+				instance.askFirst();
+			} else {
+				self.takeValuesAndShow(open, end);
+			}
+		} finally {
+			instance.close();
+		}
+	}
+
+	private void takeValuesAndShow(Function<void()> open, Function<void()> end) {
+		ValueSource values = ValueSource();
+		try {
+			self.showWindows(open, end);
+		} finally {
+			values.close();
+		}
+	}
+
+	/// Somebody has started the app once more. It gets another window, or the one that it has comes to the front.
+	private void answerStart() {
+		if (self.another != null) {
+			self.askForWindow();
+		} else if (!self.places.isEmpty) {
+			self.places[self.places.length - 1].window.show();
+		}
+	}
+
+	@noThrow public void askForWindow() {
+		self.wanted += 1;
+		try {
+			Gtk.wake();
+		} catch (IError ignored) {}
+	}
+
+	/// Opens the windows that were asked for. The loop can wait, and the handler that asked can't.
+	private void openWanted() {
+		Function<void()>? another = self.another;
+		while (self.wanted > 0) {
+			self.wanted -= 1;
+			if (another != null) {
+				another();
+			}
+		}
+	}
+
+	private void showWindows(Function<void()> open, Function<void()> end) {
+		try {
+			open();
+			while (!self.places.isEmpty) {
+				Gtk.turn(true);
+				self.openWanted();
+				self.closeLeft();
+			}
+		} finally {
+			end();
+			for place in self.places {
+				place.backend.close();
+				place.window.close();
+			}
+			self.places.clear();
+		}
+	}
+
+	/// Ends the windows that a person has closed.
+	private void closeLeft() {
+		for (i64 i = self.places.length - 1; i >= 0; i -= 1) {
+			GtkPlace place = self.places[i];
+			if (place.window.isLeft) {
+				self.places.removeAt(i);
+				place.backend.session?.closeAtOnce();
+				place.backend.close();
+				place.window.close();
+			}
+		}
+	}
+
+	public OpenedWindow openWindow(string title, f64 width, f64 height) {
+		ThemeMode theme = GtkLooks.systemTheme();
+		GtkPlace place = GtkPlace(GtkWindow(title), GtkBackend(theme));
+		GtkWindow window = place.window;
+		self.places.push(place);
+		window.setContentSize(width, height);
+		place.backend.attachWindow(window);
+		var (rate, scale) = window.display;
+		return OpenedWindow(place.backend, window.contentSize, rate || RATE_WITHOUT_DISPLAY, scale || 1.0, theme, place.backend);
+	}
+}
+
+IUIApplication platformApplication() {
+	return GtkApplication();
+}

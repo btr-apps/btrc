@@ -62,31 +62,29 @@ WINDOWS = (
     'Brush = { types = ["HBRUSH"], release = "DeleteObject" }\nDrawn = { types = ["HGDIOBJ"], ownership = "borrowed" }\n'
     'IDWriteTextLayout = { types = ["IDWriteTextLayout *"], ownership = "borrowed" }\n'
     '[native.bindings.overrides]\n'
-    'CreateWindowExW = { status = "nullWin", parameters = { arg1 = "wide_text", arg2 = "wide_text", arg8 = "as:u64", '
+    'CreateWindowExW = { status = "nullWin", parameters = { arg1 = "text", arg2 = "text", arg8 = "as:u64", '
     'arg9 = "null", arg10 = "null", arg11 = "null" } }\n'
     'PeekMessageW = { status = "none", blocking = "", parameters = { arg0 = "handle:MSG", arg1 = "null" } }\n'
     'GetAncestor = { status = "none", result = "nullable_handle:HWND" }\nDestroyWindow = { status = "none" }\n'
     'SelectObject = { status = "none", result = "nullable_handle:Drawn", parameters = { arg1 = "as:u64" } }\n'
     'CreateCompatibleDC = { parameters = { arg0 = "nullable" } }\n'
     'DWriteCreateFactory = { parameters = { arg2 = "out_handle:IDWriteFactory" } }\n'
-    'IDWriteFactory_CreateTextFormat = { parameters = { arg1 = "wide_text", arg2 = "null", arg7 = "wide_text", '
+    'IDWriteFactory_CreateTextFormat = { parameters = { arg1 = "text", arg2 = "null", arg7 = "text", '
     'arg8 = "out_handle:IDWriteTextFormat" } }\n'
-    'IDWriteFactory_CreateTextLayout = { parameters = { arg1 = "buffer:arg2", arg6 = "out_handle:IDWriteTextLayout" } }\n'
+    'IDWriteFactory_CreateTextLayout = { parameters = { arg1 = "text:arg2", arg6 = "out_handle:IDWriteTextLayout" } }\n'
     'IDWriteTextLayout_Release = { status = "none" }\n')
 
 
 SAID = ["a window's messages: 10, objects: 0", "the window above: 10, objects: 0", "drawn with: 10, objects: 10", "texts: 10, objects: 0"]
 PROGRAM = """import App.RawWindows;
 import Library.Core.Memory.Runtime;
-import Library.Interop.Windows.WideString;
 
 const u32 ABOVE = 1;
 const u64 ONLY_MESSAGES = U64_MAX - 2;  // the parent of a window that no screen shows
 const GUID IID_IDWriteFactory = GUID(0xb859ee5a, 0xd838, 0x4b5b, [0xa2, 0xe8, 0x1a, 0xdc, 0x7d, 0x93, 0xdb, 0x48]);
 
 void main() {
-	HWND window = CreateWindowExW(
-		0, utf8ToWideNullTerminated("Static"), utf8ToWideNullTerminated(""), 0, 0, 0, 10, 10, ONLY_MESSAGES);
+	HWND window = CreateWindowExW(0, "Static", "", 0, 0, 0, 10, 10, ONLY_MESSAGES);
 	MSG message = MSG();
 	i64 found = 0;
 	i64 before = Runtime.allocationCount();
@@ -129,16 +127,13 @@ void main() {
 		DeleteDC(context);
 	}
 
-	MemoryRange<u16> units = MemoryRange.allocate<u16>(2);
-	units[0] = 72;
-	units[1] = 105;
+	string row = "Song \\u{1F3B5}, Größe".split(",")[0];
 	IDWriteFactory factory = DWriteCreateFactory(0, IID_IDWriteFactory);
-	IDWriteTextFormat format = IDWriteFactory_CreateTextFormat(
-		factory, utf8ToWideNullTerminated("Tahoma"), 400, 0, 5, 12.0, utf8ToWideNullTerminated(""));
+	IDWriteTextFormat format = IDWriteFactory_CreateTextFormat(factory, "Tahoma", 400, 0, 5, 12.0, "");
 	found = 0;
 	before = Runtime.allocationCount();
 	for (i32 at = 0; at < 10; at += 1) {
-		IDWriteTextLayout layout = IDWriteFactory_CreateTextLayout(factory, units, format, 1000.0, 1000.0);
+		IDWriteTextLayout layout = IDWriteFactory_CreateTextLayout(factory, row, format, 1000.0, 1000.0);
 		IDWriteTextLayout_SetMaxWidth(layout, 20.0);
 		found += IDWriteTextLayout_Release(layout) == 0 ? 1 : 0;
 	}
