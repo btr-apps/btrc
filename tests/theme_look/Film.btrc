@@ -1,0 +1,158 @@
+//! Film: what a theme does while a person uses its controls, as one picture for each frame at 60 frames a second.
+
+import Library.Commands.{Command, Commands, Parameter};
+import Library.Core.Collections.Handle;
+import Library.Core.Concurrency.MainQueue;
+import Library.Core.Reactive.State;
+import Library.Geometry.{Point, Rect};
+import Library.Image.{Image, PNGCodec};
+import Library.System.File;
+import Library.UI.{ControlCatalog, FrameBuffer, ThemeCatalog};
+import Library.UI.Drawn.DrawnBackend;
+import Library.UI.Layout.LayoutFrame;
+import Library.UI.Themes.{DrawnTheme, TextSetter};
+import Library.UI.Tree.Session;
+import Library.UI.View.{UI, View, Window};
+
+const f64 WIDTH = 440.0;
+const f64 HEIGHT = 190.0;
+const f64 SCALE = 2.0;
+const f64 FRAMES_PER_SECOND = 60.0;
+/// The dot that stands for the pointer, in points.
+const f64 POINTER_RADIUS = 6.0;
+
+/// What the person does at a time, in seconds. The pointer goes to the middle of the control `target`, or `share` of its width further.
+struct Step {
+	const f64 at;
+	const string target;
+	const f64 share = 0.5;
+	const bool isDown = false;
+}
+
+const f64 LENGTH = 7.6;
+
+Vector<Step> steps() {
+	return [
+		Step(0.3, "Cancel"), Step(0.9, "Cancel", isDown = true), Step(1.15, "Cancel"), Step(1.6, "Save"), Step(2.0, "Save", isDown = true), Step(2.25, "Save"),
+		Step(2.7, "Crossfade"), Step(3.0, "Crossfade", isDown = true), Step(3.1, "Crossfade"), Step(3.7, "Crossfade", isDown = true), Step(3.8, "Crossfade"),
+		Step(4.3, "View", 0.5), Step(4.5, "View", 0.5, true), Step(4.6, "View", 0.5), Step(5.1, "View", 0.85, true), Step(5.2, "View", 0.85),
+		Step(5.7, "Volume", 0.5), Step(6.0, "Volume", 0.5, true), Step(6.8, "Volume", 0.8, true), Step(7.0, "Volume", 0.8),
+	];
+}
+
+Window filmed(Commands commands) {
+	Command save = commands.action("save", "Save", () => {});
+	Command cancel = commands.action("cancel", "Cancel", () => {});
+	Command remove = commands.action("remove", "Delete", () => {}, destructive = true);
+	State<bool> isOn = State(true);
+	State<f64> volume = State(0.5);
+	Choice view = Choice(commands, "view", "View", ["Songs", "Albums", "Artists"]);
+	return UI.window("Film", WIDTH, HEIGHT).body(UI.column([
+		UI.row([UI.button(save).background(Ink.Accent), UI.button(cancel), UI.button(remove), UI.spacer(), UI.toggle(isOn).labeled("Crossfade")], gap = 12.0),
+		UI.picker(view, PickerStyle.Segments).labeled("View"),
+		UI.slider(volume).labeled("Volume"),
+	], gap = 24.0).pad(32.0));
+}
+
+/// Where the control with the name `name` is in the window.
+Rect placeOf(UISession session, string name) {
+	LayoutFrame frame = session.host.layout.frame;
+	for (i64 i = 0; i < frame.visibleNodeCount; i += 1) {
+		i64 slot = frame.topoSlotAt(i);
+		Handle<View> node = session.tree.handleAtSlot(slot);
+		if (!node.isNone && (session.tree.titleOf(node) == name || session.tree.ariaLabelOf(node) == name)) {
+			return frame.rectAtSlot(slot);
+		}
+	}
+	throw InvalidArgumentError(f"the window of the film has no control '{name}'");
+}
+
+/// Darkens a round dot at `at` in `image`.
+void drawPointer(Image image, Point at, bool isDown) {
+	f64 radius = POINTER_RADIUS * SCALE * (isDown ? 0.8 : 1.0);
+	i64 centerX = i64(at.x * SCALE);
+	i64 centerY = i64(at.y * SCALE);
+	i64 reach = i64(Math.ceil(radius)) + 1;
+	for (i64 y = Math.max(0, centerY - reach); y < Math.min(image.height, centerY + reach); y += 1) {
+		for (i64 x = Math.max(0, centerX - reach); x < Math.min(image.width, centerX + reach); x += 1) {
+			f64 away = Math.sqrt(f64((x - centerX) * (x - centerX) + (y - centerY) * (y - centerY)));
+			f64 share = Math.clamp01(radius - away + 0.5) * (isDown ? 0.6 : 0.35);
+			i64 first = (y * image.width + x) * 4;
+			for (i64 channel = 0; channel < 3; channel += 1) {
+				f64 before = f64(image.bytes[first + channel]);
+				image.bytes[first + channel] = u8(Math.round(before + (128.0 - before) * share));
+			}
+		}
+	}
+}
+
+/// Lays the window out until all fonts are there. A window shows its texts when their fonts have come, and a picture waits for that.
+void waitForLetters(UISession session, DrawnBackend backend, TextSetter letters) {
+	backend.advance(0.0);
+	while (letters.isWaiting) {
+		MainThread.waitForValues(1000000000);
+		session.sync();
+		backend.advance(0.0);
+	}
+	if (letters.error != "") {
+		throw StateError(letters.error);
+	}
+}
+
+/// Writes the pictures of the film into `folder`, as `name`-10000.png and so on.
+void film(string folder, string name, DrawnTheme theme, ThemeMode mode) {
+	Commands commands = Commands();
+	TextSetter letters = TextSetter();
+	DrawnBackend backend = DrawnBackend(theme, WIDTH, HEIGHT, SCALE, mode, letters = letters);
+	UISession session = UISession.withBackend(backend, WIDTH, HEIGHT, FRAMES_PER_SECOND, backend, mode, SCALE, commands = commands);
+	try {
+		backend.attachSession(session);
+		filmed(commands).mount(session.host);
+		session.sync();
+		waitForLetters(session, backend, letters);
+		Vector<Step> plan = steps();
+		FrameBuffer frame = FrameBuffer();
+		Point pointer = Point(WIDTH - 20.0, HEIGHT - 12.0);
+		Point from = pointer;
+		Point to = pointer;
+		f64 left = 0.0;
+		bool isDown = false;
+		i64 next = 0;
+		i64 count = i64(LENGTH * FRAMES_PER_SECOND);
+		for (i64 i = 0; i < count; i += 1) {
+			f64 now = f64(i) / FRAMES_PER_SECOND;
+			i64 nanos = i64(now * 1.0e9);
+			// The pointer takes a quarter of a second to the next control.
+			f64 way = Math.clamp01((now - left) / 0.25);
+			f64 share = way * way * (3.0 - 2.0 * way);
+			pointer = Point(from.x + (to.x - from.x) * share, from.y + (to.y - from.y) * share);
+			if (next < plan.length && now >= plan[next].at) {
+				Step step = plan[next];
+				Rect place = placeOf(session, step.target);
+				from = pointer;
+				to = Point(place.x + place.width * step.share, place.y + place.height / 2.0);
+				left = now;
+				if (step.isDown != isDown) {
+					isDown = step.isDown;
+					pointer = isDown && Math.abs(to.x - from.x) > 40.0 ? to : pointer;
+					if (isDown) {
+						backend.pointerDown(pointer, nanos);
+					} else {
+						backend.pointerUp(pointer, nanos);
+					}
+				}
+				next += 1;
+			}
+			backend.pointerMove(pointer, nanos);
+			session.frame(1.0 / FRAMES_PER_SECOND, () => { backend.advance(1.0 / FRAMES_PER_SECOND); });
+			backend.captureFrame(frame);
+			Image image = Image.allocate(frame.width, frame.height);
+			image.bytes.copyRange(0, frame.pixels(), 0, frame.width * frame.height * 4);
+			drawPointer(image, pointer, isDown);
+			File.writeBytes(f"{folder}/{name}-{10000 + i}.png", PNGCodec.encode(image));
+		}
+		Console.print(f"{name}: {count} frames");
+	} finally {
+		session.close();
+	}
+}
