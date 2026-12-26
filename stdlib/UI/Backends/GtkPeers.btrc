@@ -251,7 +251,8 @@ class NodePeer {
 			speakState(self.widget, GTK_ACCESSIBLE_STATE_HIDDEN(), true);
 		}
 		if (item != null && gtk_widget_get_realized(self.widget) == 0) {
-			setChoice(self.widget, "accessible-role", GTK_ACCESSIBLE_ROLE_LIST_ITEM());
+			// GTK names these two by all texts in them when a screen reader asks, and a "list item" by none.
+			setChoice(self.widget, "accessible-role", item.level == null ? GTK_ACCESSIBLE_ROLE_OPTION() : GTK_ACCESSIBLE_ROLE_TREE_ITEM());
 		}
 		speakItem(self.widget, item);
 		if (isOther) {
