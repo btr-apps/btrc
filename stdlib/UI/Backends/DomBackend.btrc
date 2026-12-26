@@ -380,6 +380,13 @@ class DomBackend implements IUIBackend {
 			self.painter.draw(peer, self.window.scale);
 		}
 		if ((dirtyMask & PROP_BIT_VISIBLE) != 0) {
+			if (peer.isHidden == tree.isVisible(handle) && kind != ControlKind.Window) {
+				if (peer.isHidden) {
+					Element_removeAttribute(peer.element, "data-hidden");
+				} else {
+					Element_setAttribute(peer.element, "data-hidden", "");
+				}
+			}
 			peer.isHidden = !tree.isVisible(handle);
 			if (peer.cell != null) {
 				self.noteItems(peer.parent);

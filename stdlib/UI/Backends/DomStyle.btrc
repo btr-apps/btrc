@@ -118,6 +118,7 @@ string domSheet() {
 		"dialog.n{position:fixed;right:auto;bottom:auto;padding:0;border:0;max-width:none;max-height:none;overflow:clip;color:inherit;box-shadow:0 12px 40px #0006}",
 		"dialog.n::backdrop{background:none}",
 		".n.cover{position:fixed;right:auto;bottom:auto;padding:0;border:0;overflow:visible;background:none;color:inherit}",
+		"[data-hidden]{visibility:hidden}",
 		"[data-touch=none]{touch-action:none}",
 		"[data-touch=pan]{touch-action:pan-x pan-y}",
 		".popover{box-shadow:0 8px 28px #0005}",
@@ -164,7 +165,7 @@ string domSheet() {
 }
 
 /// What `styleOf` depends on, but for the way in which a view scrolls. That is part of the layout, which changes with each scroll.
-const u64 STYLE_BITS = PROP_BIT_VISIBLE | PROP_BIT_BACKGROUND | PROP_BIT_FOREGROUND | PROP_BIT_BORDER_COLOR | PROP_BIT_BORDER_WIDTH | PROP_BIT_CORNER_RADIUS | PROP_BIT_FONT | PROP_BIT_MATERIAL | PROP_BIT_Z_INDEX;
+const u64 STYLE_BITS = PROP_BIT_BACKGROUND | PROP_BIT_FOREGROUND | PROP_BIT_BORDER_COLOR | PROP_BIT_BORDER_WIDTH | PROP_BIT_CORNER_RADIUS | PROP_BIT_FONT | PROP_BIT_MATERIAL | PROP_BIT_Z_INDEX;
 
 /// `color` as a style writes it, such as `#1A1E26D8`.
 string cssColor(Color color) {
@@ -212,12 +213,9 @@ string overflowOf(ViewportMode mode) {
 	}
 }
 
-/// How the app wants the view of `node` to look, but not where it is, and not how far it has faded.
+/// How the app wants the view of `node` to look, but not where it is, not whether it's seen, and not how far it has faded.
 string styleOf(ViewTree tree, Handle<View> node, ControlKind kind, ThemeMode theme, DomLook look) {
 	StringBuilder style = StringBuilder();
-	if (!tree.isVisible(node)) {
-		style.append("visibility:hidden;");
-	}
 	i64 level = tree.zIndexOf(node);
 	if (level != 0) {
 		style.append(f"z-index:{level};");
