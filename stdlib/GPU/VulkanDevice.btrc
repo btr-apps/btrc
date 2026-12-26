@@ -391,7 +391,7 @@ VkOpenDevice openVkDevice() {
 		VkDeviceLimits limits = VkDeviceLimits(props.limits, best.props12, best.props13, best.maxDivisor, enabled.core.features);
 		bool isSoftware = props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU;
 		bool unified = isSoftware || props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
-		GPUAdapterInfo info = GPUAdapterInfo(vkText(props.deviceName), gpuVendorName(props.vendorID), GPUBackendKind.Vulkan, isSoftware, unified);
+		GPUAdapterInfo info = GPUAdapterInfo(vkText(props.deviceName), gpuVendorName(props.vendorID), GPUBackendKind.Vulkan, isSoftware, unified, clampVkLimit(props.limits.subPixelPrecisionBits));
 		return VkOpenDevice(inst, best.physical, dev, queue, best.family, best.timestampBits, VkMemory(dev, vkGetPhysicalDeviceMemoryProperties(best.physical), props.limits), limits, describeVkLimits(props.limits, limits), info, canPresent);
 	} catch (IError err) {
 		if (dev != null) {
