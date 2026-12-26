@@ -46,6 +46,8 @@ class DomBackend implements IUIBackend {
 	private const DomItems items = DomItems();
 	/// The lists whose cells have other items than before.
 	private Vector<Handle<View>> otherLists = [];
+	/// An empty one, which `endFrame` fills with those that still move.
+	private Vector<Handle<View>> movingLists = [];
 	/// Whether elements are being moved in the page, which takes the keys away from them for a moment.
 	bool isMoving { get; private set; } = false;
 	/// Whether a sheet keeps presses from the page.
@@ -196,31 +198,47 @@ class DomBackend implements IUIBackend {
 		return self.peers.handleAt(slot);
 	}
 
-	/// Lets `endFrame` put the cells of `list` in order.
+	/// Lets `endFrame` settle the cells of `list`.
 	private void noteItems(Handle<View> list) {
 		DomPeer? peer = self.peers[list];
 		DomScroll? scroll = peer.scroll;
-		if (scroll != null && !scroll.hasOtherItems) {
-			scroll.hasOtherItems = true;
+		if (scroll == null) {
+			return;
+		}
+		scroll.hasOtherItems = true;
+		if (!scroll.isUnsettled) {
+			scroll.isUnsettled = true;
 			self.otherLists.push(list);
 		}
 	}
 
-	/// Does what depends on all that a frame has changed: the order of the cells in lists, and which dialogs are open.
+	/// Does what depends on all that a frame has changed: the cells of lists that rest again, and which dialogs are open.
 	private void endFrame() {
 		bool hasMoved = false;
 		self.isMoving = true;
 		try {
 			ViewTree? tree = self.session.host.tree;
-			for list in self.otherLists {
+			Vector<Handle<View>> lists = self.otherLists;
+			self.otherLists = self.movingLists;
+			self.movingLists = lists;
+			for list in lists {
 				DomPeer? peer = self.peers[list];
 				DomScroll? scroll = peer.scroll;
-				if (tree != null && peer != null && scroll != null) {
-					scroll.hasOtherItems = false;
-					hasMoved = self.items.settle(tree, peer, self.peers) || hasMoved;
+				if (tree == null || peer == null || scroll == null) {
+					continue;
 				}
+				bool goesOn = scroll.hasOtherItems && scroll.wasSettled;
+				scroll.hasOtherItems = false;
+				if (goesOn) {
+					self.otherLists.push(list);
+					self.frames.ask();
+					continue;
+				}
+				scroll.isUnsettled = false;
+				scroll.wasSettled = true;
+				hasMoved = self.items.settle(tree, peer, self.peers) || hasMoved;
 			}
-			self.otherLists.clear();
+			lists.clear();
 			DomPeer? focused = hasMoved ? self.peers[self.focusShown] : null;
 			if (focused != null && self.nodeOf(Document_activeElement(Window_document())) != self.focusShown) {
 				HTMLElement_focus(focused.element, self.keepsPlace);

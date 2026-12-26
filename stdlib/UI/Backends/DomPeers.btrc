@@ -22,8 +22,11 @@ class DomScroll {
 	const ScrollAxis down = ScrollAxis(LONGEST_DOCUMENT);
 	/// Whether the next place that the browser tells is one that it got from here.
 	bool isOwn = false;
-	/// Whether cells in it have got other items since `DomItems.settle`.
+	/// Whether cells in it have got other items since `DomItems.settle`, and whether some have since the last frame.
+	bool isUnsettled = false;
 	bool hasOtherItems = false;
+	/// Whether its cells have been settled before.
+	bool wasSettled = false;
 
 	DomScroll(Element view) {
 		self.document = Document_createElement(Window_document(), "div");

@@ -3,7 +3,8 @@
 //! A cell that a scroll takes out of view shows another item then. To a browser its elements would still be the same things with another
 //! text, and a screen reader that had reached them would jump along. So a cell gets a new element with a new item, a copy of the one that it
 //! had, and the reader finds that the old one has left the page. It comes in at the place of the item, so the reader also reads the rows
-//! from the first to the last.
+//! from the first to the last. New elements cost the browser as much again as the new texts, so a list that moves keeps those that it has,
+//! and gets the new ones in the first frame without another item, which is the next one after a key.
 
 import Library.Core.Collections.{Handle, HandleMap};
 import Library.UI.Backends.{DomControls, DomPeers};
@@ -84,7 +85,7 @@ void setState(Element element, string name, bool? isSo) {
 	}
 }
 
-/// Puts the cells of a list in order after a frame has given them other items.
+/// Puts the cells of a list in order when it rests after some of them have got other items.
 class DomItems {
 	/// The cells that are seen, by the places of their items.
 	private Vector<DomPeer> shown = [];
