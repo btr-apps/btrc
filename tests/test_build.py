@@ -19,7 +19,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
-from btrc import queries, scheduler, toolchain  # noqa: E402
+from btrc import queries, run, scheduler, toolchain  # noqa: E402
 from btrc.build import FORM, Result, build, kept, opened, packed, state_key, state_path  # noqa: E402
 from btrc.store import Store, digest, key, write  # noqa: E402
 from benchmark import write_package  # noqa: E402
@@ -444,6 +444,28 @@ class Scale(unittest.TestCase):
         self.assertEqual(packed[4], packed[9])
         self.assertLessEqual(packed[4], {"", "Module0.btrc"})
 
+    def test_an_edit_adds_only_what_changed_to_the_saved_graph(self):
+        added = {}
+        for modules in (4, 12):
+            workspace, sizes, files = self.generated(modules, 2), [], set()
+            self.assertEqual(workspace.build().diagnostics, [])
+            for turn in range(30):
+                before = {path: path.read_bytes() for path in (workspace.package / "build").glob("graph-*")}
+                workspace.edit("Module0.btrc", f"total + i * {turn};", f"total + i * {turn + 1};")
+                self.assertEqual(workspace.build().diagnostics, [])
+                _, (_, pieces) = kept(state_path(str(workspace.package), here(), ""), True)
+                (graph,) = {place[0] for place, _ in pieces.values()}
+                files.add(graph)
+                now, used = Path(graph).read_bytes(), sum(place[2] for place, _ in pieces.values())
+                self.assertLessEqual(len(now), 2 * used)
+                self.assertEqual([str(each) for each in (workspace.package / "build").glob("graph-*")], [graph])
+                if (old := before.get(Path(graph))) and now.startswith(old):
+                    sizes.append(len(now) - len(old))
+            self.assertEqual(len(files), 2)  # once half of one is of no use, the other one takes its place
+            self.assertGreater(len(sizes), 15)
+            added[modules] = max(sizes)
+        self.assertLess(added[12], 2 * added[4])
+
     def test_an_edit_unpacks_only_the_parts_of_the_graph_that_it_reaches(self):
         unpacked, load = {}, queries.Graph.load
         for modules in (4, 9):
@@ -566,14 +588,76 @@ class Cache(unittest.TestCase):
         path = Path(state_path(str(workspace.package), here(), ""))
         for old, new in (("x * x;", "x * x + 1;"), ("x * x + 1;", "x * x + 2;")):
             _, (_, pieces) = kept(path, True)
-            sizes, state = [len(data) for data, _ in pieces.values()], bytearray(path.read_bytes())
-            for end in range(len(sizes)):  # one byte of each piece
-                state[len(state) - 1 - sum(sizes[:end])] ^= 1
-            path.write_bytes(state)
+            (graph,) = {place[0] for place, _ in pieces.values()}
+            data = bytearray(Path(graph).read_bytes())
+            for (_, at, size), _ in pieces.values():  # one byte of each piece
+                data[at + size - 1] ^= 1
+            Path(graph).write_bytes(data)
             Store(workspace.store).sweep(3600)
             workspace.edit("Geometry.btrc", old, new)
             result = workspace.build()
             self.assertEqual((result.diagnostics, workspace.output(result)[0]), ([], {"1": "395", "2": "405"}[new[-2]]))
+
+    def test_a_build_that_ends_while_it_saves_changes_nothing_for_the_next(self):
+        workspace = Workspace(self)
+        self.assertEqual(workspace.build().diagnostics, [])
+        path = Path(state_path(str(workspace.package), here(), ""))
+        for old, new, files in (("x * x;", "x * x + 1;", 1), ("x * x + 1;", "x * x + 2;", 2)):
+            with self.subTest(new):
+                state, (graph,) = path.read_bytes(), (workspace.package / "build").glob("graph-*")
+                if files == 2:  # so much of it is of no use that all goes to another file
+                    graph.write_bytes(graph.read_bytes() * 3)
+                workspace.edit("Geometry.btrc", old, new)
+                with mock.patch.object(run, "packed", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                    workspace.build()  # the graph is written, and the state that names its new pieces isn't
+                self.assertEqual((path.read_bytes(), graph.exists()), (state, True))
+                self.assertEqual(len(list((workspace.package / "build").glob("graph-*"))), files)
+                result = workspace.build()
+                self.assertEqual((result.diagnostics, workspace.output(result)[0]), ([], {1: "395", 2: "405"}[files]))
+                self.assertEqual(len(list((workspace.package / "build").glob("graph-*"))), 1)
+                self.assertEqual(workspace.build().ran(), [])
+
+    def test_a_state_whose_graph_does_not_fit_is_thrown_away(self):
+        """As after a crash of the computer between the two writes, or in a copy that has only one of the two files."""
+        def zeros(now, old):
+            return now[:len(old)] + bytes(len(now) - len(old))
+        for what, broken in {"the new parts never reached the disk": lambda now, old: old, "only their room did": zeros,
+                             "one of them is cut": lambda now, old: now[:-1], "no graph": lambda now, old: None,
+                             "an empty one": lambda now, old: b"", "another one": lambda now, old: now[::-1]}.items():
+            with self.subTest(what):
+                workspace = Workspace(self)
+                self.assertEqual(workspace.build().diagnostics, [])
+                path = Path(state_path(str(workspace.package), here(), ""))
+                (graph,) = (workspace.package / "build").glob("graph-*")
+                old = graph.read_bytes()
+                workspace.edit("Geometry.btrc", "x * x;", "x * x + 1;")
+                self.assertEqual(workspace.build().diagnostics, [])
+                now = graph.read_bytes()
+                self.assertTrue(now.startswith(old) and len(now) > len(old))
+                graph.unlink() if (data := broken(now, old)) is None else graph.write_bytes(data)
+                self.assertEqual(workspace.output(workspace.build())[0], "395")  # it reads neither, or both again
+                workspace.edit("Geometry.btrc", "x * x + 1;", "x * x + 2;")
+                result = workspace.build()
+                self.assertEqual((result.diagnostics, workspace.output(result)[0]), ([], "405"))
+                _, (_, pieces) = kept(path, True)
+                self.assertTrue(all(opened(piece) for piece in pieces.values()))
+                self.assertEqual(workspace.build().ran(), [])
+
+    def test_a_copy_of_a_package_leaves_the_graph_of_the_first_alone(self):
+        workspace = Workspace(self)
+        self.assertEqual(workspace.build().diagnostics, [])
+        (graph,) = (workspace.package / "build").glob("graph-*")
+        data, package = graph.read_bytes(), workspace.package
+        for number, left_out in enumerate(((), ("graph-*",), ("state.*",))):
+            with self.subTest(left_out):
+                workspace.package = workspace.root / f"copy{number}" / "Hello"
+                shutil.copytree(package, workspace.package, ignore=shutil.ignore_patterns(*left_out))
+                workspace.edit("Geometry.btrc", "x * x;", "x * x + 1;")
+                result = workspace.build()
+                self.assertEqual((result.diagnostics, workspace.output(result)[0]), ([], "395"))
+                _, (_, pieces) = kept(state_path(str(workspace.package), here(), ""), True)
+                self.assertEqual({Path(place[0]).parent for place, _ in pieces.values()}, {workspace.package / "build"})
+                self.assertEqual(graph.read_bytes(), data)
 
     def test_a_sweep_passes_over_the_state_of_another_version(self):
         workspace = Workspace(self)
