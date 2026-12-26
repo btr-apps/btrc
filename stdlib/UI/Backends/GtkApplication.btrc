@@ -37,7 +37,9 @@ class ValueSource {
 		});
 		self.addNext();
 		Atomic<u32> number = self.number;
-		MainThread.wakeWith(() => { wake(number.get()); });
+		MainThread.wakeWith(() => {
+			wake(number.get());
+		});
 	}
 
 	/// Puts a source in the loop that sleeps until `wake`.
