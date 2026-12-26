@@ -94,15 +94,53 @@ void main() {{
         signature, refused = pkcs1_signature(key, b"message"), "RSA private exponent doesn't belong to the public key"
         self.assertEqual(lines, [signature, refused, signature, refused])
 
-    def test_a_secret_meets_only_random_numbers(self) -> None:
-        key, folder = rsa_key(), Path(self._tmp.name) / "blinded"
+    def with_crypto(self, name: str, changed: dict[str, str], program: str) -> list[str]:
+        """What a program prints that uses a copy of the package in which some modules are others."""
+        folder = Path(self._tmp.name) / name
         crypto = shutil.copytree(ROOT / "stdlib/Crypto", folder / "Crypto", ignore=shutil.ignore_patterns("build"))
-        (crypto / "SigningProbe.btrc").write_text(PROBE)
-        package = folder / "Blinded"
+        for module, text in changed.items():
+            (crypto / module).write_text(text)
+        package = folder / name
         package.mkdir()
-        (package / "btrc.toml").write_text(manifest(package.name, "Library.Core", folders={"Library.Crypto": crypto}))
-        message = int.from_bytes(b"\1" + b"message" * 36, "big")
-        (package / "Main.btrc").write_text(f"""import Library.Crypto.{{BigInt, SigningProbe}};
+        (package / "btrc.toml").write_text(manifest(name, "Library.Core", folders={"Library.Crypto": crypto}))
+        (package / "Main.btrc").write_text(program)
+        made = build(package, self._store, jobs=4)
+        self.assertEqual(made.diagnostics, [])
+        return run_program(made.executable, 60, check=True).stdout.splitlines()
+
+    def test_nothing_is_signed_without_random_numbers(self) -> None:
+        key, source = rsa_key(), (ROOT / "stdlib/Crypto/SystemRandom.btrc").read_text()
+        [asked] = [line for line in source.splitlines() if "fillPlatformRandom(out)" in line]
+        broken = source.replace(asked, '\t\tthrow RandomSourceError("no random numbers");').replace("import Library.Crypto.RandomBackend;", "import Library.Crypto.Errors;")
+        lines = self.with_crypto("NoRandom", {"SystemRandom.btrc": broken}, f"""import Library.Crypto.{{BigInt, Digest, Errors, RSA, X509Key}};
+
+string tried(Function<MemoryRange<u8>()> sign) {{
+	try {{
+		return f"signed {{sign().length}} bytes";
+	}} catch (RandomSourceError error) {{
+		return error.message();
+	}}
+}}
+
+void main() {{
+	RSAPrivateKey plain = {private(key)};
+	MemoryRange<u8> message = "message".toBytes();
+	for each in [plain, RSAPrivateKey.fromCRT({', '.join(map(number, (key.n, E, *key[1:])))})] {{
+		Console.print(tried(() => RSA.signPKCS1v15(each, message)));
+		Console.print(tried(() => RSA.signPKCS1v15WithHash(each, HashAlgorithm.SHA512, message)));
+		Console.print(tried(() => RSA.signPSS(each, message)));
+		Console.print(tried(() => RSA.signPSSWithSalt(each, message, MemoryRange.allocate<u8>(32))));
+		X509PrivateKey certified = X509PrivateKey.fromRSA(each);
+		Console.print(tried(() => certified.sign(X509SignatureAlgorithm.RsaPkcs1Sha256, message)));
+		Console.print(tried(() => certified.sign(X509SignatureAlgorithm.RsaPssSha256, message)));
+	}}
+}}
+""")
+        self.assertEqual(lines, ["no random numbers"] * 12)
+
+    def test_a_secret_meets_only_random_numbers(self) -> None:
+        key, message = rsa_key(), int.from_bytes(b"\1" + b"message" * 36, "big")
+        one, two, *signatures = self.with_crypto("Blinded", {"SigningProbe.btrc": PROBE}, f"""import Library.Crypto.{{BigInt, SigningProbe}};
 
 void main() {{
 	for line in SigningProbe.look({', '.join(map(number, (message, key.n, E, *key[1:])))}) {{
@@ -110,9 +148,6 @@ void main() {{
 	}}
 }}
 """)
-        made = build(package, self._store, jobs=4)
-        self.assertEqual(made.diagnostics, [])
-        one, two, *signatures = run_program(made.executable, 60, check=True).stdout.splitlines()
         signature = f"{pow(message, key.d, key.n):x}"
         self.assertEqual([each.lstrip("0") for each in signatures], [signature, signature, "refused", "refused"])
         # Each is the message times some r^e, and no two have the same r.
