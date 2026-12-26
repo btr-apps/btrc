@@ -1,0 +1,66 @@
+//! Moved from test_language.Programs.
+
+import Hello.Geometry;
+import Library.Testing.Test;
+
+@test void aForLoopHasItsOwnVariable() {
+	Test.prints(["10", "9", "8", "3"]);
+	i32 total = 0;
+	for (i32 i = 0; i < 3; i += 1) {
+		for (i32 j = 0; j < i; j += 1) {
+			total += 1;
+		}
+	}
+	for (i32 i = 10; i > 7; i -= 1) {
+		Console.print(i);
+	}
+	Console.print(total);
+}
+
+i32 f(bool b) {
+	if (b) {
+		return 1;
+	} else {
+		return 2;
+	}
+}
+
+@test void aFunctionCanReturnFromEveryBranchOrFromABlock1() {
+	Test.prints(["1"]);
+	Console.print(f(true));
+}
+
+@test void aNumberHasTheTypeItsContextExpects1() {
+	Test.prints(["2147483648", "-2147483648"]);
+	i64 big = 2147483647;
+	Console.print(big + 1);
+	i32 small = 2147483647;
+	Console.print(small + 1);
+}
+
+@test void aNumberHasTheTypeItsContextExpects2() {
+	Test.prints(["5", "2.5", "255"]);
+	var count = i64(5);
+	Console.print(count);
+	Console.print(f32(2.5));
+	var byte = u8(255);
+	Console.print(byte);
+}
+
+void forever() {
+	forever();
+}
+
+/// A C compiler warns about each of these lines and about the function. None is wrong, so none is an error.
+@test void aProgramThatACCompilerFindsSuspiciousBuilds() {
+	Test.prints(["true", "false", "false", "false", "true", "3"]);
+	i32 small = 3;
+	u8 byte = 2;
+	Console.print(small == small);
+	Console.print(small != small);
+	Console.print(small < 1 && small > 2);
+	Console.print((small & 1) == 2);
+	Console.print(byte >= 0);
+	small = small;
+	Console.print(small);
+}

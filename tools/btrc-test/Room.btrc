@@ -1,0 +1,50 @@
+//! Room: how much this computer can do beside what others do on it.
+
+import Library.Core.Memory.Runtime;
+import Library.System.File;
+
+/// The memory that a job may take while it builds, and what stays free for everyone else, in kilobytes.
+const i64 KILOBYTES_OF_A_JOB = 524288;
+const i64 KILOBYTES_LEFT = 4194304;
+
+/// What a computer has now, as Linux tells it.
+public struct Room {
+	const i64 processors;
+	/// How many threads have run or waited for a processor or a disk on average in the last minute.
+	const i64 load = 0;
+	/// The memory that programs can still get without swapping, or -1 if the system doesn't say.
+	const i64 freeKilobytes = -1;
+
+	/// The room of this computer now. Only Linux says more than the number of processors: the library can't ask the others yet.
+	static Room now() {
+		i64 processors = Runtime.cpuCount();
+		if (!File.exists("/proc/loadavg") || !File.exists("/proc/meminfo")) {
+			return Room(processors);
+		}
+		return Room.read(processors, File.readText("/proc/loadavg"), File.readText("/proc/meminfo"));
+	}
+
+	/// Reads what Linux writes: `188.01 246.62 259.00 164/3883 427820`, and lines like `MemAvailable:   12107420 kB`.
+	public static Room read(i64 processors, string load, string memory) {
+		i64 free = -1;
+		for line in memory.split("\n") {
+			if (line.startsWith("MemAvailable:")) {
+				free = line.sliceFrom("MemAvailable:".length).replace("kB", "").trim().parseI64() || -1;
+			}
+		}
+		return Room(processors, load.split(".")[0].parseI64() || 0, free);
+	}
+
+	/// How many jobs to run at once: one for each processor that nobody else needs, and at least one for every four, since a busy
+	/// computer may stay busy for hours. Memory that isn't there can't be shared like that, so there it may be only one.
+	public i64 jobs {
+		get {
+			i64 idle = Math.max(self.processors - self.load, self.processors / 4);
+			i64 fitting = self.freeKilobytes < 0 ? self.processors : (self.freeKilobytes - KILOBYTES_LEFT) / KILOBYTES_OF_A_JOB;
+			return Math.clamp(Math.min(idle, fitting), 1, self.processors);
+		}
+	}
+
+	/// Why there are fewer jobs than processors.
+	string why { get => f"{self.jobs} jobs at once, not {self.processors}: the load is {self.load}" + (self.freeKilobytes < 0 ? "" : f", and {self.freeKilobytes / 1048576} GB of memory are free"); }
+}

@@ -1,0 +1,6 @@
+//! Moved from test_text_buffer.TextBuffers.
+
+void onlyAPackageWithNativeCodeAsksWhetherAnObjectIsUnique() {
+	string text = "a";
+	Console.print(f"{@isUnique(text)}"); // 19: error E0123: only a package with `native = true` can use '@isUnique'
+}

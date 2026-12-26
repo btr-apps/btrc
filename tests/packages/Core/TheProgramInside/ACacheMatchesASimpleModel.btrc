@@ -1,0 +1,102 @@
+//! Moved from test_core_maps.TheProgramInside.
+
+import Library.Core.Collections.WeightedCache;
+import Library.Core.Math.Random;
+import Library.Testing.Test;
+
+class Item {
+	public i64 id;
+	Function<void(i64)>? end;
+	public Item? other = null;
+	public static i64 failed = 0;
+	public Item(i64 id, Function<void(i64)>? end = null) {
+		self.id = id;
+		self.end = end;
+	}
+	public ~Item() {
+		try {
+			Function<void(i64)>? end = self.end;
+			if (end != null) {
+				end(self.id);
+			}
+		} catch (IError error) {
+			Item.failed += 1;
+		}
+	}
+}
+
+string ids(IIterable<Item> items) {
+	StringBuilder out = StringBuilder();
+	for item in items {
+		out.append(f"{item.id} ");
+	}
+	return out.toString();
+}
+
+i64 idOf(Item? item) {
+	return item == null ? 0 : item.id;
+}
+
+class Entry {
+	public i64 key;
+	public i64 value;
+	public i64 weight;
+	public Entry(i64 key, i64 value, i64 weight) { self.key = key; self.value = value; self.weight = weight; }
+}
+
+void run() {
+	i64 wrong = 0;
+	Vector<i64> budgets = [3, 30, 200];
+	for budget in budgets {
+		Random random = Random(u64(budget));
+		WeightedCache<i64, i64> cache = WeightedCache<i64, i64>(budget);
+		StringBuilder evicted = StringBuilder();
+		cache.onEvict = (key, value) => { evicted.append(f"{key}={value} "); };
+		// The entry that was used last is the last one.
+		Vector<Entry> model = [];
+		for (i64 step = 0; step < 40000; step += 1) {
+			i64 key = random.nextRange(0, budget * 2);
+			i64 at = -1;
+			i64 used = 0;
+			for (i64 index = 0; index < model.length; index += 1) {
+				if (model[index].key == key) { at = index; }
+				used += model[index].weight;
+			}
+			i64 action = random.nextRange(0, 100);
+			if (used != cache.totalWeight || model.length != cache.length || cache.has(key) != (at >= 0)) { wrong += 1; }
+			if (action < 55) {
+				i64 weight = random.nextRange(0, action == 0 ? budget + 3 : 4);
+				if (at >= 0) { used -= model.removeAt(at).weight; }
+				StringBuilder expected = StringBuilder();
+				if (weight <= budget) {
+					while (used + weight > budget) {
+						Entry entry = model.removeAt(0);
+						used -= entry.weight;
+						expected.append(f"{entry.key}={entry.value} ");
+					}
+					model.push(Entry(key, step, weight));
+				}
+				evicted.clear();
+				if (cache.put(key, step, weight) != (weight <= budget) || evicted.toString() != expected.toString()) { wrong += 1; }
+			} else if (action < 90) {
+				i64? value = cache[key];
+				if ((value != null) != (at >= 0) || (at >= 0 && value != model[at].value)) { wrong += 1; }
+				if (at >= 0) { model.push(model.removeAt(at)); }
+			} else if (action < 99) {
+				i64? value = cache.remove(key);
+				if ((value != null) != (at >= 0)) { wrong += 1; }
+				if (at >= 0) { model.removeAt(at); }
+			} else if (random.nextRange(0, 20) == 0) {
+				cache.clear();
+				model.clear();
+			}
+		}
+	}
+	Console.print(f"wrong {wrong}");
+}
+
+@test void aCacheMatchesASimpleModel() {
+	Test.prints(["wrong 0", "errors in destructors: 0"]);
+	run();
+	Console.print(f"errors in destructors: {Item.failed}");
+}

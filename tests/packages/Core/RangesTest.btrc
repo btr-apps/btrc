@@ -1,0 +1,60 @@
+//! Moved from test_core_text.Ranges.
+
+import Library.Core.Collections.Array;
+import Library.Testing.Test;
+
+void show(Function<void()> call) {
+	try {
+		call();
+		Console.print("fine");
+	} catch (IndexError error) {
+		Console.print(error.message());
+	}
+}
+
+@test void theErrorNamesBothNumbers() {
+	Test.prints([
+		"start 1 with count 4 is out of range for length 4", "fine",
+		"start -1 with count 2 is out of range for length 4", "start 2 with count -1 is out of range for length 4",
+		"start 9223372036854775807 with count 0 is out of range for length 4",
+		"start 1 with count 4 is out of range for length 4",
+		"start 9223372036854775807 with count 1 is out of range for length 4",
+		"start 0 with count 3 is out of range for length 2", "start 3 with count 2 is out of range for length 4",
+		"fine", "start 3 with count -2 is out of range for length 4",
+		"start 0 with count 5 is out of range for length 4", "start -1 with count 3 is out of range for length 4",
+	]);
+	string text = "1000";
+	show(() => { text.slice(1, 5); });
+	show(() => { text.slice(4, 4); });
+	show(() => { text.slice(-1, 1); });
+	show(() => { text.slice(2, 1); });
+	show(() => { text.slice(I64_MAX, I64_MAX); });
+	MemoryRange<u16> numbers = MemoryRange.allocate<u16>(4);
+	show(() => { numbers.subrange(1, 4); });
+	show(() => { numbers.subrange(I64_MAX, 1); });
+	Array<i64> four = Array<i64>(4, 0);
+	Array<i64> two = Array<i64>(2, 0);
+	show(() => { four.copyRange(1, two, 0, 3); });
+	show(() => { four.copyRange(3, two, 0, 2); });
+	show(() => { four.copyRange(2, two, 0, 2); });
+	Vector<i64> list = [1, 2, 3, 4];
+	show(() => { list.slice(3, 1); });
+	show(() => { four.slice(0, 5); });
+	show(() => { text.slice(-1, 2); });
+}
+
+@test void theErrorOfACopiedTextNamesItsLength() {
+	Test.prints([
+		"start 2 with count 3 is out of range for length 4", "start -1 with count 3 is out of range for length 4",
+		"start 9223372036854775807 with count 3 is out of range for length 4", "99",
+	]);
+	MemoryRange<u8> four = MemoryRange.allocate<u8>(4);
+	for start in [2, -1, I64_MAX, 1] {
+		try {
+			"abc".copyIntoRange(four, start);
+			Console.print(four[3]);
+		} catch (IndexError error) {
+			Console.print(error.message());
+		}
+	}
+}

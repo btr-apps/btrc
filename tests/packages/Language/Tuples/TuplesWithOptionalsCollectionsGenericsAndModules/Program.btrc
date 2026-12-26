@@ -1,0 +1,48 @@
+//! Moved from test_tuples.Tuples.
+
+import LanguageTests.Tuples.TuplesWithOptionalsCollectionsGenericsAndModules.Helper;
+import Library.Testing.Test;
+
+(T, i64) tag<T>(T value) {
+	return (value, 1);
+}
+
+T firstOf<T, U>((T, U) pair) {
+	var (first, _) = pair;
+	return first;
+}
+
+class Box<T> {
+	public T item;
+	public Box(T item) { self.item = item; }
+}
+
+(i64, string)? maybe(bool ok) {
+	return ok ? (8, "yes") : null;
+}
+
+@test void tuplesWithOptionalsCollectionsGenericsAndModules() {
+	Test.prints(["7", "wav", "9", "1", "hi", "1", "yes", "8", "10", "20", "3", "box"]);
+	var (v, kind) = header(7);
+	Console.print(v);
+	Console.print(kind);
+	var (t1, c1) = tag(i64(9));
+	Console.print(t1);
+	Console.print(c1);
+	var (t2, c2) = tag("hi");
+	Console.print(t2);
+	Console.print(c2);
+	var opt = maybe(true);
+	if (opt != null) {
+		var (n, word) = opt;
+		Console.print(word);
+		Console.print(n);
+	}
+	Vector<(i64, string)> items = [(10, "ten"), (20, "twenty")];
+	Console.print(firstOf(items[0]));
+	Console.print(firstOf(items[1]));
+	var box = Box<(i64, string)>((3, "box"));
+	var (bn, bs) = box.item;
+	Console.print(bn);
+	Console.print(bs);
+}

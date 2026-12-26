@@ -1,0 +1,8 @@
+
+const u32 TILE = 4;
+
+@gpu(compute, workgroup = [TILE * 2, TILE, 2]) public void tiles(ReadWriteBuffer<u32> output) {
+	output[GPU.localId().y] = 1;
+}
+
+@gpu(compute) public void row(ReadWriteBuffer<u32> output) { output[GPU.localId().x] = 1; }

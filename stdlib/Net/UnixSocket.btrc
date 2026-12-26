@@ -24,7 +24,7 @@ public void validateUnixSocketPath(string path) {
 		throw InvalidArgumentError("Unix socket path must not be empty");
 	}
 	if (path.length > UNIX_SOCKET_MAX_PATH_BYTES) {
-		throw InvalidArgumentError(f"Unix socket path length {path.length} exceeds {UNIX_SOCKET_MAX_PATH_BYTES}-byte limit");
+		throw InvalidArgumentError(f"the path of a Unix socket has at most {UNIX_SOCKET_MAX_PATH_BYTES} bytes, and this one has {path.length}: {path}");
 	}
 	for (i64 i = 0; i < path.length; i += 1) {
 		if (path.byteAt(i) == 0) {

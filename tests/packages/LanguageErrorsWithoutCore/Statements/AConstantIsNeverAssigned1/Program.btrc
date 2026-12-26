@@ -1,0 +1,7 @@
+//! Moved from test_language.Statements.
+
+import LanguageErrorsWithoutCore.Statements.AConstantIsNeverAssigned1.Limits;
+
+void aConstantIsNeverAssigned1() {
+	MAX_TRACKS = 5; // 2: error E0108: 'MAX_TRACKS' is a constant, so it can't be assigned
+}

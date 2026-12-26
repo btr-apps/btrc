@@ -1,0 +1,13 @@
+//! Moved from test_vectors.Vectors.
+
+import Library.Core.Collections.Handle;
+import Library.Core.GPU.GPUArguments;
+import Library.Testing.Test;
+
+@gpu(vertex) public f32x4 place(@vertexInput(instance) f32x4 point) { return point; }
+
+@test void mainCanPrepareACallWithAnInstanceInput() {
+	Test.prints(["true"]);
+	ReadBuffer<f32x4> points = GPUArguments.buffer(Handle<f32x4>());
+	Console.print(GPUArguments.isVertex(GPU.call(place, points)));
+}

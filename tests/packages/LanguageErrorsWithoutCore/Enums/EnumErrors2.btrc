@@ -1,0 +1,7 @@
+//! Moved from test_enums.Enums.
+
+enum Bad : f64 { A } // 12: error E0103: expected an integer, found f64
+
+/// Non-integer underlying type.
+void enumErrors2() {
+}

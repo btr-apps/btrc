@@ -92,6 +92,7 @@ class TestBtrcDriveAndTestingUI(unittest.TestCase):
         type(self)._counter += 1
         pkg = Path(self._tmp.name) / f"DriveCase_{type(self)._counter}"
         pkg.mkdir(parents=True, exist_ok=True)
+        self.addCleanup(shutil.rmtree, pkg)  # a build with the whole UI has hundreds of megabytes
         (pkg / "btrc.toml").write_text(manifest(pkg.name, *deps))
         (pkg / "Main.btrc").write_text(code)
         return pkg
@@ -914,6 +915,9 @@ i32 main(Vector<string> args) {
             # 4. Managed `btrc-drive run --cuj <script.json> <appBin>` launch, stale --sock rejection & clean teardown
             stale_sock = td / "stale.sock"
             stale_sock.write_text("stale")
+            too_long = subprocess.run([drive_bin, "--sock", "/tmp/" + "s" * 200, "run", app_res.executable], capture_output=True, text=True, timeout=15, env=bg_env)
+            self.assertNotEqual(too_long.returncode, 0)
+            self.assertIn("a Unix socket has at most 103 bytes, and this one has 205: /tmp/sss", too_long.stdout + too_long.stderr)
             stale_res = subprocess.run([drive_bin, "--sock", str(stale_sock), "run", app_res.executable], capture_output=True, text=True, timeout=15, env=bg_env)
             self.assertEqual(stale_res.returncode, 1)
             self.assertIn("already exists", stale_res.stderr)

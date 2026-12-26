@@ -1,0 +1,7 @@
+
+public struct At {
+    private i64 at;
+    public At(i64 at) { self.at = at; }
+    public i64 pos { get => self.at; }
+    @mut public void add(i64 a) { self.at += a; }
+}

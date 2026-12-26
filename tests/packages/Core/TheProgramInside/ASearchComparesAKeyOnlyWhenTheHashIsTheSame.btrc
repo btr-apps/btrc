@@ -1,0 +1,76 @@
+//! Moved from test_core_maps.TheProgramInside.
+
+import Library.Testing.Test;
+
+class Item {
+	public i64 id;
+	Function<void(i64)>? end;
+	public Item? other = null;
+	public static i64 failed = 0;
+	public Item(i64 id, Function<void(i64)>? end = null) {
+		self.id = id;
+		self.end = end;
+	}
+	public ~Item() {
+		try {
+			Function<void(i64)>? end = self.end;
+			if (end != null) {
+				end(self.id);
+			}
+		} catch (IError error) {
+			Item.failed += 1;
+		}
+	}
+}
+
+string ids(IIterable<Item> items) {
+	StringBuilder out = StringBuilder();
+	for item in items {
+		out.append(f"{item.id} ");
+	}
+	return out.toString();
+}
+
+i64 idOf(Item? item) {
+	return item == null ? 0 : item.id;
+}
+
+class Key implements IHashable {
+	public static i64 compared = 0;
+	public i64 id;
+	i64 hashes;
+	public Function<void()>? atEqual = null;
+	public Function<void()>? atHash = null;
+	/// Keys have `hashes` different hashes.
+	public Key(i64 id, i64 hashes = 1) {
+		self.id = id;
+		self.hashes = hashes;
+	}
+	public u64 hashCode() {
+		Function<void()>? call = self.atHash;
+		if (call != null) { call(); }
+		return u64(self.id % self.hashes);
+	}
+	public bool operator ==(Key other) {
+		Key.compared += 1;
+		Function<void()>? call = self.atEqual || other.atEqual;
+		if (call != null) { call(); }
+		return self.id == other.id;
+	}
+}
+
+void run() {
+	Map<Key, i64> map = Map<Key, i64>();
+	for (i64 id = 0; id < 1000; id += 1) { map[Key(id, 1000000)] = id; }
+	Key.compared = 0;
+	for (i64 id = 0; id < 1000; id += 1) { map.has(Key(id, 1000000)); }
+	i64 found = Key.compared;
+	for (i64 id = 1000; id < 2000; id += 1) { map.has(Key(id, 1000000)); }
+	Console.print(f"{found} {Key.compared - found}");
+}
+
+@test void aSearchComparesAKeyOnlyWhenTheHashIsTheSame() {
+	Test.prints(["1000 0", "errors in destructors: 0"]);
+	run();
+	Console.print(f"errors in destructors: {Item.failed}");
+}

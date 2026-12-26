@@ -1,0 +1,17 @@
+
+public class Target {
+    public string name;
+    public Target(string name) { self.name = name; }
+    ~Target() { Console.print(self.name); }
+}
+
+public class Holder {
+    @weak public Target? ref = null;
+    public Holder() {}
+}
+
+public class WeakBox<T : object> {
+    @weak public T? item = null;
+    public WeakBox(T? v) { self.item = v; }
+    public T? get() { return self.item; }
+}

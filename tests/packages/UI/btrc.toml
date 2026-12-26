@@ -1,0 +1,4 @@
+# Tests. Most were moved from Python by move.py.
+[package]
+name = "UITests"
+stdlib = ["Library.Commands", "Library.Core", "Library.Geometry", "Library.Image", "Library.System", "Library.Testing", "Library.Testing.UI", "Library.UI"]

@@ -1,0 +1,9 @@
+//! Moved from test_enums.Enums.
+
+class Note {
+	public i64 pitch = 1;
+}
+
+void enumErrors17() {
+	var x = Note.pitch; // 15: error E0101: 'pitch' is a field of an object, not of 'Note' itself
+}
