@@ -101,8 +101,9 @@ class TLSHandshake {
 		}
 	}
 
-	/// Selects a TLS 1.3 `CertificateVerify` signature scheme matching `key` and peer's offered `sigSchemes`.
-	static TLSSignatureScheme? selectSigningScheme(X509PublicKeyKind kind, bool isPSSOnly, Vector<TLSSignatureScheme> offered) {
+	/// Selects a TLS 1.3 `CertificateVerify` signature scheme that a key can sign with and that the peer has `offered`. An RSA key of the kind
+	/// RSASSA-PSS can say that it signs only with `pssRequired`.
+	static TLSSignatureScheme? selectSigningScheme(X509PublicKeyKind kind, bool isPSSOnly, X509SignatureAlgorithm? pssRequired, Vector<TLSSignatureScheme> offered) {
 		switch (kind) {
 			case X509PublicKeyKind.P256:
 				return offered.contains(TLSSignatureScheme.EcdsaSecp256r1Sha256) ? TLSSignatureScheme.EcdsaSecp256r1Sha256 : null;
@@ -116,7 +117,7 @@ class TLSHandshake {
 					own = [TLSSignatureScheme.RsaPssPssSha256, TLSSignatureScheme.RsaPssPssSha384, TLSSignatureScheme.RsaPssPssSha512];
 				}
 				for scheme in own {
-					if (offered.contains(scheme)) {
+					if (offered.contains(scheme) && (pssRequired == null || pssRequired == tlsSignatureSchemeToX509(scheme))) {
 						return scheme;
 					}
 				}
@@ -348,7 +349,7 @@ class TLSClientHandshake extends TLSHandshake {
 	/// Answers a CertificateRequest with the configured identity, or with no certificate if there is none the server can use.
 	private void sendCertificate(ParsedCertificateRequest request) {
 		X509PublicKeyKind? kind = self.terms.keyKind();
-		TLSSignatureScheme? scheme = kind == null ? null : TLSHandshake.selectSigningScheme(kind, self.terms.isPSSOnly(), request.sigSchemes);
+		TLSSignatureScheme? scheme = kind == null ? null : TLSHandshake.selectSigningScheme(kind, self.terms.isPSSOnly(), self.terms.pssRequired(), request.sigSchemes);
 		if (scheme == null) {
 			self.send(TLSWireCodec.buildCertificate(MemoryRange.allocate<u8>(0), Vector<const MemoryRange<u8>>()));
 			return;
@@ -493,7 +494,7 @@ class TLSServerHandshake extends TLSHandshake {
 
 	private static TLSSignatureScheme selectScheme(TLSServerTerms terms, ParsedClientHello hello) {
 		X509PublicKeyKind? kind = terms.keyKind();
-		TLSSignatureScheme? scheme = kind == null ? null : TLSHandshake.selectSigningScheme(kind, terms.isPSSOnly(), hello.sigSchemes);
+		TLSSignatureScheme? scheme = kind == null ? null : TLSHandshake.selectSigningScheme(kind, terms.isPSSOnly(), terms.pssRequired(), hello.sigSchemes);
 		if (scheme == null) {
 			throw TLSError("no mutually supported TLS 1.3 signature scheme", TLSAlertDescription.HandshakeFailure);
 		}

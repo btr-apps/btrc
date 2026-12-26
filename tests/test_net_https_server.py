@@ -19,7 +19,7 @@ from test_net_http2_server import PREFACE, Peer, frame, get, post, settings
 from test_net_http_server import Wire, request
 from test_net_http_server import frame as message
 from test_net_limits import KILL_AFTER, LimitsTestCase
-from test_stdlib_tls import _find_openssl3, _generate_tls_pki
+from test_stdlib_tls import _find_openssl3, _generate_tls_pki, _run_ossl
 
 PROGRAM = """import Library.Net.{HTTP, HTTPRoutes, HTTPServer, HTTPService, SocketAddr, TLSConfig, WebSocket};
 import Library.System.{File, Terminal};
@@ -68,7 +68,9 @@ class TestHTTPSServer(LimitsTestCase):
         self.folder.mkdir()
         (self.folder / "big").write_bytes(big := os.urandom(3000000))
         self.big = big
-        files = [self.pki[name] for name in ("leaf_ec_chain", "leaf_ec_key", "leaf_rsa", "leaf_rsa_key")]
+        self.start(*(self.pki[name] for name in ("leaf_ec_chain", "leaf_ec_key", "leaf_rsa", "leaf_rsa_key")))
+
+    def start(self, *files: Path) -> None:
         self.server = subprocess.Popen([self.executable, str(self.folder), *map(str, files)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         self.addCleanup(self.end)
         assert self.server.stdout is not None
@@ -117,6 +119,23 @@ class TestHTTPSServer(LimitsTestCase):
         with self.assertRaises(ssl.SSLError), self.wire("spdy/3"):
             pass
         self.stop()
+
+    def test_a_key_that_signs_with_one_hash_only(self) -> None:
+        """The parameters of an RSASSA-PSS key can say which hash it signs with, and a client offers all of them."""
+        openssl = str(_find_openssl3())
+        for bits in ("256", "384", "512"):
+            key, cert = self.folder / f"{bits}.key", self.folder / f"{bits}.pem"
+            _run_ossl(openssl, self.folder, "genpkey", "-algorithm", "RSA-PSS", "-pkeyopt", "rsa_keygen_bits:2048", "-pkeyopt", f"rsa_pss_keygen_md:sha{bits}",
+                      "-pkeyopt", f"rsa_pss_keygen_mgf1_md:sha{bits}", "-out", str(key))
+            _run_ossl(openssl, self.folder, "req", "-x509", "-new", "-key", str(key), f"-sha{bits}", "-days", "2", "-subj", "/CN=localhost",
+                      "-addext", "subjectAltName=DNS:localhost", "-out", str(cert))
+            self.end()
+            self.start(cert, key, cert, key)
+            with self.subTest(bits):
+                said = subprocess.run([openssl, "s_client", "-connect", f"127.0.0.1:{self.port}", "-servername", "localhost", "-CAfile", str(cert),
+                                       "-verify_return_error"], input="", capture_output=True, text=True, timeout=KILL_AFTER)
+                self.assertIn(f"Peer signing digest: SHA{bits}", said.stdout, said.stderr)
+                self.assertIn("Verify return code: 0 (ok)", said.stdout)
 
     def test_names_of_the_certificate(self) -> None:
         for name, status in (("localhost", 200), ("a.btrc.test", 200), ("A.BTRC.test:443", 200), ("a.b.btrc.test", 421), ("btrc.test", 421), (".btrc.test", 421), ("evil.example", 421)):

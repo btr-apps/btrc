@@ -68,6 +68,12 @@ class TLSTerms {
 		return key != null && key.isPSSOnly;
 	}
 
+	/// The one algorithm that the parameters of an RSASSA-PSS key allow, or null if they don't say.
+	@send X509SignatureAlgorithm? pssRequired() {
+		X509PrivateKey? key = self.key;
+		return key == null ? null : key.pssRequiredAlgo;
+	}
+
 	@exclusive @send MemoryRange<u8> sign(TLSSignatureScheme scheme, @exclusive MemoryRange<u8> content) {
 		X509PrivateKey? key = self.key;
 		if (key == null) {
