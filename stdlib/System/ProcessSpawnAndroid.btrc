@@ -71,13 +71,14 @@ class ForkedChild {
 	private const sigaction standard = sigaction();
 	/// The signals that the child holds back.
 	private const sigset_t held = sigset_t();
+	private const bool hasOwnSession;
 	/// Where the child sends its error, and what it couldn't do, each in a byte of its own.
 	private const i32 news;
 	private const MemoryRange<u8> streamsFailed = byteOf(STREAMS_FAILED);
 	private const MemoryRange<u8> folderFailed = byteOf(FOLDER_FAILED);
 	private const MemoryRange<u8> programFailed = byteOf(PROGRAM_FAILED);
 
-	ForkedChild(string path, Vector<string> argv, Vector<string> envp, string? cwd, ChildStreams streams, i32 news) {
+	ForkedChild(string path, Vector<string> argv, Vector<string> envp, string? cwd, ChildStreams streams, ChildKind kind, i32 news) {
 		self.program = path.toNullTerminatedBytes();
 		self.args = CTexts(argv);
 		self.variables = CTexts(envp);
@@ -86,7 +87,12 @@ class ForkedChild {
 		self.others = inheritedDescriptors().memoryRange();
 		self.handled = handledSignals().memoryRange();
 		self.news = news;
-		readChildMask(self.held);
+		self.hasOwnSession = kind != ChildKind.Beside;
+		if (kind == ChildKind.Guard) {
+			sigfillset(self.held);
+		} else {
+			readChildMask(self.held);
+		}
 	}
 
 	/// Starts the child and returns its process id.
@@ -109,6 +115,9 @@ class ForkedChild {
 
 	/// The child. It never returns.
 	@noThrow @realtime private void run() {
+		if (self.hasOwnSession) {
+			startSession();
+		}
 		for (i64 i = 0; i < self.handled.length; i += 1) {
 			setAction(self.handled[i], self.standard);
 		}
@@ -171,12 +180,12 @@ Vector<i32> handledSignals() {
 	return signals;
 }
 
-/// Starts the program `path` in the folder `cwd` and returns its process id. It stays in the process group of this program: a
-/// terminal sends Ctrl-C to that group, and stops every other one that reads from it.
-i32 startPosixChild(string path, Vector<string> argv, Vector<string> envp, string? cwd, ChildStreams streams) {
+/// Starts the program `path` in the folder `cwd` and returns its process id. Unless `kind` says otherwise, it stays in the process group
+/// of this program: a terminal sends Ctrl-C to that group, and stops every other one that reads from it.
+i32 startPosixChild(string path, Vector<string> argv, Vector<string> envp, string? cwd, ChildStreams streams, ChildKind kind = ChildKind.Beside) {
 	PipePair news = privatePipe();
 	try {
-		i32 pid = ForkedChild(path, argv, envp, cwd, streams, news.writer.raw()).start();
+		i32 pid = ForkedChild(path, argv, envp, cwd, streams, kind, news.writer.raw()).start();
 		news.closeWriter();
 		// The pipe ends without a byte once the program runs, as nothing that it runs has the other end.
 		MemoryRange<u8> failure = MemoryRange.allocate<u8>(FAILURE_BYTES);

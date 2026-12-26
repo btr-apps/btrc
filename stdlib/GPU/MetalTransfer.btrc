@@ -84,7 +84,7 @@ MemoryRange<u8> readMetalDepthStencilMipBytes(MTLObject dev, MetalCommandBatch b
 			u32 depth = Bytes.readU32LE(dHost, from);
 			if (td.desc.format == GPUFormat.D24PlusStencil8) {
 				// Metal keeps this format's depth as a float.
-				depth = u32(f64(Math.clamp01(Bytes.readF32LE(dHost, from))) * f64(D24_DEPTH_MASK) + 0.5);
+				depth = depth24(depth);
 			}
 			writeDepthStencil(out, i64(y) * mip.rowPitch + i64(x) * bpp, td.desc.format, depth, sHost[i64(y) * sPitch + i64(x)]);
 		}

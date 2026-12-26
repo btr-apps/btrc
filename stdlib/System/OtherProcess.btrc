@@ -1,5 +1,6 @@
 //! OtherProcess: a process that this program didn't start itself.
 
+import Library.System.ProcessBackend;
 import Library.System.ProcessFacts;
 import Library.System.ProcessTable;
 import Library.System.Signal;
@@ -43,6 +44,15 @@ public class OtherProcess {
 			ProcessFacts? now = readProcessFacts(self.seen.pid);
 			return now != null && !now.hasEnded && now == self.seen;
 		}
+	}
+
+	/// From now on the process ends when this program does, however it ends, and so does what it has started, as `Process.run` says for a
+	/// child. A debugger asks for this, whose program is the child of another process. Returns false where nothing sees to that: in a
+	/// library that another program has loaded.
+	///
+	/// Throws `ErrorKind.PermissionDenied` if this program may not end the process, as with most processes of another user.
+	public bool endWithThisProgram() {
+		return platformTakeProcess(self.seen);
 	}
 
 	/// Sends it `sig`, as `ChildProcess.kill` does for a child: `SIGTERM` asks it to end, and `SIGKILL` ends it at once. This doesn't wait
