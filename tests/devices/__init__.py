@@ -22,6 +22,7 @@ from __future__ import annotations
 import contextlib
 import fcntl
 import importlib
+import itertools
 import json
 import os
 import re
@@ -57,6 +58,10 @@ class Run(NamedTuple):
 
 class Missing(RuntimeError):
     """The device isn't on this computer. The message says what is missing."""
+
+
+class Unsettled(RuntimeError):
+    """The device didn't get to run the program, so nothing is known of it. The message says why."""
 
 
 class Streams(NamedTuple):
@@ -196,12 +201,30 @@ def script(path: Path, command: list[str]) -> str:
     return str(path)
 
 
+PREPARED = itertools.count()
+
+
+@contextlib.contextmanager
+def preparing():
+    """The device gets ready for a program meanwhile. In a test of `suite.py` that time isn't the program's."""
+    if not (started := os.environ.get("BTRC_DEVICES_STARTED")):
+        yield
+        return
+    busy = Path(f"{started}.busy-{os.getpid()}-{next(PREPARED)}")
+    busy.touch()
+    try:
+        yield
+    finally:
+        busy.unlink(missing_ok=True)
+
+
 @contextlib.contextmanager
 def alone(path: Path):
     """Inside of `with`, no other process and no other thread has this lock."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w") as file:
-        fcntl.flock(file, fcntl.LOCK_EX)
+        with preparing():
+            fcntl.flock(file, fcntl.LOCK_EX)
         yield
 
 

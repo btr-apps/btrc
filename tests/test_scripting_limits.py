@@ -69,6 +69,7 @@ void main() {
 	Console.print(attempt(engine, "fn dive(n) { return twice(n) + dive(n + 1); } dive(0)"));
 	Console.print(attempt(engine, "deeper()"));
 	Console.print(attempt(engine, "twice(1) + twice(2)"));
+	engine.close(); // its functions have it
 }
 """)
         self.assertEqual(lines, [
@@ -276,6 +277,7 @@ void main() {
 	ScriptEngine outer = ScriptEngine(granting(["more"]));
 	outer.registerHostFunction("more", (args) => { outer.compile("1; ".repeat(1000)); return ScriptValue.ofInt(1); });
 	Console.print(attempt(outer, "let n = 0; while (true) { n += more(); }"));
+	outer.close(); // its function has it
 }
 """)
         self.assertEqual(lines, [

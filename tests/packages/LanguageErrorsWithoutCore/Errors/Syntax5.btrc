@@ -1,0 +1,7 @@
+//! Moved from test_language.Errors.
+
+import Hello.Geometry;
+
+void syntax5() {
+	i32 x; // 7: error E0001: expected '=', found ';'
+}

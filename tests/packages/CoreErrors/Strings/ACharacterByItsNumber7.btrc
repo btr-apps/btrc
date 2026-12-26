@@ -1,0 +1,5 @@
+//! Moved from test_strings.Strings.
+
+void aCharacterByItsNumber7() {
+	Console.print(f"a\d{1}"); // 19: error E0001: '\d' isn't an escape: a backslash is written '\\', and a character by its number '\u{41}'
+}

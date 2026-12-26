@@ -1,0 +1,17 @@
+//! Moved from test_enums.Enums.
+
+const i64 LIMIT = 10;
+
+enum Quality { Draft, Full }
+
+enum Other { One, Two }
+
+enum Edit { Trim(f64 start, f64 end), Reverse }
+
+/// Out-of-range case literal for u8.
+void switchErrors16() {
+	switch (u8(1)) {
+		case 256: Console.print(i64(1)); // 8: error E0105: 256 doesn't fit in u8
+		default: Console.print(i64(2));
+	}
+}

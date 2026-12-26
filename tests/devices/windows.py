@@ -29,7 +29,7 @@ from pathlib import Path
 
 from tests import real_headers
 
-from . import ROOT, Device, Streams
+from . import ROOT, Device, Streams, preparing
 
 LIVE = Path(os.environ.get("BTRC_WINDOWS_LIVE") or Path.home() / ".cache/btrc/work/win-live/bin/windows-live.sh")
 GUEST = LIVE.parents[1]
@@ -127,8 +127,9 @@ class Guest(Device):
         """The port of an agent that can run a program, and that nobody else uses inside of `with`."""
         with contextlib.ExitStack() as opened:
             locks = [opened.enter_context(open(self.home / f"agent-{number}.lock", "w")) for number in range(BESIDE)]
-            while (number := next(filter(lambda each: taken(locks[each]), range(BESIDE)), None)) is None:
-                time.sleep(0.1)
+            with preparing():
+                while (number := next(filter(lambda each: taken(locks[each]), range(BESIDE)), None)) is None:
+                    time.sleep(0.1)
             yield json.loads(self.state(number).read_text())["port"]
 
     @contextlib.contextmanager

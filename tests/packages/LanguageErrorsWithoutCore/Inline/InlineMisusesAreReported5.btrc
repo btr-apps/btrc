@@ -1,0 +1,9 @@
+//! Moved from test_inline.Inline.
+
+abstract class A {
+	@inline public abstract i64 f(); // 2: error E0122: '@inline' is for a function or property with a body
+}
+
+void inlineMisusesAreReported5() {
+	Console.print(true);
+}

@@ -1,0 +1,201 @@
+//! Moved from test_exclusive.Exclusive.
+
+import Library.Core.Concurrency.Mutex;
+import Library.Core.Concurrency.{AtomicSlot, Slot, Task};
+import Library.Testing.Test;
+
+class Item {
+	public const string name;
+	public i64 size = 3;
+	public Item(string name) { self.name = name; }
+	public ~Item() { Console.print("ended"); }
+}
+
+struct Two { public Item item; public Two(Item item) { self.item = item; } }
+
+class Sealed {
+	private i64 size = 4;
+	public Sealed() {}
+	public ~Sealed() { Console.print("ended"); }
+	@send public i64 length() { return self.size; }
+}
+
+class Keeper {
+	private Item? kept = null;
+	public Keeper() {}
+	public i64 keep(@exclusive Item item) { self.kept = item; return 1; }
+	public i64 keepIf(@exclusive Item item, bool fine) {
+		if (!fine) { throw InvalidArgumentError("not kept"); }
+		self.kept = item;
+		return 1;
+	}
+	@noThrow public i64 size(@exclusive Item item) { return item.size; }
+	@ensures(item.size == 3) public void check(@exclusive Item item) { self.kept = item; }
+}
+
+class Made {
+	private Item kept;
+	public Made(@exclusive Item item, bool fails) {
+		self.kept = item;
+		if (fails) { throw InvalidArgumentError("not made"); }
+	}
+}
+
+i64 sum(i64 a, i64 b) { return a + b; }
+
+i64 fail() { throw InvalidArgumentError("failed"); }
+
+void end(@exclusive Sealed sealed) { Console.print(sealed.length()); }
+
+void leave(AtomicSlot<Sealed> back, Slot<Sealed> left, @exclusive Sealed plan) {
+	if (back.isEmpty) {
+		back.tryPut(plan);
+		back.tryTake();
+		Console.print("taken");
+	} else {
+		left.put(plan);
+		left.take();
+		Console.print("left");
+	}
+}
+
+void drop(AtomicSlot<Item> slot) {
+	VoidTask task = spawn(() => {
+		Console.print("other takes it");
+		slot.tryTake();
+		Console.print("other goes on");
+	});
+	task.join();
+}
+
+@test void aFieldAndWhatAPostconditionReadsStay() {
+	Test.prints(["4", "true", "checked", "ended", "ended", "end", "ended"]);
+	
+            Keeper keeper = Keeper();
+            keeper.check(Item("a"));
+            Slot<Sealed> slot = Slot<Sealed>();
+            Vector<Sealed> all = [Sealed()];
+            slot.put(all[0]);
+            slot.take();
+            Console.print(all[0].length());
+            Console.print(slot.take() == null);
+            Console.print("checked");
+            keeper.keep(Item("b"));
+            all.clear();
+            Console.print("end");
+}
+
+void finish(@exclusive MutexGuard<Vector<i64>> guard) { guard.value.push(1); }
+
+@test void aGuardThatWasHandedOverEndsThereUnlessItIsUsedAgain() {
+	Test.prints(["true", "3", "4"]);
+	
+            Mutex<Vector<i64>> mutex = Mutex<Vector<i64>>([]);
+            MutexGuard<Vector<i64>> guard = mutex.lock();
+            finish(guard);
+            Console.print(mutex.tryLock() != null);
+            MutexGuard<Vector<i64>> again = mutex.lock();
+            finish(again);
+            again.value.push(2);
+            Console.print(again.value.length);
+            again.value.push(3);
+            Console.print(again.value.length);
+}
+
+@test void anObjectEndsOnEveryWayThroughAFunction() {
+	Test.prints([
+		"ended", "taken", "ended", "left", "4", "ended", "round", "4", "ended", "round", "4", "ended", "caught", "4",
+		"ended", "closure", "4", "used", "4", "end", "ended", "ended",
+	]);
+	
+            AtomicSlot<Sealed> back = AtomicSlot<Sealed>();
+            Slot<Sealed> left = Slot<Sealed>();
+            leave(back, left, Sealed());
+            back.tryPut(Sealed());
+            leave(back, left, Sealed());
+            for (i64 at = 0; at < 2; at += 1) {
+                Sealed one = Sealed();
+                end(one);
+                Console.print("round");
+            }
+            Sealed thrown = Sealed();
+            try { end(thrown); throw InvalidArgumentError("late"); } catch (IError error) { Console.print("caught"); }
+            Function<void(bool)> code = (bool yes) => {
+                Sealed own = Sealed();
+                if (yes) { end(own); Console.print("closure"); } else { end(own); }
+            };
+            code(true);
+            Sealed used = Sealed();
+            if (!back.isEmpty) { end(used); Console.print("used"); }
+            Console.print(used.length());
+            Console.print("end");
+}
+
+@test void anObjectEndsWithTheThreadThatTookIt() {
+	Test.prints([
+		"other takes it", "ended", "other goes on", "main goes on", "other takes it", "ended", "other goes on",
+		"failed", "main goes on",
+	]);
+	
+            AtomicSlot<Item> slot = AtomicSlot<Item>();
+            Item item = Item("first");
+            slot.tryPut(item);
+            drop(slot);
+            Console.print("main goes on");
+            try {
+                Item second = Item("second");
+                slot.tryPut(second);
+                drop(slot);
+                fail();
+            } catch (IError error) { Console.print(error.message()); }
+            Console.print("main goes on");
+}
+
+@test void anObjectThatAFunctionDidNotKeepEndsThere() {
+	Test.prints(["ended", "not kept", "ended", "not made", "ended", "failed", "ended", "6", "failed", "end", "ended"]);
+	
+            Keeper keeper = Keeper();
+            Item a = Item("a");
+            try { keeper.keepIf(a, false); } catch (IError error) { Console.print(error.message()); }
+            Item b = Item("b");
+            try { Made made = Made(b, true); } catch (IError error) { Console.print(error.message()); }
+            Item c = Item("c");
+            try { Console.print(sum(keeper.size(c), fail())); } catch (IError error) { Console.print(error.message()); }
+            Item d = Item("d");
+            Console.print(sum(d.size, keeper.size(d)));
+            Item e = Item("e");
+            try { keeper.keepIf(e, fail() > 0); } catch (IError error) { Console.print(error.message()); }
+            Console.print("end");
+}
+
+@test void everyKindOfValueIsHandedOver() {
+	Test.prints(["ended", "struct", "ended", "sealed", "4", "ended", "ended", "optional", "ended", "branch", "end", "ended"]);
+	
+            Slot<Two> twos = Slot<Two>();
+            Two two = Two(Item("a"));
+            twos.put(two);
+            two = Two(Item("b"));
+            twos.put(two);
+            Console.print("struct");
+            twos.take();
+            Slot<Sealed> all = Slot<Sealed>();
+            Sealed one = Sealed();
+            all.put(one);
+            Sealed used = Sealed();
+            Console.print("sealed");
+            Slot<Sealed> others = Slot<Sealed>();
+            others.put(used);
+            others.take();
+            Console.print(used.length());
+            all.take();
+            Slot<Item> slot = Slot<Item>();
+            Item? maybe = Item("c");
+            if (maybe != null) { slot.put(maybe); }
+            slot.take();
+            Console.print("optional");
+            Item last = Item("d");
+            if (slot.take() == null) { slot.put(last); } else { slot.put(last); }
+            slot.take();
+            Console.print("branch");
+            Console.print("end");
+}

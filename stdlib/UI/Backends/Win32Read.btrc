@@ -1,0 +1,34 @@
+//! Win32Read: what a screen reader's elements ask the window that they are in.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.Rect;
+import Library.UI.Win32.RawWin32;
+import Library.UI.Tree.ControlHost;
+import Library.UI.View.View;
+
+/// What a reader asks the window that it reads.
+interface IRead {
+	ControlHost? readHost { get; }
+	/// The window that the reader begins at.
+	HWND readRoot { get; }
+	/// The window of the control or the scroll view of `node`, or null when it's drawn into another one.
+	HWND? readWindowOf(Handle<View> node);
+	/// The view of the control or the scroll view that has the window with this number, or none.
+	Handle<View> readNodeOf(u64 window);
+	/// The view that a person sees at a pixel of the screen, or none.
+	Handle<View> readNodeAt(f64 x, f64 y);
+	/// Where `node` is on the screen, in pixels.
+	Rect readPlaceOf(Handle<View> node);
+	/// Presses the button or the switch of `node` after the handler that runs now, since what it does can wait for an answer in a dialog.
+	void readPress(Handle<View> node);
+	/// Whether some of `node` is seen, and not scrolled away.
+	bool readIsSeen(Handle<View> node);
+}
+
+/// The window that is only the element of `node`'s, or null when it's drawn into another one. For none it's the whole window.
+HWND? ownWindowOf(IRead? shown, Handle<View> node) {
+	if (shown == null) {
+		return null;
+	}
+	return node.isNone ? shown.readRoot : shown.readWindowOf(node);
+}

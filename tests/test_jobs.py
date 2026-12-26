@@ -207,37 +207,62 @@ class Tally {
 	}
 }
 
-/// Closes a queue in each round, while `turns` jobs go back there after each run and `threads` threads outside give jobs. Prints how many
-/// jobs and queues are left, how many jobs the groups still count as waiting, and how many times more jobs were given than the groups
-/// and the handles say.
-void closeWhileJobsCome(i64 rounds, i64 turns, i64 threads) {
+/// The queues of a hundred rounds, which are open at once.
+class Rounds {
+	const Vector<JobGroup> groups = [];
+	const Vector<JobQueue<Turn>> queues = [];
+	const Vector<Atomic<i64>> came = [];
+	Rounds(Tally tally) {
+		for (i64 round = 0; round < 100; round += 1) {
+			Ends ofQueue = tally.make();
+			Atomic<i64> cameNow = Atomic<i64>(0);
+			JobGroup group = JobGroup();
+			self.groups.push(group);
+			self.came.push(cameNow);
+			self.queues.push(JobQueue<Turn>(group, 64, (Turn turn, RunningJob _job) => {
+				cameNow.add(1);
+				turn.run();
+				ofQueue.keep();
+			}));
+		}
+	}
+}
+
+/// Gives jobs to the queue of each round until it has closed.
+@send void giveToEach(Rounds all, Tally tally, Atomic<i64> closed) {
+	for (i64 round = 0; round < 100; round += 1) {
+		if (closed.get() <= round) { all.came[round].add(1); }
+		while (closed.get() <= round) { Turn(all.queues[round], tally, false).give(); }
+	}
+}
+
+/// Closes a queue in each round, up to a microsecond after a job has come: from two threads, which go on to the next queue then, or from
+/// one of `turns` jobs that go back after each run. Prints how many jobs and queues are left, how many jobs the groups still count as
+/// waiting, and how many times more jobs were given than the groups and the handles say.
+void closeWhileJobsCome(i64 rounds, i64 turns, bool fromThreads) {
 	Tally tally = Tally();
 	i64 waiting = 0;
 	i64 counted = 0;
-	for (i64 round = 0; round < rounds; round += 1) {
-		JobGroup group = JobGroup();
-		Ends ofQueue = tally.make();
-		JobQueue<Turn> queue = JobQueue<Turn>(group, 64, (Turn turn, RunningJob _job) => {
-			turn.run();
-			ofQueue.keep();
-		});
-		for (i64 i = 0; i < turns; i += 1) { Turn(queue, tally, true).give(); }
-		Atomic<i64> begun = Atomic<i64>(0);
-		Vector<VoidTask> outside = [];
-		for (i64 i = 0; i < threads; i += 1) {
-			outside.push(spawn(() => {
-				begun.add(1);
-				for (i64 job = 0; job < 200; job += 1) { Turn(queue, tally, false).give(); }
-			}));
+	for (i64 done = 0; done < rounds; done += 100) {
+		Rounds all = Rounds(tally);
+		Atomic<i64> closed = Atomic<i64>(fromThreads ? 0 : 100);
+		VoidTask first = spawn(() => giveToEach(all, tally, closed));
+		VoidTask second = spawn(() => giveToEach(all, tally, closed));
+		for (i64 round = 0; round < 100; round += 1) {
+			for (i64 i = 0; i < turns; i += 1) { Turn(all.queues[round], tally, true).give(); }
+			while (all.came[round].get() == 0) {}
+			// Another moment in each round.
+			i64 until = Clock.monotonicNanos() + (done + round) * 37 % 1000;
+			while (Clock.monotonicNanos() < until) {}
+			all.queues[round].close();
+			closed.add(1);
 		}
-		while (begun.get() < threads) {}
-		// Another moment in each round.
-		i64 until = Clock.monotonicNanos() + round % 50 * 1000;
-		while (Clock.monotonicNanos() < until) {}
-		queue.close();
-		for each in outside { each.join(); }
-		waiting += group.waitingCount;
-		counted += group.doneCount + group.droppedCount;
+		first.join();
+		second.join();
+		for group in all.groups {
+			waiting += group.waitingCount;
+			counted += group.doneCount + group.droppedCount;
+		}
 	}
 	for (i64 wait = 0; wait < 500 && tally.ended.get() < tally.made.get(); wait += 1) { Clock.sleepMillis(10); }
 	Console.print(f"{tally.made.get() - tally.ended.get()} {waiting} {tally.given.get() - counted - tally.refused.get()}");
@@ -343,11 +368,11 @@ class Jobs(Programs):
 
     def test_no_job_stays_in_a_queue_that_closes_while_it_comes(self):
         """From a job of the queue, and from threads outside."""
-        self.prints(["0 0 0", "0 0 0"], "closeWhileJobsCome(3000, 8, 0);", "closeWhileJobsCome(3000, 0, 2);", before=CLOSING)
+        self.prints(["0 0 0", "0 0 0"], "closeWhileJobsCome(500, 8, false);", "closeWhileJobsCome(500, 0, true);", before=CLOSING)
 
     def test_the_thread_sanitizer_finds_nothing_while_queues_close(self):
         with tempfile.TemporaryDirectory() as folder, thread_sanitizer(self, Path(folder)):
-            workspace = self.program(("closeWhileJobsCome(500, 8, 2);",), CLOSING, "Gallery", {})
+            workspace = self.program(("closeWhileJobsCome(500, 8, true);",), CLOSING, "Gallery", {})
             workspace.store = Path(folder) / "store"
             result = workspace.build()
             self.assertEqual(result.diagnostics, [])

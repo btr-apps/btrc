@@ -1,0 +1,20 @@
+//! Small integer helpers.
+
+/// The square of a number. Overflow wraps.
+public i32 square(i32 x) {
+	return x * x;
+}
+
+/// 1 + 4 + 9 + ... + n * n.
+public i32 sumOfSquares(i32 n) {
+	i32 total = 0;
+	for (i32 i = 1; i <= n; i += 1) {
+		total += square(i);
+	}
+	return total;
+}
+
+public T broken<T : integer>(T a) {
+	i32 b = a; // 10: error E0103: expected i32, found T
+	return b;
+}

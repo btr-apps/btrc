@@ -1,0 +1,16 @@
+//! Moved from test_enums.Enums.
+
+const i64 LIMIT = 10;
+
+enum Quality { Draft, Full }
+
+enum Other { One, Two }
+
+enum Edit { Trim(f64 start, f64 end), Reverse }
+
+void switchErrors6() {
+	switch (Quality.Draft) {
+		default: // 3: error E0135: this 'default' has no code, and doesn't go on into the next one: list its value with the next one's, or write 'break'
+		case Quality.Full: Console.print(i64(3));
+	}
+}
