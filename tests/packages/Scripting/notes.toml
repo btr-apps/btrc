@@ -1,24 +1,5 @@
-# What a person says about the tests of this package that were written by hand, by the names of their Python forms.
+# What a person says about the tests of this package, by the names of their Python forms.
 
-[written]
-"test_codes.TestCodes.test_every_keyword_of_the_scripting_language_is_read_as_one" = ["Scripting aKeywordIsNoName"]
-"test_scripting_limits.ScriptLimits.test_an_integer_that_is_too_large_is_an_error" = ["Scripting anIntegerThatIsTooLargeIsAnError", "Scripting theLargestAndTheLeastIntegerAreFine"]
-"test_scripting_limits.ScriptLimits.test_the_memory_limit_is_for_what_is_in_use" = ["Scripting whatACallHasUsedIsGivenBack", "Scripting whatStaysInUseHasItsLimit", "Scripting aPieceOfATextCountsAsAllOfIt", "Scripting aScriptThatStoppedAtTheLimitGoesOn", "Scripting whatTheHostGives", "Scripting aListThatHoldsItselfIsFreed"]
-"test_scripting_memory.ScriptMemory.test_a_script_gives_the_same_while_a_search_is_under_way" = ["Scripting aScriptGivesTheSameWhileASearchIsUnderWay"]
-"test_scripting_memory.ScriptMemory.test_a_script_gives_the_same_with_any_limit_or_stops_at_it" = ["Scripting aScriptGivesTheSameWithAnyLimitOrStopsAtIt"]
-"test_scripting_memory.ScriptMemory.test_the_search_takes_time_in_proportion_to_what_the_script_allocates" = ["Scripting theSearchTakesTimeInProportionToWhatTheScriptAllocates"]
-"test_scripting_memory.ScriptMemory.test_values_that_only_refer_to_each_other_are_freed" = ["Scripting valuesThatOnlyReferToEachOtherAreFreed"]
-"test_scripting_random.RandomScripts.test_scripts_stop_where_they_should" = ["Scripting scriptsStopWhereTheyShould"]
-"test_scripting_values.ScriptValues.test_a_script_value_can_change_once_its_reader_has_joined" = ["Scripting aValueCanChangeOnceItsReaderHasJoined", "ScriptingErrors aValueThatAThreadReads", "ScriptingErrors aListThatAThreadReads", "ScriptingErrors aMapThatAThreadReads"]
-"test_scripting_values.ScriptValues.test_the_host_lets_go_of_a_list_at_any_time" = ["Scripting theHostLetsGoOfAListThatTheScriptReads", "Scripting aSearchFreesAListInAListOfTheHost", "Scripting aListLastsLongerThanItsEngine"]
-"test_scripting_work.ScriptErrorLines.test_the_error_of_a_limit_has_the_line_of_the_script" = ["Scripting theErrorOfALimitHasTheLineOfTheScript"]
-"test_scripting_work.ScriptWork.test_a_step_that_goes_through_a_list_or_a_script_counts_its_length" = ["Scripting aStepThatGoesThroughAListOrAScriptCountsItsLength"]
-"test_scripting_work.ScriptWork.test_a_step_that_goes_through_a_text_counts_its_length" = ["Scripting aStepThatGoesThroughATextCountsItsLength"]
-"test_scripting_work.ScriptWork.test_the_compiler_counts_the_length_of_the_names_it_compares" = ["Scripting theCompilerCountsTheLengthOfTheNamesItCompares"]
-"test_scripting_work.ScriptWork.test_the_compiler_counts_tokens_that_make_no_instruction" = ["Scripting theCompilerCountsTokensThatMakeNoInstruction"]
-"test_scripting_work.ScriptWork.test_the_length_of_a_name_costs_nothing_when_the_script_runs" = ["Scripting theLengthOfANameCostsNothingWhenTheScriptRuns"]
-"test_text_bytes.SystemText.test_a_script_error_shows_the_whole_character" = ["Scripting anErrorShowsTheWholeCharacter"]
-
-# These check a tool, the build or the emitted C, not the library.
+# Tests whose Python form stays.
 [stays]
 "test_scripting_memory.ScriptMemory.test_a_clock_may_change_a_list_or_call_the_engine_during_a_search" = "a btrc test fails on an engine that is never freed, and this one is not: a map of the host that refers to itself keeps it"
