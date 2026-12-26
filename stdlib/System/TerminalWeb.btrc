@@ -1,19 +1,44 @@
-//! The standard streams on the web, where a program has none. `Console` prints there without them.
+//! The standard streams on the web. A page writes what a program prints to the browser's console, a line at a time, and has no input.
+
+import Library.Core.Text.ConsoleOutput;
+import Library.Interop.Web.RawFiles;
+
+const i32 STDIN = 0;
+const i32 STDOUT = 1;
+const i32 STDERR = 2;
 
 @inline @realtime bool platformTerminalIsTTY(i32 fd) {
 	return false;
 }
 
+/// Writes a part of `data`, which has at least one byte, and returns how many.
+i64 writeStream(i32 fd, const MemoryRange<u8> data) {
+	ConsoleOutput.flush();
+	i64 wrote = write(fd, data);
+	if (wrote <= 0) {
+		throw PlatformError("write", kind = ErrorKind.Other, detail = "a standard stream took no bytes");
+	}
+	return wrote;
+}
+
+void writeWhole(i32 fd, string text) {
+	MemoryRange<u8> bytes = text.toBytes();
+	i64 done = 0;
+	while (done < bytes.length) {
+		done += writeStream(fd, bytes.sliceFrom(done));
+	}
+}
+
 void platformStdioWriteStdout(string text) {
-	throw PlatformError("Stdio.writeStdout", kind = ErrorKind.Unsupported, detail = "raw stdout descriptor I/O is not supported on WebAssembly");
+	writeWhole(STDOUT, text);
 }
 
 void platformStdioWriteStderr(string text) {
-	throw PlatformError("Stdio.writeStderr", kind = ErrorKind.Unsupported, detail = "raw stderr descriptor I/O is not supported on WebAssembly");
+	writeWhole(STDERR, text);
 }
 
 i64 platformStdioWrite(const MemoryRange<u8> data) {
-	throw PlatformError("StdioStream.write", kind = ErrorKind.Unsupported, detail = "raw stdout descriptor I/O is not supported on WebAssembly");
+	return writeStream(STDOUT, data);
 }
 
 @inline i64 platformStdinRoom(i64 wanted) {
@@ -21,5 +46,6 @@ i64 platformStdioWrite(const MemoryRange<u8> data) {
 }
 
 i64 platformStdioRead(MemoryRange<u8> buffer) {
-	throw PlatformError("Stdio.readStdin", kind = ErrorKind.Unsupported, detail = "raw stdin descriptor I/O is not supported on WebAssembly");
+	ConsoleOutput.flush();
+	return read(STDIN, buffer);
 }
