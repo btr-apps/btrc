@@ -247,7 +247,7 @@ public class Redmond extends DrawnTheme {
 	}
 
 	/// Two lines, so that one of them can be seen on every ground. They go 3 points beyond the frame. A field has none.
-	public override Look focus(Part part) {
+	public override Look focusFrame(Part part) {
 		Look look = Look.bare(self.paint(part, TEXT)).round(Corners.all(CONTROL));
 		if (!part.isFocused || part.around == Piece.Field || part.around == Piece.SearchField) {
 			return look;

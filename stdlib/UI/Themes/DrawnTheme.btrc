@@ -143,7 +143,7 @@ public class DrawnTheme extends Theme {
 			case Piece.Badge:
 				return self.badge(part);
 			case Piece.Focus:
-				return self.focus(part);
+				return self.focusFrame(part);
 		}
 	}
 
@@ -223,7 +223,7 @@ public class DrawnTheme extends Theme {
 
 	/// The frame over a control that a person has reached with the keyboard. `part.around` says which control, and `room` how much larger the
 	/// frame is: `padding` at the sides and `across` above and below. Nothing by default, for a theme whose controls have rings.
-	public Look focus(Part part) {
+	public Look focusFrame(Part part) {
 		return Look.bare(self.words(part));
 	}
 
