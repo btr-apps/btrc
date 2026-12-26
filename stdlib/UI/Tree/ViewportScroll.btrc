@@ -37,6 +37,15 @@ f64 scrolledTo(f64 from, f64 delta, f64 content, f64 shown) {
 	return ((toX - fromX) * zoom, (toY - fromY) * zoom);
 }
 
+/// Whether the content of the viewport `node` is longer than its room, so that a scroll shows more of it.
+bool canScroll(ControlHost host, Handle<View> node) {
+	ViewportMode mode = host.tree.viewportModeOf(node);
+	Rect shown = host.layout.frame.rectOf(host.tree, node) || Rect();
+	f64 zoom = host.tree.viewportZoomOf(node);
+	bool isWider = mode != ViewportMode.Fixed && mode != ViewportMode.ScrollY && host.tree.viewportContentWidthOf(node) * zoom > shown.width + 0.5;
+	return isWider || mode != ViewportMode.Fixed && mode != ViewportMode.ScrollX && host.tree.viewportContentHeightOf(node) * zoom > shown.height + 0.5;
+}
+
 /// How far a content has to be scrolled at least, so that what is from `start` on `length` long is seen between `from` and `end`. If it
 /// is longer than that, as much of it is seen as there is room for. What is wholly in view already doesn't move.
 f64 stepInto(f64 start, f64 length, f64 from, f64 end) {

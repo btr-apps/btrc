@@ -71,8 +71,8 @@ public const u64 ALL_PROPS = ~u64(0);
 const u64 SIZING_BITS = PROP_BIT_TEXT | PROP_BIT_TITLE | PROP_BIT_FONT | PROP_BIT_OPTIONS | PROP_BIT_ICON;
 
 /// Irreducible retained UI tree controls (containers and leaves). `Form`, `Section` and `Row` are the parts of `UI.form`, as `FormLook`
-/// says.
-public enum ControlKind : u8 { Window = 0, Viewport = 1, Grid = 2, Surface = 3, Toolbar = 4, Popover = 5, Dialog = 6, Label = 7, Button = 8, TextField = 9, SearchField = 10, Slider = 11, Switch = 12, Picker = 13, SegmentedControl = 14, ProgressIndicator = 15, LevelIndicator = 16, Image = 17, Canvas = 18, WebView = 19, Form = 20, Section = 21, Row = 22 }
+/// says. A `Disclosure` is the small button that opens and closes what is in a row of a tree, and `isChecked` says whether that's open.
+public enum ControlKind : u8 { Window = 0, Viewport = 1, Grid = 2, Surface = 3, Toolbar = 4, Popover = 5, Dialog = 6, Label = 7, Button = 8, TextField = 9, SearchField = 10, Slider = 11, Switch = 12, Picker = 13, SegmentedControl = 14, ProgressIndicator = 15, LevelIndicator = 16, Image = 17, Canvas = 18, WebView = 19, Form = 20, Section = 21, Row = 22, Disclosure = 23 }
 
 /// Human-readable name of `backend`.
 @noThrow public string uiBackendLabel(UIBackendKind backend) {
@@ -117,7 +117,7 @@ public enum ControlKind : u8 { Window = 0, Viewport = 1, Grid = 2, Surface = 3, 
 			return "alertdialog";
 		case ControlKind.Label:
 			return "text";
-		case ControlKind.Button:
+		case ControlKind.Button, ControlKind.Disclosure:
 			return "button";
 		case ControlKind.TextField:
 			return "textbox";
@@ -161,7 +161,7 @@ struct ControlTraits {
 			return ControlTraits(false, false, true);
 		case ControlKind.Viewport:
 			return ControlTraits(true, true, true);
-		case ControlKind.Button, ControlKind.TextField, ControlKind.SearchField, ControlKind.Slider, ControlKind.Switch, ControlKind.Picker, ControlKind.SegmentedControl, ControlKind.Canvas, ControlKind.WebView:
+		case ControlKind.Button, ControlKind.TextField, ControlKind.SearchField, ControlKind.Slider, ControlKind.Switch, ControlKind.Picker, ControlKind.SegmentedControl, ControlKind.Canvas, ControlKind.WebView, ControlKind.Disclosure:
 			return ControlTraits(true, true, false);
 		case ControlKind.Label, ControlKind.ProgressIndicator, ControlKind.LevelIndicator, ControlKind.Image:
 			return ControlTraits(false, false, false);
@@ -242,5 +242,7 @@ struct ControlTraits {
 			return "Section";
 		case ControlKind.Row:
 			return "Row";
+		case ControlKind.Disclosure:
+			return "Disclosure";
 	}
 }

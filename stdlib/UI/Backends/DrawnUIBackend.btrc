@@ -10,7 +10,7 @@ import Library.UI.BitmapFont;
 import Library.UI.Backends.UIBackend;
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
-import Library.UI.Layout.{FormLook, LayoutEngine, LayoutFrame, TextMeasurer};
+import Library.UI.Layout.{FormLook, LayoutEngine, LayoutFrame, TextMeasurer, ViewLook};
 import Library.UI.MaterialCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.ThemeCatalog;
@@ -78,6 +78,7 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 	}
 
 	public FormLook formLook { get => desktopFormLook(); }
+	public ViewLook viewLook { get => ViewLook(); }
 
 	@inline @noThrow public void bindScene(ViewTree tree, LayoutEngine layout) {
 		self.boundTree = tree;
@@ -197,6 +198,8 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 				lbl = tree.textOf(handle);
 			}
 			painter.text(lbl, x + inset, y + Math.max(2.0, (h - f64(BITMAP_FONT_HEIGHT)) * 0.5), w - 2.0 * inset, btnInk, op);
+		} else if (kind == ControlKind.Disclosure) {
+			painter.text(tree.isChecked(handle) ? "v" : ">", x + Math.max(0.0, (w - f64(BITMAP_FONT_WIDTH)) * 0.5), y + Math.max(0.0, (h - f64(BITMAP_FONT_HEIGHT)) * 0.5), w, customFg || themeColor(self.themeMode, Ink.TextSecondary), op);
 		} else if (kind == ControlKind.Switch) {
 			bool on = tree.isChecked(handle);
 			Color track = on ? acc : elev;
@@ -288,6 +291,7 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 		if (tree != null && layout != null) {
 			LayoutFrame frame = layout.frame;
 			NodeStorage nodes = tree.storage;
+			i64 marked = -1;
 			for (i64 i = 0; i < frame.visibleNodeCount; i += 1) {
 				i64 slot = frame.topoSlotAt(i);
 				Handle<View> node = tree.handleAtSlot(slot);
@@ -303,10 +307,17 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 					}
 					around = nodes.parentSlots[around];
 				}
+				if (tree.showsFocus(node) && (nodes.kinds[slot] == ControlKind.Viewport || nodes.kinds[slot] == ControlKind.Canvas)) {
+					marked = slot;
+				}
 				if (!painter.clip.isEmpty) {
 					Rect place = frame.rectAtSlot(slot);
 					self.renderNode(tree, node, place.x, place.y, place.width, place.height);
 				}
+			}
+			if (marked >= 0) {
+				painter.clip = PixelClip(0, 0, self.width, self.height);
+				painter.box(frame.rectAtSlot(marked), nodes.cornerRadii[marked], Color.transparent, self.colorOf(Ink.Accent), 2.0, 1.0);
 			}
 		}
 		painter.surface = self.idleSurface;

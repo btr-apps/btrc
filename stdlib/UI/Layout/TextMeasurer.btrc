@@ -52,6 +52,8 @@ public struct TextExtent {
 			return Size(140.0, 24.0);
 		case ControlKind.Switch:
 			return Size(44.0, 24.0);
+		case ControlKind.Disclosure:
+			return Size(16.0, 16.0);
 		case ControlKind.Picker, ControlKind.SegmentedControl:
 			f64 widest = 0.0;
 			i64 options = 0;
