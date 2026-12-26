@@ -19,8 +19,8 @@ class JobStack {
 		self.job = job;
 	}
 
-	/// Whether the calling job can suspend itself now: see `OWN_WAITS`.
-	@noThrow @realtime @send static bool canSuspend() {
+	/// Whether the calling job can suspend itself now: see `Runtime.canWait`. This isn't `@realtime`, since realtime code never can.
+	@noThrow @send static bool canSuspend() {
 		return !Thread.runBeside() && Thread.canWait();
 	}
 

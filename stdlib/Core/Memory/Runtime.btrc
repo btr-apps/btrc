@@ -42,6 +42,7 @@ public class Runtime {
 	/// can suspend them: Chrome 158, Firefox 161 and Safari 27.3 can, and Safari 26.4 can't. The handler of an event never can, such as the
 	/// one of a click, and neither can a function of a `MainQueue` in a program with a window. Whatever would have to wait and can't
 	/// throws `ErrorKind.Unsupported`.
+	/// Ask this in ordinary code: inside a `@realtime` function the answer there is no, whoever has called it.
 	///
 	/// The page goes on during such a wait. So what follows it sees what the handlers of events have changed meanwhile, as after
 	/// `MainThread.waitForValues`.

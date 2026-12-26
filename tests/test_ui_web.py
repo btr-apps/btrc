@@ -245,7 +245,7 @@ void main() {
 
 # Jobs that take long, while the page shows pictures and hears of clicks.
 LONG_WORK = """import Library.Commands.Commands;
-import Library.Core.Concurrency.{JobQueue, Parallel, Thread};
+import Library.Core.Concurrency.{JobQueue, MainQueue, MainReceivers, Mutex, Parallel, Thread};
 import Library.Core.Time.Clock;
 import Library.UI.View.{UI, Window};
 
@@ -272,8 +272,43 @@ class Ends {
 	}
 }
 
+/// Hears what the jobs ask, also after `main` has returned, which it does in a page once the window is open.
+class Questions implements IKeptByProgram {
+	const MainQueue<string> queue;
+	Questions(Function<void(string)> take) { self.queue = MainQueue<string>(take); }
+}
+
+/// Works for so many milliseconds and never gives way.
+@send void workOn(i64 millis) {
+	i64 end = Clock.monotonicNanos() + millis * 1000000;
+	while (Clock.monotonicNanos() < end) {}
+}
+
 void main() {
 	JobGroup group = JobGroup(8, 2);
+	Mutex<string> answer = Mutex<string>("");
+	CondVar answered = CondVar();
+	Questions questions = Questions((question) => {
+		Console.print(f"main hears {question}");
+		answer.lock().value = "yes";
+		answered.wakeAll();
+	});
+	MainThread.keep(questions);
+	const MainSender<string> toMain = questions.queue.sender;
+	JobQueue<string> pair = JobQueue<string>(group, 8, (string name, RunningJob running) => {
+		Ends owner = Ends(name);
+		Console.print(f"{name} begins");
+		if (name == "stubborn") {
+			workOn(300);
+		} else {
+			toMain.send("a question");
+			MutexGuard<string> guard = answer.lock();
+			while (guard.value == "") { answered.wait(guard); }
+			guard.unlock();
+			work(500, false);
+		}
+		Console.print(f"{name} is done");
+	});
 	JobQueue<string> jobs = JobQueue<string>(group, 8, (string name, RunningJob running) => {
 		Ends owner = Ends(name);
 		Console.print(f"{name} begins");
@@ -288,6 +323,10 @@ void main() {
 			UI.button(commands.action("bad", "Bad", () => { jobs.add("bad", JobPriority.Background); })),
 			UI.button(commands.action("visible", "Visible", () => { jobs.add("visible", JobPriority.Visible); })),
 			UI.button(commands.action("short", "Short", () => { jobs.add("short", JobPriority.Critical); })),
+			UI.button(commands.action("pair", "Pair", () => {
+				pair.add("asker", JobPriority.Visible);
+				pair.add("stubborn", JobPriority.Background);
+			})),
 			UI.button(commands.action("unwanted", "Unwanted", () => { jobs.add("unwanted", JobPriority.Background, 0, 1); })),
 			UI.button(commands.action("stop", "Stop", () => { group.startGeneration(1); })),
 			UI.button(commands.action("count", "Count", () => { Console.print(f"done {group.doneCount}, failed {group.failedCount}, dropped {group.droppedCount}"); })),
@@ -718,6 +757,19 @@ class UIWebTest(WindowTest):
                     print(f"{name}, {can_suspend}: {seen} pictures, the longest wait {browser.ask('Math.max(...pictures)'):.0f} ms", file=sys.stderr)
                     if can_suspend:
                         self.assertGreater(seen, 15)
+        self.assertEqual(browser.errors, [])
+
+    def test_a_job_that_waits_for_the_main_thread_goes_on_after_one_that_never_gives_way(self):
+        """It has kept its seat, so it still gives way itself. And the length of the other one doesn't keep later jobs from their turn."""
+        browser = self.open(self.program("Work", LONG_WORK, "Library.Commands", "Library.UI"), script=PICTURES)
+        browser.wait_for("document.querySelectorAll('#n0 button').length > 0", 120)
+        self.press(browser, "Pair")
+        self.assertEqual(self.lines_with(browser, 5), ["asker begins", "stubborn begins", "stubborn is done", "stubborn ends", "main hears a question"], browser.told())
+        browser.ask("pictures.length = 0")
+        self.assertEqual(self.lines_with(browser, 2), ["asker is done", "asker ends"], browser.told())
+        self.assertGreater(browser.ask("pictures.length"), 5)
+        self.press(browser, "Short")
+        self.assertEqual(self.lines_with(browser, 3), ["short begins", "short is done", "short ends"], browser.told())
         self.assertEqual(browser.errors, [])
 
     def test_urgent_jobs_begin_while_long_ones_wait_and_a_job_ends_in_the_middle(self):
