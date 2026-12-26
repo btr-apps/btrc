@@ -102,13 +102,13 @@ def words(conv: Convention) -> str:
     return "".join([*first, *(f"#undef {name}\n#define {name} {word}\n" for name, word in shown.items())])
 
 
-def rows(path: str) -> list[str]:
+def rows(path: str) -> dict[str, str]:
     """What `btrc-build bind` wrote: a library's declarations, one for each name."""
     try:
-        found = [*map(str, tomllib.loads(Path(path).read_text()).values())]
+        found = {name: str(row) for name, row in tomllib.loads(Path(path).read_text()).items()}
     except ValueError as err:
         raise BindingError(f"{Path(path).name}: {err}") from None
-    if any(FORBIDDEN_DECL.search(line) for line in found):
+    if any(map(FORBIDDEN_DECL.search, found.values())):
         raise BindingError(f"{Path(path).name}: forbidden preprocessor directive in declarations")
     return found
 
@@ -118,9 +118,12 @@ def includes(conv: Convention, files: list[tuple[str, bool, str]]) -> str:
     has declarations, and stands there itself: the first line of it is a comment."""
     text = ""
     for line, (name, is_sdk, path) in enumerate(files, 1):
-        text += "\n".join([f'#line 2 "{check_lit(name, "file")}"', *rows(path), f'#line {line + 1} "{MANIFEST}"', ""]
-                          ) if path else conv.syntax["include_system" if is_sdk else "include_own"][0].format(
-            name=check_lit(name, "header", "<>" if is_sdk else "")) + "\n"
+        if path:
+            text += "\n".join([f'#line 2 "{check_lit(name, "file")}"', *rows(path).values(),
+                               f'#line {line + 1} "{MANIFEST}"\n'])
+        else:
+            text += conv.syntax["include_system" if is_sdk else "include_own"][0].format(
+                name=check_lit(name, "header", "<>" if is_sdk else "")) + "\n"
     return text
 
 
