@@ -200,7 +200,14 @@ class Firefox(Browser):
         self._perform({"type": "pointer", "id": by, "parameters": {"pointerType": by}, "actions": list(actions)})
 
     def click(self, x: float, y: float, button: str = "left", by: str = "mouse") -> None:
-        """Presses at this place with a mouse or a pen."""
+        """Presses at this place with a mouse or a pen. BiDi has no pen yet, so the window that nobody sees makes its events."""
+        if by == "pen":
+            self._inside(f"""const box = gBrowser.selectedBrowser.getBoundingClientRect();
+                for (const kind of ["mousemove", "mousedown", "mouseup"]) {{
+                    const isDown = Number(kind === "mousedown"), pen = {{ button: 0, clickCount: 1, buttons: isDown, inputSource: 2, pointerId: 3, pressure: isDown / 2 }};
+                    window.synthesizeMouseEvent(kind, box.x + {x}, box.y + {y}, pen, {{ isDOMEventSynthesized: false, isWidgetEventSynthesized: false }});
+                }}""")
+            return
         self._point(by, {"type": "pointerMove", "x": x, "y": y}, {"type": "pointerDown", "button": BUTTONS[button]}, {"type": "pointerUp", "button": BUTTONS[button]})
 
     def drag(self, x: float, y: float, to_x: float, to_y: float, steps: int = 8) -> None:

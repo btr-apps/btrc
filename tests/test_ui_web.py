@@ -363,7 +363,9 @@ class UIWebTest(WindowTest):
         browser.take_fingers()
         browser.touch(*((200, 500 - step * 20) for step in range(16)))
         browser.wait_for("document.querySelector('.scroll').scrollTop > 200")
-        browser.wait(1)
+        # The list rolls on, and a finger would only stop it then.
+        browser.wait_for("(async () => { const list = document.querySelector('.scroll'), place = list.scrollTop; await new Promise((done) => setTimeout(done, 300)); "
+                         "return list.scrollTop === place; })()")
         browser.touch((200, 300))
         self.says(browser, f"1 of {size} are selected")
         browser.key("End", number=35)
@@ -434,7 +436,9 @@ class UIWebTest(WindowTest):
         browser.prefer(prefers_color_scheme="dark", forced_colors="active")
         system = browser.ask("(() => { const probe = document.body.appendChild(document.createElement('i')); probe.style.color = 'Highlight'; "
                             "const color = getComputedStyle(probe).color; probe.remove(); return color; })()")
-        self.shows(browser, style("input[type=range]") + ".accentColor", system)
+        # Firefox says `auto` for its own.
+        accent = style("input[type=range]") + ".accentColor"
+        self.shows(browser, f"['auto', {system!r}].includes({accent})", True)
         browser.prefer(prefers_color_scheme="light")
         self.press(browser, "Other Look")
         self.shows(browser, f"{found('Title')}.fontFamily.includes('Warm')", False)
