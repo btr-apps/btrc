@@ -111,6 +111,8 @@ class Language(Spelling):
         self.pattern_prelude: list[tuple[str, ...]] = []  # for each pattern: the @prelude types it may need
         self.pattern_members: list[tuple[str, ...]] = []  # for each pattern: operator member names it may use
         self.pattern_named: set[int] = set()
+        self.asks: dict[int, tuple] = {}  # for a pattern that a parse has met: see interface.asked
+        self.field_asks: dict[int, tuple] = {}  # the same for fields.asked
         self.pattern_library: set[int] = set()  # patterns that can need a @prelude type where all values are numbers
         self.setters: dict[str, Feature] = {}  # @lvalue core feature name -> its @assignTarget feature
         self.operators: dict[str, Feature] = {}  # operator name (e.g. `operator +`) -> its @overload Feature
@@ -141,6 +143,7 @@ class Language(Spelling):
         self.type_kinds: frozenset[str] = frozenset()  # helper code kinds used only inside Type features
         self.forbid_labels: list[tuple[frozenset[str], str]] = []  # (forbids, label) sorted largest-first for spelling
         self.advice: list[tuple[frozenset[str], str]] = []  # (forbids, what code that needs one of these can do)
+        self.spellings: dict[tuple[str, bool], str] = {}  # what `spell` gave, with the `rules` of now
         self.rules: list[tuple[frozenset[str], str]] = []  # the same for those of the program, while a check names them
         self.weak_declare: Feature | None = None  # @weak feature declaring a weak variable
         self.weak_effects: tuple[str, ...] = ()  # @effect tags produced by creating or storing a @weak reference

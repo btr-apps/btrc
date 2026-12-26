@@ -22,7 +22,7 @@ by the language's @synthesized(temporary) feature, and the body reads that varia
 
 import collections
 
-from . import layout, types
+from . import layout, sharing, types
 from .flow_analysis import variable
 from .inference import Core
 from .lexer import END, LexError, lex
@@ -65,8 +65,11 @@ def prepare(language: Language) -> None:
                 raise LanguageError(f"{where}: in its body, {parser.furthest.message(tokens)}") from None
             feature.steps = prepare_steps(language, feature, tokens, parameters, parser.furthest, where)
         check_uses(language, feature, where)
-    for feature in shorthands:
-        feature.loops = loops(language, feature, set())
+    users = sharing.ways((each, feature) for feature in shorthands for overloads in used_in(language, feature)
+                         for each in overloads)
+    looping = {*sharing.reached([each for each in language.features if each.loops and each.body is None], users)}
+    for feature in shorthands:  # its body uses a core feature that has a loop, or another shorthand that does
+        feature.loops = feature in looping
     check_structural_cycles(language, [feature for feature in shorthands if feature.trees is not None])
 
 
@@ -201,15 +204,6 @@ def used_in(language: Language, feature: Feature) -> list[list[Feature]]:
     """The features that a shorthand's body can use: the overloads of each pattern in it."""
     return [language.grammar.patterns[node[1]] for tree in body_nodes(feature) for node in below(tree)
             if node[0] == NODE]
-
-
-def loops(language: Language, feature: Feature, seen: set[Feature]) -> bool:
-    """Whether a shorthand's body uses a core feature that has a loop, directly or through the bodies of the
-    shorthands it uses."""
-    seen.add(feature)
-    return any(each.loops if each.tree is None and each.steps is None
-               else each not in seen and loops(language, each, seen)
-               for overloads in used_in(language, feature) for each in overloads)
 
 
 def expand(checker: types.Checker, core: Core) -> Core:

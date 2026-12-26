@@ -86,6 +86,7 @@ class Feature:
         self.components: tuple[str, ...] = ()  # swizzle alphabets declared via @components("xyzw", ...)
         self.unwritten: list[int] = []  # its parameters that no program writes, which the type checker fills
         self.callee: int | None = None  # index of the written Function parameter this feature calls, if any
+        self.calls: tuple[int, ...] = ()  # its parameters that name a function which it calls
         self.categories: list[str] = []  # the categories of the type it declares, after the one its name requires: @is
         self.cast = self.table = self.exits = False  # @coercion(subtype), @synthesized(virtualTable), exits/terminates
         self.generated = self.logic = ""  # @synthesized role and @logic role
@@ -97,6 +98,7 @@ class Feature:
         self.trees: list[list] | None = None  # structural shorthand's 1+ trees, expanded at parse time
         self.literal_fields: frozenset[str] = frozenset()  # literal @declares Field names inside `trees`
         self.steps: list | None = None  # an expression shorthand's statement steps, when its body has statements
+        self.repeated: list[int] = []  # the parameters of a shorthand whose body uses their values more than once
         self.overloads: tuple[str, ...] = ()  # expression patterns this operator Function feature overloads
         self.overload_category: str | None = None  # added to the types that declare this operator themselves
         # Whether this @reducible is a derived @overload, which yields to direct ones, or one that is the last to try.
@@ -319,7 +321,8 @@ def read(path: Path, file: str) -> list:
 
 def canonical(data: bytes) -> bytes:
     """A btrd file's non-empty lines with comments stripped, preserving string literals."""
-    return b"\n".join(stripped for line in COMMENTS.sub(rb"\1", data).splitlines() if (stripped := line.strip()))
+    lines = (COMMENTS.sub(rb"\1", line) if b"//" in line else line for line in data.splitlines())
+    return b"\n".join(stripped for line in lines if (stripped := line.strip()))
 
 
 def qualifiers(type: str) -> tuple[frozenset[str], str]:
