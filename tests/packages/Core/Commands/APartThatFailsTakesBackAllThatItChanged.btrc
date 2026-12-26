@@ -1,0 +1,50 @@
+//! A command or transaction that runs inside another one and fails, while the other goes on.
+
+import Library.Commands.{Command, Commands, Field};
+import Library.Core.Data.JSON;
+import Library.Core.Reactive.StateList;
+import Library.Testing.{Expect, Test};
+
+/// The part takes back what it changed, also when the outer one had changed the same before, and goes on to change it.
+@test void aPartThatFailsTakesBackAllThatItChanged() {
+	Commands commands = Commands();
+	Text name = commands.text("name", "Name", "none");
+	StateList<string> list = commands.list(["none"]);
+	@ui Function<void(string)> write = (text) => {
+		name.value = text;
+		list.changeItem(list.keyAt(0), (_old) => text);
+		list.add(text);
+	};
+	@ui Function<string()> now = () => f"{name.value} {list.get(0)} {list.length}";
+	commands.register(Command("fails"), (_args) => {
+		write("inner");
+		write("inner twice");
+		throw StateError("no more");
+		return JSONValue.Null;
+	});
+	commands.transaction("Outer", () => {
+		write("outer");
+		Expect.throws(() => {
+			commands.transaction("Inner", () => {
+				write("inner");
+				throw StateError("stop");
+			});
+		}, "stop");
+		Expect.equal(now(), "outer outer 2");
+		Expect.throws(() => {
+			commands.execute("fails");
+		}, "no more");
+		Expect.equal(now(), "outer outer 2");
+		write("later");
+		commands.transaction("Works", () => {
+			write("works");
+		});
+		write("last");
+	});
+	Expect.equal(now(), "last last 5");
+	commands.undo();
+	Expect.equal(now(), "none none 1");
+	commands.redo();
+	Expect.equal(now(), "last last 5");
+	Expect.equal(commands.undoCount, 1);
+}

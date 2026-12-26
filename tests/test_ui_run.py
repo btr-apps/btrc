@@ -1,17 +1,5 @@
-"""An app that `UI.run` has started, in a real window: the display drives its pictures, and it rests when nothing changes.
-
-From the repository root:
-    nix develop -c env PYTHONPATH=engine/python:tests BTRC_GUI_BACKGROUND=1 python3 -B -m unittest tests/test_ui_run.py
-"""
-
-from __future__ import annotations
-
-import os
-import subprocess
-import unittest
-
-import test_stdlib_ui
-from native_macos import live_session
+"""An app that `UI.run` starts: the display drives its pictures, and it rests when nothing changes. test_gtk.py runs it on GTK, and macOS has
+it as `anAppShowsAPictureForEachRefreshAndRests` in tests/packages/UI."""
 
 APP = """import Library.Core.Concurrency.{MainQueue, Task};
 import Library.Core.Reactive.{State, StateList};
@@ -112,27 +100,3 @@ void main() {
 	Console.print("returned");
 }
 """
-
-
-class Run(test_stdlib_ui.UiProgram):
-    packages = (*test_stdlib_ui.UI_DEPS, "Library.Testing")
-
-    def lines(self, text: str) -> list[str]:
-        """Builds and runs a program. Its windows stay behind the others."""
-        folder, made = self._build_ui_prog(text)
-        self.addCleanup(folder.cleanup)
-        self.assertEqual(made.diagnostics, [])
-        done = subprocess.run([made.executable], capture_output=True, text=True, timeout=60,
-                              env={**os.environ, "BTRC_GUI_BACKGROUND": "1"})
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        return done.stdout.splitlines()
-
-    @live_session
-    def test_an_app_shows_a_picture_for_each_refresh_and_rests(self):
-        self.assertEqual(self.lines(APP), [
-            "rests: true, read 1 times", "read 2 times, in a new picture: true", "a picture for each refresh: true, allocations: 0",
-            "rests again: true", "ends", "returned"])
-
-
-if __name__ == "__main__":
-    unittest.main()
