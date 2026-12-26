@@ -52,9 +52,10 @@ from tests.devices import HOME, ROOT, Missing, Streams, Unsettled, alone, device
 
 PACKAGES = ["Core", "System", "Crypto", "Net", "Image", "Audio", "GPU", "Testing", "UI"]  # what the tests needn't build again
 LIMIT = 3600  # seconds for a class of tests
+STORE = Path(os.environ.get("BTRC_DEVICES_STORE") or HOME / "store")  # as `made` has it. In memory it's fast, and takes nothing of the disk
 ROOM = 200 << 20  # what the tests may add to the store on a Mac
 KEPT = 1800  # seconds for which what a build has written or used stays there all the same
-FREE = 82e9  # bytes of the disk that stay free
+FREE = 80e9  # bytes of the disk that stay free
 SPARE = 8e9  # bytes of the memory that stay free
 PATIENCE = 300  # seconds that a program may take at least: a test's own limit is for this computer when it does nothing else
 UNSETTLED = 75  # the exit status of a program that the device didn't get to run
@@ -605,7 +606,7 @@ def main(words: list[str]) -> int:
     if words[0] == "store":
         replace_build(words[1])
         import shared_store
-        shared_store.fill(HOME / "store", PACKAGES, os.cpu_count() or 1)
+        shared_store.fill(STORE, PACKAGES, os.cpu_count() or 1)
         return 0
     if words[0] == "tests":
         replace_build(words[1])
@@ -655,11 +656,11 @@ def main(words: list[str]) -> int:
     again = [sys.executable, "-B", "-m", "tests.devices.suite"]
     if child([*again, "store", name], cwd=ROOT, stdout=sys.stderr).wait():
         return 1
-    os.environ["BTRC_SHARED_STORE"] = str(HOME / "store")
+    os.environ["BTRC_SHARED_STORE"] = str(STORE)
 
     from btrc.store import Store
     small = sys.platform == "darwin"  # the Mac's disk. On a PC the store has so many files that a look at each takes minutes
-    whole = Store(HOME / "store")
+    whole = Store(STORE)
     ours = {file for file in whole.root.rglob("*") if file.is_file()} if small else set()
 
     gate, starting, running = threading.Lock(), threading.Lock(), set()

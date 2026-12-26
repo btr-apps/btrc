@@ -1,0 +1,6 @@
+//! A class whose field never changes, for a question from another file.
+
+public class Shelf {
+	public const Vector<i64> rows = [1];
+	public Shelf() {}
+}
