@@ -1,6 +1,7 @@
 //! TextSetter: how wide and high a text is in a theme's font, and where each of its letters goes.
 
 import Library.Core.Concurrency.AtomicSlot;
+import Library.Core.IError;
 import Library.Core.Reactive.{Background, State};
 import Library.Fonts.{CaretLine, FontFace, FontFamily, FontFile, JoinedLetters, KeySigns};
 import Library.Fonts.System.SystemLetters;
@@ -174,21 +175,21 @@ public class TextSetter {
 		bool isAsked = false;
 		for face in self.faces {
 			FontFace? made = face.face;
-			bool isSame = face.axis == axis && face.cut == cut && face.font.source.file == source.file;
+			bool isSame = face.axis == axis && face.cut == cut && face.file == source.file;
 			if (isSame && made != null) {
 				return made;
 			}
 			isAsked = isAsked || isSame;
 			f64 distance = Math.abs(face.axis - axis) + Math.abs(face.cut - cut);
-			if (made != null && distance < least && family.has(face.font.source)) {
+			if (made != null && distance < least && family.has(face.source)) {
 				nearest = made;
 				least = distance;
 			}
 		}
 		if (!isAsked) {
-			LoadedFace made = LoadedFace(self.fontFor(source), axis, cut, self.changed);
+			LoadedFace made = LoadedFace(source, axis, cut, self.changed);
 			self.faces.push(made);
-			made.make();
+			self.fontFor(source).give(made);
 		}
 		return nearest;
 	}
@@ -224,7 +225,7 @@ public class TextSetter {
 				return true;
 			}
 			for face in self.faces {
-				if (face.face == null && face.error == "" && face.font.error == "") {
+				if (face.isWaiting) {
 					return true;
 				}
 			}
@@ -266,12 +267,20 @@ class OtherLetters implements ILetterSource {
 	}
 }
 
-/// A file of a font, and what has become of it.
+/// Ends work in the background whose result nobody needs any more, because the last window with these fonts has closed.
+void leave(Run? work) {
+	try {
+		work?.cancel();
+	} catch (IError ignored) {}
+}
+
+/// A file of a font, and what has become of it. The work that loads it doesn't keep it, so it goes when nobody else has it.
 class LoadedFont {
 	const FontSource source;
-	string error = "";
+	string error { get; private set; } = "";
 	private MemoryRange<u8>? bytes = null;
 	private Run? loading = null;
+	/// The faces that are made from it when it's there.
 	private const Vector<LoadedFace> waiting = [];
 
 	LoadedFont(FontSource source) {
@@ -281,60 +290,94 @@ class LoadedFont {
 	/// Reads it in the background, and then has the faces made that wait for it.
 	@ui void load() {
 		Run loading = App.file(self.source.file).load((bytes) => {
-			self.bytes = bytes;
-			for face in self.waiting {
-				face.make();
-			}
-			self.waiting.truncate(0);
+			@weak(self)?.take(bytes);
 		});
 		self.loading = loading;
-		loading.whenDone((ended) => { self.error = ended.error; });
+		loading.whenDone((ended) => {
+			@weak(self)?.finish(ended.error);
+		});
 	}
 
-	/// The whole file, for a thread that has it alone, or null if it isn't there yet. Then `face` is made when it comes.
-	@ui @exclusive MemoryRange<u8>? bytesFor(LoadedFace face) {
-		MemoryRange<u8>? bytes = self.bytes;
-		if (bytes == null) {
-			self.waiting.push(face);
-			return null;
+	@ui private void take(MemoryRange<u8> bytes) {
+		self.bytes = bytes;
+		for face in self.waiting {
+			face.make(bytes.clone());
 		}
-		return bytes.clone();
+		self.waiting.truncate(0);
+	}
+
+	private void finish(string error) {
+		self.error = error;
+		for face in self.waiting {
+			face.fail(error);
+		}
+		self.waiting.truncate(0);
+	}
+
+	/// Has `face` made, now or when the file is there. Each gets the whole file, for a thread that has it alone.
+	@ui void give(LoadedFace face) {
+		MemoryRange<u8>? bytes = self.bytes;
+		if (bytes != null) {
+			face.make(bytes.clone());
+		} else if (self.error != "") {
+			face.fail(self.error);
+		} else {
+			self.waiting.push(face);
+		}
+	}
+
+	~LoadedFont() {
+		leave(self.loading);
 	}
 }
 
 /// A font at one weight and cut, and what has become of it.
 class LoadedFace {
-	const LoadedFont font;
+	const FontSource source;
 	const f64 axis;
 	const f64 cut;
-	FontFace? face = null;
-	string error = "";
+	FontFace? face { get; private set; } = null;
+	string error { get; private set; } = "";
 	private const State<i64> changed;
 	private Run? making = null;
 
-	LoadedFace(LoadedFont font, f64 axis, f64 cut, State<i64> changed) {
-		self.font = font;
+	LoadedFace(FontSource source, f64 axis, f64 cut, State<i64> changed) {
+		self.source = source;
 		self.axis = axis;
 		self.cut = cut;
 		self.changed = changed;
 	}
 
-	/// Makes it in the background, once its file is there.
-	@ui void make() {
-		MemoryRange<u8>? bytes = self.font.bytesFor(self);
-		if (bytes == null) {
-			return;
-		}
+	string file { get => self.source.file; }
+
+	bool isWaiting { get => self.face == null && self.error == ""; }
+
+	/// Makes it in the background from the bytes of its file.
+	@ui void make(@exclusive MemoryRange<u8> bytes) {
 		f64 axis = self.axis;
 		f64 cut = self.cut;
-		string name = self.font.source.file;
 		AtomicSlot<MemoryRange<u8>> handed = AtomicSlot<MemoryRange<u8>>(bytes);
 		Run making = Run.start<FontFace>(() => FontFile(handed.take()).face(axis, cut), (face) => {
-			self.face = face;
-			self.changed.value += 1;
+			@weak(self)?.take(face);
 		});
 		self.making = making;
-		making.whenDone((ended) => { self.error = ended.error == "" ? "" : f"{name}: {ended.error}"; });
+		making.whenDone((ended) => {
+			@weak(self)?.fail(ended.error);
+		});
+	}
+
+	@ui private void take(FontFace face) {
+		self.face = face;
+		self.changed.value += 1;
+	}
+
+	/// Keeps why there is no font, if `error` says so.
+	void fail(string error) {
+		self.error = error == "" ? "" : f"{self.file}: {error}";
+	}
+
+	~LoadedFace() {
+		leave(self.making);
 	}
 }
 

@@ -83,7 +83,19 @@ void mustBeReadable(DrawnTheme theme, Vector<Published> published = []) {
 }
 
 @test void dogpatchCanBeRead() {
-	mustBeReadable(Dogpatch());
+	mustBeReadable(Dogpatch(), [
+		Published(0xFFFFFFFF, 0xFA423EFF, 3.55, "white on the red of a button that deletes"),
+		Published(0x8F8F8FFF, 0xFFFFFFFF, 3.23, "the third gray of a placeholder and of a menu's keys, in the light"),
+		Published(0x8F8F8FFF, 0xF2F2F2FF, 2.88, "the third gray in a menu's row under the pointer, in the light"),
+		Published(0x8F8F8FFF, 0xFCFCFCFF, 3.15, "the third gray of a heading in a list, in the light"),
+		Published(0xAFAFAFFF, 0x454545FF, 4.37, "the third gray in a menu's row under the pointer, in the dark"),
+		Published(0xFF6764FF, 0x454545FF, 3.36, "the red words of a menu's row under the pointer, in the dark"),
+		Published(0x008635FF, 0xD7F2E2FF, 3.96, "a green badge, in the light"),
+		Published(0x339CFFFF, 0x2A3B4BFF, 4.02, "a blue badge on a popover, in the dark"),
+		Published(0x04B84CFF, 0x294434FF, 4.04, "a green badge on a popover, in the dark"),
+		Published(0xFB6A22FF, 0x51392EFF, 3.64, "an orange badge on a popover, in the dark"),
+		Published(0xFA423EFF, 0x3F2121FF, 4.07, "a red badge on a card, in the dark"),
+	]);
 }
 
 @test void sanJoseCanBeRead() {

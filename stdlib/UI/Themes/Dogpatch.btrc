@@ -44,6 +44,11 @@ const Tone SWITCH_HOVER = Tone(0xCDCDCDFF, 0x4F4F4FFF, 0x767676FF);
 const Tone DANGER = Tone(0xFA423EFF, 0xFA423EFF);
 const Tone DANGER_HOVER = Tone(0xE02E2AFF, 0xE02E2AFF);
 const Tone DANGER_TEXT = Tone(0xFA423EFF, 0xFF6764FF);
+/// A button that lies on a picture has a ground of its own, which is the same in the light and in the dark.
+const Tone ON_PICTURE = Tone(0x616161FF, 0x616161FF);
+const Tone ON_PICTURE_HOVER = Tone(0x6E6E6EFF, 0x6E6E6EFF);
+const Tone WHITE = Tone(0xFFFFFFFF, 0xFFFFFFFF);
+const Tone BLACK = Tone(0x0D0D0DFF, 0x0D0D0DFF);
 const Tone BOX_LINE = Tone(0xCDCDCDFF, 0x5D5D5DFF, 0xCDCDCDFF);
 const Tone BOX = Tone(0x181818FF, 0xEDEDEDFF, 0xFFFFFFFF);
 /// Words that stand for work, and the light that runs through them.
@@ -58,11 +63,20 @@ const Tone MENU_SOLID = Tone(0xFFFFFFFF, 0x303030FF);
 const Tone SHADE = Tone(0x0000004D, 0x00000080, 0x000000B3);
 const Tone TOOLTIP = Tone(0x0D0D0DFF, 0x303030FF);
 const Tone ON_TOOLTIP = Tone(0xFFFFFFFF, 0xEDEDEDFF);
-const Tone INFO_TEXT = Tone(0x0169CCFF, 0x339CFFFF);
+/// What an app writes in such a color, and the icon of a message. These are the steps of the maker's colors that a person can read on every ground.
 const Tone DONE_TEXT = Tone(0x00692AFF, 0x04B84CFF);
-const Tone DONE_SIGN = Tone(0x00A240FF, 0x04B84CFF);
-const Tone WARNING_TEXT = Tone(0x923B0FFF, 0xE25507FF, 0xFF8549FF);
+const Tone WARNING_TEXT = Tone(0x923B0FFF, 0xFB6A22FF, 0xFF8549FF);
 const Tone FAILED_TEXT = Tone(0x911E1BFF, 0xFF6764FF);
+const Tone FAILED_SIGN = Tone(0xBA2623FF, 0xFF6764FF);
+/// A badge, as the maker's own kit has it: words on a weak tint of their color.
+const Tone PLAIN_BADGE = Tone(0x0D0D0D14, 0xFFFFFF1F);
+const Tone INFO_BADGE = Tone(0x0285FF21, 0x0285FF21);
+const Tone INFO_WORDS = Tone(0x004F99FF, 0x339CFFFF);
+const Tone DONE_BADGE = Tone(0x04B84C26, 0x04B84C26);
+const Tone DONE_WORDS = Tone(0x008635FF, 0x04B84CFF);
+const Tone WARNING_BADGE = Tone(0xFB6A2229, 0xFB6A2229);
+const Tone FAILED_BADGE = Tone(0xFA423E29, 0xFA423E29);
+const Tone FAILED_WORDS = Tone(0xBA2623FF, 0xFA423EFF);
 
 /// What has no other number has this distance to what is around it.
 const f64 INSIDE = 10.0;
@@ -140,9 +154,9 @@ public class Dogpatch extends DrawnTheme {
 		self.color(Ink.Accent, Color.hex(MAIN.light), Color.hex(MAIN.dark));
 		self.color(Ink.AccentForeground, Color.hex(ON_MAIN.light), Color.hex(ON_MAIN.dark));
 		self.color(Ink.Border, Color.hex(LINE.light), Color.hex(LINE.dark));
-		self.color(Ink.Danger, Color.hex(DANGER.light), Color.hex(DANGER.dark));
+		self.color(Ink.Danger, Color.hex(FAILED_TEXT.light), Color.hex(FAILED_TEXT.dark));
 		self.color(Ink.Warning, Color.hex(WARNING_TEXT.light), Color.hex(WARNING_TEXT.dark));
-		self.color(Ink.Success, Color.hex(DONE_SIGN.light), Color.hex(DONE_SIGN.dark));
+		self.color(Ink.Success, Color.hex(DONE_TEXT.light), Color.hex(DONE_TEXT.dark));
 		self.color(Ink.Selection, Color.hex(SOFT.light), Color.hex(SOFT.dark));
 		self.corner(Corner.Small, 10.0);
 		self.corner(Corner.Medium, 12.0);
@@ -218,6 +232,9 @@ public class Dogpatch extends DrawnTheme {
 
 	public override Look button(Part part) {
 		bool isActive = part.isHovered || part.isOpen || part.isTarget;
+		if (part.place == Place.Picture && (part.role == Role.Plain || part.role == Role.Quiet)) {
+			return self.pressed(part.isOn ? self.pill(part, WHITE, BLACK) : self.pill(part, part.isPressed || isActive ? ON_PICTURE_HOVER : ON_PICTURE, WHITE), part);
+		}
 		Look look = Look();
 		switch (part.role) {
 			case Role.Main, Role.Send:
@@ -388,11 +405,11 @@ public class Dogpatch extends DrawnTheme {
 		Look look = self.plate(part, HIGHER, TEXT, 16.0).bordered(self.line(part, SUBTLE_LINE)).shadowed(self.messageDepth);
 		switch (part.meaning) {
 			case Meaning.Done:
-				look.icon = self.ink(part, DONE_SIGN);
+				look.icon = self.ink(part, DONE_WORDS);
 			case Meaning.Warning:
 				look.icon = self.ink(part, WARNING_TEXT);
 			case Meaning.Failed:
-				look.icon = self.ink(part, DANGER);
+				look.icon = self.ink(part, FAILED_SIGN);
 			case Meaning.None, Meaning.Info:
 				look.icon = self.ink(part, TEXT);
 		}
@@ -402,15 +419,15 @@ public class Dogpatch extends DrawnTheme {
 	public override Look badge(Part part) {
 		switch (part.meaning) {
 			case Meaning.None:
-				return self.plate(part, SOFT, SECONDARY, 4.0);
+				return self.soft(part, PLAIN_BADGE, TEXT);
 			case Meaning.Info:
-				return self.soft(part, SWITCH_ON, INFO_TEXT);
+				return self.soft(part, INFO_BADGE, INFO_WORDS);
 			case Meaning.Done:
-				return self.soft(part, Tone(0x04B84CFF, 0x04B84CFF), DONE_TEXT);
+				return self.soft(part, DONE_BADGE, DONE_WORDS);
 			case Meaning.Warning:
-				return self.soft(part, Tone(0xFB6A22FF, 0xFB6A22FF), WARNING_TEXT);
+				return self.soft(part, WARNING_BADGE, WARNING_TEXT);
 			case Meaning.Failed:
-				return self.soft(part, DANGER, FAILED_TEXT);
+				return self.soft(part, FAILED_BADGE, FAILED_WORDS);
 		}
 	}
 
@@ -511,9 +528,10 @@ public class Dogpatch extends DrawnTheme {
 		return self.plate(part, ground, text, part.height / 2.0);
 	}
 
-	/// A light ground of a strong color. With more contrast there is a line instead.
-	private Look soft(Part part, Tone ground, Tone text) {
-		return part.isHighContrast ? Look.bare(self.ink(part, text)).round(Corners.all(4.0)).bordered(self.line(part, text)) : Look.on(self.ink(part, ground).faded(0.15), self.ink(part, text), 4.0);
+	/// Words on a tint, through which a person sees what is behind it. On a picture the tint lies on the color of a card.
+	private Look soft(Part part, Tone tint, Tone words) {
+		Color ground = part.color(tint);
+		return Look.on(Paint.flat(part.place == Place.Picture ? ground.over(part.color(ELEVATED)) : ground), self.ink(part, words), 4.0);
 	}
 
 	/// One point, inside, so that it takes no room.

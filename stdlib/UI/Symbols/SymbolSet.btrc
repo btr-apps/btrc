@@ -59,7 +59,8 @@ class SymbolShapes implements IGlyphShapes {
 	public u32 number { get => self.id; }
 
 	private const u32 id = ShapeNumbers.next();
-	private const SymbolSet set;
+	/// The set keeps this, so this doesn't keep the set. Without it there is nothing to draw.
+	@weak private SymbolSet? set;
 	private const f64 cut;
 	/// How wide a pen's lines are, as part of the side.
 	private const f64 pen;
@@ -82,12 +83,16 @@ class SymbolShapes implements IGlyphShapes {
 		if (glyph <= 0 || glyph > i64(LAST_ICON)) {
 			return;
 		}
+		SymbolSet? set = self.set;
+		if (set == null) {
+			return;
+		}
 		IconKind icon = IconKind(u8(glyph));
-		Symbol symbol = self.set.symbolOf(icon, self.isFilled, self.cut);
+		Symbol symbol = set.symbolOf(icon, self.isFilled, self.cut);
 		f64 scale = 1.0 / symbol.side;
 		if (symbol.lines != "") {
 			space.line.read(symbol.lines, scale);
-			space.line.stroke(self.pen, self.set.ends, space.outline);
+			space.line.stroke(self.pen, set.ends, space.outline);
 		}
 		if (symbol.shape != "") {
 			space.line.read(symbol.shape, scale);
