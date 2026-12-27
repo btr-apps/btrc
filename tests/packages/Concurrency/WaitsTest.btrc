@@ -158,4 +158,5 @@ Console.print(total.lock().value);
                 Clock.sleepMillis(300);
             });
             Console.print(changed.wait(guard, 200000000));
+            holding.join();
 }
