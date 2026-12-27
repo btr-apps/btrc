@@ -1,4 +1,4 @@
-//! Moved from test_testing_checks.Overlay.
+//! Input that nobody takes, runs that do nothing, and apps with faults: each check is shown failing on them.
 
 import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;

@@ -1,0 +1,29 @@
+//! Constants with arrays, for a module beside this one.
+
+public enum Suit { HEARTS, SPADES }
+
+public struct Glyph {
+	public i32 code;
+	public f32 width;
+	public Suit suit;
+}
+
+public const i32[6] ZIGZAG = [0, 1, 8, 16, 9, 2];
+public const Glyph[2] GLYPHS = [Glyph(32, 0.25, Suit.SPADES), Glyph(65, 0.5, Suit.HEARTS)];
+public const Suit[2] SUITS = [Suit.SPADES, Suit.HEARTS];
+public const bool[2] FLAGS = [true, false];
+public const f32[2][3] TABLE = [[1, 2, 3], [4, 5, 6]];
+public const i64 SCALE = 3;
+public const i64[2] SCALED = [SCALE * 2, -SCALE];
+public const i64[2] SAME = SCALED;
+public const i64 LENGTH = ZIGZAG.length;
+public const string NAME = "kick";
+public const string COPY = NAME;
+
+public struct Row {
+	public string name = "";
+	public i32 code = 0;
+}
+
+public const Row[3] ROWS = [Row("a", 1), Row("b", 2), Row(NAME, 3)];
+public const Row ONE = Row("one", 7);

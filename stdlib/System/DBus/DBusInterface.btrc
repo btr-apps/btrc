@@ -1,0 +1,175 @@
+//! DBusInterface: what an object of this program offers to the others on D-Bus.
+
+import Library.System.DBus.DBusValue;
+
+/// The error that a method of D-Bus answers with, and that a call throws when it gets one as its answer.
+public class DBusError extends Error {
+	/// The name for programs, such as `org.freedesktop.DBus.Error.UnknownMethod`.
+	public const string name;
+
+	public DBusError(string name, string message) {
+		super(message);
+		if (!isInterfaceName(name)) {
+			throw InvalidArgumentError(f"'{name}' can't be the name of an error of D-Bus");
+		}
+		self.name = name;
+	}
+}
+
+/// A method that others can call. `run` gets a row of values of the types that `takes` names, and returns a row of those that `gives` names. The
+/// connection checks both. It calls `run` on its own thread, so `run` passes on what takes time, or what belongs to the main thread.
+public struct DBusMethod {
+	public const string name;
+	public const string takes;
+	public const string gives;
+	const @send Function<DBusValue(DBusValue)> run;
+
+	public DBusMethod(string name, string takes, string gives, @send Function<DBusValue(DBusValue)> run) {
+		checkTypes(takes);
+		checkTypes(gives);
+		self.name = name;
+		self.takes = takes;
+		self.gives = gives;
+		self.run = run;
+	}
+}
+
+/// A value that others can read, and set if there is a `set`. The connection calls both on any thread.
+public struct DBusProperty {
+	public const string name;
+	public const string type;
+	const @send Function<DBusValue()> get;
+	const @send Function<void(DBusValue)>? set;
+
+	public DBusProperty(string name, string type, @send Function<DBusValue()> get, @send Function<void(DBusValue)>? set = null) {
+		checkTypes(type);
+		self.name = name;
+		self.type = type;
+		self.get = get;
+		self.set = set;
+	}
+
+	/// Its value now, in a `Variant` as the messages have it.
+	DBusValue read() {
+		DBusValue value = self.get();
+		if (value.type != self.type) {
+			throw StateError(f"the property '{self.name}' has a value of type '{value.type}' and not '{self.type}'");
+		}
+		return DBusValue.variant(value);
+	}
+}
+
+/// News that the program tells everybody who wants to hear them.
+public struct DBusSignal {
+	public const string name;
+	public const string types;
+
+	public DBusSignal(string name, string types) {
+		checkTypes(types);
+		self.name = name;
+		self.types = types;
+	}
+}
+
+/// Methods, properties and signals that belong together, under a name such as `org.mpris.MediaPlayer2.Player`. It stays as it was made, so all
+/// threads can use it.
+public class DBusInterface {
+	private const string ownName;
+	private const Vector<DBusMethod> methods;
+	private const Vector<DBusProperty> properties;
+	private const Vector<DBusSignal> signals;
+
+	public DBusInterface(string name, @exclusive Vector<DBusMethod> methods = [], @exclusive Vector<DBusProperty> properties = [], @exclusive Vector<DBusSignal> signals = []) {
+		if (!isInterfaceName(name)) {
+			throw InvalidArgumentError(f"'{name}' can't be the name of an interface of D-Bus");
+		}
+		for each in methods {
+			checkMember(name, each.name);
+		}
+		for each in properties {
+			checkMember(name, each.name);
+		}
+		for each in signals {
+			checkMember(name, each.name);
+		}
+		self.ownName = name;
+		self.methods = methods;
+		self.properties = properties;
+		self.signals = signals;
+	}
+
+	@send public string name { get => self.ownName; }
+
+	@send DBusMethod? method(string name) {
+		for each in self.methods {
+			if (each.name == name) {
+				return each;
+			}
+		}
+		return null;
+	}
+
+	@send DBusProperty? property(string name) {
+		for each in self.properties {
+			if (each.name == name) {
+				return each;
+			}
+		}
+		return null;
+	}
+
+	@send @exclusive Vector<string> propertyNames() {
+		Vector<string> names = [];
+		for each in self.properties {
+			names.push(each.name);
+		}
+		return names;
+	}
+
+	@send DBusSignal? signal(string name) {
+		for each in self.signals {
+			if (each.name == name) {
+				return each;
+			}
+		}
+		return null;
+	}
+
+	/// Its description in the XML of `org.freedesktop.DBus.Introspectable`. No name and no type has a letter that XML would need changed.
+	@send string describe() {
+		StringBuilder xml = StringBuilder();
+		xml.append(f" <interface name=\"{self.ownName}\">\n");
+		for each in self.methods {
+			xml.append(f"  <method name=\"{each.name}\">\n");
+			describeArguments(xml, each.takes, " direction=\"in\"");
+			describeArguments(xml, each.gives, " direction=\"out\"");
+			xml.append("  </method>\n");
+		}
+		for each in self.properties {
+			string access = each.set == null ? "read" : "readwrite";
+			xml.append(f"  <property name=\"{each.name}\" type=\"{each.type}\" access=\"{access}\"/>\n");
+		}
+		for each in self.signals {
+			xml.append(f"  <signal name=\"{each.name}\">\n");
+			describeArguments(xml, each.types, "");
+			xml.append("  </signal>\n");
+		}
+		xml.append(" </interface>\n");
+		return xml.toString();
+	}
+}
+
+void checkMember(string interfaceName, string name) {
+	if (!isMemberName(name)) {
+		throw InvalidArgumentError(f"'{name}' can't be the name of a part of '{interfaceName}'");
+	}
+}
+
+void describeArguments(StringBuilder xml, string types, string direction) {
+	i64 at = 0;
+	while (at < types.length) {
+		i64 end = endOfType(types, at);
+		xml.append(f"   <arg type=\"{types.slice(at, end)}\"{direction}/>\n");
+		at = end;
+	}
+}

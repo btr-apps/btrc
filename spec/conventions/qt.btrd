@@ -86,5 +86,21 @@ syntax cxx_address;
 	"std::is_same_v<decltype(&QCoreApplication::postEvent), void (*)(QObject *, QEvent *, int)>",
 	"sizeof(QtSharedPointer::ExternalRefCountData) == 16", "std::is_same_v<decltype(&QObject::installEventFilter), void (QObject::*)(QObject *)>",
 	"QEvent::ParentChange == 21 && QEvent::UpdateRequest == 77 && QEvent::User == 1000",
-	"QMetaObject::InvokeMetaMethod == 0 && Qt::DirectConnection == 1")
+	"QMetaObject::InvokeMetaMethod == 0 && Qt::DirectConnection == 1",
+	"std::is_same_v<decltype(&QAccessible::queryAccessibleInterface), QAccessibleInterface *(*)(QObject *)>",
+	"QAccessible::AttributesInterface == 9 && int(QAccessible::Attribute::Custom) == 0 && sizeof(QAccessible::Attribute) == 4",
+	"sizeof(QList<QAccessible::Attribute>) == 24 && sizeof(QVariant) == 32 && sizeof(QMetaType) == 8",
+	"sizeof(QtPrivate::QMetaTypeInterface) == 112 && offsetof(QtPrivate::QMetaTypeInterface, name) == 24",
+	"offsetof(QtPrivate::QMetaTypeInterface, size) == 4 && offsetof(QtPrivate::QMetaTypeInterface, typeId) == 12",
+	"sizeof(QHashPrivate::Node<QString, QString>) == 48 && sizeof(QHashPrivate::Span<QHashPrivate::Node<QString, QString>>) == 144",
+	"[] { using D = QHashPrivate::Data<QHashPrivate::Node<QString, QString>>; return sizeof(D) == 40 && offsetof(D, numBuckets) == 16 && offsetof(D, spans) == 32; }()",
+	"[] { using S = QHashPrivate::Span<QHashPrivate::Node<QString, QString>>; return offsetof(S, offsets) == 0 && offsetof(S, entries) == 128; }()")
 syntax cxx_facts;
+
+// The headers for these beside the ones of a request, and the places of functions in the tables of their classes, which the support
+// package has as numbers.
+@syntax("QAccessible", "QHash", "QVariant")
+syntax cxx_fact_headers;
+@syntax("QObject::qt_metacall 2", "QObject::event 5", "QObject::eventFilter 6", "QAccessibleInterface::interface_cast 20",
+	"QAccessibleAttributesInterface::attributeKeys 2", "QAccessibleAttributesInterface::attributeValue 3")
+syntax cxx_fact_places;

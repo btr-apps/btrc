@@ -21,7 +21,7 @@ from unittest import mock
 from btrc.build import packed
 from btrc.store import Store, write
 from patience import connection_of
-from tests.devices import DEVICES, Missing, available, device, run_on, suite, windows
+from tests.devices import DEVICES, Missing, available, device, end_all_of, run_on, suite, windows
 from tests.devices.android import PHONES, Emulator
 
 HERE = Path(__file__).parent / "devices"
@@ -49,10 +49,11 @@ RUNNER = f"import sys, time; from tests.devices import suite; suite.child([sys.e
 SCRATCH = """import subprocess, sys, time
 from tests.devices import suite
 with suite.scratch() as folder:
-    (own := folder()).joinpath("big").write_text("text")
-    suite.RUNNING.add(suite.child([sys.executable, "-c", "import time; time.sleep(90)", own]).pid)
-    print(own, flush=True)
-    time.sleep(90)
+    with folder() as own:
+        own.joinpath("big").write_text("text")
+        suite.RUNNING.add(suite.child([sys.executable, "-c", "import time; time.sleep(90)", own]).pid)
+        print(own, flush=True)
+        time.sleep(90)
 """
 STORE = """import os, time, shared_store
 from concurrent.futures import ProcessPoolExecutor
@@ -84,7 +85,49 @@ unittest.main(argv=["kinds"], testRunner=unittest.TextTestRunner(resultclass=sui
 """
 
 
+# A round of four classes: one that ends before its second test, one that has moved, one with nothing for the phone, and one that waits.
+ROUND = """import json, sys
+from unittest import mock
+from tests.devices import suite
+ALL = {f"tests.test_a.{kind}": {f"tests.test_a.{kind}.test_{each}" for each in (1, 2)} for kind in ("Ends", "Moved", "Nothing", "Waits")}
+SAYS = {"store": "", "tests.test_a.Ends": "print('RESULT', json.dumps(['passed', 'tests.test_a.Ends.test_1', '']))",
+    "tests.test_a.Waits": sys.argv[1]}
+child = suite.child
+suite.child = lambda command, *words, **options: child([sys.executable, "-c", "import json, time; " + SAYS["store" if command[4] == "store" else command[-1]]], *words, **options)
+suite.device = lambda name: mock.Mock(missing=lambda: "")
+suite.started = suite.kept = lambda here: None
+suite.lacking = lambda: ""
+suite.classes = lambda names: ALL
+suite.packages = lambda: {"A": [each.removeprefix("tests.") for each in sorted(ALL["tests.test_a.Moved"])]}
+(suite.HOME / "logs/phone").mkdir(parents=True, exist_ok=True)
+(suite.HOME / "logs/phone/here.json").write_text(json.dumps({"tests.test_a.Nothing": suite.digest("tests.test_a.Nothing")}))
+raise SystemExit(suite.main(["phone", "1"]))
+"""
+
+
 class TestDevices(unittest.TestCase):
+    def test_a_round_names_every_test(self):
+        with tempfile.TemporaryDirectory() as home:
+            begin = lambda waits: subprocess.Popen([sys.executable, "-c", ROUND, waits], stdout=subprocess.PIPE, stderr=subprocess.PIPE,  # noqa: E731
+                                                   text=True, env={**os.environ, "BTRC_DEVICES_HOME": home, "TMPDIR": home})
+            rows = lambda text: {test.removeprefix("tests.test_a."): (how, why) for how, test, why in (  # noqa: E731
+                line.split("\t") for line in text.splitlines() if "\t" in line)}
+            wanted = {f"{kind}.test_{each}": line for kind, line in (("Moved", ("skipped", suite.MOVED)), ("Nothing", ("here", suite.AS_BEFORE)))
+                      for each in (1, 2)} | {"Ends.test_1": ("passed", ""), "Ends.test_2": ("not run", "its class ended before it")}
+            table = Path(home, "logs/phone/round.tsv")
+            with begin("print('RESULT', json.dumps(['skipped', 'setUpClass (tests.test_a.Waits)', 'no screen']))") as whole:
+                said, errors = whole.communicate(timeout=60)
+                self.assertEqual(rows(said), wanted | {"setUpClass (tests.test_a.Waits)": ("skipped", "no screen")} | {
+                    f"Waits.test_{each}": ("skipped", "setUpClass (tests.test_a.Waits) skipped: no screen") for each in (1, 2)}, errors)
+                self.assertEqual((whole.returncode, rows(table.read_text())), (1, rows(said)))
+                self.assertIn("1 passed, 2 here, 0 FAILED, 0 can't, 5 skipped, 0 unsettled, 1 not run", said)
+            with begin("time.sleep(90)") as stopped:
+                while "Ends.test_1" not in stopped.stdout.readline():
+                    self.assertIsNone(stopped.poll())
+                stopped.terminate()
+                stopped.communicate(timeout=60)
+            self.assertEqual(rows(table.read_text()), wanted | {f"Waits.test_{each}": ("not run", "the round was stopped before it") for each in (1, 2)})
+
     def test_what_a_device_had_no_time_for_is_unsettled(self):
         with tempfile.TemporaryDirectory() as folder:
             (started := Path(folder, "started")).touch()
@@ -161,6 +204,18 @@ class TestDevices(unittest.TestCase):
             with here.reaching({("tcp", 7)}):
                 self.assertEqual(asked(), ["forward", "cancel", "forward"])
 
+    def test_what_runs_from_a_folder_ends_and_nothing_else(self):
+        with tempfile.TemporaryDirectory() as room, contextlib.ExitStack() as opened:
+            (folder := Path(room, "1")).mkdir()
+            inside, beside, about = (opened.enter_context(subprocess.Popen(["sh", "-c", "sleep 90; :", str(word)]))
+                                     for word in (folder / "x", f"{folder}1/x", folder))
+            opened.callback(lambda: [each.kill() for each in (inside, beside, about)])
+            end_all_of(folder)
+            self.assertEqual((inside.wait(30), beside.poll(), about.poll()), (-signal.SIGKILL, None, None))
+        for each in ("", "/", "/tmp", "x/y/z", Path.home(), Path.home().parent):
+            with self.subTest(each), self.assertRaises(ValueError):
+                end_all_of(each)
+
     def test_a_runner_that_is_killed_leaves_nothing_behind(self):
         for name, script in (("a class of tests", RUNNER), ("a worker that fills the store", STORE)):
             with self.subTest(name), subprocess.Popen(
@@ -172,6 +227,15 @@ class TestDevices(unittest.TestCase):
                 while subprocess.run(["ps", "-p", number, "-o", "stat="], capture_output=True, text=True).stdout.strip(" \nZ"):
                     self.assertLess(time.monotonic(), end, f"{name} still runs")
                     time.sleep(0.05)
+
+    def test_a_runner_leaves_a_folder_whose_name_another_one_has_now(self):
+        with tempfile.TemporaryDirectory() as home, mock.patch.object(suite, "HOME", Path(home)), mock.patch.object(tempfile, "tempdir", home):
+            with suite.scratch() as folder:
+                with folder() as own:
+                    self.assertTrue(own.is_dir())
+                self.assertFalse(own.exists())
+                own.mkdir()
+            self.assertTrue(own.exists())
 
     def test_a_runner_that_is_stopped_leaves_no_files(self):
         with tempfile.TemporaryDirectory() as home:
@@ -192,7 +256,7 @@ class TestDevices(unittest.TestCase):
             with last:
                 last.terminate()
             self.assertFalse(old.exists())
-            self.assertEqual((own.exists(), list(Path(home, "scratch").iterdir())), (False, []))
+            self.assertEqual((own.exists(), list(Path(home, "folders").iterdir())), (False, []))
 
     def test_a_program_on_each_device(self):
         with tempfile.TemporaryDirectory(prefix="btrc-devices-") as folder:

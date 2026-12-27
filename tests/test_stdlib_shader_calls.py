@@ -16,7 +16,7 @@ from pathlib import Path
 from gpu_expected import needs_gpu, no_gpu
 from test_stdlib_gpu_faults import vulkan_drivers
 from test_stdlib_gpu_vk_d3d12 import build_d3d12_program, find_wine, find_zig_bin, run_windows_program
-from test_stdlib_gpu_xplat import LANGUAGE, build, cross_target_sdkroot, find_vulkan_loader, make_gpu_app
+from test_stdlib_gpu_xplat import LANGUAGE, build, cross_target_sdkroot, find_vulkan_loader, gpu_app_store, make_gpu_app
 
 KERNELS = """
 public struct Look { public f32 gain; public f32x2 lift; }
@@ -175,7 +175,7 @@ class ShaderCalls(unittest.TestCase):
     def built(self, tmp: Path) -> str:
         package = make_gpu_app(tmp, "Calls", MAIN)
         (package / "Kernels.btrc").write_text(KERNELS)
-        made = build.build(package, tmp / "store", jobs=4, language=LANGUAGE)
+        made = build.build(package, gpu_app_store(), jobs=4, language=LANGUAGE)
         self.assertEqual(made.diagnostics, [])
         return str(made.executable)
 

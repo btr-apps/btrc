@@ -55,12 +55,16 @@
           chmod -R u+w $out
           python3 -m compileall -q --invalidation-mode unchecked-hash $out/engine/python
           mkdir $out/built
-          for tool in header-reader declaration-readers packages declarations shader-writer formatter \
+          for tool in binder declaration-readers packages declarations shader-writer formatter \
               btrc-docs btrc-editor btrc-dev btrc-test; do
             program=$(PYTHONPATH=$out/engine/python python3 -B -S -c \
               'import sys; from btrc.tools import tool; print(tool(*sys.argv[1:]))' $TMPDIR/store $tool)
             cp $program $out/built/$tool
           done
+          # What a check of the standard library finds, so that a program's first check does only its own work.
+          PYTHONPATH=$out/engine/python python3 -B -S -c \
+            'import sys; from btrc import installed; sys.exit("\n".join(installed.make(*sys.argv[1:])))' \
+            $TMPDIR/store $out/built/store
         '';
         # `btrcpy build <package>` and `btrcpy run <package>`, with the C compiler on its path. The
         # wrapper is a small compiled program rather than a shell script, which would cost more to
@@ -106,6 +110,8 @@
           # For the tests that need clang beside gcc. As a package it would take the name `cc`.
           BTRC_CLANG = "${pkgs.llvmPackages.clang}/bin/clang";
           BTRC_LLVM_PROFDATA = "${pkgs.llvmPackages.llvm}/bin/llvm-profdata";
+          # The store of GNOME, which tests/test_system_secrets.py runs in a home of its own.
+          BTRC_KEYRING = "${pkgs.gnome-keyring}/bin/gnome-keyring-daemon";
         });
       });
     };

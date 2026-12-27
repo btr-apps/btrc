@@ -21,21 +21,6 @@ const u32 TILE = 4;
 @gpu(compute) public void row(ReadWriteBuffer<u32> output) { output[GPU.localId().x] = 1; }
 """
 
-HOST = """
-import Host.Kernels;
-import Library.Core.Collections.Handle;
-import Library.Core.GPU.GPUArguments;
-
-public class Stored { public Stored() {} }
-
-void main() {
-	ReadWriteBuffer<u32> output = GPUArguments.buffer(Handle<Stored>());
-	u32x3 small = GPUArguments.workgroup(GPU.call(tiles, output));
-	u32x3 usual = GPUArguments.workgroup(GPU.call(row, output));
-	Console.print(f"{small.x} {small.y} {small.z}, {usual.x} {usual.y} {usual.z}");
-}
-"""
-
 NO_NUMBER = "E0102: a length is a whole number, or a constant that is one"
 WRONG = {
     "[0, 1, 1]": "E0102: a length is a whole number from 1, not 0",
@@ -77,11 +62,6 @@ class Workgroups(GpuCase):
         self.assertEqual(sizes, [[8, 4, 2], [64, 1, 1]])
         for name, path in self.outputs("dxil").items():
             verify_dxil(path.read_bytes(), (8, 4, 2) if "tiles" in name else (64, 1, 1))
-
-    def test_a_call_has_the_size(self):
-        """The host makes its pipeline from it, and counts the groups of a dispatch."""
-        lines = self.printed(self.package("Host", {"Kernels.btrc": KERNELS, "Main.btrc": HOST}))
-        self.assertEqual(lines, ["8 4 2, 64 1 1"])
 
     def test_a_size_is_three_numbers_from_1(self):
         lines = "".join(f"@gpu(compute, workgroup = {size}) void wrong{n}(ReadWriteBuffer<u32> output) {{}}\n"

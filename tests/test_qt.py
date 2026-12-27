@@ -1,10 +1,10 @@
 """Objects of Qt 6: who ends one, what a call says after Qt has ended it, and where an error in a lambda or an override comes out. It runs
 without a display, on Qt's own platform for that. Windows of Qt in an X server of the test's own, which no display shows: the settings window
-with a list of 100,000 rows, the look window, and one that follows what a person wishes for all apps. And what an app has of Qt and of WinUI
-that chooses neither: nothing.
+with a list of 100,000 rows, the look window, one that follows what a person wishes for all apps, and one of which AT-SPI says what a screen
+reader gets. And what an app has of Qt and of WinUI that chooses neither: nothing.
 
 From the repository root on Linux, in a shell in which programs find Qt 6 (`libQt6Widgets.so.6`) and its platforms (`QT_PLUGIN_PATH`),
-with `Xvfb` and `dbus-daemon` for the windows:
+with `Xvfb`, `dbus-daemon` and `dbus-send` for the windows:
     env PYTHONPATH=.:tests:engine/python python3 -B -m unittest tests/test_qt.py
 """
 
@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -239,6 +240,27 @@ def until(there: Callable[[], bool], what: str) -> None:
         time.sleep(0.05)
 
 
+def replied(address: str, name: str, path: str, member: str, *given: str) -> list[str]:
+    """The texts and paths in what an object on a bus answers. One that doesn't know the call has none."""
+    command = ["dbus-send", f"--bus={address}", "--print-reply", "--reply-timeout=5000", f"--dest={name}", path, member, *given]
+    said = subprocess.run(command, capture_output=True, text=True, timeout=30)
+    return re.findall(r'(?:string|object path) "(.*)"', said.stdout)
+
+
+def spoken(address: str) -> dict[str, tuple[str, str]]:
+    """What a screen reader finds of the one app on a bus: for the role and name of each thing in it, the app's own name on the bus and the path."""
+    apps = [name for name in replied(address, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus.ListNames") if name.startswith(":")]
+    left, found = [(app, "/org/a11y/atspi/accessible/root") for app in apps], {}
+    while left:
+        app, path = left.pop()
+        role = replied(address, app, path, "org.a11y.atspi.Accessible.GetRoleName")
+        name = replied(address, app, path, "org.freedesktop.DBus.Properties.Get", "string:org.a11y.atspi.Accessible", "string:Name")
+        found[" ".join(role + name)] = (app, path)
+        children = replied(address, app, path, "org.a11y.atspi.Accessible.GetChildren")
+        left += zip(children[::2], children[1::2], strict=True)
+    return found
+
+
 def made(root: str, name: str, code: str, packages: list[str], target: str = "", check_only: bool = False):
     """The result of a build of a program with this code."""
     folder = Path(root, name)
@@ -290,13 +312,29 @@ class Windows(unittest.TestCase):
                 server.terminate()
                 server.wait()
 
-    def _run(self, name: str, root: Path, environment: dict[str, str]) -> subprocess.CompletedProcess[str]:
-        """Builds the program in tests/`name`, and runs it in the display. It leaves its pictures in its folder."""
+    def _bus(self, root: Path, running: contextlib.ExitStack) -> str:
+        """The address of a bus for this test alone."""
+        if shutil.which("dbus-daemon") is None:
+            self.skipTest("there is no dbus-daemon here")
+        place = root / "bus"
+        (root / "bus.conf").write_text(BUS.replace("PLACE", str(place)))
+        bus = subprocess.Popen(["dbus-daemon", f"--config-file={root / 'bus.conf'}", "--nofork", "--nopidfile"])
+        running.callback(bus.wait)
+        running.callback(bus.terminate)
+        until(place.exists, "the session bus")
+        return f"unix:path={place}"
+
+    def _built(self, name: str, root: Path) -> str:
+        """The program in tests/`name`, from a copy of its folder."""
         for each in (name, "ui_look"):
             shutil.copytree(Path(__file__).parent / each, root / each, ignore=shutil.ignore_patterns("build"))
         result = build.build(root / name, root / "store", jobs=4)
         self.assertEqual(result.diagnostics, [], "\n".join(map(str, result.diagnostics)))
-        done = subprocess.run([result.executable], capture_output=True, text=True, timeout=180, env=environment, cwd=root / name)
+        return str(result.executable)
+
+    def _run(self, name: str, root: Path, environment: dict[str, str]) -> subprocess.CompletedProcess[str]:
+        """Builds the program in tests/`name`, and runs it in the display. It leaves its pictures in its folder."""
+        done = subprocess.run([self._built(name, root)], capture_output=True, text=True, timeout=180, env=environment, cwd=root / name)
         if done.returncode == NO_QT:
             self.skipTest("programs find no Qt 6 here")
         return done
@@ -314,22 +352,34 @@ class Windows(unittest.TestCase):
 
     def test_what_a_person_wishes_for_all_apps(self) -> None:
         """High contrast, less motion and dark colors change while a window is open, as a desktop portal says it."""
-        if shutil.which("dbus-daemon") is None:
-            self.skipTest("there is no dbus-daemon here")
         with self._display() as (root, environment), contextlib.ExitStack() as running:
-            place = root / "bus"
-            (root / "bus.conf").write_text(BUS.replace("PLACE", str(place)))
-            environment |= {"DBUS_SESSION_BUS_ADDRESS": f"unix:path={place}", "XDG_CURRENT_DESKTOP": "GNOME"}
-            bus = subprocess.Popen(["dbus-daemon", f"--config-file={root / 'bus.conf'}", "--nofork", "--nopidfile"])
-            running.callback(bus.wait)
-            running.callback(bus.terminate)
-            until(place.exists, "the session bus")
+            environment |= {"DBUS_SESSION_BUS_ADDRESS": self._bus(root, running), "XDG_CURRENT_DESKTOP": "GNOME"}
             # The portal changes its answers once it is asked for the first time, so a slow build doesn't matter.
             portal = subprocess.Popen([sys.executable, "-I", str(Path(__file__).parent / "desktop_portal.py"), "600"], env=environment, stdout=subprocess.DEVNULL)
             running.callback(portal.wait)
             running.callback(portal.terminate)
             done = self._run("qt_wishes", root, environment)
         self.assertEqual((done.stdout.partition(" pictures")[0].rpartition("\n")[0] + "\n", done.returncode), (WISHES, 0), done.stderr)
+
+    def test_a_screen_reader_gets_the_words_for_a_value(self) -> None:
+        """AT-SPI has a number for the value of a slider, and an attribute for the text. The app says "-6 dB", and "-3 dB" after its button."""
+        with self._display() as (root, environment), contextlib.ExitStack() as running:
+            address, program = self._bus(root, running), self._built("qt_spoken", root)
+            environment |= {"AT_SPI_BUS_ADDRESS": address, "QT_LINUX_ACCESSIBILITY_ALWAYS_ON": "1"}
+            app = subprocess.Popen([program], env=environment, cwd=root / "qt_spoken")
+            running.callback(app.wait)
+            running.callback(app.terminate)
+            until(lambda: app.poll() is not None or "slider Gain" in spoken(address), "the slider")
+            if app.poll() == NO_QT:
+                self.skipTest("programs find no Qt 6 here")
+            self.assertIsNone(app.poll(), "the program has ended")
+            things = spoken(address)
+            attributes, slider, button = "org.a11y.atspi.Accessible.GetAttributes", things["slider Gain"], things["push button Louder"]
+            self.assertEqual(replied(address, *slider, attributes), ["valuetext", "-6 dB"])
+            replied(address, *button, "org.a11y.atspi.Action.DoAction", "int32:0")
+            until(lambda: replied(address, *slider, attributes) == ["valuetext", "-3 dB"], "the other text")
+            self.assertEqual(replied(address, *button, attributes), [], "a button has no text for a value")
+            self.assertIsNone(app.poll())
 
 
 class Unchosen(unittest.TestCase):

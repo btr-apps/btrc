@@ -3,7 +3,7 @@
 import Library.Core.Collections.Handle;
 import Library.Geometry.Rect;
 import Library.Interop.WindowsRuntime.RuntimeObject;
-import Library.UI.Backends.WinUIViews;
+import Library.UI.Backends.{WinUISliders, WinUIViews};
 import Library.UI.ControlCatalog;
 import Library.UI.Services.Menu;
 import Library.UI.View.View;
@@ -98,6 +98,8 @@ class WinUIPeer {
 	FontIcon? sign = null;
 	/// What is behind a dialog and takes the presses there.
 	Canvas? shield = null;
+	/// What says the value of a slider.
+	SpokenSlider? spoken = null;
 	/// The knobs of a slider, once WinUI has made them.
 	Vector<Thumb> knobs = [];
 	/// What a click with the right button opens.
@@ -204,7 +206,10 @@ WinUIPeer peerFor(WinUIViews views, ControlKind kind) {
 		case ControlKind.TextField, ControlKind.SearchField:
 			return WinUIPeer(kind, views.field());
 		case ControlKind.Slider:
-			return WinUIPeer(kind, views.slider());
+			SpokenSlider slider = views.slider();
+			WinUIPeer made = WinUIPeer(kind, slider.slider);
+			made.spoken = slider;
+			return made;
 		case ControlKind.Picker:
 			return WinUIPeer(kind, views.picker());
 		case ControlKind.SegmentedControl:

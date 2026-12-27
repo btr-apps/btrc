@@ -1,4 +1,4 @@
-//! Moved from test_properties.Properties.
+//! Properties on classes and interfaces: computed, auto-properties, inheritance and optional reads.
 
 class A {
 	public i64? bad { get { if (true) { return 1; } } } // 14: error E0109: 'bad' returns i64?, but it can reach its end without returning

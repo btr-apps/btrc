@@ -7,6 +7,7 @@
 
 import Library.Core.Bytes.Bytes;
 import Library.GPU.BindingSets;
+import Library.GPU.DXILConstants;
 import Library.GPU.Settings;
 import Library.GPU.ShaderModule;
 
@@ -23,9 +24,10 @@ const u32 DXBC_PART_ISGN = 0x4E475349;
 const u32 DXBC_PART_ISG1 = 0x31475349;
 // What only the program reads. In the shaders that btrc compiles it begins with `btrc`, and has a word for each slot of a
 // texture: one bit for each sampler that the shader reads the texture with, 16 bits above them the type of its numbers, and
-// 24 bits above them its shape.
+// 24 bits above them its shape. Three words for each constant that a pipeline sets come after them: its id, what
+// kind of number it is, and its first bit in the container.
 const u32 DXBC_PART_PRIV = 0x56495250;
-const u32 DXIL_TEXTURE_FACTS = 0x63727462;
+const u32 DXIL_FACTS = 0x63727462;
 const u32 TEXTURE_OF_INT = 4;
 const u32 TEXTURE_OF_UINT = 5;
 const u32 INPUT_VERTEX_ID = 6;
@@ -129,6 +131,8 @@ class DXILShader {
 	// The inputs named `TEXCOORD`, which are the vertex attributes, and the outputs named `SV_Target`.
 	Vector<ShaderVariable> inputs = [];
 	Vector<ShaderVariable> outputs = [];
+	// Where the constants are that a pipeline sets.
+	Vector<DXILConstantField> constants = [];
 
 	DXILShader() {}
 
@@ -147,10 +151,19 @@ class DXILShader {
 		self.bindings = found;
 	}
 
-	/// Adds what the part `PRIV` at `at` says of the textures, if btrc wrote it. No function of btrc's compares depths yet.
-	void readTextureFacts(DXILCode code, i64 at) {
-		if (code.word(at) != 4 + 4 * u32(GPU_BIND_SLOTS) || code.word(at + 4) != DXIL_TEXTURE_FACTS) {
+	/// Adds what the part `PRIV` at `at` says of the textures and the constants, if btrc wrote it. No function of btrc's compares depths yet.
+	void readFacts(DXILCode code, i64 at) {
+		i64 textures = 4 + 4 * i64(GPU_BIND_SLOTS);
+		i64 size = i64(code.word(at));
+		if (size < textures || code.word(at + 4) != DXIL_FACTS) {
 			return;
+		}
+		for (i64 next = at + 4 + textures; next + 12 <= at + 4 + size; next += 12) {
+			DXILConstantField field = DXILConstantField(code.word(next), code.word(next + 4), i64(code.word(next + 8)));
+			if (!field.isIn(code.bytes)) {
+				throw code.error("has a damaged container");
+			}
+			self.constants.push(field);
 		}
 		for (i64 i = 0; i < self.bindings.length; i += 1) {
 			DXILBinding b = self.bindings[i];
@@ -240,7 +253,7 @@ DXILShader reflectDXIL(const MemoryRange<u8> bytes, string name) {
 		throw code.error("doesn't say which registers it uses: it has neither a PSV0 part nor shader model 5 code");
 	}
 	if (facts != null) {
-		shader.readTextureFacts(code, facts);
+		shader.readFacts(code, facts);
 	}
 	shader.takeStart(code);
 	return shader;

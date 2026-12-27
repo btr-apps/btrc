@@ -1,5 +1,5 @@
 """What the C and Objective-C headers of a binding declare. The C compiler that builds the program preprocesses them,
-and tools/header-reader reads the text that it gives."""
+and tools/binder reads the text that it gives."""
 
 import json
 import os
@@ -34,7 +34,7 @@ def declared(each: dict):
 
 
 def ask(conv: Convention, name: str, *parts: bytes) -> list[bytes]:
-    """The answer of a tool that reads declarations."""
+    """The answer of a tool that a binding needs."""
     try:
         return tools.ask(conv.store, name, *parts)
     except tools.Refused as error:
@@ -164,7 +164,7 @@ def request(conv: Convention, ranges: dict[str, tuple[int, int]], bool_type: str
 
 def types_of(names: list[str], conv: Convention) -> list[RawTypeRef]:
     """The types of C that a manifest writes."""
-    [found] = ask(conv, "header-reader", request(conv, {}, "", names=names))
+    [found] = ask(conv, "binder", request(conv, {}, "", names=names))
     found = found.decode().split("\n")
     for name, row in zip(names, found):
         check_bind(not row, f"'{name}' isn't the name of a C type")
@@ -185,12 +185,7 @@ def read_files(conv: Convention, files: list[tuple[str, bool, str]], wanted: set
         return seen[-1]
 
     def read(*sources: Source) -> tuple[dict, list]:
-        # The tool itself uses functions of C, and it can't read their declarations before it's built.
-        if stands_here and os.environ.get("BTRC_TOOL") and (known := Path(files[0][2]).with_suffix(".rows")).is_file():
-            macros = dict(re.findall(r"(?m)^#define (\w+) ?(.*)", sources[0].text.decode()))
-            held = [f"{name}={body}" for name, body in macros.items()]
-            return {"included": [[]], "macros": macros, "held": held}, [known.read_bytes()]
-        found, *kinds = ask(conv, "header-reader", asked, *(each.text for each in sources))
+        found, *kinds = ask(conv, "binder", asked, *(each.text for each in sources))
         found = json.loads(found)
         for each, included in zip(sources, found["included"]):
             real = {path: Path(path).resolve() for pair in included for path in pair if path}

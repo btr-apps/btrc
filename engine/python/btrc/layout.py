@@ -67,9 +67,9 @@ def check_value_cycle(types, type, name: Word) -> None:
         if name in seen or (found := types.get(name)) is None or found.heap or found.native:
             return False
         seen.add(name)
-        return any(map(contains, releases.inside(found)))
+        return any(map(contains, releases.inside(types, found)))
 
-    if any(map(contains, releases.inside(type))):
+    if any(map(contains, releases.inside(types, type))):
         raise CheckError(name, "E0134", f"'{type.word}' contains itself by value")
 
 
@@ -122,7 +122,7 @@ def type_layout(types, name: str, packed: bool = False, inside: tuple[str, ...] 
     if (under := (type.shape or {}).get("underlying")) is not None:
         return type_layout(types, under, packed, inside)
     cases = [map(type.of, each["parameters"]) for functions in type.functions.values() for each in functions
-             if "tag" in each] or [releases.inside(type)]
+             if "tag" in each] or [releases.inside(types, type)]
     found = [aggregate_layout(types, [*enumerate(case)], type.align, packed, inside) for case in cases]
     return max(each["size"] for each in found), max(each["align"] for each in found)
 
@@ -182,7 +182,7 @@ def packed(types, name: str) -> list[tuple[str, str, int]]:
     elements of an array are one field."""
     owner = types[name]
     fields = owner.layout_fields if isinstance(owner, UserType) else [
-        ("", each) for each in releases.inside(owner) if not each.isdecimal()]  # one is the length of an array
+        ("", each) for each in releases.inside(types, owner) if not each.isdecimal()]  # one is the length of an array
     return [(each["type"], each["name"], each["offset"])
             for each in aggregate_layout(types, fields, packed=True)["by_name"].values()]
 
@@ -256,7 +256,8 @@ def check_assignable(checker, feature: Feature, target: Core, direct: bool = Fal
         if named.constant or named.made or checker.types[named.type].reference_counted:
             raise CheckError(target.word, "E0108", f"'{named.name}' is " + (
                 "a constant, so it can't be assigned" if named.constant else
-                "one value for all threads, so it can't be assigned: a field of an object can"))
+                "one value for all threads, so it can't be assigned: give an object a field for it, and that object to "
+                "the code that uses it"))
     elif target.feature.otherwise or any(p.has("memberOf") and p.takes == "Field" for p in ps):
         base = next((v for p, v in zip(ps, target.values) if p.takes == "value" and isinstance(v, Core)), None)
         if base is not None and base.type and (bt := checker.types.get(base.type)):

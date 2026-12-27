@@ -41,6 +41,60 @@
 "test_stdlib_media_ml.TestStdlibMedia.test_data_driven_raw_demosaic" = { digest = "ba1bb8a10950c2bb", tests = ["Image dataDrivenRawDemosaic"] }
 "test_stdlib_media_ml.TestStdlibMedia.test_image_buffer_geometry_resampling_and_mipmaps" = { digest = "db9eae72267fc388", tests = ["Image imageBufferGeometryResamplingAndMipmaps"] }
 "test_stdlib_media_ml.TestStdlibMedia.test_qoi_codec_and_typed_exif_le_be_parsing" = { digest = "5f0991be51d46fd7", tests = ["Image qoiCodecAndTypedExifLeBeParsing"] }
-"test_image_codes.TestMediaCodes.test_every_number_of_exif_comes_back" = { digest = "862b953810d1288e", tests = ["Image everyTagOfExifComesBackAndHasItsName", "Image everyTypeOfAFieldComesBack"] }
+"test_image_codes.TestMediaCodes.test_every_number_of_exif_comes_back" = { digest = "s8edf10410e32b88", tests = ["Image everyTagOfExifComesBackAndHasItsName", "Image everyTypeOfAFieldComesBack"] }
+"test_deflate.Written.test_sizes_around_those_of_the_window_and_of_a_block" = { digest = "sd813f76fa685d80", tests = ["Core sizesAroundThoseOfTheWindowAndOfABlock"] }
+"test_deflate.Written.test_sizes_around_those_of_the_parts_that_threads_compress" = { digest = "sf7966e19ba25d6a", tests = ["Core sizesAroundThoseOfThePartsThatThreadsCompress"] }
+"test_deflate.Written.test_copies_of_every_length_and_from_as_far_as_they_go" = { digest = "s48c134dd414886f", tests = ["Core copiesOfEveryLengthAndFromAsFarAsTheyGo"] }
+"test_deflate.Written.test_symbols_so_rare_that_the_best_code_would_be_too_long" = { digest = "s4085eaee68b175a", tests = ["Core symbolsSoRareThatTheBestCodeWouldBeTooLong"] }
+"test_deflate.Written.test_each_block_is_written_in_the_shortest_way" = { digest = "s0b79105eb4537b1", tests = ["Core eachBlockIsWrittenInTheShortestWay"] }
+"test_inflater.Streams.test_reads_of_every_size_give_the_whole_stream_without_an_allocation" = { digest = "sbce45aec98394c5", tests = ["Core readsOfEverySizeGiveTheWholeStreamWithoutAnAllocation"] }
+"test_inflater.Streams.test_copies_of_every_length_from_near_and_from_as_far_as_they_go" = { digest = "s571383975c3c333", tests = ["Core copiesOfEveryLengthFromNearAndFromAsFarAsTheyGo"] }
+"test_inflater.Streams.test_all_at_once" = { digest = "sdca694e5607d971", tests = ["Core allAtOnce"] }
+"test_inflater.Streams.test_the_input_can_be_cut_at_every_byte" = { digest = "se3a891d5079a058", tests = ["Core theInputCanBeCutAtEveryByte"] }
+"test_inflater.Streams.test_a_stream_that_was_cut_short_is_an_error" = { digest = "s825ecfac4885d68", tests = ["Core aStreamThatWasCutShortIsAnError"] }
+"test_inflater.Streams.test_a_wrong_checksum_is_an_error" = { digest = "sc15b14124e3c927", tests = ["Core aWrongChecksumIsAnError"] }
+"test_inflater.Streams.test_nothing_can_be_read_after_an_error" = { digest = "sa3f7c685272040b", tests = ["Core nothingCanBeReadAfterAnError"] }
+"test_inflater.Streams.test_the_limit_on_what_comes_out" = { digest = "s020d48e33f60b95", tests = ["Core theLimitOnWhatComesOut"] }
+"test_inflater.Streams.test_damaged_streams_are_those_that_zlib_refuses" = { digest = "s357565e9eeeaa6a", tests = ["Core damagedStreamsAreThoseThatThePlainReaderRefuses"] }
+"test_image_codes.TestMediaCodes.test_each_matrix_follows_from_the_primaries" = { digest = "sd4d9744b145e874", tests = ["Image eachMatrixFollowsFromThePrimaries"] }
+"test_image_color.ProfilesRead.test_the_profiles_of_macos_are_recognized" = { digest = "s261854d51b92cfe", tests = ["Image theProfilesOfMacOSAreRecognized"] }
+"test_image_color.ColorsWritten.test_macos_reads_the_profiles_that_btrc_writes" = { digest = "s11d22186ffc9b7c", tests = ["Image macOSReadsTheProfilesThatBtrcWrites"] }
+"test_image_color.PngKinds.test_every_kind_of_png_is_read" = { digest = "se6bc54a3d4f11cf", tests = ["Image everyKindOfPngIsRead"] }
+"test_image_color.PngKinds.test_16_bits_are_written_whole" = { digest = "s439848a8cca1bc6", tests = ["Image sixteenBitsAreWrittenWhole"] }
+"test_image_color.TiffFiles.test_every_kind_of_tiff_is_read" = { digest = "sce74543af7b2753", tests = ["Image everyKindOfTiffIsRead"] }
+"test_image_color.TiffFiles.test_what_a_tiff_does_not_say_or_btrc_does_not_read" = { digest = "sd0b6d760b6b7e28", tests = ["Image whatATiffDoesNotSayOrBtrcDoesNotRead"] }
+"test_image_color.TiffFiles.test_tiffs_are_written_whole_from_rows" = { digest = "s810b3fcf6c038fd", tests = ["Image tiffsAreWrittenWholeFromRows", "Image macOSReadsTheTiffsThatBtrcWrites", "Image theTiffsThatMacOSWritesAreRead"] }
+"test_image_drawing.Drawing.test_fills_runs_and_samples_in_every_format" = { digest = "sda5c8e4d22b292a", tests = ["Image fillsRunsAndSamplesInEveryFormat"] }
+"test_image_files.HostileFiles.test_a_tiff_is_unpacked_only_as_far_as_its_image_goes" = { digest = "s2618afd0d107f30", tests = ["Image aTiffIsUnpackedOnlyAsFarAsItsImageGoes", "Image aTiffUnpacksToALimit"] }
+"test_image_files.HostileFiles.test_the_predictor_of_a_tiff_is_read_once" = { digest = "s0cee7e755fea19d", tests = ["Image thePredictorOfATiffIsReadOnce"] }
+"test_image_files.HostileFiles.test_a_size_that_no_image_can_have_is_an_error_of_the_file" = { digest = "sb92fb0d5d27bb3f", tests = ["Image aSizeThatNoImageCanHaveIsAnErrorOfTheFile"] }
+"test_image_files.HostileFiles.test_a_png_photo_is_read_with_the_default_limit" = { digest = "sc1b31a6b94a5d50", tests = ["Image aPngPhotoIsReadWithTheDefaultLimit"] }
+"test_image_files.HostileFiles.test_an_error_names_the_limit_and_what_was_needed" = { digest = "s419a3bc10e6d97c", tests = ["Image anErrorNamesTheLimitAndWhatWasNeeded"] }
+"test_image_files.DamagedPictures.test_jpegs" = { digest = "s859b23a590acddd", tests = ["Image aCutJpegGivesTheRowsBeforeTheCut", "Image aCutProgressiveJpegGivesWhatItsScansHave"] }
+"test_image_files.DamagedPictures.test_pngs" = { digest = "sdc11b01f88d271f", tests = ["Image aCutPngGivesTheRowsThatItsChecksumsConfirm"] }
+"test_image_files.DamagedPictures.test_tiffs_and_qois" = { digest = "s93731635bffb933", tests = ["Image aCutTiffGivesTheRowsThatAreThere", "Image aCutTiffWithTilesGivesTheLeftPartOfTheLastRows", "Image aCutQoiGivesTheRowsBeforeTheCut"] }
+"test_image_files.DamagedPictures.test_a_tiff_counts_no_row_that_its_checksum_does_not_confirm" = { digest = "s852c60a0879046f", tests = ["Image aTiffCountsNoRowThatItsChecksumDoesNotConfirm"] }
+"test_image_files.DamagedPictures.test_a_png_counts_no_row_from_a_chunk_that_its_checksum_does_not_confirm" = { digest = "sb5fc5984f7b5840", tests = ["Image aPngCountsNoRowFromAChunkThatItsChecksumDoesNotConfirm"] }
+"test_image_files.DamagedPictures.test_what_is_wrong_around_a_picture_does_not_hide_it" = { digest = "seedeaf2ac60fb46", tests = ["Image whatIsWrongAroundAPictureDoesNotHideIt"] }
+"test_image_files.WrittenPictures.test_each_row_of_a_png_has_the_filter_that_the_format_defines" = { digest = "se5d75bad2c8d5b8", tests = ["Image eachRowOfAPngHasTheFilterThatTheFormatDefines"] }
+"test_image_files.Orientation.test_a_decoded_picture_says_how_to_turn_it" = { digest = "sb6a4f79a9f3a82c", tests = ["Image aDecodedPictureSaysHowToTurnIt", "Image theExifOfAPictureGoesIntoANewFile"] }
+"test_image_jpeg.JpegFiles.test_the_pixels_are_those_of_libjpeg" = { digest = "s8405f39d46a786d", tests = ["Image thePixelsAreThoseOfLibjpeg"] }
+"test_image_jpeg.JpegFiles.test_scans_that_go_over_the_image_too_often_are_refused" = { digest = "sf42a16d614326cb", tests = ["Image scansThatGoOverTheImageTooOftenAreRefused"] }
+"test_image_jpeg.JpegFiles.test_a_component_without_a_scan_is_an_error" = { digest = "s579b6c0a1600f27", tests = ["Image damagedFilesSaySo"] }
+"test_image_jpeg.JpegFiles.test_an_error_names_the_kind_of_jpeg" = { digest = "s3ea3d1a4fbb2c77", tests = ["Image damagedFilesSaySo"] }
+"test_image_jpeg.JpegFiles.test_damaged_files_say_so" = { digest = "se524198d922618e", tests = ["Image damagedFilesSaySo"] }
+"test_image_jpeg.DamagedJpegs.test_a_missing_restart_marker_costs_one_interval" = { digest = "sf6677ffdef9f728", tests = ["Image aMissingRestartMarkerCostsOneInterval", "Image anIntervalWhoseOwnDataIsDamagedCostsNoOther"] }
+"test_image_jpeg.DamagedJpegs.test_damage_counts_from_where_it_can_have_begun" = { digest = "sc07d71d6bd54636", tests = ["Image damageCountsFromWhereItCanHaveBegun"] }
+"test_image_jpeg.WrittenJpegs.test_quality_100_gives_back_noise_and_the_largest_coefficients" = { digest = "s8296e9d59fdc314", tests = ["Image quality100GivesBackNoiseAndTheLargestCoefficients"] }
+"test_image_jpeg.JpegThreads.test_several_threads_give_the_same_pixels_and_errors" = { digest = "s58fa0863debe0f7", tests = ["Image severalThreadsGiveTheSamePixelsAndErrors"] }
+"test_image_jpeg.ReducedSizes.test_a_jpeg_is_read_at_the_smallest_size_that_is_large_enough" = { digest = "sb024e64e72910c2", tests = ["Image aJpegIsReadAtTheSmallestSizeThatIsLargeEnough"] }
+"test_image_profiles.InkColors.test_inks_have_the_colors_of_the_profile" = { digest = "se1513c6b6b32f81", tests = ["Image inksHaveTheColorsOfTheProfile"] }
+"test_image_profiles.ConnectedColors.test_the_curve_of_a_gray_profile_can_give_lightness" = { digest = "s9f8dabb1ab3d589", tests = ["Image theCurveOfAGrayProfileCanGiveLightness"] }
+"test_image_profiles.ConnectedColors.test_the_table_of_a_profile_counts_and_not_its_matrix" = { digest = "sacfdd648e46a24f", tests = ["Image theTableOfAProfileCountsAndNotItsMatrix"] }
+"test_image_profiles.ConnectedColors.test_a_profile_is_used_as_far_as_it_is_good" = { digest = "s77768685c2f2066", tests = ["Image aProfileIsUsedAsFarAsItIsGood"] }
+"test_png_writer.PNGWriter.test_heights_around_those_of_the_parts" = { digest = "s7531b345722dc03", tests = ["Image heightsAroundThoseOfTheParts"] }
+"test_png_writer.PNGWriter.test_every_format_and_rows_longer_than_the_window" = { digest = "s121b95a52749219", tests = ["Image everyFormatAndRowsLongerThanTheWindow"] }
+"test_stdlib_jpeg.TestStdlibJpeg.test_jpeg_dri_restart_422_16bit_dqt_and_external_oracle" = { digest = "sb9b196702580322", tests = ["Image aJpegWithDivisorsOf16BitsAndFillBytesIsGray", "Image macOSReadsAJpegWithColorsOfHalfTheSize"] }
+"test_stdlib_media_ml.TestStdlibMedia.test_png_codec_all_filters_formats_python_interop_and_security" = { digest = "s46c4f42a076b541", tests = ["Image everyFilterComesBackWhole", "Image aDamagedPngIsRefusedOrSaysWhatIsMissing", "Image whatBreaksTheOrderOfAPngIsRefused"] }
 
 [left]
