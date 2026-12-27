@@ -156,7 +156,7 @@ public class DebugClient {
 		for each in found {
 			names.push(f"{each["name"].text}:{each["line"].integer}");
 		}
-		return names;
+		return names.isEmpty ? [":0"] : names;
 	}
 
 	/// Waits until the program stops, and says where, as `functions` does. `reason` is what it stopped for.

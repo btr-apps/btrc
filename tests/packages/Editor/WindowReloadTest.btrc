@@ -1,7 +1,7 @@
 //! What a person sees and does in a window goes on when live reload brings newer code.
 
 import EditorTests.{LiveProgram, PackageCopy, Patience};
-import Library.System.Env;
+import Library.System.{Env, TargetOS};
 import Library.Testing.{Expect, Test};
 
 @test(timeoutMs = 7200000) void anEditShowsInTheWindowThatIsOpen() {
@@ -30,6 +30,9 @@ import Library.Testing.{Expect, Test};
 @test(timeoutMs = 7200000) void bothWindowsShowTheNewerCode() {
 	Test.needs(TestNeed.Compiler);
 	Test.needs(TestNeed.Window);
+	if (PlatformInfo.current().target == TargetOS.Linux && Env.getOr("WAYLAND_DISPLAY", "").isEmpty && Env.getOr("DISPLAY", "").isEmpty) {
+		throw TestNeedError(TestNeed.Window);
+	}
 	Env.set("BTRC_GUI_BACKGROUND", "1"); // the windows never come to the front
 	inProgram(PackageCopy("TwoWindows", "TwoWindows"), (program) => {
 		Vector<string> printed = [];

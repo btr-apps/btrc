@@ -40,7 +40,7 @@ void inFolder(Function<void(string)> work) {
 		ProcessOutput checked = builder(folder, ["check", "MyApp"]);
 		Expect.equal(checked.stderr, "");
 		Expect.equal(checked.exitCode, 0);
-		ProcessOutput tested = builder(folder, ["test", "MyApp/tests"]);
+		ProcessOutput tested = builder(folder, ["test", "MyApp/tests", "--all"]);
 		Expect.equal(tested.exitCode, 0, tested.stdout);
 		Expect.contains(tested.stdout, "1 passed, 0 failed");
 	});
