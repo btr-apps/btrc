@@ -55,7 +55,7 @@ class Change {
 		wanted["dependencies"] = TOMLValue.Table(dependencies);
 		Vector<string> parts = wants.keys().map((string part) => f"{part} = {json(textIn(wants, part))}");
 		string key = name.contains(".") ? json(name) : name;
-		self.take(self.withRow(key + " = { " + string.join(parts, ", ") + " }\n"), wanted, {name: TOMLValue.Table(wants)});
+		self.take(self.withRow(f"{key} = \{ {string.join(parts, ", ")} \}\n"), wanted, {name: TOMLValue.Table(wants)});
 		self.names = [name];
 		self.note = isFolder ? f"{name} in {textIn(wants, "path")}" : f"{name} {textIn(wants, "version")}";
 	}

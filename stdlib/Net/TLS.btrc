@@ -203,7 +203,7 @@ public class TLSStream extends ByteStream implements ITransport {
 		TLSRecordEngine engine = stream.engine;
 		try {
 			try {
-				engine.start(terms.timeouts(), deadlineNs);
+				engine.start(terms.timeouts, deadlineNs);
 				TLSClientHandshake.run(engine, terms, serverName);
 			} catch (IError e) {
 				throw engine.handshakeError("client", e);
@@ -246,7 +246,7 @@ public class TLSStream extends ByteStream implements ITransport {
 	static TLSStream startServer(@closes ITransport transport, SocketAddr? peer, TLSServerTerms terms) {
 		TLSStream stream = TLSStream(transport, peer, true);
 		try {
-			stream.engine.start(terms.timeouts());
+			stream.engine.start(terms.timeouts);
 			stream.handshake = TLSServerHandshake(stream.engine, terms);
 		} catch (IError e) {
 			stream.close();

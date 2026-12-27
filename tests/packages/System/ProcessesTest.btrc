@@ -1,0 +1,372 @@
+//! Child processes, seen by other programs: what they get, how they end, and what they leave behind.
+
+import Library.Core.Concurrency.Task;
+import Library.Core.Time.Clock;
+import Library.System.{Env, File, OtherProcess, Process, ProcessMetrics, Signal, TargetOS};
+import Library.Testing.{Expect, Test};
+import SystemTests.Room;
+import SystemTests.RunningTool;
+
+/// What a run of the shell gives: its exit code and its output, or the error and its code.
+string ranShell(string script, i32? timeoutMs = null) {
+	try {
+		ProcessOutput out = Process.run("/bin/sh", ["-c", script], timeoutMs = timeoutMs);
+		return f"{out.exitCode} {out.stdout}";
+	} catch (PlatformError error) {
+		return f"error {nameOf(error.kind)} {error.code}";
+	}
+}
+
+@test void aChildReadsNothingUnlessItIsGivenSomething() {
+	Test.needs(TestNeed.POSIX);
+	Test.needs(TestNeed.ChildProcesses);
+	Expect.equal(runTool(["shell", "cat"], given = "not for the child").stdout, "0 0 \n");
+}
+
+/// The shell ends at once. What it started holds the pipe, so the run goes on until the deadline.
+@test(timeoutMs = 30000) void aChildThatHasEndedKeepsItsNumberUntilTheDeadline() {
+	Test.needs(TestNeed.POSIX);
+	Test.needs(TestNeed.ChildProcesses);
+	Room room = Room();
+	i32 code = PlatformInfo.current().target == TargetOS.MacOS ? 60 : 110;
+	Expect.equal(ranShell("(sleep 1; kill -0 $$ && echo there > number; sleep 60) &", 4000), f"error TimedOut {code}");
+	Expect.isTrue(room.has("number"));
+}
+
+/// Five runs of `script`, in which `@` is a sleep, end soon after their limit and leave no sleep behind. Returns the tool, which still runs.
+RunningTool checkLateRuns(string kind, string script, Vector<string> limit = [], Vector<string> through = [], Vector<string> flags = []) {
+	string asleep = f"sleep {1000000 + Process.pid()}";
+	Vector<string> words = flags.clone();
+	words.extend(["late", script.replace("@", asleep)]);
+	words.extend(limit);
+	RunningTool tool = RunningTool(words, through);
+	Vector<string> lines = [];
+	for (i64 i = 0; i < 6; i += 1) {
+		lines.push(tool.line());
+	}
+	Leftovers left = Leftovers();
+	for each in processes() {
+		if (each.command == asleep) {
+			left.add(each.pid);
+		}
+	}
+	Expect.equalItems(lines.slice(0, 5), [kind, kind, kind, kind, kind]);
+	Expect.lessThan(Expect.notNull(lines[5].parseI64()), 1200);
+	Expect.isTrue(waitUntil(() => processes().filter((each) => each.command == asleep && !each.isZombie).isEmpty, 2000), "a sleep still runs");
+	return tool;
+}
+
+/// The guard of the tool ends after the tool.
+@test(timeoutMs = 60000) void aLimitAfterTheChildHasEnded() {
+	Test.needs(TestNeed.POSIX);
+	Test.needs(TestNeed.ChildProcesses);
+	Room room = Room();
+	RunningTool late = checkLateRuns("TimedOut", "@ & exit 3");
+	RunningTool loud = checkLateRuns("TooMuchOutput", "(sleep 0.2; head -c 5000 /dev/zero; @) & exit 3", ["1000"]);
+	for pid in [late.pid, loud.pid] {
+		Expect.equalItems(processes().filter((each) => each.parent == pid && !each.command.startsWith("btrc-guard")).map((each) => each.command), []);
+	}
+}
+
+/// It starts what it leaves behind while the run already looks for that.
+@test(timeoutMs = 60000) void aChildThatEndsJustWhenItsTimeIsUp() {
+	Test.needs(TestNeed.POSIX);
+	Test.needs(TestNeed.ChildProcesses);
+	Room room = Room();
+	checkLateRuns("TimedOut", "sleep 0.3; @ & exit 3");
+}
+
+/// Each starts the next one and ends, so whatever a look at all of them finds is about to end. That's true for `ps` too.
+@test(timeoutMs = 60000) void aDeadlineEndsProcessesThatKeepHandingOver() {
+	Test.needs(TestNeed.POSIX);
+	Test.needs(TestNeed.ChildProcesses);
+	Room room = Room();
+	room.write("hop", "[ $1 = 0 ] || [ -e stop ] || { : > alive; sleep 0.002; sh hop $(($1 - 1)) & }\n");
+	try {
+		RunningTool tool = checkLateRuns("TimedOut", "sh hop 5000 & exit 3");
+		File.remove("alive");
+		Clock.sleepMillis(1000);
+		Expect.isFalse(room.has("alive"));
+	} finally {
+		room.write("stop");
+	}
+}
+
+/// Elsewhere process 1 adopts every process that has lost its parent.
+@test(timeoutMs = 60000) void aDeadlineEndsWhatThisProgramHasAdopted() {
+	Test.needs(TestNeed.Linux);
+	Room room = Room();
+	checkLateRuns("TimedOut", "(@ &); @", flags = ["--adopts"]);
+}
+
+/// A system may let nobody but root make a process 1. The test above has the other way to adopt.
+@test(timeoutMs = 60000) void aDeadlineEndsWhatProcess1HasAdopted() {
+	Test.needs(TestNeed.Linux);
+	Room room = Room();
+	Expect.equal(Process.run("unshare", ["-Urpf", "--mount-proc", "true"]).stderr, "", "this system lets this user make no process 1");
+	checkLateRuns("TimedOut", "(@ &); @", through = ["unshare", "-Urpf", "--mount-proc"]);
+}
+
+/// Only Linux then says that the process has ended, while its other thread runs.
+@test(timeoutMs = 60000) void aDeadlineEndsAProgramWhoseFirstThreadHasEnded() {
+	Test.needs(TestNeed.Linux);
+	Room room = Room();
+	string leader = string.join(toolCommand(["leader"]), " ");
+	Leftovers left = Leftovers();
+	for script in [f"exec {leader}", f"{leader} & exit 0"] {
+		Expect.equal(ranShell(script, 3000).split(" ")[1], "TimedOut", script);
+		Vector<string> written = room.names().filter((name) => name.startsWith("number"));
+		Expect.equal(written.length, 1);
+		i32 pid = left.add(numberIn(written[0]));
+		File.remove(written[0]);
+		Expect.isTrue(waitUntil(() => !File.exists(f"/proc/{pid}"), 4000), "its other thread still runs");
+	}
+}
+
+/// Of a program that this user may run but not read, Linux doesn't show the file. `sudo` is one. Elsewhere nothing has to be read.
+@test(timeoutMs = 120000) void aDeadlineDoesNotWaitForANeighbourThatCannotBeRead() {
+	Test.needs(TestNeed.Linux);
+	Room room = Room();
+	File.copy(Expect.notNull(Process.findExecutable("sleep")), "sleep");
+	File.setPermissions("sleep", 0o111);
+	for flags in [Vector<string>(), ["--adopts"]] {
+		Vector<string> words = flags.clone();
+		words.extend(["hidden", room.at("sleep")]);
+		Vector<string> told = runTool(words).stdout.trim().split(" ");
+		Expect.equal(told[0], "0");
+		Expect.lessThan(Expect.notNull(told[1].parseI64()), 1000);
+	}
+}
+
+/// Root may run every program that anybody may run.
+@test void aProgramThatThisUserMayNotRunIsPassedOver() {
+	needsToStartWhatItWrites();
+	Room room = Room();
+	room.write("first/tt", "#!/bin/sh\necho first\n", 0o611);
+	room.write("second/tt", "#!/bin/sh\necho second\n", 0o755);
+	Expect.equal(runTool(["program", "tt"], environment = {"PATH": "first:second"}).stdout, isRoot() ? "first\n\n" : "second\n\n");
+	Expect.equal(runTool(["program", "tt"], environment = {"PATH": "first"}).stdout, isRoot() ? "first\n\n" : "error NotFound 2\n");
+}
+
+@test(timeoutMs = 60000) void moreOutputThanTheLimitIsAnError() {
+	Test.needs(TestNeed.POSIX);
+	Test.needs(TestNeed.ChildProcesses);
+	Expect.equal(ranShell("head -c 500000000 /dev/zero"), "error TooMuchOutput 0");
+	Expect.equal(ranShell("head -c 500000000 /dev/zero >&2"), "error TooMuchOutput 0");
+	Expect.equal(Process.run("/bin/sh", ["-c", "head -c 60000000 /dev/zero"]).stdout.length, 60000000);
+}
+
+@test(timeoutMs = 60000) void aDeadlineEndsWhatTheChildStarted() {
+	Test.needs(TestNeed.POSIX);
+	Test.needs(TestNeed.ChildProcesses);
+	Room room = Room();
+	Expect.equal(ranShell("sleep 60 & echo $! > number; wait", 1000).split(" ")[1], "TimedOut");
+	Expect.isFalse(isRunning(numberIn("number")));
+}
+
+/// The system then reaps the child itself, so nobody can say how it ended. macOS still tells a program that ignored them from its start.
+@test void aProgramThatIgnoresItsChildrenGetsNoWrongCode() {
+	Test.needs(TestNeed.POSIX);
+	Test.needs(TestNeed.ChildProcesses);
+	Expect.equal(runTool(["--ignores-children", "shell", "exit 3"]).stdout, "error Other 10\n");
+	string told = runTool(["shell", "exit 3"], through = ["/bin/sh", "-c", "trap '' CHLD; exec \"$@\"", "sh"]).stdout;
+	Expect.equal(told, PlatformInfo.current().target == TargetOS.MacOS ? "3 0 \n" : "error Other 10\n");
+}
+
+@test(timeoutMs = 60000) void aDeadlineEndsAProcessThatHasLostItsParent() {
+	Test.needs(TestNeed.POSIX);
+	Test.needs(TestNeed.ChildProcesses);
+	Room room = Room();
+	Expect.equal(ranShell("(sleep 60 & echo $! > number); sleep 60", 1000).split(" ")[1], "TimedOut");
+	Expect.isFalse(isRunning(numberIn("number")));
+}
+
+/// Until then the child of another run is a copy of the tool and holds every pipe that the tool has. As one that adopts processes, the
+/// tool has to tell it from what its own run has left behind. `strace` makes the start of a program slow.
+@test(timeoutMs = 120000) void aDeadlineLeavesAChildAloneThatIsNotItsOwnProgramYet() {
+	Test.needs(TestNeed.Linux);
+	Room room = Room();
+	Vector<string> slow = ["strace", "-f", "-qq", "-o", "/dev/null", "-e", "trace=execve", "-e", "inject=execve:delay_enter=300000"];
+	Expect.equal(runTool(["--adopts", "beside", "(sleep 60 &); sleep 60"], through = slow).stdout.split(" ")[0], "0");
+}
+
+@test(timeoutMs = 60000) void aDeadlineEndsOnlyItsOwnRun() {
+	Test.needs(TestNeed.POSIX);
+	Test.needs(TestNeed.ChildProcesses);
+	Task<string> other = spawn(() => ranShell("(sleep 3; echo late) & sleep 2; echo now", 60000));
+	Expect.equal(ranShell("sleep 60 & wait", 1000).split(" ")[1], "TimedOut");
+	Expect.equal(other.join(), "0 now\nlate\n");
+}
+
+/// A program that was there before gets the outputs of the child over a socket, as the first `ssh` to a computer does from the next one.
+/// Another one, which the child has started in a session of its own, only holds what it was given.
+@test(timeoutMs = 60000) void aDeadlineLeavesOthersThatHoldTheOutputAlone() {
+	Test.needs(TestNeed.POSIX);
+	Test.needs(TestNeed.ChildProcesses);
+	Room room = Room();
+	RunningTool holder = RunningTool(["hold", "s"]);
+	Expect.equal(holder.line(), "ready");
+	string give = string.join(toolCommand(["give", "s"]), " ");
+	string apart = string.join(toolCommand(["apart", "number"]), " ");
+	Leftovers left = Leftovers();
+	Expect.equal(ranShell(f"{give} && echo x > given; ({apart} &); sleep 60", 10000).split(" ")[1], "TimedOut");
+	Expect.isTrue(room.has("given"));
+	i32 pid = left.add(numberIn("number"));
+	Expect.isTrue(isRunning(pid, 1000), "the one in a session of its own has ended");
+	Expect.isTrue(isRunning(holder.pid, 100), "the one that was there before has ended");
+}
+
+/// `strace` lets the system refuse to end the child.
+@test(timeoutMs = 60000) void aDeadlineEndsARunWhoseChildItMayNotEnd() {
+	Test.needs(TestNeed.Linux);
+	i64 start = Clock.monotonicMillis();
+	ProcessOutput ended = runTool(["shell", "exec sleep 30", "500"], through = [
+		"strace", "-qq", "-o", "/dev/null", "-e", "trace=kill,pidfd_send_signal", "-e", "inject=kill,pidfd_send_signal:error=EPERM",
+	]);
+	Expect.isTrue(ended.stdout.startsWith("error TimedOut"), ended.stdout);
+	Expect.lessThan(Clock.monotonicMillis() - start, 20000);
+}
+
+/// `strace` lets the system lack the call, as Linux before 5.3 does.
+@test(timeoutMs = 60000) void aRunOnALinuxWithoutProcessDescriptors() {
+	Test.needs(TestNeed.Linux);
+	Room room = Room();
+	Vector<string> old = ["strace", "-qq", "-o", room.at("calls"), "-e", "trace=pidfd_open", "-e", "inject=pidfd_open:error=ENOSYS"];
+	Expect.equal(runTool(["shell", "exec >&- 2>&-; sleep 0.3; exit 6", "20000"], through = old).stdout, "6 0 \n");
+	Expect.contains(room.read("calls"), "ENOSYS");
+	Expect.contains(runTool(["shell", "sleep 60", "300"], through = old).stdout, "TimedOut");
+}
+
+@test void aChildCanOpenItsInputByName() {
+	Test.needs(TestNeed.POSIX);
+	Test.needs(TestNeed.ChildProcesses);
+	Expect.equal(Process.run("cat", ["/dev/stdin"], stdinData = "given".toBytes()).stdout, "given");
+}
+
+@test(timeoutMs = 60000) void theStatusOfAChildThatWritesMuch() {
+	Test.needs(TestNeed.POSIX);
+	Test.needs(TestNeed.ChildProcesses);
+	Expect.equal(Process.runStatus("/bin/sh", ["-c", "head -c 70000000 /dev/zero; exit 3"]), 3);
+}
+
+@test void aScriptThatDoesNotNameItsProgram() {
+	needsToStartWhatItWrites();
+	Room room = Room();
+	string script = room.write("script", "echo ran\n", 0o755);
+	Expect.equal(runTool(["program", script]).stdout, "error Unsupported 8\n");
+}
+
+/// The nanoseconds that the longest of `count` runs of a program that does nothing takes.
+i64 longestRun(i64 count) {
+	i64 longest = 0;
+	for (i64 i = 0; i < count; i += 1) {
+		i64 start = Clock.monotonicNanos();
+		Process.run("true");
+		longest = Math.max(longest, Clock.monotonicNanos() - start);
+	}
+	return longest;
+}
+
+/// Linux opens a pipe that no other program gets in one call.
+@test(timeoutMs = 60000) void aChildDoesNotWaitForANeighbour() {
+	Test.needs(TestNeed.MacOS);
+	Vector<Task<i64>> quick = [];
+	for (i64 i = 0; i < 6; i += 1) {
+		quick.push(spawn(() => longestRun(200)));
+	}
+	Vector<Task<i32>> slow = [];
+	for (i64 i = 0; i < 120; i += 1) {
+		slow.push(spawn(() => Process.runStatus("sleep", ["10"])));
+	}
+	i64 longest = 0;
+	for one in quick {
+		longest = Math.max(longest, one.join());
+	}
+	for one in slow {
+		one.join();
+	}
+	Expect.lessThan(longest, 8000000000);
+}
+
+/// The shell that starts the tool opens a file, which the tool then has too.
+@test void aChildGetsNoOtherDescriptor() {
+	Test.needs(TestNeed.POSIX);
+	Test.needs(TestNeed.ChildProcesses);
+	Vector<string> opens = ["/bin/sh", "-c", "exec 7< /dev/null; [ -e /dev/fd/7 ] && exec \"$@\"", "sh"];
+	string asks = "[ -e /dev/fd/7 ] && echo open || echo closed";
+	Expect.equal(runTool(["shell", asks], through = opens).stdout, "0 7 closed\n");
+	Expect.equal(runTool(["spawn", asks], through = opens).stdout, "closed\n0\n");
+}
+
+@test void aChildGetsNoDescriptorAboveTheLimit() {
+	Test.needs(TestNeed.POSIX);
+	Test.needs(TestNeed.ChildProcesses);
+	string asks = "[ -e /dev/fd/30 ] && echo open || echo closed";
+	Expect.equal(runTool(["--lowered", "shell", asks]).stdout, "0 7 closed\n");
+	Expect.equal(runTool(["--lowered", "spawn", asks]).stdout, "closed\n0\n");
+}
+
+/// It can't find out what a child would get, so it says that instead of handing something over. Elsewhere the system closes it all.
+@test void aProgramWithNoFreeDescriptorCannotStartAChild() {
+	Test.needs(TestNeed.Linux);
+	string told = runTool(["--lowered", "full", "echo started"]).stdout;
+	Expect.isTrue(told.startsWith("error ") && told.endsWith(" 24\n"), told);
+}
+
+/// Nobody has waited for it when the tool says that it's gone.
+@test void aProcessOfAnotherProgramCanBeEnded() {
+	Test.needs(TestNeed.POSIX);
+	Test.needs(TestNeed.ChildProcesses);
+	ChildProcess other = Process.spawn("sleep", ["60"]);
+	try {
+		string pid = f"{other.pid}";
+		Expect.equal(runTool(["end", pid]).stdout, "true true\n");
+		other.wait();
+		Expect.equal(other.terminationSignal, Process.signalNumber(Signal.SIGKILL));
+		Expect.equal(runTool(["end", pid]).stdout, "none\n");
+	} finally {
+		other.close();
+	}
+	Expect.equal(runTool(["end", "0"]).stdout, "none\n");
+}
+
+/// Linux keeps them.
+@test void aChildGetsEveryByteOfAVariable() {
+	Test.needs(TestNeed.MacOS);
+	Vector<string> odd = ["/bin/sh", "-c", "ODD=$(printf 'a\\377\\376') exec \"$@\"", "sh"];
+	string told = runTool(["shell", "printf %s \"$ODD\" | od -An -tx1"], through = odd).stdout;
+	Expect.equalItems(told.trim().split(" ").filter((word) => !word.isEmpty).sliceFrom(2), ["61", "ff", "fe"]);
+}
+
+@test void programsAreFoundWithoutTheVariablePath() {
+	Test.needs(TestNeed.POSIX);
+	Test.needs(TestNeed.ChildProcesses);
+	string told = runTool(["which", "sh", "/"], inheritEnv = false).stdout;
+	Expect.isTrue(told.startsWith("/") && told.endsWith("/sh 3\n"), told);
+}
+
+/// The program answers before and after, so it ran while its file was replaced.
+@test void aRunningProgramCanBeReplaced() {
+	needsToStartWhatItWrites();
+	Room room = Room();
+	File.copy(Process.executablePath(), "program");
+	RunningTool running = RunningTool(["read", "4096"], copy = room.at("program"));
+	running.give("one".toBytes());
+	Expect.equal(running.line(), "[one]");
+	Expect.equal(File.copy(room.write("newer", "new"), room.at("program")), 3);
+	Expect.equal(room.read("program"), "new");
+	running.give("two".toBytes());
+	Expect.equal(running.line(), "[two]");
+	running.endInput();
+	Expect.equal(running.wait(), 0);
+}
+
+@test void aFolderThatCannotBeReadToItsEndIsAnError() {
+	Test.needs(TestNeed.Linux);
+	Room room = Room();
+	shell("mkdir files && cd files && seq -f 'a file with a long name, number %g' 3000 | tr '\\n' '\\0' | xargs -0 touch");
+	Expect.equal(runTool(["list", room.at("files")]).stdout, "3000\n");
+	Expect.equal(runTool(["list", room.at("files")], through = [
+		"strace", "-f", "-qq", "-o", "/dev/null", "-e", "trace=getdents64", "-e", "inject=getdents64:error=EIO:when=2",
+	]).stdout, "error Other 5\n");
+}
