@@ -34,7 +34,7 @@ i32 main() {
 	system.run(() => window.open(system), null, () => {
 		window.close();
 	});
-	bool isRight = window.result == OwnFont.RIGHT && drawn.length == 3 && !drawn.any((line) => line.endsWith("WRONG"));
+	bool isRight = window.result == OwnFont.RIGHT && drawn.length == 3 && drawn.filter((line) => line.endsWith("WRONG")).isEmpty;
 	Console.print(f"{window.result}\n{string.join(drawn, "\n")}");
 	Console.print(isRight ? "the app's font is seen" : "the app's font isn't seen");
 	return isRight ? 0 : 1;
