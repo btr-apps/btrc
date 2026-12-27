@@ -62,9 +62,11 @@ void main() {
 			synth.send(MIDIMessage.noteOn(60, 1.0));
 			synth.send(MIDIMessage.noteOff(60).at(Clock.monotonicNanos() + 400000000));
 		});
+		Vector<string> names = [];
+		for each in midi.inputs { names.push(each.name); }
 		return [UI.window("MIDI", 400, 300).body(UI.column([
 			UI.button(play), UI.label(f"{keys.state} {keys.deviceName} {keys.failure}"), UI.label(f"played {played.value}"),
-			UI.label(string.join(midi.inputs.map((each) => each.name), ", ")),
+			UI.label(string.join(names, ", ")),
 		]))];
 	});
 }

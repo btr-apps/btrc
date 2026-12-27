@@ -84,7 +84,7 @@ public class PageThread implements IWorkThread {
 
 	/// Whether this code runs on the page's thread.
 	@noThrow @send public static bool isHere() {
-		return !Runtime.canWait();
+		return !Runtime.hasThreads() || !Runtime.canWait();
 	}
 
 	@send public bool give(IThreadWork work) {

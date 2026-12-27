@@ -320,7 +320,7 @@ class WebSound implements IWebSound {
 				live.noteState(stream != null ? "granted" : error == NOT_ALLOWED ? "denied" : "");
 			}
 			take(stream, error);
-		});
+		}, stopsStream = true);
 	}
 
 	/// The browser asks when a page wants a microphone, so this opens one and lets it go. From then on the devices have names.

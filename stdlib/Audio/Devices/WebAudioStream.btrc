@@ -116,8 +116,9 @@ class WebAudioStream extends DeviceStream {
 		DeviceCallback callback = takeBack(self.link.callback);
 		i64 number = self.number;
 		try {
-			self.sound.tell((sound) => {
+			self.sound.ask<bool>((sound) => {
 				sound.value.rest(number);
+				return true;
 			});
 		} catch (IError noMemory) {}
 		return callback;
@@ -131,8 +132,9 @@ class WebAudioStream extends DeviceStream {
 		self.isClosed = true;
 		i64 number = self.number;
 		try {
-			self.sound.tell((sound) => {
+			self.sound.ask<bool>((sound) => {
 				sound.value.end(number);
+				return true;
 			});
 		} catch (IError noMemory) {}
 	}

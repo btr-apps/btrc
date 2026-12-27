@@ -4,12 +4,12 @@
 
 import Library.Audio.Devices.{AudioSystemEvents, WebSound};
 import Library.Audio.Devices.Web.RawWebAudio;
-import Library.Core.Concurrency.{Mutex, ThreadBound};
+import Library.Core.Concurrency.{Atomic, AtomicSlot, Mutex, ThreadBound};
 
 /// Who listens to the browser. The browser gets only a number for each one, and comes back through the place of the page's sound, as every
 /// other work with that does.
 class WebListeners {
-	private const BoundPlace<WebSound> sound;
+	const BoundPlace<WebSound> sound;
 	private Vector<WebListener> all = [];
 	/// The number of the one that is added next.
 	i64 next { get; private set; } = 1;
@@ -41,11 +41,13 @@ class WebListeners {
 		}
 	}
 
-	void hearResult(i64 number, Result? value, bool isError) {
+	bool hearResult(i64 number, Result? value, bool isError) {
 		WebAnswer? answer = self.find(number)?.answerNow();
-		if (answer != null) {
-			answer.hear(value, isError);
+		if (answer == null) {
+			return false;
 		}
+		answer.hear(value, isError);
+		return true;
 	}
 
 	/// What the browser calls for an event.
@@ -118,22 +120,77 @@ class WebEvents {
 	}
 }
 
-/// A promise of the browser, for whoever keeps this, in the same way.
-class WebAnswer {
+/// Keeps a microphone promise alive until the browser answers, so a microphone is still stopped if the page's sound ended meanwhile.
+class WebMicrophoneAsk {
 	private const OnPageResult failed;
 	private const OnPageResult done;
+	private const Atomic<bool> hasFailed = Atomic<bool>(false);
+
+	private WebMicrophoneAsk(BoundPlace<WebSound> place, i64 number, AtomicSlot<WebMicrophoneAsk> kept) {
+		Atomic<bool> hasFailed = self.hasFailed;
+		self.failed = OnPageResult((reason) => {
+			try {
+				hasFailed.set(true);
+				MutexGuard<WebSound>? sound = place.tryLock();
+				if (sound != null) {
+					sound.value.listeners.hearResult(number, reason, true);
+				}
+			} catch (IError ignored) {}
+		});
+		self.done = OnPageResult((stream) => {
+			kept.tryTake();
+			try {
+				MutexGuard<WebSound>? sound = place.tryLock();
+				bool taken = sound != null && sound.value.listeners.hearResult(number, stream, false);
+				if (!taken && !hasFailed.get() && stream != null) {
+					endTracks(stream);
+				}
+			} catch (IError ignored) {}
+		});
+	}
+
+	static void watch(BoundPlace<WebSound> place, i64 number, Promised promised) {
+		AtomicSlot<WebMicrophoneAsk> kept = AtomicSlot<WebMicrophoneAsk>();
+		WebMicrophoneAsk ask = WebMicrophoneAsk(place, number, kept);
+		try {
+			hearResult(ask.done, hearError(ask.failed, promised));
+		} finally {
+			kept.tryPut(ask);
+		}
+	}
+
+	~WebMicrophoneAsk() {
+		self.failed.close();
+		self.done.close();
+	}
+}
+
+/// A promise of the browser, for whoever keeps this, in the same way.
+class WebAnswer {
+	private const OnPageResult? failed;
+	private const OnPageResult? done;
 	private const Function<void(Result?, string)> take;
 	private string error = "";
 	/// Whether the promise has brought something.
 	bool isOver { get; private set; } = false;
 
 	/// Gives `take` the result, or null and the name of the error, such as "NotAllowedError".
-	WebAnswer(WebListeners listeners, Promised promised, Function<void(Result?, string)> take) {
+	WebAnswer(WebListeners listeners, Promised promised, Function<void(Result?, string)> take, bool stopsStream = false) {
 		self.take = take;
-		self.failed = listeners.resultsFor(listeners.next, true);
-		self.done = listeners.resultsFor(listeners.next, false);
-		listeners.add(null, self);
-		hearResult(self.done, hearError(self.failed, promised));
+		i64 number = listeners.next;
+		if (stopsStream) {
+			self.failed = null;
+			self.done = null;
+			listeners.add(null, self);
+			WebMicrophoneAsk.watch(listeners.sound, number, promised);
+		} else {
+			OnPageResult failed = listeners.resultsFor(number, true);
+			OnPageResult done = listeners.resultsFor(number, false);
+			self.failed = failed;
+			self.done = done;
+			listeners.add(null, self);
+			hearResult(done, hearError(failed, promised));
+		}
 	}
 
 	/// The browser calls for an error first, and then in any case for the end, with nothing if there was one.
@@ -148,8 +205,8 @@ class WebAnswer {
 	}
 
 	~WebAnswer() {
-		self.failed.close();
-		self.done.close();
+		self.failed?.close();
+		self.done?.close();
 	}
 }
 
@@ -232,7 +289,7 @@ class WebMicrophone {
 	}
 }
 
-void endTracks(Result stream) {
+@send void endTracks(Result stream) {
 	Result tracks = Result_getTracks(stream);
 	for (i32 at = 0; true; at += 1) {
 		PageItem? track = Result_at(tracks, at);

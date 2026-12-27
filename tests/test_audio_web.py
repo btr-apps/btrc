@@ -177,8 +177,9 @@ void main() {
 # One that doesn't come back for its microphone.
 LEFT = """
 void main() {
+	AudioDeviceHost host = AudioDeviceHost.system(records = true);
 	try {
-		AudioStream early = AudioDeviceHost.system(records = true).open(AudioStreamConfig(AudioEndpoint(), AudioEndpoint()), Through());
+		AudioStream early = host.open(AudioStreamConfig(AudioEndpoint(), AudioEndpoint()), Through());
 		early.close();
 	} catch (StateError opening) {
 		Console.print(opening.message());
@@ -313,6 +314,7 @@ class WebAudioThreadTests(SoundTest):
 
     def test_what_the_microphone_hears_is_played(self):
         chrome = self.listen(self.program("Through", STEPS + AMPLIFIER, *LIBRARIES[:4]), microphone="allowed")
+        chrome.wait_for("microphones.length === 1", 60)
         chrome.click(300, 280)
         chrome.wait_lines(1)
         self.assertEqual((chrome.lines, chrome.errors), (["heard"], []), chrome.told())

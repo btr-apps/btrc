@@ -50,8 +50,10 @@ helper error;
 @emit("btrc__failed__", helpers = "static inline bool btrc__failed__(void) {{\n\treturn {helper.error} != NULL;\n}}")
 @include("stdbool.h", "stddef.h")
 helper failed;
+@emit("(*btrc__rt_depth_slot__())", declarations = "int *btrc__rt_depth_slot__(void);")
+helper rtDepth;
 @emit("btrc__contract__",
-	helpers = "static _Noreturn void btrc__contract__(const char *kind__) {{\n\t{helper.endLines}();\n\tfputs(kind__, stderr);\n\tfputc('\\n', stderr);\n\texit(1);\n}}")
+	helpers = "static _Noreturn void btrc__contract__(const char *kind__) {{\n\t{helper.endLines}();\n\tfputs(kind__, stderr);\n\tfputc('\\n', stderr);\n\tif ({helper.rtDepth} != 0) {{\n\t\t(void)fflush(stderr);\n\t\t_Exit(1);\n\t}}\n\texit(1);\n}}")
 @include("stdio.h", "stdlib.h")
 helper contract;
 
@@ -64,9 +66,6 @@ helper visitFn;
 	helpers = "static inline void btrc__visit_obj__(void *obj__, {helper.visitFn} cb__, void *ctx__) {{\n\tif (obj__ != NULL) {{\n\t\tcb__(obj__, ctx__);\n\t}}\n}}")
 @include("stddef.h")
 helper visitObj;
-
-@emit("(*btrc__rt_depth_slot__())", declarations = "int *btrc__rt_depth_slot__(void);")
-helper rtDepth;
 
 @emit("btrc__rt_enter__",
 	helpers = "static inline void btrc__rt_enter__(void) {{\n\t{helper.rtDepth} = {helper.rtDepth} + 1;\n}}")
