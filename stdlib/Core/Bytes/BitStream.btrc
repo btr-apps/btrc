@@ -180,6 +180,9 @@ public class BitWriter {
 	/// Number of whole bytes already flushed to the output buffer.
 	@inline @realtime @range(min = 0) public i64 byteLength { get => self.out.length; }
 
+	/// Number of bits written so far.
+	@inline @realtime public i64 bitLength { get => self.out.length * 8 + self.bitCount; }
+
 	/// Appends the low `n` bits of `value` (`0..56`) in LSB-first order (Deflate/Brotli).
 	public void writeBitsLSB(u64 value, i64 n) {
 		if (n == 0) {

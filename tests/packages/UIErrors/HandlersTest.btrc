@@ -1,0 +1,106 @@
+//! Moved from test_ui_handlers.Handlers.
+
+import Library.Commands.{Command, CommandLine, Commands};
+import Library.Core.Concurrency.{MainQueue, Mutex};
+import Library.Core.Data.JSON;
+import Library.Core.Reactive.{Background, State, StateList};
+import Library.Core.Time.Clock;
+import Library.System.File;
+import Library.UI.Items.{Item, ItemLayout};
+import Library.UI.Tree.{ControlHost, Session};
+import Library.UI.View.{Canvas, UI, View, Window};
+
+void aCommandThatWaitsIsRefused1() {
+	string path = "lakes.txt";
+	State<string> note = State("");
+	Commands commands = Commands();
+	Mutex<string> held = Mutex<string>("");
+	StateList<string> names = StateList<string>(["lakes.txt"]);
+	commands.register(Command("note.open"), (_args) => JSONValue.Text(File.readText(path))); // 68: error E0136: closure in 'aCommandThatWaitsIsRefused1' forbids 'blocks', reached 'blocks:io' via aCommandThatWaitsIsRefused1 > File.readText > File.readBytes > File.openRead > PlatformFileHandle.openRead > PlatformFileHandle.openChecked: let another thread do it, with 'Background<T>.run' of Library.Core, which returns at once
+}
+
+void aCommandThatWaitsIsRefused2() {
+	string path = "lakes.txt";
+	State<string> note = State("");
+	Commands commands = Commands();
+	Mutex<string> held = Mutex<string>("");
+	StateList<string> names = StateList<string>(["lakes.txt"]);
+	commands.action("open", "Open", () => {}, isEnabled = () => File.exists(path)); // 62: error E0136: closure in 'aCommandThatWaitsIsRefused2' forbids 'blocks', reached 'blocks:io' via aCommandThatWaitsIsRefused2 > File.exists > platformFileExists ... : let another thread do it, with 'Background<T>.run' of Library.Core, which returns at once
+}
+
+void aCommandThatWaitsIsRefused3() {
+	string path = "lakes.txt";
+	State<string> note = State("");
+	Commands commands = Commands();
+	Mutex<string> held = Mutex<string>("");
+	StateList<string> names = StateList<string>(["lakes.txt"]);
+	MainThread.wakeWith(() => { Clock.sleepMillis(1); }); // 30: error E0136: closure in 'aCommandThatWaitsIsRefused3' forbids 'blocks', reached 'blocks:threadWait' via aCommandThatWaitsIsRefused3 > Clock.sleepMillis > Clock.sleepNanos > Clock.pause: let another thread do it, with 'Background<T>.run' of Library.Core, which returns at once
+}
+
+void aCommandThatWaitsIsRefused4() {
+	string path = "lakes.txt";
+	State<string> note = State("");
+	Commands commands = Commands();
+	Mutex<string> held = Mutex<string>("");
+	StateList<string> names = StateList<string>(["lakes.txt"]);
+	commands.record(() => { File.remove(path); }, () => {}); // 26: error E0136: closure in 'aCommandThatWaitsIsRefused4' forbids 'blocks', reached 'blocks:io' via aCommandThatWaitsIsRefused4 > File.remove > platformFileRemove: let another thread do it, with 'Background<T>.run' of Library.Core, which returns at once
+}
+
+void aCommandThatWaitsIsRefused5() {
+	string path = "lakes.txt";
+	State<string> note = State("");
+	Commands commands = Commands();
+	Mutex<string> held = Mutex<string>("");
+	StateList<string> names = StateList<string>(["lakes.txt"]);
+	commands.text("note.text", "Text", read = () => File.readText(path)); // 50: error E0136: closure in 'aCommandThatWaitsIsRefused5' forbids 'blocks', reached 'blocks:io' via aCommandThatWaitsIsRefused5 > File.readText > File.readBytes > File.openRead > PlatformFileHandle.openRead > PlatformFileHandle.openChecked: let another thread do it, with 'Background<T>.run' of Library.Core, which returns at once
+}
+
+void aFileOrALockInAViewIsRefused1() {
+	string path = "lakes.txt";
+	State<string> note = State("");
+	Commands commands = Commands();
+	Mutex<string> held = Mutex<string>("");
+	StateList<string> names = StateList<string>(["lakes.txt"]);
+	UISession session = UISession.headless(300, 200, 120.0);
+    try {
+        View view = UI.label("Open");
+        UI.window("Notes", 300, 200).body(view).mount(session.host);
+        session.host.onClick(view.handle, (_at) => { note.value = File.readText(path); }); // 67: error E0136: closure in 'aFileOrALockInAViewIsRefused1' forbids 'blocks', reached 'blocks:io' via aFileOrALockInAViewIsRefused1 > File.readText > File.readBytes > File.openRead > PlatformFileHandle.openRead > PlatformFileHandle.openChecked: let another thread do it, with 'Background<T>.run' of Library.Core, which returns at once
+    } finally { session.close(); }
+}
+
+void aFileOrALockInAViewIsRefused2() {
+	string path = "lakes.txt";
+	State<string> note = State("");
+	Commands commands = Commands();
+	Mutex<string> held = Mutex<string>("");
+	StateList<string> names = StateList<string>(["lakes.txt"]);
+	View view = UI.label(File.readText(path)); // 23: error E0136: closure in 'aFileOrALockInAViewIsRefused2' forbids 'blocks', reached 'blocks:io' via aFileOrALockInAViewIsRefused2 > File.readText > File.readBytes > File.openRead > PlatformFileHandle.openRead > PlatformFileHandle.openChecked: let another thread do it, with 'Background<T>.run' of Library.Core, which returns at once
+}
+
+void aFileOrALockInAViewIsRefused3() {
+	string path = "lakes.txt";
+	State<string> note = State("");
+	Commands commands = Commands();
+	Mutex<string> held = Mutex<string>("");
+	StateList<string> names = StateList<string>(["lakes.txt"]);
+	View view = UI.items<string>(names, (name) => UI.label(File.readText(name.value)), ItemLayout.Rows(24.0)); // 57: error E0136: closure in 'aFileOrALockInAViewIsRefused3' forbids 'blocks', reached 'blocks:io' via aFileOrALockInAViewIsRefused3 > File.readText > File.readBytes > File.openRead > PlatformFileHandle.openRead > PlatformFileHandle.openChecked: let another thread do it, with 'Background<T>.run' of Library.Core, which returns at once
+}
+
+void aFileOrALockInAViewIsRefused4() {
+	string path = "lakes.txt";
+	State<string> note = State("");
+	Commands commands = Commands();
+	Mutex<string> held = Mutex<string>("");
+	StateList<string> names = StateList<string>(["lakes.txt"]);
+	View view = UI.canvas((_canvas) => { note.value = File.readText(path); }); // 52: error E0136: closure in 'aFileOrALockInAViewIsRefused4' forbids 'blocks', reached 'blocks:io' via aFileOrALockInAViewIsRefused4 > File.readText > File.readBytes > File.openRead > PlatformFileHandle.openRead > PlatformFileHandle.openChecked: let another thread do it, with 'Background<T>.run' of Library.Core, which returns at once
+}
+
+void aFileOrALockInAViewIsRefused5() {
+	string path = "lakes.txt";
+	State<string> note = State("");
+	Commands commands = Commands();
+	Mutex<string> held = Mutex<string>("");
+	StateList<string> names = StateList<string>(["lakes.txt"]);
+	View view = UI.label(held.lock().value); // 23: error E0136: 'Mutex.lock' has effect 'blocks:threadWait', forbidden here (blocks): let another thread do it, with 'Background<T>.run' of Library.Core, which returns at once
+}

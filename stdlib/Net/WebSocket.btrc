@@ -361,7 +361,7 @@ class WebSocketSession implements IHTTPSession {
 
 	public void onEnd() {
 		self.ended = true;
-		self.outgoing.outbox.close();
+		self.outgoing.outbox.leave();
 		self.tell(WS_CLOSE_LOST, "the connection is lost");
 	}
 }

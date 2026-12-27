@@ -21,3 +21,7 @@ symbols = ["NSRecursiveLock.lock"]
 [[platform.modules]]
 os = ["macos"]
 modules = ["AppleErrors.btrc"]
+
+[[platform.modules]]
+os = ["macos", "ios", "ipados", "linux", "android"]
+modules = ["PosixErrors.btrc"]

@@ -5,7 +5,7 @@
 //! void tooMany() { half(1, 2); } // 22: error E0103: 'half' takes 1 argument, not 2
 //! ```
 //!
-//! The number in front is the column, which may be left out. An error that the compiler gives without a line, such as one about
+//! The number in front is the column, which may be left out. Words that only one system has are left out with ` ... `. An error that the compiler gives without a line, such as one about
 //! the whole program, is named by a comment in the package's btrc.toml, and so is one about that file. All of a package's errors
 //! come from one check, so that one package has hundreds of wrong programs, a declaration or a module for each.
 
@@ -75,9 +75,17 @@ struct NamedError {
 		return isHere && (self.column == 0 || self.column == reported.column) && self.says(reported);
 	}
 
-	/// Whether both have the same text. One of several lines stands in a comment with spaces between them.
-	private bool says(NamedError other) {
-		return self.code == other.code && self.message == oneLine(other.message);
+	/// Whether a comment has the text of an error. One of several lines stands in a comment with spaces between them. ` ... ` leaves out
+	/// what differs between systems, such as the last function of a path.
+	bool says(NamedError other) {
+		string message = oneLine(other.message);
+		i64 dots = self.message.indexOf(" ... ");
+		if (self.code != other.code || dots < 0) {
+			return self.code == other.code && self.message == message;
+		}
+		string start = self.message.slice(0, dots);
+		string end = self.message.sliceFrom(dots + 5);
+		return message.length >= start.length + end.length && message.startsWith(start) && message.endsWith(end);
 	}
 
 	/// The error without its place.
