@@ -12,11 +12,14 @@ const f64 SAME_RATE = 0.02;
 const string REFRESH = "refresh";
 /// How many milliseconds the jobs of the start get at a time.
 const f64 PERIOD_BEFORE_MEASURING = 4.0;
+/// Any longer gap between two refreshes was a stall or a hidden tab, not the rate of the display.
+const f64 MOST_PERIOD = 100.0;
 
 /// Asks the browser for one refresh at a time. A browser doesn't say how many there are a second, so this measures it: at the
 /// start with a few refreshes that show nothing, and then with every two pictures that follow each other.
 class DomFrames {
 	private const @ui Function<void(f64)> measured;
+	private const @ui Function<void()> afterFrame;
 	private const OnFrame each;
 	/// Hears of a refresh that has to show a picture. What makes a picture may take a lock, which a function that the browser calls for
 	/// a view may not, so `each` tells it with an event.
@@ -38,10 +41,11 @@ class DomFrames {
 	/// How many pictures the display shows a second, or 0 while that isn't known.
 	f64 rate { get; private set; } = 0.0;
 
-	/// Calls `refreshed` for each refresh that was asked for, with the time in nanoseconds at which a person sees its picture, and
-	/// `measured` with another rate.
-	DomFrames(Function<void(i64)> refreshed, @ui Function<void(f64)> measured) {
+	/// Calls `refreshed` for each refresh that was asked for, with the time in nanoseconds at which a person sees its picture,
+	/// `measured` with another rate, and `afterFrame` after a refresh that didn't call `refreshed`.
+	DomFrames(Function<void(i64)> refreshed, @ui Function<void(f64)> measured, @ui Function<void()> afterFrame = () => {}) {
 		self.measured = measured;
+		self.afterFrame = afterFrame;
 		self.each = OnFrame((time) => {
 			@weak(self)?.come(time);
 		});
@@ -79,6 +83,11 @@ class DomFrames {
 		self.request();
 	}
 
+	/// Asks for the next refresh so that jobs waiting for a picture go on after it.
+	@noThrow void waitForNext() {
+		self.request();
+	}
+
 	@noThrow private void request() {
 		if (self.isAsked || self.isClosed) {
 			return;
@@ -105,6 +114,8 @@ class DomFrames {
 				self.isWanted = false;
 				self.seenAt = i64((time + self.period) * NANOS_IN_A_MILLISECOND);
 				EventTarget_dispatchEvent(self.target, self.refresh);
+			} else {
+				self.afterFrame();
 			}
 		} catch (IError ignored) {}
 		if (self.isWanted || self.periods.length < KEPT_PERIODS) {
@@ -114,6 +125,9 @@ class DomFrames {
 	}
 
 	private void measure(f64 period) {
+		if (period > MOST_PERIOD) {
+			return;
+		}
 		if (self.periods.length < KEPT_PERIODS) {
 			self.periods.push(period);
 		} else {
@@ -126,7 +140,7 @@ class DomFrames {
 			sorted.push(each);
 		}
 		sorted.sort();
-		f64 middle = sorted[sorted.length / 2];
+		f64 middle = sorted[(sorted.length - 1) / 2];
 		f64 sum = 0.0;
 		i64 count = 0;
 		for each in sorted {

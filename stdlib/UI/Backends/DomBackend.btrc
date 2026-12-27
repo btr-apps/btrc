@@ -98,6 +98,8 @@ class DomBackend implements IUIBackend, IUIQuestions {
 			jobs.goOn();
 		}, (_rate) => {
 			@weak(self)?.followWindow(true);
+		}, () => {
+			jobs.goOn();
 		});
 		self.failed = OnEvent((event) => {
 			try {
@@ -450,7 +452,6 @@ class DomBackend implements IUIBackend, IUIQuestions {
 		if (scroll != null && (dirtyMask & PROP_BIT_LAYOUT) != 0) {
 			f64 zoom = tree.viewportZoomOf(handle);
 			Size content = contentSizeOf(tree, handle);
-			scroll.isUnderTitle = coveredOf(tree, handle).top > 0.0;
 			self.showContent(tree, handle, peer, scroll, content, Point(tree.viewportScrollXOf(handle) * zoom, tree.viewportScrollYOf(handle) * zoom));
 			if (scroll.isUnderTitle) {
 				self.window.title.follow(scroll.down.shown);
@@ -742,6 +743,7 @@ class DomBackend implements IUIBackend, IUIQuestions {
 	/// Shows a content of the size `content` from `at` on in a scroll view. When the browser has scrolled there itself, it isn't told,
 	/// so it goes on with the momentum of the fingers.
 	private void showContent(ViewTree tree, Handle<View> node, DomPeer peer, DomScroll scroll, Size content, Point at) {
+		scroll.isUnderTitle = coveredOf(tree, node).top > 0.0;
 		Rect whole = peer.rect || Rect();
 		f64 room = self.look.barRoom;
 		var (isDown, isAcross) = tree.barsOf(node);

@@ -31,8 +31,9 @@ class DomJobs {
 	private const Atomic<bool> isRung = Atomic<bool>(false);
 	private const OnTask come;
 	private DomBell? bell = null;
-	/// Whether jobs wait for a picture that is due.
+	/// Whether jobs wait for a picture that is due, and when the current refresh's turn for jobs ends.
 	private bool isBehind = false;
+	private i64 turnEnd = 0;
 	@weak private UISession? session = null;
 	@weak private DomFrames? frames = null;
 
@@ -67,6 +68,7 @@ class DomJobs {
 
 	/// Goes on with the jobs after a picture that was due before them.
 	void goOn() {
+		self.turnEnd = 0;
 		if (self.isBehind) {
 			self.isBehind = false;
 			self.ring();
@@ -84,15 +86,33 @@ class DomJobs {
 			}
 			return;
 		}
-		i64 now = Clock.monotonicNanos();
-		i64? next = frames.nextAfter(now);
-		// A page that nobody sees shows no pictures, so nothing waits for one.
-		if (next == null && !Document_hidden(Window_document())) {
-			self.isBehind = true;
+		bool isHidden = Document_hidden(Window_document());
+		if (self.isBehind && !isHidden || !MainThread.hasJobs()) {
+			if (isLeft) {
+				self.ring();
+			}
 			return;
 		}
-		if (session.runJobs(next || now + UNSEEN_NANOS) || isLeft) {
+		i64 now = Clock.monotonicNanos();
+		i64? next = isHidden ? now + UNSEEN_NANOS : self.turnEnd > 0 ? (now < self.turnEnd ? self.turnEnd : null) : frames.nextAfter(now);
+		// A page that nobody sees shows no pictures, so nothing waits for one.
+		if (next == null) {
+			self.isBehind = true;
+			frames.waitForNext();
+			if (isLeft) {
+				self.ring();
+			}
+			return;
+		}
+		if (!isHidden) {
+			self.turnEnd = next;
+			frames.waitForNext();
+		}
+		bool hasMore = session.runJobs(next);
+		if (isLeft || hasMore && isHidden) {
 			self.ring();
+		} else if (hasMore) {
+			self.isBehind = true;
 		}
 	}
 
