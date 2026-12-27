@@ -213,5 +213,5 @@ string filledDrawing(IconKind icon) {
 			}
 		}
 	}
-	return f"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{i64(ICON_SIDE)}\" height=\"{i64(ICON_SIDE)}\"><path fill=\"#222222\" d=\"{path}\"/></svg>\n";
+	return f"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{i64(ICON_SIDE)}\" height=\"{i64(ICON_SIDE)}\"><path fill=\"#222222\" d=\"{path.toString()}\"/></svg>\n";
 }

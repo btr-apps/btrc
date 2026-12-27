@@ -37,7 +37,7 @@ class GtkIcons {
 	private static string drawAll() {
 		string folder = Path.join(ApplicationDirectories.cacheDir("btrc"), "symbols");
 		Directory.createAll(folder, 0o700);
-		for (u8 i = 0; i <= u8(IconKind.Inspector); i += 1) {
+		for (u8 i = 0; i <= u8(LAST_ICON); i += 1) {
 			IconKind icon = IconKind(i);
 			string path = Path.join(folder, f"{GtkIcons.drawnName(icon)}.svg");
 			string drawing = filledDrawing(icon);

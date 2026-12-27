@@ -57,7 +57,7 @@ public class OwnFont {
 
 	/// Opens the window, which closes by itself.
 	public void open(IUIApplication system) {
-		Window window = UI.window("Own font", 420.0, 200.0).body(UI.column([self.narrow, self.wide, self.bold]).align(LayoutAlign.Start));
+		Window window = UI.window("Own font", 420.0, 200.0).body(UI.column([self.narrow, self.wide, self.bold], align = LayoutAlign.Start));
 		OpenedWindow place = system.openWindow(window.title, window.width, window.height);
 		UISession session = UISession.withBackend(place.backend, place.size.width, place.size.height, place.refreshHz, place.capture, place.theme, place.scale, isApple = false, commands = Commands());
 		self.place = place;

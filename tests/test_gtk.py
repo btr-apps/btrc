@@ -472,8 +472,13 @@ import Library.UI.View.{UI, View};
 Vector<i64> pointsOf(UISession session, View view) {
 	FrameBuffer frame = FrameBuffer();
 	session.captureFrame(frame);
-	UIInspectNode? node = session.inspectTree().find((each) => each.handle == view.handle);
-	Rect place = node.frame || Rect();
+	Rect place = Rect();
+	for each in session.inspectTree() {
+		if (each.handle == view.handle) {
+			place = each.frame;
+			break;
+		}
+	}
 	i64 left = i64(Math.round((place.x + place.width * 0.5) * frame.backingScale));
 	i64 top = i64(Math.round((place.y + place.height * 0.5) * frame.backingScale));
 	i64 half = i64(8.0 * frame.backingScale);
@@ -512,35 +517,41 @@ void tell(UISession session, View sidebar, View inspector, View export) {
 
 void main() {
 	GtkWindow window = GtkWindow("Symbols");
-	GtkBackend backend = GtkBackend(ThemeMode.Light);
-	window.setContentSize(300.0, 100.0);
-	backend.attachWindow(window);
-	Commands commands = Commands();
-	UISession session = UISession.withBackend(backend, 300.0, 100.0, 60.0, backend, ThemeMode.Light, 1.0, isApple = false, commands = commands);
 	try {
-		View sidebar = UI.button(commands.action("sidebar", "Sidebar", () => {})).icon(IconKind.Sidebar).labeled("Sidebar").width(48.0).height(40.0);
-		View inspector = UI.button(commands.action("inspector", "Inspector", () => {})).icon(IconKind.Inspector).labeled("Inspector").width(48.0).height(40.0);
-		View export = UI.button(commands.action("export", "Export", () => {})).icon(IconKind.Export).labeled("Export").width(48.0).height(40.0);
-		UI.window("Symbols", 300.0, 100.0).body(UI.row([sidebar, inspector, export])).mount(session.host);
-		for view in [sidebar, inspector, export] {
-			// Only the symbol, as in a bar.
-			session.tree.setTitle(view.handle, "");
-		}
-		session.sync();
-		backend.attachSession(session);
-		backend.showWindow();
-		for theme in [ThemeMode.Light, ThemeMode.Dark] {
-			session.dispatchEvent(UISyntheticEvent.SetTheme(theme));
-			i64 end = Clock.monotonicNanos() + 700000000;
-			while (Clock.monotonicNanos() < end) {
-				backend.pumpEvents(64);
-				Clock.sleepMillis(2);
+		GtkBackend backend = GtkBackend(ThemeMode.Light);
+		try {
+			window.setContentSize(300.0, 100.0);
+			backend.attachWindow(window);
+			Commands commands = Commands();
+			UISession session = UISession.withBackend(backend, 300.0, 100.0, 60.0, backend, ThemeMode.Light, 1.0, isApple = false, commands = commands);
+			try {
+				View sidebar = UI.button(commands.action("sidebar", "Sidebar", () => {})).icon(IconKind.Sidebar).labeled("Sidebar").width(48.0).height(40.0);
+				View inspector = UI.button(commands.action("inspector", "Inspector", () => {})).icon(IconKind.Inspector).labeled("Inspector").width(48.0).height(40.0);
+				View export = UI.button(commands.action("export", "Export", () => {})).icon(IconKind.Export).labeled("Export").width(48.0).height(40.0);
+				UI.window("Symbols", 300.0, 100.0).body(UI.row([sidebar, inspector, export])).mount(session.host);
+				for view in [sidebar, inspector, export] {
+					// Only the symbol, as in a bar.
+					session.tree.setTitle(view.handle, "");
+				}
+				session.sync();
+				backend.attachSession(session);
+				backend.showWindow();
+				for theme in [ThemeMode.Light, ThemeMode.Dark] {
+					session.dispatchEvent(UISyntheticEvent.SetTheme(theme));
+					i64 end = Clock.monotonicNanos() + 700000000;
+					while (Clock.monotonicNanos() < end) {
+						backend.pumpEvents(64);
+						Clock.sleepMillis(2);
+					}
+					tell(session, sidebar, inspector, export);
+				}
+			} finally {
+				session.close();
 			}
-			tell(session, sidebar, inspector, export);
+		} finally {
+			backend.close();
 		}
 	} finally {
-		session.close();
-		backend.close();
 		window.close();
 	}
 }
