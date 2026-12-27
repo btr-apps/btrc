@@ -763,7 +763,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 				return self.pointing.lose(pointer);
 			case UISyntheticEvent.Hover(pointer):
 				return self.pointing.hover(pointer);
-			case UISyntheticEvent.Wheel(pointer, x, y):
+			case UISyntheticEvent.Wheel(pointer, x, y, _phase):
 				return self.pointing.wheel(pointer, x, y);
 			case UISyntheticEvent.Pinch(x, y, factor, turn, moved, phase):
 				return self.pointing.pinch(Pinch(Point(x, y), factor, turn, moved, phase));
