@@ -88,8 +88,11 @@ class GtkApplication implements IUIApplication, IUIStayAlive {
 	/// How many windows the app has asked for, which the loop opens next.
 	private i64 wanted = 0;
 	private bool staysOpen = false;
+	private bool isQuitting = false;
 
-	public IUIServices services { get; private set; } = GtkServices();
+	private const GtkServices gtkServices = GtkServices();
+
+	public IUIServices services { get => self.gtkServices; }
 
 	GtkApplication() {}
 
@@ -157,6 +160,7 @@ class GtkApplication implements IUIApplication, IUIStayAlive {
 	}
 
 	@noThrow public void quit() {
+		self.isQuitting = true;
 		self.staysOpen = false;
 		try {
 			for place in self.places {
@@ -180,7 +184,7 @@ class GtkApplication implements IUIApplication, IUIStayAlive {
 	private void showWindows(Function<void()> open, Function<void()> end) {
 		try {
 			open();
-			while (!self.places.isEmpty || self.staysOpen) {
+			while (!self.isQuitting && (!self.places.isEmpty || self.staysOpen || self.gtkServices.keepsRunning)) {
 				Gtk.turn(true);
 				self.openWanted();
 				self.closeLeft();

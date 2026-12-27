@@ -1,0 +1,86 @@
+//! Cross-platform TrayItem API tests: icons, attention state, activation callback, menu check/radio metadata, and close guards.
+
+import Library.Commands.{Commands, Parameter};
+import Library.Image.{Color, Image};
+import Library.Testing.Expect;
+import Library.UI.Services.{Menu, TrayItem, UIServices};
+
+class ClosedTrayBox {
+	TrayItem tray;
+
+	ClosedTrayBox(@closes TrayItem tray) {
+		self.tray = tray;
+	}
+
+	void closeTray() {
+		self.tray.close();
+	}
+
+	~ClosedTrayBox() {
+		self.tray.close();
+	}
+}
+
+@test void trayItemRichPropertiesAndClosedGuardsWorkOnEveryPlatform() {
+	Commands cmds = Commands();
+	bool toggled = false;
+	cmds.flag("app.mute", "Mute", read = () => toggled, write = (on) => {
+		toggled = on;
+	});
+	Choice profile = cmds.choice("app.profile", "Profile", ["Quiet", "Balanced", "Performance"], 1);
+	bool ranQuit = false;
+	cmds.action("app.quit", "Quit", () => {
+		ranQuit = true;
+	}, shortcut = "Primary+Q", section = "End");
+
+	Menu menu = Menu("Tray", cmds.all(), cmds);
+	try {
+		ClosedTrayBox box = ClosedTrayBox(TrayItem("Deck", "Ready", "gearshape.fill"));
+		try {
+			Expect.equal(box.tray.title, "Deck");
+			Expect.equal(box.tray.tooltip, "Ready");
+			Expect.equal(box.tray.symbolIcon, "gearshape.fill");
+			Expect.isFalse(box.tray.attention);
+			Expect.isFalse(box.tray.keepsRunning);
+
+			box.tray.menu = menu;
+			Expect.isTrue(box.tray.hasNativeMenu);
+
+			Image img = Image.allocate(16, 16);
+			img.fill(Color(20, 140, 240, 255));
+			box.tray.icon = img;
+			box.tray.iconPath = "/tmp/nonexistent-tray-icon.png";
+			box.tray.attention = true;
+			box.tray.attentionIconPath = "dialog-warning";
+			box.tray.keepsRunning = true;
+			box.tray.onActivate = () => {};
+			box.tray.refreshMenu();
+
+			Expect.isTrue(box.tray.attention);
+			Expect.equal(box.tray.attentionIconPath, "dialog-warning");
+			Expect.isTrue(box.tray.keepsRunning);
+			Expect.isTrue(box.tray.icon != null);
+			Expect.isTrue(menu.triggerItem("app.mute"));
+			Expect.isTrue(toggled);
+			Expect.isTrue(menu.triggerItem("app.profile=Performance"));
+			Expect.equal(profile.value, 2);
+			Expect.isTrue(menu.triggerItem("app.quit"));
+			Expect.isTrue(ranQuit);
+		} finally {
+			box.closeTray();
+		}
+
+		Expect.isTrue(box.tray.isClosed);
+		Expect.throws(() => {
+			box.tray.title = "After";
+		}, "closed");
+		Expect.throws(() => {
+			box.tray.attention = false;
+		}, "closed");
+		Expect.throws(() => {
+			box.tray.refreshMenu();
+		}, "closed");
+	} finally {
+		menu.close();
+	}
+}

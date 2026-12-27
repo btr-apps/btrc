@@ -2,6 +2,7 @@
 //! test and for MCP, but nobody sees it.
 
 import Library.Core.Reactive.Background;
+import Library.Image.Image;
 import Library.System.PickedFile;
 import Library.UI.Services.{FilePicker, UIServices};
 
@@ -12,7 +13,9 @@ const string NO_CLIPBOARD = "there is no clipboard for this system yet";
 class HiddenMenu implements IMenuPeer {
 	private const string name;
 	private const @ui Function<void(string)> onInvoke;
-	private Vector<MenuEntry> shown = [];
+	private @ui Function<void()>? update = null;
+	private @ui Function<void()>? watcher = null;
+	Vector<MenuEntry> shown { get; private set; } = [];
 	private bool isClosed = false;
 
 	HiddenMenu(string title, @ui Function<void(string)> onInvoke) {
@@ -27,10 +30,27 @@ class HiddenMenu implements IMenuPeer {
 		return index >= 0 && index < self.shown.length && self.shown[index].isLine;
 	}
 
-	public void beforeOpening(@ui Function<void()> _update) {}
+	public void beforeOpening(@ui Function<void()> update) {
+		self.update = update;
+	}
+
+	void watch(@ui Function<void()>? onChange) {
+		self.watcher = onChange;
+	}
+
+	void prepare() {
+		@ui Function<void()>? update = self.update;
+		if (update != null) {
+			update();
+		}
+	}
 
 	public void show(Vector<MenuEntry> entries) {
 		self.shown = entries;
+		@ui Function<void()>? watcher = self.watcher;
+		if (watcher != null) {
+			watcher();
+		}
 	}
 
 	public bool choose(string name) {
@@ -50,20 +70,31 @@ class HiddenMenu implements IMenuPeer {
 
 	@noThrow public void close() {
 		self.isClosed = true;
+		self.update = null;
+		self.watcher = null;
 	}
 }
 
 /// An icon that nobody sees.
-class HiddenTray implements ITrayPeer {
+class HiddenTray implements ITrayPeer, ITrayDetailsPeer {
 	public string title { get; private set; }
 	public string tooltip { get; private set; }
 	public bool hasIcon { get; private set; }
 	public bool hasMenu { get; private set; } = false;
+	private bool hasSymbol;
+	private bool hasImage = false;
+	private bool hasPath = false;
 
 	HiddenTray(string title, string tooltip, string symbol) {
+		bool initialSymbol = !symbol.isEmpty;
 		self.title = title;
 		self.tooltip = tooltip;
-		self.hasIcon = !symbol.isEmpty;
+		self.hasSymbol = initialSymbol;
+		self.hasIcon = initialSymbol;
+	}
+
+	private void updateHasIcon() {
+		self.hasIcon = self.hasSymbol || self.hasImage || self.hasPath;
 	}
 
 	public void setTitle(string title) {
@@ -75,12 +106,29 @@ class HiddenTray implements ITrayPeer {
 	}
 
 	public void setSymbol(string name) {
-		self.hasIcon = !name.isEmpty;
+		self.hasSymbol = !name.isEmpty;
+		self.updateHasIcon();
 	}
 
 	public void setMenu(IMenuPeer? menu) {
 		self.hasMenu = menu != null;
 	}
+
+	public void setIcon(Image? image) {
+		self.hasImage = image != null;
+		self.updateHasIcon();
+	}
+
+	public void setIconPath(string path) {
+		self.hasPath = !path.isEmpty;
+		self.updateHasIcon();
+	}
+
+	public void setAttention(bool _attention) {}
+	public void setAttentionIconPath(string _path) {}
+	public void onActivate(@ui Function<void()>? _callback) {}
+	public void setKeepsRunning(bool _keepsRunning) {}
+	public void refreshMenu() {}
 
 	@noThrow public void close() {}
 }

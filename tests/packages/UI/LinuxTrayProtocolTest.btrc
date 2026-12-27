@@ -1,0 +1,177 @@
+//! Linux D-Bus StatusNotifierItem and com.canonical.dbusmenu protocol unit tests.
+
+import Library.Core.Concurrency.MainQueue;
+import Library.Image.{Color, Image};
+import Library.System.DBus.{DBusInterface, DBusValue};
+import Library.Testing.Expect;
+import Library.UI.Backends.{LinuxTray, LinuxTrayProtocol};
+
+@test void linuxTrayIconResolutionShortcutsAndPixmapEncoding() {
+	// SF Symbol -> Freedesktop mapping and passthrough.
+	Expect.equal(resolveLinuxIconName("gearshape.fill"), "preferences-system");
+	Expect.equal(resolveLinuxIconName("play.fill"), "media-playback-start");
+	Expect.equal(resolveLinuxIconName("network-vpn-symbolic"), "network-vpn-symbolic");
+	Expect.equal(resolveLinuxIconName(""), "application-x-executable");
+	Expect.equal(resolveLinuxIconName("", hasPixmap = true), "");
+
+	// Label escaping & shortcut token conversion.
+	Expect.equal(escapeMenuLabel("A_B_C"), "A__B__C");
+	Expect.equal(unescapeMenuLabel("A__B__C"), "A_B_C");
+	Expect.equalItems(dbusMenuShortcutTokens("Primary+Shift+Q"), ["Control", "Shift", "q"]);
+	Expect.equalItems(dbusMenuShortcutTokens("Alt+F4"), ["Alt", "F4"]);
+
+	// ARGB32 network-byte-order IconPixmap encoding + downscaling > 128px.
+	Image small = Image.allocate(2, 1);
+	small.setColorAt(0, 0, Color(0x11, 0x22, 0x33, 0xFF));
+	small.setColorAt(1, 0, Color(0xAA, 0xBB, 0xCC, 0x80));
+	DBusValue pix = encodeTrayPixmap(small);
+	Expect.equal(pix.type, "a(iiay)");
+	Expect.equal(pix.length, 1);
+	Expect.equal(pix[0][0].asInteger() || 0, 2);
+	Expect.equal(pix[0][1].asInteger() || 0, 1);
+	MemoryRange<u8>? raw = pix[0][2].asBytes();
+	Expect.isTrue(raw != null && raw.length == 8);
+	if (raw != null) {
+		Expect.equal(i64(raw[0]), 0xFF);
+		Expect.equal(i64(raw[1]), 0x11);
+		Expect.equal(i64(raw[2]), 0x22);
+		Expect.equal(i64(raw[3]), 0x33);
+		Expect.equal(i64(raw[4]), 0x80);
+		Expect.equal(i64(raw[5]), 0xAA);
+		Expect.equal(i64(raw[6]), 0xBB);
+		Expect.equal(i64(raw[7]), 0xCC);
+	}
+
+	Image large = Image.allocate(256, 128);
+	large.fill(Color(10, 20, 30, 255));
+	DBusValue scaled = encodeTrayPixmap(large);
+	Expect.equal(scaled[0][0].asInteger() || 0, 128);
+	Expect.equal(scaled[0][1].asInteger() || 0, 64);
+}
+
+@test void linuxTrayDbusMenuLayoutPropertiesEventsAndReachability() {
+	Vector<string> events = [];
+	MainQueue<TrayUIEvent> queue = MainQueue<TrayUIEvent>((ev) => {
+		switch (ev) {
+			case TrayUIEvent.Activate:
+				events.push("activate");
+			case TrayUIEvent.Click(menuIdx, cmd):
+				events.push(f"click:{menuIdx}:{cmd}");
+			case TrayUIEvent.AboutToShow(id):
+				events.push(f"show:{id}");
+			case TrayUIEvent.WatcherRestarted:
+				break;
+		}
+	});
+	try {
+		TrayShared shared = TrayShared("deckpad", "DeckPad", "Connected", "gearshape.fill", queue.sender);
+
+		// StatusNotifierItem baseline properties.
+		Expect.equal(shared.itemProperty("Category").asText() || "", "ApplicationStatus");
+		Expect.equal(shared.itemProperty("Id").asText() || "", "deckpad");
+		Expect.equal(shared.itemProperty("Title").asText() || "", "DeckPad");
+		Expect.equal(shared.itemProperty("Status").asText() || "", "Active");
+		Expect.equal(shared.itemProperty("IconName").asText() || "", "preferences-system");
+		Expect.equal(shared.itemProperty("Menu").asText() || "", "/MenuBar");
+		Expect.isTrue(shared.itemProperty("ItemIsMenu").asFlag() == true);
+
+		// Hierarchical menu with action, check item, radio submenu, disabled item, and separator.
+		Vector<TrayMenuRow> rows = [
+			TrayMenuRow(1, 0, TrayRowKind.Action, "app.open", "Open_Now", "Primary+O", enabled = true, menuIndex = 0),
+			TrayMenuRow(2, 0, TrayRowKind.Separator, menuIndex = 0),
+			TrayMenuRow(3, 0, TrayRowKind.Action, "app.auto", "Auto Connect", enabled = true, isCheckable = true, isRadio = false, checked = true, menuIndex = 0),
+			TrayMenuRow(4, 0, TrayRowKind.Submenu, label = "Mode", enabled = true, menuIndex = 0),
+			TrayMenuRow(5, 4, TrayRowKind.Action, "mode=Quiet", "Quiet", enabled = true, isCheckable = true, isRadio = true, checked = false, menuIndex = 1),
+			TrayMenuRow(6, 4, TrayRowKind.Action, "mode=Fast", "Fast", enabled = true, isCheckable = true, isRadio = true, checked = true, menuIndex = 1),
+			TrayMenuRow(7, 0, TrayRowKind.Action, "app.disabled", "Unavailable", enabled = false, menuIndex = 0),
+			TrayMenuRow(8, 0, TrayRowKind.Submenu, label = "DisabledSub", enabled = false, menuIndex = 0),
+			TrayMenuRow(9, 8, TrayRowKind.Action, "sub.blocked", "Blocked", enabled = true, menuIndex = 2),
+		];
+		TrayMenuDiff d1 = shared.setRows(rows);
+		bool wasLayout = false;
+		switch (d1) {
+			case TrayMenuDiff.LayoutChanged(rev):
+				wasLayout = rev == 2;
+			default:
+				break;
+		}
+		Expect.isTrue(wasLayout);
+
+		// GetLayout full tree: root has 6 direct children (1, 2, 3, 4, 7, 8).
+		DBusValue layout = shared.getLayout(0, -1, []);
+		Expect.equal(layout.type, "(u(ia{sv}av))");
+		Expect.equal(layout[0].asInteger() || 0, 2);
+		DBusValue root = layout[1];
+		Expect.equal(root[0].asInteger() || 0, 0);
+		Expect.equal(root[1].find("children-display")?.asText() || "", "submenu");
+		DBusValue rootKids = root[2];
+		Expect.equal(rootKids.length, 6);
+
+		// Child 0 = row 1 (Open_Now -> Open__Now + shortcut).
+		DBusValue row1 = rootKids[0].inside();
+		Expect.equal(row1[0].asInteger() || 0, 1);
+		Expect.equal(row1[1].find("label")?.asText() || "", "Open__Now");
+		DBusValue? sc = row1[1].find("shortcut");
+		Expect.isTrue(sc != null && sc.length == 1 && sc[0].length == 2);
+
+		// Child 1 = row 2 (separator).
+		Expect.equal(rootKids[1].inside()[1].find("type")?.asText() || "", "separator");
+
+		// Child 2 = row 3 (checkmark, checked).
+		DBusValue row3Props = rootKids[2].inside()[1];
+		Expect.equal(row3Props.find("toggle-type")?.asText() || "", "checkmark");
+		Expect.equal(row3Props.find("toggle-state")?.asInteger() || -1, 1);
+
+		// Child 3 = row 4 (Mode submenu with 2 radio children).
+		DBusValue subNode = rootKids[3].inside();
+		Expect.equal(subNode[1].find("children-display")?.asText() || "", "submenu");
+		Expect.equal(subNode[2].length, 2);
+		Expect.equal(subNode[2][0].inside()[1].find("toggle-type")?.asText() || "", "radio");
+		Expect.equal(subNode[2][0].inside()[1].find("toggle-state")?.asInteger() || -1, 0);
+		Expect.equal(subNode[2][1].inside()[1].find("toggle-state")?.asInteger() || -1, 1);
+
+		// Property filter & GetProperty & GetGroupProperties.
+		Expect.equal(shared.getProperty(3, "toggle-type").asText() || "", "checkmark");
+		DBusValue grp = shared.getGroupProperties([1, 3], ["label"]);
+		Expect.equal(grp.length, 2);
+		Expect.equal(grp[0][1].find("label")?.asText() || "", "Open__Now");
+		Expect.isTrue(grp[0][1].find("enabled") == null);
+
+		// Unknown node throws InvalidMenuItem.
+		Expect.throws(() => {
+			shared.getLayout(99, -1, []);
+		}, "Unknown menu node");
+
+		// In-place toggle update produces PropertiesChanged without bumping revision!
+		Vector<TrayMenuRow> updatedRows = rows.clone();
+		updatedRows[2] = TrayMenuRow(3, 0, TrayRowKind.Action, "app.auto", "Auto Connect", enabled = true, isCheckable = true, isRadio = false, checked = false, menuIndex = 0);
+		TrayMenuDiff d2 = shared.setRows(updatedRows);
+		bool wasProps = false;
+		switch (d2) {
+			case TrayMenuDiff.PropertiesChanged(changed):
+				wasProps = changed.length == 1 && (changed[0][0].asInteger() || 0) == 3 && (changed[0][1].find("toggle-state")?.asInteger() || -1) == 0;
+			default:
+				break;
+		}
+		Expect.isTrue(wasProps);
+
+		// Event & EventGroup dispatch reachable clicks and ignore disabled / disabled-parent rows.
+		shared.handleEvent(1, "clicked");
+		shared.handleEvent(6, "clicked");
+		shared.handleEvent(7, "clicked"); // disabled -> ignored
+		shared.handleEvent(9, "clicked"); // disabled parent submenu -> ignored
+		DBusValue groupEvents = DBusValue.array("(isvu)", [
+			DBusValue.row([DBusValue.i32(3), DBusValue.text("clicked"), DBusValue.variant(DBusValue.i32(0)), DBusValue.u32(0)]),
+			DBusValue.row([DBusValue.i32(42), DBusValue.text("clicked"), DBusValue.variant(DBusValue.i32(0)), DBusValue.u32(0)]),
+		]);
+		DBusValue errs = shared.handleEventGroup(groupEvents);
+		Expect.equal(errs.length, 1);
+		Expect.equal(errs[0].asInteger() || 0, 42);
+		Expect.isFalse(shared.handleAboutToShow(0));
+
+		MainThread.takeAll();
+		Expect.equalItems(events, ["click:0:app.open", "click:1:mode=Fast", "click:0:app.auto", "show:0"]);
+	} finally {
+		queue.close();
+	}
+}

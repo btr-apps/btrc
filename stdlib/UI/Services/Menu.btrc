@@ -323,7 +323,8 @@ public class Menu {
 				if (!letter.isEmpty) {
 					letters[row.name] = letter;
 				}
-				entries.push(MenuEntry(row.name, label, isOption ? "" : self.commands.keysOf(command), isDestructive = command.destructive, letter = letter));
+				bool isCheckable = isOption || self.commands.isOn(command.name, row.option) != null;
+				entries.push(MenuEntry(row.name, label, isOption ? "" : self.commands.keysOf(command), isDestructive = command.destructive, letter = letter, isCheckable = isCheckable, isRadio = isOption));
 			} else if (row.title.isEmpty) {
 				entries.push(MenuEntry());
 			} else {

@@ -70,6 +70,8 @@ public class QtApplication implements IUIApplication, IUIStayAlive {
 		self.another = another;
 		self.given.begin(qt, (menu) => {
 			@weak(self)?.showBar(menu);
+		}, () => {
+			@weak(self)?.wake();
 		});
 		Vector<QtConnection> heard = [];
 		QAccessibilityHints? wishes = wishesOf(qt, support);
@@ -84,7 +86,7 @@ public class QtApplication implements IUIApplication, IUIStayAlive {
 		MainThread.wakeWith(() => waker.wake());
 		try {
 			open();
-			if (!self.places.isEmpty || self.staysOpen) {
+			if (!self.places.isEmpty || self.staysOpen || self.given.keepsRunning) {
 				QApplication.exec(qt);
 			}
 		} finally {
@@ -154,7 +156,7 @@ public class QtApplication implements IUIApplication, IUIStayAlive {
 			}
 		}
 		Qt? qt = self.qt;
-		if (self.places.isEmpty && self.wanted == 0 && !self.staysOpen && qt != null) {
+		if (self.places.isEmpty && self.wanted == 0 && !self.staysOpen && !self.given.keepsRunning && qt != null) {
 			QCoreApplication.quit(qt);
 		}
 	}

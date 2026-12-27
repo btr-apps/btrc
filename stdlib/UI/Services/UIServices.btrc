@@ -4,6 +4,7 @@ import Library.Commands.Content;
 import Library.Core.Bytes.ASCII;
 import Library.Core.Concurrency.{MainQueue, MainReceivers};
 import Library.Core.Reactive.Background;
+import Library.Image.Image;
 import Library.System.PickedFile;
 import Library.UI.Backends.{PlatformApplication, UIBackend};
 import Library.UI.Services.FilePicker;
@@ -23,14 +24,20 @@ public struct MenuEntry {
 	public const bool isDestructive;
 	/// Auto-assigned Alt mnemonic letter (unique within its menu), or empty when none applies.
 	public const string letter;
+	/// Whether the row represents a toggleable flag or radio choice.
+	public const bool isCheckable;
+	/// Whether a checkable row is a mutually exclusive radio option.
+	public const bool isRadio;
 
-	public MenuEntry(string name = "", string label = "", string shortcut = "", IMenuPeer? submenu = null, bool isDestructive = false, string letter = "") {
+	public MenuEntry(string name = "", string label = "", string shortcut = "", IMenuPeer? submenu = null, bool isDestructive = false, string letter = "", bool isCheckable = false, bool isRadio = false) {
 		self.name = name;
 		self.label = label;
 		self.shortcut = shortcut;
 		self.submenu = submenu;
 		self.isDestructive = isDestructive;
 		self.letter = letter;
+		self.isCheckable = isCheckable;
+		self.isRadio = isRadio;
 	}
 
 	public bool isLine { get => self.label.isEmpty && self.submenu == null; }
@@ -91,6 +98,17 @@ public interface IMenuPeer {
 	void installAsMenuBar();
 
 	@noThrow void close();
+}
+
+/// Optional tray capabilities (image/file icons, attention status, left-click activation, dynamic menu refresh, and keeping the app running).
+public interface ITrayDetailsPeer {
+	void setIcon(Image? image);
+	void setIconPath(string path);
+	void setAttention(bool attention);
+	void setAttentionIconPath(string path);
+	void onActivate(@ui Function<void()>? callback);
+	void setKeepsRunning(bool keepsRunning);
+	void refreshMenu();
 }
 
 /// An icon with a menu beside the clock or in the menu bar of the system, which `TrayItem` keeps and closes.

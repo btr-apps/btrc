@@ -1,5 +1,7 @@
 //! TrayItem: an icon with a menu, in the menu bar of macOS or beside the clock on other systems.
 
+import Library.Core.Concurrency.MainQueue;
+import Library.Image.Image;
 import Library.UI.Services.{FallbackServices, Menu, UIServices};
 
 /// An icon of the app with a menu, which stays until `close`. A phone and a browser have no place for one, and there nobody sees it.
@@ -11,6 +13,12 @@ public class TrayItem {
 	private string curTitle;
 	private string curTooltip;
 	private string curIcon;
+	private string curIconPath = "";
+	private Image? curImage = null;
+	private bool curAttention = false;
+	private string curAttentionIconPath = "";
+	private bool curKeepsRunning = false;
+	private @ui Function<void()>? curActivate = null;
 	private Menu? curMenu = null;
 	public bool isClosed { get; private set; } = false;
 
@@ -73,6 +81,80 @@ public class TrayItem {
 		}
 	}
 
+	/// Custom raster icon image shown in the tray (`IconPixmap` on Linux D-Bus SNI).
+	public Image? icon {
+		get => self.curImage;
+		set {
+			self.ensureOpen();
+			self.curImage = value;
+			(self.peer as ITrayDetailsPeer?)?.setIcon(value);
+		}
+	}
+
+	/// File path to a PNG/SVG icon or Freedesktop theme name shown in the tray.
+	public string iconPath {
+		get => self.curIconPath;
+		set {
+			self.ensureOpen();
+			self.curIconPath = value;
+			(self.peer as ITrayDetailsPeer?)?.setIconPath(value);
+		}
+	}
+
+	/// Whether the tray item currently requests user attention (`NeedsAttention` vs `Active`).
+	public bool attention {
+		get => self.curAttention;
+		set {
+			self.ensureOpen();
+			self.curAttention = value;
+			(self.peer as ITrayDetailsPeer?)?.setAttention(value);
+		}
+	}
+
+	/// Alternate icon path or theme name used while `attention` is true.
+	public string attentionIconPath {
+		get => self.curAttentionIconPath;
+		set {
+			self.ensureOpen();
+			self.curAttentionIconPath = value;
+			(self.peer as ITrayDetailsPeer?)?.setAttentionIconPath(value);
+		}
+	}
+
+	/// Callback invoked on the UI thread when the person left-clicks/activates the tray icon.
+	/// When `null`, clicking the icon opens its menu directly (`ItemIsMenu = true`).
+	public @ui Function<void()>? onActivate {
+		get => self.curActivate;
+		set {
+			self.ensureOpen();
+			self.curActivate = value;
+			(self.peer as ITrayDetailsPeer?)?.onActivate(value);
+		}
+	}
+
+	/// When true, desktop event loops (`GTK`, `Qt`) stay running after the last window closes until this tray item closes.
+	public bool keepsRunning {
+		get => self.curKeepsRunning;
+		set {
+			self.ensureOpen();
+			self.curKeepsRunning = value;
+			(self.peer as ITrayDetailsPeer?)?.setKeepsRunning(value);
+		}
+	}
+
+	/// Re-reads the attached menu's enabled/checked states and emits updates to the system tray host.
+	public void refreshMenu() {
+		self.ensureOpen();
+		(self.peer as ITrayDetailsPeer?)?.refreshMenu();
+	}
+
+	/// Runs the main event queue until `close()` is called, for tray-only apps without a window.
+	public void run() {
+		while (!self.isClosed) {
+			MainThread.waitForValues(100000000);
+		}
+	}
+
 	private void ensureOpen() {
 		if (self.isClosed) {
 			throw StateError("TrayItem is closed");
@@ -86,6 +168,9 @@ public class TrayItem {
 		}
 		self.isClosed = true;
 		self.curMenu = null;
+		self.curImage = null;
+		self.curActivate = null;
+		self.curKeepsRunning = false;
 		self.peer.close();
 	}
 
