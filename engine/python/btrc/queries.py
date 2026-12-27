@@ -28,7 +28,7 @@ from hashlib import sha256
 
 from .build import opened
 from .scheduler import Job, Pool
-from .store import Store, placed
+from .store import Store, lent, placed
 
 # A node in the saved graph: [value, the nodes it read, the nodes that read it, the cache entries it used,
 # how many nodes it read at each step of its rule]. The nodes that read it are the keys of a dict, which marshal saves
@@ -36,37 +36,52 @@ from .store import Store, placed
 VALUE, DEPENDENCIES, DEPENDENTS, ACTIONS, STEPS = range(5)
 
 
-# What an edit of a file usually leaves as it was, and most of a program reads. A build settles the first group of
-# these, then the next, and marks what reads one of them only if it has changed. No query of a group reads one of its
-# own or a later group, not even through others: if a new one does, `Engine.mark` ends the build that would be wrong,
-# and tests/test_edits.py fails. This is for edits after which the package has the same modules.
-FIRST = ("declarations", "imports", "parsed ok", "replaces"), ("declaration", "signatures"), ("used",)
+# What an edit of a file, or a new one, usually leaves as it was, and most of a program reads. A build settles the first
+# group of these, then the next, and marks what reads one of them only if it has changed. No query of a group reads one
+# of its own or a later group, not even through others: if a new one does, `Engine.mark` ends the build that would be
+# wrong, and tests/test_edits.py fails. This is for changes that begin with one of the queries in BEGIN.
+BEGIN = {"parse", "package", "table", "compiler", "replaced", "is replaced", "instances used"}
+SIGNATURES = (("package", "compiler"), ("bind entry",), ("table",), ("home", "module"),
+              ("declarations", "imports", "parsed ok", "replaces"), ("replaced",), ("is replaced",),
+              ("declaration", "signatures"))
+FIRST = (*SIGNATURES, ("used",), ("instances used",))
 
 # The queries about a file or a package that a build asks for many of them, whatever the edit, and those that mostly the
 # file's own queries read. The others say what the file is for the rest of the program.
-EACH = {"file", "declarations", "diagnostics", "text", "object", "instances", "instance objects", "harmless", "keeps",
-        "libraries", "bind entry"}
-OWN = {"parse", "declaration", "check", "check uses", "forward", "used", "used instance", "module effects"}
+EACH = {"file", "home", "module", "declarations", "diagnostics", "text", "object", "instances", "instance objects",
+        "harmless", "keeps", "libraries", "bind entry", "is replaced"}
+OWN = {"parse", "declaration", "check", "forward", "used instance"}
+WHOLE = {"check uses", "module effects"}  # what the whole program is asked about, which is little beside the checks
+BRIEF = {"scope", "replaces", "used", "instances of", "has generics", "parsed ok"}  # and what each program asks of all
 
 
 class Graph(dict):
-    """The nodes of a graph. A saved one has them in parts: what is about one file is in two parts for it, and the rest
-    in one, which each build reads. A part stays as it was saved until something asks for a node in it, so an edit
-    unpacks the parts that it reaches, packs those in which a node changes, and copies the others."""
+    """The nodes of a graph. A saved one has them in parts: what is about one file is in four parts for it, and the
+    rest in one, which each build reads. A part stays as it was saved until something asks for a node in it, so an edit
+    unpacks the parts that it reaches, packs those in which a node changes, and copies the others. One that began as the
+    graph of the standard library also names nodes that it doesn't have, of packages that this program doesn't use."""
 
-    def __init__(self, saved: dict[str, tuple]):
-        super().__init__()
+    def __init__(self, saved: dict[str, tuple], nodes: dict[tuple, list] | None = None):
+        super().__init__(nodes or {})  # those that it begins with
         self.saved = saved
         self.same: dict[str, tuple] = {}  # parts that are unpacked, as they were saved: none of their nodes has changed
 
     @staticmethod
     def part(node: tuple) -> str:
-        return "" if node[0] in EACH or not node[1:] else f"own {node[1]}" if node[0] in OWN else node[1]
+        if node[0] in EACH or not node[1:]:
+            return ""
+        return next((f"{kind} {node[1]}" for kind, names in (
+            ("own", OWN), ("whole", WHOLE), ("brief", BRIEF)) if node[0] in names), node[1])
 
     def load(self, part: str) -> None:
         if part in self.saved:
             self.update(opened(piece := self.saved.pop(part)))
             self.same[part] = piece
+
+    def lent(self, node: tuple) -> bool:
+        """Whether a node is in a part that is still the library's. Nothing deletes what is in it, so it can name a
+        reader that is gone."""
+        return self.part(node) in self.saved and lent(self.saved[self.part(node)])
 
     def __missing__(self, node: tuple) -> list:
         if (entry := self.get(node)) is None:
@@ -152,9 +167,9 @@ class Wait:
 
 
 class Engine:
-    def __init__(self, rules: dict[str, Callable], graph: dict[str, tuple], stale: list, pool: Pool, store: Store):
+    def __init__(self, rules: dict[str, Callable], graph: Graph, stale: list, pool: Pool, store: Store):
         self.rules = rules
-        self.graph = Graph(graph)
+        self.graph = graph
         self.pool = pool
         self.store = store
         self.maybe: set = set(stale)  # nodes a change may reach, the last build's unchecked ones included
@@ -194,9 +209,11 @@ class Engine:
             if node not in self.maybe:
                 if node in self.done:
                     raise RuntimeError(f"`{node[0]}` had its value before what it reads was settled: see FIRST")
+                if (entry := self.graph.get(node)) is None:
+                    continue
                 self.maybe.add(node)
                 held = self.held.get(node[0])
-                pending.extend(self.graph[node][DEPENDENTS]) if held is None else held.append(node)
+                pending.extend(entry[DEPENDENTS]) if held is None else held.append(node)
 
     # The build
 
@@ -213,11 +230,12 @@ class Engine:
 
     def run(self, root: tuple, first: tuple = ()):
         readers = [each for node in self.changed for each in self.graph[node][DEPENDENTS]]
-        first = first if all(each[0] == "parse" for each in readers) else ()
+        readers += [node for node in self.forced if node not in self.maybe]
+        first = first if all(each[0] in BEGIN for each in readers) else ()
         self.changed, self.held = [], {name: [] for names in first for name in names}
         self.mark(readers)
         self.ready.append((self.settled(root, first), None))
-        while root not in self.done:
+        while self.held or root not in self.done:
             finished = self.pool.next(wait=not self.ready)  # comes first, because more can start then
             if finished is None:
                 if not self.ready:
@@ -323,7 +341,7 @@ class Engine:
         dependents, before = (entry[DEPENDENTS], entry[DEPENDENCIES]) if entry is not None else ({}, ())
         if dependencies != before:
             for gone in set(before).difference(dependencies):
-                if gone in self.graph:
+                if not self.graph.lent(gone) and gone in self.graph:
                     self.graph.to_change(gone)[DEPENDENTS].pop(node, None)
                     self.touched.append(gone)
             for new in set(dependencies).difference(before):
@@ -365,7 +383,7 @@ class Engine:
             del self.graph[node]
             removed.append(node)
             for dependency in entry[DEPENDENCIES]:
-                if dependency in self.graph:
+                if not self.graph.lent(dependency) and dependency in self.graph:
                     self.graph.to_change(dependency)[DEPENDENTS].pop(node, None)
                     pending.append(dependency)
         return removed
