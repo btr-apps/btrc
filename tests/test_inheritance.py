@@ -380,7 +380,7 @@ class Inheritance(Case):
             self.assertIn(f"int64_t Hello__Program__{name}__load__1__i64__0__direct__(void *self__) {{\n", instances)
         self.assertNotIn("Hello__Program__Box__save__1__i64__0__direct__(void *self__", instances)
         for c in (instances, workspace.c("Hello.Program")):
-            self.assertIn("#define Hello__Program__Box__save__1__i64__0__direct__ btrc__abstract__\n", c)
+            self.assertIn("#define Hello__Program__Box__save__1__i64__0__direct__ btrc__unused__\n", c)
 
     def test_a_class_inherits_from_another_package(self):
         imports = "import Shapes.Boxes;\nimport Shapes.Solids;\n\n"
