@@ -2,6 +2,7 @@
 
 import Library.Commands.Command;
 import Library.Commands.CommandArguments;
+import Library.Commands.CommandDialogs;
 import Library.Commands.CommandHistory;
 import Library.Commands.CommandIndexes;
 import Library.Commands.CommandJournal;
@@ -76,19 +77,10 @@ public class Commands implements IUndoLog {
 		}
 	}
 	private i64 listChanges = 0;
-	/// Asks a person whether a command that `needsConfirmation` may run, and calls the function if so. The UI sets it, for `press`.
-	public @ui Function<void(Command, @ui Function<void()>)>? askFirst = null;
-	/// Tells a person why a command failed that `press` has run. The UI sets it. Without it, the error is thrown.
-	public @ui Function<void(Command, string)>? showError = null;
-	/// Asks a person for the arguments of a command that needs some, and calls the function with them if they go on. A window sets it.
-	public @ui Function<void(Command, @ui Function<void(Map<string, JSONValue>, Map<string, SecretText>)>)>? askArguments = null;
+	/// What a person is asked and told around a command that `press` or `give` runs.
+	public const CommandDialogs dialogs = CommandDialogs();
 	/// Whether the system, or the browser that shows the app, keeps these keys for itself, such as Primary+N. The UI sets it.
 	public @ui Function<bool(string)>? isKept = null;
-	/// Whether the window has a dialog open, so that its menu bar runs only the commands with `ofApp`. The UI sets it.
-	public @ui Function<bool()>? hasDialog = null;
-	/// Asks a person for files, and gives them to the function: with this title, only those with one of the endings unless there are none,
-	/// several or one, and folders or files. The UI sets it, for `press` and a command that takes files.
-	public @ui Function<Run(string, Vector<string>, bool, bool, @ui Function<void(Vector<PickedFile>)>)>? askFiles = null;
 	/// Tells the window that a command, or undo, has kept the open previews, so that the drags behind them have ended. The UI sets it.
 	public @ui Function<void()>? previewsKept = null;
 	private const CommandHistory history;
@@ -298,8 +290,8 @@ public class Commands implements IUndoLog {
 	/// Does what a click on a button or in a menu and a shortcut do: runs the command, or switches the value that it sets on or
 	/// off. With an `option`, it chooses that one. False when it can't run now.
 	///
-	/// A command that needs arguments or files asks a person for them, and before one that `needsConfirmation`, `askFirst` asks. If the
-	/// command fails, also later in the background, `showError` tells the person.
+	/// A command that needs arguments or files asks a person for them, and before one that `needsConfirmation`, whether it may
+	/// run. If the command fails, also later in the background, the person is told. `dialogs` does all that.
 	public bool press(string name, string option = "") {
 		RegisteredCommand found = self.registeredAs(name);
 		if (!found.canRun()) {
@@ -307,16 +299,16 @@ public class Commands implements IUndoLog {
 		}
 		FilesType? files = found.types.files;
 		if (files != null) {
-			self.askThenGive(found.command, files);
+			self.dialogs.giveFiles(self, found.command, files);
 			return true;
 		}
 		bool? isOn = found.isOn();
 		if (option.isEmpty && isOn == null && found.command.needsArguments) {
-			self.askThenStart(found.command);
+			self.dialogs.giveArguments(self, found.command);
 			return true;
 		}
 		Map<string, JSONValue>? arguments = !option.isEmpty ? {"value": JSONValue.Text(option)} : (isOn != null ? {"value": JSONValue.Bool(!isOn)} : null);
-		self.startAsked(found.command, (commands, confirmed) => commands.start(name, arguments, confirmed));
+		self.dialogs.start(self, found.command, (commands, confirmed) => commands.start(name, arguments, confirmed));
 		return true;
 	}
 
@@ -327,77 +319,15 @@ public class Commands implements IUndoLog {
 	}
 
 	/// Runs the command called `name` with a content that is there, as a drop does. False when it takes nothing of that or can't run now. As
-	/// with `press`, `askFirst` asks a person first if the command needs that, and `showError` tells them what went wrong.
+	/// with `press`, `dialogs` asks a person first if the command needs that, and tells them what went wrong.
 	public bool give(string name, Content content, ContentPlace place = ContentPlace()) {
 		RegisteredCommand found = self.registeredAs(name);
 		Content? part = found.types?.partOf(content);
 		if (part == null || !found.canRun()) {
 			return false;
 		}
-		self.startAsked(found.command, (commands, confirmed) => commands.startGiven(name, linesOf(part, place), confirmed, part, place));
+		self.dialogs.start(self, found.command, (commands, confirmed) => commands.startGiven(name, linesOf(part, place), confirmed, part, place));
 		return true;
-	}
-
-	/// Asks a person for the files of a command, and runs it with them.
-	private void askThenGive(Command command, FilesType files) {
-		@ui Function<Run(string, Vector<string>, bool, bool, @ui Function<void(Vector<PickedFile>)>)>? askFiles = self.askFiles;
-		if (askFiles == null) {
-			throw StateError(f"'{command.name}' needs files, and nobody can be asked for them here");
-		}
-		self.startFor(command, () => askFiles(command.label, files.endings, files.isSeveral, files.isFolders, (chosen) => {
-			@weak(self)?.give(command.name, Content.ofFiles(chosen));
-		}));
-	}
-
-	/// Asks a person for the arguments of a command, and runs it with them. Whoever gives them has agreed to it.
-	private void askThenStart(Command command) {
-		@ui Function<void(Command, @ui Function<void(Map<string, JSONValue>, Map<string, SecretText>)>)>? askArguments = self.askArguments;
-		if (askArguments == null) {
-			throw StateError(f"'{command.name}' needs arguments, and nobody can be asked for them here");
-		}
-		askArguments(command, (arguments, secrets) => {
-			Commands? commands = @weak(self);
-			if (commands != null) {
-				commands.startFor(command, () => commands.start(command.name, arguments, true, secrets));
-			}
-		});
-	}
-
-	/// Calls `start` with these commands, after a person has agreed if the command needs that.
-	private void startAsked(Command command, @ui Function<Run(Commands, bool)> start) {
-		@ui Function<void(Command, @ui Function<void()>)>? askFirst = self.askFirst;
-		if (askFirst == null || !command.needsConfirmation) {
-			self.startFor(command, () => start(self, false));
-			return;
-		}
-		askFirst(command, () => {
-			Commands? commands = @weak(self);
-			if (commands != null) {
-				commands.startFor(command, () => start(commands, true));
-			}
-		});
-	}
-
-	/// Calls `start` for a person who waits for no answer, but hears of an error.
-	private void startFor(Command command, @ui Function<Run()> start) {
-		@ui Function<void(Command, string)>? showError = self.showError;
-		if (showError == null) {
-			start().whenDone((ended) => {
-				if (ended.error != "" && !ended.isCanceled) {
-					throw StateError(ended.error);
-				}
-			});
-			return;
-		}
-		try {
-			start().whenDone((ended) => {
-				if (ended.error != "" && !ended.isCanceled) {
-					showError(command, ended.error);
-				}
-			});
-		} catch (IError error) {
-			showError(command, error.message());
-		}
 	}
 
 	private RegisteredCommand registeredAs(string name) {

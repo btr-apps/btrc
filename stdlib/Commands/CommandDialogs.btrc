@@ -1,0 +1,96 @@
+//! CommandDialogs: what a person is asked before a command runs, and told when it fails.
+
+import Library.Commands.{Command, CommandRun, Commands, Content};
+import Library.Core.Data.JSON;
+import Library.Core.Reactive.Background;
+import Library.Core.Text.SecretText;
+import Library.System.PickedFile;
+
+/// The dialogs of the window that was used last, for `Commands.press` and `Commands.give`. The window sets the functions. Without them a
+/// command that needs no answer runs at once, and its error is thrown.
+public class CommandDialogs {
+	/// Asks a person whether a command that `needsConfirmation` may run, and calls the function if so.
+	public @ui Function<void(Command, @ui Function<void()>)>? askFirst = null;
+	/// Asks a person for the arguments of a command that needs some, and calls the function with them if they go on.
+	public @ui Function<void(Command, @ui Function<void(Map<string, JSONValue>, Map<string, SecretText>)>)>? askArguments = null;
+	/// Asks a person for files, and gives them to the function: with this title, only those with one of the endings unless there are none,
+	/// several or one, and folders or files.
+	public @ui Function<Run(string, Vector<string>, bool, bool, @ui Function<void(Vector<PickedFile>)>)>? askFiles = null;
+	/// Tells a person why a command failed.
+	public @ui Function<void(Command, string)>? showError = null;
+	/// Whether the window has a dialog open, so that its menu bar runs only the commands with `ofApp`.
+	public @ui Function<bool()>? hasDialog = null;
+
+	CommandDialogs() {}
+
+	/// Forgets the window, which closes.
+	@noThrow public void clear() {
+		self.askFirst = null;
+		self.askArguments = null;
+		self.askFiles = null;
+		self.showError = null;
+		self.hasDialog = null;
+	}
+
+	/// Asks a person for the files of `command`, and runs it with them.
+	void giveFiles(Commands commands, Command command, FilesType files) {
+		@ui Function<Run(string, Vector<string>, bool, bool, @ui Function<void(Vector<PickedFile>)>)>? askFiles = self.askFiles;
+		if (askFiles == null) {
+			throw StateError(f"'{command.name}' needs files, and nobody can be asked for them here");
+		}
+		self.follow(command, () => askFiles(command.label, files.endings, files.isSeveral, files.isFolders, (chosen) => {
+			@weak(commands)?.give(command.name, Content.ofFiles(chosen));
+		}));
+	}
+
+	/// Asks a person for the arguments of `command`, and runs it with them. Whoever gives them has agreed to it.
+	void giveArguments(Commands commands, Command command) {
+		@ui Function<void(Command, @ui Function<void(Map<string, JSONValue>, Map<string, SecretText>)>)>? askArguments = self.askArguments;
+		if (askArguments == null) {
+			throw StateError(f"'{command.name}' needs arguments, and nobody can be asked for them here");
+		}
+		askArguments(command, (arguments, secrets) => {
+			Commands? live = @weak(commands);
+			if (live != null) {
+				live.dialogs.follow(command, () => live.start(command.name, arguments, true, secrets));
+			}
+		});
+	}
+
+	/// Calls `start` with `commands`, after a person has agreed if the command needs that.
+	void start(Commands commands, Command command, @ui Function<Run(Commands, bool)> start) {
+		@ui Function<void(Command, @ui Function<void()>)>? askFirst = self.askFirst;
+		if (askFirst == null || !command.needsConfirmation) {
+			self.follow(command, () => start(commands, false));
+			return;
+		}
+		askFirst(command, () => {
+			Commands? live = @weak(commands);
+			if (live != null) {
+				live.dialogs.follow(command, () => start(live, true));
+			}
+		});
+	}
+
+	/// Calls `start` for a person who waits for no answer, but hears of an error.
+	private void follow(Command command, @ui Function<Run()> start) {
+		@ui Function<void(Command, string)>? showError = self.showError;
+		if (showError == null) {
+			start().whenDone((ended) => {
+				if (ended.error != "" && !ended.isCanceled) {
+					throw StateError(ended.error);
+				}
+			});
+			return;
+		}
+		try {
+			start().whenDone((ended) => {
+				if (ended.error != "" && !ended.isCanceled) {
+					showError(command, ended.error);
+				}
+			});
+		} catch (IError error) {
+			showError(command, error.message());
+		}
+	}
+}

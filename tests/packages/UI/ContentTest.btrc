@@ -85,7 +85,7 @@ PickedFile fileAt(string path) {
 @test void aMenuAsksForTheFilesOfTheCommand() {
 	Test.prints(["asks 'Add Photos' for png jpg, folders false, several true", "adds a.png at -1", "asks 'Add a Note' for txt, folders false, several false"]);
 	Shelf shelf = Shelf();
-	shelf.commands.askFiles = (title, endings, isSeveral, isFolders, chosen) => {
+	shelf.commands.dialogs.askFiles = (title, endings, isSeveral, isFolders, chosen) => {
 		Console.print(f"asks '{title}' for {string.join(endings, " ")}, folders {isFolders}, several {isSeveral}");
 		return Run.start<bool>(() => true, (_done) => {
 			chosen(title == "Add Photos" ? [fileAt("a.png")] : []);

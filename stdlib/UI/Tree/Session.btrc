@@ -2,7 +2,7 @@
 //! `ControlHost`, `Commands`, `Keymap` and `GestureRecognizer`.
 
 import Library.Core.Memory.Runtime;
-import Library.Commands.{Command, Commands};
+import Library.Commands.{Command, CommandDialogs, Commands};
 import Library.Core.Collections.Handle;
 import Library.Core.Concurrency.{JobQueue, MainQueue, WriteWatchers};
 import Library.Core.Data.JSON;
@@ -148,20 +148,21 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	/// Lets the commands ask their questions and tell their errors in this window. Of the windows of an app, that is the one that
 	/// was used last.
 	void takeCommands() {
-		self.commands.askFirst = (command, run) => {
+		CommandDialogs dialogs = self.commands.dialogs;
+		dialogs.askFirst = (command, run) => {
 			@weak(self)?.askBefore(command, run);
 		};
-		self.commands.askArguments = (command, run) => {
+		dialogs.askArguments = (command, run) => {
 			@weak(self)?.askForArguments(command, run);
 		};
-		self.commands.askFiles = (title, endings, isSeveral, isFolders, chosen) => {
+		dialogs.askFiles = (title, endings, isSeveral, isFolders, chosen) => {
 			FilePickerOptions options = FilePickerOptions(title, !isFolders, isFolders, isSeveral, endings);
 			return FilePicker.open(options, chosen);
 		};
-		self.commands.showError = (command, error) => {
+		dialogs.showError = (command, error) => {
 			@weak(self)?.tell(command, error);
 		};
-		self.commands.hasDialog = () => {
+		dialogs.hasDialog = () => {
 			return @weak(self).host.hasDialog == true;
 		};
 		self.commands.previewsKept = () => {
@@ -836,11 +837,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		self.isClosed = true;
 		self.isClosing = true;
 		self.host.commands = null;
-		self.commands.askFirst = null;
-		self.commands.askArguments = null;
-		self.commands.askFiles = null;
-		self.commands.showError = null;
-		self.commands.hasDialog = null;
+		self.commands.dialogs.clear();
 		try {
 			for question in self.waiting {
 				question.withdraw();
