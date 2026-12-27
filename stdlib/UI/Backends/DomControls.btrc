@@ -6,7 +6,7 @@ import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.Inspection;
 import Library.UI.RawDom;
-import Library.UI.Tree.{ControlHost, NodeHandlers, PointerTakers, ViewTree};
+import Library.UI.Tree.{ControlHost, NodeHandlers, PointerTakers, ValueText, ViewTree};
 import Library.UI.View.View;
 
 /// Where a meter changes its color, as a part of its length.
@@ -290,7 +290,12 @@ void showValue(ViewTree tree, Handle<View> node, ControlKind kind, Element eleme
 		}
 		HTMLInputElement_setValue(element, f"{tree.valueOf(node)}");
 	} else if (kind == ControlKind.ProgressIndicator) {
-		HTMLProgressElement_setValue(element, tree.progressOf(node));
+		if (isEndless(tree, node)) {
+			// The browser moves one without a value.
+			Element_removeAttribute(element, "value");
+		} else {
+			HTMLProgressElement_setValue(element, tree.progressOf(node));
+		}
 	} else if (kind == ControlKind.LevelIndicator) {
 		if (isRange) {
 			HTMLMeterElement_setMin(element, low);

@@ -245,6 +245,8 @@ symbols = [
 	"NSSegmentedControl.new", "NSSegmentedControl.setSegmentCount:", "NSSegmentedControl.segmentCount", "NSSegmentedControl.setLabel:forSegment:",
 	"NSSegmentedControl.setSelectedSegment:", "NSSegmentedControl.selectedSegment", "NSSegmentedControl.setSelectedSegmentBezelColor:",
 	"NSProgressIndicator.new", "NSProgressIndicator.setMinValue:", "NSProgressIndicator.setMaxValue:", "NSProgressIndicator.setDoubleValue:",
+	"NSProgressIndicator.isIndeterminate", "NSProgressIndicator.startAnimation:", "NSProgressIndicator.stopAnimation:",
+	"NSSlider.setSliderType:", "NSSliderTypeCircular", "NSSliderTypeLinear",
 	"NSProgressIndicator.doubleValue", "NSProgressIndicator.setIndeterminate:", "NSProgressIndicator.setStyle:",
 	"NSLevelIndicator.new", "NSLevelIndicator.setMinValue:", "NSLevelIndicator.setMaxValue:", "NSLevelIndicator.setWarningValue:", "NSLevelIndicator.setCriticalValue:",
 	"NSImage.imageWithSystemSymbolName:accessibilityDescription:",

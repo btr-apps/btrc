@@ -7,7 +7,7 @@ import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.Layout.TextLines;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.ViewTree;
+import Library.UI.Tree.{ValueText, ViewTree};
 import Library.UI.View.View;
 
 /// How wide a column of the drawn font is, and how far its lines are apart, for a font size of 1.
@@ -15,6 +15,8 @@ const f64 DRAWN_COLUMN = 0.62;
 const f64 DRAWN_LINE = 1.35;
 /// A width that ends in a rounding error still has its last column.
 const f64 COLUMN_EPS = 1e-6;
+/// How large a round knob is that we draw.
+const f64 KNOB_SIZE = 32.0;
 /// The room of an icon beside the title of a button.
 const f64 ICON_ROOM = 22.0;
 
@@ -50,7 +52,7 @@ public struct TextExtent {
 		case ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField:
 			return Size(180.0, 28.0);
 		case ControlKind.Slider:
-			return Size(140.0, 24.0);
+			return isKnob(tree, control) ? Size(KNOB_SIZE, KNOB_SIZE) : Size(140.0, 24.0);
 		case ControlKind.Switch:
 			return Size(44.0, 24.0);
 		case ControlKind.Disclosure:

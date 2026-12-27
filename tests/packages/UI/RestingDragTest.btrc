@@ -1,0 +1,63 @@
+//! A drag that rests on a closed row of a tree opens it, so that something can be dropped into what is in it.
+
+import Library.Commands.{Command, Content};
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.{Outline, Selection, StateList};
+import Library.Geometry.{Point, Rect};
+import Library.Testing.Test;
+import Library.UI.Input.Drop;
+import Library.UI.Inspection;
+import Library.UI.Items.ItemLayout;
+import Library.UI.Tree.{Drops, Session};
+import Library.UI.View.{UI, View};
+
+class Folder {
+	const i64 number;
+	const i64 above;
+	const string name;
+
+	Folder(i64 number, i64 above, string name) {
+		self.number = number;
+		self.above = above;
+		self.name = name;
+	}
+}
+
+@test void aClosedFolderOpensUnderADragThatRests() {
+	Test.prints([
+		"on the folder Copy, 3 rows", "a little later 3 rows", "after a rest 4 rows", "it stays open: 4 rows",
+		"moving over it 4 rows", "into song.txt", "nothing opens for what no row takes: 4 rows",
+	]);
+	UISession session = UISession.headless(200, 200, 100.0);
+	try {
+		StateList<Folder> folders = StateList<Folder>([Folder(0, -1, "Albums"), Folder(1, 0, "1998"), Folder(2, -1, "Live"), Folder(3, -1, "Mixes"), Folder(4, 2, "Paris")]);
+		Outline<Folder> tree = folders.outline((folder) => folder.number, (folder) => folder.above, Selection());
+		Command add = session.commands.receive("songs.add", "Add Songs", [ContentType.files(["txt"])], (given) => { Console.print(f"into {given.files[0].name}"); });
+		View list = UI.items<Folder>(tree, (folder) => UI.branch<Folder>(tree, folder, UI.label(folder.value.name)).takes(add), ItemLayout.Rows(20.0));
+		UI.window("Folders", 200, 200).body(list).mount(session.host);
+		session.sync();
+		Rect place = session.host.layout.frame.rectOf(session.tree, list.handle) || Rect();
+		Point first = Point(place.centerX, place.y + 10.0);
+		ContentOffer songs = ContentOffer(1, ["txt"]);
+		Console.print(f"on the folder {session.drops.over(first, songs)}, {tree.length} rows");
+		session.frame(0.4, () => {});
+		Console.print(f"a little later {tree.length} rows");
+		session.frame(0.2, () => {});
+		Console.print(f"after a rest {tree.length} rows");
+		session.frame(1.0, () => {});
+		Console.print(f"it stays open: {tree.length} rows");
+		// A pointer that goes on doesn't rest.
+		for (i64 i = 0; i < 8; i += 1) {
+			session.drops.over(Point(place.centerX, place.y + (i % 2 == 0 ? 50.0 : 70.0)), songs);
+			session.frame(0.1, () => {});
+		}
+		Console.print(f"moving over it {tree.length} rows");
+		session.drops.leave();
+		session.dispatchEvent(UISyntheticEvent.DropOn(list.handle, Point(40.0, 30.0), ["/a/song.txt"]));
+		session.drops.over(Point(place.centerX, place.y + 50.0), ContentOffer(1, ["pdf"]));
+		session.frame(1.0, () => {});
+		Console.print(f"nothing opens for what no row takes: {tree.length} rows");
+	} finally {
+		session.close();
+	}
+}

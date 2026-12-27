@@ -17,7 +17,7 @@ import Library.UI.MaterialCatalog;
 import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
 import Library.UI.Services.UIServices;
-import Library.UI.Tree.{ControlHost, FieldParts, LookParts, NodeMenu, RunningApp};
+import Library.UI.Tree.{ControlHost, FieldParts, LookParts, NodeMenu, RunningApp, ValueText};
 import Library.UI.View.Axis;
 import Library.UI.View.Canvas;
 import Library.UI.View.CommandPalette;
@@ -38,6 +38,14 @@ public enum PickerStyle : u8 {
 	Menu = 0,
 	/// All options beside each other, for two to five short ones.
 	Segments = 1,
+}
+
+/// How a slider looks.
+public enum SliderStyle : u8 {
+	/// A line with a thumb on it.
+	Line = 0,
+	/// A round knob, for a value that has a small place, such as the pan of a track. A system without one shows a short line.
+	Round = 1,
 }
 
 /// How far each level of a tree is moved in.
@@ -284,12 +292,15 @@ public class UI {
 
 	/// A slider for `value`. A parameter brings its range and its label, a drag of it is one undo step, and a double click takes
 	/// it back to the value that it starts with. For another value, `min` and `max` are the ends.
-	public static View slider(IValue<f64> value, f64 min = 0.0, f64 max = 1.0) {
+	public static View slider(IValue<f64> value, f64 min = 0.0, f64 max = 1.0, SliderStyle style = SliderStyle.Line) {
 		Parameter? parameter = value as Parameter?;
 		ParameterRange range = parameter != null ? parameter.range : ParameterRange(min, max, min);
 		// The control goes from 0 to 1, so that every taper works on every system.
 		View slider = View(ControlKind.Slider).with((host, node) => {
 			host.tree.setRange(node, 0.0, 1.0);
+			if (style == SliderStyle.Round) {
+				setKnob(host.tree, node);
+			}
 			host.onSliderChanged(node, (_node, position, phase) => {
 				UI.edit<f64>(value, range.valueAt(position), phase);
 			});
@@ -411,10 +422,20 @@ public class UI {
 		return field != null ? toggle.labeled(field.label) : toggle;
 	}
 
-	/// How much of something is done, from 0 to 1.
-	public static View progress(@lazy @ui Function<f64()> share) {
-		return View(ControlKind.ProgressIndicator).bind<f64>(share, (host, node, now) => {
-			host.tree.setProgress(node, Math.clamp(now, 0.0, 1.0));
+	/// How much of something is done, from 0 to 1. Null says that something goes on and nobody knows how long it takes: the same bar moves then in the
+	/// system's way until there is a share, and a screen reader says that it's busy.
+	///
+	/// ```btrc
+	/// import Library.Core.Reactive.State;
+	/// import Library.UI.View.{UI, View};
+	///
+	/// View download(State<i64> read, State<i64?> whole) {
+	/// 	return UI.progress(whole.value != null ? f64(read.value) / f64(whole.value || 1) : null);
+	/// }
+	/// ```
+	public static View progress(@lazy @ui Function<f64?()> share) {
+		return View(ControlKind.ProgressIndicator).bind<f64?>(share, (host, node, now) => {
+			showShare(host.tree, node, now);
 		});
 	}
 
@@ -592,6 +613,7 @@ public class UI {
 				markItem(live, row);
 			});
 			host.handlersFor(row).branch = () => (tree.depthAt(node.index), tree.hasChildren(node.key) ? tree.isOpen(node.key) : null);
+			host.handlersFor(row).open = () => { tree.toggle(node.key); };
 		});
 	}
 

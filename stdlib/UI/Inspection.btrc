@@ -65,9 +65,11 @@ public class UIInspectNode {
 	public const string valueText;
 	/// Whether a click opens a menu.
 	public const bool opensMenu;
+	/// Whether a progress bar shows that nobody knows how long it takes.
+	public const bool isEndless;
 	private const Size? measured;
 
-	public UIInspectNode(Handle<View> handle, Handle<View> parentHandle, string tag, ControlKind kind, string role, string title, string text, f64 value, bool checked, bool enabled, bool visible, bool focused, Rect frame, i64 childCount, f64 fontSize = 13.0, Color? foreground = null, Color? background = null, i64 zIndex = 0, string ariaLabel = "", string placeholder = "", string choice = "", Size? textSize = null, string valueText = "", bool opensMenu = false) {
+	public UIInspectNode(Handle<View> handle, Handle<View> parentHandle, string tag, ControlKind kind, string role, string title, string text, f64 value, bool checked, bool enabled, bool visible, bool focused, Rect frame, i64 childCount, f64 fontSize = 13.0, Color? foreground = null, Color? background = null, i64 zIndex = 0, string ariaLabel = "", string placeholder = "", string choice = "", Size? textSize = null, string valueText = "", bool opensMenu = false, bool isEndless = false) {
 		self.handle = handle;
 		self.parentHandle = parentHandle;
 		self.tag = tag;
@@ -91,6 +93,7 @@ public class UIInspectNode {
 		self.choice = choice;
 		self.valueText = valueText;
 		self.opensMenu = opensMenu;
+		self.isEndless = isEndless;
 		self.measured = textSize;
 	}
 
@@ -155,6 +158,9 @@ public class UIInspectNode {
 		obj["valueText"] = JSONValue.Text(self.valueText);
 		if (self.opensMenu) {
 			obj["opensMenu"] = JSONValue.Bool(true);
+		}
+		if (self.isEndless) {
+			obj["isEndless"] = JSONValue.Bool(true);
 		}
 		return JSONValue.Object(obj);
 	}
