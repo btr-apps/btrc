@@ -1,12 +1,11 @@
-"""Comprehensive authoritative vector and sandbox tests for `Library.Crypto` and `Library.Scripting`.
+"""`Library.Crypto` has no lookup tables for AES and GHASH, and what the other tests of Crypto share: a program and its lines.
 
 From the repository root:
-    nix develop -c env PYTHONPATH=engine/python python3 -B -m unittest tests/test_limits.py tests/test_stdlib_crypto_scripting.py
+    nix develop -c env PYTHONPATH=engine/python python3 -B -m unittest tests/test_stdlib_crypto_scripting.py
 """
 
 from __future__ import annotations
 
-import hashlib
 import re
 import sys
 import tempfile
@@ -18,7 +17,6 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
 from manifests import manifest  # noqa: E402
-from rsa_oracle import pkcs1_signature, rsa_key  # noqa: E402
 from test_build import run_program  # noqa: E402
 
 
