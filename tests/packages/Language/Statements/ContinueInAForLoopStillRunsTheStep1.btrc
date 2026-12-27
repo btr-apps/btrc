@@ -1,0 +1,25 @@
+//! Loops, the conditional and constants.
+
+import Hello.Geometry;
+import Library.Testing.Test;
+
+@test void continueInAForLoopStillRunsTheStep1() {
+	Test.prints(["0", "2", "3"]);
+	for (i32 i = 0; i < 6; i++) {
+		if (i == 1) {
+			continue;
+		}
+		if (i == 4) {
+			break;
+		}
+		Console.print(i);
+	}
+}
+
+@test void continueInAForLoopStillRunsTheStep2() {
+	Test.prints(["5", "4", "3"]);
+	i32 i = 5;
+	for (; i > 2; i--) {
+		Console.print(i);
+	}
+}

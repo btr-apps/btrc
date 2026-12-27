@@ -1,0 +1,56 @@
+//! A cover of a book.
+
+public class Sheet {
+	public i64 pages;
+	public Sheet(i64 pages) {
+		self.pages = pages;
+	}
+	~Sheet() {
+		self.pages = -1;
+	}
+	public i64 counted() {
+		return self.pages;
+	}
+}
+
+public class Cover {
+	public Sheet front { get; private set; }
+	public Sheet? back { get; private set; }
+	public string title { get; private set; }
+	public Vector<i64> sizes { get; private set; }
+	public MemoryRange<u8> bytes { get; private set; }
+	public Cover(i64 pages) {
+		self.front = Sheet(pages);
+		self.back = Sheet(pages + 1);
+		self.title = f"cover {pages}";
+		self.sizes = [1, 2, 3];
+		self.bytes = MemoryRange.allocate(8);
+	}
+	public void turn(Sheet other) {
+		self.front = other;
+		self.back = other;
+		self.title = f"turned {other.pages}";
+		self.sizes = [4];
+	}
+	public i64 added() {
+		i64 sum = 0;
+		for (i64 i = 0; i < self.bytes.length; i += 1) {
+			sum += i64(self.bytes[i]);
+		}
+		return sum;
+	}
+	public i64 inside(Sheet other) {
+		Sheet was = self.front;
+		self.front = other;
+		return was.pages;
+	}
+}
+
+/// What a loop reads through the interface, with the length of this class.
+public class Shelf implements IIterable<Sheet> {
+	Sheet sheet = Sheet(31);
+	public i64 length { get; private set; } = 2;
+	public Sheet get(i64 index) {
+		return self.sheet;
+	}
+}

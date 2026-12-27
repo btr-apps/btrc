@@ -1,0 +1,15 @@
+# What a person says about the tests of this package that were written by hand, by the names of their Python forms.
+
+# These ran nowhere on Linux, because they need macOS, where they have passed. Each says so itself with `Test.needs`:
+#   CodesTest.anErrorOfAppleHasItsName, FilesTest.moreThanTwoGigabytesAtOnce, FilesTest.aCopyKeepsTheMarkOfTheInternet,
+#   ProcessesTest.aChildDoesNotWaitForANeighbour, ProcessesTest.aChildGetsEveryByteOfAVariable
+
+[written]
+
+# These check a tool, the build or the emitted C, not the library.
+[stays]
+"test_console_thread.Printing.test_the_thread_sanitizer_finds_nothing" = "it compiles the program with a sanitizer; the btrc form shows the result, not a race"
+"test_stdlib_system_xplat.TestLibrarySystemCrossPlatform.test_apple_systems_bind_against_the_apple_sdk" = "it checks the bindings of the library for each system of Apple"
+"test_stdlib_system_xplat.TestLibrarySystemCrossPlatform.test_every_binding_of_system_reads_each_systems_own_headers" = "it checks the bindings of the library against the headers of each system"
+"test_stdlib_system_xplat.TestLibrarySystemCrossPlatform.test_web_system_with_browser_imports_and_without_them_on_wasi" = "it looks at the C for the web, and links it for WASI"
+"test_stdlib_system_xplat.TestLibrarySystemCrossPlatform.test_windows_native_system_and_interop_c11_cross_compile" = "it looks at the C for Windows"

@@ -1,12 +1,29 @@
-# Tests. Most were moved from Python by move.py.
+# Tests of the system, of processes, files and devices. Many were moved from Python by move.py.
 [package]
 name = "SystemTests"
-stdlib = ["Library.Core", "Library.Crypto", "Library.Hardware", "Library.Interop.Windows", "Library.System", "Library.Testing"]
+stdlib = ["Library.Commands", "Library.Core", "Library.Crypto", "Library.Hardware", "Library.Image", "Library.Interop.Posix", "Library.Interop.Windows", "Library.Scripting", "Library.System", "Library.Testing"]
 
+# The tool that the tests of processes start is this program, where the system has POSIX.
 [platform]
 modules = [
 	{ module = "SystemTests.EndSignals", os = ["macos", "ios", "ipados", "linux", "android"], file = "EndSignals.btrc" },
 	{ module = "SystemTests.EndSignals", os = ["windows", "web"], file = "EndSignalsElsewhere.btrc" },
+	{ module = "SystemTests.ProcessTool", os = ["macos", "ios", "ipados", "linux", "android"], file = "ProcessTool.btrc" },
+	{ module = "SystemTests.ProcessTool", os = ["windows", "web"], file = "ProcessToolElsewhere.btrc" },
+	{ module = "SystemTests.LinuxTool", os = ["linux", "android"], file = "LinuxTool.btrc" },
+	{ module = "SystemTests.LinuxTool", os = ["macos", "ios", "ipados", "windows", "web"], file = "LinuxToolElsewhere.btrc" },
+	{ module = "SystemTests.ClockTest", os = ["macos", "ios", "ipados", "linux", "android"], file = "ClockTest.btrc" },
+	{ module = "SystemTests.Seen", os = ["macos", "ios", "ipados", "linux", "android"], file = "Seen.btrc" },
+	{ module = "SystemTests.Seen", os = ["windows", "web"], file = "SeenElsewhere.btrc" },
+	{ module = "SystemTests.HandedOver", os = ["macos", "ios", "ipados", "linux", "android"], file = "HandedOver.btrc" },
+	{ module = "SystemTests.NamesForCTest", os = ["macos", "ios", "ipados", "linux", "android"], file = "NamesForCTest.btrc" },
+	{ module = "SystemTests.SleepTool", os = ["macos", "ios", "ipados"], file = "SleepTool.btrc" },
+	{ module = "SystemTests.SleepTool", os = ["linux", "android"], file = "SleepToolLinux.btrc" },
+	{ module = "SystemTests.SwapNames", os = ["linux", "android"], file = "SwapNamesLinux.btrc" },
+	{ module = "SystemTests.SwapNames", os = ["macos", "ios", "ipados"], file = "SwapNamesApple.btrc" },
+	{ module = "SystemTests.SwappedFolderTest", os = ["macos", "ios", "ipados", "linux", "android"], file = "SwappedFolderTest.btrc" },
+	{ module = "SystemTests.TerminalTest", os = ["macos", "ios", "ipados", "linux", "android"], file = "TerminalTest.btrc" },
+	{ module = "SystemTests.UsbFoldersTest", os = ["linux"], file = "UsbFoldersTest.btrc" },
 ]
 
 # Resets SIGINT and SIGHUP to their default actions for the child of EndRequest tests, which may run under nohup or a background shell.
@@ -19,3 +36,121 @@ symbols = ["setAction", "SIGINT", "SIGHUP"]
 
 [native.bindings.overrides]
 setAction = { of = "sigaction", status = "none", parameters = { arg1 = "handle:sigaction", arg2 = "null" } }
+
+# What the tests need of the system that Library.System has no call for. A signal calls the function of `handleSignal` while the tool sleeps
+# and holds no lock. C has a struct `sigaction` too, which keeps the name.
+[[native.bindings]]
+module = "SystemTests.RawTool"
+os = ["linux", "android"]
+conventions = "posix"
+sdk-header = ["signal.h", "unistd.h", "stdlib.h", "sys/resource.h"]
+symbols = [
+	"sigignore", "setAction", "SIGCHLD", "SIGINT", "SIGQUIT", "SIGUSR1", "copyDescriptor", "setrlimit", "RLIMIT_NOFILE", "posix_openpt", "grantpt", "unlockpt",
+	"ptsname",
+]
+
+[native.bindings.overrides]
+sigignore.status = "none"
+setAction = { of = "sigaction", status = "none", parameters = { arg1 = "handle:sigaction", arg2 = "null" } }
+copyDescriptor = { of = "dup2", status = "none" }
+ptsname = { result = "text", status = "none" }
+
+[[native.bindings]]
+module = "SystemTests.RawTool"
+os = ["macos", "ios", "ipados"]
+conventions = "posix"
+sdk-header = ["signal.h", "unistd.h", "stdlib.h", "sys/resource.h"]
+symbols = [
+	"sigignore", "setAction", "SIGCHLD", "SIGINT", "SIGQUIT", "SIGUSR1", "copyDescriptor", "setrlimit", "RLIMIT_NOFILE", "posix_openpt", "grantpt", "unlockpt",
+	"ptsname",
+]
+
+[native.bindings.overrides]
+sigignore.status = "none"
+setAction = { of = "sigaction", status = "none", parameters = { arg1 = "handle:sigaction", arg2 = "null" } }
+copyDescriptor = { of = "dup2", status = "none" }
+ptsname = { result = "text", status = "none" }
+
+[[native.bindings.callbacks]]
+name = "SignalHandler"
+thread = "caller"
+contextless = true
+c-result = "void"
+params = [{ name = "number", c-type = "int" }]
+calls = [{ name = "handleSignal", symbol = "sigaction", nullable = ["arg2"], fn = "arg1.__sigaction_u.__sa_handler", values = { "__sigaction_u.__sa_sigaction" = "null" } }]
+
+[[native.bindings]]
+module = "SystemTests.RawLinuxTool"
+os = ["linux", "android"]
+conventions = "posix"
+sdk-header = ["unistd.h", "sys/syscall.h", "sys/prctl.h"]
+symbols = ["setProcessOption", "PR_SET_CHILD_SUBREAPER", "endThread", "SYS_exit"]
+
+[native.bindings.overrides]
+setProcessOption = { of = "prctl", status = "errno", variadic = ["unsigned long"] }
+endThread = { of = "syscall", status = "none", variadic = ["int"] }
+
+# How one program hands descriptors to another one.
+[[native.bindings]]
+module = "SystemTests.RawHanding"
+os = ["macos", "ios", "ipados", "linux", "android"]
+conventions = "posix"
+sdk-header = ["sys/socket.h", "sys/syscall.h", "sys/un.h", "string.h", "unistd.h"]
+symbols = [
+	"socket", "bind", "listen", "accept", "connect", "sendMessage", "receiveMessage", "SYS_sendmsg", "SYS_recvmsg", "AF_UNIX", "SOCK_STREAM", "SOL_SOCKET", "SCM_RIGHTS", "addressOf",
+	"setsid",
+]
+
+[native.bindings.fields]
+"sockaddr_un.sun_path" = "memory"
+
+[native.bindings.overrides]
+accept.parameters = { arg1 = "null", arg2 = "null" }
+bind.parameters = { arg1 = "handle:sockaddr_un" }
+connect.parameters = { arg1 = "handle:sockaddr_un" }
+sendMessage = { of = "syscall", status = "errno", variadic = ["int", "const void *", "int"], parameters = { arg2 = "raw_buffer" } }
+receiveMessage = { of = "syscall", status = "errno", variadic = ["int", "const void *", "int"], parameters = { arg2 = "raw_buffer" } }
+addressOf = { of = "memmove", result = "view:ForeignReadView", parameters = { arg0 = "raw_buffer" } }
+
+# Swaps two names in one step.
+[[native.bindings]]
+module = "SystemTests.RawExchange"
+os = ["linux", "android"]
+conventions = "posix"
+sdk-header = ["unistd.h", "sys/syscall.h", "fcntl.h"]
+symbols = ["exchangeNames", "SYS_renameat2", "AT_FDCWD"]
+
+# Android has a function for it since version 11, and programs are built for version 10.
+[native.bindings.overrides]
+exchangeNames = { of = "syscall", status = "none", variadic = ["int", "const char *", "int", "const char *", "unsigned int"] }
+
+[[native.bindings]]
+module = "SystemTests.RawExchange"
+os = ["macos", "ios", "ipados"]
+conventions = "posix"
+sdk-header = ["stdio.h", "fcntl.h"]
+symbols = ["exchangeNames", "AT_FDCWD"]
+
+[native.bindings.overrides]
+exchangeNames = { of = "renameatx_np", status = "none" }
+
+# What the tests of files ask the system themselves, because the library's own answer is what they check.
+[[native.bindings]]
+module = "SystemTests.RawFiles"
+os = ["macos", "ios", "ipados", "linux", "android"]
+conventions = "posix"
+sdk-header = ["dirent.h", "fcntl.h", "sys/stat.h", "sys/statvfs.h", "unistd.h"]
+symbols = [
+	"open", "read", "write", "close", "ftruncate", "O_RDONLY", "O_WRONLY", "O_CREAT", "opendir", "readdir", "lstat", "S_IFMT", "S_IFREG", "S_IFDIR", "S_IFLNK",
+	"S_IFIFO", "S_IFCHR", "access", "X_OK", "link", "symlink", "mkfifo", "umask", "utimensat", "AT_FDCWD", "getuid", "geteuid", "getcwd", "volumeAt",
+]
+
+[native.bindings.overrides]
+open.variadic = ["mode_t"]
+close.status = "none"
+opendir.status = "nullErrno"
+readdir.status = "endErrno"
+lstat.parameters = { arg1 = "out" }
+umask.status = "none"
+getcwd = { result = "text", status = "nullErrno" }
+volumeAt = { of = "statvfs", parameters = { arg1 = "out" } }

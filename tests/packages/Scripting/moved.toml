@@ -45,6 +45,6 @@
 "test_scripting_work.ScriptWork.test_the_compiler_counts_tokens_that_make_no_instruction" = { digest = "s9a767ae5dba7d88", tests = ["Scripting theCompilerCountsTokensThatMakeNoInstruction"] }
 "test_scripting_work.ScriptWork.test_the_length_of_a_name_costs_nothing_when_the_script_runs" = { digest = "s795961780c077c8", tests = ["Scripting theLengthOfANameCostsNothingWhenTheScriptRuns"] }
 "test_text_bytes.SystemText.test_a_script_error_shows_the_whole_character" = { digest = "sd36c0a8c1a3428e", tests = ["Scripting anErrorShowsTheWholeCharacter"] }
+"test_scripting_memory.ScriptMemory.test_a_clock_may_change_a_list_or_call_the_engine_during_a_search" = { digest = "s5526483086759b1", tests = ["Scripting aClockMayChangeAListOrCallTheEngineDuringASearch"] }
 
 [left]
-"test_scripting_memory.ScriptMemory.test_a_clock_may_change_a_list_or_call_the_engine_during_a_search" = "aClockMayChangeAListOrCallTheEngineDuringASearch: it ended with exit code 1: btrc: these objects are never freed, because they keep each other: 1 x the function at ScriptMemory/AClockMayChangeAListOrCallTheEngineDuringASearch.btrc:77 -> Vector<ScriptEngine> -> ScriptEngine.machine -> ScriptMachine.p"

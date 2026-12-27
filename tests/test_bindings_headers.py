@@ -25,18 +25,6 @@ class Headers(Bindings):
                 'zone_of.parameters = { to = "handle:addr6" }\n')),
             "void main() {\n\taddr6 a = addr6();\n\ta.port = 7;\n\ta.zone = 9;\n\tConsole.print(f\"{port_of(a)}:{zone_of(a)}\");\n}\n")
 
-    def test_a_mistake_in_the_conventions_is_the_error(self):
-        def errors(name: str, convention: str, extra: str = "") -> list[str]:
-            toml = binding(f"{name}.Raw", ["getchar"], convention, extra)
-            res, _ = self.bind(name, "", toml.replace('header = ["t.h"]', 'sdk-header = ["stdio.h"]'),
-                               "void main() {}\n")
-            return [d for d in res.diagnostics if "E0144" in d]
-
-        self.assertEqual(errors("BadFile", "thing", 'conventions-file = "bad.btrd"\n'), [
-            "btrc.toml: error E0144: BadFile.Raw: bad.btrd:4: handle 'thing_handle' requires `ownership`"])
-        self.assertEqual(errors("NoName", "nothing"), [
-            "btrc.toml: error E0144: NoName.Raw: unknown convention 'nothing'"])
-
     def test_a_library_name_with_a_dot(self):
         self.assertEqual(self.wrong_rule('kind = "link_flags", flags = "-lpipewire-0.3"'), "")
         self.assertEqual(self.wrong_rule('kind = "link_flags", flags = "-l.hidden"'), (

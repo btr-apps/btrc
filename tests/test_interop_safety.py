@@ -250,65 +250,6 @@ class LateCallbacks(Interop):
             '\tConsole.print(f"{where()}");\n}\n')
         self.prints(["6 0", "2"], manifest, header, program)
 
-    HOLDER = "class Box {\n\tpublic Tick? tick = null;\n\tpublic BoxHandle? handle = null;\n}\n\n"
-
-    def holds(self, program: str, thread: str = "realtime = true", rules: str = "") -> build.Result:
-        """Builds a program that keeps a callback for realtime code, and a handle, in a Box."""
-        return self.package(
-            'symbols = ["box_close", "box_open", "fire"]\n' + rules + TICK + thread + "\n" + self.CALL,
-            LATE + BOX.replace("#include <stdint.h>\n", ""), self.HOLDER + program)
-
-    def let_go(self, field: str, effect: str, *thread: str) -> str:
-        return "\n".join(self.holds(
-            f"{effect} void drop(Box box) {{\n\tbox.{field} = null;\n}}\n\nvoid main() {{\n\tdrop(Box());\n}}\n", *thread).diagnostics)
-
-    def test_realtime_code_lets_go_of_what_other_code_ends(self):
-        for field in ("tick", "handle"):
-            self.assertEqual("", self.let_go(field, "@realtime"))
-
-    def test_code_that_never_blocks_lets_go_of_a_callback_only_on_its_thread(self):
-        """The end waits for a call that is on another thread. If C calls only on this one, there is none."""
-        for thread in ("realtime = true", 'thread = "worker"'):
-            with self.subTest(thread):
-                self.assertIn("'drop' forbids 'blocks', reached 'blocks:threadWait' via drop > ",
-                              self.let_go("tick", "@ui", thread))
-        for thread in ("ui", "caller"):
-            with self.subTest(thread):
-                self.assertEqual("", self.let_go("tick", "@ui", f'thread = "{thread}"'))
-
-    def test_code_that_never_blocks_lets_go_of_a_handle_only_if_its_end_is_quick(self):
-        """The function that ends a handle does what the convention or the manifest says of it, as each function does."""
-        self.assertEqual("", self.let_go("handle", "@ui"))
-        slow = "[native.bindings.overrides]\nbox_close = { blocking = \"io\" }\n"
-        self.assertIn("'drop' forbids 'blocks', reached 'blocks:io' via drop > ",
-                      self.let_go("handle", "@ui", "realtime = true", slow))
-
-    def test_closing_a_handle_waits_as_the_function_that_ends_it_does(self):
-        """The binding builds, and only code that never blocks is refused, where it calls `close`."""
-        manifest = 'symbols = ["box_close", "box_open"]\n[native.bindings.overrides]\n'
-        closes = BOX_RULES.replace('release = "box_close"', 'release = "box_close", closes = "true"')
-        program = "void end(@closes BoxHandle handle) { handle.close(); }\n\nvoid main() {}\n"
-        slow = 'box_close = { blocking = "threadWait" }\n'
-        for effect, rules in (("", slow), ("@ui ", "")):
-            with self.subTest(effect=effect, rules=rules):
-                self.assertEqual([], self.package(manifest + rules, BOX, effect + program, closes).diagnostics)
-        [found] = self.package(manifest + slow, BOX, "@ui " + program, closes).diagnostics
-        self.assertIn("Program.btrc:3:42: error E0136: 'BoxHandle.close' has effect 'blocks:threadWait', forbidden here", found)
-
-    def test_a_callback_for_realtime_code_changes_nothing_that_others_have(self):
-        made = "\tTick tick = Tick((i32 n) => {{\n\t\t{}\n\t\treturn n;\n\t}});\n"
-        own = ("void main() {{\n\tBox box = Box();\n\tbox.handle = box_open(7);\n" + made
-               + "\ttry {{\n\t\tkeep(tick);\n\t\ti32 got = fire(1);\n\t}} finally {{\n\t\ttick.close();\n\t}}\n}}\n")
-        given = ("void register(Box box) {{\n" + made
-                 + "\ttry {{\n\t\tkeep(tick);\n\t}} finally {{\n\t\ttick.close();\n\t}}\n}}\n\nvoid main() {{\n\tregister(Box());\n}}\n")
-        ended = "another thread still uses 'box' when this function has ended"
-        shared = "another thread can use 'box' too, so leave that to an Atomic, or to @send code"
-        read = "BoxHandle? kept = box.handle;"
-        for change, program, text in (("box.tick = null;", own, shared), ("box.handle = null;", own, shared), (read, given, ended)):
-            with self.subTest(change):
-                self.assertIn(text, "\n".join(self.holds(program.format(change)).diagnostics))
-        self.assertEqual([], self.holds(own.format(read)).diagnostics)
-
 
 EACH = (
     "#include <stddef.h>\n#include <stdint.h>\n#include <string.h>\ntypedef void (*seen_fn)(void *ctx, int32_t byte);\n"

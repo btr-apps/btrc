@@ -43,23 +43,6 @@ class Text(unittest.TestCase):
 class TextForC(Text):
     """C ends text at its first NUL, so text with one inside would reach C cut short."""
 
-    def test_a_file_is_not_deleted_by_a_name_with_a_nul(self):
-        lines = self.run_program("NulUnlink", """
-import NulUnlink.Raw;
-
-void main() {
-	try {
-		unlink("a\\0b");
-		Console.print("deleted");
-	} catch (NULError error) {
-		Console.print("refused");
-	}
-	unlink("c");
-}
-""", {"a": "kept", "c": "", "btrc.toml": '[[native.bindings]]\nmodule = "NulUnlink.Raw"\nconventions = "posix"\n'
-                                         'sdk-header = ["unistd.h"]\nsymbols = ["unlink"]\n'})
-        self.assertEqual((lines, (self.package / "a").exists(), (self.package / "c").exists()), (["refused"], True, False))
-
     def test_a_list_of_texts_with_a_nul_in_one_is_refused_and_released(self):
         without_sanitizer("it keeps freed memory for a while, and this looks at how much the program has")
         lines = self.run_program("NulList", """

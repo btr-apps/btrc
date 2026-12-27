@@ -1,0 +1,85 @@
+//! A `T?` is a T or no value.
+
+import Library.Testing.Test;
+
+class Node {
+	public i64 value = 0;
+	public Node? next = null;
+
+	public Node(i64 value) {
+		self.value = value;
+	}
+
+	~Node() {
+		Console.print(-self.value);
+	}
+
+	public i64 twice() {
+		return self.value * 2;
+	}
+
+	public void show() {
+		Console.print(self.value);
+	}
+
+	public void add(i64 more) {
+		self.value += more;
+	}
+
+	public Node? following() {
+		return self.next;
+	}
+
+	public Node made() {
+		return Node(self.value + 1);
+	}
+}
+
+Node? find(bool some) {
+	if (some) {
+		return Node(7);
+	}
+	return null;
+}
+
+i64 loud() {
+	Console.print(i64(100));
+	return 1;
+}
+
+/// Where there is none, nothing is called and the arguments aren't evaluated: `loud` prints one line.
+@test void aMethodIsCalledOnlyWhereThereIsAnObject() {
+	Test.prints(["7", "100", "8", "16", "0", "true", "-8"]);
+	Node? some = find(true);
+	some?.show();
+	Node? none = null;
+	none?.show();
+	some?.add(loud());
+	none?.add(loud());
+	some?.show();
+	Console.print(some?.twice() || 0);
+	Console.print(none?.twice() || 0);
+	i64? doubled = some?.twice();
+	Console.print(doubled == 16);
+}
+
+i64? pick(bool some) {
+	if (some) {
+		return 5;
+	}
+	return null;
+}
+
+@test void anOptionalOrAnotherValue1() {
+	Test.prints(["3", "5", "5", "100", "1", "9", "5", "true"]);
+	i64? none = pick(false);
+	i64 x = none || 3;
+	Console.print(x);
+	Console.print(pick(true) || 3);
+	Console.print(pick(true) || loud());
+	Console.print(none || loud());
+	Console.print(none || pick(false) || 9);
+	Console.print(none || pick(true) || 9);
+	i64? both = none || pick(true);
+	Console.print(both != null);
+}

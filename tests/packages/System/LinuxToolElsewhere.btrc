@@ -1,0 +1,9 @@
+//! What only Linux can do for a test.
+
+void adoptProcesses() {
+	throw StateError("only Linux lets any program adopt processes");
+}
+
+void endFirstThread() {
+	throw StateError("only Linux says that a program has ended when its first thread has");
+}
