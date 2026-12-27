@@ -1,0 +1,7 @@
+//! Calls what another package implements.
+
+import Bases.IAsked;
+
+public i64 asked(IAsked each) {
+	return each.ask();
+}

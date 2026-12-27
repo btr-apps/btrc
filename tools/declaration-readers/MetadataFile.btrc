@@ -441,10 +441,11 @@ Map<string, const MemoryRange<u8>> streamsIn(const MemoryRange<u8> metadata, str
 	for (i64 left = i64(head.readU16LE()); left > 0; left -= 1) {
 		i64 start = i64(head.readU32LE());
 		i64 size = i64(head.readU32LE());
-		string name = "";
+		StringBuilder letters = StringBuilder();
 		for (u8 letter = head.readU8(); letter != 0; letter = head.readU8()) {
-			name += string.fromByte(letter);
+			letters.appendByte(letter);
 		}
+		string name = letters.toString();
 		head.skip((4 - (name.length + 1) % 4) % 4);
 		ByteReader all = ByteReader(metadata, f"{origin}: the stream {name} ends too early");
 		all.seek(Math.min(start, metadata.length));

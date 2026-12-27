@@ -181,16 +181,14 @@ class EngineStream {
 
 /// What an engine on the main thread and its jobs have in common. Any thread can use it.
 class EngineLink {
-	private const i64 ownNumber = newJobNumber();
+	/// The engine's number in `EngineJobs.all`.
+	const i64 number = newJobNumber();
 	private const MainSender<EngineReport> reports;
 	private const Atomic<bool> over = Atomic<bool>(false);
 
 	EngineLink(MainSender<EngineReport> reports) {
 		self.reports = reports;
 	}
-
-	/// The engine's number in `EngineJobs.all`.
-	@noThrow @realtime @send i64 number { get => self.ownNumber; }
 
 	@send void tell(@exclusive EngineReport report) {
 		self.reports.send(report);

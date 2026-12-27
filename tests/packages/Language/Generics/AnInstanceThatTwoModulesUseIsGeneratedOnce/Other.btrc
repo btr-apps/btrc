@@ -1,0 +1,5 @@
+import LanguageTests.Generics.AnInstanceThatTwoModulesUseIsGeneratedOnce.Geometry;
+
+public i32 atLeastOne(i32 x) {
+	return larger(x, 1);
+}

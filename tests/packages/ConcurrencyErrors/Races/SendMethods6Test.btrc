@@ -1,0 +1,69 @@
+//! Objects with `@send` methods in two threads. In each of these one thread changes what another uses at the same time.
+
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Concurrency.Task;
+
+class Counter {
+	public i64 n = 0;
+	public string name = "a";
+	public Counter? next = null;
+	public Vector<i64> list = [1];
+	public void add() {
+		self.n += 1;
+	}
+}
+
+class Slot<T> {
+	private T held;
+	public Slot(T held) {
+		self.held = held;
+	}
+	@send public T get() {
+		return self.held;
+	}
+	@send public void set(T held) {
+		self.held = held;
+	}
+}
+
+/// An object field is read, main replaces it, 2.
+void anObjectFieldIsReadMainReplacesIt2() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	Atomic<i64> at = Atomic<i64>(0);
+	VoidTask t = spawn(() => {
+		at.add(1);
+		while (at.get() < 2) {}
+		for (i64 i = 0; i < 20000; i += 1) {
+			Counter? c = counter.next;
+		}
+	});
+	at.add(1);
+	while (at.get() < 2) {}
+	for (i64 i = 0; i < 20000; i += 1) {
+		counter.next = Counter(); // 16: error E0136: a write to an object isn't allowed here: another thread uses 'counter' until 't' is joined
+	}
+	t.join();
+	Console.print(counter.n + list.length);
+}
+
+void aListsTextsAreReadMainReplacesThem() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	Vector<string> v = [f"{counter.n} a long text that is not a literal"];
+	Atomic<i64> at = Atomic<i64>(0);
+	VoidTask t = spawn(() => {
+		at.add(1);
+		while (at.get() < 2) {}
+		for (i64 i = 0; i < 20000; i += 1) {
+			i64 n = v[0].length;
+		}
+	});
+	at.add(1);
+	while (at.get() < 2) {}
+	for (i64 i = 0; i < 20000; i += 1) {
+		v[0] = f"{i} a text of its own that is long"; // 8: error E0136: 'aListsTextsAreReadMainReplacesThem' reaches a write to an object via aListsTextsAreReadMainReplacesThem > Vector.operator []= > Memory.replace: another thread uses 'v' until 't' is joined
+	}
+	t.join();
+	Console.print(counter.n + list.length);
+}

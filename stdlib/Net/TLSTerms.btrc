@@ -18,8 +18,9 @@ class TLSTerms {
 	private const Vector<TLSCipherSuite> suites;
 	private const Vector<TLSNamedGroup> groups;
 	private const Vector<string> protocols;
-	private const i64? time;
-	private const TLSTimeouts limits;
+	/// The time at which the peer's certificate has to be valid, if it's another one than now.
+	const i64? verificationTimeUnix;
+	const TLSTimeouts timeouts;
 
 	TLSTerms(X509Identity? identity, Vector<TLSCipherSuite> suites, Vector<TLSNamedGroup> groups, Vector<string> protocols, i64? time, TLSTimeouts limits) {
 		self.key = identity == null ? null : identity.privateKey;
@@ -27,8 +28,8 @@ class TLSTerms {
 		self.suites = suites.clone();
 		self.groups = groups.clone();
 		self.protocols = protocols.clone();
-		self.time = time;
-		self.limits = limits;
+		self.verificationTimeUnix = time;
+		self.timeouts = limits;
 	}
 
 	/// The suites, groups and protocols that this side takes, the one that it likes best first, and null behind the last.
@@ -85,36 +86,25 @@ class TLSTerms {
 	@exclusive @send MemoryRange<u8> certificateMessage() {
 		return self.certificates.clone();
 	}
-
-	/// The time at which the peer's certificate has to be valid, if it's another one than now.
-	@send i64? verificationTimeUnix() {
-		return self.time;
-	}
-
-	@send TLSTimeouts timeouts() {
-		return self.limits;
-	}
 }
 
 /// What a server shakes hands with.
 class TLSServerTerms extends TLSTerms {
-	private const bool demandsCertificate;
+	/// Whether a client has to show a certificate.
+	const bool requiresClientCert;
 	/// The certificates that a client's chain has to end in, or null if no client is asked for one.
 	private const TrustAnchors? clientAnchors;
-	private const bool retries;
+	/// Whether every client has to begin twice, which only tests want.
+	const bool alwaysRetries;
 
 	TLSServerTerms(TLSServerConfig config) {
 		super(config.identity, config.cipherSuites, config.supportedGroups, config.alpnProtocols, config.verificationTimeUnix, TLSTimeouts(config.handshakeTimeoutMs, config.readTimeoutMs, config.writeTimeoutMs, config.closeTimeoutMs));
-		self.demandsCertificate = config.requireClientCert;
+		self.requiresClientCert = config.requireClientCert;
 		self.clientAnchors = config.clientTrustStore?.anchors();
-		self.retries = config.alwaysRetries;
+		self.alwaysRetries = config.alwaysRetries;
 	}
 
-	/// Whether a client has to show a certificate, and whether it's asked for one.
-	@send bool requiresClientCert() {
-		return self.demandsCertificate;
-	}
-
+	/// Whether a client is asked for a certificate.
 	@send bool asksForCertificate() {
 		return self.clientAnchors != null;
 	}
@@ -125,12 +115,7 @@ class TLSServerTerms extends TLSTerms {
 		if (anchors == null) {
 			throw TLSError("a client certificate that nobody asked for", TLSAlertDescription.InternalError);
 		}
-		return anchors.verifyPeerChain(chain, "", self.verificationTimeUnix(), false, true);
-	}
-
-	/// Whether every client has to begin twice, which only tests want.
-	@send bool alwaysRetries() {
-		return self.retries;
+		return anchors.verifyPeerChain(chain, "", self.verificationTimeUnix, false, true);
 	}
 }
 
@@ -139,8 +124,9 @@ class TLSClientTerms extends TLSTerms {
 	/// Who decides about the server's certificate, or null for the system.
 	private const ICertificateVerifier? verifier;
 	private const SystemTrustCache systemTrust;
-	private const bool verifies;
-	private const bool wantsOCSP;
+	/// Whether the server's certificate is checked, and whether the server is asked for an OCSP response with it.
+	const bool verifiesServer;
+	const bool requestsOCSP;
 
 	TLSClientTerms(TLSConfig config) {
 		super(config.identity, config.cipherSuites, config.supportedGroups, config.alpnProtocols, config.verificationTimeUnix, TLSTimeouts(config.handshakeTimeoutMs, config.readTimeoutMs, config.writeTimeoutMs, config.closeTimeoutMs));
@@ -151,17 +137,8 @@ class TLSClientTerms extends TLSTerms {
 		}
 		self.verifier = verifier;
 		self.systemTrust = config.systemTrust;
-		self.verifies = config.verifyCertificates;
-		self.wantsOCSP = config.requestOCSPStapling;
-	}
-
-	/// Whether the server's certificate is checked, and whether the server is asked for an OCSP response with it.
-	@send bool verifiesServer() {
-		return self.verifies;
-	}
-
-	@send bool requestsOCSP() {
-		return self.wantsOCSP;
+		self.verifiesServer = config.verifyCertificates;
+		self.requestsOCSP = config.requestOCSPStapling;
 	}
 
 	/// Checks the certificates of the server `serverName`, `TrustAnchors.joined`, and returns its own.
@@ -170,6 +147,6 @@ class TLSClientTerms extends TLSTerms {
 			throw TLSCertificateError("TLS server certificate verification requires a non-empty serverName", X509VerifyStatus.HostnameMismatch);
 		}
 		ICertificateVerifier verifier = self.verifier || self.systemTrust.verifier();
-		return verifier.verifyPeerChain(chain, serverName, self.verificationTimeUnix(), true, false);
+		return verifier.verifyPeerChain(chain, serverName, self.verificationTimeUnix, true, false);
 	}
 }

@@ -1,4 +1,5 @@
-//! Moved from test_stdlib_platform_erg.TestPlatformErgonomicsAndBlake2s.
+//! End-to-end tests for RFC 7693 `Library.Crypto.BLAKE2s` and `Library.System` ergonomics (`Process.effectiveUid`, `FileInfo.uid`,
+//! `File.atomicWrite` mode, `File.openReadWrite`, `ApplicationDirectories`, `Process.findExecutable`, `MappedFile` and `PowerState`).
 
 import Library.Core.Bytes.Hex;
 import Library.Core.Concurrency.BlockingQueue;
@@ -164,6 +165,9 @@ class Seen {
 	@weak public JobHolder? holder = null;
 }
 
+/// Regression: a JobQueue in a field ends with its owner, and nothing keeps that,
+/// BlockingQueue Mutex+CondVar works under backpressure and with a time limit, dual-separator Path handles Windows/UNC,
+/// and live macOS PowerState.current() returns valid structured telemetry.
 @test void jobQueueDropBlockingQueueDualPathAndPowerState() {
 	Test.prints(["true", "true", "true", "true", "true"]);
 	// 1. A JobQueue in a field that nobody closes ends with its owner.

@@ -1,0 +1,278 @@
+//! Matching: what a type of C, Java or WebIDL is in btrc: a number, a text, an object of a class, or memory.
+
+import Binder.{Bound, Handles, Language, Rows, Rules, Types, Unit, Words};
+
+/// What a wrapper calls its own variables, so no parameter can have such a name.
+Vector<string> wrapperNames() {
+	return [
+		"raw_res", "res_out", "str_len", "str_buf", "str_out", "str_out_len", "str_out_buf", "str_out_tmp", "err_code", "raw_s", "raw_c", "recv_obj",
+		"cmd_sel", "e_prep",
+	];
+}
+
+class Matcher {
+	const Types types;
+	const Language language;
+	const Rules rules;
+	const Unit unit;
+	const Handles handles;
+	const BoundModule module;
+	/// What nothing in the module can be called.
+	const Set<string> reserved;
+	/// The names of a parameter with a length, the types of one without a name, and the names of one that gives something back.
+	private const Set<string> lengthNames;
+	private const Set<string> lengthTypes;
+	const Set<string> outNames;
+	/// The place of the first rule for a type, if it was looked for.
+	private const Map<string, i64> found = {};
+
+	Matcher(Types types, Handles handles, BoundModule module) {
+		self.types = types;
+		self.language = types.language;
+		self.rules = types.rules;
+		self.unit = types.unit;
+		self.handles = handles;
+		self.module = module;
+		self.reserved = types.language.names.unionWith(setFrom(wrapperNames()));
+		self.lengthNames = types.rules.wordsOf("buffer_pair", "lenNames", isLower = true);
+		self.lengthTypes = types.rules.wordsOf("buffer_unnamed", "lenTypes");
+		self.outNames = types.rules.wordsOf("out_name", "names", isLower = true);
+	}
+
+	string optional(string type, bool isNullable) {
+		return isNullable ? self.language.module("optType", {"inner": type}) : type;
+	}
+
+	/// An address of values of this type.
+	string address(string type) {
+		return self.language.module("addrType", {"elem": type});
+	}
+
+	/// The range that a pointer is given as: a read-only one if C only reads there.
+	string range(string element, bool isConst) {
+		return self.language.module(isConst ? "rangeRead" : "rangeType", {"elem": element});
+	}
+
+	string text { get => self.language.module("textType"); }
+
+	string texts { get => self.language.module("vecType", {"elem": self.text}); }
+
+	string inC(TypeName type) {
+		return type.inC(self.rules.constWord);
+	}
+
+	private i64 placeOf(string raw, string tag, bool withAny) {
+		string key = f"{withAny ? "*" : ""}{tag}|{raw}";
+		i64? known = self.found[key];
+		if (known != null) {
+			return known;
+		}
+		i64 place = -1;
+		const Vector<HandleRule> rules = self.rules.handles;
+		for (i64 at = 0; at < rules.length && place < 0; at += 1) {
+			if ((withAny || !rules[at].said.says("catchAll")) && self.handles.holds(rules[at], raw, tag)) {
+				place = at;
+			}
+		}
+		self.found[key] = place;
+		return place;
+	}
+
+	/// Whether a class can hold an object of the type.
+	bool isHandle(string raw, string tag = "") {
+		return self.placeOf(raw, tag, true) >= 0;
+	}
+
+	/// The type that `type` stands for, up to the first that is a number or that has a class of its own.
+	TypeName resolve(TypeName type) {
+		return self.types.resolve(type, (string raw, string tag) => self.placeOf(raw, tag, false) >= 0);
+	}
+
+	/// The type that a typedef stands for, whatever classes there are.
+	TypeName unfold(TypeName type) {
+		return self.types.resolve(type, isExact = true);
+	}
+
+	/// The class for an object of this type. The module gets it.
+	HandleClass? match(string raw, string tag = "") {
+		i64 place = self.placeOf(raw, tag, true);
+		if (place < 0) {
+			return null;
+		}
+		HandleRule rule = self.rules.handles[place];
+		string name = rule.said["name"].isEmpty ? className(raw, rule.said["strip"]) : rule.said["name"];
+		refuse(!isNameText(name) || self.reserved.has(name), () => f"handle name '{name}' (for '{raw}') conflicts with reserved or prelude type");
+		HandleClass made = self.handles.make(name, rule, raw, tag);
+		HandleClass known = self.module.handles[name] || made;
+		self.module.handles[name] = known;
+		refuse(!known.origin.isSame(made.origin), () => f"handle '{name}' collides for '{known.origin.type}' and '{raw}'");
+		if (!made.element.isEmpty) {
+			self.match(raw.sliceFrom(1));
+		}
+		return known.retaining(made.retainsOut);
+	}
+
+	HandleClass? classOf(TypeName type) {
+		return self.match(type.raw, type.tag);
+	}
+
+	/// What the conventions have for a struct that btrc has as a value.
+	Row? valueOf(TypeName type) {
+		Row? known = self.rules.types[type.tag.isEmpty ? type.base : f"{type.tag} {type.base}"];
+		return known == null || known["value"].isEmpty ? null : known;
+	}
+
+	/// What they have for a number, or for a struct that is a value.
+	Row? numberOrValue(TypeName type) {
+		if (type.pointers != 0) {
+			return null;
+		}
+		Row? known = type.tag.isEmpty ? self.rules.types[type.raw] : null;
+		return known || self.valueOf(type);
+	}
+
+	/// The whole number that an enum is, or nothing for another type.
+	string enumOf(TypeName type) {
+		string number = self.types.numberOfEnum(type);
+		return self.language.isWhole(number) ? number : "";
+	}
+
+	/// The type of the elements that a pointer to this type can go to: numbers only.
+	string? elementOf(TypeName type) {
+		string known = type.tag.isEmpty ? self.rules.elementOf(type.base) : "";
+		string element = known.isEmpty ? self.enumOf(tagged(type.base, type.tag)) : known;
+		return element.isEmpty ? null : element == self.language.empty ? self.language.byte : element;
+	}
+
+	/// What a pointer can go to several of: numbers, or structs that are values.
+	string? severalOf(TypeName type) {
+		Row? value = self.valueOf(type);
+		return value == null ? self.elementOf(type) : value["to"];
+	}
+
+	/// Which enum of C the elements are, so that each value is one that it has.
+	string elementCheck(TypeName type) {
+		Row known = type.tag.isEmpty ? self.rules.type(type.base) : Row();
+		return known["value"].isEmpty && !known["to"].isEmpty ? "" : f"choice_elem:{self.inC(tagged(type.base, type.tag))}";
+	}
+
+	/// The whole number that a parameter is, if it can be a length.
+	string lengthType(Parameter parameter) {
+		TypeName type = self.resolve(parameter.type);
+		bool isPlain = type.tag.isEmpty && type.pointers == 0 && type.arrayLength == null && type.count.isEmpty;
+		string number = isPlain ? self.rules.type(type.raw)["to"] : "";
+		return self.language.isWhole(number) ? number : "";
+	}
+
+	/// Whether the parameter after a pointer of this type says by its name or its type that it's the length.
+	bool isLengthOf(Parameter next, TypeName type) {
+		if (self.lengthNames.has(next.name.toLowerASCII())) {
+			return true;
+		}
+		for rule in self.rules.of("buffer_unnamed") {
+			if (rule.list("ptrTypes").contains(type.raw) && rule.list("lenTypes").contains(next.type.raw)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/// Whether the parameter after a pointer to a struct makes it one to several.
+	bool isCount(Parameter next) {
+		bool isSize = next.name.isEmpty && self.rules.type(next.type.raw)["check"] == "nonNegative";
+		return self.lengthNames.has(next.name.toLowerASCII()) || self.lengthTypes.has(next.type.raw) || isSize;
+	}
+
+	/// The integer that a parameter points to, if C can change it there.
+	string changedLengthType(Parameter parameter) {
+		TypeName type = self.resolve(parameter.type);
+		if (!type.tag.isEmpty || type.pointers != 1 || type.isConst || type.arrayLength != null || !type.count.isEmpty) {
+			return "";
+		}
+		Row known = self.rules.type(type.base);
+		return known["value"].isEmpty && self.language.isWhole(known["to"]) ? known["to"] : "";
+	}
+
+	/// Whether a rule of the kind is for the type, as a parameter (`inp`) or a result (`out`).
+	bool hasRule(string kind, TypeName type, string direction) {
+		if (!type.tag.isEmpty) {
+			return false;
+		}
+		for rule in self.rules.of(kind) {
+			if ((!rule.has("direction") || rule["direction"] == direction) && rule["foreign"] == type.raw) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/// The role and the type in btrc of a text or an array of bytes, as the conventions or the manifest say it is.
+	(string, string)? textOrBytes(TypeName type, string direction, bool isText = false) {
+		if (isText || self.hasRule("text", type, direction)) {
+			return ("text", self.text);
+		}
+		return self.hasRule("jni_bytes", type, direction) ? ("jni_bytes", self.range(self.language.byte, direction == "inp")) : null;
+	}
+
+	/// The type in btrc of the elements of a sequence of WebIDL, or nothing if there is none.
+	string elementOfSequence(string element) {
+		if (element.endsWith("?")) {
+			return "";
+		}
+		TypeName type = self.resolve(TypeName(element, element));
+		if (!type.element.isEmpty || type.isPromise || type.nullable == true || type.function != null) {
+			return "";
+		}
+		string number = self.rules.type(type.raw)["to"];
+		if (!number.isEmpty) {
+			return number;
+		}
+		HandleClass? handle = self.match(type.raw);
+		return handle == null ? "" : handle.name;
+	}
+
+	/// 1 for a `void *` and 2 for a `void **`, but 0 for any other type. A typedef counts as the type it stands for.
+	i64 starsOfVoid(TypeName given) {
+		TypeName type = self.unfold(given);
+		bool isPlain = type.tag.isEmpty && !type.isMiddleConst && type.function == null && type.count.isEmpty && type.arrayLength == null;
+		return isPlain && self.rules.type(type.base)["to"] == self.language.empty ? type.pointers : 0;
+	}
+
+	/// A result that is memory: a view, a `copy` or, as a `str_array`, a copy of a list of texts. A function can also give the address of the
+	/// variable with such a list, as `_NSGetEnviron` does.
+	BoundResult memoryResult(string said, TypeName type, string key) {
+		bool isList = said == "str_array";
+		string view = withoutStart(said, "view:");
+		bool isPointer = isList ? type.pointers == 2 || type.pointers == 3 : type.pointers == 1;
+		bool isFine = isPointer && type.arrayLength == null;
+		if (isList || said == "copy") {
+			isFine = isFine && self.language.isByte(self.elementOf(type) || "");
+		} else {
+			isFine = isFine && self.language.views.has(view) && !(self.language.views[view] == "rw" && type.isConst);
+		}
+		refuse(!isFine, () => f"result override '{said}' is incompatible with '{key}'");
+		if (isList || said == "copy") {
+			return BoundResult(said, isList ? self.texts : self.range(self.language.byte, false), self.language.pointer);
+		}
+		self.module.views.add(view);
+		return BoundResult("view", view, self.language.pointer, handle = view);
+	}
+
+	bool isPointerUnion(TypeName type) {
+		return self.rules.isC && type.pointers == 0 && self.types.isPointerUnion(type.base, type.tag);
+	}
+}
+
+/// A type by its name alone, with the word of its tag.
+TypeName tagged(string name, string tag) {
+	TypeName made = TypeName(name, name);
+	made.tag = tag;
+	return made;
+}
+
+TypeName pointerTo(string name, string tag = "") {
+	TypeName made = tagged(name, tag);
+	made.raw = f"{name} *";
+	made.pointers = 1;
+	return made;
+}

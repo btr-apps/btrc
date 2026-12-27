@@ -1,0 +1,335 @@
+//! Resources: the tables of a manifest that speak of types: whose objects a class holds, who ends them, and which of their values are errors.
+//! They become rules that come before those of the convention.
+
+import Binder.{Bound, Classifier, Handles, Language, Methods, Rows, Rules, Templates, Types, Unit, Values, Words};
+import Library.Core.Data.JSONNode;
+import Library.Core.Text.Regex;
+
+/// One way in which C writes the type of an object, and the word of its tag.
+struct Spelling {
+	const string raw;
+	const string tag;
+
+	Spelling(string raw, string tag = "") {
+		self.raw = raw;
+		self.tag = tag;
+	}
+}
+
+/// All ways to write one type, and the type of a number if the object is one.
+struct Spellings {
+	const Vector<Spelling> all;
+	const string number;
+
+	Spellings(Vector<Spelling> all, string number = "") {
+		self.all = all;
+		self.number = number;
+	}
+}
+
+/// The pattern of a pointer to a type that `pattern` fits, `const` or not.
+string pointerPattern(string pattern, string word) {
+	return f"{constPattern(word)}(?:{pattern})\\s*\\*$";
+}
+
+string constPattern(string word) {
+	return word.isEmpty ? "" : f"(?:{patternOf(word)}\\s+)?";
+}
+
+/// The word before the name of a C type, or `*` for a name that has none, and the name.
+(string, string) tagOf(string type, Rules rules) {
+	for role in ["struct_kw", "union_kw"] {
+		string word = rules.word(role);
+		if (!word.isEmpty && type.startsWith(word + " ")) {
+			return (word, type.sliceFrom(word.length).trim());
+		}
+	}
+	return ("*", type.trim());
+}
+
+/// An error for a pattern of the manifest that is none.
+void checkPattern(string pattern, string name) {
+	string problem = "";
+	try {
+		Regex.compile(pattern);
+	} catch (Error error) {
+		problem = error.message();
+	}
+	refuse(!problem.isEmpty, () => f"invalid handle-pattern on '{name}': {problem}");
+}
+
+class Resources {
+	private const Handles handles;
+	private const Types types;
+	private const Language language;
+	private const Rules rules;
+	private const Unit unit;
+	private const string yes;
+	private const string no;
+
+	Resources(Handles handles, Types types) {
+		self.handles = handles;
+		self.types = types;
+		self.language = types.language;
+		self.rules = types.rules;
+		self.unit = types.unit;
+		self.yes = types.language.templates.part("wrapper", "trueBool");
+		self.no = types.language.templates.part("wrapper", "zeroBool");
+	}
+
+	/// Gives the rules what a manifest says: the classes of structs, arrays and sinks, its resources, which of their values are errors, and
+	/// what never reports one.
+	void prepare(JSONNode entry, Vector<HandleRule> structs, Vector<ValueStruct> values) {
+		Vector<HandleRule> own = structs.clone();
+		self.addArrays(entry["handle-arrays"], own);
+		self.addSinks(entry["delegates"], own);
+		self.addSinks(entry["com-sinks"], own);
+		own.extend(entry["resources"].exists ? self.withResources(entry["resources"]) : self.rules.handles);
+		Vector<Row> rows = [];
+		if (entry["errors"].exists) {
+			for each in entry["errors"].fields {
+				Map<string, string> row = {"kind": "status", "types": each.key, "own": self.yes};
+				for key, value in checked(each.value.text) {
+					row[key] = value;
+				}
+				rows.push(Row(row));
+			}
+		}
+		if (entry["resources"].exists) {
+			for each in entry["resources"].fields {
+				rows.extend(self.methodRows(each.key, each.value));
+			}
+		}
+		if (entry["infallible"].exists) {
+			rows.push(Row({"kind": "infallible", "symbols": string.join(listOf(entry["infallible"]), ",")}));
+		}
+		addValues(values, self.rules, self.unit);
+		self.rules.handles = own;
+		self.rules.putFirst(rows);
+	}
+
+	/// What a resource says of the functions of an object, a rule for each C type.
+	private Vector<Row> methodRows(string name, JSONNode spec) {
+		Vector<Row> made = [];
+		if (spec["methods"].exists) {
+			for type in spec["types"].exists ? listOf(spec["types"]) : [name] {
+				Vector<string> words = wordsIn(type.replace("*", " "));
+				string of = words[words.length - 1];
+				Map<string, string> row = textsOf(spec["methods"]);
+				row["functions"] = (row["functions"] || "").replace("\{type\}", of);
+				made.push(Row(row).with({"kind": "methods", "of": of}));
+			}
+		}
+		return made;
+	}
+
+	/// The rules for the classes of `handle-arrays`: each is for a pointer to its elements, and for the types that its `handle-pattern` fits.
+	private void addArrays(JSONNode arrays, Vector<HandleRule> own) {
+		if (!arrays.exists) {
+			return;
+		}
+		Map<string, string> known = {};
+		for rules in [own, self.rules.handles] {
+			for each in rules {
+				if (!each.said["name"].isEmpty && !each.said["cType"].isEmpty && !known.has(each.said["name"])) {
+					known[each.said["name"]] = each.said["cType"];
+				}
+			}
+		}
+		string word = self.rules.constWord;
+		for array in arrays.items {
+			string name = array["name"].text;
+			string pattern = array["handle-pattern"].textOr("");
+			string said = array["c-type"].textOr("");
+			string element = said.isEmpty ? known[array["handle"].text] || "" : said;
+			refuse(element.isEmpty && pattern.isEmpty, () => f"handle-array '{name}' requires 'c-type' or 'handle-pattern'");
+			Row row = Row({
+				"name": name, "ownership": "allocated", "rawType": self.language.pointer, "noAggregate": self.no, "unify": self.yes, "_synthetic": self.yes,
+				"keyword": "*", "cType": self.language.callback("cVoidPtr"),
+			});
+			if (!element.isEmpty) {
+				string type = typeText(element, "handle-array c-type");
+				Pointing points = Pointing(type, word);
+				refuse(points.isTopConst || points.isBaseConst && points.stars == 0, () => f"handle-array '{name}' c-type '{type}' cannot be top-level const");
+				var (tag, of) = tagOf(type, self.rules);
+				bool isDeep = type.endsWith("*");
+				string cType = isDeep ? f"{type}*" : f"{type} *";
+				string pointer = isDeep ? f"{patternOf(withoutStar(of))}\\s*\\*(?:\\s+{patternOf(word)})?" : patternOf(of);
+				own.push(HandleRule(row.with({"cType": cType, "pattern": pointerPattern(pointer, word), "keyword": tag})));
+				row = row.with({"cType": cType});
+			}
+			if (!pattern.isEmpty) {
+				checkPattern(pattern, name);
+				own.push(HandleRule(row.with({"pattern": pattern, "cType": typeText(array["handle-c-type"].textOr(row["cType"]), "handle-c-type")})));
+			}
+		}
+	}
+
+	/// In Java the class is for its interfaces. Else, without a pattern, it's no type's: a manifest can name it for a parameter.
+	private void addSinks(JSONNode sinks, Vector<HandleRule> own) {
+		if (!sinks.exists) {
+			return;
+		}
+		for sink in sinks.items {
+			string name = sink["name"].text;
+			Vector<string> kinds = self.rules.isJava ? listOf(sink["protocols"]).map((string each) => patternOf(each)) : [];
+			string pattern = sink["handle-pattern"].textOr(kinds.isEmpty ? "" : f"L(?:{string.join(kinds, "|")});$");
+			checkPattern(pattern, name);
+			own.push(HandleRule(Row({
+				"pattern": pattern, "name": name, "ownership": "allocated", "rawType": self.language.pointer, "unify": self.yes, "_synthetic": self.yes,
+				"_sink": self.yes, "cType": typeText(sink["handle-c-type"].textOr(self.language.callback("cVoidPtr")), "handle-c-type"),
+			})));
+		}
+	}
+
+	/// How C writes an object of the type `written`. The name of a struct, a class or `void` stands for a pointer to one. Of a type that no
+	/// header declares there is nothing, if it isn't `isNeeded`.
+	private Spellings spellingsOf(string written, bool isNeeded) {
+		Vector<string> words = wordsIn(written.replace("*", " "));
+		refuse(words.isEmpty, () => f"'{written}' isn't a type of C");
+		i64 stars = countOf(written, '*');
+		string name = string.join(words, " ");
+		if (self.rules.isJava) {
+			for rule in self.rules.handles {
+				if (rule.fits(name)) {
+					return Spellings([Spelling(name)]);
+				}
+			}
+		}
+		if (self.rules.isWord(words[0], ["struct_kw", "union_kw"])) {
+			return Spellings([Spelling(f"{words[words.length - 1]} {"*".repeat(stars == 0 ? 1 : stars)}", words[0])]);
+		}
+		TypeName type = self.types.resolve(TypeName(name, name), isExact = true);
+		if (stars > 0 || type.pointers > 0 || self.rules.isWord(name, ["objc_id", "objc_sel"])) {
+			return Spellings([Spelling(f"{name} {"*".repeat(stars)}".trimEnd())]);
+		}
+		CType? known = self.unit.types[type.base];
+		bool isStruct = self.rules.isWord(type.tag, ["struct_kw", "union_kw"]) || known != null && known.isStruct;
+		if (isStruct || self.rules.isWord(type.base, ["void_tok"])) {
+			StructNames names = namesOfStruct(name, self.rules, self.unit);
+			Vector<Spelling> found = names.names.map((string each) => Spelling(f"{each} *"));
+			if (names.hasTag) {
+				found.push(Spelling(f"{names.tag} *", names.word));
+			}
+			return Spellings(found);
+		}
+		Row? number = type.arrayLength == null && type.tag.isEmpty ? self.rules.types[type.raw] : null;
+		if (number != null) {
+			return Spellings([Spelling(name)], number["to"]);
+		}
+		bool isTag = self.unit.tags.has(name);
+		bool isKnown = isTag || self.unit.classes.has(name);
+		refuse(isNeeded && !isKnown, () => f"no header of the binding declares '{written}' as an object, a pointer or a number");
+		return Spellings(isKnown ? [Spelling(f"{name} *", isTag ? self.rules.word("struct_kw") : "")] : []);
+	}
+
+	/// Who ends an object, by the functions that the table names, or nothing where it leaves that to the convention.
+	private string ownerBy(JSONNode spec) {
+		if (!spec["retain"].textOr("").isEmpty) {
+			return "counted";
+		}
+		return !spec["release"].textOr("").isEmpty ? "unique" : spec["ownership"].textOr("") == "borrowed" ? "borrowed" : "";
+	}
+
+	/// The convention's handles and those of `[native.bindings.resources]`: for each class the C `types` that it holds (without them the one of
+	/// its own name), and which function ends an object. `release` alone is for an object with one owner, `retain` and `release` for a counted
+	/// one, and one that something else ends is `ownership = "borrowed"`. Where the table says nothing, it is as the system's convention has it
+	/// for the first type that it knows. `prefixes` adds each type of the convention whose name begins so. With `closes` a program has to close
+	/// each object itself.
+	private Vector<HandleRule> withResources(JSONNode resources) {
+		Vector<HandleRule> exact = [];
+		Vector<HandleRule> wide = [];
+		const Vector<HandleRule> known = self.rules.handles;
+		for each in resources.fields {
+			self.addResource(each.key, each.value, exact, wide);
+		}
+		exact.extend(known.filter((HandleRule each) => !each.said["name"].isEmpty));
+		exact.extend(wide);
+		exact.extend(known.filter((HandleRule each) => each.said["name"].isEmpty));
+		return exact;
+	}
+
+	private void addResource(string name, JSONNode spec, Vector<HandleRule> exact, Vector<HandleRule> wide) {
+		refuse(!isNameText(name), () => f"resource '{name}' can't be the name of a type in btrc");
+		string owner = self.ownerBy(spec);
+		bool isHalf = !spec["retain"].textOr("").isEmpty && spec["release"].textOr("").isEmpty;
+		refuse(isHalf || spec["ownership"].textOr(owner) != owner, () => f"resource '{name}': 'release' ends the one owner of a \"unique\" object, a \"counted\" one has 'retain' and 'release', and a \"borrowed\" one has neither");
+		Vector<string> prefixes = listOf(spec["prefixes"]);
+		Vector<string> types = spec["types"].exists ? listOf(spec["types"]) : prefixes.isEmpty ? [name] : [];
+		Vector<Spelling> spelled = [];
+		string number = "";
+		i64 count = 0;
+		Set<string> numbers = Set<string>();
+		for type in types {
+			Spellings found = self.spellingsOf(type, !spec["module"].exists);
+			if (!found.all.isEmpty) {
+				count += 1;
+				spelled.extend(found.all);
+				numbers.add(found.number);
+				number = found.number.isEmpty ? number : found.number;
+			}
+		}
+		if (count == 0 && prefixes.isEmpty) {
+			return; // another binding has the class, and the headers of this one have none of its objects
+		}
+		refuse(numbers.length > 1, () => f"resource '{name}' has pointers and numbers, or numbers of several types");
+		Vector<Spelling> samples = spelled.clone();
+		for prefix in prefixes {
+			samples.push(Spelling(f"{prefix}XRef"));
+			samples.push(Spelling(f"{prefix}X *"));
+		}
+		Row base = Row();
+		bool hasBase = false;
+		for each in samples {
+			HandleRule? rule = hasBase ? null : self.handles.ruleOf(each.raw, each.tag);
+			if (rule != null) {
+				base = rule.said;
+				hasBase = true;
+			}
+		}
+		refuse(owner.isEmpty && !hasBase, () => f"resource '{name}' needs 'release', the function that ends one, or ownership = 'borrowed' if something else ends it");
+		string cType = self.language.callback("cVoidPtr");
+		if ((count == 1 || !number.isEmpty) && !spelled.isEmpty) {
+			cType = withTag(spelled[0].raw, spelled[0].tag, self.rules.constWord);
+		}
+		bool isCloseable = false;
+		for each in spelled {
+			CType? type = self.unit.types[each.raw];
+			isCloseable = isCloseable || type != null && type.isCloseable;
+		}
+		Map<string, string> row = {
+			"name": name, "unify": self.yes, "module": spec["module"].textOr(""), "memory": spec["memory"].textOr(""), "nullable": base["nullable"],
+			"rawType": !base["rawType"].isEmpty ? base["rawType"] : number.isEmpty ? self.language.pointer : number,
+			"cType": base["cType"].isEmpty ? cType : base["cType"],
+			"ownership": owner.isEmpty ? base["ownership"] : owner == "counted" ? "rc" : owner,
+			"retain": owner.isEmpty ? base["retain"] : spec["retain"].textOr(""),
+			"release": owner.isEmpty ? base["release"] : spec["release"].textOr(""),
+			"closeable": isCloseable ? self.yes : "",
+		};
+		for key in ["holds", "elem", "closer"] {
+			if (base.has(key)) {
+				row[key] = base[key];
+			}
+		}
+		for key in ["closes", "nullable", "send"] {
+			if (spec[key].exists) {
+				row[key] = spec[key].boolean ? self.yes : self.no;
+			}
+		}
+		Row made = Row(row);
+		for each in spelled {
+			HandleRule? rule = self.handles.ruleOf(each.raw, each.tag);
+			exact.push(HandleRule(made.with({
+				"pattern": f"{constPattern(self.rules.constWord)}{patternOf(each.raw)}$", "keyword": !each.tag.isEmpty ? each.tag : self.rules.isC ? "*" : "",
+				"outRetain": rule == null ? "" : rule.said["outRetain"],
+			})));
+		}
+		for prefix in prefixes {
+			Vector<HandleRule> more = self.rules.handles.filter((HandleRule each) => each.fits(f"{prefix}XRef") || each.fits(f"{prefix}X *"));
+			refuse(more.isEmpty, () => f"resource '{name}': the convention '{self.rules.name}' has no objects whose type begins with '{prefix}'");
+			for each in more {
+				wide.push(HandleRule(each.said.with(row), prefix));
+			}
+		}
+	}
+}

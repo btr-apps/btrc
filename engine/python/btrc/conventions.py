@@ -6,273 +6,26 @@ convention `.btrd` files. Knows no foreign keywords, C types, or btrc syntax.
 """
 
 import re
-from dataclasses import KW_ONLY, dataclass, field, replace
+from dataclasses import dataclass, field, replace
 from functools import cached_property
 from pathlib import Path
 
-from .bind_shared import C_ABI_RE, BindingError, MissingHeader, check_bind, finalize_flags  # noqa: F401
 from .features import check_declaration
 from .meta import extended, optional_only
 from .reader import Annotation, Declaration, LanguageError, read
 
 
-@dataclass
-class HandleSpec:
-    name: str
-    ownership: str
-    raw_type: str
-    c_type: str
-    _: KW_ONLY  # what comes after it is given by name, here and below, so that a new field moves no other
-    retain: str = ""
-    release: str = ""
-    closes: bool = False  # the program has to close it on every path
-    closer: str = ""  # what closes the object itself, before `release` gives back the reference to it
-    nullable: bool = False
-    out_retain: bool = False
-    explicit_c_type: bool = False
-    abi_type: str = ""
-    memory: str = ""
-    sig: tuple[str, str, str] = ("", "", "")
-    is_synthetic: bool = False
-    send: bool = False
-    is_ptr: bool = True
-    module: str = ""  # the other binding that has the class
-    lent: bool = False  # the view of a struct, which realtime code can have
-    holds: tuple[str, ...] = ()  # what the class of an array has besides: its interface, and its methods
-    element: str = ""  # the class of the elements, if they are objects
-    lends: str = ""  # what takes away the owner that an object gets when a closure gives it to C
+class BindingError(RuntimeError):
+    """What keeps a binding from being made. `at` is the part of the binding in btrc.toml that is wrong, if known."""
+
+    code, at = "E0144", ()
 
 
-@dataclass
-class BoundParam:
-    name: str
-    role: str
-    btrc_type: str
-    raw_type: str
-    c_type: str
-    nullable: bool = False
-    ownership: str = ""
-    handle: str = ""
-    _: KW_ONLY
-    elem_type: str = ""
-    count: int = 0
-    check: str = ""
-    paired_idx: int = -1
-    orig_idx: int = -1
-    len_type: str = ""
-    len_c_type: str = ""
+class MissingHeader(BindingError):
+    """An `#include` names a header that isn't there."""
 
 
-@dataclass
-class BoundFunc:
-    name: str
-    sym_key: str
-    kind: str
-    owner: str
-    is_static: bool
-    jni_sig: str  # or a COM method's slot
-    raw_result: str
-    c_result: str
-    ret_role: str
-    ret_type: str
-    ret_nullable: bool
-    ret_ownership: str
-    ret_handle: str
-    status: dict[str, str]
-    params: list[BoundParam] = field(default_factory=list)
-    _: KW_ONLY
-    thread: str = ""
-    blocking: str = ""
-    header: str = ""
-    safe_name: str = ""
-    emitted_result: str = ""
-    realtime: bool = False
-    length: str = ""  # how long the memory of the result is: a name from the manifest, then the text that gives it
-    method: dict[str, str] = field(default_factory=dict)  # where an object has it, as `@externMethodFn` says it
-    table: str = ""  # the class that has this function as a method and calls it through a pointer
-    newer: str = ""  # the system that it needs, if a program can run on an older one
-    runs: list[str] = field(default_factory=list)  # the callbacks that C has kept and calls in this function
-
-    @property
-    def raw_name(self) -> str:
-        return "_".join(filter(None, ("raw", self.table, self.safe_name)))
-
-
-@dataclass
-class BoundConst:
-    name: str
-    symbol: str
-    kind: str
-    btrc_type: str
-    handle: str = ""
-    nullable: bool = False
-    _: KW_ONLY
-    value: str = ""
-
-
-@dataclass
-class ClassifiedModule:
-    module: str
-    convention: str
-    reader: str
-    headers: list[tuple[str, bool]] = field(default_factory=list)
-    handles: dict[str, HandleSpec] = field(default_factory=dict)
-    functions: list[BoundFunc] = field(default_factory=list)
-    consts: list[BoundConst] = field(default_factory=list)
-    enums: list[tuple[str, str, list[tuple[str, int]]]] = field(default_factory=list)
-    _: KW_ONLY
-    load: list[str] = field(default_factory=list)  # the files that the library of the functions can have
-    tables: list[tuple[dict, list[BoundFunc]]] = field(default_factory=list)  # each with its methods
-    link_flags: list[str] = field(default_factory=list)
-    used_views: set[str] = field(default_factory=set)
-    waits: dict[str, str] = field(default_factory=dict)  # each function that can wait, with the kind of its work
-
-
-@dataclass
-class RawTypeRef:
-    """Unified foreign type reference emitted by all 4 declaration readers."""
-
-    raw: str
-    base: str
-    pointers: int = 0
-    _: KW_ONLY
-    is_const: bool = False
-    nullable: bool | None = None
-    array_len: int | None = None
-    fn_ptr: RawFunc | None = None
-    sal_dir: str = ""
-    sal_count: str = ""
-    ownership_attr: str = ""
-    is_promise: bool = False
-    seq_elem: str = ""
-    in_nonnull_region: bool = False
-    sal_bytes: bool = False
-    inner_null: bool | None = None
-    c_tag: str = ""
-    top_const: bool = False
-    mid_const: bool = False
-    dims: tuple[int, ...] = ()  # the length of each dimension of an array, and 0 for one that the reader doesn't know
-
-    @property
-    def can_be_null(self) -> bool:
-        """Whether it can be null: the header says so, or it says nothing about it."""
-        return self.nullable is True or self.nullable is None and not self.in_nonnull_region
-
-
-@dataclass
-class RawParam:
-    """One foreign function or method parameter, or a field of a struct."""
-
-    name: str
-    type: RawTypeRef
-    _: KW_ONLY
-    optional: bool = False
-    bits: int | None = None  # the width of a bit field, which has no address
-
-
-@dataclass
-class RawFunc:
-    """One foreign function, Objective-C method, JVM method, or Web IDL operation."""
-
-    name: str
-    result: RawTypeRef
-    params: list[RawParam] = field(default_factory=list)
-    _: KW_ONLY
-    variadic: bool = False
-    kind: str = "c_fn"
-    owner: str = ""
-    is_static: bool = False
-    jni_sig: str = ""
-    thread: str = ""
-    availability: str = ""
-    header: str = ""
-    header_path: Path | None = None
-    never_null: frozenset[int] = frozenset()
-    symbol: str = ""  # its name in the library, where a macro gives it another one
-    returns_own: bool = False  # `instancetype`: its result is of the class that gets the message
-    consumes_self: bool = False  # it ends a reference to the object that gets the message
-    method: dict[str, str] = field(default_factory=dict)  # where an object has it, as `@externMethodFn` says it
-
-
-@dataclass
-class RawConst:
-    """One foreign macro, enum value, or global constant."""
-
-    name: str
-    value: str
-    type_hint: str = ""
-    header: str = ""
-    nullable: bool | None = None
-    is_macro: bool = False
-    c_tag: str = ""
-    in_nonnull: bool = False
-    header_path: Path | None = None
-    is_variable: bool = False
-    availability: str = ""
-
-
-@dataclass
-class RawType:
-    """One foreign typedef/alias, struct/dictionary, enum, or interface declaration."""
-
-    name: str
-    kind: str
-    target: RawTypeRef | None = None
-    fields: list[RawParam] = field(default_factory=list)
-    variants: list[list] = field(default_factory=list)  # each name with its value
-    underlying: str = ""
-    closeable: bool = False
-    eval_failed: bool = False
-    header: str = ""
-    c_tag: str = ""
-    pack: int = 0  # what the address of a field is at most a multiple of, if the header has a limit
-
-
-@dataclass
-class RawUnit:
-    """All declarations parsed from a set of foreign SDK headers, classfiles, or IDL files."""
-
-    functions: dict[str, RawFunc] = field(default_factory=dict)
-    types: dict[str, RawType] = field(default_factory=dict)
-    tags: dict[str, RawType] = field(default_factory=dict)
-    consts: dict[str, RawConst] = field(default_factory=dict)
-    sized: dict[str, RawConst] = field(default_factory=dict)  # macros whose value only the C compiler knows
-    objc_headers: set[tuple[str, bool]] = field(default_factory=set)  # the ones that the C file doesn't include
-    c_included_paths: set[Path] = field(default_factory=set)
-    extends: dict[str, list[str]] = field(default_factory=dict)  # a class's protocols, and its superclass at the end
-    macros: frozenset[str] = frozenset()
-    objc_types: set[str] = field(default_factory=set)  # the types and tags that only Objective-C headers declare
-    classes: set[str] = field(default_factory=set)  # and the names of its classes and protocols
-    declared: list[str] = field(default_factory=list)  # the declarations that a package's own file has
-
-    def not_in_c(self, path: Path | None) -> bool:
-        """Whether the C file of a binding has nothing from the header at `path`. Without headers nothing is known."""
-        return bool(self.c_included_paths or self.objc_headers) and path not in self.c_included_paths
-
-    def family(self, name: str) -> list[str]:
-        """A class, then its protocols and superclasses, in the order in which it takes a method from them."""
-        ask, found = [name], {}
-        while ask:
-            if (each := ask.pop()) not in found:
-                found[each] = None
-                ask += reversed(self.extends.get(each, ()))
-        return list(found)
-
-    def message(self, name: str) -> RawFunc | None:
-        """The method `Class.selector` as that class has it: its own, or the one of a protocol or a superclass. A class
-        and its objects can each have one by the same name, which are `+Class.selector` and `-Class.selector`."""
-        kind = name[:1] if name[:1] in ("+", "-") else ""
-        owner, _, selector = name.removeprefix(kind).partition(".")
-        for each in self.family(owner):
-            key = f"{each}.{selector}"
-            fn = self.functions.get(kind + key) or self.functions.get(key)
-            if fn is None or kind and fn.is_static != (kind == "+"):
-                continue
-            check_bind(not kind and f"+{key}" in self.functions,
-                       f"'{owner}' itself and its objects both have '{selector}': bind '+{name}' or '-{name}'")
-            own = replace(fn.result, raw=f"{owner} *", base=owner) if fn.returns_own else fn.result
-            return replace(fn, owner=owner, result=own)
-        return None
+C_ABI_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*(?:(?: +| *\*+ *)[A-Za-z_][A-Za-z0-9_]*)*(?: *\*)*\Z")
 
 
 def _macros(row: Annotation) -> list[str]:
@@ -313,16 +66,15 @@ class Convention:
                        command=("cc", "-std=c11", "-w", "-nostdinc", sign, *(
                            f"-U{name}" for name in other), *(f"-D{each}" for each in given)))
 
-    def element_type(self, base: str) -> str:
-        """The type that a buffer of this C type has in btrc, or none if a scalar can't have that type."""
-        entry = self.type_maps.get(base, {})
-        return "" if entry.get("value") else entry.get("element") or entry.get("to", "")
-
     def syntax_union(self, *roles: str) -> frozenset[str]:
         return frozenset().union(*(self.syntax.get(role, ()) for role in roles))
 
-    def first_token(self, role: str) -> str:
-        return self.syntax[role][0] if self.syntax.get(role) else ""
+    def on_system(self, target: str, given: list[str]) -> Convention:
+        """The convention with the oldest version of the system that a program runs on, which the target's flags or
+        macros say."""
+        found = [{**row, "least": each.removeprefix(row["least"])} for row in self.rules_of("system")
+                 for each in given if target in row["systems"].split(",") and each.startswith(row["least"])]
+        return replace(self, system=found[0]) if found else self
 
     def rules_of(self, kind: str) -> list[dict[str, str]]:
         return [r for r in self.rules if r.get("kind") == kind]
@@ -336,8 +88,6 @@ class Surface:
         self.templates, self.language, types = templates, language, language.types.items()
         self.ranges = {name: (t.lowest, t.highest) for name, t in types
                        if t.lowest is not None and t.highest is not None and t.mantissa is None}
-        self.signed = frozenset(name for name, (low, _) in self.ranges.items() if low < 0)
-        self.bytes = frozenset(name for name, (low, high) in self.ranges.items() if low >= -128 and high <= 255)
         self.floats = frozenset(name for name, t in types if t.mantissa is not None)
         self.scalars = frozenset(name for name, t in types if name in self.ranges or (t.mantissa or 0) >= 24)
         self.layouts = {name: t.layout[:2] for name, t in types if t.layout is not None}
@@ -349,9 +99,12 @@ class Surface:
         return frozenset(own.keywords | {*own.types, *own.aliases, *own.prelude, *own.generic})
 
     @cached_property
-    def views(self) -> dict[str, str]:
-        """The structs that show memory of C's: one can only read it."""
-        return {self.part("cb", "readViewName"): "ro", self.part("cb", "writeViewName"): "rw"}
+    def said(self) -> dict:
+        """All of it as tools/binder gets it. The limits of the types are texts: some have more than 64 bits."""
+        texts = lambda pairs: {name: [*map(str, both)] for name, both in pairs.items()}
+        return {"surfaces": self.templates, "ranges": texts(self.ranges), "layouts": texts(self.layouts),
+                "highest": {name: str(high) for name, (_, high) in self.ranges.items()},
+                "floats": sorted(self.floats), "scalars": sorted(self.scalars), "names": sorted(self.names)}
 
     def main(self, role: str) -> str:
         return self.templates[role][0]
@@ -390,8 +143,6 @@ def _group_declarations(declarations: list[Declaration],
     return grouped
 
 
-NULL_CHECKS = ("nullErrno", "nullWin")  # the status checks for which null is the error
-ANON_TAG = "__anon_"  # starts the tag that the readers give a struct or enum that has none
 MACRO_RE = re.compile(r"\A([A-Za-z_]\w*)(?:\([\w, .]*\))?(?:=.*)?\Z")
 
 
