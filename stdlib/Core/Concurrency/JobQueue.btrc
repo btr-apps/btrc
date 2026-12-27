@@ -735,10 +735,10 @@ public class JobQueue<T> extends UnstartedJobQueue<T> {
 
 /// Does the most urgent job of all queues on the calling thread, and returns false if there is none.
 ///
-/// In a page with one thread nobody else does it, so a program calls this when it has time, such as after a frame. The job stops at a
-/// `Thread.giveWay` when `deadline` has come, on the clock of `Clock.monotonicNanos`, and a later call lets it go on. It begins only if one
-/// as long as the last ones would stop or end in time. Elsewhere this is there for a thread that has nothing better to do, and the deadline
-/// has no meaning.
+/// In a page with one thread a program calls this when it has time, such as after a frame. The job stops at a `Thread.giveWay` when
+/// `deadline` has come, on the clock of `Clock.monotonicNanos`, and a later call lets it go on. It begins only if one as long as the last
+/// ones would stop or end in time. A program that never calls this gets its jobs done while it waits, if the browser can suspend it: see
+/// `Runtime.canWait`. Elsewhere this is there for a thread that has nothing better to do, and the deadline has no meaning.
 @blocking(spawn, threadWait) @allocates public bool runNextJob(i64 deadline = I64_MAX) {
 	return Pool.ofProgram().runNext(deadline);
 }

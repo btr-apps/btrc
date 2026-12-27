@@ -1,7 +1,7 @@
 //! Pool: the threads that the program has for `parallel for`, one for each processor, and how they share its work.
 
 import Library.Core.Concurrency.Atomic;
-import Library.Core.Concurrency.{JobMark, JobTurns, MainPosts, MainReceivers};
+import Library.Core.Concurrency.{JobMark, JobStack, JobTurns, MainPosts, MainReceivers};
 import Library.Core.Error;
 import Library.Core.IError;
 import Library.Core.Math;
@@ -26,6 +26,9 @@ const i64 PIECES_PER_THREAD = 8;
 const i64 PAGE_SEATS = 16;
 /// How long the pieces are about that one thread does of a loop before it gives way.
 const i64 LOOP_PIECE_NANOS = 100000;
+/// How long that thread does jobs at a time where the program has no loop for them. Then it's the turn of the page, which can have pictures
+/// and events of its own. This is half the time between two pictures at 120 Hz.
+const i64 ALONE_NANOS = 4000000;
 
 /// Which of the cells at `OWN_TASKS` counts the work that waits for the pool's first thread.
 const i64 UNSTARTED = 16;
@@ -174,11 +177,13 @@ class PoolLoop {
 }
 
 /// What all threads of the pool share: how many of its own threads were started, how many of them sleep, and whether one
-/// that was started or woken still looks for its first piece. The last one is the end of the places that queues have used.
+/// that was started or woken still looks for its first piece. Then comes the end of the places that queues have used, and whether `helpAlone`
+/// has begun.
 const i64 STARTED = 0;
 const i64 ASLEEP = 1;
 const i64 LOOKING = 2;
 const i64 PLACES_END = 3;
+const i64 HAS_HELP = 4;
 
 /// The threads of the pool. A thread that works on loops has a seat, with a deque and a few loops that it can start. The
 /// first seats belong to the pool's own threads. The others are for threads that come with a loop: each of those works on
@@ -198,7 +203,7 @@ class Pool {
 	private Storage<i64> levels;
 	private Storage<PoolLoop> loops;
 	private Storage<Ending> endings;
-	private Storage<AtomicCell<i64>> shared = LineCells.room(4);
+	private Storage<AtomicCell<i64>> shared = LineCells.room(5);
 	private AtomicCell<i32> bell = @cell(i32(0));
 	/// How many of the pool's own threads don't sleep on `bell`. Only those can have something of the program.
 	private AtomicCell<i32> awake = @cell(i32(0));
@@ -228,7 +233,7 @@ class Pool {
 	private Storage<IJobWatcher> forJobs = Storage.withRoom<IJobWatcher>(1);
 
 	/// A pool for so many processors. A system without threads has none for it: there every loop runs where it is started, and
-	/// jobs wait for `runNextJob`, which needs a seat.
+	/// `runNextJob` and `helpAlone` do the jobs, which need seats.
 	private Pool(i64 processors) {
 		i64 seats = processors == 0 ? PAGE_SEATS : processors * 2;
 		self.helperCount = processors == 0 ? 0 : Math.max(1, processors - 1);
@@ -241,7 +246,7 @@ class Pool {
 		self.jobNumbers = Storage.zeroed<i64>(seats);
 		self.turns = processors == 0 ? JobTurns(seats) : null;
 		self.loops = Storage.withRoom<PoolLoop>(seats * LOOP_LEVELS);
-		self.endings = Storage.withRoom<Ending>(processors);
+		self.endings = Storage.withRoom<Ending>(Math.max(1, processors));
 		for (i64 i = 0; i < seats * LOOP_LEVELS; i += 1) {
 			Memory.put(self.loops, self.loops.start, i, PoolLoop());
 			self.loops.count = i + 1;
@@ -300,6 +305,11 @@ class Pool {
 		LineCells shared = LineCells(self.shared.start);
 		while (shared.get(STARTED, MemoryOrder.Relaxed) < self.helperCount) {
 			self.start(shared.add(STARTED, 1, MemoryOrder.Relaxed));
+		}
+		if (self.helperCount == 0 && self.forJobs.count == 0 && shared.trySet(HAS_HELP, 0, 1, MemoryOrder.Relaxed)) {
+			try {
+				startThread(self, 0);
+			} catch (IError withoutMemory) {}
 		}
 	}
 
@@ -499,6 +509,9 @@ class Pool {
 		if (self.helperCount == 0) {
 			if (self.forJobs.count == 1) {
 				Memory.read(self.forJobs.start, 0).onJobGiven();
+			} else {
+				Memory.atomicFetchAdd(self.bell, 1, i32(MemoryOrder.Relaxed));
+				Thread.wake(self.bell, false);
 			}
 			self.posts.ring();
 			return false;
@@ -557,8 +570,31 @@ class Pool {
 		Memory.put(self.endings, self.endings.start, number, ending);
 	}
 
+	/// Does the jobs of a page with one thread while the program has no loop for them, such as one that sleeps until they are done. It has a
+	/// stack of its own, which waits most of the time. A browser that can't suspend it has nothing that could wait for a job either.
+	@noThrow @blocking(spawn, threadWait) @send private void helpAlone(JobTurns turns) {
+		AtomicCell<i32> silent = @cell(i32(0));
+		i32 heard = 0;
+		while (JobStack.canSuspend()) {
+			Thread.wait(self.bell, heard, I64_MAX);
+			// The browser does all else first that waits for the thread.
+			Thread.wait(silent, 0, 1);
+			heard = Memory.atomicLoad(self.bell, i32(MemoryOrder.Relaxed));
+			if (self.forJobs.count == 0) {
+				i64 deadline = turns.beginAlone(ALONE_NANOS);
+				while (turns.runNext(self, deadline)) {}
+				heard -= turns.hasNext(self) ? 1 : 0;
+			}
+		}
+	}
+
 	/// What a thread of the pool does as long as the program runs.
 	@noThrow @blocking(spawn, threadWait) @send void help(i64 seat) {
+		JobTurns? turns = self.turns;
+		if (turns != null) {
+			self.helpAlone(turns);
+			return;
+		}
 		LineCells shared = LineCells(self.shared.start);
 		Memory.initialize(Memory.own<i64>(OWN_SEAT), 0, seat + 1);
 		bool isLooking = true;

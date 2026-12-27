@@ -23,7 +23,7 @@ from gpu_rule_scenes import SOFTWARE_MAIN
 from test_stdlib_gpu_faults import find_lavapipe, vulkan_headers, vulkan_layer
 from test_stdlib_gpu_rules import D3D12_MAIN, VULKAN_MAIN, compile_hlsl, find_glslang
 from test_stdlib_gpu_vk_d3d12 import HLSL_CONVENTION, HLSL_TOML, find_wine, run_windows_program
-from test_stdlib_gpu_xplat import LANGUAGE, build, find_vulkan_loader, make_gpu_app
+from test_stdlib_gpu_xplat import LANGUAGE, build, find_vulkan_loader, gpu_app_store, make_gpu_app
 from manifests import tables
 
 # Vulkan. A lost device gives -4, and anything else that goes wrong is a lack of memory. A failing present still waits
@@ -109,7 +109,7 @@ class VulkanFailureTests(unittest.TestCase):
             source = "import Library.GPU.VulkanBackend;\nimport Library.GPU.VulkanHeadless;\nimport Library.GPU.RawVulkan;\nimport Library.System.Env;\nimport Library.System.File;\n" + failing_source(VULKAN_MAIN, "VulkanStage()", "FAIL_ONE, LOSE", VULKAN_STAGE)
             with library_for_tests(tmp):
                 app = make_gpu_app(tmp, "FailingVulkan", source)
-            built = build.build(app, tmp / "store", jobs=4, language=LANGUAGE)
+            built = build.build(app, gpu_app_store(), jobs=4, language=LANGUAGE)
             if built.diagnostics:
                 raise AssertionError("\n".join(map(str, built.diagnostics)))
             own = Changed("FailingVulkan.Main", {"driver": "return gpu_test_driver(what, number);"})
@@ -155,7 +155,7 @@ class SoftwareMemoryTests(unittest.TestCase):
             tmp = Path(td)
             with library_for_tests(tmp, headless=False):
                 app = make_gpu_app(tmp, "ClosedSoftware", failing_source(SOFTWARE_MAIN, "OffscreenStage(GPUBackendKind.Software)", ""))
-            built = build.build(app, tmp / "store", jobs=4, language=LANGUAGE)
+            built = build.build(app, gpu_app_store(), jobs=4, language=LANGUAGE)
             self.assertEqual([*map(str, built.diagnostics)], [])
             lines = {"SoftwareTextureData__start__": "gpu_test_live(1);", "SoftwareTextureData__drop__": "gpu_test_live(-1);"}
             textures = Changed("Library.GPU.SoftwareTexOps", lines)
@@ -222,7 +222,7 @@ class D3d12FailureTests(unittest.TestCase):
             tables(app, HLSL_TOML.replace("LiveD3d12", "FailingD3d12"))
             (app / "hlsl.btrd").write_text(HLSL_CONVENTION)
             with real_headers.system("windows", cls()) as windows:
-                built = build.build(app, tmp / "store", jobs=4, language=LANGUAGE, target="windows")
+                built = build.build(app, gpu_app_store(), jobs=4, language=LANGUAGE, target="windows")
                 if built.diagnostics:
                     raise AssertionError("\n".join(map(str, built.diagnostics)))
                 generated = app / "build" / "windows"
