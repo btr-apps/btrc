@@ -18,5 +18,7 @@
 "test_interop_manifest.Records.test_words_of_objective_c_are_names_in_c" = { digest = "sa4e26b90addbf67", tests = ["Binder wordsOfObjectiveCAreNamesInC"] }
 "test_interop_manifest.MethodWords.test_they_are_no_part_of_the_type" = { digest = "se298181b9ff62f6", tests = ["Binder theWordsOfAMethodAreNoPartOfItsType"] }
 "test_interop_manifest.Statements.test_each_name_has_the_tokens_of_its_declaration" = { digest = "s99cbbad8fcf6754", tests = ["Binder eachNameHasTheTokensOfItsDeclaration"] }
+"test_interop_values.Constants.test_constants_that_compare_and_choose" = { digest = "sc36607a5181aa0c", tests = ["Binder aComparisonAndAChoiceHaveValues"] }
+"test_bindings_c_decl.BindingCDeclAndPerfTests.test_macro_invalidation_downstream_replay_and_scalar_to_unknown_purge" = { digest = "sdb1793f19691b22", tests = ["Binder aConstantWithoutAValueGivesNoneToOthers", "Binder constantsAndNamesOfEnumsUseEachOther"] }
 
 [left]

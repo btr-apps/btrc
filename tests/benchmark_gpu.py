@@ -212,23 +212,23 @@ from pathlib import Path
 from unittest import mock
 from test_stdlib_gpu_rules import find_glslang
 from test_stdlib_gpu_xplat import LANGUAGE, build, cross_target_sdkroot, find_vulkan_loader, make_gpu_app
-folder, profile, jobs = Path(sys.argv[1]), sys.argv[2], int(sys.argv[3])
+folder, profile, jobs, store = Path(sys.argv[1]), sys.argv[2], int(sys.argv[3]), Path(sys.argv[4])
 loader, glslang = find_vulkan_loader(), find_glslang()
 if loader is None or glslang is None:
     sys.exit("found no Vulkan loader or no glslang")
 app = make_gpu_app(folder, "GpuBenchmark", sys.stdin.read())
 with cross_target_sdkroot("linux", folder) as inc, mock.patch.dict(os.environ, {"C_INCLUDE_PATH": str(inc), "LIBRARY_PATH": str(loader)}):
-    made = build.build(app, folder / "store", jobs=jobs, language=LANGUAGE, profile=profile)
+    made = build.build(app, store, jobs=jobs, language=LANGUAGE, profile=profile)
 if made.diagnostics:
     sys.exit("\\n".join(map(str, made.diagnostics)))
 print(json.dumps({"program": str(made.executable), "build": str(Path(made.executable).parents[2]), "include": str(inc), "loader": str(loader), "glslang": glslang}))
 """
 
 
-def built(tree: Path, folder: Path, profile: str, jobs: int) -> dict:
-    """The benchmark program, built by a tree's own compiler with its own library."""
+def built(tree: Path, folder: Path, profile: str, jobs: int, store: Path | None = None) -> dict:
+    """The benchmark program, built by a tree's own compiler with its own library, in a new store or in `store`."""
     folder.mkdir()
-    ran = subprocess.run([sys.executable, "-B", "-c", BUILD, str(folder), profile, str(jobs)], input=PROGRAM,
+    ran = subprocess.run([sys.executable, "-B", "-c", BUILD, str(folder), profile, str(jobs), str(store or folder / "store")], input=PROGRAM,
                          capture_output=True, text=True, cwd=tree, env=os.environ | {"PYTHONPATH": "tests:engine/python"})
     if ran.returncode:
         sys.exit(ran.stderr)
@@ -320,9 +320,9 @@ def output(made: dict, program: str, arguments: list[str], driver: str | None) -
     return ran.stdout.splitlines()
 
 
-def counted(tree: Path, folder: Path, jobs: int) -> dict:
-    """The benchmark program with one beside it that counts."""
-    made = built(tree, folder, "", jobs)
+def counted(tree: Path, folder: Path, jobs: int, store: Path | None = None) -> dict:
+    """The benchmark program with one beside it that counts, built in a new store or in `store`."""
+    made = built(tree, folder, "", jobs, store)
     return made | {"counting": counting(made, jobs)}
 
 
