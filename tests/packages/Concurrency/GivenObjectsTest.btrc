@@ -1,0 +1,107 @@
+//! What a function does with an object that it gets as an interface is what the class of that object does. Other classes of the program
+//! that implement the interface don't count.
+
+import Library.Core.Concurrency.{Atomic, Task};
+import Library.Core.Reactive.StateList;
+import Library.Testing.Expect;
+
+interface ISource {
+	i64 next();
+}
+
+/// Gives a number at once.
+class Constant implements ISource {
+	private const i64 number;
+
+	Constant(i64 number) {
+		self.number = number;
+	}
+
+	public i64 next() {
+		return self.number;
+	}
+}
+
+/// Can wait, because it prints.
+class Printed implements ISource {
+	public i64 next() {
+		Console.print("next");
+		return 1;
+	}
+}
+
+i64 twice(ISource source) {
+	return source.next() + source.next();
+}
+
+/// Passes on what it gets.
+i64 both(ISource first, ISource? second) {
+	return twice(first) + (second != null ? twice(second) : 0);
+}
+
+@realtime i64 ofConstants(Constant one, Constant? other) {
+	return both(one, other);
+}
+
+/// Only the first one is for code that can't wait.
+i64 firstOf(ISource first, ISource? second) {
+	return second != null ? first.next() : 0;
+}
+
+@realtime i64 ofMixed(Constant one, Printed other) {
+	return firstOf(one, other);
+}
+
+/// The loop has the list in a variable of its own.
+i64 lengths(IIterable<string> names) {
+	i64 all = 0;
+	for name in names {
+		all += name.length;
+	}
+	return all;
+}
+
+i64 lengthsOfConstants() {
+	IIterable<string> names = ["Lake", "River"];
+	return lengths(names) + names.length;
+}
+
+i64 countOf(Vector<string> more) {
+	Vector<string> names = ["Sea"];
+	names.extend(more);
+	return names.length;
+}
+
+@test void aFunctionDoesWhatTheClassOfTheObjectDoes() {
+	Expect.equal(ofConstants(Constant(3), Constant(4)), 14);
+	Expect.equal(ofConstants(Constant(3), null), 6);
+	Expect.equal(ofMixed(Constant(3), Printed()), 3);
+}
+
+@test void aThreadExtendsAVectorInAProgramThatHasAStateList() {
+	StateList<string> shown = StateList<string>(["Hill"]);
+	Task<i64> task = spawn(() => countOf(["Lake", "River"]));
+	Expect.equal(task.join(), 3);
+	Expect.equal(shown.length, 1);
+}
+
+@test void aThreadHasAVectorInAVariableOfTheInterface() {
+	StateList<string> shown = StateList<string>(["Hill"]);
+	Task<i64> task = spawn(() => lengthsOfConstants());
+	Expect.equal(task.join(), 11);
+	Expect.equal(lengths(shown), 4);
+}
+
+@test void aThreadReadsAVectorInParallelInAProgramThatHasAStateList() {
+	StateList<i64> shown = StateList<i64>([7]);
+	Task<string> task = spawn(() => {
+		Vector<i64> all = [1, 2, 3];
+		Atomic<i64> sum = Atomic<i64>(0);
+		parallel for item in all {
+			sum.add(item);
+		}
+		return f"{all} {sum.get()}";
+	});
+	Expect.equal(task.join(), "[1, 2, 3] 6");
+	Expect.equal(shown.length, 1);
+}

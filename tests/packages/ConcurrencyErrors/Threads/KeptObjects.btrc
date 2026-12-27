@@ -1,5 +1,4 @@
 //! What a thread can't go on using after the function that started it: an object of which other code can change what its `@send` code reads.
-//! `touch` isn't `@send`: a type without such a method is asked about where its object is made, and not in a function that gets it.
 
 import Library.Core.Concurrency.Task;
 
@@ -18,8 +17,6 @@ class WipesGivenBytes {
 	@send i64 first() {
 		return i64(self.bytes[0]);
 	}
-
-	void touch() {}
 }
 
 Task<i64> readsGivenBytes(WipesGivenBytes it) {
@@ -43,8 +40,6 @@ class ClearsGivenList {
 	@send i64 count() {
 		return self.lines.length;
 	}
-
-	void touch() {}
 }
 
 Task<i64> countsGivenList(ClearsGivenList it) {
@@ -62,8 +57,6 @@ class KeepsList {
 	@send i64 number(i64 at) {
 		return self.numbers[at];
 	}
-
-	void touch() {}
 }
 
 Task<i64> readsKeptList(KeepsList it) {
@@ -85,8 +78,6 @@ class KeepsWhatAFunctionGives {
 	@send i64 number(i64 at) {
 		return self.numbers[at];
 	}
-
-	void touch() {}
 }
 
 Task<i64> readsWhatAFunctionGave(KeepsWhatAFunctionGives it) {
@@ -97,6 +88,11 @@ class Item {
 	i64 n = 1;
 
 	Item() {}
+}
+
+/// Changes an object that a list has, if the caller got it from there.
+void addTo(Item item) {
+	item.n += 1;
 }
 
 /// Its list is a copy, but the objects in it are the same.
@@ -110,8 +106,6 @@ class CopiesListOfObjects {
 	@send i64 first() {
 		return self.items[0].n;
 	}
-
-	void touch() {}
 }
 
 Task<i64> readsSharedObjects(CopiesListOfObjects it) {
@@ -127,8 +121,6 @@ class HandsOutObjects {
 	@send Item at(i64 place) {
 		return self.items[place];
 	}
-
-	void touch() {}
 }
 
 Task<i64> readsObjectThatWentOut(HandsOutObjects it) {
@@ -261,8 +253,6 @@ class SharesItsCopy {
 	@send i64 first() {
 		return self.list[0];
 	}
-
-	void touch() {}
 }
 
 Task<i64> readsSharesItsCopy(SharesItsCopy it) {
@@ -271,6 +261,22 @@ Task<i64> readsSharesItsCopy(SharesItsCopy it) {
 /// Says that only the caller has what it gives, but that has the caller's list.
 @exclusive KeepsList wrapped(Vector<i64> numbers) {
 	return KeepsList(numbers); // 2: error E0148: '@exclusive' says that only the caller has the result, and 'numbers' leads to it too
+}
+
+/// Keeps the task for later.
+class NumberReader {
+	private Task<i64>? task = null;
+
+	NumberReader() {}
+
+	void start(KeepsList it) {
+		self.task = spawn(() => it.number(0)); // 13: error E0136: another thread still uses 'it' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+	}
+}
+
+/// Lets go of the task at once.
+void startsAndForgets(KeepsList it) {
+	spawn(() => it.number(0)); // 2: error E0136: another thread still uses 'it' when this function has ended, and other code could change it then: join the task on every way out of the function, as a 'finally' does, or leave what it does with that to @send code
 }
 
 /// Makes one of each, since a constructor that nobody calls is nobody's.
@@ -287,5 +293,73 @@ void keptObjects(MemoryRange<u8> bytes, Vector<i64> numbers, Vector<Item> items,
 	readsReadsAtItsEnd(ReadsAtItsEnd()).join();
 	readsCopiesListOfRanges(CopiesListOfRanges(all)).join();
 	readsSharesItsCopy(SharesItsCopy(numbers, NumberHolder())).join();
-	wrapped(numbers).touch();
+	wrapped(numbers).number(0);
+	NumberReader().start(KeepsList(numbers));
+	startsAndForgets(KeepsList(numbers));
+}
+
+/// Gives out its items, each of which has the list that it is in and can change it.
+class ListOfOwners {
+	private const Vector<OwnerOfAll> items;
+
+	ListOfOwners(@exclusive Vector<OwnerOfAll> items) {
+		self.items = items;
+	}
+
+	@send i64 count() {
+		return self.items.length;
+	}
+
+	@send OwnerOfAll first() {
+		return self.items[0];
+	}
+}
+
+class OwnerOfAll {
+	Vector<OwnerOfAll>? all = null;
+
+	void add() {
+		self.all?.push(OwnerOfAll());
+	}
+}
+
+Task<i64> countsOwners(ListOfOwners it) {
+	return spawn(() => it.count()); // 2: error E0136: another thread still uses 'it' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+}
+
+/// Gives out its items, and reads what whoever has one can change.
+class ListOfCounters {
+	private const Vector<ChangedCounter> items;
+
+	ListOfCounters(@exclusive Vector<ChangedCounter> items) {
+		self.items = items;
+	}
+
+	@send i64 sum() {
+		i64 sum = 0;
+		for each in self.items {
+			sum += each.now();
+		}
+		return sum;
+	}
+
+	@send ChangedCounter first() {
+		return self.items[0];
+	}
+}
+
+class ChangedCounter {
+	private i64 count = 0;
+
+	@send i64 now() {
+		return self.count;
+	}
+
+	void add() {
+		self.count += 1;
+	}
+}
+
+Task<i64> sumsCounters(ListOfCounters it) {
+	return spawn(() => it.sum()); // 2: error E0136: another thread still uses 'it' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
 }

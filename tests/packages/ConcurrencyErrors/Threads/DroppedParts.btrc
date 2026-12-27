@@ -1,0 +1,188 @@
+//! What a thread can't drop: a struct that was given an object whose destructor changes what all threads share.
+
+class EndedParts {
+	static i64 count = 0;
+}
+
+interface IFirstPart {}
+
+class FirstPart implements IFirstPart {
+	~FirstPart() {
+		EndedParts.count += 1;
+	}
+}
+
+/// It is given the object by its constructor.
+struct GivenPart<T> {
+	private IFirstPart part;
+	T value;
+
+	GivenPart(IFirstPart part, T value) {
+		self.part = part;
+		self.value = value;
+	}
+}
+
+class KeepsGivenPart {
+	private GivenPart<i64> held = GivenPart<i64>(FirstPart(), 1);
+
+	@send void replace(GivenPart<i64> next) {
+		self.held = next; // 13: error E0136: 'KeepsGivenPart.replace' forbids 'sharedMut', reached 'sharedMut' via KeepsGivenPart.replace > GivenPart > FirstPart > FirstPart.~: this can drop the last reference to a 'FirstPart', so hand it to code without this restriction and drop it there
+	}
+}
+
+interface ISecondPart {}
+
+class PlainSecondPart implements ISecondPart {}
+
+class SecondPart implements ISecondPart {
+	~SecondPart() {
+		EndedParts.count += 1;
+	}
+}
+
+/// Its field is set to another object later.
+struct SetPart<T> {
+	ISecondPart part;
+	T value;
+
+	SetPart(ISecondPart part, T value) {
+		self.part = part;
+		self.value = value;
+	}
+}
+
+SetPart<i64> withSecondPart(ISecondPart part) {
+	SetPart<i64> made = SetPart<i64>(PlainSecondPart(), 1);
+	made.part = part;
+	return made;
+}
+
+class KeepsSetPart {
+	private SetPart<i64> held = withSecondPart(SecondPart());
+
+	@send void replace(SetPart<i64> next) {
+		self.held = next; // 13: error E0136: 'KeepsSetPart.replace' forbids 'sharedMut', reached 'sharedMut' via KeepsSetPart.replace > SetPart > ISecondPart > SecondPart > SecondPart.~: this can drop the last reference to a 'SecondPart', so hand it to code without this restriction and drop it there
+	}
+}
+
+interface IThirdPart {}
+
+class ThirdPart implements IThirdPart {
+	~ThirdPart() {
+		EndedParts.count += 1;
+	}
+}
+
+/// It gives its object out as an interface.
+struct ReadPart<T> {
+	private IThirdPart part;
+	T value;
+
+	ReadPart(IThirdPart part, T value) {
+		self.part = part;
+		self.value = value;
+	}
+
+	IThirdPart inside() {
+		return self.part;
+	}
+}
+
+class KeepsReadPart {
+	private IThirdPart held = ReadPart<i64>(ThirdPart(), 1).inside();
+
+	@send void replace(IThirdPart next) {
+		self.held = next; // 13: error E0136: 'KeepsReadPart.replace' forbids 'sharedMut', reached 'sharedMut' via KeepsReadPart.replace > IThirdPart > ReadPart > ThirdPart > ThirdPart.~: this can drop the last reference to a 'ThirdPart', so hand it to code without this restriction and drop it there
+	}
+}
+
+interface IFourthPart {}
+
+class FourthPart implements IFourthPart {
+	~FourthPart() {
+		EndedParts.count += 1;
+	}
+}
+
+class KeepsFourthPart {
+	IFourthPart? held = null;
+
+	@send void replace(IFourthPart next) {
+		self.held = next; // 13: error E0136: 'KeepsFourthPart.replace' forbids 'sharedMut', reached 'sharedMut' via KeepsFourthPart.replace > IFourthPart > SharedPart > FourthPart > FourthPart.~: this can drop the last reference to a 'FourthPart', so hand it to code without this restriction and drop it there
+	}
+}
+
+/// Its constructor also gives the object to something else.
+struct SharedPart<T> {
+	private IFourthPart part;
+	T value;
+
+	SharedPart(IFourthPart part, KeepsFourthPart other, T value) {
+		self.part = part;
+		self.value = value;
+		other.held = part;
+	}
+}
+
+i64 sharesPart(KeepsFourthPart other) {
+	return SharedPart<i64>(FourthPart(), other, 1).value;
+}
+
+interface IFifthPart {}
+
+class FifthPart implements IFifthPart {
+	~FifthPart() {
+		EndedParts.count += 1;
+	}
+}
+
+struct InnerPart<T> {
+	private IFifthPart part;
+	T value;
+
+	InnerPart(IFifthPart part, T value) {
+		self.part = part;
+		self.value = value;
+	}
+}
+
+/// Its constructor gives the object to a struct inside it.
+struct OuterPart<T> {
+	private IFifthPart? own;
+	InnerPart<T> inner;
+
+	OuterPart(IFifthPart part, T value) {
+		self.own = null;
+		self.inner = InnerPart<T>(part, value);
+	}
+}
+
+class KeepsInnerPart {
+	private InnerPart<i64> held = OuterPart<i64>(FifthPart(), 1).inner;
+
+	@send void replace(InnerPart<i64> next) {
+		self.held = next; // 13: error E0136: 'KeepsInnerPart.replace' forbids 'sharedMut', reached 'sharedMut' via KeepsInnerPart.replace > InnerPart > OuterPart > FifthPart > FifthPart.~: this can drop the last reference to a 'FifthPart', so hand it to code without this restriction and drop it there
+	}
+}
+
+/// A range of its numbers keeps the object itself.
+class NumbersWithAnEnd {
+	f32[4] numbers = [0; 4];
+
+	~NumbersWithAnEnd() {
+		EndedParts.count += 1;
+	}
+}
+
+class KeepsSeenNumbers {
+	private MemoryRange<u16> held;
+
+	KeepsSeenNumbers(NumbersWithAnEnd from) {
+		self.held = @memoryRange(from.numbers).reinterpret<u16>();
+	}
+
+	@send void replace(@exclusive MemoryRange<u16> next) {
+		self.held = next; // 13: error E0136
+	}
+}

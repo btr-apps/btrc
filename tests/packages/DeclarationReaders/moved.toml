@@ -1,0 +1,8 @@
+# The tests in Python that btrc tests have taken the place of, each with a digest of what it was then, and the literal ones that
+# stay, with the reason. move.py writes this file.
+
+[moved]
+"test_binding_readers.BindingReaderTests.test_jvm_classfile_and_jar_reader" = { digest = "sc4c6ed3bd7bf5f9", tests = ["DeclarationReaders anArchiveHasClassesWithConstantsAndMethods", "DeclarationReaders aClassFileThatNoCompilerWritesIsRefused", "DeclarationReaders aTextWithACharacterThatNoLiteralHasIsNotThere"] }
+"test_binding_readers.BindingReaderTests.test_webidl_reader" = { digest = "s37daef356d840c5", tests = ["DeclarationReaders anInterfaceHasFunctionsForItsAttributesAndOperations"] }
+
+[left]

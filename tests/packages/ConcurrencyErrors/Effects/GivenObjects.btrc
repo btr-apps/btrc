@@ -1,0 +1,111 @@
+//! What a function does with an object that it gets as an interface counts where the call gives it an object of a class that does so, or one
+//! of which the call doesn't know the class.
+
+import Library.Core.Concurrency.{Atomic, Task};
+import Library.Core.Reactive.StateList;
+
+interface ISource {
+	i64 next();
+}
+
+class Constant implements ISource {
+	private const i64 number;
+
+	Constant(i64 number) {
+		self.number = number;
+	}
+
+	public i64 next() {
+		return self.number;
+	}
+}
+
+class Printed implements ISource {
+	public i64 next() {
+		Console.print("next");
+		return 1;
+	}
+}
+
+/// A class that another one extends, whose method prints.
+class Steps implements ISource {
+	public i64 next() {
+		return 1;
+	}
+}
+
+class PrintedSteps extends Steps {
+	public override i64 next() {
+		Console.print("next");
+		return 1;
+	}
+}
+
+i64 twice(ISource source) {
+	return source.next() + source.next();
+}
+
+i64 both(ISource first, ISource second) {
+	return twice(first) + twice(second);
+}
+
+/// Has one of two objects in a variable, which counts for every object.
+i64 last(ISource source, ISource other) {
+	ISource found = source;
+	found = other;
+	return found.next();
+}
+
+/// Has the object in another variable, and nothing else ever.
+i64 renamed(ISource source) {
+	ISource found = source;
+	ISource same = found;
+	return same.next();
+}
+
+@realtime i64 ofPrinted(Printed source) {
+	return twice(source); // 9: error E0136: 'ofPrinted' forbids 'allocates', reached 'allocates' via ofPrinted > twice > ISource.next > Printed.next > ConsoleOutput.writeLine
+}
+
+@realtime i64 ofAny(ISource source) {
+	return twice(source); // 9: error E0136: 'ofAny' forbids 'allocates', reached 'allocates' via ofAny > twice > ISource.next > Printed.next > ConsoleOutput.writeLine
+}
+
+@realtime i64 ofSteps(Steps source) {
+	return twice(source); // 9: error E0136: 'ofSteps' forbids 'allocates', reached 'allocates' via ofSteps > twice > ISource.next > PrintedSteps.next > ConsoleOutput.writeLine
+}
+
+@realtime i64 ofSecond(Constant one, Printed other) {
+	return both(one, other); // 9: error E0136: 'ofSecond' forbids 'allocates', reached 'allocates' via ofSecond > both > twice > ISource.next > Printed.next > ConsoleOutput.writeLine
+}
+
+@realtime i64 ofFirst(Printed one, Constant other) {
+	return both(one, other); // 9: error E0136: 'ofFirst' forbids 'allocates', reached 'allocates' via ofFirst > both > twice > ISource.next > Printed.next > ConsoleOutput.writeLine
+}
+
+@realtime i64 ofOther(Constant one, Printed other) {
+	return last(one, other); // 9: error E0136: 'ofOther' forbids 'allocates', reached 'allocates' via ofOther > last > ISource.next > Printed.next > ConsoleOutput.writeLine
+}
+
+@realtime i64 ofRenamed(Constant one, Printed other) {
+	return renamed(one) + renamed(other); // 24: error E0136: 'ofRenamed' forbids 'allocates', reached 'allocates' via ofRenamed > renamed > ISource.next > Printed.next > ConsoleOutput.writeLine
+}
+
+@realtime i64 ofChosen(Constant one, Printed other, bool isFirst) {
+	ISource found = one;
+	if (!isFirst) {
+		found = other;
+	}
+	return twice(found); // 9: error E0136: 'ofChosen' forbids 'allocates', reached 'allocates' via ofChosen > twice > ISource.next > Printed.next > ConsoleOutput.writeLine
+}
+
+/// A thread can't follow a list that the page shows, by itself or in a loop on all processors.
+Task<string> readsShown(StateList<i64> shown) {
+	return spawn(() => { // 2: error E0136: another thread still uses 'shown' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+		Atomic<i64> sum = Atomic<i64>(0);
+		parallel for item in shown {
+			sum.add(item);
+		}
+		return f"{shown} {sum.get()}";
+	});
+}
