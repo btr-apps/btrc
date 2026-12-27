@@ -230,6 +230,17 @@ class Soundness(Programs):
         class Holder { public Task<i64>? item = null; @ui public void drop() { self.item = null; } }
         """)
 
+    def test_a_closure_ends_nothing_that_it_takes_weakly(self):
+        types = """
+        class Shown { public Loud? loud = Loud(); public @ui Function<void()>? again = null; }
+        class Rows { public Vector<@ui Function<void()>> all = []; @ui public void drop() { self.all.pop(); } }
+        """
+        rows = 'Shown shown = Shown();', 'Rows rows = Rows();'
+        self.prints(["dropped", "drop"], *rows, "rows.all.push(() => { @weak(shown)?.again = null; });", "rows.drop();",
+                    'Console.print("dropped");', "shown.loud = null;", before=LOUD + types)
+        self.assertIn("via Rows.drop", self.reports_code(
+            "E0136", *rows, "rows.all.push(() => { shown.again = null; });", "rows.drop();", before=LOUD + types))
+
     def test_what_realtime_code_lets_go_of_ends_in_the_code_after_it(self):
         slot = LOUD + """
         class Slot { public Loud? loud = null; }

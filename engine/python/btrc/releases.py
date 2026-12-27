@@ -220,20 +220,22 @@ def let_go(checker, node: Core) -> list[str]:
             for one in objects(checker.types, node.resolve("$" * bool(called(node)) + each)[1])]
 
 
-def taken(node: Core) -> list[str]:
-    """The types of what a closure takes with it: its captures, or the object of a bound method."""
+def taken(node: Core, kept: bool = False) -> list[str]:
+    """The types of what a closure takes with it: its captures, or the object of a bound method. With `kept` only of
+    what it keeps alive."""
     return [each.type for each in ((node.closure or {}).get("captures", ()) if node.feature.callable == "statements"
                                    else node.values if node.feature.callable == "bound" else ())
-            if isinstance(each, (Core, Local))]
+            if isinstance(each, (Core, Local)) and not (kept and isinstance(each, Local) and each.weak)]
 
 
 def flows(types: Types, node: Core) -> list[tuple[str, str]]:
     """Each type whose places can have objects of another type because of a node, with that type:
     an interface that a class is given as, and a closure for what it captures. In every other node
-    an object keeps its type, and what a node only reads for its value isn't in that value."""
+    an object keeps its type, and what a node only reads for its value isn't in that value. A closure doesn't keep
+    what it takes with @weak."""
     if not counted(types, node.type):
         return []
-    given = [each.type for each in node.values if isinstance(each, Core)] if node.feature.cast else taken(node)
+    given = [each.type for each in node.values if isinstance(each, Core)] if node.feature.cast else taken(node, True)
     wanted = objects(types, node.type)
     return [(to, each) for to in wanted for name in given if counted(types, name)
             for each in objects(types, name) if each not in wanted]
