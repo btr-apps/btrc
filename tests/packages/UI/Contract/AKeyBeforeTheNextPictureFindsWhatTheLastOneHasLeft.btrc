@@ -23,7 +23,9 @@ class Told implements IUIBackend {
 	public Told() {}
 	public UIBackendKind backendKind { get => UIBackendKind.Drawn; }
 	public ITextMeasurer texts { get => DrawnTextMeasurer(); }
-	public void attachSession(UISession? session) { self.session = session; }
+	public void attachSession(UISession? session) {
+		self.session = session;
+	}
 	@noThrow public void askForFrame() {}
 	public void showWindow() {}
 	public void closeWindow() {}
@@ -32,15 +34,21 @@ class Told implements IUIBackend {
 	public void attachChild(Handle<View> _parent, Handle<View> _child) {}
 	public void detachChild(Handle<View> _parent, Handle<View> _child) {}
 	public void setMenu(Handle<View> _handle, @ui Function<Vector<Command>(Point?)>? _shown, Commands _commands) {}
-	
+
 	/// The control that the system gives the keys to, and what each control shows.
 	public Handle<View> keys = Handle();
 	public Map<Handle<View>, f64> values = {};
 	public Map<Handle<View>, string> written = {};
 	public void updateProps(ViewTree tree, Handle<View> handle, u64 dirtyMask) {
-		if ((dirtyMask & PROP_BIT_FOCUSED) != 0 && tree.isFocused(handle)) { self.keys = handle; }
-		if ((dirtyMask & PROP_BIT_VALUE) != 0) { self.values[handle] = tree.valueOf(handle); }
-		if ((dirtyMask & PROP_BIT_TEXT) != 0) { self.written[handle] = tree.textOf(handle); }
+		if ((dirtyMask & PROP_BIT_FOCUSED) != 0 && tree.isFocused(handle)) {
+			self.keys = handle;
+		}
+		if ((dirtyMask & PROP_BIT_VALUE) != 0) {
+			self.values[handle] = tree.valueOf(handle);
+		}
+		if ((dirtyMask & PROP_BIT_TEXT) != 0) {
+			self.written[handle] = tree.textOf(handle);
+		}
 	}
 
 	public void beginBatchArrange() {}
@@ -48,7 +56,9 @@ class Told implements IUIBackend {
 	public void endBatchArrange() {}
 	public void shiftNode(Handle<View> _handle, f64 _x, f64 _y) {}
 	public void setThemeMode(ThemeMode _mode) {}
-	public Color colorOf(Ink ink) { return themeColor(ThemeMode.Dark, ink); }
+	public Color colorOf(Ink ink) {
+		return themeColor(ThemeMode.Dark, ink);
+	}
 	public FormLook formLook { get => desktopFormLook(); }
 	public ViewLook viewLook { get => ViewLook(); }
 	public Person person { get => Person(); }
@@ -61,7 +71,9 @@ class Told implements IUIBackend {
 void press(Told backend, UISession session, Vector<string> keys) {
 	for key in keys {
 		Handle<View> at = backend.keys;
-		if (session.dispatchEvent(UISyntheticEvent.KeyPress(key))) { continue; }
+		if (session.dispatchEvent(UISyntheticEvent.KeyPress(key))) {
+			continue;
+		}
 		switch (session.tree.kindOf(at)) {
 			case ControlKind.TextField:
 				backend.written[at] = (backend.written[at] || "") + key;
@@ -92,16 +104,24 @@ void press(Told backend, UISession session, Vector<string> keys) {
 		State<bool> isOpen = State(false);
 		State<f64> volume = State(0.5);
 		i64 plays = 0;
-		Command play = session.commands.action("play", "Play", () => { plays += 1; });
-		session.commands.action("mute", "Mute", () => { volume.value = 0.25; }, "Primary+M");
-		session.commands.action("find", "Find", () => { isOpen.value = true; }, "Primary+K");
+		Command play = session.commands.action("play", "Play", () => {
+			plays += 1;
+		});
+		session.commands.action("mute", "Mute", () => {
+			volume.value = 0.25;
+		}, "Primary+M");
+		session.commands.action("find", "Find", () => {
+			isOpen.value = true;
+		}, "Primary+K");
 		View first = UI.textField(name, "Name");
 		View slider = UI.slider(volume);
 		View full = UI.label("Full");
 		View around = UI.layers([UI.column([first, UI.textField(city, "City"), UI.button(play), slider, full]), UI.dialog(UI.textField(search, "Search"), isOpen)]);
 		UI.window("Songs", 200.0, 400.0).body(around).mount(session.host);
 		// A click on a text leaves the focus where it is.
-		session.host.onClick(full.handle, (_node) => { volume.value = 0.75; });
+		session.host.onClick(full.handle, (_node) => {
+			volume.value = 0.75;
+		});
 		session.sync();
 		session.host.setFocus(first.handle);
 		session.sync();
@@ -118,21 +138,32 @@ void press(Told backend, UISession session, Vector<string> keys) {
 		Console.print(f"after a click {volume.value}");
 		press(backend, session, ["Primary+K", "d"]);
 		Console.print(f"search {search.value}, city {city.value}");
-	} finally { session.close(); }
+	} finally {
+		session.close();
+	}
 }
 
 class Quiet implements IUIApplication {
 	private const bool? packed;
 	public IUIServices services { get; private set; } = FallbackServices();
-	public Quiet(bool? packed) { self.packed = packed; }
+	public Quiet(bool? packed) {
+		self.packed = packed;
+	}
 	public bool isApple { get => false; }
 	public bool hasManyWindows { get => true; }
 	public bool? isPackedForManyWindows { get => self.packed; }
-	public bool keepsKeys(string shortcut) { return isOneOfKeys(shortcut, ["Ctrl+N", "Ctrl+Shift+N", "Ctrl+W"], false); }
+	public bool keepsKeys(string shortcut) {
+		return isOneOfKeys(shortcut, ["Ctrl+N", "Ctrl+Shift+N", "Ctrl+W"], false);
+	}
 	public void run(Function<void()> open, Function<void()>? _another, Function<void()> end) {
-		try { open(); } finally { end(); }
+		try {
+			open();
+		} finally {
+			end();
+		}
 	}
 	@noThrow public void askForWindow() {}
+	@noThrow public void quit() {}
 	public OpenedWindow openWindow(string _title, f64 width, f64 height) {
 		return OpenedWindow(DrawnUIBackend(i64(width), i64(height), ThemeMode.Dark, 1.0), Size(width, height), 60.0, 1.0, ThemeMode.Dark);
 	}
@@ -141,7 +172,9 @@ class Quiet implements IUIApplication {
 void tryApp(bool? packed, bool hasMore, bool hasTwo = false) {
 	useApplication(Quiet(packed));
 	Function<Window(Commands)>? more = null;
-	if (hasMore) { more = (_commands) => UI.window("More", 200, 100); }
+	if (hasMore) {
+		more = (_commands) => UI.window("More", 200, 100);
+	}
 	try {
 		UI.run((commands) => {
 			commands.action("tab.close", "Close Tab", () => {}, shortcut = "Primary+W", menu = "File");
@@ -150,10 +183,14 @@ void tryApp(bool? packed, bool hasMore, bool hasTwo = false) {
 				Console.print(f"{each.name} has '{commands.keysOf(each)}'");
 				return each.name;
 			}), " "))])];
-			if (hasTwo) { windows.push(UI.window("Mixer", 200, 100)); }
+			if (hasTwo) {
+				windows.push(UI.window("Mixer", 200, 100));
+			}
 			return windows;
 		}, newWindow = more);
-	} catch (IError error) { Console.print(error.message()); }
+	} catch (IError error) {
+		Console.print(error.message());
+	}
 }
 
 /// A command whose keys the system keeps has none. The package and `UI.run` have to say the same of more windows.

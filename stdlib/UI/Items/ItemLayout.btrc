@@ -18,14 +18,16 @@ public enum ItemLayout {
 	FittedRows(f64 expected),
 	/// Square ones in as many columns as fit, each at least so many points wide. They get wider until the line is full.
 	Grid(f64 least),
-	/// Beside each other, so many points wide and as high as the view. The view scrolls sideways.
-	Strip(f64 width),
+	/// Beside each other, so many points wide and as high as the view. The view scrolls sideways. With `stops`, scrolling snaps to page boundaries.
+	Strip(f64 width, bool stops = false),
 }
 
 /// Where each item is. It takes the same time for any number of items.
 struct ItemPlaces {
 	const i64 count;
 	const bool isSideways;
+	/// Whether a sideways strip snaps to page boundaries when scrolling settles.
+	const bool stops;
 	/// How many items are on a line, which goes across the direction of the scroll.
 	const i64 columns;
 	/// How large an item is. In fitted rows it's the expected size.
@@ -40,9 +42,10 @@ struct ItemPlaces {
 	/// The heights of fitted rows, each with the gap behind it. Other layouts keep nothing for an item.
 	const VirtualIndex? heights;
 
-	private ItemPlaces(i64 count, bool isSideways, i64 columns, Size cell, f64 gap, Size view, Insets covered, VirtualIndex? heights = null, f64 lead = 0.0) {
+	private ItemPlaces(i64 count, bool isSideways, i64 columns, Size cell, f64 gap, Size view, Insets covered, VirtualIndex? heights = null, f64 lead = 0.0, bool stops = false) {
 		self.count = count;
 		self.isSideways = isSideways;
+		self.stops = stops;
 		self.columns = columns;
 		self.cell = cell;
 		self.gap = gap;
@@ -71,8 +74,8 @@ struct ItemPlaces {
 				i64 columns = Math.max(1, i64((view.width + gap) / (ItemPlaces.checked(least) + gap)));
 				f64 side = Math.max(1.0, (view.width - gap * f64(columns - 1)) / f64(columns));
 				return ItemPlaces(placed, false, columns, Size(side, ItemPlaces.inPixels(side, scale)), gap, view, covered, null, startInset);
-			case ItemLayout.Strip(width):
-				return ItemPlaces(placed, true, 1, Size(ItemPlaces.inPixels(ItemPlaces.checked(width), scale), view.height), gap, view, covered, null, startInset);
+			case ItemLayout.Strip(width, stops):
+				return ItemPlaces(placed, true, 1, Size(ItemPlaces.inPixels(ItemPlaces.checked(width), scale), view.height), gap, view, covered, null, startInset, stops);
 		}
 	}
 
@@ -211,6 +214,23 @@ struct ItemPlaces {
 		}
 		// Of an item that is larger than the view, the start is seen.
 		return start < from || size > self.shown ? start : Math.max(from, end - self.shown);
+	}
+
+	/// Nearest page boundary to `from` when `stops` is enabled, clamped to `[0, end]`.
+	f64 snapPlace(f64 from) {
+		if (!self.stops || self.step <= 0.0) {
+			return from;
+		}
+		f64 page = Math.round(Math.max(0.0, from) / self.step);
+		return Math.clamp(page * self.step, 0.0, self.end);
+	}
+
+	/// Current 0-based page index at scroll offset `from` for a paging strip.
+	i64 pageOf(f64 from) {
+		if (self.step <= 0.0 || self.count == 0) {
+			return 0;
+		}
+		return Math.clamp(i64(Math.round(Math.max(0.0, from) / self.step)), 0, Math.max(0, self.count - 1));
 	}
 
 	/// The item that a page up or down goes to from the one at `index`: as many whole lines away as the view shows, but at least

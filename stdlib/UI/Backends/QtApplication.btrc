@@ -33,7 +33,7 @@ class QtPlace {
 }
 
 /// What `useQt` has an app run on. A test runs it itself, to get the session of a window.
-public class QtApplication implements IUIApplication {
+public class QtApplication implements IUIApplication, IUIStayAlive {
 	private const Vector<QtPlace> places = [];
 	private const QtServices given = QtServices();
 	private Qt? qt = null;
@@ -41,6 +41,7 @@ public class QtApplication implements IUIApplication {
 	private Function<void()>? another = null;
 	/// How many windows the app has asked for, which the loop opens next.
 	private i64 wanted = 0;
+	private bool staysOpen = false;
 	/// The menu bar of the app, which each window shows.
 	private QtMenuPeer? bar = null;
 
@@ -83,7 +84,7 @@ public class QtApplication implements IUIApplication {
 		MainThread.wakeWith(() => waker.wake());
 		try {
 			open();
-			if (!self.places.isEmpty) {
+			if (!self.places.isEmpty || self.staysOpen) {
 				QApplication.exec(qt);
 			}
 		} finally {
@@ -153,8 +154,22 @@ public class QtApplication implements IUIApplication {
 			}
 		}
 		Qt? qt = self.qt;
-		if (self.places.isEmpty && self.wanted == 0 && qt != null) {
+		if (self.places.isEmpty && self.wanted == 0 && !self.staysOpen && qt != null) {
 			QCoreApplication.quit(qt);
+		}
+	}
+
+	public void setStaysAlive(bool stays) {
+		self.staysOpen = stays;
+	}
+
+	@noThrow public void quit() {
+		self.staysOpen = false;
+		Qt? qt = self.qt;
+		if (qt != null) {
+			try {
+				QCoreApplication.quit(qt);
+			} catch (IError ignored) {}
 		}
 	}
 

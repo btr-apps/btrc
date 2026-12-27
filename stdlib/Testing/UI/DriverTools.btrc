@@ -23,6 +23,7 @@ import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
 import Library.UI.FrameBuffer;
 import Library.UI.Input.{HeldKeys, Keymap, Pointer};
+import Library.UI.Person;
 import Library.UI.Question;
 import Library.UI.Services.{FilePicker, FileQuestion};
 import Library.UI.ThemeCatalog;
@@ -188,7 +189,7 @@ class DriverTools {
 			CommandParameter("steps", ParameterKind.Integer, description = f"How many moves it makes, 1 to {DRIVER_MAX_DRAG_STEPS}", fallback = JSONValue.Int(DRIVER_DEFAULT_DRAG_STEPS)), held,
 		]), (args) => tools.drag(args));
 		made.register(Command("textInput", description = "Types a text into the field that is named, or that has the focus", parameters = [CommandParameter("text"), handle, tag]), (args) => {
-			Handle<View> node = tools.inputNode(args, [ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField, ControlKind.TextArea]);
+			Handle<View> node = tools.inputNode(args, [ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField, ControlKind.TextArea, ControlKind.NumberField, ControlKind.DateField, ControlKind.ColorField]);
 			return tools.sendTo(node, UISyntheticEvent.TextInput(node, args.text("text")));
 		});
 		made.register(Command("keyPress", description = "Presses keys such as Primary+Z or Tab", parameters = [CommandParameter("chord")]), (args) => {
@@ -206,6 +207,7 @@ class DriverTools {
 			return tools.sendTo(node, UISyntheticEvent.Scroll(node, args.number("deltaX"), args.number("deltaY")));
 		});
 		made.register(Command("setTheme", description = "Switches the appearance", parameters = [CommandParameter("mode", description = "light, dark or high_contrast")]), (args) => tools.setTheme(args.text("mode")));
+		made.register(Command("setDirection", description = "Switches the reading direction", parameters = [CommandParameter("direction", description = "ltr or rtl")]), (args) => tools.setDirection(args.text("direction")));
 		made.register(Command("setScale", description = "Sets how many pixels of the display a logical pixel has", parameters = [CommandParameter("scale", ParameterKind.Number, description = f"Above 0, up to {UI_MAX_BACKING_SCALE}")]), (args) => tools.setScale(args.number("scale")));
 		made.register(Command("setSlider", description = "Moves a slider to a value", parameters = [
 			CommandParameter("value", ParameterKind.Number),
@@ -467,6 +469,15 @@ class DriverTools {
 			throw InvalidArgumentError(f"there is no theme '{name}': 'light', 'dark' and 'high_contrast' are the ones");
 		}
 		return self.send(UISyntheticEvent.SetTheme(mode), {"mode": JSONValue.Text(themeModeWireName(mode))});
+	}
+
+	private JSONValue setDirection(string name) {
+		string clean = name.trim().toLowerASCII();
+		if (clean != "ltr" && clean != "rtl") {
+			throw InvalidArgumentError(f"there is no direction '{name}': 'ltr' and 'rtl' are the ones");
+		}
+		Direction dir = clean == "rtl" ? Direction.RightToLeft : Direction.LeftToRight;
+		return self.send(UISyntheticEvent.SetDirection(dir), {"direction": JSONValue.Text(clean)});
 	}
 
 	private JSONValue setScale(f64 scale) {

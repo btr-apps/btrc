@@ -87,17 +87,12 @@ class ShownMenu {
 			} else if (submenu != null) {
 				GtkObject inner = need(g_menu_new(), "g_menu_new");
 				self.add(submenu, inner);
-				g_menu_append_submenu(section, ShownMenu.escaped(row.label), inner);
+				g_menu_append_submenu(section, mnemonicLabel(row.label, row.letter, "_"), inner);
 			} else {
 				g_menu_append_item(section, self.itemOf(menu, row));
 			}
 		}
 		g_menu_append_section(model, section);
-	}
-
-	/// GTK takes a single line below for the mark of a key.
-	private static string escaped(string label) {
-		return label.replace("_", "__");
 	}
 
 	private GtkObject itemOf(GtkMenu menu, MenuEntry row) {
@@ -113,7 +108,7 @@ class ShownMenu {
 			@weak(menu)?.invoke(command);
 		})));
 		g_action_map_add_action(self.actions, action);
-		GtkObject item = need(g_menu_item_new(ShownMenu.escaped(row.label), f"menu.{name}"), "g_menu_item_new");
+		GtkObject item = need(g_menu_item_new(mnemonicLabel(row.label, row.letter, "_"), f"menu.{name}"), "g_menu_item_new");
 		string shortcut = gtkShortcut(row.shortcut);
 		GtkVariant? keys = shortcut.isEmpty ? null : g_variant_new_string(shortcut);
 		if (keys != null) {

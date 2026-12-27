@@ -1,13 +1,16 @@
 //! Window: a window of an app with its title, its toolbar and its content.
 
+import Library.Commands.{Command, Commands, Document};
 import Library.Core.Collections.Handle;
 import Library.Core.Memory.Runtime;
+import Library.Core.Reactive.State;
+import Library.UI.Backends.UIBackend;
 import Library.UI.ControlCatalog;
 import Library.UI.MaterialCatalog;
 import Library.UI.Question;
 import Library.UI.Tree.{ControlHost, Display, LookParts, Session, TextParts};
 import Library.UI.Layout.LayoutAlign;
-import Library.UI.View.View;
+import Library.UI.View.{DocumentWindow, Notices, Toolbar, View, WindowState};
 
 /// A window. `UI.window` makes one, and it opens when the app runs.
 public class Window {
@@ -18,13 +21,41 @@ public class Window {
 	/// The size that the window opens with, in points.
 	public const f64 width;
 	public const f64 height;
+	/// Semantic role of the window (`Main`, `Settings`, `Tool`, `Document`).
+	public WindowRole windowRole { get; private set; } = WindowRole.Main;
+	/// Persistence key for remembering size, position, and pane layout, or empty.
+	public string memoryKey { get; private set; } = "";
+	/// Optional close confirmation callback returning a `Question` before closing.
+	@ui Function<Question?()>? beforeCloseHandler = null;
+	/// Explicit minimum content size from `atLeast(w, h)`.
+	public f64 minWidth { get; private set; } = 0.0;
+	public f64 minHeight { get; private set; } = 0.0;
+	/// Reactive readers for full-screen, floating-above, and immersive quiet states.
+	@ui Function<bool()>? fullScreenRead = null;
+	private State<bool>? fullScreenState = null;
+	private bool isFullScreenNow = false;
+	@ui Function<bool()>? aboveRead = null;
+	@ui Function<bool()>? quietRead = null;
+	/// Whether screenshots/screen-capture exclude this window.
+	public bool privateWindow { get; private set; } = false;
+	/// Target display chosen with `on(display)`, or null for default.
+	public Display? targetDisplay { get; private set; } = null;
+	/// Optional identifier enabling toolbar customization persistence.
+	public string toolbarCustomId { get; private set; } = "";
+	/// Manually set represented document path and edited flag (fallback when no `IDocument` is attached via `shows`).
+	private string manualFile = "";
+	private bool manualEdited = false;
 	private View? content = null;
 	/// Builds the content with the newest functions, if live reload runs the app.
 	private @ui Function<View()>? newest = null;
 	Vector<View> tools = [];
 	View? mounted = null;
+	/// The document shown by this window, if `shows` was called.
+	private IDocument? shownDocument = null;
 	/// The session that shows it, if `UI.run` has opened it.
 	@weak UISession? session = null;
+	/// The host where this window is mounted (populated by `mount` for both `UI.run` and headless sessions).
+	@weak private ControlHost? mountedHost = null;
 
 	Window(@ui Function<string()> title, f64 width, f64 height, TitleBar titleBar) {
 		if (!(width >= 1.0 && height >= 1.0)) {
@@ -51,11 +82,126 @@ public class Window {
 	/// isn't open is not.
 	public bool isActive { get => self.session.isActive == true; }
 
-	/// Closes the window that `UI.run` has opened, as a click on its button does. The app ends with its last window. A phone and a
-	/// browser don't let an app do that, and there nothing happens. iPadOS closes only a window in front, so one
-	/// behind comes to the front for a moment first.
+	/// Closes the window that `UI.run` has opened, as a click on its button does. If `beforeClose` returns a `Question`, asks it first and
+	/// cancels closing when the person chooses `AnswerRole.Cancel`. The app ends with its last window unless `stays` or document lifecycle keeps it alive.
 	public void close() {
+		@ui Function<Question?()>? check = self.beforeCloseHandler;
+		Question? question = check != null ? check() : null;
+		UISession? session = self.session;
+		if (question != null && session != null && !session.isClosed) {
+			@ui Function<void(AnswerRole?)>? prev = question.after;
+			question.after = (role) => {
+				if (prev != null) {
+					prev(role);
+				}
+				if (role != AnswerRole.Cancel) {
+					@weak(self)?.closeNow();
+				}
+			};
+			session.ask(question);
+			return;
+		}
+		self.closeNow();
+	}
+
+	/// Closes the window immediately without invoking `beforeClose`.
+	void closeNow() {
 		self.session.backend?.closeWindow();
+	}
+
+	/// Runs `beforeClose` (or the attached document's unsaved-changes check) if set; returns the `Question` to show or null if closing can proceed immediately.
+	Question? checkBeforeClose() {
+		@ui Function<Question?()>? check = self.beforeCloseHandler;
+		if (check != null) {
+			return check();
+		}
+		IDocument? doc = self.shownDocument;
+		return doc != null ? documentCloseQuestion(doc, () => {
+			@weak(self)?.closeNow();
+		}) : null;
+	}
+
+	/// Sets the semantic role of this window (`Main`, `Settings`, `Tool`, `Document`).
+	public Window role(WindowRole role) {
+		self.windowRole = role;
+		return self;
+	}
+
+	/// Remembers window size, position, and pane sizes under `key`, updating immediately on change.
+	public Window remembers(string key) {
+		self.memoryKey = key;
+		return self;
+	}
+
+	/// Asks the `Question` returned by `ask` (if non-null) before closing this window, on close button, Quit, or session end.
+	public Window beforeClose(@ui Function<Question?()> ask) {
+		self.beforeCloseHandler = ask;
+		return self;
+	}
+
+	/// Sets the explicit minimum content size of this window (combined with automatic minimums from split panes).
+	public Window atLeast(f64 width, f64 height) {
+		if (!(width >= 0.0 && height >= 0.0)) {
+			throw InvalidArgumentError(f"a window minimum size can't be {width} by {height}");
+		}
+		self.minWidth = width;
+		self.minHeight = height;
+		return self;
+	}
+
+	/// Binds this window's full-screen state to `state`.
+	public Window fullScreen(State<bool> state) {
+		self.fullScreenState = state;
+		self.fullScreenRead = () => state.value;
+		return self;
+	}
+
+	/// Toggles full-screen mode on this window (updating any bound `State<bool>` or toggling backend window properties directly).
+	public void toggleFullScreen() {
+		State<bool>? bound = self.fullScreenState;
+		if (bound != null) {
+			bound.value = !bound.peek();
+			return;
+		}
+		self.isFullScreenNow = !self.isFullScreenNow;
+		(self.session.backend as IUIWindowProperties?)?.setFullScreen(self.isFullScreenNow);
+	}
+
+	/// Pins this window above regular windows while `state` is true.
+	public Window above(State<bool> state) {
+		self.aboveRead = () => state.value;
+		return self;
+	}
+
+	/// Hides system bars (immersive quiet mode) while `state` is true.
+	public Window quiet(State<bool> state) {
+		self.quietRead = () => state.value;
+		return self;
+	}
+
+	/// Excludes this window from screenshots and screen recordings (for sign-in and secret content).
+	public Window isPrivate(bool value = true) {
+		self.privateWindow = value;
+		return self;
+	}
+
+	/// Places this window on `display` (e.g. a secondary monitor).
+	public Window on(Display display) {
+		self.targetDisplay = display;
+		return self;
+	}
+
+	/// Marks this window's toolbar as user-customizable and persists its layout under `id`.
+	public Window customizable(string id) {
+		self.toolbarCustomId = id;
+		return self;
+	}
+
+	/// Associates a represented document file path and edited state with this window.
+	public Window representing(string file, bool edited = false) {
+		self.manualFile = file;
+		self.manualEdited = edited;
+		return self;
 	}
 
 	/// Asks a person something in this window, such as whether to keep the changes. The system shows the question in its own way, and this
@@ -66,6 +212,15 @@ public class Window {
 			throw StateError(f"the window '{self.title}' isn't open");
 		}
 		session.ask(question);
+	}
+
+	/// Shows a short transient notice (or a persistent top banner while `stays` is true), with optional Undo or `action` button, and announces it to screen readers.
+	public NoticeHandle tells(string text, bool undo = false, @lazy @ui Function<bool()>? stays = null, Command? action = null, f64 durationSeconds = 4.0) {
+		ControlHost? host = self.session.host || self.mountedHost;
+		if (host == null) {
+			throw StateError(f"the window '{self.title}' isn't open");
+		}
+		return host.notices.tell(host, text, undo, stays, action, durationSeconds);
 	}
 
 	/// What the window shows. While live reload runs the app, the argument is evaluated again after each edit, so the window then shows
@@ -82,6 +237,85 @@ public class Window {
 		return self;
 	}
 
+	/// Associates `document` with this window: exposes its file path and edited state, attaches it to the window's commands, and guards
+	/// closing with an unsaved-changes question when edits haven't been saved yet.
+	public Window shows(IDocument document) {
+		self.shownDocument = document;
+		return self;
+	}
+
+	/// The path of the file shown in this window, or `""` when none is attached.
+	public string representedFile {
+		get {
+			IDocument? doc = self.shownDocument;
+			return doc != null && !doc.pathText.isEmpty ? doc.pathText : self.manualFile;
+		}
+	}
+
+	/// Whether this window's document has unsaved edits.
+	public bool isEdited {
+		get {
+			IDocument? doc = self.shownDocument;
+			return doc != null ? doc.hasUnsavedEdits : self.manualEdited;
+		}
+	}
+
+	/// Whether the document shown in this window has unsaved edits.
+	public bool isDocumentEdited { get => self.isEdited; }
+
+	/// Asks the window to close, running `beforeClose` or the attached document's unsaved-changes question first. Returns whether the window
+	/// closed immediately.
+	public bool requestClose(UISession? session = null) {
+		UISession? target = session || self.session;
+		@ui Function<Question?()>? guard = self.beforeCloseHandler;
+		Question? question = guard != null ? guard() : null;
+		IDocument? doc = self.shownDocument;
+		if (question == null && doc != null) {
+			if (doc.isCurrentlySaving && doc.savesAutomatically) {
+				doc.whenSaved((error) => {
+					if (error.isEmpty) {
+						if (target != null) {
+							target.backend.closeWindow();
+						} else {
+							@weak(self)?.close();
+						}
+					} else {
+						Question? failedQuestion = documentCloseQuestion(doc, () => {
+							if (target != null) {
+								target.backend.closeWindow();
+							} else {
+								@weak(self)?.close();
+							}
+						});
+						if (failedQuestion != null && target != null) {
+							target.ask(failedQuestion);
+						}
+					}
+				});
+				return false;
+			}
+			question = documentCloseQuestion(doc, () => {
+				if (target != null) {
+					target.backend.closeWindow();
+				} else {
+					@weak(self)?.close();
+				}
+			});
+		}
+		if (question != null) {
+			if (target != null) {
+				target.ask(question);
+			}
+			return false;
+		}
+		if (target != null) {
+			target.backend.closeWindow();
+		} else {
+			self.close();
+		}
+		return true;
+	}
+
 	/// Makes the window's nodes. After an error none of them is there. An app gives its windows to `UI.run` instead.
 	public Handle<View> mount(ControlHost host) {
 		if (self.mounted != null) {
@@ -89,27 +323,30 @@ public class Window {
 		}
 		Vector<View> parts = [];
 		if (!self.tools.isEmpty) {
-			parts.push(View(ControlKind.Toolbar, self.tools).with((live, node) => {
-				live.tree.setHorizontal(node, true);
-				live.tree.setAlign(node, LayoutAlign.Center);
-				live.tree.setMaterial(node, MaterialKind.Toolbar);
-				leaveGap(live, node, null);
-				leaveRoom(live, node, null);
-			}));
+			parts.push(buildToolbar(self.tools, self.toolbarCustomId));
 		}
 		View? content = self.content;
 		if (content != null) {
 			parts.push(content.grow());
 		}
 		TitleBar bar = self.titleBar;
+		IDocument? doc = self.shownDocument;
+		Commands? commands = host.commands;
+		if (doc != null && commands != null) {
+			doc.attachCommands(commands);
+		}
 		View root = View(ControlKind.Window, parts).with((live, node) => {
 			setTitleBar(live.tree, node, bar);
 			live.tree.setAlign(node, LayoutAlign.Stretch);
-		}).bind<string>(self.titled, (live, node, now) => {
+		}).bind<string>(() => {
+			string title = self.titled();
+			return doc != null && !doc.savesAutomatically && doc.hasUnsavedEdits && !title.endsWith("*") ? f"{title} *" : title;
+		}, (live, node, now) => {
 			live.tree.setTitle(node, now);
 		});
 		Handle<View> made = root.mount(host, Handle());
 		self.mounted = root;
+		self.mountedHost = host;
 		if (self.newest != null) {
 			// The host keeps the window for this, since an app can let go of it as soon as its nodes are there.
 			host.renew = () => {
@@ -145,6 +382,7 @@ public class Window {
 	/// Takes the window's nodes away and ends their bindings.
 	public void unmount(ControlHost host) {
 		host.renew = null;
+		self.mountedHost = null;
 		self.mounted?.unmount(host);
 		self.mounted = null;
 	}

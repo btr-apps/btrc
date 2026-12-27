@@ -250,7 +250,7 @@ NSView? makeNativeControlView(ControlKind kind, NSView? windowRoot) {
 				NSScrollView_setHasHorizontalScroller(sv, false);
 			}
 			return sv;
-		case ControlKind.Grid, ControlKind.Form, ControlKind.Section, ControlKind.Row:
+		case ControlKind.Grid, ControlKind.Form, ControlKind.Section, ControlKind.Row, ControlKind.Pages, ControlKind.Places, ControlKind.Notice:
 			return makeFlippedView("BtrcUiFlippedView");
 		case ControlKind.Surface, ControlKind.Toolbar, ControlKind.Popover, ControlKind.Dialog:
 			if (hasAppKitGlass()) {
@@ -270,9 +270,11 @@ NSView? makeNativeControlView(ControlKind kind, NSView? windowRoot) {
 			return triangle;
 		case ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField:
 			return makeAppKitField(kind);
+		case ControlKind.NumberField, ControlKind.DateField, ControlKind.ColorField:
+			return makeAppKitField(ControlKind.TextField);
 		case ControlKind.TextArea:
 			return makeAppKitArea();
-		case ControlKind.Slider:
+		case ControlKind.Slider, ControlKind.RangeSlider:
 			return NSSlider_sliderWithValue_minValue_maxValue_target_action(0.0, 0.0, 1.0, null, null);
 		case ControlKind.Switch:
 			return NSSwitch_new();
@@ -384,7 +386,7 @@ void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind
 	if ((dirtyMask & PROP_BIT_CHECKED) != 0 && kind == ControlKind.Switch) {
 		NSSwitch_setState(v, tree.isChecked(handle) ? APPKIT_CONTROL_STATE_ON : APPKIT_CONTROL_STATE_OFF);
 	}
-	if ((dirtyMask & PROP_BIT_CHECKED) != 0 && kind == ControlKind.Disclosure) {
+	if ((dirtyMask & PROP_BIT_CHECKED) != 0 && (kind == ControlKind.Disclosure || kind == ControlKind.Button)) {
 		NSButton_setState(v, tree.isChecked(handle) ? APPKIT_CONTROL_STATE_ON : APPKIT_CONTROL_STATE_OFF);
 	}
 	if ((dirtyMask & PROP_BIT_TEXT) != 0 && kind == ControlKind.Label) {

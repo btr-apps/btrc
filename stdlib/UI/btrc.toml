@@ -76,10 +76,10 @@ modules = [
 [[platform.modules]]
 os = ["ios", "ipados"]
 modules = [
-	"Backends/UIKitBackend.btrc", "Backends/UIKitCapture.btrc", "Backends/UIKitColors.btrc", "Backends/UIKitControls.btrc",
+	"Backends/UIKitBackend.btrc", "Backends/UIKitCapture.btrc", "Backends/UIKitColors.btrc", "Backends/UIKitControls.btrc", "Backends/UIKitDialogs.btrc",
 	"Backends/UIKitDrawing.btrc", "Backends/UIKitFields.btrc", "Backends/UIKitFocus.btrc", "Backends/UIKitFonts.btrc", "Backends/UIKitForm.btrc", "Backends/UIKitFrames.btrc",
 	"Backends/UIKitInput.btrc", "Backends/UIKitItems.btrc", "Backends/UIKitKeys.btrc", "Backends/UIKitMenus.btrc",
-	"Backends/UIKitPeers.btrc", "Backends/UIKitQuestion.btrc", "Backends/UIKitSheets.btrc", "Backends/UIKitSliders.btrc", "Backends/UIKitText.btrc",
+	"Backends/UIKitPeers.btrc", "Backends/UIKitQuestion.btrc", "Backends/UIKitSheets.btrc", "Backends/UIKitSliders.btrc", "Backends/UIKitText.btrc", "Backends/UIKitTitleBar.btrc",
 	"Backends/UIKitWake.btrc", "Backends/UIKitWindow.btrc", "Services/UIKitMenuBar.btrc", "Services/UIKitServices.btrc",
 ]
 

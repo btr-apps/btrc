@@ -1,0 +1,80 @@
+//! Tests for CommandRole, HapticKind feels, multi-shortcuts, offered commands, ellipsis rules, and multi-file Content.
+
+import Library.Commands.{Command, CommandRoles, Commands, Content};
+import Library.Core.Data.JSON;
+import Library.Core.Reactive.Background;
+import Library.System.PickedFile;
+import Library.Testing.{Expect, Test};
+
+@test void commandRolesShortcutsOfferedFeelsAndEllipsis() {
+	Commands apple = Commands();
+	apple.isApple = true;
+	Vector<HapticKind> felt = [];
+	apple.onFeel = (kind) => {
+		felt.push(kind);
+	};
+
+	Command settings = apple.action("app.settings", "Settings", () => {}, role = CommandRole.Settings, offered = true);
+	Command quit = apple.action("app.quit", "Quit", () => {}, role = CommandRole.Quit);
+	Command about = apple.action("app.about", "About", () => {}, role = CommandRole.About);
+	Command open = apple.action("file.open", "Open", () => {}, role = CommandRole.Open, offered = true);
+	Command save = apple.action("file.save", "Save", () => {}, role = CommandRole.Save, icon = "Save", feels = HapticKind.Success);
+	Command full = apple.action("view.full", "Full Screen", () => {}, role = CommandRole.FullScreen);
+	Command help = apple.action("app.help", "Help", () => {}, role = CommandRole.Help);
+	Command play = apple.action("song.play", "Play", () => {}, icon = "Play", shortcuts = ["Space", "K"], feels = HapticKind.Light);
+	Command wipe = Command("song.wipe", "Delete All", destructive = true, needsConfirmation = true, role = CommandRole.Delete);
+	apple.register(wipe, (_args) => JSONValue.Null, () => false);
+
+	Expect.equal(apple.menuOf(settings), "App");
+	Expect.equal(apple.menuOf(quit), "App");
+	Expect.equal(apple.menuOf(about), "App");
+	Expect.equal(apple.menuOf(open), "File");
+	Expect.equal(apple.menuOf(save), "File");
+	Expect.equal(apple.menuOf(full), "View");
+	Expect.equal(apple.menuOf(help), "Help");
+	Expect.isTrue(settings.ofApp && quit.ofApp && about.ofApp && help.ofApp);
+	Expect.equal(apple.keysOf(settings), "Primary+,");
+	Expect.equal(apple.keysOf(full), "Ctrl+Cmd+F");
+	Expect.equal(apple.keysOf(help), "Primary+?");
+	Expect.equal(play.shortcut, "Space");
+	Expect.equal(play.shortcuts.length, 2);
+	Expect.equal(play.icon, "Play");
+	Expect.equal(apple.offered().length, 2);
+	Expect.equal(apple.menuLabelOf(settings), "Settings…");
+	Expect.equal(apple.menuLabelOf(open), "Open…");
+	Expect.equal(apple.menuLabelOf(wipe), "Delete All…");
+	Expect.equal(apple.menuLabelOf(save), "Save");
+
+	// Haptic feels fires on press, and HapticKind.Error fires when disabled.
+	Expect.isTrue(apple.press(save.name));
+	Expect.isTrue(apple.press(play.name));
+	Expect.isFalse(apple.press(wipe.name));
+	Expect.equal(felt.length, 3);
+	Expect.isTrue(felt[0] == HapticKind.Success && felt[1] == HapticKind.Light && felt[2] == HapticKind.Error);
+
+	// Non-Apple platform placements and shortcuts.
+	Commands desktop = Commands();
+	desktop.isApple = false;
+	Expect.equal(desktop.menuOf(settings), "Edit");
+	Expect.equal(desktop.menuOf(quit), "File");
+	Expect.equal(desktop.menuOf(about), "Help");
+	Expect.equal(desktop.keysOf(full), "F11");
+	Expect.equal(desktop.keysOf(help), "F1");
+	Expect.equal(roleShortcuts(CommandRole.ZoomIn, false).length, 2);
+}
+
+@test void multiFileContentTracksExistingAndPromisedFiles() {
+	Run done = Run();
+	done.end("");
+	Content batch = Content.ofFile("a.png", (_f) => done).withFile("b.jpg", (_f) => done).withText(() => "two photos");
+	Expect.equal(batch.count, 2);
+	Expect.equal(batch.madeNames.length, 2);
+	ContentOffer offer = ContentOffer.of(batch);
+	Expect.equal(offer.fileCount, 2);
+	Expect.isTrue(offer.endings.contains("png") && offer.endings.contains("jpg") && offer.hasText);
+	Commands cmds = Commands();
+	Command multi = cmds.receive("photos.add", "Add Photos", [ContentType.files(["png", "jpg"])], (_r) => {});
+	Command single = cmds.receive("photo.one", "Open One", [ContentType.files(["png", "jpg"], several = false)], (_r) => {});
+	Expect.isTrue(cmds.takes(multi.name, offer));
+	Expect.isFalse(cmds.takes(single.name, offer));
+}

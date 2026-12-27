@@ -3,12 +3,14 @@
 import Library.Core.Collections.Handle;
 import Library.Geometry.{Point, Rect};
 import Library.UI.ControlCatalog;
-import Library.UI.Tree.{ControlHost, FocusScopes, NodeStorage, ViewTree};
+import Library.UI.Input.{HeldKeys, Keymap};
+import Library.UI.Tree.{ControlHost, FocusScopes, NodeStorage, Session, ViewTree};
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
 
 /// How far a node that is brought into view stays from the edge, if there is room for that.
 const f64 REVEAL_GAP = 12.0;
+const f64 KEY_SCROLL_STEP = 40.0;
 
 /// Has the layout leave room for the bars of the scroll view `node`, whose content is its only child.
 void leaveBars(ViewTree tree, Handle<View> node) {
@@ -138,4 +140,37 @@ bool scrollIntoView(ControlHost host, Handle<View> node) {
 		viewport = viewportAround(host, viewport);
 	}
 	return hasMoved;
+}
+
+/// Scrolls the focused viewport of `session` with arrow keys, PageUp/PageDown, Home, or End.
+bool scrollFocusedByKey(UISession session, KeyChord pressed) {
+	ControlHost host = session.host;
+	Handle<View> node = host.focusedHandle;
+	Rect? shown = host.tree.isValid(node) ? host.layout.shownOf(host.tree, node) : null;
+	if (shown == null || host.tree.kindOf(node) != ControlKind.Viewport || pressed.held(session.isAppleShortcuts) != HeldKeys()) {
+		return false;
+	}
+	bool isSideways = host.tree.viewportModeOf(node) == ViewportMode.ScrollX;
+	f64 page = Math.max(KEY_SCROLL_STEP, (isSideways ? shown.width : shown.height) - KEY_SCROLL_STEP);
+	f64 all = isSideways ? host.tree.viewportContentWidthOf(node) : host.tree.viewportContentHeightOf(node);
+	switch (pressed.move) {
+		case MoveKey.Up:
+			return session.scrollFrom(node, 0.0, -KEY_SCROLL_STEP);
+		case MoveKey.Down:
+			return session.scrollFrom(node, 0.0, KEY_SCROLL_STEP);
+		case MoveKey.Left:
+			return session.scrollFrom(node, -KEY_SCROLL_STEP, 0.0);
+		case MoveKey.Right:
+			return session.scrollFrom(node, KEY_SCROLL_STEP, 0.0);
+		case MoveKey.PageUp:
+			return session.scrollFrom(node, isSideways ? -page : 0.0, isSideways ? 0.0 : -page);
+		case MoveKey.PageDown:
+			return session.scrollFrom(node, isSideways ? page : 0.0, isSideways ? 0.0 : page);
+		case MoveKey.Home:
+			return session.scrollFrom(node, isSideways ? -all : 0.0, isSideways ? 0.0 : -all);
+		case MoveKey.End:
+			return session.scrollFrom(node, isSideways ? all : 0.0, isSideways ? 0.0 : all);
+		case MoveKey.None:
+			return false;
+	}
 }

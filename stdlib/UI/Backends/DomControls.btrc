@@ -118,7 +118,13 @@ Element makeControl(ControlKind kind) {
 			return makeInput("password", "n");
 		case ControlKind.TextArea:
 			return makeBox("textarea", "n");
-		case ControlKind.Slider:
+		case ControlKind.NumberField:
+			return makeInput("number", "n");
+		case ControlKind.DateField:
+			return makeInput("date", "n");
+		case ControlKind.ColorField:
+			return makeInput("color", "n");
+		case ControlKind.Slider, ControlKind.RangeSlider:
 			Element slider = makeInput("range", "n");
 			HTMLInputElement_setStep(slider, "any");
 			return slider;
@@ -146,6 +152,14 @@ Element makeControl(ControlKind kind) {
 			return canvas;
 		case ControlKind.WebView:
 			return makeBox("iframe", "n");
+		case ControlKind.Pages:
+			return makeBox("div", "n", "region");
+		case ControlKind.Places:
+			return makeBox("nav", "n");
+		case ControlKind.Notice:
+			Element notice = makeBox("div", "n", "status");
+			Element_setAttribute(notice, "aria-live", "polite");
+			return notice;
 	}
 }
 

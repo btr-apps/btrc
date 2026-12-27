@@ -76,6 +76,36 @@ struct MenuSection {
 	return at < 0 ? (row, "") : (row.slice(0, at), row.sliceFrom(at + 1));
 }
 
+/// Picks a unique ASCII mnemonic letter from `label` not yet in `used`, preferring word-initial letters first.
+string pickMnemonic(string label, Set<string> used) {
+	// Pass 1: word-initial ASCII letters.
+	bool atWordStart = true;
+	for (i64 i = 0; i < label.length; i += 1) {
+		u8 b = label.byteAt(i);
+		bool isAlpha = b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z';
+		if (isAlpha && atWordStart) {
+			string ch = label.slice(i, i + 1).toLowerASCII();
+			if (!used.has(ch)) {
+				used.add(ch);
+				return ch.toUpperASCII();
+			}
+		}
+		atWordStart = b == ' ' || b == '-' || b == '/' || b == '_';
+	}
+	// Pass 2: any remaining ASCII letter.
+	for (i64 i = 0; i < label.length; i += 1) {
+		u8 b = label.byteAt(i);
+		if (b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z') {
+			string ch = label.slice(i, i + 1).toLowerASCII();
+			if (!used.has(ch)) {
+				used.add(ch);
+				return ch.toUpperASCII();
+			}
+		}
+	}
+	return "";
+}
+
 /// The rows of a menu with these commands in it, in their order. A menu of only one choice has its options as rows.
 Vector<MenuRow> rowsOf(Commands commands, Vector<Command> shown) {
 	if (shown.length == 1 && !shown[0].options.isEmpty) {
@@ -84,16 +114,17 @@ Vector<MenuRow> rowsOf(Commands commands, Vector<Command> shown) {
 	Vector<MenuRow> rows = [];
 	string section = "";
 	for command in shown {
-		if (!rows.isEmpty && command.section != section) {
+		string sec = commands.sectionOf(command);
+		if (!rows.isEmpty && sec != section) {
 			rows.push(MenuRow(null));
 		}
-		section = command.section;
+		section = sec;
 		rows.push(MenuRow.of(commands, command));
 	}
 	return rows;
 }
 
-/// The rows of the menu `path`, from those of `shown` whose `menu` names it or a menu in it. The menu bar has the empty path.
+/// The rows of the menu `path`, from those of `shown` whose effective `menu` names it or a menu in it. The menu bar has the empty path.
 ///
 /// The commands of a section stand together, and the sections in the order of their first commands. A menu in this menu is in
 /// the section of the command before it.
@@ -104,24 +135,26 @@ Vector<MenuRow> rowsAt(Commands commands, string path, Vector<Command> shown) {
 	Vector<string> menus = [];
 	i64 last = 0;
 	for command in shown {
-		bool isHere = command.menu == path;
-		if (command.menu.isEmpty || !isHere && !command.menu.startsWith(start)) {
+		string menuPath = commands.menuOf(command);
+		string sec = commands.sectionOf(command);
+		bool isHere = menuPath == path;
+		if (menuPath.isEmpty || !isHere && !menuPath.startsWith(start)) {
 			continue;
 		}
 		if (isHere || sections.isEmpty) {
 			last = 0;
-			while (last < sections.length && sections[last].name != command.section) {
+			while (last < sections.length && sections[last].name != sec) {
 				last += 1;
 			}
 			if (last == sections.length) {
-				sections.push(MenuSection(command.section));
+				sections.push(MenuSection(sec));
 			}
 		}
 		if (isHere) {
 			sections[last].rows.push(MenuRow.of(commands, command));
 			continue;
 		}
-		string title = command.menu.split("/")[depth];
+		string title = menuPath.split("/")[depth];
 		if (!menus.contains(title)) {
 			menus.push(title);
 			sections[last].rows.push(MenuRow(null, title, rowsAt(commands, start + title, shown)));
@@ -140,18 +173,18 @@ Vector<MenuRow> rowsAt(Commands commands, string path, Vector<Command> shown) {
 }
 
 /// Whether `command` is one of those that `CopyPaste` adds.
-bool isClipboardRow(Command command) {
-	return command.section == CLIPBOARD_SECTION && command.menu == EDIT_MENU;
+bool isClipboardRow(Commands commands, Command command) {
+	return commands.sectionOf(command) == CLIPBOARD_SECTION && commands.menuOf(command) == EDIT_MENU;
 }
 
 /// All commands of a menu bar: those of the app, with Undo, Redo, Cut, Copy, Paste and Select All first in the menu "Edit". Without such a menu
 /// there is one after "File".
 Vector<Command> commandsOfBar(Commands commands) {
-	Vector<Command> all = commands.all().filter((each) => !isClipboardRow(each));
-	Vector<Command> clipboard = commands.all().filter((each) => isClipboardRow(each));
+	Vector<Command> all = commands.all().filter((each) => !isClipboardRow(commands, each));
+	Vector<Command> clipboard = commands.all().filter((each) => isClipboardRow(commands, each));
 	i64 place = 0;
 	for (i64 i = all.length - 1; i >= 0; i -= 1) {
-		string menu = all[i].menu.split("/")[0];
+		string menu = commands.menuOf(all[i]).split("/")[0];
 		place = menu == EDIT_MENU ? i : place == 0 && menu == "File" ? i + 1 : place;
 	}
 	for (i64 i = clipboard.length - 1; i >= 0; i -= 1) {
@@ -182,6 +215,8 @@ public class Menu {
 	private const Commands commands;
 	private const @ui Function<Vector<Command>()>? refresh;
 	private Vector<KeptMenu> submenus = [];
+	/// Assigned Alt mnemonic letter per entry name or submenu title within this menu.
+	private Map<string, string> mnemonics = Map<string, string>();
 	/// How many times the rows were set.
 	private i64 changes = 0;
 	/// Whether it's the menu bar of a window or in it. Then it has Undo and Redo, and runs only commands of the app while the window has a
@@ -277,11 +312,18 @@ public class Menu {
 		i64 change = self.changes;
 		Vector<MenuEntry> entries = [];
 		Vector<KeptMenu> subs = [];
+		Set<string> usedLetters = Set<string>();
+		Map<string, string> letters = Map<string, string>();
 		for row in rows {
 			Command? command = row.command;
 			if (command != null) {
 				bool isOption = !row.option.isEmpty;
-				entries.push(MenuEntry(row.name, isOption ? row.option : self.commands.menuLabelOf(command), isOption ? "" : self.commands.keysOf(command), isDestructive = command.destructive));
+				string label = isOption ? row.option : self.commands.menuLabelOf(command);
+				string letter = pickMnemonic(label, usedLetters);
+				if (!letter.isEmpty) {
+					letters[row.name] = letter;
+				}
+				entries.push(MenuEntry(row.name, label, isOption ? "" : self.commands.keysOf(command), isDestructive = command.destructive, letter = letter));
 			} else if (row.title.isEmpty) {
 				entries.push(MenuEntry());
 			} else {
@@ -291,7 +333,11 @@ public class Menu {
 				KeptMenu kept = KeptMenu(sub);
 				subs.push(kept);
 				kept.menu.setRows(row.rows);
-				entries.push(MenuEntry(label = row.title, submenu = subPeer));
+				string letter = pickMnemonic(row.title, usedLetters);
+				if (!letter.isEmpty) {
+					letters[row.title] = letter;
+				}
+				entries.push(MenuEntry(label = row.title, submenu = subPeer, letter = letter));
 			}
 		}
 		// Making them can run a destructor that closes this menu or gives it other rows. Those are newer than these.
@@ -300,10 +346,26 @@ public class Menu {
 		}
 		Vector<KeptMenu> oldSubs = self.submenus;
 		self.submenus = subs;
+		self.mnemonics = letters;
 		self.peer.show(entries);
 		for old in oldSubs {
 			old.menu.close();
 		}
+	}
+
+	/// The auto-assigned Alt mnemonic letter for command or submenu `name` in this menu or its submenus, or empty.
+	public string mnemonicOf(string name) {
+		string? direct = self.mnemonics[name];
+		if (direct != null) {
+			return direct;
+		}
+		for kept in self.submenus {
+			string found = kept.menu.mnemonicOf(name);
+			if (!found.isEmpty) {
+				return found;
+			}
+		}
+		return "";
 	}
 
 	/// Opens the menu as far as the program can see, and clicks the row of the command called `name`, here or in a menu in this
@@ -382,6 +444,13 @@ public class MenuBar {
 	public void install() {
 		self.ensureOpen();
 		self.root.peer.installAsMenuBar();
+	}
+
+	/// The auto-assigned Alt mnemonic letter for command or top-level menu `name` in this menu bar, or empty.
+	public string mnemonicOf(string name) {
+		self.ensureOpen();
+		self.update();
+		return self.root.mnemonicOf(name);
 	}
 
 	/// Clicks the row of the command called `name`, or of "undo" and "redo". False if no menu has it, if the command can't run now, or

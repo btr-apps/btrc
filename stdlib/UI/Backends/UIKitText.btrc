@@ -186,7 +186,11 @@ class UIKitTextMeasurer implements ITextMeasurer {
 			self.looks[label] = LabelLook(tree.mostLinesOf(label), tree.backgroundOf(label) != null || tree.borderColorOf(label) != null);
 		}
 		if ((dirty & TEXT_BITS) != 0) {
-			self.texts.remove(label);
+			if (self.texts[label] != null) {
+				self.texts[label] = SetText(tree.textOf(label), self.fonts.of(tree.fontOf(label)));
+			} else {
+				self.texts.remove(label);
+			}
 		}
 	}
 

@@ -1,0 +1,219 @@
+//! Loaded: prefab views for empty states (`UI.nothing`) and `Background<T>` loading, skeleton placeholders, errors, and offline notices (`UI.loaded`).
+
+import Library.Commands.Command;
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.{Background, State};
+import Library.UI.ControlCatalog;
+import Library.UI.IconCatalog;
+import Library.UI.Layout.LayoutAlign;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.{ControlHost, TextParts};
+import Library.UI.View.{UI, View};
+
+const i64 DEFAULT_GRACE_MILLIS = 250;
+const i64 NANOS_PER_MILLI = 1000000;
+
+/// What `UI.loaded` is showing now.
+public enum LoadedPhase : u8 {
+	/// Loading just began; nothing is shown yet so fast work does not flash placeholders.
+	Grace = 0,
+	/// Loading has exceeded the grace delay; skeleton placeholder rows of the expected height are shown.
+	Waiting = 1,
+	/// Loading completed and the result is empty.
+	Empty = 2,
+	/// Content is ready and shown.
+	Ready = 3,
+	/// Loading failed with no cached content to display.
+	Failed = 4,
+	/// The device is offline while previously loaded content is still shown beneath an offline notice bar.
+	Offline = 5,
+}
+
+/// Builds a centered empty-state placeholder with a title, optional subtitle, optional icon, and optional action button.
+View nothingView(string title, string subtitle = "", Command? action = null, IconKind icon = IconKind.None) {
+	Vector<View> parts = [];
+	if (icon != IconKind.None) {
+		parts.push(View(ControlKind.Label).icon(icon).align(LayoutAlign.Center));
+	}
+	parts.push(UI.label(title).font(Font.Headline).heading().textAlign(TextAlign.Center).align(LayoutAlign.Center));
+	if (!subtitle.isEmpty) {
+		parts.push(UI.label(subtitle).font(Font.Body).color(Ink.TextSecondary).textAlign(TextAlign.Center).align(LayoutAlign.Center));
+	}
+	if (action != null) {
+		parts.push(UI.button(action).align(LayoutAlign.Center));
+	}
+	return UI.column(parts, align = LayoutAlign.Center).pad(24.0).describe(title).id("loaded.empty");
+}
+
+/// Builds a placeholder skeleton list of `rows` rows, each `rowHeight` points high.
+View skeletonRowsView(i64 rows, f64 rowHeight) {
+	i64 count = Math.max(1, rows);
+	f64 height = Math.max(12.0, rowHeight);
+	f64 barHeight = Math.max(8.0, Math.min(14.0, height * 0.36));
+	Vector<View> items = [];
+	for (i64 i = 0; i < count; i += 1) {
+		f64 titleWidth = i % 3 == 0 ? 180.0 : i % 3 == 1 ? 140.0 : 210.0;
+		View bar = View(ControlKind.Surface).size(titleWidth, barHeight).background(Ink.Elevated).corner(Corner.Small);
+		View row = UI.row([bar], align = LayoutAlign.Center).height(height).pad(8.0).id(f"loaded.skeleton.{i}");
+		items.push(row);
+	}
+	return UI.column(items, gap = 4.0).describe("Loading").id("loaded.waiting");
+}
+
+/// Tracks the loading lifecycle of a `Background<T>` across grace period, skeleton placeholders, empty state, content, errors, and offline banners.
+class LoadedController<T> {
+	const Background<T> background;
+	const @ui Function<View(T)> buildContent;
+	const @ui Function<bool(T)>? isEmpty;
+	const @ui Function<bool()> isOffline;
+	const i64 graceNanos;
+	const State<LoadedPhase> phase = State(LoadedPhase.Ready);
+	const State<string> errorText = State("");
+	private bool hasLoaded = false;
+	private bool wasRunning = false;
+	private i64 startedAt = -1;
+	private i64 mountedRevision = 0;
+	private View? mountedContent = null;
+	Handle<View> contentSlot = Handle();
+
+	LoadedController(Background<T> background, @ui Function<View(T)> buildContent, @ui Function<bool(T)>? isEmpty, @ui Function<bool()> isOffline, i64 graceMillis) {
+		self.background = background;
+		self.buildContent = buildContent;
+		self.isEmpty = isEmpty;
+		self.isOffline = isOffline;
+		self.graceNanos = Math.max(0, graceMillis) * NANOS_PER_MILLI;
+	}
+
+	/// Reconciles the current `LoadedPhase` from `background`, `isOffline`, and the grace timer.
+	void update(ControlHost host) {
+		bool running = self.background.isRunning;
+		string err = self.background.error;
+		bool offline = self.isOffline();
+		T current = self.background.value;
+
+		if (running) {
+			if (!self.wasRunning) {
+				self.wasRunning = true;
+				self.startedAt = host.clock.nowNanos;
+			}
+			if (!self.hasLoaded) {
+				if (self.graceNanos <= 0 || self.phase.peek() == LoadedPhase.Waiting) {
+					self.phase.value = LoadedPhase.Waiting;
+					return;
+				}
+				if (self.startedAt < 0) {
+					self.startedAt = host.clock.nowNanos;
+				}
+				if (host.clock.nowNanos - self.startedAt >= self.graceNanos) {
+					self.phase.value = LoadedPhase.Waiting;
+					return;
+				}
+				// Subscribe to frame clock only while still inside the grace window so the window rests once Waiting begins.
+				i64 _tick = host.clock.time.value;
+				self.phase.value = LoadedPhase.Grace;
+				return;
+			}
+			self.phase.value = offline ? LoadedPhase.Offline : LoadedPhase.Ready;
+			return;
+		}
+
+		bool justFinished = self.wasRunning;
+		self.wasRunning = false;
+		self.startedAt = -1;
+
+		if (!err.isEmpty) {
+			self.errorText.value = err;
+			if (offline && self.hasLoaded) {
+				self.phase.value = LoadedPhase.Offline;
+				return;
+			}
+			self.phase.value = LoadedPhase.Failed;
+			return;
+		}
+
+		self.errorText.value = "";
+		@ui Function<bool(T)>? checkEmpty = self.isEmpty;
+		if (checkEmpty != null && checkEmpty(current)) {
+			self.phase.value = LoadedPhase.Empty;
+			return;
+		}
+		self.hasLoaded = true;
+		if (justFinished || self.mountedContent == null) {
+			self.mountContent(host, current);
+		}
+		self.phase.value = offline ? LoadedPhase.Offline : LoadedPhase.Ready;
+	}
+
+	private void mountContent(ControlHost host, T current) {
+		if (!host.tree.isValid(self.contentSlot)) {
+			return;
+		}
+		View? old = self.mountedContent;
+		if (old != null) {
+			old.unmount(host);
+			self.mountedContent = null;
+		}
+		View made = self.buildContent(current).grow();
+		made.mount(host, self.contentSlot);
+		self.mountedContent = made;
+		self.mountedRevision += 1;
+	}
+}
+
+/// Builds the full `UI.loaded` prefab for `background`.
+View loadedView<T>(
+	Background<T> background,
+	@ui Function<View(T)> content,
+	View? empty = null,
+	@ui Function<bool(T)>? isEmpty = null,
+	@ui Function<void()>? retry = null,
+	@ui Function<bool()> isOffline = () => false,
+	f64 rowHeight = 44.0,
+	i64 placeholderRows = 6,
+	i64 graceMillis = DEFAULT_GRACE_MILLIS,
+) {
+	LoadedController<T> controller = LoadedController<T>(background, content, isEmpty, isOffline, graceMillis);
+
+	View retryButton = View(ControlKind.Button).with((host, node) => {
+		host.tree.setTitle(node, "Try Again");
+		host.onClick(node, (_clicked) => {
+			if (retry != null) {
+				retry();
+			}
+		});
+	}).visible(retry != null).id("loaded.retry");
+
+	View offlineRetry = View(ControlKind.Button).with((host, node) => {
+		host.tree.setTitle(node, "Try Again");
+		host.onClick(node, (_clicked) => {
+			if (retry != null) {
+				retry();
+			}
+		});
+	}).visible(retry != null).id("loaded.offline.retry");
+
+	View offlineBanner = UI.row([
+		UI.label("You're offline. Showing previously loaded content.").color(Ink.TextSecondary).grow(),
+		offlineRetry,
+	], align = LayoutAlign.Center).pad(8.0).background(Ink.Elevated).describe("Offline notice").id("loaded.offline").visible(controller.phase.value == LoadedPhase.Offline);
+
+	View waiting = skeletonRowsView(placeholderRows, rowHeight).visible(controller.phase.value == LoadedPhase.Waiting);
+
+	View emptyShown = (empty || nothingView("Nothing here")).visible(controller.phase.value == LoadedPhase.Empty);
+
+	View failed = UI.column([
+		UI.label("Something went wrong").font(Font.Headline).heading().textAlign(TextAlign.Center).align(LayoutAlign.Center),
+		UI.label(controller.errorText.value).color(Ink.TextSecondary).selectable().textAlign(TextAlign.Center).align(LayoutAlign.Center).id("loaded.error.text"),
+		retryButton.align(LayoutAlign.Center),
+	], align = LayoutAlign.Center).pad(24.0).describe("Error").id("loaded.failed").visible(controller.phase.value == LoadedPhase.Failed);
+
+	View contentBox = UI.column([]).grow().id("loaded.content").with((host, node) => {
+		controller.contentSlot = node;
+	}).visible(controller.phase.value == LoadedPhase.Ready || controller.phase.value == LoadedPhase.Offline);
+
+	return UI.column([offlineBanner, waiting, emptyShown, failed, contentBox]).grow().id("loaded").with((host, node) => {
+		host.bind(node, (live) => {
+			controller.update(live);
+		});
+	});
+}

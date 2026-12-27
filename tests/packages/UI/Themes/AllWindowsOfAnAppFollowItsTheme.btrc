@@ -23,19 +23,28 @@ class Quiet implements IUIApplication {
 	public Function<void(Quiet)>? person = null;
 	private const bool? packed;
 	public IUIServices services { get; private set; } = FallbackServices();
-	public Quiet(bool? packed) { self.packed = packed; }
+	public Quiet(bool? packed) {
+		self.packed = packed;
+	}
 	public bool isApple { get => false; }
 	public bool hasManyWindows { get => true; }
 	public bool? isPackedForManyWindows { get => self.packed; }
-	public bool keepsKeys(string shortcut) { return isOneOfKeys(shortcut, ["Ctrl+N", "Ctrl+Shift+N", "Ctrl+W"], false); }
+	public bool keepsKeys(string shortcut) {
+		return isOneOfKeys(shortcut, ["Ctrl+N", "Ctrl+Shift+N", "Ctrl+W"], false);
+	}
 	public void run(Function<void()> open, Function<void()>? _another, Function<void()> end) {
 		try {
 			open();
 			Function<void(Quiet)>? person = self.person;
-			if (person != null) { person(self); }
-		} finally { end(); }
+			if (person != null) {
+				person(self);
+			}
+		} finally {
+			end();
+		}
 	}
 	@noThrow public void askForWindow() {}
+	@noThrow public void quit() {}
 	public OpenedWindow openWindow(string _title, f64 width, f64 height) {
 		Told made = Told();
 		self.backends.push(made);
@@ -49,7 +58,9 @@ class Told implements IUIBackend {
 	public Told() {}
 	public UIBackendKind backendKind { get => UIBackendKind.Drawn; }
 	public ITextMeasurer texts { get => DrawnTextMeasurer(); }
-	public void attachSession(UISession? session) { self.session = session; }
+	public void attachSession(UISession? session) {
+		self.session = session;
+	}
 	@noThrow public void askForFrame() {}
 	public void showWindow() {}
 	public void closeWindow() {}
@@ -58,13 +69,17 @@ class Told implements IUIBackend {
 	public void attachChild(Handle<View> _parent, Handle<View> _child) {}
 	public void detachChild(Handle<View> _parent, Handle<View> _child) {}
 	public void setMenu(Handle<View> _handle, @ui Function<Vector<Command>(Point?)>? _shown, Commands _commands) {}
-	public void updateProps(ViewTree _tree, Handle<View> handle, u64 dirtyMask) { self.told[handle] = dirtyMask; }
+	public void updateProps(ViewTree _tree, Handle<View> handle, u64 dirtyMask) {
+		self.told[handle] = dirtyMask;
+	}
 	public void beginBatchArrange() {}
 	public void arrangeNode(Handle<View> _handle, f64 _x, f64 _y, f64 _width, f64 _height) {}
 	public void endBatchArrange() {}
 	public void shiftNode(Handle<View> _handle, f64 _x, f64 _y) {}
 	public void setThemeMode(ThemeMode _mode) {}
-	public Color colorOf(Ink ink) { return themeColor(ThemeMode.Dark, ink); }
+	public Color colorOf(Ink ink) {
+		return themeColor(ThemeMode.Dark, ink);
+	}
 	public FormLook formLook { get => desktopFormLook(); }
 	public ViewLook viewLook { get => ViewLook(); }
 	public Person person { get => Person(); }
@@ -89,7 +104,9 @@ Theme warm() {
 	system.person = (quiet) => {
 		UISession? first = quiet.backends[0].session;
 		UISession? second = quiet.backends[1].session;
-		if (first == null || second == null) { return; }
+		if (first == null || second == null) {
+			return;
+		}
 		Function<string()> corners = () => f"{first.host.look.view.mediumCorner} {second.host.look.view.mediumCorner}";
 		Console.print(f"at the start: {corners()}");
 		isWarm.value = false;
@@ -101,5 +118,7 @@ Theme warm() {
 	system.person = null;
 	try {
 		UI.run((_commands) => [UI.window("1", 300, 300)], theme = Theme().accent(Color.white, Color.white));
-	} catch (IError error) { Console.print(error.message()); }
+	} catch (IError error) {
+		Console.print(error.message());
+	}
 }

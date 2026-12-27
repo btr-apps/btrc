@@ -1,7 +1,19 @@
 //! Command: what a program can be asked to do, declared once for the menu, the command palette, the shortcut, the command
 //! line and MCP.
 
+import Library.Commands.CommandRoles;
 import Library.Core.Data.JSON;
+
+/// Standard role of a command, giving it platform menu placement and default shortcuts automatically.
+public enum CommandRole : u8 {
+	None = 0, New = 1, Open = 2, Save = 3, Close = 4, Print = 5, Settings = 6, Help = 7, Find = 8,
+	Delete = 9, Duplicate = 10, ZoomIn = 11, ZoomOut = 12, FullScreen = 13, Sidebar = 14, Quit = 15, About = 16,
+}
+
+/// Tactile feedback felt when a command runs or is refused. On a phone or trackpad the person's settings win.
+public enum HapticKind : u8 {
+	None = 0, Light = 1, Medium = 2, Heavy = 3, Select = 4, Success = 5, Warning = 6, Error = 7,
+}
 
 /// What kind of value a parameter takes.
 public enum ParameterKind : u8 {
@@ -139,21 +151,47 @@ public class Command {
 	/// Whether it belongs to the app and not to one of its windows, such as Settings or New Window. A dialog blocks its window, and all
 	/// commands with it but these: they can still be run from the menu bar and with their keys.
 	public const bool ofApp;
+	/// Standard role giving the command platform menu placement and default keys.
+	public const CommandRole role;
+	/// Canonical icon name (matching `IconKind` in `Library.UI`), or empty for no icon.
+	public const string icon;
+	/// All shortcuts bound to this command (`shortcut` is the primary one shown in menus).
+	public const Vector<string> shortcuts;
+	/// Whether the system should expose this command outside the window (Dock menu, jump list, launcher, Shortcuts).
+	public const bool offered;
+	/// Tactile feedback associated with running this command.
+	public const HapticKind feels;
 
-	public Command(string name, string label = "", string description = "", string shortcut = "", string menu = "", Vector<CommandParameter>? parameters = null, bool destructive = false, bool needsConfirmation = false, string section = "", bool ofApp = false) {
+	public Command(string name, string label = "", string description = "", string shortcut = "", string menu = "", Vector<CommandParameter>? parameters = null, bool destructive = false, bool needsConfirmation = false, string section = "", bool ofApp = false, CommandRole role = CommandRole.None, string icon = "", Vector<string>? shortcuts = null, bool offered = false, HapticKind feels = HapticKind.None) {
 		if (name.isEmpty || name.trim() != name || name.startsWith("-")) {
 			throw InvalidArgumentError(f"'{name}' can't be the name of a command");
+		}
+		Vector<string> allShortcuts = [];
+		if (!shortcut.isEmpty) {
+			allShortcuts.push(shortcut);
+		}
+		if (shortcuts != null) {
+			for each in shortcuts {
+				if (!each.isEmpty && !allShortcuts.contains(each)) {
+					allShortcuts.push(each);
+				}
+			}
 		}
 		self.name = name;
 		self.label = label.isEmpty ? name : label;
 		self.description = description;
-		self.shortcut = shortcut;
+		self.shortcut = allShortcuts.isEmpty ? "" : allShortcuts[0];
+		self.shortcuts = allShortcuts;
 		self.menu = menu;
 		self.section = section;
 		self.parameters = parameters || Vector<CommandParameter>();
 		self.destructive = destructive;
 		self.needsConfirmation = needsConfirmation;
-		self.ofApp = ofApp;
+		self.ofApp = ofApp || roleIsOfApp(role);
+		self.role = role;
+		self.icon = icon;
+		self.offered = offered;
+		self.feels = feels;
 		for (i64 i = 0; i < self.parameters.length; i += 1) {
 			if (self.parameters[i].name.isEmpty) {
 				throw InvalidArgumentError(f"a parameter of '{name}' has no name");

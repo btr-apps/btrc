@@ -13,7 +13,7 @@ import Library.UI.Painter.{DrawList, Instance, LookRow};
 import Library.UI.Symbols.SymbolSet;
 import Library.UI.Themes.{Appearance, DrawnTheme, Glyph, Look, Move, Paint, Part, TextSetter};
 import Library.UI.Themes.Motion.{LookRows, PlaceRows};
-import Library.UI.Tree.{CanvasParts, ControlHost, FieldParts, Siblings, TextParts, ViewTree};
+import Library.UI.Tree.{CanvasParts, ControlHost, FieldParts, FormParts, Siblings, TextParts, ViewTree};
 import Library.UI.View.View;
 
 /// How many outlines of their own a window can show at once.
@@ -493,7 +493,7 @@ class DrawnControls {
 				place = self.placeInGroup(host, node, size, part);
 			}
 			self.parts.showPlace(drawn.firstPart + at, place, piece, part, isField && at > 0 && at != frame ? null : room);
-			OwnLook partOwn = at == 0 && piece != Piece.TabMark ? own : OwnLook();
+			OwnLook partOwn = at == 0 && piece != Piece.TabMark ? own : (tree.kindOf(node) == ControlKind.ColorField && at == 1 ? OwnLook(ground = swatchColorOf(tree, node), isPlain = true) : OwnLook());
 			if (piece == Piece.ProgressFill && tree.kindOf(node) == ControlKind.LevelIndicator && tree.foregroundOf(node) == null) {
 				var (warnMark, critMark) = levelMarksOf(tree, node);
 				f64 share = shareOf(tree, node);
@@ -631,6 +631,13 @@ class DrawnControls {
 		Asked? first = drawn.pieceCount < 2 ? null : self.parts.asked[drawn.firstPart + 1];
 		if (solved == null || first == null) {
 			return -1;
+		}
+		if (isChoiceList(host.tree, node)) {
+			i64 count = host.tree.optionsOf(node).length;
+			if (count <= 0 || solved.height <= 0.0 || at.y < solved.y || at.y >= solved.y + solved.height) {
+				return -1;
+			}
+			return Math.clamp(i64(Math.floor((at.y - solved.y) / (solved.height / f64(count)))), 0, count - 1);
 		}
 		f64 reach = first.piece == Piece.Tab ? self.appearance.room(Piece.Tab, first.part).between / 2.0 : solved.width;
 		return nearestPart(self.parts, drawn.firstPart + 1, Math.min(host.tree.optionsOf(node).length, drawn.pieceCount - 1), at.x - solved.x, reach);

@@ -3,6 +3,7 @@
 
 import Library.Commands.{Command, Commands};
 import Library.Core.Bytes.ASCII;
+import Library.Core.Reactive.State;
 import Library.UI.Input.HeldKeys;
 
 const u8 MODIFIER_PRIMARY = 1;
@@ -314,41 +315,90 @@ class CommandShortcuts implements ICommandIndex {
 
 	@ui public void add(Command command) {
 		Commands? commands = self.commands;
-		KeyChord? chord = KeyChord.parse(commands != null ? commands.keysOf(command) : command.shortcut);
-		if (chord != null) {
-			self.bindings.push(KeyBinding(chord, command.name));
+		Vector<string> raw = commands != null ? commands.shortcutsOf(command) : command.shortcuts;
+		for each in raw {
+			KeyChord? chord = KeyChord.parse(each);
+			if (chord != null) {
+				self.bindings.push(KeyBinding(chord, command.name));
+			}
 		}
 	}
 }
 
 /// Action kind returned when resolving a keyboard chord against `Keymap`.
-public enum KeyDispatchOutcome : u8 { Unhandled = 0, Command = 1, Undo = 2, Redo = 3, FocusNext = 4, FocusPrev = 5, Cancel = 6, Activate = 7 }
+public enum KeyDispatchOutcome : u8 {
+	Unhandled = 0,
+	Command = 1,
+	Undo = 2,
+	Redo = 3,
+	FocusNext = 4,
+	FocusPrev = 5,
+	Cancel = 6,
+	Activate = 7,
+	FocusNextRegion = 8,
+	FocusPrevRegion = 9,
+	CloseWindow = 10,
+	QuitApp = 11,
+	MinimizeWindow = 12,
+	ToggleFullScreen = 13,
+	NavigateBack = 14,
+	NavigateForward = 15,
+	PrevTab = 16,
+	NextTab = 17,
+	Refresh = 18,
+	OpenSettings = 19,
+}
 
 /// Keyboard shortcut registry that runs commands and moves the focus.
 ///
-/// Who gets a key, first to last: Escape, Tab and Shift+Tab, the app's own bindings, undo and redo, and then the control
-/// with the focus, which Space and Return click. Command+period is Escape on a system of Apple's and Ctrl+Y redoes on Windows, unless the app
-/// binds them. So in an app that binds Space to play and pause, Space does that also when
-/// a button has the focus, and Return still clicks the button. In an app that binds neither, both click it. `UISession`
-/// keeps a character that is typed into a field from all of them.
+/// Who gets a key, first to last: Escape, Tab and Shift+Tab, Space on a button reached with Tab, the app's own bindings,
+/// F6 / Shift+F6 region cycling, undo and redo, and then the control with the focus, which Space and Return click.
+/// Command+period is Escape on a system of Apple's and Ctrl+Y redoes on Windows, unless the app binds them.
+/// `UISession` keeps a character that is typed into a field from all of them.
 public class Keymap {
 	Vector<KeyBinding> bindings;
+	/// Commands whose default shortcuts were explicitly overridden or cleared by `rebind`.
+	private Set<string> overridden = Set<string>();
+	/// Reactive revision counter incremented whenever bindings change (followed by `UI.shortcuts`).
+	private const State<i64> changes = State(0);
 	private CommandShortcuts shortcuts = CommandShortcuts();
 	KeyChord undoChord;
 	KeyChord redoChord;
 	/// Ctrl+Y, which redoes on Windows as well.
 	private KeyChord otherRedoChord;
-	bool isWindows = false;
+	public bool isWindows = false;
 	KeyChord tabChord;
 	KeyChord shiftTabChord;
+	KeyChord f6Chord;
+	KeyChord shiftF6Chord;
 	KeyChord escChord;
 	/// Command+period, which does on a Mac and an iPad what Escape does.
 	private KeyChord periodChord;
 	KeyChord spaceChord;
 	KeyChord returnChord;
 	KeyChord enterChord;
+	/// Platform default window/app/tab/navigation chords (overridable by explicit app commands and roles).
+	private KeyChord closeChord;
+	private KeyChord altF4Chord;
+	private KeyChord quitChord;
+	private KeyChord minimizeChord;
+	private KeyChord settingsChord;
+	private KeyChord macFullScreenChord;
+	private KeyChord fullScreenChord;
+	private KeyChord macBackChord;
+	private KeyChord macForwardChord;
+	private KeyChord altBackChord;
+	private KeyChord altForwardChord;
+	private KeyChord macPrevTabChord;
+	private KeyChord macPrevTabBraceChord;
+	private KeyChord macNextTabChord;
+	private KeyChord macNextTabBraceChord;
+	private KeyChord ctrlPrevTabChord;
+	private KeyChord ctrlNextTabChord;
+	private KeyChord f5Chord;
+	private KeyChord ctrlRChord;
 
-	/// Creates a `Keymap` with standard `Primary+Z`, `Primary+Shift+Z`, `Tab`, `Shift+Tab`, `Escape`, `Space` and `Return` bindings.
+	/// Creates a `Keymap` with standard `Primary+Z`, `Primary+Shift+Z`, `Tab`, `Shift+Tab`, `F6`, `Shift+F6`, `Escape`, `Space`, `Return`, and platform window/tab/navigation defaults.
 	public Keymap() {
 		self.bindings = Vector<KeyBinding>();
 		self.undoChord = KeyChord(KeyName.of("z"), primary = true);
@@ -356,12 +406,36 @@ public class Keymap {
 		self.otherRedoChord = KeyChord(KeyName.of("y"), ctrl = true);
 		self.tabChord = KeyChord(KeyName.of("tab"));
 		self.shiftTabChord = KeyChord(KeyName.of("tab"), shift = true);
+		self.f6Chord = KeyChord(KeyName.of("f6"));
+		self.shiftF6Chord = KeyChord(KeyName.of("f6"), shift = true);
 		self.escChord = KeyChord(KeyName.of("escape"));
 		self.periodChord = KeyChord(KeyName.of("."), meta = true);
 		self.spaceChord = KeyChord(KeyName.of("space"));
 		self.returnChord = KeyChord(KeyName.of("return"));
 		self.enterChord = KeyChord(KeyName.of("enter"));
+		self.closeChord = KeyChord(KeyName.of("w"), primary = true);
+		self.altF4Chord = KeyChord(KeyName.of("f4"), alt = true);
+		self.quitChord = KeyChord(KeyName.of("q"), primary = true);
+		self.minimizeChord = KeyChord(KeyName.of("m"), meta = true);
+		self.settingsChord = KeyChord(KeyName.of(","), primary = true);
+		self.macFullScreenChord = KeyChord(KeyName.of("f"), ctrl = true, meta = true);
+		self.fullScreenChord = KeyChord(KeyName.of("f11"));
+		self.macBackChord = KeyChord(KeyName.of("["), meta = true);
+		self.macForwardChord = KeyChord(KeyName.of("]"), meta = true);
+		self.altBackChord = KeyChord(KeyName.of("left"), alt = true);
+		self.altForwardChord = KeyChord(KeyName.of("right"), alt = true);
+		self.macPrevTabChord = KeyChord(KeyName.of("["), shift = true, meta = true);
+		self.macPrevTabBraceChord = KeyChord(KeyName.of("{"), shift = true, meta = true);
+		self.macNextTabChord = KeyChord(KeyName.of("]"), shift = true, meta = true);
+		self.macNextTabBraceChord = KeyChord(KeyName.of("}"), shift = true, meta = true);
+		self.ctrlPrevTabChord = KeyChord(KeyName.of("tab"), ctrl = true, shift = true);
+		self.ctrlNextTabChord = KeyChord(KeyName.of("tab"), ctrl = true);
+		self.f5Chord = KeyChord(KeyName.of("f5"));
+		self.ctrlRChord = KeyChord(KeyName.of("r"), ctrl = true);
 	}
+
+	/// Reactive revision incremented on every bind, unbind, rebind, or reset.
+	public i64 revision { get => self.changes.value; }
 
 	/// Number of custom command bindings currently registered.
 	@inline @realtime @range(min = 0) public i64 bindingCount { get => self.bindings.length; }
@@ -375,10 +449,12 @@ public class Keymap {
 		for (i64 i = 0; i < self.bindings.length; i += 1) {
 			if (self.bindings[i].chord.matches(parsed, true) && self.bindings[i].chord.matches(parsed, false)) {
 				self.bindings[i] = KeyBinding(parsed, commandName);
+				self.changes.value = self.changes.peek() + 1;
 				return;
 			}
 		}
 		self.bindings.push(KeyBinding(parsed, commandName));
+		self.changes.value = self.changes.peek() + 1;
 	}
 
 	/// Removes any binding matching `chordText`.
@@ -390,10 +466,66 @@ public class Keymap {
 		for (i64 i = 0; i < self.bindings.length; i += 1) {
 			if (self.bindings[i].chord.matches(parsed, isApple)) {
 				self.bindings.removeAt(i);
+				self.changes.value = self.changes.peek() + 1;
 				return true;
 			}
 		}
 		return false;
+	}
+
+	/// Replaces all bindings for `commandName` with `chordText` (or clears its shortcut when `chordText` is empty), suppressing its default shortcut.
+	public void rebind(string commandName, string chordText, bool isApple = false) {
+		if (commandName.isEmpty) {
+			throw InvalidArgumentError("Keymap.rebind requires non-empty commandName");
+		}
+		for (i64 i = self.bindings.length - 1; i >= 0; i -= 1) {
+			if (self.bindings[i].commandName == commandName) {
+				self.bindings.removeAt(i);
+			}
+		}
+		self.overridden.add(commandName);
+		if (!chordText.isEmpty) {
+			self.unbind(chordText, isApple);
+			self.bind(chordText, commandName);
+			return;
+		}
+		self.changes.value = self.changes.peek() + 1;
+	}
+
+	/// Restores `commandName` to its default command shortcuts, removing custom overrides.
+	public void reset(string commandName) {
+		for (i64 i = self.bindings.length - 1; i >= 0; i -= 1) {
+			if (self.bindings[i].commandName == commandName) {
+				self.bindings.removeAt(i);
+			}
+		}
+		self.overridden.remove(commandName);
+		self.changes.value = self.changes.peek() + 1;
+	}
+
+	/// The active shortcut strings for `command` (custom bindings if rebound/bound, otherwise its defaults from `commands`).
+	public Vector<string> keysFor(Command command, Commands commands, bool isApple) {
+		Vector<string> custom = [];
+		for binding in self.bindings {
+			if (binding.commandName == command.name) {
+				custom.push(binding.chord.format(isApple));
+			}
+		}
+		if (self.overridden.has(command.name)) {
+			return custom;
+		}
+		Vector<string> out = [];
+		for each in custom {
+			out.push(each);
+		}
+		for each in commands.shortcutsOf(command) {
+			KeyChord? parsed = KeyChord.parse(each);
+			string? owner = parsed != null ? Keymap.lookup(self.bindings, parsed, isApple) : null;
+			if (owner == null || owner == command.name) {
+				out.push(each);
+			}
+		}
+		return out;
 	}
 
 	/// Lets the shortcut of each command press it, also of one that is registered later. A chord that `bind` gave to another
@@ -406,8 +538,11 @@ public class Keymap {
 
 	/// Presses the command of the first of `bindings` that is for `incoming` and can run now. False if there is none. With `hasDialog`,
 	/// only those of the app count.
-	private static bool pressOneOf(Vector<KeyBinding> bindings, KeyChord incoming, Commands commands, bool isApple, bool hasDialog) {
+	private static bool pressOneOf(Vector<KeyBinding> bindings, KeyChord incoming, Commands commands, bool isApple, bool hasDialog, Set<string>? skipped = null) {
 		for binding in bindings {
+			if (skipped != null && skipped.has(binding.commandName)) {
+				continue;
+			}
 			Command? command = binding.chord.matches(incoming, isApple) ? commands.find(binding.commandName) : null;
 			if (command != null && (command.ofApp || !hasDialog) && commands.press(command.name)) {
 				return true;
@@ -422,11 +557,14 @@ public class Keymap {
 		if (incoming == null) {
 			return null;
 		}
-		return Keymap.lookup(self.bindings, incoming, isApple) || Keymap.lookup(self.shortcuts.bindings, incoming, isApple);
+		return Keymap.lookup(self.bindings, incoming, isApple) || Keymap.lookup(self.shortcuts.bindings, incoming, isApple, self.overridden);
 	}
 
-	private static string? lookup(Vector<KeyBinding> bindings, KeyChord incoming, bool isApple) {
+	private static string? lookup(Vector<KeyBinding> bindings, KeyChord incoming, bool isApple, Set<string>? skipped = null) {
 		for binding in bindings {
+			if (skipped != null && skipped.has(binding.commandName)) {
+				continue;
+			}
 			if (binding.chord.matches(incoming, isApple)) {
 				return binding.commandName;
 			}
@@ -442,8 +580,8 @@ public class Keymap {
 
 	/// Does what `incoming` is for, and returns what that was. A command that can't run now leaves the key to who comes next.
 	/// With `hasDialog` the window has a dialog open, and no key runs a command of the window, undoes or redoes one. What is
-	/// typed into a field of the dialog can be taken back.
-	public KeyDispatchOutcome press(KeyChord incoming, Commands commands, bool isApple, bool hasDialog = false) {
+	/// typed into a field of the dialog can be taken back. With `activateOnSpace` (a button focused via Tab), Space activates the button before app Space bindings.
+	public KeyDispatchOutcome press(KeyChord incoming, Commands commands, bool isApple, bool hasDialog = false, bool activateOnSpace = false) {
 		if (incoming.matches(self.escChord, isApple)) {
 			return KeyDispatchOutcome.Cancel;
 		}
@@ -453,9 +591,18 @@ public class Keymap {
 		if (incoming.matches(self.shiftTabChord, isApple)) {
 			return KeyDispatchOutcome.FocusPrev;
 		}
+		if (activateOnSpace && incoming.matches(self.spaceChord, isApple)) {
+			return KeyDispatchOutcome.Activate;
+		}
 		// The app's own bindings come first.
-		if (Keymap.pressOneOf(self.bindings, incoming, commands, isApple, hasDialog) || Keymap.pressOneOf(self.shortcuts.bindings, incoming, commands, isApple, hasDialog)) {
+		if (Keymap.pressOneOf(self.bindings, incoming, commands, isApple, hasDialog) || Keymap.pressOneOf(self.shortcuts.bindings, incoming, commands, isApple, hasDialog, self.overridden)) {
 			return KeyDispatchOutcome.Command;
+		}
+		if (incoming.matches(self.f6Chord, isApple)) {
+			return KeyDispatchOutcome.FocusNextRegion;
+		}
+		if (incoming.matches(self.shiftF6Chord, isApple)) {
+			return KeyDispatchOutcome.FocusPrevRegion;
 		}
 		if (isApple && incoming.matches(self.periodChord, isApple)) {
 			return KeyDispatchOutcome.Cancel;
@@ -465,6 +612,38 @@ public class Keymap {
 		}
 		if (incoming.matches(self.undoChord, isApple)) {
 			return (!hasDialog || commands.isAboutTyping("undo")) && commands.stepFrom(false) ? KeyDispatchOutcome.Undo : KeyDispatchOutcome.Unhandled;
+		}
+		if (!self.isWindows && incoming.matches(self.quitChord, isApple)) {
+			return KeyDispatchOutcome.QuitApp;
+		}
+		if (!hasDialog) {
+			if (incoming.matches(self.closeChord, isApple) || !isApple && incoming.matches(self.altF4Chord, isApple)) {
+				return KeyDispatchOutcome.CloseWindow;
+			}
+			if (isApple && incoming.matches(self.minimizeChord, isApple)) {
+				return KeyDispatchOutcome.MinimizeWindow;
+			}
+			if (incoming.matches(self.settingsChord, isApple)) {
+				return KeyDispatchOutcome.OpenSettings;
+			}
+			if (isApple && incoming.matches(self.macFullScreenChord, isApple) || !isApple && incoming.matches(self.fullScreenChord, isApple)) {
+				return KeyDispatchOutcome.ToggleFullScreen;
+			}
+			if (isApple && incoming.matches(self.macBackChord, isApple) || !isApple && incoming.matches(self.altBackChord, isApple)) {
+				return KeyDispatchOutcome.NavigateBack;
+			}
+			if (isApple && incoming.matches(self.macForwardChord, isApple) || !isApple && incoming.matches(self.altForwardChord, isApple)) {
+				return KeyDispatchOutcome.NavigateForward;
+			}
+			if (isApple && (incoming.matches(self.macPrevTabChord, isApple) || incoming.matches(self.macPrevTabBraceChord, isApple)) || !isApple && incoming.matches(self.ctrlPrevTabChord, isApple)) {
+				return KeyDispatchOutcome.PrevTab;
+			}
+			if (isApple && (incoming.matches(self.macNextTabChord, isApple) || incoming.matches(self.macNextTabBraceChord, isApple)) || !isApple && incoming.matches(self.ctrlNextTabChord, isApple)) {
+				return KeyDispatchOutcome.NextTab;
+			}
+			if (!isApple && (incoming.matches(self.f5Chord, isApple) || incoming.matches(self.ctrlRChord, isApple))) {
+				return KeyDispatchOutcome.Refresh;
+			}
 		}
 		if (incoming.matches(self.spaceChord, isApple) || incoming.matches(self.returnChord, isApple) || incoming.matches(self.enterChord, isApple)) {
 			return KeyDispatchOutcome.Activate;

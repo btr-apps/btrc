@@ -109,13 +109,13 @@ AndroidView makePlainControl(ControlKind kind, AndroidLook look) {
 			AndroidView button = Button_new(context);
 			TextView_setAllCaps(button, false);
 			return button;
-		case ControlKind.TextField:
+		case ControlKind.TextField, ControlKind.NumberField, ControlKind.DateField, ControlKind.ColorField:
 			return makeField(look, false);
 		case ControlKind.SearchField:
 			return makeField(look, true);
 		case ControlKind.PasswordField, ControlKind.TextArea:
 			throw InvalidArgumentError("this backend has no such field yet");
-		case ControlKind.Slider:
+		case ControlKind.Slider, ControlKind.RangeSlider:
 			AndroidView slider = SeekBar_new(context);
 			ProgressBar_setMax(slider, SLIDER_STEPS);
 			// By itself a slider goes on by a twentieth with an arrow key.
@@ -144,7 +144,7 @@ AndroidView makePlainControl(ControlKind kind, AndroidLook look) {
 			return bar;
 		case ControlKind.Image:
 			return View_new(context);
-		case ControlKind.Window, ControlKind.Viewport, ControlKind.Grid, ControlKind.Surface, ControlKind.Toolbar, ControlKind.Popover, ControlKind.Dialog, ControlKind.Canvas, ControlKind.Stage, ControlKind.Video, ControlKind.WebView, ControlKind.Form, ControlKind.Section, ControlKind.Row:
+		case ControlKind.Window, ControlKind.Viewport, ControlKind.Grid, ControlKind.Surface, ControlKind.Toolbar, ControlKind.Popover, ControlKind.Dialog, ControlKind.Canvas, ControlKind.Stage, ControlKind.Video, ControlKind.WebView, ControlKind.Form, ControlKind.Section, ControlKind.Row, ControlKind.Pages, ControlKind.Places, ControlKind.Notice:
 			AndroidView group = FrameLayout_new(context);
 			ViewGroup_setClipChildren(group, kind == ControlKind.Viewport);
 			Color? card = kind == ControlKind.Row || kind == ControlKind.Section ? look.card : null;
@@ -505,7 +505,7 @@ void showProps(ViewTree tree, Handle<View> handle, ControlKind kind, AndroidView
 			if ((dirty & (PROP_BIT_MIN_VALUE | PROP_BIT_MAX_VALUE | PROP_BIT_VALUE | PROP_BIT_PROGRESS)) != 0) {
 				showLevel(tree, handle, view, look, dirty);
 			}
-		case ControlKind.Window, ControlKind.Viewport, ControlKind.Grid, ControlKind.Surface, ControlKind.Toolbar, ControlKind.Popover, ControlKind.Dialog, ControlKind.Canvas, ControlKind.Stage, ControlKind.Video, ControlKind.WebView, ControlKind.Image, ControlKind.Form, ControlKind.Section, ControlKind.Row, ControlKind.PasswordField, ControlKind.TextArea:
+		case ControlKind.Window, ControlKind.Viewport, ControlKind.Grid, ControlKind.Surface, ControlKind.Toolbar, ControlKind.Popover, ControlKind.Dialog, ControlKind.Canvas, ControlKind.Stage, ControlKind.Video, ControlKind.WebView, ControlKind.Image, ControlKind.Form, ControlKind.Section, ControlKind.Row, ControlKind.PasswordField, ControlKind.TextArea, ControlKind.Pages, ControlKind.Places, ControlKind.Notice, ControlKind.NumberField, ControlKind.DateField, ControlKind.ColorField, ControlKind.RangeSlider:
 			break;
 	}
 	if ((dirty & (PROP_BIT_BACKGROUND | PROP_BIT_CORNER_RADIUS | PROP_BIT_BORDER_WIDTH | PROP_BIT_BORDER_COLOR | PROP_BIT_MATERIAL)) != 0) {

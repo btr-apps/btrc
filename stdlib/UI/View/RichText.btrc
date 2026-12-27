@@ -1,0 +1,77 @@
+//! RichText: inline styled and clickable text spans (`UI.text(Vector<Span>)`).
+
+import Library.Commands.Command;
+import Library.Core.Collections.Handle;
+import Library.Image.Color;
+import Library.UI.ControlCatalog;
+import Library.UI.Input.Cursor;
+import Library.UI.Layout.LayoutAlign;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.{ControlHost, NodeExtras};
+import Library.UI.View.{Span, UI, View};
+
+/// Builds a reactive inline rich-text row from `read` returning `Vector<Span>`.
+/// Styled spans render as labels with their weight/color; command spans render as inline action buttons; address spans render as links.
+View richTextView(@ui Function<Vector<Span>()> read) {
+	return View(ControlKind.Grid).with((host, node) => {
+		host.tree.setHorizontal(node, true);
+		host.tree.setGap(node, 0.0);
+		host.tree.setAlign(node, LayoutAlign.Baseline);
+		Vector<Handle<View>> mounted = [];
+		host.bind(node, (live) => {
+			Vector<Span> spans = read();
+			setSpans(live.tree, node, spans);
+			StringBuilder joined = StringBuilder();
+			for span in spans {
+				joined.append(span.text);
+			}
+			live.tree.setARIALabel(node, joined.toString());
+			for old in mounted {
+				if (live.tree.isValid(old)) {
+					live.destroySubtree(old);
+				}
+			}
+			mounted.clear();
+			for span in spans {
+				View part = buildSpanView(span);
+				mounted.push(part.mount(live, node));
+			}
+		});
+	});
+}
+
+View buildSpanView(Span span) {
+	Command? cmd = span.command;
+	if (cmd != null) {
+		View btn = UI.button(cmd).with((host, node) => {
+			host.tree.setTitle(node, span.text);
+			setCursor(host.tree, node, Cursor.Pointer);
+		});
+		return applySpanStyle(btn, span, Ink.Accent);
+	}
+	if (!span.address.isEmpty) {
+		View lnk = UI.link(span.text, span.address).with((host, node) => {
+			setCursor(host.tree, node, Cursor.Pointer);
+		});
+		return applySpanStyle(lnk, span, null);
+	}
+	View lbl = UI.label(span.text);
+	return applySpanStyle(lbl, span, null);
+}
+
+View applySpanStyle(View view, Span span, Ink? defaultInk) {
+	View styled = view;
+	FontWeight? weight = span.weight;
+	if (weight != null) {
+		styled = styled.textSize(typeScaleSize(Font.Body), weight);
+	}
+	Color? custom = span.ownColor;
+	if (custom != null) {
+		return styled.ownColor(custom);
+	}
+	Ink? ink = span.ink || defaultInk;
+	if (ink != null) {
+		return styled.color(ink);
+	}
+	return styled;
+}

@@ -1,0 +1,75 @@
+//! SystemHooks: share sheets, photo pickers, printing, and recent files routed through optional `IUIServices` hooks.
+
+import Library.Commands.Content;
+import Library.Core.Reactive.Background;
+import Library.System.PickedFile;
+import Library.UI.Services.{FilePicker, UIServices};
+
+/// Opens the system share sheet for a `Content`, such as files, images, or text.
+public class ShareService {
+	/// Shares `content` through the active system's `IShareService`. Returns a `Run` that ends with "" or an error message.
+	public static Run share(Content content) {
+		Run run = Run();
+		IShareService? service = servicesOfProgram() as IShareService?;
+		if (service == null) {
+			run.end("sharing isn't available on this system yet");
+			return run;
+		}
+		service.share(content, (error) => {
+			run.end(error);
+		});
+		return run;
+	}
+}
+
+/// Opens the system photo picker without requiring broad photo-library permissions.
+public class PhotoPicker {
+	/// Lets a person choose one or more photos via `IPhotoPickerService`, falling back to `FilePicker.open` for image files.
+	public static Run pick(bool several, @ui Function<void(Vector<PickedFile>)> chosen) {
+		Run run = Run();
+		IPhotoPickerService? service = servicesOfProgram() as IPhotoPickerService?;
+		if (service != null) {
+			service.pickPhotos(several, (files, error) => {
+				if (error.isEmpty) {
+					chosen(files);
+				}
+				run.end(error);
+			});
+			return run;
+		}
+		FilePickerOptions fallback = FilePickerOptions("Choose Photos", true, false, several, ["png", "jpg", "jpeg", "heic", "webp"]);
+		return FilePicker.open(fallback, chosen);
+	}
+}
+
+/// Prints a document, image, or text through the system's print dialog.
+public class PrintService {
+	/// Sends `content` to the active system's `IPrintService`. Returns a `Run` that ends with "" or an error message.
+	public static Run send(Content content, string title = "") {
+		Run run = Run();
+		IPrintService? service = servicesOfProgram() as IPrintService?;
+		if (service == null) {
+			run.end("printing isn't available on this system yet");
+			return run;
+		}
+		service.printContent(content, title, (error) => {
+			run.end(error);
+		});
+		return run;
+	}
+}
+
+/// Reports recently opened file paths to the system (Dock menu, jump list, Open Recent).
+public class RecentFiles {
+	/// Tells the system that `path` was opened recently.
+	public static void note(string path) {
+		if (!path.isEmpty) {
+			(servicesOfProgram() as IRecentFilesService?)?.noteRecentFile(path);
+		}
+	}
+
+	/// Clears the system's recent-file entries for this app.
+	public static void clear() {
+		(servicesOfProgram() as IRecentFilesService?)?.clearRecentFiles();
+	}
+}

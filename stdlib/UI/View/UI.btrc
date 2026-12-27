@@ -1,35 +1,49 @@
 //! UI: the functions that an app describes a screen with. Each returns a `View`, and so does a prefab of the app.
 
-import Library.Commands.{Command, Commands};
+import Library.Commands.{Command, Commands, Content};
 import Library.Commands.Field;
 import Library.Commands.Parameter;
 import Library.Core.Math.Curve;
 import Library.Core.Math.ParameterRange;
-import Library.Core.Reactive.{Outline, Selection, State, StateList};
-import Library.Core.Text.{SecretText, TextBuffer};
+import Library.Core.Reactive.{Background, Outline, Selection, State, StateList};
+import Library.Core.Text.{LocaleFormat, SecretText, TextBuffer};
+import Library.Core.Time.DateTime;
 import Library.Geometry.{PanZoom, Rect};
-import Library.Image.Image;
+import Library.Image.{Color, Image};
+import Library.UI.Backends.UIBackend;
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.Input.{Drag, Keymap, TextPurpose};
-import Library.UI.Items.{Item, ItemLayout, ItemsView, ScrollPosition, ShownItem};
+import Library.UI.Inspection;
+import Library.UI.Items.{Item, ItemLayout, ItemsView, ListFeatures, ScrollPosition, ShownItem, TableColumns};
 import Library.UI.Layout.{EdgeRoom, GridTrack, LayoutAlign, ViewLook};
 import Library.UI.MaterialCatalog;
 import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
-import Library.UI.Services.{Links, UIServices};
-import Library.UI.Tree.{AreaParts, CanvasParts, ControlHost, FieldParts, LookParts, NodeMenu, OptionParts, RunningApp, ValueText};
+import Library.UI.Services.{AppFeedback, Links, TrayItem, UIServices};
+import Library.UI.Tree.{AreaParts, BackNavigation, CanvasParts, ControlHost, FieldParts, FormParts, GamepadFocus, Landmarks, LookParts, NodeMenu, OptionParts, RunningApp, ValueText};
 import Library.UI.View.Axis;
 import Library.UI.View.Canvas;
 import Library.UI.View.CommandPalette;
 import Library.UI.View.CurveEditor;
 import Library.UI.View.Dialog;
+import Library.UI.View.FindBar;
 import Library.UI.View.Form;
+import Library.UI.View.FormControls;
 import Library.UI.View.ImageFit;
+import Library.UI.View.Loaded;
+import Library.UI.View.Pages;
 import Library.UI.View.Pane;
 import Library.UI.View.Picture;
+import Library.UI.View.Places;
+import Library.UI.View.RecentsView;
+import Library.UI.View.RichText;
 import Library.UI.View.Scroll;
+import Library.UI.View.ShortcutsView;
+import Library.UI.View.Span;
 import Library.UI.View.Stage;
+import Library.UI.View.Tabs;
+import Library.UI.View.Toolbar;
 import Library.UI.View.View;
 import Library.UI.View.Window;
 import Library.UI.Virtual.ViewportMode;
@@ -42,6 +56,8 @@ public enum PickerStyle : u8 {
 	Segments = 1,
 	/// The parts of a window beside each other. The chosen one is what the window shows.
 	Tabs = 2,
+	/// All options visible inline as vertical radio buttons or checked rows.
+	List = 3,
 }
 
 /// How a slider looks.
@@ -131,8 +147,24 @@ public class UI {
 	/// ```btrc ignore
 	/// UI.run(open, theme = isWarm.value ? warm : cool);
 	/// ```
-	public static void run(Function<Vector<Window>(Commands)> open, Function<void()>? atEnd = null, Function<Window(Commands)>? newWindow = null, @lazy @ui Function<Theme?()> theme = () => null) {
-		startApp(applicationOfProgram(), open, atEnd, newWindow, theme);
+	public static void run(Function<Vector<Window>(Commands)> open, Function<void()>? atEnd = null, Function<Window(Commands)>? newWindow = null, @lazy @ui Function<Theme?()> theme = () => null, @closes TrayItem? stays = null, Command? takes = null, bool gamepad = false, IGamepadSource? gamepadSource = null) {
+		startProgramApp(open, atEnd, newWindow, theme, stays, takes, gamepad, gamepadSource);
+	}
+
+	/// Opens `window` in the currently running app (callable from any command). A `WindowRole.Settings` window activates the existing
+	/// settings window instead of opening a duplicate.
+	public static void open(Window window) {
+		openRuntimeWindow(window);
+	}
+
+	/// Requests a clean application quit, checking each open window's `beforeClose` question first.
+	public static void quit() {
+		requestAppQuit();
+	}
+
+	/// Delivers `content` (from Open With, an app-icon drop, or an external share) to the app-level `takes` command registered with `UI.run`.
+	public static bool receive(Content content) {
+		return deliverAppContent(content);
 	}
 
 	private static View stack(Vector<View> children, bool horizontal, f64? gap, LayoutAlign align) {
@@ -211,12 +243,13 @@ public class UI {
 
 	/// The settings of something: each of `children` on a row of its own, with its label. The system decides how that looks, such as
 	/// rounded groups on an iPhone, and where a label stands. A child without a label takes the whole row.
+	/// Optional `done` and `cancel` add platform-ordered action buttons with Return/Escape shortcuts (Return never runs a destructive command).
 	///
 	/// ```btrc ignore
 	/// UI.form([UI.section("Sound", [UI.slider(volume), UI.toggle(isMuted)]), UI.section("Account", [UI.button(signOut)])])
 	/// ```
-	public static View form(Vector<View> children) {
-		return formOf(children);
+	public static View form(Vector<View> children, Command? done = null, Command? cancel = null) {
+		return formOf(children, done, cancel);
 	}
 
 	/// A part of a form with a heading.
@@ -252,23 +285,10 @@ public class UI {
 		});
 	}
 
-	/// A button that presses `command` and has its label, or the title that `Commands.setTitle` gave it, which follows the state. It can be used while the command can run. The button of a destructive command
-	/// looks as the system shows such a button, which is red on most.
-	public static View button(Command command) {
-		return View(ControlKind.Button).with((host, node) => {
-			host.tree.setDestructive(node, command.destructive);
-			host.bind(node, (live) => {
-				live.tree.setTitle(node, live.commands?.labelOf(command.name, command.label) || command.label);
-			});
-			host.bind(node, (live) => {
-				Commands? commands = live.commands;
-				live.tree.setEnabled(node, commands == null || commands.isEnabled(command.name));
-			});
-			// The host keeps the function, so the function must not keep the host.
-			host.onClick(node, (_node) => {
-				@weak(host).commands?.press(command.name);
-			});
-		});
+	/// A button that presses `command` and has its label (or title), icon from `command.icon`, and active pressed state (`isChecked`) when
+	/// `commands.isOn(command.name)` is true. When `more` is non-empty, renders a split button whose trailing chevron opens `more` as a menu.
+	public static View button(Command command, Vector<Command>? more = null) {
+		return buttonView(command, more);
 	}
 
 	/// An icon-only button that runs `command`, keeping `command.label` for accessibility and hover tooltips across platforms.
@@ -330,10 +350,13 @@ public class UI {
 	/// 	return UI.row([UI.menuButton(sort.text, [sort.command]), UI.menuButton("More", [duplicate, export])]);
 	/// }
 	/// ```
-	public static View menuButton(@lazy @ui Function<string()> title, @lazy @ui Function<Vector<Command>()> shown) {
-		return View(ControlKind.Button).bind<string>(title, (host, node, now) => {
+	public static View menuButton(@lazy @ui Function<string()> title, @lazy @ui Function<Vector<Command>()> shown, IconKind icon = IconKind.None) {
+		View button = View(ControlKind.Button).bind<string>(title, (host, node, now) => {
 			host.tree.setTitle(node, now);
 		}).with((host, node) => {
+			if (icon != IconKind.None) {
+				host.tree.setIcon(node, icon);
+			}
 			host.setMenu(node, shown, true);
 			host.onClick(node, (_node) => {
 				ControlHost? live = @weak(host);
@@ -342,6 +365,24 @@ public class UI {
 				}
 			});
 		});
+		return button;
+	}
+
+	/// A flexible space in a `Window.toolbar` that pushes trailing controls toward the end and collapses when narrow.
+	public static View toolbarSpace() {
+		View space = View(ControlKind.Grid).grow();
+		space.isToolbarSpace = true;
+		return space;
+	}
+
+	/// Lists all commands with their active keyboard shortcuts and lets the person rebind or reset them through `Keymap`.
+	public static View shortcuts(Commands commands, Keymap? keymap = null) {
+		return shortcutsView(commands, keymap);
+	}
+
+	/// Shows recently opened files and registers them with the system's recent-files service (Dock menu / jump list).
+	public static View recents(@lazy @ui Function<Vector<string>()> files, @ui Function<void(string)> opens) {
+		return recentsView(files, opens);
 	}
 
 	/// A slider for `value`. A parameter brings its range and its label, a drag of it is one undo step, and a double click takes
@@ -367,10 +408,35 @@ public class UI {
 			host.tree.setValue(node, now);
 		});
 		if (parameter != null) {
-			return slider.labeled(parameter.label).valueText(() => parameter.text);
+			return slider.labeled(parameter.label).with((host, node) => {
+				host.handlersFor(node).valueText = () => parameter.textFor(@weak(host).look.person.locale || "");
+			});
 		}
 		// The system says how far it is along its track in percent, which is right for a number from 0 to 1.
-		return min == 0.0 && max == 1.0 ? slider : slider.valueText(() => textIn(Unit.None, value.peek()));
+		return min == 0.0 && max == 1.0 ? slider : slider.with((host, node) => {
+			host.handlersFor(node).valueText = () => textIn(Unit.None, value.peek(), @weak(host).look.person.locale || "");
+		});
+	}
+
+	/// A typed numeric input with unit display, +/- step buttons, arrow-key stepping, and wheel stepping.
+	/// A `Parameter` brings its range, step, unit, and label.
+	public static View number(IValue<f64> value, f64 min = -1000000000000.0, f64 max = 1000000000000.0, f64 step = 0.0, Unit unit = Unit.None) {
+		return numberView(value, min, max, step, unit);
+	}
+
+	/// A calendar date field displaying and parsing dates in the person's locale, with arrow/wheel stepping.
+	public static View date(IValue<DateTime> value, DateStyle style = DateStyle.Short) {
+		return dateView(value, style);
+	}
+
+	/// A color well displaying a color swatch and hex value, editable by picker or hex text input.
+	public static View color(IValue<Color> value) {
+		return colorView(value);
+	}
+
+	/// A dual-thumb range slider binding `from` and `to` while maintaining `from <= to`.
+	public static View range(IValue<f64> from, IValue<f64> to, f64 min = 0.0, f64 max = 1.0) {
+		return rangeView(from, to, min, max);
 	}
 
 	/// Shows a step of an edit in `value`. For a document's field, the whole edit is one undo step, and none if it ends with the value that
@@ -400,13 +466,15 @@ public class UI {
 	/// or until the focus leaves, is one undo step, and Escape takes it back.
 	///
 	/// With a `purpose`, a phone shows the keyboard for that, and the system fills in what it knows, such as an email address.
-	public static View textField(IValue<string> value, string placeholder = "", TextPurpose purpose = TextPurpose.Plain) {
+	/// With `suggests`, autocomplete suggestions appear as the person types and can be chosen with arrows and Return.
+	public static View textField(IValue<string> value, string placeholder = "", TextPurpose purpose = TextPurpose.Plain, @ui Function<Vector<string>(string)>? suggests = null) {
 		if (purpose == TextPurpose.Password || purpose == TextPurpose.NewPassword) {
 			throw InvalidArgumentError("a password goes into UI.passwordField, which keeps it out of every string");
 		}
-		return UI.typed(ControlKind.TextField, value, placeholder).with((host, node) => {
+		View field = UI.typed(ControlKind.TextField, value, placeholder).with((host, node) => {
 			setPurpose(host.tree, node, purpose);
 		});
+		return suggests != null ? attachSuggestions(field, value, suggests) : field;
 	}
 
 	/// A field for a text of several lines, such as a note. It shows `lines` lines, grows with its text up to `most`, and scrolls from there on.
@@ -489,15 +557,23 @@ public class UI {
 		return field != null ? typed.labeled(field.label) : typed;
 	}
 
-	/// A switch for `value`. A document's flag brings its label, and turning it is one undo step.
-	public static View toggle(IValue<bool> value) {
+	/// A switch or check box for `value`. A document's flag brings its label, and turning it is one undo step.
+	/// Use `ToggleStyle.Check` when the setting takes effect on form confirmation; `mixed` shows the indeterminate third state.
+	public static View toggle(IValue<bool> value, ToggleStyle style = ToggleStyle.Switch, @lazy @ui Function<bool()> mixed = () => false) {
 		Field<bool>? field = value as Field<bool>?;
 		View toggle = View(ControlKind.Switch).with((host, node) => {
+			setToggleStyle(host.tree, node, style);
 			host.onToggled(node, (_node, isOn) => {
+				ControlHost? live = @weak(host);
+				if (live != null && live.tree.isValid(node)) {
+					setMixed(live.tree, node, false);
+				}
 				UI.edit<bool>(value, isOn, DragPhase.End);
 			});
 		}).bind<bool>(() => value.value, (host, node, now) => {
 			host.tree.setChecked(node, now);
+		}).bind<bool>(mixed, (host, node, now) => {
+			setMixed(host.tree, node, now);
 		});
 		return field != null ? toggle.labeled(field.label) : toggle;
 	}
@@ -529,6 +605,7 @@ public class UI {
 		View picker = View(kind).with((host, node) => {
 			host.tree.setOptions(node, value.options);
 			setOptionLook(host.tree, node, icons, style == PickerStyle.Tabs);
+			setChoiceList(host.tree, node, style == PickerStyle.List);
 			host.onSelected(node, (_node, index) => {
 				UI.edit<i64>(value, index, DragPhase.End);
 			});
@@ -588,8 +665,11 @@ public class UI {
 	/// What is seen stays in its place when items above it come or go. With `followsEnd` a view that is at its end stays at
 	/// the end when there are more items, as for a log. The app scrolls to an item with `position`. With `.animate()` the items that
 	/// are seen go to their new places when some come, go or move.
-	public static View items<T>(@lazy @ui Function<IItems<T>()> items, @ui Function<View(Item<T>)> cell, @lazy @ui Function<ItemLayout()> layout = () => ItemLayout.SystemRows, Selection? selection = null, f64 gap = 0.0, @lazy @ui Function<bool()> followsEnd = () => false, ScrollPosition? position = null, f64? margin = null, f64 lead = 0.0) {
-		ItemsView<T> shown = ItemsView<T>(items, cell, layout, selection, gap, followsEnd, position, margin, lead);
+	public static View items<T>(@lazy @ui Function<IItems<T>()> items, @ui Function<View(Item<T>)> cell, @lazy @ui Function<ItemLayout()> layout = () => ItemLayout.SystemRows, Selection? selection = null, f64 gap = 0.0, @lazy @ui Function<bool()> followsEnd = () => false, ScrollPosition? position = null, f64? margin = null, f64 lead = 0.0, Command? opens = null, @ui Function<string(T)>? sections = null, @ui Function<View(State<string>)>? heading = null, Command? refresh = null, @ui Function<string(T)>? textOf = null, ListSelectionMode? selectionMode = null, Vector<Column<T>>? columns = null, TableColumnsState? columnsState = null) {
+		if (columns != null && !columns.isEmpty) {
+			return tableView<T>(items, columns, columnsState, layout, selection, gap, followsEnd, position, margin, opens, refresh, selectionMode);
+		}
+		ItemsView<T> shown = ItemsView<T>(items, cell, layout, selection, gap, followsEnd, position, margin, lead, opens, sections, heading, refresh, textOf, selectionMode);
 		return View(ControlKind.Viewport).fill().with((host, node) => {
 			shown.node = node;
 			host.handlersFor(node).isList = true;
@@ -597,8 +677,25 @@ public class UI {
 				ControlHost? live = @weak(host);
 				return live != null ? shown.gapAt(live, at) : -1;
 			};
+			host.handlersFor(node).back = () => shown.handleBack();
+			host.registerBackHandler(node, BACK_PRIORITY_SELECTION, (phase, _progress) => {
+				if (!shown.hasActiveBackMode) {
+					return false;
+				}
+				return phase != BackPhase.End || shown.handleBack();
+			});
+			if (selection != null || refresh != null) {
+				host.onDragged(node, (_dragNode, drag) => {
+					ControlHost? live = @weak(host);
+					if (live != null) {
+						shown.handleDrag(live, drag);
+					}
+				});
+			}
 			if (selection != null) {
 				host.handlersFor(node).lead = (shows) => shown.leadNow(shows);
+			}
+			if (selection != null || refresh != null) {
 				host.onKey(node, (pressed) => {
 					ControlHost? live = @weak(host);
 					return live != null && shown.press(live, pressed);
@@ -617,12 +714,30 @@ public class UI {
 			});
 			host.placeOnScroll(node, (live, moved) => {
 				bool isSideways = live.tree.viewportModeOf(moved) == ViewportMode.ScrollX;
-				shown.scrollTo(isSideways ? live.tree.viewportScrollXOf(moved) : live.tree.viewportScrollYOf(moved));
+				shown.scrollTo(live, isSideways ? live.tree.viewportScrollXOf(moved) : live.tree.viewportScrollYOf(moved));
 			});
 			host.bind(node, (live) => {
 				shown.show(live);
 			});
 		});
+	}
+
+	/// Shows a virtualized table with sortable, resizable, reorderable columns and accessible column headers.
+	public static View table<T>(
+		@lazy @ui Function<IItems<T>()> items,
+		Vector<Column<T>> columns,
+		TableColumnsState? state = null,
+		@lazy @ui Function<ItemLayout()> layout = () => ItemLayout.SystemRows,
+		Selection? selection = null,
+		f64 gap = 0.0,
+		@lazy @ui Function<bool()> followsEnd = () => false,
+		ScrollPosition? position = null,
+		f64? margin = null,
+		Command? opens = null,
+		Command? refresh = null,
+		ListSelectionMode? selectionMode = null,
+	) {
+		return tableView<T>(items, columns, state, layout, selection, gap, followsEnd, position, margin, opens, refresh, selectionMode);
 	}
 
 	/// Shows `content` on a surface of its own while `isOpen` is true, such as what a click on an icon opens. Escape closes it,
@@ -740,6 +855,27 @@ public class UI {
 		return curveEditorView(value);
 	}
 
+	/// A centered empty-state placeholder with `title`, optional `subtitle`, optional `action` button, and optional `icon`.
+	public static View nothing(string title, string subtitle = "", Command? action = null, IconKind icon = IconKind.None) {
+		return nothingView(title, subtitle, action, icon);
+	}
+
+	/// Shows a `Background<T>` across its loading states: a brief grace delay before skeleton rows of `rowHeight`, then `content` (or
+	/// `empty` when `isEmpty` says the result is empty), an error state with Try Again, or previously loaded content beneath an offline banner.
+	public static View loaded<T>(
+		Background<T> background,
+		@ui Function<View(T)> content,
+		View? empty = null,
+		@ui Function<bool(T)>? isEmpty = null,
+		@ui Function<void()>? retry = null,
+		@lazy @ui Function<bool()> isOffline = () => false,
+		f64 rowHeight = 44.0,
+		i64 placeholderRows = 6,
+		i64 graceMillis = 250,
+	) {
+		return loadedView<T>(background, content, empty, isEmpty, retry, isOffline, rowHeight, placeholderRows, graceMillis);
+	}
+
 	/// A level meter from 0 to 1, such as an audio meter or storage gauge. Values at or above `warns` show warning color,
 	/// and at or above `critical` show danger color.
 	public static View level(@lazy @ui Function<f64()> share, f64 warns = DEFAULT_LEVEL_WARNING, f64 critical = DEFAULT_LEVEL_CRITICAL) {
@@ -755,23 +891,7 @@ public class UI {
 
 	/// An expandable section with `title` beside a disclosure button that shows or hides `content` via `isOpen`.
 	public static View disclosure(@lazy @ui Function<string()> title, View content, State<bool> isOpen) {
-		View opener = View(ControlKind.Disclosure).with((host, button) => {
-			host.bind(button, (live) => {
-				live.tree.setChecked(button, isOpen.value);
-			});
-			host.onToggled(button, (_button, next) => {
-				isOpen.value = next;
-			});
-			host.bind(button, (live) => {
-				live.tree.setPreferredSize(button, live.look.view.openerWidth, 0.0);
-			});
-		});
-		View heading = UI.label(title()).with((host, node) => {
-			host.onClick(node, (_node) => {
-				isOpen.value = !isOpen.peek();
-			});
-		});
-		return UI.column([UI.row([opener, heading.grow()]), content.visible(isOpen.value)]);
+		return disclosureView(title, content, isOpen);
 	}
 
 	/// Shows a web page at `address` inside a `ControlKind.WebView` on backends that support it.
@@ -796,5 +916,45 @@ public class UI {
 	/// Room that takes what its row or column has left.
 	public static View spacer() {
 		return View(ControlKind.Grid).grow();
+	}
+
+	/// Inline rich text composed of styled, clickable, or link `Span` runs.
+	public static View text(@lazy @ui Function<Vector<Span>()> spans) {
+		return richTextView(spans);
+	}
+
+	/// Shared Find bar bound to `state` and `haystack`, optionally registering standard Find commands (`Primary+F`, `Primary+G`, `Primary+Shift+G`).
+	public static View findBar(FindState state, @lazy @ui Function<string()> haystack, Commands? commands = null, @ui Function<void(TextMatch?)>? onMatch = null) {
+		return findBarView(state, haystack, commands, onMatch);
+	}
+
+	/// Reactive navigation stack shown side by side in wide windows and stacked with Back in narrow ones.
+	public static View pages(Pages pages, f64 wideBreakpoint = 720.0) {
+		return pagesView(pages, wideBreakpoint);
+	}
+
+	/// Adaptive top-level app destinations (tab bar on phone, rail on tablet, sidebar on desktop, view switcher on GNOME).
+	public static View places(Vector<Place> places, IValue<i64> shown, PlacesStyle style = PlacesStyle.Auto) {
+		return placesView(places, shown, style);
+	}
+
+	/// Closable, reorderable document tabs over `items`.
+	public static View tabs<T>(StateList<T> items, @ui Function<string(T)> title, @ui Function<View(T)> view, State<i64>? selected = null, @ui Function<void(T)>? closes = null, bool reorderable = true) {
+		return tabsView<T>(items, title, view, selected, closes, reorderable);
+	}
+
+	/// Shows a command's background progress (determinate `share` or indeterminate busy bar) with a Cancel button while the command is running.
+	public static View commandProgress(Command command, @lazy @ui Function<f64?()> share = () => null, @ui Function<void()>? cancel = null) {
+		return commandProgressView(command, share, cancel);
+	}
+
+	/// Speaks a live announcement to assistive technologies (VoiceOver, UIA, TalkBack, AT-SPI, ARIA live regions).
+	public static void announce(string text, AnnouncementPriority priority = AnnouncementPriority.Polite) {
+		announceIn(null, text, priority);
+	}
+
+	/// Application-level feedback facade (`notifies`, `badge`, `progress`).
+	public static UIApp app() {
+		return currentApp();
 	}
 }

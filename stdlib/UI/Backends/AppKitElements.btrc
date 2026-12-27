@@ -26,10 +26,12 @@ string appKitRole(AccessibleRole role) {
 			return "AXMenuButton";
 		case AccessibleRole.Disclosure:
 			return "AXDisclosureTriangle";
-		case AccessibleRole.Switch:
+		case AccessibleRole.Switch, AccessibleRole.Checkbox:
 			return "AXCheckBox";
-		case AccessibleRole.TextField, AccessibleRole.SearchField, AccessibleRole.PasswordField:
+		case AccessibleRole.TextField, AccessibleRole.SearchField, AccessibleRole.PasswordField, AccessibleRole.NumberField:
 			return "AXTextField";
+		case AccessibleRole.ColorField:
+			return "AXColorWell";
 		case AccessibleRole.Slider:
 			return "AXSlider";
 		case AccessibleRole.Picker:
@@ -58,7 +60,7 @@ string appKitRole(AccessibleRole role) {
 			return "AXToolbar";
 		case AccessibleRole.WebPage:
 			return "AXWebArea";
-		case AccessibleRole.Group, AccessibleRole.Popover, AccessibleRole.Dialog, AccessibleRole.Video:
+		case AccessibleRole.Group, AccessibleRole.Popover, AccessibleRole.Dialog, AccessibleRole.Video, AccessibleRole.Navigation, AccessibleRole.Region, AccessibleRole.Status:
 			return "AXGroup";
 	}
 }
@@ -76,6 +78,12 @@ string appKitSubrole(AccessibleRole role) {
 			return "AXTabButton";
 		case AccessibleRole.Dialog:
 			return "AXApplicationDialog";
+		case AccessibleRole.Navigation:
+			return "AXLandmarkNavigation";
+		case AccessibleRole.Region:
+			return "AXLandmarkRegion";
+		case AccessibleRole.Status:
+			return "AXApplicationStatus";
 		default:
 			return "";
 	}

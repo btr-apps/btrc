@@ -59,6 +59,33 @@ bool isSame(UIView a, UIView b) {
 	return UIView_isDescendantOfView(a, b) && UIView_isDescendantOfView(b, a);
 }
 
+/// What UIKit calls the bar with the title of a window.
+const string TITLE_BAR = "UINavigationBar";
+
+/// `UIInterfaceOrientationMaskPortrait` and `UIInterfaceOrientationMaskLandscapeRight`.
+const u64 UPRIGHT = 1 << 1;
+const u64 ON_ITS_SIDE = 1 << 3;
+
+/// Turns the window as if the person had turned the iPhone. The iPhone itself stays as it is.
+class Turner {
+	private const TurnRefused refused = TurnRefused((error) => {
+		try {
+			if (error != null) {
+				Console.print(f"> the window doesn't turn: {textFromUIKit(NSError_localizedDescription(error))}");
+			}
+		} catch (IError ignored) {}
+	});
+
+	void turn(u64 direction) {
+		UIWindowScene? scene = UIWindow_windowScene(Finger().window);
+		UIWindowSceneGeometryPreferences? wanted = UIWindowSceneGeometryPreferencesIOS_alloc();
+		if (scene == null || wanted == null) {
+			throw StateError("the window is in no scene");
+		}
+		UIWindowScene_requestGeometryUpdateWithPreferences_errorHandler(scene, UIWindowSceneGeometryPreferencesIOS_initWithInterfaceOrientations(wanted, direction), self.refused);
+	}
+}
+
 /// A text on the screen, and how far down it is.
 struct SeenText {
 	const f64 top;
@@ -220,6 +247,11 @@ struct Finger {
 				if (UIResponder_isFirstResponder(view)) {
 					return view;
 				}
+				// The controller of a view comes after it.
+				UIView? next = UIResponder_nextResponder(view);
+				if (next != null && UIResponder_isFirstResponder(next)) {
+					return next;
+				}
 			}
 			return UIWindow_rootViewController(self.window);
 		}
@@ -282,7 +314,8 @@ struct Finger {
 		return UIResponder_isFirstResponder(self.reach(field));
 	}
 
-	/// Scrolls the list to this part of its way. The form above it scrolls too, but it has less in it.
+	/// Scrolls the list to this part of its way, at the start of which the title has its full height. The form above it scrolls too, but it has
+	/// less in it.
 	void scroll(f64 part) {
 		UIView? list = null;
 		f64 longest = 0.0;
@@ -296,8 +329,66 @@ struct Finger {
 		if (list == null) {
 			throw StateError("nothing scrolls");
 		}
-		UIScrollView_setContentOffset(list, CGPoint(0.0, part * longest));
+		UIEdgeInsets room = UIScrollView_adjustedContentInset(list);
+		f64 before = room.top > 0.0 ? room.top + self.titleShrunk : 0.0;
+		UIScrollView_setContentOffset(list, CGPoint(0.0, part * (longest + before + room.bottom) - before));
 	}
+
+	private UIView? titleBar {
+		get {
+			for view in self.views {
+				if (class_getName(object_getClass(view)) == TITLE_BAR) {
+					return view;
+				}
+			}
+			return null;
+		}
+	}
+
+	/// How much lower the bar with the title is than at its full height.
+	f64 titleShrunk {
+		get {
+			UIView? bar = self.titleBar;
+			return bar == null ? 0.0 : UIView_sizeThatFits(bar, UIView_bounds(bar).size).height - UIView_bounds(bar).size.height;
+		}
+	}
+
+	/// How far below the top of the window the bar with the title ends, or 0 without one.
+	f64 titleEnd {
+		get {
+			UIView? bar = self.titleBar;
+			return bar == null ? 0.0 : self.topOf(bar) + UIView_bounds(bar).size.height;
+		}
+	}
+
+	/// Whether a touch in the middle of the bar with the title gets to something that lies over the bar.
+	bool isTitleCovered {
+		get {
+			UIView? bar = self.titleBar;
+			if (bar == null) {
+				return false;
+			}
+			UIView? hit = UIView_hitTest_withEvent(self.window, CGPoint(self.width / 2.0, self.topOf(bar) + UIView_bounds(bar).size.height / 2.0), null);
+			return hit != null && !UIView_isDescendantOfView(hit, bar);
+		}
+	}
+
+	/// Whether VoiceOver reads the label `words` and not the bar with the title. It passes over all that lies beside a view that is modal.
+	bool keepsReaderAt(string words) {
+		UIView? bar = self.titleBar;
+		UIView? at = self.labelOf(words);
+		while (bar != null && at != null) {
+			UIView? around = UIView_superview(at);
+			if (UIView_accessibilityViewIsModal(at) && around != null && UIView_isDescendantOfView(bar, around) && !UIView_isDescendantOfView(bar, at)) {
+				return true;
+			}
+			at = around;
+		}
+		return false;
+	}
+
+	/// Where the room begins that the home indicator takes at the bottom of the window.
+	f64 homeStart { get => UIView_bounds(self.window).size.height - UIView_safeAreaInsets(self.window).bottom; }
 
 	/// The elements that VoiceOver finds in the cells of the list, from the top to the bottom. It asks for them in the same way.
 	Vector<UIView> elements() {
@@ -331,6 +422,9 @@ struct Finger {
 
 	/// How wide the window is.
 	f64 width { get => UIView_bounds(self.window).size.width; }
+
+	/// Whether the window is wider than it's high.
+	bool isOnItsSide { get => self.width > UIView_bounds(self.window).size.height; }
 
 	/// The texts of all labels that begin with `start`, from the top to the bottom. The ones outside of the window aren't there.
 	Vector<string> textsWith(string start) {

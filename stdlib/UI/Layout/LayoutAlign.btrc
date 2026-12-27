@@ -1,7 +1,11 @@
-//! LayoutAlign: where a view lies in a place that is larger than the view.
+//! LayoutAlign: where a view lies in a place that is larger than the view, and which edge of a view something applies to.
 
 /// Where the views of a row lie from top to bottom, or those of a column from side to side.
 ///
 /// With `Baseline` the texts of a row stand on one line, whatever the controls around them are. What has no text, or more than one line of it, is in
 /// the middle, and so is everything in a column.
 public enum LayoutAlign : u8 { Start = 0, Center = 1, End = 2, Stretch = 3, Baseline = 4 }
+
+/// Which edge of a view padding or placement applies to. `Start` and `End` follow the person's reading direction:
+/// `Start` is the left edge in left-to-right languages and the right edge in right-to-left languages.
+public enum Edge : u8 { Start = 0, End = 1, Top = 2, Bottom = 3, Left = 4, Right = 5 }

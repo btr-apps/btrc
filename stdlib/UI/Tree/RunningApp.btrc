@@ -1,21 +1,28 @@
 //! RunningApp: the app that `UI.run` has started, with its windows.
 
-import Library.Commands.{Command, Commands};
+import Library.Commands.{Command, Commands, Content};
 import Library.Core.Concurrency.{MainQueue, MainReceivers, Task};
 import Library.Core.Memory.Runtime;
 import Library.Core.Text.ConsoleOutput;
 import Library.Core.Time.Clock;
+import Library.Geometry.Rect;
 import Library.UI.Backends.{DrawnWindow, UIBackend};
 import Library.UI.Input.Keymap;
-import Library.UI.Services.{Menu, UIServices};
+import Library.UI.Question;
+import Library.UI.Services.{Menu, TrayItem, UIServices};
 import Library.UI.Theme;
-import Library.UI.Tree.{CopyPaste, Drops, Session, Values};
-import Library.UI.View.Window;
+import Library.UI.Tree.{CopyPaste, Display, Drops, GamepadFocus, Session, Values};
+import Library.UI.View.{Window, WindowState};
 
 /// How often the app looks whether live reload has brought newer code.
 const i64 PATCH_MILLISECONDS = 10;
 /// The command that opens one more window.
 const string NEW_WINDOW = "window.new";
+
+/// Reads an optional reactive boolean flag, returning false when absent.
+bool readFlag(@ui Function<bool()>? reader) {
+	return reader != null && reader();
+}
 
 /// A session, and what the app has said about its window.
 struct OpenSession {
@@ -36,6 +43,18 @@ class RunningApp implements IKeptByProgram {
 	private const Function<void()>? atEnd;
 	private const Function<Window(Commands)>? newWindow;
 	private const @ui Function<Theme?()> theme;
+	/// Optional tray item keeping the app alive with zero open windows.
+	private TrayItem? stays = null;
+	/// Optional command receiving files/content opened with the app or dropped on its icon.
+	private const Command? takes;
+	/// Whether any window opened during this run had `WindowRole.Document` (macOS stays alive after last document window closes).
+	private bool hasDocuments = false;
+	/// Whether a user-requested quit is actively closing windows.
+	private bool isQuitting = false;
+	/// Whether `requestQuit` already confirmed `beforeClose` on all windows before invoking `system.quit()`.
+	private bool quitChecked = false;
+	private const bool gamepad;
+	private const IGamepadSource? gamepadSource;
 	/// What draws the windows of a theme that draws its controls. `startApp` has it.
 	@weak private UIDrawers? drawers;
 	private Vector<OpenSession> windows = [];
@@ -50,18 +69,41 @@ class RunningApp implements IKeptByProgram {
 	/// Hears of newer code of the app while live reload runs it.
 	private MainQueue<i64>? patches = null;
 
-	RunningApp(IUIApplication system, Function<Vector<Window>(Commands)> make, Function<void()>? atEnd, Function<Window(Commands)>? newWindow, @ui Function<Theme?()> theme, UIDrawers drawers) {
+	RunningApp(IUIApplication system, Function<Vector<Window>(Commands)> make, Function<void()>? atEnd, Function<Window(Commands)>? newWindow, @ui Function<Theme?()> theme, UIDrawers drawers, Command? takes = null, bool gamepad = false, IGamepadSource? gamepadSource = null) {
 		self.system = system;
 		self.make = make;
 		self.atEnd = atEnd;
 		self.newWindow = newWindow;
 		self.theme = theme;
 		self.drawers = drawers;
+		self.takes = takes;
+		self.gamepad = gamepad;
+		self.gamepadSource = gamepadSource;
+	}
+
+	@noThrow void keepTray(@closes TrayItem? stays) {
+		self.stays = stays;
+	}
+
+	/// Whether this app should remain alive after its last window closes (active tray item or macOS document app, unless quitting).
+	public bool staysAlive {
+		get {
+			if (self.isQuitting || self.hasEnded) {
+				return false;
+			}
+			TrayItem? tray = self.stays;
+			return tray != null && !tray.isClosed || self.system.isApple && self.hasDocuments;
+		}
+	}
+
+	private void syncStayAlive() {
+		(self.system as IUIStayAlive?)?.setStaysAlive(self.staysAlive);
 	}
 
 	/// Opens all windows, each with its content in the first picture.
 	void open() {
 		IUIApplication system = self.system;
+		self.commands.isApple = system.isApple;
 		self.commands.isKept = (shortcut) => system.keepsKeys(shortcut);
 		bool canOpenMore = self.canOpenMore;
 		self.offersWindow = canOpenMore;
@@ -70,7 +112,7 @@ class RunningApp implements IKeptByProgram {
 			self.offerWindow("");
 		}
 		Vector<Window> wanted = self.make(self.commands);
-		if (wanted.isEmpty) {
+		if (wanted.isEmpty && self.stays == null) {
 			throw InvalidArgumentError("UI.run needs at least one window");
 		}
 		bool hasMany = self.newWindow != null || wanted.length > 1;
@@ -85,6 +127,7 @@ class RunningApp implements IKeptByProgram {
 		MenuBar bar = MenuBar(self.commands);
 		self.bar = bar;
 		bar.install();
+		self.syncStayAlive();
 		for window in wanted {
 			self.openWindow(window);
 		}
@@ -156,8 +199,40 @@ class RunningApp implements IKeptByProgram {
 		}
 	}
 
-	private void openWindow(Window window) {
-		OpenedWindow place = self.system.openWindow(window.title, window.width, window.height);
+	/// Opens `window` dynamically (called from `UI.open`). A `WindowRole.Settings` window activates any existing open settings window instead of duplicating it.
+	void openWindow(Window window) {
+		if (self.hasEnded) {
+			return;
+		}
+		if (window.windowRole == WindowRole.Settings) {
+			for each in self.windows {
+				if (each.window.windowRole == WindowRole.Settings) {
+					each.session.backend.showWindow();
+					self.use(each.session);
+					return;
+				}
+			}
+		}
+		if (window.windowRole == WindowRole.Document) {
+			self.hasDocuments = true;
+			self.syncStayAlive();
+		}
+		WindowRecord? saved = WindowMemory.restore(window.memoryKey);
+		f64 w = saved != null && saved.width >= 1.0 ? Math.max(saved.width, window.minWidth) : Math.max(window.width, window.minWidth);
+		f64 h = saved != null && saved.height >= 1.0 ? Math.max(saved.height, window.minHeight) : Math.max(window.height, window.minHeight);
+		OpenedWindow opened = self.system.openWindow(window.title, w, h);
+		OpenedWindow place = OpenedWindow(
+			opened.backend, opened.size, opened.refreshHz, opened.scale, opened.theme, opened.capture, opened.drawn,
+			Size(Math.max(opened.minSize.width, window.minWidth), Math.max(opened.minSize.height, window.minHeight)),
+			opened.isFullScreen || readFlag(window.fullScreenRead),
+			opened.isAbove || readFlag(window.aboveRead) || window.windowRole == WindowRole.Tool,
+			opened.isQuiet || readFlag(window.quietRead),
+			opened.isPrivate || window.privateWindow,
+			window.beforeCloseHandler || opened.beforeClose,
+			!window.representedFile.isEmpty ? window.representedFile : opened.file,
+			window.isEdited || opened.isEdited,
+			window.targetDisplay || opened.display,
+		);
 		try {
 			Theme? theme = self.theme();
 			UIDrawers? drawers = self.drawers;
@@ -174,15 +249,126 @@ class RunningApp implements IKeptByProgram {
 		}
 	}
 
+	/// Requests a clean quit: checks `beforeClose` on each open window in order, cancelling quit if any answer is `AnswerRole.Cancel`.
+	void requestQuit() {
+		if (self.hasEnded) {
+			return;
+		}
+		self.isQuitting = true;
+		self.quitChecked = false;
+		self.syncStayAlive();
+		self.continueQuit(0);
+	}
+
+	private void continueQuit(i64 index) {
+		while (index < self.windows.length) {
+			OpenSession entry = self.windows[index];
+			Question? question = entry.window.checkBeforeClose();
+			if (question != null) {
+				@ui Function<void(AnswerRole?)>? prev = question.after;
+				i64 nextIndex = index + 1;
+				question.after = (role) => {
+					if (prev != null) {
+						prev(role);
+					}
+					RunningApp? live = @weak(self);
+					if (live == null) {
+						return;
+					}
+					if (role == AnswerRole.Cancel) {
+						live.isQuitting = false;
+						live.quitChecked = false;
+						live.syncStayAlive();
+					} else {
+						live.continueQuit(nextIndex);
+					}
+				};
+				entry.session.ask(question);
+				return;
+			}
+			index += 1;
+		}
+		self.quitChecked = true;
+		self.system.quit();
+	}
+
+	/// Closes the window belonging to `session` through `Window.close()` (running `beforeClose`).
+	void closeSession(UISession session) {
+		for each in self.windows {
+			if (each.session === session) {
+				each.window.close();
+				return;
+			}
+		}
+		session.backend.closeWindow();
+	}
+
+	/// Toggles full screen on the window belonging to `session`.
+	bool toggleFullScreen(UISession session) {
+		for each in self.windows {
+			if (each.session === session) {
+				each.window.toggleFullScreen();
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/// Brings an open `WindowRole.Settings` window to the front, returning whether one is open.
+	bool focusSettings() {
+		for each in self.windows {
+			if (each.window.windowRole == WindowRole.Settings) {
+				each.session.backend.showWindow();
+				self.use(each.session);
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/// Runs `beforeClose` on the window of `session` during a native OS quit (unless already checked by `requestQuit`).
+	/// Returns true when a confirmation question was opened on `session`.
+	bool askBeforeCloseFor(UISession session) {
+		if (self.quitChecked || session.isClosed) {
+			return false;
+		}
+		for each in self.windows {
+			if (each.session === session) {
+				Question? question = each.window.checkBeforeClose();
+				if (question != null) {
+					session.ask(question);
+					return true;
+				}
+				return false;
+			}
+		}
+		return false;
+	}
+
+	/// Delivers `content` to the app-level `takes` command registered with `UI.run`.
+	bool receiveContent(Content content) {
+		Command? takes = self.takes;
+		return takes != null && !self.hasEnded && self.commands.give(takes.name, content);
+	}
+
 	private void show(Window window, OpenedWindow place) {
 		OpenSession made = OpenSession(UISession.withBackend(place.backend, place.size.width, place.size.height, place.refreshHz, place.capture, place.theme, place.scale, isApple = self.system.isApple, commands = self.commands), window);
 		UISession session = made.session;
 		self.windows.push(made);
 		session.app = self;
 		session.drops.own = self.drag;
+		Display? targetDisplay = place.display;
+		if (targetDisplay != null && targetDisplay.hinge != null) {
+			session.display.setHinge(targetDisplay.hinge);
+		}
+		session.gamepadEnabled = self.gamepad || self.gamepadSource != null;
+		if (self.gamepadSource != null) {
+			session.setGamepad(self.gamepadSource);
+		}
 		window.session = session;
 		session.followTheme(self.theme);
 		window.mount(session.host);
+		bindWindowProperties(window, session);
 		session.sync();
 		self.use(session);
 		place.backend.attachSession(session);
@@ -212,6 +398,7 @@ class RunningApp implements IKeptByProgram {
 		if (next != null) {
 			self.use(next);
 		}
+		self.syncStayAlive();
 	}
 
 	/// Does what the app wants to do at its end, closes the windows, and waits for the commands that still work, such as one that
@@ -234,6 +421,7 @@ class RunningApp implements IKeptByProgram {
 			}
 			self.commands.waitForRuns(CLOSING_NANOS);
 			self.bar?.close();
+			self.stays?.close();
 			MainThread.letGo(self);
 		}
 	}
@@ -257,12 +445,63 @@ string freeShortcut(Commands commands, Vector<string> shortcuts) {
 	return "";
 }
 
+/// Finds the active `RunningApp` on the main thread, or null if `UI.run` is not running.
+RunningApp? runningAppOfProgram() {
+	IKeptByProgram? found = MainThread.kept((thing) => (thing as RunningApp?) != null);
+	return found != null ? found as RunningApp? : null;
+}
+
+/// Opens `window` in the active `RunningApp` (callable from any command).
+void openRuntimeWindow(Window window) {
+	RunningApp? app = runningAppOfProgram();
+	if (app == null) {
+		throw StateError("UI.open requires a running app started with UI.run");
+	}
+	app.openWindow(window);
+}
+
+/// Requests a clean quit on the active `RunningApp`.
+void requestAppQuit() {
+	RunningApp? app = runningAppOfProgram();
+	if (app != null) {
+		app.requestQuit();
+	} else {
+		applicationOfProgram().quit();
+	}
+}
+
+/// Delivers `content` to the active `RunningApp`'s `takes` command.
+bool deliverAppContent(Content content) {
+	RunningApp? app = runningAppOfProgram();
+	return app != null && app.receiveContent(content);
+}
+
+/// Starts an app on the program's active `IUIApplication`, closing `stays` on any early error.
+void startProgramApp(Function<Vector<Window>(Commands)> make, Function<void()>? atEnd, Function<Window(Commands)>? newWindow = null, @ui Function<Theme?()> theme = () => null, @closes TrayItem? stays = null, Command? takes = null, bool gamepad = false, IGamepadSource? gamepadSource = null) {
+	IUIApplication? system = null;
+	try {
+		system = applicationOfProgram();
+	} catch (IError error) {
+		stays?.close();
+		throw error;
+	}
+	startApp(system, make, atEnd, newWindow, theme, stays, takes, gamepad, gamepadSource);
+}
+
 /// Starts an app on `system`, as `UI.run` says.
-void startApp(IUIApplication system, Function<Vector<Window>(Commands)> make, Function<void()>? atEnd, Function<Window(Commands)>? newWindow = null, @ui Function<Theme?()> theme = () => null) {
-	useApplication(system);
-	// They end here, where nothing has to hurry, and not where the last object that knows them does.
-	UIDrawers drawers = UIDrawers();
-	RunningApp app = RunningApp(system, make, atEnd, newWindow, theme, drawers);
+void startApp(IUIApplication system, Function<Vector<Window>(Commands)> make, Function<void()>? atEnd, Function<Window(Commands)>? newWindow = null, @ui Function<Theme?()> theme = () => null, @closes TrayItem? stays = null, Command? takes = null, bool gamepad = false, IGamepadSource? gamepadSource = null) {
+	RunningApp? made = null;
+	try {
+		useApplication(system);
+		// They end here, where nothing has to hurry, and not where the last object that knows them does.
+		UIDrawers drawers = UIDrawers();
+		made = RunningApp(system, make, atEnd, newWindow, theme, drawers, takes, gamepad, gamepadSource);
+	} catch (IError error) {
+		stays?.close();
+		throw error;
+	}
+	RunningApp app = made;
+	app.keepTray(stays);
 	MainThread.keep(app);
 	MainThread.startThreads();
 	ConsoleOutput.useThread();

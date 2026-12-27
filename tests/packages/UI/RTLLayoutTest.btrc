@@ -1,0 +1,217 @@
+//! RTL layout mirroring, logical `Edge.Start`/`Edge.End` padding, `keepsDirection`, `keepsColors`,
+//! and UI driver direction switching tests.
+
+import Library.Commands.{Command, Commands, Parameter};
+import Library.Core.Collections.Handle;
+import Library.Core.Data.JSON;
+import Library.Core.Math.ParameterRange;
+import Library.Core.Reactive.{Outline, Selection, State, StateList};
+import Library.Geometry.{Point, Rect};
+import Library.Image.{Color, Image, PixelFormat};
+import Library.Testing.{Expect, TestRunner};
+import Library.Testing.UI.UIDriver;
+import Library.UI.ControlCatalog;
+import Library.UI.Input.Pointer;
+import Library.UI.Inspection;
+import Library.UI.Items.ItemLayout;
+import Library.UI.Layout.LayoutAlign;
+import Library.UI.Person;
+import Library.UI.Tree.{FormParts, Session};
+import Library.UI.View.{Axis, Pane, UI, View};
+
+struct TreeFolder {
+	const i64 id;
+	const i64 parent;
+	const string name;
+}
+
+Rect frameOf(UISession session, string tag) {
+	Handle<View> h = session.tree.findByTag(tag);
+	Expect.isFalse(h.isNone);
+	UIInspectNode? snap = session.inspectNode(h);
+	Expect.isTrue(snap != null);
+	return snap != null ? snap.frame : Rect();
+}
+
+Rect frameByText(UISession session, string text) {
+	for node in session.inspectTree() {
+		if (node.text == text || node.title == text) {
+			return node.frame;
+		}
+	}
+	Expect.isTrue(false, f"missing node with text {text}");
+	return Rect();
+}
+
+@test void rtlFlipsRowsColumnsLogicalEdgesFormsSplitsTreesAndSliders() {
+	UISession session = UISession.headless(640, 480, 120.0);
+	try {
+		State<f64> sliderVal = State(0.5);
+		State<string> fieldVal = State("hello");
+		StateList<TreeFolder> folders = StateList<TreeFolder>([TreeFolder(1, -1, "Root"), TreeFolder(2, 1, "Child")]);
+		Outline<TreeFolder> outline = folders.outline((f) => f.id, (f) => f.parent, Selection());
+		outline.toggle(outline.keyAt(0));
+
+		View row = UI.row([
+			UI.label("A").width(60.0).id("row_a"),
+			UI.label("B").width(60.0).id("row_b"),
+			UI.label("C").width(60.0).id("row_c"),
+		], gap = 10.0).id("rtl_row");
+
+		View media = UI.row([
+			UI.label("Prev").width(40.0).id("media_prev"),
+			UI.label("Play").width(40.0).id("media_play"),
+			UI.label("Next").width(40.0).id("media_next"),
+		], gap = 8.0).keepsDirection().id("media_bar");
+
+		View edgeBox = UI.row([UI.label("In").width(40.0).id("edge_child")]).padEdge(Edge.Start, 30.0).padEdge(Edge.End, 5.0).width(200.0).id("edge_box");
+		View physBox = UI.row([UI.label("Ph").width(40.0).id("phys_child")]).padEdge(Edge.Left, 30.0).padEdge(Edge.Right, 5.0).width(200.0).id("phys_box");
+
+		View alignedCol = UI.column([
+			UI.label("Start").width(60.0).align(LayoutAlign.Start).id("col_start"),
+			UI.label("End").width(60.0).align(LayoutAlign.End).id("col_end"),
+		]).width(200.0);
+
+		View split = UI.split([
+			UI.pane(UI.label("Side").id("split_side"), PaneRole.Sidebar, size = 120.0, min = 80.0, max = 200.0),
+			UI.pane(UI.label("Main").id("split_main"), PaneRole.Content),
+		]).height(60.0).id("split_view");
+
+		View form = UI.form([
+			UI.textField(fieldVal).labeled("Name").id("form_field"),
+		]).height(80.0).id("form_view");
+
+		View treeList = UI.items<TreeFolder>(outline, (item) => UI.branch<TreeFolder>(outline, item, UI.label(item.value.name)), ItemLayout.Rows(24.0)).height(60.0).id("tree_list");
+		View slider = UI.slider(sliderVal, 0.0, 1.0).width(200.0).id("rtl_slider");
+
+		UI.window("RTL", 640, 480).body(UI.column([row, media, edgeBox, physBox, alignedCol, split, form, treeList, slider], gap = 4.0)).mount(session.host);
+		session.sync();
+
+		// LTR baseline assertions.
+		Expect.isTrue(frameOf(session, "row_a").x < frameOf(session, "row_b").x);
+		Expect.isTrue(frameOf(session, "row_b").x < frameOf(session, "row_c").x);
+		Expect.isTrue(frameOf(session, "media_prev").x < frameOf(session, "media_next").x);
+		Expect.near(frameOf(session, "edge_child").x - frameOf(session, "edge_box").x, 30.0, 1.0);
+		Expect.near(frameOf(session, "phys_child").x - frameOf(session, "phys_box").x, 30.0, 1.0);
+		Expect.isTrue(frameOf(session, "col_start").x < frameOf(session, "col_end").x);
+		Expect.isTrue(frameOf(session, "split_side").x < frameOf(session, "split_main").x);
+		Expect.isTrue(frameByText(session, "Root").x < frameByText(session, "Child").x);
+
+		// Switch to RTL via synthetic event.
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.SetDirection(Direction.RightToLeft)));
+		Expect.equal(session.person.direction, Direction.RightToLeft);
+
+		// Rows flip A > B > C.
+		Expect.isTrue(frameOf(session, "row_a").x > frameOf(session, "row_b").x);
+		Expect.isTrue(frameOf(session, "row_b").x > frameOf(session, "row_c").x);
+
+		// Media transport with keepsDirection() stays LTR!
+		Expect.isTrue(frameOf(session, "media_prev").x < frameOf(session, "media_play").x);
+		Expect.isTrue(frameOf(session, "media_play").x < frameOf(session, "media_next").x);
+
+		// Logical Edge.Start flips to right edge; physical Edge.Left stays on left!
+		Rect eBox = frameOf(session, "edge_box");
+		Rect eChild = frameOf(session, "edge_child");
+		Expect.near((eBox.x + eBox.width) - (eChild.x + eChild.width), 30.0, 1.0);
+		// Physical left/right padding stays physical in RTL (right stays 5px, unlike logical Start=30px above).
+		Rect pBox = frameOf(session, "phys_box");
+		Rect pChild = frameOf(session, "phys_child");
+		Expect.near((pBox.x + pBox.width) - (pChild.x + pChild.width), 5.0, 1.0);
+		Expect.near(pChild.x - pBox.x, pBox.width - 5.0 - 40.0, 1.0);
+
+		// Column Start/End alignment flips.
+		Expect.isTrue(frameOf(session, "col_start").x > frameOf(session, "col_end").x);
+
+		// Split sidebar moves to the right of main content.
+		Expect.isTrue(frameOf(session, "split_side").x > frameOf(session, "split_main").x);
+
+		// Form row places label to the right of its control.
+		Rect fieldRect = frameOf(session, "form_field");
+		Handle<View> formRow = session.tree.parentOf(session.tree.findByTag("form_field"));
+		Handle<View> formLabel = session.tree.firstChildOf(formRow);
+		Rect labelRect = session.inspectNode(formLabel).frame || Rect();
+		Expect.isTrue(labelRect.x > fieldRect.x);
+
+		// Tree child is indented further from the right edge (smaller right edge than Root).
+		Rect rootRect = frameByText(session, "Root");
+		Rect childRect = frameByText(session, "Child");
+		Expect.isTrue(childRect.right < rootRect.right);
+
+		// RTL slider drag: dragging LEFT increases value.
+		Handle<View> sliderH = session.tree.findByTag("rtl_slider");
+		Rect sRect = frameOf(session, "rtl_slider");
+		f64 beforeVal = sliderVal.value;
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(Point(sRect.centerX, sRect.centerY), 1))));
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.PointerMove(Pointer(Point(sRect.centerX - 40.0, sRect.centerY), 2))));
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(Point(sRect.centerX - 40.0, sRect.centerY), 3))));
+		Expect.isTrue(sliderVal.value > beforeVal);
+
+		// Switch back to LTR.
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.SetDirection(Direction.LeftToRight)));
+		Expect.isTrue(frameOf(session, "row_a").x < frameOf(session, "row_c").x);
+	} finally {
+		session.close();
+	}
+}
+
+@test void imageKeepsColorsFlagIsTrackedAndInspected() {
+	UISession session = UISession.headless(320, 200, 120.0);
+	try {
+		Image img = Image.allocate(16, 16);
+		img.fillRect(0, 0, 16, 16, Color(200, 100, 50, 255));
+		UI.window("Images", 320, 200).body(UI.row([
+			UI.image(img).keepsColors().size(40.0, 40.0).id("photo"),
+			UI.image(img).size(40.0, 40.0).id("diagram"),
+		])).mount(session.host);
+		session.sync();
+
+		Handle<View> photo = session.tree.findByTag("photo");
+		Handle<View> diagram = session.tree.findByTag("diagram");
+		Expect.isTrue(keepsColorsOf(session.tree, photo));
+		Expect.isFalse(keepsColorsOf(session.tree, diagram));
+		Expect.isTrue(session.inspectNode(photo).keepsColors == true);
+		Expect.isFalse(session.inspectNode(diagram).keepsColors == true);
+	} finally {
+		session.close();
+	}
+}
+
+@test void driverSetDirectionSwitchesLayoutOverMCP() {
+	UISession session = UISession.headless(400, 200, 120.0);
+	try {
+		TestDir folder = TestDir.create();
+		try {
+			UIDriver driver = UIDriver.bind(folder.path("d.sock"), session);
+			try {
+				UI.window("DriverRTL", 400, 200).body(UI.row([
+					UI.label("First").width(80.0).id("first"),
+					UI.label("Second").width(80.0).id("second"),
+				], gap = 10.0)).mount(session.host);
+				session.sync();
+
+				Expect.isTrue(frameOf(session, "first").x < frameOf(session, "second").x);
+				string reply = "";
+				string req = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"setDirection\",\"arguments\":{\"direction\":\"rtl\"}}}";
+				Expect.isTrue(driver.answer(req, (text) => {
+					reply = text;
+				}));
+				Expect.isTrue(reply.contains("\"rtl\""));
+				Expect.equal(session.person.direction, Direction.RightToLeft);
+				Expect.isTrue(frameOf(session, "first").x > frameOf(session, "second").x);
+
+				string reqLtr = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"setDirection\",\"arguments\":{\"direction\":\"ltr\"}}}";
+				Expect.isTrue(driver.answer(reqLtr, (text) => {
+					reply = text;
+				}));
+				Expect.equal(session.person.direction, Direction.LeftToRight);
+				Expect.isTrue(frameOf(session, "first").x < frameOf(session, "second").x);
+			} finally {
+				driver.close();
+			}
+		} finally {
+			folder.close();
+		}
+	} finally {
+		session.close();
+	}
+}

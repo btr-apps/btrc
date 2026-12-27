@@ -1,0 +1,70 @@
+//! LayoutRTL: right-to-left layout mirroring and logical edge helpers for `LayoutEngine`.
+
+import Library.UI.ControlCatalog;
+import Library.UI.Layout.LayoutAlign;
+import Library.UI.Person;
+import Library.UI.Tree.NodeStorage;
+
+const f64 LAYOUT_EPS = 0.001;
+
+/// The cell of one child of a grid, and how many cells in a row are taken by the children without one of their own.
+struct GridCell {
+	const i64 col;
+	const i64 row;
+	const i64 colSpan;
+	const i64 rowSpan;
+	const i64 taken;
+}
+
+/// Whether two places are further apart than what can't be seen.
+@inline @ui bool differs(f64 now, f64 before) {
+	return Math.abs(now - before) > LAYOUT_EPS;
+}
+
+/// How far from the start something lies when `free` is left over.
+@inline @ui f64 alignedOffset(LayoutAlign align, f64 free) {
+	return align == LayoutAlign.Center || align == LayoutAlign.Baseline ? Math.max(0.0, free * 0.5) : align == LayoutAlign.End ? Math.max(0.0, free) : 0.0;
+}
+
+/// Horizontal offset inside a cell or cross-axis box of `free` extra points, flipping `Start` and `End` in RTL.
+@inline @ui f64 alignedOffsetX(LayoutAlign align, f64 free, bool isRTL) {
+	if (!isRTL) {
+		return alignedOffset(align, free);
+	}
+	return align == LayoutAlign.Center || align == LayoutAlign.Baseline ? Math.max(0.0, free * 0.5) : align == LayoutAlign.End ? 0.0 : Math.max(0.0, free);
+}
+
+/// Whether slot `s` lays out its children right-to-left given root direction `rootRTL`.
+/// Subtrees marked with `NODE_FLAG_KEEP_LTR` (e.g. media transport bars or waveforms) stay left-to-right.
+@inline @ui bool isSlotRTL(NodeStorage st, i64 s, bool rootRTL) {
+	if (!rootRTL) {
+		return false;
+	}
+	i64 at = s;
+	while (at >= 0) {
+		if ((st.flags[at] & NODE_FLAG_KEEP_LTR) != 0) {
+			return false;
+		}
+		at = st.parentSlots[at];
+	}
+	return true;
+}
+
+/// Resolves physical `(left, right)` padding for container slot `s`, mirroring logical start/end padding in RTL
+/// unless the node explicitly uses physical `Edge.Left` / `Edge.Right` padding.
+@inline @ui (f64, f64) horizontalPads(NodeStorage st, i64 s, bool isRTL) {
+	bool flip = isRTL && (st.flags[s] & NODE_FLAG_PHYSICAL_PAD) == 0;
+	return flip ? (st.padR[s], st.padL[s]) : (st.padL[s], st.padR[s]);
+}
+
+/// Horizontal position of a child of width `w` in a grid column span `[colStart, colEnd]` inside `[left, left + innerW]`.
+@inline @ui f64 placedGridX(f64 left, f64 innerW, f64 colStart, f64 colEnd, f64 w, LayoutAlign align, bool isRTL) {
+	f64 cellW = Math.max(0.0, colEnd - colStart);
+	f64 base = isRTL ? left + Math.max(0.0, innerW - colEnd) : left + colStart;
+	return base + alignedOffsetX(align, cellW - w, isRTL);
+}
+
+/// Horizontal position of a child of width `w` at forward flex position `cursor` inside `[left, left + innerW]`.
+@inline @ui f64 placedRowX(f64 left, f64 innerW, f64 cursor, f64 w, bool isRTL) {
+	return isRTL ? 2.0 * left + innerW - cursor - w : cursor;
+}

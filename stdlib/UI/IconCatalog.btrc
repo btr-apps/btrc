@@ -2,7 +2,7 @@
 
 /// Canonical cross-platform studio and system icons. `Library` is all the music that a person has, and `Playlist` a list of songs. `ChevronUpDown` says that one of
 /// several things is chosen here, on the control of a picker.
-public enum IconKind : u8 { None = 0, Play = 1, Pause = 2, Stop = 3, Record = 4, Undo = 5, Redo = 6, Search = 7, Settings = 8, Folder = 9, File = 10, Save = 11, Export = 12, Add = 13, Remove = 14, Trash = 15, Close = 16, Check = 17, Warning = 18, Error = 19, Info = 20, ChevronRight = 21, ChevronDown = 22, Sidebar = 23, Inspector = 24, Library = 25, Album = 26, Playlist = 27, ChevronUpDown = 28, ChevronLeft = 29 }
+public enum IconKind : u8 { None = 0, Play = 1, Pause = 2, Stop = 3, Record = 4, Undo = 5, Redo = 6, Search = 7, Settings = 8, Folder = 9, File = 10, Save = 11, Export = 12, Add = 13, Remove = 14, Trash = 15, Close = 16, Check = 17, Warning = 18, Error = 19, Info = 20, ChevronRight = 21, ChevronDown = 22, Sidebar = 23, Inspector = 24, Library = 25, Album = 26, Playlist = 27, ChevronUpDown = 28, Star = 29, Heart = 30, Filter = 31, Sort = 32, ChevronLeft = 33 }
 
 /// The last of them, for a loop over all.
 public const IconKind LAST_ICON = IconKind.ChevronLeft;
@@ -77,8 +77,164 @@ struct IconNames {
 		case IconKind.ChevronUpDown:
 			// Windows and Linux have no name for both arrows, so there it's the one that points down.
 			return IconNames("chevron.up.chevron.down", "E70D", "go-down", "unfold_more", "M5 6L8 3L11 6M5 10L8 13L11 10");
+		case IconKind.Star:
+			return IconNames("star.fill", "E735", "starred", "star", "M8 1.5L9.9 5.5L14.5 6.1L11.1 9.2L12 13.8L8 11.6L4 13.8L4.9 9.2L1.5 6.1L6.1 5.5Z");
+		case IconKind.Heart:
+			return IconNames("heart.fill", "EB52", "emblem-favorite", "favorite", "M8 14L2.5 8.5L2.5 5.5L4.5 3.5L6.5 3.5L8 5L9.5 3.5L11.5 3.5L13.5 5.5L13.5 8.5Z");
+		case IconKind.Filter:
+			return IconNames("line.3.horizontal.decrease.circle", "E71C", "view-filter", "filter_list", "M2 3H14L9.5 8.5V13.5L6.5 12V8.5Z");
+		case IconKind.Sort:
+			return IconNames("arrow.up.arrow.down", "E8CB", "view-sort-ascending", "sort", "M5 3V13M2.5 5.5L5 3L7.5 5.5M11 13V3M8.5 10.5L11 13L13.5 10.5");
 		case IconKind.ChevronLeft:
 			return IconNames("chevron.left", "E76B", "go-previous", "chevron_left", "M10 3L5 8L10 13");
+	}
+}
+
+/// Canonical string name of `icon`, matching `Command.icon`.
+@noThrow public string iconName(IconKind icon) {
+	switch (icon) {
+		case IconKind.None:
+			return "";
+		case IconKind.Play:
+			return "Play";
+		case IconKind.Pause:
+			return "Pause";
+		case IconKind.Stop:
+			return "Stop";
+		case IconKind.Record:
+			return "Record";
+		case IconKind.Undo:
+			return "Undo";
+		case IconKind.Redo:
+			return "Redo";
+		case IconKind.Search:
+			return "Search";
+		case IconKind.Settings:
+			return "Settings";
+		case IconKind.Folder:
+			return "Folder";
+		case IconKind.File:
+			return "File";
+		case IconKind.Save:
+			return "Save";
+		case IconKind.Export:
+			return "Export";
+		case IconKind.Add:
+			return "Add";
+		case IconKind.Remove:
+			return "Remove";
+		case IconKind.Trash:
+			return "Trash";
+		case IconKind.Close:
+			return "Close";
+		case IconKind.Check:
+			return "Check";
+		case IconKind.Warning:
+			return "Warning";
+		case IconKind.Error:
+			return "Error";
+		case IconKind.Info:
+			return "Info";
+		case IconKind.ChevronRight:
+			return "ChevronRight";
+		case IconKind.ChevronDown:
+			return "ChevronDown";
+		case IconKind.Sidebar:
+			return "Sidebar";
+		case IconKind.Inspector:
+			return "Inspector";
+		case IconKind.Library:
+			return "Library";
+		case IconKind.Album:
+			return "Album";
+		case IconKind.Playlist:
+			return "Playlist";
+		case IconKind.ChevronUpDown:
+			return "ChevronUpDown";
+		case IconKind.Star:
+			return "Star";
+		case IconKind.Heart:
+			return "Heart";
+		case IconKind.Filter:
+			return "Filter";
+		case IconKind.Sort:
+			return "Sort";
+		case IconKind.ChevronLeft:
+			return "ChevronLeft";
+	}
+}
+
+/// Resolves a canonical icon name (case-insensitive) to `IconKind`, or `IconKind.None`.
+public IconKind iconKindNamed(string name) {
+	switch (name.trim().toLowerASCII()) {
+		case "play":
+			return IconKind.Play;
+		case "pause":
+			return IconKind.Pause;
+		case "stop":
+			return IconKind.Stop;
+		case "record":
+			return IconKind.Record;
+		case "undo":
+			return IconKind.Undo;
+		case "redo":
+			return IconKind.Redo;
+		case "search":
+			return IconKind.Search;
+		case "settings":
+			return IconKind.Settings;
+		case "folder":
+			return IconKind.Folder;
+		case "file":
+			return IconKind.File;
+		case "save":
+			return IconKind.Save;
+		case "export":
+			return IconKind.Export;
+		case "add":
+			return IconKind.Add;
+		case "remove":
+			return IconKind.Remove;
+		case "trash":
+			return IconKind.Trash;
+		case "close":
+			return IconKind.Close;
+		case "check":
+			return IconKind.Check;
+		case "warning":
+			return IconKind.Warning;
+		case "error":
+			return IconKind.Error;
+		case "info":
+			return IconKind.Info;
+		case "chevronright":
+			return IconKind.ChevronRight;
+		case "chevrondown":
+			return IconKind.ChevronDown;
+		case "sidebar":
+			return IconKind.Sidebar;
+		case "inspector":
+			return IconKind.Inspector;
+		case "library":
+			return IconKind.Library;
+		case "album":
+			return IconKind.Album;
+		case "playlist":
+			return IconKind.Playlist;
+		case "chevronupdown":
+			return IconKind.ChevronUpDown;
+		case "star":
+			return IconKind.Star;
+		case "heart":
+			return IconKind.Heart;
+		case "filter":
+			return IconKind.Filter;
+		case "sort":
+			return IconKind.Sort;
+		case "chevronleft":
+			return IconKind.ChevronLeft;
+		default:
+			return IconKind.None;
 	}
 }
 

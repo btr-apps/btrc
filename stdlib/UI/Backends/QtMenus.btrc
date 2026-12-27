@@ -2,7 +2,7 @@
 
 import Library.Geometry.Point;
 import Library.Interop.Qt.Qt;
-import Library.UI.Backends.{QtControls, QtKeys, QtPeers};
+import Library.UI.Backends.{QtKeys, QtPeers};
 import Library.UI.Qt.{Classes, Raw};
 import Library.UI.Services.UIServices;
 
@@ -87,7 +87,7 @@ class QtMenuPeer implements IMenuPeer {
 			if (entry.isLine) {
 				into.addSeparator();
 			} else if (inner != null) {
-				QMenu? made = into.addMenu(withoutMarks(entry.label));
+				QMenu? made = into.addMenu(mnemonicLabel(entry.label, entry.letter, "&"));
 				inner.followOpening(made);
 			} else {
 				self.addRow(into, entry);
@@ -99,7 +99,8 @@ class QtMenuPeer implements IMenuPeer {
 		string keys = qtShortcut(entry.shortcut);
 		string name = entry.name;
 		// What stands after a tab is at the end of the row. The session has the keys itself, so Qt only shows them.
-		QAction? row = into.addAction(keys.isEmpty ? withoutMarks(entry.label) : f"{withoutMarks(entry.label)}\t{keys}");
+		string text = mnemonicLabel(entry.label, entry.letter, "&");
+		QAction? row = into.addAction(keys.isEmpty ? text : f"{text}\t{keys}");
 		if (row == null) {
 			return;
 		}
@@ -133,7 +134,7 @@ class QtMenuPeer implements IMenuPeer {
 		for entry in self.entries {
 			QtMenuPeer? inner = entry.submenu as QtMenuPeer?;
 			if (inner != null) {
-				inner.followOpening(bar.addMenu(withoutMarks(entry.label)));
+				inner.followOpening(bar.addMenu(mnemonicLabel(entry.label, entry.letter, "&")));
 			}
 		}
 	}

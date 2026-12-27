@@ -1,0 +1,217 @@
+//! DirectionalFocus: geometric 2D focus navigation (`Up`, `Down`, `Left`, `Right`) using solved layout rectangles, plus arrow-key navigation inside toolbars and button groups.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.Rect;
+import Library.UI.ControlCatalog;
+import Library.UI.Input.Keymap;
+import Library.UI.Layout.LayoutFrame;
+import Library.UI.Tree.{ControlHost, FocusScopes, NodeStorage, ViewTree};
+import Library.UI.View.View;
+
+/// Cardinal directions for geometric focus traversal (keyboard groups and gamepads).
+public enum FocusDirection : u8 { Up = 0, Down = 1, Left = 2, Right = 3 }
+
+/// Converts an arrow `MoveKey` to a `FocusDirection`, or `null` for non-arrow keys.
+public FocusDirection? directionOfMoveKey(MoveKey move) {
+	switch (move) {
+		case MoveKey.Up:
+			return FocusDirection.Up;
+		case MoveKey.Down:
+			return FocusDirection.Down;
+		case MoveKey.Left:
+			return FocusDirection.Left;
+		case MoveKey.Right:
+			return FocusDirection.Right;
+		default:
+			return null;
+	}
+}
+
+/// Moves focus to the best focusable control in `direction` from the current focus using `LayoutFrame` rectangles.
+///
+/// When `scopeRoot` is non-none, restricts candidates to descendants of `scopeRoot`. Allocates nothing.
+Handle<View> moveFocusInDirection(ControlHost host, FocusScopes scopes, FocusDirection direction, Handle<View> scopeRoot = Handle()) {
+	scopes.follow(host);
+	LayoutFrame painted = host.layout.frame;
+	i64 count = painted.visibleNodeCount;
+	if (count <= 0) {
+		return Handle();
+	}
+	Handle<View> current = scopes.focused;
+	Rect? origin = current.isNone ? null : painted.rectOf(host.tree, current);
+	if (origin == null) {
+		// Nothing focused yet: pick the first eligible stop in paint order.
+		for (i64 i = 0; i < count; i += 1) {
+			Handle<View> cand = host.tree.handleAtSlot(painted.topoSlotAt(i));
+			if (scopes.isStop(host, cand) && (scopeRoot.isNone || FocusScopes.isIn(host.tree, cand, scopeRoot))) {
+				host.setFocus(cand);
+				scopes.mark(host, true);
+				return cand;
+			}
+		}
+		return Handle();
+	}
+
+	Rect from = origin;
+	f64 fx = from.x + from.width * 0.5;
+	f64 fy = from.y + from.height * 0.5;
+
+	Handle<View> best = Handle();
+	i64 bestTier = 3;
+	f64 bestScore = Math.inf();
+
+	for (i64 i = 0; i < count; i += 1) {
+		i64 slot = painted.topoSlotAt(i);
+		Handle<View> cand = host.tree.handleAtSlot(slot);
+		if (cand == current || !scopes.isStop(host, cand)) {
+			continue;
+		}
+		if (!scopeRoot.isNone && !FocusScopes.isIn(host.tree, cand, scopeRoot)) {
+			continue;
+		}
+		Rect box = painted.rectAtSlot(slot);
+		if (box.width <= 0.0 || box.height <= 0.0) {
+			continue;
+		}
+		f64 cx = box.x + box.width * 0.5;
+		f64 cy = box.y + box.height * 0.5;
+		f64 primaryCenter = 0.0;
+		f64 primaryEdge = 0.0;
+		f64 crossGap = 0.0;
+		f64 crossCenter = 0.0;
+		bool inDirection = false;
+		switch (direction) {
+			case FocusDirection.Right:
+				inDirection = cx > fx + 0.5 && box.x >= from.x + 0.5;
+				primaryCenter = cx - fx;
+				primaryEdge = Math.max(0.0, box.x - from.right);
+				crossGap = intervalGap(from.y, from.bottom, box.y, box.bottom);
+				crossCenter = Math.abs(cy - fy);
+			case FocusDirection.Left:
+				inDirection = cx < fx - 0.5 && box.right <= from.right - 0.5;
+				primaryCenter = fx - cx;
+				primaryEdge = Math.max(0.0, from.x - box.right);
+				crossGap = intervalGap(from.y, from.bottom, box.y, box.bottom);
+				crossCenter = Math.abs(cy - fy);
+			case FocusDirection.Down:
+				inDirection = cy > fy + 0.5 && box.y >= from.y + 0.5;
+				primaryCenter = cy - fy;
+				primaryEdge = Math.max(0.0, box.y - from.bottom);
+				crossGap = intervalGap(from.x, from.right, box.x, box.right);
+				crossCenter = Math.abs(cx - fx);
+			case FocusDirection.Up:
+				inDirection = cy < fy - 0.5 && box.bottom <= from.bottom - 0.5;
+				primaryCenter = fy - cy;
+				primaryEdge = Math.max(0.0, from.y - box.bottom);
+				crossGap = intervalGap(from.x, from.right, box.x, box.right);
+				crossCenter = Math.abs(cx - fx);
+		}
+		if (!inDirection) {
+			continue;
+		}
+		i64 tier = crossGap <= 0.5 ? 0 : crossGap <= primaryCenter * 1.5 ? 1 : 2;
+		f64 score = tier == 0 ? primaryEdge + 0.25 * crossCenter + 0.1 * primaryCenter : tier == 1 ? primaryEdge + 2.5 * crossGap + 0.25 * crossCenter : primaryCenter + 4.0 * crossGap;
+		if (tier < bestTier || tier == bestTier && score < bestScore) {
+			bestTier = tier;
+			bestScore = score;
+			best = cand;
+		}
+	}
+	if (!best.isNone) {
+		host.setFocus(best);
+		scopes.mark(host, true);
+	}
+	return best;
+}
+
+/// Gap between two 1D intervals `[a0, a1]` and `[b0, b1]`, or `0.0` when they overlap.
+@inline @realtime f64 intervalGap(f64 a0, f64 a1, f64 b0, f64 b1) {
+	if (b0 > a1) {
+		return b0 - a1;
+	}
+	if (a0 > b1) {
+		return a0 - b1;
+	}
+	return 0.0;
+}
+
+/// Whether `kind` is a button-like control that participates in arrow-key navigation inside a toolbar or button group.
+@inline @realtime bool isGroupControl(ControlKind kind) {
+	return kind == ControlKind.Button || kind == ControlKind.Switch || kind == ControlKind.Disclosure || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl;
+}
+
+/// Returns the enclosing toolbar or pure button-group container around `node`, or none if `node` is not inside one.
+Handle<View> buttonGroupAround(ControlHost host, Handle<View> node) {
+	ViewTree tree = host.tree;
+	if (!tree.isValid(node) || !isGroupControl(tree.kindOf(node))) {
+		return Handle();
+	}
+	Handle<View> parent = tree.parentOf(node);
+	if (!tree.isValid(parent)) {
+		return Handle();
+	}
+	ControlKind parentKind = tree.kindOf(parent);
+	if (parentKind == ControlKind.Toolbar) {
+		return parent;
+	}
+	if (parentKind != ControlKind.Grid) {
+		return Handle();
+	}
+	// A Grid acts as a button group when it holds at least two direct button-like controls and no text fields or lists.
+	i64 controls = 0;
+	Handle<View> child = tree.firstChildOf(parent);
+	while (!child.isNone) {
+		if (tree.isVisible(child)) {
+			ControlKind ck = tree.kindOf(child);
+			if (isGroupControl(ck)) {
+				controls += 1;
+			} else if (controlIsTyped(ck) || ck == ControlKind.Viewport) {
+				return Handle();
+			}
+		}
+		child = tree.nextSiblingOf(child);
+	}
+	return controls >= 2 ? parent : Handle();
+}
+
+/// Handles an arrow key inside a toolbar or button group (WAI-ARIA toolbar pattern). Returns whether focus moved.
+bool moveFocusInButtonGroup(ControlHost host, FocusScopes scopes, MoveKey move) {
+	FocusDirection? dir = directionOfMoveKey(move);
+	if (dir == null) {
+		return false;
+	}
+	Handle<View> group = buttonGroupAround(host, scopes.focused);
+	if (group.isNone) {
+		return false;
+	}
+	Handle<View> moved = moveFocusInDirection(host, scopes, dir, group);
+	if (!moved.isNone) {
+		return true;
+	}
+	// Wrap around at the ends of a toolbar for Left/Right navigation.
+	if (host.tree.kindOf(group) == ControlKind.Toolbar && (dir == FocusDirection.Left || dir == FocusDirection.Right)) {
+		return wrapToolbarFocus(host, scopes, group, dir == FocusDirection.Right);
+	}
+	return false;
+}
+
+/// Wraps focus to the first (for `toFirst`) or last focusable control in `toolbar`.
+bool wrapToolbarFocus(ControlHost host, FocusScopes scopes, Handle<View> toolbar, bool toFirst) {
+	LayoutFrame painted = host.layout.frame;
+	i64 count = painted.visibleNodeCount;
+	Handle<View> picked = Handle();
+	for (i64 i = 0; i < count; i += 1) {
+		i64 idx = toFirst ? i : count - 1 - i;
+		Handle<View> cand = host.tree.handleAtSlot(painted.topoSlotAt(idx));
+		if (FocusScopes.isIn(host.tree, cand, toolbar) && scopes.isStop(host, cand)) {
+			picked = cand;
+			break;
+		}
+	}
+	if (!picked.isNone && picked != scopes.focused) {
+		host.setFocus(picked);
+		scopes.mark(host, true);
+		return true;
+	}
+	return false;
+}

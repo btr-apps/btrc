@@ -1,0 +1,294 @@
+//! Toolbar: `ControlKind.Toolbar` construction, overflow into an end menu (last items first when narrow), and customization state.
+
+import Library.Commands.{Command, Commands};
+import Library.Core.Collections.Handle;
+import Library.Core.Concurrency.{MainQueue, MainReceivers};
+import Library.Core.Reactive.State;
+import Library.Geometry.Rect;
+import Library.UI.{ControlCatalog, IconCatalog, MaterialCatalog};
+import Library.UI.Layout.LayoutAlign;
+import Library.UI.Tree.{ControlHost, LookParts};
+import Library.UI.View.{UI, View};
+
+/// Minimum room reserved for the overflow menu button when items do not fit.
+const f64 OVERFLOW_BUTTON_WIDTH = 36.0;
+
+/// Stored toolbar customization for one customizable toolbar `id`.
+public class ToolbarCustomization {
+	public const string id;
+	public Vector<string> hiddenTags = [];
+	public Vector<string> orderTags = [];
+
+	public ToolbarCustomization(string id) {
+		self.id = id;
+	}
+
+	/// Whether item `tag` is hidden by the person's customization.
+	public bool isHidden(string tag) {
+		return !tag.isEmpty && self.hiddenTags.contains(tag);
+	}
+
+	/// Hides or shows item `tag` in this toolbar.
+	public void setHidden(string tag, bool hidden) {
+		if (tag.isEmpty) {
+			return;
+		}
+		i64 at = self.hiddenTags.indexOf(tag);
+		if (hidden && at < 0) {
+			self.hiddenTags.push(tag);
+		} else if (!hidden && at >= 0) {
+			self.hiddenTags.removeAt(at);
+		}
+	}
+
+	/// Resets hidden items and ordering to defaults.
+	public void reset() {
+		self.hiddenTags.clear();
+		self.orderTags.clear();
+	}
+}
+
+/// Process-wide store of toolbar customizations keyed by `id`.
+class ToolbarStore implements IKeptByProgram {
+	const Map<string, ToolbarCustomization> all = Map<string, ToolbarCustomization>();
+
+	ToolbarStore() {}
+
+	static ToolbarStore shared() {
+		IKeptByProgram? found = MainThread.kept((thing) => (thing as ToolbarStore?) != null);
+		if (found != null) {
+			ToolbarStore? existing = found as ToolbarStore?;
+			if (existing != null) {
+				return existing;
+			}
+		}
+		ToolbarStore created = ToolbarStore();
+		MainThread.keep(created);
+		return created;
+	}
+}
+
+/// Returns the customization state for a toolbar with `id`.
+public ToolbarCustomization toolbarCustomization(string id) {
+	ToolbarStore store = ToolbarStore.shared();
+	ToolbarCustomization? found = store.all[id];
+	if (found != null) {
+		return found;
+	}
+	ToolbarCustomization created = ToolbarCustomization(id);
+	store.all[id] = created;
+	return created;
+}
+
+/// Tracks natural item widths and hides trailing items into an overflow menu when the toolbar is narrower than its items.
+class ToolbarOverflow {
+	const Vector<View> items;
+	const View overflowButton;
+	const State<Vector<Command>> overflowCommands;
+	const State<bool> hasOverflow;
+	const string customId;
+	Vector<f64> naturalWidths = [];
+	f64 lastWidth = -1.0;
+
+	ToolbarOverflow(Vector<View> items, View overflowButton, State<Vector<Command>> overflowCommands, State<bool> hasOverflow, string customId) {
+		self.items = items;
+		self.overflowButton = overflowButton;
+		self.overflowCommands = overflowCommands;
+		self.hasOverflow = hasOverflow;
+		self.customId = customId;
+		for (i64 i = 0; i < items.length; i += 1) {
+			self.naturalWidths.push(0.0);
+		}
+	}
+
+	/// Updates visible items and overflow menu entries for `availableWidth`. Returns whether any item visibility changed.
+	bool fit(ControlHost host, Handle<View> barNode, f64 availableWidth) {
+		if (availableWidth <= 0.0) {
+			return false;
+		}
+		i64 nonSpacers = 0;
+		for (i64 i = 0; i < self.items.length; i += 1) {
+			View item = self.items[i];
+			if (item.isToolbarSpace) {
+				continue;
+			}
+			nonSpacers += 1;
+			if (!host.tree.isValid(item.handle)) {
+				continue;
+			}
+			if (host.tree.isVisible(item.handle)) {
+				i64? slot = host.tree.slotOf(item.handle);
+				f64 measured = slot != null ? host.layout.frame.measW[slot] : 0.0;
+				Rect? frame = host.layout.frame.rectOf(host.tree, item.handle);
+				f64 width = Math.max(measured, frame != null ? frame.width : 0.0);
+				if (width > 0.0) {
+					self.naturalWidths[i] = width;
+				}
+			}
+		}
+		// Never collapse a single non-command item (keeps simple single-label toolbars intact).
+		if (nonSpacers <= 1 && self.customId.isEmpty) {
+			return false;
+		}
+		ToolbarCustomization? custom = self.customId.isEmpty ? null : toolbarCustomization(self.customId);
+		i64 barSlot = host.tree.slotOf(barNode) || -1;
+		f64 gap = barSlot >= 0 ? host.tree.storage.gaps[barSlot] : 0.0;
+		f64 padSides = barSlot >= 0 ? host.tree.storage.padL[barSlot] + host.tree.storage.padR[barSlot] : 0.0;
+		f64 innerWidth = Math.max(0.0, availableWidth - padSides);
+		Vector<bool> keep = Vector<bool>(self.items.length);
+		f64 used = 0.0;
+		i64 shownCount = 0;
+		for (i64 i = 0; i < self.items.length; i += 1) {
+			View item = self.items[i];
+			bool customHidden = custom != null && custom.isHidden(item.tag);
+			keep.push(!customHidden);
+			if (!customHidden && !item.isToolbarSpace && self.naturalWidths[i] > 0.0) {
+				used += self.naturalWidths[i] + (shownCount > 0 ? gap : 0.0);
+				shownCount += 1;
+			}
+		}
+		bool needsOverflow = used > innerWidth + 0.5;
+		Vector<Command> hiddenCommands = [];
+		i64 overflowed = 0;
+		if (needsOverflow) {
+			f64 limit = Math.max(0.0, innerWidth - OVERFLOW_BUTTON_WIDTH - gap);
+			f64 cur = used;
+			// Hide non-spacer items from last to first until the remaining items plus overflow button fit.
+			for (i64 i = self.items.length - 1; i >= 0 && cur > limit + 0.5; i -= 1) {
+				if (!keep[i] || self.items[i].isToolbarSpace || self.naturalWidths[i] <= 0.0) {
+					continue;
+				}
+				keep[i] = false;
+				overflowed += 1;
+				shownCount -= 1;
+				cur -= self.naturalWidths[i] + (shownCount > 0 ? gap : 0.0);
+			}
+		}
+		// Also hide trailing spacers when overflowing so the overflow menu stays cleanly at the end.
+		for (i64 i = 0; i < self.items.length; i += 1) {
+			if (!keep[i]) {
+				for cmd in self.items[i].toolbarCommands {
+					hiddenCommands.push(cmd);
+				}
+			}
+		}
+		bool changed = false;
+		for (i64 i = 0; i < self.items.length; i += 1) {
+			Handle<View> h = self.items[i].handle;
+			if (host.tree.isValid(h) && host.tree.isVisible(h) != keep[i]) {
+				host.tree.setVisible(h, keep[i]);
+				changed = true;
+			}
+		}
+		bool showOverflow = overflowed > 0;
+		if (self.hasOverflow.peek() != showOverflow) {
+			self.hasOverflow.value = showOverflow;
+			changed = true;
+		}
+		if (self.overflowCommands.peek().length != hiddenCommands.length || changed) {
+			self.overflowCommands.value = hiddenCommands;
+		}
+		self.lastWidth = availableWidth;
+		return changed;
+	}
+}
+
+/// Builds a `ControlKind.Toolbar` view for `tools` with optional customization `customId` and automatic last-first overflow.
+View buildToolbar(Vector<View> tools, string customId = "") {
+	State<Vector<Command>> overflowCommands = State<Vector<Command>>([]);
+	State<bool> hasOverflow = State(false);
+	View overflowButton = UI.menuButton("", () => overflowCommands.value, icon = IconKind.ChevronRight).id("toolbar.overflow").visible(hasOverflow.value);
+	Vector<View> children = [];
+	for tool in tools {
+		children.push(tool);
+	}
+	children.push(overflowButton);
+	ToolbarOverflow overflow = ToolbarOverflow(tools, overflowButton, overflowCommands, hasOverflow, customId);
+	return View(ControlKind.Toolbar, children).with((live, node) => {
+		live.tree.setHorizontal(node, true);
+		live.tree.setAlign(node, LayoutAlign.Center);
+		live.tree.setMaterial(node, MaterialKind.Toolbar);
+		leaveGap(live, node, null);
+		leaveRoom(live, node, null);
+		live.onSolved(node, () => {
+			ControlHost? h = @weak(live);
+			if (h == null || !h.tree.isValid(node)) {
+				return false;
+			}
+			Rect? frame = h.layout.frame.rectOf(h.tree, node);
+			return frame != null && overflow.fit(h, node, frame.width);
+		});
+		live.onResized(node, (_resized, size) => {
+			ControlHost? h = @weak(live);
+			if (h != null && h.tree.isValid(node)) {
+				overflow.fit(h, node, size.width);
+			}
+		});
+	});
+}
+
+/// Builds a command button (with optional split-button chevron menu `more`), icon, active checked state, and hover hint link.
+View buttonView(Command command, Vector<Command>? more = null) {
+	View primary = View(ControlKind.Button).with((host, node) => {
+		host.handlersFor(node).commandName = command.name;
+		host.tree.setDestructive(node, command.destructive);
+		IconKind cmdIcon = iconKindNamed(command.icon);
+		if (cmdIcon != IconKind.None) {
+			host.tree.setIcon(node, cmdIcon);
+		}
+		host.bind(node, (live) => {
+			live.tree.setTitle(node, live.commands?.labelOf(command.name, command.label) || command.label);
+		});
+		host.bind(node, (live) => {
+			Commands? commands = live.commands;
+			live.tree.setEnabled(node, commands == null || commands.isEnabled(command.name));
+		});
+		host.bind(node, (live) => {
+			live.tree.setChecked(node, live.commands?.isOn(command.name) == true);
+		});
+		host.onClick(node, (_node) => {
+			@weak(host).commands?.press(command.name);
+		});
+	});
+	primary.toolbarCommands.push(command);
+	if (more == null || more.isEmpty) {
+		return primary;
+	}
+	Vector<Command> extras = more;
+	View chevron = UI.menuButton("", extras, icon = IconKind.ChevronDown).id(f"{command.name}.more");
+	View split = UI.row([primary, chevron], gap = 0.0, align = LayoutAlign.Center);
+	split.toolbarCommands.push(command);
+	for each in extras {
+		split.toolbarCommands.push(each);
+	}
+	return split;
+}
+
+/// Builds a command progress row shown while `command` is running in the background.
+View commandProgressView(Command command, @ui Function<f64?()> share, @ui Function<void()>? cancel) {
+	View bar = UI.progress(() => share()).grow();
+	View cancelBtn = View(ControlKind.Button).id(f"progress.cancel.{command.name}").with((host, btn) => {
+		host.tree.setTitle(btn, "Cancel");
+		host.onClick(btn, (_btn) => {
+			if (cancel != null) {
+				cancel();
+			}
+		});
+	});
+	Vector<View> parts = cancel != null ? [UI.label(command.label), bar, cancelBtn] : [UI.label(command.label), bar];
+	return UI.row(parts, gap = 8.0, align = LayoutAlign.Center).with((host, node) => {
+		host.bind(node, (live) => {
+			Commands? cmds = live.commands;
+			bool running = false;
+			if (cmds != null) {
+				for each in cmds.working {
+					if (each.name == command.name) {
+						running = true;
+						break;
+					}
+				}
+			}
+			live.tree.setVisible(node, running);
+		});
+	});
+}

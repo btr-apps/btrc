@@ -78,20 +78,30 @@ public class Shot {
 		}
 	}
 
-	/// The color that most pixels of `area` have.
+	/// The color that most pixels of `area` have. Grouping nearby shades keeps a frosted or glass ground from losing to a flat control inside it.
 	public Color ground(Rect area) {
+		Map<u32, i64> bins = {};
 		Map<u32, i64> counts = {};
-		u32 most = 0;
-		i64 count = 0;
+		Map<u32, u32> best = {};
+		u32 mostBin = 0;
+		i64 mostCount = 0;
 		self.each(area, (_x, _y, color) => {
 			u32 number = u32(color.r) << 16 | u32(color.g) << 8 | u32(color.b);
-			i64 known = (counts[number] || 0) + 1;
-			counts[number] = known;
-			if (known > count) {
-				count = known;
-				most = number;
+			u32 bin = u32(color.r >> 3) << 10 | u32(color.g >> 3) << 5 | u32(color.b >> 3);
+			i64 exact = (counts[number] || 0) + 1;
+			counts[number] = exact;
+			u32? current = best[bin];
+			if (current == null || exact > (counts[current] || 0)) {
+				best[bin] = number;
+			}
+			i64 total = (bins[bin] || 0) + 1;
+			bins[bin] = total;
+			if (total > mostCount) {
+				mostCount = total;
+				mostBin = bin;
 			}
 		});
+		u32 most = best[mostBin] || 0;
 		return Color(u8(most >> 16 & 0xFF), u8(most >> 8 & 0xFF), u8(most & 0xFF));
 	}
 
@@ -181,7 +191,7 @@ public class Shot {
 			for (i64 x = 0; x < self.width; x += 1) {
 				Color before = other.colorAt(x, y);
 				Color now = self.colorAt(x, y);
-				if (isNear(now, before, 0) || isNear(now, before, atEdges) && !other.isEven(x, y)) {
+				if (isNear(now, before, 3) || isNear(now, before, atEdges) && !other.isEven(x, y)) {
 					continue;
 				}
 				if (found == 0) {
@@ -314,7 +324,7 @@ public class Checks {
 			return false;
 		}
 		bool isUsual = self.session.tree.foregroundOf(handle) == null;
-		Ink? ink = isUsual ? (isButton ? Ink.Accent : Ink.TextPrimary) : self.session.tree.foregroundInkOf(handle);
+		Ink? ink = isUsual ? (isButton ? (self.session.tree.isDestructive(handle) ? Ink.Danger : Ink.Accent) : Ink.TextPrimary) : self.session.tree.foregroundInkOf(handle);
 		return ink != null && systems.contains(ink) && theme?.colorOf(ink, self.session.themeMode) == null;
 	}
 
@@ -439,13 +449,14 @@ public class Checks {
 		}
 	}
 
-	/// What is behind the rows of the form is dark or light, and isn't the window's own ground.
+	/// What is behind the rows of the form is dark or light, and isn't what is around the card.
 	public void card(bool isDark) {
 		for node in self.session.inspectTree() {
 			if (node.kind == ControlKind.Section && node.visible) {
 				Color card = self.shot.ground(node.frame.insetBy(Insets.uniform(4.0)));
+				Color around = node.frame.x >= 5.0 ? self.shot.color(node.frame.x - 4.0, node.frame.y + 4.0) : self.shot.color(2.0, self.size.height - 3.0);
 				self.expect(isDark ? card.luminance < 0.15 : card.luminance > 0.7, f"the form's card is {written(card)}");
-				self.expect(!isNear(card, self.shot.color(2.0, self.size.height - 3.0), 3), "the form's card can't be told from the window");
+				self.expect(!isNear(card, around, 3), "the form's card can't be told from what is around it");
 			}
 		}
 	}

@@ -131,11 +131,11 @@ GtkObject makeControl(ControlKind kind) {
 			return makeLabel();
 		case ControlKind.Button:
 			return need(gtk_button_new(), "gtk_button_new");
-		case ControlKind.TextField:
+		case ControlKind.TextField, ControlKind.NumberField, ControlKind.DateField, ControlKind.ColorField:
 			return need(gtk_entry_new(), "gtk_entry_new");
 		case ControlKind.SearchField:
 			return need(gtk_search_entry_new(), "gtk_search_entry_new");
-		case ControlKind.Slider:
+		case ControlKind.Slider, ControlKind.RangeSlider:
 			GtkObject slider = need(gtk_scale_new_with_range(code(GTK_ORIENTATION_HORIZONTAL()), 0.0, 1.0, SLIDER_STEP), "gtk_scale_new_with_range");
 			gtk_scale_set_draw_value(slider, 0);
 			gtk_range_set_round_digits(slider, NO_ROUNDING);
