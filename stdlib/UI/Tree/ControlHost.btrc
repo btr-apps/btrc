@@ -718,9 +718,14 @@ public class ControlHost {
 		return Handle();
 	}
 
+	/// Whether a double click on `target` opens something, as `View.opens` says.
+	bool opensAt(Handle<View> target) {
+		return self.handlers[self.handledBy(target, true)].opens == true;
+	}
+
 	/// Whether a control of this `kind` does something with a click by itself: a field takes the focus, a switch turns. A
 	/// button and a canvas only do what a handler does.
-	@inline private static bool actsAlone(ControlKind kind) {
+	@inline static bool actsAlone(ControlKind kind) {
 		return controlIsInteractive(kind) && !controlIsContainer(kind) && kind != ControlKind.Button && kind != ControlKind.Canvas;
 	}
 
@@ -737,7 +742,7 @@ public class ControlHost {
 	private bool callClickHandler(Handle<View> target, bool isDouble) {
 		Handle<View> node = self.handledBy(target, isDouble);
 		@ui Function<void(Handle<View>)>? handler = self.handlers[node]?.forClick(isDouble);
-		if (handler != null && self.quietDepth == 0) {
+		if (handler != null && self.quietDepth == 0 && self.focus.click(node)) {
 			handler(node);
 		}
 		return handler != null;
@@ -764,7 +769,7 @@ public class ControlHost {
 		}
 		self.focus.press(self, target);
 		ControlKind kind = self.tree.kindOf(target);
-		if (kind == ControlKind.Switch || kind == ControlKind.Disclosure) {
+		if (turnsAlone(kind)) {
 			return self.dispatchToggle(target);
 		}
 		return self.callClickHandler(target, false) || ControlHost.actsAlone(kind);
@@ -905,9 +910,10 @@ public class ControlHost {
 			return true;
 		}
 		@ui Function<void(Handle<View>, bool)>? cb = self.handlers[target].toggle;
-		if (cb != null) {
+		if (cb != null && self.focus.click(target)) {
 			cb(target, next);
 		}
+		self.focus.turned(self, target);
 		return true;
 	}
 

@@ -77,9 +77,9 @@ void main() {
 		bar.install();
 		NSApplication? app = NSApplication_sharedApplication();
 		NSMenu? shown = app != null ? NSApplication_mainMenu(app) : null;
-		// "Edit" is the first one.
-		NSMenuItem? second = shown != null ? NSMenu_itemAtIndex(shown, 1) : null;
-		NSMenu? photo = second != null ? NSMenuItem_submenu(second) : null;
+		// The menu with the app's name is the first one, and "Edit" the second.
+		NSMenuItem? third = shown != null ? NSMenu_itemAtIndex(shown, 2) : null;
+		NSMenu? photo = third != null ? NSMenuItem_submenu(third) : null;
 		if (shown == null || photo == null) { Console.print("no menu"); return; }
 		NSNumber? seven = NSNumber_numberWithInteger(7);
 		NSString? text = seven != null ? NSNumber_stringValue(seven) : null;
@@ -235,11 +235,11 @@ void tell(NSString name, f64 width) {
 	if (center != null) { NSNotificationCenter_postNotificationName_object(center, name, windowOf(width)); }
 }
 
-/// Chooses the first command of the last menu.
+/// Chooses the first command of the last menu of the app. "Window" comes after it.
 void choose() {
 	NSApplication? app = NSApplication_sharedApplication();
 	NSMenu? bar = app != null ? NSApplication_mainMenu(app) : null;
-	NSMenuItem? last = bar != null ? NSMenu_itemAtIndex(bar, NSMenu_numberOfItems(bar) - 1) : null;
+	NSMenuItem? last = bar != null ? NSMenu_itemAtIndex(bar, NSMenu_numberOfItems(bar) - 2) : null;
 	NSMenu? menu = last != null ? NSMenuItem_submenu(last) : null;
 	if (menu == null) { throw StateError("no menu"); }
 	NSMenu_performActionForItemAtIndex(menu, 0);
@@ -311,7 +311,7 @@ class AppKitMenus(unittest.TestCase):
     def test_a_menu_that_never_opened_knows_what_its_commands_can_do(self):
         """A key runs its command as soon as that can run, and not when it can't. The items show which can and which are on."""
         # AppKit takes a key that one of its items has, whether or not the command can run.
-        self.assertEqual(self.lines(BAR), ["true, ran 0", "true, ran 1", "true, ran 1", "2:x-e+, 2:e-e+", "3 menus"])
+        self.assertEqual(self.lines(BAR), ["true, ran 0", "true, ran 1", "true, ran 1", "2:x-e+, 2:e-e+", "5 menus"])
 
     @live_session
     def test_the_menu_of_a_view(self):

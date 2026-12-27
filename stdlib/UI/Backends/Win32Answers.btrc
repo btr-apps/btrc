@@ -218,7 +218,15 @@ class Win32Answers {
 				self.hover(session, Handle());
 				self.takeLeave(session, control);
 				return null;
+			case WM_RBUTTONDOWN, WM_MBUTTONDOWN:
+				session.closeBeside(node);
+				session.host.focus.beginInput(); // that isn't a click, so the next one on the same view counts
+				return session.host.tree.isValid(node) ? null : 0;
 			case WM_LBUTTONDOWN:
+				session.closeBeside(node);
+				if (!session.host.tree.isValid(node)) {
+					return 0;
+				}
 				if (peer.kind == ControlKind.Slider) {
 					self.views.dragged = node;
 					SetFocus(control);

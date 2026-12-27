@@ -410,15 +410,15 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 		return typedStepsOf(self.hostWindow.editor, isRedo) != null;
 	}
 
-	/// AppKit tells of the new text as after a key.
+	/// Takes back or redoes what was typed in the active editor and syncs the field text to the host.
 	public bool takeTypedStep(bool isRedo) {
-		NSUndoManager? steps = typedStepsOf(self.hostWindow.editor, isRedo);
-		if (steps != null && isRedo) {
-			NSUndoManager_redo(steps);
-		} else if (steps != null) {
-			NSUndoManager_undo(steps);
+		NSView? editor = self.hostWindow.editor;
+		bool ran = editor != null && runTypedStep(editor, isRedo);
+		Handle<View> node = ran && editor != null ? self.nodeOfEditor(editor) : Handle();
+		if (!node.isNone) {
+			self.handleTyping(node, false);
 		}
-		return steps != null;
+		return ran;
 	}
 
 	public bool editText(TextEdit edit) {

@@ -13,6 +13,8 @@ import Library.UI.View.{Axis, View};
 class NodeHandlers {
 	@ui Function<void(Handle<View>)>? click = null;
 	@ui Function<void(Handle<View>)>? doubleClick = null;
+	/// Whether the double click opens the node, so that one tap of a finger does it as well.
+	bool opens = false;
 	@ui Function<void(Handle<View>, string)>? text = null;
 	@ui Function<void(Handle<View>, string, bool)>? textEnd = null;
 	/// Hears what a person types into a password field.

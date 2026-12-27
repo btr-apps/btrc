@@ -1,5 +1,6 @@
 //! WebMenu: a menu of the app in a page.
 
+import Library.Geometry.Point;
 import Library.UI.Backends.DomControls;
 import Library.UI.Input.Keymap;
 import Library.UI.RawDom;
@@ -7,8 +8,13 @@ import Library.UI.Services.{UIServices, WebPromise};
 
 /// The class of the element of an open menu.
 const string MENU_CLASS = "menu";
+/// A row of it that can be chosen.
+const string ROW_IN_MENU = ".menu button:enabled";
+/// How far the pointer has to go, in points, before the press that has opened the menu chooses what it ends on.
+const f64 MENU_DRAG = 4.0;
 
-/// A menu of the page. It's in front of everything while it's open. It closes when a person presses beside it, presses Escape or goes to
+/// A menu of the page. It's in front of everything while it's open. A click on a command chooses it, and so does a press that ends on it: the one
+/// that has opened the menu, or one that began on another row. It closes when a person presses beside it, presses Escape or goes to
 /// another window or frame, and the backend closes it before it opens another one. A menu in it stands in its place, below its name.
 ///
 /// A browser would close a popover of the kind `auto` by itself. But Firefox does so at the end of the press that has opened it, since the
@@ -23,6 +29,9 @@ class WebMenu implements IMenuPeer {
 	private OnEvent? heard = null;
 	/// What had the keys before the menu opened.
 	private Element? before = null;
+	/// Where the menu opened, while the press that has opened it can still go on, and the row on which the last press in it began.
+	private Point? openedAt = null;
+	private Element? pressed = null;
 	private bool isClosed = false;
 
 	WebMenu(string title, @ui Function<void(string)> onInvoke, @ui Function<(bool, bool)(string)> stateOf) {
@@ -120,6 +129,7 @@ class WebMenu implements IMenuPeer {
 		listen(heard, menu, "click", false);
 		listen(heard, menu, "keydown", false);
 		listen(heard, wholePage(), "pointerdown", true);
+		listen(heard, wholePage(), "pointerup", true);
 		listen(heard, Window_window(), "blur", false);
 		self.addRows(menu);
 		Node_appendChild(parent, menu);
@@ -127,6 +137,8 @@ class WebMenu implements IMenuPeer {
 		f64 left = Math.max(0.0, Math.min(x, Window_innerWidth() - f64(HTMLElement_offsetWidth(menu))));
 		f64 top = Math.max(0.0, Math.min(y, Window_innerHeight() - f64(HTMLElement_offsetHeight(menu))));
 		HTMLElement_setStyle(menu, f"left:{left}px;top:{top}px");
+		self.openedAt = Point(x, y);
+		self.pressed = null;
 		self.focusNext(menu, 1);
 	}
 
@@ -194,12 +206,37 @@ class WebMenu implements IMenuPeer {
 				}
 			case "pointerdown":
 				Element? pressed = Event_target(event);
+				self.openedAt = null;
+				self.pressed = pressed == null ? null : Element_closest(pressed, ROW_IN_MENU);
 				if (pressed == null || Element_closest(pressed, "." + MENU_CLASS) == null) {
 					self.hide();
 				}
+			case "pointerup":
+				self.release(event);
 			case "blur":
 				self.hide();
 			default:
+		}
+	}
+
+	/// Chooses the row on which a press ends that began somewhere else. For one that began there, the browser sends a click. The menu can open with a row
+	/// under the pointer, so the press that has opened it chooses only what the pointer has moved to.
+	private void release(Event event) {
+		Point? opened = self.openedAt;
+		Element? pressed = self.pressed;
+		Element? target = Event_target(event);
+		self.openedAt = null;
+		self.pressed = null;
+		Element? row = target == null ? null : Element_closest(target, ROW_IN_MENU);
+		if (row == null) {
+			return;
+		}
+		bool isOpening = opened != null && opened.distanceTo(Point(PointerEvent_clientX(event), PointerEvent_clientY(event))) > MENU_DRAG;
+		bool isMoved = opened == null && PointerEvent_button(event) == 0 && (pressed == null || HTMLInputElement_value(pressed) != HTMLInputElement_value(row));
+		if (isOpening || isMoved) {
+			string chosen = HTMLInputElement_value(row);
+			self.hide();
+			self.pressIn(chosen);
 		}
 	}
 
@@ -232,6 +269,7 @@ class WebMenu implements IMenuPeer {
 		try {
 			if (heard != null) {
 				unlisten(heard, wholePage(), "pointerdown", true);
+				unlisten(heard, wholePage(), "pointerup", true);
 				unlisten(heard, Window_window(), "blur", false);
 			}
 			if (menu != null) {
