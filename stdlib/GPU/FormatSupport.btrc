@@ -45,6 +45,28 @@ GPUFormatSupport everyFormatSupport(GPUFormat format) {
 	return GPUFormatSupport(usages, EVERY_SAMPLE_COUNT, mixes, mixes && !isDepth(format), mixes && !isDepth(format));
 }
 
+/// What every GPU that btrc draws with can do with `format`: what WebGPU promises without an optional feature. A test of the GPU rules asks
+/// each real device for it. A format without any usage can't be used before a program has asked for it.
+GPUFormatSupport promisedFormatSupport(GPUFormat format) {
+	const u32 drawn = COPY_USAGES | TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_RENDER_TARGET;
+	const u32 stored = drawn | TEXTURE_USAGE_STORAGE;
+	const u32 oneOrFour = 5;
+	switch (format) {
+		case GPUFormat.R8Unorm, GPUFormat.RG8Unorm, GPUFormat.RGBA8UnormSRGB, GPUFormat.BGRA8Unorm, GPUFormat.BGRA8UnormSRGB, GPUFormat.R16Float, GPUFormat.RG16Float, GPUFormat.RGB10A2Unorm:
+			return GPUFormatSupport(drawn, oneOrFour, canFilter = true, canBlend = true, canResolve = true);
+		case GPUFormat.RGBA8Unorm, GPUFormat.RGBA16Float:
+			return GPUFormatSupport(stored, oneOrFour, canFilter = true, canBlend = true, canResolve = true);
+		case GPUFormat.R32Float:
+			return GPUFormatSupport(stored, oneOrFour, canFilter = false, canBlend = false, canResolve = false);
+		case GPUFormat.RG32Float, GPUFormat.RGBA32Float, GPUFormat.R32Uint, GPUFormat.R32Sint, GPUFormat.RG32Uint, GPUFormat.RGBA32Uint:
+			return GPUFormatSupport(stored, 1, canFilter = false, canBlend = false, canResolve = false);
+		case GPUFormat.R16Uint, GPUFormat.D32Float, GPUFormat.D24PlusStencil8:
+			return GPUFormatSupport(drawn, oneOrFour, canFilter = false, canBlend = false, canResolve = false);
+		case GPUFormat.R16Unorm, GPUFormat.RGBA16Unorm, GPUFormat.D32FloatStencil8:
+			return GPUFormatSupport(0, 0, canFilter = false, canBlend = false, canResolve = false);
+	}
+}
+
 /// The `TEXTURE_USAGE_` flags in `usages`, for an error.
 string usageFlags(u32 usages) {
 	Vector<u32> flags = [TEXTURE_USAGE_COPY_SRC, TEXTURE_USAGE_COPY_DST, TEXTURE_USAGE_SAMPLED, TEXTURE_USAGE_STORAGE, TEXTURE_USAGE_RENDER_TARGET];
