@@ -31,7 +31,7 @@ ALL = ["Core", "Core:debug", "GPU", "UI", "Net", "Game", "Scripting", "Audio", "
        "Commands", "Geometry", "Core::windows", "Core::web", "Core::android", "GPU::windows",
        # Many tests check a program or a package for another system, and most of that is the same parts of the library.
        *(f"{name}::{target}:check" for target in ("windows", "web", "android", *(("linux",) if sys.platform == "darwin" else ()))
-         for name in ("Game", "UI", "GPU", "Net", "Crypto", "System", "Audio")),
+         for name in ("Game", "UI", "GPU", "Net", "Crypto", "System", "Audio") if (name, target) != ("UI", "android")),  # it needs Android's classes
        *(f"Core::{target}:check" for target in ("macos", "ios") if sys.platform != "darwin")]
 BESIDE = 5  # how many packages are built at once
 KEEP = 3  # days, since a store that stays from one run of the suite to the next gets all of Core anew after each change of the engine
