@@ -1,6 +1,7 @@
 //! Theme: the look of an app that has one of its own: its accent, its colors, its corners and its fonts.
 
 import Library.Image.Color;
+import Library.UI.Backends.UIBackend;
 import Library.UI.Layout.ViewLook;
 import Library.UI.ThemeCatalog;
 
@@ -117,6 +118,12 @@ public class Theme {
 		TextFont own = role != null ? self.fonts[i64(role)] || font : font;
 		string? face = self.face;
 		return own.family != null || face == null ? own : own.withFamily(face);
+	}
+
+	/// The window that a person gets for `opened`, the one that the system has made. This theme leaves the system's controls in it. One that draws
+	/// its controls itself puts those there instead.
+	public OpenedWindow windowFor(OpenedWindow opened) {
+		return opened;
 	}
 
 	/// Throws an error that names the first text or symbol in the theme's colors that can't be read. A color that the theme hasn't got

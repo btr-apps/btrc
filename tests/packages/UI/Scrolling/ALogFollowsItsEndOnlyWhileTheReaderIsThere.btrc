@@ -1,4 +1,4 @@
-//! Moved from test_ui_scrolling.Scrolling.
+//! What a scroll moves, what stays in place, and what it costs.
 
 import Library.Core.Collections.Handle;
 import Library.Core.Reactive.{State, StateRing};

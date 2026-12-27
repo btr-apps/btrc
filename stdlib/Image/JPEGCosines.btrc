@@ -2,7 +2,7 @@
 //! the forward transform.
 
 import Library.Core.Bytes.{BitStream, Bits};
-import Library.Image.{JPEGMarkers, JPEGTables};
+import Library.Image.{JPEGMarkers, JPEGSquare, JPEGTables};
 
 /// Cosines of eighths of a half turn and their sums, which the forward transform multiplies by.
 const f32 JPEG_COS_4 = 0.707106781;
@@ -106,27 +106,23 @@ class JPEGForward {
 		return frequency == 0 ? 1.0 : (Math.sqrt(2.0) * Math.cos(f64(frequency) * Math.pi() / 16.0));
 	}
 
-	/// Transforms the 8 x 8 samples in `block`. The result for the frequencies `down` and `across` is at `across * 8 + down`.
-	static void transform(MemoryRange<f32> block, MemoryRange<f32> turned) {
-		JPEGForward.pass(block);
-		JPEGForward.turn(block, turned);
-		JPEGForward.pass(turned);
+	/// Transforms the samples of a block. The result for the frequencies `down` and `across` is at `across * 8 + down`.
+	@inline @noThrow static f32[JPEG_BLOCK_SIZE] transform(f32[JPEG_BLOCK_SIZE] samples) {
+		return JPEGForward.pass(jpegTurned(JPEGForward.pass(samples)));
 	}
 
-	/// Transforms each of the 8 columns in place.
-	private static void pass(MemoryRange<f32> work) {
-		if (work.length < JPEG_BLOCK_SIZE) {
-			throw IndexError(JPEG_BLOCK_SIZE - 1, work.length);
-		}
+	/// Transforms each of the 8 columns.
+	@noThrow private static f32[JPEG_BLOCK_SIZE] pass(f32[JPEG_BLOCK_SIZE] from) {
+		f32[JPEG_BLOCK_SIZE] made = [0.0; JPEG_BLOCK_SIZE];
 		for (i64 x = 0; x < JPEG_BLOCK_DIM; x += 1) {
-			f32 sum0 = work[x] + work[x + 56];
-			f32 sum1 = work[x + 8] + work[x + 48];
-			f32 sum2 = work[x + 16] + work[x + 40];
-			f32 sum3 = work[x + 24] + work[x + 32];
-			f32 less0 = work[x] - work[x + 56];
-			f32 less1 = work[x + 8] - work[x + 48];
-			f32 less2 = work[x + 16] - work[x + 40];
-			f32 less3 = work[x + 24] - work[x + 32];
+			f32 sum0 = from[x] + from[x + 56];
+			f32 sum1 = from[x + 8] + from[x + 48];
+			f32 sum2 = from[x + 16] + from[x + 40];
+			f32 sum3 = from[x + 24] + from[x + 32];
+			f32 less0 = from[x] - from[x + 56];
+			f32 less1 = from[x + 8] - from[x + 48];
+			f32 less2 = from[x + 16] - from[x + 40];
+			f32 less3 = from[x + 24] - from[x + 32];
 
 			f32 outer = sum0 + sum3;
 			f32 inner = sum1 + sum2;
@@ -142,26 +138,15 @@ class JPEGForward {
 			f32 near = less0 + middle;
 			f32 far = less0 - middle;
 
-			work[x] = outer + inner;
-			work[x + 8] = near + odd4;
-			work[x + 16] = rest + even;
-			work[x + 24] = far - odd2;
-			work[x + 32] = outer - inner;
-			work[x + 40] = far + odd2;
-			work[x + 48] = rest - even;
-			work[x + 56] = near - odd4;
+			made[x] = outer + inner;
+			made[x + 8] = near + odd4;
+			made[x + 16] = rest + even;
+			made[x + 24] = far - odd2;
+			made[x + 32] = outer - inner;
+			made[x + 40] = far + odd2;
+			made[x + 48] = rest - even;
+			made[x + 56] = near - odd4;
 		}
-	}
-
-	/// Makes the rows of `from` the columns of `to`.
-	private static void turn(const MemoryRange<f32> from, MemoryRange<f32> to) {
-		if (from.length < JPEG_BLOCK_SIZE || to.length < JPEG_BLOCK_SIZE) {
-			throw IndexError(JPEG_BLOCK_SIZE - 1, from.length);
-		}
-		for (i64 y = 0; y < JPEG_BLOCK_DIM; y += 1) {
-			for (i64 x = 0; x < JPEG_BLOCK_DIM; x += 1) {
-				to[x * JPEG_BLOCK_DIM + y] = from[y * JPEG_BLOCK_DIM + x];
-			}
-		}
+		return made;
 	}
 }

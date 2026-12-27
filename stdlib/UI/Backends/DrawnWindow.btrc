@@ -1,0 +1,121 @@
+//! DrawnWindow: how a window of the system shows controls that btrc draws, for a theme that draws all of them itself.
+//!
+//! It's the window that the native backend makes for any app. That backend goes on with the frame and the title, the menu bar, the clipboard, drops,
+//! file dialogs, several windows, the person's settings and the signal of the display. Only the content is another one: a single view, as large as
+//! the window, in place of the system's controls. So a system needs two things for it:
+//! - Its window is an `IUIDrawnWindow`, which `OpenedWindow` names, and makes that view.
+//! - The view is an `IUIDrawnView`. It gives the GPU something to draw on, and it is what the system types into and what a screen reader reads.
+//!
+//! Presses, wheels and keys come to the session as from any window. It gives them to the `IUIDrawnControls` first.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.{Point, Rect};
+import Library.UI.Input.{Keymap, TextSpan};
+import Library.UI.Inspection;
+import Library.UI.Tree.Session;
+import Library.UI.View.View;
+
+/// What a `DrawnSurface` is: a `CAMetalLayer`, an `HWND`, a `wl_surface`, a window of X11 or an `ANativeWindow`.
+public enum DrawnSurfaceKind : u8 { MetalLayer, Win32, Wayland, Xlib, Android }
+
+/// What the GPU draws a window on. It stays until the view is closed.
+public struct DrawnSurface {
+	public const DrawnSurfaceKind kind;
+	/// Its address, or its number on X11.
+	public const u64 address;
+	/// The `wl_display` or the `Display` of X11 that it belongs to. Other systems have none.
+	public const u64 display = 0;
+}
+
+/// A backend that draws its controls, and does what the system's controls do by themselves: it opens a menu, drags the thumb of a list, moves the
+/// caret of a field.
+public interface IUIDrawnControls {
+	/// Does what `event` means for a control, and gives all else to `session.giveToViews`. Returns whether it was for something.
+	bool takeEvent(UISyntheticEvent event);
+
+	/// The same for a key, with `session.giveKeyToViews`. False for one that the system makes a text of, such as a letter.
+	bool takeKey(KeyChord pressed);
+
+	/// Where the choice `index` of the control `node` is in the window, or null when it isn't seen.
+	Rect? placeOfChoice(Handle<View> node, i64 index);
+
+	/// Hears that the window has the keys of the system now, or no longer.
+	void setActive(bool isActive);
+
+	/// Shows the window as a person sees it at `seenAt`, on the clock of `Clock.monotonicNanos`. The session has brought the views up to date before.
+	/// Returns whether something moves that a person sees, so that the next frame is needed as well.
+	bool showFrame(i64 seenAt);
+}
+
+/// What the field that a person types into has. The places are in bytes, and `unitsBefore` counts in units of UTF-16.
+public struct FieldText {
+	public const string text;
+	/// What is selected, or where the caret is.
+	public const TextSpan selected;
+	/// The letters that an input method still composes, or none.
+	public const TextSpan marked;
+	/// Whether it's a password. The text has only a dot for each character then.
+	public const bool isSecret = false;
+}
+
+/// The content of a drawn window, as its view needs it. All places are in points from the upper left corner of the window's content.
+public interface IUIDrawnContent {
+	/// The session of the window, until that closes.
+	UISession? openSession { get; }
+
+	/// Puts `text` into the field that has the keys: in the place of what was composed, or else of what is selected, or of `instead`, as when a
+	/// letter gets its accent afterwards. False without such a field.
+	bool typed(string text, TextSpan? instead = null);
+
+	/// The same for a field whose text `isSecret`, with letters in UTF-16 that are in no string. The caller wipes them.
+	bool typedSecret(const MemoryRange<u16> units, TextSpan? instead = null);
+
+	/// Shows `letters` that the input method composes, in which `chosen` is selected or has the caret. Without letters the person has given up.
+	bool compose(string letters, TextSpan chosen, TextSpan? instead = null);
+
+	/// Takes what is composed as it is.
+	void endComposing();
+
+	/// Selects `span` in the field that has the keys, or puts its caret there.
+	void select(TextSpan span);
+
+	/// What the field with the keys has, or null if none has them.
+	FieldText? fieldText { get; }
+
+	/// Where the letters `span` of that field are, for the list of words that an input method shows beside them.
+	Rect? rectOf(TextSpan span);
+
+	/// Before which byte of that field's text `at` is, or null if it isn't in the field.
+	i64? letterAt(Point at);
+
+	/// The view calls it when the time of `wakeIn` has passed.
+	void wake();
+}
+
+/// The one view in such a window. It has all the keys of the window.
+public interface IUIDrawnView {
+	DrawnSurface surface { get; }
+
+	/// Calls `content.wake` once in `seconds`, also while no display gives a signal. Another call before that replaces it.
+	@noThrow void wakeIn(f64 seconds);
+
+	/// Has the input method forget what it composes, because the person has gone on elsewhere or the app has set the text.
+	@noThrow void forgetComposing();
+
+	/// Shows the pointer for a text, or the usual one.
+	@noThrow void usePointer(bool isOverText);
+
+	/// Says whether a password is typed now. The system then keeps the keys from other programs, as it does for a field of its own.
+	@noThrow void guardTyping(bool isSecret);
+
+	/// Tells a screen reader, if one listens, that the window shows something else now, and whether another part of it has the keys.
+	@noThrow void tellReader(bool hasOtherFocus);
+
+	@closes @noThrow void close();
+}
+
+/// A window of the system that can have such a view.
+public interface IUIDrawnWindow {
+	/// Makes the view, which fills the window from now on and shows `content`.
+	IUIDrawnView openDrawnView(IUIDrawnContent content);
+}

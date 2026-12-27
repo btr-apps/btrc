@@ -1,6 +1,6 @@
 //! NodeRows: which rows of the painter's tables each node of a window has.
 
-import Library.UI.Drawn.{DrawnNode, DrawnSurfaces, NodeLetters, PartRows, RowPool};
+import Library.UI.Drawn.{ControlLetters, DrawnNode, DrawnSurfaces, NodeLetters, PartRows, RowPool};
 
 /// How much a window can show at once. A window that wants more gets an error, and no picture that lacks something.
 const i64 MOST_INSTANCES = 65536;
@@ -10,21 +10,21 @@ const i64 MOST_GROUPS = 256;
 /// and what it gives back is there for the others.
 class NodeRows {
 	const Vector<DrawnNode> all = [];
-	/// The texts of the nodes that have had some.
-	const Vector<NodeLetters?> letters = [];
+	private const ControlLetters letters;
 	private const PartRows parts;
 	private const RowPool partPool = RowPool(MOST_PARTS);
 	/// The first row of these is a plain one that belongs to the painter.
 	private const RowPool groupPool = RowPool(MOST_GROUPS, reserved = 1 + 2 * MOST_SURFACES);
 	private const RowPool instancePool = RowPool(MOST_INSTANCES);
 
-	NodeRows(PartRows parts) {
+	NodeRows(PartRows parts, ControlLetters letters) {
 		self.parts = parts;
+		self.letters = letters;
 	}
 
 	void resize(i64 length) {
 		self.all.resize(length, DrawnNode());
-		self.letters.resize(length, null);
+		self.letters.reach(length);
 	}
 
 	/// Gives the node in `slot` room for `count` parts, of which `pieces` have a box. If it needs another run, all of them are new.
@@ -98,7 +98,7 @@ class NodeRows {
 	void giveBack(i64 slot) {
 		DrawnNode drawn = self.all[slot];
 		self.free(drawn);
-		self.letters[slot]?.clear();
+		self.letters.all[slot]?.clear();
 		self.all[slot] = drawn.emptied();
 	}
 

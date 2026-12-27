@@ -1,4 +1,4 @@
-//! Moved from test_stdlib_ui.TestStdlibUi.
+//! End-to-end tests for Mount-Once Reactive Retained `Library.UI` (Wave S2A).
 
 import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
@@ -13,6 +13,7 @@ import Library.UI.Tree.Session;
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.View;
 
+/// A drag that is previewed and is one step of undo, and shortcuts.
 @test void gestureKeymapAndCommandDispatcher() {
 	Test.prints(["true"]);
 	// GestureRecognizer (ns timestamps, Option fine 0.1x, live preview -> 1 coalesced Command undo -> Escape cancel) + Keymap Primary+.

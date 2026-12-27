@@ -1,0 +1,348 @@
+//! PointerInput: what a mouse, a finger or a pen does in a window: presses, clicks, drags, hovering, a wheel and two fingers.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Math;
+import Library.Geometry.{Point, Rect};
+import Library.UI.ControlCatalog;
+import Library.UI.Input.{Drag, GestureRecognizer, Pinch, Pointer};
+import Library.UI.Tree.{ControlHost, FocusScopes, HeldPresses, NodeHandlers, PointerTakers, StrokeInput, ViewTree};
+import Library.UI.View.View;
+import Library.UI.Virtual.ViewportMode;
+
+/// How far the pointer goes over a slider from its least to its greatest value when the slider has no size yet, and how much a point changes
+/// one that has no range.
+const f64 DEFAULT_DRAG_SWEEP_PX = 200.0;
+const f64 DEFAULT_VALUE_PER_PIXEL = 0.005;
+
+/// Finds the views that a pointer means and calls them. A press is of one finger or of the primary button, until that is released.
+class PointerInput {
+	private const ControlHost host;
+	const GestureRecognizer gestures = GestureRecognizer();
+	/// The mouse, finger or pen as the system has told of it last.
+	Pointer last { get; private set; } = Pointer();
+	/// Where the primary button or a finger was pressed last, or null before that.
+	Point? pressedAt { get; private set; } = null;
+	/// The pointer that presses, as it was last.
+	private Pointer pressing = Pointer();
+	/// The view that a press was on or in and that takes a drag, and where the press was.
+	private Handle<View> draggedNode = Handle();
+	private Point dragStart = Point();
+	/// The view that hears where the pointer is, while it is over it.
+	private Handle<View> hoveredNode = Handle();
+	/// The view that two fingers are on now, for the end of that.
+	private Handle<View> pinchedNode = Handle();
+	/// The views that hear of a press at once, one for each finger.
+	const HeldPresses presses;
+	const StrokeInput strokes;
+
+	PointerInput(ControlHost host) {
+		self.host = host;
+		self.presses = HeldPresses(host);
+		self.strokes = StrokeInput(host);
+	}
+
+	/// Ends all that is pressed, for a window that closes.
+	void close() {
+		self.presses.endAll();
+		self.cancel();
+	}
+
+	/// Whether a view has to hear of something in the next frame.
+	bool isWaiting { get => self.strokes.hasPoints; }
+
+	/// Tells the views what has come since the last frame.
+	void tell() {
+		self.presses.check();
+		self.strokes.tell();
+	}
+
+	private void see(Pointer pointer) {
+		self.last = pointer;
+		self.host.held = pointer.held;
+	}
+
+	/// Presses the node below `pointer`, and returns whether the press is for something: a slider that can now be dragged, or a node that takes a
+	/// click. Another button than the primary one clicks nothing, and while one finger presses, the others are for the system's own gestures.
+	bool press(Pointer pointer) {
+		ControlHost host = self.host;
+		self.see(pointer);
+		bool isHeard = self.presses.begin(pointer);
+		if (pointer.button != MouseButton.Primary || pointer.finger != self.pressing.finger && !self.pressedNode.isNone) {
+			return isHeard;
+		}
+		f64 x = pointer.at.x;
+		f64 y = pointer.at.y;
+		self.pressedAt = pointer.at;
+		Handle<View> hit = host.hitTest(x, y);
+		if (hit.isNone || !host.isInteractable(hit)) {
+			return isHeard;
+		}
+		host.focus.press(host, hit);
+		if (!host.isInteractable(hit)) {
+			// The change of a text has ended, and its handler took the node away.
+			return isHeard;
+		}
+		self.draggedNode = takerFrom(host, hit, PointerUse.Drag);
+		self.dragStart = pointer.at;
+		self.pressing = pointer;
+		if (host.pressedBy(hit).isNone && self.draggedNode.isNone) {
+			return isHeard;
+		}
+		host.capturedHandle = hit;
+		if (host.tree.kindOf(hit) == ControlKind.Slider) {
+			f64 low = host.tree.minValueOf(hit);
+			f64 high = host.tree.maxValueOf(hit);
+			Rect? solved = host.layout.frame.rectOf(host.tree, hit);
+			f64 sweep = solved != null && solved.width > 0.0 ? solved.width : DEFAULT_DRAG_SWEEP_PX;
+			f64 perPixel = high > low ? (high - low) / sweep : DEFAULT_VALUE_PER_PIXEL;
+			self.gestures.pointerDown(hit, x, y, host.tree.valueOf(hit), low, high, perPixel);
+			return host.beginSliderGesture(hit);
+		}
+		self.gestures.pointerDown(hit, x, y);
+		if (!self.draggedNode.isNone) {
+			self.strokes.begin(self.draggedNode, pointer);
+		}
+		return true;
+	}
+
+	/// Whether `pointer` is the finger or the button that presses now.
+	private bool isPressing(Pointer pointer) {
+		return pointer.finger == self.pressing.finger && pointer.button == MouseButton.Primary;
+	}
+
+	/// Sends the view that is dragged how far the drag is, and returns whether it took it.
+	private bool drag(DragPhase phase, Pointer pointer) {
+		Handle<View> dragged = self.draggedNode;
+		if (phase != DragPhase.Move) {
+			self.draggedNode = Handle();
+		}
+		return !dragged.isNone && self.host.dispatchDrag(dragged, Drag(phase, self.dragStart, pointer));
+	}
+
+	/// Tells the views that follow a pointer which isn't pressed where it is, or for null that it's gone. Only the nearest one from the pointer
+	/// outwards hears of it, and the one before that it has left. It has no pressure, also when the backend leaves that
+	/// at the default of a press.
+	bool hover(Pointer? moved) {
+		Pointer? pointer = moved?.lifted();
+		if (pointer != null) {
+			self.see(pointer);
+		}
+		ControlHost host = self.host;
+		Handle<View> node = pointer != null ? host.hitTest(pointer.at.x, pointer.at.y) : Handle();
+		while (host.isInteractable(node) && host.handlers[node].hover == null) {
+			ControlKind kind = host.tree.kindOf(node);
+			node = kind == ControlKind.Window || isLayer(kind) ? Handle() : host.tree.parentOf(node);
+		}
+		Handle<View> before = self.hoveredNode;
+		self.hoveredNode = host.isInteractable(node) ? node : Handle();
+		@ui Function<void(Pointer?)>? leave = before != self.hoveredNode && host.tree.isValid(before) ? host.handlers[before].hover : null;
+		if (leave != null) {
+			leave(null);
+		}
+		@ui Function<void(Pointer?)>? follow = host.isInteractable(self.hoveredNode) ? host.handlers[self.hoveredNode].hover : null;
+		if (follow != null) {
+			follow(pointer);
+		}
+		return follow != null;
+	}
+
+	/// Gives a wheel to the nearest view from `pointer` outwards that uses it for itself, unless one that scrolls is nearer.
+	bool wheel(Pointer pointer, f64 x, f64 y) {
+		self.see(pointer);
+		ControlHost host = self.host;
+		if (!Math.isFinite(x) || !Math.isFinite(y)) {
+			return false;
+		}
+		Handle<View> node = host.hitTest(pointer.at.x, pointer.at.y);
+		while (host.isInteractable(node)) {
+			@ui Function<void(Pointer, f64, f64)>? turn = host.handlers[node].wheel;
+			if (turn != null) {
+				turn(pointer, x, y);
+				return true;
+			}
+			ControlKind kind = host.tree.kindOf(node);
+			bool isScroller = kind == ControlKind.Viewport && host.tree.viewportModeOf(node) != ViewportMode.Fixed;
+			node = kind == ControlKind.Window || isLayer(kind) || isScroller ? Handle() : host.tree.parentOf(node);
+		}
+		return false;
+	}
+
+	/// Sends two fingers around `pinch.at` to the nearest view from there outwards that takes them, as far as its window, popover or dialog, and
+	/// returns whether there is one.
+	bool pinch(Pinch pinch) {
+		if (pinch.phase != DragPhase.Move) {
+			return self.endPinch(pinch.phase);
+		}
+		f64 factor = pinch.factor;
+		ViewTree tree = self.host.tree;
+		Handle<View> node = Math.isFinite(factor) && factor > 0.0 && Math.isFinite(pinch.turn) ? self.host.hitTest(pinch.at.x, pinch.at.y) : Handle();
+		while (self.host.isInteractable(node)) {
+			@ui Function<void(Pinch)>? zoom = self.host.handlers[node].pinch;
+			if (zoom != null) {
+				if (node != self.pinchedNode) {
+					self.endPinch(DragPhase.End);
+				}
+				self.pinchedNode = node;
+				zoom(pinch);
+				return true;
+			}
+			ControlKind kind = tree.kindOf(node);
+			node = kind == ControlKind.Window || isLayer(kind) ? Handle() : tree.parentOf(node);
+		}
+		return false;
+	}
+
+	/// Tells the view that two fingers were on that they're gone, and returns whether there is one.
+	private bool endPinch(DragPhase phase) {
+		Handle<View> node = self.pinchedNode;
+		self.pinchedNode = Handle();
+		@ui Function<void(Pinch)>? zoom = self.host.tree.isValid(node) ? self.host.handlers[node].pinch : null;
+		if (zoom != null) {
+			zoom(Pinch(cornerOf(self.host, node), phase = phase));
+		}
+		return zoom != null;
+	}
+
+	/// Goes on with the press where `pointer` is now, and returns whether there is one.
+	bool move(Pointer pointer) {
+		self.see(pointer);
+		Handle<View> active = self.pressedNode;
+		if (!self.isPressing(pointer)) {
+			return false;
+		}
+		if (active.isNone) {
+			// The view that was drawn on is gone, if there was one.
+			self.strokes.cancel();
+			return false;
+		}
+		self.pressing = pointer;
+		bool begins = self.gestures.phase == GesturePhase.Pressed;
+		if (self.strokes.isActive) {
+			self.strokes.add(pointer);
+		}
+		GestureActionKind moved = self.gestures.pointerMove(pointer.at.x, pointer.at.y, pointer.held.alt);
+		if (moved != GestureActionKind.DragPreview) {
+			return true;
+		}
+		if (self.host.tree.kindOf(active) == ControlKind.Slider) {
+			return self.host.dispatchSlider(active, self.gestures.previewValue, false);
+		}
+		if (self.strokes.isActive) {
+			return true;
+		}
+		if (begins && !self.draggedNode.isNone && !goesAlong(dragAxisOf(self.host, self.draggedNode), self.dragStart, pointer.at)) {
+			self.draggedNode = Handle();
+			return false;
+		}
+		self.drag(DragPhase.Move, pointer);
+		return true;
+	}
+
+	/// Drags `target` from one point to another, for a driver, and ends the drag for `isWhole`.
+	bool dragFrom(Handle<View> target, Point from, Point to, bool isFine, bool isWhole) {
+		if (!self.host.isSlider(target)) {
+			self.draggedNode = self.host.isInteractable(target) ? takerFrom(self.host, target, PointerUse.Drag) : Handle();
+			self.dragStart = from;
+			Pointer end = Pointer(to);
+			if (!self.draggedNode.isNone && self.strokes.begin(self.draggedNode, Pointer(from))) {
+				self.strokes.add(end);
+				if (isWhole) {
+					self.strokes.end(end);
+				} else {
+					self.strokes.tell();
+				}
+				return true;
+			}
+			bool taken = self.drag(DragPhase.Move, end);
+			return taken && (!isWhole || self.drag(DragPhase.End, end));
+		}
+		f64 low = self.host.tree.minValueOf(target);
+		f64 high = self.host.tree.maxValueOf(target);
+		f64 perPixel = high > low ? (high - low) / DEFAULT_DRAG_SWEEP_PX : DEFAULT_VALUE_PER_PIXEL;
+		self.gestures.pointerDown(target, from.x, from.y, self.host.tree.valueOf(target), low, high, perPixel);
+		self.gestures.pointerMove(to.x, to.y, isFine);
+		if (isWhole) {
+			self.gestures.pointerUp(to.x, to.y, 3);
+			return self.host.dispatchSlider(target, self.gestures.previewValue, true);
+		}
+		return self.host.dispatchSlider(target, self.gestures.previewValue, false);
+	}
+
+	/// Ends what `pointer` presses because the system has taken it, and returns whether that was something. A view that heard of the press hears
+	/// of its end.
+	bool lose(Pointer pointer) {
+		bool wasHeard = self.presses.end(pointer.finger);
+		return self.isPressing(pointer) && self.cancel() || wasHeard;
+	}
+
+	/// Ends the press that is going on as if it had never been, and returns whether there was one.
+	bool cancel() {
+		bool moved = self.gestures.phase == GesturePhase.Dragging;
+		bool pressed = self.gestures.cancel() != GestureActionKind.None;
+		// Where the drag began, so nothing is moved.
+		Pointer now = self.pressing;
+		bool dragged = moved && self.drag(DragPhase.Cancel, Pointer(self.dragStart, now.time, now.held, now.kind, finger = now.finger));
+		self.draggedNode = Handle();
+		bool drawn = self.strokes.cancel();
+		Handle<View> held = self.host.capturedHandle;
+		self.host.capturedHandle = Handle();
+		return self.host.cancelSliderGesture(held) || dragged || drawn || pressed;
+	}
+
+	/// The node that is pressed now, or none. It isn't a state.
+	Handle<View> pressedNode {
+		get {
+			Handle<View> pressed = self.gestures.isActive ? self.gestures.activeTarget : Handle();
+			bool isUsed = !self.host.pressedBy(pressed).isNone || !self.draggedNode.isNone && self.host.isInteractable(pressed);
+			return self.host.capturedHandle == pressed && isUsed ? pressed : Handle();
+		}
+	}
+
+	/// Ends the press where `pointer` is, and returns whether something took it: a slider that was dragged, or the node that was
+	/// pressed when the pointer is on it again, wherever it has been in between. Then it is a click. A press ends early,
+	/// without one, when its node is removed, hidden or disabled.
+	bool release(Pointer pointer) {
+		self.see(pointer);
+		ControlHost host = self.host;
+		bool wasHeard = pointer.button == MouseButton.Primary && self.presses.end(pointer.finger);
+		if (!self.isPressing(pointer)) {
+			return wasHeard;
+		}
+		f64 x = pointer.at.x;
+		f64 y = pointer.at.y;
+		Handle<View> pressed = self.pressedNode;
+		// Some systems count the clicks with the press alone.
+		GestureActionKind ended = self.gestures.pointerUp(x, y, pointer.time, Math.max(pointer.clicks, self.pressing.clicks));
+		host.capturedHandle = Handle();
+		bool isDrawn = self.strokes.isActive;
+		if (isDrawn) {
+			self.strokes.end(pointer);
+		}
+		if (pressed.isNone || isDrawn && ended == GestureActionKind.DragCommit) {
+			self.draggedNode = Handle();
+			host.endSliderGesture(self.gestures.activeTarget);
+			return wasHeard || isDrawn;
+		}
+		if (host.tree.kindOf(pressed) == ControlKind.Slider) {
+			if (ended == GestureActionKind.DragCommit) {
+				bool committed = host.dispatchSlider(pressed, self.gestures.previewValue, true);
+				host.endSliderGesture(pressed);
+				return committed;
+			}
+			host.endSliderGesture(pressed);
+			return ended == GestureActionKind.DoubleClick && host.dispatchDoubleClick(pressed) || host.isInteractable(pressed);
+		}
+		if (ended == GestureActionKind.DragCommit && !self.draggedNode.isNone) {
+			return self.drag(DragPhase.End, pointer);
+		}
+		self.draggedNode = Handle();
+		Handle<View> taker = host.pressedBy(pressed);
+		Handle<View> over = host.hitTest(x, y);
+		if (taker.isNone || over.isNone || host.pressedBy(over) != taker) {
+			return wasHeard || isDrawn;
+		}
+		bool clicked = host.dispatchClick(pressed);
+		bool twice = ended == GestureActionKind.DoubleClick && host.dispatchDoubleClick(pressed);
+		return clicked || twice;
+	}
+}

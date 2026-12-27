@@ -3,7 +3,7 @@
 import Library.Geometry.Rect;
 import Library.GPU.{CommandEncoder, Device, PipelineDesc, RenderPassDesc, ShaderCalls};
 import Library.GPU.{Format, Settings, ShaderModule};
-import Library.UI.Painter.{Behind, BehindStages};
+import Library.UI.Painter.{Behind, BehindStages, PaintTarget};
 
 /// The width and the height of the textures are multiples of this, so a window whose size changes seldom needs new ones, and every level
 /// has whole pixels.
@@ -60,7 +60,7 @@ class SceneTextures {
 	f32x2 room { get => f32x2(f32(self.picture.width), f32(self.picture.height)); }
 
 	/// Gets ready for a picture like `target`. Only a larger one or another format needs new textures.
-	void fit(GPUTexture target) {
+	void fit(PaintTarget target) {
 		self.width = target.width;
 		self.height = target.height;
 		i32 across = roundedUp(target.width);
@@ -139,7 +139,7 @@ class SceneTextures {
 	}
 
 	/// Shows the finished picture in `target`, which has the window's size.
-	void show(GPUCommandEncoder encoder, GPUTexture target) {
+	void show(GPUCommandEncoder encoder, PaintTarget target) {
 		GPURenderPipeline? pipeline = self.shows;
 		if (pipeline == null) {
 			return;

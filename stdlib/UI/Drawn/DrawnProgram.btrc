@@ -1,0 +1,40 @@
+//! DrawnProgram: how a theme that draws its controls gets into the windows of an app, and what these windows share.
+
+import Library.Core.Concurrency.{MainQueue, MainReceivers};
+import Library.GPU.{Device, NativeDevice};
+import Library.UI.Backends.{DrawnWindow, UIBackend};
+import Library.UI.Drawn.DrawnBackend;
+import Library.UI.Themes.{DrawnTheme, TextSetter};
+
+/// The GPU and the fonts of all windows. The program keeps them.
+class DrawnProgram implements IKeptByProgram {
+	const GPUDevice device = openNativeDevice();
+	const TextSetter letters = TextSetter();
+
+	DrawnProgram() {}
+}
+
+DrawnProgram drawnProgram() {
+	IKeptByProgram? found = MainThread.kept((thing) => (thing as DrawnProgram?) != null);
+	DrawnProgram? known = found != null ? found as DrawnProgram? : null;
+	if (known != null) {
+		return known;
+	}
+	DrawnProgram made = DrawnProgram();
+	MainThread.keep(made);
+	return made;
+}
+
+/// `opened` with the controls of `theme` in place of the system's.
+public OpenedWindow drawnWindowIn(OpenedWindow opened, DrawnTheme theme) {
+	IUIDrawnWindow? window = opened.drawn;
+	if (window == null) {
+		throw StateError("this system can't show a theme that draws its own controls yet: leave the theme out here, or give UI.run a Theme, which keeps the system's controls");
+	}
+	DrawnProgram program = drawnProgram();
+	// The fonts are read while the window is made.
+	program.letters.prepare(theme, opened.theme);
+	DrawnBackend backend = DrawnBackend(theme, opened.size.width, opened.size.height, opened.scale, opened.theme, opened.backend.person, program.letters, opened.backend);
+	backend.useWindow(window, program.device);
+	return OpenedWindow(backend, opened.size, opened.refreshHz, opened.scale, opened.theme, backend);
+}

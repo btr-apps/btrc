@@ -6,6 +6,7 @@ import Library.Image.{Image, PNGCodec};
 import Library.System.File;
 import Library.UI.{ControlCatalog, FrameBuffer, ThemeCatalog};
 import Library.UI.Drawn.DrawnBackend;
+import Library.UI.Input.Pointer;
 import Library.UI.Themes.DrawnTheme;
 import Library.UI.Tree.Session;
 import Library.UI.View.{UI, Window};
@@ -70,12 +71,12 @@ void pointerFilm(string folder, string name, DrawnTheme theme, ThemeMode mode) {
 			i64 nanos = i64(now * 1.0e9);
 			// The button gets its width with its font, which can come after the first frame.
 			Point pointer = pointerAt(plan, now, placeOf(session, "Add to library"));
-			backend.pointerMove(pointer, nanos);
+			backend.pointerMove(Pointer(pointer, nanos));
 			bool isHeld = now >= DOWN && now < UP;
 			if (isHeld && !isDown) {
-				backend.pointerDown(pointer, nanos);
+				backend.pointerDown(Pointer(pointer, nanos));
 			} else if (!isHeld && isDown) {
-				backend.pointerUp(pointer, nanos);
+				backend.pointerUp(Pointer(pointer, nanos));
 			}
 			isDown = isHeld;
 			session.frame(1.0 / PER_SECOND, () => { backend.advance(1.0 / PER_SECOND); });

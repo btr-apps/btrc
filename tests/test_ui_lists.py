@@ -15,9 +15,9 @@ HEAD = """
 import Library.Commands.Command;
 import Library.Core.Collections.Handle;
 import Library.Core.Reactive.{Selection, State, StateList};
-import Library.Geometry.Rect;
+import Library.Geometry.{Point, Rect};
 import Library.Testing.Measure;
-import Library.UI.Input.HeldKeys;
+import Library.UI.Input.{HeldKeys, Pointer};
 import Library.UI.Inspection;
 import Library.UI.Items.{ItemLayout, ScrollPosition, ShownItem};
 import Library.UI.Tree.Session;
@@ -56,8 +56,8 @@ void press(UISession session, StateList<string> list, Selection selection, strin
 /// Clicks the row that is so many rows below the top of the view.
 void click(UISession session, StateList<string> list, Selection selection, i64 row, HeldKeys held = HeldKeys()) {
 	f64 y = f64(row) * 20.0 + 10.0;
-	session.dispatchEvent(UISyntheticEvent.PointerDown(30.0, y, 0, held));
-	session.dispatchEvent(UISyntheticEvent.PointerUp(30.0, y, 1, held));
+	session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(Point(30.0, y), 0, held)));
+	session.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(Point(30.0, y), 1, held)));
 	session.sync();
 	Console.print(f"click {row} {selected(list, selection)}");
 }

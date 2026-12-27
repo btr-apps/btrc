@@ -15,7 +15,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
-from btrc import bind_classify, bind_emit, build, conventions, loader  # noqa: E402
+from bound import bound, made  # noqa: E402
+from btrc import build, conventions, loader  # noqa: E402
 from header_text import HeaderReader, with_macros  # noqa: E402
 from native_macos import live_macos  # noqa: E402
 from manifests import here, manifest, tables  # noqa: E402
@@ -236,6 +237,42 @@ class BindCallbackTests(unittest.TestCase):
             res_alloc = build.build(pkg, tmp / "store", language=LANGUAGE)
             self.assertTrue(any("E0136" in d for d in res_alloc.diagnostics), res_alloc.diagnostics)
 
+    def test_each_result_of_a_callback_without_context(self):
+        """C calls a function of the program that gives a small and a large struct, a number or nothing, and calls it again
+        once it's closed. A struct has a template of its own, and so has nothing. Only a callback of Objective-C may give an object."""
+        kinds = {"small": ("small_t", "it.a * 100u + it.b"), "large": ("large_t", "it.a * 10000u + it.b * 100u + it.c"),
+                 "number": ("int64_t", "(uint64_t)(it + 100)")}
+        hdr = (
+            "#include <stdint.h>\n"
+            "typedef struct { uint8_t a; uint8_t b; } small_t;\ntypedef struct { uint64_t a; uint64_t b; uint64_t c; } large_t;\n"
+            + "".join(f"typedef {c} (*{name}_fn)(uint64_t at);\nstatic {name}_fn g_{name};\nstatic inline void set_{name}({name}_fn fn) {{ g_{name} = fn; }}\n"
+                      f"static inline uint64_t ask_{name}(uint64_t at) {{ {c} it = g_{name}(at); return {gives}; }}\n" for name, (c, gives) in kinds.items())
+            + "typedef void (*nothing_fn)(uint64_t at);\nstatic nothing_fn g_nothing;\nstatic inline void set_nothing(nothing_fn fn) { g_nothing = fn; }\n"
+              "static inline void ask_nothing(uint64_t at) { g_nothing(at); }\n"
+        )
+        names = [*kinds, "nothing"]
+        toml = (
+            '[[native.bindings]]\nmodule = "FormsApp.Raw"\nheader = ["forms.h"]\n'
+            f'symbols = ["small_t", "large_t", {", ".join(f"\"ask_{name}\"" for name in names)}]\n'
+            + "".join(f'[[native.bindings.callbacks]]\nname = "{name.capitalize()}Call"\nthread = "caller"\ncontextless = true\nsig-type = "{name}_fn"\n'
+                      + ('closed-value = "-7"\n' if name == "number" else 'closed-value = "0"\n')
+                      + f'calls = [{{ symbol = "set_{name}", fn = "fn" }}]\n' for name in names)
+        )
+        closures = {"small": "(u64 at) => small_t(u8(at), u8(at + 1))", "large": "(u64 at) => large_t(at, at + 1, at + 2)",
+                    "number": "(u64 at) => i64(at) * 2",
+                    "nothing": "(u64 at) => {\n\t\ttry { heard.push(at); } catch (IError ignored) {}\n\t}"}
+        main = "import FormsApp.Raw;\n"
+        for name, closure in closures.items():
+            tell = "ask_nothing(7);\n\tConsole.print(f\"{heard}\");" if name == "nothing" else f"Console.print(f\"{{ask_{name}(7)}}\");"
+            main += (f"void {name}() {{\n\tVector<u64> heard = [];\n\t{name.capitalize()}Call call = {name.capitalize()}Call({closure});\n"
+                     f"\ttry {{\n\tset_{name}(call);\n\t{tell}\n\t}} finally {{\n\t\tcall.close();\n\t}}\n\t{tell}\n}}\n")
+        main += "void main() {\n" + "".join(f"\t{name}();\n" for name in names) + "}\n"
+        with tempfile.TemporaryDirectory(prefix="btrc-forms-") as td:
+            pkg = _make_pkg(Path(td), "FormsApp", {"forms.h": hdr, "btrc.toml": toml, "Main.btrc": main})
+            res, out = _run_pkg(pkg, Path(td) / "store")
+        self.assertEqual(res.diagnostics, [])
+        self.assertEqual(out, "708\n0\n70809\n0\n114\n93\n[7]\n[7]\n")
+
     def test_com_sink_and_its_methods_live_c11(self):
         """Live pure ISO C11 COM IUnknown sink (multi-IID QueryInterface, AddRef/Release,
         methods of its own), called by the names that the header gives the methods, with HRESULT status checks."""
@@ -442,7 +479,6 @@ class BindCallbackTests(unittest.TestCase):
         """Verifies opt-in `wide_text` (`LPCWSTR` -> `const MemoryRange<u16>` + NUL check) and `wsa`/`invalidWin`/`nullWin`."""
         lang = loader.load(LANGUAGE)
         convs = conventions.load_conventions(lang)
-        surf = conventions.load_surface(lang)
         tr = {n: (t.lowest, t.highest) for n, t in lang.types.items()
               if t.lowest is not None and t.highest is not None and t.mantissa is None}
         rw = HeaderReader(convs["windows"], type_ranges=tr)
@@ -464,10 +500,9 @@ class BindCallbackTests(unittest.TestCase):
             "WinHttpOpen": {"status": "nullWin", "parameters": {"agent": "nullable_wide_text"}},
             "send": {"status": "wsa"},
         }
-        clf = bind_classify.Classifier("Win.Test", convs["windows"], surf, rw.unit, ovs)
-        mod = clf.classify_all(["CreateFileW", "WinHttpOpen", "socket", "send"], [("winsock2.h", True), ("winhttp.h", True)])
-        conventions.finalize_flags(mod, convs["windows"])
-        src = bind_emit.emit_module(surf, convs["windows"], mod, rw.unit)
+        mod = made(convs["windows"], rw.unit, ["CreateFileW", "WinHttpOpen", "socket", "send"],
+                   [("winsock2.h", True), ("winhttp.h", True)], ovs)
+        src = mod["source"]
         self.assertIn("public WinHandle CreateFileW(const MemoryRange<u16> lpFileName, u32 dwDesiredAccess)", src)
         self.assertIn("lpFileName[lpFileName.length - 1] != 0", src)
         self.assertIn("@externIsInvalidHandle(raw_res)", src)
@@ -477,7 +512,7 @@ class BindCallbackTests(unittest.TestCase):
         self.assertIn("raw_res == 18446744073709551615", src)
         self.assertIn("@externWsaError", src)
         self.assertIn("public i32 send(Socket s, const MemoryRange<u8> buf, i32 flags)", src)
-        self.assertEqual(mod.link_flags, ["-lws2_32", "-lwinhttp"])
+        self.assertEqual(mod["link_flags"], ["-lws2_32", "-lwinhttp"])
 
     def test_callback_hardening_and_lock_sensitivity(self):
         """Covers Judge B security/ABI hardening: injection rejections, lock digest sensitivity,
@@ -620,7 +655,6 @@ class BindCallbackTests(unittest.TestCase):
         # 4. mid_const alias: preserves `char * const *` / `const char * const *` AND blocks read-only `const my_file_t *` out_handle (M9).
         lang = loader.load(LANGUAGE)
         convs = conventions.load_conventions(lang)
-        surf = conventions.load_surface(lang)
         tr = {n: (t.lowest, t.highest) for n, t in lang.types.items()
               if t.lowest is not None and t.highest is not None and t.mantissa is None}
         rp = HeaderReader(convs["posix"], type_ranges=tr)
@@ -633,12 +667,11 @@ class BindCallbackTests(unittest.TestCase):
             "int takes_carr(const cpchar_t *arr);\n"
             "void bad_out(const my_file_t *out);\n"
         )
-        clf = bind_classify.Classifier("Posix.MidConst", convs["posix"], surf, rp.unit, {})
-        mod = clf.classify_all(["takes_arr", "takes_carr"], [("mid.h", False)])
-        self.assertEqual(mod.functions[0].params[0].role, "str_array")
-        self.assertEqual(mod.functions[1].params[0].role, "str_array")
+        src = bound(convs["posix"], rp.unit, ["takes_arr", "takes_carr"])
+        self.assertIn("public i32 takes_arr(Vector<string> arr)", src)
+        self.assertIn("public i32 takes_carr(Vector<string> arr)", src)
         with self.assertRaises(conventions.BindingError):
-            clf.classify_func(rp.unit.functions["bad_out"], "bad_out")
+            bound(convs["posix"], rp.unit, ["bad_out"])
 
     def test_concurrent_self_close_and_drain_live_pthreads(self):
         """Live multi-threaded pthread proof for Judge B B1 + M1:
@@ -758,7 +791,6 @@ class BindCallbackTests(unittest.TestCase):
         """Verifies ObjC @property setter synthesis, unify handles, and enum returns."""
         lang = loader.load(LANGUAGE)
         convs = conventions.load_conventions(lang)
-        surf = conventions.load_surface(lang)
         tr = {n: (t.lowest, t.highest) for n, t in lang.types.items()
               if t.lowest is not None and t.highest is not None and t.mantissa is None}
         objc_hdr = (
@@ -789,16 +821,13 @@ class BindCallbackTests(unittest.TestCase):
         self.assertIn("NSView.setAlphaValue:", r1.unit.functions)
         self.assertIn("NSView.applyLevel:", r1.unit.functions)
         self.assertNotIn("NSView.setBackingScale:", r1.unit.functions)
-        clf = bind_classify.Classifier("Ui.Raw", unified, surf, r1.unit, {})
-        mod = clf.classify_all(["NSView.alphaValue", "NSView.setAlphaValue:", "NSView.applyLevel:",
-                                "NSView.activationPolicy", "NSView.addSubview:", "NSButton.makeButton"],
-                               [("ui.h", False)])
-        by_name = {f.safe_name: f for f in mod.functions}
-        self.assertEqual(by_name["NSView_activationPolicy"].ret_type, "i64")
-        self.assertEqual(by_name["NSView_setAlphaValue"].params[1].btrc_type, "f64")
-        self.assertEqual(by_name["NSView_applyLevel"].params[1].btrc_type, "i64")
-        self.assertEqual(by_name["NSButton_makeButton"].ret_type, "NSView?")
-        self.assertEqual(by_name["NSView_addSubview"].params[1].btrc_type, "NSView")
+        src = bound(unified, r1.unit, ["NSView.alphaValue", "NSView.setAlphaValue:", "NSView.applyLevel:",
+                                       "NSView.activationPolicy", "NSView.addSubview:", "NSButton.makeButton"])
+        for function in ("f64 NSView_alphaValue(NSView target)", "void NSView_setAlphaValue(NSView target, f64 alphaValue)",
+                         "void NSView_applyLevel(NSView target, i64 level)", "i64 NSView_activationPolicy(NSView target)",
+                         "void NSView_addSubview(NSView target, NSView subview)", "NSView? NSButton_makeButton()"):
+            self.assertIn(f"public {function} {{", src)
+
     def test_send_soundness_for_structs_and_handles(self):
         """A handle that is closed or consumed must stay non-@send (E0136), and a C struct may go to another thread."""
         hdr = (

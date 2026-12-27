@@ -1,0 +1,25 @@
+//! HeapRest for Linux, where a program with musl has the heap of Core: see Library.Core.Heap. With glibc no thread has
+//! one.
+
+import Library.Core.Memory.HeapChunks;
+import Library.Core.Memory.HeapUnit;
+import Library.Core.Memory.ThreadHeap;
+import Library.Core.Time.Clock;
+
+/// Whether the calling thread has a heap of its own that can give something back.
+@inline @noThrow @realtime @send bool hasHeap() {
+	return ownHeap() != null;
+}
+
+/// Gives back what the program doesn't need, for a thread that has slept for a second. Its heap goes on to the next
+/// thread that starts or wakes up, so others can put blocks back into it while this one sleeps. It takes a heap again
+/// with its next allocation.
+@noThrow @send void restHeap() {
+	Address<HeapUnit>? heap = ownHeap();
+	if (heap != null) {
+		// Or this heap would end with the thread, when another one may have it.
+		callSystem(CALL_BEGIN_THREAD);
+		endThread(heap);
+	}
+	giveUnneeded(u64(Clock.monotonicNanos()));
+}

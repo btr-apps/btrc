@@ -1,4 +1,6 @@
-//! Moved from test_errors_in_features.InFeatures.
+//! An error that the program's own code throws where a feature runs it: a hash, a comparison, a text or the end of an object. Each program
+//! calls such a feature through functions that throw nothing themselves, in the same file and in another one, and has to reach its `catch`
+//! before the next statement runs.
 
 import Library.Testing.Test;
 
@@ -15,6 +17,7 @@ class Key implements IHashable {
     public bool operator ==(Key other) { return self.id == other.id; }
 }
 
+/// At each of the calls that adding the ninth key makes.
 @test void aSetKeepsItsKeysWhenAHashThrows() {
 	Test.prints(["8 8 8 8 8 8 8 8 8 8 "]);
 	string found = "";

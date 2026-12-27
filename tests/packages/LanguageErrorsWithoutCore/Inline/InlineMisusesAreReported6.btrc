@@ -1,4 +1,4 @@
-//! Moved from test_inline.Inline.
+//! @inline functions, methods, operators and properties across modules and interfaces.
 
 class A {
 	@inline public i64 x { get; set; } = 0; // 2: error E0122: '@inline' is for a function or property with a body

@@ -10,6 +10,7 @@ import Library.Image.{Image, PNGCodec};
 import Library.System.File;
 import Library.UI.{ControlCatalog, FrameBuffer, IconCatalog, ThemeCatalog};
 import Library.UI.Drawn.DrawnBackend;
+import Library.UI.Input.Pointer;
 import Library.UI.Layout.{LayoutAlign, LayoutFrame};
 import Library.UI.Themes.{DrawnTheme, TextSetter};
 import Library.UI.Tree.Session;
@@ -218,13 +219,13 @@ void film(string folder, string name, DrawnTheme theme, ThemeMode mode, string w
 					isDown = step.isDown;
 					pointer = isDown && Math.abs(to.x - from.x) > 40.0 ? to : pointer;
 					if (isDown) {
-						backend.pointerDown(pointer, nanos);
+						backend.pointerDown(Pointer(pointer, nanos));
 					} else {
-						backend.pointerUp(pointer, nanos);
+						backend.pointerUp(Pointer(pointer, nanos));
 					}
 				}
 			}
-			backend.pointerMove(pointer, nanos);
+			backend.pointerMove(Pointer(pointer, nanos));
 			session.frame(1.0 / FRAMES_PER_SECOND, () => { backend.advance(1.0 / FRAMES_PER_SECOND); });
 			backend.captureFrame(frame);
 			Image image = Image.allocate(frame.width, frame.height);

@@ -8,6 +8,7 @@ import Library.Image.{Image, PNGCodec};
 import Library.System.File;
 import Library.UI.{FrameBuffer, ThemeCatalog};
 import Library.UI.Drawn.DrawnBackend;
+import Library.UI.Input.Pointer;
 import Library.UI.Themes.{DrawnTheme, TextSetter};
 import Library.UI.Tree.Session;
 import Library.UI.View.{UI, View, Window};
@@ -74,8 +75,8 @@ void layers(string folder, string name, DrawnTheme theme, ThemeMode mode) {
 	Image image = Image.allocate(4 * i64(TILE_WIDTH * TILE_SCALE), i64(TILE_HEIGHT * TILE_SCALE));
 	tile(image, 0, theme, mode, layered, (backend, session) => {
 		Point at = middleOf(session, "Order");
-		backend.pointerDown(at, 0);
-		backend.pointerUp(at, 1000000);
+		backend.pointerDown(Pointer(at, 0));
+		backend.pointerUp(Pointer(at, 1000000));
 		backend.keyDown("Down", 2000000);
 	});
 	tile(image, 1, theme, mode, layered, (backend, _session) => {
@@ -84,15 +85,15 @@ void layers(string folder, string name, DrawnTheme theme, ThemeMode mode) {
 	});
 	tile(image, 2, theme, mode, layered, (backend, session) => {
 		Point at = middleOf(session, "Delete song");
-		backend.pointerDown(at, 0);
-		backend.pointerUp(at, 1000000);
+		backend.pointerDown(Pointer(at, 0));
+		backend.pointerUp(Pointer(at, 1000000));
 	});
 	tile(image, 3, theme, mode, listed, (backend, _session) => {
 		Point at = Point(TILE_WIDTH / 3.0, 60.0);
-		backend.pointerDown(at, 0);
-		backend.pointerUp(at, 1000000);
+		backend.pointerDown(Pointer(at, 0));
+		backend.pointerUp(Pointer(at, 1000000));
 		backend.scroll(at, 0.0, 30.0);
-		backend.pointerMove(Point(at.x, 150.0), 2000000);
+		backend.pointerMove(Pointer(Point(at.x, 150.0), 2000000));
 	});
 	File.writeBytes(f"{folder}/{name}.png", PNGCodec.encode(image));
 	Console.print(f"{name}: {image.width} by {image.height}");

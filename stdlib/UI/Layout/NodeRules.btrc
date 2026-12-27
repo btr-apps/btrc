@@ -34,6 +34,11 @@ import Library.UI.Tree.NodeStorage;
 	return (st.flags[s] & (NODE_FLAG_VISIBLE | NODE_FLAG_EXPLICIT_POS)) == (NODE_FLAG_VISIBLE | NODE_FLAG_EXPLICIT_POS) && !isSheet(st, s);
 }
 
+/// Whether the node at `s` stands in the line of its row or its column, and not at a place of its own or over the others.
+@inline @ui bool isInLine(NodeStorage st, i64 s) {
+	return hasPlace(st, s) && (st.flags[s] & NODE_FLAG_EXPLICIT_POS) == 0 && !(st.gridCol[s] == 0 && st.gridRow[s] == 0);
+}
+
 /// Whether the label in slot `s` is all that stands in a box whose size is given, as the text of a row that can be pressed does. It's as large as
 /// that box, whatever its text needs.
 @inline @ui bool fillsBox(NodeStorage st, i64 s) {

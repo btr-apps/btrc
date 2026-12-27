@@ -148,6 +148,34 @@ struct ItemPlaces {
 		return (Math.clamp(first * self.columns, 0, self.count), Math.clamp(end * self.columns, 0, self.count));
 	}
 
+	/// Before which item something goes that is dropped at `along` in the direction of the scroll and at `across` beside it: before the nearest
+	/// item, or behind it from its middle on. In a grid that is seen from side to side, elsewhere along the scroll.
+	i64 gapAt(f64 along, f64 across) {
+		if (self.count == 0 || along >= self.behind) {
+			return self.count;
+		}
+		VirtualIndex? heights = self.heights;
+		i64 first = heights != null ? heights.itemAtOffset(Math.max(0.0, along)) : i64(Math.max(0.0, along) / self.step) * self.columns;
+		if (self.columns > 1) {
+			f64 column = across / (self.cell.width + self.gap) + 0.5;
+			return Math.clamp(first + Math.clamp(i64(column), 0, self.columns), 0, self.count);
+		}
+		return Math.clamp(along - self.startOf(first) > 0.5 * self.stepOf(first) ? first + 1 : first, 0, self.count);
+	}
+
+	/// Where in the content the line before the item at `index` is, `thick` points thick and in the middle of the gap there.
+	Rect gapBefore(i64 index, f64 thick) {
+		bool isBehind = index >= self.count;
+		if (self.columns > 1 || self.isSideways) {
+			// In a grid the line behind the last item stands at that item's end, and not on a line of its own.
+			Rect near = self.count == 0 ? Rect(0.0, 0.0, self.cell.width, self.cell.height) : self.at(isBehind ? self.count - 1 : index);
+			f64 x = (isBehind && self.count > 0 ? near.right + 0.5 * self.gap : near.x - 0.5 * self.gap) - 0.5 * thick;
+			return Rect(Math.max(0.0, x), near.y, thick, near.height);
+		}
+		f64 y = (isBehind ? self.behind : self.startOf(index)) - 0.5 * (self.gap + thick);
+		return Rect(0.0, Math.max(0.0, y), self.cell.width, thick);
+	}
+
 	/// The first item in view when it's scrolled to `from`. `seen` begins some lines above it.
 	i64 firstInView(f64 from) {
 		if (from >= self.behind) {

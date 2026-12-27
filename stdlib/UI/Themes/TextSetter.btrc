@@ -128,6 +128,11 @@ public class TextSetter {
 		}
 	}
 
+	/// How far below the top of a line in `style` its letters stand.
+	@ui public f64 baselineOf(TextStyle style) {
+		return self.settingOf(style).baseline;
+	}
+
 	/// Has `into` read `text`, which is one line, for a caret in it.
 	@ui public void readLine(TextStyle style, string text, CaretLine into) {
 		TextSetting setting = self.settingOf(style);

@@ -1,0 +1,129 @@
+//! Question: what a window asks a person before it goes on: whether a command may destroy something, what a command has to know, or only to
+//! have read why one failed.
+
+import Library.UI.View.View;
+
+/// What an answer is for. The system shows each kind in its own way, and puts it where it has such answers.
+public enum AnswerRole {
+	/// It goes on. The last of these is the one that Return gives.
+	Usual,
+	/// It leaves all as it is, as Escape does.
+	Cancel,
+	/// It goes on and destroys something. Return never gives it.
+	Destroys,
+}
+
+/// How a driver writes `role`.
+public string answerRoleName(AnswerRole role) {
+	switch (role) {
+		case AnswerRole.Usual:
+			return "usual";
+		case AnswerRole.Cancel:
+			return "cancel";
+		case AnswerRole.Destroys:
+			return "destroys";
+	}
+}
+
+/// One of the answers to a question.
+public struct Answer {
+	public const string label;
+	public const AnswerRole role;
+
+	public Answer(string label, AnswerRole role = AnswerRole.Usual) {
+		self.label = label;
+		self.role = role;
+	}
+}
+
+/// A question that a window asks. It gets one answer, or none when it's withdrawn, and nothing after that does anything.
+public class Question {
+	/// One short line, such as "Delete All Songs?".
+	public const string title;
+	/// What there is to know before one answers, or empty.
+	public const string text;
+	/// The one that a person most likely wants is the last.
+	public const Vector<Answer> answers;
+	/// What a person fills in before they answer, such as a form. The system's own questions have no room for that, so a dialog of the library asks.
+	public const View? fields;
+	private const @ui Function<bool()>? isFilled;
+	private @ui Function<void(i64)>? chosen;
+	/// Takes the question off the window, before `chosen` runs.
+	@ui Function<void()>? ended = null;
+
+	/// `chosen` gets the place of the answer in `answers`. With `fields`, only the answer that cancels can be given while `isFilled` is false.
+	///
+	/// ```btrc ignore
+	/// State<string> name = State("New Folder");
+	/// session.ask(Question("Name of the folder?", "", [Answer("Cancel", AnswerRole.Cancel), Answer("Create")], (place) => {
+	/// 	if (place == 1) { create(name.value); }
+	/// }, UI.textField(name), () => !name.value.isEmpty));
+	/// ```
+	public Question(string title, string text, Vector<Answer> answers, @ui Function<void(i64)> chosen, View? fields = null, @ui Function<bool()>? isFilled = null) {
+		if (answers.isEmpty) {
+			throw InvalidArgumentError("a question needs an answer");
+		}
+		self.title = title;
+		self.text = text;
+		self.answers = answers;
+		self.chosen = chosen;
+		self.fields = fields;
+		self.isFilled = isFilled;
+	}
+
+	/// Whether the answer at `place` can be given now. A binding that reads this follows what is filled in.
+	public bool canAnswer(i64 place) {
+		@ui Function<bool()>? isFilled = self.isFilled;
+		return isFilled == null || self.answers[place].role == AnswerRole.Cancel || isFilled();
+	}
+
+	/// Whether it still waits for its answer.
+	public bool isOpen { get => self.chosen != null; }
+
+	/// The place of the answer that Escape gives: the one that cancels, or the only one there is. Null when there is no such answer.
+	public i64? cancelPlace {
+		get {
+			for (i64 i = 0; i < self.answers.length; i += 1) {
+				if (self.answers[i].role == AnswerRole.Cancel) {
+					return i;
+				}
+			}
+			return self.answers.length == 1 ? 0 : null;
+		}
+	}
+
+	/// The place of the answer that Return gives, or null when the question is about destroying something.
+	public i64? usualPlace {
+		get {
+			i64 last = self.answers.length - 1;
+			return self.answers[last].role == AnswerRole.Usual ? last : null;
+		}
+	}
+
+	/// Gives the answer at `place`. False when the question has ended, or has no such answer now.
+	public bool answer(i64 place) {
+		@ui Function<void(i64)>? chosen = self.chosen;
+		if (chosen == null || place < 0 || place >= self.answers.length || !self.canAnswer(place)) {
+			return false;
+		}
+		self.withdraw();
+		chosen(place);
+		return true;
+	}
+
+	/// Answers as Escape does. False when the question can't be left like that.
+	public bool leave() {
+		i64? place = self.cancelPlace;
+		return place != null && self.answer(place);
+	}
+
+	/// Takes the question away without an answer, because nobody needs one any more.
+	public void withdraw() {
+		self.chosen = null;
+		@ui Function<void()>? ended = self.ended;
+		self.ended = null;
+		if (ended != null) {
+			ended();
+		}
+	}
+}

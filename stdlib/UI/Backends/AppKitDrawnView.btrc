@@ -1,0 +1,390 @@
+//! AppKitDrawnView: the one view of a window whose controls btrc draws. The GPU draws on it, a person types into it, also with an input method, and
+//! VoiceOver finds in it what is in the window.
+
+import Library.Core.Bytes.Bytes;
+import Library.Geometry.{Point, Rect};
+import Library.UI.Backends.{AppKitControls, AppKitElements, AppKitFields, AppKitInput, AppKitKeys, AppKitWindow, DrawnWindow};
+import Library.UI.Input.{Keymap, TextSpan};
+import Library.UI.{RawAppKit, RawSecureInput};
+import Library.UI.Tree.Session;
+
+/// What AppKit says for a place that isn't there.
+const u64 NOT_FOUND = 0x7FFFFFFFFFFFFFFF;
+/// `NSViewWidthSizable` and `NSViewHeightSizable`: the view stays as large as the window.
+const u64 AS_LARGE_AS_WINDOW = 2 | 16;
+
+/// The letters of `given`, which AppKit gives either as a text or as one with fonts and lines under it.
+NSString? plainText(NSAttributedString? given) {
+	if (given == null) {
+		return null;
+	}
+	ObjcClass? dressed = objc_lookUpClass("NSAttributedString");
+	bool isDressed = dressed != null && NSAttributedString_isKindOfClass(given, dressed);
+	return isDressed ? NSAttributedString_string(given) : NSAttributedString_copy(given);
+}
+
+/// The piece of `text` that AppKit means with `range`, or null for none.
+TextSpan? spanOf(string text, NSRange range) {
+	return range.location == NOT_FOUND ? null : TextSpan.ofUnits(text, i64(range.location), i64(Math.min(range.length, u64(text.length))));
+}
+
+/// `span` of `text` as AppKit counts.
+NSRange rangeOf(string text, TextSpan span) {
+	i64 first = unitsBefore(text, span.start);
+	return NSRange(u64(first), u64(unitsBefore(text, span.end) - first));
+}
+
+/// Where `layer` is in memory, for the GPU library, which takes it as a number.
+u64 addressOf(CALayer layer) {
+	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(8);
+	NSValue_getValue_size(NSValue_valueWithNonretainedObject(layer), bytes, u64(bytes.length));
+	return Bytes.readU64LE(bytes, 0);
+}
+
+/// `text` for AppKit, or null for an empty one.
+NSString? shownText(string text) {
+	return text.isEmpty ? null : makeAppKitString(text);
+}
+
+class AppKitDrawnView implements IUIDrawnView {
+	private const AppKitWindow window;
+	@weak private IUIDrawnContent? content;
+	private const CALayer layer;
+	private UIDrawnView? view = null;
+	/// What VoiceOver knows of the window, from its first question on.
+	private AppKitElements? elements = null;
+	/// Whether an input method had composed letters when the key came that it handles now.
+	private bool wasComposing = false;
+	private bool isOverText = false;
+	/// Whether the system keeps the keys for this program now. It counts, so each time is taken back once.
+	private bool isGuarded = false;
+	public DrawnSurface surface { get; private set; }
+
+	AppKitDrawnView(AppKitWindow window, IUIDrawnContent content) {
+		NSView? root = window.rootView;
+		CALayer? layer = CAMetalLayer_new();
+		if (root == null || layer == null) {
+			throw PlatformError("CAMetalLayer.new", -1);
+		}
+		self.window = window;
+		self.content = content;
+		self.layer = layer;
+		self.surface = DrawnSurface(DrawnSurfaceKind.MetalLayer, addressOf(layer));
+		// While the window grows, the last picture stays in its corner until the next one is there.
+		CALayer_setContentsGravity(layer, kCAGravityTopLeft());
+		CALayer_setContentsScale(layer, window.backingScaleFactor);
+		UIDrawnView view = UIDrawnView(
+			() => true,
+			() => true,
+			() => @weak(self)?.followScale(),
+			(u64 _nothing) => @weak(self)?.wake(),
+			(event) => @weak(self)?.takeKey(event),
+			(text, instead) => @weak(self)?.takeText(text, instead),
+			(text, chosen, instead) => @weak(self)?.takeComposed(text, chosen, instead),
+			() => @weak(self)?.endComposing(),
+			(u64 _command) => @weak(self)?.takeUnusedKey(),
+			() => @weak(self).selected || NSRange(NOT_FOUND, 0),
+			() => @weak(self).marked || NSRange(NOT_FOUND, 0),
+			() => @weak(self).isComposing == true,
+			(asked, u64 _actual) => @weak(self)?.pieceOf(asked),
+			() => noItems(),
+			(asked, u64 _actual) => @weak(self)?.placeOf(asked) || CGRect(),
+			(at) => @weak(self)?.letterAt(at) || NOT_FOUND,
+			() => @weak(self)?.reader()?.partsIn(null),
+			(at) => @weak(self)?.reader()?.partAt(at),
+			() => @weak(self)?.reader().focused,
+		);
+		self.view = view;
+		NSView_setLayer(view, layer);
+		NSView_setWantsLayer(view, true);
+		NSView_setAutoresizingMask(view, AS_LARGE_AS_WINDOW);
+		CGSize size = NSView_frame(root).size;
+		NSView_setFrame(view, CGRect(CGPoint(0.0, 0.0), size));
+		NSView_addSubview(root, view);
+		window.focus(view);
+	}
+
+	/// The view for AppKit, or null after `close`.
+	NSView? handle { get => self.view; }
+
+	/// Does `use` with the content, and brings the window up to date with what the app has done then. AppKit can't take an error, so the app hears of
+	/// it as of one from any handler.
+	@noThrow private void with(@ui Function<void(IUIDrawnContent)> use) {
+		IUIDrawnContent? content = self.content;
+		if (content == null) {
+			return;
+		}
+		UISession? session = content.openSession;
+		try {
+			use(content);
+			session?.finishInput();
+		} catch (IError error) {
+			session?.report(error);
+		}
+	}
+
+	@noThrow private void followScale() {
+		try {
+			if (!self.window.isClosed) {
+				CALayer_setContentsScale(self.layer, self.window.backingScaleFactor);
+			}
+		} catch (IError ignored) {}
+	}
+
+	/// What the field with the keys has, or null.
+	@noThrow private FieldText? field {
+		get {
+			try {
+				return self.content.fieldText;
+			} catch (IError ignored) {
+				return null;
+			}
+		}
+	}
+
+	@noThrow bool isComposing {
+		get {
+			FieldText? field = self.field;
+			return field != null && !field.marked.isEmpty;
+		}
+	}
+
+	/// Gives a key that no command and no control has used to the input method, which makes a text of it.
+	@noThrow private void takeKey(NSEvent? event) {
+		self.wasComposing = self.isComposing;
+		self.with((content) => {
+			NSView? view = self.view;
+			NSTextInputContext? keys = view != null && self.field != null ? NSView_inputContext(view) : null;
+			if (keys != null && event != null) {
+				NSTextInputContext_handleEvent(keys, event);
+			}
+		});
+	}
+
+	@noThrow private void takeText(NSAttributedString? text, NSRange instead) {
+		FieldText? field = self.field;
+		self.with((content) => {
+			TextSpan? place = field == null ? null : spanOf(field.text, instead);
+			if (field != null && field.isSecret) {
+				MemoryRange<u16> units = unitsInText(plainText(text));
+				content.typedSecret(units, place);
+				units.wipe();
+			} else {
+				content.typed(appKitText(plainText(text)), place);
+			}
+		});
+	}
+
+	@noThrow private void takeComposed(NSAttributedString? text, NSRange chosen, NSRange instead) {
+		FieldText? field = self.field;
+		self.with((content) => {
+			string letters = appKitText(plainText(text));
+			content.compose(letters, spanOf(letters, chosen) || TextSpan(letters.length, letters.length), field == null ? null : spanOf(field.text, instead));
+		});
+	}
+
+	@noThrow private void endComposing() {
+		self.with((content) => {
+			content.endComposing();
+		});
+	}
+
+	/// The input method had no use for a key. That's one that the window has asked about already, unless it has ended what was composed, such as an
+	/// arrow after an accent. Then it's for the field now.
+	@noThrow private void takeUnusedKey() {
+		if (!self.wasComposing || self.isComposing) {
+			return;
+		}
+		self.wasComposing = false;
+		self.with((content) => {
+			NSApplication? app = NSApplication_sharedApplication();
+			NSEvent? event = app != null ? NSApplication_currentEvent(app) : null;
+			KeyChord? pressed = event != null && NSEvent_type(event) == APPKIT_KEY_DOWN ? chordOf(event) : null;
+			if (pressed != null) {
+				content.openSession?.pressKey(pressed);
+			}
+		});
+	}
+
+	/// What is selected in the field, or the place of the caret, or null without a field.
+	@noThrow NSRange? selected {
+		get {
+			FieldText? field = self.field;
+			return field == null ? null : rangeOf(field.text, field.selected);
+		}
+	}
+
+	@noThrow NSRange? marked {
+		get {
+			FieldText? field = self.field;
+			return field == null || field.marked.isEmpty ? null : rangeOf(field.text, field.marked);
+		}
+	}
+
+	/// The letters that an input method asks about, such as to look a word up.
+	@noThrow private NSAttributedString? pieceOf(NSRange asked) {
+		try {
+			FieldText? field = self.field;
+			TextSpan? span = field == null ? null : spanOf(field.text, asked);
+			NSAttributedString? made = span == null || span.isEmpty ? null : NSAttributedString_alloc();
+			return field == null || span == null || made == null ? null : NSAttributedString_initWithString_attributes(made, makeAppKitString(field.text.slice(span.start, span.end)), null);
+		} catch (IError ignored) {
+			return null;
+		}
+	}
+
+	/// Where the letters `asked` are on the screen, for the list of words that an input method shows beside them.
+	@noThrow private CGRect? placeOf(NSRange asked) {
+		try {
+			FieldText? field = self.field;
+			TextSpan? span = field == null ? null : spanOf(field.text, asked);
+			Rect? place = span == null ? null : self.content?.rectOf(span);
+			return place == null ? null : self.onScreen(place);
+		} catch (IError ignored) {
+			return null;
+		}
+	}
+
+	/// Which letter is at `at` of the screen.
+	@noThrow private u64? letterAt(CGPoint at) {
+		try {
+			FieldText? field = self.field;
+			i64? letter = field == null ? null : self.content?.letterAt(self.inWindow(at));
+			return field == null || letter == null ? null : u64(unitsBefore(field.text, letter));
+		} catch (IError ignored) {
+			return null;
+		}
+	}
+
+	/// `place` of the window on the screen, whose points AppKit counts from the lower left corner of the first display.
+	CGRect onScreen(Rect place) {
+		NSView? view = self.view;
+		NSView? window = self.window.handle;
+		CGRect own = CGRect(CGPoint(place.x, place.y), CGSize(place.width, place.height));
+		return view == null || window == null ? own : NSWindow_convertRectToScreen(window, NSView_convertRect_toView(view, own, null));
+	}
+
+	/// The point `at` of the screen in the window, from its upper left corner.
+	Point inWindow(CGPoint at) {
+		NSView? window = self.window.handle;
+		return window == null ? Point(-1.0, -1.0) : self.window.placeOf(NSWindow_convertPointFromScreen(window, at));
+	}
+
+	/// The session, for VoiceOver.
+	UISession? session { get => self.content.openSession; }
+
+	/// The text of the field with the keys, for VoiceOver.
+	@noThrow FieldText? typedField { get => self.field; }
+
+	/// Where `span` of that text is on the screen, for VoiceOver.
+	@noThrow CGRect placeOfRange(NSRange range) {
+		return self.placeOf(range) || CGRect();
+	}
+
+	/// Selects `range` in the field with the keys.
+	@noThrow void select(NSRange range) {
+		FieldText? field = self.field;
+		self.with((content) => {
+			TextSpan? span = field == null ? null : spanOf(field.text, range);
+			if (span != null) {
+				content.select(span);
+			}
+		});
+	}
+
+	@noThrow private AppKitElements? reader() {
+		try {
+			UISession? session = self.session;
+			if (self.elements == null && session != null) {
+				self.elements = AppKitElements(self, session);
+			}
+			return self.elements;
+		} catch (IError ignored) {
+			return null;
+		}
+	}
+
+	@noThrow private void wake() {
+		self.with((content) => {
+			content.wake();
+		});
+	}
+
+	@noThrow public void wakeIn(f64 seconds) {
+		try {
+			NSView? view = self.view;
+			if (view != null) {
+				NSObject_cancelPreviousPerformRequestsWithTarget(view);
+				NSView_performSelector_withObject_afterDelay(view, sel_registerName("onWake:"), null, seconds);
+			}
+		} catch (IError ignored) {}
+	}
+
+	@noThrow public void forgetComposing() {
+		try {
+			NSView? view = self.view;
+			NSTextInputContext? keys = view != null ? NSView_inputContext(view) : null;
+			if (keys != null) {
+				NSTextInputContext_discardMarkedText(keys);
+			}
+		} catch (IError ignored) {}
+	}
+
+	@noThrow public void usePointer(bool isOverText) {
+		if (isOverText == self.isOverText) {
+			return;
+		}
+		self.isOverText = isOverText;
+		try {
+			NSCursor_set(isOverText ? NSCursor_IBeamCursor() : NSCursor_arrowCursor());
+		} catch (IError ignored) {}
+	}
+
+	@noThrow public void guardTyping(bool isSecret) {
+		try {
+			NSView? window = self.window.handle;
+			bool isGuarded = isSecret && window != null && NSWindow_isKeyWindow(window);
+			if (isGuarded != self.isGuarded) {
+				self.isGuarded = isGuarded;
+				if (isGuarded) {
+					EnableSecureEventInput();
+				} else {
+					DisableSecureEventInput();
+				}
+			}
+		} catch (IError ignored) {}
+	}
+
+	@noThrow public void tellReader(bool hasOtherFocus) {
+		self.elements?.tell(hasOtherFocus);
+	}
+
+	@closes @noThrow public void close() {
+		UIDrawnView? view = self.view;
+		if (view == null) {
+			return;
+		}
+		self.guardTyping(false);
+		self.view = null;
+		self.content = null;
+		try {
+			NSObject_cancelPreviousPerformRequestsWithTarget(view);
+			NSView_removeFromSuperview(view);
+		} catch (IError ignored) {}
+		self.elements?.end();
+		self.elements = null;
+		view.close();
+	}
+
+	~AppKitDrawnView() {
+		self.close();
+	}
+}
+
+@noThrow NSArray? noItems() {
+	try {
+		return NSArray_array();
+	} catch (IError ignored) {
+		return null;
+	}
+}

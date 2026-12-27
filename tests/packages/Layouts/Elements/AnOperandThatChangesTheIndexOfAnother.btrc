@@ -1,4 +1,4 @@
-//! Moved from test_array_elements.Elements.
+//! A change to a part of an element: a field of it, or a call of its @mut method.
 
 import Library.Testing.Test;
 
@@ -12,6 +12,7 @@ i32 next(O o) { o.i = 90000000; return 0; }
 
 void tell(string what, Function<i32()> code) { try { Console.print(f"{what} {code()}"); } catch (IndexError e) { Console.print(f"{what} caught {e.index}"); } }
 
+/// The sum reads the old index before next runs. A second read after next sees the new one.
 @test void anOperandThatChangesTheIndexOfAnother() {
 	Test.prints([
 		"array caught 90000000", "row caught 90000000", "sum 1", "both caught 90000000", "before 1", "write 0",

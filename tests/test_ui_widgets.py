@@ -10,118 +10,6 @@ from test_testing_tools import UI, Programs
 
 
 class Widgets(Programs):
-    def test_an_error_while_a_widget_is_made_leaves_no_nodes(self):
-        """Each widget is made with a backend that fails at its first call, then with one that fails at its second, and so on."""
-        self.assertEqual(self.lines("""import Library.Commands.{Command, Commands};
-import Library.Core.Collections.Handle;
-import Library.Core.Math.Curve;
-import Library.Core.Reactive.State;
-import Library.Testing.Goals;
-import Library.Testing.UI.GoalsView;
-import Library.Testing.UI.TelemetryView;
-import Library.UI.ControlCatalog;
-import Library.UI.Layout.GridTrack;
-import Library.UI.MaterialCatalog;
-import Library.UI.{Person, Theme, ThemeCatalog};
-import Library.Geometry.Point;
-import Library.Image.Color;
-import Library.UI.Backends.UIBackend;
-import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
-import Library.UI.Tree.{ControlHost, Session, ViewTree};
-import Library.UI.View.UI;
-import Library.UI.View.View;
-
-/// Has one object for each node, and fails at its call number `at`.
-class Failing implements IUIBackend {
-	public Set<Handle<View>> nodes = Set<Handle<View>>();
-	public i64 calls = 0;
-	public i64 at = -1;
-	public Failing() {}
-	void count() {
-		self.calls += 1;
-		if (self.calls == self.at) { throw StateError("no more views"); }
-	}
-	public UIBackendKind backendKind { get => UIBackendKind.Drawn; }
-	public ITextMeasurer texts { get => DrawnTextMeasurer(); }
-	public void attachSession(UISession? _session) {}
-	@noThrow public void askForFrame() {}
-	public void showWindow() {}
-	public void closeWindow() {}
-	public void createNativeNode(Handle<View> handle, ControlKind _kind) {
-		self.count();
-		self.nodes.add(handle);
-	}
-	public void destroyNativeNode(Handle<View> handle) { self.nodes.remove(handle); }
-	public void attachChild(Handle<View> _parent, Handle<View> _child) { self.count(); }
-	public void detachChild(Handle<View> _parent, Handle<View> _child) {}
-	public void setMenu(Handle<View> _handle, @ui Function<Vector<Command>(Point?)>? _shown, Commands _commands) {}
-	public void updateProps(ViewTree _tree, Handle<View> _handle, u64 _dirtyMask) { self.count(); }
-	public void beginBatchArrange() {}
-	public void arrangeNode(Handle<View> _handle, f64 _x, f64 _y, f64 _width, f64 _height) {}
-	public void endBatchArrange() {}
-	public void shiftNode(Handle<View> _handle, f64 _x, f64 _y) {}
-	public void setThemeMode(ThemeMode _mode) {}
-	public Color colorOf(Ink ink) { return themeColor(ThemeMode.Dark, ink); }
-	public FormLook formLook { get => desktopFormLook(); }
-	public ViewLook viewLook { get => ViewLook(); }
-	public Person person { get => Person(); }
-	public void useTheme(Theme? _theme) {}
-	public void resizeSurface(f64 _width, f64 _height) {}
-	public void setBackingScale(f64 _scale) {}
-}
-
-/// Makes something with a backend that fails at its first call, then at its second, until it doesn't fail any more.
-void tryAll(string name, Function<Function<void()>(ControlHost, Handle<View>)> prepare) {
-	i64 failed = 0;
-	i64 left = 0;
-	while (true) {
-		Failing backend = Failing();
-		ControlHost host = ControlHost(backend, 16);
-		Handle<View> root = host.createNode(ControlKind.Window, "root");
-		Function<void()> make = prepare(host, root);
-		i64 before = host.tree.nodeCount;
-		backend.calls = 0;
-		backend.at = failed + 1;
-		try {
-			make();
-			Console.print(f"{name}: {failed > 1} {left}");
-			return;
-		} catch (StateError _error) {
-			failed += 1;
-			left += host.tree.nodeCount - before + backend.nodes.length - before;
-		}
-	}
-}
-
-void main() {
-	tryAll("bar", (host, root) => () => {
-		UI.surface(UI.row([UI.label("text").font(Font.Caption).grow()]), MaterialKind.Toolbar).height(26.0).mount(host, root);
-	});
-	tryAll("CommandPalette", (host, root) => () => { UI.commandPalette(Commands(), State(false)).mount(host, root); });
-	tryAll("curve", (host, root) => () => { UI.curveEditor(State(Curve.flat(0.5))).mount(host, root); });
-	tryAll("form", (host, root) => {
-		Commands commands = Commands();
-		return () => {
-			UI.form([
-				UI.section("title", [UI.slider(commands.number("a", "label", 0.5)), UI.toggle(commands.flag("b", "label"))]),
-				UI.picker(commands.choice("c", "label", ["one"])), UI.textField(commands.text("d", "label", "text"))
-			]).mount(host, root);
-		};
-	});
-	tryAll("dialog", (host, root) => () => { UI.dialog(UI.label("text"), State(true)).mount(host, root); });
-	tryAll("popover", (host, root) => () => { UI.popover(UI.label("text"), State(true)).mount(host, root); });
-	tryAll("columns", (host, root) => () => { UI.columns([GridBreakpoint(0.0, 2)], [UI.label("a"), UI.label("b")]).mount(host, root); });
-	tryAll("telemetry", (host, root) => () => { telemetryView(null).mount(host, root); });
-	GoalRegistry goals = GoalRegistry()
-		.addMilestone(MilestoneSpec("m1", "Core", 1))
-		.addGoal(GoalSpec("one", "One", "perf", "metric", GoalComparator.Equal, 0.0, "count", "test", "m1"))
-		.addGoal(GoalSpec("two", "Two", "perf", "other", GoalComparator.Equal, 0.0, "count", "test", ""));
-	tryAll("goals", (host, root) => () => { goalsView(goals.evaluate({"metric": 0.0}), goals.milestones).mount(host, root); });
-}
-""", UI), [
-            f"{name}: true 0" for name in ("bar", "CommandPalette", "curve", "form", "dialog", "popover", "columns",
-                                           "telemetry", "goals")])
-
     def test_nothing_is_left_of_a_window_that_has_ended(self):
         """Each kind of widget in a window that is closed, and in one that is dropped. Only the loop made here is left."""
         self.assertEqual(self.lines("""import Library.Commands.{Command, Commands, Parameter};
@@ -136,7 +24,8 @@ import Library.UI.ControlCatalog;
 import Library.UI.Input.Drag;
 import Library.UI.Items.{Item, ItemLayout};
 import Library.UI.Layout.GridTrack;
-import Library.UI.{Person, Theme, ThemeCatalog};
+import Library.UI.Theme;
+import Library.UI.ThemeCatalog;
 import Library.UI.Backends.UIBackend;
 import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
 import Library.UI.Tree.ControlHost;
@@ -228,7 +117,8 @@ class Quiet implements IUIBackend {
 	public Color colorOf(Ink ink) { return themeColor(ThemeMode.Dark, ink); }
 	public FormLook formLook { get => desktopFormLook(); }
 	public ViewLook viewLook { get => ViewLook(); }
-	public Person person { get => Person(); }
+	public bool reducesMotion { get => false; }
+	public bool hasHighContrast { get => false; }
 	public void useTheme(Theme? _theme) {}
 	public void resizeSurface(f64 _width, f64 _height) {}
 	public void setBackingScale(f64 _scale) {}

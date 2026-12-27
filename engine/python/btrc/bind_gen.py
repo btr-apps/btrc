@@ -22,7 +22,7 @@ from .conventions import BindingError, RawUnit
 from .scheduler import Again, Job
 from .store import digest, key
 
-READERS = "declaration-readers", "header-reader", "tool-requests"  # the tools that read declarations, and what they use
+READERS = "declaration-readers", "binder", "tool-requests"  # the tools that a binding needs, and what they use
 EXTRAS = ("resources", "errors", "error-text", "infallible", "handle-arrays", "callbacks", "delegates",
           "com-sinks", "fields", "tables", "thread")
 
@@ -259,43 +259,52 @@ def read_unit(job: dict, loaded, surf: conventions.Surface, seen: tuple[dict, di
     return conv, unit
 
 
+def module_of(job: dict, surf: conventions.Surface, conv: conventions.Convention, unit: RawUnit) -> dict:
+    """The module of a binding, from what its files declare: its text, and what the linker and other bindings need."""
+    extras, more, tables = job["extras"], [], job["extras"].get("tables", ())
+    symbols = dict.fromkeys([*job["symbols"], *(name for table in tables for name in table["functions"]),
+                             *extras.get("error-text", ())])
+    facts = bind_structs.Facts(extras.get("fields", {}), [each["handle"] for each in extras.get(
+        "handle-arrays", ())], symbols)
+    while True:  # the structs of the header, once the first classifier has said which types are known without them
+        extras = {**extras, "structs": more}
+        aug_conv = bind_cb.prepare_convention(conv, extras, surf, unit)
+        clf = Classifier(job["module"], aug_conv, surf, unit, job["overrides"], extras.get("callbacks", ()), facts,
+                         extras.get("thread", ""))
+        if more or conv.reader != "c":
+            break
+        more, symbols = bind_structs.read(clf, list(symbols))
+        if not more:
+            break
+    structs = bind_structs.write(clf, more, bind_views.ViewWriter)
+    classified = clf.classify_all(list(symbols), [(name, is_sdk) for name, is_sdk, _ in job["files"]])
+    extra_blocks = bind_cb.emit_extras(surf, aug_conv, extras, classified, unit)
+    name_errors(surf, classified.functions, extras.get("error-text", []))
+    extra_blocks += structs
+    facts.check()
+    finalize_flags(classified, aug_conv)
+    bind_load.arrange(classified, unit, job.get("load", ()), tables, job["symbols"])
+    classes = {}
+    if conv.reader == "c":  # only bindings of C headers have C types, and `resources` that name another's class
+        classes = {h.name: class_facts(clf, h, extras.get("resources", {}).get(h.name, {}))
+                   for h in classified.handles.values()}
+        extra_blocks += bind_checks.emit_checks(surf, aug_conv, classified, unit, more)
+    return {"link_flags": classified.link_flags, "classes": classes,
+            "source": bind_emit.emit_module(surf, aug_conv, classified, unit, extra_blocks)}
+
+
 def run_bind_job(job: dict) -> bytes:
     """Cached `"bind"` job: reads foreign declarations, classifies, emits safe `.btrc`. It also names
     the headers that it read, each with its digest, and the places where it looked for one."""
-    loaded, read, absent, conv = jobs.language(job), {}, {}, None
+    if os.environ.get("BTRC_TOOL"):  # no tool can write what the binder itself reads and writes with
+        for own in [Path(real).with_suffix(".binding") for *_, real in job["files"] if real]:
+            if own.is_file():
+                return json.dumps({"diagnostics": [], "link_flags": [], "classes": {}, "source": own.read_text(),
+                                   "files": {}, "absent": []}).encode()
+    loaded, read, absent = jobs.language(job), {}, {}
     surf = conventions.load_surface(loaded)
     try:
-        conv, unit = read_unit(job, loaded, surf, (read, absent))
-        extras_cfg, more, tables = job.get("extras", {}), [], job.get("extras", {}).get("tables", ())
-        symbols = dict.fromkeys([*job["symbols"], *(name for table in tables for name in table["functions"]),
-                                 *extras_cfg.get("error-text", ())])
-        facts = bind_structs.Facts(extras_cfg.get("fields", {}), [each["handle"] for each in extras_cfg.get(
-            "handle-arrays", ())], symbols)
-        while True:  # the structs of the header, once the first classifier has said which types are known without them
-            extras_cfg = {**extras_cfg, "structs": more}
-            aug_conv = bind_cb.prepare_convention(conv, extras_cfg, surf, unit)
-            clf = Classifier(job["module"], aug_conv, surf, unit, job.get("overrides", {}),
-                             extras_cfg.get("callbacks", ()), facts, extras_cfg.get("thread", ""))
-            if more or conv.reader != "c":
-                break
-            more, symbols = bind_structs.read(clf, list(symbols))
-            if not more:
-                break
-        structs = bind_structs.write(clf, more, bind_views.ViewWriter)
-        classified = clf.classify_all(list(symbols), [(name, is_sdk) for name, is_sdk, _ in job["files"]])
-        extra_blocks = bind_cb.emit_extras(surf, aug_conv, extras_cfg, classified, unit)
-        name_errors(surf, classified.functions, extras_cfg.get("error-text", []))
-        extra_blocks += structs
-        facts.check()
-        finalize_flags(classified, aug_conv)
-        bind_load.arrange(classified, job.get("load", ()), tables, job["symbols"])
-        classes = {}
-        if conv.reader == "c":  # only bindings of C headers have C types, and `resources` that name another's class
-            classes = {h.name: class_facts(clf, h, extras_cfg.get("resources", {}).get(h.name, {}))
-                       for h in classified.handles.values()}
-            extra_blocks += bind_checks.emit_checks(surf, aug_conv, classified, unit, more)
-        made = {"diagnostics": [], "link_flags": classified.link_flags, "classes": classes,
-                "source": bind_emit.emit_module(surf, aug_conv, classified, unit, extra_blocks)}
+        made = {"diagnostics": [], **module_of(job, surf, *read_unit(job, loaded, surf, (read, absent)))}
     # An OSError isn't among them: the store would give it back after the disk is all right again.
     except (BindingError, reader.LanguageError, ValueError, IndexError, KeyError) as err:
         name = f"{job['module']}: " if isinstance(err, BindingError) else ""

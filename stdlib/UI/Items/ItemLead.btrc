@@ -1,0 +1,24 @@
+//! ItemLead: the item of a list that the keys act on.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.{Selection, StateList};
+import Library.UI.View.View;
+
+/// What a list with a selection has for Copy and Paste.
+struct ItemLead {
+	/// The cell of the item that a person selected last, or none while the list doesn't show it.
+	const Handle<View> cell;
+	/// Whether an item is selected.
+	const bool isAny;
+	/// Before which item something goes that is pasted: after the last one that is selected, or at the end of the list.
+	const i64 next;
+}
+
+/// The place after the last of `items` that is in `selection`, or the end of the list when none is.
+i64 endOf<T>(Selection selection, IItems<T> items) {
+	i64 end = 0;
+	for (i64 i = 0; i < selection.length; i += 1) {
+		end = Math.max(end, items.placeOf(Handle<T>(selection.keyAt(i))) + 1);
+	}
+	return end > 0 ? end : items.length;
+}

@@ -1,18 +1,19 @@
 //! DrawnControls: all that is drawn of a window, as the rows that the painter reads.
 
 import Library.Core.Collections.Handle;
+import Library.Core.Text.SecretText;
 import Library.Fonts.GlyphOutline;
 import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
 import Library.UI.{ControlCatalog, ThemeCatalog};
-import Library.UI.Drawn.{Beats, ButtonGroup, ControlPieces, ControlState, ControlTexts, DrawnChoices, DrawnField, DrawnMenu, DrawnNode, DrawnPointer, DrawnSurfaces, DrawnThumbs, MovingWords, NodeLetters, NodeRows, PartRows, RoomMoves, RowPool};
+import Library.UI.Drawn.{Beats, ButtonGroup, ControlLetters, ControlPieces, ControlState, ControlTexts, DrawnChoices, DrawnField, DrawnMenu, DrawnNode, DrawnPointer, DrawnSurfaces, DrawnThumbs, EditedText, MovingWords, NodeLetters, NodeRows, ObjectSigns, PartRows, RoomMoves, RowPool};
 import Library.UI.Items.ShownItem;
 import Library.UI.Layout.LayoutFrame;
 import Library.UI.Painter.{DrawList, Instance, LookRow};
 import Library.UI.Symbols.SymbolSet;
 import Library.UI.Themes.{Appearance, DrawnTheme, Glyph, Look, Move, Paint, Part, TextSetter};
 import Library.UI.Themes.Motion.{LookRows, PlaceRows};
-import Library.UI.Tree.{ControlHost, Siblings, TextParts, ViewTree};
+import Library.UI.Tree.{ControlHost, FieldParts, Siblings, TextParts, ViewTree};
 import Library.UI.View.View;
 
 /// How many outlines of their own a window can show at once.
@@ -43,7 +44,7 @@ class DrawnControls {
 	/// The number of the last arrangement that had the node in it.
 	private Vector<i64> arrangedIn = [];
 	private i64 arrangement = 0;
-	private const Vector<NodeLetters?> letters;
+	private const ControlLetters letters;
 
 	/// The slots of the nodes that have changed since the last frame.
 	private const Vector<i64> changed = [];
@@ -69,11 +70,12 @@ class DrawnControls {
 		self.rows = rows;
 		self.surfaces = surfaces;
 		PartRows parts = PartRows(rows, surfaces, appearance);
-		NodeRows own = NodeRows(parts);
+		ControlLetters letters = ControlLetters(appearance, setter, ObjectSigns(rows));
+		NodeRows own = NodeRows(parts, letters);
 		self.parts = parts;
+		self.letters = letters;
 		self.own = own;
 		self.nodes = own.all;
-		self.letters = own.letters;
 	}
 
 	/// Takes another theme, or the same one for a person who has chosen something else. Everything is there at once.
@@ -89,6 +91,7 @@ class DrawnControls {
 		self.isAllNew = true;
 		self.appearance = appearance;
 		self.parts.useAppearance(appearance);
+		self.letters.appearance = appearance;
 	}
 
 	/// Hears that something is new that every node can depend on, such as a font that has come.
@@ -102,6 +105,8 @@ class DrawnControls {
 	void useScale(f64 scale) {
 		if (f64(self.rows.pixelsPerPoint) != scale) {
 			self.rows.pixelsPerPoint = f32(scale);
+			// A picture of an object has as many pixels as the display.
+			self.changeAll();
 			self.isMoved = true;
 		}
 	}
@@ -127,6 +132,7 @@ class DrawnControls {
 		self.endless.end(slot);
 		self.rooms.end(slot);
 		self.arrangedIn[slot] = 0;
+		self.letters.objects.end(node);
 		DrawnNode drawn = self.nodes[slot];
 		i64 bar = self.bars.indexOf(slot);
 		if (bar >= 0) {
@@ -141,7 +147,7 @@ class DrawnControls {
 			DrawnSurface surface = self.surfaces.all[drawn.surface];
 			surface.nodes[drawn.number] = SurfaceNode(slot, drawn);
 			surface.isEnded = surface.isEnded || drawn.number == 0;
-			self.letters[slot]?.clear();
+			self.letters.all[slot]?.clear();
 		} else {
 			self.own.giveBack(slot);
 		}
@@ -149,6 +155,20 @@ class DrawnControls {
 		empty.isListed = drawn.isListed;
 		self.nodes[slot] = empty;
 		self.isMoved = true;
+	}
+
+	/// The icons that are small lit things.
+	ObjectSigns objects { get => self.letters.objects; }
+
+	/// Gets the GPU ready for the objects, a step at a time between two frames.
+	void prepareObjects() {
+		if (self.letters.objects.isPreparing) {
+			Vector<i64> waiting = [];
+			self.letters.objects.prepare(waiting);
+			for slot in waiting {
+				self.list(slot);
+			}
+		}
 	}
 
 	/// Shows the rows of `menu`, or of none.
@@ -200,7 +220,7 @@ class DrawnControls {
 	/// whose rows show other items when it scrolls, for a text that comes sooner after the last one than a person reads it, and when more labels
 	/// change at once than a person can follow.
 	private WordChange? changeOf(ControlHost host, Handle<View> node, ControlText now) {
-		NodeLetters? letters = self.letters[node.slot];
+		NodeLetters? letters = self.letters.all[node.slot];
 		WordChange? running = self.words.changeOf(node.slot);
 		if (running != null) {
 			if (letters != null && letters.isSetIn(now.style) && !self.isAllNew && self.isCrossing(node.slot)) {
@@ -373,10 +393,11 @@ class DrawnControls {
 			}
 		}
 		self.isAllNew = false;
+		bool isObjectNext = self.letters.objects.advance(seconds);
 		bool isLookNext = self.parts.looks.endFrame();
 		bool isRoomNext = self.rooms.endFrame();
 		// A bar can have heard only now that the content below it has scrolled.
-		return self.parts.places.endFrame() || isLookNext || isRoomNext || self.thumbs.isWaiting || self.rows.glyphs.isShort || !self.changed.isEmpty;
+		return self.parts.places.endFrame() || isLookNext || isObjectNext || isRoomNext || self.thumbs.isWaiting || self.rows.glyphs.isShort || !self.changed.isEmpty;
 	}
 
 	/// Asks the theme for all parts of `node`, and writes their instances again.
@@ -431,9 +452,12 @@ class DrawnControls {
 		Vector<ControlText> texts = choices != null ? choices.texts : menu != null && inMenu == Piece.MenuItem ? menu.textsOf(menu.rowOf(node), self.appearance, state, size) : textsOf(tree, node, self.appearance, isLabel ? pieceUnder(tree, node) : Piece.Window, state, size);
 		if (field != null) {
 			texts = [field.arrange(texts[0], self.appearance, self.setter, state)];
+		} else if (tree.kindOf(node) == ControlKind.PasswordField && !texts[0].isQuiet) {
+			SecretText? secret = secretOf(host, node);
+			texts = [texts[0].saying(secret == null ? "" : dotsFor(secret))];
 		}
 		WordChange? change = isLabel ? self.changeOf(host, node, texts[0]) : null;
-		bool isField = controlHoldsText(tree.kindOf(node));
+		bool isField = controlIsTyped(tree.kindOf(node));
 		bool isQuiet = !isLabel && !texts.isEmpty && texts[texts.length - 1].isQuiet;
 		bool hasTextPart = isLabel || isField || isQuiet;
 		self.own.fitParts(slot, pieces, pieces + (change != null ? 3 : hasTextPart ? 1 : 0));
@@ -478,9 +502,9 @@ class DrawnControls {
 			self.parts.showWords(drawn.firstPart + pieces, drawn.firstPart, size, isQuiet);
 		}
 		ControlSign? sign = menu != null && inMenu == Piece.MenuItem ? menu.signOf(menu.rowOf(node), self.appearance, state, size) : signOf(tree, node, self.appearance, state, size, texts.isEmpty ? 0.0 : self.setter.measure(texts[0].style, texts[0].text).width);
-		self.setLetters(tree, node, state, texts, sign, choices, hasTextPart ? pieces : 0, words.x);
+		self.letters.set(tree, node, state, texts, sign, choices, hasTextPart ? pieces : 0, words.x);
 		if (isLabel) {
-			self.letters[slot]?.remember(texts[0], color, words.x, self.words.clock, change);
+			self.letters.all[slot]?.remember(texts[0], color, words.x, self.words.clock, change);
 		}
 		self.writeBoxes(slot);
 		self.isMoved = true;
@@ -544,6 +568,17 @@ class DrawnControls {
 		return asked == null || !asked.part.isOn || place.width <= 0.0 ? null : Rect(corner.x + place.x, corner.y + place.y, place.width, place.height);
 	}
 
+	/// Where the choice `index` of the segmented control or the tabs `node` is in the window, or null while it isn't seen.
+	Rect? placeOfChoice(Handle<View> node, i64 index) {
+		DrawnNode drawn = node.slot < self.nodes.length ? self.nodes[node.slot] : DrawnNode();
+		if (index < 0 || index + 1 >= drawn.pieceCount) {
+			return null;
+		}
+		Rect place = self.parts.places.seenAt(drawn.firstPart + 1 + index);
+		Point corner = self.seen[node.slot].corner;
+		return Rect(corner.x + place.x, corner.y + place.y, place.width, place.height);
+	}
+
 	/// The color that a text has on what the label `node` lies on.
 	private Color colorAround(ViewTree tree, Handle<View> node, Part state) {
 		Handle<View> around = node;
@@ -556,43 +591,6 @@ class DrawnControls {
 			around = tree.parentOf(around);
 		}
 		return state.ink(Ink.TextPrimary);
-	}
-
-	/// Puts the letters of `node` and its icon in their places, or those of its `choices`. `own` is the part that is only for its text, counted
-	/// from its first, or 0.
-	private void setLetters(ViewTree tree, Handle<View> node, Part state, Vector<ControlText> texts, ControlSign? sign, DrawnChoices? choices, i64 own, f64 ownX) {
-		NodeLetters? kept = self.letters[node.slot];
-		if (texts.isEmpty && sign == null && choices == null) {
-			kept?.clear();
-			return;
-		}
-		NodeLetters letters = kept || NodeLetters();
-		self.letters[node.slot] = letters;
-		letters.clear();
-		bool isLabel = tree.kindOf(node) == ControlKind.Label;
-		for text in texts {
-			i64 lines = 1;
-			if (isLabel) {
-				i64 most = tree.mostLinesOf(node);
-				i64 fitting = Math.max(1, i64(Math.floor(text.area.height / text.style.line + 0.01)));
-				lines = most > 0 ? Math.min(most, fitting) : fitting;
-			}
-			Rect on = choices != null ? choices.placeAt(text.at) : Rect(ownX, 0.0, 0.0, 0.0);
-			letters.add(self.setter, text, text.at > 0 ? text.at : isLabel || text.isQuiet || controlHoldsText(tree.kindOf(node)) ? own : 0, on.x, on.y, lines, state.isRightToLeft);
-		}
-		if (sign != null) {
-			letters.addSign(self.shapesOf(sign.glyph, state), sign, 0.0, 0.0);
-		}
-		if (choices != null) {
-			for each in choices.signs {
-				Rect on = choices.placeAt(each.at);
-				letters.addSign(self.shapesOf(each.glyph, state), each, on.x, on.y);
-			}
-		}
-	}
-
-	private IGlyphShapes shapesOf(Glyph glyph, Part state) {
-		return self.appearance.theme.symbols.shapesFor(SymbolForm(glyph.size, glyph.cut || glyph.size, glyph.stroke, glyph.form == GlyphForm.Filled, state.isRightToLeft));
 	}
 
 	/// Which choice of the segmented control or of the tabs `node` is at the point `at` of the window, or -1. The room at the ends of a segmented
@@ -620,7 +618,7 @@ class DrawnControls {
 			i64 row = drawn.firstPart + at;
 			count += LINES_OF_PART + self.parts.shadowsOf[row] + self.parts.innerShadowsOf[row];
 		}
-		NodeLetters? letters = self.letters[slot];
+		NodeLetters? letters = self.letters.all[slot];
 		self.own.fitInstances(slot, count + (letters == null ? 0 : letters.room));
 		drawn = self.nodes[slot];
 		drawn.boxCount = count;
@@ -869,7 +867,7 @@ class DrawnControls {
 			self.rows.setPart(row, DrawnPart(f32x4(f32(seen.corner.x + place.x), f32(seen.corner.y + place.y), f32(place.width), f32(place.height)), u32(own >= 0 ? own : look), u32(group), f32(isThere ? seen.opacity : 0.0), own >= 0 ? f32(self.parts.looks.turnAt(own) * Math.pi() / 180.0) : f32(0.0)));
 			look = at == 0 ? seen.look : look;
 		}
-		NodeLetters? letters = self.letters[slot];
+		NodeLetters? letters = self.letters.all[slot];
 		// The words of a button stay in its middle while it gives way to the one beside it.
 		bool isButton = letters != null && drawn.partCount > 0 && self.parts.asked[drawn.firstPart].piece == Piece.Button;
 		f64 lead = isButton ? (self.parts.places.seenAt(drawn.firstPart).width - drawn.place.width) / 2.0 : 0.0;

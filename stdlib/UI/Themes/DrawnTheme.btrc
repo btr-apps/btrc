@@ -2,6 +2,8 @@
 
 import Library.Core.Math.Curve;
 import Library.Image.Color;
+import Library.UI.Backends.UIBackend;
+import Library.UI.Drawn.DrawnProgram;
 import Library.UI.{IconCatalog, Theme, ThemeCatalog};
 import Library.UI.Motion.Spring;
 import Library.UI.Symbols.{OwnSymbols, SymbolSet};
@@ -64,6 +66,12 @@ public class DrawnTheme extends Theme {
 
 	public DrawnTheme() {
 		super();
+	}
+
+	/// The window of the system with this theme's controls in it. An app that has begun with such a theme can change to another one that draws its
+	/// controls, but not to the system's.
+	public override OpenedWindow windowFor(OpenedWindow opened) {
+		return drawnWindowIn(opened, self);
 	}
 
 	/// Two themes are the same one only if they are one object. So a part can be compared with the one before.

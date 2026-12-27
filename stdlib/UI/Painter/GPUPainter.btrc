@@ -6,9 +6,10 @@
 //! Only what takes light away or reads what's behind it needs pieces of its own. For a material the picture so far is copied, and made
 //! smaller and softer, before the material is drawn. Materials beside each other share one copy.
 
+import Library.Core.Collections.Handle;
 import Library.GPU.{CommandEncoder, Device, PipelineDesc, RenderPassDesc, ShaderCalls, UploadRing};
 import Library.GPU.{Format, Settings, ShaderModule};
-import Library.UI.Painter.{BehindStages, ChangedRows, DrawList, Glass, GlyphTexture, Instance, LookRow, PaintStages, PictureTexture, SceneTextures};
+import Library.UI.Painter.{BehindStages, ChangedRows, DrawList, Glass, GlyphTexture, Instance, LookRow, PaintStages, PaintTarget, PictureTexture, SceneTextures};
 
 /// How many bytes one frame can copy. A frame that needs more is drawn in the next one.
 const i64 FRAME_BYTES = 8388608;
@@ -83,34 +84,34 @@ public class GPUPainter {
 	///
 	/// Returns false if the device is so far behind that there was no room for all changes, or has no memory for more pictures. Then nothing is
 	/// drawn, what was recorded still has to be submitted, and a later frame copies the rest.
-	public bool draw(GPUCommandEncoder encoder, GPUTexture target) {
+	public bool draw(GPUCommandEncoder encoder, PaintTarget target) {
 		if (!self.copyChanges(encoder)) {
 			return false;
 		}
 		self.makePipelines(target.format);
 		if (!self.list.hasWays && self.list.fadingGroups == 0) {
-			self.beginPass(encoder, target, GPULoadOp.Clear);
+			self.beginPass(encoder, target.id, GPULoadOp.Clear);
 			self.drawPiece(encoder, WAY_OVER, 0, self.list.orderCount, self.frameOf(target));
 			encoder.endRenderPass();
 			return true;
 		}
 		self.scene.fit(target);
 		PaintFrame frame = self.frameOf(target);
-		self.beginPass(encoder, self.scene.picture, GPULoadOp.Clear);
+		self.beginPass(encoder, self.scene.picture.id, GPULoadOp.Clear);
 		self.drawPieces(encoder, frame);
 		encoder.endRenderPass();
 		self.scene.show(encoder, target);
 		return true;
 	}
 
-	private PaintFrame frameOf(GPUTexture target) {
+	private PaintFrame frameOf(PaintTarget target) {
 		f64 seconds = self.list.seconds;
 		return PaintFrame(f32x2(f32(target.width), f32(target.height)), self.list.pointer, self.list.pixelsPerPoint, f32(seconds - 3600.0 * Math.floor(seconds / 3600.0)), self.scene.room);
 	}
 
-	private void beginPass(GPUCommandEncoder encoder, GPUTexture to, GPULoadOp loads) {
+	private void beginPass(GPUCommandEncoder encoder, Handle<GPUTexture> to, GPULoadOp loads) {
 		f32x4 color = self.list.background;
-		encoder.beginRenderPass(ColorAttachmentDesc(to.id, loads, GPUStoreOp.Store, f64x4(f64(color.x), f64(color.y), f64(color.z), f64(color.w))));
+		encoder.beginRenderPass(ColorAttachmentDesc(to, loads, GPUStoreOp.Store, f64x4(f64(color.x), f64(color.y), f64(color.z), f64(color.w))));
 	}
 
 	/// Draws the order in pieces, each as long as all of it is drawn in the same way. Before something needs a picture behind it that isn't
@@ -139,7 +140,7 @@ public class GPUPainter {
 				if (with != 0) {
 					encoder.endRenderPass();
 					self.scene.keep(encoder);
-					self.beginPass(encoder, self.scene.picture, GPULoadOp.Load);
+					self.beginPass(encoder, self.scene.picture.id, GPULoadOp.Load);
 					self.scene.useWindow(encoder);
 				}
 				fading = with;
@@ -148,7 +149,7 @@ public class GPUPainter {
 			if (isOld) {
 				encoder.endRenderPass();
 				self.scene.takeBehind(encoder);
-				self.beginPass(encoder, self.scene.picture, GPULoadOp.Load);
+				self.beginPass(encoder, self.scene.picture.id, GPULoadOp.Load);
 				self.scene.useWindow(encoder);
 				taken = place;
 			}

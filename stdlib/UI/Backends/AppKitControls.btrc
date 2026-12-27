@@ -5,14 +5,15 @@ import Library.Core.Collections.Handle;
 import Library.Core.Text.UTF8;
 import Library.System.Env;
 import Library.Image.{Color, Image};
-import Library.UI.Backends.AppKitLook;
+import Library.UI.Backends.{AppKitFields, AppKitLook};
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.Inspection;
 import Library.UI.MaterialCatalog;
 import Library.UI.RawAppKit;
+import Library.UI.Services.{AppKitServices, Menu};
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{ControlHost, TextParts, ValueText, ViewTree};
+import Library.UI.Tree.{ControlHost, FieldParts, NodeMenu, TextParts, ValueText, ViewTree};
 import Library.UI.View.View;
 
 const i64 APPKIT_POLICY_REGULAR = 0;
@@ -22,6 +23,9 @@ const u64 APPKIT_PROGRESS_STYLE_BAR = 0;
 const u64 APPKIT_IMAGE_SCALE_AXES = 1;
 const u64 APPKIT_IMAGE_POS_ONLY = 1;
 const u64 APPKIT_IMAGE_POS_LEADING = 7;
+const u64 APPKIT_IMAGE_POS_TRAILING = 8;
+/// How far below its button a menu opens.
+const f64 MENU_GAP = 4.0;
 const u32 CG_IMAGE_ALPHA_LAST = 3;
 const i32 CG_RENDERING_INTENT_DEFAULT = 0;
 const f64 RGBA_CHANNEL_MAX = 255.0;
@@ -113,12 +117,34 @@ CGColor? cgColorOf(Color color) {
 
 /// Whether `kind` uses AppKit `NSControl` target-action callbacks (`BtrcUiActionTarget`).
 @inline @realtime bool isInteractiveAppKitControl(ControlKind kind) {
-	return kind == ControlKind.Button || kind == ControlKind.Disclosure || kind == ControlKind.Switch || kind == ControlKind.Slider || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl || kind == ControlKind.TextField || kind == ControlKind.SearchField;
+	return kind == ControlKind.Button || kind == ControlKind.Disclosure || kind == ControlKind.Switch || kind == ControlKind.Slider || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl || controlIsTyped(kind);
 }
 
 /// Whether `kind` inherits `NSControl.enabled`.
 @inline @realtime bool isAppKitControlKind(ControlKind kind) {
 	return isInteractiveAppKitControl(kind) || kind == ControlKind.LevelIndicator;
+}
+
+/// Gives `view` a menu, or takes it away for null.
+void showMenu(NSView view, KeptMenu? kept) {
+	AppKitMenu? native = kept.menu.peer as AppKitMenu?;
+	NSView_setMenu(view, native != null ? native.nativeMenu : null);
+}
+
+/// Opens the menu of `view` below it, and returns when it has closed. False when there is nothing in it. A test whose windows stay in the
+/// background sees no menu.
+bool openBelow(NSView view, KeptMenu? kept) {
+	AppKitMenu? menu = kept.menu.peer as AppKitMenu?;
+	if (menu == null) {
+		return false;
+	}
+	if (Env.getBool("BTRC_GUI_BACKGROUND", false)) {
+		NSMenu_update(menu.nativeMenu);
+		return menu.rowCount > 0;
+	}
+	f64 below = NSView_isFlipped(view) ? NSView_frame(view).size.height + MENU_GAP : 0.0 - MENU_GAP;
+	NSMenu_popUpMenuPositioningItem_atLocation_inView(menu.nativeMenu, null, CGPoint(0.0, below), view);
+	return menu.rowCount > 0;
 }
 
 /// What AppKit calls when a control is used, and when a person types into a field. Whoever keeps it closes it.
@@ -136,11 +162,6 @@ struct ActionTarget {
 		self.target.close();
 		self.typing?.close();
 	}
-}
-
-/// Whether a person types text into a control of this `kind`.
-@inline @realtime bool isAppKitField(ControlKind kind) {
-	return kind == ControlKind.TextField || kind == ControlKind.SearchField;
 }
 
 /// The method of `UIActionTarget` that AppKit calls.
@@ -236,14 +257,8 @@ NSView? createNativeControlView(ControlKind kind, NSView? windowRoot) {
 				NSButton_setBezelStyle(triangle, NSBezelStyleDisclosure());
 			}
 			return triangle;
-		case ControlKind.TextField:
-			return NSTextField_textFieldWithString(makeAppKitString(""));
-		case ControlKind.SearchField:
-			NSView? sf = NSSearchField_new();
-			if (sf != null) {
-				NSSearchField_setSendsSearchStringImmediately(sf, true);
-			}
-			return sf;
+		case ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField:
+			return makeAppKitField(kind);
 		case ControlKind.Slider:
 			return NSSlider_sliderWithValue_minValue_maxValue_target_action(0.0, 0.0, 1.0, null, null);
 		case ControlKind.Switch:
@@ -309,7 +324,7 @@ void showFocusRing(NSView view, bool isShown) {
 const f64 FOCUS_RING_WIDTH = 3.0;
 
 /// Applies dirty visual, value, selection, icon, layer, and image properties onto native AppKit view `v`.
-void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind, NSView v, u64 dirtyMask, AppKitColors colors) {
+void syncControlVisualProps(ControlHost? host, ViewTree tree, Handle<View> handle, ControlKind kind, NSView v, u64 dirtyMask, AppKitColors colors) {
 	if ((dirtyMask & PROP_BIT_VISIBLE) != 0) {
 		NSView_setHidden(v, !tree.isVisible(handle));
 	}
@@ -340,14 +355,15 @@ void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind
 	if ((dirtyMask & PROP_BIT_CHECKED) != 0 && kind == ControlKind.Disclosure) {
 		NSButton_setState(v, tree.isChecked(handle) ? APPKIT_CONTROL_STATE_ON : APPKIT_CONTROL_STATE_OFF);
 	}
-	if ((dirtyMask & PROP_BIT_TEXT) != 0 && (kind == ControlKind.Label || isAppKitField(kind))) {
-		string text = tree.textOf(handle);
-		// What a person has typed is there already, and setting it again would move the cursor to the end.
-		if (kind == ControlKind.Label || appKitText(NSControl_stringValue(v)) != text) {
-			NSControl_setStringValue(v, makeAppKitString(text));
-		}
+	if ((dirtyMask & PROP_BIT_TEXT) != 0 && kind == ControlKind.Label) {
+		NSControl_setStringValue(v, makeAppKitString(tree.textOf(handle)));
+	} else if ((dirtyMask & PROP_BIT_TEXT) != 0 && controlIsTyped(kind)) {
+		showText(host, handle, v, tree.textOf(handle));
 	}
-	if ((dirtyMask & PROP_BIT_PLACEHOLDER) != 0 && (kind == ControlKind.TextField || kind == ControlKind.SearchField)) {
+	if ((dirtyMask & PROP_BIT_PURPOSE) != 0 && controlIsTyped(kind)) {
+		showPurpose(v, purposeOf(tree, handle));
+	}
+	if ((dirtyMask & PROP_BIT_PLACEHOLDER) != 0 && controlIsTyped(kind)) {
 		NSTextField_setPlaceholderString(v, makeAppKitString(tree.placeholderOf(handle)));
 	}
 	if (kind == ControlKind.Slider) {
@@ -424,14 +440,14 @@ void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind
 			}
 		}
 	}
-	if ((dirtyMask & PROP_BIT_FONT) != 0 && (kind == ControlKind.Label || kind == ControlKind.Button || kind == ControlKind.TextField || kind == ControlKind.SearchField || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl)) {
+	if ((dirtyMask & PROP_BIT_FONT) != 0 && (kind == ControlKind.Label || kind == ControlKind.Button || controlIsTyped(kind) || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl)) {
 		NSFont? font = appKitFontOf(tree.fontOf(handle));
 		if (font != null) {
 			NSControl_setFont(v, font);
 		}
 	}
 	TextAlign? align = (dirtyMask & PROP_BIT_TEXT_ALIGN) != 0 ? textAlignOf(tree, handle) : null;
-	if (align != null && (kind == ControlKind.Label || kind == ControlKind.TextField || kind == ControlKind.SearchField)) {
+	if (align != null && (kind == ControlKind.Label || controlIsTyped(kind))) {
 		NSControl_setAlignment(v, appKitAlignment(v, align));
 	}
 	if ((dirtyMask & PROP_BIT_HEADING) != 0 && kind == ControlKind.Label) {
@@ -440,10 +456,19 @@ void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind
 	if ((dirtyMask & PROP_BIT_DESTRUCTIVE) != 0 && kind == ControlKind.Button) {
 		NSButton_setHasDestructiveAction(v, tree.isDestructive(handle));
 	}
+	if ((dirtyMask & (PROP_BIT_OPENS_MENU | PROP_BIT_ICON)) != 0 && kind == ControlKind.Button && opensMenu(tree, handle)) {
+		// It opens as soon as it's pressed, so that a person can press, go to a row and release there.
+		NSControl_sendActionOn(v, NSEventMaskLeftMouseDown());
+		if (tree.iconOf(handle) == IconKind.None) {
+			NSButton_setImage(v, NSImage_imageWithSystemSymbolName_accessibilityDescription(makeAppKitString(iconSfSymbol(IconKind.ChevronDown)), null));
+			NSButton_setImagePosition(v, APPKIT_IMAGE_POS_TRAILING);
+		}
+		NSAccessibility_setAccessibilityRole(v, NSAccessibilityMenuButtonRole());
+	}
 	if ((dirtyMask & PROP_BIT_MOST_LINES) != 0 && kind == ControlKind.Label) {
 		NSTextField_setMaximumNumberOfLines(v, tree.mostLinesOf(handle));
 	}
-	if ((dirtyMask & PROP_BIT_FOREGROUND) != 0 && (kind == ControlKind.Label || kind == ControlKind.TextField || kind == ControlKind.SearchField)) {
+	if ((dirtyMask & PROP_BIT_FOREGROUND) != 0 && (kind == ControlKind.Label || controlIsTyped(kind))) {
 		Color? own = tree.foregroundOf(handle);
 		Ink? ink = own == null ? Ink.TextPrimary : tree.foregroundInkOf(handle);
 		// A color of macOS follows the appearance by itself.
@@ -483,7 +508,7 @@ void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind
 			} else if (tree.imageOf(handle) == null) {
 				NSImageView_setImage(v, sym);
 			}
-		} else if (kind == ControlKind.Button) {
+		} else if (kind == ControlKind.Button && !opensMenu(tree, handle)) {
 			NSButton_setImage(v, null);
 		}
 	}

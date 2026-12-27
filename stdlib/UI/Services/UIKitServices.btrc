@@ -2,9 +2,9 @@
 
 import Library.Core.Concurrency.Atomic;
 import Library.Core.Reactive.{Background, State};
-import Library.System.{Directory, Path};
+import Library.System.{Directory, Path, PickedFile};
 import Library.UI.Backends.UIKitControls;
-import Library.UI.Services.{FilePicker, PickedFile, UIKitMenuBar, UIServices};
+import Library.UI.Services.{ChosenPaths, FilePicker, UIKitMenuBar, UIServices};
 import Library.UI.UIKit.RawUIKit;
 
 const string NO_WINDOW = "there is no window that could ask for a file";
@@ -456,6 +456,9 @@ class UIKitServices implements IUIServices {
 			}
 		});
 	}
+
+	/// The dialog stays until the person closes it, and its answer doesn't count any more.
+	public void closeAsk() {}
 
 	/// `ChosenContent` has no text to keep, so there is no file for one.
 	public void reopen(string _kept, @ui Function<void(Vector<PickedFile>)> answer) {

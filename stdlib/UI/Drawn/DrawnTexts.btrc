@@ -3,7 +3,7 @@
 import Library.Core.Collections.Handle;
 import Library.Geometry.Rect;
 import Library.UI.{ControlCatalog, IconCatalog, ThemeCatalog};
-import Library.UI.Drawn.{ControlState, ControlTexts, DrawnChoices};
+import Library.UI.Drawn.{ControlPieces, ControlState, ControlTexts, DrawnChoices};
 import Library.UI.Layout.TextMeasurer;
 import Library.UI.Themes.{Appearance, DrawnTheme, Glyph, Look, Part, TextSetter, TextStyle};
 import Library.UI.Tree.{TextParts, ViewTree};
@@ -64,7 +64,7 @@ class DrawnTexts implements ITextMeasurer {
 					return Size(room.height, room.height);
 				}
 				return Size(Math.max(room.width, Math.ceil(words + icon + (icon > 0.0 ? room.gap : 0.0) + 2.0 * room.padding)), room.height);
-			case ControlKind.TextField:
+			case ControlKind.TextField, ControlKind.PasswordField:
 				return Size(FIELD_WIDTH, self.appearance.room(Piece.Field, part).height);
 			case ControlKind.SearchField:
 				Room field = self.appearance.room(Piece.SearchField, part);
@@ -130,6 +130,15 @@ class DrawnTexts implements ITextMeasurer {
 
 	@ui public TextExtent measure(Handle<View> label, string text, TextFont font) {
 		return self.extentOf(text, self.pieceOf(label), font, self.under(label));
+	}
+
+	/// The lines of a text are in the middle of its control.
+	@ui public f64? baselineOf(ViewTree tree, Handle<View> control, f64 height) {
+		ControlKind kind = tree.kindOf(control);
+		Part part = kind == ControlKind.Label ? self.under(control) : self.measured(tree, control);
+		Piece piece = kind == ControlKind.Label ? self.pieceOf(control) : kind == ControlKind.SegmentedControl ? Piece.Segment : pieceAt(tree, control, 0);
+		TextStyle style = styleOf(self.appearance, piece, tree.fontOf(control), part, self.textScale);
+		return (height - style.line) * 0.5 + self.setter.baselineOf(style);
 	}
 
 	@ui public i64 countLines(Handle<View> label, string text, TextFont font, f64 width) {

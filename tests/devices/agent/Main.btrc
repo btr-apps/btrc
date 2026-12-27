@@ -7,8 +7,11 @@
 //! folder. While the program runs, its input comes in parts, each after 8 bytes with its length, and one without bytes is the end. What it
 //! writes goes back in parts too, each after 8 bytes with an `Answer` and 8 with the length. The last one is JSON, and the files follow.
 //!
+//! A run starts a program that is here already. With `keep` it comes here before, once, with the bytes after an answer that isn't `here`.
+//!
 //! With `of` it asks about the program that another one of these runs in the folder whose name begins so. `what` is `memory` or `ports`.
 
+import DeviceAgent.FirstStart;
 import DeviceAgent.ProcessMemory;
 import Library.Core.Bytes.{ByteReader, ByteWriter};
 import Library.Core.Concurrency.{BlockingQueue, Task};
@@ -20,6 +23,8 @@ import Library.System.{ChildPipe, Directory, File, Path, Process};
 
 /// How long nobody has to ask for anything until this program ends.
 const i32 IDLE_MILLIS = 1800000;
+/// For how long a program stays here that nobody has brought again.
+const i64 KEPT_SECONDS = 7200;
 /// How long it waits for output before it looks at the connection and at the clock.
 const i64 LOOK_NANOS = 2000000;
 /// After as many looks without output, the beginning of a line goes too. It can be a question that waits for an answer.
@@ -233,6 +238,34 @@ i32? run(TCPStream stream, ChildProcess child, i64 millis) {
 	return child.wait();
 }
 
+/// Has the program `path` ready to start. Each run then gets a second name of this one file, since Windows looks at each new file.
+void keep(TCPStream stream, string path, i64 size) {
+	if (File.exists(path)) {
+		send(stream, LAST, "here".toBytes());
+		return;
+	}
+	send(stream, OUTPUT, "send it".toBytes());
+	MemoryRange<u8> program = received(stream, size);
+	string folder = Path.parent(path);
+	Directory.createAll(folder);
+	i64 now = Clock.unixSeconds();
+	for each in Directory.list(folder) {
+		if (now - File.info(each.path).modifiedSec > KEPT_SECONDS) {
+			Directory.removeAll(each.path);
+		}
+	}
+	string fresh = f"{path}.{Process.pid()}.exe";
+	try {
+		File.writeBytes(fresh, program);
+		letWindowsLookAt(fresh);
+		File.rename(fresh, path);
+	} catch (PlatformError error) {
+		send(stream, LAST, error.message().toBytes());
+		return;
+	}
+	send(stream, LAST, "here".toBytes());
+}
+
 void answerRun(TCPStream stream, JSONNode asked) {
 	string folder = asked["folder"].text;
 	Directory.createAll(folder);
@@ -251,6 +284,7 @@ void answerRun(TCPStream stream, JSONNode asked) {
 		}
 		string work = Path.join(folder, "work");
 		try {
+			File.hardLink(asked["kept"].text, asked["program"].text);
 			ChildProcess child = Process.spawn(asked["program"].text, arguments, env = variables, cwd = Path.join(work, asked["place"].text), pipes = true, errors = ChildErrors.Piped);
 			try {
 				File.atomicWriteText(Path.join(folder, "pid"), f"{child.pid}");
@@ -307,6 +341,10 @@ void answer(TCPStream stream) {
 	JSONNode asked = JSON.read(string.fromBytes(stream.readExact(readLength(stream))));
 	if (asked["program"].exists) {
 		answerRun(stream, asked);
+		return;
+	}
+	if (asked["keep"].exists) {
+		keep(stream, asked["keep"].text, asked["size"].integer);
 		return;
 	}
 	i32? pid = processIn(asked["in"].text, asked["of"].text);

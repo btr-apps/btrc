@@ -60,6 +60,11 @@ public class PictureTexture {
 		self.changedRows.forgetFrom(layers * PICTURE_SIDE);
 	}
 
+	/// Whether `takeLayers` has as many. After a GPU had no memory for more, there can be too few.
+	public bool hasLayers(i64 count) {
+		return self.taken + count <= self.layers;
+	}
+
 	/// The first of `count` layers beside each other that nobody else gets.
 	public i64 takeLayers(i64 count) {
 		if (count < 1 || self.taken + count > self.layers) {

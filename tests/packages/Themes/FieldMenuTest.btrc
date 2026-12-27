@@ -5,7 +5,9 @@ import Library.Core.Reactive.State;
 import Library.Geometry.{Point, Rect};
 import Library.Testing.{Expect, Test};
 import Library.UI.ThemeCatalog;
-import Library.UI.Drawn.{DrawnBackend, TextSpan};
+import Library.UI.Backends.DrawnWindow;
+import Library.UI.Drawn.DrawnBackend;
+import Library.UI.Input.{Pointer, TextSpan};
 import Library.UI.Themes.Dogpatch;
 import Library.UI.Tree.Session;
 import Library.UI.View.UI;
@@ -34,8 +36,8 @@ string selectedIn(DrawnBackend backend) {
 		Rect night = Expect.notNull(backend.rectOf(TextSpan(5, 10)), "where the second word is");
 		Point at = Point(night.x + night.width / 2.0, night.y + night.height / 2.0);
 		// A click places the caret, so nothing is selected when the menu is asked for.
-		backend.pointerDown(at, 1000000);
-		backend.pointerUp(at, 2000000);
+		backend.pointerDown(Pointer(at, 1000000));
+		backend.pointerUp(Pointer(at, 2000000));
 		Expect.equal(selectedIn(backend), "[]");
 		Expect.isTrue(backend.menuAsked(at));
 		Expect.equal(selectedIn(backend), "none", "the letters go to the menu while it's open");

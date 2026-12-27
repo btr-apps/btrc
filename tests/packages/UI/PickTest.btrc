@@ -1,0 +1,83 @@
+//! A program answers an app's question for files, in place of the dialog that a person has.
+
+import Library.Core.Concurrency.MainQueue;
+import Library.Core.Reactive.Background;
+import Library.System.{Directory, Env, File, Path, PickedFile};
+import Library.Testing.Test;
+import Library.UI.Services.{FilePicker, FileQuestion};
+
+/// What came of `run`, in words.
+string endOf(Run run) {
+	return !run.isDone ? "waits" : run.isCanceled ? "canceled" : run.error == "" ? "done" : run.error;
+}
+
+/// Asks for pictures, or takes the question that waits.
+Run askForPictures(bool isSeveral) {
+	return FilePicker.open(FilePickerOptions("Add Photos", allowsMultipleSelection = isSeveral, allowedExtensions = ["png"]), (files) => {
+		Console.print(string.join(files.map<string>((file) => file.name), ", "));
+	});
+}
+
+/// Answers with `paths`, waits for the job that looks at them, and says what came of it.
+void answer(Vector<string> paths) {
+	FileQuestion? question = FileQuestion.waiting();
+	if (question == null) {
+		Console.print("nobody asks");
+		return;
+	}
+	string folder = Directory.current();
+	try {
+		Run run = question.answer(paths);
+		while (!run.isDone) {
+			MainThread.waitForValues(10000000);
+		}
+		Console.print(f"answer: {endOf(run).replace(folder, "here")}");
+	} catch (IError error) {
+		Console.print(f"refused: {error.message().replace(folder, "here")}");
+	}
+}
+
+@test void aProgramChoosesFiles() {
+	Test.prints([
+		"Add Photos false", "refused: 'a.png' isn't a whole path from the root of the disk", "refused: the question is for one file",
+		"answer: there is nothing at 'here/none.png'", "answer: 'here/pick.txt' doesn't end with png", "waits", "pick.png", "answer: done", "done",
+		"nobody asks", "answer: done", "canceled",
+	]);
+	Env.set("BTRC_GUI_BACKGROUND", "1");
+	string folder = Directory.current();
+	string picture = Path.join(folder, "pick.png");
+	string text = Path.join(folder, "pick.txt");
+	File.writeText(picture, "a picture");
+	File.writeText(text, "a text");
+	Run asked = askForPictures(false);
+	FileQuestion? question = FileQuestion.waiting();
+	Console.print(question != null ? f"{question.options.title} {question.isSave}" : "nobody asks");
+	answer(["a.png"]);
+	answer([picture, picture]);
+	answer([Path.join(folder, "none.png")]);
+	answer([text]);
+	Console.print(endOf(asked));
+	answer([picture]);
+	Console.print(endOf(asked));
+	answer([picture]);
+	Run second = askForPictures(true);
+	answer([]);
+	Console.print(endOf(second));
+	File.remove(picture);
+	File.remove(text);
+}
+
+@test void aProgramSaysWhereToSaveAndTheNextQuestionEndsTheOneBefore() {
+	Test.prints(["canceled", "saved Song.txt", "answer: done", "done", "La la la"]);
+	Env.set("BTRC_GUI_BACKGROUND", "1");
+	string path = Path.join(Directory.current(), "Song.txt");
+	Run first = askForPictures(true);
+	Run second = FilePicker.save(FilePickerOptions(defaultFileName = "Song.txt", allowedExtensions = ["txt"]), (file) => file.writeText("La la la"), (file) => {
+		Console.print(f"saved {file.name}");
+	});
+	Console.print(endOf(first));
+	answer([path]);
+	Console.print(endOf(second));
+	Console.print(File.readText(path));
+	File.remove(path);
+}

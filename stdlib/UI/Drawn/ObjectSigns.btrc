@@ -1,0 +1,164 @@
+//! ObjectSigns: the icons of a window that are small lit things, each for its place in a control.
+
+import Library.Core.Collections.Handle;
+import Library.GPU.{CommandEncoder, Device};
+import Library.UI.Drawn.DrawnObjects;
+import Library.UI.Painter.{DrawList, GPUPainter, PictureTexture};
+import Library.UI.Themes.{Glyph, Part};
+import Library.UI.View.View;
+
+/// How many objects a window shows at once. Those after them have the outline of their icon.
+const i64 MOST_OBJECTS = 8;
+/// A control has fewer icons than this.
+const i64 SIGNS_OF_NODE = 4096;
+
+/// The icon of one place in a control, and whether the control still has it.
+struct AskedSign {
+	const Handle<View> node;
+	const i64 at;
+	bool isAsked = true;
+	/// Whether it shows an outline only until the GPU is ready.
+	bool isWaiting = false;
+
+	i64 key { get => self.node.slot * SIGNS_OF_NODE + self.at; }
+}
+
+/// Which icons of a window are objects now. Nothing is made for them before a theme has one.
+///
+/// A control says `begin`, asks `spotOf` for each of its icons, and says `finish`.
+class ObjectSigns {
+	private const DrawList list;
+	/// What draws them, or null in a window that shows only outlines.
+	private GPUDevice? device = null;
+	private DrawnObjects? objects = null;
+	/// The same objects, for a painter on the CPU.
+	private CopiedObjects? copied = null;
+	private bool isCopying = false;
+	private const Vector<AskedSign> asked = [];
+
+	ObjectSigns(DrawList list) {
+		self.list = list;
+	}
+
+	/// Has `device` draw them. With `isCopying` the painter is on the CPU, so each picture is copied for it.
+	void useDevice(GPUDevice device, bool isCopying) {
+		self.device = device;
+		self.isCopying = isCopying;
+	}
+
+	private DrawnObjects? made {
+		get {
+			GPUDevice? device = self.device;
+			if (self.objects == null && device != null && self.list.pictures.hasLayers(MOST_OBJECTS)) {
+				if (self.isCopying) {
+					CopiedObjects copied = CopiedObjects(device, self.list.pictures, MOST_OBJECTS);
+					self.copied = copied;
+					self.objects = copied.objects;
+				} else {
+					i64 first = self.list.pictures.takeLayers(MOST_OBJECTS);
+					Vector<i32> layers = Vector<i32>(MOST_OBJECTS);
+					for (i64 i = 0; i < MOST_OBJECTS; i += 1) {
+						layers.push(i32(first + i));
+					}
+					self.objects = DrawnObjects(device, layers);
+				}
+			}
+			return self.objects;
+		}
+	}
+
+	void begin(Handle<View> node) {
+		for (i64 i = 0; i < self.asked.length; i += 1) {
+			AskedSign sign = self.asked[i];
+			sign.isAsked = sign.isAsked && sign.node != node;
+			self.asked[i] = sign;
+		}
+	}
+
+	/// The picture of `glyph` at the place `at` of `node`, whose state is `part`, or null if it's drawn as an outline, as when the GPU has no memory
+	/// for pictures.
+	ObjectSpot? spotOf(Handle<View> node, i64 at, Glyph glyph, Part part, bool isStill) {
+		if (glyph.form != GlyphForm.Object || glyph.model == null) {
+			return null;
+		}
+		DrawnObjects? objects = self.made;
+		if (objects == null) {
+			return null;
+		}
+		AskedSign sign = AskedSign(node, at);
+		ObjectSpot? spot = objects.show(sign.key, glyph, f64(self.list.pixelsPerPoint), part.isDark, part.isOn, part.isHovered || part.isPressed, isStill);
+		sign.isWaiting = spot == null && objects.isPreparing;
+		i64 known = self.placeOf(sign.key);
+		if (known >= 0) {
+			self.asked[known] = sign;
+		} else if (spot != null || sign.isWaiting) {
+			self.asked.push(sign);
+		}
+		return spot;
+	}
+
+	private i64 placeOf(i64 key) {
+		for (i64 i = 0; i < self.asked.length; i += 1) {
+			if (self.asked[i].key == key) {
+				return i;
+			}
+		}
+		return -1;
+	}
+
+	/// Gives back what no control has asked for any more.
+	void finish() {
+		for (i64 i = self.asked.length - 1; i >= 0; i -= 1) {
+			if (!self.asked[i].isAsked) {
+				self.objects?.hide(self.asked[i].key);
+				self.asked.swapRemove(i);
+			}
+		}
+	}
+
+	/// Hears that `node` is gone or shows no icon now.
+	void end(Handle<View> node) {
+		if (!self.asked.isEmpty) {
+			self.begin(node);
+			self.finish();
+		}
+	}
+
+	/// Lets `seconds` pass, and returns whether a picture has to be drawn again or the GPU still gets ready for the first one.
+	bool advance(f64 seconds) {
+		DrawnObjects? objects = self.objects;
+		return objects != null && (objects.advance(seconds) || objects.isPreparing);
+	}
+
+	/// Whether an outline is seen that becomes an object as soon as the GPU is ready.
+	bool isPreparing {
+		get {
+			DrawnObjects? objects = self.objects;
+			return objects != null && objects.isPreparing;
+		}
+	}
+
+	/// Records the drawing of the pictures that have changed, before `painter` draws.
+	void draw(GPUCommandEncoder encoder, GPUPainter painter) {
+		self.objects?.draw(encoder, painter.pictures);
+	}
+
+	/// Draws them and copies them for the painter on the CPU.
+	void copy() {
+		self.copied?.draw();
+	}
+
+	/// Makes one of the things that the GPU needs, between two frames. When all are there, it adds the slots of the controls that wait for them
+	/// to `waiting`.
+	void prepare(Vector<i64> waiting) {
+		DrawnObjects? objects = self.objects;
+		if (objects == null || !objects.prepare()) {
+			return;
+		}
+		for sign in self.asked {
+			if (sign.isWaiting) {
+				waiting.push(sign.node.slot);
+			}
+		}
+	}
+}
