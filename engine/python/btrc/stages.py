@@ -40,6 +40,7 @@ from .fields import harmless, imported, mark
 from .lexer import NAMED
 from .loader import TYPE, split
 from .manifest import LOCK, MANIFEST, OLD
+from .modules import Modules
 from .queries import Untracked, as_rules
 from .run import BuildError, Run
 from .scheduler import Job
@@ -47,7 +48,7 @@ from .store import key
 from .symbol_table import full, members, named, qualified, repeated, usable
 
 
-class Stages(Annotations, Constants, Run):
+class Stages(Annotations, Constants, Modules, Run):
     failures = (BuildError, reader.LanguageError)
     runs = jobs.RUNS
 
@@ -71,7 +72,8 @@ class Stages(Annotations, Constants, Run):
     def rules(self) -> dict:
         return {**super().rules(), "package": self.package_rule, "harmless": partial(harmless, self), **as_rules(
             self.parse, self.declarations, self.declaration, self.twice, self.signatures, self.replaces, self.replaced,
-            self.annotations, self.annotation, self.rule_names, self.exported_types, self.module_variables,
+            self.is_replaced, self.annotations, self.annotation, self.rule_names, self.exported_types,
+            self.module_variables,
             self.function_signature, self.type_raw, self.has_generics, self.names, self.types, self.variables,
             self.shape, self.private_members, self.has_private, self.check, self.forward, self.diagnostics)}
 
@@ -267,7 +269,8 @@ class Stages(Annotations, Constants, Run):
         else the ones of the modules it imports, each with its package: the check says which of
         them the module can use. An empty answer is a value too, so declaring the name later
         reruns whatever asked for it."""
-        scope, table, own = yield [("scope", path), ("table",), ("function signature", path, name)]
+        table = yield from self.table_of(path)
+        scope, own = yield [("scope", path), ("function signature", path, name)]
         visible = [] if own else scope["visible"]
         others = yield [("function signature", other, name) for other in visible]
         found = [(other, each) for other, fns in zip([path, *visible], [own, *others]) for each in fns]
@@ -285,7 +288,8 @@ class Stages(Annotations, Constants, Run):
     def variables(self, path: str):
         """The variables of modules that a module can name, each with its module and its type: its
         own, and the ones that the modules it imports export."""
-        scope, table, own = yield [("scope", path), ("table",), ("module variables", path)]
+        table = yield from self.table_of(path)
+        scope, own = yield [("scope", path), ("module variables", path)]
         files = [*scope["visible"], path]
         answers = yield [*(("module variables", other) for other in scope["visible"]),
                          *(("types", other) for other in files)]
@@ -315,10 +319,10 @@ class Stages(Annotations, Constants, Run):
         """One type's fields and member functions, with every type they name qualified. A generic
         type's type parameters are written `$T`, as a generic function's are. When `own` is False,
         private members are omitted so private edits don't invalidate other types or modules."""
-        (type, ctors), visible, module, table = yield [("type raw", path, word), ("types", path),
-                                                       ("module", path), ("table",)]
+        (type, ctors), visible, module = yield [("type raw", path, word), ("types", path), ("module", path)]
         if not type:
             return None
+        table = yield from self.table_of(path)
         package = table["packages"][table["owner"][path]]
         generic = {name: f"${name}" for name, _ in type["generics"]}
         priv_rc = releases.private_rc(self.language, type, lambda w: full(visible, w, generic)) if not own else []
@@ -356,11 +360,12 @@ class Stages(Annotations, Constants, Run):
         mentions, interface = declaration["mentions"], declaration["declares"]
         named_arg = (True,) if mentions.get("Arguments") else ()
         asked = mentions["Function"] + [label] * (interface.get("kind") == "Function" and not declaration["owner"])
-        answers = yield [("types", path), ("table",), ("variables", path),
-                         *(("names", path, name, *named_arg) for name in asked)]
-        visible, table = answers[:2]
-        functions = {name: found for name, found in zip(asked, answers[3:]) if found}
-        variables = {word: answers[2][word] for word in mentions["TypeName"] if word in answers[2]}
+        # An instance can be for types of packages that this one doesn't use.
+        table = yield from self.table_of(path, sorted({each.rpartition(".")[0] for each in named(types)} - {""}))
+        visible, every, *answers = yield [("types", path), ("variables", path),
+                                          *(("names", path, name, *named_arg) for name in asked)]
+        functions = {name: found for name, found in zip(asked, answers) if found}
+        variables = {word: every[word] for word in mentions["TypeName"] if word in every}
         constants = {word: ("const value", table["names"][info["module"]], word) for word, info in variables.items()}
         values = dict(zip(constants, (yield Untracked(constants.values()))))  # what a proof reads is recorded below
         mentioned = {*mentions["TypeName"], split(declaration["owner"] or "")[0],
@@ -385,12 +390,12 @@ class Stages(Annotations, Constants, Run):
         wanted = named([*used, *(each for found in functions.values() for one in found
                                  for each in [*one["parameters"], one["result"]])])
         if "Prelude" in mentions:
-            owner_index = table["owner"][path]
-            preludes = {other for other in (owner_index, *table["uses"][owner_index]) if table["prelude"][other]}
+            home = table["owner"][path]
+            preludes = {other for other in (home, *table["uses"][home]) if table["prelude"][other]}
             found = yield from self.shapes_of(table, mentions["Prelude"], own_type, named_arg)
             shapes = {each: shape for each, shape in found.items() if (
                 other := table["owner"][table["names"][each.rpartition(".")[0]]]) in preludes and (
-                shape["access"] == "public" or other == owner_index)}
+                shape["access"] == "public" or other == home)}
             seen = {*shapes}
             wanted = wanted.union(*map(near, shapes.values())) - seen
         while wanted:
@@ -415,17 +420,17 @@ class Stages(Annotations, Constants, Run):
             tree = self.trees[path][(label, n)]
         tag = f"{module}.{label}" + (f"<{', '.join(types)}>" if types else "")
         read, retry, rules = {}, False, []
+        lines, prof_tpl = self.emits()
         while True:
-            prof_tpl = f"profile_{self.profile}" if self.profile in self.target.profile_templates else ""
             job = {**self.base, "module": module, "tree": tree, "own": own, "owner": owner,
                    "functions": functions, "types": shapes, "type_names": type_names,
                    "variables": {word: {**info, "const_value": values[word]} for word, info in variables.items()},
                    "native": native, "rules": rules, "generated": gen, "annotations": declaration["annotations"],
-                   "tests": tests, "lines": self.emit_lines, "profile_tpl": prof_tpl}
+                   "tests": tests, "lines": lines, "profile_tpl": prof_tpl}
             shape_keys = {k: (s["_d"], s.get("private")) for k, s in shapes.items()}
             output = yield Job("check", tag, jobs.check, job, key("check", self.identity, self.target.name, module,
                                declaration["hash"], own, owner, functions, shape_keys, type_names, variables, native,
-                               read, self.emit_lines, prof_tpl, gen, declaration["annotations"], rules, tests))
+                               read, lines, prof_tpl, gen, declaration["annotations"], rules, tests))
             result = json.loads(output)
             used = result.pop("values", {})
             if any(values[word] != value for word, value in used.items()):  # it was saved for other values

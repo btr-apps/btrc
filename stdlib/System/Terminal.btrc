@@ -144,7 +144,6 @@ public class Stdio {
 				return UTF8.decodeLossy(bytes.subrange(0, bytes.length - cutLength));
 			}
 		}
-		return "";
 	}
 
 	/// Asks for a password at the terminal, which shows nothing of what is typed, and returns it without the end of its line.
