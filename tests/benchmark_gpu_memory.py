@@ -280,7 +280,7 @@ def main() -> None:
     options.textures, options.loops = options.resources, ("open", *LOOPS)
     with tempfile.TemporaryDirectory(prefix="btrc-gpu-bench-") as directory, mock.patch.multiple(
             benchmark_gpu, PROGRAM=PROGRAM, COUNTERS=[*benchmark_gpu.COUNTERS, "bytes"], BODIES=benchmark_gpu.BODIES | BYTES):
-        found = benchmark_gpu.counts(benchmark_gpu.ROOT, Path(directory) / "counted", options)
+        found = benchmark_gpu.counts(benchmark_gpu.counted(benchmark_gpu.ROOT, Path(directory) / "counted", options.jobs), options)
         print(f"{next(iter(found.pop('')[0]))}, {options.calls} calls a frame, {options.resources} resources placed")
         opened = {name: round(value * options.calls) for name, value in found.pop("open")[1].items()}
         print(f"an upload ring and an allocator take {opened['allocations']} allocations and {opened['bytes']} bytes of the processor's memory")

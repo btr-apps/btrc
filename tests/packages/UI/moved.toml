@@ -73,5 +73,45 @@
 "test_ui_form.Form.test_a_form_looks_as_in_the_settings_of_macos" = { digest = "sd05695043aed038", tests = ["UI aFormLooksAsInTheSettingsOfMacos"] }
 "test_ui_run.Run.test_an_app_shows_a_picture_for_each_refresh_and_rests" = { digest = "s1925cd5ed7ae008", tests = ["UI anAppShowsAPictureForEachRefreshAndRests"] }
 "test_ui_widgets.Widgets.test_nothing_is_left_of_a_window_that_has_ended" = { digest = "scad20f0d6f507c5", tests = ["UI nothingIsLeftOfAWindowThatHasEnded"] }
+"test_ui_canvas.Painting.test_a_picture_goes_where_its_fit_says" = { digest = "sca59651d47efab0", tests = ["UI aPictureGoesWhereItsFitSays"] }
+"test_ui_canvas.Painting.test_appkit_shows_the_same" = { digest = "935752b1559e6420", tests = ["UI appkitShowsTheSame"] }
+"test_ui_canvas.Painting.test_the_shapes_of_a_canvas" = { digest = "s106c8403bea96ea", tests = ["UI theShapesOfACanvas"] }
+"test_ui_contract.Contract.test_a_command_asks_in_the_window_that_is_used" = { digest = "c080c656a832c242", tests = ["UI aCommandAsksInTheWindowThatIsUsed"] }
+"test_ui_contract.Contract.test_a_key_before_the_next_picture_finds_what_the_last_one_has_left" = { digest = "6fbaabd6e5ca86eb", tests = ["UI aKeyBeforeTheNextPictureFindsWhatTheLastOneHasLeft"] }
+"test_ui_contract.Contract.test_a_label_follows_every_value_that_it_can_read" = { digest = "4c13a75bb0674aae", tests = ["UI aLabelFollowsEveryValueThatItCanRead"] }
+"test_ui_contract.Contract.test_a_list_and_a_scrolled_view_fill_the_height_of_a_row" = { digest = "e3155e5552d272c5", tests = ["UI aListAndAScrolledViewFillTheHeightOfARow"] }
+"test_ui_contract.Contract.test_a_size_follows_a_state_and_moves_what_stands_behind" = { digest = "dfee5809cf79032b", tests = ["UI aSizeFollowsAStateAndMovesWhatStandsBehind"] }
+"test_ui_contract.Contract.test_a_text_in_a_row_is_the_row_and_nobody_measures_it" = { digest = "19407e081af7a41b", tests = ["UI aTextInARowIsTheRowAndNobodyMeasuresIt"] }
+"test_ui_contract.Contract.test_keys_that_the_system_keeps_and_an_app_that_its_package_knows" = { digest = "0ed890183aff8266", tests = ["UI keysThatTheSystemKeepsAndAnAppThatItsPackageKnows"] }
+"test_ui_contract.Contract.test_the_rows_of_a_list_keep_off_its_sides" = { digest = "f432d6744fc71978", tests = ["UI theRowsOfAListKeepOffItsSides"] }
+"test_ui_dialogs.Dialogs.test_a_dialog_dims_the_whole_window_and_keeps_off_its_edges" = { digest = "d1f17d06a934bfac", tests = ["UI aDialogDimsTheWholeWindowAndKeepsOffItsEdges"] }
+"test_ui_dialogs.Dialogs.test_the_answers_of_a_question_are_never_cut_off" = { digest = "9cf428e759a0d601", tests = ["UI theAnswersOfAQuestionAreNeverCutOff"] }
+"test_ui_dialogs.Dialogs.test_the_menu_bar_waits_for_a_dialog" = { digest = "30333d5f5325dbe3", tests = ["UI theMenuBarWaitsForADialog"] }
+"test_ui_items.Items.test_tab_enters_a_tree_with_a_selection_once" = { digest = "0371d43293630430", tests = ["UI tabEntersATreeWithASelectionOnce"] }
+"test_ui_lists.Lists.test_clicks_with_modifier_keys_and_the_keyboard_select" = { digest = "fc07bf24ad1ebecf", tests = ["UI clicksWithModifierKeysAndTheKeyboardSelect"] }
+"test_ui_lists.Lists.test_items_of_the_index_come_and_go" = { digest = "41b0d63affebe20e", tests = ["UI itemsOfTheIndexComeAndGo"] }
+"test_ui_lists.Lists.test_rows_of_different_heights" = { digest = "sca7c858d11d2172", tests = ["UI rowsOfDifferentHeights"] }
+"test_ui_lists.Lists.test_the_app_scrolls_to_an_item" = { digest = "3d4ac1f0213ffde2", tests = ["UI theAppScrollsToAnItem"] }
+"test_ui_lists.Lists.test_the_arrows_in_a_grid" = { digest = "9d7d27a4a42aec2d", tests = ["UI theArrowsInAGrid"] }
+"test_ui_motion.Motion.test_a_view_goes_to_its_place_and_fades_when_it_comes_or_goes" = { digest = "edead29cf4ded226", tests = ["UI aViewGoesToItsPlaceAndFadesWhenItComesOrGoes"] }
+"test_ui_motion.Motion.test_opacity_and_colors" = { digest = "c3a944ae7ae2d035", tests = ["UI opacityAndColors"] }
+"test_ui_motion.Motion.test_the_focus_glides_into_view" = { digest = "878721d6ff54af8e", tests = ["UI theFocusGlidesIntoView"] }
+"test_ui_rows.Rows.test_a_new_row_allocates_nothing" = { digest = "83c8d5f7d056118a", tests = ["UI aNewRowAllocatesNothing"] }
+"test_ui_text.Text.test_a_label_of_appkit_is_as_wide_as_its_longest_line" = { digest = "5c4cf007eeed3f38", tests = ["UI aLabelOfAppkitIsAsWideAsItsLongestLine"] }
+"test_ui_text.Text.test_a_slider_says_its_value_as_a_person_reads_it" = { digest = "f4a85da3751c2b9b", tests = ["UI aSliderSaysItsValueAsAPersonReadsIt"] }
+"test_ui_text.Text.test_labels_are_as_high_as_their_lines" = { digest = "163b7d198e022379", tests = ["UI labelsAreAsHighAsTheirLines"] }
+"test_ui_text.Text.test_voiceover_hears_what_a_slider_says" = { digest = "d9717f874b82883b", tests = ["UI voiceoverHearsWhatASliderSays"] }
+"test_ui_text.Text.test_where_a_text_breaks" = { digest = "42212da2218b05e2", tests = ["UI whereATextBreaks"] }
+"test_ui_theme.Themes.test_a_text_has_the_room_that_its_family_needs" = { digest = "sefab1abf42a129b", tests = ["UI aTextHasTheRoomThatItsFamilyNeeds"] }
+"test_ui_theme.Themes.test_all_windows_of_an_app_follow_its_theme" = { digest = "1e13eb79c2957b6d", tests = ["UI allWindowsOfAnAppFollowItsTheme"] }
+"test_ui_theme.Themes.test_high_contrast_wins_over_every_mode_and_theme" = { digest = "65ce8ad6d2cf0591", tests = ["UI highContrastWinsOverEveryModeAndTheme"] }
+"test_ui_theme.Themes.test_what_the_views_of_an_app_with_a_theme_have" = { digest = "e53bb130e39593a5", tests = ["UI whatTheViewsOfAnAppWithAThemeHave"] }
+"test_ui_handlers.Handlers.test_a_command_that_waits_is_refused" = { digest = "s9a40d80ca02e2a2", tests = ["UIErrors aCommandThatWaitsIsRefused1", "UIErrors aCommandThatWaitsIsRefused2", "UIErrors aCommandThatWaitsIsRefused3", "UIErrors aCommandThatWaitsIsRefused4", "UIErrors aCommandThatWaitsIsRefused5"] }
+"test_ui_handlers.Handlers.test_a_file_or_a_lock_in_a_view_is_refused" = { digest = "se459b93f3396994", tests = ["UIErrors aFileOrALockInAViewIsRefused1", "UIErrors aFileOrALockInAViewIsRefused2", "UIErrors aFileOrALockInAViewIsRefused3", "UIErrors aFileOrALockInAViewIsRefused4", "UIErrors aFileOrALockInAViewIsRefused5"] }
+"test_ui_contract.Contract.test_the_room_of_a_scroll_bar" = { digest = "s0de2bf962e76879", tests = ["UI theRoomOfAScrollBar"] }
+"test_ui_contract.Contract.test_what_a_view_has_from_the_look_of_the_system" = { digest = "s65f4df13c383df1", tests = ["UI whatAViewHasFromTheLookOfTheSystem"] }
 
 [left]
+"test_ui_dialogs.Dialogs.test_a_dialog_keeps_the_keyboard_and_gives_the_focus_back" = "aDialogKeepsTheKeyboardAndGivesTheFocusBack: it ended with exit code 1: btrc: these objects are never freed, because they keep each other: 1 x the function at Dialogs/ADialogKeepsTheKeyboardAndGivesTheFocusBack.btrc:95 -> Commands.registered -> State<Map<string, RegisteredCommand>> -> Map<string, Re"
+"test_ui_lists.Lists.test_a_filter_over_several_frames" = "aFilterOverSeveralFrames: it didn't end in 10s"
+"test_ui_lists.Lists.test_the_bar_while_a_filter_runs" = "theBarWhileAFilterRuns: it didn't end in 10s"
