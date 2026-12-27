@@ -1,0 +1,20 @@
+//! ThemeWindow: a real window of the system with three controls in the theme SoMa. A test starts it with `BTRC_GUI_BACKGROUND=1`, looks at the
+//! window and ends it.
+
+import Library.Commands.Commands;
+import Library.Core.Reactive.State;
+import Library.UI.ThemeCatalog;
+import Library.UI.Themes.SoMa;
+import Library.UI.View.{UI, Window};
+
+Window settings(Commands commands) {
+	State<string> name = State("Late Night");
+	State<bool> isOn = State(true);
+	return UI.window("Settings", 400.0, 240.0).body(UI.column([
+		UI.textField(name, "Name"), UI.toggle(isOn).labeled("Crossfade"), UI.button(commands.action("save", "Save", () => {})).background(Ink.Accent),
+	], gap = 16.0).pad(24.0));
+}
+
+void main() {
+	UI.run((commands) => [settings(commands)], theme = SoMa());
+}
