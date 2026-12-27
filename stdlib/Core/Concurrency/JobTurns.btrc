@@ -1,0 +1,180 @@
+//! JobTurns: how the jobs of a page with one thread take turns with the browser, which draws its pictures and hears of clicks in between.
+
+import Library.Core.Concurrency.{JobQueue, JobStack, Pool};
+import Library.Core.Math;
+import Library.Core.Memory.{Memory, Storage};
+import Library.Core.Time.Clock;
+
+/// A job looks at the clock about so many times until its deadline. One look costs 0.3 µs in Chrome.
+const i64 LOOKS_PER_TURN = 100;
+/// How many calls of `giveWay` there can be between two looks. With more of them a job whose pieces get much longer would see too late that
+/// its time is over.
+const i64 MOST_CALLS = 16;
+/// How much of the length of the last jobs is forgotten with each deadline: an eighth.
+const i64 LENGTH_FADE = 8;
+
+/// A seat of the pool in a page with one thread, with a stack and the job that runs there.
+class JobTurn {
+	const JobStack stack;
+	/// The place of the queue that has the job.
+	i64 place = -1;
+	i64 priority = 0;
+	/// Whether the job has given way, and waits until its turn comes again.
+	bool hasGivenWay = false;
+	/// Whether it has waited, so that whoever began it has gone on without it.
+	bool isApart = false;
+	/// When its turn began and has to be over.
+	i64 begun = 0;
+	i64 deadline = I64_MAX;
+	/// When it last looked at the clock, how many calls of `giveWay` there are between two looks, and how many until the next one.
+	i64 looked = 0;
+	i64 calls = 1;
+	i64 callsLeft = 1;
+
+	JobTurn(@noThrow @send Function<void()> job) {
+		self.stack = JobStack(job);
+	}
+
+	@noThrow @realtime @send void beginAt(i64 now) {
+		self.begun = now;
+		self.looked = now;
+		self.calls = 1;
+		self.callsLeft = 1;
+	}
+}
+
+/// The seats of the pool in a page with one thread. At most one job of each priority has given way at a time: an urgent job never waits for
+/// the rest of a long one, and there are never many stacks. The other seats are for jobs that wait for something else, such as an answer
+/// from the network.
+class JobTurns {
+	private Storage<JobTurn> turns;
+	/// Whether a job goes on as soon as the program has returned to the browser.
+	private bool isGoingOn = false;
+	/// How long the last jobs have worked without giving way, at most. With each deadline it becomes less, so a long job gets its turn after
+	/// some pictures.
+	private i64 longest = 0;
+	private i64 lastDeadline = 0;
+
+	JobTurns(i64 seats) {
+		self.turns = Storage.withRoom<JobTurn>(seats);
+		for (i64 i = 0; i < seats; i += 1) {
+			const i64 seat = i;
+			Memory.put(self.turns, self.turns.start, seat, JobTurn(() => {
+				Pool.ready().doTurn(seat);
+			}));
+			self.turns.count = seat + 1;
+		}
+	}
+
+	@inline @noThrow @realtime @send JobTurn at(i64 seat) {
+		return Memory.read(self.turns.start, seat);
+	}
+
+	/// The seat with the most urgent job of those that have given way, or -1.
+	@noThrow @realtime @send private i64 waiting() {
+		i64 best = -1;
+		for (i64 seat = 0; seat < self.turns.count; seat += 1) {
+			JobTurn turn = self.at(seat);
+			if (turn.hasGivenWay && (best < 0 || turn.priority < self.at(best).priority)) {
+				best = seat;
+			}
+		}
+		return best;
+	}
+
+	@noThrow @realtime @send private i64 freeSeat() {
+		for (i64 seat = 0; seat < self.turns.count; seat += 1) {
+			if (self.at(seat).stack.isFree) {
+				return seat;
+			}
+		}
+		return -1;
+	}
+
+	/// The place of the queue whose next job begins before the one at the seat `waiting` goes on, or -1.
+	@noThrow @blocking(threadWait) @send private i64 placeBefore(Pool pool, i64 waiting) {
+		return self.freeSeat() < 0 ? -1 : pool.mostUrgent(waiting < 0 ? NOT_URGENT : self.at(waiting).priority * PRIORITY_DISTANCES);
+	}
+
+	/// Whether `runNext` has something to do.
+	@noThrow @blocking(threadWait) @send bool hasNext(Pool pool) {
+		return !self.isGoingOn && (self.waiting() >= 0 || self.placeBefore(pool, -1) >= 0);
+	}
+
+	/// Begins the most urgent job, or lets the one go on that has given way, unless one as long as the last ones would end after `deadline`.
+	/// Returns whether it did. A job that goes on does so once the program has returned to the browser, and until then this returns false.
+	@noThrow @blocking(spawn, threadWait) @send bool runNext(Pool pool, i64 deadline) {
+		if (self.isGoingOn) {
+			return false;
+		}
+		if (deadline != self.lastDeadline) {
+			self.lastDeadline = deadline;
+			self.longest -= self.longest / LENGTH_FADE;
+		}
+		i64 now = Clock.monotonicNanos();
+		if (Math.satAdd(now, self.longest) >= deadline) {
+			return false;
+		}
+		i64 waiting = self.waiting();
+		i64 place = self.placeBefore(pool, waiting);
+		if (place >= 0) {
+			JobTurn turn = self.at(self.freeSeat());
+			turn.place = place;
+			turn.isApart = false;
+			turn.deadline = deadline;
+			turn.beginAt(now);
+			turn.isApart = !turn.stack.begin();
+			self.learn(Clock.monotonicNanos() - turn.looked);
+			return true;
+		}
+		if (waiting >= 0) {
+			JobTurn turn = self.at(waiting);
+			turn.hasGivenWay = false;
+			turn.deadline = deadline;
+			self.isGoingOn = true;
+			turn.stack.goOn();
+		}
+		return waiting >= 0;
+	}
+
+	/// Begins a turn of `nanos` where no picture of the program is due, and returns its deadline. The next job begins in it, however long the
+	/// last ones were.
+	@noThrow @realtime @send i64 beginAlone(i64 nanos) {
+		self.longest = 0;
+		return Math.satAdd(Clock.monotonicNanos(), nanos);
+	}
+
+	@noThrow @realtime @send private void learn(i64 length) {
+		self.longest = Math.max(self.longest, length);
+	}
+
+	/// What `Thread.giveWay` does for the job at a seat: it waits for its next turn if this one is over.
+	@noThrow @blocking(threadWait) @send void giveWay(Pool pool, i64 seat) {
+		JobTurn turn = self.at(seat);
+		turn.callsLeft -= 1;
+		if (turn.callsLeft > 0) {
+			return;
+		}
+		i64 now = Clock.monotonicNanos();
+		i64 length = now - turn.looked;
+		// The job can have waited for something else meanwhile, which says nothing of its work.
+		self.learn(Math.min(length, turn.deadline - turn.begun));
+		if (Math.satAdd(now, length) >= turn.deadline && JobStack.canSuspend()) {
+			turn.priority = pool.markOf(seat).priority;
+			turn.hasGivenWay = true;
+			pool.wakeOne();
+			turn.stack.suspend();
+			self.isGoingOn = false;
+			turn.beginAt(Clock.monotonicNanos());
+			return;
+		}
+		i64 wanted = (turn.deadline - turn.begun) / LOOKS_PER_TURN;
+		if (length > wanted) {
+			turn.calls = Math.max(1, turn.calls / 2);
+		} else if (length < wanted / 2) {
+			turn.calls = Math.min(turn.calls * 2, MOST_CALLS);
+		}
+		turn.callsLeft = turn.calls;
+		turn.looked = now;
+	}
+}

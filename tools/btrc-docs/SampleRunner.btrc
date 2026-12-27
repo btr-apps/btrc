@@ -1,12 +1,17 @@
-//! SampleRunner: builds each sample as a small package of its own, runs it, and compares what it prints.
+//! SampleRunner: builds the samples in doc comments, runs them, and compares what they print.
 
 import BtrcDocs.{DocFile, DocSample};
 import EngineClient.EngineClient;
+import Library.Core.Concurrency.{BlockingQueue, JobQueue};
 import Library.Core.Data.{JSON, JSONNode};
 import Library.System.{Directory, File, Path, Process};
 
 const i32 SAMPLE_MILLISECONDS = 30000;
 const string LOCK = "btrc.lock";
+/// How the entry begins that a sample can have in a program with others. There it's a test, and `MAIN` runs the one that its
+/// argument names.
+const string ENTRY = "void main() {";
+const string MAIN = "i32 main(Vector<string> args) {\n\tfor test in @tests() {\n\t\tif (test.name == args[1]) {\n\t\t\ttest.body();\n\t\t}\n\t}\n\treturn 0;\n}\n";
 
 /// What came of a sample.
 public struct SampleResult {
@@ -37,21 +42,64 @@ JSONValue textsOf(Vector<string> texts) {
 	return JSONValue.Array(texts.map((text) => JSONValue.Text(text)));
 }
 
-/// Runs samples one after the other, each as the only file of the package in `folder`.
+/// How a sample's program ended: what went wrong, if anything did, and what it printed.
+struct SampleEnd {
+	const i64 number;
+	const string failure;
+	const string output;
+
+	/// Runs a program to its end.
+	static SampleEnd of(i64 number, string executable, Vector<string> args) {
+		try {
+			ProcessOutput ended = Process.run(executable, args, timeoutMs = SAMPLE_MILLISECONDS);
+			if (ended.isSuccess) {
+				return SampleEnd(number, "", ended.stdout);
+			}
+			string how = ended.signal != 0 ? f"signal {ended.signal}" : f"exit code {ended.exitCode}";
+			return SampleEnd(number, f"it ended with {how}: {ended.stderr.trim()}", ended.stdout);
+		} catch (PlatformError error) {
+			return SampleEnd(number, error.message(), "");
+		}
+	}
+
+	/// Compares what it printed with what the sample says.
+	SampleResult judge(DocSample sample, string program) {
+		Vector<string> output = linesOf(self.output);
+		if (!self.failure.isEmpty || sample.expected.isEmpty || string.join(output, "\n") == string.join(sample.expected, "\n") && output.length == sample.expected.length) {
+			return SampleResult(sample, program, self.failure, output);
+		}
+		return SampleResult(sample, program, f"expected\n{string.join(sample.expected, "\n")}\nbut it printed\n{self.output.trimEnd()}", output);
+	}
+}
+
+/// Runs samples. Those that begin like `ENTRY` are modules of one program, which is built and linked once and runs each of them in a
+/// process of its own, as many at a time as there are processors. The wrong ones are modules of one package that is only checked. A
+/// sample that can't be there, or doesn't do there what it says, is a package of its own, and only that decides whether it fails.
 public class SampleRunner {
 	private const EngineClient engine;
+	/// A new temporary folder, which `close` deletes. What it builds is in there, in a folder that each build starts anew.
+	private const string room;
 	private const string folder;
-	private const string file;
+	private const string language;
 	private const string before;
 	private const string after;
+	/// The files beside the samples in each package, by name.
+	private Map<string, string> beside = {};
 
 	/// `language` is the engine's answer to that question.
-	public SampleRunner(EngineClient engine, JSONNode language, string folder) {
+	public SampleRunner(EngineClient engine, JSONNode language) {
+		string room = Directory.makeTempDir("btrc-docs-");
 		self.engine = engine;
-		self.folder = folder;
-		self.file = Path.join(folder, f"Sample.{language["name"].text}");
+		self.room = room;
+		self.folder = Path.join(room, "Samples");
+		self.language = language["name"].text;
 		self.before = language["before"].text;
 		self.after = language["after"].text;
+	}
+
+	/// Deletes everything that it has built.
+	public void close() {
+		Directory.removeAll(self.room);
 	}
 
 	/// Lets the samples use the packages in `uses`, each in its folder, in the versions of the package at `home`, if that has any
@@ -63,9 +111,9 @@ public class SampleRunner {
 			string at = File.realPath(uses[name] || "");
 			manifest.append(f"{JSON.stringify(JSONValue.Text(name))} = \{ path = {JSON.stringify(JSONValue.Text(at))} \}\n");
 		}
-		File.writeText(Path.join(self.folder, "btrc.toml"), manifest.toString());
+		self.beside["btrc.toml"] = manifest.toString();
 		if (File.exists(Path.join(home, LOCK))) {
-			File.copy(Path.join(home, LOCK), Path.join(self.folder, LOCK));
+			self.beside[LOCK] = File.readText(Path.join(home, LOCK));
 		}
 	}
 
@@ -85,42 +133,140 @@ public class SampleRunner {
 		return f"{self.before}\n{body.toString()}{self.after}\n";
 	}
 
-	public SampleResult run(DocSample sample) {
-		if (sample.mode == SampleMode.Ignore) {
-			return SampleResult(sample, "", "", []);
+	/// Builds a new package of these modules, by name.
+	private JSONNode build(Map<string, string> modules) {
+		if (File.exists(self.folder)) {
+			Directory.removeAll(self.folder);
 		}
-		string program = self.programOf(sample.code);
-		File.writeText(self.file, program);
-		JSONNode built = self.engine.ask("build", {"package": JSONValue.Text(self.folder)});
-		Vector<string> errors = [];
-		for each in built["diagnostics"].items {
-			errors.push(each.text);
+		Directory.createAll(self.folder);
+		for name in self.beside.keys() {
+			File.writeText(Path.join(self.folder, name), self.beside[name] || "");
 		}
+		for name in modules.keys() {
+			File.writeText(Path.join(self.folder, f"{name}.{self.language}"), modules[name] || "");
+		}
+		return self.engine.ask("build", {"package": JSONValue.Text(self.folder)});
+	}
+
+	private SampleResult runAlone(DocSample sample, string program) {
+		JSONNode built = self.build({"Sample": program});
+		Vector<string> errors = textsIn(built["diagnostics"]);
 		if (sample.mode == SampleMode.Error) {
 			bool found = errors.filter((error) => error.contains(sample.errorCode)).length > 0;
 			string got = errors.isEmpty ? "none" : string.join(errors, "; ");
 			return SampleResult(sample, program, found ? "" : f"expected error {sample.errorCode}, got {got}", []);
 		}
-		if (!errors.isEmpty) {
+		if (!errors.isEmpty || sample.mode == SampleMode.CompileOnly || built["executable"].isNull) {
 			return SampleResult(sample, program, string.join(errors, "; "), []);
 		}
-		if (sample.mode == SampleMode.CompileOnly || built["executable"].isNull) {
-			return SampleResult(sample, program, "", []);
+		return SampleEnd.of(0, built["executable"].text, []).judge(sample, program);
+	}
+
+	/// The module of a sample in a package with others, where its entry has the sample's number as its name.
+	private string shared(string program, i64 number) {
+		return program.replace(ENTRY, f"@test void sample{number}() \{");
+	}
+
+	/// Builds the right samples as one program and runs them. Puts what came of each that does what it says into `results`.
+	private void runTogether(Vector<i64> numbers, Vector<DocSample> samples, Vector<string> programs, Vector<SampleResult?> results) {
+		Map<string, string> modules = {"Main": MAIN};
+		for number in numbers {
+			modules[f"Sample{number}"] = self.shared(programs[number], number);
 		}
-		try {
-			ProcessOutput ended = Process.run(built["executable"].text, timeoutMs = SAMPLE_MILLISECONDS);
-			Vector<string> output = linesOf(ended.stdout);
-			string expected = string.join(sample.expected, "\n");
-			if (!ended.isSuccess) {
-				string how = ended.signal != 0 ? f"signal {ended.signal}" : f"exit code {ended.exitCode}";
-				return SampleResult(sample, program, f"it ended with {how}: {ended.stderr.trim()}", output);
+		JSONNode built = self.build(modules);
+		Vector<string> errors = textsIn(built["diagnostics"]);
+		while (!errors.isEmpty) {
+			i64 before = modules.length;
+			for error in errors {
+				modules.remove(moduleOf(error));
 			}
-			bool same = sample.expected.isEmpty || expected == string.join(output, "\n") && sample.expected.length == output.length;
-			return SampleResult(sample, program, same ? "" : f"expected\n{expected}\nbut it printed\n{ended.stdout.trimEnd()}", output);
-		} catch (PlatformError error) {
-			return SampleResult(sample, program, error.message(), []);
+			if (modules.length == before || !modules.has("Main")) {
+				return;
+			}
+			built = self.build(modules);
+			errors = textsIn(built["diagnostics"]);
+		}
+		string executable = built["executable"].text;
+		BlockingQueue<SampleEnd> ends = BlockingQueue<SampleEnd>();
+		JobQueue<i64> runs = JobQueue<i64>(JobGroup(), numbers.length, (i64 number, RunningJob job) => {
+			ends.push(SampleEnd.of(number, executable, [f"sample{number}"]));
+		});
+		i64 running = 0;
+		for number in numbers {
+			if (!modules.has(f"Sample{number}")) {
+				continue;
+			}
+			if (samples[number].mode == SampleMode.CompileOnly) {
+				results[number] = SampleResult(samples[number], programs[number], "", []);
+			} else {
+				runs.add(number);
+				running += 1;
+			}
+		}
+		while (running > 0) {
+			SampleEnd? end = ends.pop();
+			running -= 1;
+			if (end != null) {
+				SampleResult result = end.judge(samples[end.number], programs[end.number]);
+				results[end.number] = result.message.isEmpty ? result : null;
+			}
 		}
 	}
+
+	/// Checks the wrong samples in one package. Puts what came of each that has its error into `results`.
+	private void refuseTogether(Vector<i64> numbers, Vector<DocSample> samples, Vector<string> programs, Vector<SampleResult?> results) {
+		Map<string, string> modules = {};
+		for number in numbers {
+			modules[f"Sample{number}"] = self.shared(programs[number], number);
+		}
+		for error in textsIn(self.build(modules)["diagnostics"]) {
+			for number in numbers {
+				if (moduleOf(error) == f"Sample{number}" && error.contains(samples[number].errorCode)) {
+					results[number] = SampleResult(samples[number], programs[number], "", []);
+				}
+			}
+		}
+	}
+
+	/// Runs samples, and returns what came of each, in their order.
+	public Vector<SampleResult> run(Vector<DocSample> samples) {
+		Vector<string> programs = samples.map((sample) => sample.mode == SampleMode.Ignore ? "" : self.programOf(sample.code));
+		Vector<SampleResult?> results = samples.map((_sample) => null);
+		Vector<i64> right = [];
+		Vector<i64> wrong = [];
+		for (i64 i = 0; i < samples.length; i += 1) {
+			if (samples[i].mode == SampleMode.Ignore) {
+				results[i] = SampleResult(samples[i], "", "", []);
+			} else if (self.before.trimEnd() == ENTRY && programs[i].split(ENTRY).length == 2) {
+				(samples[i].mode == SampleMode.Error ? wrong : right).push(i);
+			}
+		}
+		if (right.length > 1) {
+			self.runTogether(right, samples, programs, results);
+		}
+		if (wrong.length > 1) {
+			self.refuseTogether(wrong, samples, programs, results);
+		}
+		Vector<SampleResult> all = [];
+		for (i64 i = 0; i < samples.length; i += 1) {
+			all.push(results[i] || self.runAlone(samples[i], programs[i]));
+		}
+		return all;
+	}
+}
+
+/// The name of the module that an error is in, or an empty text.
+string moduleOf(string error) {
+	string file = error.split(":")[0];
+	return file.slice(0, Math.max(0, file.lastIndexOf(".")));
+}
+
+Vector<string> textsIn(JSONNode list) {
+	Vector<string> texts = [];
+	for each in list.items {
+		texts.push(each.text);
+	}
+	return texts;
 }
 
 /// The lines of a text. A line end at its end starts no other one.
@@ -137,37 +283,29 @@ Vector<string> linesOf(string text) {
 /// packages from elsewhere are those of the package at `home`.
 public bool runSamples(EngineClient engine, Vector<string> paths, Map<string, string> uses, bool asJSON, bool isNeeded = false, i64 line = 0, string? home = null) {
 	JSONNode language = engine.ask("language");
-	string folder = Directory.makeTempDir("btrc-docs-");
-	Vector<JSONValue> all = [];
-	i64 failed = 0;
-	i64 done = 0;
+	Vector<SampleResult> results = [];
+	SampleRunner runner = SampleRunner(engine, language);
 	try {
-		SampleRunner runner = SampleRunner(engine, language, folder);
 		runner.prepare(uses, home || paths[0]);
+		Vector<DocSample> samples = [];
 		for file in DocFile.readAll(engine, paths, language["name"].text) {
-			for sample in file.samples {
-				if (line != 0 && sample.line != line) {
-					continue;
-				}
-				SampleResult result = runner.run(sample);
-				all.push(result.toJSON());
-				done += sample.mode == SampleMode.Ignore ? 0 : 1;
-				if (!result.message.isEmpty) {
-					failed += 1;
-					Console.printError(f"{sample.file}:{sample.line}: doc sample failed: {result.message}");
-				}
-			}
+			samples.extend(file.samples.filter((sample) => line == 0 || sample.line == line));
 		}
+		results = runner.run(samples);
 	} finally {
-		Directory.removeAll(folder);
+		runner.close();
+	}
+	Vector<SampleResult> failed = results.filter((result) => !result.message.isEmpty);
+	for each in failed {
+		Console.printError(f"{each.sample.file}:{each.sample.line}: doc sample failed: {each.message}");
 	}
 	if (asJSON) {
-		Console.print(JSON.stringify(JSONValue.Array(all), sortKeys = true));
+		Console.print(JSON.stringify(JSONValue.Array(results.map((result) => result.toJSON())), sortKeys = true));
 	}
-	if (isNeeded && done == 0) {
+	if (isNeeded && results.filter((result) => result.sample.mode != SampleMode.Ignore).isEmpty) {
 		throw StateError(line == 0 ? f"{paths[0]} has nothing to test: no program and no doc samples" : f"{paths[0]} has no sample that starts at line {line}");
 	}
-	return failed == 0;
+	return failed.isEmpty;
 }
 
 /// Adds the packages of an answer of the engine, which has the folder of each by its name.

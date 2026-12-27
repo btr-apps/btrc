@@ -37,6 +37,22 @@ STRUCTS = """struct Vertex { @position f32x4 position; f32x2 uv; u32 layer; }
 struct Other { @position f32x4 position; f32x2 uv; }
 """
 
+# A function for each kind of parameter. Each stands alone in its module, so nothing else there brings along what it needs.
+POINT = "public struct Point { public f32x4 place; public f32 size; }\n"
+DRAWS = {
+    "Corner": f"{POINT}@gpu(vertex) public f32x4 moved(@vertexInput Point point) {{ return point.place * point.size; }}",
+    "Plain": "@gpu(vertex) public f32x4 moved(@vertexInput f32x4 point) { return point; }",
+    "Instance": f"{POINT}@gpu(vertex) public f32x4 moved(@vertexInput(instance) Point point) {{ return point.place * point.size; }}",
+    "Value": "@gpu(vertex) public f32x4 moved(f32 scale) { return f32x4(scale); }",
+    "Varying": "public struct Vertex { @position public f32x4 position; public f32x4 tint; }\n@gpu(pixel) public f32x4 paint(Vertex at) { return at.tint; }",
+    "Texture": "@gpu(pixel) public f32x4 paint(Texture2D<f32> page, Sampler smooth) { return sample(page, smooth, f32x2(0.5)); }",
+    "Read": "@gpu(pixel) public f32x4 paint(ReadBuffer<f32x4> colors) { return colors[0]; }",
+}
+COMPUTES = {
+    "Write": "@gpu(compute) public void fill(WriteBuffer<f32> output) { output[GPU.globalId().x] = 1.0; }",
+    "Change": "@gpu(compute) public void raise(ReadWriteBuffer<f32> numbers) { numbers[GPU.globalId().x] += 1.0; }",
+}
+
 # What a declaration or a function can't be, and what the build says of it.
 WRONG = {
     "struct Wide { @position f32x4 position; i8 depth; }":
@@ -122,6 +138,33 @@ class Stages(GpuCase):
             self.built(self.package("Wide", {"Stages.btrc": shaders}), "dxil").outputs, key=lambda each: "last" in str(each))]
         self.assertEqual(verify_dxil(vertex)["outputs"], verify_dxil(pixel)["inputs"])
         self.assertEqual(len(verify_dxil(pixel)["inputs"]), 16)
+
+    def test_a_parameter_alone_brings_along_what_it_needs(self):
+        package = self.package("Alone", {f"{name}.btrc": f"{text}\n" for name, text in {**DRAWS, **COMPUTES}.items()})
+        for target in ("metal", "wgsl", "spirv", "dxil"):
+            outputs = self.built(package, target).outputs
+            self.assertEqual(len(outputs), len(DRAWS) + len(COMPUTES), outputs)
+            for path in outputs:
+                with self.subTest(target=target, module=Path(path).name):
+                    self.validate(target, path)
+                    if target == "metal":
+                        text = Path(path).read_text()
+                        for name in {*re.findall(r"\bbtrc_q\w+", text)}:
+                            # A type or a star stands before a name where it's declared.
+                            self.assertRegex(text, rf"(?<!return)[\w>*&] +{name}\b|[*&]{name}\b", f"nothing declares {name}")
+                        verify_metal_live(path)
+                    elif target == "dxil":
+                        verify_dxil(Path(path).read_bytes())
+
+    def test_a_parameter_alone_on_a_target_that_only_computes(self):
+        package = self.package("Alone", {f"{name}.btrc": f"{text}\n" for name, text in COMPUTES.items()})
+        for path in self.built(package, "ptx").outputs:
+            self.validate("ptx", path)
+        for name, text in DRAWS.items():
+            with self.subTest(name):
+                found = build(self.package("Draws", {f"{name}.btrc": f"{text}\n"}), self.store, target="ptx").diagnostics
+                self.assertTrue(found)
+                self.assertEqual([each for each in found if "E0143" not in each], [])
 
     def test_targets_that_draw_nothing_say_so(self):
         found = build(self.package("Shaders", {"Stages.btrc": SHADERS}), self.store, target="ptx")

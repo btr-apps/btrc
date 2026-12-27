@@ -86,8 +86,8 @@ public class App {
 	/// fails with `ErrorKind.NotFound` if the app has no such file, and says which ones it has.
 	///
 	/// A program that `btrc-build` built finds the files, and one that `btrc-build bundle` packed. `load` is there for everything with a
-	/// window. The calls that read wait for the disk, and on the web for the network. A page with one thread can't always wait, and they
-	/// throw `ErrorKind.Unsupported` then.
+	/// window. The calls that read wait for the disk, and on the web for the network. The handler of an event in a page with one thread
+	/// can't wait, and they throw `ErrorKind.Unsupported` there: see `Runtime.canWait`.
 	public static AppFile file(string name) {
 		return AppFile(name);
 	}

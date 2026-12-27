@@ -1,0 +1,5 @@
+//! An argument that the function reads whenever it calls the parameter.
+
+void take(@lazy Function<void()> value) {} // 11: error E0122: '@lazy' is for a parameter that is a function with a result
+
+void onlyAFunctionThatReadsAValueCanBeLazy2() {}

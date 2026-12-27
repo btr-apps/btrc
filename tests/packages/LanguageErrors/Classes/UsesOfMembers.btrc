@@ -1,0 +1,57 @@
+//! Wrong uses of the members of a class. An error of a call names its function, so it says which argument is wrong, or how many there should be.
+
+import Objects.Counters;
+
+void aPrivateField(Counter counter) {
+	Console.print(counter.count); // 24: error E0115: 'count' is private to 'Counter'
+}
+
+void aMemberThatIsNotThere(Counter counter) {
+	Console.print(counter.missing); // 24: error E0101: 'Counter' has no member 'missing'
+}
+
+void aCallOfAField(Counter counter) {
+	Console.print(counter.step()); // 24: error E0101: 'step' is a field of 'Counter', not a function
+}
+
+void aMethodAsANumber(Counter counter) {
+	i32 v = counter.value; // 17: error E0103: expected i32, found Function<i32()>
+}
+
+void aStaticMethodOfAnObject(Counter counter) {
+	counter.starting(1); // 10: error E0101: 'starting' is called on 'Counter' itself, not on an object
+}
+
+void aMethodOfTheClass() {
+	Counter.add(); // 10: error E0101: 'add' is called on an object, not on 'Counter' itself
+}
+
+void aMethodOfANumber() {
+	i32 n = 1;
+	n.add(); // 2: error E0103: expected a composite, found i32
+}
+
+void anArgumentTooMany(Counter counter) {
+	counter.add(1); // 2: error E0103: 'Counter.add' takes 0 arguments, not 1
+}
+
+void anArgumentTooManyForAField(Pair pair) {
+	pair.left.add(1); // 11: error E0103: 'Counter.add' takes 0 arguments, not 1
+}
+
+void anArgumentOfAnotherType() {
+	Counter.starting(true); // 19: error E0103: expected i32, found bool
+}
+
+void aFieldOfTheClass() {
+	Console.print(Counter.step); // 24: error E0101: 'step' is a field of an object, not of 'Counter' itself
+}
+
+void aNumberForAnObject() {
+	Counter counter = Counter(1);
+	counter = 5; // 10: error E0106: no '=' takes (Counter, a number)
+}
+
+void objectsWithoutEquality(Counter counter) {
+	Console.print(counter == counter); // 24: error E0106: no '==' takes (Counter, Counter)
+}

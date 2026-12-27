@@ -1,0 +1,146 @@
+//! An argument has to be proven to be in the range of its parameter wherever a program can write a call, because the function that takes it uses it without a check.
+
+i64 item(Vector<i64> v, @range(min = 0) i64 i) {
+	return i < v.length ? v[i] : -1;
+}
+
+i64 twice(@range(min = 0) i64 i) {
+	return i * 2;
+}
+
+bool small(@range(min = 0) i64 i) {
+	return i < 100;
+}
+
+class First {
+	public i64 seen;
+	public First(Vector<i64> v, @range(min = 0) i64 i) {
+		self.seen = item(v, i);
+	}
+}
+
+i64 conditionOfDo(Vector<i64> v) {
+	i64 n = 0;
+	do {
+		n += 1;
+	} while (n < 3 && item(v, -5) > 0); // 28: error E0142: argument isn't proven >= 0
+	return n;
+}
+
+i64 conditionOfDoByLength(Vector<i64> v) {
+	i64 n = 0;
+	do {
+		n += 1;
+	} while (n < 3 && item(v, 0 - v.length) > 0); // 30: error E0142: argument isn't proven >= 0
+	return n;
+}
+
+i64 conditionOfWhile(Vector<i64> v) {
+	i64 n = 0;
+	while (n < 3 && item(v, -5) > 0) { // 26: error E0142: argument isn't proven >= 0
+		n += 1;
+	}
+	return n;
+}
+
+i64 conditionOfWhileByLength(Vector<i64> v) {
+	i64 n = 0;
+	while (n < 3 && item(v, 0 - v.length) > 0) { // 28: error E0142: argument isn't proven >= 0
+		n += 1;
+	}
+	return n;
+}
+
+i64 stepOfALoop(Vector<i64> v) {
+	i64 n = 0;
+	for (n = 0; n < 9; n += twice(-5) + 9) {} // 32: error E0142: argument isn't proven >= 0
+	return n;
+}
+
+i64 stepOfALoopByLength(Vector<i64> v) {
+	i64 n = 0;
+	for (n = 0; n < 9; n += twice(0 - v.length) + 9) {} // 34: error E0142: argument isn't proven >= 0
+	return n;
+}
+
+class Parent extends First {
+	public Parent(Vector<i64> v) {
+		super(v, -5); // 12: error E0142: argument isn't proven >= 0
+	}
+}
+
+class ParentByLength extends First {
+	public ParentByLength(Vector<i64> v) {
+		super(v, 0 - v.length); // 14: error E0142: argument isn't proven >= 0
+	}
+}
+
+@requires(small(-5)) i64 requires(Vector<i64> v) { // 17: error E0142: argument isn't proven >= 0
+	return v.length;
+}
+
+@ensures(small(-5) && result > 0) i64 ensures(Vector<i64> v) { // 16: error E0142: argument isn't proven >= 0
+	return v.length;
+}
+
+class RequiresOfAConstructor {
+	public i64 a = 1;
+	@requires(small(-5)) public RequiresOfAConstructor() {} // 18: error E0142: argument isn't proven >= 0
+}
+
+class FieldsValue {
+	public i64 a = twice(-5); // 23: error E0142: argument isn't proven >= 0
+	public FieldsValue() {}
+}
+
+struct StructsField {
+	public i64 a = twice(-5); // 23: error E0142: argument isn't proven >= 0
+	public StructsField() {}
+}
+
+class PropertysValue {
+	public i64 a { get; private set; } = twice(-5); // 45: error E0142: argument isn't proven >= 0
+	public PropertysValue() {}
+}
+
+i64 defaultArgument(i64 a = twice(-5)) { // 35: error E0142: argument isn't proven >= 0
+	return a;
+}
+
+class MethodsDefault {
+	public MethodsDefault() {}
+	public i64 g(i64 a = twice(-5)) { // 29: error E0142: argument isn't proven >= 0
+		return a;
+	}
+}
+
+i64 anArgument(Vector<i64> v) {
+	return twice(small(-5) ? 1 : 2); // 21: error E0142: argument isn't proven >= 0
+}
+
+i64 anArgumentByLength(Vector<i64> v) {
+	return twice(small(0 - v.length) ? 1 : 2); // 23: error E0142: argument isn't proven >= 0
+}
+
+class FunctionInAField {
+	public Function<i64()> a = () => twice(-5); // 41: error E0142: argument isn't proven >= 0
+	public FunctionInAField() {}
+}
+
+i64 partOfAString(Vector<i64> v) {
+	return f"{twice(-5)}".length; // 18: error E0142: argument isn't proven >= 0
+}
+
+i64 partOfAStringByLength(Vector<i64> v) {
+	return f"{twice(0 - v.length)}".length; // 20: error E0142: argument isn't proven >= 0
+}
+
+i64 itemOfAList(Vector<i64> v) {
+	Vector<i64> w = [twice(-5), 2]; // 25: error E0142: argument isn't proven >= 0
+	return w[0];
+}
+
+i64 itemOfAListByLength(Vector<i64> v) {
+	Vector<i64> w = [twice(0 - v.length), 2]; // 27: error E0142: argument isn't proven >= 0
+	return w[0];
+}

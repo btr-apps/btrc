@@ -175,15 +175,15 @@ public class MainThread {
 		return !MainThread.isTaking && (MainThread.isBusy || MainThread.isWanted);
 	}
 
-	/// Tells `watcher` of each job that is given, on a system without threads. There the system's loop does the jobs with `runNextJob`
-	/// when it has time, as nobody else does. Elsewhere this does nothing.
+	/// Tells `watcher` of each job that is given, on a system without threads. From then on the system's loop does the jobs there with
+	/// `runNextJob` when it has time, and nobody else does. Elsewhere this does nothing.
 	public static void tellOfJobs(@exclusive IJobWatcher watcher) {
 		Pool.ofProgram().tellOfJobs(watcher);
 	}
 
 	/// Whether a job waits that a call of `runNextJob` would do now.
 	public static bool hasJobs() {
-		return Pool.ofProgram().hasJobs();
+		return Pool.ofProgram().hasNext();
 	}
 
 	/// Does what `takeAll` does, but never waits for another thread and starts none, so that a function which the system calls can
@@ -212,17 +212,18 @@ public class MainThread {
 	}
 
 	/// Sleeps until a value comes, but not longer than `nanos`, and then does what `takeAll` does. A program without a window
-	/// waits for its jobs with this. On a system without threads it does one of the jobs that wait.
+	/// waits for its jobs with this. In a page with one thread it does one of the jobs that wait, and sleeps only if there is none that it
+	/// could do and the browser can suspend the caller.
 	public static i64 waitForValues(i64 nanos) {
 		if (MainThread.isTaking) {
 			throw StateError("a function that takes a value can't wait for the next one");
 		}
+		Pool pool = Pool.ofProgram();
 		if (Runtime.hasThreads()) {
-			Pool pool = Pool.ofProgram();
 			pool.begin();
 			pool.posts.wait(nanos);
-		} else {
-			runNextJob();
+		} else if (!runNextJob() || !pool.hasNext()) {
+			pool.posts.wait(nanos);
 		}
 		return MainThread.takeAll();
 	}

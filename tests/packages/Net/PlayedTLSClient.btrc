@@ -2,7 +2,7 @@
 
 import Library.Core.Bytes.{ByteWriter, Hex};
 import Library.Net.{TLSKeySchedule, TLSWireTable, Transport};
-import NetTests.{PlayedTLS, PlayedTLSServer, Wire};
+import NetTests.{MessagesInMemory, PlayedTLS, Wire};
 
 const u16 X25519_GROUP = 0x001D;
 const u16 P384_GROUP = 0x0018;
