@@ -399,7 +399,8 @@ class GPUDrawCheck {
 			if (sampler.compares && !isDepth(texture.format)) {
 				throw InvalidArgumentError(f"{self.shaderIn(need.stage)} compares its texture {need.slot} with sampler {slot}, and {webgpuFormatName(texture.format)} isn't a depth format");
 			}
-			if (sampler.filters && !texture.canFilter) {
+			// Every device mixes the results of comparisons, also with a depth format that it can't filter otherwise.
+			if (sampler.filters && !sampler.compares && !texture.canFilter) {
 				throw InvalidArgumentError(f"this device can't filter {webgpuFormatName(texture.format)}, the format of texture {need.slot} of {self.shaderIn(need.stage)}: give its sampler {slot} the filters GPUFilterMode.Nearest");
 			}
 		}

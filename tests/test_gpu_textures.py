@@ -29,7 +29,7 @@ from test_stdlib_gpu_xplat import build as program_builder
 HEAD = """import Library.Core.Bytes.{Bits, Bytes};
 import Library.Core.Math;
 import Library.Core.MemoryRange;
-import Library.GPU.{Backend, CommandEncoder, Device, Format, FormatSupport, NativeDevice, PipelineDesc, Queue, RenderPassDesc, Settings, ShaderCalls, ShaderModule};
+import Library.GPU.{Backend, CommandEncoder, Device, Format, FormatSupport, NativeDevice, PipelineDesc, Queue, RenderPassDesc, Settings, ShaderCalls, ShaderModule, SoftwareBackend};
 """
 
 PROGRAM = HEAD + """
@@ -317,7 +317,8 @@ void mistakes(Rig rig) {
 
 void main() {
 	GPUDevice dev = OPENED; try {
-	GPUDevice software = GPUDevice.createSoftware(); try {
+	// It has to have every format and feature that the other device may have.
+	GPUDevice software = GPUDevice.create(SoftwareBackend()); try {
 	Rig own = Rig(dev); try {
 	Rig right = Rig(software); try {
 		Console.print(f"on {dev.adapterInfo.name}");
