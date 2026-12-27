@@ -9,14 +9,14 @@ import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
 import Library.Interop.Android.RawAndroidApp;
 import Library.UI.Android.RawAndroid;
-import Library.UI.Backends.{AndroidAccessibility, AndroidCapture, AndroidControls, AndroidEvents, AndroidFades, AndroidFrames, AndroidInput, AndroidKeyNames, AndroidLook, AndroidMenus, AndroidPainter, AndroidPeers, AndroidSheets, AndroidSliders, AndroidText, AndroidWindow, UIBackend};
+import Library.UI.Backends.{AndroidAccessibility, AndroidCapture, AndroidControls, AndroidEvents, AndroidFades, AndroidFrames, AndroidInput, AndroidKeyNames, AndroidLook, AndroidMenus, AndroidPainter, AndroidPeers, AndroidPlaces, AndroidQuestion, AndroidSheets, AndroidSliders, AndroidText, AndroidTitleBar, AndroidWindow, UIBackend};
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.Input.Keymap;
 import Library.UI.Inspection;
 import Library.UI.Items.ShownItem;
 import Library.UI.Layout.{EdgeRoom, FormLook, TextMeasurer, ViewLook};
-import Library.UI.{Person, Theme, ThemeCatalog};
+import Library.UI.{Person, Question, Theme, ThemeCatalog};
 import Library.UI.Tree.{ControlHost, Session, ViewTree};
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
@@ -25,15 +25,13 @@ import Library.UI.Virtual.ViewportMode;
 const f64 SAME_PLACE = 0.01;
 const u64 TEXT_BITS = PROP_BIT_TEXT | PROP_BIT_TITLE | PROP_BIT_FONT;
 
-public class AndroidBackend implements IUIBackend, IFrameCapture {
-	private HandleMap<View, NodePeer> peers = HandleMap<View, NodePeer>();
-	private const ViewFrames viewFrames = ViewFrames();
+public class AndroidBackend implements IUIBackend, IUIQuestions, IFrameCapture {
+	private const HandleMap<View, NodePeer> peers;
 	private const JavaLetters units = JavaLetters();
-	private HandleMap<View, NodePlace> places = HandleMap<View, NodePlace>();
 	private const AndroidVoice voice = AndroidVoice();
 	private const AndroidFades fades = AndroidFades();
-	private const AndroidSheets sheets = AndroidSheets();
-	/// Whether the person wanted less motion when the session heard of it last.
+	private const AndroidSheets sheets;
+	private const AndroidPlaces places;
 	/// The look of the app's own, if it has one.
 	private Theme? own = null;
 	private AndroidWindow window;
@@ -43,6 +41,7 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 	private AndroidFrames? frames = null;
 	private AndroidInput? input = null;
 	private AndroidMenus? menus = null;
+	private const AndroidQuestion asked = AndroidQuestion();
 	/// The dialogs and popovers, open or not, which a person leaves by going back.
 	private const Vector<Handle<View>> layers = [];
 	/// Who gets what a person does in the window.
@@ -55,6 +54,8 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 	private bool isShowing = false;
 	/// Whether all views have to be made again, in another theme.
 	private bool isRenewalWanted = false;
+	/// Whether the title of the window or how it's shown is another one, which takes another room.
+	private bool isTitleNew = false;
 	private i64 batches = 0;
 	public bool isClosed { get; private set; } = false;
 
@@ -62,6 +63,11 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 	AndroidBackend(Activity activity, string title, @ui Function<void()>? start = null) {
 		AndroidWindow window = AndroidWindow(activity, title, start);
 		self.window = window;
+		HandleMap<View, NodePeer> peers = HandleMap<View, NodePeer>();
+		AndroidSheets sheets = AndroidSheets();
+		self.peers = peers;
+		self.sheets = sheets;
+		self.places = AndroidPlaces(peers, sheets);
 		AndroidLook look = AndroidLook(window.context, AndroidLook.chosenIn(window.context));
 		self.look = look;
 		self.measurer = AndroidTextMeasurer(look);
@@ -137,6 +143,7 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 	public void attachSession(UISession? session) {
 		self.ensureOpen();
 		self.session = session;
+		self.asked.session = session;
 		if (session != null) {
 			session.gestures.opensWithOneClick = true;
 		}
@@ -159,10 +166,12 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 	/// Says whether the window has got the focus or lost it. A person who has asked for less motion meanwhile comes back with that.
 	void setActive(bool isActive) {
 		UISession? session = self.live;
-		if (session == null) {
+		// A question has the focus of Android then, and the window is still the one that a person works in.
+		if (session == null || !isActive && self.asked.isShown) {
 			return;
 		}
 		session.setActive(isActive);
+		session.windowsMayHaveChanged();
 		if (isActive) {
 			session.followPerson();
 		}
@@ -179,6 +188,10 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 			return;
 		}
 		try {
+			if (self.isTitleNew) {
+				self.isTitleNew = false;
+				self.followWindow();
+			}
 			if (self.isRenewalWanted) {
 				self.isRenewalWanted = false;
 				session.renewViews();
@@ -193,6 +206,7 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 		session.showFrame(seenAt);
 		try {
 			self.window.showContent();
+			self.window.title?.followLists(self.peers);
 			self.sheets.follow(session.host);
 			Handle<View> front = frontLayer(session.host, self.layers);
 			self.window.setBack(!front.isNone);
@@ -212,15 +226,23 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 
 	public void captureFrame(FrameBuffer into) {
 		self.ensureOpen();
-		captureView(self.window.root, self.look.density, into);
+		captureView(self.window.root, self.asked.view, self.look, into);
+	}
+
+	public bool showQuestion(Question question) {
+		return !self.isClosed && self.window.hasActivity && self.asked.ask(question, self.look);
+	}
+
+	@noThrow public void closeQuestion() {
+		self.asked.close();
 	}
 
 	/// Tells the session how large the window is and what covers it, and what its display can do. It hears nothing before Android has said all
 	/// of that: in a window that seems higher for a moment, a list would leave its end.
 	private void followWindow() {
 		UISession? session = self.live;
-		Insets? covered = self.window.covered;
 		Size size = self.size;
+		Insets? covered = self.window.covered;
 		if (session == null || covered == null || size.isEmpty) {
 			return;
 		}
@@ -229,7 +251,8 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 			self.frames?.setRate(rate);
 		}
 		f64 density = self.look.density;
-		session.followWindow(size, rate, density, Insets(covered.left / density, covered.top / density, covered.right / density, covered.bottom / density));
+		f64 title = self.window.showTitle(session.host.tree, session.host.root, covered);
+		session.followWindow(size, rate, density, Insets(covered.left / density, covered.top / density, covered.right / density, covered.bottom / density), title / density);
 		self.window.isKnown = true;
 		self.askForFrame();
 	}
@@ -241,6 +264,8 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 			self.live?.measureAgain();
 		}
 		self.followWindow();
+		// A phone that is unfolded, or on a large display, can show another window beside this one.
+		self.live?.windowsMayHaveChanged();
 	}
 
 	private void takeLook(ThemeMode theme) {
@@ -248,6 +273,8 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 		self.look = look;
 		self.measurer.setLook(look);
 		self.window.setLook(look);
+		self.asked.follow(look);
+		self.isTitleNew = true;
 		// A view of Android keeps the theme and the colors that it was made with.
 		self.isRenewalWanted = !self.peers.isEmpty;
 	}
@@ -293,6 +320,7 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 		session.renewViews();
 		self.followWindow();
 		window.show();
+		self.asked.show(self.look);
 	}
 
 	/// The system says how large a window is.
@@ -324,7 +352,7 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 		View_setId(view, i32(handle.slot + 1));
 		// The session scrolls to what has the focus.
 		View_setRevealOnFocusHint(view, false);
-		self.places[handle] = NodePlace(Handle(), null);
+		self.places.all[handle] = NodePlace(Handle(), null);
 		self.peers[handle] = kind == ControlKind.Viewport ? NodePeer(kind, view, null, ScrollPeer(self.look.context, view, self.look.density, () => {
 			@weak(self)?.takeScroll(handle);
 		})) : NodePeer(kind, view, kind == ControlKind.Canvas || kind == ControlKind.Image ? AndroidPainter(view, self.look) : null, null);
@@ -345,11 +373,12 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 	public void destroyNativeNode(Handle<View> handle) {
 		self.ensureOpen();
 		NodePeer? peer = self.peers.remove(handle);
-		NodePlace? place = self.places.remove(handle);
-		self.viewFrames.leave(handle);
+		NodePlace? place = self.places.all.remove(handle);
+		self.places.frames.leave(handle);
 		self.voice.forget(handle);
 		self.fades.forget(handle);
 		self.sheets.end(handle);
+		self.window.title?.setBelow(handle, false);
 		self.measurer.forget(handle);
 		self.windowNode = self.windowNode == handle ? Handle() : self.windowNode;
 		self.focusShown = self.focusShown == handle ? Handle() : self.focusShown;
@@ -366,6 +395,7 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 
 	/// Lets go of all views, whose activity is gone.
 	private void leaveViews() {
+		self.asked.hide();
 		for peer in self.peers.slots {
 			if (peer != null) {
 				endPeer(peer);
@@ -373,7 +403,6 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 		}
 		self.peers.clear();
 		self.places.clear();
-		self.viewFrames.clear();
 		self.voice.clear();
 		self.fades.clear();
 		self.sheets.clear();
@@ -390,10 +419,10 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 		if (above == null || peer == null) {
 			return;
 		}
-		self.places[child] = NodePlace(parent, self.rectOf(child));
+		self.places.all[child] = NodePlace(parent, self.places.rectOf(child));
 		AndroidEvents? events = self.events;
 		above.scroll.children?.push(child);
-		self.viewFrames.begin(child, peer.view, above.inside);
+		self.places.frames.begin(child, peer.view, above.inside);
 		if (peer.kind == ControlKind.Dialog && events != null) {
 			// The layer keeps all touches from what is below.
 			View_setOnTouchListener(above.view, events.touches);
@@ -414,7 +443,7 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 	/// Makes a sheet of the popover `handle`, or a popover of a sheet, as the tree says.
 	private void showSheet(ViewTree tree, Handle<View> handle, NodePeer peer) {
 		bool isSheet = tree.isSheet(handle);
-		NodePlace? place = self.places[handle];
+		NodePlace? place = self.places.all[handle];
 		NodePeer? above = place != null ? self.peers[place.parent] : null;
 		if (isSheet == self.sheets.has(handle) || place == null || above == null) {
 			return;
@@ -426,12 +455,28 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 		} else {
 			self.sheets.end(handle);
 			View_setVisibility(peer.view, tree.isVisible(handle) ? VISIBLE() : INVISIBLE());
-			self.viewFrames.begin(handle, peer.view, above.inside);
+			self.places.frames.begin(handle, peer.view, above.inside);
 		}
-		self.places[handle] = NodePlace(place.parent, null);
+		self.places.all[handle] = NodePlace(place.parent, null);
 		Rect? rect = place.rect;
 		if (rect != null) {
-			self.placeView(handle, peer, place.parent, rect);
+			self.places.put(handle, peer, place.parent, rect, self.window.pixels.height, self.look);
+		}
+	}
+
+	/// Puts a layer that covers the window into the window's own view, in front of the title. One that opens is in front of the others.
+	private void cover(ViewTree tree, Handle<View> handle, NodePeer peer, u64 dirtyMask) {
+		Handle<View> parent = self.places.all[handle].parent || Handle();
+		if (!parent.isNone) {
+			leaveScroll(self.peers[parent].scroll, handle);
+			self.showWithout(() => {
+				takeOut(peer.view);
+			});
+			self.places.frames.begin(handle, peer.view, self.window.root);
+			self.places.all[handle] = NodePlace(Handle(), null);
+		}
+		if (!parent.isNone || (dirtyMask & PROP_BIT_VISIBLE) != 0 && tree.isVisible(handle)) {
+			bringInFront(peer.view, self.look);
 		}
 	}
 
@@ -439,7 +484,7 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 		self.ensureOpen();
 		NodePeer? above = self.peers[parent];
 		NodePeer? peer = self.peers[child];
-		self.places[child] = NodePlace(Handle(), self.rectOf(child));
+		self.places.all[child] = NodePlace(Handle(), self.places.rectOf(child));
 		leaveScroll(self.peers[parent].scroll, child);
 		self.sheets.end(child);
 		if (above != null && peer != null) {
@@ -452,7 +497,7 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 	/// How large the view of the control `handle` likes to be.
 	private Size sizeOf(Handle<View> handle) {
 		NodePeer? peer = self.peers[handle];
-		return peer == null ? Size(FINGER, FINGER) : sizeOfView(peer.kind, peer.view, !nodeAround(self.peers, self.places, handle, ControlKind.Row).isNone, self.look.density);
+		return peer == null ? Size(FINGER, FINGER) : sizeOfView(peer.kind, peer.view, !nodeAround(self.peers, self.places.all, handle, ControlKind.Row).isNone, self.look.density);
 	}
 
 	public void updateProps(ViewTree tree, Handle<View> handle, u64 dirtyMask) {
@@ -464,7 +509,14 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 		if (peer.kind == ControlKind.Popover) {
 			self.showSheet(tree, handle, peer);
 		}
-		ButtonPlace place = placeIn(tree, self.peers, self.places, handle, peer.kind, dirtyMask);
+		if (peer.kind == ControlKind.Window && (dirtyMask & PROP_BIT_TITLE) != 0) {
+			self.isTitleNew = true;
+			self.askForFrame();
+		}
+		if (tree.coversWindow(handle)) {
+			self.cover(tree, handle, peer, dirtyMask);
+		}
+		ButtonPlace place = placeIn(tree, self.peers, self.places.all, handle, peer.kind, dirtyMask);
 		self.isShowing = true;
 		try {
 			// A sheet is seen until it's down.
@@ -511,8 +563,14 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 			bool isBoth = mode == ViewportMode.PanZoom2D;
 			scroll.setDirections(self.look.context, isBoth || mode == ViewportMode.ScrollY, isBoth || mode == ViewportMode.ScrollX);
 			f64 zoom = tree.viewportZoomOf(handle);
-			Size content = contentSizeOf(tree, handle);
+			Insets covered = coveredOf(tree, handle);
+			bool isCovered = scroll.cover(covered);
+			Size content = Size(tree.viewportContentWidthOf(handle) * zoom, tree.viewportContentHeightOf(handle) * zoom);
 			self.showContent(handle, scroll, content, Point(tree.viewportScrollXOf(handle) * zoom, tree.viewportScrollYOf(handle) * zoom));
+			if (isCovered) {
+				self.window.title?.setBelow(handle, covered.top > 0.0);
+				self.places.putContent(handle, scroll, self.window.pixels.height, self.look);
+			}
 		}
 	}
 
@@ -532,55 +590,6 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 	// Where they are.
 
 	/// Where `handle` is in the window, or null if it isn't arranged yet.
-	private Rect? rectOf(Handle<View> handle) {
-		NodePlace? place = self.places[handle];
-		return place == null ? null : place.rect;
-	}
-
-	/// The point of the window at which the coordinates of the views in `parent` begin.
-	private Point originIn(Handle<View> parent) {
-		Rect rect = self.rectOf(parent) || Rect();
-		ScrollPeer? scroll = self.peers[parent].scroll;
-		return scroll == null ? Point(rect.x, rect.y) : Point(rect.x - (scroll.across.shown - scroll.across.start), rect.y - (scroll.down.shown - scroll.down.start));
-	}
-
-	/// How many pixels are below a list at `rect` that goes down to what covers the lower edge of the window. Its rows are seen there too.
-	private f64 roomBelow(Rect rect) {
-		f64 covered = self.window.covered.bottom || 0.0;
-		return Math.abs((self.size.height - rect.bottom) * self.look.density - covered) < 1.0 ? covered : 0.0;
-	}
-
-	/// Puts the view of `handle` at `rect` of the window, in the view of `parent`. Android isn't told what it knows. A view that only
-	/// moves isn't laid out again.
-	private void placeView(Handle<View> handle, NodePeer peer, Handle<View> parent, Rect node) {
-		f64 density = self.look.density;
-		Rect? before = self.places[handle].frame;
-		Point shift = self.places[handle].shift || Point();
-		if (self.sheets.place(handle, node, self.window.pixels.height, self.look.view.largeCorner, density)) {
-			self.places[handle] = NodePlace(parent, node, null, shift);
-			return;
-		}
-		Point origin = self.originIn(parent);
-		f64 left = pixelOf(node.x - origin.x, density);
-		f64 top = pixelOf(node.y - origin.y, density);
-		f64 bottom = pixelOf(node.bottom - origin.y, density);
-		ScrollPeer? scroll = peer.scroll;
-		if (scroll != null) {
-			f64 behind = scroll.isDown ? self.roomBelow(node) : 0.0;
-			scroll.setBehind(i32(behind));
-			bottom += behind;
-		}
-		Rect frame = Rect(left, top, pixelOf(node.right + roomAfter(self.peers, self.places, handle, peer.kind, self.look) - origin.x, density) - left, bottom - top);
-		self.places[handle] = NodePlace(parent, node, frame, shift);
-		// Android gives the window's own view its place.
-		if (peer.kind == ControlKind.Window) {
-			return;
-		}
-		if (before != frame) {
-			self.viewFrames.give(handle, peer.view, before, frame);
-		}
-	}
-
 	public void beginBatchArrange() {
 		self.ensureOpen();
 		self.batches += 1;
@@ -592,11 +601,11 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 			throw InvalidArgumentError(f"a view can't be {width} by {height} points at {x}, {y}");
 		}
 		NodePeer? peer = self.peers[handle];
-		NodePlace? known = self.places[handle];
+		NodePlace? known = self.places.all[handle];
 		if (peer == null || known == null) {
 			return;
 		}
-		self.placeView(handle, peer, known.parent, Rect(x, y, width, height));
+		self.places.put(handle, peer, known.parent, Rect(x, y, width, height), self.window.pixels.height, self.look);
 		peer.painter?.setSize(Size(width, height));
 		ScrollPeer? scroll = peer.scroll;
 		if (scroll != null) {
@@ -604,19 +613,9 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 		}
 	}
 
-	/// Android moves the view with all that is in it, and lays nothing out for that.
 	public void shiftNode(Handle<View> handle, f64 x, f64 y) {
 		self.ensureOpen();
-		NodePeer? peer = self.peers[handle];
-		NodePlace? known = self.places[handle];
-		if (peer == null || known == null) {
-			return;
-		}
-		self.places[handle] = NodePlace(known.parent, known.rect, known.frame, Point(x, y));
-		if (!self.sheets.has(handle)) {
-			View_setTranslationX(peer.view, f32(x * self.look.density));
-			View_setTranslationY(peer.view, f32(y * self.look.density));
-		}
+		self.places.shift(handle, Point(x, y), self.look.density);
 	}
 
 	public void endBatchArrange() {
@@ -629,9 +628,9 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 	/// Shows a content of the size `content` from `at` on in the scroll view `handle`, all in points. When Android has scrolled there
 	/// itself, it isn't told, so it goes on with the momentum of the finger.
 	private void showContent(Handle<View> handle, ScrollPeer scroll, Size content, Point at) {
-		Rect seen = self.rectOf(handle) || Rect();
-		bool isWider = scroll.across.resize(content.width, Math.max(1.0, seen.width));
-		bool isLonger = scroll.down.resize(content.height, Math.max(1.0, seen.height));
+		Rect seen = self.places.rectOf(handle) || Rect();
+		bool isWider = scroll.across.resize(content.width, Math.max(1.0, seen.width - scroll.covered.horizontal));
+		bool isLonger = scroll.down.resize(content.height, Math.max(1.0, seen.height - scroll.covered.vertical));
 		if (isWider || isLonger) {
 			scroll.sizeDocument();
 		} else if (Math.abs(at.x - scroll.across.shown) < SAME_PLACE && Math.abs(at.y - scroll.down.shown) < SAME_PLACE) {
@@ -654,13 +653,7 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 		} finally {
 			self.isShowing = false;
 		}
-		for child in scroll.children {
-			NodePeer? shown = self.peers[child];
-			Rect? rect = self.rectOf(child);
-			if (shown != null && rect != null) {
-				self.placeView(child, shown, node, rect);
-			}
-		}
+		self.places.putContent(node, scroll, self.window.pixels.height, self.look);
 	}
 
 	/// Scrolls the documents to their places that were too short for it before Android had laid them out.
@@ -707,6 +700,7 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 			if (self.batches == 0) {
 				session.sync();
 			}
+			self.window.title?.followLists(self.peers);
 		} catch (IError error) {
 			session.report(error);
 		}
@@ -727,7 +721,7 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 				self.askForFrame();
 				return true;
 			}
-			self.input?.touch(session, view, event, node == self.windowNode ? Point() : self.originIn(node), self.look.density);
+			self.input?.touch(session, view, event, node == self.windowNode ? Point() : self.places.originIn(node), self.look.density);
 		} catch (IError error) {
 			session.report(error);
 		}
@@ -766,7 +760,7 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 	/// Whether a finger that scrolls the list of `view` pulls the sheet around it now.
 	@noThrow bool pullList(AndroidView? view, MotionEvent? event) {
 		try {
-			return view != null && event != null && self.sheets.pullFrom(nodeAround(self.peers, self.places, self.nodeOf(view), ControlKind.Popover), view, event);
+			return view != null && event != null && self.sheets.pullFrom(nodeAround(self.peers, self.places.all, self.nodeOf(view), ControlKind.Popover), view, event);
 		} catch (IError error) {
 			self.live?.report(error);
 			return false;

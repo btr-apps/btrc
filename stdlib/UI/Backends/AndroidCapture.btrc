@@ -1,28 +1,43 @@
 //! AndroidCapture: draws a window of Android into a `FrameBuffer`.
 //!
 //! Android draws its views once more, without the display. The shadows of what lies over the window are missing then, and what is cut
-//! off at round corners isn't, since only the GPU does these.
+//! off at round corners isn't, since only the GPU does these. A question is another window of Android, which is drawn over that.
 
 import Library.UI.Android.RawAndroid;
 import Library.UI.Backends.AndroidLook;
 import Library.UI.FrameBuffer;
 
-/// Draws `view` into `into`, which has the pixels of the view, of which `scale` are a point.
-void captureView(AndroidView view, f64 scale, FrameBuffer into) {
+/// How far the start of `view` is from the start of the display, in pixels.
+(i32, i32) onScreen(AndroidView view) {
+	I32Array place = I32Array.make(2);
+	View_getLocationOnScreen(view, place);
+	return (place[0], place[1]);
+}
+
+/// Draws `view` into `into`, which has the pixels of the view, and the question `over` it, if there is one.
+void captureView(AndroidView view, AndroidView? over, AndroidLook look, FrameBuffer into) {
 	i32 width = View_getWidth(view);
 	i32 height = View_getHeight(view);
 	if (width < 1 || height < 1) {
 		throw StateError("a window without a size has no picture");
 	}
 	Bitmap picture = emptyBitmap(width, height);
-	View_draw(view, Canvas_new(picture));
+	AndroidCanvas canvas = Canvas_new(picture);
+	View_draw(view, canvas);
+	if (over != null && View_getWidth(over) > 0) {
+		Canvas_drawColor(canvas, argbOf(look.shade));
+		var (left, top) = onScreen(view);
+		var (overLeft, overTop) = onScreen(over);
+		Canvas_translate(canvas, f32(overLeft - left), f32(overTop - top));
+		View_draw(over, canvas);
+	}
 	i64 count = i64(width) * i64(height);
 	I32Array read = I32Array.make(count);
 	Bitmap_getPixels(picture, read, 0, width, 0, 0, width, height);
 	Bitmap_recycle(picture);
 	MemoryRange<i32> colors = MemoryRange.allocate<i32>(count);
 	read.read(colors);
-	into.resize(i64(width), i64(height), scale);
+	into.resize(i64(width), i64(height), look.density);
 	MemoryRange<u8> bytes = into.surface.bytes;
 	i64 from = 0;
 	for (i64 y = 0; y < i64(height); y += 1) {
