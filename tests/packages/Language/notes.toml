@@ -35,6 +35,7 @@
 "test_declarations.Declarations.test_the_first_line_says_where_the_file_comes_from_and_no_place_of_this_computer" = "tests `btrc-build bind`, which reads C headers"
 "test_declarations.Declarations.test_what_no_library_has_is_an_error_and_writes_nothing" = "tests `btrc-build bind`, which reads C headers"
 "test_effects.Effects.test_incremental_invalidation_and_parallel_determinism" = "the compiler's cache: which jobs run again after an edit"
+"test_emitted_c" = "reads in the C what the compiler leaves out of it, which no result of a program shows"
 "test_functions.VectorFunctionalAndInline.test_incremental_nothrow_toggle_and_parallel_determinism" = "the compiler's cache: which jobs run again after an edit"
 "test_generic_classes.GenericClasses.test_a_generic_class_of_another_module" = "the compiler's cache: which jobs run again after an edit"
 "test_inheritance.Inheritance.test_a_method_that_no_class_overrides_is_called_without_the_table" = "reads the C for what a call costs, which no result shows"
