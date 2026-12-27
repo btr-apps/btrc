@@ -404,8 +404,6 @@ why = "a page has no sockets"
 on = ["chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
 	"setUpClass (tests.test_crypto_memory.TestSecretsAreWiped)",
-	"setUpClass (tests.test_net_http2_server.TestHTTP2Server)",
-	"setUpClass (tests.test_net_http_server.TestHTTPServer)",
 	"setUpClass (tests.test_net_https_server.TestHTTPSServer)",
 	"setUpClass (tests.test_net_sockets.TestNames)",
 	"setUpClass (tests.test_net_sockets.TestSockets)",
@@ -494,13 +492,6 @@ on = ["windows", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
 	"tests.test_crypto_stack.TestNothingIsLeftBehind.test_no_secret_stays_in_memory_that_was_given_back",
 	"tests.test_crypto_stack.TestNothingIsLeftBehind.test_no_secret_stays_on_the_stack_or_in_a_register",
-]
-
-[[cannot]]
-why = "this page has no threads, so nothing can wait in it"
-on = ["chrome-one-thread"]
-tests = [
-	"tests.test_crypto_threads.TestSharedKeys.test_the_thread_sanitizer_finds_nothing",
 ]
 
 [[cannot]]

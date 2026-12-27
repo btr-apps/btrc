@@ -1,4 +1,4 @@
-//! Moved from test_ui_lists.Lists.
+//! What a person selects in a list with the keyboard and with modifier keys, how a list scrolls to an item, and rows of different heights.
 
 import Library.Commands.Command;
 import Library.Core.Collections.Handle;
@@ -186,6 +186,7 @@ bool isRight(VirtualIndex index, Vector<f64> heights) {
 	Console.print(f"after 100 pages: {Math.round(pages.totalHeight)} high, the last one {pages.heightOf(99000)}");
 }
 
+/// A near item comes in at the edge, and a far one in the middle. Without a selection the keys scroll.
 @test void theAppScrollsToAnItem() {
 	Test.prints([
 		"3: from 0", "12: from 60", "50000: from 999910", "50001: from 999910", "99999: from 1999800", "0: from 0",

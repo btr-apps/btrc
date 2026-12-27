@@ -7,7 +7,7 @@ import Library.Crypto.SHA256;
 import Library.Net.{HTTP, HTTPClient, HTTPFraming};
 import Library.System.{Env, TargetOS};
 import Library.Testing.{Expect, Test};
-import NetTests.{CertificatesOfTests, PlayedServer, Wire};
+import NetTests.{PlayedServer, Wire};
 
 /// More than the buffers of both ends together hold.
 const i64 MUCH = 50000000;
