@@ -151,10 +151,10 @@ class Win32Touch {
 			HeldPointer before = self.held[at];
 			Pointer now = self.pointerOf(i, id, isPen, keys);
 			if (!before.scrolled.isNone) {
-				self.held[at] = self.drag(session, before, now);
+				self.keep(self.drag(session, before, now));
 				continue;
 			}
-			self.held[at] = HeldPointer(id, isPen, now);
+			self.keep(HeldPointer(id, isPen, now));
 			if (now.at != before.last.at || isPen) {
 				if (!session.dispatchEvent(UISyntheticEvent.PointerMove(now)) && !isPen) {
 					self.giveUp(session, id, now);
@@ -167,9 +167,14 @@ class Win32Touch {
 	/// more whose press it didn't get.
 	private void giveUp(UISession session, u32 id, Pointer now) {
 		session.dispatchEvent(UISyntheticEvent.PointerCancel(now));
-		i64 at = self.placeOf(id);
+		self.keep(HeldPointer(id, false, now, self.scroll.scrollerOf(session.host, session.host.hitTest(now.at.x, now.at.y))));
+	}
+
+	/// Keeps what is new of a finger or a pen, unless it has gone while a handler of the app ran.
+	private void keep(HeldPointer changed) {
+		i64 at = self.placeOf(changed.id);
 		if (at >= 0) {
-			self.held[at] = HeldPointer(id, false, now, self.scroll.scrollerOf(session.host, session.host.hitTest(now.at.x, now.at.y)));
+			self.held[at] = changed;
 		}
 	}
 
