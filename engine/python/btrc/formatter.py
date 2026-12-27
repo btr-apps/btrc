@@ -2,16 +2,17 @@
 writes into the store, once for each version of the language's files. Only that needs the rest of the engine, so `fmt`
 starts without it."""
 
+from contextlib import suppress
 import functools
 import json
 import os
 from pathlib import Path
 
 from .build import ENGINE, LANGUAGE, sources
-from .store import digest, key, write
+from .store import default_store, digest, key, places, write
 from .tools import store_of, tool
 
-STORE = os.path.expanduser("~/.cache/btrc/store")
+STORE = default_store()
 
 
 def syntax(loaded) -> bytes:
@@ -55,17 +56,20 @@ def syntax(loaded) -> bytes:
 
 def keep(store: str, name: str, make) -> str:
     """The path of a grammar in the store, which `make` gives if it isn't there."""
+    for existing in places(store_of(store), "lang", f"{name}.syntax"):
+        if os.path.isfile(existing):
+            with suppress(OSError):
+                os.utime(existing)
+            return existing
     path = os.path.join(store_of(store), "lang", f"{name}.syntax")
-    try:
-        os.utime(path)  # so that the store keeps it
-    except FileNotFoundError:
-        write(path, make())
+    write(path, make())
     return path
 
 
-def command(store: str = STORE, language: str = LANGUAGE) -> list[str]:
+def command(store: str | None = None, language: str = LANGUAGE) -> list[str]:
     """The program and its grammar, to which `--check`, files and folders are added. This loads the language only if the
     store has no grammar for its files."""
+    store = default_store() if store is None else store
     language = os.path.realpath(language)
     files = sorted((*sources(language, language, (".btrd",)), *sources(ENGINE, ENGINE, (".py",))))
     name = key("syntax", [digest(Path(path).read_bytes()) for path in files])

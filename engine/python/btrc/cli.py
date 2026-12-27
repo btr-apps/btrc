@@ -42,7 +42,7 @@ import sys
 from .build import ENGINE, LANGUAGE, Inputs, alone, build
 
 # Each option that takes a value, with the one that it has if nobody writes it.
-VALUES = {"--jobs": os.cpu_count() or 1, "--store": os.path.expanduser("~/.cache/btrc/store"), "--keep-days": 30.0,
+VALUES = {"--jobs": os.cpu_count() or 1, "--store": "", "--keep-days": 30.0,
           "--language": LANGUAGE, "--target": "", "--processor": "", "--profile": "", "--as": ""}
 ENGINE_OPTIONS = ("--jobs", "--store", "--keep-days", "--language", "--target")
 TOOLS = {"docs": "btrc-docs", "docs-test": "btrc-docs", "test": "btrc-test", "lsp": "btrc-editor", "dap": "btrc-editor",
@@ -85,7 +85,9 @@ def run_tool(words: list[str], options: list[str], own: bool) -> int:
         print(f"btrc-build: {wrong}", file=sys.stderr)
         return 2
     command = [tools.tool(vals["--store"], TOOLS[words[0]]), *(words[1:] if words[0] == "lsp" else words)]
-    engine = [sys.executable, "-B", "-S", "-m", "btrc.cli", *options]
+    has_store = any(word == "--store" or word.startswith("--store=") for word in options)
+    tool_options = options if has_store else [*options, "--store", vals["--store"]]
+    engine = [sys.executable, "-B", "-S", "-m", "btrc.cli", *tool_options]
     return start(command, own, {**os.environ, "PYTHONPATH": os.path.dirname(ENGINE), "BTRC_ENGINE": json.dumps(engine)})
 
 
@@ -111,6 +113,9 @@ def parse_args(arguments: list[str]) -> tuple[dict, list[str], str | None]:
             return vals, pos, f"unknown option {word}"
         else:
             pos.append(word)
+    if not vals["--store"]:
+        from .store import default_store
+        vals["--store"] = default_store()
     vals["_flags"] = flags
     return vals, pos, None
 

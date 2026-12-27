@@ -79,6 +79,9 @@
           PYTHONPATH=$out/engine/python python3 -B -S -c \
             'import sys; from btrc import installed; sys.exit("\n".join(installed.make(*sys.argv[1:])) or 0)' \
             $TMPDIR/store $out/built/store
+          PYTHONPATH=$out/engine/python python3 -B -S -c \
+            'import sys; from btrc import formatter; formatter.command(sys.argv[1])' \
+            $out/built/store
         '';
         # `btrcpy build <package>` and `btrcpy run <package>`, with the C compiler appended to PATH
         # so an ambient stdenv.cc wins inside Nix derivations while standalone runs still find cc.

@@ -57,6 +57,28 @@ def places(store: str | Path, *name: str) -> list[str]:
     return [os.path.join(each, *name) for each in (store, os.environ.get("BTRC_SHARED_STORE"), *INSTALLED) if each]
 
 
+def writable_dir(path: str) -> bool:
+    """Whether `path` or its nearest existing ancestor is a writable directory."""
+    probe = os.path.abspath(path)
+    while not os.path.exists(probe):
+        parent = os.path.dirname(probe)
+        if parent == probe:
+            return False
+        probe = parent
+    return os.path.isdir(probe) and os.access(probe, os.W_OK | os.X_OK)
+
+
+def default_store() -> str:
+    """The default cache directory: XDG_CACHE_HOME/btrc/store or ~/.cache/btrc/store when writable, or a temp
+    directory when HOME isn't writable (such as /homeless-shelter in a Nix sandbox)."""
+    xdg, home = os.environ.get("XDG_CACHE_HOME"), os.path.expanduser("~")
+    candidates = [*([] if not xdg else [os.path.join(xdg, "btrc", "store")]),
+                  *([] if not home or home == "~" else [os.path.join(home, ".cache", "btrc", "store")])]
+    tmp = os.environ.get("TMPDIR")
+    fallback = tmp if tmp and writable_dir(tmp) else tempfile.gettempdir()
+    return next((each for each in candidates if writable_dir(each)), os.path.join(fallback, "btrc-store"))
+
+
 def saved(store: str | Path, *name: str) -> object:
     """The value that `packed` wrote into a file of a store or of the shared one, or None."""
     return next((value for path in places(store, *name) if (value := kept(path)[0]) is not None), None)
