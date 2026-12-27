@@ -559,7 +559,7 @@ system = "uiautomationcore"
 
 [[native.libraries]]
 os = ["windows"]
-modules = ["Library.UI.Win32.RawReader", "Library.UI.Win32.RawReaderValues"]
+modules = ["Library.UI.Win32.RawReaderValues"]
 system = "oleaut32"
 
 # The texts and lists that a reader gets.

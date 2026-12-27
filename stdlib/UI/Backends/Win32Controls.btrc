@@ -165,7 +165,7 @@ class Win32Controls {
 			}
 		}
 		TextPurpose purpose = purposeOf(tree, node);
-		if ((changed & PROP_BIT_PURPOSE) != 0 && (purpose != TextPurpose.Plain || self.hasPurposes)) {
+		if (self.program.hasInputScope && (changed & PROP_BIT_PURPOSE) != 0 && (purpose != TextPurpose.Plain || self.hasPurposes)) {
 			self.hasPurposes = true;
 			setPurposeOf(control, purpose);
 		}

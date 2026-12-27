@@ -88,6 +88,8 @@ const u32 WM_APP_TRAY = 0x8004;
 const u32 WM_APP_WINDOW = 0x8005;
 /// The dialog with the question of a window is gone: the button that was pressed, and Windows' error, if it had one.
 const u32 WM_APP_ANSWER = 0x8006;
+/// Starts a queued task dialog on its own thread.
+const u32 WM_APP_DIALOG = 0x8007;
 
 // commctrl.h: task dialogs.
 /// Presses the button with this number.
@@ -118,6 +120,7 @@ const u32 ES_MULTILINE = 0x0004;
 const u32 ES_PASSWORD = 0x0020;
 const u32 ES_AUTOVSCROLL = 0x0040;
 const u32 ES_AUTOHSCROLL = 0x0080;
+const u32 ES_WANTRETURN = 0x1000;
 const u32 CBS_DROPDOWNLIST = 0x0003;
 
 // winuser.h: places, commands and what is asked of windows.

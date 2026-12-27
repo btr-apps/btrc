@@ -83,7 +83,7 @@ public class Win32Backend implements IUIBackend, IUIQuestions, IUIMenuButtons, I
 		self.menus = menus;
 		self.answers = Win32Answers(views, picture, controls, colors, frames, menus, input);
 		self.reading = Win32Reading(views);
-		self.asking = Win32Question(window.handle());
+		self.asking = Win32Question(window.handle(), bell);
 		views.owner = program.follow((window, message, first, second, place) => @weak(self)?.handlePart(window, message, first, second, place));
 		window.follower = (window, message, first, second, place) => @weak(self)?.handle(window, message, first, second);
 	}
@@ -372,6 +372,11 @@ public class Win32Backend implements IUIBackend, IUIQuestions, IUIMenuButtons, I
 
 	/// Whether there is still a dialog, whose thread would never end if its window went first.
 	bool isAsking { get => self.asking.isShown; }
+
+	/// Starts a queued task dialog on its own thread.
+	void startQuestion() {
+		self.asking.startPending();
+	}
 
 	private i64 takeAnswer(UISession? session, i32 button, i32 error) {
 		try {
