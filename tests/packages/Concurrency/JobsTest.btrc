@@ -563,6 +563,25 @@ string countsOf(i64 rows, i64 end, @send Function<void(i64)> doRow) {
 	Expect.equal(begun.get(), last);
 }
 
+@test void aLoopInOrderEndsAfterTheItemInWhichNobodyWantsTheJobAnyMore() {
+	Atomic<i64> taken = Atomic<i64>(0);
+	JobGroup group = JobGroup();
+	JobQueue<i64> jobs = JobQueue<i64>(group, 1, (i64 _job, RunningJob _running) => {
+		Parallel.inOrder(100, (i64 number) => number, (i64 number) => {
+			taken.add(1);
+			if (number == 3) {
+				group.startGeneration(0);
+			}
+		});
+		taken.add(1000);
+	});
+	jobs.add(1);
+	while (group.doneCount + group.droppedCount == 0) {
+		runNextJob();
+	}
+	Expect.equal(f"taken {taken.get()}, dropped {group.droppedCount}", "taken 4, dropped 1");
+}
+
 @test void theErrorOfAnItemComesBeforeTheEndOfTheJob() {
 	JobGroup group = JobGroup();
 	JobQueue<i64> jobs = JobQueue<i64>(group, 1, (i64 _job, RunningJob _running) => {
