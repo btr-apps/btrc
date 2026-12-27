@@ -42,7 +42,7 @@ public class PNGCodec {
 	/// The same file as `encode` gives, made on all processors. `progress` hears of each megabyte of pixels, and can end the work.
 	@exclusive @blocking(spawn, threadWait) public static MemoryRange<u8> encodeOnThreads(Image image, PNGFilterMode filterMode = PNGFilterMode.Adaptive, Progress? progress = null) {
 		PNGWriter writer = PNGCodec.writerFor(image, filterMode);
-		writer.addAllOnThreads(progress, () => {});
+		writer.addAllOnThreads(progress);
 		return writer.out.take();
 	}
 
@@ -50,9 +50,7 @@ public class PNGCodec {
 	/// image is.
 	@blocking(io, spawn, threadWait) public static void writeOnThreads(Image image, IByteStream stream, PNGFilterMode filterMode = PNGFilterMode.Adaptive, Progress? progress = null) {
 		PNGWriter writer = PNGCodec.writerFor(image, filterMode);
-		writer.addAllOnThreads(progress, () => {
-			stream.writeAll(writer.out.take());
-		});
+		writer.writeAllOnThreads(progress, stream);
 	}
 
 	private static PNGWriter writerFor(Image image, PNGFilterMode filterMode) {

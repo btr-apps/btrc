@@ -1,6 +1,6 @@
 //! PNGWriter: filters and compresses the rows of a PNG in parts, which threads can make at the same time, and writes them in order.
 
-import Library.Core.Bytes.{Bytes, ByteWriter};
+import Library.Core.Bytes.{Bytes, ByteStream, ByteWriter};
 import Library.Core.Compression.{Adler32, Deflate};
 import Library.Core.Concurrency.{Parallel, Progress, Thread};
 import Library.Image.{Image, ImageHeaders, PixelFormat, PNGChunks, PNGFilters};
@@ -136,14 +136,25 @@ class PNGWriter {
 		}
 	}
 
-	/// The same on all processors. `written` is called after each part.
-	@blocking(spawn, threadWait) void addAllOnThreads(Progress? progress, Function<void()> written) {
+	/// The same on all processors.
+	@blocking(spawn, threadWait) void addAllOnThreads(Progress? progress) {
 		const MemoryRange<u8> pixels = self.pixels;
 		PNGLayout layout = self.layout;
 		i64 count = layout.partCount;
 		Parallel.inOrder<PNGPart>(count, (i64 number) => PNGPart(pixels, layout, number), (PNGPart part) => {
 			self.add(part);
-			written();
+			progress?.report(f64(part.number + 1) / f64(count));
+		});
+	}
+
+	/// The same on all processors, writing each finished part to `stream`.
+	@blocking(io, spawn, threadWait) void writeAllOnThreads(Progress? progress, IByteStream stream) {
+		const MemoryRange<u8> pixels = self.pixels;
+		PNGLayout layout = self.layout;
+		i64 count = layout.partCount;
+		Parallel.inOrder<PNGPart>(count, (i64 number) => PNGPart(pixels, layout, number), (PNGPart part) => {
+			self.add(part);
+			stream.writeAll(self.out.take());
 			progress?.report(f64(part.number + 1) / f64(count));
 		});
 	}
