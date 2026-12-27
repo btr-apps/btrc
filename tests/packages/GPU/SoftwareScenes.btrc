@@ -311,7 +311,7 @@ void registerShaders(SoftwareBackend software) {
 /// Runs `body` with a software device that has the shaders of the scenes, and more of its own as `register` gives it.
 void withRig(Function<void(SceneRig)> body, Function<void(SoftwareBackend)> register = registerShaders) {
 	SoftwareBackend software = SoftwareBackend();
-	GPUDevice device = GPUDevice.create(software, GPULimits());
+	GPUDevice device = GPUDevice.create(software, GPULimits(maxTextureDimension2D = 16384));
 	try {
 		register(software);
 		body(SceneRig(device, (name, stage) => ShaderModule.fromSoftware(name, stage, 1, 1, 1)));
