@@ -467,8 +467,8 @@ def write(package: str, programs: list[Program], errors: bool) -> dict[str, Modu
     """Writes one package. Returns its modules by path."""
     folder = PACKAGES / package
     known = tomllib.loads((folder / "btrc.toml").read_text()) if (folder / "btrc.toml").exists() else {}
-    if more := known.keys() - {"package", "dependencies"}:
-        raise SystemExit(f"{folder / 'btrc.toml'} has [{', '.join(sorted(more))}], which this tool can't write again: give those tests a package of their own")
+    # What a hand has written behind these two tables stays, such as the modules that only one system can build.
+    rest = re.search(r"(?ms)^\[(?!package\]|dependencies\b).*", (folder / "btrc.toml").read_text()) if known.keys() - {"package", "dependencies"} else None
     clear(folder)
     name = f"{package}Tests" if not errors else package
     found = modules(programs, name)
@@ -483,7 +483,7 @@ def write(package: str, programs: list[Program], errors: bool) -> dict[str, Modu
              *(f"{key} = {json.dumps(value)}" for key, value in known.get("package", {}).items() if key not in ("name", "stdlib"))]  # by hand
     if needed:
         lines += ["", "[dependencies]", *(f"{each} = {{ path = {json.dumps(needed[each]['path'])} }}" for each in sorted(needed))]
-    OWN.write(folder / "btrc.toml", "\n".join(lines) + "\n")
+    OWN.write(folder / "btrc.toml", "\n".join(lines) + "\n" + (f"\n{rest[0]}" if rest else ""))
     if not errors:
         OWN.write(folder / "Main.btrc", "//! The program of these tests.\n\nimport Library.Testing.TestProgram;\n\n"
                                         "i32 main(Vector<string> args) {\n\treturn TestProgram.run(@tests(), args);\n}\n")

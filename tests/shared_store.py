@@ -1,7 +1,7 @@
 """Makes a store with what every test builds again otherwise: the results of the standard library, for the systems that
 most tests build for.
 
-    nix develop -c env PYTHONPATH=tests:engine/python python3 -B tests/shared_store.py <store> [package[:profile[:target]] ...]
+    nix develop -c env PYTHONPATH=.:tests:engine/python python3 -B tests/shared_store.py <store> [package[:profile[:target[:check]]] ...]
 
 A build whose BTRC_SHARED_STORE names it looks into it for what its own store doesn't have, and never writes it. So a
 test that begins with an empty store makes only what is its own. A test of the store itself runs without one: see
@@ -21,13 +21,18 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import native_sdks
+import real_headers
 from manifests import CORE
 
 from btrc.build import build
 
 # A package has the instances of Core's generic types for its own types, too, which are most of what tests check.
 ALL = ["Core", "Core:debug", "GPU", "UI", "Net", "Game", "Scripting", "Audio", "Crypto", "System", "Testing", "Hardware",
-       "Commands", "Geometry", "Core::windows", "Core::web", "Core::android", "GPU::windows"]
+       "Commands", "Geometry", "Core::windows", "Core::web", "Core::android", "GPU::windows",
+       # Many tests check a program or a package for another system, and most of that is the same parts of the library.
+       *(f"{name}::{target}:check" for target in ("windows", "web", "android", *(("linux",) if sys.platform == "darwin" else ()))
+         for name in ("Game", "UI", "GPU", "Net", "Crypto", "System", "Audio")),
+       *(f"Core::{target}:check" for target in ("macos", "ios") if sys.platform != "darwin")]
 BESIDE = 5  # how many packages are built at once
 KEEP = 3  # days, since a store that stays from one run of the suite to the next gets all of Core anew after each change of the engine
 
@@ -35,12 +40,16 @@ KEEP = 3  # days, since a store that stays from one run of the suite to the next
 def made(store: Path, each: str, jobs: int) -> tuple[str, list[str]]:
     """Builds a package of stdlib/ or tests/corpus/ in a copy, because a build writes beside the files. Returns what it
     did, and its errors."""
-    name, profile, target = (*each.split(":"), "", "")[:3]
+    name, profile, target, only = (*each.split(":"), "", "", "")[:4]
     with tempfile.TemporaryDirectory(prefix="btrc-shared-") as folder:
         for one in (CORE.parents[1] / "tests" / "corpus", CORE.parent):  # a package finds those that it uses beside it
             shutil.copytree(one, folder, dirs_exist_ok=True, ignore=shutil.ignore_patterns("build"))
         before = dict(os.environ)
         try:
+            if only:
+                with real_headers.for_target(target, unittest.TestCase()):
+                    result = build(Path(folder, name), store, jobs=jobs, keep_days=KEEP, profile=profile, target=target, check_only=True)
+                return f"{each}: {len(result.ran())} jobs in {result.seconds:.1f} s", result.diagnostics
             if target == "windows":  # GPU's bindings read its headers
                 sdk = native_sdks.windows(unittest.TestCase())
                 os.environ.update(SDKROOT=str(sdk.root), BTRC_CC=native_sdks._script(Path(folder, "cc"), sdk.compiler))
