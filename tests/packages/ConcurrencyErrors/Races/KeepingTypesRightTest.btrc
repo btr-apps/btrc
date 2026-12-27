@@ -1,0 +1,244 @@
+//! Types that keep what they get in two threads. In none of these does a thread change what another uses at the same time, so the compiler accepts them.
+
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Concurrency.Parallel;
+import Library.Core.Concurrency.Task;
+
+class Synth {
+	f32 phase = 0.0;
+	Atomic<f32> gain = Atomic<f32>(1.0);
+	@dsp public void process() {
+		self.phase += 0.1;
+	}
+	@send public f32 peek() {
+		return self.phase;
+	}
+	@send public void setGain(f32 g) {
+		self.gain.set(g);
+	}
+}
+
+class Level {
+	Atomic<i64> all = Atomic<i64>(0);
+	@dsp public void process() {
+		self.all.add(1);
+	}
+	@send public i64 get() {
+		return self.all.get();
+	}
+}
+
+class Settings {
+	public Vector<i64> list = [1];
+	Atomic<i64> n = Atomic<i64>(0);
+	@send public i64 get() {
+		return self.n.get();
+	}
+	public void change() {
+		self.list.push(1);
+	}
+}
+
+class Shelf {
+	Vector<i64> list = [1];
+	@send public i64 size() {
+		return self.list.length;
+	}
+	public void add() {
+		self.list.push(1);
+	}
+}
+
+class Item {
+	public i64 n = 0;
+}
+
+class Hands {
+	Item item = Item();
+	@send public Item get() {
+		return self.item;
+	}
+}
+
+class Given {
+	Vector<i64> list;
+	public Given(Vector<i64> list) {
+		self.list = list;
+	}
+	@send public i64 size() {
+		return self.list.length;
+	}
+}
+
+class Fixed {
+	public const i64 size = 3;
+	string name = "a";
+	@send public string label() {
+		return f"{self.name}{self.size}";
+	}
+	public string twice() {
+		return self.name + self.name;
+	}
+}
+
+class Outer {
+	Shelf shelf = Shelf();
+	@send public i64 size() {
+		return self.shelf.size();
+	}
+	public void add() {
+		self.shelf.add();
+	}
+}
+
+class Outer2 {
+	Shelf shelf = Shelf();
+	@send public i64 size() {
+		return self.shelf.size();
+	}
+}
+
+class Device {
+	@dsp Function<void()>? work = null;
+	public void start(@dsp Function<void()> work) {
+		self.work = work;
+	}
+}
+
+class Board {
+	@send Function<void()>? work = null;
+	public void start(@send Function<void()> work) {
+		self.work = work;
+	}
+}
+
+void oneAfterTheOther() {
+	Synth s = Synth();
+	VoidTask a = spawn(() => s.process());
+	a.join();
+	VoidTask b = spawn(() => s.process());
+	b.join();
+	s.process();
+}
+
+void oneThatChangesOnlyAnAtomic() {
+	Level s = Level();
+	VoidTask a = spawn(() => s.process());
+	VoidTask b = spawn(() => s.process());
+	s.process();
+	a.join();
+	b.join();
+}
+
+void aCallbackHasItAlone() {
+	Synth s = Synth();
+	Device d = Device();
+	d.start(() => s.process());
+}
+
+void aCallbackHasSettingsAndThisCodeChangesThem() {
+	Settings s = Settings();
+	Device d = Device();
+	d.start(() => {
+		i64 n = s.get();
+	});
+	s.change();
+}
+
+void theSameJoined() {
+	Shelf s = Shelf();
+	spawn(() => {
+		i64 n = s.size();
+	}).join();
+	s.add();
+}
+
+void fieldsThatStay() {
+	Fixed f = Fixed();
+	Board d = Board();
+	d.start(() => {
+		i64 n = f.label().length;
+	});
+	Console.print(f.twice());
+}
+
+void anObjectInAFieldThatNothingChanges() {
+	Outer2 o = Outer2();
+	Device d = Device();
+	d.start(() => {
+		i64 n = o.size();
+	});
+	Console.print(o.size());
+}
+
+class Lock {
+	f32 phase = 0.0;
+	@dsp @send public void process() {
+		self.phase += 0.1;
+	}
+}
+
+void aMethodThatSaysBoth() {
+	Lock s = Lock();
+	VoidTask a = spawn(() => s.process());
+	s.process();
+	a.join();
+}
+
+void oneObjectForEachThread() {
+	Synth s = Synth();
+	Synth t = Synth();
+	VoidTask a = spawn(() => s.process());
+	VoidTask b = spawn(() => t.process());
+	a.join();
+	b.join();
+}
+
+class Draws {
+	Shelf s;
+	@send Function<void(i64)> body;
+	public Draws() {
+		Shelf s = Shelf();
+		self.s = s;
+		self.body = (i64 i) => {
+			i64 n = s.size();
+		};
+	}
+	public void draw() {
+		Parallel.forRange(0, 9, self.body);
+		self.s.add();
+	}
+}
+
+void aLoopsClosureKeptInAField() {
+	Draws d = Draws();
+	d.draw();
+}
+
+void go(Shelf s) {
+	Parallel.forRange(0, 9, (i64 i) => {
+		i64 n = s.size();
+	});
+	s.add();
+}
+
+void aClosureForALoopThatWaitsWithWhatWasGiven() {
+	go(Shelf());
+}
+
+class Runs {
+	@send Function<void()> body;
+	public Runs(Shelf s) {
+		self.body = () => {
+			i64 n = s.size();
+		};
+	}
+	public void go() {
+		self.body();
+	}
+}
+
+void aClosureInAFieldThatNothingElseRuns() {
+	Runs r = Runs(Shelf());
+	r.go();
+}

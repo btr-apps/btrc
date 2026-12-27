@@ -47,7 +47,8 @@ public Vector<ValueEnd> valueEndsOf(IUIDriverTarget target) {
 			if (left < 0 || top < 0 || right >= picture.width || bottom > picture.height || right <= left || bottom <= top) {
 				continue;
 			}
-			i64? last = lastDrawn(picture, left, right, top, bottom);
+			Color ground = row.background || picture.surface.colorAt(right, (top + bottom) / 2);
+			i64? last = lastDrawn(picture, left, right, top, bottom, ground);
 			if (last != null) {
 				ends.push(ValueEnd(row.title, row.frame.right - f64(last + 1) / scale));
 			}
@@ -56,17 +57,30 @@ public Vector<ValueEnd> valueEndsOf(IUIDriverTarget target) {
 	return ends;
 }
 
-/// The last column from `left` to `right` in which a pixel differs from the ground, which is at the right edge, or null.
-i64? lastDrawn(FrameBuffer picture, i64 left, i64 right, i64 top, i64 bottom) {
-	Color ground = picture.surface.colorAt(right, (top + bottom) / 2);
-	for (i64 x = right; x >= left; x -= 1) {
-		for (i64 y = top; y < bottom; y += 1) {
-			Color seen = picture.surface.colorAt(x, y);
-			i32 most = Math.max(Math.abs(i32(seen.r) - i32(ground.r)), Math.max(Math.abs(i32(seen.g) - i32(ground.g)), Math.abs(i32(seen.b) - i32(ground.b))));
-			if (most >= SEEN_DIFFERENCE) {
-				return x;
-			}
+/// The last column from `left` to `right` in which a value has drawn something, or null when there's nothing.
+///
+/// A row ends where its card does, and the round corner of the card can reach into the last columns. So the value is what comes before the
+/// first empty column from the right. If no column is empty, the value goes up to the edge.
+i64? lastDrawn(FrameBuffer picture, i64 left, i64 right, i64 top, i64 bottom, Color ground) {
+	i64 x = right;
+	while (x >= left && isDrawn(picture, x, top, bottom, ground)) {
+		x -= 1;
+	}
+	bool goesToEdge = x < right;
+	while (x >= left && !isDrawn(picture, x, top, bottom, ground)) {
+		x -= 1;
+	}
+	return x >= left ? x : goesToEdge ? right : null;
+}
+
+/// Whether a pixel of the column `x` differs from the ground.
+bool isDrawn(FrameBuffer picture, i64 x, i64 top, i64 bottom, Color ground) {
+	for (i64 y = top; y < bottom; y += 1) {
+		Color seen = picture.surface.colorAt(x, y);
+		i32 most = Math.max(Math.abs(i32(seen.r) - i32(ground.r)), Math.max(Math.abs(i32(seen.g) - i32(ground.g)), Math.abs(i32(seen.b) - i32(ground.b))));
+		if (most >= SEEN_DIFFERENCE) {
+			return true;
 		}
 	}
-	return null;
+	return false;
 }

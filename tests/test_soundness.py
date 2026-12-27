@@ -106,7 +106,7 @@ class Soundness(Programs):
         for value, declared in (("Key(1)", "Key"), ("Child()", "Base"), ("Own()", "Own"), ("Holds()", "Holds")):
             for call in ("@hashWith<IHashable>(key)", "any(key)"):
                 with self.subTest(value + call):
-                    self.assertIn("forbids 'allocates'", self.reports_code(
+                    self.assertIn("forbids 'throws'", self.reports_code(
                         "E0136", f"Console.print(hash({value}));", before=KEYS + f"""
         struct Holds {{ public Key key = Key(1); }}
         u64 any<K>(K key) {{ return @hashWith<IHashable>(key); }}
@@ -229,6 +229,32 @@ class Soundness(Programs):
         import Library.Core.Concurrency.Task;
         class Holder { public Task<i64>? item = null; @ui public void drop() { self.item = null; } }
         """)
+
+    def test_a_closure_ends_nothing_that_it_takes_weakly(self):
+        types = """
+        class Shown { public Loud? loud = Loud(); public @ui Function<void()>? again = null; }
+        class Rows { public Vector<@ui Function<void()>> all = []; @ui public void drop() { self.all.pop(); } }
+        """
+        rows = 'Shown shown = Shown();', 'Rows rows = Rows();'
+        self.prints(["dropped", "drop"], *rows,
+                    "rows.all.push(() => { Shown? one = @weak(shown); if (one != null) { one.again = null; } });",
+                    "rows.drop();",
+                    'Console.print("dropped");', "shown.loud = null;", before=LOUD + types)
+        self.assertIn("via Rows.drop", self.reports_code(
+            "E0136", *rows, "rows.all.push(() => { shown.again = null; });", "rows.drop();", before=LOUD + types))
+
+    def test_a_reference_made_from_a_weak_one_can_be_the_last(self):
+        """Only where another thread can have the object, and drop it while this code uses it."""
+        sent = """
+        class Sent { @blocking(io) public ~Sent() { Console.print("drop"); } @send public i64 hello() { return 1; } }
+        class Seen { @weak public Sent? sent = null; @weak public Loud? loud = null; }
+        """
+        for use in ("seen.sent?.hello();", "Sent? one = seen.sent; one?.hello();"):
+            with self.subTest(use):
+                self.assertIn("via f > Sent > Sent.~", self.reports_code(
+                    "E0136", before=f"{LOUD}{sent}@ui void f(Seen seen) {{ {use} }}"))
+        self.prints(["drop"], "Loud loud = Loud();", "Seen seen = Seen();", "seen.loud = loud;", "f(seen);",
+                    before=LOUD + sent + "@ui void f(Seen seen) { Loud? one = seen.loud; one?.hello(); }\n")
 
     def test_what_realtime_code_lets_go_of_ends_in_the_code_after_it(self):
         slot = LOUD + """
@@ -403,11 +429,30 @@ class Soundness(Programs):
                 workspace = self.program((f"Console.print({call});",), before, "Gallery", {})
                 ran = subprocess.run([workspace.build().executable], capture_output=True, text=True)
                 self.assertEqual((1, failed), (ran.returncode, ran.stderr.strip()))
+
+    def test_a_contract_that_moves_names_its_new_line(self):
+        workspace = self.program(("Console.print(Box<i64>(1).at(3));",), """
+        class Box<T> {
+            public i64 n;
+            @requires(n > 0 && (n < 10 ||
+                n == "a\\"b".length))
+            public Box(i64 n) { self.n = n; }
+            @ensures(result != 3)
+            public i64 at(i64 k) { return k; }
+        }
+        """, "Gallery", {})
+        self.assertIn("line 7)", self.ends(workspace.build()))
+        workspace.edit("Program.btrc", "Box<i64>(1).at(3)", "Box<i64>(0).n")
+        self.assertIn('Box.Box: n > 0 && (n < 10 || n == "a\\"b".length) (Gallery.Program, line 4)', self.ends(workspace.build()))
         workspace.edit("Program.btrc", "\n", "\n\n\n")
-        workspace.edit("Program.btrc", "half(-1)", "Box<i64>(2).at(3)")
+        workspace.edit("Program.btrc", "Box<i64>(0).n", "Box<i64>(2).at(3)")
         again = workspace.build()
         self.assertEqual(["check Gallery.Program.main"], [each for each in again.ran() if "check" in each])
-        self.assertIn("line 9)", subprocess.run([again.executable], capture_output=True, text=True).stderr)
+        self.assertIn("line 9)", self.ends(again))
+
+    def ends(self, built) -> str:
+        """What a program says when it ends with an error."""
+        return subprocess.run([built.executable], capture_output=True, text=True).stderr
 
     # Programs that crashed the compiler or gave C that doesn't compile
 

@@ -22,10 +22,14 @@ import Library.Commands.Command;
 import Library.Commands.Commands;
 import Library.UI.Services.{FallbackServices, UIServices};
 
-/// The two rows that stand first in the menu "Edit" of every app. An app that has a command of this name puts it in their place.
-const string UNDO = "undo";
-const string REDO = "redo";
 const string EDIT_MENU = "Edit";
+/// The rows below them, which `CopyPaste` adds as commands. An app that has a command of one of these names keeps its own.
+const string CUT = "edit.cut";
+const string COPY = "edit.copy";
+const string PASTE = "edit.paste";
+const string SELECT_ALL = "edit.selectAll";
+/// The section of these commands.
+const string CLIPBOARD_SECTION = "clipboard";
 
 /// A row of a menu: a command, a line between two sections, or a menu with rows of its own.
 struct MenuRow {
@@ -33,12 +37,27 @@ struct MenuRow {
 	/// The name of a menu in a menu. Empty for a line.
 	const string title;
 	const Vector<MenuRow> rows;
+	/// Which of the options of `command` a click on it chooses. Empty for a command without options.
+	const string option;
 
-	MenuRow(Command? command, string title = "", Vector<MenuRow>? rows = null) {
+	MenuRow(Command? command, string title = "", Vector<MenuRow>? rows = null, string option = "") {
 		self.command = command;
 		self.title = title;
 		self.rows = rows || Vector<MenuRow>();
+		self.option = option;
 	}
+
+	/// The row of `command`. One that sets one of several options is a menu with these.
+	static MenuRow of(Commands commands, Command command) {
+		return command.options.isEmpty ? MenuRow(command) : MenuRow(null, commands.labelOf(command.name, command.label), MenuRow.optionsOf(command));
+	}
+
+	static Vector<MenuRow> optionsOf(Command command) {
+		return command.options.map<MenuRow>((option) => MenuRow(command, option = option));
+	}
+
+	/// The name of the row for the system's menu: that of its command, with the option after it.
+	string name { get => self.option.isEmpty ? self.command.name || "" : f"{self.command.name || ""}={self.option}"; }
 }
 
 /// The rows that a menu has in one section.
@@ -51,31 +70,40 @@ struct MenuSection {
 	}
 }
 
-/// The rows of a menu with these commands in it, in their order.
-Vector<MenuRow> rowsOf(Vector<Command> commands) {
+/// The command of the menu's row called `row`, and the option that it chooses, or an empty text.
+(string, string) partsOfRow(Commands commands, string row) {
+	i64 at = commands.find(row) == null ? row.indexOf("=") : -1;
+	return at < 0 ? (row, "") : (row.slice(0, at), row.sliceFrom(at + 1));
+}
+
+/// The rows of a menu with these commands in it, in their order. A menu of only one choice has its options as rows.
+Vector<MenuRow> rowsOf(Commands commands, Vector<Command> shown) {
+	if (shown.length == 1 && !shown[0].options.isEmpty) {
+		return MenuRow.optionsOf(shown[0]);
+	}
 	Vector<MenuRow> rows = [];
 	string section = "";
-	for command in commands {
+	for command in shown {
 		if (!rows.isEmpty && command.section != section) {
 			rows.push(MenuRow(null));
 		}
 		section = command.section;
-		rows.push(MenuRow(command));
+		rows.push(MenuRow.of(commands, command));
 	}
 	return rows;
 }
 
-/// The rows of the menu `path`, from the commands whose `menu` names it or a menu in it. The menu bar has the empty path.
+/// The rows of the menu `path`, from those of `shown` whose `menu` names it or a menu in it. The menu bar has the empty path.
 ///
 /// The commands of a section stand together, and the sections in the order of their first commands. A menu in this menu is in
 /// the section of the command before it.
-Vector<MenuRow> rowsAt(string path, Vector<Command> commands) {
+Vector<MenuRow> rowsAt(Commands commands, string path, Vector<Command> shown) {
 	i64 depth = path.isEmpty ? 0 : path.split("/").length;
 	string start = path.isEmpty ? "" : path + "/";
 	Vector<MenuSection> sections = [];
 	Vector<string> menus = [];
 	i64 last = 0;
-	for command in commands {
+	for command in shown {
 		bool isHere = command.menu == path;
 		if (command.menu.isEmpty || !isHere && !command.menu.startsWith(start)) {
 			continue;
@@ -90,13 +118,13 @@ Vector<MenuRow> rowsAt(string path, Vector<Command> commands) {
 			}
 		}
 		if (isHere) {
-			sections[last].rows.push(MenuRow(command));
+			sections[last].rows.push(MenuRow.of(commands, command));
 			continue;
 		}
 		string title = command.menu.split("/")[depth];
 		if (!menus.contains(title)) {
 			menus.push(title);
-			sections[last].rows.push(MenuRow(null, title, rowsAt(start + title, commands)));
+			sections[last].rows.push(MenuRow(null, title, rowsAt(commands, start + title, shown)));
 		}
 	}
 	Vector<MenuRow> rows = [];
@@ -111,27 +139,29 @@ Vector<MenuRow> rowsAt(string path, Vector<Command> commands) {
 	return rows;
 }
 
-/// What undoes or redoes the step called `step` in the menu bar, or null when the app has a command of that name.
-Command? historyRow(Commands commands, string name, string label, string shortcut, string? step) {
-	return commands.find(name) != null ? null : Command(name, step == null ? label : f"{label} {step}", shortcut = shortcut, menu = EDIT_MENU, section = UNDO);
+/// Whether `command` is one of those that `CopyPaste` adds.
+bool isClipboardRow(Command command) {
+	return command.section == CLIPBOARD_SECTION && command.menu == EDIT_MENU;
 }
 
-/// All commands of a menu bar: those of the app, with Undo and Redo first in the menu "Edit". Without such a menu there is one after
-/// "File".
+/// All commands of a menu bar: those of the app, with Undo, Redo, Cut, Copy, Paste and Select All first in the menu "Edit". Without such a menu
+/// there is one after "File".
 Vector<Command> commandsOfBar(Commands commands) {
-	Vector<Command> all = commands.all();
+	Vector<Command> all = commands.all().filter((each) => !isClipboardRow(each));
+	Vector<Command> clipboard = commands.all().filter((each) => isClipboardRow(each));
 	i64 place = 0;
 	for (i64 i = all.length - 1; i >= 0; i -= 1) {
 		string menu = all[i].menu.split("/")[0];
 		place = menu == EDIT_MENU ? i : place == 0 && menu == "File" ? i + 1 : place;
 	}
-	Command? redo = historyRow(commands, REDO, "Redo", "Primary+Shift+Z", commands.redoLabel);
-	if (redo != null) {
-		all.insert(place, redo);
+	for (i64 i = clipboard.length - 1; i >= 0; i -= 1) {
+		all.insert(place, clipboard[i]);
 	}
-	Command? undo = historyRow(commands, UNDO, "Undo", "Primary+Z", commands.undoLabel);
-	if (undo != null) {
-		all.insert(place, undo);
+	// An app that has a command of this name puts it where it wants.
+	for step in [commands.redoCommand, commands.undoCommand] {
+		if (commands.find(step.name) == null) {
+			all.insert(place, step);
+		}
 	}
 	return all;
 }
@@ -171,7 +201,7 @@ public class Menu {
 				menu.run(name);
 			}
 		};
-		self.peer = servicesOfProgram().newMenu(title, press, (name) => (@weak(self)?.canRun(name) == true, commands.isOn(name) == true)) || HiddenMenu(title, press);
+		self.peer = servicesOfProgram().newMenu(title, press, (name) => (@weak(self)?.canRun(name) == true, @weak(self)?.isOn(name) == true)) || HiddenMenu(title, press);
 		if (refresh != null) {
 			self.peer.beforeOpening(() => {
 				@weak(self)?.update();
@@ -196,35 +226,33 @@ public class Menu {
 		}
 	}
 
-	private bool canRun(string name) {
+	private bool isOn(string row) {
+		var (name, option) = partsOfRow(self.commands, row);
+		return self.commands.isOn(name, option) == true;
+	}
+
+	private bool canRun(string row) {
+		var (name, _option) = partsOfRow(self.commands, row);
 		Command? command = self.commands.find(name);
-		@ui Function<bool()>? hasDialog = self.isInBar && command.ofApp != true ? self.commands.hasDialog : null;
-		if (hasDialog != null && hasDialog()) {
+		@ui Function<bool()>? hasDialog = self.isInBar && command.ofApp != true ? self.commands.dialogs.hasDialog : null;
+		if (hasDialog != null && hasDialog() && !self.commands.isAboutTyping(name)) {
 			return false;
-		}
-		if (command == null && self.isInBar) {
-			return name == UNDO ? self.commands.undoCount > 0 : name == REDO && self.commands.redoCount > 0;
 		}
 		return self.commands.isEnabled(name);
 	}
 
-	/// Does what a click on the row of `name` is for.
-	private void run(string name) {
-		if (!self.canRun(name)) {
+	/// Does what a click on the row called `row` is for.
+	private void run(string row) {
+		if (!self.canRun(row)) {
 			return;
 		}
-		if (self.commands.find(name) != null) {
-			self.commands.press(name);
-		} else if (name == UNDO) {
-			self.commands.undo();
-		} else {
-			self.commands.redo();
-		}
+		var (name, option) = partsOfRow(self.commands, row);
+		self.commands.press(name, option);
 	}
 
 	/// Shows `shown` in place of the commands that are in the menu. When that fails, the menu keeps those.
 	public void setCommands(Vector<Command> shown) {
-		self.setRows(rowsOf(shown));
+		self.setRows(rowsOf(self.commands, shown));
 	}
 
 	/// Gets the commands from `refresh`. When that fails, the menu shows none, since the old ones can be about something else.
@@ -252,7 +280,8 @@ public class Menu {
 		for row in rows {
 			Command? command = row.command;
 			if (command != null) {
-				entries.push(MenuEntry(command.name, command.label, self.commands.keysOf(command), isDestructive = command.destructive));
+				bool isOption = !row.option.isEmpty;
+				entries.push(MenuEntry(row.name, isOption ? row.option : self.commands.menuLabelOf(command), isOption ? "" : self.commands.keysOf(command), isDestructive = command.destructive));
 			} else if (row.title.isEmpty) {
 				entries.push(MenuEntry());
 			} else {
@@ -278,7 +307,7 @@ public class Menu {
 	}
 
 	/// Opens the menu as far as the program can see, and clicks the row of the command called `name`, here or in a menu in this
-	/// one. False if there is none, or if the command can't run now.
+	/// one. The row of an option is called `"sort=By Date"`. False if there is none, or if the command can't run now.
 	public bool triggerItem(string name) {
 		self.ensureOpen();
 		self.update();
@@ -320,9 +349,8 @@ public class MenuBar {
 	private const Commands commands;
 	/// The `listRevision` of the commands that are shown, or -1 before the first time.
 	private i64 shownRevision = -1;
-	/// The steps that Undo and Redo name.
-	private string? shownUndo = null;
-	private string? shownRedo = null;
+	/// The `titles` of the commands that are shown.
+	private string shownTitles = "";
 	public bool isClosed { get; private set; } = false;
 
 	public MenuBar(Commands commands) {
@@ -337,19 +365,17 @@ public class MenuBar {
 
 	public i64 menuCount { get => self.root.itemCount; }
 
-	/// Shows the commands that were added, and no more those that were taken away. The bar does that by itself before a menu
+	/// Shows the commands that were added and no more those that were taken away, with their titles of now. The bar does that by itself before a menu
 	/// opens. In a binding, it does it as soon as the list of commands changes, so that a new menu is there before a click.
 	public void update() {
 		i64 revision = self.commands.listRevision;
-		string? undo = self.commands.undoLabel;
-		string? redo = self.commands.redoLabel;
-		if (self.isClosed || self.shownRevision == revision && self.shownUndo == undo && self.shownRedo == redo) {
+		string titles = self.commands.titles;
+		if (self.isClosed || self.shownRevision == revision && self.shownTitles == titles) {
 			return;
 		}
-		self.root.setRows(rowsAt("", commandsOfBar(self.commands)));
+		self.root.setRows(rowsAt(self.commands, "", commandsOfBar(self.commands)));
 		self.shownRevision = revision;
-		self.shownUndo = undo;
-		self.shownRedo = redo;
+		self.shownTitles = titles;
 	}
 
 	/// Makes this the menu bar of the app: `NSApplication.mainMenu` on macOS.

@@ -1,0 +1,146 @@
+//! The marks beside tests and samples, which run them, and a program that gets each edit while it runs.
+
+import EditorTests.{Editor, Patience};
+import Library.Core.Data.{JSON, JSONNode};
+import Library.Testing.{Expect, Test};
+
+const string PROGRESS = "{\"window\": {\"workDoneProgress\": true}, \"workspace\": {\"codeLens\": {\"refreshSupport\": true}}}";
+
+/// The marks of a file, each as `Run 11: Beats.TrackTest.addsAll` with its line.
+Vector<string> marksOf(Editor editor, string name) {
+	Vector<string> made = [];
+	for each in editor.answer("textDocument/codeLens", editor.document(name)).items {
+		made.push(f"{each["command"]["title"].text} {each["range"]["start"]["line"].integer + 1}: {each["command"]["arguments"].items[0]["name"].text}");
+	}
+	return made;
+}
+
+/// Clicks on the mark at the line with this text, and returns what came of it.
+JSONNode click(Editor editor, string name, string text) {
+	i64 line = editor.package.lineOf(name, text) - 1;
+	for each in editor.answer("textDocument/codeLens", editor.document(name)).items {
+		if (each["range"]["start"]["line"].integer == line) {
+			return editor.answer("workspace/executeCommand", {"command": each["command"]["command"].value, "arguments": each["command"]["arguments"].value});
+		}
+	}
+	throw StateError(f"no mark at {text}");
+}
+
+/// What the editor's status line has shown.
+Vector<string> statusOf(Editor editor) {
+	return editor.saidOf("$/progress").map((each) => each["params"]["value"]["message"].textOr(""));
+}
+
+void failsAt(JSONNode ended, i64 line, string says) {
+	Expect.isFalse(ended["passed"].boolean, says);
+	Expect.equal(ended["line"].integer, line, says);
+	Expect.contains(ended["output"].text, says);
+}
+
+/// The lines, from 1, at which a file shows errors.
+Vector<i64> linesOf(JSONNode errors) {
+	Vector<i64> lines = [];
+	for each in errors.items {
+		lines.push(each["range"]["start"]["line"].integer + 1);
+	}
+	lines.sort();
+	return lines;
+}
+
+@test(timeoutMs = 7200000) void aMarkRunsItsTest() {
+	Test.needs(TestNeed.Compiler);
+	inEditor("Beats", (editor) => {
+		editor.open("TrackTest");
+		Vector<string> names = ["addsAll", "isWrong", "leavesARing", "printsMore", "isElsewhere", "hangs"];
+		Vector<string> wanted = names.map((name) => f"{editor.package.lineOf("TrackTest", f"void {name}(")}: TrackTest.TrackTest.{name}");
+		Expect.equalItems(marksOf(editor, "TrackTest"), wanted.map((each) => f"Run {each}"));
+
+		JSONNode good = click(editor, "TrackTest", "void addsAll(");
+		Expect.isTrue(good["passed"].boolean, good["output"].textOr(""));
+		Expect.equal(good["line"].integer, 0);
+		Expect.equal(editor.saidOf("$/progress")[0]["params"]["value"]["title"].text, "TrackTest.TrackTest.addsAll");
+		Expect.equalItems(statusOf(editor), ["builds Drum kit", "runs", "passed"]);
+		Expect.equal(marksOf(editor, "TrackTest")[0], f"✓ Run again {wanted[0]}");
+
+		// It passes, and what is wrong is only in the program's errors.
+		failsAt(click(editor, "TrackTest", "void leavesARing("), editor.package.lineOf("TrackTest", "Node node = Node()"), "btrc: these objects are never freed");
+		failsAt(click(editor, "TrackTest", "void printsMore("), 0, "it prints 2 lines, not 1: \"and more\" is too much");
+		failsAt(click(editor, "TrackTest", "void hangs("), 0, "it didn't end in 100ms");
+		JSONNode elsewhere = click(editor, "TrackTest", "void isElsewhere(");
+		Expect.isFalse(elsewhere["passed"].boolean);
+		Expect.equal(elsewhere["needs"].text, "Browser");
+		Expect.equal(statusOf(editor).last() || "", "didn't run: it needs Browser");
+		i64 wrong = editor.package.lineOf("TrackTest", "Expect.equal(Track().sum(0), 7)");
+		failsAt(click(editor, "TrackTest", "void isWrong("), wrong, "expected 7, got 6");
+		Expect.equalItems(marksOf(editor, "TrackTest").map((each) => each.split(" ")[0]), ["✓", "✗", "✗", "✗", "Run", "✗"]);
+		Expect.isFalse(editor.saidOf("workspace/codeLens/refresh").isEmpty);
+
+		// What failed shows at its line, moves with that, and goes when it changes.
+		Vector<string> texts = ["Expect.equal(Track().sum(0), 7);", "Node node = Node();", "@test void printsMore(", "@test(timeoutMs = 100)"];
+		Vector<i64> lines = texts.map((text) => editor.package.lineOf("TrackTest", text));
+		JSONNode errors = editor.showsErrors("TrackTest", 4);
+		Expect.equalItems(linesOf(errors), lines);
+		string messages = JSON.stringify(errors.value);
+		Expect.contains(messages, "expected 7, got 6");
+		Expect.contains(messages, "never freed");
+		editor.change("TrackTest", "import Beats.Track;", "\nimport Beats.Track;");
+		editor.shown("TrackTest", "the same errors a line further down", (errors) => f"{linesOf(errors)}" == f"{lines.map((line) => line + 1)}");
+		for text in texts {
+			editor.change("TrackTest", text, f" {text}");
+		}
+		editor.showsNoErrors("TrackTest");
+		Expect.equalItems(marksOf(editor, "TrackTest").map((each) => each.split(" ")[0]), ["Run", "Run", "Run", "Run", "Run", "Run"]);
+	}, PROGRESS);
+}
+
+@test(timeoutMs = 7200000) void aMarkRunsItsSample() {
+	Test.needs(TestNeed.Compiler);
+	inEditor("Beats", (editor) => {
+		editor.open("Beat");
+		Vector<JSONNode> marks = [];
+		for each in editor.answer("textDocument/codeLens", editor.document("Beat")).items {
+			marks.push(each["command"]);
+		}
+		Expect.equal(marks.length, 2);
+		Vector<JSONNode> ended = marks.map((mark) => editor.answer("workspace/executeCommand", {"command": mark["command"].value, "arguments": mark["arguments"].value}));
+		Expect.isTrue(ended[0]["passed"].boolean, ended[0]["output"].textOr(""));
+		Expect.equal(ended[0]["output"].text, "");
+		Expect.isFalse(ended[1]["passed"].boolean);
+		Expect.contains(ended[1]["output"].text, "but it printed\n2");
+	}, PROGRESS);
+}
+
+/// Waits until the server and the program have said all of this, in any order.
+void happens(Editor editor, Vector<string> wanted) {
+	string said = "";
+	while (!wanted.filter((each) => !said.contains(each)).isEmpty) {
+		JSONNode message = editor.next(f"{wanted} instead of {said}");
+		string method = message["method"].exists ? message["method"].text : "";
+		if (method == "$/progress") {
+			said += f"{message["params"]["value"]["message"].textOr("")}\n";
+		} else if (method == "window/logMessage") {
+			said += f"{message["params"]["message"].text}\n";
+		}
+	}
+}
+
+@test(timeoutMs = 7200000) void aProgramThatRunsGetsEachEdit() {
+	Test.needs(TestNeed.Compiler);
+	inEditor("Beats", (editor) => {
+		editor.open("Beat");
+		editor.send("workspace/executeCommand", {"command": JSONValue.Text("btrc.live"), "arguments": JSONValue.Array([JSONValue.Text(editor.uri("Main"))])});
+		happens(editor, ["builds", "runs", "beat 2"]);
+		string count = "public i64 count() {\n\treturn ";
+		for edit in [
+			(f"{count}2", f"{count}3", ["Reloaded count", "beat 3"]), (f"{count}3", f"{count}true", ["Not reloaded: an error"]),
+			(f"{count}true", f"{count}4", ["Reloaded count", "beat 4"]), ("count() {", "count(i64 more = 1) {", ["Restarted: count has changed", "runs", "beat 4"]),
+		] {
+			var (old, new, said) = edit;
+			editor.package.edit("Beat", old, new);
+			editor.tell("textDocument/didSave", editor.document("Beat"));
+			happens(editor, said);
+		}
+		editor.send("workspace/executeCommand", {"command": JSONValue.Text("btrc.stopLive")});
+		happens(editor, ["stopped"]);
+	}, PROGRESS);
+}

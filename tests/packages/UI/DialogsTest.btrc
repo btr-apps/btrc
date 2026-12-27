@@ -1,4 +1,4 @@
-//! Moved from test_ui_dialogs.Dialogs.
+//! What a dialog or a popover does with the keyboard and the focus while it is open, and what it gives back when it closes.
 
 import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
@@ -56,6 +56,7 @@ void tell(UISession session, string what, Handle<View> dialog, i64 bars) {
 	Console.print(f"{what}: dims {place(session, layer)}, {i64(at.x)} from the edge, {i64(at.width)} wide, in the middle {isInTheMiddle}, off the bars {at.y >= f64(bars)}");
 }
 
+/// The layer behind it goes under the tool bar and over the safe area. The dialog is as wide as it wants, if there is room for it.
 @test void aDialogDimsTheWholeWindowAndKeepsOffItsEdges() {
 	Test.prints([
 		"800, the app's dialog: dims 0 0 800 700, 100 from the edge, 600 wide, in the middle true, off the bars true",
@@ -90,6 +91,7 @@ void tell(UISession session, string what, Handle<View> dialog, i64 bars) {
 	}
 }
 
+/// They stand beside each other while both titles have room, and else above each other, with the one that runs the command on top.
 @test void theAnswersOfAQuestionAreNeverCutOff() {
 	Test.prints([
 		"Clear All Songs, 800: beside Cancel, 174 and 174 wide, whole true",

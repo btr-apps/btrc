@@ -1,0 +1,45 @@
+//! AreaParts: a field of several lines, which is as high as its text between two limits.
+
+import Library.Core.Collections.Handle;
+import Library.UI.ControlCatalog;
+import Library.UI.Tree.{ControlHost, NodeStorage, ViewTree};
+import Library.UI.View.View;
+
+/// So many bytes of a text for each line that its field can show at most say how high the field is. A line of a wide window has fewer.
+const i64 AREA_BYTES_PER_LINE = 512;
+
+/// How wide a field of several lines is when nothing says it: as a short line of a letter.
+const f64 AREA_WIDTH = 280.0;
+
+/// Lets the field `node` show `least` lines at least, and scroll when its text has more than `most`.
+void setAreaLines(ViewTree tree, Handle<View> node, i64 least, i64 most) {
+	tree.setRange(node, f64(least), f64(most));
+}
+
+/// Refuses a field of several lines where the backend has none yet. A backend that has built what the contract says of `TextArea` adds its
+/// system here.
+void requireAreas(ControlHost host) {
+	UIBackendKind system = host.backend.backendKind;
+	if (system != UIBackendKind.AppKit && system != UIBackendKind.Win32 && system != UIBackendKind.WinUI3 && system != UIBackendKind.Qt6 && system != UIBackendKind.Drawn) {
+		throw InvalidArgumentError(f"{uiBackendLabel(system)} has no field of several lines yet");
+	}
+}
+
+/// How many lines the field in slot `s` shows of a text with `lines` lines.
+@inline @ui i64 areaLinesOf(NodeStorage st, i64 s, i64 lines) {
+	return Math.clamp(lines, i64(st.minVals[s]), i64(st.maxVals[s]));
+}
+
+/// The part of the text in slot `s` that its height depends on. So a key in a long text costs what one in a short text does.
+@ui string measuredText(NodeStorage st, i64 s) {
+	string text = NodeStorage.shownText(st, s);
+	i64 end = i64(st.maxVals[s]) * AREA_BYTES_PER_LINE;
+	if (st.kinds[s] != ControlKind.TextArea || text.length <= end) {
+		return text;
+	}
+	// Not in the middle of a character.
+	while (end > 0 && (text.byteAt(end) & 0xC0) == 0x80) {
+		end -= 1;
+	}
+	return text.slice(0, end);
+}

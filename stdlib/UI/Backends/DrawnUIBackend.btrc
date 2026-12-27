@@ -3,7 +3,7 @@
 
 import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
-import Library.Core.Text.UTF8;
+import Library.Core.Text.{SecretText, UTF8};
 import Library.Geometry.{Point, Rect};
 import Library.Image.{Color, Image};
 import Library.UI.Backends.SoftwarePainter;
@@ -16,17 +16,21 @@ import Library.UI.MaterialCatalog;
 import Library.UI.Motion.Motions;
 import Library.UI.FrameBuffer;
 import Library.UI.Theme;
+import Library.UI.Services.Links;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
+import Library.UI.Tree.FieldParts;
 import Library.UI.Tree.NodeStorage;
 import Library.UI.Tree.HitTest;
 import Library.UI.Tree.Session;
-import Library.UI.Tree.TextParts;
+import Library.UI.Tree.{AreaParts, TextParts, ValueText};
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.{Canvas, View};
 
 /// How round the group behind a section of a form is, and how far the line between two rows is from its edges.
 const f64 SECTION_RADIUS = 10.0;
+/// What a password field shows for a password, however long that is.
+const string HIDDEN_DOTS = "********";
 const f64 ROW_LINE_INSET = 10.0;
 
 /// Draws every control itself, on the CPU and only when somebody asks for a picture. The same tree gives the same pixels on every
@@ -216,6 +220,8 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 			Color fill = customBg || matBase;
 			Color matBdr = mat != MaterialKind.None ? materialBorder(self.themeMode, mat) : borderColor;
 			painter.box(Rect(x, y, w, h), rad, fill, matBdr, Math.max(1.0, borderW), op);
+		} else if (kind == ControlKind.Button && !addressOf(tree, handle).isEmpty) {
+			painter.text(tree.titleOf(handle), x + inset, y + Math.max(2.0, (h - f64(BITMAP_FONT_HEIGHT)) * 0.5), w - 2.0 * inset, customFg || acc, op);
 		} else if (kind == ControlKind.Button) {
 			Color btnBg = customBg || (tree.isDestructive(handle) ? self.colorOf(Ink.Danger) : acc);
 			Color btnInk = customFg || accInk;
@@ -240,6 +246,16 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 			f64 span = hi - lo;
 			f64 delta = tree.valueOf(handle) - lo;
 			f64 norm = (Math.isFinite(span) && span > 0.0 && Math.isFinite(delta)) ? Math.clamp(delta / span, 0.0, 1.0) : 0.0;
+			if (isKnob(tree, handle)) {
+				f64 radius = Math.max(0.0, Math.min(w, h) * 0.5 - 1.0);
+				Point center = Point(x + w * 0.5, y + h * 0.5);
+				painter.box(Rect(center.x - radius, center.y - radius, 2.0 * radius, 2.0 * radius), radius, elev, borderColor, 1.0, op);
+				// The mark goes from the lower left over the top to the lower right.
+				f64 turn = (0.75 + 1.5 * norm) * Math.pi();
+				Point rim = Point(center.x + Math.cos(turn) * radius * 0.85, center.y + Math.sin(turn) * radius * 0.85);
+				painter.line(Point(center.x + Math.cos(turn) * radius * 0.35, center.y + Math.sin(turn) * radius * 0.35), rim, 2.0, acc, op);
+				return;
+			}
 			f64 trackY = y + h * 0.5 - 3.0;
 			painter.box(Rect(x + 4.0, trackY, Math.max(0.0, w - 8.0), 6.0), 3.0, elev, borderColor, 1.0, op);
 			painter.box(Rect(x + 4.0, trackY, Math.max(0.0, (w - 8.0) * norm), 6.0), 3.0, acc, acc, 0.0, op);
@@ -248,7 +264,9 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 		} else if (kind == ControlKind.ProgressIndicator) {
 			f64 frac = Math.clamp(tree.progressOf(handle), 0.0, 1.0);
 			painter.box(Rect(x, y, w, h), h * 0.5, elev, borderColor, 1.0, op);
-			painter.box(Rect(x, y, w * frac, h), h * 0.5, acc, acc, 0.0, op);
+			// A piece in the middle says that something goes on. A theme moves it.
+			bool isGoingOn = isEndless(tree, handle);
+			painter.box(Rect(isGoingOn ? x + w * 0.35 : x, y, w * (isGoingOn ? 0.3 : frac), h), h * 0.5, acc, acc, 0.0, op);
 		} else if (kind == ControlKind.LevelIndicator) {
 			f64 lo = tree.minValueOf(handle);
 			f64 hi = tree.maxValueOf(handle);
@@ -260,10 +278,20 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 			}
 			painter.box(Rect(x, y, w, h), h * 0.5, elev, borderColor, 1.0, op);
 			painter.box(Rect(x, y, w * frac, h), h * 0.5, acc, acc, 0.0, op);
-		} else if (kind == ControlKind.TextField || kind == ControlKind.SearchField || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl) {
+		} else if (kind == ControlKind.TextArea) {
+			painter.box(Rect(x, y, w, h), rad, customBg || elev, borderColor, Math.max(1.0, borderW), op);
+			string text = measuredText(tree.storage, tree.requireSlot(handle));
+			// It has no scroll bar: it shows the lines from the first one on that have room.
+			Insets around = self.viewLook.areaInsets;
+			Rect inside = Rect(x + around.left, y + around.top, Math.max(0.0, w - around.horizontal), Math.max(0.0, h - around.vertical));
+			i64 most = i64(tree.maxValueOf(handle));
+			painter.paragraph(text.isEmpty ? tree.placeholderOf(handle) : text, tree.fontOf(handle).size, most, inside, text.isEmpty ? self.colorOf(Ink.TextSecondary) : fgColor, op, textAlignOf(tree, handle) || TextAlign.Start, true);
+		} else if (controlIsTyped(kind) || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl) {
 			Color fieldBg = customBg || elev;
 			painter.box(Rect(x, y, w, h), rad, fieldBg, borderColor, Math.max(1.0, borderW), op);
-			string valTxt = tree.textOf(handle);
+			// It draws no more of a password than that there is one.
+			SecretText? secret = secretOf(tree, handle);
+			string valTxt = secret == null ? tree.textOf(handle) : secret.isEmpty ? "" : HIDDEN_DOTS;
 			string shown = valTxt.isEmpty ? (tree.titleOf(handle).isEmpty ? tree.placeholderOf(handle) : tree.titleOf(handle)) : valTxt;
 			if (shown.isEmpty) {
 				shown = tree.chosenOptionOf(handle);

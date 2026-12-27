@@ -1,4 +1,4 @@
-//! Moved from test_inheritance.Inheritance.
+//! Classes that extend others, methods that replace the parent's, abstract classes and interfaces.
 
 import Library.Testing.Test;
 

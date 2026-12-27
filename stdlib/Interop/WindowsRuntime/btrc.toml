@@ -41,7 +41,8 @@ symbols = ["CoTaskMemAlloc"]
 # An array that a function gives, whose caller ends it.
 TaskMemory = { types = ["LPVOID", "WinRT_Memory *"], release = "CoTaskMemFree", memory = "readOnly" }
 
-# The same functions for a text that C keeps, which the program has as its address only.
+# The same functions with a text as a number, for one that C keeps, and for one that goes to C and ends right after that, so it needs no
+# object here.
 [[native.libraries]]
 os = ["windows"]
 modules = ["Library.Interop.WindowsRuntime.RawLentText"]
@@ -50,16 +51,13 @@ system = "api-ms-win-core-winrt-string-l1-1-0"
 [[native.bindings]]
 module = "Library.Interop.WindowsRuntime.RawLentText"
 os = ["windows"]
-sdk-header = ["windows.h", "winstring.h"]
-symbols = ["WindowsGetStringLen", "WindowsGetStringRawBuffer", "WindowsDeleteString"]
-
-[native.bindings.resources]
-LentText = { types = ["HSTRING"], ownership = "borrowed" }
+declarations = ["lenttexts.toml"]
+symbols = ["WindowsCreateString", "WindowsGetStringLen", "WindowsGetStringRawBuffer", "WindowsDeleteString"]
 
 [native.bindings.overrides]
-WindowsGetStringLen.parameters.string = "as:u64"
-WindowsDeleteString = { status = "none", parameters = { string = "as:u64" } }
-WindowsGetStringRawBuffer = { result = "view:ForeignReadView", parameters = { string = "as:u64", length = "null" } }
+WindowsCreateString.parameters.source = "wide_text"
+WindowsDeleteString.status = "none"
+WindowsGetStringRawBuffer = { result = "view:ForeignReadView", parameters = { length = "null" } }
 
 [[native.libraries]]
 os = ["windows"]

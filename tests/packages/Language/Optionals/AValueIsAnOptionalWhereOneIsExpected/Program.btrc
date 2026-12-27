@@ -1,0 +1,18 @@
+//! A `T?` is a T or no value.
+
+import LanguageTests.Optionals.AValueIsAnOptionalWhereOneIsExpected.Picks;
+import Library.Testing.Test;
+
+/// An i32 is an i64? as well: it widens first. Each module that names the type declares its struct.
+@test void aValueIsAnOptionalWhereOneIsExpected() {
+	Test.prints(["true", "true", "false", "true", "false", "true"]);
+	i32 small = 3;
+	i64? wide = small;
+	Console.print(wide != null);
+	Console.print(pick(true) != null);
+	Console.print(pick(false) != null);
+	Console.print(has(small));
+	Console.print(has(null));
+	Holder holder = Holder();
+	Console.print(holder.count != null);
+}

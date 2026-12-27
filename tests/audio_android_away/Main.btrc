@@ -13,7 +13,8 @@ import Library.Core.Time.Clock;
 import Library.Interop.Android.{AndroidApp, RawAndroidApp};
 import Library.System.File;
 
-const Vector<string> SONGS = ["So What", "Blue in Green"];
+const string FIRST_SONG = "So What";
+const string SECOND_SONG = "Blue in Green";
 const i64 LONGEST_WAIT = 60000000000;
 
 void say(string line) {
@@ -59,7 +60,7 @@ class MusicApp implements IKeptByProgram {
 
 	void begin() {
 		Command next = self.commands.action("song.next", "Next Song", () => { self.go(1); }, isEnabled = () => self.number.value == 0);
-		self.shown = NowPlaying(self.commands, () => Track(self.player.value, SONGS[self.number.value], artist = "Miles Davis", album = "Kind of Blue"), next = next);
+		self.shown = NowPlaying(self.commands, () => Track(self.player.value, self.number.value == 0 ? FIRST_SONG : SECOND_SONG, artist = "Miles Davis", album = "Kind of Blue"), next = next);
 		self.plan();
 		self.clock = Tick(() => {
 			self.tick();
@@ -125,7 +126,7 @@ class MusicApp implements IKeptByProgram {
 			say("KEY next");
 		});
 		self.wait("the next song", () => self.number.value == 1 && self.place > 0.2, () => {
-			say(f"{SONGS[1]}: {self.player.value.isPlaying} '{self.shown?.failure || ""}'");
+			say(f"{SECOND_SONG}: {self.player.value.isPlaying} '{self.shown?.failure || ""}'");
 			self.look();
 		});
 		self.wait("a third look", () => self.hasLooked, () => {

@@ -1,0 +1,69 @@
+//! Kinds: each kind of function that a patch replaces. All of them give the same number, `step` counts in what the program has once,
+//! and `isChild` asks for the type of an object that was made before the patch.
+
+public interface ISized {
+	i64 size();
+}
+
+public struct Pair {
+	public i64 one = 1;
+	public i64 number() {
+		return 1001;
+	}
+	@mut public i64 grown() {
+		self.one = 1001;
+		return self.one;
+	}
+}
+
+public class Base implements ISized {
+	public static i64 count = 0;
+	public static Vector<i64> seen = [];
+	public i64 size() {
+		return 1001;
+	}
+	public i64 replaced() {
+		return 0;
+	}
+	private i64 hidden() {
+		return 1001;
+	}
+	public i64 shown() {
+		return self.hidden();
+	}
+	public i64 height {
+		get {
+			return 1001;
+		}
+	}
+	public static i64 fixed() {
+		return 1001;
+	}
+}
+
+public class Child extends Base {
+	public override i64 replaced() {
+		return 1001;
+	}
+}
+
+public class Box<T> {
+	public i64 number() {
+		return 1001;
+	}
+}
+
+public i64 step() {
+	Base.count += 1;
+	Base.seen.push(1001);
+	return Base.count * 10 + Base.seen.length;
+}
+
+public bool isChild(Base base) {
+	i64 now = 1001;
+	return now > 0 && (base as Child?) != null;
+}
+
+public i64 version() {
+	return 1001;
+}

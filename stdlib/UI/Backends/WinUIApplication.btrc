@@ -146,7 +146,8 @@ public class WinUIApplication implements IUIApplication {
 				shared?.append(own);
 				PersonAccent? person = self.person;
 				self.accent = person == null ? null : WinUIAccent(own, person);
-				self.views = WinUIViews();
+				Win32Program? program = self.program;
+				self.views = program == null ? null : WinUIViews(program.fonts);
 				self.menus = WinUIMenus();
 				self.post(WM_APP_READY);
 			} catch (IError error) {
@@ -202,6 +203,9 @@ public class WinUIApplication implements IUIApplication {
 					return 0;
 				case WM_APP_LEFT:
 					self.closeLeft();
+					return 0;
+				case WM_APP_ANSWERED:
+					self.answerQuestion(first, second);
 					return 0;
 				case WM_APP_ASK:
 					self.given.takeWork();
@@ -268,6 +272,15 @@ public class WinUIApplication implements IUIApplication {
 		for place in self.places {
 			if (place.number == number) {
 				place.backend.showFrame();
+				return;
+			}
+		}
+	}
+
+	private void answerQuestion(u64 number, i64 place) {
+		for item in self.places {
+			if (item.number == number) {
+				item.backend.takeQuestionAnswer(place);
 				return;
 			}
 		}

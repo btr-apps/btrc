@@ -1,0 +1,79 @@
+//! A progress bar whose end nobody knows, and a slider that is a round knob.
+
+import Library.Commands.{Commands, Parameter};
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.State;
+import Library.Geometry.{Point, Rect};
+import Library.Testing.Test;
+import Library.UI.Backends.DrawnUIBackend;
+import Library.UI.ControlCatalog;
+import Library.UI.Input.Pointer;
+import Library.UI.Inspection;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.{Session, ValueText, ViewTree};
+import Library.UI.View.{UI, View};
+
+/// Notes how often the bar was shown anew.
+class Shown extends DrawnUIBackend {
+	Handle<View> bar = Handle();
+	i64 times = 0;
+
+	Shown() {
+		super(300, 200, ThemeMode.Dark, 1.0);
+	}
+
+	public override void updateProps(ViewTree tree, Handle<View> handle, u64 dirtyMask) {
+		super.updateProps(tree, handle, dirtyMask);
+		if (handle == self.bar && (dirtyMask & PROP_BIT_PROGRESS) != 0) {
+			self.times += 1;
+		}
+	}
+}
+
+@test void aProgressBarWithoutAnEndGetsAShareLater() {
+	Test.prints(["endless true, 0", "still 0 more", "endless false, 0.25", "shown 1 more", "endless true, 0"]);
+	Shown backend = Shown();
+	UISession session = UISession.withBackend(backend, 300.0, 200.0, 60.0);
+	try {
+		State<f64?> share = State<f64?>(null);
+		View bar = UI.progress(share.value);
+		UI.window("Load", 300, 200).body(UI.column([bar])).mount(session.host);
+		session.sync();
+		backend.bar = bar.handle;
+		backend.times = 0;
+		Console.print(f"endless {isEndless(session.tree, bar.handle)}, {session.tree.progressOf(bar.handle)}");
+		session.sync();
+		Console.print(f"still {backend.times} more");
+		share.value = 0.25;
+		session.sync();
+		Console.print(f"endless {session.inspectNode(bar.handle).isEndless == true}, {session.tree.progressOf(bar.handle)}");
+		Console.print(f"shown {backend.times} more");
+		share.value = null;
+		session.sync();
+		Console.print(f"endless {isEndless(session.tree, bar.handle)}, {session.tree.progressOf(bar.handle)}");
+	} finally {
+		session.close();
+	}
+}
+
+@test void aKnobIsSmallAndGoesUpWithThePointer() {
+	Test.prints(["32 32, round true", "0.75, steps 1", "0.5"]);
+	UISession session = UISession.headless(300, 200, 120.0);
+	try {
+		Parameter pan = session.commands.number("pan", "Pan", 0.5);
+		View knob = UI.slider(pan, style = SliderStyle.Round);
+		UI.window("Track", 300, 200).body(UI.row([knob])).mount(session.host);
+		session.sync();
+		Rect place = session.host.layout.frame.rectOf(session.tree, knob.handle) || Rect();
+		Console.print(f"{place.width} {place.height}, round {isKnob(session.tree, knob.handle)}");
+		// A knob is too small to drag from one end to the other, so its whole way is 200 points.
+		session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(place.center, 1000000)));
+		session.dispatchEvent(UISyntheticEvent.PointerMove(Pointer(Point(place.centerX, place.centerY - 50.0), 2000000)));
+		session.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(Point(place.centerX, place.centerY - 50.0), 3000000)));
+		Console.print(f"{pan.value}, steps {session.commands.undoCount}");
+		session.commands.undo();
+		Console.print(f"{pan.value}");
+	} finally {
+		session.close();
+	}
+}

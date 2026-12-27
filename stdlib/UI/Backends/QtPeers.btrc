@@ -173,6 +173,29 @@ class QtPeer {
 		self.view.update();
 	}
 
+	/// A view that goes is seen until it has faded, and gets nothing from a person any more.
+	void leave(bool isLeaving) {
+		if (isLeaving != self.isLeaving) {
+			self.isLeaving = isLeaving;
+			self.view.setAttribute(QtWidgetAttribute.WA_TransparentForMouseEvents, isLeaving);
+		}
+	}
+
+	/// Shows it as opaque as `opacity` says, where 1 is wholly.
+	void fade(Qt qt, f64 opacity) {
+		QGraphicsOpacityEffect? effect = self.effect;
+		if (effect == null) {
+			if (opacity >= 1.0) {
+				return;
+			}
+			effect = makeQGraphicsOpacityEffect(qt);
+			self.view.setGraphicsEffect(effect);
+			self.effect = effect;
+		}
+		effect.setOpacity(opacity);
+		effect.setEnabled(opacity < 1.0);
+	}
+
 	/// Whether it has a picture or shapes of its own.
 	bool isPicture { get => self.kind == ControlKind.Image || self.kind == ControlKind.Canvas; }
 }

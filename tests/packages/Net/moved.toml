@@ -148,5 +148,7 @@
 "test_stdlib_tls_trace.TestTrace.test_every_secret_and_record_is_the_one_in_the_rfc" = { digest = "s53ed2004b0d21fd", tests = ["Net everySecretAndRecordIsTheOneInTheRfc", "Net recordsOfEveryLengthComeBackAndAllocateNothing"] }
 "test_stdlib_net_xplat.TestStdlibNetCrossPlatform.test_pod_structs_ihashable_and_truststore_platform_list_sep" = { digest = "s7270d7580c0bfa2", tests = ["Net equalAddressesAreOneKey", "Net anIPv6AddressHasEightParts", "Net aSocketAddressIsItsAddressAndItsPort", "Net aCopyOfAValueChangesByItself", "Net aDatagramHasItsTextAndItsSender", "Crypto variablesNameOtherCertificatesThanTheSystems"] }
 "test_crypto_pqc.TestPostQuantumCrypto.test_tls13_hybrid_x25519mlkem768_after_a_second_hello" = { digest = "s61fecd86b26a68b", tests = ["Net bothSidesAgreeOnTheHybridGroupAfterARetry"] }
+"test_stdlib_net_xplat.TestStdlibNetCrossPlatform.test_linux_builds_against_glibc_headers" = { digest = "s950cb0f1d751d20", tests = ["Net aClientReadsFromAServerOfThisComputer", "Net liveTcpUdpLoopbackAndDns", "Net theSystemHasRootsOrJudgesAChainItself"] }
+"test_stdlib_net_xplat.TestStdlibNetCrossPlatform.test_windows_builds_against_mingw_w64_headers" = { digest = "s3f6da0f90a3aece", tests = ["Net aClientReadsFromAServerOfThisComputer", "Net liveTcpUdpLoopbackAndDns", "Net theSystemHasRootsOrJudgesAChainItself"] }
 
 [left]

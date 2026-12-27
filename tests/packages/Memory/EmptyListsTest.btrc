@@ -1,0 +1,13 @@
+//! What an empty list gives costs no memory.
+
+import Library.Core.Memory.Runtime;
+import Library.Testing.Expect;
+
+@test void theRangeOfAnEmptyListTakesNoMemory() {
+	Vector<i64> list = [];
+	i64 before = Runtime.allocationCount();
+	MemoryRange<i64> one = list.memoryRange();
+	MemoryRange<i64> two = list.memoryRange();
+	Expect.equal(Runtime.allocationCount() - before, 0);
+	Expect.equal(one.length + two.length, 0);
+}

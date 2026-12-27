@@ -1,0 +1,34 @@
+//! TextPurpose: what a person types into a field.
+
+/// What a field is for. The system shows the keyboard that fits, offers what it can fill in, and leaves a text alone that isn't language.
+///
+/// ```btrc
+/// import Library.UI.Input.TextPurpose;
+/// import Library.UI.View.UI;
+///
+/// UI.textField(address, "Email", TextPurpose.Email)
+/// ```
+public enum TextPurpose : u8 {
+	/// Any text. The system corrects it as it does everywhere.
+	Plain = 0,
+	/// The name of a person.
+	Name = 1,
+	/// With which name somebody signs in.
+	Username = 2,
+	Email = 3,
+	Phone = 4,
+	/// The address of a page or a server.
+	URL = 5,
+	/// A number, with a sign and a decimal point.
+	Number = 6,
+	/// Digits alone, such as a room or the number of a card.
+	Digits = 7,
+	/// A code that came in a message, for one sign-in. A phone offers it.
+	OneTimeCode = 8,
+	/// The name of a file, a command, a serial number: nothing is corrected, and nothing gets a capital letter.
+	Verbatim = 9,
+	/// The password of an account that exists. Only a field of `UI.passwordField` has it, and the next one.
+	Password = 10,
+	/// A password that somebody thinks up now. The system can suggest one and keep it.
+	NewPassword = 11,
+}

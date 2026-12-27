@@ -262,8 +262,8 @@ string asked(UIDriver driver, string tool, Map<string, JSONValue> arguments, str
 
 @test void aDriverReadsTheQuestionAndAnswersIt() {
 	Test.prints([
-		"{\"answers\": [{\"label\": \"Cancel\", \"role\": \"cancel\"}, {\"label\": \"Clear\", \"role\": \"destroys\"}], \"text\": \"All tracks go.\", \"title\": \"Clear?\"}",
-		"names the answers: true", "true", "nothing, dialogs 0, focus name, cleared 1, restarted 0", "null", "asks nothing: true",
+		"[{\"answers\": [{\"label\": \"Cancel\", \"role\": \"cancel\"}, {\"label\": \"Clear\", \"role\": \"destroys\"}], \"text\": \"All tracks go.\", \"title\": \"Clear?\", \"tool\": \"answer\"}]",
+		"names the answers: true", "true", "nothing, dialogs 0, focus name, cleared 1, restarted 0", "[]", "asks nothing: true",
 	]);
 	Asked app = Asked();
 	TestDir folder = TestDir.create();
@@ -271,11 +271,11 @@ string asked(UIDriver driver, string tool, Map<string, JSONValue> arguments, str
 		UIDriver driver = UIDriver.bind(folder.path("d.sock"), app.session);
 		try {
 			app.session.commands.press("song.clear");
-			Console.print(asked(driver, "inspect", {}, "question"));
+			Console.print(asked(driver, "inspect", {}, "questions"));
 			Console.print(f"names the answers: {asked(driver, "answer", {"label": JSONValue.Text("Yes")}).contains("'Cancel', 'Clear'")}");
 			Console.print(asked(driver, "answer", {"label": JSONValue.Text("Clear")}, "dispatched"));
 			Console.print(app.state());
-			Console.print(asked(driver, "inspect", {}, "question"));
+			Console.print(asked(driver, "inspect", {}, "questions"));
 			Console.print(f"asks nothing: {asked(driver, "answer", {"label": JSONValue.Text("Clear")}).contains("asks nothing")}");
 		} finally {
 			driver.close();

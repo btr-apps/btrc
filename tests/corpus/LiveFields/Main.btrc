@@ -1,0 +1,10 @@
+//! Main: opens the window, and says how long its list is when an edit has closed it.
+
+import LiveFields.Fields;
+
+void main() {
+	Window window = Window(4);
+	Console.print(window.width);
+	while (open(window)) {}
+	Console.print(window.list.length + 1);
+}

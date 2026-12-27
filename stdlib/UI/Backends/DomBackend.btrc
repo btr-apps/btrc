@@ -218,8 +218,7 @@ class DomBackend implements IUIBackend, IUIQuestions {
 		bool isPhone = self.look.isTouch && size.width < WIDE_PAGE && tree.isValid(root);
 		DomTitle title = self.window.title;
 		title.show(isPhone ? tree.titleOf(root) : "", isPhone ? titleBarOf(tree, root) : TitleBar.None, self.look, covered.top);
-		Insets room = Insets(covered.left, covered.top + title.height, covered.right, covered.bottom);
-		session.followWindow(size, self.frames.rate > 0.0 ? self.frames.rate : null, self.window.scale, room);
+		session.followWindow(size, self.frames.rate > 0.0 ? self.frames.rate : null, self.window.scale, covered, title.height);
 	}
 
 	/// The node whose element `inner` is or is in, or none.

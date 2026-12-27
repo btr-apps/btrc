@@ -182,10 +182,18 @@ string swapClass(GtkObject widget, string before, string name) {
 /// What the backend's own widgets look like.
 string controlSheet() {
 	return string.join([
-		// As `AdwComboRow` shows a choice, with its arrow where the other controls of the form end.
+		// As `AdwComboRow` shows a choice, with its arrow where the other controls of the form end. The button has 10 points around what
+		// it shows, and the arrow is drawn 3 points from the sides of its icon.
 		"dropdown.btrc.flat > button { font-weight: normal; }",
-		"dropdown.btrc.flat:dir(ltr) > button { margin-right: -10px; }",
-		"dropdown.btrc.flat:dir(rtl) > button { margin-left: -10px; }",
+		"dropdown.btrc.flat:dir(ltr) > button { margin-right: -13px; }",
+		"dropdown.btrc.flat:dir(rtl) > button { margin-left: -13px; }",
+		// A field in a form is as flat, so that its text ends there too. It has the ground of a button as long as the pointer is over it.
+		"entry.btrc.flat { min-height: 34px; padding: 0 9px; margin-left: -9px; margin-right: -9px; border-radius: 9px; }",
+		"entry.btrc.flat:hover:not(:focus-within) { background-color: alpha(currentColor, 0.07); }",
+		// GTK leaves 12 points on each side of a slider. At its ends the round part of it goes 8 points beyond its line, so this is all
+		// that it needs. In the row of a form its line begins and ends where the other values do.
+		"scale.btrc { padding-left: 8px; padding-right: 8px; }",
+		"scale.btrc.btrc-at-edges { padding-left: 0; padding-right: 0; }",
 		"levelbar.btrc block.normal { background-color: @accent_bg_color; }",
 		"levelbar.btrc block.warning { background-color: @warning_bg_color; }",
 		"levelbar.btrc block.critical { background-color: @error_bg_color; }",
@@ -269,6 +277,7 @@ struct Look {
 			string? family = font.family;
 			rules = font.role != null ? rules : f"{rules}font-size: {font.size}px;font-weight: {weightOf(font.weight)};";
 			rules = family == null ? rules : f"{rules}font-family: {quoted(family)};";
+			rules = font.hasEqualDigits ? f"{rules}font-feature-settings: \"tnum\";" : rules;
 		}
 		rules = self.radius > 0.0 ? f"{rules}border-radius: {self.radius}px;" : rules;
 		// The theme would take its time for each color, and the window counts that itself.

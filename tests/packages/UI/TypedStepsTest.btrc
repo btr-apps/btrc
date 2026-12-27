@@ -1,0 +1,98 @@
+//! Undo while a person types: first what is typed, bit by bit, and then the steps of the app.
+
+import Library.Commands.{Commands, Field};
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.State;
+import Library.Testing.Test;
+import Library.UI.Backends.{DrawnUIBackend, UIBackend};
+import Library.UI.Inspection;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.{ControlHost, Session};
+import Library.UI.View.{UI, View};
+
+/// A backend whose field keeps each text that was typed, as the fields of a system do.
+class Typing extends DrawnUIBackend implements IUITypedSteps {
+	ControlHost? host = null;
+	Handle<View> field = Handle();
+	private Vector<string> written = [""];
+	private i64 place = 0;
+
+	Typing() {
+		super(400, 300, ThemeMode.Dark, 1.0);
+	}
+
+	void type(string text) {
+		self.written = self.written.slice(0, self.place + 1);
+		self.written.push(text);
+		self.place += 1;
+		self.host?.dispatchSetText(self.field, text);
+	}
+
+	public bool hasTypedStep(bool isRedo) {
+		return isRedo ? self.place + 1 < self.written.length : self.place > 0;
+	}
+
+	public bool takeTypedStep(bool isRedo) {
+		if (!self.hasTypedStep(isRedo)) {
+			return false;
+		}
+		self.place += isRedo ? 1 : -1;
+		return self.host?.dispatchSetText(self.field, self.written[self.place]) == true;
+	}
+}
+
+@test void undoTakesBackWhatIsTypedAndThenTheStepsOfTheApp() {
+	Test.prints([
+		"'' Undo Mute, Redo (off)", "'ab' Undo Typing, Redo (off)", "'a' Undo Typing, Redo Typing", "'ab' Undo Typing, Redo (off)",
+		"key true", "'a' Undo Typing, Redo Typing", "'' Undo Mute, Redo Typing", "'x' Undo Typing, Redo (off)", "'x' Undo Name, Redo (off)",
+		"'' Undo Mute, Redo Name", "steps 1",
+	]);
+	Typing backend = Typing();
+	UISession session = UISession.withBackend(backend, 400.0, 300.0, 60.0);
+	try {
+		Commands commands = session.commands;
+		Flag mute = commands.flag("mute", "Mute");
+		commands.press("mute");
+		Text name = commands.text("name", "Name", "");
+		View field = UI.textField(name);
+		View undo = UI.button(commands.undoCommand);
+		View redo = UI.button(commands.redoCommand);
+		UI.window("Song", 400, 300).body(UI.column([field, undo, redo, UI.toggle(mute)])).mount(session.host);
+		backend.host = session.host;
+		backend.field = field.handle;
+		session.sync();
+		tell(session, name, undo, redo);
+		backend.type("a");
+		backend.type("ab");
+		tell(session, name, undo, redo);
+		commands.press("undo");
+		tell(session, name, undo, redo);
+		commands.press("redo");
+		tell(session, name, undo, redo);
+		session.host.setFocus(field.handle);
+		Console.print(f"key {session.dispatchEvent(UISyntheticEvent.KeyPress("Primary+Z"))}");
+		tell(session, name, undo, redo);
+		commands.press("undo");
+		tell(session, name, undo, redo);
+		backend.type("x");
+		tell(session, name, undo, redo);
+		session.host.endTextEditing();
+		tell(session, name, undo, redo);
+		commands.press("undo");
+		tell(session, name, undo, redo);
+		Console.print(f"steps {commands.undoCount}");
+	} finally {
+		backend.host = null;
+		session.close();
+	}
+}
+
+void tell(UISession session, IValue<string> name, View undo, View redo) {
+	session.sync();
+	Console.print(f"'{name.value}' {shown(session, undo)}, {shown(session, redo)}");
+}
+
+/// What the button says, and whether a person can press it.
+string shown(UISession session, View button) {
+	return f"{session.tree.titleOf(button.handle)}{session.tree.isEnabled(button.handle) ? "" : " (off)"}";
+}

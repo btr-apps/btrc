@@ -1,0 +1,5 @@
+//! The other one of the two aliases that stand for each other.
+
+import LanguageErrors.Aliases.Near;
+
+public alias Far = Vector<Near>; // 27: error E0102: 'Near' stands for itself

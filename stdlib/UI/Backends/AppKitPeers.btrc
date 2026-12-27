@@ -24,6 +24,8 @@ class ScrollPeer {
 	/// How the document, which has a limit, shows the content in both directions.
 	const ScrollAxis across = ScrollAxis(LONGEST_DOCUMENT);
 	const ScrollAxis down = ScrollAxis(LONGEST_DOCUMENT);
+	/// Whether the document has moved, and what is in it hasn't got its place there yet.
+	bool hasMoved = false;
 	/// Where AppKit had the document last. It rounds a place to the pixels.
 	CGPoint known = CGPoint(0.0, 0.0);
 

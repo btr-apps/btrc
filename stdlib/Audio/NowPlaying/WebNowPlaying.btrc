@@ -1,0 +1,155 @@
+//! WebNowPlaying: what plays, in the browser's media controls and for the media keys, through `navigator.mediaSession`.
+
+import Library.Audio.NowPlaying.{BackgroundPlace, NowPlayingSystem};
+import Library.Audio.NowPlaying.Web.RawMediaSession;
+import Library.Core.Bytes.Base64;
+import Library.Core.Concurrency.{MainQueue, ThreadBound};
+import Library.Core.Data.{JSON, JSONNode};
+import Library.Interop.Web.PageThread;
+
+/// The keys that always do something. The browser calls each one by its name.
+Vector<string> trackKeys() {
+	return ["play", "pause", "stop", "seekto", "seekbackward", "seekforward"];
+}
+
+const string NEXT_KEY = "nexttrack";
+const string PREVIOUS_KEY = "previoustrack";
+/// How many seconds a key goes on or back when the browser leaves it to the page.
+const f64 USUAL_STEP = 10.0;
+
+/// The browser's one place for what the page plays, which is the page's thread's alone. The browser shows the facts by itself, as soon as
+/// sound of the page is heard, and keeps the time while a track plays.
+class WebControls {
+	private const MediaSession session;
+	private const OnMediaKey pressed;
+
+	WebControls(MainSender<PlayingWish> wishes) {
+		PageNavigator navigator = Page_navigator();
+		if (!Reflect_has(navigator, "mediaSession")) {
+			throw StateError("this browser has no media controls for a page");
+		}
+		self.session = PageNavigator_mediaSession(navigator);
+		self.pressed = OnMediaKey((press) => {
+			try {
+				PlayingWish? wish = press == null ? null : wishOf(JSON.read(JSON_stringify(press)));
+				if (wish != null) {
+					wishes.send(wish);
+				}
+			} catch (IError ignored) {}
+		});
+		for key in trackKeys() {
+			self.offer(key, true);
+		}
+	}
+
+	~WebControls() {
+		try {
+			for key in trackKeys() {
+				self.offer(key, false);
+			}
+			self.offer(NEXT_KEY, false);
+			self.offer(PREVIOUS_KEY, false);
+			MediaSession_setPositionState(self.session, JSON_parse("{}"));
+			MediaSession_setPlaybackState(self.session, "none");
+			MediaSession_setMetadata(self.session, null);
+		} catch (IError neverComes) {}
+		self.pressed.close();
+	}
+
+	/// Shows a new track. `facts` is the JSON of what `MediaMetadata` takes.
+	void showTrack(string facts) {
+		MediaSession_setMetadata(self.session, MediaMetadata_constructor(JSON_parse(facts)));
+	}
+
+	/// Shows whether the track plays, where it is, and which keys do something.
+	void showState(TrackFacts track) {
+		self.offer(NEXT_KEY, track.canGoNext);
+		self.offer(PREVIOUS_KEY, track.canGoBack);
+		MediaSession_setPlaybackState(self.session, track.isPlaying ? "playing" : "paused");
+		MediaSession_setPositionState(self.session, JSON_parse(placeOf(track)));
+	}
+
+	/// Offers a key to the person, or takes it away. A browser that doesn't know the key says so with an error, and goes without it.
+	private void offer(string key, bool isOffered) {
+		try {
+			if (isOffered) {
+				hearKey(self.pressed, self.session, key);
+			} else {
+				MediaKeys_setActionHandler(Reflect_get(Page_navigator(), "mediaSession"), key, null);
+			}
+		} catch (IError isUnknown) {}
+	}
+}
+
+/// The place of a page's tracks. A job has it, and the page's thread has the controls.
+class WebNowPlaying implements IPlayingPlace {
+	private ThreadBound<WebControls>? controls = null;
+
+	WebNowPlaying() {}
+
+	public i64 repeatAfter { get => 0; }
+
+	public void show(TrackFacts track, TrackFacts? before, @exclusive MemoryRange<u8>? cover, MainSender<PlayingWish> wishes) {
+		ThreadBound<WebControls> controls = self.controls || ThreadBound<WebControls>(PageThread(), () => WebControls(wishes));
+		self.controls = controls;
+		string? facts = before == null || before.number != track.number ? factsOf(track, cover) : null;
+		controls.ask<bool>((controls) => {
+			if (facts != null) {
+				controls.value.showTrack(facts);
+			}
+			controls.value.showState(track);
+			return true;
+		});
+	}
+}
+
+/// What a key asks for. `seekTime` and `seekOffset` are seconds, or missing if the key has none.
+PlayingWish? wishOf(JSONNode press) {
+	f64 step = press["seekOffset"].numberOr(0.0);
+	f64 seconds = Math.isFinite(step) && step > 0.0 ? step : USUAL_STEP;
+	switch (press["action"].textOr("")) {
+		case "play":
+			return PlayingWish.Play;
+		case "pause":
+			return PlayingWish.Pause;
+		case "stop":
+			return PlayingWish.Stop;
+		case NEXT_KEY:
+			return PlayingWish.Next;
+		case PREVIOUS_KEY:
+			return PlayingWish.Previous;
+		case "seekto":
+			f64 place = press["seekTime"].numberOr(-1.0);
+			return Math.isFinite(place) && place >= 0.0 ? PlayingWish.GoTo(place) : null;
+		case "seekforward":
+			return PlayingWish.GoBy(seconds);
+		case "seekbackward":
+			return PlayingWish.GoBy(-seconds);
+		default:
+			return null;
+	}
+}
+
+/// The JSON of a track's facts, with its picture as an address that has the bytes in it.
+string factsOf(TrackFacts track, const MemoryRange<u8>? cover) {
+	Map<string, JSONValue> facts = {
+		"title": JSONValue.Text(track.title), "artist": JSONValue.Text(track.artist), "album": JSONValue.Text(track.album),
+	};
+	if (cover != null && !cover.isEmpty) {
+		string type = cover[0] == 0x89 ? "image/png" : "image/jpeg";
+		facts["artwork"] = JSONValue.Array([JSONValue.Object({
+			"src": JSONValue.Text(f"data:{type};base64,{Base64.encode(cover)}"), "type": JSONValue.Text(type),
+		})]);
+	}
+	return JSON.stringify(JSONValue.Object(facts));
+}
+
+/// The JSON of where a track is. It has nothing for one without an end, whose place no browser can show.
+string placeOf(TrackFacts track) {
+	if (track.duration <= 0.0) {
+		return "{}";
+	}
+	return JSON.stringify(JSONValue.Object({
+		"duration": JSONValue.Number(track.duration), "position": JSONValue.Number(track.now), "playbackRate": JSONValue.Number(1.0),
+	}));
+}

@@ -1,4 +1,4 @@
-//! Moved from test_ui_contract.Contract.
+//! What a view can read and show, and what a backend and an application of a system get and say.
 
 import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
@@ -78,6 +78,8 @@ void press(Told backend, UISession session, Vector<string> keys) {
 	}
 }
 
+/// All of it comes in one frame: letters after Tab, Space on the next button, arrows on a slider that a key and a click have
+/// moved, and a letter for a dialog that has just opened.
 @test void aKeyBeforeTheNextPictureFindsWhatTheLastOneHasLeft() {
 	Test.prints([
 		"name a, city bc", "played 1", "volume 0.75", "after a command 0.375", "after a click 0.875",
@@ -156,11 +158,16 @@ void tryApp(bool? packed, bool hasMore, bool hasTwo = false) {
 	} catch (IError error) { Console.print(error.message()); }
 }
 
+/// A command whose keys the system keeps has none. The package and `UI.run` have to say the same of more windows.
 @test void keysThatTheSystemKeepsAndAnAppThatItsPackageKnows() {
 	Test.prints([
-		"window.new has ''", "tab.close has ''", "song.save has 'Primary+S'", "window.new has ''", "tab.close has ''",
-		"song.save has 'Primary+S'", "tab.close has ''", "song.save has 'Primary+S'", "two windows", "tab.close has ''",
-		"song.save has 'Primary+S'",
+		"window.new has ''", "tab.close has ''", "song.save has 'Primary+S'", "edit.cut has 'Primary+X'",
+		"edit.copy has 'Primary+C'", "edit.paste has 'Primary+V'", "edit.selectAll has 'Primary+A'", "window.new has ''",
+		"tab.close has ''", "song.save has 'Primary+S'", "edit.cut has 'Primary+X'", "edit.copy has 'Primary+C'",
+		"edit.paste has 'Primary+V'", "edit.selectAll has 'Primary+A'", "tab.close has ''", "song.save has 'Primary+S'",
+		"edit.cut has 'Primary+X'", "edit.copy has 'Primary+C'", "edit.paste has 'Primary+V'", "edit.selectAll has 'Primary+A'",
+		"two windows", "tab.close has ''", "song.save has 'Primary+S'", "edit.cut has 'Primary+X'", "edit.copy has 'Primary+C'",
+		"edit.paste has 'Primary+V'", "edit.selectAll has 'Primary+A'",
 		"btrc.toml says `many-windows = true` under [app], but the app has one window, and UI.run got no `newWindow`",
 		"the app can have more than one window, but btrc.toml doesn't say `many-windows = true` under [app]",
 		"the app can have more than one window, but btrc.toml doesn't say `many-windows = true` under [app]",

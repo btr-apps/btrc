@@ -1,0 +1,50 @@
+//! GtkIcons: the symbols of the person's icon theme, and the catalog's own drawings for those that the theme lacks.
+//! GTK gives a symbol the color of the text around it. It does that for a file too, if the file has only filled shapes and a name that ends with
+//! "-symbolic". So the catalog's drawings are such files in a folder of the cache, which GTK searches after the themes.
+
+import Library.System.{ApplicationDirectories, Directory, File, Path};
+import Library.UI.Backends.GtkLibrary;
+import Library.UI.Gtk.RawGtk;
+import Library.UI.{IconCatalog, IconDrawing};
+
+class GtkIcons {
+	/// Whether GTK knows the folder with the catalog's drawings.
+	private static bool hasDrawings = false;
+
+	/// Writes the fallback catalog drawings once and registers their folder on the display's icon theme.
+	static void prepare() {
+		if (!GtkIcons.hasDrawings) {
+			GtkIcons.hasDrawings = true;
+			GtkObject theme = need(gtk_icon_theme_get_for_display(Gtk.display()), "gtk_icon_theme_get_for_display");
+			gtk_icon_theme_add_search_path(theme, GtkIcons.drawAll());
+		}
+	}
+
+	/// The name that GTK shows `icon` by, in the drawing of one color that GNOME's apps use.
+	static string nameOf(IconKind icon) {
+		string name = iconFreedesktop(icon);
+		string symbol = name.endsWith("-symbolic") ? name : f"{name}-symbolic";
+		GtkObject theme = need(gtk_icon_theme_get_for_display(Gtk.display()), "gtk_icon_theme_get_for_display");
+		return gtk_icon_theme_has_icon(theme, symbol) != 0 ? symbol : GtkIcons.drawnName(icon);
+	}
+
+	/// Other than any theme's names, so that a file here is never taken in place of a theme's.
+	private static string drawnName(IconKind icon) {
+		return f"btrc-{u8(icon)}-symbolic";
+	}
+
+	/// Writes the drawings that aren't there yet, and returns their folder.
+	private static string drawAll() {
+		string folder = Path.join(ApplicationDirectories.cacheDir("btrc"), "symbols");
+		Directory.createAll(folder, 0o700);
+		for (u8 i = 0; i <= u8(IconKind.Inspector); i += 1) {
+			IconKind icon = IconKind(i);
+			string path = Path.join(folder, f"{GtkIcons.drawnName(icon)}.svg");
+			string drawing = filledDrawing(icon);
+			if (!File.exists(path) || File.readText(path) != drawing) {
+				File.atomicWriteText(path, drawing);
+			}
+		}
+		return folder;
+	}
+}

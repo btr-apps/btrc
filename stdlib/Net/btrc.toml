@@ -89,6 +89,7 @@ os = ["macos", "ios", "ipados", "linux", "android", "windows"]
 modules = [
 	"ChannelStream.btrc",
 	"ConnectRace.btrc",
+	"SocketWatch.btrc",
 	"TCP.btrc",
 	"UDP.btrc",
 	"DNS.btrc",
@@ -111,6 +112,7 @@ modules = [
 	"HTTP2ClientSession.btrc",
 	"HTTPSocket.btrc",
 	"HTTPKeptConnections.btrc",
+	"HTTP1ClientConnection.btrc",
 	"HTTPClientPoller.btrc",
 	"HTTPConnection.btrc",
 	"HTTPConnectionTable.btrc",

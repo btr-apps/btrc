@@ -1,8 +1,12 @@
 //! Win32TextLayout: a text that DirectWrite has set, as a value. Each text that a row shows gets a new one, so it allocates nothing here.
 
+import Library.UI.ThemeCatalog;
 import Library.UI.Win32.RawDirectWrite;
 
 const i32 DWRITE_TRIMMING_GRANULARITY_CHARACTER = 1;
+const i32 DWRITE_TEXT_ALIGNMENT_LEADING = 0;
+const i32 DWRITE_TEXT_ALIGNMENT_TRAILING = 1;
+const i32 DWRITE_TEXT_ALIGNMENT_CENTER = 2;
 /// A width and a height without a limit.
 const f32 ENDLESS = 1.0e6;
 
@@ -32,6 +36,16 @@ struct TextLayout {
 
 	void setHeight(f64 height) {
 		IDWriteTextLayout_SetMaxHeight(self.own, f32(height));
+	}
+
+	/// Puts the lines at one side of the width, or in its middle.
+	void setAlign(TextAlign align) {
+		IDWriteTextLayout_SetTextAlignment(self.own, align == TextAlign.End ? DWRITE_TEXT_ALIGNMENT_TRAILING : (align == TextAlign.Center ? DWRITE_TEXT_ALIGNMENT_CENTER : DWRITE_TEXT_ALIGNMENT_LEADING));
+	}
+
+	/// Has the first `count` units of the text shaped with `features`.
+	void shapeWith(IDWriteTypography features, i64 count) {
+		IDWriteTextLayout_SetTypography(self.own, features, DWRITE_TEXT_RANGE(0, u32(count)));
 	}
 
 	/// Ends a text that has no room with `sign`.

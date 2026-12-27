@@ -83,7 +83,7 @@ class WasapiLink {
 	private const Atomic<u32> asked = Atomic<u32>(0);
 	private const BlockingQueue<WasapiAnswer> answers = BlockingQueue<WasapiAnswer>();
 	/// Ends the other thread's sleep: the app signals it with an order, and Windows when a block is due.
-	private const WinHandle signal = CreateEventW(0, 0, null);
+	const WinHandle wake = CreateEventW(0, 0, null);
 	private const AtomicSlot<WasapiRequest> request = AtomicSlot<WasapiRequest>();
 	/// The callback, while the thread doesn't run it.
 	private const AtomicSlot<DeviceCallback> callback = AtomicSlot<DeviceCallback>();
@@ -102,7 +102,7 @@ class WasapiLink {
 	/// Asks for something without waiting for it.
 	@send void tell(WasapiOrder order) {
 		self.asked.set(u32(order) + 1, MemoryOrder.Release);
-		SetEvent(self.signal);
+		SetEvent(self.wake);
 	}
 
 	@send WasapiAnswer awaitAnswer() {
@@ -127,9 +127,6 @@ class WasapiLink {
 		return self.request.tryTake();
 	}
 
-	// A getter, since only one thread could use an object with a field that other code sees.
-	@send WinHandle wake { get => self.signal; }
-
 	/// The order that waits, on the other thread. Without one, this costs one atomic read.
 	@noThrow @realtime @send WasapiOrder? take() {
 		u32 asked = self.asked.get(MemoryOrder.Acquire);
@@ -148,7 +145,7 @@ class WasapiLink {
 			if (order != null) {
 				return order;
 			}
-			WaitForSingleObject(self.signal, u32(INFINITE()));
+			WaitForSingleObject(self.wake, u32(INFINITE()));
 		}
 		return WasapiOrder.End;
 	}

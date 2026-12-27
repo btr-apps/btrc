@@ -1,10 +1,12 @@
 //! AppKitServices: the clipboard, the panels for files, the menus and the menu bar's icons of macOS.
 
+import Library.Commands.Content;
 import Library.Core.Reactive.Background;
+import Library.System.PickedFile;
 import Library.UI.Backends.{AppKitControls, AppKitKeys};
 import Library.UI.Input.Keymap;
 import Library.UI.RawAppKit;
-import Library.UI.Services.{FilePicker, PickedFile, UIServices};
+import Library.UI.Services.{AppKitPasteboard, ChosenPaths, FilePicker, UIServices};
 
 const i64 MODAL_RESPONSE_OK = 1;
 const f64 VARIABLE_STATUS_ITEM_LENGTH = -1.0;
@@ -284,7 +286,7 @@ void configureSavePanel(NSSavePanel panel, FilePickerOptions options) {
 		}
 	}
 	if (!options.initialDirectory.isEmpty) {
-		NSURL? dirURL = NSURL_fileURLWithPath(makeAppKitString(options.initialDirectory));
+		NSURL? dirURL = NSURL_fileURLWithPath_isDirectory(makeAppKitString(options.initialDirectory), true);
 		if (dirURL != null) {
 			NSSavePanel_setDirectoryURL(panel, dirURL);
 		}
@@ -343,6 +345,13 @@ class PanelQuestion {
 			NSSavePanel_beginSheetModalForWindow_completionHandler(self.panel, window, block);
 		} else {
 			NSSavePanel_beginWithCompletionHandler(self.panel, block);
+		}
+	}
+
+	/// Takes the panel off the screen as Cancel does.
+	void close() {
+		if (self.answer != null) {
+			NSSavePanel_cancel(self.panel, null);
 		}
 	}
 
@@ -552,8 +561,20 @@ class AppKitTray implements ITrayPeer {
 	}
 }
 
-class AppKitServices implements IUIServices {
+class AppKitServices implements IUIServices, IContentClipboard, ILinkOpener {
+	/// The panel that is open, which AppKit keeps.
+	@weak private PanelQuestion? asked = null;
+
 	AppKitServices() {}
+
+	private void ask(PanelQuestion question) {
+		self.asked = question;
+		question.ask();
+	}
+
+	public void closeAsk() {
+		self.asked?.close();
+	}
 
 	public void readClipboard(string? name, @ui Function<void(string?, string)> answer) {
 		NSString? text = NSPasteboard_stringForType(resolvePasteboard(name), makeAppKitString("public.utf8-plain-text"));
@@ -567,16 +588,53 @@ class AppKitServices implements IUIServices {
 		answer(isDone ? "" : "macOS didn't take the text for the clipboard");
 	}
 
+	public i64 clipboardChanges { get => NSPasteboard_changeCount(resolvePasteboard(null)); }
+
+	public ContentOffer clipboardOffer { get => offerOn(NSPasteboard_generalPasteboard()); }
+
+	public void readContent(@ui Function<void(Content?, string)> answer) {
+		NSPasteboard board = resolvePasteboard(null);
+		if (offerOn(board).fileCount == 0) {
+			answer(textOn(board), "");
+			return;
+		}
+		filesFrom(board, (found) => {
+			answer(found, "");
+		});
+	}
+
+	public void writeContent(Content content, @ui Function<void(string)> answer) {
+		NSPasteboard board = resolvePasteboard(null);
+		NSArray items = NSMutableArray_arrayWithCapacity(u64(boardCountOf(content)));
+		for (i64 i = 0; i < boardCountOf(content); i += 1) {
+			NSMutableArray_insertObject_atIndex(items, boardItemOf(content, i), u64(i));
+		}
+		NSPasteboard_clearContents(board);
+		answer(NSPasteboard_writeObjects(board, items) ? "" : "macOS didn't take this for the clipboard");
+	}
+
+	public void openLink(string address, @ui Function<void(string)> answer) {
+		string error = "";
+		Run.start<string>(() => {
+			NSURL? place = NSURL_URLWithString(makeAppKitString(address));
+			return place != null && NSWorkspace_openURL(NSWorkspace_sharedWorkspace(), place) ? "" : f"macOS has no app that opens {address}";
+		}, (result) => {
+			error = result;
+		}).whenDone((ended) => {
+			answer(ended.error != "" ? ended.error : error);
+		});
+	}
+
 	public void askOpen(FilePickerOptions options, @ui Function<void(Vector<PickedFile>)> answer) {
-		PanelQuestion(makeOpenPanel(options), true, (paths) => {
+		self.ask(PanelQuestion(makeOpenPanel(options), true, (paths) => {
 			answerPaths(paths, false, answer);
-		}).ask();
+		}));
 	}
 
 	public void askSave(FilePickerOptions options, @ui Function<Run(PickedFile)> write, @ui Function<void(PickedFile?, string)> answer) {
-		PanelQuestion(makeSavePanel(options), false, (paths) => {
+		self.ask(PanelQuestion(makeSavePanel(options), false, (paths) => {
 			saveAtPath(paths.isEmpty ? null : paths[0], write, answer);
-		}).ask();
+		}));
 	}
 
 	public void reopen(string kept, @ui Function<void(Vector<PickedFile>)> answer) {

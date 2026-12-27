@@ -1,0 +1,95 @@
+//! An object that a call uses lasts until the call has ended, whatever other code does to its owner. A destructor makes its object's number negative, so a use after the end shows.
+
+import Library.Testing.Test;
+
+class Item {
+	public i64 n;
+	public Item(i64 n) {
+		self.n = n;
+	}
+	~Item() {
+		self.n = -self.n;
+	}
+	public i64 dropping(Box box) {
+		box.drop();
+		return self.n;
+	}
+	public i64 ending(Box box) {
+		box.other = null;
+		return self.n;
+	}
+	public i64 calling(@realtime Function<void()> f) {
+		f();
+		return self.n;
+	}
+	public i64 nested(Box box) {
+		box.outer = null;
+		return self.n;
+	}
+}
+
+class Late {
+	Box box;
+	Item spare;
+	public Late(Box box, Item spare) {
+		self.box = box;
+		self.spare = spare;
+	}
+	~Late() {
+		self.box.item = self.spare;
+	}
+}
+
+class Outer {
+	Late late;
+	public Outer(Late late) {
+		self.late = late;
+	}
+}
+
+class Other {
+	i64 n = 0;
+	public Other() {}
+	~Other() {
+		self.n = 1;
+	}
+}
+
+class Box {
+	public Item item = Item(1);
+	public Late? late = null;
+	public Other? other = null;
+	public Outer? outer = null;
+	public Box() {}
+	@realtime public void drop() {
+		self.late = null;
+	}
+	public i64 dropping() {
+		return self.item.dropping(self);
+	}
+	public i64 ending() {
+		return self.item.ending(self);
+	}
+	public i64 calling() {
+		return self.item.calling(() => {
+			self.late = null;
+		});
+	}
+	public i64 nested() {
+		return self.item.nested(self);
+	}
+}
+
+/// Its destructor runs where another object ends, or where the realtime code returns to ordinary code.
+@test void whatRealtimeCodeLetsGoOfCanEndInAnyCall() {
+	Test.prints(["dropping 1 2", "calling 2 3", "ending 3 3", "nested 3 4"]);
+	Box box = Box();
+	box.late = Late(box, Item(2));
+	Console.print(f"dropping {box.dropping()} {box.item.n}");
+	box.late = Late(box, Item(3));
+	Console.print(f"calling {box.calling()} {box.item.n}");
+	box.other = Other();
+	Console.print(f"ending {box.ending()} {box.item.n}");
+	box.outer = Outer(Late(box, Item(4)));
+	Console.print(f"nested {box.nested()} {box.item.n}");
+}

@@ -342,12 +342,12 @@ def put_first(script: str, folder: Path) -> None:
 
 
 class PageTest(unittest.TestCase):
-    """Builds programs for the web and opens them in a browser."""
+    """Builds programs for the web and opens them in a browser. Those of a test for `chrome` have threads."""
 
-    browser = web_chrome.Chrome
+    browser, device = web_chrome.Chrome, "chrome-one-thread"
 
     def setUp(self):
-        if why := device("chrome-one-thread").missing():
+        if why := device(self.device).missing():
             real_headers.not_tested(f"{self.id()}: {why}")
             self.skipTest(why)
         holder = tempfile.TemporaryDirectory(prefix="btrc-web-")
@@ -359,14 +359,14 @@ class PageTest(unittest.TestCase):
         package.mkdir()
         (package / "btrc.toml").write_text(manifest(title, "Library.Core", *libraries))
         (package / "Main.btrc").write_text(source)
-        return device("chrome-one-thread").built(package)
+        return device(self.device).built(package)
 
     def open(self, program: Path, lines: int = 0, script: str = "") -> web_chrome.Browser:
         """Opens the page of `program`, where `script` runs first, and waits until it has written `lines` lines."""
         folder = program.parent / "page"
         web_chrome.write_page(program, folder)
         put_first(script, folder)
-        server = web_chrome.Server(folder)
+        server = web_chrome.Server(folder, isolated=self.device == "chrome")
         self.addCleanup(server.close)
         browser = self.browser(seconds=240)
         self.addCleanup(browser.close)
@@ -434,7 +434,7 @@ void main() {
                     "get: 200 OK, 42, asked yes", "post: 200 OK, 42, 300000 2100000", "bytes: 200 OK, 42, 256 255", "missing: 404 Not Found, 42, nothing",
                     "moved: 200 OK, 42, asked None", "closed: ErrorKind.Other", "late: ErrorKind.TimedOut", "drips: ErrorKind.TimedOut",
                     "interim: 200 OK, 42, 300000 2100000", "refused: 413 Content Too Large, 42, too large", "stays: ErrorKind.Unsupported",
-                    "small: HTTP body exceeds the limit of 100 bytes"])
+                    "small: HTTP body of 256 bytes exceeds 100 bytes"])
 
     def test_memory_that_a_script_of_the_page_takes_is_in_no_block(self):
         package = self.folder / "Keeps"

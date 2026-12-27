@@ -1,0 +1,141 @@
+//! WebAudioStream: a stream in a page of a browser. What the browser has of it is the page's, under a number: see `WebSound`.
+
+import Library.Audio.Devices.{DeviceBackend, WebSound, WebSoundBlock};
+import Library.Audio.Devices.Web.RawWebAudio;
+import Library.Core.Concurrency.{Atomic, AtomicSlot, ThreadBound};
+import Library.Core.Memory.Runtime;
+import Library.Core.Time.Clock;
+
+/// What the threads of the program, of the page and of the browser's sound have together of a stream.
+class WebLink {
+	/// Set before the first block.
+	private DeviceFormat format = DeviceFormat();
+	/// Who makes the sound. Whoever runs a block takes it out for that, and there is silence while nobody is there.
+	const AtomicSlot<DeviceCallback> callback = AtomicSlot<DeviceCallback>();
+	/// When what passes the context's clock at 0 is heard, on the system's clock, or 0 if the browser hasn't said, and how long a block is
+	/// on its way.
+	private const Atomic<i64> zero = Atomic<i64>(0);
+	private const Atomic<i64> delay = Atomic<i64>(0);
+	/// Whether the browser didn't take the script.
+	const Atomic<bool> isBroken = Atomic<bool>(false);
+
+	WebLink() {}
+
+	/// The page has opened the stream.
+	@send void open(DeviceFormat format) {
+		self.format = format;
+	}
+
+	@send void setClock(i64 zero, i64 delay) {
+		self.delay.set(delay);
+		self.zero.set(zero);
+	}
+
+	/// Handles one block on the browser's audio thread. Its first frame passes the context's clock at `seconds`. `samples` has the microphone's,
+	/// and behind them room for what is played.
+	@dsp @send i32 render(ForeignWriteView samples, i64 frames, f64 seconds) {
+		DeviceCallback? callback = self.callback.tryTake();
+		if (callback == null) {
+			return BLOCK_IS_SILENT;
+		}
+		i64 count = Math.min(frames, self.format.maxFrames);
+		i64 inputs = self.format.inputChannels * 4;
+		i64 outputs = self.format.outputChannels * 4;
+		i64 zero = self.zero.get();
+		i64 heard = zero == 0 ? 0 : zero + i64(seconds * 1000000000.0);
+		i64 now = zero == 0 ? Clock.monotonicNanos() : heard - self.delay.get();
+		i64 long = i64(f64(count) / self.format.sampleRate * 1000000000.0);
+		samples.copyBytesRangeAt(0, callback.inputBytes, 0, count * inputs);
+		callback.process(count, now, inputs == 0 ? 0 : now - long, outputs == 0 ? 0 : heard);
+		samples.writeBytesRangeAt(self.format.maxFrames * inputs, callback.outputBytes, 0, count * outputs);
+		self.callback.tryPut(callback);
+		return BLOCK_IS_MADE;
+	}
+}
+
+/// A stream that a page has opened.
+struct WebOpened {
+	DeviceFormat format;
+	i64 number;
+}
+
+/// An open stream in a page.
+class WebAudioStream extends DeviceStream {
+	private const ThreadBound<WebSound> sound;
+	private const WebLink link;
+	private const i64 number;
+	private bool isRunning = false;
+	private bool isClosed = false;
+
+	WebAudioStream(ThreadBound<WebSound> sound, WebLink link, WebOpened opened) {
+		super(opened.format);
+		self.sound = sound;
+		self.link = link;
+		self.number = opened.number;
+		self.urgent.set(Runtime.hasThreads());
+	}
+
+	@send ~WebAudioStream() {
+		self.close();
+	}
+
+	@send override bool deviceIsLost() {
+		return self.link.isBroken.get();
+	}
+
+	public override void start(@exclusive DeviceCallback callback) {
+		if (self.isClosed) {
+			throw StateError("the page's sound is closed");
+		}
+		self.link.callback.tryPut(callback);
+		self.isRunning = true;
+		i64 number = self.number;
+		self.sound.tell((sound) => {
+			sound.value.begin(number);
+		});
+	}
+
+	/// A page without threads can't wait, so it makes the blocks of this time now.
+	override void letRun(i64 nanoseconds) {
+		if (Runtime.hasThreads()) {
+			Clock.sleepNanos(nanoseconds);
+			return;
+		}
+		i64 number = self.number;
+		i64 frames = Math.max(i64(f64(nanoseconds) / 1000000000.0 * self.format.sampleRate), 1);
+		self.sound.tell((sound) => {
+			sound.value.run(number, frames);
+		});
+	}
+
+	@exclusive @noThrow @send public override DeviceCallback? stop() {
+		if (!self.isRunning) {
+			return null;
+		}
+		self.isRunning = false;
+		DeviceCallback callback = takeBack(self.link.callback);
+		i64 number = self.number;
+		try {
+			self.sound.ask<bool>((sound) => {
+				sound.value.rest(number);
+				return true;
+			});
+		} catch (IError noMemory) {}
+		return callback;
+	}
+
+	@closes @noThrow @send public override void close() {
+		self.stop();
+		if (self.isClosed) {
+			return;
+		}
+		self.isClosed = true;
+		i64 number = self.number;
+		try {
+			self.sound.ask<bool>((sound) => {
+				sound.value.end(number);
+				return true;
+			});
+		} catch (IError noMemory) {}
+	}
+}

@@ -9,19 +9,20 @@ and its per-parameter default helpers, so an edit that changes no summary checks
 from collections.abc import Iterable, Iterator
 from functools import cache, partial, reduce
 
-from . import constant_rules, groups, layout, read_only, releases, replaced, sharing
+from . import constant_rules, groups, layout, passed, read_only, releases, replaced, sharing
 from .flow_analysis import catches_all, declared, every, given, marked, origin, reassigned, variable, within
 from .inference import Core
 from .reader import PLACE
-from .restrictions import CALLED, CLASS, CLOSED, HAS, KEPT, OWN, SELF, STATIC, VALUE, WRITE
+from .restrictions import CALLED, CLOSED, HAS, KEPT, OWN, SELF, STATIC, VALUE, WRITE
 from .restrictions import advice, covers, ends_later, matching_forbid, plain
 from .symbol_table import CheckError, Local, TypeParameter, UserType, Word
 
 
 def supposed(checker, declaration: Core, asked: Iterable[Core | str], known: list) -> Iterator[tuple]:
     """What is an error in a declaration, or a call to look at, only if groups.py supposes some things, each as
-    [the things, the token, the code and the text of the error] or [the things, a row like those in `inner`]."""
-    todo = [(each,) for each in asked]
+    [the things, the token, the code and the text of the error] or [the things, a row like those in `inner`]. What the
+    check without them found for the code stays: which variables give their object away."""
+    todo, found = [(each,) for each in asked], (checker.owned, checker.taken)
     for what in todo:
         try:
             made = summarize(checker, declaration, what)
@@ -30,19 +31,21 @@ def supposed(checker, declaration: Core, asked: Iterable[Core | str], known: lis
         else:
             yield from ((what, row) for row in made["inner"] if row not in known)
             todo += [(*what, each) for each in made["asked"] if each not in asked and each not in what]
+    checker.owned, checker.taken = found
 
 
 def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) -> dict:
     """Checks direct/virtual effect violations locally and returns a compact summary for BFS.
 
     `calls` are what it calls, each as [module, label, n, caught + OWN + SELF, token, type arguments...], and at the
-    end the class of the object if that inherits the method. Some
+    end what is known of the object, if that inherits the method, and of those for its parameters. Some
     labels are more than a declaration: `Vector.push#` is whichever method a call of `Vector.push`
     can run, `Task#` a release of a `Task`, `Task.start$` a release of what `Task.start` returns,
     `Vector.resize@1` the default of a parameter, and `main'1` a closure that `main` makes. `nodes`
     are those that this declaration alone can describe, `inner` the closures with a restriction, each
     with a text that says what it takes that other threads could change, and `under` pairs of one of
-    those labels and one of the methods or types that it is. `lends` has each closure that the declaration gets and
+    those labels and one of the methods or types that it is. `kinds` are such pairs that aren't there for what ends
+    with a value, and `held` pairs only for that: releases.holds. `lends` has each closure that the declaration gets and
     only calls or gives to other calls, as its place among the parameters and those calls. `fields` are the facts of
     sharing.py, and `when` what is an error only if other code can change what a type's @send methods use, or if a
     function changes what it's given: groups.py says which types and calls to `suppose` that of. Each begins with a
@@ -73,29 +76,27 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
     cell_effs = checker.language.cell.effects if checker.language.cell is not None else ()
     box_effs = tuple(sorted(checker.language.box_effects))
     weak_effs = checker.language.weak_effects
-    ends, results, moved = releases.lasts(checker, declaration)
-    alone = own["exclusive_params"] and [each for at, each in enumerate(given(inner)) if at in own["exclusive_params"]]
+    ends, results, moved = releases.lasts(checker, declaration, sharing.shares)
+    takes = given(inner) if own["parameters"] else []
+    alone = [each for at, each in enumerate(takes) if at in own["exclusive_params"]]
     checker.owned, checker.taken = [each for each in alone if types[each.type].reference_counted], set()
-    ends.setdefault(inner, []).extend(one for each in checker.owned for one in releases.objects(types, each.type))
+    ends.setdefault(inner, []).extend(one for each in checker.owned for one in releases.ending(types, each.type))
     changing = cache(lambda call: sharing.changing(checker, call, ends, conditions))
     closed: set[Core] = set()  # what gives a variable its first value, where only this code has what the variable has
     code: dict[Core, tuple] = {}  # each closure without a restriction that this makes, with its node
     function_in = cache(lambda name: next((types[each] for each in releases.objects(types, name) if (
         checker.language.closure_category in types[each].categories)), None))  # also of one that can be absent
-    closures = {each: at for at, each in enumerate(given(inner) if own["parameters"] else ()) if function_in(each.type)}
+    closures = {each: at for at, each in enumerate(takes) if function_in(each.type)}
     # What calls the function counts what these do. A restriction of the function itself asks for closures with it.
     lent = {} if own_forbids or not closures else {
         each: at for each, at in closures.items() if each not in reassigned(declaration)}
+    passes = passed.Passed(checker, declaration, takes)
 
     def target(module: str, label: str, n: int, arguments: Iterable[str], caught: bool = False) -> tuple:
         """The key of a call. A type argument that is a type parameter leaves the instance open."""
         given = [*releases.flat(arguments)]
         known = all(each in types and not isinstance(types[each], TypeParameter) for each in given)
         return module, label, n, caught, *(given if known else ())
-
-    def concrete(name: str) -> bool:
-        type = types[name]
-        return not isinstance(type, TypeParameter) and all(map(concrete, releases.arguments(type)))
 
     def release(name: str) -> tuple:
         type = types[name]
@@ -112,10 +113,8 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
         on = next((each for each in core.values if isinstance(each, Core | Local)), None)
         me = on and (on if isinstance(on, Local) else variable(on))
         itself = me is not None and me is checker.object
-        chain = [] if itself or on is None else types.chain(on.type)
-        inherited = any((each.module, each.word) == (module, name.partition(".")[0]) for each in chain[1:])
-        return *target(module, name + mark, n, given, caught + SELF * itself), *[
-            CLASS + each.name for each in chain[:inherited]]
+        signs = passes.signs(core, None if itself else on, me, (module, name.partition(".")[0]))
+        return *target(module, name + mark, n, given, caught + SELF * itself), *signs
 
     def dropped(each: Core | str) -> list[tuple]:
         """The keys of what losing the last reference to an object of a type, or to a call's result, runs."""
@@ -126,7 +125,7 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
             return []
         if (not function or "names" in function or function.get("abstract")
                 or function.get("constructor") and types[each.type].heap):
-            return [release(name) for name in releases.objects(types, each.type)]
+            return [release(name) for name in releases.ending(types, each.type)]
         return [callee(each, function, mark="$")]
 
     def summary(node, enforced: list[str], tokens: bool, risk: str | None = None, gets: Iterable[Local] = ()) -> dict:
@@ -153,7 +152,7 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
         if known:
             shared = sharing.vouches(checker.language, own) if node is declaration else set(box_effs) <= set(enforced)
             if shared:
-                params = set(given(inner)) - set(alone) if node is declaration else gets
+                params = set(takes) - set(alone) if node is declaration else gets
                 reach.borrowed = {p for p in params if read_only.writable(types, read_only.stored(types, p.type))}
             reach.check(node)
             statics.update(reach.changed)
@@ -447,14 +446,17 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
              for each, at in closures.items() if (found := receivers()(each)) is not None]
     # Only an instance can give an object of a generic class to an interface. The class without its
     # arguments would add its destructor even when no instance makes this conversion.
-    under = {(release(to), release(each)) for to, each in moved
-             if not isinstance(types[each], UserType) or concrete(each)}
+    under, kinds, held = ({(release(to), release(each)) for to, each in pairs if release(to) != release(each) and (
+        not isinstance(types[each], UserType) or passes.concrete(each))} for pairs in (
+            moved, [pair for node in every(declaration) for pair in releases.flows(types, node)],
+            releases.holds(checker, every(declaration), takes)))
+    under, kinds, held = under | kinds & held, kinds - held, held - kinds
     if results:
         ways = dict.fromkeys((key for each in results for key in dropped(each)), 0)
         nodes.append([own["name"] + "$", own["n"], {"calls": rows(ways)}])
     if checker.owner is not None and types[checker.owner].heap:  # what a release of one of its objects runs
         ending += [release(name) for each, _ in releases.owned(types, checker.owner)
-                   for name in releases.objects(types, each)]
+                   for name in releases.ending(types, each)]
         nodes.append([f"{types[checker.owner].word}#", 0, {"calls": rows(dict.fromkeys(ending, 0))}])
         under |= {(release(each.name), release(checker.owner)) for each in types.chain(checker.owner)[1:]}
     under |= {tuple(target(each["module"], each["name"] + mark, each["n"], type.arguments.values())
@@ -465,5 +467,6 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
                      for each in own.get("promises", ()))),
         ("statics", sorted(map(list, statics), key=str)), ("needs", constant_rules.needs(checker, declaration)),
         ("nodes", sorted(nodes, key=lambda row: row[:2])), ("inner", inners), ("when", when),
-        ("fields", sorted(map(list, fields.found), key=str)), ("under", sorted(
-            [[[*k[:4], 0, *k[4:]] for k in pair] for pair in under], key=str))) if v}}
+        ("fields", sorted(map(list, fields.found), key=str)), *((name, sorted([[
+            [*k[:4], 0, *k[4:]] for k in pair] for pair in pairs], key=str)) for name, pairs in (
+                ("under", under), ("kinds", kinds), ("held", held)))) if v}}

@@ -1,0 +1,247 @@
+//! Settings: a settings window that uses itself as a person does, by messages to its own controls, and prints what the app has then.
+
+import Library.Commands.{Command, Commands, Field, Parameter};
+import Library.Core.Concurrency.{Atomic, MainQueue, Task};
+import Library.Core.Time.Clock;
+import Library.Interop.Windows.WideString;
+import Library.UI.View.{UI, View, Window};
+import Win32Tests.Raw;
+
+const u32 PRESS_KEY = 0x0100;
+const u32 RELEASE_KEY = 0x0101;
+const u32 SYSTEM_COMMAND = 0x0112;
+const u32 WRITE = 0x0102;
+const u32 MOVE_POINTER = 0x0200;
+const u32 PRESS_BUTTON = 0x0201;
+const u32 RELEASE_BUTTON = 0x0202;
+const u32 TURN_WHEEL = 0x020A;
+const u32 RELEASE_SIDE = 0x020C;
+const u32 CLOSE = 0x0010;
+const u32 END_MENU = 0x001F;
+const u64 TAB = 0x09;
+const u64 RETURN = 0x0D;
+const u64 SPACE = 0x20;
+const u64 PAGE_UP = 0x21;
+const u64 PAGE_DOWN = 0x22;
+const u64 RIGHT = 0x27;
+const u64 SIZE_WITH_KEYS = 0xF000;
+const u64 OPEN_MENU = 0xF100;
+/// What Windows says of a thread that is in one of its own loops.
+const u32 IN_MOVE_OR_SIZE = 0x02;
+const u32 IN_MENU = 0x04;
+
+class Sound {
+	public const Choice device;
+	public const Parameter volume;
+	public const Field<bool> muted;
+	public const Command reset;
+	private i64 resets = 0;
+
+	public Sound(Commands commands) {
+		Parameter volume = commands.number("sound.volume", "Volume", 0.8, unit = Unit.Percent);
+		Field<bool> muted = commands.flag("sound.muted", "Start Muted");
+		self.device = commands.choice("sound.device", "Output Device", ["Speakers", "Headphones"]);
+		self.volume = volume;
+		self.muted = muted;
+		self.reset = commands.action("sound.reset", "Reset Sound", () => {
+			volume.reset();
+			muted.reset();
+			@weak(self)?.count();
+		}, shortcut = "Primary+R", menu = "Sound");
+	}
+
+	void count() {
+		self.resets += 1;
+	}
+
+	void say(string when) {
+		Console.print(f"{when}: {self.device.text}, {self.volume.text}, muted {self.muted.value}, reset {self.resets} times");
+	}
+}
+
+/// The window of this program with `title`, once it's there. The class of a dialog is another `kind`.
+HWND windowOf(string title, string kind = "btrc") {
+	for (i64 i = 0; i < 1000; i += 1) {
+		Clock.sleepMillis(20);
+		HWND? each = FindWindowExW(null, null, utf8ToWideNullTerminated(kind), utf8ToWideNullTerminated(title));
+		MemoryRange<u32> process = MemoryRange.allocate<u32>(1);
+		while (each != null) {
+			GetWindowThreadProcessId(each, process);
+			if (process[0] == GetCurrentProcessId()) {
+				return each;
+			}
+			each = FindWindowExW(null, each, utf8ToWideNullTerminated(kind), utf8ToWideNullTerminated(title));
+		}
+	}
+	throw StateError("no window");
+}
+
+/// The first control of class `kind` in `parent` or in a scroll view of it, or null.
+HWND? controlOf(HWND parent, string kind) {
+	HWND? found = FindWindowExW(parent, null, utf8ToWideNullTerminated(kind), null);
+	HWND? view = found == null ? FindWindowExW(parent, null, utf8ToWideNullTerminated("btrc"), null) : null;
+	return view != null ? controlOf(view, kind) : found;
+}
+
+/// The button or the switch with `title`.
+HWND buttonOf(HWND parent, string title) {
+	HWND view = given(FindWindowExW(parent, null, utf8ToWideNullTerminated("btrc"), null));
+	return given(FindWindowExW(view, null, utf8ToWideNullTerminated("Button"), utf8ToWideNullTerminated(title)));
+}
+
+HWND given(HWND? control) {
+	if (control == null) {
+		throw StateError("a control isn't there");
+	}
+	return control;
+}
+
+GUITHREADINFO stateOf(HWND top) {
+	GUITHREADINFO about = GUITHREADINFO();
+	GetGUIThreadInfo(GetWindowThreadProcessId(top, MemoryRange.allocate<u32>(1)), about);
+	return about;
+}
+
+/// What has the keys, by the class of its window and its text.
+string focusOf(HWND top) {
+	HWND? focused = stateOf(top).hwndFocus;
+	if (focused == null) {
+		return "nothing";
+	}
+	MemoryRange<u16> units = MemoryRange.allocate<u16>(80);
+	string kind = wideToUTF8(units.sliceTo(i64(GetClassNameW(focused, units))));
+	return kind == "Button" ? wideToUTF8(units.sliceTo(i64(GetWindowTextW(focused, units)))) : kind;
+}
+
+void click(HWND window, f64 part = 0.5) {
+	RECT size = GetClientRect(window);
+	i64 at = i64(f64(size.right) * part) | i64(size.bottom / 2) << 16;
+	PostMessageW(window, MOVE_POINTER, 0, at);
+	PostMessageW(window, PRESS_BUTTON, 1, at);
+	PostMessageW(window, RELEASE_BUTTON, 0, at);
+}
+
+void press(HWND top, u64 key, bool isExtended = false) {
+	HWND target = stateOf(top).hwndFocus || top;
+	i64 about = isExtended ? 0x01000001 : 1;
+	PostMessageW(target, PRESS_KEY, key, about);
+	PostMessageW(target, RELEASE_KEY, key, about | 0xC0000000);
+}
+
+bool isIn(HWND top, u32 loop) {
+	return (stateOf(top).flags & loop) != 0;
+}
+
+/// Waits until Windows says that the thread of `top` is in its own loop, or isn't any more.
+bool waitFor(HWND top, u32 loop, bool isThere) {
+	for (i64 i = 0; i < 500; i += 1) {
+		if (isIn(top, loop) == isThere) {
+			return true;
+		}
+		Clock.sleepMillis(20);
+	}
+	return false;
+}
+
+/// Whether a key, a press or a turn of the wheel still waits for this thread. What another thread sends can come before those that it has posted earlier.
+bool hasInput() {
+	MSG next = MSG();
+	return PeekMessageW(next, PRESS_KEY, WRITE, 0) != 0 || PeekMessageW(next, MOVE_POINTER, RELEASE_SIDE, 0) != 0;
+}
+
+/// Asks the app on its own thread, and goes on when it has answered.
+class Asker {
+	private const MainSender<string> questions;
+	private const Atomic<i64> answered;
+	private i64 asked = 0;
+
+	Asker(MainSender<string> questions, Atomic<i64> answered) {
+		self.questions = questions;
+		self.answered = answered;
+	}
+
+	void ask(string question) {
+		self.asked += 1;
+		self.questions.send(question);
+		while (self.answered.get() < self.asked) {
+			Clock.sleepMillis(5);
+		}
+	}
+}
+
+/// Uses the window, and closes it at the end.
+void drive(MainSender<string> questions, Atomic<i64> answered) {
+	Asker app = Asker(questions, answered);
+	HWND top = windowOf("Sound");
+	app.ask("at first");
+	click(given(controlOf(top, "msctls_trackbar32")));
+	app.ask("the slider clicked in the middle");
+	press(top, RIGHT, true);
+	app.ask("a step to the right");
+	press(top, PAGE_DOWN, true);
+	app.ask("a page down");
+	press(top, PAGE_UP, true);
+	app.ask("a page up");
+	click(buttonOf(top, "Start Muted"));
+	app.ask("the switch clicked");
+	press(top, SPACE);
+	app.ask("Space");
+	click(buttonOf(top, "Reset Sound"));
+	app.ask("the button clicked");
+	for (i64 i = 0; i < 6; i += 1) {
+		press(top, TAB);
+		app.ask("");
+		Console.print(f"Tab: {focusOf(top)}");
+	}
+	PostMessageW(top, SYSTEM_COMMAND, OPEN_MENU, 0x20);
+	bool isOpen = waitFor(top, IN_MENU, true);
+	app.ask("while a menu is open");
+	Console.print(f"open before and after: {isOpen && isIn(top, IN_MENU)}");
+	PostMessageW(top, END_MENU, 0, 0);
+	waitFor(top, IN_MENU, false);
+	PostMessageW(top, SYSTEM_COMMAND, SIZE_WITH_KEYS, 0);
+	bool isSizing = waitFor(top, IN_MOVE_OR_SIZE, true);
+	app.ask("while an edge moves");
+	Console.print(f"moving before and after: {isSizing && isIn(top, IN_MOVE_OR_SIZE)}");
+	PostMessageW(top, PRESS_KEY, RETURN, 1);
+	waitFor(top, IN_MOVE_OR_SIZE, false);
+	PostMessageW(top, CLOSE, 0, 0);
+}
+
+View sliderWithValue(Parameter value) {
+	return UI.row([UI.slider(value).grow(), UI.label(value.text).width(48.0)]).labeled(value.label);
+}
+
+/// Opens the window, and returns when it has been used and is closed.
+void useSettings() {
+	MainQueue<string>? kept = null;
+	UI.run((commands) => {
+		Sound sound = Sound(commands);
+		Atomic<i64> answered = Atomic<i64>(0);
+		MainQueue<string> questions = MainQueue<string>((question) => {
+			if (hasInput()) {
+				kept.sender?.send(question);
+				return;
+			}
+			if (!question.isEmpty) {
+				sound.say(question);
+			}
+			answered.add(1);
+		});
+		kept = questions;
+		MainSender<string> sender = questions.sender;
+		VoidTask using = spawn(() => {
+			try {
+				drive(sender, answered);
+			} catch (IError error) {
+				Console.printError(error.message());
+			}
+		});
+		using.detach();
+		return [UI.window("Sound", 420.0, 300.0).body(UI.form([
+			UI.section("Output", [UI.picker(sound.device), sliderWithValue(sound.volume)]),
+			UI.toggle(sound.muted), UI.button(sound.reset)
+		]))];
+	}, () => { Console.print("ends"); });
+	Console.print("returned");
+}

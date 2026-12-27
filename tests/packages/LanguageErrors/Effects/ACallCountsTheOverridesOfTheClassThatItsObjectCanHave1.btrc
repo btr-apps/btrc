@@ -1,0 +1,160 @@
+//! Checked effects, how overrides pass them on, and conditions before and after a call.
+
+import Library.Core.Time.Clock;
+
+class Box {}
+
+class Item {
+	public Function<void()>? end = null;
+	~Item() {
+		try {
+			Function<void()>? end = self.end;
+			if (end != null) {
+				end();
+			}
+		} catch (IError error) {}
+	}
+}
+
+class Named<V> extends Map<string, V> {
+	public Named() {
+		super();
+	}
+}
+
+@ui void fill(Map<i64, Item> all, Item one) {
+	all[1] = one; // error E0136: 'fill' forbids 'blocks', reached unguaranteed call via fill > Map.operator []= > Memory.replace > Item > Item.~ > (: this can drop the last reference to a 'Item', so hand it to code without this restriction and drop it there
+}
+
+@ui void empty(Map<i64, Item> all) {
+	all.clear(); // error E0136: 'empty' forbids 'blocks', reached unguaranteed call via empty > KeyTable.clear > KeyTable.endValues > Map.endValues > Storage.shorten > Memory.destroy > Memory.take > Item > Item.~ > (: this can drop the last reference to a 'Item', so hand it to code without this restriction and drop it there
+}
+
+@ui void emptyNamed(Named<Item> all) {
+	all.clear(); // error E0136: 'emptyNamed' forbids 'blocks', reached unguaranteed call via emptyNamed > KeyTable.clear > KeyTable.endValues > Map.endValues > Storage.shorten > Memory.destroy > Memory.take > Item > Item.~ > (: this can drop the last reference to a 'Item', so hand it to code without this restriction and drop it there
+}
+
+void aCallCountsTheOverridesOfTheClassThatItsObjectCanHave1() {
+	Map<i64, Item> all = {};
+	all[1] = Item();
+	Named<Item> named = Named<Item>();
+	named["a"] = Item();
+	fill({}, Item());
+	empty({});
+	emptyNamed(Named<Item>());
+	Console.print(all.length + named.length);
+}
+
+abstract class Widget {
+	public Widget() {}
+	abstract void draw();
+	public void refresh() {
+		self.draw();
+	}
+	public void refreshTwice() {
+		self.refresh();
+		self.refresh();
+	}
+}
+
+class Label extends Widget {
+	public i64 drawn = 0;
+	public Label() {
+		super();
+	}
+	override void draw() {
+		self.drawn += 1;
+	}
+	@ui public void set() {
+		self.refresh();
+		super.refreshTwice();
+	}
+}
+
+class Title extends Label {
+	public Title() {
+		super();
+	}
+}
+
+class Slow extends Widget {
+	public Slow() {
+		super();
+	}
+	override void draw() {
+		Clock.waitMillis(1);
+	}
+}
+
+class Slower extends Slow {
+	public Slower() {
+		super();
+	}
+}
+
+@ui void show(Label label, Slow other) {
+	label.refreshTwice();
+	label.set();
+	other.refresh(); // error E0136: 'show' forbids 'blocks', reached 'blocks:threadWait' via show > Widget.refresh > Widget.draw > Slow.draw > Clock.waitMillis > Clock.pause: let another thread do it, with 'Background<T>.run' of Library.Core, which returns at once
+}
+
+void aCallCountsTheOverridesOfTheClassThatItsObjectCanHave2() {
+	Label label = Label();
+	show(label, Slow());
+	Slow().refresh();
+	Console.print(label.drawn);
+}
+
+@requires(x) void f(i64 x) {} // 11: error E0103: expected bool, found i64
+
+/// Invalid placements and types.
+void requiresAndEnsuresContracts1() {
+	f(1);
+}
+
+@noThrow bool same<T : IEquatable>(T a, T b) {
+	return a == b; // 11: error E0136: call to '==' can't guarantee avoiding 'throws'
+}
+
+/// 2. Generic protocol operators (IEquatable): rejected on @noThrow generic, caught via instance BFS on callers,
+/// and allowed when instantiated with pure primitive types like i64.
+void step9EffectAndContractRegressions1() {
+	Console.print(same(i64(1), i64(1)));
+}
+
+class Person {
+	public string name;
+	@requires(self.name.length > 0) public Person(string name) { // 12: error E0116: 'self' can't be used in a constructor's precondition
+		self.name = name;
+	}
+}
+
+/// 4. Constructor @requires forbids `self`, and @ensures drops mutated narrowing.
+void step9EffectAndContractRegressions5() {
+	Person p = Person("a");
+}
+
+@requires(x != null) @ensures(x + 1 > 0) void bad(i64? x) { // 31: error E0119: this may have no value: check it with `!= null` first
+	x = null;
+}
+
+void step9EffectAndContractRegressions6() {
+	bad(i64(1));
+}
+
+@ui @blocking(io) void step9EffectAndContractRegressions9() {} // 24: error E0136: effect 'blocks:io' conflicts with restriction 'blocks' on 'step9EffectAndContractRegressions9'
+
+i64 doIo() {
+	ioWork();
+	return 1;
+}
+
+@blocking(io) void ioWork() {}
+
+@ui i64 badUi(i64 x = doIo()) { // error E0136: 'badUi' forbids 'blocks', reached 'blocks:io' via badUi > doIo: let another thread do it, with 'Background<T>.run' of Library.Core, which returns at once
+	return x;
+}
+
+void step9EffectAndContractRegressions11() {
+	Console.print(badUi());
+}

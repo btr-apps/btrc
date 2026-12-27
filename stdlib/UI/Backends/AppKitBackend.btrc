@@ -1,20 +1,15 @@
 //! AppKitBackend: live macOS AppKit UI backend implementing `IUIBackend` and `IFrameCapture`.
 //!
-//! Mounts real native AppKit controls (`NSButton`, `NSSwitch`, `NSSlider`, `NSTextField`,
-//! `NSSearchField`, `NSPopUpButton`, `NSSegmentedControl`, `NSProgressIndicator`,
-//! `NSLevelIndicator`, `NSVisualEffectView`, `NSScrollView`, `NSImageView`), wires real
-//! `BtrcUiActionTarget` ObjC delegates into `ControlHost`, pumps AppKit events non-blockingly,
-//! positions views via direct by-value `CGRect`/`CGSize`/`CGPoint` messaging inside `CATransaction` (zero Auto
-//! Layout), and captures live snapshots without Screen Recording permission.
+//! Each node has a view of AppKit's own: `NSButton`, `NSSwitch`, `NSSlider`, `NSTextField`, `NSSearchField`, `NSPopUpButton`, `NSSegmentedControl`,
+//! `NSProgressIndicator`, `NSLevelIndicator`, `NSVisualEffectView`, `NSScrollView` or `NSImageView`. The library's layout places them, without Auto
+//! Layout. `BtrcUiActionTarget` tells `ControlHost` what a person does. A picture of the window needs no permission to record the screen.
 
 import Library.Commands.{Command, Commands};
 import Library.Core.Collections.{Handle, HandleMap};
 import Library.Core.Concurrency.MainQueue;
 import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
-import Library.UI.Backends.AppKitCapture;
-import Library.UI.Backends.AppKitControls;
-import Library.UI.Backends.{AppKitDrawing, AppKitForm, AppKitFrames, AppKitInput, AppKitLook, AppKitPeers, AppKitQuestion, AppKitReader, AppKitText, AppKitWake, AppKitWindow, UIBackend};
+import Library.UI.Backends.{AppKitAreas, AppKitCapture, AppKitControls, AppKitDrags, AppKitDrawing, AppKitFields, AppKitForm, AppKitFrames, AppKitInput, AppKitLook, AppKitPeers, AppKitQuestion, AppKitReader, AppKitText, AppKitWake, AppKitWindow, UIBackend};
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.Inspection;
@@ -24,9 +19,7 @@ import Library.UI.RawAppKit;
 import Library.UI.Services.{AppKitServices, Menu};
 import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.ControlHost;
-import Library.UI.Tree.Session;
-import Library.UI.Tree.{Values, ViewTree};
+import Library.UI.Tree.{ControlHost, Session, Values, ViewTree};
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
 
@@ -35,12 +28,12 @@ const f64 SAME_PLACE = 0.01;
 const u64 APPKIT_EVENT_MASK_ANY = 0xFFFFFFFFFFFFFFFF;
 const i64 DEFAULT_PUMP_EVENT_LIMIT = 64;
 
-/// Live macOS AppKit `IUIBackend` and `IFrameCapture` with native interactive controls,
-/// `BtrcUiActionTarget` dispatch into `ControlHost`, non-blocking event pumping, and offscreen capture.
-public class AppKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
+/// The windows and controls of macOS.
+public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, IUITypedSteps, IUIMenuButtons, IFrameCapture {
 	private const AppKitQuestion alert = AppKitQuestion();
 	HandleMap<View, NodePeer> peers = HandleMap<View, NodePeer>();
 	HandleMap<View, NodePlace> places = HandleMap<View, NodePlace>();
+	const AppKitAreas areas = AppKitAreas();
 	const ObjcSel action = actionSelector();
 	AppKitWindow? hostWindow = null;
 	/// Who gets what a person does in the window.
@@ -59,6 +52,7 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 	/// Whether the window gets a size from the session now, and a scroll view its place.
 	private bool isResizing = false;
 	private bool isMovingDocument = false;
+	private bool hasMovedDocument = false;
 	private AppKitFrames? frames = null;
 	/// Whether the session waits for a frame.
 	private bool isFrameWanted = false;
@@ -104,7 +98,7 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 			}, (isActive) => {
 				AppKitBackend? backend = @weak(self);
 				backend.session?.setActive(isActive);
-			});
+			}, AppKitDrags(self));
 			self.frames = AppKitFrames(shown, (seenAt) => {
 				@weak(self)?.showFrame(seenAt);
 			});
@@ -311,7 +305,8 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 			f64 toX = scroll.across.follow(now.x);
 			f64 toY = scroll.down.follow(now.y);
 			if (scroll.across.document != now.x || scroll.down.document != now.y) {
-				self.moveDocument(node, peer.view, scroll);
+				self.moveDocument(peer.view, scroll);
+				self.placeScrolled();
 			}
 			if (toX != fromX || toY != fromY) {
 				f64 zoom = host.tree.viewportZoomOf(node);
@@ -321,8 +316,8 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		}
 	}
 
-	/// Scrolls the document to where its axes say it is, and keeps what is in it at its place in the window.
-	private void moveDocument(Handle<View> node, NSView view, ScrollPeer scroll) {
+	/// Scrolls the document to where its axes say it is. `placeScrolled` places what is in it.
+	private void moveDocument(NSView view, ScrollPeer scroll) {
 		self.isMovingDocument = true;
 		try {
 			NSClipView_scrollToPoint(scroll.clip, CGPoint(scroll.across.document, scroll.down.document));
@@ -331,14 +326,23 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		} finally {
 			self.isMovingDocument = false;
 		}
-		for child in scroll.children {
-			NSView? shown = self.viewOf(child);
-			NodePlace? place = self.places[child];
-			Rect? rect = place.rect;
-			if (shown != null && rect != null) {
-				self.placeView(child, shown, node, rect);
+		scroll.hasMoved = true;
+		self.hasMovedDocument = true;
+	}
+
+	/// Gives what is in the documents that have moved its place in them. That is after the layout, so a row that scrolls with its document stays
+	/// where it is in it, and AppKit isn't told.
+	private void placeScrolled() {
+		for (i64 i = 0; self.hasMovedDocument && i < self.scrollers.length; i += 1) {
+			ScrollPeer? scroll = self.peers[self.scrollers[i]].scroll;
+			if (scroll != null && scroll.hasMoved) {
+				scroll.hasMoved = false;
+				for child in scroll.children {
+					self.placeAgain(child);
+				}
 			}
 		}
+		self.hasMovedDocument = false;
 	}
 
 	/// Puts the view of `handle` at `rect` of the window, in the view of `parent`. AppKit isn't told what it knows.
@@ -376,16 +380,23 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		return slot >= 0 && slot < self.peers.slotCount ? self.peers.handleAt(slot) : Handle();
 	}
 
+	/// The node of the field in which `editor` takes the keys, or none.
+	Handle<View> nodeOfEditor(NSView editor) {
+		NSView? field = NSText_isFieldEditor(editor) ? NSText_delegate(editor) : null;
+		return field != null ? self.nodeOf(field) : self.areas.nodeOf(editor);
+	}
+
 	/// Types `text` into the field `handle` in place of its text, through AppKit's editor as from the keyboard. False if it is
 	/// no field of an attached window.
 	public bool typeText(Handle<View> handle, string text) {
 		self.ensureOpen();
 		NSView? field = self.viewOf(handle);
 		AppKitWindow? window = self.hostWindow;
-		if (field == null || !self.isControl(handle) || window == null || window.isClosed) {
+		AppKitArea? area = self.areas.of(handle);
+		if (field == null || area == null && !self.isControl(handle) || window == null || window.isClosed) {
 			return false;
 		}
-		window.focus(field);
+		window.focus(area != null ? area.text : field);
 		NSView? editor = window.editor;
 		if (editor == null) {
 			return false;
@@ -393,6 +404,28 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		NSText_selectAll(editor, null);
 		NSStandardKeyBindingResponding_insertText(editor, makeAppKitString(text));
 		return true;
+	}
+
+	public bool isInText { get => isOnlyRead(self.hostWindow.editor); }
+
+	public bool hasTypedStep(bool isRedo) {
+		return typedStepsOf(self.hostWindow.editor, isRedo) != null;
+	}
+
+	/// AppKit tells of the new text as after a key.
+	public bool takeTypedStep(bool isRedo) {
+		NSUndoManager? steps = typedStepsOf(self.hostWindow.editor, isRedo);
+		if (steps != null && isRedo) {
+			NSUndoManager_redo(steps);
+		} else if (steps != null) {
+			NSUndoManager_undo(steps);
+		}
+		return steps != null;
+	}
+
+	public bool editText(TextEdit edit) {
+		NSView? editor = self.hostWindow.editor;
+		return editor != null && AppKitInput.edit(editor, edit == TextEdit.Cut ? "x" : edit == TextEdit.Copy ? "c" : edit == TextEdit.Paste ? "v" : "a");
 	}
 
 	/// Shows the window in the appearance for `theme`. When it's the one that the person has chosen for macOS, the window keeps
@@ -540,59 +573,14 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		if (host == null || peer == null || !host.tree.isValid(handle)) {
 			return;
 		}
-		ControlKind k = peer.kind;
-		NSView v = peer.view;
-		if (k == ControlKind.Button) {
-			host.dispatchClick(handle);
-		} else if (k == ControlKind.Switch || k == ControlKind.Disclosure) {
-			bool liveOn = (k == ControlKind.Switch ? NSSwitch_state(v) : NSButton_state(v)) != 0;
-			if (host.tree.isChecked(handle) == liveOn) {
-				host.withQuiet(() => {
-					host.tree.setChecked(handle, !liveOn);
-				});
-			}
-			host.dispatchToggle(handle);
-		} else if (k == ControlKind.Slider) {
-			bool isEnd = !isPointerPressed();
-			host.dispatchSlider(handle, NSControl_doubleValue(v), isEnd);
-			self.showNow();
-			if (isEnd) {
-				tellSliderValue(host, handle, v);
-			}
-		} else if (k == ControlKind.Picker) {
-			i64 idx = NSPopUpButton_indexOfSelectedItem(v);
-			if (idx >= 0) {
-				host.dispatchSelect(handle, idx);
-			}
-		} else if (k == ControlKind.SegmentedControl) {
-			i64 idx = NSSegmentedControl_selectedSegment(v);
-			if (idx >= 0) {
-				host.dispatchSelect(handle, idx);
-			}
-		} else if (isAppKitField(k)) {
-			// A search field also sends its action when its text is cleared.
-			self.takeText(host, handle, v);
-			if (k == ControlKind.TextField && !self.input.isAfterReturn) {
-				host.endTextEditing();
-			}
-		}
+		self.input.use(self, host, handle, peer.kind, peer.view);
 	}
 
 	/// Shows what has changed while AppKit follows a pointer that is pressed, when no other frame is drawn.
-	private void showNow() {
+	void showNow() {
 		UISession? session = self.session;
 		if (session != null && !session.isClosed) {
 			session.sync();
-		}
-	}
-
-	/// Gives the host the text of the field `handle`, unless it has it. AppKit shows a broken character as another one, and that alone
-	/// changes nothing.
-	private void takeText(ControlHost host, Handle<View> handle, NSView field) {
-		string text = appKitText(NSControl_stringValue(field));
-		string known = host.tree.textOf(handle);
-		if (known != text && appKitText(makeAppKitString(known)) != text) {
-			host.dispatchSetText(handle, text);
 		}
 	}
 
@@ -604,12 +592,14 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		if (host == null || field == null || !host.tree.isValid(handle)) {
 			return;
 		}
+		AppKitArea? area = self.areas.of(handle);
+		area?.showHint();
 		NSView? editor = window != null && !window.isClosed ? window.editor : null;
 		if (!isEnd && editor != null && NSTextInputClient_hasMarkedText(editor)) {
 			// An input method composes a character, which isn't typed yet.
 			return;
 		}
-		self.takeText(host, handle, field);
+		takeText(host, handle, field, area);
 		if (isEnd && host.editedNode == handle) {
 			host.endTextEditing();
 		}
@@ -623,7 +613,7 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 			self.destroyNativeNode(before);
 		}
 		AppKitWindow? hw = self.hostWindow;
-		NSView? made = createNativeControlView(kind, hw != null && !hw.isClosed ? hw.rootView : null);
+		NSView? made = createNativeControlView(kind, hw != null && !hw.isClosed ? hw.rootView : null, handle.slot + 1);
 		if (made == null) {
 			throw PlatformError("AppKit made no view", -1);
 		}
@@ -643,6 +633,9 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 				FormPart? part = FormPart.of(made, kind);
 				part?.show(self.colors);
 				self.peers[handle] = NodePeer(kind, made, null, scroll, canvas, picture, null, part);
+				if (kind == ControlKind.TextArea) {
+					self.areas.add(AppKitArea(handle, made, (isEnd) => @weak(self)?.tellTyping(handle, isEnd)));
+				}
 			} catch (IError error) {
 				canvas?.close();
 				throw error;
@@ -654,7 +647,7 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 			try {
 				@weak(self)?.handleNativeAction(handle);
 			} catch (IError ignored) {}
-		}), isAppKitField(kind) ? self.typingIn(handle) : null);
+		}), isFieldOfAppKit(kind) ? self.typingIn(handle) : null);
 		try {
 			self.peers[handle] = NodePeer(kind, made, called, null);
 			if (self.colors.isThemed) {
@@ -664,7 +657,6 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 			called.close();
 			throw error;
 		}
-		NSControl_setTag(made, handle.slot + 1);
 		NSControl_setTarget(made, called.target);
 		NSControl_setAction(made, self.action);
 		if (called.typing != null) {
@@ -673,15 +665,13 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 	}
 
 	private UIFieldEvents typingIn(Handle<View> handle) {
-		return UIFieldEvents((u64 _changed) => {
-			try {
-				@weak(self)?.handleTyping(handle, false);
-			} catch (IError ignored) {}
-		}, (u64 _ended) => {
-			try {
-				@weak(self)?.handleTyping(handle, true);
-			} catch (IError ignored) {}
-		});
+		return UIFieldEvents((u64 _changed) => @weak(self)?.tellTyping(handle, false), (u64 _ended) => @weak(self)?.tellTyping(handle, true));
+	}
+
+	@noThrow private void tellTyping(Handle<View> handle, bool isEnd) {
+		try {
+			self.handleTyping(handle, isEnd);
+		} catch (IError ignored) {}
 	}
 
 	public void destroyNativeNode(Handle<View> handle) {
@@ -689,6 +679,7 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		NodePeer? peer = self.peers.remove(handle);
 		NodePlace? place = self.places.remove(handle);
 		self.labelTexts.forget(handle);
+		self.areas.forget(handle);
 		self.windowNodeHandle = self.windowNodeHandle == handle ? Handle() : self.windowNodeHandle;
 		self.focusShown = self.focusShown == handle ? Handle() : self.focusShown;
 		ScrollPeer? scroll = peer.scroll;
@@ -739,13 +730,17 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 			made.menu?.close();
 			throw error;
 		}
-		AppKitMenu? native = made != null ? made.menu.peer as AppKitMenu? : null;
-		NSView_setMenu(peer.view, native != null ? native.nativeMenu : null);
+		showMenu(peer.view, made);
 		peer.menu.menu?.close();
 		if (peer.kind == ControlKind.Label) {
 			self.labelTexts.setHasMenu(handle, shown != null);
 			self.placeAgain(handle);
 		}
+	}
+
+	public bool openMenuOf(Handle<View> handle) {
+		NodePeer? peer = self.peers[handle];
+		return peer != null && openBelow(peer.view, peer.menu);
 	}
 
 	/// Places the view of `handle` where it is, after a change of how much of its place it takes.
@@ -808,7 +803,7 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		f64 toX = scroll.across.show(at.x);
 		f64 toY = scroll.down.show(at.y);
 		if (toX != beforeX || toY != beforeY) {
-			self.moveDocument(handle, peer.view, scroll);
+			self.moveDocument(peer.view, scroll);
 		}
 	}
 
@@ -819,7 +814,8 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 			return;
 		}
 		self.focusShown = isFocused ? handle : Handle();
-		window.focus(isFocused && isInteractiveAppKitControl(peer.kind) ? peer.view : null);
+		AppKitArea? area = self.areas.of(handle);
+		window.focus(!isFocused ? null : area != null ? area.text : isInteractiveAppKitControl(peer.kind) ? peer.view : null);
 	}
 
 	public void updateProps(ViewTree tree, Handle<View> handle, u64 dirtyMask) {
@@ -843,6 +839,9 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 			shownBits |= tree.showsFocus(handle) ? 0 : PROP_BIT_BORDER_COLOR;
 		}
 		syncControlVisualProps(tree, handle, kind, v, shownBits, self.colors);
+		if (kind == ControlKind.TextArea) {
+			self.areas.of(handle)?.show(tree, dirtyMask, self.colors);
+		}
 		if (kind == ControlKind.Slider && (dirtyMask & PROP_BIT_VALUE) != 0) {
 			tellSliderValue(self.eventHost, handle, v);
 		}
@@ -928,6 +927,7 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		if (self.batchArrangeDepth <= 0) {
 			return;
 		}
+		self.placeScrolled();
 		self.batchArrangeDepth -= 1;
 		CATransaction_commit();
 	}

@@ -39,7 +39,7 @@ def hand_written() -> list[Path]:
         manifest = Path(folder, "btrc.toml")
         if "btrc.toml" in files and manifest.read_text().startswith("# `btrc-build bind` wrote this file"):
             continue
-        found += [Path(folder) / name for name in files if not name.startswith(".")]
+        found += [Path(folder) / name for name in files if not name.startswith(".") and name != "build"]  # a link to one that has gone
     return sorted(found)
 
 
@@ -87,10 +87,12 @@ def supplied() -> tuple[list[str], list[str]]:
     std_btrc = [p for p in STDLIB.rglob("*.btrc") if "build" not in p.relative_to(ROOT).parts] if STDLIB.exists() else []
     corp_btrc = [p for p in CORPUS.rglob("*.btrc") if "build" not in p.relative_to(ROOT).parts]
     for path in sorted([*std_btrc, *corp_btrc]):
+        if "@native" not in (text := path.read_text()):
+            continue
         root = next(folder for folder in path.parents if (folder / "btrc.toml").exists())
         package = manifest.package((root / "btrc.toml").read_text(), "btrc.toml", stdlib)["name"]
         module = ".".join([package, *path.relative_to(root).with_suffix("").parts])
-        parsed = json.loads(jobs.parse({"source": path.read_text(), "language": str(LANGUAGE), "identity": ""}))
+        parsed = json.loads(jobs.parse({"source": text, "language": str(LANGUAGE), "identity": ""}))
         declared += [f"{module}.{each['label']}" for each in parsed.get("declarations", [])
                      if "names" in each["declares"]]
     extra = [f"{target} has code for {name}, which no package of stdlib/ or tests/corpus declares"
@@ -198,8 +200,11 @@ class Limits(unittest.TestCase):
         surface = conventions.load_surface(language)
         systems = surface.part("host", "targets").split(",")
         for path, package in manifests().items():
+            text = path.read_text()
+            if path.parent.name == "ManifestErrors" and re.search(r"#\s*\d+:\s*error E\d+", text):
+                continue  # ManifestErrors/btrc.toml intentionally tests invalid manifest tables and keys
             files = [str(file) for file in path.parent.rglob("*.btrc")]
-            wrong += [f"{path}:{line}: {why}" for line, why in manifest.errors(path.read_text(), package, language, LANGUAGE)]
+            wrong += [f"{path}:{line}: {why}" for line, why in manifest.errors(text, package, language, LANGUAGE)]
             wrong += [f"{path}: {system}: {why}" for system in systems
                       for why in bind_gen.platform_files(str(path.parent), package, system, files)[2]]
         self.assertEqual(wrong, [])
@@ -224,10 +229,11 @@ class Limits(unittest.TestCase):
                    for file in files}
         own = {file for file in files if STDLIB not in file.parents
                or next(folder for folder in file.parents if (folder / "btrc.toml").exists()) == STDLIB / "UI"}
-        systems |= {name: listed.get(file, everywhere) for file, name in files.items()}
+        placed = set(systems)  # the manifest gives such a module a file for each system, and one of them may have the module's name
+        systems = {name: listed.get(file, everywhere) for file, name in files.items()} | systems
         for _ in range(5):  # a module below, such as the classes of WinUI, needs no list: it is where all that it imports is
             systems |= {files[file]: systems[files[file]].intersection(*(systems.get(name, everywhere) for name in imports[file]))
-                        for file in files.keys() - own}
+                        for file in files.keys() - own if files[file] not in placed}
         missing = {f"{file.relative_to(ROOT)} imports {name}": sorted(
             (listed.get(file, everywhere) - systems.get(name, everywhere)) & (everywhere if STDLIB in file.parents else {"macos", "linux", "windows"}))
             for file in sorted(own) for name in imports[file]}

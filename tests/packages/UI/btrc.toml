@@ -36,7 +36,8 @@ calls = [{ name = "requestFrame", symbol = "Window.requestAnimationFrame", fn = 
 [[platform.modules]]
 os = ["macos"]
 modules = [
-	"AppKitBarsTest.btrc", "AppKitControlsTest.btrc", "AppKitDisplayTest.btrc", "AppKitFormTest.btrc", "AppKitPaintingTest.btrc",
+	"AppKitBarsTest.btrc", "AppKitControlsTest.btrc", "AppKitDisplayTest.btrc", "AppKitFieldsTest.btrc", "AppKitFormTest.btrc",
+	"AppKitPaintingTest.btrc",
 	"Scrolling/AScrollInARealWindowAllocatesNothingButTheTextOfNewRows.btrc",
 	"Text/ALabelOfAppkitIsAsWideAsItsLongestLine.btrc", "Text/LabelsAreAsHighAsTheirLines.btrc",
 ]

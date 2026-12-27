@@ -74,7 +74,8 @@ KINDS = """import Library.Commands.{Command, Commands};
 import Library.Core.Data.JSON;
 import Library.Core.Memory.Runtime;
 import Library.Core.Reactive.State;
-import Library.UI.Services.{Clipboard, FilePicker, PickedFile};
+import Library.System.PickedFile;
+import Library.UI.Services.{Clipboard, FilePicker};
 import Library.UI.View.{UI, View, Window};
 
 View all(Commands commands, Window window) {
@@ -623,7 +624,7 @@ class UIWebTest(WindowTest):
         self.assertEqual(browser.errors, [])
 
     def test_what_a_person_does_with_keys_a_mouse_a_finger_and_a_pen(self):
-        browser = self.window("Kinds", KINDS)
+        browser = self.window("Kinds", KINDS, "Library.System")
         browser.take_keys()
         browser.ask("window.dispatchEvent(new Event('focus')); 1")
         self.says(browser, "active: true")

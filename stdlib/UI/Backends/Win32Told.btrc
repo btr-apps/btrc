@@ -1,0 +1,97 @@
+//! Win32Told: tells screen readers that a control has another value now, and which one it had before.
+
+import Library.Core.Collections.Handle;
+import Library.Interop.Windows.WideString;
+import Library.UI.Backends.{Win32Constants, Win32Reader};
+import Library.UI.ControlCatalog;
+import Library.UI.Items.ShownItem;
+import Library.UI.Tree.{ControlHost, ValueText, ViewTree};
+import Library.UI.View.View;
+import Library.UI.Win32.RawReader;
+
+/// The value of a control as a reader hears of it: a number and a text for a slider, whole percents for a progress bar, a text for segments, and a
+/// state for what is on or open.
+struct ReadValue {
+	const f64? number;
+	const string? text;
+	const bool? isOn;
+
+	ReadValue(f64? number, string? text, bool? isOn) {
+		self.number = number;
+		self.text = text;
+		self.isOn = isOn;
+	}
+
+	static ReadValue of(ControlHost host, Handle<View> node) {
+		ViewTree tree = host.tree;
+		switch (tree.kindOf(node)) {
+			case ControlKind.Slider:
+				return ReadValue(tree.valueOf(node), readerValueOf(host, node), null);
+			case ControlKind.ProgressIndicator:
+				// A bar can move with every picture, which nobody wants to hear.
+				return ReadValue(isEndless(tree, node) ? null : Math.round(tree.progressOf(node) * 100.0) / 100.0, null, null);
+			case ControlKind.SegmentedControl:
+				return ReadValue(null, readerValueOf(host, node), null);
+			case ControlKind.Switch, ControlKind.Disclosure:
+				return ReadValue(null, null, tree.isChecked(node));
+			default:
+				return ReadValue(null, null, shownItemOf(host, node).isOpen);
+		}
+	}
+}
+
+/// What the readers know of one control. Windows gets both values in memory that stays the same, and texts in one of their own, since
+/// that ends the text that it had.
+class Win32Told {
+	private ReadValue? last = null;
+	private const VARIANT before = VARIANT();
+	private const VARIANT now = VARIANT();
+	private const VARIANT textBefore = VARIANT();
+	private const VARIANT textNow = VARIANT();
+
+	Win32Told() {}
+
+	/// Keeps `value` as the one that the readers know, or null when nobody listens.
+	void keep(ReadValue? value) {
+		self.last = value;
+	}
+
+	/// Tells what is new in `value`. A state is the property `stateId` of its control.
+	void tell(SimpleSink element, ReadValue value, i32 stateId) {
+		ReadValue? last = self.last;
+		self.last = value;
+		f64? number = value.number;
+		if (number != null && last.number != number) {
+			setNumber(self.before, last.number);
+			setNumber(self.now, number);
+			UiaRaiseAutomationPropertyChangedEvent(element, UIA_RANGE_VALUE, self.before, self.now);
+		}
+		bool? isOn = value.isOn;
+		if (isOn != null && last.isOn != isOn) {
+			setState(self.before, last.isOn);
+			setState(self.now, isOn);
+			UiaRaiseAutomationPropertyChangedEvent(element, stateId, self.before, self.now);
+		}
+		string? text = value.text;
+		if (text != null && last.text != text) {
+			setText(self.textBefore, last.text);
+			setText(self.textNow, text);
+			UiaRaiseAutomationPropertyChangedEvent(element, UIA_VALUE_TEXT, self.textBefore, self.textNow);
+		}
+	}
+}
+
+void setText(VARIANT into, string? text) {
+	into.vt = text == null ? IS_NOTHING : IS_TEXT;
+	into.bstrVal = makeToldText(utf8ToWideNullTerminated((text || "").replace("\0", "")));
+}
+
+void setNumber(VARIANT into, f64? number) {
+	into.vt = number == null ? IS_NOTHING : IS_REAL;
+	into.dblVal = number || 0.0;
+}
+
+void setState(VARIANT into, bool? isOn) {
+	into.vt = isOn == null ? IS_NOTHING : IS_NUMBER;
+	into.lVal = isOn == true ? 1 : 0;
+}
