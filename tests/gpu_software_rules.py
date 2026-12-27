@@ -402,6 +402,3 @@ def smaller_colors(name: str, width: int, height: int, raw: bytes) -> list[list[
     return made
 
 
-def smaller(name: str, width: int, height: int, raw: bytes) -> bytes:
-    """The texels of the next level."""
-    return b"".join(struct.pack("<f", color[0]) if name == "R32Float" else STORES[name](color) for color in smaller_colors(name, width, height, raw))

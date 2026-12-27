@@ -1,0 +1,14 @@
+//! The program of these tests, and of the programs that they start.
+
+import AudioEndsTests.OtherPrograms;
+import Library.System.Env;
+import Library.Testing.TestProgram;
+
+i32 main(Vector<string> args) {
+	string? name = Env.get(PROGRAM);
+	if (name != null) {
+		runAs(name);
+		return 0;
+	}
+	return TestProgram.run(@tests(), args);
+}

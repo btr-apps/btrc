@@ -1,0 +1,86 @@
+//! What the tests of readers and writers of sound files share: files in memory, and samples that say where they are.
+
+import Library.Audio.{AudioReader, FLACCodec, WAVCodec};
+
+/// Counts what is read of a file.
+class Counted implements IAudioBytes {
+	const MemoryRange<u8> bytes;
+	i64 count = 0;
+	Counted(const MemoryRange<u8> bytes) {
+		self.bytes = bytes;
+	}
+	public i64 length { get => self.bytes.length; }
+	public i64 readAt(i64 offset, MemoryRange<u8> buffer) {
+		i64 there = Math.clamp(self.bytes.length - offset, 0, buffer.length);
+		buffer.copyRange(0, self.bytes, offset, there);
+		self.count += there;
+		return there;
+	}
+}
+
+/// All that a reader gives, in parts of a length that nothing else has.
+Vector<MemoryRange<f32>> readAll(IAudioReader reader) {
+	Vector<MemoryRange<f32>> all = [];
+	for (i64 c = 0; c < reader.channels; c += 1) {
+		all.push(MemoryRange.allocate<f32>(reader.frameCount));
+	}
+	i64 at = 0;
+	while (at < reader.frameCount) {
+		i64 count = reader.read(all, at, Math.min(137, reader.frameCount - at));
+		if (count == 0) {
+			throw StateError("the reader ends too early");
+		}
+		at += count;
+	}
+	if (reader.read(all, 0, 100) != 0) {
+		throw StateError("there is more than the reader said");
+	}
+	return all;
+}
+
+/// Noise that is never the same twice in a row, so each sample says where it is.
+MemoryRange<i32> noise(i64 frames, i64 seed) {
+	MemoryRange<i32> out = MemoryRange.allocate<i32>(frames);
+	u64 state = u64(seed);
+	for (i64 i = 0; i < frames; i += 1) {
+		state = state * 6364136223846793005 + 1442695040888963407;
+		out[i] = i32(i64(state >> 48) - 32768);
+	}
+	return out;
+}
+
+string refusal(Function<void()> work) {
+	try {
+		work();
+	} catch (IError refused) {
+		return refused.message();
+	}
+	return "nothing";
+}
+
+/// A sound that a FLAC file can make shorter: a tone with a little noise, much of it alike in all channels.
+Vector<MemoryRange<f32>> tones(i64 channels, i64 frames) {
+	MemoryRange<i32> hiss = noise(frames, 5);
+	Vector<MemoryRange<f32>> out = [];
+	for (i64 c = 0; c < channels; c += 1) {
+		MemoryRange<f32> channel = MemoryRange.allocate<f32>(frames);
+		for (i64 i = 0; i < frames; i += 1) {
+			channel[i] = f32(0.6 * Math.sin(f64(i) * 0.031) + 0.2 * Math.sin(f64(i * (c + 1)) * 0.0021) + f64(hiss[i]) / 3000000.0);
+		}
+		out.push(channel);
+	}
+	return out;
+}
+
+/// The largest difference between a file and the first samples of `sound`.
+f64 difference(const MemoryRange<u8> file, Vector<MemoryRange<f32>> sound) {
+	IAudioReader reader = openAudio(AudioBytesInMemory(file));
+	Vector<MemoryRange<f32>> all = readAll(reader);
+	f64 most = reader.channels == sound.length ? 0.0 : 9.0;
+	for (i64 c = 0; c < reader.channels; c += 1) {
+		for (i64 i = 0; i < reader.frameCount; i += 1) {
+			most = Math.max(most, Math.abs(f64(all[c][i]) - f64(sound[c][i])));
+		}
+	}
+	return most;
+}

@@ -3,6 +3,7 @@
 //! The width of a text comes from a canvas, which doesn't make the browser lay out the page. Only a text that has to break into lines
 //! is laid out, in an element that nobody sees.
 
+import Library.Core.Bytes.ASCII;
 import Library.Core.Collections.{Handle, HandleMap};
 import Library.Geometry.Rect;
 import Library.UI.Backends.{DomControls, DomLook, DomStyle};
@@ -16,6 +17,7 @@ import Library.UI.View.View;
 
 /// After so many sizes the old ones are forgotten.
 const i64 MOST_SIZES = 2000;
+const string TEN_ZEROS = "0000000000";
 
 /// What is known about the text of a label.
 class DomLabelText {
@@ -54,6 +56,8 @@ class DomTextMeasurer implements ITextMeasurer {
 	/// How large controls like to be, by what they show.
 	private Map<string, Size> sizes = {};
 	private string switchName = "";
+	/// How much wider a digit is in each font of the pen when all of them are equally wide.
+	private Map<string, f64> digitRoom = {};
 
 	/// `elementOf` gives the element of a control.
 	DomTextMeasurer(DomLook look, Element ruler, @ui Function<Element?(Handle<View>)> elementOf) {
@@ -76,6 +80,31 @@ class DomTextMeasurer implements ITextMeasurer {
 	void forgetAll() {
 		self.texts.clear();
 		self.sizes.clear();
+		self.digitRoom.clear();
+	}
+
+	/// How wide `line` is, for which the pen's style is `pen`. A canvas can't have digits that are equally wide. So the line is measured with
+	/// a 0 in place of each digit, and what a digit has more then is added.
+	private f64 lineWidth(string line, TextFont font, f64 size, string pen) {
+		if (line.isEmpty || !font.hasEqualDigits) {
+			return line.isEmpty ? 0.0 : self.widthOf(line, pen);
+		}
+		var (zeros, digits) = withZeros(line);
+		return self.widthOf(zeros, pen) + (digits == 0 ? 0.0 : f64(digits) * self.roomOfDigit(font, size, pen));
+	}
+
+	/// The browser lays out ten digits for that, once for each font.
+	private f64 roomOfDigit(TextFont font, f64 size, string pen) {
+		f64? known = self.digitRoom[pen];
+		if (known != null) {
+			return known;
+		}
+		self.brokenFont = null;
+		HTMLElement_setStyle(self.broken, f"{fontStyle(font, size)}width:max-content");
+		Node_setTextContent(self.broken, TEN_ZEROS);
+		f64 room = (DOMRect_width(Element_getBoundingClientRect(self.broken)) - self.widthOf(TEN_ZEROS, pen)) / f64(TEN_ZEROS.length);
+		self.digitRoom[pen] = room;
+		return room;
 	}
 
 	/// How wide `text` is in one line.
@@ -102,11 +131,11 @@ class DomTextMeasurer implements ITextMeasurer {
 		f64 widest = 0.0;
 		i64 lines = 0;
 		if (!text.contains("\n")) {
-			widest = text.isEmpty ? 0.0 : self.widthOf(text, pen);
+			widest = self.lineWidth(text, font, size, pen);
 			lines = 1;
 		} else {
 			for line in text.split("\n") {
-				widest = Math.max(widest, line.isEmpty ? 0.0 : self.widthOf(line, pen));
+				widest = Math.max(widest, self.lineWidth(line, font, size, pen));
 				lines += 1;
 			}
 		}
@@ -218,7 +247,7 @@ class DomTextMeasurer implements ITextMeasurer {
 string sizeName(ViewTree tree, Handle<View> control) {
 	ControlKind kind = tree.kindOf(control);
 	TextFont font = tree.fontOf(control);
-	string start = f"{i64(kind)} {font.size} {weightNumber(font.weight)}{font.family == null ? "" : f" {font.family}"}";
+	string start = f"{i64(kind)} {font.size} {weightNumber(font.weight)}{font.hasEqualDigits ? "=" : ""}{font.family == null ? "" : f" {font.family}"}";
 	switch (kind) {
 		case ControlKind.Button:
 			return f"{start} {i64(tree.iconOf(control))} {tree.titleOf(control)}";
@@ -227,4 +256,16 @@ string sizeName(ViewTree tree, Handle<View> control) {
 		default:
 			return start;
 	}
+}
+
+/// `text` with a 0 in place of each digit, and how many digits it has.
+(string, i64) withZeros(string text) {
+	StringBuilder zeros = StringBuilder();
+	i64 digits = 0;
+	for (i64 at = 0; at < text.length; at += 1) {
+		bool isDigit = ASCII.isDigit(text.byteAt(at));
+		zeros.appendByte(isDigit ? TEN_ZEROS.byteAt(0) : text.byteAt(at));
+		digits += isDigit ? 1 : 0;
+	}
+	return (zeros.toString(), digits);
 }

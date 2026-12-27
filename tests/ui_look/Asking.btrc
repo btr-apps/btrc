@@ -1,0 +1,172 @@
+//! Asking: a window that asks questions with the system's own dialog. A driver presses the buttons of the first three, whose names the window shows.
+//! Then the program answers one before the system has shown it and one that is seen, and closes the window while it asks the last. The tests of Qt
+//! and of WinUI use it, and `result` is `Asking.RIGHT` in the end.
+
+import Library.Commands.Commands;
+import Library.Core.Concurrency.MainQueue;
+import Library.Core.Reactive.State;
+import Library.Core.Time.{Clock, Duration};
+import Library.Testing.UI.QuestionCheck;
+import Library.UI.Backends.UIBackend;
+import Library.UI.FrameBuffer;
+import Library.UI.Question;
+import Library.UI.Tree.Session;
+import Library.UI.View.{UI, View, Window};
+
+/// How long the system gets for each step, and how many steps the window waits for its driver at most.
+const i64 STEP_MILLIS = 1000;
+const i64 MOST_STEPS = 120;
+
+public class Asking {
+	/// What `result` is when all is right.
+	public static const string RIGHT = "Don't Save 0, Cancel 1, Save 2\nthe focus is back: true\nanswered before it was shown: 1, the focus stays where the answer has put it: true\nin the picture: true\nanswered by the program: 1, the focus stays where the answer has put it: true\nno answer when the window closed: true";
+
+	private const Commands commands;
+	private const State<string> wanted = State("");
+	private const View name;
+	private const View other;
+	private const Vector<string> lines = [];
+	private const Vector<i64> given = [];
+	private QuestionCheck? check = null;
+	private Question? shown = null;
+	private OpenedWindow? place = null;
+	private UISession? opened = null;
+	private MainQueue<i64>? steps = null;
+	/// Whether the driver has to press a button now, and how many steps came after the ones with the driver.
+	private bool isPressing = false;
+	private i64 later = 0;
+	/// The picture of the window while it asked.
+	private FrameBuffer? asked = null;
+
+	public Asking() {
+		Commands commands = Commands();
+		self.commands = commands;
+		self.name = UI.textField(commands.text("name", "Name", ""), "Name");
+		self.other = UI.textField(commands.text("other", "Other", ""), "Other");
+	}
+
+	/// What was seen and answered, one line for each.
+	public string result { get => string.join(self.lines, "\n"); }
+
+	/// Opens the window, which asks after a moment.
+	public void open(IUIApplication system) {
+		State<string> wanted = self.wanted;
+		Window window = UI.window("Asking", 560.0, 420.0).body(UI.column([UI.label(wanted.value), self.name, self.other]));
+		OpenedWindow place = system.openWindow(window.title, window.width, window.height);
+		UISession session = UISession.withBackend(place.backend, place.size.width, place.size.height, place.refreshHz, place.capture, place.theme, place.scale, isApple = false, commands = self.commands);
+		self.place = place;
+		self.opened = session;
+		window.mount(session.host);
+		session.sync();
+		place.backend.attachSession(session);
+		place.backend.showWindow();
+		session.host.setFocus(self.name.handle);
+		self.check = QuestionCheck((question) => {
+			@weak(self)?.show(question);
+		}, (label) => {
+			@weak(self)?.press(label);
+		});
+		MainQueue<i64> steps = MainQueue<i64>((_step) => {
+			@weak(self)?.go();
+		});
+		self.steps = steps;
+		MainSender<i64> sender = steps.sender;
+		spawn(() => {
+			for (i64 i = 0; i < MOST_STEPS; i += 1) {
+				Clock.sleep(Duration.fromMillis(STEP_MILLIS));
+				sender.send(i);
+			}
+		}).detach();
+	}
+
+	private void show(Question question) {
+		self.shown = question;
+		self.opened?.ask(question);
+	}
+
+	private void press(string label) {
+		self.isPressing = true;
+		self.wanted.value = f"press {label}";
+	}
+
+	/// A question whose answer moves the focus to the other field.
+	private Question ask() {
+		Question question = Question("Delete \"A & <B>\"?", "This can't be undone.", [Answer("Abbrechen", AnswerRole.Cancel), Answer("Löschen", AnswerRole.Destroys)], (place) => {
+			@weak(self)?.take(place);
+		});
+		self.show(question);
+		return question;
+	}
+
+	private void take(i64 place) {
+		self.given.push(place);
+		self.opened.host?.setFocus(self.other.handle);
+	}
+
+	private bool isIn(View field) {
+		return self.opened.host.focusedHandle == field.handle;
+	}
+
+	private void go() {
+		if (self.isPressing && self.shown.isOpen == true) {
+			return;
+		}
+		self.isPressing = false;
+		if (self.check?.step() == true) {
+			return;
+		}
+		self.later += 1;
+		switch (self.later) {
+			case 1:
+				self.lines.push(self.check.said || "");
+				self.lines.push(f"the focus is back: {self.isIn(self.name)}");
+				self.ask().answer(1);
+			case 2:
+				self.lines.push(f"answered before it was shown: {string.join(self.given.map<string>((each) => f"{each}"), " ")}, the focus stays where the answer has put it: {self.isIn(self.other)}");
+				self.given.clear();
+				self.opened.host?.setFocus(self.name.handle);
+				self.ask();
+			case 3:
+				self.asked = self.picture();
+				self.shown?.answer(1);
+			case 4:
+				self.lines.push(f"in the picture: {self.isOther(self.asked, self.picture())}");
+				self.lines.push(f"answered by the program: {string.join(self.given.map<string>((each) => f"{each}"), " ")}, the focus stays where the answer has put it: {self.isIn(self.other)}");
+				self.given.clear();
+				self.ask();
+			case 5:
+				self.place.backend?.closeWindow();
+			default:
+				return;
+		}
+	}
+
+	private FrameBuffer picture() {
+		FrameBuffer into = FrameBuffer();
+		self.place.capture?.captureFrame(into);
+		return into;
+	}
+
+	/// Whether the middle of the window looks different in the two pictures.
+	private bool isOther(FrameBuffer? asked, FrameBuffer after) {
+		if (asked == null || asked.width != after.width || asked.height != after.height) {
+			return false;
+		}
+		i64 others = 0;
+		i64 stride = after.surface.strideBytes;
+		for (i64 y = after.height / 3; y < after.height * 2 / 3; y += 1) {
+			for (i64 x = after.width / 3; x < after.width * 2 / 3; x += 1) {
+				i64 at = y * stride + x * 4;
+				others += asked.surface.bytes[at] != after.surface.bytes[at] || asked.surface.bytes[at + 1] != after.surface.bytes[at + 1] ? 1 : 0;
+			}
+		}
+		return others > after.width * after.height / 90;
+	}
+
+	public void close() {
+		self.opened?.closeAtOnce();
+		if (self.later == 5) {
+			self.lines.push(f"no answer when the window closed: {self.given.isEmpty && self.shown.isOpen != true}");
+		}
+	}
+}

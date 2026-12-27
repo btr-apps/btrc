@@ -1,0 +1,74 @@
+//! The software device refuses what some GPU can't do. So each device has to do at least what that one says.
+
+import GPUTests.{Devices, RuleScenes};
+import Library.GPU.{Device, Features, Format, FormatSupport, Settings};
+import Library.Testing.{Expect, Test};
+
+void hasWhatWasPromised(GPUDevice device) {
+	GPUDevice every = GPUDevice.createSoftware();
+	try {
+		for format in everyFormat() {
+			GPUFormatSupport can = device.formatSupport(format);
+			GPUFormatSupport want = every.formatSupport(format);
+			Expect.equal(want.usages & ~can.usages, 0, f"usages of {format}");
+			Expect.equal(want.sampleCounts & ~can.sampleCounts, 0, f"sample counts of {format}");
+			Expect.isTrue(can.canFilter || !want.canFilter, f"filters for {format}");
+			Expect.isTrue(can.canBlend || !want.canBlend, f"blending with {format}");
+			Expect.isTrue(can.canResolve || !want.canResolve, f"resolving {format}");
+		}
+		hasFeatures(device.features, every.features);
+		hasLimits(device.limits, every.limits);
+	} finally {
+		every.close();
+	}
+}
+
+void hasFeatures(GPUFeatures has, GPUFeatures wanted) {
+	Expect.isTrue(has.graphics || !wanted.graphics, "graphics");
+	Expect.isTrue(has.magFilter || !wanted.magFilter, "magFilter");
+	Expect.isTrue(has.comparisonSamplers || !wanted.comparisonSamplers, "comparisonSamplers");
+	Expect.isTrue(has.borderColors || !wanted.borderColors, "borderColors");
+	Expect.isTrue(has.stencilReferencePerFace || !wanted.stencilReferencePerFace, "stencilReferencePerFace");
+	Expect.isTrue(has.multisampledArrays || !wanted.multisampledArrays, "multisampledArrays");
+	Expect.isTrue(has.sampledMultisampledArrays || !wanted.sampledMultisampledArrays, "sampledMultisampledArrays");
+	Expect.isTrue(has.specializationConstants || !wanted.specializationConstants, "specializationConstants");
+	Expect.isTrue(has.depthBiasClamp || !wanted.depthBiasClamp, "depthBiasClamp");
+	Expect.isTrue(has.independentBlend || !wanted.independentBlend, "independentBlend");
+	Expect.isTrue(has.vertexStorageWrites || !wanted.vertexStorageWrites, "vertexStorageWrites");
+	Expect.isTrue(has.pixelStorageWrites || !wanted.pixelStorageWrites, "pixelStorageWrites");
+	Expect.isTrue(has.preservesNaN || !wanted.preservesNaN, "preservesNaN");
+	Expect.greaterOrEqual(has.maxStepRate, wanted.maxStepRate, "maxStepRate");
+}
+
+void hasLimits(GPULimits allows, GPULimits asked) {
+	Expect.greaterOrEqual(allows.maxBufferBytes, asked.maxBufferBytes, "maxBufferBytes");
+	Expect.greaterOrEqual(allows.maxTextureDimension2D, asked.maxTextureDimension2D, "maxTextureDimension2D");
+	Expect.greaterOrEqual(allows.maxTextureArrayLayers, asked.maxTextureArrayLayers, "maxTextureArrayLayers");
+	Expect.greaterOrEqual(allows.maxBindGroups, asked.maxBindGroups, "maxBindGroups");
+	Expect.greaterOrEqual(allows.maxVertexBuffers, asked.maxVertexBuffers, "maxVertexBuffers");
+	Expect.greaterOrEqual(allows.maxComputeWorkgroupSizeX, asked.maxComputeWorkgroupSizeX, "maxComputeWorkgroupSizeX");
+	Expect.greaterOrEqual(allows.maxComputeWorkgroupSizeY, asked.maxComputeWorkgroupSizeY, "maxComputeWorkgroupSizeY");
+	Expect.greaterOrEqual(allows.maxComputeWorkgroupSizeZ, asked.maxComputeWorkgroupSizeZ, "maxComputeWorkgroupSizeZ");
+	Expect.greaterOrEqual(allows.maxComputeInvocationsPerWorkgroup, asked.maxComputeInvocationsPerWorkgroup, "maxComputeInvocationsPerWorkgroup");
+	Expect.greaterOrEqual(allows.maxComputeWorkgroupsPerDimension, asked.maxComputeWorkgroupsPerDimension, "maxComputeWorkgroupsPerDimension");
+	Expect.greaterOrEqual(allows.maxColorAttachments, asked.maxColorAttachments, "maxColorAttachments");
+	Expect.greaterOrEqual(allows.maxTextureDimension3D, asked.maxTextureDimension3D, "maxTextureDimension3D");
+	Expect.greaterOrEqual(allows.maxStorageBuffersPerStage, asked.maxStorageBuffersPerStage, "maxStorageBuffersPerStage");
+	Expect.greaterOrEqual(allows.maxStorageTexturesPerStage, asked.maxStorageTexturesPerStage, "maxStorageTexturesPerStage");
+	Expect.greaterOrEqual(allows.maxUniformBufferBindingBytes, asked.maxUniformBufferBindingBytes, "maxUniformBufferBindingBytes");
+	Expect.greaterOrEqual(allows.maxColorAttachmentBytesPerSample, asked.maxColorAttachmentBytesPerSample, "maxColorAttachmentBytesPerSample");
+	Expect.greaterOrEqual(allows.maxStorageBufferBindingBytes, asked.maxStorageBufferBindingBytes, "maxStorageBufferBindingBytes");
+	Expect.greaterOrEqual(allows.maxComputeWorkgroupStorageBytes, asked.maxComputeWorkgroupStorageBytes, "maxComputeWorkgroupStorageBytes");
+	Expect.lessOrEqual(allows.minUniformBufferOffsetAlignment, asked.minUniformBufferOffsetAlignment, "minUniformBufferOffsetAlignment");
+	Expect.lessOrEqual(allows.minStorageBufferOffsetAlignment, asked.minStorageBufferOffsetAlignment, "minStorageBufferOffsetAlignment");
+	Expect.lessOrEqual(allows.textureRowPitchAlignment, asked.textureRowPitchAlignment, "textureRowPitchAlignment");
+}
+
+@test void aGPUHasWhatEveryDeviceWasPromised() {
+	Test.needs(TestNeed.GPU);
+	onOwnGPU(hasWhatWasPromised);
+}
+
+@test void theWholeSoftwareDeviceHasWhatEveryDeviceWasPromised() {
+	onSoftware(hasWhatWasPromised);
+}

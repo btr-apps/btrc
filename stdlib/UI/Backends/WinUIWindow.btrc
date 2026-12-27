@@ -212,6 +212,9 @@ class WinUIWindow {
 		}
 	}
 
+	/// Whether its controls are light, dark, or as Windows has it.
+	ElementTheme theme { get => self.root.requestedTheme; }
+
 	/// Shows the title bar and the controls of WinUI in dark or in light colors, or for null in those that the person has chosen for a high
 	/// contrast.
 	void setTheme(bool? isDark) {

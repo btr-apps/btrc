@@ -1,0 +1,111 @@
+//! The software device and this computer's GPU draw the same scenes, and refuse the same calls and values.
+
+import GPUTests.{RuleCalls, RuleCompute, RuleScenes, RuleShaders, RuleValues};
+import Library.Core.Concurrency.Task;
+import Library.GPU.{Backend, Device, NativeDevice, Settings, ShaderModule};
+import Library.System.File;
+import Library.Testing.{Expect, Test};
+
+void drawStarts(GPUDevice dev, RuleShaders k) {
+	Canvas canvas = Canvas(dev);
+	try {
+		strideOfNothing(canvas, k);
+		startNumbers(canvas, k.numbered, k.shaded);
+	} finally {
+		canvas.close();
+	}
+}
+
+@test(timeoutMs = 120000) void theSoftwareDeviceDrawsWhatTheRulesSay() {
+	withSoftwareRules(sceneLines(), (dev, other, k) => runRules(dev, other, k));
+}
+
+@test(timeoutMs = 120000) void aGPUDrawsWhatTheRulesSay() {
+	withGPURules(sceneLines(), (dev, other, k) => runRules(dev, other, k));
+}
+
+@test(timeoutMs = 120000) void theSoftwareDeviceRefusesWrongCalls() {
+	withSoftwareRules(callLines(), (dev, other, k) => runCalls(dev, other, k));
+}
+
+@test(timeoutMs = 120000) void aGPURefusesWrongCalls() {
+	withGPURules(callLines(), (dev, other, k) => {
+		GPUBackendKind kind = dev.adapterInfo.kind;
+		runCalls(dev, other, k, withUniformBuffer(kind, "placed", GPUShaderStage.Vertex), withUniformBuffer(kind, "tinted", GPUShaderStage.Pixel));
+	});
+}
+
+@test(timeoutMs = 120000) void theSoftwareDeviceRefusesWrongValues() {
+	withSoftwareRules(valueLines(), (dev, other, k) => runValues(dev, other, k));
+}
+
+@test(timeoutMs = 120000) void aGPURefusesWrongValues() {
+	withGPURules(valueLines(), (dev, other, k) => runValues(dev, other, k));
+}
+
+@test(timeoutMs = 120000) void theSoftwareDeviceComputesInOrder() {
+	withSoftwareRules(computeLines(), (dev, other, k) => runCompute(dev));
+}
+
+@test(timeoutMs = 120000) void aGPUComputesInOrder() {
+	withGPURules(computeLines(), (dev, other, k) => runCompute(dev));
+}
+
+/// A stride of 0, and draws that start at another vertex and instance.
+Vector<string> startLines() {
+	return [f"stride of 0: {eight("33333333")}", f"three starts: {eight("0600c060")}"];
+}
+
+@test void theSoftwareDeviceStartsWhereADrawSays() {
+	withSoftwareRules(startLines(), (dev, other, k) => drawStarts(dev, k));
+}
+
+@test(timeoutMs = 60000) void aGPUStartsWhereADrawSays() {
+	withGPURules(startLines(), (dev, other, k) => drawStarts(dev, k));
+}
+
+/// What reads a shader's bindings refuses a damaged file before the driver gets it.
+@test void aDamagedShaderFileIsRefused() {
+	Test.needs(TestNeed.GPU);
+	Test.needs(TestNeed.Linux);
+	GPUDevice dev = openNativeDevice();
+	try {
+		MemoryRange<u8> code = File.readBytes("data/Rules/copyWords.spv");
+		MemoryRange<u8> renamed = code.clone();
+		renamed[0] = 0x41;
+		for damaged in [renamed, code.subrange(0, 16), code.subrange(0, 40)] {
+			Expect.isTrue(isRefused(() => dev.createComputePipeline(ShaderModule.fromSPIRV("main", GPUShaderStage.Compute, damaged)).close()), f"{damaged.length} bytes");
+		}
+	} finally {
+		dev.close();
+	}
+}
+
+bool isRefused(Function<void()> run) {
+	try {
+		run();
+	} catch (InvalidArgumentError e) {
+		return true;
+	}
+	return false;
+}
+
+i64 fill() {
+	GPUDevice dev = GPUDevice.createSoftware();
+	try {
+		GPUBuffer made = dev.createBuffer(4096, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST);
+		try {
+			made.writeBytes(0, MemoryRange.allocate<u8>(4096));
+			return made.readBytes(0, 4096).length;
+		} finally {
+			made.close();
+		}
+	} finally {
+		dev.close();
+	}
+}
+
+@test void aDeviceOpensBesideTheFirstFrame() {
+	Task<i64> opened = spawn(() => fill());
+	Expect.equal(opened.join(), 4096);
+}

@@ -1,0 +1,14 @@
+//! A Mac's HID and USB devices come from IOKit.
+
+import Library.Hardware.Backends.HardwareHost;
+import Library.Hardware.Backends.Providers;
+import Library.Testing.{Expect, Test};
+
+@test void aMacListsItsHidAndUsbDevicesThroughIOKit() {
+	Test.needs(TestNeed.MacOS);
+	HardwareHost host = HardwareHost.system();
+	Expect.equal(host.hidProvider.name, "IOKit HID");
+	Expect.equal(host.usbProvider.name, "IOKit USB");
+	Expect.greaterOrEqual(host.hidProvider.enumerateDevices().length, 0);
+	Expect.greaterOrEqual(host.usbProvider.enumerateDevices().length, 0);
+}

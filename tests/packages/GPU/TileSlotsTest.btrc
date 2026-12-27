@@ -1,0 +1,227 @@
+//! `TileStore`: which tiles have slots, which one goes when there are no more, and requests that fail or are dropped.
+
+import Library.Core.Concurrency.{BlockingQueue, JobQueue};
+import Library.Core.Math.Random;
+import Library.Core.MemoryRange;
+import Library.Core.Time.Clock;
+import Library.GPU.{CommandEncoder, Device, Format, Queue, Tile, TileStore};
+import Library.Testing.Test;
+import GPUTests.SlowGPU;
+
+struct Held {
+	i64 stage = 0;
+	i64 used = 0;
+}
+
+/// The tile of `stage` that wasn't used for the longest time, looked for in the plainest way.
+i64 oldest(Vector<Held> held, i64 stage) {
+	i64 best = -1;
+	for (i64 i = 0; i < held.length; i += 1) {
+		if (held[i].stage == stage && (best < 0 || held[i].used < held[best].used)) {
+			best = i;
+		}
+	}
+	return best;
+}
+
+TileLODState stageOf(i64 rank) {
+	return rank == 1 ? TileLODState.LowRes : (rank == 2 ? TileLODState.MidRes : TileLODState.FullRes);
+}
+
+/// A tile of one colour in `stage`.
+MemoryRange<u8> made(TileStore store, i64 stage, i64 colour) {
+	return filled(store.tileBytes(tileMipLevel(stageOf(stage))), u8(colour));
+}
+
+/// 30,000 random steps on a store, beside a plain list of what it should have.
+@test(timeoutMs = 120000) void aStoreAgreesWithAPlainList() {
+	Test.prints(["0 different, 0 gone, true true"]);
+	JobGroup jobs = JobGroup(1, 4);
+	i64 slots = 12;
+	GPUDevice dev = GPUDevice.createSoftware();
+	try {
+		TileStore store = TileStore(dev, 4, 4, GPUFormat.R8Unorm, i32(slots), 65536, jobs);
+		try {
+			Random random = Random(99);
+			GPUCommandEncoder enc = dev.createCommandEncoder();
+			GPUCommandBuffer cmd = GPUCommandBuffer.empty("tiles");
+			Vector<Held> held = Vector<Held>();
+			held.resize(100, Held());
+			i64 different = 0;
+			i64 evicted = 0;
+			for (i64 step = 1; step <= 30000; step += 1) {
+				store.beginView();
+				i64 x = random.nextRange(0, 100);
+				TileKey key = TileKey(1, i32(x), 0);
+				Held now = held[x];
+				now.used = step;
+				if (random.nextRange(0, 3) == 0) {
+					different += (store.tile(key) != null) == (now.stage > 0) ? 0 : 1;
+					held[x] = now;
+					continue;
+				}
+				i64 stage = random.nextRange(1, 4);
+				enc.reset();
+				bool done = store.put(enc, key, stageOf(stage), made(store, stage, x));
+				different += done == (now.stage < stage) ? 0 : 1;
+				if (done) {
+					enc.finishInto(cmd);
+					dev.queue.submit(cmd);
+					held[x] = Held();
+					i64 inPool = 0;
+					for one in held {
+						inPool += one.stage == stage ? 1 : 0;
+					}
+					if (inPool == slots) {
+						held[oldest(held, stage)] = Held();
+						evicted += 1;
+					}
+					now.stage = stage;
+					held[x] = now;
+				}
+				i64 count = 0;
+				for (i64 i = 0; i < 100; i += 1) {
+					different += i64(tileLODRank(store.lodOf(TileKey(1, i32(i), 0)))) == held[i].stage ? 0 : 1;
+					count += held[i].stage > 0 ? 1 : 0;
+				}
+				different += store.residentCount == count ? 0 : 1;
+			}
+			// Each slot has the pixels of its own tile.
+			for (i64 i = 0; i < 100; i += 1) {
+				TileEntry? one = store.tile(TileKey(1, i32(i), 0));
+				different += one != null && i64(store.texture.readMipBytes(one.mipLevel, one.layer)[0]) != i ? 1 : 0;
+			}
+			different += store.evictedCount == evicted ? 0 : 1;
+			// The tiles that a view shows stay, whatever else comes.
+			i64 gone = 0;
+			i64 refused = 0;
+			for (i64 view = 0; view < 200; view += 1) {
+				store.beginView();
+				i64 first = random.nextRange(0, 90);
+				i64 there = 0;
+				for (i64 step = 0; step < 60; step += 1) {
+					i64 still = 0;
+					for (i64 i = first; i < first + 10; i += 1) {
+						still += store.tile(TileKey(1, i32(i), 0)) != null ? 1 : 0;
+					}
+					gone += still < there ? 1 : 0;
+					there = still;
+					i64 stage = random.nextRange(1, 4);
+					enc.reset();
+					if (store.put(enc, TileKey(1, i32(random.nextRange(0, 100)), 0), stageOf(stage), made(store, stage, 0))) {
+						enc.finishInto(cmd);
+						dev.queue.submit(cmd);
+					} else {
+						refused += 1;
+					}
+				}
+			}
+			Console.print(f"{different} different, {gone} gone, {refused > 0} {evicted > 4000}");
+		} finally {
+			store.close();
+		}
+	} finally {
+		dev.close();
+	}
+}
+
+@test void stagesDroppedCommandsAndRequestsOfAStore() {
+	Test.prints([
+		"12 tiles in 4 layers, 12 right, 0 evicted",
+		"not with other commands",
+		"true true",
+		"78",
+		"tile has 5 bytes, but its TileStore needs 64 at this stage",
+		"1 failed: unreadable, again false",
+		"6 taken, false true, 2 and 3 dropped",
+		"5",
+	]);
+	JobGroup jobs = JobGroup(1, 4);
+	GPUDevice dev = GPUDevice.createSoftware();
+	try {
+		TileStore store = TileStore(dev, 8, 8, GPUFormat.R8Unorm, 4, 16384, jobs, 1, 4, 2);
+		try {
+			// Each stage has slots of its own.
+			GPUCommandEncoder enc = dev.createCommandEncoder();
+			for (i64 i = 0; i < 12; i += 1) {
+				store.put(enc, TileKey(0, i32(i), 0), stageOf(i / 4 + 1), made(store, i / 4 + 1, i));
+			}
+			dev.queue.submit(enc.finish());
+			i64 right = 0;
+			for (i64 i = 0; i < 12; i += 1) {
+				TileEntry? one = store.tile(TileKey(0, i32(i), 0));
+				right += one != null && i64(store.texture.readMipBytes(one.mipLevel, one.layer)[0]) == i ? 1 : 0;
+			}
+			Console.print(f"{store.residentCount} tiles in 4 layers, {right} right, {store.evictedCount} evicted");
+			// The encoder is dropped: the tile isn't there, and the next frame can bring it. Until then no other one can add to it.
+			TileKey late = TileKey(0, 0, 9);
+			store.beginView();
+			GPUCommandEncoder unused = dev.createCommandEncoder();
+			store.put(unused, late, TileLODState.LowRes, made(store, 1, 77));
+			try {
+				store.put(enc, TileKey(0, 1, 9), TileLODState.LowRes, made(store, 1, 1));
+				Console.print("accepted");
+			} catch (StateError e) {
+				Console.print("not with other commands");
+			}
+			unused.reset();
+			GPUCommandEncoder next = dev.createCommandEncoder();
+			Console.print(f"{store.lodOf(late) == TileLODState.Empty} {store.put(next, late, TileLODState.LowRes, made(store, 1, 78))}");
+			dev.queue.submit(next.finish());
+			TileEntry? got = store.tile(late);
+			Console.print(got == null ? 0 : i32(store.texture.readMipBytes(2, got.layer)[0]));
+			// The wrong size is an error for the caller. What a worker can't make is remembered, and not asked for again.
+			GPUCommandEncoder last = dev.createCommandEncoder();
+			try {
+				store.put(last, TileKey(1, 0, 0), TileLODState.FullRes, filled(5, 0));
+			} catch (InvalidArgumentError e) {
+				Console.print(e.message());
+			}
+			@send Function<void(TileKey, TileLODState, MemoryRange<u8>, i64)> fails = (TileKey key, TileLODState lod, MemoryRange<u8> into, i64 rowPitch) => {
+				throw StateError("unreadable");
+			};
+			store.request(TileKey(1, 1, 0), TileLODState.FullRes, fails);
+			for (i64 i = 0; i < 2000 && store.failedCount == 0; i += 1) {
+				store.upload(last);
+				Clock.sleepMillis(1);
+			}
+			Console.print(f"{store.failedCount} failed: {store.lastFailure}, again {store.request(TileKey(1, 1, 0), TileLODState.FullRes, fails)}");
+			// The more urgent ones get the four requests. A new view keeps the one that it repeats, and drops the others.
+			BlockingQueue<i64> gate = BlockingQueue<i64>();
+			BlockingQueue<i64> started = BlockingQueue<i64>();
+			JobQueue<i64> other = JobQueue<i64>(jobs, 4, (i64 what, RunningJob job) => {
+				started.push(what);
+				if (what == 1) {
+					gate.pop();
+				}
+			});
+			other.add(1, JobPriority.Critical, 0, 3);
+			started.pop();
+			@send Function<void(TileKey, TileLODState, MemoryRange<u8>, i64)> make = (TileKey key, TileLODState lod, MemoryRange<u8> into, i64 rowPitch) => {
+				into.fillRange(u8(key.x), 0, into.length);
+			};
+			i64 taken = 0;
+			for (i32 i = 0; i < 6; i += 1) {
+				taken += store.request(TileKey(2, i, 0), TileLODState.LowRes, make, 10 - i64(i)) ? 1 : 0;
+			}
+			bool far = store.request(TileKey(2, 9, 0), TileLODState.LowRes, make, 100) || store.request(TileKey(2, 9, 0), TileLODState.LowRes, make, 0, false);
+			i64 before = store.droppedCount;
+			store.beginView();
+			bool again = store.request(TileKey(2, 5, 0), TileLODState.LowRes, make, 1);
+			store.upload(last);
+			Console.print(f"{taken} taken, {far} {again}, {before} and {store.droppedCount - before} dropped");
+			gate.push(1);
+			for (i64 i = 0; i < 2000 && store.lodOf(TileKey(2, 5, 0)) == TileLODState.Empty; i += 1) {
+				store.upload(last);
+				Clock.sleepMillis(1);
+			}
+			dev.queue.submit(last.finish());
+			TileEntry? asked = store.tile(TileKey(2, 5, 0));
+			Console.print(asked == null ? 0 : i32(store.texture.readMipBytes(asked.mipLevel, asked.layer)[0]));
+		} finally {
+			store.close();
+		}
+	} finally {
+		dev.close();
+	}
+}

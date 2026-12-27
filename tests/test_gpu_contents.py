@@ -427,12 +427,6 @@ EXPECTED = [
     f"a frame that was given away: the frame to present {GONE}",
 ]
 
-# What functions that the program registered with the software device print.
-REGISTERED = [
-    "a registered function reads 0 0 in a new texture", "a registered function's row: 16",
-    f"given to a registered function: the bound texture {GONE} (command 4, dispatch)",
-]
-
 
 class Contents(GpuCase):
     maxDiff = None
@@ -469,16 +463,6 @@ class Contents(GpuCase):
 
     def run_here(self, executable: str, **more: str) -> subprocess.CompletedProcess:
         return subprocess.run([executable], capture_output=True, text=True, timeout=300, env={**os.environ, "BTRC_GUI_BACKGROUND": "1", **more})
-
-    def test_software(self):
-        """The CPU's device has a pattern where a pass doesn't care, whose rows differ."""
-        with tempfile.TemporaryDirectory() as folder:
-            self.check(self.run_here(self.built_here(Path(folder), "Software")), [*EXPECTED, "pattern: 205 75 0.3 205", *REGISTERED])
-
-    @unittest.skipUnless(sys.platform == "darwin", "needs macOS")
-    def test_metal(self):
-        with tempfile.TemporaryDirectory() as folder:
-            self.check(self.run_here(self.built_here(Path(folder), "Metal")))
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "needs Linux with a Vulkan driver")
     def test_vulkan(self):

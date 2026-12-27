@@ -1,0 +1,408 @@
+//! What a compute function reads from a texture is the same on every device: texels, samples, sizes, and what is outside.
+//!
+//! The software device's numbers are the measure. The formats are those that every device has, and the ones that a device lacks are left out
+//! by asking it, as a program does.
+
+import Library.Core.Bytes.{Bits, Bytes};
+import Library.Core.Math;
+import Library.Core.MemoryRange;
+import Library.GPU.{Backend, CommandEncoder, Device, Format, FormatSupport, PipelineDesc, Queue, RenderPassDesc, Settings, ShaderCalls, ShaderModule};
+import Library.Testing.{Expect, Test};
+import GPUTests.Devices;
+
+const i64 COUNT = 256;
+/// How far a sample can be off: filters count in steps of 1/256 between two texels, in each direction.
+const f32 CLOSE = 0.0125;
+
+/// Places from -1 to 2 along a line that goes over all of a texture, none of them on an edge between two texels.
+f32x2 placeOf(u32 me) {
+	return f32x2(f32(me) / 85.0 - 0.9971, f32((me * 37) & 255) / 85.0 - 0.9937);
+}
+
+/// `n` counted around `length` places.
+u32 wrap(u32 n, u32 length) {
+	if (length == 0) {
+		return 0;
+	}
+	return n % length;
+}
+
+/// The texel `n` of a picture, counted along its rows.
+u32x2 inside(u32 n, u32x2 all) {
+	u32 wide = all.x;
+	if (wide == 0) {
+		return u32x2(0);
+	}
+	return u32x2(n % wide, wrap(n / wide, all.y));
+}
+
+@gpu(compute) void texels(Texture2D<f32> from, WriteBuffer<f32x4> to, u32 level) {
+	u32 me = GPU.globalId().x;
+	u32x2 all = size(from, level);
+	// The last places are outside.
+	to[me] = me < 250 ? load(from, inside(me, all), level) : load(from, u32x2(all.x + me, me), level);
+}
+
+@gpu(compute) void numbers(Texture2D<u32> from, WriteBuffer<f32x4> to, u32 level) {
+	u32 me = GPU.globalId().x;
+	u32x2 all = size(from, level);
+	u32x4 found = me < 250 ? load(from, inside(me, all), level) : load(from, u32x2(me, all.y), level);
+	to[me] = f32x4(f32(found.x), f32(found.y), f32(found.z), f32(found.w) + f32(all.x * 100 + all.y));
+}
+
+@gpu(compute) void samples(Texture2D<f32> from, Sampler how, WriteBuffer<f32x4> to, f32 levels) {
+	u32 me = GPU.globalId().x;
+	to[me] = sampleLevel(from, how, placeOf(me), f32(me % 7) / 6.0 * levels);
+}
+
+@gpu(compute) void layered(Texture2DArray<f32> from, Sampler how, WriteBuffer<f32x4> to) {
+	u32 me = GPU.globalId().x;
+	u32 layer = wrap(me, layers(from));
+	u32x2 all = size(from, 0);
+	to[me] = sampleLevel(from, how, placeOf(me), layer, 0.0) + load(from, inside(me, all), layer, 0) * 2.0;
+}
+
+@gpu(compute) void deep(Texture3D<f32> from, Sampler how, WriteBuffer<f32x4> to) {
+	u32 me = GPU.globalId().x;
+	f32x2 at = placeOf(me);
+	u32x3 all = size(from, 0);
+	u32x2 flat = inside(me, u32x2(all.x, all.y));
+	to[me] = sampleLevel(from, how, f32x3(at.x, at.y, at.x * 0.5 + 0.3), 0.0) + load(from, u32x3(flat.x, flat.y, wrap(me, all.z)), 0) * 2.0;
+}
+
+/// Two textures and two samplers, each with the other one, in an order that isn't that of the parameters.
+@gpu(compute) void crossed(Sampler near, Texture2D<f32> one, WriteBuffer<f32x4> to, Texture2D<f32> two, Sampler smooth) {
+	u32 me = GPU.globalId().x;
+	f32x2 at = placeOf(me);
+	to[me] = sampleLevel(one, smooth, at, 0.0) * 4.0 + sampleLevel(two, near, at, 0.0) + sampleLevel(one, near, at, 0.0) * 2.0;
+}
+
+u8 valueAt(i64 x, i64 y, i64 layer, i64 channel) {
+	return u8((x * 37 + y * 91 + layer * 53 + channel * 17 + x * y * 13) & 255);
+}
+
+GPUTexture filled(GPUDevice dev, GPUTextureDesc desc) {
+	i64 texel = bytesPerPixel(desc.format);
+	i64 channels = i64(channelCount(desc.format));
+	i64 row = Math.alignUp(i64(desc.width) * texel, 256);
+	i64 layerBytes = row * i64(desc.height);
+	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(layerBytes * i64(desc.depthOrArrayLayers));
+	for (i64 layer = 0; layer < i64(desc.depthOrArrayLayers); layer += 1) {
+		for (i64 y = 0; y < i64(desc.height); y += 1) {
+			for (i64 x = 0; x < i64(desc.width); x += 1) {
+				for (i64 c = 0; c < channels; c += 1) {
+					u8 value = valueAt(x, y, layer, c);
+					i64 at = layer * layerBytes + y * row + x * texel + c * (texel / channels);
+					switch (texel / channels) {
+						case 1:
+							bytes[at] = value;
+						case 2:
+							Bytes.writeU16LE(bytes, at, isFloat(desc.format) ? Bits.f32ToF16Bits(f32(value) / 255.0) : u16(value) * 257);
+						default:
+							Bytes.writeU32LE(bytes, at, isFloat(desc.format) ? Math.f32ToBits(f32(value) / 255.0) : u32(value) * 1000);
+					}
+				}
+			}
+		}
+	}
+	GPUTexture made = dev.createTextureWithDesc(desc);
+	try {
+		GPUBuffer from = dev.createBuffer(bytes.length, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST);
+		try {
+			from.writeBytes(0, bytes);
+			GPUCommandEncoder encoder = dev.createCommandEncoder();
+			for (i32 layer = 0; layer < desc.depthOrArrayLayers; layer += 1) {
+				encoder.copyBufferToTexture(BufferRows(from.id, i64(layer) * layerBytes, row), TextureRegion(made.id, 0, 0, desc.width, desc.height, 0, layer));
+			}
+			if (desc.mipLevels > 1) {
+				encoder.generateMipmaps(made.id);
+			}
+			dev.queue.submit(encoder.finish());
+		} finally {
+			from.close();
+		}
+	} catch (IError e) {
+		made.close();
+		throw e;
+	}
+	return made;
+}
+
+/// One device with what every run needs.
+class Rig {
+	GPUDevice dev;
+	ShaderCalls shaders;
+	GPUBuffer out;
+
+	Rig(GPUDevice dev) {
+		self.dev = dev;
+		self.shaders = ShaderCalls(dev);
+		self.out = dev.createBuffer(COUNT * 16, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC);
+	}
+
+	WriteBuffer<f32x4> to() {
+		return self.out.argument();
+	}
+
+	Vector<f32> run(GPUCall call) {
+		GPUCommandEncoder encoder = self.dev.createCommandEncoder();
+		encoder.beginComputePass();
+		self.shaders.dispatch(encoder, call, i32(COUNT));
+		encoder.endComputePass();
+		self.dev.queue.submit(encoder.finish());
+		MemoryRange<u8> bytes = self.out.readBytes(0, COUNT * 16);
+		Vector<f32> found = [];
+		for (i64 i = 0; i < COUNT * 4; i += 1) {
+			found.push(Math.f32FromBits(Bytes.readU32LE(bytes, i * 4)));
+		}
+		return found;
+	}
+
+	void close() {
+		self.shaders.clear();
+		self.out.close();
+	}
+}
+
+void compare(string what, Rig own, Rig right, f32 close, Function<Vector<f32>(Rig)> run) {
+	Vector<f32> found = run(own);
+	Vector<f32> wanted = run(right);
+	i64 wrong = 0;
+	string first = "";
+	for (i64 i = 0; i < wanted.length; i += 1) {
+		if (!(Math.abs(found[i] - wanted[i]) <= close)) {
+			wrong += 1;
+			first = wrong == 1 ? f", number {i} is {found[i]} and not {wanted[i]}" : first;
+		}
+	}
+	Expect.equal(wrong, 0, f"{what}: {wrong} of {wanted.length} are wrong{first}");
+}
+
+const u32 USAGE = TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_COPY_SRC;
+
+void formats(Rig own, Rig right) {
+	for format in [GPUFormat.R8Unorm, GPUFormat.RG8Unorm, GPUFormat.RGBA8Unorm, GPUFormat.RGBA8UnormSRGB, GPUFormat.R16Float, GPUFormat.RG16Float, GPUFormat.RGBA16Float, GPUFormat.R32Float, GPUFormat.RG32Float, GPUFormat.RGBA32Float, GPUFormat.R16Unorm, GPUFormat.RGBA16Unorm] {
+		GPUFormatSupport can = own.dev.formatSupport(format);
+		bool isHere = (can.usages & USAGE) == USAGE && can.canFilter;
+		if (!isHere) {
+			// Apple's GPUs can't filter numbers of 32 bits.
+			Expect.isTrue(own.dev.adapterInfo.kind == GPUBackendKind.Metal && [GPUFormat.R32Float, GPUFormat.RG32Float, GPUFormat.RGBA32Float].contains(format), webgpuFormatName(format));
+			continue;
+		}
+		compare(webgpuFormatName(format), own, right, isSRGB(format) ? CLOSE : f32(0.0001), (rig) => {
+			GPUTexture from = filled(rig.dev, GPUTextureDesc(16, 9, format, USAGE));
+			try {
+				return rig.run(GPU.call(texels, from.argument(), rig.to(), 0));
+			} finally {
+				from.close();
+			}
+		});
+	}
+	for format in [GPUFormat.R16Uint, GPUFormat.R32Uint, GPUFormat.RG32Uint, GPUFormat.RGBA32Uint] {
+		compare(webgpuFormatName(format), own, right, 0.0, (rig) => {
+			GPUTexture from = filled(rig.dev, GPUTextureDesc(16, 9, format, USAGE));
+			try {
+				return rig.run(GPU.call(numbers, from.argument(), rig.to(), 0));
+			} finally {
+				from.close();
+			}
+		});
+	}
+}
+
+void filters(Rig own, Rig right) {
+	for mode in [GPUAddressMode.ClampToEdge, GPUAddressMode.Repeat, GPUAddressMode.MirrorRepeat, GPUAddressMode.ClampToBorder] {
+		for filter in [GPUFilterMode.Nearest, GPUFilterMode.Linear] {
+			if (mode == GPUAddressMode.ClampToBorder && !own.dev.features.borderColors) {
+				Expect.equal(own.dev.adapterInfo.kind, GPUBackendKind.Metal, "only Metal can lack borders");
+				continue;
+			}
+			SamplerDesc how = SamplerDesc(filter, filter, filter, mode, mode, mode, borderColor = GPUBorderColor.OpaqueWhite);
+			compare(f"address {i32(mode)}, filter {i32(filter)}", own, right, CLOSE, (rig) => {
+				GPUTexture from = filled(rig.dev, GPUTextureDesc(16, 8, GPUFormat.RGBA8Unorm, USAGE));
+				try {
+					GPUSampler sampler = rig.dev.createSampler(how);
+					try {
+						return rig.run(GPU.call(samples, from.argument(), sampler.argument(), rig.to(), 0.0));
+					} finally {
+						sampler.close();
+					}
+				} finally {
+					from.close();
+				}
+			});
+		}
+	}
+	for mip in [GPUFilterMode.Nearest, GPUFilterMode.Linear] {
+		// No level lies halfway between two, where a device may take either.
+		SamplerDesc how = SamplerDesc(mipFilter = mip, lodMinClamp = 0.6, lodMaxClamp = 2.4);
+		compare(f"levels, filter {i32(mip)}", own, right, CLOSE * 2.0, (rig) => {
+			GPUTexture from = filled(rig.dev, GPUTextureDesc(32, 16, GPUFormat.RGBA8Unorm, USAGE, mipLevels = 5));
+			try {
+				GPUSampler sampler = rig.dev.createSampler(how);
+				try {
+					return rig.run(GPU.call(samples, from.argument(), sampler.argument(), rig.to(), 4.0));
+				} finally {
+					sampler.close();
+				}
+			} finally {
+				from.close();
+			}
+		});
+	}
+}
+
+void shapes(Rig own, Rig right) {
+	compare("layers", own, right, CLOSE * 3.0, (rig) => {
+		GPUTexture from = filled(rig.dev, GPUTextureDesc(16, 8, GPUFormat.RGBA8Unorm, USAGE, GPUTextureDimension.D2Array, 1, 5));
+		try {
+			GPUSampler sampler = rig.dev.createSampler();
+			try {
+				return rig.run(GPU.call(layered, from.argument(), sampler.argument(), rig.to()));
+			} finally {
+				sampler.close();
+			}
+		} finally {
+			from.close();
+		}
+	});
+	compare("slices", own, right, CLOSE * 3.0, (rig) => {
+		GPUTexture from = filled(rig.dev, GPUTextureDesc(16, 8, GPUFormat.RGBA8Unorm, USAGE, GPUTextureDimension.D3, 1, 6));
+		try {
+			GPUSampler sampler = rig.dev.createSampler(SamplerDesc(addressU = GPUAddressMode.Repeat, addressW = GPUAddressMode.MirrorRepeat));
+			try {
+				return rig.run(GPU.call(deep, from.argument(), sampler.argument(), rig.to()));
+			} finally {
+				sampler.close();
+			}
+		} finally {
+			from.close();
+		}
+	});
+	compare("two textures and two samplers", own, right, CLOSE * 5.0, (rig) => {
+		GPUTexture one = filled(rig.dev, GPUTextureDesc(16, 8, GPUFormat.RGBA8Unorm, USAGE));
+		try {
+			GPUTexture two = filled(rig.dev, GPUTextureDesc(5, 7, GPUFormat.R8Unorm, USAGE));
+			try {
+				GPUSampler near = rig.dev.createSampler(SamplerDesc(GPUFilterMode.Nearest, GPUFilterMode.Nearest, GPUFilterMode.Nearest));
+				try {
+					GPUSampler smooth = rig.dev.createSampler();
+					try {
+						return rig.run(GPU.call(crossed, near.argument(), one.argument(), rig.to(), two.argument(), smooth.argument()));
+					} finally {
+						smooth.close();
+					}
+				} finally {
+					near.close();
+				}
+			} finally {
+				two.close();
+			}
+		} finally {
+			one.close();
+		}
+	});
+}
+
+/// Copies between textures and from one to a buffer, and a new texture, which has zeros.
+void copies(Rig own, Rig right) {
+	compare("a part of a copy in a new texture", own, right, 0.0001, (rig) => {
+		GPUTexture from = filled(rig.dev, GPUTextureDesc(16, 9, GPUFormat.RGBA8Unorm, USAGE, GPUTextureDimension.D2Array, 1, 3));
+		try {
+			GPUTexture to = rig.dev.createTexture(20, 13, GPUFormat.RGBA8Unorm, USAGE);
+			try {
+				GPUCommandEncoder encoder = rig.dev.createCommandEncoder();
+				encoder.copyTextureToTexture(TextureRegion(from.id, 3, 2, 7, 5, 0, 2), TextureRegion(to.id, 9, 6, 7, 5));
+				rig.dev.queue.submit(encoder.finish());
+				return rig.run(GPU.call(texels, to.argument(), rig.to(), 0));
+			} finally {
+				to.close();
+			}
+		} finally {
+			from.close();
+		}
+	});
+	compare("bytes that are read back", own, right, 0.0, (rig) => {
+		GPUTexture from = filled(rig.dev, GPUTextureDesc(13, 9, GPUFormat.RG8Unorm, USAGE, GPUTextureDimension.D3, 1, 4));
+		try {
+			GPUBuffer rows = rig.dev.createBuffer(256 * 5, BUFFER_USAGE_COPY_DST | BUFFER_USAGE_COPY_SRC);
+			try {
+				GPUCommandEncoder encoder = rig.dev.createCommandEncoder();
+				encoder.copyTextureToBuffer(TextureRegion(from.id, 2, 3, 9, 5, 0, 3), BufferRows(rows.id, 0, 256));
+				rig.dev.queue.submit(encoder.finish());
+				Vector<f32> found = [];
+				MemoryRange<u8> copied = rows.readBytes(0, rows.byteLength);
+				MemoryRange<u8> read = from.readMipBytes(0, 2);
+				for (i64 i = 0; i < copied.length; i += 1) {
+					found.push(i % 256 < 18 ? f32(copied[i]) : f32(0.0));
+				}
+				for (i64 i = 0; i < 9 * 26; i += 1) {
+					found.push(f32(read[i / 26 * from.mipRowPitch(0) + i % 26]));
+				}
+				return found;
+			} finally {
+				rows.close();
+			}
+		} finally {
+			from.close();
+		}
+	});
+}
+
+/// What every device refuses with the same words.
+void mistakes(Rig rig) {
+	GPUTexture from = filled(rig.dev, GPUTextureDesc(16, 9, GPUFormat.RGBA32Uint, USAGE));
+	try {
+		Expect.throws(() => {
+			rig.run(GPU.call(texels, from.argument(), rig.to(), 0));
+		}, "the shader's texture 0 is rgba32uint, and the shader reads another kind of number");
+	} finally {
+		from.close();
+	}
+}
+
+/// Runs `body` with each GPU and the software device.
+void onRigs(Function<void(Rig, Rig)> body) {
+	onEachGPU((device) => {
+		onSoftware((software) => {
+			Rig own = Rig(device);
+			try {
+				Rig right = Rig(software);
+				try {
+					body(own, right);
+				} finally {
+					right.close();
+				}
+			} finally {
+				own.close();
+			}
+		});
+	});
+}
+
+@test(timeoutMs = 60000) void everyFormatIsReadAlike() {
+	Test.needs(TestNeed.GPU);
+	onRigs(formats);
+}
+
+@test(timeoutMs = 60000) void everyFilterAndAddressIsAlike() {
+	Test.needs(TestNeed.GPU);
+	onRigs(filters);
+}
+
+@test(timeoutMs = 60000) void layersSlicesAndSeveralTexturesAreReadAlike() {
+	Test.needs(TestNeed.GPU);
+	onRigs(shapes);
+}
+
+@test(timeoutMs = 60000) void copiedTexelsAreReadAlike() {
+	Test.needs(TestNeed.GPU);
+	onRigs(copies);
+}
+
+@test void aTextureOfAnotherKindOfNumberIsRefused() {
+	Test.needs(TestNeed.GPU);
+	onRigs((own, _right) => {
+		mistakes(own);
+	});
+}

@@ -33,9 +33,6 @@ public struct Vertex {
 @gpu(vertex) public f32x4 plain(@vertexInput f32x4 point) { return point; }
 """
 
-STRUCTS = """struct Vertex { @position f32x4 position; f32x2 uv; u32 layer; }
-struct Other { @position f32x4 position; f32x2 uv; }
-"""
 
 # A function for each kind of parameter. Each stands alone in its module, so nothing else there brings along what it needs.
 POINT = "public struct Point { public f32x4 place; public f32 size; }\n"
@@ -51,29 +48,6 @@ DRAWS = {
 COMPUTES = {
     "Write": "@gpu(compute) public void fill(WriteBuffer<f32> output) { output[GPU.globalId().x] = 1.0; }",
     "Change": "@gpu(compute) public void raise(ReadWriteBuffer<f32> numbers) { numbers[GPU.globalId().x] += 1.0; }",
-}
-
-# What a declaration or a function can't be, and what the build says of it.
-WRONG = {
-    "struct Wide { @position f32x4 position; i8 depth; }":
-        "E0103: '@position' is for numbers of 32 bits and vectors of them, and 'depth' is i8",
-    f"struct Many {{ @position f32x4 position; {' '.join(f'f32 n{n};' for n in range(16))} }}":
-        "E0103: '@position' is for at most 16 fields, not 17",
-    "struct Flat { @flat i8 depth; }": "E0103: expected a gpuvarying, found i8",
-    "struct Loose { f32x2 uv; }\n@gpu(vertex) Loose loose() { return Loose(f32x2(0.0)); }":
-        "E0103: expected a gpuvertexoutput, found Loose",
-    "@gpu(pixel) f32x4 input(@vertexInput f32x4 point) { return point; }":
-        "E0136: effect 'gpuVertexOnly' conflicts with restriction 'gpuVertexOnly' on 'input'",
-    "@gpu(pixel) f32x4 both(Vertex a, Other b) { return a.position; }":
-        "E0103: 'both' has more than one parameter that a call leaves out",
-    "@gpu(vertex) f32x4 takes(Vertex at) { return at.position; }":
-        "E0136: 'gpuVertexOutputParam' has effect 'gpuPixelOnly', forbidden here (gpuPixelOnly)",
-}
-
-# What a call can't be. The function takes the vertex function's output, so the call has nothing for it.
-WRONG_CALLS = {
-    "GPU.call(paint)": "E0103: 'paint' takes 1 argument, not 0",
-    "GPU.call(paint, f32x4(1.0), 2)": "E0103: 'paint' takes 1 argument, not 2",
 }
 
 
@@ -170,21 +144,6 @@ class Stages(GpuCase):
         found = build(self.package("Shaders", {"Stages.btrc": SHADERS}), self.store, target="ptx")
         self.assertTrue(found.diagnostics)
         self.assertEqual([each for each in found.diagnostics if "E0143" not in each], [])
-
-    def test_errors(self):
-        for text, error in WRONG.items():
-            with self.subTest(text[:40]):
-                found = build(self.package("Shaders", {"Stages.btrc": f"{STRUCTS}{text}\n"}), self.store, target="metal")
-                self.assertEqual([each.partition(" error ")[2] for each in found.diagnostics if "E0143" not in each], [error])
-
-    def test_a_call_leaves_out_the_output_of_the_vertex_function(self):
-        shaders = f"{STRUCTS}\n@gpu(pixel) f32x4 paint(Vertex at, f32x4 tint) {{ return tint; }}\n"
-        for call, error in {**WRONG_CALLS, "GPU.call(paint, f32x4(1.0))": None}.items():
-            with self.subTest(call):
-                main = f"{shaders}\nvoid main() {{\n\tGPUCall made = {call};\n\tConsole.print(\"made\");\n}}\n"
-                found = build(self.package("Host", {"Main.btrc": main}), self.store)
-                self.assertEqual([each.partition(" error ")[2] for each in found.diagnostics], [error] if error else [],
-                                 found.diagnostics)
 
 
 if __name__ == "__main__":

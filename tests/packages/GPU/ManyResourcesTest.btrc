@@ -1,0 +1,48 @@
+//! More buffers and textures at a time than a GPU gives pieces of memory, on this system's own GPU.
+
+import Library.Core.MemoryRange;
+import Library.GPU.{CommandEncoder, Device, Format, Queue, Settings};
+import Library.Testing.{Expect, Test};
+import GPUTests.Devices;
+
+const i64 PAIRS = 70000;
+
+/// A buffer and a texture, each much smaller than what a driver gives at a time.
+class SmallPair {
+	GPUBuffer buffer;
+	GPUTexture texture;
+
+	SmallPair(GPUDevice dev) {
+		self.buffer = dev.createBuffer(16, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST);
+		self.texture = dev.createTexture(2, 2, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_COPY_SRC | TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_SAMPLED);
+	}
+}
+
+/// The last ones have to work like the first. 65,536 is where a number of 16 bits begins again.
+@test(timeoutMs = 300000) void seventyThousandBuffersAndTexturesWorkAtOnce() {
+	Test.needs(TestNeed.GPU);
+	onOwnGPU((device) => {
+		Vector<SmallPair> all = Vector<SmallPair>(PAIRS);
+		try {
+			for (i64 i = 0; i < PAIRS; i += 1) {
+				all.push(SmallPair(device));
+			}
+			Vector<u8> four = [1, 2, 3, 4];
+			for i in [i64(0), 65535, 65536, PAIRS - 1] {
+				SmallPair one = all[i];
+				one.buffer.writeBytes(4, four.memoryRange());
+				GPUCommandEncoder encoder = device.createCommandEncoder();
+				encoder.copyBufferToTexture(BufferRows(one.buffer.id, 4, 256), TextureRegion(one.texture.id, 1, 1, 1, 1));
+				device.queue.submit(encoder.finish());
+				MemoryRange<u8> read = one.texture.readMipBytes();
+				i64 at = one.texture.mipRowPitch(0) + 4;
+				Expect.equalItems([read[at], read[at + 1], read[at + 2], read[at + 3], read[0]], [1, 2, 3, 4, 0], f"pair {i}");
+			}
+		} finally {
+			for each in all {
+				each.buffer.close();
+				each.texture.close();
+			}
+		}
+	});
+}

@@ -64,6 +64,9 @@ const i64 UNCOUNTED = 50;
 /// The most objects that a new row may make. It should be none: 65 is what one makes since a row with one control has a box around it, and
 /// the step fails if that grows.
 const i64 KNOWN_OBJECTS = 65;
+/// The most views that may be moved for a new row: its own cell, and all that are seen once in many steps, when the document of a long list goes to
+/// where its scroll bar says.
+const i64 MOST_MOVES = 2;
 /// How many the window does that counts what a new row makes.
 const i64 ROW_STEPS = 1;
 /// How many the window with controls of several sizes does: one for its first pictures, and one for each option.
@@ -75,7 +78,10 @@ const i64 MOST_EMPTY = 600;
 /// The texts in the controls of that window, which have to have the size that each control was given.
 const string[8] WORDS = ["Speakers", "Headphones", "Studio Monitors", "Day", "Working Week", "Month", "Reset Sound", "Search the Library"];
 /// What the state has to be at some time after a step of the driver, each as a part of its text.
-const string[7] EXPECTED = ["volume 40%", "muted true", "name Attic", "device Headphones", "volume 80%, muted false, name Attic", "volume 55%", "volume 80%, muted false, name Attic, keys at Volume"];
+const string[8] EXPECTED = ["volume 40%", "muted true", "name Attic", "device Headphones", "volume 80%, muted false, name Attic", "volume 55%", "volume 80%, muted false, name Attic, keys at Volume", NO_TOUCH];
+/// What the window says when the mark around the slider with the keys leaves its value alone, and how many points are free then at least.
+const string NO_TOUCH = "room beside the mark";
+const f64 FREE_BESIDE = 8.0;
 /// Where the window leaves its counts for the program that started it.
 const string COUNTS = "counts.txt";
 /// What the window writes when it has done its own steps, and how long the driver waits for that at most.
@@ -109,6 +115,12 @@ class Shot {
 			}
 			return true;
 		}
+	}
+
+	/// The sum of the three colors of a pixel, from 0 for black to 765.
+	i64 lightAt(i64 x, i64 y) {
+		i64 at = 4 * (y * self.width + x);
+		return i64(self.pixels[at]) + i64(self.pixels[at + 1]) + i64(self.pixels[at + 2]);
 	}
 
 	/// How many pixels differ from the ones of `other`, without those in `ignored`.
@@ -306,6 +318,20 @@ class Try {
 		backend?.openMenuAt(Point(rect.x + rect.width / 2.0, rect.y + rect.height / 2.0));
 	}
 
+	/// How many points are free between the mark around the slider and the value beside it, or none without a mark.
+	f64 freeBeside(UISession session) {
+		var (_name, volume) = self.parts[1];
+		Rect value = session.host.layout.frame.rectOf(session.tree, session.tree.nextSiblingOf(session.tree.firstChildOf(volume.handle))) || Rect();
+		Shot shot = shotOf(session, "beside.png");
+		i64 line = i64(Math.round((value.y + value.height / 2.0) * session.backingScale));
+		i64 start = i64(Math.floor(value.x * session.backingScale)) - 1;
+		i64 x = start;
+		while (x > 0 && shot.lightAt(x, line) == shot.lightAt(start, line)) {
+			x -= 1;
+		}
+		return shot.lightAt(x, line) < 200 ? f64(start - x) / session.backingScale : 0.0;
+	}
+
 	void next(i64 step) {
 		UISession? session = self.session;
 		if (session == null || session.isClosed) {
@@ -349,6 +375,12 @@ class Try {
 			default:
 				if (isNew || self.wasNew) {
 					self.shoot(f"driven-{step}{isNew ? "" : "-at-rest"}.png");
+				}
+				if (!isNew && self.wasNew && self.reached == EXPECTED.length - 1) {
+					f64 free = self.freeBeside(session);
+					bool isFree = free >= FREE_BESIDE;
+					Console.print(f"step {step}: {free} points of {isFree ? "" : "too little "}{NO_TOUCH}");
+					self.reached += isFree ? 1 : 0;
 				}
 				self.wasNew = isNew;
 				if (step == 54) {
@@ -414,11 +446,14 @@ class Lists {
 		session.dispatchEvent(UISyntheticEvent.Scroll(self.list.handle, 0.0, 1000000.0));
 		session.sync();
 		string first = string.join(self.shownRows(session), ", ");
+		WinUIBackend? backend = session.backend as WinUIBackend?;
 		i64 before = 0;
+		i64 moved = 0;
 		i64 started = 0;
 		for (i64 i = 0; i < UNCOUNTED + COUNTED; i += 1) {
 			if (i == UNCOUNTED) {
 				before = Measure.allocations();
+				moved = backend.moves || 0;
 				started = Clock.monotonicNanos();
 			}
 			session.dispatchEvent(UISyntheticEvent.Scroll(self.list.handle, 0.0, -48.0));
@@ -426,10 +461,11 @@ class Lists {
 		}
 		i64 made = Measure.allocations() - before;
 		f64 each = f64(Clock.monotonicNanos() - started) / 1000.0 / f64(COUNTED);
+		moved = (backend.moves || 0) - moved;
 		string last = string.join(self.shownRows(session), ", ");
 		Console.print(f"  first {first}, last {last}, {Math.round(each)} microseconds for two rows");
-		bool isKnown = made <= COUNTED * 2 * KNOWN_OBJECTS && first != last;
-		Console.print(f"driver: {COUNTED * 2} new rows{isKnown ? "" : " failed:"} make {made} objects");
+		bool isKnown = made <= COUNTED * 2 * KNOWN_OBJECTS && moved <= COUNTED * 2 * MOST_MOVES && first != last;
+		Console.print(f"driver: {COUNTED * 2} new rows{isKnown ? "" : " failed:"} make {made} objects, and {moved} views are moved");
 		session.backend.closeWindow();
 	}
 

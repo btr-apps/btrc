@@ -33,7 +33,7 @@ public bool canSubmit(ControlHost host, Handle<View> node) {
 /// contract says of `PasswordField` adds its system here.
 void requireHiding(ControlHost host) {
 	UIBackendKind system = host.backend.backendKind;
-	if (system != UIBackendKind.AppKit && system != UIBackendKind.Win32 && system != UIBackendKind.Drawn) {
+	if (system != UIBackendKind.AppKit && system != UIBackendKind.Win32 && system != UIBackendKind.WinUI3 && system != UIBackendKind.Qt6 && system != UIBackendKind.Drawn) {
 		throw InvalidArgumentError(f"{uiBackendLabel(system)} has no field for a password yet");
 	}
 }

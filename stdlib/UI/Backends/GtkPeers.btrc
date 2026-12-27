@@ -3,7 +3,7 @@
 import Library.Core.Collections.{Handle, HandleMap};
 import Library.Geometry.Rect;
 import Library.Image.Color;
-import Library.UI.Backends.{GtkControls, GtkDrawing, GtkLibrary, GtkLooks, GtkPlacing, GtkSheet, GtkSignals, GtkText};
+import Library.UI.Backends.{GtkControls, GtkDrawing, GtkIcons, GtkLibrary, GtkLooks, GtkPlacing, GtkSheet, GtkSignals, GtkText};
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.Items.ShownItem;
@@ -374,7 +374,7 @@ class NodePeer {
 		PlacedChild shown = known || box.add(need(gtk_image_new(), "gtk_image_new"));
 		self.icon = shown;
 		if (icon != IconKind.None) {
-			gtk_image_set_from_icon_name(shown.widget, symbolicName(icon));
+			gtk_image_set_from_icon_name(shown.widget, GtkIcons.nameOf(icon));
 		}
 		gtk_widget_set_visible(shown.widget, icon == IconKind.None ? 0 : 1);
 	}

@@ -20,7 +20,7 @@ void setAreaLines(ViewTree tree, Handle<View> node, i64 least, i64 most) {
 /// system here.
 void requireAreas(ControlHost host) {
 	UIBackendKind system = host.backend.backendKind;
-	if (system != UIBackendKind.AppKit && system != UIBackendKind.Win32 && system != UIBackendKind.Drawn) {
+	if (system != UIBackendKind.AppKit && system != UIBackendKind.Win32 && system != UIBackendKind.WinUI3 && system != UIBackendKind.Qt6 && system != UIBackendKind.Drawn) {
 		throw InvalidArgumentError(f"{uiBackendLabel(system)} has no field of several lines yet");
 	}
 }

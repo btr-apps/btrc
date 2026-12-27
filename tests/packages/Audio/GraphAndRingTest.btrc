@@ -1,0 +1,87 @@
+//! A graph plays on a device in memory, and a ring takes its sound from this thread to the device's.
+
+import Library.Audio.DSP.SignalGraph;
+import Library.Audio.Devices.{AudioRing, StereoOutput};
+import Library.Audio.Devices.AudioDevice;
+import Library.Audio.Devices.AudioDeviceHost;
+import Library.Audio.Devices.AudioStream;
+import Library.Audio.Devices.VirtualAudioBackend;
+import Library.Testing.Expect;
+
+const i64 FRAMES = 256;
+
+/// A tone of 440 Hz, half as loud as it could be.
+SignalGraph tone(f64 rate) {
+	SignalGraph graph = SignalGraph(rate);
+	var oscillator = graph.addSineOsc(440.0, 0.5);
+	var output = graph.addOutput();
+	graph.connect(oscillator, output);
+	graph.prepare(FRAMES);
+	return graph;
+}
+
+@test void aGraphPlaysItsToneOnADevice() {
+	Vector<f64> rates = [44100.0, 48000.0, 96000.0];
+	for rate in rates {
+		VirtualAudioBackend backend = VirtualAudioBackend.simple(rate, FRAMES);
+		AudioDeviceHost host = AudioDeviceHost.withBackend(backend);
+		AudioStream stream = host.open(AudioStreamConfig(output = AudioEndpoint()), StereoOutput(tone(rate).takePlayer()));
+		try {
+			stream.start();
+			backend.run(0.1);
+		} finally {
+			stream.close();
+		}
+		f64 peak = 0.0;
+		for sample in backend.played("virtual", 0) {
+			peak = Math.max(peak, Math.abs(f64(sample)));
+		}
+		Expect.greaterThan(peak, 0.1, f"the peak at {rate} Hz");
+		Expect.lessThan(peak, 1.0, f"the peak at {rate} Hz");
+	}
+}
+
+/// Three times as much as the ring has room for goes through it, so that it starts again at its front.
+@test void aRingGivesEachSampleBackOnceAndADeviceEmptiesIt() {
+	var (left, right) = tone(48000.0).renderOffline(FRAMES, FRAMES);
+	Vector<MemoryRange<f32>> put = [left, right];
+	Vector<MemoryRange<f32>> taken = [MemoryRange.allocate<f32>(FRAMES), MemoryRange.allocate<f32>(FRAMES)];
+	AudioRing ring = AudioRing(2, FRAMES * 2);
+	AudioRingWriter into = ring.takeWriter();
+	AudioRingReader out = ring.takeReader();
+	i64 room = into.availableWrite;
+	// The sound of the graph first. Then each frame and channel has a sample of its own.
+	for (i64 first = 0; first < 3 * room; first += FRAMES) {
+		if (first > 0) {
+			for (i64 i = 0; i < FRAMES; i += 1) {
+				left[i] = f32(first + i + 1) / f32(4 * room);
+				right[i] = -left[i];
+			}
+		}
+		Expect.equal(into.put(put, FRAMES), FRAMES, f"put from {first}");
+		Expect.equal(out.take(taken, FRAMES), FRAMES, f"taken from {first}");
+		i64 wrong = 0;
+		for (i64 i = 0; i < FRAMES; i += 1) {
+			wrong += taken[0][i] == left[i] && taken[1][i] == right[i] ? 0 : 1;
+		}
+		Expect.equal(wrong, 0, f"wrong frames from {first}");
+	}
+	Expect.equal(into.availableWrite, room);
+	Expect.equal(ring.overrunCount, 0);
+	Expect.equal(ring.underrunCount, 0);
+
+	VirtualAudioBackend backend = VirtualAudioBackend.simple(48000.0, FRAMES);
+	AudioStream stream = AudioDeviceHost.withBackend(backend).open(AudioStreamConfig(output = AudioEndpoint()), RingCallback(out));
+	try {
+		into.put(put, FRAMES);
+		into.put(put, FRAMES);
+		stream.start();
+		// One and a half blocks: the device has asked for one.
+		backend.run(1.5 * f64(FRAMES) / 48000.0);
+		Expect.equal(ring.underrunCount, 0);
+		Expect.equal(into.availableWrite, room - FRAMES);
+		stream.stop();
+	} finally {
+		stream.close();
+	}
+}

@@ -11,7 +11,6 @@ From the repository root:
 
 from __future__ import annotations
 
-import os
 import subprocess
 import sys
 import tempfile
@@ -20,10 +19,7 @@ from pathlib import Path
 
 from gpu_expected import needs_gpu, no_gpu
 from test_gpu_math import GpuCase
-from test_stdlib_gpu_faults import vulkan_drivers
-from test_stdlib_gpu_vk_d3d12 import build_d3d12_program, find_cuda_driver, find_wine, find_zig_bin, run_windows_program
-from test_stdlib_gpu_xplat import LANGUAGE, cross_target_sdkroot, find_vulkan_loader, make_gpu_app
-from test_stdlib_gpu_xplat import build as program_builder
+from test_stdlib_gpu_vk_d3d12 import build_d3d12_program, find_wine, find_zig_bin, run_windows_program
 
 PROGRAM = """
 import Library.Core.Bytes.Bytes;
@@ -241,11 +237,6 @@ class NewBuffers(GpuCase):
             return "import Library.GPU.CUDABackend;" + PROGRAM.replace("OPENED", "GPUDevice.create(CUDABackend.open())")
         return PROGRAM.replace("OPENED", f"createForBackend(GPUBackendKind.{kind})")
 
-    def built_here(self, tmp: Path, kind: str) -> str:
-        made = program_builder.build(make_gpu_app(tmp, "NewBuffers", self.main(kind)), Path(self.store), jobs=4, language=LANGUAGE)
-        self.assertEqual(made.diagnostics, [])
-        return str(made.executable)
-
     def check(self, ran: subprocess.CompletedProcess) -> str:
         needs_gpu(ran)
         self.assertEqual((ran.returncode, ran.stderr), (0, ""), ran.stdout)
@@ -253,43 +244,6 @@ class NewBuffers(GpuCase):
         print(device, file=sys.stderr)
         self.assertEqual(lines, EXPECTED, device)
         return device
-
-    def run_here(self, executable: str, **more: str) -> subprocess.CompletedProcess:
-        return subprocess.run([executable], capture_output=True, text=True, timeout=300, env={**os.environ, "BTRC_GUI_BACKGROUND": "1", **more})
-
-    def test_software(self):
-        with tempfile.TemporaryDirectory() as folder:
-            self.check(self.run_here(self.built_here(Path(folder), "Software")))
-
-    @unittest.skipUnless(sys.platform == "darwin", "needs macOS")
-    def test_metal(self):
-        with tempfile.TemporaryDirectory() as folder:
-            self.check(self.run_here(self.built_here(Path(folder), "Metal")))
-
-    @unittest.skipUnless(sys.platform.startswith("linux"), "needs Linux with a Vulkan driver")
-    def test_vulkan(self):
-        loader = find_vulkan_loader()
-        if loader is None:
-            no_gpu("vulkan", "found no Vulkan loader")
-        with tempfile.TemporaryDirectory() as folder:
-            tmp = Path(folder)
-            with cross_target_sdkroot("linux", tmp):
-                executable = self.built_here(tmp, "Vulkan")
-            for driver in vulkan_drivers():
-                with self.subTest(driver=driver or "this computer's"):
-                    device = self.check(self.run_here(executable, LD_LIBRARY_PATH=str(loader), **({"VK_DRIVER_FILES": driver} if driver else {})))
-                    self.assertEqual("llvmpipe" in device, driver is not None, "another driver ran than the one asked for")
-
-    @unittest.skipUnless(sys.platform.startswith("linux"), "needs Linux with an NVIDIA GPU")
-    def test_cuda(self):
-        driver = find_cuda_driver()
-        if driver is None:
-            no_gpu("cuda", "found no NVIDIA driver with CUDA")
-        with tempfile.TemporaryDirectory() as folder:
-            tmp = Path(folder)
-            with cross_target_sdkroot("linux", tmp):
-                executable = self.built_here(tmp, "CUDA")
-            self.check(self.run_here(executable, LD_LIBRARY_PATH=str(driver)))
 
     @unittest.skipUnless(sys.platform == "win32" or sys.platform.startswith("linux"), "needs Windows, or Linux with Wine")
     def test_direct3d_12(self):

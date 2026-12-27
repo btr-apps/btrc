@@ -163,6 +163,7 @@ interface WheelEvent {
 interface KeyboardEvent {
   readonly attribute DOMString? key;
   readonly attribute DOMString? code;
+  readonly attribute boolean repeat;
 };
 
 [Exposed=Window]

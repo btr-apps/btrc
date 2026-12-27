@@ -1,0 +1,298 @@
+//! Arrays, structures and textures that a compute function reads: each element is where the CPU put it, on every device.
+
+import Library.Core.Bytes.{Bits, Bytes};
+import Library.Core.MemoryRange;
+import Library.GPU.{Backend, CommandEncoder, Device, Format, Queue, RenderPassDesc, Settings, ShaderCalls};
+import Library.Testing.{Expect, Test};
+import GPUTests.Devices;
+
+struct Light {
+	f32x3 at;
+	f32 power;
+}
+
+struct Mark {
+	bool on;
+	i32 count;
+}
+
+struct Scene {
+	f32[4] weights;
+	Light[2] lights;
+	Mat4<f32>[2] turns;
+	f32[2][3] rows;
+}
+
+const f32[16] CURVE = [0, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 2.75, 3, 3.25, 3.5, 3.75];
+
+f32[3] three(f32 first) {
+	return [first, first * 2, first * 3];
+}
+
+f32 marked(u32 i) {
+	Mark[2] marks = [Mark(true, 3), Mark(false, 4)];
+	bool[4] flags = [false; 4];
+	flags[(i >> 1) & 3] = marks[i & 1].on;
+	marks[i & 1].count += 5;
+	return (flags[1] ? 100.0 : 0.0) + f32(marks[1].count);
+}
+
+@gpu(compute) void step(ReadBuffer<Scene> scenes, ReadWriteBuffer<f32[4]> rows, WriteBuffer<f32> output, f32[4] gains, Mat4<f32> turn) {
+	u32 i = GPU.globalId().x;
+	f32 sum = scenes[i].weights[i & 3] + scenes[i].lights[i & 1].at.y + scenes[i].rows[i & 1][1] + three(gains[i & 3])[i & 1];
+	for (u32 n = 0; n < 16; n += 1) {
+		sum += CURVE[n] * CURVE[(n + i) & 15];
+	}
+	rows[i][i & 3] += sum;
+	Scene s = scenes[i];
+	if (s.lights == scenes[i].lights && s.weights == scenes[i].weights) {
+		sum += 1000.0;
+	}
+	s.turns[i & 1] = turn;
+	s.lights[i & 1].at.x = 5.0;
+	if (s.lights == scenes[i].lights) {
+		sum += 2000.0;
+	}
+	output[i] = sum + matmul(s.turns[1], f32x4(1, 2, 3, 4)).x + marked(i) + s.lights[0].at.x;
+}
+
+/// The last texel of a level, by a function that gets the texture.
+f32x4 corner(Texture2D<f32> picture, u32 level) {
+	return load(picture, size(picture, level) - u32x2(1, 1), level);
+}
+
+/// 16 results of each kind: texels as they are, two filtered places, sizes and a texture given to a function.
+@gpu(compute) void readAll(Texture2D<f32> picture, Texture2DArray<f32> pages, Texture3D<u32> block, Sampler smooth, WriteBuffer<f32x4> output) {
+	u32 i = GPU.globalId().x;
+	u32x2 at = u32x2(i & 3, i >> 2 & 3);
+	f32x2 middle = f32x2(0.5, 0.5);
+	u32 kind = i >> 4;
+	f32x4 made = load(picture, at, 0);
+	if (kind == 1) {
+		made = load(pages, at, 1, 0);
+	}
+	if (kind == 2) {
+		u32x4 b = load(block, u32x3(at.x, at.y, 1), 0);
+		made = f32x4(f32(b.x), f32(b.y), f32(b.z), f32(b.w));
+	}
+	if (kind == 3) {
+		made = sampleLevel(picture, smooth, middle, 0.0);
+	}
+	if (kind == 4) {
+		made = sampleLevel(pages, smooth, f32x2(0.125, 0.375), 1, 0.0);
+	}
+	if (kind == 5) {
+		u32x3 s = size(block, 0);
+		made = f32x4(f32(s.x), f32(s.y), f32(s.z), f32(layers(pages)));
+	}
+	if (kind == 6) {
+		made = corner(picture, 0);
+	}
+	if (kind < 7) {
+		output[i] = made;
+	}
+}
+
+const u32 USAGE = BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST;
+const i64 COUNT = 64;
+
+MemoryRange<u8> bytesOf(Vector<f32> numbers) {
+	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(numbers.length * 4);
+	for (i64 n = 0; n < numbers.length; n += 1) {
+		Bytes.writeF32LE(bytes, n * 4, numbers[n]);
+	}
+	return bytes;
+}
+
+Vector<f32> numbersIn(GPUBuffer buffer) {
+	MemoryRange<u8> bytes = buffer.readBytes(0, buffer.byteLength);
+	Vector<f32> found = [];
+	for (i64 at = 0; at < bytes.length; at += 4) {
+		found.push(Bytes.readF32LE(bytes, at));
+	}
+	return found;
+}
+
+void run(GPUDevice device, GPUCall call, i32 count) {
+	ShaderCalls shaders = ShaderCalls(device);
+	try {
+		GPUCommandEncoder encoder = device.createCommandEncoder();
+		encoder.beginComputePass();
+		shaders.dispatch(encoder, call, count);
+		encoder.endComputePass();
+		device.queue.submit(encoder.finish());
+		device.queue.waitIdle();
+	} finally {
+		shaders.clear();
+	}
+}
+
+/// Number `n` of the turn that the call gives.
+f32 turnAt(i64 n) {
+	return f32(n * n);
+}
+
+/// The 60 numbers of the scene `i`: four weights, two lights, two turns, a table and what aligns it. A light has 16 bytes for the
+/// vector, 4 for its power and 12 that align the next vector.
+Vector<f32> sceneOf(i64 i) {
+	f32 first = f32(i);
+	Vector<f32> numbers = [];
+	for (i64 k = 0; k < 4; k += 1) {
+		numbers.push(first + f32(k) / 4.0);
+	}
+	numbers.extend([first, first + 0.5, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]);
+	numbers.extend([first, first + 0.25, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]);
+	for (i64 n = 0; n < 32; n += 1) {
+		numbers.push(f32(i + n));
+	}
+	for (i64 n = 0; n < 6; n += 1) {
+		numbers.push(first + f32(n) / 8.0);
+	}
+	numbers.extend([0.0, 0.0]);
+	return numbers;
+}
+
+/// What `step` adds for the scene `i`, before it compares the lights.
+f32 sumOf(i64 i) {
+	Vector<f32> scene = sceneOf(i);
+	f32 sum = scene[i & 3] + scene[4 + 8 * (i & 1) + 1] + scene[52 + 3 * (i & 1) + 1] + f32(((i & 3) + 1) * ((i & 1) + 1));
+	for (i64 n = 0; n < 16; n += 1) {
+		sum += f32(n) / 4.0 * (f32((n + i) & 15) / 4.0);
+	}
+	return sum;
+}
+
+void readsArrays(GPUDevice device) {
+	Vector<f32> scenes = [];
+	Vector<f32> starts = [];
+	Vector<f32> wantedRows = [];
+	Vector<f32> wanted = [];
+	for (i64 i = 0; i < COUNT; i += 1) {
+		scenes.extend(sceneOf(i));
+		f32 sum = sumOf(i);
+		for (i64 k = 0; k < 4; k += 1) {
+			starts.push(f32(i));
+			wantedRows.push(f32(i) + (k == (i & 3) ? sum : f32(0.0)));
+		}
+		// The scene that is its own copy is equal, and the one whose light moves to 5 only where it was there already.
+		sum += 1000.0 + (i == 5 ? f32(2000.0) : f32(0.0));
+		for (i64 column = 0; column < 4; column += 1) {
+			sum += ((i & 1) == 1 ? turnAt(4 * column) : f32(i + 16 + 4 * column)) * f32(column + 1);
+		}
+		// `marked`: the flag 1 is on for the places 2 of 8, and the second mark counts 5 more in every other place.
+		sum += ((i & 7) == 2 ? f32(100.0) : f32(0.0)) + ((i & 1) == 1 ? f32(9.0) : f32(4.0));
+		wanted.push(sum + ((i & 1) == 1 ? f32(i) : f32(5.0)));
+	}
+	GPUBuffer input = device.createBuffer(scenes.length * 4, USAGE);
+	try {
+		input.writeBytes(0, bytesOf(scenes));
+		GPUBuffer rows = device.createBuffer(starts.length * 4, USAGE);
+		try {
+			rows.writeBytes(0, bytesOf(starts));
+			GPUBuffer output = device.createBuffer(COUNT * 4, USAGE);
+			try {
+				Mat4<f32> turn = f32x4x4(f32x4(turnAt(0), turnAt(1), turnAt(2), turnAt(3)), f32x4(turnAt(4), turnAt(5), turnAt(6), turnAt(7)), f32x4(turnAt(8), turnAt(9), turnAt(10), turnAt(11)), f32x4(turnAt(12), turnAt(13), turnAt(14), turnAt(15)));
+				run(device, GPU.call(step, input.argument(), rows.argument(), output.argument(), [f32(1.0), 2.0, 3.0, 4.0], turn), i32(COUNT));
+				Expect.equalItems(numbersIn(output), wanted, device.adapterInfo.name);
+				Expect.equalItems(numbersIn(rows), wantedRows, device.adapterInfo.name);
+			} finally {
+				output.close();
+			}
+		} finally {
+			rows.close();
+		}
+	} finally {
+		input.close();
+	}
+}
+
+/// 4 by 4 texels, and `layers` layers of them.
+GPUTextureDesc layered(GPUTextureDimension dimension, i32 layers, GPUFormat format) {
+	return GPUTextureDesc(4, 4, format, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_DST, dimension, 1, layers);
+}
+
+/// Fills such a texture with numbers that count up from `first`.
+void count(GPUDevice device, GPUTexture made, i32 layers, i64 first) {
+	bool isFloat = made.format == GPUFormat.RGBA16Float;
+	i64 texel = isFloat ? 8 : 16;
+	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(256 * 4 * i64(layers));
+	for (i64 n = 0; n < 64 * i64(layers); n += 1) {
+		// 16 numbers in each row of 256 bytes.
+		i64 at = n / 16 * 256 + n % 16 * (texel / 4);
+		if (isFloat) {
+			Bytes.writeU16LE(bytes, at, Bits.f32ToF16Bits(f32(first + n)));
+		} else {
+			Bytes.writeU32LE(bytes, at, u32(first + n));
+		}
+	}
+	GPUBuffer from = device.createBuffer(bytes.length, USAGE);
+	try {
+		from.writeBytes(0, bytes);
+		GPUCommandEncoder encoder = device.createCommandEncoder();
+		for (i32 layer = 0; layer < layers; layer += 1) {
+			encoder.copyBufferToTexture(BufferRows(from.id, i64(layer) * 1024, 256), TextureRegion(made.id, 0, 0, 4, 4, 0, layer));
+		}
+		device.queue.submit(encoder.finish());
+	} finally {
+		from.close();
+	}
+}
+
+void readsTextures(GPUDevice device) {
+	GPUTexture picture = device.createTextureWithDesc(layered(GPUTextureDimension.D2, 1, GPUFormat.RGBA16Float));
+	try {
+		count(device, picture, 1, 0);
+		GPUTexture pages = device.createTextureWithDesc(layered(GPUTextureDimension.D2Array, 3, GPUFormat.RGBA16Float));
+		try {
+			count(device, pages, 3, 100);
+			GPUTexture block = device.createTextureWithDesc(layered(GPUTextureDimension.D3, 2, GPUFormat.RGBA32Uint));
+			try {
+				count(device, block, 2, 1000);
+				GPUSampler smooth = device.createSampler();
+				try {
+					GPUBuffer output = device.createBuffer(128 * 16, USAGE);
+					try {
+						run(device, GPU.call(readAll, picture.argument(), pages.argument(), block.argument(), smooth.argument(), output.argument()), 128);
+						Vector<f32> wanted = [];
+						for (i64 i = 0; i < 112; i += 1) {
+							i64 texel = 4 * (i & 15);
+							// The middle of the picture is the mean of texels 5, 6, 9 and 10. The page's place is the middle of its texel 4.
+							for (i64 n = 0; n < 4; n += 1) {
+								wanted.push(f32([texel + n, 164 + texel + n, 1064 + texel + n, 30 + n, 164 + 16 + n, [i64(4), 4, 2, 3][n], 60 + n][i / 16]));
+							}
+						}
+						Expect.equalItems(numbersIn(output).slice(0, 448), wanted, device.adapterInfo.name);
+					} finally {
+						output.close();
+					}
+				} finally {
+					smooth.close();
+				}
+			} finally {
+				block.close();
+			}
+		} finally {
+			pages.close();
+		}
+	} finally {
+		picture.close();
+	}
+}
+
+@test void arraysAreReadAndWrittenByIndex() {
+	Test.needs(TestNeed.GPU);
+	onEachGPU(readsArrays);
+}
+
+@test void theSoftwareDeviceReadsAndWritesArraysByIndex() {
+	onSoftware(readsArrays);
+}
+
+@test void texturesAreReadAndFiltered() {
+	Test.needs(TestNeed.GPU);
+	onEachGPU(readsTextures);
+}
+
+@test void theSoftwareDeviceReadsAndFiltersTextures() {
+	onSoftware(readsTextures);
+}

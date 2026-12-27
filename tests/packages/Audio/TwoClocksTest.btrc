@@ -1,0 +1,65 @@
+//! An input whose clock isn't the output's: it's resampled to the output's clock, and no sample is lost.
+
+import AudioTests.TwoDeviceTest;
+import Library.Audio.Devices.AudioDevice;
+import Library.Audio.Devices.AudioDeviceHost;
+import Library.Audio.Devices.AudioStream;
+import Library.Audio.Devices.DeviceBackend;
+import Library.Audio.Devices.VirtualAudioBackend;
+import Library.Testing.{Expect, Test};
+
+/// How much of the sound isn't the tone that takes `step` radians in each sample, in dB beside the tone.
+f64 noise(Vector<f32> samples, i64 from, i64 to, f64 step) {
+	f64 cosines = 0.0;
+	f64 sines = 0.0;
+	f64 weight = 0.0;
+	f64 span = f64(to - from);
+	for (i64 i = from; i < to; i += 1) {
+		f64 w = 0.5 - 0.5 * Math.cos(Math.tau() * f64(i - from) / span);
+		cosines += w * f64(samples[i]) * Math.cos(step * f64(i));
+		sines += w * f64(samples[i]) * Math.sin(step * f64(i));
+		weight += w;
+	}
+	cosines *= 2.0 / weight;
+	sines *= 2.0 / weight;
+	f64 rest = 0.0;
+	for (i64 i = from; i < to; i += 1) {
+		f64 w = 0.5 - 0.5 * Math.cos(Math.tau() * f64(i - from) / span);
+		f64 left = f64(samples[i]) - cosines * Math.cos(step * f64(i)) - sines * Math.sin(step * f64(i));
+		rest += w * left * left;
+	}
+	return 10.0 * Math.log10(rest / weight / ((cosines * cosines + sines * sines) / 2.0));
+}
+
+void follows(f64 outRate, i64 outFrames, f64 outSpeed, f64 inRate, i64 inFrames, f64 inSpeed, string conversion) {
+	VirtualAudioBackend backend = VirtualAudioBackend();
+	backend.plugIn(VirtualAudioBackend.device("out", outRate, outFrames, 0, 2, true), outSpeed);
+	backend.plugIn(VirtualAudioBackend.device("in", inRate, inFrames, 2, 0, true), inSpeed);
+	backend.setSound("in", (channel, seconds) => f32(0.5 * Math.sin(Math.tau() * 1000.0 * seconds)));
+	AudioDeviceHost host = AudioDeviceHost.withBackend(backend);
+	Notes through = Notes(15.0);
+	AudioStream stream = host.open(AudioStreamConfig(output = AudioEndpoint(), input = AudioEndpoint()), Through(through));
+	try {
+		stream.start();
+		backend.run(30.0);
+		Vector<f32> heard = backend.played("out", 0);
+		i64 second = i64(outRate);
+		f64 total = f64(stream.inputLatency + stream.outputLatency) * 1000.0 / stream.sampleRate;
+		string clocks = f"{inRate} Hz at {inSpeed} into {outRate} Hz at {outSpeed}";
+		Expect.equal(stream.conversions[0], conversion);
+		Expect.equal(stream.xrunCount, 0, clocks);
+		// Without a correction, clocks that differ by 200 millionths drift by three milliseconds in 15 seconds.
+		Expect.lessThan(through.mostDelay - through.leastDelay, 0.01, f"the wander of the delay, {clocks}");
+		Expect.lessThan(through.mostDelay, total + 6.0, f"the delay, {clocks}");
+		// What is left is the delay's wander of some nanoseconds.
+		Expect.lessThan(noise(heard, 25 * second, 29 * second, Math.tau() * 1000.0 / (outRate * outSpeed)), -70.0, f"the noise in dB, {clocks}");
+	} finally {
+		stream.close();
+	}
+}
+
+@test(timeoutMs = 120000) void anInputOnAnotherClockFollowsTheOutput() {
+	follows(48000.0, 128, 1.0001, 44100.0, 256, 0.9999, "the input runs at 44100 Hz and is resampled to 48000 Hz and to the output's clock");
+	follows(44100.0, 512, 0.9998, 48000.0, 64, 1.0001, "the input runs at 48000 Hz and is resampled to 44100 Hz and to the output's clock");
+	follows(48000.0, 64, 1.0, 48000.0, 64, 1.00005, "the input has a clock of its own and is resampled to the output's");
+}

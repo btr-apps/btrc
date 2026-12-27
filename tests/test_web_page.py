@@ -434,7 +434,7 @@ void main() {
                     "get: 200 OK, 42, asked yes", "post: 200 OK, 42, 300000 2100000", "bytes: 200 OK, 42, 256 255", "missing: 404 Not Found, 42, nothing",
                     "moved: 200 OK, 42, asked None", "closed: ErrorKind.Other", "late: ErrorKind.TimedOut", "drips: ErrorKind.TimedOut",
                     "interim: 200 OK, 42, 300000 2100000", "refused: 413 Content Too Large, 42, too large", "stays: ErrorKind.Unsupported",
-                    "small: HTTP body exceeds the limit of 100 bytes"])
+                    "small: HTTP body of 256 bytes exceeds 100 bytes"])
 
     def test_memory_that_a_script_of_the_page_takes_is_in_no_block(self):
         package = self.folder / "Keeps"

@@ -72,7 +72,7 @@ symbols = [
 	"gtk_switch_get_active", "gtk_expander_new", "gtk_expander_set_expanded", "gtk_expander_get_expanded", "g_dgettext", "gtk_string_list_new", "gtk_drop_down_new", "gtk_drop_down_set_model", "gtk_drop_down_set_selected",
 	"gtk_drop_down_get_selected", "gtk_progress_bar_new", "gtk_progress_bar_set_fraction", "gtk_progress_bar_get_fraction", "gtk_level_bar_new",
 	"gtk_level_bar_set_min_value", "gtk_level_bar_set_max_value", "gtk_level_bar_set_value", "gtk_level_bar_get_value",
-	"gtk_level_bar_add_offset_value", "gtk_level_bar_remove_offset_value", "gtk_image_new", "gtk_image_set_from_icon_name", "gtk_image_set_pixel_size",
+	"gtk_level_bar_add_offset_value", "gtk_level_bar_remove_offset_value", "gtk_image_new", "gtk_image_set_from_icon_name", "gtk_icon_theme_get_for_display", "gtk_icon_theme_has_icon", "gtk_icon_theme_add_search_path", "gtk_image_set_pixel_size",
 	"gtk_picture_new", "gtk_picture_set_paintable", "gtk_picture_set_content_fit", "gtk_picture_set_can_shrink", "GTK_CONTENT_FIT_FILL",
 	"gtk_widget_set_visible", "gtk_widget_get_visible", "gtk_widget_should_layout", "gtk_widget_get_mapped", "gtk_widget_map", "gtk_widget_unmap",
 	"gtk_widget_set_sensitive", "gtk_widget_set_opacity", "gtk_widget_set_hexpand", "gtk_widget_set_vexpand", "gtk_widget_set_valign", "gtk_widget_set_halign", "GTK_ALIGN_END",
@@ -114,7 +114,7 @@ symbols = [
 types = [
 	"GObject", "GtkWidget", "GtkWindow", "GtkNative", "GtkRoot", "GtkBox", "GtkLayoutManager", "GtkScrolledWindow", "GtkAdjustment", "GtkLabel",
 	"GtkButton", "GtkToggleButton", "GtkEntry", "GtkSearchEntry", "GtkEditable", "GtkScale", "GtkRange", "GtkSwitch", "GtkExpander", "GtkStringList",
-	"GtkDropDown", "GtkProgressBar", "GtkLevelBar", "GtkImage", "GtkPicture", "GtkHeaderBar", "GtkPopover", "GtkPopoverMenu",
+	"GtkDropDown", "GtkProgressBar", "GtkLevelBar", "GtkImage", "GtkIconTheme", "GtkPicture", "GtkHeaderBar", "GtkPopover", "GtkPopoverMenu",
 	"GtkMenuButton", "GtkCssProvider", "GtkStyleProvider", "GtkEventController", "GtkAccessible", "GtkFileDialog", "GtkFileFilter",
 	"GtkSettings", "GtkSnapshot", "GtkATContext", "GdkDisplay", "GdkMonitor", "GdkSurface", "GdkFrameClock", "GdkClipboard", "GdkContentProvider",
 	"GdkPaintable", "GdkTexture", "GskRenderer", "PangoLayout", "GListModel", "GListStore", "GFile", "GMenu", "GMenuModel",

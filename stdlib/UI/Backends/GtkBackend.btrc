@@ -9,7 +9,7 @@ import Library.Commands.{Command, Commands};
 import Library.Core.Collections.{Handle, HandleMap};
 import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
-import Library.UI.Backends.{GtkCapture, GtkControls, GtkDrawing, GtkFrames, GtkInput, GtkLibrary, GtkLooks, GtkPeers, GtkPlacing, GtkProgram, GtkQuestion, GtkReader, GtkRows, GtkSheet, GtkSignals, GtkSliders, GtkText, GtkWindow, UIBackend};
+import Library.UI.Backends.{GtkCapture, GtkControls, GtkDrawing, GtkFrames, GtkIcons, GtkInput, GtkLibrary, GtkLooks, GtkPeers, GtkPlacing, GtkProgram, GtkQuestion, GtkReader, GtkRows, GtkSheet, GtkSignals, GtkSliders, GtkText, GtkWindow, UIBackend};
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.IconCatalog;
@@ -71,6 +71,7 @@ public class GtkBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 	/// Opens GTK, and throws where it or a display is missing. `Gtk.whyNot` says that before.
 	public GtkBackend(ThemeMode theme = ThemeMode.Dark) {
 		Gtk.open();
+		GtkIcons.prepare();
 		GtkLooks looks = GtkLooks();
 		looks.setTheme(theme);
 		self.themeMode = theme;

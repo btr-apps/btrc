@@ -1,0 +1,78 @@
+//! A window without a screen for an app with sound: it presses commands, as a click, a key and an agent do, and lets the frames come.
+
+import Library.Audio.Devices.VirtualAudioBackend;
+import Library.Commands.Commands;
+import Library.Core.Collections.Handle;
+import Library.Core.Concurrency.MainQueue;
+import Library.Core.Time.Clock;
+import Library.Testing.TestRunner;
+import Library.UI.ControlCatalog;
+import Library.UI.Inspection;
+import Library.UI.Tree.{ControlHost, Session};
+import Library.UI.View.{UI, View, Window};
+
+/// Lets the devices run and the main thread take what the jobs say, until `isSo`.
+void until(VirtualAudioBackend devices, string what, Function<bool()> isSo) {
+	i64 end = Clock.monotonicNanos() + 20000000000;
+	while (!isSo()) {
+		if (Clock.monotonicNanos() > end) {
+			throw StateError(f"it never came: {what}");
+		}
+		devices.run(0.005);
+		MainThread.waitForValues(2000000);
+	}
+}
+
+/// Lets the devices run and draws frames until `isSo`.
+void frames(UISession session, VirtualAudioBackend devices, string what, Function<bool()> isSo) {
+	until(devices, what, () => {
+		session.sync();
+		return isSo();
+	});
+}
+
+/// Opens `view` in a window without a screen, and closes it at the end.
+void inWindow(@ui Function<View(Commands)> view, Function<void(UISession)> use) {
+	UISession session = UISession.headless(400, 400, 120.0);
+	try {
+		Commands commands = session.commands;
+		UI.window("App", 400, 400).body(view(commands)).mount(session.host);
+		use(session);
+	} finally {
+		session.close();
+	}
+}
+
+/// All text that the window shows, a line for each label.
+string texts(UISession session) {
+	session.sync();
+	Vector<string> all = [];
+	for node in session.inspectTree() {
+		if (node.kind == ControlKind.Label && node.text != "") {
+			all.push(node.text);
+		}
+	}
+	return string.join(all, "|");
+}
+
+/// The first switch behind the label `text`, in a row of a list.
+void turnOn(UISession session, string text) {
+	Handle<View> last = Handle<View>();
+	for node in session.inspectTree() {
+		last = node.kind == ControlKind.Switch ? node.handle : last;
+		if (node.text == text) {
+			session.host.dispatchToggle(last);
+			return;
+		}
+	}
+}
+
+/// Runs `body` with a folder that is gone afterwards.
+void inFolder(Function<void(string)> body) {
+	TestDir folder = TestDir.create();
+	try {
+		body(folder.root);
+	} finally {
+		folder.close();
+	}
+}

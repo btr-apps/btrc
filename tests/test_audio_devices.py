@@ -85,31 +85,6 @@ class Through implements IAudioCallback {
 }
 """
 
-# How loud everything in a sound is that isn't one tone, in decibels against the tone.
-NOISE = """
-f64 noise(Vector<f32> samples, i64 from, i64 to, f64 step) {
-	f64 cosines = 0.0;
-	f64 sines = 0.0;
-	f64 weight = 0.0;
-	f64 span = f64(to - from);
-	for (i64 i = from; i < to; i += 1) {
-		f64 w = 0.5 - 0.5 * Math.cos(Math.tau() * f64(i - from) / span);
-		cosines += w * f64(samples[i]) * Math.cos(step * f64(i));
-		sines += w * f64(samples[i]) * Math.sin(step * f64(i));
-		weight += w;
-	}
-	cosines *= 2.0 / weight;
-	sines *= 2.0 / weight;
-	f64 rest = 0.0;
-	for (i64 i = from; i < to; i += 1) {
-		f64 w = 0.5 - 0.5 * Math.cos(Math.tau() * f64(i - from) / span);
-		f64 left = f64(samples[i]) - cosines * Math.cos(step * f64(i)) - sines * Math.sin(step * f64(i));
-		rest += w * left * left;
-	}
-	return 10.0 * Math.log10(rest / weight / ((cosines * cosines + sines * sines) / 2.0));
-}
-"""
-
 
 class Program(unittest.TestCase):
     def run_lines(self, body: str, *packages: str) -> list[str]:
@@ -123,50 +98,6 @@ class Program(unittest.TestCase):
             res = build(pkg, Path(raw) / "store", jobs=2)
             self.assertEqual(res.diagnostics, [], res.diagnostics)
             return subprocess.run([res.executable], capture_output=True, text=True, timeout=120, check=True).stdout.splitlines()
-
-
-class TwoDeviceTests(Program):
-    def test_an_input_on_another_clock_follows_the_output(self):
-        lines = self.run_lines(THROUGH + NOISE + """
-void run(f64 outRate, i64 outFrames, f64 outSpeed, f64 inRate, i64 inFrames, f64 inSpeed) {
-	VirtualAudioBackend backend = VirtualAudioBackend();
-	backend.plugIn(VirtualAudioBackend.device("out", outRate, outFrames, 0, 2, true), outSpeed);
-	backend.plugIn(VirtualAudioBackend.device("in", inRate, inFrames, 2, 0, true), inSpeed);
-	backend.setSound("in", (channel, seconds) => f32(0.5 * Math.sin(Math.tau() * 1000.0 * seconds)));
-	AudioDeviceHost host = AudioDeviceHost.withBackend(backend);
-	Notes through = Notes(15.0);
-	AudioStream stream = host.open(AudioStreamConfig(output = AudioEndpoint(), input = AudioEndpoint()), Through(through));
-	try {
-		stream.start();
-		backend.run(30.0);
-		Vector<f32> heard = backend.played("out", 0);
-		i64 second = i64(outRate);
-		f64 total = f64(stream.inputLatency + stream.outputLatency) * 1000.0 / stream.sampleRate;
-		Console.print(f"{stream.xrunCount} {through.mostDelay - through.leastDelay} {through.mostDelay} {total} {noise(heard, 25 * second, 29 * second, Math.tau() * 1000.0 / (outRate * outSpeed))}");
-		Console.print(stream.conversions[0]);
-	} finally {
-		stream.close();
-	}
-}
-
-void main() {
-	run(48000.0, 128, 1.0001, 44100.0, 256, 0.9999);
-	run(44100.0, 512, 0.9998, 48000.0, 64, 1.0001);
-	run(48000.0, 64, 1.0, 48000.0, 64, 1.00005);
-}
-""")
-        notes = lines[1::2]
-        self.assertEqual(notes, ["the input runs at 44100 Hz and is resampled to 48000 Hz and to the output's clock",
-                                 "the input runs at 48000 Hz and is resampled to 44100 Hz and to the output's clock",
-                                 "the input has a clock of its own and is resampled to the output's"])
-        for line in lines[::2]:
-            xruns, wander, delay, announced, noise = (float(part) for part in line.split())
-            # Without a correction, clocks that differ by 200 millionths drift by three milliseconds in 15 seconds.
-            self.assertEqual(xruns, 0)
-            self.assertLess(wander, 0.01)
-            self.assertLess(delay, announced + 6.0)
-            # What is left is the delay's wander of some nanoseconds.
-            self.assertLess(noise, -70.0)
 
 
 class GapTests(unittest.TestCase):

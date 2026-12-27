@@ -1,0 +1,74 @@
+//! Viewports up to the limits, on the software device: each corner is where the viewport puts it, and nothing is drawn twice.
+
+import GPUTests.{DrawingRules, SoftwareScenes, ViewCases};
+import Library.Core.Math;
+import Library.GPU.Device;
+import Library.Testing.Expect;
+
+/// The largest side of a texture on most devices. A viewport starts within 2 times that, and its sides are at most that long.
+const i64 LARGEST = 16384;
+
+@test(timeoutMs = 60000) void viewportsUpToTheLimitsPlaceEveryCornerExactly() {
+	Vector<ViewCase> cases = viewCases(400, 18, LARGEST);
+	withRig((rig) => {
+		Expect.greaterOrEqual(i64(rig.device.limits.maxTextureDimension2D), LARGEST);
+		Vector<Vector<i64>> found = viewed(rig, cases);
+		i64 drawn = 0;
+		for (i64 n = 0; n < cases.length; n += 1) {
+			Vector<i64> wanted = cases[n].wanted();
+			Expect.equalItems(found[n], wanted, f"viewport {cases[n].view}, scissor {cases[n].scissor}, corners {cases[n].corners}");
+			drawn += wanted.reduce(i64(0), (all, row) => all | row) != 0 ? 1 : 0;
+		}
+		Expect.greaterThan(drawn, 100, "cases that draw something");
+	});
+}
+
+/// Two triangles over the viewport cover each pixel that is inside, and none twice, also if they're trimmed to the target.
+@test void theLargestViewportShowsEachPixelOnceWhereverItStarts() {
+	withRig((rig) => {
+		for each in largestViews(LARGEST) {
+			Vector<Vector<i64>> found = viewed(rig, each.cases());
+			for (i64 n = 0; n < found.length; n += 2) {
+				for (i64 y = 0; y < SIZE; y += 1) {
+					string where = f"start {each.start}, pair {n / 2}, row {y}";
+					Expect.equal(found[n][y] & found[n + 1][y], 0, where);
+					Expect.equal(found[n][y] | found[n + 1][y], each.wantedRow(y), where);
+				}
+			}
+		}
+	});
+}
+
+@test void aPositionThatIsNotFiniteDrawsNothing() {
+	withRig((rig) => {
+		for odd in [f32(Math.inf()), f32(-Math.inf()), f32(Math.nan())] {
+			for (i64 k = 0; k < 4; k += 1) {
+				Vector<f32> corner = [-1.0, -1.0, 0.5, 1.0];
+				corner[k] = odd;
+				for row in viewed(rig, [withCorner(corner, LARGEST)])[0] {
+					Expect.equal(row, 0, f"{corner}");
+				}
+			}
+		}
+	});
+}
+
+@test void aCornerFarOutsideIsCutOffWithinAStep() {
+	withRig((rig) => {
+		i64 compared = 0;
+		for corner in farCorners() {
+			ViewCase each = withCorner(corner, LARGEST);
+			Vector<f64> places = each.places();
+			Vector<i64> found = viewed(rig, [each])[0];
+			for (i64 pixel = 0; pixel < SIZE * SIZE; pixel += 1) {
+				f64 x = f64(pixel % SIZE * CELL + 128);
+				f64 y = f64(pixel / SIZE * CELL + 128);
+				if (!isBesideEdge(places, x, y, 1.0)) {
+					compared += 1;
+					Expect.equal((found[pixel / SIZE] >> pixel % SIZE & 1) != 0, isInside(places, x, y), f"{corner}, pixel {pixel}");
+				}
+			}
+		}
+		Expect.greaterThan(compared, 900);
+	});
+}

@@ -455,6 +455,96 @@ void main() {
 }
 """
 
+SYMBOLS = """import Library.Commands.Commands;
+import Library.Core.Time.Clock;
+import Library.Geometry.Rect;
+import Library.Image.Color;
+import Library.UI.Backends.{GtkBackend, GtkWindow};
+import Library.UI.FrameBuffer;
+import Library.UI.IconCatalog;
+import Library.UI.Inspection;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.Session;
+import Library.UI.View.{UI, View};
+
+/// How dark each point in the middle of `view` is, line by line.
+Vector<i64> pointsOf(UISession session, View view) {
+	FrameBuffer frame = FrameBuffer();
+	session.captureFrame(frame);
+	UIInspectNode? node = session.inspectTree().find((each) => each.handle == view.handle);
+	Rect place = node.frame || Rect();
+	i64 left = i64(Math.round((place.x + place.width * 0.5) * frame.backingScale));
+	i64 top = i64(Math.round((place.y + place.height * 0.5) * frame.backingScale));
+	i64 half = i64(8.0 * frame.backingScale);
+	Vector<i64> found = [];
+	for (i64 y = top - half; y < top + half; y += 1) {
+		for (i64 x = left - half; x < left + half; x += 1) {
+			Color at = frame.surface.colorAt(x, y);
+			found.push(i64(at.r) + i64(at.g) + i64(at.b));
+		}
+	}
+	return found;
+}
+
+/// How far apart two pictures are at most, the second one from right to left if it's `mirrored`.
+i64 apart(Vector<i64> one, Vector<i64> other, bool isMirrored) {
+	i64 side = i64(Math.round(Math.sqrt(f64(one.length))));
+	i64 most = 0;
+	for (i64 i = 0; i < one.length; i += 1) {
+		i64 row = i / side * side;
+		most = Math.max(most, Math.abs(one[i] - other[isMirrored ? row + side - 1 - (i - row) : i]));
+	}
+	return most;
+}
+
+void tell(UISession session, View sidebar, View inspector, View export) {
+	Vector<i64> left = pointsOf(session, sidebar);
+	Vector<i64> right = pointsOf(session, inspector);
+	i64 light = 0;
+	i64 dark = 765;
+	for each in left {
+		light = Math.max(light, each);
+		dark = Math.min(dark, each);
+	}
+	Console.print(f"in the mirror: {apart(left, right, true) < 60}, the same: {apart(left, right, false) < 60}, as Export: {apart(left, pointsOf(session, export), false) < 60}, the ground is light: {left[0] > 384}, seen: {light - dark > 300}");
+}
+
+void main() {
+	GtkWindow window = GtkWindow("Symbols");
+	GtkBackend backend = GtkBackend(ThemeMode.Light);
+	window.setContentSize(300.0, 100.0);
+	backend.attachWindow(window);
+	Commands commands = Commands();
+	UISession session = UISession.withBackend(backend, 300.0, 100.0, 60.0, backend, ThemeMode.Light, 1.0, isApple = false, commands = commands);
+	try {
+		View sidebar = UI.button(commands.action("sidebar", "Sidebar", () => {})).icon(IconKind.Sidebar).labeled("Sidebar").width(48.0).height(40.0);
+		View inspector = UI.button(commands.action("inspector", "Inspector", () => {})).icon(IconKind.Inspector).labeled("Inspector").width(48.0).height(40.0);
+		View export = UI.button(commands.action("export", "Export", () => {})).icon(IconKind.Export).labeled("Export").width(48.0).height(40.0);
+		UI.window("Symbols", 300.0, 100.0).body(UI.row([sidebar, inspector, export])).mount(session.host);
+		for view in [sidebar, inspector, export] {
+			// Only the symbol, as in a bar.
+			session.tree.setTitle(view.handle, "");
+		}
+		session.sync();
+		backend.attachSession(session);
+		backend.showWindow();
+		for theme in [ThemeMode.Light, ThemeMode.Dark] {
+			session.dispatchEvent(UISyntheticEvent.SetTheme(theme));
+			i64 end = Clock.monotonicNanos() + 700000000;
+			while (Clock.monotonicNanos() < end) {
+				backend.pumpEvents(64);
+				Clock.sleepMillis(2);
+			}
+			tell(session, sidebar, inspector, export);
+		}
+	} finally {
+		session.close();
+		backend.close();
+		window.close();
+	}
+}
+"""
+
 # A bus that starts no programs, so that none of the computer's own services come up.
 BUS = """<busconfig><type>session</type><listen>unix:path={path}</listen>
 <policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy></busconfig>"""
@@ -540,6 +630,11 @@ class GtkTests(test_stdlib_ui.UiProgram):
     def test_a_screen_reader_hears_which_rows_a_list_shows(self):
         self.assertEqual(self.lines(ROWS), ["at first: true, wrong 0", "with one more above: true, wrong 0",
                                             "after F5 at -1", "after Down at 0", "after Down at 1", "after End at 1000"])
+
+    def test_symbols_that_the_theme_lacks_are_the_catalogs_and_have_the_color_of_the_text(self):
+        """No theme of GNOME has these three. GTK would show the same picture of a missing one for all."""
+        self.assertEqual(self.lines(SYMBOLS), [
+            f"in the mirror: true, the same: false, as Export: false, the ground is light: {ground}, seen: true" for ground in ("true", "false")])
 
     def test_a_second_start_of_an_installed_app_opens_a_window_in_the_first(self):
         if shutil.which("dbus-daemon") is None:

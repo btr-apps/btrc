@@ -280,6 +280,32 @@ public class UTF8 {
 		return written;
 	}
 
+	/// How many units `writeUTF16` writes before the 0, for a function that also takes the length. It allocates nothing.
+	/// ```btrc
+	/// import Library.Core.Text.UTF8;
+	///
+	/// void main() {
+	/// 	Console.print(UTF8.utf16Length("a😀")); // => 3
+	/// }
+	/// ```
+	public static i64 utf16Length(string text) {
+		i64 units = 0;
+		i64 at = 0;
+		while (at < text.length) {
+			if (text.byteAt(at) < 0x80) {
+				at += 1;
+			} else if (UTF8.isHalf(text, at)) {
+				at += 3;
+			} else {
+				var (char, step) = UTF8.decodeNextString(text, at);
+				at += Math.max(1, step);
+				units += char < 0x10000 ? 0 : 1;
+			}
+			units += 1;
+		}
+		return units;
+	}
+
 	/// Whether the three bytes of half a surrogate pair are at `at`.
 	private static bool isHalf(string text, i64 at) {
 		return at + 2 < text.length && text.byteAt(at) == 0xED && text.byteAt(at + 1) >= 0xA0 && text.byteAt(at + 1) <= 0xBF && (text.byteAt(at + 2) & 0xC0) == 0x80;
