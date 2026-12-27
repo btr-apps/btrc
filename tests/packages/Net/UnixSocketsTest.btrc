@@ -1,0 +1,224 @@
+//! Sockets with a file for their address, on every system but the web.
+
+import Library.Core.Concurrency.Task;
+import Library.Core.Time.Clock;
+import Library.Net.UnixSocket;
+import Library.System.File;
+import Library.Testing.{Expect, Test};
+
+/// How long one step may take. The computer can be busy with other tests.
+const i32 LIMIT_MS = 60000;
+/// More than any system keeps of a connection that nobody reads.
+const i64 LONG_FRAME_BYTES = 4194304;
+
+/// Has `use` get both ends of a connection over the socket file `path`, which nobody may have made before.
+void withBoth(string path, Function<void(UnixStream, UnixStream)> use) {
+	UnixListener listener = UnixListener.bind(path);
+	try {
+		UnixStream client = UnixStream.connect(path);
+		try {
+			UnixStream? server = listener.accept(LIMIT_MS);
+			if (server == null) {
+				Expect.fail("no client came");
+				return;
+			}
+			try {
+				use(client, server);
+			} finally {
+				server.close();
+			}
+		} finally {
+			client.close();
+		}
+	} finally {
+		listener.close();
+	}
+}
+
+/// The kind of error that `use` ends with, or null if it ends without one.
+ErrorKind? kindOf(Function<void()> use) {
+	try {
+		use();
+		return null;
+	} catch (PlatformError e) {
+		return e.kind;
+	}
+}
+
+MemoryRange<u8> longFrame() {
+	MemoryRange<u8> made = MemoryRange.allocate<u8>(LONG_FRAME_BYTES);
+	for (i64 i = 0; i < made.length; i += 1) {
+		made[i] = u8(i * 7 & 0xff);
+	}
+	return made;
+}
+
+/// A listener that several threads wait at. It closes when none has it any more.
+class SharedListener {
+	private const UnixListener listener;
+
+	SharedListener(string path) {
+		self.listener = UnixListener.bind(path);
+	}
+
+	~SharedListener() {
+		self.listener.close();
+	}
+
+	/// Whether a wait for a client ends without one.
+	@send bool waitsInVain(i32? timeoutMs) {
+		UnixStream? client = self.listener.accept(timeoutMs);
+		if (client == null) {
+			return true;
+		}
+		client.close();
+		return false;
+	}
+
+	@noThrow @send void stop() {
+		self.listener.stop();
+	}
+}
+
+/// A client that one thread uses while another ends it.
+class SharedClient {
+	private const UnixStream stream;
+
+	SharedClient(string path) {
+		self.stream = UnixStream.connect(path);
+	}
+
+	~SharedClient() {
+		self.stream.close();
+	}
+
+	@send void sendLongFrame() {
+		self.stream.sendFrame(longFrame());
+	}
+
+	@send bool readsTheEnd() {
+		return self.stream.recvLine(timeoutMs = null) == null;
+	}
+
+	@noThrow @send void disconnect() {
+		self.stream.disconnect();
+	}
+}
+
+@test void linesGoBothWaysUntilOneEndLeaves() {
+	Test.needs(TestNeed.Sockets);
+	string path = "lines.socket";
+	withBoth(path, (client, server) => {
+		Expect.isTrue(File.exists(path));
+		client.sendLine("hello");
+		Expect.equal(server.recvLine() || "", "hello");
+		server.sendLine("and back");
+		Expect.equal(client.recvLine() || "", "and back");
+		Expect.isFalse(server.pollReadable(1));
+		Expect.isTrue(kindOf(() => {
+			server.recvLine(timeoutMs = 20);
+		}) == ErrorKind.TimedOut);
+		client.disconnect();
+		Expect.isTrue(server.recvLine() == null);
+	});
+	Expect.isFalse(File.exists(path));
+}
+
+@test void aWriterWaitsForItsReader() {
+	Test.needs(TestNeed.Sockets);
+	string path = "frame.socket";
+	UnixListener listener = UnixListener.bind(path);
+	try {
+		SharedClient client = SharedClient(path);
+		VoidTask writing = spawn(() => {
+			client.sendLongFrame();
+		});
+		try {
+			UnixStream? server = listener.accept(LIMIT_MS);
+			try {
+				Expect.isTrue(server?.recvFrame() == longFrame());
+			} finally {
+				server?.close();
+			}
+		} finally {
+			writing.join();
+		}
+	} finally {
+		listener.close();
+	}
+}
+
+/// Both ends are this program, so each has the same user as the other.
+@test void eachEndKnowsTheUserOfTheOther() {
+	Test.needs(TestNeed.Sockets);
+	withBoth("user.socket", (client, server) => {
+		server.requireSameUser();
+		client.requireSameUser();
+	});
+}
+
+/// A path is UTF-8 on every system, also on Windows.
+@test void aPathNeedNotBeASCII() {
+	Test.needs(TestNeed.Sockets);
+	string path = "größe 日本.socket";
+	withBoth(path, (client, server) => {
+		Expect.isTrue(File.exists(path));
+		client.requireSameUser();
+		client.sendLine("hello");
+		Expect.equal(server.recvLine() || "", "hello");
+	});
+	Expect.isFalse(File.exists(path));
+}
+
+/// A socket file that another program has left behind stays there and is in the way.
+@test void aFileThatIsThereAlreadyStays() {
+	Test.needs(TestNeed.Sockets);
+	string path = "old.socket";
+	File.writeText(path, "");
+	try {
+		Expect.isTrue(kindOf(() => UnixListener.bind(path).close()) == ErrorKind.AlreadyExists);
+		Expect.isTrue(File.exists(path));
+	} finally {
+		File.remove(path);
+	}
+	Expect.isTrue(kindOf(() => UnixStream.connect(path).close()) == ErrorKind.NotFound);
+	Expect.isTrue(kindOf(() => UnixListener.bind(f"none/{path}").close()) == ErrorKind.NotFound);
+}
+
+/// `disconnect` ends a read that has no time limit, and `stop` the wait of each thread.
+@test void whoWaitsIsWoken() {
+	Test.needs(TestNeed.Sockets);
+	string path = "wait.socket";
+	SharedListener listener = SharedListener(path);
+	Expect.isTrue(listener.waitsInVain(20));
+	SharedClient client = SharedClient(path);
+	Task<bool> reading = spawn(() => client.readsTheEnd());
+	Clock.sleepMillis(50);
+	client.disconnect();
+	Expect.isTrue(reading.join());
+	Expect.isFalse(listener.waitsInVain(null));
+	Task<bool> one = spawn(() => listener.waitsInVain(null));
+	Task<bool> other = spawn(() => listener.waitsInVain(null));
+	Clock.sleepMillis(50);
+	listener.stop();
+	Expect.isTrue(one.join() && other.join());
+}
+
+/// The file of a program that was ended, which couldn't remove it: it's there, and nobody listens at it.
+@test void aFileWithoutAListenerRefuses() {
+	Test.needs(TestNeed.Sockets);
+	string path = "left.socket";
+	UnixListener listener = UnixListener.bind("moved.socket");
+	try {
+		File.rename("moved.socket", path);
+	} finally {
+		listener.close();
+	}
+	try {
+		Expect.isTrue(File.exists(path));
+		Expect.isTrue(kindOf(() => UnixStream.connect(path).close()) == ErrorKind.ConnectionRefused);
+		Expect.isTrue(kindOf(() => UnixListener.bind(path).close()) == ErrorKind.AlreadyExists);
+	} finally {
+		File.remove(path);
+	}
+}

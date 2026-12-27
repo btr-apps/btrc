@@ -1,0 +1,93 @@
+//! Checked effects, how overrides pass them on, and conditions before and after a call.
+
+import Library.Core.Time.Clock;
+
+abstract class Widget {
+	public Widget() {}
+	abstract void draw();
+	public void refresh() {
+		self.draw();
+	}
+	public void refreshTwice() {
+		self.refresh();
+		self.refresh();
+	}
+}
+
+class Label extends Widget {
+	public i64 drawn = 0;
+	public Label() {
+		super();
+	}
+	override void draw() {
+		self.drawn += 1;
+	}
+	@ui public void set() {
+		self.refresh();
+		super.refreshTwice();
+	}
+}
+
+class Title extends Label {
+	public Title() {
+		super();
+	}
+}
+
+class Slow extends Widget {
+	public Slow() {
+		super();
+	}
+	override void draw() {
+		Clock.waitMillis(1);
+	}
+}
+
+class Slower extends Slow {
+	public Slower() {
+		super();
+	}
+}
+
+@ui void show(Label label, Slower other) {
+	label.refreshTwice();
+	label.set();
+	other.refresh(); // error E0136: 'show' forbids 'blocks', reached 'blocks:threadWait' via show > Widget.refresh > Widget.draw > Slow.draw > Clock.waitMillis > Clock.pause: let another thread do it, with 'Background<T>.run' of Library.Core, which returns at once
+}
+
+void aCallCountsTheOverridesOfTheClassThatItsObjectCanHave3() {
+	Label label = Label();
+	show(label, Slower());
+	Slow().refresh();
+	Console.print(label.drawn);
+}
+
+@ensures(result > 0) void f() {} // 10: error E0101: unknown name 'result'
+
+void requiresAndEnsuresContracts2() {
+	f();
+}
+
+class Bomb {
+	public bool operator ==(Bomb o) {
+		throw Error("eq");
+	}
+}
+
+bool same<T : IEquatable>(T a, T b) {
+	return a == b;
+}
+
+@noThrow bool test(Bomb a, Bomb b) {
+	return same(a, b); // error E0136: 'test' forbids 'throws', reached 'throws' via test > same > Bomb.operator ==
+}
+
+void step9EffectAndContractRegressions2() {
+	Console.print(test(Bomb(), Bomb()));
+}
+
+@noThrow void bad(i64 d) {
+	i64 x = i64(1) / d; // error E0136: 'bad' forbids 'throws', reached 'throws' via bad > ArithmeticError.divideSigned > divisionByZero
+}
+
+void step9EffectAndContractRegressions8() {}

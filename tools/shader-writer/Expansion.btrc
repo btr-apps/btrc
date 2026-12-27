@@ -169,6 +169,8 @@ class Expansion extends Flow {
 					out.push(Node(NodeKind.Mark, form.wordsFrom(1)));
 				case "span":
 					out.push(Node(NodeKind.Span, form.wordsFrom(1)));
+				case "raw":
+					out.push(Node(NodeKind.Raw, form.wordsFrom(1)));
 				case "digest":
 					out.push(Node(NodeKind.Digest, form.wordsFrom(1)));
 				default:

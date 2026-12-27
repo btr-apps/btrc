@@ -11,6 +11,7 @@ import Library.GPU.Command;
 import Library.GPU.Device;
 import Library.GPU.FormatMath;
 import Library.GPU.FormatSupport;
+import Library.GPU.Features;
 import Library.GPU.Format;
 import Library.GPU.FrameClock;
 import Library.GPU.FrameRing;
@@ -137,11 +138,14 @@ public class SoftwareBackend implements IGPUBackend {
 	MemoryRange<u8> clearScratch = MemoryRange.allocate<u8>(SW_CLEAR_SCRATCH_BYTES);
 	i64 completedTicket = 0;
 	FinishTimes finishTimes = FinishTimes();
+	/// Whether it can do everything with each format. Otherwise it can with these, and with others what every GPU can.
+	private bool hasEveryFormat = true;
+	private Vector<GPUFormat> formats = [];
 
 	public SoftwareBackend(GPUAdapterInfo adapterInfo = GPUAdapterInfo("btrc Software Reference GPU", "btrc", GPUBackendKind.Software, isSoftware = true, unifiedMemory = true)) {
 		SoftwareResourceTable bindings = SoftwareResourceTable();
 		self.adapterInfo = adapterInfo;
-		self.limits = GPULimits(SW_MAX_BYTES, SW_MAX_TEXTURE_SIDE, SW_MAX_TEXTURE_SIDE, 4, 4, 1, i32(SW_MAX_BIND_SLOTS), i32(SW_MAX_VB_SLOTS), SW_MAX_WORKGROUP_SIDE, SW_MAX_WORKGROUP_SIDE, SW_MAX_WORKGROUP_SIDE, SW_MAX_WORKGROUP_SIDE, SW_MAX_TEXTURE_SIDE, MAX_COLOR_ATTACHMENTS, SW_MAX_TEXTURE_SIDE);
+		self.limits = GPULimits(SW_MAX_BYTES, SW_MAX_TEXTURE_SIDE, SW_MAX_TEXTURE_SIDE, 4, 4, 1, i32(SW_MAX_BIND_SLOTS), i32(SW_MAX_VB_SLOTS), SW_MAX_WORKGROUP_SIDE, SW_MAX_WORKGROUP_SIDE, SW_MAX_WORKGROUP_SIDE, SW_MAX_WORKGROUP_SIDE, SW_MAX_TEXTURE_SIDE, MAX_COLOR_ATTACHMENTS, SW_MAX_TEXTURE_SIDE, i32(SW_MAX_BIND_SLOTS), i32(SW_MAX_BIND_SLOTS), maxColorAttachmentBytesPerSample = MAX_COLOR_ATTACHMENT_BYTES, maxStorageBufferBindingBytes = SW_MAX_BYTES);
 		self.bindings = bindings;
 		self.computeRunner = SoftwareComputeRunner(bindings);
 		self.rasterizer = SoftwareRasterizer(bindings);
@@ -152,10 +156,17 @@ public class SoftwareBackend implements IGPUBackend {
 	@realtime public GPULimits limits { get; private set; }
 	@realtime public GPUResourceTable resources { get; private set; } = GPUResourceTable();
 	public GPUFormatSupport formatSupport(GPUFormat format) {
-		return everyFormatSupport(format);
+		return self.hasEveryFormat || self.formats.contains(format) ? everyFormatSupport(format) : promisedFormatSupport(format);
 	}
 	@realtime public GPUCounts executed { get; private set; } = GPUCounts();
 	@realtime public GPUCounts added { get; private set; } = GPUCounts();
+
+	/// Lowers what it can do to what every GPU can, beside `features` and all that btrc allows with `formats`.
+	void promise(GPUFeatures features, Vector<GPUFormat> formats) {
+		self.resources.features = features;
+		self.hasEveryFormat = false;
+		self.formats = formats;
+	}
 
 	/// Runs `shader` for the vertex shader that `ShaderModule.fromSoftware` names `entryName`. It doesn't say which textures it
 	/// takes, so each one that is bound for it counts as read and written: a new one gets its zeros before, and one that a pass

@@ -5,6 +5,7 @@
 
 import Library.Audio.NowPlaying.{BackgroundPlace, NowPlayingSystem};
 import Library.Core.Concurrency.{MainQueue, Mutex};
+import Library.Core.Text.UTF8;
 import Library.Net.URL;
 import Library.System.{Directory, Env, File, Path, Process};
 import Library.System.DBus.{DBusConnection, DBusInterface, DBusValue};
@@ -282,7 +283,7 @@ struct DesktopEntry {
 				}
 				string name = "";
 				bool isOurs = false;
-				for line in File.readText(Path.join(folder, file)).split("\n") {
+				for line in UTF8.decodeLossy(File.readBytes(Path.join(folder, file))).split("\n") {
 					if (line.startsWith("Name=") && name.isEmpty) {
 						name = line.sliceFrom("Name=".length);
 					} else if (line.startsWith("Exec=")) {

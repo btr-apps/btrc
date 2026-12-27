@@ -485,6 +485,8 @@ def kept(runs: list[tuple], public: bytes) -> dict[int, str]:
 class Operations(LimitsTestCase):
     """The program, and secrets for it."""
 
+    EACH_ALONE = True
+
     def secrets(self) -> dict[str, list[bytes]]:
         """Two secrets of each kind. Their lengths are the same, and one is there twice, so that random numbers show as well."""
         # The first byte is small, so that the first 48 are a number below the order of P-384.
@@ -520,10 +522,8 @@ class TestTheAddressSanitizer(Operations):
             self.assertEqual((ran.stderr.decode(), ran.returncode), ("", 0), operation)
 
 
-@unittest.skipUnless(sys.platform == "linux" and platform.machine() == "x86_64", "reads another process's registers with ptrace")
-class TestNothingIsLeftBehind(Operations):
+class NothingIsLeftBehind(Operations):
     maxDiff, idle = None, {}
-    compilers = (("gcc", "-O2"), ("gcc", "-O3"), ("gcc", "-O0"), ("clang", "-O2"), ("clang", "-O3"), ("clang", "-O0"))
     left = staticmethod(left)
 
     def differing(self, program: Path, operation: str, secrets: list[bytes]) -> tuple[dict, dict]:
@@ -562,22 +562,22 @@ class TestNothingIsLeftBehind(Operations):
         with open("/proc/cpuinfo") as processor:
             return " avx512vl " in processor.read()
 
-    def test_no_secret_stays_on_the_stack_or_in_a_register(self) -> None:
+    def no_secret_stays(self, name: str, options: str) -> None:
+        """On the stack or in a register."""
         secrets = self.secrets()
         # What is cleared below the last annotated function is a number in spec/targets/c/vectors.btrd, and three quarters of it have to be enough:
         # another version of a compiler, or another processor, needs a little more. If this fails, a function between that one and those with the
         # words that are left computes with a secret and needs the annotation. An argument that is a number belongs to the caller, and without
         # optimization the C compiler has it in the caller's variables, so -O0 leaves those two functions out.
-        for name, options in self.compilers:
-            with self.subTest(compiler=name, options=options):
-                program = self.program(name, f"{options} -DBTRC_BELOW={9216 if options == '-O0' else 1536}")
-                self.assertGreater(len(self.differing(program, "careless", secrets[""])[0]), 8, "the search finds nothing")
-                self.assertTrue(self.differing(program, "copy", secrets[""])[1] or not self.copies_stay(), "the search finds nothing in registers")
-                operations = [each for each in OPERATIONS if options != "-O0" or each not in ("place two", "place four")]
-                found = {operation: self.differing(program, operation, secrets.get(operation.split()[0], secrets[""])) for operation in operations}
-                self.assertEqual({operation: each for operation, each in found.items() if each != ({}, {})}, {})
+        program = self.program(name, f"{options} -DBTRC_BELOW={9216 if options == '-O0' else 1536}")
+        self.assertGreater(len(self.differing(program, "careless", secrets[""])[0]), 8, "the search finds nothing")
+        self.assertTrue(self.differing(program, "copy", secrets[""])[1] or not self.copies_stay(), "the search finds nothing in registers")
+        operations = [each for each in OPERATIONS if options != "-O0" or each not in ("place two", "place four")]
+        found = {operation: self.differing(program, operation, secrets.get(operation.split()[0], secrets[""])) for operation in operations}
+        self.assertEqual({operation: each for operation, each in found.items() if each != ({}, {})}, {})
 
-    def test_no_secret_stays_in_memory_that_was_given_back(self) -> None:
+    def no_secret_stays_in_memory(self) -> None:
+        """In what was given back."""
         secrets, program = self.secrets(), self.program("cc", "-O2")
         found = {}
         for operation in OPERATIONS:
@@ -587,6 +587,30 @@ class TestNothingIsLeftBehind(Operations):
                 self.assertGreater(len(kept(runs, b"")), 8, "the search finds nothing")
             found[operation] = kept(runs, self.public(program, operation, own[-1]))
         self.assertEqual({operation: each for operation, each in found.items() if each}, {})
+
+
+@unittest.skipUnless(sys.platform == "linux" and platform.machine() == "x86_64", "reads another process's registers with ptrace")
+class TestNothingIsLeftBehind(NothingIsLeftBehind):
+    def test_gcc(self) -> None:
+        self.no_secret_stays("gcc", "-O2")
+
+    def test_gcc_that_optimizes_more(self) -> None:
+        self.no_secret_stays("gcc", "-O3")
+
+    def test_gcc_without_optimization(self) -> None:
+        self.no_secret_stays("gcc", "-O0")
+
+    def test_clang(self) -> None:
+        self.no_secret_stays("clang", "-O2")
+
+    def test_clang_that_optimizes_more(self) -> None:
+        self.no_secret_stays("clang", "-O3")
+
+    def test_clang_without_optimization(self) -> None:
+        self.no_secret_stays("clang", "-O0")
+
+    def test_no_secret_stays_in_memory_that_was_given_back(self) -> None:
+        self.no_secret_stays_in_memory()
 
 
 if __name__ == "__main__":

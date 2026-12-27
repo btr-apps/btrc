@@ -1,0 +1,41 @@
+//! What an app does with the pictures of a folder: a job for each file, and a mutex around what is ready.
+
+import Library.Core.Concurrency.{Atomic, JobQueue, Mutex};
+import Library.Image.{Image, JPEGCodec, PixelFormat};
+import Library.System.File;
+import Library.Testing.{Expect, Test, TestRunner};
+
+void write(string path, i32 width) {
+	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(i64(width) * 8 * 4);
+	File.writeBytes(path, JPEGCodec.encode(Image(i64(width), 8, PixelFormat.RGBA8, bytes)));
+}
+
+@test void aJobCanReadAPictureAndHandItOver() {
+	TestDir folder = TestDir.create();
+	i64 width = 0;
+	try {
+		Atomic<i64> done = Atomic<i64>(0);
+		Mutex<Vector<Image>> ready = Mutex<Vector<Image>>([]);
+		JobQueue<string> jobs = JobQueue<string>(JobGroup(2), 8, (string path, RunningJob job) => {
+			Image picture = JPEGCodec.decode(File.readBytes(path));
+			ready.lock().value.push(picture);
+			done.add(1);
+		});
+		for (i32 k = 1; k < 4; k += 1) {
+			string path = folder.path(f"{k}.jpg");
+			write(path, 16 * k);
+			jobs.add(path);
+		}
+		while (done.get() < 3) {
+			runNextJob();
+		}
+		MutexGuard<Vector<Image>> all = ready.lock();
+		for each in all.value {
+			width += each.width;
+		}
+		Expect.equal(done.get(), 3);
+	} finally {
+		folder.close();
+	}
+	Expect.equal(width, 96);
+}

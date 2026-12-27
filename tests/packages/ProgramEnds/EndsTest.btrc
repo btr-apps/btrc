@@ -1,0 +1,254 @@
+//! How a program ends that keeps no promise, or while a task that nothing has joined still runs.
+
+import Library.Core.Concurrency.{Atomic, BlockingQueue, Mutex, Task, Thread};
+import Library.System.Process;
+import Library.Testing.{Expect, Test};
+import ProgramEnds.OwnProgram;
+
+/// The line of the first condition of `Box`.
+const i64 CONDITIONS = 13;
+
+class Box<T> {
+	public i64 n;
+	@requires(n > 0 && (n < 10 || n == "a\"b".length)) public Box(i64 n) {
+		self.n = n;
+	}
+	@ensures(result != 3) @requires(k != 7) public i64 at(i64 k) {
+		return k;
+	}
+}
+
+@inline @requires(n > 0) i64 half(i64 n) {
+	return n / 2;
+}
+
+@test void aFailedConditionEndsTheProgramAndSaysWhereItIs() {
+	Test.needs(TestNeed.ChildProcesses);
+	switch (OwnProgram.part() || "") {
+		case "constructor":
+			Console.print(Box<i64>(0).n);
+		case "result":
+			Console.print(Box<i64>(1).at(3));
+		case "argument":
+			Console.print(Box<i64>(1).at(7));
+		case "inline":
+			Console.print(half(-1));
+		default:
+			string first = f"(ProgramEnds.EndsTest, line {CONDITIONS})";
+			string second = f"(ProgramEnds.EndsTest, line {CONDITIONS + 3})";
+			OwnProgram.ends([], [f"precondition failed in Box.Box: n > 0 && (n < 10 || n == \"a\\\"b\".length) {first}"], 1, "constructor");
+			OwnProgram.ends([], [f"postcondition failed in Box.at: result != 3 {second}"], 1, "result");
+			OwnProgram.ends([], [f"precondition failed in Box.at: k != 7 {second}"], 1, "argument");
+			// Its code is in other modules' files too, so it doesn't name one.
+			OwnProgram.ends([], ["precondition failed in half: n > 0"], 1, "inline");
+	}
+}
+
+/// It doesn't read past the matrix.
+@test void aColumnThatAMatrixHasNotGotEndsTheProgram() {
+	Test.needs(TestNeed.ChildProcesses);
+	if (OwnProgram.part() != null) {
+		f32x3x3 matrix = f32x3x3(1.0);
+		u32 index = 3;
+		f32x3 outside = matrix[index];
+		Console.print(outside.x);
+		return;
+	}
+	ProcessOutput ended = OwnProgram.run();
+	Expect.contains(ended.stderr, "matrix column index out of bounds");
+	Expect.equal(OwnProgram.linesOf(ended).length, 0);
+	Expect.isTrue(ended.exitCode != 0 || ended.signal != 0);
+}
+
+class Names {
+	Mutex<Vector<string>> all = Mutex<Vector<string>>([]);
+	public Names() {}
+	@send public i64 count() {
+		return self.all.lock().value.length;
+	}
+	public void add() {
+		self.all.lock().value.push("a");
+		MutexGuard<Vector<string>> guard = self.all.lock();
+		guard.value.push("b");
+		guard.value.push("c");
+	}
+}
+
+/// A method without `@send` can change the list too, because it has the lock while it does.
+/// A method without `@send` can change the list too, because it has the lock while it does. The program can end before the task, which a
+/// debug build says, so the test looks only at what it prints.
+@test void aGuardProtectsWhatAThreadKeeps() {
+	Test.needs(TestNeed.ChildProcesses);
+	if (OwnProgram.part() != null) {
+		Names names = Names();
+		spawn(() => names.count());
+		names.add();
+		Console.print(names.count() == 3);
+		return;
+	}
+	ProcessOutput ended = OwnProgram.run(report = "");
+	Expect.equalItems(OwnProgram.linesOf(ended), ["true"]);
+	Expect.equal(ended.exitCode, i32(0));
+}
+
+i64 fib(i64 n) {
+	return n <= 1 ? n : fib(n - 1) + fib(n - 2);
+}
+
+i64 compute42() {
+	return 42;
+}
+
+class Job {
+	public i64 base;
+	public Job(i64 base) {
+		self.base = base;
+	}
+	@send public i64 run() {
+		return self.base * 3;
+	}
+}
+
+class Boxed {
+	public string tag;
+	public Boxed(string tag) {
+		self.tag = tag;
+	}
+}
+
+/// Two of the tasks are dropped, and the program can end before them.
+@test void tasksThatReturnValuesAndTasksThatDoNot() {
+	Test.needs(TestNeed.ChildProcesses);
+	if (OwnProgram.part() != null) {
+		var worker = spawn(() => fib(10));
+		i64 answer = worker.join();
+		Console.print(f"{answer}");
+		Console.print(f"{worker.join()}");
+		var done = Atomic<i64>(0);
+		var bg = spawn(() => {
+			done.add(1);
+		});
+		bg.join();
+		Console.print(f"{done.get()}");
+		var t1 = spawn(compute42);
+		Console.print(f"{t1.join()}");
+		var job = Job(7);
+		var t2 = spawn(job.run);
+		Console.print(f"{t2.join()}");
+		var t3 = spawn(() => Boxed("hello"));
+		Console.print(t3.join().tag);
+		Task<i64> t4 = spawn(() => 99);
+		Console.print(f"lit:{t4.join()}");
+		var dropped = spawn(() => fib(12));
+		var droppedVoid = spawn(() => {
+			done.add(10);
+		});
+		Console.print(Thread.cpuCount() >= 1 ? "cpus:ok" : "cpus:bad");
+		return;
+	}
+	ProcessOutput ended = OwnProgram.run(report = "");
+	Expect.equalItems(OwnProgram.linesOf(ended), ["55", "55", "1", "42", "21", "hello", "lit:99", "cpus:ok"]);
+	Expect.equal(ended.exitCode, i32(0));
+}
+
+i64 sum(Vector<i64> list) {
+	i64 all = 0;
+	for each in list {
+		all += each;
+	}
+	return all;
+}
+
+void check(i64 n) {
+	if (n > 3) {
+		throw StateError("no");
+	}
+}
+
+void show(Vector<i64> list) {
+	spawn(() => sum(list)).join();
+}
+
+void always(Vector<i64> list, i64 n) {
+	Task<i64> task = spawn(() => sum(list));
+	try {
+		check(n);
+	} finally {
+		task.join();
+	}
+}
+
+/// It goes on with a list that nothing else has, if this function returns before the task is joined.
+void early(i64 n) {
+	Vector<i64> list = [1];
+	Task<i64> task = spawn(() => sum(list));
+	if (n > 2) {
+		return;
+	}
+	check(n);
+	task.join();
+	list.push(2);
+}
+
+/// ConcurrencyErrors has the programs that drop a task which uses what other code can change.
+@test void aTaskThatNothingJoinsGoesOn() {
+	Test.needs(TestNeed.ChildProcesses);
+	if (OwnProgram.part() != null) {
+		show([1]);
+		always([1], 2);
+		early(3);
+		Vector<i64> list = [1];
+		list.push(2);
+		{
+			Task<i64> task = spawn(() => sum(list));
+		}
+		Console.print("ok");
+		return;
+	}
+	ProcessOutput ended = OwnProgram.run(report = "");
+	Expect.equalItems(OwnProgram.linesOf(ended), ["ok"]);
+	Expect.equal(ended.exitCode, i32(0));
+}
+
+class Page {
+	public i64 number = 0;
+	public void change() {
+		self.number += 1;
+	}
+}
+
+class Peer {
+	private const Page page;
+	public const Atomic<i64> calls = Atomic<i64>(0);
+	public Peer(Page page) {
+		self.page = page;
+	}
+	~Peer() {
+		self.page.change();
+	}
+	@send public i64 read() {
+		self.calls.add(1);
+		return self.page.number;
+	}
+}
+
+/// Each method of a peer says that any thread can call it, but its page is still the code's that made the peer.
+/// The queue gets what no thread changes, though the end of the peer runs code that changes the page.
+@test void theLastThreadThatHasAnObjectRunsItsDestructor() {
+	Test.needs(TestNeed.ChildProcesses);
+	if (OwnProgram.part() != null) {
+		BlockingQueue<Atomic<i64>> all = BlockingQueue<Atomic<i64>>();
+		for (i64 round = 0; round < 2; round += 1) {
+			Peer peer = Peer(Page());
+			all.push(peer.calls);
+			spawn(() => {
+				peer.read();
+			});
+		}
+		Console.print(all.length);
+		return;
+	}
+	ProcessOutput ended = OwnProgram.run(report = "");
+	Expect.equalItems(OwnProgram.linesOf(ended), ["2"]);
+	Expect.equal(ended.exitCode, i32(0));
+}

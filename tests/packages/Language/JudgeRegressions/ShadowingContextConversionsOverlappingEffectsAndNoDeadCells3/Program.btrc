@@ -1,0 +1,10 @@
+//! Faults of functions as values that were found once.
+
+import LanguageTests.JudgeRegressions.ShadowingContextConversionsOverlappingEffectsAndNoDeadCells3.Mod;
+import Library.Testing.Test;
+
+@test void shadowingContextConversionsOverlappingEffectsAndNoDeadCells3() {
+	Test.prints(["7"]);
+	var work = work;
+	Console.print(work(6));
+}

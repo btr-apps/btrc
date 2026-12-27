@@ -1,0 +1,5 @@
+//! An interface that another package implements.
+
+public interface IAsked {
+	i64 ask();
+}

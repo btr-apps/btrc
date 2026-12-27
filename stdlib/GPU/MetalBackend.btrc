@@ -76,7 +76,7 @@ public class MetalBackend implements IGPUBackend {
 		i64 maxBytes = i64(Math.min(MTLDevice_maxBufferLength(dev), u64(I64_MAX)));
 		MTLSize most = MTLDevice_maxThreadsPerThreadgroup(dev);
 		// Apple states no smaller number for the product than for a side.
-		return GPULimits(maxBytes, gpu.maxTextureSide, MTL_MAX_TEXTURE_LAYERS, MTL_UNIFORM_OFFSET_ALIGNMENT, MTL_STORAGE_OFFSET_ALIGNMENT, MTL_ROW_PITCH_ALIGNMENT, MTL_BIND_SLOTS, i32(MTL_VERTEX_BUFFERS), i32(most.width), i32(most.height), i32(most.depth), i32(Math.max(most.width, Math.max(most.height, most.depth))), MTL_MAX_WORKGROUPS, MTL_COLOR_ATTACHMENTS, MTL_MAX_TEXTURE_3D_SIDE, maxColorAttachmentBytesPerSample = gpu.maxTargetBytes, maxComputeWorkgroupStorageBytes = i64(MTLDevice_maxThreadgroupMemoryLength(dev)));
+		return GPULimits(maxBytes, gpu.maxTextureSide, MTL_MAX_TEXTURE_LAYERS, MTL_UNIFORM_OFFSET_ALIGNMENT, MTL_STORAGE_OFFSET_ALIGNMENT, MTL_ROW_PITCH_ALIGNMENT, MTL_BIND_SLOTS, i32(MTL_VERTEX_BUFFERS), i32(most.width), i32(most.height), i32(most.depth), i32(Math.max(most.width, Math.max(most.height, most.depth))), MTL_MAX_WORKGROUPS, MTL_COLOR_ATTACHMENTS, MTL_MAX_TEXTURE_3D_SIDE, maxStorageBuffersPerStage = MTL_BIND_SLOTS, maxStorageTexturesPerStage = MTL_BIND_SLOTS, maxColorAttachmentBytesPerSample = gpu.maxTargetBytes, maxStorageBufferBindingBytes = maxBytes, maxComputeWorkgroupStorageBytes = i64(MTLDevice_maxThreadgroupMemoryLength(dev)));
 	}
 
 	/// Opens the system's GPU.

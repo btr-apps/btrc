@@ -125,13 +125,14 @@ class TaskThread {
 		}
 	}
 
-	@blocking(threadWait) @send bool wait(i64 nanos) {
-		return self.ending.wait(nanos);
+	/// Whether the work has ended after at most `nanos`. An error names `caller`, the function that the program has called.
+	@blocking(threadWait) @send bool wait(i64 nanos, string caller) {
+		return self.ending.wait(nanos, caller);
 	}
 
 	/// Waits until the work has ended, and throws the error that ended it. A task that asks for its own end gets no answer.
-	@blocking(threadWait) @send void join() {
-		if (self.ending.wait(I64_MAX)) {
+	@blocking(threadWait) @send void join(string caller) {
+		if (self.ending.wait(I64_MAX, caller)) {
 			if (self.error.count > 0) {
 				self.settle();
 				throw Memory.read(self.error.start, 0);
@@ -178,7 +179,7 @@ public class Task<T> {
 	/// Waits until the task is over, or until `nanos` nanoseconds have passed. Returns whether it is over: `join` returns at
 	/// once then.
 	@blocking(threadWait) @send public bool waitFor(i64 nanos) {
-		return self.thread.wait(nanos);
+		return self.thread.wait(nanos, "Task.waitFor");
 	}
 
 	/// Says that nobody needs the task any more, such as a question whose answer comes too late. Then its error isn't printed,
@@ -190,7 +191,7 @@ public class Task<T> {
 	/// Waits for the task to complete, re-throwing any error from the worker thread, and returns its value. Each call
 	/// returns the same one, so an object can be in use elsewhere: `take` hands it over.
 	@blocking(threadWait) @send public T join() {
-		MutexGuard<bool> guard = self.finished();
+		MutexGuard<bool> guard = self.finished("Task.join");
 		return Memory.read(self.box.start, 0);
 	}
 
@@ -211,14 +212,14 @@ public class Task<T> {
 	/// }
 	/// ```
 	@blocking(threadWait) @send @exclusive public T take() {
-		MutexGuard<bool> guard = self.finished();
+		MutexGuard<bool> guard = self.finished("Task.take");
 		guard.value = true;
 		return Memory.take(self.box.start, 0);
 	}
 
 	/// A guard for the value, which is there.
-	@blocking(threadWait) @send private MutexGuard<bool> finished() {
-		self.thread.join();
+	@blocking(threadWait) @send private MutexGuard<bool> finished(string caller) {
+		self.thread.join(caller);
 		MutexGuard<bool> guard = self.isTaken.lock();
 		if (guard.value || self.box.count == 0) {
 			throw StateError(guard.value ? "the task's value was taken already" : "task produced no result");
@@ -262,7 +263,7 @@ public class VoidTask {
 
 	/// Waits until the task is over, or until `nanos` nanoseconds have passed. Returns whether it is over.
 	@blocking(threadWait) @send public bool waitFor(i64 nanos) {
-		return self.thread.wait(nanos);
+		return self.thread.wait(nanos, "VoidTask.waitFor");
 	}
 
 	/// Says that nobody needs the task any more. Then its error isn't printed, and it isn't among the tasks that the program
@@ -273,6 +274,6 @@ public class VoidTask {
 
 	/// Waits for the task to complete, re-throwing any error from the worker thread.
 	@blocking(threadWait) @send public void join() {
-		self.thread.join();
+		self.thread.join("VoidTask.join");
 	}
 }

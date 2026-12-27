@@ -1,0 +1,14 @@
+public i64? pick(bool yes) {
+	if (yes) {
+		return 4;
+	}
+	return null;
+}
+
+public bool has(i64? value) {
+	return value != null;
+}
+
+public class Holder {
+	public i64? count = 3;
+}

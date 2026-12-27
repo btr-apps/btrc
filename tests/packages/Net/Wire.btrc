@@ -1,0 +1,370 @@
+//! One side of a connection as a test plays it. What it sends is written byte by byte, and what comes is read with code of its own: the
+//! library's client would send only what is right, and take the same mistakes for right that the server makes.
+
+import Library.Core.Bytes.{Base64, ByteQueue, ByteReader, ByteWriter};
+import Library.Core.Math.Random;
+import Library.Core.Text.UTF8;
+import Library.Crypto.Legacy;
+import Library.Net.{IPAddr, SocketAddr, TCP, TLS, TLSConfig, Transport};
+import NetTests.MessagesInMemory;
+
+/// How long one step waits for the other side, which may share a busy computer.
+const i32 PATIENCE_MS = 20000;
+/// How much is read at once.
+const i64 WIRE_PIECE = 65536;
+
+/// An answer over HTTP/1.1. The names of its headers are in small letters.
+class WireAnswer {
+	const i64 status;
+	const Map<string, string> headers;
+	const MemoryRange<u8> body;
+
+	WireAnswer(i64 status, Map<string, string> headers, MemoryRange<u8> body) {
+		self.status = status;
+		self.headers = headers;
+		self.body = body;
+	}
+
+	string text { get => string.fromBytes(self.body); }
+
+	/// The value of a header, or an empty text.
+	string header(string name) {
+		return self.headers[name] || "";
+	}
+}
+
+/// A request as a server reads it. The names of its headers are in small letters.
+class WireRequest {
+	const string method;
+	const string target;
+	const Map<string, string> headers;
+	const MemoryRange<u8> body;
+
+	WireRequest(string method, string target, Map<string, string> headers, MemoryRange<u8> body) {
+		self.method = method;
+		self.target = target;
+		self.headers = headers;
+		self.body = body;
+	}
+
+	/// The value of a header, or an empty text.
+	string header(string name) {
+		return self.headers[name] || "";
+	}
+}
+
+/// A frame of a web socket that a client sent (RFC 6455, 5.2): its first byte, its mask, and its data without the mask.
+class WireFrame {
+	const u8 first;
+	const MemoryRange<u8> mask;
+	const MemoryRange<u8> data;
+
+	WireFrame(u8 first, MemoryRange<u8> mask, MemoryRange<u8> data) {
+		self.first = first;
+		self.mask = mask;
+		self.data = data;
+	}
+}
+
+/// The other side ended the connection where more was expected.
+class EndOfWire extends Error {
+	EndOfWire(string text) {
+		super(text);
+	}
+}
+
+/// A TCP connection, which closes when the variable that has it ends.
+class OpenStream {
+	const TCPStream tcp;
+
+	OpenStream(@closes TCPStream tcp) {
+		self.tcp = tcp;
+	}
+
+	@send ~OpenStream() {
+		self.close();
+	}
+
+	@noThrow @send void close() {
+		self.tcp.close();
+	}
+}
+
+/// One connection, and what has come over it and wasn't used. It closes when the variable that has it ends, without a goodbye if it speaks TLS.
+/// `close` says that. One thread at a time uses it.
+class Wire {
+	const ITransport stream;
+	/// The connection under `stream`.
+	private const OpenStream? socket;
+	private const ByteQueue rest = ByteQueue(4096);
+	/// Whether the other side has said that nothing more comes.
+	private bool isOver = false;
+
+	Wire(@closes ITransport stream, OpenStream? socket = null) {
+		self.stream = stream;
+		self.socket = socket;
+	}
+
+	/// Uses a connection that is there.
+	static Wire over(@closes TCPStream tcp) {
+		OpenStream socket = OpenStream(tcp);
+		// Linux would otherwise keep a short piece after another one back for 40 ms.
+		socket.tcp.setNoDelay(true);
+		socket.tcp.setReadTimeout(PATIENCE_MS);
+		socket.tcp.setWriteTimeout(PATIENCE_MS);
+		return Wire(socket.tcp, socket);
+	}
+
+	/// Connects to a server of this computer.
+	static Wire to(SocketAddr address) {
+		return Wire.over(TCPStream.connect(address, PATIENCE_MS));
+	}
+
+	/// Connects to a server that speaks TLS.
+	static Wire secured(SocketAddr address, TLSConfig config) {
+		OpenStream socket = OpenStream(TCPStream.connect(address, PATIENCE_MS));
+		socket.tcp.setNoDelay(true);
+		return Wire(TLSStream.clientOverTransport(socket.tcp, config), socket);
+	}
+
+	@noThrow void close() {
+		self.stream.close();
+	}
+
+	/// Sends everything, and keeps what comes meanwhile, so that the two sides never wait for each other to read.
+	void send(const MemoryRange<u8> data) {
+		i64 sent = 0;
+		bool isOut = false;
+		while (!isOut && !self.isOver) {
+			var (count, isAll) = self.stream.writeUntilReadable(data.sliceFrom(sent), self.stream.writeDeadline());
+			sent += count;
+			isOut = isAll;
+			if (!isOut) {
+				i64? came = self.stream.readNow(self.rest.room(WIRE_PIECE));
+				self.rest.keep(came || 0);
+				self.isOver = came == 0;
+			}
+		}
+		if (!isOut) {
+			self.stream.writeAllBefore(data.sliceFrom(sent), self.stream.writeDeadline());
+		}
+	}
+
+	void sendText(string text) {
+		self.send(text.toBytes());
+	}
+
+	/// Sends as much as the other side takes, which may close the connection meanwhile.
+	void trySend(const MemoryRange<u8> data) {
+		try {
+			self.send(data);
+		} catch (PlatformError ignored) {}
+	}
+
+	/// Waits for more. Returns false at the end.
+	bool more() {
+		if (!self.isOver) {
+			i64 count = self.stream.read(self.rest.room(WIRE_PIECE));
+			self.rest.keep(count);
+			self.isOver = count == 0;
+		}
+		return !self.isOver;
+	}
+
+	private void need() {
+		if (!self.more()) {
+			throw EndOfWire(f"the other side ended the connection after '{UTF8.decodeLossy(self.rest.waiting())}'");
+		}
+	}
+
+	/// What comes before `mark`, which is dropped.
+	MemoryRange<u8> until(string mark) {
+		while (true) {
+			i64? at = self.rest.find(mark);
+			if (at != null) {
+				MemoryRange<u8> found = self.rest.take(at).clone();
+				self.rest.drop(mark.length);
+				return found;
+			}
+			self.need();
+		}
+	}
+
+	/// The next `count` bytes.
+	MemoryRange<u8> take(i64 count) {
+		while (self.rest.length < count) {
+			self.need();
+		}
+		return self.rest.take(count).clone();
+	}
+
+	/// The next head: the words of its first line, and its headers.
+	private (Vector<string>, Map<string, string>) head() {
+		Vector<string> lines = string.fromBytes(self.until("\r\n\r\n")).split("\r\n");
+		Map<string, string> headers = {};
+		for line in lines.sliceFrom(1) {
+			i64 end = line.indexOf(": ");
+			headers[line.slice(0, end).toLowerASCII()] = line.sliceFrom(end + 2);
+		}
+		return (lines[0].split(" "), headers);
+	}
+
+	/// The next request, whose body has the length that it names.
+	WireRequest request() {
+		var (words, headers) = self.head();
+		return WireRequest(words[0], words[1], headers, self.take(numberIn(headers["content-length"] || "0")));
+	}
+
+	/// The next frame that a client sends over a web socket.
+	WireFrame webSocketFrame() {
+		ByteReader head = ByteReader(self.take(2));
+		u8 first = head.readU8();
+		i64 length = i64(head.readU8()) - 128;
+		if (length < 0) {
+			throw StateError("a client's frame without a mask");
+		}
+		if (length == 126) {
+			length = i64(ByteReader(self.take(2)).readU16BE());
+		} else if (length == 127) {
+			length = i64(ByteReader(self.take(8)).readU64BE());
+		}
+		MemoryRange<u8> mask = self.take(4);
+		MemoryRange<u8> data = self.take(length);
+		for (i64 at = 0; at < length; at += 1) {
+			data[at] = u8(data[at] ^ mask[at % 4]);
+		}
+		return WireFrame(first, mask, data);
+	}
+
+	/// The next answer. One to a request for the head alone has no body, whatever length it names.
+	WireAnswer answer(bool isHeadOnly = false) {
+		var (words, headers) = self.head();
+		i64 status = numberIn(words[1]);
+		bool isEmpty = isHeadOnly || status == 204 || status == 304;
+		return WireAnswer(status, headers, self.take(isEmpty ? 0 : numberIn(headers["content-length"] || "0")));
+	}
+
+	/// The next piece of a body that comes in pieces.
+	string piece() {
+		i64 length = 0;
+		for digit in self.until("\r\n") {
+			length = length * 16 + i64(digit <= '9' ? digit - '0' : digit - 'a' + 10);
+		}
+		string text = string.fromBytes(self.take(length));
+		self.take(2);
+		return text;
+	}
+
+	/// Reads `most` bytes at most, and drops them.
+	void drop(i64 most) {
+		self.stream.read(MemoryRange.allocate<u8>(most));
+	}
+
+	/// Whether nothing more comes but the end.
+	bool ends() {
+		while (self.more()) {}
+		return self.rest.isEmpty;
+	}
+}
+
+i64 numberIn(string digits) {
+	i64? number = digits.parseI64();
+	if (number == null) {
+		throw StateError(f"'{digits}' is no number");
+	}
+	return number;
+}
+
+/// This computer's own address for `port`, or for any free port.
+SocketAddr here(u16 port = 0) {
+	return SocketAddr.v4(IPv4Addr.localhost(), port);
+}
+
+/// The head of a request to `localhost`.
+string requestHead(string target, string method = "GET", Vector<(string, string)>? headers = null) {
+	StringBuilder out = StringBuilder();
+	out.append(f"{method} {target} HTTP/1.1\r\nHost: localhost\r\n");
+	for header in headers || Vector<(string, string)>() {
+		var (name, value) = header;
+		out.append(f"{name}: {value}\r\n");
+	}
+	out.append("\r\n");
+	return out.toString();
+}
+
+/// A request to `localhost`. One with a body says how long it is.
+MemoryRange<u8> request(string target, string method = "GET", Vector<(string, string)>? headers = null, MemoryRange<u8>? body = null) {
+	if (body == null) {
+		return requestHead(target, method, headers).toBytes();
+	}
+	Vector<(string, string)> all = (headers || Vector<(string, string)>()).clone();
+	all.push(("Content-Length", f"{body.length}"));
+	return joined([requestHead(target, method, all).toBytes(), body]);
+}
+
+/// A body in pieces of `size` bytes, each with something behind its length that means nothing, and a header at the end.
+MemoryRange<u8> inPieces(const MemoryRange<u8> body, i64 size) {
+	ByteWriter out = ByteWriter();
+	for (i64 at = 0; at < body.length; at += size) {
+		const MemoryRange<u8> part = body.subrange(at, Math.min(size, body.length - at));
+		out.writeString(f"{hexOf(part.length)};x=y\r\n");
+		out.writeBytes(part);
+		out.writeString("\r\n");
+	}
+	out.writeString("0\r\nX-Sum: 1\r\n\r\n");
+	return out.take();
+}
+
+string hexOf(i64 number) {
+	string digit = "0123456789abcdef".slice(number % 16, number % 16 + 1);
+	return number < 16 ? digit : hexOf(number / 16) + digit;
+}
+
+/// A frame of a web socket (RFC 6455, 5.2). A client masks what it sends, and a server doesn't.
+MemoryRange<u8> webSocketFrame(u8 kind, const MemoryRange<u8> data, bool isLast = true, bool isMasked = true) {
+	ByteWriter out = ByteWriter();
+	u8 masked = isMasked ? 0x80 : 0;
+	out.writeU8(u8(kind | (isLast ? 0x80 : 0)));
+	if (data.length < 126) {
+		out.writeU8(u8(data.length | masked));
+	} else if (data.length < 65536) {
+		out.writeU8(u8(126 | masked));
+		out.writeU16BE(u16(data.length));
+	} else {
+		out.writeU8(u8(127 | masked));
+		out.writeU64BE(u64(data.length));
+	}
+	if (!isMasked) {
+		out.writeBytes(data);
+		return out.take();
+	}
+	MemoryRange<u8> mask = anyBytes(4, u64(data.length) + 7);
+	out.writeBytes(mask);
+	for (i64 at = 0; at < data.length; at += 1) {
+		out.writeU8(u8(data[at] ^ mask[at % 4]));
+	}
+	return out.take();
+}
+
+/// Two bytes, the higher one first, and a text behind them, as in the frame that ends a web socket.
+MemoryRange<u8> codeAnd(u16 code, string text = "") {
+	ByteWriter out = ByteWriter();
+	out.writeU16BE(code);
+	out.writeString(text);
+	return out.take();
+}
+
+/// An answer over HTTP/1.1 with the length of its body.
+MemoryRange<u8> answerWith(string body, Vector<string>? headers = null, string status = "200 OK") {
+	Vector<string> lines = [f"HTTP/1.1 {status}", f"Content-Length: {body.length}"];
+	lines.extend(headers || Vector<string>());
+	return f"{string.join(lines, "\r\n")}\r\n\r\n{body}".toBytes();
+}
+
+/// The answer that opens a web socket for a client that sent `key` (RFC 6455, 4.2.2), with `more` headers.
+MemoryRange<u8> switches(string key, Vector<string>? more = null) {
+	string accepted = Base64.encode(SHA1.hashString(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"));
+	Vector<string> lines = ["HTTP/1.1 101 Switching Protocols", "Upgrade: WebSocket", "Connection: keep-alive, upgrade", f"Sec-WebSocket-Accept: {accepted}"];
+	lines.extend(more || Vector<string>());
+	return f"{string.join(lines, "\r\n")}\r\n\r\n".toBytes();
+}

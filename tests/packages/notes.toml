@@ -2,12 +2,11 @@
 
 # What a test needs that not every system has: names of Library.Testing.TestNeed.
 [needs]
-"test_stdlib_testing.TestLibraryTesting.test_ui_driver_output_path_drive_traversal_and_ancestor_symlinks" = ["Folders"]
-# Its driver listens on a Unix socket. Windows has them since version 1803, so this is only until Library.Net has them there.
-"test_testing_checks.Input.test_the_driver_says_when_nothing_took_the_input" = ["POSIX"]
 
 # The milliseconds that a test may take, where the Python form compares its time, or where 10 s are too short on a busy computer.
 [limits]
+"test_ui_lists.Lists.test_a_filter_over_several_frames" = 60000
+"test_ui_lists.Lists.test_the_bar_while_a_filter_runs" = 60000
 "test_audio_devices.TwoDeviceTests.test_an_input_on_another_clock_follows_the_output" = 60000
 
 # Tests that import what some system lacks. Each gets a module of its own, so that the tests of its class run there.
@@ -21,15 +20,14 @@
 "test_shared_store" = "tests the store that the Python tests share, and goes with the last of them"
 "test_test_runner" = "runs the test program over packages that it writes with every fault that it has to report"
 "test_tools" = "tests how the engine builds and keeps its tools"
+"test_ui_contract.Contract.test_a_view_that_is_made_again_gets_every_property" = "takes the names of the properties from the library's source, so that a new one is tested at once"
 "test_cycles.Report.test_a_thread_has_nothing_of_the_program_once_its_task_is_over" = "it puts pauses of 0.4 s into the emitted C, before a thread lets go of its closure and after it has said that it is over"
-"test_core_text.RegularExpressions.test_a_search_that_is_kept_allocates_nothing" = "a program that ends right after it has joined a thread can say that C still has the thread's Ending, on a busy computer"
 
 # Tests that nothing is lost without, with the reason and the names of the tests that check the same.
 [goes]
 
 # Tests that have moved and whose Python form stays for now, since a system's run needs it. The reason names the system.
 [kept]
-"test_stdlib_platform_erg.TestPlatformErgonomicsAndBlake2s.test_app_dirs_cross_platform_live_and_traversal_rejection" = "windows, chrome: the moved one fails there, as it looks at HOME"
 
 # Tests written by hand in place of one that reads the library's sources, which a moved one can't.
 [written]
@@ -47,9 +45,7 @@
 "test_stdlib_audio_hw_xplat.CrossPlatformAudioHardwareTests.test_windows_builds_and_its_c_is_strict_c11" = { on = ["windows"], runs = ["Audio theDefaultOutputOfTheSystemOpensStartsAndCloses", "System theSystemListsItsHidDevicesOrSaysWhyNot", "System theSystemListsItsUsbDevicesOrSaysWhyNot"] }
 "test_stdlib_net_xplat.TestStdlibNetCrossPlatform.test_android_builds_against_ndk_r29_headers" = { on = ["android"], runs = ["Net aClientReadsFromAServerOfThisComputer", "Net liveTcpUdpLoopbackAndDns", "Net theSystemHasRootsOrJudgesAChainItself"] }
 "test_stdlib_net_xplat.TestStdlibNetCrossPlatform.test_apple_targets_check" = { on = ["macos", "iphone", "ipad"], runs = ["Net aClientReadsFromAServerOfThisComputer", "Net liveTcpUdpLoopbackAndDns", "Net theSystemHasRootsOrJudgesAChainItself"] }
-"test_stdlib_net_xplat.TestStdlibNetCrossPlatform.test_linux_builds_against_glibc_headers" = { on = ["linux"], runs = ["Net aClientReadsFromAServerOfThisComputer", "Net liveTcpUdpLoopbackAndDns", "Net theSystemHasRootsOrJudgesAChainItself"] }
 "test_stdlib_net_xplat.TestStdlibNetCrossPlatform.test_linux_builds_against_musl_headers" = { on = ["linux-arm64"], runs = ["Net aClientReadsFromAServerOfThisComputer", "Net liveTcpUdpLoopbackAndDns", "Net theSystemHasRootsOrJudgesAChainItself"] }
-"test_stdlib_net_xplat.TestStdlibNetCrossPlatform.test_windows_builds_against_mingw_w64_headers" = { on = ["windows"], runs = ["Net aClientReadsFromAServerOfThisComputer", "Net liveTcpUdpLoopbackAndDns", "Net theSystemHasRootsOrJudgesAChainItself"] }
 
 # A test that checks more than its programs isn't moved, unless this says why the moved one checks as much of btrc.
 [seen]

@@ -1,4 +1,4 @@
-//! Moved from test_testing_checks.Input.
+//! Input that nobody takes, runs that do nothing, and apps with faults: each check is shown failing on them.
 
 import Library.Commands.Commands;
 import Library.Core.Collections.Handle;
@@ -213,7 +213,7 @@ void ask(UIDriver driver, string method, Map<string, JSONValue> params) {
 }
 
 @test void theDriverSaysWhenNothingTookTheInput() {
-	Test.needs(TestNeed.POSIX);
+	Test.needs(TestNeed.Sockets);
 	Test.prints([
 		"drag false", "drag false", "pointerUp false", "pointerMove false", "click false", "click false", "click false",
 		"toggleSwitch false", "toggleSwitch false", "textInput false", "setSlider false",

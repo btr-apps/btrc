@@ -394,7 +394,11 @@ class PackageFilesTests(unittest.TestCase):
             self.assertFalse(made.diagnostics, made.diagnostics)
             self.assertEqual(printed(made.executable), said)
             self.assertEqual(cli.main(["bundle", str(app), "--store", str(room / "store"), "--identity", "-", "--out", str(room / "out")]), 0)
-            brought = room / "out" / ("Songs.app/Contents/Resources/Files" if sys.platform == "darwin" else "Songs/share/songs")
+            brought = room / "out/Songs.app/Contents/Resources/Files"
+            if sys.platform != "darwin":
+                with tarfile.open(room / "out/Songs.tar.gz") as archive:
+                    archive.extractall(room / "unpacked", filter="data")
+                brought = room / "unpacked/Songs/share/Songs"
             self.assertEqual({each.relative_to(brought).as_posix(): each.read_text() for each in brought.rglob("*") if each.is_file()}, names)
             # A package that the app no longer has a module of brings nothing any more.
             (app / "Main.btrc").write_text(READER.replace("import Figtree.Figtree;\n", "").replace("figtree()", '"none"'))

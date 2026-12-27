@@ -63,6 +63,7 @@ class OrderedLoop<T> {
 					self.waiting[begun % self.ahead] = self.jobs.add(begun, JobPriority.Background);
 				}
 				take(self.valueOf(next));
+				Thread.giveWay();
 			}
 		} finally {
 			self.jobs.close();

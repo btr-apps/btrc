@@ -229,8 +229,16 @@ handle-c-type = "{text}"
 # other thread can use an object that the closure changes (E0148).
 # A parameter can be a number, or a structure of numbers that C gives by its value: { name = "size", c-type = "CGSize" }.
 # Then a method for Objective-C says its `encoding`. A result can be such a structure too, but not from COM.
+#
+# With `given = true` it's the other way round: the system gives the program a block, which the program calls once, as with the
+# `completionHandler` of a delegate's method. Then the class has no constructor for the program, but a method `call`, and it keeps
+# the block until its object ends. A second `call` is a StateError that the system doesn't see. A delegate's method gets it as
+# { name = "done", role = "handle", handle = "<its name>", c-type = "id" }. `params` are what the program gives, numbers and
+# objects, and any of these objects can be null. What a Java Runnable or an object of COM is given for is a method of theirs that
+# the binding names like any other, so they need no such entry.
 [[native.bindings.callbacks]]
 "name!" = "{name}"
+given = false
 sig-type = "{text}"
 mode = "c|objcBlock"
 c-result = "{text}"

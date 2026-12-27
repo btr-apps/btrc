@@ -1,0 +1,147 @@
+//! What a view can read and show, and what a backend and an application of a system get and say.
+
+import Library.Commands.{Command, Commands};
+import Library.Core.Collections.Handle;
+import Library.Core.Data.JSON;
+import Library.Core.Reactive.{Selection, State, StateList};
+import Library.Geometry.{Point, Rect};
+import Library.Image.Color;
+import Library.Testing.Test;
+import Library.UI.Backends.{DrawnUIBackend, UIBackend};
+import Library.UI.ControlCatalog;
+import Library.UI.IconCatalog;
+import Library.UI.Input.Keymap;
+import Library.UI.Inspection;
+import Library.UI.Layout.{FormLook, LayoutAlign, TextMeasurer, ViewLook};
+import Library.UI.Services.{FallbackServices, Menu, UIServices};
+import Library.UI.Theme;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.{ControlHost, Session, ViewTree};
+import Library.UI.View.{UI, View, Window};
+
+ViewLook phone(f64 padding, f64 selectionMargin = 0.0) {
+	return ViewLook(gap = 6.0, padding = padding, toolbarInsets = Insets.symmetric(16.0, 4.0), mediumCorner = 20.0, largeCorner = 30.0, rowHeight = 44.0, sheetsBelow = 600.0, selectionMargin = selectionMargin);
+}
+
+class Told implements IUIBackend {
+	public Map<Handle<View>, u64> told = {};
+	@weak public UISession? session = null;
+	public Told() {}
+	public UIBackendKind backendKind { get => UIBackendKind.Drawn; }
+	public ITextMeasurer texts { get => DrawnTextMeasurer(); }
+	public void attachSession(UISession? session) { self.session = session; }
+	@noThrow public void askForFrame() {}
+	public void showWindow() {}
+	public void closeWindow() {}
+	public void createNativeNode(Handle<View> _handle, ControlKind _kind) {}
+	public void destroyNativeNode(Handle<View> _handle) {}
+	public void attachChild(Handle<View> _parent, Handle<View> _child) {}
+	public void detachChild(Handle<View> _parent, Handle<View> _child) {}
+	public void setMenu(Handle<View> _handle, @ui Function<Vector<Command>(Point?)>? _shown, Commands _commands) {}
+	public void updateProps(ViewTree _tree, Handle<View> handle, u64 dirtyMask) { self.told[handle] = dirtyMask; }
+	public void beginBatchArrange() {}
+	public void arrangeNode(Handle<View> _handle, f64 _x, f64 _y, f64 _width, f64 _height) {}
+	public void endBatchArrange() {}
+	public void shiftNode(Handle<View> _handle, f64 _x, f64 _y) {}
+	public void setThemeMode(ThemeMode _mode) {}
+	public Color colorOf(Ink ink) { return themeColor(ThemeMode.Dark, ink); }
+	public FormLook formLook { get => desktopFormLook(); }
+	public ViewLook viewLook { get; private set; } = phone(16.0);
+	public void lookWider() { self.viewLook = phone(20.0); }
+	/// The color of a selected row keeps off the sides of its list, as on a Mac.
+	public void keepOffSides() { self.viewLook = phone(16.0, 10.0); }
+	public bool reducesMotion { get => false; }
+	public bool hasHighContrast { get => false; }
+	public void useTheme(Theme? _theme) {}
+	public void resizeSurface(f64 _width, f64 _height) {}
+	public void setBackingScale(f64 _scale) {}
+}
+
+string placesOf(UISession session, View tool, View padded, View own, View sheet) {
+	return f"tool {placeOf(session, tool)}, padded {placeOf(session, padded)}, own {placeOf(session, own)}, sheet {placeOf(session, sheet)} {session.tree.isSheet(sheet.handle)}";
+}
+
+string placeOf(UISession session, View view) {
+	Rect? place = session.host.layout.frame.rectOf(session.tree, view.handle);
+	return place == null ? "none" : f"{place.x} {place.y} {place.width} {place.height}";
+}
+
+/// What can fill the window goes to its corners, and so does the color of a row that goes from side to side.
+void showCorners() {
+	UISession session = UISession.withBackend(Told(), 400.0, 600.0, 60.0);
+	try {
+		View question = UI.dialog(UI.label("a question"), State(true));
+		StateList<string> songs = StateList<string>(["a"]);
+		View chosen = UI.items<string>(songs, (song) => UI.label(song.value), selection = Selection());
+		State<bool> isPlaying = State(false);
+		View play = UI.button(session.commands.action("play", "Play", () => {})).icon(isPlaying.value ? IconKind.Pause : IconKind.Play);
+		View column = UI.column([UI.label("on a color"), play]).background(Ink.Elevated);
+		UI.window("Corners", 400.0, 600.0).body(UI.layers([UI.column([column, chosen.background(Ink.Elevated)]), question])).mount(session.host);
+		session.sync();
+		ViewTree tree = session.tree;
+		Handle<View> asked = tree.firstChildOf(question.handle);
+		Console.print(f"window {tree.cornerRadiusOf(tree.parentOf(question.handle))}, dimming {tree.cornerRadiusOf(question.handle)}, dialog {tree.cornerRadiusOf(asked)}, list {tree.cornerRadiusOf(chosen.handle)}, row {tree.cornerRadiusOf(tree.firstChildOf(chosen.handle))}, column {tree.cornerRadiusOf(column.handle)}, button {tree.cornerRadiusOf(play.handle)}");
+		IconKind before = tree.iconOf(play.handle);
+		isPlaying.value = true;
+		session.sync();
+		Console.print(f"a button with {before}, then {tree.iconOf(play.handle)}, {tree.titleOf(play.handle)}");
+	} finally { session.close(); }
+}
+
+/// Such a row has the system's small corner where its color keeps off the sides.
+void showRowInside() {
+	Told backend = Told();
+	backend.keepOffSides();
+	UISession session = UISession.withBackend(backend, 400.0, 600.0, 60.0);
+	try {
+		View chosen = UI.items<string>(StateList<string>(["a"]), (song) => UI.label(song.value), selection = Selection());
+		UI.window("Row", 400.0, 600.0).body(chosen).mount(session.host);
+		session.sync();
+		Console.print(f"a row inside {session.tree.cornerRadiusOf(session.tree.firstChildOf(chosen.handle))}");
+	} finally { session.close(); }
+}
+
+/// Room, corners and the height of a row come from the system where the app gives none, and follow it. A popover is a sheet in a
+/// narrow window. Only cards, sheets and selected rows are round without being asked.
+@test void whatAViewHasFromTheLookOfTheSystem() {
+	Test.prints([
+		"tool 16 4 33 20, padded 0 28 400 58, own 0 92 400 25, sheet 0 300 400 300 true", "20 30 30, row 44",
+		"sheet 0 270 400 300", "sheet 300 164 200 300 false, told true",
+		"tool 16 4 33 20, padded 0 28 800 66, own 0 100 800 25, sheet 300 164 200 300 false", "open false",
+		"window 0, dimming 0, dialog 30, list 0, row 0, column 0, button 6",
+		"a button with IconKind.Play, then IconKind.Pause, Play", "a row inside 4",
+	]);
+	Told backend = Told();
+	UISession session = UISession.withBackend(backend, 400.0, 600.0, 60.0);
+	try {
+		State<bool> isOpen = State(true);
+		View tool = UI.label("tool").height(20.0);
+		View padded = UI.column([UI.label("one").height(10.0), UI.label("two").height(10.0)]).pad();
+		View own = UI.column([UI.label("one").height(10.0), UI.label("two").height(10.0)], gap = 1.0).pad(2.0);
+		View surface = UI.surface(UI.label("on glass"));
+		View round = UI.surface(UI.label("on glass")).corner(Corner.Large);
+		View sheet = UI.popover(UI.label("a sheet"), isOpen).size(200.0, 300.0).align(LayoutAlign.Center);
+		View rows = UI.items<string>(StateList<string>(["a", "b", "c"]), (song) => UI.label(song.value));
+		UI.window("Look", 400.0, 600.0).toolbar([tool]).body(UI.layers([UI.column([padded, own, surface, round, rows]), sheet])).mount(session.host);
+		session.sync();
+		ViewTree tree = session.tree;
+		Console.print(placesOf(session, tool, padded, own, sheet));
+		Console.print(f"{tree.cornerRadiusOf(surface.handle)} {tree.cornerRadiusOf(round.handle)} {tree.cornerRadiusOf(sheet.handle)}, row {session.host.layout.frame.rectOf(tree, tree.firstChildOf(rows.handle)).height || 0.0}");
+		// The safe area is outside of the sheet.
+		session.followWindow(Size(400.0, 600.0), null, null, Insets(0.0, 40.0, 0.0, 30.0));
+		session.sync();
+		Console.print(f"sheet {placeOf(session, sheet)}");
+		backend.told.clear();
+		session.followWindow(Size(800.0, 600.0), null, null);
+		session.sync();
+		Console.print(f"sheet {placeOf(session, sheet)} {tree.isSheet(sheet.handle)}, told {(backend.told[sheet.handle] || 0) & PROP_BIT_MATERIAL != 0}");
+		backend.lookWider();
+		session.readColorsAgain();
+		session.sync();
+		Console.print(placesOf(session, tool, padded, own, sheet));
+		session.host.dismiss(sheet.handle);
+		Console.print(f"open {isOpen.value}");
+	} finally { session.close(); }
+	showCorners();
+	showRowInside();
+}

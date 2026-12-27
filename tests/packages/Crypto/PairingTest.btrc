@@ -1,0 +1,55 @@
+//! What someone who reads the wire of a pairing can compute, and what they can't.
+
+import Library.Core.Bytes.{Bytes, Hex};
+import Library.Crypto.{Channel, Digest, Ed25519Keys};
+import Library.Testing.Expect;
+import CryptoTests.{PlainCiphers, PlainHashes, SecureChannelTest};
+
+/// The module's comment states the messages: a commitment to the caller's key, the answer's key, and then the two identities, sealed.
+@test void bothSidesKnowEachOtherAndShareAPairingCode() {
+	Session s = Session();
+	ChannelHandshake a = ChannelPairing(s.alice).initiator();
+	ChannelHandshake b = ChannelPairing(s.bob).responder();
+	s.run(a, b);
+	End atAlice = End(a);
+	End atBob = End(b);
+	Expect.isTrue(atAlice.channel.peer == s.bob.publicKey() && atBob.channel.peer == s.alice.publicKey());
+	MemoryRange<u8> first = s.wire[0];
+	MemoryRange<u8> second = s.wire[1];
+	MemoryRange<u8> third = s.wire[2];
+	MemoryRange<u8> fourth = s.wire[3];
+	Expect.equal(f"{first.length} {second.length} {third.length} {fourth.length}", "40 32 145 113");
+	MemoryRange<u8> key = third.sliceTo(32).clone();
+	MemoryRange<u8> commitment = plainSHA2(32, behindEachOther(["BTRCSC02 commitment".toBytes(), key]));
+	Expect.isTrue(first == behindEachOther(["BTRCSC02".toBytes(), commitment]));
+	MemoryRange<u8> digest = plainSHA2(32, behindEachOther(["BTRCSC02 pairing".toBytes(), key, second]));
+	string code = f"{Bytes.readU64BE(digest, 0) % 1000000}";
+	string wanted = "0".repeat(6 - code.length) + code;
+	Expect.equal(atAlice.channel.pairingCode, wanted);
+	Expect.equal(atBob.channel.pairingCode, wanted);
+	string wire = f"{Hex.encode(first)} {Hex.encode(second)} {Hex.encode(third)} {Hex.encode(fourth)}";
+	for identity in [s.alice.publicKey().toHex(), s.bob.publicKey().toHex()] {
+		Expect.isFalse(wire.contains(identity), "an identity is never sent in the clear");
+	}
+}
+
+@test void theNextAttemptHasNewKeysAndAnotherCode() {
+	Session s = Session();
+	Set<string> keys = Set<string>();
+	Set<string> codes = Set<string>();
+	for (i64 i = 0; i < 3; i += 1) {
+		ChannelHandshake a = ChannelPairing(s.alice).initiator();
+		ChannelHandshake b = ChannelPairing(s.bob).responder();
+		s.wire.clear();
+		s.run(a, b);
+		End atAlice = End(a);
+		End atBob = End(b);
+		keys.add(Hex.encode(s.wire[2].sliceTo(32)));
+		keys.add(Hex.encode(s.wire[1]));
+		codes.add(atAlice.channel.pairingCode);
+		Expect.equal(atAlice.channel.pairingCode, atBob.channel.pairingCode);
+	}
+	Expect.equal(keys.length, 6);
+	// Two of three codes are the same by chance once in 330,000 runs, all three once in a million million.
+	Expect.greaterThan(codes.length, 1);
+}

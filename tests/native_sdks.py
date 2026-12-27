@@ -82,7 +82,15 @@ def android_app(test: unittest.TestCase, folder: Path) -> Sdk:
     (platform / "data").mkdir(parents=True)
     for name in (classes.name, "data/api-versions.xml"):  # a link would lead out of the folder, and a binding reads nothing outside of it
         shutil.copyfile(classes.parent / name, platform / name)
-    (folder / "usr").symlink_to(ndk.root / "usr")
+    # Keep `usr/include` inside `SDKROOT` so `bind_headers.sdk_folders` accepts it when no native Android compiler is set.
+    include = folder / "usr/include"
+    for at, _, names in os.walk(ndk.root / "usr/include", followlinks=True):
+        here = include / os.path.relpath(at, ndk.root / "usr/include")
+        here.mkdir(parents=True, exist_ok=True)
+        for name in names:
+            (here / name).symlink_to(Path(at) / name)
+    if (ndk.root / "usr/lib").exists():
+        (folder / "usr/lib").symlink_to(ndk.root / "usr/lib")
     return Sdk(folder, ndk.compiler)
 
 

@@ -181,7 +181,6 @@ public class Directory {
 				}
 			}
 		}
-		return found;
 	}
 
 	/// Returns the current working directory. Throws `ErrorKind.Unsupported` on Web.

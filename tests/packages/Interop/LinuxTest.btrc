@@ -1,0 +1,42 @@
+//! What a program does with functions and constants that only the headers of Linux have.
+//! Written by hand.
+
+import InteropTests.Linux;
+import InteropTests.LinuxDevices;
+import Library.System.Env;
+import Library.Testing.{Expect, Test};
+
+@test void aListOfTextThatEndsWithNullIsAVector() {
+	// The second one ends in the middle of a letter, and its bytes come as they are.
+	for value in ["zwölf", "zwölf".slice(0, 3)] {
+		Env.set("BTRC_PROBE", value);
+		try {
+			Expect.containsItem(environ(), f"BTRC_PROBE={value}");
+		} finally {
+			Env.unset("BTRC_PROBE");
+		}
+	}
+}
+
+/// `stdlib.h` says that the parameter is never null: `__nonnull ((1))`. That says nothing about the result.
+@test void aFunctionWhoseParameterIsNeverNullCanGiveNull() {
+	Expect.isNull(getenv("BTRC_A_NAME_THAT_IS_NOT_SET"));
+}
+
+/// `O_PATH` is among what `fcntl.h` declares only for GNU's source.
+@test void aBindingHasWhatLinuxDeclaresForGnuSource() {
+	Expect.equal(O_PATH(), 0o10000000);
+}
+
+/// The constants are calls of `_IOWR` and `_IOR`, with the size of a structure in them.
+@test void aConstantCanHaveTheSizeOfAStructureInIt() {
+	Expect.equal(USBDEVFS_BULK(), 0xC0185502);
+	Expect.equal(HIDIOCGRDESC(), 0x90044802);
+}
+
+/// Linux declares the type of these fields with `typedef __signed__ int __s32`.
+@test void aNumberThatLinuxCallsSignedCanBeNegative() {
+	AxisRange range = AxisRange();
+	range.minimum = -32768;
+	Expect.equal(range.minimum, -32768);
+}

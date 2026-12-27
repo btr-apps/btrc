@@ -28,6 +28,7 @@ i64 most(UISession session, Handle<View> view, f64 step, i64 frames) {
 
 /// Showing a new row makes 7 objects for its native text, and nothing else allocates.
 @test void aScrollInARealWindowAllocatesNothingButTheTextOfNewRows() {
+	Test.needs(TestNeed.Window);
 	Test.prints(["0 for no new row, 0 more for one far down"]);
 	AppKitWindow win = AppKitWindow.create("Scroll", ThemeMode.Dark);
 	try {

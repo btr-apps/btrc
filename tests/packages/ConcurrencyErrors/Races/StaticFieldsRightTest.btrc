@@ -1,0 +1,108 @@
+//! Static fields in two threads. In none of these does a thread change what another uses at the same time, so the compiler accepts them.
+
+import Library.Core.Concurrency.Task;
+
+interface IReceiver {
+	bool takeOne();
+}
+
+class Counter {
+	public i64 n = 0;
+	public void add() {
+		self.n += 1;
+	}
+}
+
+class Item implements IReceiver {
+	public Counter c = Counter();
+	public bool takeOne() {
+		self.c.add();
+		return true;
+	}
+}
+
+class Receivers {
+	private static Map<i64, IReceiver> all = Map<i64, IReceiver>();
+	private static i64 made = 0;
+	public static i64 add(IReceiver receiver) {
+		Receivers.made += 1;
+		Receivers.all[Receivers.made] = receiver;
+		return Receivers.made;
+	}
+	public static IReceiver? find(i64 number) {
+		return Receivers.all[number];
+	}
+	public static void remove(i64 number) {
+		Receivers.all.remove(number);
+	}
+	public static i64 count() {
+		return Receivers.all.length;
+	}
+}
+
+class Names {
+	private static Vector<string> all = ["a", "b"];
+	public static i64 count() {
+		return Names.all.length;
+	}
+}
+
+class Holder {
+	public Vector<Task<i64>> tasks = [];
+	public Function<void()> click = () => {};
+}
+
+i64 look(Item item) {
+	return item.c.n;
+}
+
+void noThreadReachesTheField() {
+	Item mine = Item();
+	i64 at = Receivers.add(mine);
+	Receivers.find(at)?.takeOne();
+	Receivers.remove(at);
+	Task<i64> t = spawn(() => 3);
+	i64 n = t.join();
+	Console.print(mine.c.n);
+}
+
+void threadsReadAFieldThatNothingChanges() {
+	Item mine = Item();
+	Task<i64> t = spawn(() => Names.count());
+	Console.print(Names.count());
+	i64 n = t.join();
+	Console.print(mine.c.n);
+}
+
+void aNewObjectWhileATaskReadsAnotherOne() {
+	Item mine = Item();
+	Task<i64> t = spawn(() => look(mine));
+	try {
+		i64 at = Receivers.add(Item());
+		Receivers.find(at)?.takeOne();
+	} finally {
+		i64 n = t.join();
+	}
+	Console.print(mine.c.n);
+}
+
+void theObjectGoesThereWhenTheTaskHasEnded() {
+	Item mine = Item();
+	for (i64 i = 0; i < 3; i += 1) {
+		Item one = Item();
+		Task<i64> t = spawn(() => look(one));
+		i64 n = t.join();
+		i64 at = Receivers.add(one);
+		Receivers.find(at)?.takeOne();
+	}
+	Console.print(mine.c.n);
+}
+
+void aTaskReadsWhatTheFieldHasAndNothingRunsBesideIt() {
+	Item mine = Item();
+	i64 at = Receivers.add(mine);
+	Task<i64> t = spawn(() => look(mine));
+	i64 n = t.join();
+	Receivers.find(at)?.takeOne();
+	Console.print(mine.c.n);
+}

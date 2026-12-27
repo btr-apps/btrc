@@ -1,0 +1,73 @@
+//! Windows and browsers haven't got the functions of POSIX with which `Seen` asks the system. The tests that use them need POSIX.
+
+/// What there is at a path.
+struct Entry {
+	string mode;
+	i64 size;
+	u32 owner;
+	string identity;
+}
+
+Error noPOSIX() {
+	return StateError("this system hasn't got the functions of POSIX");
+}
+
+string contentOf(string path) {
+	throw noPOSIX();
+}
+
+void writeInto(string path, string text) {
+	throw noPOSIX();
+}
+
+Entry? entryAt(string path) {
+	throw noPOSIX();
+}
+
+Vector<string> namesIn(string path) {
+	throw noPOSIX();
+}
+
+u32 effectiveUser() {
+	throw noPOSIX();
+}
+
+u32 startingUser() {
+	throw noPOSIX();
+}
+
+bool mayBeRun(string path) {
+	throw noPOSIX();
+}
+
+void nameToo(string path, string name) {
+	throw noPOSIX();
+}
+
+void linkTo(string target, string path) {
+	throw noPOSIX();
+}
+
+void makePipe(string path) {
+	throw noPOSIX();
+}
+
+void makeZeros(string path, i64 length) {
+	throw noPOSIX();
+}
+
+void setTime(string path, i64 seconds, i64 nanoseconds) {
+	throw noPOSIX();
+}
+
+void setMask(u32 bits) {
+	throw noPOSIX();
+}
+
+string currentPath() {
+	throw noPOSIX();
+}
+
+i64 freeBytesOf(string path) {
+	throw noPOSIX();
+}

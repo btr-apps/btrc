@@ -122,6 +122,10 @@ void tooMany() { half(1, 2); } // error E0103: 'half' takes 1 argument, not 2
 void isRight() { half(2); } // error E0103: 'half' takes 1 argument, not 2
 
 void nobodySaysThis() { half("a"); }
+
+void leavesOut() { half(1, 2); } // error E0103: 'half' takes ... argument, not 2
+
+void leavesOutTooMuch() { half(1, 2); } // error E0103: 'half' takes ... argument, not 3
 """
 
 
@@ -142,7 +146,9 @@ class TestRunner(unittest.TestCase):
         cls.package("Right", {"Main.btrc": MAIN, "Some.btrc": TESTS}, "Library.Core", "Library.Testing", "Library.System")
         (cls.folder / "Right" / "data").mkdir()
         (cls.folder / "Right" / "data" / "word.txt").write_text("hello")
-        cls.package("Wrong", {"Some.btrc": WRONG}, "Library.Core")
+        cls.package("Wrong", {"Some.btrc": WRONG, "Page.btrc": "void ofAPage() { half(1, 2); } // error E0103: only the check for a page has this"}, "Library.Core")
+        with (cls.folder / "Wrong" / "btrc.toml").open("a") as text:
+            text.write('\n[[platform.modules]]\nos = ["web"]\nmodules = ["Page.btrc"]\n')
         cls.code, cls.lines = cls.run_tests(".")
 
     @classmethod
@@ -167,7 +173,7 @@ class TestRunner(unittest.TestCase):
         self.assertEqual(self.code, 1)
         failed = sorted(line.split(": ")[0] for line in self.lines if line.startswith("FAILED "))
         self.assertEqual(failed, sorted(f"FAILED {each}" for each in (
-            "Some.crashes", "Some.hangs", "Some.printsSomethingElse", "Some.subtracts", "Some.warns", "Some.btrc:5", "Some.btrc:7")),
+            "Some.crashes", "Some.hangs", "Some.printsSomethingElse", "Some.subtracts", "Some.warns", "Some.btrc:5", "Some.btrc:7", "Some.btrc:11")),
             self.lines)
         for test in ("Some.crashes", "Some.subtracts"):
             self.assertTrue(self.failure(test).endswith(f"Again: btrc-build test ./Right {test}"), self.failure(test))
@@ -187,6 +193,7 @@ class TestRunner(unittest.TestCase):
     def test_an_error_that_no_comment_names_fails(self):
         self.assertIn("got no error", self.failure("Some.btrc:5"))
         self.assertIn("no comment names", self.failure("Some.btrc:7"))
+        self.assertIn("expected error E0103: 'half' takes ... argument, not 3, got ", self.failure("Some.btrc:11"))
 
     def test_a_package_that_does_not_build_is_among_the_results(self):
         self.package("Broken", {"Main.btrc": MAIN, "Some.btrc": "import Library.Testing.Test;\n\n@test void adds() { return 1; }\n"},
@@ -222,7 +229,7 @@ class TestRunner(unittest.TestCase):
 
     def test_a_need_that_is_met_nowhere_is_listed_and_does_not_count_as_passed(self):
         self.assertTrue(any(line.startswith("ran nowhere, ") and "Some.needsTwoSystems" in line for line in self.lines), self.lines)
-        self.assertRegex(self.lines[-1], r"^10 passed, 7 failed, 1 ran nowhere, in ")
+        self.assertRegex(self.lines[-1], r"^11 passed, 8 failed, 1 ran nowhere, in ")
         code, lines = self.run_tests("Right", "needsTwoSystems")
         self.assertEqual((code, lines[-1].split(", in ")[0]), (3, "0 passed, 0 failed, 1 ran nowhere"))
         code, lines = self.run_tests("Right", "needsAScreen", "--without", "Window")

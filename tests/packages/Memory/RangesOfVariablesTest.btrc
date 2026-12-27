@@ -1,0 +1,55 @@
+//! An index that is proven for a variable stays proven as long as the variable has the same range.
+
+import Library.Testing.Expect;
+
+@noThrow i64 byItsOwnLength(MemoryRange<i64> given, i64 n) {
+	MemoryRange<i64> own = given;
+	for (i64 i = 0; i < own.length; i += 1) {
+		n += own[i];
+	}
+	return n;
+}
+
+@noThrow i64 byALengthInAVariable(MemoryRange<i64> given, i64 n) {
+	MemoryRange<i64> own = given;
+	i64 most = own.length;
+	for (i64 i = 0; i < most; i += 1) {
+		n += own[i];
+	}
+	return n;
+}
+
+@noThrow i64 byALoopOverIt(MemoryRange<i64> given, i64 n) {
+	MemoryRange<i64> own = given;
+	for each in own {
+		n += each;
+	}
+	return n;
+}
+
+@noThrow i64 byACondition(MemoryRange<i64> given, i64 n) {
+	MemoryRange<i64> own = given;
+	if (n >= 0 && n < own.length) {
+		own[n] = 1;
+	}
+	return n;
+}
+
+@test void aVariableReadsTheRangeThatItWasGivenWithoutAnError() {
+	MemoryRange<i64> all = MemoryRange.allocate<i64>(4);
+	for (i64 i = 0; i < all.length; i += 1) {
+		all[i] = i + 1;
+	}
+	Expect.equal(byItsOwnLength(all, 2), 12);
+	Expect.equal(byALengthInAVariable(all, 2), 12);
+	Expect.equal(byALoopOverIt(all, 2), 12);
+	Expect.equal(byALoopOverIt(all.sliceTo(1), 2), 3);
+}
+
+@test void aVariableWritesToTheRangeThatItWasGivenWithoutAnError() {
+	MemoryRange<i64> all = MemoryRange.allocate<i64>(4);
+	Expect.equal(byACondition(all, 2), 2);
+	Expect.equal(all[2], 1);
+	Expect.equal(byACondition(all, 4), 4);
+	Expect.equal(byALoopOverIt(all, 0), 1);
+}
