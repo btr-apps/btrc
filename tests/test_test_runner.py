@@ -122,6 +122,10 @@ void tooMany() { half(1, 2); } // error E0103: 'half' takes 1 argument, not 2
 void isRight() { half(2); } // error E0103: 'half' takes 1 argument, not 2
 
 void nobodySaysThis() { half("a"); }
+
+void leavesOut() { half(1, 2); } // error E0103: 'half' takes ... argument, not 2
+
+void leavesOutTooMuch() { half(1, 2); } // error E0103: 'half' takes ... argument, not 3
 """
 
 
@@ -167,7 +171,7 @@ class TestRunner(unittest.TestCase):
         self.assertEqual(self.code, 1)
         failed = sorted(line.split(": ")[0] for line in self.lines if line.startswith("FAILED "))
         self.assertEqual(failed, sorted(f"FAILED {each}" for each in (
-            "Some.crashes", "Some.hangs", "Some.printsSomethingElse", "Some.subtracts", "Some.warns", "Some.btrc:5", "Some.btrc:7")),
+            "Some.crashes", "Some.hangs", "Some.printsSomethingElse", "Some.subtracts", "Some.warns", "Some.btrc:5", "Some.btrc:7", "Some.btrc:11")),
             self.lines)
         for test in ("Some.crashes", "Some.subtracts"):
             self.assertTrue(self.failure(test).endswith(f"Again: btrc-build test ./Right {test}"), self.failure(test))
@@ -187,6 +191,7 @@ class TestRunner(unittest.TestCase):
     def test_an_error_that_no_comment_names_fails(self):
         self.assertIn("got no error", self.failure("Some.btrc:5"))
         self.assertIn("no comment names", self.failure("Some.btrc:7"))
+        self.assertIn("expected error E0103: 'half' takes ... argument, not 3, got ", self.failure("Some.btrc:11"))
 
     def test_a_package_that_does_not_build_is_among_the_results(self):
         self.package("Broken", {"Main.btrc": MAIN, "Some.btrc": "import Library.Testing.Test;\n\n@test void adds() { return 1; }\n"},
