@@ -1,0 +1,135 @@
+//! Structs in lists, closures and fields, with a constructor that throws, and with properties of their own.
+
+import Library.Testing.Test;
+
+struct PairRc {
+	public string a = "";
+	public string b = "";
+	public PairRc(bool boom) {
+		self.a = "ok";
+		if (boom) {
+			throw Error("bad");
+		}
+		self.b = "done";
+	}
+}
+
+@test void aConstructorThatThrowsLeavesNothing() {
+	Test.prints(["bad|ok:done"]);
+	string msg = "none";
+	try {
+		PairRc p = PairRc(true);
+		msg = p.a;
+	} catch (Error e) {
+		msg = e.message();
+	}
+	PairRc ok = PairRc(false);
+	Console.print(f"{msg}|{ok.a}:{ok.b}");
+}
+
+public struct Label implements IFormattable {
+	public i64 id = 0;
+	public string toString() {
+		return f"L:{self.id}";
+	}
+}
+
+string takeFmt(IFormattable x) {
+	return x.toString();
+}
+
+struct Inner {
+	public i64 n = 0;
+	@mut public void bump(i64 d) {
+		self.n += d;
+	}
+}
+
+struct RcBox {
+	public string s = "a";
+	public Inner inner = Inner(5);
+}
+
+class Counter {
+	public static i64 calls = 0;
+}
+
+i64 nextVal() {
+	Counter.calls += 1;
+	return Counter.calls * 10;
+}
+
+struct Once {
+	public i64 x = nextVal();
+}
+
+public struct AutoBox {
+	public f64 x { get; set; }
+	public f64 y { get; set; } = 3.0;
+}
+
+@align(64) public struct Aligned64 {
+	public i64 a = 1;
+	public i64 b = 2;
+}
+
+string fmtDirect(Label lb) {
+	return f"{lb}";
+}
+
+@test void structsKeepTheirValuesInEachPlace() {
+	Test.prints(["L:5|L:5|next:8|42:0:10:1|1.5,9,4.5|L:7|16,64"]);
+	IFormattable x = Label(5);
+	string a = takeFmt(x);
+	Vector<IFormattable> v = [x];
+	string b = v[0].toString();
+	RcBox box = RcBox("init", Inner(5));
+	var mut = () => {
+		box.s = "next";
+		box.inner.bump(3);
+	};
+	mut();
+	Once o1 = Once(42);
+	i64 c1 = Counter.calls;
+	Once o2 = Once();
+	i64 c2 = Counter.calls;
+	AutoBox ab1 = AutoBox(1.5);
+	AutoBox ab2 = AutoBox(2.0, 4.5);
+	ab1.y = 9.0;
+	string direct = fmtDirect(Label(7));
+	i64 sz = @sizeOf<AutoBox>();
+	i64 al = @alignOf<Aligned64>();
+	Console.print(f"{a}|{b}|{box.s}:{box.inner.n}|{o1.x}:{c1}:{o2.x}:{c2}|{ab1.x},{ab1.y},{ab2.y}|{direct}|{sz},{al}");
+}
+
+public struct Rect {
+	public f64 width = 1.0;
+	@mut public void scale(f64 k) {
+		self.width = self.width * k;
+	}
+}
+
+public class Frame {
+	Rect _r = Rect(2.0);
+	public Rect rectProp {
+		get {
+			return self._r;
+		}
+		set {
+			self._r = value;
+		}
+	}
+	public Rect readonlyProp {
+		get {
+			return self._r;
+		}
+	}
+}
+
+@test void anItemOfAListIsChangedInPlace() {
+	Test.prints(["10"]);
+	Vector<Rect> values = [Rect(1.0)];
+	values[0].width = 5.0;
+	values[0].scale(2.0);
+	Console.print(values[0].width);
+}

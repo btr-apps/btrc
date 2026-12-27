@@ -7,7 +7,6 @@ From the repository root:
 import unittest
 
 from test_language import Case
-from manifests import manifest
 
 
 class Arguments(Case):
@@ -45,14 +44,6 @@ class Arguments(Case):
         self.assertEqual(second.diagnostics, ["Program.btrc:5:21: error E0103: 'pick' has no parameter 'value'"])
         self.assertIn("check Hello.Program.main", second.ran())
         self.assertNotIn("check Hello.Pos.pos", second.ran())
-
-    def test_native_declaration_cannot_have_default_values(self):
-        workspace = self.workspace("Hello")
-        workspace.write("btrc.toml", manifest("Hello", native=True))
-        workspace.main("Console.print(true);", before="@native i64 f(i64 x = 5);\n\n")
-        result = workspace.build()
-        self.assertEqual(result.diagnostics,
-                         ["Program.btrc:1:13: error E0103: 'f' can't declare default values with '@native'"])
 
 
 if __name__ == "__main__":

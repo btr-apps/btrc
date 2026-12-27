@@ -167,6 +167,8 @@ class Writer(Control):
                 if core.values and (boxed := closure_emit.emit_boxed_bind(self, core, name, template)) is not None:
                     return boxed
                 self.includes.update(emit.includes)
+                if name not in ("init", *self.target.sections):  # a constant's own form names all that it needs
+                    self.use(core, emit)
                 if core.values is None:  # the type's own code uses this member
                     self.uses.add(core.use)
                 self.failing = self.failing or name == "failingHelpers"
@@ -252,11 +254,7 @@ class Writer(Control):
         if "hoisted" in emit.named and (core.feature.kind == VALUE or core.feature.loops):
             with loop_reads.copied(self, core):
                 return self.emit_hoisted(core, emit)
-        if emit.needs:
-            saved_lines, self.emit_lines = self.emit_lines, False
-            self.need(emit, (each.fill(lambda slot: self.slot(core, slot)[0]) for _, each in emit.needs),
-                      after=[self.value_dep(each) for each in core.types.values() if isinstance(each, str)])
-            self.emit_lines = saved_lines
+        self.use(core, emit)
         with self.within(core):
             if emit.numbered or flags:
                 self.temporaries += 1

@@ -5,7 +5,7 @@ import Library.Core.Concurrency.{Atomic, Mutex, Task};
 import Library.Core.Time.Clock;
 import Library.Net.{HTTP, HTTPClient, HTTPFraming, HTTPRoutes, HTTPServer, HTTPService, TLSConfig};
 import Library.Testing.{Expect, Test};
-import NetTests.{CertificatesOfTests, HTTP2Wire, PlayedServer, Wire};
+import NetTests.{CertificatesOfTests, HTTP2Wire, MessagesInMemory, PlayedServer, Wire};
 
 /// A client that waits 1.5 s for the next byte, takes bodies of 4 MB and headers of 20000 bytes.
 HTTPClient impatient() {

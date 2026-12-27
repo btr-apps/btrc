@@ -1,0 +1,78 @@
+//! Errors: what throws them, what catches them, and what the compiler says about wrong programs.
+
+import LanguageErrors.Errors.ATypeInAFileWithASyntaxErrorBringsNoOtherError.Kinds;
+import Library.Core.Concurrency.{Mutex, Task};
+
+struct Row {
+	i64 at;
+	Kinds? kinds;
+	Vector<Kinds> all;
+}
+
+struct Twice {
+	Row row;
+	Row[2] rows;
+	(Row, i64) pair;
+}
+
+enum Found {
+	Nothing,
+	One(Row row, Kinds kinds),
+}
+
+class Table {
+	const Map<string, Row> rows = {};
+	Twice? twice = null;
+	private Row last;
+
+	Table(Row last) {
+		self.last = last;
+	}
+
+	~Table() {
+		Console.print(self.last.at);
+	}
+
+	@send i64 count() {
+		return self.rows.length;
+	}
+
+	void put(string name, Row row) {
+		self.rows[name] = row;
+		self.last = row;
+	}
+}
+
+Row? find(Table table, string name) {
+	return table.rows[name];
+}
+
+Task<i64> later(Table table) {
+	return spawn(() => table.count());
+}
+
+i64 numberOf(Found found) {
+	switch (found) {
+		case Found.Nothing:
+			return 0;
+		case Found.One(row, kinds):
+			return row.at;
+	}
+}
+
+T same<T>(T value) {
+	return value;
+}
+
+/// Every rule that looks into a value passes over what isn't known, since the file itself says what is wrong.
+void aTypeInAFileWithASyntaxErrorBringsNoOtherError() {
+	Table table = Table(Row(1, null, []));
+	Row? row = same(find(table, "a"));
+	if (row != null) {
+		table.put("b", row);
+	}
+	Vector<Row> rows = [];
+	rows.sortBy((a, b) => a.at - b.at);
+	Console.print(later(table).join() + rows.length);
+	var held = Mutex<Table>(table);
+}

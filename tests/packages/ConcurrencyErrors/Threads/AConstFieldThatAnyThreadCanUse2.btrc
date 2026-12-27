@@ -1,0 +1,263 @@
+//! What a closure on another thread may do: use what it makes, and change nothing that another thread can change.
+
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Concurrency.Task;
+
+class Progress {
+	public i64 count = 0;
+	public const Atomic<i64> blocks = Atomic<i64>(0);
+	public Progress() {}
+}
+
+class Link {
+	public const Progress progress = Progress();
+	public Link() {}
+}
+
+i64 run(Link link) {
+	Task<i64> task = spawn(() => {
+		Vector<Link> all = [link]; // 22: error E0136: closure in 'run' forbids 'sharedMut', reached a write to an object via run > Vector.push: another thread can use 'link' too, so leave that to an Atomic, or to @send code
+		all.push(link);
+		for each in all {
+			each.progress.blocks.add(1);
+		}
+		return all.length;
+	});
+	link.progress.blocks.add(1);
+	return task.join();
+}
+
+void aConstFieldThatAnyThreadCanUse2() {
+	Console.print(run(Link()));
+}
+
+class Item {
+	public i64 n = 0;
+	public Item? last = null;
+	public void next(Item item) {
+		self.last = item;
+	}
+	public void bump() {
+		self.n += 1;
+	}
+}
+
+class Maker {
+	public Vector<i64> all = [];
+	public Vector<Item> items = [];
+	@send public i64 count(i64 n) {
+		Vector<i64> own = Vector<i64>();
+		for (i64 i = 0; i < n; i += 1) {
+			own.push(i);
+		}
+		Item item = Item();
+		item.bump();
+		Vector<Item> mine = [item];
+		mine[0].bump();
+		self.items.push(item);
+		item.bump(); // 3: error E0136: 'Maker.count' forbids 'sharedMut', reached a write to an object via Maker.count > Item.bump
+		return own.length * 10 + mine[0].n;
+	}
+}
+
+void aSendMethodCanChangeWhatItMakes2() {
+	Maker maker = Maker();
+	Console.print(spawn(() => maker.count(3)).join());
+}
+
+class Cache {
+	private MemoryRange<u8>? data = null;
+	@send public void keep(MemoryRange<u8> bytes) {
+		var tail = bytes.sliceFrom(1);
+		self.data = tail; // 13: error E0148: this keeps memory from 'bytes' that the caller can still use: mark the parameter with '@exclusive' or copy it
+	}
+}
+
+void aSendMethodMustTakeOverTheMemoryItKeeps2() {}
+
+interface ICounts {
+	void add();
+}
+
+class Counter implements ICounts {
+	i64 n = 0;
+	public void add() {
+		self.n += 1;
+	}
+	public i64 value { get => self.n; }
+}
+
+class Slot<T> {
+	private T held;
+	public Slot(T held) {
+		self.held = held;
+	}
+	@send public T get() {
+		return self.held;
+	}
+	@send public void set(T held) {
+		self.held = held;
+	}
+}
+
+class Holder {
+	public Counter counter;
+	public Holder(Counter counter) {
+		self.counter = counter;
+	}
+}
+
+void change(Counter counter) {
+	counter.add();
+}
+
+void aTaskCannotChangeWhatAnotherThreadHas1() {
+	Counter counter = Counter();
+	spawn(() => {
+		counter.add(); // 3: error E0136: closure in 'aTaskCannotChangeWhatAnotherThreadHas1' forbids 'sharedMut', reached a write to an object via aTaskCannotChangeWhatAnotherThreadHas1 > Counter.add: another thread can use 'counter' too, so leave that to an Atomic, or to @send code
+	});
+}
+
+void aTaskCannotChangeWhatAnotherThreadHas2() {
+	Counter counter = Counter();
+	ICounts counts = counter;
+	spawn(() => {
+		counts.add(); // 3: error E0136: closure in 'aTaskCannotChangeWhatAnotherThreadHas2' forbids 'sharedMut', reached a write to an object via aTaskCannotChangeWhatAnotherThreadHas2 > ICounts.add > Counter.add: another thread can use 'counts' too, so leave that to an Atomic, or to @send code
+	});
+}
+
+void aTaskCannotChangeWhatAnotherThreadHas3() {
+	Counter counter = Counter();
+	Holder holder = Holder(counter);
+	spawn(() => {
+		holder.counter.add(); // 17: error E0136: closure in 'aTaskCannotChangeWhatAnotherThreadHas3' forbids 'sharedMut', reached a write to an object via aTaskCannotChangeWhatAnotherThreadHas3 > Counter.add: another thread can use 'holder' too, so leave that to an Atomic, or to @send code
+	});
+}
+
+void aTaskCannotChangeWhatAnotherThreadHas4() {
+	Counter counter = Counter();
+	Holder holder = Holder(counter);
+	spawn(() => {
+		Counter mine = holder.counter;
+		mine.add(); // 3: error E0136: closure in 'aTaskCannotChangeWhatAnotherThreadHas4' forbids 'sharedMut', reached a write to an object via aTaskCannotChangeWhatAnotherThreadHas4 > Counter.add: another thread can use 'holder' too, so leave that to an Atomic, or to @send code
+	});
+}
+
+void aTaskCannotChangeWhatAnotherThreadHas5() {
+	Counter counter = Counter();
+	Function<void()> add = () => {
+		counter.add();
+	};
+	spawn(() => {
+		add(); // 3: error E0136: call to '(' isn't allowed here: another thread can use 'add' too, so leave that to an Atomic, or to @send code
+	});
+}
+
+void aTaskCannotChangeWhatAnotherThreadHas6() {
+	Counter counter = Counter();
+	Vector<i64> all = [1];
+	spawn(() => {
+		all.push(2); // 3: error E0136: closure in 'aTaskCannotChangeWhatAnotherThreadHas6' forbids 'sharedMut', reached a write to an object via aTaskCannotChangeWhatAnotherThreadHas6 > Vector.push: another thread can use 'all' too, so leave that to an Atomic, or to @send code
+	});
+}
+
+void aTaskCannotChangeWhatAnotherThreadHas7() {
+	Counter counter = Counter();
+	spawn(() => {
+		change(counter); // 3: error E0136: closure in 'aTaskCannotChangeWhatAnotherThreadHas7' forbids 'sharedMut', reached a write to an object via aTaskCannotChangeWhatAnotherThreadHas7 > change > Counter.add: another thread can use 'counter' too, so leave that to an Atomic, or to @send code
+	});
+}
+
+void aTaskCannotChangeWhatAnotherThreadHas8() {
+	Counter counter = Counter();
+	Slot<Counter> slot = Slot<Counter>(counter);
+	spawn(() => {
+		slot.get().add(); // 13: error E0136: closure in 'aTaskCannotChangeWhatAnotherThreadHas8' forbids 'sharedMut', reached a write to an object via aTaskCannotChangeWhatAnotherThreadHas8 > Counter.add: another thread can use 'slot' too, so leave that to an Atomic, or to @send code
+	});
+}
+
+void aTaskCannotChangeWhatAnotherThreadHas9() {
+	Counter counter = Counter();
+	Slot<Counter> slot = Slot<Counter>(counter);
+	spawn(() => {
+		Counter mine = Counter();
+		slot.set(mine);
+		mine.add(); // 3: error E0136: closure in 'aTaskCannotChangeWhatAnotherThreadHas9' forbids 'sharedMut', reached a write to an object via aTaskCannotChangeWhatAnotherThreadHas9 > Counter.add: another thread can use 'slot' too, so leave that to an Atomic, or to @send code
+	});
+}
+
+class Shared {
+	public static i64 total = 0;
+	public static const i64 LIMIT = 3;
+	public Shared() {}
+	public void add() {
+		Shared.total += 1;
+	}
+}
+
+void work() {
+	Shared.total += 1;
+}
+
+i64 total() {
+	return Shared.total;
+}
+
+void threadsCannotShareAStaticFieldThatChanges1() {
+	var a = spawn(() => {
+		work(); // 3: error E0136: closure in 'threadsCannotShareAStaticFieldThatChanges1' forbids 'sharedMut', reached 'sharedMut' via threadsCannotShareAStaticFieldThatChanges1 > work
+	});
+	a.join();
+}
+
+void threadsCannotShareAStaticFieldThatChanges2() {
+	var a = spawn(() => {
+		i64 n = total(); // 11: error E0136: closure in 'threadsCannotShareAStaticFieldThatChanges2' forbids 'sharedMut', reached 'sharedMut' via threadsCannotShareAStaticFieldThatChanges2 > total
+	});
+	a.join();
+}
+
+void threadsCannotShareAStaticFieldThatChanges3() {
+	var a = spawn(() => {
+		Shared mine = Shared();
+		mine.add(); // 3: error E0136: closure in 'threadsCannotShareAStaticFieldThatChanges3' forbids 'sharedMut', reached 'sharedMut' via threadsCannotShareAStaticFieldThatChanges3 > Shared.add
+	});
+	a.join();
+}
+
+void threadsCannotShareAStaticFieldThatChanges4() {
+	var a = spawn(() => {
+		Shared.total += 1; // 9: error E0136: 'total' has effect 'sharedMut', forbidden here (sharedMut)
+	});
+	a.join();
+}
+
+@send i64 store(Slot<Counter> slot, Counter counter) {
+	slot.set(counter);
+	return 1;
+}
+
+i64 touch(Slot<Counter> slot) {
+	slot.get().add();
+	return 2;
+}
+
+i64 both(i64 a, i64 b) {
+	return a * 10 + b;
+}
+
+void whatAClosureChangesCountsInTheOrderThatItRunsIn1() {
+	Counter given = Counter();
+	Console.print(spawn(() => {
+		Slot<Counter> own = Slot<Counter>(Counter());
+		return both(b = store(own, given), a = touch(own)); // 42: error E0136: closure in 'whatAClosureChangesCountsInTheOrderThatItRunsIn1' forbids 'sharedMut', reached a write to an object via whatAClosureChangesCountsInTheOrderThatItRunsIn1 > touch > Counter.add: another thread can use 'given' too, so leave that to an Atomic, or to @send code
+	}).join());
+}
+
+void whatAClosureChangesCountsInTheOrderThatItRunsIn2() {
+	Counter given = Counter();
+	Console.print(spawn(() => {
+		Slot<Counter> own = Slot<Counter>(Counter());
+		return both(store(own, given), touch(own)); // 34: error E0136: closure in 'whatAClosureChangesCountsInTheOrderThatItRunsIn2' forbids 'sharedMut', reached a write to an object via whatAClosureChangesCountsInTheOrderThatItRunsIn2 > touch > Counter.add: another thread can use 'given' too, so leave that to an Atomic, or to @send code
+	}).join());
+}

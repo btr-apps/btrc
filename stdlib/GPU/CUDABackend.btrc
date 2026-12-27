@@ -67,7 +67,8 @@ i32 cudaLeast(i32 device, Vector<i32> attributes) {
 }
 
 GPULimits cudaLimits(i32 device) {
-	GPULimits can = GPULimits(maxBufferBytes = cuDeviceTotalMem(device), minUniformBufferOffsetAlignment = CUDA_OFFSET_ALIGNMENT, minStorageBufferOffsetAlignment = CUDA_OFFSET_ALIGNMENT, maxBindGroups = CUDA_MAX_ARGUMENTS);
+	GPULimits can = GPULimits(maxBufferBytes = cuDeviceTotalMem(device), minUniformBufferOffsetAlignment = CUDA_OFFSET_ALIGNMENT, minStorageBufferOffsetAlignment = CUDA_OFFSET_ALIGNMENT, maxBindGroups = CUDA_MAX_ARGUMENTS, maxStorageBuffersPerStage = CUDA_MAX_ARGUMENTS, maxStorageTexturesPerStage = CUDA_MAX_ARGUMENTS);
+	can.maxStorageBufferBindingBytes = can.maxBufferBytes;
 	can.maxComputeWorkgroupSizeX = cuDeviceGetAttribute(CUDA_ATTRIBUTE_MAX_BLOCK_DIM_X, device);
 	can.maxComputeWorkgroupSizeY = cuDeviceGetAttribute(CUDA_ATTRIBUTE_MAX_BLOCK_DIM_Y, device);
 	can.maxComputeWorkgroupSizeZ = cuDeviceGetAttribute(CUDA_ATTRIBUTE_MAX_BLOCK_DIM_Z, device);

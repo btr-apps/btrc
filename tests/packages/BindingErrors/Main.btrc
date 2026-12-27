@@ -1,0 +1,3 @@
+//! The compiler refuses this package.
+
+void main() {}

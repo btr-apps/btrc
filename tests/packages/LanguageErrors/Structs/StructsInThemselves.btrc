@@ -1,0 +1,27 @@
+//! A struct can't have itself in a field, neither directly nor through another struct, a type parameter or a private field in another module.
+
+import LanguageErrors.Structs.PrivateFieldOfTheOther;
+
+struct Direct { // 8: error E0134: 'Direct' contains itself by value
+	Direct next;
+}
+
+struct First { // 8: error E0134: 'First' contains itself by value
+	Second b;
+}
+
+struct Second { // 8: error E0134: 'Second' contains itself by value
+	First a;
+}
+
+struct Node<T> { // 8: error E0134: 'Node' contains itself by value
+	Node<T> next;
+}
+
+void ofATypeParameter() {
+	Node<i64>? n = null;
+}
+
+public struct Left { // 15: error E0134: 'Left' contains itself by value
+	private Right b;
+}

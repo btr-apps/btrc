@@ -1,0 +1,106 @@
+//! What a function is given in two threads. In each of these one thread changes what another uses at the same time.
+
+import Library.Core.Concurrency.Slot;
+
+class Item {
+	public i64 n = 0;
+	public void add() {
+		self.n += 1;
+	}
+}
+
+class Sealed {
+	private i64 n;
+	public Sealed(i64 n) {
+		self.n = n;
+	}
+	@send public i64 value() {
+		return self.n;
+	}
+}
+
+void give(Slot<Item> slot, @exclusive Item item, bool yes) {
+	if (yes) {
+		slot.put(item);
+	}
+	item.add(); // 2: error E0148: 'item' was handed over to 'put' above, so it can't be used here
+}
+
+void oneArmOfAnIfAndAUseAfterIt() {
+	give(Slot<Item>(), Item(), true);
+	Console.print("end");
+}
+
+void give2(Slot<Item> slot, @exclusive Item item) {
+	for (i64 k = 0; k < 2; k += 1) {
+		slot.put(item); // 12: error E0148: 'item' was handed over to 'put' above, so it can't be used here
+	}
+}
+
+void eachRoundOfALoop() {
+	give2(Slot<Item>(), Item());
+	Console.print("end");
+}
+
+void give3(Slot<Item> slot, @exclusive Item item, bool yes) {
+	while (yes) {
+		slot.put(item);
+		break;
+	}
+	item.add(); // 2: error E0148: 'item' was handed over to 'put' above, so it can't be used here
+}
+
+void aLoopAndAUseAfterIt() {
+	give3(Slot<Item>(), Item(), true);
+	Console.print("end");
+}
+
+void give4(Slot<Item> slot, @exclusive Item item, bool yes) {
+	try {
+		if (yes) {
+			slot.put(item);
+		}
+		throw StateError("late");
+	} catch (IError error) {
+		item.add(); // 3: error E0148: 'item' was handed over to 'put' above, so it can't be used here
+	}
+}
+
+void aTryAndAUseInItsCatch() {
+	give4(Slot<Item>(), Item(), true);
+	Console.print("end");
+}
+
+void give5(Slot<Item> slot, @exclusive Item item, i64 way) {
+	switch (way) {
+		case 1:
+			slot.put(item);
+		default:
+			{}
+	}
+	item.add(); // 2: error E0148: 'item' was handed over to 'put' above, so it can't be used here
+}
+
+void aCaseOfASwitchAndAUseAfterIt() {
+	give5(Slot<Item>(), Item(), 1);
+	Console.print("end");
+}
+
+enum Order { Stop, Play(Item item) }
+
+void give6(Slot<Item> slot, @exclusive Order order, bool yes) {
+	switch (order) {
+		case Order.Play(item):
+			if (yes) {
+				slot.put(item);
+			}
+			item.add(); // 4: error E0148: 'item' was handed over to 'put' above, so it can't be used here
+		default:
+			{}
+	}
+}
+
+void whatACaseHasAndAUseAfterAnIf() {
+	give6(Slot<Item>(), Order.Play(Item()), true);
+	Console.print("end");
+}

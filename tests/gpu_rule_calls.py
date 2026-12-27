@@ -308,6 +308,68 @@ void promisedFeatures(GPUDevice dev, Kernels k) {
 	Console.print("every promise was compared");
 }
 
+void needs(string what, bool can) {
+	if (!can) {
+		Console.print(f"every device was promised to have this, and this one hasn't: {what}");
+	}
+}
+
+/// The software device refuses what some GPU can't do. So this device has to do at least what that one says.
+void promisedEverywhere(GPUDevice dev) {
+	GPUDevice other = GPUDevice.createSoftware(); try {
+		for format in everyFormat() {
+			GPUFormatSupport can = dev.formatSupport(format);
+			GPUFormatSupport want = other.formatSupport(format);
+			string name = webgpuFormatName(format);
+			needs(f"{name} with the usages {want.usages & ~can.usages}", (want.usages & ~can.usages) == 0);
+			needs(f"{name} with the sample counts {want.sampleCounts & ~can.sampleCounts}", (want.sampleCounts & ~can.sampleCounts) == 0);
+			needs(f"filters for {name}", can.canFilter || !want.canFilter);
+			needs(f"blending with {name}", can.canBlend || !want.canBlend);
+			needs(f"resolving {name}", can.canResolve || !want.canResolve);
+		}
+		GPUFeatures has = dev.features;
+		GPUFeatures wanted = other.features;
+		needs("graphics", has.graphics || !wanted.graphics);
+		needs("magFilter", has.magFilter || !wanted.magFilter);
+		needs("comparisonSamplers", has.comparisonSamplers || !wanted.comparisonSamplers);
+		needs("borderColors", has.borderColors || !wanted.borderColors);
+		needs("stencilReferencePerFace", has.stencilReferencePerFace || !wanted.stencilReferencePerFace);
+		needs("multisampledArrays", has.multisampledArrays || !wanted.multisampledArrays);
+		needs("sampledMultisampledArrays", has.sampledMultisampledArrays || !wanted.sampledMultisampledArrays);
+		needs("specializationConstants", has.specializationConstants || !wanted.specializationConstants);
+		needs("depthBiasClamp", has.depthBiasClamp || !wanted.depthBiasClamp);
+		needs("independentBlend", has.independentBlend || !wanted.independentBlend);
+		needs("vertexStorageWrites", has.vertexStorageWrites || !wanted.vertexStorageWrites);
+		needs("pixelStorageWrites", has.pixelStorageWrites || !wanted.pixelStorageWrites);
+		needs("preservesNaN", has.preservesNaN || !wanted.preservesNaN);
+		needs("maxStepRate", has.maxStepRate >= wanted.maxStepRate);
+		GPULimits allows = dev.limits;
+		GPULimits asked = other.limits;
+		needs(f"maxBufferBytes {asked.maxBufferBytes}, not {allows.maxBufferBytes}", allows.maxBufferBytes >= asked.maxBufferBytes);
+		needs(f"maxTextureDimension2D {asked.maxTextureDimension2D}, not {allows.maxTextureDimension2D}", allows.maxTextureDimension2D >= asked.maxTextureDimension2D);
+		needs(f"maxTextureArrayLayers {asked.maxTextureArrayLayers}, not {allows.maxTextureArrayLayers}", allows.maxTextureArrayLayers >= asked.maxTextureArrayLayers);
+		needs(f"maxBindGroups {asked.maxBindGroups}, not {allows.maxBindGroups}", allows.maxBindGroups >= asked.maxBindGroups);
+		needs(f"maxVertexBuffers {asked.maxVertexBuffers}, not {allows.maxVertexBuffers}", allows.maxVertexBuffers >= asked.maxVertexBuffers);
+		needs(f"maxComputeWorkgroupSizeX {asked.maxComputeWorkgroupSizeX}, not {allows.maxComputeWorkgroupSizeX}", allows.maxComputeWorkgroupSizeX >= asked.maxComputeWorkgroupSizeX);
+		needs(f"maxComputeWorkgroupSizeY {asked.maxComputeWorkgroupSizeY}, not {allows.maxComputeWorkgroupSizeY}", allows.maxComputeWorkgroupSizeY >= asked.maxComputeWorkgroupSizeY);
+		needs(f"maxComputeWorkgroupSizeZ {asked.maxComputeWorkgroupSizeZ}, not {allows.maxComputeWorkgroupSizeZ}", allows.maxComputeWorkgroupSizeZ >= asked.maxComputeWorkgroupSizeZ);
+		needs(f"maxComputeInvocationsPerWorkgroup {asked.maxComputeInvocationsPerWorkgroup}, not {allows.maxComputeInvocationsPerWorkgroup}", allows.maxComputeInvocationsPerWorkgroup >= asked.maxComputeInvocationsPerWorkgroup);
+		needs(f"maxComputeWorkgroupsPerDimension {asked.maxComputeWorkgroupsPerDimension}, not {allows.maxComputeWorkgroupsPerDimension}", allows.maxComputeWorkgroupsPerDimension >= asked.maxComputeWorkgroupsPerDimension);
+		needs(f"maxColorAttachments {asked.maxColorAttachments}, not {allows.maxColorAttachments}", allows.maxColorAttachments >= asked.maxColorAttachments);
+		needs(f"maxTextureDimension3D {asked.maxTextureDimension3D}, not {allows.maxTextureDimension3D}", allows.maxTextureDimension3D >= asked.maxTextureDimension3D);
+		needs(f"maxStorageBuffersPerStage {asked.maxStorageBuffersPerStage}, not {allows.maxStorageBuffersPerStage}", allows.maxStorageBuffersPerStage >= asked.maxStorageBuffersPerStage);
+		needs(f"maxStorageTexturesPerStage {asked.maxStorageTexturesPerStage}, not {allows.maxStorageTexturesPerStage}", allows.maxStorageTexturesPerStage >= asked.maxStorageTexturesPerStage);
+		needs(f"maxUniformBufferBindingBytes {asked.maxUniformBufferBindingBytes}, not {allows.maxUniformBufferBindingBytes}", allows.maxUniformBufferBindingBytes >= asked.maxUniformBufferBindingBytes);
+		needs(f"maxColorAttachmentBytesPerSample {asked.maxColorAttachmentBytesPerSample}, not {allows.maxColorAttachmentBytesPerSample}", allows.maxColorAttachmentBytesPerSample >= asked.maxColorAttachmentBytesPerSample);
+		needs(f"maxStorageBufferBindingBytes {asked.maxStorageBufferBindingBytes}, not {allows.maxStorageBufferBindingBytes}", allows.maxStorageBufferBindingBytes >= asked.maxStorageBufferBindingBytes);
+		needs(f"maxComputeWorkgroupStorageBytes {asked.maxComputeWorkgroupStorageBytes}, not {allows.maxComputeWorkgroupStorageBytes}", allows.maxComputeWorkgroupStorageBytes >= asked.maxComputeWorkgroupStorageBytes);
+		needs(f"minUniformBufferOffsetAlignment {asked.minUniformBufferOffsetAlignment}, not {allows.minUniformBufferOffsetAlignment}", allows.minUniformBufferOffsetAlignment <= asked.minUniformBufferOffsetAlignment);
+		needs(f"minStorageBufferOffsetAlignment {asked.minStorageBufferOffsetAlignment}, not {allows.minStorageBufferOffsetAlignment}", allows.minStorageBufferOffsetAlignment <= asked.minStorageBufferOffsetAlignment);
+		needs(f"textureRowPitchAlignment {asked.textureRowPitchAlignment}, not {allows.textureRowPitchAlignment}", allows.textureRowPitchAlignment <= asked.textureRowPitchAlignment);
+	} finally { other.close(); }
+	Console.print("what every device can do was compared");
+}
+
 void promisedCommands(Canvas c, GPURenderPipeline pipe, GPUFeatures can) {
 	promised("two stencil references", can.stencilReferencePerFace, () => drawWith(c, pipe, (GPUCommandEncoder enc) => enc.setStencilReference(1, 2)));
 	promised("one stencil reference", true, () => drawWith(c, pipe, (GPUCommandEncoder enc) => enc.setStencilReference(1)));
@@ -417,6 +479,7 @@ void runCalls(GPUDevice dev, GPUDevice other, Kernels k, ShaderModule? uniformPl
 	wrongSizes(dev, other);
 	wrongShapes(dev, k);
 	promisedFeatures(dev, k);
+	promisedEverywhere(dev);
 	wrongFrames(dev, other);
 }
 """
@@ -476,6 +539,7 @@ CALLS_EXPECTED = [
     "samples for a plain texture: InvalidArgumentError",
     "storage of another format: InvalidArgumentError",
     "every promise was compared",
+    "what every device can do was compared",
     "frames after 5 failed ones: 6",
     "frame after work that isn't done: InvalidArgumentError",
     "frame of another device: StateError",

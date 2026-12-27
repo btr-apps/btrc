@@ -1,4 +1,4 @@
-//! Moved from test_ui_contract.Contract.
+//! What a view can read and show, and what a backend and an application of a system get and say.
 
 import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
@@ -79,6 +79,7 @@ void show(string name, ViewLook look, ItemLayout layout, f64? margin, @ui Functi
 	} finally { session.close(); }
 }
 
+/// The system says how far, or the app. What a cell leaves itself counts too, and a grid goes up to the sides.
 @test void theRowsOfAListKeepOffItsSides() {
 	Test.prints([
 		"a text on a phone: 0 to 200, 16 to 184; then 0 to 200, 30 to 170",

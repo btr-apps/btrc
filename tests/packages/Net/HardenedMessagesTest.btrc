@@ -1,0 +1,74 @@
+//! What a stranger can write into an address, into a call and into the parts of a body, and what the library refuses of it. Nothing here needs a
+//! socket.
+
+import Library.Net.{HTTP, HTTPClient, HTTPFraming, RPCReader, Transport, URL};
+import Library.Testing.Expect;
+import NetTests.MessagesInMemory;
+
+@test void anAddressHasOneHost() {
+	for bad in ["https://good.com\\@evil.com/secret", "https://a@b@evil.com/", "https://bad<host>/", "https://bad%ZZhost/"] {
+		Expect.isNull(URL.tryParse(bad), bad);
+		try {
+			URL.parse(bad);
+			Expect.fail(bad);
+		} catch (FormatError refused) {}
+	}
+	for good in ["https://sub.example-1.com:8443/ok", "http://[::1]:8080/ok"] {
+		Expect.isTrue(URL.tryParse(good) != null, good);
+	}
+}
+
+@test void nobodyIsAskedOnPortZero() {
+	ConnectedMemory ends = ConnectedMemory();
+	try {
+		HTTPClient.sendOverTransport(ends.near, HTTPMethod.Get, "http://example.com:0/");
+	} catch (FormatError refused) {
+		return;
+	}
+	Expect.fail("the client asked");
+}
+
+/// Whether a reader of calls refuses these bytes.
+bool refuses(string text) {
+	RPCDecoder decoder = RPCDecoder();
+	const MemoryRange<u8> bytes = text.toBytes();
+	decoder.room().copyFrom(bytes);
+	decoder.add(bytes.length);
+	try {
+		decoder.next();
+		return false;
+	} catch (FormatError refused) {
+		return true;
+	}
+}
+
+@test void aCallHasAShortHeadAndAnEmptyLineBehindIt() {
+	Expect.isFalse(refuses("Content-Length: 2\r\n\r\n{}"));
+	Expect.isTrue(refuses(" ".repeat(20000) + "Content-Length: 2\r\n\r\n{}"), "20000 spaces");
+	Expect.isTrue(refuses("Content-Length: 2\r\n   \r\n{}"), "a line of spaces");
+	try {
+		RPCReader.framed("{\"a\":1}\n{\"b\":2}", false);
+	} catch (InvalidArgumentError refused) {
+		return;
+	}
+	Expect.fail("a call that ends with its line had two lines");
+}
+
+/// The extensions of one part are shorter than the limit, and those of four aren't.
+@test void theExtensionsOfAllPartsCountTogether() {
+	string part = "1;" + "a".repeat(80) + "\r\nx\r\n";
+	HTTPClientConfig config = HTTPClientConfig();
+	config.maxTrailerBytes = 200;
+	for each in [(i64(1), false), (4, true)] {
+		var (parts, isRefused) = each;
+		ConnectedMemory ends = ConnectedMemory();
+		ends.near.injectIncoming(("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" + part.repeat(parts) + "0\r\n\r\n").toBytes());
+		bool refused = false;
+		try {
+			HTTPClient.sendOverTransport(ends.near, HTTPMethod.Get, "http://example.com/", config = config);
+		} catch (FormatError e) {
+			refused = true;
+		}
+		Expect.equal(refused, isRefused, f"{parts} parts");
+	}
+}

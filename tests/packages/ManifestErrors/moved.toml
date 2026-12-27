@@ -1,0 +1,7 @@
+# The tests in Python that btrc tests have taken the place of, each with a digest of what it was then, and the literal ones that
+# stay, with the reason. move.py writes this file.
+
+[moved]
+"test_interop_manifest.Tables.test_a_value_that_does_not_fit_is_an_error_with_its_line" = { digest = "sa5ea0152bc59715", tests = ["ManifestErrors main"] }
+
+[left]

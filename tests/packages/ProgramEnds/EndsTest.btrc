@@ -74,6 +74,7 @@ class Names {
 	}
 }
 
+/// A method without `@send` can change the list too, because it has the lock while it does.
 /// A method without `@send` can change the list too, because it has the lock while it does. The program can end before the task, which a
 /// debug build says, so the test looks only at what it prints.
 @test void aGuardProtectsWhatAThreadKeeps() {
@@ -231,6 +232,7 @@ class Peer {
 	}
 }
 
+/// Each method of a peer says that any thread can call it, but its page is still the code's that made the peer.
 /// The queue gets what no thread changes, though the end of the peer runs code that changes the page.
 @test void theLastThreadThatHasAnObjectRunsItsDestructor() {
 	Test.needs(TestNeed.ChildProcesses);
