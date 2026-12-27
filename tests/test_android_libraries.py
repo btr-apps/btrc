@@ -28,9 +28,11 @@ class Shown {
 	void begin() {
 		self.life = ShapesActivity((activity, _state) => {
 			if (activity != null && self.life != null) {
-				Console.print(f"> {shape_area(3)} {shape_area(4)}");
-				ConsoleOutput.flush();
-				Activity_finishAndRemoveTask(activity);
+				try {
+					Console.print(f"> {shape_area(3)} {shape_area(4)}");
+					ConsoleOutput.flush();
+					Activity_finishAndRemoveTask(activity);
+				} catch (IError ignored) {}
 			}
 		});
 	}
