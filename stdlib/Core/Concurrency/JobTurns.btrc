@@ -137,6 +137,13 @@ class JobTurns {
 		return waiting >= 0;
 	}
 
+	/// Begins a turn of `nanos` where no picture of the program is due, and returns its deadline. The next job begins in it, however long the
+	/// last ones were.
+	@noThrow @realtime @send i64 beginAlone(i64 nanos) {
+		self.longest = 0;
+		return Math.satAdd(Clock.monotonicNanos(), nanos);
+	}
+
 	@noThrow @realtime @send private void learn(i64 length) {
 		self.longest = Math.max(self.longest, length);
 	}

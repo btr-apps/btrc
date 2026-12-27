@@ -175,8 +175,8 @@ public class MainThread {
 		return !MainThread.isTaking && (MainThread.isBusy || MainThread.isWanted);
 	}
 
-	/// Tells `watcher` of each job that is given, on a system without threads. There the system's loop does the jobs with `runNextJob`
-	/// when it has time, as nobody else does. Elsewhere this does nothing.
+	/// Tells `watcher` of each job that is given, on a system without threads. From then on the system's loop does the jobs there with
+	/// `runNextJob` when it has time, and nobody else does. Elsewhere this does nothing.
 	public static void tellOfJobs(@exclusive IJobWatcher watcher) {
 		Pool.ofProgram().tellOfJobs(watcher);
 	}
