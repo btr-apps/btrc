@@ -1,0 +1,134 @@
+//! CommandPreviews: live previews for drags and text edits that commit as one undo step.
+
+import Library.Commands.{Command, CommandArguments, CommandHistory, CommandJournal, Commands, RegisteredCommand};
+import Library.Core.Data.JSON;
+import Library.Core.Reactive.State;
+
+/// Tracks every open preview on a `Commands` registry, in the order in which it began.
+class CommandPreviews {
+	private Vector<OpenPreview> items = [];
+	private const State<i64> changes = State(0);
+
+	CommandPreviews() {}
+
+	/// Runs `change` as a part of the preview called `name`.
+	void run(Commands commands, string name, @ui Function<void()> change) {
+		if (commands.running || commands.undoing) {
+			throw StateError("a preview can't run while a command runs");
+		}
+		i64 place = self.placeOf(name);
+		if (place < 0) {
+			Command? command = commands.find(name);
+			if (command != null && command.destructive) {
+				throw StateError(f"'{name}' can't be undone, so it has no preview");
+			}
+			place = self.items.length;
+			self.items.push(OpenPreview(UndoEntry(name, command != null ? command.label : name), commands.newNumber(), commands.valueOf(name)));
+			self.tell();
+		}
+		OpenPreview now = self.items[place];
+		commands.enter(now.entry, now.number, false);
+		try {
+			change();
+		} catch (IError error) {
+			self.items.removeAt(place);
+			self.tell();
+			throw commands.cancel(now.entry, error);
+		}
+		commands.end();
+	}
+
+	/// Ends the preview called `name` and keeps what it changed as one step, or drops it if the value is unchanged.
+	void keep(Commands commands, string name, Map<string, JSONValue>? arguments = null) {
+		i64 place = self.placeOf(name);
+		if (place < 0) {
+			return;
+		}
+		if (commands.running || commands.undoing) {
+			throw StateError("a preview can't end while its function runs");
+		}
+		Command? command = commands.find(name);
+		CommandArguments values = command != null ? CommandArguments.check(command, arguments) : CommandArguments(arguments);
+		self.finish(commands, place, JSON.stringify(JSONValue.Object(values.values), sortKeys = true));
+	}
+
+	/// Ends the preview called `name` and takes back what it changed.
+	void drop(Commands commands, string name) {
+		i64 place = self.placeOf(name);
+		if (place < 0) {
+			return;
+		}
+		if (commands.running || commands.undoing) {
+			throw StateError("a preview can't end while its function runs");
+		}
+		self.takeBack(commands, place);
+	}
+
+	/// Whether the preview called `name` is open. A binding that reads this follows it.
+	bool isOpen(string name) {
+		i64 _followed = self.changes.value;
+		return self.placeOf(name) >= 0;
+	}
+
+	/// Keeps all open previews, each with the value that its command has now, and tells the window that the drags have ended.
+	void endAll(Commands commands) {
+		if (self.items.isEmpty) {
+			return;
+		}
+		while (!self.items.isEmpty) {
+			RegisteredCommand? each = commands.registered.peek()[self.items[0].entry.command];
+			@ui Function<JSONValue()>? value = each.value;
+			Map<string, JSONValue> arguments = {};
+			if (value != null) {
+				arguments["value"] = value();
+			}
+			self.finish(commands, 0, JSON.stringify(JSONValue.Object(arguments), sortKeys = true));
+		}
+		@ui Function<void()>? kept = commands.previewsKept;
+		if (kept != null) {
+			kept();
+		}
+	}
+
+	private void finish(Commands commands, i64 place, string given) {
+		OpenPreview ended = self.items[place];
+		UndoEntry entry = ended.entry;
+		if (!ended.before.isEmpty && ended.before == commands.valueOf(entry.command)) {
+			self.takeBack(commands, place);
+			return;
+		}
+		commands.history.reserve();
+		self.items.removeAt(place);
+		self.tell();
+		commands.journal.add(JournalKind.Run, entry.command, given);
+		commands.tellOfChange();
+		if (!entry.steps.isEmpty) {
+			commands.history.add(entry);
+		}
+	}
+
+	private void takeBack(Commands commands, i64 place) {
+		UndoEntry entry = self.items[place].entry;
+		self.items.removeAt(place);
+		self.tell();
+		commands.undoing = true;
+		IError? failed = entry.takeBack(0);
+		commands.undoing = false;
+		if (failed != null) {
+			throw failed;
+		}
+	}
+
+	private void tell() {
+		self.changes.value = self.changes.peek() + 1;
+	}
+
+	private i64 placeOf(string name) {
+		for (i64 i = 0; i < self.items.length; i += 1) {
+			if (self.items[i].entry.command == name) {
+				return i;
+			}
+		}
+		return -1;
+	}
+}
