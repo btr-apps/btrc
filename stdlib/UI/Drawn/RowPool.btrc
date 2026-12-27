@@ -1,0 +1,64 @@
+//! RowPool: which rows of a table are free.
+
+import Library.Core.MemoryRange;
+
+/// How many lengths a run can have: 1, 2, 4 and so on.
+const i64 RUN_LENGTHS = 32;
+
+/// The rows of a table of fixed size, given out in runs that lie side by side. The length of a run is a power of two, so one that comes back
+/// fits the next one that asks for as many. After it's made, nothing here needs memory.
+class RowPool {
+	const i64 length;
+	/// The rows from here on were never given out.
+	private i64 fresh;
+	/// The first free run of each length, and behind each free run the next one. -1 is the end.
+	private MemoryRange<i64> firstFree;
+	private MemoryRange<i64> nextFree;
+
+	/// `reserved` rows at the start are never given out.
+	RowPool(i64 length, i64 reserved = 0) {
+		self.length = length;
+		self.fresh = reserved;
+		MemoryRange<i64> firstFree = MemoryRange.allocate<i64>(RUN_LENGTHS);
+		firstFree.fill(-1);
+		self.firstFree = firstFree;
+		self.nextFree = MemoryRange.allocate<i64>(length);
+	}
+
+	/// The place of `room` in the list of lengths, where `room` is a power of two.
+	private static i64 placeOf(i64 room) {
+		i64 place = 0;
+		while ((i64(1) << place) < room) {
+			place += 1;
+		}
+		return place;
+	}
+
+	/// How long a run is that has room for `count` rows.
+	static i64 roomFor(i64 count) {
+		return i64(1) << RowPool.placeOf(Math.max(1, count));
+	}
+
+	/// The first row of a run of `room` rows, which `roomFor` has given, or -1 when there is none left.
+	i64 take(i64 room) {
+		i64 place = RowPool.placeOf(room);
+		i64 row = self.firstFree[place];
+		if (row >= 0) {
+			self.firstFree[place] = self.nextFree[row];
+			return row;
+		}
+		if (self.fresh + room > self.length) {
+			return -1;
+		}
+		row = self.fresh;
+		self.fresh += room;
+		return row;
+	}
+
+	/// Takes back a run that `take` has given.
+	void give(i64 row, i64 room) {
+		i64 place = RowPool.placeOf(room);
+		self.nextFree[row] = self.firstFree[place];
+		self.firstFree[place] = row;
+	}
+}

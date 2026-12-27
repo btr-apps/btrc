@@ -1,0 +1,237 @@
+//! Linux system services: Freedesktop D-Bus portals (`OpenURI`, `Inhibit`), `FileManager1`, `ScreenSaver`, and the FreeDesktop Trash Spec 1.0.
+
+import Library.Core.Time.{Clock, DateTime};
+import Library.System.{Directory, Env, File, Path};
+import Library.System.DBus.{DBusConnection, DBusInterface, DBusValue};
+import Library.System.Services.System;
+
+const string PORTAL_BUS = "org.freedesktop.portal.Desktop";
+const string PORTAL_PATH = "/org/freedesktop/portal/desktop";
+const string PORTAL_OPEN_URI = "org.freedesktop.portal.OpenURI";
+const string PORTAL_INHIBIT = "org.freedesktop.portal.Inhibit";
+const string PORTAL_REQUEST = "org.freedesktop.portal.Request";
+const string FILE_MANAGER_BUS = "org.freedesktop.FileManager1";
+const string FILE_MANAGER_PATH = "/org/freedesktop/FileManager1";
+const string SCREENSAVER_BUS = "org.freedesktop.ScreenSaver";
+const string SCREENSAVER_PATH = "/org/freedesktop/ScreenSaver";
+const string DBUS_DAEMON = "org.freedesktop.DBus";
+const string DBUS_PATH = "/org/freedesktop/DBus";
+
+/// Portal Inhibit flag `8` = Idle (prevents the session from going idle / turning off the display).
+const u32 PORTAL_INHIBIT_IDLE = 8;
+
+/// Active Linux D-Bus idle inhibition session.
+///
+/// Both `org.freedesktop.portal.Inhibit` and `org.freedesktop.ScreenSaver` automatically lift the inhibition when this dedicated D-Bus
+/// connection closes, and `release()` also explicitly closes the request handle or calls `UnInhibit`.
+class AwakeToken {
+	private DBusConnection? bus;
+	private const string portalRequest;
+	private const u32 cookie;
+
+	AwakeToken(DBusConnection bus, string portalRequest, u32 cookie) {
+		self.bus = bus;
+		self.portalRequest = portalRequest;
+		self.cookie = cookie;
+	}
+
+	~AwakeToken() {
+		self.close();
+	}
+
+	@closes @noThrow @send void close() {
+		DBusConnection? held = self.bus;
+		self.bus = null;
+		if (held == null) {
+			return;
+		}
+		try {
+			if (!self.portalRequest.isEmpty) {
+				held.call(PORTAL_BUS, self.portalRequest, PORTAL_REQUEST, "Close");
+			} else if (self.cookie != 0) {
+				held.call(SCREENSAVER_BUS, SCREENSAVER_PATH, SCREENSAVER_BUS, "UnInhibit", [DBusValue.u32(self.cookie)]);
+			}
+		} catch (IError ignored) {}
+	}
+}
+
+@send DBusConnection sessionBus(string operation, string path) {
+	try {
+		return DBusConnection.session();
+	} catch (IError e) {
+		throw PlatformError(operation, path = path, kind = ErrorKind.Unsupported, detail = f"no desktop session D-Bus is available: {e.message()}");
+	}
+}
+
+@send bool hasBusService(DBusConnection bus, string name) {
+	try {
+		DBusValue owned = bus.call(DBUS_DAEMON, DBUS_PATH, DBUS_DAEMON, "NameHasOwner", [DBusValue.text(name)], answers = "b");
+		if (owned[0].asFlag() == true) {
+			return true;
+		}
+		DBusValue activatable = bus.call(DBUS_DAEMON, DBUS_PATH, DBUS_DAEMON, "ListActivatableNames", answers = "as")[0];
+		for (i64 i = 0; i < activatable.length; i += 1) {
+			if (activatable[i].asText() == name) {
+				return true;
+			}
+		}
+	} catch (IError ignored) {}
+	return false;
+}
+
+@blocking(io) @send void platformOpenURL(string address, bool isBackground) {
+	if (isBackground) {
+		return;
+	}
+	DBusConnection bus = sessionBus("System.open", address);
+	try {
+		if (!hasBusService(bus, PORTAL_BUS)) {
+			throw PlatformError("System.open", path = address, kind = ErrorKind.Unsupported, detail = "the desktop has no org.freedesktop.portal.OpenURI service");
+		}
+		bus.call(PORTAL_BUS, PORTAL_PATH, PORTAL_OPEN_URI, "OpenURI", [
+			DBusValue.text(""),
+			DBusValue.text(address),
+			DBusValue.map(Map<string, DBusValue>()),
+		], answers = "o");
+	} catch (DBusError e) {
+		throw PlatformError("System.open", path = address, kind = ErrorKind.Other, detail = e.message());
+	}
+}
+
+@blocking(io) @send void platformOpenPath(string path, bool isBackground) {
+	platformOpenURL(pathToFileURI(path), isBackground);
+}
+
+@blocking(io) @send void platformShowPath(string path, bool isBackground) {
+	if (isBackground) {
+		return;
+	}
+	DBusConnection bus = sessionBus("System.show", path);
+	try {
+		if (!hasBusService(bus, FILE_MANAGER_BUS)) {
+			throw PlatformError("System.show", path = path, kind = ErrorKind.Unsupported, detail = "the desktop has no org.freedesktop.FileManager1 service");
+		}
+		bus.call(FILE_MANAGER_BUS, FILE_MANAGER_PATH, FILE_MANAGER_BUS, "ShowItems", [
+			DBusValue.texts([pathToFileURI(path)]),
+			DBusValue.text(""),
+		]);
+	} catch (DBusError e) {
+		throw PlatformError("System.show", path = path, kind = ErrorKind.Other, detail = e.message());
+	}
+}
+
+/// Resolves the user's XDG Trash directory (`$XDG_DATA_HOME/Trash` or `$HOME/.local/share/Trash`).
+@send string linuxTrashRoot() {
+	string? xdgData = Env.get("XDG_DATA_HOME");
+	if (xdgData != null && !xdgData.isEmpty) {
+		return Path.join(xdgData, "Trash");
+	}
+	string? home = Env.get("HOME");
+	if (home == null || home.isEmpty) {
+		throw PlatformError("System.trash", kind = ErrorKind.Unsupported, detail = "neither XDG_DATA_HOME nor HOME is set");
+	}
+	return Path.join(Path.join(Path.join(home, ".local"), "share"), "Trash");
+}
+
+/// Formats `dt` as `YYYY-MM-DDTHH:MM:SS` per the FreeDesktop.org Trash Specification.
+@send string trashTimestamp(DateTime dt) {
+	string iso = dt.formatISO8601();
+	return iso.length >= 19 ? iso.slice(0, 19) : iso;
+}
+
+/// Moves `paths` into the XDG Trash directory with atomic `.trashinfo` metadata (FreeDesktop Trash Specification 1.0).
+@blocking(io) @send void platformTrashPaths(Vector<string> paths) {
+	string trashRoot = linuxTrashRoot();
+	string filesDir = Path.join(trashRoot, "files");
+	string infoDir = Path.join(trashRoot, "info");
+	Directory.createAll(filesDir, 0o700);
+	Directory.createAll(infoDir, 0o700);
+	string deletedAt = trashTimestamp(DateTime.fromUnixSeconds(Clock.unixSeconds()));
+	for path in paths {
+		string base = Path.fileName(path);
+		if (base.isEmpty || base == "." || base == "..") {
+			throw InvalidArgumentError(f"System.trash: can't trash '{path}'");
+		}
+		string metadata = f"[Trash Info]\nPath={percentEncodePath(path)}\nDeletionDate={deletedAt}\n";
+		string chosenName = base;
+		string infoPath = "";
+		string destPath = "";
+		bool reserved = false;
+		for (i64 attempt = 0; attempt < 10000; attempt += 1) {
+			chosenName = attempt == 0 ? base : f"{base}.{attempt}";
+			infoPath = Path.join(infoDir, f"{chosenName}.trashinfo");
+			destPath = Path.join(filesDir, chosenName);
+			if (File.exists(destPath)) {
+				continue;
+			}
+			try {
+				File handle = File.createNew(infoPath, 0o600);
+				try {
+					handle.writeAll(metadata.toBytes());
+				} finally {
+					handle.close();
+				}
+				reserved = true;
+				break;
+			} catch (PlatformError e) {
+				if (e.kind == ErrorKind.AlreadyExists) {
+					continue;
+				}
+				throw e;
+			}
+		}
+		if (!reserved) {
+			throw PlatformError("System.trash", path = path, kind = ErrorKind.AlreadyExists, detail = "couldn't allocate a unique Trash entry");
+		}
+		try {
+			File.rename(path, destPath);
+		} catch (IError e) {
+			try {
+				File.remove(infoPath);
+			} catch (IError ignored) {}
+			throw e;
+		}
+	}
+}
+
+@noThrow @send AwakeToken? acquireAwakeToken(string reason) {
+	DBusConnection? bus = null;
+	try {
+		bus = DBusConnection.session();
+	} catch (IError ignored) {
+		return null;
+	}
+	if (bus == null) {
+		return null;
+	}
+	// Prefer xdg-desktop-portal Inhibit (works inside and outside Flatpak across GNOME, KDE and wlroots).
+	if (hasBusService(bus, PORTAL_BUS)) {
+		try {
+			Map<string, DBusValue> options = Map<string, DBusValue>();
+			options["reason"] = DBusValue.text(reason);
+			DBusValue answer = bus.call(PORTAL_BUS, PORTAL_PATH, PORTAL_INHIBIT, "Inhibit", [
+				DBusValue.text(""),
+				DBusValue.u32(PORTAL_INHIBIT_IDLE),
+				DBusValue.map(options),
+			], answers = "o");
+			string? handle = answer[0].asText();
+			if (handle != null && !handle.isEmpty) {
+				return AwakeToken(bus, handle, 0);
+			}
+		} catch (IError ignored) {}
+	}
+	// Fallback to org.freedesktop.ScreenSaver on desktops without xdg-desktop-portal.
+	if (hasBusService(bus, SCREENSAVER_BUS)) {
+		try {
+			DBusValue answer = bus.call(SCREENSAVER_BUS, SCREENSAVER_PATH, SCREENSAVER_BUS, "Inhibit", [
+				DBusValue.text("btrc"),
+				DBusValue.text(reason),
+			], answers = "u");
+			i64? cookie = answer[0].asInteger();
+			if (cookie != null && cookie > 0) {
+				return AwakeToken(bus, "", u32(cookie));
+			}
+		} catch (IError ignored) {}
+	}
+	return null;
+}

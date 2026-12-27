@@ -18,8 +18,7 @@ import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
 import Library.UI.Qt.{Classes, Raw};
 import Library.UI.Question;
 import Library.UI.Services.Menu;
-import Library.UI.Theme;
-import Library.UI.ThemeCatalog;
+import Library.UI.{Person, Theme, ThemeCatalog};
 import Library.UI.Tree.{Session, ViewTree};
 import Library.UI.View.View;
 
@@ -375,8 +374,7 @@ public class QtBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 	public ViewLook viewLook { get => breezeViewLook(self.barRoom); }
 
 	/// Plasma's switch for animations is the time that they take, which is 0 without them.
-	public bool reducesMotion { get => animationsAreOff(self.qt, self.window.whole, self.support); }
-	public bool hasHighContrast { get => desktopTheme(self.qt, self.support) == ThemeMode.HighContrast; }
+	public Person person { get => Person(moreContrast = desktopTheme(self.qt, self.support) == ThemeMode.HighContrast, lessMotion = animationsAreOff(self.qt, self.window.whole, self.support), textSize = self.labelTexts.textScale); }
 
 	public Color colorOf(Ink ink) {
 		return self.colors.of(ink);

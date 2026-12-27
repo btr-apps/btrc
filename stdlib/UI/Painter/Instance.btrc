@@ -1,0 +1,98 @@
+//! Instance: what the painter draws, as the rows of three tables that the GPU reads.
+//!
+//! An `Instance` is one piece of a picture: a box, a shadow, a glyph. It names a `DrawnPart`, which says where the part of the
+//! control is and names its look, one row in a table of looks. All pieces of a part share that row, so a press, a color that fades
+//! or a thumb that moves writes no instance, however many shadows and letters the part has. A `DrawnPart` names a `DrawnGroup`,
+//! which says how far everything in it has scrolled and what cuts it off.
+//!
+//! So this is what each change writes:
+//!
+//! | What happens | What is written |
+//! | --- | --- |
+//! | A press, a hover, a focus | the look's row, in each frame of the move, and the part's row when it starts and ends |
+//! | A thumb on its way | the part's row, in each frame |
+//! | Scrolling, a sheet that comes, a list that fades | the group's row |
+//! | Another label, another size | the instances of that part |
+//! | A row that comes into view | the instances of its cell, and its parts |
+//!
+//! All places and lengths are in points.
+
+/// What an instance draws.
+///
+/// The box of its part: the ground, what's over it, and the edge.
+public const u32 DRAWS_BOX = 0;
+/// One shadow outside of the box: the one with the number `first` in the look's list. A look with fewer has none there, and nothing is drawn.
+public const u32 DRAWS_SHADOW = 1;
+/// One shadow inside of the box, in the same way.
+public const u32 DRAWS_INNER_SHADOW = 2;
+/// A letter from the glyph texture in the look's text paint, or a symbol in its icon paint if `second` has `GLYPH_IS_ICON`.
+public const u32 DRAWS_GLYPH = 3;
+/// A picture from the texture with colors, cut off by the outline of its part. One that is larger than a layer is several instances beside
+/// each other.
+public const u32 DRAWS_PICTURE = 4;
+/// One of the look's other lines along the outline: the one with the number `first`, a `LINE_` number.
+public const u32 DRAWS_EDGE = 5;
+/// Added to the layer of a glyph that has the color of the icons.
+public const u32 GLYPH_IS_ICON = 65536;
+
+/// One piece of a picture, in 32 bytes. It's written when a layout or a text changes, and stays as it is while its part moves.
+public struct Instance {
+	/// Left, top, width and height in the part, from its upper left corner. A box and its shadows are as large as their part, so
+	/// they leave it at zero. The size of what isn't a box follows `contentScale` of the look.
+	public f32x4 place = f32x4(0.0);
+	/// Its part's row in the table of parts.
+	public u32 part = 0;
+	/// One of the `DRAWS_` numbers.
+	public u32 kind = DRAWS_BOX;
+	/// The number of a shadow or of a line. For a glyph and a picture: the column in the texture, and the row times 65,536.
+	public u32 first = 0;
+	/// For a glyph and a picture: the layer of the texture.
+	public u32 second = 0;
+}
+
+/// A part of a control as it stands in this frame, in 48 bytes.
+///
+/// A part at rest names the row of a look that all parts like it share. While it moves from one look to another it names a row
+/// that is its own, where the look of each frame is written, mixed already.
+public struct DrawnPart {
+	/// Left, top, width and height in the group.
+	public f32x4 place = f32x4(0.0);
+	/// Its look's row in the table of looks, and its group's row in the table of groups.
+	public u32 look = 0;
+	public u32 group = 0;
+	/// How much of the part is seen, from 0 to 1, in addition to what its look says. Its pieces fade one by one.
+	public f32 opacity = 1.0;
+	/// How far it's turned around its middle, clockwise in radians.
+	public f32 turn = 0.0;
+	/// The row of the part that this one melts with, where their looks say so, or 0. Both name each other, and each draws the pixels that
+	/// are nearer to it. Row 0 is no part.
+	public u32 partner = 0;
+	/// Keep the row at 48 bytes, as every GPU lays it out.
+	public u32 unused1 = 0;
+	public u32 unused2 = 0;
+	public u32 unused3 = 0;
+}
+
+/// Parts that scroll, fade and are cut off together, in 64 bytes.
+///
+/// Every number is one of the window: a group in another one has what both say, already put together. There are few of them, so
+/// that costs less than looking for the outer ones at every corner of every box.
+public struct DrawnGroup {
+	/// Left, top, width and height of what is seen, in the window.
+	public f32x4 clip = f32x4(-1.0e9, -1.0e9, 2.0e9, 2.0e9);
+	/// The corners of the clip: upper left, upper right, lower right and lower left.
+	public f32x4 clipCorners = f32x4(0.0);
+	/// Where the group's upper left corner is in the window.
+	public f32x2 offset = f32x2(0.0);
+	/// The size of all that's in it, from that corner on.
+	public f32 scale = 1.0;
+	public f32 opacity = 1.0;
+	/// The row of the group with which this one fades as one picture, so that nothing in it shines through what lies above it: its own row, or
+	/// that of the group around it, whose opacity counts. 0 if each of its pieces fades by itself. The instances of groups that name the same
+	/// row have to follow each other in the order.
+	public u32 fadesWith = 0;
+	/// Keep the row at 64 bytes, as every GPU lays it out.
+	public u32 unused1 = 0;
+	public u32 unused2 = 0;
+	public u32 unused3 = 0;
+}

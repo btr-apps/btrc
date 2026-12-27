@@ -1,0 +1,110 @@
+//! LetterMap: which outline a font has for a letter of Unicode, the table `cmap`.
+
+import Library.Fonts.FontPart;
+
+/// The letters are kept in pages of this many, and only pages with a letter in them take room.
+const i64 PAGE = 256;
+const i64 ALL_PAGES = 0x110000 / PAGE;
+const i64 LAST_LETTER = 0x10FFFF;
+
+/// Has the outline's number for each letter, or 0 for a letter that the font doesn't have.
+class LetterMap {
+	/// Which page the letters from `i * PAGE` on are in. Page 0 is empty.
+	private MemoryRange<u16> pages = MemoryRange.allocate<u16>(ALL_PAGES);
+	private const Vector<u16> glyphs = [];
+	private const i64 count;
+
+	/// Reads `table` for a font with `count` outlines.
+	LetterMap(FontPart table, i64 count) {
+		self.count = count;
+		self.glyphs.resize(PAGE, 0);
+		i64 best = -1;
+		i64 rank = 0;
+		i64 maps = table.u16At(2);
+		table.require(4, maps, 8);
+		for (i64 i = 0; i < maps; i += 1) {
+			i64 system = table.u16At(4 + i * 8);
+			i64 kind = table.u16At(6 + i * 8);
+			i64 at = table.u32At(8 + i * 8);
+			i64 form = table.u16At(at);
+			bool isUnicode = system == 0 && kind != 5 || system == 3 && (kind == 1 || kind == 10);
+			i64 next = !isUnicode ? 0 : form == 12 ? 2 : form == 4 ? 1 : 0;
+			if (next > rank) {
+				rank = next;
+				best = at;
+			}
+		}
+		if (best < 0) {
+			throw FormatError("it has no map from the letters of Unicode that is read here");
+		}
+		if (rank == 2) {
+			self.readRanges(table.from(best));
+		} else {
+			self.readSegments(table.from(best));
+		}
+	}
+
+	/// The outline for `code`, or 0, which is the one for a letter that isn't there.
+	@inline i64 glyphOf(i64 code) {
+		if (code < 0 || code > LAST_LETTER) {
+			return 0;
+		}
+		return i64(self.glyphs[i64(self.pages[code / PAGE]) * PAGE + code % PAGE]);
+	}
+
+	private void set(i64 code, i64 glyph) {
+		if (glyph <= 0 || glyph >= self.count) {
+			return;
+		}
+		i64 page = i64(self.pages[code / PAGE]);
+		if (page == 0) {
+			page = self.glyphs.length / PAGE;
+			self.pages[code / PAGE] = u16(page);
+			self.glyphs.resize(self.glyphs.length + PAGE, 0);
+		}
+		self.glyphs[page * PAGE + code % PAGE] = u16(glyph);
+	}
+
+	/// Format 12: runs of letters whose outlines follow each other too. They're in order, so a file can't name a letter twice.
+	private void readRanges(FontPart map) {
+		i64 runs = map.u32At(12);
+		map.require(16, runs, 12);
+		i64 before = -1;
+		for (i64 i = 0; i < runs; i += 1) {
+			i64 first = map.u32At(16 + i * 12);
+			i64 last = map.u32At(20 + i * 12);
+			i64 glyph = map.u32At(24 + i * 12);
+			if (first <= before || last < first || last > LAST_LETTER) {
+				throw FormatError("the letters of its map aren't in order");
+			}
+			before = last;
+			for (i64 code = first; code <= last && glyph + code - first < self.count; code += 1) {
+				self.set(code, glyph + code - first);
+			}
+		}
+	}
+
+	/// Format 4: the same for the first 65,536 letters, where a run can also have a list of its outlines.
+	private void readSegments(FontPart map) {
+		i64 size = map.u16At(6);
+		map.require(16, size / 2 * 4, 2);
+		i64 before = -1;
+		for (i64 i = 0; i < size / 2; i += 1) {
+			i64 last = map.u16At(14 + i * 2);
+			i64 first = map.u16At(16 + size + i * 2);
+			i64 added = map.u16At(16 + size * 2 + i * 2);
+			i64 rangeAt = 16 + size * 3 + i * 2;
+			i64 range = map.u16At(rangeAt);
+			if (first <= before || last < first) {
+				throw FormatError("the letters of its map aren't in order");
+			}
+			before = last;
+			for (i64 code = first; code <= last && code < 0xFFFF; code += 1) {
+				i64 glyph = range == 0 ? code : map.u16At(rangeAt + range + (code - first) * 2);
+				if (glyph != 0) {
+					self.set(code, (glyph + added) & 0xFFFF);
+				}
+			}
+		}
+	}
+}

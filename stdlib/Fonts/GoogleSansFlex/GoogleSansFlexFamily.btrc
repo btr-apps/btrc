@@ -1,0 +1,8 @@
+//! Google Sans Flex: a sans serif with weights from 400 to 700 and drawings for sizes from 18 to 57.
+
+import Library.Fonts.FontFamily;
+
+/// Google Sans Flex, a sans serif with weights from 400 to 700 and drawings for sizes from 18 to 57.
+public FontFamily googleSansFlex() {
+	return FontFamily("Google Sans Flex", [FontSource("Library.Fonts.GoogleSansFlex/GoogleSansFlex.ttf", leastCut = 18.0, mostCut = 57.0)]);
+}

@@ -7,8 +7,9 @@ import Library.UI.Tree.{NodeStorage, ViewTree};
 import Library.UI.View.View;
 
 /// Where the lines of a label or a field lie, or null when the app leaves that to the system. In a form, a field beside its label has its
-/// text at the end, where all values of the form end, and one below its label at the start.
-public TextAlign? textAlignOf(ViewTree tree, Handle<View> node) {
+/// text at the end, where all values of the form end, and one below its label at the start. With `isBoxed` the field has a box around it that a
+/// person sees, and its text starts there as everywhere else.
+public TextAlign? textAlignOf(ViewTree tree, Handle<View> node, bool isBoxed = false) {
 	switch ((tree.storage.flags[tree.requireSlot(node)] & NODE_FLAG_TEXT_ALIGN) / NODE_FLAG_TEXT_START) {
 		case 1:
 			return TextAlign.Start;
@@ -17,7 +18,7 @@ public TextAlign? textAlignOf(ViewTree tree, Handle<View> node) {
 		case 3:
 			return TextAlign.End;
 		default:
-			return alignInForm(tree, node);
+			return isBoxed ? null : alignInForm(tree, node);
 	}
 }
 
@@ -49,6 +50,11 @@ void tellFieldIn(ViewTree tree, Handle<View> row) {
 		}
 		child = st.nextSiblings[child];
 	}
+}
+
+/// Whether the words of a label stand for work that is going on.
+public bool isBusy(ViewTree tree, Handle<View> node) {
+	return (tree.storage.flags[tree.requireSlot(node)] & NODE_FLAG_BUSY) != 0;
 }
 
 /// Whether a label is the heading of what follows it. A screen reader goes from one heading to the next.
@@ -96,6 +102,11 @@ void setEqualDigits(ViewTree tree, Handle<View> node) {
 /// Says that a label is the heading of what follows it.
 void setHeading(ViewTree tree, Handle<View> node) {
 	setBits(tree, node, NODE_FLAG_HEADING, NODE_FLAG_HEADING, PROP_BIT_HEADING);
+}
+
+/// Says whether the words of a label stand for work that is going on.
+void setBusy(ViewTree tree, Handle<View> node, bool isBusy) {
+	setBits(tree, node, NODE_FLAG_BUSY, isBusy ? NODE_FLAG_BUSY : 0, PROP_BIT_BUSY);
 }
 
 /// Gives the flags of `mask` the values in `bits`, and tells the backend with `changed` when that is new.

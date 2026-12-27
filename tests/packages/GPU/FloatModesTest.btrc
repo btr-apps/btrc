@@ -1,0 +1,57 @@
+//! Ways of computing with floats that a shader in SPIR-V asks for.
+
+import Library.Core.Bytes.Bytes;
+import Library.Core.Math;
+import Library.GPU.{CommandEncoder, Device, NativeDevice, Settings, ShaderModule};
+import Library.System.File;
+import Library.Testing.{Expect, Test};
+
+/// The numbers that a shader makes of NaN and -5, which it reads with a way of computing with floats that it asks for.
+string numbersOf(GPUDevice dev, GPUBuffer numbers, string mode) {
+	MemoryRange<u8> code = File.readBytes(f"data/Rules/{mode}.spv");
+	try {
+		GPUComputePipeline pipe = dev.createComputePipeline(ShaderModule.fromSPIRV("main", GPUShaderStage.Compute, code, 4));
+		try {
+			MemoryRange<u8> given = MemoryRange.allocate<u8>(16);
+			Bytes.writeF32LE(given, 0, f32(Math.nan()));
+			Bytes.writeF32LE(given, 4, -5.0);
+			numbers.writeBytes(0, given);
+			GPUCommandEncoder enc = dev.createCommandEncoder();
+			enc.beginComputePass();
+			enc.setComputePipeline(pipe.id);
+			enc.bindBuffer(0, numbers.id);
+			enc.dispatch(1);
+			enc.endComputePass();
+			dev.queue.submit(enc.finish());
+			MemoryRange<u8> made = numbers.readBytes(0, 8);
+			return f"{i32(Bytes.readF32LE(made, 0))} for NaN, {i32(Bytes.readF32LE(made, 4))} for -5";
+		} finally {
+			pipe.close();
+		}
+	} catch (InvalidArgumentError e) {
+		return e.message();
+	}
+}
+
+/// A shader asks for a way of computing with floats, and a device that lacks it is told so. Without the first mode NVIDIA's driver takes `abs`
+/// for a number, and gives 2.
+@test(timeoutMs = 60000) void vulkanRefusesAFloatModeThatTheDeviceLacks() {
+	Test.needs(TestNeed.Linux);
+	Test.needs(TestNeed.GPU);
+	GPUDevice dev = openNativeDevice();
+	try {
+		GPUBuffer numbers = dev.createBuffer(16, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST);
+		try {
+			Expect.equal(numbersOf(dev, numbers, "SignedZeroInfNanPreserve"), "1 for NaN, 2 for -5");
+			Expect.isTrue(dev.features.preservesNaN);
+			// Mesa's software driver lacks the second mode. Another device may have it.
+			string second = numbersOf(dev, numbers, "DenormPreserve");
+			string lacks = "the shader 'main' needs shaderDenormPreserveFloat32, which this Vulkan device lacks";
+			Expect.isTrue(second == lacks || second.endsWith(" for -5") && !dev.adapterInfo.name.contains("llvmpipe"), second);
+		} finally {
+			numbers.close();
+		}
+	} finally {
+		dev.close();
+	}
+}

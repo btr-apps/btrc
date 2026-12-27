@@ -1,0 +1,84 @@
+//! Views that move and fade in a page, for which the browser gets many small steps and lays out nothing.
+
+import Library.Commands.Commands;
+import Library.Core.Reactive.State;
+import Library.Core.Time.Clock;
+import Library.Geometry.Rect;
+import Library.Testing.{Expect, Test};
+import Library.UI.Motion.Spring;
+import Library.UI.View.UI;
+import UITests.WebPage;
+
+/// How the page shows the two texts in one picture.
+struct Moment {
+	const f64 top;
+	const f64 shade;
+	const bool isInert;
+	const bool isShown;
+}
+
+@test void aTextFadesAndTheOneBelowItMovesUp() {
+	Test.needs(TestNeed.Page);
+	State<bool> isOpen = State(true);
+	UI.run((_commands) => [UI.window("Moves", 400, 600).body(UI.column([
+		UI.label("It fades").height(100).visible(isOpen.value), UI.label("It moves"),
+	]).animate(Spring(1.0, 0.0)))]);
+	WebPage.waitUntil("the texts", () => WebPage.count("#n0 .label") == 2);
+	Vector<Moment> seen = [];
+	WebPictures pictures = WebPictures(() => {
+		i64 fading = WebPage.texts("#n0 .label").indexOf("It fades");
+		i64 moving = 1 - Math.max(fading, 0);
+		seen.push(Moment(WebPage.places("#n0 .label")[moving].y, WebPage.styles("#n0 .label", "opacity")[1 - moving].parseF64() || 0.0,
+			WebPage.attributes("#n0 .label", "inert")[1 - moving] != null, WebPage.styles("#n0 .label", "visibility")[1 - moving] == "visible"));
+	});
+	WebPage.waitUntil("a first picture", () => !seen.isEmpty);
+	isOpen.value = false;
+	WebPage.waitUntil("the end of the text", () => !seen[seen.length - 1].isShown);
+	Vector<Moment> going = seen.clone();
+	f64 first = going[0].top;
+	f64 last = going[going.length - 1].top;
+	Expect.isTrue(last < first - 100.0, f"it moved from {first} to {last}");
+	Vector<Moment> shown = going.filter((each) => each.isShown);
+	Set<f64> tops = Set<f64>();
+	Set<f64> shades = Set<f64>();
+	for (i64 i = 0; i < going.length; i += 1) {
+		tops.add(going[i].top);
+		Expect.isTrue(i == 0 || going[i].top <= going[i - 1].top, "it only goes up");
+	}
+	for (i64 i = 0; i < shown.length; i += 1) {
+		shades.add(shown[i].shade);
+		Expect.isTrue(i == 0 || shown[i].shade <= shown[i - 1].shade, "it only fades");
+	}
+	Expect.isTrue(tops.length > 10, f"{tops.length} places");
+	Expect.isTrue(shades.length > 10, f"{shades.length} shades");
+	// Nobody can use it any more while it fades.
+	Expect.isTrue(shown.filter((each) => each.isInert).length > 10);
+	Expect.isFalse(going[going.length - 1].isInert);
+	seen.clear();
+	isOpen.value = true;
+	WebPage.waitUntil("the text again", () => !seen.isEmpty && seen[seen.length - 1].shade == 1.0 && seen[seen.length - 1].top == first);
+	Expect.isTrue(seen.filter((each) => each.isShown)[0].shade < 0.5, "it comes back from nothing");
+	pictures.stop();
+}
+
+@test void whileADialogFadesThePageBehindItCanBeUsed() {
+	Test.needs(TestNeed.Page);
+	State<bool> isAsked = State(false);
+	i64 clicks = 0;
+	UI.run((commands) => [UI.window("Asks", 400, 600).body(UI.column([
+		UI.button(commands.action("click", "Click", () => { clicks += 1; })),
+		UI.scroll(UI.column([UI.label("A list"), UI.dialog(UI.label("Really?"), isAsked).animate(Spring(1.0, 0.0))])).height(60),
+	]))]);
+	WebPage.waitUntil("the button", () => WebPage.count("#n0 button") == 1);
+	isAsked.value = true;
+	WebPage.waitUntil("the dialog", () => WebPage.count("dialog:modal") == 1);
+	// The layer behind it covers the whole page, although both belong to a list that is 60 points high.
+	WebPage.waitUntil("the layer behind it", () => WebPage.count(".cover:popover-open") == 1 && WebPage.places(".cover")[0] == WebPage.whole());
+	WebPage.waitUntil("all of the dialog", () => WebPage.styles("dialog", "opacity")[0] == "1");
+	isAsked.value = false;
+	WebPage.waitUntil("a dialog that keeps nothing from the page", () => WebPage.count("dialog:modal") == 0);
+	Expect.equal(WebPage.count("dialog[open]"), 1);
+	WebPage.press("Click");
+	Expect.equal(clicks, 1);
+	WebPage.waitUntil("the end of the dialog", () => WebPage.count("dialog[open]") == 0);
+}

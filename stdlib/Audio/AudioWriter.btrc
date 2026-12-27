@@ -1,4 +1,4 @@
-//! AudioWriter: writes a WAV or FLAC file part by part, for sound that is longer than memory should hold. The file is whole after
+//! AudioWriter: writes a WAV, FLAC or MP3 file part by part, for sound that is longer than memory should hold. The file is whole after
 //! each part, so nothing but the last one is lost if the program crashes.
 //! ```btrc
 //! import Library.Audio.{AudioReader, AudioWriter, SampleFormat};
@@ -14,6 +14,7 @@
 //! ```
 
 import Library.Audio.FLACWriter;
+import Library.Audio.MP3Writer;
 import Library.Audio.SampleFormat;
 import Library.Audio.WAVWriter;
 import Library.Core.Bytes.ByteWriter;
@@ -55,6 +56,9 @@ public enum AudioFileKind {
 	WAV,
 	/// The same samples in less room, for 1 to 8 channels of whole numbers.
 	FLAC,
+	/// What an ear hears of the sound, in a tenth of the room or so: for 1 or 2 channels, and 8,000 to 48,000 samples a second as MPEG-1, 2
+	/// and 2.5 have them. A program that only wants to play it has the right length and no gap at its ends.
+	MP3,
 }
 
 /// Writes the sound of a file, to which each call adds a part.
@@ -63,7 +67,8 @@ public interface IAudioWriter {
 	f64 sampleRate { get; }
 	i64 channels { get; }
 
-	/// Samples of each channel that were written. A FLAC file has them in blocks, so up to 4,095 of them wait for more or for `finish`.
+	/// Samples of each channel that were written. A FLAC file has them in blocks, so up to 4,095 of them wait for more or for `finish`; an MP3
+	/// file has the last 2,200 or so only after `finish`.
 	i64 frameCount { get; }
 
 	/// Adds `frames` frames. `samples` has a range for each channel, which is read from `offset` on. The loudest sample that a format of
@@ -76,7 +81,9 @@ public interface IAudioWriter {
 
 /// Begins a file, whose header it writes at once. `speakers` says where the speaker of each channel stands, as in `IAudioReader`; 0
 /// says nothing. It throws when a file of that kind can't have such samples.
-public IAudioWriter createAudio(IAudioStore store, AudioFileKind kind, f64 sampleRate, i64 channels, SampleFormat format = SampleFormat.I24, u32 speakers = 0) {
+///
+/// An MP3 file has no `format`. Each part of it has as many bits as its sound needs, unless `bitrate` says how many a second there are.
+public IAudioWriter createAudio(IAudioStore store, AudioFileKind kind, f64 sampleRate, i64 channels, SampleFormat format = SampleFormat.I24, u32 speakers = 0, i64 bitrate = 0) {
 	switch (kind) {
 		case AudioFileKind.WAV:
 			return WAVWriter(store, sampleRate, channels, format, speakers);
@@ -85,16 +92,18 @@ public IAudioWriter createAudio(IAudioStore store, AudioFileKind kind, f64 sampl
 				throw InvalidArgumentError("a FLAC file has whole numbers for samples, and this asks for floating point");
 			}
 			return FLACWriter(store, sampleRate, channels, sampleFormatBitDepth(format));
+		case AudioFileKind.MP3:
+			return MP3Writer(store, sampleRate, channels, bitrate);
 	}
 }
 
-/// Checks what a writer gets, and returns how many samples a second there are as a whole number.
+/// Checks what a writer of `kind`, such as "a WAV", gets, and returns how many samples a second there are as a whole number.
 i64 checkedRate(f64 sampleRate, i64 channels, f64 mostRate, i64 mostChannels, string kind) {
 	if (!Math.isFinite(sampleRate) || sampleRate < 1.0 || sampleRate > mostRate) {
-		throw InvalidArgumentError(f"a {kind} file can have 1 to {i64(mostRate)} samples a second, and not {sampleRate}");
+		throw InvalidArgumentError(f"{kind} file can have 1 to {i64(mostRate)} samples a second, and not {sampleRate}");
 	}
 	if (channels < 1 || channels > mostChannels) {
-		throw InvalidArgumentError(f"a {kind} file can have 1 to {mostChannels} channels, and not {channels}");
+		throw InvalidArgumentError(f"{kind} file can have 1 to {mostChannels} channels, and not {channels}");
 	}
 	return i64(Math.round(sampleRate));
 }

@@ -1,0 +1,8 @@
+//! Figtree: a plain and friendly sans serif with weights from 300 to 900.
+
+import Library.Fonts.FontFamily;
+
+/// Figtree, a plain and friendly sans serif with weights from 300 to 900.
+public FontFamily figtree() {
+	return FontFamily("Figtree", [FontSource("Library.Fonts.Figtree/Figtree.ttf")]);
+}

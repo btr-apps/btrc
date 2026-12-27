@@ -1,0 +1,325 @@
+//! Sound files that `AudioPlayer` plays from the disk into devices in memory.
+
+import AudioTests.VirtualSound;
+import Library.Audio.{FLACCodec, SampleFormat, WAVCodec};
+import Library.Audio.Devices.{AudioEngine, AudioPlayer, AudioStream, VirtualAudioBackend};
+import Library.Core.Concurrency.{Atomic, JobQueue, MainQueue};
+import Library.Core.Time.Clock;
+import Library.System.File;
+import Library.Testing.Test;
+
+/// A sound in which each sample says where it is: the frame's number, within what 24 bits can hold exactly.
+MemoryRange<i32> count(i64 frames, i64 sign) {
+	MemoryRange<i32> out = MemoryRange.allocate<i32>(frames);
+	for (i64 i = 0; i < frames; i += 1) {
+		out[i] = i32(sign * (i + 1));
+	}
+	return out;
+}
+
+/// Which frame of the file a sample is, or -1 for silence.
+i64 frameOf(f32 sample) {
+	return i64(Math.round(f64(Math.abs(sample)) * 8388608.0)) - 1;
+}
+
+/// What a window does: it can't wait, not even when it lets go of a player.
+@ui AudioPlayer opened(AudioEngine audio, string path) {
+	AudioPlayer player = audio.openFile(path);
+	player.play();
+	return player;
+}
+
+@ui void drop(Vector<AudioPlayer> players) {
+	players.clear();
+}
+
+AudioEngine engineOf(VirtualAudioBackend devices) {
+	return AudioEngine(connect = () => devices);
+}
+
+f32 last(VirtualAudioBackend devices, i64 channel) {
+	Vector<f32> heard = devices.played("virtual", channel);
+	return heard.isEmpty ? 0.0 : heard[heard.length - 1];
+}
+
+@test(timeoutMs = 120000) void aFilePlaysToItsEndAndSaysSoOnce() {
+	Test.prints(["false 0", "true 5 8000", "false 5 1 1 0 ''", "0 -1", "false 1"]);
+	inFolder((folder) => {
+		string path = f"{folder}/count.flac";
+		File.writeBytes(path, FLACCodec.encode(FLACAudio(8000, 24, [count(40000, 1), count(40000, -1)]), 4096));
+		VirtualAudioBackend devices = VirtualAudioBackend.simple(48000.0, 128);
+		AudioEngine audio = engineOf(devices);
+		i64 ends = 0;
+		AudioPlayer player = audio.openFile(path, whenEnded = () => {
+			ends += 1;
+		});
+		Console.print(f"{player.isPlaying} {player.duration}");
+		player.toggle();
+		until(devices, "an open file", () => player.duration > 0.0);
+		Console.print(f"{player.isPlaying} {player.duration} {player.sampleRate}");
+		until(devices, "the first second", () => player.seconds.value > 1.0);
+		until(devices, "the end", () => player.isEnded);
+		Console.print(f"{player.isPlaying} {player.seconds.value} {player.share.value} {ends} {player.gaps} '{player.failure}'");
+		Vector<f32> left = devices.played("virtual", 0);
+		Vector<f32> right = devices.played("virtual", 1);
+		i64 begin = 0;
+		while (frameOf(left[begin]) < 1000) {
+			begin += 1;
+		}
+		i64 wrong = 0;
+		for (i64 i = 0; i < 39000; i += 1) {
+			wrong += frameOf(left[begin + i]) == 1000 + i && right[begin + i] == -left[begin + i] ? 0 : 1;
+		}
+		Console.print(f"{wrong} {frameOf(left[begin + 39000])}");
+		// Playing on after the end begins again.
+		player.play();
+		until(devices, "the start again", () => player.seconds.value > 0.1 && player.seconds.value < 1.0);
+		Console.print(f"{player.isEnded} {ends}");
+	});
+}
+
+@test(timeoutMs = 120000) void aJumpGoesToTheExactSampleAndLeavesNoSilence() {
+	Test.prints(["0 true", "25", "0 true", "10 false", "0 0"]);
+	inFolder((folder) => {
+		string path = f"{folder}/count.flac";
+		File.writeBytes(path, FLACCodec.encode(FLACAudio(8000, 24, [count(800000, 1)]), 4096));
+		VirtualAudioBackend devices = VirtualAudioBackend.simple(48000.0, 128);
+		AudioEngine audio = engineOf(devices);
+		AudioPlayer player = audio.openFile(path);
+		// Before the file is open, and while it doesn't play.
+		player.seconds.value = 50.0;
+		player.play();
+		until(devices, "the place", () => frameOf(last(devices, 0)) > 401000);
+		Vector<f32> heard = devices.played("virtual", 0);
+		i64 begin = 0;
+		while (heard[begin] == 0.0) {
+			begin += 1;
+		}
+		i64 quiet = 0;
+		for (i64 i = begin; i < heard.length; i += 1) {
+			quiet += heard[i] == 0.0 ? 1 : 0;
+		}
+		// The first sample of a fade is silent.
+		i64 first = frameOf(heard[begin + 200]) - 200;
+		Console.print(f"{quiet} {first == 400000 || first == 400001}");
+		// Jumps while it plays: only the last one counts, and there is sound all the time.
+		for (i64 i = 0; i < 20; i += 1) {
+			player.seconds.value = f64(i);
+		}
+		player.share.value = 0.25;
+		Console.print(player.seconds.value);
+		i64 from = devices.played("virtual", 0).length;
+		until(devices, "the next place", () => frameOf(last(devices, 0)) > 200900 && frameOf(last(devices, 0)) < 210000);
+		heard = devices.played("virtual", 0);
+		for (i64 i = from; i < heard.length; i += 1) {
+			quiet += heard[i] == 0.0 ? 1 : 0;
+		}
+		i64 at = heard.length - 1;
+		while (frameOf(heard[at]) - 1 == frameOf(heard[at - 1])) {
+			at -= 1;
+		}
+		Console.print(f"{quiet} {frameOf(heard[at]) - 200000 >= 38 && frameOf(heard[at]) - 200000 <= 40}");
+		player.pause();
+		until(devices, "a pause", () => player.sound.state == AudioStreamState.Stopped);
+		player.seconds.value = 10.0;
+		Console.print(f"{player.seconds.value} {player.isPlaying}");
+		i64 paused = devices.played("virtual", 0).length;
+		player.play();
+		until(devices, "the third place", () => frameOf(last(devices, 0)) > 80200 && frameOf(last(devices, 0)) < 90000);
+		heard = devices.played("virtual", 0);
+		// The sound before the pause isn't heard again.
+		i64 old = 0;
+		for (i64 i = paused; i < heard.length; i += 1) {
+			old += frameOf(heard[i]) > 100000 ? 1 : 0;
+		}
+		Console.print(f"{old} {player.gaps}");
+	});
+}
+
+@test(timeoutMs = 120000) void whoReadsThePlaceAndTheLevelOnlyOnceGetsWhatIsHeardNow() {
+	Test.prints(["after 1 s: true true", "after 3 s: true true", "after 4 s: true true", "true true 0", "2"]);
+	inFolder((folder) => {
+		string path = f"{folder}/count.flac";
+		File.writeBytes(path, FLACCodec.encode(FLACAudio(48000, 24, [count(480000, 1)]), 4096));
+		VirtualAudioBackend devices = VirtualAudioBackend.simple(48000.0, 128);
+		AudioEngine audio = engineOf(devices);
+		AudioPlayer player = audio.openFile(path);
+		player.play();
+		until(devices, "sound", () => frameOf(last(devices, 0)) > 4800);
+		Function<void(string)> compare = (what) => {
+			i64 frame = frameOf(last(devices, 0));
+			bool isPlace = Math.abs(player.seconds.value - f64(frame) / 48000.0) < 0.02;
+			bool isLevel = Math.abs(player.sound.level - f64(last(devices, 0))) < 0.001;
+			Console.print(f"{what}: {isPlace} {isLevel}");
+		};
+		for (i64 round = 1; round <= 3; round += 1) {
+			// Nobody looks for a second and a half.
+			for (i64 i = 0; i < 150; i += 1) {
+				devices.run(0.01);
+				Clock.sleepNanos(1000000);
+			}
+			compare(f"after {frameOf(last(devices, 0)) / 48000} s");
+		}
+		player.pause();
+		until(devices, "a pause", () => player.sound.state == AudioStreamState.Stopped);
+		f64 paused = player.seconds.value;
+		Clock.sleepNanos(150000000);
+		Console.print(f"{player.seconds.value == paused} {paused > 4.5} {player.sound.level}");
+		player.seconds.value = 2.0;
+		Console.print(player.seconds.value);
+	});
+}
+
+@test(timeoutMs = 120000) void jumpsAndPausesNeverClick() {
+	Test.prints(["true 0"]);
+	inFolder((folder) => {
+		string path = f"{folder}/steady.wav";
+		MemoryRange<f32> steady = MemoryRange.allocate<f32>(48000 * 60);
+		steady.fill(0.5);
+		File.writeBytes(path, WAVCodec.encode(WAVAudio(48000, SampleFormat.I16, [steady])));
+		VirtualAudioBackend devices = VirtualAudioBackend.simple(48000.0, 32);
+		AudioEngine audio = engineOf(devices);
+		AudioPlayer player = audio.openFile(path);
+		player.play();
+		for (i64 i = 0; i < 120; i += 1) {
+			until(devices, f"sound {i}", () => last(devices, 0) > 0.49);
+			i64 kind = i % 4;
+			if (kind == 0) {
+				player.pause();
+			}
+			// The stream may still fade out, or have stopped, or play on.
+			for (i64 wait = 0; wait < i % 9; wait += 1) {
+				devices.run(0.001);
+				MainThread.waitForValues(200000);
+			}
+			player.seconds.value = f64(i % 50);
+			for (i64 wait = 0; wait < i % 5; wait += 1) {
+				devices.run(0.001);
+				MainThread.waitForValues(200000);
+			}
+			if (kind == 1) {
+				player.pause();
+			}
+			if (kind == 2) {
+				player.seconds.value = f64(i % 7);
+			}
+			for (i64 wait = 0; wait < i % 7; wait += 1) {
+				devices.run(0.001);
+				MainThread.waitForValues(200000);
+			}
+			player.play();
+			devices.run(0.0007);
+		}
+		Console.print(f"{largestStep(devices.played("virtual", 0)) < 0.02} {player.gaps}");
+	});
+}
+
+@test(timeoutMs = 120000) void aDiskThatIsTooSlowGivesSilenceWhichIsCountedAndThenTheNextSample() {
+	Test.prints(["0", "0 1 ''"]);
+	inFolder((folder) => {
+		string path = f"{folder}/count.flac";
+		File.writeBytes(path, FLACCodec.encode(FLACAudio(8000, 24, [count(800000, 1)]), 4096));
+		VirtualAudioBackend devices = VirtualAudioBackend.simple(48000.0, 128);
+		AudioEngine audio = engineOf(devices);
+		AudioPlayer player = audio.openFile(path);
+		player.play();
+		until(devices, "sound", () => frameOf(last(devices, 0)) > 1000);
+		// Every thread of the pool gets a job that takes until `free` is set, as if each waited for a disk.
+		Atomic<bool> free = Atomic<bool>(false);
+		JobQueue<i64> others = JobQueue<i64>(JobGroup(), 256, (i64 number, RunningJob job) => {
+			while (!free.get()) {
+				Clock.sleepNanos(1000000);
+			}
+		});
+		for (i64 i = 0; i < 256; i += 1) {
+			others.add(i, JobPriority.Critical);
+		}
+		devices.run(10.0);
+		Console.print(last(devices, 0));
+		i64 heard = 0;
+		for sample in devices.played("virtual", 0) {
+			heard = Math.max(heard, frameOf(sample));
+		}
+		free.set(true);
+		until(devices, "sound again", () => frameOf(last(devices, 0)) > heard + 1000);
+		until(devices, "the count", () => player.gaps > 0);
+		i64 expected = -1;
+		i64 wrong = 0;
+		for sample in devices.played("virtual", 0) {
+			i64 frame = frameOf(sample);
+			if (frame < 1000) {
+				continue;
+			}
+			wrong += expected < 0 || frame == expected ? 0 : 1;
+			expected = frame + 1;
+		}
+		Console.print(f"{wrong} {player.gaps} '{player.failure}'");
+	});
+}
+
+@test(timeoutMs = 120000) void aJumpIsHeardAfterTheDeviceWentAwayInTheMiddleOfTheLastOne() {
+	Test.prints(["each place came"]);
+	inFolder((folder) => {
+		string path = f"{folder}/count.flac";
+		File.writeBytes(path, FLACCodec.encode(FLACAudio(8000, 24, [count(800000, 1)]), 4096));
+		VirtualAudioBackend devices = VirtualAudioBackend.simple(48000.0, 16);
+		AudioEngine audio = engineOf(devices);
+		AudioPlayer player = audio.openFile(path);
+		player.seconds.value = 30.0;
+		player.play();
+		for (i64 i = 0; i < 10; i += 1) {
+			i64 place = 1 + i % 2 * 50;
+			until(devices, f"sound {i}", () => player.sound.state == AudioStreamState.Running && frameOf(last(devices, 0)) > 240000);
+			player.seconds.value = f64(place);
+			// Stops within the fade: the last sample is between two places then. The sound itself gets to frame 265,000 only after three
+			// seconds, which is more than these blocks.
+			bool isMixed = false;
+			for (i64 block = 0; !isMixed && block < 8000; block += 1) {
+				MainThread.waitForValues(300000);
+				devices.run(0.0003);
+				f64 frame = f64(last(devices, 0)) * 8388608.0;
+				isMixed = frame > 20000.0 && frame < 230000.0 || frame > 265000.0 && frame < 395000.0;
+			}
+			if (!isMixed) {
+				Console.print("missed the fade");
+			}
+			devices.unplug("virtual");
+			until(devices, f"a lost device {i}", () => player.sound.state != AudioStreamState.Running);
+			player.seconds.value = 30.0;
+			devices.plugIn(VirtualAudioBackend.device("virtual", 48000.0, 16, 0, 2, true));
+			until(devices, f"the next place {i}", () => frameOf(last(devices, 0)) > 240000 && frameOf(last(devices, 0)) < 260000);
+		}
+		Console.print("each place came");
+	});
+}
+
+@test(timeoutMs = 120000) void aFileThatIsMissingOrBrokenSaysWhy() {
+	Test.prints(["true false", "this isn't a WAV or a FLAC file", "FLAC frame footer CRC-16 mismatch -1", "36864"]);
+	inFolder((folder) => {
+		VirtualAudioBackend devices = VirtualAudioBackend.simple(48000.0, 128);
+		AudioEngine audio = engineOf(devices);
+		AudioPlayer missing = audio.openFile(f"{folder}/nothing.wav");
+		missing.play();
+		until(devices, "a reason", () => missing.failure != "");
+		Console.print(f"{missing.failure.contains("nothing.wav")} {missing.isPlaying}");
+		string text = f"{folder}/text.wav";
+		File.writeText(text, "Hello");
+		AudioPlayer wrong = audio.openFile(text);
+		until(devices, "a reason", () => wrong.failure != "");
+		Console.print(wrong.failure);
+		string path = f"{folder}/broken.flac";
+		MemoryRange<u8> file = FLACCodec.encode(FLACAudio(8000, 24, [count(80000, 1)]), 4096);
+		file[file.length / 2] = file[file.length / 2] ^ u8(1);
+		File.writeBytes(path, file);
+		Vector<AudioPlayer> players = [opened(audio, path)];
+		AudioPlayer broken = players[0];
+		drop(players);
+		until(devices, "the end", () => broken.isEnded);
+		Console.print(f"{broken.failure} {frameOf(last(devices, 0))}");
+		i64 most = 0;
+		for sample in devices.played("virtual", 0) {
+			most = Math.max(most, frameOf(sample));
+		}
+		Console.print(most + 1);
+	});
+}

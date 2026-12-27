@@ -1,0 +1,107 @@
+//! LookPictures: pictures of the parts of a theme, drawn from their looks alone.
+
+import Library.Core.MemoryRange;
+import Library.Geometry.Rect;
+import Library.Image.{Color, Image};
+import Library.UI.Painter.{DrawList, Instance, LookRow, SoftwarePainter};
+import Library.UI.{Person, ThemeCatalog};
+import Library.UI.Themes.{Appearance, DrawnTheme, Look, Paint, Part};
+import Library.UI.Themes.Motion.LookRows;
+
+/// A part of a control, and where it lies in a picture, in points.
+public struct PlacedPart {
+	public const Piece piece;
+	public const Rect place;
+	/// What the theme is asked with. Its width and its height are those of `place`.
+	public const Part part;
+
+	public PlacedPart(Piece piece, Rect place, Part part) {
+		self.piece = piece;
+		self.place = place;
+		Part placed = part;
+		placed.width = place.width;
+		placed.height = place.height;
+		self.part = placed;
+	}
+}
+
+/// Draws parts as a theme says that they look, at rest and without any words. It asks the theme as the controls do, so a picture has what a
+/// window will have, and no control has to exist for it.
+///
+/// ```btrc ignore
+/// LookPictures pictures = LookPictures(SanJose());
+/// Part part = Part();
+/// part.isHovered = true;
+/// Image image = pictures.draw([PlacedPart(Piece.Button, Rect(12.0, 12.0, 96.0, 32.0), part)], Size(120.0, 56.0), Color.white, 2.0);
+/// ```
+public class LookPictures {
+	public const Appearance appearance;
+	private LookRows rows;
+	private SoftwarePainter painter = SoftwarePainter();
+
+	public LookPictures(DrawnTheme theme, Person person = Person()) {
+		self.appearance = Appearance(theme, person);
+		self.rows = LookRows(theme.mixing());
+	}
+
+	/// The color of a window in `mode`, as a person sees it.
+	public Color groundIn(ThemeMode mode) {
+		Paint? ground = self.appearance.look(Piece.Window, self.appearance.theme.part(Piece.Window, 0.0, mode)).ground;
+		return ground == null ? themeColor(mode, Ink.Canvas) : ground.from;
+	}
+
+	/// A picture of `size` points with `scale` pixels for each, where `parts` lie on `ground`, the first one lowest.
+	public Image draw(Vector<PlacedPart> parts, Size size, Color ground, f64 scale) {
+		self.rows.fit(parts.length);
+		for (i64 i = 0; i < parts.length; i += 1) {
+			Part part = parts[i].part;
+			part.theme = self.appearance.theme;
+			part.pixelsPerPoint = scale;
+			self.rows.put(i, self.appearance.look(parts[i].piece, part), part);
+		}
+		// Row 0 of the looks is nothing, and so is row 0 of the parts and of the outlines.
+		i64 rows = parts.length + 1;
+		DrawList list = DrawList(DrawListSize(instances = rows * MOST_INSTANCES_OF_PART, parts = rows, groups = 1, looks = rows, shapes = self.rows.outlineLength + 1));
+		list.pixelsPerPoint = f32(scale);
+		list.background = ground.values;
+		MemoryRange<f32x4> outline = MemoryRange.allocate<f32x4>(SHAPE_VECTORS);
+		for (i64 i = 0; i < parts.length; i += 1) {
+			LookRow look = self.rows.rowOf(i);
+			if (look.shape > 0) {
+				self.rows.copyOutline(i64(look.shape) - 1, outline);
+				list.setShape(i64(look.shape), outline);
+			}
+			list.setLook(i + 1, look);
+			Rect place = parts[i].place;
+			list.setPart(i + 1, DrawnPart(f32x4(f32(place.x), f32(place.y), f32(place.width), f32(place.height)), look = u32(i + 1)));
+			addInstances(list, u32(i + 1), look);
+		}
+		Image image = Image.allocate(Math.max(1, i64(Math.ceil(size.width * scale))), Math.max(1, i64(Math.ceil(size.height * scale))));
+		self.painter.draw(list, image);
+		return image;
+	}
+}
+
+/// All shadows, the box and its three other lines.
+const i64 MOST_INSTANCES_OF_PART = LOOK_SHADOWS + LOOK_INNER_SHADOWS + 4;
+
+/// Adds what `part` is drawn from to the end of `list`, from below to above.
+void addInstances(DrawList list, u32 part, LookRow look) {
+	for (i64 shadow = i64(look.shadowCount) - 1; shadow >= 0; shadow -= 1) {
+		add(list, part, DRAWS_SHADOW, u32(shadow));
+	}
+	add(list, part, DRAWS_BOX, 0);
+	for (i64 shadow = i64(look.innerShadowCount) - 1; shadow >= 0; shadow -= 1) {
+		add(list, part, DRAWS_INNER_SHADOW, u32(shadow));
+	}
+	for line in [LINE_SECOND, LINE_INNER_RING, LINE_RING] {
+		add(list, part, DRAWS_EDGE, line);
+	}
+}
+
+void add(DrawList list, u32 part, u32 kind, u32 first) {
+	i64 at = list.orderCount;
+	list.setInstance(at, Instance(part = part, kind = kind, first = first));
+	list.setOrder(at, u32(at));
+	list.orderCount = at + 1;
+}

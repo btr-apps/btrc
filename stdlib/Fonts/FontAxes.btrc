@@ -1,0 +1,90 @@
+//! FontAxes: what can be set in a font file, such as its weight, and where between its drawings a setting is.
+
+import Library.Fonts.FontPart;
+
+const i64 MOST_AXES = 32;
+
+/// Something that can be set in a font from `least` to `most`: `wght` is the weight, `opsz` the size that the letters are made for.
+public struct FontAxis {
+	public const string tag;
+	public const f64 least;
+	public const f64 usual;
+	public const f64 most;
+}
+
+/// The axes of a file, and how evenly each goes from one drawing to the next.
+class FontAxes {
+	const Vector<FontAxis> axes = [];
+	/// For each axis the places from -1 to 1 where its way bends, and where it's then.
+	private const Vector<Vector<(f32, f32)>> bends = [];
+
+	/// Reads `fvar` and, if the file has it, `avar`.
+	FontAxes(FontPart? ranges, FontPart? ways) {
+		if (ranges == null) {
+			return;
+		}
+		i64 first = ranges.u16At(4);
+		i64 count = ranges.u16At(8);
+		i64 size = ranges.u16At(10);
+		if (count > MOST_AXES || size < 20) {
+			throw FormatError(f"a font with {count} axes of {size} bytes");
+		}
+		ranges.require(first, count, size);
+		for (i64 i = 0; i < count; i += 1) {
+			i64 at = first + i * size;
+			FontAxis axis = FontAxis(string.fromBytes(ranges.bytes.subrange(at, 4)), f64(ranges.i32At(at + 4)) / 65536.0, f64(ranges.i32At(at + 8)) / 65536.0, f64(ranges.i32At(at + 12)) / 65536.0);
+			if (!(axis.least <= axis.usual && axis.usual <= axis.most)) {
+				throw FormatError(f"the axis {axis.tag} doesn't go from its least to its most");
+			}
+			self.axes.push(axis);
+		}
+		if (ways != null && ways.u16At(6) == count) {
+			self.readWays(ways, count);
+		}
+	}
+
+	private void readWays(FontPart ways, i64 count) {
+		i64 at = 8;
+		for (i64 i = 0; i < count; i += 1) {
+			i64 places = ways.u16At(at);
+			ways.require(at + 2, places, 4);
+			Vector<(f32, f32)> bends = [];
+			for (i64 j = 0; j < places; j += 1) {
+				bends.push((ways.fractionAt(at + 2 + j * 4), ways.fractionAt(at + 4 + j * 4)));
+			}
+			self.bends.push(bends);
+			at += 2 + places * 4;
+		}
+	}
+
+	/// Where the axes are, each from -1 to 1 with 0 for the usual drawing. An axis that isn't in `settings` stays at that.
+	MemoryRange<f32> placesOf(Vector<(string, f64)> settings) {
+		MemoryRange<f32> places = MemoryRange.allocate<f32>(self.axes.length);
+		for (i64 i = 0; i < self.axes.length; i += 1) {
+			FontAxis axis = self.axes[i];
+			f64 set = axis.usual;
+			for setting in settings {
+				var (tag, value) = setting;
+				if (tag == axis.tag) {
+					set = Math.clamp(value, axis.least, axis.most);
+				}
+			}
+			f64 room = set < axis.usual ? axis.usual - axis.least : axis.most - axis.usual;
+			f32 place = room > 0.0 ? f32((set - axis.usual) / room) : 0.0;
+			places[i] = i < self.bends.length ? bent(place, self.bends[i]) : place;
+		}
+		return places;
+	}
+}
+
+/// Where `place` is after the way with these `bends`, which is straight between two of them.
+f32 bent(f32 place, Vector<(f32, f32)> bends) {
+	for (i64 i = 1; i < bends.length; i += 1) {
+		var (from, fromIs) = bends[i - 1];
+		var (to, toIs) = bends[i];
+		if (place >= from && place <= to) {
+			return to > from ? fromIs + (toIs - fromIs) * (place - from) / (to - from) : toIs;
+		}
+	}
+	return place;
+}

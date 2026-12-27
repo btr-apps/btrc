@@ -1,10 +1,11 @@
 //! IconCatalog: the icons that an app can show, and what each system's set of icons calls them.
 
-/// Canonical cross-platform studio and system icons. `Library` is all the music that a person has, and `Playlist` a list of songs.
-public enum IconKind : u8 { None = 0, Play = 1, Pause = 2, Stop = 3, Record = 4, Undo = 5, Redo = 6, Search = 7, Settings = 8, Folder = 9, File = 10, Save = 11, Export = 12, Add = 13, Remove = 14, Trash = 15, Close = 16, Check = 17, Warning = 18, Error = 19, Info = 20, ChevronRight = 21, ChevronDown = 22, Sidebar = 23, Inspector = 24, Library = 25, Album = 26, Playlist = 27 }
+/// Canonical cross-platform studio and system icons. `Library` is all the music that a person has, and `Playlist` a list of songs. `ChevronUpDown` says that one of
+/// several things is chosen here, on the control of a picker.
+public enum IconKind : u8 { None = 0, Play = 1, Pause = 2, Stop = 3, Record = 4, Undo = 5, Redo = 6, Search = 7, Settings = 8, Folder = 9, File = 10, Save = 11, Export = 12, Add = 13, Remove = 14, Trash = 15, Close = 16, Check = 17, Warning = 18, Error = 19, Info = 20, ChevronRight = 21, ChevronDown = 22, Sidebar = 23, Inspector = 24, Library = 25, Album = 26, Playlist = 27, ChevronUpDown = 28 }
 
 /// The last of them, for a loop over all.
-const IconKind LAST_ICON = IconKind.Playlist;
+public const IconKind LAST_ICON = IconKind.ChevronUpDown;
 
 struct IconNames {
 	string sfSymbol;
@@ -73,6 +74,9 @@ struct IconNames {
 		case IconKind.Playlist:
 			// No name for a list of songs is in all three of Adwaita, Breeze and Papirus, so on Linux this is the one for a sound.
 			return IconNames("music.note.list", "E90B", "audio-x-generic", "queue_music", "M2 4H9M2 8H7M2 12H6M12 12V4L14 5M10.5 10.5a1.5 1.5 0 1 0 0 3a1.5 1.5 0 1 0 0-3Z");
+		case IconKind.ChevronUpDown:
+			// Windows and Linux have no name for both arrows, so there it's the one that points down.
+			return IconNames("chevron.up.chevron.down", "E70D", "go-down", "unfold_more", "M5 6L8 3L11 6M5 10L8 13L11 10");
 	}
 }
 

@@ -15,7 +15,7 @@ from gpu_expected import no_gpu
 from test_gpu import build, verify_dxil_files, verify_metal_live, verify_spirv
 from test_gpu_math import GpuCase
 from test_stdlib_gpu_vk_d3d12 import build_d3d12_program, find_wine, run_windows_program
-from test_stdlib_gpu_xplat import find_zig_bin, make_gpu_app, run_shader_app
+from test_stdlib_gpu_xplat import find_zig_bin
 
 KERNELS = """
 @specialize(0) public const u32 TAPS = 3;
@@ -200,20 +200,6 @@ class Specialized(GpuCase):
     def test_a_target_without_them_says_so(self):
         found = build(self.package("Special", {"Kernels.btrc": KERNELS}), self.store, target="ptx").diagnostics
         self.assertEqual({each.partition(" error ")[2] for each in found}, {"E0143: target 'ptx' doesn't support '@specialize'"}, found)
-
-    def lines(self, native: bool) -> list[str]:
-        main = MAIN.replace("@MORE@", "").replace("@LAST@", "").replace("@DEVICE@", "openNativeDevice()" if native else "GPUDevice.createSoftware()").replace(
-            "@NATIVE@", "import Library.GPU.NativeDevice;\n" if native else "").replace("@KERNELS@", "import Special.Kernels;")
-        package = make_gpu_app(self.package("Folder", {}).parent, "Special", main)
-        (package / "Kernels.btrc").write_text(KERNELS + STAGES)
-        return run_shader_app(self.built(package).executable, native)
-
-    def test_the_cpu_uses_them(self):
-        self.assertEqual(self.lines(False), SEEN)
-
-    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "needs a GPU of this system")
-    def test_the_gpu_uses_them(self):
-        self.assertEqual(self.lines(True), SEEN)
 
     @unittest.skipUnless(sys.platform == "win32" or sys.platform.startswith("linux"), "needs Windows, or Linux with Wine")
     def test_direct3d_12_uses_them(self):

@@ -297,7 +297,7 @@ class QtControls {
 			bar.setPalette(self.colors.paletteWith([(QPaletteColorRole.Highlight, color as Color?), (QPaletteColorRole.Accent, color as Color?)]));
 		}
 		if (isEndless(tree, node)) {
-			// Qt moves a bar without a range.
+			// Qt shows a bar without a range as work that goes on.
 			bar.setRange(0, 0);
 			return;
 		}

@@ -1,0 +1,139 @@
+//! WebPage: what the page shows in which a test runs, and how the test presses, scrolls and waits there. `selectors` are those of CSS.
+
+import Library.Core.Time.Clock;
+import Library.Geometry.Rect;
+import UITests.RawPage;
+
+/// How long a test waits for what the page should show. A computer that has much else to do takes seconds for a picture.
+const i64 MOST_MILLISECONDS = 60000;
+const i64 MILLISECONDS_BETWEEN_LOOKS = 10;
+
+@ui Rect rectOf(DOMRect rect) {
+	return Rect(DOMRect_x(rect), DOMRect_y(rect), DOMRect_width(rect), DOMRect_height(rect));
+}
+
+@ui Vector<Element> elementsOf(string selectors) {
+	NodeList found = Document_querySelectorAll(Window_document(), selectors);
+	Vector<Element> elements = [];
+	for (u32 i = 0; i < NodeList_length(found); i += 1) {
+		Element? each = NodeList_item(found, i);
+		if (each != null) {
+			elements.push(each);
+		}
+	}
+	return elements;
+}
+
+class WebPage {
+	/// The size of the page.
+	@ui static Rect whole() {
+		return Rect(0.0, 0.0, Window_innerWidth(), Window_innerHeight());
+	}
+
+	@ui static i64 count(string selectors) {
+		return i64(NodeList_length(Document_querySelectorAll(Window_document(), selectors)));
+	}
+
+	/// What a person can read in each of the elements.
+	@ui static Vector<string> texts(string selectors) {
+		return elementsOf(selectors).map((each) => Element_innerText(each).trim());
+	}
+
+	@ui static Vector<Rect> places(string selectors) {
+		return elementsOf(selectors).map((each) => rectOf(Element_getBoundingClientRect(each)));
+	}
+
+	/// Where the words of each element are, without the room around them.
+	@ui static Vector<Rect> wordPlaces(string selectors) {
+		return elementsOf(selectors).map((each) => {
+			Range words = Document_createRange(Window_document());
+			Range_selectNodeContents(words, each);
+			return rectOf(Range_getBoundingClientRect(words));
+		});
+	}
+
+	/// The value that each element has for a property of CSS.
+	@ui static Vector<string> styles(string selectors, string property) {
+		return elementsOf(selectors).map((each) => CSSStyleDeclaration_getPropertyValue(Window_getComputedStyle(each), property));
+	}
+
+	/// The attribute `name` of each element, or null for one without it.
+	@ui static Vector<string?> attributes(string selectors, string name) {
+		return elementsOf(selectors).map((each) => Element_getAttribute(each, name));
+	}
+
+	/// How wide the room for the content of the first element is, without a scroll bar, and how wide the content is.
+	@ui static (f64, f64) roomAndContent(string selectors) {
+		Element first = elementsOf(selectors)[0];
+		return (Element_clientWidth(first), Element_scrollWidth(first));
+	}
+
+	/// Scrolls the first element to `place`.
+	@ui static void scroll(string selectors, f64 place) {
+		Element_setScrollTop(elementsOf(selectors)[0], place);
+	}
+
+	/// Triggers a click on the button whose text begins with `words`, without waiting for the browser's turn.
+	@ui static void click(string words) {
+		for each in elementsOf("button") {
+			if (Element_innerText(each).trim().startsWith(words)) {
+				Element_click(each);
+				return;
+			}
+		}
+		throw StateError(f"the page has no button '{words}'");
+	}
+
+	/// Presses the button whose text begins with `words`, and lets the browser deliver the click to the page.
+	static void press(string words) {
+		WebPage.click(words);
+		Clock.sleepNanos(1);
+	}
+
+	/// Waits until `isSo` gives true, while the page goes on.
+	static void waitUntil(string what, Function<bool()> isSo) {
+		i64 end = Clock.monotonicNanos() + MOST_MILLISECONDS * 1000000;
+		while (!isSo()) {
+			if (Clock.monotonicNanos() > end) {
+				throw StateError(f"the page never got there: {what}. It shows {WebPage.texts("main")}");
+			}
+			Clock.sleepMillis(MILLISECONDS_BETWEEN_LOOKS);
+		}
+	}
+}
+
+/// Counts the pictures that the page shows, and calls `seen` with each.
+class WebPictures {
+	private const OnFrame each;
+	private bool isOver = false;
+	private f64 last = -1.0;
+	i64 count { get; private set; } = 0;
+	/// The most milliseconds between two pictures.
+	f64 longest { get; private set; } = 0.0;
+
+	WebPictures(@ui Function<void()> seen = () => {}) {
+		self.each = OnFrame((time) => {
+			WebPictures? live = @weak(self);
+			if (live != null && !live.isOver) {
+				try {
+					live.take(time);
+					seen();
+				} catch (IError ignored) {}
+			}
+		});
+		requestFrame(self.each);
+	}
+
+	@ui private void take(f64 time) {
+		if (self.last >= 0.0) {
+			self.count += 1;
+			self.longest = Math.max(self.longest, time - self.last);
+		}
+		self.last = time;
+		requestFrame(self.each);
+	}
+
+	@noThrow void stop() {
+		self.isOver = true;
+	}
+}

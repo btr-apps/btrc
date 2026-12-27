@@ -1,0 +1,63 @@
+//! ThemeWindow: a real window of the system with controls in the theme SoMa. A test starts it with `BTRC_GUI_BACKGROUND=1`, looks at the window and
+//! ends it. With the word `frames` something moves in every picture, and the program says how many objects the pictures have made.
+
+import Library.Commands.Commands;
+import Library.Core.Memory.Runtime;
+import Library.Core.Reactive.State;
+import Library.UI.ThemeCatalog;
+import Library.UI.Themes.SoMa;
+import Library.UI.Tree.Display;
+import Library.UI.View.{UI, View, Window};
+
+/// After so many pictures the fonts and the pipelines are there, and the count begins.
+const i64 FIRST_FRAMES = 240;
+const i64 COUNTED_FRAMES = 600;
+
+/// Counts what the main thread makes between two pictures: all of one frame, with its layout, its looks and what the GPU gets.
+class FrameCount {
+	private i64 frames = 0;
+	private i64 before = 0;
+	private i64 made = 0;
+	private i64 most = 0;
+	private i64 began = 0;
+
+	/// How far the bar is in the picture that is seen at `seenAt`.
+	f64 share(i64 seenAt) {
+		i64 now = Runtime.allocationCount();
+		self.frames += 1;
+		if (self.frames == FIRST_FRAMES) {
+			self.began = seenAt;
+			self.made = 0;
+			self.most = 0;
+		} else if (self.frames <= FIRST_FRAMES + COUNTED_FRAMES) {
+			self.made += now - self.before;
+			self.most = Math.max(self.most, now - self.before);
+		}
+		if (self.frames == FIRST_FRAMES + COUNTED_FRAMES) {
+			f64 seconds = f64(seenAt - self.began) / 1.0e9;
+			Console.print(f"{COUNTED_FRAMES} frames in {seconds} s, {self.made} objects made, at most {self.most} in one frame");
+		}
+		self.before = Runtime.allocationCount();
+		f64 turn = f64(seenAt % 2000000000) / 1.0e9;
+		return turn < 1.0 ? turn : 2.0 - turn;
+	}
+}
+
+Window settings(Commands commands, bool isCounting) {
+	State<string> name = State("Late Night");
+	State<bool> isOn = State(true);
+	Window window = UI.window("Settings", 400.0, 240.0);
+	Vector<View> controls = [
+		UI.textField(name, "Name"), UI.toggle(isOn).labeled("Crossfade"), UI.button(commands.action("save", "Save", () => {})).background(Ink.Accent),
+	];
+	if (isCounting) {
+		FrameCount count = FrameCount();
+		controls.push(UI.progress(count.share(window.display.seenAt)));
+	}
+	return window.body(UI.column(controls, gap = 16.0).pad(24.0));
+}
+
+void main() {
+	bool isCounting = Runtime.args().indexOf("frames") >= 0;
+	UI.run((commands) => [settings(commands, isCounting)], theme = SoMa());
+}

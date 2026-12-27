@@ -17,8 +17,7 @@ import Library.UI.Layout.{EdgeRoom, FormLook, TextMeasurer, ViewLook};
 import Library.UI.Question;
 import Library.UI.RawAppKit;
 import Library.UI.Services.{AppKitServices, Menu};
-import Library.UI.Theme;
-import Library.UI.ThemeCatalog;
+import Library.UI.{Person, Theme, ThemeCatalog};
 import Library.UI.Tree.{ControlHost, Session, Values, ViewTree};
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
@@ -117,8 +116,7 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 		self.frames?.start();
 	}
 
-	public bool reducesMotion { get => NSWorkspace_accessibilityDisplayShouldReduceMotion(NSWorkspace_sharedWorkspace()); }
-	public bool hasHighContrast { get => systemTheme() == ThemeMode.HighContrast; }
+	public Person person { get => Person(moreContrast = systemTheme() == ThemeMode.HighContrast, lessMotion = NSWorkspace_accessibilityDisplayShouldReduceMotion(NSWorkspace_sharedWorkspace()), direction = systemDirection(), textSize = self.texts.textScale); }
 
 	public Color colorOf(Ink ink) {
 		return self.colors.colorOf(ink);

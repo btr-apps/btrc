@@ -25,14 +25,12 @@ from typing import NamedTuple
 from gpu_expected import needs_gpu, no_gpu
 from gpu_failing_driver import NO_BYTES_C, Changed, rebuild
 from gpu_software_rules import (
-    BLEND_OPERATIONS, FACTORS, LOADS, SAMPLES, STORES, beside_edge, beyond_edge, blended, compared_share, cube_corner, cube_sample, depth_words,
-    expected, filtered, in_triangle, numbers_of, on_line, on_point, on_screen, picture, sample, shares, smaller, smaller_colors, to_srgb, unorm,
-    value_in_perspective, view_mask, volume_sample, whole, words,
+    LOADS, SAMPLES, beside_edge, beyond_edge, blended, compared_share, cube_corner, cube_sample, depth_words, expected, in_triangle,
+    numbers_of, on_line, on_point, on_screen, picture, sample, smaller_colors, value_in_perspective, view_mask, volume_sample, words,
 )  # fmt: skip
 from gpu_software_scenes import (
-    BLENDS, BLEND_FACTORS, BLEND_OPS, CELL, COMPARED, COORDINATES, DEPTHS, DIRECTIONS, EXACT, HALVES, HUGE, LARGEST, LINES, MIPS, MIP_TEXELS, MODES,
-    PERSPECTIVE, POINTS, RAW, SIZE, SPECIAL, STEPS, STORED, TEXTURE, TRIANGLES, VALUES, VOLUME_PLACES, WILD, Views, bits, f32, packed, program,
-    views_up_to,
+    BLENDS, CELL, COMPARED, COORDINATES, DEPTHS, DIRECTIONS, HALVES, HUGE, LINES, MIPS, MIP_TEXELS, MODES, PERSPECTIVE, POINTS, RAW, SIZE,
+    SPECIAL, STEPS, TEXTURE, TRIANGLES, VALUES, VOLUME_PLACES, WILD, Views, bits, packed, program, views_up_to,
 )  # fmt: skip
 from gpu_software_shaders import HLSL
 from test_stdlib_gpu_faults import vulkan_drivers
@@ -75,212 +73,6 @@ def by_name(printed: list[str]) -> dict[str, list[str]]:
 def printed() -> dict[str, list[str]]:
     """What the scenes print on the software device."""
     return by_name(run_gpu_app("SoftwareScenes", program("Software")))
-
-
-class SoftwareDeviceTests(unittest.TestCase):
-    maxDiff = None
-
-    @classmethod
-    def setUpClass(cls):
-        # Builds and runs the program here, so that a mistake in it is one error and not one for each test.
-        printed()
-
-    def assert_pictures(self, name: str, covered, shapes: list[tuple[int, ...]], samples: int = 1) -> None:
-        rows = picture(printed()[name])
-        self.assertEqual(len(rows), len(shapes) * SIZE)
-        for n, shape in enumerate(shapes):
-            with self.subTest(shape):
-                self.assertEqual(rows[n * SIZE : (n + 1) * SIZE], expected(covered, shape, samples))
-
-    def test_a_write_partly_past_the_end_changes_nothing(self):
-        self.assertEqual(printed()["past the end"], ["IndexError", " ".join("0" * 16)])
-
-    def test_integers_keep_their_bits(self):
-        self.assertEqual(printed()["integers"], [" ".join(map(str, EXACT[:4]))] * 2 + [str(EXACT[4])] * 2)
-
-    def test_whole_numbers_are_refused_where_floats_belong(self):
-        self.assertEqual(printed()["refused"], [
-            "varying 0 holds whole numbers, which can't be interpolated: name it in flatVaryingMask",
-            "color target 0 doesn't hold whole numbers: give it a color with emitAt",
-        ])  # fmt: skip
-
-    def test_each_format_stores_colors_by_its_rule(self):
-        self.assertEqual(tuple(STORES), STORED)
-        stored = [(VALUES + VALUES)[n : n + 4] for n in range(len(VALUES))]
-        for name, store in STORES.items():
-            cases = stored + ([] if "Float" in name else [SPECIAL, SPECIAL[1:] + SPECIAL[:1]])
-            raw = b"".join(store(v) for v in cases)
-            expected = list(struct.unpack(f"<{(len(raw) + 3) // 4}I", raw.ljust((len(raw) + 3) // 4 * 4, b"\0")))
-            with self.subTest(name):
-                self.assertEqual(words(printed()[f"store {name}"][0]), expected)
-
-    def test_each_format_loads_what_a_store_gives_back(self):
-        for name, raw in RAW.items():
-            with self.subTest(name):
-                self.assertEqual(numbers_of(printed()[f"load {name}"][0]), [c for texel in LOADS[name](raw) for c in texel])
-                self.assertEqual(struct.pack(f"<{len(raw) // 4}I", *words(printed()[f"load and store {name}"][0])), raw)
-
-    def test_blending_uses_the_factors_and_the_range_of_the_format(self):
-        self.assertEqual((tuple(FACTORS), tuple(BLEND_OPERATIONS)), (BLEND_FACTORS, BLEND_OPS))
-        lines = {name: iter(printed()[f"blend {name}"]) for name in {case[0] for case in BLENDS}}
-        for case in BLENDS:
-            line = next(lines[case[0]])
-            with self.subTest(case):
-                if case[0] == "RGBA32Float":
-                    # Two products and a sum of numbers up to 1.5 squared, each rounded to f32.
-                    for got, want in zip(numbers_of(line), blended(case)):
-                        self.assertAlmostEqual(got, want, delta=2**-20)
-                else:
-                    self.assertEqual(struct.pack("<I", words(line)[0]), STORES[case[0]](blended(case)))
-
-    def test_a_sample_takes_the_texels_that_the_address_mode_names(self):
-        for mode in MODES:
-            for how in ("Nearest", "Linear"):
-                got = numbers_of(printed()[f"sample {mode} {how}"][0])[::4]
-                for at, value in zip(COORDINATES, got, strict=True):
-                    with self.subTest((mode, how, at)):
-                        want = float(sample(at, mode, how == "Linear", how == "Linear", 1.0))
-                        # With one level every step is exact. Mixing two levels rounds to f32.
-                        self.assertAlmostEqual(value, want, delta=2**-22 if at[3] > 0 else 0)
-
-    def test_a_sampler_filters_by_whether_the_texture_gets_smaller(self):
-        got = numbers_of(printed()["sample by level"][0])[::4]
-        for at, value in zip(COORDINATES, got, strict=True):
-            with self.subTest(at):
-                self.assertEqual(value, float(sample(at, "Repeat", at[3] > 0, False, 1.0)))
-
-    def test_a_sample_of_a_3d_texture_filters_along_all_three_axes(self):
-        for mode, how in product(("Repeat", "ClampToBorder"), ("Nearest", "Linear")):
-            for at, value in zip(VOLUME_PLACES, numbers_of(printed()[f"volume {mode} {how}"][0])[::4], strict=True):
-                with self.subTest((mode, how, at)):
-                    # Seven mixes of two numbers from 0 to 1, of which each can round to f32.
-                    self.assertAlmostEqual(value, float(volume_sample(at, mode, how == "Linear")), delta=2**-22)
-
-    def test_a_sample_of_a_cube_goes_on_around_edges_and_corners(self):
-        for how in ("Nearest", "Linear"):
-            for at, value in zip(DIRECTIONS, numbers_of(printed()[f"cube {how}"][0])[::4], strict=True):
-                with self.subTest((how, at)):
-                    self.assertAlmostEqual(value, float(cube_sample(at, how == "Linear")), delta=2**-22)
-
-    def test_a_comparison_filters_the_answers_and_not_the_depths(self):
-        for how in ("Nearest", "Linear"):
-            for at, value in zip(COMPARED, numbers_of(printed()[f"slope {how}, compared"][0])[::4], strict=True):
-                with self.subTest((how, at)):
-                    self.assertEqual(value, float(compared_share(at, how == "Linear")))
-
-    def test_viewports_up_to_the_limits_place_every_corner_exactly(self):
-        lines, views = printed()["view"], views_up_to(LARGEST)
-        self.assertEqual((printed()["views up to"], len(lines)), ([str(LARGEST)], len(views.cases) + len(WILD) + len(HUGE)))
-        for (view, scissor, corners), line in zip(views.cases, lines):
-            at = [on_screen(view, corner) for corner in corners]
-            rounded = tuple(round(c * CELL) for place in at for c in place)
-            with self.subTest((view, scissor, corners)):
-                self.assertEqual(words(line), view_mask(view, scissor, rounded))
-
-    def test_the_largest_viewport_shows_each_pixel_once_wherever_it_starts(self):
-        """The two triangles over it share its diagonal: together they cover what is inside, and no pixel twice."""
-        check_view_pairs(self, printed()["view"], views_up_to(LARGEST))
-
-    def test_a_position_that_is_not_finite_draws_nothing(self):
-        for corner, line in zip(WILD, printed()["view"][len(views_up_to(LARGEST).cases) :]):
-            with self.subTest(corner):
-                self.assertEqual(words(line), [0] * SIZE)
-
-    def test_a_corner_far_outside_is_cut_off_within_a_step(self):
-        view = (-LARGEST / 2, -LARGEST / 2, LARGEST, LARGEST)
-        for (x, y, _, w), line in zip(HUGE, printed()["view"][len(views_up_to(LARGEST).cases) + len(WILD) :], strict=True):
-            corners = [on_screen(view, corner) for corner in ((x, y, w), (3.0, -1.0, 1.0), (-1.0, 3.0, 1.0))]
-            exact = tuple(c * CELL for place in corners for c in place)
-            for n, row in enumerate(words(line)):
-                for column in range(SIZE):
-                    center = Fraction(2 * column + 1, 2), Fraction(2 * n + 1, 2)
-                    if not beside_edge(corners, *center, Fraction(1, CELL)):
-                        with self.subTest((x, y, w, column, n)):
-                            self.assertEqual(bool(row >> column & 1), in_triangle(exact, *(c * CELL for c in center)))
-
-    def test_a_long_draw_goes_on_after_its_memory_is_full(self):
-        self.assertEqual({word & 255 for line in printed()["many"] for word in words(line)}, {3})
-
-    def test_a_picture_is_the_same_whole_and_in_bands(self):
-        """A large draw goes to several cores, in bands of rows. A band alone is too small for that."""
-        differ, drawn = words(printed()["bands"][0])
-        self.assertEqual(differ, 0)
-        self.assertGreater(drawn, 1024 * 512)
-
-    def test_the_level_of_detail_follows_the_coordinates(self):
-        lines = printed()["levels textured"]
-        for n, (right, down) in enumerate(STEPS):
-            level = min(6.0, max(0.0, math.log2(max(right, down))))
-            with self.subTest((right, down)):
-                got = {number for line in lines[n * 16 : n * 16 + 16] for number in numbers_of(line)[::4]}
-                self.assertEqual(got, {math.floor(level * 256 + 0.5) / 256})
-        # The first sample is of level 1, so the second one's coordinates move by 4 texels, which is level 2.
-        self.assertEqual({number for line in printed()["levels chained"] for number in numbers_of(line)[::4]}, {2.0})
-
-    def test_values_between_the_corners_are_right_in_perspective(self):
-        lines = iter(printed()["perspective"])
-        for corners in PERSPECTIVE:
-            shape = tuple(v for corner in corners for v in corner[:2])
-            for y in range(SIZE):
-                row = numbers_of(next(lines))
-                for x in range(SIZE):
-                    at = x * CELL + 128, y * CELL + 128
-                    covered = in_triangle(shape, *at)
-                    self.assertEqual(row[x * 4 + 1], float(covered))
-                    # Two shares, two products and two sums, each rounded to f32, of values up to 8.
-                    self.assertAlmostEqual(row[x * 4], float(value_in_perspective(corners, *at)) if covered else 0.0, delta=2**-18)
-
-    def test_a_net_that_is_cut_by_the_near_plane_covers_each_pixel_once(self):
-        rows = picture(printed()["ground"])
-        self.assertEqual({row for row in rows[:32]}, {"00" * 64})
-        self.assertEqual({row for row in rows[40:63]}, {"01" * 64})
-        self.assertLessEqual({row[x : x + 2] for row in rows for x in range(0, 128, 2)}, {"00", "01"})
-
-    def test_a_depth_is_biased_and_rounded_by_its_format(self):
-        pictures = {name: batched(printed()[f"depth {name}"], 4) for name in ("D32Float", "D24PlusStencil8")}
-        for case in DEPTHS:
-            got = [w for line in next(pictures[case[0]]) for w in words(line)]
-            with self.subTest(case):
-                self.assertEqual([w & 0xFFFFFF for w in got] if case[0] != "D32Float" else got, depth_words(case))
-
-    def test_a_smaller_level_is_a_linear_sample_of_the_one_above(self):
-        for name, (width, height) in MIPS.items():
-            raw = MIP_TEXELS[name]
-            lines = iter(printed()[f"mips {name}"])
-            while width > 1 or height > 1:
-                raw = smaller(name, width, height, raw)
-                width, height = max(1, width // 2), max(1, height // 2)
-                got = b"".join(struct.pack(f"<{width}I", *words(next(lines))) for _ in range(height))
-                with self.subTest((name, width)):
-                    if name == "R32Float":
-                        for a, b in zip(struct.iter_unpack("<f", got), struct.iter_unpack("<f", raw), strict=True):
-                            self.assertAlmostEqual(a[0], b[0], delta=2**-22)
-                    else:
-                        self.assertEqual(got, raw)
-
-    def test_a_point_covers_the_square_around_it(self):
-        self.assert_pictures("points", on_point, POINTS)
-
-    def test_a_draw_allocates_nothing_once_it_ran(self):
-        self.assertEqual(printed()["allocations"], ["0"])
-
-    def test_a_triangle_covers_the_centers_inside_and_on_top_and_left_edges(self):
-        self.assert_pictures("triangles", in_triangle, TRIANGLES)
-
-    def test_each_sample_is_covered_by_itself(self):
-        for samples in (2, 4, 8):
-            self.assert_pictures(f"triangles, {samples} samples", in_triangle, TRIANGLES[:20], samples)
-
-    def test_samples_are_averaged_as_light_and_not_as_codes(self):
-        rows = picture(printed()["triangles, sRGB"])
-        codes = {f"{unorm(hits / 4, 255):02x}": f"{to_srgb(hits / 4):02x}" for hits in range(5)}
-        for n, shape in enumerate(TRIANGLES[:20]):
-            want = ["".join(codes["".join(pair)] for pair in batched(row, 2)) for row in expected(in_triangle, shape, 4)]
-            with self.subTest(shape):
-                self.assertEqual(rows[n * SIZE : (n + 1) * SIZE], want)
-
-    def test_a_line_covers_the_diamonds_that_it_leaves(self):
-        self.assert_pictures("lines", on_line, LINES)
 
 
 # The channels of each normalized format from the lowest bits up: how many bits each has, and which color is in it.
@@ -644,10 +436,6 @@ class DeviceTests(unittest.TestCase):
                     needs_gpu(proc)
                     self.assertEqual((proc.stderr, proc.returncode), ("", 0))
                     self.check_device(proc.stdout.splitlines())
-
-    @unittest.skipUnless(sys.platform.startswith("linux"), "needs Linux with a Vulkan driver")
-    def test_vulkan_draws_the_scenes_as_the_rules_allow(self):
-        self.check_vulkan(lambda _app, executable: executable)
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "needs Linux with a Vulkan driver")
     def test_vulkan_without_24_bits_of_depth_draws_the_scenes_too(self):

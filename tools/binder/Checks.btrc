@@ -229,7 +229,7 @@ class Checks {
 		const Function<TypeName?(string)> read = self.types.read;
 		TypeName? type = read(said);
 		string object = self.rules.word("objc_id");
-		if (type == null || type.function != null || type.base == object || type.base == self.language.empty) {
+		if (type == null || type.function != null || self.rules.isWord(type.base, ["objc_id", "objc_sel"]) || type.base == self.language.empty) {
 			return;
 		}
 		bool isObject = self.unit.classes.has(type.base);

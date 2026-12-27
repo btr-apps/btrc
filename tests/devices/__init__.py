@@ -55,7 +55,7 @@ ROOT = Path(__file__).resolve().parents[2]
 HOME = Path(os.environ.get("BTRC_DEVICES_HOME") or Path.home() / ".cache/btrc/devices")
 DEVICES = {  # the module of each device
     "iphone": "iphone", "iphone27": "iphone", "ipad": "iphone", "safari": "safari", "android": "android", "android-10": "android", "chrome": "chrome",
-    "chrome-swiftshader": "chrome", "chrome-one-thread": "chrome", "linux-arm64": "linux", "linux-arm64-glibc": "linux", "windows": "windows"}
+    "chrome-swiftshader": "chrome", "chrome-one-thread": "chrome", "firefox": "firefox", "firefox-one-thread": "firefox", "linux-arm64": "linux", "linux-arm64-glibc": "linux", "windows": "windows"}
 SIGNAL = re.compile(rb"(?m)^(Child process terminated with signal \d+: .*|Aborted|Segmentation fault|Killed|Terminated|Bus error|"
                     rb"Illegal instruction|Floating point exception)( \(core dumped\))? *\n\Z")
 BUILD = """import json, os, sys

@@ -1,0 +1,78 @@
+//! What goes into a vertex function, from there to a pixel function, and what can't.
+
+struct Vertex {
+	@position f32x4 position;
+	f32x2 uv;
+	u32 layer;
+}
+
+struct Other {
+	@position f32x4 position;
+	f32x2 uv;
+}
+
+struct Wide { // 8: error E0103: '@position' is for numbers of 32 bits and vectors of them, and 'depth' is i8
+	@position f32x4 position;
+	i8 depth;
+}
+
+struct Many { // 8: error E0103: '@position' is for at most 16 fields, not 17
+	@position f32x4 position;
+	f32 n0;
+	f32 n1;
+	f32 n2;
+	f32 n3;
+	f32 n4;
+	f32 n5;
+	f32 n6;
+	f32 n7;
+	f32 n8;
+	f32 n9;
+	f32 n10;
+	f32 n11;
+	f32 n12;
+	f32 n13;
+	f32 n14;
+	f32 n15;
+}
+
+struct Flat {
+	@flat i8 depth; // 8: error E0103: expected a gpuvarying, found i8
+}
+
+struct Loose {
+	f32x2 uv;
+}
+
+@gpu(vertex) Loose loose() { // 14: error E0103: expected a gpuvertexoutput, found Loose
+	return Loose(f32x2(0.0));
+}
+
+@gpu(pixel) f32x4 input(@vertexInput f32x4 point) { // 19: error E0136: effect 'gpuVertexOnly' conflicts with restriction 'gpuVertexOnly' on 'input'
+	return point;
+}
+
+@gpu(pixel) f32x4 both(Vertex a, Other b) { // 19: error E0103: 'both' has more than one parameter that a call leaves out
+	return a.position;
+}
+
+@gpu(vertex) f32x4 takes(Vertex at) { // 26: error E0136: 'gpuVertexOutputParam' has effect 'gpuPixelOnly', forbidden here (gpuPixelOnly)
+	return at.position;
+}
+
+@gpu(pixel) f32x4 paint(Vertex at, f32x4 tint) {
+	return tint;
+}
+
+GPUCall aCallWithoutTheArgument() {
+	return GPU.call(paint); // 9: error E0103: 'paint' takes 1 argument, not 0
+}
+
+GPUCall aCallWithOneTooMany() {
+	return GPU.call(paint, f32x4(1.0), 2); // 9: error E0103: 'paint' takes 1 argument, not 2
+}
+
+/// The function takes the vertex function's output, so the call has nothing for it.
+GPUCall aCallThatIsRight() {
+	return GPU.call(paint, f32x4(1.0));
+}

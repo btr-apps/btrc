@@ -1,0 +1,153 @@
+//! The shaders of the scenes for this computer's GPU, as `@gpu` functions, and how far its driver goes where the rules leave something open.
+
+import GPUTests.{Devices, DrawingRules, SoftwareScenes, WrittenShaders};
+import Library.Core.MemoryRange;
+import Library.GPU.{Backend, Device, Format, Kernels, RenderPassDesc, Settings, ShaderCalls, ShaderModule};
+import Library.System.File;
+
+struct Shaded {
+	@position f32x4 position;
+	f32x4 value;
+}
+
+@gpu(vertex) Shaded plain(ReadBuffer<f32x4> from) {
+	u32 n = GPU.vertexIndex() * 2;
+	return Shaded(from[n], from[n + 1]);
+}
+
+@gpu(pixel) f32x4 shown(Shaded at) {
+	return at.value;
+}
+
+@gpu(pixel) f32x4 picked(Shaded at, ReadBuffer<f32x4> values) {
+	return values[u32(at.position.x)];
+}
+
+@gpu(pixel) f32x4 textured(Shaded at, Texture2D<f32> texels, Sampler how) {
+	return sample(texels, how, at.value.xy);
+}
+
+/// The second sample's coordinates move as many times faster as the first one's color says.
+@gpu(pixel) f32x4 chained(Shaded at, Texture2D<f32> texels, Sampler how) {
+	f32 more = 1.0 + sample(texels, how, at.value.xy).x;
+	return sample(texels, how, at.value.xy * more);
+}
+
+@gpu(compute, workgroup = [1, 1, 1]) void loads(ReadBuffer<f32x4> _from, Texture2D<f32> texels, Sampler _how, WriteBuffer<f32x4> to) {
+	u32 n = GPU.globalId().x;
+	to[n] = load(texels, u32x2(n, 0), 0);
+}
+
+@gpu(compute, workgroup = [1, 1, 1]) void samples(ReadBuffer<f32x4> from, Texture2D<f32> texels, Sampler how, WriteBuffer<f32x4> to) {
+	f32x4 at = from[GPU.globalId().x];
+	to[GPU.globalId().x] = sampleLevel(texels, how, at.xy, at.w);
+}
+
+@gpu(compute, workgroup = [1, 1, 1]) void samples3D(ReadBuffer<f32x4> from, Texture3D<f32> texels, Sampler how, WriteBuffer<f32x4> to) {
+	f32x4 at = from[GPU.globalId().x];
+	to[GPU.globalId().x] = sampleLevel(texels, how, at.xyz, at.w);
+}
+
+/// A module for what an `@gpu` function can't say, for Metal or Vulkan: the size of a point, a sample of a cube, and a comparison. Its slots are those that `SceneRig` names.
+ShaderModule written(GPUBackendKind kind, string name, GPUShaderStage stage) {
+	if (kind == GPUBackendKind.Metal) {
+		ShaderBindingInfo from = ShaderBindingInfo(0, ShaderBindingKind.StorageBuffer, readOnly = true);
+		Vector<ShaderBindingInfo> bindings = stage == GPUShaderStage.Vertex ? [from] : [
+			from, ShaderBindingInfo(1, ShaderBindingKind.SampledTexture, readOnly = true), ShaderBindingInfo(2, ShaderBindingKind.Sampler, readOnly = true),
+			ShaderBindingInfo(3, ShaderBindingKind.StorageBuffer),
+		];
+		return ShaderModule(ShaderFormat.MSL, ShaderReflection(name, stage, bindings = bindings), scenesInMetal());
+	}
+	return ShaderModule.fromSPIRV("main", stage, File.readBytes(f"data/Scenes/{name}.spv"), 1, 1, 1);
+}
+
+/// How far a driver goes where the rules leave something open, or where it has a fault.
+struct Freedom {
+	/// How far an edge moves when a triangle that is much larger than the target is cut, as a share of its size.
+	const f64 cut = 0.0;
+	/// The error of a stored color in steps. Direct3D 12 allows 0.6. Vulkan only says that a color should be rounded to the nearest step, so
+	/// it can be the other one of the two around it.
+	const f64 store = 0.6;
+	/// How far a level of detail can be off. Direct3D 12 has 8 bits below a whole level and Vulkan asks for 4. Metal names no number, and Apple's
+	/// GPUs take level 0.508 for less than a half.
+	const f64 level = 1.0 / 256.0;
+	/// Whether the fourth texel where three faces of a cube meet is another one than the average of the three.
+	const bool cubeCorners = false;
+	/// Whether a direction exactly between two faces takes another one than Vulkan and Direct3D 12 name: z before y, and y before x. Metal names
+	/// none. SwiftShader takes x for (-1, -1, 1), which is a fault of it.
+	const bool cubeTies = false;
+	/// Whether a triangle as large as the largest viewport can be left out where only the last pixels of it are in the target. No rule allows
+	/// this: it's a fault of lavapipe. The same triangle trimmed to the target has to be right.
+	const bool dropsFar = false;
+	/// Whether the texels around a cube's edge are undefined where a compute shader filters. No rule allows this: SwiftShader puts them beside
+	/// each face before a draw, and forgets it before a dispatch.
+	const bool cubeEdges = false;
+	/// Whether a number that is too large for 16 bits is stored as NaN. No rule allows this either: it's a fault of SwiftShader.
+	const bool largeIsNaN = false;
+}
+
+/// This computer's GPU with the scenes, and what it's allowed.
+class DeviceRig {
+	SceneRig rig;
+	Freedom freedom;
+	/// How far a corner can be moved to a place that the device has, in 1/256 pixel. Vulkan lets a device have 4 bits for them.
+	i64 moved;
+
+	DeviceRig(GPUDevice device, SceneRig rig) {
+		self.rig = rig;
+		string name = device.adapterInfo.name;
+		self.freedom = device.adapterInfo.kind == GPUBackendKind.Metal ? Freedom(cut = 1.0 / 2048.0, level = 1.0 / 64.0, cubeCorners = true, cubeTies = true) : name.contains("llvmpipe") ? Freedom(cut = 1.0 / 8192.0, store = 0.99, dropsFar = true) : name.contains("SwiftShader") ? Freedom(cubeTies = true, cubeEdges = true, largeIsNaN = true) : Freedom();
+		i32 places = device.adapterInfo.subPixelBits;
+		self.moved = places < 8 ? CELL >> i64(places) : 0;
+	}
+
+	/// Whether the device can draw on this many samples and resolve them. Only 1 and 4 are promised.
+	bool hasSamples(i32 samples) {
+		return samples == 1 || samples == 4 || self.rig.device.formatSupport(GPUFormat.RGBA8Unorm).hasSamples(samples);
+	}
+}
+
+/// Runs `body` with this computer's GPU and the shaders of the scenes.
+void withDevice(Function<void(DeviceRig)> body) {
+	onOwnGPU((device) => {
+		GPUBackendKind kind = device.adapterInfo.kind;
+		ShaderCalls shaders = ShaderCalls(device);
+		// A call needs something for each parameter. The modules don't depend on it.
+		GPUBuffer some = device.createBuffer(16, WORDS);
+		try {
+			GPUTexture flat = device.createTexture(1, 1, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED);
+			try {
+				GPUTexture deep = device.createTextureWithDesc(GPUTextureDesc(1, 1, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, GPUTextureDimension.D3));
+				try {
+					GPUSampler how = device.createSampler();
+					try {
+						Map<string, ShaderModule> modules = {
+							"plain": shaders.module(GPU.call(plain, some.argument())), "shown": shaders.module(GPU.call(shown)),
+							"picked": shaders.module(GPU.call(picked, some.argument())),
+							"textured": shaders.module(GPU.call(textured, flat.argument(), how.argument())),
+							"chained": shaders.module(GPU.call(chained, flat.argument(), how.argument())),
+							"loads": shaders.module(GPU.call(loads, some.argument(), flat.argument(), how.argument(), some.argument())),
+							"samples": shaders.module(GPU.call(samples, some.argument(), flat.argument(), how.argument(), some.argument())),
+							"samples3D": shaders.module(GPU.call(samples3D, some.argument(), deep.argument(), how.argument(), some.argument())),
+						};
+						Function<ShaderModule(string, GPUShaderStage)> moduleOf = (name, stage) => modules[name] || written(kind, name, stage);
+						body(DeviceRig(device, SceneRig(device, moduleOf, kind == GPUBackendKind.D3D12 ? "plain" : "plainPoint")));
+					} finally {
+						how.close();
+					}
+				} finally {
+					deep.close();
+				}
+			} finally {
+				flat.close();
+			}
+		} finally {
+			some.close();
+		}
+	});
+}
+
+/// Whether this system's GPU takes the shaders that are written in another language. Direct3D 12 has none of them here.
+bool takesWritten(DeviceRig each) {
+	return each.rig.device.adapterInfo.kind != GPUBackendKind.D3D12;
+}

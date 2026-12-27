@@ -1,0 +1,198 @@
+//! Objects: icons for a music app as small lit models: a crate of records, a record player, a cassette, a knob and a heart.
+//!
+//! Each function makes its model anew. A theme or an app calls it once and keeps what it gets, and has only those that it calls.
+
+import Library.UI.Models.{Drive, Finish, Model, Outline, Pose};
+import Library.UI.Motion.Spring;
+
+const f32x3 UP = f32x3(0.0, 1.0, 0.0);
+const f32x3 ACROSS = f32x3(1.0, 0.0, 0.0);
+const f32x3 FORWARD = f32x3(0.0, 0.0, 1.0);
+
+/// Swings past its end twice before it stands, as a light thing does that was pushed.
+Spring lively() {
+	return Spring(0.468, 0.665);
+}
+
+/// A model that hops when it's chosen: its first joint.
+i32 addHop(Model model, f64 height) {
+	return model.addJoint(Joint.slide(model.addDrive(Drive.hop(height, 0.3)), UP));
+}
+
+/// A tilt to both sides that dies away. For each unit it's as large as `turn` says at most.
+i32 addRock(Model model, f32x3 pivot, f32x3 axis, f32 turn, i32 parent) {
+	return model.addJoint(Joint.hinge(model.addDrive(Drive.kick(Spring(0.44, 0.667), 13.5)), pivot, axis, turn, parent));
+}
+
+/// A crate of records. The one in front comes up, and its record a little farther.
+public Model recordCrate() {
+	Model model = Model(ModelCamera(1.92, 0.30, 0.50, 0.02));
+	i32 hop = addHop(model, 0.156);
+	i32 squash = model.addDrive(Drive.kick(Spring(0.25, 0.3), 20.0, 0.28));
+	i32 body = model.addJoint(Joint(hop, squash, f32x3(0.0, -1.0, 0.0), growth = f32x3(0.05, -0.13, 0.05)));
+	i32 chosen = model.addDrive(Drive.follow(lively(), Spring(0.3, 0.0)));
+	i32 rise = model.addJoint(Joint.slide(chosen, f32x3(0.0, 0.26, 0.0), body));
+	i32 front = addRock(model, f32x3(0.0, -0.65, 0.30), ACROSS, -0.11, rise);
+	i32 record = model.addJoint(Joint.slide(chosen, f32x3(0.0, 0.239, -0.024), front));
+	addCrate(model, body);
+	Vector<f32x3> colors = [f32x3(0.60, 0.012, 0.045), f32x3(0.95, 0.86, 0.70), f32x3(0.03, 0.20, 0.30), f32x3(0.95, 0.55, 0.10)];
+	for (i64 i = 0; i < colors.length; i += 1) {
+		model.addBox(sleevePose(i, f32x3(0.0)), f32x3(0.78, 0.78, 0.035), 0.012, Finish.plain(colors[i], 0.45), i == 0 ? front : body);
+	}
+	model.addExtruded(sleevePose(0, f32x3(0.0, 0.16, 0.035)), Outline.circle(0.40), 0.003, 0.0, Finish.plain(f32x3(0.92, 0.76, 0.52), 0.42), front);
+	model.addExtruded(sleevePose(0, f32x3(0.0, 0.16, 0.035)), Outline.circle(0.25), 0.006, 0.0, Finish.plain(f32x3(0.80, 0.26, 0.06), 0.42), front);
+	model.addExtruded(sleevePose(0, f32x3(0.0, 0.10, -0.075)), Outline.circle(0.70), 0.016, 0.006, Finish.turned(f32x3(0.018), 0.24, 0.0, f32x3(0.0, 0.0998, 0.995)), record);
+	model.addExtruded(sleevePose(0, f32x3(0.0, 0.10, -0.075)), Outline.circle(0.22), 0.019, 0.0, Finish.plain(f32x3(0.95, 0.62, 0.12)), record);
+	return model;
+}
+
+/// Where a point of sleeve `i` is, counted from the front. They lean back.
+Pose sleevePose(i64 i, f32x3 at) {
+	f32x3 middle = f32x3(0.0, 0.10 + 0.05 * f32(i), 0.30 - 0.21 * f32(i));
+	return Pose(middle + at).turned(middle - f32x3(0.0, 0.75, 0.0), ACROSS, -0.10);
+}
+
+void addCrate(Model model, i32 joint) {
+	f32x3 dark = f32x3(0.36, 0.165, 0.065);
+	f32x3 light = f32x3(0.72, 0.43, 0.20);
+	Finish along = Finish.wood(dark, light, 0.55);
+	Finish aside = Finish.wood(dark, light, 0.55, FORWARD);
+	Vector<f32> heights = [-0.869, -0.570, -0.261];
+	Vector<f32> halves = [0.131, 0.112, 0.141];
+	for (i64 i = 0; i < 3; i += 1) {
+		model.addBox(Pose.at(0.0, heights[i], 0.52), f32x3(0.98, halves[i], 0.04), 0.02, along, joint);
+		model.addBox(Pose.at(0.0, heights[i], -0.52), f32x3(0.98, halves[i], 0.04), 0.02, along, joint);
+	}
+	for side in [f32(-1.0), f32(1.0)] {
+		model.addBox(Pose.at(0.94 * side, heights[0], 0.0), f32x3(0.04, halves[0], 0.47), 0.02, aside, joint);
+		model.addBox(Pose.at(0.94 * side, heights[1], 0.0), f32x3(0.04, halves[1], 0.47), 0.02, aside, joint);
+		// The upper board has a handle: a hole between two blocks and a rail.
+		model.addBox(Pose.at(0.94 * side, -0.1925, 0.0), f32x3(0.04, 0.0725, 0.47), 0.02, aside, joint);
+		for end in [f32(-1.0), f32(1.0)] {
+			model.addBox(Pose.at(0.94 * side, -0.335, 0.34 * end), f32x3(0.04, 0.078, 0.13), 0.015, aside, joint);
+			model.addBox(Pose.at(0.86 * side, -0.56, 0.44 * end), f32x3(0.05, 0.42, 0.05), 0.015, Finish.wood(dark, light, 0.55, UP), joint);
+		}
+	}
+	model.addBox(Pose.at(0.0, -0.97, 0.0), f32x3(0.90, 0.02, 0.48), 0.01, along, joint);
+}
+
+/// A record player. The arm goes over the record, which turns and runs out.
+public Model recordPlayer() {
+	Model model = Model(ModelCamera(2.12, 0.62, 0.34, -0.40));
+	i32 hop = addHop(model, 0.13);
+	i32 platter = model.addJoint(Joint.hinge(model.addDrive(Drive.wind(4.0 * Math.pi(), 1.5)), f32x3(-0.20, 0.0, 0.02), UP, -1.0, hop));
+	i32 arm = model.addJoint(Joint.hinge(model.addDrive(Drive.follow(Spring(0.6, 0.25), Spring(0.4, 0.0), near = 0.12)), f32x3(0.70, 0.0, -0.44), UP, -0.68, hop));
+	Finish steel = Finish.metal(f32x3(0.86, 0.85, 0.83), 0.18);
+	Finish red = Finish.plain(f32x3(0.62, 0.014, 0.05));
+	model.addBox(Pose.at(0.0, -0.83, 0.0), f32x3(1.10, 0.15, 0.84), 0.05, Finish.wood(f32x3(0.30, 0.125, 0.05), f32x3(0.62, 0.32, 0.14), 0.38), hop);
+	model.addBox(Pose.at(0.0, -0.675, 0.0), f32x3(1.04, 0.02, 0.78), 0.02, Finish.plain(f32x3(0.93, 0.90, 0.85), 0.35), hop);
+
+	model.addExtruded(Pose.flat(-0.20, -0.63, 0.02), Outline.circle(0.72), 0.035, 0.02, Finish.metal(f32x3(0.75), 0.25), platter);
+	model.addExtruded(Pose.flat(-0.20, -0.575, 0.02), Outline.circle(0.68), 0.014, 0.008, Finish.turned(f32x3(0.014), 0.22, 0.0, UP), platter);
+	model.addExtruded(Pose.flat(-0.20, -0.575, 0.02), Outline.circle(0.25), 0.017, 0.0, red, platter);
+	model.addExtruded(Pose.flat(-0.20, -0.575, 0.02), Outline.circle(0.25).within(Outline.box(0.2, 0.4, 0.0).moved(0.2, 0.0)), 0.019, 0.0, Finish.plain(f32x3(0.94, 0.78, 0.55)), platter);
+	model.addExtruded(Pose.flat(-0.20, -0.575, 0.02), Outline.circle(0.09, 32), 0.021, 0.0, red, platter);
+	model.addExtruded(Pose.flat(-0.20, -0.53, 0.02), Outline.circle(0.022, 16), 0.05, 0.01, steel, platter);
+
+	// The arm is made as it rests: 0.16 radians to the right of the way to the front.
+	f32x3 post = f32x3(0.70, -0.64, -0.44);
+	f32x3 way = f32x3(0.1593, 0.0, 0.9872);
+	model.addExtruded(Pose.flat(post.x, post.y, post.z), Outline.circle(0.12), 0.10, 0.02, steel, hop);
+	model.addExtruded(Pose.flat(post.x, post.y + 0.12, post.z), Outline.circle(0.07, 32), 0.05, 0.02, steel, arm);
+	model.addRod(post + UP * 0.15 - way * 0.16, post + UP * 0.14 + way * 0.86, 0.026, steel, arm);
+	model.addRod(post + UP * 0.15 - way * 0.22, post + UP * 0.15 - way * 0.12, 0.07, Finish.plain(f32x3(0.10), 0.35), arm);
+	model.addBox(Pose(post + UP * 0.13 + way * 0.90).turned(post + UP * 0.13 + way * 0.90, UP, 0.16), f32x3(0.05, 0.032, 0.10), 0.02, Finish.plain(f32x3(0.66, 0.02, 0.06), 0.3), arm);
+	model.addExtruded(Pose.flat(0.80, -0.63, 0.56), Outline.circle(0.09, 32), 0.04, 0.02, steel, hop);
+	return model;
+}
+
+/// A cassette. It hops, rocks, and its reels turn.
+public Model cassette() {
+	Model model = Model(ModelCamera(1.78, 0.20, 0.42, -0.10));
+	i32 hop = addHop(model, 0.26);
+	i32 body = addRock(model, f32x3(0.0, -0.98, 0.0), FORWARD, 0.16, hop);
+	i32 wind = model.addDrive(Drive.wind(6.0 * Math.pi(), 1.5));
+	f32x3 middle = f32x3(0.0, -0.30, 0.0);
+	Finish shell = Finish.plain(f32x3(0.93, 0.88, 0.79), 0.33);
+	Finish red = Finish.plain(f32x3(0.60, 0.014, 0.05), 0.33);
+	model.addBox(Pose(middle), f32x3(1.06, 0.68, 0.125), 0.07, shell, body);
+	Outline foot = Outline.rounded([f32x2(-0.74, -0.17), f32x2(0.74, -0.17), f32x2(0.64, 0.17), f32x2(-0.64, 0.17)], [f32(0.03), 0.03, 0.03, 0.03]);
+	model.addExtruded(Pose(middle + f32x3(0.0, -0.50, 0.0)), foot, 0.175, 0.03, shell, body);
+
+	// The label is one sheet with stripes, which are cut to its round corners.
+	Outline sheet = Outline.box(0.90, 0.46, 0.07);
+	Pose label = Pose(middle + f32x3(0.0, 0.10, 0.125));
+	model.addExtruded(label, sheet, 0.003, 0.0, Finish.plain(f32x3(0.98, 0.94, 0.86), 0.45), body);
+	model.addExtruded(label, stripe(sheet, 0.20, 0.46), 0.005, 0.0, red, body);
+	model.addExtruded(label, stripe(sheet, -0.27, -0.16), 0.005, 0.0, Finish.plain(f32x3(0.88, 0.48, 0.08), 0.33), body);
+	model.addExtruded(label, stripe(sheet, -0.37, -0.27), 0.005, 0.0, Finish.plain(f32x3(0.78, 0.18, 0.05), 0.33), body);
+	model.addExtruded(label, stripe(sheet, -0.46, -0.37), 0.005, 0.0, red, body);
+	model.addExtruded(label, Outline.box(0.62, 0.022, 0.0).moved(0.0, 0.32), 0.007, 0.0, Finish.plain(f32x3(0.98, 0.90, 0.80), 0.4), body);
+
+	// The window, with more tape on the left reel than on the right one.
+	Outline window = Outline.box(0.62, 0.175, 0.10);
+	Pose glass = Pose(middle + f32x3(0.0, 0.08, 0.125));
+	Finish tape = Finish.plain(f32x3(0.16, 0.075, 0.04), 0.15);
+	model.addExtruded(glass, window, 0.009, 0.0, Finish.plain(f32x3(0.05, 0.045, 0.045), 0.15), body);
+	model.addExtruded(glass, Outline.circle(0.36).moved(-0.40, 0.0).within(window), 0.011, 0.0, tape, body);
+	model.addExtruded(glass, Outline.circle(0.24).moved(0.40, 0.0).within(window), 0.011, 0.0, tape, body);
+	model.addExtruded(glass, Outline.box(0.13, 0.10, 0.02), 0.013, 0.0, Finish.plain(f32x3(0.30, 0.34, 0.36), 0.08), body);
+	for side in [f32(-1.0), f32(1.0)] {
+		f32x3 hub = middle + f32x3(0.40 * side, 0.08, 0.125);
+		i32 reel = model.addJoint(Joint.hinge(wind, hub, FORWARD, 1.0, body));
+		model.addExtruded(Pose(hub), Outline.circle(0.125), 0.022, 0.006, Finish.plain(f32x3(0.96, 0.93, 0.88), 0.35), reel);
+		model.addExtruded(Pose(hub), Outline.ridged(0.078, 0.018, 6, 48), 0.025, 0.0, Finish.plain(f32x3(0.05, 0.045, 0.045), 0.4), reel);
+		for end in [f32(-1.0), f32(1.0)] {
+			model.addExtruded(Pose(middle + f32x3(0.95 * side, 0.57 * end, 0.125)), Outline.circle(0.045, 24), 0.012, 0.006, Finish.metal(f32x3(0.8), 0.2), body);
+		}
+	}
+	return model;
+}
+
+Outline stripe(Outline sheet, f32 low, f32 high) {
+	return sheet.within(Outline.box(2.0, (high - low) / 2.0, 0.0).moved(0.0, (high + low) / 2.0));
+}
+
+/// A knob with nine lamps around it. It turns up, and the lamps go on one after the other.
+public Model volumeKnob() {
+	Model model = Model(ModelCamera(1.92, 0.24, -0.46, -0.02));
+	i32 value = model.addDrive(Drive.follow(Spring(0.45, 0.35), Spring(0.4, 0.0), rest = 0.18, chosen = 0.60, near = 0.14));
+	Pose block = tilted(f32x3(0.0));
+	f32x3 out = block.turn.rotate(FORWARD);
+	i32 knob = model.addJoint(Joint.hinge(value, tilted(f32x3(0.0, -0.04, 0.17)).place, out, f32(-1.5 * Math.pi())));
+	model.addBox(block, f32x3(0.97, 0.97, 0.17), 0.17, Finish.wood(f32x3(0.24, 0.095, 0.04), f32x3(0.52, 0.25, 0.105), 0.30));
+	model.addExtruded(knobPose(f32x3(0.0)), Outline.circle(0.60), 0.03, 0.015, Finish.plain(f32x3(0.05)));
+	model.addExtruded(knobPose(f32x3(0.0, 0.0, 0.165)), Outline.ridged(0.50, 0.012, 40, 240), 0.165, 0.01, Finish.metal(f32x3(0.88, 0.86, 0.84), 0.24), knob, 0.05);
+	model.addExtruded(knobPose(f32x3(0.0, 0.0, 0.21)), Outline.circle(0.475, 96), 0.21, 0.035, Finish.turned(f32x3(0.93, 0.91, 0.88), 0.24, 1.0, out), knob);
+	// The pointer is made where the knob is at 0, and the knob turns it from there.
+	f32 start = f32(1.25 * Math.pi());
+	f32x3 pointer = f32x3(f32(Math.cos(f64(start))) * 0.305, f32(Math.sin(f64(start))) * 0.305, 0.42);
+	Pose at = knobPose(pointer).turned(knobPose(pointer).place, out, start);
+	model.addExtruded(at, Outline.box(0.145, 0.035, 0.02), 0.004, 0.002, Finish.plain(f32x3(0.70, 0.02, 0.06)), knob);
+	for (i64 i = 0; i < 9; i += 1) {
+		f64 angle = Math.pi() * (1.25 - 0.1875 * f64(i));
+		f32x3 place = f32x3(f32(Math.cos(angle)) * 0.775, f32(Math.sin(angle)) * 0.775, 0.0);
+		Finish lamp = Finish.lamp(f32x3(0.34, 0.30, 0.26), f32x3(1.0, 0.50, 0.10), 1.5, value, (f32(i) - 0.8) / 8.0, (f32(i) - 0.2) / 8.0);
+		model.addCushion(knobPose(place), Outline.circle(0.052, 24), 0.033, lamp);
+	}
+	return model;
+}
+
+/// The block of the knob leans to the front a little.
+Pose tilted(f32x3 at) {
+	return Pose(at).turned(f32x3(0.0, -1.0, 0.0), ACROSS, 0.16);
+}
+
+/// A place on the block's front, from the middle of the knob.
+Pose knobPose(f32x3 at) {
+	return tilted(at + f32x3(0.0, -0.04, 0.17));
+}
+
+/// A heart that gets larger with a swing.
+public Model heart() {
+	Model model = Model(ModelCamera(1.8, 0.12, 0.36));
+	i32 beat = model.addDrive(Drive.follow(lively(), Spring(0.3, 0.0), near = 0.4));
+	i32 body = model.addJoint(Joint(-1, beat, f32x3(0.0, -1.0, 0.0), growth = f32x3(0.10, 0.10, 0.10)));
+	model.addCushion(Pose.at(0.0, 0.0, 0.0), Outline.heart(1.0), 0.42, Finish.plain(f32x3(0.74, 0.016, 0.055), 0.17, 0.06), body);
+	return model;
+}

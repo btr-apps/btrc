@@ -1,0 +1,294 @@
+//! What this computer's GPU stores, loads, blends and samples, by the rules in DrawingRules. Where a device's result isn't the exact one, the
+//! rule that allows it is named, and is the bound. See `Freedom` for the drivers that go further.
+
+import GPUTests.{DeviceScenes, DrawingRules, SceneCases, SoftwareScenes};
+import Library.Core.Bytes.Bytes;
+import Library.Core.Math;
+import Library.Core.MemoryRange;
+import Library.GPU.{CommandEncoder, Device, Format, PipelineDesc, RenderPassDesc, Settings};
+import Library.Testing.{Expect, Test};
+
+Vector<u8> listOf(MemoryRange<u8> bytes) {
+	Vector<u8> made = [];
+	for (i64 n = 0; n < bytes.length; n += 1) {
+		made.push(bytes[n]);
+	}
+	return made;
+}
+
+Vector<f64> floatsOf(MemoryRange<u8> bytes) {
+	Vector<f64> made = [];
+	for (i64 at = 0; at < bytes.length; at += 4) {
+		made.push(f64(Bytes.readF32LE(bytes, at)));
+	}
+	return made;
+}
+
+/// A stored color is within the error that `Freedom` names. RG16Float rounds to nearest, or toward zero.
+@test(timeoutMs = 60000) void aGPUStoresColorsWithinTheErrorOfAStore() {
+	Test.needs(TestNeed.GPU);
+	withDevice((each) => {
+		for format in [
+			GPUFormat.R8Unorm, GPUFormat.RG8Unorm, GPUFormat.RGBA8Unorm, GPUFormat.BGRA8Unorm, GPUFormat.RGBA8UnormSRGB, GPUFormat.BGRA8UnormSRGB,
+			GPUFormat.R16Unorm, GPUFormat.RGBA16Unorm, GPUFormat.RGB10A2Unorm,
+		] {
+			Vector<f32> values = storedValues(format);
+			Expect.lessOrEqual(stepsOff(format, listOf(each.rig.stored(format, values)), values.map((value) => f64(value))), each.freedom.store, f"{format}");
+		}
+		Vector<f32> values = storedValues(GPUFormat.RG16Float);
+		Vector<u8> halves = listOf(each.rig.stored(GPUFormat.RG16Float, values));
+		Expect.equal(halves.length, values.length);
+		for (i64 at = 0; at < halves.length; at += 2) {
+			f32 value = values[at / 4 * 4 + at / 2 % 2];
+			i64 nearest = halfBits(f64(value));
+			i64 code = numberAt(halves, at, 2);
+			bool isFault = each.freedom.largeIsNaN && (nearest & 0x7FFF) == 0x7C00 && (code & 0x7FFF) == 0x7FFF;
+			Expect.isTrue(isFault || code == nearest || code == nearest - 1, f"{value} is {code}, not {nearest}");
+		}
+		Expect.equalItems(floatsOf(each.rig.stored(GPUFormat.RGBA32Float, values)), values.map((value) => f64(value)));
+	});
+}
+
+/// Direct3D allows an error of half a step when sRGB is loaded. The others are exact but for the last bit.
+@test(timeoutMs = 60000) void aGPULoadsWhatAStoreGivesBack() {
+	Test.needs(TestNeed.GPU);
+	withDevice((each) => {
+		for raw in rawTexels() {
+			MemoryRange<u8> got = each.rig.loaded(raw.format, rangeOf(raw.bytes));
+			Vector<f64> colors = floatsOf(got);
+			if (raw.format == GPUFormat.RGBA8UnormSRGB) {
+				Expect.lessOrEqual(stepsOff(raw.format, raw.bytes, colors), 0.5 + 1.0 / 65536.0);
+			} else {
+				Vector<f64> wanted = loadedFrom(raw.format, raw.bytes);
+				Expect.equal(colors.length, wanted.length);
+				for (i64 n = 0; n < wanted.length; n += 1) {
+					Expect.near(colors[n], wanted[n], Math.abs(wanted[n]) / 8388608.0, f"{raw.format}, number {n}");
+				}
+			}
+			equalBytes(each.rig.stored(raw.format, colors.map((color) => f32(color))), rangeOf(raw.bytes), f"{raw.format}, stored again");
+		}
+	});
+}
+
+/// What a blend reads has an error of half a step in sRGB, and what it stores has the error of a store.
+@test(timeoutMs = 60000) void aGPUBlendsWithTheFactorsAndTheRangeOfTheFormat() {
+	Test.needs(TestNeed.GPU);
+	withDevice((each) => {
+		for blend in blendCases() {
+			MemoryRange<u8> got = each.rig.shapes(GPUTopology.TriangleList, 3, everywhere(narrow(blend.source)), 1, target = stateOf(blend), under = wide(blend.target), with = (encoder) => {
+				encoder.setBlendColor(narrow(blend.constant));
+			})[0];
+			string what = f"{blend.format}, {blend.factors}, {blend.operations}, mask {blend.mask}, {blend.source} over {blend.target}, constant {blend.constant}";
+			Vector<f64> wanted = blended(blend);
+			if (blend.format == GPUFormat.RGBA32Float) {
+				Vector<f64> colors = floatsOf(got);
+				for (i64 k = 0; k < 4; k += 1) {
+					Expect.near(colors[k], wanted[k], 1.0 / 1048576.0, what);
+				}
+			} else {
+				Expect.lessOrEqual(stepsOff(blend.format, listOf(got), wanted), 0.5 + each.freedom.store, what);
+			}
+		}
+	});
+}
+
+/// Whether a coordinate has NaN or a number beyond 2 to the power of 20, for which each device does what it likes.
+bool isOdd(f32x4 at) {
+	Vector<f32> all = [at.x, at.y, at.z, at.w];
+	return all.reduce(false, (found, c) => found || c != c || Math.abs(c) > 1048576.0);
+}
+
+/// Whether a sampler that takes the nearest level can take either of the two.
+bool isHalfway(f32 level, Freedom freedom) {
+	return Math.abs(f64(level) - 0.5) <= freedom.level;
+}
+
+/// Whether a coordinate can take either of two texels of the level that is nearest.
+bool isBetweenTexels(f32x4 at) {
+	i32 level = at.w > 0.5 ? 1 : 0;
+	return isNearBoundary(f64(at.x) * f64(WIDTH >> level)) || isNearBoundary(f64(at.y) * f64(HEIGHT >> level));
+}
+
+/// A coordinate has 8 bits below the texel, so one within 1/512 texel of a boundary can take either side, and a weight can be off by 1/256 for
+/// each axis. A level can be off by what `Freedom` says, so one about halfway between two can be rounded up or down.
+@test(timeoutMs = 60000) void aGPUSamplesTheTexelsThatTheAddressModeNames() {
+	Test.needs(TestNeed.GPU);
+	Vector<f32x4> at = coordinates();
+	withDevice((each) => {
+		withLevels(each.rig, (texture) => {
+			for mode in addressModes() {
+				for how in filterModes() {
+					bool isLinear = how == GPUFilterMode.Linear;
+					Vector<f32> got = each.rig.firstOfEach("samples", texture, samplerOf(mode, how, how, how), at);
+					for (i64 n = 0; n < at.length; n += 1) {
+						if (isOdd(at[n]) || !isLinear && (isBetweenTexels(at[n]) || isHalfway(at[n].w, each.freedom))) {
+							continue;
+						}
+						f64 wanted = sampleOf(levelTexels(), i64(WIDTH), i64(HEIGHT), at[n], mode, isLinear, isLinear);
+						Expect.near(f64(got[n]), wanted, isLinear ? 2.0 / 256.0 + each.freedom.level : 0.0, f"{mode}, {how} at {at[n].x}, {at[n].y}, {at[n].z}, {at[n].w}");
+					}
+				}
+			}
+			SamplerDesc how = samplerOf(GPUAddressMode.Repeat, GPUFilterMode.Linear, GPUFilterMode.Nearest, GPUFilterMode.Nearest);
+			Vector<f32> got = each.rig.firstOfEach("samples", texture, how, at);
+			for (i64 n = 0; n < at.length; n += 1) {
+				if (isOdd(at[n]) || isHalfway(at[n].w, each.freedom) || at[n].w <= 0.0 && isBetweenTexels(at[n])) {
+					continue;
+				}
+				f64 wanted = sampleOf(levelTexels(), i64(WIDTH), i64(HEIGHT), at[n], GPUAddressMode.Repeat, at[n].w > 0.0, false);
+				Expect.near(f64(got[n]), wanted, 2.0 / 256.0, f"by level, at {at[n].x}, {at[n].y}, {at[n].z}, {at[n].w}");
+			}
+		});
+	});
+}
+
+@test(timeoutMs = 60000) void aGPUFiltersA3DTextureAlongAllThreeAxes() {
+	Test.needs(TestNeed.GPU);
+	Vector<f32x4> at = volumePlaces();
+	withDevice((each) => {
+		for mode in [GPUAddressMode.Repeat, GPUAddressMode.ClampToBorder] {
+			for how in filterModes() {
+				bool isLinear = how == GPUFilterMode.Linear;
+				Vector<f32> got = each.rig.sampledSlices("samples3D", samplerOf(mode, how, how, how), volume(), halves(volumeTexels()), at);
+				for (i64 n = 0; n < at.length; n += 1) {
+					Expect.near(f64(got[n]), volumeSample(volumeTexels(), 3, 2, 4, at[n], mode, isLinear), isLinear ? 3.0 / 256.0 : 0.0, f"{mode}, {how} at {at[n].x}, {at[n].y}, {at[n].z}, {at[n].w}");
+				}
+			}
+		}
+	});
+}
+
+/// Edges are filtered across. Where three faces meet, Vulkan and Direct3D 12 take the average of the three texels for the fourth. Metal's documents
+/// don't say what it does there, nor which face a direction between two has.
+@test(timeoutMs = 60000) void aGPUSamplesACubeAroundItsEdges() {
+	Test.needs(TestNeed.GPU);
+	Vector<f32x4> at = directions();
+	CubeRule rule = CubeRule(4, cubeTexels());
+	withDevice((each) => {
+		if (!takesWritten(each)) {
+			return;
+		}
+		for how in filterModes() {
+			bool isLinear = how == GPUFilterMode.Linear;
+			Vector<f32> got = each.rig.sampledSlices("samplesCube", samplerOf(GPUAddressMode.ClampToEdge, how, how, how), cube(), halves(cubeTexels()), at);
+			for (i64 n = 0; n < at.length; n += 1) {
+				CubeLook filtered = rule.look(at[n], true);
+				bool isOpen = each.freedom.cubeTies && isBetweenFaces(at[n]) || each.freedom.cubeCorners && filtered.isAtCorner || isLinear && each.freedom.cubeEdges && filtered.isBeyondEdge;
+				if (!isOpen) {
+					Expect.near(f64(got[n]), rule.sample(at[n], isLinear), isLinear ? 2.0 / 256.0 : 0.0, f"{how} at {at[n].x}, {at[n].y}, {at[n].z}, {at[n].w}");
+				}
+			}
+		}
+	});
+}
+
+/// Whether two of a direction's numbers are the longest.
+bool isBetweenFaces(f32x4 at) {
+	f32 x = Math.abs(at.x);
+	f32 y = Math.abs(at.y);
+	f32 z = Math.abs(at.z);
+	f32 longest = Math.max(x, Math.max(y, z));
+	i64 count = x == longest ? 1 : 0;
+	count += y == longest ? 1 : 0;
+	count += z == longest ? 1 : 0;
+	return count > 1;
+}
+
+@test(timeoutMs = 60000) void aGPUFiltersTheAnswersOfAComparison() {
+	Test.needs(TestNeed.GPU);
+	Vector<f32x4> at = comparedPlaces();
+	DepthCase slanted = depthCases(GPUFormat.D32Float)[1];
+	Vector<f64> depths = depthsOf(slanted).map((bits) => f64(Math.f32FromBits(bits)));
+	withDevice((each) => {
+		if (!takesWritten(each)) {
+			return;
+		}
+		for how in filterModes() {
+			bool isLinear = how == GPUFilterMode.Linear;
+			each.rig.withDepths(depthState(slanted), 0.0, 1.0, slope(), (texture) => {
+				Vector<f32> got = each.rig.firstOfEach("compares", texture, samplerOf(GPUAddressMode.ClampToEdge, how, how, how, GPUCompareOp.LessEqual), at);
+				for (i64 n = 0; n < at.length; n += 1) {
+					Expect.near(f64(got[n]), comparedShare(depths, at[n], isLinear), isLinear ? 2.0 / 256.0 : 0.0, f"{how} at {at[n].x}, {at[n].y}, {at[n].z}, {at[n].w}");
+				}
+			});
+		}
+	});
+}
+
+/// The formula for the level of detail can be approximated: by up to 1/32 of a level here.
+@test(timeoutMs = 60000) void aGPUChoosesTheLevelByTheCoordinates() {
+	Test.needs(TestNeed.GPU);
+	withDevice((each) => {
+		withNumberedLevels(each.rig, (draw) => {
+			for step in texelSteps() {
+				for got in draw("textured", step) {
+					Expect.near(f64(got), step.level, 1.0 / 32.0, f"{step.right} texels to the right and {step.down} down");
+				}
+			}
+			for got in draw("chained", TexelStep(2.0, 2.0)) {
+				Expect.equal(got, 2.0);
+			}
+		});
+	});
+}
+
+/// A level is a filtered sample of the one above it, whose weights can be off by 1/512 for each axis, or whose sRGB texels by half a step, and is
+/// stored with the error of a store. Not every device filters floats of 32 bits.
+@test(timeoutMs = 60000) void aGPUMakesSmallerLevelsWithALinearFilter() {
+	Test.needs(TestNeed.GPU);
+	withDevice((each) => {
+		for first in firstLevels() {
+			if (first.format == GPUFormat.R32Float && !each.rig.device.formatSupport(GPUFormat.R32Float).canFilter) {
+				continue;
+			}
+			i64 width = i64(first.width);
+			i64 height = i64(first.height);
+			Vector<u8> above = first.texels;
+			for level in each.rig.smallerLevels(first.format, first.width, first.height, rangeOf(above)) {
+				Vector<f64> wanted = smallerColors(first.format, width, height, above);
+				above = listOf(level);
+				width = Math.max(1, width / 2);
+				height = Math.max(1, height / 2);
+				string what = f"{first.format}, {width} x {height}";
+				if (first.format == GPUFormat.R32Float) {
+					Expect.equal(above.length, wanted.length, what);
+					for (i64 n = 0; n < wanted.length; n += 4) {
+						Expect.near(f64(Math.f32FromBits(u32(numberAt(above, n, 4)))), wanted[n], 2.0 / 256.0, what);
+					}
+				} else {
+					f64 reads = first.format == GPUFormat.RGBA8UnormSRGB ? 0.5 : 255.0 * 2.0 / 512.0;
+					Expect.lessOrEqual(stepsOff(first.format, above, wanted.map((color) => color / 255.0)), reads + each.freedom.store, what);
+				}
+			}
+			Expect.equal(width * height, 1);
+		}
+	});
+}
+
+/// Depths of 32 bits are equal. For 24 bits, Vulkan lets a unit of the bias be up to 2 steps, and a depth be rounded up or down. Metal has no such
+/// format, and not every Vulkan device has it, so btrc takes one of 32 bits there, whose unit is half a step.
+@test(timeoutMs = 60000) void aGPUBiasesDepths() {
+	Test.needs(TestNeed.GPU);
+	withDevice((each) => {
+		for format in [GPUFormat.D32Float, GPUFormat.D24PlusStencil8] {
+			for depth in depthCases(format) {
+				each.rig.withDepths(depthState(depth), depth.near, depth.far, depth.corners, (texture) => {
+					MemoryRange<u8> texels = texelsOf(texture);
+					Vector<u32> wanted = depthsOf(depth);
+					Vector<u32> low = depthsOf(depth.withUnits(depth.units * 0.5));
+					Vector<u32> high = depthsOf(depth.withUnits(depth.units * 2.0));
+					for (i64 n = 0; n < 16; n += 1) {
+						u32 got = Bytes.readU32LE(texels, n * 4);
+						string what = f"{format}, bias {depth.units}, {depth.slope}, {depth.clamp}, from {depth.near} to {depth.far}, pixel {n}";
+						if (format == GPUFormat.D32Float) {
+							Expect.equal(got, wanted[n], what);
+						} else {
+							Expect.greaterOrEqual(i64(got & 0xFFFFFF), i64(Math.min(low[n], high[n])) - 1, what);
+							Expect.lessOrEqual(i64(got & 0xFFFFFF), i64(Math.max(low[n], high[n])) + 1, what);
+						}
+					}
+				});
+			}
+		}
+	});
+}

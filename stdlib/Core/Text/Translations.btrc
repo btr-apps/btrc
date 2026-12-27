@@ -1,0 +1,404 @@
+//! Translations: English-keyed message catalogs with BCP-47 fallback chains, CLDR plurals and placeholder substitution.
+
+import Library.Core.Error;
+import Library.Core.Map;
+import Library.Core.String;
+import Library.Core.StringBuilder;
+import Library.Core.Text.Locale;
+import Library.Core.Text.LocaleFormat;
+import Library.Core.Text.Plurals;
+import Library.Core.Vector;
+
+/// A table of translations indexed by normalized BCP-47 locale tag and English source key.
+///
+/// Lookup walks `Locale.fallbackChain(locale)` (for example `"de-CH"` -> `"de"`) and falls back to the English source key when no entry
+/// exists. Placeholders written as `{name}` are substituted; literal braces are written `{{` and `}}`.
+public class TranslationCatalog {
+	private const Map<string, Map<string, string>> plain = Map<string, Map<string, string>>();
+	private const Map<string, Map<string, Map<PluralCategory, string>>> plurals = Map<string, Map<string, Map<PluralCategory, string>>>();
+
+	public TranslationCatalog() {}
+
+	/// Adds or replaces the translation of `key` for `locale`.
+	public void add(string locale, string key, string translated) {
+		string clean = Locale.normalizeTag(locale);
+		if (clean.isEmpty) {
+			throw InvalidArgumentError("TranslationCatalog.add: locale tag can't be empty");
+		}
+		Map<string, string>? table = self.plain[clean];
+		if (table == null) {
+			Map<string, string> fresh = Map<string, string>();
+			fresh[key] = translated;
+			self.plain[clean] = fresh;
+		} else {
+			table[key] = translated;
+		}
+	}
+
+	/// Adds all `key -> translated` entries for `locale`.
+	public void addAll(string locale, Map<string, string> entries) {
+		for key, translated in entries {
+			self.add(locale, key, translated);
+		}
+	}
+
+	/// Adds a pluralized template for `(locale, key, category)`.
+	public void addPlural(string locale, string key, PluralCategory category, string template) {
+		string clean = Locale.normalizeTag(locale);
+		if (clean.isEmpty) {
+			throw InvalidArgumentError("TranslationCatalog.addPlural: locale tag can't be empty");
+		}
+		Map<string, Map<PluralCategory, string>>? byKey = self.plurals[clean];
+		if (byKey == null) {
+			Map<string, Map<PluralCategory, string>> freshByKey = Map<string, Map<PluralCategory, string>>();
+			Map<PluralCategory, string> freshForms = Map<PluralCategory, string>();
+			freshForms[category] = template;
+			freshByKey[key] = freshForms;
+			self.plurals[clean] = freshByKey;
+			return;
+		}
+		Map<PluralCategory, string>? forms = byKey[key];
+		if (forms == null) {
+			Map<PluralCategory, string> freshForms = Map<PluralCategory, string>();
+			freshForms[category] = template;
+			byKey[key] = freshForms;
+		} else {
+			forms[category] = template;
+		}
+	}
+
+	/// Adds multiple plural forms for `(locale, key)` at once.
+	public void addPlurals(string locale, string key, Map<PluralCategory, string> forms) {
+		for category, template in forms {
+			self.addPlural(locale, key, category, template);
+		}
+	}
+
+	/// Copies all entries from `other` into this catalog, overwriting duplicates.
+	public void merge(TranslationCatalog other) {
+		for locale, table in other.plain {
+			self.addAll(locale, table);
+		}
+		for locale, byKey in other.plurals {
+			for key, forms in byKey {
+				self.addPlurals(locale, key, forms);
+			}
+		}
+	}
+
+	/// Whether the catalog has any entries registered directly for `locale`.
+	public bool hasLocale(string locale) {
+		string clean = Locale.normalizeTag(locale);
+		return self.plain.has(clean) || self.plurals.has(clean);
+	}
+
+	/// All normalized locale tags registered in this catalog.
+	public Vector<string> locales() {
+		Vector<string> found = [];
+		for locale in self.plain.keys() {
+			found.push(locale);
+		}
+		for locale in self.plurals.keys() {
+			if (!found.contains(locale)) {
+				found.push(locale);
+			}
+		}
+		return found;
+	}
+
+	/// Looks up `key` along `Locale.fallbackChain(locale)`, returning `key` if no translation is registered.
+	public string text(string key, string locale = "en") {
+		for candidate in Locale.fallbackChain(locale) {
+			Map<string, string>? table = self.plain[candidate];
+			string? hit = table == null ? null : table[key];
+			if (hit != null) {
+				return hit;
+			}
+		}
+		return key;
+	}
+
+	/// Translates `key` for `locale` and substitutes `{name}` placeholders from `args`.
+	public string format(string key, Map<string, string> args, string locale = "en") {
+		return TranslationCatalog.substitute(self.text(key, locale), args);
+	}
+
+	/// Selects the plural form of `key` for `count` in `locale` using `Plurals.pluralCategory` and substitutes `{count}` (locale-formatted)
+	/// and `{n}` (plain integer) along with any extra `args`.
+	///
+	/// When no plural entry is registered for `locale`, uses `key` when `count == 1` and `other` (or `key`) otherwise.
+	public string plural(string key, i64 count, string locale = "en", string? other = null, Map<string, string>? args = null) {
+		string clean = Locale.normalizeTag(locale);
+		string effectiveLocale = clean.isEmpty ? "en" : clean;
+		PluralCategory category = Plurals.pluralCategory(effectiveLocale, count);
+		string? template = null;
+		for candidate in Locale.fallbackChain(effectiveLocale) {
+			Map<string, Map<PluralCategory, string>>? byKey = self.plurals[candidate];
+			Map<PluralCategory, string>? forms = byKey == null ? null : byKey[key];
+			if (forms != null) {
+				string? exact = forms[category];
+				if (exact != null) {
+					template = exact;
+					break;
+				}
+				string? fallback = forms[PluralCategory.Other];
+				if (fallback != null) {
+					template = fallback;
+					break;
+				}
+			}
+		}
+		string chosen = template || (count == 1 ? key : (other || key));
+		Map<string, string> merged = Map<string, string>();
+		if (args != null) {
+			for k, v in args {
+				merged[k] = v;
+			}
+		}
+		if (!merged.has("count")) {
+			merged["count"] = LocaleFormat.formatInt(count, effectiveLocale);
+		}
+		if (!merged.has("n")) {
+			merged["n"] = f"{count}";
+		}
+		return TranslationCatalog.substitute(chosen, merged);
+	}
+
+	/// Substitutes `{name}` placeholders in `template` using `args`. Unknown placeholders are kept intact; `{{` and `}}` become `{` and `}`.
+	public static string substitute(string template, Map<string, string> args) {
+		i64 n = template.length;
+		StringBuilder out = StringBuilder(n);
+		i64 i = 0;
+		while (i < n) {
+			u8 ch = template.byteAt(i);
+			if (ch == '{') {
+				if (i + 1 < n && template.byteAt(i + 1) == '{') {
+					out.appendByte('{');
+					i += 2;
+					continue;
+				}
+				i64 close = i + 1;
+				while (close < n && template.byteAt(close) != '}' && template.byteAt(close) != '{') {
+					close += 1;
+				}
+				if (close < n && template.byteAt(close) == '}' && close > i + 1) {
+					string name = template.slice(i + 1, close);
+					string? val = args[name];
+					if (val != null) {
+						out.append(val);
+					} else {
+						out.append(template.slice(i, close + 1));
+					}
+					i = close + 1;
+					continue;
+				}
+			} else if (ch == '}' && i + 1 < n && template.byteAt(i + 1) == '}') {
+				out.appendByte('}');
+				i += 2;
+				continue;
+			}
+			out.appendByte(ch);
+			i += 1;
+		}
+		return out.toString();
+	}
+}
+
+/// Built-in translation catalog for standard desktop, mobile and web UI chrome strings.
+public class Translations {
+	/// Returns a `TranslationCatalog` preloaded with standard UI chrome labels (such as Undo, Redo, Close, Cancel, OK, New Window, Settings,
+	/// Quit, Find, Delete) and common pluralized counts across major world languages.
+	public static TranslationCatalog standard() {
+		TranslationCatalog catalog = TranslationCatalog();
+		Translations.addGerman(catalog);
+		Translations.addFrench(catalog);
+		Translations.addSpanish(catalog);
+		Translations.addItalian(catalog);
+		Translations.addPortuguese(catalog);
+		Translations.addDutch(catalog);
+		Translations.addJapanese(catalog);
+		Translations.addChinese(catalog);
+		Translations.addKorean(catalog);
+		Translations.addRussian(catalog);
+		Translations.addArabic(catalog);
+		return catalog;
+	}
+
+	private static void addGerman(TranslationCatalog c) {
+		c.addAll("de", {
+			"Undo": "Widerrufen", "Redo": "Wiederholen", "Cut": "Ausschneiden", "Copy": "Kopieren", "Paste": "Einsetzen",
+			"Select All": "Alle auswählen", "Close": "Schließen", "Cancel": "Abbrechen", "OK": "OK", "Save": "Speichern",
+			"Open": "Öffnen", "Delete": "Löschen", "Find": "Suchen", "Replace": "Ersetzen", "New Window": "Neues Fenster",
+			"Settings": "Einstellungen", "Preferences": "Einstellungen", "Quit": "Beenden", "Help": "Hilfe", "About": "Über",
+			"Try Again": "Erneut versuchen", "Done": "Fertig", "Back": "Zurück", "Next": "Weiter", "Apply": "Anwenden",
+			"Reset": "Zurücksetzen", "Search": "Suchen", "File": "Ablage", "Edit": "Bearbeiten", "View": "Darstellung", "Window": "Fenster",
+		});
+		// Swiss German orthography replaces ß with ss.
+		c.addAll("de-CH", {
+			"Close": "Schliessen",
+		});
+		c.addPlurals("de", "{count} item", {PluralCategory.One: "{count} Objekt", PluralCategory.Other: "{count} Objekte"});
+		c.addPlurals("de", "{count} file", {PluralCategory.One: "{count} Datei", PluralCategory.Other: "{count} Dateien"});
+		c.addPlurals("de", "{count} result", {PluralCategory.One: "{count} Ergebnis", PluralCategory.Other: "{count} Ergebnisse"});
+	}
+
+	private static void addFrench(TranslationCatalog c) {
+		c.addAll("fr", {
+			"Undo": "Annuler", "Redo": "Rétablir", "Cut": "Couper", "Copy": "Copier", "Paste": "Coller",
+			"Select All": "Tout sélectionner", "Close": "Fermer", "Cancel": "Annuler", "OK": "OK", "Save": "Enregistrer",
+			"Open": "Ouvrir", "Delete": "Supprimer", "Find": "Rechercher", "Replace": "Remplacer", "New Window": "Nouvelle fenêtre",
+			"Settings": "Réglages", "Preferences": "Préférences", "Quit": "Quitter", "Help": "Aide", "About": "À propos",
+			"Try Again": "Réessayer", "Done": "Terminé", "Back": "Retour", "Next": "Suivant", "Apply": "Appliquer",
+			"Reset": "Réinitialiser", "Search": "Rechercher", "File": "Fichier", "Edit": "Édition", "View": "Présentation", "Window": "Fenêtre",
+		});
+		c.addPlurals("fr", "{count} item", {PluralCategory.One: "{count} élément", PluralCategory.Other: "{count} éléments"});
+		c.addPlurals("fr", "{count} file", {PluralCategory.One: "{count} fichier", PluralCategory.Other: "{count} fichiers"});
+		c.addPlurals("fr", "{count} result", {PluralCategory.One: "{count} résultat", PluralCategory.Other: "{count} résultats"});
+	}
+
+	private static void addSpanish(TranslationCatalog c) {
+		c.addAll("es", {
+			"Undo": "Deshacer", "Redo": "Rehacer", "Cut": "Cortar", "Copy": "Copiar", "Paste": "Pegar",
+			"Select All": "Seleccionar todo", "Close": "Cerrar", "Cancel": "Cancelar", "OK": "Aceptar", "Save": "Guardar",
+			"Open": "Abrir", "Delete": "Eliminar", "Find": "Buscar", "Replace": "Reemplazar", "New Window": "Nueva ventana",
+			"Settings": "Ajustes", "Preferences": "Preferencias", "Quit": "Salir", "Help": "Ayuda", "About": "Acerca de",
+			"Try Again": "Reintentar", "Done": "Listo", "Back": "Atrás", "Next": "Siguiente", "Apply": "Aplicar",
+			"Reset": "Restablecer", "Search": "Buscar", "File": "Archivo", "Edit": "Edición", "View": "Visualización", "Window": "Ventana",
+		});
+		c.addPlurals("es", "{count} item", {PluralCategory.One: "{count} elemento", PluralCategory.Other: "{count} elementos"});
+		c.addPlurals("es", "{count} file", {PluralCategory.One: "{count} archivo", PluralCategory.Other: "{count} archivos"});
+		c.addPlurals("es", "{count} result", {PluralCategory.One: "{count} resultado", PluralCategory.Other: "{count} resultados"});
+	}
+
+	private static void addItalian(TranslationCatalog c) {
+		c.addAll("it", {
+			"Undo": "Annulla", "Redo": "Ripristina", "Cut": "Taglia", "Copy": "Copia", "Paste": "Incolla",
+			"Select All": "Seleziona tutto", "Close": "Chiudi", "Cancel": "Annulla", "OK": "OK", "Save": "Salva",
+			"Open": "Apri", "Delete": "Elimina", "Find": "Trova", "Replace": "Sostituisci", "New Window": "Nuova finestra",
+			"Settings": "Impostazioni", "Preferences": "Preferenze", "Quit": "Esci", "Help": "Aiuto", "About": "Informazioni",
+			"Try Again": "Riprova", "Done": "Fine", "Back": "Indietro", "Next": "Avanti", "Apply": "Applica",
+			"Reset": "Ripristina", "Search": "Cerca", "File": "File", "Edit": "Modifica", "View": "Vista", "Window": "Finestra",
+		});
+		c.addPlurals("it", "{count} item", {PluralCategory.One: "{count} elemento", PluralCategory.Other: "{count} elementi"});
+		c.addPlurals("it", "{count} file", {PluralCategory.One: "{count} file", PluralCategory.Other: "{count} file"});
+		c.addPlurals("it", "{count} result", {PluralCategory.One: "{count} risultato", PluralCategory.Other: "{count} risultati"});
+	}
+
+	private static void addPortuguese(TranslationCatalog c) {
+		c.addAll("pt", {
+			"Undo": "Desfazer", "Redo": "Refazer", "Cut": "Cortar", "Copy": "Copiar", "Paste": "Colar",
+			"Select All": "Selecionar tudo", "Close": "Fechar", "Cancel": "Cancelar", "OK": "OK", "Save": "Salvar",
+			"Open": "Abrir", "Delete": "Apagar", "Find": "Buscar", "Replace": "Substituir", "New Window": "Nova janela",
+			"Settings": "Ajustes", "Preferences": "Preferências", "Quit": "Sair", "Help": "Ajuda", "About": "Sobre",
+			"Try Again": "Tentar novamente", "Done": "Concluído", "Back": "Voltar", "Next": "Seguinte", "Apply": "Aplicar",
+			"Reset": "Redefinir", "Search": "Buscar", "File": "Arquivo", "Edit": "Editar", "View": "Visualizar", "Window": "Janela",
+		});
+		c.addPlurals("pt", "{count} item", {PluralCategory.One: "{count} item", PluralCategory.Other: "{count} itens"});
+		c.addPlurals("pt", "{count} file", {PluralCategory.One: "{count} arquivo", PluralCategory.Other: "{count} arquivos"});
+		c.addPlurals("pt", "{count} result", {PluralCategory.One: "{count} resultado", PluralCategory.Other: "{count} resultados"});
+	}
+
+	private static void addDutch(TranslationCatalog c) {
+		c.addAll("nl", {
+			"Undo": "Herstel", "Redo": "Opnieuw", "Cut": "Knip", "Copy": "Kopieer", "Paste": "Plak",
+			"Select All": "Selecteer alles", "Close": "Sluit", "Cancel": "Annuleer", "OK": "OK", "Save": "Bewaar",
+			"Open": "Open", "Delete": "Verwijder", "Find": "Zoek", "Replace": "Vervang", "New Window": "Nieuw venster",
+			"Settings": "Instellingen", "Preferences": "Voorkeuren", "Quit": "Stop", "Help": "Help", "About": "Over",
+			"Try Again": "Probeer opnieuw", "Done": "Gereed", "Back": "Terug", "Next": "Volgende", "Apply": "Pas toe",
+			"Reset": "Stel opnieuw in", "Search": "Zoek", "File": "Archief", "Edit": "Wijzig", "View": "Weergave", "Window": "Venster",
+		});
+		c.addPlurals("nl", "{count} item", {PluralCategory.One: "{count} onderdeel", PluralCategory.Other: "{count} onderdelen"});
+		c.addPlurals("nl", "{count} file", {PluralCategory.One: "{count} bestand", PluralCategory.Other: "{count} bestanden"});
+		c.addPlurals("nl", "{count} result", {PluralCategory.One: "{count} resultaat", PluralCategory.Other: "{count} resultaten"});
+	}
+
+	private static void addJapanese(TranslationCatalog c) {
+		c.addAll("ja", {
+			"Undo": "取り消す", "Redo": "やり直す", "Cut": "カット", "Copy": "コピー", "Paste": "ペースト",
+			"Select All": "すべてを選択", "Close": "閉じる", "Cancel": "キャンセル", "OK": "OK", "Save": "保存",
+			"Open": "開く", "Delete": "削除", "Find": "検索", "Replace": "置換", "New Window": "新規ウインドウ",
+			"Settings": "設定", "Preferences": "環境設定", "Quit": "終了", "Help": "ヘルプ", "About": "このアプリについて",
+			"Try Again": "再試行", "Done": "完了", "Back": "戻る", "Next": "次へ", "Apply": "適用",
+			"Reset": "リセット", "Search": "検索", "File": "ファイル", "Edit": "編集", "View": "表示", "Window": "ウインドウ",
+		});
+		c.addPlural("ja", "{count} item", PluralCategory.Other, "{count}項目");
+		c.addPlural("ja", "{count} file", PluralCategory.Other, "{count}ファイル");
+		c.addPlural("ja", "{count} result", PluralCategory.Other, "{count}件の結果");
+	}
+
+	private static void addChinese(TranslationCatalog c) {
+		c.addAll("zh-Hans", {
+			"Undo": "撤销", "Redo": "重做", "Cut": "剪切", "Copy": "拷贝", "Paste": "粘贴",
+			"Select All": "全选", "Close": "关闭", "Cancel": "取消", "OK": "好", "Save": "存储",
+			"Open": "打开", "Delete": "删除", "Find": "查找", "Replace": "替换", "New Window": "新建窗口",
+			"Settings": "设置", "Preferences": "偏好设置", "Quit": "退出", "Help": "帮助", "About": "关于",
+			"Try Again": "重试", "Done": "完成", "Back": "返回", "Next": "下一步", "Apply": "应用",
+			"Reset": "还原", "Search": "搜索", "File": "文件", "Edit": "编辑", "View": "显示", "Window": "窗口",
+		});
+		c.addPlural("zh-Hans", "{count} item", PluralCategory.Other, "{count} 个项目");
+		c.addPlural("zh-Hans", "{count} file", PluralCategory.Other, "{count} 个文件");
+		c.addPlural("zh-Hans", "{count} result", PluralCategory.Other, "{count} 个结果");
+		c.addAll("zh-Hant", {
+			"Undo": "還原", "Redo": "重做", "Cut": "剪下", "Copy": "拷貝", "Paste": "貼上",
+			"Select All": "全選", "Close": "關閉", "Cancel": "取消", "OK": "好", "Save": "儲存",
+			"Open": "打開", "Delete": "刪除", "Find": "尋找", "Replace": "取代", "New Window": "新增視窗",
+			"Settings": "設定", "Preferences": "偏好設定", "Quit": "結束", "Help": "輔助說明", "About": "關於",
+			"Try Again": "再試一次", "Done": "完成", "Back": "返回", "Next": "下一步", "Apply": "套用",
+			"Reset": "重置", "Search": "搜尋", "File": "檔案", "Edit": "編輯", "View": "顯示方式", "Window": "視窗",
+		});
+		c.addPlural("zh-Hant", "{count} item", PluralCategory.Other, "{count} 個項目");
+		c.addPlural("zh-Hant", "{count} file", PluralCategory.Other, "{count} 個檔案");
+		c.addPlural("zh-Hant", "{count} result", PluralCategory.Other, "{count} 個結果");
+	}
+
+	private static void addKorean(TranslationCatalog c) {
+		c.addAll("ko", {
+			"Undo": "실행 취소", "Redo": "실행 복귀", "Cut": "오려두기", "Copy": "복사하기", "Paste": "붙여넣기",
+			"Select All": "전체 선택", "Close": "닫기", "Cancel": "취소", "OK": "확인", "Save": "저장",
+			"Open": "열기", "Delete": "삭제", "Find": "찾기", "Replace": "대치", "New Window": "새로운 윈도우",
+			"Settings": "설정", "Preferences": "환경설정", "Quit": "종료", "Help": "도움말", "About": "정보",
+			"Try Again": "다시 시도", "Done": "완료", "Back": "뒤로", "Next": "다음", "Apply": "적용",
+			"Reset": "재설정", "Search": "검색", "File": "파일", "Edit": "편집", "View": "보기", "Window": "윈도우",
+		});
+		c.addPlural("ko", "{count} item", PluralCategory.Other, "{count}개 항목");
+		c.addPlural("ko", "{count} file", PluralCategory.Other, "{count}개 파일");
+		c.addPlural("ko", "{count} result", PluralCategory.Other, "{count}개 결과");
+	}
+
+	private static void addRussian(TranslationCatalog c) {
+		c.addAll("ru", {
+			"Undo": "Отменить", "Redo": "Повторить", "Cut": "Вырезать", "Copy": "Скопировать", "Paste": "Вставить",
+			"Select All": "Выбрать всё", "Close": "Закрыть", "Cancel": "Отменить", "OK": "ОК", "Save": "Сохранить",
+			"Open": "Открыть", "Delete": "Удалить", "Find": "Найти", "Replace": "Заменить", "New Window": "Новое окно",
+			"Settings": "Настройки", "Preferences": "Настройки", "Quit": "Завершить", "Help": "Справка", "About": "О программе",
+			"Try Again": "Повторить", "Done": "Готово", "Back": "Назад", "Next": "Далее", "Apply": "Применить",
+			"Reset": "Сбросить", "Search": "Поиск", "File": "Файл", "Edit": "Правка", "View": "Вид", "Window": "Окно",
+		});
+		c.addPlurals("ru", "{count} item", {PluralCategory.One: "{count} объект", PluralCategory.Few: "{count} объекта", PluralCategory.Many: "{count} объектов", PluralCategory.Other: "{count} объектов"});
+		c.addPlurals("ru", "{count} file", {PluralCategory.One: "{count} файл", PluralCategory.Few: "{count} файла", PluralCategory.Many: "{count} файлов", PluralCategory.Other: "{count} файлов"});
+		c.addPlurals("ru", "{count} result", {PluralCategory.One: "{count} результат", PluralCategory.Few: "{count} результата", PluralCategory.Many: "{count} результатов", PluralCategory.Other: "{count} результатов"});
+	}
+
+	private static void addArabic(TranslationCatalog c) {
+		c.addAll("ar", {
+			"Undo": "تراجع", "Redo": "إعادة", "Cut": "قص", "Copy": "نسخ", "Paste": "لصق",
+			"Select All": "تحديد الكل", "Close": "إغلاق", "Cancel": "إلغاء", "OK": "موافق", "Save": "حفظ",
+			"Open": "فتح", "Delete": "حذف", "Find": "بحث", "Replace": "استبدال", "New Window": "نافذة جديدة",
+			"Settings": "الإعدادات", "Preferences": "التفضيلات", "Quit": "إنهاء", "Help": "مساعدة", "About": "حول",
+			"Try Again": "إعادة المحاولة", "Done": "تم", "Back": "رجوع", "Next": "التالي", "Apply": "تطبيق",
+			"Reset": "إعادة تعيين", "Search": "بحث", "File": "ملف", "Edit": "تحرير", "View": "عرض", "Window": "نافذة",
+		});
+		c.addPlurals("ar", "{count} item", {
+			PluralCategory.Zero: "لا عناصر", PluralCategory.One: "عنصر واحد", PluralCategory.Two: "عنصران",
+			PluralCategory.Few: "{count} عناصر", PluralCategory.Many: "{count} عنصرًا", PluralCategory.Other: "{count} عنصر",
+		});
+		c.addPlurals("ar", "{count} file", {
+			PluralCategory.Zero: "لا ملفات", PluralCategory.One: "ملف واحد", PluralCategory.Two: "ملفان",
+			PluralCategory.Few: "{count} ملفات", PluralCategory.Many: "{count} ملفًا", PluralCategory.Other: "{count} ملف",
+		});
+		c.addPlurals("ar", "{count} result", {
+			PluralCategory.Zero: "لا نتائج", PluralCategory.One: "نتيجة واحدة", PluralCategory.Two: "نتيجتان",
+			PluralCategory.Few: "{count} نتائج", PluralCategory.Many: "{count} نتيجة", PluralCategory.Other: "{count} نتيجة",
+		});
+	}
+}

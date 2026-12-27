@@ -8,16 +8,16 @@ import Library.Commands.{Command, Commands};
 import Library.Core.Collections.{Handle, HandleMap};
 import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
-import Library.UI.Backends.{DomControls, DomDrawing, DomFrames, DomInput, DomItems, DomJobs, DomLook, DomPeers, DomStyle, DomText, DomWindow, UIBackend};
+import Library.UI.Backends.{DomControls, DomDrawing, DomFrames, DomInput, DomItems, DomJobs, DomLook, DomPeers, DomQuestion, DomStyle, DomText, DomTitle, DomWindow, UIBackend};
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
 import Library.UI.Items.ShownItem;
 import Library.UI.Layout.{EdgeRoom, FormLook, TextMeasurer, ViewLook};
+import Library.UI.Question;
 import Library.UI.RawDom;
 import Library.UI.Services.{Menu, WebMenu};
-import Library.UI.Theme;
-import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{ControlHost, Session, ValueText, ViewportScroll, ViewTree};
+import Library.UI.{Person, Theme, ThemeCatalog};
+import Library.UI.Tree.{ControlHost, Session, TextParts, ValueText, ViewportScroll, ViewTree};
 import Library.UI.View.View;
 
 /// Closer places in a content are the same one.
@@ -25,10 +25,12 @@ const f64 SAME_PLACE = 0.01;
 /// A place that the browser has rounded to its pixels is less than this away from the one that it got.
 const f64 ROUNDED = 1.0;
 
-class DomBackend implements IUIBackend {
+class DomBackend implements IUIBackend, IUIQuestions {
 	private HandleMap<View, DomPeer> peers = HandleMap<View, DomPeer>();
 	const DomWindow window;
 	private const DomLook look;
+	/// What the window asks.
+	const DomQuestion question;
 	private const DomTextMeasurer measurer;
 	private const DomInput input = DomInput();
 	private const OnEvent failed;
@@ -52,10 +54,11 @@ class DomBackend implements IUIBackend {
 	bool isMoving { get; private set; } = false;
 	/// Whether a sheet keeps presses from the page.
 	private bool isCovered = false;
+	/// Whether the window has got another title since the last frame, whose bar can need other room.
+	private bool hasOtherTitle = false;
 	ThemeMode themeMode { get; private set; }
 	private ThemeMode systemTheme;
 	/// Whether the session knows that the person wants less motion.
-	private bool wasStill;
 	/// Where the menu opens that is asked for now, or null for one that a key opens.
 	private Point? menuPoint = null;
 	/// The menu that opened last.
@@ -65,14 +68,15 @@ class DomBackend implements IUIBackend {
 	DomBackend(DomJobs jobs) {
 		self.jobs = jobs;
 		ThemeMode theme = themeOfPage();
-		self.window = DomWindow();
+		DomWindow window = DomWindow();
+		self.window = window;
+		self.question = DomQuestion(window.root);
 		self.themeMode = theme;
 		self.systemTheme = theme;
 		Element ruler = makeBox("form", "ruler");
 		Node_appendChild(Document_body(Window_document()), ruler);
 		DomLook look = DomLook(ruler);
 		self.look = look;
-		self.wasStill = look.isStill;
 		self.measurer = DomTextMeasurer(look, ruler, (node) => {
 			DomBackend? live = @weak(self);
 			return live == null ? null : live.elementOf(node);
@@ -91,6 +95,8 @@ class DomBackend implements IUIBackend {
 			jobs.goOn();
 		}, (_rate) => {
 			@weak(self)?.followWindow(true);
+		}, () => {
+			jobs.goOn();
 		});
 		self.failed = OnEvent((event) => {
 			try {
@@ -115,8 +121,7 @@ class DomBackend implements IUIBackend {
 	public ITextMeasurer texts { get => self.measurer; }
 	public FormLook formLook { get => self.look.form; }
 	public ViewLook viewLook { get => self.look.view; }
-	public bool reducesMotion { get => self.look.isStill; }
-	public bool hasHighContrast { get => themeOfPage() == ThemeMode.HighContrast; }
+	public Person person { get => Person(moreContrast = themeOfPage() == ThemeMode.HighContrast, lessMotion = self.look.isStill, textSize = self.look.textScale); }
 	Element root { get => self.window.root; }
 
 	public Color colorOf(Ink ink) {
@@ -151,6 +156,15 @@ class DomBackend implements IUIBackend {
 		self.endFrame();
 	}
 
+	public bool showQuestion(Question question) {
+		self.question.show(question);
+		return true;
+	}
+
+	@noThrow public void closeQuestion() {
+		self.question.close();
+	}
+
 	/// A browser doesn't let a page close a window that a person has opened.
 	public void closeWindow() {}
 
@@ -162,18 +176,14 @@ class DomBackend implements IUIBackend {
 			return;
 		}
 		self.window.watchScale();
-		session.followWindow(self.window.size, self.frames.rate > 0.0 ? self.frames.rate : null, self.window.scale, self.window.safeArea);
+		self.tellRoom(session);
 		bool isActive = self.window.isActive;
 		if (isActive != session.isActive) {
 			session.setActive(isActive);
 		}
 		// The jobs that waited for a picture don't have to when nobody sees the page any more.
 		self.jobs.goOn();
-		bool isStill = self.look.isStill;
-		if (isStill != self.wasStill) {
-			self.wasStill = isStill;
-			session.readColorsAgain();
-		}
+		session.followPerson();
 		ThemeMode theme = themeOfPage();
 		if (theme != self.systemTheme) {
 			self.systemTheme = theme;
@@ -186,8 +196,21 @@ class DomBackend implements IUIBackend {
 			self.measurer.forgetAll();
 			HTMLElement_setStyle(self.root, self.look.baseStyle);
 			self.drawAgain();
+			self.tellRoom(session);
 			session.measureAgain();
 		}
+	}
+
+	/// Shows the title of the window where the browser doesn't, and tells the session the room that is left, and what its display does.
+	private void tellRoom(UISession session) {
+		Size size = self.window.size;
+		Insets covered = self.window.safeArea;
+		ViewTree tree = session.host.tree;
+		Handle<View> root = session.host.root;
+		bool isPhone = self.look.isTouch && size.width < WIDE_PAGE && tree.isValid(root);
+		DomTitle title = self.window.title;
+		title.show(isPhone ? tree.titleOf(root) : "", isPhone ? titleBarOf(tree, root) : TitleBar.None, self.look, covered.top);
+		session.followWindow(size, self.frames.rate > 0.0 ? self.frames.rate : null, self.window.scale, covered, title.height);
 	}
 
 	/// The node whose element `inner` is or is in, or none.
@@ -250,6 +273,11 @@ class DomBackend implements IUIBackend {
 			self.isMoving = false;
 		}
 		self.showDialogs();
+		UISession? session = self.session;
+		if (self.hasOtherTitle && session != null && !session.isClosed) {
+			self.hasOtherTitle = false;
+			self.tellRoom(session);
+		}
 	}
 
 	private Element? elementOf(Handle<View> node) {
@@ -346,6 +374,7 @@ class DomBackend implements IUIBackend {
 		ControlKind kind = peer.kind;
 		if (kind == ControlKind.Window && (dirtyMask & PROP_BIT_TITLE) != 0) {
 			self.window.setTitle(tree.titleOf(handle));
+			self.hasOtherTitle = true;
 		}
 		syncDomControl(tree, handle, peer, dirtyMask);
 		if (kind == ControlKind.Slider && (dirtyMask & PROP_BIT_VALUE) != 0) {
@@ -415,6 +444,9 @@ class DomBackend implements IUIBackend {
 			f64 zoom = tree.viewportZoomOf(handle);
 			Size content = contentSizeOf(tree, handle);
 			self.showContent(tree, handle, peer, scroll, content, Point(tree.viewportScrollXOf(handle) * zoom, tree.viewportScrollYOf(handle) * zoom));
+			if (scroll.isUnderTitle) {
+				self.window.title.follow(scroll.down.shown);
+			}
 		}
 	}
 
@@ -651,6 +683,9 @@ class DomBackend implements IUIBackend {
 			self.isCovered = !self.isCovered;
 			Element_setClassName(self.root, self.isCovered ? "covered" : "");
 		}
+		if (hasChanged) {
+			self.question.raise();
+		}
 		DomPeer? focused = hasChanged ? self.peers[self.focusShown] : null;
 		if (focused != null) {
 			HTMLElement_focus(focused.element, self.keepsPlace);
@@ -699,6 +734,7 @@ class DomBackend implements IUIBackend {
 	/// Shows a content of the size `content` from `at` on in a scroll view. When the browser has scrolled there itself, it isn't told,
 	/// so it goes on with the momentum of the fingers.
 	private void showContent(ViewTree tree, Handle<View> node, DomPeer peer, DomScroll scroll, Size content, Point at) {
+		scroll.isUnderTitle = coveredOf(tree, node).top > 0.0;
 		Rect whole = peer.rect || Rect();
 		f64 room = self.look.barRoom;
 		var (isDown, isAcross) = tree.barsOf(node);
@@ -764,6 +800,9 @@ class DomBackend implements IUIBackend {
 		f64 fromY = scroll.down.shown;
 		f64 toX = scroll.across.follow(nowX);
 		f64 toY = scroll.down.follow(nowY);
+		if (scroll.isUnderTitle) {
+			self.window.title.follow(toY);
+		}
 		if (scroll.across.document != nowX || scroll.down.document != nowY) {
 			self.moveDocument(peer, scroll);
 		}
@@ -891,6 +930,7 @@ class DomBackend implements IUIBackend {
 		self.look.useTheme(theme);
 		self.measurer.forgetAll();
 		HTMLElement_setStyle(self.root, self.look.baseStyle);
+		self.hasOtherTitle = true;
 		self.drawAgain();
 	}
 

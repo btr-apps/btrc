@@ -93,7 +93,7 @@ public class ControlHost {
 		self.look = SystemLook(backend, theme);
 		self.layout.barRoom = self.look.viewNow.barRoom;
 		self.layout.areaInsets = self.look.viewNow.areaInsets;
-		self.motions.isReduced = backend.reducesMotion;
+		self.motions.isReduced = self.look.person.lessMotion;
 	}
 
 	public Handle<View> root {
@@ -652,6 +652,19 @@ public class ControlHost {
 		if (self.editedNode != handle && self.endTextEditing() && !handle.isNone && !self.isInteractable(handle)) {
 			return false;
 		}
+		self.moveFocus(handle);
+		return true;
+	}
+
+	/// Gives `row` of an open menu the focus. A field whose text is being changed isn't left by that, since the menu can be the field's own.
+	public void setFocusInMenu(Handle<View> row) {
+		self.focus.follow(self);
+		if (self.focus.canFocus(self, row)) {
+			self.moveFocus(row);
+		}
+	}
+
+	private void moveFocus(Handle<View> handle) {
 		Handle<View> prev = self.focusedHandle;
 		if (!prev.isNone && self.tree.isValid(prev)) {
 			self.tree.setFocused(prev, false);
@@ -661,7 +674,6 @@ public class ControlHost {
 		if (!handle.isNone) {
 			self.tree.setFocused(handle, true);
 		}
-		return true;
 	}
 
 	/// Gives a key to the node that has the focus, and returns whether it did something with it.
@@ -901,80 +913,32 @@ public class ControlHost {
 
 	/// Whether `target` can be set to a value: a slider, or any node with a slider handler.
 	public bool isSlider(Handle<View> target) {
-		return self.isInteractable(target) && (self.tree.kindOf(target) == ControlKind.Slider || self.handlers[target].slider != null);
+		return self.sliders.isSlider(self, target);
 	}
 
 	/// Begins a drag of the slider `target`. Others can be dragged at the same time.
 	public bool beginSliderGesture(Handle<View> target) {
-		if (!self.isSlider(target)) {
-			return false;
-		}
-		self.sliders.begin(target, self.tree.valueOf(target));
-		self.capturedNode = target;
-		return true;
+		return self.sliders.beginOn(self, target);
 	}
 
 	/// Gives the slider `target` a value while it's dragged, and with `commit` the last one of the drag.
 	public bool dispatchSlider(Handle<View> target, f64 value, bool commit) {
-		if (!Math.isFinite(value) || !self.isSlider(target) || !self.isUsable(target)) {
-			return false;
-		}
-		if (self.sliders.of(target) == null) {
-			self.beginSliderGesture(target);
-		}
-		self.tree.setValue(target, value);
-		self.sliders.move(target, self.tree.valueOf(target));
-		if (commit) {
-			self.endSliderGesture(target);
-		}
-		self.tellOfSlider(target, commit ? DragPhase.End : DragPhase.Move);
-		return true;
-	}
-
-	private void tellOfSlider(Handle<View> target, DragPhase phase) {
-		@ui Function<void(Handle<View>, f64, DragPhase)>? told = self.quietDepth == 0 ? self.handlers[target].slider : null;
-		if (told != null) {
-			told(target, self.tree.valueOf(target), phase);
-		}
+		return self.sliders.dispatch(self, target, value, commit);
 	}
 
 	/// Ends the drag of `slider` where it is now, or for null those of all sliders. One that isn't dragged stays as it is.
 	public void commitSlider(Handle<View>? slider = null) {
-		SliderDrag? drag = slider != null ? self.sliders.of(slider) : self.sliders.last;
-		while (drag != null) {
-			self.dispatchSlider(drag.node, drag.now, true);
-			self.endSliderGesture(drag.node);
-			drag = slider != null ? null : self.sliders.last;
-		}
+		self.sliders.commit(self, slider);
 	}
 
 	/// Forgets the drag of `slider`, or for null those of all sliders, without telling anybody. The values stay.
 	public void endSliderGesture(Handle<View>? slider = null) {
-		SliderDrag? drag = slider != null ? self.sliders.of(slider) : self.sliders.last;
-		while (drag != null) {
-			self.sliders.end(drag.node);
-			SliderDrag? next = self.sliders.last;
-			if (self.capturedNode == drag.node) {
-				self.capturedNode = next != null ? next.node : Handle();
-			}
-			drag = slider != null ? null : next;
-		}
+		self.sliders.endOn(self, slider);
 	}
 
 	/// Takes `slider` back to where it was before its drag, or for null all sliders that are dragged. False when none is.
 	public bool cancelSliderGesture(Handle<View>? slider = null) {
-		SliderDrag? drag = slider != null ? self.sliders.of(slider) : self.sliders.last;
-		bool isAny = false;
-		while (drag != null) {
-			self.endSliderGesture(drag.node);
-			if (self.tree.isValid(drag.node)) {
-				self.tree.setValue(drag.node, drag.before);
-				self.tellOfSlider(drag.node, DragPhase.Cancel);
-				isAny = true;
-			}
-			drag = slider != null ? null : self.sliders.last;
-		}
-		return isAny;
+		return self.sliders.cancel(self, slider);
 	}
 
 	/// Projects one node into an immutable `UIInspectNode` snapshot including `parentHandle`, `fontSize`, colors, and `zIndex`.

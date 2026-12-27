@@ -196,8 +196,9 @@ import SystemTests.RunningTool;
 	Expect.equal(errorOf(() => {
 		File.remove(folder);
 	}), "IsDirectory");
+	string other = room.at("other");
 	Expect.equal(errorOf(() => {
-		File.copy(folder, room.at("other"));
+		File.copy(folder, other);
 	}), "IsDirectory");
 }
 

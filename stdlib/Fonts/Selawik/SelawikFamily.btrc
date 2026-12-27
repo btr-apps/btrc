@@ -1,0 +1,8 @@
+//! Selawik: a sans serif with the widths of Segoe UI, in a regular and a semibold file.
+
+import Library.Fonts.FontFamily;
+
+/// Selawik, a sans serif with the widths of Segoe UI, in a regular and a semibold file.
+public FontFamily selawik() {
+	return FontFamily("Selawik", [FontSource("Library.Fonts.Selawik/selawk.ttf", 400.0), FontSource("Library.Fonts.Selawik/selawksb.ttf", 600.0)]);
+}

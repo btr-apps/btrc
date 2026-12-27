@@ -1,0 +1,285 @@
+//! DrawList: everything that a painter draws in a frame, in tables of a fixed size, and which of their rows have changed.
+
+import Library.Fonts.GlyphOutline;
+import Library.UI.Painter.ChangedRows;
+import Library.UI.Painter.Glass;
+import Library.UI.Painter.GlyphTexture;
+import Library.UI.Painter.Instance;
+import Library.UI.Painter.LookRow;
+import Library.UI.Painter.PictureTexture;
+import Library.UI.Painter.WiderLetters;
+
+/// How many rows each table has. A list never gets more memory than that.
+public struct DrawListSize {
+	public const i64 instances = 65536;
+	public const i64 parts = 8192;
+	public const i64 groups = 256;
+	public const i64 looks = 2048;
+	public const i64 shapes = 32;
+	public const i64 glasses = 96;
+	/// How many layers of 1,024 by 1,024 pixels the letters have.
+	public const i64 glyphLayers = 4;
+	/// How many layers of 256 by 256 pixels the pictures have, and how many of these are for letters with colors, such as emoji. If those are
+	/// more than fit, both get more.
+	public const i64 pictureLayers = 20;
+	public const i64 letterLayers = 4;
+}
+
+/// The tables. Its owner says which row belongs to what, writes a row when it changes, and says in which order the instances are
+/// drawn. A painter reads all of it. After the constructor nothing here allocates.
+///
+///     DrawList list = DrawList();
+///     list.setLook(1, look);
+///     list.setPart(1, DrawnPart(f32x4(20.0, 20.0, 120.0, 32.0), look = 1));
+///     list.setInstance(0, Instance(part = 1));
+///     list.setOrder(0, 0);
+///     list.orderCount = 1;
+///
+/// Row 0 of the groups is a group at the corner of the window that cuts nothing off, and row 0 of the looks is nothing at all.
+public class DrawList {
+	public const DrawListSize size;
+	/// How many pixels a point has.
+	public f32 pixelsPerPoint = 1.0;
+	/// Where the pointer is in the window, in points, for the lights that follow it.
+	public f32x2 pointer = f32x2(-1.0e6);
+	/// The time of the frame, for the waves that run by themselves. Only its changes count.
+	public f64 seconds = 0.0;
+	/// What the window shows where nothing is drawn, from 0 to 1 and multiplied by its alpha.
+	public f32x4 background = f32x4(0.0, 0.0, 0.0, 1.0);
+	/// How many instances are drawn: the first rows of the order.
+	public i64 orderCount = 0;
+
+	/// The letters that the instances draw.
+	public const GlyphTexture glyphs;
+	/// The pictures that the instances draw.
+	public const PictureTexture pictures;
+
+	/// Whether any look so far had something that isn't simply put over what's there. A painter asks `wayOf` only then.
+	bool hasWays = false;
+	/// How many groups fade as a part of one picture now.
+	i64 fadingGroups = 0;
+
+	MemoryRange<Instance> instances;
+	MemoryRange<DrawnPart> parts;
+	MemoryRange<DrawnGroup> groups;
+	MemoryRange<LookRow> looks;
+	MemoryRange<f32x4> shapes;
+	MemoryRange<GlassRow> glasses;
+	MemoryRange<u32> order;
+
+	const ChangedRows changedInstances;
+	const ChangedRows changedParts;
+	const ChangedRows changedGroups;
+	const ChangedRows changedLooks;
+	const ChangedRows changedShapes;
+	const ChangedRows changedGlasses;
+	const ChangedRows changedOrder;
+
+	public DrawList(DrawListSize size = DrawListSize()) {
+		self.size = size;
+		PictureTexture pictures = PictureTexture(size.pictureLayers);
+		self.pictures = pictures;
+		self.glyphs = GlyphTexture(size.glyphLayers, pictures, size.letterLayers);
+		self.instances = MemoryRange.allocate<Instance>(size.instances);
+		self.parts = MemoryRange.allocate<DrawnPart>(size.parts);
+		self.groups = MemoryRange.allocate<DrawnGroup>(size.groups);
+		self.looks = MemoryRange.allocate<LookRow>(size.looks);
+		self.shapes = MemoryRange.allocate<f32x4>(size.shapes * SHAPE_VECTORS);
+		self.glasses = MemoryRange.allocate<GlassRow>(size.glasses);
+		self.order = MemoryRange.allocate<u32>(size.instances);
+		self.changedInstances = ChangedRows(size.instances);
+		self.changedParts = ChangedRows(size.parts);
+		self.changedGroups = ChangedRows(size.groups);
+		self.changedLooks = ChangedRows(size.looks);
+		self.changedShapes = ChangedRows(size.shapes);
+		self.changedGlasses = ChangedRows(size.glasses);
+		self.changedOrder = ChangedRows(size.instances);
+		self.setGroup(0, DrawnGroup());
+		self.setLook(0, plainLook());
+	}
+
+	public void setInstance(i64 row, Instance instance) {
+		self.instances[row] = instance;
+		self.changedInstances.add(row);
+	}
+
+	/// Makes the instance in `row` a letter of `part`: `glyph` of `shapes` in a text of `size` points, with its origin at `(x, y)` in the
+	/// part, where `y` is the baseline. It begins at the nearest quarter of a pixel and stands on a whole one. With `isIcon` it has the
+	/// color of the icons. `wider` is the step of `WiderLetters` for the color of the text. A letter with colors of its own keeps them. Returns false for a space, which needs no instance, for a letter that is
+	/// too large for the texture, and for one whose picture isn't there yet.
+	///
+	/// The part and its group have to be in their place, because that decides where in a pixel the letter begins.
+	public bool setGlyph(i64 row, u32 part, IGlyphShapes shapes, i64 glyph, f64 size, f64 x, f64 y, bool isIcon = false, u8 wider = NOT_WIDER) {
+		DrawnPart around = self.parts[i64(part)];
+		DrawnGroup group = self.groups[i64(around.group)];
+		f64 scale = f64(self.pixelsPerPoint);
+		f64 corner = (f64(group.offset.x) + f64(around.place.x)) * scale;
+		f64 above = (f64(group.offset.y) + f64(around.place.y)) * scale;
+		f64 quarters = f64(GLYPH_QUARTERS);
+		f64 begins = Math.round((corner + x * scale) * quarters) / quarters;
+		f64 whole = Math.floor(begins);
+		GlyphSpot? spot = self.glyphs.spotOf(shapes, glyph, size * scale, i64((begins - whole) * quarters), wider);
+		if (spot == null || spot.isEmpty) {
+			return false;
+		}
+		f64 left = (whole + f64(spot.left) - corner) / scale;
+		f64 top = (Math.round(above + y * scale) + f64(spot.top) - above) / scale;
+		if (spot.hasColors) {
+			self.setPicture(row, part, left, top, PictureSpot(spot.layer, spot.column, spot.row, spot.width, spot.height));
+			return true;
+		}
+		f32x4 place = f32x4(f32(left), f32(top), f32(f64(spot.width) / scale), f32(f64(spot.height) / scale));
+		self.setInstance(row, Instance(place, part, DRAWS_GLYPH, u32(spot.column + spot.row * 65536), u32(spot.layer) + (isIcon ? GLYPH_IS_ICON : u32(0))));
+		return true;
+	}
+
+	/// Makes the instance in `row` a picture of `part`, with its upper left corner at `(x, y)` in the part. Each of its pixels is one of the
+	/// screen while nothing makes the part larger or smaller.
+	public void setPicture(i64 row, u32 part, f64 x, f64 y, PictureSpot spot) {
+		f64 scale = f64(self.pixelsPerPoint);
+		f32x4 place = f32x4(f32(x), f32(y), f32(f64(spot.width) / scale), f32(f64(spot.height) / scale));
+		self.setInstance(row, Instance(place, part, DRAWS_PICTURE, u32(spot.column + spot.row * 65536), u32(spot.layer)));
+	}
+
+	public void setPart(i64 row, DrawnPart part) {
+		self.parts[row] = part;
+		self.changedParts.add(row);
+	}
+
+	public DrawnPart partAt(i64 row) {
+		return self.parts[row];
+	}
+
+	public void setGroup(i64 row, DrawnGroup group) {
+		self.fadingGroups += (group.fadesWith != 0 ? 1 : 0) - (self.groups[row].fadesWith != 0 ? 1 : 0);
+		self.groups[row] = group;
+		self.changedGroups.add(row);
+	}
+
+	public DrawnGroup groupAt(i64 row) {
+		return self.groups[row];
+	}
+
+	public void setLook(i64 row, LookRow look) {
+		self.looks[row] = look;
+		self.lookChanged(row);
+	}
+
+	/// Writes a look that is a plain list of numbers: `LOOK_VECTORS` vectors in the order of `LookRow`.
+	public void setLookVectors(i64 row, const MemoryRange<f32x4> vectors) {
+		if (vectors.length != LOOK_VECTORS) {
+			throw InvalidArgumentError(f"a look has {LOOK_VECTORS} vectors");
+		}
+		self.looks.viewAs<f32x4>().subrange(row * LOOK_VECTORS, LOOK_VECTORS).copyFrom(vectors);
+		self.lookChanged(row);
+	}
+
+	private void lookChanged(i64 row) {
+		self.changedLooks.add(row);
+		self.hasWays = self.hasWays || hasWay(self.looks[row]);
+	}
+
+	/// The group with which the instance at `place` of the order fades as one picture, or 0.
+	u32 fadesWith(i64 place) {
+		return self.groups[i64(self.parts[i64(self.instances[i64(self.order[place])].part)].group)].fadesWith;
+	}
+
+	/// How the instance at `place` of the order is drawn: one of the `WAY_` numbers.
+	u32 wayOf(i64 place) {
+		Instance instance = self.instances[i64(self.order[place])];
+		i64 look = i64(self.parts[i64(instance.part)].look);
+		if (instance.kind == DRAWS_BOX) {
+			return self.looks[look].isMaterial != 0 ? WAY_BEHIND : wayOfPaint(self.looks[look].groundPaint);
+		}
+		if (instance.kind == DRAWS_EDGE && instance.first < 4) {
+			return wayOfPaint(self.looks[look].edgePaints[instance.first]);
+		}
+		return instance.kind == DRAWS_GLYPH ? wayOfPaint((instance.second & GLYPH_IS_ICON) != 0 ? self.looks[look].iconPaint : self.looks[look].textPaint) : WAY_OVER;
+	}
+
+	/// Whether the picture behind has to be taken again before the instance at `place` is drawn, if `taken` is the first one that isn't in it
+	/// yet. It has to if one of those lies where the instance looks. After many it's cheaper to take it than to look at all of them.
+	bool isBehindOld(i64 place, i64 taken) {
+		if (taken < 0 || place - taken > MOST_LOOKED_AT) {
+			return true;
+		}
+		u32 own = self.instances[i64(self.order[place])].part;
+		u32 partner = self.parts[i64(own)].partner;
+		f32x4 area = self.areaOf(own, self.reachOfLook(i64(own)));
+		for (i64 between = taken; between < place; between += 1) {
+			u32 part = self.instances[i64(self.order[between])].part;
+			if (part == own || (partner != 0 && part == partner)) {
+				continue;
+			}
+			f32x4 other = self.areaOf(part, 0.0);
+			if (area.x < other.z && other.x < area.z && area.y < other.w && other.y < area.w) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/// How far around itself a part looks at what's behind it, in points. What lies further away changes a pixel too little to be seen.
+	private f32 reachOfLook(i64 part) {
+		i64 look = i64(self.parts[part].look);
+		if (self.looks[look].isMaterial == 0) {
+			return 0.0;
+		}
+		return self.looks[look].glass != 0 ? f32(48.0) : 2.0 * self.looks[look].blur;
+	}
+
+	/// Left, top, right and bottom of a part in the window, and `more` points around it.
+	private f32x4 areaOf(u32 row, f32 more) {
+		DrawnPart part = self.parts[i64(row)];
+		DrawnGroup group = self.groups[i64(part.group)];
+		f32x2 low = group.offset + part.place.xy * group.scale - f32x2(more);
+		f32x2 high = group.offset + (part.place.xy + part.place.zw) * group.scale + f32x2(more);
+		low = max(low, group.clip.xy - f32x2(more));
+		high = min(high, group.clip.xy + group.clip.zw + f32x2(more));
+		return f32x4(low.x, low.y, high.x, high.y);
+	}
+
+	/// Writes an outline: `SHAPE_DIRECTIONS` distances. Row 0 is for boxes and can't be written.
+	public void setShape(i64 row, const MemoryRange<f32x4> distances) {
+		if (row < 1 || distances.length != SHAPE_VECTORS) {
+			throw InvalidArgumentError("an outline has 360 distances in 90 vectors, and row 0 is for boxes");
+		}
+		for (i64 at = 0; at < SHAPE_VECTORS; at += 1) {
+			self.shapes[row * SHAPE_VECTORS + at] = distances[at];
+		}
+		self.changedShapes.add(row);
+	}
+
+	/// Writes a kind of glass. Row 0 is none and can't be written.
+	public void setGlass(i64 row, const MemoryRange<f32x4> vectors) {
+		if (row < 1 || vectors.length != GLASS_VECTORS) {
+			throw InvalidArgumentError(f"a glass has {GLASS_VECTORS} vectors, and row 0 is for none");
+		}
+		self.glasses.viewAs<f32x4>().subrange(row * GLASS_VECTORS, GLASS_VECTORS).copyFrom(vectors);
+		self.changedGlasses.add(row);
+	}
+
+	/// Says that the instance in `row` is drawn at `place`, where 0 is below all others.
+	public void setOrder(i64 place, u32 row) {
+		self.order[place] = row;
+		self.changedOrder.add(place);
+	}
+}
+
+/// The ways to draw an instance: put over what's there, take its light away from it, or work it out from what's behind.
+const u32 WAY_OVER = 0;
+const u32 WAY_TAKE = 1;
+const u32 WAY_BEHIND = 2;
+
+/// How many instances `isBehindOld` looks at.
+const i64 MOST_LOOKED_AT = 512;
+
+u32 wayOfPaint(u32 paint) {
+	u32 blend = paint >> 8 & 255;
+	return blend == BLEND_TAKE ? WAY_TAKE : blend == BLEND_LUMINOSITY || blend == BLEND_HUE ? WAY_BEHIND : WAY_OVER;
+}
+
+/// Whether something in a look isn't simply put over what's there.
+bool hasWay(LookRow look) {
+	return look.isMaterial != 0 || wayOfPaint(look.groundPaint) != WAY_OVER || wayOfPaint(look.textPaint) != WAY_OVER || wayOfPaint(look.iconPaint) != WAY_OVER || wayOfPaint(look.edgePaints[0]) != WAY_OVER || wayOfPaint(look.edgePaints[1]) != WAY_OVER || wayOfPaint(look.edgePaints[2]) != WAY_OVER || wayOfPaint(look.edgePaints[3]) != WAY_OVER;
+}

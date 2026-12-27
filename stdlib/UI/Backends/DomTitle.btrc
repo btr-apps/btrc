@@ -1,0 +1,82 @@
+//! DomTitle: the title of the window at the top of its page on a phone, whose browser shows none.
+
+import Library.UI.Backends.{DomControls, DomLook, DomStyle};
+import Library.UI.ControlCatalog;
+import Library.UI.RawDom;
+import Library.UI.ThemeCatalog;
+
+/// How much room there is above and below the title in its bar, and at its sides.
+const f64 TITLE_ROOM = 10.0;
+const f64 TITLE_MARGIN = 16.0;
+/// How high the bar is at least, so that it's as high as the bars of the system.
+const f64 LOWEST_BAR = 44.0;
+
+/// What the bar and the title in it look like. `--rest` is how much of its large form the bar still has, from 1 to 0.
+const string TITLE_RULES = ".title{position:fixed;inset:0 0 auto;z-index:1;contain:strict;height:calc(var(--top) + var(--low) + var(--rest)*var(--more));background:color-mix(in srgb,var(--ink1) 85%,transparent);backdrop-filter:blur(20px);color:var(--ink3);-webkit-user-select:none;user-select:none}.title h1{margin:var(--top) 0 0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;transform-origin:left;scale:calc(var(--small) + var(--rest)*(1 - var(--small)))}.title h1:dir(rtl){transform-origin:right}@media (forced-colors:active){.title{background:Canvas}}";
+
+/// The bar with the title. It's a part of the safe area, as the bar of a system is, so the content of the window begins below it and scrolls
+/// away under it. A large title gets smaller meanwhile, until the bar is as low as one with a small title.
+class DomTitle {
+	private const Element bar = makeElement("header");
+	private const Element text = makeElement("h1");
+	/// What the bar looks like while nothing is scrolled, or nothing while there is no bar.
+	private string look = "";
+	/// How far a person scrolls until the bar is low.
+	private f64 more = 0.0;
+	private f64 rest = 1.0;
+	/// How much of the page the bar covers while nothing is scrolled, without what the device covers itself.
+	f64 height { get; private set; } = 0.0;
+
+	DomTitle() {
+		Element_setClassName(self.bar, "title");
+		Node_appendChild(self.bar, self.text);
+		HTMLElement_setStyle(self.bar, "display:none");
+		// The window comes behind it in the page, so a screen reader reads the title first.
+		Node_appendChild(Document_body(Window_document()), self.bar);
+	}
+
+	/// Shows `title` in a bar of this `kind` in a page with the look `look`, whose upper `top` pixels the device covers.
+	void show(string title, TitleBar kind, DomLook look, f64 top) {
+		if (kind == TitleBar.None && self.look.isEmpty) {
+			return;
+		}
+		if (kind == TitleBar.None) {
+			self.height = 0.0;
+			self.look = "";
+			HTMLElement_setStyle(self.bar, "display:none");
+			return;
+		}
+		TextFont small = look.fontOf(Font.Headline);
+		TextFont font = kind == TitleBar.Large ? look.fontOf(Font.LargeTitle) : small;
+		f64 size = look.sizeOf(font);
+		f64 low = Math.max(LOWEST_BAR, lineHeightOf(look.sizeOf(small)) + 2.0 * TITLE_ROOM);
+		self.more = kind == TitleBar.Large ? Math.max(0.0, lineHeightOf(size) + 2.0 * TITLE_ROOM - low) : 0.0;
+		self.height = low + self.more;
+		Node_setTextContent(self.text, title);
+		HTMLElement_setStyle(self.text, f"{fontStyle(font, size)}line-height:calc(var(--low) + var(--rest)*var(--more));padding:0 {TITLE_MARGIN}px");
+		string now = f"--top:{top}px;--low:{low}px;--more:{self.more}px;--small:{look.sizeOf(small) / size};";
+		if (now != self.look) {
+			self.look = now;
+			self.write();
+		}
+	}
+
+	/// Makes the bar as high as it is when the content below it is scrolled to `place`.
+	void follow(f64 place) {
+		f64 rest = self.more > 0.0 ? Math.clamp(1.0 - place / self.more, 0.0, 1.0) : 1.0;
+		if (rest != self.rest) {
+			self.rest = rest;
+			self.write();
+		}
+	}
+
+	private void write() {
+		if (!self.look.isEmpty) {
+			HTMLElement_setStyle(self.bar, f"{self.look}--rest:{self.rest}");
+		}
+	}
+
+	void close() {
+		Element_remove(self.bar);
+	}
+}

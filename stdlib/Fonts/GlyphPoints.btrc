@@ -1,0 +1,59 @@
+//! GlyphPoints: the points of a letter as a font file has them, while its outline is made.
+
+/// Lists that are filled for one letter after the other. The points are in the units of the font, with y up.
+class GlyphPoints {
+	const Vector<f32> x = [];
+	const Vector<f32> y = [];
+	/// Whether the outline goes through the point. Otherwise it only bends toward it.
+	const Vector<bool> isOn = [];
+	/// The index of the last point of each closed line.
+	const Vector<i64> ends = [];
+
+	/// The flags of the points of one letter, as they are read.
+	const Vector<u8> flags = [];
+	/// How far each point goes with the axes: the sum, and what one list adds.
+	const Vector<f32> movedX = [];
+	const Vector<f32> movedY = [];
+	const Vector<f32> addedX = [];
+	const Vector<f32> addedY = [];
+	const Vector<bool> isGiven = [];
+	/// The points that a list is for, and those that all lists of a letter share.
+	const Vector<i64> own = [];
+	const Vector<i64> shared = [];
+	/// The parts of a letter that is made of others, one level after the other.
+	const Vector<GlyphPart> parts = [];
+	i64 partsRead = 0;
+
+	void clear() {
+		self.x.truncate(0);
+		self.y.truncate(0);
+		self.isOn.truncate(0);
+		self.ends.truncate(0);
+		self.parts.truncate(0);
+		self.partsRead = 0;
+	}
+
+	/// Has nothing move yet, for a letter with `count` points.
+	void rest(i64 count) {
+		self.movedX.truncate(0);
+		self.movedY.truncate(0);
+		self.movedX.resize(count, 0.0);
+		self.movedY.resize(count, 0.0);
+	}
+}
+
+/// A letter as a part of another one: which one, how it's turned and scaled, and where it is.
+struct GlyphPart {
+	i64 glyph;
+	f32 xx = 1.0;
+	f32 xy = 0.0;
+	f32 yx = 0.0;
+	f32 yy = 1.0;
+	f32 x = 0.0;
+	f32 y = 0.0;
+	/// If it isn't placed by a distance: the point of what is there already that its own point `child` comes to lie on.
+	i64 parent = -1;
+	i64 child = -1;
+	/// Whether the distance is scaled with the part.
+	bool isScaled = false;
+}

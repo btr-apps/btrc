@@ -1,0 +1,84 @@
+//! MoveTable: the moves of a theme, each once, and what the time of one frame does to all that is on a spring.
+
+import Library.UI.Motion.Spring;
+import Library.UI.Themes.Move;
+
+/// The number of a move is a byte, and 0 is for no move at all.
+const i64 MOST_MOVES = 255;
+
+/// Over how much time the speed of something on a curve is measured when a spring takes it over, in seconds. That is one frame at 60 Hz.
+const f64 SPEED_SPAN = 1.0 / 60.0;
+
+/// The moves that a theme has given so far. What moves names one by its number, so a frame works out each spring once, however much is on it.
+public class MoveTable {
+	private Vector<Move> moves = [];
+	private Vector<SpringStep> steps = [];
+
+	public MoveTable() {}
+
+	public i64 length { get => self.moves.length; }
+
+	/// The number of `move`: 0 for one that is there at once, and also for a spring on which nothing comes to rest.
+	public u8 numberOf(Move move) {
+		Spring? spring = move.spring;
+		bool isAtOnce = spring != null ? !isUsable(spring) : move.curve == null || !(move.seconds > 0.0);
+		if (isAtOnce && !(move.curve != null && move.delay > 0.0)) {
+			return 0;
+		}
+		i64 place = 0;
+		while (place < self.moves.length && self.moves[place] != move) {
+			place += 1;
+		}
+		if (place == MOST_MOVES) {
+			throw InvalidArgumentError(f"a theme can't have more than {MOST_MOVES} different moves: make each once, as a field");
+		}
+		if (place == self.moves.length) {
+			self.moves.push(move);
+			self.steps.push(SpringStep(1.0, 0.0, 0.0, 1.0));
+		}
+		return u8(place + 1);
+	}
+
+	/// The move with the number `number`, which is above 0.
+	Move moveOf(u8 number) {
+		return self.moves[i64(number) - 1];
+	}
+
+	/// What the frame does to all that is on the spring `number`.
+	SpringStep stepOf(u8 number) {
+		return self.steps[i64(number) - 1];
+	}
+
+	/// Works out what `seconds` do on each spring, before the rows move by them.
+	public void begin(f64 seconds) {
+		for (i64 i = 0; i < self.moves.length; i += 1) {
+			Spring? spring = self.moves[i].spring;
+			if (spring != null) {
+				self.steps[i] = spring.step(seconds);
+			}
+		}
+	}
+
+	/// How much of the way is left after `time` on the curve `number`, of whose time it takes the part `share`: 1 at the start and 0 at the
+	/// end. It's below 0 while the curve is above 1.
+	f64 leftAt(u8 number, f64 time, f64 share) {
+		Move move = self.moves[i64(number) - 1];
+		f64 late = time - move.delay;
+		f64 length = move.seconds * share;
+		if (late >= length) {
+			return 0.0;
+		}
+		return late > 0.0 ? 1.0 - (move.curve?.at(late / length) || 1.0) : 1.0;
+	}
+
+	/// How fast that changes then, by the second.
+	f64 speedAt(u8 number, f64 time, f64 share) {
+		f64 span = Math.min(time, SPEED_SPAN);
+		return span > 0.0 ? (self.leftAt(number, time, share) - self.leftAt(number, time - span, share)) / span : 0.0;
+	}
+}
+
+/// Whether something comes to rest on `spring`.
+bool isUsable(Spring spring) {
+	return Math.isFinite(spring.seconds) && spring.seconds > 0.0 && spring.bounce >= 0.0 && spring.bounce < 1.0;
+}

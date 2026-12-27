@@ -10,16 +10,14 @@ import Library.Core.Reactive.{Bindings, State};
 import Library.Core.Text.{ConsoleOutput, SecretText};
 import Library.Core.Time.Clock;
 import Library.Geometry.{Point, Rect};
-import Library.UI.Backends.DrawnUIBackend;
-import Library.UI.Backends.UIBackend;
+import Library.UI.Backends.{DrawnUIBackend, DrawnWindow, UIBackend};
 import Library.UI.ControlCatalog;
 import Library.UI.Input.{GestureRecognizer, HeldKeys, Keymap, Pinch, Pointer};
 import Library.UI.Inspection;
 import Library.UI.Question;
 import Library.UI.FrameBuffer;
 import Library.UI.Services.FilePicker;
-import Library.UI.Theme;
-import Library.UI.ThemeCatalog;
+import Library.UI.{Person, Theme, ThemeCatalog};
 import Library.UI.Tree.{ControlHost, CopyPaste, Display, Drops, FieldParts, FocusScopes, LookParts, NodeMenu, PointerInput, RunningApp, Values, ViewRenewal, ViewTree, ViewportScroll};
 import Library.UI.View.{ArgumentsForm, Dialog};
 import Library.UI.View.View;
@@ -35,6 +33,8 @@ const i64 CLOSING_NANOS = 5000000000;
 /// `Keymap` and `GestureRecognizer`.
 public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher {
 	public const IUIBackend backend;
+	/// The same backend if it draws the controls itself, or null.
+	const IUIDrawnControls? drawn;
 	IFrameCapture? frameCapture;
 	public const ControlHost host;
 	public const Commands commands;
@@ -60,6 +60,8 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	public const Display display;
 	/// The theme that the window shows. A binding that reads it follows it.
 	public ThemeMode themeMode { get => self.host.themeMode; }
+	/// What the person has chosen for all apps in the settings of the system.
+	public Person person { get => self.host.look.person; }
 	public const bool isAppleShortcuts;
 	/// Whether the window is closed. It isn't a state, since a closed window shows nothing any more.
 	public bool isClosed { get; private set; } = false;
@@ -97,6 +99,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		}
 		ControlHost host = ControlHost(backend, initialCapacity, backingScale, theme);
 		self.backend = backend;
+		self.drawn = backend as IUIDrawnControls?;
 		self.askedTheme = theme;
 		self.frameCapture = capture;
 		self.host = host;
@@ -126,7 +129,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	}
 
 	/// The mode that was asked for last, or high contrast as long as the person has that on for all apps.
-	private ThemeMode dueTheme { get => self.backend.hasHighContrast ? ThemeMode.HighContrast : self.askedTheme; }
+	private ThemeMode dueTheme { get => self.person.moreContrast ? ThemeMode.HighContrast : self.askedTheme; }
 
 	private void showTheme(ThemeMode mode) {
 		self.backend.setThemeMode(mode);
@@ -346,9 +349,11 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		} catch (IError error) {
 			self.report(error);
 		}
+		// The controls that btrc draws can move by themselves, such as the light in a button.
+		bool isShownMoving = !self.isClosed && self.drawn?.showFrame(seenAt) == true;
 		self.isInFrame = false;
 		self.isMoving = !self.isClosed && self.needsFrame;
-		if (self.isMoving || !self.isClosed && MainThread.hasLeft()) {
+		if (isShownMoving || self.isMoving || !self.isClosed && MainThread.hasLeft()) {
 			self.askForFrame();
 		}
 	}
@@ -362,6 +367,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	/// as after a person has chosen larger text. The colors, and the look of a view and of a form, are read again as well.
 	public void measureAgain() {
 		self.ensureOpen();
+		self.followPerson();
 		self.host.motions.moveAtOnce();
 		self.host.layout.forgetTextScale();
 		self.host.measurement += 1;
@@ -370,11 +376,26 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		takeAgain(self.host);
 	}
 
-	/// Shows the system's colors as they are now, for a backend whose person has chosen another accent color, more contrast, or less
-	/// motion. A switch between light and dark is `SetTheme`.
+	/// Follows the settings that the person has changed in the system, and does nothing when all are as before. A backend calls it when one of
+	/// those in `IUIBackend.person` may be another.
+	public void followPerson() {
+		self.ensureOpen();
+		Person before = self.person;
+		self.host.look.askPerson();
+		if (self.person.readsOtherwise(before)) {
+			self.measureAgain();
+		}
+		if (self.person != before) {
+			self.readColorsAgain();
+		}
+	}
+
+	/// Shows the system's colors as they are now, for a backend whose person has chosen another accent color or more contrast. A switch between
+	/// light and dark is `SetTheme`.
 	public void readColorsAgain() {
 		self.ensureOpen();
-		self.host.motions.isReduced = self.backend.reducesMotion;
+		self.followPerson();
+		self.host.motions.isReduced = self.person.lessMotion;
 		if (self.host.motions.isReduced) {
 			self.host.motions.finish(self.host);
 		}
@@ -545,6 +566,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 			self.useCommands();
 		}
 		self.active.value = isActive;
+		self.drawn?.setActive(isActive);
 	}
 
 	/// Says that a person may be able to have more windows of the app now, or no longer, as when a phone is unfolded or the app moves to another
@@ -604,7 +626,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	}
 
 	/// Whether `chord` types a character into the field that has the focus.
-	private bool typesInField(KeyChord chord) {
+	public bool typesInField(KeyChord chord) {
 		Handle<View> focused = self.host.focusedHandle;
 		if (focused.isNone || !chord.isCharacter) {
 			return false;
@@ -615,6 +637,12 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	/// Does what the key `pressed` is for, and returns whether it is for something. A character that is typed into a field isn't
 	/// given to this.
 	bool pressKey(KeyChord pressed) {
+		IUIDrawnControls? drawn = self.drawn;
+		return drawn != null ? drawn.takeKey(pressed) : self.giveKeyToViews(pressed);
+	}
+
+	/// The same without the controls of a backend that draws them. That one calls it for the keys that it has no use for.
+	public bool giveKeyToViews(KeyChord pressed) {
 		bool isTaken = self.useKey(pressed);
 		self.finishInput();
 		return isTaken;
@@ -687,7 +715,15 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		}
 	}
 
+	/// Does what `ev` means, and returns whether it was for something. A backend that draws its controls gets it first.
 	public bool dispatchEvent(UISyntheticEvent ev) {
+		self.ensureOpen();
+		IUIDrawnControls? drawn = self.drawn;
+		return drawn != null ? drawn.takeEvent(ev) : self.giveToViews(ev);
+	}
+
+	/// The same without the controls of a backend that draws them. That one calls it for what they have no use for.
+	public bool giveToViews(UISyntheticEvent ev) {
 		self.ensureOpen();
 		bool isTaken = self.handle(ev);
 		switch (ev) {
@@ -741,7 +777,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 				return self.pointing.lose(pointer);
 			case UISyntheticEvent.Hover(pointer):
 				return self.pointing.hover(pointer);
-			case UISyntheticEvent.Wheel(pointer, x, y):
+			case UISyntheticEvent.Wheel(pointer, x, y, _phase):
 				return self.pointing.wheel(pointer, x, y);
 			case UISyntheticEvent.Pinch(x, y, factor, turn, moved, phase):
 				return self.pointing.pinch(Pinch(Point(x, y), factor, turn, moved, phase));
@@ -768,6 +804,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 				return NodeMenu.choose(self.host, target, row);
 			case UISyntheticEvent.SetTheme(themeMode):
 				self.askedTheme = themeMode;
+				self.followPerson();
 				self.showTheme(self.dueTheme);
 				return true;
 			case UISyntheticEvent.SetScale(backingScale):

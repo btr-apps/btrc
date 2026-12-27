@@ -1,0 +1,117 @@
+//! Sound files written part by part (`IAudioWriter`), each of them whole after each part.
+
+import AudioTests.SoundInMemory;
+import Library.Audio.{AudioReader, AudioWriter, FLACCodec, SampleFormat};
+import Library.Testing.{Expect, Test};
+
+/// Writes `sound` in parts, and looks into each file that a crash could have left. Returns how many bytes of the last one there are for
+/// ten that its samples take.
+i64 tenthsOf(AudioFileKind kind, SampleFormat format, f64 sampleRate, Vector<MemoryRange<f32>> sound) {
+	AudioStoreInMemory file = AudioStoreInMemory();
+	IAudioWriter writer = createAudio(file, kind, sampleRate, sound.length, format);
+	i64 frames = sound[0].length;
+	f64 most = 0.0;
+	bool isBehind = openAudio(AudioBytesInMemory(file.bytes)).frameCount != 0;
+	i64 at = 0;
+	for (i64 part = 1; at < frames; part += 1) {
+		i64 count = Math.min(frames - at, part * 977 % 6000);
+		writer.write(sound, at, count);
+		at += count;
+		i64 there = openAudio(AudioBytesInMemory(file.bytes)).frameCount;
+		isBehind = isBehind || writer.frameCount != at || there != (kind == AudioFileKind.WAV ? at : at - at % 4096);
+		most = Math.max(most, difference(file.bytes, sound));
+	}
+	writer.finish();
+	most = Math.max(most, difference(file.bytes, sound));
+	isBehind = isBehind || openAudio(AudioBytesInMemory(file.bytes)).frameCount != frames;
+	f64 step = sampleFormatIsFloat(format) ? 0.0 : 0.5 / f64(1 << (sampleFormatBitDepth(format) - 1));
+	string name = f"{kind} {format} {sound.length} channels";
+	Expect.isFalse(isBehind, name);
+	Expect.lessOrEqual(most, step, name);
+	return file.bytes.length * 10 / (frames * sound.length * sampleFormatBytes(format));
+}
+
+@test(timeoutMs = 120000) void aFileIsWholeAfterEachPart() {
+	Vector<i64> counts = [1, 2, 3, 6];
+	for channels in counts {
+		Vector<MemoryRange<f32>> sound = tones(channels, 20011);
+		for format in [SampleFormat.U8, SampleFormat.I16, SampleFormat.I24, SampleFormat.I32, SampleFormat.F32, SampleFormat.F64] {
+			Expect.equal(tenthsOf(AudioFileKind.WAV, format, 44100.0, sound), 10, f"{format} {channels} channels");
+		}
+	}
+	counts = [1, 2, 8];
+	for channels in counts {
+		Vector<MemoryRange<f32>> sound = tones(channels, 20011);
+		for format in [SampleFormat.I16, SampleFormat.I24, SampleFormat.I32] {
+			// A FLAC file of tones is shorter than its samples.
+			Expect.lessThan(tenthsOf(AudioFileKind.FLAC, format, 96000.0, sound), 9, f"{format} {channels} channels");
+		}
+	}
+}
+
+@test(timeoutMs = 120000) void soundsThatAreSilentLoudOrNoiseComeBackAsTheyWere() {
+	// The largest difference, how many samples there are, and the percent of the 16 bits that they take: only noise needs all of it.
+	Test.prints([
+		"0 12289 0", "0 12289 100", "0 12289 100", "0 12289 0", "0 12289 25", "0 12289 100", "0 12289 50", "0 12289 50", "0 12289 16",
+		"0.9999695 -1 0 0.9999695",
+		"the sound file is finished",
+		"a part needs 1 samples from 0 on for each of 2 channels",
+		"a part needs 6 samples from 12284 on for each of 2 channels",
+		"a FLAC file can have 1 to 8 channels, and not 9",
+		"a FLAC file has whole numbers for samples, and this asks for floating point",
+		"a WAV file can have 1 to 3072000 samples a second, and not 0",
+	]);
+	i64 frames = 12289; // Three frames and one sample.
+	MemoryRange<f32> silence = MemoryRange.allocate<f32>(frames);
+	MemoryRange<f32> square = MemoryRange.allocate<f32>(frames);
+	MemoryRange<f32> hiss = MemoryRange.allocate<f32>(frames);
+	MemoryRange<f32> steady = MemoryRange.allocate<f32>(frames);
+	MemoryRange<f32> coarse = MemoryRange.allocate<f32>(frames);
+	MemoryRange<i32> numbers = noise(frames, 9);
+	for (i64 i = 0; i < frames; i += 1) {
+		square[i] = i / 3 % 2 == 0 ? f32(-1.0) : f32(1.0 - 1.0 / 32768.0);
+		hiss[i] = f32(numbers[i]) / 32768.0;
+		steady[i] = -0.25;
+		coarse[i] = f32(numbers[i] / 4096) / 8.0; // Only the four upper bits are used.
+	}
+	for sound in [[silence], [square], [hiss], [steady], [coarse], [square, hiss], [hiss, hiss], [silence, square], [coarse, coarse, silence]] {
+		AudioStoreInMemory file = AudioStoreInMemory();
+		IAudioWriter writer = createAudio(file, AudioFileKind.FLAC, 48000.0, sound.length, SampleFormat.I16);
+		writer.write(sound, 0, frames);
+		writer.finish();
+		// The decoder of whole files also compares the sum of all samples.
+		FLACAudio whole = FLACCodec.decode(file.bytes);
+		Console.print(f"{difference(file.bytes, sound)} {whole.frameCount} {file.bytes.length * 100 / (frames * 2 * sound.length)}");
+	}
+	AudioStoreInMemory file = AudioStoreInMemory();
+	IAudioWriter loud = createAudio(file, AudioFileKind.WAV, 48000.0, 1, SampleFormat.I16);
+	MemoryRange<f32> outside = MemoryRange.allocate<f32>(4);
+	outside[0] = 3.0;
+	outside[1] = -3.0;
+	outside[2] = f32(Math.sqrt(-1.0)); // Not a number.
+	outside[3] = 1.0;
+	loud.write([outside], 0, 4);
+	MemoryRange<f32> back = readAll(openAudio(AudioBytesInMemory(file.bytes)))[0];
+	Console.print(f"{back[0]} {back[1]} {back[2]} {back[3]}");
+	loud.finish();
+	loud.finish();
+	Console.print(refusal(() => {
+		loud.write([silence], 0, 1);
+	}));
+	IAudioWriter pair = createAudio(AudioStoreInMemory(), AudioFileKind.FLAC, 48000.0, 2);
+	Console.print(refusal(() => {
+		pair.write([silence], 0, 1);
+	}));
+	Console.print(refusal(() => {
+		pair.write([silence, silence], frames - 5, 6);
+	}));
+	Console.print(refusal(() => {
+		createAudio(AudioStoreInMemory(), AudioFileKind.FLAC, 48000.0, 9);
+	}));
+	Console.print(refusal(() => {
+		createAudio(AudioStoreInMemory(), AudioFileKind.FLAC, 48000.0, 1, SampleFormat.F32);
+	}));
+	Console.print(refusal(() => {
+		createAudio(AudioStoreInMemory(), AudioFileKind.WAV, 0.0, 1);
+	}));
+}

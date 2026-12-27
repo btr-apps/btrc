@@ -1,0 +1,96 @@
+//! Person: what a person has chosen for all apps in the settings of their system.
+
+/// The settings that a `Person` has, by name.
+public enum PersonSetting : u32 {
+	MoreContrast = 0, LessMotion = 1, LessTransparency = 2, BoldText = 3, ShapesBesideColors = 4, MarksOnSwitches = 5, InvertedColors = 6, OpensWithOneTap = 7,
+	Direction = 8, Locale = 9, TextSize = 10
+}
+
+const u32 PERSON_SETTINGS = 11;
+
+/// To which side a person reads. What stands at the start of a line is at the left in the first, and at the right in the second.
+public enum Direction : u8 { LeftToRight = 0, RightToLeft = 1 }
+
+/// What a person has asked their system for. It goes before all that an app or its theme says.
+///
+/// Each backend makes one from what its system says, in `IUIBackend.person`. It gives `false` for what its system hasn't got, and leaves out,
+/// or gives null for, what it doesn't ask yet: then the usual value counts, and `notAsked` lists the setting.
+///
+/// ```btrc
+/// import Library.UI.Person;
+///
+/// void main() {
+/// 	Person person = Person(lessMotion = true, textSize = 1.5);
+/// 	Console.print(f"{person.lessMotion} {person.moreContrast} {person.textSize} {person.notAsked.contains(PersonSetting.MoreContrast)}");
+/// 	// Output: true false 1.5 true
+/// }
+/// ```
+public struct Person {
+	/// More contrast on every system: a contrast theme of Windows, forced colors in a browser, or the setting of the others. Then the window
+	/// shows `ThemeMode.HighContrast`, whichever mode anyone asks for.
+	public const bool moreContrast;
+	/// Nothing moves, and all of it is at its end at once.
+	public const bool lessMotion;
+	/// Nothing can be seen through anything.
+	public const bool lessTransparency;
+	/// All texts in a heavier weight.
+	public const bool boldText;
+	/// What a color says is also said by a shape or a word.
+	public const bool shapesBesideColors;
+	/// A switch shows by a mark whether it's on.
+	public const bool marksOnSwitches;
+	/// The system turns all colors round, and a picture should stay as it is.
+	public const bool invertedColors;
+	/// One click opens an item of a list, where others need two.
+	public const bool opensWithOneTap;
+	public const Direction direction;
+	/// The language and the region, as `Locale.normalizeTag` writes them, such as `de-CH`. It's empty if nobody has asked.
+	public const string locale;
+	/// How many times as large as usual the texts are.
+	public const f64 textSize;
+	/// A bit for each `PersonSetting` that wasn't asked for.
+	private const u32 missing;
+
+	/// `Person()` has chosen nothing, as in a test or a picture.
+	public Person(bool? moreContrast = null, bool? lessMotion = null, bool? lessTransparency = null, bool? boldText = null, bool? shapesBesideColors = null, bool? marksOnSwitches = null, bool? invertedColors = null, bool? opensWithOneTap = null, Direction? direction = null, string? locale = null, f64? textSize = null) {
+		f64 size = textSize || 1.0;
+		if (!Math.isFinite(size) || size <= 0.0) {
+			throw InvalidArgumentError(f"texts can't be {size} times as large as usual");
+		}
+		self.moreContrast = moreContrast == true;
+		self.lessMotion = lessMotion == true;
+		self.lessTransparency = lessTransparency == true;
+		self.boldText = boldText == true;
+		self.shapesBesideColors = shapesBesideColors == true;
+		self.marksOnSwitches = marksOnSwitches == true;
+		self.invertedColors = invertedColors == true;
+		self.opensWithOneTap = opensWithOneTap == true;
+		self.direction = direction || Direction.LeftToRight;
+		self.locale = locale || "";
+		self.textSize = size;
+		self.missing = missingBit(PersonSetting.MoreContrast, moreContrast == null) | missingBit(PersonSetting.LessMotion, lessMotion == null) | missingBit(PersonSetting.LessTransparency, lessTransparency == null) | missingBit(PersonSetting.BoldText, boldText == null) | missingBit(PersonSetting.ShapesBesideColors, shapesBesideColors == null) | missingBit(PersonSetting.MarksOnSwitches, marksOnSwitches == null) | missingBit(PersonSetting.InvertedColors, invertedColors == null) | missingBit(PersonSetting.OpensWithOneTap, opensWithOneTap == null) | missingBit(PersonSetting.Direction, direction == null) | missingBit(PersonSetting.Locale, locale == null) | missingBit(PersonSetting.TextSize, textSize == null);
+	}
+
+	/// The settings that the backend doesn't ask its system for yet. A person who has changed one of them sees nothing of it.
+	public Vector<PersonSetting> notAsked {
+		get {
+			Vector<PersonSetting> settings = [];
+			for (u32 setting = 0; setting < PERSON_SETTINGS; setting += 1) {
+				if (((self.missing >> setting) & 1) != 0) {
+					settings.push(PersonSetting(setting));
+				}
+			}
+			return settings;
+		}
+	}
+
+	/// Whether texts have another size or another place for this person than for `other`, so that everything has to be measured again.
+	bool readsOtherwise(Person other) {
+		return self.textSize != other.textSize || self.boldText != other.boldText || self.direction != other.direction || self.locale != other.locale;
+	}
+}
+
+u32 missingBit(PersonSetting setting, bool isMissing) {
+	u32 first = 1;
+	return isMissing ? first << u32(setting) : 0;
+}

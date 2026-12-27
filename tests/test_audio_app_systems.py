@@ -20,7 +20,7 @@ from btrc.build import build
 from manifests import here
 
 from tests import native_sdks, real_headers
-from tests.test_audio_apps import APP, GUITAR, PLAYER, SYNTH
+from tests.audio_app_sources import APP, GUITAR, PLAYER, SYNTH
 from tests.test_audio_graph import manifest
 
 STORE = tempfile.TemporaryDirectory()

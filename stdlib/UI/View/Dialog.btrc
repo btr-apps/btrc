@@ -46,19 +46,26 @@ View dismissed(View layer, @ui Function<void()> leave) {
 }
 
 View answerButton(string label, Ink background, Ink ink, @ui Function<void()> choose) {
-	return View(ControlKind.Button).background(background).color(ink).grow().with((host, node) => {
+	return View(ControlKind.Button).background(background).color(ink).with((host, node) => {
 		host.tree.setTitle(node, label);
+		host.bind(node, (live) => {
+			live.tree.setFlexGrow(node, live.look.view.answersAtEnd ? 0.0 : 1.0);
+		});
 		host.onClick(node, (_node) => {
 			choose();
 		});
 	});
 }
 
-/// The buttons of a question, beside each other and equally wide. Where one of them has no room for its title they stand above each other,
-/// with the last one on top, as in the system's own questions.
+/// The buttons of a question, beside each other: equally wide, or as wide as they need and at its end, as the look of the system says. Where one
+/// of them has no room for its title they stand above each other, with the last one on top, as in the system's own questions.
 View answers(Vector<View> buttons) {
 	return UI.row(buttons).with((host, node) => {
 		host.tree.setStacks(node, true);
+		host.bind(node, (live) => {
+			live.tree.setAlignSelf(node, live.look.view.answersAtEnd ? LayoutAlign.End : null);
+			live.tree.setPadding(node, 0.0, live.look.view.answersRoom, 0.0, 0.0);
+		});
 	});
 }
 

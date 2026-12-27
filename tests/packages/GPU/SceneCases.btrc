@@ -1,0 +1,304 @@
+//! The colors, coordinates and states that the scenes of the software device's rules use, for that device and for this computer's GPUs.
+
+import GPUTests.{DrawingRules, SoftwareScenes};
+import Library.Core.Math;
+import Library.Core.Math.Random;
+import Library.GPU.{Device, Format, PipelineDesc, RenderPassDesc, Settings};
+
+f32 nan() {
+	return f32(Math.nan());
+}
+
+f32 infinity() {
+	return f32(Math.inf());
+}
+
+/// Colors at the ends of what formats hold, at the bend of the sRGB curve, and around the largest number of 16 bits.
+Vector<f32> everyValue() {
+	return [
+		0.0, 1.0, 0.5, -1.0, 2.0, 1.0 / 3.0, 0.9999, 0.18, 0.04, 0.0031308, 0.002, 1e-8, 0.73, 2.5, 100.7, -3.9, 65504.0, 65519.0, 65520.0, 65535.4, 65536.0,
+		3e9, 5e9, -5e9, 0.4995117, 127.5 / 255.0, 0.2, 0.6,
+	];
+}
+
+/// Texels of four floats: each value once in each channel, and for formats without floats also numbers that aren't finite.
+Vector<f32> storedValues(GPUFormat format) {
+	Vector<f32> values = everyValue();
+	Vector<f32> made = [];
+	for (i64 n = 0; n < values.length; n += 1) {
+		for (i64 k = 0; k < 4; k += 1) {
+			made.push(values[(n + k) % values.length]);
+		}
+	}
+	if (format != GPUFormat.RG16Float && format != GPUFormat.RGBA32Float) {
+		made.extend([nan(), infinity(), -infinity(), 0.25, infinity(), -infinity(), 0.25, nan()]);
+	}
+	return made;
+}
+
+/// A format, and texels of it to load.
+struct RawTexels {
+	const GPUFormat format;
+	const Vector<u8> bytes;
+}
+
+/// Every code of 8 bits, and random ones of the others.
+Vector<RawTexels> rawTexels() {
+	Vector<u8> codes = [];
+	for (i64 n = 0; n < 256; n += 1) {
+		codes.push(u8(n));
+	}
+	Vector<u8> both = [];
+	both.extend(codes);
+	for (i64 n = 255; n >= 0; n -= 1) {
+		both.push(u8(n));
+	}
+	Random random = Random(3);
+	Vector<Vector<u8>> any = [[], []];
+	for some in any {
+		for (i64 n = 0; n < 1024; n += 1) {
+			some.push(u8(random.nextRange(0, 256)));
+		}
+	}
+	Vector<u8> halves = [];
+	for (i64 n = 0; n < 512; n += 1) {
+		addBytes(halves, halfBits(between(random, -1.0, 1.0) * Math.pow(2.0, f64(random.nextRange(-26, 17)))), 2);
+	}
+	return [
+		RawTexels(GPUFormat.R8Unorm, codes),
+		RawTexels(GPUFormat.RGBA8UnormSRGB, both),
+		RawTexels(GPUFormat.RGB10A2Unorm, any[0]),
+		RawTexels(GPUFormat.RGBA16Unorm, any[1]),
+		RawTexels(GPUFormat.RG16Float, halves),
+	];
+}
+
+/// Random states and colors, some of them outside of what the format holds.
+Vector<BlendCase> blendCases() {
+	Vector<GPUFormat> formats = [GPUFormat.RGBA8Unorm, GPUFormat.RGBA32Float, GPUFormat.RGBA8UnormSRGB, GPUFormat.RGB10A2Unorm];
+	Vector<u8> masks = [15, 15, 15, 5, 8];
+	Random random = Random(4);
+	Function<Vector<f64>()> color = () => {
+		Vector<f64> made = [];
+		for (i64 k = 0; k < 4; k += 1) {
+			made.push(f64(f32(between(random, -0.5, 1.5))));
+		}
+		return made;
+	};
+	Vector<BlendCase> cases = [];
+	for (i64 n = 0; n < 60; n += 1) {
+		Vector<GPUBlendFactor> factors = [];
+		for (i64 k = 0; k < 4; k += 1) {
+			factors.push(everyFactor()[random.nextRange(0, 13)]);
+		}
+		Vector<GPUBlendOp> operations = [];
+		for (i64 k = 0; k < 2; k += 1) {
+			operations.push(everyOperation()[random.nextRange(0, 5)]);
+		}
+		Vector<f64> target = [];
+		for (i64 k = 0; k < 4; k += 1) {
+			target.push(f64(f32(f64(random.nextRange(0, 256)) / 255.0)));
+		}
+		cases.push(BlendCase(formats[n % 4], factors, operations, masks[random.nextRange(0, masks.length)], color(), target, color()));
+	}
+	return cases;
+}
+
+Vector<GPUBlendFactor> everyFactor() {
+	return [
+		GPUBlendFactor.Zero, GPUBlendFactor.One, GPUBlendFactor.SrcColor, GPUBlendFactor.OneMinusSrcColor, GPUBlendFactor.SrcAlpha, GPUBlendFactor.OneMinusSrcAlpha,
+		GPUBlendFactor.DstColor, GPUBlendFactor.OneMinusDstColor, GPUBlendFactor.DstAlpha, GPUBlendFactor.OneMinusDstAlpha, GPUBlendFactor.SrcAlphaSaturated,
+		GPUBlendFactor.ConstantColor, GPUBlendFactor.OneMinusConstantColor,
+	];
+}
+
+Vector<GPUBlendOp> everyOperation() {
+	return [GPUBlendOp.Add, GPUBlendOp.Subtract, GPUBlendOp.ReverseSubtract, GPUBlendOp.Min, GPUBlendOp.Max];
+}
+
+f64x4 wide(Vector<f64> color) {
+	return f64x4(color[0], color[1], color[2], color[3]);
+}
+
+f32x4 narrow(Vector<f64> color) {
+	return f32x4(f32(color[0]), f32(color[1]), f32(color[2]), f32(color[3]));
+}
+
+/// The state that a case blends with.
+ColorTargetState stateOf(BlendCase each) {
+	return ColorTargetState(each.format, blendEnabled = true, srcColorBlend = each.factors[0], dstColorBlend = each.factors[1], colorBlendOp = each.operations[0], srcAlphaBlend = each.factors[2], dstAlphaBlend = each.factors[3], alphaBlendOp = each.operations[1], writeMask = each.mask);
+}
+
+/// A texture of 5 x 3 texels, and its smaller level of 2 x 1.
+const i32 WIDTH = 5;
+const i32 HEIGHT = 3;
+
+Vector<Vector<f64>> levelTexels() {
+	return [texelValues(15, 5), texelValues(2, 6)];
+}
+
+/// Gives `body` a texture of the two levels that `levelTexels` has.
+void withLevels(SceneRig rig, Function<void(GPUTexture)> body) {
+	GPUTexture texture = rig.device.createTexture(WIDTH, HEIGHT, GPUFormat.RGBA16Float, PLAIN, 2);
+	try {
+		Vector<Vector<f64>> levels = levelTexels();
+		for (i32 mip = 0; mip < 2; mip += 1) {
+			rig.upload(texture, mip, 0, halves(levels[mip]));
+		}
+		body(texture);
+	} finally {
+		texture.close();
+	}
+}
+
+Vector<GPUAddressMode> addressModes() {
+	return [GPUAddressMode.ClampToEdge, GPUAddressMode.Repeat, GPUAddressMode.MirrorRepeat, GPUAddressMode.ClampToBorder];
+}
+
+Vector<GPUFilterMode> filterModes() {
+	return [GPUFilterMode.Nearest, GPUFilterMode.Linear];
+}
+
+/// Coordinates (u, v, unused, level): random ones, edges and centers of texels, and special ones.
+Vector<f32x4> coordinates() {
+	Random random = Random(7);
+	Vector<f32x4> at = [];
+	for (i64 n = 0; n < 60; n += 1) {
+		at.push(f32x4(f32(between(random, -2.5, 3.5)), f32(between(random, -2.5, 3.5)), 0.0, 0.0));
+	}
+	for (i64 x = -3; x < 14; x += 1) {
+		for y in [i64(-1), 0, 2, 3, 6, 7] {
+			at.push(f32x4(f32(f64(x) / 10.0), f32(f64(y) / 6.0), 0.0, 0.0));
+		}
+	}
+	for (i64 n = 0; n < 30; n += 1) {
+		at.push(f32x4(f32(random.nextF64()), f32(random.nextF64()), 0.0, f32(between(random, -1.0, 2.0))));
+	}
+	at.extend([f32x4(nan(), 0.5, 0.0, 0.0), f32x4(0.5, 0.5, 0.0, nan()), f32x4(1e30, -1e30, 0.0, 0.0), f32x4(0.5, 0.5, 0.0, 0.5)]);
+	return at;
+}
+
+/// A 3D texture of 3 x 2 x 4 texels.
+GPUTextureDesc volume() {
+	return GPUTextureDesc(3, 2, GPUFormat.RGBA16Float, TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_SAMPLED, GPUTextureDimension.D3, depthOrArrayLayers = 4);
+}
+
+Vector<f64> volumeTexels() {
+	return texelValues(24, 15);
+}
+
+/// Coordinates (u, v, w, level) in a 3D texture, inside and around it.
+Vector<f32x4> volumePlaces() {
+	Random random = Random(13);
+	Vector<f32x4> at = [];
+	for (i64 n = 0; n < 80; n += 1) {
+		at.push(f32x4(f32(between(random, -1.5, 2.5)), f32(between(random, -1.5, 2.5)), f32(between(random, -1.5, 2.5)), 0.0));
+	}
+	return at;
+}
+
+/// A cube with 4 x 4 texels on each face.
+GPUTextureDesc cube() {
+	return GPUTextureDesc(4, 4, GPUFormat.RGBA16Float, TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_SAMPLED, GPUTextureDimension.Cube, depthOrArrayLayers = 6);
+}
+
+Vector<f64> cubeTexels() {
+	return texelValues(96, 16);
+}
+
+/// Directions (x, y, z, level) into a cube: any, near its edges, near its corners, and exactly between faces.
+Vector<f32x4> directions() {
+	Random random = Random(14);
+	Vector<f32x4> made = [];
+	for (i64 n = 0; n < 80; n += 1) {
+		made.push(f32x4(f32(between(random, -1.0, 1.0)), f32(between(random, -1.0, 1.0)), f32(between(random, -1.0, 1.0)), 0.0));
+	}
+	for near in [i64(2), 3] {
+		for (i64 n = 0; n < 60; n += 1) {
+			Vector<f64> at = [];
+			for (i64 k = 0; k < 3; k += 1) {
+				at.push(k < near ? (random.nextBool() ? 1.0 : -1.0) * between(random, 0.9, 1.0) : between(random, -1.0, 1.0));
+			}
+			random.shuffle(at);
+			f64 length = between(random, 0.1, 10.0);
+			made.push(f32x4(f32(at[0] * length), f32(at[1] * length), f32(at[2] * length), 0.0));
+		}
+	}
+	for (i64 n = 0; n < 27; n += 1) {
+		if (n != 13) {
+			made.push(f32x4(f32(n / 9 - 1), f32(n / 3 % 3 - 1), f32(n % 3 - 1), 0.0));
+		}
+	}
+	return made;
+}
+
+/// Triangles over all 16 pixels, with corners (x, y, z) in pixels.
+Vector<f64> flatTriangle() {
+	return [-4.0, -4.0, 0.3, 20.0, -4.0, 0.3, -4.0, 20.0, 0.3];
+}
+
+Vector<f64> slope() {
+	return [0.0, 0.0, 0.25, 8.0, 0.0, 0.5, 0.0, 8.0, 0.75];
+}
+
+/// Biases, ranges of the viewport and triangles for a format.
+Vector<DepthCase> depthCases(GPUFormat format) {
+	return [
+		DepthCase(format, 0.0, 0.0, 0.0, 0.0, 1.0, flatTriangle()),
+		DepthCase(format, 0.0, 0.0, 0.0, 0.0, 1.0, slope()),
+		DepthCase(format, 0.0, 0.0, 0.0, 0.75, 0.25, slope()),
+		DepthCase(format, 3.0, 0.0, 0.0, 0.0, 1.0, flatTriangle()),
+		DepthCase(format, -5.0, 0.0, 0.0, 0.0, 1.0, slope()),
+		DepthCase(format, 0.0, 2.0, 0.0, 0.0, 1.0, slope()),
+		DepthCase(format, 0.0, 2.0, 0.03125, 0.0, 1.0, slope()),
+		DepthCase(format, 0.0, -2.0, -0.03125, 0.0, 1.0, slope()),
+		DepthCase(format, 1e9, 0.0, 0.0, 0.0, 0.5, flatTriangle()),
+	];
+}
+
+/// The state that writes the depths of a case.
+DepthStencilState depthState(DepthCase each) {
+	return DepthStencilState(each.format, GPUCompareOp.Always, depthWrite = true, depthBias = DepthBias(each.units, each.slope, each.clamp));
+}
+
+/// Where the depths of `slope` are compared with others: (u, v, depth, unused).
+Vector<f32x4> comparedPlaces() {
+	Random random = Random(17);
+	Vector<f32x4> at = [];
+	for (i64 n = 0; n < 80; n += 1) {
+		at.push(f32x4(f32(between(random, -0.2, 1.2)), f32(between(random, -0.2, 1.2)), f32(between(random, 0.2, 0.8)), 0.0));
+	}
+	return at;
+}
+
+Vector<TexelStep> texelSteps() {
+	return [TexelStep(1.0, 1.0), TexelStep(2.0, 2.0), TexelStep(4.0, 1.0), TexelStep(0.5, 0.25), TexelStep(3.0, 1.0), TexelStep(1.0, 5.5), TexelStep(40.0, 90.0)];
+}
+
+/// A picture to make smaller levels of.
+struct FirstLevel {
+	const GPUFormat format;
+	const i32 width;
+	const i32 height;
+	const Vector<u8> texels;
+}
+
+Vector<FirstLevel> firstLevels() {
+	Random random = Random(10);
+	Vector<u8> plain = [];
+	for (i64 n = 0; n < 12 * 6 * 4; n += 1) {
+		plain.push(u8(random.nextRange(0, 256)));
+	}
+	Vector<u8> curved = [];
+	// No average of these is halfway between two codes: the format is averaged as floats, whose error decides then.
+	const Vector<u8> alphas = [240, 174, 52, 105, 10, 101, 137, 43, 244, 216, 255, 244, 124, 107, 147, 182];
+	for (i64 n = 0; n < 4 * 4 * 4; n += 1) {
+		u8 any = u8(random.nextRange(0, 256));
+		curved.push(n % 4 == 3 ? alphas[n / 4] : any);
+	}
+	Vector<u8> floats = [];
+	for value in texelValues(15, 11) {
+		addBytes(floats, i64(Math.f32ToBits(f32(value))), 4);
+	}
+	return [FirstLevel(GPUFormat.RGBA8Unorm, 12, 6, plain), FirstLevel(GPUFormat.RGBA8UnormSRGB, 4, 4, curved), FirstLevel(GPUFormat.R32Float, 5, 3, floats)];
+}

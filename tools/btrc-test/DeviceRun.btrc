@@ -19,6 +19,9 @@ const i64 START_MILLISECONDS = 60000;
 /// What a test without a limit of its own adds to the time of a start that runs many.
 const i64 USUAL_MILLISECONDS = 2000;
 
+/// The need of a test that opens a window in a page.
+const string PAGE = "Page";
+
 /// The device that has what `need` names, or null if none does.
 @noThrow string? deviceFor(string need) {
 	switch (need) {
@@ -28,6 +31,8 @@ const i64 USUAL_MILLISECONDS = 2000;
 			return "android";
 		case "Browser":
 			return "chrome";
+		case PAGE:
+			return "chrome-one-thread";
 		case "Windows":
 			return "windows";
 		default:
@@ -147,11 +152,13 @@ struct DeviceRun {
 		string program = self.program;
 		Vector<TestRun> left = self.tests.clone();
 		while (!left.isEmpty) {
-			i64 limit = Math.min(MOST_MILLISECONDS, left.reduce<i64>(START_MILLISECONDS, (sum, test) => sum + test.limitMilliseconds));
+			// A page has room for one window, so each test of one gets a page of its own.
+			Vector<TestRun> now = self.need == PAGE ? [left[0]] : left.clone();
+			i64 limit = Math.min(MOST_MILLISECONDS, now.reduce<i64>(START_MILLISECONDS, (sum, test) => sum + test.limitMilliseconds));
 			JSONNode answer = JSON.read("{}");
 			try {
 				Vector<string> words = ["--records", f"--without={left[0].missing}"];
-				words.extend(left.map((test) => test.name));
+				words.extend(now.map((test) => test.name));
 				answer = self.start(program, words, limit);
 				program = answer["program"].textOr("");
 			} catch (MissingDeviceError error) {
@@ -165,8 +172,7 @@ struct DeviceRun {
 			Vector<TestOutcome> ended = self.read(output, answer, answer["late"].exists ? f"it didn't end in {Duration.fromMillis(limit)}" : null);
 			if (ended.isEmpty) {
 				string why = f"the program ran no test and ended with exit code {answer["exit"].integerOr(0)}: {output}{answer["errors"].textOr("")}";
-				outcomes.extend(left.map((test) => self.failed(test.name, why, output)));
-				return outcomes;
+				ended = now.map((test) => self.failed(test.name, why, output));
 			}
 			outcomes.extend(ended);
 			left = left.filter((test) => ended.filter((outcome) => outcome.name == test.name).isEmpty);

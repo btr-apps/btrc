@@ -5,8 +5,7 @@ import Library.UI.Backends.{AppKitAreas, AppKitControls};
 import Library.UI.ControlCatalog;
 import Library.UI.Layout.ViewLook;
 import Library.UI.RawAppKit;
-import Library.UI.Theme;
-import Library.UI.ThemeCatalog;
+import Library.UI.{Person, Theme, ThemeCatalog};
 
 /// Whether the person has chosen the light or the dark appearance of macOS.
 ThemeMode systemTheme() {
@@ -17,6 +16,12 @@ ThemeMode systemTheme() {
 		return ThemeMode.HighContrast;
 	}
 	return known.contains("Dark") ? ThemeMode.Dark : ThemeMode.Light;
+}
+
+/// To which side the app's language is read.
+Direction systemDirection() {
+	NSApplication? app = NSApplication_sharedApplication();
+	return app != null && NSApplication_userInterfaceLayoutDirection(app) != 0 ? Direction.RightToLeft : Direction.LeftToRight;
 }
 
 /// Whether the person has scroll bars that are always there and take room, as AppKit chooses it itself when a mouse is connected.

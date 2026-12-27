@@ -1,0 +1,202 @@
+//! `ShaderCalls`: what a call of a `@gpu` function passes arrives in the shader, on this system's own GPU.
+
+import Library.Core.Bytes.Bytes;
+import Library.Core.Collections.Handle;
+import Library.Core.GPU.GPUArguments;
+import Library.Core.MemoryRange;
+import Library.GPU.{CommandEncoder, Device, Format, Kernels, PipelineDesc, Queue, RenderPassDesc, Settings, ShaderCalls};
+import Library.Image.{Color, Image, PixelFormat};
+import Library.Testing.{Expect, Test};
+import GPUTests.Devices;
+
+struct Look {
+	f32 gain;
+	f32x2 lift;
+}
+
+@gpu(compute) void brighten(ReadBuffer<f32x4> input, WriteBuffer<f32x4> output, u32 count, Look look) {
+	u32 i = GPU.globalId().x;
+	if (i < count) {
+		output[i] = input[i] * look.gain + f32x4(look.lift.x, look.lift.y, 0.0, 0.0);
+	}
+}
+
+// Both functions have a parameter in slot 0, a buffer in one and a value in the other.
+@gpu(vertex) f32x4 corner(ReadBuffer<f32x4> corners, f32x4 shift) {
+	return corners[GPU.vertexIndex()] + shift;
+}
+
+@gpu(pixel) f32x4 shade(f32x4 color, f32 gain) {
+	return color * gain;
+}
+
+const i32 SIDE = 8;
+
+/// Runs `brighten` over 64 places and compares each number.
+void computes(GPUDevice device, ShaderCalls shaders) {
+	u32 usage = BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST;
+	GPUBuffer input = device.createBuffer(1024, usage);
+	try {
+		GPUBuffer output = device.createBuffer(1024, usage);
+		try {
+			MemoryRange<u8> given = MemoryRange.allocate<u8>(1024);
+			for (i64 n = 0; n < 256; n += 1) {
+				Bytes.writeF32LE(given, n * 4, f32(n));
+			}
+			input.writeBytes(0, given);
+			GPUCommandEncoder encoder = device.createCommandEncoder();
+			encoder.beginComputePass();
+			shaders.dispatch(encoder, GPU.call(brighten, input.argument(), output.argument(), 64, Look(2.0, f32x2(1.0, 0.5))), 64);
+			encoder.endComputePass();
+			device.queue.submit(encoder.finish());
+			device.queue.waitIdle();
+			MemoryRange<u8> made = output.readBytes(0, 1024);
+			for (i64 n = 0; n < 256; n += 1) {
+				f32 wanted = f32(n) * 2.0 + (n % 4 == 0 ? f32(1.0) : (n % 4 == 1 ? f32(0.5) : f32(0.0)));
+				Expect.equal(Bytes.readF32LE(made, n * 4), wanted, f"number {n}");
+			}
+		} finally {
+			output.close();
+		}
+	} finally {
+		input.close();
+	}
+}
+
+/// Draws a triangle over the left half and the same one, moved and in another color, over the right half, and
+/// compares a pixel of each.
+void draws(GPUDevice device, ShaderCalls shaders) {
+	GPUBuffer corners = device.createBuffer(48, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST);
+	try {
+		MemoryRange<u8> given = MemoryRange.allocate<u8>(48);
+		Vector<f32> places = [-1.0, -3.0, 0.0, 1.0, -1.0, 3.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+		for (i64 n = 0; n < places.length; n += 1) {
+			Bytes.writeF32LE(given, n * 4, places[n]);
+		}
+		corners.writeBytes(0, given);
+		GPUTexture color = device.createTexture(SIDE, SIDE, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC);
+		try {
+			f32x4 red = f32x4(1.0, 0.0, 0.0, 1.0);
+			f32x4 green = f32x4(0.0, 1.0, 0.0, 1.0);
+			GPUCall place = GPU.call(corner, corners.argument(), f32x4(0.0));
+			GPURenderPipeline pipeline = device.createRenderPipeline(RenderPipelineDesc(shaders.module(place), shaders.module(GPU.call(shade, red, 1.0)), label = "typed"));
+			try {
+				GPUCommandEncoder encoder = device.createCommandEncoder();
+				encoder.beginRenderPass(ColorAttachmentDesc(color.id));
+				encoder.setRenderPipeline(pipeline.id);
+				shaders.bind(encoder, place);
+				shaders.bind(encoder, GPU.call(shade, red, 1.0));
+				encoder.draw(3);
+				shaders.bind(encoder, GPU.call(corner, corners.argument(), f32x4(1.0, 0.0, 0.0, 0.0)));
+				shaders.bind(encoder, GPU.call(shade, green, 1.0));
+				encoder.draw(3);
+				encoder.endRenderPass();
+				device.queue.submit(encoder.finish());
+				device.queue.waitIdle();
+				MemoryRange<u8> seen = color.readMipBytes(0, 0);
+				i64 row = color.mipRowPitch(0) * 4;
+				Expect.equalItems([seen[row], seen[row + 1], seen[row + 16], seen[row + 17]], [255, 0, 0, 255]);
+			} finally {
+				pipeline.close();
+			}
+		} finally {
+			color.close();
+		}
+	} finally {
+		corners.close();
+	}
+}
+
+/// Shows a picture of four colors in the right half of two frames, and then in a texture that can be read. The image has a
+/// format that no GPU has.
+void showsPicture(GPUDevice device, ShaderCalls shaders) {
+	Image image = Image.allocate(4, 4, PixelFormat.RGB8);
+	image.fillRect(0, 0, 2, 2, Color(255, 0, 0));
+	image.fillRect(2, 0, 2, 2, Color(0, 255, 0));
+	image.fillRect(0, 2, 2, 2, Color(0, 0, 255));
+	image.fillRect(2, 2, 2, 2, Color(255, 255, 255));
+	GPUTexture picture = device.createTextureFromImage(image);
+	try {
+		GPUSampler smooth = device.createSampler();
+		try {
+			IGPUSwapchain chain = device.createSwapchain(SwapchainDesc(2 * SIDE, SIDE));
+			try {
+				GPUCall corner = GPU.call(pictureCorner, f32x4(0.5, 0.0, 1.0, 1.0));
+				GPUCall color = GPU.call(pictureColor, picture.argument(), smooth.argument());
+				Expect.equal(picture.mipLevels, 3);
+				for (i64 n = 0; n < 2; n += 1) {
+					Handle<GPUTexture> shown = Handle<GPUTexture>();
+					i64? ticket = device.queue.drawFrame(chain, (encoder, frame) => {
+						shown = frame.textureId;
+						encoder.beginRenderPass(ColorAttachmentDesc(frame.textureId));
+						shaders.draw(encoder, corner, color, 6);
+						encoder.endRenderPass();
+					});
+					Expect.notNull(ticket);
+					Expect.isFalse(shown.isNone, "the frame has a texture");
+					device.queue.waitIdle();
+				}
+				showsColors(device, shaders, corner, color);
+			} finally {
+				chain.close();
+			}
+		} finally {
+			smooth.close();
+		}
+	} finally {
+		picture.close();
+	}
+}
+
+/// Draws the picture into a texture, and compares a pixel of each quarter and two beside the picture.
+void showsColors(GPUDevice device, ShaderCalls shaders, GPUCall corner, GPUCall color) {
+	GPUTexture target = device.createTexture(2 * SIDE, SIDE, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC);
+	try {
+		GPUCommandEncoder encoder = device.createCommandEncoder();
+		encoder.beginRenderPass(ColorAttachmentDesc(target.id));
+		shaders.draw(encoder, corner, color, 6);
+		encoder.endRenderPass();
+		device.queue.submit(encoder.finish());
+		MemoryRange<u8> seen = target.readMipBytes();
+		i64 pitch = target.mipRowPitch(0);
+		Vector<string> found = [];
+		for (i64 y = 1; y < SIDE; y += SIDE - 3) {
+			for x in [1, SIDE + 1, 2 * SIDE - 2] {
+				i64 at = y * pitch + i64(x) * 4;
+				found.push(f"{seen[at]},{seen[at + 1]},{seen[at + 2]}");
+			}
+		}
+		Expect.equalItems(found, ["0,0,0", "255,0,0", "0,255,0", "0,0,0", "0,0,255", "255,255,255"]);
+	} finally {
+		target.close();
+	}
+}
+
+/// Runs `body` with this system's GPU and the calls of its shaders.
+void withCalls(Function<void(GPUDevice, ShaderCalls)> body) {
+	Test.needs(TestNeed.GPU);
+	onOwnGPU((device) => {
+		ShaderCalls shaders = ShaderCalls(device);
+		try {
+			body(device, shaders);
+		} finally {
+			shaders.clear();
+		}
+	});
+}
+
+@test(timeoutMs = 60000) void aComputeCallPassesBuffersNumbersAndStructs() {
+	withCalls((device, shaders) => computes(device, shaders));
+}
+
+@test(timeoutMs = 60000) void twoDrawsOfOnePipelineHaveTheirOwnArguments() {
+	withCalls((device, shaders) => draws(device, shaders));
+}
+
+@test(timeoutMs = 60000) void aPictureIsDrawnWhereTheCallSays() {
+	withCalls((device, shaders) => showsPicture(device, shaders));
+}
+
+@test(timeoutMs = 60000) void aShaderIsNamedAsItsFunction() {
+	withCalls((device, shaders) => Expect.equal(shaders.module(GPU.call(shade, f32x4(0.0), 1.0)).name, "shade"));
+}

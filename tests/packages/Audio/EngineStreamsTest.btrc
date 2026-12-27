@@ -1,0 +1,124 @@
+//! Streams that an app with a window opens, starts, moves and drops without waiting, on devices in memory.
+
+import AudioTests.VirtualSound;
+import Library.Audio.Devices.{AudioDevice, AudioEngine, AudioStream, AudioStreamControls, AudioStreamStatus, VirtualAudioBackend};
+import Library.Core.Concurrency.{Atomic, MainQueue};
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.StateList;
+import Library.Core.Time.Clock;
+import Library.Testing.Test;
+
+@ui AudioStreamControls opened(AudioEngine audio) {
+	AudioStreamControls sound = audio.open(playing(), Steady(0.5));
+	sound.start();
+	return sound;
+}
+
+@ui void drop(Vector<AudioStreamControls> sounds) {
+	sounds.clear();
+}
+
+@ui AudioEngine engineOf(VirtualAudioBackend devices) {
+	return AudioEngine(connect = () => devices);
+}
+
+@test(timeoutMs = 120000) void aStreamOpensStartsShowsItsLevelsStopsAndEndsWithoutAWaitOrAClick() {
+	Test.prints([
+		"AudioStreamState.Opening true",
+		"Virtual virtual 48000 128 0 '' ''",
+		"false",
+		"0",
+		"AudioStreamState.Closed false",
+		"true",
+	]);
+	VirtualAudioBackend devices = VirtualAudioBackend.simple(48000.0, 128);
+	AudioEngine audio = engineOf(devices);
+	Vector<AudioStreamControls> sounds = [opened(audio)];
+	AudioStreamControls first = sounds[0];
+	Console.print(f"{first.state} {first.isStarted}");
+	until(devices, "a running stream", () => first.state == AudioStreamState.Running);
+	AudioStreamStatus status = first.status;
+	Console.print(f"{status.outputName} {status.sampleRate} {status.blockFrames} {status.gaps} '{status.failure}' '{status.conversions}'");
+	until(devices, "a level", () => first.level == 0.5);
+	first.stop();
+	Console.print(first.isStarted);
+	until(devices, "a stopped stream", () => first.state == AudioStreamState.Stopped);
+	Console.print(first.level);
+	first.start();
+	first.stop();
+	first.start();
+	until(devices, "a running stream", () => first.state == AudioStreamState.Running);
+	first = audio.open(playing(), Steady(0.25));
+	first.start();
+	until(devices, "a second stream", () => first.state == AudioStreamState.Running);
+	drop(sounds);
+	until(devices, "only the second sound", () => {
+		Vector<f32> heard = devices.played("virtual", 0);
+		return heard[heard.length - 1] == 0.25;
+	});
+	audio.close();
+	Console.print(f"{first.state} {first.isStarted}");
+	until(devices, "silence", () => {
+		Vector<f32> heard = devices.played("virtual", 0);
+		return heard.length > 0 && heard[heard.length - 1] == 0.0;
+	});
+	Console.print(largestStep(devices.played("virtual", 0)) < 0.01);
+}
+
+string names(AudioEngine audio) {
+	Vector<string> names = [];
+	IItems<AudioDevice> devices = audio.outputs;
+	for (i64 i = 0; i < devices.length; i += 1) {
+		names.push(devices.get(i).id + (devices.get(i).outputs.isDefault ? "*" : ""));
+	}
+	return string.join(names, " ");
+}
+
+@test(timeoutMs = 120000) void aStreamFollowsTheDevicesAndTheListOfThemDoesToo() {
+	Test.prints(["there is no audio device 'headphones'; true", "virtual headphones* 0 ''", "its device is gone", "true"]);
+	VirtualAudioBackend devices = VirtualAudioBackend.simple(48000.0, 128);
+	AudioEngine audio = AudioEngine(connect = () => devices);
+	AudioStreamControls sound = audio.open(playing(), Steady(0.5));
+	AudioStreamControls missing = audio.open(playing("headphones"), Steady(0.25));
+	sound.start();
+	missing.start();
+	until(devices, "a list", () => names(audio) == "virtual*");
+	Handle<AudioDevice> key = audio.outputs.keyAt(0);
+	until(devices, "a failure", () => missing.state == AudioStreamState.Failed);
+	Console.print(f"{missing.failure}; {missing.isStarted}");
+	devices.plugIn(VirtualAudioBackend.device("headphones", 48000.0, 128, 0, 2, true));
+	until(devices, "both on the headphones", () => sound.status.outputId == "headphones" && missing.state == AudioStreamState.Running && names(audio) == "virtual headphones*");
+	Console.print(f"{names(audio)} {audio.outputs.placeOf(key)} '{missing.failure}'");
+	sound.move(output = AudioEndpoint("virtual"));
+	until(devices, "the way back", () => sound.status.outputId == "virtual" && sound.state == AudioStreamState.Running);
+	devices.unplug("virtual");
+	until(devices, "a lost device", () => sound.state == AudioStreamState.Failed && names(audio) == "headphones*");
+	Console.print(sound.failure);
+	devices.plugIn(VirtualAudioBackend.device("virtual", 48000.0, 128, 2, 2));
+	until(devices, "the device again", () => sound.state == AudioStreamState.Running);
+	Console.print(largestStep(devices.played("headphones", 0)) < 0.01);
+}
+
+@test(timeoutMs = 120000) void aStreamWithTheLeastDelayHasShortBlocksUntilGapsKeepComing() {
+	Test.prints([
+		"64",
+		"64",
+		"AudioStreamState.Running the device takes 128 frames at a time, which the callback gets in blocks of 64 at most",
+	]);
+	VirtualAudioBackend devices = VirtualAudioBackend.simple(48000.0, 512);
+	AudioEngine audio = AudioEngine(records = true, connect = () => devices);
+	AudioStreamControls guitar = audio.open(AudioStreamConfig(AudioEndpoint(), AudioEndpoint(channels = [1]), leastDelay = true), Steady(0.0));
+	devices.setSound("virtual", (channel, seconds) => f32(0.25 * f64(channel)));
+	guitar.start();
+	until(devices, "a running stream", () => guitar.state == AudioStreamState.Running);
+	Console.print(guitar.status.blockFrames);
+	until(devices, "the guitar", () => guitar.level == 0.25 && guitar.inputLevel == 0.25);
+	devices.addGap("virtual");
+	until(devices, "a gap", () => guitar.status.gaps == 1);
+	Console.print(guitar.status.blockFrames);
+	until(devices, "longer blocks", () => {
+		devices.addGap("virtual");
+		return guitar.status.blockFrames == 128;
+	});
+	Console.print(f"{guitar.state} {guitar.status.conversions}");
+}

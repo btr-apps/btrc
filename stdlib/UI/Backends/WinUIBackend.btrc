@@ -17,8 +17,7 @@ import Library.UI.Inspection;
 import Library.UI.Layout.{FormLook, LayoutAlign, TextMeasurer, ViewLook};
 import Library.UI.Question;
 import Library.UI.Services.Menu;
-import Library.UI.Theme;
-import Library.UI.ThemeCatalog;
+import Library.UI.{Person, Theme, ThemeCatalog};
 import Library.UI.Tree.{ControlHost, NodeMenu, Session, ViewTree};
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
@@ -452,12 +451,9 @@ public class WinUIBackend implements IUIBackend, IUIQuestions, IUIMenuButtons, I
 
 	public ViewLook viewLook { get => winUIViewLook(self.program.fonts.of(self.colors.fontOf(Font.Body)).lineHeight); }
 
+	public Person person { get => self.program.choices.person; }
 	/// How often WinUI has been told where a view is, for a test: a view that scrolls along isn't moved.
 	public i64 moves { get => self.views.moves; }
-
-	/// Whether the person has switched the animations of Windows off.
-	public bool reducesMotion { get => self.program.choices.reducesMotion; }
-	public bool hasHighContrast { get => self.program.choices.theme == ThemeMode.HighContrast; }
 	public bool isInText { get => false; }
 
 	/// As in the settings of Windows 11, where each row is a card.

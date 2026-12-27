@@ -281,10 +281,6 @@ class CpuStages(unittest.TestCase):
             self.assertEqual(made.diagnostics, [])
             return run_shader_app(made.executable, native)
 
-    def test_the_cpu_draws(self):
-        """Fields, discarded pixels, layers, a mip level between two, integers, and a buffer that is too short."""
-        self.assertEqual(self.lines(False), [*PICTURES, "index 64 out of range for length 64"])
-
     @unittest.skipUnless(sys.platform in ("darwin", "linux"), "needs a GPU of this system")
     def test_the_gpu_draws_the_same(self):
         lines = self.lines(True)

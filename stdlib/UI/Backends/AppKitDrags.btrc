@@ -6,7 +6,8 @@
 import Library.Commands.Content;
 import Library.Core.Collections.Handle;
 import Library.Geometry.{Point, Rect};
-import Library.UI.Backends.{AppKitBackend, AppKitControls, AppKitWindow};
+import Library.Image.Image;
+import Library.UI.Backends.{AppKitBackend, AppKitControls, AppKitWindow, DrawnWindow};
 import Library.UI.Input.{Drop, HeldKeys};
 import Library.UI.RawAppKit;
 import Library.UI.Services.AppKitPasteboard;
@@ -128,6 +129,8 @@ class AppKitDrags {
 		}
 		Rect place = session.host.layout.frame.rectOf(session.tree, session.drops.draggedView) || Rect();
 		CGRect frame = CGRect(CGPoint(place.x, place.y), CGSize(place.width, place.height));
+		IUIDrawnControls? drawn = session.drawn;
+		NSImage? picture = drawn != null ? shownImage(drawn.pictureAt(place), frame.size) : pictureOf(root, frame);
 		NSArray dragged = NSArray_array();
 		// The first carries the picture, and the others are only counted.
 		for (i64 i = 0; i < boardCountOf(what); i += 1) {
@@ -136,7 +139,7 @@ class AppKitDrags {
 			if (item == null) {
 				return false;
 			}
-			NSDraggingItem_setDraggingFrame_contents(item, frame, i == 0 ? pictureOf(root, frame) : null);
+			NSDraggingItem_setDraggingFrame_contents(item, frame, i == 0 ? picture : null);
 			dragged = NSArray_arrayByAddingObject(dragged, item);
 		}
 		self.source?.close();
@@ -162,6 +165,13 @@ class AppKitDrags {
 /// The keys that a person holds, as AppKit's `allowed` operations say it: with Option only a copy is left of them.
 @noThrow HeldKeys heldFor(u64 allowed) {
 	return HeldKeys(alt = (allowed & DRAG_COPY) != 0 && (allowed & DRAG_MOVE) == 0);
+}
+
+/// `picture` for AppKit, `size` points large.
+NSImage? shownImage(Image picture, CGSize size) {
+	CGImage? pixels = cgImageOf(picture);
+	NSImage? empty = NSImage_alloc();
+	return pixels == null || empty == null ? null : NSImage_initWithCGImage_size(empty, pixels, size);
 }
 
 /// What `view` shows in `frame`, for the pointer to carry.

@@ -1,0 +1,271 @@
+//! DrawnScroll: what two fingers on a touchpad do in a window whose controls btrc draws. From their first movement to the end of the glide they
+//! scroll one view, and they pull it past its end, from where it springs back.
+//!
+//! The system says when the fingers touch and when they're lifted, and it makes the glide. The curve of the spring is that of macOS: a view gives
+//! way by a twentieth of what the fingers pull, and what is left of that falls to a third in 88 milliseconds.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.Rect;
+import Library.UI.ControlCatalog;
+import Library.UI.Drawn.DrawnThumbs;
+import Library.UI.Input.Pointer;
+import Library.UI.Inspection;
+import Library.UI.Tree.{Session, ViewTree};
+import Library.UI.View.View;
+import Library.UI.Virtual.ViewportMode;
+
+/// How much of what the fingers pull a view gives way.
+const f64 GIVES_WAY = 0.05;
+/// How fast the rest of that goes, as the power of e by which it falls in a second.
+const f64 FALLS_BY = 12.5;
+/// How much of its speed a glide takes past the end.
+const f64 CARRIES_ON = 0.31;
+/// After a longer time than this, in seconds, two movements don't say any more how fast the content is.
+const f64 LONGEST_STEP = 0.1;
+/// What is nearer to its end than this, in points, is there.
+const f64 AT_REST = 0.5;
+/// What the fingers have left over after a scroll to the end, in points, before they pull.
+const f64 LEAST_PULL = 0.01;
+const f64 NANOS_IN_A_SECOND = 1.0e9;
+
+/// How far a content is past its end, `seconds` after it was `left` points past it with a speed of `speed` points a second.
+f64 stretchAfter(f64 left, f64 speed, f64 seconds) {
+	return (left + CARRIES_ON * speed * seconds) * Math.exp(-FALLS_BY * seconds);
+}
+
+/// One of the two ways in which a person scrolls. All lengths count along the content, so what is pulled past its start is below 0.
+class ScrolledAxis {
+	private const bool isSideways;
+	/// The view that the fingers scroll, or none before their first movement.
+	Handle<View> view { get; private set; } = Handle();
+	/// How far they have gone past its end.
+	private f64 pulled = 0.0;
+	/// From where the content springs back, how fast it was there and how long ago that was.
+	private f64 left = 0.0;
+	private f64 speed = 0.0;
+	private f64 seconds = 0.0;
+	bool isReturning { get; private set; } = false;
+	/// Whether the content has sprung back, so that the rest of the glide is for nothing.
+	private bool isSpent = false;
+	private i64 movedAt = 0;
+
+	ScrolledAxis(bool isSideways) {
+		self.isSideways = isSideways;
+	}
+
+	/// How far past its end the view is seen.
+	f64 stretch { get => self.isReturning ? stretchAfter(self.left, self.speed, self.seconds) : self.pulled * GIVES_WAY; }
+
+	private ScrolledView? stateOf(UISession session, Handle<View> node) {
+		ViewTree tree = session.tree;
+		ViewportMode wanted = self.isSideways ? ViewportMode.ScrollX : ViewportMode.ScrollY;
+		if (!tree.isValid(node) || tree.kindOf(node) != ControlKind.Viewport || tree.viewportModeOf(node) != wanted) {
+			return null;
+		}
+		Rect? place = session.host.layout.frame.rectOf(tree, node);
+		return place == null ? null : ScrolledView.of(tree, node, Size(place.width, place.height));
+	}
+
+	/// The view from `under` outwards that a movement by `delta` scrolls, or none if all of them are at their end. With `isPulled` it's the outermost
+	/// one whose content is longer than itself, which gives way then.
+	Handle<View> find(UISession session, Handle<View> under, f64 delta, bool isPulled) {
+		ViewTree tree = session.tree;
+		Handle<View> node = under;
+		Handle<View> found = Handle();
+		while (tree.isValid(node)) {
+			ScrolledView? state = self.stateOf(session, node);
+			if (state != null && state.most >= AT_REST) {
+				bool isFree = delta > 0.0 ? state.at < state.most : delta < 0.0 ? state.at > 0.0 : true;
+				if (isPulled) {
+					found = node;
+				} else if (isFree) {
+					return node;
+				}
+			}
+			ControlKind kind = tree.kindOf(node);
+			node = kind == ControlKind.Window || kind == ControlKind.Popover || kind == ControlKind.Dialog ? Handle() : tree.parentOf(node);
+		}
+		return found;
+	}
+
+	/// How far `node` has scrolled.
+	f64 placeOf(UISession session, Handle<View> node) {
+		return self.stateOf(session, node).at || 0.0;
+	}
+
+	/// The fingers touch again, at `under`. They hold a content that is on its way back where it is.
+	void begin(UISession session, Handle<View> under) {
+		bool isHeld = false;
+		Handle<View> node = under;
+		while (self.isReturning && session.tree.isValid(node)) {
+			isHeld = isHeld || node == self.view;
+			node = session.tree.parentOf(node);
+		}
+		self.pulled = isHeld ? self.stretch / GIVES_WAY : 0.0;
+		self.view = isHeld ? self.view : Handle();
+		self.isReturning = false;
+		self.isSpent = false;
+	}
+
+	/// Goes on with `view` until the fingers touch again.
+	void take(Handle<View> view) {
+		self.view = view;
+	}
+
+	/// Moves the view by `delta`, and returns whether there is one.
+	bool move(UISession session, f64 delta, i64 time, ScrollPhase phase) {
+		f64 passed = f64(time - self.movedAt) / NANOS_IN_A_SECOND;
+		self.movedAt = time;
+		if (self.isSpent) {
+			return true;
+		}
+		ScrolledView? state = self.stateOf(session, self.view);
+		if (state == null) {
+			self.view = Handle();
+			self.pulled = 0.0;
+			return false;
+		}
+		f64 way = delta;
+		if (self.pulled != 0.0) {
+			way = self.pulled + delta;
+			if (way * self.pulled > 0.0) {
+				self.pulled = way;
+				return true;
+			}
+			self.pulled = 0.0;
+		}
+		f64 step = Math.max(-state.at, Math.min(state.most - state.at, way));
+		if (step != 0.0) {
+			session.giveToViews(UISyntheticEvent.Scroll(self.view, self.isSideways ? step : 0.0, self.isSideways ? 0.0 : step));
+		}
+		if (Math.abs(way - step) < LEAST_PULL) {
+			return true;
+		}
+		if (phase == ScrollPhase.Glides) {
+			self.springBack(0.0, passed > 0.0 && passed < LONGEST_STEP ? delta / passed : 0.0);
+		} else {
+			self.pulled = way - step;
+		}
+		return true;
+	}
+
+	/// The fingers are lifted.
+	void release() {
+		if (self.pulled != 0.0) {
+			self.springBack(self.pulled * GIVES_WAY, 0.0);
+		}
+	}
+
+	private void springBack(f64 left, f64 speed) {
+		self.pulled = 0.0;
+		self.left = left;
+		self.speed = speed;
+		self.seconds = 0.0;
+		self.isReturning = true;
+		self.isSpent = true;
+	}
+
+	void advance(f64 seconds) {
+		if (!self.isReturning) {
+			return;
+		}
+		self.seconds += seconds;
+		// A glide begins at the end itself, and is farthest from it after this time.
+		if (self.seconds > 1.0 / FALLS_BY && Math.abs(self.stretch) < AT_REST) {
+			self.isReturning = false;
+		}
+	}
+}
+
+/// The two ways together, for one window.
+class DrawnScroll {
+	private const ScrolledAxis across = ScrolledAxis(true);
+	private const ScrolledAxis down = ScrolledAxis(false);
+	/// What was seen in the last frame.
+	private f64 shownAcross = 0.0;
+	private f64 shownDown = 0.0;
+
+	DrawnScroll() {}
+
+	/// Hears that a person scrolls by `(x, y)` at `pointer`, and returns whether something has used it.
+	bool scroll(UISession session, Pointer pointer, f64 x, f64 y, ScrollPhase phase) {
+		Handle<View> under = session.host.hitTest(pointer.at.x, pointer.at.y);
+		if (phase == ScrollPhase.Steps || phase == ScrollPhase.Rests) {
+			return session.giveToViews(UISyntheticEvent.Scroll(under, x, y));
+		}
+		if (phase == ScrollPhase.Begins) {
+			self.across.begin(session, under);
+			self.down.begin(session, under);
+		}
+		bool isAcross = self.across.move(session, x, pointer.time, phase);
+		bool isDown = self.down.move(session, y, pointer.time, phase);
+		bool isUsed = isAcross && x != 0.0 || isDown && y != 0.0;
+		f64 restX = isAcross ? 0.0 : x;
+		f64 restY = isDown ? 0.0 : y;
+		if (restX != 0.0 || restY != 0.0) {
+			// Something else than a view that scrolls can want it too, and hears of each movement then.
+			Handle<View> nextAcross = restX == 0.0 ? Handle() : self.across.find(session, under, restX, false);
+			Handle<View> nextDown = restY == 0.0 ? Handle() : self.down.find(session, under, restY, false);
+			f64 wasAcross = self.across.placeOf(session, nextAcross);
+			f64 wasDown = self.down.placeOf(session, nextDown);
+			bool isTaken = session.giveToViews(UISyntheticEvent.Scroll(under, restX, restY));
+			if (self.across.placeOf(session, nextAcross) != wasAcross) {
+				self.across.take(nextAcross);
+			}
+			if (self.down.placeOf(session, nextDown) != wasDown) {
+				self.down.take(nextDown);
+			}
+			if (!isTaken && phase != ScrollPhase.Glides) {
+				isTaken = self.pull(session, self.across, under, restX, pointer.time, phase) || isTaken;
+				isTaken = self.pull(session, self.down, under, restY, pointer.time, phase) || isTaken;
+			}
+			isUsed = isUsed || isTaken;
+		}
+		if (phase == ScrollPhase.Ends) {
+			self.across.release();
+			self.down.release();
+		}
+		return isUsed;
+	}
+
+	/// Pulls the outermost view that scrolls this way, since all are at their end.
+	private bool pull(UISession session, ScrolledAxis axis, Handle<View> under, f64 delta, i64 time, ScrollPhase phase) {
+		Handle<View> outermost = delta == 0.0 ? Handle() : axis.find(session, under, delta, true);
+		if (outermost.isNone) {
+			return false;
+		}
+		axis.take(outermost);
+		return axis.move(session, delta, time, phase);
+	}
+
+	/// The view whose thumb a person sees when the fingers rest at `pointer`, or none.
+	Handle<View> restingOn(UISession session, Pointer pointer) {
+		Handle<View> under = session.host.hitTest(pointer.at.x, pointer.at.y);
+		Handle<View> found = self.down.find(session, under, 0.0, false);
+		return found.isNone ? self.across.find(session, under, 0.0, false) : found;
+	}
+
+	/// How far past its end the view `node` is seen, in points along its content.
+	f64 stretchOf(Handle<View> node) {
+		return self.down.view == node ? self.down.stretch : self.across.view == node ? self.across.stretch : 0.0;
+	}
+
+	/// How far that moves what is in it, in points of the window. Letters stand on whole pixels, so it's a whole number of them.
+	f32x2 shiftOf(Handle<View> node, f64 pixelsPerPoint) {
+		f32 past = f32(-Math.round(self.stretchOf(node) * pixelsPerPoint) / pixelsPerPoint);
+		return self.across.view == node ? f32x2(past, f32(0.0)) : f32x2(f32(0.0), past);
+	}
+
+	/// Whether a content is on its way back.
+	bool isMoving { get => self.across.isReturning || self.down.isReturning; }
+
+	/// Goes on by `seconds`, and returns whether a content is seen in another place now.
+	bool advance(f64 seconds) {
+		self.across.advance(seconds);
+		self.down.advance(seconds);
+		bool isOther = self.across.stretch != self.shownAcross || self.down.stretch != self.shownDown;
+		self.shownAcross = self.across.stretch;
+		self.shownDown = self.down.stretch;
+		return isOther;
+	}
+}

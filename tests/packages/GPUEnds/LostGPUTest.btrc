@@ -1,0 +1,15 @@
+//! A GPU that is lost: every call that asks it for something ends with a `GPUDeviceLostError`, closing it works, and so does every
+//! other device.
+
+import GPUEndsTests.Program;
+import Library.System.Process;
+import Library.Testing.{Expect, Test};
+
+@test(timeoutMs = 120000) void everyCallSaysThatTheDeviceIsLost() {
+	Test.needs(TestNeed.GPU);
+	Test.needs(TestNeed.Linux);
+	Test.needs(TestNeed.ChildProcesses);
+	ProcessOutput end = Process.run(Process.executablePath(), [], {PROGRAM: LOSES_THE_GPU}, timeoutMs = 100000);
+	Expect.equal(end.exitCode, i32(0), end.stderr);
+	Expect.containsItem(["each call said it\n", "no CUDA\n"], end.stdout);
+}

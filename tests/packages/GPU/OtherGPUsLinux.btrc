@@ -1,0 +1,28 @@
+//! The GPUs beside the system's own one: CUDA on Linux.
+
+import Library.GPU.{CUDABackend, Device};
+import Library.System.Env;
+
+/// Runs `body` with CUDA. On a computer without it `body` doesn't run, unless BTRC_EXPECT_GPUS says that it has one: then this
+/// throws what the driver said.
+void onOtherGPUs(Function<void(GPUDevice)> body) {
+	GPUDevice? device = openedCUDA();
+	if (device != null) {
+		try {
+			body(device);
+		} finally {
+			device.close();
+		}
+	}
+}
+
+GPUDevice? openedCUDA() {
+	try {
+		return GPUDevice.create(CUDABackend.open());
+	} catch (IError error) {
+		if (!error.message().contains("CUDA found no GPU") || (Env.get("BTRC_EXPECT_GPUS") || "").split(",").contains("cuda")) {
+			throw error;
+		}
+		return null;
+	}
+}

@@ -1,0 +1,778 @@
+//! Cupertino: clear glass over content that goes on behind it, one blue, and small text.
+
+import Library.Core.Math.Curve;
+import Library.Fonts.Inter.InterFamily;
+import Library.Fonts.RobotoMono.RobotoMonoFamily;
+import Library.Image.Color;
+import Library.UI.Symbols.Lucide.LucideSymbols;
+import Library.UI.{IconCatalog, ThemeCatalog};
+import Library.UI.Motion.Spring;
+import Library.UI.Themes.CupertinoGlass;
+import Library.UI.Themes.{DrawnTheme, Glass, Glyph, Look, Move, Paint, Palette, Part, TextStyle};
+
+/// Texts, fills and lines are black or white with a part of their strength, so they take on the color of what they lie on.
+const Tone LABEL = Tone(0x000000D8, 0xFFFFFFD8, 0xFFFFFFFF);
+const Tone SECOND_LABEL = Tone(0x0000007F, 0xFFFFFF8C, 0xFFFFFFD8);
+const Tone OFF_LABEL = Tone(0x0000003F, 0xFFFFFF3F, 0xFFFFFF8C);
+const Tone SEPARATOR = Tone(0x00000019, 0xFFFFFF1F, 0xFFFFFF8C);
+/// Between the rows of a form.
+const Tone FORM_SEPARATOR = Tone(0x0000000C, 0xFFFFFF0C, 0xFFFFFF8C);
+const Tone FIRST_FILL = Tone(0x00000019, 0xFFFFFF19, 0xFFFFFF33);
+const Tone SECOND_FILL = Tone(0x00000013, 0xFFFFFF13, 0xFFFFFF33);
+const Tone CARD_FILL = Tone(0x00000008, 0xFFFFFF08, 0xFFFFFF14);
+const Tone OFF_FILL = Tone(0x0000000A, 0xFFFFFF09, 0xFFFFFF14);
+/// The ground of a disabled checkbox, radio or switch that's off, and of a checkbox or radio that's on. Neither is blue then.
+const Tone OFF_MARK = Tone(0x0000000D, 0xFFFFFF0D, 0xFFFFFF14);
+const Tone OFF_CHOSEN_MARK = Tone(0x00000013, 0xFFFFFF13, 0xFFFFFF33);
+const Tone CHOSEN_FILL = Tone(0x0000001C, 0xFFFFFF1C, 0xFFFFFF40);
+const Tone PROGRESS_FILL = Tone(0x0000000F, 0xFFFFFF14, 0xFFFFFF33);
+const Tone PROGRESS_LINE = Tone(0x00000012, 0xFFFFFF0A, 0xFFFFFFFF);
+/// The first and the last of the eight spokes that stand for work without a known end.
+const Tone FIRST_SPOKE = Tone(0x0000008C, 0xFFFFFF8C);
+const Tone LAST_SPOKE = Tone(0x0000000F, 0xFFFFFF0F);
+const Tone SEGMENT_LINE = Tone(0x0000003C, 0xFFFFFF3C, 0xFFFFFFFF);
+const Tone SCROLLER = Tone(0x00000080, 0xFFFFFF80, 0xFFFFFFCC);
+const Tone FIELD = Tone(0xFFFFFFFA, 0x171717FA, 0x000000FF);
+const Tone FIELD_LINE = Tone(0x00000014, 0xFFFFFF0C, 0xFFFFFFFF);
+const Tone GLASS_LINE = Tone(0x00000030, 0x00000060, 0xFFFFFFFF);
+
+/// One blue, which has another shade in each use: on the main button, on any other control, on one that is held, below a selected row, and around
+/// the focus.
+const Tone BLUE_MAIN = Tone(0x007AFFFF, 0x007AFFFF);
+const Tone BLUE = Tone(0x0277F8FF, 0x117DFFFF);
+const Tone BLUE_HELD = Tone(0x0061E5FF, 0x2E93FFFF);
+const Tone BLUE_ROW = Tone(0x0064E1FF, 0x0059D1FF);
+const Tone BLUE_BAR = Tone(0x007AFFFF, 0x1B83FFFF);
+const Tone SYMBOL = Tone(0x0076FFFF, 0x0090FFFF);
+const Tone FOCUS = Tone(0x0067F47F, 0x1AA9FF7F, 0x1AA9FFFF);
+/// Behind the letters of a field that are selected.
+const Tone SELECTED_LETTERS = Tone(0xB3D7FFFF, 0x3F638BFF);
+/// A selected row whose list hasn't got the keys.
+const Tone AWAY = Tone(0xDCDCDCFF, 0x464646FF);
+
+const Tone RED = Tone(0xFF383CFF, 0xFF4245FF, 0xFF6165FF);
+const Tone RED_FILL = Tone(0xFF383C40, 0xFF424540, 0xFF616540);
+const Tone RED_WORDS = Tone(0xFF393CFF, 0xF01D14FF, 0xFF6165FF);
+const Tone ORANGE = Tone(0xFF8D28FF, 0xFF9230FF, 0xFFA056FF);
+const Tone GREEN = Tone(0x34C759FF, 0x30D158FF, 0x4AD968FF);
+/// The forms of the four colors that this maker publishes for more contrast. Small symbols have them, and the grounds of badges with white
+/// numbers, for which the plain ones are too bright.
+const Tone CLEAR_BLUE = Tone(0x1E6EF4FF, 0x5CB8FFFF);
+const Tone CLEAR_RED = Tone(0xE9152DFF, 0xFF8184FF);
+const Tone CLEAR_ORANGE = Tone(0xC55300FF, 0xFFA056FF);
+const Tone CLEAR_GREEN = Tone(0x008932FF, 0x4AD968FF);
+/// Glass over a picture is darkened, so that white can be read on it above any picture.
+const Color PICTURE_TINT = Color(0, 0, 0, 90);
+const Tone PICTURE_FILL = Tone(0x0000008C, 0x0000008C, 0x000000FF);
+const Tone PICTURE_HELD = Tone(0x000000A6, 0x000000A6, 0x000000FF);
+const Tone ON_GLASS_BLUE = Tone(0xEFFFFFFF, 0xEFFFFFFF);
+
+/// What stands in for each kind of glass when nothing may shine through.
+const Tone CLEAR_SOLID = Tone(0xFFFFFFFF, 0x2A2A2CFF, 0x000000FF);
+const Tone PANEL_SOLID = Tone(0xF0F0F1FF, 0x282829FF, 0x000000FF);
+const Tone MENU_SOLID = Tone(0xF7F7F7FF, 0x2A2A2CFF, 0x000000FF);
+const Tone BAR_TINT = Tone(0xFFFFFFCC, 0x282828CC, 0x000000FF);
+const Tone BAR_SOLID = Tone(0xFFFFFFFF, 0x1E1E1EFF, 0x000000FF);
+/// Half of the window's ground over the window, and then black with a fifth of its strength.
+const Tone BEHIND_DIALOG = Tone(0xAAAAAA99, 0x14141499, 0x000000CC);
+
+/// In how many steps a glass follows the person's setting between clear and tinted.
+const i64 TINT_STEPS = 5;
+
+const i64 SPOKES = 8;
+
+/// How much a piece of glass grows under a finger.
+const f64 PRESSED = 1.045;
+/// How small a dialog begins.
+const f64 COMING = 0.904;
+/// How much larger the thumb of a switch and that of a slider are while they are held.
+const f64 HELD_SWITCH_WIDTH = 1.571;
+const f64 HELD_SWITCH_HEIGHT = 1.538;
+const f64 HELD_SLIDER_WIDTH = 1.272;
+const f64 HELD_SLIDER_HEIGHT = 1.243;
+
+/// The theme of the city's maker of computers and phones: controls are pieces of clear glass above a page that goes on behind them. The glass
+/// bends what's behind at its edge and has a light at its upper and lower side.
+///
+/// Controls on the page itself are plain: a fill with a tenth of black or white, or blue for the main one. A thumb that is held turns from
+/// white into a lens. What is selected is filled with blue, and gray where the list hasn't got the keys.
+public class Cupertino extends DrawnTheme {
+	/// The shadows of the plain surfaces that stand in for glass. A glass has its own.
+	private const Vector<Shadow> menuDepth = [Shadow(10.0, 24.0, Color(0, 0, 0, 54))];
+	private const Vector<Shadow> menuDarkDepth = [Shadow(10.0, 24.0, Color(0, 0, 0, 61))];
+	private const Vector<Shadow> dialogDepth = [Shadow(4.0, 16.0, Color(0, 0, 0, 34))];
+	private const Vector<Shadow> dialogDarkDepth = [Shadow(4.0, 16.0, Color(0, 0, 0, 42))];
+	/// Below a small piece there is hardly a shadow. The one inside makes its lower side look thicker.
+	private const Vector<Shadow> glassDepth = [Shadow(8.0, 4.0, Color(0, 0, 0, 3)), Shadow(-2.0, 5.0, Color(0, 0, 0, 15), isInside = true)];
+	/// A thumb has a near one and a wide one that is hardly there.
+	private const Vector<Shadow> thumbDepth = [Shadow(1.0, 4.0, Color(0, 0, 0, 24)), Shadow(2.0, 24.0, Color(0, 0, 0, 19))];
+
+	/// Its springs are given as the time of one swing and how much of it is damped.
+	private const Move smooth = Move.on(Spring(0.5, 0.0));
+	private const Move melting = Move.on(Spring(0.36, 0.28));
+	private const Move opening = Move.on(Spring(0.36, 0.2));
+	private const Move closing = Move.on(Spring(0.3, 0.0));
+	private const Move dialogIn = Move.on(Spring(0.24, 0.48));
+	private const Move travel = Move.on(Spring(0.3, 0.28));
+	private const Move release = Move.on(Spring(0.2, 0.1));
+	private const Move press = Move.along(0.05, Curve.bezier(0.0, 0.0, 0.58, 1.0));
+	private const Move sliderLift = Move.along(0.15, Curve.bezier(0.42, 0.0, 0.58, 1.0));
+	private const Move switchLift = Move.along(0.2, Curve.bezier(0.42, 0.0, 0.58, 1.0));
+	private const Move flash = Move.along(0.15, Curve.bezier(0.0, 0.0, 0.58, 1.0));
+	private const Move focus = Move.along(0.25, Curve.bezier(0.0, 0.0, 0.58, 1.0));
+	private const Move dialogFade = Move.along(0.1, Curve.bezier(0.0, 0.0, 0.58, 1.0));
+	private const Move dialogOut = Move.along(0.12, Curve.bezier(0.42, 0.0, 1.0, 1.0));
+	private const Move shadeIn = Move.along(0.24, Curve.bezier(0.42, 0.0, 0.58, 1.0));
+	private const Move menuOut = Move.along(0.23, Curve.bezier(0.42, 0.0, 1.0, 1.0));
+
+	/// The system's own font where this look comes from, and elsewhere the free one that is closest to it, set to be as long by weight and size.
+	private const Typeface sans = Typeface(inter(), onApple = ".AppleSystemUIFont", ascent = 0.9668, descent = 0.2109, fits = [
+		Fit(400.0, 400.0, 0.0087, size = 10.0), Fit(400.0, 400.0, 0.0029, size = 11.0), Fit(400.0, 400.0, -0.003, size = 12.0), Fit(400.0, 400.0, -0.0088, size = 13.0), Fit(400.0, 400.0, -0.0163, size = 15.0),
+		Fit(400.0, 400.0, -0.0214, size = 17.0), Fit(400.0, 400.0, -0.0256, size = 20.0), Fit(400.0, 400.0, -0.0275, size = 22.0), Fit(400.0, 400.0, -0.0209, size = 26.0),
+		Fit(500.0, 500.0, -0.0017, size = 13.0), Fit(600.0, 600.0, 0.0022, size = 13.0), Fit(700.0, 700.0, 0.0094, size = 13.0),
+	]);
+	/// The kinds of glass that were asked for so far, by `GlassKind`, by light and dark, and by how tinted the person wants them.
+	private const Map<i64, Glass> kinds = {};
+	private const Typeface code = Typeface(robotoMono(), onApple = ".AppleSystemUIFontMonospaced");
+
+	public Cupertino() {
+		super();
+		self.symbols = LucideSymbols();
+		self.menuPlace = MenuPlace.OverChosen;
+		self.progressBeat = 0.1;
+		// The signs of an app's own views have the published forms with more contrast, since the usual ones are for surfaces and not for words.
+		self.color(Ink.Canvas, Color.hex(0xF6F6F6FF), Color.hex(0x282828FF));
+		self.color(Ink.Surface, Color.hex(0xFFFFFFFF), Color.hex(0x1E1E1EFF));
+		self.color(Ink.Elevated, Color.hex(CLEAR_SOLID.light), Color.hex(CLEAR_SOLID.dark));
+		self.color(Ink.TextPrimary, Color.hex(LABEL.light), Color.hex(LABEL.dark));
+		self.color(Ink.TextSecondary, Color.hex(0x0000008C), Color.hex(SECOND_LABEL.dark));
+		self.color(Ink.Accent, Color.hex(0x0068DAFF), Color.hex(0x5BAAFFFF));
+		self.color(Ink.AccentForeground, Color.white, Color.black);
+		self.color(Ink.Border, Color.hex(SEPARATOR.light), Color.hex(SEPARATOR.dark));
+		self.color(Ink.Danger, Color.hex(0xD8132AFF), Color.hex(0xFF8184FF));
+		self.color(Ink.Warning, Color.hex(0xB64D00FF), Color.hex(ORANGE.dark));
+		self.color(Ink.Success, Color.hex(0x007F2EFF), Color.hex(GREEN.dark));
+		self.color(Ink.Selection, Color.hex(CHOSEN_FILL.light), Color.hex(CHOSEN_FILL.dark));
+		self.corner(Corner.Small, 6.0);
+		self.corner(Corner.Medium, 8.0);
+		self.corner(Corner.Large, 12.0);
+	}
+
+	public override Room room(Piece piece, Part part) {
+		switch (piece) {
+			case Piece.Button, Piece.Picker:
+				if (part.role == Role.Send && piece == Piece.Button) {
+					return part.isTouched ? Room(36.0, 0.0, width = 36.0) : Room(28.0, 0.0, width = 28.0);
+				}
+				return Room(self.controlHeight(part), part.scale == Scale.Small ? 8.0 : 12.0, across = piece == Piece.Picker ? 7.5 : 0.0);
+			case Piece.Field:
+				// In a form there's no box, and the text ends where the row does.
+				return Room(self.controlHeight(part), part.place == Place.Card && !part.isHighContrast ? 0.0 : 6.0);
+			case Piece.SearchField:
+				return part.isTouched ? Room(44.0, 7.5, gap = 4.5) : self.isInWindow(part) ? Room(self.controlHeight(part), 5.7, gap = 1.6) : Room(28.0, 7.5, gap = 4.5);
+			case Piece.Caret:
+				return Room(0.0, 0.0, width = part.isTouched ? 2.0 : 1.5);
+			case Piece.Checkbox, Piece.Radio:
+				f64 side = part.isTouched ? 22.0 : part.scale == Scale.Small ? 14.0 : part.scale == Scale.Large ? 18.0 : 16.0;
+				return Room(side, 0.0, width = side);
+			case Piece.SwitchTrack:
+				return part.isTouched ? Room(28.0, 2.0, width = 63.0) : isSmallSwitch(part) ? Room(16.0, 1.5, width = 36.0) : Room(24.0, 2.0, width = 54.0);
+			case Piece.SwitchThumb:
+				return part.isTouched ? Room(24.0, 0.0, width = 37.0) : isSmallSwitch(part) ? Room(13.0, 0.0, width = 21.0) : Room(20.0, 0.0, width = 32.0);
+			case Piece.SliderTrack, Piece.SliderFill:
+				return Room(!part.isTouched && part.scale == Scale.Small ? 4.0 : 6.0, 0.0);
+			case Piece.SliderThumb:
+				return part.isTouched ? Room(24.0, 0.0, width = 37.0) : part.scale == Scale.Small ? Room(14.0, 0.0, width = 18.0) : Room(16.0, 0.0, width = 20.0);
+			case Piece.ProgressTrack, Piece.ProgressFill:
+				if (part.isBusy) {
+					f64 across = part.isTouched ? 20.0 : part.scale == Scale.Small ? 16.0 : 32.0;
+					return Room(across, 0.0, width = across);
+				}
+				return Room(8.0, 0.0);
+			case Piece.SegmentTrack:
+				return Room(self.controlHeight(part), 0.0, gap = 0.0);
+			case Piece.Segment, Piece.Tab:
+				return Room(self.controlHeight(part), 12.0, gap = 6.0);
+			case Piece.ScrollThumb:
+				return Room(0.0, 3.0, width = 7.0);
+			case Piece.Menu:
+				return part.isTouched ? Room(0.0, 8.0, gap = 0.0, across = 8.0, width = 224.0) : Room(0.0, 5.0, gap = 0.0, across = 5.0, width = 120.0);
+			case Piece.MenuItem:
+				return part.isTouched ? Room(38.0, 12.0) : Room(24.0, 11.0);
+			case Piece.Row:
+				if (part.isTouched) {
+					return Room(44.0, 16.0);
+				}
+				return part.place == Place.Sidebar ? Room(32.0, 11.0, gap = 9.0) : Room(part.scale == Scale.Large ? 44.0 : part.place == Place.Card ? 37.0 : 24.0, 10.0);
+			case Piece.Header:
+				// The heading of a form's section stands above the words of its rows.
+				return part.place == Place.Card ? Room(16.0, 10.0, gap = 10.0, across = 10.0) : Room(28.0, part.place == Place.Sidebar ? 11.0 : 10.0);
+			case Piece.Divider:
+				if (part.place != Place.Popover) {
+					return part.place == Place.Card ? Room(1.0, part.isTouched ? 16.0 : 10.0, across = part.isTouched ? 16.0 : 10.0) : Room(1.0, 0.0);
+				}
+				return part.isTouched ? Room(0.5, 12.0, gap = 8.0, across = 12.0) : Room(0.5, 11.0, gap = 5.0, across = 11.0);
+			case Piece.Bar:
+				return Room(52.0, 8.0);
+			case Piece.Sidebar:
+				return Room(0.0, 10.0, gap = 0.0, across = 10.0, width = 210.0);
+			case Piece.Card:
+				return Room(0.0, 12.0, across = 12.0);
+			case Piece.Popover:
+				return Room(0.0, 16.0, across = 16.0);
+			case Piece.Dialog:
+				return Room(0.0, 16.0, across = 16.0, width = 260.0);
+			case Piece.Tooltip:
+				return Room(20.0, 6.0);
+			case Piece.Message:
+				return Room(36.0, 14.0, gap = 10.0);
+			case Piece.Badge:
+				return Room(16.0, 5.0, gap = 4.0);
+			default:
+				return super.room(piece, part);
+		}
+	}
+
+	/// A button is a piece of glass over a picture and in a bar, and has a plain fill elsewhere. Its corners are 6 points round, and half a
+	/// circle from the large size on.
+	public override Look button(Part part) {
+		if (part.role == Role.Send) {
+			Look round = Look.on(self.ink(part, part.isPressed ? BLUE_HELD : BLUE_MAIN), Paint.flat(Color.white), part.height / 2.0);
+			return self.finished(round, part);
+		}
+		Look look = Look();
+		if (self.isOnGlass(part)) {
+			look = self.glassButton(part);
+		} else {
+			look = self.plainButton(part);
+		}
+		return self.finished(look.round(self.controlCorner(part)), part);
+	}
+
+	/// A button that deletes is red in a question and under a finger. In a window or a bar it looks like any other one.
+	private static Role roleOf(Part part) {
+		return part.role == Role.Danger && !part.isTouched && part.place != Place.Dialog ? Role.Plain : part.role;
+	}
+
+	private Look plainButton(Part part) {
+		switch (Cupertino.roleOf(part)) {
+			case Role.Main, Role.Send:
+				return self.filled(part, part.isPressed ? BLUE_HELD : BLUE_MAIN, part.isEnabled ? 1.0 : 0.69);
+			case Role.Danger:
+				return Look.on(self.ink(part, part.isEnabled ? RED_FILL : OFF_FILL), self.letters(part, part.isEnabled ? RED_WORDS : LABEL), 0.0);
+			case Role.Plain:
+				Look look = Look.on(self.ink(part, !part.isEnabled ? OFF_FILL : part.place == Place.Dialog ? FIRST_FILL : SECOND_FILL), self.letters(part, LABEL), 0.0);
+				return part.isPressed || part.isOpen ? look.light(self.ink(part, SECOND_FILL)) : part.isTarget ? look.light(self.ink(part, OFF_FILL)) : look;
+			case Role.Quiet:
+				Look bare = Look.bare(self.letters(part, LABEL));
+				return part.isPressed || part.isOpen || part.isOn ? bare.light(self.ink(part, FIRST_FILL)) : bare;
+		}
+	}
+
+	/// Glass doesn't get darker when it's pressed. It grows, and light gathers under the pointer.
+	private Look glassButton(Part part) {
+		Look look = Look();
+		if (part.role == Role.Quiet) {
+			bool isActive = part.isPressed || part.isHovered || part.isOpen || part.isOn;
+			if (part.place == Place.Picture) {
+				// Nobody knows how bright the picture is, so white words always have something dark behind them.
+				return Look.on(self.ink(part, isActive ? PICTURE_HELD : PICTURE_FILL), Paint.flat(Color.white), 0.0);
+			}
+			look = Look.bare(self.letters(part, LABEL));
+			return isActive ? look.light(self.ink(part, FIRST_FILL)) : look;
+		}
+		if (part.role == Role.Main) {
+			Paint text = part.isPressed ? Paint.flat(Color.white) : self.letters(part, ON_GLASS_BLUE);
+			look = Look.on(self.glass(part, GlassKind.Blue, BLUE_MAIN), text, 0.0);
+			if (part.isPressed) {
+				look = look.light(self.gathered(part.isDark ? Color(0, 255, 0, 74) : Color(0, 65, 255, 33)));
+			}
+		} else {
+			Paint text = part.place == Place.Picture ? Paint.flat(Color.white) : self.letters(part, Cupertino.roleOf(part) == Role.Danger ? RED_WORDS : LABEL);
+			Paint ground = self.glass(part, GlassKind.Clear, CLEAR_SOLID);
+			if (part.place == Place.Picture) {
+				Part dark = part;
+				dark.mode = ThemeMode.Dark;
+				ground = Paint.through(Material.of(self.kindOf(dark, GlassKind.Clear), Color(42, 42, 44, 255), PICTURE_TINT));
+			}
+			look = Look.on(ground, text, 0.0);
+			if (part.isPressed) {
+				look = look.light(self.gathered(Color(255, 255, 255, 5)));
+			}
+		}
+		look = look.bordered(self.glassLine(part)).shadowed(self.glassDepth);
+		return part.isPressed ? look.scaled(PRESSED, part) : look;
+	}
+
+	/// In a form a field is only its text, at the end of its row. The caret shows where the keys go.
+	public override Look field(Part part) {
+		if (part.place == Place.Card && !part.isHighContrast) {
+			Look plain = Look.bare(self.letters(part, LABEL)).withQuiet(self.letters(part, SECOND_LABEL));
+			return part.isWrong ? plain.focused(Edge(self.ink(part, RED), 1.0, EdgeSide.Outside)) : plain;
+		}
+		Edge edge = part.isWrong ? Edge(self.ink(part, RED), 1.0, EdgeSide.Outside) : Edge(self.ink(part, FIELD_LINE), 1.0, EdgeSide.Outside);
+		Look look = Look.on(self.ink(part, FIELD), self.letters(part, LABEL), 6.0).bordered(edge).withQuiet(self.letters(part, SECOND_LABEL));
+		return self.ringed(look.round(self.controlCorner(part)), part);
+	}
+
+	/// A capsule of glass on a bar, a sidebar or a picture. In the content of a window it's a field with round ends.
+	public override Look searchField(Part part) {
+		if (self.isInWindow(part) && !part.isTouched) {
+			Edge edge = Edge(self.ink(part, FIELD_LINE), 1.0, EdgeSide.Outside);
+			Look plain = Look.on(self.ink(part, FIELD), self.letters(part, LABEL), 0.0).bordered(edge).withQuiet(self.letters(part, SECOND_LABEL));
+			plain.icon = self.letters(part, SECOND_LABEL);
+			return self.ringed(plain.round(Corners.all(part.height / 2.0, 1.0)), part);
+		}
+		Look look = Look.on(self.glass(part, GlassKind.Clear, CLEAR_SOLID), self.letters(part, LABEL), 0.0).withQuiet(self.letters(part, SECOND_LABEL));
+		look.icon = self.letters(part, SECOND_LABEL);
+		look = look.light(self.ink(part, CARD_FILL)).bordered(self.glassLine(part)).shadowed(self.glassDepth);
+		return self.ringed(look.round(Corners.all(part.height / 2.0, 1.0)), part);
+	}
+
+	public override Look selection(Part part) {
+		return Look.on(self.ink(part, SELECTED_LETTERS), self.letters(part, LABEL), 0.0);
+	}
+
+	/// The caret has the accent, not the color of the text.
+	public override Look caret(Part part) {
+		return Look.on(self.ink(part, BLUE_BAR), self.letters(part, LABEL), part.width / 2.0);
+	}
+
+	/// The box that opens a menu looks like a button, whatever it's for.
+	public override Look picker(Part part) {
+		Part button = part;
+		button.role = Role.Plain;
+		return self.button(button);
+	}
+
+	public override Look checkbox(Part part) {
+		return self.ringed(self.mark(part).round(Corners.all(part.height * 5.0 / 16.0, 1.0)), part);
+	}
+
+	public override Look radio(Part part) {
+		return self.ringed(self.mark(part).round(Corners.all(part.height / 2.0)), part);
+	}
+
+	private Look mark(Part part) {
+		bool isChosen = part.isOn || part.isMixed;
+		if (!part.isEnabled) {
+			return Look.on(self.ink(part, isChosen ? OFF_CHOSEN_MARK : OFF_MARK), self.letters(part, LABEL), 0.0);
+		}
+		if (isChosen) {
+			return self.filled(part, part.isPressed ? BLUE_HELD : BLUE, 1.0);
+		}
+		Look look = Look.on(self.ink(part, FIRST_FILL), self.letters(part, LABEL), 0.0);
+		return part.isPressed ? look.light(self.ink(part, SECOND_FILL)) : look;
+	}
+
+	public override Look switchTrack(Part part) {
+		Look look = part.isOn ? self.filled(part, part.isPressed ? BLUE_HELD : BLUE, part.isEnabled ? 1.0 : 0.7) : Look.on(self.ink(part, part.isEnabled ? FIRST_FILL : OFF_MARK), self.letters(part, LABEL), 0.0);
+		return self.ringed(look.round(Corners.all(part.height / 2.0)), part);
+	}
+
+	/// White at rest. While it's held the white is gone, and what's left is a larger lens that bends the track below it.
+	public override Look switchThumb(Part part) {
+		return self.thumb(part, GlassKind.SwitchLens, HELD_SWITCH_WIDTH, HELD_SWITCH_HEIGHT);
+	}
+
+	public override Look sliderThumb(Part part) {
+		return self.ringed(self.thumb(part, GlassKind.SliderLens, HELD_SLIDER_WIDTH, HELD_SLIDER_HEIGHT), part);
+	}
+
+	private Look thumb(Part part, GlassKind lens, f64 wider, f64 higher) {
+		bool isHeld = part.isPressed && part.isEnabled && !part.isHighContrast;
+		Paint ground = Paint.flat(Color.white);
+		if (isHeld) {
+			// A lens only bends. It has no color and blurs nothing.
+			ground = Paint.through(Material(0.0, Color.white.withAlpha(0), Color.white, bend = 1.0, light = 1.0, glass = self.kindOf(part, lens)));
+		}
+		Look look = Look.on(ground, self.letters(part, LABEL), 0.0).shadowed(self.thumbDepth);
+		f64 height = isHeld ? part.height * higher : part.height;
+		look = look.round(Corners.all(height / 2.0));
+		return isHeld ? look.grown(part.width * (wider - 1.0), part.height * (higher - 1.0)) : look;
+	}
+
+	public override Look sliderTrack(Part part) {
+		return Look.on(self.ink(part, FIRST_FILL), self.letters(part, LABEL), part.height / 2.0);
+	}
+
+	/// A disabled slider keeps its track and has no filled part.
+	public override Look sliderFill(Part part) {
+		return part.isEnabled ? Look.on(self.ink(part, part.isPressed ? BLUE_HELD : BLUE), self.letters(part, LABEL), part.height / 2.0) : Look.bare(self.letters(part, LABEL));
+	}
+
+	public override Look progressTrack(Part part) {
+		if (part.isBusy) {
+			return Look.bare(self.letters(part, LABEL));
+		}
+		return Look.on(self.ink(part, PROGRESS_FILL), self.letters(part, LABEL), part.height / 2.0).bordered(Edge(self.ink(part, PROGRESS_LINE), 0.5));
+	}
+
+	public override Look progressFill(Part part) {
+		return Look.on(self.ink(part, BLUE_BAR), self.letters(part, LABEL), part.height / 2.0);
+	}
+
+	/// Work without a known end isn't a bar here. With each beat the strongest spoke is the next one.
+	public override Look busyProgress(Part part) {
+		Look look = Look.bare(self.letters(part, LABEL)).bordered(Edge.spokes(Paint(part.color(FIRST_SPOKE), part.color(LAST_SPOKE)), part.height * 5.0 / 16.0, SPOKES));
+		look.turn = f64(part.beat) * 360.0 / f64(SPOKES);
+		return look;
+	}
+
+	public override Look segmentTrack(Part part) {
+		if (self.isOnGlass(part)) {
+			return Look.on(self.glass(part, GlassKind.Clear, CLEAR_SOLID), self.letters(part, LABEL), 0.0).round(self.controlCorner(part)).bordered(self.glassLine(part)).shadowed(self.glassDepth);
+		}
+		return Look.on(self.ink(part, SECOND_FILL), self.letters(part, LABEL), 0.0).round(self.controlCorner(part));
+	}
+
+	/// The selected one is blue. Between two that aren't there's a short line.
+	public override Look segment(Part part) {
+		if (part.isOn) {
+			return self.ringed(self.filled(part, part.isPressed ? BLUE_HELD : BLUE, part.isEnabled ? 1.0 : 0.73).round(self.controlCorner(part)), part);
+		}
+		Look look = Look.bare(self.letters(part, LABEL)).round(self.controlCorner(part));
+		if (!part.isLast && !part.isOnAfter) {
+			look = look.lined(Edge(self.ink(part, SEGMENT_LINE), 1.0, span = EdgeSpan.End, inset = part.height * 5.0 / 24.0));
+		}
+		return self.ringed(part.isPressed ? look.light(self.ink(part, SECOND_FILL)) : look, part);
+	}
+
+	public override Look scrollThumb(Part part) {
+		return Look.on(self.ink(part, SCROLLER), self.letters(part, LABEL), part.width / 2.0);
+	}
+
+	public override Look menu(Part part) {
+		Look look = Look.on(self.glass(part, GlassKind.Menu, MENU_SOLID), self.letters(part, LABEL), 0.0).round(Corners.all(part.isTouched ? 34.0 : 12.0, 1.0));
+		return look.bordered(self.glassLine(part)).shadowed(part.isDark ? self.menuDarkDepth : self.menuDepth);
+	}
+
+	/// A row of a menu turns blue at once. Not even one that deletes something has a color of its own, except under a finger.
+	public override Look menuItem(Part part) {
+		bool isActive = part.isEnabled && (part.isHovered || part.isPressed || part.isFocused || part.isOpen);
+		// Under a finger the menu's own corner less the room around the row would be more than half of the row.
+		Corners corner = Corners.all(part.isTouched ? part.height / 2.0 : 7.0, 1.0);
+		if (part.isTouched) {
+			Look touched = Look.bare(self.letters(part, part.role == Role.Danger ? RED : LABEL)).round(corner).withQuiet(self.letters(part, SECOND_LABEL));
+			return isActive ? touched.light(self.ink(part, FIRST_FILL)) : touched;
+		}
+		return isActive ? self.filled(part, BLUE, 1.0).round(corner) : Look.bare(self.letters(part, LABEL)).round(corner).withQuiet(self.letters(part, SECOND_LABEL));
+	}
+
+	/// In a sidebar the selected row is gray and its symbol stays blue. In a list it's blue, and gray while the keys are elsewhere.
+	public override Look row(Part part) {
+		Look look = Look.bare(self.letters(part, LABEL)).withQuiet(self.letters(part, SECOND_LABEL));
+		if (part.place == Place.Sidebar) {
+			look.icon = self.letters(part, SYMBOL);
+			if (part.isOn || part.isPressed) {
+				look = look.light(self.ink(part, CHOSEN_FILL));
+			}
+		} else if (part.isOn && part.isEnabled && part.hasKeys && part.isActive) {
+			look = Look.on(self.ink(part, BLUE_ROW), Paint.flat(Color.white), 0.0).withQuiet(Paint.flat(faded(Color.white, 0.75)));
+		} else if (part.isOn) {
+			look.ground = self.ink(part, AWAY);
+		} else {
+			if (part.isPressed && part.isTouched) {
+				look = look.light(self.ink(part, FIRST_FILL));
+			}
+			if (!part.isLast) {
+				look = look.lined(Edge(self.ink(part, SEPARATOR), 1.0, span = EdgeSpan.Bottom, inset = part.isTouched ? 16.0 : 10.0));
+			}
+		}
+		look = look.round(Corners.all(8.0, 1.0));
+		return part.isTarget ? look.focused(Edge(self.ink(part, BLUE), 2.0)) : look;
+	}
+
+	public override Look header(Part part) {
+		return Look.bare(self.letters(part, SECOND_LABEL));
+	}
+
+	public override Look divider(Part part) {
+		return Look.on(self.ink(part, part.place == Place.Card ? FORM_SEPARATOR : SEPARATOR), self.letters(part, LABEL), 0.0);
+	}
+
+	/// The page scrolls under a bar, blurred and nearly covered.
+	public override Look bar(Part part) {
+		Look look = Look.on(Paint.through(Material(16.0, part.color(BAR_TINT), part.color(BAR_SOLID))), self.letters(part, LABEL), 0.0);
+		return look.lined(Edge(self.ink(part, SEPARATOR), 0.5, span = EdgeSpan.Bottom));
+	}
+
+	/// A panel from the upper to the lower side of the window, which takes a wide and weak light from what's behind it.
+	public override Look sidebar(Part part) {
+		Look look = Look.on(self.glass(part, GlassKind.Panel, PANEL_SOLID), self.letters(part, LABEL), 0.0);
+		return look.lined(Edge(self.ink(part, SEPARATOR), 0.5, span = EdgeSpan.End));
+	}
+
+	public override Look card(Part part) {
+		return Look.on(self.ink(part, CARD_FILL), self.letters(part, LABEL), 0.0).round(Corners.all(12.0, 1.0)).withQuiet(self.letters(part, SECOND_LABEL));
+	}
+
+	public override Look popover(Part part) {
+		return self.menu(part);
+	}
+
+	public override Look dialog(Part part) {
+		Look look = Look.on(self.glass(part, GlassKind.Dialog, MENU_SOLID), self.letters(part, LABEL), 0.0).round(Corners.all(26.0, 1.0));
+		return look.bordered(self.glassLine(part)).shadowed(part.isDark ? self.dialogDarkDepth : self.dialogDepth);
+	}
+
+	public override Look shade(Part part) {
+		return Look.on(self.ink(part, BEHIND_DIALOG), self.letters(part, LABEL), 0.0);
+	}
+
+	public override Look tooltip(Part part) {
+		return self.menu(part).round(Corners.all(5.0, 1.0));
+	}
+
+	/// This maker has no such part. Here it's a capsule of glass, which melts with other glass that is near.
+	public override Look message(Part part) {
+		Look look = Look.on(self.glass(part, GlassKind.Clear, CLEAR_SOLID), self.letters(part, LABEL), 0.0).round(Corners.all(part.height / 2.0, 1.0));
+		look.icon = self.meaning(part);
+		return look.bordered(self.glassLine(part)).shadowed(self.glassDepth).melting(20.0);
+	}
+
+	/// A number has no ground, unless it's about something that needs attention.
+	public override Look badge(Part part) {
+		if (part.meaning == Meaning.None) {
+			return part.place == Place.Picture ? Look.on(self.ink(part, PICTURE_FILL), Paint.flat(Color.white), part.height / 2.0) : Look.bare(self.letters(part, SECOND_LABEL));
+		}
+		Part light = part;
+		light.mode = part.isHighContrast ? part.mode : ThemeMode.Light;
+		return Look.on(self.meaning(light), Paint.flat(Color.white), part.height / 2.0);
+	}
+
+	private Paint meaning(Part part) {
+		switch (part.meaning) {
+			case Meaning.None:
+				return self.letters(part, LABEL);
+			case Meaning.Info:
+				return self.ink(part, CLEAR_BLUE);
+			case Meaning.Done:
+				return self.ink(part, CLEAR_GREEN);
+			case Meaning.Warning:
+				return self.ink(part, CLEAR_ORANGE);
+			case Meaning.Failed:
+				return self.ink(part, CLEAR_RED);
+		}
+	}
+
+	/// With a mouse a menu is there at once. Under a finger it grows out of its button, as a message does.
+	public override Look arriving(Piece piece, Part part) {
+		switch (piece) {
+			case Piece.Menu, Piece.Popover:
+				return part.isTouched ? self.comingIntoFocus(piece, part, 0.3) : self.look(piece, part);
+			case Piece.Dialog:
+				return self.look(piece, part).faded(0.0, COMING);
+			case Piece.Message:
+				return self.comingIntoFocus(piece, part, 0.5);
+			default:
+				return super.arriving(piece, part);
+		}
+	}
+
+	private Look comingIntoFocus(Piece piece, Part part, f64 size) {
+		Look look = self.look(piece, part).faded(0.0, size);
+		look.blur = 5.0;
+		return look;
+	}
+
+	public override Look leaving(Piece piece, Part part) {
+		return piece == Piece.Message || part.isTouched && (piece == Piece.Menu || piece == Piece.Popover) ? self.arriving(piece, part) : self.look(piece, part).faded(0.0);
+	}
+
+	public override Move move(Change change, Piece piece, Part part, f64 distance) {
+		switch (change) {
+			case Change.Arrive, Change.FadeIn:
+				return self.arrival(change, piece);
+			case Change.Leave, Change.FadeOut:
+				if (piece == Piece.Dialog || piece == Piece.Shade) {
+					return self.dialogOut;
+				}
+				return part.isTouched || piece == Piece.Message ? self.closing : self.menuOut;
+			case Change.Form, Change.Depth:
+				if (piece == Piece.SwitchThumb) {
+					return self.switchLift;
+				}
+				if (piece == Piece.SliderThumb) {
+					return self.sliderLift;
+				}
+				return part.isPressed ? self.press : self.release;
+			case Change.Place:
+				// What a finger or the pointer holds stays under it, and what is selected changes at once.
+				return piece == Piece.SwitchThumb ? self.travel : piece == Piece.SliderThumb && part.isPressed ? Move.none() : self.smooth;
+			case Change.Room:
+				return self.smooth;
+			case Change.Color, Change.Text:
+				if (piece == Piece.SwitchThumb || piece == Piece.SwitchTrack) {
+					return self.switchLift;
+				}
+				if (piece == Piece.SliderThumb || piece == Piece.SliderFill) {
+					return self.sliderLift;
+				}
+				return piece == Piece.Button && self.isOnGlass(part) ? self.flash : Move.none();
+			case Change.Focus:
+				return self.focus;
+		}
+	}
+
+	private Move arrival(Change change, Piece piece) {
+		switch (piece) {
+			case Piece.Menu, Piece.Popover:
+				return self.opening;
+			case Piece.Dialog:
+				return change == Change.Arrive ? self.dialogIn : self.dialogFade;
+			case Piece.Shade:
+				return self.shadeIn;
+			case Piece.Message:
+				return self.melting;
+			default:
+				return self.flash;
+		}
+	}
+
+	/// The sizes are those of a desktop, and under a finger those of a phone.
+	public override TextStyle text(Piece piece, Font role, TextUse use, Part part) {
+		if (use == TextUse.Code) {
+			return part.isTouched ? TextStyle(self.code, 16.0, 21.0) : TextStyle(self.code, 12.0, 15.0, isWider = true);
+		}
+		if (piece == Piece.Tooltip || piece == Piece.Badge) {
+			return self.set(part, 11.0, 14.0, 13.0, 18.0, 400.0, true);
+		}
+		if (piece == Piece.MenuItem && role == Font.Body) {
+			return self.set(part, 13.0, 16.0, 15.0, 20.0, 400.0);
+		}
+		if (piece == Piece.Header && part.place == Place.Window) {
+			// Above a section of a form.
+			return self.set(part, 13.0, 16.0, 15.0, 20.0, part.isTouched ? 600.0 : 700.0);
+		}
+		if (piece == Piece.Header) {
+			return self.set(part, 11.0, 14.0, 15.0, 20.0, 600.0);
+		}
+		if (piece == Piece.Row && part.place == Place.Sidebar && part.isOn && role == Font.Body) {
+			return self.set(part, 13.0, 16.0, 17.0, 22.0, 600.0);
+		}
+		switch (role) {
+			case Font.Caption:
+				return self.set(part, 10.0, 13.0, 12.0, 16.0, 400.0);
+			case Font.Subheadline:
+				return self.set(part, 11.0, 14.0, 15.0, 20.0, 400.0);
+			case Font.Body:
+				if (part.scale == Scale.Small && !part.isTouched) {
+					return self.set(part, 11.0, 14.0, 13.0, 18.0, 400.0);
+				}
+				return self.set(part, 13.0, 16.0, 17.0, 22.0, piece == Piece.Message ? 500.0 : 400.0);
+			case Font.Headline:
+				return self.set(part, 13.0, 16.0, 17.0, 22.0, part.isTouched ? 600.0 : 700.0);
+			case Font.Title:
+				// In a panel or on a card a title is no larger than the text needs.
+				return part.place == Place.Window || part.place == Place.Picture ? self.set(part, 22.0, 26.0, 28.0, 34.0, 400.0) : self.set(part, 15.0, 20.0, 20.0, 25.0, 600.0);
+			case Font.LargeTitle:
+				return self.set(part, 26.0, 32.0, 34.0, 41.0, 700.0);
+		}
+	}
+
+	/// A text for the desktop, and as large as a phone has it when it's touched. The desktop draws its letters a little wider, and the phone doesn't.
+	private TextStyle set(Part part, f64 size, f64 line, f64 touchedSize, f64 touchedLine, f64 weight, bool hasEqualDigits = false) {
+		return TextStyle(self.sans, part.isTouched ? touchedSize : size, part.isTouched ? touchedLine : line, weight, hasEqualDigits = hasEqualDigits, isWider = !part.isTouched);
+	}
+
+	/// Symbols are as large and as strong as the text beside them.
+	public override Glyph glyph(Piece piece, IconKind icon, Part part) {
+		if (piece == Piece.Picker) {
+			return Glyph(IconKind.ChevronUpDown, part.isTouched ? 16.0 : part.scale == Scale.Small ? 10.5 : 12.6, GlyphForm.Outline, part.isTouched ? 1.8 : 1.5);
+		}
+		GlyphForm form = icon == IconKind.Play || icon == IconKind.Pause || icon == IconKind.Stop || icon == IconKind.Record ? GlyphForm.Filled : GlyphForm.Outline;
+		f64 size = part.isTouched ? 20.0 : part.scale == Scale.Huge ? 24.0 : part.scale == Scale.Small ? 13.0 : 16.0;
+		return Glyph(icon, size, form, part.isTouched ? 1.8 : 1.4);
+	}
+
+	/// Small, regular, large and extra large on a desktop, and a finger's 44 points on a phone.
+	private f64 controlHeight(Part part) {
+		if (part.isTouched) {
+			return part.scale == Scale.Small ? 34.0 : part.scale == Scale.Large || part.scale == Scale.Huge ? 50.0 : 44.0;
+		}
+		if (part.place == Place.Bar) {
+			return 36.0;
+		}
+		switch (part.scale) {
+			case Scale.Small:
+				return 20.0;
+			case Scale.Regular:
+				return part.place == Place.Dialog || part.place == Place.Picture ? 28.0 : 24.0;
+			case Scale.Large:
+				return 28.0;
+			case Scale.Huge:
+				return 36.0;
+		}
+	}
+
+	private Corners controlCorner(Part part) {
+		bool isCapsule = part.isTouched || part.height >= 28.0;
+		return Corners.all(isCapsule ? part.height / 2.0 : part.scale == Scale.Small ? 5.0 : 6.0, 1.0);
+	}
+
+	private bool isOnGlass(Part part) {
+		return part.place == Place.Bar || part.place == Place.Picture;
+	}
+
+	/// Whether a part is in the content of a window, a dialog or a menu, where nothing goes on behind a control.
+	private bool isInWindow(Part part) {
+		return !self.isOnGlass(part) && part.place != Place.Sidebar;
+	}
+
+	private Paint ink(Part part, Tone tone) {
+		return Paint.flat(part.color(tone));
+	}
+
+	/// The color of a text, which is weaker on a disabled control.
+	private Paint letters(Part part, Tone tone) {
+		return self.ink(part, part.isEnabled ? tone : OFF_LABEL);
+	}
+
+	/// White on a color. A disabled one has less of both.
+	private Look filled(Part part, Tone ground, f64 strength) {
+		f64 kept = part.isHighContrast ? 1.0 : strength;
+		return Look.on(self.ink(part, ground).faded(kept), Paint.flat(faded(Color.white, part.isEnabled ? 1.0 : 0.5)), 0.0);
+	}
+
+	/// Light at the pointer, half as strong away from it.
+	private Paint gathered(Color light) {
+		return Paint(light, faded(light, 0.5), spot = 40.0, blend = Blend.Add);
+	}
+
+	private Edge glassLine(Part part) {
+		return Edge(self.ink(part, GLASS_LINE), 0.5, EdgeSide.Outside);
+	}
+
+	private Look finished(Look look, Part part) {
+		return self.ringed(look, part);
+	}
+
+	/// The focus is a ring of 3 points right beside the edge.
+	private Look ringed(Look look, Part part) {
+		return part.isFocused ? look.focused(Edge(self.ink(part, FOCUS), 3.0, EdgeSide.Outside)) : look;
+	}
+
+	/// A ground of glass, and `solid` in its place when the person wants to see nothing through it.
+	private Paint glass(Part part, GlassKind kind, Tone solid) {
+		return Paint.through(Material.of(self.kindOf(part, kind), part.color(solid)));
+	}
+
+	/// The glass of a kind. It's made when it's asked for the first time.
+	private Glass kindOf(Part part, GlassKind kind) {
+		i64 step = i64(Math.round(Math.clamp(part.tinted, 0.0, 1.0) * f64(TINT_STEPS - 1)));
+		i64 place = (i64(kind) * 2 + (part.isDark ? 1 : 0)) * TINT_STEPS + step;
+		Glass? there = self.kinds[place];
+		if (there != null) {
+			return there;
+		}
+		Glass made = CupertinoGlass(part.isDark, f64(step) / f64(TINT_STEPS - 1)).of(kind);
+		self.kinds[place] = made;
+		return made;
+	}
+}
+
+/// The rows of a form have the small switch.
+bool isSmallSwitch(Part part) {
+	return part.scale == Scale.Small || part.place == Place.Card;
+}

@@ -19,7 +19,7 @@ import Library.UI.MaterialCatalog;
 import Library.UI.Gtk.RawGtk;
 import Library.UI.Question;
 import Library.UI.Services.{GtkServices, Menu};
-import Library.UI.{Theme, ThemeCatalog};
+import Library.UI.{Person, Theme, ThemeCatalog};
 import Library.UI.Tree.{ControlHost, Session, ViewTree};
 import Library.UI.View.View;
 
@@ -95,11 +95,10 @@ public class GtkBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		return self.looks.colorOf(ink);
 	}
 
-	public bool hasHighContrast { get => GtkLooks.systemTheme() == ThemeMode.HighContrast; }
 	public ViewLook viewLook { get => roomLook(self.labelTexts.lineHeight, self.labelTexts.textScale, self.looks.dimming, GtkLooks.barRoom()); }
 	public FormLook formLook { get => pageLook(); }
 
-	public bool reducesMotion { get => GtkLooks.reducesMotion(); }
+	public Person person { get => Person(moreContrast = GtkLooks.systemTheme() == ThemeMode.HighContrast, lessMotion = GtkLooks.reducesMotion(), textSize = self.labelTexts.textScale); }
 
 	/// Reads and uses the widgets, for a test.
 	public GtkReader shown { get => GtkReader(self); }

@@ -16,8 +16,7 @@ import Library.UI.Input.Keymap;
 import Library.UI.Inspection;
 import Library.UI.Items.ShownItem;
 import Library.UI.Layout.{EdgeRoom, FormLook, TextMeasurer, ViewLook};
-import Library.UI.Question;
-import Library.UI.{Theme, ThemeCatalog};
+import Library.UI.{Person, Question, Theme, ThemeCatalog};
 import Library.UI.Tree.{ControlHost, Session, ViewTree};
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
@@ -33,8 +32,6 @@ public class AndroidBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 	private const AndroidFades fades = AndroidFades();
 	private const AndroidSheets sheets;
 	private const AndroidPlaces places;
-	/// Whether the person wanted less motion when the session heard of it last.
-	private bool isCalm = false;
 	/// The look of the app's own, if it has one.
 	private Theme? own = null;
 	private AndroidWindow window;
@@ -114,8 +111,7 @@ public class AndroidBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 
 	public FormLook formLook { get => self.look.form; }
 	public ViewLook viewLook { get => self.look.view; }
-	public bool reducesMotion { get => !ValueAnimator_areAnimatorsEnabled(); }
-	public bool hasHighContrast { get => self.window.hasHighContrast; }
+	public Person person { get => Person(moreContrast = self.window.hasHighContrast, lessMotion = !ValueAnimator_areAnimatorsEnabled(), direction = self.look.isMirrored ? Direction.RightToLeft : Direction.LeftToRight, textSize = self.look.textScale); }
 
 	/// The size of the content, in points.
 	Size size {
@@ -148,7 +144,6 @@ public class AndroidBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		self.ensureOpen();
 		self.session = session;
 		self.asked.session = session;
-		self.isCalm = self.reducesMotion;
 		self.followWindow();
 	}
 
@@ -174,9 +169,8 @@ public class AndroidBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		}
 		session.setActive(isActive);
 		session.windowsMayHaveChanged();
-		if (isActive && self.reducesMotion != self.isCalm) {
-			self.isCalm = self.reducesMotion;
-			session.readColorsAgain();
+		if (isActive) {
+			session.followPerson();
 		}
 	}
 

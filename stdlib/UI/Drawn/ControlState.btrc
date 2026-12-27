@@ -1,0 +1,274 @@
+//! ControlState: what a theme may know about a control now, read from the tree and from what a person does.
+
+import Library.Core.Collections.Handle;
+import Library.Image.Color;
+import Library.UI.{ControlCatalog, IconCatalog, MaterialCatalog, ThemeCatalog};
+import Library.UI.Drawn.{ButtonGroup, ControlPieces};
+import Library.UI.Items.ShownItem;
+import Library.UI.Person;
+import Library.UI.Themes.{Appearance, DrawnTheme, Look, Paint, Part};
+import Library.UI.Tree.{ControlHost, Siblings, TextParts, ValueText, ViewTree};
+import Library.UI.View.View;
+
+/// What an app has asked for by itself for one view, which goes before the theme.
+struct OwnLook {
+	const Color? ground = null;
+	const Color? text = null;
+	const Color? border = null;
+	const f64 borderWidth = 0.0;
+	/// Only for a plain box, since every part of the theme has the theme's corners.
+	const f64? corner = null;
+	/// Whether the view is no part of the theme, only a box that the app has colored.
+	const bool isPlain = false;
+	/// Whether nothing of its surface is drawn, as of a menu whose sections are surfaces.
+	const bool isUnpainted = false;
+
+	/// `look` with it.
+	Look over(Look look) {
+		Look next = self.isPlain ? Look.bare(look.text) : self.isUnpainted ? look.unpainted() : look;
+		Color? ground = self.ground;
+		if (ground != null) {
+			next.ground = Paint.flat(ground);
+		}
+		Color? text = self.text;
+		if (text != null) {
+			next.text = Paint.flat(text);
+		}
+		Color? border = self.border;
+		if (border != null && self.borderWidth > 0.0) {
+			next.edge = Edge(Paint.flat(border), self.borderWidth);
+		}
+		f64? corner = self.corner;
+		if (corner != null) {
+			next.corner = Corners.all(corner);
+		}
+		return next;
+	}
+}
+
+/// What the pointer and the keys do in a window.
+struct Touch {
+	/// The node that a press at the pointer would be for, and the one that is pressed.
+	const Handle<View> hovered = Handle();
+	const Handle<View> pressed = Handle();
+	/// The control whose menu is open.
+	const Handle<View> opened = Handle();
+	/// In a segmented control, the choice that the pointer is on and the one that is pressed, or -1.
+	const i64 hoveredChoice = -1;
+	const i64 pressedChoice = -1;
+	/// The view whose thumb the pointer is on, and whether the person holds it.
+	const Handle<View> thumb = Handle();
+	const bool isThumbPressed = false;
+	const bool isFinger = false;
+	const bool isActive = true;
+}
+
+/// What a theme is told about `node`, apart from the size of its part.
+Part stateOf(ControlHost host, Handle<View> node, DrawnTheme theme, Person person, Touch touch) {
+	ViewTree tree = host.tree;
+	Part part = Part();
+	part.theme = theme;
+	part.mode = host.themeMode;
+	part.pixelsPerPoint = host.backingScale;
+	part.windowWidth = host.viewportWidth;
+	part.windowHeight = host.viewportHeight;
+	part.isRightToLeft = person.direction == Direction.RightToLeft;
+	part.isTouched = touch.isFinger;
+	part.isActive = touch.isActive;
+	part.place = placeOf(tree, node);
+	part.role = roleOf(tree, node, part.place);
+	part.isEnabled = tree.isEnabled(node);
+	part.isHovered = touch.hovered == node && part.isEnabled;
+	part.isPressed = touch.pressed == node && part.isEnabled;
+	part.isOpen = touch.opened == node && !node.isNone;
+	part.isFocused = tree.showsFocus(node) || tree.isFocused(node) && controlIsTyped(tree.kindOf(node));
+	part.isFocusFromKeys = tree.showsFocus(node);
+	part.isOn = tree.isChecked(node);
+	part.value = shareOf(tree, node);
+	part.isScrolled = tree.kindOf(node) == ControlKind.Toolbar && isContentScrolled(tree, node);
+	part.isBusy = showsWork(tree, node);
+	part.isProgress = tree.kindOf(node) == ControlKind.ProgressIndicator;
+	part.isMeter = tree.kindOf(node) == ControlKind.LevelIndicator;
+	part.hasOnlyIcon = tree.kindOf(node) == ControlKind.Button && tree.iconOf(node) != IconKind.None && tree.titleOf(node).isEmpty && tree.textOf(node).isEmpty;
+	ShownItem? item = shownItemOf(host, node);
+	if (item != null) {
+		part.place = part.place == Place.Window ? Place.List : part.place;
+		part.isOn = item.isSelected == true;
+		part.index = item.index;
+		part.count = item.count;
+	}
+	if (tree.kindOf(node) == ControlKind.Button) {
+		ButtonGroup group = ButtonGroup.of(host, node);
+		part.index = group.index;
+		part.count = group.count;
+		part.isPressedBefore = !group.before.isNone && touch.pressed == group.before;
+		part.isPressedAfter = !group.after.isNone && touch.pressed == group.after;
+	} else if (tree.kindOf(node) == ControlKind.Row) {
+		part.index = countBeside(tree, node, false);
+		part.count = part.index + 1 + countBeside(tree, node, true);
+	}
+	return part;
+}
+
+/// Whether something of what comes after `bar` beside it has scrolled away from its top.
+bool isContentScrolled(ViewTree tree, Handle<View> bar) {
+	Handle<View> beside = tree.nextSiblingOf(bar);
+	while (!beside.isNone) {
+		if (hasScrolled(tree, beside)) {
+			return true;
+		}
+		beside = tree.nextSiblingOf(beside);
+	}
+	return false;
+}
+
+/// Whether `node`, or a view in it that no other one scrolls, has scrolled away from its top.
+bool hasScrolled(ViewTree tree, Handle<View> node) {
+	if (tree.kindOf(node) == ControlKind.Viewport) {
+		return tree.viewportScrollYOf(node) > 0.0;
+	}
+	Handle<View> inside = tree.firstChildOf(node);
+	while (!inside.isNone) {
+		if (hasScrolled(tree, inside)) {
+			return true;
+		}
+		inside = tree.nextSiblingOf(inside);
+	}
+	return false;
+}
+
+/// Whether `node` is in a cell of a list, which shows other items when a person scrolls.
+bool isInItem(ControlHost host, Handle<View> node) {
+	Handle<View> around = node;
+	while (!around.isNone) {
+		if (shownItemOf(host, around) != null) {
+			return true;
+		}
+		around = host.tree.parentOf(around);
+	}
+	return false;
+}
+
+/// How many siblings of `node` a person can see after it, or before it.
+i64 countBeside(ViewTree tree, Handle<View> node, bool isAfter) {
+	i64 count = 0;
+	Handle<View> at = siblingOf(tree, node, isAfter);
+	while (!at.isNone) {
+		count += 1;
+		at = siblingOf(tree, at, isAfter);
+	}
+	return count;
+}
+
+/// Whether `node` is a section of a form whose rows are tiles, or one of these rows. Its theme says so with a gap between them.
+bool isTiled(ControlHost host, Handle<View> node, Appearance appearance, Touch touch) {
+	ControlKind kind = host.tree.kindOf(node);
+	if (kind != ControlKind.Section && kind != ControlKind.Row) {
+		return false;
+	}
+	Part row = stateOf(host, node, appearance.theme, appearance.person, touch);
+	row.place = Place.Card;
+	return appearance.room(Piece.Row, row).between > 0.0;
+}
+
+/// The same for the choice `at` of a segmented control.
+Part choiceOf(Part control, ViewTree tree, Handle<View> node, i64 at, Touch touch) {
+	Part part = control;
+	i64 chosen = tree.selectedIndexOf(node);
+	part.isOn = at == chosen;
+	part.index = at;
+	part.count = tree.optionsOf(node).length;
+	part.isOnBefore = at - 1 == chosen;
+	part.isOnAfter = at + 1 == chosen;
+	part.isFocused = control.isFocused && part.isOn;
+	part.isHovered = control.isHovered && touch.hoveredChoice == at;
+	part.isPressed = control.isPressed && touch.pressedChoice == at;
+	part.isPressedBefore = control.isPressed && at > 0 && touch.pressedChoice == at - 1;
+	part.isPressedAfter = control.isPressed && touch.pressedChoice == at + 1;
+	return part;
+}
+
+/// What an app has asked for by itself for `node`. The colors that it takes from the theme by their use aren't its own: the theme says how a
+/// control looks that has them.
+OwnLook ownLookOf(ViewTree tree, Handle<View> node, bool isItem) {
+	bool isControl = controlIsInteractive(tree.kindOf(node)) || isItem;
+	bool isLayer = tree.coversWindow(node);
+	Color? ground = isLayer || isControl && tree.backgroundInkOf(node) != null ? null : tree.backgroundOf(node);
+	Color? text = tree.foregroundInkOf(node) != null && isControl ? null : tree.foregroundOf(node);
+	ControlKind kind = tree.kindOf(node);
+	bool isPlain = !isControl && !isLayer && tree.materialOf(node) == MaterialKind.None && isPlainBox(tree, node) && kind != ControlKind.Window && kind != ControlKind.Section;
+	return OwnLook(ground, text, tree.borderColorOf(node), tree.borderWidthOf(node), isPlain ? tree.cornerRadiusOf(node) : null, isPlain);
+}
+
+/// Where `node` stands: in the nearest view around it that a theme has another look for.
+Place placeOf(ViewTree tree, Handle<View> node) {
+	Handle<View> around = tree.parentOf(node);
+	while (tree.isValid(around)) {
+		switch (tree.kindOf(around)) {
+			case ControlKind.Toolbar:
+				return Place.Bar;
+			case ControlKind.Popover:
+				return Place.Popover;
+			case ControlKind.Dialog:
+				return Place.Dialog;
+			case ControlKind.Section:
+				return Place.Card;
+			case ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField, ControlKind.TextArea:
+				return Place.Field;
+			default:
+				switch (tree.materialOf(around)) {
+					case MaterialKind.Sidebar:
+						return Place.Sidebar;
+					case MaterialKind.Toolbar:
+						return Place.Bar;
+					case MaterialKind.Sheet:
+						return Place.Dialog;
+					case MaterialKind.HUD, MaterialKind.Popover:
+						return Place.Popover;
+					case MaterialKind.Overlay:
+						return Place.Card;
+					case MaterialKind.None:
+						around = tree.parentOf(around);
+				}
+		}
+	}
+	return Place.Window;
+}
+
+/// What a button is for. One with the accent behind it is the main one, one with the color of danger takes something away, and the tools of a bar
+/// are quiet.
+Role roleOf(ViewTree tree, Handle<View> node, Place place) {
+	if (tree.isDestructive(node) || controlIsInteractive(tree.kindOf(node)) && tree.backgroundInkOf(node) == Ink.Danger) {
+		return Role.Danger;
+	}
+	if (tree.backgroundInkOf(node) == Ink.Accent) {
+		return Role.Main;
+	}
+	return place == Place.Bar || place == Place.Sidebar || tree.kindOf(node) == ControlKind.Disclosure ? Role.Quiet : Role.Plain;
+}
+
+/// Whether `node` shows work that is going on: a progress bar while nobody knows how long it takes, and the words of a label.
+bool showsWork(ViewTree tree, Handle<View> node) {
+	return tree.kindOf(node) == ControlKind.ProgressIndicator ? isEndless(tree, node) : tree.kindOf(node) == ControlKind.Label && isBusy(tree, node);
+}
+
+/// Whether `piece` moves to its new place, now that `part` is what `before` was.
+bool isGliding(Piece piece, Part before, Part part) {
+	switch (piece) {
+		case Piece.SwitchThumb, Piece.SliderThumb, Piece.SliderFill, Piece.ProgressFill:
+			if (before.isBusy || part.isBusy) {
+				// A bar and what stands there while nobody knows the end are two things, and neither is on the way to the other.
+				return false;
+			}
+			return before.isOn != part.isOn || before.value != part.value;
+		case Piece.SegmentThumb, Piece.TabMark:
+			// Only another choice moves it. When the control gets another size or other choices, or when nothing was chosen, it's there at once.
+			return before.index != part.index && before.count == part.count && before.width > 0.0 && part.width > 0.0;
+		case Piece.Button:
+			// One that the layout has made larger is that large at once.
+			bool isOther = before.isPressed != part.isPressed || before.isPressedBefore != part.isPressedBefore || before.isPressedAfter != part.isPressedAfter;
+			return isOther && before.width == part.width && before.height == part.height;
+		default:
+			return false;
+	}
+}

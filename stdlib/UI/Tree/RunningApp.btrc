@@ -5,7 +5,7 @@ import Library.Core.Concurrency.{MainQueue, MainReceivers, Task};
 import Library.Core.Memory.Runtime;
 import Library.Core.Text.ConsoleOutput;
 import Library.Core.Time.Clock;
-import Library.UI.Backends.UIBackend;
+import Library.UI.Backends.{DrawnWindow, UIBackend};
 import Library.UI.Input.Keymap;
 import Library.UI.Services.{Menu, UIServices};
 import Library.UI.Theme;
@@ -36,6 +36,8 @@ class RunningApp implements IKeptByProgram {
 	private const Function<void()>? atEnd;
 	private const Function<Window(Commands)>? newWindow;
 	private const @ui Function<Theme?()> theme;
+	/// What draws the windows of a theme that draws its controls. `startApp` has it.
+	@weak private UIDrawers? drawers;
 	private Vector<OpenSession> windows = [];
 	/// The window that a person used last.
 	@weak private UISession? used = null;
@@ -48,12 +50,13 @@ class RunningApp implements IKeptByProgram {
 	/// Hears of newer code of the app while live reload runs it.
 	private MainQueue<i64>? patches = null;
 
-	RunningApp(IUIApplication system, Function<Vector<Window>(Commands)> make, Function<void()>? atEnd, Function<Window(Commands)>? newWindow, @ui Function<Theme?()> theme) {
+	RunningApp(IUIApplication system, Function<Vector<Window>(Commands)> make, Function<void()>? atEnd, Function<Window(Commands)>? newWindow, @ui Function<Theme?()> theme, UIDrawers drawers) {
 		self.system = system;
 		self.make = make;
 		self.atEnd = atEnd;
 		self.newWindow = newWindow;
 		self.theme = theme;
+		self.drawers = drawers;
 	}
 
 	/// Opens all windows, each with its content in the first picture.
@@ -156,6 +159,9 @@ class RunningApp implements IKeptByProgram {
 	private void openWindow(Window window) {
 		OpenedWindow place = self.system.openWindow(window.title, window.width, window.height);
 		try {
+			Theme? theme = self.theme();
+			UIDrawers? drawers = self.drawers;
+			place = theme != null && drawers != null ? theme.windowFor(place, drawers) : place;
 			self.show(window, place);
 		} catch (IError error) {
 			for (i64 i = self.windows.length - 1; i >= 0; i -= 1) {
@@ -254,7 +260,9 @@ string freeShortcut(Commands commands, Vector<string> shortcuts) {
 /// Starts an app on `system`, as `UI.run` says.
 void startApp(IUIApplication system, Function<Vector<Window>(Commands)> make, Function<void()>? atEnd, Function<Window(Commands)>? newWindow = null, @ui Function<Theme?()> theme = () => null) {
 	useApplication(system);
-	RunningApp app = RunningApp(system, make, atEnd, newWindow, theme);
+	// They end here, where nothing has to hurry, and not where the last object that knows them does.
+	UIDrawers drawers = UIDrawers();
+	RunningApp app = RunningApp(system, make, atEnd, newWindow, theme, drawers);
 	MainThread.keep(app);
 	MainThread.startThreads();
 	ConsoleOutput.useThread();

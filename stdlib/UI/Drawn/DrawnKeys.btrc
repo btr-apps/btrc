@@ -1,0 +1,84 @@
+//! DrawnKeys: what the arrow keys do in a slider and in a control that shows all its choices, as in the controls of a system.
+
+import Library.Core.Collections.Handle;
+import Library.UI.ControlCatalog;
+import Library.UI.Input.{HeldKeys, Keymap};
+import Library.UI.Tree.{ControlHost, OptionParts, Session, ViewTree};
+import Library.UI.View.View;
+
+/// How far an arrow key and a page key move a slider, as parts of the way from its least to its greatest value.
+const f64 KEY_STEP = 0.01;
+const f64 KEY_PAGE = 0.1;
+
+/// Gives the key `pressed` to the slider or the choices with the focus, and returns whether it was for them. In an app that's read from right to left,
+/// left and right are the other way round, as the control is.
+bool pressInControl(UISession session, KeyChord pressed, bool isRightToLeft) {
+	ControlHost host = session.host;
+	Handle<View> node = host.focusedHandle;
+	if (node.isNone || !host.tree.isEnabled(node) || pressed.held(session.isAppleShortcuts) != HeldKeys()) {
+		return false;
+	}
+	switch (host.tree.kindOf(node)) {
+		case ControlKind.Slider:
+			return moveSlider(host, node, pressed.move, isRightToLeft);
+		case ControlKind.SegmentedControl:
+			return moveChoice(host, node, pressed.move, isRightToLeft);
+		default:
+			return false;
+	}
+}
+
+bool moveSlider(ControlHost host, Handle<View> slider, MoveKey key, bool isRightToLeft) {
+	f64 least = host.tree.minValueOf(slider);
+	f64 greatest = host.tree.maxValueOf(slider);
+	f64 by = 0.0;
+	switch (key) {
+		case MoveKey.Up:
+			by = KEY_STEP;
+		case MoveKey.Down:
+			by = -KEY_STEP;
+		case MoveKey.Right:
+			by = isRightToLeft ? -KEY_STEP : KEY_STEP;
+		case MoveKey.Left:
+			by = isRightToLeft ? KEY_STEP : -KEY_STEP;
+		case MoveKey.PageUp:
+			by = KEY_PAGE;
+		case MoveKey.PageDown:
+			by = -KEY_PAGE;
+		case MoveKey.Home:
+			by = -1.0;
+		case MoveKey.End:
+			by = 1.0;
+		case MoveKey.None:
+			return false;
+	}
+	host.dispatchSlider(slider, Math.clamp(host.tree.valueOf(slider) + by * (greatest - least), least, greatest), true);
+	return true;
+}
+
+bool moveChoice(ControlHost host, Handle<View> choices, MoveKey key, bool isRightToLeft) {
+	i64 count = host.tree.optionsOf(choices).length;
+	i64 chosen = host.tree.selectedIndexOf(choices);
+	i64 next = chosen;
+	switch (key) {
+		case MoveKey.Up:
+			next = chosen - 1;
+		case MoveKey.Down:
+			next = chosen + 1;
+		case MoveKey.Right:
+			next = isRightToLeft ? chosen - 1 : chosen + 1;
+		case MoveKey.Left:
+			next = isRightToLeft ? chosen + 1 : chosen - 1;
+		case MoveKey.Home:
+			next = 0;
+		case MoveKey.End:
+			next = count - 1;
+		default:
+			return false;
+	}
+	next = Math.clamp(next, 0, Math.max(0, count - 1));
+	if (next != chosen && count > 0) {
+		host.dispatchSelect(choices, next);
+	}
+	return true;
+}

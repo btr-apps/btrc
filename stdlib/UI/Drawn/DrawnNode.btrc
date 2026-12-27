@@ -1,0 +1,95 @@
+//! DrawnNode: what a window that we draw keeps of each of its nodes.
+
+import Library.Geometry.{Point, Rect};
+import Library.UI.Drawn.ControlState;
+import Library.UI.Themes.{Look, Paint, Part};
+
+/// What the theme was asked for one part. The same question again needs no answer.
+struct Asked {
+	const Piece piece;
+	const Part part;
+	const OwnLook own;
+	/// Whether it's for a text on that part that is less important, or for one that isn't, and not for the part itself.
+	const bool? isQuiet = null;
+
+	/// Whether nothing is another one than in `before`, except for the size of the part or of the window.
+	bool differsInSizeFrom(Asked before) {
+		Part part = self.part;
+		part.width = before.part.width;
+		part.height = before.part.height;
+		part.windowWidth = before.part.windowWidth;
+		part.windowHeight = before.part.windowHeight;
+		return Asked(self.piece, part, self.own, self.isQuiet) == before;
+	}
+}
+
+/// How many shadows `look` has inside the outline, or outside of it.
+i64 shadowCountOf(Look look, bool isInside) {
+	i64 count = 0;
+	Vector<Shadow>? depth = look.depth;
+	if (depth != null) {
+		for shadow in depth {
+			count += shadow.isInside == isInside ? 1 : 0;
+		}
+	}
+	return count;
+}
+
+/// What is drawn of one node: a run of parts, and a run of instances.
+struct DrawnNode {
+	public i64 firstPart = -1;
+	public i64 partRoom = 0;
+	public i64 partCount = 0;
+	/// How many of the parts have a box. One after those is only for a text.
+	public i64 pieceCount = 0;
+	public i64 firstInstance = -1;
+	public i64 instanceRoom = 0;
+	/// How many of the instances are drawn: first those of the boxes, and then the letters.
+	public i64 boxCount = 0;
+	public i64 letterCount = 0;
+	/// How many of the instances, the last ones, are drawn after all that is in the node: those of the thumb of a view that scrolls.
+	public i64 overCount = 0;
+	/// How far it had scrolled when its thumb was last placed, and how long its content was.
+	public f64 scrolled = 0.0;
+	public f64 content = 0.0;
+	/// Where the layout has put it in the window, and how far from there it's seen while it moves.
+	public Rect place = Rect(0.0, 0.0, 0.0, 0.0);
+	public Point shift = Point(0.0, 0.0);
+	/// The group of what is in it, which is another one than its own only for a view that scrolls. -1 for none.
+	public i64 group = -1;
+	/// The surface over the window that it was last seen on, or -1, and which of the nodes there it is.
+	public i64 surface = -1;
+	public i64 number = -1;
+	/// Whether it's among the nodes that have changed.
+	public bool isListed = false;
+
+	/// The same node without any rows.
+	DrawnNode emptied() {
+		DrawnNode empty = DrawnNode();
+		empty.place = self.place;
+		empty.shift = self.shift;
+		empty.surface = self.surface;
+		empty.number = self.number;
+		empty.isListed = self.isListed;
+		return empty;
+	}
+}
+
+/// Where a node is seen in this frame, together with all that it's in.
+struct Seen {
+	/// The upper left corner of the node in the window.
+	const Point corner = Point(0.0, 0.0);
+	/// How far from its place it's seen.
+	const Point shift = Point(0.0, 0.0);
+	const f64 opacity = 1.0;
+	/// The group that it's in, and the one that its children are in.
+	const i64 group = 0;
+	const i64 inside = 0;
+	/// The row of the look whose text a label in its place has that says no color, and that of one in it.
+	const i64 around = 0;
+	const i64 look = 0;
+	/// The surface over the window that it's on, or -1.
+	const i64 surface = -1;
+	/// The slot of the nearest view around its children that has a thumb, or -1.
+	const i64 view = -1;
+}

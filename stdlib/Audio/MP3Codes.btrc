@@ -1,0 +1,142 @@
+//! MP3Codes: finds the values that the code words of an MP3 file stand for.
+
+import Library.Audio.MP3Tables;
+import Library.Core.Bytes.Bytes;
+
+/// Bits of a word that the first look in a table takes. Longer words have a table of their own behind that.
+const i64 MP3_FIRST_BITS = 8;
+const u32 MP3_IS_LINK = 0x80000000;
+
+/// Reads bits, the highest first. After the last byte come zeros.
+class MP3Bits {
+	private const MemoryRange<u8> bytes;
+	/// The number of the next bit.
+	i64 at = 0;
+
+	/// The last 8 of `bytes` are never read as such, so that each look can take 8.
+	MP3Bits(const MemoryRange<u8> bytes) {
+		self.bytes = bytes;
+	}
+
+	/// The next 57 bits, from the highest bit on.
+	@inline u64 ahead() {
+		i64 from = self.at >> 3;
+		return from + 8 <= self.bytes.length ? Bytes.readU64BE(self.bytes, from) << u64(self.at & 7) : 0;
+	}
+
+	/// The next `count` bits, up to 32, as a number.
+	@inline i64 take(i64 count) {
+		u64 all = self.ahead();
+		self.at += count;
+		return count == 0 ? 0 : i64(all >> u64(64 - count));
+	}
+}
+
+/// The tables for all code words. An entry has the number of bits in its lowest 5, the first value in the next 4 and the second one in
+/// the 4 above. A link has the number of bits that the second look takes, and from bit 8 on where that table starts.
+class MP3Codes {
+	private MemoryRange<u32> entries = MemoryRange.allocate<u32>(8192);
+	private i64 used = 0;
+	/// Where the table of each number starts, and how many bits a value of 15 has after its word.
+	private i64[32] starts = [0; 32];
+	private i64[32] extras = [0; 32];
+	/// The table for the 4-value words, for 6 bits.
+	private i64 quads = 0;
+
+	MP3Codes() {
+		self.add(1, 2, MP3_PAIRS_1);
+		self.add(2, 3, MP3_PAIRS_2);
+		self.add(3, 3, MP3_PAIRS_3);
+		self.add(5, 4, MP3_PAIRS_5);
+		self.add(6, 4, MP3_PAIRS_6);
+		self.add(7, 6, MP3_PAIRS_7);
+		self.add(8, 6, MP3_PAIRS_8);
+		self.add(9, 6, MP3_PAIRS_9);
+		self.add(10, 8, MP3_PAIRS_10);
+		self.add(11, 8, MP3_PAIRS_11);
+		self.add(12, 8, MP3_PAIRS_12);
+		self.add(13, 16, MP3_PAIRS_13);
+		self.add(15, 16, MP3_PAIRS_15);
+		self.add(16, 16, MP3_PAIRS_16);
+		self.add(24, 16, MP3_PAIRS_24);
+		for (i64 i = 0; i < 8; i += 1) {
+			self.starts[16 + i] = self.starts[16];
+			self.starts[24 + i] = self.starts[24];
+			self.extras[16 + i] = MP3_LOW_EXTRAS[i];
+			self.extras[24 + i] = MP3_HIGH_EXTRAS[i];
+		}
+		self.quads = self.used;
+		for (i64 i = 0; i < 16; i += 1) {
+			i64 bits = i64(MP3_QUADS[i] & 0xFF);
+			i64 first = self.quads + i64(MP3_QUADS[i] >> 8 << u32(6 - bits));
+			self.entries.fillRange(u32(bits | i << 5), first, 1 << (6 - bits));
+		}
+	}
+
+	/// Adds a table for pairs of `size` values. `words` has a row for each first value.
+	private void add<N : Number>(i64 number, i64 size, u32[N] words) {
+		i64 start = self.used;
+		self.starts[number] = start;
+		self.used += 1 << MP3_FIRST_BITS;
+		for (i64 i = 0; i < size * size; i += 1) {
+			i64 bits = i64(words[i] & 0xFF);
+			i64 word = i64(words[i] >> 8);
+			u32 entry = u32(bits | (i / size) << 5 | (i % size) << 9);
+			if (bits <= MP3_FIRST_BITS) {
+				self.entries.fillRange(entry, start + (word << (MP3_FIRST_BITS - bits)), 1 << (MP3_FIRST_BITS - bits));
+				continue;
+			}
+			i64 link = start + (word >> (bits - MP3_FIRST_BITS));
+			if (self.entries[link] == 0) {
+				i64 longest = longestBehind(words, size * size, word >> (bits - MP3_FIRST_BITS));
+				self.entries[link] = MP3_IS_LINK | u32(longest | self.used << 8);
+				self.used += 1 << longest;
+			}
+			i64 more = i64(self.entries[link] & 0xFF);
+			i64 behind = i64((self.entries[link] & ~MP3_IS_LINK) >> 8);
+			i64 left = more - (bits - MP3_FIRST_BITS);
+			i64 rest = word & ((1 << (bits - MP3_FIRST_BITS)) - 1);
+			self.entries.fillRange(entry, behind + (rest << left), 1 << left);
+		}
+	}
+
+	/// Whether there is a table with this number. Two of the 32 have none.
+	bool has(i64 number) {
+		return number != 4 && number != 14;
+	}
+
+	@inline i64 startOf(i64 number) {
+		return self.starts[number];
+	}
+
+	@inline i64 extrasOf(i64 number) {
+		return self.extras[number];
+	}
+
+	/// The entry for the word at the start of `ahead`, in the table that starts at `start`.
+	@inline u32 pair(i64 start, u64 ahead) {
+		u32 entry = self.entries[start + i64(ahead >> u64(64 - MP3_FIRST_BITS))];
+		if ((entry & MP3_IS_LINK) == 0) {
+			return entry;
+		}
+		i64 behind = i64((entry & ~MP3_IS_LINK) >> 8);
+		return self.entries[behind + i64(ahead << u64(MP3_FIRST_BITS) >> u64(64 - i64(entry & 0xFF)))];
+	}
+
+	/// The entry for four values: which of them aren't 0 is in bits 5 to 8, the first one highest.
+	@inline u32 quad(u64 ahead) {
+		return self.entries[self.quads + i64(ahead >> 58)];
+	}
+}
+
+/// How many bits the longest word has after the first 8, among those that start with `first`.
+i64 longestBehind<N : Number>(u32[N] words, i64 count, i64 first) {
+	i64 longest = 0;
+	for (i64 i = 0; i < count; i += 1) {
+		i64 bits = i64(words[i] & 0xFF);
+		if (bits > MP3_FIRST_BITS && i64(words[i] >> 8) >> (bits - MP3_FIRST_BITS) == first) {
+			longest = Math.max(longest, bits - MP3_FIRST_BITS);
+		}
+	}
+	return longest;
+}

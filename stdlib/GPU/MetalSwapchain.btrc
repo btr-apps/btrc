@@ -30,6 +30,8 @@ class MetalSwapchainState {
 	bool adoptedExternalLayer;
 	SwapchainDesc desc;
 	FrameRing ring;
+	/// Whether a frame is shown together with what changes in the window.
+	bool isWithWindow = false;
 	// By frame: the drawable, until it's on its way to the display.
 	Vector<MTLObject?> drawables;
 
@@ -138,7 +140,7 @@ class MetalSwapchainState {
 		if (self.hasDrawable(frame)) {
 			PoolRef? pool = pushPool();
 			try {
-				self.queueTracker.commitAsync(self.queueTracker.newCommandBuffer(), 0, self.takeDrawable(frame));
+				self.queueTracker.commitAsync(self.queueTracker.newCommandBuffer(), 0, self.takeDrawable(frame), self.isWithWindow);
 			} catch (IError err) {
 				self.ring.refused(frame, submittedFence);
 				self.forget(frame);
@@ -184,6 +186,13 @@ class MetalSwapchainState {
 			drainPool(pool);
 		}
 		self.ring.resized(width, height);
+	}
+
+	void showWithWindow(bool isOn) {
+		if (isOn != self.isWithWindow) {
+			CAMetalLayer_setPresentsWithTransaction(self.requireLayer(), isOn);
+			self.isWithWindow = isOn;
+		}
 	}
 
 	/// Without the transaction, Core Animation would keep the layer until the thread's run loop turns, and a program
@@ -262,6 +271,10 @@ public class MetalSwapchain implements IGPUSwapchain {
 
 	public void resize(i32 width, i32 height) {
 		self.state.resize(width, height);
+	}
+
+	public void showWithWindow(bool isOn) {
+		self.state.showWithWindow(isOn);
 	}
 
 	@closes @noThrow public void close() {

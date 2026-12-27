@@ -1,0 +1,73 @@
+//! ControlLetters: the texts and the icons of all controls of a window.
+
+import Library.Core.Collections.Handle;
+import Library.Fonts.GlyphOutline;
+import Library.Geometry.Rect;
+import Library.UI.ControlCatalog;
+import Library.UI.Drawn.{ControlState, ControlTexts, DrawnChoices, NodeLetters, ObjectSigns};
+import Library.UI.Symbols.SymbolSet;
+import Library.UI.Themes.{Appearance, DrawnTheme, Glyph, Part, TextSetter};
+import Library.UI.Tree.{TextParts, ViewTree};
+import Library.UI.View.View;
+
+/// What each control has to read, by the slot of its node.
+class ControlLetters {
+	Appearance appearance;
+	/// The icons that are small lit things.
+	const ObjectSigns objects;
+	/// Those of the nodes that have had some.
+	const Vector<NodeLetters?> all = [];
+	private const TextSetter setter;
+
+	ControlLetters(Appearance appearance, TextSetter setter, ObjectSigns objects) {
+		self.appearance = appearance;
+		self.setter = setter;
+		self.objects = objects;
+	}
+
+	/// Has room for `length` slots.
+	void reach(i64 length) {
+		self.all.resize(length, null);
+	}
+
+	/// Puts the letters of `node` and its icon in their places, or those of its `choices`. `own` is the part that is only for its text, counted
+	/// from its first, or 0.
+	void set(ViewTree tree, Handle<View> node, Part state, Vector<ControlText> texts, ControlSign? sign, DrawnChoices? choices, i64 own, f64 ownX) {
+		NodeLetters? kept = self.all[node.slot];
+		if (texts.isEmpty && sign == null && choices == null) {
+			kept?.clear();
+			self.objects.end(node);
+			return;
+		}
+		NodeLetters letters = kept || NodeLetters();
+		self.all[node.slot] = letters;
+		letters.clear();
+		bool isLabel = tree.kindOf(node) == ControlKind.Label;
+		for text in texts {
+			i64 lines = 1;
+			if (isLabel) {
+				i64 most = tree.mostLinesOf(node);
+				i64 fitting = Math.max(1, i64(Math.floor(text.area.height / text.style.line + 0.01)));
+				lines = most > 0 ? Math.min(most, fitting) : fitting;
+			}
+			Rect on = choices != null ? choices.placeAt(text.at) : Rect(ownX, 0.0, 0.0, 0.0);
+			letters.add(self.setter, text, text.at > 0 ? text.at : isLabel || text.isQuiet || controlIsTyped(tree.kindOf(node)) ? own : 0, on.x, on.y, lines, state.isRightToLeft);
+		}
+		self.objects.begin(node);
+		bool isStill = self.appearance.person.lessMotion;
+		if (sign != null) {
+			letters.addSign(self.shapesOf(sign.glyph, state), sign, 0.0, 0.0, self.objects.spotOf(node, sign.at, sign.glyph, state, isStill));
+		}
+		if (choices != null) {
+			for each in choices.signs {
+				Rect on = choices.placeAt(each.at);
+				letters.addSign(self.shapesOf(each.glyph, state), each, on.x, on.y, self.objects.spotOf(node, each.at, each.glyph, choices.partAt(each.at), isStill));
+			}
+		}
+		self.objects.finish();
+	}
+
+	private IGlyphShapes shapesOf(Glyph glyph, Part state) {
+		return self.appearance.theme.symbols.shapesFor(SymbolForm(glyph.size, glyph.cut || glyph.size, glyph.stroke, glyph.form == GlyphForm.Filled, state.isRightToLeft));
+	}
+}

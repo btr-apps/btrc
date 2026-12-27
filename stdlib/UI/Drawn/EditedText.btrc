@@ -1,0 +1,526 @@
+//! EditedText: the text of a field while a person changes it, with the caret and what is selected. It draws nothing and measures nothing.
+
+import Library.Core.Text.{SecretText, Unicode, UTF8};
+import Library.UI.Drawn.TypedHistory;
+import Library.UI.Input.{HeldKeys, Keymap, TextSpan};
+import Library.UI.Layout.TextLines;
+import Library.UI.Tree.FieldParts;
+
+/// What a key has done in a text. After the last three, whoever has the clipboard goes on.
+public enum EditResult : u8 { None = 0, Moved = 1, Changed = 2, Copy = 3, Cut = 4, Paste = 5 }
+
+/// How far a step goes, or how much a press takes.
+enum EditStep : u8 { Letter = 0, Word = 1, All = 2 }
+
+/// What a letter is for whoever goes by words.
+enum LetterKind : u8 { Space = 0, Word = 1, Sign = 2 }
+
+/// What a person sees for each character of a password.
+const string SECRET_DOT = "\u{2022}";
+
+/// `secret` as a person sees it.
+string dotsFor(SecretText secret) {
+	return SECRET_DOT.repeat(charactersIn(secret.bytes));
+}
+
+/// Where the character with this `number` begins in `bytes`.
+i64 characterAt(const MemoryRange<u8> bytes, i64 number) {
+	i64 at = 0;
+	for (i64 left = number; left > 0 && at < bytes.length; left -= 1) {
+		at += 1;
+		while (at < bytes.length && (bytes[at] & 0xC0) == 0x80) {
+			at += 1;
+		}
+	}
+	return at;
+}
+
+/// `secret` with `letters` in the place of its characters from `from` up to `to`. No copy of it stays in memory.
+SecretText secretWith(SecretText secret, i64 from, i64 to, const MemoryRange<u8> letters) {
+	const MemoryRange<u8> old = secret.bytes;
+	i64 first = characterAt(old, from);
+	i64 last = characterAt(old, to);
+	MemoryRange<u8> made = MemoryRange.allocate<u8>(first + letters.length + old.length - last);
+	made.copyRange(0, old, 0, first);
+	made.copyRange(first, letters, 0, letters.length);
+	made.copyRange(first + letters.length, old, last, old.length - last);
+	SecretText changed = SecretText(made);
+	made.wipe();
+	return changed;
+}
+
+/// One line of text that a person changes, with the keys that their system has for that. All places are in bytes, before a letter with all that
+/// belongs to it, or at the end.
+///
+/// ```btrc ignore
+/// EditedText edit = EditedText("Late Night");
+/// edit.press(KeyChord(KeyName.of("home"), shift = true), isApple);
+/// edit.type("Early");
+/// ```
+public class EditedText {
+	private string written;
+	private i64 caretAt;
+	/// The other end of what is selected, or the same place as the caret.
+	private i64 anchorAt;
+	/// What the last press has taken, and where that begins and ends. A drag after a double click goes on by words.
+	private EditStep taken = EditStep.Letter;
+	private i64 takenFrom = 0;
+	private i64 takenTo = 0;
+	/// What the app had before an input method began to compose.
+	private string settled = "";
+	private const TypedHistory history = TypedHistory();
+
+	/// The password if it's one. The text has a dot for each of its characters then, so nothing here can show, copy or keep it.
+	public SecretText? secret { get; private set; }
+
+	/// The caret is at the end. For a password, `text` counts for nothing.
+	public EditedText(string text, SecretText? secret = null) {
+		string shown = secret != null ? dotsFor(secret) : text;
+		self.secret = secret;
+		self.written = shown;
+		self.caretAt = shown.length;
+		self.anchorAt = shown.length;
+	}
+
+	/// Whether it's a password. Nobody can copy one, and nothing shows where a word in it ends.
+	public bool isSecret { get => self.secret != null; }
+
+	public string text { get => self.written; }
+	/// Where the next letter goes.
+	public i64 caret { get => self.caretAt; }
+	/// Where the selection begins and ends.
+	public i64 start { get => Math.min(self.caretAt, self.anchorAt); }
+	public i64 end { get => Math.max(self.caretAt, self.anchorAt); }
+	public bool hasSelection { get => self.caretAt != self.anchorAt; }
+	public string selected { get => self.written.slice(self.start, self.end); }
+	/// The letters that an input method still composes, such as the sounds of a word before the person has chosen its characters.
+	public TextSpan marked { get; private set; } = TextSpan(0, 0);
+	public bool isComposing { get => !self.marked.isEmpty; }
+	/// The text that the app has. It doesn't hear of letters that are still composed.
+	public string known { get => self.isComposing ? self.settled : self.written; }
+
+	/// Takes `text`, which the app has set. The caret stays where it was, as far as there's a letter. What was composed is gone.
+	public void follow(string text) {
+		if (text == self.known) {
+			return;
+		}
+		self.written = text;
+		self.history.clear();
+		self.marked = TextSpan(0, 0);
+		self.caretAt = letterStartAt(text, self.caretAt);
+		self.anchorAt = self.caretAt;
+	}
+
+	/// The same for a password.
+	public void followSecret(SecretText secret) {
+		SecretText? last = self.secret;
+		if (last == null || last == secret) {
+			return;
+		}
+		self.secret = secret;
+		self.written = dotsFor(secret);
+		self.marked = TextSpan(0, 0);
+		self.caretAt = letterStartAt(self.written, self.caretAt);
+		self.anchorAt = self.caretAt;
+	}
+
+	/// Selects `span`, or puts the caret there.
+	public void select(TextSpan span) {
+		self.anchorAt = letterStartAt(self.written, span.start);
+		self.caretAt = letterStartAt(self.written, span.end);
+	}
+
+	public void selectAll() {
+		self.anchorAt = 0;
+		self.caretAt = self.written.length;
+	}
+
+	/// Puts `typed` in the place of `instead`, or else of what an input method has composed, or of what is selected. A field has one line, so a line's
+	/// end becomes a space.
+	public void type(string typed, TextSpan? instead = null) {
+		if (!self.isComposing) {
+			bool isLetter = !typed.isEmpty && letterAt(typed, 0).end == typed.length;
+			self.remember(instead != null ? TypedKind.Other : isLetter ? TypedKind.Letters : typed.isEmpty ? TypedKind.Removal : TypedKind.Other);
+		}
+		self.settle(self.put(typed, instead));
+	}
+
+	/// The same for `letters` of a password in UTF-8, which the caller wipes.
+	public void typeSecret(const MemoryRange<u8> letters, TextSpan? instead = null) {
+		self.settle(self.hide(letters, self.placeFor(instead)));
+	}
+
+	/// Puts the caret behind what has just been typed.
+	private void settle(TextSpan placed) {
+		self.caretAt = placed.end;
+		self.anchorAt = placed.end;
+		self.marked = TextSpan(0, 0);
+		self.history.leave(self.caretAt);
+	}
+
+	/// Shows `letters`, which an input method still composes, in the same place. `chosen` is what it has selected in them, or where it has the
+	/// caret. Without letters the person has given up, and nothing is composed any more.
+	public void compose(string letters, TextSpan chosen, TextSpan? instead = null) {
+		if (letters.isEmpty && instead == null && !self.isComposing) {
+			return;
+		}
+		if (!self.isComposing) {
+			self.remember(TypedKind.Letters);
+		}
+		self.settled = self.known;
+		TextSpan placed = self.put(letters, instead);
+		TextSpan inside = chosen.within(placed.end - placed.start);
+		self.anchorAt = placed.start + inside.start;
+		self.caretAt = placed.start + inside.end;
+		self.marked = placed;
+	}
+
+	/// Takes what is composed as it is.
+	public void endComposing() {
+		self.marked = TextSpan(0, 0);
+		self.history.leave(self.caretAt);
+	}
+
+	private TypedState state { get => TypedState(self.written, self.caretAt, self.anchorAt); }
+
+	/// Keeps the text as it is before a change. Nobody can bring back what was in a password.
+	private void remember(TypedKind kind) {
+		if (!self.isSecret) {
+			self.history.keep(self.state, kind);
+		}
+	}
+
+	/// Whether `goBack` has a step. While an input method composes, the keys are for that.
+	public bool canGoBack(bool isForward) {
+		return !self.isComposing && self.history.has(isForward);
+	}
+
+	/// Takes the last step back, or with `isForward` does it again. Without one the keys are for the app, which has steps of its own.
+	public EditResult goBack(bool isForward) {
+		TypedState? found = self.history.step(self.state, isForward);
+		if (found == null) {
+			return EditResult.None;
+		}
+		self.written = found.text;
+		self.caretAt = found.caret;
+		self.anchorAt = found.anchor;
+		return EditResult.Changed;
+	}
+
+	/// Writes `letters` where `type` says, and returns where they are now.
+	private TextSpan put(string letters, TextSpan? instead) {
+		TextSpan place = self.placeFor(instead);
+		if (self.isSecret) {
+			// A password that was copied can end with a line's end, and that's no part of it.
+			MemoryRange<u8> bytes = letters.replace("\r", "").replace("\n", "").toBytes();
+			TextSpan placed = self.hide(bytes, place);
+			bytes.wipe();
+			return placed;
+		}
+		string clean = oneLineOf(letters);
+		self.written = self.written.slice(0, place.start) + clean + self.written.sliceFrom(place.end);
+		return TextSpan(place.start, place.start + clean.length);
+	}
+
+	private TextSpan placeFor(TextSpan? instead) {
+		return (instead || (self.isComposing ? self.marked : TextSpan(self.start, self.end))).within(self.written.length);
+	}
+
+	/// Writes `letters` into the password where the dots of `place` are, and returns where their own are.
+	private TextSpan hide(const MemoryRange<u8> letters, TextSpan place) {
+		SecretText? secret = self.secret;
+		if (secret == null) {
+			return place;
+		}
+		self.secret = secretWith(secret, place.start / SECRET_DOT.length, place.end / SECRET_DOT.length, letters);
+		string dots = SECRET_DOT.repeat(charactersIn(letters));
+		self.written = self.written.slice(0, place.start) + dots + self.written.sliceFrom(place.end);
+		return TextSpan(place.start, place.start + dots.length);
+	}
+
+	/// Does what the keys `pressed` are for in a text on a system of Apple's or another one. They are for something else if that is `None`, as
+	/// those for copying are when nothing is selected. An arrow goes the way that it shows, so with `isFromRight` the left one goes on in the text.
+	public EditResult press(KeyChord pressed, bool isApple, bool isFromRight = false) {
+		HeldKeys held = pressed.held(isApple);
+		EditStep step = isApple ? held.meta ? EditStep.All : held.alt ? EditStep.Word : EditStep.Letter : held.ctrl ? EditStep.Word : EditStep.Letter;
+		step = self.isSecret && step == EditStep.Word ? EditStep.All : step;
+		bool isOther = isApple ? held.ctrl : held.alt || held.meta;
+		if (isApple && isOther) {
+			return self.pressControl(pressed.key, held.shift);
+		}
+		if (isOther) {
+			return EditResult.None;
+		}
+		MoveKey move = !isFromRight ? pressed.move : pressed.move == MoveKey.Left ? MoveKey.Right : pressed.move == MoveKey.Right ? MoveKey.Left : pressed.move;
+		switch (move) {
+			case MoveKey.Left:
+				return self.go(self.hasSelection && !held.shift && step == EditStep.Letter ? self.start : self.before(step), held.shift);
+			case MoveKey.Right:
+				return self.go(self.hasSelection && !held.shift && step == EditStep.Letter ? self.end : self.after(step, isApple), held.shift);
+			case MoveKey.Home:
+				return self.go(0, held.shift);
+			case MoveKey.End:
+				return self.go(self.written.length, held.shift);
+			case MoveKey.Up:
+				return isApple ? self.go(0, held.shift) : EditResult.None;
+			case MoveKey.Down:
+				return isApple ? self.go(self.written.length, held.shift) : EditResult.None;
+			case MoveKey.PageUp, MoveKey.PageDown:
+				return EditResult.None;
+			case MoveKey.None:
+				break;
+		}
+		switch (pressed.key) {
+			case "backspace":
+				return self.remove(self.before(step), self.caretAt);
+			case "delete":
+				return !isApple && held.shift ? self.offer(EditResult.Cut) : self.remove(self.caretAt, self.after(step, isApple));
+			case "insert":
+				return held.shift ? EditResult.Paste : step == EditStep.Word ? self.offer(EditResult.Copy) : EditResult.None;
+			default:
+				if (!held.isPrimary(isApple) || isApple && held.alt) {
+					return EditResult.None;
+				}
+				return !held.shift ? self.pressPrimary(pressed.key, isApple) : pressed.key == "z" ? self.goBack(isForward = true) : EditResult.None;
+		}
+	}
+
+	/// The keys that edit with `Primary`.
+	private EditResult pressPrimary(string key, bool isApple) {
+		switch (key) {
+			case "a":
+				self.selectAll();
+				return EditResult.Moved;
+			case "c":
+				return self.offer(EditResult.Copy);
+			case "x":
+				return self.offer(EditResult.Cut);
+			case "v":
+				return EditResult.Paste;
+			case "z":
+				return self.goBack(isForward = false);
+			case "y":
+				return isApple ? EditResult.None : self.goBack(isForward = true);
+			default:
+				return EditResult.None;
+		}
+	}
+
+	/// The keys that every text has on Apple's systems with Control.
+	private EditResult pressControl(string key, bool isSelecting) {
+		switch (key) {
+			case "a":
+				return self.go(0, isSelecting);
+			case "e":
+				return self.go(self.written.length, isSelecting);
+			case "b":
+				return self.go(self.before(EditStep.Letter), isSelecting);
+			case "f":
+				return self.go(self.after(EditStep.Letter, true), isSelecting);
+			case "h":
+				return self.remove(self.before(EditStep.Letter), self.caretAt);
+			case "d":
+				return self.remove(self.caretAt, self.after(EditStep.Letter, true));
+			case "k":
+				return self.remove(self.caretAt, self.written.length);
+			default:
+				return EditResult.None;
+		}
+	}
+
+	/// Takes a press before the letter at `at`: the first one places the caret there, or selects up to there with `isSelecting`, the second one
+	/// takes the word there, and the third one all.
+	public void pressAt(i64 at, i64 count, bool isSelecting) {
+		self.taken = count >= 3 || count == 2 && self.isSecret ? EditStep.All : count == 2 ? EditStep.Word : EditStep.Letter;
+		if (self.taken == EditStep.All) {
+			self.selectAll();
+			return;
+		}
+		if (self.taken == EditStep.Letter) {
+			self.go(at, isSelecting);
+			return;
+		}
+		self.takenFrom = self.wordStart(at);
+		self.takenTo = self.wordEnd(at);
+		self.anchorAt = self.takenFrom;
+		self.caretAt = self.takenTo;
+	}
+
+	/// Takes a press before the letter at `at` that asks for a menu. What is selected there stays so, and with `keeps` false nothing is. Otherwise a
+	/// system of Apple's takes the word there, and another one places the caret.
+	public void askAt(i64 at, bool isApple, bool keeps) {
+		if (!keeps || !self.hasSelection || at < self.start || at > self.end) {
+			self.pressAt(at, isApple ? 2 : 1, false);
+		}
+	}
+
+	/// Selects from the last press to `at`.
+	public void dragTo(i64 at) {
+		switch (self.taken) {
+			case EditStep.Letter:
+				self.caretAt = at;
+			case EditStep.Word:
+				bool isBefore = at < self.takenFrom;
+				self.anchorAt = isBefore ? self.takenTo : self.takenFrom;
+				self.caretAt = isBefore ? self.wordStart(at) : at > self.takenTo ? self.wordEnd(at) : self.takenTo;
+			case EditStep.All:
+				break;
+		}
+	}
+
+	private EditResult go(i64 at, bool isSelecting) {
+		self.caretAt = at;
+		self.anchorAt = isSelecting ? self.anchorAt : at;
+		return EditResult.Moved;
+	}
+
+	/// Copying and cutting need something that is selected.
+	private EditResult offer(EditResult result) {
+		return self.hasSelection && !self.isSecret ? result : EditResult.None;
+	}
+
+	/// Takes away what is selected, or else what is between `from` and `to`.
+	private EditResult remove(i64 from, i64 to) {
+		i64 start = self.hasSelection ? self.start : from;
+		i64 end = self.hasSelection ? self.end : to;
+		if (start == end) {
+			return EditResult.Moved;
+		}
+		self.remember(TypedKind.Removal);
+		self.put("", TextSpan(start, end));
+		self.caretAt = start;
+		self.anchorAt = start;
+		self.history.leave(start);
+		return EditResult.Changed;
+	}
+
+	/// Where a step back from the caret ends. One by words goes to the start of a word.
+	private i64 before(EditStep step) {
+		i64 at = self.caretAt;
+		if (step == EditStep.All || at == 0) {
+			return 0;
+		}
+		if (step == EditStep.Letter) {
+			return letterStartAt(self.written, at - 1);
+		}
+		while (at > 0 && self.kindAt(letterStartAt(self.written, at - 1)) != LetterKind.Word) {
+			at = letterStartAt(self.written, at - 1);
+		}
+		return at == 0 ? 0 : self.wordStart(letterStartAt(self.written, at - 1));
+	}
+
+	/// Where a step forward from the caret ends. One by words goes to the end of a word on Apple's systems, and to the start of the next one on
+	/// others.
+	private i64 after(EditStep step, bool isApple) {
+		i64 at = self.caretAt;
+		i64 length = self.written.length;
+		if (step == EditStep.All || at == length) {
+			return length;
+		}
+		if (step == EditStep.Letter) {
+			return letterAt(self.written, at).end;
+		}
+		if (!isApple) {
+			at = self.kindAt(at) == LetterKind.Space ? at : self.wordEnd(at);
+			while (at < length && self.kindAt(at) == LetterKind.Space) {
+				at = letterAt(self.written, at).end;
+			}
+			return at;
+		}
+		while (at < length && self.kindAt(at) != LetterKind.Word) {
+			at = letterAt(self.written, at).end;
+		}
+		return at == length ? length : self.wordEnd(at);
+	}
+
+	/// Where the run of letters of one kind begins that the letter at `at` is in. At the end of the text it's the last run.
+	private i64 wordStart(i64 at) {
+		i64 start = at >= self.written.length && at > 0 ? letterStartAt(self.written, self.written.length - 1) : at;
+		if (start >= self.written.length) {
+			return start;
+		}
+		LetterKind kind = self.kindAt(start);
+		while (start > 0) {
+			i64 before = letterStartAt(self.written, start - 1);
+			if (self.kindAt(before) != kind) {
+				break;
+			}
+			start = before;
+		}
+		return start;
+	}
+
+	/// Where that run ends.
+	private i64 wordEnd(i64 at) {
+		if (at >= self.written.length) {
+			return self.written.length;
+		}
+		LetterKind kind = self.kindAt(at);
+		i64 end = at;
+		while (end < self.written.length && self.kindAt(end) == kind) {
+			end = letterAt(self.written, end).end;
+		}
+		return end;
+	}
+
+	/// What the letter at `at` is. An apostrophe within a word belongs to it.
+	private LetterKind kindAt(i64 at) {
+		TextLetter letter = letterAt(self.written, at);
+		if ((letter.code == '\'' || letter.code == 0x2019) && at > 0 && letter.end < self.written.length) {
+			bool isWithin = kindOf(letterAt(self.written, letterStartAt(self.written, at - 1)).code) == LetterKind.Word && kindOf(letterAt(self.written, letter.end).code) == LetterKind.Word;
+			return isWithin ? LetterKind.Word : LetterKind.Sign;
+		}
+		return kindOf(letter.code);
+	}
+}
+
+LetterKind kindOf(i32 code) {
+	if (code < 0) {
+		return LetterKind.Sign;
+	}
+	if (Unicode.isWhitespace(code)) {
+		return LetterKind.Space;
+	}
+	return Unicode.isLetter(code) || Unicode.isDigit(code) || Unicode.isMark(code) || code == '_' ? LetterKind.Word : LetterKind.Sign;
+}
+
+/// Where the letter begins that the byte `at` of `text` belongs to, or the length of the text from its end on.
+///
+/// Two characters of ASCII never belong together in a line, so it only looks back to where the last two of them are.
+i64 letterStartAt(string text, i64 at) {
+	if (at >= text.length) {
+		return text.length;
+	}
+	i64 start = at;
+	while (start > 0 && (text.byteAt(start) >= 0x80 || text.byteAt(start - 1) >= 0x80)) {
+		start -= 1;
+	}
+	while (true) {
+		i64 end = letterAt(text, start).end;
+		if (end > at) {
+			return start;
+		}
+		start = end;
+	}
+}
+
+/// `text` as one line: with a space for the end of a line or a tab, and without other characters that control something.
+string oneLineOf(string text) {
+	bool isClean = true;
+	for (i64 at = 0; at < text.length; at += 1) {
+		isClean = isClean && text.byteAt(at) >= 0x20 && text.byteAt(at) != 0x7F;
+	}
+	if (isClean) {
+		return text;
+	}
+	StringBuilder made = StringBuilder();
+	for (i64 at = 0; at < text.length; at += 1) {
+		u8 byte = text.byteAt(at);
+		if (byte == '\n' || byte == '\t' || byte == '\r' && (at + 1 >= text.length || text.byteAt(at + 1) != '\n')) {
+			made.appendByte(' ');
+		} else if (byte >= 0x20 && byte != 0x7F) {
+			made.appendByte(byte);
+		}
+	}
+	return made.toString();
+}

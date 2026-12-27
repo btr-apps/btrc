@@ -1,0 +1,60 @@
+//! The menu of a field that btrc draws: it's for the word under the pointer, and the person goes on with the same text after it.
+
+import Library.Commands.Commands;
+import Library.Core.Reactive.State;
+import Library.Geometry.{Point, Rect};
+import Library.Testing.{Expect, Test};
+import Library.UI.ThemeCatalog;
+import Library.UI.Backends.DrawnWindow;
+import Library.UI.Drawn.DrawnBackend;
+import Library.UI.Input.{Pointer, TextSpan};
+import Library.UI.Themes.Dogpatch;
+import Library.UI.Tree.Session;
+import Library.UI.View.UI;
+
+const f64 WIDTH = 320.0;
+const f64 HEIGHT = 240.0;
+
+/// What is selected in the field with the keys, between `[` and `]`, or "none" if no field has them.
+string selectedIn(DrawnBackend backend) {
+	FieldText? field = backend.fieldText;
+	return field == null ? "none" : f"[{field.text.slice(field.selected.start, field.selected.end)}]";
+}
+
+@test void theMenuOfAFieldIsForTheWordUnderThePointer() {
+	State<string> title = State("Late Night Drive");
+	Commands commands = Commands();
+	DrawnBackend backend = DrawnBackend(Dogpatch(), WIDTH, HEIGHT);
+	UISession session = UISession.withBackend(backend, WIDTH, HEIGHT, 120.0, backend, ThemeMode.Light, 2.0, isApple = true, commands = commands);
+	try {
+		backend.attachSession(session);
+		UI.window("Song", WIDTH, HEIGHT).body(UI.textField(title).labeled("Title")).mount(session.host);
+		session.sync();
+		backend.advance(0.0);
+		backend.keyDown("Tab", 0);
+		Expect.equal(selectedIn(backend), "[Late Night Drive]");
+		Rect night = Expect.notNull(backend.rectOf(TextSpan(5, 10)), "where the second word is");
+		Point at = Point(night.x + night.width / 2.0, night.y + night.height / 2.0);
+		// A click places the caret, so nothing is selected when the menu is asked for.
+		backend.pointerDown(Pointer(at, 1000000));
+		backend.pointerUp(Pointer(at, 2000000));
+		Expect.equal(selectedIn(backend), "[]");
+		Expect.isTrue(backend.menuAsked(at));
+		Expect.equal(selectedIn(backend), "none", "the letters go to the menu while it's open");
+		backend.advance(0.0);
+		backend.keyDown("Down", 3000000);
+		backend.advance(0.0);
+		backend.keyDown("Escape", 4000000);
+		Expect.equal(selectedIn(backend), "[Night]");
+		// The last row takes all.
+		Expect.isTrue(backend.menuAsked(at));
+		backend.keyDown("Up", 5000000);
+		backend.advance(0.0);
+		backend.keyDown("Return", 6000000);
+		Expect.equal(selectedIn(backend), "[Late Night Drive]");
+		backend.typed("Early");
+		Expect.equal(Expect.notNull(backend.fieldText, "the field still has the keys").text, "Early");
+	} finally {
+		session.close();
+	}
+}

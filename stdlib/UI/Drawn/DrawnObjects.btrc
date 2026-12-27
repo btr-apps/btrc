@@ -1,0 +1,211 @@
+//! DrawnObjects: the small lit things of a window. Each control that has one gets a layer of a texture, where its picture is drawn again while
+//! it moves.
+
+import Library.Core.Collections.Handle;
+import Library.GPU.{CommandEncoder, Device, Format, Queue, RenderPassDesc, Settings};
+import Library.UI.Models.{Model, ModelLight, ModelTiles};
+import Library.UI.Painter.PictureTexture;
+import Library.UI.Themes.Glyph;
+
+/// The picture of an object: its layer, and how large it is in points. The square of the icon is in its middle.
+public struct ObjectSpot {
+	public const i32 layer;
+	public const f64 width;
+	public const f64 height;
+}
+
+/// What a control shows, and what its picture was made for.
+class ShownObject {
+	const Handle<ModelTile> tile;
+	const Model model;
+	const f64 size;
+	const f64 pixelsPerPoint;
+	bool isDark;
+
+	ShownObject(Handle<ModelTile> tile, Model model, f64 size, f64 pixelsPerPoint, bool isDark) {
+		self.tile = tile;
+		self.model = model;
+		self.size = size;
+		self.pixelsPerPoint = pixelsPerPoint;
+		self.isDark = isDark;
+	}
+}
+
+/// How many objects a window shows at once. Those after them have the outline of their icon.
+const i64 MOST_OBJECTS = 8;
+
+/// The objects of one window, each under the slot of its control. Nothing is made for them before a control has one.
+///
+/// A control says with `show` what it has and what state it's in, whenever one of them changes. After that a move takes only `advance` and
+/// `draw`, which allocate nothing, and what the painter has for the control stays the same.
+public class DrawnObjects {
+	private const GPUDevice device;
+	private const PictureTexture pictures;
+	private const Map<i64, ShownObject> shown = {};
+	private const bool isAtOnce;
+	/// What draws them, once a control has asked for an object.
+	ModelTiles? tiles { get; private set; } = null;
+	/// Whether a control has asked for an object and got none, because the GPU wasn't ready.
+	private bool isAwaited = false;
+
+	/// Takes the layers that it needs from `pictures`. With `isAtOnce` the first `show` makes all that the GPU needs, however long that takes, as
+	/// for a picture without a display. Without it `prepare` does that, a pipeline at a time.
+	public DrawnObjects(GPUDevice device, PictureTexture pictures, bool isAtOnce = false) {
+		self.device = device;
+		self.pictures = pictures;
+		self.isAtOnce = isAtOnce;
+	}
+
+	/// The tiles, or null when the GPU has no memory for more pictures.
+	private ModelTiles? readyTiles() {
+		ModelTiles? known = self.tiles;
+		if (known != null || !self.pictures.hasLayers(MOST_OBJECTS)) {
+			return known;
+		}
+		i64 first = self.pictures.takeLayers(MOST_OBJECTS);
+		Vector<i32> layers = Vector<i32>(MOST_OBJECTS);
+		for (i64 i = 0; i < MOST_OBJECTS; i += 1) {
+			layers.push(i32(first + i));
+		}
+		ModelTiles made = ModelTiles(self.device, i32(PICTURE_SIDE), layers);
+		self.tiles = made;
+		return made;
+	}
+
+	/// Whether `prepare` has something to do.
+	public bool isPreparing { get => self.isAwaited; }
+
+	/// Makes one of the things that the GPU needs for the objects. Call it between two frames while `isPreparing`. True means that all is there
+	/// now: the controls that show an outline in the meantime ask for their objects again.
+	public bool prepare() {
+		if (!self.isAwaited || self.tiles?.prepareNext() == true) {
+			return false;
+		}
+		self.isAwaited = false;
+		return true;
+	}
+
+	/// Shows the object of `glyph` for the control in `slot`. It moves once when `isChosen` becomes true, and a little when `isNear` does. With
+	/// `isStill` it's at its end at once, and so is one that a control shows for the first time.
+	///
+	/// Null if `glyph` is no object, if every layer is in use, if the picture is larger than a layer, or while the GPU isn't ready or has no memory. The control
+	/// draws the outline of the icon then.
+	public ObjectSpot? show(i64 slot, Glyph glyph, f64 pixelsPerPoint, bool isDark, bool isChosen, bool isNear, bool isStill = false) {
+		Model? model = glyph.model;
+		ModelTiles? tiles = model != null ? self.readyTiles() : null;
+		if (model == null || tiles == null) {
+			self.hide(slot);
+			return null;
+		}
+		ShownObject? object = self.shown[slot];
+		bool isFirst = object == null || object.model !== model || object.size != glyph.size || object.pixelsPerPoint != pixelsPerPoint;
+		if (isFirst) {
+			self.hide(slot);
+			if (!tiles.isLargeEnoughFor(model, glyph.size, pixelsPerPoint)) {
+				return null;
+			}
+			tiles.load(model);
+			if (self.isAtOnce) {
+				while (tiles.prepareNext()) {}
+			} else if (!tiles.isReady) {
+				self.isAwaited = true;
+				return null;
+			}
+			Handle<ModelTile>? tile = tiles.open(model, glyph.size, pixelsPerPoint, lightFor(isDark));
+			if (tile == null) {
+				return null;
+			}
+			object = ShownObject(tile, model, glyph.size, pixelsPerPoint, isDark);
+			self.shown[slot] = object;
+		}
+		if (object == null) {
+			return null;
+		}
+		if (object.isDark != isDark) {
+			object.isDark = isDark;
+			tiles.setLight(object.tile, lightFor(isDark));
+		}
+		tiles.change(object.tile, isChosen, isNear, isStill || isFirst);
+		return ObjectSpot(tiles.tile(object.tile).layer, model.width * glyph.size, model.height * glyph.size);
+	}
+
+	/// Gives back the layer of the control in `slot`, if it has one.
+	public void hide(i64 slot) {
+		ShownObject? object = self.shown[slot];
+		if (object != null) {
+			self.tiles?.close(object.tile);
+			self.shown.remove(slot);
+		}
+	}
+
+	/// Lets `seconds` pass. Returns whether a picture has to be drawn again.
+	public bool advance(f64 seconds) {
+		return self.tiles?.advance(seconds) == true;
+	}
+
+	/// Records the drawing of every picture that has changed, outside of any pass and before the painter draws. `pictures` is
+	/// `GPUPainter.pictures`. Read it from the painter in each frame, because it becomes a larger texture when the painter needs more layers.
+	public void draw(GPUCommandEncoder encoder, GPUTexture pictures) {
+		self.tiles?.draw(encoder, pictures);
+	}
+}
+
+/// The texture that objects are drawn into when the painter has none.
+class ObjectLayers {
+	const GPUTexture texture;
+
+	ObjectLayers(GPUDevice device, i64 layers) {
+		self.texture = device.createTextureWithDesc(GPUTextureDesc(i32(PICTURE_SIDE), i32(PICTURE_SIDE), GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC, GPUTextureDimension.D2Array, depthOrArrayLayers = i32(layers), label = "objects"));
+	}
+
+	~ObjectLayers() {
+		self.texture.close();
+	}
+}
+
+/// The same for a window that is painted on the CPU: the objects are drawn on a device of their own, and copied into the pictures that the
+/// painter reads. That takes much longer than on the GPU, so it's for tests and for pictures without a display.
+public class CopiedObjects {
+	public const DrawnObjects objects;
+	private const GPUDevice device;
+	private const PictureTexture pictures;
+	private ObjectLayers? drawn = null;
+	/// How often each picture had been drawn when it was copied last.
+	private const Vector<i64> copied = [];
+
+	/// The device is `GPUDevice.createSoftware()` or a faster one.
+	public CopiedObjects(GPUDevice device, PictureTexture pictures) {
+		self.objects = DrawnObjects(device, pictures, isAtOnce = true);
+		self.device = device;
+		self.pictures = pictures;
+	}
+
+	/// Draws the pictures that have changed, and copies them. Call it before the painter draws.
+	public void draw() {
+		ModelTiles? tiles = self.objects.tiles;
+		if (tiles == null || !tiles.advance(0.0)) {
+			return;
+		}
+		// The layers have the same numbers in both.
+		ObjectLayers drawn = self.drawn || ObjectLayers(self.device, self.pictures.layers);
+		self.drawn = drawn;
+		GPUCommandEncoder encoder = self.device.createCommandEncoder();
+		self.objects.draw(encoder, drawn.texture);
+		self.device.queue.submit(encoder.finish());
+		self.device.queue.waitIdle();
+		for (i64 i = 0; i < MOST_OBJECTS; i += 1) {
+			if (i == self.copied.length) {
+				self.copied.push(0);
+			}
+			ModelTile tile = tiles.tileAt(i);
+			if (tile.drawings != self.copied[i]) {
+				self.copied[i] = tile.drawings;
+				self.pictures.write(PictureSpot(i64(tile.layer), 0, 0, i64(tile.width), i64(tile.height)), drawn.texture.readMipBytes(0, tile.layer), drawn.texture.mipRowPitch(0));
+			}
+		}
+	}
+}
+
+ModelLight lightFor(bool isDark) {
+	return isDark ? ModelLight.Night : ModelLight.Day;
+}
