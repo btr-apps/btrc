@@ -1,0 +1,163 @@
+//! Structs whose `==` and hash count each kind of field, and constructors, constants and interfaces of structs.
+
+import Library.Core.IHashable;
+import Library.Testing.Test;
+
+const f32x2 BASE_V = f32x2(1.5, 2.5);
+
+struct CustomId {
+	public i64 id = 0;
+	public i64 tag = 0;
+	public bool operator ==(CustomId o) {
+		return self.id == o.id;
+	}
+}
+
+struct OuterAuto {
+	public CustomId c;
+}
+
+struct OuterCustom {
+	public CustomId c = CustomId(0, 0);
+	public bool operator ==(OuterCustom o) {
+		return self.c == o.c;
+	}
+}
+
+struct VecBox {
+	public f32x2 v = f32x2(0.0, 0.0);
+	public static const VecBox C = VecBox(BASE_V);
+	public static VecBox cur = VecBox(BASE_V);
+}
+
+struct InlPt {
+	public i64 x = 0;
+	public i64 y = 0;
+	@inline public InlPt(i64 x, i64 y = 10) {
+		if (x < 0) {
+			self.x = 0;
+			self.y = y;
+			return;
+		}
+		self.x = x;
+		self.y = y;
+	}
+}
+
+struct InlRc {
+	public string label = "";
+	@inline public InlRc(string label) {
+		self.label = label;
+	}
+}
+
+interface IBox<T> {
+	T get();
+}
+
+struct Holder<A> implements IBox<A> {
+	public A val;
+	public A get() {
+		return self.val;
+	}
+}
+
+interface IShow {
+	i64 show(i64 x);
+}
+
+struct MyShow implements IShow {
+	public T id<T>(T x) {
+		return x;
+	}
+	public i64 show(i64 x) {
+		return self.id<i64>(x) + 1;
+	}
+}
+
+enum Edit { Insert(i64 pos, string text), Clear }
+enum Tag : u8 { A = 0, B = 1 }
+
+struct RichKey implements IHashable {
+	public string? title = null;
+	public i64? opt = null;
+	public Tag? tag = null;
+	public (i64, string) pair = (0, "");
+	public Edit edit = Edit.Clear;
+	public u64 hashCode() {
+		return @hashWith<IHashable>((self.title, self.opt, self.tag, self.pair, self.edit));
+	}
+	public bool operator ==(RichKey o) {
+		string? t1 = self.title;
+		string? t2 = o.title;
+		if ((t1 == null) != (t2 == null)) {
+			return false;
+		}
+		if (t1 != null && t2 != null && t1 != t2) {
+			return false;
+		}
+		i64? o1 = self.opt;
+		i64? o2 = o.opt;
+		if ((o1 == null) != (o2 == null)) {
+			return false;
+		}
+		if (o1 != null && o2 != null && o1 != o2) {
+			return false;
+		}
+		Tag? g1 = self.tag;
+		Tag? g2 = o.tag;
+		if ((g1 == null) != (g2 == null)) {
+			return false;
+		}
+		if (g1 != null && g2 != null && g1 != g2) {
+			return false;
+		}
+		var (a0, a1) = self.pair;
+		var (b0, b1) = o.pair;
+		if (a0 != b0 || a1 != b1) {
+			return false;
+		}
+		switch (self.edit) {
+			case Edit.Clear:
+				switch (o.edit) {
+					case Edit.Clear:
+						return true;
+					default:
+						return false;
+				}
+			case Edit.Insert(p1, s1):
+				switch (o.edit) {
+					case Edit.Insert(p2, s2):
+						return p1 == p2 && s1 == s2;
+					default:
+						return false;
+				}
+		}
+	}
+}
+
+@test void structsAreComparedAndHashedByTheirFields() {
+	Test.prints(["true|1.5,2.5|0,10,3,4,ok|42|100,200,300,true"]);
+	bool oc = OuterCustom(CustomId(1, 10)) == OuterCustom(CustomId(1, 20));
+	oc = oc && OuterAuto(CustomId(1, 10)) == OuterAuto(CustomId(1, 20));
+	VecBox vb = VecBox.cur;
+	InlPt p1 = InlPt(-5);
+	InlPt p2 = InlPt(3, 4);
+	InlRc rc = InlRc("ok");
+	IBox<i64> bx = Holder<i64>(41);
+	IShow sh = MyShow();
+	i64 cid = sh.show(bx.get());
+	Map<RichKey, i64> m = Map<RichKey, i64>();
+	RichKey k1 = RichKey("a", 1, Tag.A, (7, "x"), Edit.Insert(2, "hi"));
+	RichKey k2 = RichKey("a", 1, Tag.A, (7, "x"), Edit.Insert(2, "yo"));
+	RichKey k3 = RichKey(null, null, null, (7, "x"), Edit.Clear);
+	m[k1] = 100;
+	m[k2] = 200;
+	m[k3] = 300;
+	RichKey k1Copy = RichKey("a" + "", 1, Tag.A, (7, "x" + ""), Edit.Insert(2, "h" + "i"));
+	bool hdiff = @hashWith<IHashable>(k1) != @hashWith<IHashable>(k2) && @hashWith<IHashable>(k1) != @hashWith<IHashable>(k3);
+	i64 v1 = m[k1Copy] || -1;
+	i64 v2 = m[k2] || -1;
+	i64 v3 = m[k3] || -1;
+	Console.print(f"{oc}|{vb.v.x},{VecBox.C.v.y}|{p1.x},{p1.y},{p2.x},{p2.y},{rc.label}|{cid}|{v1},{v2},{v3},{hdiff}");
+}

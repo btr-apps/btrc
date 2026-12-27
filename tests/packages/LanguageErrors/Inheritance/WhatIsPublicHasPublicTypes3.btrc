@@ -1,0 +1,17 @@
+//! Classes that extend others, methods that replace the parent's, abstract classes and interfaces.
+
+class Ledger {
+	public i64 total = 3;
+}
+
+class Holds<T> {
+	public T? one = null;
+}
+
+public class Shelf {
+	public Holds<i64>? held = null; // 21: error E0131: every package can use 'held', but only this one can use its type 'Holds'
+}
+
+void whatIsPublicHasPublicTypes3() {
+	Console.print(true);
+}

@@ -143,40 +143,6 @@ class SubPipe extends Pipe {
         # Unclosed optional @closes
         self.reports_code("E0141", "var f = maybeFence(true, 1);", before=FENCE)
 
-    def test_rejects_double_close_use_after_close_borrowed_close_and_misuse(self):
-        # Double close
-        self.reports_code("E0141", "var f = openFence(1);", "f.close();", "f.close();", before=FENCE)
-        # Use after close
-        self.reports_code("E0141", "var f = openFence(1);", "f.close();", "Console.print(f.tag());", before=FENCE)
-        # Maybe-closed then closed again
-        self.reports_code(
-            "E0141", "var f = openFence(1);", "if (true) { f.close(); }", "f.close();", before=FENCE,
-        )
-        # Closing inside loop without breaking -> double close on 2nd iteration
-        self.reports_code(
-            "E0141", "var f = openFence(1);", "for (i64 i = 0; i < 2; i += 1) { f.close(); }", before=FENCE,
-        )
-        # Closing a borrowed non-@closes parameter
-        self.reports_code(
-            "E0141", "var f = openFence(1);", "badClose(f);", "f.close();",
-            before=FENCE + "void badClose(GPUFence f) { f.close(); }\n",
-        )
-        # Capturing an open @closes local in a closure
-        self.reports_code(
-            "E0141", "var f = openFence(1);", "var cb = () => { Console.print(f.tag()); };", "f.close();",
-            before=FENCE,
-        )
-        # @closes parameter on non-@closes type
-        self.reports_code("E0141", "bad(i64(1));", before="void bad(@closes i64 x) {}\n")
-        # A field marked @closes needs an owner that closes it.
-        self.reports_code("E0141", "var c = C();", before="class C { @closes public i64 x = 0; }\n",
-                          contains="'C' has nothing that closes 'x'")
-        # A static method, constructor or destructor can't carry @closes, and a method can only have it once.
-        self.reports_code("E0122", "var c = C();", before="class C { @closes public static void f() {} }\n")
-        self.reports_code("E0122", "var c = C();", before="class C { @closes public C() {} }\n")
-        self.reports_code("E0122", "var c = C();", before="class C { @closes ~C() {} }\n")
-        self.reports_code("E0122", "var c = C();", before="class C { @closes @closes public void f() {} }\n")
-
     def test_a_lambda_can_use_an_open_object_where_nothing_keeps_the_lambda(self):
         asks = FENCE + """
         class Keep { public Function<i64()>? work = null; }

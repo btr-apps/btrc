@@ -1,0 +1,81 @@
+//! Plain enums, those with a size, and those whose values have data.
+
+enum Edit {
+	Trim(i64 start, i64 end), Cut(i64 end), Undo, Name(string text), Label(i64 at, string text), Mark(string text),
+}
+
+i64 endOf(Edit edit) {
+	switch (edit) {
+		case Edit.Trim(_, end), Edit.Cut(end):
+			end += 1;
+			return end;
+		case Edit.Name(_), Edit.Undo, Edit.Label(_, _), Edit.Mark(_):
+			return 0;
+	}
+}
+
+string textOf(Edit edit) {
+	switch (edit) {
+		case Edit.Label(_, text), Edit.Name(text), Edit.Mark(text):
+			Function<void()> add = () => {
+				text += "!";
+			};
+			add();
+			return text;
+		default:
+			return "none";
+	}
+}
+
+void aBranchForSeveralValuesThatHaveValues1() {
+	switch (Edit.Undo) {
+		case Edit.Cut(end), Edit.Undo: // 23: error E0135: 'Edit.Undo' has no 'end' here, and a variable of a case is in each of its values
+			return;
+		default:
+			return;
+	}
+}
+
+void aBranchForSeveralValuesThatHaveValues2() {
+	switch (Edit.Undo) {
+		case Edit.Cut(_), Edit.Trim(start, _): // 8: error E0135: 'Edit.Cut' has no 'start' here, and a variable of a case is in each of its values
+			return;
+		default:
+			return;
+	}
+}
+
+void aBranchForSeveralValuesThatHaveValues3() {
+	switch (Edit.Undo) {
+		case Edit.Name(at), Edit.Label(at, _): // 23: error E0135: 'at' is string in 'Edit.Name' and i64 in 'Edit.Label', and a variable has one type
+			return;
+		default:
+			return;
+	}
+}
+
+void aBranchForSeveralValuesThatHaveValues4() {
+	switch (Edit.Undo) {
+		case Edit.Cut(_), Edit.Cut(_): // 21: error E0135: duplicate 'Edit.Cut'
+			return;
+		default:
+			return;
+	}
+}
+
+void aBranchForSeveralValuesThatHaveValues5() {
+	switch (Edit.Undo) {
+		case Edit.Label(text, text), Edit.Name(text): // 25: error E0111: 'text' is already declared in this scope
+			return;
+		default:
+			return;
+	}
+}
+
+enum Color : u8 { Red, Green }
+
+Color made() {
+	return Color(1); // 15: error E0104: can't infer which integer type this is
+}
+
+void aNumberAsAnEnumValue1() {}

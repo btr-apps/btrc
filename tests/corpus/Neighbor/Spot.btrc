@@ -1,0 +1,12 @@
+//! A structure whose fields other packages can't name.
+
+public struct Spot {
+	private const string name;
+	private const i64? row;
+	private const i32[2] size = [1, 2];
+
+	public Spot(string name, i64? row) {
+		self.name = name;
+		self.row = row;
+	}
+}

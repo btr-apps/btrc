@@ -41,7 +41,7 @@ class Storage<T> implements IStoragePin {
 	}
 
 	/// Storage with room for `capacity` values, and none in it.
-	@send static Storage<T> withRoom(i64 capacity) {
+	@exclusive @send static Storage<T> withRoom(i64 capacity) {
 		if (capacity < 0) {
 			throw IndexError(capacity, 0);
 		}
@@ -56,7 +56,7 @@ class Storage<T> implements IStoragePin {
 	}
 
 	/// Storage with `count` values that are all zero.
-	@send static Storage<T> zeroed(i64 count) {
+	@exclusive @send static Storage<T> zeroed(i64 count) {
 		Storage<T> made = Storage.withRoom<T>(count);
 		if (count > 0) {
 			made.count = count;
