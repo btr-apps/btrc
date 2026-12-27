@@ -3,19 +3,8 @@
 # Tests that somebody has written by hand, and the Python tests that they stand for.
 [written]
 "test_stdlib_audio_hw_xplat.CrossPlatformAudioHardwareTests.test_live_macos_coreaudio_iokit_and_virtual_dsp" = ["Audio theDevicesOfAMacComeFromCoreAudio", "Audio aGraphPlaysItsToneOnADevice", "Audio aRingGivesEachSampleBackOnceAndADeviceEmptiesIt", "System aMacListsItsHidAndUsbDevicesThroughIOKit"]
-"test_stdlib_scripting_structs.TestStdlibRound2Structs.test_audio_dsp_slab_parity_and_packed_layouts" = ["Audio filtersAndVoicesInWholeCacheLines", "Audio aReverbByBlocksAndBySamples", "Audio aDelayByBlocksAndBySamples"]
-"test_audio_formats.FormatTests.test_a_wav_file_goes_on_past_4_gb" = ["Audio aWavFileGoesOnPast4GB"]
-"test_audio_devices.TwoDeviceTests.test_an_input_on_another_clock_follows_the_output" = ["Audio anInputOnAnotherClockFollowsTheOutput"]
-"test_audio_graph.PlayingGraphTests.test_a_block_size_of_the_caller_that_is_wrong_ends_the_program" = ["AudioEnds aWrongBlockSizeEndsTheProgram", "AudioEnds aNegativeLengthIsAnErrorToCatch"]
-"test_audio_graph.SoundFileTest.test_a_broken_flac_file_takes_no_memory_for_what_its_header_promises" = ["AudioEnds aBrokenFLACFileTakesNoMemoryForWhatItsHeaderPromises"]
 "test_audio_graph.DeviceStreamTest.test_the_default_output_of_this_mac_calls_back_in_step_with_the_clock" = ["Audio theDefaultOutputCallsBackInStepWithTheClock"]
 "test_audio_graph.DeviceStreamTest.test_each_block_that_this_mac_gets_too_late_is_one_xrun" = ["Audio eachBlockThatComesTooLateIsOneXrun"]
-"test_audio_linux.PipeWireTests.test_a_card_that_plays_and_records_runs_in_one_callback" = ["Audio aCardThatPlaysAndRecordsRunsInOneCallback"]
-"test_audio_linux.PipeWireTests.test_each_block_that_the_graph_gets_too_late_is_one_xrun" = ["Audio eachBlockThatTheGraphGetsTooLateIsOneXrun"]
-"test_audio_linux.PipeWireTests.test_two_clocks_an_unplugged_input_a_new_default_and_the_end_of_the_daemon" = ["Audio streamsFollowAnUnpluggedInputANewDefaultAndTheEndOfTheDaemon"]
-"test_audio_linux.PipeWireTests.test_exclusive_means_alone_and_a_stream_says_what_it_is" = ["Audio exclusiveMeansAloneAndAStreamSaysWhatItIs"]
-"test_audio_linux.AlsaTests.test_the_kernel_says_when_a_card_comes_or_goes" = ["Audio theKernelSaysWhenACardComesOrGoes"]
-"test_audio_linux.AlsaTests.test_input_and_output_of_one_device_go_through_the_callback_in_order" = ["Audio inputAndOutputOfOneDeviceGoThroughTheCallbackInOrder"]
 "test_audio_files.ReaderTests.test_parts_of_a_file_are_what_the_whole_file_has" = ["Audio partsOfAFileAreWhatTheWholeFileHas"]
 "test_audio_files.ReaderTests.test_any_sample_of_a_long_file_is_found_without_reading_the_file" = ["Audio anySampleOfALongFileIsFoundWithoutReadingTheFile"]
 "test_audio_files.ReaderTests.test_a_file_that_is_cut_or_no_sound_says_so" = ["Audio aFileThatIsCutOrNoSoundSaysSo"]
@@ -29,26 +18,12 @@
 "test_audio_files.PlayerTests.test_a_disk_that_is_too_slow_gives_silence_which_is_counted_and_then_the_next_sample" = ["Audio aDiskThatIsTooSlowGivesSilenceWhichIsCountedAndThenTheNextSample"]
 "test_audio_files.PlayerTests.test_a_jump_is_heard_after_the_device_went_away_in_the_middle_of_the_last_one" = ["Audio aJumpIsHeardAfterTheDeviceWentAwayInTheMiddleOfTheLastOne"]
 "test_audio_files.PlayerTests.test_a_file_that_is_missing_or_broken_says_why" = ["Audio aFileThatIsMissingOrBrokenSaysWhy"]
-"test_audio_engine.StreamTests.test_a_stream_opens_starts_shows_its_levels_stops_and_ends_without_a_wait_or_a_click" = ["Audio aStreamOpensStartsShowsItsLevelsStopsAndEndsWithoutAWaitOrAClick"]
-"test_audio_engine.StreamTests.test_a_stream_follows_the_devices_and_the_list_of_them_does_too" = ["Audio aStreamFollowsTheDevicesAndTheListOfThemDoesToo"]
-"test_audio_engine.StreamTests.test_a_stream_with_the_least_delay_has_short_blocks_until_gaps_keep_coming" = ["Audio aStreamWithTheLeastDelayHasShortBlocksUntilGapsKeepComing"]
-"test_audio_engine.CostTests.test_the_system_is_asked_only_for_what_somebody_needs" = ["Audio theSystemIsAskedOnlyForWhatSomebodyNeeds"]
-"test_audio_engine.SystemTests.test_a_call_and_pulled_headphones_stop_music_and_a_synth_goes_on" = ["Audio aCallAndPulledHeadphonesStopMusicAndASynthGoesOn"]
-"test_audio_engine.SystemTests.test_a_guitar_whose_interface_goes_waits_for_a_start_before_it_plays_through_a_speaker" = ["Audio aGuitarWhoseInterfaceGoesWaitsForAStartBeforeItPlaysThroughASpeaker"]
-"test_audio_engine.SystemTests.test_nobody_looks_at_the_devices_while_nothing_plays" = ["Audio nobodyLooksAtTheDevicesWhileNothingPlays"]
-"test_audio_engine.PermissionTests.test_a_stream_that_records_waits_for_the_user_and_hears_of_a_no" = ["Audio aStreamThatRecordsWaitsForTheUserAndHearsOfANo"]
-"test_audio_engine.PermissionTests.test_a_record_button_asks_from_its_handler_and_hears_the_answer_on_the_main_thread" = ["Audio aRecordButtonAsksFromItsHandlerAndHearsTheAnswerOnTheMainThread"]
-"test_audio_engine.ProgramEndTests.test_a_program_that_ends_while_it_plays_fades_out" = ["Audio aProgramThatEndsWhileItPlaysFadesOut"]
 "test_audio_recording.RecorderTests.test_a_record_button_makes_a_file_with_every_sample" = ["Audio aRecordButtonMakesAFileWithEverySample"]
 "test_audio_recording.RecorderTests.test_a_stream_that_plays_records_what_it_hears_and_what_it_plays_and_goes_on" = ["Audio aStreamThatPlaysRecordsWhatItHearsAndWhatItPlaysAndGoesOn"]
 "test_audio_recording.RecorderTests.test_silence_takes_the_place_of_sound_that_the_disk_was_too_slow_for" = ["Audio silenceTakesThePlaceOfSoundThatTheDiskWasTooSlowFor"]
 "test_audio_recording.RecorderTests.test_a_recording_that_cant_be_or_ends_with_something_else_says_so" = ["Audio aRecordingThatCantBeOrEndsWithSomethingElseSaysSo"]
 "test_audio_recording.LastWriteTests.test_a_file_is_whole_up_to_the_last_part_after_a_crash" = ["Audio aFileIsWholeUpToTheLastPartAfterACrash"]
 "test_audio_recording.LastWriteTests.test_the_end_of_the_program_writes_the_last_sample" = ["Audio theEndOfTheProgramWritesTheLastSample"]
-"test_stdlib_audio_hw_xplat.CrossPlatformAudioHardwareTests.test_a_stream_that_nobody_closes_is_refused" = ["AudioErrors aStreamThatNobodyClosesIsRefused"]
-"test_audio_apps.AppTests.test_a_play_button_for_a_file" = ["AudioApps aPlayButtonForAFile"]
-"test_audio_apps.AppTests.test_a_synth_with_a_knob_and_a_list_of_devices" = ["AudioApps aSynthWithAKnobAndAListOfDevices"]
-"test_audio_apps.AppTests.test_a_guitar_amplifier_asks_for_the_microphone_and_plays_with_the_least_delay" = ["AudioApps aGuitarAmplifierAsksForTheMicrophoneAndPlaysWithTheLeastDelay"]
 
 # Python tests that stay. Each reason begins with what a test in btrc hasn't got.
 [stays]
@@ -73,3 +48,22 @@
 "test_stdlib_audio_hw_xplat.CrossPlatformAudioHardwareTests.test_live_macos_coreaudio_iokit_and_virtual_dsp" = "macos: its moved form has not run on a Mac yet"
 "test_audio_graph.DeviceStreamTest.test_the_default_output_of_this_mac_calls_back_in_step_with_the_clock" = "macos: its moved form has not run on a Mac yet"
 "test_audio_graph.DeviceStreamTest.test_each_block_that_this_mac_gets_too_late_is_one_xrun" = "macos: its moved form has not run on a Mac yet"
+"test_audio_files.ReaderTests.test_parts_of_a_file_are_what_the_whole_file_has" = "step3-mp3 changes this file: it goes once that is in main"
+"test_audio_files.ReaderTests.test_any_sample_of_a_long_file_is_found_without_reading_the_file" = "step3-mp3 changes this file: it goes once that is in main"
+"test_audio_files.ReaderTests.test_a_file_that_is_cut_or_no_sound_says_so" = "step3-mp3 changes this file: it goes once that is in main"
+"test_audio_files.WriterTests.test_a_file_is_whole_after_each_part" = "step3-mp3 changes this file: it goes once that is in main"
+"test_audio_files.WriterTests.test_sounds_that_are_silent_loud_or_noise_come_back_as_they_were" = "step3-mp3 changes this file: it goes once that is in main"
+"test_audio_files.PlayerTests.test_a_player_that_ends_closes_its_file" = "step3-mp3 changes this file: it goes once that is in main"
+"test_audio_files.PlayerTests.test_a_file_plays_to_its_end_and_says_so_once" = "step3-mp3 changes this file: it goes once that is in main"
+"test_audio_files.PlayerTests.test_a_jump_goes_to_the_exact_sample_and_leaves_no_silence" = "step3-mp3 changes this file: it goes once that is in main"
+"test_audio_files.PlayerTests.test_who_reads_the_place_and_the_level_only_once_gets_what_is_heard_now" = "step3-mp3 changes this file: it goes once that is in main"
+"test_audio_files.PlayerTests.test_jumps_and_pauses_never_click" = "step3-mp3 changes this file: it goes once that is in main"
+"test_audio_files.PlayerTests.test_a_disk_that_is_too_slow_gives_silence_which_is_counted_and_then_the_next_sample" = "step3-mp3 changes this file: it goes once that is in main"
+"test_audio_files.PlayerTests.test_a_jump_is_heard_after_the_device_went_away_in_the_middle_of_the_last_one" = "step3-mp3 changes this file: it goes once that is in main"
+"test_audio_files.PlayerTests.test_a_file_that_is_missing_or_broken_says_why" = "step3-mp3 changes this file: it goes once that is in main"
+"test_audio_recording.RecorderTests.test_a_record_button_makes_a_file_with_every_sample" = "step3-mp3 changes this file: it goes once that is in main"
+"test_audio_recording.RecorderTests.test_a_stream_that_plays_records_what_it_hears_and_what_it_plays_and_goes_on" = "step3-mp3 changes this file: it goes once that is in main"
+"test_audio_recording.RecorderTests.test_silence_takes_the_place_of_sound_that_the_disk_was_too_slow_for" = "step3-mp3 changes this file: it goes once that is in main"
+"test_audio_recording.RecorderTests.test_a_recording_that_cant_be_or_ends_with_something_else_says_so" = "step3-mp3 changes this file: it goes once that is in main"
+"test_audio_recording.LastWriteTests.test_a_file_is_whole_up_to_the_last_part_after_a_crash" = "step3-mp3 changes this file: it goes once that is in main"
+"test_audio_recording.LastWriteTests.test_the_end_of_the_program_writes_the_last_sample" = "step3-mp3 changes this file: it goes once that is in main"

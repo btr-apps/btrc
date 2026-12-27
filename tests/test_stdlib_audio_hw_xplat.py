@@ -370,29 +370,6 @@ void main() {
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertEqual(proc.stdout.strip(), "CoreAudio|true|true|true|IOKit HID|IOKit USB|true|true|true")
 
-    def test_a_stream_that_nobody_closes_is_refused(self):
-        leak_src = """\
-import Library.Audio.Devices.AudioBlock;
-import Library.Audio.Devices.AudioDeviceHost;
-import Library.Audio.Devices.AudioStream;
-import Library.Audio.Devices.VirtualAudioBackend;
-
-class QuietCb implements IAudioCallback {
-\t@dsp public void process(AudioBlock block) {}
-}
-
-void main() {
-\tAudioDeviceHost host = AudioDeviceHost.withBackend(VirtualAudioBackend.simple(48000.0, 128));
-\tAudioStream leaked = host.open(AudioStreamConfig(output = AudioEndpoint()), QuietCb());
-\tleaked.start();
-}
-"""
-        with tempfile.TemporaryDirectory() as td:
-            tmp = Path(td).resolve()
-            pkg_leak = _make_consumer_pkg(tmp, "LeakStreamPkg", leak_src)
-            res_leak = build.build(pkg_leak, tmp / "store_leak", language=LANGUAGE, check_only=True)
-            self.assertTrue(any("E0141" in d for d in res_leak.diagnostics), res_leak.diagnostics)
-
 
 if __name__ == "__main__":
     unittest.main()

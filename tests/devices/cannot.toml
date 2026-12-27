@@ -468,13 +468,6 @@ tests = [
 ]
 
 [[cannot]]
-why = "looks at this computer: limits the memory of the program there, and a browser is several programs"
-on = ["chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
-tests = [
-	"tests.test_audio_graph.SoundFileTest.test_a_broken_flac_file_takes_no_memory_for_what_its_header_promises",
-]
-
-[[cannot]]
 why = "looks at this computer: at the memory and the registers of the process that it starts there, which has no secret of the page"
 on = ["chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
@@ -528,7 +521,6 @@ tests = [
 why = "PipeWire and ALSA are of Linux alone"
 on = ["android", "android-10", "windows", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
-	"tests.test_audio_linux.AlsaTests",
 	"tests.test_audio_linux.PipeWireHeaderTests",
 	"tests.test_audio_linux.PipeWireTests",
 ]

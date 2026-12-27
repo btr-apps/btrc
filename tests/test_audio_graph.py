@@ -6,16 +6,12 @@ From the repository root:
 
 from __future__ import annotations
 
-import base64
 import os
-import shutil
-import struct
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
@@ -23,7 +19,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 from btrc.build import build  # noqa: E402
 from tests import native_sdks  # noqa: E402
 from manifests import manifest  # noqa: E402
-from shared_tools import thread_sanitizer, without_sanitizer  # noqa: E402
+from shared_tools import thread_sanitizer  # noqa: E402
 
 IMPORTS = """import Library.Audio.DSP.BiquadFilter;
 import Library.Audio.DSP.AudioBusMixer;
@@ -85,16 +81,6 @@ def _run(code: str, environment: dict[str, str] | None = None, memory: int = 0) 
 
 
 class PlayingGraphTests(unittest.TestCase):
-    def test_a_block_size_of_the_caller_that_is_wrong_ends_the_program(self):
-        body = "void main() {\n\tSignalGraph graph = SignalGraph(48000.0);\n\tgraph.renderOffline(8, i64(3) - 3);\n}\n"
-        with self.assertRaisesRegex(AssertionError, r"^exit 1\n(.|\n)*precondition failed in SignalGraph.renderOffline: "
-                                                    r"blockSize > 0 \("):
-            _run(body)
-        # How long the render is can come from a user, so that stays an error to catch.
-        self.assertEqual(_run("void main() {\n\ttry {\n\t\tSignalGraph(48000.0).renderOffline(i64(3) - 4);\n"
-                              "\t} catch (InvalidArgumentError e) {\n\t\tConsole.print(e.message());\n\t}\n}\n"),
-                         ["SignalGraph.renderOffline: totalFrames can't be negative"])
-
     def test_edits_and_parameters_do_not_race_with_the_audio_thread(self):
         with tempfile.TemporaryDirectory() as raw:
             with thread_sanitizer(self, Path(raw)):
@@ -189,30 +175,6 @@ void main() {
 }
 """, {"TSAN_OPTIONS": "exitcode=66 halt_on_error=1"})
         self.assertEqual(lines, ["true true 1 3 0"])
-
-
-class SoundFileTest(unittest.TestCase):
-    @unittest.skipUnless(sys.platform.startswith("linux"), "macOS can't limit the memory of a program")
-    def test_a_broken_flac_file_takes_no_memory_for_what_its_header_promises(self):
-        without_sanitizer("it takes terabytes of addresses, so the program can't start with a limit")
-        info = struct.pack(">HHHIHQ", 16, 65535, 0, 0, 0, 0)[:10] + struct.pack(">Q", 48000 << 44 | 7 << 41 | 15 << 36 | 3000 * 65535) + bytes(16)
-        head = b"fLaC" + struct.pack(">I", 0x80000000 | len(info)) + info
-        lines = _run("""import Library.Audio.FLACCodec;
-import Library.Core.Bytes.Hex;
-
-void main() {
-	MemoryRange<u8> file = MemoryRange.allocate<u8>(100000);
-	file.copyRange(0, Hex.decode("HEAD"), 0, SIZE);
-	try {
-		FLACCodec.decode(file);
-	} catch (FormatError e) {
-		Console.print("refused");
-	} catch (IError e) {
-		Console.print(e.message());
-	}
-}
-""".replace("HEAD", head.hex()).replace("SIZE", str(len(head))), memory=1 << 30)
-        self.assertEqual(lines, ["refused"])
 
 
 DEVICE_IMPORTS = """import Library.Audio.Devices.AudioBlock;
