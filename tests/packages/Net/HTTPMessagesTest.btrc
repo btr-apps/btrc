@@ -4,7 +4,7 @@ import Library.Core.Bytes.Hex;
 import Library.Core.Memory.Runtime;
 import Library.Net.{HTTP, HTTPClient, HTTPFraming, Transport};
 import Library.Testing.Expect;
-import NetTests.Wire;
+import NetTests.MessagesInMemory;
 
 /// What a server reads in a request, or "refused".
 string asRequest(MemoryRange<u8> raw) {
@@ -62,15 +62,6 @@ string written(Function<MemoryRange<u8>()> make) {
 	} catch (FormatError e) {
 		return "refused";
 	}
-}
-
-HTTPHeaders headersOf(Vector<(string, string)> all) {
-	HTTPHeaders headers = HTTPHeaders();
-	for header in all {
-		var (name, value) = header;
-		headers.add(name, value);
-	}
-	return headers;
 }
 
 @test void anAnswerIsWrittenWithTheLengthThatItHas() {
