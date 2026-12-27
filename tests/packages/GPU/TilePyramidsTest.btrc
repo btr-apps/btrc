@@ -51,9 +51,12 @@ i64 costs(JobGroup jobs, i64 side) {
 @test(timeoutMs = 60000) void aFrameCostsTheSameForAPictureOfAnySize() {
 	Test.prints([
 		"4096 pixels, 9 levels: at most 90 drawn, more than 961 looked for: false, 0 blank frames",
+		"4096 pixels, 9 levels: at most 90 drawn, more than 961 looked for: false, 0 blank frames",
 		"100000 pixels, 14 levels: at most 90 drawn, more than 961 looked for: false, 0 blank frames",
 	]);
 	JobGroup jobs = JobGroup(3, 4);
+	// The first one also allocates what the workers keep.
+	costs(jobs, 4096);
 	Expect.equal(costs(jobs, 4096), costs(jobs, 100000), "allocations");
 }
 

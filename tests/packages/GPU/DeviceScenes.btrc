@@ -68,6 +68,9 @@ struct Freedom {
 	/// The error of a stored color in steps. Direct3D 12 allows 0.6. Vulkan only says that a color should be rounded to the nearest step, so
 	/// it can be the other one of the two around it.
 	const f64 store = 0.6;
+	/// How far a level of detail can be off. Direct3D 12 has 8 bits below a whole level and Vulkan asks for 4. Metal names no number, and Apple's
+	/// GPUs take level 0.508 for less than a half.
+	const f64 level = 1.0 / 256.0;
 	/// Whether the fourth texel where three faces of a cube meet is another one than the average of the three.
 	const bool cubeCorners = false;
 	/// Whether a direction exactly between two faces takes another one than Vulkan and Direct3D 12 name: z before y, and y before x. Metal names
@@ -93,7 +96,7 @@ class DeviceRig {
 	DeviceRig(GPUDevice device, SceneRig rig) {
 		self.rig = rig;
 		string name = device.adapterInfo.name;
-		self.freedom = device.adapterInfo.kind == GPUBackendKind.Metal ? Freedom(cut = 1.0 / 2048.0, cubeCorners = true, cubeTies = true) : name.contains("llvmpipe") ? Freedom(cut = 1.0 / 8192.0, store = 0.99, dropsFar = true) : name.contains("SwiftShader") ? Freedom(cubeTies = true, cubeEdges = true, largeIsNaN = true) : Freedom();
+		self.freedom = device.adapterInfo.kind == GPUBackendKind.Metal ? Freedom(cut = 1.0 / 2048.0, level = 1.0 / 64.0, cubeCorners = true, cubeTies = true) : name.contains("llvmpipe") ? Freedom(cut = 1.0 / 8192.0, store = 0.99, dropsFar = true) : name.contains("SwiftShader") ? Freedom(cubeTies = true, cubeEdges = true, largeIsNaN = true) : Freedom();
 		i32 places = device.adapterInfo.subPixelBits;
 		self.moved = places < 8 ? CELL >> i64(places) : 0;
 	}

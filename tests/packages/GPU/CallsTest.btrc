@@ -159,17 +159,17 @@ Vector<f32> floatsAt(Vector<u8> bytes, i64 at, i64 count) {
 	Expect.equalItems(argumentsOf(call, []), ["buffer 1 0 true false 32", "buffer 2 0 true false 32"]);
 }
 
-/// The shader finds each value where the call put it.
+/// The shader finds each value where the call put it. A group has 64 threads, and the buffers have 128 places.
 void brightens(GPUDevice device) {
 	const u32 usage = BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST;
-	MemoryRange<u8> given = MemoryRange.allocate<u8>(512);
-	for (i64 n = 0; n < 128; n += 1) {
+	MemoryRange<u8> given = MemoryRange.allocate<u8>(2048);
+	for (i64 n = 0; n < 512; n += 1) {
 		Bytes.writeF32LE(given, n * 4, f32(n));
 	}
 	ShaderCalls shaders = ShaderCalls(device);
-	GPUBuffer input = device.createBuffer(512, usage);
+	GPUBuffer input = device.createBuffer(2048, usage);
 	try {
-		GPUBuffer output = device.createBuffer(512, usage);
+		GPUBuffer output = device.createBuffer(2048, usage);
 		try {
 			input.writeBytes(0, given);
 			GPUCommandEncoder encoder = device.createCommandEncoder();
@@ -177,21 +177,22 @@ void brightens(GPUDevice device) {
 			shaders.dispatch(encoder, GPU.call(brighten, input.argument(), output.argument(), 1.5, givenLook(), TURN, f32x3(4.0, 5.0, 6.0), u32x2(8, 4)), 32);
 			encoder.endComputePass();
 			device.queue.submit(encoder.finish());
-			MemoryRange<u8> made = output.readBytes(0, 512);
+			MemoryRange<u8> made = output.readBytes(0, 2048);
 			for (i64 i = 0; i < 32; i += 1) {
 				// The turn swaps x and y and doubles z. The amount and the gain make 3.
 				f32 x = f32(i * 4);
 				Vector<f32> wanted = [(x + 1.0 + 4.0) * 3.0 + 0.5, (x * 2.0 + 5.0) * 3.0 + 0.25, ((x + 2.0) * 6.0 + 6.0) * 3.0, 9.0];
 				Expect.equalItems([Bytes.readF32LE(made, i * 16), Bytes.readF32LE(made, i * 16 + 4), Bytes.readF32LE(made, i * 16 + 8), Bytes.readF32LE(made, i * 16 + 12)], wanted, f"{i} on {device.adapterInfo.name}");
 			}
+			Expect.isTrue(made.sliceFrom(512) == MemoryRange.allocate<u8>(1536), "nothing where the size ends");
 			GPUCommandEncoder next = device.createCommandEncoder();
 			next.beginComputePass();
 			shaders.dispatch(next, GPU.call(clear, input.argument()), 4);
 			shaders.dispatch(next, GPU.call(write, output.argument(), 7.5), 1);
 			next.endComputePass();
 			device.queue.submit(next.finish());
-			Expect.isTrue(input.readBytes(0, 64) == MemoryRange.allocate<u8>(64), "cleared");
-			Expect.isTrue(input.readBytes(64, 448) == given.sliceFrom(64), "and nothing after it");
+			Expect.isTrue(input.readBytes(0, 1024) == MemoryRange.allocate<u8>(1024), "cleared");
+			Expect.isTrue(input.readBytes(1024, 1024) == given.sliceFrom(1024), "and nothing after it");
 			Expect.equal(Bytes.readF32LE(output.readBytes(0, 4), 0), 7.5);
 		} finally {
 			output.close();

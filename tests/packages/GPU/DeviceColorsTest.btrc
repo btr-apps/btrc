@@ -98,13 +98,19 @@ bool isOdd(f32x4 at) {
 	return all.reduce(false, (found, c) => found || c != c || Math.abs(c) > 1048576.0);
 }
 
-/// Whether a coordinate can take either of two texels of the larger level.
+/// Whether a sampler that takes the nearest level can take either of the two.
+bool isHalfway(f32 level, Freedom freedom) {
+	return Math.abs(f64(level) - 0.5) <= freedom.level;
+}
+
+/// Whether a coordinate can take either of two texels of the level that is nearest.
 bool isBetweenTexels(f32x4 at) {
-	return isNearBoundary(f64(at.x) * f64(WIDTH)) || isNearBoundary(f64(at.y) * f64(HEIGHT));
+	i32 level = at.w > 0.5 ? 1 : 0;
+	return isNearBoundary(f64(at.x) * f64(WIDTH >> level)) || isNearBoundary(f64(at.y) * f64(HEIGHT >> level));
 }
 
 /// A coordinate has 8 bits below the texel, so one within 1/512 texel of a boundary can take either side, and a weight can be off by 1/256 for
-/// each axis and for the two levels. A level halfway between two can be rounded up, as in Direct3D 12, or down, as Vulkan prefers.
+/// each axis. A level can be off by what `Freedom` says, so one about halfway between two can be rounded up or down.
 @test(timeoutMs = 60000) void aGPUSamplesTheTexelsThatTheAddressModeNames() {
 	Test.needs(TestNeed.GPU);
 	Vector<f32x4> at = coordinates();
@@ -115,22 +121,22 @@ bool isBetweenTexels(f32x4 at) {
 					bool isLinear = how == GPUFilterMode.Linear;
 					Vector<f32> got = each.rig.firstOfEach("samples", texture, samplerOf(mode, how, how, how), at);
 					for (i64 n = 0; n < at.length; n += 1) {
-						if (isOdd(at[n]) || !isLinear && (isBetweenTexels(at[n]) || at[n].w == 0.5)) {
+						if (isOdd(at[n]) || !isLinear && (isBetweenTexels(at[n]) || isHalfway(at[n].w, each.freedom))) {
 							continue;
 						}
 						f64 wanted = sampleOf(levelTexels(), i64(WIDTH), i64(HEIGHT), at[n], mode, isLinear, isLinear);
-						Expect.near(f64(got[n]), wanted, isLinear ? 3.0 / 256.0 : 0.0, f"{mode}, {how} at {at[n]}");
+						Expect.near(f64(got[n]), wanted, isLinear ? 2.0 / 256.0 + each.freedom.level : 0.0, f"{mode}, {how} at {at[n].x}, {at[n].y}, {at[n].z}, {at[n].w}");
 					}
 				}
 			}
 			SamplerDesc how = samplerOf(GPUAddressMode.Repeat, GPUFilterMode.Linear, GPUFilterMode.Nearest, GPUFilterMode.Nearest);
 			Vector<f32> got = each.rig.firstOfEach("samples", texture, how, at);
 			for (i64 n = 0; n < at.length; n += 1) {
-				if (isOdd(at[n]) || at[n].w == 0.5 || at[n].w <= 0.0 && isBetweenTexels(at[n])) {
+				if (isOdd(at[n]) || isHalfway(at[n].w, each.freedom) || at[n].w <= 0.0 && isBetweenTexels(at[n])) {
 					continue;
 				}
 				f64 wanted = sampleOf(levelTexels(), i64(WIDTH), i64(HEIGHT), at[n], GPUAddressMode.Repeat, at[n].w > 0.0, false);
-				Expect.near(f64(got[n]), wanted, 2.0 / 256.0, f"by level, at {at[n]}");
+				Expect.near(f64(got[n]), wanted, 2.0 / 256.0, f"by level, at {at[n].x}, {at[n].y}, {at[n].z}, {at[n].w}");
 			}
 		});
 	});
@@ -145,7 +151,7 @@ bool isBetweenTexels(f32x4 at) {
 				bool isLinear = how == GPUFilterMode.Linear;
 				Vector<f32> got = each.rig.sampledSlices("samples3D", samplerOf(mode, how, how, how), volume(), halves(volumeTexels()), at);
 				for (i64 n = 0; n < at.length; n += 1) {
-					Expect.near(f64(got[n]), volumeSample(volumeTexels(), 3, 2, 4, at[n], mode, isLinear), isLinear ? 3.0 / 256.0 : 0.0, f"{mode}, {how} at {at[n]}");
+					Expect.near(f64(got[n]), volumeSample(volumeTexels(), 3, 2, 4, at[n], mode, isLinear), isLinear ? 3.0 / 256.0 : 0.0, f"{mode}, {how} at {at[n].x}, {at[n].y}, {at[n].z}, {at[n].w}");
 				}
 			}
 		}
@@ -169,7 +175,7 @@ bool isBetweenTexels(f32x4 at) {
 				CubeLook filtered = rule.look(at[n], true);
 				bool isOpen = each.freedom.cubeTies && isBetweenFaces(at[n]) || each.freedom.cubeCorners && filtered.isAtCorner || isLinear && each.freedom.cubeEdges && filtered.isBeyondEdge;
 				if (!isOpen) {
-					Expect.near(f64(got[n]), rule.sample(at[n], isLinear), isLinear ? 2.0 / 256.0 : 0.0, f"{how} at {at[n]}");
+					Expect.near(f64(got[n]), rule.sample(at[n], isLinear), isLinear ? 2.0 / 256.0 : 0.0, f"{how} at {at[n].x}, {at[n].y}, {at[n].z}, {at[n].w}");
 				}
 			}
 		}
@@ -202,7 +208,7 @@ bool isBetweenFaces(f32x4 at) {
 			each.rig.withDepths(depthState(slanted), 0.0, 1.0, slope(), (texture) => {
 				Vector<f32> got = each.rig.firstOfEach("compares", texture, samplerOf(GPUAddressMode.ClampToEdge, how, how, how, GPUCompareOp.LessEqual), at);
 				for (i64 n = 0; n < at.length; n += 1) {
-					Expect.near(f64(got[n]), comparedShare(depths, at[n], isLinear), isLinear ? 2.0 / 256.0 : 0.0, f"{how} at {at[n]}");
+					Expect.near(f64(got[n]), comparedShare(depths, at[n], isLinear), isLinear ? 2.0 / 256.0 : 0.0, f"{how} at {at[n].x}, {at[n].y}, {at[n].z}, {at[n].w}");
 				}
 			});
 		}

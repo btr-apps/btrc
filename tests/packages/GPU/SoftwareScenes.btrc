@@ -160,7 +160,7 @@ class SceneRig {
 				colors.writeBytes(0, values);
 				Handle<GPUBuffer> given = colors.id;
 				self.drawOnce(RenderPassDesc([cleared(texture.id)]), pipeline, floatBytes(everywhere(f32x4(0.0))), (encoder) => {
-					encoder.bindBuffer(0, given, 0, SHADER_STAGE_PIXEL);
+					encoder.bindBuffer(1, given, 0, SHADER_STAGE_PIXEL);
 				});
 			} finally {
 				colors.close();
@@ -272,17 +272,17 @@ void registerShaders(SoftwareBackend software) {
 		input.emit(input.varying(0));
 	});
 	software.registerPixelShader("picked", (SoftwareFragmentInput input) => {
-		input.emit(input.readBufferF32x4(0, i64(input.fragCoord.x) * 16));
+		input.emit(input.readBufferF32x4(1, i64(input.fragCoord.x) * 16));
 	});
 	software.registerPixelShader("textured", (SoftwareFragmentInput input) => {
 		f32x4 at = input.varying(0);
-		input.emit(input.sampleTexture2D(0, 1, at.x, at.y));
+		input.emit(input.sampleTexture2D(1, 2, at.x, at.y));
 	});
 	// The second sample's coordinates move as many times faster as the first one's color says.
 	software.registerPixelShader("chained", (SoftwareFragmentInput input) => {
 		f32x4 at = input.varying(0);
-		f32 more = 1.0 + input.sampleTexture2D(0, 1, at.x, at.y).x;
-		input.emit(input.sampleTexture2D(0, 1, at.x * more, at.y * more));
+		f32 more = 1.0 + input.sampleTexture2D(1, 2, at.x, at.y).x;
+		input.emit(input.sampleTexture2D(1, 2, at.x * more, at.y * more));
 	});
 	software.registerComputeShader("stores", (SoftwareComputeContext context) => {
 		context.storeTexel2D(1, context.globalIdX, 0, context.readBufferF32x4(0, i64(context.globalIdX) * 16));
@@ -452,8 +452,8 @@ void withNumberedLevels(SceneRig rig, Function<void(Function<Vector<f32>(string,
 			Handle<GPUSampler> how = sampler.id;
 			body((shader, step) => {
 				MemoryRange<u8> picture = rig.shapes(GPUTopology.TriangleList, 3, step.triangle(), target = ColorTargetState(GPUFormat.RGBA32Float), pixel = shader, with = (encoder) => {
-					encoder.bindTexture(0, texture, SHADER_STAGE_PIXEL);
-					encoder.bindSampler(1, how, SHADER_STAGE_PIXEL);
+					encoder.bindTexture(1, texture, SHADER_STAGE_PIXEL);
+					encoder.bindSampler(2, how, SHADER_STAGE_PIXEL);
 				})[0];
 				Vector<f32> red = [];
 				for (i64 at = 0; at < picture.length; at += 16) {

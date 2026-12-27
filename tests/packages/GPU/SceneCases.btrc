@@ -290,8 +290,11 @@ Vector<FirstLevel> firstLevels() {
 		plain.push(u8(random.nextRange(0, 256)));
 	}
 	Vector<u8> curved = [];
+	// No average of these is halfway between two codes: the format is averaged as floats, whose error decides then.
+	const Vector<u8> alphas = [240, 174, 52, 105, 10, 101, 137, 43, 244, 216, 255, 244, 124, 107, 147, 182];
 	for (i64 n = 0; n < 4 * 4 * 4; n += 1) {
-		curved.push(u8(random.nextRange(0, 256)));
+		u8 any = u8(random.nextRange(0, 256));
+		curved.push(n % 4 == 3 ? alphas[n / 4] : any);
 	}
 	Vector<u8> floats = [];
 	for value in texelValues(15, 11) {
