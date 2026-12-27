@@ -380,9 +380,10 @@ class Swinging extends DrawnTheme {
 	look.spin = 0.0;
 	rows.go(0, look, appearance, Piece.ProgressFill, part);
 	rows.tick(0.1);
-	Expect.near(rows.turnAt(0), 337.5, 0.01);
+	// It goes there on the spring for a form.
+	Expect.near(rows.turnAt(0), 360.0 - Spring(0.222, 0.4).step(0.1).away(45.0, 0.0), 0.01);
 	rows.endFrame();
-	rows.tick(0.2);
+	rows.tick(1.0);
 	Expect.near(rows.turnAt(0), 360.0, 0.01);
 	rows.endFrame();
 	Expect.isFalse(rows.endFrame());
@@ -410,14 +411,15 @@ class Swinging extends DrawnTheme {
 	rows.put(0, hovered, part);
 	rows.go(0, pressed, appearance, Piece.Button, part);
 	LookRow seen = rows.rowOf(0);
-	// It begins with a fifth of its size, and at first nobody sees a difference.
-	Expect.equal(seen.overPaint % 256, PAINT_POINTER);
+	// It begins with a fifth of its size, and at first it has the color around it, so one color is all there is to paint.
+	Expect.equal(seen.overPaint % 256, PAINT_FLAT);
 	Expect.near(f64(seen.overLine.startPoints), 20.0, 0.001);
 	Expect.near(f64(seen.over.from.w), 0.2, 0.001);
 	Expect.near(f64(seen.over.to.w), 0.2, 0.001);
 	rows.tick(0.2);
 	rows.endFrame();
 	seen = rows.rowOf(0);
+	Expect.equal(seen.overPaint % 256, PAINT_POINTER);
 	Expect.near(f64(seen.overLine.startPoints), 60.0, 0.01);
 	Expect.near(f64(seen.over.from.w), 0.4, 0.001);
 	// Another fact changes while it's pressed, and the light goes on.
