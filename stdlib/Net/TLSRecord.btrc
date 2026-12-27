@@ -360,10 +360,10 @@ class TLSRecordEngine {
 		}
 	}
 
-	/// Ends a handshake that failed with `cause`, and returns the error for the caller, which always says which alert belongs to it.
+	/// Notes that a handshake failed with `cause`, and returns the error for the caller, which always says which alert belongs to it. The peer
+	/// hears of it when the stream is closed. That is up to the caller, which may have to end a poller's watch of the socket first.
 	TLSError handshakeError(string side, IError cause) {
 		self.fail(cause);
-		self.end();
 		try {
 			throw cause;
 		} catch (TLSError e) {
@@ -990,8 +990,9 @@ class TLSRecordEngine {
 		}
 	}
 
-	/// Sends `close_notify`, wipes all session keys and record buffers, and closes the underlying transport.
-	@closes @noThrow public void close() {
+	/// Sends `close_notify`, wipes all session keys and record buffers, and closes the underlying transport. Unless it `waits`, it tries that once.
+	@closes @noThrow public void close(bool waits = true) {
+		self.closeTimeoutMs = waits ? self.closeTimeoutMs : 0;
 		self.end();
 	}
 }

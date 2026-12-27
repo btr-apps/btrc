@@ -1,7 +1,8 @@
 //! TestPackage: a package that `btrc-build test` was given, or found in a folder, and what is tested in it.
 
 import BtrcTest.WrongPrograms;
-import Library.System.{Directory, File, Path};
+import Library.Core.Data.{ParseError, TOML};
+import Library.System.{Directory, Env, File, Path};
 
 const string MANIFEST = "btrc.toml";
 const string SOURCE = ".btrc";
@@ -25,19 +26,21 @@ class TestPackage {
 	/// The folder as the command line had it, or below a folder that it had.
 	const string folder;
 	const PackageKind kind;
-	/// The errors that comments name.
+	/// The errors that comments name in the files that are for this system.
 	const Vector<NamedError> named;
 
 	TestPackage(string folder) {
 		self.folder = folder;
-		Vector<NamedError> named = NamedError.find(File.readText(Path.join(folder, MANIFEST)), MANIFEST);
+		string manifest = File.readText(Path.join(folder, MANIFEST));
+		Vector<string> elsewhere = filesOfOthers(manifest);
+		Vector<NamedError> named = NamedError.find(manifest, MANIFEST);
 		bool listsTests = false;
 		for file in TestPackage.sources(folder, folder) {
 			string text = File.readText(file);
 			named.extend(NamedError.find(text, Path.relativeTo(file, folder)));
 			listsTests = listsTests || text.contains(LISTS_TESTS);
 		}
-		self.named = named;
+		self.named = named.filter((each) => !elsewhere.contains(each.file));
 		self.kind = !named.isEmpty ? PackageKind.WrongPrograms : listsTests ? PackageKind.Tests : PackageKind.Program;
 	}
 
@@ -80,4 +83,42 @@ class TestPackage {
 			return files;
 		}
 	}
+}
+
+/// The files of a package that its manifest has only for other systems. The compiler leaves them out here, and so reports nothing in them.
+Vector<string> filesOfOthers(string manifest) {
+	Vector<string> found = [];
+	if (!manifest.contains("platform")) {
+		return found;
+	}
+	string here = PlatformInfo.current().os;
+	try {
+		for entry in valuesIn(tableOf(TOML.parse(manifest)["platform"]), "modules") {
+			Map<string, TOMLValue> module = tableOf(entry);
+			if (!textsIn(module, "os").contains(here)) {
+				found.extend(textsIn(module, "modules"));
+				found.push(textOf(module["file"]));
+			}
+		}
+	} catch (ParseError _broken) {
+		// The compiler reports what is wrong with the manifest.
+	}
+	return found;
+}
+
+Map<string, TOMLValue> tableOf(TOMLValue? value) {
+	return value == null ? {} : TOML.asTable(value) || {};
+}
+
+string textOf(TOMLValue? value) {
+	return value == null ? "" : TOML.asString(value) || "";
+}
+
+Vector<TOMLValue> valuesIn(Map<string, TOMLValue> table, string name) {
+	TOMLValue? value = table[name];
+	return value == null ? [] : TOML.asArray(value) || [];
+}
+
+Vector<string> textsIn(Map<string, TOMLValue> table, string name) {
+	return valuesIn(table, name).map((each) => textOf(each));
 }

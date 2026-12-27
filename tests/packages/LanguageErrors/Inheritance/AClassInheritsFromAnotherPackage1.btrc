@@ -1,0 +1,113 @@
+//! Classes that extend others, methods that replace the parent's, abstract classes and interfaces.
+
+import Neighbor.Solids;
+import Shapes.Boxes;
+
+class Prism extends Solid {
+	public i64 side;
+
+	public Prism(i64 side) {
+		super(5);
+		self.side = side;
+	}
+
+	public override i64 base() {
+		return self.side * self.side;
+	}
+}
+
+void aClassInheritsFromAnotherPackage1() {
+	Console.print(Prism(2).hidden); // 25: error E0115: 'hidden' isn't exported, so only its package can use it
+}
+
+void aClassInheritsFromAnotherPackage2() {
+	Console.print(Prism(2).inner()); // 25: error E0115: 'inner' isn't exported, so only its package can use it
+}
+
+void aClassInheritsFromAnotherPackage3() {
+	Console.print(Prism(2).hidden()); // 25: error E0115: 'hidden' isn't exported, so only its package can use it
+}
+
+void aClassInheritsFromAnotherPackage4() {
+	i64 a = Prism(2).inner; // 19: error E0115: 'inner' isn't exported, so only its package can use it
+}
+
+void aClassInheritsFromAnotherPackage5() {
+	Console.print(Prism(2).room); // 25: error E0115: 'room' isn't exported, so only its package can use it
+}
+
+void aClassInheritsFromAnotherPackage6() {
+	Console.print(Prism(2).room()); // 25: error E0115: 'room' isn't exported, so only its package can use it
+}
+
+void aClassInheritsFromAnotherPackage7() {
+	i64 a = Prism(2).kept; // 19: error E0115: 'kept' isn't exported, so only its package can use it
+}
+
+void aClassInheritsFromAnotherPackage8() {
+	Prism(2).kept = 2; // 11: error E0115: 'kept' isn't exported, so only its package can use it
+}
+
+void aClassInheritsFromAnotherPackage9() {
+	Prism(2).kept += 2; // 11: error E0115: 'kept' isn't exported, so only its package can use it
+}
+
+class Bad extends Prism {
+	public Bad() {
+		super(1);
+	}
+
+	override i64 inner() { // 15: error E0115: 'inner' isn't exported, so only its package can use it
+		return 3;
+	}
+}
+
+void aClassInheritsFromAnotherPackage10() {
+	Console.print(true);
+}
+
+class Ledger {
+	public i64 total = 3;
+}
+
+class Holds<T> {
+	public T? one = null;
+}
+
+public interface IStore {
+	Ledger ledger { get; } // 9: error E0131: every package can use 'ledger', but only this one can use its type 'Ledger'
+}
+
+void whatIsPublicHasPublicTypes1() {
+	Console.print(true);
+}
+
+public class Shelf {
+	public Ledger open() { // 16: error E0131: every package can use 'open', but only this one can use its type 'Ledger'
+		return Ledger();
+	}
+}
+
+void whatIsPublicHasPublicTypes2() {
+	Console.print(true);
+}
+
+public struct Row {
+	public Vector<Ledger> all; // 24: error E0131: every package can use 'all', but only this one can use its type 'Ledger'
+}
+
+void whatIsPublicHasPublicTypes4() {
+	Console.print(true);
+}
+
+public enum Made { None, One(Ledger given) } // 37: error E0131: every package can use 'given', but only this one can use its type 'Ledger'
+
+void whatIsPublicHasPublicTypes5() {
+	Console.print(true);
+}
+
+public void count(Function<void(Ledger)> each) {} // 42: error E0131: every package can use 'each', but only this one can use its type 'Ledger'
+
+void whatIsPublicHasPublicTypes6() {
+	Console.print(true);
+}

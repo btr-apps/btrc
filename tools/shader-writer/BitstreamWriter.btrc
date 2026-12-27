@@ -12,7 +12,7 @@ struct Numbered {
 	const i64 number;
 }
 
-/// The distance between two marks, as a word at `at`.
+/// The distance between two marks, as a word at `at` that counts pieces of `unit` bits.
 struct Span {
 	const i64 at;
 	const string end;
@@ -45,6 +45,7 @@ class BitstreamWriter {
 	private i64 here = 0;
 
 	private const ByteWriter out = ByteWriter();
+	/// The bits before each mark.
 	private const Map<string, i64> marks = Map<string, i64>();
 	private const Vector<Span> spans = [];
 	/// Where the digest is, and how it is made.
@@ -82,12 +83,12 @@ class BitstreamWriter {
 				case NodeKind.Bytes:
 					self.bytes(node.nodes);
 				case NodeKind.Mark:
-					self.marks[node.words[0]] = self.out.length;
+					self.marks[node.words[0]] = self.out.length * 8;
 				case NodeKind.Bits:
 					self.number(node.nodes);
 					self.bits(node.nodes);
 				case NodeKind.Span:
-					i64 unit = node.words.length > 2 ? i64(integer(node.words[2])) : 1;
+					i64 unit = node.words.length > 2 ? i64(integer(node.words[2])) : 8;
 					self.spans.push(Span(self.out.length, node.words[0], node.words[1], unit));
 					self.out.writeU32LE(0);
 				case NodeKind.Digest:
@@ -95,8 +96,8 @@ class BitstreamWriter {
 					self.digest = node.words[0];
 					self.out.writeU64LE(0);
 					self.out.writeU64LE(0);
-				case NodeKind.Record, NodeKind.Block, NodeKind.Definition, NodeKind.Instruction:
-					throw FormatError("a record, a block and a definition are in a bitstream");
+				case NodeKind.Record, NodeKind.Block, NodeKind.Raw, NodeKind.Definition, NodeKind.Instruction:
+					throw FormatError("a record, a block, a definition and a number of some bits are in a bitstream");
 			}
 		}
 	}
@@ -165,8 +166,13 @@ class BitstreamWriter {
 				case NodeKind.Instruction:
 					self.recordOf(bits, width, node.words[2], self.operands(node.words.sliceFrom(3), true));
 					self.count(node);
-				case NodeKind.Atom, NodeKind.Bits, NodeKind.Bytes, NodeKind.Mark, NodeKind.Span, NodeKind.Digest:
-					throw FormatError("a bitstream has records, blocks and definitions");
+				case NodeKind.Raw:
+					bits.writeBitsLSB(numbersOf(node.words[1])[0], i64(integer(node.words[0])));
+				case NodeKind.Mark:
+					// The bitstream comes behind what is written up to now.
+					self.marks[node.words[0]] = self.out.length * 8 + bits.bitLength;
+				case NodeKind.Atom, NodeKind.Bits, NodeKind.Bytes, NodeKind.Span, NodeKind.Digest:
+					throw FormatError("a bitstream has records, blocks, definitions, marks and numbers of some bits");
 			}
 		}
 	}
@@ -272,37 +278,16 @@ class BitstreamWriter {
 	}
 }
 
-/// The MD5 digest of `data`: `rfc` pads it as RFC 1321 says, and `framed` has the number of its bits before the last block and
-/// after it, as a container of Direct3D wants it.
+/// The MD5 digest of `data`: `rfc` pads it as RFC 1321 says, and `framed` as a container of Direct3D wants it.
 MemoryRange<u8> digestOf(const MemoryRange<u8> data, string mode) {
-	MD5 digest = MD5();
-	if (mode == "rfc") {
-		digest.update(data);
-		return digest.finish();
+	switch (mode) {
+		case "rfc":
+			MD5 digest = MD5();
+			digest.update(data);
+			return digest.finish();
+		case "framed":
+			return MD5.ofContainer(data);
+		default:
+			throw FormatError(f"unknown digest mode '{mode}'");
 	}
-	if (mode != "framed") {
-		throw FormatError(f"unknown digest mode '{mode}'");
-	}
-	u32 bits = u32(u64(data.length) * 8 & 0xFFFFFFFF);
-	ByteWriter all = ByteWriter(data.length + 128);
-	i64 whole = data.length / 64 * 64;
-	bool fits = data.length - whole < 56;
-	all.writeBytes(data.sliceTo(whole));
-	if (fits) {
-		all.writeU32LE(bits);
-	}
-	all.writeBytes(data.sliceFrom(whole));
-	all.writeU8(0x80);
-	if (!fits) {
-		while (all.length % 64 != 0) {
-			all.writeU8(0);
-		}
-		all.writeU32LE(bits);
-	}
-	while (all.length % 64 != 60) {
-		all.writeU8(0);
-	}
-	all.writeU32LE(bits >> 2 | 1);
-	digest.update(all.toMemoryRange());
-	return digest.finishPadded();
 }

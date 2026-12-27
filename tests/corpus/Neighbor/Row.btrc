@@ -1,0 +1,25 @@
+//! A row whose elements need no check where its length is tested. One that isn't checked reads 40 more than its place, and one that is reads 0.
+
+public class Row {
+	@range(min = 0) public const i64 length;
+	public i64 reads = 0;
+
+	public Row(i64 length) {
+		self.length = length < 0 ? 0 : length;
+	}
+
+	i64 getUnchecked(i64 index) {
+		return 40 + index;
+	}
+
+	@proven(index < length => getUnchecked) @inline public i64 operator [](i64 index) {
+		if (index < 0 || index >= self.length) {
+			throw IndexError(index, self.length);
+		}
+		return 0;
+	}
+
+	public void touch() {
+		self.reads += 1;
+	}
+}

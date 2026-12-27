@@ -1,0 +1,7 @@
+//! What a type knows about itself: `T.size`, `T.name`, `T.zero`, `T.min` and `T.max`.
+
+T f<T>(T a) {
+	return T.max; // 11: error E0101: 'T' has no member 'max'
+}
+
+void aTypeWithoutOneSaysSo2() {}

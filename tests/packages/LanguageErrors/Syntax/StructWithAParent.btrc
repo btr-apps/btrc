@@ -1,0 +1,5 @@
+//! A struct has no parent.
+
+class Base {}
+
+struct S extends Base {} // 10: error E0001: expected '<' or 'implements' or '{', found 'extends'

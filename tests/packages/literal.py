@@ -16,7 +16,9 @@ import ast
 import contextlib
 import inspect
 import io
+import json
 import os
+import pty
 import re
 import subprocess
 import sys
@@ -24,6 +26,7 @@ import tempfile
 import time
 import tomllib
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -548,18 +551,36 @@ def with_real_answers(kind: type, name: str, store: str) -> Literal | None:
             setattr(time, each, real)
 
 
+def apart(function, files: list[str]):
+    """What a function of a module of this folder says of each test file, as JSON has it. Each file is read in a process of its own, since
+    its tests change that process, and can leave threads behind. The process ends without waiting for those."""
+    module = function.__module__ if function.__module__ != "__main__" else Path(sys.argv[0]).stem
+    code = (f"import json, os, sys; sys.path[:0] = {sys.path!r}; import {module}; "
+            f"said = json.dumps({module}.{function.__name__}(sys.argv[1])); print(chr(10) + said, flush=True); os._exit(0)")
+
+    def one(file: str):
+        ran = subprocess.run([sys.executable, "-B", "-c", code, file], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True, timeout=3600)
+        if ran.returncode:
+            raise SystemExit(f"{file}: it can't be read, and why is above")
+        return json.loads(ran.stdout.splitlines()[-1])
+
+    with ThreadPoolExecutor(8) as pool:
+        yield from pool.map(one, files)
+
+
 def every(files: list[str], store: str = "") -> list[Literal]:
     """The tests of these files. What they do when they are imported isn't replaced. With a store, a test that looks into an answer
     runs again with real ones."""
     global REAL
-    REAL = subprocess.run, subprocess.Popen, unittest.TestCase.assertIsNone, engine.build
+    REAL = subprocess.run, subprocess.Popen, unittest.TestCase.assertIsNone, engine.build, os.fork, pty.fork
     engine.build = note
     native_sdks.host_audio = lambda *_: {}  # `nix develop` has the headers of ALSA and PipeWire
     found = []
     for file in files:
         module = __import__(file)
         subprocess.run, unittest.TestCase.assertIsNone = started, expects_no_program(REAL[2])
-        subprocess.Popen = lambda command, *_, **__: refuse("starts a program and goes on")
+        # A copy of this process would go on reading the tests too.
+        subprocess.Popen = os.fork = pty.fork = lambda *_, **__: refuse("starts a program and goes on")
         try:
             for name, kind in vars(module).items():
                 if not (isinstance(kind, type) and issubclass(kind, unittest.TestCase) and kind.__module__ == file):
@@ -579,7 +600,7 @@ def every(files: list[str], store: str = "") -> list[Literal]:
                     if test.why and not test.refused and test.made:
                         found[found.index(test)] = with_real_answers(kind, test.name.rpartition(".")[2], store) or test
         finally:
-            subprocess.run, subprocess.Popen, unittest.TestCase.assertIsNone = REAL[:3]
+            subprocess.run, subprocess.Popen, unittest.TestCase.assertIsNone, _, os.fork, pty.fork = REAL
     engine.build = REAL[3]
     return found
 

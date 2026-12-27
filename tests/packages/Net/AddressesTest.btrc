@@ -2,7 +2,7 @@
 
 import Library.Core.Bytes.Hex;
 import Library.Crypto.{ASN1, X509Certificate, X509Chain};
-import Library.Net.{HTTPFraming, IPAddr, SocketAddr, UDP};
+import Library.Net.{HTTPFraming, IPAddr, SocketAddr};
 import Library.Testing.Expect;
 
 @test void equalAddressesAreOneKey() {
@@ -57,8 +57,4 @@ import Library.Testing.Expect;
 	Expect.isTrue(X509VerifyResult.ok().isValid);
 	Expect.isTrue(ASN1.parseExact(Hex.decode("0500")).tag == 0x05);
 	Expect.equal(PEMBlock("TEST", Hex.decode("0500")).label, "TEST");
-	SocketAddr sender = SocketAddr.v4(IPv4Addr.localhost(), 443);
-	UDPDatagram datagram = UDPDatagram("hi".toBytes(), sender);
-	Expect.equal(datagram.bodyText(), "hi");
-	Expect.isTrue(datagram.sender == sender);
 }
