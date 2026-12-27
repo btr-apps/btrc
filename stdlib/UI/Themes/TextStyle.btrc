@@ -123,8 +123,10 @@ public struct TextStyle {
 	public const bool hasEqualDigits;
 	/// How far each line is moved up from the middle of its place, in points, for a product whose texts aren't in the middle of a control.
 	public const f64 raised;
+	/// Whether its letters are drawn as macOS does it: a little wider than the font has them, and more so in a bright color.
+	public const bool isWider;
 
-	public TextStyle(Typeface? face, f64 size, f64 line, f64 weight = 400.0, f64 tracking = 0.0, f64 wordSpace = 0.0, f64? cut = null, bool hasEqualDigits = false, f64 raised = 0.0) {
+	public TextStyle(Typeface? face, f64 size, f64 line, f64 weight = 400.0, f64 tracking = 0.0, f64 wordSpace = 0.0, f64? cut = null, bool hasEqualDigits = false, f64 raised = 0.0, bool isWider = false) {
 		self.face = face;
 		self.size = size;
 		self.line = line;
@@ -134,11 +136,12 @@ public struct TextStyle {
 		self.cut = cut;
 		self.hasEqualDigits = hasEqualDigits;
 		self.raised = raised;
+		self.isWider = isWider;
 	}
 
 	/// Whether a text looks the same in both. A theme makes each of its typefaces once.
 	public bool isSameAs(TextStyle other) {
-		return self.face === other.face && self.size == other.size && self.line == other.line && self.weight == other.weight && self.tracking == other.tracking && self.wordSpace == other.wordSpace && self.cut == other.cut && self.hasEqualDigits == other.hasEqualDigits && self.raised == other.raised;
+		return self.face === other.face && self.size == other.size && self.line == other.line && self.weight == other.weight && self.tracking == other.tracking && self.wordSpace == other.wordSpace && self.cut == other.cut && self.hasEqualDigits == other.hasEqualDigits && self.raised == other.raised && self.isWider == other.isWider;
 	}
 
 	/// What a window that we draw has for `role`: the system's family with our sizes.

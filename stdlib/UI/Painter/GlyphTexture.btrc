@@ -2,7 +2,7 @@
 //! colors, such as emoji, go into the texture of the pictures.
 
 import Library.Fonts.{GlyphOutline, GlyphPicture, LetterPicture};
-import Library.UI.Painter.{ChangedRows, PictureTexture, Shelves};
+import Library.UI.Painter.{ChangedRows, PictureTexture, Shelves, WiderLetters};
 
 /// How wide and high a layer of the texture is, in pixels.
 public const i64 GLYPH_SIDE = 1024;
@@ -19,6 +19,8 @@ struct GlyphKey {
 	/// The size of the text in pixels, times 64, and the quarter of a pixel that the letter begins at.
 	const u32 size;
 	const u32 quarter;
+	/// By which step it's wider than in the font.
+	const u32 wider = 0;
 }
 
 /// Where a letter is in the texture, and where it belongs on the screen, all in pixels.
@@ -125,10 +127,10 @@ public class GlyphTexture {
 
 	/// Where `glyph` of `shapes` is, for a text that is `pixels` high and begins `quarter` quarters of a pixel to the right of a whole
 	/// one. It's drawn if it isn't there yet. Null means that it's too large for the texture, that its picture isn't there yet, or that it has
-	/// to wait for the next frame.
-	public GlyphSpot? spotOf(IGlyphShapes shapes, i64 glyph, f64 pixels, i64 quarter) {
+	/// to wait for the next frame. `wider` is a step of `WiderLetters`; what comes as a finished picture is the same at each.
+	public GlyphSpot? spotOf(IGlyphShapes shapes, i64 glyph, f64 pixels, i64 quarter, u8 wider = NOT_WIDER) {
 		u32 size = u32(Math.round(Math.clamp(pixels, 0.0, 4096.0) * 64.0));
-		GlyphKey key = GlyphKey(shapes.number, u32(glyph), size, u32(quarter));
+		GlyphKey key = GlyphKey(shapes.number, u32(glyph), size, u32(quarter), u32(wider));
 		GlyphSpot? found = self.spots[key];
 		if (found != null) {
 			return found;
@@ -137,16 +139,17 @@ public class GlyphTexture {
 		if (drawn != null) {
 			// A finished picture is the same at every quarter.
 			GlyphKey only = GlyphKey(shapes.number, u32(glyph), size, 0);
-			found = quarter == 0 ? null : self.spots[only];
+			found = quarter == 0 && wider == NOT_WIDER ? null : self.spots[only];
 			LetterPicture? picture = found == null ? drawn.pictureOf(glyph, pixels) : null;
 			return picture == null ? found : self.spotFor(only, picture);
 		}
 		f64 shift = f64(quarter) / f64(GLYPH_QUARTERS);
-		GlyphBounds bounds = GlyphPicture.boundsOf(shapes, glyph, pixels, shift, self.space);
+		f64 more = widerBy(wider, pixels);
+		GlyphBounds bounds = GlyphPicture.boundsOf(shapes, glyph, pixels, shift, self.space, more);
 		GlyphSpot? spot = self.take(bounds.width, bounds.height, bounds.left, bounds.top, false);
 		if (spot != null) {
 			if (!spot.isEmpty) {
-				GlyphPicture.draw(shapes, glyph, pixels, shift, self.space, self.texels.sliceFrom(startOf(spot)), GLYPH_SIDE);
+				GlyphPicture.draw(shapes, glyph, pixels, shift, self.space, self.texels.sliceFrom(startOf(spot)), GLYPH_SIDE, more);
 			}
 			self.spots[key] = spot;
 		}

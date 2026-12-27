@@ -4,7 +4,7 @@ import Library.Fonts.{FontFace, GlyphOutline};
 import Library.Geometry.Rect;
 import Library.Image.Color;
 import Library.UI.Drawn.{Beats, ControlState, DrawnNode, PartRows};
-import Library.UI.Painter.DrawList;
+import Library.UI.Painter.{DrawList, WiderLetters};
 import Library.UI.Themes.{Appearance, DrawnTheme, Look, Move, Paint, Part, TextSetter};
 
 /// How many labels can let letters cross over at once.
@@ -25,6 +25,8 @@ class WordChange {
 	bool isNew = false;
 	/// The color that the letters had that go.
 	Color color = Color.black;
+	/// The step of `WiderLetters` that they were drawn with.
+	private u8 step = NOT_WIDER;
 	/// The letters before the last change, and which of them hadn't quite come then.
 	private const PlacedText before = PlacedText();
 	private const Vector<bool> wereComing = [];
@@ -34,10 +36,11 @@ class WordChange {
 
 	WordChange() {}
 
-	void begin(i64 slot, PlacedText shown, f64 x, Color color) {
+	void begin(i64 slot, PlacedText shown, f64 x, Color color, u8 step) {
 		self.slot = slot;
 		self.isNew = true;
 		self.color = color;
+		self.step = step;
 		self.areComing.truncate(0);
 		self.keep(shown, x);
 	}
@@ -123,7 +126,7 @@ class WordChange {
 		i64 next = first;
 		if (face != null) {
 			for glyph in self.leaving.glyphs {
-				next += rows.setGlyph(next, part, glyph.shapes || face, i64(glyph.glyph), self.leaving.size, f64(glyph.x), f64(glyph.y)) ? 1 : 0;
+				next += rows.setGlyph(next, part, glyph.shapes || face, i64(glyph.glyph), self.leaving.size, f64(glyph.x), f64(glyph.y), wider = self.step) ? 1 : 0;
 			}
 		}
 		return next;

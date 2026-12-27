@@ -4,7 +4,8 @@ import Library.Fonts.{FontFace, GlyphOutline};
 import Library.Geometry.Rect;
 import Library.Image.Color;
 import Library.UI.Drawn.{ControlTexts, DrawnObjects, MovingWords};
-import Library.UI.Painter.{DrawList, Instance, PictureTexture};
+import Library.Core.MemoryRange;
+import Library.UI.Painter.{DrawList, Instance, PictureTexture, WiderLetters};
 import Library.UI.Themes.{Glyph, TextSetter, TextStyle};
 
 /// How far from its place a letter may be drawn, in pixels, before all of them are written again.
@@ -34,6 +35,9 @@ class NodeLetters {
 	private const Vector<PlacedText> texts = [];
 	/// The part that each text is on, counted from the first of its node.
 	private const Vector<i64> parts = [];
+	/// Whether its letters are wider in brighter colors, and the step that they were written with.
+	private const Vector<bool> areWider = [];
+	private const Vector<u8> steps = [];
 	private i64 count = 0;
 	private const Vector<PlacedSign> signs = [];
 	/// Which of the letters cross over, or null if all are at rest.
@@ -88,7 +92,7 @@ class NodeLetters {
 
 	/// Gives `change` the letters that are there, before others come.
 	void begin(WordChange change, i64 slot) {
-		change.begin(slot, self.texts[0], self.offset, self.color);
+		change.begin(slot, self.texts[0], self.offset, self.color, self.steps[0]);
 	}
 
 	void keepFor(WordChange change) {
@@ -111,12 +115,15 @@ class NodeLetters {
 		if (self.count == self.texts.length) {
 			self.texts.push(PlacedText());
 			self.parts.push(0);
+			self.areWider.push(false);
+			self.steps.push(NOT_WIDER);
 		}
 		Rect area = text.area;
 		f64 high = lines == 1 ? text.style.line : setter.measure(text.style, text.text, area.width, lines).height;
 		Rect middle = Rect(area.x - x, area.y - y + (area.height - high) / 2.0, area.width, high);
 		setter.set(text.style, text.text, middle, text.align, lines, self.texts[self.count], isRightToLeft);
 		self.parts[self.count] = at;
+		self.areWider[self.count] = text.style.isWider;
 		self.count += 1;
 	}
 
@@ -125,8 +132,19 @@ class NodeLetters {
 		self.signs.push(PlacedSign(shapes, sign.glyph, sign.area.x - x, sign.area.y - y + (sign.area.height - sign.glyph.size) / 2.0, sign.at, spot));
 	}
 
-	/// Whether they have to be written for a node whose corner is at `(x, y)` in the window, `lead` points to the right of their places.
-	bool isOutdated(DrawList rows, f64 x, f64 y, f64 lead) {
+	/// The step of `WiderLetters` for the text `at`, whose node has its first part at `part`. `widerOf` has it for each look.
+	private u8 stepOf(i64 at, DrawList rows, i64 part, const MemoryRange<u8> widerOf) {
+		return self.areWider[at] ? widerOf[i64(rows.partAt(part + self.parts[at]).look)] : NOT_WIDER;
+	}
+
+	/// Whether they have to be written for a node whose corner is at `(x, y)` in the window, `lead` points to the right of their places. The parts of
+	/// the node begin at `part`.
+	bool isOutdated(DrawList rows, i64 part, f64 x, f64 y, f64 lead, const MemoryRange<u8> widerOf) {
+		for (i64 at = 0; at < self.count; at += 1) {
+			if (self.steps[at] != self.stepOf(at, rows, part, widerOf)) {
+				return true;
+			}
+		}
 		f64 scale = f64(rows.pixelsPerPoint);
 		return self.lead != lead || self.generation != rows.glyphs.generation || self.scale != scale || Math.abs(x * scale - Math.floor(x * scale) - self.left) > LETTER_DRIFT
 			|| Math.abs(y * scale - Math.floor(y * scale) - self.top) > LETTER_DRIFT;
@@ -134,7 +152,7 @@ class NodeLetters {
 
 	/// Writes them into `rows` from the instance `first` on, for a node at `(x, y)` in the window whose first part is `part`, and `lead` points to
 	/// the right of their places. The parts are in their places already. Returns how many it has written.
-	i64 write(DrawList rows, i64 first, i64 part, f64 x, f64 y, f64 lead) {
+	i64 write(DrawList rows, i64 first, i64 part, f64 x, f64 y, f64 lead, const MemoryRange<u8> widerOf) {
 		f64 scale = f64(rows.pixelsPerPoint);
 		self.scale = scale;
 		self.lead = lead;
@@ -149,6 +167,8 @@ class NodeLetters {
 		for (i64 i = 0; i < self.count; i += 1) {
 			PlacedText text = self.texts[i];
 			FontFace? face = text.face;
+			u8 step = self.stepOf(i, rows, part, widerOf);
+			self.steps[i] = step;
 			if (face == null) {
 				continue;
 			}
@@ -156,7 +176,7 @@ class NodeLetters {
 			for (i64 at = 0; at < text.glyphs.length; at += 1) {
 				PlacedGlyph glyph = text.glyphs[at];
 				u32 to = change != null && change.isComing(at) ? on + 1 : on;
-				next += rows.setGlyph(next, to, glyph.shapes || face, i64(glyph.glyph), text.size, f64(glyph.x) + lead, f64(glyph.y)) ? 1 : 0;
+				next += rows.setGlyph(next, to, glyph.shapes || face, i64(glyph.glyph), text.size, f64(glyph.x) + lead, f64(glyph.y), wider = step) ? 1 : 0;
 			}
 		}
 		for sign in self.signs {

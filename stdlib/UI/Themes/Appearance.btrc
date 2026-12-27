@@ -163,7 +163,7 @@ public class Appearance {
 		if (!self.person.boldText) {
 			return style;
 		}
-		return TextStyle(style.face, style.size, style.line, Math.min(HEAVIEST, style.weight + BOLDER), style.tracking, style.wordSpace, style.cut, style.hasEqualDigits, style.raised);
+		return TextStyle(style.face, style.size, style.line, Math.min(HEAVIEST, style.weight + BOLDER), style.tracking, style.wordSpace, style.cut, style.hasEqualDigits, style.raised, style.isWider);
 	}
 
 	/// The color of a label for `role`, or null for that of the look that it lies on. A person who wants more contrast gets the look's.

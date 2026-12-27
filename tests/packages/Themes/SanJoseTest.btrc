@@ -173,3 +173,18 @@ EdgeSpan? spanOf(Look look) {
 	// It's a bar again when the end is known.
 	Expect.equal(theme.room(Piece.ProgressTrack, theme.part(Piece.ProgressTrack, 200.0)).height, 6.0);
 }
+
+/// Nobody knows the colors of a picture, so a button that is only words and a line elsewhere has a ground there.
+@test void anOutlinedButtonHasAGroundOnAPicture() {
+	SanJose theme = SanJose();
+	Part part = theme.part(Piece.Button, 80.0);
+	part.role = Role.Plain;
+	for isEnabled in [true, false] {
+		part.isEnabled = isEnabled;
+		part.place = Place.Window;
+		Expect.isTrue(theme.button(part).ground == null, "in a window it's only words and a line");
+		part.place = Place.Picture;
+		Paint? ground = theme.button(part).ground;
+		Expect.isTrue(ground != null && ground.from.a == 255, "on a picture its ground lets nothing through");
+	}
+}

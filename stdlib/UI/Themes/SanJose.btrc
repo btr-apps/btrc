@@ -211,15 +211,14 @@ public class SanJose extends DrawnTheme {
 		f64 round = part.height / 2.0;
 		if (!part.isEnabled) {
 			Look look = plate(part, DISABLED_FILL, DISABLED_TEXT, round);
-			return part.role == Role.Plain ? Look.bare(ink(part, DISABLED_TEXT)).round(Corners.all(round)).bordered(firm(part, DISABLED_LINE)) : look;
+			return part.role == Role.Plain ? outlined(part, DISABLED_TEXT, round).bordered(firm(part, DISABLED_LINE)) : look;
 		}
 		bool isActive = isActive(part);
 		switch (part.role) {
 			case Role.Danger:
 				return touched(plate(part, isActive ? ACTIVE_NEGATIVE_FILL : NEGATIVE_FILL, ON_COLOR, round), part);
 			case Role.Plain:
-				Look bare = Look.bare(ink(part, TEXT)).round(Corners.all(round));
-				Look look = isActive ? plate(part, FILL, STRONG, round) : bare;
+				Look look = isActive ? plate(part, FILL, STRONG, round) : outlined(part, TEXT, round);
 				return touched(look.bordered(firm(part, isActive ? ACTIVE_LINE : LINE)), part);
 			default:
 				// Only one thing in a window has the blue. The main button of a card or a bar is nearly black.
@@ -620,6 +619,11 @@ Paint ink(Part part, Tone tone) {
 
 Look plate(Part part, Tone ground, Tone text, f64 corner) {
 	return Look.on(ink(part, ground), ink(part, text), corner);
+}
+
+/// A button that is only words and a line. On a picture it has a ground, since nobody knows which colors are behind it there.
+Look outlined(Part part, Tone text, f64 corner) {
+	return part.place == Place.Picture ? plate(part, RAISED, text, corner) : Look.bare(ink(part, text)).round(Corners.all(corner));
 }
 
 /// The ground of a message or a badge, whose color says what it's about.

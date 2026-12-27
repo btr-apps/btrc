@@ -3,7 +3,7 @@
 import Library.Core.MemoryRange;
 import Library.Geometry.Rect;
 import Library.UI.Drawn.{ControlState, DrawnNode, DrawnSurfaces, RowPool};
-import Library.UI.Painter.{DrawList, Glass, LookRow};
+import Library.UI.Painter.{DrawList, Glass, LookRow, WiderLetters};
 import Library.UI.Themes.{Appearance, Look, Move, Part};
 import Library.UI.Themes.Motion.{LookRows, PlaceRows};
 
@@ -25,6 +25,8 @@ class PartRows {
 	MemoryRange<i64> lookOf = MemoryRange.allocate<i64>(MOST_PARTS);
 	/// Where it is in its node.
 	const PlaceRows places = PlaceRows();
+	/// The step of `WiderLetters` for the text of each look, in the color that it has or goes to.
+	MemoryRange<u8> widerOf = MemoryRange.allocate<u8>(MOST_LOOKS);
 	/// For how many shadows it has room, outside and inside.
 	MemoryRange<i64> shadowsOf = MemoryRange.allocate<i64>(MOST_PARTS);
 	MemoryRange<i64> innerShadowsOf = MemoryRange.allocate<i64>(MOST_PARTS);
@@ -118,6 +120,9 @@ class PartRows {
 		}
 		// What depends on the size, such as a corner of half the height, is there at once like the size itself.
 		bool isResized = own >= 0 && before != null && asked.differsInSizeFrom(before) && !self.looks.isGoing(own);
+		if (own >= 0) {
+			self.widerOf[own] = widerStepOf(look.text.from);
+		}
 		if (own >= 0 && !isResized) {
 			self.looks.go(own, look, self.appearance, asked.piece, asked.part);
 			return;
@@ -125,6 +130,7 @@ class PartRows {
 		if (own < 0) {
 			own = self.takeLook();
 			self.lookOf[row] = own;
+			self.widerOf[own] = widerStepOf(look.text.from);
 		}
 		self.looks.put(own, look, asked.part);
 		self.write(own);
@@ -143,6 +149,7 @@ class PartRows {
 		if (self.lookOf[row] < 0) {
 			self.lookOf[row] = self.takeLook();
 		}
+		self.widerOf[self.lookOf[row]] = widerStepOf(look.text.from);
 		self.looks.put(self.lookOf[row], look, part);
 		self.write(self.lookOf[row]);
 	}
@@ -164,6 +171,9 @@ class PartRows {
 		Look look = Look.bare(isQuiet ? around.quiet || around.text : around.text);
 		look.opacity = around.opacity;
 		self.asked[row] = asked;
+		if (self.lookOf[row] >= 0) {
+			self.widerOf[self.lookOf[row]] = widerStepOf(look.text.from);
+		}
 		// Another text isn't the same one in another color.
 		if (self.lookOf[row] >= 0 && before != null && before.isQuiet == isQuiet) {
 			self.looks.go(self.lookOf[row], look, self.appearance, asked.piece, asked.part);
@@ -171,6 +181,7 @@ class PartRows {
 		}
 		if (self.lookOf[row] < 0) {
 			self.lookOf[row] = self.takeLook();
+			self.widerOf[self.lookOf[row]] = widerStepOf(look.text.from);
 		}
 		self.looks.put(self.lookOf[row], look, asked.part);
 		self.write(self.lookOf[row]);

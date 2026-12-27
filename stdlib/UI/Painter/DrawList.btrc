@@ -7,6 +7,7 @@ import Library.UI.Painter.GlyphTexture;
 import Library.UI.Painter.Instance;
 import Library.UI.Painter.LookRow;
 import Library.UI.Painter.PictureTexture;
+import Library.UI.Painter.WiderLetters;
 
 /// How many rows each table has. A list never gets more memory than that.
 public struct DrawListSize {
@@ -104,11 +105,11 @@ public class DrawList {
 
 	/// Makes the instance in `row` a letter of `part`: `glyph` of `shapes` in a text of `size` points, with its origin at `(x, y)` in the
 	/// part, where `y` is the baseline. It begins at the nearest quarter of a pixel and stands on a whole one. With `isIcon` it has the
-	/// color of the icons. A letter with colors of its own keeps them. Returns false for a space, which needs no instance, for a letter that is
+	/// color of the icons. `wider` is the step of `WiderLetters` for the color of the text. A letter with colors of its own keeps them. Returns false for a space, which needs no instance, for a letter that is
 	/// too large for the texture, and for one whose picture isn't there yet.
 	///
 	/// The part and its group have to be in their place, because that decides where in a pixel the letter begins.
-	public bool setGlyph(i64 row, u32 part, IGlyphShapes shapes, i64 glyph, f64 size, f64 x, f64 y, bool isIcon = false) {
+	public bool setGlyph(i64 row, u32 part, IGlyphShapes shapes, i64 glyph, f64 size, f64 x, f64 y, bool isIcon = false, u8 wider = NOT_WIDER) {
 		DrawnPart around = self.parts[i64(part)];
 		DrawnGroup group = self.groups[i64(around.group)];
 		f64 scale = f64(self.pixelsPerPoint);
@@ -117,7 +118,7 @@ public class DrawList {
 		f64 quarters = f64(GLYPH_QUARTERS);
 		f64 begins = Math.round((corner + x * scale) * quarters) / quarters;
 		f64 whole = Math.floor(begins);
-		GlyphSpot? spot = self.glyphs.spotOf(shapes, glyph, size * scale, i64((begins - whole) * quarters));
+		GlyphSpot? spot = self.glyphs.spotOf(shapes, glyph, size * scale, i64((begins - whole) * quarters), wider);
 		if (spot == null || spot.isEmpty) {
 			return false;
 		}
