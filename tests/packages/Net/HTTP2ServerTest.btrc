@@ -1,0 +1,414 @@
+//! What `HTTPServer` answers over HTTP/2, and how it ends connections that break the rules or only cost it something.
+
+import Library.Core.Bytes.{ByteWriter, Hex};
+import Library.Core.Concurrency.Task;
+import Library.Core.Time.Clock;
+import Library.Crypto.SHA256;
+import Library.Net.HTTPServer;
+import Library.System.{File, Path};
+import Library.Testing.{Expect, Test};
+import NetTests.{HTTP2Wire, Resources, ServerOfTests, Wire};
+
+@test(timeoutMs = 60000) void manyRequestsShareOneConnection() {
+	Test.needs(TestNeed.Sockets);
+	ServerOfTests server = ServerOfTests();
+	MemoryRange<u8> body = anyBytes(50000);
+	MemoryRange<u8> big = anyBytes(700000);
+	HTTP2Wire peer = HTTP2Wire.to(server.wire());
+	peer.send([gets(1, "/later/slow"), gets(3, "/hello/J%C3%BCrgen"), gets(5, "/nothing"), gets(7, "/files/a.txt"), gets(9, "/broken"), gets(11, "/chat"), frame(HEADERS, END | END_HEADERS, 13, asks("/files/a.txt", "HEAD")), posts(15, "/echo"), posts(17, "/digest"), posts(19, "/echo")]);
+	for (i64 at = 0; at < body.length; at += 7000) {
+		MemoryRange<u8> part = body.subrange(at, Math.min(7000, body.length - at));
+		peer.send([frame(DATA, 0, 15, part), frame(DATA, PADDED, 17, joined([Hex.decode("05"), part, Hex.decode("0000000000")]))]);
+	}
+	peer.send([frame(DATA, END, 15), frame(DATA, END | PADDED, 17, Hex.decode("00")), frame(DATA, END, 19, "small".toBytes())]);
+	Expect.equal(peer.answer(3).text, "Hello, Jürgen!");
+	Expect.isFalse(peer.stream(1).hasEnded, "the slow answer holds nobody up");
+	Vector<i64> streams = [1, 3, 5, 7, 9, 11, 13, 15, 17, 19];
+	Expect.equalItems(streams.map((stream) => peer.status(stream)), [200, 200, 404, 200, 500, 426, 200, 200, 200, 200]);
+	Expect.equal(peer.stream(1).text, "slow");
+	Expect.equal(peer.stream(7).text, "hello file\n");
+	Expect.equal(peer.stream(13).text, "");
+	Expect.equal(peer.stream(13).header("content-length"), "11");
+	Expect.equal(peer.stream(13).header("etag"), peer.stream(7).header("etag"));
+	Expect.isTrue(peer.stream(15).body == body, "the body comes back");
+	Expect.equal(peer.stream(19).text, "small");
+	Expect.equal(peer.stream(17).text, Hex.encode(SHA256.hash(body)));
+	peer.send([posts(21, "/echo", [("content-length", f"{big.length}"), ("expect", "100-continue")])]);
+	while (peer.stream(21).heads.isEmpty) {
+		peer.read();
+	}
+	for (i64 at = 0; at < big.length; at += 16384) {
+		i64 length = Math.min(16384, big.length - at);
+		peer.send([frame(DATA, at + length == big.length ? END : 0, 21, big.subrange(at, length))]);
+	}
+	Expect.isTrue(peer.answer(21).body == big, "a long body comes back");
+	Expect.equalItems(peer.stream(21).heads, ["100", "200"]);
+	Expect.isNull(peer.gone);
+	peer.close();
+	server.stops(["error at /broken: a secret"]);
+}
+
+@test(timeoutMs = 30000) void eventsComeOverHttp2Too() {
+	Test.needs(TestNeed.Sockets);
+	ServerOfTests server = ServerOfTests();
+	HTTP2Wire peer = HTTP2Wire.to(server.wire());
+	peer.send([gets(1, "/news")]);
+	while (!peer.stream(1).text.contains("\n\n")) {
+		peer.read();
+	}
+	peer.send([gets(3, "/say/hello")]);
+	Expect.equal(peer.status(3), 204);
+	while (!peer.stream(1).text.contains("data: hello\n\n")) {
+		peer.read();
+	}
+	Expect.equal(peer.stream(1).text, "event: start\nid: 7\ndata: two\ndata: lines\n\ndata: hello\n\n");
+	Expect.equal(peer.stream(1).header("content-type"), "text/event-stream");
+	peer.send([resets(1), gets(5, "/health")]);
+	Expect.equal(peer.answer(5).text, "fine");
+	peer.close();
+	server.stops([]);
+}
+
+/// The third word of the answer to a request with the block `headers`, which is the value of its `custom-key`.
+string customKey(HTTP2Wire peer, i64 stream) {
+	return peer.answer(stream).text.split(" ")[2];
+}
+
+/// RFC 7541, C.4: three requests, whose texts are in the code for texts and which build on each other.
+@test void headersAreReadAsTheRfcShowsThem() {
+	Test.needs(TestNeed.Sockets);
+	ServerOfTests server = ServerOfTests();
+	HTTP2Wire peer = HTTP2Wire.to(server.wire());
+	peer.send([frame(HEADERS, END | END_HEADERS, 1, Hex.decode("828684418cf1e3c2e5f23a6ba0ab90f4ff")), frame(HEADERS, END | END_HEADERS, 3, Hex.decode("828684be5886a8eb10649cbf")), frame(HEADERS, END | END_HEADERS, 5, Hex.decode("828785bf408825a849e95ba97d7f8925a849e95bb8e8b4bf"))]);
+	Expect.equal(peer.answer(1).text, "www.example.com - - -");
+	Expect.equal(peer.answer(3).text, "www.example.com no-cache - -");
+	Expect.equal(peer.answer(5).text, "www.example.com - custom-value -");
+	peer.close();
+	server.stops([]);
+}
+
+/// The table has room for one of two long values: the second pushes the first one out, and each stays right while it's there.
+@test(timeoutMs = 30000) void theTableOfHeadersForgetsTheOldestFirst() {
+	Test.needs(TestNeed.Sockets);
+	ServerOfTests server = ServerOfTests();
+	MemoryRange<u8> known = joined([Hex.decode("82868401"), packedText("localhost")]);
+	MemoryRange<u8> again = joined([known, Hex.decode("be")]);
+	HTTP2Wire peer = HTTP2Wire.to(server.wire());
+	for (i64 at = 0; at < 40; at += 1) {
+		i64 stream = 4 * at + 1;
+		string value = f"{at}-{"v".repeat(2500 + 13 * at)}";
+		peer.send([frame(HEADERS, END | END_HEADERS, stream, joined([known, packed([("custom-key", value)], 0x40)])), frame(HEADERS, END | END_HEADERS, stream + 2, again)]);
+		Expect.equal(customKey(peer, stream), value);
+		Expect.equal(customKey(peer, stream + 2), value);
+	}
+	// Smaller, which leaves nothing, and larger again, with short values that all fit.
+	Vector<(string, string)> many = [];
+	for (i64 at = 0; at < 60; at += 1) {
+		many.push((f"x-{at}", "1"));
+	}
+	many.push(("custom-key", "last"));
+	peer.send([frame(HEADERS, END | END_HEADERS, 201, joined([packedNumber(0x20, 5, 0), packedNumber(0x20, 5, 4096), known, packed(many, 0x40)])), frame(HEADERS, END | END_HEADERS, 203, again)]);
+	Expect.equal(customKey(peer, 201), "last");
+	Expect.equal(customKey(peer, 203), "last");
+	peer.close();
+	server.stops([]);
+}
+
+@test(timeoutMs = 30000) void headersThatCantBeReadEndTheConnection() {
+	Test.needs(TestNeed.Sockets);
+	ServerOfTests server = ServerOfTests();
+	for wrong in [("number 0", "80"), ("not there", "be"), ("cut off", "00056162"), ("cut off number", "ff"), ("huge number", "ff" + "ff".repeat(9)), ("end in a text", "0084ffffffff00"), ("nine bits too many", "00821fff00"), ("zeros at the end", "00811800"), ("table too large", Hex.encode(packedNumber(0x20, 5, 4097))), ("size in the middle", "8220")] {
+		var (what, block) = wrong;
+		HTTP2Wire peer = HTTP2Wire.to(server.wire());
+		peer.send([frame(HEADERS, END | END_HEADERS, 1, Hex.decode(block))]);
+		Expect.equal(peer.ends() || -1, COMPRESSION_ERROR, what);
+		peer.close();
+	}
+	server.stops([]);
+}
+
+@test(timeoutMs = 60000) void framesThatMakeNoSenseEndTheConnection() {
+	Test.needs(TestNeed.Sockets);
+	ServerOfTests server = ServerOfTests();
+	MemoryRange<u8> ping = frame(PING, data = "12345678".toBytes());
+	i64 last = (i64(1) << 31) - 1;
+	for each in [("data for no stream", frame(DATA, 0, 0, "x".toBytes()), PROTOCOL_ERROR), ("data before the headers", frame(DATA, 0, 1, "x".toBytes()), PROTOCOL_ERROR), ("padding", frame(HEADERS, END_HEADERS | END | PADDED, 1, joined([Hex.decode("ff"), asks("/health")])), PROTOCOL_ERROR), ("headers for no stream", gets(0, "/health"), PROTOCOL_ERROR), ("even number", gets(2, "/health"), PROTOCOL_ERROR), ("number that goes back", joined([gets(5, "/health"), gets(3, "/health")]), PROTOCOL_ERROR), ("too long", frame(DATA, 0, 1, "x".repeat(16385).toBytes()), FRAME_SIZE_ERROR), ("headers cut off", frame(HEADERS, END_HEADERS | HAS_PRIORITY, 1, "1234".toBytes()), FRAME_SIZE_ERROR), ("ping between headers", joined([frame(HEADERS, 0, 1), ping]), PROTOCOL_ERROR), ("other headers between", joined([frame(HEADERS, 0, 1), frame(CONTINUATION, END_HEADERS, 3)]), PROTOCOL_ERROR), ("nothing to go on with", frame(CONTINUATION, END_HEADERS, 1), PROTOCOL_ERROR), ("push", frame(PUSH, END_HEADERS, 1, number32(2)), PROTOCOL_ERROR), ("short settings", frame(SETTINGS, data = "12345".toBytes()), FRAME_SIZE_ERROR), ("settings in the answer", frame(SETTINGS, ACK, 0, "123456".toBytes()), FRAME_SIZE_ERROR), ("settings for a stream", frame(SETTINGS, 0, 1), PROTOCOL_ERROR), ("push setting", settings([(ENABLE_PUSH, 2)]), PROTOCOL_ERROR), ("window setting", settings([(INITIAL_WINDOW, last + 1)]), FLOW_CONTROL_ERROR), ("small frames", settings([(FRAME_SIZE, 16383)]), PROTOCOL_ERROR), ("large frames", settings([(FRAME_SIZE, 16777216)]), PROTOCOL_ERROR), ("short ping", frame(PING, data = "1234567".toBytes()), FRAME_SIZE_ERROR), ("ping for a stream", frame(PING, 0, 1, "12345678".toBytes()), PROTOCOL_ERROR), ("window by nothing", window(0, 0), PROTOCOL_ERROR), ("window too large", window(0, last), FLOW_CONTROL_ERROR), ("short window", frame(WINDOW, 0, 0, "123".toBytes()), FRAME_SIZE_ERROR), ("window before the headers", window(1, 5), PROTOCOL_ERROR), ("reset before the headers", frame(RESET, 0, 1, "1234".toBytes()), PROTOCOL_ERROR), ("short reset", joined([gets(1, "/health"), frame(RESET, 0, 1, "123".toBytes())]), FRAME_SIZE_ERROR), ("reset for no stream", frame(RESET, 0, 0, "1234".toBytes()), PROTOCOL_ERROR), ("priority for no stream", frame(PRIORITY, 0, 0, "12345".toBytes()), PROTOCOL_ERROR), ("short goodbye", frame(GO_AWAY, 0, 0, "1234567".toBytes()), FRAME_SIZE_ERROR)] {
+		var (what, wrong, code) = each;
+		HTTP2Wire peer = HTTP2Wire.to(server.wire());
+		peer.send([wrong]);
+		Expect.equal(peer.ends() || -1, code, what);
+		peer.close();
+	}
+	for each in [("no settings", joined([PREFACE.toBytes(), ping])), ("answer first", joined([PREFACE.toBytes(), frame(SETTINGS, ACK)])), ("other start", joined([PREFACE.replace("SM", "MS").toBytes(), settings()]))] {
+		var (what, start) = each;
+		HTTP2Wire peer = HTTP2Wire.to(server.wire(), start);
+		Expect.equal(peer.ends() || -1, PROTOCOL_ERROR, what);
+		peer.close();
+	}
+	server.stops([]);
+}
+
+/// Errors that are about one stream leave the others alone, and what nobody knows is passed over.
+@test(timeoutMs = 30000) void aMistakeInOneStreamEndsThatStream() {
+	Test.needs(TestNeed.Sockets);
+	ServerOfTests server = ServerOfTests();
+	HTTP2Wire peer = HTTP2Wire.to(server.wire());
+	peer.send([frame(PRIORITY, 0, 9, "1234".toBytes()), frame(PRIORITY, 0, 9, Hex.decode("0000000900")), gets(11, "/never"), window(11, (i64(1) << 31) - 1), gets(13, "/never"), window(13, 0), frame(99, 255, 17, "?".toBytes()), settings([(99, 5)]), frame(PRIORITY, 0, 15, Hex.decode("0000000000")), gets(15, "/health"), frame(PING, data = "12345678".toBytes())]);
+	Expect.equal(peer.answer(15).text, "fine");
+	Expect.equal(peer.answer(9).reset || -1, PROTOCOL_ERROR);
+	Expect.equal(peer.answer(11).reset || -1, FLOW_CONTROL_ERROR);
+	Expect.equal(peer.answer(13).reset || -1, PROTOCOL_ERROR);
+	peer.settle();
+	Expect.equalItems(peer.pongs, ["12345678", "settled?", "settled?"]);
+	Expect.isNull(peer.gone);
+	// Headers for a request that is whole, before its answer and after it.
+	peer.send([gets(17, "/never"), gets(17, "/health")]);
+	Expect.equal(peer.answer(17).reset || -1, STREAM_CLOSED);
+	peer.send([gets(15, "/health")]);
+	Expect.equal(peer.ends() || -1, STREAM_CLOSED);
+	peer.close();
+	var (asked, open) = server.waiting();
+	Expect.equal(asked, 3);
+	Expect.equal(open, 0, "the function that would answer hears that nobody waits");
+	server.stops([]);
+}
+
+/// The headers of a request to `/echo`, without those that `left` names, and with `more` behind them.
+Vector<(string, string)> echoHeaders(string left = "", Vector<(string, string)>? more = null) {
+	Vector<(string, string)> all = [(":method", "POST"), (":scheme", "http"), (":path", "/echo"), (":authority", "localhost")];
+	Vector<(string, string)> found = all.filter((header) => {
+		var (name, value) = header;
+		return !left.split(" ").contains(name);
+	});
+	found.extend(more || Vector<(string, string)>());
+	return found;
+}
+
+@test(timeoutMs = 60000) void requestsWithWrongHeadersAreReset() {
+	Test.needs(TestNeed.Sockets);
+	ServerOfTests server = ServerOfTests();
+	HTTP2Wire peer = HTTP2Wire.to(server.wire());
+	i64 stream = 1;
+	for wrong in [("no method", echoHeaders(":method"), ""), ("no scheme", echoHeaders(":scheme"), ""), ("no path", echoHeaders(":path"), ""), ("empty path", echoHeaders(":path", [(":path", "")]), ""), ("two paths", echoHeaders(more = [(":path", "/echo")]), ""), ("unknown", echoHeaders(more = [(":version", "2")]), ""), ("status", echoHeaders(more = [(":status", "200")]), ""), ("late", echoHeaders(":path :authority", [("x", "1"), (":path", "/echo"), (":authority", "localhost")]), ""), ("capital", echoHeaders(more = [("X-Big", "1")]), ""), ("connection", echoHeaders(more = [("connection", "close")]), ""), ("keep-alive", echoHeaders(more = [("keep-alive", "5")]), ""), ("chunked", echoHeaders(more = [("transfer-encoding", "chunked")]), ""), ("upgrade", echoHeaders(more = [("upgrade", "websocket")]), ""), ("te", echoHeaders(more = [("te", "gzip")]), ""), ("two hosts", echoHeaders(more = [("host", "example.org")]), ""), ("line end", echoHeaders(more = [("x", "a\r\nb: c")]), ""), ("zero", echoHeaders(more = [("x", "a\0")]), ""), ("blank", echoHeaders(more = [("x", " a")]), ""), ("colon", echoHeaders(more = [("x:y", "a")]), ""), ("too short", echoHeaders(more = [("content-length", "4")]), "abc"), ("too long", echoHeaders(more = [("content-length", "2")]), "abc"), ("no body", echoHeaders(more = [("content-length", "2")]), "none")] {
+		var (what, headers, body) = wrong;
+		bool hasNone = body == "none";
+		peer.send([frame(HEADERS, END_HEADERS | (hasNone ? END : 0), stream, packed(headers))]);
+		if (!hasNone) {
+			peer.send([frame(DATA, END, stream, body.toBytes())]);
+		}
+		Expect.equal(peer.answer(stream).reset || -1, PROTOCOL_ERROR, what);
+		stream += 2;
+	}
+	Expect.isNull(peer.gone);
+	peer.close();
+	server.stops([]);
+}
+
+@test(timeoutMs = 60000) void requestsThatTheServerCantServeGetTheirStatus() {
+	Test.needs(TestNeed.Sockets);
+	ServerOfTests server = ServerOfTests();
+	HTTP2Wire peer = HTTP2Wire.to(server.wire());
+	Vector<(string, string)> long = [];
+	for (i64 at = 0; at < 16; at += 1) {
+		long.push((f"x-{at}", "v".repeat(1000)));
+	}
+	Vector<(string, string)> many = [];
+	for (i64 at = 0; at < 200; at += 1) {
+		many.push((f"x-{at}", ""));
+	}
+	i64 stream = 1;
+	for asked in [("other host", echoHeaders(":authority", [(":authority", "evil.example")]), i64(421)), ("no host", echoHeaders(":authority"), 400), ("same host", echoHeaders(more = [("host", "LOCALHOST")]), 200), ("only a host", echoHeaders(":authority", [("host", "example.org")]), 200), ("unknown method", packedFirst("BREW", echoHeaders(":method")), 501), ("connect", packedFirst("CONNECT", echoHeaders(":method :scheme :path")), 501), ("server in the path", echoHeaders(":path :authority", [(":path", "http://localhost/echo"), (":authority", "localhost")]), 400), ("two lengths", echoHeaders(more = [("content-length", "0"), ("content-length", "0")]), 400), ("no number", echoHeaders(more = [("content-length", "+0")]), 400), ("long", echoHeaders(more = long), 431), ("many", echoHeaders(more = many), 431), ("trailers", echoHeaders(more = [("te", "trailers")]), 200)] {
+		var (what, headers, status) = asked;
+		MemoryRange<u8> sent = packed(headers);
+		i64 first = Math.min(16000, sent.length);
+		peer.send([frame(HEADERS, END, stream, sent.sliceTo(first)), frame(CONTINUATION, END_HEADERS, stream, sent.sliceFrom(first))]);
+		Expect.equal(peer.status(stream), status, what);
+		stream += 2;
+	}
+	MemoryRange<u8> sum = packed([("x-sum", "1")]);
+	peer.send([posts(stream, "/echo"), frame(DATA, 0, stream, "abc".toBytes()), frame(HEADERS, END_HEADERS | END, stream, sum)]);
+	Expect.equal(peer.answer(stream).text, "abc", "headers behind the body");
+	stream += 2;
+	peer.send([posts(stream, "/echo"), frame(DATA, 0, stream, "abc".toBytes()), frame(HEADERS, END_HEADERS, stream, sum)]);
+	Expect.equal(peer.answer(stream).reset || -1, PROTOCOL_ERROR, "headers behind the body that aren't its end");
+	stream += 2;
+	peer.send([gets(stream, "/", [("cookie", "a=1"), ("cookie", "b=2")])]);
+	Expect.equal(peer.answer(stream).text, "localhost - - a=1; b=2");
+	stream += 2;
+	// An answer that comes before the end of the request: the rest isn't wanted, and headers behind it change nothing.
+	peer.send([posts(stream, "/echo", [("content-length", "99999999")]), frame(DATA, 0, stream, "abc".toBytes())]);
+	Expect.equal(peer.status(stream), 413);
+	while (peer.stream(stream).reset == null) {
+		peer.read();
+	}
+	peer.send([frame(DATA, 0, stream, "abc".toBytes()), frame(HEADERS, END_HEADERS | END, stream, sum), gets(stream + 2, "/health")]);
+	Expect.equal(peer.stream(stream).reset || -1, NO_ERROR);
+	Expect.equal(peer.answer(stream + 2).text, "fine");
+	Expect.isNull(peer.gone);
+	peer.close();
+	server.stops([]);
+}
+
+/// `headers` behind another method.
+Vector<(string, string)> packedFirst(string method, Vector<(string, string)> headers) {
+	headers.insert(0, (":method", method));
+	return headers;
+}
+
+@test(timeoutMs = 30000) void theServerSendsNoMoreThanThereIsRoomFor() {
+	Test.needs(TestNeed.Sockets);
+	ServerOfTests server = ServerOfTests();
+	HTTP2Wire peer = HTTP2Wire.to(server.wire(), clientStart([(INITIAL_WINDOW, 5)]), gives = false);
+	peer.send([gets(1, "/files/a.txt")]);
+	peer.waitFor([1], 5);
+	Expect.equal(peer.stream(1).text, "hello");
+	peer.send([window(1, 2)]);
+	peer.waitFor([1], 7);
+	Expect.equal(peer.stream(1).text, "hello f");
+	// Seven are out, so three less than nothing are left, and then one.
+	peer.send([settings([(INITIAL_WINDOW, 2)])]);
+	peer.waitFor([1], 7);
+	Expect.equal(peer.stream(1).text, "hello f");
+	peer.send([window(1, 3)]);
+	peer.waitFor([1], 7);
+	Expect.equal(peer.stream(1).text, "hello f");
+	peer.send([settings([(INITIAL_WINDOW, 3)])]);
+	peer.waitFor([1], 8);
+	Expect.equal(peer.stream(1).text, "hello fi");
+	peer.send([settings([(INITIAL_WINDOW, 100)])]);
+	Expect.equal(peer.answer(1).text, "hello file\n");
+	Expect.isNull(peer.stream(1).reset);
+	peer.close();
+	MemoryRange<u8> big = anyBytes(200000);
+	File.writeBytes(Path.join(server.folder, "big"), big);
+	HTTP2Wire two = HTTP2Wire.to(server.wire(), clientStart([(INITIAL_WINDOW, 1048576)]), gives = false);
+	two.send([gets(1, "/files/big"), gets(3, "/files/big")]);
+	Expect.equal(two.waitFor([1, 3], 65535), 65535, "the room of the whole connection");
+	Expect.greaterThan(Math.min(two.stream(1).bytes.length, two.stream(3).bytes.length), 16000, "both get a part");
+	two.send([window(0, 1048576)]);
+	Expect.isTrue(two.answer(1).body == big && two.answer(3).body == big, "both come whole");
+	two.close();
+	server.stops([]);
+}
+
+/// The answer that comes last if `path` is asked for on so many streams, from `first` on, each time after the answer before.
+string askedOften(HTTP2Wire peer, i64 first, string path, i64 times) {
+	string text = "";
+	for (i64 i = 0; i < times; i += 1) {
+		peer.send([gets(first + 2 * i, path)]);
+		text = peer.answer(first + 2 * i).text;
+	}
+	return text;
+}
+
+/// Each thread counts its own allocations, so the server says how many it has made on the one that serves this connection.
+@test(timeoutMs = 30000) void aFixedAnswerOverHttp2AllocatesNothing() {
+	Test.needs(TestNeed.Sockets);
+	ServerOfTests server = ServerOfTests();
+	HTTP2Wire peer = HTTP2Wire.to(server.wire());
+	askedOften(peer, 1, "/health", 10);
+	i64 before = numberIn(askedOften(peer, 21, "/allocations", 1));
+	Expect.equal(askedOften(peer, 23, "/health", 1000), "fine");
+	// The function that tells the number needs some itself.
+	Expect.lessThan(numberIn(askedOften(peer, 2023, "/allocations", 1)) - before, 100);
+	peer.close();
+	server.stops([]);
+}
+
+/// `each(stream)` for the first 3000 streams of a client.
+MemoryRange<u8> onEveryStream(Function<MemoryRange<u8>(i64)> each) {
+	ByteWriter out = ByteWriter();
+	for (i64 stream = 1; stream < 6001; stream += 2) {
+		out.writeBytes(each(stream));
+	}
+	return out.take();
+}
+
+@test(timeoutMs = 60000) void aClientThatOnlyCostsSomethingIsSentAway() {
+	Test.needs(TestNeed.Sockets);
+	ServerOfTests server = ServerOfTests();
+	for flood in [("requests taken back", onEveryStream((stream) => joined([gets(stream, "/never"), resets(stream)]))), ("requests that are wrong", onEveryStream((stream) => frame(HEADERS, END_HEADERS | END, stream, packed([(":method", "GET")])))), ("more than there is room for", onEveryStream((stream) => gets(stream, "/never"))), ("pings", times(5000, frame(PING, data = "12345678".toBytes()))), ("settings", times(5000, settings([(INITIAL_WINDOW, 70000)]))), ("priorities", times(5000, frame(PRIORITY, 0, 1, Hex.decode("0000000000")))), ("unknown", times(5000, frame(99))), ("empty data", joined([posts(1, "/echo"), times(5000, frame(DATA, 0, 1))])), ("small windows", joined([gets(1, "/never"), times(5000, window(1, 1))])), ("parts of headers", joined([frame(HEADERS, 0, 1), times(5000, frame(CONTINUATION, 0, 1))])), ("endless headers", joined([frame(HEADERS, 0, 1), times(20, frame(CONTINUATION, 0, 1, times(3000, Hex.decode("0001610162"))))]))] {
+		var (what, frames) = flood;
+		HTTP2Wire peer = HTTP2Wire.to(server.wire());
+		peer.wire.trySend(frames);
+		Expect.equal(peer.ends() || -1, ENHANCE_YOUR_CALM, what);
+		peer.close();
+	}
+	server.ends();
+}
+
+/// One long value in the table, named over and over in a short block, and then more requests at once than the server takes.
+@test(timeoutMs = 30000) void aShortBlockOfHeadersCantBecomeALongOne() {
+	Test.needs(TestNeed.Sockets);
+	ServerOfTests server = ServerOfTests();
+	HTTP2Wire peer = HTTP2Wire.to(server.wire());
+	peer.send([frame(HEADERS, END_HEADERS | END, 1, joined([asks("/health"), packed([("x", "v".repeat(4000))], 0x40), times(10000, Hex.decode("be"))])), gets(3, "/health")]);
+	Expect.equal(peer.status(1), 431);
+	Expect.equal(peer.answer(3).text, "fine");
+	for (i64 stream = 5; stream < 209; stream += 2) {
+		peer.send([gets(stream, "/never")]);
+	}
+	Expect.equal(peer.answer(205).reset || -1, REFUSED_STREAM);
+	Expect.equal(peer.answer(207).reset || -1, REFUSED_STREAM);
+	for (i64 stream = 5; stream < 205; stream += 2) {
+		Expect.isFalse(peer.knows(stream), f"stream {stream} still waits");
+	}
+	peer.close();
+	server.ends();
+}
+
+/// The limits are 1.5 s for a head and for an answer, and 2.5 s for a connection that nobody uses.
+@test(timeoutMs = 60000) void whatTakesTooLongOverHttp2Ends() {
+	Test.needs(TestNeed.Sockets);
+	Test.needs(TestNeed.Alone);
+	ServerOfTests server = ServerOfTests();
+	File.writeBytes(Path.join(server.folder, "big"), MemoryRange.allocate<u8>(100000));
+	HTTP2Wire stuck = HTTP2Wire.to(server.wire(), gives = false);
+	HTTP2Wire idle = HTTP2Wire.to(server.wire());
+	HTTP2Wire slow = HTTP2Wire.to(server.wire(), gives = false);
+	HTTP2Wire waits = HTTP2Wire.to(server.wire());
+	HTTP2Wire silent = HTTP2Wire.to(server.wire(), PREFACE.toBytes().sliceTo(20));
+	i64 start = Clock.monotonicMillis();
+	stuck.send([gets(1, "/files/big")]);
+	idle.send([gets(1, "/health")]);
+	slow.send([frame(HEADERS, 0, 1, asks("/health"))]);
+	waits.send([gets(1, "/never")]);
+	Expect.equal(idle.answer(1).text, "fine");
+	Expect.equal(slow.ends() || -1, ENHANCE_YOUR_CALM);
+	Expect.equal(waits.status(1), 504);
+	silent.ends();
+	Expect.lessThan(Clock.monotonicMillis() - start, 2400);
+	Expect.equal(idle.ends() || -1, NO_ERROR);
+	Expect.greaterThan(Clock.monotonicMillis() - start, 2300);
+	Expect.equal(stuck.answer(1).reset || -1, CANCEL);
+	Expect.equal(stuck.stream(1).bytes.length, 65535);
+	Expect.greaterThan(Clock.monotonicMillis() - start, 9000);
+	for peer in [stuck, slow, waits, silent] {
+		peer.close();
+	}
+	server.stops([]);
+}
+
+@test(timeoutMs = 30000) void aServerThatStopsAnswersTheStreamsThatAreOpen() {
+	Test.needs(TestNeed.Sockets);
+	ServerOfTests server = ServerOfTests();
+	HTTP2Wire busy = HTTP2Wire.to(server.wire());
+	HTTP2Wire idle = HTTP2Wire.to(server.wire());
+	idle.settle();
+	busy.send([gets(1, "/later/last"), gets(3, "/news")]);
+	busy.settle();
+	i64 start = Clock.monotonicMillis();
+	HTTPServer running = server.server;
+	Task<i64> stopping = spawn(() => {
+		running.stop(GRACE_MS);
+		return Clock.monotonicMillis() - start;
+	});
+	Expect.equal(idle.ends() || -1, NO_ERROR);
+	Expect.equal(idle.last || -1, 0);
+	Expect.equal(busy.answer(1).text, "last");
+	Expect.isTrue(busy.answer(3).hasEnded, "events end");
+	Expect.equal(busy.ends() || -1, NO_ERROR);
+	Expect.equal(busy.last || -1, 3);
+	Expect.lessThan(stopping.join(), 1500, "ms until the server had stopped");
+	server.ends();
+}
