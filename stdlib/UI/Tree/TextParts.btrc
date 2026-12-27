@@ -28,7 +28,7 @@ TextAlign? alignInForm(ViewTree tree, Handle<View> node) {
 	if (tree.kindOf(node) != ControlKind.TextField || row.isNone) {
 		return null;
 	}
-	u32 flags = tree.storage.flags[tree.requireSlot(row)];
+	u64 flags = tree.storage.flags[tree.requireSlot(row)];
 	if ((flags & NODE_FLAG_STACKS) == 0) {
 		return null;
 	}
@@ -47,7 +47,7 @@ void tellFieldIn(ViewTree tree, Handle<View> row) {
 	}
 }
 
-/// Whether the words of a label stand for work that is going on, or a progress bar for work of which nobody knows how long it takes.
+/// Whether the words of a label stand for work that is going on.
 public bool isBusy(ViewTree tree, Handle<View> node) {
 	return (tree.storage.flags[tree.requireSlot(node)] & NODE_FLAG_BUSY) != 0;
 }
@@ -59,7 +59,7 @@ public bool isHeading(ViewTree tree, Handle<View> node) {
 
 /// How a phone shows the title of the window whose top node is `root`. One without a title has no bar.
 public TitleBar titleBarOf(ViewTree tree, Handle<View> root) {
-	u32 asked = tree.storage.flags[tree.requireSlot(root)] & NODE_FLAG_TITLE_BAR;
+	u64 asked = tree.storage.flags[tree.requireSlot(root)] & NODE_FLAG_TITLE_BAR;
 	if (tree.titleOf(root).isEmpty || asked == 2 * NODE_FLAG_SMALL_TITLE) {
 		return TitleBar.None;
 	}
@@ -68,12 +68,12 @@ public TitleBar titleBarOf(ViewTree tree, Handle<View> root) {
 
 /// Says how a phone shows the title of a window.
 void setTitleBar(ViewTree tree, Handle<View> root, TitleBar bar) {
-	setBits(tree, root, NODE_FLAG_TITLE_BAR, u32(bar) * NODE_FLAG_SMALL_TITLE, PROP_BIT_TITLE);
+	setBits(tree, root, NODE_FLAG_TITLE_BAR, u64(bar) * NODE_FLAG_SMALL_TITLE, PROP_BIT_TITLE);
 }
 
 /// Says where the lines of a label or a field lie.
 void setTextAlign(ViewTree tree, Handle<View> node, TextAlign align) {
-	setBits(tree, node, NODE_FLAG_TEXT_ALIGN, (u32(align) + 1) * NODE_FLAG_TEXT_START, PROP_BIT_TEXT_ALIGN);
+	setBits(tree, node, NODE_FLAG_TEXT_ALIGN, (u64(align) + 1) * NODE_FLAG_TEXT_START, PROP_BIT_TEXT_ALIGN);
 }
 
 /// Lets all digits of the node's text be equally wide, in whatever font it has.
@@ -86,16 +86,15 @@ void setHeading(ViewTree tree, Handle<View> node) {
 	setBits(tree, node, NODE_FLAG_HEADING, NODE_FLAG_HEADING, PROP_BIT_HEADING);
 }
 
-/// Says whether the words of a label stand for work that is going on, or a progress bar for work of which nobody knows how long it takes. Such a
-/// bar can have another size than one that shows how much is done, and a label keeps its own.
+/// Says whether the words of a label stand for work that is going on.
 void setBusy(ViewTree tree, Handle<View> node, bool isBusy) {
-	setBits(tree, node, NODE_FLAG_BUSY, isBusy ? NODE_FLAG_BUSY : 0, PROP_BIT_BUSY | (tree.kindOf(node) == ControlKind.Label ? u64(0) : PROP_BIT_LAYOUT));
+	setBits(tree, node, NODE_FLAG_BUSY, isBusy ? NODE_FLAG_BUSY : 0, PROP_BIT_BUSY);
 }
 
 /// Gives the flags of `mask` the values in `bits`, and tells the backend with `changed` when that is new.
-void setBits(ViewTree tree, Handle<View> node, u32 mask, u32 bits, u64 changed) {
+void setBits(ViewTree tree, Handle<View> node, u64 mask, u64 bits, u64 changed) {
 	i64 slot = tree.requireSlot(node);
-	u32 flags = tree.storage.flags[slot];
+	u64 flags = tree.storage.flags[slot];
 	if ((flags & mask) != bits) {
 		tree.storage.flags[slot] = flags & ~mask | bits;
 		tree.markDirtySlot(slot, changed);

@@ -76,6 +76,9 @@ const f64 LIGHT_SHARE = 0.7;
 const f64 LIGHT_REACH = 0.34;
 /// What appears begins a little smaller.
 const f64 COMING = 0.98;
+/// The ring that stands for work without a known end turns once in .8 seconds, and its line is 2 wide.
+const f64 RING_SPIN = 450.0;
+const f64 RING_LINE = 2.0;
 
 /// The theme of the city's port and its laboratories: a page of one color, and on it words in three grays. Everything that a person can do is a
 /// pill or a circle, and everything that floats has corners of 16.
@@ -126,6 +129,8 @@ public class Dogpatch extends DrawnTheme {
 		self.busyMove = Move.none();
 		self.wordMove = Move.along(0.2, Curve.bezier(0.25, 0.1, 0.25, 1.0));
 		self.wordBlur = 0.105;
+		// The ring only turns, so it never gets another look.
+		self.progressBeat = 0.0;
 		self.color(Ink.Canvas, Color.hex(CANVAS.light), Color.hex(CANVAS.dark));
 		self.color(Ink.Surface, Color.hex(GROUND.light), Color.hex(GROUND.dark));
 		self.color(Ink.Elevated, Color.hex(ELEVATED.light), Color.hex(ELEVATED.dark));
@@ -169,6 +174,12 @@ public class Dogpatch extends DrawnTheme {
 				return Room(13.0, 0.0, width = 13.0);
 			case Piece.SliderThumb:
 				return Room(14.0, 0.0, width = 14.0);
+			case Piece.ProgressTrack, Piece.ProgressFill:
+				if (!part.isBusy) {
+					return super.room(piece, part);
+				}
+				f64 ring = part.scale == Scale.Small ? 16.0 : part.scale == Scale.Regular ? 20.0 : 24.0;
+				return Room(ring, 0.0, width = ring);
 			case Piece.SegmentTrack:
 				return Room(part.isTouched ? 44.0 : 32.0, 2.0, gap = 0.0);
 			case Piece.Segment, Piece.Tab:
@@ -278,6 +289,18 @@ public class Dogpatch extends DrawnTheme {
 	/// A ring in the color of the part before it.
 	public override Look sliderThumb(Part part) {
 		return self.ringed(self.usable(self.pill(part, SLIDER_THUMB, TEXT).bordered(Edge(self.ink(part, SLIDER_RANGE), 2.0)), part), part);
+	}
+
+	public override Look progressTrack(Part part) {
+		return part.isBusy ? Look.bare(self.ink(part, TEXT)) : super.progressTrack(part);
+	}
+
+	/// A ring in place of the bar, which fades once around it and turns.
+	public override Look busyProgress(Part part) {
+		Color color = part.color(TEXT);
+		Look look = Look.bare(self.ink(part, TEXT)).bordered(Edge.arc(Paint.around(color.withAlpha(0), color), RING_LINE, 1.0));
+		look.spin = RING_SPIN;
+		return look;
 	}
 
 	public override Look segmentTrack(Part part) {

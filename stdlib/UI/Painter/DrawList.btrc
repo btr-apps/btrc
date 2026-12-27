@@ -18,9 +18,10 @@ public struct DrawListSize {
 	public const i64 glasses = 96;
 	/// How many layers of 1,024 by 1,024 pixels the letters have.
 	public const i64 glyphLayers = 4;
-	/// How many layers of 256 by 256 pixels the pictures have, and how many of these are for letters with colors, such as emoji.
-	public const i64 pictureLayers = 32;
-	public const i64 letterLayers = 16;
+	/// How many layers of 256 by 256 pixels the pictures have, and how many of these are for letters with colors, such as emoji. If those are
+	/// more than fit, both get more.
+	public const i64 pictureLayers = 20;
+	public const i64 letterLayers = 4;
 }
 
 /// The tables. Its owner says which row belongs to what, writes a row when it changes, and says in which order the instances are

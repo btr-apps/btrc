@@ -29,7 +29,10 @@ public class GPUPainter {
 	private const GPUTexture letters;
 	/// The pictures with colors: layers of 256 by 256 pixels, with the colors multiplied by the alpha. Whoever took a layer from the list can
 	/// draw into it, before `draw` is called.
-	public const GPUTexture pictures;
+	public GPUTexture pictures { get; private set; }
+	private i64 pictureLayers;
+	/// The pictures from before there were more layers, until the frame is on its way that has copied them.
+	private GPUTexture? fewerPictures = null;
 	private const SceneTextures scene;
 	private GPURenderPipeline? over = null;
 	private GPURenderPipeline? take = null;
@@ -50,7 +53,8 @@ public class GPUPainter {
 		self.shapes = tableOf(device, list.shapes.asBytes(), "shapes");
 		self.glasses = tableOf(device, list.glasses.asBytes(), "glasses");
 		self.letters = device.createTextureWithDesc(GPUTextureDesc(i32(GLYPH_SIDE), i32(GLYPH_SIDE), format = GPUFormat.R8Unorm, usage = TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_DST, dimension = GPUTextureDimension.D2Array, depthOrArrayLayers = i32(list.glyphs.layers), label = "letters"));
-		self.pictures = device.createTextureWithDesc(GPUTextureDesc(i32(PICTURE_SIDE), i32(PICTURE_SIDE), format = GPUFormat.RGBA8Unorm, usage = TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_RENDER_TARGET, dimension = GPUTextureDimension.D2Array, depthOrArrayLayers = i32(list.pictures.layers), label = "pictures"));
+		self.pictures = picturesOf(device, list.pictures.layers);
+		self.pictureLayers = list.pictures.layers;
 		self.scene = SceneTextures(device, shaders);
 	}
 
@@ -77,8 +81,8 @@ public class GPUPainter {
 
 	/// Records what draws the list into `target`, which begins at the corner of the window. What was in the target is gone.
 	///
-	/// Returns false if the device is so far behind that there was no room for all changes. Then nothing is drawn, what was recorded
-	/// still has to be submitted, and a later frame copies the rest.
+	/// Returns false if the device is so far behind that there was no room for all changes, or has no memory for more pictures. Then nothing is
+	/// drawn, what was recorded still has to be submitted, and a later frame copies the rest.
 	public bool draw(GPUCommandEncoder encoder, GPUTexture target) {
 		if (!self.copyChanges(encoder)) {
 			return false;
@@ -178,6 +182,9 @@ public class GPUPainter {
 
 	private bool copyChanges(GPUCommandEncoder encoder) {
 		DrawList list = self.list;
+		if (!self.fitPictures(encoder)) {
+			return false;
+		}
 		bool isDone = self.copyRows(encoder, list.changedOrder, list.order.asBytes(), 4, self.order);
 		isDone = isDone && self.copyRows(encoder, list.changedInstances, list.instances.asBytes(), 32, self.instances);
 		isDone = isDone && self.copyRows(encoder, list.changedParts, list.parts.asBytes(), 48, self.parts);
@@ -186,6 +193,39 @@ public class GPUPainter {
 		isDone = isDone && self.copyRows(encoder, list.changedShapes, list.shapes.asBytes(), SHAPE_VECTORS * 16, self.shapes);
 		isDone = isDone && self.copyRows(encoder, list.changedGlasses, list.glasses.asBytes(), GLASS_VECTORS * 16, self.glasses);
 		return isDone && self.copyTexture(encoder, self.list.glyphs.changedRows, self.list.glyphs.texels, GLYPH_SIDE, 1, self.letters) && self.copyTexture(encoder, self.list.pictures.changedRows, self.list.pictures.texels, PICTURE_SIDE, 4, self.pictures);
+	}
+
+	/// Gets as many layers for the pictures as the list has now. What was in them is copied on the GPU, which may have drawn some of it. False if the
+	/// device has no memory for them. Then the list goes back to those that there are, and is filled again for the next frame.
+	private bool fitPictures(GPUCommandEncoder encoder) {
+		self.fewerPictures = null;
+		i64 layers = self.list.pictures.layers;
+		if (layers == self.pictureLayers) {
+			return true;
+		}
+		GPUTexture before = self.pictures;
+		GPUTexture? larger = self.morePictures(layers);
+		if (larger == null) {
+			self.list.pictures.shrink(self.pictureLayers);
+			return false;
+		}
+		i64 count = self.pictureLayers;
+		i32 side = i32(PICTURE_SIDE);
+		self.fewerPictures = before;
+		self.pictures = larger;
+		self.pictureLayers = layers;
+		for (i64 layer = 0; layer < count; layer += 1) {
+			encoder.copyTextureToTexture(TextureRegion(before.id, 0, 0, side, side, layer = i32(layer)), TextureRegion(self.pictures.id, 0, 0, side, side, layer = i32(layer)));
+		}
+		return true;
+	}
+
+	private GPUTexture? morePictures(i64 layers) {
+		try {
+			return picturesOf(self.device, layers);
+		} catch (IError none) {
+			return null;
+		}
 	}
 
 	/// Copies the changed rows of a table, each `stride` bytes long. False if there was no room for all of them.
@@ -242,4 +282,9 @@ public class GPUPainter {
 /// A buffer as large as a table. The first frame copies what's in the table.
 GPUBuffer tableOf(GPUDevice device, const MemoryRange<u8> table, string name) {
 	return device.createBuffer(table.length, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST, 256, name);
+}
+
+GPUTexture picturesOf(GPUDevice device, i64 layers) {
+	u32 usage = TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_SRC | TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_RENDER_TARGET;
+	return device.createTextureWithDesc(GPUTextureDesc(i32(PICTURE_SIDE), i32(PICTURE_SIDE), format = GPUFormat.RGBA8Unorm, usage = usage, dimension = GPUTextureDimension.D2Array, depthOrArrayLayers = i32(layers), label = "pictures"));
 }

@@ -125,7 +125,7 @@ public class SoftwarePainter {
 					continue;
 				}
 				if ((fill.kinds.x & 255) == FILLS_MATERIAL) {
-					image.setPixelAt(x, y, blended(BLEND_OVER, materialColor(list, behind, fill, pixel) * shown, image.pixelAt(x, y)));
+					image.setPixelAt(x, y, blended(BLEND_OVER, dithered(materialColor(list, behind, fill, pixel) * shown, pixel), image.pixelAt(x, y)));
 				} else {
 					image.setPixelAt(x, y, blended(blendOf(fill), plainColor(list, fill, pixel), behind.sharpAt(pixel)));
 				}

@@ -222,10 +222,14 @@ public class Appearance {
 		next.quiet = null;
 		next.edge = line == null ? null : self.outline(look.edge || look.line, line, piece, part);
 		Edge? own = look.edge;
-		if (own != null && own.span == EdgeSpan.Arc) {
-			// A round sign is only its line, which has the color that the ground of a bar has.
+		if (own != null && (own.span == EdgeSpan.Arc || own.span == EdgeSpan.Spokes)) {
+			// A round sign is only its line, which has the color that the ground of a bar has. The last spoke stays weaker than the first one.
 			next.ground = null;
-			next.edge = ground == null ? null : Edge.arc(self.paint(ground, part), own.width, own.inset);
+			next.edge = null;
+			if (ground != null) {
+				Paint line = self.paint(ground, part);
+				next.edge = Edge(own.span == EdgeSpan.Spokes ? Paint(line.from, faded(line.from, 0.25)) : line, own.width, span = own.span, inset = own.inset);
+			}
 		}
 		next.line = null;
 		next.ring = null;

@@ -129,7 +129,7 @@ f32x3 throughGlass(Texture2D<f32> sharp, Texture2D<f32> odd, Texture2D<f32> even
 	MaterialLook look = MaterialLook(looks[row].blur, looks[row].saturation, looks[row].bend, looks[row].light, looks[row].noise, hasOther ? looks[row].melts : f32(0.0), groups[part.group].scale * frame.pixelsPerPoint * looks[row].size);
 	if (glassRow == 0) {
 		f32x3 seen = plainMaterial(softBehind(sharp, odd, even, smooth, pixel, look.blur * look.scale, frame), look.saturation);
-		return onMaterial(fill, pixel, shaped.x, coveredAt(fill, turnedBack(pixel - fill.box.xy, fill.turn.xy), shaped.x), grained(seen, pixel, look.noise)) * shown;
+		return dithered(onMaterial(fill, pixel, shaped.x, coveredAt(fill, turnedBack(pixel - fill.box.xy, fill.turn.xy), shaped.x), grained(seen, pixel, look.noise)) * shown, pixel);
 	}
 	PartPlace other = PartPlace(f32x2(0.0), f32x2(0.0), f32x2(1.0, 0.0), 1.0, 0.0);
 	f32x4 otherCorners = f32x4(0.0);
@@ -150,7 +150,7 @@ f32x3 throughGlass(Texture2D<f32> sharp, Texture2D<f32> odd, Texture2D<f32> even
 	f32x4 around = glassAround(glass, form, place, pixel, beside, below, look.scale, look.light);
 	f32 inside = coverageAt(place.distance);
 	if (inside <= 0.0) {
-		return around * shown;
+		return dithered(around * shown, pixel);
 	}
 	f32x3 through = throughGlass(sharp, odd, even, smooth, glass, place, 1.0, look.scale, look.blur, frame);
 	if (glass.more.z > 0.0) {
@@ -163,5 +163,5 @@ f32x3 throughGlass(Texture2D<f32> sharp, Texture2D<f32> odd, Texture2D<f32> even
 	}
 	f32x3 seen = glassInside(glass, form, place, pixel, through, spill, look.scale, look.light, look.saturation);
 	f32x4 color = onMaterial(fill, pixel, 0.0, inside, grained(seen, pixel, look.noise));
-	return (color + around * (1.0 - color.w)) * shown;
+	return dithered((color + around * (1.0 - color.w)) * shown, pixel);
 }

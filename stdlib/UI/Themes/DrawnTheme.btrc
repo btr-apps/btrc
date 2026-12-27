@@ -230,7 +230,7 @@ public class DrawnTheme extends Theme {
 		return Look.bare(Paint.flat(color)).faded(part.beat % 2 == 0 ? 1.0 : 0.5);
 	}
 
-	/// What a progress bar shows while nobody knows how long the work takes, as `View.busy` says. It's `Piece.ProgressFill` with `Part.isBusy`, and it
+	/// What a progress bar shows while nobody knows how long the work takes, as `isEndless` says. It's `Piece.ProgressFill` with `Part.isBusy`, and it
 	/// lies in the middle, as wide as its `room` says or as the whole bar. `Part.beat` counts from when the work began, `Look.spin` turns it all the
 	/// time, and `progressTrack` is behind it. The bar is full by default and gets weaker and stronger.
 	public Look busyProgress(Part part) {

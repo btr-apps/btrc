@@ -1,8 +1,0 @@
-//! SystemText on a system that draws no letters for us yet. The app's font shows its sign for a letter that it lacks.
-
-import Library.Fonts.System.DrawnText;
-
-/// Null, since there's no drawing here.
-public DrawnText? drawSystemText(string _text, f64 _pixels, bool _isBold) {
-	return null;
-}
