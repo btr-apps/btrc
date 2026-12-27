@@ -571,6 +571,14 @@ tests = [
 ]
 
 [[cannot]]
+why = "this page has no threads, and the test's program waits in a loop for what another thread does, so it would never end"
+on = ["chrome-one-thread"]
+run = false
+tests = [
+	"tests.test_jobs.Jobs.test_the_thread_sanitizer_finds_nothing_while_queues_close",
+]
+
+[[cannot]]
 why = "looks at this computer: at its Vulkan drivers"
 on = ["chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
