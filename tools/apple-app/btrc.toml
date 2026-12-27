@@ -1,7 +1,7 @@
 # Makes an app for iOS, iPadOS and macOS from a program that btrc has built: the folder that these systems call an app.
 [package]
 name = "AppleApp"
-stdlib = ["Library.Core", "Library.Commands", "Library.System"]
+stdlib = ["Library.Core", "Library.Commands", "Library.Crypto", "Library.System"]
 
 [dependencies]
 AppFacts = { path = "../app-facts" }
