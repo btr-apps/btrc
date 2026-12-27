@@ -19,6 +19,11 @@ const u64 TERMINATE_NOW = 1;
 const u64 TERMINATE_LATER = 2;
 /// The place where the event that asks an app to end says why, at the end of a person's session: 'why?'.
 const u32 QUIT_REASON = 0x7768793F;
+/// `kCoreEventClass` ('aevt'), `kAEQuitApplication` ('quit'), `keyErrorNumber` ('errn'), and `userCanceledErr` (-128).
+const u32 CORE_EVENT_CLASS = 0x61657674;
+const u32 QUIT_EVENT_ID = 0x71756974;
+const u32 ERROR_NUMBER_KEY = 0x6572726E;
+const i32 USER_CANCELED_ERR = -128;
 
 struct AppKitPlace {
 	const AppKitWindow window;
@@ -34,8 +39,12 @@ class AppKitApplication implements IUIApplication {
 	private Vector<AppKitPlace> places = [];
 	private Function<void()>? another = null;
 	private Function<void()>? end = null;
-	/// Whether the person's session is about to end, and AppKit waits in a loop of its own for `reply`. The loop of the app stands still then.
+	/// Whether the person's session is about to end, and the app waits for `reply`.
 	private bool isWaitedFor = false;
+	/// Whether a logout AppleEvent was suspended while a question is open.
+	private AppleEventSuspension? suspended = null;
+	/// Whether `reply` is finishing logout now, so `applicationShouldTerminate:` returns `TERMINATE_NOW`.
+	private bool isQuittingNow = false;
 	/// What `reply` is to say, once that is known.
 	private bool? answer = null;
 	/// How many windows the app has asked for, which the loop opens next.
@@ -63,6 +72,8 @@ class AppKitApplication implements IUIApplication {
 			UIAppEvents events = UIAppEvents((u64 _app) => {
 				AppKitApplication? live = @weak(self);
 				return live != null ? live.quit() : TERMINATE_NOW;
+			}, (u64 _event, u64 _reply) => {
+				@weak(self)?.handleQuitEvent();
 			}, (u64 _sender) => {
 				@weak(self)?.selectAll();
 			}, (u64 _item) => {
@@ -71,9 +82,16 @@ class AppKitApplication implements IUIApplication {
 			});
 			try {
 				NSApplication_setDelegate(app, events);
+				NSAppleEventManager? manager = NSAppleEventManager_sharedAppleEventManager();
+				if (manager != null) {
+					NSAppleEventManager_setEventHandler_andSelector_forEventClass_andEventID(manager, events, sel_registerName("onQuitEvent:withReplyEvent:"), CORE_EVENT_CLASS, QUIT_EVENT_ID);
+				}
 				try {
 					self.runUntilClosed(app, open);
 				} finally {
+					if (manager != null) {
+						NSAppleEventManager_removeEventHandlerForEventClass_andEventID(manager, CORE_EVENT_CLASS, QUIT_EVENT_ID);
+					}
 					NSApplication_setDelegate(app, null);
 				}
 			} finally {
@@ -89,6 +107,9 @@ class AppKitApplication implements IUIApplication {
 	/// At the end of the person's session AppKit ends the program itself, so the app has to be done here. Then the system waits for the answer
 	/// too, and AppKit runs a loop of its own meanwhile. For Quit alone it doesn't, since the keys of the app work only in the app's loop.
 	@noThrow private u64 quit() {
+		if (self.isQuittingNow) {
+			return TERMINATE_NOW;
+		}
 		try {
 			NSAppleEventManager? events = NSAppleEventManager_sharedAppleEventManager();
 			NSAppleEventDescriptor? asked = events != null ? NSAppleEventManager_currentAppleEvent(events) : null;
@@ -109,6 +130,32 @@ class AppKitApplication implements IUIApplication {
 			tellOfError(error);
 		}
 		return TERMINATE_NEVER;
+	}
+
+	/// Intercepts `kAEQuitApplication` before AppKit can auto-cancel or reject an open sheet, suspending a logout event until the question ends.
+	@noThrow private void handleQuitEvent() {
+		try {
+			NSAppleEventManager? events = NSAppleEventManager_sharedAppleEventManager();
+			NSAppleEventDescriptor? asked = events != null ? NSAppleEventManager_currentAppleEvent(events) : null;
+			bool isLogout = asked != null && NSAppleEventDescriptor_attributeDescriptorForKeyword(asked, QUIT_REASON) != null;
+			if (self.asksFirst()) {
+				if (isLogout && !self.isWaitedFor && events != null) {
+					self.isWaitedFor = true;
+					self.suspended = NSAppleEventManager_suspendCurrentAppleEvent(events);
+				}
+				return;
+			}
+			if (isLogout) {
+				self.finish();
+				self.closeAllPlaces();
+				self.isQuittingNow = true;
+				NSApplication_terminate(ensureAppKitApplication(), null);
+				return;
+			}
+			self.leaveAll();
+		} catch (IError error) {
+			tellOfError(error);
+		}
 	}
 
 	/// Whether a window has a question open. It comes to the front, and `goOnQuitting` runs after the answer.
@@ -140,6 +187,7 @@ class AppKitApplication implements IUIApplication {
 		try {
 			if (self.isWaitedFor) {
 				self.answer = goesOn;
+				wakeAppKit();
 			} else if (goesOn) {
 				self.leaveAll();
 			}
@@ -160,16 +208,47 @@ class AppKitApplication implements IUIApplication {
 		}
 	}
 
-	/// Answers AppKit, which waits for it, once and nowhere else.
+	/// Answers AppKit (or the suspended logout AppleEvent), once and nowhere else.
 	private void reply(bool goesOn) {
 		self.isWaitedFor = false;
 		self.answer = null;
+		AppleEventSuspension? suspended = self.suspended;
+		self.suspended = null;
+		if (suspended != null) {
+			NSAppleEventManager? events = NSAppleEventManager_sharedAppleEventManager();
+			if (events != null) {
+				if (!goesOn) {
+					NSAppleEventDescriptor? reply = NSAppleEventManager_replyAppleEventForSuspensionID(events, suspended);
+					NSAppleEventDescriptor? err = NSAppleEventDescriptor_descriptorWithInt32(USER_CANCELED_ERR);
+					if (reply != null && err != null) {
+						NSAppleEventDescriptor_setParamDescriptor_forKeyword(reply, err, ERROR_NUMBER_KEY);
+					}
+				} else {
+					self.finish();
+					self.closeAllPlaces();
+				}
+				NSAppleEventManager_resumeWithSuspensionID(events, suspended);
+				if (goesOn) {
+					self.isQuittingNow = true;
+					NSApplication_terminate(ensureAppKitApplication(), null);
+				}
+			}
+			return;
+		}
 		if (goesOn) {
 			self.finish();
 		}
 		NSApplication_replyToApplicationShouldTerminate(ensureAppKitApplication(), goesOn);
 		// The loop is about to sleep, and looks at the answer only after an event.
 		wakeAppKit();
+	}
+
+	private void closeAllPlaces() {
+		for place in self.places {
+			place.backend.close();
+			place.window.close();
+		}
+		self.places.clear();
 	}
 
 	/// Tells the app that it ends. An error in that doesn't hold up the end of the person's session.
@@ -236,18 +315,15 @@ class AppKitApplication implements IUIApplication {
 	private void runUntilClosed(NSApplication app, Function<void()> open) {
 		try {
 			open();
-			while (!self.places.isEmpty) {
+			while (!self.places.isEmpty || self.isWaitedFor) {
 				self.handleNext(app);
 				self.openWanted();
 				self.closeLeft();
+				self.goOnWaiting();
 			}
 		} finally {
 			self.tellEnd();
-			for place in self.places {
-				place.backend.close();
-				place.window.close();
-			}
-			self.places.clear();
+			self.closeAllPlaces();
 		}
 	}
 

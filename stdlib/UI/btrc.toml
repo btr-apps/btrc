@@ -284,10 +284,14 @@ symbols = [
 	"NSMenuItem.isSeparatorItem", "NSMenuItem.isEnabled", "NSMenuItem.setTarget:", "NSMenuItem.setAction:",
 	"NSMenuItem.setState:", "NSMenuItem.setSubmenu:", "NSMenuItem.setKeyEquivalentModifierMask:",
 	"NSMenuItem.setTitle:", "NSMenuItem.submenu", "NSMenu.insertItem:atIndex:", "NSMenu.removeItem:", "NSApplication.setServicesMenu:",
-	"NSApplication.setWindowsMenu:", "NSApplication.setDelegate:", "NSApplication.replyToApplicationShouldTerminate:", "NSWindow.setPreventsApplicationTerminationWhenModal:", "NSApplication.keyWindow", "NSRunningApplication.currentApplication",
+	"NSApplication.setWindowsMenu:", "NSApplication.setDelegate:", "NSApplication.replyToApplicationShouldTerminate:", "NSApplication.terminate:", "NSApplication.keyWindow", "NSRunningApplication.currentApplication",
 	"NSRunningApplication.localizedName", "NSResponder.undoManager", "NSUndoManager.canUndo", "NSUndoManager.canRedo", "NSUndoManager.undo",
 	"NSUndoManager.redo", "NSUndoManager.undoMenuItemTitle", "NSUndoManager.redoMenuItemTitle", "NSAppleEventManager.sharedAppleEventManager",
-	"NSAppleEventManager.currentAppleEvent", "NSAppleEventDescriptor.attributeDescriptorForKeyword:",
+	"NSAppleEventManager.currentAppleEvent", "NSAppleEventManager.setEventHandler:andSelector:forEventClass:andEventID:",
+	"NSAppleEventManager.removeEventHandlerForEventClass:andEventID:", "NSAppleEventManager.suspendCurrentAppleEvent",
+	"NSAppleEventManager.replyAppleEventForSuspensionID:", "NSAppleEventManager.resumeWithSuspensionID:",
+	"NSAppleEventDescriptor.attributeDescriptorForKeyword:", "NSAppleEventDescriptor.descriptorWithInt32:",
+	"NSAppleEventDescriptor.setParamDescriptor:forKeyword:",
 	"NSOpenPanel.openPanel", "NSOpenPanel.setCanChooseFiles:", "NSOpenPanel.canChooseFiles",
 	"NSOpenPanel.setCanChooseDirectories:", "NSOpenPanel.canChooseDirectories",
 	"NSOpenPanel.setAllowsMultipleSelection:", "NSOpenPanel.allowsMultipleSelection", "NSOpenPanel.URLs",
@@ -333,6 +337,7 @@ NSUndoManager = { types = ["NSUndoManager"] }
 NSRunningApplication = { types = ["NSRunningApplication"] }
 NSAppleEventManager = { types = ["NSAppleEventManager"] }
 NSAppleEventDescriptor = { types = ["NSAppleEventDescriptor"] }
+AppleEventSuspension = { types = ["NSAppleEventManagerSuspensionID"], ownership = "borrowed", nullable = true }
 NSURL = { types = ["NSURL"] }
 NSData = { types = ["NSData", "CFDataRef"] }
 CgDecodePtr = { types = ["CGFloat *"], ownership = "borrowed", nullable = true }
@@ -358,6 +363,8 @@ CFRunLoopObserverCreateWithHandler = { parameters = { block = "callback_fn:UILoo
 "NSValue.nonretainedObjectValue" = { result = "nullable_handle:NSView" }
 "NSMenu.setDelegate:" = { parameters = { delegate = "nullable_handle:UIMenuOpening" } }
 "NSApplication.setDelegate:" = { parameters = { delegate = "nullable_handle:UIAppEvents" } }
+"NSApplication.terminate:" = { parameters = { sender = "nullable_handle:NSView" } }
+"NSAppleEventManager.setEventHandler:andSelector:forEventClass:andEventID:" = { parameters = { handler = "handle:UIAppEvents" } }
 "NSTextField.setDelegate:" = { parameters = { delegate = "nullable_handle:UIFieldEvents" } }
 "NSWindow.setDelegate:" = { parameters = { delegate = "nullable_handle:UIWindowEvents" } }
 "NSNotificationCenter.addObserver:selector:name:object:" = { parameters = { observer = "handle:UIWindowEvents", anObject = "nullable_handle:NSView" } }
@@ -497,6 +504,10 @@ protocols = ["NSApplicationDelegate", "NSMenuItemValidation"]
 methods = [
 	{ name = "onQuit", selector = "applicationShouldTerminate:", c-result = "unsigned long", result = "u64", closed-value = "1", encoding = "Q@:@", params = [
 		{ name = "app", c-type = "uintptr_t", type = "u64" },
+	] },
+	{ name = "onQuitEvent", selector = "onQuitEvent:withReplyEvent:", c-result = "void", result = "void", encoding = "v@:@@", params = [
+		{ name = "event", c-type = "uintptr_t", type = "u64" },
+		{ name = "reply", c-type = "uintptr_t", type = "u64" },
 	] },
 	{ name = "onSelectAll", selector = "selectAll:", c-result = "void", result = "void", encoding = "v@:@", params = [
 		{ name = "sender", c-type = "uintptr_t", type = "u64" },

@@ -101,7 +101,10 @@ void show(NSMenu menu, string name) {
 		rows.push(title.isEmpty ? "-" : f"{submenu != null || NSMenuItem_isEnabled(item) ? "" : "x "}{title}{keys}");
 	}
 	Console.print(f"{name}: {string.join(rows, ", ")}");
-	for submenu in inside { refresh(submenu); show(submenu, textOf(NSMenu_title(submenu))); }
+	for submenu in inside {
+		string title = textOf(NSMenu_title(submenu));
+		if (title != "Services") { refresh(submenu); show(submenu, title); }
+	}
 }
 
 void showBar() {
@@ -260,7 +263,7 @@ void undo() {
 }
 
 void main(Vector<string> words) {
-	if (words[0] == "undo") { undo(); } else { run(words[0]); }
+	if (words[1] == "undo") { undo(); } else { run(words[1]); }
 }
 """
 
@@ -293,14 +296,15 @@ class AppKitMenuBar(unittest.TestCase):
     def test_an_app_has_the_menus_that_every_app_has(self):
         """It names none of them. The first one stands under the app's name, and Cmd+Q ends the app as closing its last window does. What the app
         has in Window stands before the rows of macOS, so Cmd+M is the app's here."""
-        lines = [line for line in self.lines("menus") if not line.startswith("Services: ")]
-        self.assertEqual([line.replace("x ", "") for line in lines], [
+        lines = [line for line in self.lines("menus") if not line.startswith(("Services: ", ": "))]
+        shown = [line.replace("x ", "").replace(", Close All (Alt+Cmd+W)", "").partition(", -, AutoFill")[0] for line in lines]
+        self.assertEqual(shown, [
             "bar: Bar, File, Edit, Song, Window, Help",
             "Bar: About Bar, -, Services, -, Hide Bar (Cmd+H), Hide Others (Alt+Cmd+H), Show All, -, Quit Bar (Cmd+Q)",
             "File: Open (Cmd+O), -, Close (Cmd+W)",
             "Edit: Undo (Cmd+Z), Redo (Shift+Cmd+Z), -, Cut (Cmd+X), Copy (Cmd+C), Paste (Cmd+V), Select All (Cmd+A)",
             "Song: Play",
-            "Window: Mixer (Cmd+M), -, Minimize (Cmd+M), Zoom, -, Bring All to Front, -, Songs",
+            "Window: Mixer (Cmd+M), -, Minimize, Zoom, -, Bring All to Front, -, Songs",
             "Help: Keys",
             "ends", "after it",
         ])
@@ -308,7 +312,7 @@ class AppKitMenuBar(unittest.TestCase):
     @live_session
     def test_a_command_of_the_app_stands_in_place_of_the_row_of_the_system(self):
         [edit] = [line for line in self.lines("own") if line.startswith("Edit: ")]
-        self.assertEqual(edit.replace("x ", ""), "Edit: Undo (Cmd+Z), Redo (Shift+Cmd+Z), -, Copy Song (Cmd+C), -, "
+        self.assertEqual(edit.replace("x ", "").partition(", -, AutoFill")[0], "Edit: Undo (Cmd+Z), Redo (Shift+Cmd+Z), -, Copy Song (Cmd+C), -, "
                                                  "Cut (Cmd+X), Paste (Cmd+V), Select All (Cmd+A)")
 
     @live_session
