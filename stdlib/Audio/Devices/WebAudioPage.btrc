@@ -124,10 +124,9 @@ class WebEvents {
 class WebMicrophoneAsk {
 	private const OnPageResult failed;
 	private const OnPageResult done;
-	private const Atomic<bool> hasFailed = Atomic<bool>(false);
 
 	private WebMicrophoneAsk(BoundPlace<WebSound> place, i64 number, AtomicSlot<WebMicrophoneAsk> kept) {
-		Atomic<bool> hasFailed = self.hasFailed;
+		Atomic<bool> hasFailed = Atomic<bool>(false);
 		self.failed = OnPageResult((reason) => {
 			try {
 				hasFailed.set(true);
@@ -184,12 +183,14 @@ class WebAnswer {
 			listeners.add(null, self);
 			WebMicrophoneAsk.watch(listeners.sound, number, promised);
 		} else {
-			OnPageResult failed = listeners.resultsFor(number, true);
-			OnPageResult done = listeners.resultsFor(number, false);
-			self.failed = failed;
-			self.done = done;
+			self.failed = listeners.resultsFor(number, true);
+			self.done = listeners.resultsFor(number, false);
 			listeners.add(null, self);
-			hearResult(done, hearError(failed, promised));
+			OnPageResult? failed = self.failed;
+			OnPageResult? done = self.done;
+			if (failed != null && done != null) {
+				hearResult(done, hearError(failed, promised));
+			}
 		}
 	}
 
