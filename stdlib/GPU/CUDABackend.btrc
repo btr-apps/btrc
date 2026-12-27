@@ -200,7 +200,6 @@ public class CUDABackend implements IGPUBackend {
 
 	/// Releases `resource` once the GPU has finished with it.
 	private void retire(ICUDAResource resource) {
-		cuCtxSetCurrent(self.ctx);
 		self.timeline.close(resource);
 	}
 

@@ -45,6 +45,8 @@ public class DrawnObjects {
 	private const bool isAtOnce;
 	/// What draws them, once a control has asked for an object.
 	ModelTiles? tiles { get; private set; } = null;
+	/// Models waiting to be uploaded to the GPU in `prepare`.
+	private const Vector<Model> pending = [];
 	/// Whether a control has asked for an object and got none, because the GPU wasn't ready.
 	private bool isAwaited = false;
 
@@ -54,6 +56,15 @@ public class DrawnObjects {
 		self.device = device;
 		self.pictures = pictures;
 		self.isAtOnce = isAtOnce;
+	}
+
+	private void queuePending(Model model) {
+		for each in self.pending {
+			if (each === model) {
+				return;
+			}
+		}
+		self.pending.push(model);
 	}
 
 	/// The tiles, or null when the GPU has no memory for more pictures.
@@ -78,7 +89,25 @@ public class DrawnObjects {
 	/// Makes one of the things that the GPU needs for the objects. Call it between two frames while `isPreparing`. True means that all is there
 	/// now: the controls that show an outline in the meantime ask for their objects again.
 	public bool prepare() {
-		if (!self.isAwaited || self.tiles?.prepareNext() == true) {
+		if (!self.isAwaited) {
+			return false;
+		}
+		ModelTiles? tiles = self.tiles;
+		if (tiles == null) {
+			tiles = self.readyTiles();
+			if (tiles == null) {
+				self.pending.clear();
+				self.isAwaited = false;
+				return false;
+			}
+		}
+		if (!self.pending.isEmpty) {
+			for model in self.pending {
+				tiles.load(model);
+			}
+			self.pending.clear();
+		}
+		if (tiles.prepareNext()) {
 			return false;
 		}
 		self.isAwaited = false;
@@ -92,9 +121,17 @@ public class DrawnObjects {
 	/// draws the outline of the icon then.
 	public ObjectSpot? show(i64 slot, Glyph glyph, f64 pixelsPerPoint, bool isDark, bool isChosen, bool isNear, bool isStill = false) {
 		Model? model = glyph.model;
-		ModelTiles? tiles = model != null ? self.readyTiles() : null;
-		if (model == null || tiles == null) {
+		if (model == null) {
 			self.hide(slot);
+			return null;
+		}
+		ModelTiles? tiles = self.tiles;
+		if (tiles == null) {
+			self.hide(slot);
+			if (self.pictures.hasLayers(MOST_OBJECTS)) {
+				self.queuePending(model);
+				self.isAwaited = true;
+			}
 			return null;
 		}
 		ShownObject? object = self.shown[slot];
@@ -104,14 +141,12 @@ public class DrawnObjects {
 			if (!tiles.isLargeEnoughFor(model, glyph.size, pixelsPerPoint)) {
 				return null;
 			}
-			tiles.load(model);
-			if (self.isAtOnce) {
-				while (tiles.prepareNext()) {}
-			} else if (!tiles.isReady) {
+			if (!tiles.isLoaded(model) || !tiles.isReady) {
+				self.queuePending(model);
 				self.isAwaited = true;
 				return null;
 			}
-			Handle<ModelTile>? tile = tiles.open(model, glyph.size, pixelsPerPoint, lightFor(isDark));
+			Handle<ModelTile>? tile = tiles.openLoaded(model, glyph.size, pixelsPerPoint, lightFor(isDark));
 			if (tile == null) {
 				return null;
 			}
@@ -182,6 +217,9 @@ public class CopiedObjects {
 
 	/// Draws the pictures that have changed, and copies them. Call it before the painter draws.
 	public void draw() {
+		while (self.objects.isPreparing) {
+			self.objects.prepare();
+		}
 		ModelTiles? tiles = self.objects.tiles;
 		if (tiles == null || !tiles.advance(0.0)) {
 			return;

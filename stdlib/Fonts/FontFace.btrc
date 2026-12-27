@@ -6,11 +6,9 @@ import Library.Fonts.{FontFile, FontPart, FontVariations, GlyphOutline, JoinedLe
 
 /// Numbers for fonts and sets of symbols, each used once.
 public class ShapeNumbers {
-	private static Atomic<u32> last = Atomic<u32>(0);
-
 	/// One that nobody has had.
-	public static u32 next() {
-		return ShapeNumbers.last.add(1) + 1;
+	@noThrow @realtime @send public static u32 next() {
+		return AtomicCounter.nextU32();
 	}
 }
 
@@ -281,8 +279,7 @@ public struct FontPen {
 
 /// Whether `code` only says something about the letters around it: where a line may end, which way they go or which form they have.
 @inline bool isOnlySign(i64 code) {
-	return code < SPACE || code >= 0x7F && code < 0xA0 || code == 0xAD || code >= 0x200B && code <= 0x200F || code >= 0x2028 && code <= 0x202E
-		|| code >= 0x2060 && code <= 0x2069 || code >= 0xFE00 && code <= 0xFE0F || code == 0xFEFF;
+	return code < SPACE || code >= 0x7F && code < 0xA0 || code == 0xAD || code >= 0x200B && code <= 0x200F || code >= 0x2028 && code <= 0x202E || code >= 0x2060 && code <= 0x2069 || code >= 0xFE00 && code <= 0xFE0F || code == 0xFEFF;
 }
 
 /// How wide each outline of `file` is where its axes are at `places`.

@@ -79,7 +79,8 @@ PartData partData(ModelPart part) {
 	Finish finish = part.finish;
 	return PartData(
 		wide(finish.color, finish.roughness), wide(finish.second, finish.metalness), wide(finish.axis, f32(u8(finish.grain))), wide(part.center, finish.glow),
-		f32x4(f32(part.joint), f32(finish.drive), finish.from, finish.to));
+		f32x4(f32(part.joint), f32(finish.drive), finish.from, finish.to),
+	);
 }
 
 f32x4 wide(f32x3 v, f32 w) {
@@ -180,7 +181,8 @@ public class ModelTiles {
 		self.litPass = RenderPassDesc([ColorAttachmentDesc(lit.texture.id, clearColor = f64x4(1.0, 1.0, 1.0, 1.0))], DepthStencilAttachmentDesc(litDepth.texture.id, depthStoreOp = GPUStoreOp.DontCare));
 		self.largePass = RenderPassDesc(
 			[ColorAttachmentDesc(samples.texture.id, storeOp = GPUStoreOp.DontCare, clearColor = f64x4(0.0, 0.0, 0.0, 0.0), resolveTargetId = large.texture.id)],
-			DepthStencilAttachmentDesc(depths.texture.id, depthStoreOp = GPUStoreOp.DontCare));
+			DepthStencilAttachmentDesc(depths.texture.id, depthStoreOp = GPUStoreOp.DontCare),
+		);
 		self.lit = lit;
 		self.litDepth = litDepth;
 		self.samples = samples;
@@ -196,6 +198,12 @@ public class ModelTiles {
 	/// Shows `model` as an icon whose square is `size` points wide, on a display with `pixels` pixels for each point. Null when every layer is
 	/// in use. A picture that is larger than a layer is an error.
 	public Handle<ModelTile>? open(Model model, f64 size, f64 pixels, ModelLight light) {
+		self.load(model);
+		return self.openLoaded(model, size, pixels, light);
+	}
+
+	/// Shows `model` if its buffers are already loaded on the GPU, returning null if it has not been loaded yet or every layer is in use.
+	public Handle<ModelTile>? openLoaded(Model model, f64 size, f64 pixels, ModelLight light) {
 		i32 width = i32(Math.round(model.width * size * pixels));
 		i32 height = i32(Math.round(model.height * size * pixels));
 		if (width < 1 || height < 1 || width > self.side || height > self.side) {
@@ -204,10 +212,27 @@ public class ModelTiles {
 		if (self.handles.length >= self.tiles.length) {
 			return null;
 		}
-		LoadedModel shown = self.loadedOf(model);
+		LoadedModel? shown = self.findLoaded(model);
+		if (shown == null) {
+			return null;
+		}
 		Handle<ModelTile> handle = self.handles.allocate();
 		self.tiles[handle.slot].show(shown, width, height, light);
 		return handle;
+	}
+
+	/// Whether `model` is already uploaded to the GPU.
+	public bool isLoaded(Model model) {
+		return self.findLoaded(model) != null;
+	}
+
+	private LoadedModel? findLoaded(Model model) {
+		for each in self.loaded {
+			if (each.model === model) {
+				return each;
+			}
+		}
+		return null;
 	}
 
 	/// Whether a layer has room for the picture that `open` would make.
@@ -363,7 +388,7 @@ ModelScene sceneOf(ModelMotion motion, ModelLight light, i32 width, i32 height) 
 	JointRows[8] joints = [motion.jointAt(0), motion.jointAt(1), motion.jointAt(2), motion.jointAt(3), motion.jointAt(4), motion.jointAt(5), motion.jointAt(6), motion.jointAt(7)];
 	f32x4[2] drives = [
 		f32x4(motion.driveAt(0), motion.driveAt(1), motion.driveAt(2), motion.driveAt(3)),
-		f32x4(motion.driveAt(4), motion.driveAt(5), motion.driveAt(6), motion.driveAt(7))
+		f32x4(motion.driveAt(4), motion.driveAt(5), motion.driveAt(6), motion.driveAt(7)),
 	];
 	f32 sp = f32(Math.sin(f64(camera.pitch)));
 	f32 cp = f32(Math.cos(f64(camera.pitch)));

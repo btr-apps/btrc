@@ -125,13 +125,9 @@ class CUDATimeline implements IGPULossReader {
 		self.waitFor(self.unmarked ? self.next : self.placed);
 	}
 
-	/// Releases `resource` now if the GPU has finished with it, or else later.
+	/// Queues `resource` for release on the next poll, submit, or wait once the GPU has finished with it.
 	void close(ICUDAResource resource) {
-		if (resource.used <= self.reached) {
-			resource.release();
-		} else {
-			self.closed.push(resource);
-		}
+		self.closed.push(resource);
 	}
 
 	/// Releases what was closed and the GPU has finished with.
