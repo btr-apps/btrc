@@ -32,8 +32,9 @@ struct WinUIPlace {
 }
 
 /// What `useWinUI` has an app run on. A test runs it itself, to get the session of a window.
-public class WinUIApplication implements IUIApplication {
+public class WinUIApplication implements IUIApplication, IUIStayAlive {
 	private const Vector<WinUIPlace> places = [];
+	private bool staysOpen = false;
 	/// What the windows need of Windows, once the app runs.
 	private Win32Program? program = null;
 	/// A window that is never seen, while the app runs. What may wait for a lock runs in its messages, and other threads post to it. WinUI
@@ -257,9 +258,20 @@ public class WinUIApplication implements IUIApplication {
 	}
 
 	private void leaveIfDone() {
-		if (self.places.isEmpty) {
+		if (self.places.isEmpty && !self.staysOpen) {
 			self.application?.exit();
 		}
+	}
+
+	public void setStaysAlive(bool stays) {
+		self.staysOpen = stays;
+	}
+
+	@noThrow public void quit() {
+		self.staysOpen = false;
+		try {
+			self.application?.exit();
+		} catch (IError ignored) {}
 	}
 
 	private void showBar() {

@@ -56,7 +56,7 @@ class PointerInput {
 		self.strokes.tell();
 	}
 
-	private void see(Pointer pointer) {
+	void see(Pointer pointer) {
 		self.last = pointer;
 		self.host.held = pointer.held;
 	}

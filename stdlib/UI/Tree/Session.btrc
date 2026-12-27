@@ -12,13 +12,13 @@ import Library.Core.Time.Clock;
 import Library.Geometry.{Point, Rect};
 import Library.UI.Backends.{DrawnUIBackend, DrawnWindow, UIBackend};
 import Library.UI.ControlCatalog;
-import Library.UI.Input.{GestureRecognizer, HeldKeys, Keymap, Pinch, Pointer};
+import Library.UI.Input.{GestureRecognizer, HeldKeys, Keymap, Pinch, Pointer, RawInput};
 import Library.UI.Inspection;
 import Library.UI.Question;
 import Library.UI.FrameBuffer;
 import Library.UI.Services.FilePicker;
 import Library.UI.{Person, Theme, ThemeCatalog};
-import Library.UI.Tree.{ControlHost, CopyPaste, Display, Drops, FieldParts, FocusScopes, LookParts, NodeMenu, PointerInput, RunningApp, Values, ViewRenewal, ViewTree, ViewportScroll};
+import Library.UI.Tree.{ControlHost, CopyPaste, Display, Drops, FieldParts, FocusScopes, LookParts, NodeMenu, PointerInput, RegionCycle, RunningApp, Values, ViewRenewal, ViewTree, ViewportScroll};
 import Library.UI.View.{ArgumentsForm, Dialog};
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
@@ -112,8 +112,11 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		self.viewportH = height;
 		self.display = Display(displayRefreshHz, host.pixels);
 		self.isAppleShortcuts = isApple;
+		self.commands.isApple = isApple;
 		host.commands = self.commands;
 		host.isApple = isApple;
+		host.keymap = self.keymap;
+		host.hinge = self.display.fold;
 		self.keymap.isWindows = backend.backendKind == UIBackendKind.WinUI3 || backend.backendKind == UIBackendKind.Win32;
 		self.keymap.bindShortcuts(self.commands);
 		self.takeCommands();
@@ -675,11 +678,22 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	private bool useKey(KeyChord pressed) {
 		self.useCommands();
 		self.host.focus.beginInput();
-		switch (self.keymap.press(pressed, self.commands, self.isAppleShortcuts, self.host.hasDialog)) {
+		if (sendCapturedInput(self.host, InputEvent.KeyDown(pressed))) {
+			return true;
+		}
+		Handle<View> focused = self.host.focusedHandle;
+		ControlKind focusedKind = !focused.isNone && self.host.tree.isValid(focused) ? self.host.tree.kindOf(focused) : ControlKind.Grid;
+		bool spaceActivates = !focused.isNone && self.host.tree.showsFocus(focused) && (focusedKind == ControlKind.Button || focusedKind == ControlKind.Switch || focusedKind == ControlKind.Disclosure);
+		KeyDispatchOutcome outcome = self.keymap.press(pressed, self.commands, self.isAppleShortcuts, self.host.hasDialog, spaceActivates);
+		switch (outcome) {
 			case KeyDispatchOutcome.FocusNext:
 				return !self.host.focusNext().isNone;
 			case KeyDispatchOutcome.FocusPrev:
 				return !self.host.focusPrev().isNone;
+			case KeyDispatchOutcome.FocusNextRegion:
+				return cycleRegion(self.host, 1);
+			case KeyDispatchOutcome.FocusPrevRegion:
+				return cycleRegion(self.host, -1);
 			case KeyDispatchOutcome.Cancel:
 				return self.cancel();
 			case KeyDispatchOutcome.Activate:
@@ -688,8 +702,10 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 				KeyChord? submit = KeyChord.parse("Primary+Return");
 				bool submits = submit != null && pressed == submit;
 				return self.host.dispatchKey(pressed) || submits && self.activateFocused(true) || self.scrollByKey(pressed);
-			default:
+			case KeyDispatchOutcome.Command, KeyDispatchOutcome.Undo, KeyDispatchOutcome.Redo:
 				return true;
+			default:
+				return handleDefaultKey(self, outcome, pressed);
 		}
 	}
 
@@ -771,24 +787,47 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 				return self.pointing.dragFrom(target, Point(startX, startY), Point(endX, endY), optionFine, commit);
 			case UISyntheticEvent.PointerDown(pointer):
 				self.useCommands();
+				if (sendCapturedInput(self.host, InputEvent.PointerDown(pointer))) {
+					self.pointing.see(pointer);
+					return true;
+				}
 				bool isPressed = self.pointing.press(pointer);
 				if (self.pointing.isWaiting) {
 					self.askForFrame();
 				}
 				return isPressed;
 			case UISyntheticEvent.PointerMove(pointer):
+				Point prev = self.pointing.last.at;
+				if (sendCapturedInput(self.host, InputEvent.PointerMove(pointer.at.x - prev.x, pointer.at.y - prev.y, pointer))) {
+					self.pointing.see(pointer);
+					return true;
+				}
 				bool isFollowed = self.pointing.move(pointer);
 				if (self.pointing.isWaiting) {
 					self.askForFrame();
 				}
 				return isFollowed;
 			case UISyntheticEvent.PointerUp(pointer):
+				if (sendCapturedInput(self.host, InputEvent.PointerUp(pointer))) {
+					self.pointing.see(pointer);
+					return true;
+				}
 				return self.pointing.release(pointer);
 			case UISyntheticEvent.PointerCancel(pointer):
 				return self.pointing.lose(pointer);
 			case UISyntheticEvent.Hover(pointer):
+				if (pointer != null) {
+					Point prev = self.pointing.last.at;
+					if (sendCapturedInput(self.host, InputEvent.PointerMove(pointer.at.x - prev.x, pointer.at.y - prev.y, pointer))) {
+						self.pointing.see(pointer);
+						return true;
+					}
+				}
 				return self.pointing.hover(pointer);
 			case UISyntheticEvent.Wheel(pointer, x, y, _phase):
+				if (sendCapturedInput(self.host, InputEvent.Wheel(x, y, pointer))) {
+					return true;
+				}
 				return self.pointing.wheel(pointer, x, y);
 			case UISyntheticEvent.Pinch(x, y, factor, turn, moved, phase):
 				return self.pointing.pinch(Pinch(Point(x, y), factor, turn, moved, phase));
@@ -833,10 +872,13 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	/// `safeArea` is the room at the edges that all has to leave free: for a notch, round corners, the bars of the system and the keyboard.
 	/// `titleRoom` is the height of the title's bar below that, which only the content leaves free. A dialog is in the middle of the safe area,
 	/// and it and a sheet lie over the title.
-	public void followWindow(Size size, f64? refreshHz, f64? scale, Insets safeArea = Insets(), f64 titleRoom = 0.0) {
+	public void followWindow(Size size, f64? refreshHz, f64? scale, Insets safeArea = Insets(), f64 titleRoom = 0.0, Rect? hinge = null) {
 		self.ensureOpen();
 		bool isResized = size.width != self.viewportW || size.height != self.viewportH;
 		try {
+			if (hinge != null) {
+				self.display.setHinge(hinge);
+			}
 			if (safeArea != self.host.safeArea || titleRoom != self.host.layout.titleRoom) {
 				leaveFree(self.host, safeArea, titleRoom);
 			}
@@ -844,6 +886,12 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		} catch (IError error) {
 			self.report(error);
 		}
+	}
+
+	/// Updates the display's physical hinge rectangle (or clears it with null), re-running fold-aware split layouts.
+	public void setHinge(Rect? hinge) {
+		self.ensureOpen();
+		self.display.setHinge(hinge);
 	}
 
 	/// Takes the values that aren't null, unless one of them is impossible, and arranges the window for them. False if it took none.

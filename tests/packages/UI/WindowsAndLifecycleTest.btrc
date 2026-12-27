@@ -1,0 +1,215 @@
+//! Tests for Gaps 4, 21 (quiet), and 22: multi-window UI.open, Settings singleton, remembers, beforeClose,
+//! UI.quit, atLeast + pane auto min size, fullScreen/above/quiet/isPrivate/on(display), stays = tray, takes, and fold-aware split.
+
+import Library.Commands.{Command, Commands, Content};
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.State;
+import Library.Geometry.Rect;
+import Library.System.PickedFile;
+import Library.Testing.Test;
+import Library.UI.Backends.{DrawnUIBackend, UIBackend};
+import Library.UI.Inspection;
+import Library.UI.Question;
+import Library.UI.Services.{FallbackServices, TrayItem, UIServices};
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.{Display, Session};
+import Library.UI.View.{Pane, UI, View, Window, WindowState};
+
+class TrackedBackend extends DrawnUIBackend {
+	@weak public UISession? session = null;
+
+	TrackedBackend(i64 w, i64 h) {
+		super(w, h, ThemeMode.Dark, 1.0);
+	}
+
+	public override void attachSession(UISession? session) {
+		self.session = session;
+	}
+}
+
+class WindowTestApp implements IUIApplication, IUIStayAlive {
+	public const bool apple;
+	public Vector<TrackedBackend> backends = [];
+	public Vector<Size> openedSizes = [];
+	public bool stayedAlive = false;
+	public i64 quitCount = 0;
+	public Function<void(WindowTestApp)>? script = null;
+	public IUIServices services { get; private set; } = FallbackServices();
+
+	WindowTestApp(bool apple = false) {
+		self.apple = apple;
+	}
+
+	public bool isApple { get => self.apple; }
+	public bool hasManyWindows { get => true; }
+	public bool? isPackedForManyWindows { get => null; }
+	public bool keepsKeys(string _shortcut) {
+		return false;
+	}
+
+	public void setStaysAlive(bool stays) {
+		self.stayedAlive = stays;
+	}
+
+	public void run(Function<void()> open, Function<void()>? _another, Function<void()> end) {
+		try {
+			open();
+			Function<void(WindowTestApp)>? script = self.script;
+			if (script != null) {
+				script(self);
+			}
+		} finally {
+			end();
+		}
+	}
+
+	@noThrow public void askForWindow() {}
+
+	@noThrow public void quit() {
+		self.quitCount += 1;
+	}
+
+	public OpenedWindow openWindow(string _title, f64 width, f64 height) {
+		TrackedBackend backend = TrackedBackend(i64(width), i64(height));
+		self.backends.push(backend);
+		self.openedSizes.push(Size(width, height));
+		return OpenedWindow(backend, Size(width, height), 60.0, 1.0, ThemeMode.Dark);
+	}
+}
+
+@test void multiWindowOpenSettingsSingletonRemembersAndProperties() {
+	Test.prints([
+		"settings count=2",
+		"props min=240x180 fs=true above=true quiet=true priv=true file=/tmp/a.song edited=true",
+		"reopened size=720x480",
+	]);
+	WindowMemory.clear();
+	WindowTestApp desk = WindowTestApp(false);
+	useApplication(desk);
+	State<bool> fs = State(false);
+	State<bool> pinned = State(false);
+	State<bool> quiet = State(false);
+	Display second = Display.named("display-2", 120.0, 2.0);
+	Window? mainWin = null;
+	desk.script = (app) => {
+		// Opening Settings twice keeps only one Settings window alongside Main (total 2 backends).
+		UI.open(UI.window("Settings", 420, 320).role(WindowRole.Settings).body(UI.label("prefs")));
+		UI.open(UI.window("Settings", 420, 320).role(WindowRole.Settings).body(UI.label("prefs2")));
+		Console.print(f"settings count={app.backends.length}");
+
+		// Reactive window properties sync to IUIWindowProperties.
+		fs.value = true;
+		pinned.value = true;
+		quiet.value = true;
+		UISession? mainSession = app.backends[0].session;
+		if (mainSession != null) {
+			mainSession.sync();
+			mainSession.dispatchEvent(UISyntheticEvent.Resize(720.0, 480.0));
+			mainSession.sync();
+		}
+		TrackedBackend b = app.backends[0];
+		Console.print(f"props min={i64(b.windowMinSize.width)}x{i64(b.windowMinSize.height)} fs={b.windowFullScreen} above={b.windowAbove} quiet={b.windowQuiet} priv={b.windowPrivate} file={b.windowFile} edited={b.windowEdited}");
+
+		// Reopening with the same remembers key restores 720x480.
+		UI.open(UI.window("Doc2", 500, 350).remembers("doc.main").body(UI.label("again")));
+		Size last = app.openedSizes[app.openedSizes.length - 1];
+		Console.print(f"reopened size={i64(last.width)}x{i64(last.height)}");
+	};
+	UI.run((_commands) => {
+		View split = UI.split([
+			UI.pane(UI.label("side"), PaneRole.Sidebar, size = 180.0, min = 140.0),
+			UI.pane(UI.label("body"), PaneRole.Content, min = 240.0),
+		]);
+		Window w = UI.window("Doc", 500, 350).role(WindowRole.Document).remembers("doc.main").atLeast(200.0, 180.0).fullScreen(fs).above(pinned).quiet(quiet).isPrivate().on(second).representing("/tmp/a.song", true).body(split);
+		mainWin = w;
+		return [w];
+	});
+}
+
+@test void beforeCloseAndQuitRespectCancelAndConfirm() {
+	Test.prints(["after cancel quitCount=0", "after confirm quitCount=1"]);
+	WindowTestApp desk = WindowTestApp(true);
+	useApplication(desk);
+	State<bool> isSaved = State(false);
+	Window? docWin = null;
+	desk.script = (app) => {
+		UI.quit();
+		UISession? s = app.backends[0].session;
+		if (s != null) {
+			// Cancel aborts quit.
+			s.dispatchEvent(UISyntheticEvent.Answer(0));
+			Console.print(f"after cancel quitCount={app.quitCount}");
+			// Second quit + confirm proceeds to IUIApplication.quit().
+			UI.quit();
+			s.dispatchEvent(UISyntheticEvent.Answer(1));
+			Console.print(f"after confirm quitCount={app.quitCount}");
+		}
+	};
+	UI.run((_commands) => {
+		Window w = UI.window("Unsaved", 400, 300).role(WindowRole.Document).beforeClose(() => isSaved.value ? null : Question("Save changes?", "", [Answer("Cancel", AnswerRole.Cancel), Answer("Discard", AnswerRole.Destroys)], (_p) => {})).body(UI.label("work"));
+		docWin = w;
+		return [w];
+	});
+}
+
+@test void trayOnlyStaysAliveMacDocumentsStayAndTakesReceivesContent() {
+	Test.prints(["tray windows=0 stays=true", "received=hello from drop", "mac doc stays=true"]);
+	WindowTestApp trayApp = WindowTestApp(false);
+	useApplication(trayApp);
+	TrayItem tray = TrayItem("Agent", "Running");
+	string receivedText = "";
+	trayApp.script = (app) => {
+		Console.print(f"tray windows={app.backends.length} stays={app.stayedAlive}");
+		UI.receive(Content.ofText("hello from drop"));
+		Console.print(f"received={receivedText}");
+		UI.quit();
+	};
+	UI.run((commands) => {
+		commands.receive("app.open", "Open", [ContentType.text()], (given) => {
+			receivedText = given.text;
+		});
+		return [];
+	}, stays = tray, takes = Command("app.open", "Open"));
+
+	// macOS document app stays alive when its window closes (until quit).
+	WindowTestApp macApp = WindowTestApp(true);
+	useApplication(macApp);
+	macApp.script = (app) => {
+		Console.print(f"mac doc stays={app.stayedAlive}");
+		UI.quit();
+	};
+	UI.run((_commands) => [UI.window("Song", 400, 300).role(WindowRole.Document).body(UI.label("notes"))]);
+}
+
+@test void splitPlacesDividerAtDisplayHinge() {
+	Test.prints(["folded: side=390 div=390..410 content=410..800", "flat: side=240 div=240..245"]);
+	UISession session = UISession.headless(800, 600, 60.0);
+	try {
+		View side = UI.label("Left").id("side");
+		View content = UI.label("Right").id("content");
+		View split = UI.split([
+			UI.pane(side, PaneRole.Sidebar, size = 240.0, min = 160.0, max = 500.0),
+			UI.pane(content, PaneRole.Content, min = 160.0),
+		]);
+		UI.window("Duo", 800, 600).body(split).mount(session.host);
+		session.setHinge(Rect(390.0, 0.0, 20.0, 600.0));
+		session.sync();
+
+		Rect? sideR = session.host.layout.frame.rectOf(session.tree, side.handle);
+		Rect? divR = session.host.layout.frame.rectOf(session.tree, session.tree.findByTag("side.divider"));
+		Rect? bodyR = session.host.layout.frame.rectOf(session.tree, content.handle);
+		if (sideR != null && divR != null && bodyR != null) {
+			Console.print(f"folded: side={i64(sideR.width)} div={i64(divR.x)}..{i64(divR.right)} content={i64(bodyR.x)}..{i64(bodyR.right)}");
+		}
+
+		session.setHinge(null);
+		session.sync();
+		Rect? flatSide = session.host.layout.frame.rectOf(session.tree, side.handle);
+		Rect? flatDiv = session.host.layout.frame.rectOf(session.tree, session.tree.findByTag("side.divider"));
+		if (flatSide != null && flatDiv != null) {
+			Console.print(f"flat: side={i64(flatSide.width)} div={i64(flatDiv.x)}..{i64(flatDiv.right)}");
+		}
+	} finally {
+		session.close();
+	}
+}

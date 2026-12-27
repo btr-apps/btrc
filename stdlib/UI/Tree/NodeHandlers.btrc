@@ -4,9 +4,9 @@ import Library.Commands.{Command, Commands, Content};
 import Library.Core.Collections.Handle;
 import Library.Core.Text.SecretText;
 import Library.Geometry.Point;
-import Library.UI.Input.{Drag, Drop, Keymap, Pinch, Pointer, Stroke};
+import Library.UI.Input.{Drag, Drop, Keymap, Pinch, Pointer, RawInput, Stroke};
 import Library.UI.Items.{ItemLead, ShownItem};
-import Library.UI.Tree.{ControlHost, HeldPresses, PointerTakers};
+import Library.UI.Tree.{ControlHost, HeldPresses, PointerTakers, RegionCycle};
 import Library.UI.View.{Axis, View};
 
 /// The handlers of one node. `ControlHost` has one for each node with a handler, so a node without any costs nothing.
@@ -67,6 +67,14 @@ class NodeHandlers {
 	@ui Function<i64(Point?)>? gapAt = null;
 	/// What the keys act on in a list with a selection. With true the list shows that item first if the person has scrolled away from it.
 	@ui Function<ItemLead(bool)>? lead = null;
+	/// Window region landmark kind for F6 cycling, and optional name.
+	WindowRegion region = WindowRegion.None;
+	string regionName = "";
+	/// Minimum extent declared by a split pane on this node, and its split axis (for automatic window minimum size).
+	f64 paneMin = 0.0;
+	Axis? paneAxis = null;
+	/// Direct raw input handler installed by `View.input(...)`.
+	@ui Function<void(InputEvent)>? rawInput = null;
 
 	/// The command that takes `offer` and can run now, or "" for none. `isOwn` says whether that comes out of the node itself.
 	string commandFor(ContentOffer offer, Commands commands, bool isOwn) {

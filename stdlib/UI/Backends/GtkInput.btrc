@@ -221,6 +221,9 @@ class GtkInput {
 		if (opensMenu && backend.openMenuOf(session.host.focusedHandle)) {
 			return true;
 		}
+		if (name == "f10" && !pressed.shift && !pressed.ctrl && !pressed.alt && !pressed.meta && self.window.pressMenuButton()) {
+			return true;
+		}
 		return session.pressKey(pressed);
 	}
 

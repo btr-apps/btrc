@@ -230,6 +230,8 @@ class UIKitApplication implements IUIApplication {
 		});
 	}
 
+	@noThrow public void quit() {}
+
 	private void giveBack(UIWindowScene scene) {
 		UIApplication_requestSceneSessionDestruction_options_errorHandler(UIApplication_sharedApplication(), UIScene_session(scene), null, self.refusal);
 	}

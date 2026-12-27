@@ -88,6 +88,7 @@ class Desk implements IUIApplication {
 	}
 
 	@noThrow public void askForWindow() {}
+	@noThrow public void quit() {}
 
 	public OpenedWindow openWindow(string _title, f64 width, f64 height) {
 		return OpenedWindow(self.window, Size(width, height), 60.0, 1.0, ThemeMode.Dark);

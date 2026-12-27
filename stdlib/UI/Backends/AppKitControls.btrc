@@ -375,7 +375,7 @@ void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind
 	if ((dirtyMask & PROP_BIT_CHECKED) != 0 && kind == ControlKind.Switch) {
 		NSSwitch_setState(v, tree.isChecked(handle) ? APPKIT_CONTROL_STATE_ON : APPKIT_CONTROL_STATE_OFF);
 	}
-	if ((dirtyMask & PROP_BIT_CHECKED) != 0 && kind == ControlKind.Disclosure) {
+	if ((dirtyMask & PROP_BIT_CHECKED) != 0 && (kind == ControlKind.Disclosure || kind == ControlKind.Button)) {
 		NSButton_setState(v, tree.isChecked(handle) ? APPKIT_CONTROL_STATE_ON : APPKIT_CONTROL_STATE_OFF);
 	}
 	if ((dirtyMask & PROP_BIT_TEXT) != 0 && kind == ControlKind.Label) {

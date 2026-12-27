@@ -1,5 +1,6 @@
 //! PaneFit: how the panes of a split share its room, and which of them close while there isn't enough.
 
+import Library.Geometry.Rect;
 import Library.UI.View.Pane;
 
 /// Shares the room of a split among its panes, whenever the room, the size of a pane or what is open changes. It allocates nothing.
@@ -7,22 +8,36 @@ import Library.UI.View.Pane;
 /// The pane that fills the rest keeps its least size. In a narrower window the others get smaller, down to their own least sizes, and an inspector
 /// does so before a sidebar. When that isn't enough they close in the same order, and open again when there's room. A pane that somebody opens
 /// where it doesn't fit beside the filling one gets the whole room until it's closed.
+/// On a foldable display with a `hinge` intersecting the split axis, a two-pane split aligns its divider with the hinge so no pane covers the fold.
 class PaneFit {
 	private const Vector<Pane> panes;
 	private const Pane filling;
-	/// The size of the split, or 0 before the first layout.
+	private const bool across;
+	/// The size and origin of the split along its axis, or 0 before the first layout.
 	private f64 room = 0.0;
+	private f64 origin = 0.0;
+	private Rect? hinge = null;
 	private Pane? alone = null;
 
-	PaneFit(Vector<Pane> panes, Pane filling) {
+	PaneFit(Vector<Pane> panes, Pane filling, bool across = true) {
 		self.panes = panes;
 		self.filling = filling;
+		self.across = across;
 	}
 
-	/// Follows the split's own size.
-	void resize(f64 room) {
-		if (room != self.room) {
+	/// Follows the split's own size and axis origin.
+	void resize(f64 room, f64 origin = 0.0) {
+		if (room != self.room || origin != self.origin) {
 			self.room = room;
+			self.origin = origin;
+			self.share(null);
+		}
+	}
+
+	/// Follows the display hinge rectangle, placing the divider over the hinge when it splits this view.
+	void setHinge(Rect? hinge) {
+		if (hinge != self.hinge) {
+			self.hinge = hinge;
 			self.share(null);
 		}
 	}
@@ -48,6 +63,14 @@ class PaneFit {
 
 	/// Works out what each pane gets. `latest` is the one that was opened just now, which stays open before all others.
 	private void share(Pane? latest) {
+		if (self.fitToHinge()) {
+			return;
+		}
+		for pane in self.panes {
+			if (pane !== self.filling && pane.lineSize.peek() != DIVIDER_SIZE) {
+				pane.lineSize.value = DIVIDER_SIZE;
+			}
+		}
 		f64 left = self.room - self.filling.least;
 		f64 needed = 0.0;
 		for pane in self.panes {
@@ -78,6 +101,39 @@ class PaneFit {
 			}
 		}
 		self.filling.isCovered.value = self.alone != null;
+	}
+
+	/// Places the divider directly over `self.hinge` when a foldable hinge intersects this split cleanly between two open panes.
+	private bool fitToHinge() {
+		Rect? hinge = self.hinge;
+		if (hinge == null || self.room <= 0.0 || self.panes.length != 2) {
+			return false;
+		}
+		f64 hingeStart = (self.across ? hinge.x : hinge.y) - self.origin;
+		f64 hingeSpan = self.across ? hinge.width : hinge.height;
+		f64 hingeEnd = hingeStart + hingeSpan;
+		if (hingeStart <= 0.0 || hingeEnd >= self.room || hingeSpan < 0.0) {
+			return false;
+		}
+		Pane other = self.panes[0] === self.filling ? self.panes[1] : self.panes[0];
+		if (!other.open.peek() && !other.waits) {
+			return false;
+		}
+		bool otherFirst = self.panes[0] === other;
+		f64 otherExtent = otherFirst ? hingeStart : self.room - hingeEnd;
+		f64 fillExtent = otherFirst ? self.room - hingeEnd : hingeStart;
+		if (otherExtent < other.least || fillExtent < self.filling.least) {
+			return false;
+		}
+		other.isFitted = true;
+		other.waits = false;
+		other.lineSize.value = Math.max(DIVIDER_SIZE, hingeSpan);
+		other.shown.value = otherExtent;
+		other.hasLine.value = true;
+		other.open.value = true;
+		self.alone = null;
+		self.filling.isCovered.value = false;
+		return true;
 	}
 
 	/// Gives `pane` its least size and what it wants of `spare`, and returns what is left of that.

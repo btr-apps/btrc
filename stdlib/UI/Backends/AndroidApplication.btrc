@@ -257,6 +257,17 @@ public class AndroidApplication implements IUIApplication {
 		}
 	}
 
+	@noThrow public void quit() {
+		for place in self.places {
+			Activity? activity = place.activity;
+			if (activity != null) {
+				try {
+					Activity_finish(activity);
+				} catch (IError ignored) {}
+			}
+		}
+	}
+
 	/// Has Android make an activity for the window `number`. On a phone it covers the one that is there, and going back closes it. A tablet
 	/// or a desktop shows it beside that one.
 	private void start(i32 number) {

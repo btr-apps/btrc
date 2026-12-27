@@ -37,6 +37,12 @@ public class ControlHost {
 	public i64 quietDepth { get; private set; } = 0;
 	const FocusScopes focus = FocusScopes();
 	Handle<View> capturedNode = Handle();
+	/// Node currently capturing raw keyboard and pointer input via `View.input(..., captures = ...)`, or none.
+	Handle<View> inputCaptureNode = Handle();
+	/// Active session keymap (used by `UI.shortcuts`), if attached to a `UISession`.
+	@weak Keymap? keymap = null;
+	/// Display hinge rectangle state shared with `UISession.display`, for fold-aware `UI.split`.
+	State<Rect?>? hinge = null;
 	/// Hears that a person has used something in the window. The session sets it.
 	@ui Function<void()>? onUsed = null;
 	/// The modifier keys that were held at the last input of the pointer. A handler of a click reads them here.
@@ -278,6 +284,9 @@ public class ControlHost {
 			self.clearNodeHandlers(h);
 			self.focus.forget(h, kind);
 			self.capturedNode = self.capturedNode == h ? Handle() : self.capturedNode;
+			if (self.inputCaptureNode == h) {
+				self.setInputCapture(Handle(), false);
+			}
 			self.sliders.end(h);
 			self.rootNode = self.rootNode == h ? Handle() : self.rootNode;
 		}
@@ -501,6 +510,16 @@ public class ControlHost {
 		}, commands);
 	}
 
+	/// Enables or disables direct input capture for `handle` and notifies `IUICapture` on the backend if implemented.
+	void setInputCapture(Handle<View> handle, bool active) {
+		Handle<View> next = active && self.tree.isValid(handle) ? handle : Handle();
+		if (next == self.inputCaptureNode && (active || next.isNone)) {
+			return;
+		}
+		self.inputCaptureNode = next;
+		(self.backend as IUICapture?)?.capture(next, !next.isNone, !next.isNone);
+	}
+
 	/// Clears all registered input callback closures across every node (breaks closure retain cycles on teardown).
 	public void clearAllHandlers() {
 		self.handlers.clear();
@@ -591,6 +610,9 @@ public class ControlHost {
 		Handle<View> cap = self.capturedNode;
 		if (!cap.isNone && !self.isInteractable(cap)) {
 			self.capturedNode = Handle();
+		}
+		if (!self.inputCaptureNode.isNone && !self.isInteractable(self.inputCaptureNode)) {
+			self.setInputCapture(Handle(), false);
 		}
 		SliderDrag? drag = self.sliders.last;
 		if (drag != null) {

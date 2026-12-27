@@ -1,0 +1,26 @@
+//! RawInput: direct key and pointer capture events for views such as guest screens and games, plus first-mouse policy.
+
+import Library.UI.ControlCatalog;
+import Library.UI.Input.{Keymap, Pointer};
+
+/// Direct input event delivered to a view with `View.input(...)`.
+public enum InputEvent {
+	/// A key was pressed while this view captured input or held focus.
+	KeyDown(KeyChord chord),
+	/// A key was released while this view captured input.
+	KeyUp(KeyChord chord),
+	/// The pointer moved by `(deltaX, deltaY)` relative to its previous position.
+	PointerMove(f64 deltaX, f64 deltaY, Pointer pointer),
+	/// A pointer button or finger pressed down.
+	PointerDown(Pointer pointer),
+	/// A pointer button or finger was released.
+	PointerUp(Pointer pointer),
+	/// A wheel or touchpad scrolled by `(deltaX, deltaY)`.
+	Wheel(f64 deltaX, f64 deltaY, Pointer pointer),
+}
+
+/// Whether a first click on a control of `kind` in an inactive macOS window acts immediately rather than only activating the window.
+/// Per Apple HIG (`NSView.acceptsFirstMouse:`), buttons and sliders answer on first mouse; other controls and views only raise the window.
+@inline @realtime public bool acceptsFirstMouse(ControlKind kind) {
+	return kind == ControlKind.Button || kind == ControlKind.Slider;
+}

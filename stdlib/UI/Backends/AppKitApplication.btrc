@@ -7,7 +7,7 @@ import Library.UI.Question;
 import Library.UI.RawAppKit;
 import Library.UI.Services.{AppKitServices, UIServices};
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{Session, Values};
+import Library.UI.Tree.{RunningApp, Session, Values};
 
 /// What a session starts with as the rate of a window that is on no display, until `followWindow` tells the real one. No picture is
 /// shown until then.
@@ -35,10 +35,12 @@ struct AppKitPlace {
 	}
 }
 
-class AppKitApplication implements IUIApplication {
+class AppKitApplication implements IUIApplication, IUIStayAlive {
 	private Vector<AppKitPlace> places = [];
 	private Function<void()>? another = null;
 	private Function<void()>? end = null;
+	/// Whether the app stays alive when all windows are closed (tray item or document app).
+	private bool staysOpen = false;
 	/// Whether the person's session is about to end, and the app waits for `reply`.
 	private bool isWaitedFor = false;
 	/// Whether a logout AppleEvent was suspended while a question is open.
@@ -49,11 +51,30 @@ class AppKitApplication implements IUIApplication {
 	private bool? answer = null;
 	/// How many windows the app has asked for, which the loop opens next.
 	private i64 wanted = 0;
+	/// Window numbers whose `beforeClose` callback already ran during the current quit attempt.
+	private Set<i64> checkedBeforeClose = Set<i64>();
 	public IUIServices services { get; private set; } = AppKitServices();
 
 	public bool isApple { get => true; }
 	public bool hasManyWindows { get => true; }
 	public bool? isPackedForManyWindows { get => null; }
+
+	public void setStaysAlive(bool stays) {
+		self.staysOpen = stays;
+	}
+
+	@noThrow public void quit() {
+		try {
+			if (self.asksFirst()) {
+				return;
+			}
+			self.staysOpen = false;
+			self.leaveAll();
+			wakeAppKit();
+		} catch (IError error) {
+			tellOfError(error);
+		}
+	}
 
 	/// What macOS and the menu of every app have: quit, hide, change the app or the window, log out, lock, Spotlight and pictures of the
 	/// screen.
@@ -71,7 +92,7 @@ class AppKitApplication implements IUIApplication {
 		try {
 			UIAppEvents events = UIAppEvents((u64 _app) => {
 				AppKitApplication? live = @weak(self);
-				return live != null ? live.quit() : TERMINATE_NOW;
+				return live != null ? live.shouldTerminate() : TERMINATE_NOW;
 			}, (u64 _event, u64 _reply) => {
 				@weak(self)?.handleQuitEvent();
 			}, (u64 _sender) => {
@@ -106,7 +127,7 @@ class AppKitApplication implements IUIApplication {
 	///
 	/// At the end of the person's session AppKit ends the program itself, so the app has to be done here. Then the system waits for the answer
 	/// too, and AppKit runs a loop of its own meanwhile. For Quit alone it doesn't, since the keys of the app work only in the app's loop.
-	@noThrow private u64 quit() {
+	@noThrow private u64 shouldTerminate() {
 		if (self.isQuittingNow) {
 			return TERMINATE_NOW;
 		}
@@ -158,16 +179,42 @@ class AppKitApplication implements IUIApplication {
 		}
 	}
 
-	/// Whether a window has a question open. It comes to the front, and `goOnQuitting` runs after the answer.
+	/// Whether a window has a question open, or its `beforeClose` opens one. It comes to the front, and `goOnQuitting` runs after the answer.
 	private bool asksFirst() {
 		for place in self.places {
 			Question? question = place.backend.session.question;
 			if (question != null) {
 				place.window.show();
+				@ui Function<void(AnswerRole?)>? prev = question.after;
 				question.after = (role) => {
+					if (prev != null) {
+						prev(role);
+					}
 					@weak(self)?.goOnQuitting(role);
 				};
 				return true;
+			}
+		}
+		for place in self.places {
+			i64 number = place.window.number;
+			if (self.checkedBeforeClose.has(number)) {
+				continue;
+			}
+			self.checkedBeforeClose.add(number);
+			UISession? session = place.backend.session;
+			if (session != null && session.app?.askBeforeCloseFor(session) == true) {
+				Question? asked = session.question;
+				if (asked != null) {
+					place.window.show();
+					@ui Function<void(AnswerRole?)>? prev = asked.after;
+					asked.after = (role) => {
+						if (prev != null) {
+							prev(role);
+						}
+						@weak(self)?.goOnQuitting(role);
+					};
+					return true;
+				}
 			}
 		}
 		return false;
@@ -176,6 +223,9 @@ class AppKitApplication implements IUIApplication {
 	/// Goes on with quitting after the question that held it up has ended, unless a person has chosen Cancel.
 	@noThrow private void goOnQuitting(AnswerRole? role) {
 		bool goesOn = role != AnswerRole.Cancel;
+		if (!goesOn) {
+			self.checkedBeforeClose.clear();
+		}
 		try {
 			if (goesOn && self.asksFirst()) {
 				return;
@@ -270,6 +320,7 @@ class AppKitApplication implements IUIApplication {
 	}
 
 	private void leaveAll() {
+		self.staysOpen = false;
 		for place in self.places {
 			place.window.leave();
 		}
@@ -315,7 +366,7 @@ class AppKitApplication implements IUIApplication {
 	private void runUntilClosed(NSApplication app, Function<void()> open) {
 		try {
 			open();
-			while (!self.places.isEmpty || self.isWaitedFor) {
+			while (!self.places.isEmpty || self.isWaitedFor || self.staysOpen) {
 				self.handleNext(app);
 				self.openWanted();
 				self.closeLeft();
@@ -331,6 +382,11 @@ class AppKitApplication implements IUIApplication {
 	private void handleNext(NSApplication app) {
 		NSEvent? event = NSApplication_nextEventMatchingMask_untilDate_inMode_dequeue(app, APPKIT_EVENT_MASK_ANY, NSDate_distantFuture(), NSDefaultRunLoopMode(), true);
 		if (event == null) {
+			return;
+		}
+		if (self.places.isEmpty) {
+			NSApplication_sendEvent(app, event);
+			NSApplication_updateWindows(app);
 			return;
 		}
 		i64 number = NSEvent_windowNumber(event);

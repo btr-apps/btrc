@@ -34,7 +34,7 @@ const f64 ROW_LINE_INSET = 10.0;
 
 /// Draws every control itself, on the CPU and only when somebody asks for a picture. The same tree gives the same pixels on every
 /// system, so tests and screenshots of windows without a display use it.
-public class DrawnUIBackend implements IUIBackend, IFrameCapture {
+public class DrawnUIBackend implements IUIBackend, IFrameCapture, IUICapture, IUIWindowProperties {
 	/// Logical viewport width.
 	public i64 logicalWidth { get; private set; }
 	/// Logical viewport height.
@@ -57,6 +57,57 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 	public i64 propUpdateCount { get; private set; } = 0;
 	/// How often the session has asked for a frame.
 	public i64 askedFrameCount { get; private set; } = 0;
+	/// Input capture state recorded through `IUICapture`.
+	public Handle<View> capturedInputNode { get; private set; } = Handle();
+	public bool capturedKeys { get; private set; } = false;
+	public bool capturedPointer { get; private set; } = false;
+	/// Window properties recorded through `IUIWindowProperties`.
+	public Size windowMinSize { get; private set; } = Size();
+	public bool windowFullScreen { get; private set; } = false;
+	public bool windowAbove { get; private set; } = false;
+	public bool windowQuiet { get; private set; } = false;
+	public bool windowPrivate { get; private set; } = false;
+	public string windowFile { get; private set; } = "";
+	public bool windowEdited { get; private set; } = false;
+	public bool windowMinimized { get; private set; } = false;
+	public bool windowClosed { get; private set; } = false;
+
+	public bool isFullScreen { get => self.windowFullScreen; }
+
+	public void capture(Handle<View> handle, bool keys, bool pointer) {
+		self.capturedInputNode = keys || pointer ? handle : Handle();
+		self.capturedKeys = keys;
+		self.capturedPointer = pointer;
+	}
+
+	public void setMinSize(Size minSize) {
+		self.windowMinSize = minSize;
+	}
+
+	public void setFullScreen(bool isFullScreen) {
+		self.windowFullScreen = isFullScreen;
+	}
+
+	public void setAbove(bool isAbove) {
+		self.windowAbove = isAbove;
+	}
+
+	public void setQuiet(bool isQuiet) {
+		self.windowQuiet = isQuiet;
+	}
+
+	public void setPrivate(bool isPrivate) {
+		self.windowPrivate = isPrivate;
+	}
+
+	public void setRepresentedFile(string path, bool isEdited) {
+		self.windowFile = path;
+		self.windowEdited = isEdited;
+	}
+
+	public void minimize() {
+		self.windowMinimized = true;
+	}
 
 	/// Creates a deterministic SDF UI backend at logical `(width, height)` and display `backingScale`.
 	public DrawnUIBackend(i64 width = 640, i64 height = 400, ThemeMode theme = ThemeMode.Dark, f64 backingScale = 1.0) {
@@ -154,7 +205,9 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 
 	public void showWindow() {}
 
-	public void closeWindow() {}
+	public void closeWindow() {
+		self.windowClosed = true;
+	}
 
 	/// Nobody shows its pictures by itself, so it only counts.
 	@noThrow public void askForFrame() {

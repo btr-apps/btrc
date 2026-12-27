@@ -8,6 +8,7 @@ import Library.Commands.CommandHistory;
 import Library.Commands.CommandIndexes;
 import Library.Commands.CommandJournal;
 import Library.Commands.CommandPreviews;
+import Library.Commands.CommandRoles;
 import Library.Commands.CommandRun;
 import Library.Commands.Content;
 import Library.Commands.Field;
@@ -91,6 +92,10 @@ public class Commands implements IUndoLog {
 	public @ui Function<bool(bool)>? takeTypedStep = null;
 	/// Tells the window that a command, or undo, has kept the open previews, so that the drags behind them have ended. The UI sets it.
 	public @ui Function<void()>? previewsKept = null;
+	/// Whether menu placement and default role shortcuts follow Apple conventions. The UI sets it.
+	public bool isApple = false;
+	/// Plays tactile feedback when a command runs or is refused. The UI sets it.
+	public @ui Function<void(HapticKind)>? onFeel = null;
 	const CommandHistory history;
 	/// Which commands ran, in their order. It isn't a state: a view that shows it reads `revision` as well.
 	public const CommandJournal journal;
@@ -171,9 +176,9 @@ public class Commands implements IUndoLog {
 	///
 	/// Redo doesn't run the command again, but the function that `record` was given. A `StateList` keeps the items that it needs for that. A
 	/// command that records its own steps keeps what it has read from a file, and not the file, which can be another one by then.
-	public Command receive(string name, string label, Vector<ContentType> types, @ui Function<void(Received)> run, string shortcut = "", string menu = "", string section = "", @ui Function<bool()>? isEnabled = null) {
+	public Command receive(string name, string label, Vector<ContentType> types, @ui Function<void(Received)> run, string shortcut = "", string menu = "", string section = "", @ui Function<bool()>? isEnabled = null, CommandRole role = CommandRole.None, string icon = "", Vector<string>? shortcuts = null, bool offered = false, HapticKind feels = HapticKind.None) {
 		ContentTypes all = ContentTypes(name, types);
-		Command command = Command(name, label, shortcut = shortcut, menu = menu, section = section, parameters = all.parameters());
+		Command command = Command(name, label, shortcut = shortcut, menu = menu, section = section, parameters = all.parameters(), role = role, icon = icon, shortcuts = shortcuts, offered = offered, feels = feels);
 		self.add(RegisteredCommand(command, (args) => {
 			run(Received(args));
 			return JSONValue.Null;
@@ -189,9 +194,9 @@ public class Commands implements IUndoLog {
 	/// 	return song.read(given.files[0]);
 	/// }, menu = "File");
 	/// ```
-	public Command receiveBackground(string name, string label, Vector<ContentType> types, @ui Function<Run(Received)> start, string shortcut = "", string menu = "", string section = "", @ui Function<bool()>? isEnabled = null) {
+	public Command receiveBackground(string name, string label, Vector<ContentType> types, @ui Function<Run(Received)> start, string shortcut = "", string menu = "", string section = "", @ui Function<bool()>? isEnabled = null, CommandRole role = CommandRole.None, string icon = "", Vector<string>? shortcuts = null, bool offered = false, HapticKind feels = HapticKind.None) {
 		ContentTypes all = ContentTypes(name, types);
-		Command command = Command(name, label, shortcut = shortcut, menu = menu, section = section, parameters = all.parameters());
+		Command command = Command(name, label, shortcut = shortcut, menu = menu, section = section, parameters = all.parameters(), role = role, icon = icon, shortcuts = shortcuts, offered = offered, feels = feels);
 		self.add(RegisteredCommand(command, null, (args) => start(Received(args)), isEnabled, null, all));
 		return command;
 	}
@@ -254,8 +259,8 @@ public class Commands implements IUndoLog {
 
 	/// Adds a command that takes no arguments and answers nothing, and returns it. It can run only while `isEnabled` gives true. With
 	/// `ofApp` it belongs to the app and not to a window, and with `destructive` it does something that can't be undone.
-	public Command action(string name, string label, @ui Function<void()> run, string shortcut = "", string menu = "", string section = "", @ui Function<bool()>? isEnabled = null, bool ofApp = false, bool destructive = false) {
-		Command command = Command(name, label, shortcut = shortcut, menu = menu, section = section, destructive = destructive, ofApp = ofApp);
+	public Command action(string name, string label, @ui Function<void()> run, string shortcut = "", string menu = "", string section = "", @ui Function<bool()>? isEnabled = null, bool ofApp = false, bool destructive = false, CommandRole role = CommandRole.None, string icon = "", Vector<string>? shortcuts = null, bool offered = false, HapticKind feels = HapticKind.None) {
+		Command command = Command(name, label, shortcut = shortcut, menu = menu, section = section, destructive = destructive, ofApp = ofApp, role = role, icon = icon, shortcuts = shortcuts, offered = offered, feels = feels);
 		self.register(command, (args) => {
 			run();
 			return JSONValue.Null;
@@ -319,10 +324,41 @@ public class Commands implements IUndoLog {
 		return self.registered.value.values().map((each) => each.command);
 	}
 
-	/// The keys that run `command` here: its shortcut, or none when the system keeps those keys for itself. A menu shows these.
-	public string keysOf(Command command) {
+	/// Commands offered to system surfaces (Dock menu, jump list, launcher, Shortcuts).
+	public Vector<Command> offered() {
+		return self.all().filter((each) => each.offered);
+	}
+
+	/// Effective menu path of `command`, falling back to its `CommandRole` placement.
+	public string menuOf(Command command) {
+		return command.menu.isEmpty ? roleMenu(command.role, self.isApple) : command.menu;
+	}
+
+	/// Effective menu section of `command`, falling back to its `CommandRole` section.
+	public string sectionOf(Command command) {
+		return command.section.isEmpty ? roleSection(command.role) : command.section;
+	}
+
+	/// All active shortcuts of `command` not reserved by the system, falling back to its `CommandRole` defaults.
+	public Vector<string> shortcutsOf(Command command) {
+		Vector<string> raw = !command.shortcuts.isEmpty ? command.shortcuts : roleShortcuts(command.role, self.isApple);
 		@ui Function<bool(string)>? isKept = self.isKept;
-		return isKept == null || command.shortcut.isEmpty || !isKept(command.shortcut) ? command.shortcut : "";
+		if (isKept == null) {
+			return raw;
+		}
+		Vector<string> allowed = [];
+		for each in raw {
+			if (!each.isEmpty && !isKept(each)) {
+				allowed.push(each);
+			}
+		}
+		return allowed;
+	}
+
+	/// The keys that run `command` here: its primary shortcut, or none when the system keeps those keys for itself. A menu shows these.
+	public string keysOf(Command command) {
+		Vector<string> active = self.shortcutsOf(command);
+		return active.isEmpty ? "" : active[0];
 	}
 
 	/// Whether the command called `name` can run now. A binding that reads this follows the states that it depends on.
@@ -339,7 +375,7 @@ public class Commands implements IUndoLog {
 
 	/// What a menu calls `command` now, with three dots if a person is asked for something before it runs, as every system does it.
 	public string menuLabelOf(Command command) {
-		bool asks = self.registered.peek()[command.name].types.files != null || command.needsArguments;
+		bool asks = self.registered.peek()[command.name].types.files != null || command.needsArguments || command.needsConfirmation || roleNeedsEllipsis(command.role);
 		string label = self.labelOf(command.name, command.label);
 		return asks && !label.endsWith("…") && !label.endsWith("...") ? f"{label}…" : label;
 	}
@@ -352,8 +388,10 @@ public class Commands implements IUndoLog {
 	public bool press(string name, string option = "") {
 		RegisteredCommand found = self.registeredAs(name);
 		if (!found.canRun()) {
+			self.feel(HapticKind.Error);
 			return false;
 		}
+		self.feel(found.command.feels);
 		FilesType? files = found.types.files;
 		if (files != null) {
 			self.dialogs.giveFiles(self, found.command, files);
@@ -385,6 +423,14 @@ public class Commands implements IUndoLog {
 		}
 		self.dialogs.start(self, found.command, (commands, confirmed) => commands.startGiven(name, linesOf(part, place), confirmed, part, place));
 		return true;
+	}
+
+	/// Fires tactile feedback if `kind` is set and a UI handler is connected.
+	private void feel(HapticKind kind) {
+		@ui Function<void(HapticKind)>? onFeel = self.onFeel;
+		if (kind != HapticKind.None && onFeel != null) {
+			onFeel(kind);
+		}
 	}
 
 	private RegisteredCommand registeredAs(string name) {

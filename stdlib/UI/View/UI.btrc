@@ -1,6 +1,6 @@
 //! UI: the functions that an app describes a screen with. Each returns a `View`, and so does a prefab of the app.
 
-import Library.Commands.{Command, Commands};
+import Library.Commands.{Command, Commands, Content};
 import Library.Commands.Field;
 import Library.Commands.Parameter;
 import Library.Core.Math.Curve;
@@ -17,7 +17,7 @@ import Library.UI.Layout.{EdgeRoom, GridTrack, LayoutAlign, ViewLook};
 import Library.UI.MaterialCatalog;
 import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
-import Library.UI.Services.{Links, UIServices};
+import Library.UI.Services.{Links, TrayItem, UIServices};
 import Library.UI.Tree.{AreaParts, ControlHost, FieldParts, LookParts, NodeMenu, OptionParts, RunningApp, ValueText};
 import Library.UI.View.Axis;
 import Library.UI.View.Canvas;
@@ -28,7 +28,9 @@ import Library.UI.View.Form;
 import Library.UI.View.ImageFit;
 import Library.UI.View.Pane;
 import Library.UI.View.Picture;
+import Library.UI.View.RecentsView;
 import Library.UI.View.Scroll;
+import Library.UI.View.ShortcutsView;
 import Library.UI.View.View;
 import Library.UI.View.Window;
 import Library.UI.Virtual.ViewportMode;
@@ -130,8 +132,24 @@ public class UI {
 	/// ```btrc ignore
 	/// UI.run(open, theme = isWarm.value ? warm : cool);
 	/// ```
-	public static void run(Function<Vector<Window>(Commands)> open, Function<void()>? atEnd = null, Function<Window(Commands)>? newWindow = null, @lazy @ui Function<Theme?()> theme = () => null) {
-		startApp(applicationOfProgram(), open, atEnd, newWindow, theme);
+	public static void run(Function<Vector<Window>(Commands)> open, Function<void()>? atEnd = null, Function<Window(Commands)>? newWindow = null, @lazy @ui Function<Theme?()> theme = () => null, @closes TrayItem? stays = null, Command? takes = null) {
+		startProgramApp(open, atEnd, newWindow, theme, stays, takes);
+	}
+
+	/// Opens `window` in the currently running app (callable from any command). A `WindowRole.Settings` window activates the existing
+	/// settings window instead of opening a duplicate.
+	public static void open(Window window) {
+		openRuntimeWindow(window);
+	}
+
+	/// Requests a clean application quit, checking each open window's `beforeClose` question first.
+	public static void quit() {
+		requestAppQuit();
+	}
+
+	/// Delivers `content` (from Open With, an app-icon drop, or an external share) to the app-level `takes` command registered with `UI.run`.
+	public static bool receive(Content content) {
+		return deliverAppContent(content);
 	}
 
 	private static View stack(Vector<View> children, bool horizontal, f64? gap, LayoutAlign align) {
@@ -251,11 +269,15 @@ public class UI {
 		});
 	}
 
-	/// A button that presses `command` and has its label, or the title that `Commands.setTitle` gave it, which follows the state. It can be used while the command can run. The button of a destructive command
-	/// looks as the system shows such a button, which is red on most.
-	public static View button(Command command) {
-		return View(ControlKind.Button).with((host, node) => {
+	/// A button that presses `command` and has its label (or title), icon from `command.icon`, and active pressed state (`isChecked`) when
+	/// `commands.isOn(command.name)` is true. When `more` is non-empty, renders a split button whose trailing chevron opens `more` as a menu.
+	public static View button(Command command, Vector<Command>? more = null) {
+		View primary = View(ControlKind.Button).with((host, node) => {
 			host.tree.setDestructive(node, command.destructive);
+			IconKind cmdIcon = iconKindNamed(command.icon);
+			if (cmdIcon != IconKind.None) {
+				host.tree.setIcon(node, cmdIcon);
+			}
 			host.bind(node, (live) => {
 				live.tree.setTitle(node, live.commands?.labelOf(command.name, command.label) || command.label);
 			});
@@ -263,11 +285,26 @@ public class UI {
 				Commands? commands = live.commands;
 				live.tree.setEnabled(node, commands == null || commands.isEnabled(command.name));
 			});
+			host.bind(node, (live) => {
+				live.tree.setChecked(node, live.commands?.isOn(command.name) == true);
+			});
 			// The host keeps the function, so the function must not keep the host.
 			host.onClick(node, (_node) => {
 				@weak(host).commands?.press(command.name);
 			});
 		});
+		primary.toolbarCommands.push(command);
+		if (more == null || more.isEmpty) {
+			return primary;
+		}
+		Vector<Command> extras = more;
+		View chevron = UI.menuButton("", extras, icon = IconKind.ChevronDown).id(f"{command.name}.more");
+		View split = UI.row([primary, chevron], gap = 0.0, align = LayoutAlign.Center);
+		split.toolbarCommands.push(command);
+		for each in extras {
+			split.toolbarCommands.push(each);
+		}
+		return split;
 	}
 
 	/// A text that opens `address` in the person's browser when it's pressed, or in their mail program for one that begins with `mailto:`. It looks as
@@ -308,10 +345,13 @@ public class UI {
 	/// 	return UI.row([UI.menuButton(sort.text, [sort.command]), UI.menuButton("More", [duplicate, export])]);
 	/// }
 	/// ```
-	public static View menuButton(@lazy @ui Function<string()> title, @lazy @ui Function<Vector<Command>()> shown) {
-		return View(ControlKind.Button).bind<string>(title, (host, node, now) => {
+	public static View menuButton(@lazy @ui Function<string()> title, @lazy @ui Function<Vector<Command>()> shown, IconKind icon = IconKind.None) {
+		View button = View(ControlKind.Button).bind<string>(title, (host, node, now) => {
 			host.tree.setTitle(node, now);
 		}).with((host, node) => {
+			if (icon != IconKind.None) {
+				host.tree.setIcon(node, icon);
+			}
 			host.setMenu(node, shown, true);
 			host.onClick(node, (_node) => {
 				ControlHost? live = @weak(host);
@@ -320,6 +360,24 @@ public class UI {
 				}
 			});
 		});
+		return button;
+	}
+
+	/// A flexible space in a `Window.toolbar` that pushes trailing controls toward the end and collapses when narrow.
+	public static View toolbarSpace() {
+		View space = View(ControlKind.Grid).grow();
+		space.isToolbarSpace = true;
+		return space;
+	}
+
+	/// Lists all commands with their active keyboard shortcuts and lets the person rebind or reset them through `Keymap`.
+	public static View shortcuts(Commands commands, Keymap? keymap = null) {
+		return shortcutsView(commands, keymap);
+	}
+
+	/// Shows recently opened files and registers them with the system's recent-files service (Dock menu / jump list).
+	public static View recents(@lazy @ui Function<Vector<string>()> files, @ui Function<void(string)> opens) {
+		return recentsView(files, opens);
 	}
 
 	/// A slider for `value`. A parameter brings its range and its label, a drag of it is one undo step, and a double click takes

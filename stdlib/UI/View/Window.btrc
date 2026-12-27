@@ -2,12 +2,14 @@
 
 import Library.Core.Collections.Handle;
 import Library.Core.Memory.Runtime;
+import Library.Core.Reactive.State;
+import Library.UI.Backends.UIBackend;
 import Library.UI.ControlCatalog;
 import Library.UI.MaterialCatalog;
 import Library.UI.Question;
 import Library.UI.Tree.{ControlHost, Display, LookParts, Session, TextParts};
 import Library.UI.Layout.LayoutAlign;
-import Library.UI.View.View;
+import Library.UI.View.{Toolbar, View, WindowState};
 
 /// A window. `UI.window` makes one, and it opens when the app runs.
 public class Window {
@@ -18,6 +20,30 @@ public class Window {
 	/// The size that the window opens with, in points.
 	public const f64 width;
 	public const f64 height;
+	/// Semantic role of the window (`Main`, `Settings`, `Tool`, `Document`).
+	public WindowRole windowRole { get; private set; } = WindowRole.Main;
+	/// Persistence key for remembering size, position, and pane layout, or empty.
+	public string memoryKey { get; private set; } = "";
+	/// Optional close confirmation callback returning a `Question` before closing.
+	@ui Function<Question?()>? beforeCloseHandler = null;
+	/// Explicit minimum content size from `atLeast(w, h)`.
+	public f64 minWidth { get; private set; } = 0.0;
+	public f64 minHeight { get; private set; } = 0.0;
+	/// Reactive readers for full-screen, floating-above, and immersive quiet states.
+	@ui Function<bool()>? fullScreenRead = null;
+	private State<bool>? fullScreenState = null;
+	private bool isFullScreenNow = false;
+	@ui Function<bool()>? aboveRead = null;
+	@ui Function<bool()>? quietRead = null;
+	/// Whether screenshots/screen-capture exclude this window.
+	public bool privateWindow { get; private set; } = false;
+	/// Target display chosen with `on(display)`, or null for default.
+	public Display? targetDisplay { get; private set; } = null;
+	/// Optional identifier enabling toolbar customization persistence.
+	public string toolbarCustomId { get; private set; } = "";
+	/// Represented document path and edited flag (for document windows).
+	public string representedFile { get; private set; } = "";
+	public bool isEdited { get; private set; } = false;
 	private View? content = null;
 	/// Builds the content with the newest functions, if live reload runs the app.
 	private @ui Function<View()>? newest = null;
@@ -51,11 +77,120 @@ public class Window {
 	/// isn't open is not.
 	public bool isActive { get => self.session.isActive == true; }
 
-	/// Closes the window that `UI.run` has opened, as a click on its button does. The app ends with its last window. A phone and a
-	/// browser don't let an app do that, and there nothing happens. iPadOS closes only a window in front, so one
-	/// behind comes to the front for a moment first.
+	/// Closes the window that `UI.run` has opened, as a click on its button does. If `beforeClose` returns a `Question`, asks it first and
+	/// cancels closing when the person chooses `AnswerRole.Cancel`. The app ends with its last window unless `stays` or document lifecycle keeps it alive.
 	public void close() {
+		@ui Function<Question?()>? check = self.beforeCloseHandler;
+		Question? question = check != null ? check() : null;
+		UISession? session = self.session;
+		if (question != null && session != null && !session.isClosed) {
+			@ui Function<void(AnswerRole?)>? prev = question.after;
+			question.after = (role) => {
+				if (prev != null) {
+					prev(role);
+				}
+				if (role != AnswerRole.Cancel) {
+					@weak(self)?.closeNow();
+				}
+			};
+			session.ask(question);
+			return;
+		}
+		self.closeNow();
+	}
+
+	/// Closes the window immediately without invoking `beforeClose`.
+	void closeNow() {
 		self.session.backend?.closeWindow();
+	}
+
+	/// Runs `beforeClose` if set; returns the `Question` to show or null if closing can proceed immediately.
+	Question? checkBeforeClose() {
+		@ui Function<Question?()>? check = self.beforeCloseHandler;
+		return check != null ? check() : null;
+	}
+
+	/// Sets the semantic role of this window (`Main`, `Settings`, `Tool`, `Document`).
+	public Window role(WindowRole role) {
+		self.windowRole = role;
+		return self;
+	}
+
+	/// Remembers window size, position, and pane sizes under `key`, updating immediately on change.
+	public Window remembers(string key) {
+		self.memoryKey = key;
+		return self;
+	}
+
+	/// Asks the `Question` returned by `ask` (if non-null) before closing this window, on close button, Quit, or session end.
+	public Window beforeClose(@ui Function<Question?()> ask) {
+		self.beforeCloseHandler = ask;
+		return self;
+	}
+
+	/// Sets the explicit minimum content size of this window (combined with automatic minimums from split panes).
+	public Window atLeast(f64 width, f64 height) {
+		if (!(width >= 0.0 && height >= 0.0)) {
+			throw InvalidArgumentError(f"a window minimum size can't be {width} by {height}");
+		}
+		self.minWidth = width;
+		self.minHeight = height;
+		return self;
+	}
+
+	/// Binds this window's full-screen state to `state`.
+	public Window fullScreen(State<bool> state) {
+		self.fullScreenState = state;
+		self.fullScreenRead = () => state.value;
+		return self;
+	}
+
+	/// Toggles full-screen mode on this window (updating any bound `State<bool>` or toggling backend window properties directly).
+	public void toggleFullScreen() {
+		State<bool>? bound = self.fullScreenState;
+		if (bound != null) {
+			bound.value = !bound.peek();
+			return;
+		}
+		self.isFullScreenNow = !self.isFullScreenNow;
+		(self.session.backend as IUIWindowProperties?)?.setFullScreen(self.isFullScreenNow);
+	}
+
+	/// Pins this window above regular windows while `state` is true.
+	public Window above(State<bool> state) {
+		self.aboveRead = () => state.value;
+		return self;
+	}
+
+	/// Hides system bars (immersive quiet mode) while `state` is true.
+	public Window quiet(State<bool> state) {
+		self.quietRead = () => state.value;
+		return self;
+	}
+
+	/// Excludes this window from screenshots and screen recordings (for sign-in and secret content).
+	public Window isPrivate(bool value = true) {
+		self.privateWindow = value;
+		return self;
+	}
+
+	/// Places this window on `display` (e.g. a secondary monitor).
+	public Window on(Display display) {
+		self.targetDisplay = display;
+		return self;
+	}
+
+	/// Marks this window's toolbar as user-customizable and persists its layout under `id`.
+	public Window customizable(string id) {
+		self.toolbarCustomId = id;
+		return self;
+	}
+
+	/// Associates a represented document file path and edited state with this window.
+	public Window representing(string file, bool edited = false) {
+		self.representedFile = file;
+		self.isEdited = edited;
+		return self;
 	}
 
 	/// Asks a person something in this window, such as whether to keep the changes. The system shows the question in its own way, and this
@@ -89,13 +224,7 @@ public class Window {
 		}
 		Vector<View> parts = [];
 		if (!self.tools.isEmpty) {
-			parts.push(View(ControlKind.Toolbar, self.tools).with((live, node) => {
-				live.tree.setHorizontal(node, true);
-				live.tree.setAlign(node, LayoutAlign.Center);
-				live.tree.setMaterial(node, MaterialKind.Toolbar);
-				leaveGap(live, node, null);
-				leaveRoom(live, node, null);
-			}));
+			parts.push(buildToolbar(self.tools, self.toolbarCustomId));
 		}
 		View? content = self.content;
 		if (content != null) {

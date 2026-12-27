@@ -238,8 +238,7 @@ import Library.UI.Question;
 import Library.UI.Services.UIServices;
 import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.Session;
-import Library.UI.Tree.ViewTree;
+import Library.UI.Tree.{Display, Session, ViewTree};
 import Library.UI.View.View;
 
 /// The views of one window in the toolkit of a system, or drawn by ourselves.
@@ -391,6 +390,29 @@ public interface IUITextEditing {
 	bool isInText { get; }
 }
 
+/// A backend that can capture all keyboard and pointer input for one view (e.g. a guest VM screen or game).
+public interface IUICapture {
+	/// Captures keys and/or pointer for `handle`, or releases capture when both `keys` and `pointer` are false.
+	void capture(Handle<View> handle, bool keys, bool pointer);
+}
+
+/// A backend that supports live window metadata (minimum size, full screen, floating level, immersive quiet mode, privacy, represented document).
+public interface IUIWindowProperties {
+	bool isFullScreen { get; }
+	void setMinSize(Size minSize);
+	void setFullScreen(bool isFullScreen);
+	void setAbove(bool isAbove);
+	void setQuiet(bool isQuiet);
+	void setPrivate(bool isPrivate);
+	void setRepresentedFile(string path, bool isEdited);
+	void minimize();
+}
+
+/// An application whose event loop can remain alive with zero open windows (for tray apps and macOS document apps).
+public interface IUIStayAlive {
+	void setStaysAlive(bool stays);
+}
+
 /// A window that a system has made, which isn't shown yet.
 public struct OpenedWindow {
 	public const IUIBackend backend;
@@ -403,8 +425,21 @@ public struct OpenedWindow {
 	public const IFrameCapture? capture;
 	/// Takes a view that btrc draws in place of the system's controls. Null on a system that has none yet.
 	public const IUIDrawnWindow? drawn;
+	/// Minimum allowed content size (from `window.atLeast` and split panes).
+	public const Size minSize;
+	public const bool isFullScreen;
+	public const bool isAbove;
+	public const bool isQuiet;
+	public const bool isPrivate;
+	/// Optional close confirmation callback returning a `Question` to show before closing.
+	public const @ui Function<Question?()>? beforeClose;
+	/// Represented document path and edited flag (for document windows and title-bar proxies).
+	public const string file;
+	public const bool isEdited;
+	/// Target display requested by `window.on(display)`, or null for the default display.
+	public const Display? display;
 
-	public OpenedWindow(IUIBackend backend, Size size, f64 refreshHz, f64 scale, ThemeMode theme, IFrameCapture? capture = null, IUIDrawnWindow? drawn = null) {
+	public OpenedWindow(IUIBackend backend, Size size, f64 refreshHz, f64 scale, ThemeMode theme, IFrameCapture? capture = null, IUIDrawnWindow? drawn = null, Size minSize = Size(), bool isFullScreen = false, bool isAbove = false, bool isQuiet = false, bool isPrivate = false, @ui Function<Question?()>? beforeClose = null, string file = "", bool isEdited = false, Display? display = null) {
 		self.backend = backend;
 		self.size = size;
 		self.refreshHz = refreshHz;
@@ -412,6 +447,15 @@ public struct OpenedWindow {
 		self.theme = theme;
 		self.capture = capture;
 		self.drawn = drawn;
+		self.minSize = minSize;
+		self.isFullScreen = isFullScreen;
+		self.isAbove = isAbove;
+		self.isQuiet = isQuiet;
+		self.isPrivate = isPrivate;
+		self.beforeClose = beforeClose;
+		self.file = file;
+		self.isEdited = isEdited;
+		self.display = display;
 	}
 }
 
@@ -456,6 +500,9 @@ public interface IUIApplication {
 	/// Asks the system for one more window, for the command "New Window". It comes in the middle of a handler, so it does nothing
 	/// else, and `another` is called later. A page in a browser opens itself in a new tab instead.
 	@noThrow void askForWindow();
+
+	/// Ends the application cleanly, closing remaining windows and exiting the event loop where the platform allows it.
+	@noThrow void quit();
 
 	/// Makes a window, which isn't shown yet. `open` and `another` call it. Where the system has made the place already, as an iPad
 	/// has when a person taps "+", the window gets that one.

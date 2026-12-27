@@ -1,0 +1,248 @@
+//! Tests for Gaps 3, 12, and 23: CommandRole menus, unique Alt mnemonics, multi-shortcuts, UI.shortcuts rebinding,
+//! Space on Tab-focused buttons, F6/Shift+F6 region cycling, split buttons, toggle button isOn, toolbar overflow, and icons.
+
+import Library.Commands.{Command, Commands};
+import Library.Commands.Field;
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.State;
+import Library.Geometry.Rect;
+import Library.Testing.Test;
+import Library.UI.ControlCatalog;
+import Library.UI.FrameBuffer;
+import Library.UI.IconCatalog;
+import Library.UI.Input.Keymap;
+import Library.UI.Inspection;
+import Library.UI.Services.Menu;
+import Library.UI.Tree.Session;
+import Library.UI.View.{Pane, Toolbar, UI, View};
+
+@test void menuMnemonicsAreUniqueAndRolesPlaceCommandsByPlatform() {
+	Test.prints([
+		"apple settings menu=App keys=Primary+, label=Settings…",
+		"linux settings menu=Edit keys=Primary+, label=Settings…",
+		"linux fullscreen=F11 apple fullscreen=Ctrl+Cmd+F",
+		"mnemonics unique=true save=S saveAs=A open=O",
+		"triggered=1",
+	]);
+	Commands apple = Commands();
+	apple.isApple = true;
+	Command appleSettings = apple.action("app.settings", "Settings", () => {}, role = CommandRole.Settings);
+	Command appleFs = apple.action("view.fs", "Full Screen", () => {}, role = CommandRole.FullScreen);
+	Console.print(f"apple settings menu={apple.menuOf(appleSettings)} keys={apple.keysOf(appleSettings)} label={apple.menuLabelOf(appleSettings)}");
+
+	Commands linux = Commands();
+	linux.isApple = false;
+	i64 saved = 0;
+	Command linuxSettings = linux.action("app.settings", "Settings", () => {}, role = CommandRole.Settings);
+	Command linuxFs = linux.action("view.fs", "Full Screen", () => {}, role = CommandRole.FullScreen);
+	Command save = linux.action("file.save", "Save", () => {
+		saved += 1;
+	}, role = CommandRole.Save);
+	Command saveAs = linux.action("file.saveAs", "Save As", () => {}, menu = "File", section = "Save");
+	Command open = linux.action("file.open", "Open", () => {}, role = CommandRole.Open);
+	Console.print(f"linux settings menu={linux.menuOf(linuxSettings)} keys={linux.keysOf(linuxSettings)} label={linux.menuLabelOf(linuxSettings)}");
+	Console.print(f"linux fullscreen={linux.keysOf(linuxFs)} apple fullscreen={apple.keysOf(appleFs)}");
+
+	MenuBar bar = MenuBar(linux);
+	try {
+		string mSave = bar.mnemonicOf(save.name);
+		string mSaveAs = bar.mnemonicOf(saveAs.name);
+		string mOpen = bar.mnemonicOf(open.name);
+		bool unique = !mSave.isEmpty && !mSaveAs.isEmpty && !mOpen.isEmpty && mSave != mSaveAs && mSave != mOpen && mSaveAs != mOpen;
+		Console.print(f"mnemonics unique={unique} save={mSave} saveAs={mSaveAs} open={mOpen}");
+		bar.triggerItem(save.name);
+		Console.print(f"triggered={saved}");
+	} finally {
+		bar.close();
+	}
+}
+
+@test void multiShortcutsAndShortcutsViewRebindAndReset() {
+	Test.prints([
+		"before: 2",
+		"initial keys: Space, K",
+		"after rebind: 2 3",
+		"rebound keys: Ctrl+J",
+		"after reset: 4",
+	]);
+	UISession session = UISession.headless(600, 400, 60.0);
+	try {
+		i64 plays = 0;
+		Command play = session.commands.action("transport.play", "Play", () => {
+			plays += 1;
+		}, shortcuts = ["Space", "K"]);
+		View shortcutsPanel = UI.shortcuts(session.commands);
+		UI.window("Shortcuts", 600, 400).body(shortcutsPanel).mount(session.host);
+		session.sync();
+
+		session.dispatchEvent(UISyntheticEvent.KeyPress("Space"));
+		session.dispatchEvent(UISyntheticEvent.KeyPress("K"));
+		Console.print(f"before: {plays}");
+
+		Handle<View> keysNode = session.tree.findByTag(f"shortcut.keys.{play.name}");
+		Console.print(f"initial keys: {session.tree.textOf(keysNode)}");
+
+		session.dispatchEvent(UISyntheticEvent.Click(session.tree.findByTag(f"shortcut.row.{play.name}")));
+		session.sync();
+		session.dispatchEvent(UISyntheticEvent.TextInput(session.tree.findByTag("shortcuts.input"), "Primary+J"));
+		session.dispatchEvent(UISyntheticEvent.Click(session.tree.findByTag("shortcuts.apply")));
+		session.sync();
+
+		session.dispatchEvent(UISyntheticEvent.KeyPress("Space"));
+		i64 afterOld = plays;
+		session.dispatchEvent(UISyntheticEvent.KeyPress("Primary+J"));
+		Console.print(f"after rebind: {afterOld} {plays}");
+		Console.print(f"rebound keys: {session.tree.textOf(keysNode)}");
+
+		session.dispatchEvent(UISyntheticEvent.Click(session.tree.findByTag(f"shortcut.row.{play.name}")));
+		session.sync();
+		session.dispatchEvent(UISyntheticEvent.Click(session.tree.findByTag("shortcuts.reset")));
+		session.sync();
+		session.dispatchEvent(UISyntheticEvent.KeyPress("K"));
+		Console.print(f"after reset: {plays}");
+	} finally {
+		session.close();
+	}
+}
+
+@test void spaceActivatesTabFocusedButtonElseRunsAppShortcut() {
+	Test.prints(["after mouse click: play=1 btn=1", "after tab: play=1 btn=2"]);
+	UISession session = UISession.headless(400, 200, 60.0);
+	try {
+		i64 plays = 0;
+		i64 clicks = 0;
+		session.commands.action("transport.play", "Play", () => {
+			plays += 1;
+		}, shortcut = "Space");
+		Command act = session.commands.action("btn.act", "Act", () => {
+			clicks += 1;
+		});
+		View btn = UI.button(act).id("act");
+		UI.window("Space", 400, 200).body(UI.row([btn])).mount(session.host);
+		session.sync();
+
+		// Clicking focuses the button without keyboard focus mark: Space runs the app's Play shortcut.
+		session.dispatchEvent(UISyntheticEvent.Click(btn.handle));
+		session.dispatchEvent(UISyntheticEvent.KeyPress("Space"));
+		Console.print(f"after mouse click: play={plays} btn={clicks}");
+
+		// Reaching the button via Tab sets the keyboard focus mark: Space presses the button instead.
+		session.host.setFocus(Handle());
+		session.dispatchEvent(UISyntheticEvent.KeyPress("Tab"));
+		session.dispatchEvent(UISyntheticEvent.KeyPress("Space"));
+		Console.print(f"after tab: play={plays} btn={clicks}");
+	} finally {
+		session.close();
+	}
+}
+
+@test void f6CyclesWindowRegionsForwardAndBackward() {
+	Test.prints(["forward: tb.btn side.btn main.btn insp.btn mix.btn tb.btn", "backward: mix.btn insp.btn"]);
+	UISession session = UISession.headless(900, 500, 60.0);
+	try {
+		Command noop = session.commands.action("noop", "Go", () => {});
+		View tbBtn = UI.button(noop).id("tb.btn");
+		View sideBtn = UI.button(noop).id("side.btn");
+		View mainBtn = UI.button(noop).id("main.btn");
+		View inspBtn = UI.button(noop).id("insp.btn");
+		View mixBtn = UI.button(noop).id("mix.btn");
+		View split = UI.split([
+			UI.pane(sideBtn, PaneRole.Sidebar, size = 180.0, min = 120.0),
+			UI.pane(UI.column([mainBtn, UI.row([mixBtn]).region("Mixer")]), PaneRole.Content, min = 200.0),
+			UI.pane(inspBtn, PaneRole.Inspector, size = 180.0, min = 120.0),
+		]);
+		UI.window("Regions", 900, 500).toolbar([tbBtn]).body(split).mount(session.host);
+		session.sync();
+
+		Vector<string> forward = [];
+		for (i64 i = 0; i < 6; i += 1) {
+			session.dispatchEvent(UISyntheticEvent.KeyPress("F6"));
+			forward.push(session.tree.tagOf(session.host.focusedHandle));
+		}
+		Console.print(f"forward: {string.join(forward, " ")}");
+
+		Vector<string> backward = [];
+		for (i64 i = 0; i < 2; i += 1) {
+			session.dispatchEvent(UISyntheticEvent.KeyPress("Shift+F6"));
+			backward.push(session.tree.tagOf(session.host.focusedHandle));
+		}
+		Console.print(f"backward: {string.join(backward, " ")}");
+	} finally {
+		session.close();
+	}
+}
+
+@test void splitButtonToggleIsOnToolbarOverflowAndNewIcons() {
+	Test.prints([
+		"icons valid=true star=Star sort=Sort",
+		"toggle isOn: false -> true",
+		"split: primary=1 more=1",
+		"wide overflow=false narrow overflow=true overflowRan=1 restored=false",
+		"custom hidden=true reset=false",
+	]);
+	// Verify Star, Heart, Filter, Sort icons and their platform/vector metadata.
+	bool iconsOk = true;
+	for ic in [IconKind.Star, IconKind.Heart, IconKind.Filter, IconKind.Sort] {
+		iconsOk = iconsOk && !iconVectorPath(ic).isEmpty && !iconSfSymbol(ic).isEmpty && !iconFluentGlyph(ic).isEmpty && !iconFreedesktop(ic).isEmpty && !iconMaterial(ic).isEmpty && iconKindNamed(iconName(ic)) == ic;
+	}
+	Console.print(f"icons valid={iconsOk} star={iconName(IconKind.Star)} sort={iconName(IconKind.Sort)}");
+
+	UISession session = UISession.headless(800, 300, 60.0);
+	try {
+		Flag mute = session.commands.flag("track.mute", "Mute", false);
+		i64 exported = 0;
+		i64 exportedAs = 0;
+		i64 ranLast = 0;
+		Command exp = session.commands.action("file.export", "Export", () => {
+			exported += 1;
+		}, icon = "Export");
+		Command expAs = session.commands.action("file.exportAs", "Export As", () => {
+			exportedAs += 1;
+		});
+		Command a = session.commands.action("tb.a", "Backwards", () => {}, icon = "Star");
+		Command b = session.commands.action("tb.b", "Favorites", () => {}, icon = "Heart");
+		Command c = session.commands.action("tb.c", "Filter Items", () => {}, icon = "Filter");
+		Command d = session.commands.action("tb.d", "Sort Items", () => {
+			ranLast += 1;
+		}, icon = "Sort");
+
+		View muteBtn = UI.button(mute.command).id("mute");
+		View splitBtn = UI.button(exp, more = [expAs]);
+		View body = UI.column([muteBtn, splitBtn, UI.menuButton("Sort", [d], icon = IconKind.Sort).id("sortMenu")]);
+		UI.window("Tools", 800, 300).toolbar([UI.button(a).id("t1"), UI.toolbarSpace(), UI.button(b).id("t2"), UI.button(c).id("t3"), UI.button(d).id("t4")]).customizable("main.test").body(body).mount(session.host);
+		session.sync();
+
+		bool beforeOn = session.inspectNode(muteBtn.handle).checked == true;
+		session.dispatchEvent(UISyntheticEvent.Click(muteBtn.handle));
+		session.sync();
+		bool afterOn = session.inspectNode(muteBtn.handle).checked == true;
+		Console.print(f"toggle isOn: {beforeOn} -> {afterOn}");
+
+		// Split button primary click and chevron dropdown choice.
+		Handle<View> moreBtn = session.tree.findByTag("file.export.more");
+		Handle<View> primaryBtn = session.tree.firstChildOf(splitBtn.handle);
+		session.dispatchEvent(UISyntheticEvent.Click(primaryBtn));
+		session.dispatchEvent(UISyntheticEvent.Choose(moreBtn, "file.exportAs"));
+		Console.print(f"split: primary={exported} more={exportedAs}");
+
+		// Toolbar overflow: wide -> narrow -> trigger overflowed command -> widen back.
+		Handle<View> overflowBtn = session.tree.findByTag("toolbar.overflow");
+		bool wideOverflow = session.tree.isVisible(overflowBtn);
+		session.dispatchEvent(UISyntheticEvent.Resize(130.0, 300.0));
+		session.sync();
+		bool narrowOverflow = session.tree.isVisible(overflowBtn);
+		session.dispatchEvent(UISyntheticEvent.Choose(overflowBtn, "tb.d"));
+		session.dispatchEvent(UISyntheticEvent.Resize(800.0, 300.0));
+		session.sync();
+		bool restoredOverflow = session.tree.isVisible(overflowBtn);
+		Console.print(f"wide overflow={wideOverflow} narrow overflow={narrowOverflow} overflowRan={ranLast} restored={restoredOverflow}");
+
+		ToolbarCustomization custom = toolbarCustomization("main.test");
+		custom.setHidden("t2", true);
+		bool hiddenNow = custom.isHidden("t2");
+		custom.reset();
+		Console.print(f"custom hidden={hiddenNow} reset={custom.isHidden("t2")}");
+	} finally {
+		session.close();
+	}
+}

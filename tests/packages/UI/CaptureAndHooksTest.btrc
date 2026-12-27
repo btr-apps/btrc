@@ -1,0 +1,210 @@
+//! Tests for remaining Gap 1, Gap 2, and Gap 17 UI pieces:
+//! - Gap 1: Option/Alt+Up keyboard row reorder, copy-between-lists default vs move-within-one-list.
+//! - Gap 2: View.input(..., captures = state) + IUICapture + acceptsFirstMouse policy.
+//! - Gap 17: View.shares, UI.recents, IPhotoPickerService (PhotoPicker), IPrintService (PrintService).
+
+import Library.Commands.{Command, Commands, Content};
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.{Selection, State, StateList};
+import Library.Geometry.{Point, Rect};
+import Library.System.PickedFile;
+import Library.Testing.Test;
+import Library.UI.Backends.{DrawnUIBackend, UIBackend};
+import Library.UI.ControlCatalog;
+import Library.UI.Input.{Drop, HeldKeys, Pointer, RawInput};
+import Library.UI.Inspection;
+import Library.UI.Items.ItemLayout;
+import Library.UI.Services.{FallbackServices, SystemHooks, UIServices};
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.Session;
+import Library.UI.View.{UI, View};
+
+class MockSystemServices extends FallbackServices implements IShareService, IRecentFilesService, IPhotoPickerService, IPrintService {
+	public Vector<string> sharedTexts = [];
+	public Vector<string> recentPaths = [];
+	public Vector<string> printJobs = [];
+	public bool pickedCalled = false;
+
+	MockSystemServices() {
+		super();
+	}
+
+	public void share(Content content, @ui Function<void(string)> answer) {
+		self.sharedTexts.push(content.text);
+		answer("");
+	}
+
+	public void noteRecentFile(string path) {
+		if (!self.recentPaths.contains(path)) {
+			self.recentPaths.push(path);
+		}
+	}
+
+	public void clearRecentFiles() {
+		self.recentPaths.clear();
+	}
+
+	public void pickPhotos(bool _several, @ui Function<void(Vector<PickedFile>, string)> answer) {
+		self.pickedCalled = true;
+		answer([], "");
+	}
+
+	public void printContent(Content content, string jobTitle, @ui Function<void(string)> answer) {
+		self.printJobs.push(f"{jobTitle}:{content.text}");
+		answer("");
+	}
+}
+
+class MockHooksApp implements IUIApplication {
+	public const MockSystemServices mock = MockSystemServices();
+	public IUIServices services { get => self.mock; }
+	public bool isApple { get => false; }
+	public bool hasManyWindows { get => false; }
+	public bool? isPackedForManyWindows { get => null; }
+	public bool keepsKeys(string _s) {
+		return false;
+	}
+	public void run(Function<void()> open, Function<void()>? _another, Function<void()> end) {
+		open();
+		end();
+	}
+	@noThrow public void askForWindow() {}
+	@noThrow public void quit() {}
+	public OpenedWindow openWindow(string _t, f64 w, f64 h) {
+		return OpenedWindow(DrawnUIBackend(i64(w), i64(h), ThemeMode.Dark, 1.0), Size(w, h), 60.0, 1.0, ThemeMode.Dark);
+	}
+}
+
+@test void keyboardRowReorderAndCopyBetweenListsVsMoveWithinList() {
+	Test.prints(["reordered: Two, One, Three", "withinList=Move betweenLists=Copy"]);
+	UISession session = UISession.headless(600, 400, 60.0);
+	try {
+		StateList<string> listA = StateList<string>(["One", "Two", "Three"]);
+		StateList<string> listB = StateList<string>(["Alpha"]);
+		Selection selA = Selection();
+		Selection selB = Selection();
+		Command moveA = session.commands.receive("a.move", "Move", [ContentType.items<string>()], (given) => {
+			if (!given.isCopy) {
+				listA.move(given.items<string>(), given.index || listA.length);
+			}
+		});
+		Command takeB = session.commands.receive("b.take", "Add to B", [ContentType.items<string>()], (_given) => {});
+
+		View viewA = UI.items<string>(listA, (item) => UI.label(item.value).gives(() => Content.ofItems<string>(selA)), ItemLayout.Rows(30.0), selection = selA).takes(moveA).id("listA");
+		View viewB = UI.items<string>(listB, (item) => UI.label(item.value), ItemLayout.Rows(30.0), selection = selB).takes(takeB).id("listB");
+		UI.window("Lists", 600, 400).body(UI.row([viewA.grow(), viewB.grow()])).mount(session.host);
+		session.sync();
+
+		// Select "Two" (index 1) and press Alt+Up to move it before "One".
+		selA.set<string>(listA.keyAt(1));
+		session.host.setFocus(viewA.handle);
+		session.dispatchEvent(UISyntheticEvent.KeyPress("Alt+Up"));
+		session.sync();
+		Vector<string> names = [];
+		for (i64 i = 0; i < listA.length; i += 1) {
+			names.push(listA[i]);
+		}
+		Console.print(f"reordered: {string.join(names, ", ")}");
+
+		// Drag within listA defaults to Move; drag from listA over listB defaults to Copy.
+		Rect? rA = session.host.layout.frame.rectOf(session.tree, viewA.handle);
+		Rect? rB = session.host.layout.frame.rectOf(session.tree, viewB.handle);
+		if (rA != null && rB != null) {
+			Content? dragged = session.drops.begin(Point(rA.x + 20.0, rA.y + 15.0));
+			if (dragged != null) {
+				DropEffect within = session.drops.over(Point(rA.x + 20.0, rA.y + 45.0), ContentOffer.of(dragged));
+				DropEffect between = session.drops.over(Point(rB.x + 20.0, rB.y + 15.0), ContentOffer.of(dragged));
+				session.drops.leave();
+				session.drops.end();
+				string w = within == DropEffect.Move ? "Move" : "Other";
+				string b = between == DropEffect.Copy ? "Copy" : "Other";
+				Console.print(f"withinList={w} betweenLists={b}");
+			}
+		}
+	} finally {
+		session.close();
+	}
+}
+
+@test void viewInputCapturesKeysAndPointerAndFirstMousePolicy() {
+	Test.prints([
+		"captured: keys=true ptr=true events=key:escape,down,move:5x-10,move:10x5,up,wheel:0x-20",
+		"released: keys=false ptr=false",
+		"firstMouse: btn=true slider=true switch=false field=false canvas=false",
+	]);
+	DrawnUIBackend backend = DrawnUIBackend(400, 300, ThemeMode.Dark, 1.0);
+	UISession session = UISession.withBackend(backend, 400.0, 300.0, 60.0, backend);
+	try {
+		State<bool> isCaptured = State(true);
+		Vector<string> seen = [];
+		View screen = UI.label("Guest").size(300.0, 200.0).input((ev) => {
+			switch (ev) {
+				case InputEvent.KeyDown(chord):
+					seen.push(f"key:{chord.key}");
+				case InputEvent.KeyUp(chord):
+					seen.push(f"keyup:{chord.key}");
+				case InputEvent.PointerDown(_p):
+					seen.push("down");
+				case InputEvent.PointerMove(dx, dy, _p):
+					seen.push(f"move:{i64(dx)}x{i64(dy)}");
+				case InputEvent.PointerUp(_p):
+					seen.push("up");
+				case InputEvent.Wheel(dx, dy, _p):
+					seen.push(f"wheel:{i64(dx)}x{i64(dy)}");
+			}
+		}, captures = isCaptured);
+		UI.window("VM", 400, 300).body(screen).mount(session.host);
+		session.sync();
+
+		session.dispatchEvent(UISyntheticEvent.KeyPress("Escape"));
+		session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(Point(10.0, 20.0))));
+		session.dispatchEvent(UISyntheticEvent.PointerMove(Pointer(Point(15.0, 10.0))));
+		session.dispatchEvent(UISyntheticEvent.PointerMove(Pointer(Point(25.0, 15.0))));
+		session.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(Point(25.0, 15.0))));
+		session.dispatchEvent(UISyntheticEvent.Wheel(Pointer(Point(25.0, 15.0)), 0.0, -20.0));
+		Console.print(f"captured: keys={backend.capturedKeys} ptr={backend.capturedPointer} events={string.join(seen, ",")}");
+
+		isCaptured.value = false;
+		session.sync();
+		Console.print(f"released: keys={backend.capturedKeys} ptr={backend.capturedPointer}");
+		Console.print(f"firstMouse: btn={acceptsFirstMouse(ControlKind.Button)} slider={acceptsFirstMouse(ControlKind.Slider)} switch={acceptsFirstMouse(ControlKind.Switch)} field={acceptsFirstMouse(ControlKind.TextField)} canvas={acceptsFirstMouse(ControlKind.Canvas)}");
+	} finally {
+		session.close();
+	}
+}
+
+@test void shareRecentsPhotoPickerAndPrintHooks() {
+	Test.prints([
+		"shared=photo-caption cmd=1",
+		"recents=2 opened=/docs/one.txt",
+		"photos=true print=Song:score",
+	]);
+	MockHooksApp app = MockHooksApp();
+	useApplication(app);
+	UISession session = UISession.headless(500, 400, 60.0);
+	try {
+		i64 shareCmdRan = 0;
+		string openedFile = "";
+		Command shareCmd = session.commands.action("photo.share", "Share", () => {
+			shareCmdRan += 1;
+		});
+		View shareBtn = UI.button(shareCmd).shares(() => Content.ofText("photo-caption")).id("shareBtn");
+		View recents = UI.recents(["/docs/one.txt", "/docs/two.txt"], (path) => {
+			openedFile = path;
+		});
+		UI.window("Hooks", 500, 400).body(UI.column([shareBtn, recents])).mount(session.host);
+		session.sync();
+
+		session.dispatchEvent(UISyntheticEvent.Click(shareBtn.handle));
+		Console.print(f"shared={string.join(app.mock.sharedTexts, ",")} cmd={shareCmdRan}");
+
+		session.dispatchEvent(UISyntheticEvent.Click(session.tree.findByTag("recents.item.0")));
+		Console.print(f"recents={app.mock.recentPaths.length} opened={openedFile}");
+
+		PhotoPicker.pick(true, (_files) => {});
+		PrintService.send(Content.ofText("score"), "Song");
+		Console.print(f"photos={app.mock.pickedCalled} print={string.join(app.mock.printJobs, ",")}");
+	} finally {
+		session.close();
+	}
+}

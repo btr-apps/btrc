@@ -78,6 +78,14 @@ public class Content {
 		return Content([], ItemsOf<T>(all));
 	}
 
+	/// Adds existing files to this content, so items and multiple files can travel together.
+	public Content withFiles(Vector<PickedFile> extra) {
+		for file in extra {
+			self.files.push(file);
+		}
+		return self;
+	}
+
 	/// Adds a file that doesn't exist yet, for other apps. Twelve photos have twelve of them.
 	public Content withFile(string name, @ui Function<Run(PickedFile)> make) {
 		if (name.isEmpty || Path.fileName(name) != name) {
@@ -154,9 +162,18 @@ public class ContentOffer {
 		self.own = own;
 	}
 
-	/// All that is known of a content that is there.
+	/// All that is known of a content that is there, including both existing files and promised files.
 	public static ContentOffer of(Content content) {
-		return ContentOffer(content.files.length, content.files.map<string>((file) => file.ending), content.hasText, content);
+		Vector<string> endings = content.files.map<string>((file) => file.ending);
+		Vector<string> made = content.madeNames;
+		for name in made {
+			string ext = Path.extension(name).toLowerASCII();
+			string clean = ext.startsWith(".") ? ext.sliceFrom(1) : ext;
+			if (!clean.isEmpty) {
+				endings.push(clean);
+			}
+		}
+		return ContentOffer(content.files.length + made.length, endings, content.hasText, content);
 	}
 }
 

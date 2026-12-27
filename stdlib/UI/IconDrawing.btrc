@@ -142,9 +142,9 @@ Vector<IconLine> iconLines(IconKind icon) {
 	return lines;
 }
 
-/// Whether the inside of `icon` is filled, as those of a player are.
+/// Whether the inside of `icon` is filled, as those of a player, star, and heart are.
 @noThrow bool isFilled(IconKind icon) {
-	return icon == IconKind.Play || icon == IconKind.Pause || icon == IconKind.Stop || icon == IconKind.Record;
+	return icon == IconKind.Play || icon == IconKind.Pause || icon == IconKind.Stop || icon == IconKind.Record || icon == IconKind.Star || icon == IconKind.Heart;
 }
 
 /// How far `at` is from the straight line between `from` and `to`.

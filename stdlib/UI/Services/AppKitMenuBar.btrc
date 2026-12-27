@@ -6,6 +6,7 @@ import Library.UI.Services.Menu;
 
 const string UNDO = "undo";
 const string REDO = "redo";
+const string APP_MENU = "App";
 const string FILE_MENU = "File";
 const string WINDOW_MENU = "Window";
 const string HELP_MENU = "Help";
@@ -52,21 +53,26 @@ string appName() {
 /// the windows, so both stay the same menus for as long as the app runs.
 class AppKitSystemMenus {
 	private const NSMenuItem ofApp;
+	private const NSMenu appMenu;
 	private const NSMenuItem ofWindows;
 	private const NSMenu windows;
+	/// App-provided items merged into the macOS application menu (e.g. Settings with `CommandRole.Settings`).
+	private Vector<NSMenuItem> lentApp = [];
 	/// What stands first in the menu of the windows: the rows that the app has there, and the one that closes a window if there's no menu "File".
 	private Vector<NSMenuItem> lent = [];
 
 	AppKitSystemMenus(NSApplication app) {
 		string name = appName();
 		NSMenu services = systemMenu("Services", []);
-		self.ofApp = itemFor(name, systemMenu(name, [
+		NSMenu appMenu = systemMenu(name, [
 			systemItem(f"About {name}", "orderFrontStandardAboutPanel:"), null,
 			itemFor("Services", services), null,
 			systemItem(f"Hide {name}", "hide:", "h"), systemItem("Hide Others", "hideOtherApplications:", "h", APPKIT_COMMAND | APPKIT_OPTION),
 			systemItem("Show All", "unhideAllApplications:"), null,
 			systemItem(f"Quit {name}", "terminate:", "q"),
-		]));
+		]);
+		self.appMenu = appMenu;
+		self.ofApp = itemFor(name, appMenu);
 		NSMenu windows = systemMenu(WINDOW_MENU, [
 			systemItem("Minimize", "performMiniaturize:", "m"), systemItem("Zoom", "performZoom:"), null, systemItem("Bring All to Front", "arrangeInFront:"),
 		]);
@@ -79,6 +85,10 @@ class AppKitSystemMenus {
 	/// Puts these menus around those of the app in `bar`, and what macOS does itself into its menus "File" and "Edit". An item of the app
 	/// with the same keys stands before it, so that one gets them. `has` says whether the bar has the command of a name.
 	void complete(NSMenu bar, @ui Function<bool(string)> has) {
+		for item in self.lentApp {
+			NSMenu_removeItem(self.appMenu, item);
+		}
+		self.lentApp.clear();
 		for item in self.lent {
 			NSMenu_removeItem(self.windows, item);
 		}
@@ -86,6 +96,7 @@ class AppKitSystemMenus {
 		bool hasFile = false;
 		i64 help = -1;
 		NSMenuItem? asked = null;
+		NSMenuItem? askedApp = null;
 		for (i64 at = 0; at < NSMenu_numberOfItems(bar); at += 1) {
 			NSMenuItem? item = NSMenu_itemAtIndex(bar, at);
 			NSMenu? menu = item != null ? NSMenuItem_submenu(item) : null;
@@ -93,7 +104,10 @@ class AppKitSystemMenus {
 				continue;
 			}
 			string title = appKitText(NSMenu_title(menu));
-			if (title == FILE_MENU) {
+			if (title == APP_MENU) {
+				askedApp = item;
+				self.takeAppRows(menu);
+			} else if (title == FILE_MENU) {
 				hasFile = true;
 				NSMenu_addItem(menu, NSMenuItem_separatorItem());
 				NSMenu_addItem(menu, closeItem());
@@ -113,7 +127,30 @@ class AppKitSystemMenus {
 		if (asked != null) {
 			NSMenu_removeItem(bar, asked);
 		}
+		if (askedApp != null) {
+			NSMenu_removeItem(bar, askedApp);
+		}
 		NSMenu_insertItem_atIndex(bar, self.ofApp, 0);
+	}
+
+	/// Moves items from the app's `"App"` role menu into the macOS application menu right below About.
+	private void takeAppRows(NSMenu menu) {
+		i64 insertAt = 2;
+		while (NSMenu_numberOfItems(menu) > 0) {
+			NSMenuItem? item = NSMenu_itemAtIndex(menu, 0);
+			if (item == null) {
+				return;
+			}
+			NSMenu_removeItem(menu, item);
+			NSMenu_insertItem_atIndex(self.appMenu, item, insertAt);
+			self.lentApp.push(item);
+			insertAt += 1;
+		}
+		if (!self.lentApp.isEmpty) {
+			NSMenuItem sep = NSMenuItem_separatorItem();
+			NSMenu_insertItem_atIndex(self.appMenu, sep, insertAt);
+			self.lentApp.push(sep);
+		}
 	}
 
 	/// Moves the rows of `menu`, which the app has for its windows, to the start of the system's.

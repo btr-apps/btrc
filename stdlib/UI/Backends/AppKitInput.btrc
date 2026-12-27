@@ -6,7 +6,7 @@
 import Library.Core.Collections.Handle;
 import Library.Geometry.Point;
 import Library.UI.Backends.{AppKitBackend, AppKitControls, AppKitDrags, AppKitFields, AppKitKeys, AppKitWindow};
-import Library.UI.Input.{Drag, GestureRecognizer, HeldKeys, Keymap, Pointer};
+import Library.UI.Input.{Drag, GestureRecognizer, HeldKeys, Keymap, Pointer, RawInput};
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
 import Library.UI.RawAppKit;
@@ -184,8 +184,10 @@ class AppKitInput {
 		session.host.held = pointer.held;
 		if (kind == APPKIT_MOUSE_DOWN) {
 			Handle<View> hit = session.host.hitTest(at.x, at.y);
-			bool isTheirs = !window.takesClicks || backend.isControl(hit) || !hit.isNone && isSelectable(session.tree, hit);
-			if (isTheirs && window.takesClicks) {
+			bool firstMouse = !hit.isNone && acceptsFirstMouse(session.tree.kindOf(hit));
+			bool canClick = window.takesClicks || firstMouse;
+			bool isTheirs = !canClick || backend.isControl(hit) || !hit.isNone && isSelectable(session.tree, hit);
+			if (isTheirs && canClick) {
 				session.closeBeside(hit);
 			}
 			self.hasPress = !isTheirs && session.dispatchEvent(UISyntheticEvent.PointerDown(pointer));
@@ -239,7 +241,12 @@ class AppKitInput {
 	}
 
 	/// Does what the control `view` of the node `node` is for, when a person has used it.
+	/// On an inactive window only buttons and sliders answer on first click (`acceptsFirstMouse`).
 	void use(AppKitBackend backend, ControlHost host, Handle<View> node, ControlKind kind, NSView view) {
+		AppKitWindow? window = backend.hostWindow;
+		if (window != null && !window.takesClicks && !acceptsFirstMouse(kind)) {
+			return;
+		}
 		switch (kind) {
 			case ControlKind.Button:
 				host.dispatchClick(node);

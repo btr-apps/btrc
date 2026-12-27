@@ -9,10 +9,11 @@ import Library.Geometry.Point;
 import Library.Image.Color;
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
-import Library.UI.Input.{Drag, Drop, HeldKeys, Keymap, Pinch, Pointer, Stroke};
+import Library.UI.Input.{Drag, Drop, HeldKeys, Keymap, Pinch, Pointer, RawInput, Stroke};
 import Library.UI.Motion.Spring;
+import Library.UI.Services.SystemHooks;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{ControlHost, HeldPresses, LookParts, NodeHandlers, NodeStorage, PointerTakers, TextParts, ViewRenewal, ViewTree};
+import Library.UI.Tree.{ControlHost, HeldPresses, LookParts, NodeHandlers, NodeStorage, PointerTakers, RegionCycle, TextParts, ViewRenewal, ViewTree};
 import Library.UI.Layout.LayoutAlign;
 import Library.UI.View.{Axis, PointerSteps, UI};
 
@@ -51,6 +52,10 @@ public class View {
 	private f64? room = null;
 	/// Whether all of the view answers a person or has a color, and not only the text or the control in it.
 	private bool isSurface = false;
+	/// Commands associated with this view when placed in a `Window.toolbar` (collected into the overflow menu when narrow).
+	Vector<Command> toolbarCommands = [];
+	/// Whether this view is a flexible `UI.toolbarSpace()` spacer inside a toolbar.
+	bool isToolbarSpace = false;
 
 	/// A view of `kind` with `children` in it. Apps call the functions of `UI`.
 	View(ControlKind kind, Vector<View> children = []) {
@@ -652,6 +657,50 @@ public class View {
 	public View corner(Corner corner) {
 		return self.withBehind((host, node) => {
 			takeCorner(host, node, corner);
+		});
+	}
+
+	/// Marks this view as a named landmark region visited by F6 / Shift+F6 and screen reader rotors.
+	public View region(string name) {
+		return self.withAll((host, node) => {
+			NodeHandlers own = host.handlersFor(node);
+			own.region = WindowRegion.Custom;
+			own.regionName = name;
+			if (host.tree.ariaLabelOf(node).isEmpty && !name.isEmpty) {
+				host.tree.setARIALabel(node, name);
+			}
+		});
+	}
+
+	/// Receives raw keyboard and pointer events directly (for guest VM screens or games). While `captures` is true, all keys and
+	/// pointer movements in the window route here and the backend is asked to capture pointer/keyboard via `IUICapture`.
+	public View input(@ui Function<void(InputEvent)> handler, State<bool>? captures = null) {
+		return self.onSurface((host, node) => {
+			host.handlersFor(node).rawInput = handler;
+			if (captures != null) {
+				host.bind(node, (live) => {
+					live.setInputCapture(node, captures.value);
+				});
+			}
+		});
+	}
+
+	/// Opens the system share sheet with what `content` gives when this view is pressed (chains after any existing click action).
+	public View shares(@ui Function<Content()> content) {
+		return self.onSurface((host, node) => {
+			@ui Function<void(Handle<View>)>? previous = host.handlers[node].click;
+			host.onClick(node, (clicked) => {
+				if (previous != null) {
+					previous(clicked);
+				}
+				@ui Function<void(Command, string)>? showError = @weak(host).commands.dialogs.showError;
+				Command shareCmd = Command("share", "Share");
+				ShareService.share(content()).whenDone((ended) => {
+					if (ended.error != "" && showError != null) {
+						showError(shareCmd, ended.error);
+					}
+				});
+			});
 		});
 	}
 
