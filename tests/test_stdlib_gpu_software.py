@@ -37,7 +37,7 @@ from gpu_software_scenes import (
 from gpu_software_shaders import HLSL
 from test_stdlib_gpu_faults import vulkan_drivers
 from test_stdlib_gpu_rules import find_glslang
-from test_stdlib_gpu_xplat import LANGUAGE, build, cross_target_sdkroot, find_vulkan_loader, make_gpu_app, run_gpu_app
+from test_stdlib_gpu_xplat import LANGUAGE, build, cross_target_sdkroot, find_vulkan_loader, gpu_app_store, make_gpu_app, run_gpu_app
 
 # A driver without D24_UNORM_S8_UINT, which is 129. Vulkan promises only this format or D32_SFLOAT_S8_UINT.
 NO_DEPTH_24 = Changed("Library.GPU.RawVulkan", {
@@ -634,7 +634,7 @@ class DeviceTests(unittest.TestCase):
                 subprocess.run([glslang, "-D", "-V", "-S", stage, "-e", "main", *shifts, "-o", f"{name}.spv", f"{name}.hlsl"], cwd=tmp, check=True, stdout=subprocess.DEVNULL)
             app = make_gpu_app(tmp, "VulkanScenes", program("Vulkan"))
             with cross_target_sdkroot("linux", tmp):
-                res = build.build(app, tmp / "store", jobs=4, language=LANGUAGE)
+                res = build.build(app, gpu_app_store(), jobs=4, language=LANGUAGE)
             self.assertEqual(res.diagnostics, [])
             executable = executable_of(app, res.executable)
             for driver in vulkan_drivers():

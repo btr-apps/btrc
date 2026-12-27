@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import functools
 import hashlib
+import math
 import random
 from typing import NamedTuple
 
 E = 65537
+SMALL = math.prod(each for each in range(3, 2000, 2) if all(each % other for other in range(3, 45, 2) if other < each))
 
 
 class RSAKey(NamedTuple):
@@ -27,7 +29,7 @@ def prime(pick: random.Random, bits: int) -> int:
     """A number with its two highest bits set that is prime for Fermat's test."""
     while True:
         n = pick.getrandbits(bits) | 3 << bits - 2 | 1
-        if n % E != 1 and all(pow(base, n - 1, n) == 1 for base in (2, 3, 5)):
+        if n % E != 1 and math.gcd(n, SMALL) == 1 and all(pow(base, n - 1, n) == 1 for base in (2, 3, 5)):
             return n
 
 

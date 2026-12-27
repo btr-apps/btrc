@@ -24,5 +24,10 @@
 "test_interop_manifest.FunctionsThatWait.test_a_method_waits_in_each_class_that_has_it" = { digest = "s6d99e6b78182a5c", tests = ["InteropErrors codeOfTheWindowCannotCallAMethodThatWaits"] }
 "test_bindings_sdk.BindingSdkAndCacheTests.test_memory_range_safety_and_vector_pinning" = { digest = "s8cbfe674a42a1ad", tests = ["Memory aVectorDoesNotMoveWhileARangeOfItIsInUse", "Memory aCopyOntoItselfTakesTheOldValues", "InteropErrors aRangeOfMemoryHoldsNoText"] }
 "test_bindings_sdk.BindingSdkAndCacheTests.test_live_macos_sdk_posix_unistd_and_stdio_restrict_end_to_end" = { digest = "s244fae9dabc246c", tests = ["Interop bytesGoThroughAPipeOfASecondDescriptor", "Interop aNumberThatIsAnErrorThrowsWithTheNameOfTheFunction", "Interop aStreamOfCOpensAndCloses"] }
+"test_interop_values.Globals.test_a_variable_is_read_each_time" = { digest = "s3ef25e0e062d320", tests = ["Interop aVariableThatCChangesIsReadEachTime"] }
+"test_interop_values.Output.test_an_error_text_comes_after_what_was_printed_before" = { digest = "scbcfe417e0e6634", tests = ["LanguageEnds anErrorTextComesAfterWhatWasPrintedBefore"] }
+"test_interop_values.Output.test_a_failed_contract_comes_after_what_was_printed_before" = { digest = "s4f2767d5b9a9e38", tests = ["LanguageEnds aFailedConditionComesAfterWhatWasPrintedBefore"] }
+"test_bindings_values.KernelNumbers.test_an_error_number_of_apples_kernel_is_not_read_as_an_errno" = { digest = "s50dce7673ac2c5c", tests = ["Interop anErrorNumberOfTheKernelIsNotReadAsAnErrno"] }
+"test_bindings_tags.DelegateHandles.test_a_delegate_method_keeps_an_object_that_its_caller_lent_it" = { digest = "scaadd721a75d47e", tests = ["Interop aMethodKeepsAnObjectThatItsCallerLentIt"] }
 
 [left]

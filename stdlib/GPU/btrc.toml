@@ -3,7 +3,7 @@
 # frame pacing, shader container headers, and portable `@gpu` shader kernels.
 [package]
 name = "Library.GPU"
-stdlib = ["Library.Core", "Library.Geometry", "Library.Image", "Library.System"]
+stdlib = ["Library.Core", "Library.Crypto", "Library.Geometry", "Library.Image", "Library.System"]
 
 [[platform.modules]]
 module = "Library.GPU.NativeBackend"
@@ -35,7 +35,7 @@ modules = ["VulkanHelpers.btrc", "VulkanSync.btrc", "VulkanMemory.btrc", "Vulkan
 
 [[platform.modules]]
 os = ["windows"]
-modules = ["D3D12Helpers.btrc", "D3D12Memory.btrc", "DXILReflect.btrc", "D3D12Sync.btrc", "D3D12Device.btrc", "D3D12Resources.btrc", "D3D12Frames.btrc", "D3D12Tables.btrc", "D3D12Pipelines.btrc", "D3D12Copies.btrc", "D3D12Mipmaps.btrc", "D3D12Render.btrc", "D3D12Objects.btrc", "D3D12Swapchain.btrc", "D3D12Backend.btrc"]
+modules = ["D3D12Helpers.btrc", "D3D12Memory.btrc", "DXILConstants.btrc", "DXILReflect.btrc", "D3D12Sync.btrc", "D3D12Device.btrc", "D3D12Resources.btrc", "D3D12Frames.btrc", "D3D12Tables.btrc", "D3D12Pipelines.btrc", "D3D12Copies.btrc", "D3D12Mipmaps.btrc", "D3D12Render.btrc", "D3D12Objects.btrc", "D3D12Swapchain.btrc", "D3D12Backend.btrc"]
 
 [[platform.modules]]
 os = ["linux", "windows"]

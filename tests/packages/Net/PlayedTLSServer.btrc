@@ -1,0 +1,224 @@
+//! A server that keeps to RFC 8446 except in one place, which a test names, for a client under test.
+
+import Library.Core.Bytes.{ByteWriter, Hex};
+import Library.Crypto.{KeyPair, X25519, X509Identity, X509Key};
+import Library.Net.Transport;
+import NetTests.{PlayedTLS, Wire};
+
+/// What a ClientHello says, as far as an answer needs it (RFC 8446, 4.1.2).
+class HeardHello {
+	const MemoryRange<u8> sessionId;
+	const Extensions extensions;
+
+	HeardHello(const MemoryRange<u8> message) {
+		i64 at = 39 + i64(message[38]);
+		self.sessionId = message.subrange(39, i64(message[38])).clone();
+		at += 2 + i64(message[at]) * 256 + i64(message[at + 1]);
+		self.extensions = Extensions.read(message, at + 1 + i64(message[at]));
+	}
+
+	/// The client's key for this group.
+	MemoryRange<u8> shareFor(u16 group) {
+		const MemoryRange<u8> shares = self.extensions.find(51) || nothing();
+		i64 at = 2;
+		while (at < shares.length) {
+			i64 length = i64(shares[at + 2]) * 256 + i64(shares[at + 3]);
+			if (i64(shares[at]) * 256 + i64(shares[at + 1]) == i64(group)) {
+				return shares.subrange(at + 4, length).clone();
+			}
+			at += 4 + length;
+		}
+		throw StateError(f"no share for group {group}");
+	}
+}
+
+/// A ServerHello, or a HelloRetryRequest if `random` is the one that RFC 8446, 4.1.3 gives for it.
+MemoryRange<u8> serverHello(const MemoryRange<u8> random, const MemoryRange<u8> sessionId, Extensions extensions) {
+	return message(SERVER_HELLO, joined([Hex.decode("0303"), random, counted(1, sessionId), Hex.decode("130300"), extensions.toBytes()]));
+}
+
+class PlayedTLSServer extends TLSPeer implements IPlayedSide {
+	private const X509Identity identity;
+	private const string twist;
+	private bool hasAnswered = false;
+
+	PlayedTLSServer(ITransport wire, X509Identity identity, string twist) {
+		super(wire, true);
+		self.identity = identity;
+		self.twist = twist;
+	}
+
+	public void turn() {
+		if (self.hasAnswered) {
+			return;
+		}
+		MemoryRange<u8> hello = self.nextMessage();
+		if (self.twist == "second retry") {
+			Extensions asks = Extensions();
+			asks.add(43, "0304");
+			asks.add(44, "00020102");
+			self.sendRecord(HANDSHAKE, serverHello(sha256Of("HelloRetryRequest".toBytes()), HeardHello(hello).sessionId, asks));
+			return;
+		}
+		self.hasAnswered = true;
+		self.remember(hello);
+		self.answer(HeardHello(hello));
+	}
+
+	private void answer(HeardHello hello) {
+		switch (self.twist) {
+			case "ChangeCipherSpec first":
+				self.sendRaw("140303000101");
+			case "32 ChangeCipherSpec":
+				self.sendRaw("140303000101".repeat(32));
+			case "33 ChangeCipherSpec":
+				self.sendRaw("140303000101".repeat(33));
+			case "ChangeCipherSpec of 2":
+				self.sendRaw("140303000102");
+			case "long plaintext record":
+				self.sendRaw("1603034001" + "00".repeat(16385));
+			case "HTTP":
+				self.wire.writeAll("HTTP/1.1 400 Bad Request".toBytes());
+			case "refused":
+				self.sendRaw("15030300020246");
+			default:
+				{}
+		}
+		KeyPair own = X25519.generateKeyPair();
+		MemoryRange<u8> shared = X25519.scalarMult(own.secretKey, hello.shareFor(0x001D));
+		MemoryRange<u8> sessionId = hello.sessionId.clone();
+		if (self.twist == "other session id") {
+			sessionId[0] = u8(sessionId[0] ^ 1);
+		}
+		Extensions says = Extensions();
+		if (self.twist != "TLS 1.2") {
+			says.add(43, self.twist == "version that wasn't offered" ? "0305" : "0304");
+			says.addBytes(51, joined([Hex.decode("001d0020"), own.publicKey]));
+		}
+		if (self.twist == "cookie in ServerHello") {
+			says.add(44, "00020102");
+		} else if (self.twist == "extension twice") {
+			says.repeatFirst();
+		}
+		self.say(serverHello(anyBytes(32), sessionId, says), self.twist == "other record version" ? 0x0301 : 0x0303);
+		var (client, server) = self.keysFrom(shared);
+		self.reading = client;
+		self.writing = server;
+		self.flight();
+		var (clientData, serverData) = self.keysFrom(null);
+		self.later = clientData;
+		self.writing = serverData;
+		self.speak();
+	}
+
+	/// What a server says under the key of the handshake.
+	private void flight() {
+		Extensions extensions = Extensions();
+		if (self.twist == "key_share in EncryptedExtensions") {
+			extensions.add(51, "001d");
+		} else if (self.twist == "unknown extension") {
+			extensions.add(0x1234, "");
+		}
+		MemoryRange<u8> first = message(ENCRYPTED_EXTENSIONS, extensions.toBytes());
+		if (self.twist == "ChangeCipherSpec inside a message") {
+			self.remember(first);
+			self.sendRecord(HANDSHAKE, first.sliceTo(3));
+			self.sendRaw("140303000101");
+			self.sendRecord(HANDSHAKE, first.sliceFrom(3));
+		} else if (self.twist == "message in small records") {
+			self.remember(first);
+			for (i64 i = 0; i < first.length; i += 1) {
+				self.sendRecord(HANDSHAKE, first.subrange(i, 1));
+			}
+		} else {
+			self.say(first);
+		}
+		if (self.twist == "empty handshake record") {
+			self.sendRecord(HANDSHAKE, nothing());
+		} else if (self.twist == "context in CertificateRequest" || self.twist == "asks for a certificate") {
+			Extensions wants = Extensions();
+			wants.add(13, "000404030804");
+			self.say(message(CERTIFICATE_REQUEST, joined([Hex.decode(self.twist == "asks for a certificate" ? "00" : "0101"), wants.toBytes()])));
+		}
+		ByteWriter chain = ByteWriter();
+		for each in self.identity.chainDER {
+			chain.writeBytes(counted(3, each));
+			chain.writeU16BE(0);
+		}
+		self.say(message(CERTIFICATE, joined([single(0), counted(3, chain.take())])));
+		string side = self.twist == "signature for the other side" ? "client" : "server";
+		MemoryRange<u8> signs = joined([" ".repeat(64).toBytes(), f"TLS 1.3, {side} CertificateVerify".toBytes(), single(0), self.transcriptHash()]);
+		self.say(message(CERTIFICATE_VERIFY, joined([Hex.decode("0403"), counted(2, self.identity.privateKey.sign(X509SignatureAlgorithm.EcdsaSha256, signs))])));
+		self.say(self.finished(self.twist == "tampered Finished"));
+	}
+
+	/// A NewSessionTicket (RFC 8446, 4.6.1).
+	private void ticket() {
+		self.sendRecord(HANDSHAKE, Hex.decode("0400000f00000e100000000001010001aa0000"));
+	}
+
+	/// What a server says under the key for data.
+	private void speak() {
+		switch (self.twist) {
+			case "ChangeCipherSpec after Finished":
+				self.sendRaw("140303000101");
+			case "33 tickets":
+				{
+					for (i64 i = 0; i < 33; i += 1) {
+						self.ticket();
+					}
+				}
+			case "40 tickets with data between them":
+				{
+					for (i64 i = 0; i < 40; i += 1) {
+						self.ticket();
+						self.write(".");
+					}
+				}
+			case "changed record":
+				{
+					MemoryRange<u8> record = self.writing?.seal(APPLICATION_DATA, "hello".toBytes()) || nothing();
+					record[6] = u8(record[6] ^ 1);
+					self.wire.writeAll(record);
+					return;
+				}
+			case "long record":
+				self.sendRaw("1703034101" + "00".repeat(16641));
+			case "KeyUpdate of 2":
+				self.sendRecord(HANDSHAKE, Hex.decode("1800000102"));
+			case "8 KeyUpdates", "9 KeyUpdates":
+				{
+					for (i64 i = 0; i < (self.twist == "8 KeyUpdates" ? 8 : 9); i += 1) {
+						self.changeKeys(false);
+					}
+				}
+			case "close_notify":
+				{
+					self.sayGoodbye();
+					return;
+				}
+			case "plaintext alert after Finished":
+				{
+					self.sendRaw("1503030002022f");
+					return;
+				}
+			case "fragmented bogus post-handshake":
+				{
+					for part in ["01", "00", "01", "00"] {
+						self.sendRecord(HANDSHAKE, Hex.decode(part));
+					}
+					return;
+				}
+			case "cut off", "says nothing":
+				return;
+			case "refuses the certificate":
+				{
+					self.sendRecord(ALERT, Hex.decode("0230"));
+					return;
+				}
+			default:
+				{}
+		}
+		self.write("hello");
+	}
+}
