@@ -89,7 +89,7 @@ public class App {
 	///
 	/// A program that `btrc-build` built finds the files, and one that `btrc-build bundle` packed. `load` is there for everything with a
 	/// window. The calls that read wait for the disk, and on the web for the network. A page with one thread can't always wait, and they
-	/// throw `ErrorKind.Unsupported` then.
+	/// throw `ErrorKind.Unsupported` then. So does every read on Android before `UI.run`, and in a program there that isn't an app.
 	public static AppFile file(string name) {
 		return AppFile(name);
 	}

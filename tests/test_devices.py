@@ -288,7 +288,9 @@ class TestDevices(unittest.TestCase):
             with self.subTest(name):
                 if why := device(name).missing():
                     self.skipTest(f"no {name} here: {why}")
-                if device(name).target == "android" or name == "chrome-one-thread":
+                if device(name).target == "android":
+                    self.skipTest("this app has no window, and tests/test_ui_android.py reads the files of one that has")
+                if name == "chrome-one-thread":
                     self.skipTest("App.file doesn't open files there yet")
                 self.assertEqual(run_on(name, BROUGHT).output.splitlines(), ["one file", "a file in a folder", "loaded: one file"])
 

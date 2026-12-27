@@ -22,6 +22,8 @@ sdk-jar = ["platforms/android-36/android.jar"]
 symbols = [
 	"android/content/Context.checkSelfPermission", "android/content/Context.getPackageManager", "android/content/Context.getPackageName",
 	"android/content/Context.getFilesDir", "android/content/Context.getCacheDir", "java/io/File.getPath",
+	"android/content/Context.getAssets", "android/content/res/AssetManager.open(Ljava/lang/String;)Ljava/io/InputStream;",
+	"android/content/res/AssetManager.list", "java/io/InputStream.read([BII)I",
 	"android/content/pm/PackageManager.PERMISSION_GRANTED", "android/content/pm/PackageManager.GET_META_DATA",
 	"android/content/pm/PackageManager.getApplicationInfo(Ljava/lang/String;I)Landroid/content/pm/ApplicationInfo;",
 	"java/lang/Object.getClass", "java/lang/Class.getField", "java/lang/reflect/Field.get",
@@ -40,6 +42,11 @@ symbols = [
 Activity = { types = ["Landroid/app/Activity;"], send = true }
 Context = { types = ["Landroid/content/Context;", "Landroid/view/ContextThemeWrapper;", "Landroid/app/Application;"], send = true }
 Handler = { types = ["Landroid/os/Handler;"], send = true }
+# The files in the package of the app, and one of them that is open. A job reads them too.
+AssetManager = { types = ["Landroid/content/res/AssetManager;"], send = true }
+AssetStream = { types = ["Ljava/io/InputStream;"], send = true }
+ByteArray = { types = ["[B"], send = true }
+StringArray = { types = ["[Ljava/lang/String;"], send = true }
 PackageManager = { types = ["Landroid/content/pm/PackageManager;"], send = true }
 # What a field holds is an `Object` for Java, whatever it is.
 JavaObject = { types = ["Ljava/lang/Object;", "Landroid/content/pm/ApplicationInfo;", "Landroid/os/BaseBundle;", "Landroid/os/Bundle;", "Ljava/io/File;"] }

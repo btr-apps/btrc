@@ -1,5 +1,6 @@
 //! The app that tests/test_ui_android.py uses. The first argument says what it does: "controls" uses settings above a list with as many
-//! rows as the second one says, "count" scrolls such a list and counts what that asks for, "files" has buttons that save and open a file, "touches" has a
+//! rows as the second one says, "count" scrolls such a list and counts what that asks for, "files" has buttons that save and open a file, "brought" reads the
+//! files that the app brings, "touches" has a
 //! button that fades and a sheet, and "contract" breaks a contract in its window.
 
 import AndroidUI.{Finger, RawFinger};
@@ -9,6 +10,7 @@ import Library.Core.Memory.Runtime;
 import Library.Core.Reactive.{Outline, Selection, State, StateList};
 import Library.Core.Time.Clock;
 import Library.Interop.Android.{AndroidApp, RawAndroidApp};
+import Library.System.App;
 import Library.UI.Items.ItemLayout;
 import Library.UI.Motion.Spring;
 import Library.UI.Services.{FilePicker, PickedFile};
@@ -389,6 +391,38 @@ Window touches(Commands commands) {
 	]));
 }
 
+/// Reads files that the app brings and one that it doesn't, all in the background, and the first one also in pieces.
+Window brought() {
+	Vector<string> names = ["files/one.txt", "files/empty.txt", "files/inner/two.txt", "files/none.txt", "files/inner"];
+	Vector<Run> runs = [];
+	for name in names {
+		runs.push(App.file(name).load((bytes) => {
+			Console.print(f"> {name}: {bytes.length} bytes '{string.fromBytes(bytes)}'");
+		}));
+	}
+	MainThread.keep(Steps([(_activity) => {
+		for run in runs {
+			if (!run.isDone) {
+				throw HiddenError("a file isn't loaded yet");
+			}
+		}
+		for run in runs {
+			if (!run.error.isEmpty) {
+				Console.print(f"> {run.error}");
+			}
+		}
+		IByteStream stream = App.file(names[0]).openRead();
+		MemoryRange<u8> three = MemoryRange.allocate<u8>(3);
+		Vector<string> parts = [];
+		for (i64 count = stream.read(three); count > 0; count = stream.read(three)) {
+			parts.push(string.fromBytes(three.subrange(0, count)));
+		}
+		stream.close();
+		Console.print(f"> in pieces: {string.join(parts, "|")}");
+	}]));
+	return UI.window("Brought", 390.0, 800.0).body(UI.label("Files of the app"));
+}
+
 /// Two buttons, for a person who uses the system's list of files.
 Window files(Commands commands) {
 	State<string> said = State("nothing yet");
@@ -425,6 +459,9 @@ void main() {
 	UI.run((commands) => {
 		if (part == "files") {
 			return [files(commands)];
+		}
+		if (part == "brought") {
+			return [brought()];
 		}
 		if (part == "contract") {
 			MainThread.keep(Steps([(_activity) => {
