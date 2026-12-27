@@ -27,8 +27,9 @@ public class SoftwarePainter {
 
 	public SoftwarePainter() {}
 
-	/// Draws all of `list` into `image`, which begins at the corner of the window. What was in the image is gone.
-	public void draw(DrawList list, Image image) {
+	/// Draws into `image` what of `list` is seen from `corner` of the window on, in points, which has to be on a whole pixel. What was in the image is
+	/// gone.
+	public void draw(DrawList list, Image image, f32x2 corner = f32x2(0.0)) {
 		for (i64 y = 0; y < image.height; y += 1) {
 			for (i64 x = 0; x < image.width; x += 1) {
 				image.setPixelAt(x, y, list.background);
@@ -45,7 +46,7 @@ public class SoftwarePainter {
 				taken = -1;
 			}
 			Instance instance = list.instances[i64(list.order[place])];
-			Fill fill = fillOf(list, instance);
+			Fill fill = fillOf(list, instance, corner);
 			if (!list.hasWays || list.wayOf(place) != WAY_BEHIND) {
 				self.fill(list, image, fill);
 				continue;
@@ -296,14 +297,16 @@ i64 pixelFrom(f32 at, i64 most) {
 	return i64(Math.clamp(Math.floor(f64(at)), 0.0, f64(most)));
 }
 
-/// What an instance draws, from its rows in the list.
-Fill fillOf(DrawList list, Instance instance) {
+/// What an instance draws, from its rows in the list, in a picture that begins at `corner` of the window.
+Fill fillOf(DrawList list, Instance instance, f32x2 corner) {
 	DrawnPart part = list.parts[i64(instance.part)];
 	DrawnGroup group = list.groups[i64(part.group)];
+	group.offset = group.offset - corner;
+	group.clip = f32x4(group.clip.x - corner.x, group.clip.y - corner.y, group.clip.z, group.clip.w);
 	LookRow look = list.looks[i64(part.look)];
 	f32 pixelsPerPoint = list.pixelsPerPoint;
 	PartPlace place = placeOf(part, group, look.opacity, look.size, look.shift, look.larger, pixelsPerPoint);
-	f32x2 pointer = turnedBack(list.pointer * pixelsPerPoint - place.middle, place.turn);
+	f32x2 pointer = turnedBack((list.pointer - corner) * pixelsPerPoint - place.middle, place.turn);
 	u32 first = instance.first;
 	if (instance.kind == DRAWS_BOX) {
 		Fill fill = boxFill(place, group, pixelsPerPoint, pointer, look.corners, look.smooth, look.ground, look.groundMiddle, look.groundLine, look.groundPaint, look.over, look.overLine, look.overPaint, look.softness);

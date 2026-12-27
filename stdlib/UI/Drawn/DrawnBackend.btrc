@@ -5,7 +5,7 @@ import Library.Core.Collections.Handle;
 import Library.Core.Time.Clock;
 import Library.GPU.Device;
 import Library.Geometry.{Point, Rect};
-import Library.Image.Color;
+import Library.Image.{Color, Image};
 import Library.UI.{ControlCatalog, FrameBuffer, Inspection, Person, Theme, ThemeCatalog};
 import Library.UI.Backends.{DrawnWindow, UIBackend};
 import Library.UI.Drawn.{ControlState, DrawnControls, DrawnField, DrawnKeys, DrawnMenu, DrawnScreen, DrawnScroll, DrawnTexts, DrawnThumbs, DrawnTyping};
@@ -865,6 +865,17 @@ public class DrawnBackend implements IUIBackend, IUIDrawnControls, IUIDrawnConte
 		bool isMoving = self.controls.refresh(host, seconds);
 		self.setter.askSystem();
 		return isMoving;
+	}
+
+	/// It takes only as long as what is at `place` does.
+	public Image pictureAt(Rect place) {
+		self.advance(0.0);
+		f64 left = Math.floor(place.x * self.scale);
+		f64 top = Math.floor(place.y * self.scale);
+		Image picture = Image.allocate(i64(Math.max(1.0, Math.ceil((place.x + place.width) * self.scale) - left)), i64(Math.max(1.0, Math.ceil((place.y + place.height) * self.scale) - top)));
+		self.controls.rows.background = self.colorOf(Ink.Canvas).values;
+		self.painter.draw(self.controls.rows, picture, f32x2(f32(left / self.scale), f32(top / self.scale)));
+		return picture;
 	}
 
 	/// Draws the window into `into` as it's seen now.
