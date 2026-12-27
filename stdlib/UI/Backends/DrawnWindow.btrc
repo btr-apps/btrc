@@ -96,6 +96,9 @@ public interface IUIDrawnContent {
 public interface IUIDrawnView {
 	DrawnSurface surface { get; }
 
+	/// Whether a person drags an edge of the window now. Each picture is shown together with the edge then.
+	@noThrow bool isResizing { get; }
+
 	/// Calls `content.wake` once in `seconds`, also while no display gives a signal. Another call before that replaces it.
 	@noThrow void wakeIn(f64 seconds);
 

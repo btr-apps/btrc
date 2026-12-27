@@ -333,7 +333,7 @@ symbols = [
 	"NSNotificationCenter.removeObserver:name:object:", "NSViewBoundsDidChangeNotification", "NSView.setPostsBoundsChangedNotifications:",
 	# The view of a window whose controls btrc draws.
 	"CAMetalLayer.new", "CALayer.setContentsGravity:", "kCAGravityTopLeft", "NSValue.getValue:size:", "NSView.setAutoresizingMask:",
-	"NSView.convertRect:toView:", "NSWindow.convertRectToScreen:", "NSWindow.convertPointFromScreen:", "NSCursor.IBeamCursor", "NSCursor.arrowCursor", "NSCursor.set",
+	"NSView.convertRect:toView:", "NSView.inLiveResize", "NSWindow.convertRectToScreen:", "NSWindow.convertPointFromScreen:", "NSCursor.IBeamCursor", "NSCursor.arrowCursor", "NSCursor.set",
 	"NSView.inputContext", "NSTextInputContext.handleEvent:", "NSTextInputContext.discardMarkedText", "NSTextInputContext.invalidateCharacterCoordinates",
 	"NSTextInputClient.selectedRange", "NSAttributedString.isKindOfClass:", "NSAttributedString.string", "NSAttributedString.copy",
 	"NSView.performSelector:withObject:afterDelay:", "NSObject.cancelPreviousPerformRequestsWithTarget:",

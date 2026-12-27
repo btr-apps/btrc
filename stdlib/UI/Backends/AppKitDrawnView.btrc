@@ -107,6 +107,17 @@ class AppKitDrawnView implements IUIDrawnView {
 	/// The view for AppKit, or null after `close`.
 	NSView? handle { get => self.view; }
 
+	@noThrow public bool isResizing {
+		get {
+			try {
+				NSView? view = self.view;
+				return view != null && NSView_inLiveResize(view);
+			} catch (IError ignored) {
+				return false;
+			}
+		}
+	}
+
 	/// Does `use` with the content, and brings the window up to date with what the app has done then. AppKit can't take an error, so the app hears of
 	/// it as of one from any handler.
 	@noThrow private void with(@ui Function<void(IUIDrawnContent)> use) {
