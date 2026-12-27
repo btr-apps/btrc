@@ -22,9 +22,11 @@ Map<string, Vector<string>> wordsOfC() {
 		"ptr_drop_qual": ["restrict", "register"],
 		"c_type_kw": ["void", "_Bool", "char", "short", "int", "long", "float", "double", "signed", "unsigned"],
 		"storage": ["extern", "inline", "_Noreturn"], "file_local": ["static"], "attribute_list": ["__attribute__", "__attribute"],
-		"ignored": ["_Alignas"], "nullable": ["_Nullable", "__nullable"], "nonnull": ["_Nonnull", "__nonnull"],
+		"ignored": ["_Alignas", "__declspec"], "bare_ignored": ["__extension__", "__stdcall"], "atomic_kw": ["_Atomic"],
+		"typeof_kw": ["__typeof__", "typeof"], "transparent_union_attr": ["__transparent_union__", "transparent_union"],
+		"nullable": ["_Nullable", "__nullable"], "nonnull": ["_Nonnull", "__nonnull"],
 		"never_null": ["nonnull", "__nonnull__"], "wide_int": ["long long", "unsigned long long"],
-		"enum_types": ["int", "unsigned int", "long long", "unsigned long long"], "availability": ["availability"],
+		"enum_types": ["int", "unsigned int", "long long", "unsigned long long"], "availability": ["availability", "__availability__"],
 	};
 }
 
@@ -36,8 +38,25 @@ Map<string, Vector<string>> wordsOfObjectiveC() {
 		"objc_class_fwd": ["@class"], "objc_readonly": ["readonly"], "objc_getter": ["getter"], "objc_setter": ["setter"],
 		"objc_direction": ["in", "out", "inout", "oneway"], "objc_nullable": ["nullable", "null_unspecified"],
 		"objc_nonnull": ["nonnull"], "objc_instancetype": ["instancetype"], "objc_id": ["id", "Class"], "objc_class_prop": ["class"],
+		"bare_ignored": ["__extension__", "__strong", "__weak", "__autoreleasing"], "consumed": ["cf_consumed", "ns_consumed"],
+		"returns_retained": ["cf_returns_retained", "ns_returns_retained"],
+		"returns_not_retained": ["cf_returns_not_retained", "ns_returns_not_retained"],
 		"block_op": ["^"], "cf_enum": ["CF_ENUM"], "assume_nonnull_begin": ["#pragma clang assume_nonnull begin"],
 		"assume_nonnull_end": ["#pragma clang assume_nonnull end"],
+	};
+	for role, each in more {
+		words[role] = each;
+	}
+	return words;
+}
+
+/// Those of Windows, which says in front of a parameter what goes in and out.
+Map<string, Vector<string>> wordsOfWindows() {
+	Map<string, Vector<string>> words = wordsOfC();
+	Map<string, Vector<string>> more = {
+		"sal_in": ["_In_", "_In_opt_"], "sal_opt": ["_In_opt_", "_Out_writes_opt_"], "sal_out": ["_Out_", "_Out_opt_"],
+		"sal_in_reads": ["_In_reads_", "_In_reads_bytes_"], "sal_out_writes": ["_Out_writes_", "_Out_writes_bytes_"],
+		"sal_bytes": ["_In_reads_bytes_", "_Out_writes_bytes_"],
 	};
 	for role, each in more {
 		words[role] = each;
@@ -49,8 +68,8 @@ JSONValue texts(Vector<string> all) {
 	return JSONValue.Array(all.map((each) => JSONValue.Text(each)));
 }
 
-/// The types of a 64-bit Unix, and how wide the whole numbers of btrc are.
-Map<string, JSONValue> requestWith(Map<string, Vector<string>> words, bool isStated) {
+/// The types of a 64-bit Unix, and how wide the whole numbers of btrc are. `own` has the types that a system has besides, or has otherwise.
+Map<string, JSONValue> requestWith(Map<string, Vector<string>> words, bool isStated, Map<string, string> own) {
 	Map<string, JSONValue> syntax = {};
 	for role, each in words {
 		syntax[role] = texts(each);
@@ -59,11 +78,20 @@ Map<string, JSONValue> requestWith(Map<string, Vector<string>> words, bool isSta
 		"void": "void", "_Bool": "bool", "char": "i8", "signed char": "i8", "unsigned char": "u8", "short": "i16",
 		"unsigned short": "u16", "int": "i32", "unsigned int": "u32", "unsigned": "u32", "long": "i64", "unsigned long": "u64",
 		"long long": "i64", "unsigned long long": "u64", "float": "f32", "double": "f64",
+		"bool": "bool", "int8_t": "i8", "uint8_t": "u8", "int16_t": "i16", "uint16_t": "u16", "int32_t": "i32", "uint32_t": "u32",
+		"int64_t": "i64", "uint64_t": "u64",
 	};
+	for name, to in own {
+		known[name] = to;
+	}
 	Map<string, JSONValue> types = {};
 	for name, to in known {
 		types[name] = JSONValue.Object({"to": JSONValue.Text(to)});
 	}
+	types["size_t"] = JSONValue.Object({"to": JSONValue.Text("i64"), "check": JSONValue.Text("nonNegative")});
+	JSONValue text = JSONValue.Object({
+		"macro": JSONValue.Text("__builtin___CFStringMakeConstantString"), "type": JSONValue.Text("CFStringRef"),
+	});
 	Map<string, JSONValue> ranges = {};
 	for bits in [i64(8), 16, 32, 64] {
 		ranges[f"i{bits}"] = JSONValue.Array([JSONValue.Bool(true), JSONValue.Int(bits)]);
@@ -71,7 +99,7 @@ Map<string, JSONValue> requestWith(Map<string, Vector<string>> words, bool isSta
 	}
 	return {
 		"syntax": JSONValue.Object(syntax), "types": JSONValue.Object(types), "ranges": JSONValue.Object(ranges),
-		"modes": JSONValue.Array([]), "texts": JSONValue.Array([]), "flag": JSONValue.Text(""), "header": JSONValue.Text(HEADER),
+		"modes": JSONValue.Array([]), "texts": JSONValue.Array([text]), "flag": JSONValue.Text("bool"), "header": JSONValue.Text(HEADER),
 		"stated": JSONValue.Bool(isStated), "divided": JSONValue.Bool(false),
 	};
 }
@@ -109,7 +137,7 @@ class Found {
 	}
 
 	/// `macros` has the tokens that the compiler makes of a macro after the last line, by the name of the macro.
-	static Found read(string text, Map<string, string> macros = {}, Map<string, Vector<string>>? words = null, bool isStated = false) {
+	static Found read(string text, Map<string, string> macros = {}, Map<string, Vector<string>>? words = null, bool isStated = false, Map<string, string> types = {}) {
 		StringBuilder all = StringBuilder();
 		for name, tokens in macros {
 			all.append(f"#define {name} {tokens}\n");
@@ -119,12 +147,12 @@ class Found {
 		for name, tokens in macros {
 			all.append(f"\"btrc values:{name}\" {tokens}\n");
 		}
-		string request = JSON.stringify(JSONValue.Object(requestWith(words || wordsOfC(), isStated)));
+		string request = JSON.stringify(JSONValue.Object(requestWith(words || wordsOfC(), isStated, types)));
 		return Found(declarations(JSON.read(request), [all.toString().toBytes()]));
 	}
 
-	static Found readObjectiveC(string text) {
-		return Found.read(text, {}, wordsOfObjectiveC());
+	static Found readObjectiveC(string text, Map<string, string> macros = {}) {
+		return Found.read(text, macros, wordsOfObjectiveC());
 	}
 
 	/// The names of the constants with their values, as `NAME=1`, in the order of the alphabet.
@@ -137,8 +165,35 @@ class Found {
 		return all;
 	}
 
+	/// What a constant is worth, or "none".
+	string valueOf(string name) {
+		JSONNode? found = self.constants[name];
+		return found == null || !found["value"].exists ? "none" : found["value"].text;
+	}
+
+	/// Whether the reader knows no value for one of the names of an enum. Then it knows none for all that use it.
+	bool hasFailed(string name) {
+		JSONNode? found = self.tags[name];
+		return Expect.notNull(found == null ? self.types[name] : found, name)["eval_failed"].exists;
+	}
+
 	JSONNode function(string name) {
 		return Expect.notNull(self.functions[name], f"the function '{name}'");
+	}
+
+	/// A function as `result (name: type, name: type)`, with the types as `shownType` has them, or "none".
+	string shown(string name) {
+		JSONNode? found = self.functions[name];
+		if (found == null) {
+			return "none";
+		}
+		Vector<string> all = [];
+		if (found["params"].exists) {
+			for each in found["params"].items {
+				all.push(f"{each["name"].text}: {shownType(each["type"])}");
+			}
+		}
+		return f"{shownType(found["result"])} ({string.join(all, ", ")})";
 	}
 
 	JSONNode type(string name) {
@@ -161,6 +216,17 @@ class Found {
 		}
 		return all;
 	}
+}
+
+/// A type as `NSString**`, and then what the header says of it: whether it can be null, on the outside and on the inside, and who
+/// owns the object.
+string shownType(JSONNode type) {
+	string all = type["fn_ptr"].exists ? "function" : type["base"].text + "*".repeat(type["pointers"].exists ? type["pointers"].integer : 0);
+	JSONNode inner = type["inner_null"];
+	for word in [nullOf(type), !inner.exists ? "" : inner.boolean ? "inner null" : "inner never", type["ownership_attr"].textOr("")] {
+		all += word == "" ? "" : " " + word;
+	}
+	return all;
 }
 
 string numbersIn(JSONNode list) {
