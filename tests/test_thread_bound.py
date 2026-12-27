@@ -113,6 +113,25 @@ class ThreadBoundTests(Programs):
             }
             Console.print(callback());""", before=WORKER)
 
+    def test_realtime_code_can_not_reach_the_value(self):
+        """The thread that fills the buffers of an audio device must never take the lock, or wait for somebody who has it."""
+        for name, line in {"tryLock": "MutexGuard<Numbers>? guard = self.place.tryLock();", "ask": "i64 count = self.numbers.ask<i64>((guard) => 1);",
+                           "tell": "self.numbers.tell((guard) => {});"}.items():
+            with self.subTest(name):
+                block = f"""
+class Block {{
+    public const BoundPlace<Numbers> place;
+    public const ThreadBound<Numbers> numbers;
+    public Block(BoundPlace<Numbers> place, ThreadBound<Numbers> numbers) {{ self.place = place; self.numbers = numbers; }}
+    @realtime public void fill() {{ {line} }}
+}}
+"""
+                text = self.reports_code("E0136", """
+                    BoundPlace<Numbers> place = BoundPlace<Numbers>();
+                    ThreadBound<Numbers> numbers = ThreadBound<Numbers>(Here(), () => Numbers(Atomic<bool>(false)), place);
+                    Block(place, numbers).fill();""", before=WORKER + block)
+                self.assertIn(name, text)
+
     def test_the_thread_sanitizer_finds_nothing(self):
         workspace = self.workspace("Gallery")
         with thread_sanitizer(self, workspace.root):

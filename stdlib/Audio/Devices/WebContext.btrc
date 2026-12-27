@@ -32,23 +32,31 @@ abstract class WebContextUser {
 	void onClock(i64 zero) {}
 }
 
-/// Keeps the memory that the browser's audio thread uses until the browser has closed its context. The page's sound can be gone by then.
+/// Keeps the memory that the browser's audio thread uses until the browser has closed its context. The page's sound can be gone by then, so
+/// nothing but the browser's callback leads here.
 class WebContextEnd {
 	private const ScopePlace place;
-	private const AtomicSlot<OnPageResult> closing = AtomicSlot<OnPageResult>();
+	private const OnPageResult over;
 
-	WebContextEnd(ScopePlace place) {
+	private WebContextEnd(ScopePlace place, AtomicSlot<WebContextEnd> kept) {
 		self.place = place;
+		self.over = OnPageResult((_result) => {
+			kept.tryTake();
+		});
 	}
 
-	/// The callback has this, and nothing else does until it's called.
 	static void wait(ScopePlace place, Promised closed) {
-		WebContextEnd end = WebContextEnd(place);
-		OnPageResult over = OnPageResult((_result) => {
-			end.closing.tryTake()?.close();
-		});
-		hearResult(over, hearError(over, closed)); // One of the two comes first, and nothing comes of the other any more.
-		end.closing.tryPut(over);
+		AtomicSlot<WebContextEnd> kept = AtomicSlot<WebContextEnd>();
+		WebContextEnd end = WebContextEnd(place, kept);
+		try {
+			hearResult(end.over, hearError(end.over, closed)); // One of the two comes first, and nothing comes of the other any more.
+		} finally {
+			kept.tryPut(end); // If nothing ever comes, the memory stays, since the audio thread could still use it.
+		}
+	}
+
+	~WebContextEnd() {
+		self.over.close();
 	}
 }
 
