@@ -410,7 +410,7 @@ class DomBackend implements IUIBackend, IUIQuestions {
 			}
 			self.showLine(tree, handle, peer);
 		}
-		if ((dirtyMask & (PROP_BIT_IMAGE | PROP_BIT_ICON)) != 0 && (kind == ControlKind.Image || kind == ControlKind.Canvas)) {
+		if ((dirtyMask & (PROP_BIT_IMAGE | PROP_BIT_ICON)) != 0 && (kind == ControlKind.Image || kind == ControlKind.Canvas || kind == ControlKind.Stage || kind == ControlKind.Video)) {
 			self.painter.follow(tree, handle, peer);
 			self.painter.draw(peer, self.window.scale);
 		}
@@ -529,7 +529,7 @@ class DomBackend implements IUIBackend, IUIQuestions {
 		}
 		Size before = peer.rect.size || Size();
 		self.place(peer, Rect(x, y, width, height));
-		if (before != Size(width, height) && (peer.kind == ControlKind.Image || peer.kind == ControlKind.Canvas)) {
+		if (before != Size(width, height) && (peer.kind == ControlKind.Image || peer.kind == ControlKind.Canvas || peer.kind == ControlKind.Stage || peer.kind == ControlKind.Video)) {
 			self.painter.draw(peer, self.window.scale);
 		}
 		DomScroll? scroll = peer.scroll;
@@ -951,7 +951,7 @@ class DomBackend implements IUIBackend, IUIQuestions {
 	public void setBackingScale(f64 scale) {
 		for (i64 slot = 0; slot < self.peers.slotCount; slot += 1) {
 			DomPeer? peer = self.peers.valueAt(slot);
-			if (peer != null && (peer.kind == ControlKind.Canvas || peer.kind == ControlKind.Image)) {
+			if (peer != null && (peer.kind == ControlKind.Canvas || peer.kind == ControlKind.Image || peer.kind == ControlKind.Stage || peer.kind == ControlKind.Video)) {
 				self.painter.draw(peer, scale);
 			}
 		}

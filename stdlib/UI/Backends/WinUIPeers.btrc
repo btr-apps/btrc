@@ -146,7 +146,7 @@ class WinUIPeer {
 	bool isLayer { get => self.coversWindow || self.kind == ControlKind.Popover || self.kind == ControlKind.Dialog; }
 
 	/// Whether it's drawn by the program, pixel by pixel.
-	bool isPicture { get => self.kind == ControlKind.Image || self.kind == ControlKind.Canvas; }
+	bool isPicture { get => self.kind == ControlKind.Image || self.kind == ControlKind.Canvas || self.kind == ControlKind.Stage || self.kind == ControlKind.Video; }
 
 	/// Puts a canvas around it, so that a box or a sign can stand beside it. Its place among the other views stays.
 	Canvas wrap(WinUIViews views, UIElementCollection? around) {
@@ -239,7 +239,7 @@ WinUIPeer peerFor(WinUIViews views, ControlKind kind) {
 			return WinUIPeer(kind, views.segmentBar());
 		case ControlKind.ProgressIndicator, ControlKind.LevelIndicator:
 			return WinUIPeer(kind, views.level());
-		case ControlKind.Image, ControlKind.Canvas:
+		case ControlKind.Image, ControlKind.Canvas, ControlKind.Stage, ControlKind.Video:
 			return WinUIPeer(kind, views.image());
 		case ControlKind.Viewport:
 			Canvas document = views.canvas();

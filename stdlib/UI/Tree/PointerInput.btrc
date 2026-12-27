@@ -5,8 +5,8 @@ import Library.Core.Math;
 import Library.Geometry.{Point, Rect};
 import Library.UI.ControlCatalog;
 import Library.UI.Input.{Drag, GestureRecognizer, Pinch, Pointer};
-import Library.UI.Tree.{ControlHost, FocusScopes, HeldPresses, NodeHandlers, PointerTakers, StrokeInput, ValueText, ViewTree};
-import Library.UI.View.View;
+import Library.UI.Tree.{CanvasParts, ControlHost, FocusScopes, HeldPresses, NodeHandlers, PointerTakers, StrokeInput, ValueText, ViewTree};
+import Library.UI.View.{Canvas, View};
 import Library.UI.Virtual.ViewportMode;
 
 /// How far the pointer goes over a slider from its least to its greatest value when the slider has no size yet, and how much a point changes
@@ -34,6 +34,8 @@ class PointerInput {
 	/// The views that hear of a press at once, one for each finger and each button.
 	private const HeldPresses presses;
 	const StrokeInput strokes;
+	/// Identifier of the interactive `CanvasPart` pressed in the active primary press, or empty.
+	private string pressedPart = "";
 
 	PointerInput(ControlHost host) {
 		self.host = host;
@@ -85,7 +87,9 @@ class PointerInput {
 		self.draggedNode = takerFrom(host, hit, PointerUse.Drag);
 		self.dragStart = pointer.at;
 		self.pressing = pointer;
-		if (host.pressedBy(hit).isNone && self.draggedNode.isNone) {
+		CanvasPart? part = canvasPartAt(host, hit, pointer.at);
+		self.pressedPart = part != null && part.press != null ? part.id : "";
+		if (host.pressedBy(hit).isNone && self.draggedNode.isNone && self.pressedPart.isEmpty) {
 			return isHeard;
 		}
 		host.capturedHandle = hit;
@@ -283,6 +287,7 @@ class PointerInput {
 		Pointer now = self.pressing;
 		bool dragged = moved && self.drag(DragPhase.Cancel, Pointer(self.dragStart, now.time, now.held, now.kind, finger = now.finger));
 		self.draggedNode = Handle();
+		self.pressedPart = "";
 		bool drawn = self.strokes.cancel();
 		Handle<View> held = self.host.capturedHandle;
 		self.host.capturedHandle = Handle();
@@ -293,7 +298,7 @@ class PointerInput {
 	Handle<View> pressedNode {
 		get {
 			Handle<View> pressed = self.gestures.isActive ? self.gestures.activeTarget : Handle();
-			bool isUsed = !self.host.pressedBy(pressed).isNone || !self.draggedNode.isNone && self.host.isInteractable(pressed);
+			bool isUsed = !self.host.pressedBy(pressed).isNone || (!self.draggedNode.isNone || !self.pressedPart.isEmpty) && self.host.isInteractable(pressed);
 			return self.host.capturedHandle == pressed && isUsed ? pressed : Handle();
 		}
 	}
@@ -332,12 +337,22 @@ class PointerInput {
 			host.endSliderGesture(pressed);
 			return ended == GestureActionKind.DoubleClick && host.dispatchDoubleClick(pressed) || host.isInteractable(pressed);
 		}
+		string partId = self.pressedPart;
+		self.pressedPart = "";
 		if (ended == GestureActionKind.DragCommit && !self.draggedNode.isNone) {
 			return self.drag(DragPhase.End, pointer);
 		}
 		self.draggedNode = Handle();
-		Handle<View> taker = host.pressedBy(pressed);
 		Handle<View> over = host.hitTest(x, y);
+		if (!partId.isEmpty && over == pressed) {
+			CanvasPart? released = canvasPartAt(host, pressed, pointer.at);
+			@ui Function<void()>? act = released != null && released.id == partId ? released.press : null;
+			if (act != null && host.quietDepth == 0) {
+				act();
+				return true;
+			}
+		}
+		Handle<View> taker = host.pressedBy(pressed);
 		if (taker.isNone || over.isNone || host.pressedBy(over) != taker) {
 			return wasHeard || isDrawn;
 		}

@@ -385,6 +385,13 @@ public interface IUITextEditing {
 	bool isInText { get; }
 }
 
+/// A backend that exposes a native GPU surface (such as `CAMetalLayer`, `HWND`, `wl_surface`, `ANativeWindow`)
+/// for a `ControlKind.Stage` view so the app's own GPU code can draw directly into it without a copy.
+public interface IUIStages {
+	/// The native GPU surface for `handle`, or null if none is ready yet.
+	DrawnSurface? surfaceOf(Handle<View> handle);
+}
+
 /// A window that a system has made, which isn't shown yet.
 public struct OpenedWindow {
 	public const IUIBackend backend;

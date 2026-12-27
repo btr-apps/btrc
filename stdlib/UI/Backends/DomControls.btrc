@@ -6,7 +6,8 @@ import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.Inspection;
 import Library.UI.RawDom;
-import Library.UI.Tree.{TextParts, ValueText, ViewTree};
+import Library.UI.Services.Links;
+import Library.UI.Tree.{CanvasParts, TextParts, ValueText, ViewTree};
 import Library.UI.View.View;
 
 /// Where a meter changes its color, as a part of its length.
@@ -114,8 +115,8 @@ Element makeControl(ControlKind kind) {
 			return makeBox("meter", "n");
 		case ControlKind.Image:
 			return makeBox("div", "n image", "img");
-		case ControlKind.Canvas:
-			Element canvas = makeBox("canvas", "n", "img");
+		case ControlKind.Canvas, ControlKind.Stage, ControlKind.Video:
+			Element canvas = makeBox("canvas", "n", kind == ControlKind.Video ? "video" : "img");
 			HTMLElement_setTabIndex(canvas, -1);
 			return canvas;
 		case ControlKind.WebView:
@@ -250,6 +251,14 @@ void syncDomControl(ViewTree tree, Handle<View> node, DomPeer peer, u64 changed)
 	if ((changed & PROP_BIT_CHECKED) != 0 && kind == ControlKind.Disclosure) {
 		Element_setAttribute(element, "aria-expanded", tree.isChecked(node) ? "true" : "false");
 	}
+	if ((changed & PROP_BIT_LINK) != 0 && kind == ControlKind.WebView) {
+		string address = addressOf(tree, node);
+		if (address.isEmpty) {
+			Element_removeAttribute(element, "src");
+		} else {
+			Element_setAttribute(element, "src", address);
+		}
+	}
 	if ((changed & (PROP_BIT_MIN_VALUE | PROP_BIT_MAX_VALUE | PROP_BIT_VALUE | PROP_BIT_PROGRESS)) != 0) {
 		showValue(tree, node, kind, element, changed);
 	}
@@ -281,10 +290,11 @@ void showValue(ViewTree tree, Handle<View> node, ControlKind kind, Element eleme
 			HTMLProgressElement_setValue(element, tree.progressOf(node));
 		}
 	} else if (kind == ControlKind.LevelIndicator) {
-		if (isRange) {
+		var (warnMark, _critMark) = levelMarksOf(tree, node);
+		if (isRange || (changed & (PROP_BIT_VALUE | PROP_BIT_PROGRESS)) != 0) {
 			HTMLMeterElement_setMin(element, low);
 			HTMLMeterElement_setMax(element, high);
-			HTMLMeterElement_setHigh(element, low + (high - low) * METER_HIGH);
+			HTMLMeterElement_setHigh(element, low + (high - low) * warnMark);
 		}
 		HTMLMeterElement_setValue(element, (changed & PROP_BIT_PROGRESS) != 0 ? tree.progressOf(node) : tree.valueOf(node));
 	}

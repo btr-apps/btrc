@@ -191,6 +191,10 @@ class Win32Painter {
 	private bool isForSigns = false;
 	/// The part of the pixels that is drawn.
 	private MemoryRange<D2D_RECT_F> part = MemoryRange.allocate<D2D_RECT_F>(1);
+	private const Vector<Point> offsets = [];
+	private const Vector<Point> flatPoints = [];
+	private const Vector<f64> crossX = [];
+	private const Vector<i64> crossW = [];
 
 	Win32Painter(D2DTarget target) {
 		self.target = target;
@@ -330,31 +334,98 @@ class Win32Painter {
 	/// Draws the shapes of `canvas` in `area`, which cuts them off.
 	void shapes(Canvas canvas, CanvasContent content, Rect area, Win32Palette colors, f64 opacity) {
 		self.clip(area);
+		self.offsets.clear();
+		Point offset = Point();
+		i64 clips = 0;
 		try {
 			for shape in canvas.shapes {
-				Rect place = Rect(area.x + shape.from.x, area.y + shape.from.y, shape.to.x - shape.from.x, shape.to.y - shape.from.y);
+				if (shape.kind == ShapeKind.Clip) {
+					if (shape.content != 0) {
+						Rect cut = Rect(area.x + offset.x + shape.from.x, area.y + offset.y + shape.from.y, Math.max(0.0, shape.to.x - shape.from.x), Math.max(0.0, shape.to.y - shape.from.y));
+						self.clip(cut);
+						clips += 1;
+					} else if (clips > 0) {
+						self.unclip();
+						clips -= 1;
+					}
+					continue;
+				}
+				if (shape.kind == ShapeKind.Transform) {
+					if (shape.content != 0) {
+						self.offsets.push(offset);
+						offset = Point(offset.x + shape.from.x, offset.y + shape.from.y);
+					} else {
+						Point? prevOffset = self.offsets.pop();
+						if (prevOffset != null) {
+							offset = prevOffset;
+						}
+					}
+					continue;
+				}
+				Point shift = Point(area.x + offset.x, area.y + offset.y);
+				Rect place = Rect(shift.x + shape.from.x, shift.y + shape.from.y, shape.to.x - shape.from.x, shape.to.y - shape.from.y);
 				if (!Math.isFinite(place.x + place.y + place.width + place.height) || !Math.isFinite(shape.width) || !Math.isFinite(shape.radius)) {
 					continue;
 				}
-				Color ink = colors.of(shape.ink);
+				Color ink = shape.colorWith((i) => colors.of(i));
 				switch (shape.kind) {
 					case ShapeKind.Box:
 						self.fill(place, shape.radius, ink, opacity);
 					case ShapeKind.Outline:
 						self.outline(place, shape.radius, shape.width, ink, opacity);
 					case ShapeKind.Line:
-						self.line(place.origin, Point(area.x + shape.to.x, area.y + shape.to.y), shape.width, ink, opacity);
+						self.line(place.origin, Point(shift.x + shape.to.x, shift.y + shape.to.y), shape.width, ink, opacity);
 					case ShapeKind.Text:
 						self.canvasText(content.textOf(canvas.texts[shape.content], colors.fontOf(shape.font)), place, ink, opacity);
 					case ShapeKind.Picture:
 						self.picture(content.pictureOf(canvas.pictures[shape.content]), place, false, opacity);
 					case ShapeKind.Wave:
 						self.wave(canvas.waves[shape.content], place, area, ink, opacity);
+					case ShapeKind.Path:
+						if (shape.content >= 0 && shape.content < canvas.paths.length) {
+							self.drawPath(canvas, canvas.paths[shape.content], shift, shape.width, ink, opacity);
+						}
+					case ShapeKind.Clip, ShapeKind.Transform:
+						break;
 				}
 			}
 		} finally {
+			while (clips > 0) {
+				self.unclip();
+				clips -= 1;
+			}
 			content.finish();
 			self.unclip();
+		}
+	}
+
+	private void drawPath(Canvas canvas, PathSpan span, Point shift, f64 width, Color ink, f64 opacity) {
+		flattenPathContours(canvas, span, self.flatPoints);
+		if (self.flatPoints.length < 2) {
+			return;
+		}
+		if (span.filled) {
+			f64 step = 1.0 / Math.max(1.0, self.pixelsPerPoint);
+			D2DBrush brush = self.of(ink, opacity);
+			fillPathSpans(self.flatPoints, step, self.crossX, self.crossW, (x, y, w) => {
+				ID2D1RenderTarget_FillRectangle(self.target, edgesOf(Rect(shift.x + x, shift.y + y, w, step)), brush);
+			});
+			return;
+		}
+		if (!(width > 0.0)) {
+			return;
+		}
+		Point? prev = null;
+		for pt in self.flatPoints {
+			if (!Math.isFinite(pt.x) || !Math.isFinite(pt.y)) {
+				prev = null;
+				continue;
+			}
+			Point? last = prev;
+			if (last != null) {
+				self.line(Point(shift.x + last.x, shift.y + last.y), Point(shift.x + pt.x, shift.y + pt.y), width, ink, opacity);
+			}
+			prev = pt;
 		}
 	}
 

@@ -18,7 +18,7 @@ import Library.UI.MaterialCatalog;
 import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
 import Library.UI.Services.{Links, UIServices};
-import Library.UI.Tree.{AreaParts, ControlHost, FieldParts, LookParts, NodeMenu, OptionParts, RunningApp, ValueText};
+import Library.UI.Tree.{AreaParts, CanvasParts, ControlHost, FieldParts, LookParts, NodeMenu, OptionParts, RunningApp, ValueText};
 import Library.UI.View.Axis;
 import Library.UI.View.Canvas;
 import Library.UI.View.CommandPalette;
@@ -29,6 +29,7 @@ import Library.UI.View.ImageFit;
 import Library.UI.View.Pane;
 import Library.UI.View.Picture;
 import Library.UI.View.Scroll;
+import Library.UI.View.Stage;
 import Library.UI.View.View;
 import Library.UI.View.Window;
 import Library.UI.Virtual.ViewportMode;
@@ -714,6 +715,59 @@ public class UI {
 	/// view goes, and a double click takes the curve back to the one that `value` had at first.
 	public static View curveEditor(IValue<Curve> value) {
 		return curveEditorView(value);
+	}
+
+	/// A level meter from 0 to 1, such as an audio meter or storage gauge. Values at or above `warns` show warning color,
+	/// and at or above `critical` show danger color.
+	public static View level(@lazy @ui Function<f64()> share, f64 warns = DEFAULT_LEVEL_WARNING, f64 critical = DEFAULT_LEVEL_CRITICAL) {
+		return View(ControlKind.LevelIndicator).with((host, node) => {
+			host.tree.setRange(node, 0.0, 1.0);
+			setLevelMarks(host.tree, node, warns, critical);
+		}).bind<f64>(share, (host, node, now) => {
+			f64 clamped = Math.isFinite(now) ? Math.clamp(now, 0.0, 1.0) : 0.0;
+			host.tree.setProgress(node, clamped);
+			host.tree.setValue(node, clamped);
+		});
+	}
+
+	/// An expandable section with `title` beside a disclosure button that shows or hides `content` via `isOpen`.
+	public static View disclosure(@lazy @ui Function<string()> title, View content, State<bool> isOpen) {
+		View opener = View(ControlKind.Disclosure).with((host, button) => {
+			host.bind(button, (live) => {
+				live.tree.setChecked(button, isOpen.value);
+			});
+			host.onToggled(button, (_button, next) => {
+				isOpen.value = next;
+			});
+			host.bind(button, (live) => {
+				live.tree.setPreferredSize(button, live.look.view.openerWidth, 0.0);
+			});
+		});
+		View heading = UI.label(title()).with((host, node) => {
+			host.onClick(node, (_node) => {
+				isOpen.value = !isOpen.peek();
+			});
+		});
+		return UI.column([UI.row([opener, heading.grow()]), content.visible(isOpen.value)]);
+	}
+
+	/// Shows a web page at `address` inside a `ControlKind.WebView` on backends that support it.
+	public static View page(@lazy @ui Function<string()> address) {
+		return View(ControlKind.WebView).bind<string>(address, (host, node, now) => {
+			setAddress(host.tree, node, now);
+			host.tree.setText(node, now);
+		});
+	}
+
+	/// A GPU-drawn stage surface embedded among controls. `draw` receives size, scale, presentation time, and the backend's
+	/// native GPU surface when available, redrawing when a state it reads changes or on every display refresh while `running` is true.
+	public static View stage(@ui Function<void(StageFrame)> draw, @lazy @ui Function<bool()> running = () => false) {
+		return stageView(draw, running);
+	}
+
+	/// A video playback view bound to `player` (source, play/pause, position, subtitles, picture-in-picture, and frames).
+	public static View video(VideoPlayer player) {
+		return videoView(player);
 	}
 
 	/// Room that takes what its row or column has left.

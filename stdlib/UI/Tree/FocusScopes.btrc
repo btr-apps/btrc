@@ -7,7 +7,7 @@ import Library.UI.Layout.LayoutFrame;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.{NodeStorage, ViewportScroll};
 import Library.UI.Tree.ViewTree;
-import Library.UI.View.View;
+import Library.UI.View.{Canvas, View};
 
 /// A dialog or a popover that is open, and the node that had the focus before it opened.
 struct FocusScope {
@@ -149,8 +149,10 @@ class FocusScopes {
 		if (kind == ControlKind.Viewport) {
 			return host.handlers[node].key != null || canScroll(host, node) && self.firstIn(host, node).isNone;
 		}
-		if (kind == ControlKind.Canvas) {
-			return host.handlers[node].key != null || self.reachesAll && host.handlers[node].click != null;
+		if (kind == ControlKind.Canvas || kind == ControlKind.Stage || kind == ControlKind.Video) {
+			Canvas? drawing = kind == ControlKind.Canvas ? host.tree.drawingOf(node) : null;
+			bool hasParts = drawing != null && !drawing.parts.isEmpty;
+			return host.handlers[node].key != null || self.reachesAll && (host.handlers[node].click != null || hasParts);
 		}
 		if (kind == ControlKind.Disclosure && FocusScopes.isOpenedWithKeys(host, node)) {
 			return false;

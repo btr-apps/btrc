@@ -873,7 +873,7 @@ public class GtkBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		}
 		GtkDrawing? drawing = peer.drawing;
 		if (drawing != null && (dirtyMask & (PROP_BIT_IMAGE | PROP_BIT_ICON)) != 0) {
-			drawing.show(tree.imageOf(handle), tree.imageFitOf(handle), kind == ControlKind.Canvas ? tree.drawingOf(handle) : null);
+			drawing.show(tree.imageOf(handle), tree.imageFitOf(handle), kind == ControlKind.Canvas ? tree.drawingOf(handle) : null, kind == ControlKind.Stage || kind == ControlKind.Video);
 			peer.showIcon(tree.imageOf(handle) == null ? tree.iconOf(handle) : IconKind.None);
 			self.placeAgain(handle);
 		}

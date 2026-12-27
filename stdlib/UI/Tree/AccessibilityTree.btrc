@@ -10,8 +10,8 @@ import Library.Geometry.{Point, Rect};
 import Library.UI.Backends.{DrawnWindow, UIBackend};
 import Library.UI.{ControlCatalog, Inspection};
 import Library.UI.Items.ShownItem;
-import Library.UI.Tree.{ControlHost, FieldParts, NodeHandlers, NodeMenu, OptionParts, Session, TextParts, ValueText, ViewTree};
-import Library.UI.View.View;
+import Library.UI.Tree.{CanvasParts, ControlHost, FieldParts, NodeHandlers, NodeMenu, OptionParts, Session, TextParts, ValueText, ViewTree};
+import Library.UI.View.{Canvas, View};
 
 /// How far a reader moves a slider with one step, as a part of the way from its least to its greatest value.
 const f64 READER_STEP = 0.05;
@@ -31,16 +31,18 @@ public enum AccessibleRole : u8 {
 	ScrollArea,
 	/// A list, a tree, and an item in either.
 	List, Tree, Item,
-	Toolbar, Popover, Dialog, WebPage,
+	Toolbar, Popover, Dialog, WebPage, Video,
 }
 
-/// One thing at which a screen reader can stop: a view, a choice of a control that shows several, or an item of a list.
+/// One thing at which a screen reader can stop: a view, a choice of a control that shows several, an item of a list, or a named canvas part.
 public struct AccessiblePart {
 	public const Handle<View> node;
 	/// Which choice of `node` it is, or -1 for the whole view.
 	public const i64 choice = -1;
 	/// The number of the item if `node` is the cell of one. A cell shows one item after the other, and another item is another part.
 	public const u64? item = null;
+	/// Identifier of a named `CanvasPart` inside `node`, or empty for the whole view.
+	public const string part = "";
 }
 
 /// The number that a control is set to, and between which two it can be.
@@ -67,6 +69,9 @@ public class AccessibilityTree {
 		if (self.session.isClosed || !host.tree.isValid(part.node) || !isThere(host.tree, part.node)) {
 			return false;
 		}
+		if (!part.part.isEmpty) {
+			return host.tree.kindOf(part.node) == ControlKind.Canvas && host.tree.drawingOf(part.node)?.partById(part.part) != null;
+		}
 		return part.choice >= 0 ? part.choice < host.tree.optionsOf(part.node).length : shownItemOf(host, part.node).key == part.item;
 	}
 
@@ -80,7 +85,7 @@ public class AccessibilityTree {
 	public Vector<AccessiblePart> partsIn(AccessiblePart? around) {
 		ControlHost host = self.host;
 		Vector<AccessiblePart> parts = [];
-		if (self.session.isClosed || around != null && (around.choice >= 0 || !self.has(around))) {
+		if (self.session.isClosed || around != null && (around.choice >= 0 || !around.part.isEmpty || !self.has(around))) {
 			return parts;
 		}
 		Handle<View> dialog = host.focus.dialog;
@@ -91,6 +96,15 @@ public class AccessibilityTree {
 		if (host.tree.kindOf(node) == ControlKind.SegmentedControl) {
 			for (i64 at = 0; at < host.tree.optionsOf(node).length; at += 1) {
 				parts.push(AccessiblePart(node, at));
+			}
+			return parts;
+		}
+		if (host.tree.kindOf(node) == ControlKind.Canvas) {
+			Canvas? drawing = host.tree.drawingOf(node);
+			if (drawing != null) {
+				for each in drawing.parts {
+					parts.push(AccessiblePart(node, part = each.id));
+				}
 			}
 			return parts;
 		}
@@ -131,8 +145,9 @@ public class AccessibilityTree {
 				return !name.isEmpty && !self.isSaidBeside(node, name);
 			case ControlKind.Grid, ControlKind.Surface, ControlKind.Section, ControlKind.Form, ControlKind.Row:
 				return host.handlers[node]?.forClick(false) != null || !name.isEmpty && !isNamedInside(tree, node, name);
-			case ControlKind.Image, ControlKind.Canvas:
-				return host.handlers[node]?.forClick(false) != null || !name.isEmpty;
+			case ControlKind.Image, ControlKind.Canvas, ControlKind.Stage, ControlKind.Video:
+				Canvas? drawing = tree.kindOf(node) == ControlKind.Canvas ? tree.drawingOf(node) : null;
+				return host.handlers[node]?.forClick(false) != null || !name.isEmpty || drawing != null && !drawing.parts.isEmpty;
 			default:
 				return true;
 		}
@@ -156,7 +171,7 @@ public class AccessibilityTree {
 	/// The part around `part`, or null for the window.
 	public AccessiblePart? parentOf(AccessiblePart part) {
 		ControlHost host = self.host;
-		if (part.choice >= 0) {
+		if (part.choice >= 0 || !part.part.isEmpty) {
 			return self.partOf(part.node);
 		}
 		if (!host.tree.isValid(part.node)) {
@@ -179,8 +194,10 @@ public class AccessibilityTree {
 		if (node.isNone || node == host.root) {
 			return null;
 		}
-		for part in self.partsIn(self.partOf(node)) {
-			if (part.choice >= 0 && self.placeOf(part).contains(at)) {
+		Vector<AccessiblePart> inner = self.partsIn(self.partOf(node));
+		for (i64 i = inner.length - 1; i >= 0; i -= 1) {
+			AccessiblePart part = inner[i];
+			if ((part.choice >= 0 || !part.part.isEmpty) && self.placeOf(part).contains(at)) {
 				return part;
 			}
 		}
@@ -218,6 +235,10 @@ public class AccessibilityTree {
 		if (part.choice >= 0) {
 			return isTabs(tree, part.node) ? AccessibleRole.Tab : AccessibleRole.RadioButton;
 		}
+		if (!part.part.isEmpty) {
+			CanvasPart? found = tree.drawingOf(part.node)?.partById(part.part);
+			return found != null && found.press != null ? AccessibleRole.Button : AccessibleRole.Group;
+		}
 		if (part.item != null) {
 			return AccessibleRole.Item;
 		}
@@ -228,8 +249,10 @@ public class AccessibilityTree {
 		switch (tree.kindOf(part.node)) {
 			case ControlKind.Label:
 				return isHeading(tree, part.node) ? AccessibleRole.Heading : AccessibleRole.Text;
-			case ControlKind.Image, ControlKind.Canvas:
+			case ControlKind.Image, ControlKind.Canvas, ControlKind.Stage:
 				return host.handlers[part.node]?.forClick(false) != null ? AccessibleRole.Button : AccessibleRole.Image;
+			case ControlKind.Video:
+				return AccessibleRole.Video;
 			case ControlKind.Button:
 				return opensMenu(tree, part.node) ? AccessibleRole.MenuButton : AccessibleRole.Button;
 			case ControlKind.Disclosure:
@@ -275,6 +298,9 @@ public class AccessibilityTree {
 		ViewTree tree = self.host.tree;
 		if (part.choice >= 0) {
 			return tree.optionsOf(part.node)[part.choice];
+		}
+		if (!part.part.isEmpty) {
+			return tree.drawingOf(part.node)?.partById(part.part).name || "";
 		}
 		string own = readNameOf(tree, part.node);
 		bool holdsTexts = part.item != null || self.host.handlers[part.node]?.forClick(false) != null;
@@ -384,6 +410,9 @@ public class AccessibilityTree {
 		if (!self.has(part)) {
 			return Rect();
 		}
+		if (!part.part.isEmpty) {
+			return canvasPartRect(self.host, part.node, part.part) || Rect();
+		}
 		Rect whole = self.host.layout.frame.rectOf(self.host.tree, part.node) || Rect();
 		return part.choice < 0 ? whole : self.session.drawn?.placeOfChoice(part.node, part.choice) || whole;
 	}
@@ -393,15 +422,27 @@ public class AccessibilityTree {
 		if (!self.isEnabled(part)) {
 			return false;
 		}
+		if (!part.part.isEmpty) {
+			return self.host.tree.drawingOf(part.node)?.partById(part.part).press != null;
+		}
 		ControlKind kind = self.host.tree.kindOf(part.node);
 		NodeHandlers? own = self.host.handlers[part.node];
 		bool isPressed = kind == ControlKind.Button || kind == ControlKind.Disclosure || kind == ControlKind.Switch || kind == ControlKind.Picker;
 		return part.choice >= 0 || isPressed || own.selectItem != null || own != null && own.forClick(false) != null;
 	}
 
-	/// Presses `part`: it runs a command, turns a switch, opens a picker or selects an item. Returns whether that was possible.
+	/// Presses `part`: it runs a command, turns a switch, opens a picker, selects an item, or triggers a canvas part.
 	public bool press(AccessiblePart part) {
 		if (!self.canPress(part)) {
+			return false;
+		}
+		if (!part.part.isEmpty) {
+			@ui Function<void()>? act = self.host.tree.drawingOf(part.node)?.partById(part.part).press;
+			if (act != null && self.host.quietDepth == 0) {
+				act();
+				self.session.finishInput();
+				return true;
+			}
 			return false;
 		}
 		ControlHost host = self.host;
