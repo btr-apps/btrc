@@ -1,0 +1,85 @@
+//! A static field of a plain type has a value that needs no code when the program runs. A constant with another name for such a value doesn't help.
+
+import LanguageErrors.Statics.Narrowed;
+
+struct P {
+	public i64 x;
+}
+
+class Sum {
+	public static f32x4 g = f32x4(1.0, 2.0, 3.0, 4.0) + f32x4(1.0, 2.0, 3.0, 4.0); // 52: error E0118: the value of a module's constant is made of numbers, texts, operators and other constants
+}
+
+class Equal {
+	public static bool eq = P(1) == P(1); // 31: error E0118: the value of a module's constant is made of numbers, texts, operators and other constants
+}
+
+class Narrow {
+	public static i32 n = i32(f32(3.5)); // 24: error E0118: the value of a module's constant is made of numbers, texts, operators and other constants
+}
+
+class Dot {
+	public static f32 d = dot(f32x2(1.0, 2.0), f32x2(3.0, 4.0)); // 24: error E0118: the value of a module's constant is made of numbers, texts, operators and other constants, in the body of 'dot'
+}
+
+class Root {
+	public static f32 s = sqrt(4.0); // 24: error E0118: the value of a module's constant is made of numbers, texts, operators and other constants
+}
+
+class Choice {
+	public static P p = true ? P(1) : P(2); // 27: error E0118: the value of a module's constant is made of numbers, texts, operators and other constants
+}
+
+i64 two() {
+	return 2;
+}
+
+struct Calls {
+	public i64 x = 1;
+	public i64 y = two();
+}
+
+class DefaultArgument {
+	public static Calls p = Calls(10); // 26: error E0118: the value of a module's constant is made of numbers, texts, operators and other constants
+}
+
+const f32x4 V2 = f32x4(1.0) + f32x4(2.0); // 29: error E0118: this constant is stored in the program, so its value is written out: numbers and other constants, or structs and arrays of them
+
+class SumByName {
+	public static f32x4 g = V2;
+}
+
+const bool EQ = P(1) == P(1); // 22: error E0118: the value of a module's constant is made of numbers, texts, operators and other constants
+
+class EqualByName {
+	public static bool b = EQ;
+}
+
+const f32 F = 1.5;
+const i32 N = i32(F); // 15: error E0118: this constant is stored in the program, so its value is written out: numbers and other constants, or structs and arrays of them
+const i32 N2 = N;
+
+class NarrowByName {
+	public static i32 n = N2;
+}
+
+class ConstantField {
+	public static const bool EQ = P(1) == P(1); // 37: error E0118: the value of a module's constant is made of numbers, texts, operators and other constants
+}
+
+class OfAnotherModule {
+	public static i32 n = BAD;
+}
+
+class OfAHalf {
+	public static f32 x = f32(f16(1.0)); // 24: error E0118: the value of a module's constant is made of numbers, texts, operators and other constants
+}
+
+struct Impure {
+	public i64 x = 0;
+	public Impure(i64 v) {
+		self.x = v + 1;
+	}
+}
+
+const Impure MADE = Impure(1); // 21: error E0118: the value of a module's constant is made of numbers, texts, operators and other constants

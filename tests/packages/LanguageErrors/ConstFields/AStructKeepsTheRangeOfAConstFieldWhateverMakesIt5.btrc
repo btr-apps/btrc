@@ -1,0 +1,59 @@
+//! Only the constructors of its own type set a `public const` field, and what a program has tested about one holds as long as its object.
+
+class Track {
+	public const string name;
+	public const i64 plays = 3;
+	public i64 heard = 0;
+
+	public Track(string name, i64 plays = 3) {
+		self.name = name;
+		if (plays != 3) {
+			self.plays = plays;
+		}
+	}
+}
+
+struct Size {
+	public const i64 width;
+	public const i64 height = 2;
+}
+
+struct Spot {
+	public i64 x = 0;
+
+	@mut public void move() {
+		self.x += 1;
+	}
+}
+
+class Holder {
+	public const Spot spot = Spot();
+	public const Vector<i64> list = [1, 2];
+	public const i64[3] cells = [1, 2, 3];
+
+	public Holder() {}
+}
+
+class Box<T> {
+	public const T value;
+
+	public Box(T value) {
+		self.value = value;
+	}
+}
+
+struct Part {
+	@range(min = 1) public const i64 at = 1;
+}
+
+void aStructKeepsTheRangeOfAConstFieldWhateverMakesIt5() {
+	MemoryRange<Part> parts = MemoryRange.allocate(4); // 28: error E0103: expected MemoryRange<Part>, found MemoryRange<T>
+}
+
+class Song {
+	public const i64 count() { // 9: error E0102: 'const i64' is no type: i64 has nothing that writes
+		return 1;
+	}
+}
+
+void onlyAFieldIsConstAndOnlyAConstFieldHasARange1() {}
