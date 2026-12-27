@@ -1,0 +1,324 @@
+//! MPRISPlayer: shows a Linux desktop what plays, as a media player on D-Bus (the "MPRIS D-Bus Interface Specification", version 2.2).
+//!
+//! GNOME, KDE and tools such as `playerctl` find every program with a name that begins with `org.mpris.MediaPlayer2`. The media keys go to the
+//! one that played last.
+
+import Library.Audio.NowPlaying.{BackgroundPlace, NowPlayingSystem};
+import Library.Core.Concurrency.{MainQueue, Mutex};
+import Library.Core.Text.UTF8;
+import Library.Net.URL;
+import Library.System.{Directory, Env, File, Path, Process};
+import Library.System.DBus.{DBusConnection, DBusInterface, DBusValue};
+
+const string PLACE = "/org/mpris/MediaPlayer2";
+const string ROOT = "org.mpris.MediaPlayer2";
+const string PLAYER = "org.mpris.MediaPlayer2.Player";
+const f64 MICROS = 1000000.0;
+
+/// The id of a track on the bus.
+string trackID(TrackFacts track) {
+	return f"/org/btrc/track/{track.number}";
+}
+
+i64 microsOf(TrackFacts track) {
+	return i64(track.now * MICROS);
+}
+
+/// `cover` is the address of the picture, or "".
+DBusValue metadataOf(TrackFacts track, string cover) {
+	Map<string, DBusValue> all = {"mpris:trackid": DBusValue.path(trackID(track)), "xesam:title": plainText(track.title)};
+	if (!track.artist.isEmpty) {
+		all["xesam:artist"] = DBusValue.array("s", [plainText(track.artist)]);
+	}
+	if (!track.album.isEmpty) {
+		all["xesam:album"] = plainText(track.album);
+	}
+	if (track.duration > 0.0) {
+		all["mpris:length"] = DBusValue.i64(i64(track.duration * MICROS));
+	}
+	if (!cover.isEmpty) {
+		all["mpris:artUrl"] = DBusValue.text(cover);
+	}
+	return DBusValue.map(all);
+}
+
+/// A title can come from a file, and D-Bus ends the connection of whoever sends a NUL in a text.
+DBusValue plainText(string text) {
+	return DBusValue.text(text.replace("\0", ""));
+}
+
+/// What the job and the thread of the connection share.
+class MPRISState {
+	/// What the desktop is told.
+	TrackFacts? track = null;
+	MainSender<PlayingWish>? wishes = null;
+	string coverFile = "";
+	DBusConnection? bus = null;
+
+	MPRISState() {}
+}
+
+/// The place of an app's tracks on a Linux desktop. The connection's thread has this too, for what the desktop asks.
+class MPRISLink {
+	private const Mutex<MPRISState> state = Mutex<MPRISState>(MPRISState());
+
+	MPRISLink() {}
+
+	@send private TrackFacts? track { get => self.state.lock().value.track; }
+
+	@send void show(TrackFacts track, TrackFacts? before, @exclusive MemoryRange<u8>? cover, MainSender<PlayingWish> wishes) {
+		bool isNew = before == null || before.number != track.number;
+		if (isNew) {
+			self.keepCover(self.writeCover(track.number, cover));
+		}
+		MutexGuard<MPRISState> guard = self.state.lock();
+		guard.value.track = track;
+		guard.value.wishes = wishes;
+		DBusConnection? bus = guard.value.bus;
+		guard.unlock();
+		if (bus == null || !bus.isConnected) {
+			self.connect();
+			return;
+		}
+		Vector<string> changed = isNew ? ["Metadata"] : [];
+		if (before == null || before.isPlaying != track.isPlaying) {
+			changed.push("PlaybackStatus");
+		}
+		if (before == null || before.canGoNext != track.canGoNext) {
+			changed.push("CanGoNext");
+		}
+		if (before == null || before.canGoBack != track.canGoBack) {
+			changed.push("CanGoPrevious");
+		}
+		if (before == null || (before.duration > 0.0) != (track.duration > 0.0)) {
+			changed.push("CanSeek");
+		}
+		if (!changed.isEmpty) {
+			bus.tellChanged(PLACE, PLAYER, changed);
+		}
+		if (isNew || before == null || before.jumps != track.jumps) {
+			bus.emit(PLACE, PLAYER, "Seeked", [DBusValue.i64(microsOf(track))]);
+		}
+	}
+
+	/// With the connection the name goes, and with that the player on the desktop.
+	@send void hide() {
+		MutexGuard<MPRISState> guard = self.state.lock();
+		DBusConnection? bus = guard.value.bus;
+		guard.value.bus = null;
+		guard.value.track = null;
+		guard.unlock();
+		bus = null;
+		self.keepCover("");
+	}
+
+	@send private void connect() {
+		DBusConnection bus = DBusConnection.session();
+		bus.serve(PLACE, [self.root(), self.player()]);
+		string name = f"{ROOT}.{busNamePart(programName())}";
+		try {
+			bus.requestName(name);
+		} catch (StateError taken) {
+			bus.requestName(f"{name}.instance{Process.pid()}");
+		}
+		self.state.lock().value.bus = bus;
+	}
+
+	@send private DBusInterface root() {
+		DesktopEntry entry = DesktopEntry.ofThisProgram();
+		return DBusInterface(ROOT, methods = [
+			DBusMethod("Raise", takes = "", gives = "", run = (none) => DBusValue.row()),
+			DBusMethod("Quit", takes = "", gives = "", run = (none) => DBusValue.row()),
+		], properties = [
+			DBusProperty("CanQuit", "b", () => DBusValue.flag(false)),
+			DBusProperty("CanRaise", "b", () => DBusValue.flag(false)),
+			DBusProperty("HasTrackList", "b", () => DBusValue.flag(false)),
+			DBusProperty("Identity", "s", () => DBusValue.text(entry.name)),
+			DBusProperty("DesktopEntry", "s", () => DBusValue.text(entry.identifier)),
+			DBusProperty("SupportedUriSchemes", "as", () => DBusValue.texts([])),
+			DBusProperty("SupportedMimeTypes", "as", () => DBusValue.texts([])),
+		]);
+	}
+
+	@send private DBusInterface player() {
+		return DBusInterface(PLAYER, methods = [
+			DBusMethod("Play", takes = "", gives = "", run = (none) => self.pass(PlayingWish.Play)),
+			DBusMethod("Pause", takes = "", gives = "", run = (none) => self.pass(PlayingWish.Pause)),
+			DBusMethod("PlayPause", takes = "", gives = "", run = (none) => self.pass(PlayingWish.Toggle)),
+			DBusMethod("Stop", takes = "", gives = "", run = (none) => self.pass(PlayingWish.Stop)),
+			DBusMethod("Next", takes = "", gives = "", run = (none) => self.pass(PlayingWish.Next)),
+			DBusMethod("Previous", takes = "", gives = "", run = (none) => self.pass(PlayingWish.Previous)),
+			DBusMethod("Seek", takes = "x", gives = "", run = (given) => self.seek(given[0].asNumber() || 0.0)),
+			DBusMethod("SetPosition", takes = "ox", gives = "", run = (given) => self.setPosition(given[0].asText() || "", given[1].asNumber() || 0.0)),
+			DBusMethod("OpenUri", takes = "s", gives = "", run = (none) => {
+				throw DBusError("org.freedesktop.DBus.Error.NotSupported", "this program opens no address for others");
+			}),
+		], properties = [
+			DBusProperty("PlaybackStatus", "s", () => DBusValue.text(self.is((track) => track.isPlaying) ? "Playing" : "Paused")),
+			DBusProperty("Rate", "d", () => DBusValue.f64(1.0)),
+			DBusProperty("MinimumRate", "d", () => DBusValue.f64(1.0)),
+			DBusProperty("MaximumRate", "d", () => DBusValue.f64(1.0)),
+			DBusProperty("Volume", "d", () => DBusValue.f64(1.0)),
+			DBusProperty("Metadata", "a{sv}", () => self.metadata()),
+			DBusProperty("Position", "x", () => DBusValue.i64(self.micros())),
+			DBusProperty("CanGoNext", "b", () => DBusValue.flag(self.is((track) => track.canGoNext))),
+			DBusProperty("CanGoPrevious", "b", () => DBusValue.flag(self.is((track) => track.canGoBack))),
+			DBusProperty("CanPlay", "b", () => DBusValue.flag(true)),
+			DBusProperty("CanPause", "b", () => DBusValue.flag(true)),
+			DBusProperty("CanSeek", "b", () => DBusValue.flag(self.is((track) => track.duration > 0.0))),
+			DBusProperty("CanControl", "b", () => DBusValue.flag(true)),
+		], signals = [DBusSignal("Seeked", "x")]);
+	}
+
+	/// Passes on what a person did on the desktop.
+	@send private DBusValue pass(PlayingWish wish) {
+		MainSender<PlayingWish>? wishes = self.state.lock().value.wishes;
+		wishes?.send(wish);
+		return DBusValue.row();
+	}
+
+	/// Whether `asked` is true of the track that is shown.
+	@send private bool is(@send Function<bool(TrackFacts)> asked) {
+		TrackFacts? track = self.track;
+		return track != null && asked(track);
+	}
+
+	@send private i64 micros() {
+		TrackFacts? track = self.track;
+		return track != null ? microsOf(track) : 0;
+	}
+
+	@send private DBusValue metadata() {
+		MutexGuard<MPRISState> guard = self.state.lock();
+		string cover = guard.value.coverFile;
+		TrackFacts? track = guard.value.track;
+		guard.unlock();
+		return track != null ? metadataOf(track, cover.isEmpty ? "" : fileAddress(cover)) : DBusValue.map({});
+	}
+
+	/// Past the end is the next track, as the specification has it.
+	@send private DBusValue seek(f64 micros) {
+		TrackFacts? track = self.track;
+		if (track == null || track.duration == 0.0) {
+			return DBusValue.row();
+		}
+		return self.pass(track.now * MICROS + micros > track.duration * MICROS ? PlayingWish.Next : PlayingWish.GoBy(micros / MICROS));
+	}
+
+	/// Does nothing for a track that isn't there any more, or a place that the track doesn't have.
+	@send private DBusValue setPosition(string id, f64 micros) {
+		TrackFacts? track = self.track;
+		if (track == null || trackID(track) != id || micros < 0.0 || micros > track.duration * MICROS) {
+			return DBusValue.row();
+		}
+		return self.pass(PlayingWish.GoTo(micros / MICROS));
+	}
+
+	/// The desktop takes a picture as the address of a file. Returns the file, or "" if the track is shown without a picture.
+	@send private string writeCover(i64 number, const MemoryRange<u8>? cover) {
+		string? folder = Env.get("XDG_RUNTIME_DIR");
+		if (cover == null || cover.isEmpty || folder == null) {
+			return "";
+		}
+		string file = f"{folder}/{programName()}-{Process.pid()}-{number}.{cover[0] == 0x89 ? "png" : "jpg"}";
+		try {
+			File.writeBytes(file, cover);
+			return file;
+		} catch (IError noRoom) {
+			return "";
+		}
+	}
+
+	/// The file before goes.
+	@send private void keepCover(string file) {
+		MutexGuard<MPRISState> guard = self.state.lock();
+		string old = guard.value.coverFile;
+		guard.value.coverFile = file;
+		guard.unlock();
+		if (!old.isEmpty) {
+			try {
+				File.remove(old);
+			} catch (IError gone) {}
+		}
+	}
+}
+
+/// The place as the jobs have it.
+class MPRISPlayer implements IPlayingPlace {
+	private const MPRISLink link = MPRISLink();
+
+	MPRISPlayer() {}
+
+	~MPRISPlayer() {
+		try {
+			self.link.hide();
+		} catch (IError neverComes) {}
+	}
+
+	public void show(TrackFacts track, TrackFacts? before, @exclusive MemoryRange<u8>? cover, MainSender<PlayingWish> wishes) {
+		self.link.show(track, before, cover, wishes);
+	}
+}
+
+/// What the desktop's entry of this program says, or else the name of its file.
+struct DesktopEntry {
+	const string identifier;
+	const string name;
+
+	DesktopEntry(string identifier, string name) {
+		self.identifier = identifier;
+		self.name = name;
+	}
+
+	/// The entry is in `share/applications` beside the folder of the program, as `writeDesktopEntry` in tools/app-facts makes it.
+	static DesktopEntry ofThisProgram() {
+		string program = Process.executablePath();
+		string folder = Path.join(Path.parent(Path.parent(program)), "share/applications");
+		string own = Path.fileName(program);
+		try {
+			for entry in File.exists(folder) ? Directory.list(folder) : [] {
+				string file = entry.name;
+				if (!file.endsWith(".desktop")) {
+					continue;
+				}
+				string name = "";
+				bool isOurs = false;
+				for line in UTF8.decodeLossy(File.readBytes(Path.join(folder, file))).split("\n") {
+					if (line.startsWith("Name=") && name.isEmpty) {
+						name = line.sliceFrom("Name=".length);
+					} else if (line.startsWith("Exec=")) {
+						isOurs = isOurs || Path.fileName(line.sliceFrom("Exec=".length).split(" ")[0]) == own;
+					}
+				}
+				if (isOurs && !name.isEmpty) {
+					return DesktopEntry(file.slice(0, file.length - ".desktop".length), name);
+				}
+			}
+		} catch (IError unreadable) {}
+		return DesktopEntry(own, own);
+	}
+}
+
+string programName() {
+	return Path.fileName(Process.executablePath());
+}
+
+/// A name as a part of the name on the bus: letters, digits, `_` and `-`, and no digit in front.
+string busNamePart(string name) {
+	StringBuilder part = StringBuilder();
+	MemoryRange<u8> bytes = name.toBytes();
+	for (i64 i = 0; i < bytes.length; i += 1) {
+		u8 each = bytes[i];
+		bool isDigit = each >= '0' && each <= '9';
+		bool isLetter = each >= 'a' && each <= 'z' || each >= 'A' && each <= 'Z';
+		if (isDigit && i == 0) {
+			part.append("_");
+		}
+		part.append(isDigit || isLetter || each == '-' ? name.slice(i, i + 1) : "_");
+	}
+	return bytes.isEmpty ? "player" : part.toString();
+}
+
+string fileAddress(string path) {
+	return "file://" + URL.percentEncode(path, encodeSlash = false);
+}

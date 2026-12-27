@@ -54,7 +54,7 @@ class GenericClasses(Case):
         # A method is generated for the types that a call can reach it with. For the others, the class's
         # table has what a method without code has there.
         self.assertNotIn("Hello__Program__Box__set__1__bool__0__direct__(void *self__", c)
-        self.assertIn("#define Hello__Program__Box__set__1__bool__0__direct__ btrc__abstract__\n", c)
+        self.assertIn("#define Hello__Program__Box__set__1__bool__0__direct__ btrc__unused__\n", c)
 
     def test_a_generic_class_of_another_module(self):
         # Its instances are in the file of the module that declares it, whichever module uses them.

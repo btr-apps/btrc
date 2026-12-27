@@ -1,0 +1,11 @@
+//! Effects and effect rules that a program declares. The rules are in one package, and the program that uses them in another.
+
+import Neighbor.Rules;
+
+@unknown void typo() {} // 2: error E0101: unknown annotation '@unknown'
+
+void anAnnotationThatNoModuleInSightDeclares1() {}
+
+@inner void hidden() {} // 2: error E0101: unknown annotation '@inner'
+
+void anAnnotationThatNoModuleInSightDeclares3() {}

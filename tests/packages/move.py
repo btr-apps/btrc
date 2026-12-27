@@ -33,15 +33,13 @@ import re
 import subprocess
 import sys
 import tomllib
-from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
-from multiprocessing import get_context
 from pathlib import Path
 
 import gone
 import literal
 import losses
-from literal import NOTES, ROOT, Literal, Made
+from literal import NOTES, ROOT, Literal, Made, is_there
 from left import show
 from own import Own, lists
 
@@ -56,7 +54,7 @@ MOST_LINES = 700  # of a module: the repository allows 1,000
 WIDTH = 110
 REPORT = re.compile(r"(?:([^:]+)(?::(\d+):(\d+))?: )?error (E\d{4}): (.*)", re.S)
 FAILED = re.compile(r"FAILED (\S+?): (.*)\. Again: btrc-build test (\S+)(?: (\S+))?$")
-MAIN = re.compile(r"\b(void|i32) main\(\)")
+MAIN = re.compile(r"\b(void|i32) main\(((?:Vector<string> \w+)?)\)")
 MENTION = re.compile(r"\bmain\b")  # in an error's message
 ENTRY = "\1main\1"  # stands there until the function has its name, which the compiler says in place of `main`
 OURS = "//! Moved from "  # how a module begins that this tool wrote
@@ -251,7 +249,7 @@ def program(test: Literal, made: Made, name: str) -> Program:
         raise Unmovable("a program that Python makes, too long for a module")
     mains = [file for file, text in files.items() if MAIN.search(text)]
     if len(mains) != 1:
-        raise Unmovable("no main without arguments" if not mains else "more than one main")
+        raise Unmovable("no main" if not mains else "more than one main")
     source = files.pop(mains[0])
     new.others = files
     try:
@@ -265,7 +263,7 @@ def program(test: Literal, made: Made, name: str) -> Program:
     parts = [(Item(item.names, item.text.replace(ENTRY, name)), first, last) for item, first, last in parts]
     if any(each.startswith("error E0001") for each in (error.partition(": ")[2] for error in made.errors or ())) or not parts:
         # What the parser can't read stands as it is.
-        new.apart, new.function = True, MAIN.sub(lambda found: f"{found[1]} {name}()", source, count=1).strip("\n")
+        new.apart, new.function = True, MAIN.sub(lambda found: f"{found[1]} {name}({found[2]})", source, count=1).strip("\n")
         return new
     for item, _, _ in parts:
         if item.names == ("import",):
@@ -281,6 +279,8 @@ def program(test: Literal, made: Made, name: str) -> Program:
     if any("error E" in each for each in new.imports):
         new.apart = True
     found = MAIN.search(new.function)
+    if not made.errors and (found[2] or not made.isPlain):
+        return with_runs(new, found)
     if found[1] == "i32" and not made.errors:  # a test gives nothing, so it looks at what the program's function gives
         program_ = f"{new.function[:found.start()]}i32 {name}Program(){new.function[found.end():]}".strip("\n")
         new.items.append(Item((f"{name}Program",), program_))
@@ -288,17 +288,47 @@ def program(test: Literal, made: Made, name: str) -> Program:
         new.imports.append("import Library.Testing.Expect;")
         new.function = f"void {name}() {{\n\tExpect.equal({name}Program(), i32(0));\n}}"
     else:
-        new.function = f"{new.function[:found.start()]}{found[1]} {name}(){new.function[found.end():]}".strip("\n")
+        new.function = f"{new.function[:found.start()]}{found[1]} {name}({found[2]}){new.function[found.end():]}".strip("\n")
     if not made.errors:
         head, _, body = new.function.partition("{")
-        list_, warned = (wrapped([quoted(line.replace(made.room, new.data) if made.room else line) for line in lines])
-                         for lines in (made.printed, made.warned))
-        first = "".join(f"\tTest.needs(TestNeed.{need});\n" for need in NOTES["needs"].get(test.name, [])) + f"\tTest.prints([{list_}]);\n"
-        first += f"\tTest.printsErrors([{warned}]);\n" if made.warned else ""
-        test_ = f"@test(timeoutMs = {NOTES['limits'][test.name]})" if test.name in NOTES["limits"] else "@test"
-        new.function = f"{test_} {head.lstrip()}{{\n{first}{body.lstrip(chr(10))}"
+        first = expectations(new)
+        new.function = f"{annotation(new)} {head.lstrip()}{{\n{first}{body.lstrip(chr(10))}"
         if not body.startswith("\n"):  # `void main() { ... }` on one line
-            new.function = f"{test_} {head.lstrip()}{{\n{first}\t{body.strip().removesuffix('}').strip()}\n}}"
+            new.function = f"{annotation(new)} {head.lstrip()}{{\n{first}\t{body.strip().removesuffix('}').strip()}\n}}"
+    return new
+
+
+def annotation(new: Program) -> str:
+    return f"@test(timeoutMs = {NOTES['limits'][new.test]})" if new.test in NOTES["limits"] else "@test"
+
+
+def expectations(new: Program) -> str:
+    """The first lines of a test: what it needs, and what its program prints."""
+    made = new.made
+    list_, warned = (wrapped([quoted(line.replace(made.room, new.data) if made.room else line) for line in lines])
+                     for lines in (made.printed, made.warned))
+    first = "".join(f"\tTest.needs(TestNeed.{need});\n" for need in NOTES["needs"].get(new.test, [])) + f"\tTest.prints([{list_}]);\n"
+    return first + (f"\tTest.printsErrors([{warned}]);\n" if made.warned else "")
+
+
+def with_runs(new: Program, found: re.Match) -> Program:
+    """A program that gets arguments or runs several times: a function of its own, which the test calls once for each run."""
+    made, takes, gives = new.made, bool(found[2]), found[1] == "i32"
+    if any(run.arguments for run in made.runs) and not takes:
+        raise Unmovable("arguments for a main that takes none")
+    called = f"{camel(re.sub(r'(?<=[a-z0-9])(?=[A-Z])', '_', made.owner.removeprefix('Test')).lower()) if made.owner else new.name}Program"
+    if called in new.words or called in SYMBOLS:
+        raise Unmovable(f"a program that has the name {called} already")
+    new.items.append(Item((called,), f"{new.function[:found.start()]}{found[1]} {called}({found[2]}){new.function[found.end():]}".strip("\n")))
+    new.words.add(called)
+    lines = []
+    for run in made.runs:
+        given = [each.replace(made.room, new.data) if made.room else each for each in run.arguments]
+        call = f"{called}({'[' + wrapped([quoted(each) for each in given]) + ']' if takes else ''})"
+        lines.append(f"\tExpect.equal({call}, i32({run.code}));\n" if gives else f"\t{call};\n")
+    if gives:
+        new.imports.append("import Library.Testing.Expect;")
+    new.function = f"{annotation(new)} void {new.name}() {{\n{expectations(new)}{''.join(lines)}}}"
     return new
 
 
@@ -435,8 +465,8 @@ def write(package: str, programs: list[Program], errors: bool) -> dict[str, Modu
     """Writes one package. Returns its modules by path."""
     folder = PACKAGES / package
     known = tomllib.loads((folder / "btrc.toml").read_text()) if (folder / "btrc.toml").exists() else {}
-    if more := known.keys() - {"package", "dependencies"}:
-        raise SystemExit(f"{folder / 'btrc.toml'} has [{', '.join(sorted(more))}], which this tool can't write again: give those tests a package of their own")
+    # What a hand has written behind these two tables stays, such as the modules that only one system can build.
+    rest = re.search(r"(?ms)^\[(?!package\]|dependencies\b).*", (folder / "btrc.toml").read_text()) if known.keys() - {"package", "dependencies"} else None
     clear(folder)
     name = f"{package}Tests" if not errors else package
     found = modules(programs, name)
@@ -451,7 +481,7 @@ def write(package: str, programs: list[Program], errors: bool) -> dict[str, Modu
              *(f"{key} = {json.dumps(value)}" for key, value in known.get("package", {}).items() if key not in ("name", "stdlib"))]  # by hand
     if needed:
         lines += ["", "[dependencies]", *(f"{each} = {{ path = {json.dumps(needed[each]['path'])} }}" for each in sorted(needed))]
-    OWN.write(folder / "btrc.toml", "\n".join(lines) + "\n")
+    OWN.write(folder / "btrc.toml", "\n".join(lines) + "\n" + (f"\n{rest[0]}" if rest else ""))
     if not errors:
         OWN.write(folder / "Main.btrc", "//! The program of these tests.\n\nimport Library.Testing.TestProgram;\n\n"
                                         "i32 main(Vector<string> args) {\n\treturn TestProgram.run(@tests(), args);\n}\n")
@@ -467,7 +497,7 @@ def write(package: str, programs: list[Program], errors: bool) -> dict[str, Modu
 
 def run(package: str) -> list[tuple[str, str]]:
     """Runs a package with the new runner. Returns where something failed, and why."""
-    command = [sys.executable, "-B", "-S", "-m", "btrc.cli", "test", str(PACKAGES / package), "--all",
+    command = [sys.executable, "-B", "-S", "-m", "btrc.cli", "test", str(PACKAGES / package),
                *(["--store", os.environ["BTRC_MOVE_STORE"]] if "BTRC_MOVE_STORE" in os.environ else [])]
     done = subprocess.run(command, capture_output=True, text=True, cwd=ROOT)
     failed = [FAILED.fullmatch(line) for line in done.stdout.splitlines() if line.startswith("FAILED ")]
@@ -495,6 +525,7 @@ def agree(package: str, tests: list[Literal], errors: bool, doubtful: set[str]) 
             (each for each in programs if each.test == test.name), 1)}
         for where, why in run(package):
             file, _, line = where.partition(":")
+            suite = ""
             if file.endswith(".btrc"):
                 path = next((path for path, module in found.items() if path == file or "/" in file and path.endswith("/Program.btrc") and file.startswith(
                     path.removesuffix("Program.btrc"))), None)
@@ -504,6 +535,8 @@ def agree(package: str, tests: list[Literal], errors: bool, doubtful: set[str]) 
                 suite, _, name = where.rpartition(".")
                 guilty = [new for path, module in found.items() if path.removesuffix(".btrc").replace("/", ".") == suite
                           for new in module.programs if new.name == name]
+            if not guilty and suite and (PACKAGES / package / f"{suite.replace('.', '/')}.btrc").exists() and f"{suite.replace('.', '/')}.btrc" not in found:
+                continue  # somebody has written it, and `run` has said that it fails
             if not guilty:
                 raise SystemExit(f"nobody knows which test this is: {where}: {why}")
             for new in guilty:
@@ -527,8 +560,8 @@ def nameless() -> list[str]:
     """The tests that notes.toml names and tests/ hasn't got. What the notes said of one that has another name now would be lost."""
     texts = {file: path.read_text() if (path := ROOT / "tests" / f"{file}.py").exists() else ""
              for file in {test.split(".")[0] for table in NOTES.values() for test in table}}
-    return sorted({test for table in NOTES.values() for test in table for file, kind, name in [test.split(".")]
-                   if f"def {name}(" not in texts[file] or f"class {kind}(" not in texts[file]})
+    return sorted({test for table in NOTES.values() for test in table for file, *names in [test.split(".")]
+                   if not texts[file] or any(not re.search(rf"\b(class|def) {name}\(", texts[file]) for name in names)})
 
 
 def main(package: str, files: list[str]) -> None:
@@ -573,19 +606,11 @@ def main(package: str, files: list[str]) -> None:
                          f"has their last form: {', '.join(failed)}")
 
 
-def is_there(test: str) -> bool:
-    """Whether tests/ has a Python test."""
-    file, kind, name = test.split(".")
-    path = ROOT / "tests" / f"{file}.py"
-    return path.exists() and re.search(rf"\bclass {kind}\b", text := path.read_text()) is not None and f"def {name}(" in text
-
-
 def delete(packages: list[str]) -> None:
     """Deletes the Python form of what has moved to these packages, and says which stay and why."""
     known = lists(PACKAGES)
     files = sorted({test.partition(".")[0] for package in packages for test in known[package]["moved"] if is_there(test)})
-    with ProcessPoolExecutor(mp_context=get_context("spawn")) as pool:
-        now = {test: seen for each in pool.map(digests_of, files) for test, seen in each.items()}
+    now = {test: seen for each in literal.apart(digests_of, files) for test, seen in each.items()}
     for package in packages:
         going, why = {}, {}
         for test, new in known[package]["moved"].items():
@@ -677,7 +702,8 @@ def digest(test: Literal) -> str:
     For each program that the Python test builds: its name, its files and the data files beside it, in the order of their names, the
     packages of the standard library and of the corpus that it uses, the errors expected of it, the lines expected on its output and
     on its error output, and its exit code. Then the test's needs and its limit from notes.toml. The path of the temporary folder is
-    left out, and so is the library's own code, because a moved test runs again anyway when that changes.
+    left out, and so is the library's own code, because a moved test runs again anyway when that changes. A program that gets arguments or
+    runs several times has the arguments and the exit code of each run too.
 
     Whoever changes this list changes every digest. `--changed` then names every test, and either all groups are moved again, or
     the old form is computed once more over today's tests to show which of them are the same.
@@ -688,7 +714,8 @@ def digest(test: Literal) -> str:
     if test.recorded or test.outputs or test.name in others():
         return text_digest(test.name)
     made = [(each.name, {file: text.replace(each.room or "\0", "") for file, text in each.files.items()}, each.stdlib, each.corpus,
-             each.errors, each.printed, each.warned, each.code, dict(sorted(each.data.items()))) for each in test.made]
+             each.errors, each.printed, each.warned, 0, dict(sorted(each.data.items())),
+             *([[(run.arguments, run.code) for run in each.runs]] if not each.isPlain else [])) for each in test.made]
     return hashlib.sha256(repr((made, [NOTES[each].get(test.name) for each in ("needs", "limits")])).encode()).hexdigest()[:16]
 
 
@@ -705,16 +732,16 @@ def digests_of(file: str) -> dict[str, str]:
     """The digests of the tests of one Python file as it is now. One that can't be moved any more has none."""
     if not (ROOT / "tests" / f"{file}.py").exists():
         return {}
-    return {each.name: digest(each) if not each.why or each.name in others() else "" if each.refused else text_digest(each.name)
-            for each in literal.every([file])}
+    texts = {test for each in lists(PACKAGES).values() for test, new in each["moved"].items() if new["digest"].startswith("s")}
+    return {each.name: text_digest(each.name) if each.name in texts else digest(each) if not each.why or each.name in others() else
+            "" if each.refused else text_digest(each.name) for each in literal.every([file])}
 
 
 def changed() -> int:
     """Names the moved tests whose Python form has changed since. Their packages have to be moved again."""
     old = {test: (package, new["digest"]) for package, each in lists(PACKAGES).items() for test, new in each["moved"].items()
            if is_there(test) or not gone.settled(PACKAGES, OURS, new["tests"])}
-    with ProcessPoolExecutor(mp_context=get_context("spawn")) as pool:  # a file for each processor
-        now = {test: seen for each in pool.map(digests_of, sorted({test.partition(".")[0] for test in old})) for test, seen in each.items()}
+    now = {test: seen for each in literal.apart(digests_of, sorted({test.partition(".")[0] for test in old})) for test, seen in each.items()}
     other = sorted((package, test) for test, (package, seen) in old.items() if now.get(test) != seen)
     for package, test in other:
         print(f"{package}: {test} isn't what was moved. Again: python3 -B tests/packages/move.py {package}")

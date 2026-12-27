@@ -1,0 +1,15 @@
+//! Wrong uses of functions as values.
+
+@native void raw();
+
+void controlFlowNarrowingTypeAndNativeErrors1() {
+	var f = raw; // 10: error E0139: 'raw' is native and can't be used as a function value
+}
+
+class Raw {
+	@native static void ping();
+}
+
+void controlFlowNarrowingTypeAndNativeErrors2() {
+	var f = Raw.ping; // 14: error E0139: 'Raw.ping' is native and can't be used as a function value
+}

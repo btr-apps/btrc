@@ -1,4 +1,4 @@
-//! Moved from test_commands.Commands.
+//! Library.Commands: one declaration of a command for menus, shortcuts, the command line and MCP, with undo.
 
 import Library.Commands.{Command, CommandArguments, CommandJournal, CommandLine, Commands, Field, MCPServer, Parameter};
 import Library.Core.Data.JSON;

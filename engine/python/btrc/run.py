@@ -8,14 +8,8 @@ stages.py, adds the queries that parse, check and generate code. These are the o
     files(root)            a package's source files                         leaf
     compiler()             the C compiler's identity                        leaf
     toolchain()            how to run the compiler and linker directly      job: probe
-    table()                every module, by path and by name
-    module(path)           a module's name
-    imports(path), parsed ok(path)
-                           parts of a parse
-    scope(path)            the modules a module imports
-    healthy(path)          whether it and every module it imports parsed without errors
 
-The subclass supplies `package(root)`, `parse(path)` and the root, `build()`. In `setup` it loads
+modules.py has those that know which modules there are. The subclass supplies the root, `build()`. In `setup` it loads
 the language, sets `flags`, the arguments the C compiler gets, and lists the packages' source
 files with `inputs.find` if build.py couldn't.
 """
@@ -27,10 +21,10 @@ import time
 from contextlib import suppress
 from pathlib import Path
 
-from . import reader, scheduler, toolchain
+from . import installed, reader, scheduler, toolchain
 from .build import (ENGINE, ROOT, Damaged, Inputs, Result, Step, joined, kept, packed, stamp_of, state_path,
                     stdlib_files)
-from .queries import FIRST, Engine, Peek, Untracked, as_rules
+from .queries import FIRST, Engine, Graph, Peek, Untracked, as_rules
 from .scheduler import STAGES, Again, Job, Pool
 from .store import Store, bring, digest, key, read_settled, settled, write
 
@@ -61,12 +55,12 @@ class Run:
         self.package, self.output = package, os.path.join(package, "build")
         self.store, self.jobs, self.inputs = Store(Path(store)), min(jobs, scheduler.MOST), inputs
         self.target_name, self.profile, self.check_only = inputs.target, inputs.profile, inputs.check_only
-        self.emit_lines, self.compiles, self.keep_seconds = False, True, keep_seconds
+        self.compiles, self.keep_seconds = True, keep_seconds
         self.last, self.graph, self.tools, self.unsure = last, ([], {}), [{}, "", ""], False
         self.written, self.roots, self.watched = set(), list(inputs.roots), {p: stamp_of(p) for p in stdlib_files()}
         self.reads, self.loaded, self.generated, self.asked = 0, {}, {}, None
         self.early = self.spare = self.answering = None  # `spare` is the early compiler until a file has it
-        self.others, self.outputs = {}, {}
+        self.others, self.outputs, self.begun = {}, {}, []  # `begun`: what it takes over that is about a whole program
 
     def run(self, started: float, turn: int = 0) -> Result:
         steps, in_workers, value = [], 0, {}
@@ -81,7 +75,7 @@ class Run:
             self.target_name = joined(self.target.name, self.inputs.processor)
             choice = str(self.language.surfaces["host"].all("surface")[0].named["compilerChoice"])
             self.watched[choice] = stamp_of(choice)  # `cc` can be a program that runs what this link leads to
-            self.flags, self.form = self.target.chosen(self.profile)
+            self.flags = self.target.chosen(self.profile)[0]
             if self.flags is None:
                 raise BuildError("E0004", f"target '{self.target.name}' has no profile '{self.profile}'")
             if self.inputs.processor and self.inputs.processor not in self.target.processors:
@@ -103,7 +97,7 @@ class Run:
                 stamps = self.last["tools"][0] if same else {}
                 self.unsure = self.inputs.cc[0] in stamps and all(stamp_of(path) == stamps[path] for path in stamps)
                 self.tools = self.last["tools"] if self.unsure else self.last and self.answer()
-            stale, graph = self.prepare()
+            stale, graph = self.prepare(not turn)
             pool = Pool(self.store, self.jobs, in_a_worker, self.runs)
             self.engine = Engine(self.rules(), graph, stale, pool, self.store)
             self.start()
@@ -159,8 +153,13 @@ class Run:
                 # With links resolved: another checkout of the compiler has the standard library somewhere else.
                 "uses": lambda root: leaf(self.uses.get(root, [])), "compiler": self.compiler_leaf,
                 "sdkroot": lambda: leaf(os.environ.get("SDKROOT", "")), **dict.fromkeys(NATIVE, self.native_rule),
-                **as_rules(self.file, self.toolchain, self.table, self.module, self.imports, self.parsed_ok, self.scope,
-                        self.healthy)}
+                **as_rules(self.file, self.toolchain)}
+
+    def emits(self) -> tuple[bool, str]:
+        """What the profile changes in the C that a check writes: whether that says which line of the source it's from,
+        and which templates it has instead of the usual ones."""
+        target, lines = self.target, {self.profile or "default", "*"} & self.target.line_profiles
+        return bool(target.line_template and lines), target.chosen(self.profile)[1]
 
     # Before and after the queries
 
@@ -196,14 +195,19 @@ class Run:
             if want_canon:
                 self.canon[path] = self.stamps[path][4]
 
-    def prepare(self) -> tuple[list, dict]:
-        """Hashes the packages' sources, and loads the last build's graph if the engine and
-        language are the ones that made it."""
+    def prepare(self, library: bool = True) -> tuple[list, Graph]:
+        """Hashes the packages' sources, and loads the last build's graph if the engine and language are the ones that
+        made it. Without one a build begins with the graph of the standard library, if there is that."""
         self.listing = dict(self.inputs.packages)
+        if self.last is not None and self.last.get("identity") == self.identity:
+            stale, graph = self.graph[0], Graph(self.graph[1])
+        else:
+            stale, graph = [], library and installed.begin(self) or Graph({})
+            self.begun = [node for node in graph if not node[1:] and node != ("sdkroot",)]
         self.stamp([path for _, paths in self.inputs.packages for path in paths])
         self.stamp([*self.record.get("extra_inputs", ()), *self.record.get("absent_inputs", ())])
         self.outputs = dict(self.record["outputs"])  # path -> [size, mtime, inode, digest, the node that wrote it]
-        return self.graph if self.last is not None and self.last.get("identity") == self.identity else ([], {})
+        return stale, graph
 
     def start(self) -> None:
         """Gives the leaves their values in this build, and reruns whatever wrote an output file that
@@ -216,6 +220,7 @@ class Run:
             engine.change(("file", path), self.digests.get(path))
         if self.tools:
             engine.change(("compiler",), self.tools[2])
+        engine.forced.update(self.begun)
         engine.change(("sdkroot",), os.environ.get("SDKROOT", ""))
         if (tools := engine.graph.get(("toolchain",))) and tools[0]["said"] != self.tools[1]:
             engine.force(("toolchain",))
@@ -258,6 +263,7 @@ class Run:
 
     def display(self, path: str) -> str:
         """The path a diagnostic shows: from the package's folder, or from this repository for its own files."""
+        path = os.path.join(self.package, path)
         under = any((path + os.sep).startswith(root + os.sep) for root in self.roots)
         return os.path.relpath(path, self.package if under else ROOT)
 
@@ -267,6 +273,7 @@ class Run:
 
     def write(self, path: str, data: bytes, executable: bool = False) -> None:
         """Writes a build output unless the file already has those bytes, and records which node wrote it."""
+        path = os.path.join(self.package, path)
         data_digest = digest(data)
         entry = self.outputs.get(path)
         stamp = entry and entry[:3]
@@ -279,7 +286,7 @@ class Run:
 
     def load(self, path: str) -> str:
         """Reads a file, and returns the hash of what is in it now."""
-        with open(path, "rb") as file:
+        with open(os.path.join(self.package, path), "rb") as file:
             self.loaded[path] = file.read()
         self.reads += 1
         return digest(self.loaded[path])
@@ -292,16 +299,18 @@ class Run:
     def read(self, path: str) -> str:
         """The text of a source or of a file that btrc made. It's the one that has the hash which the build uses."""
         if path not in self.loaded:
-            if self.digests.get(path, self.outputs.get(path, [None] * 4)[3]) not in (None, self.load(path)):
+            made = self.outputs.get(os.path.join(self.package, path), [None] * 4)
+            if self.digests.get(path, made[3]) not in (None, self.load(path)):
                 raise Again(path)
         return self.loaded[path].decode()
 
     # Leaves
 
     def scoped_dir(self, kind: str, root: str) -> str:
-        """Writable target- and package-scoped build subdirectory, such as `bindings`."""
-        base = Path(self.output) / kind / self.target_name
-        return str(base if root == self.package else (base / f"dep-{digest(root.encode())[:12]}"))
+        """The folder in the build folder with what is made for a package and a target, such as its `bindings`. It is
+        named from the package that is built, so that a file of a library has one name whoever uses the library."""
+        base = os.path.join("build", kind, self.target_name)
+        return base if root == self.package else os.path.join(base, f"dep-{digest(root.encode())[:12]}")
 
     def fetched(self, root: str) -> bool:
         """Whether a package came from a repository."""
@@ -326,90 +335,6 @@ class Run:
     def native_rule(self, *asked):
         from . import libraries  # which loads the binder
         return (yield from libraries.RULES[self.engine.current[0]](self, *asked))
-
-    # Modules
-
-    def table(self):
-        n = len(self.roots)
-        answers = yield [*(("package", r) for r in self.roots), *(("bindings", r) for r in self.roots),
-                         *(("libraries", r) for r in self.roots)]
-        packages, bound, libraries = (answers[at:at + n] for at in range(0, 3 * n, n))
-        modules, names, owner, generated, companions, others = {}, {}, {}, {}, {}, {}
-        # For each package, the packages it depends on. One that isn't the package its folder has is an error.
-        uses = [[self.roots.index(root) for _, root, _ in package["uses"]] for package in packages]
-        wrong = [f"{where}: the package in {self.display(root)} is '{packages[self.roots.index(root)]['name']}', "
-                 f"not '{name}'" for package in packages for name, root, where in package["uses"]
-                 if packages[self.roots.index(root)]["name"] not in (None, name)]
-
-        def add(path: str, name: str, index: int) -> None:
-            if name in names:  # as a package `Library` with a folder Core has, beside a package `Library.Core`
-                wrong.append(f"two modules are named '{name}': {self.display(names[name])} and {self.display(path)}")
-            modules[path], names[name], owner[path] = name, path, index
-
-        for index, package in enumerate(packages):
-            for path, name in package["modules"] if package["name"] is not None else ():
-                if name := bound[index]["names"].get(path, name):  # a file for another system has none
-                    add(path, name, index)
-            by_path = dict(package["modules"])
-            others |= {by_path.get(each, each): [index, why] for each, why in bound[index]["others"].items()}
-        bind_diags = [each for info in (*bound, *libraries) for each in info["diagnostics"]]
-        for index, binfo in enumerate(bound):
-            for gpath, (gname, *_) in binfo["entries"].items():
-                generated[gpath] = [gname, *binfo["shares"].get(gpath, ())]
-                if gname in names and owner[names[gname]] == index and names[gname] not in generated:
-                    companions.setdefault(names[gname], []).append(gpath)
-                    gname += ".Bindings"
-                add(gpath, gname, index)
-        inside: dict[str, list[str]] = {}  # for each module that has modules inside it: their names
-        for name in names:
-            outer, _, last = name.rpartition(".")
-            if outer in names:
-                inside.setdefault(names[outer], []).append(last)
-        # Top-level modules of a @prelude package are imported unasked; subfolders remain opt-in.
-        preludes = [[path for path, _ in package["modules"] if path in modules and os.path.dirname(path) == root]
-                    * package["prelude"] for root, package in zip(self.roots, packages)]
-        named = {name.rpartition(".")[0] for name in self.language.prelude.values()}  # what the language's forms use
-        return {"modules": modules, "names": names, "others": others, "owner": owner, "uses": uses, "inside": inside,
-                "language": [names[name] for name in sorted(named) if name in names],
-                "implicit": [[path for other in each for path in preludes[other]] for each in uses],
-                "generated": generated, "companions": companions, "packages": [p["name"] for p in packages],
-                "prelude": [p["prelude"] for p in packages], "native": [p["native"] for p in packages],
-                "diagnostics": [["", 0, 0, "E0004", message] for message in wrong] + bind_diags}
-
-    def module(self, path: str):
-        [table] = yield [("table",)]
-        return table["modules"].get(path)
-
-    def imports(self, path: str):
-        [parsed] = yield [("parse", path)]
-        return parsed.get("imports", []) if parsed else []
-
-    def parsed_ok(self, path: str):
-        [parsed] = yield [("parse", path)]
-        return parsed is not None and not parsed["diagnostics"]
-
-    def scope(self, path: str):
-        """The modules that a module imports. It can import those of its own package and of the
-        packages that its package depends on, and has imported those of a prelude among them. `unknown` says what is
-        wrong with an import of any other."""
-        imports, table = yield [("imports", path), ("table",)]
-        own, missing = table["owner"][path], []
-        visible = [*table["implicit"][own], *table.get("companions", {}).get(path, ())]
-        for name, line, column in imports:
-            other, (index, why) = table["names"].get(name), table["others"].get(name, (None, ""))
-            if other is not None and table["owner"][other] in (own, *table["uses"][own]):
-                visible.append(other)
-            else:
-                missing.append([line, column, f"'{name}' isn't available for {why}" if index in (
-                    own, *table["uses"][own]) else f"there's no module '{name}'"])
-        return {"visible": [other for other in dict.fromkeys(visible) if other != path], "unknown": missing,
-                "inside": table["inside"].get(path, [])}
-
-    def healthy(self, path: str):
-        [scope] = yield [("scope", path)]
-        if scope["unknown"]:
-            return False
-        return all((yield [("parsed ok", other) for other in [path, *scope["visible"]]]))
 
     # The C toolchain
 

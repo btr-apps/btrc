@@ -1,0 +1,362 @@
+//! DBusMessage: one message of D-Bus, and its bytes (the "Message Protocol" of the D-Bus specification).
+
+import Library.Core.Bytes.{ByteReader, ByteWriter};
+import Library.System.DBus.DBusValue;
+
+/// The bytes of a message in front of its fields: what it is, and how long its body and its fields are.
+/// The name of the bus itself, of its interface, and the path of its object.
+const string BUS = "org.freedesktop.DBus";
+const string BUS_PATH = "/org/freedesktop/DBus";
+
+const i64 FIXED_BYTES = 16;
+/// The longest message and the longest array that the protocol allows.
+const i64 LONGEST_MESSAGE = 1 << 27;
+const i64 LONGEST_ARRAY = 1 << 26;
+
+const u8 LITTLE_ENDIAN = 'l';
+const u8 BIG_ENDIAN = 'B';
+const u8 PROTOCOL = 1;
+/// The flag of a call whose answer nobody waits for (NO_REPLY_EXPECTED).
+const u8 WANTS_NO_ANSWER = 1;
+
+const u8 FIELD_PATH = 1;
+const u8 FIELD_INTERFACE = 2;
+const u8 FIELD_MEMBER = 3;
+const u8 FIELD_ERROR = 4;
+const u8 FIELD_ANSWERS = 5;
+const u8 FIELD_DESTINATION = 6;
+const u8 FIELD_SENDER = 7;
+const u8 FIELD_TYPES = 8;
+
+/// What a message is, by the number that the protocol gives it.
+enum DBusMessageKind : u8 { Unknown = 0, Call = 1, Answer = 2, Failure = 3, Signal = 4 }
+
+/// One message: a call of a method, its answer, an error in place of the answer, or a signal.
+class DBusMessage {
+	DBusMessageKind kind;
+	/// The sender's number for it, which an answer names.
+	u32 serial = 0;
+	/// The number of the call that it answers.
+	u32 answers = 0;
+	string path = "";
+	string interfaceName = "";
+	string member = "";
+	string errorName = "";
+	string destination = "";
+	string sender = "";
+	bool wantsNoAnswer = false;
+	/// Its values, as a row.
+	DBusValue body;
+
+	DBusMessage(DBusMessageKind kind, DBusValue body = DBusValue.row()) {
+		self.kind = kind;
+		self.body = body;
+	}
+
+	/// Its bytes, with `serial` as its number.
+	MemoryRange<u8> bytes(u32 serial) {
+		DBusWriter body = DBusWriter();
+		body.writeParts(self.body);
+		DBusWriter head = DBusWriter();
+		head.out.writeU8(LITTLE_ENDIAN);
+		head.out.writeU8(u8(self.kind));
+		head.out.writeU8(self.wantsNoAnswer ? WANTS_NO_ANSWER : 0);
+		head.out.writeU8(PROTOCOL);
+		head.out.writeU32LE(u32(body.out.length));
+		head.out.writeU32LE(serial);
+		head.write(self.fields());
+		head.pad(8);
+		if (head.out.length + body.out.length > LONGEST_MESSAGE) {
+			throw InvalidArgumentError(f"a message of D-Bus can't have {head.out.length + body.out.length} bytes");
+		}
+		head.out.writeBytes(body.out.toMemoryRange());
+		return head.out.toMemoryRange();
+	}
+
+	private DBusValue fields() {
+		Vector<DBusValue> fields = [];
+		addField(fields, FIELD_PATH, self.path.isEmpty ? null : DBusValue.path(self.path));
+		addField(fields, FIELD_INTERFACE, textOrNull(self.interfaceName));
+		addField(fields, FIELD_MEMBER, textOrNull(self.member));
+		addField(fields, FIELD_ERROR, textOrNull(self.errorName));
+		addField(fields, FIELD_ANSWERS, self.answers == 0 ? null : DBusValue.u32(self.answers));
+		addField(fields, FIELD_DESTINATION, textOrNull(self.destination));
+		addField(fields, FIELD_SENDER, textOrNull(self.sender));
+		addField(fields, FIELD_TYPES, self.body.length == 0 ? null : DBusValue.types(self.types));
+		return DBusValue.array("(yv)", fields);
+	}
+
+	/// The types of its values.
+	string types { get => self.body.type.slice(1, self.body.type.length - 1); }
+
+	/// How many bytes a message has whose first 16 are `start`.
+	static i64 lengthOf(MemoryRange<u8> start) {
+		DBusReader reader = DBusReader(start, start[0]);
+		if (start[0] != LITTLE_ENDIAN && start[0] != BIG_ENDIAN || start[3] != PROTOCOL) {
+			throw FormatError("what came isn't a message of D-Bus");
+		}
+		reader.bytes.seek(4);
+		i64 body = i64(reader.readU32());
+		reader.bytes.seek(12);
+		i64 length = (FIXED_BYTES + i64(reader.readU32()) + 7) / 8 * 8 + body;
+		if (length > LONGEST_MESSAGE) {
+			throw FormatError(f"a message of D-Bus can't have {length} bytes");
+		}
+		return length;
+	}
+
+	/// The message whose bytes are `bytes`, all of them.
+	static DBusMessage from(MemoryRange<u8> bytes) {
+		DBusReader reader = DBusReader(bytes, bytes[0]);
+		DBusMessage message = DBusMessage(kindOf(bytes[1]));
+		message.wantsNoAnswer = (bytes[2] & WANTS_NO_ANSWER) != 0;
+		reader.bytes.seek(8);
+		message.serial = reader.readU32();
+		string types = "";
+		DBusValue fields = reader.read("a(yv)");
+		for (i64 i = 0; i < fields.length; i += 1) {
+			DBusValue value = fields[i][1].inside();
+			switch (u8(fields[i][0].bits)) {
+				case FIELD_PATH:
+					message.path = value.letters;
+				case FIELD_INTERFACE:
+					message.interfaceName = value.letters;
+				case FIELD_MEMBER:
+					message.member = value.letters;
+				case FIELD_ERROR:
+					message.errorName = value.letters;
+				case FIELD_ANSWERS:
+					message.answers = u32(value.asInteger() || 0);
+				case FIELD_DESTINATION:
+					message.destination = value.letters;
+				case FIELD_SENDER:
+					message.sender = value.letters;
+				case FIELD_TYPES:
+					types = value.letters;
+				default:
+					break; // A field of a later version, which the protocol says to pass over.
+			}
+		}
+		reader.pad(8);
+		message.body = reader.readRow(types);
+		return message;
+	}
+}
+
+void addField(Vector<DBusValue> fields, u8 number, DBusValue? value) {
+	if (value != null) {
+		fields.push(DBusValue.row([DBusValue.u8(number), DBusValue.variant(value)]));
+	}
+}
+
+DBusValue? textOrNull(string text) {
+	return text.isEmpty ? null : DBusValue.text(text);
+}
+
+DBusMessageKind kindOf(u8 number) {
+	switch (number) {
+		case 1:
+			return DBusMessageKind.Call;
+		case 2:
+			return DBusMessageKind.Answer;
+		case 3:
+			return DBusMessageKind.Failure;
+		case 4:
+			return DBusMessageKind.Signal;
+		default:
+			return DBusMessageKind.Unknown;
+	}
+}
+
+/// Writes values one after the other. Each begins at a multiple of its alignment, counted from the first byte.
+class DBusWriter {
+	const ByteWriter out = ByteWriter();
+
+	DBusWriter() {}
+
+	void pad(i64 multiple) {
+		while (self.out.length % multiple != 0) {
+			self.out.writeU8(0);
+		}
+	}
+
+	void write(DBusValue value) {
+		u8 letter = value.type.byteAt(0);
+		self.pad(alignmentOf(letter));
+		switch (letter) {
+			case 'y':
+				self.out.writeU8(u8(value.bits & 0xFF));
+			case 'n', 'q':
+				self.out.writeU16LE(u16(value.bits & 0xFFFF));
+			case 'b', 'i', 'u':
+				self.out.writeU32LE(u32(value.bits & 0xFFFFFFFF));
+			case 'x', 't':
+				self.out.writeI64LE(value.bits);
+			case 'd':
+				self.out.writeF64LE(value.fraction);
+			case 's', 'o':
+				self.out.writeU32LE(u32(value.letters.length));
+				self.writeText(value.letters);
+			case 'g':
+				self.writeTypes(value.letters);
+			case 'v':
+				self.writeTypes(value[0].type);
+				self.write(value[0]);
+			case 'a':
+				self.writeArray(value);
+			default:
+				self.writeParts(value);
+		}
+	}
+
+	void writeParts(DBusValue value) {
+		for (i64 i = 0; i < value.length; i += 1) {
+			self.write(value[i]);
+		}
+	}
+
+	private void writeText(string text) {
+		self.out.writeString(text);
+		self.out.writeU8(0);
+	}
+
+	private void writeTypes(string types) {
+		checkTypes(types);
+		self.out.writeU8(u8(types.length));
+		self.writeText(types);
+	}
+
+	private void writeArray(DBusValue array) {
+		i64 lengthAt = self.out.length;
+		self.out.writeU32LE(0);
+		self.pad(alignmentOf(array.type.byteAt(1)));
+		i64 begin = self.out.length;
+		if (array.type == BYTES) {
+			self.out.writeString(array.letters);
+		} else {
+			self.writeParts(array);
+		}
+		i64 length = self.out.length - begin;
+		if (length > LONGEST_ARRAY) {
+			throw InvalidArgumentError(f"an array of D-Bus can't have {length} bytes");
+		}
+		for (i64 i = 0; i < 4; i += 1) {
+			self.out[lengthAt + i] = u8(length >> i * 8 & 0xFF);
+		}
+	}
+}
+
+/// Reads values as `DBusWriter` writes them, in the byte order of whoever sent them.
+class DBusReader {
+	const ByteReader bytes;
+	private const bool isBig;
+
+	DBusReader(MemoryRange<u8> bytes, u8 order) {
+		self.bytes = ByteReader(bytes, "a message of D-Bus ends too early");
+		self.isBig = order == BIG_ENDIAN;
+	}
+
+	void pad(i64 multiple) {
+		self.bytes.skip((multiple - self.bytes.position % multiple) % multiple);
+	}
+
+	u32 readU32() {
+		return self.isBig ? self.bytes.readU32BE() : self.bytes.readU32LE();
+	}
+
+	/// The values of these types, one after the other.
+	DBusValue readRow(string types) {
+		checkTypes(types);
+		Vector<DBusValue> values = [];
+		i64 at = 0;
+		while (at < types.length) {
+			i64 end = endOfType(types, at);
+			values.push(self.read(types.slice(at, end)));
+			at = end;
+		}
+		return DBusValue.row(values);
+	}
+
+	/// A value of this one type.
+	DBusValue read(string type, i64 depth = 0) {
+		if (depth > 2 * DEEPEST) {
+			throw FormatError("a message of D-Bus has too many values in each other");
+		}
+		u8 letter = type.byteAt(0);
+		self.pad(alignmentOf(letter));
+		switch (letter) {
+			case 'y':
+				return DBusValue.u8(self.bytes.readU8());
+			case 'b':
+				return DBusValue.flag(self.readU32() != 0);
+			case 'n':
+				return DBusValue.i16(self.isBig ? self.bytes.readI16BE() : self.bytes.readI16LE());
+			case 'q':
+				return DBusValue.u16(self.isBig ? self.bytes.readU16BE() : self.bytes.readU16LE());
+			case 'i':
+				return DBusValue.i32(self.isBig ? self.bytes.readI32BE() : self.bytes.readI32LE());
+			case 'u':
+				return DBusValue.u32(self.readU32());
+			case 'x':
+				return DBusValue.i64(self.isBig ? self.bytes.readI64BE() : self.bytes.readI64LE());
+			case 't':
+				return DBusValue.u64(self.isBig ? self.bytes.readU64BE() : self.bytes.readU64LE());
+			case 'd':
+				return DBusValue.f64(self.isBig ? self.bytes.readF64BE() : self.bytes.readF64LE());
+			case 's':
+				return DBusValue.text(self.readText(i64(self.readU32())));
+			case 'o':
+				return DBusValue.path(self.readText(i64(self.readU32())));
+			case 'g':
+				return DBusValue.types(self.readText(i64(self.bytes.readU8())));
+			case 'v':
+				string types = self.readText(i64(self.bytes.readU8()));
+				checkTypes(types);
+				if (types.isEmpty || endOfType(types, 0) != types.length) {
+					throw FormatError(f"a variant of D-Bus has '{types}' where one type has to be");
+				}
+				return DBusValue.variant(self.read(types, depth + 1));
+			case 'a':
+				return self.readArray(type.sliceFrom(1), depth + 1);
+			case '{':
+				i64 second = endOfType(type, 1);
+				DBusValue key = self.read(type.slice(1, second), depth + 1);
+				return DBusValue.entry(key, self.read(type.slice(second, type.length - 1), depth + 1));
+			default:
+				Vector<DBusValue> fields = [];
+				i64 at = 1;
+				while (at < type.length - 1) {
+					i64 end = endOfType(type, at);
+					fields.push(self.read(type.slice(at, end), depth + 1));
+					at = end;
+				}
+				return DBusValue.row(fields);
+		}
+	}
+
+	private string readText(i64 length) {
+		string text = self.bytes.readString(length);
+		self.bytes.skip(1);
+		return text;
+	}
+
+	private DBusValue readArray(string of, i64 depth) {
+		i64 length = i64(self.readU32());
+		if (length > LONGEST_ARRAY) {
+			throw FormatError(f"an array of D-Bus can't have {length} bytes");
+		}
+		if (of == "y") {
+			return DBusValue.bytes(self.bytes.readBytes(length));
+		}
+		self.pad(alignmentOf(of.byteAt(0)));
+		i64 end = self.bytes.position + length;
+		Vector<DBusValue> items = [];
+		while (self.bytes.position < end) {
+			items.push(self.read(of, depth));
+		}
+		if (self.bytes.position != end) {
+			throw FormatError("an item of an array of D-Bus reaches past its end");
+		}
+		return DBusValue.array(of, items);
+	}
+}

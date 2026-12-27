@@ -112,6 +112,8 @@ class Declarations:
                         self.report(first, "E0141", f"'{declared['name']}' has nothing that closes '{each}'")
                 if declared.get("kind") == "TypeName" and declared["constructed"] and not any(
                         each.get("constructor") for each in has):
+                    fields = [[*each, value and synthesized.unplaced(value, lambda token: base - first + (
+                        own[token] if own else token))] for *each, value in fields]  # from the constructor's token
                     tree, access = (synthesized.memberwise_constructor(loaded, declared, fields)  # it gets this one
                                     if declared["reference_counted"] is None and loaded.from_fields is not None else
                                     ([*plain[:4], [n or [LEAF, 0, declared["name"]] for n in plain[4]]], "public"))

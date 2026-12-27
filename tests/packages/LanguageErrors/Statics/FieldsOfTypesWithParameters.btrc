@@ -1,0 +1,12 @@
+//! A class with type parameters has no static field: a field is one value for the whole program.
+
+class Box<T> {
+	public static i64 count = 3; // 9: error E0118: 'count' is one value for the whole program, and 'Box' has type parameters: put it in a type without them
+	public i64 length() {
+		return Box.count; // 14: error E0118: 'count' is one value for the whole program, and 'Box' has type parameters: put it in a type without them
+	}
+}
+
+class Unread<T> {
+	public static const i64 SIZE = 3; // 9: error E0118: 'SIZE' is one value for the whole program, and 'Unread' has type parameters: put it in a type without them
+}

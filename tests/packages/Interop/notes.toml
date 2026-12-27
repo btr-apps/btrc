@@ -1,0 +1,11 @@
+# What a person says about the tests in this package that stand for Python ones. The tables are those of ../notes.toml.
+
+[written]
+
+[stays]
+"test_interop_safety.WhatTheCompilerSees.test_a_binding_without_headers_needs_no_compiler" = "builds with a C compiler that isn't there"
+"test_libraries.Libraries.test_zig_links_it_for_other_systems" = "links for other systems, with a library that it makes"
+"test_libraries.Stdlib.test_it_links_only_what_the_system_has" = "reads the conventions and the flags of the linker for every system"
+"test_xplat_binder.XplatBinderTests.test_lazy_transitive_bindings" = "builds again after an edit of a C header"
+"test_java_closed.JavaClosed.test_files_that_java_opens" = "its program is an app of Android: a test's program has no Java"
+"test_interop_sqlite.Sqlite.test_open_exec_prepare_bind_step_and_read" = "the SDK of `nix develop` has no sqlite3.h, so the package of tests would not build there"

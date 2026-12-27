@@ -4,6 +4,8 @@ import Library.Core.Bytes.Bytes;
 
 const i64 JPEG_BLOCK_DIM = 8;
 const i64 JPEG_BLOCK_SIZE = 64;
+/// The most components of an image that this package reads.
+const i64 JPEG_MAX_COMPONENTS = 4;
 /// The most pixels that an image has on a side.
 const i64 JPEG_MAX_SIDE = 65535;
 const i64 JPEG_MAX_HUFF_BITS = 16;

@@ -1,0 +1,5 @@
+//! A number.
+
+public i64 two() {
+	return 2;
+}

@@ -1,0 +1,23 @@
+//! What a job does with lists, in a program that also has a `StateList` of the same items.
+
+import Library.Core.Collections.RangeMaximum;
+import Library.Core.Concurrency.Task;
+import Library.Core.Reactive.StateList;
+import Library.Core.Text.UTF8;
+import Library.Testing.{Expect, Test};
+
+/// A `StateList` may only be read on the thread of the window. A job has none, so what it calls on a `Vector` has nothing to do with that.
+@test void aJobPutsListsTogetherWhileTheProgramHasStateLists() {
+	StateList<string> names = StateList<string>(["a"]);
+	StateList<i32> codes = StateList<i32>([1]);
+	StateList<i64> numbers = StateList<i64>([1]);
+	Task<string> job = spawn(() => {
+		Vector<string> all = ["x"];
+		all.extend(["y", "z"]);
+		all.extend(all);
+		RangeMaximum most = RangeMaximum.fromValues([3, 9, 4]);
+		return f"{string.join(all, "")} {UTF8.fromCodePoints([98, 99])} {most.query(0, 3)}";
+	});
+	Expect.equal(job.join(), "xyzxyz bc 9");
+	Expect.equal(names.length + codes.length + numbers.length, 3);
+}

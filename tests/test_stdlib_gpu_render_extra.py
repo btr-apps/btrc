@@ -22,6 +22,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 from btrc.build import build  # noqa: E402
 from native_macos import live_metal  # noqa: E402
 from manifests import manifest  # noqa: E402
+from test_stdlib_gpu_xplat import gpu_app_store  # noqa: E402
 
 
 def _run_prog(code: str) -> list[str]:
@@ -31,7 +32,7 @@ def _run_prog(code: str) -> list[str]:
         pkg.mkdir()
         (pkg / "btrc.toml").write_text(manifest("GpuRound2App", "Library.Core", "Library.System", "Library.GPU"))
         (pkg / "Main.btrc").write_text(code)
-        res = build(pkg, root / "store", jobs=4)
+        res = build(pkg, gpu_app_store(), jobs=4)
         if res.diagnostics:
             raise AssertionError("\n".join(res.diagnostics))
         proc = subprocess.run(

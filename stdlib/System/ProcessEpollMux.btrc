@@ -40,7 +40,6 @@ class QuietPipeWriter {
 				passInterrupted(e);
 			}
 		}
-		return 0;
 	}
 
 	@send private i64 tryWrite(const MemoryRange<u8> data) {

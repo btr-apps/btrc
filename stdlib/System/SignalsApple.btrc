@@ -89,7 +89,6 @@ class PlatformSignalListener {
 				passInterrupted(e);
 			}
 		}
-		return null;
 	}
 
 	@closes @noThrow @send void close() {

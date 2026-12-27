@@ -1,0 +1,9 @@
+# Programs that the compiler refuses. A comment beside each mistake has its error.
+[package]
+name = "NetErrors"
+stdlib = ["Library.Core", "Library.Crypto", "Library.Net"]
+
+# A page in a browser hasn't got the library's TLS.
+[[platform.modules]]
+os = ["macos", "ios", "ipados", "linux", "android", "windows"]
+modules = ["ConnectionsTest.btrc"]

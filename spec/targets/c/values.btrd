@@ -1,0 +1,121 @@
+//! ISO C11 templates for what Core does with a value: its bits, its size and name, reading and writing it at an address, looking for
+//! another type in it, and its hash. Only packages with `native = true` can name them.
+
+@emit("btrc__f32_bits__({value})",
+	helpers = "static inline uint32_t btrc__f32_bits__(float v__) {{\n\tuint32_t u__ = 0U;\n\tmemcpy(&u__, &v__, sizeof(u__));\n\treturn u__;\n}}")
+@include("stdint.h", "string.h")
+irreducible float32Bits;
+
+@emit("btrc__f64_bits__({value})",
+	helpers = "static inline uint64_t btrc__f64_bits__(double v__) {{\n\tuint64_t u__ = 0U;\n\tmemcpy(&u__, &v__, sizeof(u__));\n\treturn u__;\n}}")
+@include("stdint.h", "string.h")
+irreducible float64Bits;
+
+@emit("btrc__from_f32_bits__({bits})",
+	helpers = "static inline float btrc__from_f32_bits__(uint32_t u__) {{\n\tfloat v__ = 0.0f;\n\tmemcpy(&v__, &u__, sizeof(v__));\n\treturn v__;\n}}")
+@include("stdint.h", "string.h")
+irreducible fromFloat32Bits;
+
+@emit("btrc__from_f64_bits__({bits})",
+	helpers = "static inline double btrc__from_f64_bits__(uint64_t u__) {{\n\tdouble v__ = 0.0;\n\tmemcpy(&v__, &u__, sizeof(v__));\n\treturn v__;\n}}")
+@include("stdint.h", "string.h")
+irreducible fromFloat64Bits;
+
+@emit("((int64_t)sizeof({T}))")
+@include("stdint.h")
+irreducible sizeOf;
+@emit("(({T}){T.min})")
+irreducible typeMin;
+@emit("(({T}){T.max})")
+irreducible typeMax;
+@emit("({result})&typeName__{T.identifier}",
+	helpers = "static const {result.symbol} typeName__{T.identifier} = {{\n\t{{ .object__ = {{ .references__ = -1, .class__ = {result.id} }} }}, NULL, (uint8_t *)\"{T.spelled}\", sizeof(\"{T.spelled}\") - 1\n}};")
+@include("stddef.h", "stdint.h")
+irreducible typeNamed;
+
+// What `Library.Core` reads through another type is little-endian, so a C compiler for a big-endian processor stops here.
+@emit("(({U} *)(void *)({address}))",
+	helpers = "#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__\n#error \"btrc needs a little-endian processor\"\n#endif")
+irreducible reinterpretAddress;
+
+@when(T, plain)
+@emit("btrc__load__{T}__({address}, {index})",
+	helpers = "static inline {T} btrc__load__{T}__(const void *p__, int64_t i__) {{\n\t{T} v__;\n\t__builtin_memcpy(&v__, (const unsigned char *)p__ + (size_t)i__ * sizeof({T}), sizeof({T}));\n\treturn v__;\n}}")
+@include("stddef.h", "stdint.h")
+irreducible loadElement;
+@when(T, referenceCounted) @emit("{T.keep}({address}[{index}])")
+irreducible loadElement;
+@emit("{address}[{index}]")
+irreducible loadElement;
+
+@when(T, plain)
+@emit("btrc__store__{T}__({address}, {index}, {value})",
+	helpers = "static inline void btrc__store__{T}__(void *p__, int64_t i__, {T} v__) {{\n\tunsigned char b__[sizeof({T})];\n\t__builtin_memcpy(b__, &v__, sizeof({T}));\n\t__builtin_memcpy((unsigned char *)p__ + (size_t)i__ * sizeof({T}), b__, sizeof({T}));\n}}")
+@include("stddef.h", "stdint.h")
+irreducible storeElement;
+// The address says nothing of the object that has the memory, so the value counts as one that every thread can reach.
+@when(T, referenceCounted) @emit("{T.store}(&{address}[{index}], {T.keep}({T.into}({helper.program}, {value})))")
+irreducible storeElement;
+@emit("{address}[{index}] = {value}")
+irreducible storeElement;
+
+@emit("((uint64_t)(uintptr_t)({address}))")
+@include("stdint.h")
+irreducible addressInt;
+
+@when(T, object) @emit("({To}){helper.cast}({value}, {To.id})")
+irreducible tryAs;
+// Structs implement interfaces, but no box can be an instance of a class.
+@when(T, struct) @when(To, interface) @when(T, referenceCounted)
+@emit("btrc__try_as__{T}__{To.symbol}__({value})",
+	helpers = "static inline {To} btrc__try_as__{T}__{To.symbol}__({T} v__) {{\n\treturn {helper.isClass}({T.id}, {To.id}) ? ({To}){T.box}({T.keep}(v__)) : NULL;\n}}")
+@include("stddef.h")
+irreducible tryAs;
+@when(T, struct) @when(To, interface)
+@emit("btrc__try_as__{T}__{To.symbol}__({value})",
+	helpers = "static inline {To} btrc__try_as__{T}__{To.symbol}__({T} v__) {{\n\treturn {helper.isClass}({T.id}, {To.id}) ? ({To}){T.box}(v__) : NULL;\n}}")
+@include("stddef.h")
+irreducible tryAs;
+@emit("((void)({value}), ({To})NULL)")
+@include("stddef.h")
+irreducible tryAs;
+
+@emit("btrc__hash_u64__",
+	helpers = "static inline uint64_t btrc__hash_u64__(uint64_t x__) {{\n\tx__ = (x__ ^ (x__ >> 30)) * UINT64_C(0xbf58476d1ce4e5b9);\n\tx__ = (x__ ^ (x__ >> 27)) * UINT64_C(0x94d049bb133111eb);\n\treturn x__ ^ (x__ >> 31);\n}}")
+@include("stdint.h")
+helper hashScalar;
+
+@emit("btrc__hash_f64__",
+	helpers = "static inline uint64_t btrc__hash_f64__(double v__) {{\n\tif (v__ == 0.0) {{\n\t\tv__ = 0.0;\n\t}}\n\tuint64_t u__ = 0U;\n\tif (v__ != v__) {{\n\t\tu__ = UINT64_C(0x7ff8000000000000);\n\t}} else {{\n\t\tmemcpy(&u__, &v__, sizeof(u__));\n\t}}\n\treturn {helper.hashScalar}(u__);\n}}")
+@include("stdint.h", "string.h")
+helper hashFloat;
+
+@emit("",
+	helpers = "static inline uint64_t btrc__hash_int__(uint64_t x__, const void *h_id__) {{\n\t(void)h_id__;\n\treturn {helper.hashScalar}(x__);\n}}\nstatic inline uint64_t btrc__hash_f64w__(double v__, const void *h_id__) {{\n\t(void)h_id__;\n\treturn {helper.hashFloat}(v__);\n}}\nstatic inline uint64_t btrc__hash_ptr__(const void *p__, const void *h_id__) {{\n\t(void)h_id__;\n\treturn {helper.hashScalar}((uint64_t)(uintptr_t)p__);\n}}\nstatic inline uint64_t btrc__hash_f16__(uint16_t h__, const void *h_id__) {{\n\t(void)h_id__;\n\tif ((h__ & 0x7FFFU) == 0U) {{\n\t\treturn {helper.hashFloat}(0.0);\n\t}}\n\tif ((h__ & 0x7FFFU) > 0x7C00U) {{\n\t\treturn {helper.hashScalar}(UINT64_C(0x7ff8000000000000));\n\t}}\n\tuint32_t s__ = ((uint32_t)h__ & 0x8000U) << 16;\n\tuint32_t e__ = ((uint32_t)h__ >> 10) & 0x1FU;\n\tuint32_t m__ = (uint32_t)h__ & 0x03FFU;\n\tuint32_t o__ = e__ == 31U ? (s__ | 0x7F800000U) : 0U;\n\tif (e__ == 0U) {{\n\t\tint x__ = -14;\n\t\twhile ((m__ & 0x0400U) == 0U) {{\n\t\t\tm__ = m__ << 1;\n\t\t\tx__ = x__ - 1;\n\t\t}}\n\t\to__ = s__ | ((uint32_t)(x__ + 127) << 23) | ((m__ & 0x03FFU) << 13);\n\t}} else if (e__ < 31U) {{\n\t\to__ = s__ | ((e__ + 112U) << 23) | (m__ << 13);\n\t}}\n\tfloat f__ = 0.0f;\n\tmemcpy(&f__, &o__, sizeof f__);\n\treturn {helper.hashFloat}((double)f__);\n}}\nstatic inline uint64_t btrc__hash_bf16__(uint16_t b__, const void *h_id__) {{\n\t(void)h_id__;\n\tuint32_t bits__ = (uint32_t)b__ << 16;\n\tfloat f__ = 0.0f;\n\tmemcpy(&f__, &bits__, sizeof f__);\n\treturn {helper.hashFloat}((double)f__);\n}}")
+@include("stdint.h", "string.h")
+helper hashCore;
+
+@emit("btrc__hash_combine__",
+	helpers = "{helper.hashCore}\nstatic inline uint64_t btrc__hash_combine__(uint64_t h__, uint64_t x__) {{\n\treturn h__ ^ (x__ + UINT64_C(0x9e3779b97f4a7c15) + (h__ << 6) + (h__ >> 2));\n}}")
+@include("stdint.h")
+helper hashCombine;
+
+@emit("btrc__is_class__",
+	helpers = "static inline bool btrc__is_class__(const {helper.slot} *class__, const void *type__) {{\n\tconst {helper.inherited} *i__ = class__[2].data;\n\twhile (i__->type != NULL) {{\n\t\tif (i__->type == type__) {{\n\t\t\treturn true;\n\t\t}}\n\t\ti__ = i__ + 1;\n\t}}\n\treturn false;\n}}")
+@include("stdbool.h", "stddef.h")
+helper isClass;
+
+@emit("btrc__hash_obj__",
+	helpers = "static inline uint64_t btrc__hash_obj__(const void *obj__, const void *h_id__) {{\n\tif (obj__ == NULL) {{\n\t\treturn UINT64_C(0);\n\t}}\n\tif (h_id__ != NULL && {helper.error} == NULL && {helper.isType}(obj__, h_id__)) {{\n\t\tconst {helper.slot} *cls__ = ((const {helper.object} *)obj__)->class__;\n\t\treturn ((uint64_t (*)(void *))cls__[4 + {helper.first}(cls__, h_id__)].function)((void *)obj__);\n\t}}\n\treturn UINT64_C(0);\n}}")
+@include("stddef.h", "stdint.h")
+helper hashObj;
+
+@emit("h__ = {helper.hashCombine}(h__, {T.hash}(value.item__{n}, h_id__));")
+helper hashField<T>;
+
+@emit("{T.hash}({value}, NULL)", helpers = "{helper.hashCore}")
+@include("stddef.h")
+irreducible hashBits;
+
+@emit("{T.hash}({value}, {H.id})", helpers = "{helper.hashCore}")
+irreducible hashWith;
