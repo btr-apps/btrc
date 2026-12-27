@@ -1,6 +1,6 @@
 """Runs test files of this repository on a device: what a test builds is built for the device, and what it starts runs there.
 
-    nix develop -c env PYTHONPATH=.:tests:engine/python python3 -B -m tests.devices.suite android 8 tests.test_crypto_vectors ...
+    nix develop -c env PYTHONPATH=.:tests:engine/python python3 -B -m tests.devices.suite android 8 tests.test_crypto_rsa ...
 
 The number says how many test classes run at once. Without names, all of tests/test_*.py run, so that a new file is
 never forgotten, but none whose tests are all in tests/packages now, and no class again that started nothing on the

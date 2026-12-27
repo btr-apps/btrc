@@ -1,0 +1,209 @@
+//! TLS 1.3 against a server and a client that keep to RFC 8446 except in one place, seen from both sides of the wire. The other side is written in
+//! this package, on the ciphers alone.
+
+import Library.Crypto.{X509Chain, X509Identity};
+import Library.Net.{TLS, TLSConfig, TLSKeySchedule, TLSServer, TLSWireTable, Transport, TrustStore};
+import Library.Testing.Expect;
+import NetTests.{CertificatesOfTests, PlayedTLS, PlayedTLSClient, PlayedTLSServer, Resources};
+
+/// What a stream gives until five letters or the end have come. The dots between tickets don't count.
+string firstWord(TLSStream stream) {
+	MemoryRange<u8> data = MemoryRange.allocate<u8>(64);
+	string text = "";
+	while (text.length < 5) {
+		i64 count = stream.read(data);
+		if (count == 0) {
+			return text + "end";
+		}
+		string part = string.fromBytes(data.sliceTo(count));
+		text += part == "." ? "" : part;
+	}
+	return text;
+}
+
+/// The name of the alert that an error stands for: "told" if the other side has sent it.
+string nameOf(TLSError error) {
+	try {
+		throw error;
+	} catch (TLSAlertError alert) {
+		return f"told {tlsAlertName(alert.wireAlertCode)}";
+	} catch (TLSError own) {
+		return tlsAlertName(u8(own.alert));
+	}
+}
+
+TLSConfig pinned(string root = ROOT_EC) {
+	return TLSConfig.withPinnedRootPEM("localhost", certificateFile([root]));
+}
+
+/// What the client under test makes of a server with this twist, and the last word that the server hears.
+string asClient(string twist, TLSConfig config, string serverName = "localhost") {
+	ConnectedMemory ends = ConnectedMemory();
+	PlayedTLSServer server = PlayedTLSServer(ends.far, serverIdentity(), twist);
+	string outcome = "";
+	try {
+		TLSStream stream = TLSStream.clientOverTransport(Turns(ends.near, server), config, serverName);
+		try {
+			outcome = firstWord(stream);
+			outcome += stream.peerCertificate != null ? ", verified" : "";
+			outcome += stream.unverifiedPeerCertificate != null ? ", unverified" : "";
+		} finally {
+			stream.close();
+		}
+	} catch (TLSError error) {
+		outcome = nameOf(error);
+	}
+	return f"{outcome}; the server hears {server.lastWord()}";
+}
+
+/// The same for the server under test and a client with this twist.
+string asServer(string twist, TLSServerConfig config) {
+	ConnectedMemory ends = ConnectedMemory();
+	PlayedTLSClient client = PlayedTLSClient(ends.far, twist);
+	string outcome = "";
+	try {
+		TLSStream stream = TLSStream.serverOverTransport(Turns(ends.near, client), config);
+		try {
+			outcome = firstWord(stream);
+			outcome += stream.usedHelloRetryRequest ? f", retried for {client.asked}" : "";
+			outcome += stream.alpnProtocol.isEmpty ? "" : f", {stream.alpnProtocol}";
+		} finally {
+			stream.close();
+		}
+	} catch (TLSError error) {
+		outcome = nameOf(error);
+	}
+	return f"{outcome}; the client hears {client.lastWordAfterATurn()}";
+}
+
+/// A side that refuses the other one says why, and the other one hears it.
+string refusal(string alert, string hears = "the server hears") {
+	return f"{alert}; {hears} {alert}";
+}
+
+const string GOOD = "hello, verified; the server hears close_notify";
+
+void expectAsClient(Vector<(string, string)> cases) {
+	for each in cases {
+		var (twist, wanted) = each;
+		Expect.equal(asClient(twist, pinned()), wanted, twist);
+	}
+}
+
+@test(timeoutMs = 30000) void aClientTakesWhatTheRfcAllows() {
+	expectAsClient([("none", GOOD), ("ChangeCipherSpec first", GOOD), ("32 ChangeCipherSpec", GOOD), ("message in small records", GOOD), ("other record version", GOOD), ("asks for a certificate", GOOD), ("40 tickets with data between them", GOOD), ("8 KeyUpdates", GOOD), ("close_notify", "end, verified; the server hears close_notify")]);
+}
+
+@test(timeoutMs = 30000) void aClientRefusesABadServerHello() {
+	expectAsClient([("long plaintext record", refusal("record_overflow")), ("HTTP", refusal("unexpected_message")), ("refused", "told protocol_version; the server hears no alert"), ("ChangeCipherSpec of 2", refusal("unexpected_message")), ("33 ChangeCipherSpec", refusal("unexpected_message")), ("other session id", refusal("illegal_parameter")), ("TLS 1.2", refusal("protocol_version")), ("version that wasn't offered", refusal("illegal_parameter")), ("cookie in ServerHello", refusal("illegal_parameter")), ("extension twice", refusal("illegal_parameter")), ("second retry", refusal("unexpected_message"))]);
+}
+
+@test(timeoutMs = 30000) void aClientRefusesABadHandshake() {
+	expectAsClient([("ChangeCipherSpec inside a message", refusal("unexpected_message")), ("key_share in EncryptedExtensions", refusal("illegal_parameter")), ("unknown extension", refusal("unsupported_extension")), ("empty handshake record", refusal("unexpected_message")), ("context in CertificateRequest", refusal("illegal_parameter")), ("signature for the other side", refusal("decrypt_error")), ("tampered Finished", refusal("decrypt_error"))]);
+}
+
+@test(timeoutMs = 30000) void aClientRefusesBadRecordsAfterTheHandshake() {
+	expectAsClient([("ChangeCipherSpec after Finished", refusal("unexpected_message")), ("long record", refusal("record_overflow")), ("33 tickets", refusal("unexpected_message")), ("changed record", refusal("bad_record_mac")), ("KeyUpdate of 2", refusal("illegal_parameter")), ("9 KeyUpdates", refusal("unexpected_message")), ("plaintext alert after Finished", refusal("unexpected_message")), ("fragmented bogus post-handshake", refusal("unexpected_message")), ("cut off", refusal("unexpected_message")), ("refuses the certificate", "told unknown_ca; the server hears no alert")]);
+}
+
+@test(timeoutMs = 30000) void aClientChecksWhoTheServerIs() {
+	TLSConfig unchecked = TLSConfig("localhost");
+	unchecked.verifyCertificates = false;
+	Expect.equal(asClient("none", unchecked), "hello, unverified; the server hears close_notify");
+	TLSConfig late = pinned();
+	// 1 January 2130. The certificates end in 2120.
+	late.verificationTimeUnix = 5049129600;
+	Expect.equal(asClient("none", late), refusal("certificate_expired"));
+	Expect.equal(asClient("none", pinned(ROOT_P384)), refusal("unknown_ca"));
+	Expect.equal(asClient("none", pinned(), "example.org"), refusal("bad_certificate"));
+}
+
+/// A server that refuses a client says so and closes, so that the client's next write fails although the reason is there to be read.
+@test(timeoutMs = 30000) void aWriteAfterARefusalGivesTheReason() {
+	ConnectedMemory ends = ConnectedMemory();
+	PlayedTLSServer server = PlayedTLSServer(ends.far, serverIdentity(), "refuses the certificate");
+	TLSStream stream = TLSStream.clientOverTransport(Turns(ends.near, server), pinned(), "localhost");
+	try {
+		ends.near.setFailOnWrite(true);
+		stream.writeText("request");
+		Expect.fail("it was written");
+	} catch (TLSError refused) {
+		Expect.equal(nameOf(refused), "told unknown_ca");
+	} finally {
+		stream.close();
+	}
+}
+
+@test(timeoutMs = 30000) void aTimeOutInTheMiddleOfARecordLosesNothing() {
+	ConnectedMemory ends = ConnectedMemory();
+	PlayedTLSServer server = PlayedTLSServer(ends.far, serverIdentity(), "none");
+	Pace pace = Pace();
+	TLSStream stream = TLSStream.clientOverTransport(Turns(ends.near, server, pace), pinned(), "localhost");
+	try {
+		Expect.equal(firstWord(stream), "hello");
+		server.write("in parts");
+		pace.dribbles = true;
+		i64 timeOuts = 0;
+		MemoryRange<u8> data = MemoryRange.allocate<u8>(64);
+		while (true) {
+			try {
+				i64 count = stream.read(data);
+				Expect.equal(string.fromBytes(data.sliceTo(count)), "in parts");
+				break;
+			} catch (PlatformError late) {
+				timeOuts += 1;
+			}
+		}
+		Expect.greaterThan(timeOuts, 0);
+	} finally {
+		stream.close();
+	}
+}
+
+/// A server for tests that speaks HTTP/2, for groups in this order if there are any.
+TLSServerConfig speaking(Vector<TLSNamedGroup>? groups = null) {
+	TLSServerConfig config = TLSServerConfig(serverIdentity());
+	config.alpnProtocols = ["h2"];
+	if (groups != null) {
+		config.supportedGroups = groups;
+	}
+	return config;
+}
+
+void expectAsServer(Vector<(string, string)> cases, TLSServerConfig? config = null) {
+	for each in cases {
+		var (twist, wanted) = each;
+		Expect.equal(asServer(twist, config || speaking()), wanted, twist);
+	}
+}
+
+const string SERVED = "hello; the client hears close_notify";
+
+string refusedClient(string alert) {
+	return refusal(alert, "the client hears");
+}
+
+@test(timeoutMs = 30000) void aServerTakesWhatTheRfcAllows() {
+	expectAsServer([("none", SERVED), ("legacy version 0x0304", SERVED), ("pre-shared key", SERVED), ("reserved protocol names", "hello, h2; the client hears close_notify"), ("early data", SERVED)]);
+}
+
+@test(timeoutMs = 30000) void aServerRefusesABadClientHello() {
+	expectAsServer([("ChangeCipherSpec before ClientHello", refusedClient("unexpected_message")), ("no key_share", refusedClient("missing_extension")), ("no supported_groups", refusedClient("missing_extension")), ("no signature_algorithms", refusedClient("missing_extension")), ("TLS 1.2 only", refusedClient("protocol_version")), ("no extensions", refusedClient("protocol_version")), ("SSL 3.0", refusedClient("protocol_version")), ("extension twice", refusedClient("illegal_parameter")), ("oid_filters in ClientHello", refusedClient("illegal_parameter")), ("pre-shared key isn't last", refusedClient("illegal_parameter")), ("pre-shared key without modes", refusedClient("missing_extension")), ("other protocol names", refusedClient("no_application_protocol")), ("server name that isn't ASCII", refusedClient("illegal_parameter")), ("share of zero", refusedClient("illegal_parameter"))]);
+}
+
+@test(timeoutMs = 30000) void aServerRefusesWhatItCantDecrypt() {
+	expectAsServer([("early data over the limit", refusedClient("bad_record_mac")), ("early data unannounced", refusedClient("bad_record_mac")), ("tampered Finished", refusedClient("decrypt_error"))]);
+}
+
+@test(timeoutMs = 30000) void aServerAsksAgainForAShareOrWithACookie() {
+	string again = "hello, retried for a share; the client hears close_notify";
+	expectAsServer([("early data", again), ("early data in both", refusedClient("illegal_parameter")), ("changed cookie", refusedClient("illegal_parameter")), ("none", again), ("keeps its share", refusedClient("illegal_parameter"))], speaking([TLSNamedGroup.Secp384r1]));
+	expectAsServer([("none", SERVED)], speaking([TLSNamedGroup.Secp384r1, TLSNamedGroup.X25519]));
+}
+
+@test(timeoutMs = 30000) void aServerMissesTheCertificateThatItNeeds() {
+	TLSServerConfig mutual = speaking();
+	mutual.clientTrustStore = TrustStore.fromPEM(certificateFile([ROOT_EC]));
+	mutual.requireClientCert = true;
+	expectAsServer([("none", refusedClient("certificate_required"))], mutual);
+}
