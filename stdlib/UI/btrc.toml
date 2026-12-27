@@ -307,7 +307,7 @@ symbols = [
 	"NSDraggingInfo.draggingPasteboard", "NSDraggingInfo.draggingLocation", "NSDraggingInfo.draggingSequenceNumber",
 	"NSDraggingInfo.draggingSourceOperationMask", "NSDraggingInfo.setNumberOfValidItemsForDrop:",
 	"NSView.bitmapImageRepForCachingDisplayInRect:", "NSView.cacheDisplayInRect:toBitmapImageRep:",
-	"NSImage.alloc", "NSImage.initWithSize:", "NSImage.addRepresentation:",
+	"NSImage.alloc", "NSImage.initWithSize:", "NSImage.initWithCGImage:size:", "NSImage.addRepresentation:",
 	"NSMenu.alloc", "NSMenu.initWithTitle:", "NSMenu.title", "NSMenu.addItem:", "NSMenu.removeAllItems",
 	"NSMenu.numberOfItems", "NSMenu.itemAtIndex:", "NSMenu.update", "NSMenu.setDelegate:", "NSMenu.popUpMenuPositioningItem:atLocation:inView:",
 	"NSControl.sendActionOn:", "NSEventMaskLeftMouseDown", "NSAccessibilityMenuButtonRole",

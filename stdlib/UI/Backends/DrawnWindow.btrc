@@ -10,6 +10,7 @@
 
 import Library.Core.Collections.Handle;
 import Library.Geometry.{Point, Rect};
+import Library.Image.Image;
 import Library.UI.Input.{Keymap, TextSpan};
 import Library.UI.Inspection;
 import Library.UI.Tree.Session;
@@ -41,6 +42,9 @@ public interface IUIDrawnControls {
 
 	/// Hears that the window has the keys of the system now, or no longer.
 	void setActive(bool isActive);
+
+	/// What is seen at `place` of the window now, for the pointer to carry when it's dragged out.
+	Image pictureAt(Rect place);
 
 	/// Shows the window as a person sees it at `seenAt`, on the clock of `Clock.monotonicNanos`. The session has brought the views up to date before.
 	/// Returns whether something moves that a person sees, so that the next frame is needed as well.
