@@ -19,7 +19,7 @@ const i64 MOST_PEN_STEPS = 32;
 /// Reads the letters and numbers of a path. It takes them as closely written as SVG allows, such as `a1 1 0 01.5.5`.
 struct PathLetters {
 	private const string text;
-	private i64 at = 0;
+	i64 at = 0;
 
 	PathLetters(string text) {
 		self.text = text;
@@ -40,13 +40,16 @@ struct PathLetters {
 		return self.at >= self.text.length;
 	}
 
-	/// The letter that comes next, or `before` if a number does, which repeats the last command.
+	/// The letter that comes next, or `before` if a number does, which repeats the last command. Closing a line can't be repeated so.
 	@mut u8 command(u8 before) {
 		self.skipSpace();
 		u8 next = self.text.byteAt(self.at);
 		if (next >= 'A' && next <= 'Z' || next >= 'a' && next <= 'z') {
 			self.at += 1;
 			return next;
+		}
+		if (before == 'Z' || before == 'z') {
+			throw FormatError(f"a path has no command at {self.at}: {self.text}");
 		}
 		return before;
 	}
@@ -189,7 +192,7 @@ public class LinePath {
 					x = startX;
 					y = startY;
 				default:
-					throw FormatError(f"a path has a command that isn't known here: {path}");
+					throw FormatError(f"a path has a command that isn't known, before {text.at}: {path}");
 			}
 		}
 		self.finish(false);

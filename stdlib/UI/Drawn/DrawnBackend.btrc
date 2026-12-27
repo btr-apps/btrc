@@ -333,9 +333,58 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 				self.show(session, menu, at == null ? place : Rect(at.x, at.y, 0.0, 0.0), 0.0, -1);
 				return true;
 			}
+			if (place != null && controlHoldsText(host.tree.kindOf(node))) {
+				return self.openFieldMenu(session, node, place, at);
+			}
 			node = host.tree.parentOf(node);
 		}
 		return false;
+	}
+
+	/// Opens the menu that a field has if the app gives it none. The field gets the keys, and `at` in the window says which word is meant.
+	private bool openFieldMenu(UISession session, Handle<View> node, Rect place, Point? at) {
+		ControlHost host = session.host;
+		bool hadKeys = host.focusedHandle == node;
+		// One that is disabled or behind a dialog doesn't get the keys, and has no menu.
+		DrawnField? field = host.setFocus(node) ? self.fieldIn(host) : null;
+		if (field == null || field.node != node) {
+			return false;
+		}
+		self.endComposing();
+		bool isApple = session.isAppleShortcuts;
+		if (at != null) {
+			self.controls.arrangeField(host);
+			field.ask(at.x - place.x, isApple, hadKeys);
+			self.controls.change(node);
+		}
+		bool hasSelection = field.edit.hasSelection;
+		Vector<EditResult> actions = [EditResult.Cut, EditResult.Copy, EditResult.Paste, EditResult.Moved];
+		Vector<DrawnMenuRow> rows = [
+			DrawnMenuRow("Cut", KeyChord.shown("Primary+X", isApple), isEnabled = hasSelection),
+			DrawnMenuRow("Copy", KeyChord.shown("Primary+C", isApple), isEnabled = hasSelection),
+			DrawnMenuRow("Paste", KeyChord.shown("Primary+V", isApple)),
+			DrawnMenuRow("Select All", KeyChord.shown("Primary+A", isApple), isEnabled = !field.edit.text.isEmpty, isAfterLine = true),
+		];
+		DrawnMenu menu = DrawnMenu(Handle(), rows, (index) => {
+			@weak(self)?.choose(field, actions[index]);
+		});
+		self.show(session, menu, at == null ? place : Rect(at.x, at.y, 0.0, 0.0), 0.0, -1);
+		return true;
+	}
+
+	/// Does what the person has chosen in the menu of `field`, if it still has the keys. `Moved` stands for selecting all.
+	private void choose(DrawnField field, EditResult action) {
+		UISession? session = self.session;
+		if (session == null || !session.tree.isValid(field.node)) {
+			return;
+		}
+		if (!session.host.setFocus(field.node) || self.fieldIn(session.host) !== field) {
+			return;
+		}
+		if (action == EditResult.Moved) {
+			field.edit.selectAll();
+		}
+		self.finishEdit(session, field, action);
 	}
 
 	/// Hears that the person presses at `at`, `nanos` after the start of the clock, with these keys held.
@@ -373,7 +422,7 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 			self.controls.arrangeField(host);
 			Point? inside = self.insideField(host, field, at);
 			if (inside != null) {
-				field.press(self.setter, inside, nanos, held.shift);
+				field.press(inside, nanos, held.shift);
 				self.controls.change(field.node);
 			}
 		}
@@ -458,8 +507,9 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 		}
 		DrawnField? field = self.fieldIn(session.host);
 		if (field != null && field.isSelecting) {
+			self.controls.arrangeField(session.host);
 			Point? inside = self.insideField(session.host, field, at);
-			if (inside != null && !self.isFinger && field.drag(self.setter, inside.x)) {
+			if (inside != null && !self.isFinger && field.drag(inside.x)) {
 				self.controls.change(field.node);
 			}
 			return;
@@ -541,11 +591,12 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 		Handle<View> focused = host.focusedHandle;
 		bool isField = !focused.isNone && controlHoldsText(host.tree.kindOf(focused));
 		DrawnField? field = self.field;
-		if (field != null && isField && field.node == focused) {
-			string text = host.tree.textOf(focused);
+		// The rows of a menu have the focus in turn, and the field below it keeps the keys and what is selected.
+		if (field != null && (isField && field.node == focused || self.openMenu(host) != null)) {
+			string text = host.tree.textOf(field.node);
 			if (text != field.edit.known) {
 				field.edit.follow(text);
-				self.controls.change(focused);
+				self.controls.change(field.node);
 			}
 			return field;
 		}
@@ -572,11 +623,19 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 
 	/// Gives `field` the keys `pressed`, and returns whether they were for its text.
 	private bool pressInField(UISession session, DrawnField field, KeyChord pressed) {
-		EditResult result = field.edit.press(pressed, session.isAppleShortcuts);
+		self.controls.arrangeField(session.host);
+		EditResult result = field.edit.press(pressed, session.isAppleShortcuts, field.line.isFromRightAt(field.edit.caret));
+		if (result == EditResult.None) {
+			return false;
+		}
+		self.finishEdit(session, field, result);
+		return true;
+	}
+
+	/// Goes on with `result`, which a key or the menu of `field` has had in its text.
+	private void finishEdit(UISession session, DrawnField field, EditResult result) {
 		switch (result) {
-			case EditResult.None:
-				return false;
-			case EditResult.Moved:
+			case EditResult.None, EditResult.Moved:
 				break;
 			case EditResult.Changed:
 				self.tellText(session, field);
@@ -597,7 +656,6 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 		field.rest();
 		self.controls.change(field.node);
 		self.askForFrame();
-		return true;
 	}
 
 	private void paste(DrawnField field, string text) {
@@ -647,7 +705,7 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 	private DrawnField? typedInto {
 		get {
 			UISession? session = self.session;
-			return session == null || self.menu != null ? null : self.fieldIn(session.host);
+			return session == null || self.openMenu(session.host) != null ? null : self.fieldIn(session.host);
 		}
 	}
 
@@ -678,7 +736,7 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 			return null;
 		}
 		self.controls.arrangeField(session.host);
-		Rect inside = field.rectOf(self.setter, span);
+		Rect inside = field.rectOf(span);
 		return Rect(place.x + inside.x, place.y + inside.y, inside.width, inside.height);
 	}
 
@@ -691,7 +749,7 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 			return null;
 		}
 		self.controls.arrangeField(session.host);
-		return field.placeAt(self.setter, inside.x);
+		return field.placeAt(inside.x);
 	}
 
 	/// Gives the app the new text of `field`. It can answer with another one, as a field does that takes only digits.

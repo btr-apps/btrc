@@ -363,7 +363,7 @@ class DrawnControls {
 		self.parts.places.tick(seconds);
 		self.moveSurfaces();
 		self.rooms.tick(seconds);
-		if (self.isMoved || self.parts.places.count > 0 || self.rooms.count > 0) {
+		if (self.isMoved || self.parts.places.count > 0 || self.rooms.count > 0 || self.rows.glyphs.isShort) {
 			self.isMoved = false;
 			self.rows.glyphs.begin();
 			i64 generation = self.rows.glyphs.generation;
@@ -383,7 +383,7 @@ class DrawnControls {
 		bool isLookNext = self.parts.looks.endFrame();
 		bool isRoomNext = self.rooms.endFrame();
 		// A bar can have heard only now that the content below it has scrolled.
-		return self.parts.places.endFrame() || isLookNext || isRoomNext || self.thumbs.isWaiting || !self.changed.isEmpty;
+		return self.parts.places.endFrame() || isLookNext || isRoomNext || self.thumbs.isWaiting || self.rows.glyphs.isShort || !self.changed.isEmpty;
 	}
 
 	/// Asks the theme for all parts of `node`, and writes their instances again.
@@ -412,6 +412,9 @@ class DrawnControls {
 		Rect place = self.nodes[slot].place;
 		Size size = Size(place.width, place.height);
 		Part state = stateOf(host, node, self.appearance.theme, self.appearance.person, self.touch);
+		DrawnField? field = self.fieldAt(node);
+		// While a menu is open its rows have the focus, and the field below it still shows that it gets the keys.
+		state.isFocused = state.isFocused || field != null;
 		if (isSurface(tree, node)) {
 			Point origin = menu != null && node == menu.panel ? menu.origin : originOf(tree.kindOf(node), self.nodes[slot].place, self.pressedAt);
 			state.originX = origin.x;
@@ -433,7 +436,6 @@ class DrawnControls {
 		OwnLook own = menu != null && menu.isAroundGroups(node) ? OwnLook(isUnpainted = true) : ownLookOf(tree, node, given != null);
 		DrawnChoices? choices = isSegmented ? DrawnChoices(tree, node, self.appearance, self.setter, state, size, self.touch) : null;
 		Vector<ControlText> texts = choices != null ? choices.texts : menu != null && inMenu == Piece.MenuItem ? menu.textsOf(menu.rowOf(node), self.appearance, state, size) : textsOf(tree, node, self.appearance, isLabel ? pieceUnder(tree, node) : Piece.Window, state, size);
-		DrawnField? field = self.fieldAt(node);
 		if (field != null) {
 			texts = [field.arrange(texts[0], self.appearance, self.setter, state)];
 		}
@@ -457,7 +459,7 @@ class DrawnControls {
 			Rect whole = Rect(0.0, 0.0, size.width, size.height);
 			Rect place = at == frame ? placeOfFocus(choices != null ? choices.focused : whole, self.appearance, part) : choices != null ? choices.placeAt(at) : isTile ? whole : placeOfPiece(tree, node, at, size, self.appearance, part);
 			if (isField && at >= SELECTION_PART && at <= MARK_PART) {
-				place = field == null ? Rect(0.0, 0.0, 0.0, 0.0) : at == CARET_PART ? field.caret : at == SELECTION_PART ? field.selection : field.mark;
+				place = field == null ? Rect(0.0, 0.0, 0.0, 0.0) : at == CARET_PART ? field.caret : at == MARK_PART ? field.mark : field.selections[at - SELECTION_PART];
 				part.beat = field == null || at != CARET_PART ? 0 : field.beatAfter(0.0, self.appearance.caretBeat);
 			}
 			part.width = place.width;

@@ -1,5 +1,6 @@
 //! SystemLetters: the letters that no font of the app has, as pictures from the system.
 
+import Library.Core.Concurrency.AtomicSlot;
 import Library.Core.Reactive.{Background, State};
 import Library.Fonts.{FontFace, GlyphOutline, LetterPicture};
 import Library.Fonts.System.{DrawnText, SystemText};
@@ -53,7 +54,7 @@ public class SystemLetters implements IGlyphShapes, IGlyphPictures, ILetterSourc
 	private const Map<PictureKey, LetterPicture> pictures = {};
 	private i64 bytes = 0;
 	private const Vector<AskedLetter> asked = [];
-	private const Set<PictureKey> isAsked = [];
+	private const Set<PictureKey> isAsked = Set<PictureKey>();
 	private f64 lastPixels = FIRST_PIXELS;
 	private Run? drawing = null;
 
@@ -99,7 +100,7 @@ public class SystemLetters implements IGlyphShapes, IGlyphPictures, ILetterSourc
 
 	private void ask(i64 number, f64 pixels) {
 		PictureKey key = PictureKey(number, sizeOf(pixels));
-		if (!self.letters[number].isMissing && !self.isAsked.contains(key)) {
+		if (!self.letters[number].isMissing && !self.isAsked.has(key)) {
 			self.isAsked.add(key);
 			self.asked.push(AskedLetter(number, self.letters[number].text, pixels));
 		}
@@ -111,10 +112,10 @@ public class SystemLetters implements IGlyphShapes, IGlyphPictures, ILetterSourc
 		if (self.asked.isEmpty || self.drawing != null) {
 			return;
 		}
-		const Vector<AskedLetter> asked = self.asked.copy();
+		AtomicSlot<Vector<AskedLetter>> handed = AtomicSlot<Vector<AskedLetter>>(self.asked.clone());
 		self.asked.truncate(0);
 		bool isBold = self.isBold;
-		Run drawing = Run.start<Vector<MadeLetter>>(() => asked.map<MadeLetter>((each) => MadeLetter(each, drawSystemText(each.text, each.pixels, isBold))), (made) => {
+		Run drawing = Run.start<Vector<MadeLetter>>(() => drawLetters(handed.take(), isBold), (made) => {
 			self.take(made);
 		});
 		self.drawing = drawing;
@@ -150,6 +151,11 @@ public class SystemLetters implements IGlyphShapes, IGlyphPictures, ILetterSourc
 			self.letters[asked.number] = letter;
 		}
 	}
+}
+
+Vector<MadeLetter> drawLetters(Vector<AskedLetter> asked, bool isBold) {
+	SystemPen pen = SystemPen(isBold);
+	return asked.map<MadeLetter>((each) => MadeLetter(each, pen.draw(each.text, each.pixels)));
 }
 
 /// Sizes that are the same to a sixty-fourth of a pixel share their pictures.

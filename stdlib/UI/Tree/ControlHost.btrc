@@ -633,6 +633,19 @@ public class ControlHost {
 		if (self.editedNode != handle && self.endTextEditing() && !handle.isNone && !self.isInteractable(handle)) {
 			return false;
 		}
+		self.moveFocus(handle);
+		return true;
+	}
+
+	/// Gives `row` of an open menu the focus. A field whose text is being changed isn't left by that, since the menu can be the field's own.
+	public void setFocusInMenu(Handle<View> row) {
+		self.focus.follow(self);
+		if (self.focus.canFocus(self, row)) {
+			self.moveFocus(row);
+		}
+	}
+
+	private void moveFocus(Handle<View> handle) {
 		Handle<View> prev = self.focusedHandle;
 		if (!prev.isNone && self.tree.isValid(prev)) {
 			self.tree.setFocused(prev, false);
@@ -642,7 +655,6 @@ public class ControlHost {
 		if (!handle.isNone) {
 			self.tree.setFocused(handle, true);
 		}
-		return true;
 	}
 
 	/// Gives a key to the node that has the focus, and returns whether it did something with it.

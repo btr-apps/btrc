@@ -1,0 +1,201 @@
+//! CaretLine: where a caret stands in a line, and what lies between two places in it, also where letters are read from the right.
+
+import Library.Core.Text.Unicode;
+import Library.Fonts.{FontFace, LetterOrder};
+
+/// Pieces of a line that are no farther apart than this, as part of the text's size, are one. It's more than letters have between them.
+const f64 NEAR = 0.15;
+
+/// A piece of a line, in points from the line's start.
+public struct CaretSpan {
+	public const f64 left;
+	public const f64 right;
+}
+
+/// A letter with all that belongs to it, as a person moves past it.
+struct CaretLetter {
+	const i64 start;
+	const i64 end;
+	const f64 left;
+	const f64 right;
+	/// Whether it's read from the right, so a caret before it stands at its right edge.
+	const bool isFromRight;
+}
+
+/// The letters of one line with their edges, spaces and all. Whoever shows a caret keeps one and has it read the line again when its text changes.
+/// It measures with the same pen as the text itself.
+///
+/// In a word that is one picture, as those of Arabic are, all letters count as equally wide.
+public class CaretLine {
+	/// How long the line is, with the spaces at its end.
+	public f64 length { get; private set; } = 0.0;
+	/// How far the seen letters stand to the right of where they'd be in a line without the spaces at its ends. In a line from the right those at its
+	/// end lie on the left.
+	public f64 lead { get; private set; } = 0.0;
+	private const Vector<PlacedGlyph> glyphs = [];
+	/// In the order of the text.
+	private const Vector<CaretLetter> letters = [];
+	private f64 near = 0.0;
+
+	public CaretLine() {}
+
+	/// Takes `text` in `face`, or with letters that are all equally wide if there's no font yet.
+	public void read(FontFace? face, string text, LineSetting setting) {
+		self.glyphs.truncate(0);
+		self.letters.truncate(0);
+		self.near = setting.size * NEAR;
+		FontPen pen = FontPen(face, setting);
+		bool hasRight = false;
+		i64 at = 0;
+		while (at < text.length) {
+			i64 end = Unicode.graphemeEnd(text, at);
+			f64 left = pen.next;
+			i64 next = pen.addNext(text, at);
+			if (face != null && (pen.isSeen || pen.next > left)) {
+				PlacedGlyph glyph = pen.placed(0.0, 0.0, at);
+				self.glyphs.push(glyph);
+				hasRight = hasRight || isRight(text, glyph);
+			}
+			while (next < end) {
+				next = pen.addNext(text, next);
+			}
+			self.addLetters(text, at, next, left, pen.next, false);
+			at = next;
+		}
+		self.length = pen.next;
+		self.lead = 0.0;
+		if (face != null && hasRight) {
+			self.turn(face, text, setting);
+		}
+	}
+
+	/// Adds the letters from `start` to before `end`, which share the room between the two edges.
+	private void addLetters(string text, i64 start, i64 end, f64 left, f64 right, bool isFromRight) {
+		i64 count = 0;
+		for (i64 at = start; at < end; at = Unicode.graphemeEnd(text, at)) {
+			count += 1;
+		}
+		f64 each = (right - left) / f64(Math.max(1, count));
+		i64 at = start;
+		for (i64 i = 0; i < count; i += 1) {
+			i64 next = Unicode.graphemeEnd(text, at);
+			f64 from = isFromRight ? right - each * f64(i + 1) : left + each * f64(i);
+			self.letters.push(CaretLetter(at, next, from, from + each, isFromRight));
+			at = next;
+		}
+	}
+
+	/// Puts the letters in the order in which they are read. A sign without a width of its own goes with the letter before it.
+	private void turn(FontFace face, string text, LineSetting setting) {
+		f64 before = self.firstSeen(text);
+		orderLine(face, text, setting, self.glyphs, 0);
+		self.lead = self.firstSeen(text) - before;
+		self.letters.truncate(0);
+		for (i64 i = 0; i < self.glyphs.length; i += 1) {
+			PlacedGlyph glyph = self.glyphs[i];
+			i64 end = i + 1 < self.glyphs.length ? i64(self.glyphs[i + 1].at) : text.length;
+			self.addLetters(text, i64(glyph.at), end, f64(glyph.x), endOf(face, text, setting, glyph), self.isTurned(text, i));
+		}
+	}
+
+	/// How far on the left the first letter stands that isn't a space.
+	private f64 firstSeen(string text) {
+		f64? first = null;
+		for glyph in self.glyphs {
+			if (!isSpace(text, glyph)) {
+				f64 x = f64(glyph.x);
+				first = first == null ? x : Math.min(first, x);
+			}
+		}
+		return first == null ? 0.0 : first;
+	}
+
+	/// Whether the letter numbered `at` is read from the right. A space or a sign goes the way of the letters around it, and then it lies on the left
+	/// of the one before.
+	private bool isTurned(string text, i64 at) {
+		PlacedGlyph glyph = self.glyphs[at];
+		if (isRight(text, glyph) || isLeft(text, glyph) || isNumber(text, glyph)) {
+			return isRight(text, glyph);
+		}
+		return at > 0 ? self.glyphs[at - 1].x > glyph.x : self.glyphs.length > 1 && self.glyphs[1].x < glyph.x;
+	}
+
+	/// The letter at the byte `at`, or the last one at the end. Null in an empty line.
+	private CaretLetter? letterAt(i64 at) {
+		for each in self.letters {
+			if (at < each.end) {
+				return each;
+			}
+		}
+		return self.letters.isEmpty ? null : self.letters[self.letters.length - 1];
+	}
+
+	/// Whether the letter after a caret at the byte `at` is read from the right.
+	public bool isFromRightAt(i64 at) {
+		CaretLetter? letter = self.letterAt(at);
+		return letter != null && letter.isFromRight;
+	}
+
+	/// Where a caret stands before the byte `at`, or at the end.
+	public f64 caretAt(i64 at) {
+		CaretLetter? letter = self.letterAt(at);
+		if (letter == null) {
+			return 0.0;
+		}
+		bool isAfter = at >= letter.end;
+		return letter.isFromRight != isAfter ? letter.right : letter.left;
+	}
+
+	/// The place in the text where a caret stands nearest to `x`.
+	public i64 placeAt(f64 x) {
+		CaretLetter? nearest = null;
+		f64 way = 0.0;
+		for each in self.letters {
+			f64 beside = Math.max(0.0, Math.max(each.left - x, x - each.right));
+			if (nearest == null || beside < way) {
+				nearest = each;
+				way = beside;
+			}
+		}
+		if (nearest == null) {
+			return 0;
+		}
+		bool isLeftHalf = x < (nearest.left + nearest.right) * 0.5;
+		return isLeftHalf != nearest.isFromRight ? nearest.start : nearest.end;
+	}
+
+	/// Fills `into` with what the letters from the byte `from` to before `to` cover, from left to right. In a line with both directions these can be
+	/// several pieces. There are at most `most`: the nearest ones are joined until that's true.
+	public void spansOf(i64 from, i64 to, i64 most, Vector<CaretSpan> into) {
+		into.truncate(0);
+		for each in self.letters {
+			if (each.start >= from && each.end <= to) {
+				self.cover(CaretSpan(each.left, each.right), into);
+			}
+		}
+		while (into.length > Math.max(1, most)) {
+			i64 best = 0;
+			for (i64 at = 1; at + 1 < into.length; at += 1) {
+				best = into[at + 1].left - into[at].right < into[best + 1].left - into[best].right ? at : best;
+			}
+			into[best] = CaretSpan(into[best].left, into[best + 1].right);
+			into.removeAt(best + 1);
+		}
+	}
+
+	/// Adds `span` to the pieces in `into`, which stay in their order and stay apart.
+	private void cover(CaretSpan span, Vector<CaretSpan> into) {
+		f64 left = span.left;
+		f64 right = span.right;
+		i64 at = 0;
+		while (at < into.length && into[at].right < left - self.near) {
+			at += 1;
+		}
+		while (at < into.length && into[at].left <= right + self.near) {
+			left = Math.min(left, into[at].left);
+			right = Math.max(right, into[at].right);
+			into.removeAt(at);
+		}
+		into.insert(at, CaretSpan(left, right));
+	}
+}

@@ -242,8 +242,10 @@ public class Cupertino extends DrawnTheme {
 		return self.finished(look.round(self.controlCorner(part)), part);
 	}
 
+	/// A button that deletes is red in a question and under a finger. In a window it looks like any other one.
 	private Look plainButton(Part part) {
-		switch (part.role) {
+		Role role = part.role == Role.Danger && !part.isTouched && part.place != Place.Dialog ? Role.Plain : part.role;
+		switch (role) {
 			case Role.Main, Role.Send:
 				return self.filled(part, part.isPressed ? BLUE_HELD : BLUE, part.isEnabled ? 1.0 : 0.69);
 			case Role.Danger:
