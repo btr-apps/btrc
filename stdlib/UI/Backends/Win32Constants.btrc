@@ -290,6 +290,7 @@ const u32 DWMSBT_MAINWINDOW = 2;
 const u32 SRCCOPY = 0x00CC0020;
 const u32 CLEARTYPE_QUALITY = 5;
 const u32 DEFAULT_CHARSET = 1;
+const u32 FR_PRIVATE = 0x10;
 const i32 FW_NORMAL = 400;
 
 /// How many pixels an inch has on a display that isn't scaled. There a point is a pixel.

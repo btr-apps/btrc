@@ -5,7 +5,7 @@
 import Library.Core.Bytes.ASCII;
 import Library.Core.Collections.{Handle, HandleMap};
 import Library.Interop.Windows.WideString;
-import Library.UI.Backends.{Win32Constants, Win32TextLayout};
+import Library.UI.Backends.{Win32Constants, Win32Fonts, Win32TextLayout};
 import Library.Geometry.Rect;
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
@@ -63,13 +63,14 @@ class SystemFont {
 	/// How its texts are shaped, or null for the font's own way.
 	const IDWriteTypography? features;
 
-	SystemFont(IDWriteFactory factory, string family, f64 size, i32 weight, bool isForSigns = false, bool hasEqualDigits = false) {
+	/// `fonts` has the family when Windows hasn't.
+	SystemFont(IDWriteFactory factory, FontCollection? fonts, string family, f64 size, i32 weight, bool isForSigns = false, bool hasEqualDigits = false) {
 		self.isForSigns = isForSigns;
 		self.features = hasEqualDigits ? equalDigits(factory) : null;
 		self.family = family;
 		self.size = size;
 		self.weight = weight;
-		IDWriteTextFormat format = IDWriteFactory_CreateTextFormat(factory, utf8ToWideNullTerminated(family), weight, DWRITE_STYLE_NORMAL, DWRITE_STRETCH_NORMAL, f32(size), utf8ToWideNullTerminated(""));
+		IDWriteTextFormat format = IDWriteFactory_CreateTextFormat(factory, utf8ToWideNullTerminated(family), fonts, weight, DWRITE_STYLE_NORMAL, DWRITE_STRETCH_NORMAL, f32(size), utf8ToWideNullTerminated(""));
 		// A label of Windows has lines of whole pixels, each as high as the font, and no room between them. So lines are evenly far
 		// apart, and the leading is 0.
 		TextLayout line = TextLayout.of(factory, utf8ToWideNullTerminated("x").sliceTo(1), format);
@@ -165,10 +166,17 @@ i32 codeOfIcon(IconKind icon) {
 	return code;
 }
 
+/// Whether one of `fonts` is of `family`.
+bool hasFamily(FontCollection fonts, string family) {
+	var (_index, exists) = IDWriteFontCollection_FindFamilyName(fonts, utf8ToWideNullTerminated(family));
+	return exists != 0;
+}
+
 /// The fonts of the program. Its texts have a few kinds, so a font is found by looking at all of them.
 class SystemFonts {
 	const IDWriteFactory factory;
-	private const IDWriteFontCollection known;
+	private const FontCollection known;
+	private const BroughtFonts brought = BroughtFonts();
 	/// Whether Windows has the font of Windows 11, which has another shape for small and for large texts.
 	private const bool isVariable;
 	private const string symbols;
@@ -183,16 +191,11 @@ class SystemFonts {
 
 	SystemFonts() {
 		IDWriteFactory factory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, IID_IDWriteFactory);
-		IDWriteFontCollection known = IDWriteFactory_GetSystemFontCollection(factory, 0);
+		FontCollection known = IDWriteFactory_GetSystemFontCollection(factory, 0);
 		self.factory = factory;
 		self.known = known;
-		self.isVariable = SystemFonts.has(known, VARIABLE_FONT);
-		self.symbols = SystemFonts.has(known, SYMBOL_FONT) ? SYMBOL_FONT : OLDER_SYMBOL_FONT;
-	}
-
-	private static bool has(IDWriteFontCollection known, string family) {
-		var (_index, exists) = IDWriteFontCollection_FindFamilyName(known, utf8ToWideNullTerminated(family));
-		return exists != 0;
+		self.isVariable = hasFamily(known, VARIABLE_FONT);
+		self.symbols = hasFamily(known, SYMBOL_FONT) ? SYMBOL_FONT : OLDER_SYMBOL_FONT;
 	}
 
 	/// `text` as DirectWrite sets it in `font`. Who keeps it calls `release`.
@@ -243,10 +246,12 @@ class SystemFonts {
 		f64 size = usual * self.textScale;
 		string family = !self.isVariable ? OLDER_TEXT_FONT : size < SMALL_UNTIL ? "Segoe UI Variable Small" : size < TEXT_UNTIL ? VARIABLE_FONT : "Segoe UI Variable Display";
 		string? own = wanted.family;
-		if (own != null && SystemFonts.has(self.known, own)) {
+		bool isKnown = own != null && hasFamily(self.known, own);
+		FontCollection? brought = own != null && !isKnown ? self.brought.having(own) : null;
+		if (own != null && (isKnown || brought != null)) {
 			family = own;
 		}
-		SystemFont made = SystemFont(self.factory, family, size, weight, false, wanted.hasEqualDigits);
+		SystemFont made = SystemFont(self.factory, brought, family, size, weight, false, wanted.hasEqualDigits);
 		self.fonts.push(KnownFont(wanted, made));
 		return made;
 	}
@@ -257,7 +262,7 @@ class SystemFonts {
 				return font;
 			}
 		}
-		SystemFont made = SystemFont(self.factory, self.symbols, size, 400, true);
+		SystemFont made = SystemFont(self.factory, null, self.symbols, size, 400, true);
 		self.symbolFonts.push(made);
 		return made;
 	}
@@ -508,6 +513,7 @@ struct SizedFont {
 	/// In pixels.
 	const i32 height;
 	const i32 weight;
+	const string family;
 	const Win32Font font;
 }
 
@@ -521,12 +527,12 @@ class ControlFonts {
 	Win32Font of(SystemFont font, f64 scale) {
 		i32 height = i32(Math.round(font.size * scale));
 		for known in self.made {
-			if (known.height == height && known.weight == font.weight) {
+			if (known.height == height && known.weight == font.weight && known.family == font.family) {
 				return known.font;
 			}
 		}
 		Win32Font made = CreateFontW(-height, 0, 0, 0, font.weight, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, utf8ToWideNullTerminated(font.family));
-		self.made.push(SizedFont(height, font.weight, made));
+		self.made.push(SizedFont(height, font.weight, font.family, made));
 		return made;
 	}
 

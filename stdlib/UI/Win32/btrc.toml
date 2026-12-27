@@ -69,7 +69,7 @@ symbols = [
 	"ShutdownBlockReasonCreate", "ShutdownBlockReasonDestroy", "InvalidateRect", "ValidateRect", "UpdateWindow", "RedrawWindow", "BeginPaint",
 	"EndPaint", "EnableWindow", "SetFocus", "GetFocus", "GetForegroundWindow", "GetDC", "GetWindowDC", "GetDCEx", "ReleaseDC", "CreateCompatibleDC", "DeleteDC",
 	"CreateDIBSection", "SelectObject", "putBack", "DeleteObject", "deleteFont", "deleteBrush", "BitBlt", "PrintWindow", "GdiFlush", "CreateSolidBrush",
-	"FillRect", "fillWith", "colorText", "colorGround", "CreateFontW", "GetSysColor", "DwmSetWindowAttribute", "DwmExtendFrameIntoClientArea",
+	"FillRect", "fillWith", "colorText", "colorGround", "CreateFontW", "AddFontResourceExW", "GetSysColor", "DwmSetWindowAttribute", "DwmExtendFrameIntoClientArea",
 	"DwmFlush", "DwmGetCompositionTimingInfo", "SetWindowTheme", "SetWindowThemeAttribute", "MonitorFromWindow", "GetMonitorInfoW", "EnumDisplaySettingsW",
 	"SystemParametersInfoW", "GetKeyState", "MapVirtualKeyW", "SetCapture", "ReleaseCapture", "GetCapture", "GetDoubleClickTime", "GetCursorPos",
 	"SetScrollInfo", "GetScrollInfo", "ShowScrollBar", "GetPointerInfoHistory", "GetPointerPenInfoHistory", "GetMouseMovePointsEx",
@@ -113,6 +113,7 @@ CreateActCtxW = { status = "none" }
 SetProcessDpiAwarenessContext = { status = "none", parameters = { arg0 = "as:u64" } }
 GetClassInfoExW = { parameters = { arg0 = "null", arg1 = "wide_text", arg2 = "handle:WNDCLASSEXW" } }
 RegisterClassExW = { status = "none", parameters = { arg0 = "handle:WNDCLASSEXW" } }
+AddFontResourceExW = { status = "none", parameters = { arg0 = "wide_text", arg2 = "null" } }
 CreateWindowExW = { status = "nullWin", parameters = { arg1 = "wide_text", arg2 = "wide_text", arg8 = "nullable", arg9 = "null", arg10 = "null", arg11 = "null" } }
 createControl = { of = "CreateWindowExW", status = "nullWin", parameters = { arg1 = "wide_text", arg2 = "wide_text", arg8 = "nonnull", arg9 = "as:u64", arg10 = "null", arg11 = "null" } }
 DestroyWindow = { status = "none" }
@@ -479,30 +480,39 @@ TaskDialogIndirect = { blocking = "io", parameters = { arg0 = "handle:TASKDIALOG
 [[native.bindings]]
 module = "Library.UI.Win32.RawDirectWrite"
 os = ["windows"]
-sdk-header = ["windows.h", "dwrite.h"]
+sdk-header = ["windows.h", "dwrite.h", "dwrite_3.h"]
 symbols = [
 	"DWriteCreateFactory", "IDWriteFactory_CreateTextFormat", "IDWriteFactory_CreateTextLayout", "IDWriteTextFormat_SetWordWrapping",
 	"IDWriteTextFormat_SetTrimming", "IDWriteTextFormat_SetLineSpacing", "DWRITE_LINE_METRICS", "IDWriteFactory_CreateEllipsisTrimmingSign",
 	"releaseLayout", "IDWriteTextLayout_SetTrimming", "IDWriteTextLayout_SetMaxWidth", "IDWriteTextLayout_SetMaxHeight", "IDWriteTextLayout_GetMetrics",
 	"IDWriteTextLayout_GetLineMetrics", "IDWriteTextLayout_SetTextAlignment", "IDWriteTextLayout_SetTypography", "IDWriteFactory_CreateTypography",
 	"IDWriteTypography_AddFontFeature", "IDWriteFactory_GetSystemFontCollection", "IDWriteFontCollection_FindFamilyName",
+	"createFactory5", "IDWriteFactory5_CreateFontSetBuilder", "IDWriteFactory5_CreateFontFileReference", "IDWriteFontSetBuilder1_AddFontFile",
+	"IDWriteFontSetBuilder1_CreateFontSet", "IDWriteFactory5_CreateFontCollectionFromFontSet",
 ]
 
 [native.bindings.resources]
 # Who has the last copy of a text ends it, so that a list which sets a new one for each row allocates nothing.
 IDWriteTextLayout = { types = ["IDWriteTextLayout *"], ownership = "borrowed" }
+# The fonts of Windows, or those that the app brings.
+FontCollection = { types = ["IDWriteFontCollection *", "IDWriteFontCollection1 *"], ownership = "counted", retain = "btrc__com_addref_call__", release = "btrc__com_release_call__" }
 
 [native.bindings.overrides]
 DWriteCreateFactory = { parameters = { arg2 = "out_handle:IDWriteFactory" } }
-IDWriteFactory_CreateTextFormat = { parameters = { arg1 = "wide_text", arg2 = "null", arg7 = "wide_text", arg8 = "out_handle:IDWriteTextFormat" } }
+IDWriteFactory_CreateTextFormat = { parameters = { arg1 = "wide_text", arg2 = "nullable", arg7 = "wide_text", arg8 = "out_handle:IDWriteTextFormat" } }
 IDWriteFactory_CreateTextLayout = { parameters = { arg1 = "buffer:arg2", arg6 = "out_handle:IDWriteTextLayout" } }
 IDWriteFactory_CreateEllipsisTrimmingSign = { parameters = { arg2 = "out_handle:IDWriteInlineObject" } }
 IDWriteFactory_CreateTypography = { parameters = { arg1 = "out_handle:IDWriteTypography" } }
-IDWriteFactory_GetSystemFontCollection = { parameters = { arg1 = "out_handle:IDWriteFontCollection" } }
+IDWriteFactory_GetSystemFontCollection = { parameters = { arg1 = "out_handle:FontCollection" } }
 IDWriteFontCollection_FindFamilyName = { parameters = { arg1 = "wide_text", arg2 = "out", arg3 = "out" } }
 releaseLayout = { of = "IDWriteTextLayout_Release", status = "none" }
 IDWriteTextLayout_GetMetrics = { parameters = { arg1 = "out" } }
 IDWriteTextLayout_GetLineMetrics = { status = "none", parameters = { arg1 = "nullable_raw_buffer", arg3 = "out" } }
+createFactory5 = { of = "DWriteCreateFactory", parameters = { arg2 = "out_handle:IDWriteFactory5" } }
+IDWriteFactory5_CreateFontSetBuilder = { parameters = { arg1 = "out_handle:IDWriteFontSetBuilder1" } }
+IDWriteFactory5_CreateFontFileReference = { parameters = { arg1 = "wide_text", arg2 = "null", arg3 = "out_handle:IDWriteFontFile" } }
+IDWriteFontSetBuilder1_CreateFontSet = { parameters = { arg1 = "out_handle:IDWriteFontSet" } }
+IDWriteFactory5_CreateFontCollectionFromFontSet = { parameters = { arg2 = "out_handle:FontCollection" } }
 
 [[native.bindings]]
 module = "Library.UI.Win32.RawDirect2D"
