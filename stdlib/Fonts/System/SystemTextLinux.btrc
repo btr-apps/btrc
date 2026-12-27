@@ -41,7 +41,7 @@ public class SystemPen {
 		MemoryRange<u8> bytes = MemoryRange.allocate<u8>(width * height * PIXEL_BYTES);
 		bytes.fill(0);
 		PangoSheet sheet = sheetOn(bytes, width, height);
-		PangoDrawing drawing = cairo_create(sheet);
+		PangoDrawing drawing = drawingOf(sheet);
 		cairo_move_to(drawing, f64(around), f64(above) - baseline);
 		pango_cairo_show_layout(drawing, self.wordsOf(text, pixels, drawing));
 		cairo_surface_flush(sheet);
@@ -54,14 +54,21 @@ public class SystemPen {
 	}
 
 	private PangoWords wordsOf(string text, f64 pixels, PangoDrawing drawing) {
-		PangoWords words = pango_cairo_create_layout(drawing);
-		PangoEdges edges = cairo_font_options_create();
+		PangoWords? words = pango_cairo_create_layout(drawing);
+		PangoEdges? edges = cairo_font_options_create();
+		PangoFontName? name = pango_font_description_from_string(self.isBold ? "sans-serif Semi-Bold" : "sans-serif");
+		if (words == null || edges == null || name == null) {
+			throw PlatformError("pango_cairo_create_layout", -1);
+		}
+		PangoSettings? settings = pango_layout_get_context(words);
+		if (settings == null) {
+			throw PlatformError("pango_layout_get_context", -1);
+		}
 		cairo_font_options_set_antialias(edges, CAIRO_ANTIALIAS_GRAY);
 		cairo_font_options_set_hint_style(edges, CAIRO_HINT_STYLE_NONE);
 		cairo_font_options_set_hint_metrics(edges, CAIRO_HINT_METRICS_OFF);
-		pango_cairo_context_set_font_options(pango_layout_get_context(words), edges);
+		pango_cairo_context_set_font_options(settings, edges);
 		pango_layout_context_changed(words);
-		PangoFontName name = pango_font_description_from_string(self.isBold ? "sans-serif Semi-Bold" : "sans-serif");
 		pango_font_description_set_absolute_size(name, pixels * PANGO_UNITS);
 		pango_layout_set_font_description(words, name);
 		pango_layout_set_text(words, text, i32(text.length));
@@ -70,9 +77,21 @@ public class SystemPen {
 }
 
 PangoSheet sheetOn(MemoryRange<u8> bytes, i64 width, i64 height) {
-	return cairo_image_surface_create_for_data(bytes, CAIRO_FORMAT_ARGB32, i32(width), i32(height), i32(width * PIXEL_BYTES));
+	PangoSheet? sheet = cairo_image_surface_create_for_data(bytes, CAIRO_FORMAT_ARGB32, i32(width), i32(height), i32(width * PIXEL_BYTES));
+	if (sheet == null) {
+		throw PlatformError("cairo_image_surface_create_for_data", -1);
+	}
+	return sheet;
+}
+
+PangoDrawing drawingOf(PangoSheet sheet) {
+	PangoDrawing? drawing = cairo_create(sheet);
+	if (drawing == null) {
+		throw PlatformError("cairo_create", -1);
+	}
+	return drawing;
 }
 
 PangoDrawing drawingOn(MemoryRange<u8> bytes, i64 width, i64 height) {
-	return cairo_create(sheetOn(bytes, width, height));
+	return drawingOf(sheetOn(bytes, width, height));
 }
