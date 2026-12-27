@@ -294,6 +294,8 @@ public class WinUIBackend implements IUIBackend, IUIQuestions, IUIMenuButtons, I
 		return self.live != null && self.menuButtons.openBelow(handle);
 	}
 
+	public bool isInText { get => false; }
+
 	public bool editText(TextEdit edit) {
 		return self.live != null && editIn(self.peers[self.focusShown], edit);
 	}
