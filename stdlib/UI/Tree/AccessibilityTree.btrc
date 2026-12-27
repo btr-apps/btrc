@@ -5,12 +5,12 @@
 //! from the same tree as the picture, and it's worked out when somebody asks. Nothing is kept, so a window that no reader looks at pays nothing.
 
 import Library.Core.Collections.Handle;
-import Library.Core.Text.UTF8;
+import Library.Core.Text.SecretText;
 import Library.Geometry.{Point, Rect};
 import Library.UI.Backends.{DrawnWindow, UIBackend};
 import Library.UI.{ControlCatalog, Inspection};
 import Library.UI.Items.ShownItem;
-import Library.UI.Tree.{ControlHost, NodeHandlers, NodeMenu, OptionParts, Session, TextParts, ValueText, ViewTree};
+import Library.UI.Tree.{ControlHost, FieldParts, NodeHandlers, NodeMenu, OptionParts, Session, TextParts, ValueText, ViewTree};
 import Library.UI.View.View;
 
 /// How far a reader moves a slider with one step, as a part of the way from its least to its greatest value.
@@ -25,7 +25,10 @@ public enum AccessibleRole : u8 {
 	RadioGroup, RadioButton,
 	/// The same for the parts of a window.
 	TabList, Tab,
-	Progress, Level, ScrollArea,
+	Progress, Level,
+	/// A sign of work of which nobody knows how long it takes.
+	Busy,
+	ScrollArea,
 	/// A list, a tree, and an item in either.
 	List, Tree, Item,
 	Toolbar, Popover, Dialog, WebPage,
@@ -246,7 +249,7 @@ public class AccessibilityTree {
 			case ControlKind.SegmentedControl:
 				return isTabs(tree, part.node) ? AccessibleRole.TabList : AccessibleRole.RadioGroup;
 			case ControlKind.ProgressIndicator:
-				return AccessibleRole.Progress;
+				return isEndless(tree, part.node) ? AccessibleRole.Busy : AccessibleRole.Progress;
 			case ControlKind.LevelIndicator:
 				return AccessibleRole.Level;
 			case ControlKind.Viewport:
@@ -289,7 +292,8 @@ public class AccessibilityTree {
 			case ControlKind.TextField, ControlKind.SearchField:
 				return tree.textOf(part.node);
 			case ControlKind.PasswordField:
-				return "\u{2022}".repeat(UTF8.codePointCount(tree.textOf(part.node)));
+				SecretText? secret = secretOf(self.host, part.node);
+				return secret == null ? "" : "\u{2022}".repeat(charactersIn(secret.bytes));
 			case ControlKind.Picker, ControlKind.SegmentedControl:
 				return tree.chosenOptionOf(part.node);
 			case ControlKind.Slider:
@@ -314,7 +318,7 @@ public class AccessibilityTree {
 			case ControlKind.Slider:
 				return AccessibleRange(tree.valueOf(part.node), tree.minValueOf(part.node), tree.maxValueOf(part.node));
 			case ControlKind.ProgressIndicator, ControlKind.LevelIndicator:
-				return AccessibleRange(tree.progressOf(part.node), 0.0, 1.0);
+				return isEndless(tree, part.node) ? null : AccessibleRange(tree.progressOf(part.node), 0.0, 1.0);
 			default:
 				return null;
 		}
@@ -365,9 +369,9 @@ public class AccessibilityTree {
 		return self.has(part) && self.host.tree.isEnabled(part.node);
 	}
 
-	/// Whether `part` stands for work that is going on.
+	/// Whether `part` stands for work that is going on: words such as "Thinking", or a bar of which nobody knows when it ends.
 	public bool isBusyPart(AccessiblePart part) {
-		return self.has(part) && isBusy(self.host.tree, part.node);
+		return self.has(part) && (isBusy(self.host.tree, part.node) || isEndless(self.host.tree, part.node));
 	}
 
 	/// Whether `part` can have the keys.
@@ -470,7 +474,7 @@ public class AccessibilityTree {
 		if (!self.isEnabled(part) || !controlIsTyped(self.host.tree.kindOf(part.node))) {
 			return false;
 		}
-		bool isSet = self.host.dispatchSetText(part.node, text);
+		bool isSet = typeText(self.host, part.node, text);
 		self.session.finishInput();
 		return isSet;
 	}

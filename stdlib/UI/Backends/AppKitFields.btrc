@@ -63,7 +63,11 @@ void showText(ControlHost? host, Handle<View> handle, NSView field, string text)
 
 /// The text of `field` in UTF-16, for a password. The caller wipes it.
 MemoryRange<u16> unitsIn(NSView field) {
-	NSString? text = NSControl_stringValue(field);
+	return unitsInText(NSControl_stringValue(field));
+}
+
+/// The same for `text`.
+MemoryRange<u16> unitsInText(NSString? text) {
 	i64 length = text != null ? i64(NSString_length(text)) : 0;
 	MemoryRange<u16> units = MemoryRange.allocate<u16>(length);
 	for (i64 i = 0; text != null && i < length; i += 1) {

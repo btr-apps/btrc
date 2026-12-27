@@ -561,6 +561,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 			self.useCommands();
 		}
 		self.active.value = isActive;
+		self.drawn?.setActive(isActive);
 	}
 
 	/// Says that a person may be able to have more windows of the app now, or no longer, as when a phone is unfolded or the app moves to another

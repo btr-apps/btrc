@@ -39,8 +39,11 @@ public interface IUIDrawnControls {
 	/// Where the choice `index` of the control `node` is in the window, or null when it isn't seen.
 	Rect? placeOfChoice(Handle<View> node, i64 index);
 
+	/// Hears that the window has the keys of the system now, or no longer.
+	void setActive(bool isActive);
+
 	/// Shows the window as a person sees it at `seenAt`, on the clock of `Clock.monotonicNanos`. The session has brought the views up to date before.
-	/// Returns whether something moves, so that the next frame is needed as well.
+	/// Returns whether something moves that a person sees, so that the next frame is needed as well.
 	bool showFrame(i64 seenAt);
 }
 
@@ -51,6 +54,8 @@ public struct FieldText {
 	public const TextSpan selected;
 	/// The letters that an input method still composes, or none.
 	public const TextSpan marked;
+	/// Whether it's a password. The text has only a dot for each character then.
+	public const bool isSecret = false;
 }
 
 /// The content of a drawn window, as its view needs it. All places are in points from the upper left corner of the window's content.
@@ -61,6 +66,9 @@ public interface IUIDrawnContent {
 	/// Puts `text` into the field that has the keys: in the place of what was composed, or else of what is selected, or of `instead`, as when a
 	/// letter gets its accent afterwards. False without such a field.
 	bool typed(string text, TextSpan? instead = null);
+
+	/// The same for a field whose text `isSecret`, with letters in UTF-16 that are in no string. The caller wipes them.
+	bool typedSecret(const MemoryRange<u16> units, TextSpan? instead = null);
 
 	/// Shows `letters` that the input method composes, in which `chosen` is selected or has the caret. Without letters the person has given up.
 	bool compose(string letters, TextSpan chosen, TextSpan? instead = null);
@@ -96,6 +104,9 @@ public interface IUIDrawnView {
 
 	/// Shows the pointer for a text, or the usual one.
 	@noThrow void usePointer(bool isOverText);
+
+	/// Says whether a password is typed now. The system then keeps the keys from other programs, as it does for a field of its own.
+	@noThrow void guardTyping(bool isSecret);
 
 	/// Tells a screen reader, if one listens, that the window shows something else now, and whether another part of it has the keys.
 	@noThrow void tellReader(bool hasOtherFocus);
