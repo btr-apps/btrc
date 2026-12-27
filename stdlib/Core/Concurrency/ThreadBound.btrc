@@ -45,7 +45,7 @@ public class BoundPlace<T> {
 	public BoundPlace() {}
 
 	/// The value, or null while a work has it, before it's made, after its end, and on every other thread.
-	@send public MutexGuard<T>? tryLock() {
+	@exclusive @send public MutexGuard<T>? tryLock() {
 		return self.owner.get() == Thread.current() ? self.value?.tryLock() : null;
 	}
 
