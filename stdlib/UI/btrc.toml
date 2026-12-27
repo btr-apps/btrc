@@ -199,7 +199,7 @@ symbols = [
 	"NSResponder.init", "NSString.stringWithCharacters:length:", "NSString.length",
 	"NSString.dataUsingEncoding:allowLossyConversion:",
 	"NSArray.array", "NSArray.count", "NSArray.objectAtIndex:",
-	"NSMutableArray.arrayWithCapacity:", "NSMutableArray.addObject:", "NSURL.fileURLWithPath:", "NSURL.path",
+	"NSMutableArray.arrayWithCapacity:", "NSMutableArray.addObject:", "NSURL.fileURLWithPath:isDirectory:", "NSURL.path",
 	"NSData.dataWithBytes:length:", "NSData.getBytes:length:", "NSData.length",
 	"NSDate.distantPast", "NSDate.dateWithTimeIntervalSinceNow:",
 	"NSEvent.otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:",
