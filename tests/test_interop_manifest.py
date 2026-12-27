@@ -411,8 +411,8 @@ class StructsOfObjectiveC(Interop):
     def test_the_copy_of_a_structure_has_the_limit_of_its_header(self):
         module = module_for(
             "#pragma pack(push, 2)\ntypedef struct { char pitch; double length; } note_t;\n#pragma pack(pop)\n"
-            "struct chord { double length; };\n@interface Song\n- (void)play:(note_t)note with:(struct chord)chord;\n@end\n",
-            ["Song.play:with:"], "apple", "macos", objc_compiler())
+            "struct chord { double length; };\n@class Song;\nvoid play(note_t note, struct chord chord);\n",
+            ["play"], "apple", "macos", objc_compiler())
         self.assertIn('@externRecordCopy("note_t", "note_t", " char pitch; double length;", ", 2");\n', module)
         self.assertIn('@externTagCopy("struct chord", "struct_chord", " double length;", "");\n', module)
 
