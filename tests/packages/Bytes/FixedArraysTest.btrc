@@ -1,0 +1,74 @@
+//! Fixed arrays that are read from a range of memory, and written into one, at any address.
+
+import Library.Testing.Expect;
+
+/// Tries every place for `N` elements, in the range and around it, against one read or write after the other. Returns how many were wrong.
+i64 wrongPlaces<T : bitwise, N : Number>(MemoryRange<T> range, T[N] values, Function<T(i64)> valueAt) {
+	i64 wrong = 0;
+	for (i64 at = -3; at <= range.length + 3; at += 1) {
+		for (i64 i = 0; i < range.length; i += 1) {
+			range[i] = valueAt(i);
+		}
+		bool isInside = at >= 0 && at + values.length <= range.length;
+		try {
+			T[N] before = range.getArray<N>(at);
+			for (i64 i = 0; i < before.length; i += 1) {
+				wrong += before[i] == valueAt(at + i) ? 0 : 1;
+			}
+			wrong += isInside ? 0 : 1;
+		} catch (IndexError error) {
+			wrong += isInside ? 1 : 0;
+		}
+		try {
+			range.setArray(at, values);
+			wrong += isInside ? 0 : 1;
+		} catch (IndexError error) {
+			wrong += isInside ? 1 : 0;
+		}
+		for (i64 i = 0; i < range.length; i += 1) {
+			bool isWritten = isInside && i >= at && i < at + values.length;
+			wrong += range[i] == (isWritten ? values[i - at] : valueAt(i)) ? 0 : 1;
+		}
+	}
+	return wrong;
+}
+
+/// The range itself starts at every address too. Nothing beside the elements changes, and where one of them has no place, none is written.
+@test void fixedArraysAtAnyAddress() {
+	u8[16] bytes = [0; 16];
+	i16[5] words = [-1, 2, -3, 4, -5];
+	f32[4] numbers = [0.5, -1.5, 2.5, -3.5];
+	for (i64 i = 0; i < 16; i += 1) {
+		bytes[i] = u8(200 + i);
+	}
+	for (i64 start = 0; start < 9; start += 1) {
+		MemoryRange<u8> memory = MemoryRange.allocate<u8>(100).sliceFrom(start);
+		Expect.equal(wrongPlaces<u8, 16>(memory.sliceTo(40), bytes, (i64 i) => u8(i)), 0, f"bytes from {start}");
+		Expect.equal(wrongPlaces<u8, 16>(memory.sliceTo(9), bytes, (i64 i) => u8(i)), 0, f"a short range from {start}");
+		Expect.equal(wrongPlaces<i16, 5>(memory.sliceTo(40).viewAs<i16>(), words, (i64 i) => i16(300 + i)), 0, f"words from {start}");
+		Expect.equal(wrongPlaces<f32, 4>(memory.sliceTo(40).viewAs<f32>(), numbers, (i64 i) => f32(i)), 0, f"numbers from {start}");
+	}
+}
+
+bool isOutside(Function<void()> action) {
+	try {
+		action();
+		return false;
+	} catch (IndexError error) {
+		return true;
+	}
+}
+
+/// These places are so far away that their sum with the length has no `i64`.
+@test void fixedArraysFarOutsideOfTheRange() {
+	u8[16] bytes = [0; 16];
+	MemoryRange<u8> none = MemoryRange.allocate<u8>(0);
+	for far in [I64_MAX, I64_MIN, I64_MAX - 15] {
+		Expect.isTrue(isOutside(() => {
+			none.setArray(far, bytes);
+		}), f"written at {far}");
+		Expect.isTrue(isOutside(() => {
+			none.getArray<16>(far);
+		}), f"read at {far}");
+	}
+}

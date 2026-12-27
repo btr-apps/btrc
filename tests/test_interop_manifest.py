@@ -393,26 +393,6 @@ class FieldTypes(Interop):
 class StructsOfObjectiveC(Interop):
     """No C file can include the headers of Metal, so the binding's C declares their structures itself."""
 
-    @live_macos
-    def test_a_method_takes_and_gives_a_structure(self):
-        row = "MTLRenderPassColorAttachmentDescriptor"
-        flat = "MTLTextureDescriptor.texture2DDescriptorWithPixelFormat:width:height:mipmapped:"
-        manifest = (
-            'symbols = []\n[[native.bindings]]\nmodule = "App.Metal"\nconventions = "apple"\n'
-            'sdk-header = ["objc/runtime.h", "Metal/MTLRenderPass.h", "Metal/MTLTexture.h"]\n'
-            f'symbols = ["MTLRenderPassDescriptor.renderPassDescriptor", "MTLRenderPassDescriptor.colorAttachments", "{flat}", '
-            f'"{row}Array.objectAtIndexedSubscript:", "{row}.clearColor", "{row}.setClearColor:", '
-            '"MTLTextureDescriptor.pixelFormat", "MTLPixelFormatRGBA8Unorm", '
-            '"MTLTexture.getBytes:bytesPerRow:fromRegion:mipmapLevel:"]\n[native.bindings.overrides.'
-            '"MTLTexture.getBytes:bytesPerRow:fromRegion:mipmapLevel:"]\nparameters = { pixelBytes = "raw_buffer" }\n')
-        self.prints(["0.25 0.5 0.75 1", "70"], manifest, "", (
-            "import App.Metal;\n\nvoid main() {\n\tMTLRenderPassDescriptor pass = MTLRenderPassDescriptor_renderPassDescriptor();\n"
-            f"\t{row} first = {row}Array_objectAtIndexedSubscript(MTLRenderPassDescriptor_colorAttachments(pass), 0);\n"
-            f"\t{row}_setClearColor(first, MTLClearColor(0.25, 0.5, 0.75, 1.0));\n\tMTLClearColor color = {row}_clearColor(first);\n"
-            '\tConsole.print(f"{color.red} {color.green} {color.blue} {color.alpha}");\n'
-            f"\tMTLTextureDescriptor flat = {flat.replace('.', '_').replace(':', '_')[:-1]}(MTLPixelFormatRGBA8Unorm(), 4, 4, false);\n"
-            "\tConsole.print(MTLTextureDescriptor_pixelFormat(flat));\n}\n"))
-
 
     def test_the_copy_of_a_structure_has_the_limit_of_its_header(self):
         unit = read_text(
@@ -422,18 +402,6 @@ class StructsOfObjectiveC(Interop):
         module = bound(conventions.load_conventions(loader.load(ROOT / "spec"))["c"], unit, ["play"])
         self.assertIn('@externRecordCopy("note_t", "note_t", " char pitch; double length;", ", 2");\n', module)
         self.assertIn('@externTagCopy("struct chord", "struct_chord", " double length;", "");\n', module)
-
-    @live_macos
-    def test_a_function_and_a_variable_of_an_objective_c_header(self):
-        self.prints(["true", "true", "true"], (
-            'symbols = []\n[[native.bindings]]\nmodule = "App.Metal"\n'
-            'sdk-header = ["objc/runtime.h", "Foundation/NSString.h", "Metal/MTLDevice.h", "Metal/MTLCommandBuffer.h"]\n'
-            'symbols = ["MTLCreateSystemDefaultDevice", "MTLDevice.hasUnifiedMemory", "MTLCommandBufferErrorDomain", '
-            '"NSString.length"]\n[native.bindings.resources]\nMTLObject = { types = ["id"], prefixes = ["MTL"] }\n'), "", (
-            "import App.Metal;\n\nvoid main() {\n\tMTLObject? device = MTLCreateSystemDefaultDevice();\n"
-            "\tConsole.print(device != null);\n\tif (device != null) {\n"
-            "\t\tConsole.print(MTLDevice_hasUnifiedMemory(device));\n\t}\n"
-            "\tNSString domain = MTLCommandBufferErrorDomain();\n\tConsole.print(NSString_length(domain) > 5);\n}\n"))
 
 
 class MethodsOfObjectiveC(Interop):
@@ -451,54 +419,15 @@ class MethodsOfObjectiveC(Interop):
         self.prints(lines, entry, "", f"import App.Kit;\n\nvoid main() {{\n{program}}}\n")
 
     @live_macos
-    def test_a_class_gets_the_methods_of_its_superclass_and_protocols(self):
-        self.runs(["1", "true"], self.entry(
-            "NSMutableArray.new NSMutableArray.addObject: NSMutableArray.count NSMutableArray.isEqual:"), (
-            "\tAny? list = NSMutableArray_new();\n\tif (list != null) {\n\t\tNSMutableArray_addObject(list, list);\n"
-            "\t\tConsole.print(NSMutableArray_count(list));\n"
-            "\t\tConsole.print(NSMutableArray_isEqual(list, list));\n\t}\n"))
-
-    @live_macos
-    def test_a_property_with_a_getter_leaves_its_name_to_a_method(self):
-        self.runs(["true"], self.entry("NSMenuItem.separatorItem NSMenuItem.isSeparatorItem"), (
-            "\tConsole.print(NSMenuItem_isSeparatorItem(NSMenuItem_separatorItem()));\n"))
-
-    @live_macos
     def test_a_name_of_a_class_method_and_of_another_says_which(self):
         self.refuses("bind '+NSThread.isMainThread' or '-NSThread.isMainThread'", self.entry("NSThread.isMainThread"), "")
-        self.runs(["true", "true"], self.entry("+NSThread.isMainThread -NSThread.isMainThread NSThread.currentThread"), (
-            "\tConsole.print(NSThread_isMainThread());\n"
-            "\tConsole.print(NSThread_isMainThread_1(NSThread_currentThread()));\n"))
 
     @live_macos
-    def test_an_override_names_the_class_of_an_id(self):
-        self.runs(["5", "true", "true"], self.entry(
-            "NSString.stringWithUTF8String: NSString.length NSArray.arrayWithObject: NSArray.objectAtIndex: "
-            "NSMenuItem.new NSMenuItem.target NSMenuItem.setTarget:", (
-                '[native.bindings.overrides]\n"NSArray.arrayWithObject:" = { parameters = { anObject = "handle:Text" } }\n'
-                '"NSArray.objectAtIndex:" = { result = "nullable_handle:Text" }\n'
-                '"NSMenuItem.setTarget:" = { parameters = { target = "nullable_handle:Clicked" } }\n'
-                '[[native.bindings.delegates]]\nname = "Clicked"\nobjc-name = "BtrcTestClicked"\nsuper = "NSObject"\nthread = "ui"\n'
-                'methods = [{ name = "onClick", selector = "onClick:", c-result = "void", result = "void", params = '
-                '[{ name = "sender", c-type = "uintptr_t", type = "u64" }] }]\n')), (
-            '\tText? five = NSString_stringWithUTF8String("fünf!");\n\tif (five == null) {\n\t\treturn;\n\t}\n'
-            "\tText? first = NSArray_objectAtIndex(NSArray_arrayWithObject(five), 0);\n"
-            "\tif (first != null) {\n\t\tConsole.print(NSString_length(first));\n\t}\n"
-            "\tAny? item = NSMenuItem_new();\n\tif (item == null) {\n\t\treturn;\n\t}\n"
-            "\tClicked clicked = Clicked((u64 sender) => {});\n\ttry {\n\t\tNSMenuItem_setTarget(item, clicked);\n"
-            "\t\tConsole.print(NSMenuItem_target(item) != null);\n\t\tNSMenuItem_setTarget(item, null);\n"
-            "\t\tConsole.print(NSMenuItem_target(item) == null);\n\t} finally {\n\t\tclicked.close();\n\t}\n"))
-
-    @live_macos
-    def test_a_method_takes_a_block(self):
+    def test_a_method_takes_no_other_function_than_its_block(self):
         work = '[[native.bindings.callbacks]]\nname = "Work"\nmode = "objcBlock"\nthread = "caller"\nc-result = "void"\n'
         rule = ('[native.bindings.overrides]\n"NSBlockOperation.blockOperationWithBlock:" = { parameters = '
                 '{ block = "callback_fn:Work" } }\n')
-        symbols = "NSBlockOperation.blockOperationWithBlock: NSBlockOperation.start"
-        self.runs(["ran", "true"], self.entry(symbols + " NSBlockOperation.isFinished", rule + work), (
-            '\tWork work = Work(() => Console.print("ran"));\n\ttry {\n'
-            "\t\tAny operation = NSBlockOperation_blockOperationWithBlock(work);\n\t\tNSBlockOperation_start(operation);\n"
-            "\t\tConsole.print(NSBlockOperation_isFinished(operation));\n\t} finally {\n\t\twork.close();\n\t}\n"))
+        symbols = "NSBlockOperation.blockOperationWithBlock:"
         for changed, message in (
                 (work + 'params = [{ name = "count", c-type = "int" }]\n', "takes (), not (int)"),
                 (work.replace("void", "int"), "gives void, not int"),
@@ -509,59 +438,7 @@ class MethodsOfObjectiveC(Interop):
                              self.entry(symbols, rule + changed), "")
 
     @live_macos
-    def test_an_object_of_the_programs_own_class_is_one_of_its_superclass(self):
-        """An operation whose `main` is a closure goes wherever Objective-C wants an operation."""
-        own = ('Work = { types = ["NSOperation"] }\n[[native.bindings.delegates]]\nname = "Job"\nthread = "ui"\n'
-               'objc-name = "BtrcTestJob"\nsuper = "%s"\nmethods = [{ name = "onRun", selector = "main" }]\n')
-        symbols = "NSOperation.start NSOperation.isFinished NSOperation.addDependency: NSOperation.dependencies NSArray.count"
-        program = (
-            "\ti64 ran = 0;\n\tJob job = Job(() => { ran += 1; });\n\ttry {\n\t\tWork last = Job(() => { ran += 10; });\n"
-            "\t\tNSOperation_addDependency(last, job);\n\t\tConsole.print(NSArray_count(NSOperation_dependencies(last)));\n"
-            "\t\tNSOperation_start(job);\n\t\tNSOperation_start(last);\n"
-            '\t\tConsole.print(f"{ran} {NSOperation_isFinished(job)} {last.rawAddress() != 0}");\n'
-            "\t} finally {\n\t\tjob.close();\n\t}\n")
-        for above in ("NSOperation", "NSBlockOperation"):  # the second is an operation too, and has no class of its own here
-            with self.subTest(above=above):
-                self.runs(["1", "11 true true"], self.entry(symbols, own % above).replace(', prefixes = ["NS"]', ""), program)
-
-    @live_macos
-    def test_a_method_and_a_block_give_an_object(self):
-        """Its caller gets an object that lives until the pool ends, and owns the one of a method such as `copy`. Then
-        the program is the only owner again. A closure that gives none, or a closed one, gives null."""
-        own = ('Thing = { types = ["NSObject"] }\nPool = { types = ["NSAutoreleasePool"], ownership = "borrowed" }\n'
-               '[native.bindings.overrides]\n"NSObject.autoContentAccessingProxy" = { result = "nullable_handle:Thing" }\n'
-               '"NSObject.copy" = { result = "nullable_handle:Thing" }\n'
-               '"NSExpression.expressionValueWithObject:context:" = { result = "nullable_handle:Thing" }\n'
-               '"NSExpression.expressionForBlock:arguments:" = { parameters = { block = "callback_fn:Work" } }\n'
-               '[[native.bindings.callbacks]]\nname = "Work"\nmode = "objcBlock"\nthread = "ui"\nc-result = "id"\nresult = "handle:Thing"\n'
-               'params = [{ name = "a", c-type = "id", role = "handle", handle = "Any" }, '
-               '{ name = "b", c-type = "id", role = "handle", handle = "Any" }, '
-               '{ name = "c", c-type = "id", role = "handle", handle = "Any" }]\n'
-               '[[native.bindings.delegates]]\nname = "Giver"\nobjc-name = "BtrcTestGiver"\nthread = "ui"\nmethods = [\n'
-               '\t{ name = "onCopy", selector = "copyWithZone:", result = "handle:Thing", params = '
-               '[{ name = "zone", c-type = "uintptr_t", type = "u64" }] },\n'
-               '\t{ name = "onProxy", selector = "autoContentAccessingProxy", result = "nullable_handle:Thing" },\n]\n')
-        self.runs(["1", "true true true false", "true", "1"], self.entry(
-            "NSObject.new NSObject.retainCount NSObject.autoContentAccessingProxy NSObject.copy NSAutoreleasePool.new NSAutoreleasePool.drain "
-            "NSExpression.expressionForBlock:arguments: NSExpression.expressionValueWithObject:context:", own), (
-            "\tThing? made = NSObject_new();\n\tif (made == null) {\n\t\treturn;\n\t}\n\tThing thing = made;\n"
-            "\tConsole.print(NSObject_retainCount(thing));\n"
-            "\tPool? pool = NSAutoreleasePool_new();\n"
-            "\tpart(thing);\n"
-            "\tif (pool != null) {\n\t\tNSAutoreleasePool_drain(pool);\n\t}\n"
-            "\tConsole.print(NSObject_retainCount(thing));\n}\n\n"
-            "void part(Thing thing) {\n\tbool some = true;\n"
-            "\tGiver giver = Giver((u64 zone) => thing, () => some ? thing : null);\n\ttry {\n"
-            "\t\tbool lent = same(NSObject_autoContentAccessingProxy(giver), thing);\n"
-            "\t\tbool copied = same(NSObject_copy(giver), thing);\n\t\tsome = false;\n"
-            '\t\tConsole.print(f"{lent} {copied} {worked(thing)} {NSObject_autoContentAccessingProxy(giver) != null}");\n'
-            "\t} finally {\n\t\tgiver.close();\n\t}\n\tConsole.print(NSObject_retainCount(thing) > 1);\n}\n\n"
-            "bool worked(Thing thing) {\n\tWork work = Work((Any? a, Any? b, Any? c) => thing);\n\ttry {\n"
-            "\t\treturn same(NSExpression_expressionValueWithObject_context("
-            "NSExpression_expressionForBlock_arguments(work, null), null, null), thing);\n"
-            "\t} finally {\n\t\twork.close();\n\t}\n}\n\n"
-            "bool same(Thing? one, Thing other) {\n"
-            "\treturn one != null && one.rawAddress() == other.rawAddress();\n"))
+    def test_a_function_with_a_context_gives_no_object(self):
         self.refuses("callback 'Work' can't give an object of 'Thing'", self.entry("NSObject.new", (
             'Thing = { types = ["NSObject"] }\n[[native.bindings.callbacks]]\nname = "Work"\nthread = "ui"\nresult = "handle:Thing"\n'
             'params = [{ name = "data", c-type = "void *", role = "context" }]\n')), "")
@@ -673,22 +550,6 @@ class Resources(Interop):
             with self.subTest(message=message):
                 self.refuses(message, self.entry("lib_open", f"[native.bindings.resources]\n{line}\n"), self.HEADER)
 
-    @live_macos
-    def test_a_class_can_hold_objects_of_core_foundation_and_of_objective_c(self):
-        self.prints(["true", "true"], (
-            'symbols = []\n[[native.bindings]]\nmodule = "App.Lists"\n'
-            'sdk-header = ["objc/runtime.h", "CoreFoundation/CFBase.h", '
-            '"Foundation/NSString.h", "Foundation/NSError.h"]\n'
-            'symbols = ["NSString.stringWithUTF8String:", "NSString.stringWithContentsOfFile:encoding:error:", '
-            '"CFCopyDescription"]\n'
-            '[native.bindings.resources]\nAny = { types = ["CFTypeRef", "id"], prefixes = ["CF", "NS"] }\n'), "", (
-            "import App.Lists;\n\nvoid main() {\n\tfor (i64 i = 0; i < 2; i += 1) {\n"
-            '\t\tAny? path = NSString_stringWithUTF8String("/no such file");\n\t\tif (path == null) {\n'
-            "\t\t\treturn;\n\t\t}\n"
-            "\t\tvar (text, error) = NSString_stringWithContentsOfFile_encoding_error(path, 4);\n"
-            "\t\tConsole.print(text == null && error != null);\n\t\tif (error != null) {\n"
-            "\t\t\tAny? described = CFCopyDescription(error);\n\t\t}\n\t}\n}\n"))
-
 
 class SharedClasses(Interop):
     """A binding can take the class of an object from another one, so a program has one class for it."""
@@ -747,40 +608,6 @@ class SharedClasses(Interop):
                     "\tif (database != null) {\n\t\tConsole.print(other_number(database));\n\t}\n}\n")
 
 
-class FunctionsThatWait(Interop):
-    """`@ui` code can't call a function that the convention of its system lists, or that the manifest marks."""
-
-    HEADER = "static inline int lib_wait(void) { return 1; }\nstatic inline int lib_now(void) { return 2; }\n"
-
-    @staticmethod
-    def entry(overrides: str = "") -> str:
-        return ('symbols = []\n[[native.bindings]]\nmodule = "App.Lib"\nheader = ["box.h"]\nsdk-header = ["unistd.h"]\n'
-                f'symbols = ["lib_wait", "lib_now", "usleep", "getpid"]\n[native.bindings.overrides]\n{overrides}')
-
-    @staticmethod
-    def program(*lines: str) -> str:
-        body = "".join(f"\t{line}\n" for line in lines)
-        return (f"import App.Lib;\n\n@ui void press() {{\n{body}}}\n\n"
-                'void main() {\n\tpress();\n\tConsole.print("pressed");\n}\n')
-
-    def test_the_convention_or_the_manifest_says_which_function_waits(self):
-        for name, kind, overrides in (("usleep", "threadWait", ""), ("lib_wait", "io", 'lib_wait.blocking = "io"\n')):
-            with self.subTest(function=name):
-                self.refuses(f"'{name}' has effect 'blocks:{kind}'", self.entry(overrides), self.HEADER,
-                             self.program("usleep(1);" if name == "usleep" else "lib_wait();"))
-
-    def test_a_manifest_can_take_the_mark_away(self):
-        self.prints(["pressed"], self.entry('usleep.blocking = ""\n'), self.HEADER,
-                    self.program("usleep(1);", "getpid();", "lib_now();", "lib_wait();"))
-
-    @live_macos
-    def test_a_method_waits_in_each_class_that_has_it(self):
-        self.refuses("'NSRecursiveLock_lock' has effect 'blocks:threadWait'", (
-            'symbols = []\n[[native.bindings]]\nmodule = "App.Lib"\nsdk-header = ["Foundation/Foundation.h"]\n'
-            'symbols = ["NSRecursiveLock.new", "NSRecursiveLock.lock"]\n'), "",
-            self.program("NSRecursiveLock? lock = NSRecursiveLock_new();", "if (lock != null) { NSRecursiveLock_lock(lock); }"))
-
-
 class WhatHeadersSay(unittest.TestCase):
     """The compiler gives the reader attributes in place of macros, and what they say of an object is easily lost."""
 
@@ -817,19 +644,6 @@ class Records(unittest.TestCase):
         unit = read_text(f"{before}\nstruct all {{ {body} }};\n", ["all"])[0]
         return [(each.name, each.type.raw, tuple(each.type.dims), each.bits) for each in unit.tags["all"].fields]
 
-    def test_the_length_of_each_dimension(self):
-        self.assertEqual(
-            [("matrix", "float [3][4]", (3, 4), None), ("keys", "const char * [2]", (2,), None),
-             ("odd", "char []", (0,), None), ("rest", "int []", (0,), None)],  # 0 where only the C compiler knows it
-            self.fields("float matrix[3][4]; const char *keys[TWO]; char odd[sizeof(float)]; int rest[];",
-                        "#define TWO (1 + 1)"))
-
-    def test_bit_fields_and_several_names_in_one_declaration(self):
-        self.assertEqual(
-            [("low", "unsigned", (), 3), ("high", "unsigned", (), 5), ("", "int", (), 0), ("a", "int", (), None),
-             ("b", "int *", (), None), ("c", "int [2]", (2,), None)],
-            self.fields("unsigned low : 3, high : 2 + 3; int : 0; _Alignas(8) int a, *b, c[2];"))
-
     def test_a_member_without_a_name_is_a_field_without_a_name(self):
         unit = read_text("struct all { int kind; union { int whole; struct { short low, high; }; }; union rest { int n; } u; };\n"
                          "void use(struct all *all);\n", ["use"])[0]
@@ -839,60 +653,6 @@ class Records(unittest.TestCase):
         module = bound(conventions.load_conventions(loader.load(ROOT / "spec"))["c"], unit, ["use"])
         self.assertEqual({"kind", "whole", "low", "high", "u"},
                          set(re.findall(r'@externField\w*\("struct all", "(\w+)"', module)))
-
-    def test_words_of_objective_c_are_names_in_c(self):
-        self.assertEqual([("nullable", "int", (), None), ("out", "int", (), None), ("id", "int", (), None)],
-                         self.fields("int nullable; int out; int id;"))
-
-
-class MethodWords(unittest.TestCase):
-    """The words that Objective-C has only in the type of a method or a property."""
-
-    HEADER = (
-        "#define OPEN extern __attribute((visibility(\"default\")))\n@class NSString, NSError;\n"
-        "#pragma clang assume_nonnull begin\nOPEN __attribute__((availability(macos,introduced=10.7)))\n"
-        "@interface Curve\n@property (null_unspecified) NSString *title;\n@property (nullable, readonly) NSString *note;\n"
-        "+ (Curve *)curveWithPoints:(float)c1x :(float)c1y :(float)c2x :(float)c2y;\n"
-        "- (oneway void)release;\n- (null_unspecified NSString *)name:(out NSError **)error;\n@end\n"
-        "OPEN NSString *nameOf(Curve *curve, __nullable id other, ...);\n#pragma clang assume_nonnull end\n")
-
-    @live_macos
-    def test_they_are_no_part_of_the_type(self):
-        functions = read_text(self.HEADER, ["Curve.release"], "apple", "macos")[0].functions
-        points = functions["Curve.curveWithPoints::::"]
-        self.assertEqual(["c1x", "c1y", "c2x", "c2y"], [each.name for each in points.params])
-        self.assertEqual("void", functions["Curve.release"].result.raw)
-        name = functions["Curve.name:"]
-        self.assertEqual(("NSString *", True), (name.result.raw, name.result.nullable))
-        self.assertEqual("NSError **", name.params[0].type.raw)
-        self.assertEqual((True, True), (functions["Curve.title"].result.nullable, functions["Curve.note"].result.nullable))
-        self.assertNotIn("Curve.setNote:", functions)
-        free = functions["nameOf"]
-        self.assertEqual((False, True, True), (free.result.nullable, free.params[1].type.nullable, free.variadic))
-
-
-class Statements(unittest.TestCase):
-    """What `btrc-build bind` writes a file of declarations from."""
-
-    HEADER = (
-        "typedef struct point { int x, y; } point;\nstruct list { struct node { int n; } first; const point *points; };\n"
-        "typedef enum mode { FAST = 1, SLOW } mode;\ntypedef union { int whole; float part; } either;\nstruct hidden;\n"
-        "extern int counter;\n__attribute__((const)) int area_v2(point size);\n#define area area_v2\n"
-        "typedef int number, *place;\ntypedef struct hidden hidden;\nstruct hidden;\nstruct point;\n"
-        "static inline int twice(int n) { return 2 * n; }\nint area_v2(point size);\n")
-
-    def test_each_name_has_the_tokens_of_its_declaration(self):
-        unit, texts = read_text(self.HEADER, ["area"])
-        point, mode = "typedef struct point { int x , y ; } point", "typedef enum mode { FAST = 1 , SLOW } mode"
-        nested = "struct list { struct node { int n ; } first ; const point * points ; }"
-        self.assertEqual(
-            {"struct point": point, "point": point, "struct list": nested, "struct node": nested, "enum mode": mode,
-             "mode": mode, "FAST": mode, "SLOW": mode, "either": "typedef union { int whole ; float part ; } either", "struct hidden": "struct hidden",
-             "counter": "extern int counter", "area_v2": "__attribute__ ( ( const ) ) int area_v2 ( point size )",
-             "number": "typedef int number , * place", "place": "typedef int number , * place",
-             "hidden": "typedef struct hidden hidden", "twice": "static inline int twice ( int n ) { return 2 * n ; }"},
-            {name: " ".join(tokens) for name, tokens in texts.items()})
-        self.assertEqual(("area_v2", ""), (unit.functions["area"].symbol, unit.functions["area_v2"].symbol))
 
 
 class Threads(Interop):

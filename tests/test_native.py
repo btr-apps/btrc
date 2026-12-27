@@ -37,54 +37,6 @@ class Native(Case):
         workspace.main(*lines, before=before)
         return workspace
 
-    def test_a_call_is_written_with_the_targets_code_for_the_function(self):
-        workspace = self.prints(["20", "368"], "Vector<i64> numbers = Vector<i64>(0);",
-                                "for (i64 i = 0; i < 20; i += 1) {", "\tnumbers.push(i * i);", "}", "numbers[3] = 7;",
-                                "Console.print(numbers.length);", "Console.print(numbers.get(3) + numbers.get(19));",
-                                before="", corpus="Gallery")
-        # A call is the function's template: a slot is the argument for one of the function's
-        # parameters, or the type for one of its type parameters.
-        vector = workspace.c("Library.Core.Vector", instances=True)
-        self.assertIn("\treturn self->storage->start[index];\n", vector)
-        storage = workspace.c("Library.Core.Memory.Storage", instances=True)
-        self.assertIn("\tbtrc__copy__(larger->start, self->start, (size_t)self->count * sizeof(int64_t));\n", storage)
-        # A template can put a helper function in the file, and name the headers it needs.
-        self.assertIn("#include <stddef.h>\n", storage)
-        self.assertIn("#include <stdint.h>\n", storage)
-        made = "Library__Core__Memory__Storage__Storage__1__i64__0__with_room__("
-        self.assertIn(f"static inline Library__Core__Memory__Storage__Storage__1__i64__0 * {made}int64_t slots__, ", storage)
-        self.assertIn(f"{made}capacity, sizeof(int64_t), _Alignof(int64_t))", storage)
-        # The function has no code of its own, and no declaration.
-        self.assertNotIn("allocateObject", storage + vector + workspace.c("Library.Core.Memory.Memory"))
-
-    def test_a_template_for_some_types_keeps_the_references_of_objects(self):
-        workspace = self.prints(["6", "-3", "-2", "101", "-1"], "Vector<Note> notes = Vector<Note>(1);",
-                                "notes.push(Note(1));", "notes.push(Note(2));", "Note first = notes.get(0);",
-                                "notes[0] = Note(3);",
-                                "Console.print(first.pitch + notes.get(0).pitch + notes.get(1).pitch);",
-                                "notes.clear();", "Console.print(100 + first.pitch);", before=NOTE,
-                                corpus="Gallery")
-        # What a call is has a reference of its own, so the template that reads an object retains it.
-        vector = workspace.c("Library.Core.Vector", instances=True)
-        self.assertIn("\treturn Gallery__Program__Note__retain__(self->storage->start[index]);\n", vector)
-        # Replacement keeps the incoming value for its owner and lets the store release the previous one.
-        self.assertIn("Gallery__Program__Note__store__(&self->storage->start[index], "
-                      "Gallery__Program__Note__retain__(btrc__into__(btrc__memory_owner__(self->storage), value__1)));", vector)
-        memory = workspace.c("Library.Core.Memory.Memory", instances=True)
-        # The helper that takes an object out is written once for each type too. It retains and releases nothing.
-        move_out = "btrc__move_out__Gallery__Program__Note__release__(Gallery__Program__Note * *start__, int64_t index__, bool zero__)"
-        self.assertEqual(memory.count(f"static inline Gallery__Program__Note * {move_out} {{\n"
-                                      "\tGallery__Program__Note * value__ = start__[index__];\n"
-                                      "\tif (zero__) {\n\t\tmemset(&start__[index__], 0, sizeof(value__));\n\t}\n"
-                                      "\treturn value__;\n}\n"), 1)
-        # Storage shortens by calling the one instance of Memory.destroy for this element type.
-        storage = workspace.c("Library.Core.Memory.Storage", instances=True)
-        destroy = "Library__Core__Memory__Memory__Memory__destroy__1__Gallery__Program__Note__0"
-        self.assertRegex(storage, rf"{destroy}\(\(\(Gallery__Program__Note \* \*\)btrc__offset__\(self->start, "
-                                  r"length(?:__\d+)?, sizeof\(Gallery__Program__Note \*\)\)\), ending\);")
-        self.assertEqual(sum(line.startswith(f"void {destroy}(") and line.endswith(" {")
-                             for line in memory.splitlines()), 1)
-
     def test_a_target_with_no_code_for_a_function_refuses_the_program_that_calls_it(self):
         later = "i64 later<T>(T n) {\n\treturn ticks();\n}\n\n"
         for expected, before, lines in (

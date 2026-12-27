@@ -1,0 +1,37 @@
+//! What has something of the system has to be closed.
+
+import Library.Hardware.{Bluetooth, HID, USB};
+import Library.Hardware.Virtual.{VirtualBLETransport, VirtualHIDTransport, VirtualUSBTransport};
+import Library.System.MappedFile;
+import Library.Testing.{TestRunner, UIWatchdog};
+
+void aMappedFile() { // 1: error E0141: 'file' must be closed before leaving this scope
+	MappedFile file = MappedFile.openRead("payload.bin");
+	Console.print(file.length);
+}
+
+void aDeviceForInput() { // 1: error E0141: 'device' must be closed before leaving this scope
+	HIDDevice device = HIDDevice(HIDDeviceInfo("/dev/hid0", 1, 2, 1, 5), VirtualHIDTransport(MemoryRange.allocate<u8>(0)));
+	Console.print(device.isClosed);
+}
+
+void aDeviceOnUSB() { // 1: error E0141: 'device' must be closed before leaving this scope
+	USBDeviceInfo info = USBDeviceInfo(1, 1, 1, 2, 0x0200, 0x0100, 0, 0, 0, 64, 1);
+	USBDevice device = USBDevice(info, Vector<USBConfigurationInfo>(), VirtualUSBTransport());
+	Console.print(device.isClosed);
+}
+
+void aDeviceOnBluetooth() { // 1: error E0141: 'device' must be closed before leaving this scope
+	BLEDevice device = BLEDevice(BLEAddress.parse("AA:BB:CC:DD:EE:FF"), "Pad", VirtualBLETransport());
+	Console.print(device.isClosed);
+}
+
+void aFolderOfATest() {
+	TestDir folder = TestDir.create("leak_");
+	Console.print(folder.root); // 2: error E0141: 'folder' may not be closed if an error occurs
+}
+
+void aThreadThatWatchesTheFrames() { // 1: error E0141: 'dog' must be closed before leaving this scope
+	UIWatchdog dog = UIWatchdog(32, 5);
+	Console.print(dog.stallCount);
+}

@@ -1,0 +1,28 @@
+# The tests in Python that btrc tests have taken the place of, each with a digest of what it was then, and the literal ones that
+# stay, with the reason. move.py writes this file.
+
+[moved]
+"test_interop.InteropPackagesTests.test_pure_btrc_windows_android_web_helpers_live" = { digest = "s21747d06cc4f949", tests = ["Interop aTextGoesToWindowsAndBack", "Interop aLetterOfFourBytesHasTwoHalves", "Interop halfALetterOfWindowsComesBackAsItWas", "Interop bytesThatAreNoTextBecomeTheReplacementCharacter", "Interop aLocaleOfAnySystemBecomesATag", "Interop thePowerOfABrowserIsAPlainValue"] }
+"test_library_packages.LibraryPackages.test_stdlib_auto_resolution_and_top_level_only_prelude" = { digest = "s1a7aa7785f445bb", tests = ["Interop thePowerOfABrowserIsAPlainValue", "Interop aModuleInAFolderIsThereWithAnImport", "InteropErrors aModuleInAFolderNeedsAnImport"] }
+"test_interop_safety.ReleaseOnce.test_release_by_hand_closes_once" = { digest = "scf73cbcbb7f8b9c", tests = ["Interop aFolderThatIsClosedByHandIsNotClosedAgain", "Interop aFolderThatNobodyClosesEndsWithItsOwner"] }
+"test_interop_safety.ErrorNumbers.test_the_end_is_no_error_unless_errno_says_so" = { digest = "s5171287ac2ed3e4", tests = ["Interop theEndOfAFolderIsNoError", "Interop aFolderThatCannotBeReadIsAnError", "Interop minusOneIsAnErrorOnlyIfErrnoSaysSo"] }
+"test_interop_safety.ErrorNumbers.test_an_address_of_minus_one_is_an_error" = { digest = "s737c1ae8826c91d", tests = ["Interop anAddressOfMinusOneIsAnError"] }
+"test_interop_safety.ErrorNumbers.test_the_functions_of_linux_that_need_these" = { digest = "sefc6787122cfb02", tests = ["Interop theEndOfAFolderIsNoError", "Interop minusOneIsAnErrorOnlyIfErrnoSaysSo", "Interop anAddressOfMinusOneIsAnError", "Interop aListOfTextThatEndsWithNullIsAVector"] }
+"test_interop_safety.WhatTheCompilerSees.test_a_build_without_a_target_has_what_linux_declares_for_gnu_source" = { digest = "sc2c43a12c4e56fb", tests = ["Interop aBindingHasWhatLinuxDeclaresForGnuSource"] }
+"test_interop_values.Constants.test_constants_of_the_linux_headers" = { digest = "s3a8345db1b1dc84", tests = ["Interop aConstantCanHaveTheSizeOfAStructureInIt"] }
+"test_bindings_headers.Headers.test_a_task_can_read_the_address_of_its_own_directory_stream" = { digest = "s7d62fe03f77f4f3", tests = ["Interop aTaskCanReadTheAddressOfItsOwnDirectoryStream"] }
+"test_bindings_headers.Headers.test_a_task_cannot_read_the_address_of_a_directory_stream" = { digest = "sc724ee7c395e119", tests = ["InteropErrors aTaskCannotReadTheAddressOfADirectoryStream"] }
+"test_interop_manifest.StructsOfObjectiveC.test_a_method_takes_and_gives_a_structure" = { digest = "sca2002ddcf49a24", tests = ["Interop aMethodTakesAndGivesAStructure", "Interop anEnumOfTheHeaderGoesInAndComesBack"] }
+"test_interop_manifest.StructsOfObjectiveC.test_a_function_and_a_variable_of_an_objective_c_header" = { digest = "s906de78c30ba85c", tests = ["Interop aFunctionOfAnObjectiveCHeaderGivesAnObject", "Interop aVariableOfAnObjectiveCHeaderHasItsText"] }
+"test_interop_manifest.MethodsOfObjectiveC.test_a_class_gets_the_methods_of_its_superclass_and_protocols" = { digest = "sfb604e5fc0b93a2", tests = ["Interop aClassGetsTheMethodsOfItsSuperclassAndProtocols"] }
+"test_interop_manifest.MethodsOfObjectiveC.test_a_property_with_a_getter_leaves_its_name_to_a_method" = { digest = "sc1e9ada64730cd9", tests = ["Interop aPropertyWithAGetterLeavesItsNameToAMethod"] }
+"test_interop_manifest.MethodsOfObjectiveC.test_an_override_names_the_class_of_an_id" = { digest = "s5aa7d3c65d8e42b", tests = ["Interop anOverrideNamesTheClassOfAnObjectThatTheHeaderGivesNone", "Interop anObjectOfTheProgramIsTheTargetUntilItIsTakenAway"] }
+"test_interop_manifest.MethodsOfObjectiveC.test_an_object_of_the_programs_own_class_is_one_of_its_superclass" = { digest = "s09ce3b6b0922d38", tests = ["Interop anObjectOfTheProgramsOwnClassIsOneOfItsSuperclass", "Interop anObjectWhoseSuperclassHasNoClassHereIsOneOfTheNextAbove"] }
+"test_interop_manifest.Resources.test_a_class_can_hold_objects_of_core_foundation_and_of_objective_c" = { digest = "sb97141628f006a7", tests = ["Interop aClassHoldsObjectsOfCoreFoundationAndOfObjectiveC"] }
+"test_interop_manifest.FunctionsThatWait.test_the_convention_or_the_manifest_says_which_function_waits" = { digest = "s625778990162b29", tests = ["InteropErrors codeOfTheWindowCannotCallAFunctionThatWaits", "InteropErrors codeOfTheWindowCannotCallAFunctionThatTheManifestMarks"] }
+"test_interop_manifest.FunctionsThatWait.test_a_manifest_can_take_the_mark_away" = { digest = "s1e7afdfc1f43d39", tests = ["Interop aManifestCanTakeTheMarkOfAFunctionThatWaitsAway"] }
+"test_interop_manifest.FunctionsThatWait.test_a_method_waits_in_each_class_that_has_it" = { digest = "s6d99e6b78182a5c", tests = ["InteropErrors codeOfTheWindowCannotCallAMethodThatWaits"] }
+"test_bindings_sdk.BindingSdkAndCacheTests.test_memory_range_safety_and_vector_pinning" = { digest = "s8cbfe674a42a1ad", tests = ["Memory aVectorDoesNotMoveWhileARangeOfItIsInUse", "Memory aCopyOntoItselfTakesTheOldValues", "InteropErrors aRangeOfMemoryHoldsNoText"] }
+"test_bindings_sdk.BindingSdkAndCacheTests.test_live_macos_sdk_posix_unistd_and_stdio_restrict_end_to_end" = { digest = "s244fae9dabc246c", tests = ["Interop bytesGoThroughAPipeOfASecondDescriptor", "Interop aNumberThatIsAnErrorThrowsWithTheNameOfTheFunction", "Interop aStreamOfCOpensAndCloses"] }
+
+[left]

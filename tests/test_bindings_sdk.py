@@ -18,47 +18,10 @@ from native_sdks import _script
 from native_macos import live_macos  # noqa: E402
 from test_preprocessor import read_c_headers  # noqa: E402
 from tests.test_bindings import make_package  # noqa: E402
-from manifests import here, tables  # noqa: E402
+from manifests import tables  # noqa: E402
 
 
 class BindingSdkAndCacheTests(unittest.TestCase):
-    def test_memory_range_safety_and_vector_pinning(self):
-        with tempfile.TemporaryDirectory(prefix="btrc-memrange-") as td:
-            tmp = Path(td)
-            store = tmp / "store"
-            pkg_bad = make_package(tmp, "BadRange", {
-                "Main.btrc": "void main() {\n\tMemoryRange<string> r = MemoryRange.allocate<string>(2);\n}\n",
-            })
-            self.assertTrue(build.build(pkg_bad, store, jobs=1).diagnostics)
-
-            pkg_ok = make_package(tmp, "PinRange", {
-                "Main.btrc": (
-                    "void main() {\n"
-                    "\tVector<string> v = Vector<string>();\n"
-                    "\tv.push(\"a\");\n"
-                    "\tv.push(\"b\");\n"
-                    "\tstring caught = \"no\";\n"
-                    "\t{\n"
-                    "\t\tMemoryRange<string> r = v.memoryRange();\n"
-                    "\t\ttry {\n"
-                    "\t\t\tv.push(\"c\");\n"
-                    "\t\t} catch (Error e) {\n"
-                    "\t\t\tcaught = \"pinned\";\n"
-                    "\t\t}\n"
-                    "\t}\n"
-                    "\tv.push(\"c\");\n"
-                    "\tMemoryRange<i64> nums = MemoryRange.allocate<i64>(5);\n"
-                    "\tfor (i64 i = 0; i < 5; i += 1) { nums[i] = i + 1; }\n"
-                    "\tnums.subrange(1, 3).copyFrom(nums.subrange(0, 3));\n"
-                    "\tConsole.print(f\"{caught} len={v.length} vals={nums[0]},{nums[1]},{nums[2]},{nums[3]},{nums[4]}\");\n"
-                    "}\n"
-                ),
-            })
-            res_ok = build.build(pkg_ok, store, jobs=1)
-            self.assertEqual(res_ok.diagnostics, [], res_ok.diagnostics)
-            self.assertEqual(subprocess.check_output([res_ok.executable], text=True).strip(),
-                             "pinned len=3 vals=1,1,2,3,5")
-
     def test_incremental_caching_missing_recovery_and_sdk_include_dirs(self):
         with tempfile.TemporaryDirectory(prefix="btrc-bind-inc-") as td:
             tmp = Path(td)
@@ -285,162 +248,10 @@ class BindingSdkAndCacheTests(unittest.TestCase):
             self.assertEqual(subprocess.check_output([r5.executable], text=True).strip(), "48")
 
     @live_macos
-    def test_live_macos_sdk_posix_unistd_and_stdio_restrict_end_to_end(self):
-        with tempfile.TemporaryDirectory(prefix="btrc-posix-") as td:
-            tmp = Path(td)
-            store = tmp / "store"
-            pkg = make_package(tmp, "PosixDemo", {
-                "btrc.toml": (
-                    '[[native.bindings]]\nmodule = "PosixDemo.Unistd"\nconventions = "posix"\n'
-                    'sdk-header = ["unistd.h", "stdio.h"]\nos = ["macos", "linux"]\n'
-                    'symbols = ["getpid", "dup", "pipe", "read", "write", "close", "fopen"]\n'
-                ),
-                "Main.btrc": (
-                    "import PosixDemo.Unistd;\n"
-                    "void main() {\n"
-                    "\ti32 pid = getpid();\n"
-                    "\tvar (rfd, wfd) = pipe();\n"
-                    "\ti32 rfd2 = dup(rfd);\n"
-                    "\tMemoryRange<u8> msg = \"btrc-ok\".toNullTerminatedBytes();\n"
-                    "\ti64 wrote = write(wfd, msg.subrange(0, 7));\n"
-                    "\tMemoryRange<u8> buf = MemoryRange.allocate<u8>(16);\n"
-                    "\ti64 got = read(rfd2, buf.subrange(0, 7));\n"
-                    "\tstring back = string.fromBytes(buf, got);\n"
-                    "\tclose(rfd2);\n"
-                    "\tclose(rfd);\n"
-                    "\tclose(wfd);\n"
-                    "\tstring caught = \"none\";\n"
-                    "\ttry { close(-1); } catch (PlatformError err) { caught = f\"{err.operation}:{err.code > 0}\"; }\n"
-                    "\tCFile? f = fopen(\"/dev/null\", \"r\");\n"
-                    "\tbool opened = false;\n"
-                    "\tif (f != null) { opened = true; f.close(); }\n"
-                    "\tConsole.print(f\"pid={pid > 0} wrote={wrote} got={got} back={back} err={caught} devnull={opened}\");\n"
-                    "}\n"
-                ),
-            })
-            res = build.build(pkg, store, jobs=2)
-            self.assertEqual(res.diagnostics, [], res.diagnostics)
-            out = subprocess.check_output([res.executable], text=True).strip()
-            self.assertEqual(out, "pid=true wrote=7 got=7 back=btrc-ok err=close:true devnull=true")
-
-    @live_macos
-    def test_live_macos_sdk_cfstring_alone_iokit_and_real_foundation_nsstring_end_to_end(self):
+    def test_headers_of_the_mac_that_are_refused_and_those_that_need_an_order(self):
         with tempfile.TemporaryDirectory(prefix="btrc-apple-") as td:
             tmp = Path(td)
             store = tmp / "store"
-            pkg = make_package(tmp, "ApplePower", {
-                "btrc.toml": (
-                    '[[native.bindings]]\n'
-                    'module = "MacOS.CFOnly"\n'
-                    'conventions = "apple"\n'
-                    'sdk-header = ["CoreFoundation/CFString.h"]\n'
-                    'os = ["macos"]\n'
-                    'symbols = ["CFStringCreateWithCString", "CFStringGetLength", "kCFStringEncodingUTF8"]\n'
-                    '\n'
-                    '[[native.bindings]]\n'
-                    'module = "MacOS.PowerProvider"\n'
-                    'conventions = "apple"\n'
-                    'sdk-header = ["stdint.h", "IOKit/pwr_mgt/IOPMLib.h", "IOKit/ps/IOPowerSources.h", "IOKit/IOKitLib.h"]\n'
-                    'os = ["macos"]\n'
-                    'symbols = ["IOPMAssertionCreateWithName", "IOPSCopyPowerSourcesInfo", '
-                    '"IOServiceGetMatchingService", "kIOPMAssertPreventUserIdleDisplaySleep", "kIOPMAssertionLevelOn"]\n'
-                    '[native.bindings.overrides.IOServiceGetMatchingService]\n'
-                    'parameters = { matching = "consumed" }\n'
-                    '\n'
-                    '[[native.bindings]]\n'
-                    'module = "MacOS.ObjCBridge"\n'
-                    'conventions = "apple"\n'
-                    'sdk-header = ["Foundation/NSString.h", "Foundation/NSFileManager.h", '
-                    '"Foundation/NSError.h", "Foundation/NSURL.h"]\n'
-                    'os = ["macos"]\n'
-                    'symbols = ["NSString.stringWithUTF8String:", "NSString.stringWithCharacters:length:", '
-                    '"NSString.length", "NSString.isEqualToString:", "NSString.stringByAppendingString:", '
-                    '"NSString.characterAtIndex:", "NSString.UTF8String", "NSString.defaultCStringEncoding", '
-                    '"NSFileManager.defaultManager", "NSFileManager.currentDirectoryPath", '
-                    '"NSError.domain", "NSError.code", "NSURL.URLWithString:", "NSURL.absoluteString", '
-                    '"NSOrderedAscending", "NSDirectoryEnumerationOptions"]\n'
-                    '\n'
-                    '[[native.bindings]]\n'
-                    'module = "MacOS.DispatchAndSec"\n'
-                    'conventions = "apple"\n'
-                    'sdk-header = ["dispatch/dispatch.h", "Security/SecCertificate.h"]\n'
-                    'os = ["macos"]\n'
-                    'symbols = ["dispatch_queue_create", "dispatch_time", "dispatch_suspend", "dispatch_resume", '
-                    '"DISPATCH_TIME_FOREVER", "SecCertificateCopySerialNumberData"]\n'
-                ),
-                "Main.btrc": (
-                    "import MacOS.CFOnly;\n"
-                    "import MacOS.PowerProvider;\n"
-                    "import MacOS.ObjCBridge;\n"
-                    "import MacOS.DispatchAndSec;\n"
-                    "void main() {\n"
-                    "\tvar s = CFStringCreateWithCString(null, \"antigravity\", kCFStringEncodingUTF8());\n"
-                    "\ti64 len = 0;\n"
-                    "\tif (s != null) { len = CFStringGetLength(s); }\n"
-                    "\tCFType? info = IOPSCopyPowerSourcesInfo();\n"
-                    "\tbool hasInfo = info != null;\n"
-                    "\tNSString? a = NSString_stringWithUTF8String(\"hello\");\n"
-                    "\tNSString? b = NSString_stringWithUTF8String(\"-objc\");\n"
-                    "\tMemoryRange<u16> u16buf = MemoryRange.allocate<u16>(2);\n"
-                    "\tu16buf[0] = 65;\n"
-                    "\tu16buf[1] = 66;\n"
-                    "\tNSString? ab = NSString_stringWithCharacters_length(u16buf);\n"
-                    "\tstring ab_str = \"\";\n"
-                    "\tif (ab != null) {\n"
-                    "\t\tstring? s_ab = NSString_UTF8String(ab);\n"
-                    "\t\tif (s_ab != null) { ab_str = s_ab; }\n"
-                    "\t}\n"
-                    "\tNSFileManager? fm = NSFileManager_defaultManager();\n"
-                    "\tbool hasCwd = false;\n"
-                    "\tif (fm != null) {\n"
-                    "\t\tNSString? cwd = NSFileManager_currentDirectoryPath(fm);\n"
-                    "\t\tif (cwd != null) { hasCwd = NSString_length(cwd) > 0; }\n"
-                    "\t}\n"
-                    "\tDispatchQueue? dq = dispatch_queue_create(\"btrc.test\", null);\n"
-                    "\tbool hasDq = dq != null;\n"
-                    "\tu64 dt = dispatch_time(0, 1000);\n"
-                    "\tbool foreverOk = DISPATCH_TIME_FOREVER() > dt;\n"
-                    "\ti64 ordAsc = NSOrderedAscending();\n"
-                    "\tbool hasUrl = false;\n"
-                    "\tNSString? us = NSString_stringWithUTF8String(\"https://example.com\");\n"
-                    "\tif (us != null) {\n"
-                    "\t\tNSURL? u = NSURL_URLWithString(us);\n"
-                    "\t\tif (u != null) { hasUrl = NSURL_absoluteString(u) != null; }\n"
-                    "\t}\n"
-                    "\tu64 defEnc = NSString_defaultCStringEncoding();\n"
-                    "\tu64 nlen = 0;\n"
-                    "\tbool eq = true;\n"
-                    "\tu16 ch0 = 0;\n"
-                    "\tstring utf8 = \"\";\n"
-                    "\tif (a != null && b != null) {\n"
-                    "\t\teq = NSString_isEqualToString(a, b);\n"
-                    "\t\tNSString? joined = NSString_stringByAppendingString(a, b);\n"
-                    "\t\tif (joined != null) {\n"
-                    "\t\t\tnlen = NSString_length(joined);\n"
-                    "\t\t\tch0 = NSString_characterAtIndex(joined, 0);\n"
-                    "\t\t\tstring? raw = NSString_UTF8String(joined);\n"
-                    "\t\t\tif (raw != null) { utf8 = raw; }\n"
-                    "\t\t}\n"
-                    "\t}\n"
-                    "\tConsole.print(f\"len={len} nlen={nlen} eq={eq} ch0={ch0} utf8={utf8} ab={ab_str} enc={defEnc > 0} cwd={hasCwd} dq={hasDq} dt={dt > 0} fe={foreverOk} asc={ordAsc} url={hasUrl} info={hasInfo}\");\n"
-                    "}\n"
-                ),
-            })
-            res = build.build(pkg, store, jobs=2)
-            self.assertEqual(res.diagnostics, [], res.diagnostics)
-            self.assertIsNotNone(res.executable)
-            cf_btrc = (pkg / "build" / "bindings" / here() / "MacOS.CFOnly.btrc").read_text()
-            self.assertIn('@externHeader("CoreFoundation/CFString.h");', cf_btrc)
-            ds_btrc = (pkg / "build" / "bindings" / here() / "MacOS.DispatchAndSec.btrc").read_text()
-            self.assertIn("public (CFData?, CFError?) SecCertificateCopySerialNumberData(", ds_btrc)
-            self.assertIn("public u64 dispatch_time(u64 when, i64 delta)", ds_btrc)
-            self.assertIn("public u64 DISPATCH_TIME_FOREVER()", ds_btrc)
-            self.assertIn('@abi("void *") Address<u8> object', ds_btrc)
-            self.assertIn('@abi("void *") Address<u8> h_raw', ds_btrc)
-            out = subprocess.check_output([res.executable], text=True).strip()
-            self.assertTrue(out.startswith(
-                "len=11 nlen=10 eq=false ch0=104 utf8=hello-objc ab=AB enc=true cwd=true dq=true dt=true fe=true asc=-1 url=true info="
-            ), out)
             # A missing helper header, duplicate enum, raw UInt8*, & huge int_lit MUST fail E0144!
             for bname, bfiles in (
                 ("BadHelper", {"btrc.toml": '[[native.bindings]]\nmodule = "BadHelper.Mod"\nconventions = "apple"\n'
