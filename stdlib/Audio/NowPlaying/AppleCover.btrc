@@ -6,11 +6,13 @@ import Library.Audio.NowPlaying.PlatformPicture;
 /// The picture of a track. The system asks for it in each size that it shows, on any thread and until it has another track.
 class AppleCover {
 	private const CoverBlock block;
-	const MediaRef artwork;
+	/// Null if the system made nothing of the picture.
+	MediaRef? artwork { get; private set; } = null;
 
-	private AppleCover(CoverBlock block, MediaRef artwork) {
-		self.block = block;
-		self.artwork = artwork;
+	private AppleCover(MediaRef empty, MediaRef picture) {
+		// The system makes the picture smaller itself.
+		self.block = CoverBlock((_size) => picture);
+		self.artwork = MPMediaItemArtwork_initWithBoundsSize_requestHandler(empty, CGSize(widthOf(picture), heightOf(picture)), self.block);
 	}
 
 	/// Null for bytes that the system can't read as a picture.
@@ -20,14 +22,8 @@ class AppleCover {
 		if (picture == null || empty == null) {
 			return null;
 		}
-		// The system makes the picture smaller itself.
-		CoverBlock block = CoverBlock((_size) => picture);
-		MediaRef? artwork = MPMediaItemArtwork_initWithBoundsSize_requestHandler(empty, CGSize(widthOf(picture), heightOf(picture)), block);
-		if (artwork == null) {
-			block.close();
-			return null;
-		}
-		return AppleCover(block, artwork);
+		AppleCover cover = AppleCover(empty, picture);
+		return cover.artwork == null ? null : cover;
 	}
 
 	~AppleCover() {
