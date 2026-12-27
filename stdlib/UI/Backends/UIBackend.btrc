@@ -130,6 +130,11 @@
 //!   its first picture. `sizeOfControl` says how large it is. Elsewhere it's a short line. A progress bar for which `isEndless(tree, node)` is true
 //!   moves in the system's own way, which also says to a screen reader that it's busy, and stops when it has a share again. The system
 //!   moves it, so no frame of the window is for that, and one with less motion does what the system does.
+//! - Fields of several lines: `TextArea` is the system's own field of that kind, with its scrolling, its search and its spelling. It holds the text of
+//!   `textOf` as the other fields do, and tells what is typed in the same way. Return and the arrow keys stay in it, Tab leaves it, and all
+//!   other keys go to the session first. The layout makes it as high as its lines and `ViewLook.areaInsets`, between the fewest and the most
+//!   lines that the app has asked for. So the text has to lie in the field with just that room, and the system scrolls when there are more. A backend that
+//!   has one adds its system in `requireAreas`. Steps of undo that the system keeps for the text go when `PROP_BIT_TEXT` brings another one.
 //! - Symbols: `iconOf` says which one a button has before its title, or alone without a title. `IconCatalog` has the name of each in the
 //!   system's own set. `PROP_BIT_ICON` says that it's another one.
 //! - Popovers: in a window narrower than `ViewLook.sheetsBelow`, `isSheet(node)` is true for a popover, and `PROP_BIT_MATERIAL` says when

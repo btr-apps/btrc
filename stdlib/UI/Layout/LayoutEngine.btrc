@@ -14,7 +14,7 @@ import Library.Geometry.{Point, Rect};
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
 import Library.UI.Layout.{Baselines, EdgeRoom, GridTrack, LayoutAlign, LayoutFrame, NodeRules, TextMeasurer};
-import Library.UI.Tree.{NodeStorage, TextParts, ViewTree};
+import Library.UI.Tree.{AreaParts, NodeStorage, TextParts, ViewTree};
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
 
@@ -77,6 +77,8 @@ public class LayoutEngine {
 		}
 	}
 
+	/// The room around the text in a field of several lines, from the look of the system.
+	Insets areaInsets = Insets();
 	/// How much larger the person has the texts than usual, or 0 before the backend was asked.
 	private f64 textScale = 0.0;
 
@@ -124,7 +126,7 @@ public class LayoutEngine {
 		if (known.isKnown) {
 			return known;
 		}
-		TextExtent whole = self.texts.measure(st.slotHandles[s], NodeStorage.shownText(st, s), st.fontOf(s));
+		TextExtent whole = self.texts.measure(st.slotHandles[s], measuredText(st, s), st.fontOf(s));
 		LaidText laid = LaidText(true, whole, 0.0, 0, whole.lines);
 		st.laidTexts[s] = laid;
 		return laid;
@@ -282,8 +284,11 @@ public class LayoutEngine {
 		return Size(laid.whole.width, laid.whole.heightOf(most > 0 ? Math.min(most, laid.lines) : laid.lines));
 	}
 
-	/// How high the label in slot `s` is with `lines` lines of its text.
+	/// How high the label or the field in slot `s` is with `lines` lines of its text.
 	@inline @ui private f64 labelHeight(NodeStorage st, i64 s, LaidText laid, i64 lines) {
+		if (st.kinds[s] == ControlKind.TextArea) {
+			return self.wholePixels(laid.whole.heightOf(areaLinesOf(st, s, lines)) + self.areaInsets.vertical);
+		}
 		i64 most = st.mostLines[s];
 		return self.wholePixels(laid.whole.heightOf(most > 0 ? Math.min(most, lines) : lines));
 	}
@@ -304,19 +309,20 @@ public class LayoutEngine {
 			f64 x = fr.relX[s] + (i > 0 && p >= 0 ? fr.currX[p] : 0.0);
 			f64 left = snapToBackingScale(x, scale);
 			fr.currX[s] = left;
-			if (st.kinds[s] != ControlKind.Label || st.prefH[s] > 0.0 || fillsBox(st, s)) {
+			bool isArea = st.kinds[s] == ControlKind.TextArea;
+			if (st.kinds[s] != ControlKind.Label && !isArea || st.prefH[s] > 0.0 || fillsBox(st, s)) {
 				continue;
 			}
 			LaidText laid = self.laidText(st, s);
 			// As wide as the label is on the screen, in whole pixels.
-			f64 width = snapToBackingScale(x + fr.currW[s], scale) - left;
+			f64 width = snapToBackingScale(x + fr.currW[s], scale) - left - (isArea ? self.areaInsets.horizontal : 0.0);
 			i64 lines = laid.whole.lines;
 			f64 broken = laid.width;
 			i64 brokenLines = laid.broken;
 			if (width > 0.0 && width < laid.whole.width - COLUMN_EPS) {
 				if (width != broken) {
 					broken = width;
-					brokenLines = self.texts.countLines(st.slotHandles[s], NodeStorage.shownText(st, s), st.fontOf(s), width);
+					brokenLines = self.texts.countLines(st.slotHandles[s], measuredText(st, s), st.fontOf(s), width);
 				}
 				lines = brokenLines;
 			}
@@ -374,6 +380,10 @@ public class LayoutEngine {
 					least = mw > 0.0 ? mw : 0.0;
 					mw = mw > 0.0 ? mw : self.wholePixels(laid.whole.width);
 					mh = mh > 0.0 ? mh : self.labelHeight(st, s, laid, laid.lines);
+				case ControlKind.TextArea:
+					LaidText typed = self.laidText(st, s);
+					mw = mw > 0.0 ? mw : AREA_WIDTH;
+					mh = mh > 0.0 ? mh : self.labelHeight(st, s, typed, typed.lines);
 				case ControlKind.Image, ControlKind.Canvas, ControlKind.WebView:
 					mw = mw > 0.0 ? mw : UNKNOWN_SIZE.width;
 					mh = mh > 0.0 ? mh : UNKNOWN_SIZE.height;

@@ -17,7 +17,7 @@ import Library.UI.MaterialCatalog;
 import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
 import Library.UI.Services.UIServices;
-import Library.UI.Tree.{ControlHost, FieldParts, LookParts, NodeMenu, RunningApp, ValueText};
+import Library.UI.Tree.{AreaParts, ControlHost, FieldParts, LookParts, NodeMenu, RunningApp, ValueText};
 import Library.UI.View.Axis;
 import Library.UI.View.Canvas;
 import Library.UI.View.CommandPalette;
@@ -355,6 +355,30 @@ public class UI {
 		});
 	}
 
+	/// A field for a text of several lines, such as a note. It shows `lines` lines, grows with its text up to `most`, and scrolls from there on.
+	/// Return is a new line, and Tab goes to the next control. Primary+Return runs what `View.submits` names, as Return does in a field of
+	/// one line. All that is typed until the focus leaves is one undo step. Escape keeps it, and closes what the field is in.
+	///
+	/// It's for as much as a person writes into an app. Each key hands `value` the whole text, so an editor for books needs another control.
+	///
+	/// ```btrc
+	/// import Library.Core.Reactive.State;
+	/// import Library.UI.View.{UI, View};
+	///
+	/// View notes(State<string> song) {
+	/// 	return UI.textArea(song, "Notes", lines = 3);
+	/// }
+	/// ```
+	public static View textArea(IValue<string> value, string placeholder = "", i64 lines = 4, i64 most = 12) {
+		if (lines < 1 || most < lines) {
+			throw InvalidArgumentError(f"a field of several lines shows 1 line at least, and not {lines} to {most}");
+		}
+		return UI.typed(ControlKind.TextArea, value, placeholder).with((host, node) => {
+			requireAreas(host);
+			setAreaLines(host.tree, node, lines, most);
+		});
+	}
+
 	/// A field for a password, which shows dots. The system fills in one that it keeps, and with `isNew` it suggests one.
 	///
 	/// What is typed is in no string and no step of undo, and is wiped once nobody has it any more. An inspection, a screen reader and the
@@ -612,7 +636,9 @@ public class UI {
 				markItem(live, row);
 			});
 			host.handlersFor(row).branch = () => (tree.depthAt(node.index), tree.hasChildren(node.key) ? tree.isOpen(node.key) : null);
-			host.handlersFor(row).open = () => { tree.toggle(node.key); };
+			host.handlersFor(row).open = () => {
+				tree.toggle(node.key);
+			};
 		});
 	}
 

@@ -70,7 +70,7 @@ const f64 DEFAULT_CORNER_RADIUS = 6.0;
 /// something hasn't, since it can fill the window.
 @inline @noThrow bool isRound(ControlKind kind) {
 	switch (kind) {
-		case ControlKind.Surface, ControlKind.Popover, ControlKind.Dialog, ControlKind.Button, ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField, ControlKind.Picker, ControlKind.SegmentedControl:
+		case ControlKind.Surface, ControlKind.Popover, ControlKind.Dialog, ControlKind.Button, ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField, ControlKind.TextArea, ControlKind.Picker, ControlKind.SegmentedControl:
 			return true;
 		default:
 			return false;
