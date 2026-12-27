@@ -251,9 +251,8 @@ public class ControlHost {
 		self.editedNode = self.editedNode == handle ? Handle() : self.editedNode;
 	}
 
-	/// Destroys `subtreeRoot` and all descendants, their bindings and their backend peers. When the
-	/// backend fails, the nodes and the other peers are gone all the same, and the first error is thrown at the end.
-	public void destroySubtree(Handle<View> subtreeRoot) {
+	/// Destroys `subtreeRoot` and all descendants without moving focus elsewhere, for closing the whole window.
+	void dropSubtree(Handle<View> subtreeRoot) {
 		Handle<View> oldParent = self.tree.parentOf(subtreeRoot);
 		if (!oldParent.isNone || self.rootNode == subtreeRoot) {
 			self.rebuilds.remember(self.tree, oldParent, subtreeRoot);
@@ -282,9 +281,18 @@ public class ControlHost {
 			self.sliders.end(h);
 			self.rootNode = self.rootNode == h ? Handle() : self.rootNode;
 		}
-		self.focus.follow(self);
 		if (failed != null) {
 			throw failed;
+		}
+	}
+
+	/// Destroys `subtreeRoot` and all descendants, their bindings and their backend peers. When the
+	/// backend fails, the nodes and the other peers are gone all the same, and the first error is thrown at the end.
+	public void destroySubtree(Handle<View> subtreeRoot) {
+		try {
+			self.dropSubtree(subtreeRoot);
+		} finally {
+			self.focus.follow(self);
 		}
 	}
 
