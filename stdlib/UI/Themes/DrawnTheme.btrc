@@ -2,8 +2,8 @@
 
 import Library.Core.Math.Curve;
 import Library.Image.Color;
-import Library.UI.Backends.UIBackend;
-import Library.UI.Drawn.DrawnProgram;
+import Library.UI.Backends.{DrawnWindow, UIBackend};
+import Library.UI.Drawn.DrawnScreens;
 import Library.UI.{IconCatalog, Theme, ThemeCatalog};
 import Library.UI.Motion.Spring;
 import Library.UI.Symbols.{OwnSymbols, SymbolSet};
@@ -31,6 +31,8 @@ public enum MenuPlace : u8 { BelowStart = 0, BelowEnd = 1, OverChosen = 2 }
 /// An answer depends on nothing but the `Part`, and makes no object: a theme has its shadows, curves, shapes and families as fields. It's asked
 /// for when something in the part changes, and not for each frame. The controls don't ask the theme itself, but what stands between the two and
 /// applies the person's settings: more contrast, larger text, less motion and no transparency.
+///
+/// A window in such a theme can't show a web page yet, because the engine of the system draws that. A `WebView` in one is an error that says so.
 public class DrawnTheme extends Theme {
 	/// The drawings of the icons. A theme with others sets them in its constructor.
 	public SymbolSet symbols = OwnSymbols();
@@ -70,8 +72,8 @@ public class DrawnTheme extends Theme {
 
 	/// The window of the system with this theme's controls in it. An app that has begun with such a theme can change to another one that draws its
 	/// controls, but not to the system's.
-	public override OpenedWindow windowFor(OpenedWindow opened) {
-		return drawnWindowIn(opened, self);
+	public override OpenedWindow windowFor(OpenedWindow opened, UIDrawers drawers) {
+		return drawnWindowIn(opened, self, drawers);
 	}
 
 	/// Two themes are the same one only if they are one object. So a part can be compared with the one before.

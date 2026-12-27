@@ -51,6 +51,8 @@ class AppKitDrawnView implements IUIDrawnView {
 	@weak private IUIDrawnContent? content;
 	private const CALayer layer;
 	private UIDrawnView? view = null;
+	/// Hears when `layer` has to show something.
+	private UIDrawnLayer? frames = null;
 	/// What VoiceOver knows of the window, from its first question on.
 	private AppKitElements? elements = null;
 	/// Whether an input method had composed letters when the key came that it handles now.
@@ -95,6 +97,9 @@ class AppKitDrawnView implements IUIDrawnView {
 			() => @weak(self)?.reader().focused,
 		);
 		self.view = view;
+		UIDrawnLayer frames = UIDrawnLayer((u64 _layer) => @weak(self)?.show());
+		self.frames = frames;
+		CAMetalLayer_setDelegate(layer, frames);
 		NSView_setLayer(view, layer);
 		NSView_setWantsLayer(view, true);
 		NSView_setAutoresizingMask(view, AS_LARGE_AS_WINDOW);
@@ -106,6 +111,17 @@ class AppKitDrawnView implements IUIDrawnView {
 
 	/// The view for AppKit, or null after `close`.
 	NSView? handle { get => self.view; }
+
+	@noThrow public bool isResizing {
+		get {
+			try {
+				NSView? view = self.view;
+				return view != null && NSView_inLiveResize(view);
+			} catch (IError ignored) {
+				return false;
+			}
+		}
+	}
 
 	/// Does `use` with the content, and brings the window up to date with what the app has done then. AppKit can't take an error, so the app hears of
 	/// it as of one from any handler.
@@ -304,6 +320,24 @@ class AppKitDrawnView implements IUIDrawnView {
 		}
 	}
 
+	@noThrow private void show() {
+		IUIDrawnContent? content = self.content;
+		UISession? session = content.openSession;
+		try {
+			content?.showNow();
+		} catch (IError error) {
+			session?.report(error);
+		}
+	}
+
+	@noThrow public void askToShow() {
+		try {
+			if (self.view != null) {
+				CALayer_setNeedsDisplay(self.layer);
+			}
+		} catch (IError ignored) {}
+	}
+
 	@noThrow private void wake() {
 		self.with((content) => {
 			content.wake();
@@ -369,10 +403,13 @@ class AppKitDrawnView implements IUIDrawnView {
 		self.content = null;
 		try {
 			NSObject_cancelPreviousPerformRequestsWithTarget(view);
+			CAMetalLayer_setDelegate(self.layer, null);
 			NSView_removeFromSuperview(view);
 		} catch (IError ignored) {}
 		self.elements?.end();
 		self.elements = null;
+		self.frames?.close();
+		self.frames = null;
 		view.close();
 	}
 

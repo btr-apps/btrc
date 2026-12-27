@@ -5,6 +5,7 @@ import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
 import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
+import Library.System.PickedFile;
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.Input.{Drag, HeldKeys, Pointer};
@@ -166,6 +167,22 @@ public class UIInspectNode {
 	}
 }
 
+/// Where in a movement of two fingers on a touchpad a scroll is.
+public enum ScrollPhase : u8 {
+	/// A wheel turns by steps, or the system says nothing of fingers.
+	Steps = 0,
+	/// The fingers lie on the touchpad and haven't moved yet.
+	Rests = 1,
+	/// They begin to move.
+	Begins = 2,
+	Moves = 3,
+	/// They're lifted.
+	Ends = 4,
+	/// The content goes on by itself, and becomes slower.
+	Glides = 5,
+	GlideEnds = 6
+}
+
 /// Synthetic in-process UI events delivered directly through `IUIDriverTarget` (zero global HID injection).
 public enum UISyntheticEvent {
 	/// Direct click activation on `target`, with these modifier keys held.
@@ -183,13 +200,13 @@ public enum UISyntheticEvent {
 	PointerUp(Pointer pointer),
 	/// The system takes the press away before it has ended, such as for a scroll or a call. Nothing is clicked, and a drag goes back.
 	PointerCancel(Pointer pointer = Pointer()),
-	/// Drops something on `target`, `at` from its top left: the files at `paths`, `text`, or what `source` gives.
-	DropOn(Handle<View> target, Point at, Vector<string> paths, string text = "", Handle<View> source = Handle(), HeldKeys held = HeldKeys()),
+	/// Drops something on `target`, `at` from its top left: `files`, `text`, or what `source` gives.
+	DropOn(Handle<View> target, Point at, Vector<PickedFile> files, string text = "", Handle<View> source = Handle(), HeldKeys held = HeldKeys()),
 	/// A mouse or a pen moves over the window and isn't pressed, or it has left the window, for null.
 	Hover(Pointer? pointer),
 	/// A wheel turns, or two fingers move on a touchpad, for a scroll by `(x, y)` as in `Scroll`. A backend sends it before it scrolls, and for
 	/// true a view has used it for something else, so nothing scrolls.
-	Wheel(Pointer pointer, f64 x, f64 y),
+	Wheel(Pointer pointer, f64 x, f64 y, ScrollPhase phase = ScrollPhase.Steps),
 	/// Two fingers around `(x, y)`: what is there gets `factor` times as large as it is now, turns by `turn` radians to the right, and moves by
 	/// `moved` with the fingers. `phase` is `End` when they're lifted, so that all of it is one undo step.
 	Pinch(f64 x, f64 y, f64 factor, f64 turn = 0.0, Point moved = Point(), DragPhase phase = DragPhase.Move),

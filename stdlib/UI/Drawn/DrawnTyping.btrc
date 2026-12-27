@@ -140,6 +140,17 @@ class DrawnTyping {
 		return true;
 	}
 
+	/// Takes back what was typed last into the field with the keys, or for `isForward` does it again. False when there's nothing.
+	bool goBack(bool isForward) {
+		UISession? session = self.session;
+		DrawnField? field = self.typedInto;
+		if (session == null || field == null || !field.edit.canGoBack(isForward)) {
+			return false;
+		}
+		self.finishEdit(session, field, field.edit.goBack(isForward));
+		return true;
+	}
+
 	/// Goes on with `result`, which a key or the menu of `field` has had in its text.
 	private void finishEdit(UISession session, DrawnField field, EditResult result) {
 		switch (result) {
@@ -290,7 +301,6 @@ class DrawnTyping {
 		session.finishInput();
 		self.fieldIn(session.host);
 	}
-
 
 	/// Does what the person has chosen in the menu of `field`, if it still has the keys. `Moved` stands for selecting all.
 	private void choose(DrawnField field, EditResult action) {

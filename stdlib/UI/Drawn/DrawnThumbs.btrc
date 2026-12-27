@@ -24,9 +24,12 @@ struct ScrolledView {
 	const f64 content;
 	const f64 shown;
 
-	static ScrolledView of(ViewTree tree, Handle<View> node, Size size) {
+	/// `stretch` says how far the content is pulled past its end, or below 0 past its start. It's longer by that then.
+	static ScrolledView of(ViewTree tree, Handle<View> node, Size size, f64 stretch = 0.0) {
 		bool isSideways = tree.viewportModeOf(node) == ViewportMode.ScrollX;
-		return ScrolledView(isSideways, isSideways ? tree.viewportScrollXOf(node) : tree.viewportScrollYOf(node), isSideways ? tree.viewportContentWidthOf(node) : tree.viewportContentHeightOf(node), isSideways ? size.width : size.height);
+		f64 at = isSideways ? tree.viewportScrollXOf(node) : tree.viewportScrollYOf(node);
+		f64 content = isSideways ? tree.viewportContentWidthOf(node) : tree.viewportContentHeightOf(node);
+		return ScrolledView(isSideways, at + Math.max(0.0, stretch), content + Math.abs(stretch), isSideways ? size.width : size.height);
 	}
 
 	/// How far it can scroll.
@@ -42,8 +45,8 @@ struct ScrolledView {
 }
 
 /// Where the thumb of the view `node` is in it, or a place without a size while all of its content is seen.
-Rect thumbIn(ViewTree tree, Handle<View> node, Size size, Appearance appearance, Part part) {
-	ScrolledView view = ScrolledView.of(tree, node, size);
+Rect thumbIn(ViewTree tree, Handle<View> node, Size size, Appearance appearance, Part part, f64 stretch) {
+	ScrolledView view = ScrolledView.of(tree, node, size, stretch);
 	if (view.most < 0.5) {
 		return Rect(0.0, 0.0, 0.0, 0.0);
 	}
@@ -124,12 +127,12 @@ class DrawnThumbs {
 	}
 
 	/// Lets the part `row`, the thumb of the view `node`, say how far that has scrolled. `size` and `state` are those of the view.
-	void show(PartRows parts, ViewTree tree, Handle<View> node, i64 row, Size size, Part state, Touch touch) {
+	void show(PartRows parts, ViewTree tree, Handle<View> node, i64 row, Size size, Part state, Touch touch, f64 stretch) {
 		Appearance appearance = parts.appearance;
 		Part part = state;
 		part.isHovered = touch.thumb == node;
 		part.isPressed = part.isHovered && touch.isThumbPressed;
-		Rect place = thumbIn(tree, node, size, appearance, part);
+		Rect place = thumbIn(tree, node, size, appearance, part, stretch);
 		part.width = place.width;
 		part.height = place.height;
 		Asked? before = parts.asked[row];

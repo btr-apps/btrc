@@ -1,14 +1,11 @@
 //! ObjectSigns: the icons of a window that are small lit things, each for its place in a control.
 
 import Library.Core.Collections.Handle;
-import Library.GPU.{CommandEncoder, Device};
 import Library.UI.Drawn.DrawnObjects;
-import Library.UI.Painter.{DrawList, GPUPainter, PictureTexture};
+import Library.UI.Painter.DrawList;
 import Library.UI.Themes.{Glyph, Part};
 import Library.UI.View.View;
 
-/// How many objects a window shows at once. Those after them have the outline of their icon.
-const i64 MOST_OBJECTS = 8;
 /// A control has fewer icons than this.
 const i64 SIGNS_OF_NODE = 4096;
 
@@ -23,48 +20,29 @@ struct AskedSign {
 	i64 key { get => self.node.slot * SIGNS_OF_NODE + self.at; }
 }
 
-/// Which icons of a window are objects now. Nothing is made for them before a theme has one.
+/// Which icons of a window are objects now.
 ///
 /// A control says `begin`, asks `spotOf` for each of its icons, and says `finish`.
 class ObjectSigns {
 	private const DrawList list;
-	/// What draws them, or null in a window that shows only outlines.
-	private GPUDevice? device = null;
-	private DrawnObjects? objects = null;
-	/// The same objects, for a painter on the CPU.
-	private CopiedObjects? copied = null;
-	private bool isCopying = false;
+	/// What draws them, or null in a window that shows only outlines. They are on the GPU, so they belong to the window's `DrawnScreen`, or for a
+	/// painter on the CPU to whoever has called `DrawnBackend.copyObjects`.
+	@weak private DrawnObjects? objects = null;
+	@weak private CopiedObjects? copied = null;
 	private const Vector<AskedSign> asked = [];
 
 	ObjectSigns(DrawList list) {
 		self.list = list;
 	}
 
-	/// Has `device` draw them. With `isCopying` the painter is on the CPU, so each picture is copied for it.
-	void useDevice(GPUDevice device, bool isCopying) {
-		self.device = device;
-		self.isCopying = isCopying;
+	void use(DrawnObjects objects) {
+		self.objects = objects;
 	}
 
-	private DrawnObjects? made {
-		get {
-			GPUDevice? device = self.device;
-			if (self.objects == null && device != null && self.list.pictures.hasLayers(MOST_OBJECTS)) {
-				if (self.isCopying) {
-					CopiedObjects copied = CopiedObjects(device, self.list.pictures, MOST_OBJECTS);
-					self.copied = copied;
-					self.objects = copied.objects;
-				} else {
-					i64 first = self.list.pictures.takeLayers(MOST_OBJECTS);
-					Vector<i32> layers = Vector<i32>(MOST_OBJECTS);
-					for (i64 i = 0; i < MOST_OBJECTS; i += 1) {
-						layers.push(i32(first + i));
-					}
-					self.objects = DrawnObjects(device, layers);
-				}
-			}
-			return self.objects;
-		}
+	/// The same for a painter on the CPU, which gets a copy of each picture.
+	void copyFrom(CopiedObjects copied) {
+		self.copied = copied;
+		self.objects = copied.objects;
 	}
 
 	void begin(Handle<View> node) {
@@ -81,7 +59,7 @@ class ObjectSigns {
 		if (glyph.form != GlyphForm.Object || glyph.model == null) {
 			return null;
 		}
-		DrawnObjects? objects = self.made;
+		DrawnObjects? objects = self.objects;
 		if (objects == null) {
 			return null;
 		}
@@ -136,11 +114,6 @@ class ObjectSigns {
 			DrawnObjects? objects = self.objects;
 			return objects != null && objects.isPreparing;
 		}
-	}
-
-	/// Records the drawing of the pictures that have changed, before `painter` draws.
-	void draw(GPUCommandEncoder encoder, GPUPainter painter) {
-		self.objects?.draw(encoder, painter.pictures);
 	}
 
 	/// Draws them and copies them for the painter on the CPU.

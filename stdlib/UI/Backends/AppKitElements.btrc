@@ -231,7 +231,9 @@ class AppKitElements {
 		for each in self.known {
 			each.end();
 		}
-		self.known.clear();
+		try {
+			self.known.clear();
+		} catch (IError ignored) {}
 	}
 }
 

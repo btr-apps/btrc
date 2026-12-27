@@ -1,12 +1,15 @@
 //! What a person does with the keys in a window whose controls btrc draws.
 
 import Library.Commands.{Command, Commands};
+import Library.Core.Collections.Handle;
 import Library.Core.Reactive.State;
 import Library.Core.Text.SecretText;
-import Library.Testing.Expect;
-import Library.UI.{Inspection, ThemeCatalog};
+import Library.Geometry.Point;
+import Library.Testing.{Expect, Measure};
+import Library.UI.{ControlCatalog, Inspection, ThemeCatalog};
 import Library.UI.Backends.DrawnWindow;
 import Library.UI.Drawn.DrawnBackend;
+import Library.UI.Services.Menu;
 import Library.UI.Themes.SoMa;
 import Library.UI.Tree.Session;
 import Library.UI.View.{UI, View};
@@ -82,6 +85,38 @@ class KeyWindow {
 	}
 }
 
+@test void theRowUndoOfTheMenuDoesWhatItsKeyDoes() {
+	State<string> title = State("Late");
+	State<i64> count = State(0);
+	Commands commands = Commands();
+	commands.action("count", "Count", () => {
+		count.value += 1;
+		commands.record(() => {
+			count.value -= 1;
+		}, () => {
+			count.value += 1;
+		});
+	});
+	KeyWindow window = KeyWindow(UI.column([UI.textField(title).labeled("Title")]), commands);
+	MenuBar bar = MenuBar(commands, () => window.backend);
+	try {
+		commands.press("count");
+		window.press("End");
+		window.backend.typed("!");
+		Expect.isTrue(bar.triggerItem("undo"));
+		Expect.equal(title.value, "Late");
+		Expect.equal(count.value, 1, "what was typed goes first");
+		Expect.isTrue(bar.triggerItem("redo"));
+		Expect.equal(title.value, "Late!");
+		bar.triggerItem("undo");
+		Expect.isTrue(bar.triggerItem("undo"));
+		Expect.equal(count.value, 0, "then comes the step of the app");
+	} finally {
+		bar.close();
+		window.session.close();
+	}
+}
+
 @test void aPasswordReachesTheAppWithoutAString() {
 	State<SecretText> password = State(SecretText("".toBytes()));
 	KeyWindow window = KeyWindow(UI.column([UI.passwordField(password, "Password")]), Commands());
@@ -98,6 +133,44 @@ class KeyWindow {
 		password.value = SecretText("".toBytes());
 		window.session.sync();
 		Expect.equal(window.typed, "", "the app has cleared it");
+	} finally {
+		window.session.close();
+	}
+}
+
+@test void aWebViewIsAnErrorThatNamesIt() {
+	DrawnBackend backend = DrawnBackend(SoMa(), WIDTH, HEIGHT);
+	Expect.throws(() => {
+		backend.createNativeNode(Handle(), ControlKind.WebView);
+	}, "WebView");
+}
+
+@test void aPasswordThatIsThereAtTheStartGetsTheNextLetter() {
+	State<SecretText> password = State(SecretText("ab".toBytes()));
+	KeyWindow window = KeyWindow(UI.column([UI.passwordField(password, "Password")]), Commands());
+	try {
+		Expect.equal(window.typed, "\u{2022}".repeat(2));
+		window.press("End");
+		MemoryRange<u16> letter = MemoryRange.allocate<u16>(1);
+		letter[0] = 'c';
+		Expect.isTrue(window.backend.typedSecret(letter));
+		Expect.isTrue(password.value == SecretText("abc".toBytes()));
+	} finally {
+		window.session.close();
+	}
+}
+
+@test void aButtonUnderThePointerChangesWithoutAnObject() {
+	Commands commands = Commands();
+	KeyWindow window = KeyWindow(UI.column([UI.button(commands.action("save", "Save", () => {})).background(Ink.Accent), UI.slider(State<f64>(0.5))]), commands);
+	try {
+		window.backend.point(Point(WIDTH / 2.0, 12.0));
+		window.backend.advance(1.0 / 120.0);
+		i64 before = Measure.allocations();
+		for (i64 i = 0; i < 12; i += 1) {
+			window.backend.advance(1.0 / 120.0);
+		}
+		Expect.equal(Measure.allocations() - before, 0);
 	} finally {
 		window.session.close();
 	}

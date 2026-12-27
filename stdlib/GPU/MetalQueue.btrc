@@ -152,7 +152,10 @@ class MetalQueueTracker implements IGPULossReader {
 
 	/// Commits `cmdBuf`, and shows `presentDrawable` when the GPU has finished it. It doesn't throw the error of an
 	/// earlier command buffer. It needs an autorelease pool, through which Metal lets go of the finished ones.
-	void commitAsync(MTLObject cmdBuf, i64 ticket, MTLObject? presentDrawable = null) {
+	///
+	/// With `isWithWindow` Core Animation shows the picture with the other changes of its transaction. Apple wants the GPU to have taken the command
+	/// buffer before that.
+	void commitAsync(MTLObject cmdBuf, i64 ticket, MTLObject? presentDrawable = null, bool isWithWindow = false) {
 		self.noteFinished();
 		if (self.committed - self.finished >= MTL_MAX_INFLIGHT_CMDBUFS) {
 			self.finishNext(true);
@@ -160,10 +163,14 @@ class MetalQueueTracker implements IGPULossReader {
 		while (self.submissions.length > self.committed - self.finished) {
 			self.submissions.popFront();
 		}
-		if (presentDrawable != null) {
+		if (presentDrawable != null && !isWithWindow) {
 			MTLCommandBuffer_presentDrawable(cmdBuf, presentDrawable);
 		}
 		MTLCommandBuffer_commit(cmdBuf);
+		if (presentDrawable != null && isWithWindow) {
+			MTLCommandBuffer_waitUntilScheduled(cmdBuf);
+			MTLDrawable_present(presentDrawable);
+		}
 		self.committed += 1;
 		self.submissions.pushBack(MetalSubmission(cmdBuf, ticket));
 	}
@@ -278,8 +285,8 @@ class MetalCommandBatch {
 		self.commitNumber = self.tracker.committed + 1;
 	}
 
-	/// Submits what was collected, and shows `presentDrawable` after it. Returns whether there was anything.
-	bool commit(i64 ticket, MTLObject? presentDrawable) {
+	/// Submits what was collected, and shows `presentDrawable` after it, as `commitAsync` says. Returns whether there was anything.
+	bool commit(i64 ticket, MTLObject? presentDrawable, bool isWithWindow) {
 		self.endActiveEncoder();
 		if (presentDrawable != null) {
 			self.ensureCommandBuffer();
@@ -290,7 +297,7 @@ class MetalCommandBatch {
 			return false;
 		}
 		self.cmdBuf = null;
-		self.tracker.commitAsync(collected, ticket, presentDrawable);
+		self.tracker.commitAsync(collected, ticket, presentDrawable, isWithWindow);
 		return true;
 	}
 

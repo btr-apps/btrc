@@ -6,7 +6,7 @@ import Library.Fonts.GlyphOutline;
 import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
 import Library.UI.{ControlCatalog, ThemeCatalog};
-import Library.UI.Drawn.{Beats, ButtonGroup, ControlLetters, ControlPieces, ControlState, ControlTexts, DrawnChoices, DrawnField, DrawnMenu, DrawnNode, DrawnPointer, DrawnSurfaces, DrawnThumbs, EditedText, MovingWords, NodeLetters, NodeRows, ObjectSigns, PartRows, RoomMoves, RowPool};
+import Library.UI.Drawn.{Beats, ButtonGroup, ControlLetters, ControlPieces, ControlState, ControlTexts, DrawnChoices, DrawnField, DrawnMenu, DrawnNode, DrawnPointer, DrawnScroll, DrawnSurfaces, DrawnThumbs, EditedText, MovingWords, NodeLetters, NodeRows, ObjectSigns, PartRows, RoomMoves, RowPool};
 import Library.UI.Items.ShownItem;
 import Library.UI.Layout.LayoutFrame;
 import Library.UI.Painter.{DrawList, Instance, LookRow};
@@ -58,6 +58,8 @@ class DrawnControls {
 	/// The progress bars of work of which nobody knows how long it takes.
 	private const Beats endless = Beats();
 	private const RoomMoves rooms = RoomMoves();
+	/// What the fingers on a touchpad scroll.
+	const DrawnScroll scroll = DrawnScroll();
 	private Touch touch = Touch();
 	/// Where the last press was in the window, or null after a key. A popover opens from there.
 	Point? pressedAt = null;
@@ -374,6 +376,7 @@ class DrawnControls {
 		}
 		self.parts.writeForms();
 		self.parts.places.tick(seconds);
+		self.isMoved = self.scroll.advance(seconds) || self.isMoved;
 		self.moveSurfaces();
 		self.rooms.tick(seconds);
 		if (self.isMoved || self.parts.places.count > 0 || self.rooms.count > 0 || self.rows.glyphs.isShort) {
@@ -397,7 +400,7 @@ class DrawnControls {
 		bool isLookNext = self.parts.looks.endFrame();
 		bool isRoomNext = self.rooms.endFrame();
 		// A bar can have heard only now that the content below it has scrolled.
-		return self.parts.places.endFrame() || isLookNext || isObjectNext || isRoomNext || self.thumbs.isWaiting || self.rows.glyphs.isShort || !self.changed.isEmpty;
+		return self.parts.places.endFrame() || isLookNext || isObjectNext || isRoomNext || self.scroll.isMoving || self.thumbs.isWaiting || self.rows.glyphs.isShort || !self.changed.isEmpty;
 	}
 
 	/// Asks the theme for all parts of `node`, and writes their instances again.
@@ -466,7 +469,7 @@ class DrawnControls {
 		for (i64 at = 0; at < pieces; at += 1) {
 			Piece piece = at == frame ? Piece.Focus : choices != null ? choices.pieceAt(at) : isTile ? Piece.Row : pieceAt(tree, node, at, given);
 			if (piece == Piece.ScrollThumb) {
-				self.thumbs.show(self.parts, tree, node, drawn.firstPart + at, size, state, self.touch);
+				self.thumbs.show(self.parts, tree, node, drawn.firstPart + at, size, state, self.touch, self.scroll.stretchOf(node));
 				continue;
 			}
 			Part part = choices != null && at != frame ? choices.partAt(at) : state;
@@ -539,11 +542,12 @@ class DrawnControls {
 		if (drawn.overCount == 0) {
 			return;
 		}
-		ScrolledView view = ScrolledView.of(host.tree, node, Size(drawn.place.width, drawn.place.height));
+		f64 stretch = self.scroll.stretchOf(node);
+		ScrolledView view = ScrolledView.of(host.tree, node, Size(drawn.place.width, drawn.place.height), stretch);
 		if (view.at == drawn.scrolled && view.content == drawn.content) {
 			return;
 		}
-		if (view.at != drawn.scrolled) {
+		if (view.at != drawn.scrolled || stretch != 0.0) {
 			self.thumbs.keep(node.slot, self.appearance.theme.thumbStays);
 		}
 		if ((view.at > 0.0) != (drawn.scrolled > 0.0)) {
@@ -552,7 +556,15 @@ class DrawnControls {
 		drawn.scrolled = view.at;
 		drawn.content = view.content;
 		self.nodes[node.slot] = drawn;
-		self.thumbs.show(self.parts, host.tree, node, drawn.firstPart + drawn.pieceCount - 1, Size(drawn.place.width, drawn.place.height), stateOf(host, node, self.appearance.theme, self.appearance.person, self.touch), self.touch);
+		self.thumbs.show(self.parts, host.tree, node, drawn.firstPart + drawn.pieceCount - 1, Size(drawn.place.width, drawn.place.height), stateOf(host, node, self.appearance.theme, self.appearance.person, self.touch), self.touch, stretch);
+	}
+
+	/// Lets a person see the thumb of the view `node` for a while, if that isn't none.
+	void showThumb(Handle<View> node) {
+		if (!node.isNone && node.slot < self.nodes.length) {
+			self.thumbs.keep(node.slot, self.appearance.theme.thumbStays);
+			self.list(node.slot);
+		}
 	}
 
 	/// Where the thumb of the view `node` is in the window, or null while it isn't seen.
@@ -835,15 +847,11 @@ class DrawnControls {
 		DrawnField? field = self.fieldAt(node);
 		if (field != null) {
 			inside = self.groupIn(slot, Rect(corner.x + field.shown.x, corner.y + field.shown.y, field.shown.width, field.shown.height), inside);
-			if (number >= 0) {
-				self.surfaces.all[number].scrolled.push(ScrolledGroup(inside, self.rows.groupAt(inside).clip));
-			}
+		} else if (tree.kindOf(node) == ControlKind.Viewport) {
+			inside = self.groupIn(slot, Rect(corner.x, corner.y, drawn.place.width, drawn.place.height), inside, self.scroll.shiftOf(node, f64(self.rows.pixelsPerPoint)));
 		}
-		if (tree.kindOf(node) == ControlKind.Viewport) {
-			inside = self.groupIn(slot, Rect(corner.x, corner.y, drawn.place.width, drawn.place.height), inside);
-			if (number >= 0) {
-				self.surfaces.all[number].scrolled.push(ScrolledGroup(inside, self.rows.groupAt(inside).clip));
-			}
+		if (number >= 0 && (field != null || tree.kindOf(node) == ControlKind.Viewport)) {
+			self.surfaces.all[number].scrolled.push(ScrolledGroup(inside, self.rows.groupAt(inside)));
 		}
 		Asked? asked = drawn.partCount > 0 ? self.parts.asked[drawn.firstPart] : null;
 		i64 look = asked != null && asked.piece != Piece.Divider && asked.piece != Piece.ScrollThumb ? self.parts.lookOf[drawn.firstPart] : around.look;
@@ -859,9 +867,11 @@ class DrawnControls {
 			i64 row = drawn.firstPart + at;
 			Rect place = self.parts.places.seenAt(row);
 			i64 own = self.parts.lookOf[row];
-			// The text of a field, its caret and what is selected are cut off at the field's ends. Its box and its frame aren't.
+			// The text of a field, its caret and what is selected are cut off at the field's ends. Its box and its frame aren't. A thumb stays
+			// where it is while the content below it is pulled past its end.
 			Asked? asked = self.parts.asked[row];
-			i64 group = at > 0 && (asked == null || asked.piece != Piece.Focus) ? seen.inside : seen.group;
+			bool isOver = asked != null && (asked.piece == Piece.Focus || asked.piece == Piece.ScrollThumb);
+			i64 group = at > 0 && !isOver ? seen.inside : seen.group;
 			// Without this, what has no width would still color half of the pixel that it's in.
 			bool isThere = place.width > 0.0 && place.height > 0.0;
 			self.rows.setPart(row, DrawnPart(f32x4(f32(seen.corner.x + place.x), f32(seen.corner.y + place.y), f32(place.width), f32(place.height)), u32(own >= 0 ? own : look), u32(group), f32(isThere ? seen.opacity : 0.0), own >= 0 ? f32(self.parts.looks.turnAt(own) * Math.pi() / 180.0) : f32(0.0)));
@@ -896,11 +906,13 @@ class DrawnControls {
 		return next;
 	}
 
-	/// The group of what the node in `slot` scrolls, cut off at the edges of `cut` in the window and at those of the group `around`.
-	private i64 groupIn(i64 slot, Rect cut, i64 around) {
+	/// The group of what the node in `slot` scrolls, cut off at the edges of `cut` in the window and at those of the group `around`, and `past` its
+	/// place in that.
+	private i64 groupIn(i64 slot, Rect cut, i64 around, f32x2 past = f32x2(0.0)) {
 		i64 group = self.own.groupOf(slot);
-		f32x4 own = f32x4(f32(cut.x), f32(cut.y), f32(cut.width), f32(cut.height));
-		self.rows.setGroup(group, DrawnGroup(clip = clipOfBoth(self.rows.groupAt(around).clip, own)));
+		DrawnGroup outer = self.rows.groupAt(around);
+		f32x4 own = f32x4(f32(cut.x) + outer.offset.x, f32(cut.y) + outer.offset.y, f32(cut.width), f32(cut.height));
+		self.rows.setGroup(group, DrawnGroup(clip = clipOfBoth(outer.clip, own), offset = outer.offset + past));
 		return group;
 	}
 }

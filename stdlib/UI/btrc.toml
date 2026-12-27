@@ -155,6 +155,11 @@ symbols = ["NSAutoreleasePool.new", "NSAutoreleasePool.drain"]
 PoolRef = { types = ["NSAutoreleasePool"], ownership = "borrowed" }
 
 # Keeps what a person types from other programs. AppKit has it only in its own password field.
+[[native.libraries]]
+os = ["macos"]
+modules = ["Library.UI.RawSecureInput"]
+framework = "Carbon"
+
 [[native.bindings]]
 module = "Library.UI.RawSecureInput"
 os = ["macos"]
@@ -210,12 +215,12 @@ symbols = [
 	"NSResponder.init", "NSString.stringWithCharacters:length:", "NSString.length",
 	"NSString.dataUsingEncoding:allowLossyConversion:",
 	"NSArray.array", "NSArray.count", "NSArray.objectAtIndex:",
-	"NSMutableArray.arrayWithCapacity:", "NSMutableArray.addObject:", "NSURL.fileURLWithPath:", "NSURL.path",
+	"NSMutableArray.arrayWithCapacity:", "NSMutableArray.addObject:", "NSURL.fileURLWithPath:isDirectory:", "NSURL.path",
 	"NSData.dataWithBytes:length:", "NSData.getBytes:length:", "NSData.length",
 	"NSDate.distantPast", "NSDate.dateWithTimeIntervalSinceNow:",
 	"NSEvent.otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:",
 	"NSApplication.postEvent:atStart:", "NSApplication.currentEvent", "NSApplication.mainMenu", "NSApplication.isFullKeyboardAccessEnabled",
-	"NSEvent.type", "NSEvent.phase", "NSEvent.windowNumber", "NSEvent.locationInWindow", "-NSEvent.modifierFlags", "NSEvent.timestamp",
+	"NSEvent.type", "NSEvent.phase", "NSEvent.momentumPhase", "NSEvent.windowNumber", "NSEvent.locationInWindow", "-NSEvent.modifierFlags", "NSEvent.timestamp",
 	"NSEvent.clickCount", "NSEvent.buttonNumber", "NSEvent.pressure", "NSEvent.subtype", "NSEvent.tilt", "NSEvent.pointingDeviceType", "NSEvent.rotation",
 	"NSEvent.hasPreciseScrollingDeltas", "NSEvent.scrollingDeltaX", "NSEvent.scrollingDeltaY", "NSWindow.setAcceptsMouseMovedEvents:",
 	"NSEvent.charactersIgnoringModifiers", "NSEvent.magnification", "NSEvent.doubleClickInterval", "NSString.characterAtIndex:",
@@ -307,7 +312,7 @@ symbols = [
 	"NSDraggingInfo.draggingPasteboard", "NSDraggingInfo.draggingLocation", "NSDraggingInfo.draggingSequenceNumber",
 	"NSDraggingInfo.draggingSourceOperationMask", "NSDraggingInfo.setNumberOfValidItemsForDrop:",
 	"NSView.bitmapImageRepForCachingDisplayInRect:", "NSView.cacheDisplayInRect:toBitmapImageRep:",
-	"NSImage.alloc", "NSImage.initWithSize:", "NSImage.addRepresentation:",
+	"NSImage.alloc", "NSImage.initWithSize:", "NSImage.initWithCGImage:size:", "NSImage.addRepresentation:",
 	"NSMenu.alloc", "NSMenu.initWithTitle:", "NSMenu.title", "NSMenu.addItem:", "NSMenu.removeAllItems",
 	"NSMenu.numberOfItems", "NSMenu.itemAtIndex:", "NSMenu.update", "NSMenu.setDelegate:", "NSMenu.popUpMenuPositioningItem:atLocation:inView:",
 	"NSControl.sendActionOn:", "NSEventMaskLeftMouseDown", "NSAccessibilityMenuButtonRole",
@@ -332,8 +337,8 @@ symbols = [
 	"NSDefaultRunLoopMode", "NSDate.distantFuture", "NSApplication.effectiveAppearance",
 	"NSNotificationCenter.removeObserver:name:object:", "NSViewBoundsDidChangeNotification", "NSView.setPostsBoundsChangedNotifications:",
 	# The view of a window whose controls btrc draws.
-	"CAMetalLayer.new", "CALayer.setContentsGravity:", "kCAGravityTopLeft", "NSValue.getValue:size:", "NSView.setAutoresizingMask:",
-	"NSView.convertRect:toView:", "NSWindow.convertRectToScreen:", "NSWindow.convertPointFromScreen:", "NSCursor.IBeamCursor", "NSCursor.arrowCursor", "NSCursor.set",
+	"CAMetalLayer.new", "CAMetalLayer.setDelegate:", "CALayer.setContentsGravity:", "kCAGravityTopLeft", "NSValue.getValue:size:", "NSView.setAutoresizingMask:",
+	"NSView.convertRect:toView:", "NSView.inLiveResize", "NSWindow.convertRectToScreen:", "NSWindow.convertPointFromScreen:", "NSCursor.IBeamCursor", "NSCursor.arrowCursor", "NSCursor.set",
 	"NSView.inputContext", "NSTextInputContext.handleEvent:", "NSTextInputContext.discardMarkedText", "NSTextInputContext.invalidateCharacterCoordinates",
 	"NSTextInputClient.selectedRange", "NSAttributedString.isKindOfClass:", "NSAttributedString.string", "NSAttributedString.copy",
 	"NSView.performSelector:withObject:afterDelay:", "NSObject.cancelPreviousPerformRequestsWithTarget:",
@@ -411,6 +416,7 @@ NSAccessibilityPostNotification = { parameters = { element = "handle:NSView" } }
 "NSWindow.displayLinkWithTarget:selector:" = { parameters = { target = "handle:UIRefreshTarget" } }
 CTLineGetTypographicBounds = { parameters = { ascent = "out", descent = "out", leading = "out" } }
 "CALayer.setDelegate:" = { parameters = { delegate = "nullable_handle:UICanvasPainter" } }
+"CAMetalLayer.setDelegate:" = { parameters = { delegate = "nullable_handle:UIDrawnLayer" } }
 "CALayer.setContents:" = { parameters = { contents = "nullable_handle:CGImage" } }
 # All three put a value into a dictionary. Each has one type of value here.
 "NSMutableDictionary.setObject:forKey:" = { parameters = { anObject = "handle:NSFont", aKey = "handle:NSString" } }
@@ -674,6 +680,20 @@ handle-c-type = "id"
 methods = [
 	{ name = "onUiAction", selector = "onUiAction:", c-result = "void", result = "void", encoding = "v@:@", params = [
 		{ name = "sender", c-type = "uintptr_t", type = "u64" },
+	] },
+]
+
+# The layer of a window whose controls btrc draws, for AppKitDrawnView. After `setNeedsDisplay` Core Animation calls it on the main thread when it
+# commits what the window has changed, after all handlers. Drawing can wait for the GPU, and a frame takes the values of other threads.
+[[native.bindings.delegates]]
+name = "UIDrawnLayer"
+objc-name = "BtrcUiDrawnLayer"
+thread = "caller"
+super = "NSObject"
+protocols = ["CALayerDelegate"]
+methods = [
+	{ name = "onDisplay", selector = "displayLayer:", c-result = "void", result = "void", encoding = "v@:@", params = [
+		{ name = "layer", c-type = "uintptr_t", type = "u64" },
 	] },
 ]
 

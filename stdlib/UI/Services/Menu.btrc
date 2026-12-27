@@ -20,11 +20,14 @@
 
 import Library.Commands.Command;
 import Library.Commands.Commands;
+import Library.UI.Backends.UIBackend;
 import Library.UI.Services.{FallbackServices, UIServices};
 
 /// The two rows that stand first in the menu "Edit" of every app. An app that has a command of this name puts it in their place.
 const string UNDO = "undo";
 const string REDO = "redo";
+/// The step that they name while it's about what a person has typed into a field.
+const string TYPING = "Typing";
 const string EDIT_MENU = "Edit";
 /// The rows below them, which `CopyPaste` adds as commands. An app that has a command of one of these names keeps its own.
 const string CUT = "edit.cut";
@@ -153,8 +156,8 @@ bool isClipboardRow(Command command) {
 }
 
 /// All commands of a menu bar: those of the app, with Undo, Redo, Cut, Copy, Paste and Select All first in the menu "Edit". Without such a menu
-/// there is one after "File".
-Vector<Command> commandsOfBar(Commands commands) {
+/// there is one after "File". Undo and Redo name the steps `undoLabel` and `redoLabel`.
+Vector<Command> commandsOfBar(Commands commands, string? undoLabel, string? redoLabel) {
 	Vector<Command> all = commands.all().filter((each) => !isClipboardRow(each));
 	Vector<Command> clipboard = commands.all().filter((each) => isClipboardRow(each));
 	i64 place = 0;
@@ -165,11 +168,11 @@ Vector<Command> commandsOfBar(Commands commands) {
 	for (i64 i = clipboard.length - 1; i >= 0; i -= 1) {
 		all.insert(place, clipboard[i]);
 	}
-	Command? redo = historyRow(commands, REDO, "Redo", "Primary+Shift+Z", commands.redoLabel);
+	Command? redo = historyRow(commands, REDO, "Redo", "Primary+Shift+Z", redoLabel);
 	if (redo != null) {
 		all.insert(place, redo);
 	}
-	Command? undo = historyRow(commands, UNDO, "Undo", "Primary+Z", commands.undoLabel);
+	Command? undo = historyRow(commands, UNDO, "Undo", "Primary+Z", undoLabel);
 	if (undo != null) {
 		all.insert(place, undo);
 	}
@@ -197,6 +200,8 @@ public class Menu {
 	/// Whether it's the menu bar of a window or in it. Then it has Undo and Redo, and runs only commands of the app while the window has a
 	/// dialog open.
 	bool isInBar = false;
+	/// Gives the window whose fields take back by themselves what a person has typed, or null. Only a menu bar has it.
+	@ui Function<IUITypedSteps?()>? typing = null;
 	public bool isClosed { get; private set; } = false;
 
 	/// Shows `shown`, with a line between neighbours of different sections. It doesn't matter which menu a command names.
@@ -241,8 +246,18 @@ public class Menu {
 		return self.commands.isOn(name, option) == true;
 	}
 
+	/// The window in which a person has typed something that the row `name`, Undo or Redo, is about now, or null.
+	private IUITypedSteps? typedIn(string name) {
+		@ui Function<IUITypedSteps?()>? typing = self.typing;
+		IUITypedSteps? typed = typing == null || name != UNDO && name != REDO ? null : typing();
+		return typed != null && typed.hasTypedStep(name == REDO) ? typed : null;
+	}
+
 	private bool canRun(string row) {
 		var (name, _option) = partsOfRow(self.commands, row);
+		if (self.typedIn(name) != null) {
+			return true;
+		}
 		Command? command = self.commands.find(name);
 		@ui Function<bool()>? hasDialog = self.isInBar && command.ofApp != true ? self.commands.hasDialog : null;
 		if (hasDialog != null && hasDialog()) {
@@ -260,6 +275,9 @@ public class Menu {
 			return;
 		}
 		var (name, option) = partsOfRow(self.commands, row);
+		if (self.typedIn(name)?.takeTypedStep(name == REDO) == true) {
+			return;
+		}
 		if (self.commands.find(name) != null) {
 			self.commands.press(name, option);
 		} else if (name == UNDO) {
@@ -306,6 +324,7 @@ public class Menu {
 			} else {
 				Menu sub = Menu(row.title, [], self.commands);
 				sub.isInBar = self.isInBar;
+				sub.typing = self.typing;
 				IMenuPeer subPeer = sub.peer;
 				KeptMenu kept = KeptMenu(sub);
 				subs.push(kept);
@@ -362,7 +381,8 @@ public class Menu {
 }
 
 /// The menu bar of an app, with the menus that its commands name: `"File"`, or `"File/Export"` for a menu in a menu. "Edit" is always
-/// there, and has Undo and Redo first, with the name of the step that they're about.
+/// there, and has Undo and Redo first, with the name of the step that they're about. In a field that's what a person has typed there, and then the
+/// steps of the app.
 public class MenuBar {
 	private const Menu root;
 	private const Commands commands;
@@ -371,12 +391,16 @@ public class MenuBar {
 	/// The steps that Undo and Redo name.
 	private string? shownUndo = null;
 	private string? shownRedo = null;
+	private const @ui Function<IUITypedSteps?()>? typing;
 	public bool isClosed { get; private set; } = false;
 
-	public MenuBar(Commands commands) {
+	/// `typing` gives the window that a person uses, if its fields take back by themselves what was typed.
+	public MenuBar(Commands commands, @ui Function<IUITypedSteps?()>? typing = null) {
 		self.commands = commands;
+		self.typing = typing;
 		self.root = Menu("MainMenu", [], commands);
 		self.root.isInBar = true;
+		self.root.typing = typing;
 		self.root.peer.beforeOpening(() => {
 			@weak(self)?.update();
 		});
@@ -389,12 +413,14 @@ public class MenuBar {
 	/// opens. In a binding, it does it as soon as the list of commands changes, so that a new menu is there before a click.
 	public void update() {
 		i64 revision = self.commands.listRevision;
-		string? undo = self.commands.undoLabel;
-		string? redo = self.commands.redoLabel;
+		@ui Function<IUITypedSteps?()>? typing = self.typing;
+		IUITypedSteps? typed = typing != null ? typing() : null;
+		string? undo = typed?.hasTypedStep(false) == true ? TYPING : self.commands.undoLabel;
+		string? redo = typed?.hasTypedStep(true) == true ? TYPING : self.commands.redoLabel;
 		if (self.isClosed || self.shownRevision == revision && self.shownUndo == undo && self.shownRedo == redo) {
 			return;
 		}
-		self.root.setRows(rowsAt("", commandsOfBar(self.commands)));
+		self.root.setRows(rowsAt("", commandsOfBar(self.commands, undo, redo)));
 		self.shownRevision = revision;
 		self.shownUndo = undo;
 		self.shownRedo = redo;

@@ -190,8 +190,13 @@ public class EditedText {
 		}
 	}
 
+	/// Whether `goBack` has a step. While an input method composes, the keys are for that.
+	public bool canGoBack(bool isForward) {
+		return !self.isComposing && self.history.has(isForward);
+	}
+
 	/// Takes the last step back, or with `isForward` does it again. Without one the keys are for the app, which has steps of its own.
-	private EditResult goBack(bool isForward) {
+	public EditResult goBack(bool isForward) {
 		TypedState? found = self.history.step(self.state, isForward);
 		if (found == null) {
 			return EditResult.None;

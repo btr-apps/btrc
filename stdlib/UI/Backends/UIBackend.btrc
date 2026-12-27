@@ -355,6 +355,16 @@ public interface IUITextEditing {
 	bool editText(TextEdit edit);
 }
 
+/// A backend that takes back what a person has typed into one of its fields before the app takes back a step of its own. The rows Undo and Redo of
+/// the menu "Edit" ask it first, so they do the same as the keys. A backend whose fields belong to the system leaves that to the system.
+public interface IUITypedSteps {
+	/// Whether the field that has the keyboard has something typed to take back, or for `isRedo` to do again.
+	bool hasTypedStep(bool isRedo);
+
+	/// Takes it back, or for `isRedo` does it again. False when there is none.
+	bool takeTypedStep(bool isRedo);
+}
+
 /// A window that a system has made, which isn't shown yet.
 public struct OpenedWindow {
 	public const IUIBackend backend;
