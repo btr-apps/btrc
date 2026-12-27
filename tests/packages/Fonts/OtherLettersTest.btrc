@@ -95,7 +95,16 @@ string seen(string text) {
 	for letter in Unicode.graphemes(word) {
 		apart += Expect.notNull(pen.draw(letter, 40.0), letter).advance;
 	}
-	Expect.isTrue(Expect.notNull(pen.draw(word, 40.0), word).advance < apart * 0.9, "the letters join");
+	DrawnText joined = Expect.notNull(pen.draw(word, 40.0), word);
+	Expect.isTrue(joined.advance < apart * 0.9, "the letters join");
+	Expect.isTrue(chinese.stops == null, "a letter has no stop in it");
+	f64 before = 0.0;
+	const Vector<f64> stops = Expect.notNull(joined.stops, "the places of its letters");
+	Expect.equal(stops.length, 4);
+	for stop in stops {
+		Expect.isTrue(stop > before + 0.02 && stop < 0.98, f"{stop} after {before}");
+		before = stop;
+	}
 }
 
 bool hasColor(DrawnText drawn) {

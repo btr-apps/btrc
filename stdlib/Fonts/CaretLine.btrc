@@ -1,7 +1,7 @@
 //! CaretLine: where a caret stands in a line, and what lies between two places in it, also where letters are read from the right.
 
 import Library.Core.Text.Unicode;
-import Library.Fonts.{FontFace, LetterOrder};
+import Library.Fonts.{FontFace, GlyphOutline, LetterOrder, LetterPicture};
 
 /// Pieces of a line that are no farther apart than this, as part of the text's size, are one. It's more than letters have between them.
 const f64 NEAR = 0.15;
@@ -23,9 +23,8 @@ struct CaretLetter {
 }
 
 /// The letters of one line with their edges, spaces and all. Whoever shows a caret keeps one and has it read the line again when its text changes.
-/// It measures with the same pen as the text itself.
-///
-/// In a word that is one picture, as those of Arabic are, all letters count as equally wide.
+/// It measures with the same pen as the text itself. In a word that is one picture, as those of Arabic are, whoever has the picture says where its
+/// letters begin.
 public class CaretLine {
 	/// How long the line is, with the spaces at its end.
 	public f64 length { get; private set; } = 0.0;
@@ -51,15 +50,17 @@ public class CaretLine {
 			i64 end = Unicode.graphemeEnd(text, at);
 			f64 left = pen.next;
 			i64 next = pen.addNext(text, at);
+			PlacedGlyph? placed = null;
 			if (face != null && (pen.isSeen || pen.next > left)) {
 				PlacedGlyph glyph = pen.placed(0.0, 0.0, at);
+				placed = glyph;
 				self.glyphs.push(glyph);
 				hasRight = hasRight || isRight(text, glyph);
 			}
 			while (next < end) {
 				next = pen.addNext(text, next);
 			}
-			self.addLetters(text, at, next, left, pen.next, false);
+			self.addLetters(text, at, next, left, pen.next, false, placed);
 			at = next;
 		}
 		self.length = pen.next;
@@ -69,18 +70,25 @@ public class CaretLine {
 		}
 	}
 
-	/// Adds the letters from `start` to before `end`, which share the room between the two edges.
-	private void addLetters(string text, i64 start, i64 end, f64 left, f64 right, bool isFromRight) {
+	/// Adds the letters from `start` to before `end`, which lie between the two edges. If they are one picture, `glyph` is that.
+	private void addLetters(string text, i64 start, i64 end, f64 left, f64 right, bool isFromRight, PlacedGlyph? glyph) {
 		i64 count = 0;
 		for (i64 at = start; at < end; at = Unicode.graphemeEnd(text, at)) {
 			count += 1;
 		}
-		f64 each = (right - left) / f64(Math.max(1, count));
+		IGlyphShapes? shapes = glyph == null ? null : glyph.shapes;
+		IGlyphPictures? word = shapes != null && count > 1 ? shapes as IGlyphPictures? : null;
+		i64 number = glyph == null ? 0 : i64(glyph.glyph);
+		f64 width = right - left;
+		f64 begins = 0.0;
 		i64 at = start;
-		for (i64 i = 0; i < count; i += 1) {
+		for (i64 i = 1; i <= count; i += 1) {
 			i64 next = Unicode.graphemeEnd(text, at);
-			f64 from = isFromRight ? right - each * f64(i + 1) : left + each * f64(i);
-			self.letters.push(CaretLetter(at, next, from, from + each, isFromRight));
+			f64 ends = i == count ? 1.0 : word == null ? f64(i) / f64(count) : word.startOf(number, i, count);
+			f64 from = isFromRight ? right - width * ends : left + width * begins;
+			f64 to = isFromRight ? right - width * begins : left + width * ends;
+			self.letters.push(CaretLetter(at, next, from, to, isFromRight));
+			begins = ends;
 			at = next;
 		}
 	}
@@ -94,7 +102,7 @@ public class CaretLine {
 		for (i64 i = 0; i < self.glyphs.length; i += 1) {
 			PlacedGlyph glyph = self.glyphs[i];
 			i64 end = i + 1 < self.glyphs.length ? i64(self.glyphs[i + 1].at) : text.length;
-			self.addLetters(text, i64(glyph.at), end, f64(glyph.x), endOf(face, text, setting, glyph), self.isTurned(text, i));
+			self.addLetters(text, i64(glyph.at), end, f64(glyph.x), endOf(face, text, setting, glyph), self.isTurned(text, i), glyph);
 		}
 	}
 

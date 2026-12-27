@@ -1,6 +1,7 @@
 //! SystemPen on Android, whose own fonts have the letters of every script and the emoji.
 
 import Library.Core.Text.UTF8;
+import Library.Fonts.JoinedLetters;
 import Library.Fonts.System.DrawnText;
 import Library.UI.Android.RawAndroid;
 
@@ -54,6 +55,10 @@ public class SystemPen {
 			bytes[at * PIXEL_BYTES + 2] = u8(color & 0xFF);
 			bytes[at * PIXEL_BYTES + 3] = u8((color >> 24) & 0xFF);
 		}
-		return cropped(multiplied(bytes), width, height, around, above, advance);
+		var (first, _size) = UTF8.decodeNextString(text, 0);
+		bool isRight = isFromRight(i64(first));
+		i32 end = i32(units.length);
+		Vector<f64>? stops = stopsIn(text, advance, (at) => f64(Paint_getRunAdvance(self.paint, letters, 0, end, 0, end, isRight, i32(unitsBefore(text, at)))));
+		return cropped(multiplied(bytes), width, height, around, above, advance, stops);
 	}
 }

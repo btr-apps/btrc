@@ -50,7 +50,11 @@ public class SystemPen {
 			throw PlatformError("pango_cairo_show_layout", status);
 		}
 		putRedFirst(bytes);
-		return cropped(bytes, width, height, around, above, advance);
+		Vector<f64>? stops = stopsIn(text, advance, (at) => {
+			var (_line, across) = pango_layout_index_to_line_x(measured, i32(at), 0);
+			return f64(across) / PANGO_UNITS;
+		});
+		return cropped(bytes, width, height, around, above, advance, stops);
 	}
 
 	private PangoWords wordsOf(string text, f64 pixels, PangoDrawing drawing) {

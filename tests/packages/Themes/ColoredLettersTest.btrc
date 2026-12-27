@@ -20,6 +20,10 @@ class Squares implements IGlyphShapes, IGlyphPictures {
 		colors.fill(u8(glyph % 200 + 1));
 		return LetterPicture(SIDE, SIDE, 0, -SIDE, colors, true);
 	}
+
+	public f64 startOf(i64 _glyph, i64 letter, i64 count) {
+		return f64(letter) / f64(count);
+	}
 }
 
 /// How many of the first `count` squares have a place in this frame.

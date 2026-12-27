@@ -87,7 +87,7 @@ public class SystemPen {
 		i64 count = writeWideText(text, self.units);
 		IDWriteTextLayout words = IDWriteFactory_CreateTextLayout(self.factory, self.units.sliceTo(count), self.formatOf(pixels), ENDLESS, ENDLESS);
 		try {
-			return self.drawWords(words, pixels);
+			return self.drawWords(text, words, pixels);
 		} finally {
 			releaseLayout(words);
 		}
@@ -101,7 +101,7 @@ public class SystemPen {
 		return format;
 	}
 
-	private DrawnText? drawWords(IDWriteTextLayout words, f64 pixels) {
+	private DrawnText? drawWords(string text, IDWriteTextLayout words, f64 pixels) {
 		f64 advance = f64(IDWriteTextLayout_GetMetrics(words).widthIncludingTrailingWhitespace);
 		IDWriteTextLayout_GetLineMetrics(words, self.line, 1);
 		f64 baseline = f64(self.line[0].baseline);
@@ -127,6 +127,10 @@ public class SystemPen {
 			self.pixels.asReadOnly().copyBytesRangeAt(row * MOST_TEXT_PIXELS * PIXEL_BYTES, bytes, row * width * PIXEL_BYTES, width * PIXEL_BYTES);
 		}
 		putRedFirst(bytes);
-		return cropped(bytes, width, height, around, above, advance);
+		Vector<f64>? stops = stopsIn(text, advance, (at) => {
+			var (across, _down, _metrics) = IDWriteTextLayout_HitTestTextPosition(words, u32(unitsBefore(text, at)), false);
+			return f64(across);
+		});
+		return cropped(bytes, width, height, around, above, advance, stops);
 	}
 }

@@ -17,6 +17,8 @@ struct SystemLetter {
 	const string text;
 	/// How far the next one is from it, as part of the text's size. It's a guess until the system has drawn it once.
 	f64 width;
+	/// Where the letters of a word begin, as `DrawnText.stops` has it.
+	Vector<f64>? stops = null;
 	/// Whether the system has said that it can't draw it.
 	bool isMissing = false;
 }
@@ -98,6 +100,12 @@ public class SystemLetters implements IGlyphShapes, IGlyphPictures, ILetterSourc
 		return found;
 	}
 
+	/// All letters count as equally wide until the system has drawn the word once.
+	public f64 startOf(i64 glyph, i64 letter, i64 count) {
+		Vector<f64>? stops = self.letters[glyph].stops;
+		return letter > 0 && stops != null && stops.length == count - 1 ? stops[letter - 1] : f64(letter) / f64(count);
+	}
+
 	private void ask(i64 number, f64 pixels) {
 		PictureKey key = PictureKey(number, sizeOf(pixels));
 		if (!self.letters[number].isMissing && !self.isAsked.has(key)) {
@@ -140,6 +148,7 @@ public class SystemLetters implements IGlyphShapes, IGlyphPictures, ILetterSourc
 				letter.isMissing = true;
 			} else {
 				letter.width = drawn.advance / asked.pixels;
+				letter.stops = drawn.stops;
 				LetterPicture picture = pictureFrom(drawn);
 				if (self.bytes + picture.pixels.length > MOST_PICTURE_BYTES) {
 					self.pictures.clear();

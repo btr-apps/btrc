@@ -21,7 +21,7 @@ symbols = [
 	"CFStringCreateWithBytes", "kCFStringEncodingUTF16LE", "CFStringGetLength", "CFAttributedStringCreateMutable", "CFAttributedStringReplaceString",
 	"CFAttributedStringSetAttribute", "CGColorSpaceCreateWithName", "kCGColorSpaceSRGB", "CGBitmapContextCreate", "CGContextSetShouldSmoothFonts",
 	"CGContextSetTextPosition", "CGContextFlush", "CTFontCreateUIFontForLanguage", "CTFontCreateCopyWithSymbolicTraits", "CTLineCreateWithAttributedString",
-	"CTLineGetTypographicBounds", "CTLineGetImageBounds", "CTLineDraw", "kCTFontAttributeName",
+	"CTLineGetTypographicBounds", "CTLineGetImageBounds", "CTLineGetOffsetForStringIndex", "CTLineDraw", "kCTFontAttributeName",
 ]
 
 [native.bindings.resources]
@@ -33,6 +33,8 @@ CGBitmapContextCreate = { parameters = { data = "raw_buffer" } }
 # Letters are never turned or stretched here.
 CTFontCreateCopyWithSymbolicTraits = { parameters = { matrix = "null" } }
 CTLineGetTypographicBounds = { parameters = { ascent = "out", descent = "out", leading = "out" } }
+# A caret has a second place only between two directions, which no word has.
+CTLineGetOffsetForStringIndex = { parameters = { secondaryOffset = "null" } }
 # The font is the only attribute that is set here.
 CFAttributedStringSetAttribute = { parameters = { value = "handle:CTFont" } }
 

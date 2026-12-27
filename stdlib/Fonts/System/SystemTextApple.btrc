@@ -25,7 +25,7 @@ public class SystemPen {
 		CTFont font = known || systemFont(pixels, self.isBold);
 		self.font = font;
 		self.fontPixels = pixels;
-		return drawLine(lineOf(text, font));
+		return drawLine(text, lineOf(text, font));
 	}
 }
 
@@ -38,7 +38,7 @@ CTFont systemFont(f64 pixels, bool isBold) {
 	return bold || usual;
 }
 
-DrawnText? drawLine(CTLine line) {
+DrawnText? drawLine(string text, CTLine line) {
 	var (advance, _ascent, _descent, _leading) = CTLineGetTypographicBounds(line);
 	CGRect box = CTLineGetImageBounds(line, null);
 	if (!Math.isFinite(box.origin.x + box.origin.y + box.size.width + box.size.height)) {
@@ -47,6 +47,7 @@ DrawnText? drawLine(CTLine line) {
 	if (box.size.width <= 0.0 || box.size.height <= 0.0) {
 		return DrawnText(0, 0, 0, 0, advance, MemoryRange.allocate<u8>(0));
 	}
+	Vector<f64>? stops = stopsIn(text, advance, (at) => CTLineGetOffsetForStringIndex(line, unitsBefore(text, at)));
 	i64 left = i64(Math.floor(box.origin.x)) - AROUND;
 	i64 below = i64(Math.floor(box.origin.y)) - AROUND;
 	i64 width = i64(Math.ceil(box.origin.x + box.size.width)) + AROUND - left;
@@ -66,7 +67,7 @@ DrawnText? drawLine(CTLine line) {
 	CGContextSetTextPosition(context, f64(-left), f64(-below));
 	CTLineDraw(line, context);
 	CGContextFlush(context);
-	return DrawnText(width, height, left, -(below + height), advance, bytes);
+	return DrawnText(width, height, left, -(below + height), advance, bytes, stops);
 }
 
 /// `text` as Core Text sets it in `font`.

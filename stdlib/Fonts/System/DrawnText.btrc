@@ -1,5 +1,7 @@
 //! DrawnText: a text as the system draws it.
 
+import Library.Core.Text.{Unicode, UTF8};
+
 /// How wide and high a picture may be, in pixels. A larger one doesn't fit into the texture of a painter.
 public const i64 MOST_TEXT_PIXELS = 1024;
 const i64 PIXEL_BYTES = 4;
@@ -17,6 +19,28 @@ public struct DrawnText {
 	public const f64 advance = 0.0;
 	/// Row by row from above, 4 bytes for each pixel: red, green, blue and alpha, where the colors are multiplied by alpha already.
 	public const MemoryRange<u8> pixels;
+	/// Where each letter but the first begins, as a share of `advance` counted from where a person begins to read. Null for a single letter.
+	public const Vector<f64>? stops = null;
+}
+
+/// The `stops` of `text`. `placeOf` says for a byte of it how far from the left edge the letter there begins, or from the right one for all.
+Vector<f64>? stopsIn(string text, f64 advance, Function<f64(i64)> placeOf) {
+	i64 at = Unicode.graphemeEnd(text, 0);
+	if (at >= text.length || advance <= 0.0) {
+		return null;
+	}
+	f64 first = placeOf(0);
+	Vector<f64> stops = [];
+	while (at < text.length) {
+		stops.push(Math.clamp(Math.abs(placeOf(at) - first) / advance, 0.0, 1.0));
+		at = Unicode.graphemeEnd(text, at);
+	}
+	return stops;
+}
+
+/// How many units of UTF-16 the first `end` bytes of `text` have, for systems that count in these.
+i64 unitsBefore(string text, i64 end) {
+	return UTF8.encodeUTF16Units(text.slice(0, end)).length;
 }
 
 /// `pixels` with their colors multiplied by their alpha.
@@ -34,7 +58,7 @@ MemoryRange<u8> multiplied(const MemoryRange<u8> pixels) {
 
 /// What was drawn into `pixels`, which are `width` by `height` large, without the empty rows and columns around it. The text's origin is `left` pixels
 /// from the left edge and `above` pixels below the upper one.
-DrawnText cropped(const MemoryRange<u8> pixels, i64 width, i64 height, i64 left, i64 above, f64 advance) {
+DrawnText cropped(const MemoryRange<u8> pixels, i64 width, i64 height, i64 left, i64 above, f64 advance, Vector<f64>? stops) {
 	i64 firstRow = height;
 	i64 lastRow = -1;
 	i64 firstColumn = width;
@@ -50,7 +74,7 @@ DrawnText cropped(const MemoryRange<u8> pixels, i64 width, i64 height, i64 left,
 		}
 	}
 	if (lastRow < 0) {
-		return DrawnText(0, 0, 0, 0, advance, MemoryRange.allocate<u8>(0));
+		return DrawnText(0, 0, 0, 0, advance, MemoryRange.allocate<u8>(0), stops);
 	}
 	i64 across = lastColumn - firstColumn + 1;
 	i64 down = lastRow - firstRow + 1;
@@ -58,7 +82,7 @@ DrawnText cropped(const MemoryRange<u8> pixels, i64 width, i64 height, i64 left,
 	for (i64 row = 0; row < down; row += 1) {
 		made.subrange(row * across * PIXEL_BYTES, across * PIXEL_BYTES).copyFrom(pixels.subrange(((firstRow + row) * width + firstColumn) * PIXEL_BYTES, across * PIXEL_BYTES));
 	}
-	return DrawnText(across, down, firstColumn - left, firstRow - above, advance, made);
+	return DrawnText(across, down, firstColumn - left, firstRow - above, advance, made, stops);
 }
 
 /// Turns pixels with blue first, as Windows and Cairo have them, into ones with red first.

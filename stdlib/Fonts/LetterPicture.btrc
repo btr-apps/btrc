@@ -20,4 +20,8 @@ public struct LetterPicture {
 public interface IGlyphPictures {
 	/// The picture of `glyph` for a text that is `pixels` high, or null while it's still being drawn.
 	LetterPicture? pictureOf(i64 glyph, f64 pixels);
+
+	/// Where the letter numbered `letter` of `count` begins if `glyph` is a word whose letters join: a share of its width, counted from where a person
+	/// begins to read. A caret stands there.
+	f64 startOf(i64 glyph, i64 letter, i64 count);
 }

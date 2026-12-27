@@ -418,6 +418,7 @@ symbols = [
 	"cairo_font_options_set_antialias", "cairo_font_options_set_hint_style", "cairo_font_options_set_hint_metrics", "pango_cairo_create_layout",
 	"pango_cairo_context_set_font_options", "pango_cairo_show_layout", "pango_layout_get_context", "pango_layout_context_changed",
 	"pango_layout_set_text", "pango_layout_set_font_description", "pango_layout_get_size", "pango_layout_get_baseline",
+	"pango_layout_index_to_line_x",
 	"pango_font_description_from_string", "pango_font_description_set_absolute_size",
 ]
 
@@ -436,3 +437,4 @@ cairo_status_t = "none"
 [native.bindings.overrides]
 cairo_image_surface_create_for_data = { parameters = { data = "raw_buffer" } }
 pango_layout_get_size = { parameters = { width = "out", height = "out" } }
+pango_layout_index_to_line_x = { parameters = { line = "out", x_pos = "out" } }

@@ -37,6 +37,11 @@ public WebText? drawWebText(string text, string font, i64 most) {
 	return WebText(left, top, width, height, advance, pixels);
 }
 
+/// How far the letter after `text` is from its origin, in pixels.
+public f64 widthOfWebText(string text, string font) {
+	return TextMetrics_width(OffscreenCanvasRenderingContext2D_measureText(penOf(OffscreenCanvas_constructor(1, 1), font), text));
+}
+
 OffscreenCanvasRenderingContext2D penOf(OffscreenCanvas canvas, string font) {
 	OffscreenCanvasRenderingContext2D? pen = OffscreenCanvas_getContext(canvas, "2d");
 	if (pen == null) {
