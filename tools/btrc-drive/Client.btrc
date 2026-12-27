@@ -23,7 +23,7 @@ public class DriverClient {
 		self.maxLineBytes = maxLineBytes;
 	}
 
-	/// Connects to the app whose driver listens at `sockPath`. An answer may take `timeoutMs` and have `maxLineBytes`.
+	/// Connects to the app whose driver listens at `sockPath`, and which has to run as this program's user. An answer may take `timeoutMs` and have `maxLineBytes`.
 	public static DriverClient connect(string sockPath, i32 timeoutMs = CLIENT_DEFAULT_TIMEOUT_MS, i64 maxLineBytes = DRIVER_MAX_LINE_BYTES) {
 		if (timeoutMs <= 0 || timeoutMs > CLIENT_MAX_TIMEOUT_MS) {
 			throw InvalidArgumentError(f"DriverClient timeoutMs must be in 1..{CLIENT_MAX_TIMEOUT_MS}");
@@ -31,8 +31,14 @@ public class DriverClient {
 		if (maxLineBytes <= 0) {
 			throw InvalidArgumentError("DriverClient maxLineBytes must be positive");
 		}
-		UnixStream s = UnixStream.connect(sockPath);
-		return DriverClient(s, timeoutMs, maxLineBytes);
+		UnixStream stream = UnixStream.connect(sockPath);
+		try {
+			stream.requireSameUser();
+		} catch (IError stranger) {
+			stream.close();
+			throw stranger;
+		}
+		return DriverClient(stream, timeoutMs, maxLineBytes);
 	}
 
 	@closes @noThrow public void close() {

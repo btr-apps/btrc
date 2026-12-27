@@ -50,6 +50,14 @@ import Library.Testing.{Expect, Test};
 	Expect.isTrue(task.join());
 }
 
+/// `lgamma` puts the sign of its result in the variable `signgam`: that of 1.5 is positive, and that of -0.5 is negative.
+@test void aVariableThatCChangesIsReadEachTime() {
+	lgamma(1.5);
+	Expect.equal(signgam(), 1);
+	lgamma(-0.5);
+	Expect.equal(signgam(), -1);
+}
+
 /// The manifest takes the mark of `usleep` away, and `getpid` has none.
 @ui i32 press() {
 	usleep(1);

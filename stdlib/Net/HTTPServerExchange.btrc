@@ -298,13 +298,11 @@ class HTTPServerExchange {
 	/// Lets go of everything that belongs to the request. If its answer hasn't gone out, whoever still works on it hears that nobody waits.
 	void end() {
 		self.cancelUpload();
-		HTTPAnswerSlot? slot = self.slot;
+		self.slot?.leave();
 		self.slot = null;
-		if (slot != null) {
-			slot.isOver.set(true);
-		}
+		// The outbox of a web socket belongs to its session from now on.
 		if (self.step != HTTPExchangeStep.Socket) {
-			self.outbox?.close();
+			self.outbox?.leave();
 		}
 		self.outbox = null;
 		self.listener = null;

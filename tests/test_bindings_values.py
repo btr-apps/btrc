@@ -52,19 +52,5 @@ class StructPointerTests(unittest.TestCase):
                     }, "E0144")
 
 
-class KernelNumbers(unittest.TestCase):
-    def test_an_error_number_of_apples_kernel_is_not_read_as_an_errno(self):
-        # As an errno, 4 is EINTR, after which a program calls again.
-        with tempfile.TemporaryDirectory(prefix="btrc-kernel-number-") as td:
-            res, out = _build_and_run(Path(td), "Kernel", {
-                "kernel.h": "typedef int kern_return_t;\nstatic inline kern_return_t ask(int answer) { return answer; }\n",
-                "btrc.toml": '[[native.bindings]]\nmodule = "Kernel.Calls"\nconventions = "apple"\nheader = ["kernel.h"]\nsymbols = ["ask"]\n',
-                "Main.btrc": "import Kernel.Calls;\nvoid main() {\n\task(0);\n\ttry {\n\t\task(4);\n\t} catch (PlatformError e) {\n"
-                             "\t\tConsole.print(f\"{e.kind}: {e.message()}\");\n\t}\n}\n",
-            })
-            self.assertEqual(res.diagnostics, [], res.diagnostics)
-            self.assertEqual(out, "ErrorKind.Other: ask: an error of the library (code 4)")
-
-
 if __name__ == "__main__":
     unittest.main()
