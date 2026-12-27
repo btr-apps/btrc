@@ -1,0 +1,7 @@
+//! Effects and effect rules that a program declares. The rules are in one package, and the program that uses them in another.
+
+import Neighbor.Rules;
+
+void typo(@sharp Function<void()> callback) {} // 11: error E0101: unknown annotation '@sharp'
+
+void anAnnotationThatNoModuleInSightDeclares5() {}

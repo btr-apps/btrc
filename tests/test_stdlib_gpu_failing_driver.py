@@ -22,7 +22,7 @@ from gpu_failing_driver import NO_BYTES_C, Changed, closed_late, failing_source,
 from gpu_rule_scenes import RULES_SRC
 from manifests import here
 from test_stdlib_gpu_rules import METAL_MAIN
-from test_stdlib_gpu_xplat import LANGUAGE, build, make_gpu_app
+from test_stdlib_gpu_xplat import LANGUAGE, build, gpu_app_store, make_gpu_app
 
 # Metal. A function that makes an object returns null, and gives an error where it can.
 NO_OBJECT = "return NULL;"
@@ -147,7 +147,7 @@ class MetalFailureTests(unittest.TestCase):
             tmp = Path(td)
             with library_for_tests(tmp):
                 app = make_gpu_app(tmp, "FailingMetal", failing_source(METAL_MAIN, "OffscreenStage(GPUBackendKind.Metal)", "FAIL_ONE, FAIL_SILENTLY, FAIL_ALL"))
-            built = build.build(app, tmp / "store", jobs=4, language=LANGUAGE)
+            built = build.build(app, gpu_app_store(), jobs=4, language=LANGUAGE)
             if built.diagnostics:
                 raise AssertionError("\n".join(map(str, built.diagnostics)))
             changed = metal_changes()
@@ -506,7 +506,7 @@ class MetalDescriptionTests(unittest.TestCase):
 
     def program(self, tmp: Path, name: str, main: str) -> Path:
         app = make_gpu_app(tmp, name, "import Library.GPU.NativeDevice;\n" + RULES_SRC + kernels_source(METAL_MAIN) + main)
-        built = build.build(app, tmp / "store", jobs=4, language=LANGUAGE)
+        built = build.build(app, gpu_app_store(), jobs=4, language=LANGUAGE)
         self.assertEqual(built.diagnostics, [])
         return app
 
@@ -635,7 +635,7 @@ class MetalFrameTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             app = make_gpu_app(tmp, "DrawsMetal", DRAWS_SRC)
-            built = build.build(app, tmp / "store", jobs=4, language=LANGUAGE)
+            built = build.build(app, gpu_app_store(), jobs=4, language=LANGUAGE)
             if built.diagnostics:
                 raise AssertionError("\n".join(map(str, built.diagnostics)))
             text = (app / "build" / here() / "Library.GPU.RawMetal.c").read_text()
@@ -679,7 +679,7 @@ def counted_loops(tmp: Path, sizes: list[int], textures: int) -> dict[int, dict[
     """What three frames of each loop cost, for each number of calls in a frame: allocations, retains, releases, and
     the calls of each of Metal's functions."""
     app = make_gpu_app(tmp, "BenchmarkMetal", metal_benchmark())
-    built = build.build(app, tmp / "store", jobs=4, language=LANGUAGE)
+    built = build.build(app, gpu_app_store(), jobs=4, language=LANGUAGE)
     if built.diagnostics:
         raise AssertionError("\n".join(map(str, built.diagnostics)))
     names = ["retain", "release"]

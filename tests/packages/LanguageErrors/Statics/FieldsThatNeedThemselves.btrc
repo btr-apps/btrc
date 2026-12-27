@@ -1,0 +1,22 @@
+//! A static field that is made at its first use can't need itself.
+
+class Names {
+	public static Vector<string> all = [Table.first()]; // 38: error E0136: 'Names.all' needs itself: Table.first > Table.all > Names.count > Names.all
+	public static i64 count() {
+		return Names.all.length;
+	}
+}
+
+class Table {
+	public static Vector<i64> all = [Names.count()]; // 35: error E0136: 'Table.all' needs itself: Names.count > Names.all > Table.first > Table.all
+	public static string first() {
+		return f"{Table.all[0]}";
+	}
+}
+
+class Alone {
+	public static Vector<i64> all = [Alone.count()]; // 35: error E0136: 'Alone.all' needs itself: Alone.count > Alone.all
+	public static i64 count() {
+		return Alone.all.length;
+	}
+}

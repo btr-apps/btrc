@@ -1,4 +1,4 @@
-//! Moved from test_ui_items.Items.
+//! `UI.items`: what its cells show when items, scrolls and errors come while it shows others.
 
 import Library.Core.Collections.Handle;
 import Library.Core.Reactive.{Outline, Selection, State, StateList};
@@ -37,6 +37,7 @@ void show(string name, Selection? selection) {
 	} finally { session.close(); }
 }
 
+/// The arrow keys open its rows, so Tab goes on to what comes after it. Without a selection only the arrow of a row opens it.
 @test void tabEntersATreeWithASelectionOnce() {
 	Test.prints([
 		"with a selection: tree field field tree, back field field tree field",

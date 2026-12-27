@@ -3,7 +3,7 @@
 import Library.Core.Bytes.{ByteWriter, Hex};
 import Library.Crypto.{KeyPair, X25519, X509Identity, X509Key};
 import Library.Net.Transport;
-import NetTests.{PlayedTLS, Wire};
+import NetTests.{MessagesInMemory, PlayedTLS};
 
 /// What a ClientHello says, as far as an answer needs it (RFC 8446, 4.1.2).
 class HeardHello {

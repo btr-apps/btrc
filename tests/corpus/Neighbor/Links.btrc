@@ -1,0 +1,31 @@
+//! Rows that lead to others, through fields that change and fields that don't.
+
+public class Row {
+	public const i64 x;
+	public const Row? next;
+	private Row? hidden;
+	public Row? open = null;
+	public Row(i64 x, Row? next) {
+		self.x = x;
+		self.next = next;
+		self.hidden = next;
+	}
+	public i64 inside() {
+		if (self.hidden != null) {
+			i64 at = self.hidden.x;
+			touch(self);
+			return at + self.hidden.x;
+		}
+		return 0;
+	}
+}
+
+public void touch(Row row) {
+	row.open = null;
+}
+
+public class Wide extends Row {
+	public Wide(Row? next) {
+		super(9, next);
+	}
+}

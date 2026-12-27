@@ -1,0 +1,8 @@
+//! A class has one field of each name.
+
+import Objects.Counters;
+
+class HasAFieldTwice {
+	public Counter? right = null;
+	public i32 right = 0; // 13: error E0111: 'right' is already declared in 'HasAFieldTwice'
+}

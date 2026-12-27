@@ -1,0 +1,60 @@
+//! Effects and effect rules that a program declares. The rules are in one package, and the program that uses them in another.
+
+import Neighbor.Rules;
+
+void report() {
+	sendPacket();
+}
+
+void run(@audioSafe Function<void()> callback) {
+	callback();
+}
+
+void closures() {
+	run(() => sendPacket()); // 12: error E0136: 'sendPacket' has effect 'network', forbidden here (network)
+	run(() => report());
+}
+
+void aFunctionTypeHasARule1() {}
+
+void pass(Function<void()> any) {
+	run(any); // 6: error E0103: expected @audioSafe Function<void()>, found Function<void()>
+}
+
+void aFunctionTypeHasARule3() {}
+
+void wrong(@network Function<void()> callback) {} // 12: error E0139: effect qualifier on 'Function<void()>' must restrict an effect
+
+void aFunctionTypeHasARule4() {}
+
+@audioSafe void mix() {
+	sendPacket(); // 2: error E0136: 'sendPacket' has effect 'network', forbidden here (network)
+}
+
+void aRuleIsCheckedThroughEveryCall1() {}
+
+@audioSafe @network void both() {} // 26: error E0136: effect 'network' conflicts with restriction 'network' on 'both'
+
+void aRuleIsCheckedThroughEveryCall3() {}
+
+@effect(forbids = [@audioSafe]) annotation @nested; // 21: error E0139: '@audioSafe' is a rule, and a rule forbids effects
+
+void aRuleListsEffectsAndNotRules() {}
+
+class Loud implements IVoice { // 7: error E0137: 'render' must keep effect restriction 'inner' from 'IVoice'
+	public Loud() {}
+
+	public void render() {}
+}
+
+void anImplementationKeepsTheRuleOfItsInterface1() {}
+
+class Chatty implements IVoice {
+	public Chatty() {}
+
+	@audioSafe public void render() {
+		report(); // error E0136: 'Chatty.render' forbids 'network', reached 'network' via Chatty.render > report
+	}
+}
+
+void anImplementationKeepsTheRuleOfItsInterface2() {}

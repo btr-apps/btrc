@@ -1,0 +1,4 @@
+public class Kinds {
+	public i32 v = 3;
+	override i32 = ; // 15: error E0001: expected a name, found '='
+}

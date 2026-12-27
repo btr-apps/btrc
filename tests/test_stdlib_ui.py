@@ -175,8 +175,7 @@ void main() {
 """, target="macos", env_extra={"BTRC_GUI_BACKGROUND": "1"})
         self.assertEqual(lines, ["true:true:true:true"])
 
-    def test_docs_samples_and_cross_target_c11(self):
-        """Runs all stdlib/UI doc samples and checks ISO C11 `-pedantic-errors` + cross-targets."""
+    def test_docs_samples(self):
         deps = [
             ("Library.Core", ROOT / "stdlib" / "Core"),
             ("Library.Commands", ROOT / "stdlib" / "Commands"),
@@ -189,10 +188,9 @@ void main() {
         # A sample that opens a window or a dialog of the system is only shown.
         results = [item for item in results if item["mode"] != "ignore"]
         self.assertGreaterEqual(len(results), 2)
-        for item in results:
-            self.assertEqual(item["mode"], "run", f"expected runnable doc sample: {item}")
-            self.assertTrue(item["ok"], f"{item['file']}:{item['line']}: {item['message']}")
+        tool_commands.check_samples(self, results, {"UI"})
 
+    def test_a_program_is_strict_c11_and_checks_on_other_systems(self):
         src = """import Library.UI.Backends.DrawnUIBackend;
 import Library.UI.Backends.NativeDispatch;
 import Library.UI.ControlCatalog;
