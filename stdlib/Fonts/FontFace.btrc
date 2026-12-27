@@ -61,6 +61,8 @@ public class FaceNumbers {
 	const MemoryRange<f32> places;
 	const MemoryRange<f32> widths;
 	const Kerning kerning;
+	/// The number of the face that has them.
+	const u32 id = ShapeNumbers.next();
 
 	FaceNumbers(FontFile file, MemoryRange<f32> places) {
 		self.places = places;
@@ -85,7 +87,7 @@ public class FontFace implements IGlyphShapes {
 	public const f64 capHeight;
 	public const f64 xHeight;
 
-	private const u32 id = ShapeNumbers.next();
+	private const u32 id;
 	private const MemoryRange<f32> places;
 	private const MemoryRange<f32> widths;
 	private const Kerning kerning;
@@ -93,6 +95,7 @@ public class FontFace implements IGlyphShapes {
 	/// `numbers` are those of `file`.
 	public FontFace(FontFile file, FaceNumbers numbers) {
 		self.file = file;
+		self.id = numbers.id;
 		self.places = numbers.places;
 		self.widths = numbers.widths;
 		self.kerning = numbers.kerning;
