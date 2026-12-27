@@ -1,0 +1,35 @@
+//! Solids.
+
+/// What has a volume.
+public interface ISolid {
+	i64 volume();
+}
+
+/// A solid with a height. A class that extends it says what its base is.
+public abstract class Solid implements ISolid {
+	public i64 height;
+	i64 hidden = 1;
+
+	public Solid(i64 height) {
+		self.height = height;
+	}
+
+	public abstract i64 base();
+
+	public i64 volume() {
+		return self.base() * self.height;
+	}
+
+	i64 inner() {
+		return 2;
+	}
+
+	i64 room { get => 5; }
+
+	i64 kept { get; set; } = 1;
+}
+
+/// Twice the volume.
+public i64 twice(ISolid solid) {
+	return solid.volume() * 2;
+}

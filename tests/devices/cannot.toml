@@ -206,6 +206,13 @@ tests = [
 ]
 
 [[cannot]]
+why = "looks at this computer: at the driver's socket while the program runs, and the guest gives files back at the end"
+on = ["windows"]
+tests = [
+	"tests.test_btrc_drive.TestBtrcDriveAndTestingUI.test_live_e2e_btrc_drive_binary_cli_roi_filmstrip_run_and_mcp",
+]
+
+[[cannot]]
 why = "looks at this computer: at the C of a build for it, or at its C compiler"
 on = ["chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
@@ -228,8 +235,6 @@ why = "a page has no sockets"
 on = ["chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
 	"setUpClass (tests.test_crypto_memory.TestSecretsAreWiped)",
-	"setUpClass (tests.test_net_http2_server.TestHTTP2Server)",
-	"setUpClass (tests.test_net_http_server.TestHTTPServer)",
 	"setUpClass (tests.test_net_https_server.TestHTTPSServer)",
 	"setUpClass (tests.test_net_sockets.TestNames)",
 	"setUpClass (tests.test_net_sockets.TestSockets)",
@@ -271,13 +276,6 @@ on = ["windows", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
 	"tests.test_crypto_stack.TestNothingIsLeftBehind.test_no_secret_stays_in_memory_that_was_given_back",
 	"tests.test_crypto_stack.TestNothingIsLeftBehind.test_no_secret_stays_on_the_stack_or_in_a_register",
-]
-
-[[cannot]]
-why = "this page has no threads, so nothing can wait in it"
-on = ["chrome-one-thread"]
-tests = [
-	"tests.test_crypto_threads.TestSharedKeys.test_the_thread_sanitizer_finds_nothing",
 ]
 
 [[cannot]]
@@ -381,19 +379,6 @@ tests = [
 	"tests.test_gpu_textures.Textures.test_cuda",
 	"tests.test_gpu_textures.Textures.test_cuda_says_what_is_wrong",
 	"tests.test_gpu_new_buffers.NewBuffers.test_cuda",
-]
-
-[[cannot]]
-why = "open: Windows has Unix sockets, and btrc doesn't use them there yet"
-on = ["windows"]
-tests = [
-	"tests.test_btrc_drive.TestBtrcDriveAndTestingUI.test_driver_answers_mcp_and_cross_target_web_c11",
-	"tests.test_btrc_drive.TestBtrcDriveAndTestingUI.test_driver_commands_can_report_stalls_without_owning_the_watchdog",
-	"tests.test_btrc_drive.TestBtrcDriveAndTestingUI.test_live_e2e_btrc_drive_binary_cli_roi_filmstrip_run_and_mcp",
-	"tests.test_testing_journeys.Journeys.test_expect_and_query_compare_what_the_app_shows",
-	"tests.test_testing_journeys.Journeys.test_input_that_nobody_took_fails",
-	"tests.test_testing_journeys.Journeys.test_wait_lasts_until_what_it_expects_or_its_limit",
-	"tests.test_testing_checks.Drive.test_the_exit_code_says_what_happened",
 ]
 
 [[cannot]]

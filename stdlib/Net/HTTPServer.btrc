@@ -317,7 +317,7 @@ public class HTTPServer {
 	}
 
 	/// The address that the server listens on.
-	public SocketAddr address { get => self.bound; }
+	@send public SocketAddr address { get => self.bound; }
 
 	/// Shows the certificate of `config` to all clients that connect from now on, for example a new one before the old one runs out. The others
 	/// go on as they are. The server keeps the names that it answers to.

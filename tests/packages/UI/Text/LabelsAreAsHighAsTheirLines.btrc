@@ -1,4 +1,4 @@
-//! Moved from test_ui_text.Text.
+//! Labels break their text at words, to the width that their parent gives them, and the painter breaks it where the layout did.
 
 import Library.Commands.{Commands, Parameter};
 import Library.Core.Collections.Handle;

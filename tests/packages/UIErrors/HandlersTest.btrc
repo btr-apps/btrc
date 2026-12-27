@@ -1,4 +1,4 @@
-//! Moved from test_ui_handlers.Handlers.
+//! What a handler of Library.UI and a command can't do: wait. The library says it, and the app writes nothing for it.
 
 import Library.Commands.{Command, CommandLine, Commands};
 import Library.Core.Concurrency.{MainQueue, Mutex};

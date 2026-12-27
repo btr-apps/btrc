@@ -1,0 +1,75 @@
+//! An object that has to be closed is closed once on every way.
+
+class Port {
+	private bool isOpen = true;
+	public Port() {}
+	~Port() {
+		self.close();
+		self.close(); // 3: error E0141: 'self' was already closed
+	}
+	@noThrow public void check() {
+		Console.print("check");
+	}
+	@closes @noThrow public void close() {
+		if (self.isOpen) {
+			Console.print("closed");
+		}
+		self.isOpen = false;
+	}
+}
+
+void aDestructorClosesItsOwnObjectOnce3() {
+	Port port = Port();
+	port.close();
+	Console.print("end");
+}
+
+class GPUFence {
+	public i64 id;
+	public GPUFence(i64 id) {
+		self.id = id;
+	}
+	@noThrow public i64 tag() {
+		return self.id;
+	}
+	@closes @noThrow public void wait(i64 ms) {
+		i64 x = ms;
+	}
+	@closes @noThrow public void close() {}
+	@closes @noThrow public void finish() {
+		self.close();
+	}
+}
+
+@noThrow GPUFence openFence(i64 id) {
+	return GPUFence(id);
+}
+
+@noThrow GPUFence? maybeFence(bool ok, i64 id) {
+	return ok ? GPUFence(id) : null;
+}
+
+void mayFail(bool fail) {
+	if (fail) {
+		throw Error("boom");
+	}
+}
+
+@noThrow void safeStep(GPUFence f) {
+	i64 t = f.tag();
+}
+
+class Base {
+	public void take(@closes GPUFence f) {
+		f.close();
+	}
+}
+
+class Sub extends Base {
+	public override void take(GPUFence f) {} // 23: error E0141: 'take' must keep '@closes' on a parameter, from 'Base'
+}
+
+/// Mismatched @closes parameter on override -> E0141
+void interfaceAndInheritanceClosesPreservation4() {
+	Console.print(i64(1));
+}

@@ -39,7 +39,7 @@ def hand_written() -> list[Path]:
         manifest = Path(folder, "btrc.toml")
         if "btrc.toml" in files and manifest.read_text().startswith("# `btrc-build bind` wrote this file"):
             continue
-        found += [Path(folder) / name for name in files if not name.startswith(".")]
+        found += [Path(folder) / name for name in files if not name.startswith(".") and name != "build"]  # a link to one that has gone
     return sorted(found)
 
 
@@ -87,10 +87,12 @@ def supplied() -> tuple[list[str], list[str]]:
     std_btrc = [p for p in STDLIB.rglob("*.btrc") if "build" not in p.relative_to(ROOT).parts] if STDLIB.exists() else []
     corp_btrc = [p for p in CORPUS.rglob("*.btrc") if "build" not in p.relative_to(ROOT).parts]
     for path in sorted([*std_btrc, *corp_btrc]):
+        if "@native" not in (text := path.read_text()):
+            continue
         root = next(folder for folder in path.parents if (folder / "btrc.toml").exists())
         package = manifest.package((root / "btrc.toml").read_text(), "btrc.toml", stdlib)["name"]
         module = ".".join([package, *path.relative_to(root).with_suffix("").parts])
-        parsed = json.loads(jobs.parse({"source": path.read_text(), "language": str(LANGUAGE), "identity": ""}))
+        parsed = json.loads(jobs.parse({"source": text, "language": str(LANGUAGE), "identity": ""}))
         declared += [f"{module}.{each['label']}" for each in parsed.get("declarations", [])
                      if "names" in each["declares"]]
     extra = [f"{target} has code for {name}, which no package of stdlib/ or tests/corpus declares"
@@ -216,7 +218,8 @@ class Limits(unittest.TestCase):
                 if "module" in entry:
                     systems.setdefault(entry["module"], set()).update(entry.get("os", everywhere))
             for file in path.parent.rglob("*.btrc"):
-                if next(folder for folder in file.parents if (folder / "btrc.toml").exists()) == path.parent:
+                # What a build or a check has left there isn't part of the library.
+                if "build" not in file.relative_to(path.parent).parts and next(folder for folder in file.parents if (folder / "btrc.toml").exists()) == path.parent:
                     files[file] = ".".join((package["package"]["name"], *file.relative_to(path.parent).with_suffix("").parts))
         imports = {file: [f"{path}.{name.strip()}".rstrip(".") for path, names in
                           re.findall(r"^import ([\w.]+?)(?:\.\{([^}]*)\})?;", file.read_text(), re.MULTILINE) for name in names.split(",")]

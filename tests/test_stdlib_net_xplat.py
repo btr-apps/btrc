@@ -92,12 +92,12 @@ void main() {
 		mt.close();
 	}
 
-	// 3. HTTPClient can't wait for `fetch`, and says so.
+	// 3. HTTPClient asks the browser, where nobody listens.
 	string refusal = "";
 	try {
-		HTTPClient().get("https://btr.dev/api/v1?x=1");
+		HTTPClient().get("http://127.0.0.1:1/api/v1?x=1");
 	} catch (PlatformError e) {
-		refusal = f"{e.kind == ErrorKind.Unsupported} {e.message()}";
+		refusal = f"{e.kind == ErrorKind.Other} {e.message()}";
 	}
 	Console.print(f"{ipHashOk}:{transportOk}:{refusal}");
 }
@@ -111,8 +111,8 @@ void main() {
             with self.subTest(run="WASI"):
                 out = real_headers.run_wasi(program, timeout=120)  # Chrome alone can need 15 s to open on a busy machine
                 self.assertEqual(out.returncode, 0, out.stderr)
-                self.assertEqual(out.stdout.strip(), "true:true:true HTTPClient.send 'https://btr.dev/api/v1?x=1': "
-                                 "a page with one thread can't wait for an answer. A program without a window can, if it's built with `--processor wasm32_threads`")
+                self.assertEqual(out.stdout.strip(), "true:true:true HTTPClient.send 'http://127.0.0.1:1/api/v1?x=1': "
+                                 "no answer that a page may read. A browser doesn't say whether the server is missing or refuses the page")
 
     def _native_app(self, tmp: Path) -> Path:
         """A package that uses every socket, DNS, trust store, TLS and HTTP binding."""

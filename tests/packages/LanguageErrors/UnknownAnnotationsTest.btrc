@@ -1,0 +1,7 @@
+//! Annotations that nobody declares.
+
+@bogus // 2: error E0101: unknown annotation '@bogus'
+void alone() {}
+
+@(quick) void inAList() { // 3: error E0101: unknown annotation '@quick'
+}
