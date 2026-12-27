@@ -13,7 +13,7 @@ class AllLetters implements IGlyphShapes, ILetterSource {
 
 	AllLetters() {}
 
-	public OtherLetter? letterFor(string _text, i64 start, i64 _end) {
+	public OtherLetter? letterFor(string _text, i64 start, i64 _end, f64 _size) {
 		return OtherLetter(self, start, 1.0);
 	}
 
@@ -79,23 +79,23 @@ string seen(string text) {
 }
 
 /// Where the system draws letters: how wide a Chinese one is, that a word of Arabic isn't as wide as its letters by themselves, and which
-/// ones have colors.
+/// ones have colors. Apple sets Chinese closer from 20 points on, and that counts by the points of a text and not by its pixels.
 @test void theSystemDrawsWhatTheFontLacks() {
 	SystemPen pen = SystemPen(false);
-	DrawnText? chinese = pen.draw("音", 40.0);
+	DrawnText? chinese = pen.draw("音", 14.0, 2.0);
 	if (chinese == null) {
 		return; // a Linux without GTK
 	}
-	Expect.isTrue(Math.abs(chinese.advance - 40.0) < 2.0, f"{chinese.advance}");
-	Expect.isTrue(chinese.top < 0 && chinese.top + chinese.height > 0 && chinese.width > 25 && chinese.height > 25, f"{chinese.width} by {chinese.height}");
+	Expect.isTrue(Math.abs(chinese.advance - 28.0) < 0.5, f"{chinese.advance}");
+	Expect.isTrue(chinese.top < 0 && chinese.top + chinese.height > 0 && chinese.width > 17 && chinese.height > 17, f"{chinese.width} by {chinese.height}");
 	Expect.isTrue(!hasColor(chinese));
-	Expect.isTrue(hasColor(Expect.notNull(pen.draw("🎧", 40.0), "🎧")));
+	Expect.isTrue(hasColor(Expect.notNull(pen.draw("🎧", 14.0, 2.0), "🎧")));
 	string word = "تشغيل";
 	f64 apart = 0.0;
 	for letter in Unicode.graphemes(word) {
-		apart += Expect.notNull(pen.draw(letter, 40.0), letter).advance;
+		apart += Expect.notNull(pen.draw(letter, 14.0, 2.0), letter).advance;
 	}
-	DrawnText joined = Expect.notNull(pen.draw(word, 40.0), word);
+	DrawnText joined = Expect.notNull(pen.draw(word, 14.0, 2.0), word);
 	Expect.isTrue(joined.advance < apart * 0.9, "the letters join");
 	Expect.isTrue(chinese.stops == null, "a letter has no stop in it");
 	f64 before = 0.0;

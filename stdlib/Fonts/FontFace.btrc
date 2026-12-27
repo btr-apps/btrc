@@ -37,9 +37,9 @@ public struct OtherLetter {
 
 /// Where a text gets the letters that its font lacks.
 public interface ILetterSource {
-	/// The letter in the bytes of `text` from `start` to before `end`, which are one with all that belongs to it, or a word whose letters join.
-	/// Null if it isn't here.
-	OtherLetter? letterFor(string text, i64 start, i64 end);
+	/// The letter in the bytes of `text` from `start` to before `end`, which are one with all that belongs to it, or a word whose letters join, for a
+	/// text that is `size` points large. Null if it isn't here.
+	OtherLetter? letterFor(string text, i64 start, i64 end, f64 size);
 }
 
 /// How a line of text is set.
@@ -206,7 +206,7 @@ public struct FontPen {
 		bool isPicture = isPictureSign(text, at + bytes);
 		if ((code >= 0x80 || isPicture) && face != null && others != null && !isOnlySign(i64(code)) && (isPicture || face.glyphOf(i64(code)) == 0)) {
 			i64 end = wholeEnd(text, at);
-			OtherLetter? other = others.letterFor(text, at, end);
+			OtherLetter? other = others.letterFor(text, at, end, self.setting.size);
 			if (other != null) {
 				self.place = self.next;
 				self.length = self.place + other.width * self.setting.size;

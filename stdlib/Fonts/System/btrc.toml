@@ -20,6 +20,7 @@ sdk-header = [
 symbols = [
 	"CFStringCreateWithBytes", "kCFStringEncodingUTF16LE", "CFStringGetLength", "CFAttributedStringCreateMutable", "CFAttributedStringReplaceString",
 	"CFAttributedStringSetAttribute", "CGColorSpaceCreateWithName", "kCGColorSpaceSRGB", "CGBitmapContextCreate", "CGContextSetShouldSmoothFonts",
+	"CGContextScaleCTM",
 	"CGContextSetTextPosition", "CGContextFlush", "CTFontCreateUIFontForLanguage", "CTFontCreateCopyWithSymbolicTraits", "CTLineCreateWithAttributedString",
 	"CTLineGetTypographicBounds", "CTLineGetImageBounds", "CTLineGetOffsetForStringIndex", "CTLineDraw", "kCTFontAttributeName",
 ]

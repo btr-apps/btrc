@@ -24,8 +24,8 @@ public class KeySigns implements IGlyphShapes, ILetterSource {
 		self.pen = pen;
 	}
 
-	public OtherLetter? letterFor(string text, i64 start, i64 _end) {
-		var (code, _size) = UTF8.decodeNextString(text, start);
+	public OtherLetter? letterFor(string text, i64 start, i64 _end, f64 _size) {
+		var (code, _bytes) = UTF8.decodeNextString(text, start);
 		f64 width = keySignOf(i64(code)).width;
 		return width == 0.0 ? null : OtherLetter(self, i64(code), width / KEY_GRID);
 	}

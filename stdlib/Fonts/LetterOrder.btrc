@@ -70,7 +70,7 @@ void mirror(FontFace face, string text, LineSetting setting, Vector<PlacedGlyph>
 f64 endOf(FontFace face, string text, LineSetting setting, PlacedGlyph glyph) {
 	ILetterSource? others = setting.others;
 	if (glyph.shapes != null && others != null) {
-		OtherLetter? other = others.letterFor(text, i64(glyph.at), wholeEnd(text, i64(glyph.at)));
+		OtherLetter? other = others.letterFor(text, i64(glyph.at), wholeEnd(text, i64(glyph.at)), setting.size);
 		return f64(glyph.x) + (other == null ? 0.0 : other.width * setting.size);
 	}
 	return f64(glyph.x) + f64(face.widthOf(i64(glyph.glyph))) * setting.size;

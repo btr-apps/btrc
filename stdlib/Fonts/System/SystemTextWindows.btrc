@@ -79,8 +79,9 @@ public class SystemPen {
 		} catch (IError ignored) {}
 	}
 
-	/// `text` in one line that is `pixels` high, or null if it can't be drawn.
-	public DrawnText? draw(string text, f64 pixels) {
+	/// `text` in one line that is `points` large, for a screen that has `scale` pixels for each point, or null if it can't be drawn.
+	public DrawnText? draw(string text, f64 points, f64 scale) {
+		f64 pixels = points * scale;
 		if (self.units.length < text.length) {
 			self.units = MemoryRange.allocate<u16>(text.length * 2);
 		}

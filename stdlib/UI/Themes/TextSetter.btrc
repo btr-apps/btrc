@@ -260,9 +260,9 @@ class OtherLetters implements ILetterSource {
 		self.system = system;
 	}
 
-	public OtherLetter? letterFor(string text, i64 start, i64 end) {
-		OtherLetter? key = self.keys.letterFor(text, start, end);
-		return key != null ? key : self.system.letterFor(text, start, end);
+	public OtherLetter? letterFor(string text, i64 start, i64 end, f64 size) {
+		OtherLetter? key = self.keys.letterFor(text, start, end, size);
+		return key != null ? key : self.system.letterFor(text, start, end, size);
 	}
 }
 

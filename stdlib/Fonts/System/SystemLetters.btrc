@@ -9,12 +9,14 @@ import Library.Fonts.System.{DrawnText, SystemText};
 const i64 MOST_PICTURE_BYTES = 16777216;
 /// How many different letters there can be. A glyph's number has 16 bits.
 const i64 MOST_LETTERS = 65535;
-/// The size in pixels that the first letter is drawn in, before anybody has said how large a text is on the screen.
-const f64 FIRST_PIXELS = 28.0;
+/// How many pixels a point has for the first letter, before anybody has said it for the screen.
+const f64 FIRST_SCALE = 2.0;
 
-/// A letter, or what else belongs together, such as a word of Arabic.
+/// A letter, or what else belongs together, such as a word of Arabic, in one size of text. The system can have other letters for small texts than
+/// for large ones, so each size has its own width.
 struct SystemLetter {
 	const string text;
+	const f64 points;
 	/// How far the next one is from it, as part of the text's size. It's a guess until the system has drawn it once.
 	f64 width;
 	/// Where the letters of a word begin, as `DrawnText.stops` has it.
@@ -27,6 +29,7 @@ struct SystemLetter {
 struct AskedLetter {
 	const i64 number;
 	const string text;
+	const f64 points;
 	const f64 pixels;
 }
 
@@ -34,6 +37,11 @@ struct AskedLetter {
 struct MadeLetter {
 	const AskedLetter asked;
 	const DrawnText? drawn;
+}
+
+struct LetterKey {
+	const string text;
+	const i64 size;
 }
 
 struct PictureKey {
@@ -51,13 +59,13 @@ public class SystemLetters implements IGlyphShapes, IGlyphPictures, ILetterSourc
 	private const u32 id = ShapeNumbers.next();
 	private const bool isBold;
 	private const State<i64> changed;
-	private const Map<string, i64> numbers = {};
+	private const Map<LetterKey, i64> numbers = {};
 	private const Vector<SystemLetter> letters = [];
 	private const Map<PictureKey, LetterPicture> pictures = {};
 	private i64 bytes = 0;
 	private const Vector<AskedLetter> asked = [];
 	private const Set<PictureKey> isAsked = Set<PictureKey>();
-	private f64 lastPixels = FIRST_PIXELS;
+	private f64 lastScale = FIRST_SCALE;
 	private Run? drawing = null;
 
 	public SystemLetters(bool isBold, State<i64> changed) {
@@ -68,23 +76,24 @@ public class SystemLetters implements IGlyphShapes, IGlyphPictures, ILetterSourc
 	/// Whether something is still being drawn or waits for that.
 	public bool isWaiting { get => !self.isAsked.isEmpty; }
 
-	public OtherLetter? letterFor(string text, i64 start, i64 end) {
-		string letter = text.slice(start, end);
+	public OtherLetter? letterFor(string text, i64 start, i64 end, f64 size) {
+		f64 points = Math.max(size, 1.0);
+		LetterKey letter = LetterKey(text.slice(start, end), sizeOf(points));
 		i64? known = self.numbers[letter];
-		i64 at = known != null ? known : self.add(letter);
+		i64 at = known != null ? known : self.add(letter, points);
 		return at < 0 || self.letters[at].isMissing ? null : OtherLetter(self, at, self.letters[at].width);
 	}
 
 	/// Gives `letter` a number, or -1 if there are too many.
-	private i64 add(string letter) {
+	private i64 add(LetterKey letter, f64 points) {
 		i64 at = self.letters.length;
 		if (at >= MOST_LETTERS) {
 			return -1;
 		}
 		self.numbers[letter] = at;
 		// A letter of Chinese is as wide as it's high, and so, nearly, is an emoji.
-		self.letters.push(SystemLetter(letter, 1.0));
-		self.ask(at, self.lastPixels);
+		self.letters.push(SystemLetter(letter.text, points, 1.0));
+		self.ask(at, points * self.lastScale);
 		return at;
 	}
 
@@ -94,7 +103,7 @@ public class SystemLetters implements IGlyphShapes, IGlyphPictures, ILetterSourc
 	public LetterPicture? pictureOf(i64 glyph, f64 pixels) {
 		LetterPicture? found = self.pictures[PictureKey(glyph, sizeOf(pixels))];
 		if (found == null) {
-			self.lastPixels = pixels;
+			self.lastScale = pixels / self.letters[glyph].points;
 			self.ask(glyph, pixels);
 		}
 		return found;
@@ -110,7 +119,7 @@ public class SystemLetters implements IGlyphShapes, IGlyphPictures, ILetterSourc
 		PictureKey key = PictureKey(number, sizeOf(pixels));
 		if (!self.letters[number].isMissing && !self.isAsked.has(key)) {
 			self.isAsked.add(key);
-			self.asked.push(AskedLetter(number, self.letters[number].text, pixels));
+			self.asked.push(AskedLetter(number, self.letters[number].text, self.letters[number].points, pixels));
 		}
 	}
 
@@ -164,12 +173,12 @@ public class SystemLetters implements IGlyphShapes, IGlyphPictures, ILetterSourc
 
 Vector<MadeLetter> drawLetters(Vector<AskedLetter> asked, bool isBold) {
 	SystemPen pen = SystemPen(isBold);
-	return asked.map<MadeLetter>((each) => MadeLetter(each, pen.draw(each.text, each.pixels)));
+	return asked.map<MadeLetter>((each) => MadeLetter(each, pen.draw(each.text, each.points, each.pixels / each.points)));
 }
 
-/// Sizes that are the same to a sixty-fourth of a pixel share their pictures.
-@inline i64 sizeOf(f64 pixels) {
-	return i64(Math.round(pixels * 64.0));
+/// Sizes that are the same to a sixty-fourth of a point or a pixel share their letters and their pictures.
+@inline i64 sizeOf(f64 size) {
+	return i64(Math.round(size * 64.0));
 }
 
 /// `drawn` as a painter needs it: a letter, which has only black in it, as one byte for each pixel that says how much of it is covered, so that
