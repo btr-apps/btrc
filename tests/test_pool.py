@@ -16,6 +16,7 @@ import Library.Core.Concurrency.WorkDeque;
 import Library.Core.Memory.Storage;
 import Library.Core.String;
 import Library.Core.Concurrency.{Task, Thread};
+import Library.Core.Time.Clock;
 import Library.Core.Vector;
 
 public class Probe {
@@ -47,10 +48,12 @@ public class Probe {
         Storage<AtomicCell<i64>> words = Storage.zeroed<AtomicCell<i64>>(WorkDeque.words(8));
         Storage<AtomicCell<i64>> seen = Storage.zeroed<AtomicCell<i64>>(count);
         Atomic<i64> stolen = Atomic<i64>(0);
+        Atomic<i64> begun = Atomic<i64>(0);
         Atomic<bool> isOver = Atomic<bool>(false);
         Vector<VoidTask> all = [];
         for (i64 t = 0; t < thieves; t += 1) {
             all.push(spawn(() => {
+                begun.add(1);
                 while (true) {
                     bool wasOver = isOver.get();
                     WorkPiece? piece = WorkDeque(words.start, 8).steal();
@@ -63,6 +66,8 @@ public class Probe {
                 }
             }));
         }
+        // A thread can take longer to begin than all the pieces take, above all a worker of a page.
+        while (begun.get() < thieves) { Clock.sleepMillis(1); }
         WorkDeque deque = WorkDeque(words.start, 8);
         for (i64 i = 0; i < count; i += 1) {
             while (!deque.push(WorkPiece(i, i * 2, i * 3))) { Probe.take(seen, deque); }
