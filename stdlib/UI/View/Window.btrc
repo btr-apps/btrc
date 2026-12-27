@@ -1,5 +1,6 @@
 //! Window: a window of an app with its title, its toolbar and its content.
 
+import Library.Commands.Command;
 import Library.Core.Collections.Handle;
 import Library.Core.Memory.Runtime;
 import Library.UI.ControlCatalog;
@@ -7,7 +8,7 @@ import Library.UI.MaterialCatalog;
 import Library.UI.Question;
 import Library.UI.Tree.{ControlHost, Display, LookParts, Session, TextParts};
 import Library.UI.Layout.LayoutAlign;
-import Library.UI.View.View;
+import Library.UI.View.{Notices, View};
 
 /// A window. `UI.window` makes one, and it opens when the app runs.
 public class Window {
@@ -25,6 +26,8 @@ public class Window {
 	View? mounted = null;
 	/// The session that shows it, if `UI.run` has opened it.
 	@weak UISession? session = null;
+	/// The host where this window is mounted (populated by `mount` for both `UI.run` and headless sessions).
+	@weak private ControlHost? mountedHost = null;
 
 	Window(@ui Function<string()> title, f64 width, f64 height, TitleBar titleBar) {
 		if (!(width >= 1.0 && height >= 1.0)) {
@@ -65,6 +68,15 @@ public class Window {
 			throw StateError(f"the window '{self.title}' isn't open");
 		}
 		session.ask(question);
+	}
+
+	/// Shows a short transient notice (or a persistent top banner while `stays` is true), with optional Undo or `action` button, and announces it to screen readers.
+	public NoticeHandle tells(string text, bool undo = false, @lazy @ui Function<bool()>? stays = null, Command? action = null, f64 durationSeconds = 4.0) {
+		ControlHost? host = self.session.host || self.mountedHost;
+		if (host == null) {
+			throw StateError(f"the window '{self.title}' isn't open");
+		}
+		return host.notices.tell(host, text, undo, stays, action, durationSeconds);
 	}
 
 	/// What the window shows. While live reload runs the app, the argument is evaluated again after each edit, so the window then shows
@@ -109,6 +121,7 @@ public class Window {
 		});
 		Handle<View> made = root.mount(host, Handle());
 		self.mounted = root;
+		self.mountedHost = host;
 		if (self.newest != null) {
 			// The host keeps the window for this, since an app can let go of it as soon as its nodes are there.
 			host.renew = () => {
@@ -144,6 +157,7 @@ public class Window {
 	/// Takes the window's nodes away and ends their bindings.
 	public void unmount(ControlHost host) {
 		host.renew = null;
+		self.mountedHost = null;
 		self.mounted?.unmount(host);
 		self.mounted = null;
 	}

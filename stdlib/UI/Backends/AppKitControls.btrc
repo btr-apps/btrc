@@ -249,7 +249,7 @@ NSView? makeNativeControlView(ControlKind kind, NSView? windowRoot) {
 				NSScrollView_setHasHorizontalScroller(sv, false);
 			}
 			return sv;
-		case ControlKind.Grid, ControlKind.Form, ControlKind.Section, ControlKind.Row:
+		case ControlKind.Grid, ControlKind.Form, ControlKind.Section, ControlKind.Row, ControlKind.Pages, ControlKind.Places, ControlKind.Notice:
 			return makeFlippedView("BtrcUiFlippedView");
 		case ControlKind.Surface:
 			return makeFlippedView("BtrcUiFlippedVisualEffectView");

@@ -1,0 +1,85 @@
+//! Cursor: pointer shapes for views, split dividers, text fields, and custom tools.
+
+import Library.Geometry.Point;
+import Library.Image.Image;
+
+/// The shape of the mouse or pen pointer over a view.
+public enum Cursor {
+	/// The system's default arrow.
+	Default,
+	/// Pointing hand for links and interactive triggers.
+	Pointer,
+	/// I-beam for selectable or editable text.
+	Text,
+	/// Crosshair for precision selection or canvas tools.
+	Crosshair,
+	/// Four-way move arrows.
+	Move,
+	/// Open hand indicating a grabbable surface.
+	Grab,
+	/// Closed hand while grabbing or panning.
+	Grabbing,
+	/// Horizontal resize arrows over a vertical split divider.
+	ResizeSideways,
+	/// Vertical resize arrows over a horizontal split divider.
+	ResizeUpDown,
+	/// Diagonal NW-SE resize arrows.
+	ResizeNWSE,
+	/// Diagonal NE-SW resize arrows.
+	ResizeNESW,
+	/// Action not allowed.
+	NotAllowed,
+	/// Busy or waiting cursor.
+	Wait,
+	/// Custom picture cursor with hotspot offset from top-left in points.
+	Custom(Image image, Point hotspot = Point()),
+}
+
+/// Canonical cursor name for diagnostics and inspection.
+@noThrow public string cursorName(Cursor cursor) {
+	switch (cursor) {
+		case Cursor.Default:
+			return "default";
+		case Cursor.Pointer:
+			return "pointer";
+		case Cursor.Text:
+			return "text";
+		case Cursor.Crosshair:
+			return "crosshair";
+		case Cursor.Move:
+			return "move";
+		case Cursor.Grab:
+			return "grab";
+		case Cursor.Grabbing:
+			return "grabbing";
+		case Cursor.ResizeSideways:
+			return "ew-resize";
+		case Cursor.ResizeUpDown:
+			return "ns-resize";
+		case Cursor.ResizeNWSE:
+			return "nwse-resize";
+		case Cursor.ResizeNESW:
+			return "nesw-resize";
+		case Cursor.NotAllowed:
+			return "not-allowed";
+		case Cursor.Wait:
+			return "wait";
+		case Cursor.Custom(_image, _hotspot):
+			return "custom";
+	}
+}
+
+/// Whether two cursors describe the same pointer shape.
+@noThrow public bool cursorEquals(Cursor one, Cursor other) {
+	switch (one) {
+		case Cursor.Custom(imgA, hotA):
+			switch (other) {
+				case Cursor.Custom(imgB, hotB):
+					return imgA === imgB && hotA == hotB;
+				default:
+					return false;
+			}
+		default:
+			return cursorName(one) == cursorName(other);
+	}
+}

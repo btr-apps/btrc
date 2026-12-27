@@ -10,6 +10,7 @@ import Library.UI.Backends.SoftwarePainter;
 import Library.UI.BitmapFont;
 import Library.UI.Backends.UIBackend;
 import Library.UI.ControlCatalog;
+import Library.UI.Input.Cursor;
 import Library.UI.Inspection;
 import Library.UI.Layout.{FormLook, LayoutEngine, LayoutFrame, TextMeasurer, ViewLook};
 import Library.UI.MaterialCatalog;
@@ -34,7 +35,7 @@ const f64 ROW_LINE_INSET = 10.0;
 
 /// Draws every control itself, on the CPU and only when somebody asks for a picture. The same tree gives the same pixels on every
 /// system, so tests and screenshots of windows without a display use it.
-public class DrawnUIBackend implements IUIBackend, IFrameCapture {
+public class DrawnUIBackend implements IUIBackend, IFrameCapture, IUIAnnouncements, IUICursors {
 	/// Logical viewport width.
 	public i64 logicalWidth { get; private set; }
 	/// Logical viewport height.
@@ -57,9 +58,17 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 	public i64 propUpdateCount { get; private set; } = 0;
 	/// How often the session has asked for a frame.
 	public i64 askedFrameCount { get; private set; } = 0;
+	/// Live announcements sent to screen readers through this backend.
+	public const Vector<string> announcements = [];
+	/// Active pointer cursor requested by the session.
+	public Cursor activeCursor { get; private set; } = Cursor.Default;
+
+	/// Width below which popovers become bottom sheets in tests (`0.0` keeps floating popovers at any width).
+	public f64 sheetsBelow = 0.0;
 
 	/// Creates a deterministic SDF UI backend at logical `(width, height)` and display `backingScale`.
-	public DrawnUIBackend(i64 width = 640, i64 height = 400, ThemeMode theme = ThemeMode.Dark, f64 backingScale = 1.0) {
+	public DrawnUIBackend(i64 width = 640, i64 height = 400, ThemeMode theme = ThemeMode.Dark, f64 backingScale = 1.0, f64 sheetsBelow = 0.0) {
+		self.sheetsBelow = sheetsBelow;
 		i64 maxDim = i64(UI_MAX_SURFACE_DIM);
 		if (width < 1 || height < 1 || width > maxDim || height > maxDim) {
 			throw InvalidArgumentError(f"DrawnUIBackend logical dimensions must be in 1..{UI_MAX_SURFACE_DIM}");
@@ -94,7 +103,7 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 	}
 
 	public FormLook formLook { get => desktopFormLook(); }
-	public ViewLook viewLook { get => ViewLook(rowMargin = 12.0); }
+	public ViewLook viewLook { get => ViewLook(rowMargin = 12.0, sheetsBelow = self.sheetsBelow); }
 	/// A test and an image have nobody who has chosen anything. A test can set it, and calls `session.followPerson()` then.
 	public Person person { get; set; } = Person();
 
@@ -141,6 +150,16 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 		self.logicalHeight = lh;
 		self.width = pw;
 		self.height = ph;
+	}
+
+	public void announce(string text, AnnouncementPriority _priority = AnnouncementPriority.Polite) {
+		if (!text.isEmpty) {
+			self.announcements.push(text);
+		}
+	}
+
+	public void setCursor(Cursor cursor) {
+		self.activeCursor = cursor;
 	}
 
 	public void createNativeNode(Handle<View> handle, ControlKind kind) {}
@@ -213,7 +232,7 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 		if (kind == ControlKind.Window) {
 			Color bg = customBg || canv;
 			painter.box(Rect(x, y, w, h), 0.0, bg, borderColor, 0.0, op);
-		} else if (kind == ControlKind.Surface || kind == ControlKind.Toolbar || kind == ControlKind.Popover || kind == ControlKind.Dialog) {
+		} else if (kind == ControlKind.Surface || kind == ControlKind.Toolbar || kind == ControlKind.Popover || kind == ControlKind.Dialog || kind == ControlKind.Notice) {
 			Color matBase = mat != MaterialKind.None ? materialTint(self.themeMode, mat) : (kind == ControlKind.Surface ? surf : elev);
 			Color fill = customBg || matBase;
 			Color matBdr = mat != MaterialKind.None ? materialBorder(self.themeMode, mat) : borderColor;

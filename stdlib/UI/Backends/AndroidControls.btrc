@@ -143,7 +143,7 @@ AndroidView makePlainControl(ControlKind kind, AndroidLook look) {
 			return bar;
 		case ControlKind.Image:
 			return View_new(context);
-		case ControlKind.Window, ControlKind.Viewport, ControlKind.Grid, ControlKind.Surface, ControlKind.Toolbar, ControlKind.Popover, ControlKind.Dialog, ControlKind.Canvas, ControlKind.WebView, ControlKind.Form, ControlKind.Section, ControlKind.Row:
+		case ControlKind.Window, ControlKind.Viewport, ControlKind.Grid, ControlKind.Surface, ControlKind.Toolbar, ControlKind.Popover, ControlKind.Dialog, ControlKind.Canvas, ControlKind.WebView, ControlKind.Form, ControlKind.Section, ControlKind.Row, ControlKind.Pages, ControlKind.Places, ControlKind.Notice:
 			AndroidView group = FrameLayout_new(context);
 			ViewGroup_setClipChildren(group, kind == ControlKind.Viewport);
 			Color? card = kind == ControlKind.Row || kind == ControlKind.Section ? look.card : null;
@@ -499,7 +499,7 @@ void showProps(ViewTree tree, Handle<View> handle, ControlKind kind, AndroidView
 			if ((dirty & (PROP_BIT_MIN_VALUE | PROP_BIT_MAX_VALUE | PROP_BIT_VALUE | PROP_BIT_PROGRESS)) != 0) {
 				showLevel(tree, handle, view, look, dirty);
 			}
-		case ControlKind.Window, ControlKind.Viewport, ControlKind.Grid, ControlKind.Surface, ControlKind.Toolbar, ControlKind.Popover, ControlKind.Dialog, ControlKind.Canvas, ControlKind.WebView, ControlKind.Image, ControlKind.Form, ControlKind.Section, ControlKind.Row, ControlKind.PasswordField, ControlKind.TextArea:
+		case ControlKind.Window, ControlKind.Viewport, ControlKind.Grid, ControlKind.Surface, ControlKind.Toolbar, ControlKind.Popover, ControlKind.Dialog, ControlKind.Canvas, ControlKind.WebView, ControlKind.Image, ControlKind.Form, ControlKind.Section, ControlKind.Row, ControlKind.PasswordField, ControlKind.TextArea, ControlKind.Pages, ControlKind.Places, ControlKind.Notice:
 			break;
 	}
 	if ((dirty & (PROP_BIT_BACKGROUND | PROP_BIT_CORNER_RADIUS | PROP_BIT_BORDER_WIDTH | PROP_BIT_BORDER_COLOR | PROP_BIT_MATERIAL)) != 0) {

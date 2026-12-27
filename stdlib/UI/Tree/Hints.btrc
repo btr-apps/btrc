@@ -1,0 +1,145 @@
+//! Hints: explicit and automatic tooltips (icon-only buttons, command descriptions/shortcuts, truncated labels, Tab focus, long-press fallback) and cursor synchronization.
+
+import Library.Commands.{Command, Commands};
+import Library.Core.Collections.Handle;
+import Library.Geometry.Rect;
+import Library.UI.Backends.UIBackend;
+import Library.UI.ControlCatalog;
+import Library.UI.IconCatalog;
+import Library.UI.Input.{Cursor, Keymap};
+import Library.UI.Tree.{ControlHost, NodeExtras, NodeStorage, ViewTree};
+import Library.UI.View.View;
+
+/// Computes the hint text for `node`: explicit `.hint(...)`, else automatic command button hint (for icon-only buttons or commands with a shortcut/description), else full text of a truncated label.
+public string effectiveHintOf(ControlHost host, Handle<View> node) {
+	ViewTree tree = host.tree;
+	if (!tree.isValid(node)) {
+		return "";
+	}
+	string explicit = hintOf(tree, node);
+	if (!explicit.isEmpty) {
+		return explicit;
+	}
+	ControlKind kind = tree.kindOf(node);
+	if (kind == ControlKind.Button) {
+		string cmdName = host.handlers[node].commandName || "";
+		Commands? commands = host.commands;
+		Command? cmd = !cmdName.isEmpty && commands != null ? commands.find(cmdName) : null;
+		if (cmd != null && commands != null) {
+			bool iconOnly = tree.iconOf(node) != IconKind.None && tree.titleOf(node).isEmpty && tree.textOf(node).isEmpty;
+			string rawKeys = commands.keysOf(cmd);
+			string shownKeys = !rawKeys.isEmpty ? KeyChord.shown(rawKeys, host.isApple) : "";
+			string desc = cmd.description;
+			if (iconOnly || !shownKeys.isEmpty || !desc.isEmpty) {
+				string label = commands.labelOf(cmd.name, cmd.label);
+				string head = !shownKeys.isEmpty ? f"{label} ({shownKeys})" : label;
+				return !desc.isEmpty ? f"{head}: {desc}" : head;
+			}
+		}
+		if (tree.iconOf(node) != IconKind.None && tree.titleOf(node).isEmpty && !tree.ariaLabelOf(node).isEmpty) {
+			return tree.ariaLabelOf(node);
+		}
+	}
+	if (kind == ControlKind.Label) {
+		string full = tree.textOf(node);
+		if (!full.isEmpty) {
+			i64 slot = tree.requireSlot(node);
+			i64 most = tree.mostLinesOf(node);
+			Size? whole = host.layout.textSizeOf(tree, node);
+			LaidText laid = tree.storage.laidTexts[slot];
+			Rect? frame = host.layout.frame.rectOf(tree, node);
+			if (most > 0 && (laid.isKnown && laid.lines > most || most == 1 && whole != null && frame != null && whole.width > frame.width + 1.0)) {
+				return full;
+			}
+		}
+	}
+	return "";
+}
+
+/// Tracks the currently visible hint (from pointer hover, Tab keyboard focus, or touch long-press fallback) and active pointer cursor.
+public class HintTracker {
+	public Handle<View> shownNode { get; private set; } = Handle();
+	public string shownText { get; private set; } = "";
+	/// What triggered the current hint: `"hover"`, `"focus"`, `"longPress"`, or `""`.
+	public string source { get; private set; } = "";
+	/// Active pointer cursor computed from the node under the pointer.
+	public Cursor activeCursor { get; private set; } = Cursor.Default;
+
+	public HintTracker() {}
+
+	/// Updates hover hint and pointer cursor for the node currently under the pointer (or none when pointer leaves).
+	void onHover(ControlHost host, Handle<View> hit) {
+		Cursor nextCursor = !hit.isNone && host.tree.isValid(hit) ? effectiveCursorOf(host.tree, hit) : Cursor.Default;
+		if (!cursorEquals(nextCursor, self.activeCursor)) {
+			self.activeCursor = nextCursor;
+			(host.backend as IUICursors?)?.setCursor(nextCursor);
+		}
+		var (owner, text) = findHintUp(host, hit);
+		if (!owner.isNone) {
+			self.shownNode = owner;
+			self.shownText = text;
+			self.source = "hover";
+		} else if (self.source == "hover") {
+			self.clear();
+		}
+	}
+
+	/// Updates Tab-focus tooltip when keyboard focus moves.
+	void onFocus(ControlHost host, Handle<View> focused) {
+		if (!host.tree.isFocusMarked || focused.isNone || !host.tree.isValid(focused)) {
+			if (self.source == "focus") {
+				self.clear();
+			}
+			return;
+		}
+		string text = effectiveHintOf(host, focused);
+		if (!text.isEmpty) {
+			self.shownNode = focused;
+			self.shownText = text;
+			self.source = "focus";
+		} else if (self.source == "focus") {
+			self.clear();
+		}
+	}
+
+	/// Touch long-press fallback: shows the hint when no context menu is attached to `hit` or its ancestors.
+	public bool onLongPress(ControlHost host, Handle<View> hit) {
+		if (hit.isNone || !host.tree.isValid(hit)) {
+			return false;
+		}
+		Handle<View> check = hit;
+		while (!check.isNone && host.tree.isValid(check)) {
+			if (host.handlers[check].menu != null) {
+				return false;
+			}
+			check = host.tree.parentOf(check);
+		}
+		var (owner, text) = findHintUp(host, hit);
+		if (owner.isNone) {
+			return false;
+		}
+		self.shownNode = owner;
+		self.shownText = text;
+		self.source = "longPress";
+		return true;
+	}
+
+	public void clear() {
+		self.shownNode = Handle();
+		self.shownText = "";
+		self.source = "";
+	}
+}
+
+(Handle<View>, string) findHintUp(ControlHost host, Handle<View> start) {
+	Handle<View> cur = start;
+	while (!cur.isNone && host.tree.isValid(cur)) {
+		string text = effectiveHintOf(host, cur);
+		if (!text.isEmpty) {
+			return (cur, text);
+		}
+		ControlKind kind = host.tree.kindOf(cur);
+		cur = kind == ControlKind.Window || kind == ControlKind.Dialog || kind == ControlKind.Popover ? Handle() : host.tree.parentOf(cur);
+	}
+	return (Handle(), "");
+}

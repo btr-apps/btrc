@@ -1,0 +1,242 @@
+//! NodeExtras: sparse node metadata for hints, cursors, popover anchors/detents, landmark regions, rich text spans, and notices.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.Rect;
+import Library.UI.ControlCatalog;
+import Library.UI.Input.Cursor;
+import Library.UI.Services.Links;
+import Library.UI.Tree.{NodeStorage, TextParts, ViewTree};
+import Library.UI.View.{Span, View};
+
+/// Anchoring and sheet detent metadata attached to a `Popover` node.
+public class PopoverAnchor {
+	/// The view that opened this popover, or none for a window-level popover.
+	public Handle<View> target;
+	/// Optional rectangle inside `target` (such as a region of a canvas).
+	public Rect? rect;
+	/// Sorted sheet detent fractions in `(0, 1]`, e.g. `[0.5, 1.0]`. Empty means content height.
+	public Vector<f64> stops;
+	/// Index into `stops` when shown as a sheet.
+	public i64 activeStop;
+	/// Whether this popover is a one-time teaching tip.
+	public bool isTeaching;
+
+	public PopoverAnchor(Handle<View> target = Handle(), Rect? rect = null, Vector<f64> stops = [], i64 activeStop = 0, bool isTeaching = false) {
+		self.target = target;
+		self.rect = rect;
+		self.stops = stops;
+		self.activeStop = activeStop;
+		self.isTeaching = isTeaching;
+	}
+}
+
+/// How a notice is presented in a window.
+public enum NoticeKind : u8 { Toast = 0, Banner = 1 }
+
+/// Metadata stored on a `ControlKind.Notice` node.
+public class NoticeInfo {
+	public const NoticeKind kind;
+	public const string text;
+	public const bool hasUndo;
+	public const bool persistent;
+
+	public NoticeInfo(NoticeKind kind, string text, bool hasUndo = false, bool persistent = false) {
+		self.kind = kind;
+		self.text = text;
+		self.hasUndo = hasUndo;
+		self.persistent = persistent;
+	}
+}
+
+/// The explicit hint text of `node`, or empty.
+public string hintOf(ViewTree tree, Handle<View> node) {
+	return tree.storage.hints[tree.requireSlot(node)] || "";
+}
+
+/// Sets the hint text of `node` and marks `PROP_BIT_HINT` when changed.
+public void setHint(ViewTree tree, Handle<View> node, string text) {
+	i64 slot = tree.requireSlot(node);
+	string before = tree.storage.hints[slot] || "";
+	if (before == text) {
+		return;
+	}
+	if (text.isEmpty) {
+		tree.storage.hints.remove(slot);
+	} else {
+		tree.storage.hints[slot] = text;
+	}
+	tree.markDirtySlot(slot, PROP_BIT_HINT);
+}
+
+/// The explicit cursor shape of `node`, or null if none was set.
+public Cursor? cursorOf(ViewTree tree, Handle<View> node) {
+	return tree.storage.cursors[tree.requireSlot(node)];
+}
+
+/// Sets the cursor shape of `node` and marks `PROP_BIT_CURSOR` when changed.
+public void setCursor(ViewTree tree, Handle<View> node, Cursor? cursor) {
+	i64 slot = tree.requireSlot(node);
+	Cursor? before = tree.storage.cursors[slot];
+	if (cursor == null && before == null) {
+		return;
+	}
+	if (cursor != null && before != null && cursorEquals(cursor, before)) {
+		return;
+	}
+	if (cursor == null) {
+		tree.storage.cursors.remove(slot);
+	} else {
+		tree.storage.cursors[slot] = cursor;
+	}
+	tree.markDirtySlot(slot, PROP_BIT_CURSOR);
+}
+
+/// The pointer shape that applies at `node`, walking ancestors and falling back to automatic defaults (I-beam for text, hand for links).
+public Cursor effectiveCursorOf(ViewTree tree, Handle<View> node) {
+	Handle<View> cur = node;
+	while (!cur.isNone && tree.isValid(cur)) {
+		Cursor? explicit = cursorOf(tree, cur);
+		if (explicit != null) {
+			return explicit;
+		}
+		ControlKind kind = tree.kindOf(cur);
+		if (controlIsTyped(kind) || kind == ControlKind.Label && isSelectable(tree, cur)) {
+			return Cursor.Text;
+		}
+		if (kind == ControlKind.Button && !addressOf(tree, cur).isEmpty) {
+			return Cursor.Pointer;
+		}
+		cur = tree.parentOf(cur);
+	}
+	return Cursor.Default;
+}
+
+/// Popover anchoring and detent metadata on `node`, or null.
+public PopoverAnchor? anchorOf(ViewTree tree, Handle<View> node) {
+	return tree.storage.anchors[tree.requireSlot(node)];
+}
+
+PopoverAnchor anchorFor(ViewTree tree, Handle<View> node) {
+	i64 slot = tree.requireSlot(node);
+	PopoverAnchor? found = tree.storage.anchors[slot];
+	if (found != null) {
+		return found;
+	}
+	PopoverAnchor made = PopoverAnchor();
+	tree.storage.anchors[slot] = made;
+	return made;
+}
+
+/// Attaches `popover` to `target` (and optional `rect` inside `target`).
+public void setAnchor(ViewTree tree, Handle<View> popover, Handle<View> target, Rect? rect = null, bool isTeaching = false) {
+	i64 slot = tree.requireSlot(popover);
+	PopoverAnchor info = anchorFor(tree, popover);
+	if (info.target == target && info.rect == rect && info.isTeaching == isTeaching) {
+		return;
+	}
+	info.target = target;
+	info.rect = rect;
+	info.isTeaching = isTeaching;
+	tree.markDirtySlot(slot, PROP_BIT_ANCHOR);
+}
+
+/// Sheet detent stop fractions on `popover`, or empty.
+public Vector<f64> stopsOf(ViewTree tree, Handle<View> popover) {
+	PopoverAnchor? info = anchorOf(tree, popover);
+	return info != null ? info.stops : [];
+}
+
+/// Current detent stop index on `popover`, or 0.
+public i64 activeStopOf(ViewTree tree, Handle<View> popover) {
+	PopoverAnchor? info = anchorOf(tree, popover);
+	return info != null ? info.activeStop : 0;
+}
+
+/// Sets the sorted sheet detent fractions on `popover` (each in `(0, 1]`).
+public void setStops(ViewTree tree, Handle<View> popover, Vector<f64> fractions) {
+	Vector<f64> clean = [];
+	for value in fractions {
+		if (!Math.isFinite(value) || value <= 0.0 || value > 1.0) {
+			throw InvalidArgumentError(f"a sheet stop has to be between 0 and 1, and not {value}");
+		}
+		clean.push(value);
+	}
+	clean.sortBy((a, b) => a < b ? -1 : a > b ? 1 : 0);
+	i64 slot = tree.requireSlot(popover);
+	PopoverAnchor info = anchorFor(tree, popover);
+	info.stops = clean;
+	info.activeStop = 0;
+	tree.markDirtySlot(slot, PROP_BIT_ANCHOR | PROP_BIT_LAYOUT);
+}
+
+/// Changes the active detent stop index of `popover`, returning whether it changed.
+public bool setActiveStop(ViewTree tree, Handle<View> popover, i64 index) {
+	PopoverAnchor? info = anchorOf(tree, popover);
+	if (info == null || info.stops.isEmpty) {
+		return false;
+	}
+	i64 clamped = Math.clamp(index, 0, info.stops.length - 1);
+	if (clamped == info.activeStop) {
+		return false;
+	}
+	info.activeStop = clamped;
+	tree.markDirtySlot(tree.requireSlot(popover), PROP_BIT_ANCHOR | PROP_BIT_LAYOUT);
+	return true;
+}
+
+/// Whether a sheet popover at a lower detent stop lets presses pass through to the page behind it.
+public bool popoverPassesThroughOutside(ViewTree tree, Handle<View> popover) {
+	if (!tree.isValid(popover) || !tree.isSheet(popover)) {
+		return false;
+	}
+	PopoverAnchor? info = anchorOf(tree, popover);
+	return info != null && info.stops.length > 1 && info.activeStop < info.stops.length - 1;
+}
+
+/// The landmark region name of `node`, or empty.
+public string regionOf(ViewTree tree, Handle<View> node) {
+	return tree.storage.regions[tree.requireSlot(node)] || "";
+}
+
+/// Sets the landmark region name of `node` for F6 cycling and screen readers.
+public void setRegion(ViewTree tree, Handle<View> node, string name) {
+	i64 slot = tree.requireSlot(node);
+	string before = tree.storage.regions[slot] || "";
+	if (before == name) {
+		return;
+	}
+	if (name.isEmpty) {
+		tree.storage.regions.remove(slot);
+	} else {
+		tree.storage.regions[slot] = name;
+	}
+	tree.markDirtySlot(slot, PROP_BIT_REGION);
+}
+
+/// The inline rich text spans on `node`, or empty.
+public Vector<Span> spansOf(ViewTree tree, Handle<View> node) {
+	return tree.storage.spans[tree.requireSlot(node)] || [];
+}
+
+/// Sets the inline rich text spans on `node`.
+public void setSpans(ViewTree tree, Handle<View> node, Vector<Span> spans) {
+	i64 slot = tree.requireSlot(node);
+	if (spans.isEmpty) {
+		tree.storage.spans.remove(slot);
+	} else {
+		tree.storage.spans[slot] = spans;
+	}
+	tree.markDirtySlot(slot, PROP_BIT_SPANS);
+}
+
+/// The notice metadata on `node`, or null.
+public NoticeInfo? noticeOf(ViewTree tree, Handle<View> node) {
+	return tree.storage.notices[tree.requireSlot(node)];
+}
+
+/// Sets notice metadata on `node`.
+public void setNotice(ViewTree tree, Handle<View> node, NoticeInfo info) {
+	i64 slot = tree.requireSlot(node);
+	tree.storage.notices[slot] = info;
+	tree.markDirtySlot(slot, PROP_BIT_NOTICE);
+}

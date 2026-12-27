@@ -120,6 +120,14 @@ Element makeControl(ControlKind kind) {
 			return canvas;
 		case ControlKind.WebView:
 			return makeBox("iframe", "n");
+		case ControlKind.Pages:
+			return makeBox("div", "n", "region");
+		case ControlKind.Places:
+			return makeBox("nav", "n");
+		case ControlKind.Notice:
+			Element notice = makeBox("div", "n", "status");
+			Element_setAttribute(notice, "aria-live", "polite");
+			return notice;
 	}
 }
 

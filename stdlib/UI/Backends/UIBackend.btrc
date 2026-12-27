@@ -226,6 +226,7 @@ import Library.Image.Color;
 import Library.UI.Backends.DrawnWindow;
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
+import Library.UI.Input.Cursor;
 import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
 import Library.UI.Person;
 import Library.UI.Question;
@@ -383,6 +384,33 @@ public interface IUITextEditing {
 
 	/// Whether the keys are in the text of a label that a person selects, which `editText` can copy.
 	bool isInText { get; }
+}
+
+/// Whether a live announcement waits for the screen reader to finish speaking, or interrupts at once.
+public enum AnnouncementPriority : u8 { Polite = 0, Assertive = 1 }
+
+/// A backend whose system can deliver live screen-reader announcements (VoiceOver, UIA, TalkBack, AT-SPI, ARIA live region).
+public interface IUIAnnouncements {
+	/// Speaks `text` to the active screen reader at `priority`.
+	void announce(string text, AnnouncementPriority priority = AnnouncementPriority.Polite);
+}
+
+/// A backend whose system can update the active mouse or pen pointer shape.
+public interface IUICursors {
+	/// Shows `cursor` for the pointer over this window.
+	void setCursor(Cursor cursor);
+}
+
+/// An application whose system supports user notifications, an icon badge count, and taskbar/dock progress.
+public interface IUIAppFeedback {
+	/// Delivers a system notification, running `opens` if the person activates it.
+	void notify(string title, string body, @ui Function<void()>? opens = null);
+
+	/// Sets the numeric badge on the app icon (`0` clears it).
+	void setBadge(i64 count);
+
+	/// Sets the overall progress fraction (`0..1`) on the app icon or taskbar, or clears it for null.
+	void setProgress(f64? share);
 }
 
 /// A window that a system has made, which isn't shown yet.

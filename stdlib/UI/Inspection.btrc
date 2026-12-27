@@ -72,9 +72,15 @@ public class UIInspectNode {
 	public const bool isEndless;
 	/// What a link opens, or empty for all other views.
 	public const string address;
+	/// Hover/focus hint text for this node, or empty.
+	public const string hint;
+	/// Landmark region name for F6 cycling and screen readers, or empty.
+	public const string region;
+	/// Command names exposed as accessibility custom actions on this node.
+	public const Vector<string> actions;
 	private const Size? measured;
 
-	public UIInspectNode(Handle<View> handle, Handle<View> parentHandle, string tag, ControlKind kind, string role, string title, string text, f64 value, bool checked, bool enabled, bool visible, bool focused, Rect frame, i64 childCount, f64 fontSize = 13.0, Color? foreground = null, Color? background = null, i64 zIndex = 0, string ariaLabel = "", string placeholder = "", string choice = "", Size? textSize = null, string valueText = "", bool opensMenu = false, bool isTabs = false, bool isEndless = false, string address = "") {
+	public UIInspectNode(Handle<View> handle, Handle<View> parentHandle, string tag, ControlKind kind, string role, string title, string text, f64 value, bool checked, bool enabled, bool visible, bool focused, Rect frame, i64 childCount, f64 fontSize = 13.0, Color? foreground = null, Color? background = null, i64 zIndex = 0, string ariaLabel = "", string placeholder = "", string choice = "", Size? textSize = null, string valueText = "", bool opensMenu = false, bool isTabs = false, bool isEndless = false, string address = "", string hint = "", string region = "", Vector<string> actions = []) {
 		self.handle = handle;
 		self.parentHandle = parentHandle;
 		self.tag = tag;
@@ -101,6 +107,9 @@ public class UIInspectNode {
 		self.opensMenu = opensMenu;
 		self.isEndless = isEndless;
 		self.address = address;
+		self.hint = hint;
+		self.region = region;
+		self.actions = actions;
 		self.measured = textSize;
 	}
 
@@ -175,6 +184,15 @@ public class UIInspectNode {
 		if (!self.address.isEmpty) {
 			obj["address"] = JSONValue.Text(self.address);
 		}
+		if (!self.hint.isEmpty) {
+			obj["hint"] = JSONValue.Text(self.hint);
+		}
+		if (!self.region.isEmpty) {
+			obj["region"] = JSONValue.Text(self.region);
+		}
+		if (!self.actions.isEmpty) {
+			obj["actions"] = JSONValue.Array(self.actions.map((name) => JSONValue.Text(name)));
+		}
 		return JSONValue.Object(obj);
 	}
 }
@@ -192,7 +210,19 @@ public enum ScrollPhase : u8 {
 	Ends = 4,
 	/// The content goes on by itself, and becomes slower.
 	Glides = 5,
-	GlideEnds = 6
+	GlideEnds = 6,
+}
+
+/// Phases of a system Back gesture (predictive back on Android/iOS, Escape, or browser Back).
+public enum BackPhase : u8 {
+	/// The person began a Back edge swipe.
+	Begin = 0,
+	/// The Back gesture progressed to `progress` in `[0, 1]`.
+	Move = 1,
+	/// The Back gesture or press completed.
+	End = 2,
+	/// The person aborted the Back swipe before releasing.
+	Cancel = 3,
 }
 
 /// Synthetic in-process UI events delivered directly through `IUIDriverTarget` (zero global HID injection).
@@ -249,6 +279,8 @@ public enum UISyntheticEvent {
 	SetScale(f64 backingScale),
 	/// The window is on a display that shows `hertz` pictures a second.
 	SetRefreshRate(f64 hertz),
+	/// System Back gesture or press in `phase`, with interactive `progress` in `[0, 1]`.
+	Back(BackPhase phase = BackPhase.End, f64 progress = 1.0),
 }
 
 /// Unified in-process driver target consumed by `Library.Testing.UI` (`UIDriver`, `UIMonkey`, `LayoutAudit`).

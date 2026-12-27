@@ -84,6 +84,18 @@ public const u64 PROP_BIT_ROUND = u64(1) << 37;
 public const u64 PROP_BIT_SELECTABLE = u64(1) << 38;
 /// Whether a button is a link, whose address `addressOf` gives.
 public const u64 PROP_BIT_LINK = u64(1) << 39;
+/// Tooltip or hover hint text (`hintOf`).
+public const u64 PROP_BIT_HINT = u64(1) << 40;
+/// Pointer cursor shape (`cursorOf`).
+public const u64 PROP_BIT_CURSOR = u64(1) << 41;
+/// Popover anchor view/rect or sheet detent stops (`anchorOf`, `stopsOf`).
+public const u64 PROP_BIT_ANCHOR = u64(1) << 42;
+/// Screen-reader landmark region name (`regionOf`).
+public const u64 PROP_BIT_REGION = u64(1) << 43;
+/// Inline styled/clickable text spans (`spansOf`).
+public const u64 PROP_BIT_SPANS = u64(1) << 44;
+/// Notice banner or toast state (`noticeOf`).
+public const u64 PROP_BIT_NOTICE = u64(1) << 45;
 /// Every property of a node, also one that this list gets later: all that a backend shows of a view that it makes once more.
 public const u64 ALL_PROPS = ~u64(0);
 
@@ -91,8 +103,8 @@ public const u64 ALL_PROPS = ~u64(0);
 const u64 SIZING_BITS = PROP_BIT_TEXT | PROP_BIT_TITLE | PROP_BIT_FONT | PROP_BIT_OPTIONS | PROP_BIT_ICON;
 
 /// Irreducible retained UI tree controls (containers and leaves). `Form`, `Section` and `Row` are the parts of `UI.form`, as `FormLook`
-/// says. A `TextArea` is a field of several lines. A `Disclosure` is the small button that opens and closes what is in a row of a tree, and `isChecked` says whether that's open.
-public enum ControlKind : u8 { Window = 0, Viewport = 1, Grid = 2, Surface = 3, Toolbar = 4, Popover = 5, Dialog = 6, Label = 7, Button = 8, TextField = 9, SearchField = 10, Slider = 11, Switch = 12, Picker = 13, SegmentedControl = 14, ProgressIndicator = 15, LevelIndicator = 16, Image = 17, Canvas = 18, WebView = 19, Form = 20, Section = 21, Row = 22, Disclosure = 23, PasswordField = 24, TextArea = 25 }
+/// says. A `TextArea` is a field of several lines. A `Disclosure` is the small button that opens and closes what is in a row of a tree, and `isChecked` says whether that's open. `Pages` holds a navigation stack, `Places` holds top-level destinations, and `Notice` holds a transient toast or persistent banner.
+public enum ControlKind : u8 { Window = 0, Viewport = 1, Grid = 2, Surface = 3, Toolbar = 4, Popover = 5, Dialog = 6, Label = 7, Button = 8, TextField = 9, SearchField = 10, Slider = 11, Switch = 12, Picker = 13, SegmentedControl = 14, ProgressIndicator = 15, LevelIndicator = 16, Image = 17, Canvas = 18, WebView = 19, Form = 20, Section = 21, Row = 22, Disclosure = 23, PasswordField = 24, TextArea = 25, Pages = 26, Places = 27, Notice = 28 }
 
 /// How a phone shows the title of a window, in the bar that the system has for it at the top. `Large` is a large title that shrinks into the
 /// bar when a person scrolls, and `Small` is always in the bar. With `None` there's no bar, for a game, a player or a picture that goes
@@ -170,6 +182,12 @@ public enum TitleBar : u8 { Large = 0, Small = 1, None = 2 }
 			return "form";
 		case ControlKind.Section, ControlKind.Row:
 			return "group";
+		case ControlKind.Pages:
+			return "region";
+		case ControlKind.Places:
+			return "navigation";
+		case ControlKind.Notice:
+			return "status";
 	}
 }
 
@@ -182,7 +200,7 @@ struct ControlTraits {
 
 @inline @realtime ControlTraits controlTraits(ControlKind kind) {
 	switch (kind) {
-		case ControlKind.Window, ControlKind.Grid, ControlKind.Surface, ControlKind.Toolbar, ControlKind.Popover, ControlKind.Dialog, ControlKind.Form, ControlKind.Section, ControlKind.Row:
+		case ControlKind.Window, ControlKind.Grid, ControlKind.Surface, ControlKind.Toolbar, ControlKind.Popover, ControlKind.Dialog, ControlKind.Form, ControlKind.Section, ControlKind.Row, ControlKind.Pages, ControlKind.Places, ControlKind.Notice:
 			return ControlTraits(false, false, true);
 		case ControlKind.Viewport:
 			return ControlTraits(true, true, true);
@@ -273,5 +291,11 @@ struct ControlTraits {
 			return "PasswordField";
 		case ControlKind.TextArea:
 			return "TextArea";
+		case ControlKind.Pages:
+			return "Pages";
+		case ControlKind.Places:
+			return "Places";
+		case ControlKind.Notice:
+			return "Notice";
 	}
 }

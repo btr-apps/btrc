@@ -571,6 +571,9 @@ public class Commands implements IUndoLog {
 		started.isKept = true;
 	}
 
+	/// Whether any command works in the background right now (does not allocate).
+	public bool hasWorking { get => self.started.hasWorking; }
+
 	/// The commands that work in the background now, in the order in which they began. A binding that reads this follows them.
 	public Vector<Command> working {
 		get {

@@ -55,6 +55,8 @@ class NodeHandlers {
 	@ui Function<string()>? valueText = null;
 	/// The commands of its menu.
 	@ui Function<Vector<Command>()>? menu = null;
+	/// The command that a button invokes, used for automatic hover/focus hints.
+	string commandName = "";
 
 	/// What a person drags out of the node.
 	@ui Function<Content?(Point)>? given = null;

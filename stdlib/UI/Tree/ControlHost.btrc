@@ -14,8 +14,8 @@ import Library.UI.Inspection;
 import Library.UI.Layout.{LayoutEngine, LayoutFrame};
 import Library.UI.Motion.Motions;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{FocusScopes, HitTest, InspectedNode, LookParts, NodeHandlers, NodeMenu, NodeStorage, PointerTakers, SizeHandlers, SliderDrags, SystemLook, ViewRebuilds, ViewRenewal, ViewTree};
-import Library.UI.View.View;
+import Library.UI.Tree.{BackNavigation, FocusScopes, Hints, HitTest, InspectedNode, LookParts, NodeHandlers, NodeMenu, NodeStorage, PointerTakers, SizeHandlers, SliderDrags, SystemLook, ViewRebuilds, ViewRenewal, ViewTree};
+import Library.UI.View.{Notices, View};
 
 /// Shared host coordinating `ViewTree`, `LayoutEngine`, and any `IUIBackend` without view rebuilds.
 ///
@@ -79,6 +79,10 @@ public class ControlHost {
 
 	/// The handlers of the nodes that have some.
 	HandleMap<View, NodeHandlers> handlers = HandleMap<View, NodeHandlers>();
+	/// Registered Back gesture/press handlers, active hover/focus hint & cursor tracker, and window notices.
+	const BackRegistry back = BackRegistry();
+	public const HintTracker hints = HintTracker();
+	const WindowNotices notices = WindowNotices();
 
 	/// Creates a `ControlHost` bound to `backend` with preallocated `ViewTree` and `LayoutEngine`.
 	public ControlHost(IUIBackend backend, i64 initialCapacity = 128, f64 backingScale = 1.0, ThemeMode theme = ThemeMode.Dark) {
@@ -248,7 +252,14 @@ public class ControlHost {
 	private void clearNodeHandlers(Handle<View> handle) {
 		self.handlers.remove(handle);
 		self.sizeHandlers.remove(handle);
+		self.back.unregister(handle);
 		self.editedNode = self.editedNode == handle ? Handle() : self.editedNode;
+	}
+
+	/// Registers a Back gesture handler owned by `owner` at `priority` (`BACK_PRIORITY_SELECTION` or `BACK_PRIORITY_PAGE`).
+	public void registerBackHandler(Handle<View> owner, i64 priority, @ui Function<bool(BackPhase, f64)> handle) {
+		self.requireValidHandle(owner);
+		self.back.register(owner, priority, handle);
 	}
 
 	/// Destroys `subtreeRoot` and all descendants without moving focus elsewhere, for closing the whole window.
@@ -674,6 +685,7 @@ public class ControlHost {
 		if (!handle.isNone) {
 			self.tree.setFocused(handle, true);
 		}
+		self.hints.onFocus(self, handle);
 	}
 
 	/// Gives a key to the node that has the focus, and returns whether it did something with it.
@@ -689,12 +701,16 @@ public class ControlHost {
 
 	/// Moves the focus to the next node that can take it, or to the first one.
 	public Handle<View> focusNext() {
-		return self.focus.move(self, 1);
+		Handle<View> next = self.focus.move(self, 1);
+		self.hints.onFocus(self, next);
+		return next;
 	}
 
 	/// Moves the focus to the previous node that can take it, or to the last one.
 	public Handle<View> focusPrev() {
-		return self.focus.move(self, -1);
+		Handle<View> prev = self.focus.move(self, -1);
+		self.hints.onFocus(self, prev);
+		return prev;
 	}
 
 	/// The node that a person sees at `(x, y)`, or none: the one in front, as far as the views around it that scroll show it. A list also has

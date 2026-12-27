@@ -9,6 +9,7 @@ import Library.Core.Reactive.{Outline, Selection, State, StateList};
 import Library.Core.Text.{SecretText, TextBuffer};
 import Library.Geometry.{PanZoom, Rect};
 import Library.Image.Image;
+import Library.UI.Backends.UIBackend;
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.Input.{Drag, Keymap, TextPurpose};
@@ -17,18 +18,24 @@ import Library.UI.Layout.{EdgeRoom, GridTrack, LayoutAlign, ViewLook};
 import Library.UI.MaterialCatalog;
 import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
-import Library.UI.Services.{Links, UIServices};
-import Library.UI.Tree.{AreaParts, ControlHost, FieldParts, LookParts, NodeMenu, OptionParts, RunningApp, ValueText};
+import Library.UI.Services.{AppFeedback, Links, UIServices};
+import Library.UI.Tree.{AreaParts, ControlHost, FieldParts, Landmarks, LookParts, NodeMenu, OptionParts, RunningApp, ValueText};
 import Library.UI.View.Axis;
 import Library.UI.View.Canvas;
 import Library.UI.View.CommandPalette;
 import Library.UI.View.CurveEditor;
 import Library.UI.View.Dialog;
+import Library.UI.View.FindBar;
 import Library.UI.View.Form;
 import Library.UI.View.ImageFit;
+import Library.UI.View.Pages;
 import Library.UI.View.Pane;
 import Library.UI.View.Picture;
+import Library.UI.View.Places;
+import Library.UI.View.RichText;
 import Library.UI.View.Scroll;
+import Library.UI.View.Span;
+import Library.UI.View.Tabs;
 import Library.UI.View.View;
 import Library.UI.View.Window;
 import Library.UI.Virtual.ViewportMode;
@@ -255,6 +262,7 @@ public class UI {
 	/// looks as the system shows such a button, which is red on most.
 	public static View button(Command command) {
 		return View(ControlKind.Button).with((host, node) => {
+			host.handlersFor(node).commandName = command.name;
 			host.tree.setDestructive(node, command.destructive);
 			host.bind(node, (live) => {
 				live.tree.setTitle(node, live.commands?.labelOf(command.name, command.label) || command.label);
@@ -719,5 +727,69 @@ public class UI {
 	/// Room that takes what its row or column has left.
 	public static View spacer() {
 		return View(ControlKind.Grid).grow();
+	}
+
+	/// Inline rich text composed of styled, clickable, or link `Span` runs.
+	public static View text(@lazy @ui Function<Vector<Span>()> spans) {
+		return richTextView(spans);
+	}
+
+	/// Shared Find bar bound to `state` and `haystack`, optionally registering standard Find commands (`Primary+F`, `Primary+G`, `Primary+Shift+G`).
+	public static View findBar(FindState state, @lazy @ui Function<string()> haystack, Commands? commands = null, @ui Function<void(TextMatch?)>? onMatch = null) {
+		return findBarView(state, haystack, commands, onMatch);
+	}
+
+	/// Reactive navigation stack shown side by side in wide windows and stacked with Back in narrow ones.
+	public static View pages(Pages pages, f64 wideBreakpoint = 720.0) {
+		return pagesView(pages, wideBreakpoint);
+	}
+
+	/// Adaptive top-level app destinations (tab bar on phone, rail on tablet, sidebar on desktop, view switcher on GNOME).
+	public static View places(Vector<Place> places, IValue<i64> shown, PlacesStyle style = PlacesStyle.Auto) {
+		return placesView(places, shown, style);
+	}
+
+	/// Closable, reorderable document tabs over `items`.
+	public static View tabs<T>(StateList<T> items, @ui Function<string(T)> title, @ui Function<View(T)> view, State<i64>? selected = null, @ui Function<void(T)>? closes = null, bool reorderable = true) {
+		return tabsView<T>(items, title, view, selected, closes, reorderable);
+	}
+
+	/// Shows a command's background progress (determinate `share` or indeterminate busy bar) with a Cancel button while the command is running.
+	public static View commandProgress(Command command, @lazy @ui Function<f64?()> share = () => null, @ui Function<void()>? cancel = null) {
+		View bar = UI.progress(() => share()).grow();
+		View cancelBtn = View(ControlKind.Button).id(f"progress.cancel.{command.name}").with((host, btn) => {
+			host.tree.setTitle(btn, "Cancel");
+			host.onClick(btn, (_btn) => {
+				if (cancel != null) {
+					cancel();
+				}
+			});
+		});
+		Vector<View> parts = cancel != null ? [UI.label(command.label), bar, cancelBtn] : [UI.label(command.label), bar];
+		return UI.row(parts, gap = 8.0, align = LayoutAlign.Center).with((host, node) => {
+			host.bind(node, (live) => {
+				Commands? cmds = live.commands;
+				bool running = false;
+				if (cmds != null) {
+					for each in cmds.working {
+						if (each.name == command.name) {
+							running = true;
+							break;
+						}
+					}
+				}
+				live.tree.setVisible(node, running);
+			});
+		});
+	}
+
+	/// Speaks a live announcement to assistive technologies (VoiceOver, UIA, TalkBack, AT-SPI, ARIA live regions).
+	public static void announce(string text, AnnouncementPriority priority = AnnouncementPriority.Polite) {
+		announceIn(null, text, priority);
+	}
+
+	/// Application-level feedback facade (`notifies`, `badge`, `progress`).
+	public static UIApp app() {
+		return currentApp();
 	}
 }

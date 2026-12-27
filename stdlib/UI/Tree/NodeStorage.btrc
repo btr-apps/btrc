@@ -6,13 +6,15 @@ import Library.Core.Text.SecretText;
 import Library.Image.{Color, Image};
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
-import Library.UI.Input.TextPurpose;
+import Library.UI.Input.{Cursor, TextPurpose};
 import Library.UI.Layout.{Baselines, GridTrack, LayoutAlign, TextMeasurer};
 import Library.UI.MaterialCatalog;
 import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
+import Library.UI.Tree.NodeExtras;
 import Library.UI.View.Canvas;
 import Library.UI.View.ImageFit;
+import Library.UI.View.Span;
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
 
@@ -74,7 +76,7 @@ const f64 DEFAULT_CORNER_RADIUS = 6.0;
 /// something hasn't, since it can fill the window.
 @inline @noThrow bool isRound(ControlKind kind) {
 	switch (kind) {
-		case ControlKind.Surface, ControlKind.Popover, ControlKind.Dialog, ControlKind.Button, ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField, ControlKind.TextArea, ControlKind.Picker, ControlKind.SegmentedControl:
+		case ControlKind.Surface, ControlKind.Popover, ControlKind.Dialog, ControlKind.Notice, ControlKind.Button, ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField, ControlKind.TextArea, ControlKind.Picker, ControlKind.SegmentedControl:
 			return true;
 		default:
 			return false;
@@ -245,6 +247,13 @@ class NodeStorage {
 	Vector<Vector<string>?> optionLists;
 	/// The icons of the options, and whether they are tabs, for the few nodes that have one of them.
 	Map<i64, OptionLook> optionLooks = Map<i64, OptionLook>();
+	/// Hover/focus hint texts, pointer cursors, popover anchors/detents, landmark regions, inline spans, and notices.
+	Map<i64, string> hints = Map<i64, string>();
+	Map<i64, Cursor> cursors = Map<i64, Cursor>();
+	Map<i64, PopoverAnchor> anchors = Map<i64, PopoverAnchor>();
+	Map<i64, string> regions = Map<i64, string>();
+	Map<i64, Vector<Span>> spans = Map<i64, Vector<Span>>();
+	Map<i64, NoticeInfo> notices = Map<i64, NoticeInfo>();
 	/// The bindings of each node, the newest first.
 	Vector<NodeBinding?> bindings;
 
@@ -537,6 +546,12 @@ class NodeStorage {
 		self.optionLooks.remove(s);
 		self.secrets.remove(s);
 		self.addresses.remove(s);
+		self.hints.remove(s);
+		self.cursors.remove(s);
+		self.anchors.remove(s);
+		self.regions.remove(s);
+		self.spans.remove(s);
+		self.notices.remove(s);
 		self.optionLists[s] = null;
 	}
 
@@ -688,6 +703,12 @@ class NodeStorage {
 		self.optionLooks.remove(s);
 		self.secrets.remove(s);
 		self.addresses.remove(s);
+		self.hints.remove(s);
+		self.cursors.remove(s);
+		self.anchors.remove(s);
+		self.regions.remove(s);
+		self.spans.remove(s);
+		self.notices.remove(s);
 		self.optionLists[s] = null;
 	}
 }

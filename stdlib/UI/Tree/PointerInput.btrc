@@ -5,7 +5,7 @@ import Library.Core.Math;
 import Library.Geometry.{Point, Rect};
 import Library.UI.ControlCatalog;
 import Library.UI.Input.{Drag, GestureRecognizer, Pinch, Pointer};
-import Library.UI.Tree.{ControlHost, FocusScopes, HeldPresses, NodeHandlers, PointerTakers, StrokeInput, ValueText, ViewTree};
+import Library.UI.Tree.{ControlHost, FocusScopes, HeldPresses, NodeHandlers, PointerTakers, Popovers, StrokeInput, ValueText, ViewTree};
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
 
@@ -74,6 +74,10 @@ class PointerInput {
 		f64 y = pointer.at.y;
 		self.pressedAt = pointer.at;
 		Handle<View> hit = host.hitTest(x, y);
+		if (dismissPopoversOutside(host, hit, pointer.at)) {
+			return true;
+		}
+		hit = host.hitTest(x, y);
 		if (hit.isNone || !host.isInteractable(hit)) {
 			return isHeard;
 		}
@@ -128,7 +132,9 @@ class PointerInput {
 			self.see(pointer);
 		}
 		ControlHost host = self.host;
-		Handle<View> node = pointer != null ? host.hitTest(pointer.at.x, pointer.at.y) : Handle();
+		Handle<View> rawHit = pointer != null ? host.hitTest(pointer.at.x, pointer.at.y) : Handle();
+		host.hints.onHover(host, rawHit);
+		Handle<View> node = rawHit;
 		while (host.isInteractable(node) && host.handlers[node].hover == null) {
 			ControlKind kind = host.tree.kindOf(node);
 			node = kind == ControlKind.Window || isLayer(kind) ? Handle() : host.tree.parentOf(node);

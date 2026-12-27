@@ -1,0 +1,224 @@
+//! Popovers: anchored popover placement, click-outside dismissal, popover switching, and sheet detent stops.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Concurrency.{MainQueue, MainReceivers};
+import Library.Geometry.{Point, Rect};
+import Library.UI.ControlCatalog;
+import Library.UI.Tree.{ControlHost, FocusScopes, NodeExtras, NodeStorage, ViewTree};
+import Library.UI.View.View;
+
+/// Z-index for anchored popovers and teaching tips mounted under the window root.
+public const i64 POPOVER_LEVEL = 800;
+const f64 POPOVER_GAP = 6.0;
+const f64 MIN_SHEET_HEIGHT = 48.0;
+
+/// Closes any open popovers when a press lands outside them, keeping edited text.
+/// Returns true if the press landed on a closing popover's own anchor button (consuming the press so it does not immediately reopen).
+/// When the press lands on a different button, closes the open popover and returns false so that button opens its own popover in one click.
+/// Sheets at a lower detent stop leave the background interactive and do not dismiss on outside clicks.
+bool dismissPopoversOutside(ControlHost host, Handle<View> hit, Point at) {
+	ViewTree tree = host.tree;
+	i64 count = host.layout.frame.visibleNodeCount;
+	Vector<Handle<View>> popovers = [];
+	for (i64 i = count - 1; i >= 0; i -= 1) {
+		Handle<View> node = tree.handleAtSlot(host.layout.frame.topoSlotAt(i));
+		if (tree.isValid(node) && tree.kindOf(node) == ControlKind.Popover && host.isShown(node)) {
+			popovers.push(node);
+		}
+	}
+	if (popovers.isEmpty) {
+		return false;
+	}
+	bool consumedOwnAnchor = false;
+	for popover in popovers {
+		if (!tree.isValid(popover) || !host.isShown(popover)) {
+			continue;
+		}
+		if (!hit.isNone && FocusScopes.isIn(tree, hit, popover)) {
+			// Press is inside this popover; keep it and any popovers behind it open.
+			break;
+		}
+		Rect? place = host.layout.frame.rectOf(tree, popover);
+		if (place != null && place.contains(at)) {
+			break;
+		}
+		if (popoverPassesThroughOutside(tree, popover)) {
+			continue;
+		}
+		PopoverAnchor? anchor = anchorOf(tree, popover);
+		bool onOwnAnchor = anchor != null && !anchor.target.isNone && !hit.isNone && FocusScopes.isIn(tree, hit, anchor.target);
+		if (!host.editedNode.isNone && FocusScopes.isIn(tree, host.editedNode, popover)) {
+			// Closing by clicking outside keeps what was changed.
+			host.endTextEditing();
+		}
+		host.dismiss(popover);
+		if (onOwnAnchor) {
+			consumedOwnAnchor = true;
+		}
+	}
+	return consumedOwnAnchor;
+}
+
+/// Current solved viewport dimensions of `host`, falling back to `host.root`'s solved rect during the first layout pass.
+Size viewportSizeOf(ControlHost host) {
+	Rect? rootRect = host.tree.isValid(host.root) ? host.layout.frame.rectOf(host.tree, host.root) : null;
+	f64 w = rootRect != null && rootRect.width > 0.0 ? rootRect.width : host.viewportWidth;
+	f64 h = rootRect != null && rootRect.height > 0.0 ? rootRect.height : host.viewportHeight;
+	return Size(w, h);
+}
+
+/// Applies the active sheet detent stop height to `popover` when shown as a narrow sheet.
+/// Returns true if the preferred height changed.
+public bool applySheetStop(ControlHost host, Handle<View> popover) {
+	ViewTree tree = host.tree;
+	if (!tree.isValid(popover) || !tree.isVisible(popover)) {
+		return false;
+	}
+	Vector<f64> stops = stopsOf(tree, popover);
+	if (stops.isEmpty) {
+		return false;
+	}
+	if (!tree.isSheet(popover)) {
+		return false;
+	}
+	Size vp = viewportSizeOf(host);
+	if (vp.height <= 0.0) {
+		return false;
+	}
+	i64 idx = Math.clamp(activeStopOf(tree, popover), 0, stops.length - 1);
+	f64 usableH = Math.max(MIN_SHEET_HEIGHT, vp.height - host.safeArea.vertical);
+	f64 targetH = Math.max(MIN_SHEET_HEIGHT, Math.round(usableH * stops[idx]));
+	i64 slot = tree.requireSlot(popover);
+	if (Math.abs(tree.storage.prefH[slot] - targetH) <= 0.5) {
+		return false;
+	}
+	tree.setPreferredSize(popover, tree.storage.prefW[slot], targetH);
+	return true;
+}
+
+/// Moves `popover` to detent stop `stopIndex` and refreshes its sheet height.
+public bool setPopoverStop(ControlHost host, Handle<View> popover, i64 stopIndex) {
+	if (!host.tree.isValid(popover)) {
+		return false;
+	}
+	bool changed = setActiveStop(host.tree, popover, stopIndex);
+	applySheetStop(host, popover);
+	return changed;
+}
+
+/// Places an anchored `popover` beside its anchor `target` (or `innerRect` inside `target`) when shown in a wide window.
+/// Flips above the anchor if there is not enough room below, and clamps within the viewport padding.
+bool positionAnchoredPopover(ControlHost host, Handle<View> popover) {
+	ViewTree tree = host.tree;
+	if (!tree.isValid(popover) || !tree.isVisible(popover)) {
+		return false;
+	}
+	if (tree.isSheet(popover)) {
+		return applySheetStop(host, popover);
+	}
+	PopoverAnchor? anchor = anchorOf(tree, popover);
+	if (anchor == null || anchor.target.isNone || !tree.isValid(anchor.target)) {
+		return false;
+	}
+	Rect? targetRect = host.layout.frame.rectOf(tree, anchor.target);
+	Rect? popRect = host.layout.frame.rectOf(tree, popover);
+	if (targetRect == null) {
+		return false;
+	}
+	Rect? inner = anchor.rect;
+	Rect box = inner != null ? Rect(targetRect.x + inner.x, targetRect.y + inner.y, inner.width, inner.height) : targetRect;
+	i64 popSlot = tree.requireSlot(popover);
+	f64 popW = popRect != null && popRect.width > 0.0 ? popRect.width : Math.max(tree.storage.prefW[popSlot], 180.0);
+	f64 popH = popRect != null && popRect.height > 0.0 ? popRect.height : Math.max(tree.storage.prefH[popSlot], 64.0);
+	Size vp = viewportSizeOf(host);
+	if (vp.width <= 0.0 || vp.height <= 0.0) {
+		return false;
+	}
+	f64 margin = Math.max(4.0, host.look.viewNow.padding * 0.5);
+	f64 maxX = Math.max(margin, vp.width - popW - margin);
+	f64 x = Math.clamp(box.x + (box.width - popW) * 0.5, margin, maxX);
+	f64 belowY = box.bottom + POPOVER_GAP;
+	f64 aboveY = box.y - POPOVER_GAP - popH;
+	f64 maxY = Math.max(margin, vp.height - popH - margin);
+	f64 y = belowY + popH <= vp.height - margin ? belowY : (aboveY >= margin ? aboveY : Math.clamp(belowY, margin, maxY));
+	if (Math.abs(tree.storage.posX[popSlot] - x) <= 0.5 && Math.abs(tree.storage.posY[popSlot] - y) <= 0.5 && (tree.storage.flags[popSlot] & NODE_FLAG_EXPLICIT_POS) != 0) {
+		return false;
+	}
+	tree.setLocalPosition(popover, x, y);
+	return true;
+}
+
+/// Topmost ancestor of `node` (its Window root), or `node` itself when it has no parent.
+public Handle<View> topAncestorOf(ViewTree tree, Handle<View> node) {
+	Handle<View> cur = node;
+	while (tree.isValid(cur)) {
+		Handle<View> parent = tree.parentOf(cur);
+		if (parent.isNone || !tree.isValid(parent)) {
+			return cur;
+		}
+		cur = parent;
+	}
+	return Handle();
+}
+
+/// Whether `node` or any ancestor (up to the window) has a registered `dismiss` handler (e.g. Find bar, Popover, Dialog).
+bool hasDismissibleAncestor(ControlHost host, Handle<View> node) {
+	Handle<View> cur = node;
+	while (!cur.isNone && host.tree.isValid(cur)) {
+		if (host.handlers[cur].dismiss != null) {
+			return true;
+		}
+		cur = host.tree.parentOf(cur);
+	}
+	return false;
+}
+
+/// Calls the nearest ancestor `dismiss` handler from `host.focusedHandle` upwards, returning whether one was dismissed.
+bool dismissFocusedAncestor(ControlHost host) {
+	Handle<View> cur = host.focusedHandle;
+	while (!cur.isNone && host.tree.isValid(cur)) {
+		if (host.handlers[cur].dismiss != null) {
+			host.dismiss(cur);
+			return true;
+		}
+		cur = host.tree.parentOf(cur);
+	}
+	return false;
+}
+
+/// Process-level record of dismissed one-time teaching tips (`View.teaches`).
+class TeachingTipStore implements IKeptByProgram {
+	const Set<string> dismissed = Set<string>();
+
+	TeachingTipStore() {}
+}
+
+TeachingTipStore teachingTipStore() {
+	IKeptByProgram? found = MainThread.kept((thing) => (thing as TeachingTipStore?) != null);
+	if (found != null) {
+		TeachingTipStore? store = found as TeachingTipStore?;
+		if (store != null) {
+			return store;
+		}
+	}
+	TeachingTipStore made = TeachingTipStore();
+	MainThread.keep(made);
+	return made;
+}
+
+/// Whether the one-time teaching tip `key` has already been dismissed.
+public bool isTeachingDismissed(string key) {
+	return teachingTipStore().dismissed.has(key);
+}
+
+/// Marks the one-time teaching tip `key` as permanently dismissed for this process.
+public void markTeachingDismissed(string key) {
+	if (!key.isEmpty) {
+		teachingTipStore().dismissed.add(key);
+	}
+}
+
+/// Clears dismissed teaching tips (for tests).
+public void resetTeachingTips() {
+	teachingTipStore().dismissed.clear();
+}
