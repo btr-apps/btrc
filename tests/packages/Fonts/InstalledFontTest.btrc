@@ -28,14 +28,16 @@ FontFile? installedFile(FontSource? source) {
 		SystemPen pen = SystemPen(isBold);
 		for size in sizes {
 			FontFace? face = installedFace(source, file, isBold ? 700.0 : 400.0, size);
+			// The line stays within MOST_TEXT_PIXELS at every size; Core Text still sets the font at `size` points.
+			f64 scale = size >= 50.0 ? 0.5 : 1.0;
 			for text in ["Library", "Late Night Drive", "AVATo Type.", "3:45", "12:30 – 1,204.75", "Straße für Žluťoučký"] {
 				if (face == null) {
 					continue;
 				}
-				DrawnText drawn = Expect.notNull(pen.draw(text, size, SCALE), text);
+				DrawnText drawn = Expect.notNull(pen.draw(text, size, scale), text);
 				// The system counts the room after the last letter too.
 				f64 length = face.setLine(text, 0, text.length, LineSetting(size)) + face.trackingAt(size) * size;
-				Expect.near(length, drawn.advance / SCALE, 0.002 * size, f"{text} at {size}, bold: {isBold}");
+				Expect.near(length, drawn.advance / scale, 0.002 * size, f"{text} at {size}, bold: {isBold}");
 			}
 		}
 	}
@@ -50,9 +52,11 @@ FontFile? installedFile(FontSource? source) {
 		SystemPen pen = SystemPen(isBold);
 		for size in sizes {
 			FontFace? face = installedFace(source, file, isBold ? 700.0 : 400.0, size);
+			// Draw at >= 200 pixels so Core Graphics's small-pixel grid fitting doesn't mask the outline comparison.
+			f64 scale = size < 26.0 ? 16.0 : SCALE;
 			for letter in ["R", "g", "8", "&"] {
 				if (face != null) {
-					Expect.isTrue(apart(face, letter, Expect.notNull(pen.draw(letter, size, SCALE), letter), size * SCALE, space) < 0.01, f"{letter} at {size}, bold: {isBold}");
+					Expect.isTrue(apart(face, letter, Expect.notNull(pen.draw(letter, size, scale), letter), size * scale, space) < 0.01, f"{letter} at {size}, bold: {isBold}");
 				}
 			}
 		}
