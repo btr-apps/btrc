@@ -60,6 +60,7 @@ class ItemsView<T> {
 	Selection? selection;
 	f64 askedGap;
 	f64? askedMargin;
+	f64 askedLead;
 	@ui Function<bool()> followsEnd;
 	Handle<View> node = Handle();
 	State<Size> size = State(Size());
@@ -115,7 +116,7 @@ class ItemsView<T> {
 	private FlatIntMap slotOf = FlatIntMap();
 	private Vector<i64> free = [];
 
-	ItemsView(@ui Function<IItems<T>()> items, @ui Function<View(Item<T>)> cell, @ui Function<ItemLayout()> layout, Selection? selection, f64 gap, @ui Function<bool()> followsEnd, ScrollPosition? position, f64? margin) {
+	ItemsView(@ui Function<IItems<T>()> items, @ui Function<View(Item<T>)> cell, @ui Function<ItemLayout()> layout, Selection? selection, f64 gap, @ui Function<bool()> followsEnd, ScrollPosition? position, f64? margin, f64 lead = 0.0) {
 		self.items = items;
 		self.cell = cell;
 		self.layout = layout;
@@ -124,6 +125,7 @@ class ItemsView<T> {
 		self.followsEnd = followsEnd;
 		self.position = position;
 		self.askedMargin = margin;
+		self.askedLead = lead;
 	}
 
 	/// Shows where something goes that is dragged to `at` in the window, and returns before which item that is. Null takes the line away.
@@ -334,13 +336,13 @@ class ItemsView<T> {
 	private ItemPlaces placesFor(ItemLayout layout, IItems<T> items, Size size, bool isRunning) {
 		VirtualIndex? heights = self.heightsFor(layout, items);
 		Insets covered = self.covered.value;
-		ItemPlaces whole = ItemPlaces.of(layout, items.length, size, covered, self.gap, heights, self.rowHeight, self.scale);
+		ItemPlaces whole = ItemPlaces.of(layout, items.length, size, covered, self.gap, heights, self.rowHeight, self.scale, self.askedLead);
 		if (self.barRoom <= 0.0 || size.isEmpty) {
 			self.hasBar = false;
 			return whole;
 		}
 		Size rest = whole.isSideways ? Size(size.width, Math.max(1.0, size.height - self.barRoom)) : Size(Math.max(1.0, size.width - self.barRoom), size.height);
-		ItemPlaces beside = ItemPlaces.of(layout, items.length, rest, covered, self.gap, heights, self.rowHeight, self.scale);
+		ItemPlaces beside = ItemPlaces.of(layout, items.length, rest, covered, self.gap, heights, self.rowHeight, self.scale, self.askedLead);
 		self.hasBar = whole.end > 0.0 || beside.end > 0.0 || isRunning && self.hasBar;
 		return self.hasBar ? beside : whole;
 	}

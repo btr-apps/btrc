@@ -35,10 +35,12 @@ struct ItemPlaces {
 	const f64 shown;
 	const f64 before;
 	const f64 after;
+	/// Leading content inset inside the scrollable document (for example, clearance under a floating Liquid Glass bar).
+	const f64 lead;
 	/// The heights of fitted rows, each with the gap behind it. Other layouts keep nothing for an item.
 	const VirtualIndex? heights;
 
-	private ItemPlaces(i64 count, bool isSideways, i64 columns, Size cell, f64 gap, Size view, Insets covered, VirtualIndex? heights = null) {
+	private ItemPlaces(i64 count, bool isSideways, i64 columns, Size cell, f64 gap, Size view, Insets covered, VirtualIndex? heights = null, f64 lead = 0.0) {
 		self.count = count;
 		self.isSideways = isSideways;
 		self.columns = columns;
@@ -47,6 +49,7 @@ struct ItemPlaces {
 		self.shown = isSideways ? view.width : view.height;
 		self.before = isSideways ? covered.left : covered.top;
 		self.after = isSideways ? covered.right : covered.bottom;
+		self.lead = Math.max(0.0, lead);
 		self.heights = heights;
 	}
 
@@ -54,21 +57,22 @@ struct ItemPlaces {
 	///
 	/// Lines and the `gap` between them are whole pixels of a display with `scale` pixels for each point. So all lines are equally high there,
 	/// and a cell that shows another item is laid out no second time.
-	static ItemPlaces of(ItemLayout layout, i64 count, Size view, Insets covered, f64 gap, VirtualIndex? heights, f64 rowHeight, f64 scale) {
+	static ItemPlaces of(ItemLayout layout, i64 count, Size view, Insets covered, f64 gap, VirtualIndex? heights, f64 rowHeight, f64 scale, f64 lead = 0.0) {
 		i64 placed = view.isEmpty ? 0 : count;
+		f64 startInset = lead > 0.0 ? ItemPlaces.inPixels(lead, scale) : 0.0;
 		switch (layout) {
 			case ItemLayout.SystemRows:
-				return ItemPlaces.of(ItemLayout.Rows(rowHeight), count, view, covered, gap, heights, rowHeight, scale);
+				return ItemPlaces.of(ItemLayout.Rows(rowHeight), count, view, covered, gap, heights, rowHeight, scale, lead);
 			case ItemLayout.Rows(height):
-				return ItemPlaces(placed, false, 1, Size(view.width, ItemPlaces.inPixels(ItemPlaces.checked(height), scale)), gap, view, covered);
+				return ItemPlaces(placed, false, 1, Size(view.width, ItemPlaces.inPixels(ItemPlaces.checked(height), scale)), gap, view, covered, null, startInset);
 			case ItemLayout.FittedRows(expected):
-				return ItemPlaces(placed, false, 1, Size(view.width, ItemPlaces.checked(expected)), gap, view, covered, heights);
+				return ItemPlaces(placed, false, 1, Size(view.width, ItemPlaces.checked(expected)), gap, view, covered, heights, startInset);
 			case ItemLayout.Grid(least):
 				i64 columns = Math.max(1, i64((view.width + gap) / (ItemPlaces.checked(least) + gap)));
 				f64 side = Math.max(1.0, (view.width - gap * f64(columns - 1)) / f64(columns));
-				return ItemPlaces(placed, false, columns, Size(side, ItemPlaces.inPixels(side, scale)), gap, view, covered);
+				return ItemPlaces(placed, false, columns, Size(side, ItemPlaces.inPixels(side, scale)), gap, view, covered, null, startInset);
 			case ItemLayout.Strip(width):
-				return ItemPlaces(placed, true, 1, Size(ItemPlaces.inPixels(ItemPlaces.checked(width), scale), view.height), gap, view, covered);
+				return ItemPlaces(placed, true, 1, Size(ItemPlaces.inPixels(ItemPlaces.checked(width), scale), view.height), gap, view, covered, null, startInset);
 		}
 	}
 
@@ -100,7 +104,7 @@ struct ItemPlaces {
 		get {
 			VirtualIndex? heights = self.heights;
 			f64 all = heights != null ? heights.totalHeight : f64(self.lines) * self.step;
-			return Math.max(0.0, all - self.gap);
+			return Math.max(0.0, self.lead + all - self.gap);
 		}
 	}
 
@@ -108,7 +112,7 @@ struct ItemPlaces {
 	f64 behind {
 		get {
 			VirtualIndex? heights = self.heights;
-			return heights != null ? heights.totalHeight : f64(self.lines) * self.step;
+			return self.lead + (heights != null ? heights.totalHeight : f64(self.lines) * self.step);
 		}
 	}
 
@@ -118,7 +122,7 @@ struct ItemPlaces {
 	/// Where the line of the item at `index` starts.
 	f64 startOf(i64 index) {
 		VirtualIndex? heights = self.heights;
-		return heights != null ? heights.offsetOf(index) : f64(index / self.columns) * self.step;
+		return self.lead + (heights != null ? heights.offsetOf(index) : f64(index / self.columns) * self.step);
 	}
 
 	/// The point that is `along` in the direction of the scroll and `across` beside it.
@@ -140,11 +144,12 @@ struct ItemPlaces {
 	(i64, i64) seen(f64 from) {
 		VirtualIndex? heights = self.heights;
 		if (heights != null) {
-			f64 top = Math.max(0.0, from - self.before);
-			return heights.visibleRange(top, from + self.shown + self.after - top, SPARE_LINES);
+			f64 top = Math.max(0.0, from - self.lead - self.before);
+			f64 bottom = Math.max(0.0, from + self.shown + self.after - self.lead);
+			return heights.visibleRange(top, Math.max(0.0, bottom - top), SPARE_LINES);
 		}
-		i64 first = i64(Math.max(0.0, from - self.before) / self.step) - SPARE_LINES;
-		i64 end = i64(Math.ceil((from + self.shown + self.after) / self.step)) + SPARE_LINES;
+		i64 first = i64(Math.max(0.0, from - self.lead - self.before) / self.step) - SPARE_LINES;
+		i64 end = i64(Math.ceil(Math.max(0.0, from + self.shown + self.after - self.lead) / self.step)) + SPARE_LINES;
 		return (Math.clamp(first * self.columns, 0, self.count), Math.clamp(end * self.columns, 0, self.count));
 	}
 
@@ -154,8 +159,9 @@ struct ItemPlaces {
 		if (self.count == 0 || along >= self.behind) {
 			return self.count;
 		}
+		f64 local = Math.max(0.0, along - self.lead);
 		VirtualIndex? heights = self.heights;
-		i64 first = heights != null ? heights.itemAtOffset(Math.max(0.0, along)) : i64(Math.max(0.0, along) / self.step) * self.columns;
+		i64 first = heights != null ? heights.itemAtOffset(local) : i64(local / self.step) * self.columns;
 		if (self.columns > 1) {
 			f64 column = across / (self.cell.width + self.gap) + 0.5;
 			return Math.clamp(first + Math.clamp(i64(column), 0, self.columns), 0, self.count);
@@ -181,8 +187,9 @@ struct ItemPlaces {
 		if (from >= self.behind) {
 			return self.count;
 		}
+		f64 local = Math.max(0.0, from - self.lead);
 		VirtualIndex? heights = self.heights;
-		i64 first = heights != null ? heights.itemAtOffset(Math.max(0.0, from)) : i64(from / self.step) * self.columns;
+		i64 first = heights != null ? heights.itemAtOffset(local) : i64(local / self.step) * self.columns;
 		return Math.clamp(first, 0, self.count);
 	}
 

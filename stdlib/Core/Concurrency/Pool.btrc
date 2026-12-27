@@ -42,7 +42,11 @@ const i32 READY_POOL = 2;
 const i64 QUEUE_PLACES = 1024;
 /// What the count of a place is while a queue opens or ends there. It is 0 if the place is free.
 const i64 PLACE_IN_CHANGE = -1;
+<<<<<<< HEAD
 /// A closed queue with no active worker whose `IJobSource` waits for a non-UI thread to drop it.
+=======
+/// A queue closed by its owner with no active workers; a worker thread drops its `IJobSource` and frees the slot.
+>>>>>>> bb62a2d2a
 const i64 PLACE_CLOSING = -2;
 /// The urgency of a queue that has nothing to do now. A lower number is more urgent.
 const i64 NOT_URGENT = I64_MAX;
@@ -186,6 +190,7 @@ const i64 ASLEEP = 1;
 const i64 LOOKING = 2;
 const i64 PLACES_END = 3;
 const i64 HAS_HELP = 4;
+const i64 CLOSING_PLACES = 5;
 
 /// The threads of the pool. A thread that works on loops has a seat, with a deque and a few loops that it can start. The
 /// first seats belong to the pool's own threads. The others are for threads that come with a loop: each of those works on
@@ -205,7 +210,7 @@ class Pool {
 	private Storage<i64> levels;
 	private Storage<PoolLoop> loops;
 	private Storage<Ending> endings;
-	private Storage<AtomicCell<i64>> shared = LineCells.room(5);
+	private Storage<AtomicCell<i64>> shared = LineCells.room(6);
 	private AtomicCell<i32> bell = @cell(i32(0));
 	/// How many of the pool's own threads don't sleep on `bell`. Only those can have something of the program.
 	private AtomicCell<i32> awake = @cell(i32(0));
@@ -214,8 +219,6 @@ class Pool {
 	private Storage<IJobSource> sources = Storage.withRoom<IJobSource>(QUEUE_PLACES);
 	private Storage<AtomicCell<i64>> waiting = LineCells.room(QUEUE_PLACES);
 	private Storage<AtomicCell<i64>> users = LineCells.room(QUEUE_PLACES);
-	/// How many places are in `PLACE_CLOSING`, waiting for a pool thread or `rest` to drop their `IJobSource`.
-	private AtomicCell<i64> closing = @cell(i64(0));
 	/// The place of the queue whose job each seat's thread does now, plus one.
 	private Storage<i64> busyWith;
 	/// The job that each seat's thread does now, or helps with, and how many it has had.
@@ -624,10 +627,10 @@ class Pool {
 	/// Whether no thread of the pool has anything of the program, nor will have if no other thread gives it more. The order matters: who
 	/// takes the last job is awake or was called before.
 	@noThrow @realtime @send private bool isAtRest() {
-		if (Memory.atomicLoad(self.closing, i32(MemoryOrder.Acquire)) > 0) {
+		LineCells shared = LineCells(self.shared.start);
+		if (shared.get(CLOSING_PLACES, MemoryOrder.SequentiallyConsistent) > 0) {
 			return false;
 		}
-		LineCells shared = LineCells(self.shared.start);
 		if (shared.get(STARTED, MemoryOrder.SequentiallyConsistent) == 0) {
 			return true;
 		}
@@ -640,11 +643,11 @@ class Pool {
 	/// What a `PoolRest` does. It looks again after a pause, as no thread wakes another one for this. The first pauses are short: a thread
 	/// that has just done the last job needs a few microseconds until it sleeps.
 	@noThrow @blocking(threadWait) @send private bool rest(i64 millis) {
-		self.reapClosing();
+		self.reapClosed();
 		i64 left = millis * 1000000;
 		i64 pause = 10000;
 		while (left > 0 && !self.isAtRest()) {
-			self.reapClosing();
+			self.reapClosed();
 			if (self.isAtRest()) {
 				return true;
 			}
@@ -652,17 +655,17 @@ class Pool {
 			left -= pause;
 			pause = Math.min(pause * 2, 1000000);
 		}
-		self.reapClosing();
+		self.reapClosed();
 		return self.isAtRest();
 	}
 
 	/// Does one piece or one job, if there is any. A thread that was looking for it lets the next one look first.
 	@noThrow @blocking(spawn, threadWait) @send private bool workOnce(i64 seat, bool isLooking) {
-		self.reapClosing();
+		bool reaped = self.reapClosed();
 		WorkPiece? piece = self.find(seat);
 		i64 place = piece == null ? self.mostUrgent() : -1;
 		if (piece == null && place < 0) {
-			return false;
+			return reaped;
 		}
 		if (isLooking) {
 			LineCells(self.shared.start).set(LOOKING, 0, MemoryOrder.SequentiallyConsistent);
@@ -677,7 +680,7 @@ class Pool {
 
 	/// Whether there seems to be any work.
 	@noThrow @blocking(threadWait) @send private bool hasWork(i64 seat) {
-		if (Memory.atomicLoad(self.closing, i32(MemoryOrder.SequentiallyConsistent)) > 0) {
+		if (LineCells(self.shared.start).get(CLOSING_PLACES, MemoryOrder.SequentiallyConsistent) > 0) {
 			return true;
 		}
 		for (i64 i = 0; i < self.seatCount; i += 1) {
@@ -701,7 +704,7 @@ class Pool {
 		return false;
 	}
 
-	/// Lets go of the queue at `place` from a pool thread. The last one to let go frees the place.
+	/// Lets go of the queue at `place`. Called by worker threads, which may drop any `IJobSource` safely.
 	@noThrow @blocking(threadWait) @send void leave(i64 place) {
 		LineCells users = LineCells(self.users.start);
 		i64 count = users.get(place, MemoryOrder.Relaxed);
@@ -715,40 +718,40 @@ class Pool {
 		}
 	}
 
-	/// Lets go of the queue at `place` from its owner's `close` without dropping another queue's `IJobSource` on a UI thread.
-	/// Returns whether no worker still uses `place`, so the owner calls its own `end()` immediately.
-	@noThrow @send bool closePlace(i64 place) {
+	/// Closes the queue at `place` from its owner without dropping an erased `IJobSource` on the calling thread.
+	/// Returns true when no worker is inside `place`, so the caller marks its own queue ended and a worker reaps the slot.
+	@noThrow @realtime @send bool closePlace(i64 place) {
 		LineCells users = LineCells(self.users.start);
 		i64 count = users.get(place, MemoryOrder.Relaxed);
-		while (!users.trySet(place, count, count == 1 ? PLACE_CLOSING : count - 1, MemoryOrder.AcquireRelease)) {
+		@proven("some thread always gets ahead") while (!users.trySet(place, count, count == 1 ? PLACE_CLOSING : count - 1, MemoryOrder.AcquireRelease)) {
 			count = users.get(place, MemoryOrder.Relaxed);
 		}
 		if (count == 1) {
-			Memory.atomicFetchAdd(self.closing, i64(1), i32(MemoryOrder.SequentiallyConsistent));
+			LineCells(self.shared.start).add(CLOSING_PLACES, 1, MemoryOrder.SequentiallyConsistent);
 			self.wakeOne();
 			return true;
 		}
 		return false;
 	}
 
-	@noThrow @blocking(threadWait) @send private void dropClosing(i64 place) {
-		IJobSource source = Memory.take(self.sources.start, place);
-		LineCells(self.users.start).set(place, 0, MemoryOrder.Release);
-	}
-
-	/// Releases `IJobSource` references for queues closed while idle, freeing their places on a non-UI thread.
-	@noThrow @blocking(threadWait) @send void reapClosing() {
-		if (Memory.atomicLoad(self.closing, i32(MemoryOrder.Acquire)) <= 0) {
-			return;
+	/// Drops any `IJobSource` slots marked `PLACE_CLOSING` on a worker thread and returns their slots to free.
+	@noThrow @blocking(threadWait) @send bool reapClosed() {
+		LineCells shared = LineCells(self.shared.start);
+		if (shared.get(CLOSING_PLACES, MemoryOrder.SequentiallyConsistent) <= 0) {
+			return false;
 		}
 		LineCells users = LineCells(self.users.start);
-		i64 end = LineCells(self.shared.start).get(PLACES_END, MemoryOrder.SequentiallyConsistent);
+		i64 end = shared.get(PLACES_END, MemoryOrder.SequentiallyConsistent);
+		bool reaped = false;
 		for (i64 place = 0; place < end; place += 1) {
-			if (users.trySet(place, PLACE_CLOSING, PLACE_IN_CHANGE, MemoryOrder.AcquireRelease)) {
-				self.dropClosing(place);
-				Memory.atomicFetchAdd(self.closing, i64(-1), i32(MemoryOrder.Release));
+			if (users.get(place, MemoryOrder.Acquire) == PLACE_CLOSING && users.trySet(place, PLACE_CLOSING, PLACE_IN_CHANGE, MemoryOrder.AcquireRelease)) {
+				shared.add(CLOSING_PLACES, -1, MemoryOrder.SequentiallyConsistent);
+				IJobSource source = Memory.take(self.sources.start, place);
+				users.set(place, 0, MemoryOrder.Release);
+				reaped = true;
 			}
 		}
+		return reaped;
 	}
 
 	/// Counts work of a `Background` until the pool has its first thread. If it never gets one, the program says at its end how
@@ -862,7 +865,7 @@ class Pool {
 	/// Does the most urgent job on the calling thread. Returns false if none waits, or if this thread finds no seat. In a page with one
 	/// thread it does so only if the job is likely to end or give way before `deadline`: see `JobTurns.runNext`.
 	@noThrow @blocking(spawn, threadWait) @send bool runNext(i64 deadline) {
-		self.reapClosing();
+		self.reapClosed();
 		JobTurns? turns = self.turns;
 		if (turns != null) {
 			return turns.runNext(self, deadline);

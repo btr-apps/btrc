@@ -76,6 +76,12 @@ public class MaterialSymbols extends SymbolSet {
 			case IconKind.ChevronUpDown:
 				// Drawn here in the style of the set.
 				return Symbol("m6.6 7.4 3.4-3.4 3.4 3.4M6.6 12.6l3.4 3.4 3.4-3.4");
+			case IconKind.Chat:
+				return Symbol("M4.2 4.6h11.6a1.8 1.8 0 0 1 1.8 1.8v6.6a1.8 1.8 0 0 1-1.8 1.8H8.6l-3.4 2.4v-2.4H4.2a1.8 1.8 0 0 1-1.8-1.8V6.4a1.8 1.8 0 0 1 1.8-1.8Z");
+			case IconKind.Sparkles:
+				return Symbol("M9.6 4.2 11 8.4 15.2 9.8 11 11.2 9.6 15.4 8.2 11.2 4 9.8 8.2 8.4ZM14.8 4.2l.5 1.4 1.4.5-1.4.5-.5 1.4-.5-1.4-1.4-.5 1.4-.5Z");
+			case IconKind.Send:
+				return Symbol("M16.2 4 4 9.6l5 2L16.2 4ZM16.2 4l-5.6 12.2-1.6-4.6");
 			default:
 				return Symbol("");
 		}
@@ -141,6 +147,12 @@ public class MaterialSymbols extends SymbolSet {
 			case IconKind.ChevronUpDown:
 				// Drawn here in the style of the set.
 				return Symbol("m6.6 7.4 3.4-3.4 3.4 3.4M6.6 12.6l3.4 3.4 3.4-3.4");
+			case IconKind.Chat:
+				return Symbol("M4.2 4.6h11.6a1.8 1.8 0 0 1 1.8 1.8v6.6a1.8 1.8 0 0 1-1.8 1.8H8.6l-3.4 2.4v-2.4H4.2a1.8 1.8 0 0 1-1.8-1.8V6.4a1.8 1.8 0 0 1 1.8-1.8Z");
+			case IconKind.Sparkles:
+				return Symbol("M9.6 4.2 11 8.4 15.2 9.8 11 11.2 9.6 15.4 8.2 11.2 4 9.8 8.2 8.4ZM14.8 4.2l.5 1.4 1.4.5-1.4.5-.5 1.4-.5-1.4-1.4-.5 1.4-.5Z");
+			case IconKind.Send:
+				return Symbol("M16.2 4 4 9.6l5 2L16.2 4ZM16.2 4l-5.6 12.2-1.6-4.6");
 			default:
 				return Symbol("");
 		}
@@ -206,6 +218,12 @@ public class MaterialSymbols extends SymbolSet {
 			case IconKind.ChevronUpDown:
 				// Drawn here in the style of the set.
 				return Symbol("m6.6 7.4 3.4-3.4 3.4 3.4M6.6 12.6l3.4 3.4 3.4-3.4");
+			case IconKind.Chat:
+				return Symbol("M4.2 4.6h11.6a1.8 1.8 0 0 1 1.8 1.8v6.6a1.8 1.8 0 0 1-1.8 1.8H8.6l-3.4 2.4v-2.4H4.2a1.8 1.8 0 0 1-1.8-1.8V6.4a1.8 1.8 0 0 1 1.8-1.8Z");
+			case IconKind.Sparkles:
+				return Symbol("M9.6 4.2 11 8.4 15.2 9.8 11 11.2 9.6 15.4 8.2 11.2 4 9.8 8.2 8.4ZM14.8 4.2l.5 1.4 1.4.5-1.4.5-.5 1.4-.5-1.4-1.4-.5 1.4-.5Z");
+			case IconKind.Send:
+				return Symbol("M16.2 4 4 9.6l5 2L16.2 4ZM16.2 4l-5.6 12.2-1.6-4.6");
 			default:
 				return Symbol("");
 		}
@@ -271,6 +289,12 @@ public class MaterialSymbols extends SymbolSet {
 			case IconKind.ChevronUpDown:
 				// Drawn here in the style of the set.
 				return Symbol("m6.6 7.4 3.4-3.4 3.4 3.4M6.6 12.6l3.4 3.4 3.4-3.4");
+			case IconKind.Chat:
+				return Symbol("M4.2 4.6h11.6a1.8 1.8 0 0 1 1.8 1.8v6.6a1.8 1.8 0 0 1-1.8 1.8H8.6l-3.4 2.4v-2.4H4.2a1.8 1.8 0 0 1-1.8-1.8V6.4a1.8 1.8 0 0 1 1.8-1.8Z");
+			case IconKind.Sparkles:
+				return Symbol("M9.6 4.2 11 8.4 15.2 9.8 11 11.2 9.6 15.4 8.2 11.2 4 9.8 8.2 8.4ZM14.8 4.2l.5 1.4 1.4.5-1.4.5-.5 1.4-.5-1.4-1.4-.5 1.4-.5Z");
+			case IconKind.Send:
+				return Symbol("M16.2 4 4 9.6l5 2L16.2 4ZM16.2 4l-5.6 12.2-1.6-4.6");
 			default:
 				return Symbol("");
 		}

@@ -269,7 +269,7 @@ def holds(checker, nodes: Iterable[Core], given: Iterable[Local]) -> Iterator[tu
         return [] if none or not counted(types, value.type) else ending(types, value.type)
 
     def source(value: Core | Local) -> list[str]:
-        """The structs that an interface value can have been read of."""
+        """The structs that an abstract field or constructor argument can have been read of."""
         if not any(is_abstract(types[each]) for each in ends(value)):
             return []
         if makes and not types[makes].heap and (value if isinstance(value, Local) else variable(value)) in given:

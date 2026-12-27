@@ -27,15 +27,23 @@ View raised(ControlKind kind, MaterialKind material, View content) {
 }
 
 /// A dialog with `content`, in the middle of a layer that dims the whole window, as much as the system does, and keeps all input from it.
-/// The dialog is at most as large as the window without its safe area and its margins. `leave` takes it away when a person presses Escape.
-View dialogView(View content, @ui Function<void()> leave) {
-	return UI.layers([dismissed(raised(ControlKind.Dialog, MaterialKind.Sheet, content), leave).align(LayoutAlign.Center)]).with((host, node) => {
+/// The dialog is at most as large as the window without its safe area and its margins. `leave` takes it away when a person presses Escape,
+/// or when they click the dimmed backdrop if `backdropCloses` is true.
+View dialogView(View content, @ui Function<void()> leave, bool backdropCloses = false) {
+	View sheet = dismissed(raised(ControlKind.Dialog, MaterialKind.Sheet, content), leave).align(LayoutAlign.Center);
+	if (backdropCloses) {
+		sheet = sheet.press((_p) => {});
+	}
+	View layer = UI.layers([sheet]).with((host, node) => {
 		host.tree.setCoversWindow(node);
 		host.bind(node, (live) => {
 			leaveMargins(live, node);
 			live.tree.setBackground(node, Color(0, 0, 0, u8(Math.round(live.look.view.dimming * 255.0))));
 		});
 	});
+	return backdropCloses ? layer.press((_p) => {
+		leave();
+	}) : layer;
 }
 
 /// Calls `leave` when a person leaves `layer` with Escape.

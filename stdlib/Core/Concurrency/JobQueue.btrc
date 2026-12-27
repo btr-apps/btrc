@@ -697,7 +697,7 @@ public class UnstartedJobQueue<T> {
 	@noThrow @blocking(threadWait) @send public void close() {
 		self.slots.close();
 		self.slots.waitForEnd();
-		Pool.ready().reapClosing();
+		Pool.ready().reapClosed();
 	}
 }
 

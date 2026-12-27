@@ -76,10 +76,28 @@ void captureNativeView(NSView rootView, f64 logW, f64 logH, f64 backingScale, CG
 	}
 	CGContextSetFillColorWithColor(context, behind);
 	CGContextFillRect(context, CGRect(CGPoint(0.0, 0.0), CGSize(f64(width), f64(height))));
+	bool drewGlass = false;
+	if (hasAppKitGlass()) {
+		CGRect bounds = CGRect(CGPoint(0.0, 0.0), CGSize(logW, logH));
+		NSImageRep? rep = NSView_bitmapImageRepForCachingDisplayInRect(rootView, bounds);
+		NSImage? empty = NSImage_alloc();
+		NSImage? img = empty != null ? NSImage_initWithSize(empty, bounds.size) : null;
+		if (rep != null && img != null) {
+			NSView_cacheDisplayInRect_toBitmapImageRep(rootView, bounds, rep);
+			NSImage_addRepresentation(img, rep);
+			CGImage? cg = NSImage_CGImageForProposedRect_context_hints(img, null, null, null);
+			if (cg != null) {
+				CGContextDrawImage(context, CGRect(CGPoint(0.0, 0.0), CGSize(f64(width), f64(height))), cg);
+				drewGlass = true;
+			}
+		}
+	}
 	// A layer's y goes down, and a bitmap's goes up.
 	CGContextTranslateCTM(context, 0.0, f64(height));
 	CGContextScaleCTM(context, scale, -scale);
-	CALayer_renderInContext(rootLayer, context);
+	if (!drewGlass) {
+		CALayer_renderInContext(rootLayer, context);
+	}
 	if (above != null) {
 		above(context);
 	}

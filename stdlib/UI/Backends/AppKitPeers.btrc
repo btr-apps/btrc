@@ -70,6 +70,8 @@ class ScrollPeer {
 struct NodePeer {
 	const ControlKind kind;
 	const NSView view;
+	/// Inner flipped content view for `NSGlassEffectView` containers, or null.
+	const NSView? content;
 	/// What a control calls. Others have none.
 	const ActionTarget? target;
 	const ScrollPeer? scroll;
@@ -81,9 +83,10 @@ struct NodePeer {
 	/// What a right click on it opens.
 	const KeptMenu? menu;
 
-	@noThrow NodePeer(ControlKind kind, NSView view, ActionTarget? target, ScrollPeer? scroll, CanvasPeer? canvas = null, PictureLayer? picture = null, KeptMenu? menu = null, FormPart? part = null) {
+	@noThrow NodePeer(ControlKind kind, NSView view, ActionTarget? target, ScrollPeer? scroll, CanvasPeer? canvas = null, PictureLayer? picture = null, KeptMenu? menu = null, FormPart? part = null, NSView? content = null) {
 		self.kind = kind;
 		self.view = view;
+		self.content = content;
 		self.target = target;
 		self.scroll = scroll;
 		self.canvas = canvas;
@@ -94,12 +97,12 @@ struct NodePeer {
 
 	/// The same peer with another menu, or with none.
 	@noThrow NodePeer withMenu(KeptMenu? menu) {
-		return NodePeer(self.kind, self.view, self.target, self.scroll, self.canvas, self.picture, menu, self.part);
+		return NodePeer(self.kind, self.view, self.target, self.scroll, self.canvas, self.picture, menu, self.part, self.content);
 	}
 
 	/// The same peer for a control in a row of a form, with what it has around it there.
 	@noThrow NodePeer withPart(FormPart part) {
-		return NodePeer(self.kind, self.view, self.target, self.scroll, self.canvas, self.picture, self.menu, part);
+		return NodePeer(self.kind, self.view, self.target, self.scroll, self.canvas, self.picture, self.menu, part, self.content);
 	}
 
 	/// Takes the view out of its parent, and closes what it calls and its menu.
