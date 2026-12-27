@@ -121,7 +121,7 @@ void main() {
 			() => {
 				Console.print(f"> scenes: {titlesOfScenes()}");
 			},
-		]) : words.contains("question") ? Steps(questionSteps(commands, isMoreOpen, () => opened[0])) : words.contains("closing") ? Steps(closingSteps(() => opened), goesOn = true) : hasColors ? Steps([
+		]) : words.contains("question") ? Steps(questionSteps(commands, isMoreOpen, () => opened[0])) : words.contains("closing") ? Steps(closingSteps(() => opened, words.contains("behind")), goesOn = true) : hasColors ? Steps([
 			() => {},
 			() => {
 				Console.print(f"> as usual: {sayColors()}");

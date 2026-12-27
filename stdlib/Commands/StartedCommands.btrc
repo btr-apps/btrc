@@ -43,6 +43,9 @@ class StartedCommands {
 		self.changes.value = self.changes.peek() + 1;
 	}
 
+	/// Whether any background command is running now (allocates nothing).
+	bool hasWorking { get => !self.all.isEmpty; }
+
 	/// A binding that reads this follows them.
 	Vector<Command> commands {
 		get {

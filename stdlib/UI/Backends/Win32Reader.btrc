@@ -103,7 +103,7 @@ i32 readerKindOf(ControlHost host, Handle<View> node) {
 			return 50004;
 		case ControlKind.TextArea:
 			return 50030;
-		case ControlKind.Image, ControlKind.Canvas:
+		case ControlKind.Image, ControlKind.Canvas, ControlKind.Stage, ControlKind.Video:
 			return 50006;
 		case ControlKind.ProgressIndicator, ControlKind.LevelIndicator:
 			return 50012;
@@ -242,7 +242,7 @@ class Win32Reader {
 			case ControlKind.Row:
 				// The control in it has the name of the row.
 				return !tree.titleOf(node).isEmpty && !self.isNamedInside(tree, node, tree.titleOf(node));
-			case ControlKind.Grid, ControlKind.Surface, ControlKind.Image, ControlKind.Canvas, ControlKind.Section, ControlKind.Form:
+			case ControlKind.Grid, ControlKind.Surface, ControlKind.Image, ControlKind.Canvas, ControlKind.Stage, ControlKind.Video, ControlKind.Section, ControlKind.Form:
 				// What a control in it is called too, a reader says with the control.
 				return !readerNameOf(tree, node).isEmpty && !self.isNamedInside(tree, node, readerNameOf(tree, node));
 			default:

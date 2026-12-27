@@ -5,32 +5,42 @@ import Library.Commands.Field;
 import Library.Commands.Parameter;
 import Library.Core.Math.Curve;
 import Library.Core.Math.ParameterRange;
-import Library.Core.Reactive.{Outline, Selection, State, StateList};
+import Library.Core.Reactive.{Background, Outline, Selection, State, StateList};
 import Library.Core.Text.{LocaleFormat, SecretText, TextBuffer};
 import Library.Core.Time.DateTime;
 import Library.Geometry.{PanZoom, Rect};
 import Library.Image.{Color, Image};
+import Library.UI.Backends.UIBackend;
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.Input.{Drag, Keymap, TextPurpose};
-import Library.UI.Items.{Item, ItemLayout, ItemsView, ScrollPosition, ShownItem};
+import Library.UI.Inspection;
+import Library.UI.Items.{Item, ItemLayout, ItemsView, ListFeatures, ScrollPosition, ShownItem, TableColumns};
 import Library.UI.Layout.{EdgeRoom, GridTrack, LayoutAlign, ViewLook};
 import Library.UI.MaterialCatalog;
 import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
-import Library.UI.Services.{Links, UIServices};
-import Library.UI.Tree.{AreaParts, ControlHost, FieldParts, FormParts, LookParts, NodeMenu, OptionParts, RunningApp, ValueText};
+import Library.UI.Services.{AppFeedback, Links, UIServices};
+import Library.UI.Tree.{AreaParts, BackNavigation, CanvasParts, ControlHost, FieldParts, FormParts, GamepadFocus, Landmarks, LookParts, NodeMenu, OptionParts, RunningApp, ValueText};
 import Library.UI.View.Axis;
 import Library.UI.View.Canvas;
 import Library.UI.View.CommandPalette;
 import Library.UI.View.CurveEditor;
 import Library.UI.View.Dialog;
+import Library.UI.View.FindBar;
 import Library.UI.View.Form;
 import Library.UI.View.FormControls;
 import Library.UI.View.ImageFit;
+import Library.UI.View.Loaded;
+import Library.UI.View.Pages;
 import Library.UI.View.Pane;
 import Library.UI.View.Picture;
+import Library.UI.View.Places;
+import Library.UI.View.RichText;
 import Library.UI.View.Scroll;
+import Library.UI.View.Span;
+import Library.UI.View.Stage;
+import Library.UI.View.Tabs;
 import Library.UI.View.View;
 import Library.UI.View.Window;
 import Library.UI.Virtual.ViewportMode;
@@ -134,8 +144,8 @@ public class UI {
 	/// ```btrc ignore
 	/// UI.run(open, theme = isWarm.value ? warm : cool);
 	/// ```
-	public static void run(Function<Vector<Window>(Commands)> open, Function<void()>? atEnd = null, Function<Window(Commands)>? newWindow = null, @lazy @ui Function<Theme?()> theme = () => null) {
-		startApp(applicationOfProgram(), open, atEnd, newWindow, theme);
+	public static void run(Function<Vector<Window>(Commands)> open, Function<void()>? atEnd = null, Function<Window(Commands)>? newWindow = null, @lazy @ui Function<Theme?()> theme = () => null, bool gamepad = false, IGamepadSource? gamepadSource = null) {
+		startApp(applicationOfProgram(), open, atEnd, newWindow, theme, gamepad, gamepadSource);
 	}
 
 	private static View stack(Vector<View> children, bool horizontal, f64? gap, LayoutAlign align) {
@@ -260,6 +270,7 @@ public class UI {
 	/// looks as the system shows such a button, which is red on most.
 	public static View button(Command command) {
 		return View(ControlKind.Button).with((host, node) => {
+			host.handlersFor(node).commandName = command.name;
 			host.tree.setDestructive(node, command.destructive);
 			host.bind(node, (live) => {
 				live.tree.setTitle(node, live.commands?.labelOf(command.name, command.label) || command.label);
@@ -379,11 +390,6 @@ public class UI {
 	/// A dual-thumb range slider binding `from` and `to` while maintaining `from <= to`.
 	public static View range(IValue<f64> from, IValue<f64> to, f64 min = 0.0, f64 max = 1.0) {
 		return rangeView(from, to, min, max);
-	}
-
-	/// A collapsible section with a disclosure triangle header showing `content` while `isOpen` is true.
-	public static View disclosure(string title, View content, State<bool> isOpen) {
-		return disclosureView(title, content, isOpen);
 	}
 
 	/// Shows a step of an edit in `value`. For a document's field, the whole edit is one undo step, and none if it ends with the value that
@@ -612,8 +618,28 @@ public class UI {
 	/// What is seen stays in its place when items above it come or go. With `followsEnd` a view that is at its end stays at
 	/// the end when there are more items, as for a log. The app scrolls to an item with `position`. With `.animate()` the items that
 	/// are seen go to their new places when some come, go or move.
-	public static View items<T>(@lazy @ui Function<IItems<T>()> items, @ui Function<View(Item<T>)> cell, @lazy @ui Function<ItemLayout()> layout = () => ItemLayout.SystemRows, Selection? selection = null, f64 gap = 0.0, @lazy @ui Function<bool()> followsEnd = () => false, ScrollPosition? position = null, f64? margin = null) {
-		ItemsView<T> shown = ItemsView<T>(items, cell, layout, selection, gap, followsEnd, position, margin);
+	public static View items<T>(
+		@lazy @ui Function<IItems<T>()> items,
+		@ui Function<View(Item<T>)> cell,
+		@lazy @ui Function<ItemLayout()> layout = () => ItemLayout.SystemRows,
+		Selection? selection = null,
+		f64 gap = 0.0,
+		@lazy @ui Function<bool()> followsEnd = () => false,
+		ScrollPosition? position = null,
+		f64? margin = null,
+		Command? opens = null,
+		@ui Function<string(T)>? sections = null,
+		@ui Function<View(State<string>)>? heading = null,
+		Command? refresh = null,
+		@ui Function<string(T)>? textOf = null,
+		ListSelectionMode? selectionMode = null,
+		Vector<Column<T>>? columns = null,
+		TableColumnsState? columnsState = null,
+	) {
+		if (columns != null && !columns.isEmpty) {
+			return tableView<T>(items, columns, columnsState, layout, selection, gap, followsEnd, position, margin, opens, refresh, selectionMode);
+		}
+		ItemsView<T> shown = ItemsView<T>(items, cell, layout, selection, gap, followsEnd, position, margin, opens, sections, heading, refresh, textOf, selectionMode);
 		return View(ControlKind.Viewport).fill().with((host, node) => {
 			shown.node = node;
 			host.handlersFor(node).isList = true;
@@ -621,8 +647,25 @@ public class UI {
 				ControlHost? live = @weak(host);
 				return live != null ? shown.gapAt(live, at) : -1;
 			};
+			host.handlersFor(node).back = () => shown.handleBack();
+			host.registerBackHandler(node, BACK_PRIORITY_SELECTION, (phase, _progress) => {
+				if (!shown.hasActiveBackMode) {
+					return false;
+				}
+				return phase != BackPhase.End || shown.handleBack();
+			});
+			if (selection != null || refresh != null) {
+				host.onDragged(node, (_dragNode, drag) => {
+					ControlHost? live = @weak(host);
+					if (live != null) {
+						shown.handleDrag(live, drag);
+					}
+				});
+			}
 			if (selection != null) {
 				host.handlersFor(node).lead = (shows) => shown.leadNow(shows);
+			}
+			if (selection != null || refresh != null) {
 				host.onKey(node, (pressed) => {
 					ControlHost? live = @weak(host);
 					return live != null && shown.press(live, pressed);
@@ -641,7 +684,7 @@ public class UI {
 			});
 			host.placeOnScroll(node, (live, moved) => {
 				bool isSideways = live.tree.viewportModeOf(moved) == ViewportMode.ScrollX;
-				shown.scrollTo(isSideways ? live.tree.viewportScrollXOf(moved) : live.tree.viewportScrollYOf(moved));
+				shown.scrollTo(live, isSideways ? live.tree.viewportScrollXOf(moved) : live.tree.viewportScrollYOf(moved));
 			});
 			host.bind(node, (live) => {
 				shown.show(live);
@@ -649,8 +692,27 @@ public class UI {
 		});
 	}
 
-	/// Shows `content` on a surface of its own while `isOpen` is true, such as what a click on an icon opens. Escape closes it. In a narrow
-	/// window, as on a phone, it's a sheet at the lower edge of the window, as high as its content.
+	/// Shows a virtualized table with sortable, resizable, reorderable columns and accessible column headers.
+	public static View table<T>(
+		@lazy @ui Function<IItems<T>()> items,
+		Vector<Column<T>> columns,
+		TableColumnsState? state = null,
+		@lazy @ui Function<ItemLayout()> layout = () => ItemLayout.SystemRows,
+		Selection? selection = null,
+		f64 gap = 0.0,
+		@lazy @ui Function<bool()> followsEnd = () => false,
+		ScrollPosition? position = null,
+		f64? margin = null,
+		Command? opens = null,
+		Command? refresh = null,
+		ListSelectionMode? selectionMode = null,
+	) {
+		return tableView<T>(items, columns, state, layout, selection, gap, followsEnd, position, margin, opens, refresh, selectionMode);
+	}
+
+	/// Shows `content` on a surface of its own while `isOpen` is true, such as what a click on an icon opens. Escape closes it,
+	/// and so does a press beside it, which also does what it does otherwise. Only what has opened the popover doesn't open it again with that press.
+	/// What was changed in it stays changed. In a narrow window, as on a phone, it's a sheet at the lower edge of the window, as high as its content.
 	/// When it closes and has the focus, the focus goes back to where it was before.
 	public static View popover(View content, State<bool> isOpen) {
 		return dismissed(raised(ControlKind.Popover, MaterialKind.Popover, content), () => {
@@ -762,8 +824,130 @@ public class UI {
 		return curveEditorView(value);
 	}
 
+	/// A centered empty-state placeholder with `title`, optional `subtitle`, optional `action` button, and optional `icon`.
+	public static View nothing(string title, string subtitle = "", Command? action = null, IconKind icon = IconKind.None) {
+		return nothingView(title, subtitle, action, icon);
+	}
+
+	/// Shows a `Background<T>` across its loading states: a brief grace delay before skeleton rows of `rowHeight`, then `content` (or
+	/// `empty` when `isEmpty` says the result is empty), an error state with Try Again, or previously loaded content beneath an offline banner.
+	public static View loaded<T>(
+		Background<T> background,
+		@ui Function<View(T)> content,
+		View? empty = null,
+		@ui Function<bool(T)>? isEmpty = null,
+		@ui Function<void()>? retry = null,
+		@lazy @ui Function<bool()> isOffline = () => false,
+		f64 rowHeight = 44.0,
+		i64 placeholderRows = 6,
+		i64 graceMillis = 250,
+	) {
+		return loadedView<T>(background, content, empty, isEmpty, retry, isOffline, rowHeight, placeholderRows, graceMillis);
+	}
+
+	/// A level meter from 0 to 1, such as an audio meter or storage gauge. Values at or above `warns` show warning color,
+	/// and at or above `critical` show danger color.
+	public static View level(@lazy @ui Function<f64()> share, f64 warns = DEFAULT_LEVEL_WARNING, f64 critical = DEFAULT_LEVEL_CRITICAL) {
+		return View(ControlKind.LevelIndicator).with((host, node) => {
+			host.tree.setRange(node, 0.0, 1.0);
+			setLevelMarks(host.tree, node, warns, critical);
+		}).bind<f64>(share, (host, node, now) => {
+			f64 clamped = Math.isFinite(now) ? Math.clamp(now, 0.0, 1.0) : 0.0;
+			host.tree.setProgress(node, clamped);
+			host.tree.setValue(node, clamped);
+		});
+	}
+
+	/// An expandable section with `title` beside a disclosure button that shows or hides `content` via `isOpen`.
+	public static View disclosure(@lazy @ui Function<string()> title, View content, State<bool> isOpen) {
+		return disclosureView(title, content, isOpen);
+	}
+
+	/// Shows a web page at `address` inside a `ControlKind.WebView` on backends that support it.
+	public static View page(@lazy @ui Function<string()> address) {
+		return View(ControlKind.WebView).bind<string>(address, (host, node, now) => {
+			setAddress(host.tree, node, now);
+			host.tree.setText(node, now);
+		});
+	}
+
+	/// A GPU-drawn stage surface embedded among controls. `draw` receives size, scale, presentation time, and the backend's
+	/// native GPU surface when available, redrawing when a state it reads changes or on every display refresh while `running` is true.
+	public static View stage(@ui Function<void(StageFrame)> draw, @lazy @ui Function<bool()> running = () => false) {
+		return stageView(draw, running);
+	}
+
+	/// A video playback view bound to `player` (source, play/pause, position, subtitles, picture-in-picture, and frames).
+	public static View video(VideoPlayer player) {
+		return videoView(player);
+	}
+
 	/// Room that takes what its row or column has left.
 	public static View spacer() {
 		return View(ControlKind.Grid).grow();
+	}
+
+	/// Inline rich text composed of styled, clickable, or link `Span` runs.
+	public static View text(@lazy @ui Function<Vector<Span>()> spans) {
+		return richTextView(spans);
+	}
+
+	/// Shared Find bar bound to `state` and `haystack`, optionally registering standard Find commands (`Primary+F`, `Primary+G`, `Primary+Shift+G`).
+	public static View findBar(FindState state, @lazy @ui Function<string()> haystack, Commands? commands = null, @ui Function<void(TextMatch?)>? onMatch = null) {
+		return findBarView(state, haystack, commands, onMatch);
+	}
+
+	/// Reactive navigation stack shown side by side in wide windows and stacked with Back in narrow ones.
+	public static View pages(Pages pages, f64 wideBreakpoint = 720.0) {
+		return pagesView(pages, wideBreakpoint);
+	}
+
+	/// Adaptive top-level app destinations (tab bar on phone, rail on tablet, sidebar on desktop, view switcher on GNOME).
+	public static View places(Vector<Place> places, IValue<i64> shown, PlacesStyle style = PlacesStyle.Auto) {
+		return placesView(places, shown, style);
+	}
+
+	/// Closable, reorderable document tabs over `items`.
+	public static View tabs<T>(StateList<T> items, @ui Function<string(T)> title, @ui Function<View(T)> view, State<i64>? selected = null, @ui Function<void(T)>? closes = null, bool reorderable = true) {
+		return tabsView<T>(items, title, view, selected, closes, reorderable);
+	}
+
+	/// Shows a command's background progress (determinate `share` or indeterminate busy bar) with a Cancel button while the command is running.
+	public static View commandProgress(Command command, @lazy @ui Function<f64?()> share = () => null, @ui Function<void()>? cancel = null) {
+		View bar = UI.progress(() => share()).grow();
+		View cancelBtn = View(ControlKind.Button).id(f"progress.cancel.{command.name}").with((host, btn) => {
+			host.tree.setTitle(btn, "Cancel");
+			host.onClick(btn, (_btn) => {
+				if (cancel != null) {
+					cancel();
+				}
+			});
+		});
+		Vector<View> parts = cancel != null ? [UI.label(command.label), bar, cancelBtn] : [UI.label(command.label), bar];
+		return UI.row(parts, gap = 8.0, align = LayoutAlign.Center).with((host, node) => {
+			host.bind(node, (live) => {
+				Commands? cmds = live.commands;
+				bool running = false;
+				if (cmds != null) {
+					for each in cmds.working {
+						if (each.name == command.name) {
+							running = true;
+							break;
+						}
+					}
+				}
+				live.tree.setVisible(node, running);
+			});
+		});
+	}
+
+	/// Speaks a live announcement to assistive technologies (VoiceOver, UIA, TalkBack, AT-SPI, ARIA live regions).
+	public static void announce(string text, AnnouncementPriority priority = AnnouncementPriority.Polite) {
+		announceIn(null, text, priority);
+	}
+
+	/// Application-level feedback facade (`notifies`, `badge`, `progress`).
+	public static UIApp app() {
+		return currentApp();
 	}
 }

@@ -48,7 +48,7 @@ i64 pieceCountOf(ViewTree tree, Handle<View> node, Piece? given) {
 		return 1;
 	}
 	switch (tree.kindOf(node)) {
-		case ControlKind.Window, ControlKind.Toolbar, ControlKind.Popover, ControlKind.Dialog, ControlKind.Button, ControlKind.Disclosure, ControlKind.Picker, ControlKind.Section:
+		case ControlKind.Window, ControlKind.Toolbar, ControlKind.Popover, ControlKind.Dialog, ControlKind.Notice, ControlKind.Button, ControlKind.Disclosure, ControlKind.Picker, ControlKind.Section, ControlKind.Canvas, ControlKind.Image, ControlKind.Stage, ControlKind.Video:
 			return 1;
 		case ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField, ControlKind.TextArea, ControlKind.NumberField, ControlKind.DateField:
 			// The box, what is selected, the caret, and the line below letters that are still composed. A field has all of them also when nobody
@@ -94,6 +94,8 @@ Piece pieceAt(ViewTree tree, Handle<View> node, i64 at, Piece? given = null) {
 			return Piece.Popover;
 		case ControlKind.Dialog:
 			return Piece.Dialog;
+		case ControlKind.Notice:
+			return Piece.Popover;
 		case ControlKind.Button, ControlKind.Disclosure:
 			return Piece.Button;
 		case ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField, ControlKind.TextArea, ControlKind.NumberField, ControlKind.DateField:

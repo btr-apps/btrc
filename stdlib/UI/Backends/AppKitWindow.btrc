@@ -41,6 +41,18 @@ f64? refreshRateOf(NSScreen screen) {
 	} catch (IError ignored) {}
 }
 
+/// What takes the keys while a person types in `window`: the editor that AppKit puts into a field of one line, or the text view of a
+/// field of several or a password. Null while there is no such field.
+NSView? editorIn(NSView? window) {
+	NSView? shared = window != null ? NSWindow_fieldEditor_forObject(window, false, null) : null;
+	if (shared != null && NSText_delegate(shared) != null) {
+		return shared;
+	}
+	// A field for a password has an editor of its own.
+	NSView? first = window != null ? NSWindow_firstResponder(window) : null;
+	ObjcClass? texts = objc_lookUpClass("NSText");
+	return first != null && texts != null && NSView_isKindOfClass(first, texts) ? first : null;
+}
 /// Owned macOS `NSWindow` + `HostViewController` + flipped root `NSView` (`@closes`, idempotent destructor).
 public class AppKitWindow implements IUIDrawnWindow {
 	private NSView? win;
@@ -278,15 +290,7 @@ public class AppKitWindow implements IUIDrawnWindow {
 	/// Null while there is no such field.
 	NSView? editor {
 		get {
-			NSView? w = self.win;
-			NSView? shared = w != null ? NSWindow_fieldEditor_forObject(w, false, null) : null;
-			if (shared != null && NSText_delegate(shared) != null) {
-				return shared;
-			}
-			// A field for a password has an editor of its own.
-			NSView? first = w != null ? NSWindow_firstResponder(w) : null;
-			ObjcClass? texts = objc_lookUpClass("NSText");
-			return first != null && texts != null && NSView_isKindOfClass(first, texts) ? first : null;
+			return editorIn(self.win);
 		}
 	}
 

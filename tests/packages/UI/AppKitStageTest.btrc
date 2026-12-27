@@ -1,0 +1,63 @@
+//! macOS AppKit audit tests: IUIStages CAMetalLayer surface and Core Graphics Canvas paths/clips/transforms/gradients.
+
+import Library.Geometry.{Point, Rect};
+import Library.Image.{Color, Image};
+import Library.Testing.Expect;
+import Library.UI.{FrameBuffer, ThemeCatalog};
+import Library.UI.Backends.{AppKitBackend, AppKitWindow, DrawnWindow};
+import Library.UI.Tree.Session;
+import Library.UI.View.{Canvas, Paint, Stage, UI};
+
+@test void appkitStageExposesMetalLayerSurfaceAndCanvasDrawsNewShapes() {
+	DrawnSurface? seenSurface = null;
+	Color red = Color(235, 40, 40, 255);
+	Color blue = Color(40, 90, 235, 255);
+	AppKitWindow window = AppKitWindow.create("StageAudit", ThemeMode.Dark);
+	try {
+		window.setContentSize(120.0, 80.0);
+		AppKitBackend backend = AppKitBackend(ThemeMode.Dark);
+		try {
+			backend.attachWindow(window);
+			UISession session = UISession.withBackend(backend, 120.0, 80.0, 120.0, backend, ThemeMode.Dark, 2.0, 128, true);
+			try {
+				backend.attachSession(session);
+				UI.window("StageAudit", 120.0, 80.0).body(UI.row([
+					UI.stage((frame) => {
+						seenSurface = frame.surface;
+					}).size(60.0, 80.0),
+					UI.canvas((canvas) => {
+						canvas.clip(Rect(4.0, 4.0, 52.0, 72.0), () => {
+							canvas.moved(Point(4.0, 4.0), () => {
+								canvas.fillPaint(Rect(0.0, 0.0, 44.0, 30.0), Paint.gradient(red, blue, Point(0.0, 0.0), Point(1.0, 0.0)));
+								CanvasPath tri = CanvasPath().moveTo(Point(4.0, 36.0)).lineTo(Point(40.0, 36.0)).lineTo(Point(22.0, 62.0)).close();
+								canvas.pathPaint(tri, Paint.color(red), filled = true);
+							});
+						});
+					}).size(60.0, 80.0),
+				], gap = 0.0)).mount(session.host);
+				session.sync();
+				DrawnSurface? surf = seenSurface;
+				Expect.isTrue(surf != null, "AppKitBackend should supply a DrawnSurface for UI.stage");
+				if (surf != null) {
+					Expect.equal(surf.kind, DrawnSurfaceKind.MetalLayer);
+					Expect.isTrue(surf.address != 0, "CAMetalLayer address should be non-zero");
+				}
+				FrameBuffer fb = FrameBuffer();
+				session.captureFrame(fb);
+				// Canvas occupies x in [60..120] points -> [120..240] pixels at 2x scale.
+				Color leftGrad = fb.surface.colorAt(140, 36);
+				Color rightGrad = fb.surface.colorAt(210, 36);
+				Expect.isTrue(leftGrad.r > leftGrad.b + 80, "Core Graphics gradient left should be red-dominant");
+				Expect.isTrue(rightGrad.b > rightGrad.r + 80, "Core Graphics gradient right should be blue-dominant");
+				Color insideTri = fb.surface.colorAt(180, 108);
+				Expect.isTrue(insideTri.r > 180 && insideTri.b < 90, "Core Graphics filled path should be red");
+			} finally {
+				session.close();
+			}
+		} finally {
+			backend.close();
+		}
+	} finally {
+		window.close();
+	}
+}

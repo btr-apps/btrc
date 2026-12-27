@@ -3,10 +3,11 @@
 
 import Library.Core.Collections.Handle;
 import Library.Image.Color;
-import Library.UI.ControlCatalog;
+import Library.UI.Backends.DrawnUIBackend;
+import Library.UI.{ControlCatalog, Person};
 import Library.UI.Input.Drag;
 import Library.UI.Layout.LayoutAlign;
-import Library.UI.Tree.{ControlHost, NodeStorage, TextParts, ViewTree};
+import Library.UI.Tree.{ControlHost, NodeStorage, TextParts, ViewRenewal, ViewTree};
 import Library.UI.View.View;
 
 /// Whether `node` keeps its original colors when the person enables inverted colors (for example photos).
@@ -276,4 +277,37 @@ public bool dispatchColor(ControlHost host, Handle<View> node, Color color) {
 		cb(node, color);
 	}
 	return true;
+}
+
+/// Clears active autocomplete suggestions on `node` if any are open, returning true when cleared.
+bool clearSuggestionsIfOpen(ControlHost host, Handle<View> node) {
+	if (node.isNone || !host.tree.isValid(node) || suggestionsOf(host.tree, node).isEmpty) {
+		return false;
+	}
+	setSuggestions(host.tree, node, []);
+	return true;
+}
+
+/// Accepts the currently highlighted autocomplete suggestion on `node`, returning true if accepted.
+bool acceptHighlightedSuggestion(ControlHost host, Handle<View> node) {
+	if (suggestionsOf(host.tree, node).isEmpty) {
+		return false;
+	}
+	i64 idx = suggestionIndexOf(host.tree, node);
+	return idx >= 0 && chooseSuggestion(host, node, idx);
+}
+
+/// Switches `host`'s reading direction override (and headless backend person) and re-solves layout.
+void applyDirection(ControlHost host, Direction direction, f64 width, f64 height) {
+	host.look.directionOverride = direction;
+	DrawnUIBackend? headless = host.backend as DrawnUIBackend?;
+	if (headless != null) {
+		Person p = headless.person;
+		headless.person = Person(p.moreContrast, p.lessMotion, p.lessTransparency, p.boldText, p.shapesBesideColors, p.marksOnSwitches, p.invertedColors, p.opensWithOneTap, direction, p.locale, p.textSize);
+	}
+	host.layout.direction = direction;
+	host.motions.moveAtOnce();
+	host.readLook();
+	changeAll(host, PROP_BIT_LAYOUT | PROP_BIT_TEXT_ALIGN);
+	host.syncFrame(width, height);
 }

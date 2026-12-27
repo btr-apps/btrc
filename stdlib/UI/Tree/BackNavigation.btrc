@@ -1,0 +1,119 @@
+//! BackNavigation: system Back gesture phases and strict dismissal order (keyboard -> dialog/popover -> selection mode -> page -> OS).
+
+import Library.Core.Collections.Handle;
+import Library.UI.Inspection;
+import Library.UI.Tree.{ControlHost, FocusScopes, GamepadFocus, Session};
+import Library.UI.View.View;
+
+/// Selection mode intercepts Back before page navigation.
+public const i64 BACK_PRIORITY_SELECTION = 20;
+/// Page stacks and narrow adaptive split panes handle Back after selection mode.
+public const i64 BACK_PRIORITY_PAGE = 10;
+
+class BackEntry {
+	const Handle<View> owner;
+	const i64 priority;
+	const @ui Function<bool(BackPhase, f64)> handle;
+
+	BackEntry(Handle<View> owner, i64 priority, @ui Function<bool(BackPhase, f64)> handle) {
+		self.owner = owner;
+		self.priority = priority;
+		self.handle = handle;
+	}
+}
+
+/// Ordered registry of Back handlers owned by live nodes on one `ControlHost`.
+class BackRegistry {
+	private Vector<BackEntry> entries = [];
+
+	BackRegistry() {}
+
+	void register(Handle<View> owner, i64 priority, @ui Function<bool(BackPhase, f64)> handle) {
+		self.unregister(owner);
+		self.entries.push(BackEntry(owner, priority, handle));
+	}
+
+	void unregister(Handle<View> owner) {
+		for (i64 i = self.entries.length - 1; i >= 0; i -= 1) {
+			if (self.entries[i].owner == owner) {
+				self.entries.removeAt(i);
+			}
+		}
+	}
+
+	void clear() {
+		self.entries.clear();
+	}
+
+	/// Dispatches a Back event in strict order:
+	/// 1) keyboard / active text edit,
+	/// 2) system question / dialog / popover,
+	/// 3) selection mode,
+	/// 4) page stack / narrow pane,
+	/// 5) return false so the system handles it.
+	bool dispatch(UISession session, BackPhase phase, f64 progress) {
+		ControlHost host = session.host;
+		f64 clamped = Math.isFinite(progress) ? Math.clamp(progress, 0.0, 1.0) : 0.0;
+		// 1. Active keyboard / text edit.
+		if (!host.editedNode.isNone && host.tree.isValid(host.editedNode)) {
+			if (phase == BackPhase.End) {
+				host.endTextEditing();
+				host.setFocus(Handle());
+			}
+			return true;
+		}
+		// 2. System question, dialog, or popover.
+		if (host.focus.isSystemAsking) {
+			if (phase == BackPhase.End) {
+				return session.question?.leave() == true;
+			}
+			return true;
+		}
+		if (hasDismissibleLayer(host)) {
+			if (phase == BackPhase.End) {
+				return host.focus.dismiss(host);
+			}
+			return true;
+		}
+		// 3. Selection mode and row swipe trays (priority >= BACK_PRIORITY_SELECTION, plus local node Back handlers).
+		if (self.dispatchBand(host, BACK_PRIORITY_SELECTION, I64_MAX, phase, clamped)) {
+			return true;
+		}
+		if (phase == BackPhase.End && cancelLocalMode(host)) {
+			return true;
+		}
+		// 4. Page / narrow pane handlers (priority < BACK_PRIORITY_SELECTION).
+		return self.dispatchBand(host, I64_MIN, BACK_PRIORITY_SELECTION - 1, phase, clamped);
+	}
+
+	private bool dispatchBand(ControlHost host, i64 minPriority, i64 maxPriority, BackPhase phase, f64 progress) {
+		for (i64 i = self.entries.length - 1; i >= 0; i -= 1) {
+			BackEntry entry = self.entries[i];
+			if (!host.tree.isValid(entry.owner)) {
+				self.entries.removeAt(i);
+				continue;
+			}
+			if (entry.priority >= minPriority && entry.priority <= maxPriority && host.isShown(entry.owner)) {
+				if (entry.handle(phase, progress)) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+}
+
+bool hasDismissibleLayer(ControlHost host) {
+	host.focus.follow(host);
+	if (!host.focus.dialog.isNone && host.isShown(host.focus.dialog)) {
+		return host.handlers[host.focus.dialog].dismiss != null;
+	}
+	i64 count = host.layout.frame.visibleNodeCount;
+	for (i64 i = count - 1; i >= 0; i -= 1) {
+		Handle<View> node = host.tree.handleAtSlot(host.layout.frame.topoSlotAt(i));
+		if (host.tree.isValid(node) && isLayer(host.tree.kindOf(node)) && host.isShown(node) && host.handlers[node].dismiss != null) {
+			return true;
+		}
+	}
+	return false;
+}

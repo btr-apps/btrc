@@ -6,6 +6,7 @@ import Library.Image.Color;
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.Inspection;
+import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.{ControlHost, Session};
 import Library.UI.View.View;
@@ -13,6 +14,9 @@ import Library.UI.View.View;
 /// The least contrast of a text with what is behind it, and the one in a high contrast.
 public const f64 TEXT_CONTRAST = 4.5;
 public const f64 HIGH_CONTRAST = 7.0;
+/// What a text needs at least in a color that the system itself has chosen, such as the blue of a button's title on iOS. A color of btrc's own
+/// look or of an app's theme needs `TEXT_CONTRAST`.
+public const f64 SYSTEM_CONTRAST = 3.0;
 /// The least contrast of the line or the mark by which a person sees where a control is.
 public const f64 PLACE_CONTRAST = 3.0;
 /// The widest gap between two words of a text in the usual size.
@@ -281,7 +285,9 @@ public class Checks {
 
 	/// Each label and each button's title can be read: its strongest pixel has at least this contrast with what is behind it. The texts in
 	/// fields, pickers and menus aren't looked at, and neither is one that the edge of a scroll view cuts off.
-	public void texts(f64 least = TEXT_CONTRAST) {
+	/// `systems` names the inks whose colors come from the system on this platform. `SYSTEM_CONTRAST` is enough for a text in one of them, unless
+	/// the app's `theme` says another color for it. All other colors are btrc's or the app's, and get no less than `least`.
+	public void texts(f64 least = TEXT_CONTRAST, Vector<Ink> systems = [], Theme? theme = null) {
 		for each in self.wholeNodes() {
 			var (node, seen) = each;
 			if (node.shownText.isEmpty || node.kind != ControlKind.Label && node.kind != ControlKind.Button) {
@@ -290,7 +296,8 @@ public class Checks {
 			bool isButton = node.kind == ControlKind.Button;
 			Rect area = isButton ? seen.insetBy(Insets.uniform(5.0)) : seen;
 			f64 found = self.shot.contrast(area);
-			self.expect(found >= least, f"'{node.shownText}' has a contrast of {Math.round(found * 10.0) / 10.0} on {written(self.shot.ground(area))}");
+			f64 wanted = self.isSystems(node.handle, isButton, systems, theme) ? Math.min(least, SYSTEM_CONTRAST) : least;
+			self.expect(found >= wanted, f"'{node.shownText}' has a contrast of {Math.round(found * 10.0) / 10.0} on {written(self.shot.ground(area))}");
 			if (!isButton && self.session.tree.backgroundInkOf(node.handle) != null) {
 				// The middle of the words and the room before them have one ground.
 				Point middle = Point(seen.x + seen.width / 2.0, seen.y + seen.height / 2.0);
@@ -299,6 +306,16 @@ public class Checks {
 				self.expect(isNear(behind, beside, 3), f"'{node.shownText}' stands on {written(behind)} in a view with the ground {written(beside)}");
 			}
 		}
+	}
+
+	/// Whether the system has chosen the color of a text. In a high contrast nothing is let off.
+	private bool isSystems(Handle<View> handle, bool isButton, Vector<Ink> systems, Theme? theme) {
+		if (self.session.themeMode == ThemeMode.HighContrast) {
+			return false;
+		}
+		bool isUsual = self.session.tree.foregroundOf(handle) == null;
+		Ink? ink = isUsual ? (isButton ? Ink.Accent : Ink.TextPrimary) : self.session.tree.foregroundInkOf(handle);
+		return ink != null && systems.contains(ink) && theme?.colorOf(ink, self.session.themeMode) == null;
 	}
 
 	/// What can be seen of each node that no scroll view cuts off at its top or its bottom.

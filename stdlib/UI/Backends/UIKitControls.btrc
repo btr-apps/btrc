@@ -198,7 +198,7 @@ UIView? makeField(bool isSearch, SystemFont first) {
 /// The view of UIKit for a node of this `kind`, or null if UIKit makes none. A text has the size `first` until the node says another.
 UIView? makeControl(ControlKind kind, SystemFont first) {
 	switch (kind) {
-		case ControlKind.Window, ControlKind.Grid, ControlKind.Canvas, ControlKind.WebView, ControlKind.Form, ControlKind.Section, ControlKind.Row:
+		case ControlKind.Window, ControlKind.Grid, ControlKind.Canvas, ControlKind.Stage, ControlKind.Video, ControlKind.WebView, ControlKind.Form, ControlKind.Section, ControlKind.Row, ControlKind.Pages, ControlKind.Places, ControlKind.Notice:
 			return UIView_new();
 		case ControlKind.Viewport:
 			UIView? view = UIScrollView_new();
@@ -514,7 +514,7 @@ void showProps(ViewTree tree, Handle<View> handle, ControlKind kind, UIView view
 			if ((dirty & PROP_BIT_MATERIAL) != 0) {
 				UIVisualEffectView_setEffect(view, effectOf(tree.materialOf(handle)));
 			}
-		case ControlKind.Window, ControlKind.Viewport, ControlKind.Grid, ControlKind.Canvas, ControlKind.WebView, ControlKind.Form, ControlKind.Section, ControlKind.Row, ControlKind.PasswordField, ControlKind.TextArea, ControlKind.NumberField, ControlKind.DateField, ControlKind.ColorField, ControlKind.RangeSlider:
+		case ControlKind.Window, ControlKind.Viewport, ControlKind.Grid, ControlKind.Canvas, ControlKind.Stage, ControlKind.Video, ControlKind.WebView, ControlKind.Form, ControlKind.Section, ControlKind.Row, ControlKind.PasswordField, ControlKind.TextArea, ControlKind.Pages, ControlKind.Places, ControlKind.Notice, ControlKind.NumberField, ControlKind.DateField, ControlKind.ColorField, ControlKind.RangeSlider:
 			break;
 	}
 	// A button has the shape that UIKit gives it, and its color is in its configuration.

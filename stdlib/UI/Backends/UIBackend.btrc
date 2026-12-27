@@ -22,6 +22,8 @@
 //! - A wheel, or two fingers on a touchpad, sends `Wheel` before the system scrolls. For true nothing scrolls. Two fingers on a screen send
 //!   `Pinch` with what they have done since the last one, and on a touchpad the system's gestures for a zoom and a turn do. When
 //!   the fingers are lifted, one more says `DragPhase.End`, and that makes one undo step of it.
+//! - A press on a control of the system goes to `session.closeBeside(node)` before the control has it, since any press beside a popover
+//!   closes that. For the presses that the session gets it does this by itself. A switch turns first, and `dispatchToggle` closes it then.
 //! - A button calls `host.dispatchClick`, a switch and a disclosure `dispatchToggle`, a picker `dispatchSelect`, a field `dispatchSetText` for each
 //!   change, and `host.endTextEditing` when the person leaves it. The state follows what the field shows. Characters that an input
 //!   method still composes, as in Chinese or Japanese or after a dead key, count when they're finished. A system that marks whole words
@@ -59,7 +61,8 @@
 //! - The active window: `session.setActive(true)` when the system gives the window the keys, and `false` when it takes them away.
 //!   With several windows, a command of the menu bar asks and tells in the one that was active last. A press on a control or a view
 //!   says that by itself.
-//! - The time of a double click goes to `session.gestures.doubleClickNanos` in `attachSession`.
+//! - The time of a double click goes to `session.gestures.doubleClickNanos` in `attachSession`. `gestures.opensWithOneClick` is true where one
+//!   click opens a row, on a system that always has it so or in the settings of the person. The session reads it with each click.
 //!
 //! **Frames.** The display drives them. The session finds out by itself that something has changed, and then calls `askForFrame`.
 //! With the display's next refresh the backend calls `session.showFrame(time)`, once however often it was asked. While nobody asks,
@@ -109,6 +112,8 @@
 //!   contrast theme of Windows or forced colors in a browser. Then no color of the theme applies, and `colorOf` gives the person's.
 //! - Buttons: `isDestructive` says that a press destroys something, and the backend shows it in the system's way, which is red on most.
 //!   A color that the app gives the button goes before that.
+//! - A menu at the pointer has what the function of `setMenu` gives when it opens. `ViewLook.menusLeaveOut` says whether the system leaves out
+//!   there what can't run now, and then it isn't among them. The menu bar and the menu of a button show all commands, and those that can't run gray.
 //! - Menus show the keys of a command that `commands.keysOf` gives, as `KeyChord.shown` writes them where the system doesn't do that. The menu "Edit" has Undo and Redo first, as rows like all others
 //!   with the names `undo` and `redo`. A system that puts two of its own there takes those away.
 //! - Sizes: `texts` says how large texts and controls are. After a change, such as larger text for the whole system, the backend calls
@@ -150,7 +155,8 @@
 //! - Popovers: in a window narrower than `ViewLook.sheetsBelow`, `isSheet(node)` is true for a popover, and `PROP_BIT_MATERIAL` says when
 //!   that has changed. The layout puts it at the lower edge of the window, as wide as the window and as high as its content, outside of
 //!   its parent. The backend presents it as the system's own sheet, with the size of the node. The system's sheet moves it, dims what is
-//!   behind it, and goes on below the safe area. When a person swipes it away, the backend calls `host.dismiss(node)`.
+//!   behind it, and goes on below the safe area. When a person swipes it away or presses beside it, the backend calls `host.dismiss(node)`.
+//!   In a wider window it lies over the rest, which a person can go on using, and `session.closeBeside` closes it.
 //! - Forms: the kinds `Form`, `Section` and `Row` are the parts of a form. `formLook` says where they are, and the backend draws what
 //!   the system has around them: a rounded group behind a section, a card behind each row, or a line between two rows. A `Form` fills
 //!   its place and has one `Viewport` in it, in which its sections scroll when they are higher. So the backend paints the ground on
@@ -226,6 +232,7 @@ import Library.Image.Color;
 import Library.UI.Backends.DrawnWindow;
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
+import Library.UI.Input.Cursor;
 import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
 import Library.UI.Person;
 import Library.UI.Question;
@@ -383,6 +390,40 @@ public interface IUITextEditing {
 
 	/// Whether the keys are in the text of a label that a person selects, which `editText` can copy.
 	bool isInText { get; }
+}
+
+/// Whether a live announcement waits for the screen reader to finish speaking, or interrupts at once.
+public enum AnnouncementPriority : u8 { Polite = 0, Assertive = 1 }
+
+/// A backend whose system can deliver live screen-reader announcements (VoiceOver, UIA, TalkBack, AT-SPI, ARIA live region).
+public interface IUIAnnouncements {
+	/// Speaks `text` to the active screen reader at `priority`.
+	void announce(string text, AnnouncementPriority priority = AnnouncementPriority.Polite);
+}
+
+/// A backend whose system can update the active mouse or pen pointer shape.
+public interface IUICursors {
+	/// Shows `cursor` for the pointer over this window.
+	void setCursor(Cursor cursor);
+}
+
+/// An application whose system supports user notifications, an icon badge count, and taskbar/dock progress.
+public interface IUIAppFeedback {
+	/// Delivers a system notification, running `opens` if the person activates it.
+	void notify(string title, string body, @ui Function<void()>? opens = null);
+
+	/// Sets the numeric badge on the app icon (`0` clears it).
+	void setBadge(i64 count);
+
+	/// Sets the overall progress fraction (`0..1`) on the app icon or taskbar, or clears it for null.
+	void setProgress(f64? share);
+}
+
+/// A backend that exposes a native GPU surface (such as `CAMetalLayer`, `HWND`, `wl_surface`, `ANativeWindow`)
+/// for a `ControlKind.Stage` view so the app's own GPU code can draw directly into it without a copy.
+public interface IUIStages {
+	/// The native GPU surface for `handle`, or null if none is ready yet.
+	DrawnSurface? surfaceOf(Handle<View> handle);
 }
 
 /// A window that a system has made, which isn't shown yet.

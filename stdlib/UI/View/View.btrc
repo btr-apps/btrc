@@ -5,16 +5,18 @@ import Library.Commands.{Command, Content};
 import Library.Core.Collections.Handle;
 import Library.Core.Reactive.State;
 import Library.Core.Text.TextBuffer;
-import Library.Geometry.Point;
+import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
-import Library.UI.Input.{Drag, Drop, HeldKeys, Keymap, Pinch, Pointer, Stroke};
+import Library.UI.Input.{Cursor, Drag, Drop, HeldKeys, Keymap, Pinch, Pointer, Stroke};
+import Library.UI.Items.RowSwipes;
+import Library.UI.MaterialCatalog;
 import Library.UI.Motion.Spring;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{ControlHost, FormParts, HeldPresses, LookParts, NodeHandlers, NodeStorage, PointerTakers, TextParts, ViewRenewal, ViewTree};
+import Library.UI.Tree.{ControlHost, FormParts, HeldPresses, LookParts, NodeExtras, NodeHandlers, NodeStorage, PointerTakers, Popovers, TextParts, ViewRenewal, ViewTree};
 import Library.UI.Layout.LayoutAlign;
-import Library.UI.View.{Axis, PointerSteps, UI};
+import Library.UI.View.{Axis, Dialog, PointerSteps, UI};
 
 /// The width or height of a view that has to have none. Every display rounds it to 0.
 const f64 NO_LENGTH = 1e-6;
@@ -309,6 +311,7 @@ public class View {
 
 	/// The commands that a person gets in a menu at the pointer, with a right click or in the way that the system has for it.
 	/// The menu of an inner view goes first. `shown` is read each time before the menu opens, and an empty list opens none.
+	/// A command that can't run now isn't in it on systems of Apple and on Windows, and is gray on the others, as each has it.
 	///
 	/// On a cell of `UI.items`, the item under the pointer is selected first, so the commands act on the selection. Where
 	/// several items are selected and it's one of them, all of them stay selected. A menu of the whole list selects nothing.
@@ -547,7 +550,13 @@ public class View {
 		});
 	}
 
-	/// Runs `command` when a person double clicks the view, unless it's disabled.
+	/// Adds horizontal leading and trailing swipe actions to a list row, and registers the same commands in its context menu and screen-reader actions.
+	public View swipes(Vector<Command> leading = [], Vector<Command> trailing = []) {
+		return rowSwipesView(self, leading, trailing);
+	}
+
+	/// Runs `command` when a person opens the view, unless it's disabled: with a double click, with one tap of a finger, or with one click where the
+	/// system or the person has it so, as on a phone or in KDE's settings.
 	///
 	/// On a cell of `UI.items` with a selection, Return runs it too, for the item that was selected last. The first click has
 	/// selected the item already, so the command acts on the selection.
@@ -556,6 +565,7 @@ public class View {
 			host.onDoubleClick(node, (_node) => {
 				@weak(host).commands?.press(command.name);
 			});
+			host.handlersFor(node).opens = true;
 		});
 	}
 
@@ -696,6 +706,105 @@ public class View {
 	public View id(string name) {
 		self.tag = name;
 		return self;
+	}
+
+	/// A short tooltip shown when the pointer rests on the view, when keyboard Tab focus lands on it, or on long-press on touch devices without a menu.
+	public View hint(@lazy @ui Function<string(TextBuffer)> text) {
+		return self.bindText(text, (host, node, now) => {
+			setHint(host.tree, node, now);
+		});
+	}
+
+	/// The pointer cursor shown while hovering over this view (or a custom image cursor with hotspot).
+	public View cursor(@lazy @ui Function<Cursor()> cursor) {
+		return self.bind<Cursor>(cursor, (host, node, now) => {
+			setCursor(host.tree, node, now);
+		});
+	}
+
+	/// Marks this view as a named landmark region for F6 / Shift+F6 cycling and screen-reader landmark navigation.
+	public View region(@lazy @ui Function<string(TextBuffer)> name) {
+		return self.bindText(name, (host, node, now) => {
+			setRegion(host.tree, node, now);
+		});
+	}
+
+	/// Sets sheet detent stop fractions in `(0, 1]` (e.g. `[0.5, 1.0]`) on a popover when displayed as a narrow sheet.
+	/// At lower stops, the page behind the sheet stays interactive.
+	public View stops(Vector<f64> fractions) {
+		return self.with((host, node) => {
+			setStops(host.tree, node, fractions);
+			host.onSolved(node, () => {
+				ControlHost? live = @weak(host);
+				return live != null && applySheetStop(live, node);
+			});
+		});
+	}
+
+	/// Anchors a popover containing `content` beside this view (or at `at` inside a canvas) while `isOpen` is true.
+	/// Clicking outside closes it while keeping edits; clicking another button switches popovers cleanly; in narrow windows it falls back to a sheet.
+	public View popover(View content, State<bool> isOpen, @lazy @ui Function<Rect?()> at = () => null, Vector<f64> stops = []) {
+		return self.with((host, anchorNode) => {
+			Handle<View> popParent = !host.root.isNone && host.tree.isValid(host.root) ? host.root : topAncestorOf(host.tree, anchorNode);
+			if (popParent.isNone || !host.tree.isValid(popParent)) {
+				return;
+			}
+			View pop = dismissed(raised(ControlKind.Popover, MaterialKind.Popover, content), () => {
+				isOpen.value = false;
+			}).visible(() => isOpen.value).with((live, popNode) => {
+				live.tree.setZIndex(popNode, POPOVER_LEVEL);
+				if (!stops.isEmpty) {
+					setStops(live.tree, popNode, stops);
+				}
+				live.bind(popNode, (bound) => {
+					if (!bound.tree.isValid(anchorNode)) {
+						bound.destroySubtree(popNode);
+						return;
+					}
+					setAnchor(bound.tree, popNode, anchorNode, at(), false);
+				});
+				live.onSolved(popNode, () => {
+					ControlHost? current = @weak(live);
+					return current != null && positionAnchoredPopover(current, popNode);
+				});
+			});
+			pop.mount(host, popParent);
+		});
+	}
+
+	/// Shows a one-time anchored teaching tip beside this view until dismissed (or once per `key`).
+	public View teaches(string text, State<bool>? shown = null, string key = "") {
+		string tipKey = !key.isEmpty ? key : text;
+		State<bool> open = shown || State(!isTeachingDismissed(tipKey));
+		if (isTeachingDismissed(tipKey)) {
+			open.value = false;
+		}
+		View dismissBtn = View(ControlKind.Button).id("teaches.dismiss").with((live, btn) => {
+			live.tree.setTitle(btn, "Got it");
+			live.onClick(btn, (_btn) => {
+				markTeachingDismissed(tipKey);
+				open.value = false;
+			});
+		});
+		View body = UI.column([UI.label(text), UI.row([UI.spacer(), dismissBtn], align = LayoutAlign.Center)], gap = 8.0);
+		return self.with((host, anchorNode) => {
+			Handle<View> popParent = !host.root.isNone && host.tree.isValid(host.root) ? host.root : topAncestorOf(host.tree, anchorNode);
+			if (popParent.isNone || !host.tree.isValid(popParent)) {
+				return;
+			}
+			View pop = dismissed(raised(ControlKind.Popover, MaterialKind.Popover, body), () => {
+				markTeachingDismissed(tipKey);
+				open.value = false;
+			}).id("teaches.popover").visible(() => open.value).with((live, popNode) => {
+				live.tree.setZIndex(popNode, POPOVER_LEVEL);
+				setAnchor(live.tree, popNode, anchorNode, null, true);
+				live.onSolved(popNode, () => {
+					ControlHost? current = @weak(live);
+					return current != null && positionAnchoredPopover(current, popNode);
+				});
+			});
+			pop.mount(host, popParent);
+		});
 	}
 
 	/// Turns a view with room around its control into a box with the control in it, before the view gets its node.

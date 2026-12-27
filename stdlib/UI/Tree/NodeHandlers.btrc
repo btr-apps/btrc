@@ -2,6 +2,7 @@
 
 import Library.Commands.{Command, Commands, Content};
 import Library.Core.Collections.Handle;
+import Library.Core.Reactive.{Bindings, State};
 import Library.Core.Text.SecretText;
 import Library.Geometry.Point;
 import Library.Image.Color;
@@ -14,6 +15,10 @@ import Library.UI.View.{Axis, View};
 class NodeHandlers {
 	@ui Function<void(Handle<View>)>? click = null;
 	@ui Function<void(Handle<View>)>? doubleClick = null;
+	/// Handles a finger long press on the node (for example entering list selection mode). Returns whether it consumed the release.
+	@ui Function<bool(Handle<View>)>? longPress = null;
+	/// Whether the double click opens the node, so that one tap of a finger does it as well.
+	bool opens = false;
 	@ui Function<void(Handle<View>, string)>? text = null;
 	@ui Function<void(Handle<View>, string, bool)>? textEnd = null;
 	/// Hears what a person types into a password field.
@@ -48,6 +53,8 @@ class NodeHandlers {
 	/// Takes a wheel for something else than scrolling.
 	@ui Function<void(Pointer, f64, f64)>? wheel = null;
 	@ui Function<void()>? dismiss = null;
+	/// Ends a local mode such as list selection mode on Escape or Back. Returns whether something was ended.
+	@ui Function<bool()>? back = null;
 	/// Takes a key that is pressed while the node has the focus, and returns whether it did something with it.
 	@ui Function<bool(KeyChord)>? key = null;
 	/// Selects the item that the node shows, and returns whether it wasn't selected yet. A menu does it before it opens.
@@ -66,6 +73,8 @@ class NodeHandlers {
 	@ui Function<string()>? valueText = null;
 	/// The commands of its menu.
 	@ui Function<Vector<Command>()>? menu = null;
+	/// The command that a button invokes, used for automatic hover/focus hints.
+	string commandName = "";
 
 	/// What a person drags out of the node.
 	@ui Function<Content?(Point)>? given = null;
@@ -107,5 +116,28 @@ class NodeHandlers {
 	/// The handler of a click, or of a double click.
 	@ui Function<void(Handle<View>)>? forClick(bool isDouble) {
 		return isDouble ? self.doubleClick : self.click;
+	}
+}
+
+/// Elapsed monotonic frame clock (ns) for UI grace timers, notifying bindings only while at least one reads `time`.
+class FrameClock {
+	const State<i64> time = State(0);
+	private i64 elapsed = 0;
+
+	FrameClock() {}
+
+	i64 nowNanos { get => self.elapsed; }
+
+	bool isTimed(Bindings bindings) {
+		return bindings.isRead(self.time);
+	}
+
+	void advance(Bindings bindings, i64 deltaNanos) {
+		if (deltaNanos > 0) {
+			self.elapsed += deltaNanos;
+		}
+		if (bindings.isRead(self.time)) {
+			self.time.value = self.elapsed;
+		}
 	}
 }

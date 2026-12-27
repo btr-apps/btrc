@@ -1,0 +1,238 @@
+//! Gap 18 directional focus and gamepad navigation: 2D geometric focus traversal, arrow keys inside toolbars and button groups,
+//! and `GamepadFocus` D-pad/stick navigation, hold-repeat, A/B, LB/RB place switching, right-stick scrolling, and zero per-frame allocations.
+
+import Library.Commands.{Command, Parameter};
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.{Selection, State, StateList};
+import Library.Testing.{Expect, Measure, Test};
+import Library.UI.Inspection;
+import Library.UI.Items.ItemLayout;
+import Library.UI.Tree.{DirectionalFocus, GamepadFocus, Session};
+import Library.UI.View.{UI, View};
+
+class FakeGamepad implements IGamepadSource {
+	public GamepadInput? current = null;
+
+	public FakeGamepad() {}
+
+	@ui public GamepadInput? read() {
+		return self.current;
+	}
+}
+
+string focusedTag(UISession session) {
+	Handle<View> h = session.host.focusedHandle;
+	return session.tree.isValid(h) ? session.tree.tagOf(h) : "none";
+}
+
+@test void directionalFocusNavigates2DGridByGeometry() {
+	UISession session = UISession.headless(360, 220, 60.0);
+	try {
+		Command noop = session.commands.action("grid.noop", "Act", () => {});
+		View b00 = UI.button(noop).width(100.0).height(40.0).id("b00");
+		View b01 = UI.button(noop).width(100.0).height(40.0).id("b01");
+		View b02 = UI.button(noop).width(100.0).height(40.0).id("b02");
+		View b10 = UI.button(noop).width(100.0).height(40.0).id("b10");
+		View b11 = UI.button(noop).width(100.0).height(40.0).id("b11");
+		View b12 = UI.button(noop).width(100.0).height(40.0).id("b12");
+		View body = UI.column([
+			UI.row([b00, b01, b02], gap = 8.0),
+			UI.row([b10, b11, b12], gap = 8.0),
+		], gap = 12.0);
+		UI.window("GridFocus", 360, 220).body(body).mount(session.host);
+		session.sync();
+
+		session.host.setFocus(b00.handle);
+		Expect.equal(focusedTag(session), "b00");
+
+		session.host.focusDirection(FocusDirection.Right);
+		Expect.equal(focusedTag(session), "b01");
+
+		session.host.focusDirection(FocusDirection.Right);
+		Expect.equal(focusedTag(session), "b02");
+
+		// Moving further right at the edge stays on b02.
+		Expect.isTrue(session.host.focusDirection(FocusDirection.Right).isNone);
+		Expect.equal(focusedTag(session), "b02");
+
+		session.host.focusDirection(FocusDirection.Down);
+		Expect.equal(focusedTag(session), "b12");
+
+		session.host.focusDirection(FocusDirection.Left);
+		Expect.equal(focusedTag(session), "b11");
+
+		session.host.focusDirection(FocusDirection.Left);
+		Expect.equal(focusedTag(session), "b10");
+
+		session.host.focusDirection(FocusDirection.Up);
+		Expect.equal(focusedTag(session), "b00");
+	} finally {
+		session.close();
+	}
+}
+
+@test void arrowKeysNavigateToolbarAndButtonGroupWithoutHijackingTextOrLists() {
+	State<string> text = State("hello");
+	StateList<string> rows = StateList<string>(["Row 0", "Row 1"]);
+	Selection chosen = Selection();
+	UISession session = UISession.headless(420, 300, 60.0);
+	try {
+		Command noop = session.commands.action("bar.noop", "Action", () => {});
+		View t1 = UI.button(noop).id("t1");
+		View t2 = UI.button(noop).id("t2");
+		View t3 = UI.button(noop).id("t3");
+		View g1 = UI.button(noop).id("g1");
+		View g2 = UI.button(noop).id("g2");
+		View g3 = UI.button(noop).id("g3");
+		View field = UI.textField(text, "Name").id("field");
+		View list = UI.items<string>(rows, (item) => UI.label(item.value), ItemLayout.Rows(28.0), selection = chosen).height(90.0).id("list");
+
+		UI.window("ToolbarArrows", 420, 300).toolbar([t1, t2, t3]).body(UI.column([UI.row([g1, g2, g3], gap = 6.0), field, list], gap = 8.0)).mount(session.host);
+		session.sync();
+
+		// Inside toolbar: Right moves t1 -> t2 -> t3 and wraps to t1; Left wraps back to t3.
+		session.host.setFocus(t1.handle);
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.KeyPress("Right")));
+		Expect.equal(focusedTag(session), "t2");
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.KeyPress("Right")));
+		Expect.equal(focusedTag(session), "t3");
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.KeyPress("Right")));
+		Expect.equal(focusedTag(session), "t1");
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.KeyPress("Left")));
+		Expect.equal(focusedTag(session), "t3");
+
+		// Inside a pure button group row: Right/Left traverse buttons without wrapping across unrelated groups.
+		session.host.setFocus(g1.handle);
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.KeyPress("Right")));
+		Expect.equal(focusedTag(session), "g2");
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.KeyPress("Right")));
+		Expect.equal(focusedTag(session), "g3");
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.KeyPress("Left")));
+		Expect.equal(focusedTag(session), "g2");
+
+		// Text field keeps focus and does not jump on Left/Right arrows.
+		session.host.setFocus(field.handle);
+		session.dispatchEvent(UISyntheticEvent.KeyPress("Right"));
+		Expect.equal(focusedTag(session), "field");
+
+		// List keeps Down arrow for row selection.
+		session.host.setFocus(list.handle);
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.KeyPress("Down")));
+		Expect.equal(focusedTag(session), "list");
+		Expect.equal(chosen.length, 1);
+	} finally {
+		session.close();
+	}
+}
+
+@test void gamepadNavigatesActivatesBacksSwitchesPlacesScrollsAndAllocatesNothing() {
+	Vector<string> items = [];
+	for (i64 i = 0; i < 40; i += 1) {
+		items.push(f"Entry {i}");
+	}
+	StateList<string> rows = StateList<string>(items);
+	Selection chosen = Selection();
+	State<bool> popoverOpen = State(true);
+	i64 activated = 0;
+	i64 opened = 0;
+	i64 backCalls = 0;
+	FakeGamepad source = FakeGamepad();
+
+	UISession session = UISession.headless(400, 320, 60.0);
+	try {
+		session.setGamepad(source);
+		session.gamepad.onBack = () => {
+			backCalls += 1;
+			return true;
+		};
+		Command playCmd = session.commands.action("pad.play", "Play", () => {
+			activated += 1;
+		});
+		Command openCmd = session.commands.action("pad.open", "Open", () => {
+			opened += 1;
+		});
+		Choice tabChoice = session.commands.choice("pad.tab", "Section", ["Library", "Queue", "Settings"]);
+
+		View b1 = UI.button(playCmd).width(100.0).id("b1");
+		View b2 = UI.button(playCmd).width(100.0).id("b2");
+		View b3 = UI.button(playCmd).width(100.0).id("b3");
+		View tabs = UI.picker(tabChoice, PickerStyle.Tabs).id("tabs");
+		View list = UI.items<string>(rows, (item) => UI.label(item.value), ItemLayout.Rows(30.0), selection = chosen, opens = openCmd).height(150.0).id("list");
+		View mainView = UI.column([tabs, UI.row([b1, b2, b3], gap = 8.0), list], gap = 8.0);
+		View body = UI.layers([mainView, UI.popover(UI.label("Menu"), popoverOpen)]);
+		UI.window("GamepadApp", 400, 320).body(body).mount(session.host);
+		session.sync();
+
+		// B first closes the open popover, then a second B invokes onBack.
+		Expect.isTrue(popoverOpen.value);
+		Expect.isTrue(session.stepGamepad(GamepadInput.fromButtons(1 << 1), 1.0 / 60.0));
+		session.sync();
+		Expect.isFalse(popoverOpen.value);
+		Expect.equal(backCalls, 0);
+
+		// Release B, then press B again -> reaches onBack.
+		session.stepGamepad(GamepadInput(), 1.0 / 60.0);
+		Expect.isTrue(session.stepGamepad(GamepadInput.fromButtons(1 << 1), 1.0 / 60.0));
+		Expect.equal(backCalls, 1);
+		session.stepGamepad(GamepadInput(), 1.0 / 60.0);
+
+		// D-pad Right moves b1 -> b2, and holding Right repeats after 0.38s -> b3.
+		session.host.setFocus(b1.handle);
+		Expect.isTrue(session.stepGamepad(GamepadInput.fromButtons(1 << 14), 1.0 / 60.0));
+		Expect.equal(focusedTag(session), "b2");
+		// Still held for 0.20s (< 0.38s): no repeat yet.
+		session.stepGamepad(GamepadInput.fromButtons(1 << 14), 0.20);
+		Expect.equal(focusedTag(session), "b2");
+		// Held past 0.38s total -> repeats to b3.
+		session.stepGamepad(GamepadInput.fromButtons(1 << 14), 0.22);
+		Expect.equal(focusedTag(session), "b3");
+		session.stepGamepad(GamepadInput(), 1.0 / 60.0);
+
+		// A presses focused button once on rising edge (holding A does not double-fire).
+		Expect.isTrue(session.stepGamepad(GamepadInput.fromButtons(1 << 0), 1.0 / 60.0));
+		Expect.equal(activated, 1);
+		session.stepGamepad(GamepadInput.fromButtons(1 << 0), 1.0 / 60.0);
+		Expect.equal(activated, 1);
+		session.stepGamepad(GamepadInput(), 1.0 / 60.0);
+
+		// RB (1 << 5) switches Tabs forward; LB (1 << 4) switches back.
+		Expect.equal(session.tree.selectedIndexOf(tabs.handle), 0);
+		Expect.isTrue(session.stepGamepad(GamepadInput.fromButtons(1 << 5), 1.0 / 60.0));
+		session.sync();
+		Expect.equal(session.tree.selectedIndexOf(tabs.handle), 1);
+		session.stepGamepad(GamepadInput(), 1.0 / 60.0);
+		Expect.isTrue(session.stepGamepad(GamepadInput.fromButtons(1 << 4), 1.0 / 60.0));
+		session.sync();
+		Expect.equal(session.tree.selectedIndexOf(tabs.handle), 0);
+		session.stepGamepad(GamepadInput(), 1.0 / 60.0);
+
+		// Focusing list: D-pad Down selects item, A opens it.
+		session.host.setFocus(list.handle);
+		Expect.isTrue(session.stepGamepad(GamepadInput.fromButtons(1 << 12), 1.0 / 60.0));
+		session.stepGamepad(GamepadInput(), 1.0 / 60.0);
+		Expect.equal(chosen.length, 1);
+		Expect.isTrue(session.stepGamepad(GamepadInput.fromButtons(1 << 0), 1.0 / 60.0));
+		Expect.equal(opened, 1);
+		session.stepGamepad(GamepadInput(), 1.0 / 60.0);
+
+		// Right stick inside deadzone (0.10) does not scroll; pulling down (-0.8) scrolls viewport down.
+		f64 scrollBefore = session.tree.viewportScrollYOf(list.handle);
+		session.stepGamepad(GamepadInput.fromButtons(0, rightY = -0.10), 0.1);
+		Expect.near(session.tree.viewportScrollYOf(list.handle), scrollBefore, 0.01);
+		Expect.isTrue(session.stepGamepad(GamepadInput.fromButtons(0, rightY = -0.80), 0.25));
+		Expect.isTrue(session.tree.viewportScrollYOf(list.handle) > scrollBefore + 20.0);
+
+		// Steady-state polling with live IGamepadSource allocates nothing across frames.
+		source.current = GamepadInput();
+		for (i64 i = 0; i < 10; i += 1) {
+			session.frame(1.0 / 60.0, () => {});
+		}
+		i64 allocsBefore = Measure.allocations();
+		for (i64 i = 0; i < 60; i += 1) {
+			session.frame(1.0 / 60.0, () => {});
+		}
+		Expect.equal(Measure.allocations() - allocsBefore, 0, "idle gamepad polling must allocate nothing");
+	} finally {
+		session.close();
+	}
+}

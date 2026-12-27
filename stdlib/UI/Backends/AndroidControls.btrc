@@ -12,7 +12,7 @@ import Library.UI.IconCatalog;
 import Library.UI.Inspection;
 import Library.UI.MaterialCatalog;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{NodeStorage, ValueText, ViewTree};
+import Library.UI.Tree.{NodeStorage, TextParts, ValueText, ViewTree};
 import Library.UI.View.View;
 
 /// The ids of the buttons in a segmented control. The views of nodes have smaller ones.
@@ -54,8 +54,6 @@ const f64 SEGMENT_CORNER = 20.0;
 const u8 SEGMENT_MARK = 0x4D;
 const f64 POPOVER_SHADOW = 8.0;
 const f64 DIALOG_SHADOW = 24.0;
-/// How far the shade behind a dialog reaches over the edges of its layer, in points, so it's behind the bars of the system too.
-const f64 SHADE_BEYOND = 200.0;
 /// How wide the line around a view is that has the focus of the keyboard, by Material, in points.
 const f64 FOCUS_LINE = 3.0;
 
@@ -121,6 +119,7 @@ AndroidView makePlainControl(ControlKind kind, AndroidLook look) {
 			ProgressBar_setMax(slider, SLIDER_STEPS);
 			// By itself a slider goes on by a twentieth with an arrow key.
 			AbsSeekBar_setKeyProgressIncrement(slider, SLIDER_STEPS / 100);
+			look.dressSlider(slider);
 			return slider;
 		case ControlKind.Switch:
 			AndroidView toggle = Switch_new(context);
@@ -144,7 +143,7 @@ AndroidView makePlainControl(ControlKind kind, AndroidLook look) {
 			return bar;
 		case ControlKind.Image:
 			return View_new(context);
-		case ControlKind.Window, ControlKind.Viewport, ControlKind.Grid, ControlKind.Surface, ControlKind.Toolbar, ControlKind.Popover, ControlKind.Dialog, ControlKind.Canvas, ControlKind.WebView, ControlKind.Form, ControlKind.Section, ControlKind.Row:
+		case ControlKind.Window, ControlKind.Viewport, ControlKind.Grid, ControlKind.Surface, ControlKind.Toolbar, ControlKind.Popover, ControlKind.Dialog, ControlKind.Canvas, ControlKind.Stage, ControlKind.Video, ControlKind.WebView, ControlKind.Form, ControlKind.Section, ControlKind.Row, ControlKind.Pages, ControlKind.Places, ControlKind.Notice:
 			AndroidView group = FrameLayout_new(context);
 			ViewGroup_setClipChildren(group, kind == ControlKind.Viewport);
 			Color? card = kind == ControlKind.Row || kind == ControlKind.Section ? look.card : null;
@@ -212,7 +211,7 @@ void showText(ViewTree tree, Handle<View> handle, ControlKind kind, AndroidView 
 	bool isLabel = kind == ControlKind.Label;
 	TextFont font = tree.fontOf(handle);
 	// A control has a font of its own, which counts until the app gives it another one.
-	if ((dirty & PROP_BIT_FONT) != 0 && (isLabel || font.role != Font.Body)) {
+	if ((dirty & PROP_BIT_FONT) != 0 && (isLabel || font.role != Font.Body || font.hasEqualDigits)) {
 		look.fontOf(font).dress(view);
 	}
 	if ((dirty & (PROP_BIT_FONT | PROP_BIT_FOREGROUND)) != 0) {
@@ -425,6 +424,22 @@ void showLevel(ViewTree tree, Handle<View> handle, AndroidView view, AndroidLook
 	ProgressBar_setProgressTintList(view, ColorStateList_valueOf(argbOf(look.colorOf(ink))));
 }
 
+/// Where the lines of a label or a field lie. A value at the end of a row ends there, and begins as high as what is before it.
+i32 gravityOf(ViewTree tree, Handle<View> handle, ButtonPlace place) {
+	TextAlign? align = textAlignOf(tree, handle);
+	if (align == null) {
+		return place == ButtonPlace.InRow && tree.kindOf(handle) == ControlKind.Label ? GRAVITY_END_ABOVE : GRAVITY_START;
+	}
+	switch (align) {
+		case TextAlign.Start:
+			return GRAVITY_START;
+		case TextAlign.Center:
+			return GRAVITY_CENTER;
+		case TextAlign.End:
+			return GRAVITY_END;
+	}
+}
+
 /// Shows what `dirty` names of the node `handle` in its view. A button stands at `place`. A slider that a person holds keeps its place.
 void showProps(ViewTree tree, Handle<View> handle, ControlKind kind, AndroidView view, AndroidLook look, ButtonPlace place, bool isHeld, u64 dirty) {
 	if ((dirty & PROP_BIT_VISIBLE) != 0) {
@@ -442,9 +457,11 @@ void showProps(ViewTree tree, Handle<View> handle, ControlKind kind, AndroidView
 	}
 	switch (kind) {
 		case ControlKind.Label, ControlKind.TextField, ControlKind.SearchField:
-			if (place == ButtonPlace.InRow) {
-				// What a row shows ends at its end.
-				TextView_setGravity(view, kind == ControlKind.Label ? GRAVITY_END_ABOVE : GRAVITY_END);
+			if ((dirty & PROP_BIT_TEXT_ALIGN) != 0 || place == ButtonPlace.InRow && kind == ControlKind.Label) {
+				TextView_setGravity(view, gravityOf(tree, handle, place));
+			}
+			if ((dirty & PROP_BIT_HEADING) != 0) {
+				View_setAccessibilityHeading(view, isHeading(tree, handle));
 			}
 			showText(tree, handle, kind, view, look, dirty);
 		case ControlKind.Button:
@@ -482,7 +499,7 @@ void showProps(ViewTree tree, Handle<View> handle, ControlKind kind, AndroidView
 			if ((dirty & (PROP_BIT_MIN_VALUE | PROP_BIT_MAX_VALUE | PROP_BIT_VALUE | PROP_BIT_PROGRESS)) != 0) {
 				showLevel(tree, handle, view, look, dirty);
 			}
-		case ControlKind.Window, ControlKind.Viewport, ControlKind.Grid, ControlKind.Surface, ControlKind.Toolbar, ControlKind.Popover, ControlKind.Dialog, ControlKind.Canvas, ControlKind.WebView, ControlKind.Image, ControlKind.Form, ControlKind.Section, ControlKind.Row, ControlKind.PasswordField, ControlKind.TextArea, ControlKind.NumberField, ControlKind.DateField, ControlKind.ColorField, ControlKind.RangeSlider:
+		case ControlKind.Window, ControlKind.Viewport, ControlKind.Grid, ControlKind.Surface, ControlKind.Toolbar, ControlKind.Popover, ControlKind.Dialog, ControlKind.Canvas, ControlKind.Stage, ControlKind.Video, ControlKind.WebView, ControlKind.Image, ControlKind.Form, ControlKind.Section, ControlKind.Row, ControlKind.PasswordField, ControlKind.TextArea, ControlKind.Pages, ControlKind.Places, ControlKind.Notice, ControlKind.NumberField, ControlKind.DateField, ControlKind.ColorField, ControlKind.RangeSlider:
 			break;
 	}
 	if ((dirty & (PROP_BIT_BACKGROUND | PROP_BIT_CORNER_RADIUS | PROP_BIT_BORDER_WIDTH | PROP_BIT_BORDER_COLOR | PROP_BIT_MATERIAL)) != 0) {
@@ -518,7 +535,7 @@ void showBox(ViewTree tree, Handle<View> handle, ControlKind kind, AndroidView v
 		fill = look.colorOf(isOver ? Ink.Elevated : Ink.Surface);
 	}
 	Color? border = tree.borderColorOf(handle);
-	f64 radius = tree.cornerRadiusOf(handle);
+	f64 radius = tree.coversWindow(handle) ? 0.0 : tree.cornerRadiusOf(handle);
 	// A control and the parts of a form have a ground of their own, and a node has round corners from the start.
 	bool isPlain = isUsedControl(kind) || kind == ControlKind.Row || kind == ControlKind.Section || radius == DEFAULT_CORNER_RADIUS;
 	if (fill == null && border == null && (radius <= 0.0 || isPlain)) {
@@ -530,13 +547,10 @@ void showBox(ViewTree tree, Handle<View> handle, ControlKind kind, AndroidView v
 	if (border != null) {
 		GradientDrawable_setStroke(box, i32(Math.max(1.0, Math.round(tree.borderWidthOf(handle) * look.density))), argbOf(border));
 	}
-	// The layer of a dialog ends at the bars of the system, and the shade goes on behind them.
-	Handle<View> first = tree.firstChildOf(handle);
-	bool isShade = tree.isValid(first) && tree.kindOf(first) == ControlKind.Dialog;
-	View_setBackground(view, isShade ? InsetDrawable_new(box, i32(-SHADE_BEYOND * look.density)) : box);
-	View_setClipToOutline(view, radius > 0.0 && !isShade);
+	View_setBackground(view, box);
+	View_setClipToOutline(view, radius > 0.0);
 	if (isOver) {
 		// A sheet lies on a shade, and a dialog that comes later has to be above both.
-		View_setElevation(view, tree.isSheet(handle) ? 0.0 : f32((kind == ControlKind.Dialog ? DIALOG_SHADOW : POPOVER_SHADOW) * look.density));
+		View_setElevation(view, f32((tree.isSheet(handle) ? OVER_BARS : kind == ControlKind.Dialog ? DIALOG_SHADOW : POPOVER_SHADOW) * look.density));
 	}
 }

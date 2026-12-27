@@ -51,6 +51,8 @@ class DomPainter {
 	private const DomLook look;
 	private Vector<string> inks = [];
 	private Vector<DomLetters?> letters = [];
+	private const Vector<Point> flatPoints = [];
+	private const Vector<Point> offsets = [];
 
 	DomPainter(DomLook look) {
 		self.look = look;
@@ -79,7 +81,8 @@ class DomPainter {
 		shown.drawing = peer.kind == ControlKind.Canvas ? tree.drawingOf(node) : null;
 		Image? picture = tree.imageOf(node);
 		DomPicture? before = shown.picture;
-		shown.picture = picture == null ? null : before != null && before.picture === picture ? before : DomPicture(picture);
+		bool isLive = peer.kind == ControlKind.Stage || peer.kind == ControlKind.Video;
+		shown.picture = picture == null ? null : !isLive && before != null && before.picture === picture ? before : DomPicture(picture);
 		shown.fit = tree.imageFitOf(node);
 		if (peer.kind != ControlKind.Image) {
 			return;
@@ -128,43 +131,126 @@ class DomPainter {
 
 	private void drawShapes(CanvasRenderingContext2D pen, Canvas canvas, DomShown shown, Size size, f64 scale) {
 		Vector<DomPicture> used = [];
-		Ink? inkNow = null;
-		for shape in canvas.shapes {
-			Rect area = Rect(shape.from.x, shape.from.y, shape.to.x - shape.from.x, shape.to.y - shape.from.y);
-			if (!Math.isFinite(area.x + area.y + area.width + area.height) || !Math.isFinite(shape.width) || !Math.isFinite(shape.radius)) {
-				continue;
-			}
-			if (inkNow != shape.ink) {
-				inkNow = shape.ink;
-				CanvasRenderingContext2D_setFillStyle(pen, self.colorOf(shape.ink));
-				CanvasRenderingContext2D_setStrokeStyle(pen, self.colorOf(shape.ink));
-			}
-			switch (shape.kind) {
-				case ShapeKind.Box:
-					self.box(pen, area, shape.radius);
-				case ShapeKind.Outline:
-					self.outline(pen, area, shape.radius, shape.width);
-				case ShapeKind.Line:
-					if (shape.width > 0.0) {
-						CanvasRenderingContext2D_setLineWidth(pen, shape.width);
+		string? colorNow = null;
+		self.offsets.clear();
+		Point offset = Point();
+		i64 saved = 0;
+		try {
+			for shape in canvas.shapes {
+				if (shape.kind == ShapeKind.Clip) {
+					if (shape.content != 0) {
+						Rect cut = Rect(shape.from.x, shape.from.y, shape.to.x - shape.from.x, shape.to.y - shape.from.y);
+						CanvasRenderingContext2D_save(pen);
+						saved += 1;
 						CanvasRenderingContext2D_beginPath(pen);
-						CanvasRenderingContext2D_moveTo(pen, shape.from.x, shape.from.y);
-						CanvasRenderingContext2D_lineTo(pen, shape.to.x, shape.to.y);
-						CanvasRenderingContext2D_stroke(pen);
+						CanvasRenderingContext2D_rect(pen, cut.x, cut.y, Math.max(0.0, cut.width), Math.max(0.0, cut.height));
+						CanvasRenderingContext2D_clip(pen);
+						colorNow = null;
+					} else if (saved > 0) {
+						CanvasRenderingContext2D_restore(pen);
+						saved -= 1;
+						colorNow = null;
 					}
-				case ShapeKind.Text:
-					self.text(pen, canvas.texts[shape.content], shape.font, area);
-				case ShapeKind.Picture:
-					if (!area.isEmpty) {
-						DomPicture picture = pictureIn(shown.kept, canvas.pictures[shape.content]) || pictureIn(used, canvas.pictures[shape.content]) || DomPicture(canvas.pictures[shape.content]);
-						used.push(picture);
-						CanvasRenderingContext2D_drawImage(pen, picture.pixels, area.x, area.y, area.width, area.height);
+					continue;
+				}
+				if (shape.kind == ShapeKind.Transform) {
+					if (shape.content != 0) {
+						self.offsets.push(offset);
+						offset = Point(offset.x + shape.from.x, offset.y + shape.from.y);
+						CanvasRenderingContext2D_setTransform(pen, scale, 0.0, 0.0, scale, offset.x * scale, offset.y * scale);
+					} else {
+						Point? prevOffset = self.offsets.pop();
+						if (prevOffset != null) {
+							offset = prevOffset;
+							CanvasRenderingContext2D_setTransform(pen, scale, 0.0, 0.0, scale, offset.x * scale, offset.y * scale);
+						}
 					}
-				case ShapeKind.Wave:
-					self.wave(pen, canvas.waves[shape.content], area, size.width, scale);
+					continue;
+				}
+				Rect area = Rect(shape.from.x, shape.from.y, shape.to.x - shape.from.x, shape.to.y - shape.from.y);
+				if (!Math.isFinite(area.x + area.y + area.width + area.height) || !Math.isFinite(shape.width) || !Math.isFinite(shape.radius)) {
+					continue;
+				}
+				string css = cssColor(shape.colorWith((i) => self.look.colorOf(i)));
+				if (colorNow != css) {
+					colorNow = css;
+					CanvasRenderingContext2D_setFillStyle(pen, css);
+					CanvasRenderingContext2D_setStrokeStyle(pen, css);
+				}
+				switch (shape.kind) {
+					case ShapeKind.Box:
+						self.box(pen, area, shape.radius);
+					case ShapeKind.Outline:
+						self.outline(pen, area, shape.radius, shape.width);
+					case ShapeKind.Line:
+						if (shape.width > 0.0) {
+							CanvasRenderingContext2D_setLineWidth(pen, shape.width);
+							CanvasRenderingContext2D_beginPath(pen);
+							CanvasRenderingContext2D_moveTo(pen, shape.from.x, shape.from.y);
+							CanvasRenderingContext2D_lineTo(pen, shape.to.x, shape.to.y);
+							CanvasRenderingContext2D_stroke(pen);
+						}
+					case ShapeKind.Text:
+						self.text(pen, canvas.texts[shape.content], shape.font, area);
+					case ShapeKind.Picture:
+						if (!area.isEmpty) {
+							DomPicture picture = pictureIn(shown.kept, canvas.pictures[shape.content]) || pictureIn(used, canvas.pictures[shape.content]) || DomPicture(canvas.pictures[shape.content]);
+							used.push(picture);
+							CanvasRenderingContext2D_drawImage(pen, picture.pixels, area.x, area.y, area.width, area.height);
+						}
+					case ShapeKind.Wave:
+						self.wave(pen, canvas.waves[shape.content], area, size.width, scale);
+					case ShapeKind.Path:
+						if (shape.content >= 0 && shape.content < canvas.paths.length) {
+							self.drawPath(pen, canvas, canvas.paths[shape.content], shape.width);
+						}
+					case ShapeKind.Clip, ShapeKind.Transform:
+						break;
+				}
 			}
+		} finally {
+			while (saved > 0) {
+				CanvasRenderingContext2D_restore(pen);
+				saved -= 1;
+			}
+			CanvasRenderingContext2D_setTransform(pen, scale, 0.0, 0.0, scale, 0.0, 0.0);
 		}
 		shown.kept = used;
+	}
+
+	private void drawPath(CanvasRenderingContext2D pen, Canvas canvas, PathSpan span, f64 width) {
+		flattenPathContours(canvas, span, self.flatPoints);
+		if (self.flatPoints.length < 2) {
+			return;
+		}
+		CanvasRenderingContext2D_beginPath(pen);
+		bool open = false;
+		Point first = Point();
+		for pt in self.flatPoints {
+			if (!Math.isFinite(pt.x) || !Math.isFinite(pt.y)) {
+				if (open && span.filled) {
+					CanvasRenderingContext2D_lineTo(pen, first.x, first.y);
+				}
+				open = false;
+				continue;
+			}
+			if (!open) {
+				CanvasRenderingContext2D_moveTo(pen, pt.x, pt.y);
+				first = pt;
+				open = true;
+			} else {
+				CanvasRenderingContext2D_lineTo(pen, pt.x, pt.y);
+			}
+		}
+		if (span.filled) {
+			if (open) {
+				CanvasRenderingContext2D_lineTo(pen, first.x, first.y);
+			}
+			CanvasRenderingContext2D_fill(pen);
+		} else if (width > 0.0) {
+			CanvasRenderingContext2D_setLineWidth(pen, width);
+			CanvasRenderingContext2D_stroke(pen);
+		}
 	}
 
 	private void box(CanvasRenderingContext2D pen, Rect area, f64 radius) {

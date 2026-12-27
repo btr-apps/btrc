@@ -1,0 +1,147 @@
+//! Stage: GPU-drawn stage surfaces (`UI.stage`) and system video playback views (`UI.video`).
+
+import Library.Core.Reactive.State;
+import Library.Geometry.Rect;
+import Library.Image.Image;
+import Library.UI.Backends.{DrawnWindow, UIBackend};
+import Library.UI.ControlCatalog;
+import Library.UI.View.View;
+
+/// Information handed to a `UI.stage` callback on each frame, reused in place with zero allocations.
+public class StageFrame {
+	/// Logical size of the stage in points.
+	public Size size { get; private set; } = Size();
+	/// Display backing scale (pixels per point).
+	public f64 scale { get; private set; } = 1.0;
+	/// Presentation timestamp in nanoseconds (`Display.seenAt`, `Clock.monotonicNanos` clock).
+	public i64 seenAt { get; private set; } = 0;
+	/// Native GPU surface (`CAMetalLayer`, `HWND`, `wl_surface`, `ANativeWindow`, etc.) when the backend provides one, or null.
+	public DrawnSurface? surface { get; private set; } = null;
+	/// Rendered picture presented by the callback when drawing offscreen or in software/headless mode.
+	public Image? picture { get; private set; } = null;
+	/// Whether `present` was called during this callback invocation.
+	bool hasPresented = false;
+
+	StageFrame() {}
+
+	/// Backing pixel width (`ceil(size.width * scale)`).
+	public i64 pixelWidth { get => Math.max(0, i64(Math.ceil(self.size.width * self.scale))); }
+
+	/// Backing pixel height (`ceil(size.height * scale)`).
+	public i64 pixelHeight { get => Math.max(0, i64(Math.ceil(self.size.height * self.scale))); }
+
+	/// Presents `image` into the stage view so backends without a direct GPU layer (and `UI.layers` captures) composite it.
+	public void present(Image? image) {
+		self.picture = image;
+		self.hasPresented = true;
+	}
+
+	/// Updates frame metadata in place before invoking the app's draw callback.
+	void prepare(Size size, f64 scale, i64 seenAt, DrawnSurface? surface) {
+		self.size = size;
+		self.scale = scale;
+		self.seenAt = seenAt;
+		self.surface = surface;
+		self.hasPresented = false;
+	}
+}
+
+/// Reactive state and controls for a `UI.video` view.
+public class VideoPlayer {
+	/// Media source URL or path.
+	public const State<string> source;
+	/// Whether playback is currently running.
+	public const State<bool> isPlaying;
+	/// Current playback position in seconds.
+	public const State<f64> position;
+	/// Total media duration in seconds (0 when unknown).
+	public const State<f64> duration;
+	/// Output volume in `[0, 1]`.
+	public const State<f64> volume;
+	/// Whether audio output is muted.
+	public const State<bool> isMuted;
+	/// Active subtitle text (empty when none).
+	public const State<string> subtitle;
+	/// Whether picture-in-picture mode is active.
+	public const State<bool> pictureInPicture;
+	/// Current decoded video frame (used for software/drawn compositing and headless testing).
+	public const State<Image?> frame;
+
+	public VideoPlayer(string source = "", f64 duration = 0.0) {
+		self.source = State(source);
+		self.isPlaying = State(false);
+		self.position = State(0.0);
+		self.duration = State(Math.max(0.0, duration));
+		self.volume = State(1.0);
+		self.isMuted = State(false);
+		self.subtitle = State("");
+		self.pictureInPicture = State(false);
+		self.frame = State<Image?>(null);
+	}
+
+	public void play() {
+		self.isPlaying.value = true;
+	}
+
+	public void pause() {
+		self.isPlaying.value = false;
+	}
+
+	public void toggle() {
+		self.isPlaying.value = !self.isPlaying.peek();
+	}
+
+	public void seek(f64 seconds) {
+		f64 hi = self.duration.peek();
+		f64 clamped = Math.max(0.0, seconds);
+		self.position.value = hi > 0.0 ? Math.min(clamped, hi) : clamped;
+	}
+
+	/// Supplies a decoded frame image for display and compositing.
+	public void present(Image? image) {
+		self.frame.value = image;
+	}
+}
+
+/// Builds a `ControlKind.Stage` view that redraws on reactive state changes, size/scale changes, or every refresh while `running` is true.
+View stageView(@ui Function<void(StageFrame)> draw, @lazy @ui Function<bool()> running) {
+	State<Size> size = State(Size());
+	StageFrame frame = StageFrame();
+	return View(ControlKind.Stage).with((host, node) => {
+		host.onResized(node, (_node, next) => {
+			size.value = next;
+		});
+		host.bind(node, (live) => {
+			Size now = size.value;
+			f64 scale = live.backingScale;
+			i64 seenAt = running() ? live.seenAt : live.seenAtNow;
+			IUIStages? stages = live.backend as IUIStages?;
+			DrawnSurface? surface = stages?.surfaceOf(node);
+			frame.prepare(now, scale, seenAt, surface);
+			draw(frame);
+			if (frame.hasPresented) {
+				live.tree.setImage(node, frame.picture);
+			}
+		});
+	});
+}
+
+/// Builds a `ControlKind.Video` view bound to `player`.
+View videoView(VideoPlayer player) {
+	return View(ControlKind.Video).with((host, node) => {
+		host.bind(node, (live) => {
+			live.tree.setText(node, player.source.value);
+		});
+		host.bind(node, (live) => {
+			live.tree.setChecked(node, player.isPlaying.value);
+		});
+		host.bind(node, (live) => {
+			live.tree.setImage(node, player.frame.value);
+		});
+		host.bind(node, (live) => {
+			f64 dur = player.duration.value;
+			f64 pos = player.position.value;
+			live.tree.setProgress(node, dur > 0.0 ? Math.clamp(pos / dur, 0.0, 1.0) : 0.0);
+		});
+	}).valueText(() => player.subtitle.peek());
+}

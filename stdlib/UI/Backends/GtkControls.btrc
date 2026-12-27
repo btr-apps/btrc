@@ -8,7 +8,7 @@ import Library.UI.Inspection;
 import Library.UI.Items.ShownItem;
 import Library.UI.Gtk.RawGtk;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{TextParts, ViewTree};
+import Library.UI.Tree.{CanvasParts, TextParts, ViewTree};
 import Library.UI.View.View;
 
 const f64 LEVEL_WARNING_RATIO = 0.75;
@@ -216,13 +216,13 @@ void showButton(GtkObject button, string text, IconKind icon) {
 }
 
 /// How full a level is, between its least and its largest value.
-void setLevelRange(GtkObject level, f64 least, f64 most) {
+void setLevelRange(GtkObject level, f64 least, f64 most, f64 warnMark, f64 critMark) {
 	f64 span = Math.max(0.0, most - least);
 	gtk_level_bar_set_max_value(level, Math.max(0.0, most));
 	gtk_level_bar_set_min_value(level, Math.max(0.0, least));
 	// GTK gives a level the class of the next offset above it.
-	gtk_level_bar_add_offset_value(level, "normal", least + span * LEVEL_WARNING_RATIO);
-	gtk_level_bar_add_offset_value(level, "warning", least + span * LEVEL_CRITICAL_RATIO);
+	gtk_level_bar_add_offset_value(level, "normal", least + span * warnMark);
+	gtk_level_bar_add_offset_value(level, "warning", least + span * critMark);
 	gtk_level_bar_add_offset_value(level, "critical", most);
 }
 
@@ -317,8 +317,9 @@ void syncControl(ViewTree tree, Handle<View> node, ControlKind kind, GtkObject w
 			gtk_progress_bar_set_fraction(widget, tree.progressOf(node));
 		}
 	} else if (kind == ControlKind.LevelIndicator) {
-		if ((dirtyMask & (PROP_BIT_MIN_VALUE | PROP_BIT_MAX_VALUE)) != 0) {
-			setLevelRange(widget, tree.minValueOf(node), tree.maxValueOf(node));
+		if ((dirtyMask & (PROP_BIT_MIN_VALUE | PROP_BIT_MAX_VALUE | PROP_BIT_VALUE | PROP_BIT_PROGRESS)) != 0) {
+			var (warnMark, critMark) = levelMarksOf(tree, node);
+			setLevelRange(widget, tree.minValueOf(node), tree.maxValueOf(node), warnMark, critMark);
 		}
 		if ((dirtyMask & PROP_BIT_PROGRESS) != 0) {
 			gtk_level_bar_set_value(widget, tree.progressOf(node));
@@ -340,7 +341,7 @@ i64? roleOf(ControlKind kind) {
 			return GTK_ACCESSIBLE_ROLE_TOOLBAR();
 		case ControlKind.Dialog:
 			return GTK_ACCESSIBLE_ROLE_DIALOG();
-		case ControlKind.Image, ControlKind.Canvas:
+		case ControlKind.Image, ControlKind.Canvas, ControlKind.Stage, ControlKind.Video:
 			return GTK_ACCESSIBLE_ROLE_IMG();
 		default:
 			return null;

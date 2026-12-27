@@ -1,0 +1,437 @@
+//! TableColumns: sortable, resizable, reorderable table columns with preserved user state and accessible column headers.
+
+import Library.Commands.Command;
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.{Selection, State, StateList, ViewPlace};
+import Library.UI.ControlCatalog;
+import Library.UI.Input.Drag;
+import Library.UI.Items.{Item, ItemLayout, ListFeatures, ScrollPosition};
+import Library.UI.Layout.LayoutAlign;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.{ControlHost, TextParts};
+import Library.UI.View.{Axis, UI, View};
+
+const f64 COLUMN_RESIZE_HANDLE_WIDTH = 6.0;
+const f64 COLUMN_HEADER_HEIGHT = 30.0;
+
+/// Sort order of a table column.
+public enum SortDirection : u8 { None = 0, Ascending = 1, Descending = 2 }
+
+/// Describes one column of a table view (`UI.table` or `UI.items(..., columns = ...)`).
+public class Column<T> {
+	/// Stable column identifier (defaults to `title`).
+	public const string id;
+	public const string title;
+	/// Extracts the display text for a row, also used for default lexical sorting and type-select.
+	public const @ui Function<string(T)> text;
+	/// Optional custom cell view builder; defaults to a single-line label of `text(item.value)`.
+	public const @ui Function<View(Item<T>)>? cell;
+	/// Optional comparator returning `< 0`, `0`, or `> 0`; defaults to comparing `text(a)` and `text(b)`.
+	public const @ui Function<i64(T, T)>? compare;
+	public const f64 width;
+	public const f64 minWidth;
+	public const f64 maxWidth;
+	public const bool sortable;
+	public const bool resizable;
+	public const bool reorderable;
+
+	public Column(
+		string title,
+		@ui Function<string(T)> text,
+		f64 width = 160.0,
+		string id = "",
+		@ui Function<View(Item<T>)>? cell = null,
+		@ui Function<i64(T, T)>? compare = null,
+		f64 minWidth = 48.0,
+		f64 maxWidth = 800.0,
+		bool sortable = true,
+		bool resizable = true,
+		bool reorderable = true,
+	) {
+		self.id = id.isEmpty ? title : id;
+		self.title = title;
+		self.text = text;
+		self.cell = cell;
+		self.compare = compare;
+		self.width = Math.clamp(width, minWidth, maxWidth);
+		self.minWidth = minWidth;
+		self.maxWidth = maxWidth;
+		self.sortable = sortable;
+		self.resizable = resizable;
+		self.reorderable = reorderable;
+	}
+
+	/// Compares two items according to `compare` or lexical `text` order.
+	i64 orderOf(T a, T b) {
+		@ui Function<i64(T, T)>? custom = self.compare;
+		if (custom != null) {
+			return custom(a, b);
+		}
+		string sa = self.text(a);
+		string sb = self.text(b);
+		return sa < sb ? -1 : sa > sb ? 1 : 0;
+	}
+}
+
+/// Preserves user-changed column order, widths, and sort state across rebuilds and window restores.
+public class TableColumnsState {
+	/// Column IDs in the user's chosen left-to-right display order.
+	public const State<Vector<string>> order = State<Vector<string>>([]);
+	/// User-resized widths keyed by column ID.
+	public const State<Map<string, f64>> widths = State<Map<string, f64>>({});
+	/// ID of the currently sorted column, or `""` when unsorted.
+	public const State<string> sortColumn = State("");
+	/// Current sort direction for `sortColumn`.
+	public const State<SortDirection> sortDirection = State(SortDirection.None);
+
+	public TableColumnsState() {}
+
+	/// Ensures every column in `defaults` appears in `order` while preserving any existing user order.
+	public void syncColumns(Vector<string> defaults) {
+		Vector<string> current = self.order.peek();
+		Vector<string> next = [];
+		for id in current {
+			if (defaults.contains(id) && !next.contains(id)) {
+				next.push(id);
+			}
+		}
+		for id in defaults {
+			if (!next.contains(id)) {
+				next.push(id);
+			}
+		}
+		if (!sameStringList(next, current)) {
+			self.order.value = next;
+		}
+	}
+
+	/// Toggles sorting on `columnId`: unsorted/other -> Ascending -> Descending -> Ascending.
+	@ui public void toggleSort(string columnId) {
+		if (self.sortColumn.peek() != columnId) {
+			self.sortColumn.value = columnId;
+			self.sortDirection.value = SortDirection.Ascending;
+		} else {
+			self.sortDirection.value = self.sortDirection.peek() == SortDirection.Ascending ? SortDirection.Descending : SortDirection.Ascending;
+		}
+	}
+
+	/// Clears active sorting so items return to their source order.
+	@ui public void clearSort() {
+		self.sortColumn.value = "";
+		self.sortDirection.value = SortDirection.None;
+	}
+
+	/// Sets the user width for `columnId`, clamped to `[minWidth, maxWidth]`.
+	@ui public void resize(string columnId, f64 width, f64 minWidth = 48.0, f64 maxWidth = 800.0) {
+		if (!Math.isFinite(width)) {
+			return;
+		}
+		Map<string, f64> copy = {};
+		for key, existing in self.widths.peek() {
+			copy[key] = existing;
+		}
+		copy[columnId] = Math.clamp(width, minWidth, maxWidth);
+		self.widths.value = copy;
+	}
+
+	/// Moves `columnId` to `toIndex` in `order`.
+	@ui public void move(string columnId, i64 toIndex) {
+		Vector<string> current = self.order.peek().clone();
+		i64 from = -1;
+		for (i64 i = 0; i < current.length; i += 1) {
+			if (current[i] == columnId) {
+				from = i;
+				break;
+			}
+		}
+		if (from < 0) {
+			return;
+		}
+		i64 dest = Math.clamp(toIndex, 0, current.length - 1);
+		if (dest == from) {
+			return;
+		}
+		current.removeAt(from);
+		current.insert(dest, columnId);
+		self.order.value = current;
+	}
+
+	/// Returns the current width for `columnId`, or `fallback` if the user has not resized it.
+	public f64 widthOf(string columnId, f64 fallback) {
+		f64? stored = self.widths.value[columnId];
+		return stored != null ? stored : fallback;
+	}
+
+	/// Reads the current width without registering a reactive dependency.
+	f64 peekWidthOf(string columnId, f64 fallback) {
+		f64? stored = self.widths.peek()[columnId];
+		return stored != null ? stored : fallback;
+	}
+}
+
+/// Virtualized sorted projection over `IItems<T>`, recomputing its index permutation only when sort or source items change.
+class SortedItems<T> implements IItems<T> {
+	private const @ui Function<IItems<T>()> source;
+	private const Vector<Column<T>> columns;
+	private const TableColumnsState state;
+	private Vector<i64> permutation = [];
+	private Vector<i64> inverse = [];
+	private string lastSortCol = "";
+	private SortDirection lastSortDir = SortDirection.None;
+	private i64 lastLength = -1;
+	private i64 lastSampleRev = -1;
+
+	SortedItems(@ui Function<IItems<T>()> source, Vector<Column<T>> columns, TableColumnsState state) {
+		self.source = source;
+		self.columns = columns;
+		self.state = state;
+	}
+
+	private IItems<T> sync() {
+		IItems<T> items = self.source();
+		string colId = self.state.sortColumn.value;
+		SortDirection dir = self.state.sortDirection.value;
+		if (dir == SortDirection.None || colId.isEmpty) {
+			if (!self.permutation.isEmpty) {
+				self.permutation.clear();
+				self.inverse.clear();
+			}
+			self.lastSortCol = colId;
+			self.lastSortDir = dir;
+			self.lastLength = items.length;
+			return items;
+		}
+		i64 n = items.length;
+		i64 sample = n > 0 ? items.revisionAt(0) * 31 + items.revisionAt(n / 2) * 17 + items.revisionAt(n - 1) : 0;
+		if (n == self.lastLength && sample == self.lastSampleRev && colId == self.lastSortCol && dir == self.lastSortDir) {
+			return items;
+		}
+		self.lastLength = n;
+		self.lastSampleRev = sample;
+		self.lastSortCol = colId;
+		self.lastSortDir = dir;
+		self.permutation.clear();
+		self.inverse.clear();
+		Column<T>? column = findColumn<T>(self.columns, colId);
+		if (column == null || n == 0) {
+			return items;
+		}
+		self.permutation.reserve(n);
+		self.inverse.reserve(n);
+		for (i64 i = 0; i < n; i += 1) {
+			self.permutation.push(i);
+			self.inverse.push(i);
+		}
+		bool desc = dir == SortDirection.Descending;
+		self.permutation.sortBy((a, b) => {
+			i64 cmp = column.orderOf(items.get(a), items.get(b));
+			if (cmp == 0) {
+				return a - b;
+			}
+			return desc ? -cmp : cmp;
+		});
+		for (i64 pos = 0; pos < n; pos += 1) {
+			self.inverse[self.permutation[pos]] = pos;
+		}
+		return items;
+	}
+
+	private i64 mapped(i64 index) {
+		return self.permutation.isEmpty ? index : self.permutation[index];
+	}
+
+	public i64 length { get => self.sync().length; }
+
+	public T get(i64 index) {
+		IItems<T> items = self.sync();
+		return items.get(self.mapped(index));
+	}
+
+	public Handle<T> keyAt(i64 index) {
+		IItems<T> items = self.sync();
+		return items.keyAt(self.mapped(index));
+	}
+
+	public i64 revisionAt(i64 index) {
+		IItems<T> items = self.sync();
+		return items.revisionAt(self.mapped(index));
+	}
+
+	public i64 placeOf(Handle<T> key) {
+		IItems<T> items = self.sync();
+		i64 raw = items.placeOf(key);
+		if (raw < 0 || self.inverse.isEmpty) {
+			return raw;
+		}
+		return raw < self.inverse.length ? self.inverse[raw] : -1;
+	}
+
+	public IItems<T> soFar(ViewPlace _place) {
+		return self;
+	}
+
+	public Vector<T> toVector() {
+		IItems<T> items = self.sync();
+		Vector<T> out = Vector<T>(items.length);
+		for (i64 i = 0; i < items.length; i += 1) {
+			out.push(items.get(self.mapped(i)));
+		}
+		return out;
+	}
+}
+
+Column<T>? findColumn<T>(Vector<Column<T>> columns, string id) {
+	for col in columns {
+		if (col.id == id) {
+			return col;
+		}
+	}
+	return null;
+}
+
+@ui string tableCellText<T>(Vector<Column<T>> columns, TableColumnsState state, i64 slotIndex, Column<T> fallback, T row) {
+	Vector<string> ord = state.order.value;
+	string cid = slotIndex < ord.length ? ord[slotIndex] : fallback.id;
+	Column<T> col = findColumn<T>(columns, cid) || fallback;
+	return col.text(row);
+}
+
+@ui f64 tableColumnWidth<T>(Vector<Column<T>> columns, TableColumnsState state, i64 slotIndex, Column<T> fallback) {
+	Vector<string> ord = state.order.value;
+	string cid = slotIndex < ord.length ? ord[slotIndex] : fallback.id;
+	Column<T> col = findColumn<T>(columns, cid) || fallback;
+	return state.widthOf(col.id, col.width);
+}
+
+bool sameStringList(Vector<string> a, Vector<string> b) {
+	if (a.length != b.length) {
+		return false;
+	}
+	for (i64 i = 0; i < a.length; i += 1) {
+		if (a[i] != b[i]) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/// Builds a sortable, resizable, reorderable virtualized table view with accessible column headers.
+View tableView<T>(
+	@ui Function<IItems<T>()> items,
+	Vector<Column<T>> columns,
+	TableColumnsState? columnsState = null,
+	@ui Function<ItemLayout()> layout = () => ItemLayout.SystemRows,
+	Selection? selection = null,
+	f64 gap = 0.0,
+	@ui Function<bool()> followsEnd = () => false,
+	ScrollPosition? position = null,
+	f64? margin = null,
+	Command? opens = null,
+	Command? refresh = null,
+	ListSelectionMode? selectionMode = null,
+) {
+	TableColumnsState state = columnsState || TableColumnsState();
+	Vector<string> ids = [];
+	for col in columns {
+		ids.push(col.id);
+	}
+	state.syncColumns(ids);
+	SortedItems<T> sorted = SortedItems<T>(items, columns, state);
+
+	// Header row with clickable sort headers, resize handles, and reorder drags.
+	Vector<View> headerSlots = [];
+	for (i64 pos = 0; pos < columns.length; pos += 1) {
+		i64 slotIndex = pos;
+		Column<T> fallback = columns[pos];
+		View titleButton = View(ControlKind.Button).with((host, node) => {
+			setHeading(host.tree, node);
+			host.bind(node, (live) => {
+				Vector<string> ord = state.order.value;
+				string cid = slotIndex < ord.length ? ord[slotIndex] : fallback.id;
+				Column<T> col = findColumn<T>(columns, cid) || fallback;
+				bool isSorted = state.sortColumn.value == col.id && state.sortDirection.value != SortDirection.None;
+				string arrow = !isSorted ? "" : state.sortDirection.value == SortDirection.Ascending ? " ▲" : " ▼";
+				string sortWord = !isSorted ? "" : state.sortDirection.value == SortDirection.Ascending ? ", sorted ascending" : ", sorted descending";
+				live.tree.setTitle(node, f"{col.title}{arrow}");
+				live.tree.setARIALabel(node, f"{col.title}, column header{sortWord}");
+			});
+			host.onClick(node, (_clicked) => {
+				Vector<string> ord = state.order.peek();
+				string cid = slotIndex < ord.length ? ord[slotIndex] : fallback.id;
+				Column<T> col = findColumn<T>(columns, cid) || fallback;
+				if (col.sortable) {
+					state.toggleSort(col.id);
+				}
+			});
+		}).dragged((drag) => {
+			if (drag.phase == DragPhase.End && Math.abs(drag.x) >= 32.0) {
+				Vector<string> ord = state.order.peek();
+				string cid = slotIndex < ord.length ? ord[slotIndex] : fallback.id;
+				Column<T> col = findColumn<T>(columns, cid) || fallback;
+				if (col.reorderable) {
+					i64 step = drag.x > 0.0 ? 1 : -1;
+					state.move(col.id, slotIndex + step);
+				}
+			}
+		}, along = Axis.Horizontal).grow().id(f"table.header.{pos}");
+
+		f64 startWidth = fallback.width;
+		bool resizing = false;
+		View resizer = View(ControlKind.Surface).size(COLUMN_RESIZE_HANDLE_WIDTH, COLUMN_HEADER_HEIGHT).dragged((drag) => {
+			Vector<string> ord = state.order.peek();
+			string cid = slotIndex < ord.length ? ord[slotIndex] : fallback.id;
+			Column<T> col = findColumn<T>(columns, cid) || fallback;
+			if (!col.resizable) {
+				return;
+			}
+			if (!resizing) {
+				startWidth = state.peekWidthOf(col.id, col.width);
+				resizing = true;
+			}
+			if (drag.phase == DragPhase.Cancel) {
+				state.resize(col.id, startWidth, col.minWidth, col.maxWidth);
+				resizing = false;
+			} else {
+				state.resize(col.id, startWidth + drag.x, col.minWidth, col.maxWidth);
+				if (drag.phase == DragPhase.End) {
+					resizing = false;
+				}
+			}
+		}, along = Axis.Horizontal).describe("Resize column").id(f"table.resize.{pos}");
+
+		View headerCell = UI.row([titleButton, resizer], gap = 0.0, align = LayoutAlign.Stretch).width(tableColumnWidth<T>(columns, state, slotIndex, fallback)).height(COLUMN_HEADER_HEIGHT);
+		headerSlots.push(headerCell);
+	}
+	View headerBar = UI.row(headerSlots, gap = 0.0, align = LayoutAlign.Stretch).background(Ink.Elevated).id("table.header");
+
+	View body = UI.items<T>(
+		() => sorted,
+		(Item<T> item) => {
+			Vector<View> cells = [];
+			for (i64 pos = 0; pos < columns.length; pos += 1) {
+				i64 slotIndex = pos;
+				Column<T> fallback = columns[pos];
+				View cellView = UI.label(tableCellText<T>(columns, state, slotIndex, fallback, item.value)).lines(1).width(tableColumnWidth<T>(columns, state, slotIndex, fallback));
+				cells.push(cellView);
+			}
+			return UI.row(cells, gap = 0.0, align = LayoutAlign.Center);
+		},
+		layout = layout,
+		selection = selection,
+		gap = gap,
+		followsEnd = followsEnd,
+		position = position,
+		margin = margin,
+		opens = opens,
+		refresh = refresh,
+		textOf = (T row) => {
+			Vector<string> ord = state.order.peek();
+			string cid = !ord.isEmpty ? ord[0] : columns[0].id;
+			Column<T> col = findColumn<T>(columns, cid) || columns[0];
+			return col.text(row);
+		},
+		selectionMode = selectionMode,
+	);
+
+	return UI.column([headerBar, body.grow()], gap = 0.0).grow().id("table");
+}

@@ -1,0 +1,174 @@
+//! AndroidQuestion: the question of a window as Android's own alert dialog, over the window and its bars.
+
+import Library.UI.Android.RawAndroid;
+import Library.UI.Backends.AndroidLook;
+import Library.UI.Question;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.{Session, Values};
+
+/// `DialogInterface.BUTTON_POSITIVE`, `BUTTON_NEGATIVE` and `BUTTON_NEUTRAL`. Android has no more. The first stands at the end of their line,
+/// the second before it, and the third at the start.
+const i32 GOES_ON = -1;
+const i32 LEAVES = -2;
+const i32 STANDS_APART = -3;
+const i64 MOST_ANSWERS = 3;
+
+/// The button of Android for each answer to `question`. The one that cancels has a place of its own.
+Vector<i32> buttonsFor(Question question) {
+	i64 count = question.answers.length;
+	i64? cancel = count > 1 ? question.cancelPlace : null;
+	Vector<i32> free = cancel != null ? [GOES_ON, STANDS_APART] : [GOES_ON, LEAVES, STANDS_APART];
+	Vector<i32> buttons = [];
+	buttons.resize(count, LEAVES);
+	i64 next = 0;
+	for (i64 place = count - 1; place >= 0; place -= 1) {
+		if (place != cancel) {
+			buttons[place] = free[next];
+			next += 1;
+		}
+	}
+	return buttons;
+}
+
+/// The question that a window asks now. It outlives the activity that shows it, as the window does.
+///
+/// The keys of a keyboard work as in every dialog of Android. After a touch the first key only marks the button that Return presses, and
+/// the second one presses it, so a test that has tapped before sends Return twice. Return never presses what destroys something.
+class AndroidQuestion {
+	private Question? asked = null;
+	private AndroidDialog? dialog = null;
+	private AndroidAnswers? answers = null;
+	private AndroidLeaving? leaving = null;
+	/// Tells the app of an error in what it does with an answer.
+	@weak UISession? session = null;
+
+	/// Whether a dialog of Android is over the window.
+	bool isShown { get => self.dialog != null; }
+
+	/// The view that has all of the dialog, or null when none is shown.
+	AndroidView? view {
+		get {
+			AndroidDialog? dialog = self.dialog;
+			SystemWindow? window = dialog != null ? Dialog_getWindow(dialog) : null;
+			return window != null ? Window_getDecorView(window) : null;
+		}
+	}
+
+	/// Shows `question` in place of the last one, in the theme of `look`, whose activity it's over. False if there's no dialog,
+	/// as when it has more answers than Android has buttons.
+	bool ask(Question question, AndroidLook look) {
+		self.close();
+		if (question.answers.length > MOST_ANSWERS) {
+			return false;
+		}
+		self.asked = question;
+		self.show(look);
+		return self.isShown;
+	}
+
+	/// Shows the question over another activity or in another theme, if it still waits for its answer.
+	void show(AndroidLook look) {
+		self.hide();
+		Question? question = self.asked;
+		if (question == null || !question.isOpen) {
+			return;
+		}
+		Vector<i32> buttons = buttonsFor(question);
+		AndroidAnswers answers = AndroidAnswers((_dialog, button) => {
+			try {
+				for (i64 place = 0; place < buttons.length; place += 1) {
+					if (buttons[place] == button) {
+						question.answer(place);
+						return;
+					}
+				}
+			} catch (IError error) {
+				@weak(self)?.tell(error);
+			}
+		});
+		self.answers = answers;
+		// Escape, the gesture for back and a tap beside the dialog.
+		AndroidLeaving leaving = AndroidLeaving((_dialog) => {
+			try {
+				question.leave();
+			} catch (IError error) {
+				@weak(self)?.tell(error);
+			}
+		});
+		self.leaving = leaving;
+		AlertBuilder builder = AlertDialog_Builder_new(look.context);
+		AlertDialog_Builder_setTitle(builder, question.title);
+		if (!question.text.isEmpty) {
+			AlertDialog_Builder_setMessage(builder, question.text);
+		}
+		for (i64 place = 0; place < buttons.length; place += 1) {
+			string label = question.answers[place].label;
+			switch (buttons[place]) {
+				case GOES_ON:
+					AlertDialog_Builder_setPositiveButton(builder, label, answers);
+				case LEAVES:
+					AlertDialog_Builder_setNegativeButton(builder, label, answers);
+				default:
+					AlertDialog_Builder_setNeutralButton(builder, label, answers);
+			}
+		}
+		AlertDialog_Builder_setCancelable(builder, question.cancelPlace != null);
+		AlertDialog_Builder_setOnCancelListener(builder, leaving);
+		AndroidDialog? dialog = AlertDialog_Builder_create(builder);
+		if (dialog == null) {
+			return;
+		}
+		Dialog_show(dialog);
+		self.dialog = dialog;
+		for (i64 place = 0; place < buttons.length; place += 1) {
+			AndroidView? shown = AlertDialog_getButton(dialog, buttons[place]);
+			if (shown != null && question.answers[place].role == AnswerRole.Destroys) {
+				TextView_setTextColor(shown, argbOf(look.colorOf(Ink.Danger)));
+			}
+		}
+		// Return presses what has the focus.
+		i64 first = question.usualPlace || question.cancelPlace || -1;
+		AndroidView? button = first >= 0 ? AlertDialog_getButton(dialog, buttons[first]) : null;
+		if (button != null) {
+			View_setFocusedByDefault(button, true);
+			View_requestFocus(button);
+		}
+	}
+
+	@noThrow private void tell(IError error) {
+		UISession? session = self.session;
+		if (session != null) {
+			session.report(error);
+		} else {
+			tellOfError(error);
+		}
+	}
+
+	/// Shows an open dialog again, now in the theme of `look`. Android gives one its colors only when it's made.
+	void follow(AndroidLook look) {
+		if (self.isShown) {
+			self.show(look);
+		}
+	}
+
+	/// Takes the dialog away, whose activity ends, and keeps the question for the next one.
+	@noThrow void hide() {
+		AndroidDialog? dialog = self.dialog;
+		self.dialog = null;
+		self.answers?.close();
+		self.answers = null;
+		self.leaving?.close();
+		self.leaving = null;
+		if (dialog != null) {
+			try {
+				Dialog_dismiss(dialog);
+			} catch (IError ignored) {}
+		}
+	}
+
+	/// Takes the question away, which has its answer or needs none any more.
+	@noThrow void close() {
+		self.asked = null;
+		self.hide();
+	}
+}

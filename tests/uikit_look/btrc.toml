@@ -1,0 +1,18 @@
+# The look window with UIKit's controls.
+[package]
+name = "UIKitLook"
+stdlib = ["Library.Core", "Library.Commands", "Library.Geometry", "Library.Image", "Library.System", "Library.UI"]
+
+[app]
+name = "Look"
+identifier = "btrc.look"
+
+[dependencies]
+UILook = { path = "../ui_look" }
+
+# An app can't close its window on an iPhone, so this one ends itself.
+[[native.bindings]]
+module = "UIKitLook.Ending"
+os = ["ios", "ipados"]
+sdk-header = ["stdlib.h"]
+symbols = ["exit"]

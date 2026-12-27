@@ -329,12 +329,12 @@ class Chrome(Browser):
         self.pointer("mousePressed", x, y, pointerType=by, button=button, clickCount=1)
         self.pointer("mouseReleased", x, y, pointerType=by, button=button, clickCount=1)
 
-    def drag(self, x: float, y: float, to_x: float, to_y: float, steps: int = 8) -> None:
+    def drag(self, x: float, y: float, to_x: float, to_y: float, steps: int = 8, button: str = "left") -> None:
         self.pointer("mouseMoved", x, y)
-        self.pointer("mousePressed", x, y, button="left", clickCount=1)
+        self.pointer("mousePressed", x, y, button=button, clickCount=1)
         for at in range(1, steps + 1):
-            self.pointer("mouseMoved", x + (to_x - x) * at / steps, y + (to_y - y) * at / steps, button="left", buttons=1)
-        self.pointer("mouseReleased", to_x, to_y, button="left", clickCount=1)
+            self.pointer("mouseMoved", x + (to_x - x) * at / steps, y + (to_y - y) * at / steps, button=button, buttons=1 if button == "left" else 2)
+        self.pointer("mouseReleased", to_x, to_y, button=button, clickCount=1)
 
     def wheel(self, x: float, y: float, down: float, across: float = 0.0) -> None:
         self.pointer("mouseWheel", x, y, deltaX=across, deltaY=down)

@@ -197,7 +197,7 @@ class QtPeer {
 	}
 
 	/// Whether it has a picture or shapes of its own.
-	bool isPicture { get => self.kind == ControlKind.Image || self.kind == ControlKind.Canvas; }
+	bool isPicture { get => self.kind == ControlKind.Image || self.kind == ControlKind.Canvas || self.kind == ControlKind.Stage || self.kind == ControlKind.Video; }
 }
 
 @realtime bool isQtField(ControlKind kind) {

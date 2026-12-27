@@ -18,15 +18,24 @@ public class Tar {
 
 	/// Adds a file. Its `name` has `/` between its parts.
 	public void add(string name, const MemoryRange<u8> data, bool isProgram) {
+		self.addEntry(name, data, "0", isProgram ? PROGRAM_MODE : FILE_MODE);
+	}
+
+	/// Adds a folder, whose `name` ends with `/`.
+	public void addFolder(string name) {
+		self.addEntry(name, MemoryRange.allocate<u8>(0), "5", PROGRAM_MODE);
+	}
+
+	private void addEntry(string name, const MemoryRange<u8> data, string kind, i64 mode) {
 		i64 cut = placeToCut(name);
 		MemoryRange<u8> head = MemoryRange.allocate<u8>(BLOCK);
 		put(head, 0, name.slice(cut == 0 ? 0 : cut + 1, name.length));
-		putNumber(head, 100, 8, isProgram ? PROGRAM_MODE : FILE_MODE);
+		putNumber(head, 100, 8, mode);
 		putNumber(head, 108, 8, 0);
 		putNumber(head, 116, 8, 0);
 		putNumber(head, 124, 12, data.length);
 		putNumber(head, 136, 12, DATE);
-		put(head, 156, "0");
+		put(head, 156, kind);
 		put(head, 257, "ustar");
 		put(head, 263, "00");
 		put(head, 265, "root");

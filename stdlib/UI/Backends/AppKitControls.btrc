@@ -13,7 +13,7 @@ import Library.UI.MaterialCatalog;
 import Library.UI.RawAppKit;
 import Library.UI.Services.{AppKitServices, Links, Menu};
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{ControlHost, FieldParts, NodeMenu, TextParts, ValueText, ViewTree};
+import Library.UI.Tree.{CanvasParts, ControlHost, FieldParts, NodeMenu, TextParts, ValueText, ViewTree};
 import Library.UI.View.View;
 
 const i64 APPKIT_POLICY_REGULAR = 0;
@@ -249,7 +249,7 @@ NSView? makeNativeControlView(ControlKind kind, NSView? windowRoot) {
 				NSScrollView_setHasHorizontalScroller(sv, false);
 			}
 			return sv;
-		case ControlKind.Grid, ControlKind.Form, ControlKind.Section, ControlKind.Row:
+		case ControlKind.Grid, ControlKind.Form, ControlKind.Section, ControlKind.Row, ControlKind.Pages, ControlKind.Places, ControlKind.Notice:
 			return makeFlippedView("BtrcUiFlippedView");
 		case ControlKind.Surface:
 			return makeFlippedView("BtrcUiFlippedVisualEffectView");
@@ -309,6 +309,17 @@ NSView? makeNativeControlView(ControlKind kind, NSView? windowRoot) {
 			}
 			return iv;
 		case ControlKind.Canvas:
+			return makeFlippedView("BtrcUiFlippedView");
+		case ControlKind.Stage:
+			NSView? stage = makeFlippedView("BtrcUiFlippedView");
+			CALayer? metal = stage != null ? CAMetalLayer_new() : null;
+			if (stage != null && metal != null) {
+				CALayer_setContentsGravity(metal, kCAGravityTopLeft());
+				NSView_setLayer(stage, metal);
+				NSView_setWantsLayer(stage, true);
+			}
+			return stage;
+		case ControlKind.Video:
 			return makeFlippedView("BtrcUiFlippedView");
 		case ControlKind.WebView:
 			return makeFlippedView("BtrcUiFlippedView");
@@ -418,14 +429,15 @@ void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind
 			NSProgressIndicator_setDoubleValue(v, tree.progressOf(handle));
 		}
 	} else if (kind == ControlKind.LevelIndicator) {
-		if ((dirtyMask & (PROP_BIT_MIN_VALUE | PROP_BIT_MAX_VALUE)) != 0) {
+		if ((dirtyMask & (PROP_BIT_MIN_VALUE | PROP_BIT_MAX_VALUE | PROP_BIT_VALUE | PROP_BIT_PROGRESS)) != 0) {
 			f64 lo = tree.minValueOf(handle);
 			f64 hi = tree.maxValueOf(handle);
 			f64 span = Math.max(0.0, hi - lo);
+			var (warnMark, critMark) = levelMarksOf(tree, handle);
 			NSLevelIndicator_setMinValue(v, lo);
 			NSLevelIndicator_setMaxValue(v, hi);
-			NSLevelIndicator_setWarningValue(v, lo + span * LEVEL_WARNING_RATIO);
-			NSLevelIndicator_setCriticalValue(v, lo + span * LEVEL_CRITICAL_RATIO);
+			NSLevelIndicator_setWarningValue(v, lo + span * warnMark);
+			NSLevelIndicator_setCriticalValue(v, lo + span * critMark);
 		}
 		if ((dirtyMask & PROP_BIT_PROGRESS) != 0) {
 			NSControl_setDoubleValue(v, tree.progressOf(handle));

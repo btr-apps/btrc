@@ -1,0 +1,157 @@
+//! Landmarks: screen-reader landmark regions, F6 / Shift+F6 landmark cycling, and live screen-reader announcements.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Concurrency.{MainQueue, MainReceivers};
+import Library.UI.Backends.UIBackend;
+import Library.UI.ControlCatalog;
+import Library.UI.Layout.LayoutFrame;
+import Library.UI.Tree.{ControlHost, FocusScopes, NodeExtras, ViewTree};
+import Library.UI.View.View;
+
+/// Whether `node` is a landmark region (explicit `.region(...)`, a `Toolbar`, or `Places` navigation).
+public bool isLandmark(ViewTree tree, Handle<View> node) {
+	if (!tree.isValid(node)) {
+		return false;
+	}
+	if (!regionOf(tree, node).isEmpty) {
+		return true;
+	}
+	ControlKind kind = tree.kindOf(node);
+	return kind == ControlKind.Toolbar || kind == ControlKind.Places;
+}
+
+/// Human-readable landmark name for `node`.
+public string landmarkNameOf(ViewTree tree, Handle<View> node) {
+	string own = regionOf(tree, node);
+	if (!own.isEmpty) {
+		return own;
+	}
+	ControlKind kind = tree.kindOf(node);
+	if (kind == ControlKind.Toolbar) {
+		return "Toolbar";
+	}
+	if (kind == ControlKind.Places) {
+		return "Navigation";
+	}
+	return "";
+}
+
+/// Visible landmarks of `host` in paint order (within the active dialog if one is open).
+public Vector<Handle<View>> landmarksIn(ControlHost host) {
+	ViewTree tree = host.tree;
+	LayoutFrame frame = host.layout.frame;
+	Handle<View> dialog = host.focus.dialog;
+	Vector<Handle<View>> found = [];
+	for (i64 i = 0; i < frame.visibleNodeCount; i += 1) {
+		Handle<View> node = tree.handleAtSlot(frame.topoSlotAt(i));
+		if (!tree.isValid(node) || !host.isShown(node)) {
+			continue;
+		}
+		if (!dialog.isNone && !FocusScopes.isIn(tree, node, dialog)) {
+			continue;
+		}
+		if (isLandmark(tree, node)) {
+			found.push(node);
+		}
+	}
+	return found;
+}
+
+/// First focusable node inside `landmark` (or `landmark` itself if focusable) in paint order.
+Handle<View> firstFocusableIn(ControlHost host, Handle<View> landmark) {
+	ViewTree tree = host.tree;
+	LayoutFrame frame = host.layout.frame;
+	for (i64 i = 0; i < frame.visibleNodeCount; i += 1) {
+		Handle<View> node = tree.handleAtSlot(frame.topoSlotAt(i));
+		if (tree.isValid(node) && FocusScopes.isIn(tree, node, landmark) && host.focus.canFocus(host, node)) {
+			return node;
+		}
+	}
+	return Handle();
+}
+
+/// Moves focus to the next (or previous, for `backward`) landmark region, as F6 / Shift+F6 does.
+public bool cycleLandmark(ControlHost host, bool backward = false) {
+	Vector<Handle<View>> regions = landmarksIn(host);
+	if (regions.isEmpty) {
+		return false;
+	}
+	Handle<View> current = host.focusedHandle;
+	i64 at = -1;
+	if (!current.isNone && host.tree.isValid(current)) {
+		for (i64 i = 0; i < regions.length; i += 1) {
+			if (FocusScopes.isIn(host.tree, current, regions[i])) {
+				at = i;
+			}
+		}
+	}
+	i64 step = backward ? -1 : 1;
+	i64 start = at < 0 ? (backward ? regions.length - 1 : 0) : (at + step + regions.length) % regions.length;
+	for (i64 tried = 0; tried < regions.length; tried += 1) {
+		i64 idx = (start + tried * step + regions.length * 2) % regions.length;
+		Handle<View> target = firstFocusableIn(host, regions[idx]);
+		if (!target.isNone) {
+			host.setFocus(target);
+			host.tree.isFocusMarked = true;
+			i64? slot = host.tree.slotOf(target);
+			if (slot != null) {
+				host.tree.markDirtySlot(slot, PROP_BIT_FOCUSED);
+			}
+			return true;
+		}
+	}
+	return false;
+}
+
+/// Program-level live announcement record so `UI.announce(...)` reaches the active backend and tests can verify announcements.
+class AnnouncementHub implements IKeptByProgram {
+	@weak ControlHost? activeHost = null;
+	const Vector<string> spoken = [];
+
+	AnnouncementHub() {}
+}
+
+AnnouncementHub announcementHub() {
+	IKeptByProgram? found = MainThread.kept((thing) => (thing as AnnouncementHub?) != null);
+	if (found != null) {
+		AnnouncementHub? hub = found as AnnouncementHub?;
+		if (hub != null) {
+			return hub;
+		}
+	}
+	AnnouncementHub made = AnnouncementHub();
+	MainThread.keep(made);
+	return made;
+}
+
+/// Records which host is active for program-wide `UI.announce(...)` calls.
+void setActiveAnnouncementHost(ControlHost? host) {
+	announcementHub().activeHost = host;
+}
+
+/// Speaks `text` through `host`'s backend (if it implements `IUIAnnouncements`) and records it in the live announcement log.
+public void announceIn(ControlHost? host, string text, AnnouncementPriority priority = AnnouncementPriority.Polite) {
+	if (text.isEmpty) {
+		return;
+	}
+	AnnouncementHub hub = announcementHub();
+	hub.spoken.push(text);
+	ControlHost? target = host || hub.activeHost;
+	if (target != null) {
+		(target.backend as IUIAnnouncements?)?.announce(text, priority);
+	}
+}
+
+/// Announcements spoken so far in this process.
+public Vector<string> recentAnnouncements() {
+	Vector<string> copy = [];
+	for line in announcementHub().spoken {
+		copy.push(line);
+	}
+	return copy;
+}
+
+/// Clears the recorded announcement log (for tests).
+public void clearAnnouncements() {
+	announcementHub().spoken.clear();
+}

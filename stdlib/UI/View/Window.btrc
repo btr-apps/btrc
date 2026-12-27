@@ -1,5 +1,6 @@
 //! Window: a window of an app with its title, its toolbar and its content.
 
+import Library.Commands.{Command, Commands, Document};
 import Library.Core.Collections.Handle;
 import Library.Core.Memory.Runtime;
 import Library.UI.ControlCatalog;
@@ -7,7 +8,7 @@ import Library.UI.MaterialCatalog;
 import Library.UI.Question;
 import Library.UI.Tree.{ControlHost, Display, LookParts, Session, TextParts};
 import Library.UI.Layout.LayoutAlign;
-import Library.UI.View.View;
+import Library.UI.View.{DocumentWindow, Notices, View};
 
 /// A window. `UI.window` makes one, and it opens when the app runs.
 public class Window {
@@ -23,8 +24,13 @@ public class Window {
 	private @ui Function<View()>? newest = null;
 	Vector<View> tools = [];
 	View? mounted = null;
+	/// The document shown by this window, if `shows` was called, and the question asked before closing.
+	private IDocument? shownDocument = null;
+	private @ui Function<Question?()>? closeGuard = null;
 	/// The session that shows it, if `UI.run` has opened it.
 	@weak UISession? session = null;
+	/// The host where this window is mounted (populated by `mount` for both `UI.run` and headless sessions).
+	@weak private ControlHost? mountedHost = null;
 
 	Window(@ui Function<string()> title, f64 width, f64 height, TitleBar titleBar) {
 		if (!(width >= 1.0 && height >= 1.0)) {
@@ -52,7 +58,8 @@ public class Window {
 	public bool isActive { get => self.session.isActive == true; }
 
 	/// Closes the window that `UI.run` has opened, as a click on its button does. The app ends with its last window. A phone and a
-	/// browser don't let an app do that, and there nothing happens. iPadOS closes only a window in front, and one behind stays open.
+	/// browser don't let an app do that, and there nothing happens. iPadOS closes only a window in front, so one
+	/// behind comes to the front for a moment first.
 	public void close() {
 		self.session.backend?.closeWindow();
 	}
@@ -67,6 +74,15 @@ public class Window {
 		session.ask(question);
 	}
 
+	/// Shows a short transient notice (or a persistent top banner while `stays` is true), with optional Undo or `action` button, and announces it to screen readers.
+	public NoticeHandle tells(string text, bool undo = false, @lazy @ui Function<bool()>? stays = null, Command? action = null, f64 durationSeconds = 4.0) {
+		ControlHost? host = self.session.host || self.mountedHost;
+		if (host == null) {
+			throw StateError(f"the window '{self.title}' isn't open");
+		}
+		return host.notices.tell(host, text, undo, stays, action, durationSeconds);
+	}
+
 	/// What the window shows. While live reload runs the app, the argument is evaluated again after each edit, so the window then shows
 	/// what the newest functions build, and what a person does in it goes on.
 	public Window body(@lazy @ui Function<View()> content) {
@@ -79,6 +95,88 @@ public class Window {
 	public Window toolbar(Vector<View> tools) {
 		self.tools = tools;
 		return self;
+	}
+
+	/// Associates `document` with this window: exposes its file path and edited state, attaches it to the window's commands, and guards
+	/// closing with an unsaved-changes question when edits haven't been saved yet.
+	public Window shows(IDocument document) {
+		self.shownDocument = document;
+		return self;
+	}
+
+	/// Sets a question to ask before closing the window; returning `null` allows closing immediately.
+	public Window beforeClose(@ui Function<Question?()> ask) {
+		self.closeGuard = ask;
+		return self;
+	}
+
+	/// The path of the file shown in this window, or `""` when none is attached.
+	public string representedFile {
+		get {
+			IDocument? doc = self.shownDocument;
+			return doc == null ? "" : doc.pathText;
+		}
+	}
+
+	/// Whether the document shown in this window has unsaved edits.
+	public bool isDocumentEdited {
+		get {
+			IDocument? doc = self.shownDocument;
+			return doc != null && doc.hasUnsavedEdits;
+		}
+	}
+
+	/// Asks the window to close, running `beforeClose` or the attached document's unsaved-changes question first. Returns whether the window
+	/// closed immediately.
+	public bool requestClose(UISession? session = null) {
+		UISession? target = session || self.session;
+		@ui Function<Question?()>? guard = self.closeGuard;
+		Question? question = guard != null ? guard() : null;
+		IDocument? doc = self.shownDocument;
+		if (question == null && doc != null) {
+			if (doc.isCurrentlySaving && doc.savesAutomatically) {
+				doc.whenSaved((error) => {
+					if (error.isEmpty) {
+						if (target != null) {
+							target.backend.closeWindow();
+						} else {
+							@weak(self)?.close();
+						}
+					} else {
+						Question? failedQuestion = documentCloseQuestion(doc, () => {
+							if (target != null) {
+								target.backend.closeWindow();
+							} else {
+								@weak(self)?.close();
+							}
+						});
+						if (failedQuestion != null && target != null) {
+							target.ask(failedQuestion);
+						}
+					}
+				});
+				return false;
+			}
+			question = documentCloseQuestion(doc, () => {
+				if (target != null) {
+					target.backend.closeWindow();
+				} else {
+					@weak(self)?.close();
+				}
+			});
+		}
+		if (question != null) {
+			if (target != null) {
+				target.ask(question);
+			}
+			return false;
+		}
+		if (target != null) {
+			target.backend.closeWindow();
+		} else {
+			self.close();
+		}
+		return true;
 	}
 
 	/// Makes the window's nodes. After an error none of them is there. An app gives its windows to `UI.run` instead.
@@ -101,14 +199,23 @@ public class Window {
 			parts.push(content.grow());
 		}
 		TitleBar bar = self.titleBar;
+		IDocument? doc = self.shownDocument;
+		Commands? commands = host.commands;
+		if (doc != null && commands != null) {
+			doc.attachCommands(commands);
+		}
 		View root = View(ControlKind.Window, parts).with((live, node) => {
 			setTitleBar(live.tree, node, bar);
 			live.tree.setAlign(node, LayoutAlign.Stretch);
-		}).bind<string>(self.titled, (live, node, now) => {
+		}).bind<string>(() => {
+			string title = self.titled();
+			return doc != null && !doc.savesAutomatically && doc.hasUnsavedEdits && !title.endsWith("*") ? f"{title} *" : title;
+		}, (live, node, now) => {
 			live.tree.setTitle(node, now);
 		});
 		Handle<View> made = root.mount(host, Handle());
 		self.mounted = root;
+		self.mountedHost = host;
 		if (self.newest != null) {
 			// The host keeps the window for this, since an app can let go of it as soon as its nodes are there.
 			host.renew = () => {
@@ -144,6 +251,7 @@ public class Window {
 	/// Takes the window's nodes away and ends their bindings.
 	public void unmount(ControlHost host) {
 		host.renew = null;
+		self.mountedHost = null;
 		self.mounted?.unmount(host);
 		self.mounted = null;
 	}

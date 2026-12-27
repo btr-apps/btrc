@@ -62,6 +62,10 @@ public class GestureRecognizer {
 
 	@inline @realtime public bool isActive { get => self.phase != GesturePhase.Idle; }
 
+	/// Whether one click with a mouse opens what has `View.opens`, and not a double click. On a phone it always does, and on a desktop where the
+	/// person has set that for all apps. One tap of a finger opens it everywhere.
+	public bool opensWithOneClick = false;
+
 	/// Begins a press on `target` at `(x, y)`. A drag from there changes `initialValue` by `valuePerPixel` for each point.
 	@realtime public void pointerDown(Handle<View> target, f64 x, f64 y, f64 initialValue = 0.0, f64 minValue = 0.0, f64 maxValue = 1.0, f64 valuePerPixel = 0.005, bool reverseX = false) {
 		if (!Math.isFinite(x) || !Math.isFinite(y)) {

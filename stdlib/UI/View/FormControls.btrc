@@ -503,7 +503,7 @@ View attachSuggestions(View field, IValue<string> value, @ui Function<Vector<str
 }
 
 /// A collapsible section with a disclosure triangle header and lazily shown `content`.
-View disclosureView(string title, View content, State<bool> isOpen) {
+View disclosureView(@ui Function<string()> title, View content, State<bool> isOpen) {
 	View opener = View(ControlKind.Disclosure).with((host, button) => {
 		host.bind(button, (live) => {
 			live.tree.setChecked(button, isOpen.value);
@@ -515,10 +515,10 @@ View disclosureView(string title, View content, State<bool> isOpen) {
 			live.tree.setPreferredSize(button, live.look.view.openerWidth, 0.0);
 		});
 	});
-	View header = UI.row([opener, UI.label(title).grow()]).with((host, row) => {
-		host.onClick(row, (_row) => {
-			isOpen.value = !isOpen.value;
+	View heading = UI.label(title()).with((host, node) => {
+		host.onClick(node, (_node) => {
+			isOpen.value = !isOpen.peek();
 		});
 	});
-	return UI.column([header, content.visible(() => isOpen.value)]);
+	return UI.column([UI.row([opener, heading.grow()]), content.visible(() => isOpen.value)]);
 }

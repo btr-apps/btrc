@@ -1,0 +1,133 @@
+//! AppFeedback: application notifications, icon badge count, taskbar/dock progress, and automatic >1s command progress.
+
+import Library.Commands.{Command, Commands};
+import Library.Core.Concurrency.{MainQueue, MainReceivers};
+import Library.UI.Backends.UIBackend;
+import Library.UI.Services.UIServices;
+
+/// Commands running longer than one second show app-level progress automatically.
+public const i64 AUTO_PROGRESS_NANOS = 1000000000;
+
+/// One notification delivered through `UI.app.notifies(...)`.
+public class AppNotification {
+	public const string title;
+	public const string body;
+	public const Command? opensCommand;
+	public const @ui Function<void()>? opens;
+
+	public AppNotification(string title, string body = "", Command? opensCommand = null, @ui Function<void()>? opens = null) {
+		self.title = title;
+		self.body = body;
+		self.opensCommand = opensCommand;
+		self.opens = opens;
+	}
+
+	/// Runs the notification's open action, if one was supplied.
+	public void open(Commands? commands = null) {
+		@ui Function<void()>? action = self.opens;
+		if (action != null) {
+			action();
+			return;
+		}
+		Command? cmd = self.opensCommand;
+		if (cmd != null && commands != null) {
+			commands.press(cmd.name);
+		}
+	}
+}
+
+/// App-level feedback facade (`UI.app`): notifications, icon badge, taskbar/dock progress, and automatic >1s command progress.
+public class UIApp implements IKeptByProgram {
+	/// Current badge count (`0` means no badge).
+	public i64 badgeCount { get; private set; } = 0;
+	/// Explicit progress share set by the app (`0..1`), or null.
+	public f64? progressShare { get; private set; } = null;
+	/// Whether automatic progress is active because a background command ran for over 1 second.
+	public bool autoProgressActive { get; private set; } = false;
+	/// Notifications delivered during this session.
+	public const Vector<AppNotification> notifications = [];
+	private i64 workingSinceNanos = -1;
+	private bool hasExplicitProgress = false;
+
+	public UIApp() {}
+
+	/// Most recent notification, or null.
+	public AppNotification? lastNotification { get => self.notifications.isEmpty ? null : self.notifications[self.notifications.length - 1]; }
+
+	/// Delivers a system notification (typically when the app is not in front), invoking `opens` when activated.
+	public AppNotification notifies(string title, string body = "", Command? opens = null, @ui Function<void()>? onOpen = null) {
+		AppNotification entry = AppNotification(title, body, opens, onOpen);
+		self.notifications.push(entry);
+		IUIAppFeedback? feedback = applicationOfProgram() as IUIAppFeedback?;
+		if (feedback != null) {
+			feedback.notify(title, body, onOpen);
+		}
+		return entry;
+	}
+
+	/// Shows `count` as a badge on the app's icon (`<= 0` clears it).
+	public void badge(i64 count) {
+		i64 clean = Math.max(0, count);
+		self.badgeCount = clean;
+		(applicationOfProgram() as IUIAppFeedback?)?.setBadge(clean);
+	}
+
+	/// Shows progress `share` (`0..1`) on the app's icon/taskbar, or clears it for null.
+	public void progress(f64? share) {
+		f64? clean = share != null && Math.isFinite(share) ? Math.clamp(share, 0.0, 1.0) : null;
+		self.progressShare = clean;
+		self.hasExplicitProgress = clean != null;
+		if (clean != null) {
+			self.autoProgressActive = false;
+		}
+		(applicationOfProgram() as IUIAppFeedback?)?.setProgress(clean);
+	}
+
+	/// Tracks long-running commands in `commands.working`; after 1 second without explicit progress, activates app progress automatically and clears it when done.
+	public void trackCommands(Commands commands, i64 nowNanos) {
+		bool busy = commands.hasWorking;
+		if (!busy) {
+			self.workingSinceNanos = -1;
+			if (self.autoProgressActive) {
+				self.autoProgressActive = false;
+				if (!self.hasExplicitProgress) {
+					self.progressShare = null;
+					(applicationOfProgram() as IUIAppFeedback?)?.setProgress(null);
+				}
+			}
+			return;
+		}
+		if (self.workingSinceNanos < 0) {
+			self.workingSinceNanos = nowNanos;
+			return;
+		}
+		if (!self.hasExplicitProgress && !self.autoProgressActive && nowNanos - self.workingSinceNanos >= AUTO_PROGRESS_NANOS) {
+			self.autoProgressActive = true;
+			(applicationOfProgram() as IUIAppFeedback?)?.setProgress(0.0);
+		}
+	}
+
+	/// Resets recorded state (for tests).
+	public void reset() {
+		self.badgeCount = 0;
+		self.progressShare = null;
+		self.autoProgressActive = false;
+		self.hasExplicitProgress = false;
+		self.workingSinceNanos = -1;
+		self.notifications.clear();
+	}
+}
+
+/// The singleton `UIApp` for this process.
+public UIApp currentApp() {
+	IKeptByProgram? found = MainThread.kept((thing) => (thing as UIApp?) != null);
+	if (found != null) {
+		UIApp? app = found as UIApp?;
+		if (app != null) {
+			return app;
+		}
+	}
+	UIApp made = UIApp();
+	MainThread.keep(made);
+	return made;
+}

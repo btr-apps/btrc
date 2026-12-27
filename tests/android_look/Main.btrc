@@ -1,0 +1,37 @@
+//! Main: the look window with Android's views.
+
+import Library.Core.Concurrency.{MainQueue, MainReceivers};
+import Library.Interop.Android.RawNDK;
+import Library.UI.Backends.PlatformApplication;
+import UILook.Look;
+
+/// The first version whose own settings have rows on cards.
+const i32 HAS_CARDS = 36;
+
+/// Android calls the app after `main` has ended, so the program keeps the window.
+class Shown implements IKeptByProgram {
+	const LookWindow made;
+	const AndroidApplication system = AndroidApplication();
+
+	Shown(LookWindow made) {
+		self.made = made;
+	}
+}
+
+void main() {
+	LookWindow made = LookWindow();
+	made.weakLines = [];
+	made.hasCards = android_get_device_api_level() >= HAS_CARDS;
+	made.also = (session, _name) => {
+		LookWindow? window = @weak(made);
+		if (window != null) {
+			window.bars = session.safeArea;
+		}
+	};
+	Shown shown = Shown(made);
+	MainThread.keep(shown);
+	shown.system.run(() => made.open(shown.system), null, () => {
+		made.session?.closeAtOnce();
+		made.finish();
+	});
+}
