@@ -21,8 +21,8 @@ public class DocSample {
 	public const string code;
 
 	DocSample(string file, i64 line, Vector<string> words, Vector<string> body) {
-		i64 error = indexOf(words, "error");
-		SampleMode mode = indexOf(words, "ignore") >= 0 ? SampleMode.Ignore : indexOf(words, "compile-only") >= 0 ? SampleMode.CompileOnly : error >= 0 ? SampleMode.Error : SampleMode.Run;
+		i64 error = words.indexOf("error");
+		SampleMode mode = words.contains("ignore") ? SampleMode.Ignore : words.contains("compile-only") ? SampleMode.CompileOnly : error >= 0 ? SampleMode.Error : SampleMode.Run;
 		self.file = file;
 		self.line = line;
 		self.mode = mode;
@@ -74,15 +74,6 @@ public class DocSample {
 		}
 		return found;
 	}
-}
-
-i64 indexOf(Vector<string> words, string word) {
-	for (i64 i = 0; i < words.length; i += 1) {
-		if (words[i] == word) {
-			return i;
-		}
-	}
-	return -1;
 }
 
 /// The words behind the name of `language` in a line that opens a sample of it, or null for any other line.

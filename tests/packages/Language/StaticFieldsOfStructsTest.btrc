@@ -1,0 +1,68 @@
+//! Static fields and constants whose values are structs, vectors and what the compiler computes.
+
+import Library.Testing.Test;
+
+enum Color : i32 { Red = 0, Green = 1 }
+const f32x2 BASE_V = f32x2(1.5, 2.5);
+const i64 SCALAR_K = (1 + 2) * 3 - 4;
+
+struct Pt {
+	public i64 x;
+	public i64 y = 4;
+}
+
+struct GoodStatic {
+	public static i64 a = SCALAR_K;
+	public static bool b = true && !false;
+	public static i32 n = i32(10);
+	public static f64 f = f64(5);
+	public static i64 t = true ? 7 : 8;
+	public static i64 sz = @sizeOf<Pt>();
+	public static i64 al = @alignOf<Pt>();
+	public static Color col = Color.Green;
+	public static f32x2 v = BASE_V;
+	public static f32x4 v4 = f32x4(1.0);
+	public static f32x4x4 m4 = f32x4x4(1.0);
+	public static Pt pt = Pt(3);
+}
+
+@test void aStaticFieldHasAValueThatNeedsNoCode() {
+	Test.prints(["5|10|7|16|8|1.5|3|true"]);
+	f32x4 sum = f32x4(1.0) + f32x4(2.0);
+	bool ok = GoodStatic.b && Pt(1, 2) == Pt(1, 2) && sum.x == 3.0 && GoodStatic.col == Color.Green;
+	Console.print(f"{GoodStatic.a}|{GoodStatic.n}|{GoodStatic.t}|{GoodStatic.sz}|{GoodStatic.al}|{GoodStatic.v.x}|{GoodStatic.pt.x}|{ok}");
+}
+
+struct Half {
+	public f16 value;
+	public static f16 one = f16(1.0);
+	public static Half two = Half(f16(2.0));
+}
+
+@test void aHalfIsMadeAtItsFirstUse() {
+	Test.prints(["1 2"]);
+	Console.print(f"{f32(Half.one)} {f32(Half.two.value)}");
+}
+
+const f64 K = 2.0;
+
+public struct Place {
+	public f64 x = 0.0;
+	public f64 y = 0.0;
+	public static const Place ZERO = Place(0.0, 0.0);
+	public static const f64 N = 4.0;
+	public static const Place SCALED = Place(K, Place.N);
+	public static Place cur = Place.ZERO;
+}
+
+const Place MOD = Place(1.0, 3.0);
+
+class Holder {
+	public static Place saved = MOD;
+}
+
+@test void aStructIsAConstant() {
+	Test.prints(["3,7"]);
+	Place.cur = Place(Place.SCALED.x + Holder.saved.x, Place.SCALED.y + Holder.saved.y);
+	Console.print(f"{Place.cur.x},{Place.cur.y}");
+}

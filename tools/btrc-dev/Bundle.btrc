@@ -191,7 +191,7 @@ public string writeBundle(JSONNode built, string package, string profile, string
 	string target = built["target"].text;
 	if (!built["executable"].isNull) {
 		string program = built["executable"].text;
-		app = AppFacts(package);
+		app = AppFacts(package, program);
 		packed = packApp(app, program, sources, target, out, signer);
 		sources.insert(0, program);
 	}

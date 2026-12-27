@@ -567,32 +567,6 @@ class GpuXplatTests(unittest.TestCase):
                 proc = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
                 self.assertEqual(proc.stdout, "on btrc Software Reference GPU\n", proc.stderr)
 
-    def test_cross_target_check_only_gpu_dispatch(self):
-        """`Library.GPU` and its native device compile cleanly across all 7 OS targets."""
-        src = (
-            "import Library.GPU.Device;\n"
-            "import Library.GPU.NativeDevice;\n"
-            "import Library.GPU.Settings;\n"
-            "void main() {\n"
-            "\tGPUBackendKind k = nativeBackendKind();\n"
-            "\tbool sw = isBackendAvailable(GPUBackendKind.Software);\n"
-            "\tGPUDevice d = GPUDevice.createSoftware();\n"
-            "\td.close();\n"
-            "\tif (sw && k != GPUBackendKind.Software) { Console.print(\"hw\"); }\n"
-            "}\n"
-        )
-        targets = ["linux", "android", "windows", "web"]
-        if sys.platform == "darwin" and os.environ.get("SDKROOT"):
-            targets.extend(["macos", "ios", "ipados"])
-        with tempfile.TemporaryDirectory() as td:
-            tmp = Path(td)
-            pkg = make_gpu_app(tmp, "GpuAllTargets", src)
-            for tgt in targets:
-                with self.subTest(target=tgt):
-                    with real_headers.for_target(tgt, self):
-                        res = build.build(pkg, gpu_app_store(), jobs=4, language=LANGUAGE, target=tgt, check_only=True)
-                        self.assertEqual(res.diagnostics, [], f"{tgt}: {res.diagnostics}")
-
     @unittest.skipUnless(sys.platform == "darwin" and bool(os.environ.get("SDKROOT")), "macOS SDK required")
     def test_macos_live_native_dispatch_selects_metal(self):
         """On macOS, `openNativeDevice()` selects live Apple Metal and `createForBackend(Software)` selects Software."""

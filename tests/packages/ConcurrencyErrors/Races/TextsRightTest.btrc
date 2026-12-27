@@ -1,0 +1,60 @@
+//! Texts in two threads. In none of these does a thread change what another uses at the same time, so the compiler accepts them.
+
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Concurrency.Task;
+
+class Box {
+	public string s = "a";
+	public Vector<i64> v = [1];
+	public Box? next = null;
+}
+
+class Stream {
+	Vector<VoidTask> tasks = [];
+	Atomic<i64> n = Atomic<i64>(0);
+	public void start() {
+		self.tasks.push(spawn(() => {
+			for (i64 i = 0; i < 1000000; i += 1) {
+				self.tick();
+			}
+		}));
+	}
+	@send public void tick() {
+		self.n.add(1);
+	}
+}
+
+void anObjectEndsOnItsOwnThread() {
+	Box b = Box();
+	for (i64 k = 0; k < 20; k += 1) {
+		Stream s = Stream();
+		s.start();
+	}
+	Console.print("end");
+}
+
+class Keep {
+	string s = "a";
+	@send public string name {
+		get => self.s;
+		set {
+			self.s = value;
+		}
+	}
+}
+
+/// A setter that is @send.
+void aSetterThatIsSend() {
+	Box b = Box();
+	Keep k = Keep();
+	VoidTask t = spawn(() => {
+		for (i64 i = 0; i < 100000; i += 1) {
+			k.name = f"a new text {i} that is long enough for the heap";
+		}
+	});
+	for (i64 i = 0; i < 100000; i += 1) {
+		k.name = f"a new text {i} that is long enough for the heap";
+	}
+	t.join();
+	Console.print("end");
+}

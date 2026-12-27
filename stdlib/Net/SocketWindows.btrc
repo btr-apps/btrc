@@ -285,8 +285,16 @@ class PlatformTCPListener {
 		return self.sock.localAddr();
 	}
 
-	/// The number that a `Poller` waits for.
-	@send i64 handle { get => self.sock.handle; }
+	/// The number that a `Poller` waits for, or -1 once the socket is closed.
+	@noThrow @send i64 handle {
+		get {
+			try {
+				return self.sock.handle;
+			} catch (IError closed) {
+				return -1;
+			}
+		}
+	}
 
 	@noThrow @realtime @send bool isClosed { get => self.sock.isClosed; }
 
@@ -314,8 +322,16 @@ class PlatformRawSocket {
 		self.sock.close();
 	}
 
-	/// The number that a `Poller` waits for.
-	i64 handle { get => self.sock.handle; }
+	/// The number that a `Poller` waits for, or -1 once the socket is closed.
+	@noThrow i64 handle {
+		get {
+			try {
+				return self.sock.handle;
+			} catch (IError closed) {
+				return -1;
+			}
+		}
+	}
 
 	u64 rawSocketId() {
 		return self.sock.id();

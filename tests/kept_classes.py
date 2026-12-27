@@ -61,7 +61,8 @@ IGNORED = {"build", "__pycache__", ".git", ".suite", ".ruff_cache"}
 RUN_BY_ENGINE = ("binder", "declarations", "declaration-readers", "formatter", "packages", "shader-writer", "tool-requests")
 IN_STORE = re.compile(r"(?P<package>(?P<store>.*)/tools/\w{16,}/(?P<name>[\w-]+))(/build/|$)")  # a tool in the copy that a store has of tools/
 # Variables that say where something is kept, and not what a test finds.
-PLACES = {"BTRC_SHARED_STORE", "BTRC_TOOL_STORE", "BTRC_JOB_TIMES", "BTRC_KEPT_CLASSES", "BTRC_KEPT_ROOT", "BTRC_KEPT_STATE", "BTRC_FORGET"}
+PLACES = {"BTRC_SHARED_STORE", "BTRC_TOOL_STORE", "BTRC_JOB_TIMES", "BTRC_KEPT_CLASSES", "BTRC_KEPT_ROOT", "BTRC_KEPT_STATE", "BTRC_FORGET",
+          "BTRC_DEVICES_HOME", "BTRC_DEVICES_PORT", "BTRC_SUITE_PHONES", "BTRC_SUITE_MEMORY"}
 WORLD = ("PATH", "SDKROOT", "DEVELOPER_DIR", "LANG", "LC_ALL", "DISPLAY", "WAYLAND_DISPLAY", "XDG_SESSION_TYPE", "LD_LIBRARY_PATH")
 
 
@@ -69,7 +70,7 @@ def hidden(path: str) -> bool:
     """Whether a place outside of the repository is no need: what tests write, and what the system makes up."""
     ours = [os.environ[each] for each in PLACES if each in os.environ and each != "BTRC_KEPT_ROOT"]
     return path.startswith(("/dev/", "/proc/", "/sys/", tempfile.gettempdir(), os.path.realpath(tempfile.gettempdir()), str(KEPT),
-                            os.path.expanduser("~/.cache/btrc/store/"), *(each for each in ours if os.path.isabs(each))))
+                            os.path.expanduser("~/.cache/btrc/store/"), os.path.expanduser("~/.cache/btrc/devices/"), *(each for each in ours if os.path.isabs(each))))
 
 
 # What a class reads: lines of JSON in one file, from its process and from those that it forks.

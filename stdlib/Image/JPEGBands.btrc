@@ -4,7 +4,7 @@
 //! coefficients of a band can only be read after those of the one before it. Then one processor reads the next few bands while the
 //! others draw the last few.
 
-import Library.Core.Concurrency.Atomic;
+import Library.Core.Concurrency.{Atomic, Thread};
 import Library.Core.Memory.Runtime;
 import Library.Image.{InkTable, JPEGFrame, JPEGMarkers, JPEGPixels, JPEGReader, JPEGScan};
 
@@ -50,6 +50,7 @@ class JPEGBandDrawer {
 			i64 end = self.read(from, Math.min(from + self.rows, self.mcuRows));
 			for (i64 row = from; row < end; row += 1) {
 				self.pixels.add(self.blocks, row);
+				Thread.giveWay();
 			}
 			band = self.next.add(1);
 		}
@@ -148,6 +149,7 @@ struct JPEGStep {
 			i64 from = self.band == 0 ? self.drawn.first : self.drawn.ends[self.band - 1];
 			for (i64 row = from; row < self.drawn.ends[self.band]; row += 1) {
 				pixels.add(self.drawn.bands[self.band], row);
+				Thread.giveWay();
 			}
 		}
 	}

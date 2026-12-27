@@ -1,6 +1,7 @@
 //! TIFFCodec: reads and writes TIFF images of 8 and 16 bits and of floats, in pure btrc.
 
 import Library.Core.Bytes.Bytes;
+import Library.Core.Concurrency.Thread;
 import Library.Image.{ColorProfile, ColorSpace, DecodeLimit, DecodedRows, Exif, ExifTables, Image, PixelFormat, TIFFBytes, TIFFCompression, TIFFUnpacker, TIFFWriter};
 
 /// EXIF's tag for the color space of an image without a profile, and its code for sRGB.
@@ -297,6 +298,7 @@ class TIFFDecoder {
 				check = unpacker.check == RowCheck.Unchecked ? check : (check == RowCheck.Unconfirmed ? check : unpacker.check);
 				i64 columns = Math.min(blockW, self.width - bx * blockW);
 				for (i64 row = 0; row < got; row += 1) {
+					Thread.giveWay();
 					i64 to = (top + row) * self.width + bx * blockW;
 					if (isCopied) {
 						image.bytes.copyRange(to * self.samples, block, row * rowBytes, columns * self.samples);
@@ -330,8 +332,12 @@ class TIFFDecoder {
 	private static void makeOpaque(Image image, i64 top, i64 rows) {
 		PixelFormat format = image.format;
 		if (format.hasAlpha) {
-			for (i64 at = top * image.strideBytes; at < (top + rows) * image.strideBytes; at += format.bytesPerPixel) {
-				format.setAlphaAt(image.bytes, at, 1.0);
+			for (i64 row = top; row < top + rows; row += 1) {
+				i64 start = row * image.strideBytes;
+				for (i64 at = start; at < start + image.strideBytes; at += format.bytesPerPixel) {
+					format.setAlphaAt(image.bytes, at, 1.0);
+				}
+				Thread.giveWay();
 			}
 		}
 	}
@@ -397,6 +403,7 @@ class TIFFDecoder {
 				}
 			}
 			image.writeRow(y, row);
+			Thread.giveWay();
 		}
 	}
 }

@@ -1,0 +1,395 @@
+//! Words: the names and whole numbers that the binder compares, and the names that it makes.
+
+import Binder.Names;
+import Library.Core.Data.JSON;
+import ToolRequests.Requests;
+
+/// What a name ends with in a wrapper beside a parameter's own: no other parameter can have such a name.
+Vector<string> endings() {
+	return ["raw", "buf", "bufs", "ptrs", "tmp", "out", "arr", "wrap", "len", "i", "jref", "h"];
+}
+
+Set<string> setFrom(Vector<string> all) {
+	Set<string> made = Set<string>();
+	for each in all {
+		made.add(each);
+	}
+	return made;
+}
+
+/// Ends the work on a binding with an error, if something is wrong.
+void refuse(bool isWrong, @lazy Function<string()> why) {
+	if (isWrong) {
+		throw Refusal([why()]);
+	}
+}
+
+/// A refusal of what one place of the binding says in btrc.toml, as a path of keys and places in lists.
+class Misstated extends Refusal {
+	const Vector<JSONValue> at;
+
+	Misstated(Vector<JSONValue> at, string why) {
+		super([why]);
+		self.at = at;
+	}
+}
+
+/// A whole number: its sign, and its size.
+struct Whole {
+	const bool isNegative;
+	const u64 size;
+	/// Whether no type of 64 bits holds it.
+	const bool isTooLarge;
+
+	Whole(u64 size, bool isNegative = false, bool isTooLarge = false) {
+		self.size = size;
+		self.isNegative = isNegative && (size != 0 || isTooLarge);
+		self.isTooLarge = isTooLarge;
+	}
+
+	bool isBelow(Whole other) {
+		if (self.isNegative != other.isNegative) {
+			return self.isNegative;
+		}
+		bool isSmaller = self.isTooLarge == other.isTooLarge ? self.size < other.size : other.isTooLarge;
+		bool isEqual = self.isTooLarge == other.isTooLarge && self.size == other.size;
+		return !isEqual && isSmaller != self.isNegative;
+	}
+
+	bool isIn(Range range) {
+		return !self.isBelow(range.low) && !range.high.isBelow(self);
+	}
+
+	string toString() {
+		return self.isNegative ? f"-{self.size}" : f"{self.size}";
+	}
+}
+
+/// The numbers that a type of whole numbers has.
+struct Range {
+	const Whole low;
+	const Whole high;
+
+	Range(Whole low, Whole high) {
+		self.low = low;
+		self.high = high;
+	}
+
+	bool isSigned { get => self.low.isNegative; }
+
+	/// The highest number less the lowest, for types of at most 64 bits.
+	u64 width { get => self.high.size + self.low.size; }
+}
+
+/// The whole number that a text is, in the digits of C, or null for any other text.
+Whole? wholeIn(string text) {
+	bool isNegative = text.startsWith("-");
+	string digits = isNegative ? text.sliceFrom(1) : text;
+	u64 base = 10;
+	i64 at = 0;
+	if (digits.length > 2 && (digits.startsWith("0x") || digits.startsWith("0X"))) {
+		base = 16;
+		at = 2;
+	} else if (digits.startsWith("0")) {
+		base = 8;
+	}
+	if (at == digits.length) {
+		return null;
+	}
+	u64 size = 0;
+	bool isTooLarge = false;
+	for (; at < digits.length; at += 1) {
+		u8 letter = digits.byteAt(at);
+		u64 digit = 99;
+		if (letter >= '0' && letter <= '9') {
+			digit = u64(letter - '0');
+		} else if (letter >= 'a' && letter <= 'f') {
+			digit = u64(letter - 'a') + 10;
+		} else if (letter >= 'A' && letter <= 'F') {
+			digit = u64(letter - 'A') + 10;
+		}
+		if (digit >= base) {
+			return null;
+		}
+		isTooLarge = isTooLarge || size > (~u64(0) - digit) / base;
+		size = isTooLarge ? ~u64(0) : size * base + digit;
+	}
+	return Whole(size, isNegative, isTooLarge);
+}
+
+/// The parts of a text between white space.
+Vector<string> wordsIn(string text) {
+	return text.replace("\t", " ").replace("\n", " ").split(" ").filter((string word) => !word.isEmpty);
+}
+
+/// The words of a manifest or of a rule's field that has several, with commas between them.
+Vector<string> listIn(string text) {
+	return text.split(",").map((string word) => word.trim()).filter((string word) => !word.isEmpty);
+}
+
+bool isUpper(u8 letter) {
+	return letter >= 'A' && letter <= 'Z';
+}
+
+bool isDigit(u8 letter) {
+	return letter >= '0' && letter <= '9';
+}
+
+/// Whether a text can be a name in btrc and in C.
+bool isNameText(string text) {
+	for (i64 at = 0; at < text.length; at += 1) {
+		if (!isNamePart(text.byteAt(at)) || text.byteAt(at) >= 128) {
+			return false;
+		}
+	}
+	return !text.isEmpty && !isDigit(text.byteAt(0));
+}
+
+/// The name in btrc for a name of a header. What isn't there as a letter, a digit or `_` becomes one `_`.
+string safeName(string raw, Set<string> reserved, string otherwise = "item") {
+	StringBuilder made = StringBuilder();
+	bool hasGap = false;
+	for (i64 at = 0; at < raw.length; at += 1) {
+		u8 letter = raw.byteAt(at);
+		if (letter == '_' || letter >= 128 || !isNamePart(letter)) {
+			hasGap = true;
+			continue;
+		}
+		if (hasGap && made.length > 0) {
+			made.appendByte('_');
+		}
+		hasGap = false;
+		made.appendByte(letter);
+	}
+	string clean = made.toString();
+	string name = clean.isEmpty ? otherwise : isDigit(clean.byteAt(0)) ? f"v_{clean}" : clean;
+	return reserved.has(name) ? f"{name}_p" : name;
+}
+
+/// The name of a parameter. None of the names that its wrapper makes from it is one of another parameter.
+string parameterName(string raw, i64 at, Set<string> taken) {
+	string name = safeName(raw, taken, f"arg{at}");
+	while (taken.has(name) || hasEnding(name, taken)) {
+		name = f"{name}_{at}";
+	}
+	taken.add(name);
+	for ending in endings() {
+		taken.add(f"{name}_{ending}");
+	}
+	return name;
+}
+
+bool hasEnding(string name, Set<string> taken) {
+	for ending in endings() {
+		if (taken.has(f"{name}_{ending}")) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/// The name of a value of an enum, which no other value has.
+string valueName(string raw, i64 at, Set<string> used, Set<string> reserved) {
+	string name = safeName(raw, reserved, f"arg{at}");
+	while (used.has(name)) {
+		name = f"{name}_{at}";
+	}
+	used.add(name);
+	return name;
+}
+
+/// Whether a name begins with one of some words, and another word begins behind it.
+bool beginsWithWord(string name, Vector<string> words) {
+	for word in words {
+		if (name.startsWith(word) && (name.length == word.length || name.byteAt(word.length) == ':' || name.byteAt(word.length) == '_' || isUpper(name.byteAt(word.length)))) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/// The words that a name is made of: `CFStringCreate` has `CF`, `String` and `Create`.
+Vector<string> partsOf(string name) {
+	Vector<string> found = [];
+	i64 at = 0;
+	while (at < name.length) {
+		i64 capitals = at;
+		while (capitals < name.length && isUpper(name.byteAt(capitals))) {
+			capitals += 1;
+		}
+		i64 end = capitals;
+		if (capitals < name.length && capitals > at + 1) { // the last capital begins the next word
+			end = isLowerOrDigit(name.byteAt(capitals)) && !isDigit(name.byteAt(capitals)) ? capitals - 1 : at;
+		} else {
+			while (end < name.length && isLowerOrDigit(name.byteAt(end))) {
+				end += 1;
+			}
+			end = end == capitals && end < name.length ? at : end;
+		}
+		if (end > at) {
+			found.push(name.slice(at, end));
+		}
+		at = end > at ? end : at + 1;
+	}
+	return found;
+}
+
+bool isLowerOrDigit(u8 letter) {
+	return letter >= 'a' && letter <= 'z' || isDigit(letter);
+}
+
+/// The class for a type of C, Objective-C or Java, from the type's own name.
+string className(string type, string ending) {
+	string name = withoutStars(type);
+	if (name.endsWith(";")) {
+		i64 depth = 0;
+		while (depth < name.length && name.byteAt(depth) == '[') {
+			depth += 1;
+		}
+		string inside = name.slice(depth + 1, name.length - 1);
+		name = lastPart(inside, "/").replace("$", "_") + "Array".repeat(depth);
+	}
+	Vector<string> words = wordsIn(name);
+	if (words.length > 1) {
+		name = words[words.length - 1];
+	}
+	if (!ending.isEmpty && name.endsWith(ending) && name.length > ending.length) {
+		name = name.slice(0, name.length - ending.length);
+	}
+	if (name.endsWith("_t") && name.length > 2) {
+		name = name.slice(0, name.length - 2);
+	}
+	StringBuilder made = StringBuilder();
+	for part in name.split("_") {
+		if (!part.isEmpty) {
+			made.append(part.slice(0, 1).toUpperASCII());
+			made.append(part.sliceFrom(1));
+		}
+	}
+	string whole = made.toString();
+	whole = !whole.isEmpty && isDigit(whole.byteAt(0)) ? f"H_{whole}" : whole;
+	for (i64 at = 0; at < whole.length; at += 1) {
+		if (!isNamePart(whole.byteAt(at))) {
+			return "Handle";
+		}
+	}
+	return whole.isEmpty ? "Handle" : whole;
+}
+
+/// A type without the stars at its end.
+string withoutStars(string type) {
+	string name = type.trim();
+	while (name.endsWith("*")) {
+		name = name.slice(0, name.length - 1);
+	}
+	return name.trim();
+}
+
+/// What comes after the last `mark`, or the whole text if there is none.
+string lastPart(string text, string mark) {
+	Vector<string> parts = text.split(mark);
+	return parts[parts.length - 1];
+}
+
+/// What comes after the first `mark`, or nothing if there is none.
+string partAfter(string text, string mark) {
+	i64 at = text.indexOf(mark);
+	return at < 0 ? "" : text.sliceFrom(at + mark.length);
+}
+
+string partBefore(string text, string mark) {
+	i64 at = text.indexOf(mark);
+	return at < 0 ? text : text.slice(0, at);
+}
+
+string withoutStart(string text, string start) {
+	return text.startsWith(start) ? text.sliceFrom(start.length) : text;
+}
+
+i64 countOf(string text, u8 letter) {
+	i64 count = 0;
+	for (i64 at = 0; at < text.length; at += 1) {
+		count += text.byteAt(at) == letter ? 1 : 0;
+	}
+	return count;
+}
+
+/// A type of C with one space between its words, if it has only words and stars: `const char *`.
+string typeText(string type, string what) {
+	string text = string.join(wordsIn(type), " ");
+	refuse(!isPlainType(text), () => f"unsafe C {what} '{type}'");
+	return text;
+}
+
+bool isPlainType(string text) {
+	bool isInName = false;
+	bool isAtStart = true;
+	for (i64 at = 0; at < text.length; at += 1) {
+		u8 letter = text.byteAt(at);
+		if (letter == '*') {
+			if (isAtStart) {
+				return false;
+			}
+			isInName = false;
+		} else if (letter == ' ') {
+			isInName = false;
+		} else if (letter >= 128 || !isNamePart(letter) || !isInName && isDigit(letter)) {
+			return false;
+		} else {
+			isInName = true;
+			isAtStart = false;
+		}
+	}
+	return !isAtStart && !text.endsWith(" ");
+}
+
+/// How a type of C points: its stars, and whether `const` is before them, between them and behind them.
+struct Pointing {
+	i64 stars = 0;
+	bool isBaseConst = false;
+	bool isMiddleConst = false;
+	bool isTopConst = false;
+
+	Pointing(string type, string word) {
+		Vector<string> parts = type.split("*");
+		self.stars = parts.length - 1;
+		self.isBaseConst = hasWord(parts[0], word);
+		if (self.stars > 0) {
+			self.isTopConst = hasWord(parts[self.stars], word);
+			for (i64 at = 1; at < self.stars; at += 1) {
+				self.isMiddleConst = self.isMiddleConst || hasWord(parts[at], word);
+			}
+		}
+	}
+}
+
+/// The names in a text of C.
+Vector<string> namesIn(string text) {
+	Vector<string> found = [];
+	i64 start = -1;
+	for (i64 at = 0; at <= text.length; at += 1) {
+		bool isPart = at < text.length && isNamePart(text.byteAt(at)) && text.byteAt(at) < 128;
+		if (isPart && start < 0 && !isDigit(text.byteAt(at))) {
+			start = at;
+		} else if (!isPart && start >= 0) {
+			found.push(text.slice(start, at));
+			start = -1;
+		}
+	}
+	return found;
+}
+
+bool hasWord(string text, string word) {
+	return !word.isEmpty && namesIn(text).contains(word);
+}
+
+/// The type before the first star, without `const`.
+string baseOf(string type, string word) {
+	return string.join(namesIn(partBefore(type, "*")).filter((string each) => each != word), " ");
+}
+
+/// What a pointer points to: the type without the last star.
+string withoutStar(string type) {
+	string text = type.trimEnd();
+	return text.endsWith("*") ? text.slice(0, text.length - 1).trimEnd() : text;
+}

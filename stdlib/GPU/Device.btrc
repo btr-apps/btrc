@@ -435,11 +435,17 @@ public class GPUDevice {
 	///
 	/// void main() {
 	/// 	GPUDevice plain = GPUDevice.createSoftware();
-	/// 	Console.print(plain.formatSupport(GPUFormat.R32Float).canFilter); // => false
-	/// 	GPUDevice more = GPUDevice.createSoftware(features = GPUFeatures(borderColors = true), formats = [GPUFormat.R32Float]);
-	/// 	Console.print(more.formatSupport(GPUFormat.R32Float).canFilter); // => true
-	/// 	more.close();
-	/// 	plain.close();
+	/// 	try {
+	/// 		Console.print(plain.formatSupport(GPUFormat.R32Float).canFilter); // => false
+	/// 		GPUDevice more = GPUDevice.createSoftware(features = GPUFeatures(borderColors = true), formats = [GPUFormat.R32Float]);
+	/// 		try {
+	/// 			Console.print(more.formatSupport(GPUFormat.R32Float).canFilter); // => true
+	/// 		} finally {
+	/// 			more.close();
+	/// 		}
+	/// 	} finally {
+	/// 		plain.close();
+	/// 	}
 	/// }
 	/// ```
 	///

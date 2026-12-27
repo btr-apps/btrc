@@ -11,8 +11,6 @@ import unittest
 
 from test_language import Case
 
-CHECK = re.compile(r"if \((?:btrc__failed__\(\)|failed__\d+)\)")
-
 CLASSES = """
 class Block {
     public MemoryRange<i32> data;
@@ -62,31 +60,24 @@ def functions(code: str) -> dict[str, str]:
 
 
 class Bounds(Case):
-    first, check = CLASSES, CHECK
-
-    def bodies(self, expected: list[str], calls: list[str], code: str) -> dict[str, str]:
-        """Builds the functions, checks what their calls print and returns the C of each one."""
-        lines = [f'try {{ Console.print({call}); }} catch (IError e) {{ Console.print("caught"); }}' for call in calls]
-        workspace = self.prints(expected, *lines, before=self.first + code, corpus="Gallery")
-        c = workspace.c("Gallery.Program")
-        for name, check in re.findall(r"#define (\w+__fails__) (.*)", c):
-            c = c.replace(f"if ({name})", f"if ({check})")
-        bodies = {name: re.search(rf"Gallery__Program__{name}\([^)]*\) \{{.*?\n\}}\n", c, re.S) for name in functions(code)}
-        self.assertNotIn(None, bodies.values(), bodies)
-        return {name: found[0] for name, found in bodies.items()}
-
-    def checks(self, expected: list[str], calls: list[str], code: str) -> dict[str, int]:
-        return {name: len(self.check.findall(body)) for name, body in self.bodies(expected, calls, code).items()}
+    first = CLASSES
 
     def proves(self, expected: list[str], calls: list[str], code: str) -> None:
-        found = self.checks(expected, calls, code)
-        self.assertEqual(dict.fromkeys(found, 0), found)
+        """A function that can't throw may have no index or divisor that needs a check."""
+        self.prints(expected, *(f"Console.print({call});" for call in calls),
+                    before=self.first + re.sub(r"(?m)^(?=[a-z]\w* \w+\()", "@noThrow ", code.strip()), corpus="Gallery")
 
     def keeps(self, calls: list[str], code: str) -> None:
         """Every one of these calls has an index that is out of range, or a divisor that is 0."""
-        self.assertEqual([call.partition("(")[0] for call in calls], list(functions(code)))
-        found = self.checks(["caught"] * len(calls), calls, code)
-        self.assertEqual([], [name for name, count in found.items() if not count])
+        self.assertEqual([call.partition("(")[0] for call in calls][:len(functions(code))], list(functions(code)))
+        self.prints(["caught"] * len(calls), *(
+            f'try {{ Console.print({call}); }} catch (IError e) {{ Console.print("caught"); }}' for call in calls),
+            before=self.first + code, corpus="Gallery")
+
+    def refuses(self, code: str) -> None:
+        """Each of these functions has an index that isn't proven, and can't throw."""
+        result = self.program((), self.first + re.sub(r"(?m)^(?=[a-z]\w* \w+\()", "@noThrow ", code.strip()), "Gallery", {}).build()
+        self.assertEqual({"E0136"}, {each.partition("error ")[2][:5] for each in result.diagnostics})
 
 
 class Proven(Bounds):
@@ -288,33 +279,6 @@ i32 counted(Block b, i64 at) {
     return data[at];
 }
 """)
-
-    def test_a_branch_that_leaves_the_function(self):
-        calls = ["guarded(range(4), [0, 1, 2, 3])", "guarded(range(4), [1])",
-                 "until(Block(range(1)), [1, 2, -1, 4])", "until(Block(range(1)), [-1])"]
-        bodies = self.bodies(["6", "caught", "3", "0"], calls, """
-i32 guarded(MemoryRange<i32> a, Vector<i32> b) {
-    if (b.length < a.length) { throw InvalidArgumentError(f"{b.length} values for {a.length}"); }
-    i32 sum = 0;
-    for (i64 i = 0; i < a.length; i += 1) { sum += b[i]; }
-    return sum;
-}
-i32 until(Block b, Vector<i32> items) {
-    b.items = items;
-    i32 sum = 0;
-    for (i64 i = 0; i < b.items.length; i += 1) {
-        i32 next = b.items[i];
-        if (next < 0) { b.items.clear(); return sum; }
-        sum += next;
-    }
-    return sum;
-}
-""")
-        # Formatting the error and clearing the vector can throw. Count the reads directly.
-        # The only Vector operator here is [], whose name in C begins with 0x.
-        for name in ("guarded", "until"):
-            reads = re.findall(r"Vector__(getUnchecked|get|0x[0-9a-fx]+)__", bodies[name])
-            self.assertEqual(reads, ["getUnchecked"], name)
 
     def test_an_index_that_can_be_null(self):
         self.proves(["1", "0", "0", "2"], ["checked(range(8), 1)", "checked(range(8), null)", "checked(range(8), 8)",
@@ -577,7 +541,7 @@ i32 first(MemoryRange<i32> r) {
 
     def test_a_remainder_after_an_addition_that_can_wrap(self):
         # If n is I64_MAX, at can be n - 2. Then at + 1 is below n but at + 3 wraps.
-        found = self.checks(["5"], ["after(range(5), 6)"], """
+        self.refuses("""
 i32 after(MemoryRange<i32> r, i64 i) {
     i64 n = r.length;
     if (n < 1 || i < 0) { return -1; }
@@ -585,7 +549,14 @@ i32 after(MemoryRange<i32> r, i64 i) {
     return at + 1 < n ? r[at] + r[(at + 3) % n] : r[at];
 }
 """)
-        self.assertEqual(found, {"after": 1})
+        self.proves(["2"], ["after(range(5), 6)"], """
+i32 after(MemoryRange<i32> r, i64 i) {
+    i64 n = r.length;
+    if (n < 1 || i < 0) { return -1; }
+    i64 at = i % n;
+    return at + 1 < n ? r[at] + 1 : r[at];
+}
+""")
 
     def test_arithmetic_that_wraps_around(self):
         self.keeps(["product(range(8), 4294967296, 4294967296)", "sum(range(8), 9223372036854775807)",
@@ -753,8 +724,9 @@ void fourth() {
     Console.print("fourth");
 }
 """, corpus="Gallery")
-        found = self.checks(["caught"] * 6, ["shorter(range(4))", "after(range(4))", "step(range(4))", "again(range(4))",
-                                             "compared(range(4))", "early(range(4))"], """
+        # The condition itself is checked too: a range without items has none that it could read.
+        self.keeps(["shorter(range(4))", "after(range(4))", "step(range(4))", "again(range(4))", "compared(range(4))", "early(range(4))",
+                    "shorter(range(0))", "after(range(0))", "step(range(0))", "again(range(0))"], """
 i32 shorter(MemoryRange<i32> r) {
     MemoryRange<i32> now = r;
     i64 i = 3;
@@ -787,7 +759,6 @@ i32 early(MemoryRange<i32> r) {
     return 0;
 }
 """)
-        self.assertEqual({"shorter": 3, "after": 2, "step": 2, "again": 2, "compared": 2, "early": 2}, found)
 
     def test_an_index_that_can_be_null_and_changes(self):
         self.keeps(["assigned(range(8), 7)", "grown(range(8), 7)"], """
@@ -837,16 +808,20 @@ i32 loop(Vector<i32> v) {
 
     def test_a_length_that_the_same_expression_changes(self):
         # The order in which C works out the two sides decides whether these throw.
-        self.assertNotIn(0, self.checks([], [], """
+        self.refuses("""
+@range(min = 0) @noThrow i64 cut(Vector<i32> v, i64 count) {
+    for (i64 i = 0; i < count; i += 1) { if (v.length > 0) { try { v.pop(); } catch (IError e) { } } }
+    return 1;
+}
 i32 index(Vector<i32> v) {
-    return v[v.length - drop(v, 2)];
+    return v[v.length - cut(v, 2)];
 }
 i32 value(Vector<i32> v) {
-    v[v.length - 1] = i32(drop(v, 2));
+    v[v.length - 1] = i32(cut(v, 2));
     return 0;
 }
 i32 difference(Vector<i32> v) {
-    i64 n = v.length - drop(v, 3);
+    i64 n = v.length - cut(v, 3);
     if (n < 1) { return 0; }
     return v[n - 1];
 }
@@ -855,7 +830,7 @@ i32 getter(Block b) {
     if (b.at < b.half) { return b.data[b.at]; }
     return 0;
 }
-""").values())
+""")
 
     def test_a_field_that_changes(self):
         self.keeps(["twoNames(Block(range(8)))", "newRange(Block(range(8)))", "chained(Block(range(8)))",

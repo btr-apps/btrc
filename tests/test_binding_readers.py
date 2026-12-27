@@ -8,6 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from bound import bound  # noqa: E402
+import declared  # noqa: E402
 from btrc import conventions, jobs  # noqa: E402
 from foreign_files import found  # noqa: E402
 from header_text import HeaderReader  # noqa: E402
@@ -354,8 +355,8 @@ class BindingReaderTests(unittest.TestCase):
         for fn_nm in ("v1", "v2", "v3", "v4", "v5"):
             with self.assertRaises(conventions.BindingError, msg=fn_nm):
                 bound(self.convs["posix"], mr8p.unit, [fn_nm])
-        nothing = conventions.RawTypeRef("undefined", "undefined")
-        u_own = conventions.RawUnit(functions={"Own.go": conventions.RawFunc(
+        nothing = declared.RawTypeRef("undefined", "undefined")
+        u_own = declared.RawUnit(functions={"Own.go": declared.RawFunc(
             "go", nothing, kind="idl_fn", owner='a", "b") @externFn("x","y")', is_static=True)})
         with self.assertRaisesRegex(conventions.BindingError, "unsafe character in emitted owner"):
             bound(self.convs["web"], u_own, ["Own.go"])
@@ -400,9 +401,9 @@ class BindingReaderTests(unittest.TestCase):
         for fn_nm, view in (("make_sf", "FILEView"), ("make_uf", "FILEView"), ("make_sd", "DIRView")):
             self.a_struct(self.convs["posix"], mr9p.unit, fn_nm, view)
         for desc, exp in (("Lfoo/bar/123;", "H_123"), ("Lfoo/bar/$1;", "H_1"), ("Lfoo/bar/$$;", "Handle")):
-            maker = conventions.RawFunc("make", conventions.RawTypeRef(desc, desc), kind="jvm_fn", owner="foo/Own", is_static=True,
+            maker = declared.RawFunc("make", declared.RawTypeRef(desc, desc), kind="jvm_fn", owner="foo/Own", is_static=True,
                                         jni_sig=f"(){desc}")
-            self.assertIn(f"public class {exp} ", bound(self.convs["android"], conventions.RawUnit(functions={"make": maker}), ["make"]))
+            self.assertIn(f"public class {exp} ", bound(self.convs["android"], declared.RawUnit(functions={"make": maker}), ["make"]))
         # 13. Round-20: scalar handle width/tag/agg checks, stdint+IOPMAssertionID, union_agg, failed_decl_names,
         #     _unb_skip type_maps shadowing, dynamic cast_ranges, strict #define <cstr>/CFSTR, web type_maps handle guard.
         mr0a = HeaderReader(self.convs["apple"], type_ranges=tr_all)
@@ -629,7 +630,7 @@ class BindingReaderTests(unittest.TestCase):
         u_nsa = read_c_headers(self.mac, [("Foundation/NSArray.h", True)], type_ranges=tr_full)
         self.assertIn("public u64 NSArray_count(", bound(self.convs["apple"], u_nsa, ["NSArray.count"], [("Foundation/NSArray.h", True)]))
         u_proto = read_c_headers(self.mac, [("objc/Protocol.h", True)], type_ranges=tr_full)
-        self.assertEqual(u_proto.objc_headers, set())
+        self.assertFalse(u_proto.is_objective_c)
 
 
 if __name__ == "__main__":

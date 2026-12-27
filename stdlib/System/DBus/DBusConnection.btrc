@@ -493,7 +493,8 @@ string? socketPath(string address) {
 public class DBusConnection {
 	private const DBusLink link;
 	private const VoidTask reading;
-	private const string givenName;
+	/// The name that the bus has given this connection, such as `:1.42`.
+	public const string ownName;
 
 	/// Says hello on a stream to a bus.
 	DBusConnection(DBusLink link) {
@@ -501,7 +502,7 @@ public class DBusConnection {
 		self.reading = spawn(() => link.run());
 		DBusMessage hello = callOf(BUS, BUS_PATH, BUS, "Hello", DBusValue.row());
 		try {
-			self.givenName = link.call(hello, "s", GREETING_MS)[0].asText() || "";
+			self.ownName = link.call(hello, "s", GREETING_MS)[0].asText() || "";
 		} catch (IError refused) {
 			link.end();
 			throw refused;
@@ -557,9 +558,6 @@ public class DBusConnection {
 		}
 		return DBusConnection(DBusLink(stream));
 	}
-
-	/// The name that the bus has given this connection, such as `:1.42`.
-	@send public string ownName { get => self.givenName; }
 
 	/// Whether the bus is still there.
 	@send public bool isConnected { get => !self.link.isOver; }

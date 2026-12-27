@@ -1,0 +1,34 @@
+//! Numbers: each type says its size, and a narrower one widens by itself.
+
+import Library.Testing.Test;
+
+i64 twice(i64 n) {
+	return n * 2;
+}
+
+f64 half(i32 n) {
+	return n;
+}
+
+@test void aNarrowerNumberWidensByItself() {
+	Test.prints(["3000000001", "201", "200.5", "0.75", "true", "false", "6", "400", "7", "7", "7.5"]);
+	i32 smallValue = 1;
+	i64 b = 3000000000;
+	u8 c = 200;
+	f32 d = 0.5;
+	f64 e = 0.25;
+	Console.print(smallValue + b);
+	Console.print(c + smallValue);
+	Console.print(c + d);
+	Console.print(d + e);
+	Console.print(b > smallValue);
+	Console.print(c < smallValue);
+	Console.print(twice(smallValue + 2));
+	Console.print(twice(c));
+	b = smallValue + 6;
+	Console.print(b);
+	Console.print(half(7));
+	e = d;
+	e += 7;
+	Console.print(e);
+}

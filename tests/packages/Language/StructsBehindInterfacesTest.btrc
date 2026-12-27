@@ -1,0 +1,68 @@
+//! Structs behind an interface, and a struct with type parameters that has an object of itself.
+
+import Library.Testing.Test;
+
+interface IShow {
+	i64 show();
+}
+
+struct Val implements IShow {
+	public i64 x;
+	@inline public i64 show() {
+		return self.x;
+	}
+}
+
+interface IRead<T> {
+	T read();
+}
+
+struct Box<U> implements IRead<U> {
+	public U v;
+	@inline public U read() {
+		return self.v;
+	}
+}
+
+void takeShow(IShow s) {}
+void takeRead(IRead<i64> r) {}
+
+@test void anInlineMethodIsCalledOnAStructBehindAnInterface() {
+	Test.prints(["42|99|7"]);
+	IShow s = Val(42);
+	takeShow(s);
+	IRead<i64> r = Box<i64>(99);
+	takeRead(r);
+	IShow loc = Val(7);
+	Console.print(f"{s.show()}|{r.read()}|{loc.show()}");
+}
+
+class Kept<T : IEquatable> {
+	public T item;
+	public Kept(T item) {
+		self.item = item;
+	}
+}
+
+struct Node<T> {
+	public Kept<Node<T>>? next = null;
+	public i64 val = 0;
+	public bool operator ==(Node<T> other) {
+		return self.val == other.val;
+	}
+}
+
+Node<i64> makeNode() {
+	Node<i64> leaf = Node<i64>(null, 7);
+	Kept<Node<i64>> b = Kept<Node<i64>>(leaf);
+	return Node<i64>(b, 42);
+}
+
+@test void aStructKeepsAnObjectOfItself() {
+	Test.prints(["42|7|true"]);
+	Node<i64> n = makeNode();
+	Node<i64> copy = n;
+	Kept<Node<i64>>? nx = copy.next;
+	i64 leafVal = nx != null ? nx.item.val : -1;
+	Console.print(f"{copy.val}|{leafVal}|{copy == n}");
+}
