@@ -1,8 +1,7 @@
-//! TextEdit: the text of a field while a person changes it, with the caret and what is selected. It draws nothing and measures nothing.
+//! EditedText: the text of a field while a person changes it, with the caret and what is selected. It draws nothing and measures nothing.
 
 import Library.Core.Text.{Unicode, UTF8};
-import Library.UI.Drawn.TextSpan;
-import Library.UI.Input.{HeldKeys, Keymap};
+import Library.UI.Input.{HeldKeys, Keymap, TextSpan};
 import Library.UI.Layout.TextLines;
 
 /// What a key has done in a text. After the last three, whoever has the clipboard goes on.
@@ -14,15 +13,23 @@ enum EditStep : u8 { Letter = 0, Word = 1, All = 2 }
 /// What a letter is for whoever goes by words.
 enum LetterKind : u8 { Space = 0, Word = 1, Sign = 2 }
 
+/// What a person sees for each character of a password.
+const string SECRET_DOT = "\u{2022}";
+
+/// `text` as a person sees it: a password has only dots.
+string shownOf(string text, bool isSecret) {
+	return isSecret ? SECRET_DOT.repeat(UTF8.codePointCount(text)) : text;
+}
+
 /// One line of text that a person changes, with the keys that their system has for that. All places are in bytes, before a letter with all that
 /// belongs to it, or at the end.
 ///
 /// ```btrc ignore
-/// TextEdit edit = TextEdit("Late Night");
+/// EditedText edit = EditedText("Late Night");
 /// edit.press(KeyChord(KeyName.of("home"), shift = true), isApple);
 /// edit.type("Early");
 /// ```
-public class TextEdit {
+public class EditedText {
 	private string written;
 	private i64 caretAt;
 	/// The other end of what is selected, or the same place as the caret.
@@ -34,8 +41,12 @@ public class TextEdit {
 	/// What the app had before an input method began to compose.
 	private string settled = "";
 
+	/// Whether it's a password. Nobody can copy one, and nothing shows where a word in it ends.
+	public const bool isSecret;
+
 	/// The caret is at the end.
-	public TextEdit(string text) {
+	public EditedText(string text, bool isSecret = false) {
+		self.isSecret = isSecret;
 		self.written = text;
 		self.caretAt = text.length;
 		self.anchorAt = text.length;
@@ -55,6 +66,38 @@ public class TextEdit {
 	/// The text that the app has. It doesn't hear of letters that are still composed.
 	public string known { get => self.isComposing ? self.settled : self.written; }
 
+	/// The text as a person sees it. For a password its places are others.
+	public string shown { get => shownOf(self.written, self.isSecret); }
+
+	/// Where the place `at` of the text is in `shown`.
+	public i64 shownAt(i64 at) {
+		return self.isSecret ? UTF8.codePointCount(self.written.slice(0, at)) * SECRET_DOT.length : at;
+	}
+
+	/// Which place of the text the place `at` in `shown` stands for.
+	public i64 behindShown(i64 at) {
+		if (!self.isSecret) {
+			return at;
+		}
+		i64 place = 0;
+		for (i64 dots = at / SECRET_DOT.length; dots > 0 && place < self.written.length; dots -= 1) {
+			place += 1;
+			while (place < self.written.length && (self.written.byteAt(place) & 0xC0) == 0x80) {
+				place += 1;
+			}
+		}
+		return place;
+	}
+
+	/// Both for a piece of the text.
+	public TextSpan inShown(TextSpan span) {
+		return TextSpan(self.shownAt(span.start), self.shownAt(span.end));
+	}
+
+	public TextSpan behind(TextSpan span) {
+		return TextSpan(self.behindShown(span.start), self.behindShown(span.end));
+	}
+
 	/// Takes `text`, which the app has set. The caret stays where it was, as far as there's a letter. What was composed is gone.
 	public void follow(string text) {
 		if (text == self.known) {
@@ -64,6 +107,12 @@ public class TextEdit {
 		self.marked = TextSpan(0, 0);
 		self.caretAt = letterStartAt(text, self.caretAt);
 		self.anchorAt = self.caretAt;
+	}
+
+	/// Selects `span`, or puts the caret there.
+	public void select(TextSpan span) {
+		self.anchorAt = letterStartAt(self.written, span.start);
+		self.caretAt = letterStartAt(self.written, span.end);
 	}
 
 	public void selectAll() {
@@ -112,6 +161,7 @@ public class TextEdit {
 	public EditResult press(KeyChord pressed, bool isApple) {
 		HeldKeys held = pressed.held(isApple);
 		EditStep step = isApple ? held.meta ? EditStep.All : held.alt ? EditStep.Word : EditStep.Letter : held.ctrl ? EditStep.Word : EditStep.Letter;
+		step = self.isSecret && step == EditStep.Word ? EditStep.All : step;
 		bool isOther = isApple ? held.ctrl : held.alt || held.meta;
 		if (isApple && isOther) {
 			return self.pressControl(pressed.key, held.shift);
@@ -191,7 +241,7 @@ public class TextEdit {
 	/// Takes a press before the letter at `at`: the first one places the caret there, or selects up to there with `isSelecting`, the second one
 	/// takes the word there, and the third one all.
 	public void pressAt(i64 at, i64 count, bool isSelecting) {
-		self.taken = count >= 3 ? EditStep.All : count == 2 ? EditStep.Word : EditStep.Letter;
+		self.taken = count >= 3 || count == 2 && self.isSecret ? EditStep.All : count == 2 ? EditStep.Word : EditStep.Letter;
 		if (self.taken == EditStep.All) {
 			self.selectAll();
 			return;
@@ -228,7 +278,7 @@ public class TextEdit {
 
 	/// Copying and cutting need something that is selected.
 	private EditResult offer(EditResult result) {
-		return self.hasSelection ? result : EditResult.None;
+		return self.hasSelection && !self.isSecret ? result : EditResult.None;
 	}
 
 	/// Takes away what is selected, or else what is between `from` and `to`.

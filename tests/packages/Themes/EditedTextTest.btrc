@@ -1,11 +1,11 @@
 //! What a person types, selects and takes away in a field that btrc draws, with the keys of their system.
 
 import Library.Testing.{Expect, Test};
-import Library.UI.Drawn.{TextEdit, TextSpan};
-import Library.UI.Input.Keymap;
+import Library.UI.Drawn.EditedText;
+import Library.UI.Input.{Keymap, TextSpan};
 
 /// Presses `keys` one after another, and returns what the last one did.
-EditResult press(TextEdit edit, string keys, bool isApple) {
+EditResult press(EditedText edit, string keys, bool isApple) {
 	EditResult last = EditResult.None;
 	for each in keys.split(" ") {
 		KeyChord? chord = KeyChord.parse(each);
@@ -18,14 +18,14 @@ EditResult press(TextEdit edit, string keys, bool isApple) {
 }
 
 /// The text with `[` and `]` around what is selected, or `|` where the caret is.
-string shown(TextEdit edit) {
+string shown(EditedText edit) {
 	string before = edit.text.slice(0, edit.start);
 	string after = edit.text.sliceFrom(edit.end);
 	return edit.hasSelection ? f"{before}[{edit.selected}]{after}" : f"{before}|{after}";
 }
 
 @test void typingPutsATextInPlaceOfWhatIsSelected() {
-	TextEdit edit = TextEdit("Late Night");
+	EditedText edit = EditedText("Late Night");
 	Expect.equal(shown(edit), "Late Night|");
 	edit.pressAt(6, 2, false);
 	Expect.equal(shown(edit), "Late [Night]");
@@ -36,7 +36,7 @@ string shown(TextEdit edit) {
 }
 
 @test void aLetterIsAllThatBelongsToIt() {
-	TextEdit edit = TextEdit("e\u{301}👨‍👩‍👧🇫🇷x");
+	EditedText edit = EditedText("e\u{301}👨‍👩‍👧🇫🇷x");
 	press(edit, "Left Backspace", true);
 	Expect.equal(edit.text, "e\u{301}👨‍👩‍👧x");
 	press(edit, "Backspace", true);
@@ -48,7 +48,7 @@ string shown(TextEdit edit) {
 }
 
 @test void eachSystemHasItsOwnKeysForWords() {
-	TextEdit apple = TextEdit("don't stop, now");
+	EditedText apple = EditedText("don't stop, now");
 	press(apple, "Meta+Left Alt+Right", true);
 	Expect.equal(shown(apple), "don't| stop, now");
 	press(apple, "Alt+Right Alt+Shift+Right", true);
@@ -58,7 +58,7 @@ string shown(TextEdit edit) {
 	press(apple, "Ctrl+K", true);
 	Expect.equal(shown(apple), "don't |");
 
-	TextEdit other = TextEdit("don't stop, now");
+	EditedText other = EditedText("don't stop, now");
 	press(other, "Home Ctrl+Right", false);
 	Expect.equal(shown(other), "don't |stop, now");
 	press(other, "End Ctrl+Backspace", false);
@@ -67,7 +67,7 @@ string shown(TextEdit edit) {
 }
 
 @test void copyingNeedsSomethingThatIsSelected() {
-	TextEdit edit = TextEdit("Late Night");
+	EditedText edit = EditedText("Late Night");
 	Expect.isTrue(press(edit, "Primary+C", true) == EditResult.None);
 	Expect.isTrue(press(edit, "Primary+A Primary+C", true) == EditResult.Copy);
 	Expect.isTrue(press(edit, "Primary+X", false) == EditResult.Cut);
@@ -77,7 +77,7 @@ string shown(TextEdit edit) {
 }
 
 @test void aDragAfterADoubleClickTakesWholeWords() {
-	TextEdit edit = TextEdit("one two three four");
+	EditedText edit = EditedText("one two three four");
 	edit.pressAt(5, 2, false);
 	edit.dragTo(9);
 	Expect.equal(shown(edit), "one [two three] four");
@@ -88,7 +88,7 @@ string shown(TextEdit edit) {
 }
 
 @test void theAppCanChangeTheTextMeanwhile() {
-	TextEdit edit = TextEdit("abc");
+	EditedText edit = EditedText("abc");
 	edit.follow("ABC");
 	Expect.equal(shown(edit), "ABC|");
 	edit.follow("é");
@@ -98,7 +98,7 @@ string shown(TextEdit edit) {
 }
 
 @test void theAppHearsOfComposedLettersWhenTheyAreChosen() {
-	TextEdit edit = TextEdit("Late Night");
+	EditedText edit = EditedText("Late Night");
 	edit.pressAt(6, 2, false);
 	edit.compose("n", TextSpan(1, 1));
 	Expect.equal(shown(edit), "Late n|");
@@ -113,7 +113,7 @@ string shown(TextEdit edit) {
 }
 
 @test void whoGivesUpComposingHasTheRestOfTheText() {
-	TextEdit edit = TextEdit("ab");
+	EditedText edit = EditedText("ab");
 	edit.pressAt(1, 1, false);
 	edit.compose("k", TextSpan(1, 1));
 	edit.compose("", TextSpan(0, 0));
@@ -125,7 +125,7 @@ string shown(TextEdit edit) {
 }
 
 @test void aTextOfTheAppEndsComposing() {
-	TextEdit edit = TextEdit("ab");
+	EditedText edit = EditedText("ab");
 	edit.compose("k", TextSpan(1, 1));
 	edit.follow("ab");
 	Expect.equal(edit.text, "abk");
@@ -135,7 +135,7 @@ string shown(TextEdit edit) {
 }
 
 @test void aLetterGetsItsAccentAfterwards() {
-	TextEdit edit = TextEdit("cafe");
+	EditedText edit = EditedText("cafe");
 	edit.type("é", TextSpan(3, 4));
 	Expect.equal(shown(edit), "café|");
 }

@@ -401,7 +401,7 @@ class DrawnControls {
 			texts = [field.arrange(texts[0], self.appearance, self.setter, state)];
 		}
 		WordChange? change = isLabel ? self.changeOf(host, node, texts[0]) : null;
-		bool isField = controlHoldsText(tree.kindOf(node));
+		bool isField = controlIsTyped(tree.kindOf(node));
 		bool isQuiet = !isLabel && !texts.isEmpty && texts[texts.length - 1].isQuiet;
 		bool hasTextPart = isLabel || isField || isQuiet;
 		self.fitParts(slot, pieces, pieces + (change != null ? 3 : hasTextPart ? 1 : 0));
@@ -508,6 +508,17 @@ class DrawnControls {
 		return asked == null || !asked.part.isOn || place.width <= 0.0 ? null : Rect(corner.x + place.x, corner.y + place.y, place.width, place.height);
 	}
 
+	/// Where the choice `index` of the segmented control or the tabs `node` is in the window, or null while it isn't seen.
+	Rect? placeOfChoice(Handle<View> node, i64 index) {
+		DrawnNode drawn = node.slot < self.nodes.length ? self.nodes[node.slot] : DrawnNode();
+		if (index < 0 || index + 1 >= drawn.pieceCount) {
+			return null;
+		}
+		Rect place = self.parts.places.seenAt(drawn.firstPart + 1 + index);
+		Point corner = self.seen[node.slot].corner;
+		return Rect(corner.x + place.x, corner.y + place.y, place.width, place.height);
+	}
+
 	/// The color that a text has on what the label `node` lies on.
 	private Color colorAround(ViewTree tree, Handle<View> node, Part state) {
 		Handle<View> around = node;
@@ -542,7 +553,7 @@ class DrawnControls {
 				lines = most > 0 ? Math.min(most, fitting) : fitting;
 			}
 			Rect on = choices != null ? choices.placeAt(text.at) : Rect(ownX, 0.0, 0.0, 0.0);
-			letters.add(self.setter, text, text.at > 0 ? text.at : isLabel || text.isQuiet || controlHoldsText(tree.kindOf(node)) ? own : 0, on.x, on.y, lines, state.isRightToLeft);
+			letters.add(self.setter, text, text.at > 0 ? text.at : isLabel || text.isQuiet || controlIsTyped(tree.kindOf(node)) ? own : 0, on.x, on.y, lines, state.isRightToLeft);
 		}
 		if (sign != null) {
 			letters.addSign(self.shapesOf(sign.glyph, state), sign, 0.0, 0.0);

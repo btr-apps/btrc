@@ -125,6 +125,11 @@ public class TextSetter {
 		}
 	}
 
+	/// How far below the top of a line in `style` its letters stand.
+	@ui public f64 baselineOf(TextStyle style) {
+		return self.settingOf(style).baseline;
+	}
+
 	/// How far from the start of `text`, which is one line, a caret stands before the byte `at`. The spaces before it count.
 	@ui public f64 caretAt(TextStyle style, string text, i64 at) {
 		TextSetting setting = self.settingOf(style);

@@ -7,6 +7,7 @@ import Library.Geometry.{Point, Rect};
 import Library.Image.Image;
 import Library.UI.{ControlCatalog, FrameBuffer, Inspection};
 import Library.UI.Drawn.DrawnBackend;
+import Library.UI.Input.Pointer;
 import Library.UI.Layout.LayoutFrame;
 import Library.UI.Tree.Session;
 import Library.UI.View.View;
@@ -65,8 +66,8 @@ Image pictureOfState(UISession session, DrawnBackend backend, string state, f64 
 			}
 			Point middle = Point(place.x + Math.min(place.width / 2.0, 60.0), place.y + place.height / 2.0);
 			for (i64 press = 0; press < (isFirst ? 2 : 1); press += 1) {
-				backend.pointerDown(middle, nanos + press * SOON_NANOS);
-				backend.pointerUp(middle, nanos + press * SOON_NANOS);
+				backend.pointerDown(Pointer(middle, nanos + press * SOON_NANOS));
+				backend.pointerUp(Pointer(middle, nanos + press * SOON_NANOS));
 			}
 			if (!isFirst) {
 				backend.keyDown("End", nanos);
@@ -89,13 +90,13 @@ Image pictureOfState(UISession session, DrawnBackend backend, string state, f64 
 		}
 		Point middle = Point(place.x + place.width / 2.0, place.y + place.height / 2.0);
 		if (state == PRESSED) {
-			backend.pointerDown(middle, 0);
+			backend.pointerDown(Pointer(middle, 0));
 		} else {
 			backend.point(middle);
 		}
 		take(session, backend, node, frame, before, all, scale);
 		// Nothing gets clicked.
-		session.dispatchEvent(UISyntheticEvent.PointerCancel(0));
+		session.dispatchEvent(UISyntheticEvent.PointerCancel(Pointer(middle, 0)));
 		backend.point(null);
 	}
 	return all;

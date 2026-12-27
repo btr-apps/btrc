@@ -2,12 +2,14 @@
 
 import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
+import Library.Core.Time.Clock;
+import Library.GPU.Device;
 import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
 import Library.UI.{ControlCatalog, FrameBuffer, Inspection, Person, Theme, ThemeCatalog};
-import Library.UI.Backends.UIBackend;
-import Library.UI.Drawn.{ControlState, DrawnControls, DrawnField, DrawnMenu, DrawnTexts, DrawnThumbs, TextEdit, TextSpan};
-import Library.UI.Input.{HeldKeys, Keymap};
+import Library.UI.Backends.{DrawnWindow, UIBackend};
+import Library.UI.Drawn.{ControlState, DrawnControls, DrawnField, DrawnKeys, DrawnMenu, DrawnScreen, DrawnTexts, DrawnThumbs, EditedText};
+import Library.UI.Input.{HeldKeys, Keymap, Pointer, TextSpan};
 import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
 import Library.UI.Painter.SoftwarePainter;
 import Library.UI.Services.Clipboard;
@@ -15,14 +17,7 @@ import Library.UI.Themes.{Appearance, DrawnTheme, Look, Paint, Part, TextSetter}
 import Library.UI.Tree.{ControlHost, Session, ViewTree};
 import Library.UI.View.View;
 
-/// What an input method of the system can know about the field that has the keys. The places are in bytes; `unitsBefore` counts in units of UTF-16.
-public struct FieldText {
-	public const string text;
-	/// What is selected, or where the caret is.
-	public const TextSpan selected;
-	/// The letters that it still composes, or none.
-	public const TextSpan marked;
-}
+const f64 NANOS_IN_A_SECOND = 1.0e9;
 
 /// The menu of a node, as the host has given it.
 struct NodeCommands {
@@ -38,11 +33,11 @@ struct NodeCommands {
 /// UISession session = UISession.withBackend(backend, 960.0, 640.0, 120.0, backend, ThemeMode.Light, 2.0);
 /// ```
 ///
-/// Whoever has the window of the system calls `pointerDown`, `pointerMove`, `pointerUp`, `menuAsked`, `keyDown`, `typed` and `point` for what
-/// the person does, and `advance` for each frame. A key goes to `keyDown` first. If that isn't for anything, the system makes a text of it, as
-/// its keyboard and its input methods do, and that goes to `typed`, or to `compose` as long as the input method isn't done. What such a method
-/// asks is in `fieldText`, `rectOf` and `letterAt`. While nothing moves, the next frame is due after `nextBeat`.
-public class DrawnBackend implements IUIBackend, IFrameCapture {
+/// `UI.run` puts it into a window of the system, with `Theme.windowFor`: then the display asks for each frame, and what a person does comes through
+/// the session. A test does the same with `session.dispatchEvent` or with `pointerDown`, `pointerMove`, `pointerUp`, `menuAsked`, `keyDown` and
+/// `scroll`, and calls `advance` for each frame. A key that isn't for anything becomes a text, as the keyboard and the input methods of the system
+/// make it, and that goes to `typed`, or to `compose` as long as the input method isn't done.
+public class DrawnBackend implements IUIBackend, IUIDrawnControls, IUIDrawnContent, IUITextEditing, IUIMenuButtons, IFrameCapture {
 	private DrawnTheme theme;
 	private ThemeMode mode;
 	private Appearance appearance;
@@ -52,6 +47,18 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 	/// The backend of the system that this window is in, or null in a test. It knows the colors that a person has chosen for more contrast.
 	private const IUIBackend? system;
 	private const SoftwarePainter painter = SoftwarePainter();
+	/// What it is shown in, or null in a test.
+	private DrawnScreen? screen = null;
+	/// Whether the window waits for its letters before a person sees it.
+	private bool isHidden = false;
+	/// When the last frame was seen, and whether something moved in it.
+	private i64 seenAt = 0;
+	private bool isMoving = false;
+	/// Whether the window has another size or scale since the last picture.
+	private bool isResized = false;
+	/// The window's own node, and the one that had the focus in the last frame.
+	private Handle<View> root = Handle();
+	private Handle<View> focusBefore = Handle();
 	@weak private UISession? session = null;
 	private f64 width;
 	private f64 height;
@@ -59,6 +66,8 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 	/// Where the pointer is in the window, or null when it's outside or a finger that is lifted.
 	private Point? pointer = null;
 	private bool isFinger = false;
+	/// Whether a view of the app has the press that goes on.
+	private bool hasPress = false;
 	/// The choice of a segmented control that a press began on, or -1.
 	private i64 pressedChoice = -1;
 	/// The view whose thumb the person holds, or none, where the press was, and how far the view had scrolled then.
@@ -100,7 +109,17 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 
 	public UIBackendKind backendKind { get => UIBackendKind.Drawn; }
 	public ITextMeasurer texts { get => self.measurer; }
-	public Person person { get => self.appearance.person; }
+	/// What the person has chosen in the system now.
+	public Person person {
+		get {
+			IUIBackend? system = self.system;
+			Person now = system != null ? system.person : self.appearance.person;
+			if (now != self.appearance.person) {
+				self.useAppearance(Appearance(self.theme, now, system));
+			}
+			return now;
+		}
+	}
 
 	/// Takes what the person has chosen in the system now.
 	public void usePerson(Person person) {
@@ -121,6 +140,10 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 	/// Another `DrawnTheme` takes the place of this one. A plain `Theme` can't draw a control, so it changes nothing here.
 	public void useTheme(Theme? theme) {
 		DrawnTheme? drawn = theme as DrawnTheme?;
+		if (drawn != null) {
+			// The frame of the window gets the color that is behind the content.
+			self.system?.useTheme(drawn);
+		}
 		if (drawn != null && drawn !== self.theme) {
 			self.theme = drawn;
 			self.useAppearance(Appearance(drawn, self.appearance.person, self.system));
@@ -169,7 +192,23 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 				}
 			});
 		}
+		self.system?.attachSession(session);
 	}
+
+	/// Shows itself in `window` from now on, drawn by `device`.
+	void useWindow(IUIDrawnWindow window, GPUDevice device) {
+		self.screen = DrawnScreen.open(window.openDrawnView(self), device, self.controls.rows, self.pixelsWide, self.pixelsHigh);
+	}
+
+	public UISession? openSession {
+		get {
+			UISession? session = self.session;
+			return session == null || session.isClosed ? null : session;
+		}
+	}
+
+	private i32 pixelsWide { get => i32(Math.max(1.0, Math.round(self.width * self.scale))); }
+	private i32 pixelsHigh { get => i32(Math.max(1.0, Math.round(self.height * self.scale))); }
 
 	/// Sets all texts again, because a font has come that some of them need.
 	private void followFonts() {
@@ -182,17 +221,74 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 		if (ask != null) {
 			ask();
 		}
+		if (self.isHidden) {
+			// The display has no signal for a window that nobody sees.
+			self.screen?.wakeIn(0.0);
+		} else {
+			self.system?.askForFrame();
+		}
 	}
 
-	public void showWindow() {}
+	/// Shows the window once it has its letters and its first picture.
+	public void showWindow() {
+		self.isHidden = true;
+		self.askForFrame();
+	}
 
-	public void closeWindow() {}
+	public void closeWindow() {
+		self.system?.closeWindow();
+	}
 
-	public void createNativeNode(Handle<View> handle, ControlKind _kind) {
+	/// Makes the frame that `wakeIn` was for.
+	public void wake() {
+		if (self.isHidden) {
+			self.openSession?.showFrame(Clock.monotonicNanos());
+		} else {
+			self.askForFrame();
+		}
+	}
+
+	/// Moves what moves to where it is at `seenAt`, and has the GPU draw it. While nothing moves, the next frame comes with the next beat.
+	public bool showFrame(i64 seenAt) {
+		DrawnScreen? screen = self.screen;
+		UISession? session = self.openSession;
+		if (screen == null || session == null) {
+			return false;
+		}
+		// After a rest it's one period of the display, and not the whole rest.
+		f64 seconds = self.isMoving ? Math.max(0.0, f64(seenAt - self.seenAt) / NANOS_IN_A_SECOND) : 1.0 / session.displayRefreshHz;
+		self.seenAt = seenAt;
+		self.isMoving = self.advance(seconds);
+		self.controls.rows.background = self.colorOf(Ink.Canvas).values;
+		bool isDrawn = screen.draw(self.pixelsWide, self.pixelsHigh);
+		if (self.isHidden && isDrawn && self.isReady) {
+			self.isHidden = false;
+			self.system?.showWindow();
+		}
+		Handle<View> focused = session.host.focusedHandle;
+		screen.tellReader(focused != self.focusBefore);
+		self.focusBefore = focused;
+		f64? beat = self.nextBeat;
+		if (!self.isMoving && beat != null) {
+			screen.wakeIn(beat);
+		}
+		return self.isMoving || !isDrawn;
+	}
+
+	public void createNativeNode(Handle<View> handle, ControlKind kind) {
+		self.root = kind == ControlKind.Window ? handle : self.root;
 		self.controls.begin(handle);
 	}
 
 	public void destroyNativeNode(Handle<View> handle) {
+		if (handle == self.root) {
+			self.root = Handle();
+			if (self.openSession == null) {
+				// The window closes. Its view goes before it does.
+				self.screen?.close();
+				self.screen = null;
+			}
+		}
 		self.menus.remove(handle.slot);
 		DrawnField? field = self.field;
 		if (field != null && field.node == handle) {
@@ -231,9 +327,18 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 		self.controls.shift(handle, Point(x, y));
 	}
 
-	public void endBatchArrange() {}
+	/// While a person pulls at the edge of the window, each new size is drawn at once.
+	public void endBatchArrange() {
+		DrawnScreen? screen = self.screen;
+		if (screen != null && self.isResized && !self.isHidden) {
+			self.isResized = false;
+			self.advance(0.0);
+			screen.draw(self.pixelsWide, self.pixelsHigh);
+		}
+	}
 
 	public void setThemeMode(ThemeMode mode) {
+		self.system?.setThemeMode(mode);
 		if (mode != self.mode) {
 			self.mode = mode;
 			self.controls.useAppearance(self.appearance);
@@ -241,17 +346,58 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 	}
 
 	public void resizeSurface(f64 width, f64 height) {
+		self.system?.resizeSurface(width, height);
+		self.isResized = true;
 		self.width = width;
 		self.height = height;
 	}
 
 	public void setBackingScale(f64 scale) {
+		self.system?.setBackingScale(scale);
+		self.isResized = true;
 		self.scale = scale;
+	}
+
+	/// Does what `event` means for a control that the theme draws, and gives all else to the views.
+	public bool takeEvent(UISyntheticEvent event) {
+		UISession? session = self.openSession;
+		if (session == null) {
+			return false;
+		}
+		switch (event) {
+			case UISyntheticEvent.PointerDown(pointer):
+				return self.pointerDown(pointer);
+			case UISyntheticEvent.PointerMove(pointer):
+				return self.pointerMove(pointer);
+			case UISyntheticEvent.PointerUp(pointer):
+				return self.pointerUp(pointer);
+			case UISyntheticEvent.PointerCancel(_pointer):
+				self.held = Handle();
+				self.hasPress = false;
+				self.pressedChoice = -1;
+				self.askForFrame();
+				return session.giveToViews(event);
+			case UISyntheticEvent.Hover(pointer):
+				if (pointer == null) {
+					self.point(null);
+					return session.giveToViews(event);
+				}
+				return self.pointerMove(pointer);
+			case UISyntheticEvent.Wheel(pointer, x, y):
+				return session.giveToViews(event) || self.scroll(pointer.at, x, y);
+			default:
+				return session.giveToViews(event);
+		}
+	}
+
+	public Rect? placeOfChoice(Handle<View> node, i64 index) {
+		return self.controls.placeOfChoice(node, index);
 	}
 
 	/// Hears where the pointer is, in points from the upper left corner of the window, or that it's nowhere.
 	public void point(Point? at, bool isFinger = false) {
 		self.pointer = at;
+		self.askForFrame();
 		if (isFinger != self.isFinger) {
 			self.isFinger = isFinger;
 			self.measurer.isTouched = isFinger;
@@ -311,39 +457,50 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 		self.openMenu(host)?.close(host);
 		Handle<View> node = at == null ? host.focusedHandle : host.hitTest(at.x, at.y);
 		while (host.tree.isValid(node)) {
-			NodeCommands? own = self.menus[node.slot];
-			Rect? place = host.layout.frame.rectOf(host.tree, node);
-			if (own != null && place != null) {
-				Commands commands = own.commands;
-				Vector<Command> shown = own.shown(at);
-				if (shown.isEmpty) {
-					return false;
-				}
-				DrawnMenu menu = DrawnMenu(Handle(), menuRowsOf(shown, commands, session.isAppleShortcuts), (index) => {
-					commands.press(shown[index].name);
-				});
-				self.show(session, menu, at == null ? place : Rect(at.x, at.y, 0.0, 0.0), 0.0, -1);
-				return true;
+			if (self.menus.has(node.slot)) {
+				return self.openCommandsOf(session, node, at);
 			}
 			node = host.tree.parentOf(node);
 		}
 		return false;
 	}
 
-	/// Hears that the person presses at `at`, `nanos` after the start of the clock, with these keys held.
-	public void pointerDown(Point at, i64 nanos, HeldKeys held = HeldKeys(), bool isFinger = false) {
-		self.point(at, isFinger);
+	/// Opens the menu that the app has given `node`: at the point `at`, or for null below it. False when nothing is in it now.
+	private bool openCommandsOf(UISession session, Handle<View> node, Point? at) {
+		NodeCommands? own = self.menus[node.slot];
+		Rect? place = session.host.layout.frame.rectOf(session.tree, node);
+		Vector<Command> shown = own == null || place == null ? [] : own.shown(at);
+		if (own == null || place == null || shown.isEmpty) {
+			return false;
+		}
+		Commands commands = own.commands;
+		DrawnMenu menu = DrawnMenu(at == null ? node : Handle(), menuRowsOf(shown, commands, session.isAppleShortcuts), (index) => {
+			commands.press(shown[index].name);
+		});
+		self.show(session, menu, at == null ? place : Rect(at.x, at.y, 0.0, 0.0), 0.0, -1);
+		return true;
+	}
+
+	/// Hears that the person presses, and returns whether that was for something.
+	public bool pointerDown(Pointer pointer) {
+		Point at = pointer.at;
+		self.point(at, pointer.kind == PointerKind.Finger);
 		self.controls.pressedAt = at;
 		UISession? session = self.session;
 		if (session == null) {
-			return;
+			return false;
 		}
 		ControlHost host = session.host;
+		// On a Mac, Control makes the first button the second one.
+		bool isForMenu = pointer.button == MouseButton.Secondary || pointer.button == MouseButton.Primary && pointer.held.ctrl && session.isAppleShortcuts;
+		if (isForMenu || pointer.button != MouseButton.Primary) {
+			return session.giveToViews(UISyntheticEvent.PointerDown(pointer)) || isForMenu && self.menuAsked(at);
+		}
 		self.held = self.isFinger ? Handle() : self.thumbAt(host, at);
 		if (!self.held.isNone) {
 			self.heldAt = at;
 			self.heldFrom = ScrolledView.of(host.tree, self.held, Size(0.0, 0.0)).at;
-			return;
+			return true;
 		}
 		DrawnMenu? menu = self.openMenu(host);
 		self.isHeldOpen = false;
@@ -356,28 +513,33 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 			} else {
 				menu.goTo(host, self.rowAt(host, menu, at));
 			}
-			return;
+			return true;
 		}
-		session.dispatchEvent(UISyntheticEvent.PointerDown(at.x, at.y, nanos, held));
+		bool isTaken = session.giveToViews(UISyntheticEvent.PointerDown(pointer));
+		self.hasPress = isTaken;
 		DrawnField? field = self.fieldIn(host);
 		if (field != null && host.hitTest(at.x, at.y) == field.node) {
 			self.endComposing();
 			self.controls.arrangeField(host);
 			Point? inside = self.insideField(host, field, at);
 			if (inside != null) {
-				field.press(self.setter, inside, nanos, held.shift);
+				field.press(self.setter, inside, pointer.time, pointer.held.shift);
 				self.controls.change(field.node);
+				isTaken = true;
 			}
 		}
 		Handle<View> pressed = session.pressedNode;
 		self.pressedChoice = self.choiceUnder(session, pressed, at);
 		if (!pressed.isNone && host.tree.kindOf(pressed) == ControlKind.Picker) {
 			// It opens while the person still presses, so that one press can open it and choose.
-			session.dispatchEvent(UISyntheticEvent.PointerCancel(nanos));
+			self.hasPress = false;
+			session.giveToViews(UISyntheticEvent.PointerCancel(pointer));
 			self.isHeldOpen = true;
 			self.hasMoved = false;
 			self.openPicker(session, pressed);
+			return true;
 		}
+		return isTaken;
 	}
 
 	/// The view whose thumb is at `at`, or none. The room between the thumb and the edge of the view belongs to it. One that isn't seen can't be
@@ -412,17 +574,15 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 		f64 moved = view.isSideways ? at.x - self.heldAt.x : at.y - self.heldAt.y;
 		f64 to = Math.max(0.0, Math.min(view.most, self.heldFrom + moved * scrolledByThumb(tree, node, size, self.appearance, self.anywhere(Place.Window))));
 		if (to != view.at) {
-			session.dispatchEvent(UISyntheticEvent.Scroll(node, view.isSideways ? to - view.at : 0.0, view.isSideways ? 0.0 : to - view.at));
+			session.giveToViews(UISyntheticEvent.Scroll(node, view.isSideways ? to - view.at : 0.0, view.isSideways ? 0.0 : to - view.at));
 		}
 	}
 
-	/// Hears that the person scrolls at `at`, by so many points of the content.
-	public void scroll(Point at, f64 deltaX, f64 deltaY) {
+	/// Hears that the person scrolls at `at`, by so many points of the content, and returns whether something has moved.
+	public bool scroll(Point at, f64 deltaX, f64 deltaY) {
 		self.point(at);
 		UISession? session = self.session;
-		if (session != null) {
-			session.dispatchEvent(UISyntheticEvent.Scroll(session.host.hitTest(at.x, at.y), deltaX, deltaY));
-		}
+		return session != null && session.giveToViews(UISyntheticEvent.Scroll(session.host.hitTest(at.x, at.y), deltaX, deltaY));
 	}
 
 	private bool isOnMenu(ControlHost host, DrawnMenu menu, Point at) {
@@ -431,22 +591,23 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 	}
 
 	/// Hears that the pointer has moved, pressed or not.
-	public void pointerMove(Point at, i64 nanos, HeldKeys held = HeldKeys()) {
-		self.point(at, self.isFinger);
+	public bool pointerMove(Pointer pointer) {
+		Point at = pointer.at;
+		self.point(at, pointer.kind == PointerKind.Finger);
 		UISession? session = self.session;
 		if (session == null) {
-			return;
+			return false;
 		}
 		if (!self.held.isNone) {
 			self.dragThumb(session, at);
-			return;
+			return true;
 		}
 		DrawnMenu? menu = self.openMenu(session.host);
 		if (menu != null) {
 			i64 row = self.rowAt(session.host, menu, at);
 			self.hasMoved = self.hasMoved || row >= 0;
 			menu.goTo(session.host, row);
-			return;
+			return true;
 		}
 		DrawnField? field = self.fieldIn(session.host);
 		if (field != null && field.isSelecting) {
@@ -454,21 +615,24 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 			if (inside != null && !self.isFinger && field.drag(self.setter, inside.x)) {
 				self.controls.change(field.node);
 			}
-			return;
+			return true;
 		}
-		session.dispatchEvent(UISyntheticEvent.PointerMove(at.x, at.y, nanos, held));
+		Handle<View> under = session.host.hitTest(at.x, at.y);
+		self.screen?.usePointer(!under.isNone && controlIsTyped(session.tree.kindOf(under)) && session.tree.isEnabled(under));
+		return session.giveToViews(self.hasPress ? UISyntheticEvent.PointerMove(pointer) : UISyntheticEvent.Hover(pointer));
 	}
 
-	/// Hears that the person lets go at `at`.
-	public void pointerUp(Point at, i64 nanos, HeldKeys held = HeldKeys()) {
-		self.point(at, self.isFinger);
+	/// Hears that the person lets go.
+	public bool pointerUp(Pointer pointer) {
+		Point at = pointer.at;
+		self.point(at, pointer.kind == PointerKind.Finger);
 		UISession? session = self.session;
 		if (session == null) {
-			return;
+			return false;
 		}
 		if (!self.held.isNone) {
 			self.held = Handle();
-			return;
+			return true;
 		}
 		DrawnMenu? menu = self.openMenu(session.host);
 		if (menu != null) {
@@ -478,7 +642,7 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 				session.finishInput();
 			}
 			self.isHeldOpen = false;
-			return;
+			return true;
 		}
 		DrawnField? field = self.fieldIn(session.host);
 		if (field != null) {
@@ -487,21 +651,34 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 		Handle<View> pressed = session.pressedNode;
 		i64 choice = self.pressedChoice;
 		self.pressedChoice = -1;
-		session.dispatchEvent(UISyntheticEvent.PointerUp(at.x, at.y, nanos, held));
+		self.hasPress = false;
+		bool isTaken = session.giveToViews(UISyntheticEvent.PointerUp(pointer));
 		// As with a button, it only counts if the person lets go where they have pressed.
 		if (choice >= 0 && session.tree.isValid(pressed) && session.host.hitTest(at.x, at.y) == pressed && self.choiceUnder(session, pressed, at) == choice) {
 			session.host.dispatchSelect(pressed, choice);
+			session.finishInput();
+			return true;
 		}
+		return isTaken;
 	}
 
 	/// Hears that the person presses the keys `chord`, such as `"Primary+S"`, and returns whether they were for something.
 	public bool keyDown(string chord, i64 nanos) {
-		UISession? session = self.session;
 		KeyChord? pressed = KeyChord.parse(chord);
-		if (session == null || pressed == null) {
+		return pressed != null && self.pressKey(pressed, nanos);
+	}
+
+	public bool takeKey(KeyChord pressed) {
+		return self.pressKey(pressed, Clock.monotonicNanos());
+	}
+
+	private bool pressKey(KeyChord pressed, i64 nanos) {
+		UISession? session = self.session;
+		if (session == null) {
 			return false;
 		}
 		self.controls.pressedAt = null;
+		self.askForFrame();
 		ControlHost host = session.host;
 		DrawnMenu? menu = self.openMenu(host);
 		if (menu != null) {
@@ -525,13 +702,39 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 			session.finishInput();
 			return true;
 		}
-		return session.dispatchEvent(UISyntheticEvent.KeyPress(chord));
+		if (pressInControl(session, pressed, self.person.direction == Direction.RightToLeft)) {
+			session.finishInput();
+			return true;
+		}
+		// A letter for a field is no key for the app. The system makes a text of it.
+		return !session.typesInField(pressed) && session.giveKeyToViews(pressed);
+	}
+
+	/// Opens the menu of the control `node`, as a press on it does.
+	public bool openMenuOf(Handle<View> node) {
+		UISession? session = self.openSession;
+		if (session == null || !session.tree.isValid(node)) {
+			return false;
+		}
+		if (session.tree.kindOf(node) == ControlKind.Picker) {
+			self.openPicker(session, node);
+			return true;
+		}
+		return self.openCommandsOf(session, node, null);
+	}
+
+	/// Does `edit` in the field that has the keys, as the menu "Edit" wants it.
+	public bool editText(TextEdit edit) {
+		UISession? session = self.openSession;
+		DrawnField? field = self.typedInto;
+		KeyChord? keys = KeyChord.parse(edit == TextEdit.Cut ? "Primary+X" : edit == TextEdit.Copy ? "Primary+C" : edit == TextEdit.Paste ? "Primary+V" : "Primary+A");
+		return session != null && field != null && keys != null && !field.edit.isComposing && self.pressInField(session, field, keys);
 	}
 
 	/// The field that has the keys, or null. When another one gets them, all of its text is selected.
 	private DrawnField? fieldIn(ControlHost host) {
 		Handle<View> focused = host.focusedHandle;
-		bool isField = !focused.isNone && controlHoldsText(host.tree.kindOf(focused));
+		bool isField = !focused.isNone && controlIsTyped(host.tree.kindOf(focused));
 		DrawnField? field = self.field;
 		if (field != null && isField && field.node == focused) {
 			string text = host.tree.textOf(focused);
@@ -544,12 +747,13 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 		if (field == null && !isField) {
 			return null;
 		}
-		DrawnField? now = isField ? DrawnField(focused, host.tree.textOf(focused)) : null;
+		DrawnField? now = isField ? DrawnField(focused, host.tree.textOf(focused), host.tree.kindOf(focused) == ControlKind.PasswordField) : null;
 		self.field = now;
 		self.controls.useField(now);
 		if (field != null && field.edit.isComposing) {
 			// The person has gone on without choosing, so the letters stay as they are.
 			field.edit.endComposing();
+			self.screen?.forgetComposing();
 			host.dispatchSetText(field.node, field.edit.text);
 			self.session?.finishInput();
 		}
@@ -606,7 +810,7 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 		if (session == null || field == null || text.isEmpty && instead == null && !field.edit.isComposing) {
 			return false;
 		}
-		field.edit.type(text, instead);
+		field.edit.type(text, instead == null ? null : field.edit.behind(instead));
 		self.showTyped(session, field);
 		return true;
 	}
@@ -619,7 +823,7 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 		if (session == null || field == null) {
 			return false;
 		}
-		field.edit.compose(letters, chosen, instead);
+		field.edit.compose(letters, chosen, instead == null ? null : field.edit.behind(instead));
 		self.showTyped(session, field);
 		return true;
 	}
@@ -652,11 +856,22 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 		self.askForFrame();
 	}
 
+	/// Selects `span` of that field, or puts its caret there.
+	public void select(TextSpan span) {
+		DrawnField? field = self.typedInto;
+		if (field != null) {
+			field.edit.select(field.edit.behind(span));
+			field.rest();
+			self.controls.change(field.node);
+			self.askForFrame();
+		}
+	}
+
 	/// What the field with the keys has, or null if none has them.
 	public FieldText? fieldText {
 		get {
 			DrawnField? field = self.typedInto;
-			return field == null ? null : FieldText(field.edit.text, TextSpan(field.edit.start, field.edit.end), field.edit.marked);
+			return field == null ? null : FieldText(field.edit.shown, field.edit.inShown(TextSpan(field.edit.start, field.edit.end)), field.edit.inShown(field.edit.marked));
 		}
 	}
 

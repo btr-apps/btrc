@@ -79,7 +79,7 @@ Part stateOf(ControlHost host, Handle<View> node, DrawnTheme theme, Person perso
 	part.isHovered = touch.hovered == node && part.isEnabled;
 	part.isPressed = touch.pressed == node && part.isEnabled;
 	part.isOpen = touch.opened == node && !node.isNone;
-	part.isFocused = tree.showsFocus(node) || tree.isFocused(node) && controlHoldsText(tree.kindOf(node));
+	part.isFocused = tree.showsFocus(node) || tree.isFocused(node) && controlIsTyped(tree.kindOf(node));
 	part.isFocusFromKeys = tree.showsFocus(node);
 	part.isOn = tree.isChecked(node);
 	part.value = shareOf(tree, node);
@@ -141,11 +141,6 @@ bool isTiled(ControlHost host, Handle<View> node, Appearance appearance, Touch t
 	return appearance.room(Piece.Row, row).between > 0.0;
 }
 
-/// Whether a person types into `kind`, so that it always shows that it has the keys.
-bool controlHoldsText(ControlKind kind) {
-	return kind == ControlKind.TextField || kind == ControlKind.SearchField;
-}
-
 /// The same for the choice `at` of a segmented control.
 Part choiceOf(Part control, ViewTree tree, Handle<View> node, i64 at, Touch touch) {
 	Part part = control;
@@ -188,7 +183,7 @@ Place placeOf(ViewTree tree, Handle<View> node) {
 				return Place.Dialog;
 			case ControlKind.Section:
 				return Place.Card;
-			case ControlKind.TextField, ControlKind.SearchField:
+			case ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField:
 				return Place.Field;
 			default:
 				switch (tree.materialOf(around)) {

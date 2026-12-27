@@ -2,7 +2,8 @@
 
 import Library.Core.Collections.Handle;
 import Library.Geometry.{Point, Rect};
-import Library.UI.Drawn.{ControlTexts, TextEdit, TextSpan};
+import Library.UI.Drawn.{ControlTexts, EditedText};
+import Library.UI.Input.TextSpan;
 import Library.UI.ThemeCatalog;
 import Library.UI.Themes.{Appearance, Look, Part, TextSetter, TextStyle};
 import Library.UI.View.View;
@@ -23,7 +24,7 @@ const f64 MARK_SHARE = 0.5;
 /// text that is longer than the field is scrolled so far that the caret is seen.
 class DrawnField {
 	const Handle<View> node;
-	const TextEdit edit;
+	const EditedText edit;
 	/// Where the caret, the selection and the line below composed letters lie in the control. They are 0 wide if there's nothing to see.
 	Rect caret = Rect(0.0, 0.0, 0.0, 0.0);
 	Rect selection = Rect(0.0, 0.0, 0.0, 0.0);
@@ -43,9 +44,9 @@ class DrawnField {
 	private Point clickedAt = Point(0.0, 0.0);
 
 	/// All of `text` is selected, as when a person comes with the Tab key.
-	DrawnField(Handle<View> node, string text) {
+	DrawnField(Handle<View> node, string text, bool isSecret) {
 		self.node = node;
-		TextEdit edit = TextEdit(text);
+		EditedText edit = EditedText(text, isSecret);
 		edit.selectAll();
 		self.edit = edit;
 	}
@@ -54,11 +55,11 @@ class DrawnField {
 	ControlText arrange(ControlText usual, Appearance appearance, TextSetter setter, Part state) {
 		Rect area = usual.area;
 		TextStyle style = usual.style;
-		string text = self.edit.text;
+		string text = self.edit.shown;
 		Room mark = appearance.room(Piece.Caret, state);
 		Room behind = appearance.room(Piece.Selection, state);
 		f64 length = setter.caretAt(style, text, text.length);
-		f64 place = setter.caretAt(style, text, self.edit.caret);
+		f64 place = setter.caretAt(style, text, self.edit.shownAt(self.edit.caret));
 		// The caret has room after the last letter.
 		f64 most = Math.max(0.0, length + mark.width - area.width);
 		f64 free = Math.max(0.0, area.width - mark.width - length);
@@ -72,10 +73,11 @@ class DrawnField {
 		f64 pixels = state.pixelsPerPoint;
 		bool hasCaret = state.isActive && !self.edit.hasSelection;
 		self.caret = Rect(Math.round((self.left + place) * pixels) / pixels, middle - high * 0.5, hasCaret ? mark.width : 0.0, high);
-		f64 from = setter.caretAt(style, text, self.edit.start);
-		f64 to = setter.caretAt(style, text, self.edit.end);
+		TextSpan chosen = self.edit.inShown(TextSpan(self.edit.start, self.edit.end));
+		f64 from = setter.caretAt(style, text, chosen.start);
+		f64 to = setter.caretAt(style, text, chosen.end);
 		self.selection = Rect(self.left + from, middle - behindHigh * 0.5, to - from, behindHigh);
-		TextSpan marked = self.edit.marked;
+		TextSpan marked = self.edit.inShown(self.edit.marked);
 		f64 markFrom = marked.isEmpty ? 0.0 : setter.caretAt(style, text, marked.start);
 		f64 markTo = marked.isEmpty ? 0.0 : setter.caretAt(style, text, marked.end);
 		self.mark = Rect(self.left + markFrom, Math.round((middle + style.size * MARK_SHARE) * pixels) / pixels, markTo - markFrom, MARK_HEIGHT);
@@ -86,17 +88,18 @@ class DrawnField {
 		return ControlText(text, Rect(self.left, area.y, length + style.size, area.height), style, state.isRightToLeft ? TextAlign.End : TextAlign.Start, usual.at);
 	}
 
-	/// Where the letters `span` are seen in the control. It's as high as a selection, and has no width for a place between two letters.
+	/// Where `span` of the letters that a person sees is in the control. It's as high as a selection, and has no width for a place between two letters.
 	Rect rectOf(TextSetter setter, TextSpan span) {
-		TextSpan inside = span.within(self.edit.text.length);
-		f64 from = Math.clamp(self.left + setter.caretAt(self.style, self.edit.text, inside.start), self.shown.x, self.shown.right);
-		f64 to = Math.clamp(self.left + setter.caretAt(self.style, self.edit.text, inside.end), from, self.shown.right);
+		string text = self.edit.shown;
+		TextSpan inside = span.within(text.length);
+		f64 from = Math.clamp(self.left + setter.caretAt(self.style, text, inside.start), self.shown.x, self.shown.right);
+		f64 to = Math.clamp(self.left + setter.caretAt(self.style, text, inside.end), from, self.shown.right);
 		return Rect(from, self.selection.y, to - from, self.selection.height);
 	}
 
 	/// The place in the text that is nearest to `x` in the control.
 	i64 placeAt(TextSetter setter, f64 x) {
-		return setter.placeAt(self.style, self.edit.text, x - self.left);
+		return self.edit.behindShown(setter.placeAt(self.style, self.edit.shown, x - self.left));
 	}
 
 	/// Takes a press at `at` in the control, `nanos` after the start of the clock. Two in a row take a word, and three take all.
