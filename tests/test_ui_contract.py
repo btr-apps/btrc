@@ -161,7 +161,7 @@ void main() {
 """
 
 PROPERTIES = re.findall(r"PROP_BIT_\w+(?= = )", (test_stdlib_ui.UI_STDLIB / "ControlCatalog.btrc").read_text())
-ICONS = re.findall(r'case IconKind\.(\w+):\s+return IconNames\(.*"([^"]*)"\);', (test_stdlib_ui.UI_STDLIB / "IconCatalog.btrc").read_text())
+ICONS = re.findall(r'case IconKind\.(\w+):\s+(?://[^\n]*\n\s+)*return IconNames\(.*"([^"]*)"\);', (test_stdlib_ui.UI_STDLIB / "IconCatalog.btrc").read_text())
 
 # A backend that keeps which properties it was told of.
 RENEWED = HEAD + """
