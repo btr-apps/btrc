@@ -114,7 +114,7 @@ class ImageWebTest(WindowTest):
             with self.subTest(button=button):
                 browser.ask("pictures.length = 0")
                 self.press(browser, button)
-                browser.wait_lines(3, seconds=120)
+                browser.wait_lines(3)
                 lines = list(browser.lines)
                 browser.lines.clear()
                 key = button.lower()
