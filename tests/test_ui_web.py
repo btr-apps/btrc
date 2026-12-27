@@ -654,6 +654,7 @@ class UIWebTest(WindowTest):
         self.press(browser, "Work")
         self.assertEqual(self.lines_with(browser, 2), ["the job begins", "the job is done"], browser.told())
         self.assertEqual(browser.errors, [])
+
     def test_a_person_who_wants_less_motion_sees_the_end_at_once(self):
         browser = self.window("Work", WORK)
         browser.prefer(prefers_reduced_motion="reduce")
