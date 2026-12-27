@@ -562,10 +562,7 @@ tests = [
 	"tests.test_apple_text.AppleText.test_a_control_shows_any_text",
 	"tests.test_stdlib_ui.TestStdlibUi.test_macos_live_appkit_backend",
 	"tests.test_stdlib_ui.TestStdlibUi.test_what_has_to_be_closed_is_not_left_open",
-	"tests.test_ui_canvas.Painting.test_appkit_shows_the_same",
-	"tests.test_ui_text.Text.test_a_label_of_appkit_is_as_wide_as_its_longest_line",
 	"tests.test_ui_text.Text.test_appkit_breaks_where_the_layout_does",
-	"tests.test_ui_text.Text.test_voiceover_hears_what_a_slider_says",
 ]
 
 [[cannot]]
