@@ -1,0 +1,109 @@
+//! Stub Classic Bluetooth L2CAP backend for platforms without Linux `AF_BLUETOOTH` `SOCK_SEQPACKET` sockets.
+
+import Library.Hardware.BluetoothClassic;
+
+enum L2CAPPortStatus : i32 { Done = 0, Waiting = 1, Closed = 2, Failed = 3 }
+
+struct L2CAPReceived {
+	public const L2CAPPortStatus status;
+	public const i64 length;
+
+	L2CAPReceived(L2CAPPortStatus status, i64 length) {
+		self.status = status;
+		self.length = length;
+	}
+}
+
+struct L2CAPArrival {
+	public PlatformL2CAPPort? port;
+	public BluetoothAddress peer;
+	public bool failed;
+
+	L2CAPArrival(PlatformL2CAPPort? port, BluetoothAddress peer, bool failed) {
+		self.port = port;
+		self.peer = peer;
+		self.failed = failed;
+	}
+}
+
+class PlatformL2CAPPort {
+	PlatformL2CAPPort() {}
+
+	@inline @realtime i32 handle() {
+		return -1;
+	}
+
+	i32 connect(BluetoothAddress _peer, u16 _psm) {
+		return 95;
+	}
+
+	bool listen() {
+		return false;
+	}
+
+	L2CAPArrival accept() {
+		return L2CAPArrival(null, BluetoothAddress.any(), true);
+	}
+
+	L2CAPReceived receive(MemoryRange<u8> _buffer) {
+		return L2CAPReceived(L2CAPPortStatus.Failed, 0);
+	}
+
+	L2CAPPortStatus send(const MemoryRange<u8> _packet) {
+		return L2CAPPortStatus.Failed;
+	}
+
+	bool wait(bool _writing, i32 _timeoutMs) {
+		return false;
+	}
+
+	i32 failure() {
+		return 95;
+	}
+
+	bool secure(u8 _level) {
+		return false;
+	}
+
+	bool prioritize(i32 _priority) {
+		return false;
+	}
+
+	i64 unsent() {
+		return 0;
+	}
+
+	@noThrow void close() {}
+}
+
+struct L2CAPBindResult {
+	public PlatformL2CAPPort? port;
+	public i32 errorCode;
+
+	L2CAPBindResult(PlatformL2CAPPort? port, i32 errorCode) {
+		self.port = port;
+		self.errorCode = errorCode;
+	}
+}
+
+class PlatformL2CAP {
+	@inline @realtime static bool supported() {
+		return false;
+	}
+
+	static L2CAPBindResult bind(BluetoothAddress _local, u16 _psm) {
+		return L2CAPBindResult(null, 95);
+	}
+
+	static i32 timedOutCode() {
+		return 110;
+	}
+
+	static i32 unsupportedCode() {
+		return 95;
+	}
+
+	static string describeError(i32 code) {
+		return code == 110 ? "timed out" : "Classic Bluetooth L2CAP is only supported on Linux";
+	}
+}

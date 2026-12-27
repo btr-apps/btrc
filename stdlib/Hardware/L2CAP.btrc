@@ -1,0 +1,259 @@
+//! Classic Bluetooth L2CAP packet channels (`L2CAP`, `L2CAPChannel`, `L2CAPListener`).
+
+import Library.Core.Bytes.ByteWriter;
+import Library.Core.Time.Clock;
+import Library.Hardware.Backends.L2CAPBackend;
+import Library.Hardware.BluetoothClassic;
+
+/// Result codes returned by `L2CAPChannel.receive` besides a positive packet length.
+public enum L2CAPResult : i64 { Closed = 0, TimedOut = -1, Failed = -2 }
+
+/// Kernel Bluetooth link security levels required before data flows over an L2CAP channel.
+public enum L2CAPSecurity : u8 { None = 1, Encrypted = 2, Authenticated = 3 }
+
+/// Outbound and inbound L2CAP packet size ceilings in bytes.
+public const i64 L2CAP_MAX_SEND_BYTES = 4096;
+public const i64 L2CAP_MAX_RECV_BYTES = 65535;
+const i64 L2CAP_MAX_TIMEOUT_MS = 86400000;
+
+/// Platform queries and deadline helpers shared by L2CAP channels and listeners.
+public class L2CAP {
+	/// Whether this platform exposes Classic Bluetooth L2CAP sockets to this process.
+	public static bool supported() {
+		return PlatformL2CAP.supported();
+	}
+
+	static i64 deadlineAfter(i32 timeoutMs) {
+		i64 bounded = timeoutMs > 0 ? i64(timeoutMs) : 0;
+		if (bounded > L2CAP_MAX_TIMEOUT_MS) {
+			bounded = L2CAP_MAX_TIMEOUT_MS;
+		}
+		return Clock.monotonicMillis() + bounded;
+	}
+
+	static bool waitUntil(PlatformL2CAPPort port, bool writing, i64 deadlineMs) {
+		i64 left = deadlineMs - Clock.monotonicMillis();
+		i32 waitMs = left <= 0 ? 0 : (left > L2CAP_MAX_TIMEOUT_MS ? i32(L2CAP_MAX_TIMEOUT_MS) : i32(left));
+		return port.wait(writing, waitMs);
+	}
+}
+
+/// A connected Classic Bluetooth L2CAP channel preserving packet boundaries.
+public class L2CAPChannel {
+	private PlatformL2CAPPort? port;
+	private const BluetoothAddress remote;
+	private MemoryRange<u8> inbox = MemoryRange.allocate<u8>(L2CAP_MAX_RECV_BYTES);
+
+	L2CAPChannel(PlatformL2CAPPort port, BluetoothAddress remote) {
+		self.port = port;
+		self.remote = remote;
+	}
+
+	~L2CAPChannel() {
+		self.dropPort();
+	}
+
+	/// Connects from local adapter `local` (or `BluetoothAddress.any()`) to `peer` on `psm` with `security`.
+	public static L2CAPChannel connect(BluetoothAddress local, BluetoothAddress peer, u16 psm, L2CAPSecurity security = L2CAPSecurity.Encrypted, i32 timeoutMs = 5000) {
+		if (psm == 0) {
+			throw InvalidArgumentError("L2CAP PSM must be 1..65535");
+		}
+		L2CAPBindResult bound = PlatformL2CAP.bind(local, 0);
+		PlatformL2CAPPort? maybePort = bound.port;
+		if (maybePort == null) {
+			throw StateError("Cannot create an L2CAP socket (is Bluetooth available?)");
+		}
+		PlatformL2CAPPort port = maybePort;
+		i32 failure = port.secure(u8(security)) ? 0 : PlatformL2CAP.unsupportedCode();
+		if (failure == 0) {
+			i64 deadline = L2CAP.deadlineAfter(timeoutMs);
+			failure = port.connect(peer, psm);
+			while (failure < 0) {
+				if (!L2CAP.waitUntil(port, true, deadline)) {
+					failure = PlatformL2CAP.timedOutCode();
+					break;
+				}
+				failure = port.failure();
+				if (failure < 0 && Clock.monotonicMillis() >= deadline) {
+					failure = PlatformL2CAP.timedOutCode();
+				}
+			}
+		}
+		if (failure != 0) {
+			port.close();
+			throw StateError(f"Cannot connect to {peer.toString()} PSM {psm}: {PlatformL2CAP.describeError(failure)}");
+		}
+		return L2CAPChannel(port, peer);
+	}
+
+	/// Whether this channel is still open.
+	@inline @realtime public bool isOpen { get => self.port != null; }
+
+	/// OS file descriptor to poll for readability, or `-1` once closed.
+	@inline @realtime public i32 handle() {
+		PlatformL2CAPPort? p = self.port;
+		return p == null ? -1 : p.handle();
+	}
+
+	/// Remote peer's Bluetooth address.
+	@inline @realtime public BluetoothAddress peer { get => self.remote; }
+
+	/// Raises socket traffic priority so input reports precede background adapter traffic.
+	public bool prioritize() {
+		PlatformL2CAPPort? p = self.port;
+		return p != null && p.prioritize(6);
+	}
+
+	/// Approximate bytes queued in the kernel send buffer awaiting radio transmission.
+	public i64 unsent() {
+		PlatformL2CAPPort? p = self.port;
+		return p == null ? 0 : p.unsent();
+	}
+
+	/// Appends the next incoming L2CAP packet into `packet`, returning bytes received or a negative/zero `L2CAPResult`.
+	public i64 receive(ByteWriter packet, i32 timeoutMs = 0) {
+		PlatformL2CAPPort? open = self.port;
+		if (open == null) {
+			return i64(L2CAPResult.Failed);
+		}
+		i64 deadline = L2CAP.deadlineAfter(timeoutMs);
+		while (true) {
+			L2CAPReceived got = open.receive(self.inbox);
+			if (got.status == L2CAPPortStatus.Done) {
+				packet.writeBytes(self.inbox.subrange(0, got.length));
+				return got.length;
+			}
+			if (got.status == L2CAPPortStatus.Closed) {
+				self.dropPort();
+				return i64(L2CAPResult.Closed);
+			}
+			if (got.status == L2CAPPortStatus.Failed) {
+				self.dropPort();
+				return i64(L2CAPResult.Failed);
+			}
+			if (!L2CAP.waitUntil(open, false, deadline)) {
+				return i64(L2CAPResult.TimedOut);
+			}
+		}
+		return i64(L2CAPResult.Failed);
+	}
+
+	/// Sends one packet of `1..L2CAP_MAX_SEND_BYTES` bytes. Returns `false` on timeout or failure (closing on failure).
+	public bool send(const MemoryRange<u8> packet, i32 timeoutMs = 100) {
+		PlatformL2CAPPort? open = self.port;
+		if (open == null || packet.isEmpty || packet.length > L2CAP_MAX_SEND_BYTES) {
+			return false;
+		}
+		i64 deadline = L2CAP.deadlineAfter(timeoutMs);
+		while (true) {
+			L2CAPPortStatus status = open.send(packet);
+			if (status == L2CAPPortStatus.Done) {
+				return true;
+			}
+			if (status != L2CAPPortStatus.Waiting) {
+				self.dropPort();
+				return false;
+			}
+			if (!L2CAP.waitUntil(open, true, deadline)) {
+				return false;
+			}
+		}
+		return false;
+	}
+
+	@noThrow private void dropPort() {
+		PlatformL2CAPPort? open = self.port;
+		self.port = null;
+		if (open != null) {
+			open.close();
+		}
+	}
+
+	/// Closes the L2CAP channel. Safe to call more than once.
+	@closes @noThrow public void close() {
+		self.dropPort();
+	}
+}
+
+/// Listens on a Classic Bluetooth L2CAP PSM and accepts incoming `L2CAPChannel` connections.
+public class L2CAPListener {
+	private PlatformL2CAPPort? port;
+	private const u16 psmValue;
+
+	L2CAPListener(PlatformL2CAPPort port, u16 psm) {
+		self.port = port;
+		self.psmValue = psm;
+	}
+
+	~L2CAPListener() {
+		self.close();
+	}
+
+	/// Binds and listens on `psm` (`1..65535`) of `local` (or `BluetoothAddress.any()`).
+	public static L2CAPListener listen(BluetoothAddress local, u16 psm) {
+		if (psm == 0) {
+			throw InvalidArgumentError("L2CAP listener PSM must be 1..65535");
+		}
+		L2CAPBindResult bound = PlatformL2CAP.bind(local, psm);
+		PlatformL2CAPPort? maybePort = bound.port;
+		if (maybePort == null) {
+			throw StateError(f"Cannot listen on L2CAP PSM {psm}: {PlatformL2CAP.describeError(bound.errorCode)}");
+		}
+		PlatformL2CAPPort port = maybePort;
+		if (!port.listen()) {
+			port.close();
+			throw StateError(f"Cannot listen on L2CAP PSM {psm}");
+		}
+		return L2CAPListener(port, psm);
+	}
+
+	/// Whether this listener is still open.
+	@inline @realtime public bool isOpen { get => self.port != null; }
+
+	/// OS file descriptor to poll for incoming connections, or `-1` once closed.
+	@inline @realtime public i32 handle() {
+		PlatformL2CAPPort? p = self.port;
+		return p == null ? -1 : p.handle();
+	}
+
+	/// The PSM this listener is bound to.
+	@inline @realtime public u16 psm { get => self.psmValue; }
+
+	/// Requires `security` on every incoming connection accepted from now on.
+	public bool secure(L2CAPSecurity security) {
+		PlatformL2CAPPort? p = self.port;
+		return p != null && p.secure(u8(security));
+	}
+
+	/// Accepts the next incoming channel within `timeoutMs` milliseconds, or returns `null`.
+	public L2CAPChannel? accept(i32 timeoutMs = 0) {
+		PlatformL2CAPPort? open = self.port;
+		if (open == null) {
+			return null;
+		}
+		i64 deadline = L2CAP.deadlineAfter(timeoutMs);
+		while (true) {
+			L2CAPArrival arrival = open.accept();
+			PlatformL2CAPPort? arrived = arrival.port;
+			if (arrived != null) {
+				return L2CAPChannel(arrived, arrival.peer);
+			}
+			if (arrival.failed) {
+				return null;
+			}
+			if (!L2CAP.waitUntil(open, false, deadline)) {
+				return null;
+			}
+		}
+		return null;
+	}
+
+	/// Stops listening and closes the listener socket.
+	@closes @noThrow public void close() {
+		PlatformL2CAPPort? open = self.port;
+		self.port = null;
+		if (open != null) {
+			open.close();
+		}
+	}
+}

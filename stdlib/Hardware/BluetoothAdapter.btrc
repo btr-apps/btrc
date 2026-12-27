@@ -1,0 +1,178 @@
+//! Classic Bluetooth adapter control (`BluetoothAdapter`) and bonded-peer admission policy (`BluetoothBondedPeers`).
+
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Time.{Clock, Duration};
+import Library.Hardware.Backends.BluetoothAdapterBackend;
+import Library.Hardware.BluetoothClassic;
+
+/// Controls a system Classic Bluetooth adapter (power, alias, discoverability, pairing agent, SDP records, and bonds).
+public class BluetoothAdapter {
+	private const PlatformBluetoothAdapter daemon;
+	private const BluetoothAddress own;
+	private const Atomic<bool> opened = Atomic<bool>(true);
+
+	BluetoothAdapter(PlatformBluetoothAdapter daemon, BluetoothAddress own) {
+		self.daemon = daemon;
+		self.own = own;
+	}
+
+	~BluetoothAdapter() {
+		self.shutdown();
+	}
+
+	/// Whether this platform exposes Classic Bluetooth adapter management.
+	@inline @realtime public static bool supported() {
+		return PlatformBluetoothAdapter.supported();
+	}
+
+	/// Opens adapter `name` (such as `"hci0"` on Linux) using `policy` to admit pairing requests.
+	public static BluetoothAdapter open(string name, IBluetoothPairing policy) {
+		if (name.isEmpty) {
+			throw InvalidArgumentError("A Bluetooth adapter needs a non-empty name");
+		}
+		PlatformBluetoothAdapter daemon = PlatformBluetoothAdapter(name, policy);
+		BluetoothAddress? own = null;
+		try {
+			own = BluetoothAddress.parse(daemon.text("Address"));
+		} catch (IError e) {
+			daemon.close();
+			throw e;
+		}
+		if (own == null) {
+			daemon.close();
+			throw StateError(f"The Bluetooth adapter {name} has no address");
+		}
+		return BluetoothAdapter(daemon, own);
+	}
+
+	/// Whether this adapter connection is still open.
+	@inline @realtime @send public bool isOpen { get => self.opened.get(); }
+
+	/// The adapter's local Bluetooth address.
+	@inline @realtime @send public BluetoothAddress address { get => self.own; }
+
+	/// The human-readable name advertised to other devices.
+	@send public string alias() {
+		return self.daemon.text("Alias");
+	}
+
+	/// Updates the advertised adapter alias.
+	@send public bool setAlias(string value) {
+		return self.daemon.setText("Alias", value);
+	}
+
+	/// Whether the adapter radio is powered on.
+	@send public bool powered() {
+		return self.daemon.flag("Powered");
+	}
+
+	/// Turns the adapter radio on or off.
+	@send public bool setPowered(bool on) {
+		return self.daemon.setFlag("Powered", on);
+	}
+
+	/// Whether the adapter is currently discoverable.
+	@send public bool discoverable() {
+		return self.daemon.flag("Discoverable");
+	}
+
+	/// Sets adapter discoverability with an optional timeout in seconds (`0` = no timeout).
+	@send public bool setDiscoverable(bool on, u32 seconds = 0) {
+		if (on && !self.daemon.setNumber("DiscoverableTimeout", seconds)) {
+			return false;
+		}
+		return self.daemon.setFlag("Discoverable", on);
+	}
+
+	@send private bool settlePairable(bool wanted) {
+		for (i64 attempt = 0; attempt < 40; attempt += 1) {
+			if (self.daemon.flag("Pairable") == wanted) {
+				return true;
+			}
+			self.daemon.setFlag("Pairable", wanted);
+			Clock.sleep(Duration.fromMillis(50));
+		}
+		return self.daemon.flag("Pairable") == wanted;
+	}
+
+	/// Enables or disables pairing by registering/unregistering this program's `NoInputNoOutput` BlueZ agent and updating `Pairable`.
+	@send public bool allowPairing(bool on) {
+		if (!self.opened.get()) {
+			return false;
+		}
+		if (!on) {
+			self.daemon.dismiss();
+			return self.settlePairable(false);
+		}
+		if (!self.daemon.arbitrate() || !self.daemon.setNumber("PairableTimeout", 0)) {
+			return false;
+		}
+		return self.settlePairable(true);
+	}
+
+	/// Whether the adapter currently accepts pairing.
+	@send public bool pairable() {
+		return self.daemon.flag("Pairable");
+	}
+
+	/// Whether `peer` is bonded (paired with persisted link keys) on this adapter.
+	@send public bool bonded(BluetoothAddress peer) {
+		return self.opened.get() && self.daemon.deviceFlag(peer, "Bonded");
+	}
+
+	/// Whether `peer` currently has an active link to this adapter.
+	@send public bool connected(BluetoothAddress peer) {
+		return self.opened.get() && self.daemon.deviceFlag(peer, "Connected");
+	}
+
+	/// Publishes an SDP XML service record (such as `BluetoothHIDRecord.xml()`) under profile `uuid`.
+	@send public bool publish(string uuid, string record) {
+		return self.daemon.publish(uuid, record);
+	}
+
+	/// Withdraws the previously published SDP service record, if any.
+	@send public void withdraw() {
+		self.daemon.withdraw();
+	}
+
+	/// Removes `peer` and its stored pairing keys from the adapter.
+	@send public bool forget(BluetoothAddress peer) {
+		return self.daemon.forget(peer);
+	}
+
+	@noThrow @send private void shutdown() {
+		if (self.opened.trySet(true, false)) {
+			self.daemon.close();
+		}
+	}
+
+	/// Checks that the system D-Bus connection to the Bluetooth daemon is still healthy; closes and returns `false` if lost.
+	@send public bool step() {
+		if (!self.opened.get()) {
+			return false;
+		}
+		if (!self.daemon.step()) {
+			self.shutdown();
+			return false;
+		}
+		return true;
+	}
+
+	/// Withdraws the published service record, unregisters the pairing agent, and closes the adapter handle.
+	@closes @noThrow @send public void close() {
+		self.shutdown();
+	}
+}
+
+/// Admission policy admitting only peers that `adapter` reports as bonded.
+public class BluetoothBondedPeers implements IBluetoothPairing {
+	private const BluetoothAdapter adapter;
+
+	public BluetoothBondedPeers(BluetoothAdapter adapter) {
+		self.adapter = adapter;
+	}
+
+	@send public bool accept(BluetoothAddress peer) {
+		return self.adapter.bonded(peer);
+	}
+}

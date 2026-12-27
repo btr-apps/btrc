@@ -1,0 +1,589 @@
+//! Linux USB Gadget backend using configfs, FunctionFS, endpoint worker threads, and an eventfd notifier.
+
+import Library.Core.Bytes.{ByteWriter, Bytes, Hex};
+import Library.Core.Concurrency.{Atomic, BlockingQueue, Mutex, Task};
+import Library.Hardware.Backends.RawUSBGadget;
+import Library.Hardware.USB;
+import Library.Hardware.USBDescriptors;
+import Library.System.{Directory, File};
+
+const i32 USB_GADGET_SIGNAL_QUIET = -1;
+const i32 USB_GADGET_SIGNAL_UNBOUND = 1;
+const i32 USB_GADGET_SIGNAL_ENABLED = 2;
+const i32 USB_GADGET_SIGNAL_DISABLED = 3;
+const i32 USB_GADGET_SIGNAL_SETUP = 4;
+
+const string CONFIGFS_GADGET_ROOT = "/sys/kernel/config/usb_gadget";
+const i64 GADGET_MAX_PACKET = 1024;
+const i64 GADGET_MAX_CONTROL = 4096;
+
+string hexPrefixedU16(u16 value) {
+	StringBuilder sb = StringBuilder(6);
+	sb.append("0x");
+	for (i64 shift = 12; shift >= 0; shift -= 4) {
+		sb.appendByte(Hex.encodeNibbleLower(u8((u32(value) >> u32(shift)) & 0x0F)));
+	}
+	return sb.toString();
+}
+
+string hexPrefixedU8(u8 value) {
+	StringBuilder sb = StringBuilder(4);
+	sb.append("0x");
+	sb.appendByte(Hex.encodeNibbleLower(value >> 4));
+	sb.appendByte(Hex.encodeNibbleLower(value & 0x0F));
+	return sb.toString();
+}
+
+bool writeConfigfsAttribute(string path, string value) {
+	i32 fd = -1;
+	try {
+		fd = open(path, i32(O_WRONLY() | O_CLOEXEC()), 0);
+	} catch (PlatformError ignored) {
+		return false;
+	}
+	try {
+		MemoryRange<u8> bytes = value.toBytes();
+		return write(fd, bytes) == bytes.length;
+	} catch (PlatformError ignored) {
+		return false;
+	} finally {
+		close(fd);
+	}
+	return false;
+}
+
+void requireConfigfsAttribute(string path, string value) {
+	if (!writeConfigfsAttribute(path, value)) {
+		throw StateError(f"Cannot write the gadget attribute {path}");
+	}
+}
+
+void ensureConfigfsDir(string path, string errorMessage) {
+	if (!File.exists(path)) {
+		try {
+			Directory.create(path, 0o755);
+		} catch (IError ignored) {
+			throw StateError(errorMessage);
+		}
+	}
+}
+
+void tryRemoveDir(string path) {
+	try {
+		Directory.remove(path);
+	} catch (IError ignored) {}
+}
+
+void tryRemoveFile(string path) {
+	try {
+		File.remove(path);
+	} catch (IError ignored) {}
+}
+
+struct GadgetCompletion {
+	public const i64 pipeIndex;
+	public const MemoryRange<u8> data;
+
+	GadgetCompletion(i64 pipeIndex, MemoryRange<u8> data) {
+		self.pipeIndex = pipeIndex;
+		self.data = data;
+	}
+}
+
+class GadgetWorkerShared {
+	const i64 index;
+	const i32 epFd;
+	const i32 notifierFd;
+	const bool isIn;
+	const i64 capacity;
+	const Atomic<bool> stopped;
+	const BlockingQueue<MemoryRange<u8>> inbox = BlockingQueue<MemoryRange<u8>>(1);
+	const Mutex<Vector<GadgetCompletion>> completed;
+
+	GadgetWorkerShared(i64 index, i32 epFd, i32 notifierFd, bool isIn, i64 capacity, Atomic<bool> stopped, Mutex<Vector<GadgetCompletion>> completed) {
+		self.index = index;
+		self.epFd = epFd;
+		self.notifierFd = notifierFd;
+		self.isIn = isIn;
+		self.capacity = capacity;
+		self.stopped = stopped;
+		self.completed = completed;
+	}
+
+	@send void notifyHost() {
+		MemoryRange<u8> one = MemoryRange.allocate<u8>(8);
+		Bytes.writeU64LE(one, 0, u64(1));
+		try {
+			write(self.notifierFd, one);
+		} catch (PlatformError ignored) {}
+	}
+
+	@send void run() {
+		MemoryRange<u8> rxBuf = self.isIn ? MemoryRange.allocate<u8>(0) : MemoryRange.allocate<u8>(self.capacity);
+		while (!self.stopped.get()) {
+			MemoryRange<u8>? req = self.inbox.pop();
+			if (req == null || self.stopped.get()) {
+				break;
+			}
+			MemoryRange<u8> arrived = MemoryRange.allocate<u8>(0);
+			if (self.isIn) {
+				while (!self.stopped.get()) {
+					try {
+						write(self.epFd, req);
+						break;
+					} catch (PlatformError e) {
+						if (e.code != i32(EINTR())) {
+							break;
+						}
+					}
+				}
+			} else {
+				while (!self.stopped.get()) {
+					try {
+						i64 got = read(self.epFd, rxBuf);
+						if (got > 0) {
+							arrived = rxBuf.subrange(0, got).clone();
+						}
+						break;
+					} catch (PlatformError e) {
+						if (e.code != i32(EINTR())) {
+							break;
+						}
+					}
+				}
+			}
+			if (self.stopped.get()) {
+				break;
+			}
+			self.completed.lock().value.push(GadgetCompletion(self.index, arrived));
+			self.notifyHost();
+		}
+	}
+}
+
+class GadgetPipe {
+	const u8 address;
+	const i64 capacity;
+	i32 fd;
+	bool busy = false;
+	const GadgetWorkerShared shared;
+	const VoidTask worker;
+
+	GadgetPipe(u8 address, i64 capacity, i32 fd, GadgetWorkerShared shared, VoidTask worker) {
+		self.address = address;
+		self.capacity = capacity;
+		self.fd = fd;
+		self.shared = shared;
+		self.worker = worker;
+	}
+}
+
+/// Linux configfs + FunctionFS backend for one `USBGadget`.
+class PlatformUSBGadget {
+	private const string name;
+	private string mounted = "";
+	private i32 controlFd = -1;
+	private i32 notifierFd = -1;
+	private const Atomic<bool> stopped = Atomic<bool>(false);
+	private const Mutex<Vector<GadgetCompletion>> completed = Mutex<Vector<GadgetCompletion>>([]);
+	private Vector<GadgetPipe> pipes = [];
+	private bool built = false;
+
+	PlatformUSBGadget(string name) {
+		self.name = name;
+	}
+
+	~PlatformUSBGadget() {
+		self.close();
+	}
+
+	@inline @realtime static bool supported() {
+		return true;
+	}
+
+	static Vector<string> controllers() {
+		Vector<string> names = [];
+		if (File.exists("/sys/class/udc")) {
+			try {
+				for entry in Directory.list("/sys/class/udc") {
+					names.push(entry.name);
+				}
+			} catch (IError ignored) {}
+		}
+		names.sort();
+		return names;
+	}
+
+	private static string mountPoint(string name) {
+		return f"/run/usb-gadget-{name}";
+	}
+
+	static void remove(string name) {
+		string gadget = f"{CONFIGFS_GADGET_ROOT}/{name}";
+		string mounted = PlatformUSBGadget.mountPoint(name);
+		if (File.exists(gadget)) {
+			writeConfigfsAttribute(f"{gadget}/UDC", "\n");
+			tryRemoveFile(f"{gadget}/configs/c.1/ffs.{name}");
+		}
+		if (File.exists(mounted)) {
+			try {
+				umount2(mounted, i32(MNT_DETACH()));
+			} catch (PlatformError ignored) {}
+			tryRemoveDir(mounted);
+		}
+		if (File.exists(gadget)) {
+			tryRemoveDir(f"{gadget}/configs/c.1/strings/0x409");
+			tryRemoveDir(f"{gadget}/configs/c.1");
+			tryRemoveDir(f"{gadget}/functions/ffs.{name}");
+			tryRemoveDir(f"{gadget}/strings/0x409");
+			tryRemoveDir(gadget);
+		}
+	}
+
+	private static u32 describeSpeed(ByteWriter out, USBDeviceDescription desc, USBSpeed speed) {
+		u32 count = 0;
+		for entry in desc.interfaces {
+			out.writeU8(9);
+			out.writeU8(u8(USBDescriptorType.Interface));
+			out.writeU8(entry.number);
+			out.writeU8(0);
+			out.writeU8(u8(entry.endpoints.length));
+			out.writeU8(entry.deviceClass);
+			out.writeU8(entry.subclass);
+			out.writeU8(entry.protocol);
+			out.writeU8(0);
+			count += 1;
+			if (!entry.classDescriptor.isEmpty) {
+				out.writeBytes(entry.classDescriptor);
+				count += 1;
+			}
+			for ep in entry.endpoints {
+				u8 interval = ep.interval;
+				if (u8(speed) > u8(USBSpeed.Full) && ep.kind == USBTransferType.Interrupt) {
+					u8 exp = 1;
+					i64 frames = i64(ep.interval < 1 ? 1 : ep.interval) * 8;
+					while (frames > 1) {
+						exp += 1;
+						frames = frames / 2;
+					}
+					interval = exp;
+				}
+				out.writeU8(7);
+				out.writeU8(u8(USBDescriptorType.Endpoint));
+				out.writeU8(ep.address);
+				out.writeU8(u8(ep.kind));
+				out.writeU16LE(ep.maxPacket);
+				out.writeU8(interval);
+				count += 1;
+				if (u8(speed) > u8(USBSpeed.High)) {
+					out.writeU8(6);
+					out.writeU8(0x30);
+					out.writeU8(0);
+					out.writeU8(0);
+					out.writeU16LE(ep.kind == USBTransferType.Interrupt ? ep.maxPacket : u16(0));
+					count += 1;
+				}
+			}
+		}
+		return count;
+	}
+
+	private static MemoryRange<u8> encodeFunctionFSDescriptors(USBDeviceDescription desc) {
+		ByteWriter full = ByteWriter(64);
+		ByteWriter high = ByteWriter(64);
+		ByteWriter superSpeed = ByteWriter(64);
+		u32 fullCount = PlatformUSBGadget.describeSpeed(full, desc, USBSpeed.Full);
+		u32 highCount = PlatformUSBGadget.describeSpeed(high, desc, USBSpeed.High);
+		u32 superCount = PlatformUSBGadget.describeSpeed(superSpeed, desc, USBSpeed.Super);
+		MemoryRange<u8> fullBytes = full.toMemoryRange();
+		MemoryRange<u8> highBytes = high.toMemoryRange();
+		MemoryRange<u8> superBytes = superSpeed.toMemoryRange();
+		ByteWriter out = ByteWriter(24 + fullBytes.length + highBytes.length + superBytes.length);
+		out.writeU32LE(3);
+		out.writeU32LE(u32(24 + fullBytes.length + highBytes.length + superBytes.length));
+		out.writeU32LE(1 | 2 | 4);
+		out.writeU32LE(fullCount);
+		out.writeU32LE(highCount);
+		out.writeU32LE(superCount);
+		out.writeBytes(fullBytes);
+		out.writeBytes(highBytes);
+		out.writeBytes(superBytes);
+		return out.toMemoryRange();
+	}
+
+	private static MemoryRange<u8> encodeFunctionFSStrings() {
+		ByteWriter out = ByteWriter(16);
+		out.writeU32LE(2);
+		out.writeU32LE(16);
+		out.writeU32LE(0);
+		out.writeU32LE(0);
+		return out.toMemoryRange();
+	}
+
+	private void writeEp0Blob(const MemoryRange<u8> blob, string what) {
+		if (blob.length > GADGET_MAX_CONTROL) {
+			throw StateError(f"FunctionFS refused the function's {what}");
+		}
+		try {
+			if (write(self.controlFd, blob) != blob.length) {
+				throw StateError(f"FunctionFS refused the function's {what}");
+			}
+		} catch (PlatformError ignored) {
+			throw StateError(f"FunctionFS refused the function's {what}");
+		}
+	}
+
+	void build(USBDeviceDescription desc) {
+		if (!File.exists(CONFIGFS_GADGET_ROOT)) {
+			throw StateError("No USB gadget support here (mount configfs and load libcomposite)");
+		}
+		PlatformUSBGadget.remove(self.name);
+		self.built = true;
+		string gadget = f"{CONFIGFS_GADGET_ROOT}/{self.name}";
+		ensureConfigfsDir(gadget, f"Cannot create {gadget} (gadgets need root, configfs and libcomposite)");
+		requireConfigfsAttribute(f"{gadget}/idVendor", hexPrefixedU16(desc.vendor));
+		requireConfigfsAttribute(f"{gadget}/idProduct", hexPrefixedU16(desc.product));
+		requireConfigfsAttribute(f"{gadget}/bcdDevice", hexPrefixedU16(desc.version));
+		requireConfigfsAttribute(f"{gadget}/bcdUSB", "0x0200");
+		requireConfigfsAttribute(f"{gadget}/bDeviceClass", hexPrefixedU8(desc.deviceClass));
+		requireConfigfsAttribute(f"{gadget}/bDeviceSubClass", hexPrefixedU8(desc.subclass));
+		requireConfigfsAttribute(f"{gadget}/bDeviceProtocol", hexPrefixedU8(desc.protocol));
+		ensureConfigfsDir(f"{gadget}/strings/0x409", "Cannot create gadget strings directory");
+		requireConfigfsAttribute(f"{gadget}/strings/0x409/manufacturer", desc.manufacturer);
+		requireConfigfsAttribute(f"{gadget}/strings/0x409/product", desc.name);
+		requireConfigfsAttribute(f"{gadget}/strings/0x409/serialnumber", desc.serial);
+		ensureConfigfsDir(f"{gadget}/configs/c.1", "Cannot create gadget configuration directory");
+		requireConfigfsAttribute(f"{gadget}/configs/c.1/MaxPower", f"{desc.milliamps}");
+		string behavior = f"{gadget}/functions/ffs.{self.name}";
+		ensureConfigfsDir(behavior, "Cannot create the gadget's function (load usb_f_fs)");
+		try {
+			File.symlink(behavior, f"{gadget}/configs/c.1/ffs.{self.name}");
+		} catch (IError ignored) {
+			throw StateError("Cannot add the function to the gadget's configuration");
+		}
+		string mounted = PlatformUSBGadget.mountPoint(self.name);
+		ensureConfigfsDir(mounted, f"Cannot create mount directory {mounted}");
+		try {
+			mount(self.name, mounted, "functionfs", u64(0));
+		} catch (PlatformError ignored) {
+			throw StateError("Cannot mount the gadget's function");
+		}
+		self.mounted = mounted;
+		try {
+			self.controlFd = open(f"{mounted}/ep0", i32(O_RDWR() | O_CLOEXEC()), 0);
+		} catch (PlatformError ignored) {
+			throw StateError("Cannot open the gadget's control endpoint");
+		}
+		self.writeEp0Blob(PlatformUSBGadget.encodeFunctionFSDescriptors(desc), "descriptors");
+		self.writeEp0Blob(PlatformUSBGadget.encodeFunctionFSStrings(), "strings");
+		try {
+			i32 flags = fcntl(self.controlFd, i32(F_GETFL()), 0);
+			fcntl(self.controlFd, i32(F_SETFL()), flags | i32(O_NONBLOCK()));
+		} catch (PlatformError ignored) {
+			throw StateError("Cannot watch the gadget's control endpoint");
+		}
+		try {
+			self.notifierFd = eventfd(u32(0), i32(EFD_NONBLOCK() | EFD_CLOEXEC()));
+		} catch (PlatformError ignored) {
+			throw StateError("Cannot create gadget transfer notifier");
+		}
+		for entry in desc.interfaces {
+			for ep in entry.endpoints {
+				i64 idx = self.pipes.length;
+				i64 cap = i64(ep.maxPacket) > GADGET_MAX_PACKET ? GADGET_MAX_PACKET : i64(ep.maxPacket);
+				string epPath = f"{mounted}/ep{idx + 1}";
+				i32 epFd = -1;
+				try {
+					epFd = open(epPath, i32((ep.isIn ? O_WRONLY() : O_RDONLY()) | O_CLOEXEC()), 0);
+				} catch (PlatformError ignored) {
+					throw StateError(f"Cannot open the gadget's endpoint {epPath}");
+				}
+				GadgetWorkerShared shared = GadgetWorkerShared(idx, epFd, self.notifierFd, ep.isIn, cap, self.stopped, self.completed);
+				VoidTask worker = spawn(() => shared.run());
+				self.pipes.push(GadgetPipe(ep.address, cap, epFd, shared, worker));
+			}
+		}
+	}
+
+	void bind(string controller) {
+		if (!writeConfigfsAttribute(f"{CONFIGFS_GADGET_ROOT}/{self.name}/UDC", controller)) {
+			throw StateError(f"The device controller {controller} refused the gadget (is it in use?)");
+		}
+	}
+
+	Vector<i32> waitHandles() {
+		if (self.controlFd < 0 || self.notifierFd < 0) {
+			return [];
+		}
+		return [self.controlFd, self.notifierFd];
+	}
+
+	bool wait(i32 timeoutMs) {
+		if (self.controlFd < 0 || self.notifierFd < 0) {
+			return false;
+		}
+		MemoryRange<pollfd> fds = MemoryRange.allocate<pollfd>(2);
+		fds[0] = pollfd(self.controlFd, i16(POLLIN()), 0);
+		fds[1] = pollfd(self.notifierFd, i16(POLLIN()), 0);
+		try {
+			return poll(fds, timeoutMs) > 0;
+		} catch (PlatformError ignored) {
+			return false;
+		}
+	}
+
+	i32 signal(MemoryRange<u8> setupOut) {
+		if (self.controlFd < 0) {
+			return USB_GADGET_SIGNAL_QUIET;
+		}
+		MemoryRange<u8> event = MemoryRange.allocate<u8>(12);
+		try {
+			i64 got = read(self.controlFd, event);
+			if (got != 12) {
+				return USB_GADGET_SIGNAL_QUIET;
+			}
+		} catch (PlatformError ignored) {
+			return USB_GADGET_SIGNAL_QUIET;
+		}
+		setupOut.copyRange(0, event, 0, 8);
+		i32 kind = i32(event[8]);
+		i64 place = i64(event[4] & 0x0F);
+		if (kind == USB_GADGET_SIGNAL_SETUP && (event[0] & 31) == u8(USBRecipient.Endpoint) && place >= 1 && place <= self.pipes.length) {
+			setupOut[4] = self.pipes[place - 1].address;
+		}
+		return kind;
+	}
+
+	bool reply(const MemoryRange<u8> data, i64 length) {
+		if (self.controlFd < 0 || length < 0 || length > GADGET_MAX_CONTROL || length > data.length) {
+			return false;
+		}
+		try {
+			return write(self.controlFd, data.subrange(0, length)) == length;
+		} catch (PlatformError ignored) {
+			return false;
+		}
+	}
+
+	bool accept(ByteWriter data, i64 length) {
+		if (self.controlFd < 0 || length < 0 || length > GADGET_MAX_CONTROL) {
+			return false;
+		}
+		MemoryRange<u8> buf = MemoryRange.allocate<u8>(length);
+		try {
+			i64 got = read(self.controlFd, buf);
+			if (got > 0) {
+				data.writeBytes(buf.subrange(0, got));
+			}
+			return got == length;
+		} catch (PlatformError ignored) {
+			return false;
+		}
+	}
+
+	bool stall(bool deviceToHost) {
+		if (self.controlFd < 0) {
+			return false;
+		}
+		MemoryRange<u8> empty = MemoryRange.allocate<u8>(0);
+		try {
+			if (deviceToHost) {
+				read(self.controlFd, empty);
+			} else {
+				write(self.controlFd, empty);
+			}
+			return false;
+		} catch (PlatformError ignored) {
+			return true;
+		}
+	}
+
+	i64 pipeCount() {
+		return self.pipes.length;
+	}
+
+	u8 address(i64 index) {
+		return self.pipes[index].address;
+	}
+
+	bool busy(i64 index) {
+		return self.pipes[index].busy;
+	}
+
+	bool start(i64 index, const MemoryRange<u8> packet) {
+		GadgetPipe pipe = self.pipes[index];
+		if (pipe.busy || pipe.fd < 0) {
+			return false;
+		}
+		MemoryRange<u8> payload = (pipe.address & 0x80) != 0 ? packet.subrange(0, packet.length > pipe.capacity ? pipe.capacity : packet.length).clone() : MemoryRange.allocate<u8>(0);
+		if (!pipe.shared.inbox.tryPush(payload)) {
+			return false;
+		}
+		pipe.busy = true;
+		return true;
+	}
+
+	i64 finished(ByteWriter arrived) {
+		if (self.notifierFd >= 0) {
+			MemoryRange<u8> drain = MemoryRange.allocate<u8>(8);
+			try {
+				read(self.notifierFd, drain);
+			} catch (PlatformError ignored) {}
+		}
+		i64 doneIdx = -1;
+		MemoryRange<u8> doneData = MemoryRange.allocate<u8>(0);
+		MutexGuard<Vector<GadgetCompletion>> guard = self.completed.lock();
+		if (!guard.value.isEmpty) {
+			doneIdx = guard.value[0].pipeIndex;
+			doneData = guard.value[0].data.clone();
+			guard.value.removeAt(0);
+		}
+		guard.unlock();
+		if (doneIdx < 0 || doneIdx >= self.pipes.length) {
+			return -1;
+		}
+		GadgetPipe pipe = self.pipes[doneIdx];
+		pipe.busy = false;
+		if ((pipe.address & 0x80) == 0 && !doneData.isEmpty) {
+			arrived.writeBytes(doneData);
+		}
+		return doneIdx;
+	}
+
+	@noThrow void close() {
+		if (!self.built) {
+			return;
+		}
+		self.built = false;
+		self.stopped.set(true);
+		try {
+			writeConfigfsAttribute(f"{CONFIGFS_GADGET_ROOT}/{self.name}/UDC", "\n");
+		} catch (IError ignored) {}
+		for pipe in self.pipes {
+			pipe.shared.inbox.close();
+		}
+		for pipe in self.pipes {
+			try {
+				pipe.worker.join();
+			} catch (IError ignored) {}
+			if (pipe.fd >= 0) {
+				close(pipe.fd);
+				pipe.fd = -1;
+			}
+		}
+		try {
+			self.pipes.clear();
+		} catch (IError ignored) {}
+		if (self.notifierFd >= 0) {
+			close(self.notifierFd);
+			self.notifierFd = -1;
+		}
+		if (self.controlFd >= 0) {
+			close(self.controlFd);
+			self.controlFd = -1;
+		}
+		try {
+			PlatformUSBGadget.remove(self.name);
+		} catch (IError ignored) {}
+	}
+}

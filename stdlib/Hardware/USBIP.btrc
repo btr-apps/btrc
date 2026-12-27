@@ -1,0 +1,678 @@
+//! USB/IP 1.1.1 protocol export (`USBIPExport`) and user-space host (`USBIPHost`) over any `ITransport`.
+
+import Library.Core.Bytes.{ByteQueue, ByteWriter, Bytes};
+import Library.Core.Text.UTF8;
+import Library.Core.Time.Clock;
+import Library.Hardware.USB;
+import Library.Hardware.USBDescriptors;
+import Library.Hardware.USBVirtualDevice;
+import Library.Net.Transport;
+
+/// USB/IP 1.1.1 protocol constants and limits.
+public const u16 USBIP_VERSION = 0x0111;
+public const u16 USBIP_REQUEST_DEVICES = 0x8005;
+public const u16 USBIP_REPLY_DEVICES = 0x0005;
+public const u16 USBIP_REQUEST_IMPORT = 0x8003;
+public const u16 USBIP_REPLY_IMPORT = 0x0003;
+public const u32 USBIP_SUBMIT = 1;
+public const u32 USBIP_UNLINK = 2;
+public const u32 USBIP_SUBMIT_REPLY = 3;
+public const u32 USBIP_UNLINK_REPLY = 4;
+public const i64 USBIP_HEADER_BYTES = 48;
+public const i64 USBIP_DEVICE_BYTES = 312;
+public const i64 USBIP_PAYLOAD_LIMIT = 4096;
+
+/// Standard USB/IP negative Linux errno status codes.
+public const i32 USBIP_FAILED = -5;
+public const i32 USBIP_STALLED = -32;
+public const i32 USBIP_UNLINKED = -104;
+public const i32 USBIP_TIMED_OUT = -110;
+
+const string USBIP_DEFAULT_BUS_ID = "1-1";
+const i64 USBIP_MAX_PENDING_IN = 16;
+const i64 USBIP_EXPORT_READ_LIMIT = 8192;
+const i64 NANOS_PER_MS = 1000000;
+
+/// Metadata record (`struct usbip_usb_device`, 312 bytes on the wire) describing one exported USB device.
+public struct USBIPDevice {
+	public const string busId;
+	public const u32 deviceId;
+	public const USBSpeed speed;
+	public const u16 vendor;
+	public const u16 product;
+	public const u8 interfaces;
+
+	public USBIPDevice(string busId, u32 deviceId, USBSpeed speed, u16 vendor, u16 product, u8 interfaces) {
+		self.busId = busId;
+		self.deviceId = deviceId;
+		self.speed = speed;
+		self.vendor = vendor;
+		self.product = product;
+		self.interfaces = interfaces;
+	}
+
+	/// Decodes a 312-byte `struct usbip_usb_device` record starting at `offset`.
+	public static USBIPDevice decode(const MemoryRange<u8> bytes, i64 offset = 0) {
+		if (offset < 0 || offset + USBIP_DEVICE_BYTES > bytes.length) {
+			throw FormatError("USB/IP device record requires 312 bytes");
+		}
+		i64 busLen = 0;
+		while (busLen < 32 && bytes[offset + 256 + busLen] != 0) {
+			busLen += 1;
+		}
+		string busId = UTF8.decodeLossy(bytes.subrange(offset + 256, busLen));
+		u32 busnum = Bytes.readU32BE(bytes, offset + 288);
+		u32 devnum = Bytes.readU32BE(bytes, offset + 292);
+		u32 rawSpeed = Bytes.readU32BE(bytes, offset + 296);
+		USBSpeed speed = USBSpeed.of(u8(rawSpeed & 0xFF)) || USBSpeed.Full;
+		u16 vendor = Bytes.readU16BE(bytes, offset + 300);
+		u16 product = Bytes.readU16BE(bytes, offset + 302);
+		u8 ifaces = bytes[offset + 311];
+		return USBIPDevice(busId, (busnum << 16) | (devnum & 0xFFFF), speed, vendor, product, ifaces);
+	}
+
+	/// Encodes a `USBDeviceDescription` into a 312-byte `struct usbip_usb_device` record.
+	public static MemoryRange<u8> encodeDescription(USBDeviceDescription desc, string busId = USBIP_DEFAULT_BUS_ID) {
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(USBIP_DEVICE_BYTES);
+		out.fill(0);
+		MemoryRange<u8> sysPath = "/sys/devices/platform/btrc/usb1/1-1".toBytes();
+		out.copyRange(0, sysPath, 0, sysPath.length < 255 ? sysPath.length : 255);
+		MemoryRange<u8> busBytes = busId.toBytes();
+		out.copyRange(256, busBytes, 0, busBytes.length < 31 ? busBytes.length : 31);
+		Bytes.writeU32BE(out, 288, 1);
+		Bytes.writeU32BE(out, 292, 2);
+		Bytes.writeU32BE(out, 296, u32(desc.speed));
+		Bytes.writeU16BE(out, 300, desc.vendor);
+		Bytes.writeU16BE(out, 302, desc.product);
+		Bytes.writeU16BE(out, 304, desc.version);
+		out[306] = desc.deviceClass;
+		out[307] = desc.subclass;
+		out[308] = desc.protocol;
+		out[309] = 1;
+		out[310] = 1;
+		out[311] = u8(desc.interfaces.length);
+		return out;
+	}
+}
+
+struct USBIPPendingIn {
+	public const u32 sequence;
+	public const u8 endpoint;
+	public const i64 capacity;
+
+	USBIPPendingIn(u32 sequence, u8 endpoint, i64 capacity) {
+		self.sequence = sequence;
+		self.endpoint = endpoint;
+		self.capacity = capacity;
+	}
+}
+
+class USBIPWire {
+	static MemoryRange<u8> operationHeader(u16 code, u32 status) {
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(8);
+		Bytes.writeU16BE(out, 0, USBIP_VERSION);
+		Bytes.writeU16BE(out, 2, code);
+		Bytes.writeU32BE(out, 4, status);
+		return out;
+	}
+
+	static MemoryRange<u8> replyHeader(u32 command, u32 sequence, i32 status, i64 length) {
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(USBIP_HEADER_BYTES);
+		out.fill(0);
+		Bytes.writeU32BE(out, 0, command);
+		Bytes.writeU32BE(out, 4, sequence);
+		Bytes.writeU32BE(out, 20, u32(status));
+		Bytes.writeU32BE(out, 24, u32(length));
+		return out;
+	}
+
+	static i32 readSignedStatus(const MemoryRange<u8> header, i64 offset) {
+		return i32(Bytes.readU32BE(header, offset));
+	}
+}
+
+/// Presents one `USBVirtualDevice` over an `ITransport` using the Linux USB/IP 1.1.1 protocol.
+public class USBIPExport {
+	private USBVirtualDevice device;
+	@closes private ITransport stream;
+	private bool active = true;
+	private bool attached = false;
+	private ByteQueue received = ByteQueue(USBIP_EXPORT_READ_LIMIT);
+	private Vector<USBIPPendingIn> pending = [];
+	private MemoryRange<u8> scratch = MemoryRange.allocate<u8>(USBIP_EXPORT_READ_LIMIT);
+
+	public USBIPExport(USBVirtualDevice device, @closes ITransport stream) {
+		self.device = device;
+		self.stream = stream;
+	}
+
+	~USBIPExport() {
+		self.resetState();
+		self.stream.close();
+	}
+
+	/// Whether a host has completed `OP_REQ_IMPORT` on this export.
+	@inline @realtime public bool imported { get => self.attached; }
+
+	/// Whether the underlying transport is still open and active.
+	@inline @realtime public bool isOpen { get => self.active && !self.stream.isClosed; }
+
+	@noThrow private void resetState() {
+		self.active = false;
+		self.attached = false;
+		if (self.received.length > 0) {
+			try {
+				self.received.drop(self.received.length);
+			} catch (IError ignored) {}
+		}
+		try {
+			self.pending.clear();
+		} catch (IError ignored) {}
+		try {
+			self.device.reset();
+		} catch (IError ignored) {}
+	}
+
+	/// Closes the stream, drops queued IN transfers, and resets the virtual device.
+	@closes @noThrow public void close() {
+		self.resetState();
+		self.stream.close();
+	}
+
+	private bool transmit(const MemoryRange<u8> data) {
+		try {
+			self.stream.writeAllBefore(data, Clock.monotonicNanos() + 1000 * NANOS_PER_MS);
+			return true;
+		} catch (IError ignored) {
+			return false;
+		}
+	}
+
+	private bool receiveNonBlocking() {
+		i64 room = USBIP_EXPORT_READ_LIMIT - self.received.length;
+		if (room <= 0) {
+			return false;
+		}
+		try {
+			i64? count = self.stream.readNow(self.scratch.sliceTo(room));
+			if (count == null) {
+				return true;
+			}
+			if (count <= 0) {
+				return false;
+			}
+			self.received.push(self.scratch.sliceTo(count));
+			return true;
+		} catch (IError ignored) {
+			return false;
+		}
+	}
+
+	private MemoryRange<u8> peekBytes(i64 count) {
+		return self.received.waiting(count).clone();
+	}
+
+	private MemoryRange<u8> takeBytes(i64 count) {
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(count);
+		self.received.moveTo(out);
+		return out;
+	}
+
+	private bool sendDevices() {
+		USBDeviceDescription desc = self.device.describe();
+		if (desc.interfaces.length > 100) {
+			return false;
+		}
+		ByteWriter reply = ByteWriter(324 + 4 * desc.interfaces.length);
+		reply.writeBytes(USBIPWire.operationHeader(USBIP_REPLY_DEVICES, 0));
+		reply.writeU32BE(1);
+		reply.writeBytes(USBIPDevice.encodeDescription(desc));
+		for entry in desc.interfaces {
+			reply.writeU8(entry.deviceClass);
+			reply.writeU8(entry.subclass);
+			reply.writeU8(entry.protocol);
+			reply.writeU8(0);
+		}
+		return self.transmit(reply.toMemoryRange());
+	}
+
+	private bool importDevice(const MemoryRange<u8> busBytes) {
+		i64 len = 0;
+		while (len < busBytes.length && busBytes[len] != 0) {
+			len += 1;
+		}
+		string requested = UTF8.decodeLossy(busBytes.subrange(0, len));
+		if (requested != USBIP_DEFAULT_BUS_ID) {
+			self.transmit(USBIPWire.operationHeader(USBIP_REPLY_IMPORT, 1));
+			return false;
+		}
+		ByteWriter reply = ByteWriter(8 + USBIP_DEVICE_BYTES);
+		reply.writeBytes(USBIPWire.operationHeader(USBIP_REPLY_IMPORT, 0));
+		reply.writeBytes(USBIPDevice.encodeDescription(self.device.describe()));
+		self.attached = true;
+		return self.transmit(reply.toMemoryRange());
+	}
+
+	private bool handleOperation() {
+		if (self.received.length < 8) {
+			return true;
+		}
+		MemoryRange<u8> head = self.peekBytes(8);
+		if (Bytes.readU16BE(head, 0) != USBIP_VERSION) {
+			return false;
+		}
+		u16 code = Bytes.readU16BE(head, 2);
+		if (code == USBIP_REQUEST_DEVICES) {
+			self.received.drop(8);
+			return self.sendDevices();
+		}
+		if (code != USBIP_REQUEST_IMPORT) {
+			return false;
+		}
+		if (self.received.length < 40) {
+			return true;
+		}
+		MemoryRange<u8> full = self.takeBytes(40);
+		return self.importDevice(full.subrange(8, 32));
+	}
+
+	private bool refuse(u32 sequence) {
+		return self.transmit(USBIPWire.replyHeader(USBIP_SUBMIT_REPLY, sequence, USBIP_STALLED, 0));
+	}
+
+	private bool handleControl(u32 sequence, bool incoming, i64 length, USBSetup setup, const MemoryRange<u8> payload) {
+		ByteWriter replyData = ByteWriter(incoming ? length : 0);
+		i64 result = self.device.control(setup, incoming ? MemoryRange.allocate<u8>(0) : payload, replyData);
+		if (result < 0) {
+			return self.refuse(sequence);
+		}
+		if (!incoming) {
+			return self.transmit(USBIPWire.replyHeader(USBIP_SUBMIT_REPLY, sequence, 0, length));
+		}
+		MemoryRange<u8> produced = replyData.toMemoryRange();
+		i64 count = result < length ? result : length;
+		if (count > produced.length) {
+			count = produced.length;
+		}
+		ByteWriter packet = ByteWriter(USBIP_HEADER_BYTES + count);
+		packet.writeBytes(USBIPWire.replyHeader(USBIP_SUBMIT_REPLY, sequence, 0, count));
+		if (count > 0) {
+			packet.writeBytes(produced.subrange(0, count));
+		}
+		return self.transmit(packet.toMemoryRange());
+	}
+
+	private bool handleSubmit(u32 sequence, bool incoming, u8 endpoint, i64 length, USBSetup setup, const MemoryRange<u8> payload) {
+		if (endpoint == 0) {
+			return self.handleControl(sequence, incoming, length, setup, payload);
+		}
+		if (endpoint > 15) {
+			return self.refuse(sequence);
+		}
+		if (incoming) {
+			if (self.pending.length >= USBIP_MAX_PENDING_IN) {
+				return self.refuse(sequence);
+			}
+			self.pending.push(USBIPPendingIn(sequence, endpoint, length));
+			return true;
+		}
+		self.device.consume(endpoint, payload);
+		return self.transmit(USBIPWire.replyHeader(USBIP_SUBMIT_REPLY, sequence, 0, length));
+	}
+
+	private bool handleCancel(u32 sequence, u32 target) {
+		i32 status = 0;
+		for (i64 i = 0; i < self.pending.length; i += 1) {
+			if (self.pending[i].sequence == target) {
+				self.pending.removeAt(i);
+				status = USBIP_UNLINKED;
+				break;
+			}
+		}
+		return self.transmit(USBIPWire.replyHeader(USBIP_UNLINK_REPLY, sequence, status, 0));
+	}
+
+	private bool handleTransfer() {
+		if (self.received.length < USBIP_HEADER_BYTES) {
+			return true;
+		}
+		MemoryRange<u8> header = self.peekBytes(USBIP_HEADER_BYTES);
+		u32 command = Bytes.readU32BE(header, 0);
+		u32 sequence = Bytes.readU32BE(header, 4);
+		if (command == USBIP_UNLINK) {
+			u32 target = Bytes.readU32BE(header, 20);
+			self.received.drop(USBIP_HEADER_BYTES);
+			return self.handleCancel(sequence, target);
+		}
+		if (command != USBIP_SUBMIT) {
+			return false;
+		}
+		bool incoming = Bytes.readU32BE(header, 12) == 1;
+		u32 endpoint = Bytes.readU32BE(header, 16);
+		u32 requested = Bytes.readU32BE(header, 24);
+		if (i64(requested) > USBIP_PAYLOAD_LIMIT || endpoint > 15) {
+			return false;
+		}
+		i64 length = i64(requested);
+		i64 total = USBIP_HEADER_BYTES + (incoming ? 0 : length);
+		if (self.received.length < total) {
+			return true;
+		}
+		MemoryRange<u8> frame = self.takeBytes(total);
+		USBSetup setup = USBSetup.decode(frame, 40);
+		MemoryRange<u8> payload = !incoming && length > 0 ? frame.subrange(USBIP_HEADER_BYTES, length) : MemoryRange.allocate<u8>(0);
+		return self.handleSubmit(sequence, incoming, u8(endpoint), length, setup, payload);
+	}
+
+	private bool processBuffered() {
+		while (true) {
+			i64 before = self.received.length;
+			bool ok = self.attached ? self.handleTransfer() : self.handleOperation();
+			if (!ok) {
+				return false;
+			}
+			if (self.received.length == before) {
+				return true;
+			}
+		}
+		return true;
+	}
+
+	private bool deliverPendingIn() {
+		i64 index = 0;
+		while (index < self.pending.length) {
+			USBIPPendingIn req = self.pending[index];
+			ByteWriter pkt = ByteWriter(req.capacity);
+			if (!self.device.produce(u8(0x80) | req.endpoint, pkt)) {
+				index += 1;
+				continue;
+			}
+			MemoryRange<u8> bytes = pkt.toMemoryRange();
+			i64 count = bytes.length < req.capacity ? bytes.length : req.capacity;
+			ByteWriter reply = ByteWriter(USBIP_HEADER_BYTES + count);
+			reply.writeBytes(USBIPWire.replyHeader(USBIP_SUBMIT_REPLY, req.sequence, 0, count));
+			if (count > 0) {
+				reply.writeBytes(bytes.subrange(0, count));
+			}
+			self.pending.removeAt(index);
+			if (!self.transmit(reply.toMemoryRange())) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/// Reads available host requests without blocking, processes them, and delivers any ready IN packets.
+	public bool step() {
+		if (!self.active || self.stream.isClosed) {
+			return false;
+		}
+		if (!self.receiveNonBlocking() || !self.processBuffered() || (self.attached && !self.deliverPendingIn())) {
+			self.resetState();
+			return false;
+		}
+		return true;
+	}
+}
+
+/// User-space USB/IP host importing one device and issuing synchronous transfers over an `ITransport`.
+public class USBIPHost {
+	private ITransport stream;
+	private i32 timeoutMs;
+	private u32 sequence = 0;
+	private u32 deviceId = 0;
+	private ByteQueue inbox = ByteQueue(USBIP_EXPORT_READ_LIMIT);
+	private Map<u32, bool> abandoned = {};
+	private MemoryRange<u8> readChunk = MemoryRange.allocate<u8>(USBIP_EXPORT_READ_LIMIT);
+
+	public USBIPHost(ITransport stream, i32 timeoutMs = 5000) {
+		self.stream = stream;
+		self.timeoutMs = timeoutMs;
+	}
+
+	/// Returns the underlying transport.
+	public ITransport connection() {
+		return self.stream;
+	}
+
+	private i64 deadlineAfter() {
+		return Clock.monotonicNanos() + i64(self.timeoutMs > 0 ? self.timeoutMs : 0) * NANOS_PER_MS;
+	}
+
+	private bool fill(i64 count, i64 deadlineNs) {
+		while (self.inbox.length < count) {
+			i64 need = count - self.inbox.length;
+			i64 take = need < self.readChunk.length ? need : self.readChunk.length;
+			try {
+				i64 got = self.stream.readBefore(self.readChunk.sliceTo(take), deadlineNs);
+				if (got <= 0) {
+					return false;
+				}
+				self.inbox.push(self.readChunk.sliceTo(got));
+			} catch (IError ignored) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private MemoryRange<u8> take(i64 count) {
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(count);
+		self.inbox.moveTo(out);
+		return out;
+	}
+
+	private MemoryRange<u8>? receiveExact(i64 count, i64 deadlineNs) {
+		if (!self.fill(count, deadlineNs)) {
+			return null;
+		}
+		return self.take(count);
+	}
+
+	private bool writeAll(const MemoryRange<u8> data, i64 deadlineNs) {
+		try {
+			self.stream.writeAllBefore(data, deadlineNs);
+			return true;
+		} catch (IError ignored) {
+			return false;
+		}
+	}
+
+	/// Requests the list of exported devices (`OP_REQ_DEVLIST`).
+	public Vector<USBIPDevice> devices() {
+		Vector<USBIPDevice> found = [];
+		i64 deadline = self.deadlineAfter();
+		if (!self.writeAll(USBIPWire.operationHeader(USBIP_REQUEST_DEVICES, 0), deadline)) {
+			throw StateError("The USB/IP export did not list its devices");
+		}
+		MemoryRange<u8>? header = self.receiveExact(12, deadline);
+		if (header == null || Bytes.readU16BE(header, 2) != USBIP_REPLY_DEVICES || Bytes.readU32BE(header, 4) != 0) {
+			throw StateError("The USB/IP export did not list its devices");
+		}
+		u32 count = Bytes.readU32BE(header, 8);
+		for (u32 i = 0; i < count; i += 1) {
+			MemoryRange<u8>? entry = self.receiveExact(USBIP_DEVICE_BYTES, deadline);
+			if (entry == null) {
+				throw StateError("The USB/IP device list was cut short");
+			}
+			USBIPDevice dev = USBIPDevice.decode(entry);
+			for (i64 s = 0; s < i64(dev.interfaces); s += 1) {
+				if (self.receiveExact(4, deadline) == null) {
+					throw StateError("The USB/IP device list was cut short");
+				}
+			}
+			found.push(dev);
+		}
+		return found;
+	}
+
+	/// Imports the device at `busId` (`OP_REQ_IMPORT`).
+	public USBIPDevice importDevice(string busId) {
+		if (busId.isEmpty || busId.length > 31) {
+			throw InvalidArgumentError("A USB/IP bus id is 1 to 31 characters");
+		}
+		i64 deadline = self.deadlineAfter();
+		MemoryRange<u8> request = MemoryRange.allocate<u8>(40);
+		request.fill(0);
+		request.copyRange(0, USBIPWire.operationHeader(USBIP_REQUEST_IMPORT, 0), 0, 8);
+		MemoryRange<u8> busBytes = busId.toBytes();
+		request.copyRange(8, busBytes, 0, busBytes.length);
+		if (!self.writeAll(request, deadline)) {
+			throw StateError("The USB/IP export did not answer the import");
+		}
+		MemoryRange<u8>? reply = self.receiveExact(8, deadline);
+		if (reply == null || Bytes.readU16BE(reply, 2) != USBIP_REPLY_IMPORT) {
+			throw StateError("The USB/IP export did not answer the import");
+		}
+		if (Bytes.readU32BE(reply, 4) != 0) {
+			throw StateError(f"The USB/IP export refused to share {busId}");
+		}
+		MemoryRange<u8>? entry = self.receiveExact(USBIP_DEVICE_BYTES, deadline);
+		if (entry == null) {
+			throw StateError(f"The USB/IP export refused to share {busId}");
+		}
+		USBIPDevice dev = USBIPDevice.decode(entry);
+		self.deviceId = dev.deviceId;
+		return dev;
+	}
+
+	private u32? issue(u32 command, bool incoming, u8 endpoint, u32 detail, USBSetup? setup, const MemoryRange<u8>? data) {
+		i64 extra = command == USBIP_SUBMIT && !incoming && data != null ? data.length : 0;
+		if (extra > USBIP_PAYLOAD_LIMIT) {
+			return null;
+		}
+		self.sequence += 1;
+		MemoryRange<u8> req = MemoryRange.allocate<u8>(USBIP_HEADER_BYTES + extra);
+		req.fill(0);
+		Bytes.writeU32BE(req, 0, command);
+		Bytes.writeU32BE(req, 4, self.sequence);
+		Bytes.writeU32BE(req, 8, self.deviceId);
+		Bytes.writeU32BE(req, 12, incoming ? u32(1) : u32(0));
+		Bytes.writeU32BE(req, 16, u32(endpoint));
+		if (command == USBIP_UNLINK) {
+			Bytes.writeU32BE(req, 20, detail);
+		} else {
+			Bytes.writeU32BE(req, 24, incoming ? detail : u32(extra));
+		}
+		if (setup != null) {
+			setup.encode(req, 40);
+		}
+		if (extra > 0 && data != null) {
+			req.copyRange(USBIP_HEADER_BYTES, data, 0, extra);
+		}
+		return self.writeAll(req, self.deadlineAfter()) ? self.sequence : null;
+	}
+
+	private i64 nextReply(u32 sequence, bool incoming, i64 deadlineNs) {
+		while (true) {
+			if (!self.fill(USBIP_HEADER_BYTES, deadlineNs)) {
+				return -1;
+			}
+			MemoryRange<u8> front = self.inbox.waiting(USBIP_HEADER_BYTES).clone();
+			u32 replied = Bytes.readU32BE(front, 4);
+			bool? ab = replied != sequence ? self.abandoned[replied] : null;
+			bool late = ab != null;
+			bool fromDevice = ab != null ? ab : incoming;
+			bool carriesData = fromDevice && Bytes.readU32BE(front, 0) == USBIP_SUBMIT_REPLY && USBIPWire.readSignedStatus(front, 20) == 0;
+			i64 length = carriesData ? i64(Bytes.readU32BE(front, 24)) : 0;
+			if (length > USBIP_PAYLOAD_LIMIT) {
+				return -2;
+			}
+			if (!self.fill(USBIP_HEADER_BYTES + length, deadlineNs)) {
+				return -1;
+			}
+			if (!late) {
+				return length;
+			}
+			self.abandoned.remove(replied);
+			self.inbox.drop(USBIP_HEADER_BYTES + length);
+		}
+		return -1;
+	}
+
+	private i64 answer(u32? seq, bool incoming, ByteWriter? reply) {
+		if (seq == null) {
+			return i64(USBIP_FAILED);
+		}
+		i64 length = self.nextReply(seq, incoming, self.deadlineAfter());
+		if (length == -1) {
+			self.abandoned[seq] = incoming;
+			return i64(USBIP_TIMED_OUT);
+		}
+		MemoryRange<u8> head = self.take(USBIP_HEADER_BYTES);
+		if (length < 0 || Bytes.readU32BE(head, 0) != USBIP_SUBMIT_REPLY || Bytes.readU32BE(head, 4) != seq) {
+			if (length > 0) {
+				self.inbox.drop(length);
+			}
+			return i64(USBIP_FAILED);
+		}
+		i32 status = USBIPWire.readSignedStatus(head, 20);
+		if (status != 0) {
+			return i64(status);
+		}
+		if (!incoming) {
+			return i64(Bytes.readU32BE(head, 24));
+		}
+		if (length > 0) {
+			MemoryRange<u8> body = self.take(length);
+			if (reply != null) {
+				reply.writeBytes(body);
+			}
+		}
+		return length;
+	}
+
+	/// Issues a device-to-host control transfer on endpoint 0, appending received bytes to `reply`.
+	public i64 controlIn(USBSetup setup, ByteWriter reply) {
+		return self.answer(self.issue(USBIP_SUBMIT, true, 0, u32(setup.length), setup, null), true, reply);
+	}
+
+	/// Issues a host-to-device control transfer on endpoint 0.
+	public i64 controlOut(USBSetup setup, const MemoryRange<u8> data) {
+		return self.answer(self.issue(USBIP_SUBMIT, false, 0, 0, setup, data), false, null);
+	}
+
+	/// Reads one packet from IN endpoint `endpoint` (without bit 7), appending received bytes to `packet`.
+	public i64 transferIn(u8 endpoint, i64 capacity, ByteWriter packet) {
+		return self.answer(self.issue(USBIP_SUBMIT, true, endpoint & 0x0F, u32(capacity), null, null), true, packet);
+	}
+
+	/// Writes one packet to OUT endpoint `endpoint` (without bit 7).
+	public i64 transferOut(u8 endpoint, const MemoryRange<u8> packet) {
+		return self.answer(self.issue(USBIP_SUBMIT, false, endpoint & 0x0F, 0, null, packet), false, null);
+	}
+
+	/// Submits an IN transfer and immediately unlinks it (`USBIP_UNLINK`), returning true if unlinked before completion.
+	public bool cancelIn(u8 endpoint, i64 capacity) {
+		u32? waiting = self.issue(USBIP_SUBMIT, true, endpoint & 0x0F, u32(capacity), null, null);
+		if (waiting == null) {
+			throw StateError("The USB/IP export stopped answering");
+		}
+		u32? cancel = self.issue(USBIP_UNLINK, false, 0, waiting, null, null);
+		if (cancel == null) {
+			throw StateError("The USB/IP export stopped answering");
+		}
+		i64 deadline = self.deadlineAfter();
+		i64 length = self.nextReply(waiting, true, deadline);
+		if (length >= 0) {
+			MemoryRange<u8> peek = self.inbox.waiting(USBIP_HEADER_BYTES).clone();
+			if (Bytes.readU32BE(peek, 0) == USBIP_SUBMIT_REPLY && Bytes.readU32BE(peek, 4) == waiting) {
+				self.inbox.drop(USBIP_HEADER_BYTES + length);
+				length = self.nextReply(cancel, false, deadline);
+			}
+		}
+		if (length < 0) {
+			self.abandoned[waiting] = true;
+			self.abandoned[cancel] = false;
+			throw StateError("The USB/IP export stopped answering");
+		}
+		MemoryRange<u8> head = self.take(USBIP_HEADER_BYTES);
+		if (length > 0) {
+			self.inbox.drop(length);
+		}
+		if (Bytes.readU32BE(head, 0) != USBIP_UNLINK_REPLY || Bytes.readU32BE(head, 4) != cancel) {
+			throw StateError("The USB/IP export answered out of turn");
+		}
+		return USBIPWire.readSignedStatus(head, 20) == USBIP_UNLINKED;
+	}
+}

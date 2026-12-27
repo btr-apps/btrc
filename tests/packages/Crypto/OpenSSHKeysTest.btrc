@@ -1,0 +1,92 @@
+//! Tests for OpenSSH Ed25519 key encoding/decoding, SHA256 fingerprints, and file-backed `TrustedKeys`.
+
+import Library.Crypto.{Ed25519Keys, OpenSSH};
+import Library.System.File;
+import Library.Testing.{Expect, TestRunner};
+
+@test void openSSHPublicAndPrivateKeysRoundTrip() {
+	Ed25519SigningKey key = Ed25519SigningKey.generate();
+	MemoryRange<u8> message = "deploy build 42".toBytes();
+	MemoryRange<u8> signature = key.sign(message);
+	Expect.equal(signature.length, 64);
+	Expect.isTrue(key.publicKey().verify(message, signature));
+	Expect.isFalse(key.publicKey().verify("deploy build 43".toBytes(), signature));
+
+	string pubLine = key.publicKey().toOpenSSH("build@ci");
+	Expect.isTrue(pubLine.startsWith("ssh-ed25519 "));
+	Expect.isTrue(pubLine.endsWith(" build@ci"));
+	Ed25519PublicKey? parsedPub = Ed25519PublicKey.fromOpenSSH(pubLine);
+	Expect.isTrue(parsedPub != null && parsedPub == key.publicKey());
+
+	// Also parse from known_hosts style with hostname prefix and no trailing comment.
+	string knownHostsLine = f"deck.local {key.publicKey().toOpenSSH()}";
+	Ed25519PublicKey? fromKnown = Ed25519PublicKey.fromOpenSSH(knownHostsLine);
+	Expect.isTrue(fromKnown != null && fromKnown == key.publicKey());
+	Expect.equal(OpenSSH.extractLineLabel(knownHostsLine), "deck.local");
+
+	// SSH fingerprint starts with SHA256: and is unpadded base64 (43 chars after prefix).
+	string fp = key.publicKey().sshFingerprint();
+	Expect.isTrue(fp.startsWith("SHA256:"));
+	Expect.equal(fp.length, 7 + 43);
+	Expect.isFalse(fp.endsWith("="));
+
+	string pem = key.toOpenSSH("build@ci");
+	Expect.contains(pem, "-----BEGIN OPENSSH PRIVATE KEY-----");
+	Expect.contains(pem, "-----END OPENSSH PRIVATE KEY-----");
+	Ed25519SigningKey? restored = Ed25519SigningKey.fromOpenSSH(pem);
+	Expect.isTrue(restored != null && restored.publicKey() == key.publicKey());
+	if (restored != null) {
+		Expect.isTrue(restored.publicKey().verify(message, restored.sign(message)));
+	}
+	MemoryRange<u8> seed = key.seed();
+	try {
+		Expect.isTrue(Ed25519SigningKey.fromSeed(seed).publicKey() == key.publicKey());
+	} finally {
+		seed.wipe();
+	}
+	Expect.isTrue(Ed25519PublicKey.fromOpenSSH("not-a-key") == null);
+	Expect.isTrue(Ed25519SigningKey.fromOpenSSH("not-a-pem") == null);
+}
+
+@test void fileBackedTrustedKeysPersistsAndPreservesComments() {
+	TestDir dir = TestDir.create("openssh_trusted_");
+	try {
+		string path = dir.path("trusted_keys");
+		File.writeText(path, "# kept comment\n\n");
+		Ed25519PublicKey laptop = Ed25519SigningKey.generate().publicKey();
+		Ed25519PublicKey phone = Ed25519SigningKey.generate().publicKey();
+
+		TrustedKeys ring = TrustedKeys.open(path);
+		ring.trust(laptop, "laptop");
+		Expect.isTrue(ring.addLine(phone.toOpenSSH("phone")));
+		Expect.isFalse(ring.addLine("bad line"));
+		Expect.equal(ring.length, 2);
+
+		string raw = File.readText(path);
+		Expect.contains(raw, "# kept comment\n");
+
+		TrustedKeys reloaded = TrustedKeys.open(path);
+		Expect.equal(reloaded.length, 2);
+		Expect.isTrue(reloaded.has(laptop));
+		Expect.isTrue(reloaded.has(phone));
+		Expect.equal(reloaded.labelOf(phone) || "", "phone");
+		Expect.equal(reloaded.list().length, 2);
+
+		// Relabeling updates in place without duplicating.
+		reloaded.trust(laptop, "work\nlaptop");
+		Expect.equal(reloaded.length, 2);
+		Expect.equal(reloaded.labelOf(laptop) || "", "work laptop");
+
+		Expect.isTrue(reloaded.removeKey(laptop));
+		Expect.isFalse(reloaded.has(laptop));
+		Expect.isFalse(reloaded.removeKey(laptop));
+
+		// Identity file load/create round-trip.
+		string idPath = dir.path("identity");
+		Ed25519SigningKey created = Ed25519SigningKey.loadOpenSSH(idPath, create = true, comment = "deckpad");
+		Ed25519SigningKey loaded = Ed25519SigningKey.loadOpenSSH(idPath, create = false);
+		Expect.isTrue(created.publicKey() == loaded.publicKey());
+	} finally {
+		dir.close();
+	}
+}

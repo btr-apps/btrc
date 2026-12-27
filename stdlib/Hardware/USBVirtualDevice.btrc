@@ -1,0 +1,120 @@
+//! Transport-independent emulated USB device (`USBVirtualDevice` and `IUSBFunction`).
+
+import Library.Core.Bytes.ByteWriter;
+import Library.Hardware.USB;
+import Library.Hardware.USBDescriptors;
+
+/// Returned by `control` to stall endpoint 0 and refuse a USB control transfer.
+public const i64 USB_CONTROL_STALL = -1;
+
+/// Class/vendor control requests and endpoint packet I/O for a `USBVirtualDevice`.
+public interface IUSBFunction {
+	/// Handles a control request not answered directly by `USBVirtualDevice`.
+	/// For device-to-host requests, appends reply bytes to `reply` and returns the reply length.
+	/// For host-to-device requests, reads `outData` and returns the accepted byte count.
+	/// Returns `USB_CONTROL_STALL` (`-1`) to refuse.
+	i64 control(USBSetup setup, const MemoryRange<u8> outData, ByteWriter reply);
+
+	/// Appends the next packet due on IN endpoint `endpoint` (bit 7 set) to `packet`, or returns `false`.
+	bool produce(u8 endpoint, ByteWriter packet);
+
+	/// Consumes an incoming packet from OUT endpoint `endpoint` (bit 7 clear).
+	void consume(u8 endpoint, const MemoryRange<u8> packet);
+}
+
+/// Emulates USB 2.0 standard enumeration from a `USBDeviceDescription` and delegates class/endpoint traffic to `IUSBFunction`.
+public class USBVirtualDevice {
+	private USBDeviceDescription description;
+	private IUSBFunction behavior;
+	private u8 configuration = 0;
+
+	public USBVirtualDevice(USBDeviceDescription description, IUSBFunction behavior) {
+		self.description = description;
+		self.behavior = behavior;
+	}
+
+	/// Returns the device description.
+	public USBDeviceDescription describe() {
+		return self.description;
+	}
+
+	/// Whether a host has selected configuration 1.
+	@inline @realtime public bool configured { get => self.configuration != 0; }
+
+	/// Resets configuration state back to 0 when the host disconnects or resets the bus.
+	public void reset() {
+		self.configuration = 0;
+	}
+
+	private i64 descriptor(USBSetup setup, const MemoryRange<u8> outData, ByteWriter reply) {
+		u8 kind = u8(setup.value >> 8);
+		if (setup.recipient != USBRecipient.Device) {
+			return self.behavior.control(setup, outData, reply);
+		}
+		MemoryRange<u8> found = MemoryRange.allocate<u8>(0);
+		if (kind == u8(USBDescriptorType.Device)) {
+			found = self.description.deviceDescriptor();
+		} else if (kind == u8(USBDescriptorType.Configuration)) {
+			found = self.description.configurationDescriptor();
+		} else if (kind == u8(USBDescriptorType.String)) {
+			found = self.description.stringDescriptor(i64(setup.value & 0xFF));
+		} else {
+			return self.behavior.control(setup, outData, reply);
+		}
+		if (found.isEmpty) {
+			return USB_CONTROL_STALL;
+		}
+		reply.writeBytes(found);
+		return found.length;
+	}
+
+	private i64 standard(USBSetup setup, const MemoryRange<u8> outData, ByteWriter reply) {
+		if (setup.request == u8(USBRequest.GetDescriptor)) {
+			return self.descriptor(setup, outData, reply);
+		}
+		if (setup.request == u8(USBRequest.SetConfiguration) && setup.recipient == USBRecipient.Device) {
+			u8 chosen = u8(setup.value & 0xFF);
+			if (chosen > 1) {
+				return USB_CONTROL_STALL;
+			}
+			self.configuration = chosen;
+			return 0;
+		}
+		if (setup.request == u8(USBRequest.GetConfiguration) && setup.recipient == USBRecipient.Device) {
+			reply.writeU8(self.configuration);
+			return 1;
+		}
+		if (setup.request == u8(USBRequest.GetStatus)) {
+			reply.writeU8(0);
+			reply.writeU8(0);
+			return 2;
+		}
+		if (setup.request == u8(USBRequest.GetInterface) && setup.recipient == USBRecipient.Interface) {
+			reply.writeU8(0);
+			return 1;
+		}
+		if (setup.request == u8(USBRequest.SetInterface) || setup.request == u8(USBRequest.ClearFeature)) {
+			return 0;
+		}
+		return self.behavior.control(setup, outData, reply);
+	}
+
+	/// Runs one control transfer on endpoint 0, truncating device-to-host replies to `setup.length`.
+	public i64 control(USBSetup setup, const MemoryRange<u8> outData, ByteWriter reply) {
+		i64 length = setup.scope == USBRequestScope.Standard ? self.standard(setup, outData, reply) : self.behavior.control(setup, outData, reply);
+		if (length < 0) {
+			return USB_CONTROL_STALL;
+		}
+		return setup.deviceToHost && length > i64(setup.length) ? i64(setup.length) : length;
+	}
+
+	/// Polls the function for the next packet on IN endpoint `endpoint`.
+	public bool produce(u8 endpoint, ByteWriter packet) {
+		return self.behavior.produce(endpoint, packet);
+	}
+
+	/// Delivers an OUT packet to the function.
+	public void consume(u8 endpoint, const MemoryRange<u8> packet) {
+		self.behavior.consume(endpoint, packet);
+	}
+}

@@ -1,0 +1,60 @@
+//! Stub Classic Bluetooth adapter backend for platforms without Linux BlueZ D-Bus control.
+
+import Library.Hardware.Backends.Providers;
+import Library.Hardware.BluetoothClassic;
+
+class PlatformBluetoothAdapter {
+	PlatformBluetoothAdapter(string _name, IBluetoothPairing _policy) {
+		throw HardwareUnsupportedError("Classic Bluetooth adapter management is only supported on Linux (BlueZ)");
+	}
+
+	@inline @realtime static bool supported() {
+		return false;
+	}
+
+	@send string text(string _prop) {
+		return "";
+	}
+
+	@send bool flag(string _prop) {
+		return false;
+	}
+
+	@send bool deviceFlag(BluetoothAddress _peer, string _prop) {
+		return false;
+	}
+
+	@send bool setText(string _prop, string _value) {
+		return false;
+	}
+
+	@send bool setFlag(string _prop, bool _value) {
+		return false;
+	}
+
+	@send bool setNumber(string _prop, u32 _value) {
+		return false;
+	}
+
+	@send bool publish(string _uuid, string _record) {
+		return false;
+	}
+
+	@send void withdraw() {}
+
+	@send bool arbitrate() {
+		return false;
+	}
+
+	@send void dismiss() {}
+
+	@send bool forget(BluetoothAddress _peer) {
+		return false;
+	}
+
+	@send bool step() {
+		return false;
+	}
+
+	@noThrow @send void close() {}
+}

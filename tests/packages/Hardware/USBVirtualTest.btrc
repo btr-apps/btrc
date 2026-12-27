@@ -1,0 +1,328 @@
+//! Tests for HIDReportDescriptor, USBDescriptors, USBVirtualDevice, USBHIDFunction, USBIPExport/Host, USBHost, and USBGadget.
+
+import Library.Core.Bytes.{ByteWriter, Bytes, Hex};
+import Library.Core.Concurrency.{Atomic, BlockingQueue, Task};
+import Library.Core.Time.{Clock, Duration};
+import Library.Hardware.HID;
+import Library.Hardware.HIDDevice;
+import Library.Hardware.USB;
+import Library.Hardware.USBDescriptors;
+import Library.Hardware.USBGadget;
+import Library.Hardware.USBHID;
+import Library.Hardware.USBHost;
+import Library.Hardware.USBIP;
+import Library.Hardware.USBVirtualDevice;
+import Library.Net.IPAddr;
+import Library.Net.SocketAddr;
+import Library.Net.TCP;
+import Library.Net.Transport;
+import Library.Testing.Expect;
+
+class FakeGamepadHID implements IHIDDevice {
+	public const bool isNumbered;
+	public u8 buttonState = 0x5A;
+	public MemoryRange<u8> lastOutput = MemoryRange.allocate<u8>(0);
+	public MemoryRange<u8> featureState = Hex.decode("11223344");
+	public bool sendNext = false;
+
+	public FakeGamepadHID(bool numbered = false) {
+		self.isNumbered = numbered;
+	}
+
+	public MemoryRange<u8> reportDescriptor() {
+		// Minimal unnumbered or numbered (Report ID 1) gamepad report descriptor.
+		return self.isNumbered ? Hex.decode("05010905a1018501750895018100c0") : Hex.decode("05010905a101750895018100c0");
+	}
+
+	public bool getReport(HIDReportKind kind, u8 id, ByteWriter report) {
+		if (self.isNumbered && id != 1) {
+			return false;
+		}
+		if (kind == HIDReportKind.Input) {
+			if (self.isNumbered) {
+				report.writeU8(1);
+			}
+			report.writeU8(self.buttonState);
+			return true;
+		}
+		if (kind == HIDReportKind.Feature) {
+			if (self.isNumbered) {
+				report.writeU8(1);
+			}
+			report.writeBytes(self.featureState);
+			return true;
+		}
+		return false;
+	}
+
+	public bool setReport(HIDReportKind kind, u8 id, const MemoryRange<u8> report) {
+		if (self.isNumbered && id != 1) {
+			return false;
+		}
+		if (kind == HIDReportKind.Output) {
+			self.lastOutput = report.clone();
+			return true;
+		}
+		if (kind == HIDReportKind.Feature) {
+			self.featureState = report.clone();
+			return true;
+		}
+		return false;
+	}
+
+	public bool nextInput(ByteWriter report) {
+		if (!self.sendNext) {
+			return false;
+		}
+		self.sendNext = false;
+		if (self.isNumbered) {
+			report.writeU8(1);
+		}
+		report.writeU8(self.buttonState);
+		return true;
+	}
+}
+
+class HardwareUSBVirtualTest {
+	@test void hidReportDescriptorNumberedDetection() {
+		MemoryRange<u8> unnumbered = Hex.decode("05010905a101750895018100c0");
+		MemoryRange<u8> numbered = Hex.decode("05010905a1018507750895018100c0");
+		Expect.isFalse(HIDReportDescriptor.numbered(unnumbered));
+		Expect.isTrue(HIDReportDescriptor.numbered(numbered));
+		MemoryRange<u8> pkt = Hex.decode("07aa");
+		Expect.equal(HIDReportDescriptor.idOf(pkt, false), u8(0));
+		Expect.equal(HIDReportDescriptor.idOf(pkt, true), u8(7));
+		Expect.equal(HIDReportDescriptor.idOf(MemoryRange.allocate<u8>(0), true), u8(0));
+	}
+
+	@test void usbSetupAndDescriptorsRoundTrip() {
+		USBSetup setup = USBSetup(0x81, u8(USBRequest.GetDescriptor), 0x2200, 0x0000, 0x0040);
+		Expect.isTrue(setup.deviceToHost);
+		Expect.equal(setup.scope, USBRequestScope.Standard);
+		Expect.equal(setup.recipient, USBRecipient.Interface);
+		MemoryRange<u8> wire = MemoryRange.allocate<u8>(8);
+		setup.encode(wire);
+		USBSetup decoded = USBSetup.decode(wire);
+		Expect.equal(decoded.requestType, setup.requestType);
+		Expect.equal(decoded.request, setup.request);
+		Expect.equal(decoded.value, setup.value);
+		Expect.equal(decoded.index, setup.index);
+		Expect.equal(decoded.length, setup.length);
+
+		FakeGamepadHID hid = FakeGamepadHID();
+		USBHIDFunction fn = USBHIDFunction(hid, 0x81, 0x02);
+		USBDeviceDescription desc = USBDeviceDescription(0x1209, 0x4242, 0x0102).named("btrc", "TestPad", "SN01").add(fn.describe(0, 64, 1));
+		MemoryRange<u8> devDesc = desc.deviceDescriptor();
+		Expect.equal(devDesc.length, 18);
+		Expect.equal(Bytes.readU16LE(devDesc, 8), u16(0x1209));
+		Expect.equal(Bytes.readU16LE(devDesc, 10), u16(0x4242));
+
+		MemoryRange<u8> cfgDesc = desc.configurationDescriptor();
+		Vector<USBEndpoint> eps = USBEndpoint.listed(cfgDesc);
+		Expect.equal(eps.length, 2);
+		Expect.equal(eps[0].address, u8(0x81));
+		Expect.isTrue(eps[0].isIn);
+		Expect.equal(eps[1].address, u8(0x02));
+		Expect.isFalse(eps[1].isIn);
+
+		MemoryRange<u8> langs = desc.stringDescriptor(0);
+		Expect.equal(langs.length, 4);
+		Expect.equal(Bytes.readU16LE(langs, 2), u16(0x0409));
+		MemoryRange<u8> product = desc.stringDescriptor(2);
+		Expect.equal(product.length, 2 + 7 * 2);
+		Expect.equal(product[2], u8('T'));
+		Expect.equal(desc.stringDescriptor(9).length, 0);
+	}
+
+	@test void usbVirtualDeviceAndHidFunctionControls() {
+		FakeGamepadHID hid = FakeGamepadHID(true);
+		USBHIDFunction fn = USBHIDFunction(hid, 0x81, 0x02);
+		USBDeviceDescription desc = USBDeviceDescription(0x28DE, 0x1205, 0x0100).named("Valve", "VirtualDeck", "1").add(fn.describe(0, 64, 1));
+		USBVirtualDevice vdev = USBVirtualDevice(desc, fn);
+
+		ByteWriter out = ByteWriter(64);
+		Expect.equal(vdev.control(USBSetup(0x80, u8(USBRequest.GetDescriptor), u16(u16(USBDescriptorType.Device) << 8), 0, 18), MemoryRange.allocate<u8>(0), out), 18);
+		Expect.equal(vdev.control(USBSetup(0x00, u8(USBRequest.SetConfiguration), 1, 0, 0), MemoryRange.allocate<u8>(0), ByteWriter(0)), 0);
+		Expect.isTrue(vdev.configured);
+		Expect.equal(vdev.control(USBSetup(0x00, u8(USBRequest.SetConfiguration), 2, 0, 0), MemoryRange.allocate<u8>(0), ByteWriter(0)), USB_CONTROL_STALL);
+
+		// HID Report Descriptor request
+		ByteWriter repDesc = ByteWriter(64);
+		i64 repLen = vdev.control(USBSetup(0x81, u8(USBRequest.GetDescriptor), u16(u16(USBDescriptorType.HIDReport) << 8), 0, 64), MemoryRange.allocate<u8>(0), repDesc);
+		Expect.equal(repLen, hid.reportDescriptor().length);
+
+		// HID GET_REPORT (Input, Report ID 1)
+		ByteWriter gotRep = ByteWriter(16);
+		i64 gotLen = vdev.control(USBSetup(0xA1, u8(USBHIDRequest.GetReport), u16((1 << 8) | 1), 0, 16), MemoryRange.allocate<u8>(0), gotRep);
+		Expect.equal(gotLen, 2);
+		MemoryRange<u8> gotBytes = gotRep.toMemoryRange();
+		Expect.equal(gotBytes[0], u8(1));
+		Expect.equal(gotBytes[1], u8(0x5A));
+
+		// HID SET_REPORT (Feature, Report ID 1)
+		MemoryRange<u8> newFeat = Hex.decode("01deadbeef");
+		Expect.equal(vdev.control(USBSetup(0x21, u8(USBHIDRequest.SetReport), u16((3 << 8) | 1), 0, u16(newFeat.length)), newFeat, ByteWriter(0)), newFeat.length);
+		Expect.equal(Hex.encode(hid.featureState), "01deadbeef");
+
+		// HID protocol & idle round-trip
+		Expect.equal(vdev.control(USBSetup(0x21, u8(USBHIDRequest.SetProtocol), 0, 0, 0), MemoryRange.allocate<u8>(0), ByteWriter(0)), 0);
+		ByteWriter proto = ByteWriter(1);
+		Expect.equal(vdev.control(USBSetup(0xA1, u8(USBHIDRequest.GetProtocol), 0, 0, 1), MemoryRange.allocate<u8>(0), proto), 1);
+		Expect.equal(proto.toMemoryRange()[0], u8(0));
+	}
+
+	@test void usbipExportMemoryTransportProtocol() {
+		FakeGamepadHID hid = FakeGamepadHID();
+		USBHIDFunction fn = USBHIDFunction(hid, 0x81, 0x02);
+		USBDeviceDescription desc = USBDeviceDescription(0x1209, 0x0001, 0x0100).named("btrc", "MemPad", "").add(fn.describe(0, 64, 1));
+		MemoryTransport hostEnd = MemoryTransport.create();
+		try {
+			USBVirtualDevice vdev = USBVirtualDevice(desc, fn);
+			MemoryTransport deviceEnd = hostEnd.makePeer();
+			USBIPExport exported = USBIPExport(vdev, deviceEnd);
+			try {
+				// Send OP_REQ_DEVLIST
+				MemoryRange<u8> reqList = MemoryRange.allocate<u8>(8);
+				Bytes.writeU16BE(reqList, 0, USBIP_VERSION);
+				Bytes.writeU16BE(reqList, 2, USBIP_REQUEST_DEVICES);
+				Bytes.writeU32BE(reqList, 4, 0);
+				hostEnd.writeAll(reqList);
+				Expect.isTrue(exported.step());
+				MemoryRange<u8> devListReply = MemoryRange.allocate<u8>(324 + 4);
+				Expect.equal(hostEnd.read(devListReply), 324 + 4);
+				Expect.equal(Bytes.readU16BE(devListReply, 2), USBIP_REPLY_DEVICES);
+				Expect.equal(Bytes.readU32BE(devListReply, 8), u32(1));
+				USBIPDevice listed = USBIPDevice.decode(devListReply, 12);
+				Expect.equal(listed.busId, "1-1");
+				Expect.equal(listed.vendor, u16(0x1209));
+				Expect.equal(listed.product, u16(0x0001));
+
+				// Send OP_REQ_IMPORT for "1-1"
+				MemoryRange<u8> reqImport = MemoryRange.allocate<u8>(40);
+				reqImport.fill(0);
+				Bytes.writeU16BE(reqImport, 0, USBIP_VERSION);
+				Bytes.writeU16BE(reqImport, 2, USBIP_REQUEST_IMPORT);
+				reqImport.copyRange(8, "1-1".toBytes(), 0, 3);
+				hostEnd.writeAll(reqImport);
+				Expect.isTrue(exported.step());
+				Expect.isTrue(exported.imported);
+				MemoryRange<u8> impReply = MemoryRange.allocate<u8>(8 + USBIP_DEVICE_BYTES);
+				Expect.equal(hostEnd.read(impReply), 8 + USBIP_DEVICE_BYTES);
+				Expect.equal(Bytes.readU32BE(impReply, 4), u32(0));
+			} finally {
+				exported.close();
+			}
+		} finally {
+			hostEnd.close();
+		}
+	}
+
+	@test void usbipEndToEndOverTCPAndLocalPair() {
+		Atomic<bool> stop = Atomic<bool>(false);
+		Atomic<bool> queueInput = Atomic<bool>(false);
+		BlockingQueue<u16> readyPort = BlockingQueue<u16>(1);
+
+		VoidTask server = spawn(() => {
+			TCPListener listener = TCPListener.bind(SocketAddr.v4(IPv4Addr.localhost(), 0));
+			try {
+				readyPort.push(listener.localAddr().port);
+				FakeGamepadHID hid = FakeGamepadHID();
+				hid.buttonState = 0x3C;
+				USBHIDFunction fn = USBHIDFunction(hid, 0x81, 0x02);
+				USBDeviceDescription desc = USBDeviceDescription(0x1209, 0x9999, 0x0200).named("btrc", "NetPad", "42").add(fn.describe(0, 64, 1));
+				USBVirtualDevice vdev = USBVirtualDevice(desc, fn);
+				TCPStream? accepted = listener.accept(5000);
+				if (accepted == null) {
+					return;
+				}
+				USBIPExport exported = USBIPExport(vdev, accepted);
+				try {
+					while (!stop.get() && exported.step()) {
+						if (queueInput.trySet(true, false)) {
+							hid.sendNext = true;
+						}
+						Clock.sleep(Duration.fromMillis(2));
+					}
+				} finally {
+					exported.close();
+				}
+			} finally {
+				listener.close();
+			}
+		});
+
+		try {
+			u16 port = readyPort.pop() || u16(0);
+			TCPStream client = TCPStream.connect(SocketAddr.v4(IPv4Addr.localhost(), port), 5000);
+			try {
+				USBIPHost host = USBIPHost(client, 3000);
+				Vector<USBIPDevice> listed = host.devices();
+				Expect.equal(listed.length, 1);
+				Expect.equal(listed[0].vendor, u16(0x1209));
+				Expect.equal(listed[0].product, u16(0x9999));
+
+				USBIPDevice imported = host.importDevice(listed[0].busId);
+				Expect.equal(imported.vendor, u16(0x1209));
+
+				ByteWriter devDesc = ByteWriter(18);
+				Expect.equal(host.controlIn(USBSetup(0x80, u8(USBRequest.GetDescriptor), u16(u16(USBDescriptorType.Device) << 8), 0, 18), devDesc), 18);
+				Expect.equal(Bytes.readU16LE(devDesc.toMemoryRange(), 10), u16(0x9999));
+
+				// Unknown vendor control request stalls with USBIP_STALLED (-32)
+				Expect.equal(host.controlOut(USBSetup(0x40, 0x77, 0, 0, 0), MemoryRange.allocate<u8>(0)), i64(USBIP_STALLED));
+
+				// Interrupt OUT packet
+				Expect.equal(host.transferOut(2, Hex.decode("cafe")), 2);
+
+				// Interrupt IN packet produced on demand
+				queueInput.set(true);
+				ByteWriter pkt = ByteWriter(8);
+				Expect.equal(host.transferIn(1, 64, pkt), 1);
+				Expect.equal(pkt.toMemoryRange()[0], u8(0x3C));
+
+				// Cancel waiting IN transfer
+				Expect.isTrue(host.cancelIn(1, 64));
+			} finally {
+				client.close();
+			}
+		} finally {
+			stop.set(true);
+			server.join();
+		}
+
+		// On Linux, also exercise USBIPSocket.localPair()
+		if (USBHost.supported()) {
+			USBIPSocketPair pair = USBIPSocket.localPair();
+			try {
+				USBIPSocket a = pair.takeFirst();
+				try {
+					USBIPSocket b = pair.takeSecond();
+					try {
+						Expect.isTrue(a.rawFd() >= 0 && b.rawFd() >= 0);
+						a.writeAll("ping".toBytes());
+						Expect.isTrue(b.pollReadable(1000));
+						MemoryRange<u8> buf = MemoryRange.allocate<u8>(4);
+						Expect.equal(b.readBefore(buf, Clock.monotonicNanos() + 1000000000), 4);
+						Expect.equal(string.fromBytes(buf), "ping");
+					} finally {
+						b.close();
+					}
+				} finally {
+					a.close();
+				}
+			} finally {
+				pair.close();
+			}
+		}
+	}
+
+	@test void usbGadgetNameValidation() {
+		Expect.isTrue(USBGadget.validName("deckpad"));
+		Expect.isTrue(USBGadget.validName("pad_01-a"));
+		Expect.isFalse(USBGadget.validName(""));
+		Expect.isFalse(USBGadget.validName("."));
+		Expect.isFalse(USBGadget.validName(".."));
+		Expect.isFalse(USBGadget.validName("a/b"));
+		Expect.isFalse(USBGadget.validName("bad\nname"));
+	}
+}

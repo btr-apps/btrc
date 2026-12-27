@@ -1,0 +1,96 @@
+//! Stub USB host and `vhci_hcd` backend for targets without Linux usbfs / `vhci_hcd`.
+
+import Library.Hardware.Backends.Providers;
+import Library.Hardware.USB;
+
+class PlatformUSBHostConnection {
+	bool claim(u8 _interfaceNumber) {
+		return false;
+	}
+
+	bool unclaim(u8 _interfaceNumber) {
+		return false;
+	}
+
+	i64 control(u8 _requestType, u8 _request, u16 _value, u16 _index, MemoryRange<u8> _data, u32 _timeoutMs) {
+		return -9;
+	}
+
+	i64 transfer(u8 _endpointAddress, MemoryRange<u8> _data, u32 _timeoutMs) {
+		return -9;
+	}
+
+	@noThrow void close() {}
+}
+
+class PlatformUSBIPSocket {
+	PlatformUSBIPSocket(i32 _fd) {}
+
+	static (i32, i32) localPairFds() {
+		throw HardwareUnsupportedError("USBIPSocket.localPair is only available on Linux");
+	}
+
+	@noThrow static void closeFd(i32 _raw) {}
+
+	@inline @realtime @send i32 rawFd() {
+		return -1;
+	}
+
+	@inline @realtime @send bool isClosed { get => true; }
+
+	@noThrow @send void close() {}
+
+	bool pollReadable(i32 _timeoutMs) {
+		return false;
+	}
+
+	i64? readNow(MemoryRange<u8> _buffer) {
+		return 0;
+	}
+
+	i64 readBefore(MemoryRange<u8> _buffer, i64? _deadlineNs) {
+		throw HardwareUnsupportedError("USBIPSocket is only available on Linux");
+	}
+
+	(i64, bool) writeNow(const MemoryRange<u8> _data) {
+		throw HardwareUnsupportedError("USBIPSocket is only available on Linux");
+	}
+
+	void writeAllBefore(const MemoryRange<u8> _data, i64? _deadlineNs) {
+		throw HardwareUnsupportedError("USBIPSocket is only available on Linux");
+	}
+
+	(i64, bool) writeUntilReadable(const MemoryRange<u8> _data, i64? _deadlineNs) {
+		throw HardwareUnsupportedError("USBIPSocket is only available on Linux");
+	}
+}
+
+class PlatformUSBHost {
+	@inline @realtime static bool supported() {
+		return false;
+	}
+
+	static string find(u16 _vendor, u16 _product) {
+		return "";
+	}
+
+	static PlatformUSBHostConnection? open(string _name) {
+		return null;
+	}
+
+	static i32 attach(i32 _socketFd, u32 _deviceId, USBSpeed _speed) {
+		throw HardwareUnsupportedError("USB/IP vhci_hcd attachment is only supported on Linux");
+	}
+
+	static bool busy(i32 _port) {
+		throw HardwareUnsupportedError("USB/IP vhci_hcd attachment is only supported on Linux");
+	}
+
+	static bool detach(i32 _port) {
+		return false;
+	}
+
+	static i64 detachDevice(u32 _deviceId) {
+		return 0;
+	}
+}

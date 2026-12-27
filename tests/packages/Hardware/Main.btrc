@@ -1,0 +1,7 @@
+//! Test runner for Library.Hardware.
+
+import Library.Testing.TestProgram;
+
+i32 main(Vector<string> args) {
+	return TestProgram.run(@tests(), args);
+}

@@ -1,0 +1,254 @@
+//! Linux BlueZ Classic Bluetooth adapter backend over the system D-Bus (`Library.System.DBus`).
+
+import Library.Core.Concurrency.Atomic;
+import Library.Hardware.BluetoothClassic;
+import Library.System.DBus.{DBusConnection, DBusInterface, DBusValue};
+
+const string BLUEZ_SERVICE = "org.bluez";
+const string DBUS_PROPERTIES = "org.freedesktop.DBus.Properties";
+const i32 BLUEZ_CALL_TIMEOUT_MS = 5000;
+
+/// Extracts a `BluetoothAddress` from a BlueZ device object path (`/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF`).
+BluetoothAddress? parseBluezDevicePath(string path) {
+	i64? at = path.lastIndexOf("/dev_");
+	if (at == null || path.length != at + 22) {
+		return null;
+	}
+	return BluetoothAddress.parse(path.slice(at + 5, at + 22).replace("_", ":"));
+}
+
+bool validAdapterName(string name) {
+	if (name.isEmpty) {
+		return false;
+	}
+	for (i64 i = 0; i < name.length; i += 1) {
+		u8 ch = name.byteAt(i);
+		bool ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_';
+		if (!ok) {
+			return false;
+		}
+	}
+	return true;
+}
+
+void rejectIfNotAllowed(IBluetoothPairing policy, DBusValue given) {
+	string path = given.length > 0 ? (given[0].asText() || "") : "";
+	BluetoothAddress? peer = parseBluezDevicePath(path);
+	if (peer == null || !policy.accept(peer)) {
+		throw DBusError("org.bluez.Error.Rejected", "Pairing is not open");
+	}
+}
+
+/// BlueZ system-bus adapter client serving `org.bluez.Agent1` and `org.bluez.Profile1` automatically on `DBusConnection`'s thread.
+class PlatformBluetoothAdapter {
+	private const DBusConnection bus;
+	private const string adapterName;
+	private const string adapterPath;
+	private const string agentPath;
+	private const string profilePath;
+	private const Atomic<bool> opened = Atomic<bool>(true);
+	private const Atomic<bool> agentActive = Atomic<bool>(false);
+	private const Atomic<bool> profileActive = Atomic<bool>(false);
+
+	PlatformBluetoothAdapter(string name, IBluetoothPairing policy) {
+		if (!validAdapterName(name)) {
+			throw InvalidArgumentError(f"No Bluetooth adapter can be named '{name}'");
+		}
+		DBusConnection bus = DBusConnection.system();
+		self.bus = bus;
+		self.adapterName = name;
+		self.adapterPath = f"/org/bluez/{name}";
+		self.agentPath = f"/org/btrc/bluetooth/{name}/agent";
+		self.profilePath = f"/org/btrc/bluetooth/{name}/profile";
+		self.serveAgentAndProfile(policy);
+		if (self.text("Address").isEmpty) {
+			self.close();
+			throw StateError(f"No Bluetooth adapter {name} (is bluetoothd running?)");
+		}
+	}
+
+	~PlatformBluetoothAdapter() {
+		self.close();
+	}
+
+	@inline @realtime static bool supported() {
+		return true;
+	}
+
+	private void serveAgentAndProfile(IBluetoothPairing policy) {
+		self.bus.serve(self.agentPath, [DBusInterface("org.bluez.Agent1", methods = [
+			DBusMethod("Release", takes = "", gives = "", run = (_given) => DBusValue.row()),
+			DBusMethod("Cancel", takes = "", gives = "", run = (_given) => DBusValue.row()),
+			DBusMethod("DisplayPinCode", takes = "os", gives = "", run = (_given) => DBusValue.row()),
+			DBusMethod("DisplayPasskey", takes = "ouq", gives = "", run = (_given) => DBusValue.row()),
+			DBusMethod("RequestPinCode", takes = "o", gives = "s", run = (given) => {
+				rejectIfNotAllowed(policy, given);
+				return DBusValue.row([DBusValue.text("0000")]);
+			}),
+			DBusMethod("RequestPasskey", takes = "o", gives = "u", run = (given) => {
+				rejectIfNotAllowed(policy, given);
+				return DBusValue.row([DBusValue.u32(0)]);
+			}),
+			DBusMethod("RequestConfirmation", takes = "ou", gives = "", run = (given) => {
+				rejectIfNotAllowed(policy, given);
+				return DBusValue.row();
+			}),
+			DBusMethod("RequestAuthorization", takes = "o", gives = "", run = (given) => {
+				rejectIfNotAllowed(policy, given);
+				return DBusValue.row();
+			}),
+			DBusMethod("AuthorizeService", takes = "os", gives = "", run = (given) => {
+				rejectIfNotAllowed(policy, given);
+				return DBusValue.row();
+			}),
+		])]);
+		self.bus.serve(self.profilePath, [DBusInterface("org.bluez.Profile1", methods = [
+			DBusMethod("Release", takes = "", gives = "", run = (_given) => DBusValue.row()),
+			DBusMethod("RequestDisconnection", takes = "o", gives = "", run = (_given) => DBusValue.row()),
+		])]);
+	}
+
+	@send private string devicePath(BluetoothAddress peer) {
+		string place = peer.toString().replace(":", "_");
+		return f"{self.adapterPath}/dev_{place}";
+	}
+
+	@send private DBusValue? getProperty(string path, string iface, string prop) {
+		if (!self.opened.get()) {
+			return null;
+		}
+		try {
+			return self.bus.call(BLUEZ_SERVICE, path, DBUS_PROPERTIES, "Get", [DBusValue.text(iface), DBusValue.text(prop)], answers = "v", timeoutMs = BLUEZ_CALL_TIMEOUT_MS)[0].inside();
+		} catch (IError ignored) {
+			return null;
+		}
+	}
+
+	@send private bool setProperty(string prop, DBusValue value) {
+		if (!self.opened.get()) {
+			return false;
+		}
+		try {
+			self.bus.call(BLUEZ_SERVICE, self.adapterPath, DBUS_PROPERTIES, "Set", [DBusValue.text("org.bluez.Adapter1"), DBusValue.text(prop), DBusValue.variant(value)], answers = "", timeoutMs = BLUEZ_CALL_TIMEOUT_MS);
+			return true;
+		} catch (IError ignored) {
+			return false;
+		}
+	}
+
+	@send string text(string prop) {
+		return self.getProperty(self.adapterPath, "org.bluez.Adapter1", prop)?.asText() || "";
+	}
+
+	@send bool flag(string prop) {
+		return self.getProperty(self.adapterPath, "org.bluez.Adapter1", prop)?.asFlag() == true;
+	}
+
+	@send bool deviceFlag(BluetoothAddress peer, string prop) {
+		return self.getProperty(self.devicePath(peer), "org.bluez.Device1", prop)?.asFlag() == true;
+	}
+
+	@send bool setText(string prop, string value) {
+		return self.setProperty(prop, DBusValue.text(value));
+	}
+
+	@send bool setFlag(string prop, bool value) {
+		return self.setProperty(prop, DBusValue.flag(value));
+	}
+
+	@send bool setNumber(string prop, u32 value) {
+		return self.setProperty(prop, DBusValue.u32(value));
+	}
+
+	@send bool publish(string uuid, string record) {
+		if (!self.opened.get()) {
+			return false;
+		}
+		if (self.profileActive.get()) {
+			self.withdraw();
+		}
+		try {
+			DBusValue options = DBusValue.map({
+				"ServiceRecord": DBusValue.text(record),
+				"Role": DBusValue.text("server"),
+				"RequireAuthentication": DBusValue.flag(false),
+				"RequireAuthorization": DBusValue.flag(false),
+				"AutoConnect": DBusValue.flag(false),
+			});
+			self.bus.call(BLUEZ_SERVICE, "/org/bluez", "org.bluez.ProfileManager1", "RegisterProfile", [DBusValue.path(self.profilePath), DBusValue.text(uuid), options], answers = "", timeoutMs = BLUEZ_CALL_TIMEOUT_MS);
+			self.profileActive.set(true);
+			return true;
+		} catch (IError ignored) {
+			return false;
+		}
+	}
+
+	@send void withdraw() {
+		if (self.profileActive.trySet(true, false) && self.opened.get()) {
+			try {
+				self.bus.call(BLUEZ_SERVICE, "/org/bluez", "org.bluez.ProfileManager1", "UnregisterProfile", [DBusValue.path(self.profilePath)], answers = "", timeoutMs = BLUEZ_CALL_TIMEOUT_MS);
+			} catch (IError ignored) {}
+		}
+	}
+
+	@send bool arbitrate() {
+		if (!self.opened.get()) {
+			return false;
+		}
+		if (self.agentActive.get()) {
+			return true;
+		}
+		try {
+			self.bus.call(BLUEZ_SERVICE, "/org/bluez", "org.bluez.AgentManager1", "RegisterAgent", [DBusValue.path(self.agentPath), DBusValue.text("NoInputNoOutput")], answers = "", timeoutMs = BLUEZ_CALL_TIMEOUT_MS);
+			self.bus.call(BLUEZ_SERVICE, "/org/bluez", "org.bluez.AgentManager1", "RequestDefaultAgent", [DBusValue.path(self.agentPath)], answers = "", timeoutMs = BLUEZ_CALL_TIMEOUT_MS);
+			self.agentActive.set(true);
+			return true;
+		} catch (IError ignored) {
+			return false;
+		}
+	}
+
+	@send void dismiss() {
+		if (self.agentActive.trySet(true, false) && self.opened.get()) {
+			try {
+				self.bus.call(BLUEZ_SERVICE, "/org/bluez", "org.bluez.AgentManager1", "UnregisterAgent", [DBusValue.path(self.agentPath)], answers = "", timeoutMs = BLUEZ_CALL_TIMEOUT_MS);
+			} catch (IError ignored) {}
+		}
+	}
+
+	@send bool forget(BluetoothAddress peer) {
+		if (!self.opened.get()) {
+			return false;
+		}
+		try {
+			self.bus.call(BLUEZ_SERVICE, self.adapterPath, "org.bluez.Adapter1", "RemoveDevice", [DBusValue.path(self.devicePath(peer))], answers = "", timeoutMs = BLUEZ_CALL_TIMEOUT_MS);
+			return true;
+		} catch (IError ignored) {
+			return false;
+		}
+	}
+
+	@send bool step() {
+		return self.opened.get() && self.bus.isConnected;
+	}
+
+	@noThrow @send void close() {
+		if (!self.opened.trySet(true, false)) {
+			return;
+		}
+		if (self.profileActive.trySet(true, false)) {
+			try {
+				self.bus.call(BLUEZ_SERVICE, "/org/bluez", "org.bluez.ProfileManager1", "UnregisterProfile", [DBusValue.path(self.profilePath)], answers = "", timeoutMs = BLUEZ_CALL_TIMEOUT_MS);
+			} catch (IError ignored) {}
+		}
+		if (self.agentActive.trySet(true, false)) {
+			try {
+				self.bus.call(BLUEZ_SERVICE, "/org/bluez", "org.bluez.AgentManager1", "UnregisterAgent", [DBusValue.path(self.agentPath)], answers = "", timeoutMs = BLUEZ_CALL_TIMEOUT_MS);
+			} catch (IError ignored) {}
+		}
+		try {
+			self.bus.stopServing(self.profilePath);
+			self.bus.stopServing(self.agentPath);
+		} catch (IError ignored) {}
+	}
+}

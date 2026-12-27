@@ -76,6 +76,25 @@ string readSysfsText(string path) {
 	}
 }
 
+/// Writes `value` directly to a sysfs/configfs attribute file without atomic rename (kernel virtual files reject rename).
+bool writeSysfsText(string path, string value) {
+	i32 fd = -1;
+	try {
+		fd = open(path, i32(O_WRONLY() | O_CLOEXEC()), 0);
+	} catch (PlatformError ignored) {
+		return false;
+	}
+	try {
+		MemoryRange<u8> bytes = value.toBytes();
+		return write(fd, bytes) == bytes.length;
+	} catch (PlatformError ignored) {
+		return false;
+	} finally {
+		close(fd);
+	}
+	return false;
+}
+
 /// Names of the entries in the sysfs directory `path`: none when the kernel has no such directory.
 Vector<string> sysfsEntries(string path) {
 	Vector<string> names = Vector<string>();

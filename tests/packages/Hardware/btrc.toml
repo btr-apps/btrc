@@ -1,0 +1,4 @@
+# Tests for Library.Hardware virtual USB, USB/IP, HID, and Classic Bluetooth primitives.
+[package]
+name = "HardwareTests"
+stdlib = ["Library.Core", "Library.Hardware", "Library.Net", "Library.System", "Library.Testing"]

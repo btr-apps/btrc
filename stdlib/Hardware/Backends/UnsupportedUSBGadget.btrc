@@ -1,0 +1,79 @@
+//! Stub USB gadget backend for platforms without Linux configfs / FunctionFS.
+
+import Library.Core.Bytes.ByteWriter;
+import Library.Hardware.Backends.Providers;
+import Library.Hardware.USBDescriptors;
+
+const i32 USB_GADGET_SIGNAL_QUIET = -1;
+const i32 USB_GADGET_SIGNAL_UNBOUND = 1;
+const i32 USB_GADGET_SIGNAL_ENABLED = 2;
+const i32 USB_GADGET_SIGNAL_DISABLED = 3;
+const i32 USB_GADGET_SIGNAL_SETUP = 4;
+
+class PlatformUSBGadget {
+	PlatformUSBGadget(string _name) {}
+
+	@inline @realtime static bool supported() {
+		return false;
+	}
+
+	static Vector<string> controllers() {
+		return [];
+	}
+
+	static void remove(string _name) {}
+
+	void build(USBDeviceDescription _desc) {
+		throw HardwareUnsupportedError("USBGadget is only supported on Linux");
+	}
+
+	void bind(string _controller) {
+		throw HardwareUnsupportedError("USBGadget is only supported on Linux");
+	}
+
+	Vector<i32> waitHandles() {
+		return [];
+	}
+
+	bool wait(i32 _timeoutMs) {
+		return false;
+	}
+
+	i32 signal(MemoryRange<u8> _setupOut) {
+		return USB_GADGET_SIGNAL_QUIET;
+	}
+
+	bool reply(const MemoryRange<u8> _data, i64 _length) {
+		return false;
+	}
+
+	bool accept(ByteWriter _data, i64 _length) {
+		return false;
+	}
+
+	bool stall(bool _deviceToHost) {
+		return false;
+	}
+
+	i64 pipeCount() {
+		return 0;
+	}
+
+	u8 address(i64 _index) {
+		return 0;
+	}
+
+	bool busy(i64 _index) {
+		return false;
+	}
+
+	bool start(i64 _index, const MemoryRange<u8> _packet) {
+		return false;
+	}
+
+	i64 finished(ByteWriter _arrived) {
+		return -1;
+	}
+
+	@noThrow void close() {}
+}

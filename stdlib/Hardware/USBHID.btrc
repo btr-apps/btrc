@@ -1,0 +1,116 @@
+//! USB HID 1.11 class function (`USBHIDFunction`) bridging an `IHIDDevice` onto a `USBVirtualDevice`.
+
+import Library.Core.Bytes.ByteWriter;
+import Library.Hardware.HID;
+import Library.Hardware.HIDDevice;
+import Library.Hardware.USB;
+import Library.Hardware.USBDescriptors;
+import Library.Hardware.USBVirtualDevice;
+
+/// USB HID 1.11 class-specific `bRequest` values (section 7.2).
+public enum USBHIDRequest : u8 {
+	GetReport = 0x01,
+	GetIdle = 0x02,
+	GetProtocol = 0x03,
+	SetReport = 0x09,
+	SetIdle = 0x0A,
+	SetProtocol = 0x0B,
+}
+
+/// Presents an `IHIDDevice` as a USB HID interface with interrupt IN and optional interrupt OUT endpoints.
+public class USBHIDFunction implements IUSBFunction {
+	private IHIDDevice device;
+	private u8 inEndpoint;
+	private u8 outEndpoint;
+	private bool numbered;
+	private u8 idle = 0;
+	private u8 protocol = 1;
+
+	public USBHIDFunction(IHIDDevice device, u8 inEndpoint = 0x81, u8 outEndpoint = 0) {
+		self.device = device;
+		self.inEndpoint = inEndpoint;
+		self.outEndpoint = outEndpoint;
+		self.numbered = HIDReportDescriptor.numbered(device.reportDescriptor());
+	}
+
+	/// Builds the matching `USBInterface` (class 3, HID descriptor, interrupt IN and optional OUT endpoint).
+	public USBInterface describe(u8 number, u16 maxPacket = 64, u8 interval = 1) {
+		USBInterface entry = USBInterface(number, 3, 0, 0).hid(self.device.reportDescriptor().length);
+		entry.endpoint(USBEndpoint(self.inEndpoint, USBTransferType.Interrupt, maxPacket, interval));
+		if (self.outEndpoint != 0) {
+			entry.endpoint(USBEndpoint(self.outEndpoint, USBTransferType.Interrupt, maxPacket, interval));
+		}
+		return entry;
+	}
+
+	private i64 descriptor(USBSetup setup, ByteWriter reply) {
+		u8 kind = u8(setup.value >> 8);
+		if (kind == u8(USBDescriptorType.HIDReport)) {
+			MemoryRange<u8> desc = self.device.reportDescriptor();
+			reply.writeBytes(desc);
+			return desc.length;
+		}
+		if (kind == u8(USBDescriptorType.HID)) {
+			MemoryRange<u8> hidDesc = USBInterface(0, 3, 0, 0).hid(self.device.reportDescriptor().length).classDescriptor;
+			reply.writeBytes(hidDesc);
+			return hidDesc.length;
+		}
+		return USB_CONTROL_STALL;
+	}
+
+	public i64 control(USBSetup setup, const MemoryRange<u8> outData, ByteWriter reply) {
+		if (setup.scope == USBRequestScope.Standard) {
+			return setup.request == u8(USBRequest.GetDescriptor) ? self.descriptor(setup, reply) : USB_CONTROL_STALL;
+		}
+		if (setup.scope != USBRequestScope.Class) {
+			return USB_CONTROL_STALL;
+		}
+		HIDReportKind? kind = HIDReportKind.of(u8(setup.value >> 8));
+		u8 id = u8(setup.value & 0xFF);
+		if (setup.request == u8(USBHIDRequest.GetReport)) {
+			if (kind == null) {
+				return USB_CONTROL_STALL;
+			}
+			ByteWriter report = ByteWriter(64);
+			if (!self.device.getReport(kind, id, report)) {
+				return USB_CONTROL_STALL;
+			}
+			MemoryRange<u8> bytes = report.toMemoryRange();
+			reply.writeBytes(bytes);
+			return bytes.length;
+		}
+		if (setup.request == u8(USBHIDRequest.SetReport)) {
+			if (kind == null) {
+				return USB_CONTROL_STALL;
+			}
+			return self.device.setReport(kind, id, outData) ? outData.length : USB_CONTROL_STALL;
+		}
+		if (setup.request == u8(USBHIDRequest.GetIdle)) {
+			reply.writeU8(self.idle);
+			return 1;
+		}
+		if (setup.request == u8(USBHIDRequest.GetProtocol)) {
+			reply.writeU8(self.protocol);
+			return 1;
+		}
+		if (setup.request == u8(USBHIDRequest.SetIdle)) {
+			self.idle = u8(setup.value >> 8);
+			return 0;
+		}
+		if (setup.request == u8(USBHIDRequest.SetProtocol)) {
+			self.protocol = u8(setup.value & 1);
+			return 0;
+		}
+		return USB_CONTROL_STALL;
+	}
+
+	public bool produce(u8 endpoint, ByteWriter packet) {
+		return endpoint == self.inEndpoint && self.device.nextInput(packet);
+	}
+
+	public void consume(u8 endpoint, const MemoryRange<u8> packet) {
+		if (endpoint == self.outEndpoint && self.outEndpoint != 0) {
+			self.device.setReport(HIDReportKind.Output, HIDReportDescriptor.idOf(packet, self.numbered), packet);
+		}
+	}
+}

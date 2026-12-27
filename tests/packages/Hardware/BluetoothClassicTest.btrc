@@ -1,0 +1,197 @@
+//! Tests for Classic Bluetooth addresses, pairing windows, HIDP state machine, and BlueZ SDP XML records.
+
+import Library.Core.Bytes.{ByteWriter, Hex};
+import Library.Hardware.BluetoothAdapter;
+import Library.Hardware.BluetoothClassic;
+import Library.Hardware.BluetoothHID;
+import Library.Hardware.HID;
+import Library.Hardware.HIDDevice;
+import Library.Hardware.L2CAP;
+import Library.Testing.Expect;
+
+class FakeBluetoothHID implements IHIDDevice {
+	public const bool isNumbered;
+	public u8 value = 0x2A;
+	public MemoryRange<u8> lastOut = MemoryRange.allocate<u8>(0);
+	public MemoryRange<u8> feature = Hex.decode("aabbcc");
+	public bool ready = false;
+
+	public FakeBluetoothHID(bool numbered = false) {
+		self.isNumbered = numbered;
+	}
+
+	public MemoryRange<u8> reportDescriptor() {
+		return self.isNumbered ? Hex.decode("05010905a1018502750895018100c0") : Hex.decode("05010905a101750895018100c0");
+	}
+
+	public bool getReport(HIDReportKind kind, u8 id, ByteWriter report) {
+		if (self.isNumbered && id != 2) {
+			return false;
+		}
+		if (kind == HIDReportKind.Input) {
+			if (self.isNumbered) {
+				report.writeU8(2);
+			}
+			report.writeU8(self.value);
+			return true;
+		}
+		if (kind == HIDReportKind.Feature) {
+			if (self.isNumbered) {
+				report.writeU8(2);
+			}
+			report.writeBytes(self.feature);
+			return true;
+		}
+		return false;
+	}
+
+	public bool setReport(HIDReportKind kind, u8 id, const MemoryRange<u8> report) {
+		if (self.isNumbered && id != 2) {
+			return false;
+		}
+		if (kind == HIDReportKind.Output) {
+			self.lastOut = report.clone();
+			return true;
+		}
+		if (kind == HIDReportKind.Feature) {
+			self.feature = report.clone();
+			return true;
+		}
+		return false;
+	}
+
+	public bool nextInput(ByteWriter report) {
+		if (!self.ready) {
+			return false;
+		}
+		self.ready = false;
+		if (self.isNumbered) {
+			report.writeU8(2);
+		}
+		report.writeU8(self.value);
+		return true;
+	}
+}
+
+class HardwareBluetoothClassicTest {
+	@test void bluetoothAddressParseWireAndHash() {
+		BluetoothAddress? parsed = BluetoothAddress.parse("aa:bb:cc:dd:ee:ff");
+		Expect.isTrue(parsed != null);
+		BluetoothAddress addr = parsed || BluetoothAddress.any();
+		Expect.equal(addr.toString(), "AA:BB:CC:DD:EE:FF");
+		Expect.isFalse(addr.isAny);
+		Expect.equal(addr.byteAt(0), u8(0xAA));
+		Expect.equal(addr.byteAt(5), u8(0xFF));
+
+		MemoryRange<u8> wire = addr.toWire();
+		Expect.equal(Hex.encode(wire), "ffeeddccbbaa");
+		Expect.equal(BluetoothAddress.fromWire(wire), addr);
+		Expect.isTrue(BluetoothAddress.any().isAny);
+
+		// Invalid inputs return null
+		Expect.isTrue(BluetoothAddress.parse("") == null);
+		Expect.isTrue(BluetoothAddress.parse("AA-BB-CC-DD-EE-FF") == null);
+		Expect.isTrue(BluetoothAddress.parse("GG:BB:CC:DD:EE:FF") == null);
+		Expect.isTrue(BluetoothAddress.parse("AA:BB:CC:DD:EE") == null);
+
+		// Usable as Map key
+		Map<BluetoothAddress, string> names = {};
+		names[addr] = "deck";
+		Expect.equal(names[addr] || "", "deck");
+	}
+
+	@test void pairingWindowOpenAndClose() {
+		BluetoothPairingWindow window = BluetoothPairingWindow();
+		BluetoothAddress peer = BluetoothAddress.parse("11:22:33:44:55:66") || BluetoothAddress.any();
+		Expect.isFalse(window.isOpen);
+		Expect.isFalse(window.accept(peer));
+		window.open(60);
+		Expect.isTrue(window.isOpen);
+		Expect.isTrue(window.accept(peer));
+		window.close();
+		Expect.isFalse(window.isOpen);
+		Expect.isFalse(window.accept(peer));
+	}
+
+	@test void hidpProtocolStateMachine() {
+		FakeBluetoothHID hid = FakeBluetoothHID(true);
+		HIDPDevice hidp = HIDPDevice(hid);
+		Expect.isFalse(hidp.unplugged);
+		Expect.isFalse(hidp.suspended);
+
+		// GET_REPORT (Input, Report ID 2): 0x41 0x02 -> 0xA1 0x02 0x2A
+		MemoryRange<u8> getRep = hidp.control(Hex.decode("4102"));
+		Expect.equal(Hex.encode(getRep), "a1022a");
+
+		// GET_REPORT with length limit bit (bit 3 = 0x49, report ID 2, max 1 byte LE)
+		MemoryRange<u8> getShort = hidp.control(Hex.decode("49020100"));
+		Expect.equal(Hex.encode(getShort), "a102");
+
+		// GET_REPORT with wrong report ID -> HANDSHAKE InvalidReportId (0x02)
+		Expect.equal(Hex.encode(hidp.control(Hex.decode("4109"))), "02");
+
+		// SET_REPORT (Feature = 0x53, report ID 2, payload 0x99) -> HANDSHAKE Successful (0x00)
+		Expect.equal(Hex.encode(hidp.control(Hex.decode("530299"))), "00");
+		Expect.equal(Hex.encode(hid.feature), "0299");
+
+		// SET_REPORT with invalid kind (Input = 0x51) -> HANDSHAKE InvalidParameter (0x04)
+		Expect.equal(Hex.encode(hidp.control(Hex.decode("510299"))), "04");
+
+		// SET_PROTOCOL (0x70 = Boot) & GET_PROTOCOL (0x60 -> 0xA0 0x00)
+		Expect.equal(Hex.encode(hidp.control(Hex.decode("70"))), "00");
+		Expect.equal(Hex.encode(hidp.control(Hex.decode("60"))), "a000");
+
+		// SET_IDLE (0x90 0x05) & GET_IDLE (0x80 -> 0xA0 0x05)
+		Expect.equal(Hex.encode(hidp.control(Hex.decode("9005"))), "00");
+		Expect.equal(Hex.encode(hidp.control(Hex.decode("80"))), "a005");
+
+		// Interrupt channel DATA|OUTPUT (0xA2) delivers output report
+		hidp.interrupt(Hex.decode("a202cafe"));
+		Expect.equal(Hex.encode(hid.lastOut), "02cafe");
+
+		// Next input report framed with leading 0xA1
+		hid.ready = true;
+		ByteWriter inp = ByteWriter(8);
+		Expect.isTrue(hidp.nextInput(inp));
+		Expect.equal(Hex.encode(inp.toMemoryRange()), "a1022a");
+		Expect.isFalse(hidp.nextInput(ByteWriter(8)));
+
+		// Suspend / ExitSuspend / VirtualCableUnplug
+		Expect.equal(hidp.control(Hex.decode("13")).length, 0);
+		Expect.isTrue(hidp.suspended);
+		Expect.equal(hidp.control(Hex.decode("14")).length, 0);
+		Expect.isFalse(hidp.suspended);
+		Expect.equal(Hex.encode(HIDPDevice.unplug()), "15");
+		Expect.equal(hidp.control(HIDPDevice.unplug()).length, 0);
+		Expect.isTrue(hidp.unplugged);
+	}
+
+	@test void bluetoothHidRecordXmlAndDeviceId() {
+		MemoryRange<u8> desc = Hex.decode("05010905a101750895018100c0");
+		BluetoothHIDRecord record = BluetoothHIDRecord("Deck & <Pad>", desc).identified(0x28DE, 0x1205, 0x0100).described("A \"Pro\" Pad", "btrc");
+		Expect.equal(record.deviceID(), "usb:28DE:1205:0100");
+		string xml = record.xml();
+		Expect.isTrue(xml.contains("<uuid value=\"0x1124\" />"));
+		Expect.isTrue(xml.contains("<uint16 value=\"0x0011\" />"));
+		Expect.isTrue(xml.contains("<uint16 value=\"0x0013\" />"));
+		Expect.isTrue(xml.contains("Deck &amp; &lt;Pad&gt;"));
+		Expect.isTrue(xml.contains("A &quot;Pro&quot; Pad"));
+		Expect.isTrue(xml.contains("value=\"05010905a101750895018100c0\""));
+
+		// Verify facade calls compile cleanly across targets
+		bool hasL2cap = L2CAP.supported();
+		bool hasAdapter = BluetoothAdapter.supported();
+		Expect.isTrue(hasL2cap || !hasL2cap);
+		Expect.isTrue(hasAdapter || !hasAdapter);
+		if (!hasL2cap) {
+			bool threw = false;
+			try {
+				BluetoothHIDDevice pad = BluetoothHIDDevice.open(BluetoothAddress.any(), FakeBluetoothHID(), BluetoothPairingWindow());
+				pad.close();
+			} catch (IError ignored) {
+				threw = true;
+			}
+			Expect.isTrue(threw);
+		}
+	}
+}

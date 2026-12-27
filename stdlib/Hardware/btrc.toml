@@ -1,7 +1,7 @@
 # Declarative cross-platform hardware I/O: HID, Gamepads, USB, and Bluetooth LE.
 [package]
 name = "Library.Hardware"
-stdlib = ["Library.Core"]
+stdlib = ["Library.Core", "Library.Net", "Library.System", "Library.System.DBus"]
 
 # How each system's hardware libraries are bound, for Library.Hardware.
 
@@ -46,6 +46,46 @@ modules = ["Backends/KernelDevices.btrc", "Backends/UsbfsBulk.btrc", "Backends/U
 [[platform.modules]]
 os = ["linux"]
 modules = ["Backends/HidrawTransport.btrc", "Backends/LinuxUSBProvider.btrc"]
+
+[[platform.modules]]
+module = "Library.Hardware.Backends.USBHostBackend"
+os = ["linux"]
+file = "Backends/LinuxUSBHost.btrc"
+
+[[platform.modules]]
+module = "Library.Hardware.Backends.USBHostBackend"
+os = ["macos", "ios", "ipados", "windows", "android", "web"]
+file = "Backends/UnsupportedUSBHost.btrc"
+
+[[platform.modules]]
+module = "Library.Hardware.Backends.USBGadgetBackend"
+os = ["linux"]
+file = "Backends/LinuxUSBGadget.btrc"
+
+[[platform.modules]]
+module = "Library.Hardware.Backends.USBGadgetBackend"
+os = ["macos", "ios", "ipados", "windows", "android", "web"]
+file = "Backends/UnsupportedUSBGadget.btrc"
+
+[[platform.modules]]
+module = "Library.Hardware.Backends.L2CAPBackend"
+os = ["linux"]
+file = "Backends/LinuxL2CAP.btrc"
+
+[[platform.modules]]
+module = "Library.Hardware.Backends.L2CAPBackend"
+os = ["macos", "ios", "ipados", "windows", "android", "web"]
+file = "Backends/UnsupportedL2CAP.btrc"
+
+[[platform.modules]]
+module = "Library.Hardware.Backends.BluetoothAdapterBackend"
+os = ["linux"]
+file = "Backends/LinuxBluetoothAdapter.btrc"
+
+[[platform.modules]]
+module = "Library.Hardware.Backends.BluetoothAdapterBackend"
+os = ["macos", "ios", "ipados", "windows", "android", "web"]
+file = "Backends/UnsupportedBluetoothAdapter.btrc"
 
 [[platform.modules]]
 os = ["android"]
@@ -233,8 +273,9 @@ sdk-header = [
 ]
 symbols = [
 	"open", "close", "read", "write", "lseek", "ioctl", "opendir", "readdir", "closedir",
-	"O_RDONLY", "O_RDWR", "O_NONBLOCK", "O_CLOEXEC", "SEEK_SET", "EAGAIN",
+	"O_RDONLY", "O_WRONLY", "O_RDWR", "O_NONBLOCK", "O_CLOEXEC", "SEEK_SET", "EAGAIN",
 	"USBDEVFS_SETCONFIGURATION", "USBDEVFS_CLAIMINTERFACE", "USBDEVFS_RELEASEINTERFACE", "USBDEVFS_GET_SPEED",
+	"USBDEVFS_DISCONNECT_CLAIM", "USBDEVFS_DISCONNECT_CLAIM_EXCEPT_DRIVER",
 ]
 
 infallible = ["close", "closedir"]
@@ -247,20 +288,82 @@ variadic = ["void *"]
 status = "errno"
 parameters = { arg1 = "as:u32", arg2 = "raw_buffer" }
 
-# `ioctl` once more, with the struct that usbfs transfers take in place of plain bytes.
+# `ioctl` with the structs that usbfs control, rebind, and bulk/interrupt transfers take.
 [[native.bindings]]
 module = "Library.Hardware.Backends.RawUsbfsBulk"
 os = ["linux", "android"]
 sdk-header = ["errno.h", "sys/ioctl.h", "linux/ioctl.h", "linux/usbdevice_fs.h"]
-symbols = ["ioctl", "usbdevfs_bulktransfer", "USBDEVFS_BULK", "ETIMEDOUT"]
+symbols = [
+	"ioctl", "usbfsControl", "usbfsIoctl",
+	"usbdevfs_bulktransfer", "usbdevfs_ctrltransfer", "usbdevfs_ioctl",
+	"USBDEVFS_BULK", "USBDEVFS_CONTROL", "USBDEVFS_IOCTL", "USBDEVFS_CONNECT",
+	"ETIMEDOUT", "EINTR", "EBUSY",
+]
 
-[native.bindings.overrides.ioctl]
-variadic = ["struct usbdevfs_bulktransfer *"]
-status = "errno"
-parameters = { arg1 = "as:u32" }
+[native.bindings.overrides]
+ioctl = { variadic = ["struct usbdevfs_bulktransfer *"], status = "errno", parameters = { arg1 = "as:u32" } }
+usbfsControl = { of = "ioctl", variadic = ["struct usbdevfs_ctrltransfer *"], status = "errno", parameters = { arg1 = "as:u32" } }
+usbfsIoctl = { of = "ioctl", variadic = ["struct usbdevfs_ioctl *"], status = "errno", parameters = { arg1 = "as:u32" } }
 
 [native.bindings.fields]
 "usbdevfs_bulktransfer.data" = "bytes:len"
+"usbdevfs_ctrltransfer.data" = "bytes:wLength"
+"usbdevfs_ioctl.data" = "null"
+
+# --- Linux USB Gadget / FunctionFS (`linux`) ---
+
+[[native.bindings]]
+module = "Library.Hardware.Backends.RawUSBGadget"
+os = ["linux"]
+conventions = "posix"
+sdk-header = ["errno.h", "fcntl.h", "unistd.h", "poll.h", "sys/mount.h", "sys/eventfd.h"]
+symbols = [
+	"open", "close", "read", "write", "fcntl", "mount", "umount2", "eventfd", "poll",
+	"O_RDONLY", "O_WRONLY", "O_RDWR", "O_NONBLOCK", "O_CLOEXEC",
+	"F_GETFL", "F_SETFL", "MNT_DETACH", "EFD_NONBLOCK", "EFD_CLOEXEC", "POLLIN", "EAGAIN", "EINTR",
+]
+infallible = ["close"]
+
+[native.bindings.overrides]
+open = { variadic = ["int"], status = "errno" }
+fcntl = { variadic = ["int"] }
+mount = { parameters = { arg4 = "null" } }
+poll = { parameters = { arg0 = "buffer:arg1" } }
+read = { parameters = { arg1 = "buffer:arg2" } }
+write = { parameters = { arg1 = "buffer:arg2" } }
+
+# --- Linux Classic Bluetooth L2CAP & local USB/IP socket pairs (`linux`) ---
+
+[[native.bindings]]
+module = "Library.Hardware.Backends.RawLinuxSocketHw"
+os = ["linux"]
+conventions = "posix"
+sdk-header = ["errno.h", "sys/socket.h", "sys/ioctl.h", "poll.h", "unistd.h", "fcntl.h"]
+symbols = [
+	"socket", "socketpair", "bind", "listen", "connect", "accept4", "getpeername", "setsockopt", "getsockopt",
+	"recv", "send", "close", "poll", "fcntl", "tiocOutQ",
+	"AF_UNIX", "AF_BLUETOOTH", "SOCK_STREAM", "SOCK_SEQPACKET", "SOCK_NONBLOCK", "SOCK_CLOEXEC",
+	"SOL_SOCKET", "SO_ERROR", "SO_PRIORITY", "SO_SNDBUF", "MSG_NOSIGNAL",
+	"POLLIN", "POLLOUT", "POLLERR", "POLLHUP", "POLLNVAL", "TIOCOUTQ",
+	"EINPROGRESS", "EINTR", "EAGAIN", "EWOULDBLOCK", "ETIMEDOUT", "EOPNOTSUPP", "EBADF", "ECONNREFUSED",
+]
+infallible = ["close"]
+
+[native.bindings.fields]
+"sockaddr.sa_data" = "memory"
+
+[native.bindings.overrides]
+fcntl = { variadic = ["int"] }
+tiocOutQ = { of = "ioctl", variadic = ["int *"], status = "errno", parameters = { arg1 = "as:u32", arg2 = "out" } }
+bind = { parameters = { arg1 = "handle:sockaddr" } }
+connect = { parameters = { arg1 = "handle:sockaddr" } }
+accept4 = { parameters = { arg1 = "null", arg2 = "null" } }
+getpeername = { parameters = { arg1 = "handle:sockaddr", arg2 = "inout" } }
+setsockopt = { parameters = { arg3 = "buffer:arg4" } }
+getsockopt = { parameters = { arg3 = "inout_buffer:arg4" } }
+recv = { parameters = { arg1 = "buffer:arg2" } }
+send = { parameters = { arg1 = "buffer:arg2" } }
+poll = { parameters = { arg0 = "buffer:arg1" } }
 
 # --- Windows HID & WinUSB (`windows`) ---
 

@@ -530,6 +530,15 @@ public class DBusConnection {
 		throw StateError("there is no session with a D-Bus here");
 	}
 
+	/// Connects to the machine's system D-Bus (`DBUS_SYSTEM_BUS_ADDRESS`, or `/run/dbus/system_bus_socket`).
+	@blocking(io) public static DBusConnection system() {
+		string? address = Env.get("DBUS_SYSTEM_BUS_ADDRESS");
+		if (address != null && !address.isEmpty) {
+			return DBusConnection.to(address);
+		}
+		return DBusConnection.over("/run/dbus/system_bus_socket");
+	}
+
 	/// Connects to the bus at an address in the form of the D-Bus specification, such as `unix:path=/run/user/1000/bus`.
 	@blocking(io) public static DBusConnection to(string address) {
 		string? path = socketPath(address);

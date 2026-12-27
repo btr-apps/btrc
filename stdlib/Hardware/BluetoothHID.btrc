@@ -1,0 +1,287 @@
+//! Classic Bluetooth HID peripheral server (`BluetoothHIDDevice`) over L2CAP control (PSM 0x11) and interrupt (PSM 0x13) channels.
+
+import Library.Core.Bytes.ByteWriter;
+import Library.Core.Time.Clock;
+import Library.Hardware.BluetoothClassic;
+import Library.Hardware.HIDDevice;
+import Library.Hardware.L2CAP;
+
+/// Serves an `IHIDDevice` to one Classic Bluetooth host at a time over L2CAP PSMs `0x11` and `0x13`.
+public class BluetoothHIDDevice {
+	private IHIDDevice device;
+	private HIDPDevice protocol;
+	private const BluetoothAddress local;
+	@closes private L2CAPListener controlListener;
+	@closes private L2CAPListener interruptListener;
+	private IBluetoothPairing admission;
+	@closes private L2CAPChannel? controlChannel = null;
+	@closes private L2CAPChannel? interruptChannel = null;
+	private bool controlAdmitted = false;
+	private i64 waitingUntilMs = 0;
+	private bool removed = false;
+	private i64 perReport = 0;
+	private i64 sent = 0;
+	private i64 skipped = 0;
+
+	@noThrow BluetoothHIDDevice(IHIDDevice device, HIDPDevice protocol, BluetoothAddress local, IBluetoothPairing admission, @closes L2CAPListener controlListener, @closes L2CAPListener interruptListener) {
+		self.device = device;
+		self.protocol = protocol;
+		self.local = local;
+		self.admission = admission;
+		self.controlListener = controlListener;
+		self.interruptListener = interruptListener;
+	}
+
+	~BluetoothHIDDevice() {
+		self.controlChannel?.close();
+		self.controlChannel = null;
+		self.interruptChannel?.close();
+		self.interruptChannel = null;
+		self.controlAdmitted = false;
+		self.perReport = 0;
+		self.controlListener.close();
+		self.interruptListener.close();
+	}
+
+	/// Starts listening on L2CAP control (`0x11`) and interrupt (`0x13`) PSMs on `local`.
+	public static BluetoothHIDDevice open(BluetoothAddress local, IHIDDevice device, IBluetoothPairing admission) {
+		HIDPDevice protocol = HIDPDevice(device);
+		L2CAPListener ctrl = L2CAPListener.listen(local, BLUETOOTH_HID_CONTROL_PSM);
+		L2CAPListener? maybeIntr = null;
+		try {
+			maybeIntr = L2CAPListener.listen(local, BLUETOOTH_HID_INTERRUPT_PSM);
+		} catch (IError e) {
+			ctrl.close();
+			throw e;
+		}
+		return BluetoothHIDDevice(device, protocol, local, admission, ctrl, maybeIntr);
+	}
+
+	/// Whether a host currently has both admitted control and interrupt channels established.
+	@inline @realtime public bool connected { get => self.controlAdmitted && self.controlChannel != null && self.interruptChannel != null; }
+
+	/// Address of the admitted host, or `null` when idle.
+	public BluetoothAddress? peer() {
+		if (!self.controlAdmitted) {
+			return null;
+		}
+		L2CAPChannel? ch = self.controlChannel;
+		return ch == null ? null : ch.peer;
+	}
+
+	/// Whether the last host sent `VIRTUAL_CABLE_UNPLUG`.
+	@inline @realtime public bool unplugged { get => self.removed; }
+
+	/// Total input reports sent across all connections.
+	@inline @realtime public i64 reportsSent { get => self.sent; }
+
+	/// Total input reports skipped because the radio send buffer was backed up.
+	@inline @realtime public i64 reportsSkipped { get => self.skipped; }
+
+	/// OS file descriptors to watch for readability before calling `step()`.
+	public Vector<i32> waitHandles() {
+		Vector<i32> handles = [];
+		if (self.controlChannel == null && self.controlListener.handle() >= 0) {
+			handles.push(self.controlListener.handle());
+		}
+		if (self.interruptListener.handle() >= 0) {
+			handles.push(self.interruptListener.handle());
+		}
+		L2CAPChannel? ctrl = self.controlChannel;
+		if (ctrl != null && ctrl.handle() >= 0) {
+			handles.push(ctrl.handle());
+		}
+		L2CAPChannel? intr = self.interruptChannel;
+		if (intr != null && intr.handle() >= 0) {
+			handles.push(intr.handle());
+		}
+		return handles;
+	}
+
+	/// Drops the current host's channels while keeping the listeners open.
+	@noThrow public void disconnect() {
+		self.controlChannel?.close();
+		self.controlChannel = null;
+		self.interruptChannel?.close();
+		self.interruptChannel = null;
+		self.controlAdmitted = false;
+		self.perReport = 0;
+	}
+
+	private void adoptInterrupt(@closes L2CAPChannel interrupt) {
+		self.interruptChannel?.close();
+		self.interruptChannel = interrupt;
+		self.protocol = HIDPDevice(self.device);
+		self.removed = false;
+		self.perReport = 0;
+		self.interruptChannel?.prioritize();
+	}
+
+	/// Initiates an encrypted reconnection to paired `host` on both HID PSMs.
+	public bool reconnect(BluetoothAddress host, i32 timeoutMs = 5000) {
+		self.disconnect();
+		try {
+			L2CAPChannel ctrl = L2CAPChannel.connect(self.local, host, BLUETOOTH_HID_CONTROL_PSM, L2CAPSecurity.Encrypted, timeoutMs);
+			L2CAPChannel? maybeIntr = null;
+			try {
+				maybeIntr = L2CAPChannel.connect(self.local, host, BLUETOOTH_HID_INTERRUPT_PSM, L2CAPSecurity.Encrypted, timeoutMs);
+			} catch (IError e) {
+				ctrl.close();
+				return false;
+			}
+			self.controlChannel?.close();
+			self.controlChannel = ctrl;
+			self.controlAdmitted = true;
+			self.adoptInterrupt(maybeIntr);
+			return true;
+		} catch (IError ignored) {
+			return false;
+		}
+	}
+
+	private void admitPending() {
+		L2CAPChannel? ctrl = self.controlChannel;
+		if (ctrl == null || self.controlAdmitted) {
+			return;
+		}
+		if (self.admission.accept(ctrl.peer)) {
+			self.controlAdmitted = true;
+		} else if (Clock.monotonicMillis() >= self.waitingUntilMs) {
+			self.controlChannel?.close();
+			self.controlChannel = null;
+		}
+	}
+
+	private void handleArrivals() {
+		L2CAPChannel? arriving = self.controlChannel == null ? self.controlListener.accept(0) : null;
+		if (arriving != null) {
+			if (self.controlChannel != null) {
+				arriving.close();
+			} else {
+				self.controlChannel?.close();
+				self.controlChannel = arriving;
+				self.controlAdmitted = false;
+				self.waitingUntilMs = Clock.monotonicMillis() + 1500;
+			}
+		}
+		self.admitPending();
+		L2CAPChannel? reports = self.interruptListener.accept(0);
+		if (reports == null) {
+			return;
+		}
+		L2CAPChannel? ctrl = self.controlChannel;
+		if (!self.controlAdmitted || ctrl == null || self.interruptChannel != null || !(reports.peer == ctrl.peer)) {
+			reports.close();
+			return;
+		}
+		self.adoptInterrupt(reports);
+	}
+
+	private void handleControlRequests(L2CAPChannel ctrl) {
+		while (true) {
+			ByteWriter message = ByteWriter(64);
+			i64 len = ctrl.receive(message, 0);
+			if (len == i64(L2CAPResult.TimedOut)) {
+				return;
+			}
+			if (len <= 0) {
+				self.disconnect();
+				return;
+			}
+			MemoryRange<u8> reply = self.protocol.control(message.toMemoryRange());
+			if (self.protocol.unplugged) {
+				self.removed = true;
+				self.disconnect();
+				return;
+			}
+			if (!reply.isEmpty && !ctrl.send(reply, 100)) {
+				self.disconnect();
+				return;
+			}
+		}
+	}
+
+	private void handleOutputs(L2CAPChannel intr) {
+		while (true) {
+			ByteWriter message = ByteWriter(64);
+			i64 len = intr.receive(message, 0);
+			if (len == i64(L2CAPResult.TimedOut)) {
+				return;
+			}
+			if (len <= 0) {
+				self.disconnect();
+				return;
+			}
+			self.protocol.interrupt(message.toMemoryRange());
+		}
+	}
+
+	private void sendNextInput(L2CAPChannel intr) {
+		i64 queued = intr.unsent();
+		if (self.perReport > 0 && queued >= self.perReport * 2) {
+			self.skipped += 1;
+			return;
+		}
+		ByteWriter message = ByteWriter(64);
+		if (!self.protocol.nextInput(message)) {
+			return;
+		}
+		if (!intr.send(message.toMemoryRange(), 0)) {
+			if (!intr.isOpen) {
+				self.disconnect();
+			} else {
+				self.skipped += 1;
+			}
+			return;
+		}
+		self.sent += 1;
+		if (self.perReport == 0) {
+			i64 grew = intr.unsent() - queued;
+			self.perReport = grew > 0 ? grew : 1;
+		}
+	}
+
+	/// Processes arriving connections, pending control requests, incoming output reports, and the next due input report.
+	public void step() {
+		self.handleArrivals();
+		if (self.controlAdmitted) {
+			L2CAPChannel? ctrl = self.controlChannel;
+			if (ctrl != null) {
+				self.handleControlRequests(ctrl);
+			}
+		}
+		if (self.controlAdmitted && self.controlChannel != null) {
+			L2CAPChannel? intr = self.interruptChannel;
+			if (intr != null) {
+				self.handleOutputs(intr);
+			}
+		}
+		if (self.controlAdmitted && self.controlChannel != null) {
+			L2CAPChannel? reports = self.interruptChannel;
+			if (reports != null) {
+				self.sendNextInput(reports);
+			}
+		}
+	}
+
+	/// Sends `VIRTUAL_CABLE_UNPLUG` on the control channel and disconnects the host.
+	public void unplug() {
+		L2CAPChannel? ctrl = self.controlChannel;
+		if (ctrl != null) {
+			ctrl.send(HIDPDevice.unplug(), 200);
+		}
+		self.disconnect();
+	}
+
+	/// Disconnects any host and closes both L2CAP listeners.
+	@closes @noThrow public void close() {
+		self.controlChannel?.close();
+		self.controlChannel = null;
+		self.interruptChannel?.close();
+		self.interruptChannel = null;
+		self.controlAdmitted = false;
+		self.perReport = 0;
+		self.controlListener.close();
+		self.interruptListener.close();
+	}
+}

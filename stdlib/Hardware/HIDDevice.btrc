@@ -1,0 +1,48 @@
+//! Virtual HID device contract (`IHIDDevice`) and report descriptor helpers (`HIDReportDescriptor`).
+
+import Library.Core.Bytes.ByteWriter;
+import Library.Hardware.HID;
+
+/// The contract a human interface device implements, independent of bus (USB, USB/IP, USB Gadget, Bluetooth HIDP).
+public interface IHIDDevice {
+	/// Returns the HID report descriptor bytes.
+	MemoryRange<u8> reportDescriptor();
+
+	/// Answers a host GET_REPORT request by appending the report (ID byte first if numbered) into `report`.
+	bool getReport(HIDReportKind kind, u8 id, ByteWriter report);
+
+	/// Consumes a host SET_REPORT or interrupt OUT report (`report` includes the ID byte when numbered).
+	bool setReport(HIDReportKind kind, u8 id, const MemoryRange<u8> report);
+
+	/// Appends the next due input report (ID byte first when numbered) into `report`, or returns `false` if none is due.
+	bool nextInput(ByteWriter report);
+}
+
+/// Inspects HID report descriptors for framing properties needed by USB and Bluetooth HID transports.
+public class HIDReportDescriptor {
+	/// Returns `true` if `descriptor` declares a global Report ID item (tag 8, short prefix `(b & 0xFC) == 0x84`).
+	public static bool numbered(const MemoryRange<u8> descriptor) {
+		i64 index = 0;
+		while (index < descriptor.length) {
+			u8 prefix = descriptor[index];
+			if (prefix == 0xFE) {
+				if (index + 1 >= descriptor.length) {
+					return false;
+				}
+				index += 3 + i64(descriptor[index + 1]);
+				continue;
+			}
+			if ((prefix & 0xFC) == 0x84) {
+				return true;
+			}
+			i64 size = i64(prefix & 3);
+			index += 1 + (size == 3 ? 4 : size);
+		}
+		return false;
+	}
+
+	/// Extracts the report ID byte from `report` when `numbered` is true and `report` is non-empty, otherwise `0`.
+	public static u8 idOf(const MemoryRange<u8> report, bool numbered) {
+		return numbered && !report.isEmpty ? report[0] : u8(0);
+	}
+}
