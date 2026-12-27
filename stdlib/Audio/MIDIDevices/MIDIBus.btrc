@@ -61,15 +61,13 @@ const i32 CLOSED_PORT = -2;
 /// Which device an input listens to. The jobs change it, and every thread can read it.
 class MIDIChoice {
 	private const Atomic<i32> chosen;
-	private const i32 ownPort;
+	/// The port of what the app itself plays into the input. No device has it.
+	const i32 own;
 
 	MIDIChoice(i32 own, i32 port) {
-		self.ownPort = own;
+		self.own = own;
 		self.chosen = Atomic<i32>(port);
 	}
-
-	/// The port of what the app itself plays into the input. No device has it.
-	@noThrow @realtime @send i32 own { get => self.ownPort; }
 
 	@noThrow @realtime @send i32 port { get => self.chosen.get(); }
 

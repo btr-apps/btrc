@@ -1,0 +1,36 @@
+//! Only one thread at a time can have the memory of a range that anything writes to.
+
+import Library.Core.Concurrency.Task;
+
+void readsWhatATaskWrites() {
+	MemoryRange<u8> b = MemoryRange.allocate<u8>(8);
+	VoidTask t = spawn(() => {
+		b.fill(1);
+	});
+	u8 x = b[0]; // 9: error E0136: this can't be used here: another thread uses 'b' until 't' is joined, and it writes to it
+	t.join();
+}
+
+void writesWhatATaskReads() {
+	MemoryRange<u8> b = MemoryRange.allocate<u8>(8);
+	const MemoryRange<u8> seen = b;
+	Task<u8> t = spawn(() => seen[0]);
+	b.copyFrom(seen); // 2: error E0136: a write to a range isn't allowed here: another thread uses 'b' until 't' is joined
+	u8 x = t.join();
+}
+
+void writesInALoop() {
+	MemoryRange<u8> b = MemoryRange.allocate<u8>(8);
+	parallel for n in [i64(1), 2] { // 2: error E0136: this function can run it on several threads at once, and it writes to 'b', in the body of 'parallel for'
+		b.fill(1);
+	}
+}
+
+/// The error is for the function of the stdlib with this type, and a package gets it once. So the type is another one than in Races.
+void writesToEachItem() {
+	MemoryRange<u16> b = MemoryRange.allocate<u16>(8);
+	Vector<MemoryRange<u16>> all = [b, b];
+	parallel for part in all { // 2: error E0136: 'Parallel.forEach' can't be used with 'MemoryRange<u16>': this closure can write to the 'MemoryRange<u16>' that it gets, and other threads can have that too: give it one that is 'const' (../../../stdlib/Core/Concurrency/Parallel.btrc:36)
+		part.fill(1);
+	}
+}

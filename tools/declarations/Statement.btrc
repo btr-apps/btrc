@@ -48,23 +48,13 @@ class Statement {
 
 	/// Whether one of the words is in front of the first brace.
 	bool begins(Set<string> words) {
-		i64 brace = self.indexOf("{");
+		i64 brace = self.tokens.indexOf("{");
 		for (i64 i = 0; i < brace; i += 1) {
 			if (words.has(self.tokens[i])) {
 				return true;
 			}
 		}
 		return false;
-	}
-
-	/// The place of a token, or -1.
-	i64 indexOf(string token) {
-		for (i64 i = 0; i < self.tokens.length; i += 1) {
-			if (self.tokens[i] == token) {
-				return i;
-			}
-		}
-		return -1;
 	}
 
 	/// Its words from the one at `start`, each with the word before it that says that it's a tag.
@@ -88,7 +78,7 @@ class Statement {
 				kept = more;
 			}
 		}
-		Vector<string> made = self.tokens.slice(0, self.indexOf("{") + 1);
+		Vector<string> made = self.tokens.slice(0, self.tokens.indexOf("{") + 1);
 		for (i64 i = 0; i < kept.length; i += 1) {
 			made.extend([kept[i].name, "=", kept[i].text]);
 			if (i + 1 < kept.length) {
@@ -105,7 +95,7 @@ class Statement {
 
 	/// The tokens as a person would write them. `names` are those that it declares, and a function's is close to its bracket.
 	string text(Vector<string> names) {
-		string made = "";
+		StringBuilder made = StringBuilder();
 		string before = "";
 		for (i64 i = 0; i < self.tokens.length; i += 1) {
 			string word = self.tokens[i];
@@ -114,9 +104,9 @@ class Statement {
 				continue;
 			}
 			bool isTight = ["", "(", "[", "*"].contains(before) || [",", ";", ")", "[", "]"].contains(word) || word == "(" && (before == ")" || names.contains(before));
-			made += isTight ? word : f" {word}";
+			made.append(isTight ? word : f" {word}");
 			before = word;
 		}
-		return made;
+		return made.toString();
 	}
 }

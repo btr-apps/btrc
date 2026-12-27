@@ -1,0 +1,84 @@
+//! A constructor sets each field on every way that goes on, also where it catches an error.
+
+import Library.Testing.{Expect, Test};
+
+class Failure extends Error {
+	public Failure(string message) {
+		super(message);
+	}
+}
+
+string read(string path) {
+	if (path == "") {
+		throw Failure("no path");
+	}
+	return f"text of {path}";
+}
+
+class Caught {
+	public string text;
+	public Vector<string> list;
+
+	public Caught(string path) {
+		try {
+			self.list = [read("a")];
+			self.text = read(path);
+		} catch (Failure error) {
+			self.text = f"none: {error.message()}";
+			self.list = [];
+		}
+		self.list.push(self.text);
+	}
+}
+
+@test void theCatchSetsWhatTheTryDidNot() {
+	Expect.equal(string.join(Caught("p").list, ", "), "text of a, text of p");
+	Expect.equal(string.join(Caught("").list, ", "), "none: no path");
+}
+
+class ThrownOn {
+	public string text;
+	public Vector<string> list;
+
+	public ThrownOn(string path) {
+		try {
+			self.text = read(path);
+		} catch (Failure error) {
+			throw Failure(f"store: {error.message()}");
+		} finally {
+			self.list = ["a"];
+		}
+	}
+}
+
+@test void aCatchThatThrowsNeedsToSetNothing() {
+	Test.prints(["text of p", "store: no path"]);
+	Console.print(ThrownOn("p").text);
+	try {
+		ThrownOn none = ThrownOn("");
+		Console.print(none.text);
+	} catch (Failure error) {
+		Console.print(error.message());
+	}
+}
+
+class Branched {
+	public string text;
+	public Vector<string> list;
+
+	public Branched(string path) {
+		self.list = [];
+		if (path == "a") {
+			self.text = f"first {path}";
+		} else if (path == "b") {
+			self.text = "second";
+		} else {
+			throw Failure("neither");
+		}
+	}
+}
+
+@test void aBranchThatThrowsNeedsToSetNothing() {
+	Expect.equal(Branched("a").text, "first a");
+	Expect.equal(Branched("b").text, "second");
+}

@@ -403,11 +403,30 @@ class Soundness(Programs):
                 workspace = self.program((f"Console.print({call});",), before, "Gallery", {})
                 ran = subprocess.run([workspace.build().executable], capture_output=True, text=True)
                 self.assertEqual((1, failed), (ran.returncode, ran.stderr.strip()))
+
+    def test_a_contract_that_moves_names_its_new_line(self):
+        workspace = self.program(("Console.print(Box<i64>(1).at(3));",), """
+        class Box<T> {
+            public i64 n;
+            @requires(n > 0 && (n < 10 ||
+                n == "a\\"b".length))
+            public Box(i64 n) { self.n = n; }
+            @ensures(result != 3)
+            public i64 at(i64 k) { return k; }
+        }
+        """, "Gallery", {})
+        self.assertIn("line 7)", self.ends(workspace.build()))
+        workspace.edit("Program.btrc", "Box<i64>(1).at(3)", "Box<i64>(0).n")
+        self.assertIn('Box.Box: n > 0 && (n < 10 || n == "a\\"b".length) (Gallery.Program, line 4)', self.ends(workspace.build()))
         workspace.edit("Program.btrc", "\n", "\n\n\n")
-        workspace.edit("Program.btrc", "half(-1)", "Box<i64>(2).at(3)")
+        workspace.edit("Program.btrc", "Box<i64>(0).n", "Box<i64>(2).at(3)")
         again = workspace.build()
         self.assertEqual(["check Gallery.Program.main"], [each for each in again.ran() if "check" in each])
-        self.assertIn("line 9)", subprocess.run([again.executable], capture_output=True, text=True).stderr)
+        self.assertIn("line 9)", self.ends(again))
+
+    def ends(self, built) -> str:
+        """What a program says when it ends with an error."""
+        return subprocess.run([built.executable], capture_output=True, text=True).stderr
 
     # Programs that crashed the compiler or gave C that doesn't compile
 

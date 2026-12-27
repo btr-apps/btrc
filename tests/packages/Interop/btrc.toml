@@ -260,6 +260,52 @@ methods = [
 	{ name = "onProxy", selector = "autoContentAccessingProxy", result = "nullable_handle:Thing" },
 ]
 
+# A block that the system gives a block of the program.
+[[native.bindings]]
+module = "InteropTests.GivenBlocks"
+os = ["macos"]
+sdk-header = ["objc/runtime.h", "Foundation/Foundation.h"]
+symbols = [
+	"NSItemProvider.new", "NSItemProvider.registerDataRepresentationForTypeIdentifier:visibility:loadHandler:",
+	"NSItemProvider.loadDataRepresentationForTypeIdentifier:completionHandler:", "NSItemProviderRepresentationVisibilityAll",
+	"NSData.dataWithBytes:length:", "NSData.length", "NSString.stringWithUTF8String:",
+]
+
+[native.bindings.resources]
+Any = { types = ["id"], prefixes = ["NS"], send = true }
+
+[native.bindings.overrides]
+"NSItemProvider.registerDataRepresentationForTypeIdentifier:visibility:loadHandler:" = { parameters = { loadHandler = "callback_fn:Load" } }
+"NSItemProvider.loadDataRepresentationForTypeIdentifier:completionHandler:" = { parameters = { completionHandler = "callback_fn:Loaded" } }
+
+[[native.bindings.callbacks]]
+name = "Answer"
+given = true
+mode = "objcBlock"
+thread = "worker"
+params = [
+	{ name = "data", c-type = "id", role = "handle", handle = "Any" },
+	{ name = "error", c-type = "id", role = "handle", handle = "Any" },
+]
+
+[[native.bindings.callbacks]]
+name = "Load"
+mode = "objcBlock"
+thread = "worker"
+c-result = "id"
+result = "nullable_handle:Any"
+params = [{ name = "answer", c-type = "id", role = "handle", handle = "Answer" }]
+
+[[native.bindings.callbacks]]
+name = "Loaded"
+mode = "objcBlock"
+thread = "worker"
+c-result = "void"
+params = [
+	{ name = "data", c-type = "id", role = "handle", handle = "Any" },
+	{ name = "error", c-type = "id", role = "handle", handle = "Any" },
+]
+
 # An object of the program that gets objects from the parser of XML, which keeps them no longer than the call.
 [[native.bindings]]
 module = "InteropTests.Parsing"
@@ -304,5 +350,5 @@ modules = ["LinuxTest.btrc"]
 os = ["macos"]
 modules = [
 	"AppleLibraryTest.btrc", "AppleTest.btrc", "AppleTextTest.btrc", "MetalDeviceTest.btrc", "MetalTest.btrc", "ObjectiveCClassTest.btrc",
-	"ObjectiveCGiverTest.btrc", "ObjectiveCLentTest.btrc", "ObjectiveCTest.btrc",
+	"ObjectiveCGivenTest.btrc", "ObjectiveCGiverTest.btrc", "ObjectiveCLentTest.btrc", "ObjectiveCTest.btrc",
 ]

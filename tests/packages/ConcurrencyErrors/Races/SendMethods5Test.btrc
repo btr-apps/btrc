@@ -1,0 +1,563 @@
+//! Objects with `@send` methods in two threads. In each of these one thread changes what another uses at the same time.
+
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Concurrency.Task;
+
+class Counter {
+	public i64 n = 0;
+	public string name = "a";
+	public Counter? next = null;
+	public Vector<i64> list = [1];
+	public void add() {
+		self.n += 1;
+	}
+}
+
+class Slot<T> {
+	private T held;
+	public Slot(T held) {
+		self.held = held;
+	}
+	@send public T get() {
+		return self.held;
+	}
+	@send public void set(T held) {
+		self.held = held;
+	}
+}
+
+class Loud implements IFormattable {
+	public i64 n = 0;
+	public Loud() {}
+	public string toString() {
+		self.n += 1;
+		return "m";
+	}
+}
+
+void textFormattingCallsToStringOfAGivenType() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	Loud loud = Loud();
+	spawn(() => {
+		string s = f"{loud}"; // 16: error E0136: closure in 'textFormattingCallsToStringOfAGivenType' forbids 'sharedMut', reached a write to an object via textFormattingCallsToStringOfAGivenType > IFormattable.toString > Loud.toString: another thread can use 'loud' too, so leave that to an Atomic, or to @send code
+	}).join();
+	Console.print(counter.n + list.length);
+}
+
+class Ends {
+	private Counter c;
+	public Ends(Counter c) {
+		self.c = c;
+	}
+	~Ends() {
+		self.c.n += 1;
+	}
+}
+
+void aDestructorThatWritesANumber() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	Atomic<i64> at = Atomic<i64>(0);
+	VoidTask t = spawn(() => {
+		at.add(1);
+		while (at.get() < 2) {}
+		for (i64 i = 0; i < 20000; i += 1) {
+			Ends e = Ends(counter);
+		}
+	});
+	at.add(1);
+	while (at.get() < 2) {}
+	for (i64 i = 0; i < 20000; i += 1) {
+		counter.n += 1; // 13: error E0136: a write to an object isn't allowed here: another thread uses 'counter' until 't' is joined
+	}
+	t.join();
+	Console.print(counter.n + list.length);
+}
+
+class Ends2 {
+	private Counter c;
+	public Ends2(Counter c) {
+		self.c = c;
+	}
+	~Ends2() {
+		self.c.next = null;
+	}
+}
+
+void aDestructorThatDropsAnObject() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	Atomic<i64> at = Atomic<i64>(0);
+	VoidTask t = spawn(() => {
+		at.add(1);
+		while (at.get() < 2) {}
+		for (i64 i = 0; i < 20000; i += 1) {
+			Ends2 e = Ends2(counter);
+		}
+	});
+	at.add(1);
+	while (at.get() < 2) {}
+	for (i64 i = 0; i < 20000; i += 1) {
+		counter.next = Counter(); // 16: error E0136: a write to an object isn't allowed here: another thread uses 'counter' until 't' is joined
+	}
+	t.join();
+	Console.print(counter.n + list.length);
+}
+
+interface IOld {
+	@send i64 get();
+}
+
+class Kid implements IOld {
+	public i64 n = 0;
+	public Vector<i64> list = [];
+	public Kid() {}
+	@send public i64 get() {
+		return 1;
+	}
+}
+
+void aCastANumber() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	Kid k = Kid();
+	IOld o = k;
+	Atomic<i64> at = Atomic<i64>(0);
+	VoidTask t = spawn(() => {
+		at.add(1);
+		while (at.get() < 2) {}
+		for (i64 i = 0; i < 20000; i += 1) {
+			Kid? m = o as Kid?; // 15: error E0136: what this cast finds can be changed by other threads, so give the closure a 'Kid'
+			if (m != null) {
+				m.n += 1;
+			}
+		}
+	});
+	at.add(1);
+	while (at.get() < 2) {}
+	for (i64 i = 0; i < 20000; i += 1) {
+		k.n += 1;
+	}
+	t.join();
+	Console.print(counter.n + list.length);
+}
+
+void aCastAList() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	Kid k = Kid();
+	IOld o = k;
+	Atomic<i64> at = Atomic<i64>(0);
+	VoidTask t = spawn(() => {
+		at.add(1);
+		while (at.get() < 2) {}
+		for (i64 i = 0; i < 20000; i += 1) {
+			Kid? m = o as Kid?; // 15: error E0136: what this cast finds can be changed by other threads, so give the closure a 'Kid'
+			if (m != null) {
+				m.list = [i];
+			}
+		}
+	});
+	at.add(1);
+	while (at.get() < 2) {}
+	for (i64 i = 0; i < 20000; i += 1) {
+		k.list = [i];
+	}
+	t.join();
+	Console.print(counter.n + list.length);
+}
+
+class Keep {
+	private i64 n = 0;
+	private Vector<i64> v = [];
+	public Keep() {}
+	@send public i64 get() {
+		return 1;
+	}
+	public static void put(Keep k, i64 i) {
+		k.v = [i];
+	}
+	public static void add(Keep k) {
+		k.n += 1;
+	}
+}
+
+void aStaticMethodAList() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	Keep k = Keep();
+	Atomic<i64> at = Atomic<i64>(0);
+	VoidTask t = spawn(() => {
+		at.add(1);
+		while (at.get() < 2) {}
+		for (i64 i = 0; i < 20000; i += 1) {
+			Keep.put(k, i); // 4: error E0136: closure in 'aStaticMethodAList' forbids 'sharedMut', reached a write to an object via aStaticMethodAList > Keep.put: another thread can use 'k' too, so leave that to an Atomic, or to @send code
+		}
+	});
+	at.add(1);
+	while (at.get() < 2) {}
+	for (i64 i = 0; i < 20000; i += 1) {
+		Keep.put(k, i); // 3: error E0136: 'aStaticMethodAList' reaches a write to an object via aStaticMethodAList > Keep.put: another thread uses 'k' until 't' is joined
+	}
+	t.join();
+	Console.print(counter.n + list.length);
+}
+
+void aStaticMethodANumber() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	Keep k = Keep();
+	Atomic<i64> at = Atomic<i64>(0);
+	VoidTask t = spawn(() => {
+		at.add(1);
+		while (at.get() < 2) {}
+		for (i64 i = 0; i < 20000; i += 1) {
+			Keep.add(k); // 4: error E0136: closure in 'aStaticMethodANumber' forbids 'sharedMut', reached a write to an object via aStaticMethodANumber > Keep.add: another thread can use 'k' too, so leave that to an Atomic, or to @send code
+		}
+	});
+	at.add(1);
+	while (at.get() < 2) {}
+	for (i64 i = 0; i < 20000; i += 1) {
+		Keep.add(k); // 3: error E0136: 'aStaticMethodANumber' reaches a write to an object via aStaticMethodANumber > Keep.add: another thread uses 'k' until 't' is joined
+	}
+	t.join();
+	Console.print(counter.n + list.length);
+}
+
+class Problem implements IError {
+	public i64 n = 0;
+	public Vector<i64> list = [];
+	@send public string message() {
+		return "m";
+	}
+}
+
+void anErrorThatTwoThreadsGetFromOneTask() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	VoidTask f = spawn(() => {
+		throw Problem();
+	});
+	Atomic<i64> at = Atomic<i64>(0);
+	VoidTask t = spawn(() => {
+		at.add(1);
+		while (at.get() < 2) {}
+		for (i64 i = 0; i < 20000; i += 1) {
+			try {
+				f.join();
+			} catch (Problem p) {
+				p.list = [i]; // 12: error E0136: a write to an object isn't allowed here: another thread can use 'f' too, so leave that to an Atomic, or to @send code
+			}
+		}
+	});
+	at.add(1);
+	while (at.get() < 2) {}
+	for (i64 i = 0; i < 20000; i += 1) {
+		try {
+			f.join();
+		} catch (Problem p) {
+			p.list = [i];
+		}
+	}
+	t.join();
+	Console.print(counter.n + list.length);
+}
+
+/// Fill of texts, 2.
+void fillOfTexts2() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	Vector<string> v = [f"{counter.n} a long text that is not a literal"];
+	string w = f"{counter.n} another long text";
+	Atomic<i64> at = Atomic<i64>(0);
+	VoidTask t = spawn(() => {
+		at.add(1);
+		while (at.get() < 2) {}
+		for (i64 i = 0; i < 20000; i += 1) {
+			v.memoryRange().fill(w);
+		}
+	});
+	at.add(1);
+	while (at.get() < 2) {}
+	for (i64 i = 0; i < 20000; i += 1) {
+		v[0] = f"{i} a text of its own that is long"; // 3: error E0136: this can't be used here: another thread uses 'v' until 't' is joined, and it writes to it
+	}
+	t.join();
+	Console.print(counter.n + list.length);
+}
+
+/// FillRange of texts, 2.
+void fillRangeOfTexts2() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	Vector<string> v = [f"{counter.n} a long text that is not a literal"];
+	string w = f"{counter.n} another long text";
+	Atomic<i64> at = Atomic<i64>(0);
+	VoidTask t = spawn(() => {
+		at.add(1);
+		while (at.get() < 2) {}
+		for (i64 i = 0; i < 20000; i += 1) {
+			v.memoryRange().fillRange(w, 0, 1);
+		}
+	});
+	at.add(1);
+	while (at.get() < 2) {}
+	for (i64 i = 0; i < 20000; i += 1) {
+		v[0] = f"{i} a text of its own that is long"; // 3: error E0136: this can't be used here: another thread uses 'v' until 't' is joined, and it writes to it
+	}
+	t.join();
+	Console.print(counter.n + list.length);
+}
+
+void memoryRangeOfAListOfObjects() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	Vector<Counter> v = [Counter()];
+	VoidTask t = spawn(() => {
+		for (i64 i = 0; i < 20000; i += 1) {
+			v.memoryRange().fillRange(Counter(), 0, 1);
+		}
+	});
+	for (i64 i = 0; i < 20000; i += 1) {
+		counter.n += v[0].n; // 16: error E0136: this can't be used here: another thread uses 'v' until 't' is joined, and it writes to it
+	}
+	t.join();
+	Console.print(counter.n + list.length);
+}
+
+@send void clear(MemoryRange<u8> all) {
+	all.fill(0);
+}
+
+void aRangeThatAFunctionOfItsOwnWritesTo() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	MemoryRange<u8> b = MemoryRange.allocate<u8>(4096);
+	VoidTask t = spawn(() => clear(b));
+	clear(b); // 8: error E0136: this can't be used here: another thread uses 'b' until 't' is joined, and it writes to it
+	t.join();
+	Console.print(counter.n + list.length);
+}
+
+void aPartOfARangeThatTheClosuresOwnVariableHas() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	MemoryRange<u8> b = MemoryRange.allocate<u8>(4096);
+	VoidTask t = spawn(() => {
+		MemoryRange<u8> part = b.sliceTo(64);
+		part.fill(1);
+	});
+	b.fill(2); // 2: error E0136: this can't be used here: another thread uses 'b' until 't' is joined, and it writes to it
+	t.join();
+	Console.print(counter.n + list.length);
+}
+
+void aRangeThatIsOnlyReadIsWrittenByMain() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	MemoryRange<u8> b = MemoryRange.allocate<u8>(4096);
+	const MemoryRange<u8> seen = b;
+	Task<i64> t = spawn(() => i64(seen[0]));
+	b.copyFrom(MemoryRange.allocate<u8>(4096)); // 2: error E0136: a write to a range isn't allowed here: another thread uses 'b' until 't' is joined
+	i64 n = t.join();
+	Console.print(counter.n + list.length);
+}
+
+void twoThreadsCopyIntoOneRange() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	MemoryRange<u8> b = MemoryRange.allocate<u8>(4096);
+	MemoryRange<u8> c = MemoryRange.allocate<u8>(4096);
+	VoidTask t = spawn(() => {
+		b.copyFrom(c);
+	});
+	VoidTask u = spawn(() => { // 21: error E0136: this can't be used here: another thread uses 'b' until 't' is joined, and it writes to it
+		b.copyFrom(c);
+	});
+	t.join();
+	u.join();
+	Console.print(counter.n + list.length);
+}
+
+void aParallelLoopCopiesIntoOneRange() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	MemoryRange<u8> b = MemoryRange.allocate<u8>(4096);
+	MemoryRange<u8> c = MemoryRange.allocate<u8>(4096);
+	parallel for n in list { // 2: error E0136: this function can run it on several threads at once, and it writes to 'b', in the body of 'parallel for'
+		b.copyFrom(c);
+	}
+	Console.print(counter.n + list.length);
+}
+
+void aParallelLoopInsideAClosureCopiesIntoOneRange() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	MemoryRange<u8> b = MemoryRange.allocate<u8>(4096);
+	spawn(() => {
+		MemoryRange<u8> mine = b;
+		parallel for n in list { // 3: error E0136: this function can run it on several threads at once, and it writes to 'mine', in the body of 'parallel for'
+			mine.fillRange(1, 0, 8);
+		}
+	}).join();
+	Console.print(counter.n + list.length);
+}
+
+void theItemsOfAParallelLoopAreTheSameRange() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	MemoryRange<u8> b = MemoryRange.allocate<u8>(4096);
+	Vector<MemoryRange<u8>> all = [b, b];
+	parallel for part in all { // 2: error E0136: 'Parallel.forEach' can't be used with 'MemoryRange<u8>': this closure can write to the 'MemoryRange<u8>' that it gets, and other threads can have that too: give it one that is 'const' (../../../stdlib/Core/Concurrency/Parallel.btrc:36)
+		part.fill(1);
+	}
+	Console.print(counter.n + list.length);
+}
+
+void aClosureThatWritesToWhatItGetsForARangeInUse() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	MemoryRange<u8> b = MemoryRange.allocate<u8>(4096);
+	@send Function<void(MemoryRange<u8>)> clear = (MemoryRange<u8> all) => {
+		all.fill(0);
+	};
+	VoidTask t = spawn(() => clear(b));
+	clear(b); // 2: error E0136: this can't be used here: another thread uses 'b' until 't' is joined, and it writes to it
+	t.join();
+	Console.print(counter.n + list.length);
+}
+
+void aMethodGivenAsAClosureWrites() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	MemoryRange<u8> b = MemoryRange.allocate<u8>(4096);
+	VoidTask t = spawn(b.wipe);
+	b.wipe(); // 2: error E0136: this can't be used here: another thread uses 'b' until 't' is joined, and it writes to it
+	t.join();
+	Console.print(counter.n + list.length);
+}
+
+void clear2(MemoryRange<u8> all) {
+	spawn(() => {
+		all.fill(0);
+	}).join();
+}
+
+void aFunctionWithoutAMarkFillsWhatItGetsInAThreadOfItsOwn() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	MemoryRange<u8> b = MemoryRange.allocate<u8>(4096);
+	VoidTask t = spawn(() => {
+		clear2(b);
+	});
+	clear2(b); // 9: error E0136: this can't be used here: another thread uses 'b' until 't' is joined, and it writes to it
+	t.join();
+	Console.print(counter.n + list.length);
+}
+
+struct Part {
+	public MemoryRange<u8> out;
+	public i64 n = 0;
+}
+
+void partsOfAParallelLoopThatCanBeTheSameRange() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	MemoryRange<u8> b = MemoryRange.allocate<u8>(4096);
+	Vector<Part> all = [Part(b), Part(b)];
+	parallel for part in all { // 2: error E0136: this function can run it on several threads at once, and it writes to 'part', in the body of 'parallel for'
+		part.out.fill(1);
+	}
+	Console.print(counter.n + list.length);
+}
+
+class Synth {
+	public f32 phase = 0.0;
+	public Synth() {}
+	@dsp public void process() {
+		self.phase += 0.1;
+	}
+}
+
+void turn(Synth synth) {
+	spawn(() => {
+		synth.process();
+	}).join();
+}
+
+void aFunctionThatStartsAThreadForOneObjectAtATime() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	Synth synth = Synth();
+	VoidTask t = spawn(() => {
+		turn(synth); // 3: error E0136: closure in 'aFunctionThatStartsAThreadForOneObjectAtATime' forbids 'sharedMut', reached a write to an object via aFunctionThatStartsAThreadForOneObjectAtATime > turn > Synth.process: another thread can use 'synth' too, so leave that to an Atomic, or to @send code
+	});
+	turn(synth); // 2: error E0136: 'aFunctionThatStartsAThreadForOneObjectAtATime' reaches a write to an object via aFunctionThatStartsAThreadForOneObjectAtATime > turn > Synth.process: another thread uses 'synth' until 't' is joined
+	t.join();
+	Console.print(counter.n + list.length);
+}
+
+void give<T>(T item, Function<void(T)> to) {
+	to(item);
+}
+
+void aGenericFunctionGivesAClosureTheRangeThatItGets() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	MemoryRange<u8> b = MemoryRange.allocate<u8>(4096);
+	VoidTask t = spawn(() => {
+		give(b, (MemoryRange<u8> all) => {
+			all.fill(1);
+		});
+	});
+	b.fill(2); // 2: error E0136: a write to a range isn't allowed here: another thread uses 'b' until 't' is joined
+	t.join();
+	Console.print(counter.n + list.length);
+}
+
+class Wave {
+	private MemoryRange<f32> all = MemoryRange.allocate<f32>(64);
+	public Wave() {}
+	@send public f32 first() {
+		return self.all[0];
+	}
+	public void clear() {
+		self.all.fillRange(0.0, 0, 64);
+	}
+}
+
+class Keeps {
+	public Vector<Task<f32>> tasks = [];
+}
+
+void aClassFillsItsRangeWhileAThreadReadsIt() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	Wave wave = Wave();
+	Keeps keeps = Keeps();
+	keeps.tasks.push(spawn(() => wave.first()));
+	wave.clear(); // 2: error E0136: 'aClassFillsItsRangeWhileAThreadReadsIt' reaches a write to an object via aClassFillsItsRangeWhileAThreadReadsIt > Wave.clear: another thread uses 'wave', and no variable has its task
+	Console.print(counter.n + list.length);
+}
+
+/// A text field is read, main replaces it, 2.
+void aTextFieldIsReadMainReplacesIt2() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	Atomic<i64> at = Atomic<i64>(0);
+	VoidTask t = spawn(() => {
+		at.add(1);
+		while (at.get() < 2) {}
+		for (i64 i = 0; i < 20000; i += 1) {
+			i64 n = counter.name.length;
+		}
+	});
+	at.add(1);
+	while (at.get() < 2) {}
+	for (i64 i = 0; i < 20000; i += 1) {
+		counter.name = f"{i} a text of its own that is long"; // 16: error E0136: a write to an object isn't allowed here: another thread uses 'counter' until 't' is joined
+	}
+	t.join();
+	Console.print(counter.n + list.length);
+}

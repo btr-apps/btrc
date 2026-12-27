@@ -1,0 +1,32 @@
+# Mistakes with a class that a binding takes from another one. The compiler finds them before it reads a header.
+[package]
+name = "SharedErrors"
+stdlib = ["Library.Core"]
+
+[[native.bindings]]
+module = "SharedErrors.Streams"
+conventions = "c"
+sdk-header = ["stdio.h"]
+symbols = ["fdopen"]
+resources.Stream = { types = ["FILE"], release = "fclose" }
+
+[[native.bindings]]
+module = "SharedErrors.FromNoBinding"
+conventions = "c"
+sdk-header = ["stdio.h"]
+symbols = ["fileno"]
+resources.Stream = { module = "SharedErrors.Steams" } # error E0144: 'Stream' of 'SharedErrors.FromNoBinding': no binding above and no package in 'uses' has the module 'SharedErrors.Steams'
+
+[[native.bindings]]
+module = "SharedErrors.FromItself"
+conventions = "c"
+sdk-header = ["stdio.h"]
+symbols = ["fileno"]
+resources.Stream = { module = "SharedErrors.FromItself" } # error E0144: 'Stream' of 'SharedErrors.FromItself': no binding above and no package in 'uses' has the module 'SharedErrors.FromItself'
+
+[[native.bindings]]
+module = "SharedErrors.SaidTwice"
+conventions = "c"
+sdk-header = ["stdio.h"]
+symbols = ["fileno"]
+resources.Stream = { module = "SharedErrors.Streams", release = "fclose" } # error E0144: 'Stream' of 'SharedErrors.SaidTwice': what holds for the resource stands with 'SharedErrors.Streams', and here only 'module'

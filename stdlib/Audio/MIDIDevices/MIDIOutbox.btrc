@@ -52,7 +52,8 @@ class SentKeys {
 
 /// Messages on their way to the jobs. Any thread can put some in.
 class MIDIOutbox {
-	private const i64 ownNumber;
+	/// The number of its line in `OutputLines`.
+	const i64 number;
 	private const MPSCRing<MIDIMessage> ring = MPSCRing<MIDIMessage>(OUTBOX_ROOM);
 	/// Whether somebody waits for a job that hasn't taken the `OutputLine` yet.
 	private const Atomic<bool> asked = Atomic<bool>(false);
@@ -60,12 +61,9 @@ class MIDIOutbox {
 	private const @dsp @send Function<bool()> ask;
 
 	MIDIOutbox(i64 number, @dsp @send Function<bool()> ask) {
-		self.ownNumber = number;
+		self.number = number;
 		self.ask = ask;
 	}
-
-	/// The number of its line in `OutputLines`.
-	@noThrow @realtime @send i64 number { get => self.ownNumber; }
 
 	/// The end for the jobs. Only the first call returns it.
 	@exclusive @send MPSCReader<MIDIMessage> takeReader() {
@@ -179,11 +177,7 @@ class OutputLine {
 			count += 1;
 		}
 		if (count > 0) {
-			Vector<MIDIMessage> left = [];
-			for (i64 i = count; i < self.waiting.length; i += 1) {
-				left.push(self.waiting[i]);
-			}
-			self.waiting = left;
+			self.waiting = self.waiting.sliceFrom(count);
 		}
 	}
 

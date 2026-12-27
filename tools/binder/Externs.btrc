@@ -1,6 +1,6 @@
 //! Externs: the declarations through which a module calls what is foreign.
 
-import Binder.{Bound, Templates};
+import Binder.{Bound, Rows, Rules, Templates, Unit};
 
 /// A parameter as C has it: one of the wrapper's, or the length of one.
 struct ForeignParameter {
@@ -43,7 +43,8 @@ string helperName(string symbol) {
 /// Writes the declarations of the functions of one module.
 class ExternWriter {
 	private const Templates texts;
-	private const Map<string, ForeignFunction> functions;
+	private const Unit unit;
+	private const string constWord;
 	/// What reads the declarations: `c`, `java`, or another one for the web.
 	private const string reader;
 	private const string objectType;
@@ -51,12 +52,13 @@ class ExternWriter {
 	/// The helpers that the module has already.
 	private const Set<string> written = Set<string>();
 
-	ExternWriter(Templates texts, Map<string, ForeignFunction> functions, string reader, string objectType, string selectorType) {
+	ExternWriter(Templates texts, Unit unit, Rules rules) {
 		self.texts = texts;
-		self.functions = functions;
-		self.reader = reader;
-		self.objectType = objectType;
-		self.selectorType = selectorType;
+		self.unit = unit;
+		self.constWord = rules.constWord;
+		self.reader = rules.reader;
+		self.objectType = rules.word("objc_id");
+		self.selectorType = rules.word("objc_sel");
 	}
 
 	private string parameter(string template, string cType, string type, string name, i64 count = 0) {
@@ -76,14 +78,14 @@ class ExternWriter {
 			given["raw_params"] = self.parameter("abiParam", quotable(handle.rawType, "abi"), handle.rawType, "h_raw");
 			return self.texts.fill("module", self.reader == "java" ? "jniHelperBridge" : "wasmHelperBridge", given);
 		}
-		ForeignFunction? known = self.functions[symbol];
+		CFunction? known = self.unit.functions[symbol];
 		string type = isLending ? self.objectType : handle.cType;
-		if (known != null && known.tagged.length > 0 && !isLending && !handle.hasOwnType) {
-			type = known.tagged[0];
+		if (known != null && known.parameters.length > 0 && !isLending && !handle.hasOwnType) {
+			type = known.parameters[0].type.inC(self.constWord);
 		}
 		given["raw_params"] = self.parameter("abiParam", self.texts.checkedType(type), handle.rawType, "h_raw");
 		given["symbol"] = self.texts.checkedName(symbol);
-		given["c_result"] = self.texts.checkedType(known == null ? nothing : known.result);
+		given["c_result"] = self.texts.checkedType(known == null ? nothing : known.result.raw);
 		return self.texts.fill("module", "cBridge", given);
 	}
 
@@ -96,14 +98,14 @@ class ExternWriter {
 				made.push(ForeignParameter(each.place, each.name, each.cType, each));
 			}
 		}
-		ForeignFunction? known = self.functions[function.key] || self.functions[function.name];
+		CFunction? known = self.unit.functions[function.key] || self.unit.functions[function.name];
 		for each in function.parameters {
 			if (!isC || each.lengthPlace < 0 || !["buffer", "text", "utf16", "inout_buffer", "handle"].contains(each.role)) {
 				continue;
 			}
 			string type = each.lengthCType;
-			if (type.isEmpty && known != null && each.lengthPlace < known.types.length) {
-				type = known.types[each.lengthPlace];
+			if (type.isEmpty && known != null && each.lengthPlace < known.parameters.length) {
+				type = known.parameters[each.lengthPlace].type.raw;
 			}
 			if (!type.isEmpty) {
 				made.push(ForeignParameter(each.lengthPlace, each.name, type, lengthType = each.lengthType, isBoth = each.role == "inout_buffer"));

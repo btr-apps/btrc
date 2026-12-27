@@ -16,7 +16,7 @@ import unittest
 from functools import cache
 from pathlib import Path
 
-from btrc import bind_waits, conventions, loader
+from btrc import conventions, loader
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -146,12 +146,23 @@ def spec() -> tuple[dict, conventions.Surface]:
     return conventions.load_conventions(language), conventions.load_surface(language)
 
 
+def waiting(convention: conventions.Convention, kinds: str) -> dict[str, str]:
+    """The functions that the convention marks, each with the kind of its work. A name goes with each of the rule's `endings` too."""
+    words = lambda rule, key: [word.strip() for word in rule.get(key, "").split(",") if word.strip()]
+    found = {}
+    for rule in reversed(convention.rules_of("blocking")):
+        if rule.get("to") not in kinds.split(","):
+            raise AssertionError(f"rule '{rule['_id']}' needs one of these as `to`: {kinds}")
+        found |= {name + end: rule["to"] for name in words(rule, "symbols") for end in ("", *words(rule, "endings"))}
+    return found
+
+
 def each_function():
     """Each bound function, what its convention says and what the manifest says."""
     known, surface = spec()
     own = dict(each.strip().split(":") for each in surface.part("host", "conventions").split(","))
     kinds = surface.part("host", "blockingKinds")
-    marks = {name: bind_waits.waiting(convention, kinds) for name, convention in known.items()}
+    marks = {name: waiting(convention, kinds) for name, convention in known.items()}
     for path in manifests():
         package = path.relative_to(ROOT / "stdlib").parts[0]
         for binding in bindings(path):
