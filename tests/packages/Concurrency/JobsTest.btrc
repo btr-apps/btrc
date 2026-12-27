@@ -583,17 +583,19 @@ string countsOf(i64 rows, i64 end, @send Function<void(i64)> doRow) {
 
 @test void aJobThatHoldsItselfComesToItsEnd() {
 	Atomic<i64> rows = Atomic<i64>(0);
+	Atomic<i64> whileHeld = Atomic<i64>(0);
 	Expect.equal(countsOf(1, 0, (_row) => {
 		JobHold hold = JobHold();
 		Parallel.forRange(0, 1000, (_item) => {
 			Thread.giveWay();
 			rows.add(1);
 		});
-		Expect.equal(rows.get(), 1000);
+		whileHeld.set(rows.get());
 		hold.release();
 		Thread.giveWay();
 		rows.add(1);
 	}), "done 0, failed 0, dropped 1");
+	Expect.equal(whileHeld.get(), 1000);
 	Expect.equal(rows.get(), 1000);
 }
 
