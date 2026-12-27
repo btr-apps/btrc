@@ -262,8 +262,8 @@ def counting_bodies(text: str) -> str:
     return text
 
 
-def counting(made: dict, jobs: int) -> dict:
-    """Adds the same program from a copy of its C that also counts, and the names of its counters."""
+def counting(made: dict, jobs: int) -> tuple[str, list[str]]:
+    """The same program from a copy of its C that also counts, and the names of its counters."""
     folder = Path(made["folder"]) / "counting"
     folder.mkdir()
     names = list(COUNTERS)
@@ -308,7 +308,7 @@ def counting(made: dict, jobs: int) -> dict:
         sys.exit(makefile.stderr[-4000:])
     program = folder / "program"
     subprocess.run(["cc", *map(str, objects), f"-L{made['loader']}", "-lvulkan", "-lm", "-lpthread", "-o", str(program)], check=True)
-    return made | {"counting": str(program), "names": names}
+    return str(program), names
 
 
 def output(made: dict, program: str, arguments: list[str], driver: str | None) -> list[str]:
@@ -320,10 +320,16 @@ def output(made: dict, program: str, arguments: list[str], driver: str | None) -
     return ran.stdout.splitlines()
 
 
+def counted(tree: Path, folder: Path, jobs: int, store: Path | None = None) -> dict:
+    """The benchmark program with one beside it that counts, built in a new store or in `store`."""
+    made = built(tree, folder, "", jobs, store)
+    return made | {"counting": counting(made, jobs)}
+
+
 def counts(made: dict, options: argparse.Namespace) -> dict[str, list[dict[str, float]]]:
-    """For each loop, what each frame of a program from `counting` counted for one call. The device's name stands under the key ''."""
-    names = made["names"]
-    device, *lines = output(made, made["counting"], [str(options.calls), str(options.textures), "3", str(len(names)), *options.loops], options.driver)
+    """For each loop, what each frame counted for one call. The device's name stands under the key ''."""
+    program, names = made["counting"]
+    device, *lines = output(made, program, [str(options.calls), str(options.textures), "3", str(len(names)), *options.loops], options.driver)
     found: dict[str, list[dict[str, float]]] = defaultdict(list)
     found[""] = [{device: 1}]
     for line in lines:
@@ -354,7 +360,7 @@ def main() -> None:
     with tempfile.TemporaryDirectory(prefix="btrc-gpu-bench-") as directory:
         if options.count:
             for number, tree in enumerate(trees):
-                found = counts(counting(built(tree, Path(directory) / str(number), "", options.jobs), options.jobs), options)
+                found = counts(counted(tree, Path(directory) / str(number), options.jobs), options)
                 print(f"{tree.name} on {next(iter(found.pop('')[0]))}, {options.calls} calls a frame, counted for each call")
                 for loop, frames in found.items():
                     if not any(frame["retain"] for frame in frames):

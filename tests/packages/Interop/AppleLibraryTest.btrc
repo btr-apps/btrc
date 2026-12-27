@@ -1,0 +1,13 @@
+//! The texts that Library.Interop.Apple makes for Core Foundation and Foundation.
+//! Written by hand.
+
+import Library.Interop.Apple.CoreFoundation;
+import Library.Interop.Apple.{Foundation, RawCore};
+import Library.Testing.{Expect, Test};
+
+@test void aTextOfTheLibraryIsATextOfAFramework() {
+	Expect.equal(CFStringGetLength(createCFString("apple-interop")), 13);
+	var text = createNSString("foundation-ok");
+	Expect.equal(NSString_length(text), 13);
+	Expect.equal(nsStringToUTF8(text), "foundation-ok");
+}

@@ -7,11 +7,13 @@ from manifests import manifest
 from ptx_text import verify_ptx_files
 from test_gpu import verify_dxil_files, verify_metal_live, verify_spirv
 from test_gpu_math import GpuCase
-from test_stdlib_media_ml import ROOT
+
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 class KernelsForGPUs(GpuCase):
-    """test_ml_tensors runs the kernels and compares their numbers. Here every target's compiler or validator reads them."""
+    """The package's own tests run the kernels and compare their numbers. Here every target's compiler or validator reads them."""
 
     def test_every_target_accepts_the_kernels(self):
         names = {"mlMatMul", "mlReLUCompute", "mlSaxpyCompute"}

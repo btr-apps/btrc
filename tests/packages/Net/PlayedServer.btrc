@@ -1,0 +1,139 @@
+//! A server that a test plays, so that it can answer a client with anything, right or wrong.
+
+import Library.Core.Concurrency.{Atomic, AtomicSlot, BlockingQueue, Task};
+import Library.Net.{HTTP, HTTPClient, HTTPFraming, SocketAddr, TCP, TLS, TLSConfig, TLSKeySchedule};
+import Library.Testing.Expect;
+import NetTests.{CertificatesOfTests, HTTP2Wire, Wire};
+
+/// A client that has come, for the function of a test that plays the server.
+class PlayedCall {
+	private const AtomicSlot<OpenStream> socket;
+	private const PlayedTerms terms;
+
+	PlayedCall(@exclusive OpenStream socket, PlayedTerms terms) {
+		self.socket = AtomicSlot<OpenStream>(socket);
+		self.terms = terms;
+	}
+
+	/// The connection, which the caller has alone. With TLS this side shakes hands first.
+	@exclusive @send Wire wire() {
+		OpenStream? socket = self.socket.tryTake();
+		if (socket == null) {
+			throw StateError("this client has been served");
+		}
+		socket.tcp.setReadTimeout(PATIENCE_MS);
+		socket.tcp.setWriteTimeout(PATIENCE_MS);
+		string? protocol = self.terms.protocol;
+		if (protocol == null) {
+			return Wire(socket.tcp, socket);
+		}
+		return Wire(TLSStream.serverOverTransport(socket.tcp, secured(protocol)), socket);
+	}
+
+	/// The same for HTTP/2, once the client has begun and this side has said its settings.
+	@exclusive @send HTTP2Wire host() {
+		Vector<(u16, i64)> values = [];
+		if (self.terms.streams > 0) {
+			values.push((MAX_STREAMS, self.terms.streams));
+		}
+		if (self.terms.room > 0) {
+			values.push((INITIAL_WINDOW, self.terms.room));
+		}
+		return HTTP2Wire.host(self.wire(), values);
+	}
+}
+
+/// How a played server speaks: with TLS if it has a protocol for that, and with these limits in HTTP/2, where 0 stands for none.
+class PlayedTerms {
+	const string? protocol;
+	const i64 streams;
+	const i64 room;
+
+	PlayedTerms(string? protocol, i64 streams = 0, i64 room = 0) {
+		self.protocol = protocol;
+		self.streams = streams;
+		self.room = room;
+	}
+}
+
+/// Gives each of its connections to a function of the test, on threads of its own.
+class PlayedServer {
+	private const TCPListener listener;
+	private const Vector<VoidTask> threads = [];
+	private const BlockingQueue<string> problems = BlockingQueue<string>();
+	/// The start of the URLs of this server.
+	const string origin;
+
+	/// `serve` gets each connection and its number, which begin with 0. With a `protocol` the server speaks TLS and chooses that one. As many
+	/// connections as there are `threads` can be open at once.
+	PlayedServer(@send Function<void(PlayedCall, i64)> serve, string? protocol = null, i64 threads = 4, i64 streams = 0, i64 room = 0) {
+		TCPListener listener = TCPListener.bind(here());
+		self.listener = listener;
+		u16 port = listener.localAddr().port;
+		self.origin = protocol == null ? f"http://127.0.0.1:{port}" : f"https://localhost:{port}";
+		Atomic<i64> count = Atomic<i64>(0);
+		BlockingQueue<string> problems = self.problems;
+		PlayedTerms terms = PlayedTerms(protocol, streams, room);
+		for (i64 i = 0; i < threads; i += 1) {
+			self.threads.push(spawn(() => serveAll(listener, serve, terms, count, problems)));
+		}
+	}
+
+	@send ~PlayedServer() {
+		self.listener.close();
+	}
+
+	/// The same for a web socket.
+	string socketOrigin { get => self.origin.replace("http", "ws"); }
+
+	/// Takes no more connections, waits until those that are open have ended, and fails if one of them ended with an error of the test.
+	void stop() {
+		self.listener.stop();
+		for thread in self.threads {
+			thread.join();
+		}
+		Expect.isNull(self.problems.tryPop());
+	}
+}
+
+@send void serveAll(TCPListener listener, @send Function<void(PlayedCall, i64)> serve, PlayedTerms terms, Atomic<i64> count, BlockingQueue<string> problems) {
+	while (true) {
+		TCPStream? stream = listener.accept();
+		if (stream == null) {
+			return;
+		}
+		i64 number = count.add(1);
+		try {
+			serve(PlayedCall(OpenStream(stream), terms), number);
+		} catch (EndOfWire gone) {} catch (PlatformError gone) {} catch (TLSError problem) {
+			// A client that drops a connection which it has kept ends it without this message. That is an end here, as it is for Python's ssl.
+			if (!problem.message().contains("without a close_notify")) {
+				problems.push(f"connection {number}: {problem.message()}");
+			}
+		} catch (IError problem) {
+			problems.push(f"connection {number}: {problem.message()}");
+		}
+	}
+}
+
+/// The settings of a server for `localhost` that chooses `protocol`.
+TLSServerConfig secured(string protocol) {
+	TLSServerConfig config = TLSServerConfig(serverIdentity());
+	config.alpnProtocols = [protocol];
+	config.readTimeoutMs = PATIENCE_MS;
+	config.writeTimeoutMs = PATIENCE_MS;
+	return config;
+}
+
+/// Settings of a client that trusts the servers of these tests and waits as long as they may take on a busy computer.
+HTTPClientConfig patient() {
+	HTTPClientConfig config = HTTPClientConfig();
+	config.requestTimeoutMs = PATIENCE_MS;
+	config.pinnedRootsDER = [certificateBytes(ROOT_EC)];
+	return config;
+}
+
+/// The status and the text of an answer.
+string shown(HTTPResponse answer) {
+	return f"{answer.statusCode} {answer.bodyText()}";
+}

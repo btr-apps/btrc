@@ -1,0 +1,275 @@
+//! Which GGUF files Library.ML reads and which it refuses, and the bytes of the file that it writes. The rules are those of ggml's
+//! docs/gguf.md, with the sizes of the blocks that `type_traits` in ggml.c has.
+
+import Library.Core.Bytes.{ByteWriter, Hash, Hex};
+import Library.ML.{GGUF, Tensor};
+import Library.System.{File, MappedFile};
+import Library.Testing.{Expect, Test, TestRunner};
+import MLTests.MadeFiles;
+
+/// A type of ggml: its number, how many values a block of it has, and how many bytes.
+struct Block {
+	public u32 type;
+	public i64 values;
+	public i64 size;
+}
+
+@test void theSizeOfEveryBlockIsCheckedAgainstTheShape() {
+	Vector<Block> types = [
+		Block(0, 1, 4), Block(1, 1, 2), Block(2, 32, 18), Block(3, 32, 20), Block(6, 32, 22), Block(7, 32, 24), Block(8, 32, 34),
+		Block(9, 32, 36), Block(10, 256, 84), Block(11, 256, 110), Block(12, 256, 144), Block(13, 256, 176), Block(14, 256, 210),
+		Block(15, 256, 292), Block(16, 256, 66), Block(17, 256, 74), Block(18, 256, 98), Block(19, 256, 50), Block(20, 32, 18),
+		Block(21, 256, 110), Block(22, 256, 82), Block(23, 256, 136), Block(24, 1, 1), Block(25, 1, 2), Block(26, 1, 4), Block(27, 1, 8),
+		Block(28, 1, 8), Block(29, 256, 56), Block(30, 1, 2), Block(34, 256, 54), Block(35, 256, 66), Block(39, 32, 17), Block(40, 64, 36),
+		Block(41, 128, 18), Block(42, 64, 18), Block(43, 1, 1), Block(143, 128, 28),
+	];
+	for each in types {
+		i64 size = 3 * each.size;
+		MemoryRange<u8> right = gguf([], [Made("t", [each.values, 3], each.type, zeros(size)), Made("next", [1], GGML_F32, zeros(4))]);
+		Expect.equal(readGGUF(right), f"read t {size} next 4", f"type {each.type}");
+		// The second tensor begins where the padding of the first one does, or earlier.
+		i64 end = (size + 31) / 32 * 32 - 32;
+		MemoryRange<u8> short = joined([
+			header([], 2, [info("t", [each.values, 3], each.type, 0), info("next", [1], GGML_F32, end)]), zeros(end + 32),
+		]);
+		Expect.equal(readGGUF(short), "GGUF: overlapping tensor data offsets", f"type {each.type}");
+	}
+	Vector<u32> unknown = [4, 31, 44];
+	for type in unknown {
+		Expect.equal(readGGUF(gguf([], [Made("t", [256], type, zeros(1024))])), f"GGUF: tensor 't' has type {type}, which the format doesn't have");
+	}
+}
+
+@test void whatTheGgufFormatForbidsIsRefused() {
+	Made tensor = Made("t", [1], GGML_F32, zeros(4));
+	MemoryRange<u8> broken = textOf(Hex.decode("c328"));
+	MemoryRange<u8> wrongMagic = gguf([], [tensor]);
+	wrongMagic[0] = 0;
+	Expect.equal(readGGUF(wrongMagic), "GGUF: the file doesn't start with GGUF");
+	Expect.equal(readGGUF(gguf([], [tensor, tensor])), "GGUF: duplicate tensor name 't'");
+	Expect.equal(readGGUF(joined([header([], 1, [info("t", [1], GGML_F32, 4)]), zeros(32)])), "GGUF: tensor offset is not aligned to general.alignment");
+	Expect.equal(readGGUF(gguf([key("b", KEY_BOOL, Hex.decode("02"))], [])), "GGUF: metadata key 'b' has a bool of 2, which is neither 0 nor 1");
+	Expect.equal(readGGUF(gguf([key("b", KEY_ARRAY, array(KEY_BOOL, 3, Hex.decode("0100ff")))], [])), "GGUF: metadata key 'b' has a bool of 255, which is neither 0 nor 1");
+	Expect.equal(readGGUF(gguf([key("a", KEY_STRING, broken)], [])), "GGUF: metadata key 'a' has a text that isn't UTF-8");
+	Expect.equal(readGGUF(gguf([key("a", KEY_ARRAY, array(KEY_STRING, 2, joined([text("b"), broken])))], [])), "GGUF: metadata key 'a' has a text that isn't UTF-8");
+	Expect.equal(readGGUF(gguf([key("a", KEY_ARRAY, array(KEY_ARRAY, 1, array(KEY_STRING, 1, broken)))], [])), "GGUF: metadata key 'a' has a text that isn't UTF-8");
+	Expect.equal(readGGUF(gguf([key("ü", KEY_U32, zeros(4))], [])), "GGUF: a metadata key isn't ASCII");
+	Expect.equal(readGGUF(gguf([key("", KEY_U32, zeros(4))], [])), "GGUF: a metadata key is empty");
+	Expect.equal(readGGUF(gguf([key("k".repeat(65536), KEY_U32, zeros(4))], [])), "GGUF: a metadata key has 65536 bytes, and the format has at most 65535");
+	for alignment in [u32(4), u32(30)] {
+		Expect.equal(readGGUF(gguf([key("general.alignment", KEY_U32, u32Bytes(alignment))], [])), "GGUF: general.alignment must be a power of two in 8..65536");
+	}
+	Expect.equal(readGGUF(joined([header([], 1, [infoOf(Hex.decode("c328"), [1], GGML_F32, 0)]), zeros(32)])), "GGUF: a tensor name isn't UTF-8");
+	string longName = "n".repeat(65);
+	Expect.equal(readGGUF(joined([header([], 1, [info(longName, [1], GGML_F32, 0)]), zeros(32)])), f"GGUF: tensor name '{longName}' is longer than 64 bytes");
+	Expect.equal(readGGUF(gguf([], [Made("t", [1, 1, 1, 1, 1], GGML_F32, zeros(4))])), "GGUF: tensor 't' has 5 dimensions, and the format has at most 4");
+}
+
+@test void theLastTensorNeedsNoPadding() {
+	MemoryRange<u8> file = gguf([], [Made("a", [3], GGML_F32, zeros(12)), Made("b", [3], GGML_F32, zeros(12))]);
+	Expect.equal(readGGUF(file), "read a 12 b 12");
+	Expect.equal(readGGUF(file.sliceTo(file.length - 20)), "read a 12 b 12");
+	Expect.equal(readGGUF(file.sliceTo(file.length - 1)), "GGUF: the file ends inside the padding of tensor 'b'");
+	Expect.equal(readGGUF(file.sliceTo(file.length - 21)), "GGUF: tensor byte range exceeds file length");
+}
+
+/// As many as the reader takes at all.
+@test(timeoutMs = 60000) void aHeaderOfVeryManyTensorsAndKeysTakesNoLongerThanGoingOverItsBytesTakes() {
+	const i64 many = 131072;
+	MemoryRange<u8> file = made((out) => {
+		out.writeBytes(counts(many, many));
+		for (i64 i = 0; i < many; i += 1) {
+			out.writeBytes(key(f"note.{i}", KEY_STRING, text(f"value {i}")));
+		}
+		for (i64 i = 0; i < many; i += 1) {
+			out.writeBytes(info(f"layers.{i}.weight", [1], GGML_F32, ALIGNMENT * i));
+		}
+		writePadding(out);
+		out.writeBytes(zeros(ALIGNMENT * many));
+	});
+	i64 found = 0;
+	u64 hash = 0;
+	Expect.takesAtMost(200.0, () => {
+		GGUFFile read = GGUFCodec.decode(file);
+		found = 0;
+		for (i64 i = 0; i < read.length; i += 1) {
+			if (read.findTensor(f"layers.{i}.weight") != null) {
+				found += 1;
+			}
+		}
+	}, () => {
+		hash ^= Hash.ofBytes(file);
+	});
+	Expect.equal(found, many);
+}
+
+@test void theEncoderWritesTheBytesThatTheFormatAsksFor() {
+	Tensor m = Tensor.zeros([2, 3]);
+	for (i64 i = 0; i < 6; i += 1) {
+		m[i] = f32(i + 1);
+	}
+	MemoryRange<u8> file = GGUFCodec.encode({"matrix": m, "bias": Tensor.full([3], 0.5)}, {"general.architecture": "test"});
+	Expect.equal(Hex.encode(file), Hex.encode(gguf([key("general.architecture", KEY_STRING, text("test"))], [
+		Made("bias", [3], GGML_F32, f32Bytes([0.5, 0.5, 0.5])), Made("matrix", [3, 2], GGML_F32, f32Bytes([1, 2, 3, 4, 5, 6])),
+	])));
+}
+
+/// 128,256 tokens and their embeddings of 4,096 values, in a file with a hole in place of the embeddings.
+@test(timeoutMs = 30000) void theSizesOfALargeModelAreReadFromAMappedFile() {
+	Test.needs(TestNeed.Folders);
+	const i64 tokens = 128256;
+	MemoryRange<u8> words = made((out) => {
+		for (i64 i = 0; i < tokens; i += 1) {
+			out.writeBytes(text(f"token{i}"));
+		}
+	});
+	i64 half = tokens * 4096 * 2;
+	MemoryRange<u8> head = header([key("tokenizer.ggml.tokens", KEY_ARRAY, array(KEY_STRING, tokens, words))], 2, [info("embeddings", [4096, tokens], GGML_F16, 0), info("norm", [3], GGML_F32, half)]);
+	TestDir folder = TestDir.create();
+	try {
+		string path = folder.writeBytes("large.gguf", head);
+		File file = File.openReadWrite(path);
+		try {
+			file.writeAt(head.length + half, joined([f32Bytes([1, 2, 3]), zeros(20)]));
+		} finally {
+			file.close();
+		}
+		readsTheLargeFile(path, tokens);
+	} finally {
+		folder.close();
+	}
+}
+
+void readsTheLargeFile(string path, i64 tokens) {
+	MappedFile map = MappedFile.openRead(path);
+	try {
+		GGUFFile model = GGUFCodec.decodeMapped(map);
+		GGUFValue found = Expect.notNull(model.metadataValue("tokenizer.ggml.tokens"));
+		switch (found) {
+			case GGUFValue.Texts(items):
+				Expect.equal(items.length, tokens);
+				Expect.equal(items[tokens - 1], "token128255");
+			default:
+				Expect.fail("the tokens are no texts");
+		}
+		GGUFTensorInfo embeddings = Expect.notNull(model.findTensor("embeddings"));
+		Expect.equalItems(embeddings.shape, [tokens, 4096]);
+		Expect.equal(embeddings.byteSize, 1050673152);
+		Expect.equal(model.tensorF32("norm")[2], f32(3));
+	} finally {
+		map.close();
+	}
+}
+
+@test void malformedHeadersAreRefusedWithTheReason() {
+	MemoryRange<u8> one = key("a", KEY_U32, u32Bytes(1));
+	MemoryRange<u8> twice = gguf([one, one], []);
+	Expect.equal(readGGUF(twice), "GGUF: duplicate metadata key 'a'");
+	Expect.equal(readGGUF(header([key("a", KEY_ARRAY, array(KEY_U32, 1 << 62, zeros(0)))], 0, [])), "GGUF: the file ends inside its header");
+	Expect.equal(readGGUF(gguf([], [Made("w", [16, 2], GGML_Q4_0, zeros(18))])), "GGUF: tensor 'w' has rows of 16 values, which Q4_0 can't store");
+	Expect.equal(readGGUF(header([], 1, [info("w", [256], GGML_Q4_K, 1 << 40)])), "GGUF: tensor offset exceeds data section");
+	Expect.equal(readGGUF(gguf([one], []).sliceTo(30)), "GGUF: the file ends inside its header");
+	MemoryRange<u8> cut = gguf([], [Made("w", [1], GGML_F32, zeros(4))]);
+	Expect.equal(readGGUF(cut.sliceTo(cut.length - 1)), "GGUF: the file ends inside the padding of tensor 'w'");
+	Expect.equal(Expect.throws(() => {
+		GGUFCodec.decode(twice, 32);
+	}), "GGUF: the header has more than 32 bytes, the maxHeaderBytes it was read with");
+	Expect.equal(Expect.throws(() => {
+		GGUFCodec.encode({"n": Tensor.zeros([1, 1, 1, 1, 1])});
+	}), "GGUF: tensor 'n' has 5 dimensions, and the format has at most 4");
+	string longName = "n".repeat(64);
+	Expect.equal(Expect.throws(() => {
+		GGUFCodec.encode({longName: Tensor.zeros([1])});
+	}), f"GGUF: tensor name '{longName}' is longer than 63 bytes");
+}
+
+string show(GGUFValue value) {
+	switch (value) {
+		case GGUFValue.UInt8(v):
+			return f"{v}";
+		case GGUFValue.Int8(v):
+			return f"{v}";
+		case GGUFValue.UInt16(v):
+			return f"{v}";
+		case GGUFValue.Int16(v):
+			return f"{v}";
+		case GGUFValue.UInt32(v):
+			return f"{v}";
+		case GGUFValue.Int32(v):
+			return f"{v}";
+		case GGUFValue.UInt64(v):
+			return f"{v}";
+		case GGUFValue.Int64(v):
+			return f"{v}";
+		case GGUFValue.Float32(v):
+			return f"{v}";
+		case GGUFValue.Float64(v):
+			return f"{v}";
+		case GGUFValue.Bool(v):
+			return f"{v}";
+		case GGUFValue.String(v):
+			return v;
+		case GGUFValue.Numbers(numbers):
+			StringBuilder out = StringBuilder();
+			for (i64 i = Math.max(numbers.length - 3, 0); i < numbers.length; i += 1) {
+				out.append(f" {show(numbers[i])}");
+			}
+			return f"{numbers.length} numbers:{out.toString()}";
+		case GGUFValue.Texts(texts):
+			return f"{texts.length} texts: {texts[0]} {texts[texts.length - 1]}";
+		case GGUFValue.Array(items):
+			StringBuilder out = StringBuilder();
+			for item in items {
+				out.append(f" [{show(item)}]");
+			}
+			return f"{items.length} items:{out.toString()}";
+	}
+}
+
+@test(timeoutMs = 30000) void arraysStayAsTheyAreInTheFile() {
+	MemoryRange<u8> large = zeros(60000000);
+	large[59999999] = 7;
+	Map<string, MemoryRange<u8>> arrays = {
+		"60000000 numbers: 0 0 7": array(0, 60000000, large),
+		"2 numbers: 1 255": array(0, 2, Hex.decode("01ff")),
+		"2 numbers: 1 -1": array(1, 2, Hex.decode("01ff")),
+		"1 numbers: 65534": array(2, 1, Hex.decode("feff")),
+		"1 numbers: -2": array(3, 1, Hex.decode("feff")),
+		"1 numbers: 4294967294": array(4, 1, Hex.decode("feffffff")),
+		"1 numbers: -3": array(5, 1, Hex.decode("fdffffff")),
+		"2 numbers: 1.5 -2": array(6, 2, f32Bytes([1.5, -2])),
+		"2 numbers: true false": array(KEY_BOOL, 2, Hex.decode("0100")),
+		"1 numbers: 18446744073709551615": array(10, 1, Hex.decode("ffffffffffffffff")),
+		"1 numbers: -5": array(11, 1, Hex.decode("fbffffffffffffff")),
+		"1 numbers: 0.1": array(12, 1, made((out) => {
+			out.writeF64LE(0.1);
+		})),
+		"0 numbers:": array(4, 0, zeros(0)),
+		"2 texts: a bc": array(KEY_STRING, 2, joined([text("a"), text("bc")])),
+		"2 items: [1 numbers: 9] [1 texts: in in]": array(KEY_ARRAY, 2, joined([array(4, 1, u32Bytes(9)), array(KEY_STRING, 1, text("in"))])),
+	};
+	Vector<MemoryRange<u8>> keys = [];
+	i64 number = 0;
+	for _wanted, value in arrays {
+		keys.push(key(f"k{number}", KEY_ARRAY, value));
+		number += 1;
+	}
+	GGUFFile file = GGUFCodec.decode(gguf(keys, []));
+	number = 0;
+	for wanted, _value in arrays {
+		Expect.equal(show(Expect.notNull(file.metadataValue(f"k{number}"))), wanted);
+		number += 1;
+	}
+}
+
+@test void aHeaderOfVeryManyValuesIsRefused() {
+	const i64 many = 262145;
+	Vector<MemoryRange<u8>> files = [
+		header([key("a", KEY_ARRAY, array(KEY_ARRAY, many, zeros(12 * many)))], 0, []),
+		joined([counts(0, many), zeros(13 * many)]),
+		joined([counts(many, 0), zeros(24 * many)]),
+	];
+	for file in files {
+		Expect.equal(readGGUF(file), "GGUF: the header has more than 262144 keys, tensors and arrays in arrays");
+	}
+}

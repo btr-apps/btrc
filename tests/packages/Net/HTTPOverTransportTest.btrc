@@ -1,0 +1,108 @@
+//! One request at a time over a connection that the program has, which is in memory here: what `HTTPClient` writes, and what it takes for an answer.
+
+import Library.Core.Bytes.Hex;
+import Library.Net.{HTTP, HTTPClient, HTTPFraming};
+import Library.Testing.Expect;
+import NetTests.{HTTPMessagesTest, Resources, Wire};
+
+/// Python's gzip.compress(b"compressed-gzip-ok", mtime=0).
+const string GZIP = "1f8b08000000000002ff4bcecf2d284a2d2e4e4dd14dafca2cd0cdcf0600f949b88212000000";
+/// Python's zlib.compress(b"compressed-deflate-ok").
+const string DEFLATE = "789c4bcecf2d284a2d2e4e4dd14d494dcb492c49d5cdcf06005d07083f";
+/// "compressed-br-ok" as RFC 7932, 9.2 lets a stream have bytes as they are: a window of 16 bits, a part of 16 bytes that isn't compressed, and an
+/// empty last part. The Brotli library reads it.
+const string BROTLI = "f00010636f6d707265737365642d62722d6f6b03";
+/// Python's gzip.compress(b"a" * 100000, mtime=0).
+const string MUCH = "1f8b08000000000002ffedc13101000000c2a0aceb5fc21a1e4001000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000af0687fae21ba0860100";
+
+/// An answer whose body is in this coding.
+MemoryRange<u8> coded(string coding, string hex) {
+	MemoryRange<u8> body = Hex.decode(hex);
+	return joined([f"HTTP/1.1 200 OK\r\nContent-Encoding: {coding}\r\nContent-Length: {body.length}\r\n\r\n".toBytes(), body]);
+}
+
+/// Asks for a page of api.btrc.test over a connection on which these bytes have come.
+HTTPResponse after(ConnectedMemory ends, const MemoryRange<u8> answer, HTTPMethod method = HTTPMethod.Get, HTTPHeaders? headers = null, HTTPClientConfig? config = null) {
+	ends.near.injectIncoming(answer);
+	return HTTPClient.sendOverTransport(ends.near, method, "http://api.btrc.test/page", null, headers, config);
+}
+
+/// Two interim answers, a body in two pieces, and a header behind it, of which five bytes come at a time. The connection stays open.
+@test void anAnswerCanComeInSmallParts() {
+	ConnectedMemory ends = ConnectedMemory();
+	ends.near.setMaxReadChunk(5);
+	HTTPResponse got = after(ends, ("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: </a.css>\r\n\r\nHTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" + "5\r\nhello\r\n6;ext=1\r\n-world\r\n0\r\nX-Trailer: ok\r\n\r\n").toBytes());
+	Expect.equal(got.statusCode, 200);
+	Expect.equal(got.bodyText(), "hello-world");
+}
+
+@test void aProgramCantSayWhoIsAskedOrHowLongTheBodyIs() {
+	ConnectedMemory ends = ConnectedMemory();
+	HTTPHeaders headers = HTTPHeaders();
+	headers.set("Host", "spoofed.evil");
+	headers.set("Content-Length", "999");
+	after(ends, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".toBytes(), HTTPMethod.Post, headers);
+	string sent = string.fromBytes(ends.near.drainOutgoing());
+	Expect.isTrue(sent.startsWith("POST /page HTTP/1.1\r\n"), sent);
+	for line in ["Host: api.btrc.test", "Content-Length: 0", "User-Agent: btrc", "Accept-Encoding: gzip, deflate, br"] {
+		Expect.contains(sent, f"\r\n{line}\r\n");
+	}
+	Expect.isFalse(sent.contains("spoofed.evil") || sent.contains("999"), sent);
+}
+
+/// The client doesn't wait for a body that never comes, and takes the next answer from the same connection.
+@test void answersWithoutABodyFollowEachOther() {
+	ConnectedMemory ends = ConnectedMemory();
+	HTTPResponse head = after(ends, "HTTP/1.1 200 OK\r\nContent-Length: 99999\r\n\r\n".toBytes(), HTTPMethod.Head);
+	Expect.equal(head.statusCode, 200);
+	Expect.equal(head.body.length, 0);
+	Expect.equal(after(ends, "HTTP/1.1 204 No Content\r\n\r\n".toBytes()).statusCode, 204);
+	Expect.equal(after(ends, "HTTP/1.1 304 Not Modified\r\nETag: \"v1\"\r\n\r\n".toBytes()).statusCode, 304);
+}
+
+@test void aLengthThatFitsInNoNumberIsRefused() {
+	ConnectedMemory ends = ConnectedMemory();
+	try {
+		after(ends, "HTTP/1.1 200 OK\r\nContent-Length: 9999999999999999999999\r\n\r\n".toBytes());
+	} catch (FormatError refused) {
+		return;
+	}
+	Expect.fail("the client took the length");
+}
+
+@test void aCompressedAnswerComesPlain() {
+	ConnectedMemory ends = ConnectedMemory();
+	for each in [("gzip", GZIP), ("deflate", DEFLATE), ("br", BROTLI)] {
+		var (coding, body) = each;
+		Expect.equal(after(ends, coded(coding, body)).bodyText(), f"compressed-{coding}-ok");
+	}
+}
+
+/// 133 bytes that become 100000. The limit is on what they become.
+@test void aCompressedBodyCountsWithWhatItBecomes() {
+	ConnectedMemory ends = ConnectedMemory();
+	HTTPClientConfig config = HTTPClientConfig();
+	config.maxBodyBytes = 100000;
+	Expect.equal(after(ends, coded("gzip", MUCH), config = config).body.length, 100000);
+	config.maxBodyBytes = 99999;
+	Expect.throws(() => {
+		after(ends, coded("gzip", MUCH), config = config);
+	});
+}
+
+@test void aProgramThatAsksForACodingGetsTheBodyAsItCame() {
+	ConnectedMemory ends = ConnectedMemory();
+	HTTPResponse got = after(ends, coded("gzip", GZIP), HTTPMethod.Get, headersOf([("Accept-Encoding", "gzip")]));
+	Expect.equal(got.headers["Content-Encoding"] || "none", "gzip");
+	Expect.equal(Hex.encode(got.body), GZIP);
+}
+
+@test void anAnswerHasFourCodingsAtMost() {
+	ConnectedMemory ends = ConnectedMemory();
+	try {
+		after(ends, "HTTP/1.1 200 OK\r\nContent-Encoding: gzip, gzip\r\nContent-Encoding: gzip, gzip, gzip\r\nContent-Length: 2\r\n\r\nhi".toBytes());
+	} catch (FormatError refused) {
+		return;
+	}
+	Expect.fail("the client took five codings");
+}
