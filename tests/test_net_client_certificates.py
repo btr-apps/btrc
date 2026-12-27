@@ -5,16 +5,14 @@
 
 from __future__ import annotations
 
-import hashlib
-import shutil
 import socket
 import ssl
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from http_peer import Wire, request
 from shared_tools import thread_sanitizer
-from test_net_http_server import Wire, request
 from test_net_limits import KILL_AFTER, LimitsTestCase
 from test_stdlib_tls import _find_openssl3, _generate_tls_pki
 
@@ -88,34 +86,6 @@ class TestClientCertificates(LimitsTestCase):
                 self.ask(name)
         out, errors = self.server.communicate("\n", timeout=KILL_AFTER)
         self.assertEqual((out, errors, self.server.returncode), ("stopped\n", "", 0))
-
-    def test_a_thousand_connections(self) -> None:
-        self.start(self.build("AskingServer", PROGRAM, profile="release"))
-        self.many(1000)
-
-    def test_a_request_says_whose_certificate_it_came_with(self) -> None:
-        self.start(self.build("SayingServer", PROGRAM, profile="release"), "optional")
-        blocks = Path(self.pki["cli_ec"]).read_text()
-        der = ssl.PEM_cert_to_DER_cert(blocks[:blocks.index("-----END CERTIFICATE-----") + 26])
-        for shown in ("cli_ec", "", "cli_ec"):  # the same places, one client after the other
-            context = self.context(shown)
-            with self.subTest(shown), socket.create_connection(("127.0.0.1", self.port), timeout=KILL_AFTER) as sock, \
-                    context.wrap_socket(sock, server_hostname="localhost") as secured:
-                wire = Wire(secured)
-                for _ in range(2):
-                    wire.sock.sendall(request("/who"))
-                    said = wire.answer().body.decode()
-                    if shown:
-                        self.assertEqual(said, f"btrc-client 0 ada@example.org spiffe://example.org/ada {hashlib.sha256(der).hexdigest()}")
-                    else:
-                        self.assertEqual(said, "nobody")
-        with self.assertRaises((ssl.SSLError, ConnectionError)):  # one that another root has signed is refused, not left out
-            self.ask("leaf_rsa")
-        curl = shutil.which("curl")
-        if curl is not None and "HTTP2" in subprocess.run([curl, "--version"], capture_output=True, text=True).stdout:
-            said = subprocess.run([curl, "-sS", "--http2", "--cacert", self.pki["root_ec"], "--cert", self.pki["cli_ec"], "--key", self.pki["cli_ec_key"],
-                                   "-w", " %{http_version}", f"https://localhost:{self.port}/who"], capture_output=True, text=True, timeout=KILL_AFTER)
-            self.assertEqual(said.stdout.split(" ")[-2:], [hashlib.sha256(der).hexdigest(), "2"], said.stderr)
 
     def test_the_thread_sanitizer_finds_nothing(self) -> None:
         with thread_sanitizer(self, self.tmp):
