@@ -5,6 +5,8 @@
 
 # The milliseconds that a test may take, where the Python form compares its time, or where 10 s are too short on a busy computer.
 [limits]
+"test_ui_lists.Lists.test_a_filter_over_several_frames" = 60000
+"test_ui_lists.Lists.test_the_bar_while_a_filter_runs" = 60000
 
 # Tests that import what some system lacks. Each gets a module of its own, so that the tests of its class run there.
 [apart]

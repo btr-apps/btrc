@@ -287,61 +287,6 @@ class Classes(Case):
         self.assertEqual([step for step in result.ran() if step.startswith("check")],
                          ["check Objects.Counters.Counter.add"])
 
-    PRINT = "\tConsole.print(pair.swapped);"
-    ADD = "\tpublic void add() {"
-    SET = "\t\tself.left = left;\n"
-    ERRORS = [
-        ("Program.btrc", PRINT, "\tConsole.print(counter.count);",
-         "Program.btrc:19:24: error E0115: 'count' is private to 'Counter'"),
-        ("Program.btrc", PRINT, "\tConsole.print(counter.missing);",
-         "Program.btrc:19:24: error E0101: 'Counter' has no member 'missing'"),
-        ("Program.btrc", PRINT, "\tConsole.print(counter.step());",
-         "Program.btrc:19:24: error E0101: 'step' is a field of 'Counter', not a function"),
-        ("Program.btrc", PRINT, "\ti32 v = counter.value;",
-         "Program.btrc:19:17: error E0103: expected i32, found Function<i32()>"),
-        ("Program.btrc", PRINT, "\tcounter.starting(1);",
-         "Program.btrc:19:10: error E0101: 'starting' is called on 'Counter' itself, not on an object"),
-        ("Program.btrc", PRINT, "\tCounter.add();",
-         "Program.btrc:19:10: error E0101: 'add' is called on an object, not on 'Counter' itself"),
-        ("Program.btrc", PRINT, "\ti32 n = 1;\n\tn.add();",
-         "Program.btrc:20:2: error E0103: expected a composite, found i32"),
-        # A call of a member names its function too, so the error says which argument is wrong, or how many there
-        # should be.
-        ("Program.btrc", PRINT, "\tcounter.add(1);", "Program.btrc:19:2: error E0103: 'Counter.add' takes 0 arguments, not 1"),
-        ("Program.btrc", PRINT, "\tpair.left.add(1);",
-         "Program.btrc:19:11: error E0103: 'Counter.add' takes 0 arguments, not 1"),
-        ("Program.btrc", PRINT, "\tCounter.starting(true);", "Program.btrc:19:19: error E0103: expected i32, found bool"),
-        ("Program.btrc", PRINT, "\tConsole.print(Counter.step);",
-         "Program.btrc:19:24: error E0101: 'step' is a field of an object, not of 'Counter' itself"),
-        ("Program.btrc", PRINT, "\tcounter = 5;",
-         "Program.btrc:19:10: error E0106: no '=' takes (Counter, a number)"),
-        ("Program.btrc", PRINT, "\tConsole.print(counter == counter);",
-         "Program.btrc:19:24: error E0106: no '==' takes (Counter, Counter)"),
-        ("Counters.btrc", ADD, "\tpublic void reset(Counter other) {\n\t\tother = Counter(0);\n\t}\n\n" + ADD,
-         "Counters.btrc:17:3: error E0108: 'other' borrows its object from the caller, so it can't be assigned; "
-         "copy it into a variable first"),
-        ("Counters.btrc", ADD, "\tpublic void set(i32 self) {\n\t}\n\n" + ADD,
-         "Counters.btrc:16:22: error E0111: 'self' is already declared in this scope"),
-        ("Counters.btrc", "\t\tself.right = right;\n", "",
-         "Counters.btrc:39:9: error E0116: the constructor must set 'right'"),
-        ("Counters.btrc", SET, SET + "\t\tConsole.print(self.swapped);\n",
-         "Counters.btrc:41:17: error E0116: 'self' can't be used until the constructor sets 'right'"),
-        ("Counters.btrc", SET, SET + "\t\treturn;\n",
-         "Counters.btrc:41:3: error E0116: the constructor returns before it sets 'right'"),
-        ("Counters.btrc", "\tpublic Counter right;", "\tpublic Counter right = 5;",
-         "Counters.btrc:36:25: error E0103: expected Counter, found a number"),
-        ("Counters.btrc", "\tpublic Counter right;", "\tpublic Counter right;\n\tpublic i32 right;",
-         "Counters.btrc:37:13: error E0111: 'right' is already declared in 'Pair'"),
-        ("Counters.btrc", "\tpublic i32 step = 1;", "\tpublic i32 step = 3000000000;",
-         "Counters.btrc:6:20: error E0105: 3000000000 doesn't fit in i32"),
-        ("Counters.btrc", "\tpublic i32 step = 1;", "\tpublic Missing step;",
-         "Counters.btrc:6:9: error E0102: unknown type 'Missing'"),
-        ("Counters.btrc", "\tpublic ~Counter() {", "\tpublic ~Other() {",
-         "Counters.btrc:12:10: error E0102: unknown type 'Other'"),
-        ("Counters.btrc", ADD, "\tpublic static i32 total;\n\n" + ADD,
-         "Counters.btrc:16:25: error E0001: expected '(' or '<', found ';'"),
-    ]
-
     def test_a_conditional_of_objects_gives_one_of_them(self):
         workspace = self.prints(["10", "9", "2", "1"], "Counter firstValue = Counter(1);", "Counter b = Counter(2);",
                                 "Counter c = firstValue.value() > 0 ? firstValue : b;",
@@ -352,94 +297,10 @@ class Classes(Case):
         self.assertIn("Objects__Counters__Counter__retain__(firstValue)", c)
         self.assertIn("Objects__Counters__Counter__Counter(9);", c)
 
-    def test_an_error_in_a_class_says_where_and_what(self):
-        workspace = self.workspace("Objects")
-        original = {name: (workspace.package / name).read_text() for name in ("Program.btrc", "Counters.btrc")}
-        for name, old, new, expected in self.ERRORS:
-            with self.subTest(new):
-                for each, text in original.items():
-                    workspace.write(each, text)
-                workspace.edit(name, old, new)
-                self.assertEqual(workspace.build().diagnostics, [expected])
-
 
 class Errors(Case):
     """Every error says its file, line, column and code, and says what is wrong in the program's
     own terms."""
-
-    def test_a_type_in_a_file_with_a_syntax_error_brings_no_other_error(self):
-        """Every rule that looks into a value passes over what isn't known, since the file itself says what is wrong."""
-        before = """import Gallery.Kinds;
-import Library.Core.Concurrency.{Mutex, Task};
-
-struct Row {
-	i64 at;
-	Kinds? kinds;
-	Vector<Kinds> all;
-}
-
-struct Twice {
-	Row row;
-	Row[2] rows;
-	(Row, i64) pair;
-}
-
-enum Found {
-	Nothing,
-	One(Row row, Kinds kinds)
-}
-
-class Table {
-	const Map<string, Row> rows = {};
-	Twice? twice = null;
-	private Row last;
-
-	Table(Row last) {
-		self.last = last;
-	}
-
-	~Table() {
-		Console.print(self.last.at);
-	}
-
-	@send i64 count() {
-		return self.rows.length;
-	}
-
-	void put(string name, Row row) {
-		self.rows[name] = row;
-		self.last = row;
-	}
-}
-
-Row? find(Table table, string name) {
-	return table.rows[name];
-}
-
-Task<i64> later(Table table) {
-	return spawn(() => table.count());
-}
-
-i64 numberOf(Found found) {
-	switch (found) {
-		case Found.Nothing:
-			return 0;
-		case Found.One(row, kinds):
-			return row.at;
-	}
-}
-
-T same<T>(T value) {
-	return value;
-}
-
-"""
-        self.reports("Kinds.btrc:3:15: error E0001: expected a name, found '='",
-                     "Table table = Table(Row(1, null, []));", "Row? row = same(find(table, \"a\"));",
-                     "if (row != null) {", "\ttable.put(\"b\", row);", "}", "Vector<Row> rows = [];",
-                     "rows.sortBy((a, b) => a.at - b.at);", "Console.print(later(table).join() + rows.length);",
-                     "var held = Mutex<Table>(table);",
-                     before=before, corpus="Gallery", Kinds="public class Kinds {\n\tpublic i32 v = 3;\n\toverride i32 = ;\n}\n")
 
     def test_a_program_cant_supply_target_code_or_use_an_unknown_annotation(self):
         self.reports("Program.btrc:1:7: error E0001: expected a type, found '\"41 + 1\"'", "Console.print(f());",

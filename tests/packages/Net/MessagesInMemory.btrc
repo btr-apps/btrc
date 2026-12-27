@@ -1,0 +1,44 @@
+//! What tests of messages need and a page in a browser has too: bytes put together, and a connection in memory.
+
+import Library.Core.Bytes.ByteWriter;
+import Library.Core.Math.Random;
+import Library.Net.{HTTP, Transport};
+
+/// Both ends of a connection in memory, which leaves nothing open.
+class ConnectedMemory {
+	const MemoryTransport near;
+	const MemoryTransport far;
+
+	ConnectedMemory() {
+		MemoryTransport near = MemoryTransport.create();
+		self.near = near;
+		self.far = near.makePeer();
+	}
+}
+
+MemoryRange<u8> joined(Vector<const MemoryRange<u8>> parts) {
+	ByteWriter out = ByteWriter();
+	for part in parts {
+		out.writeBytes(part);
+	}
+	return out.take();
+}
+
+/// Bytes without a pattern, and the same ones for the same `seed`.
+MemoryRange<u8> anyBytes(i64 count, u64 seed = 1) {
+	Random random = Random(seed);
+	MemoryRange<u8> made = MemoryRange.allocate<u8>(count);
+	for (i64 at = 0; at < count; at += 1) {
+		made[at] = u8(random.nextU32() & 0xFF);
+	}
+	return made;
+}
+
+HTTPHeaders headersOf(Vector<(string, string)> all) {
+	HTTPHeaders headers = HTTPHeaders();
+	for header in all {
+		var (name, value) = header;
+		headers.add(name, value);
+	}
+	return headers;
+}

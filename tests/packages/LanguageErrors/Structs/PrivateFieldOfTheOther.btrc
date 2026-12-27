@@ -1,0 +1,7 @@
+//! The other half of `Left`.
+
+import LanguageErrors.Structs.StructsInThemselves;
+
+public struct Right { // 15: error E0134: 'Right' contains itself by value
+	private Left a;
+}

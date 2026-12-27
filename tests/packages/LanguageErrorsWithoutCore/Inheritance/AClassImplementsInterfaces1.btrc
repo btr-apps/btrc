@@ -1,0 +1,37 @@
+//! Classes that extend others, methods that replace the parent's, abstract classes and interfaces.
+
+interface IShape {
+	f64 area();
+}
+
+abstract class Clip {
+	public i64 plays = 0;
+	public Clip(i64 plays) {
+		self.plays = plays;
+	}
+	public abstract f64 seconds();
+	public i64 twice() {
+		return self.plays * 2;
+	}
+	private i64 hidden() {
+		return 1;
+	}
+	public T same<T>(T value) {
+		return value;
+	}
+}
+
+class A implements IShape {} // 7: error E0130: 'A' needs code for 'area' of 'IShape'
+
+void aClassImplementsInterfaces1() {
+	Console.print(true);
+}
+
+interface IA {
+	i64 f();
+	i64 f(); // 6: error E0111: 'IA.f' is already declared in LanguageErrorsWithoutCore.Inheritance.AClassImplementsInterfaces1
+}
+
+void aClassImplementsInterfaces5() {
+	Console.print(true);
+}

@@ -129,7 +129,7 @@
 
 # Tests that have moved and whose Python form stays until a run on that system.
 [kept]
-"test_stdlib_cpu_stages.CpuStages.test_the_gpu_draws_the_same" = "macos, windows: theGPUDrawsTheSame runs on Linux alone until Metal's code for a vertex function without a ReadBuffer has btrc_qlast (the compiler's fault, in spec/targets/metal.btrd)"
+"test_stdlib_cpu_stages.CpuStages.test_the_gpu_draws_the_same" = "macos: its moved form has not run on a Mac yet"
 "test_stdlib_gpu_allocator.ManyResources.test_direct3d_12" = "windows: its moved form has not run with Direct3D 12 yet"
 "test_stdlib_shader_calls.ShaderCalls.test_direct3d_12_gets_what_the_calls_pass" = "windows: its moved form has not run with Direct3D 12 yet"
 "test_gpu_contents.Contents.test_direct3d_12" = "windows: its moved form has not run with Direct3D 12 yet"

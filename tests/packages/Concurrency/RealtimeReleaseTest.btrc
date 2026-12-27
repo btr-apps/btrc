@@ -213,6 +213,7 @@ void plain(More more) { render(more.clear); }
 }
 
 @test void anInlineFunctionEndsWhatItOverwritesAtOnce() {
+	Test.needs(TestNeed.Threads);
 	Test.prints(["1 1 1 1", "1 1 1 1"]);
 	fillAll();
 	Atomic<bool> stop = Atomic<bool>(false);
