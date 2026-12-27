@@ -1,6 +1,7 @@
 //! UIKitKeys: how UIKit tells of the keys of a keyboard, how a `KeyChord` does, and what keys do with controls that take none in UIKit.
 
 import Library.Core.Collections.Handle;
+import Library.UI.Backends.UIKitControls;
 import Library.UI.ControlCatalog;
 import Library.UI.Input.{HeldKeys, Keymap};
 import Library.UI.Tree.{ControlHost, ViewTree};
@@ -72,6 +73,33 @@ KeyChord? chordOf(UIKey pressed) {
 	KeyName key = isFunctionKey ? KeyName.of(f"f{number - USB_F1 + 1}") : name.isEmpty ? KeyName.ofCharacter(i32(NSString_characterAtIndex(written, 0))) : KeyName.of(name);
 	HeldKeys held = heldIn(UIKey_modifierFlags(pressed));
 	return KeyChord(key, false, held.ctrl, held.alt, held.shift, held.meta);
+}
+
+/// Converts a hardware `UIKeyCommand` registered on `UIKitHost` into a `KeyChord`, or null if unrecognized.
+KeyChord? chordOfCommand(UIMenuElement command) {
+	NSString? raw = UIKeyCommand_input(command);
+	if (raw == null) {
+		return null;
+	}
+	string input = textOf(raw);
+	HeldKeys held = heldIn(UIKeyCommand_modifierFlags(command));
+	KeyName? key = null;
+	if (input == "\t") {
+		key = KeyName.of("tab");
+	} else if (input == textOf(UIKeyInputEscape())) {
+		key = KeyName.of("escape");
+	} else if (input == textOf(UIKeyInputUpArrow())) {
+		key = KeyName.of("up");
+	} else if (input == textOf(UIKeyInputDownArrow())) {
+		key = KeyName.of("down");
+	} else if (input == textOf(UIKeyInputLeftArrow())) {
+		key = KeyName.of("left");
+	} else if (input == textOf(UIKeyInputRightArrow())) {
+		key = KeyName.of("right");
+	} else if (NSString_length(raw) == 1) {
+		key = KeyName.ofCharacter(i32(NSString_characterAtIndex(raw, 0)));
+	}
+	return key != null ? KeyChord(key, false, held.ctrl, held.alt, held.shift, held.meta) : null;
 }
 
 /// Gives the slider, the segments or the picker `node` its next value, for an arrow key, Home or End. Returns whether the key is for that.

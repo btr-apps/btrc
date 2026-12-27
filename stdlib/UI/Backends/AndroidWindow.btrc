@@ -7,6 +7,7 @@ import Library.Geometry.Rect;
 import Library.Interop.Android.{RawAndroidApp, RawNDK};
 import Library.UI.Android.RawAndroid;
 import Library.UI.Backends.{AndroidContrast, AndroidLook, AndroidTitleBar};
+import Library.UI.Inspection;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.{TextParts, Values, ViewTree};
 import Library.UI.View.View;
@@ -14,10 +15,13 @@ import Library.UI.View.View;
 /// `View.SYSTEM_UI_FLAG_...`: the content is behind the bars of the system, which show dark symbols on a light window.
 const i32 BEHIND_BARS = 0x100 | 0x200 | 0x400;
 const i32 DARK_SYMBOLS = 0x2000 | 0x10;
+const i32 QUIET_FLAGS = 0x1000 | 0x4 | 0x2;
+/// `WindowManager.LayoutParams.FLAG_SECURE`.
+const i32 FLAG_SECURE = 0x2000;
 /// `View.NO_ID`.
 const i32 NO_ID = -1;
-/// The first version of Android that asks an app beforehand whether it wants to hear of the gesture for back.
-const i32 HAS_BACK_GESTURE = 33;
+/// The first version of Android with `OnBackAnimationCallback` predictive Back progress.
+const i32 HAS_BACK_GESTURE = 34;
 
 /// What an activity tells of its window. All of it may run the app's code.
 struct AndroidWindowEvents {
@@ -25,8 +29,8 @@ struct AndroidWindowEvents {
 	const Function<void()> resized;
 	/// Android has laid the views out.
 	const Function<void()> laidOut;
-	/// A person goes back while something is open that it closes.
-	const @ui Function<void()> wentBack;
+	/// Predictive Back gesture phase and progress (`0..1`).
+	const @ui Function<void(BackPhase, f64)> wentBack;
 	/// The person wants another contrast.
 	const Function<void()> recolored;
 }
@@ -57,6 +61,8 @@ class AndroidWindow {
 	private WindowInsets? covers = null;
 	/// Hears of the gesture for back while something is open that it closes.
 	private AndroidBack? back = null;
+	private bool isLightNow = true;
+	private bool isQuietNow = false;
 
 	/// With `start` the window only borrows `activity`, and `show` calls it.
 	AndroidWindow(Activity activity, string title, @ui Function<void()>? start = null) {
@@ -166,8 +172,9 @@ class AndroidWindow {
 
 	/// Shows the ground of the window and the symbols of the system in the colors of `look`.
 	void setLook(AndroidLook look) {
+		self.isLightNow = look.isLight;
 		View_setBackgroundColor(self.root, argbOf(look.colorOf(Ink.Canvas)));
-		View_setSystemUiVisibility(self.root, look.isLight ? BEHIND_BARS | DARK_SYMBOLS : BEHIND_BARS);
+		self.applySystemUi();
 		AndroidTitleBar? title = self.title;
 		if (title != null) {
 			title.setLook(look);
@@ -175,6 +182,38 @@ class AndroidWindow {
 			self.title = AndroidTitleBar(self.root, look);
 		}
 	}
+
+	private void applySystemUi() {
+		i32 flags = BEHIND_BARS | (self.isLightNow ? DARK_SYMBOLS : 0) | (self.isQuietNow ? QUIET_FLAGS : 0);
+		View_setSystemUiVisibility(self.root, flags);
+	}
+
+	/// Prevents screenshots and screen recordings while `isPrivate` is true via `FLAG_SECURE`.
+	void setPrivate(bool isPrivate) {
+		if (self.start != null) {
+			return;
+		}
+		if (isPrivate) {
+			Window_addFlags(self.window, FLAG_SECURE);
+		} else {
+			Window_clearFlags(self.window, FLAG_SECURE);
+		}
+	}
+
+	/// Enters or exits immersive quiet mode hiding system chrome.
+	void setQuiet(bool isQuiet) {
+		self.isQuietNow = isQuiet;
+		self.applySystemUi();
+	}
+
+	/// Moves the task to the background (Android minimize equivalent).
+	void minimize() {
+		if (self.start == null) {
+			Activity_moveTaskToBack(self.activity, true);
+		}
+	}
+
+	WindowManager? windowManager { get => Activity_getWindowManager(self.activity); }
 
 	/// Shows the title that `tree` has for the window, whose top node is `node`, below what the system covers. Returns how many pixels it
 	/// takes there.
@@ -278,21 +317,37 @@ class AndroidWindow {
 			before.close();
 			self.back = null;
 		} else {
-			AndroidBack made = AndroidBack(() => {
-				@weak(self)?.takeBack();
+			AndroidBack made = AndroidBack((event) => {
+				@weak(self)?.takeBackEvent(BackPhase.Begin, event);
+			}, (event) => {
+				@weak(self)?.takeBackEvent(BackPhase.Move, event);
+			}, () => {
+				@weak(self)?.takeBack(BackPhase.End, 1.0);
+			}, () => {
+				@weak(self)?.takeBack(BackPhase.Cancel, 0.0);
 			});
 			self.back = made;
 			OnBackInvokedDispatcher_registerOnBackInvokedCallback(source, 0, made);
 		}
 	}
 
-	@noThrow private void takeBack() {
+	@noThrow private void takeBackEvent(BackPhase phase, BackEvent? event) {
+		f64 progress = 0.0;
+		if (event != null) {
+			try {
+				progress = f64(BackEvent_getProgress(event));
+			} catch (IError ignored) {}
+		}
+		self.takeBack(phase, progress);
+	}
+
+	@noThrow private void takeBack(BackPhase phase, f64 progress) {
 		AndroidWindowEvents? events = self.events;
 		if (events == null) {
 			return;
 		}
 		try {
-			events.wentBack();
+			events.wentBack(phase, progress);
 		} catch (IError ignored) {}
 	}
 

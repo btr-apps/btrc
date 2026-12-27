@@ -84,11 +84,16 @@ class AndroidEvents {
 				View_setOnTouchListener(view, self.touches);
 			case ControlKind.Button:
 				View_setOnClickListener(view, self.clicks);
-			case ControlKind.TextField, ControlKind.SearchField:
+			case ControlKind.TextField, ControlKind.SearchField, ControlKind.NumberField, ControlKind.ColorField:
 				TextView_addTextChangedListener(view, self.typing);
 				TextView_setOnEditorActionListener(view, self.returns);
 				View_setAccessibilityDelegate(view, self.speech);
-			case ControlKind.Slider:
+			case ControlKind.DateField:
+				TextView_addTextChangedListener(view, self.typing);
+				TextView_setOnEditorActionListener(view, self.returns);
+				View_setOnClickListener(view, self.clicks);
+				View_setAccessibilityDelegate(view, self.speech);
+			case ControlKind.Slider, ControlKind.RangeSlider:
 				SeekBar_setOnSeekBarChangeListener(view, self.slides);
 				View_setAccessibilityDelegate(view, self.speech);
 			case ControlKind.Switch:

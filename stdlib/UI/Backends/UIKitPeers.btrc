@@ -1,12 +1,16 @@
 //! UIKitPeers: what `UIKitBackend` keeps for each node.
 
-import Library.Core.Collections.Handle;
+import Library.Commands.{Command, Commands};
+import Library.Core.Collections.{Handle, HandleMap};
+import Library.Core.Time.DateTime;
 import Library.Geometry.{Point, Rect};
-import Library.UI.Backends.{UIKitControls, UIKitDrawing, UIKitForm};
+import Library.Image.Color;
+import Library.UI.Backends.{UIKitColors, UIKitControls, UIKitDrawing, UIKitFields, UIKitForm, UIKitSliders};
 import Library.UI.ControlCatalog;
+import Library.UI.Input.Keymap;
 import Library.UI.Layout.{EdgeRoom, LayoutFrame};
 import Library.UI.Services.Menu;
-import Library.UI.Tree.{ControlHost, ViewTree};
+import Library.UI.Tree.{ControlHost, FormParts, NodeHandlers, Session, ViewTree};
 import Library.UI.UIKit.RawUIKit;
 import Library.UI.View.View;
 import Library.UI.Virtual.{ScrollAxis, ViewportMode};
@@ -24,12 +28,15 @@ struct ControlCalls {
 	const UIKitMenuChoice? chosen;
 	/// Says for VoiceOver where a slider is.
 	const UIKitValueAsked? asked;
+	/// Auxiliary control target (such as a `UIStepper` inside a `NumberField`).
+	const UIKitActionTarget? auxTarget;
 
-	@noThrow ControlCalls(@closes UIKitActionTarget target, @closes UIKitFieldEvents? typing, @closes UIKitMenuChoice? chosen, @closes UIKitValueAsked? asked) {
+	@noThrow ControlCalls(@closes UIKitActionTarget target, @closes UIKitFieldEvents? typing, @closes UIKitMenuChoice? chosen, @closes UIKitValueAsked? asked, @closes UIKitActionTarget? auxTarget = null) {
 		self.target = target;
 		self.typing = typing;
 		self.chosen = chosen;
 		self.asked = asked;
+		self.auxTarget = auxTarget;
 	}
 
 	/// Closes all, so that UIKit's calls do nothing any more.
@@ -38,6 +45,7 @@ struct ControlCalls {
 		self.typing?.close();
 		self.chosen?.close();
 		self.asked?.close();
+		self.auxTarget?.close();
 	}
 }
 
@@ -55,6 +63,9 @@ class ScrollPeer {
 	private Insets added = Insets();
 	/// What UIKit left free at the edges of the scroll view when its place was last seen.
 	private Insets lastInset = Insets();
+	/// Optional native pull-to-refresh control for refreshable lists.
+	private UIView? refresh = null;
+	private UIKitActionTarget? refreshTarget = null;
 
 	/// Calls `scrolled` whenever `view` shows another place, also when the program has set it. `status` says for VoiceOver what is seen
 	/// then, or null.
@@ -162,8 +173,53 @@ class ScrollPeer {
 		}
 	}
 
+	/// Attaches a native `UIRefreshControl` once to `view` and invokes `onRefresh` when pulled.
+	void attachRefresh(UIView view, @ui Function<void()> onRefresh) {
+		if (self.refresh != null) {
+			return;
+		}
+		UIView? control = UIRefreshControl_new();
+		if (control == null) {
+			return;
+		}
+		UIKitActionTarget target = UIKitActionTarget((_sender) => {
+			try {
+				onRefresh();
+			} catch (IError ignored) {}
+			try {
+				UIRefreshControl_endRefreshing(control);
+			} catch (IError ignored) {}
+		}, (_sender) => {});
+		try {
+			UIControl_addTarget_action_forControlEvents(control, target, sel_registerName("onUiAction:"), VALUE_CHANGED);
+			UIScrollView_setRefreshControl(view, control);
+			self.refresh = control;
+			self.refreshTarget = target;
+		} catch (IError error) {
+			target.close();
+			throw error;
+		}
+	}
+
+	/// Removes any attached `UIRefreshControl` from `view`.
+	@noThrow void detachRefresh(UIView view) {
+		UIView? control = self.refresh;
+		if (control != null) {
+			self.refresh = null;
+			try {
+				UIControl_removeTarget_action_forControlEvents(control, null, null, ALL_CONTROL_EVENTS);
+				UIScrollView_setRefreshControl(view, null);
+			} catch (IError ignored) {}
+		}
+		self.refreshTarget?.close();
+		self.refreshTarget = null;
+	}
+
 	@noThrow void close() {
 		self.events.close();
+		self.refreshTarget?.close();
+		self.refreshTarget = null;
+		self.refresh = null;
 	}
 }
 
@@ -209,9 +265,11 @@ struct NodePeer {
 	const PictureLayer? picture;
 	/// The ground of a form, or the line above a row.
 	const UIView? part;
+	/// Optional auxiliary native control (such as a `UIStepper` for `NumberField`).
+	const UIView? aux;
 	const KeptMenu? menu;
 
-	@noThrow NodePeer(ControlKind kind, UIView view, UIView inside, ControlCalls? calls, ScrollPeer? scroll, CanvasPeer? canvas, PictureLayer? picture, UIView? part, KeptMenu? menu = null) {
+	@noThrow NodePeer(ControlKind kind, UIView view, UIView inside, ControlCalls? calls, ScrollPeer? scroll, CanvasPeer? canvas, PictureLayer? picture, UIView? part, UIView? aux = null, KeptMenu? menu = null) {
 		self.kind = kind;
 		self.view = view;
 		self.inside = inside;
@@ -220,12 +278,13 @@ struct NodePeer {
 		self.canvas = canvas;
 		self.picture = picture;
 		self.part = part;
+		self.aux = aux;
 		self.menu = menu;
 	}
 
 	/// The same peer with another menu, or with none.
 	@noThrow NodePeer withMenu(KeptMenu? menu) {
-		return NodePeer(self.kind, self.view, self.inside, self.calls, self.scroll, self.canvas, self.picture, self.part, menu);
+		return NodePeer(self.kind, self.view, self.inside, self.calls, self.scroll, self.canvas, self.picture, self.part, self.aux, menu);
 	}
 
 	/// Keeps `view`'s frame in sync when `before` differs from `frame`. Returns whether it changed.
@@ -274,7 +333,15 @@ struct NodePeer {
 					UITextField_setDelegate(self.view, null);
 				}
 			}
+			UIView? aux = self.aux;
+			if (aux != null) {
+				UIControl_removeTarget_action_forControlEvents(aux, null, null, ALL_CONTROL_EVENTS);
+				if (self.kind == ControlKind.NumberField) {
+					UITextField_setRightView(self.view, null);
+				}
+			}
 			if (self.scroll != null) {
+				self.scroll?.detachRefresh(self.view);
 				UIScrollView_setDelegate(self.view, null);
 			}
 		} finally {
@@ -377,24 +444,271 @@ string? accessibilityLabelOf(UIView? view) {
 }
 
 /// Lets UIKit call `calls` for what a person does with a control of this `kind`.
-void listen(UIView view, ControlKind kind, ControlCalls calls) {
+void listen(UIView view, ControlKind kind, ControlCalls calls, UIView? aux = null) {
 	ObjcSel used = sel_registerName("onUiAction:");
 	switch (kind) {
 		case ControlKind.Button, ControlKind.Disclosure:
 			UIControl_addTarget_action_forControlEvents(view, calls.target, used, TOUCH_UP_INSIDE);
-		case ControlKind.TextField, ControlKind.SearchField:
+		case ControlKind.TextField, ControlKind.SearchField, ControlKind.NumberField:
 			UIControl_addTarget_action_forControlEvents(view, calls.target, used, EDITING_CHANGED);
 			UITextField_setDelegate(view, calls.typing);
-		case ControlKind.Slider:
+			if (kind == ControlKind.NumberField && aux != null && calls.auxTarget != null) {
+				UIControl_addTarget_action_forControlEvents(aux, calls.auxTarget, used, VALUE_CHANGED);
+				UITextField_setRightView(view, aux);
+				UITextField_setRightViewMode(view, VIEW_MODE_ALWAYS);
+			}
+		case ControlKind.Slider, ControlKind.RangeSlider:
 			UIControl_addTarget_action_forControlEvents(view, calls.target, used, VALUE_CHANGED);
 			UIControl_addTarget_action_forControlEvents(view, calls.target, sel_registerName("onUiTouch:"), TOUCH_DOWN | TOUCH_UP_INSIDE | TOUCH_UP_OUTSIDE | TOUCH_CANCEL);
 			UIKitValueAsked? asked = calls.asked;
 			if (asked != null) {
 				UIView_setAccessibilityValueBlock(view, asked);
 			}
-		case ControlKind.Switch, ControlKind.SegmentedControl:
+		case ControlKind.Switch, ControlKind.SegmentedControl, ControlKind.DateField, ControlKind.ColorField:
 			UIControl_addTarget_action_forControlEvents(view, calls.target, used, VALUE_CHANGED);
 		default:
 			return;
+	}
+}
+
+/// Formats `(year, month, day)` as ISO `YYYY-MM-DD`.
+string isoDateOf(i64 year, i64 month, i64 day) {
+	string y = year < 10 ? f"000{year}" : year < 100 ? f"00{year}" : year < 1000 ? f"0{year}" : f"{year}";
+	string m = month < 10 ? f"0{month}" : f"{month}";
+	string d = day < 10 ? f"0{day}" : f"{day}";
+	return f"{y}-{m}-{d}";
+}
+
+/// Dispatches a `UIDatePicker` change to `host`.
+void syncDatePicker(ControlHost host, Handle<View> handle, UIView view) {
+	i64 days = i64(Math.floor(NSDate_timeIntervalSince1970(UIDatePicker_date(view)) / SECONDS_PER_DAY));
+	var (y, m, d) = DateTime.civilFromDays(days);
+	host.dispatchSetText(handle, isoDateOf(y, m, d));
+	host.endTextEditing();
+}
+
+/// Dispatches a `UIColorWell` color choice to `host`.
+void syncColorWell(ControlHost host, Handle<View> handle, UIView view) {
+	UIColor? chosen = UIColorWell_selectedColor(view);
+	if (chosen == null) {
+		return;
+	}
+	var (ok, r, g, b, a) = UIColor_getRed_green_blue_alpha(chosen);
+	if (ok) {
+		dispatchColor(host, handle, Color(channelOf(r), channelOf(g), channelOf(b), channelOf(a)));
+	}
+}
+
+/// Dispatches a relative `UIStepper` increment/decrement on a `NumberField`.
+void syncNumberStepper(ControlHost host, Handle<View> handle, UIView stepper) {
+	f64 v = UIStepper_value(stepper);
+	i64 delta = v > 0.0 ? 1 : v < 0.0 ? -1 : 0;
+	UIStepper_setValue(stepper, 0.0);
+	if (delta != 0) {
+		stepControl(host, handle, delta);
+	}
+}
+
+/// Dispatches a UIKit control event for `handle` to `host`. Returns whether another frame is needed.
+bool dispatchControlUse(ControlHost host, UIKitFields fields, UIKitSliders sliders, Handle<View> handle, NodePeer peer, bool isTouch) {
+	UIView view = peer.view;
+	switch (peer.kind) {
+		case ControlKind.Button:
+			host.dispatchClick(handle);
+		case ControlKind.Disclosure:
+			host.dispatchToggle(handle);
+		case ControlKind.Switch:
+			syncSwitch(host, handle, view);
+		case ControlKind.Slider:
+			if (!isTouch) {
+				sliders.move(host, handle, view);
+			} else if (UIControl_isTracking(view)) {
+				sliders.begin(host, handle);
+			}
+			return true;
+		case ControlKind.RangeSlider:
+			f64 low = f64(UISlider_value(view));
+			f64 high = Math.max(low, highValueOf(host.tree, handle));
+			dispatchRange(host, handle, low, high, isTouch && !UIControl_isTracking(view));
+		case ControlKind.SegmentedControl:
+			selectSegment(host, handle, view);
+		case ControlKind.DateField:
+			syncDatePicker(host, handle, view);
+		case ControlKind.ColorField:
+			syncColorWell(host, handle, view);
+		default:
+			fields.takeText(host, handle, view);
+	}
+	return false;
+}
+
+/// Lazy-allocated UIKit haptic feedback generators for `Command.feels`.
+class UIKitHaptics {
+	private UIFeedbackGenerator? light = null;
+	private UIFeedbackGenerator? medium = null;
+	private UIFeedbackGenerator? heavy = null;
+	private UIFeedbackGenerator? select = null;
+	private UIFeedbackGenerator? note = null;
+
+	UIKitHaptics() {}
+
+	@noThrow void play(HapticKind kind) {
+		if (kind == HapticKind.None) {
+			return;
+		}
+		try {
+			switch (kind) {
+				case HapticKind.None:
+					return;
+				case HapticKind.Light:
+					UIFeedbackGenerator? g = self.light || makeImpact(0);
+					self.light = g;
+					if (g != null) {
+						UIImpactFeedbackGenerator_impactOccurred(g);
+					}
+				case HapticKind.Medium:
+					UIFeedbackGenerator? g = self.medium || makeImpact(1);
+					self.medium = g;
+					if (g != null) {
+						UIImpactFeedbackGenerator_impactOccurred(g);
+					}
+				case HapticKind.Heavy:
+					UIFeedbackGenerator? g = self.heavy || makeImpact(2);
+					self.heavy = g;
+					if (g != null) {
+						UIImpactFeedbackGenerator_impactOccurred(g);
+					}
+				case HapticKind.Select:
+					UIFeedbackGenerator? g = self.select || UISelectionFeedbackGenerator_new();
+					self.select = g;
+					if (g != null) {
+						UISelectionFeedbackGenerator_selectionChanged(g);
+					}
+				case HapticKind.Success:
+					UIFeedbackGenerator? g = self.note || UINotificationFeedbackGenerator_new();
+					self.note = g;
+					if (g != null) {
+						UINotificationFeedbackGenerator_notificationOccurred(g, 0);
+					}
+				case HapticKind.Warning:
+					UIFeedbackGenerator? g = self.note || UINotificationFeedbackGenerator_new();
+					self.note = g;
+					if (g != null) {
+						UINotificationFeedbackGenerator_notificationOccurred(g, 1);
+					}
+				case HapticKind.Error:
+					UIFeedbackGenerator? g = self.note || UINotificationFeedbackGenerator_new();
+					self.note = g;
+					if (g != null) {
+						UINotificationFeedbackGenerator_notificationOccurred(g, 2);
+					}
+			}
+		} catch (IError ignored) {}
+	}
+}
+
+UIFeedbackGenerator? makeImpact(i64 style) {
+	UIFeedbackGenerator? raw = UIImpactFeedbackGenerator_alloc();
+	return raw != null ? UIImpactFeedbackGenerator_initWithStyle(raw, style) : null;
+}
+
+/// The nearest enclosing node of `kind` around `handle`, or none.
+Handle<View> aroundKind(HandleMap<View, NodePeer> peers, HandleMap<View, NodePlace> places, Handle<View> handle, ControlKind kind) {
+	Handle<View> node = handle;
+	while (!node.isNone) {
+		NodePeer? peer = peers[node];
+		if (peer != null && peer.kind == kind) {
+			return node;
+		}
+		NodePlace? place = places[node];
+		node = place != null ? place.parent : Handle();
+	}
+	return node;
+}
+
+ButtonPlace buttonPlaceFor(HandleMap<View, NodePeer> peers, HandleMap<View, NodePlace> places, Handle<View> handle) {
+	if (!aroundKind(peers, places, handle, ControlKind.Row).isNone) {
+		return ButtonPlace.InRow;
+	}
+	return aroundKind(peers, places, handle, ControlKind.Toolbar).isNone ? ButtonPlace.Alone : ButtonPlace.InBar;
+}
+
+/// Paints all views whose appearance follows the window's theme or accessibility settings.
+void paintAllPeers(HandleMap<View, NodePeer> peers, HandleMap<View, NodePlace> places, ViewTree? tree, UIKitLook look, InkColors inks, f64 scale) {
+	for (i64 slot = 0; slot < peers.slotCount; slot += 1) {
+		NodePeer? peer = peers.valueAt(slot);
+		if (peer != null) {
+			paintPart(peer.kind, peer.view, peer.part, inks);
+			Handle<View> handle = peers.handleAt(slot);
+			if (tree != null && tree.isValid(handle)) {
+				showProps(tree, handle, peer.kind, peer.view, look, isUsedControl(peer.kind) ? buttonPlaceFor(peers, places, handle) : ButtonPlace.Alone, null, PROP_BIT_FOREGROUND | PROP_BIT_MATERIAL, scale, peer.aux);
+			}
+		}
+	}
+}
+
+/// Attaches a `UIRefreshControl` when `handle` is a vertical refreshable list viewport.
+void syncListRefresh(UISession? live, ViewTree tree, Handle<View> handle, NodePeer peer, ScrollPeer scroll, @ui Function<void()> onRefresh) {
+	NodeHandlers? handlers = live != null ? live.host.handlers[handle] : null;
+	if (handlers != null && handlers.isList && handlers.drag != null && handlers.key != null && tree.viewportModeOf(handle) == ViewportMode.ScrollY) {
+		scroll.attachRefresh(peer.view, onRefresh);
+	}
+}
+
+/// Dispatches a pull-to-refresh gesture on list `handle` through its registered refresh key handler.
+@noThrow void triggerListRefresh(UISession? session, Handle<View> handle) {
+	if (session != null && session.host.tree.isValid(handle)) {
+		try {
+			NodeHandlers? handlers = session.host.handlers[handle];
+			@ui Function<bool(KeyChord)>? onKey = handlers != null ? handlers.key : null;
+			if (onKey != null) {
+				onKey(KeyChord(KeyName.of("r"), meta = true));
+			}
+		} catch (IError error) {
+			session.report(error);
+		}
+	}
+}
+
+/// Closes all live peers, clears maps, and commits any open Core Animation batch transactions.
+@noThrow void closeAllPeers(HandleMap<View, NodePeer> peers, HandleMap<View, NodePlace> places, i64 batches) {
+	for peer in peers.slots {
+		try {
+			peer?.end();
+		} catch (IError ignored) {}
+	}
+	try {
+		for (i64 i = 0; i < batches; i += 1) {
+			CATransaction_commit();
+		}
+		peers.clear();
+		places.clear();
+	} catch (IError ignored) {}
+}
+
+/// Wires `Command.feels` haptics on `session` (unwiring `previous`) and sets one-tap activation.
+void wireUIKitSession(UISession? previous, UISession? session, @ui Function<void(HapticKind)> play) {
+	Commands? prev = previous.commands;
+	if (prev != null) {
+		prev.onFeel = null;
+	}
+	if (session != null) {
+		session.gestures.opensWithOneClick = true;
+		Commands? cmds = session.commands;
+		if (cmds != null) {
+			cmds.onFeel = play;
+		}
+	}
+}
+
+/// Re-places every scroll view's layers when the display backing scale changes.
+void rescaleAllLayers(HandleMap<View, NodePeer> peers, HandleMap<View, NodePlace> places, f64 scale) {
+	for (i64 slot = 0; slot < peers.slotCount; slot += 1) {
+		Handle<View> node = peers.handleAt(slot);
+		NodePeer? peer = node.isNone ? null : peers[node];
+		if (peer != null) {
+			NodePlace? place = places[node];
+			peer.placeLayers(place.rect.size || Size(), scale);
+		}
 	}
 }

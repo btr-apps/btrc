@@ -2,7 +2,7 @@
 # any other program would find there.
 [package]
 name = "AndroidUI"
-stdlib = ["Library.Core", "Library.Commands", "Library.Geometry", "Library.Interop.Android", "Library.System", "Library.Testing.UI", "Library.UI"]
+stdlib = ["Library.Core", "Library.Commands", "Library.Geometry", "Library.Image", "Library.Interop.Android", "Library.System", "Library.Testing.UI", "Library.UI"]
 
 [app]
 name = "UI test"

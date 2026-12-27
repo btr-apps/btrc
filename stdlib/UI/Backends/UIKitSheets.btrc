@@ -6,16 +6,51 @@
 //! The question of the window takes its turn here too, since UIKit moves only one of all these at a time.
 
 import Library.Core.Collections.Handle;
-import Library.Geometry.Point;
+import Library.Geometry.{Point, Rect};
 import Library.UI.Backends.{UIKitBackend, UIKitControls, UIKitInput, UIKitMenus, UIKitQuestion};
 import Library.UI.Question;
-import Library.UI.Tree.{ControlHost, FocusScopes, Session, ViewTree};
+import Library.UI.Tree.{ControlHost, FocusScopes, NodeExtras, Popovers, Session, ViewTree};
 import Library.UI.UIKit.RawUIKit;
 import Library.UI.View.View;
 
 const i64 PAGE_SHEET = 1;
+const i64 POPOVER_STYLE = 7;
 
-/// The sheet for one popover.
+/// Parses a `"stop_<index>"` custom detent identifier, or null.
+i64? stopIndexOf(string identifier) {
+	return identifier.startsWith("stop_") ? identifier.sliceFrom(5).parseI64() : null;
+}
+
+bool sameStops(Vector<f64> a, Vector<f64> b) {
+	if (a.length != b.length) {
+		return false;
+	}
+	for (i64 i = 0; i < a.length; i += 1) {
+		if (a[i] != b[i]) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/// Whether `node` is presented natively by `UIKitSheets`: as a sheet in narrow windows, or as an anchored `UIPopoverPresentationController` in wide ones.
+bool isNativePopover(UIKitBackend backend, ViewTree tree, Handle<View> node) {
+	if (tree.isSheet(node)) {
+		return true;
+	}
+	PopoverAnchor? anchor = anchorOf(tree, node);
+	return anchor != null && !anchor.target.isNone && backend.viewOf(anchor.target) != null;
+}
+
+struct StopResolver {
+	const UIKitSheetHeight fn;
+
+	@noThrow StopResolver(@closes UIKitSheetHeight fn) {
+		self.fn = fn;
+	}
+}
+
+/// The sheet or anchored popover for one `ControlKind.Popover` node.
 class UIKitSheet {
 	const Handle<View> node;
 	/// What UIKit shows, and what the view of the popover is in.
@@ -23,15 +58,22 @@ class UIKitSheet {
 	private const UIView page;
 	private const UIKitSheetEvents events;
 	private const UIKitSheetHeight heightAsked;
+	private Vector<StopResolver> stopResolvers = [];
 	private const UIKitInput input;
 	private const UIKitMenus menus;
-	/// How high the content is, without what the system keeps free below it.
+	/// How wide and high the content is, without what the system keeps free below it.
+	f64 width = 0.0;
 	f64 height = 0.0;
+	/// Whether this presentation is currently an anchored wide-window popover rather than a bottom sheet.
+	bool isPopover = false;
+	/// Last configured sheet detent fractions and active stop index.
+	Vector<f64> stops = [];
+	i64 activeStop = 0;
 	/// Whether the popover has ended.
 	bool isGone = false;
 
-	/// Puts `view`, which shows the popover `node`, into a page. `leave` is called after a person has pulled the sheet down.
-	UIKitSheet(UIKitBackend backend, Handle<View> node, UIView view, @ui Function<void(Handle<View>)> leave) {
+	/// Puts `view`, which shows the popover `node`, into a page. `leave` is called after a person dismisses it.
+	UIKitSheet(UIKitBackend backend, Handle<View> node, UIView view, @ui Function<void(Handle<View>)> leave, @ui Function<void(Handle<View>, i64)> detentChanged) {
 		UIViewController? controller = UIViewController_new();
 		UIView? page = UIView_new();
 		if (controller == null || page == null) {
@@ -50,10 +92,18 @@ class UIKitSheet {
 			try {
 				leave(node);
 			} catch (IError ignored) {}
+		}, (sheet) => {
+			try {
+				NSString? id = sheet != null ? NSObject_valueForKeyPath(sheet, makeNSString("selectedDetentIdentifier")) : null;
+				i64? index = id != null ? stopIndexOf(textOf(id)) : null;
+				if (index != null) {
+					detentChanged(node, index);
+				}
+			} catch (IError ignored) {}
 		});
 		self.heightAsked = UIKitSheetHeight((_context) => @weak(self).height || 0.0);
 		// The library knows the popover at the lower edge of the window, wherever UIKit moves the sheet.
-		self.input = UIKitInput(backend, page, () => @weak(backend)?.cornerOf(node) || Point());
+		self.input = UIKitInput(backend, page, () => @weak(backend)?.cornerOf(node) || Point(), false);
 		self.menus = UIKitMenus(page, (at) => {
 			Point corner = @weak(backend)?.cornerOf(node) || Point();
 			return @weak(backend)?.menuAt(Point(at.x + corner.x, at.y + corner.y));
@@ -62,25 +112,110 @@ class UIKitSheet {
 
 	bool hasMenu { get => self.menus.isOpen; }
 
-	/// Tells UIKit how the sheet looks. It forgets that with each time that the sheet closes.
-	void prepare() {
+	private void clearStopResolvers() {
+		while (!self.stopResolvers.isEmpty) {
+			StopResolver? resolver = self.stopResolvers.pop();
+			if (resolver != null) {
+				resolver.fn.close();
+			}
+		}
+	}
+
+	/// Syncs sheet detents or popover anchor mode with `tree`.
+	void syncMode(ViewTree tree) {
+		self.isPopover = !tree.isSheet(self.node);
+		Vector<f64> nextStops = stopsOf(tree, self.node);
+		i64 nextActive = activeStopOf(tree, self.node);
+		bool changed = !sameStops(nextStops, self.stops) || nextActive != self.activeStop;
+		self.stops = nextStops.clone();
+		self.activeStop = nextActive;
+		if (!self.isPopover && changed) {
+			UIPresentation? sheet = UIViewController_sheetPresentationController(self.controller);
+			if (sheet != null && !self.stops.isEmpty) {
+				i64 clamped = Math.clamp(self.activeStop, 0, self.stops.length - 1);
+				NSObject_setValue_forKey(sheet, makeNSString(f"stop_{clamped}"), makeNSString("selectedDetentIdentifier"));
+				UISheetPresentationController_invalidateDetents(sheet);
+			}
+		}
+	}
+
+	/// Tells UIKit how the sheet or anchored popover looks. It forgets that with each time that it closes.
+	void prepare(UIKitBackend backend, ViewTree tree) {
+		self.syncMode(tree);
+		if (self.isPopover) {
+			UIViewController_setModalPresentationStyle(self.controller, POPOVER_STYLE);
+			UIViewController_setPreferredContentSize(self.controller, CGSize(Math.max(FINGER, self.width), Math.max(FINGER, self.height)));
+			UIPresentation? pop = UIViewController_presentationController(self.controller);
+			if (pop == null) {
+				return;
+			}
+			UIPresentationController_setDelegate(pop, self.events);
+			PopoverAnchor? anchor = anchorOf(tree, self.node);
+			UIView? source = anchor != null && !anchor.target.isNone ? backend.viewOf(anchor.target) : null;
+			if (source != null) {
+				NSObject_setValue_forKeyPath(pop, source, makeNSString("sourceView"));
+				Rect? inner = anchor != null ? anchor.rect : null;
+				CGRect sourceRect = inner != null ? CGRect(CGPoint(inner.x, inner.y), CGSize(inner.width, inner.height)) : UIView_bounds(source);
+				NSMutableDictionary props = NSMutableDictionary_dictionaryWithCapacity(1);
+				NSMutableDictionary_setValue_forKey(props, NSValue_valueWithCGRect(sourceRect), makeNSString("sourceRect"));
+				NSObject_setValuesForKeysWithDictionary(pop, props);
+			}
+			return;
+		}
+		UIViewController_setModalPresentationStyle(self.controller, PAGE_SHEET);
 		UIPresentation? sheet = UIViewController_sheetPresentationController(self.controller);
 		if (sheet == null) {
 			return;
 		}
-		NSArray heights = NSMutableArray_arrayWithCapacity(1);
-		NSMutableArray_setObject_atIndexedSubscript(heights, UISheetPresentationControllerDetent_customDetentWithIdentifier_resolver(null, self.heightAsked), 0);
-		UISheetPresentationController_setDetents(sheet, heights);
+		self.clearStopResolvers();
+		if (self.stops.isEmpty) {
+			NSArray heights = NSMutableArray_arrayWithCapacity(1);
+			NSMutableArray_setObject_atIndexedSubscript(heights, UISheetPresentationControllerDetent_customDetentWithIdentifier_resolver(null, self.heightAsked), 0);
+			UISheetPresentationController_setDetents(sheet, heights);
+			NSObject_setValue_forKey(sheet, null, makeNSString("largestUndimmedDetentIdentifier"));
+		} else {
+			NSArray heights = NSMutableArray_arrayWithCapacity(u64(self.stops.length));
+			for (i64 i = 0; i < self.stops.length; i += 1) {
+				f64 fraction = self.stops[i];
+				UIKitSheetHeight resolver = UIKitSheetHeight((context) => {
+					try {
+						NSNumber? maxVal = context != null ? NSObject_valueForKey(context, makeNSString("maximumDetentValue")) : null;
+						f64 maxH = maxVal != null ? NSNumber_doubleValue(maxVal) : 0.0;
+						return maxH > 0.0 ? Math.max(FINGER, maxH * fraction) : (@weak(self).height || FINGER);
+					} catch (IError ignored) {
+						return @weak(self).height || FINGER;
+					}
+				});
+				StopResolver wrapped = StopResolver(resolver);
+				try {
+					UISheetPresentationControllerDetent detent = UISheetPresentationControllerDetent_customDetentWithIdentifier_resolver(makeNSString(f"stop_{i}"), wrapped.fn);
+					NSMutableArray_setObject_atIndexedSubscript(heights, detent, u64(i));
+					self.stopResolvers.push(wrapped);
+				} catch (IError error) {
+					wrapped.fn.close();
+					throw error;
+				}
+			}
+			UISheetPresentationController_setDetents(sheet, heights);
+			i64 clamped = Math.clamp(self.activeStop, 0, self.stops.length - 1);
+			NSObject_setValue_forKey(sheet, makeNSString(f"stop_{clamped}"), makeNSString("selectedDetentIdentifier"));
+			NSObject_setValue_forKey(sheet, self.stops.length > 1 ? makeNSString(f"stop_{self.stops.length - 2}") : null, makeNSString("largestUndimmedDetentIdentifier"));
+		}
 		UISheetPresentationController_setPrefersGrabberVisible(sheet, true);
 		UIPresentationController_setDelegate(sheet, self.events);
 	}
 
-	/// Makes the sheet as high as its content is now.
-	void resize(f64 height) {
-		if (self.height == height) {
+	/// Makes the sheet or popover match its content size now.
+	void resize(f64 width, f64 height) {
+		if (self.width == width && self.height == height) {
 			return;
 		}
+		self.width = width;
 		self.height = height;
+		if (self.isPopover) {
+			UIViewController_setPreferredContentSize(self.controller, CGSize(Math.max(FINGER, width), Math.max(FINGER, height)));
+			return;
+		}
 		UIPresentation? sheet = UIViewController_sheetPresentationController(self.controller);
 		if (sheet != null) {
 			UISheetPresentationController_invalidateDetents(sheet);
@@ -93,6 +228,9 @@ class UIKitSheet {
 		self.menus.close();
 		self.events.close();
 		self.heightAsked.close();
+		try {
+			self.clearStopResolvers();
+		} catch (IError ignored) {}
 	}
 }
 
@@ -144,18 +282,23 @@ class UIKitSheets {
 		}
 	}
 
-	/// Makes a sheet for the popover `node` as soon as the library says that it's one. The sheet has a ground and round corners itself, and
-	/// comes and goes as UIKit moves it, so the view has none of that.
+	/// Makes a native sheet or anchored popover for `node`. UIKit draws its chrome and backdrop itself.
 	void follow(ViewTree tree, Handle<View> node, UIView view) {
 		UIKitBackend? backend = self.backend;
-		if (backend == null || !tree.isSheet(node)) {
+		if (backend == null || !isNativePopover(backend, tree, node)) {
 			return;
 		}
-		if (!self.holds(node)) {
-			self.sheets.push(UIKitSheet(backend, node, view, (left) => {
+		UIKitSheet? sheet = self.sheetOf(node);
+		if (sheet == null) {
+			UIKitSheet made = UIKitSheet(backend, node, view, (left) => {
 				@weak(self)?.leave(left);
-			}));
+			}, (moved, stop) => {
+				@weak(self)?.selectStop(moved, stop);
+			});
+			self.sheets.push(made);
+			sheet = made;
 		}
+		sheet?.syncMode(tree);
 		UIVisualEffectView_setEffect(view, null);
 		CALayer_setCornerRadius(UIView_layer(view), 0.0);
 		UIView_setAlpha(view, 1.0);
@@ -163,13 +306,14 @@ class UIKitSheets {
 	}
 
 	/// Follows the size of the popover `node`.
-	void resize(Handle<View> node, f64 height) {
-		self.sheetOf(node)?.resize(height);
+	void resize(Handle<View> node, f64 width, f64 height) {
+		self.sheetOf(node)?.resize(width, height);
 	}
 
-	/// Whether the popover of `sheet` is open, and no question lies over it. That one is in the window, and the sheet would hide it.
+	/// Whether the popover of `sheet` is open in its current presentation mode, and no question lies over it.
 	private bool isWanted(ControlHost host, UIKitSheet sheet) {
-		if (sheet.isGone || !host.tree.isSheet(sheet.node) || !host.isShown(sheet.node)) {
+		UIKitBackend? backend = self.backend;
+		if (backend == null || sheet.isGone || !isNativePopover(backend, host.tree, sheet.node) || sheet.isPopover == host.tree.isSheet(sheet.node) || !host.isShown(sheet.node)) {
 			return false;
 		}
 		Handle<View> dialog = host.focus.dialog;
@@ -199,9 +343,10 @@ class UIKitSheets {
 			return;
 		}
 		ControlHost host = session.host;
+		UIKitBackend? backend = self.backend;
 		for (i64 i = 0; i < self.shown.length; i += 1) {
 			if (!self.isWanted(host, self.shown[i])) {
-				self.hideFrom(i, self.shown[i].isGone || host.tree.isSheet(self.shown[i].node));
+				self.hideFrom(i, self.shown[i].isGone || (backend != null && isNativePopover(backend, host.tree, self.shown[i].node)));
 				return;
 			}
 		}
@@ -211,7 +356,7 @@ class UIKitSheets {
 		}
 		for (i64 i = self.sheets.length - 1; i >= 0; i -= 1) {
 			UIKitSheet sheet = self.sheets[i];
-			bool isBack = !sheet.isGone && !host.tree.isSheet(sheet.node);
+			bool isBack = !sheet.isGone && (backend == null || !isNativePopover(backend, host.tree, sheet.node));
 			if ((sheet.isGone || isBack) && !self.isShown(sheet)) {
 				self.sheets.removeAt(i);
 				sheet.end();
@@ -221,9 +366,12 @@ class UIKitSheets {
 			}
 		}
 		for sheet in self.sheets {
-			if (!self.isShown(sheet) && self.isWanted(host, sheet)) {
-				self.show(sheet);
-				return;
+			if (!self.isShown(sheet) && backend != null && isNativePopover(backend, host.tree, sheet.node) && host.isShown(sheet.node)) {
+				sheet.syncMode(host.tree);
+				if (self.isWanted(host, sheet)) {
+					self.show(backend, host.tree, sheet);
+					return;
+				}
 			}
 		}
 	}
@@ -277,9 +425,9 @@ class UIKitSheets {
 		return i == 0 ? self.host : self.shown[i - 1].controller;
 	}
 
-	private void show(UIKitSheet sheet) {
+	private void show(UIKitBackend backend, ViewTree tree, UIKitSheet sheet) {
 		UIViewController below = self.below(self.shown.length);
-		sheet.prepare();
+		sheet.prepare(backend, tree);
 		self.shown.push(sheet);
 		self.isMoving = true;
 		UIViewController_presentViewController_animated_completion(below, sheet.controller, true, self.moved);
@@ -290,6 +438,17 @@ class UIKitSheets {
 			return;
 		}
 		self.backend?.giveKeys();
+	}
+
+	@noThrow private void selectStop(Handle<View> node, i64 stop) {
+		UISession? session = self.backend.session;
+		if (session != null && !session.isClosed && session.host.tree.isValid(node)) {
+			try {
+				setPopoverStop(session.host, node, stop);
+			} catch (IError error) {
+				session.report(error);
+			}
+		}
 	}
 
 	/// Takes the sheet number `i` away, and those over it.

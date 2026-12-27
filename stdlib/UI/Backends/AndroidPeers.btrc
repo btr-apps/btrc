@@ -1,12 +1,15 @@
 //! AndroidPeers: what `AndroidBackend` keeps for each node.
 
+import Library.Commands.{Command, Commands};
 import Library.Core.Collections.{Handle, HandleMap};
+import Library.Core.Time.DateTime;
 import Library.Geometry.{Point, Rect};
-import Library.Interop.Android.RawAndroidApp;
+import Library.Interop.Android.{RawAndroidApp, RawNDK};
 import Library.UI.Android.RawAndroid;
-import Library.UI.Backends.{AndroidControls, AndroidLook, AndroidPainter, AndroidSheets, AndroidText, AndroidWindow};
+import Library.UI.Backends.{AndroidControls, AndroidFades, AndroidLook, AndroidPainter, AndroidSheets, AndroidSliders, AndroidText, AndroidWindow};
 import Library.UI.ControlCatalog;
-import Library.UI.Tree.{ControlHost, ViewTree};
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.{ControlHost, FormParts, NodeHandlers, Session, ViewTree};
 import Library.UI.View.View;
 import Library.UI.Virtual.ScrollAxis;
 
@@ -389,4 +392,219 @@ void endPeer(NodePeer peer) {
 	}
 	View_setId(peer.view, NO_ID);
 	takeOut(peer.view);
+}
+
+/// `HapticFeedbackConstants` codes across API 29-36.
+const i32 HAPTIC_LONG_PRESS = 0;
+const i32 HAPTIC_VIRTUAL_KEY = 1;
+const i32 HAPTIC_KEYBOARD_TAP = 3;
+const i32 HAPTIC_CLOCK_TICK = 4;
+const i32 HAPTIC_CONFIRM = 16;
+const i32 HAPTIC_REJECT = 17;
+const i32 HAS_CONFIRM_HAPTICS = 30;
+
+/// Fires native Android haptic feedback for `Command.feels`.
+@noThrow void playAndroidHaptic(AndroidView root, HapticKind kind) {
+	if (kind == HapticKind.None) {
+		return;
+	}
+	try {
+		bool hasNew = android_get_device_api_level() >= HAS_CONFIRM_HAPTICS;
+		i32 code = HAPTIC_CLOCK_TICK;
+		switch (kind) {
+			case HapticKind.None:
+				return;
+			case HapticKind.Light, HapticKind.Select:
+				code = HAPTIC_CLOCK_TICK;
+			case HapticKind.Medium:
+				code = HAPTIC_KEYBOARD_TAP;
+			case HapticKind.Heavy:
+				code = HAPTIC_LONG_PRESS;
+			case HapticKind.Success:
+				code = hasNew ? HAPTIC_CONFIRM : HAPTIC_VIRTUAL_KEY;
+			case HapticKind.Warning, HapticKind.Error:
+				code = hasNew ? HAPTIC_REJECT : HAPTIC_LONG_PRESS;
+		}
+		View_performHapticFeedback(root, code);
+	} catch (IError ignored) {}
+}
+
+/// Formats `(year, month, day)` as ISO `YYYY-MM-DD`.
+string isoDateText(i64 year, i64 month, i64 day) {
+	string y = year < 10 ? f"000{year}" : year < 100 ? f"00{year}" : year < 1000 ? f"0{year}" : f"{year}";
+	string m = month < 10 ? f"0{month}" : f"{month}";
+	string d = day < 10 ? f"0{day}" : f"{day}";
+	return f"{y}-{m}-{d}";
+}
+
+/// Tracks an active native `DatePickerDialog` opened from a `DateField`.
+class AndroidDatePicker {
+	private AndroidDialog? shown = null;
+	private AndroidDatePicked? listener = null;
+
+	AndroidDatePicker() {}
+
+	void open(Context context, UISession session, Handle<View> handle) {
+		self.dismissCurrent();
+		i64 days = i64(Math.round(session.host.tree.valueOf(handle)));
+		var (year, month, day) = DateTime.civilFromDays(days);
+		AndroidDatePicked listener = AndroidDatePicked((_picker, y, m, d) => {
+			try {
+				if (!session.isClosed && session.host.tree.isValid(handle)) {
+					session.host.dispatchSetText(handle, isoDateText(i64(y), i64(m) + 1, i64(d)));
+					session.host.endTextEditing();
+					session.finishInput();
+				}
+			} catch (IError error) {
+				session.report(error);
+			}
+		});
+		AndroidDialog? opened = null;
+		try {
+			AndroidDialog dialog = DatePickerDialog_new(context, listener, i32(year), i32(month - 1), i32(day));
+			Dialog_show(dialog);
+			opened = dialog;
+		} catch (IError error) {
+			listener.close();
+			throw error;
+		}
+		self.shown = opened;
+		self.listener = listener;
+	}
+
+	@noThrow private void dismissCurrent() {
+		AndroidDialog? shown = self.shown;
+		self.shown = null;
+		if (shown != null) {
+			try {
+				Dialog_dismiss(shown);
+			} catch (IError ignored) {}
+		}
+		self.listener?.close();
+		self.listener = null;
+	}
+
+	@closes @noThrow void close() {
+		self.dismissCurrent();
+	}
+}
+
+/// Dispatches an Android control event for `handle`. Returns true when only another frame is needed without `finishInput`.
+bool dispatchAndroidUse(UISession session, AndroidSliders sliders, AndroidDatePicker datePicker, Context context, Handle<View> handle, NodePeer peer, AndroidView view) {
+	ControlHost host = session.host;
+	switch (peer.kind) {
+		case ControlKind.Button:
+			host.dispatchClick(handle);
+		case ControlKind.DateField:
+			datePicker.open(context, session, handle);
+		case ControlKind.Switch, ControlKind.Disclosure:
+			if (CompoundButton_isChecked(view) != host.tree.isChecked(handle)) {
+				host.dispatchToggle(handle);
+			}
+		case ControlKind.Slider:
+			sliders.move(host, handle, valueIn(host.tree, handle, view));
+			return true;
+		case ControlKind.RangeSlider:
+			f64 low = valueIn(host.tree, handle, view);
+			f64 high = Math.max(low, highValueOf(host.tree, handle));
+			dispatchRange(host, handle, low, high, false);
+			return true;
+		default:
+			return false;
+	}
+	return false;
+}
+
+/// Ends every live peer in `peers` and clears the map.
+void endAllPeers(HandleMap<View, NodePeer> peers) {
+	for peer in peers.slots {
+		if (peer != null) {
+			endPeer(peer);
+		}
+	}
+	peers.clear();
+}
+
+/// Applies `session`'s focus state for `handle` when a control loses or gains Android focus.
+void syncFocusChange(UISession session, HandleMap<View, NodePeer> peers, AndroidLook look, AndroidView view, Handle<View> handle, bool isHere) {
+	ControlHost host = session.host;
+	if (isTextControl(host.tree.kindOf(handle))) {
+		look.tintLine(view, isHere);
+		if (!isHere) {
+			takeText(host, peers, handle);
+		}
+	}
+	if (!isHere && host.editedNode == handle) {
+		host.endTextEditing();
+	}
+}
+
+/// Wires `Command.feels` haptics on `session` (unwiring `previous`), and sets one-tap activation.
+void wireAndroidSession(UISession? previous, UISession? session, @ui Function<void(HapticKind)> play) {
+	Commands? prev = previous.commands;
+	if (prev != null) {
+		prev.onFeel = null;
+	}
+	if (session != null) {
+		session.gestures.opensWithOneClick = true;
+		Commands? cmds = session.commands;
+		if (cmds != null) {
+			cmds.onFeel = play;
+		}
+	}
+}
+
+/// Updates painter, label measurer, and fade state for `handle` after `showProps`.
+void syncAndroidPeerExtras(ViewTree tree, Handle<View> handle, NodePeer peer, AndroidLook look, AndroidTextMeasurer measurer, AndroidFades fades, u64 dirtyMask) {
+	if (peer.painter != null && (dirtyMask & (PROP_BIT_IMAGE | PROP_BIT_ICON | PROP_BIT_FOREGROUND)) != 0) {
+		peer.painter?.showImage(tree.imageOf(handle), tree.imageFitOf(handle), tree.iconOf(handle), argbOf(tree.foregroundOf(handle) || look.colorOf(Ink.TextPrimary)));
+		peer.painter?.showCanvas(tree.drawingOf(handle));
+	}
+	if (peer.kind == ControlKind.Label && (dirtyMask & (PROP_BIT_TEXT | PROP_BIT_TITLE | PROP_BIT_FONT)) != 0) {
+		measurer.change(handle);
+	}
+	if ((dirtyMask & PROP_BIT_LAYOUT) != 0) {
+		fades.follow(handle, peer.view, tree.isLeaving(handle), tree.isVisible(handle));
+	}
+}
+
+/// Follows an Android scroll offset on `scroll` and dispatches camera + scroll updates to `session`.
+void followAndroidScroll(UISession session, Handle<View> node, ScrollPeer scroll, bool syncNow, @ui Function<void()> recenter) {
+	Point now = scroll.place;
+	f64 fromX = scroll.across.shown;
+	f64 fromY = scroll.down.shown;
+	f64 toX = scroll.across.follow(now.x);
+	f64 toY = scroll.down.follow(now.y);
+	if (scroll.across.document != now.x || scroll.down.document != now.y) {
+		recenter();
+	}
+	if (toX == fromX && toY == fromY) {
+		return;
+	}
+	ViewTree tree = session.host.tree;
+	f64 zoom = tree.viewportZoomOf(node);
+	tree.setViewportCamera(node, toX / zoom, toY / zoom, zoom);
+	session.host.dispatchScroll(node, toX - fromX, toY - fromY);
+	if (syncNow) {
+		session.sync();
+	}
+}
+
+/// Whether the window has any active text edit, modal layer, selection mode, or page stack that wants Back before Android exits.
+bool wantsAndroidBack(UISession session, Handle<View> front) {
+	ControlHost host = session.host;
+	if (!front.isNone || !host.editedNode.isNone || host.hasDialog) {
+		return true;
+	}
+	for (i64 slot = 0; slot < host.handlers.slotCount; slot += 1) {
+		Handle<View> node = host.handlers.handleAt(slot);
+		if (!host.tree.isValid(node) || !host.isShown(node)) {
+			continue;
+		}
+		NodeHandlers? h = host.handlers[node];
+		if (h != null && h.back != null || host.tree.kindOf(node) == ControlKind.Pages) {
+			return true;
+		}
+	}
+	return false;
 }

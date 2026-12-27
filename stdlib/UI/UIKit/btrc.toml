@@ -27,6 +27,7 @@ sdk-header = [
 	"Foundation/NSObjCRuntime.h", "Foundation/NSString.h", "Foundation/NSURL.h", "Foundation/NSArray.h", "Foundation/NSData.h",
 	"Foundation/NSDictionary.h", "Foundation/NSSet.h", "Foundation/NSValue.h", "Foundation/NSNull.h",
 	"Foundation/NSNotification.h", "Foundation/NSAttributedString.h", "Foundation/NSRunLoop.h",
+	"Foundation/NSDate.h", "Foundation/NSTimeZone.h", "Foundation/NSLocale.h", "Foundation/NSKeyValueCoding.h",
 	"CoreText/CTLine.h", "CoreText/CTStringAttributes.h", "CoreText/CTTypesetter.h",
 	"QuartzCore/CALayer.h", "QuartzCore/CATransaction.h", "QuartzCore/CADisplayLink.h", "QuartzCore/CAFrameRateRange.h",
 	"UniformTypeIdentifiers/UTType.h", "UniformTypeIdentifiers/UTCoreTypes.h",
@@ -49,10 +50,15 @@ symbols = [
 	"NSAttributedString.length", "NSAttributedString.alloc", "NSAttributedString.initWithString:attributes:",
 	"NSMutableDictionary.dictionaryWithCapacity:", "NSMutableDictionary.setObject:forKey:",
 	"NSMutableDictionary.setValue:forKey:", "NSMutableDictionary.setObject:forKeyedSubscript:", "NSDictionary.objectForKey:",
-	"NSDictionary.dictionaryWithObject:forKey:", "NSNumber.numberWithBool:", "NSNumber.numberWithDouble:", "NSNumber.boolValue", "NSBundle.mainBundle", "NSBundle.objectForInfoDictionaryKey:", "NSBundle.bundleWithIdentifier:", "NSBundle.localizedStringForKey:value:table:", "NSNull.null", "NSValue.CGRectValue",
+	"NSDictionary.dictionaryWithObject:forKey:", "NSNumber.numberWithBool:", "NSNumber.numberWithDouble:", "NSNumber.boolValue", "NSNumber.doubleValue", "NSBundle.mainBundle", "NSBundle.objectForInfoDictionaryKey:", "NSBundle.bundleWithIdentifier:", "NSBundle.localizedStringForKey:value:table:", "NSNull.null", "NSValue.CGRectValue", "NSValue.valueWithCGRect:",
+	"NSLocale.currentLocale", "NSLocale.localeIdentifier",
+	"NSDate.dateWithTimeIntervalSince1970:", "NSDate.timeIntervalSince1970",
+	"NSTimeZone.timeZoneForSecondsFromGMT:",
+	"NSObject.setValue:forKey:", "NSObject.setValue:forKeyPath:", "NSObject.setValuesForKeysWithDictionary:",
+	"NSObject.valueForKey:", "NSObject.valueForKeyPath:",
 	"NSString.stringWithCharacters:length:", "NSString.length", "NSString.characterAtIndex:",
 	"NSString.dataUsingEncoding:allowLossyConversion:",
-	"NSArray.count", "NSArray.objectAtIndex:", "NSMutableArray.arrayWithCapacity:", "NSMutableArray.addObject:",
+	"NSArray.count", "NSArray.objectAtIndex:", "NSArray.lastObject", "NSMutableArray.arrayWithCapacity:", "NSMutableArray.addObject:",
 	"NSMutableArray.insertObject:atIndex:", "NSMutableArray.setObject:atIndexedSubscript:", "NSArray.arrayWithObject:",
 	"NSArray.objectAtIndexedSubscript:", "NSArray.firstObject",
 	"NSSet.anyObject", "NSSet.count", "NSSet.allObjects",
@@ -79,7 +85,7 @@ symbols = [
 	"UISceneDidActivateNotification", "UISceneWillDeactivateNotification",
 	"UIApplicationWillTerminateNotification", "UIApplication.supportsMultipleScenes",
 	"UIApplication.requestSceneSessionActivation:userActivity:options:errorHandler:", "UIContentSizeCategoryDidChangeNotification", "UIKeyboardWillChangeFrameNotification", "UIKeyboardFrameEndUserInfoKey",
-	"UIScene.setTitle:", "UIScene.activationState", "UIWindowScene.screen",
+	"UIScene.setTitle:", "UIScene.activationState", "UIWindowScene.screen", "UIWindowScene.sizeRestrictions", "UISceneSizeRestrictions.setMinimumSize:",
 	"UIScreen.maximumFramesPerSecond", "UIScreen.nativeScale", "UIScreen.coordinateSpace",
 	"UIWindow.alloc", "UIWindow.new", "UIWindow.initWithWindowScene:", "UIWindow.setRootViewController:", "UIWindow.rootViewController",
 	"UIWindow.makeKeyAndVisible", "UICoordinateSpace.convertRect:fromCoordinateSpace:", "UIWindow.windowScene", "UIWindow.setWindowScene:",
@@ -96,6 +102,11 @@ symbols = [
 	"UIViewController.sheetPresentationController", "UIViewController.presentationController",
 	"UIViewController.setPreferredContentSize:", "UIViewController.becomeFirstResponder", "UIAccessibilityDarkerSystemColorsEnabled",
 	"UIAccessibilityIsReduceMotionEnabled", "UIAccessibilityReduceMotionStatusDidChangeNotification",
+	"UIAccessibilityIsReduceTransparencyEnabled", "UIAccessibilityReduceTransparencyStatusDidChangeNotification",
+	"UIAccessibilityIsBoldTextEnabled", "UIAccessibilityBoldTextStatusDidChangeNotification",
+	"UIAccessibilityShouldDifferentiateWithoutColor", "UIAccessibilityShouldDifferentiateWithoutColorDidChangeNotification",
+	"UIAccessibilityIsOnOffSwitchLabelsEnabled", "UIAccessibilityOnOffSwitchLabelsDidChangeNotification",
+	"UIAccessibilityIsInvertColorsEnabled", "UIAccessibilityInvertColorsStatusDidChangeNotification",
 	"UIPresentationController.setDelegate:",
 	"UISheetPresentationController.setDetents:", "UISheetPresentationController.setPrefersGrabberVisible:", "UISheetPresentationController.invalidateDetents",
 	"UISheetPresentationControllerDetent.customDetentWithIdentifier:resolver:",
@@ -104,14 +115,15 @@ symbols = [
 	"UIView.inheritedAnimationDuration", "UIView.setHidden:", "UIView.isHidden", "UIView.bringSubviewToFront:", "UIView.setAlpha:", "UIView.layer", "UIView.setBackgroundColor:", "UIView.setClipsToBounds:",
 	"UIView.setUserInteractionEnabled:", "UIView.safeAreaInsets", "UIView.setOverrideUserInterfaceStyle:",
 	"UIView.overrideUserInterfaceStyle", "UIView.traitOverrides", "UIView.updateTraitsIfNeeded", "UIMutableTraits.setAccessibilityContrast:", "UIView.sizeThatFits:", "UIView.layoutIfNeeded", "UIView.setNeedsLayout", "UIView.setContentMode:",
-	"UIView.setAutoresizingMask:", "UIView.addGestureRecognizer:", "UIView.superview", "UIView.convertRect:fromView:", "UIView.window",
+	"UIView.setAutoresizingMask:", "UIView.addGestureRecognizer:", "UIView.superview", "UIView.subviews", "UIView.convertRect:fromView:", "UIView.window",
 	"UIView.drawViewHierarchyInRect:afterScreenUpdates:", "UIGraphicsPushContext", "UIGraphicsPopContext", "UIView.isDescendantOfView:", "UIView.setTintColor:", "UIView.traitCollection", "UIView.intrinsicContentSize",
 	"UIView.setAccessibilityLabel:", "UIView.accessibilityLabel", "UIView.setAccessibilityValue:", "UIView.setIsAccessibilityElement:", "UIView.isAccessibilityElement",
 	"UIView.setAccessibilityTraits:", "UIView.setAccessibilityViewIsModal:", "UIView.setAccessibilityCustomActions:",
 	"UIView.accessibilityElementsHidden", "UIView.setAccessibilityElementsHidden:", "UIView.setAccessibilityExpandedStatus:",
+	"UIView.setAccessibilityIgnoresInvertColors:",
 	"UIAccessibilityTraitButton", "UIAccessibilityTraitImage", "UIAccessibilityTraitHeader", "UIAccessibilityTraitSelected",
-	"UIAccessibilityTraitStaticText", "UIView.setAccessibilityElementsBlock:", "UIView.setAccessibilityValueBlock:", "UIView.accessibilityElementIsFocused",
-	"UIAccessibilityPostNotification", "UIAccessibilityLayoutChangedNotification", "NSArray.arrayByAddingObject:",
+	"UIAccessibilityTraitStaticText", "UIAccessibilityTraitTabBar", "UIView.setAccessibilityElementsBlock:", "UIView.setAccessibilityValueBlock:", "UIView.accessibilityElementIsFocused",
+	"UIAccessibilityPostNotification", "UIAccessibilityPostAnnouncement", "UIAccessibilityLayoutChangedNotification", "UIAccessibilityAnnouncementNotification", "NSArray.arrayByAddingObject:",
 	"UIContentSizeCategoryAdjusting.setAdjustsFontForContentSizeCategory:",
 	"UIResponder.becomeFirstResponder", "UIResponder.resignFirstResponder", "UIResponder.isFirstResponder",
 	"UIResponder.pressesBegan:withEvent:",
@@ -139,15 +151,23 @@ symbols = [
 	"UIButtonConfiguration.setAttributedTitle:", "UIButtonConfiguration.attributedTitle", "UIButtonConfiguration.setTitle:", "UIButtonConfiguration.title",
 	"UIButtonConfiguration.setImage:", "UIButtonConfiguration.setPreferredSymbolConfigurationForImage:", "UIImageSymbolConfiguration.configurationWithPointSize:weight:", "UIButtonConfiguration.setImagePadding:", "UIButtonConfiguration.setIndicator:",
 	"UIButtonConfiguration.setBaseForegroundColor:", "UIButtonConfiguration.setBaseBackgroundColor:",
-	"UIButtonConfiguration.setContentInsets:", "UIButtonConfiguration.contentInsets", "UIButtonConfiguration.setTitleLineBreakMode:",
+	"UIButtonConfiguration.setContentInsets:", "UIButtonConfiguration.contentInsets", "UIButtonConfiguration.setTitleLineBreakMode:", "UIButtonConfiguration.setCornerStyle:",
 	"UILabel.new", "UILabel.setText:", "UILabel.text", "UILabel.setFont:", "UILabel.setTextColor:", "UILabel.setNumberOfLines:",
 	"UILabel.setLineBreakMode:", "UILabel.setLineBreakStrategy:",
 	"UITextField.new", "UISearchTextField.new", "UITextField.setText:", "UITextField.text", "UITextField.setPlaceholder:",
 	"UITextField.setFont:", "UITextField.setTextColor:", "UITextField.setBorderStyle:", "UITextField.setDelegate:",
-	"UITextField.setClearButtonMode:", "UITextInput.markedTextRange", "UITextInputTraits.setReturnKeyType:",
+	"UITextField.setClearButtonMode:", "UITextField.setRightView:", "UITextField.setRightViewMode:",
+	"UITextInput.markedTextRange", "UITextInputTraits.setReturnKeyType:", "UITextInputTraits.setKeyboardType:", "UITextInputTraits.setSecureTextEntry:",
+	"UIStepper.new", "UIStepper.setMinimumValue:", "UIStepper.setMaximumValue:", "UIStepper.setStepValue:",
+	"UIStepper.setValue:", "UIStepper.value", "UIStepper.setWraps:", "UIStepper.setContinuous:",
+	"UIDatePicker.new", "UIDatePicker.setDatePickerMode:", "UIDatePicker.setPreferredDatePickerStyle:",
+	"UIDatePicker.setTimeZone:", "UIDatePicker.setDate:animated:", "UIDatePicker.date",
+	"UIColorWell.new", "UIColorWell.setSupportsAlpha:", "UIColorWell.setSelectedColor:", "UIColorWell.selectedColor", "UIColorWell.setTitle:",
+	"UIRefreshControl.new", "UIRefreshControl.endRefreshing", "UIScrollView.setRefreshControl:",
 	"UISlider.new", "UISlider.setMinimumValue:", "UISlider.setMaximumValue:", "UISlider.setValue:animated:", "UISlider.value",
 	"UISwitch.new", "UISwitch.setOn:animated:", "UISwitch.isOn", "UISwitch.setOnTintColor:",
 	"UISegmentedControl.new", "UISegmentedControl.removeAllSegments", "UISegmentedControl.insertSegmentWithTitle:atIndex:animated:",
+	"UISegmentedControl.insertSegmentWithImage:atIndex:animated:",
 	"UISegmentedControl.numberOfSegments", "UISegmentedControl.setSelectedSegmentIndex:", "UISegmentedControl.selectedSegmentIndex",
 	"UIProgressView.new", "UIProgressView.setProgress:animated:", "UIProgressView.progress", "UIProgressView.setProgressTintColor:",
 	"UIImageView.new", "UIImageView.setImage:", "UIImageView.image", "UIImage.systemImageNamed:",
@@ -182,6 +202,11 @@ symbols = [
 	"UIGestureRecognizer.setCancelsTouchesInView:", "UIGestureRecognizer.setDelaysTouchesEnded:",
 	"UIGestureRecognizer.addTarget:action:", "UIGestureRecognizer.setEnabled:", "UIGestureRecognizer.setAllowedTouchTypes:",
 	"UIPinchGestureRecognizer.new", "UIPinchGestureRecognizer.scale", "UIPinchGestureRecognizer.setScale:",
+	"UIScreenEdgePanGestureRecognizer.new", "UIScreenEdgePanGestureRecognizer.setEdges:",
+	"UIPanGestureRecognizer.translationInView:", "UIPanGestureRecognizer.velocityInView:",
+	"UIImpactFeedbackGenerator.alloc", "UIImpactFeedbackGenerator.initWithStyle:", "UIImpactFeedbackGenerator.impactOccurred",
+	"UISelectionFeedbackGenerator.new", "UISelectionFeedbackGenerator.selectionChanged",
+	"UINotificationFeedbackGenerator.new", "UINotificationFeedbackGenerator.notificationOccurred:",
 	"UILongPressGestureRecognizer.new", "UITapGestureRecognizer.new", "UITapGestureRecognizer.setButtonMaskRequired:",
 	"UITouch.locationInView:", "UITouch.timestamp", "UITouch.view", "UITouch.type",
 	"UIEvent.modifierFlags", "UIEvent.coalescedTouchesForTouch:", "UIEvent.buttonMask",
@@ -202,7 +227,7 @@ symbols = [
 	"UIMenuFile", "UIMenuEdit", "UIMenuFormat", "UIMenuView", "UIMenuWindow", "UIMenuHelp",
 	"UICommand.commandWithTitle:image:action:propertyList:", "UICommand.propertyList", "UICommand.setState:", "UICommand.setAttributes:", "UICommand.setTitle:", "UIMenuUndoRedo", "UIMenuBuilder.removeMenuForIdentifier:",
 	"UIKeyCommand.commandWithTitle:image:action:input:modifierFlags:propertyList:",
-	"UIKeyCommand.keyCommandWithInput:modifierFlags:action:", "UIKeyCommand.setWantsPriorityOverSystemBehavior:", "UIKeyCommand.modifierFlags",
+	"UIKeyCommand.keyCommandWithInput:modifierFlags:action:", "UIKeyCommand.setWantsPriorityOverSystemBehavior:", "UIKeyCommand.modifierFlags", "UIKeyCommand.input",
 	"UIButton.isHeld",
 	"UIKeyInputUpArrow", "UIKeyInputDownArrow", "UIKeyInputLeftArrow", "UIKeyInputRightArrow", "UIKeyInputEscape", "UIKeyInputPageUp",
 	"UIKeyInputPageDown", "UIKeyInputHome", "UIKeyInputEnd", "UIKeyInputDelete",
@@ -217,6 +242,7 @@ ObjcClass = { types = ["Class"], ownership = "borrowed" }
 UIView = { types = [
 	"UIResponder", "UIWindow", "UIView", "UIControl", "UIButton", "UILabel", "UITextField", "UISearchTextField", "UISlider",
 	"UISwitch", "UISegmentedControl", "UIProgressView", "UIImageView", "UIVisualEffectView", "UIScrollView",
+	"UIStepper", "UIDatePicker", "UIColorWell", "UIRefreshControl",
 	"UITextInput", "UITextInputTraits", "UIContentSizeCategoryAdjusting", "UICoordinateSpace", "UINavigationBar", "UITableView", "UITableViewCell", "UITableViewHeaderFooterView",
 ] }
 NSIndexPath = { types = ["NSIndexPath"] }
@@ -224,8 +250,13 @@ UILayoutGuide = { types = ["UILayoutGuide"] }
 UIViewController = { types = ["UIViewController", "UIDocumentPickerViewController", "UINavigationController", "UIAlertController"] }
 UINavigationItem = { types = ["UINavigationItem"] }
 UIAlertAction = { types = ["UIAlertAction"] }
-UIPresentation = { types = ["UIPresentationController", "UISheetPresentationController"] }
-UIGestureRecognizer = { types = ["UIGestureRecognizer", "UIPinchGestureRecognizer", "UILongPressGestureRecognizer", "UITapGestureRecognizer"] }
+UIPresentation = { types = ["UIPresentationController", "UISheetPresentationController", "NSObject"] }
+UIGestureRecognizer = { types = ["UIGestureRecognizer", "UIPinchGestureRecognizer", "UIPanGestureRecognizer", "UIScreenEdgePanGestureRecognizer", "UILongPressGestureRecognizer", "UITapGestureRecognizer"] }
+UIFeedbackGenerator = { types = ["UIFeedbackGenerator", "UIImpactFeedbackGenerator", "UISelectionFeedbackGenerator", "UINotificationFeedbackGenerator"] }
+NSLocale = { types = ["NSLocale"] }
+NSDate = { types = ["NSDate"] }
+NSTimeZone = { types = ["NSTimeZone"] }
+UISceneSizeRestrictions = { types = ["UISceneSizeRestrictions"] }
 UIEvent = { types = ["UIEvent", "UIPressesEvent"] }
 UIVisualEffect = { types = ["UIVisualEffect", "UIBlurEffect", "UIGlassEffect", "UIGlassContainerEffect"] }
 UIMenuElement = { types = ["UIMenuElement", "UIMenu", "UIAction", "UICommand", "UIKeyCommand"] }
@@ -261,7 +292,6 @@ UISheetPresentationControllerDetent = { types = ["UISheetPresentationControllerD
 CADisplayLink = { types = ["CADisplayLink"] }
 CFRunLoopObserver = { types = ["CFRunLoopObserverRef"], retain = "CFRetain", release = "CFRelease" }
 NSError = { types = ["NSError"] }
-UIKitDetentContext = { types = ["id"] }
 CgDecodePtr = { types = ["CGFloat *"], ownership = "borrowed", nullable = true }
 
 # The rows of the table that a form takes its numbers from.
@@ -355,6 +385,18 @@ CTLineGetTypographicBounds = { parameters = { ascent = "out", descent = "out", l
 "UIView.addInteraction:" = { parameters = { interaction = "handle:UIContextMenuInteraction" } }
 "NSArray.arrayWithObject:" = { parameters = { anObject = "handle:NSURL" } }
 "NSArray.objectAtIndex:" = { result = "nullable_handle:NSURL" }
+"NSArray.lastObject" = { result = "nullable_handle:UIView" }
+"NSObject.setValue:forKey:" = { parameters = { value = "nullable_handle:NSString" } }
+"NSObject.setValue:forKeyPath:" = { parameters = { value = "nullable_handle:UIView" } }
+"NSObject.valueForKey:" = { result = "nullable_handle:NSNumber" }
+"NSObject.valueForKeyPath:" = { result = "nullable_handle:NSString" }
+"UIScrollView.setRefreshControl:" = { parameters = { refreshControl = "nullable_handle:UIView" } }
+"UITextField.setRightView:" = { parameters = { rightView = "nullable_handle:UIView" } }
+"UIDatePicker.setTimeZone:" = { parameters = { timeZone = "nullable_handle:NSTimeZone" } }
+"UIColorWell.setSelectedColor:" = { parameters = { selectedColor = "nullable_handle:UIColor" } }
+"UIColorWell.setTitle:" = { parameters = { title = "nullable_handle:NSString" } }
+"UIColorWell.selectedColor" = { result = "nullable_handle:UIColor" }
+"UIWindowScene.sizeRestrictions" = { result = "nullable_handle:UISceneSizeRestrictions" }
 "NSArray.objectAtIndexedSubscript:" = { result = "nullable_handle:UITouch" }
 "NSArray.firstObject" = { result = "nullable_handle:UIPress" }
 "NSSet.anyObject" = { result = "nullable_handle:UITouch" }
@@ -372,6 +414,7 @@ CTLineGetTypographicBounds = { parameters = { ascent = "out", descent = "out", l
 "UIView.setAccessibilityElementsBlock:" = { parameters = { accessibilityElementsBlock = "callback_fn:UIKitElementsAsked" } }
 "UIView.setAccessibilityValueBlock:" = { parameters = { accessibilityValueBlock = "callback_fn:UIKitValueAsked" } }
 UIAccessibilityPostNotification = { parameters = { argument = "nullable_handle:UIView" } }
+UIAccessibilityPostAnnouncement = { of = "UIAccessibilityPostNotification", parameters = { argument = "nullable_handle:NSString" } }
 "UIControl.addTarget:action:forControlEvents:" = { parameters = { target = "nullable_handle:UIKitActionTarget" } }
 "UIControl.removeTarget:action:forControlEvents:" = { parameters = { target = "nullable_handle:UIKitActionTarget" } }
 "UITableView.setDataSource:" = { parameters = { dataSource = "nullable_handle:UIKitTableRows" } }
@@ -410,6 +453,9 @@ methods = [
 		{ name = "note", c-type = "id", role = "handle", handle = "NSNotification" },
 	] },
 	{ name = "onMotion", selector = "onMotion:", c-result = "void", result = "void", encoding = "v@:@", params = [
+		{ name = "note", c-type = "id", role = "handle", handle = "NSNotification" },
+	] },
+	{ name = "onAccessibility", selector = "onAccessibility:", c-result = "void", result = "void", encoding = "v@:@", params = [
 		{ name = "note", c-type = "id", role = "handle", handle = "NSNotification" },
 	] },
 	{ name = "onEnding", selector = "onEnding:", c-result = "void", result = "void", encoding = "v@:@", params = [
@@ -593,10 +639,13 @@ name = "UIKitSheetEvents"
 objc-name = "BtrcUiKitSheetEvents"
 thread = "ui"
 super = "NSObject"
-protocols = ["UIAdaptivePresentationControllerDelegate"]
+protocols = ["UIAdaptivePresentationControllerDelegate", "UISheetPresentationControllerDelegate"]
 methods = [
 	{ name = "onDismissed", selector = "presentationControllerDidDismiss:", c-result = "void", result = "void", encoding = "v@:@", params = [
 		{ name = "sheet", c-type = "uintptr_t", type = "u64" },
+	] },
+	{ name = "onDetentChanged", selector = "sheetPresentationControllerDidChangeSelectedDetentIdentifier:", c-result = "void", result = "void", encoding = "v@:@", params = [
+		{ name = "sheet", c-type = "id", role = "handle", handle = "UIPresentation" },
 	] },
 ]
 
@@ -695,7 +744,7 @@ mode = "objcBlock"
 c-result = "double"
 result = "f64"
 closed-value = "0.0"
-params = [{ name = "context", c-type = "id", role = "handle", handle = "UIKitDetentContext" }]
+params = [{ name = "context", c-type = "id", role = "handle", handle = "UIPresentation" }]
 
 # The system gave the app no other window.
 [[native.bindings.callbacks]]

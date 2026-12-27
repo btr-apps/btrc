@@ -1,5 +1,6 @@
 //! AndroidLook: the theme of Android that a person has chosen: its colors, its text sizes, and how a list of settings looks in it.
 
+import Library.Core.Text.Locale;
 import Library.Geometry.Rect;
 import Library.Image.Color;
 import Library.Interop.Android.{RawAndroidApp, RawNDK};
@@ -7,6 +8,7 @@ import Library.UI.Android.RawAndroid;
 import Library.UI.Backends.AndroidControls;
 import Library.UI.ControlCatalog;
 import Library.UI.Layout.{FormLook, LayoutAlign, ViewLook};
+import Library.UI.Person;
 import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
 
@@ -67,9 +69,9 @@ const i32 GRAVITY_RAIL = 0x17;
 const u8 BUTTON_ALPHA = 0x29;
 /// How much darker or lighter a color gets at once that can't be read.
 const i32 SHARE_STEP = 8;
-/// The corner of the system's button, the room above and below it in its view, and a unit of the room at its sides and in it, in points.
-const f64 BUTTON_CORNER = 4.0;
-const f64 BUTTON_ROOM_DOWN = 6.0;
+/// The corner of a Material 3 Expressive pill button, the room above and below it in its view, and a unit of padding, in points.
+const f64 BUTTON_CORNER = 24.0;
+const f64 BUTTON_ROOM_DOWN = 4.0;
 /// How far the mark around a button in a row goes beyond its text, and its corners, in points.
 const f64 MARK_ROOM = 8.0;
 const f64 MARK_CORNER = 12.0;
@@ -80,6 +82,8 @@ const f64 OUTLINE = 1.5;
 const i32 LARGEST_PADDING = 1;
 /// How much of its color the title of a button has that can't be pressed, by Material.
 const u8 DISABLED_ALPHA = 0x61;
+/// The first API level with `font_weight_adjustment` and `WindowManager.isCrossWindowBlurEnabled`.
+const i32 HAS_BOLD_AND_BLUR = 31;
 
 /// What Android always has, such as a constant of an enum, though its class files don't say so.
 T always<T>(T? found) {
@@ -126,14 +130,14 @@ class AndroidFont {
 	const f64 lineHeight;
 	const f64 leading;
 
-	AndroidFont(TextFont font, i32 style, Context context) {
+	AndroidFont(TextFont font, i32 style, Context context, i32 weightBoost = 0) {
 		self.font = font;
 		self.style = style;
 		AndroidView sample = makeText(context);
 		self.sample = sample;
 		// Android looks at these when the text changes after it was measured.
 		View_setLayoutParams(sample, FrameLayout_LayoutParams_new(AS_LARGE_AS_CONTENT, AS_LARGE_AS_CONTENT, AT_TOP_LEFT));
-		dressText(sample, font, style);
+		dressText(sample, font, style, weightBoost);
 		Paint? paint = TextView_getPaint(sample);
 		if (paint == null) {
 			throw PlatformError("TextView.getPaint", -1);
@@ -145,8 +149,8 @@ class AndroidFont {
 	}
 
 	/// Gives `text` this font. A style has a color too, which the caller sets again.
-	void dress(AndroidView text) {
-		dressText(text, self.font, self.style);
+	void dress(AndroidView text, i32 weightBoost = 0) {
+		dressText(text, self.font, self.style, weightBoost);
 	}
 }
 
@@ -171,29 +175,30 @@ i32 weightOf(FontWeight weight) {
 	}
 }
 
-/// Gives `text` the `style` of the theme, or `font` where that is 0.
-void dressText(AndroidView text, TextFont font, i32 style) {
+/// Gives `text` the `style` of the theme, or `font` where that is 0, adding Android's `weightBoost` when Bold Text is enabled.
+void dressText(AndroidView text, TextFont font, i32 style, i32 weightBoost = 0) {
 	if (style != 0) {
 		TextView_setTextAppearance(text, style);
 	} else {
 		TextView_setTextSize(text, UNIT_TEXT, f32(font.size));
-		TextView_setTypeface(text, Typeface_create(null, weightOf(font.weight), false));
+		TextView_setTypeface(text, Typeface_create(null, Math.clamp(weightOf(font.weight) + weightBoost, 100, 900), false));
 	}
-	dressFamily(text, font);
+	dressFamily(text, font, weightBoost);
 	// The feature of a font that makes its digits equally wide.
 	TextView_setFontFeatureSettings(text, font.hasEqualDigits ? "tnum" : "");
 }
 
 /// Gives `text` the family that `font` has of the app's own, in the weight that it shows now. Android takes its own for one that it hasn't
 /// got.
-void dressFamily(AndroidView text, TextFont font) {
+void dressFamily(AndroidView text, TextFont font, i32 weightBoost = 0) {
 	string? family = font.family;
-	if (family == null) {
+	if (family == null && weightBoost == 0) {
 		return;
 	}
 	Typeface? now = TextView_getTypeface(text);
-	Typeface? own = Typeface_create_1(family, 0);
-	TextView_setTypeface(text, Typeface_create(own, now != null ? Typeface_getWeight(now) : weightOf(font.weight), false));
+	Typeface? own = family != null ? Typeface_create_1(family, 0) : now;
+	i32 baseWeight = now != null ? Typeface_getWeight(now) : weightOf(font.weight);
+	TextView_setTypeface(text, Typeface_create(own, Math.clamp(baseWeight + weightBoost, 100, 900), false));
 }
 
 /// What `read` finds for the attribute `name` in the theme of `context`.
@@ -240,6 +245,9 @@ class AndroidLook {
 	const f64 textScale;
 	/// Whether the person's language is written from right to left.
 	const bool isMirrored;
+	/// System locale tag (BCP-47) and font weight adjustment (Android 12+ Bold Text).
+	const string locale;
+	const i32 fontWeightAdjustment;
 	private Vector<Color?> colors = [];
 	private const Vector<AndroidFont> fonts = [];
 	private FormLook? knownForm = null;
@@ -258,6 +266,8 @@ class AndroidLook {
 		Resources? resources = Context_getResources(context);
 		Configuration? now = resources != null ? Resources_getConfiguration(resources) : null;
 		self.isMirrored = now != null && Configuration_getLayoutDirection(now) == RIGHT_TO_LEFT;
+		self.locale = localeIn(now);
+		self.fontWeightAdjustment = readFontWeightAdjustment(context);
 	}
 
 	/// The theme that the person has now.
@@ -268,7 +278,28 @@ class AndroidLook {
 
 	/// Whether nothing that a view keeps has changed, such as the density of the display or the size of the texts.
 	bool isStillThatOf(Context context) {
-		return self.density == lengthIn(context, UNIT_POINT, 1.0) && self.textScale == lengthIn(context, UNIT_TEXT, USUAL_TEXT) / (self.density * f64(USUAL_TEXT));
+		return self.density == lengthIn(context, UNIT_POINT, 1.0) && self.textScale == lengthIn(context, UNIT_TEXT, USUAL_TEXT) / (self.density * f64(USUAL_TEXT)) && self.fontWeightAdjustment == readFontWeightAdjustment(context);
+	}
+
+	/// All person settings readable from Android now.
+	Person personOf(bool hasHighContrast, WindowManager? wm) {
+		bool lessTransparency = false;
+		if (wm != null && android_get_device_api_level() >= HAS_BOLD_AND_BLUR) {
+			lessTransparency = !WindowManager_isCrossWindowBlurEnabled(wm);
+		}
+		return Person(
+			moreContrast = hasHighContrast,
+			lessMotion = !ValueAnimator_areAnimatorsEnabled(),
+			lessTransparency = lessTransparency,
+			boldText = self.fontWeightAdjustment > 0,
+			shapesBesideColors = false,
+			marksOnSwitches = false,
+			invertedColors = readInvertedColors(self.context),
+			opensWithOneTap = true,
+			direction = self.isMirrored ? Direction.RightToLeft : Direction.LeftToRight,
+			locale = self.locale,
+			textSize = self.textScale,
+		);
 	}
 
 	/// The color that the theme has for the attribute `name`.
@@ -332,12 +363,19 @@ class AndroidLook {
 	private Color colorFor(Ink ink) {
 		switch (ink) {
 			case Ink.Surface:
-				// Android has one color for both, so an app that chooses one for its window has chosen this one too.
-				return self.colorOf(Ink.Canvas);
+				Color canvas = self.colorOf(Ink.Canvas);
+				if (self.mode == ThemeMode.HighContrast) {
+					return canvas;
+				}
+				if (self.ownOf(Ink.Canvas) != null) {
+					return self.ownOf(Ink.Elevated) || canvas;
+				}
+				Color? container = self.palette(system_surface_container_light(), system_surface_container_dark());
+				return container != null && container != canvas ? container : self.palette(system_surface_container_high_light(), system_surface_container_high_dark()) || self.attribute(colorBackgroundFloating(), ink);
 			case Ink.Canvas:
 				return self.attribute(colorBackground(), ink);
 			case Ink.Elevated:
-				return self.attribute(colorBackgroundFloating(), ink);
+				return self.mode == ThemeMode.HighContrast ? self.attribute(colorBackgroundFloating(), ink) : self.palette(system_surface_container_high_light(), system_surface_container_high_dark()) || self.attribute(colorBackgroundFloating(), ink);
 			case Ink.TextPrimary:
 				return self.attribute(textColorPrimary(), ink);
 			case Ink.TextSecondary:
@@ -349,7 +387,7 @@ class AndroidLook {
 				Color accent = self.colorOf(Ink.Accent);
 				return text.contrast(accent) >= self.leastContrast ? text : Color.white.contrast(accent) > Color.black.contrast(accent) ? Color.white : Color.black;
 			case Ink.Border:
-				return self.colorOf(Ink.TextPrimary).withAlpha(HAIRLINE_ALPHA);
+				return self.mode == ThemeMode.HighContrast ? self.colorOf(Ink.TextPrimary) : self.colorOf(Ink.TextPrimary).withAlpha(HAIRLINE_ALPHA);
 			case Ink.Danger:
 				return self.readable(self.palette(system_error_light(), system_error_dark()) || self.attribute(colorError(), ink), self.colorOf(Ink.Canvas));
 			case Ink.Selection:
@@ -367,7 +405,7 @@ class AndroidLook {
 				return known;
 			}
 		}
-		AndroidFont made = AndroidFont(font, role != null ? self.styleOf(role) : 0, self.context);
+		AndroidFont made = AndroidFont(font, role != null ? self.styleOf(role) : 0, self.context, self.fontWeightAdjustment);
 		self.fonts.push(made);
 		return made;
 	}
@@ -423,24 +461,36 @@ class AndroidLook {
 		return made;
 	}
 
-	/// The shape of the system's button, with its outline at the view's sides and the system's room around its title.
-	private Drawable buttonShape(Color ground, Color line) {
+	/// Material 3 Expressive stadium-pill button shape with ripple, optional outline, and overridable corner radius.
+	private Drawable buttonShape(Color ground, Color? line, f64 corner, bool isIconOnly) {
 		Drawable shape = GradientDrawable_new();
 		GradientDrawable_setColor(shape, argbOf(ground));
-		GradientDrawable_setStroke(shape, i32(Math.max(1.0, Math.round(OUTLINE * self.density))), argbOf(line));
-		GradientDrawable_setCornerRadius(shape, f32(BUTTON_CORNER * self.density));
+		if (line != null) {
+			GradientDrawable_setStroke(shape, i32(Math.max(1.0, Math.round(OUTLINE * self.density))), argbOf(line));
+		}
+		GradientDrawable_setCornerRadius(shape, f32(corner * self.density));
 		i32 least = i32(Math.round(BUTTON_PART * self.density));
-		GradientDrawable_setPadding(shape, 3 * least, least, 3 * least, least);
+		if (isIconOnly) {
+			i32 room = i32(Math.round(ICON_ROOM * self.density));
+			GradientDrawable_setPadding(shape, room, room, room, room);
+			return shape;
+		}
+		GradientDrawable_setPadding(shape, 4 * least, 2 * least, 4 * least, 2 * least);
 		i32 down = i32(Math.round(BUTTON_ROOM_DOWN * self.density));
 		return InsetDrawable_new_1(shape, 0, down, 0, down);
 	}
 
-	/// What is behind a button in a high contrast: the color of the window with a line around it, since only that shows where the button is.
-	Drawable outlinedButton(Color line) {
+	/// Material 3 Expressive pill button background with ripple press feedback (`outline` non-null in high contrast).
+	Drawable pillButton(Color ground, Color? outline, f64 corner = BUTTON_CORNER, bool isIconOnly = false) {
 		ColorStateList pressed = ColorStateList_valueOf(argbOf(self.attribute(colorControlHighlight(), Ink.Selection)));
-		Drawable made = RippleDrawable_new(pressed, self.buttonShape(self.buttonGround, line), self.buttonShape(Color.white, Color.white));
+		Drawable made = RippleDrawable_new(pressed, self.buttonShape(ground, outline, corner, isIconOnly), self.buttonShape(Color.white, null, corner, isIconOnly));
 		LayerDrawable_setPaddingMode(made, LARGEST_PADDING);
 		return made;
+	}
+
+	/// What is behind a button in a high contrast: the color of the window with a line around it, since only that shows where the button is.
+	Drawable outlinedButton(Color line, f64 corner = BUTTON_CORNER, bool isIconOnly = false) {
+		return self.pillButton(self.buttonGround, line, corner, isIconOnly);
 	}
 
 	/// What is behind a button in a row of a form, which is only its text: nothing, until a press or the focus shows a round shape that
@@ -541,7 +591,7 @@ class AndroidLook {
 		switch (kind) {
 			case ControlKind.ProgressIndicator:
 				ProgressBar_setProgressTintList(view, all);
-			case ControlKind.TextField, ControlKind.SearchField:
+			case ControlKind.TextField, ControlKind.SearchField, ControlKind.NumberField, ControlKind.DateField, ControlKind.ColorField:
 				TextView_setHighlightColor(view, argbOf(self.colorOf(Ink.Selection)));
 				for part in [TextView_getTextCursorDrawable(view), TextView_getTextSelectHandle(view), TextView_getTextSelectHandleLeft(view), TextView_getTextSelectHandleRight(view)] {
 					if (part != null) {
@@ -635,4 +685,23 @@ f64 lengthIn(Context context, i32 unit, f32 length) {
 		throw PlatformError("Resources.getDisplayMetrics", -1);
 	}
 	return f64(TypedValue_applyDimension(unit, length, metrics));
+}
+
+string localeIn(Configuration? config) {
+	LocaleList? locales = config != null ? Configuration_getLocales(config) : null;
+	JavaLocale? first = locales != null && LocaleList_size(locales) > 0 ? LocaleList_get(locales, 0) : null;
+	return first != null ? Locale.normalizeTag(Locale_toLanguageTag(first)) : "";
+}
+
+i32 readFontWeightAdjustment(Context context) {
+	if (android_get_device_api_level() < HAS_BOLD_AND_BLUR) {
+		return 0;
+	}
+	ContentResolver? resolver = Context_getContentResolver(context);
+	return resolver != null ? Math.max(0, Settings_Secure_getInt(resolver, "font_weight_adjustment", 0)) : 0;
+}
+
+bool readInvertedColors(Context context) {
+	ContentResolver? resolver = Context_getContentResolver(context);
+	return resolver != null && Settings_Secure_getInt(resolver, "accessibility_display_inversion_enabled", 0) != 0;
 }

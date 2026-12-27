@@ -13,11 +13,14 @@ import Library.Core.Data.JSON;
 import Library.Core.Math.Curve;
 import Library.Core.Memory.Runtime;
 import Library.Core.Reactive.{Background, Outline, Selection, State, StateList};
-import Library.Core.Time.Clock;
+import Library.Core.Time.{Clock, DateTime};
 import Library.Geometry.{PanZoom, Point, Rect};
+import Library.Image.Color;
 import Library.Interop.Android.{AndroidApp, RawAndroidApp};
 import Library.System.{App, PickedFile};
 import Library.Testing.UI.QuestionCheck;
+import Library.UI.ControlCatalog;
+import Library.UI.IconCatalog;
 import Library.UI.Items.ItemLayout;
 import Library.UI.Layout.LayoutAlign;
 import Library.UI.Motion.Spring;
@@ -685,6 +688,44 @@ Window forStylus(Commands commands) {
 	], 8.0));
 }
 
+/// Section 9c mobile craft controls, 48dp touch targets, haptics, announcements, Material 3 notice, and FLAG_SECURE privacy.
+Window craft(Commands commands) {
+	State<f64> tempo = State(120.0);
+	State<DateTime> release = State(DateTime.fromUnixSeconds(1704067200));
+	State<Color> tint = State(Color.hex(0x2563EBFF));
+	Choice tabs = commands.choice("craft.tabs", "Tabs", ["Library", "Settings"]);
+	State<i64> pinged = State(0);
+	Command ping = commands.action("craft.ping", "Ping", () => {
+		pinged.value += 1;
+	}, feels = HapticKind.Select);
+	Window made = UI.window("Craft", 390.0, 800.0).isPrivate(true).body(UI.column([
+		UI.form([
+			UI.number(tempo, min = 40.0, max = 240.0, step = 5.0).labeled("Tempo"),
+			UI.date(release).labeled("Release"),
+			UI.color(tint).labeled("Accent"),
+		]),
+		UI.picker(tabs, PickerStyle.Tabs, [IconKind.Info, IconKind.Settings]),
+		UI.row([UI.iconButton(ping, IconKind.Info)]),
+	]).pad());
+	MainThread.keep(Steps([
+		(activity) => {
+			Finger finger = Finger(activity);
+			var (bw, bh) = finger.sizeOfControl("Ping");
+			var (_tw, th) = finger.sizeOfControl("Library", BY_TEXT);
+			Console.print(f"> sizes: icon {bw >= 120 && bh >= 120}, tabs {th >= 120}, fields {finger.hasText("Tempo") && finger.hasText("Release") && finger.hasText("Accent")}");
+			finger.tap("Ping");
+			finger.press("Settings");
+			UI.announce("Craft ready");
+			made.tells("Saved track");
+		},
+		(activity) => {
+			Finger finger = Finger(activity);
+			Console.print(f"> actions: pinged {pinged.value}, tab {tabs.value}, notice {finger.hasText("Saved track")}");
+		},
+	]));
+	return made;
+}
+
 @requires(volume >= 0.0) f64 halfOf(f64 volume) {
 	return volume / 2.0;
 }
@@ -731,6 +772,9 @@ void main() {
 		}
 		if (part == "texts") {
 			return [texts()];
+		}
+		if (part == "craft") {
+			return [craft(commands)];
 		}
 		if (part == "count") {
 			return [counted(words[2].parseI64() || 0)];

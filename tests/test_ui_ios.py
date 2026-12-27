@@ -131,6 +131,15 @@ class TestPhone(unittest.TestCase):
             "dialog gone: over the title false",
         ], done.output)
 
+    def test_mobile_craft_controls_and_ergonomics(self):
+        """Native Section 9c controls (UIDatePicker, UIColorWell, UIStepper), 44pt icon/tab touch targets, haptics, announcements, Liquid Glass notice, and privacy shield."""
+        done = run(self.phone, "craft")
+        self.assertEqual(done.exit, 0, done.output)
+        self.assertEqual([line[2:] for line in done.output.splitlines() if line.startswith("> ")], [
+            "native: date true, color true, stepper true, icon true, tabs true",
+            "actions: pinged 1, glass true, notice true",
+        ], done.output)
+
     def test_a_form_has_round_groups_with_room_around_and_in_them(self):
         """UIKit tells a program the shape of a group only while a table is shown in the view of a controller, from iOS 27 on."""
         done = run(self.phone, "form")

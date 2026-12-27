@@ -114,8 +114,7 @@ class UIKitFields {
 		}
 	}
 
-	/// Brings the keyboard to a field that has got the focus, and puts it away when the field has lost it. A field under one of the
-	/// `sheets` waits for `giveKeys`.
+	/// Moves the focus to or from `handle`.
 	void showFocus(Handle<View> handle, NodePeer peer, bool isFocused, UIKitSheets sheets) {
 		self.keys.show(self.live);
 		if (!isTextControl(peer.kind) || isFocused == (self.shown == handle)) {

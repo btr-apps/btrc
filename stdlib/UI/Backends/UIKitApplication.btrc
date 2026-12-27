@@ -109,6 +109,12 @@ public class UIKitApplication implements IUIApplication {
 				});
 			}
 		}, (_note) => {
+			for place in self.places {
+				quietly(() => {
+					place.backend.followAccessibility();
+				});
+			}
+		}, (_note) => {
 			self.endApp();
 		});
 		try {
@@ -119,6 +125,11 @@ public class UIKitApplication implements IUIApplication {
 			listenFor(life, "onTextSize:", UIContentSizeCategoryDidChangeNotification());
 			listenFor(life, "onKeyboard:", UIKeyboardWillChangeFrameNotification());
 			listenFor(life, "onMotion:", UIAccessibilityReduceMotionStatusDidChangeNotification());
+			listenFor(life, "onAccessibility:", UIAccessibilityReduceTransparencyStatusDidChangeNotification());
+			listenFor(life, "onAccessibility:", UIAccessibilityBoldTextStatusDidChangeNotification());
+			listenFor(life, "onAccessibility:", UIAccessibilityShouldDifferentiateWithoutColorDidChangeNotification());
+			listenFor(life, "onAccessibility:", UIAccessibilityOnOffSwitchLabelsDidChangeNotification());
+			listenFor(life, "onAccessibility:", UIAccessibilityInvertColorsStatusDidChangeNotification());
 			listenFor(life, "onEnding:", UIApplicationWillTerminateNotification());
 			UIApplicationMain(0, null, null, null);
 		} finally {

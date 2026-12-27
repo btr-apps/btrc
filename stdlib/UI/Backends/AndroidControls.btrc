@@ -13,7 +13,7 @@ import Library.UI.Inspection;
 import Library.UI.Layout.ViewLook;
 import Library.UI.MaterialCatalog;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{NodeStorage, TextParts, ValueText, ViewTree};
+import Library.UI.Tree.{FormParts, NodeExtras, NodeStorage, OptionParts, TextParts, ValueText, ViewTree};
 import Library.UI.View.View;
 
 /// The ids of the buttons in a segmented control. The views of nodes have smaller ones.
@@ -24,11 +24,18 @@ const i32 GRAVITY_START = 0x800013;
 const i32 GRAVITY_END = 0x800015;
 const i32 GRAVITY_END_ABOVE = 0x800035;
 const i32 GRAVITY_CENTER = 0x11;
-/// `InputType.TYPE_CLASS_TEXT`, and `EditorInfo`: Return searches, or is done, and no keyboard covers the whole window.
+/// `InputType`: text, signed decimal number, date, and `EditorInfo`: Return searches, or is done, and no keyboard covers the whole window.
 const i32 TYPES_TEXT = 1;
+const i32 TYPES_NUMBER = 0x3002;
+const i32 TYPES_DATE = 0x14;
 const i32 RETURN_SEARCHES = 3;
 const i32 RETURN_IS_DONE = 6;
 const i32 KEEPS_WINDOW = 0x2000000;
+const i32 LIVE_POLITE = 1;
+const i32 LIVE_ASSERTIVE = 2;
+const f64 COLOR_SWATCH_DP = 24.0;
+const f64 COLOR_SWATCH_CORNER = 6.0;
+const f64 NOTICE_CORNER = 12.0;
 /// Into how many parts a slider divides its way.
 const i32 SLIDER_STEPS = 100000;
 /// How large something is at least for a finger, by Material.
@@ -40,7 +47,7 @@ const f64 ICON_SIDE = 24.0;
 const f64 ICON_GAP = 8.0;
 const f64 ICON_ROOM = 12.0;
 /// What the colors of a button depend on.
-const u64 BUTTON_COLOR_BITS = PROP_BIT_CHILDREN | PROP_BIT_TITLE | PROP_BIT_FOREGROUND | PROP_BIT_DESTRUCTIVE | PROP_BIT_ENABLED;
+const u64 BUTTON_COLOR_BITS = PROP_BIT_CHILDREN | PROP_BIT_TITLE | PROP_BIT_TEXT | PROP_BIT_ICON | PROP_BIT_FOREGROUND | PROP_BIT_BACKGROUND | PROP_BIT_CORNER_RADIUS | PROP_BIT_DESTRUCTIVE | PROP_BIT_ENABLED;
 /// The room behind the arrow of the system's picker and behind the line of its field, and how wide the arrow is, by Material.
 const f64 ARROW_ROOM = 19.0;
 const f64 FIELD_ROOM = 4.0;
@@ -67,19 +74,19 @@ string textOf(CharSequence? from) {
 
 /// Whether Android has a class for a control of this `kind` that a person can use.
 @inline @realtime bool isUsedControl(ControlKind kind) {
-	return kind == ControlKind.Button || kind == ControlKind.Disclosure || kind == ControlKind.Switch || kind == ControlKind.Slider || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl || isTextControl(kind);
+	return kind == ControlKind.Button || kind == ControlKind.Disclosure || kind == ControlKind.Switch || kind == ControlKind.Slider || kind == ControlKind.RangeSlider || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl || isTextControl(kind);
 }
 
 /// Whether a person types text into a control of this `kind`.
 @inline @realtime bool isTextControl(ControlKind kind) {
-	return kind == ControlKind.TextField || kind == ControlKind.SearchField;
+	return kind == ControlKind.TextField || kind == ControlKind.SearchField || kind == ControlKind.NumberField || kind == ControlKind.DateField || kind == ControlKind.ColorField;
 }
 
-AndroidView makeField(AndroidLook look, bool isSearch) {
+AndroidView makeField(AndroidLook look, bool isSearch, i32 inputType = TYPES_TEXT) {
 	AndroidView field = EditText_new(look.context);
-	look.fontOf(TextFont.of(Font.Body)).dress(field);
+	look.fontOf(TextFont.of(Font.Body)).dress(field, look.fontWeightAdjustment);
 	TextView_setTextColor(field, argbOf(look.colorOf(Ink.TextPrimary)));
-	TextView_setInputType(field, TYPES_TEXT);
+	TextView_setInputType(field, inputType);
 	TextView_setSingleLine(field, true);
 	TextView_setImeOptions(field, (isSearch ? RETURN_SEARCHES : RETURN_IS_DONE) | KEEPS_WINDOW);
 	return field;
@@ -97,7 +104,7 @@ AndroidView makePlainControl(ControlKind kind, AndroidLook look) {
 	switch (kind) {
 		case ControlKind.Label:
 			AndroidView label = makeText(context);
-			look.fontOf(TextFont.of(Font.Body)).dress(label);
+			look.fontOf(TextFont.of(Font.Body)).dress(label, look.fontWeightAdjustment);
 			TextView_setTextColor(label, argbOf(look.colorOf(Ink.TextPrimary)));
 			TextView_setGravity(label, GRAVITY_START);
 			TextUtilsTruncateAt? end = TextUtils_TruncateAt_valueOf("END");
@@ -109,10 +116,21 @@ AndroidView makePlainControl(ControlKind kind, AndroidLook look) {
 			AndroidView button = Button_new(context);
 			TextView_setAllCaps(button, false);
 			return button;
-		case ControlKind.TextField, ControlKind.NumberField, ControlKind.DateField, ControlKind.ColorField:
-			return makeField(look, false);
+		case ControlKind.TextField, ControlKind.ColorField:
+			return makeField(look, false, TYPES_TEXT);
+		case ControlKind.NumberField:
+			return makeField(look, false, TYPES_NUMBER);
+		case ControlKind.DateField:
+			AndroidView field = makeField(look, false, TYPES_DATE);
+			Resources? resources = Context_getResources(context);
+			if (resources != null) {
+				Drawable? cal = drawableOf(resources, IconKind.ChevronDown, i32(Math.round(ICON_SIDE * look.density)), argbOf(look.colorOf(Ink.TextSecondary)));
+				TextView_setCompoundDrawablesRelativeWithIntrinsicBounds(field, null, null, cal, null);
+				TextView_setCompoundDrawablePadding(field, i32(Math.round(ICON_GAP * look.density)));
+			}
+			return field;
 		case ControlKind.SearchField:
-			return makeField(look, true);
+			return makeField(look, true, TYPES_TEXT);
 		case ControlKind.PasswordField, ControlKind.TextArea:
 			throw InvalidArgumentError("this backend has no such field yet");
 		case ControlKind.Slider, ControlKind.RangeSlider:
@@ -168,23 +186,26 @@ AndroidView makePlainControl(ControlKind kind, AndroidLook look) {
 }
 
 /// How large the view of a control likes to be, in points. In a row of a form the row gives it the room for a finger.
-Size sizeOfView(ControlKind kind, AndroidView view, bool isInRow, f64 density) {
+/// Icon-only buttons and `PickerStyle.Tabs` always meet the 48dp minimum touch target.
+Size sizeOfView(ViewTree tree, Handle<View> handle, ControlKind kind, AndroidView view, bool isInRow, f64 density) {
 	View_measure(view, 0, 0);
 	f64 width = Math.ceil(f64(View_getMeasuredWidth(view)) / density);
 	f64 height = Math.ceil(f64(View_getMeasuredHeight(view)) / density);
+	bool isIconOnly = kind == ControlKind.Button && tree.isValid(handle) && shownTitle(tree, handle).isEmpty && tree.iconOf(handle) != IconKind.None;
 	switch (kind) {
 		case ControlKind.ProgressIndicator, ControlKind.LevelIndicator:
 			return Size(LONG_CONTROL, height);
-		case ControlKind.Slider:
+		case ControlKind.Slider, ControlKind.RangeSlider:
 			return Size(LONG_CONTROL, isInRow ? height : Math.max(FINGER, height));
 		case ControlKind.Image:
 			return Size(ICON_SIDE, ICON_SIDE);
 		case ControlKind.Disclosure:
 			return Size(FINGER, FINGER);
-		case ControlKind.TextField, ControlKind.SearchField:
+		case ControlKind.TextField, ControlKind.SearchField, ControlKind.NumberField, ControlKind.DateField, ControlKind.ColorField:
 			// Without a width it is as wide as what a person has typed.
-			return Size(LONG_FIELD, height);
+			return Size(LONG_FIELD, isInRow ? height : Math.max(FINGER, height));
 		case ControlKind.SegmentedControl:
+			bool tabs = tree.isValid(handle) && isTabs(tree, handle);
 			// All segments are as wide as the widest.
 			i32 widest = 0;
 			i32 count = ViewGroup_getChildCount(view);
@@ -195,9 +216,10 @@ Size sizeOfView(ControlKind kind, AndroidView view, bool isInRow, f64 density) {
 					widest = Math.max(widest, View_getMeasuredWidth(segment));
 				}
 			}
-			return Size(Math.ceil(f64(widest * count) / density), isInRow ? height : Math.max(FINGER, height));
+			return Size(Math.ceil(f64(widest * count) / density), isInRow && !tabs ? height : Math.max(FINGER, height));
 		default:
-			return Size(width - (isInRow ? roomInRow(kind) : 0.0), isInRow ? height : Math.max(FINGER, height));
+			f64 w = width - (isInRow ? roomInRow(kind) : 0.0);
+			return Size(isIconOnly ? Math.max(FINGER, w) : w, isInRow && !isIconOnly ? height : Math.max(FINGER, height));
 	}
 }
 
@@ -213,7 +235,7 @@ void showText(ViewTree tree, Handle<View> handle, ControlKind kind, AndroidView 
 	TextFont font = tree.fontOf(handle);
 	// A control has a font of its own, which counts until the app gives it another one.
 	if ((dirty & PROP_BIT_FONT) != 0 && (isLabel || font.role != Font.Body || font.hasEqualDigits)) {
-		look.fontOf(font).dress(view);
+		look.fontOf(font).dress(view, look.fontWeightAdjustment);
 	}
 	if ((dirty & (PROP_BIT_FONT | PROP_BIT_FOREGROUND)) != 0) {
 		Color? own = tree.foregroundOf(handle);
@@ -242,17 +264,18 @@ void showText(ViewTree tree, Handle<View> handle, ControlKind kind, AndroidView 
 	}
 }
 
-/// Shows the title of a button in its place. In a toolbar and in a row of a form it's only its text.
+/// Shows the title of a button in its place. Standalone buttons use Material 3 Expressive stadium pills (overridable via `.corner(...)`).
 void showButton(ViewTree tree, Handle<View> handle, AndroidView view, AndroidLook look, ButtonPlace place, u64 dirty) {
 	TextFont font = tree.fontOf(handle);
 	// The system's button has a font of its own, which counts until the app gives it another one.
 	if ((dirty & PROP_BIT_FONT) != 0 && font.role != Font.Body) {
-		look.fontOf(font).dress(view);
+		look.fontOf(font).dress(view, look.fontWeightAdjustment);
 	}
 	if ((dirty & (PROP_BIT_TITLE | PROP_BIT_TEXT)) != 0) {
 		TextView_setText(view, shownTitle(tree, handle));
 	}
 	bool isPlain = place != ButtonPlace.Alone;
+	bool isIconOnly = tree.iconOf(handle) != IconKind.None && shownTitle(tree, handle).isEmpty;
 	if ((dirty & (PROP_BIT_CHILDREN | PROP_BIT_TITLE)) != 0) {
 		if (isPlain) {
 			View_setBackground(view, place == ButtonPlace.InRow ? look.rowButton() : look.drawable(selectableItemBackground()));
@@ -264,13 +287,20 @@ void showButton(ViewTree tree, Handle<View> handle, AndroidView view, AndroidLoo
 	if ((dirty & BUTTON_COLOR_BITS) != 0) {
 		// What can't be pressed is paler.
 		u8 share = tree.isEnabled(handle) ? 0xFF : DISABLED_ALPHA;
-		Color ink = tree.foregroundOf(handle) || look.colorOf(tree.isDestructive(handle) ? Ink.Danger : isPlain ? Ink.Accent : Ink.TextPrimary);
-		Color shown = isPlain ? ink : look.readable(ink, look.buttonGround);
+		Color? customFill = isPlain ? null : tree.backgroundOf(handle);
+		Color ground = customFill || look.buttonGround;
+		Color fallbackInk = customFill != null ? look.colorOf(Ink.AccentForeground) : look.colorOf(tree.isDestructive(handle) ? Ink.Danger : isPlain ? Ink.Accent : Ink.TextPrimary);
+		Color ink = tree.foregroundOf(handle) || fallbackInk;
+		Color shown = isPlain ? ink : look.readable(ink, ground);
 		TextView_setTextColor(view, argbOf(share == 0xFF ? shown : shown.withAlpha(share)));
-		if (!isPlain && look.mode == ThemeMode.HighContrast) {
-			View_setBackground(view, look.outlinedButton(shown.withAlpha(share)));
+		if (!isPlain) {
+			f64 rawRadius = tree.cornerRadiusOf(handle);
+			f64 corner = isIconOnly || rawRadius == DEFAULT_CORNER_RADIUS || rawRadius == look.view.smallCorner || rawRadius >= FULL_CORNER * 0.5 ? BUTTON_CORNER : rawRadius;
+			Color? outline = look.mode == ThemeMode.HighContrast ? shown.withAlpha(share) : null;
+			View_setBackground(view, look.pillButton(ground.withAlpha(share), outline, corner, isIconOnly));
+			View_setBackgroundTintList(view, null);
 		} else {
-			View_setBackgroundTintList(view, isPlain ? null : ColorStateList_valueOf(argbOf(look.buttonGround.withAlpha(share))));
+			View_setBackgroundTintList(view, null);
 		}
 	}
 }
@@ -327,7 +357,7 @@ i32 idOfNode(AndroidView view) {
 /// Whether the view of such a control takes Android's focus. The keys for a list or a canvas go to the session.
 bool canHaveFocus(ControlKind kind) {
 	switch (kind) {
-		case ControlKind.Button, ControlKind.TextField, ControlKind.SearchField, ControlKind.Slider, ControlKind.Switch, ControlKind.Disclosure, ControlKind.Picker:
+		case ControlKind.Button, ControlKind.TextField, ControlKind.SearchField, ControlKind.NumberField, ControlKind.DateField, ControlKind.ColorField, ControlKind.Slider, ControlKind.RangeSlider, ControlKind.Switch, ControlKind.Disclosure, ControlKind.Picker:
 			return true;
 		default:
 			return false;
@@ -348,6 +378,7 @@ AndroidView? focusViewOf(ViewTree tree, Handle<View> node, AndroidView view) {
 void showSegments(ViewTree tree, Handle<View> handle, AndroidView view, AndroidLook look, u64 dirty) {
 	i32 selected = i32(tree.selectedIndexOf(handle));
 	Vector<string> options = tree.optionsOf(handle);
+	bool tabs = isTabs(tree, handle);
 	if ((dirty & PROP_BIT_OPTIONS) != 0) {
 		RadioGroup_clearCheck(view);
 		ViewGroup_removeAllViews(view);
@@ -360,7 +391,7 @@ void showSegments(ViewTree tree, Handle<View> handle, AndroidView view, AndroidL
 			TextView_setSingleLine(button, true);
 			i32 side = i32(12.0 * look.density);
 			View_setPadding(button, side, 0, side, 0);
-			View_setMinimumHeight(button, i32(40.0 * look.density));
+			View_setMinimumHeight(button, i32((tabs ? FINGER : 40.0) * look.density));
 			ViewGroup_addView_2(view, button, LinearLayout_LayoutParams_new(0, AS_LARGE_AS_CONTENT, 1.0));
 		}
 	}
@@ -369,6 +400,7 @@ void showSegments(ViewTree tree, Handle<View> handle, AndroidView view, AndroidL
 	}
 	Color line = look.colorOf(Ink.Border);
 	Color accent = look.colorOf(Ink.Accent);
+	Resources? resources = Context_getResources(look.context);
 	for (i32 i = 0; i < i32(options.length); i += 1) {
 		AndroidView? button = ViewGroup_getChildAt(view, i);
 		if (button == null) {
@@ -385,7 +417,33 @@ void showSegments(ViewTree tree, Handle<View> handle, AndroidView view, AndroidL
 		ColorStateList mark = ColorStateList_valueOf(argbOf(ink.withAlpha(SEGMENT_MARK)));
 		View_setBackground(button, RippleDrawable_new(mark, ground, segmentShape(Color.white, Color.white, width, corners)));
 		TextView_setTextColor(button, argbOf(ink));
+		IconKind icon = optionIconOf(tree, handle, i64(i));
+		if (resources != null && icon != IconKind.None) {
+			Drawable? drawn = drawableOf(resources, icon, i32(Math.round(18.0 * look.density)), argbOf(ink));
+			TextView_setCompoundDrawablesRelativeWithIntrinsicBounds(button, drawn, null, null, null);
+			TextView_setCompoundDrawablePadding(button, i32(Math.round(6.0 * look.density)));
+		}
 	}
+}
+
+/// Shows a rounded swatch square at the leading edge of a `ColorField`.
+void showColorField(ViewTree tree, Handle<View> handle, AndroidView view, AndroidLook look) {
+	Color swatch = swatchColorOf(tree, handle);
+	Drawable box = GradientDrawable_new();
+	i32 side = i32(Math.round(COLOR_SWATCH_DP * look.density));
+	GradientDrawable_setColor(box, argbOf(swatch));
+	GradientDrawable_setCornerRadius(box, f32(COLOR_SWATCH_CORNER * look.density));
+	GradientDrawable_setStroke(box, i32(Math.max(1.0, look.density)), argbOf(look.colorOf(Ink.Border)));
+	GradientDrawable_setSize(box, side, side);
+	TextView_setCompoundDrawablesRelativeWithIntrinsicBounds(view, box, null, null, null);
+	TextView_setCompoundDrawablePadding(view, i32(Math.round(ICON_GAP * look.density)));
+}
+
+/// Configures Material 3 Snackbar/banner elevation and TalkBack live-region announcements on a `Notice`.
+void showNotice(ViewTree tree, Handle<View> handle, AndroidView view, AndroidLook look) {
+	NoticeInfo? info = noticeOf(tree, handle);
+	View_setAccessibilityLiveRegion(view, info != null && info.persistent ? LIVE_ASSERTIVE : LIVE_POLITE);
+	View_setElevation(view, f32(POPOVER_SHADOW * look.density));
 }
 
 Drawable segmentShape(Color ground, Color line, i32 width, F32Array corners) {
@@ -452,17 +510,22 @@ void showProps(ViewTree tree, Handle<View> handle, ControlKind kind, AndroidView
 	if ((dirty & PROP_BIT_ENABLED) != 0 && isUsedControl(kind)) {
 		View_setEnabled(view, tree.isEnabled(handle));
 	}
-	if ((dirty & (PROP_BIT_ARIA_LABEL | PROP_BIT_TITLE | PROP_BIT_ICON)) != 0 && kind != ControlKind.Window) {
+	if ((dirty & (PROP_BIT_ARIA_LABEL | PROP_BIT_TITLE | PROP_BIT_ICON | PROP_BIT_HINT)) != 0 && kind != ControlKind.Window) {
 		string spoken = spokenNameOf(kind, tree.ariaLabelOf(handle), tree.titleOf(handle));
 		// TalkBack would read the name of a field in place of its text, so it hears that from `describe`, as the name of a row's arrow.
 		View_setContentDescription(view, isTextControl(kind) ? "" : spoken);
-		if (kind == ControlKind.Button) {
+		string explicitHint = hintOf(tree, handle);
+		if (!explicitHint.isEmpty) {
+			View_setTooltipText(view, explicitHint);
+		} else if (kind == ControlKind.Button) {
 			bool isIconOnly = tree.iconOf(handle) != IconKind.None && shownTitle(tree, handle).isEmpty;
 			View_setTooltipText(view, isIconOnly ? spoken : "");
+		} else if ((dirty & PROP_BIT_HINT) != 0) {
+			View_setTooltipText(view, "");
 		}
 	}
 	switch (kind) {
-		case ControlKind.Label, ControlKind.TextField, ControlKind.SearchField:
+		case ControlKind.Label, ControlKind.TextField, ControlKind.SearchField, ControlKind.NumberField, ControlKind.DateField, ControlKind.ColorField:
 			if ((dirty & PROP_BIT_TEXT_ALIGN) != 0 || place == ButtonPlace.InRow && kind == ControlKind.Label) {
 				TextView_setGravity(view, gravityOf(tree, handle, place));
 			}
@@ -470,6 +533,13 @@ void showProps(ViewTree tree, Handle<View> handle, ControlKind kind, AndroidView
 				View_setAccessibilityHeading(view, isHeading(tree, handle));
 			}
 			showText(tree, handle, kind, view, look, dirty);
+			if (kind == ControlKind.ColorField && (dirty & (PROP_BIT_VALUE | PROP_BIT_BACKGROUND)) != 0) {
+				showColorField(tree, handle, view, look);
+			}
+			if ((dirty & PROP_BIT_WRONG) != 0 && kind != ControlKind.Label) {
+				bool hasWrong = !wrongOf(tree, handle).isEmpty;
+				View_setBackgroundTintList(view, hasWrong ? ColorStateList_valueOf(argbOf(look.colorOf(Ink.Danger))) : null);
+			}
 		case ControlKind.Button:
 			showButton(tree, handle, view, look, place, dirty);
 			if ((dirty & (PROP_BIT_ICON | BUTTON_COLOR_BITS)) != 0) {
@@ -492,7 +562,7 @@ void showProps(ViewTree tree, Handle<View> handle, ControlKind kind, AndroidView
 			if ((dirty & PROP_BIT_CHECKED) != 0 && CompoundButton_isChecked(view) != tree.isChecked(handle)) {
 				CompoundButton_setChecked(view, tree.isChecked(handle));
 			}
-		case ControlKind.Slider:
+		case ControlKind.Slider, ControlKind.RangeSlider:
 			if ((dirty & (PROP_BIT_MIN_VALUE | PROP_BIT_MAX_VALUE | PROP_BIT_VALUE)) != 0 && !isHeld) {
 				showSlider(tree, handle, view);
 			}
@@ -505,10 +575,14 @@ void showProps(ViewTree tree, Handle<View> handle, ControlKind kind, AndroidView
 			if ((dirty & (PROP_BIT_MIN_VALUE | PROP_BIT_MAX_VALUE | PROP_BIT_VALUE | PROP_BIT_PROGRESS)) != 0) {
 				showLevel(tree, handle, view, look, dirty);
 			}
-		case ControlKind.Window, ControlKind.Viewport, ControlKind.Grid, ControlKind.Surface, ControlKind.Toolbar, ControlKind.Popover, ControlKind.Dialog, ControlKind.Canvas, ControlKind.Stage, ControlKind.Video, ControlKind.WebView, ControlKind.Image, ControlKind.Form, ControlKind.Section, ControlKind.Row, ControlKind.PasswordField, ControlKind.TextArea, ControlKind.Pages, ControlKind.Places, ControlKind.Notice, ControlKind.NumberField, ControlKind.DateField, ControlKind.ColorField, ControlKind.RangeSlider:
+		case ControlKind.Notice:
+			if ((dirty & (PROP_BIT_NOTICE | PROP_BIT_MATERIAL)) != 0) {
+				showNotice(tree, handle, view, look);
+			}
+		case ControlKind.Window, ControlKind.Viewport, ControlKind.Grid, ControlKind.Surface, ControlKind.Toolbar, ControlKind.Popover, ControlKind.Dialog, ControlKind.Canvas, ControlKind.Stage, ControlKind.Video, ControlKind.WebView, ControlKind.Image, ControlKind.Form, ControlKind.Section, ControlKind.Row, ControlKind.PasswordField, ControlKind.TextArea, ControlKind.Pages, ControlKind.Places:
 			break;
 	}
-	if ((dirty & (PROP_BIT_BACKGROUND | PROP_BIT_CORNER_RADIUS | PROP_BIT_BORDER_WIDTH | PROP_BIT_BORDER_COLOR | PROP_BIT_MATERIAL)) != 0) {
+	if ((dirty & (PROP_BIT_BACKGROUND | PROP_BIT_CORNER_RADIUS | PROP_BIT_BORDER_WIDTH | PROP_BIT_BORDER_COLOR | PROP_BIT_MATERIAL | PROP_BIT_NOTICE)) != 0) {
 		showBox(tree, handle, kind, view, look);
 	}
 }
@@ -535,13 +609,17 @@ void showFocusLine(AndroidView group, AndroidLook look, bool isShown) {
 
 /// Shows the color, the round corners, the border and the shadow of a view.
 void showBox(ViewTree tree, Handle<View> handle, ControlKind kind, AndroidView view, AndroidLook look, Size size = Size()) {
-	bool isOver = kind == ControlKind.Popover || kind == ControlKind.Dialog;
+	bool isOver = kind == ControlKind.Popover || kind == ControlKind.Dialog || kind == ControlKind.Notice;
+	bool isSurface = tree.materialOf(handle) != MaterialKind.None;
 	Color? fill = tree.backgroundOf(handle);
-	if (fill == null && tree.materialOf(handle) != MaterialKind.None) {
+	if (fill == null && (isSurface || kind == ControlKind.Notice)) {
 		fill = look.colorOf(isOver ? Ink.Elevated : Ink.Surface);
 	}
 	Color? border = tree.borderColorOf(handle);
-	f64 rawRadius = tree.coversWindow(handle) ? 0.0 : tree.cornerRadiusOf(handle);
+	if (border == null && (isOver || isSurface) && look.mode == ThemeMode.HighContrast) {
+		border = look.colorOf(Ink.Border);
+	}
+	f64 rawRadius = tree.coversWindow(handle) ? 0.0 : kind == ControlKind.Notice && tree.cornerRadiusOf(handle) == DEFAULT_CORNER_RADIUS ? NOTICE_CORNER : isSurface && kind == ControlKind.Surface && tree.cornerRadiusOf(handle) == DEFAULT_CORNER_RADIUS ? look.view.mediumCorner : tree.cornerRadiusOf(handle);
 	f64 radius = clampCornerRadius(rawRadius, size.width, size.height);
 	// A control and the parts of a form have a ground of their own, and a node has round corners from the start.
 	bool isPlain = isUsedControl(kind) || kind == ControlKind.Row || kind == ControlKind.Section || rawRadius == DEFAULT_CORNER_RADIUS;
@@ -552,7 +630,7 @@ void showBox(ViewTree tree, Handle<View> handle, ControlKind kind, AndroidView v
 	GradientDrawable_setColor(box, argbOf(fill || Color.transparent));
 	GradientDrawable_setCornerRadius(box, f32(radius * look.density));
 	if (border != null) {
-		GradientDrawable_setStroke(box, i32(Math.max(1.0, Math.round(tree.borderWidthOf(handle) * look.density))), argbOf(border));
+		GradientDrawable_setStroke(box, i32(Math.max(1.0, Math.round((tree.borderWidthOf(handle) > 0.0 ? tree.borderWidthOf(handle) : 1.0) * look.density))), argbOf(border));
 	}
 	View_setBackground(view, box);
 	View_setClipToOutline(view, radius > 0.0);
