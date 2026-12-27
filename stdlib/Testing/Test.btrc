@@ -24,6 +24,8 @@ public enum TestNeed : u8 {
 	Page,
 	/// Programs that it starts, which iOS and browsers refuse.
 	ChildProcesses,
+	/// Threads beside its own, because it waits in a loop for what another one does. A page whose program has one thread hasn't got them.
+	Threads,
 	/// Folders, and files with links, owners, modes and times, which a page in a browser hasn't got.
 	Folders,
 	/// Files with two names, which Android refuses.
@@ -71,6 +73,8 @@ public class TestNeedError extends Error {
 			return system == TargetOS.Web && !Runtime.hasThreads();
 		case TestNeed.ChildProcesses:
 			return system != TargetOS.Web && system != TargetOS.IOS && system != TargetOS.IPadOS;
+		case TestNeed.Threads:
+			return Runtime.hasThreads();
 		case TestNeed.Folders, TestNeed.Sockets:
 			return system != TargetOS.Web;
 		case TestNeed.POSIX:
