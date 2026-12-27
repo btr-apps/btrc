@@ -207,8 +207,9 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 
 	/// Asks whether `command` should run.
 	private void askBefore(Command command, @ui Function<void()> run) {
-		Answer yes = Answer(command.label, command.destructive ? AnswerRole.Destroys : AnswerRole.Usual);
-		self.ask(Question(f"{command.label}?", command.description, [Answer("Cancel", AnswerRole.Cancel), yes], (place) => {
+		string label = self.commands.labelOf(command.name, command.label);
+		Answer yes = Answer(label, command.destructive ? AnswerRole.Destroys : AnswerRole.Usual);
+		self.ask(Question(f"{label}?", command.description, [Answer("Cancel", AnswerRole.Cancel), yes], (place) => {
 			if (place == 1) {
 				run();
 			}
@@ -218,8 +219,9 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	/// Asks for what `command` needs, in a dialog with a field for each of its parameters.
 	private void askForArguments(Command command, @ui Function<void(Map<string, JSONValue>, Map<string, SecretText>)> run) {
 		ArgumentsForm form = ArgumentsForm(command);
-		Answer yes = Answer(command.label, command.destructive ? AnswerRole.Destroys : AnswerRole.Usual);
-		self.ask(Question(command.label, command.description, [Answer("Cancel", AnswerRole.Cancel), yes], (place) => {
+		string label = self.commands.labelOf(command.name, command.label);
+		Answer yes = Answer(label, command.destructive ? AnswerRole.Destroys : AnswerRole.Usual);
+		self.ask(Question(label, command.description, [Answer("Cancel", AnswerRole.Cancel), yes], (place) => {
 			if (place == 1) {
 				run(form.arguments, form.secrets);
 			}
@@ -292,7 +294,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 			Console.printError(f"'{command.label}' failed while its window closed: {error}");
 			return;
 		}
-		self.ask(Question(f"{command.label} didn't work", error, [Answer("OK")], (_place) => {}));
+		self.ask(Question(f"{self.commands.labelOf(command.name, command.label)} didn't work", error, [Answer("OK")], (_place) => {}));
 	}
 
 	/// Hears that a state was written which the window shows.

@@ -1,0 +1,66 @@
+//! StartedCommands: the commands whose work goes on in the background.
+
+import Library.Commands.Command;
+import Library.Core.Concurrency.MainQueue;
+import Library.Core.Reactive.State;
+import Library.Core.Time.Clock;
+
+/// How long `wait` sleeps at most before it looks again.
+const i64 RUN_WAIT_NANOS = 1000000000;
+
+/// A command whose work is in the background, and whether its result was used, which keeps it in the journal.
+class StartedCommand {
+	const Command command;
+	const string arguments;
+	/// What it was called when it began, for the step of undo.
+	const string label;
+	bool isKept = false;
+
+	StartedCommand(Command command, string label, string arguments) {
+		self.command = command;
+		self.label = label;
+		self.arguments = arguments;
+	}
+}
+
+/// Those of one `Commands`, in the order in which they began.
+class StartedCommands {
+	private Vector<StartedCommand> all = [];
+	/// Counts those that begin and end.
+	private const State<i64> changes = State(0);
+
+	StartedCommands() {}
+
+	StartedCommand add(Command command, string label, string given) {
+		StartedCommand started = StartedCommand(command, label, given);
+		self.all.push(started);
+		self.changes.value = self.changes.peek() + 1;
+		return started;
+	}
+
+	void remove(StartedCommand started) {
+		self.all = self.all.filter((each) => each !== started);
+		self.changes.value = self.changes.peek() + 1;
+	}
+
+	/// A binding that reads this follows them.
+	Vector<Command> commands {
+		get {
+			i64 _followed = self.changes.value;
+			return self.all.map<Command>((each) => each.command);
+		}
+	}
+
+	/// Waits until all have ended, but not longer than `nanos` if that's given, and returns whether they have.
+	bool wait(i64? nanos) {
+		i64 end = Math.satAdd(Clock.monotonicNanos(), nanos || I64_MAX);
+		while (!self.all.isEmpty) {
+			i64 left = end - Clock.monotonicNanos();
+			if (left <= 0) {
+				return false;
+			}
+			MainThread.waitForValues(Math.min(left, RUN_WAIT_NANOS));
+		}
+		return true;
+	}
+}

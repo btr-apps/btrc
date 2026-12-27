@@ -248,12 +248,14 @@ public class UI {
 		});
 	}
 
-	/// A button that presses `command` and has its label. It can be used while the command can run. The button of a destructive command
+	/// A button that presses `command` and has its label, or the title that `Commands.setTitle` gave it, which follows the state. It can be used while the command can run. The button of a destructive command
 	/// looks as the system shows such a button, which is red on most.
 	public static View button(Command command) {
 		return View(ControlKind.Button).with((host, node) => {
-			host.tree.setTitle(node, command.label);
 			host.tree.setDestructive(node, command.destructive);
+			host.bind(node, (live) => {
+				live.tree.setTitle(node, live.commands?.labelOf(command.name, command.label) || command.label);
+			});
 			host.bind(node, (live) => {
 				Commands? commands = live.commands;
 				live.tree.setEnabled(node, commands == null || commands.isEnabled(command.name));

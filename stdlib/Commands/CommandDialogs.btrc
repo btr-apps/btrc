@@ -38,7 +38,7 @@ public class CommandDialogs {
 		if (askFiles == null) {
 			throw StateError(f"'{command.name}' needs files, and nobody can be asked for them here");
 		}
-		self.follow(command, () => askFiles(command.label, files.endings, files.isSeveral, files.isFolders, (chosen) => {
+		self.follow(command, () => askFiles(commands.labelOf(command.name, command.label), files.endings, files.isSeveral, files.isFolders, (chosen) => {
 			@weak(commands)?.give(command.name, Content.ofFiles(chosen));
 		}));
 	}
