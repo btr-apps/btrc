@@ -112,9 +112,9 @@ struct Finger {
 
 	/// Has two fingers do something that are `apart` from each other, side by side around `x` and `y`.
 	private void touchWithTwo(i32 action, i64 since, f64 x, f64 y, f64 apart) {
-		Vector<FingerPlace> places = [];
-		for side in [-0.5, 0.5] {
-			FingerPlace place = MotionEvent_PointerCoords_new();
+		Vector<MotionEventPointerCoords> places = [];
+		for side in [f64(-0.5), f64(0.5)] {
+			MotionEventPointerCoords place = MotionEvent_PointerCoords_new();
 			MotionEvent_PointerCoords_setAxisValue(place, ACROSS, f32(x + side * apart));
 			MotionEvent_PointerCoords_setAxisValue(place, DOWNWARDS, f32(y));
 			places.push(place);

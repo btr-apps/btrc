@@ -1,7 +1,7 @@
 //! Main: the look window with Android's views.
 
 import Library.Interop.Android.RawNDK;
-import Library.UI.Backends.AndroidApplication;
+import Library.UI.Backends.PlatformApplication;
 import UILook.Look;
 
 /// The first version whose own settings have rows on cards.

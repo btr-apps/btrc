@@ -2,7 +2,7 @@
 # any other program would find there.
 [package]
 name = "AndroidUI"
-stdlib = ["Library.Core", "Library.Commands", "Library.Interop.Android", "Library.System", "Library.Testing.UI", "Library.UI"]
+stdlib = ["Library.Core", "Library.Commands", "Library.Geometry", "Library.Interop.Android", "Library.System", "Library.Testing.UI", "Library.UI"]
 
 [app]
 name = "UI test"
@@ -42,7 +42,6 @@ symbols = [
 Activity = { module = "Library.Interop.Android.RawAndroidApp" }
 AppWindow = { types = ["Landroid/view/Window;"] }
 AndroidRect = { types = ["Landroid/graphics/Rect;"] }
-FingerPlace = { types = ["Landroid/view/MotionEvent$PointerCoords;"] }
 FingerPlaces = { types = ["[Landroid/view/MotionEvent$PointerCoords;"] }
 SeenLayout = { types = ["Landroid/text/Layout;"] }
 # What a list of Java holds is an `Object`, and here each is a view.
