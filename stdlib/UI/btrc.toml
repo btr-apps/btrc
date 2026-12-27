@@ -154,6 +154,13 @@ symbols = ["NSAutoreleasePool.new", "NSAutoreleasePool.drain"]
 [native.bindings.resources]
 PoolRef = { types = ["NSAutoreleasePool"], ownership = "borrowed" }
 
+# Keeps what a person types from other programs. AppKit has it only in its own password field.
+[[native.bindings]]
+module = "Library.UI.RawSecureInput"
+os = ["macos"]
+sdk-header = ["Carbon/Carbon.h"]
+symbols = ["EnableSecureEventInput", "DisableSecureEventInput"]
+
 [[native.bindings]]
 module = "Library.UI.RawAppKit"
 os = ["macos"]

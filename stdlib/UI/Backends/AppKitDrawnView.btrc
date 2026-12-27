@@ -3,9 +3,9 @@
 
 import Library.Core.Bytes.Bytes;
 import Library.Geometry.{Point, Rect};
-import Library.UI.Backends.{AppKitControls, AppKitElements, AppKitInput, AppKitKeys, AppKitWindow, DrawnWindow};
+import Library.UI.Backends.{AppKitControls, AppKitElements, AppKitFields, AppKitInput, AppKitKeys, AppKitWindow, DrawnWindow};
 import Library.UI.Input.{Keymap, TextSpan};
-import Library.UI.RawAppKit;
+import Library.UI.{RawAppKit, RawSecureInput};
 import Library.UI.Tree.Session;
 
 /// What AppKit says for a place that isn't there.
@@ -14,13 +14,13 @@ const u64 NOT_FOUND = 0x7FFFFFFFFFFFFFFF;
 const u64 AS_LARGE_AS_WINDOW = 2 | 16;
 
 /// The letters of `given`, which AppKit gives either as a text or as one with fonts and lines under it.
-string typedText(NSAttributedString? given) {
+NSString? plainText(NSAttributedString? given) {
 	if (given == null) {
-		return "";
+		return null;
 	}
 	ObjcClass? dressed = objc_lookUpClass("NSAttributedString");
 	bool isDressed = dressed != null && NSAttributedString_isKindOfClass(given, dressed);
-	return appKitText(isDressed ? NSAttributedString_string(given) : NSAttributedString_copy(given));
+	return isDressed ? NSAttributedString_string(given) : NSAttributedString_copy(given);
 }
 
 /// The piece of `text` that AppKit means with `range`, or null for none.
@@ -56,6 +56,8 @@ class AppKitDrawnView implements IUIDrawnView {
 	/// Whether an input method had composed letters when the key came that it handles now.
 	private bool wasComposing = false;
 	private bool isOverText = false;
+	/// Whether the system keeps the keys for this program now. It counts, so each time is taken back once.
+	private bool isGuarded = false;
 	public DrawnSurface surface { get; private set; }
 
 	AppKitDrawnView(AppKitWindow window, IUIDrawnContent content) {
@@ -162,14 +164,21 @@ class AppKitDrawnView implements IUIDrawnView {
 	@noThrow private void takeText(NSAttributedString? text, NSRange instead) {
 		FieldText? field = self.field;
 		self.with((content) => {
-			content.typed(typedText(text), field == null ? null : spanOf(field.text, instead));
+			TextSpan? place = field == null ? null : spanOf(field.text, instead);
+			if (field != null && field.isSecret) {
+				MemoryRange<u16> units = unitsInText(plainText(text));
+				content.typedSecret(units, place);
+				units.wipe();
+			} else {
+				content.typed(appKitText(plainText(text)), place);
+			}
 		});
 	}
 
 	@noThrow private void takeComposed(NSAttributedString? text, NSRange chosen, NSRange instead) {
 		FieldText? field = self.field;
 		self.with((content) => {
-			string letters = typedText(text);
+			string letters = appKitText(plainText(text));
 			content.compose(letters, spanOf(letters, chosen) || TextSpan(letters.length, letters.length), field == null ? null : spanOf(field.text, instead));
 		});
 	}
@@ -331,6 +340,21 @@ class AppKitDrawnView implements IUIDrawnView {
 		} catch (IError ignored) {}
 	}
 
+	@noThrow public void guardTyping(bool isSecret) {
+		try {
+			NSView? window = self.window.handle;
+			bool isGuarded = isSecret && window != null && NSWindow_isKeyWindow(window);
+			if (isGuarded != self.isGuarded) {
+				self.isGuarded = isGuarded;
+				if (isGuarded) {
+					EnableSecureEventInput();
+				} else {
+					DisableSecureEventInput();
+				}
+			}
+		} catch (IError ignored) {}
+	}
+
 	@noThrow public void tellReader(bool hasOtherFocus) {
 		self.elements?.tell(hasOtherFocus);
 	}
@@ -340,6 +364,7 @@ class AppKitDrawnView implements IUIDrawnView {
 		if (view == null) {
 			return;
 		}
+		self.guardTyping(false);
 		self.view = null;
 		self.content = null;
 		try {

@@ -42,6 +42,8 @@ string appKitRole(AccessibleRole role) {
 			return "AXTabGroup";
 		case AccessibleRole.Progress:
 			return "AXProgressIndicator";
+		case AccessibleRole.Busy:
+			return "AXBusyIndicator";
 		case AccessibleRole.Level:
 			return "AXLevelIndicator";
 		case AccessibleRole.ScrollArea:
@@ -278,7 +280,7 @@ class AppKitElement {
 				@weak(self)?.is((all, part) => all.tree.setOpen(part, isOpen));
 			},
 			(value) => {
-				@weak(self)?.is((all, part) => all.tree.setText(part, typedText(value)));
+				@weak(self)?.is((all, part) => all.tree.setText(part, appKitText(plainText(value))));
 			},
 			() => @weak(self)?.is((all, part) => all.tree.press(part)) == true,
 			() => @weak(self)?.is((all, part) => all.tree.step(part, 1)) == true,
