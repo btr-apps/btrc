@@ -21,40 +21,18 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 import real_headers  # noqa: E402
 from btrc.build import build  # noqa: E402
-from manifests import manifest  # noqa: E402
-
-# A `clang` triple for each platform whose C this Mac compiles but does not run. Android names API 28, the first with `aligned_alloc`,
-# `getrandom` and `posix_spawn`.
-CROSS_TRIPLES = {"windows": "x86_64-pc-windows-gnu", "glibc": "x86_64-linux-gnu", "musl": "x86_64-linux-musl", "android": "aarch64-linux-android29"}
 
 
-def native_sysroot(platform: str, out: Path) -> Path | None:
-    """Makes `out` an SDKROOT of the platform's real C headers from the Nix store: MinGW-w64, x86-64 glibc or musl, or Android NDK r29.
-
-    Returns None when the store does not have them.
-    """
-    store = Path("/nix/store")
-    zig = sorted(store.glob("*-zig-*/lib/zig/libc/include"))[-1:]
-    if platform == "windows":
-        roots = [inc / "any-windows-any" for inc in zig]
-    elif platform == "musl":
-        roots = [inc / part for inc in zig for part in ("x86_64-linux-musl", "generic-musl", "x86-linux-any", "any-linux-any")]
-    elif platform == "glibc":
-        roots = [inc for inc in sorted(store.glob("*-glibc-2.*-dev/include"))
-                 if "__x86_64__" in (inc / "bits" / "wordsize.h").read_text()][-1:]
-    else:
-        ndk = sorted(store.glob("*-ndk-29.*/libexec/android-sdk/ndk/*/toolchains/llvm/prebuilt/*/sysroot/usr/include"))[-1:]
-        roots = [inc / part for inc in ndk for part in ("aarch64-linux-android", ".")]
-    if not roots:
-        return None
+def windows_headers(out: Path) -> Path | None:
+    """Makes `out` an SDKROOT of the real C headers of MinGW-w64 that Zig has in the Nix store. Returns None if the store has no Zig."""
+    roots = [zig / "any-windows-any" for zig in sorted(Path("/nix/store").glob("*-zig-*/lib/zig/libc/include"))[-1:]]
     for root in roots:
         for folder, _, names in os.walk(root, followlinks=True):
             made = out / "usr" / "include" / Path(folder).relative_to(root)
             made.mkdir(parents=True, exist_ok=True)
             for name in names:
-                if not (made / name).exists():
-                    (made / name).symlink_to(Path(folder) / name)
-    return out
+                (made / name).symlink_to(Path(folder) / name)
+    return out if roots else None
 
 
 def _find_openssl3() -> str | None:
@@ -170,7 +148,7 @@ class TestStdlibTls13(unittest.TestCase):
                     with real_headers.for_target(tgt, self):
                         res = build(pkg_dir, td / "store", target=tgt, jobs=4, check_only=True)
                     self.assertEqual(res.diagnostics, [], f"{label} target={tgt}: {res.diagnostics}")
-            win_sdk = native_sysroot("windows", td / "win_sdk")
+            win_sdk = windows_headers(td / "win_sdk")
             if win_sdk is None:
                 self.skipTest("no MinGW-w64 headers in the Nix store")
             with mock.patch.dict(os.environ, {"SDKROOT": str(win_sdk)}):

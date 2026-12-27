@@ -106,6 +106,13 @@ string? linkLocal() {
 	}
 }
 
+@test void aDatagramHasItsTextAndItsSender() {
+	SocketAddr sender = here(443);
+	UDPDatagram datagram = UDPDatagram("hi".toBytes(), sender);
+	Expect.equal(datagram.bodyText(), "hi");
+	Expect.isTrue(datagram.sender == sender);
+}
+
 @test void aDatagramSaysWhenItWasCut() {
 	Test.needs(TestNeed.Sockets);
 	UDPSocket receiver = UDPSocket.bind(here());

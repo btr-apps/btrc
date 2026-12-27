@@ -8,7 +8,8 @@ import test_ui_contract
 from native_macos import live_session
 
 # A backend whose controls have their texts at other places than in the middle, and none of them on a whole pixel.
-STATED = test_ui_contract.MARGINS[:test_ui_contract.MARGINS.index("string placeOf(")].replace(
+STATED = test_ui_contract.RENEWED[:test_ui_contract.RENEWED.index("void main()")].replace(
+    "import Library.UI.Layout.{", "import Library.UI.Items.ItemLayout;\nimport Library.UI.Layout.{").replace(
     "ITextMeasurer texts { get => DrawnTextMeasurer(); }", "ITextMeasurer texts { get; private set; } = Stated();").replace("class Told", """class Stated implements ITextMeasurer {
 	public i64 questions = 0;
 	const DrawnTextMeasurer drawn = DrawnTextMeasurer();

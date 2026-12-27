@@ -188,9 +188,7 @@ void main() {
         # A sample that opens a window or a dialog of the system is only shown.
         results = [item for item in results if item["mode"] != "ignore"]
         self.assertGreaterEqual(len(results), 2)
-        for item in results:
-            self.assertEqual(item["mode"], "run", f"expected runnable doc sample: {item}")
-            self.assertTrue(item["ok"], f"{item['file']}:{item['line']}: {item['message']}")
+        tool_commands.check_samples(self, results, {"UI"})
 
     def test_a_program_is_strict_c11_and_checks_on_other_systems(self):
         src = """import Library.UI.Backends.DrawnUIBackend;

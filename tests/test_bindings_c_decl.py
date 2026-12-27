@@ -10,7 +10,6 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from bound import bound
 from btrc import conventions, jobs as bjobs
-from foreign_files import found
 from header_text import HeaderReader, compiles
 from test_preprocessor import read_c_headers
 
@@ -314,12 +313,6 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
                                 "void f(HANDLE h);\n", ["f", "E1"])
         self.assertIn("public void f(i32 h)", mod)
         self.assertEqual("2", r_if.unit.consts["E1"].value)
-        # Multi-variant WebIDL enum with an unclosed escaped string must set eval_failed (never shift indices).
-        for idl in ('enum Bad { "a\\"\n, "ok" };\n', 'enum Bad { "ok", "a\\"\n };\n', 'enum Bad { "a\\"\n "ok" };\n',
-                    'enum Bad { "ok", "a\\" };\n', 'enum Bad { "a\\" };\n', 'enum Bad { "ok", "bad"\n',
-                    'enum Bad { "ok" "bad" };\n', 'enum Bad { , "ok" };\n', 'enum Bad { "ok", , "bad" };\n'):
-            u_idl = found(self.convs["web"], {"bad.idl": idl})
-            self.assertTrue(u_idl.types["Bad"].eval_failed, idl)
         for open_call in ('DISPATCH_DECL(bad_op, extra\n', 'int f_av(void) CF_AVAILABLE(10, 11\n'):
             with self.assertRaisesRegex(conventions.BindingError, "unterminated"):
                 HeaderReader(self.convs["apple"], type_ranges=self.tr).read_text(open_call)

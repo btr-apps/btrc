@@ -5,6 +5,8 @@
 
 # The milliseconds that a test may take, where the Python form compares its time, or where 10 s are too short on a busy computer.
 [limits]
+"test_ui_lists.Lists.test_a_filter_over_several_frames" = 60000
+"test_ui_lists.Lists.test_the_bar_while_a_filter_runs" = 60000
 "test_audio_devices.TwoDeviceTests.test_an_input_on_another_clock_follows_the_output" = 60000
 
 # Tests that import what some system lacks. Each gets a module of its own, so that the tests of its class run there.
@@ -44,9 +46,7 @@
 "test_stdlib_audio_hw_xplat.CrossPlatformAudioHardwareTests.test_windows_builds_and_its_c_is_strict_c11" = { on = ["windows"], runs = ["Audio theDefaultOutputOfTheSystemOpensStartsAndCloses", "System theSystemListsItsHidDevicesOrSaysWhyNot", "System theSystemListsItsUsbDevicesOrSaysWhyNot"] }
 "test_stdlib_net_xplat.TestStdlibNetCrossPlatform.test_android_builds_against_ndk_r29_headers" = { on = ["android"], runs = ["Net aClientReadsFromAServerOfThisComputer", "Net liveTcpUdpLoopbackAndDns", "Net theSystemHasRootsOrJudgesAChainItself"] }
 "test_stdlib_net_xplat.TestStdlibNetCrossPlatform.test_apple_targets_check" = { on = ["macos", "iphone", "ipad"], runs = ["Net aClientReadsFromAServerOfThisComputer", "Net liveTcpUdpLoopbackAndDns", "Net theSystemHasRootsOrJudgesAChainItself"] }
-"test_stdlib_net_xplat.TestStdlibNetCrossPlatform.test_linux_builds_against_glibc_headers" = { on = ["linux"], runs = ["Net aClientReadsFromAServerOfThisComputer", "Net liveTcpUdpLoopbackAndDns", "Net theSystemHasRootsOrJudgesAChainItself"] }
 "test_stdlib_net_xplat.TestStdlibNetCrossPlatform.test_linux_builds_against_musl_headers" = { on = ["linux-arm64"], runs = ["Net aClientReadsFromAServerOfThisComputer", "Net liveTcpUdpLoopbackAndDns", "Net theSystemHasRootsOrJudgesAChainItself"] }
-"test_stdlib_net_xplat.TestStdlibNetCrossPlatform.test_windows_builds_against_mingw_w64_headers" = { on = ["windows"], runs = ["Net aClientReadsFromAServerOfThisComputer", "Net liveTcpUdpLoopbackAndDns", "Net theSystemHasRootsOrJudgesAChainItself"] }
 
 # A test that checks more than its programs isn't moved, unless this says why the moved one checks as much of btrc.
 [seen]

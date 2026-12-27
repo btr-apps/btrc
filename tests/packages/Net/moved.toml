@@ -10,7 +10,7 @@
 "test_corpus_ported.TestCorpusPorted.test_stdlib_cross_package_all_five" = { digest = "be5d63fa54804fc3", tests = ["Net stdlibCrossPackageAllFive"] }
 "test_corpus_ported.TestCorpusPorted.test_step16_round2_safety_regressions" = { digest = "0e99f3a2d114c2f8", tests = ["Net step16Round2SafetyRegressions"] }
 "test_net_codes.TestNetCodes.test_every_alert_of_the_rfc_has_a_name" = { digest = "fe5d68b4364f60c5", tests = ["Net everyAlertOfTheRfcHasAName"] }
-"test_security_net.TestNetSecurityHardening.test_net_security_hardening_url_dns_rpc_http_and_channel" = { digest = "e0e3182b8b3037ad", tests = ["Net netSecurityHardeningUrlDnsRpcHttpAndChannel"] }
+"test_security_net.TestNetSecurityHardening.test_net_security_hardening_url_dns_rpc_http_and_channel" = { digest = "e0e3182b8b3037ad", tests = ["Net anAddressHasOneHost", "Net nobodyIsAskedOnPortZero", "Net netSecurityHardeningDnsAndChannel", "Net aCallHasAShortHeadAndAnEmptyLineBehindIt", "Net theExtensionsOfAllPartsCountTogether"] }
 "test_stdlib_net_xplat.TestStdlibNetCrossPlatform.test_live_posix_getaddrinfo_so_error_ipv6_udp_and_http_limits" = { digest = "c2c240b7af202b9f", tests = ["Net livePosixGetaddrinfoSoErrorIpv6UdpAndHttpLimits"] }
 "test_stdlib_system_net.TestLibrarySystem.test_file_and_directory_lifecycle" = { digest = "3adf6622bd2cc0ec", tests = ["Net fileAndDirectoryLifecycle"] }
 "test_stdlib_system_net.TestLibrarySystem.test_sync_jobs_and_process_metrics" = { digest = "1551c8ab18040aeb", tests = ["Net syncJobsAndProcessMetrics"] }
@@ -146,7 +146,9 @@
 "test_stdlib_tls_protocol.TestTlsProtocol.test_client" = { digest = "scf5d5c382c8e6df", tests = ["Net aClientTakesWhatTheRfcAllows", "Net aClientRefusesABadServerHello", "Net aClientRefusesABadHandshake", "Net aClientRefusesBadRecordsAfterTheHandshake", "Net aClientChecksWhoTheServerIs", "Net aWriteAfterARefusalGivesTheReason", "Net aTimeOutInTheMiddleOfARecordLosesNothing"] }
 "test_stdlib_tls_protocol.TestTlsProtocol.test_server" = { digest = "seabbbe7b002f05c", tests = ["Net aServerTakesWhatTheRfcAllows", "Net aServerRefusesABadClientHello", "Net aServerRefusesWhatItCantDecrypt", "Net aServerAsksAgainForAShareOrWithACookie", "Net aServerMissesTheCertificateThatItNeeds"] }
 "test_stdlib_tls_trace.TestTrace.test_every_secret_and_record_is_the_one_in_the_rfc" = { digest = "s53ed2004b0d21fd", tests = ["Net everySecretAndRecordIsTheOneInTheRfc", "Net recordsOfEveryLengthComeBackAndAllocateNothing"] }
-"test_stdlib_net_xplat.TestStdlibNetCrossPlatform.test_pod_structs_ihashable_and_truststore_platform_list_sep" = { digest = "s7270d7580c0bfa2", tests = ["Net equalAddressesAreOneKey", "Net anIPv6AddressHasEightParts", "Net aSocketAddressIsItsAddressAndItsPort", "Net aCopyOfAValueChangesByItself", "Crypto variablesNameOtherCertificatesThanTheSystems"] }
+"test_stdlib_net_xplat.TestStdlibNetCrossPlatform.test_pod_structs_ihashable_and_truststore_platform_list_sep" = { digest = "s7270d7580c0bfa2", tests = ["Net equalAddressesAreOneKey", "Net anIPv6AddressHasEightParts", "Net aSocketAddressIsItsAddressAndItsPort", "Net aCopyOfAValueChangesByItself", "Net aDatagramHasItsTextAndItsSender", "Crypto variablesNameOtherCertificatesThanTheSystems"] }
 "test_crypto_pqc.TestPostQuantumCrypto.test_tls13_hybrid_x25519mlkem768_after_a_second_hello" = { digest = "s61fecd86b26a68b", tests = ["Net bothSidesAgreeOnTheHybridGroupAfterARetry"] }
+"test_stdlib_net_xplat.TestStdlibNetCrossPlatform.test_linux_builds_against_glibc_headers" = { digest = "s950cb0f1d751d20", tests = ["Net aClientReadsFromAServerOfThisComputer", "Net liveTcpUdpLoopbackAndDns", "Net theSystemHasRootsOrJudgesAChainItself"] }
+"test_stdlib_net_xplat.TestStdlibNetCrossPlatform.test_windows_builds_against_mingw_w64_headers" = { digest = "s3f6da0f90a3aece", tests = ["Net aClientReadsFromAServerOfThisComputer", "Net liveTcpUdpLoopbackAndDns", "Net theSystemHasRootsOrJudgesAChainItself"] }
 
 [left]

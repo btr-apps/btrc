@@ -1,4 +1,4 @@
-//! Moved from test_ui_contract.Contract.
+//! What a view can read and show, and what a backend and an application of a system get and say.
 
 import Library.Commands.{Command, Commands, Parameter};
 import Library.Commands.{Command, Commands};
@@ -88,6 +88,8 @@ struct Kept {
 	@noThrow Kept(@closes MenuBar bar) { self.bar = bar; }
 }
 
+/// A press on a control, or the keys that the system gives a window, say which one that is. A dialog blocks the window that it's in,
+/// and not what belongs to the app.
 @test void aCommandAsksInTheWindowThatIsUsed() {
 	Test.prints([
 		"after a click in the second: false true", "with a dialog: false false true", "active: true false",
@@ -241,6 +243,7 @@ Vector<Known> known(UISession session, Parameter volume, Background<i64> work, S
 	} finally { session.close(); }
 }
 
+/// They have no height of their own, so in the middle of the row nobody would see them. What the app says counts.
 @test void aListAndAScrolledViewFillTheHeightOfARow() {
 	Test.prints(["Rect(0, 0, 100, 100)", "Rect(110, 0, 100, 100)", "Rect(220, 30, 100, 40)", "Rect(330, 70, 100, 30)"]);
 	StateList<string> songs = StateList<string>(["So What", "Blue in Green"]);
@@ -254,6 +257,7 @@ Vector<Known> known(UISession session, Parameter volume, Background<i64> work, S
 	} finally { session.close(); }
 }
 
+/// 0 is no width at all, and not the width of the content.
 @test void aSizeFollowsAStateAndMovesWhatStandsBehind() {
 	Test.prints([
 		"0 0 by 20, 5 10 by 30, 20 49 by 18", "0 200 by 20, 205 210 by 30, 420 49 by 18",

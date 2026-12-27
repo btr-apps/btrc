@@ -1,4 +1,4 @@
-//! Moved from test_ui_canvas.Painting.
+//! The shapes of a canvas and the places of a picture, pixel by pixel in the software painter, and on AppKit beside it.
 
 import Library.Core.Reactive.State;
 import Library.Geometry.{Point, Rect};
