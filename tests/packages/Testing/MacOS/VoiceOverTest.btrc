@@ -1,0 +1,53 @@
+//! What VoiceOver reads for the controls of a window.
+
+import Library.Commands.Commands;
+import Library.Core.Collections.Handle;
+import Library.Testing.{Expect, Test};
+import Library.UI.Backends.AppKitBackend;
+import Library.UI.ControlCatalog;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.{ControlHost, Session, ViewTree};
+import Library.UI.View.{UI, View};
+
+/// A control with a name of its own in the tree, but none that anybody hears.
+Handle<View> control(UISession session, Handle<View> parent, ControlKind kind, string tag, f64 width, f64 height) {
+	Handle<View> made = session.host.createNode(kind, tag);
+	session.tree.setPreferredSize(made, width, height);
+	session.host.appendChild(parent, made);
+	return made;
+}
+
+/// The name is the control's own title, that of its command, or the label that the app gives it.
+@test void voiceOverReadsTheNames() {
+	Test.needs(TestNeed.Window);
+	AppKitBackend native = AppKitBackend(ThemeMode.Dark);
+	try {
+		UISession session = UISession.withBackend(native, 640.0, 400.0, 120.0);
+		try {
+			native.attachSession(session);
+			Handle<View> root = session.host.createNode(ControlKind.Window, "window");
+			session.tree.setPreferredSize(root, 640.0, 400.0);
+			Handle<View> gain = UI.slider(session.commands.number("gain", "Gain", 0.5)).size(120.0, 24.0).mount(session.host, root);
+			Handle<View> loop = control(session, root, ControlKind.Switch, "loop", 60.0, 24.0);
+			Handle<View> search = control(session, root, ControlKind.SearchField, "search", 200.0, 28.0);
+			Handle<View> open = control(session, root, ControlKind.Button, "open", 80.0, 32.0);
+			session.tree.setTitle(loop, "Loop");
+			session.tree.setTitle(open, "Play");
+			session.tree.setARIALabel(search, "Search tracks");
+			session.tree.setARIALabel(open, "Open a song");
+			session.sync();
+			Vector<string> heard = [];
+			for each in [gain, loop, search, open] {
+				heard.push(native.shown.accessibilityLabelOf(each) || "nothing");
+			}
+			Expect.equalItems(heard, ["Gain", "Loop", "Search tracks", "Open a song"]);
+			session.tree.setARIALabel(search, "");
+			session.sync();
+			Expect.isTrue(native.shown.accessibilityLabelOf(search) != "Search tracks");
+		} finally {
+			session.close();
+		}
+	} finally {
+		native.close();
+	}
+}

@@ -20,7 +20,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import queries, run, scheduler, toolchain  # noqa: E402
-from btrc.build import FORM, Result, build, kept, opened, packed, state_key, state_path  # noqa: E402
+from btrc.build import (FORM, Result, build, kept, opened, packed, sources, state_key,  # noqa: E402
+                        state_path)
 from btrc.store import Store, digest, key, write  # noqa: E402
 from benchmark import write_package  # noqa: E402
 from manifests import core_imports, declare, here, manifest  # noqa: E402
@@ -358,6 +359,15 @@ class Scale(unittest.TestCase):
         workspace.package = write_package(workspace.root, modules=modules, functions=functions)
         return workspace
 
+    def test_a_build_folder_that_is_a_link_is_none_of_the_files(self):
+        """It can be on another disk. The files of a tool are all that its folder has, whatever they end in."""
+        with tempfile.TemporaryDirectory() as folder:
+            os.makedirs(os.path.join(folder, "elsewhere"))
+            os.makedirs(tool := os.path.join(folder, "tool"))
+            Path(tool, "Main.btrc").write_text("")
+            os.symlink(os.path.join(folder, "elsewhere"), os.path.join(tool, "build"))
+            self.assertEqual([os.path.join(tool, "Main.btrc")], [*sources(tool, tool, ("",))])
+
     def test_a_function_that_needs_itself_for_a_bigger_type_each_time_is_reported(self):
         workspace = Workspace(self)
         grow = ("class Crate<T> {\n\tpublic T value;\n\n\tpublic Crate(T value) {\n\t\tself.value = value;\n\t}\n}\n\n"
@@ -404,18 +414,18 @@ class Scale(unittest.TestCase):
             yield [("declaration", "H")]
             return 1
 
-        def module(name):
+        def healthy(name):
             [other] = yield [("file", name)]
             yield [("parse", other), ("declaration", "G")]
             return 1
 
         def modules():
-            yield [("module", name) for name in reads]
+            yield [("healthy", name) for name in reads]
             return 1
 
         def built(saved):
-            engine = queries.Engine(queries.as_rules(file, declaration, parse, module, modules), saved, [],
-                                    mock.Mock(next=lambda wait: None), None)
+            engine = queries.Engine(queries.as_rules(file, declaration, parse, healthy, modules), queries.Graph(saved),
+                                    [], mock.Mock(next=lambda wait: None), None)
             for each in reads:
                 engine.change(("file", each), reads[each])
             engine.run(("modules",))
@@ -429,7 +439,7 @@ class Scale(unittest.TestCase):
         reads["A"] = reads["F"] = "C"  # each query but the file's has the same value as before
         second = built({**first})
         self.assertEqual(nodes(second), nodes(built({})))
-        self.assertNotEqual(nodes(second)["module", "A"], nodes(first)["module", "A"])
+        self.assertNotEqual(nodes(second)["healthy", "A"], nodes(first)["healthy", "A"])
         self.assertEqual({part for part in first if second[part] is first[part]}, {"D", "E"})
 
     def test_an_edit_packs_only_the_parts_of_the_graph_that_it_changes(self):

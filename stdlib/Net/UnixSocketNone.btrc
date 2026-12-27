@@ -1,8 +1,8 @@
-//! UnixSocketNone: what `UnixSocket` gets on Windows and the web, where the library has no Unix domain sockets.
+//! UnixSocketNone: what `UnixSocket` gets in a web page, which has no Unix sockets.
 
 /// The error of a use of a socket at `path`.
 @send PlatformError unixSocketUnsupported(string path) {
-	return PlatformError("UnixSocket", path = path, kind = ErrorKind.Unsupported, detail = "AF_UNIX sockets are not supported on this target");
+	return PlatformError("UnixSocket", path = path, kind = ErrorKind.Unsupported, detail = "a web page has no Unix sockets");
 }
 
 /// A stream that nobody can make.
@@ -24,6 +24,10 @@ class PlatformUnixStream {
 	}
 
 	@send i64 write(const MemoryRange<u8> data) {
+		throw unixSocketUnsupported("");
+	}
+
+	@send bool hasSameUser() {
 		throw unixSocketUnsupported("");
 	}
 

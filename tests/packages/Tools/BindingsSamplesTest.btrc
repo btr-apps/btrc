@@ -1,0 +1,75 @@
+//! The samples in doc comments, which `btrc-build docs-test` builds and runs.
+//! Written by hand.
+
+import Library.Core.Data.{JSON, JSONNode};
+import Library.System.{File, Path, Process};
+import Library.Testing.{Expect, Test};
+import ToolsTests.BindingsDocsTest;
+
+/// A text with these lines.
+string linesOf(Vector<string> all) {
+	return string.join(all, "\n") + "\n";
+}
+
+/// What came of each sample in a file with this text.
+JSONNode samplesOf(string text) {
+	JSONNode found = JSON.read("[]");
+	inAFolder((folder) => {
+		string file = Path.join(folder, "Guide.btrc");
+		File.writeText(file, text);
+		ProcessOutput ended = btrcBuild(["docs-test", file, "--json"]);
+		found = JSON.read(ended.stdout);
+		bool isGood = true;
+		for each in found.items {
+			isGood = isGood && each["ok"].boolean;
+		}
+		Expect.equal(ended.exitCode, isGood ? 0 : 1, ended.stderr);
+	});
+	return found;
+}
+
+/// The mode of each sample, whether it did what its comment says, and its lines.
+Vector<string> told(JSONNode samples) {
+	Vector<string> all = [];
+	for sample in samples.items {
+		string text = f"{sample["mode"].text} {sample["ok"].boolean}";
+		for line in sample["output"].items {
+			text += f" {line.text}";
+		}
+		all.push(text);
+	}
+	return all;
+}
+
+@test(timeoutMs = 600000) void aSampleRunsOrDoesWhatItsWordsSay() {
+	JSONNode samples = samplesOf(linesOf([
+		"//! Guide.", "//! ```btrc", "//! i64 x = 20 + 22;", "//! Console.print(x); // => 42", "//! ```", "//! ```btrc compile-only",
+		"//! public i64 helper(i64 a) { return a * 2; }", "//! ```", "//! ```btrc error E0103", "//! i64 bad = true;", "//! ```",
+		"//! ```btrc ignore", "//! this is not valid syntax at all", "//! ```", "", "/// Adds one.", "/// ```btrc", "/// i64 a = 1;",
+		"/// i64 b = a + 2;", "/// Console.print(b); // => 3", "/// ```", "public i64 inc(i64 n) { return n + 1; }",
+	]));
+	Expect.equalItems(told(samples), ["run true 42", "compile-only true", "error true", "ignore true", "run true 3"]);
+}
+
+@test(timeoutMs = 600000) void aSampleThatPrintsSomethingElseFails() {
+	JSONNode samples = samplesOf("//! ```btrc\n//! Console.print(i64(7)); // => 99\n//! ```\npublic i64 ok() { return 1; }\n");
+	Expect.equal(samples.items.length, 1);
+	Expect.isFalse(samples.items[0]["ok"].boolean);
+	Expect.contains(samples.items[0]["message"].text, "99");
+}
+
+@test(timeoutMs = 600000) void aSampleCanHaveAMainOfItsOwnOrBeOnAProperty() {
+	JSONNode samples = samplesOf(linesOf([
+		"/// ```btrc", "/// @noThrow void main() { Console.print(i64(5)); }", "/// ```", "public class Box<T> {", "\t/// ```btrc",
+		"\t/// Console.print(i64(9)); // => 9", "\t/// ```", "\tpublic i64 count { get; set; } = 0;", "\tpublic T x;", "}",
+	]));
+	Expect.equalItems(told(samples), ["run true 5", "run true 9"]);
+}
+
+/// They can use Library.Core without a word about it.
+@test(timeoutMs = 600000) void theSamplesInTheCommentsOfTheLanguageRun() {
+	ProcessOutput ended = btrcBuild(["docs-test", "../../../spec/language", "--json"]);
+	Expect.equal(ended.exitCode, 0, ended.stderr);
+	Expect.equal(ended.stderr, "");
+	Expect.greaterThan(JSON.read(ended.stdout).items.length, 20);
+}

@@ -35,8 +35,8 @@ class LineWriter {
 					Vector<string> operands = node.words.sliceFrom(3);
 					operands.insert(0, node.words[0]);
 					self.line(node.words[2], operands);
-				case NodeKind.Record, NodeKind.Block, NodeKind.Bits, NodeKind.Bytes, NodeKind.Mark, NodeKind.Span, NodeKind.Digest:
-					throw FormatError("a file of lines has no records, bytes, marks or digests");
+				case NodeKind.Record, NodeKind.Block, NodeKind.Bits, NodeKind.Bytes, NodeKind.Mark, NodeKind.Span, NodeKind.Digest, NodeKind.Raw:
+					throw FormatError("a file of lines has no records, bits, bytes, marks or digests");
 			}
 		}
 	}

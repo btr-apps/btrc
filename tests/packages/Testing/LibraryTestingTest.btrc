@@ -1,4 +1,4 @@
-//! Moved from test_stdlib_testing.TestLibraryTesting.
+//! What a suite measures against the display's frames, and which paths a driver may write its pictures to.
 
 import Library.Core.Data.JSON;
 import Library.System.Directory;
@@ -108,6 +108,8 @@ class PlayerModel {
 	Console.print(true);
 }
 
+/// Regression: validateDriverOutputPath rejects drive-relative traversal (C:.., C:., C:)
+/// and symlinked ancestor directories even when the final leaf file does not yet exist.
 @test void uiDriverOutputPathDriveTraversalAndAncestorSymlinks() {
 	Test.needs(TestNeed.Folders);
 	Test.prints(["driver-path-ok"]);

@@ -206,9 +206,15 @@ void exactClears(GPUDevice dev) {
 	clearedTo(dev, GPUFormat.R32Sint, f64x4(-16777217.0, 0.0, 0.0, 0.0));
 	clearedTo(dev, GPUFormat.R32Sint, f64x4(2147483647.0, 0.0, 0.0, 0.0));
 	clearedTo(dev, GPUFormat.R32Sint, f64x4(-3000000000.0, 0.0, 0.0, 0.0));
+	// Not every phone draws whole numbers with several samples.
+	bool has = dev.formatSupport(GPUFormat.R32Uint).hasSamples(4);
+	promised("samples cleared to 2^24", has, () => clearSamples(dev, 16777216.0));
+	promised("samples cleared to 2^24 + 1", false, () => clearSamples(dev, 16777217.0));
+}
+
+void clearSamples(GPUDevice dev, f64 value) {
 	GPUTexture samples = square(dev, GPUFormat.R32Uint, 4); try {
-		wrong("samples cleared to 2^24", () => emptyPass(dev, RenderPassDesc([ColorAttachmentDesc(samples.id, clearColor = f64x4(16777216.0, 0.0, 0.0, 0.0))])));
-		wrong("samples cleared to 2^24 + 1", () => emptyPass(dev, RenderPassDesc([ColorAttachmentDesc(samples.id, clearColor = f64x4(16777217.0, 0.0, 0.0, 0.0))])));
+		emptyPass(dev, RenderPassDesc([ColorAttachmentDesc(samples.id, clearColor = f64x4(value, 0.0, 0.0, 0.0))]));
 	} finally { samples.close(); }
 }
 
@@ -316,8 +322,6 @@ VALUES_EXPECTED = [
     "r32sint cleared to -16777217",
     "r32sint cleared to 2147483647",
     "r32sint cleared to -2147483648",
-    "samples cleared to 2^24: no error",
-    "samples cleared to 2^24 + 1: InvalidArgumentError",
     "pass of 16 bytes for a sample: no error",
     "pass of 32 bytes for a sample: InvalidArgumentError",
 ]
