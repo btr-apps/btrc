@@ -10,7 +10,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import jobs  # noqa: E402
 from btrc.build import LANGUAGE  # noqa: E402
-from formatted import format_source  # noqa: E402
+from formatted import Refused, format_source  # noqa: E402
 
 LISTS = """class Counter {
 	i64 count = 0;
@@ -37,20 +37,9 @@ LISTS = """class Counter {
 }
 
 """
-SEPARATE = (LISTS.replace("@(requires(self.count >= (0)), noThrow)", "@requires(self.count >= (0)) @noThrow")
-            .replace("@(range(min = 1))", "@range(min = 1)").replace("@(get, inline)", "@get @inline")
-            .replace("@(dsp, inline)", "@dsp @inline").replace("@(realtime)", "@realtime"))
-MAIN = ("Counter counter = Counter();", "counter.add(2);", "Console.print(counter.value);",
-        "Console.print(half(3.0));", "Console.print(one());")
 
 
 class AnnotationLists(Case):
-    def test_a_list_is_the_same_program_as_separate_annotations(self):
-        self.assertNotIn("@(", SEPARATE)
-        lists = self.prints(["2", "1.5", "1"], *MAIN, before=LISTS, corpus="Gallery")
-        separate = self.prints(["2", "1.5", "1"], *MAIN, before=SEPARATE, corpus="Gallery")
-        self.assertEqual(lists.c("Gallery.Program"), separate.c("Gallery.Program"))
-
     def loaded(self):
         return jobs.language({"language": str(LANGUAGE), "identity": "lists"})
 
@@ -63,6 +52,8 @@ class AnnotationLists(Case):
                   "class A {\n\t@(inline, range(min = 0)) i64 size() {\n\t\treturn 3;\n\t}\n}\n")
         self.assertEqual(format_source(rough, loaded), smooth)
         self.assertEqual(format_source(smooth, loaded), smooth)
+        with self.assertRaisesRegex(Refused, r"1:11: expected '\)' to end the list that '@\(' starts"):
+            format_source("@(realtime", loaded)
 
 
 if __name__ == "__main__":

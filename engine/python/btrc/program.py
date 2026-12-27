@@ -196,6 +196,9 @@ class Program(Embedded, EffectQueries, Stages):
                                          entries=entries)
         callers = ways((tuple(use), key) for key, one in [*zip(map(tuple, seen), made), *extra.items()] if one
                        for use in one.get("uses", ()))
+        wrong = [key for key, one in extra.items() if one is None and len(key) > 3]  # generic, with an error
+        answers = yield [(*self.on, "check", table["names"][key[0]], *key[1:3]) for key in wrong]
+        extra.update((key, one) for key, one in zip(wrong, answers) if one and one["diagnostics"])
         for key, each in extra.items():
             if each and each["diagnostics"]:
                 path, errors = table["names"][key[0]], [(*key[1:3], *one) for one in each["diagnostics"]]

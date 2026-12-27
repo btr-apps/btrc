@@ -1,0 +1,117 @@
+//! Values: structs of C that btrc has as values, and the names that such a struct has in C.
+
+import Binder.{Bound, Language, Rows, Rules, Unit, Words};
+
+/// The names of a struct: its typedefs, and its tag with the word before it, if it has one.
+struct StructNames {
+	const Vector<string> names;
+	const string word;
+	const string tag;
+
+	StructNames(Vector<string> names, string word = "", string tag = "") {
+		self.names = names;
+		self.word = word;
+		self.tag = tag;
+	}
+
+	bool hasTag { get => !self.tag.isEmpty; }
+}
+
+/// Follows the typedef `name` to the struct that it names. A tag is in a namespace of its own (C11 6.2.3), so it is never one of the names.
+StructNames namesOfStruct(string name, Rules rules, Unit unit) {
+	Vector<string> names = [name];
+	string now = name;
+	while (true) {
+		CType? known = unit.types[now];
+		if (known == null) {
+			return StructNames(names);
+		}
+		if (known.isStruct) {
+			string word = rules.word(known.kind == CTypeKind.Struct ? "struct_kw" : "union_kw");
+			return word.isEmpty ? StructNames(names) : StructNames(names, word, known.tag);
+		}
+		TypeName? target = known.target;
+		if (known.kind != CTypeKind.Alias || target == null || target.pointers > 0 || target.arrayLength != null || target.function != null) {
+			return StructNames(names);
+		}
+		if (!target.tag.isEmpty) {
+			bool hasName = target.tag != rules.word("enum_kw") && !target.base.startsWith(ANONYMOUS);
+			return hasName ? StructNames(names, target.tag, target.base) : StructNames(names);
+		}
+		if (rules.types.has(target.base) || names.contains(target.base)) {
+			return StructNames(names);
+		}
+		names.push(target.base);
+		now = target.base;
+	}
+}
+
+/// A field of a struct that is a value: its names in C and in btrc, its type, and the lengths of an array.
+struct ValueField {
+	const string name;
+	const string given;
+	const string type;
+	const Vector<string> lengths;
+
+	ValueField(string name, string given, string type, Vector<string> lengths) {
+		self.name = name;
+		self.given = given;
+		self.type = type;
+		self.lengths = lengths;
+	}
+}
+
+/// A struct that the module has as a value.
+class ValueStruct {
+	const string name;
+	const string cType;
+	Vector<ValueField> fields = [];
+
+	ValueStruct(string name, string cType) {
+		self.name = name;
+		self.cType = cType;
+	}
+
+	/// The struct that btrc has, and what says that both are laid out the same.
+	Vector<string> text(Language language, Set<string> values) {
+		Set<string> used = Set<string>();
+		Vector<string> fields = [];
+		Vector<string> checks = [];
+		for each in self.fields {
+			refuse(!isNameText(each.given) || !used.add(each.given), () => f"'{each.given}' can't be the name of a field of '{self.name}'");
+			string first = values.has(each.type) ? language.callback("valueZero", {"type": each.type}) : language.templates.zero(each.type);
+			for (i64 at = each.lengths.length - 1; at >= 0; at -= 1) {
+				first = language.templates.fill("struct_class", "filled", {"value": first, "length": each.lengths[at]});
+			}
+			string lengths = string.join(each.lengths.map((string length) => f"[{length}]"), "");
+			fields.push(language.callback("valueField", {"type": each.type + lengths, "name": each.given, "init": first}));
+			checks.push(language.callback("structMapField", {"c_field": each.name, "owner": self.name, "field": each.given}));
+		}
+		return [
+			language.callback("valueStruct", {"name": self.name, "c_type": self.cType, "fields": string.join(fields, "\n")}),
+			language.callback("structMap", {"name": self.name, "c_type": self.cType, "fields": string.join(checks, "\n")}),
+		];
+	}
+}
+
+/// Adds the structs that are values to the types that the conventions know, under all of their names.
+void addValues(Vector<ValueStruct> values, Rules rules, Unit unit) {
+	Map<string, Row> known = {};
+	for each in values {
+		Row row = Row({"foreign": each.cType, "to": each.name, "value": "t"});
+		StructNames names = namesOfStruct(each.cType, rules, unit);
+		known[each.cType] = row;
+		Vector<string> others = names.names.sliceFrom(1);
+		if (names.hasTag) {
+			others.push(f"{names.word} {names.tag}");
+		}
+		for name in others {
+			if (!known.has(name) && !rules.types.has(name)) {
+				known[name] = row;
+			}
+		}
+	}
+	for name, row in known {
+		rules.types[name] = row;
+	}
+}

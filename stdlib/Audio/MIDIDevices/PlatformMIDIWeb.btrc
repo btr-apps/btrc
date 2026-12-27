@@ -1,0 +1,8 @@
+//! PlatformMIDI in a page of a browser.
+
+import Library.Audio.MIDIDevices.{MIDIBackend, WebMIDIBackend};
+
+/// The browser's own MIDI.
+IMIDIBackend createPlatformMIDIBackend() {
+	return WebMIDIBackend();
+}

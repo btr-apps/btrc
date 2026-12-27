@@ -1,0 +1,70 @@
+# The part of a browser that `Library.Audio.Devices` plays and records through.
+[package]
+name = "Library.Audio.Devices.Web"
+stdlib = ["Library.Core"]
+
+# Generated bindings of the WebIDL in tables/.
+
+[[native.bindings]]
+module = "Library.Audio.Devices.Web.RawWebAudio"
+os = ["web"]
+conventions = "web"
+idl = ["tables/web_audio.webidl"]
+symbols = [
+	"Array.of", "AudioContext.audioWorklet", "AudioContext.baseLatency", "AudioContext.close", "AudioContext.constructor",
+	"AudioContext.createMediaStreamSource", "AudioContext.destination", "AudioContext.getOutputTimestamp",
+	"AudioContext.outputLatency", "AudioContext.resume", "AudioContext.sampleRate", "AudioContext.state", "AudioContext.suspend",
+	"AudioDestinationNode.maxChannelCount", "AudioDestinationNode.setChannelCount", "AudioTimestamp.contextTime",
+	"AudioTimestamp.performanceTime", "AudioWorklet.addModule", "AudioWorkletNode.connect", "AudioWorkletNode.constructor",
+	"AudioWorkletNode.disconnect", "AudioWorkletNode.port", "Blob.constructor", "JSON.parse", "MediaDevices.enumerateDevices",
+	"MediaDevices.getUserMedia", "MediaStreamAudioSourceNode.connect", "MediaStreamAudioSourceNode.disconnect",
+	"MessagePort.postMessage", "MessagePort.start", "Page.clearInterval", "Page.globalThis", "Page.navigator",
+	"PageClass.prototype", "PageItem.deviceId", "PageItem.kind", "PageItem.label", "PageItem.stop", "PageNavigator.mediaDevices",
+	"PageNews.data", "PageNavigator.permissions", "PageNavigator.userActivation", "Permissions.query", "ProgramScope.hear",
+	"Reflect.construct", "Reflect.get", "Reflect.has", "Reflect.set", "Result.at", "Result.getTracks", "Result.name", "Result.state", "Result.toString", "URL.createObjectURL",
+	"UserActivation.hasBeenActive",
+]
+
+# The browser calls these two on the page's thread, which is another one than most of the program's. So their closures get no object of the
+# sound's, but only the number of one: see `WebListeners`.
+[[native.bindings.callbacks]]
+name = "OnPageEvent"
+thread = "worker"
+mode = "c"
+params = [{ name = "event", role = "handle", handle = "PageNews", c-type = "unsigned long" }, { name = "context", role = "context", c-type = "void *" }]
+calls = [
+	{ name = "hearContext", symbol = "AudioContext.addEventListener", fn = "callback", ctx = "callbackContext" },
+	{ name = "hearDevices", symbol = "MediaDevices.addEventListener", fn = "callback", ctx = "callbackContext" },
+	{ name = "hearPage", symbol = "PageScope.addEventListener", fn = "callback", ctx = "callbackContext" },
+	{ name = "hearPermission", symbol = "Result.addEventListener", fn = "callback", ctx = "callbackContext" },
+	{ name = "hearPort", symbol = "MessagePort.addEventListener", fn = "callback", ctx = "callbackContext" },
+	{ name = "hearTicks", symbol = "Page.setInterval", fn = "callback", ctx = "callbackContext" },
+]
+
+# A block that the browser's audio thread asks for, in a program with threads. It gets -1 once nobody has the callback any more.
+[[native.bindings.callbacks]]
+name = "OnPageBlock"
+c-result = "int32_t"
+result = "i32"
+closed-value = "-1"
+realtime = true
+params = [
+	{ name = "samples", c-type = "float *", role = "view", view = "ForeignWriteView" },
+	{ name = "frames", c-type = "int32_t", type = "i32" },
+	{ name = "seconds", c-type = "double", type = "f64" },
+	{ name = "context", c-type = "void *", role = "context" },
+]
+calls = [
+	{ name = "scopeOf", symbol = "ProgramScope.constructor", fn = "block", ctx = "blockContext" },
+]
+
+# What comes of a promise.
+[[native.bindings.callbacks]]
+name = "OnPageResult"
+thread = "worker"
+mode = "c"
+params = [{ name = "value", role = "handle", handle = "Result", c-type = "unsigned long" }, { name = "context", role = "context", c-type = "void *" }]
+calls = [
+	{ name = "hearError", symbol = "Promised.catch", fn = "failed", ctx = "failedContext" },
+	{ name = "hearResult", symbol = "Promised.then", fn = "done", ctx = "doneContext" },
+]

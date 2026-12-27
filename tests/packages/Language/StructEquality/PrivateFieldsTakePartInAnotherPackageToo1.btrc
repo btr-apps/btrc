@@ -1,0 +1,23 @@
+//! `==` of structs that don't define one, and of optionals: every field takes part.
+
+import Library.Testing.Test;
+
+struct Spot {
+	private const string name;
+	private const i64? row;
+	private const i32[2] size = [1, 2];
+
+	public Spot(string name, i64? row) {
+		self.name = name;
+		self.row = row;
+	}
+}
+
+@test void privateFieldsTakePartInAnotherPackageToo1() {
+	Test.prints(["true false", "true false"]);
+	Spot one = Spot("a", 1);
+	Console.print(f"{one == Spot("a", 1)} {one == Spot("a", null)}");
+	Map<Spot, i64> map = {};
+	map[one] = 4;
+	Console.print(f"{map[Spot("a", 1)] == 4} {map[Spot("b", 1)] == 4}");
+}

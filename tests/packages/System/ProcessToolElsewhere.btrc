@@ -1,0 +1,5 @@
+//! The tool that tests start, on a system whose tests start none.
+
+i32 runAsTool(Vector<string> words) {
+	throw StateError("no test starts this program on a system without POSIX");
+}

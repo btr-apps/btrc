@@ -1,0 +1,13 @@
+//! Classes. Each object is destroyed when its last reference is dropped.
+
+import Library.Testing.Test;
+import Objects.Counters;
+
+@test void aConditionalOfObjectsGivesOneOfThem() {
+	Test.prints(["10", "9", "2", "1"]);
+	Counter firstValue = Counter(1);
+	Counter b = Counter(2);
+	Counter c = firstValue.value() > 0 ? firstValue : b;
+	Counter d = firstValue.value() > 5 ? firstValue : Counter(9);
+	Console.print(c.value() + d.value());
+}

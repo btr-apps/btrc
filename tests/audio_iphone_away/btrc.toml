@@ -1,0 +1,24 @@
+# A music app for an iPhone. Its test also runs it without the word `background-sound`.
+[package]
+name = "AudioAwayPhone"
+stdlib = ["Library.Core", "Library.Audio.Devices", "Library.Audio.NowPlaying", "Library.Commands", "Library.System", "Library.UI"]
+
+[app]
+name = "Audio away"
+identifier = "btrc.audioaway"
+background-sound = true
+
+[[native.libraries]]
+os = ["ios"]
+modules = ["AudioAwayPhone.RawApplication"]
+framework = "UIKit"
+
+# Whether the app is on the screen, and its end.
+[[native.bindings]]
+module = "AudioAwayPhone.RawApplication"
+os = ["ios"]
+sdk-header = ["stdlib.h", "UIKit/UIApplication.h"]
+symbols = ["exit", "UIApplication.sharedApplication", "UIApplication.applicationState", "UIApplicationStateActive", "UIApplicationStateBackground"]
+
+[native.bindings.resources]
+UIApplication = { types = ["UIApplication"] }

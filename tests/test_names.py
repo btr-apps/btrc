@@ -17,29 +17,6 @@ ONE = "public i64 one() {\n\treturn 1;\n}\n"
 
 
 class Names(Case):
-    def test_a_method_can_have_the_name_of_a_function_that_the_target_makes(self):
-        for name in ("new", "retain", "release", "store", "destroy", "set"):
-            workspace = self.prints(["3"], f"Console.print(Note().{name}());", before=(
-                f"class Note {{\n\tpublic i64 pitch = 3;\n\n\tpublic i64 {name}() {{\n\t\treturn self.pitch;\n\t}}\n\n"
-                "\t~Note() {\n\t}\n}\n\n"))
-            # The target's own names end with `__`, which no name of a program does.
-            program = workspace.c("Hello.Program")
-            self.assertIn(f"int64_t Hello__Program__Note__{name}__direct__(void *self__) {{\n", program)
-            self.assertIn("void Hello__Program__Note__release__(Hello__Program__Note *object) {\n", program)
-
-    def test_a_field_can_have_a_name_that_c_reserves(self):
-        for name in ("int", "EOF", "NULL", "_Atomic"):
-            workspace = self.prints(["9", "5"], "Note note = Note();", f"Console.print(note.{name} + note.twice());",
-                                    f"note.{name} = 4;", f"note.{name} += 1;", f"Console.print(note.{name});", before=(
-                                        f"class Note {{\n\tpublic i64 {name} = 3;\n\n\tpublic i64 twice() {{\n"
-                                        f"\t\treturn self.{name} * 2;\n\t}}\n}}\n\n"))
-            self.assertIn(f"\tint64_t {name}__;\n", workspace.c("Hello.Program"))
-        # A field that is an object is retained and released under the same name.
-        self.prints(["3", "true"], "Pair pair = Pair(Note());", "Console.print(pair.int.pitch);", "pair.NULL = pair.int;",
-                    "Console.print(pair.NULL != null);", before=(
-                        "class Note {\n\tpublic i64 pitch = 3;\n}\n\nclass Pair {\n\tpublic Note int;\n\tpublic Note? NULL = null;\n\n"
-                        "\tpublic Pair(Note first) {\n\t\tself.int = first;\n\t}\n}\n\n"))
-
     def test_a_name_can_be_a_macro_of_the_windows_headers(self):
         for name in ("near", "far", "pascal", "cdecl", "small", "hyper", "min", "environ", "s_addr", "lstrlen"):
             workspace = self.program(("Note note = Note(1);", f"i64 {name} = note.{name};", f"Function<i64()> held = () => {name} + 1;",

@@ -1,0 +1,146 @@
+//! Closures in two threads. In none of these does a thread change what another uses at the same time, so the compiler accepts them.
+
+import Library.Core.Concurrency.Task;
+
+class Box {
+	public string s = "a";
+	public Vector<i64> v = [1];
+	public Box? next = null;
+}
+
+@send i64 look(Box b) {
+	i64 n = 0;
+	for (i64 i = 0; i < 100000; i += 1) {
+		string s = b.s;
+		n += s.length;
+	}
+	return n;
+}
+
+class Hold {
+	public @send Function<i64()> work;
+	public Hold() {
+		Box b = Box();
+		self.work = () => look(b);
+	}
+}
+
+void aJobObjectThatMakesAndHandsOnItsClosure() {
+	Hold h = Hold();
+	Task<i64> t = spawn(h.work);
+	i64 n = t.join();
+	Console.print("end");
+}
+
+void aListOfJobs() {
+	Vector<@send Function<i64()>> all = [];
+	for (i64 i = 0; i < 3; i += 1) {
+		Box b = Box();
+		all.push(() => look(b));
+	}
+	for each in all {
+		i64 n = spawn(each).join();
+	}
+	Console.print("end");
+}
+
+VoidTask go(@send Function<void()> f) {
+	return spawn(f);
+}
+
+void aWrapperThatStartsWhatItIsGiven() {
+	Box b = Box();
+	VoidTask t = go(() => {
+		i64 n = look(b);
+	});
+	t.join();
+	b.s = "b";
+	Console.print("end");
+}
+
+class Queue {
+	Vector<@send Function<void()>> all = [];
+	public void add(@send Function<void()> f) {
+		self.all.push(f);
+	}
+	public void run() {
+		for f in self.all {
+			spawn(f).join();
+		}
+	}
+}
+
+void aSchedulerOfOnesOwn() {
+	Queue q = Queue();
+	q.add(() => {
+		i64 n = 1;
+	});
+	q.run();
+	Console.print("end");
+}
+
+void theSameWithoutTheWrapper() {
+	Box b = Box();
+	VoidTask t = spawn(() => {
+		i64 n = look(b);
+	});
+	t.join();
+	b.s = "b";
+	Console.print("end");
+}
+
+Task<i64> go2(@send Function<i64()> f) {
+	return spawn(f);
+}
+
+/// The wrapper hands back a Task<i64>.
+void theWrapperHandsBackATaskI64() {
+	Box b = Box();
+	Task<i64> t = go2(() => look(b));
+	i64 n = t.join();
+	b.s = "b";
+	Console.print("end");
+}
+
+void eachItemInAParallelForThenChanged() {
+	Vector<Box> all = [Box(), Box()];
+	Box b = Box();
+	parallel for each in all {
+		i64 n = look(each) + look(b);
+	}
+	b.s = "b";
+	for each in all {
+		each.s = "b";
+	}
+	Console.print("end");
+}
+
+void aClosuresOwnParameterThatStartsAndJoins() {
+	Function<void(Box)> f = (Box x) => {
+		Task<i64> t = spawn(() => look(x));
+		i64 n = t.join();
+		x.s = "b";
+	};
+	f(Box());
+	Console.print("end");
+}
+
+void twoThreadsReadMainJoinsBothThenChanges() {
+	Box b = Box();
+	Task<i64> t = spawn(() => look(b));
+	Task<i64> u = spawn(() => look(b));
+	i64 n = t.join() + u.join();
+	b.s = "b";
+	Console.print("end");
+}
+
+void aResultThatALoopCollects() {
+	Vector<Box> all = [];
+	for (i64 i = 0; i < 3; i += 1) {
+		Task<Box> t = spawn(() => Box());
+		Box b = t.join();
+		b.s = "b";
+		all.push(b);
+	}
+	Console.print("end");
+}

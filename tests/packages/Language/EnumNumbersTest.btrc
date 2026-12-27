@@ -1,0 +1,23 @@
+//! The numbers of an enum, and the memory that it takes.
+
+import Library.Testing.{Expect, Test};
+
+enum Opcode : u8 { Nop = 0x00, Load = 0x1F, Jump = 0xC3 }
+
+enum Feature : u64 { Avx512 = 0x8000000000000000 }
+
+enum Offset : i8 { Back = -2, Prev, Zero, Forward }
+
+@test void anEnumHasTheNumbersThatItsProgramGives() {
+	Expect.equal(u8(Opcode.Jump), 195);
+	Expect.equal(u64(Feature.Avx512), 9223372036854775808);
+	Expect.equal(i8(Offset.Back), -2);
+	Expect.equal(i8(Offset.Prev), -1);
+	Expect.equal(i8(Offset.Forward), 1);
+}
+
+@test void anEnumTakesTheMemoryOfItsType() {
+	Expect.equal(@sizeOf<Opcode>(), 1);
+	Expect.equal(@sizeOf<Feature>(), 8);
+	Expect.equal(@sizeOf<Offset>(), 1);
+}

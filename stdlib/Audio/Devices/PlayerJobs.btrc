@@ -173,21 +173,19 @@ class PlayerJobs {
 /// All that the first job of a player needs. Any thread can use it.
 class PlayerOpening {
 	private const string path;
-	private const PlaybackSignals playback;
+	const PlaybackSignals signals;
 	private const MainSender<PlayerReport> reports;
 	/// Tells the main thread from the audio thread, which can only give a job.
 	private const UnstartedJobQueue<PlayerReport> news;
 	private const EngineOrders engine;
 
-	PlayerOpening(string path, PlaybackSignals playback, MainSender<PlayerReport> reports, UnstartedJobQueue<PlayerReport> news, EngineOrders engine) {
+	PlayerOpening(string path, PlaybackSignals signals, MainSender<PlayerReport> reports, UnstartedJobQueue<PlayerReport> news, EngineOrders engine) {
 		self.path = path;
-		self.playback = playback;
+		self.signals = signals;
 		self.reports = reports;
 		self.news = news;
 		self.engine = engine;
 	}
-
-	@noThrow @realtime @send PlaybackSignals signals { get => self.playback; }
 
 	/// Opens the file and then the stream, which runs at the file's rate. It's `null` when the file can't be read, and the main
 	/// thread knows why.
@@ -198,9 +196,9 @@ class PlayerOpening {
 			PlanSwitch<FileSound> sounds = PlanSwitch<FileSound>();
 			UnstartedJobQueue<PlayerReport> news = self.news;
 			PlaybackCalls calls = PlaybackCalls(() => !queue.add(PlayerRequest.ReadOn, JobPriority.Critical).isNone, () => !news.add(PlayerReport.Place).isNone, (i64 jump) => !news.add(PlayerReport.Ended(jump)).isNone);
-			FileCallback callback = FileCallback(sounds.takeReader(), self.playback, sampleRate, calls);
+			FileCallback callback = FileCallback(sounds.takeReader(), self.signals, sampleRate, calls);
 			self.reports.send(PlayerReport.Opened(f64(reader.frameCount) / sampleRate, sampleRate));
-			PlayerJobs player = PlayerJobs(reader, sounds, self.playback, self.reports, queue);
+			PlayerJobs player = PlayerJobs(reader, sounds, self.signals, self.reports, queue);
 			self.engine.open(AudioStreamConfig(output = AudioEndpoint(), sampleRate = sampleRate), callback);
 			return player;
 		} catch (IError broken) {

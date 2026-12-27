@@ -1,0 +1,7 @@
+//! Tasks, `parallel for` and atomics: what they give, and what the compiler refuses.
+
+class Bad<T> {
+	@when(T : integer) public i64 x = 0; // 2: error E0122: '@when' is for a non-overriding member function // 8: error E0122: 'T' isn't a type parameter of 'Bad'
+}
+
+void constrainedGenericMethodsAndMisuse6() {}

@@ -406,7 +406,7 @@ class Run:
     def link(self, name: str, objects: list[dict], compiler: str):
         """Links `build/bin/<target>/<name>`, or a library in `build/lib`, and says which files go beside it. What is
         linked for a debugger can say where its objects are, as on macOS, so another folder's isn't the same."""
-        flags, more, said = yield [("link flags",), ("linked",), ("manifest", self.roots[-1])]
+        flags, more = yield [("link flags",), ("linked",)]
         archive = self.target.flags_of("archive", self.profile)
         objects = [*objects, *more["objects"]]
         [tools] = yield Peek([("toolchain",)])
@@ -425,8 +425,7 @@ class Run:
         kind, folder = "lib" if library else "bin", joined(self.target_name, self.profile)
         location = os.path.join(self.output, kind, folder, file)
         self.write(location, output, executable=True)
-        if not library:
-            bring(said["data"].get("app", {}).get("files", ()), self.roots[-1], os.path.dirname(location))
+        bring(more["brought"], os.path.dirname(location))
         return location, more["beside"]
 
 

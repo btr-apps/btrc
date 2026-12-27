@@ -1,0 +1,7 @@
+//! A handle that doesn't say who owns it.
+
+@extends(c) @reader(c)
+convention bad;
+
+@map(pattern = "^Thing\\s*\\*$", name = "Thing")
+handle thing_handle;
