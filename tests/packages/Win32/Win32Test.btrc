@@ -1,0 +1,66 @@
+//! Windows of Win32 that use themselves, on a display of Windows.
+
+import Library.Testing.{Expect, Test};
+import Win32Tests.{Asking, Look, Settings};
+
+@test(timeoutMs = 300000) void aSettingsWindowIsUsed() {
+	Test.needs(TestNeed.Windows);
+	Test.needs(TestNeed.Window);
+	Test.prints([
+		"at first: Speakers, 80%, muted false, reset 0 times",
+		"the slider clicked in the middle: Speakers, 50%, muted false, reset 0 times",
+		"a step to the right: Speakers, 51%, muted false, reset 0 times",
+		"a page down: Speakers, 61%, muted false, reset 0 times",
+		"a page up: Speakers, 51%, muted false, reset 0 times",
+		"the switch clicked: Speakers, 51%, muted true, reset 0 times",
+		"Space: Speakers, 51%, muted false, reset 0 times",
+		"the button clicked: Speakers, 80%, muted false, reset 1 times",
+		"Tab: ComboBox",
+		"Tab: msctls_trackbar32",
+		"Tab: Start Muted",
+		"Tab: Reset Sound",
+		"Tab: ComboBox",
+		"Tab: msctls_trackbar32",
+		"while a menu is open: Speakers, 80%, muted false, reset 1 times",
+		"open before and after: true",
+		"while an edge moves: Speakers, 80%, muted false, reset 1 times",
+		"moving before and after: true",
+		"ends",
+		"returned"
+	]);
+	useSettings();
+}
+
+@test(timeoutMs = 300000) void aWindowAsks() {
+	Test.needs(TestNeed.Windows);
+	Test.needs(TestNeed.Window);
+	Test.prints([
+		"a dialog of Windows with Löschen 1 left of Abbrechen",
+		"in the picture: true",
+		"Return: [0]",
+		"Escape: [0, 0]",
+		"the button: [0, 0, 1]",
+		"a driver before it shows: [0, 0, 1, 1]",
+		"a click and a driver at once: 5",
+		"nobody needs it: 5",
+		"each answer: Don't Save 0, Cancel 1, Save 2",
+		"in the dark it's the dialog of the library",
+		"ends",
+		"returned",
+		"it has gone: true"
+	]);
+	useQuestions();
+}
+
+@test(timeoutMs = 300000) void aWindowClosesBeforeItsDialogShows() {
+	Test.needs(TestNeed.Windows);
+	Test.needs(TestNeed.Window);
+	Test.prints(["ends", "returned", "it has gone: true"]);
+	useQuestions(true);
+}
+
+@test(timeoutMs = 300000) void theLookIsRight() {
+	Test.needs(TestNeed.Windows);
+	Test.needs(TestNeed.Window);
+	Expect.isTrue(isLookRight());
+}

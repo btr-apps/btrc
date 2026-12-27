@@ -1,0 +1,232 @@
+//! Asking: the questions of a window, which Windows shows as task dialogs, and what a person and a driver do with them.
+
+import Library.Core.Concurrency.{Atomic, MainQueue, Task};
+import Library.Core.Time.Clock;
+import Library.Interop.Windows.WideString;
+import Library.Testing.UI.QuestionCheck;
+import Library.UI.Backends.{PlatformApplication, UIBackend};
+import Library.UI.FrameBuffer;
+import Library.UI.Inspection;
+import Library.UI.Question;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.Session;
+import Library.UI.View.UI;
+import Win32Tests.{Raw, Settings};
+
+const u64 ESCAPE = 0x1B;
+/// The class of the dialogs of Windows.
+const string DIALOG = "#32770";
+const string CANCEL = "Abbrechen";
+
+/// The text of `window`.
+string textOf(HWND window) {
+	MemoryRange<u16> units = MemoryRange.allocate<u16>(80);
+	return wideToUTF8(units.sliceTo(i64(GetWindowTextW(window, units))));
+}
+
+/// The button of Windows with `label` that is somewhere in `parent`, or null.
+HWND? buttonIn(HWND parent, string label) {
+	HWND? each = FindWindowExW(parent, null, null, null);
+	while (each != null) {
+		HWND? found = textOf(each) == label ? each : buttonIn(each, label);
+		if (found != null) {
+			return found;
+		}
+		each = FindWindowExW(parent, each, null, null);
+	}
+	return null;
+}
+
+/// Waits for the dialog that has a button with `label`, and returns that. One that was answered can still be there.
+HWND dialogButton(string label) {
+	for (i64 i = 0; i < 1000; i += 1) {
+		HWND? found = buttonIn(windowOf("Songs", DIALOG), label);
+		if (found != null) {
+			return found;
+		}
+		Clock.sleepMillis(20);
+	}
+	throw StateError(f"no dialog with '{label}'");
+}
+
+/// Waits until `window` has gone.
+void waitForEnd(HWND window) {
+	for (i64 i = 0; i < 1000 && IsWindow(window) != 0; i += 1) {
+		Clock.sleepMillis(20);
+	}
+}
+
+/// The window that asks, and what it was answered.
+class Asking {
+	private const UISession session;
+	private const Vector<i64> answers = [];
+	private const QuestionCheck check;
+	private Question? last = null;
+	private i64 asked = 0;
+	private string before = "";
+
+	Asking(UISession session) {
+		self.session = session;
+		self.check = QuestionCheck((question) => {
+			session.ask(question);
+		}, (label) => {
+			click(dialogButton(label));
+		});
+	}
+
+	/// Asks in German, because no key may go by the English words.
+	private void ask() {
+		self.asked += 1;
+		Question question = Question("Alle Titel löschen?", "Sie sind dann weg.", [Answer(CANCEL, AnswerRole.Cancel), Answer(f"Löschen {self.asked}", AnswerRole.Destroys)], (place) => {
+			@weak(self)?.answers.push(place);
+		});
+		self.last = question;
+		self.session.ask(question);
+	}
+
+	/// The colors in the middle of a picture of the window.
+	private string middle() {
+		FrameBuffer picture = FrameBuffer();
+		self.session.captureFrame(picture);
+		StringBuilder colors = StringBuilder();
+		for (i64 x = 0; x < picture.width; x += 1) {
+			colors.append(f"{picture.surface.pixelAt(x, picture.height / 2)} ");
+		}
+		return colors.toString();
+	}
+
+	/// Does what the thread of the test asks for, and returns false if that has to wait.
+	bool take(string wish) {
+		switch (wish) {
+			case "ask":
+				self.ask();
+				break;
+			case "look":
+				self.before = self.middle();
+				break;
+			case "look again":
+				Console.print(f"in the picture: {self.middle() != self.before}");
+				break;
+			case "answer":
+				self.last?.answer(1);
+				break;
+			case "withdraw":
+				self.last?.withdraw();
+				break;
+			case "check":
+				self.check.step();
+				break;
+			case "checked":
+				if (self.check.said.length < QuestionCheck.RIGHT.length) {
+					return false;
+				}
+				Console.print(f"each answer: {self.check.said}");
+				break;
+			case "dark":
+				self.session.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.Dark));
+				self.session.sync();
+				bool isWindows = (self.session.backend as IUIQuestions?)?.showQuestion(Question("Dark?", "", [Answer("Yes")], (_place) => {})) == true;
+				Console.print(f"in the dark it's the dialog of {isWindows ? "Windows" : "the library"}");
+				self.session.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.Light));
+				self.session.sync();
+				break;
+			case "ask and close":
+				self.ask();
+				self.session.backend.closeWindow();
+				break;
+			case "close":
+				self.session.backend.closeWindow();
+				break;
+			default:
+				// How many answers there should be, and what has given the last one.
+				i64 many = wish.split(": ")[0].parseI64() || 0;
+				if (self.answers.length < many) {
+					return false;
+				}
+				Console.print(f"{wish.split(": ")[1]}: {many == 5 ? f"{self.answers.length}" : f"{self.answers}"}");
+		}
+		return true;
+	}
+}
+
+/// Uses the questions, and closes the window while it asks one more. Returns the dialog of that. With `isHasty` it only asks one, and closes
+/// the window at once, which it returns.
+HWND driveQuestions(MainSender<string> wishes, Atomic<i64> answered, bool isHasty) {
+	Asker app = Asker(wishes, answered);
+	HWND top = windowOf("Songs");
+	if (isHasty) {
+		app.ask("ask and close");
+		return top;
+	}
+	app.ask("look");
+	app.ask("ask");
+	HWND button = dialogButton("Löschen 1");
+	bool isLeft = GetWindowRect(button).left < GetWindowRect(dialogButton(CANCEL)).left;
+	Console.print(f"a dialog of Windows with {textOf(button)} {isLeft ? "left" : "right"} of {CANCEL}");
+	app.ask("look again");
+	press(windowOf("Songs", DIALOG), RETURN);
+	app.ask("1: Return");
+	app.ask("ask");
+	dialogButton("Löschen 2");
+	press(windowOf("Songs", DIALOG), ESCAPE);
+	app.ask("2: Escape");
+	app.ask("ask");
+	click(dialogButton("Löschen 3"));
+	app.ask("3: the button");
+	app.ask("ask");
+	app.ask("answer");
+	app.ask("4: a driver before it shows");
+	app.ask("ask");
+	click(dialogButton("Löschen 5"));
+	app.ask("answer");
+	app.ask("5: a click and a driver at once");
+	app.ask("ask");
+	dialogButton("Löschen 6");
+	app.ask("withdraw");
+	app.ask("5: nobody needs it");
+	for (i64 i = 0; i < 3; i += 1) {
+		app.ask("check");
+		HWND known = dialogButton(["Don't Save", "Cancel", "Save"][i]);
+		app.ask("check");
+		waitForEnd(known);
+	}
+	app.ask("checked");
+	app.ask("dark");
+	app.ask("ask");
+	HWND last = dialogButton("Löschen 7");
+	app.ask("close");
+	return last;
+}
+
+/// Opens the window, and returns when it has asked all and is closed.
+void useQuestions(bool isHasty = false) {
+	Win32Application system = Win32Application();
+	Asking? asking = null;
+	MainQueue<string>? kept = null;
+	Task<HWND>? using = null;
+	system.run(() => {
+		OpenedWindow place = system.openWindow("Songs", 480.0, 320.0);
+		UISession session = UISession.withBackend(place.backend, place.size.width, place.size.height, place.refreshHz, place.capture, ThemeMode.Light, place.scale, isApple = false);
+		UI.window("Songs", 480.0, 320.0).body(UI.label("Songs")).mount(session.host);
+		session.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.Light));
+		session.sync();
+		place.backend.attachSession(session);
+		place.backend.showWindow();
+		Asking made = Asking(session);
+		asking = made;
+		Atomic<i64> answered = Atomic<i64>(0);
+		MainQueue<string> wishes = MainQueue<string>((wish) => {
+			if (!made.take(wish)) {
+				kept.sender?.send(wish);
+				return;
+			}
+			answered.add(1);
+		});
+		kept = wishes;
+		MainSender<string> sender = wishes.sender;
+		using = spawn(() => driveQuestions(sender, answered, isHasty));
+	}, null, () => { Console.print("ends"); });
+	Console.print("returned");
+	HWND? last = using?.join();
+	Console.print(f"it has gone: {last != null && IsWindow(last) == 0}");
+}
