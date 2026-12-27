@@ -10,7 +10,7 @@ import Library.UI.View.{Axis, Scroll, UI, View};
 /// Whether `view` likes to be as long as it can, or has something in it that does.
 bool isLong(View view) {
 	switch (view.kind) {
-		case ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField, ControlKind.Slider, ControlKind.ProgressIndicator, ControlKind.LevelIndicator:
+		case ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField, ControlKind.TextArea, ControlKind.Slider, ControlKind.ProgressIndicator, ControlKind.LevelIndicator:
 			return true;
 		default:
 			for child in view.children {

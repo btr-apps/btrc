@@ -184,13 +184,13 @@ class SoftwarePainter {
 
 	/// Writes `text` into `area`, in lines as wide as that and in the middle from top to bottom. `align` says where they lie in it. The last
 	/// line ends in three dots when there is more text than `most` lines, or than the area has room for. 0 is no limit.
-	void paragraph(string text, f64 fontSize, i64 most, Rect area, Color ink, f64 opacity, TextAlign align = TextAlign.Start) {
+	void paragraph(string text, f64 fontSize, i64 most, Rect area, Color ink, f64 opacity, TextAlign align = TextAlign.Start, bool isFromTop = false) {
 		f64 step = fontSize * DRAWN_LINE;
 		i64 columns = drawnColumns(area.width, fontSize);
 		i64 room = Math.max(1, i64(Math.floor((area.height + COLUMN_EPS) / step)));
 		i64 lines = area.width > 0.0 ? Math.min(countTextLines(text, columns), most > 0 ? Math.min(most, room) : room) : 1;
 		f64 high = f64(lines - 1) * step + f64(BITMAP_FONT_HEIGHT);
-		f64 top = area.y + Math.max(1.0, (area.height - high) * 0.5);
+		f64 top = area.y + (isFromTop ? 1.0 : Math.max(1.0, (area.height - high) * 0.5));
 		i64 at = 0;
 		for (i64 i = 0; i < lines && at >= 0; i += 1) {
 			TextLine line = textLineAt(text, at, columns);

@@ -5,7 +5,7 @@ import Library.Core.Collections.Handle;
 import Library.Core.Text.UTF8;
 import Library.System.Env;
 import Library.Image.{Color, Image};
-import Library.UI.Backends.{AppKitFields, AppKitLook};
+import Library.UI.Backends.{AppKitAreas, AppKitFields, AppKitLook};
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.Inspection;
@@ -117,7 +117,12 @@ CGColor? cgColorOf(Color color) {
 
 /// Whether `kind` uses AppKit `NSControl` target-action callbacks (`BtrcUiActionTarget`).
 @inline @realtime bool isInteractiveAppKitControl(ControlKind kind) {
-	return kind == ControlKind.Button || kind == ControlKind.Disclosure || kind == ControlKind.Switch || kind == ControlKind.Slider || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl || controlIsTyped(kind);
+	return kind == ControlKind.Button || kind == ControlKind.Disclosure || kind == ControlKind.Switch || kind == ControlKind.Slider || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl || isFieldOfAppKit(kind);
+}
+
+/// Whether `kind` is a field of one line, an `NSTextField`.
+@inline @realtime bool isFieldOfAppKit(ControlKind kind) {
+	return controlIsTyped(kind) && kind != ControlKind.TextArea;
 }
 
 /// Whether `kind` inherits `NSControl.enabled`.
@@ -259,6 +264,8 @@ NSView? createNativeControlView(ControlKind kind, NSView? windowRoot) {
 			return triangle;
 		case ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField:
 			return makeAppKitField(kind);
+		case ControlKind.TextArea:
+			return makeAppKitArea();
 		case ControlKind.Slider:
 			return NSSlider_sliderWithValue_minValue_maxValue_target_action(0.0, 0.0, 1.0, null, null);
 		case ControlKind.Switch:
@@ -323,6 +330,14 @@ void showFocusRing(NSView view, bool isShown) {
 /// How wide the ring of macOS is, which no call says.
 const f64 FOCUS_RING_WIDTH = 3.0;
 
+/// The color of the text of `node`. One of macOS follows the appearance by itself.
+NSColor? textColorOf(ViewTree tree, Handle<View> node, AppKitColors colors) {
+	Color? own = tree.foregroundOf(node);
+	Ink? ink = own == null ? Ink.TextPrimary : tree.foregroundInkOf(node);
+	NSColor? color = ink != null && colors.ownOf(ink) == null ? systemColorOf(ink) : null;
+	return color != null ? color : nsColorOf(own || colors.colorOf(ink || Ink.TextPrimary));
+}
+
 /// Applies dirty visual, value, selection, icon, layer, and image properties onto native AppKit view `v`.
 void syncControlVisualProps(ControlHost? host, ViewTree tree, Handle<View> handle, ControlKind kind, NSView v, u64 dirtyMask, AppKitColors colors) {
 	if ((dirtyMask & PROP_BIT_VISIBLE) != 0) {
@@ -357,13 +372,13 @@ void syncControlVisualProps(ControlHost? host, ViewTree tree, Handle<View> handl
 	}
 	if ((dirtyMask & PROP_BIT_TEXT) != 0 && kind == ControlKind.Label) {
 		NSControl_setStringValue(v, makeAppKitString(tree.textOf(handle)));
-	} else if ((dirtyMask & PROP_BIT_TEXT) != 0 && controlIsTyped(kind)) {
+	} else if ((dirtyMask & PROP_BIT_TEXT) != 0 && isFieldOfAppKit(kind)) {
 		showText(host, handle, v, tree.textOf(handle));
 	}
-	if ((dirtyMask & PROP_BIT_PURPOSE) != 0 && controlIsTyped(kind)) {
+	if ((dirtyMask & PROP_BIT_PURPOSE) != 0 && isFieldOfAppKit(kind)) {
 		showPurpose(v, purposeOf(tree, handle));
 	}
-	if ((dirtyMask & PROP_BIT_PLACEHOLDER) != 0 && controlIsTyped(kind)) {
+	if ((dirtyMask & PROP_BIT_PLACEHOLDER) != 0 && isFieldOfAppKit(kind)) {
 		NSTextField_setPlaceholderString(v, makeAppKitString(tree.placeholderOf(handle)));
 	}
 	if (kind == ControlKind.Slider) {
@@ -443,14 +458,14 @@ void syncControlVisualProps(ControlHost? host, ViewTree tree, Handle<View> handl
 			}
 		}
 	}
-	if ((dirtyMask & PROP_BIT_FONT) != 0 && (kind == ControlKind.Label || kind == ControlKind.Button || controlIsTyped(kind) || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl)) {
+	if ((dirtyMask & PROP_BIT_FONT) != 0 && (kind == ControlKind.Label || kind == ControlKind.Button || isFieldOfAppKit(kind) || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl)) {
 		NSFont? font = appKitFontOf(tree.fontOf(handle));
 		if (font != null) {
 			NSControl_setFont(v, font);
 		}
 	}
 	TextAlign? align = (dirtyMask & PROP_BIT_TEXT_ALIGN) != 0 ? textAlignOf(tree, handle) : null;
-	if (align != null && (kind == ControlKind.Label || controlIsTyped(kind))) {
+	if (align != null && (kind == ControlKind.Label || isFieldOfAppKit(kind))) {
 		NSControl_setAlignment(v, appKitAlignment(v, align));
 	}
 	if ((dirtyMask & PROP_BIT_HEADING) != 0 && kind == ControlKind.Label) {
@@ -471,14 +486,8 @@ void syncControlVisualProps(ControlHost? host, ViewTree tree, Handle<View> handl
 	if ((dirtyMask & PROP_BIT_MOST_LINES) != 0 && kind == ControlKind.Label) {
 		NSTextField_setMaximumNumberOfLines(v, tree.mostLinesOf(handle));
 	}
-	if ((dirtyMask & PROP_BIT_FOREGROUND) != 0 && (kind == ControlKind.Label || controlIsTyped(kind))) {
-		Color? own = tree.foregroundOf(handle);
-		Ink? ink = own == null ? Ink.TextPrimary : tree.foregroundInkOf(handle);
-		// A color of macOS follows the appearance by itself.
-		NSColor? color = ink != null && colors.ownOf(ink) == null ? systemColorOf(ink) : null;
-		if (color == null) {
-			color = nsColorOf(own || colors.colorOf(ink || Ink.TextPrimary));
-		}
+	if ((dirtyMask & PROP_BIT_FOREGROUND) != 0 && (kind == ControlKind.Label || isFieldOfAppKit(kind))) {
+		NSColor? color = textColorOf(tree, handle, colors);
 		if (color != null) {
 			NSTextField_setTextColor(v, color);
 		}

@@ -195,7 +195,7 @@ class DriverTools {
 			CommandParameter("y", ParameterKind.Number, false, "From the top of the node, or its middle"), held,
 		]), (args) => tools.drop(args));
 		made.register(Command("textInput", description = "Types a text into the field that is named, or that has the focus", parameters = [CommandParameter("text"), handle, tag]), (args) => {
-			Handle<View> node = tools.inputNode(args, [ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField]);
+			Handle<View> node = tools.inputNode(args, [ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField, ControlKind.TextArea]);
 			return tools.sendTo(node, UISyntheticEvent.TextInput(node, args.text("text")));
 		});
 		made.register(Command("keyPress", description = "Presses keys such as Primary+Z or Tab", parameters = [CommandParameter("chord")]), (args) => {

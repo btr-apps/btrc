@@ -66,6 +66,9 @@ public struct AppKitReader {
 		if (peer == null || peer.kind != ControlKind.Label && !controlIsTyped(peer.kind)) {
 			return null;
 		}
+		if (peer.kind == ControlKind.TextArea) {
+			return self.backend.areas.of(handle).written;
+		}
 		NSString? text = NSControl_stringValue(peer.view);
 		bool isHidden = peer.kind == ControlKind.PasswordField && text != null && NSString_length(text) > 0;
 		return isHidden ? HIDDEN_TEXT : appKitText(text);

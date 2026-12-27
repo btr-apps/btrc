@@ -567,12 +567,16 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		}
 		self.host.focus.follow(self.host);
 		bool isInFront = self.host.focus.isInFront(self.host, self.host.editedNode);
-		bool edited = self.host.cancelTextEditing();
+		// What a person has written in several lines isn't thrown away with one key.
+		Handle<View> field = self.host.editedNode;
+		bool isArea = self.host.tree.isValid(field) && self.host.tree.kindOf(field) == ControlKind.TextArea;
+		bool edited = isArea ? self.host.endTextEditing() : self.host.cancelTextEditing();
 		return edited && !isInFront || self.host.focus.dismiss(self.host) || edited;
 	}
 
 	/// Clicks the node that has the focus, as Space and Return do. In a field, Return ends the change of its text, and runs what the field submits.
-	private bool activateFocused() {
+	/// In one of several lines it's a new line, and Return with Command or Ctrl does that.
+	private bool activateFocused(bool isFromArea = false) {
 		if (self.host.focus.isSystemAsking) {
 			Question? question = self.question;
 			i64? usual = question != null ? question.usualPlace : null;
@@ -584,6 +588,9 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		}
 		ControlKind kind = self.host.tree.kindOf(focused);
 		if (controlIsTyped(kind)) {
+			if (isFromArea != (kind == ControlKind.TextArea)) {
+				return false;
+			}
 			bool isEnded = self.host.endTextEditing();
 			return submitFrom(self.host, focused) || isEnded;
 		}
@@ -635,7 +642,9 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 			case KeyDispatchOutcome.Activate:
 				return self.activateFocused() || self.host.dispatchKey(pressed);
 			case KeyDispatchOutcome.Unhandled:
-				return self.host.dispatchKey(pressed) || self.scrollByKey(pressed);
+				KeyChord? submit = KeyChord.parse("Primary+Return");
+				bool submits = submit != null && pressed == submit;
+				return self.host.dispatchKey(pressed) || submits && self.activateFocused(true) || self.scrollByKey(pressed);
 			default:
 				return true;
 		}
