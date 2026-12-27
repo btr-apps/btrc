@@ -91,6 +91,12 @@ public class App {
 	public static AppFile file(string name) {
 		return AppFile(name);
 	}
+
+	/// All files that the app brings, in the order of the alphabet. This looks through its folders, and on the web it asks the server, so
+	/// it can wait as the calls that read do.
+	public static Vector<AppFile> files() {
+		return appFileNames().map<AppFile>((name) => AppFile(name));
+	}
 }
 
 /// The error of a file that the app doesn't have, with the `names` of what it has.
