@@ -50,7 +50,8 @@ class Win32Placed {
 				(_id, result) => @weak(self)?.giveNone(result) || IS_GONE,
 				(id, result) => @weak(self)?.giveProperty(id, result) || IS_GONE,
 				(result) => @weak(self)?.giveHost(result) || IS_GONE,
-				(_id, result) => @weak(self)?.givePart(result) || HAS_NO_PART);
+				(_id, result) => @weak(self)?.givePart(result) || HAS_NO_PART,
+			);
 		}
 	}
 
@@ -114,7 +115,8 @@ class Win32Placed {
 				(result) => @weak(self)?.givePlace(result) || IS_GONE,
 				(result) => @weak(self)?.giveNone(result) || IS_GONE,
 				() => @weak(self)?.takeKeys() || IS_GONE,
-				(result) => @weak(self)?.giveRoot(result) || IS_GONE);
+				(result) => @weak(self)?.giveRoot(result) || IS_GONE,
+			);
 			self.fragment = fragment;
 			fragmentPart(fragment, reader.numbers.fragment, result.rawAddress());
 		});

@@ -5,15 +5,13 @@ import Library.Core.Text.{Unicode, UTF8};
 /// Whether `code` is a letter or a mark of a script that is written from right to left: Hebrew, Arabic, Syriac, Thaana, N'Ko and the ones like
 /// them. Their digits aren't, because numbers go from left to right there too.
 @inline public bool isFromRight(i64 code) {
-	return code >= 0x0590 && code <= 0x08FF && !(code >= 0x0660 && code <= 0x0669) && !(code >= 0x06F0 && code <= 0x06F9)
-		|| code >= 0xFB1D && code <= 0xFDFF || code >= 0xFE70 && code <= 0xFEFC || code >= 0x10800 && code <= 0x10FFF || code >= 0x1E800 && code <= 0x1EFFF;
+	return code >= 0x0590 && code <= 0x08FF && !(code >= 0x0660 && code <= 0x0669) && !(code >= 0x06F0 && code <= 0x06F9) || code >= 0xFB1D && code <= 0xFDFF || code >= 0xFE70 && code <= 0xFEFC || code >= 0x10800 && code <= 0x10FFF || code >= 0x1E800 && code <= 0x1EFFF;
 }
 
 /// Whether the form or the place of `code` depends on the letters beside it, as in Arabic and in the scripts of India, so that only a whole word
 /// can be drawn.
 @inline public bool isJoined(i64 code) {
-	return isFromRight(code) || code >= 0x0900 && code <= 0x0DFF || code >= 0x1000 && code <= 0x109F || code >= 0x1780 && code <= 0x17FF
-		|| code >= 0x1800 && code <= 0x18AF;
+	return isFromRight(code) || code >= 0x0900 && code <= 0x0DFF || code >= 0x1000 && code <= 0x109F || code >= 0x1780 && code <= 0x17FF || code >= 0x1800 && code <= 0x18AF;
 }
 
 /// The end of what has to be drawn as one at the byte `at` of `text`: a letter with all that belongs to it, or a word of a script whose letters

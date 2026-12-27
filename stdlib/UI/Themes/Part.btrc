@@ -15,7 +15,7 @@ public enum Piece : u8 {
 	Window = 0, Button = 1, Field = 2, SearchField = 3, Picker = 4, Checkbox = 5, Radio = 6, SwitchTrack = 7, SwitchThumb = 8, SliderTrack = 9, SliderFill = 10,
 	SliderThumb = 11, ProgressTrack = 12, ProgressFill = 13, SegmentTrack = 14, Segment = 15, Tab = 16, ScrollThumb = 17, Menu = 18, MenuItem = 19, Row = 20,
 	Header = 21, Divider = 22, Bar = 23, Sidebar = 24, Card = 25, Popover = 26, Dialog = 27, Shade = 28, Tooltip = 29, Message = 30, Badge = 31, Focus = 32,
-	Selection = 33, Caret = 34, TrackEnd = 35, SegmentThumb = 36, TabMark = 37
+	Selection = 33, Caret = 34, TrackEnd = 35, SegmentThumb = 36, TabMark = 37,
 }
 
 /// What a button is for. `Send` hands something over, as in a field for messages, which some makers give a color of its own.

@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from .build import Inputs, read_target, stamp_of, state_path
 from .lexer import Tokens, lex
 from .program import Program
-from .queries import ACTIONS, DEPENDENCIES, DEPENDENTS, FIRST, VALUE, Engine
+from .queries import DEPENDENCIES, DEPENDENTS, FIRST, VALUE, Engine
 from .reading import Reading
 from .scheduler import Job, Pool
 from .store import key

@@ -13,9 +13,22 @@ class AndroidKeys {
 
 	AndroidKeys(MainSender<PlayingWish> wishes) {
 		self.calls = AndroidMediaKeys(
-			() => { pass(wishes, PlayingWish.Play); }, () => { pass(wishes, PlayingWish.Pause); }, () => { pass(wishes, PlayingWish.Stop); },
-			() => { pass(wishes, PlayingWish.Next); }, () => { pass(wishes, PlayingWish.Previous); },
-			(millis) => { pass(wishes, PlayingWish.GoTo(f64(millis) / MILLIS)); });
+			() => {
+				pass(wishes, PlayingWish.Play);
+			}, () => {
+				pass(wishes, PlayingWish.Pause);
+			}, () => {
+				pass(wishes, PlayingWish.Stop);
+			},
+			() => {
+				pass(wishes, PlayingWish.Next);
+			}, () => {
+				pass(wishes, PlayingWish.Previous);
+			},
+			(millis) => {
+				pass(wishes, PlayingWish.GoTo(f64(millis) / MILLIS));
+			},
+		);
 	}
 
 	~AndroidKeys() {

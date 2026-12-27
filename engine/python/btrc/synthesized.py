@@ -6,7 +6,7 @@ from collections.abc import Callable
 
 from .layout import finish_enum_categories
 from .lexer import lex, number
-from .loader import ACCESS, TYPE, VALUE, Language
+from .loader import ACCESS, TYPE, Language
 from .parser import LEAF, MANY, NODE, Parser
 
 TYPE_TREE, VALUE_TREE = 6, 7  # where a row of a type's fields has the trees of the field's type and initial value

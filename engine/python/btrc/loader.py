@@ -13,7 +13,7 @@ from pathlib import Path
 from .features import ACCESS, TYPE, VALUE, check_declaration, collect_variant_categories, part_literals, resolve
 from .lexer import ALONE
 from .meta import Meta, declare_extra, files_of, parse_derives, register_categories, validate_aliases
-from .reader import Bare, Declaration, Feature, LanguageError, a, once, only_one, qualifiers, read, split
+from .reader import Declaration, Feature, LanguageError, a, once, only_one, qualifiers, read, split
 from .type_text import Spelling, worked_out
 
 COMPILED = "compiled"  # in a helper: the declaration it is used in, as another target compiles it: see embedded.py

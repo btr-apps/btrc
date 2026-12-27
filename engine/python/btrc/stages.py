@@ -32,7 +32,7 @@ import json
 import os
 from functools import partial
 
-from . import captures, descriptions, effect_graph, interface as decls, jobs, manifest, packages, reader, releases
+from . import captures, descriptions, effect_graph, jobs, manifest, packages, reader, releases
 from .annotations import Annotations
 from .build import ENGINE
 from .constant_rules import Constants

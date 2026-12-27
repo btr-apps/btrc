@@ -146,8 +146,7 @@ class NodeLetters {
 			}
 		}
 		f64 scale = f64(rows.pixelsPerPoint);
-		return self.lead != lead || self.generation != rows.glyphs.generation || self.scale != scale || Math.abs(x * scale - Math.floor(x * scale) - self.left) > LETTER_DRIFT
-			|| Math.abs(y * scale - Math.floor(y * scale) - self.top) > LETTER_DRIFT;
+		return self.lead != lead || self.generation != rows.glyphs.generation || self.scale != scale || Math.abs(x * scale - Math.floor(x * scale) - self.left) > LETTER_DRIFT || Math.abs(y * scale - Math.floor(y * scale) - self.top) > LETTER_DRIFT;
 	}
 
 	/// Writes them into `rows` from the instance `first` on, for a node at `(x, y)` in the window whose first part is `part`, and `lead` points to

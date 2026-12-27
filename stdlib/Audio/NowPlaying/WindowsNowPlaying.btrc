@@ -64,7 +64,8 @@ class WindowsControls {
 		IInspectable player = madeBy("Windows.Media.Playback.MediaPlayer");
 		// Otherwise the player shows its own state there, which is that it has nothing.
 		setCommandManagerEnabled(
-			asCommandManager(there(commandManagerOfPlayer(asPlayer3(player)))), false);
+			asCommandManager(there(commandManagerOfPlayer(asPlayer3(player)))), false,
+		);
 		IInspectable object = there(controlsOfPlayer(asPlayer2(player)));
 		IInspectable controls = asControls(object);
 		IInspectable timeline = asControls2(object);

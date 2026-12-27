@@ -101,7 +101,6 @@ public class Outline {
 		return isInside ? sqrt(nearest) : -sqrt(nearest);
 	}
 
-
 	public Outline moved(f32 x, f32 y) {
 		return Outline(self.points.map((f32x2 point) => point + f32x2(x, y)));
 	}

@@ -17,10 +17,12 @@ public struct ModelLight {
 	/// For a window with a light ground.
 	public static const ModelLight Day = ModelLight(
 		f32x4(-0.4137, 0.7146, 0.5641, 0.0), f32x4(1.02, 0.98, 0.91, 0.0), f32x4(0.62, 0.56, 0.52, 0.0), f32x4(1.02, 1.05, 1.10, 0.40),
-		f32x4(0.8701, 0.0967, 0.4834, 0.16), f32x4(1.0, 0.0, 1.0, 0.0));
+		f32x4(0.8701, 0.0967, 0.4834, 0.16), f32x4(1.0, 0.0, 1.0, 0.0),
+	);
 
 	/// For a window with a dark ground: the studio is darker, and an edge of light keeps dark objects apart from it.
 	public static const ModelLight Night = ModelLight(
 		f32x4(-0.4137, 0.7146, 0.5641, 0.0), f32x4(1.02, 0.98, 0.91, 0.0), f32x4(0.62, 0.56, 0.52, 0.0), f32x4(1.02, 1.05, 1.10, 0.40),
-		f32x4(0.8701, 0.0967, 0.4834, 0.16), f32x4(0.72, 1.0, 1.5, 0.0));
+		f32x4(0.8701, 0.0967, 0.4834, 0.16), f32x4(0.72, 1.0, 1.5, 0.0),
+	);
 }

@@ -3,7 +3,7 @@
 /// The settings that a `Person` has, by name.
 public enum PersonSetting : u32 {
 	MoreContrast = 0, LessMotion = 1, LessTransparency = 2, BoldText = 3, ShapesBesideColors = 4, MarksOnSwitches = 5, InvertedColors = 6, OpensWithOneTap = 7,
-	Direction = 8, Locale = 9, TextSize = 10
+	Direction = 8, Locale = 9, TextSize = 10,
 }
 
 const u32 PERSON_SETTINGS = 11;

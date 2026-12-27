@@ -138,7 +138,6 @@ public class Mesh {
 		self.grid(first, 2 * steps + 1, columns, true);
 	}
 
-
 	/// A round rod from `from` to `to` with round ends.
 	public void addRod(f32x3 from, f32x3 to, f32 radius, i32 part) {
 		i64 steps = 4;
