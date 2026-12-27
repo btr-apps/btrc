@@ -429,7 +429,7 @@ def verify(modules: list[tuple[str, str, dict]], language, package: set[str]) ->
             place, same, rank = (path, lbl, n, token), (*chain, *call), who[2].index(forbid)
             if mine:
                 (*place, begins), same, rank = (*mine[0][:3], 0, min(mine[0][3], len(chain) - 1)), (), 0
-                text, why = f"{me[0]} runs this, and {who[0]} {what} via {' > '.join([*chain[begins:], *call])}", ""
+                text, why = f"{me[0]} runs this: {who[0]} {what} via {' > '.join([*chain[begins:], *call])}", ""
             elif (*place, forbid) in told:
                 continue
             told.add((*place, forbid))
