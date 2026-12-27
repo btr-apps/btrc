@@ -54,7 +54,8 @@ class Box {
 	public Pair pair;
 	public Item[2] both;
 	public Box? next = null;
-	public Function<void()>? hook = null;
+	/// It has a result, since code of other tests that lets go of a `Function<void()>` could end a box otherwise.
+	public Function<bool()>? hook = null;
 	public Vector<Item> many = [];
 	public Item prop { get; set; }
 	public Box(i64 n) {
@@ -85,7 +86,7 @@ class Box {
 	}
 	public i64 hooked() {
 		Item was = self.item;
-		Function<void()>? hook = self.hook;
+		Function<bool()>? hook = self.hook;
 		if (hook != null) {
 			hook();
 		}
@@ -270,6 +271,7 @@ i64 pagesIn(Shelf shelf) {
 	Console.print(f"called {box.called(Item(21))}");
 	box.hook = () => {
 		box.item = Item(22);
+		return true;
 	};
 	Console.print(f"hooked {box.hooked()}");
 	box.hook = null;
