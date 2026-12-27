@@ -66,7 +66,7 @@ void take(
 		return;
 	}
 	Vector<string> rings = [];
-	Vector<i64> lines = [43, 44, 45, 52, 57]; // of a struct's field the compiler gives the struct's line, not yet its own, 53
+	Vector<i64> lines = [43, 44, 45, 53, 57];
 	for (i64 ring = 0; ring < lines.length; ring += 1) {
 		rings.push(f"1 x Ring{ring}.me -> Ring{ring}");
 		rings.push(f"made at RingsOfInitialValuesTest.btrc:{lines[ring]}; '@weak' on Ring{ring}.me ends this");
