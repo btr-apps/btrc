@@ -103,7 +103,7 @@ abstract class HTTPConnection {
 	private const i64? minBytesPerSecond;
 	private HTTPConnectionStep step = HTTPConnectionStep.Free;
 	private HTTPSocket? socket = null;
-	/// The socket's number and what it reads and writes with, over TLS or not.
+	/// What the socket reads and writes with, over TLS or not.
 	private ITransport? stream = null;
 	private TLSStream? tls = null;
 	/// What the connections of one client are counted by.

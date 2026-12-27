@@ -30,8 +30,14 @@ class SocketWatch {
 		if (self.handle < 0) {
 			throw StateError("a poller can't watch a socket that is closed");
 		}
+		// The place may be called before `watch` returns, and may close the socket then.
 		self.watching.tryPut(WatchingPlace(place));
-		place.watch(self.handle);
+		try {
+			place.watch(self.handle);
+		} catch (IError refused) {
+			self.end();
+			throw refused;
+		}
 	}
 
 	/// For the socket alone. It's fine if there is no watch.
