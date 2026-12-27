@@ -1,0 +1,68 @@
+//! What code can still do with an object that it has given to a task, once the task is joined.
+
+import Library.Core.Concurrency.{Atomic, Task};
+import Library.Testing.Expect;
+
+i64 sum(Vector<i64> v) {
+	i64 all = 0;
+	for each in v {
+		all += each;
+	}
+	return all;
+}
+
+i64 copied(Vector<i64> v) {
+	Vector<i64> own = v.clone();
+	Vector<Task<i64>> tasks = [spawn(() => sum(own))];
+	return tasks[0].join();
+}
+
+/// The task has a copy that nothing else can reach, so it needs no variable.
+@test void aTaskInAListReadsACopy() {
+	Vector<i64> v = [1, 2];
+	Expect.equal(copied(v), 3);
+	Expect.equal(v.length, 2);
+}
+
+class Page {
+	public i64 number = 0;
+	public void change() {
+		self.number += 1;
+	}
+}
+
+class Peer {
+	private const Page page;
+	public const Atomic<i64> calls = Atomic<i64>(0);
+	public Peer(Page page) {
+		self.page = page;
+	}
+	@send public i64 read() {
+		self.calls.add(1);
+		return self.page.number;
+	}
+}
+
+Peer peerOf(Page page) {
+	return Peer(page);
+}
+
+@test void aPageChangesOnceNoTaskReadsIt() {
+	Page page = Page();
+	Peer peer = Peer(page);
+	Task<i64> t = spawn(() => peer.read());
+	i64 seen = t.join();
+	page.change();
+	Expect.equal(seen, 0);
+	Expect.equal(page.number, 1);
+}
+
+@test void aPageOfAPeerThatAFunctionMadeChangesOnceNoTaskReadsIt() {
+	Page page = Page();
+	Peer peer = peerOf(page);
+	Task<i64> t = spawn(() => peer.read());
+	i64 seen = t.join();
+	page.change();
+	Expect.equal(seen, 0);
+	Expect.equal(page.number, 1);
+}

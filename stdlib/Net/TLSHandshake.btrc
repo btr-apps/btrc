@@ -194,7 +194,7 @@ class TLSClientHandshake extends TLSHandshake {
 	}
 
 	private void sendHello(const MemoryRange<u8> share, const MemoryRange<u8>? cookie, u16 recordVersion) {
-		var (hello, offeredSNI) = TLSWireCodec.buildClientHello(self.random, self.sessionId, self.serverName, self.suites, self.groups, self.protocols, self.shareGroup, share, cookie, self.terms.requestsOCSP());
+		var (hello, offeredSNI) = TLSWireCodec.buildClientHello(self.random, self.sessionId, self.serverName, self.suites, self.groups, self.protocols, self.shareGroup, share, cookie, self.terms.requestsOCSP);
 		self.offeredSNI = offeredSNI;
 		self.transcript.update(hello);
 		self.stream.sendPlaintextRecord(TLSContentType.Handshake, hello, recordVersion);
@@ -326,7 +326,7 @@ class TLSClientHandshake extends TLSHandshake {
 		} else if (kind != u8(TLSHandshakeType.Certificate)) {
 			throw TLSHandshake.outOfOrder(TLSHandshakeType.Certificate, kind);
 		}
-		ParsedCertificateMsg shown = TLSWireCodec.parseCertificateMessage(body, self.terms.requestsOCSP());
+		ParsedCertificateMsg shown = TLSWireCodec.parseCertificateMessage(body, self.terms.requestsOCSP);
 		if (shown.requestContext.length != 0) {
 			throw TLSError("server Certificate request_context must be empty", TLSAlertDescription.IllegalParameter);
 		}
@@ -335,12 +335,12 @@ class TLSClientHandshake extends TLSHandshake {
 		}
 		X509Certificate certificate = self.checkServerCertificate(shown.certsDER);
 		self.readCertificateVerify(certificate.publicKey, true);
-		self.stream.setPeerCertificate(certificate, self.terms.verifiesServer(), shown.leafOCSPResponse);
+		self.stream.setPeerCertificate(certificate, self.terms.verifiesServer, shown.leafOCSPResponse);
 		return request;
 	}
 
 	private X509Certificate checkServerCertificate(Vector<const MemoryRange<u8>> chainDER) {
-		if (!self.terms.verifiesServer()) {
+		if (!self.terms.verifiesServer) {
 			return X509Certificate.parseDER(chainDER[0]);
 		}
 		return self.terms.verifyServer(TrustAnchors.joined(chainDER), self.serverName);
@@ -455,7 +455,7 @@ class TLSServerHandshake extends TLSHandshake {
 
 	/// Takes the client's messages until the last one. Without `waits` it takes only those that have come, and returns whether that is all.
 	bool goOn(bool waits) {
-		if (self.terms.requiresClientCert() && !self.terms.asksForCertificate()) {
+		if (self.terms.requiresClientCert && !self.terms.asksForCertificate()) {
 			throw TLSError("TLSServerConfig requireClientCert requires an explicit clientTrustStore", TLSAlertDescription.InternalError);
 		}
 		while (true) {
@@ -522,7 +522,7 @@ class TLSServerHandshake extends TLSHandshake {
 		self.alpn = TLSServerHandshake.selectALPN(self.terms, hello.alpnProtocols);
 		self.transcript.update(message);
 		Optional<const MemoryRange<u8>> clientShare = TLSServerHandshake.findShare(hello.keyShares, self.group);
-		if (clientShare == null || self.terms.alwaysRetries()) {
+		if (clientShare == null || self.terms.alwaysRetries) {
 			self.retry(hello, clientShare == null);
 		} else {
 			self.answer(hello, clientShare);
@@ -649,7 +649,7 @@ class TLSServerHandshake extends TLSHandshake {
 			throw TLSError("client Certificate request_context mismatch", TLSAlertDescription.IllegalParameter);
 		}
 		if (shown.certsDER.isEmpty) {
-			if (self.terms.requiresClientCert()) {
+			if (self.terms.requiresClientCert) {
 				throw TLSError("client failed to provide required mTLS certificate", TLSAlertDescription.CertificateRequired);
 			}
 			self.step = TLSServerStep.Finished;

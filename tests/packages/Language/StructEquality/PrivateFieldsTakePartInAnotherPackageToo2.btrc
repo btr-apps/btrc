@@ -1,0 +1,13 @@
+//! `==` of structs that don't define one, and of optionals: every field takes part.
+
+import Library.Testing.Test;
+import Neighbor.Spot;
+
+@test void privateFieldsTakePartInAnotherPackageToo2() {
+	Test.prints(["true false", "true false"]);
+	Spot one = Spot("a", 1);
+	Console.print(f"{one == Spot("a", 1)} {one == Spot("a", null)}");
+	Map<Spot, i64> map = {};
+	map[one] = 4;
+	Console.print(f"{map[Spot("a", 1)] == 4} {map[Spot("b", 1)] == 4}");
+}

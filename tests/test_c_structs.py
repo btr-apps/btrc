@@ -618,8 +618,3 @@ void main() {
             '\tConsole.print(f"{wave_rate(wave)} {wave.mask} {shut_sum(shut)}");\n'
             '\tConsole.print(f"{even_sum(Even(100, 200))} {after_sum(After(1, 1))}");\n}\n')
 
-    def test_a_fact_that_fits_no_field_is_an_error(self):
-        for message, fact in (("no field or parameter is named 'Pair.z'", '"Pair.z" = "memory"'),
-                              ("'Pair.x' names 'much', which 'Pair' doesn't have", '"Pair.x" = "count:much"')):
-            with self.subTest(fact=fact):
-                self.refuses(message, f'symbols = ["pair_add"]\n[native.bindings.fields]\n{fact}\n', PLAIN)

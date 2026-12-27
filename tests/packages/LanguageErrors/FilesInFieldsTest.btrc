@@ -65,8 +65,8 @@ class Log {
 class Two extends Log { // 7: error E0141: 'Two' needs its own 'close', since it has a field to close
 	@closes private File more;
 
-	Two(@closes File more) {
-		super(File.openWrite("c"));
+	Two(@closes File file, @closes File more) {
+		super(file);
 		self.more = more;
 	}
 

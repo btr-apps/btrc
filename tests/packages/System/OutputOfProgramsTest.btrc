@@ -1,0 +1,88 @@
+//! What other programs print and return, the words of a shell, and what a terminal shows.
+
+import Library.System.{Env, PowerState, Process, ShellWords, Signal, Terminal};
+import Library.Testing.{Expect, Test};
+
+@test void wordsOfAShellAndBack() {
+	Vector<string> words = ["echo", "hello world", "it's", "a\"b", ""];
+	Expect.equalItems(ShellWords.split(ShellWords.join(words)), words);
+	bool isMisformed = false;
+	try {
+		ShellWords.split("echo 'unterminated");
+	} catch (FormatError error) {
+		isMisformed = true;
+	}
+	Expect.isTrue(isMisformed);
+}
+
+/// The variables that this program has set, and those it was started with.
+@test void aChildHasTheEnvironmentOfItsParent() {
+	Test.needs(TestNeed.POSIX);
+	Test.needs(TestNeed.ChildProcesses);
+	Function<string(string)> seen = (name) => Process.run("/bin/sh", ["-c", f"printf '%s' \"${name}\""]).stdout;
+	Expect.equal(seen("PATH"), Env.getOr("PATH", "none"));
+	Env.set("BTRC_FULL_ENV_INHERIT", "preserved_42");
+	Expect.equal(seen("BTRC_FULL_ENV_INHERIT"), "preserved_42");
+	Env.unset("BTRC_FULL_ENV_INHERIT");
+	Expect.equal(seen("BTRC_FULL_ENV_INHERIT"), "");
+}
+
+/// Both outputs are read at once, so a program that fills one of them first doesn't wait for ever.
+@test void bothOutputsOfAProgram() {
+	Test.needs(TestNeed.POSIX);
+	Test.needs(TestNeed.ChildProcesses);
+	ProcessOutput noArgs = Process.run("true");
+	Expect.isTrue(noArgs.isSuccess);
+	Expect.equal(noArgs.exitCode, 0);
+	ProcessOutput out = Process.run("/bin/sh", ["-c", "printf 'out-ok'; printf 'err-ok' >&2; exit 7"]);
+	Expect.equal(out.exitCode, 7);
+	Expect.isFalse(out.isSuccess);
+	Expect.equal(out.stdout, "out-ok");
+	Expect.equal(out.stderr, "err-ok");
+	Expect.equal(Process.runStatus("/bin/sh", ["-c", "exit 3"]), 3);
+
+	// Simultaneous large stdout + stderr (verifies concurrent blocking dual pipe drain without deadlock)
+	ProcessOutput big = Process.run("/bin/sh", ["-c", "i=0; while [ $i -lt 500 ]; do printf 'OOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOO\n'; printf 'EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE\n' >&2; i=$((i+1)); done"]);
+	// Large stderr-first (>128KB before any stdout) + idle child sleep (zero-polling blocking reads)
+	ProcessOutput errFirst = Process.run("/bin/sh", ["-c", "i=0; while [ $i -lt 2048 ]; do printf 'EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE\n' >&2; i=$((i+1)); done; sleep 0.05; printf 'tail-out'"]);
+	Expect.isTrue(big.isSuccess);
+	Expect.equal(big.stdout.length, 32500);
+	Expect.equal(big.stderr.length, 32500);
+	Expect.isTrue(errFirst.isSuccess);
+	Expect.equal(errFirst.stderr.length, 133120);
+	Expect.equal(errFirst.stdout, "tail-out");
+}
+
+@test void aChildThatIsToldToEnd() {
+	Test.needs(TestNeed.POSIX);
+	Test.needs(TestNeed.ChildProcesses);
+	ChildProcess child = Process.spawn("sleep", ["10"]);
+	try {
+		Expect.isFalse(child.isClosed);
+		Expect.greaterThan(child.pid, 0);
+		Expect.isTrue(child.tryWait() == null);
+		child.kill(Signal.SIGTERM);
+		i32 st = child.wait();
+		Expect.greaterThan(st, 128);
+		Expect.equal(child.terminationSignal, Process.signalNumber(Signal.SIGTERM));
+	} finally {
+		child.close();
+	}
+}
+
+/// ECMA-48: `ESC [ 1 m` is bold, 32 a green text, 40 a black background, `ESC [ 3 ; 7 H` moves the cursor, and `ESC [ 2 J` clears the screen.
+@test void whatATerminalIsTold() {
+	Expect.equal(Terminal.csiPrefix(), "\u{1b}[");
+	string styled = Terminal.style("hi", SGRStyle.Bold);
+	Expect.isTrue(styled.startsWith("\u{1b}[1m") && styled.endsWith(Terminal.ansiReset()));
+	Expect.isTrue(Terminal.color("ok", ANSIColor.Green, ANSIColor.Black).startsWith("\u{1b}[32;40m"));
+	Expect.equal(Terminal.moveCursor(3, 7), "\u{1b}[3;7H");
+	Expect.equal(Terminal.clearScreen(), "\u{1b}[2J\u{1b}[H");
+}
+
+/// A computer without a battery, or a system that doesn't say, has no percentage.
+@test void theStateOfTheBattery() {
+	PowerState state = PowerState.current();
+	u8? percent = state.percent;
+	Expect.isTrue(percent == null || state.isSupported && percent <= 100);
+}
