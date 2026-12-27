@@ -220,11 +220,11 @@ class Ending {
 	}
 
 	/// Starts the second program. What it prints goes into a pipe, and its errors into another one: it says which objects it leaves.
-	Held start(string role, string more = "", bool returnsOne = false, Vector<string> inside = []) {
+	Held start(string role, string more = "", bool returnsOne = false, Vector<string> inside = [], bool ownSession = false) {
 		Vector<string> words = inside.clone();
 		words.push(Process.executablePath());
 		words.extend(self.arguments(returnsOne));
-		return Held(Process.spawn(words[0], words.sliceFrom(1), self.variables(role, more), pipes = true, errors = ChildErrors.Piped));
+		return Held(Process.spawn(words[0], words.sliceFrom(1), self.variables(role, more), pipes = true, errors = ChildErrors.Piped, keepsRunning = ownSession));
 	}
 
 	/// The command for a shell that starts the sleeper.
@@ -475,7 +475,8 @@ string printed(Held program) {
 	Ending ending = Ending();
 	for (i64 round = 0; round < 40; round += 1) {
 		ending.forget();
-		Held program = ending.start("restless");
+		// Put `restless` in a session of its own so killing it mid-spawn does not sweep orphans of sibling parallel tests.
+		Held program = ending.start("restless", ownSession = true);
 		Expect.isTrue(soon(() => File.exists(ending.path)), "the program doesn't start");
 		Clock.sleepMillis(Clock.monotonicNanos() % 50);
 		program.child.kill(Signal.SIGKILL);
