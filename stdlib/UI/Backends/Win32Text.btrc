@@ -5,7 +5,7 @@
 import Library.Core.Bytes.ASCII;
 import Library.Core.Collections.{Handle, HandleMap};
 import Library.Interop.Windows.WideString;
-import Library.UI.Backends.{Win32Constants, Win32Fonts, Win32TextLayout};
+import Library.UI.Backends.{Win32Constants, Win32Fonts, Win32TextAreas, Win32TextLayout};
 import Library.Geometry.Rect;
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
@@ -408,6 +408,8 @@ class SetText {
 class Win32TextMeasurer implements ITextMeasurer {
 	private const HandleMap<View, SetText> texts = HandleMap<View, SetText>();
 	private const HandleMap<View, Vector<SetText>> parts = HandleMap<View, Vector<SetText>>();
+	/// What counts the lines of each field of several lines, whose text Windows breaks itself.
+	const HandleMap<View, AreaLines> areas = HandleMap<View, AreaLines>();
 	private const SystemFonts fonts;
 
 	Win32TextMeasurer(SystemFonts fonts) {
@@ -456,6 +458,10 @@ class Win32TextMeasurer implements ITextMeasurer {
 	}
 
 	@ui public TextExtent measure(Handle<View> label, string text, TextFont font) {
+		AreaLines? area = self.areas[label];
+		if (area != null) {
+			return area.measure(text, self.fonts.of(font));
+		}
 		SetText set = self.setText(label, text, font);
 		return TextExtent(set.naturalWidth, set.linesIn(f64(ENDLESS)), set.font.lineHeight);
 	}
@@ -471,13 +477,16 @@ class Win32TextMeasurer implements ITextMeasurer {
 			case ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField:
 				var (_high, top) = font.placeInField(height);
 				return top + Math.round(font.baseline);
+			case ControlKind.TextArea:
+				return AREA_DOWN + Math.round(font.baseline);
 			default:
 				return null;
 		}
 	}
 
 	@ui public i64 countLines(Handle<View> label, string text, TextFont font, f64 width) {
-		return self.setText(label, text, font).linesIn(width);
+		AreaLines? area = self.areas[label];
+		return area != null ? area.count(text, self.fonts.of(font), width) : self.setText(label, text, font).linesIn(width);
 	}
 
 	/// The text of `label` as it is set, which is new only when the text or its font is.
@@ -511,6 +520,7 @@ class Win32TextMeasurer implements ITextMeasurer {
 	@noThrow void forget(Handle<View> label) {
 		self.texts.remove(label);
 		self.parts.remove(label);
+		self.areas.remove(label);
 	}
 }
 

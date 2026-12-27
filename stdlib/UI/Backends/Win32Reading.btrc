@@ -32,7 +32,7 @@ class Win32Reading implements IRead {
 		if ((changed & PROP_BIT_ITEM) != 0) {
 			self.reader?.tellItem(host, node);
 		}
-		if ((changed & (PROP_BIT_VALUE | PROP_BIT_CHECKED | PROP_BIT_SELECTED_INDEX | PROP_BIT_ITEM)) != 0) {
+		if ((changed & (PROP_BIT_VALUE | PROP_BIT_PROGRESS | PROP_BIT_CHECKED | PROP_BIT_SELECTED_INDEX | PROP_BIT_ITEM)) != 0) {
 			self.reader?.tellValue(host, node);
 		}
 	}

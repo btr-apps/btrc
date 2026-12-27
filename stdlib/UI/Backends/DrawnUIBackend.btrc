@@ -3,7 +3,7 @@
 
 import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
-import Library.Core.Text.UTF8;
+import Library.Core.Text.{SecretText, UTF8};
 import Library.Geometry.{Point, Rect};
 import Library.Image.{Color, Image};
 import Library.UI.Backends.SoftwarePainter;
@@ -18,10 +18,11 @@ import Library.UI.FrameBuffer;
 import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
+import Library.UI.Tree.FieldParts;
 import Library.UI.Tree.NodeStorage;
 import Library.UI.Tree.HitTest;
 import Library.UI.Tree.Session;
-import Library.UI.Tree.{TextParts, ValueText};
+import Library.UI.Tree.{AreaParts, TextParts, ValueText};
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.{Canvas, View};
 
@@ -274,12 +275,20 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 			}
 			painter.box(Rect(x, y, w, h), h * 0.5, elev, borderColor, 1.0, op);
 			painter.box(Rect(x, y, w * frac, h), h * 0.5, acc, acc, 0.0, op);
+		} else if (kind == ControlKind.TextArea) {
+			painter.box(Rect(x, y, w, h), rad, customBg || elev, borderColor, Math.max(1.0, borderW), op);
+			string text = measuredText(tree.storage, tree.requireSlot(handle));
+			// It has no scroll bar: it shows the lines from the first one on that have room.
+			Insets around = self.viewLook.areaInsets;
+			Rect inside = Rect(x + around.left, y + around.top, Math.max(0.0, w - around.horizontal), Math.max(0.0, h - around.vertical));
+			i64 most = i64(tree.maxValueOf(handle));
+			painter.paragraph(text.isEmpty ? tree.placeholderOf(handle) : text, tree.fontOf(handle).size, most, inside, text.isEmpty ? self.colorOf(Ink.TextSecondary) : fgColor, op, textAlignOf(tree, handle) || TextAlign.Start, true);
 		} else if (controlIsTyped(kind) || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl) {
 			Color fieldBg = customBg || elev;
 			painter.box(Rect(x, y, w, h), rad, fieldBg, borderColor, Math.max(1.0, borderW), op);
-			string text = tree.textOf(handle);
 			// It draws no more of a password than that there is one.
-			string valTxt = kind == ControlKind.PasswordField && !text.isEmpty ? HIDDEN_DOTS : text;
+			SecretText? secret = secretOf(tree, handle);
+			string valTxt = secret == null ? tree.textOf(handle) : secret.isEmpty ? "" : HIDDEN_DOTS;
 			string shown = valTxt.isEmpty ? (tree.titleOf(handle).isEmpty ? tree.placeholderOf(handle) : tree.titleOf(handle)) : valTxt;
 			if (shown.isEmpty) {
 				shown = tree.chosenOptionOf(handle);

@@ -70,7 +70,7 @@ Commands sample(Counter counter, i64 undoLimit = 512) {
 	Console.print(f"{commands.press("view.grid")} {grid.value} {commands.undo()} {grid.value}");
 	// Nobody asks, and then somebody who agrees.
 	Console.print(f"{failure(() => { commands.press("count.reset"); })} {counter.now}");
-	commands.askFirst = (command, run) => {
+	commands.dialogs.askFirst = (command, run) => {
 		Console.print(command.label);
 		run();
 	};
@@ -248,7 +248,7 @@ void use(Counter counter, Seen seen) {
 	Console.print(f"'{failed.error}' {commands.undoCount} {commands.redoCount}");
 	Console.print(failure(() => { commands.transaction("Both", () => { commands.execute("sum.wait"); }); }));
 
-	commands.showError = (command, error) => { Console.print(f"{command.label}: {error}"); };
+	commands.dialogs.showError = (command, error) => { Console.print(f"{command.label}: {error}"); };
 	commands.action("bad", "Bad", () => { throw StateError("at once"); });
 	Console.print(commands.press("bad"));
 	commands.press("sum.wait");

@@ -3,10 +3,10 @@
 import Library.Core.Collections.Handle;
 import Library.Core.Text.SecretText;
 import Library.UI.ControlCatalog;
-import Library.UI.Backends.AppKitControls;
+import Library.UI.Backends.{AppKitAreas, AppKitControls};
 import Library.UI.Input.TextPurpose;
 import Library.UI.RawAppKit;
-import Library.UI.Tree.{ControlHost, FieldParts};
+import Library.UI.Tree.{ControlHost, FieldParts, ViewTree};
 import Library.UI.View.View;
 
 /// AppKit's own field for a text of this `kind`.
@@ -28,14 +28,14 @@ NSView? makeAppKitField(ControlKind kind) {
 
 /// Gives the host the text of the field `handle`, unless it has it. AppKit shows a broken character as another one, and that alone
 /// changes nothing.
-void takeText(ControlHost host, Handle<View> handle, NSView field) {
+void takeText(ControlHost host, Handle<View> handle, NSView field, AppKitArea? area = null) {
 	if (host.tree.kindOf(handle) == ControlKind.PasswordField) {
 		MemoryRange<u16> units = unitsIn(field);
 		typeSecretUnits(host, handle, units);
 		units.wipe();
 		return;
 	}
-	string text = appKitText(NSControl_stringValue(field));
+	string text = area != null ? area.written : appKitText(NSControl_stringValue(field));
 	string known = host.tree.textOf(handle);
 	if (known != text && appKitText(makeAppKitString(known)) != text) {
 		host.dispatchSetText(handle, text);
@@ -44,9 +44,10 @@ void takeText(ControlHost host, Handle<View> handle, NSView field) {
 
 /// Shows what the node `handle` says that the field has. What a person has typed is there already, and setting it again would move the
 /// cursor to the end.
-void showText(ControlHost? host, Handle<View> handle, NSView field, string text) {
-	SecretText? secret = host != null ? secretOf(host, handle) : null;
+void showText(ViewTree tree, Handle<View> handle, NSView field) {
+	SecretText? secret = secretOf(tree, handle);
 	if (secret == null) {
+		string text = tree.textOf(handle);
 		if (appKitText(NSControl_stringValue(field)) != text) {
 			NSControl_setStringValue(field, makeAppKitString(text));
 		}

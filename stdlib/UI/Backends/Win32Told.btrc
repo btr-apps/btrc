@@ -5,11 +5,12 @@ import Library.Interop.Windows.WideString;
 import Library.UI.Backends.{Win32Constants, Win32Reader};
 import Library.UI.ControlCatalog;
 import Library.UI.Items.ShownItem;
-import Library.UI.Tree.{ControlHost, ViewTree};
+import Library.UI.Tree.{ControlHost, ValueText, ViewTree};
 import Library.UI.View.View;
 import Library.UI.Win32.RawReader;
 
-/// The value of a control as a reader gets it: a number and a text for a slider, a text for segments, and a state for what is on or open.
+/// The value of a control as a reader hears of it: a number and a text for a slider, whole percents for a progress bar, a text for segments, and a
+/// state for what is on or open.
 struct ReadValue {
 	const f64? number;
 	const string? text;
@@ -26,6 +27,9 @@ struct ReadValue {
 		switch (tree.kindOf(node)) {
 			case ControlKind.Slider:
 				return ReadValue(tree.valueOf(node), readerValueOf(host, node), null);
+			case ControlKind.ProgressIndicator:
+				// A bar can move with every picture, which nobody wants to hear.
+				return ReadValue(isEndless(tree, node) ? null : Math.round(tree.progressOf(node) * 100.0) / 100.0, null, null);
 			case ControlKind.SegmentedControl:
 				return ReadValue(null, readerValueOf(host, node), null);
 			case ControlKind.Switch, ControlKind.Disclosure:

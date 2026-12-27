@@ -164,6 +164,7 @@ class Win32Input {
 		HeldKeys held = heldKeys();
 		bool isReturn = name == "return" || name == "enter";
 		bool isWriting = held.ctrl == held.alt && !held.meta;
+		bool isArea = session.host.tree.isValid(session.host.focusedHandle) && session.host.tree.kindOf(session.host.focusedHandle) == ControlKind.TextArea;
 		if (isWriting && !isReturn && name != "escape" && name != "tab") {
 			return false;
 		}
@@ -177,11 +178,11 @@ class Win32Input {
 			}
 		}
 		bool isTaken = session.pressKey(pressed);
-		if (isReturn && !session.isClosed && GetFocus()?.rawAddress() == field.rawAddress()) {
+		if (isReturn && !isArea && !session.isClosed && GetFocus()?.rawAddress() == field.rawAddress()) {
 			SendMessageW(field, EM_SETSEL, 0, -1);
 		}
-		// Windows would only beep for these.
-		return isTaken || isReturn || name == "escape" || name == "tab";
+		// In several lines Return begins another one. Windows would only beep for the rest of these.
+		return isTaken || isReturn && !(isArea && isWriting) || name == "escape" || name == "tab";
 	}
 }
 

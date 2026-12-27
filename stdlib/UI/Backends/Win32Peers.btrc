@@ -62,6 +62,8 @@ struct SeenNode {
 			return ("BUTTON", WS_TABSTOP | BS_AUTOCHECKBOX);
 		case ControlKind.TextField, ControlKind.SearchField:
 			return ("EDIT", WS_TABSTOP | ES_AUTOHSCROLL);
+		case ControlKind.TextArea:
+			return ("EDIT", WS_TABSTOP | ES_MULTILINE | ES_AUTOVSCROLL);
 		case ControlKind.PasswordField:
 			// It shows dots, writes nothing to the clipboard, and tells screen readers only that it's for a password.
 			return ("EDIT", WS_TABSTOP | ES_AUTOHSCROLL | ES_PASSWORD);

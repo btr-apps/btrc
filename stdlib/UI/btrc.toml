@@ -131,7 +131,7 @@ modules = [
 	"Backends/AppKitDrags.btrc",
 	"Backends/AppKitPeers.btrc",
 	"Backends/AppKitCapture.btrc",
-	"Backends/AppKitDrawing.btrc", "Backends/AppKitText.btrc", "Backends/AppKitLook.btrc", "Backends/AppKitFonts.btrc",
+	"Backends/AppKitDrawing.btrc", "Backends/AppKitText.btrc", "Backends/AppKitLook.btrc", "Backends/AppKitFonts.btrc", "Backends/AppKitAreas.btrc",
 	"Backends/AppKitBackend.btrc",
 	"Backends/AppKitForm.btrc",
 	"Backends/AppKitQuestion.btrc",
@@ -177,7 +177,7 @@ sdk-header = [
 	"AppKit/NSPasteboard.h", "AppKit/NSMenu.h", "AppKit/NSMenuItem.h", "AppKit/NSSavePanel.h", "AppKit/NSOpenPanel.h", "AppKit/NSAlert.h",
 	"AppKit/NSStatusBar.h", "AppKit/NSStatusBarButton.h", "AppKit/NSStatusItem.h",
 	"AppKit/NSPasteboardItem.h", "AppKit/NSDragging.h", "AppKit/NSDraggingItem.h",
-	"AppKit/NSEvent.h", "AppKit/NSTrackingArea.h", "AppKit/NSText.h", "AppKit/NSTextInputClient.h",
+	"AppKit/NSEvent.h", "AppKit/NSTrackingArea.h", "AppKit/NSText.h", "AppKit/NSTextView.h", "AppKit/NSTextInputClient.h", "Foundation/NSUndoManager.h",
 	"Foundation/NSRunLoop.h", "QuartzCore/CADisplayLink.h", "CoreFoundation/CFRunLoop.h",
 ]
 symbols = [
@@ -238,7 +238,10 @@ symbols = [
 	"NSButton.setImage:", "NSButton.image", "NSButton.setImagePosition:",
 	"NSTextField.labelWithString:", "NSTextField.textFieldWithString:", "NSTextField.setPlaceholderString:", "NSTextField.setTextColor:",
 	"NSSearchField.new", "NSSearchField.setSendsSearchStringImmediately:", "NSSecureTextField.new", "NSTextContent.setContentType:",
-	"NSTextContentTypeUsername", "NSTextContentTypePassword", "NSTextContentTypeOneTimeCode", "NSText.isFieldEditor", "NSView.isKindOfClass:", "NSWindow.firstResponder",
+	"NSTextContentTypeUsername", "NSTextContentTypePassword", "NSTextContentTypeOneTimeCode", "NSText.isFieldEditor", "NSText.string", "NSText.setString:", "NSText.setFont:", "NSText.setTextColor:", "NSText.setAlignment:",
+	"NSText.setEditable:", "NSText.setRichText:", "NSText.setDelegate:", "NSTextView.scrollableTextView", "NSTextView.setAllowsUndo:", "NSTextView.setUsesFindBar:",
+	"NSTextView.setTextContainerInset:", "NSView.isDescendantOf:", "NSScrollView.documentView", "NSScrollView.setBorderType:", "NSBezelBorder", "NSResponder.undoManager",
+	"NSUndoManager.removeAllActions", "NSColor.placeholderTextColor", "NSColor.disabledControlTextColor", "NSFont.ascender", "NSView.isKindOfClass:", "NSWindow.firstResponder",
 	"NSSlider.sliderWithValue:minValue:maxValue:target:action:", "NSSlider.setMinValue:", "NSSlider.setMaxValue:", "NSSlider.setTrackFillColor:",
 	"NSSwitch.new", "NSSwitch.state", "NSSwitch.setState:",
 	"NSPopUpButton.new", "NSPopUpButton.addItemWithTitle:", "NSPopUpButton.removeAllItems", "NSPopUpButton.selectItemAtIndex:",
@@ -331,7 +334,7 @@ NSView = { types = [
 	"NSResponder", "NSWindow", "NSView", "NSClipView", "NSButton", "NSStatusBarButton", "NSTextField", "NSSearchField", "NSSecureTextField",
 	"NSSlider", "NSSwitch", "NSPopUpButton", "NSSegmentedControl", "NSProgressIndicator", "NSLevelIndicator", "NSImageView",
 	"NSVisualEffectView", "NSControl", "NSScrollView", "NSAppearanceCustomization", "NSAccessibility",
-	"NSText", "NSTextInputClient", "NSStandardKeyBindingResponding", "NSTextContent",
+	"NSText", "NSTextView", "NSTextInputClient", "NSStandardKeyBindingResponding", "NSTextContent",
 ] }
 NSArray = { types = ["NSArray", "NSMutableArray"] }
 NSSavePanel = { types = ["NSSavePanel", "NSOpenPanel"] }
@@ -344,6 +347,7 @@ NSCell = { types = ["NSCell"] }
 NSNumber = { types = ["NSNumber", "CFNumberRef"] }
 NSValue = { types = ["NSValue"] }
 NSNull = { types = ["NSNull"] }
+NSUndoManager = { types = ["NSUndoManager"] }
 NSAttributedString = { types = ["NSAttributedString", "CFAttributedStringRef"] }
 NSMutableDictionary = { types = ["NSMutableDictionary", "NSDictionary"] }
 NSMenuItem = { types = ["NSMenuItem"] }
@@ -377,6 +381,7 @@ CFRunLoopObserverCreateWithHandler = { parameters = { block = "callback_fn:UILoo
 "NSTrackingArea.initWithRect:options:owner:userInfo:" = { parameters = { owner = "nullable_handle:UIPointerWatch" } }
 "NSValue.nonretainedObjectValue" = { result = "nullable_handle:NSView" }
 "NSMenu.setDelegate:" = { parameters = { delegate = "nullable_handle:UIMenuOpening" } }
+"NSText.setDelegate:" = { parameters = { delegate = "nullable_handle:UIAreaEvents" } }
 "NSTextField.setDelegate:" = { parameters = { delegate = "nullable_handle:UIFieldEvents" } }
 "NSWindow.setDelegate:" = { parameters = { delegate = "nullable_handle:UIWindowEvents" } }
 "NSNotificationCenter.addObserver:selector:name:object:" = { parameters = { observer = "handle:UIWindowEvents", anObject = "nullable_handle:NSView" } }
@@ -540,6 +545,22 @@ methods = [
 	] },
 ]
 
+# The same for a field of several lines, whose text view has other names for it.
+[[native.bindings.delegates]]
+name = "UIAreaEvents"
+objc-name = "BtrcUiAreaEvents"
+thread = "ui"
+super = "NSObject"
+protocols = ["NSTextViewDelegate"]
+methods = [
+	{ name = "onChanged", selector = "textDidChange:", c-result = "void", result = "void", encoding = "v@:@", params = [
+		{ name = "notification", c-type = "uintptr_t", type = "u64" },
+	] },
+	{ name = "onEnded", selector = "textDidEndEditing:", c-result = "void", result = "void", encoding = "v@:@", params = [
+		{ name = "notification", c-type = "uintptr_t", type = "u64" },
+	] },
+]
+
 # AppKit calls it on the main thread for each refresh of the window's display, while the program waits for the next event. A frame
 # takes the values of other threads, whose functions may use a lock.
 [[native.bindings.delegates]]
@@ -687,6 +708,7 @@ modules = [
 	"Backends/Win32Scroll.btrc",
 	"Backends/Win32Taskbar.btrc",
 	"Backends/Win32Text.btrc",
+	"Backends/Win32TextAreas.btrc",
 	"Backends/Win32TextLayout.btrc",
 	"Backends/Win32Told.btrc",
 	"Backends/Win32Touch.btrc",

@@ -1,0 +1,147 @@
+//! Writing: a person writes in a field of several lines, by messages to it, and the window prints what the app and the field have then.
+
+import Library.Commands.{Command, Commands, Field};
+import Library.Core.Concurrency.{Atomic, MainQueue, Task};
+import Library.Core.Time.Clock;
+import Library.UI.View.{UI, View, Window};
+import Win32Tests.{Raw, Settings};
+
+const u32 LINES_THERE = 0x00BA;
+const u32 LINES_ABOVE = 0x00CE;
+const u32 SELECT = 0x00B1;
+const u64 BACKSPACE = 0x08;
+const i64 CONTROL_KEY = 0x11;
+/// How many lines the field shows at least and at most.
+const i64 LEAST = 2;
+const i64 MOST = 6;
+
+/// Holds Control for this thread alone, or lets it go. No other program hears of it.
+void holdControl(bool isHeld) {
+	MemoryRange<u8> keys = MemoryRange.allocate<u8>(256);
+	keys[CONTROL_KEY] = isHeld ? 0x80 : 0;
+	SetKeyboardState(keys);
+}
+
+/// The field, from the thread that uses it.
+class WrittenField {
+	private const HWND field;
+	private const f64 line;
+
+	WrittenField(HWND field) {
+		self.field = field;
+		self.line = f64(GetClientRect(field).bottom) / f64(LEAST);
+	}
+
+	i64 ask(u32 what) {
+		return SendMessageW(self.field, what, 0, 0);
+	}
+
+	/// Prints how the field is once it's `rows` lines high, or after two seconds as it is.
+	void say(i64 rows) {
+		i64 shown = 0;
+		for (i64 i = 0; i < 100 && shown != rows; i += 1) {
+			Clock.sleepMillis(20);
+			shown = i64(Math.round(f64(GetClientRect(self.field).bottom) / self.line));
+		}
+		Console.print(f"{shown} rows for {self.ask(LINES_THERE)} lines, {self.ask(LINES_ABOVE)} above");
+	}
+}
+
+void writeAll(MainSender<string> questions, Atomic<i64> answered) {
+	Asker app = Asker(questions, answered);
+	HWND top = windowOf("Written");
+	HWND field = given(controlOf(top, "Edit"));
+	app.ask("");
+	WrittenField written = WrittenField(field);
+	written.say(LEAST);
+	click(field);
+	for (i64 i = 0; i < 8; i += 1) {
+		PostMessageW(field, WRITE, 0x61 + u64(i), 1);
+		if (i < 7) {
+			press(top, RETURN);
+		}
+	}
+	app.ask("eight letters");
+	written.say(MOST);
+	RECT place = GetWindowRect(field);
+	i64 onScreen = (i64(place.left + 9) & 0xFFFF) | (i64(place.top + 9) & 0xFFFF) << 16;
+	PostMessageW(field, TURN_WHEEL, 120 << 16, onScreen);
+	app.ask("");
+	written.say(MOST);
+	i64 atBar = i64(place.right - place.left - 4) | i64(place.bottom - place.top - 2) << 16;
+	PostMessageW(field, PRESS_BUTTON, 1, atBar);
+	PostMessageW(field, RELEASE_BUTTON, 0, atBar);
+	app.ask("a press at the end of the bar");
+	written.say(MOST);
+	app.ask("the app writes a sentence");
+	written.say(4);
+	app.ask("Control held");
+	press(top, RETURN);
+	app.ask("Return with it");
+	app.ask("Control let go");
+	SendMessageW(field, SELECT, 0, -1);
+	PostMessageW(field, WRITE, BACKSPACE, 1);
+	app.ask("all taken away");
+	written.say(LEAST);
+	press(top, TAB);
+	app.ask("Tab");
+	Console.print(f"now {focusOf(top)}");
+	PostMessageW(top, CLOSE, 0, 0);
+}
+
+/// What the app has.
+class Letter {
+	public const Text body;
+	public const Command send;
+
+	public Letter(Commands commands) {
+		Text body = commands.text("letter.body", "Letter");
+		self.body = body;
+		self.send = commands.action("letter.send", "Send", () => {
+			Console.print(f"sent {body.value.length} bytes");
+		});
+	}
+
+	void answer(string question) {
+		if (question == "the app writes a sentence") {
+			self.body.value = "It has more words than one line of the field has room for.\nAnd a second line.\n";
+		} else if (question == "Control held") {
+			holdControl(true);
+		} else if (question == "Control let go") {
+			holdControl(false);
+		}
+		Console.print(f"{question}: {self.body.value.replace("\n", "|")}");
+	}
+}
+
+/// Opens the window, and returns when it has been written in and is closed.
+void useWriting() {
+	MainQueue<string>? kept = null;
+	UI.run((commands) => {
+		Letter letter = Letter(commands);
+		Atomic<i64> answered = Atomic<i64>(0);
+		MainQueue<string> questions = MainQueue<string>((question) => {
+			if (hasInput()) {
+				kept.sender?.send(question);
+				return;
+			}
+			if (!question.isEmpty) {
+				letter.answer(question);
+			}
+			answered.add(1);
+		});
+		kept = questions;
+		MainSender<string> sender = questions.sender;
+		VoidTask using = spawn(() => {
+			try {
+				writeAll(sender, answered);
+			} catch (IError error) {
+				Console.printError(error.message());
+			}
+		});
+		using.detach();
+		View area = UI.textArea(letter.body, "Write here", lines = LEAST, most = MOST).width(240.0).submits(letter.send);
+		return [UI.window("Written", 400.0, 300.0).body(UI.column([area, UI.button(letter.send)]))];
+	}, () => { Console.print("ends"); });
+	Console.print("returned");
+}

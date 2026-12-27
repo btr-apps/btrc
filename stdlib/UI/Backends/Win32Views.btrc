@@ -257,6 +257,10 @@ class Win32Views {
 				if (peer != null && control != null) {
 					self.controls.setFont(tree, node, peer.kind, control, scale);
 					peer.place = PixelPlace(0, 0, -1, -1);
+					if (peer.kind == ControlKind.TextArea) {
+						// Its lines are whole pixels high, so the layout has to ask again.
+						tree.markDirtySlot(i64(node.slot), PROP_BIT_FONT | PROP_BIT_LAYOUT);
+					}
 				}
 			}
 		}
@@ -342,7 +346,7 @@ class Win32Views {
 			Win32Peer? peer = self.peers[node];
 			HWND? control = peer.control;
 			if (peer != null && control != null) {
-				self.controls.fit(control, peer.kind, peer.place, choicesIn(tree, node).length || 0);
+				self.controls.fit(tree, node, peer, control);
 			}
 		}
 		self.resized.clear();

@@ -101,6 +101,8 @@ i32 readerKindOf(ControlHost host, Handle<View> node) {
 			return 50003;
 		case ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField:
 			return 50004;
+		case ControlKind.TextArea:
+			return 50030;
 		case ControlKind.Image, ControlKind.Canvas:
 			return 50006;
 		case ControlKind.ProgressIndicator, ControlKind.LevelIndicator:
