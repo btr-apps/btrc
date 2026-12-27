@@ -13,7 +13,7 @@
       # is the target's, in spec/targets/macos.btrd.
       appleSdk = pkgs: pkgs.apple-sdk_26;
       # Where native bindings find the C library's headers on Linux. On macOS the SDK's own hook sets it.
-      sdkRoot = pkgs: lib.optionalString pkgs.stdenv.isLinux "${pkgs.stdenv.cc.libc.dev}";
+      sdkRoot = pkgs: lib.optionalString pkgs.stdenv.hostPlatform.isLinux "${pkgs.stdenv.cc.libc.dev}";
       # The same with the headers of ALSA and PipeWire, for the tests of programs that open a sound device.
       soundRoot = pkgs: pkgs.runCommand "btrc-next-headers" { } ''
         mkdir -p $out/include
@@ -22,9 +22,9 @@
           cp -rsn --no-preserve=mode $from/. $out/include
         done
       '';
-      wrapSdkRoot = pkgs: lib.optionalString pkgs.stdenv.isLinux "--set-default SDKROOT ${sdkRoot pkgs}";
+      wrapSdkRoot = pkgs: lib.optionalString pkgs.stdenv.hostPlatform.isLinux "--set-default SDKROOT ${sdkRoot pkgs}";
       # An installed btrc has no hook either. Its C compiler has an SDK of its own for when none is set.
-      installedCC = pkgs: if pkgs.stdenv.isLinux then pkgs.stdenv.cc else pkgs.wrapCCWith {
+      installedCC = pkgs: if pkgs.stdenv.hostPlatform.isLinux then pkgs.stdenv.cc else pkgs.wrapCCWith {
         inherit (pkgs.stdenv.cc) cc bintools libcxx;
         apple-sdk = appleSdk pkgs;
       };
@@ -62,7 +62,7 @@
         # and by this engine, so that nobody's first build waits for them.
         engine = pkgs.runCommand "btrc-next-engine" {
           nativeBuildInputs = [ pkgs.python314 pkgs.stdenv.cc ];
-          buildInputs = lib.optionals pkgs.stdenv.isDarwin [ (appleSdk pkgs) ];
+          buildInputs = lib.optionals pkgs.stdenv.hostPlatform.isDarwin [ (appleSdk pkgs) ];
           SDKROOT = sdkRoot pkgs;
         } ''
           cp -r ${source} $out
@@ -130,7 +130,7 @@
       checks = each (pkgs: {
         tests = pkgs.runCommand "btrc-next-tests" {
           nativeBuildInputs = [ pkgs.python314 pkgs.stdenv.cc pkgs.git ];
-          buildInputs = lib.optionals pkgs.stdenv.isDarwin [ (appleSdk pkgs) ];
+          buildInputs = lib.optionals pkgs.stdenv.hostPlatform.isDarwin [ (appleSdk pkgs) ];
           SDKROOT = sdkRoot pkgs;
         } ''
           cp -r ${checked} work
@@ -144,9 +144,9 @@
       devShells = each (pkgs: {
         default = pkgs.mkShell ({
           packages = [ pkgs.python314 ] ++ lib.optional pkgs.stdenv.hostPlatform.isLinux pkgs.lldb;  # Xcode has it on a Mac
-        } // lib.optionalAttrs pkgs.stdenv.isDarwin {
+        } // lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {
           buildInputs = [ (appleSdk pkgs) ];
-        } // lib.optionalAttrs pkgs.stdenv.isLinux {
+        } // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           buildInputs = [ pkgs.alsa-lib pkgs.pipewire ];
           LD_LIBRARY_PATH = lib.makeLibraryPath [ pkgs.alsa-lib pkgs.pipewire ];
           SDKROOT = soundRoot pkgs;
