@@ -147,9 +147,9 @@ class ModuleWriter {
 		return self.texts.whole("module", {"module": module.name, "body": string.join(all, "\n\n"), "headers": string.join(headers, "\n")});
 	}
 
-	/// The imports of the modules that have classes of this one.
+	/// The imports of the modules that have classes of this one, or that its own classes use.
 	private Vector<string> shared() {
-		Set<string> modules = Set<string>();
+		Set<string> modules = self.module.imports;
 		for name, handle in self.module.handles {
 			if (!handle.module.isEmpty) {
 				modules.add(handle.module);

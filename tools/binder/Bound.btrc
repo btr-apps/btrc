@@ -315,8 +315,9 @@ class BoundModule {
 	Set<string> views = Set<string>();
 	/// Each function that can wait, with the kind of its work.
 	Map<string, string> waits = {};
-	/// The text of its other classes and closures.
+	/// The text of its other classes and closures, and the modules that these need.
 	Vector<string> blocks = [];
+	const Set<string> imports = Set<string>();
 	/// The names that the module has already.
 	const Set<string> taken = Set<string>();
 

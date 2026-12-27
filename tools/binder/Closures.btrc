@@ -417,6 +417,7 @@ class Closures {
 				before += language.callback("givenObject", {"raw_type": each.rawType, "name": each.name, "zero": language.templates.zero(each.rawType)});
 			}
 		}
+		self.module.imports.add(language.callback("givenImport"));
 		self.module.blocks.push(language.callback("givenClass", {
 			"name": name, "before": before, "c_types": cTypes, "raw_params": raw, "args": arguments, "params": string.join(parameters, ", "),
 		}));

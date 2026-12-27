@@ -268,7 +268,7 @@ sdk-header = ["objc/runtime.h", "Foundation/Foundation.h"]
 symbols = [
 	"NSItemProvider.new", "NSItemProvider.registerDataRepresentationForTypeIdentifier:visibility:loadHandler:",
 	"NSItemProvider.loadDataRepresentationForTypeIdentifier:completionHandler:", "NSItemProviderRepresentationVisibilityAll",
-	"NSData.dataWithBytes:length:", "NSData.length",
+	"NSData.dataWithBytes:length:", "NSData.length", "NSString.stringWithUTF8String:",
 ]
 
 [native.bindings.resources]
