@@ -1,0 +1,20 @@
+//! Wrong uses of functions as values.
+
+class Box {
+	public i64 x;
+	public Box(i64 x) {
+		self.x = x;
+	}
+}
+
+/// Narrowing a boxed (closure-mutated) optional local is forbidden to prevent null dereference.
+void controlFlowNarrowingTypeAndNativeErrors22() {
+	Box? b = Box(1);
+	var clear = () => {
+		b = null;
+	};
+	if (b != null) {
+		clear();
+		Console.print(b.x); // 18: error E0119: this may have no value: put it in a variable, and check that with `!= null` first
+	}
+}

@@ -1,0 +1,97 @@
+//! The look of an app that has one of its own: its colors in each mode, its corners and its fonts, from the first picture on and after a
+//! change, and an error for a text that can't be read.
+
+import Library.Commands.{Command, Commands};
+import Library.Core.Collections.Handle;
+import Library.Core.Data.JSON;
+import Library.Core.Reactive.{State, StateList};
+import Library.Geometry.{Point, Rect};
+import Library.Image.Color;
+import Library.Testing.Test;
+import Library.UI.Backends.{DrawnUIBackend, UIBackend};
+import Library.UI.ControlCatalog;
+import Library.UI.Input.Keymap;
+import Library.UI.Inspection;
+import Library.UI.Layout.{FormLook, LayoutAlign, TextMeasurer, ViewLook};
+import Library.UI.Services.{FallbackServices, Menu, UIServices};
+import Library.UI.Theme;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.{ControlHost, Session, ViewTree};
+import Library.UI.View.{UI, View, Window};
+
+class Told implements IUIBackend {
+	public Map<Handle<View>, u64> told = {};
+	@weak public UISession? session = null;
+	public bool isStrong = false;
+	public ThemeMode mode = ThemeMode.Light;
+	public Told() {}
+	public UIBackendKind backendKind { get => UIBackendKind.Drawn; }
+	public ITextMeasurer texts { get => DrawnTextMeasurer(); }
+	public void attachSession(UISession? session) { self.session = session; }
+	@noThrow public void askForFrame() {}
+	public void showWindow() {}
+	public void closeWindow() {}
+	public void createNativeNode(Handle<View> _handle, ControlKind _kind) {}
+	public void destroyNativeNode(Handle<View> _handle) {}
+	public void attachChild(Handle<View> _parent, Handle<View> _child) {}
+	public void detachChild(Handle<View> _parent, Handle<View> _child) {}
+	public void setMenu(Handle<View> _handle, @ui Function<Vector<Command>(Point?)>? _shown, Commands _commands) {}
+	public void updateProps(ViewTree _tree, Handle<View> handle, u64 dirtyMask) { self.told[handle] = dirtyMask; }
+	public void beginBatchArrange() {}
+	public void arrangeNode(Handle<View> _handle, f64 _x, f64 _y, f64 _width, f64 _height) {}
+	public void endBatchArrange() {}
+	public void shiftNode(Handle<View> _handle, f64 _x, f64 _y) {}
+	public void setThemeMode(ThemeMode mode) { self.mode = mode; }
+	public Color colorOf(Ink ink) { return self.theme?.colorOf(ink, self.mode) || themeColor(self.mode, ink); }
+	public FormLook formLook { get => desktopFormLook(); }
+	public ViewLook viewLook { get => ViewLook(); }
+	public bool reducesMotion { get => false; }
+	public bool hasHighContrast { get => self.isStrong; }
+	Theme? theme = null;
+	public void useTheme(Theme? theme) { self.theme = theme; }
+	public void resizeSurface(f64 _width, f64 _height) {}
+	public void setBackingScale(f64 _scale) {}
+}
+
+Theme warm() {
+	return Theme().accent(light = Color.hex(0xB4430EFF), dark = Color.hex(0xFF9D5CFF)).corner(Corner.Medium, 14.0).family("Avenir Next").font(Font.LargeTitle, TextFont(34.0, FontWeight.Bold, "Didot"));
+}
+
+/// Prints the mode of the session, whether the system was told the same, and the color of `link`.
+void tell(UISession session, Told system, View link, string after) {
+	session.sync();
+	Console.print(f"{after}: {session.themeMode}, {system.mode == session.themeMode}, {session.tree.foregroundOf(link.handle) || Color.transparent}");
+}
+
+/// While the person has it on for all apps, whoever asks for a light or a dark window gets it when that ends, and not before.
+@test void highContrastWinsOverEveryModeAndTheme() {
+	Test.prints([
+		"on at the start: ThemeMode.HighContrast, true, #78C8FF",
+		"dark is asked for: ThemeMode.HighContrast, true, #78C8FF", "switched: ThemeMode.Dark, true, #FF9D5C",
+		"light is asked for: ThemeMode.Light, true, #B4430E", "switched again: ThemeMode.HighContrast, true, #78C8FF",
+		"off at the start: ThemeMode.Light, true, #B4430E", "dark is asked for: ThemeMode.Dark, true, #FF9D5C",
+		"switched: ThemeMode.HighContrast, true, #78C8FF", "light is asked for: ThemeMode.HighContrast, true, #78C8FF",
+		"switched again: ThemeMode.Light, true, #B4430E",
+	]);
+	for isAtStart in [true, false] {
+		Told system = Told();
+		system.isStrong = isAtStart;
+		UISession session = UISession.withBackend(system, 200.0, 200.0, 60.0, theme = ThemeMode.Light);
+		try {
+			session.useTheme(warm());
+			View link = UI.label("a link").color(Ink.Accent);
+			UI.window("Contrast", 200.0, 200.0).body(link).mount(session.host);
+			tell(session, system, link, isAtStart ? "on at the start" : "off at the start");
+			session.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.Dark));
+			tell(session, system, link, "dark is asked for");
+			system.isStrong = !isAtStart;
+			session.readColorsAgain();
+			tell(session, system, link, "switched");
+			session.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.Light));
+			tell(session, system, link, "light is asked for");
+			system.isStrong = isAtStart;
+			session.readColorsAgain();
+			tell(session, system, link, "switched again");
+		} finally { session.close(); }
+	}
+}

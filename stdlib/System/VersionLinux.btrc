@@ -1,5 +1,6 @@
 //! The versions of Linux: that of its kernel is in `KernelVersion`, and the distribution has a name.
 
+import Library.Core.Text.UTF8;
 import Library.System.File;
 import Library.System.KernelVersion;
 import Library.System.ShellWords;
@@ -25,7 +26,7 @@ Version? platformKernel() {
 
 string? platformDistribution() {
 	try {
-		return nameIn(File.readText(File.exists(OS_RELEASE) ? OS_RELEASE : OS_RELEASE_OF_VENDOR));
+		return nameIn(UTF8.decodeLossy(File.readBytes(File.exists(OS_RELEASE) ? OS_RELEASE : OS_RELEASE_OF_VENDOR)));
 	} catch (PlatformError ignored) {
 		return null;
 	}

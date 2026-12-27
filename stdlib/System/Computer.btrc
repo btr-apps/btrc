@@ -1,0 +1,66 @@
+//! Computer: how much of the computer other programs use now, for a program that decides how much it does at once.
+//! ```btrc
+//! import Library.Core.Memory.Runtime;
+//! import Library.Core.Time.Clock;
+//! import Library.System.Computer;
+//!
+//! void main() {
+//! 	ComputerUse before = Computer.use();
+//! 	Clock.sleepMillis(100);
+//! 	ComputerUse now = Computer.use();
+//! 	f64 busy = now.busyProcessors(before) || 0.0;
+//! 	i64 byMemory = (now.freeMemory || 1 << 34) >> 30;
+//! 	i64 jobs = Math.clamp(Runtime.cpuCount() - i64(busy), 1, Math.max(1, byMemory)); // each needs 1 GB
+//! 	Console.print(jobs >= 1); // => true
+//! }
+//! ```
+
+import Library.Core.Math;
+import Library.Core.Memory.Runtime;
+import Library.System.ComputerBackend;
+
+/// How long all processors together have worked and rested since some moment, in a unit of the system's own. They wrap around.
+struct ProcessorTimes {
+	u64 busy;
+	u64 idle;
+
+	/// From `earlier` to `later`. Linux sometimes takes back a little of the time in which a processor waited for a disk: that's none.
+	static f64 between(u64 earlier, u64 later) {
+		u64 time = later - earlier;
+		return time >> 63 == 1 ? 0.0 : f64(time);
+	}
+}
+
+/// What all programs use together at one moment. Each part is `null` where the system tells no program: on iOS, iPadOS and the web, and the
+/// processors on Android too.
+public struct ComputerUse {
+	private const ProcessorTimes? times;
+	/// How many bytes programs can still have before the system writes others' memory to the disk or refuses more. Files that it keeps in
+	/// memory only to read them faster count as free.
+	public const i64? freeMemory;
+
+	ComputerUse(ProcessorTimes? times, i64? freeMemory) {
+		self.times = times;
+		self.freeMemory = freeMemory;
+	}
+
+	/// How many processors were busy between `before` and this, from 0 to `Runtime.cpuCount()`, whichever program they worked for. The
+	/// system counts in steps of up to 16 ms, so there should be 100 ms or more in between. `null` also if it has counted nothing.
+	public f64? busyProcessors(ComputerUse before) {
+		ProcessorTimes? from = before.times;
+		ProcessorTimes? to = self.times;
+		if (from == null || to == null) {
+			return null;
+		}
+		f64 busy = ProcessorTimes.between(from.busy, to.busy);
+		f64 all = busy + ProcessorTimes.between(from.idle, to.idle);
+		return all > 0.0 ? busy / all * f64(Runtime.cpuCount()) : null;
+	}
+}
+
+public class Computer {
+	/// Asks the system. That takes a few microseconds, and about 100 on Linux, where it writes two small files for each question.
+	public static ComputerUse use() {
+		return ComputerUse(platformProcessorTimes(), platformFreeMemory());
+	}
+}

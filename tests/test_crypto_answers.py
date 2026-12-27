@@ -5,13 +5,11 @@
 
 from __future__ import annotations
 
-import random
 import shutil
 import socket
 import ssl
 import subprocess
 import threading
-import unittest
 from pathlib import Path
 
 from test_net_limits import KILL_AFTER, LimitsTestCase, peer

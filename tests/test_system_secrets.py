@@ -3,7 +3,8 @@
     nix develop -c env PYTHONPATH=.:tests:engine/python python3 -B -m unittest test_system_secrets
 
 The program `tests/secrets` writes and reads secrets of an app with a random name, and removes them. It never does so in the Keychain or the
-wallet of the person whose computer this is: Apple's part runs in the iOS simulator, and Linux' part on a bus and in a home of its own.
+wallet of the person whose computer this is: Apple's part runs in the iOS simulator and with a keychain in a file of its own, and Linux' part on a
+bus and in a home of its own.
 """
 
 from __future__ import annotations
@@ -12,11 +13,13 @@ import os
 import re
 import secrets
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 from unittest import mock
 
@@ -260,6 +263,76 @@ class TestSecrets(LimitsTestCase):
                          r"^FAILED Secrets.write: this session of Windows keeps no secrets after its end")
 
 
+@unittest.skipUnless(sys.platform == "darwin", "the Keychain is Apple's own")
+class TestKeychain(LimitsTestCase):
+    """The program on macOS, in a keychain that the test makes in its folder. The copy of the package that it uses names that keychain in every call, and
+    no part of it can read or write the person's Library or bring up a window."""
+
+    maxDiff = None
+
+    def alone(self, *command: str, stdin: bytes = b"") -> subprocess.CompletedProcess:
+        library = Path.home() / "Library"
+        rules = f"""(version 1) (allow default) (deny file-write* (subpath "{library}") (subpath "/Library"))
+            (deny file-read* (subpath "{library}/Keychains")) (deny mach-lookup (global-name "com.apple.securityd.xpc"))"""
+        env = {"PATH": os.environ["PATH"], "HOME": str(self.tmp), "LC_ALL": "C.UTF-8"}
+        return subprocess.run(["/usr/bin/sandbox-exec", "-p", rules, *command], input=stdin, env=env, capture_output=True, timeout=300)
+
+    def package(self, keychain: Path) -> Path:
+        """A copy of the package whose calls name `keychain`."""
+        package = Path(shutil.copytree(PACKAGE, self.tmp / "Named", ignore=shutil.ignore_patterns("build")))
+        for file, changes in (("SecretsApple.btrc", (
+            ("/// What the entry of a secret is found by.\n", f"""KeychainRef named() {{
+	SecKeychainSetUserInteractionAllowed(false);
+	return made(SecKeychainOpen("{keychain}"));
+}}
+
+/// What the entry of a secret is found by.
+"""),
+            ("kSecAttrAccount());\n", "kSecAttrAccount());\n\tNSMutableDictionary_setObject_forKey(entry, made(NSArray_arrayWithObject(named())), kSecMatchSearchList());\n"),
+            ("\tfill(entry, data);\n\ttry {\n\t\tSecItemAdd", "\tfill(entry, data);\n\tNSMutableDictionary_setObject_forKey(entry, named(), kSecUseKeychain());\n\ttry {\n\t\tSecItemAdd"),
+        )), ("btrc.toml", (
+            ('"Security/SecItem.h",', '"Security/SecItem.h", "Security/SecKeychain.h", "Foundation/NSArray.h",'),
+            ('"SecItemAdd", "SecItemCopyMatching",', '"SecKeychainOpen", "SecKeychainSetUserInteractionAllowed", "kSecUseKeychain", "kSecMatchSearchList", '
+             '"NSArray.arrayWithObject:", "SecItemAdd", "SecItemCopyMatching",'),
+            ('KeychainRef = { types = ["CFTypeRef", "id"]', 'KeychainRef = { types = ["CFTypeRef", "id", "SecKeychainRef"]'),
+            ("[native.bindings.overrides]\nSecItemAdd", '[native.bindings.overrides]\nSecKeychainOpen = { parameters = { keychain = "out" } }\nSecItemAdd'),
+        ))):
+            text = (package / file).read_text()
+            for old, new in changes:
+                self.assertEqual(text.count(old), 1, old)
+                text = text.replace(old, new)
+            (package / file).write_text(text)
+        return package
+
+    def keychain(self, does: str, file: Path, stdin: bytes = b"") -> None:
+        done = self.alone(sys.executable, "-B", str(Path(__file__).with_name("keychain_file.py")), does, str(file), stdin=stdin)
+        self.assertEqual((done.returncode, done.stdout.strip()), (0, b"0"), done.stderr)
+
+    def test_a_keychain_of_its_own(self) -> None:
+        """All checks. Then a secret is there in the next run, isn't in the file as plain text, and can't be read once the keychain is locked."""
+        keychain = self.tmp / "test.keychain"
+        self.keychain("make", keychain, secrets.token_hex(16).encode())
+        program = Path(shutil.copytree(PROGRAM, self.tmp / "program", ignore=shutil.ignore_patterns("build")))
+        facts = (program / "btrc.toml").read_text().replace(', "Library.System.Secrets"]', "]")
+        (program / "btrc.toml").write_text(f'{facts}\n[dependencies]\n"Library.System.Secrets" = {{ path = "{self.package(keychain)}" }}\n')
+        result = build(program, self.tmp / "store", jobs=4)
+        self.assertEqual(result.diagnostics, [], "\n".join(map(str, result.diagnostics)))
+
+        def says(*words: str) -> str:
+            done = self.alone(result.executable, *words)
+            self.assertEqual((done.stderr, done.returncode), (b"", 0))
+            return done.stdout.decode().strip()
+
+        self.assertEqual(says(), f"{CHECKS} passed")
+        secret, app = secrets.token_bytes(3000), f"btrc-test-{secrets.token_hex(8)}"
+        self.assertEqual((says("isAvailable"), says("keep", app, secret.hex()), says("show", app)), ("true", "", secret.hex()))
+        kept = keychain.read_bytes()
+        self.assertEqual((app.encode() in kept, secret[:32] in kept), (True, False))
+        self.keychain("lock", keychain)
+        self.assertEqual(says("show", app), "FAILED Secrets.read: the Keychain is locked, or the person has refused (code -25293)")
+        self.assertEqual(keychain.read_bytes(), kept)
+
+
 @unittest.skipUnless(sys.platform == "linux", "the Secret Service is Linux' own")
 class TestSecretService(LimitsTestCase):
     """Each test has a bus and a home of its own, so that no program of the person is asked for anything."""
@@ -349,36 +422,76 @@ class TestSecretService(LimitsTestCase):
                 self.assertRegex(self.says("keep", "a", "01ff"), kept)
                 self.assertRegex(self.says("show", "a"), shown)
 
-    def test_with_the_store_of_gnome(self) -> None:
-        """GNOME Keyring writes its files in the home of the test. What it has kept is there again when it has started again."""
-        keyring = os.environ.get("BTRC_KEYRING")
-        if not keyring:
-            real_headers.not_tested("the store of GNOME: BTRC_KEYRING doesn't name it")
-            self.skipTest("no GNOME Keyring")
-        self.start_bus()
-        password, secret = secrets.token_hex(16), secrets.token_hex(3000)
+    def kept_twice(self, start: Callable[[int], subprocess.Popen], pattern: str) -> None:
+        """All checks with a store that `start` starts, and a secret that is there again when the store has started again. No file with this pattern has it
+        as plain text."""
+        secret = secrets.token_hex(3000)
         for turn in range(2):
-            store = subprocess.Popen([keyring, "--foreground", "--unlock", "--components=secrets"], env=self.env, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                                     stderr=(log := (self.home / f"log{turn}").open("w")), text=True)
-            log.close()
+            store = start(turn)
             self.addCleanup(store.wait, 20)
             self.addCleanup(store.kill)
-            store.stdin.write(password)
-            store.stdin.close()
             ends = time.monotonic() + 300  # it writes its files to the disk first, and a disk that is busy takes a minute for that
             while self.says("isAvailable") != "true":
                 self.assertLess(time.monotonic(), ends, (self.home / f"log{turn}").read_text())
                 time.sleep(0.2)
             if turn == 0:
-                self.assertEqual(self.says("keep", "a", secret), "")
                 self.assertEqual(self.says(), f"{CHECKS} passed")
+                self.assertEqual(self.says("keep", "a", secret), "")
+                while not any(path.stat().st_size > len(secret) // 2 for path in self.home.rglob(pattern)):  # KDE's writes some seconds later
+                    self.assertLess(time.monotonic(), ends, "the store hasn't written its file")
+                    time.sleep(0.2)
             self.assertEqual(self.says("show", "a"), secret)
             store.terminate()
             store.wait(20)
-        files = [path for path in self.home.rglob("*.keyring")]
-        self.assertTrue(files)
-        for path in files:
+        for path in self.home.rglob(pattern):
             self.assertNotIn(bytes.fromhex(secret)[:32], path.read_bytes())
+
+    def test_with_the_store_of_gnome(self) -> None:
+        """GNOME Keyring writes its files in the home of the test."""
+        keyring = os.environ.get("BTRC_KEYRING")
+        if not keyring:
+            real_headers.not_tested("the store of GNOME: BTRC_KEYRING doesn't name it")
+            self.skipTest("no GNOME Keyring")
+        self.start_bus()
+        password = secrets.token_hex(16)
+
+        def start(turn: int) -> subprocess.Popen:
+            with (self.home / f"log{turn}").open("w") as log:
+                store = subprocess.Popen([keyring, "--foreground", "--unlock", "--components=secrets"], env=self.env, stdin=subprocess.PIPE,
+                                         stdout=subprocess.DEVNULL, stderr=log, text=True)
+            store.stdin.write(password)
+            store.stdin.close()
+            return store
+
+        self.kept_twice(start, "*.keyring")
+
+    def test_with_the_store_of_kde(self) -> None:
+        """KDE's ksecretd gets the key of its wallet in the way that the sign-in gives it one, so it asks nobody. Its windows would be drawn nowhere."""
+        program = shutil.which("ksecretd")
+        if not program:
+            real_headers.not_tested("the store of KDE: there is no ksecretd here")
+            self.skipTest("no ksecretd")
+        self.start_bus()
+        (self.home / ".config").mkdir()
+        (self.home / ".config/kwalletrc").write_text("[Wallet]\nFirst Use=false\nPrompt on Open=false\n\n[org.freedesktop.secrets]\napiEnabled=true\n")
+        key = secrets.token_bytes(56)
+
+        def start(turn: int) -> subprocess.Popen:
+            read, write = os.pipe()
+            variables = self.env | {"QT_QPA_PLATFORM": "offscreen"}
+            with socket.socket(socket.AF_UNIX) as asks, socket.socket(socket.AF_UNIX) as tells, (self.home / f"log{turn}").open("w") as log:
+                asks.bind(path := str(self.home / f"sign-in{turn}"))
+                asks.listen(1)
+                store = subprocess.Popen([program, "--pam-login", str(read), str(asks.fileno())], env=variables | {"PAM_KWALLET5_LOGIN": path},
+                                         stdin=subprocess.DEVNULL, stdout=log, stderr=log, pass_fds=(read, asks.fileno()))
+                os.close(read)
+                os.write(write, key)
+                os.close(write)
+                tells.connect(path)
+                tells.sendall("".join(f"{name}={value}\n" for name, value in variables.items()).encode())
+            return store
+
+        self.kept_twice(start, "*.kwl")
 
 
 if __name__ == "__main__":

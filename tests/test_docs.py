@@ -4,6 +4,8 @@ import shutil
 import tempfile
 import tomllib
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from itertools import chain
 from pathlib import Path
 
 import tool_commands
@@ -70,17 +72,20 @@ class DocsTests(unittest.TestCase):
             if name == "Library.UI":
                 continue
             data = tomllib.loads((folder / "btrc.toml").read_text())
-            modules, errors = bind_gen.platform_files(str(folder), data, host, paths)
+            modules, _, errors = bind_gen.platform_files(str(folder), data, host, paths)
             self.assertEqual(errors, [])
             files = [path for path in paths if modules.get(path) != "" and "```btrc" in Path(path).read_text()]
             if files:
                 samples[name] = files, data["package"].get("stdlib", [])
         self.assertIn("Library.Testing", samples)
-        for package, (files, needs) in samples.items():
-            deps = [(name, packages[name]) for name in sorted({package, *needs})]
-            for item in tool_commands.run_samples(files, deps=deps):
-                with self.subTest(file=Path(item["file"]).name, line=item["line"]):
-                    self.assertEqual((item["mode"], item["message"]), ("run", ""))
+
+        def ran(package: str) -> list[dict]:
+            files, needs = samples[package]
+            return tool_commands.run_samples(files, deps=[(name, packages[name]) for name in sorted({package, *needs})])
+
+        with ThreadPoolExecutor(4) as pool:
+            results = [*chain.from_iterable(pool.map(ran, samples))]
+        tool_commands.check_samples(self, results, {each.name for each in lib.iterdir()} - {"UI"})
 
 
 if __name__ == "__main__":
