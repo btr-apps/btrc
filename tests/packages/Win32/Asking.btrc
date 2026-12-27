@@ -65,20 +65,28 @@ class Asking {
 	private i64 asked = 0;
 	private string before = "";
 
-	Asking(UISession session) {
+	/// Opens the window.
+	Asking(IUIApplication system) {
+		OpenedWindow place = system.openWindow("Songs", 480.0, 320.0);
+		UISession session = UISession.withBackend(place.backend, place.size.width, place.size.height, place.refreshHz, place.capture, ThemeMode.Light, place.scale, isApple = false);
 		self.session = session;
 		self.check = QuestionCheck((question) => {
 			session.ask(question);
 		}, (label) => {
 			click(dialogButton(label));
 		});
+		UI.window("Songs", 480.0, 320.0).body(UI.label("Songs")).mount(session.host);
+		session.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.Light));
+		session.sync();
+		place.backend.attachSession(session);
+		place.backend.showWindow();
 	}
 
 	/// Asks in German, because no key may go by the English words.
 	private void ask() {
 		self.asked += 1;
 		Question question = Question("Alle Titel löschen?", "Sie sind dann weg.", [Answer(CANCEL, AnswerRole.Cancel), Answer(f"Löschen {self.asked}", AnswerRole.Destroys)], (place) => {
-			@weak(self)?.answers.push(place);
+			@weak(self).answers?.push(place);
 		});
 		self.last = question;
 		self.session.ask(question);
@@ -205,14 +213,7 @@ void useQuestions(bool isHasty = false) {
 	MainQueue<string>? kept = null;
 	Task<HWND>? using = null;
 	system.run(() => {
-		OpenedWindow place = system.openWindow("Songs", 480.0, 320.0);
-		UISession session = UISession.withBackend(place.backend, place.size.width, place.size.height, place.refreshHz, place.capture, ThemeMode.Light, place.scale, isApple = false);
-		UI.window("Songs", 480.0, 320.0).body(UI.label("Songs")).mount(session.host);
-		session.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.Light));
-		session.sync();
-		place.backend.attachSession(session);
-		place.backend.showWindow();
-		Asking made = Asking(session);
+		Asking made = Asking(system);
 		asking = made;
 		Atomic<i64> answered = Atomic<i64>(0);
 		MainQueue<string> wishes = MainQueue<string>((wish) => {
