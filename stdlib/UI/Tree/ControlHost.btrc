@@ -14,7 +14,7 @@ import Library.UI.Inspection;
 import Library.UI.Layout.{LayoutEngine, LayoutFrame};
 import Library.UI.Motion.Motions;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{FocusScopes, HitTest, InspectedNode, LookParts, NodeHandlers, NodeMenu, NodeStorage, PointerTakers, SizeHandlers, SliderDrags, SystemLook, ViewRebuilds, ViewRenewal, ViewTree};
+import Library.UI.Tree.{DirectionalFocus, FocusScopes, HitTest, InspectedNode, LookParts, NodeHandlers, NodeMenu, NodeStorage, PointerTakers, SizeHandlers, SliderDrags, SystemLook, ViewRebuilds, ViewRenewal, ViewTree};
 import Library.UI.View.View;
 
 /// Shared host coordinating `ViewTree`, `LayoutEngine`, and any `IUIBackend` without view rebuilds.
@@ -41,6 +41,13 @@ public class ControlHost {
 	@ui Function<void()>? onUsed = null;
 	/// The modifier keys that were held at the last input of the pointer. A handler of a click reads them here.
 	public HeldKeys held = HeldKeys();
+	/// The pointer device kind of the most recent pointer input (mouse, finger, or pen).
+	public PointerKind lastPointerKind = PointerKind.Mouse;
+	/// Set during a click handler (such as list selection mode) to suppress one-tap open on the same release.
+	bool suppressOneTapOpen = false;
+	/// Elapsed monotonic frame clock (ns) for UI grace timers, written only while a binding reads it.
+	const State<i64> frameTimeNanos = State(0);
+	private i64 elapsedNanos = 0;
 	/// Whether the system is one of Apple's, where Command is the key for shortcuts and for a selection of several items.
 	public bool isApple = false;
 	/// How often a view was destroyed and one of the same kind and tag was then built in its place (under the same
@@ -692,9 +699,30 @@ public class ControlHost {
 		return self.focus.move(self, 1);
 	}
 
+	/// Current frame clock in nanoseconds without registering a reactive dependency.
+	i64 nowNanos { get => self.elapsedNanos; }
+
+	/// Whether any binding is currently reading `frameTimeNanos` (for example a `UI.loaded` grace timer).
+	bool isClockTimed { get => self.bindings.isRead(self.frameTimeNanos); }
+
+	/// Advances the frame clock by `deltaNanos`, notifying bindings only while at least one reads it.
+	void advanceClock(i64 deltaNanos) {
+		if (deltaNanos > 0) {
+			self.elapsedNanos += deltaNanos;
+		}
+		if (self.isClockTimed) {
+			self.frameTimeNanos.value = self.elapsedNanos;
+		}
+	}
+
 	/// Moves the focus to the previous node that can take it, or to the last one.
 	public Handle<View> focusPrev() {
 		return self.focus.move(self, -1);
+	}
+
+	/// Moves the focus to the nearest focusable control in `direction` using solved layout rectangles.
+	public Handle<View> focusDirection(FocusDirection direction) {
+		return self.focus.moveDirection(self, direction);
 	}
 
 	/// The node that a person sees at `(x, y)`, or none: the one in front, as far as the views around it that scroll show it. A list also has

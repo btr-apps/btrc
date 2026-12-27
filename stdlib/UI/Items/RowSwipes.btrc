@@ -1,0 +1,128 @@
+//! RowSwipes: leading and trailing swipe actions on list cells, mirrored automatically into context menus and screen-reader actions.
+
+import Library.Commands.{Command, Commands};
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.State;
+import Library.Geometry.Rect;
+import Library.UI.ControlCatalog;
+import Library.UI.Input.Drag;
+import Library.UI.Layout.LayoutAlign;
+import Library.UI.Tree.ControlHost;
+import Library.UI.View.{Axis, UI, View};
+
+/// Horizontal drag distance that snaps action buttons open, and full swipe distance that triggers the primary action on release.
+public const f64 SWIPE_REVEAL_THRESHOLD = 48.0;
+public const f64 SWIPE_FULL_THRESHOLD = 140.0;
+const f64 SWIPE_ACTION_WIDTH = 72.0;
+
+/// Wraps `content` with horizontal leading/trailing swipe action buttons and registers the same commands in its context menu and accessibility actions.
+View rowSwipesView(View content, Vector<Command> leading, Vector<Command> trailing) {
+	if (leading.isEmpty && trailing.isEmpty) {
+		return content;
+	}
+	State<f64> offset = State(0.0);
+	State<Size> rowSize = State(Size(0.0, 0.0));
+	f64 maxLeading = f64(leading.length) * SWIPE_ACTION_WIDTH;
+	f64 maxTrailing = f64(trailing.length) * SWIPE_ACTION_WIDTH;
+	f64 dragBase = 0.0;
+	bool dragging = false;
+
+	Vector<View> leadButtons = [];
+	for cmd in leading {
+		Command action = cmd;
+		leadButtons.push(UI.button(action).width(SWIPE_ACTION_WIDTH).id(f"swipe.leading.{action.name}"));
+	}
+	Vector<View> trailButtons = [];
+	for cmd in trailing {
+		Command action = cmd;
+		trailButtons.push(UI.button(action).width(SWIPE_ACTION_WIDTH).id(f"swipe.trailing.{action.name}"));
+	}
+
+	View leadTray = UI.row(leadButtons, gap = 2.0, align = LayoutAlign.Stretch).visible(() => offset.value > 0.5).id("swipe.leading");
+	View trailTray = UI.row(trailButtons, gap = 2.0, align = LayoutAlign.Stretch).visible(() => offset.value < -0.5).id("swipe.trailing");
+
+	View actionLayer = UI.row([leadTray, UI.spacer(), trailTray], gap = 0.0, align = LayoutAlign.Stretch);
+
+	View body = content.grow().withAll((host, node) => {
+		host.bind(node, (live) => {
+			f64 x = offset.value;
+			Size sz = rowSize.value;
+			if (sz.width > 0.0 && sz.height > 0.0) {
+				live.tree.setLocalPosition(node, x, 0.0);
+				live.tree.setPreferredSize(node, sz.width, sz.height);
+			}
+		});
+	});
+
+	Vector<Command> allActions = [];
+	for cmd in leading {
+		allActions.push(cmd);
+	}
+	for cmd in trailing {
+		allActions.push(cmd);
+	}
+
+	return UI.layers([actionLayer, body]).onSurface((host, node) => {
+		host.onResized(node, (_resized, sz) => {
+			rowSize.value = sz;
+		});
+		host.handlersFor(node).along = Axis.Horizontal;
+		host.onDragged(node, (_dragNode, drag) => {
+			if (!dragging) {
+				dragBase = offset.peek();
+				dragging = true;
+			}
+			f64 raw = dragBase + drag.x;
+			f64 clamped = Math.clamp(raw, -maxTrailing, maxLeading);
+			if (drag.phase == DragPhase.Move) {
+				offset.value = clamped;
+				return;
+			}
+			dragging = false;
+			if (drag.phase == DragPhase.Cancel) {
+				offset.value = 0.0;
+				return;
+			}
+			if (raw >= SWIPE_FULL_THRESHOLD && !leading.isEmpty) {
+				offset.value = 0.0;
+				@weak(host).commands?.press(leading[0].name);
+			} else if (raw <= -SWIPE_FULL_THRESHOLD && !trailing.isEmpty) {
+				offset.value = 0.0;
+				@weak(host).commands?.press(trailing[0].name);
+			} else if (clamped >= SWIPE_REVEAL_THRESHOLD && !leading.isEmpty) {
+				offset.value = maxLeading;
+			} else if (clamped <= -SWIPE_REVEAL_THRESHOLD && !trailing.isEmpty) {
+				offset.value = -maxTrailing;
+			} else {
+				offset.value = 0.0;
+			}
+		});
+		host.handlersFor(node).back = () => {
+			if (Math.abs(offset.peek()) > 0.5) {
+				offset.value = 0.0;
+				return true;
+			}
+			return false;
+		};
+		// Mirror swipe actions into the row's context menu and screen-reader actions without duplicating existing commands.
+		@ui Function<Vector<Command>()>? outerMenu = host.handlers[node].menu;
+		host.setMenu(node, () => {
+			ControlHost? live = @weak(host);
+			@ui Function<Vector<Command>()>? innerMenu = live != null && !body.handle.isNone ? live.handlers[body.handle].menu : null;
+			Vector<Command> merged = outerMenu != null ? outerMenu() : innerMenu != null ? innerMenu() : Vector<Command>();
+			for cmd in allActions {
+				bool seen = false;
+				for have in merged {
+					if (have.name == cmd.name) {
+						seen = true;
+						break;
+					}
+				}
+				if (!seen) {
+					merged.push(cmd);
+				}
+			}
+			return merged;
+		});
+	});
+}

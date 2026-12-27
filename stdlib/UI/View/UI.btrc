@@ -5,20 +5,20 @@ import Library.Commands.Field;
 import Library.Commands.Parameter;
 import Library.Core.Math.Curve;
 import Library.Core.Math.ParameterRange;
-import Library.Core.Reactive.{Outline, Selection, State, StateList};
+import Library.Core.Reactive.{Background, Outline, Selection, State, StateList};
 import Library.Core.Text.{SecretText, TextBuffer};
 import Library.Geometry.{PanZoom, Rect};
 import Library.Image.Image;
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.Input.{Drag, Keymap, TextPurpose};
-import Library.UI.Items.{Item, ItemLayout, ItemsView, ScrollPosition, ShownItem};
+import Library.UI.Items.{Item, ItemLayout, ItemsView, ListFeatures, ScrollPosition, ShownItem, TableColumns};
 import Library.UI.Layout.{EdgeRoom, GridTrack, LayoutAlign, ViewLook};
 import Library.UI.MaterialCatalog;
 import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
 import Library.UI.Services.{Links, UIServices};
-import Library.UI.Tree.{AreaParts, ControlHost, FieldParts, LookParts, NodeMenu, OptionParts, RunningApp, ValueText};
+import Library.UI.Tree.{AreaParts, ControlHost, FieldParts, GamepadFocus, LookParts, NodeMenu, OptionParts, RunningApp, ValueText};
 import Library.UI.View.Axis;
 import Library.UI.View.Canvas;
 import Library.UI.View.CommandPalette;
@@ -26,6 +26,7 @@ import Library.UI.View.CurveEditor;
 import Library.UI.View.Dialog;
 import Library.UI.View.Form;
 import Library.UI.View.ImageFit;
+import Library.UI.View.Loaded;
 import Library.UI.View.Pane;
 import Library.UI.View.Picture;
 import Library.UI.View.Scroll;
@@ -130,8 +131,8 @@ public class UI {
 	/// ```btrc ignore
 	/// UI.run(open, theme = isWarm.value ? warm : cool);
 	/// ```
-	public static void run(Function<Vector<Window>(Commands)> open, Function<void()>? atEnd = null, Function<Window(Commands)>? newWindow = null, @lazy @ui Function<Theme?()> theme = () => null) {
-		startApp(applicationOfProgram(), open, atEnd, newWindow, theme);
+	public static void run(Function<Vector<Window>(Commands)> open, Function<void()>? atEnd = null, Function<Window(Commands)>? newWindow = null, @lazy @ui Function<Theme?()> theme = () => null, bool gamepad = false, IGamepadSource? gamepadSource = null) {
+		startApp(applicationOfProgram(), open, atEnd, newWindow, theme, gamepad, gamepadSource);
 	}
 
 	private static View stack(Vector<View> children, bool horizontal, f64? gap, LayoutAlign align) {
@@ -566,8 +567,28 @@ public class UI {
 	/// What is seen stays in its place when items above it come or go. With `followsEnd` a view that is at its end stays at
 	/// the end when there are more items, as for a log. The app scrolls to an item with `position`. With `.animate()` the items that
 	/// are seen go to their new places when some come, go or move.
-	public static View items<T>(@lazy @ui Function<IItems<T>()> items, @ui Function<View(Item<T>)> cell, @lazy @ui Function<ItemLayout()> layout = () => ItemLayout.SystemRows, Selection? selection = null, f64 gap = 0.0, @lazy @ui Function<bool()> followsEnd = () => false, ScrollPosition? position = null, f64? margin = null) {
-		ItemsView<T> shown = ItemsView<T>(items, cell, layout, selection, gap, followsEnd, position, margin);
+	public static View items<T>(
+		@lazy @ui Function<IItems<T>()> items,
+		@ui Function<View(Item<T>)> cell,
+		@lazy @ui Function<ItemLayout()> layout = () => ItemLayout.SystemRows,
+		Selection? selection = null,
+		f64 gap = 0.0,
+		@lazy @ui Function<bool()> followsEnd = () => false,
+		ScrollPosition? position = null,
+		f64? margin = null,
+		Command? opens = null,
+		@ui Function<string(T)>? sections = null,
+		@ui Function<View(State<string>)>? heading = null,
+		Command? refresh = null,
+		@ui Function<string(T)>? textOf = null,
+		ListSelectionMode? selectionMode = null,
+		Vector<Column<T>>? columns = null,
+		TableColumnsState? columnsState = null,
+	) {
+		if (columns != null && !columns.isEmpty) {
+			return tableView<T>(items, columns, columnsState, layout, selection, gap, followsEnd, position, margin, opens, refresh, selectionMode);
+		}
+		ItemsView<T> shown = ItemsView<T>(items, cell, layout, selection, gap, followsEnd, position, margin, opens, sections, heading, refresh, textOf, selectionMode);
 		return View(ControlKind.Viewport).fill().with((host, node) => {
 			shown.node = node;
 			host.handlersFor(node).isList = true;
@@ -575,8 +596,19 @@ public class UI {
 				ControlHost? live = @weak(host);
 				return live != null ? shown.gapAt(live, at) : -1;
 			};
+			host.handlersFor(node).back = () => shown.handleBack();
+			if (selection != null || refresh != null) {
+				host.onDragged(node, (_dragNode, drag) => {
+					ControlHost? live = @weak(host);
+					if (live != null) {
+						shown.handleDrag(live, drag);
+					}
+				});
+			}
 			if (selection != null) {
 				host.handlersFor(node).lead = (shows) => shown.leadNow(shows);
+			}
+			if (selection != null || refresh != null) {
 				host.onKey(node, (pressed) => {
 					ControlHost? live = @weak(host);
 					return live != null && shown.press(live, pressed);
@@ -595,12 +627,30 @@ public class UI {
 			});
 			host.placeOnScroll(node, (live, moved) => {
 				bool isSideways = live.tree.viewportModeOf(moved) == ViewportMode.ScrollX;
-				shown.scrollTo(isSideways ? live.tree.viewportScrollXOf(moved) : live.tree.viewportScrollYOf(moved));
+				shown.scrollTo(live, isSideways ? live.tree.viewportScrollXOf(moved) : live.tree.viewportScrollYOf(moved));
 			});
 			host.bind(node, (live) => {
 				shown.show(live);
 			});
 		});
+	}
+
+	/// Shows a virtualized table with sortable, resizable, reorderable columns and accessible column headers.
+	public static View table<T>(
+		@lazy @ui Function<IItems<T>()> items,
+		Vector<Column<T>> columns,
+		TableColumnsState? state = null,
+		@lazy @ui Function<ItemLayout()> layout = () => ItemLayout.SystemRows,
+		Selection? selection = null,
+		f64 gap = 0.0,
+		@lazy @ui Function<bool()> followsEnd = () => false,
+		ScrollPosition? position = null,
+		f64? margin = null,
+		Command? opens = null,
+		Command? refresh = null,
+		ListSelectionMode? selectionMode = null,
+	) {
+		return tableView<T>(items, columns, state, layout, selection, gap, followsEnd, position, margin, opens, refresh, selectionMode);
 	}
 
 	/// Shows `content` on a surface of its own while `isOpen` is true, such as what a click on an icon opens. Escape closes it. In a narrow
@@ -714,6 +764,27 @@ public class UI {
 	/// view goes, and a double click takes the curve back to the one that `value` had at first.
 	public static View curveEditor(IValue<Curve> value) {
 		return curveEditorView(value);
+	}
+
+	/// A centered empty-state placeholder with `title`, optional `subtitle`, optional `action` button, and optional `icon`.
+	public static View nothing(string title, string subtitle = "", Command? action = null, IconKind icon = IconKind.None) {
+		return nothingView(title, subtitle, action, icon);
+	}
+
+	/// Shows a `Background<T>` across its loading states: a brief grace delay before skeleton rows of `rowHeight`, then `content` (or
+	/// `empty` when `isEmpty` says the result is empty), an error state with Try Again, or previously loaded content beneath an offline banner.
+	public static View loaded<T>(
+		Background<T> background,
+		@ui Function<View(T)> content,
+		View? empty = null,
+		@ui Function<bool(T)>? isEmpty = null,
+		@ui Function<void()>? retry = null,
+		@lazy @ui Function<bool()> isOffline = () => false,
+		f64 rowHeight = 44.0,
+		i64 placeholderRows = 6,
+		i64 graceMillis = 250,
+	) {
+		return loadedView<T>(background, content, empty, isEmpty, retry, isOffline, rowHeight, placeholderRows, graceMillis);
 	}
 
 	/// Room that takes what its row or column has left.

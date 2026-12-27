@@ -4,7 +4,8 @@ import Library.Core.Collections.Handle;
 import Library.Core.Math;
 import Library.Geometry.{Point, Rect};
 import Library.UI.ControlCatalog;
-import Library.UI.Input.{Drag, GestureRecognizer, Pinch, Pointer};
+import Library.UI.Input.{Drag, GestureRecognizer, HeldKeys, Pinch, Pointer};
+import Library.UI.Items.{ListFeatures, ShownItem};
 import Library.UI.Tree.{ControlHost, FocusScopes, HeldPresses, NodeHandlers, PointerTakers, StrokeInput, ValueText, ViewTree};
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
@@ -22,8 +23,9 @@ class PointerInput {
 	Pointer last { get; private set; } = Pointer();
 	/// Where the primary button or a finger was pressed last, or null before that.
 	Point? pressedAt { get; private set; } = null;
-	/// The pointer that presses, as it was last.
+	/// The pointer that presses, as it was last, and when the press began.
 	private Pointer pressing = Pointer();
+	private i64 pressDownTime = 0;
 	/// The view that a press was on or in and that takes a drag, and where the press was.
 	private Handle<View> draggedNode = Handle();
 	private Point dragStart = Point();
@@ -59,6 +61,7 @@ class PointerInput {
 	private void see(Pointer pointer) {
 		self.last = pointer;
 		self.host.held = pointer.held;
+		self.host.lastPointerKind = pointer.kind;
 	}
 
 	/// Presses the node below `pointer`, and returns whether the press is for something: a slider that can now be dragged, or a node that takes a
@@ -85,6 +88,7 @@ class PointerInput {
 		self.draggedNode = takerFrom(host, hit, PointerUse.Drag);
 		self.dragStart = pointer.at;
 		self.pressing = pointer;
+		self.pressDownTime = pointer.time;
 		if (host.pressedBy(hit).isNone && self.draggedNode.isNone) {
 			return isHeard;
 		}
@@ -341,8 +345,49 @@ class PointerInput {
 		if (taker.isNone || over.isNone || host.pressedBy(over) != taker) {
 			return wasHeard || isDrawn;
 		}
+		if (pointer.kind == PointerKind.Finger && ListSelectionMode.isLongPress(self.pressDownTime, pointer.time)) {
+			if (self.dispatchLongPress(pressed)) {
+				return true;
+			}
+		}
+		host.suppressOneTapOpen = false;
 		bool clicked = host.dispatchClick(pressed);
-		bool twice = ended == GestureActionKind.DoubleClick && host.dispatchDoubleClick(pressed);
+		bool inListCell = self.isInListCell(pressed);
+		bool oneTap = ended == GestureActionKind.Click && inListCell && !host.suppressOneTapOpen && opensItemWithOneTap(host) && pointer.held == HeldKeys();
+		bool twice = (ended == GestureActionKind.DoubleClick || oneTap) && host.dispatchDoubleClick(pressed);
 		return clicked || twice;
+	}
+
+	private bool isInListCell(Handle<View> target) {
+		ControlHost host = self.host;
+		Handle<View> at = target;
+		while (host.tree.isValid(at)) {
+			if (host.handlers[at].shownItem != null) {
+				return true;
+			}
+			ControlKind kind = host.tree.kindOf(at);
+			if (kind == ControlKind.Window || isLayer(kind)) {
+				break;
+			}
+			at = host.tree.parentOf(at);
+		}
+		return false;
+	}
+
+	private bool dispatchLongPress(Handle<View> target) {
+		ControlHost host = self.host;
+		Handle<View> at = target;
+		while (host.tree.isValid(at)) {
+			@ui Function<bool(Handle<View>)>? handler = host.handlers[at].longPress;
+			if (handler != null && handler(at)) {
+				return true;
+			}
+			ControlKind kind = host.tree.kindOf(at);
+			if (kind == ControlKind.Window || isLayer(kind)) {
+				break;
+			}
+			at = host.tree.parentOf(at);
+		}
+		return false;
 	}
 }

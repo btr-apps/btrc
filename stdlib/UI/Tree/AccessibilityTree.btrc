@@ -4,6 +4,7 @@
 //! so here is all that they'd say: what a thing is and how it's called, what it's set to, where it is, and what a person can do with it. It comes
 //! from the same tree as the picture, and it's worked out when somebody asks. Nothing is kept, so a window that no reader looks at pays nothing.
 
+import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
 import Library.Core.Text.SecretText;
 import Library.Geometry.{Point, Rect};
@@ -431,6 +432,58 @@ public class AccessibilityTree {
 			return false;
 		}
 		return self.host.tree.kindOf(part.node) == ControlKind.Picker || self.host.handlers[part.node].menu != null;
+	}
+
+	/// The custom action labels exposed on `part` (such as row swipe actions and context menu commands).
+	public Vector<string> actionsOf(AccessiblePart part) {
+		Vector<string> labels = [];
+		if (!self.isEnabled(part)) {
+			return labels;
+		}
+		Commands? commands = self.host.commands;
+		Handle<View> at = part.node;
+		while (self.host.tree.isValid(at)) {
+			@ui Function<Vector<Command>()>? shown = self.host.handlers[at].menu;
+			if (shown != null) {
+				for cmd in shown() {
+					string label = commands != null ? commands.labelOf(cmd.name, cmd.label) : cmd.label;
+					string shownName = label.isEmpty ? cmd.name : label;
+					if (!labels.contains(shownName)) {
+						labels.push(shownName);
+					}
+				}
+				break;
+			}
+			at = self.host.tree.parentOf(at);
+		}
+		return labels;
+	}
+
+	/// Runs the named custom action on `part` (matching either its label or its command name).
+	public bool performAction(AccessiblePart part, string actionName) {
+		if (!self.isEnabled(part) || actionName.isEmpty) {
+			return false;
+		}
+		Commands? commands = self.host.commands;
+		Handle<View> at = part.node;
+		while (self.host.tree.isValid(at)) {
+			@ui Function<Vector<Command>()>? shown = self.host.handlers[at].menu;
+			if (shown != null) {
+				for cmd in shown() {
+					string label = commands != null ? commands.labelOf(cmd.name, cmd.label) : cmd.label;
+					if (cmd.name == actionName || label == actionName) {
+						bool ran = NodeMenu.choose(self.host, at, cmd.name);
+						self.session.finishInput();
+						return ran;
+					}
+				}
+				break;
+			}
+			at = self.host.tree.parentOf(at);
+		}
+		bool ran = NodeMenu.choose(self.host, part.node, actionName);
+		self.session.finishInput();
+		return ran;
 	}
 
 	/// Opens the menu of `part`, as the second button of a mouse does.

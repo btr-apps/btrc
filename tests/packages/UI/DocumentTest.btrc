@@ -1,0 +1,225 @@
+//! Gap 20 `Document<T>` and `Window.shows`: atomic background auto-save after undo steps, crash safety on write errors,
+//! manual Save (`Primary+S`) and undo-depth clean detection, `saveAs`, represented file metadata, and unsaved-changes close questions.
+
+import Library.Commands.{Command, Commands, Document};
+import Library.Core.Collections.Handle;
+import Library.Core.Data.JSON;
+import Library.System.{File, Path};
+import Library.Testing.{Expect, Test, TestRunner};
+import Library.UI.Backends.DrawnUIBackend;
+import Library.UI.Inspection;
+import Library.UI.Question;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.Session;
+import Library.UI.View.{UI, View, Window};
+
+class CloseTrackingBackend extends DrawnUIBackend {
+	public i64 closeCount = 0;
+
+	public CloseTrackingBackend() {
+		super(400, 300, ThemeMode.Dark, 1.0);
+	}
+
+	public override void closeWindow() {
+		self.closeCount += 1;
+	}
+}
+
+void editDocument(Commands commands, Document<string> doc, string nextText) {
+	string prev = doc.value.peek();
+	commands.transaction("Edit", () => {
+		doc.value.value = nextText;
+		commands.record(() => {
+			doc.value.value = prev;
+		}, () => {
+			doc.value.value = nextText;
+		});
+	});
+}
+
+@test void autoSaveWritesAtomicallyAfterUndoStepsAndPreservesDiskOnFailure() {
+	TestDir dir = TestDir.create("btrc_doc_auto_");
+	try {
+		string filePath = Path.join(dir.root, "notes.txt");
+		File.writeText(filePath, "initial");
+
+		bool failSerialize = false;
+		Commands commands = Commands();
+		Document<string> doc = Document.open<string>(
+			filePath,
+			(bytes) => string.fromBytes(bytes),
+			(text) => {
+				if (failSerialize) {
+					throw StateError("serialization refused");
+				}
+				return text.toBytes();
+			},
+			commands = commands,
+			autoSaves = true,
+		);
+
+		Expect.equal(doc.name.value, "notes.txt");
+		Expect.equal(doc.value.value, "initial");
+		Expect.isFalse(doc.isEdited.value);
+
+		// First undo step auto-saves atomically in the background.
+		editDocument(commands, doc, "version 1");
+		editDocument(commands, doc, "version 2");
+		doc.waitForSave();
+		Expect.equal(File.readText(filePath), "version 2");
+		Expect.isFalse(doc.isEdited.value);
+		Expect.equal(doc.lastError.value, "");
+
+		// Undo auto-saves the prior state; redo auto-saves the newer state.
+		commands.undo();
+		doc.waitForSave();
+		Expect.equal(File.readText(filePath), "version 1");
+		Expect.isFalse(doc.isEdited.value);
+
+		commands.redo();
+		doc.waitForSave();
+		Expect.equal(File.readText(filePath), "version 2");
+		Expect.isFalse(doc.isEdited.value);
+
+		// Crash safety: when writing fails, the previous intact file remains on disk and error/edited state reflect the failure.
+		failSerialize = true;
+		editDocument(commands, doc, "broken draft");
+		doc.waitForSave();
+		Expect.equal(File.readText(filePath), "version 2");
+		Expect.isTrue(doc.isEdited.value);
+		Expect.contains(doc.lastError.value, "serialization refused");
+	} finally {
+		dir.close();
+	}
+}
+
+@test void manualSaveTracksDirtyStateAcrossUndoRegistersPrimarySAndSupportsSaveAs() {
+	TestDir dir = TestDir.create("btrc_doc_manual_");
+	try {
+		string filePath = Path.join(dir.root, "draft.txt");
+		string copyPath = Path.join(dir.root, "final.txt");
+		File.writeText(filePath, "hello");
+
+		Commands commands = Commands();
+		Document<string> doc = Document.open<string>(
+			filePath,
+			(bytes) => string.fromBytes(bytes),
+			(text) => text.toBytes(),
+			commands = commands,
+			autoSaves = false,
+		);
+
+		// Standard Save command is registered with Primary+S and disabled while clean.
+		Command? saveCmd = commands.find("document.save");
+		Expect.isTrue(saveCmd != null);
+		Expect.equal(saveCmd.shortcut || "", "Primary+S");
+		Expect.isFalse(commands.isEnabled("document.save"));
+
+		// Edit marks dirty without writing disk yet; Save command becomes enabled.
+		editDocument(commands, doc, "hello world");
+		Expect.isTrue(doc.isEdited.value);
+		Expect.isTrue(commands.isEnabled("document.save"));
+		Expect.equal(File.readText(filePath), "hello");
+
+		// Undoing back to the saved depth clears isEdited automatically.
+		commands.undo();
+		Expect.isFalse(doc.isEdited.value);
+		Expect.isFalse(commands.isEnabled("document.save"));
+
+		// Redo marks dirty again; pressing Save writes atomically and clears isEdited.
+		commands.redo();
+		Expect.isTrue(doc.isEdited.value);
+		Expect.isTrue(commands.press("document.save"));
+		doc.waitForSave();
+		Expect.equal(File.readText(filePath), "hello world");
+		Expect.isFalse(doc.isEdited.value);
+
+		// saveAs updates path and name and writes to the new destination.
+		doc.value.value = "saved copy";
+		doc.markEdited();
+		doc.saveAs(copyPath);
+		doc.waitForSave();
+		Expect.equal(doc.path.value, copyPath);
+		Expect.equal(doc.name.value, "final.txt");
+		Expect.equal(File.readText(copyPath), "saved copy");
+		Expect.isFalse(doc.isEdited.value);
+	} finally {
+		dir.close();
+	}
+}
+
+@test void windowShowsDocumentMetadataDirtyTitleAndUnsavedCloseQuestion() {
+	TestDir dir = TestDir.create("btrc_doc_win_");
+	try {
+		string filePath = Path.join(dir.root, "story.txt");
+		File.writeText(filePath, "chapter 1");
+
+		CloseTrackingBackend backend = CloseTrackingBackend();
+		UISession session = UISession.withBackend(backend, 400.0, 300.0, 60.0);
+		try {
+			Document<string> doc = Document.open<string>(
+				filePath,
+				(bytes) => string.fromBytes(bytes),
+				(text) => text.toBytes(),
+				autoSaves = false,
+			);
+			Window win = UI.window("Story", 400, 300).shows(doc).body(UI.label(doc.value.value));
+			Handle<View> root = win.mount(session.host);
+			session.sync();
+
+			Expect.equal(win.representedFile, filePath);
+			Expect.isFalse(win.isDocumentEdited);
+			Expect.equal(session.tree.titleOf(root), "Story");
+
+			// Editing marks window dirty and appends the unsaved indicator on manual-save platforms.
+			editDocument(session.commands, doc, "chapter 1 revised");
+			session.sync();
+			Expect.isTrue(win.isDocumentEdited);
+			Expect.equal(session.tree.titleOf(root), "Story *");
+
+			// Requesting close asks an unsaved-changes Question; Cancel keeps window open.
+			Expect.isFalse(win.requestClose(session));
+			Question? q = session.question;
+			Expect.isTrue(q != null);
+			Expect.contains(q.title || "", "story.txt");
+			Expect.isTrue(session.dispatchEvent(UISyntheticEvent.Answer(1))); // Cancel
+			Expect.equal(backend.closeCount, 0);
+			Expect.isTrue(doc.isEdited.value);
+
+			// Answering Save writes disk atomically and closes the window once saved.
+			Expect.isFalse(win.requestClose(session));
+			Expect.isTrue(session.dispatchEvent(UISyntheticEvent.Answer(2))); // Save
+			doc.waitForSave();
+			Expect.equal(File.readText(filePath), "chapter 1 revised");
+			Expect.isFalse(doc.isEdited.value);
+			Expect.equal(backend.closeCount, 1);
+
+			// Editing again and answering Don't Save discards edits without touching disk and closes.
+			editDocument(session.commands, doc, "discarded");
+			Expect.isFalse(win.requestClose(session));
+			Expect.isTrue(session.dispatchEvent(UISyntheticEvent.Answer(0))); // Don't Save
+			Expect.isFalse(doc.isEdited.value);
+			Expect.equal(File.readText(filePath), "chapter 1 revised");
+			Expect.equal(backend.closeCount, 2);
+
+			// Clean window closes immediately without a question.
+			Expect.isTrue(win.requestClose(session));
+			Expect.equal(session.question == null, true);
+			Expect.equal(backend.closeCount, 3);
+
+			// Custom beforeClose overrides when non-null.
+			bool customAsked = false;
+			win.beforeClose(() => {
+				customAsked = true;
+				return Question("Custom guard", "Stay?", [Answer("Stay", AnswerRole.Cancel)], (_i) => {});
+			});
+			Expect.isFalse(win.requestClose(session));
+			Expect.isTrue(customAsked);
+			Expect.equal(backend.closeCount, 3);
+		} finally {
+			session.close();
+		}
+	} finally {
+		dir.close();
+	}
+}

@@ -1,0 +1,253 @@
+//! GamepadFocus: translates gamepad input (D-pad / left stick, A/B, LB/RB, right stick) into directional focus, activation, Back, place switching, and scrolling.
+
+import Library.Core.Collections.Handle;
+import Library.UI.ControlCatalog;
+import Library.UI.Input.Keymap;
+import Library.UI.Items.ShownItem;
+import Library.UI.Tree.{ControlHost, DirectionalFocus, FocusScopes, OptionParts, Session, ViewportScroll};
+import Library.UI.View.View;
+import Library.UI.Virtual.ViewportMode;
+
+/// Button bit indices matching `Library.Hardware.GamepadTables.GamepadButton`.
+const u32 PAD_BIT_A = 1 << 0;
+const u32 PAD_BIT_B = 1 << 1;
+const u32 PAD_BIT_L1 = 1 << 4;
+const u32 PAD_BIT_R1 = 1 << 5;
+const u32 PAD_BIT_DPAD_UP = 1 << 11;
+const u32 PAD_BIT_DPAD_DOWN = 1 << 12;
+const u32 PAD_BIT_DPAD_LEFT = 1 << 13;
+const u32 PAD_BIT_DPAD_RIGHT = 1 << 14;
+
+/// Edge-tracking bitmask slots for `GamepadFocus`.
+const u8 EDGE_ACCEPT = 1 << 0;
+const u8 EDGE_BACK = 1 << 1;
+const u8 EDGE_PREV_PLACE = 1 << 2;
+const u8 EDGE_NEXT_PLACE = 1 << 3;
+
+/// Hold-to-repeat timings (seconds) and right-stick scroll speed (points per second).
+const f64 GAMEPAD_REPEAT_DELAY = 0.38;
+const f64 GAMEPAD_REPEAT_INTERVAL = 0.11;
+const f64 GAMEPAD_SCROLL_SPEED = 480.0;
+const f64 GAMEPAD_STICK_THRESHOLD = 0.45;
+const f64 GAMEPAD_SCROLL_DEADZONE = 0.15;
+
+/// Snapshot of gamepad inputs consumed by UI navigation.
+public struct GamepadInput {
+	public const bool up = false;
+	public const bool down = false;
+	public const bool left = false;
+	public const bool right = false;
+	/// Primary confirm button (A / Cross).
+	public const bool accept = false;
+	/// Cancel / Back button (B / Circle).
+	public const bool back = false;
+	/// Left shoulder button (LB / L1): previous place or tab.
+	public const bool prevPlace = false;
+	/// Right shoulder button (RB / R1): next place or tab.
+	public const bool nextPlace = false;
+	/// Right stick horizontal scroll axis in `[-1, 1]` (positive scrolls right).
+	public const f64 scrollX = 0.0;
+	/// Right stick vertical scroll axis in `[-1, 1]` (positive scrolls down).
+	public const f64 scrollY = 0.0;
+	public const i64 timestampNanos = 0;
+
+	/// Builds a `GamepadInput` from raw `Library.Hardware.Gamepad.GamepadState` button bits and analog stick axes (`+Y` is up on sticks).
+	@realtime public static GamepadInput fromButtons(u32 buttons, f32 leftX = 0.0, f32 leftY = 0.0, f32 rightX = 0.0, f32 rightY = 0.0, i64 timestampNanos = 0, f64 stickThreshold = GAMEPAD_STICK_THRESHOLD) {
+		f64 lx = Math.isFinite(f64(leftX)) ? f64(leftX) : 0.0;
+		f64 ly = Math.isFinite(f64(leftY)) ? f64(leftY) : 0.0;
+		f64 rx = Math.isFinite(f64(rightX)) ? f64(rightX) : 0.0;
+		f64 ry = Math.isFinite(f64(rightY)) ? f64(rightY) : 0.0;
+		bool up = (buttons & PAD_BIT_DPAD_UP) != 0 || ly >= stickThreshold;
+		bool down = (buttons & PAD_BIT_DPAD_DOWN) != 0 || ly <= -stickThreshold;
+		bool left = (buttons & PAD_BIT_DPAD_LEFT) != 0 || lx <= -stickThreshold;
+		bool right = (buttons & PAD_BIT_DPAD_RIGHT) != 0 || lx >= stickThreshold;
+		f64 rLen = Math.hypot(rx, ry);
+		f64 sx = 0.0;
+		f64 sy = 0.0;
+		if (rLen > GAMEPAD_SCROLL_DEADZONE) {
+			f64 scale = Math.min(1.0, (rLen - GAMEPAD_SCROLL_DEADZONE) / (1.0 - GAMEPAD_SCROLL_DEADZONE)) / rLen;
+			sx = rx * scale;
+			// Stick +Y points up, so pulling down (-Y) scrolls down (+scrollY).
+			sy = -ry * scale;
+		}
+		return GamepadInput(
+			up = up,
+			down = down,
+			left = left,
+			right = right,
+			accept = (buttons & PAD_BIT_A) != 0,
+			back = (buttons & PAD_BIT_B) != 0,
+			prevPlace = (buttons & PAD_BIT_L1) != 0,
+			nextPlace = (buttons & PAD_BIT_R1) != 0,
+			scrollX = sx,
+			scrollY = sy,
+			timestampNanos = timestampNanos,
+		);
+	}
+}
+
+/// Supplies live gamepad snapshots to a `UISession` (implemented over `Library.Hardware.Gamepad` or a test double).
+public interface IGamepadSource {
+	/// Returns the newest gamepad input snapshot, or `null` when no controller is connected.
+	@ui GamepadInput? read();
+}
+
+/// Translates `GamepadInput` frames into UI focus moves, activations, Back, place switches, and right-stick scrolling with zero per-frame allocations.
+public class GamepadFocus {
+	private u8 previousButtons = 0;
+	/// Held cardinal direction (`0` = Up, `1` = Down, `2` = Left, `3` = Right, `-1` = none).
+	private i64 heldDirection = -1;
+	private f64 heldSeconds = 0.0;
+	private bool repeating = false;
+	/// Optional app hook invoked when LB/RB switch places (`-1` for previous, `1` for next).
+	public @ui Function<bool(i64)>? onSwitchPlace = null;
+	/// Optional app hook invoked when B (Back) is not consumed by a dialog, popover, or list selection mode.
+	public @ui Function<bool()>? onBack = null;
+
+	public GamepadFocus() {}
+
+	/// Processes one `GamepadInput` snapshot over `dtSeconds`. Returns whether any UI action occurred.
+	public bool step(UISession session, GamepadInput input, f64 dtSeconds) {
+		bool acted = false;
+		f64 dt = Math.isFinite(dtSeconds) && dtSeconds > 0.0 ? dtSeconds : 0.0;
+
+		// 1. Directional navigation with hold-to-repeat.
+		i64 dir = GamepadFocus.activeDirection(input);
+		if (dir < 0) {
+			self.heldDirection = -1;
+			self.heldSeconds = 0.0;
+			self.repeating = false;
+		} else if (dir != self.heldDirection) {
+			self.heldDirection = dir;
+			self.heldSeconds = 0.0;
+			self.repeating = false;
+			acted = self.move(session, FocusDirection(u8(dir))) || acted;
+		} else {
+			self.heldSeconds += dt;
+			f64 threshold = self.repeating ? GAMEPAD_REPEAT_INTERVAL : GAMEPAD_REPEAT_DELAY;
+			if (self.heldSeconds >= threshold) {
+				self.heldSeconds -= threshold;
+				self.repeating = true;
+				acted = self.move(session, FocusDirection(u8(dir))) || acted;
+			}
+		}
+
+		// 2. Discrete button rising edges.
+		u8 nowButtons = (input.accept ? EDGE_ACCEPT : 0) | (input.back ? EDGE_BACK : 0) | (input.prevPlace ? EDGE_PREV_PLACE : 0) | (input.nextPlace ? EDGE_NEXT_PLACE : 0);
+		u8 rising = nowButtons & (~self.previousButtons);
+		self.previousButtons = nowButtons;
+
+		if ((rising & EDGE_ACCEPT) != 0) {
+			acted = self.pressAccept(session) || acted;
+		}
+		if ((rising & EDGE_BACK) != 0) {
+			acted = self.pressBack(session) || acted;
+		}
+		if ((rising & EDGE_PREV_PLACE) != 0) {
+			acted = self.switchPlace(session, -1) || acted;
+		}
+		if ((rising & EDGE_NEXT_PLACE) != 0) {
+			acted = self.switchPlace(session, 1) || acted;
+		}
+
+		// 3. Right stick continuous viewport scroll.
+		f64 sx = Math.isFinite(input.scrollX) ? Math.clamp(input.scrollX, -1.0, 1.0) : 0.0;
+		f64 sy = Math.isFinite(input.scrollY) ? Math.clamp(input.scrollY, -1.0, 1.0) : 0.0;
+		if ((Math.abs(sx) > 0.001 || Math.abs(sy) > 0.001) && dt > 0.0) {
+			acted = self.scroll(session, sx * GAMEPAD_SCROLL_SPEED * dt, sy * GAMEPAD_SCROLL_SPEED * dt) || acted;
+		}
+
+		if (acted) {
+			session.finishInput();
+		}
+		return acted;
+	}
+
+	private static i64 activeDirection(GamepadInput input) {
+		if (input.up && !input.down) {
+			return 0;
+		}
+		if (input.down && !input.up) {
+			return 1;
+		}
+		if (input.left && !input.right) {
+			return 2;
+		}
+		if (input.right && !input.left) {
+			return 3;
+		}
+		return -1;
+	}
+
+	private bool move(UISession session, FocusDirection direction) {
+		ControlHost host = session.host;
+		Handle<View> focused = host.focusedHandle;
+		if (!focused.isNone && isListOf(host, focused)) {
+			KeyName key = direction == FocusDirection.Up ? KeyName.of("up") : direction == FocusDirection.Down ? KeyName.of("down") : direction == FocusDirection.Left ? KeyName.of("left") : KeyName.of("right");
+			if (host.giveKey(focused, KeyChord(key))) {
+				return true;
+			}
+		}
+		return !host.focusDirection(direction).isNone;
+	}
+
+	private bool pressAccept(UISession session) {
+		if (session.activateFocused()) {
+			return true;
+		}
+		ControlHost host = session.host;
+		Handle<View> focused = host.focusedHandle;
+		if (!focused.isNone) {
+			return host.giveKey(focused, KeyChord(KeyName.of("return")));
+		}
+		return false;
+	}
+
+	private bool pressBack(UISession session) {
+		if (session.cancel()) {
+			return true;
+		}
+		@ui Function<bool()>? back = self.onBack;
+		return back != null && back();
+	}
+
+	/// Switches places via LB/RB: calls `onSwitchPlace` if registered, otherwise cycles tabs in a tab `SegmentedControl` in the window.
+	private bool switchPlace(UISession session, i64 step) {
+		@ui Function<bool(i64)>? handler = self.onSwitchPlace;
+		if (handler != null && handler(step)) {
+			return true;
+		}
+		ControlHost host = session.host;
+		i64 count = host.layout.frame.visibleNodeCount;
+		for (i64 i = 0; i < count; i += 1) {
+			Handle<View> node = host.tree.handleAtSlot(host.layout.frame.topoSlotAt(i));
+			if (host.tree.kindOf(node) == ControlKind.SegmentedControl && isTabs(host.tree, node) && host.isInteractable(node)) {
+				i64 total = host.tree.optionsOf(node).length;
+				if (total > 1) {
+					i64 current = Math.max(0, host.tree.selectedIndexOf(node));
+					i64 next = (current + step + total) % total;
+					return host.dispatchSelect(node, next);
+				}
+			}
+		}
+		return false;
+	}
+
+	private bool scroll(UISession session, f64 dx, f64 dy) {
+		ControlHost host = session.host;
+		Handle<View> target = host.focusedHandle;
+		if (!target.isNone && session.scrollFrom(target, dx, dy)) {
+			return true;
+		}
+		i64 count = host.layout.frame.visibleNodeCount;
+		for (i64 i = 0; i < count; i += 1) {
+			Handle<View> node = host.tree.handleAtSlot(host.layout.frame.topoSlotAt(i));
+			if (host.tree.kindOf(node) == ControlKind.Viewport && host.tree.viewportModeOf(node) != ViewportMode.Fixed && canScroll(host, node)) {
+				if (session.scrollFrom(node, dx, dy)) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+}

@@ -9,7 +9,7 @@ import Library.UI.Backends.{DrawnWindow, UIBackend};
 import Library.UI.Input.Keymap;
 import Library.UI.Services.{Menu, UIServices};
 import Library.UI.Theme;
-import Library.UI.Tree.{CopyPaste, Drops, Session, Values};
+import Library.UI.Tree.{CopyPaste, Drops, GamepadFocus, Session, Values};
 import Library.UI.View.Window;
 
 /// How often the app looks whether live reload has brought newer code.
@@ -36,6 +36,8 @@ class RunningApp implements IKeptByProgram {
 	private const Function<void()>? atEnd;
 	private const Function<Window(Commands)>? newWindow;
 	private const @ui Function<Theme?()> theme;
+	private const bool gamepad;
+	private const IGamepadSource? gamepadSource;
 	/// What draws the windows of a theme that draws its controls. `startApp` has it.
 	@weak private UIDrawers? drawers;
 	private Vector<OpenSession> windows = [];
@@ -50,13 +52,15 @@ class RunningApp implements IKeptByProgram {
 	/// Hears of newer code of the app while live reload runs it.
 	private MainQueue<i64>? patches = null;
 
-	RunningApp(IUIApplication system, Function<Vector<Window>(Commands)> make, Function<void()>? atEnd, Function<Window(Commands)>? newWindow, @ui Function<Theme?()> theme, UIDrawers drawers) {
+	RunningApp(IUIApplication system, Function<Vector<Window>(Commands)> make, Function<void()>? atEnd, Function<Window(Commands)>? newWindow, @ui Function<Theme?()> theme, UIDrawers drawers, bool gamepad = false, IGamepadSource? gamepadSource = null) {
 		self.system = system;
 		self.make = make;
 		self.atEnd = atEnd;
 		self.newWindow = newWindow;
 		self.theme = theme;
 		self.drawers = drawers;
+		self.gamepad = gamepad;
+		self.gamepadSource = gamepadSource;
 	}
 
 	/// Opens all windows, each with its content in the first picture.
@@ -180,6 +184,10 @@ class RunningApp implements IKeptByProgram {
 		self.windows.push(made);
 		session.app = self;
 		session.drops.own = self.drag;
+		session.gamepadEnabled = self.gamepad || self.gamepadSource != null;
+		if (self.gamepadSource != null) {
+			session.setGamepad(self.gamepadSource);
+		}
 		window.session = session;
 		session.followTheme(self.theme);
 		window.mount(session.host);
@@ -258,11 +266,11 @@ string freeShortcut(Commands commands, Vector<string> shortcuts) {
 }
 
 /// Starts an app on `system`, as `UI.run` says.
-void startApp(IUIApplication system, Function<Vector<Window>(Commands)> make, Function<void()>? atEnd, Function<Window(Commands)>? newWindow = null, @ui Function<Theme?()> theme = () => null) {
+void startApp(IUIApplication system, Function<Vector<Window>(Commands)> make, Function<void()>? atEnd, Function<Window(Commands)>? newWindow = null, @ui Function<Theme?()> theme = () => null, bool gamepad = false, IGamepadSource? gamepadSource = null) {
 	useApplication(system);
 	// They end here, where nothing has to hurry, and not where the last object that knows them does.
 	UIDrawers drawers = UIDrawers();
-	RunningApp app = RunningApp(system, make, atEnd, newWindow, theme, drawers);
+	RunningApp app = RunningApp(system, make, atEnd, newWindow, theme, drawers, gamepad, gamepadSource);
 	MainThread.keep(app);
 	MainThread.startThreads();
 	ConsoleOutput.useThread();

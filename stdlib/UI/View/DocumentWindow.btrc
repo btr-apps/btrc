@@ -1,0 +1,31 @@
+//! DocumentWindow: unsaved-changes close questions for windows backed by a `Document`.
+
+import Library.Commands.Document;
+import Library.UI.Question;
+
+/// Returns a standard Save / Cancel / Don't Save question when `document` has unsaved edits, or `null` when the window can close directly.
+///
+/// Choosing Save triggers `document.save()` and calls `close` once the write succeeds. Choosing Don't Save discards pending edits and calls
+/// `close`. Choosing Cancel leaves the window open.
+public Question? documentCloseQuestion(IDocument document, @ui Function<void()> close) {
+	if (!document.hasUnsavedEdits) {
+		return null;
+	}
+	return Question(
+		f"Save changes to \"{document.nameText}\"?",
+		"Your changes will be lost if you close without saving.",
+		[Answer("Don't Save", AnswerRole.Destroys), Answer("Cancel", AnswerRole.Cancel), Answer("Save", AnswerRole.Usual)],
+		(choice) => {
+			if (choice == 0) {
+				document.discardChanges();
+				close();
+			} else if (choice == 2) {
+				document.save().whenDone((ended) => {
+					if (ended.error.isEmpty) {
+						close();
+					}
+				});
+			}
+		},
+	);
+}

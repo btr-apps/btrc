@@ -13,6 +13,8 @@ import Library.UI.View.{Axis, View};
 class NodeHandlers {
 	@ui Function<void(Handle<View>)>? click = null;
 	@ui Function<void(Handle<View>)>? doubleClick = null;
+	/// Handles a finger long press on the node (for example entering list selection mode). Returns whether it consumed the release.
+	@ui Function<bool(Handle<View>)>? longPress = null;
 	@ui Function<void(Handle<View>, string)>? text = null;
 	@ui Function<void(Handle<View>, string, bool)>? textEnd = null;
 	/// Hears what a person types into a password field.
@@ -37,6 +39,8 @@ class NodeHandlers {
 	/// Takes a wheel for something else than scrolling.
 	@ui Function<void(Pointer, f64, f64)>? wheel = null;
 	@ui Function<void()>? dismiss = null;
+	/// Ends a local mode such as list selection mode on Escape or Back. Returns whether something was ended.
+	@ui Function<bool()>? back = null;
 	/// Takes a key that is pressed while the node has the focus, and returns whether it did something with it.
 	@ui Function<bool(KeyChord)>? key = null;
 	/// Selects the item that the node shows, and returns whether it wasn't selected yet. A menu does it before it opens.

@@ -1,0 +1,290 @@
+//! ListFeatures: selection mode, type-select, pull-to-refresh, rubber-band selection, and one-tap open rules for `UI.items`.
+
+import Library.Commands.Command;
+import Library.Core.Bytes.ASCII;
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.{Selection, State, StateList};
+import Library.Geometry.{Point, Rect};
+import Library.UI.ControlCatalog;
+import Library.UI.Input.{Drag, HeldKeys, Keymap, Pointer};
+import Library.UI.Items.ItemLayout;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.ControlHost;
+import Library.UI.View.View;
+
+/// How long a finger press stays down before entering selection mode (450 ms).
+public const i64 LIST_LONG_PRESS_NANOS = 450000000;
+/// Idle gap after which type-select starts a new query (800 ms).
+public const i64 TYPE_SELECT_RESET_NANOS = 800000000;
+/// Downward pull distance at the top of a list required to trigger pull-to-refresh.
+public const f64 PULL_REFRESH_THRESHOLD = 60.0;
+
+/// Whether a single primary click or tap opens a list row immediately (touch finger or `Person.opensWithOneTap`).
+@inline public bool opensItemWithOneTap(ControlHost host) {
+	return host.lastPointerKind == PointerKind.Finger || host.look.person.opensWithOneTap;
+}
+
+/// Whether `pressed` is a standard refresh key (`F5` or `Primary+R`).
+public bool isRefreshKey(KeyChord pressed, bool isApple) {
+	HeldKeys held = pressed.held(isApple);
+	if (held == HeldKeys() && pressed.key == "f5") {
+		return true;
+	}
+	return held == (isApple ? HeldKeys(meta = true) : HeldKeys(ctrl = true)) && pressed.key == "r";
+}
+
+/// Reactive state for long-press multi-selection mode in a list or grid.
+///
+/// While `isActive` is true, tapping any row toggles its selection instead of opening it, and pressing Back or Escape exits selection mode.
+public class ListSelectionMode {
+	/// Whether selection mode is currently active.
+	public const State<bool> isActive = State(false);
+
+	public ListSelectionMode() {}
+
+	/// Enters selection mode.
+	@ui public void enter() {
+		self.isActive.value = true;
+	}
+
+	/// Exits selection mode and returns whether it was active.
+	@ui public bool exit() {
+		if (!self.isActive.peek()) {
+			return false;
+		}
+		self.isActive.value = false;
+		return true;
+	}
+
+	/// Whether a press lasting from `downNanos` to `upNanos` counts as a long press.
+	@inline @realtime public static bool isLongPress(i64 downNanos, i64 upNanos) {
+		return downNanos > 0 && upNanos >= downNanos && (upNanos - downNanos) >= LIST_LONG_PRESS_NANOS;
+	}
+}
+
+/// Rolling prefix buffer for keyboard type-select in lists.
+class TypeSelect {
+	string query = "";
+	i64 lastTimeNanos = -1;
+
+	TypeSelect() {}
+
+	/// Appends `ch` (lower-cased), resetting the query when more than `TYPE_SELECT_RESET_NANOS` passed since the previous character.
+	string append(string ch, i64 nowNanos) {
+		if (self.lastTimeNanos >= 0 && nowNanos > self.lastTimeNanos && (nowNanos - self.lastTimeNanos) > TYPE_SELECT_RESET_NANOS) {
+			self.query = "";
+		}
+		self.lastTimeNanos = nowNanos;
+		self.query = f"{self.query}{TypeSelect.toLowerASCII(ch)}";
+		return self.query;
+	}
+
+	void clear() {
+		self.query = "";
+		self.lastTimeNanos = -1;
+	}
+
+	/// Case-insensitive ASCII prefix match, allocating nothing.
+	static bool startsWithIgnoreCase(string text, string lowerPrefix) {
+		if (lowerPrefix.isEmpty || text.length < lowerPrefix.length) {
+			return false;
+		}
+		for (i64 i = 0; i < lowerPrefix.length; i += 1) {
+			if (ASCII.toLowerByte(text.byteAt(i)) != lowerPrefix.byteAt(i)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private static string toLowerASCII(string text) {
+		StringBuilder out = StringBuilder();
+		for (i64 i = 0; i < text.length; i += 1) {
+			out.appendByte(ASCII.toLowerByte(text.byteAt(i)));
+		}
+		return out.toString();
+	}
+}
+
+/// Tracks pull-down-to-refresh distance at the top of a list.
+class PullRefresh {
+	/// Current pull distance in points while pulling at the top of the list.
+	const State<f64> distance = State(0.0);
+	/// Whether the pull has crossed `PULL_REFRESH_THRESHOLD`.
+	const State<bool> isArmed = State(false);
+
+	PullRefresh() {}
+
+	/// Pulls down by `amount` points (when at top of list), updating `distance` and `isArmed`.
+	void pull(f64 amount) {
+		f64 clamped = Math.clamp(amount, 0.0, PULL_REFRESH_THRESHOLD * 2.0);
+		self.distance.value = clamped;
+		self.isArmed.value = clamped >= PULL_REFRESH_THRESHOLD;
+	}
+
+	/// Releases the pull gesture; triggers `refresh` if armed and resets pull state. Returns whether `refresh` ran.
+	bool release(ControlHost host, Command? refresh) {
+		bool armed = self.isArmed.peek();
+		self.distance.value = 0.0;
+		self.isArmed.value = false;
+		if (armed && refresh != null) {
+			return host.commands?.press(refresh.name) == true;
+		}
+		return false;
+	}
+
+	void cancel() {
+		self.distance.value = 0.0;
+		self.isArmed.value = false;
+	}
+}
+
+/// Rubber-band frame selection state for grids and list margins.
+class RubberBand {
+	/// Active selection rectangle in viewport coordinates, or `null` when idle.
+	const State<Rect?> frame = State<Rect?>(null);
+	private Vector<u64> beforeKeys = [];
+	private bool active = false;
+
+	RubberBand() {}
+
+	bool isActive { get => self.active; }
+
+	/// Normalizes any two corners into a non-negative `Rect`.
+	static Rect rectBetween(Point a, Point b) {
+		f64 x = Math.min(a.x, b.x);
+		f64 y = Math.min(a.y, b.y);
+		return Rect(x, y, Math.abs(b.x - a.x), Math.abs(b.y - a.y));
+	}
+
+	/// Begins a rubber-band drag, remembering the prior selection for Escape cancel or Shift/Primary additive merge.
+	void begin(Selection selection) {
+		self.beforeKeys.clear();
+		for (i64 i = 0; i < selection.length; i += 1) {
+			self.beforeKeys.push(selection.keyAt(i));
+		}
+		self.active = true;
+	}
+
+	/// Updates `frame` and selects all items whose layout rectangles intersect the rubber-band box.
+	///
+	/// Only inspects items in the visible/intersecting range of `places`, keeping selection updates `O(visible)`.
+	void update<T>(Selection selection, IItems<T> items, ItemPlaces places, f64 from, Point start, Point current, bool additive) {
+		Rect box = RubberBand.rectBetween(start, current);
+		self.frame.value = box;
+		Rect contentBox = places.isSideways ? box.offsetBy(from, 0.0) : box.offsetBy(0.0, from);
+		Vector<Handle<T>> chosen = [];
+		if (additive) {
+			for key in self.beforeKeys {
+				chosen.push(Handle<T>(key));
+			}
+		}
+		f64 low = places.isSideways ? contentBox.x : contentBox.y;
+		f64 high = places.isSideways ? contentBox.right : contentBox.bottom;
+		i64 first = places.firstInView(Math.max(0.0, low));
+		var (_seenFirst, seenEnd) = places.seen(Math.max(0.0, high - places.shown));
+		i64 end = Math.min(items.length, Math.max(seenEnd, first + places.room));
+		for (i64 i = first; i < end; i += 1) {
+			Rect cell = places.at(i);
+			if (rectsOverlap(cell, contentBox)) {
+				Handle<T> key = items.keyAt(i);
+				if (!additive || !containsKey<T>(chosen, key)) {
+					chosen.push(key);
+				}
+			}
+		}
+		selection.setAll<T>(chosen);
+	}
+
+	/// Ends the drag and hides the selection box.
+	void finish() {
+		self.active = false;
+		self.frame.value = null;
+		self.beforeKeys.clear();
+	}
+
+	/// Cancels the drag, restoring the selection from before the drag began.
+	void cancel<T>(Selection selection) {
+		if (!self.active) {
+			return;
+		}
+		Vector<Handle<T>> restored = [];
+		for key in self.beforeKeys {
+			restored.push(Handle<T>(key));
+		}
+		selection.setAll<T>(restored);
+		self.finish();
+	}
+
+	/// Handles pull-to-refresh and rubber-band frame selection drags for a list viewport, maintaining a single reusable marquee overlay node.
+	Handle<View> handleDrag<T>(ControlHost host, Handle<View> listNode, Handle<View> marquee, Drag drag, f64 from, Command? refresh, PullRefresh pull, Selection? selection, IItems<T> items, ItemPlaces? places) {
+		Rect? viewRect = host.layout.frame.rectOf(host.tree, listNode);
+		if (viewRect == null) {
+			return marquee;
+		}
+		if (refresh != null && from <= 0.5 && !self.active && (drag.y > 0.0 || pull.distance.peek() > 0.0)) {
+			bool isPull = drag.pointer.kind == PointerKind.Finger || selection == null || Math.abs(drag.x) <= 20.0 && drag.y > 0.0 && places.columns == 1;
+			if (isPull) {
+				if (drag.phase == DragPhase.Move) {
+					pull.pull(drag.y);
+				} else if (drag.phase == DragPhase.End) {
+					pull.release(host, refresh);
+				} else {
+					pull.cancel();
+				}
+				return marquee;
+			}
+		}
+		if (selection == null || places == null) {
+			return marquee;
+		}
+		if (drag.phase == DragPhase.Cancel) {
+			self.cancel<T>(selection);
+			if (host.tree.isValid(marquee)) {
+				host.tree.setVisible(marquee, false);
+			}
+			return marquee;
+		}
+		Point start = Point(drag.start.x - viewRect.x, drag.start.y - viewRect.y);
+		Point current = Point(drag.pointer.at.x - viewRect.x, drag.pointer.at.y - viewRect.y);
+		if (!self.active) {
+			self.begin(selection);
+		}
+		bool additive = drag.pointer.held.shift || drag.pointer.held.isPrimary(host.isApple);
+		self.update<T>(selection, items, places, from, start, current, additive);
+		if (drag.phase == DragPhase.End) {
+			self.finish();
+			if (host.tree.isValid(marquee)) {
+				host.tree.setVisible(marquee, false);
+			}
+			return marquee;
+		}
+		Handle<View> boxNode = marquee;
+		if (!host.tree.isValid(boxNode)) {
+			boxNode = host.createChild(listNode, ControlKind.Surface, "items.marquee", (node) => {
+				host.tree.setFlexGrow(node, 0.0);
+				host.tree.setOpacity(node, 0.25);
+				host.tree.setZIndex(node, 30);
+				host.tree.setBackground(node, host.look.colorOf(Ink.Selection), host.look.systemInk(Ink.Selection));
+			});
+		}
+		Rect snapped = RubberBand.rectBetween(start, current).snapped(host.backingScale);
+		host.tree.setVisible(boxNode, true);
+		host.tree.setLocalPosition(boxNode, snapped.x, snapped.y);
+		host.tree.setPreferredSize(boxNode, Math.max(1.0, snapped.width), Math.max(1.0, snapped.height));
+		return boxNode;
+	}
+}
+
+@inline @realtime bool rectsOverlap(Rect a, Rect b) {
+	return a.right > b.x && a.x < b.right && a.bottom > b.y && a.y < b.bottom;
+}
+
+bool containsKey<T>(Vector<Handle<T>> list, Handle<T> key) {
+	for each in list {
+		if (each == key) {
+			return true;
+		}
+	}
+	return false;
+}

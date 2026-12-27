@@ -18,7 +18,7 @@ import Library.UI.Question;
 import Library.UI.FrameBuffer;
 import Library.UI.Services.FilePicker;
 import Library.UI.{Person, Theme, ThemeCatalog};
-import Library.UI.Tree.{ControlHost, CopyPaste, Display, Drops, FieldParts, FocusScopes, LookParts, NodeMenu, PointerInput, RunningApp, Values, ViewRenewal, ViewTree, ViewportScroll};
+import Library.UI.Tree.{ControlHost, CopyPaste, DirectionalFocus, Display, Drops, FieldParts, FocusScopes, GamepadFocus, LookParts, NodeMenu, PointerInput, RunningApp, Values, ViewRenewal, ViewTree, ViewportScroll};
 import Library.UI.View.{ArgumentsForm, Dialog};
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
@@ -82,6 +82,10 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	public const Drops drops;
 	/// What it copies and pastes.
 	public const CopyPaste copyPaste;
+	/// Translates gamepad input into directional focus, activation, Back, place switching, and right-stick scrolling.
+	public const GamepadFocus gamepad = GamepadFocus();
+	private IGamepadSource? gamepadSource = null;
+	public bool gamepadEnabled = false;
 	/// With which code of the app the window was built.
 	private i64 patches = Runtime.patchCount();
 	/// The mode that the system, the app or a test has asked for last.
@@ -327,7 +331,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	private bool isOutdated { get => self.patches != Runtime.patchCount(); }
 
 	/// Whether something has to be shown or moved now.
-	bool needsFrame { get => self.isOutdated || self.drops.isMoving || self.pointing.isWaiting || self.host.motions.isMoving || self.host.needsSync || self.display.isTimed(self.host.bindings); }
+	bool needsFrame { get => self.isOutdated || self.drops.isMoving || self.pointing.isWaiting || self.host.motions.isMoving || self.host.needsSync || self.host.isClockTimed || self.display.isTimed(self.host.bindings); }
 
 	/// Makes the frame that the backend was asked for. A person sees it at `seenAt`, in nanoseconds on the clock of
 	/// `Clock.monotonicNanos`, and the animations are where they have to be then. The backend calls it with the display's signal, and
@@ -462,9 +466,30 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		return arranged;
 	}
 
+	/// Attaches or clears a live gamepad input source for this window.
+	public void setGamepad(IGamepadSource? source) {
+		self.gamepadSource = source;
+		self.gamepadEnabled = source != null;
+	}
+
+	/// Feeds one `GamepadInput` snapshot over `dtSeconds` into `gamepad` focus navigation.
+	public bool stepGamepad(GamepadInput input, f64 dtSeconds) {
+		self.ensureOpen();
+		return self.gamepad.step(self, input, dtSeconds);
+	}
+
 	/// Moves the animations and shows what has changed. Returns how many nodes were arranged.
 	private i64 moveOn(f64 seconds) {
 		self.isAsked = false;
+		if (seconds > 0.0 && Math.isFinite(seconds)) {
+			self.host.advanceClock(i64(seconds * NANOS_PER_SECOND));
+		}
+		if (self.gamepadEnabled) {
+			GamepadInput? pad = self.gamepadSource?.read();
+			if (pad != null) {
+				self.gamepad.step(self, pad, seconds);
+			}
+		}
 		self.pointing.tell();
 		self.drops.tick(self, seconds);
 		self.followPatches();
@@ -498,8 +523,8 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	public i64 sync() {
 		self.ensureOpen();
 		i64 arranged = self.host.syncFrame(self.viewportW, self.viewportH);
-		// What has begun to move goes on with the next frame.
-		if (self.host.motions.isMoving) {
+		// What has begun to move or waits on a short grace timer goes on with the next frame.
+		if (self.host.motions.isMoving || self.host.isClockTimed) {
 			self.askForFrame();
 		}
 		return arranged;
@@ -584,8 +609,8 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	}
 
 	/// Cancels what a person is doing, as Escape does: a drag, or else the dialog or popover in front with the change of a text
-	/// in it, or the change of a field's text.
-	private bool cancel() {
+	/// in it, or the change of a field's text, or a local mode such as list selection mode.
+	bool cancel() {
 		if (self.pointing.cancel()) {
 			return true;
 		}
@@ -598,12 +623,35 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		Handle<View> field = self.host.editedNode;
 		bool isArea = self.host.tree.isValid(field) && self.host.tree.kindOf(field) == ControlKind.TextArea;
 		bool edited = isArea ? self.host.endTextEditing() : self.host.cancelTextEditing();
-		return edited && !isInFront || self.host.focus.dismiss(self.host) || edited;
+		if (edited && !isInFront || self.host.focus.dismiss(self.host) || edited) {
+			return true;
+		}
+		return self.cancelLocalMode();
+	}
+
+	private bool cancelLocalMode() {
+		Handle<View> node = self.host.focusedHandle;
+		while (self.host.tree.isValid(node)) {
+			@ui Function<bool()>? back = self.host.handlers[node].back;
+			if (back != null && back()) {
+				return true;
+			}
+			node = self.host.tree.parentOf(node);
+		}
+		i64 count = self.host.layout.frame.visibleNodeCount;
+		for (i64 i = 0; i < count; i += 1) {
+			Handle<View> each = self.host.tree.handleAtSlot(self.host.layout.frame.topoSlotAt(i));
+			@ui Function<bool()>? back = self.host.handlers[each].back;
+			if (back != null && back()) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/// Clicks the node that has the focus, as Space and Return do. In a field, Return ends the change of its text, and runs what the field submits.
 	/// In one of several lines it's a new line, and Return with Command or Ctrl does that.
-	private bool activateFocused(bool isFromArea = false) {
+	bool activateFocused(bool isFromArea = false) {
 		if (self.host.focus.isSystemAsking) {
 			Question? question = self.question;
 			i64? usual = question != null ? question.usualPlace : null;
@@ -677,7 +725,8 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 			case KeyDispatchOutcome.Unhandled:
 				KeyChord? submit = KeyChord.parse("Primary+Return");
 				bool submits = submit != null && pressed == submit;
-				return self.host.dispatchKey(pressed) || submits && self.activateFocused(true) || self.scrollByKey(pressed);
+				bool plainArrow = pressed.move != MoveKey.None && pressed.held(self.isAppleShortcuts) == HeldKeys();
+				return self.host.dispatchKey(pressed) || submits && self.activateFocused(true) || self.scrollByKey(pressed) || plainArrow && self.host.focus.moveByArrow(self.host, pressed.move);
 			default:
 				return true;
 		}

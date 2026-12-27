@@ -1,0 +1,170 @@
+//! ItemsKeys: keyboard movement, reordering, and type-select helpers for `ItemsView`.
+
+import Library.Commands.{Commands, Content};
+import Library.Core.Collections.{FlatIntMap, Handle};
+import Library.Core.Reactive.{Selection, StateList};
+import Library.UI.Input.Keymap;
+import Library.UI.Items.{Item, ItemLayout, ListFeatures, ShownItem};
+import Library.UI.Tree.{ControlHost, NodeHandlers};
+import Library.UI.View.View;
+import Library.UI.Virtual.VirtualIndex;
+
+/// Target item index for a movement key from `now` (`-1` when none is selected), or `-1` if the key does not move in `places`.
+i64 moveTargetIn(ItemPlaces places, MoveKey key, i64 now, i64 last) {
+	i64 columns = places.columns;
+	bool isAcross = columns > 1 || places.isSideways;
+	switch (key) {
+		case MoveKey.Up:
+			return places.isSideways ? -1 : now < 0 ? last : now < columns ? now : now - columns;
+		case MoveKey.Down:
+			// From the line before a shorter last one it goes to the last item, and in the last line it stays.
+			return places.isSideways ? -1 : now < 0 ? 0 : now / columns == last / columns ? now : Math.min(last, now + columns);
+		case MoveKey.Left:
+			return !isAcross ? -1 : now < 0 ? last : Math.max(0, now - 1);
+		case MoveKey.Right:
+			return !isAcross ? -1 : Math.min(last, now + 1);
+		case MoveKey.PageUp:
+			return Math.max(0, places.pageFrom(Math.max(0, now), false));
+		case MoveKey.PageDown:
+			return Math.min(last, places.pageFrom(Math.max(0, now), true));
+		case MoveKey.Home:
+			return 0;
+		case MoveKey.End:
+			return last;
+		case MoveKey.None:
+			return -1;
+	}
+}
+
+/// Moves the selected items by one step with Option/Alt + arrow using the list's drag-reorder command. Returns whether one ran.
+bool carrySelectedItems<T>(ControlHost host, Handle<View> listNode, MoveKey key, Selection selection, ItemPlaces places, IItems<T> items) {
+	Commands? commands = host.commands;
+	bool isAcross = places.columns > 1 || places.isSideways;
+	bool isBack = key == MoveKey.Up && !places.isSideways || key == MoveKey.Left && isAcross;
+	bool isOn = key == MoveKey.Down && !places.isSideways || key == MoveKey.Right && isAcross;
+	NodeHandlers? own = host.handlers[listNode];
+	if (commands == null || own == null || own.takers.isEmpty || selection.isEmpty || !isBack && !isOn) {
+		return false;
+	}
+	Content content = Content.ofItems<T>(selection);
+	string command = own.commandFor(ContentOffer.of(content), commands, true);
+	if (command.isEmpty) {
+		return false;
+	}
+	i64 first = items.length;
+	i64 last = -1;
+	for (i64 i = 0; i < selection.length; i += 1) {
+		i64 place = items.placeOf(Handle<T>(selection.keyAt(i)));
+		first = place >= 0 ? Math.min(first, place) : first;
+		last = Math.max(last, place);
+	}
+	i64 step = key == MoveKey.Up || key == MoveKey.Down ? places.columns : 1;
+	i64 index = isBack ? Math.max(0, first - step) : Math.min(items.length, last + 1 + step);
+	bool isAtEnd = last < 0 || (isBack ? first == 0 : last == items.length - 1);
+	return !isAtEnd && commands.give(command, content, ContentPlace(index));
+}
+
+/// Finds the next item index whose text begins with `lowerQuery`, starting at `start` and wrapping around `items`, or `-1`.
+i64 matchItemByPrefix<T>(IItems<T> items, @ui Function<string(T)> textOf, string lowerQuery, i64 start) {
+	i64 n = items.length;
+	if (n == 0 || lowerQuery.isEmpty) {
+		return -1;
+	}
+	i64 first = Math.clamp(start, 0, n - 1);
+	for (i64 step = 0; step < n; step += 1) {
+		i64 idx = (first + step) % n;
+		if (TypeSelect.startsWithIgnoreCase(textOf(items.get(idx)), lowerQuery)) {
+			return idx;
+		}
+	}
+	return -1;
+}
+
+/// Selects all items between `anchor` and `place` inclusive, updating incrementally for small ranges.
+void selectItemRange<T>(Selection selection, IItems<T> items, Handle<T> anchorKey, Handle<T> leadKey, i64 anchor, i64 place, i64 fewLimit) {
+	i64 lead = items.placeOf(leadKey);
+	bool isRange = lead >= 0 && selection.length == Math.abs(lead - anchor) + 1 && selection.has<T>(anchorKey) && selection.has<T>(leadKey);
+	if (isRange && Math.abs(lead - place) <= fewLimit) {
+		i64 step = place > lead ? 1 : -1;
+		for (i64 at = lead; at != place; at += step) {
+			bool isLeft = Math.abs(at + step - anchor) < Math.abs(at - anchor);
+			selection.toggle<T>(items.keyAt(isLeft ? at : at + step));
+		}
+		return;
+	}
+	i64 first = Math.min(anchor, place);
+	i64 end = Math.max(anchor, place) + 1;
+	Vector<Handle<T>> keys = Vector<Handle<T>>(end - first);
+	for (i64 at = first; at < end; at += 1) {
+		keys.push(items.keyAt(at));
+	}
+	selection.setAll<T>(keys);
+}
+
+/// Keeps fitted-row heights aligned as items are inserted or removed around the visible slots. Returns whether any seen item survived.
+bool moveSlotHeights<T>(VirtualIndex heights, IItems<T> items, Vector<ItemSlot<T>> slots, FlatIntMap slotOf, f64 sameHeight) {
+	i64 first = I64_MAX;
+	i64 last = -1;
+	for slot in slots {
+		first = slot.index >= 0 ? Math.min(first, slot.index) : first;
+		last = Math.max(last, slot.index);
+	}
+	i64 before = -1;
+	i64 shift = 0;
+	for (i64 index = first; index <= last; index += 1) {
+		i64 number = slotOf[index] || -1;
+		if (number < 0) {
+			continue;
+		}
+		ItemSlot<T> slot = slots[number];
+		i64 old = slot.row;
+		i64 now = old >= 0 ? items.placeOf(slot.item.currentKey) : -1;
+		slot.row = -1;
+		if (now <= before) {
+			continue;
+		}
+		slot.row = now;
+		i64 more = now - old - shift;
+		if (more > 0) {
+			heights.insert(old + shift, more);
+		} else if (more < 0) {
+			heights.remove(now, -more);
+		}
+		shift += more;
+		before = now;
+	}
+	i64 left = items.length - heights.itemCount;
+	if (left > 0) {
+		heights.insert(heights.itemCount, left);
+	} else if (left < 0) {
+		heights.remove(Math.min(before + 1, items.length), -left);
+	}
+	for slot in slots {
+		if (slot.row >= 0 && slot.height > 0.0 && Math.abs(slot.height - heights.heightOf(slot.row)) > sameHeight) {
+			heights.updateHeight(slot.row, slot.height);
+		}
+	}
+	return before >= 0 || last < 0;
+}
+
+/// Finds a visible list cell whose label text starts with `query` from `start` onwards (wrapping around), or `-1`.
+i64 matchVisibleCell(ControlHost host, Vector<Handle<View>> cellHandles, Vector<i64> cellIndices, string query, i64 start) {
+	i64 best = I64_MAX;
+	i64 wrapped = I64_MAX;
+	for (i64 i = 0; i < cellHandles.length; i += 1) {
+		i64 index = cellIndices[i];
+		if (index < 0) {
+			continue;
+		}
+		Vector<string> parts = textsIn(host.tree, cellHandles[i], []);
+		string text = parts.isEmpty ? "" : string.join(parts, " ");
+		if (TypeSelect.startsWithIgnoreCase(text, query)) {
+			if (index >= start && index < best) {
+				best = index;
+			} else if (index < wrapped) {
+				wrapped = index;
+			}
+		}
+	}
+	return best < I64_MAX ? best : wrapped < I64_MAX ? wrapped : -1;
+}
