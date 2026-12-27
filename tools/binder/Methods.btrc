@@ -233,9 +233,9 @@ string withoutImplied(string type) {
 	Vector<string> words = wordsIn(type);
 	Vector<string> kept = [];
 	for (i64 at = 0; at < words.length; at += 1) {
-		string before = at == 0 ? "" : words[at - 1];
+		string before = kept.isEmpty ? "" : kept[kept.length - 1];
 		bool isSign = words[at] == "signed" && at + 1 < words.length && words[at + 1] != "char";
-		bool isRest = words[at] == "int" && (before == "unsigned" || before == "signed" || before == "short" || before == "long");
+		bool isRest = words[at] == "int" && (before == "unsigned" || before == "short" || before == "long");
 		if (!isSign && !isRest) {
 			kept.push(words[at]);
 		}
