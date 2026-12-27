@@ -278,11 +278,13 @@ def folder_of(path: str) -> tuple | None:
 
 
 def sources(directory: str, root: str, suffixes: tuple):
-    """The files under a folder that end in one of `suffixes`, leaving out the folder's build directory."""
+    """The files under a folder that end in one of `suffixes`, leaving out the folder's build directory, which can be a
+    link to one on another disk."""
     for entry in os.scandir(directory):
+        if directory == root and entry.name == "build":
+            continue
         if entry.is_dir(follow_symlinks=False):
-            if not (directory == root and entry.name == "build"):
-                yield from sources(entry.path, root, suffixes)
+            yield from sources(entry.path, root, suffixes)
         elif entry.name.endswith(suffixes):
             yield entry.path
 

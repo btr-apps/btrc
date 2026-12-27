@@ -1,0 +1,176 @@
+//! The server that the tests of `HTTPServer` ask, over HTTP/1.1 and over HTTP/2: a route for each thing that it can do.
+
+import Library.Core.Bytes.Hex;
+import Library.Core.Concurrency.{BlockingQueue, Mutex, Task};
+import Library.Core.Memory.Runtime;
+import Library.Core.Time.Clock;
+import Library.Crypto.SHA256;
+import Library.Net.{Broadcast, HTTP, HTTPAnswer, HTTPRoutes, HTTPServer, HTTPService, HTTPUpload, SocketAddr, WebSocket};
+import Library.System.{File, Path};
+import Library.Testing.Expect;
+import NetTests.{Resources, Wire};
+
+/// How long the server gets to answer what is open when it stops.
+const i64 GRACE_MS = 2000;
+
+/// A running server, its folder, and what its functions had to say.
+class ServerOfTests {
+	private const FolderOfTests files;
+	private const BlockingQueue<string> said;
+	/// What `/never` was asked to answer.
+	private const Mutex<Vector<HTTPAnswer>> kept;
+	/// Who gets the events of `/news`, and the messages of `/chat`.
+	private const Broadcast readers;
+	private const Broadcast room;
+	const HTTPServer server;
+
+	/// Its folder has `a.txt`, `.hidden`, `sub/b.html`, and `out`, a link to a file beside the folder.
+	ServerOfTests() {
+		FolderOfTests files = FolderOfTests("btrc_server_");
+		BlockingQueue<string> said = BlockingQueue<string>();
+		Mutex<Vector<HTTPAnswer>> kept = Mutex<Vector<HTTPAnswer>>([]);
+		Broadcast readers = Broadcast();
+		Broadcast room = Broadcast();
+		files.writeText("shown/a.txt", "hello file\n");
+		files.writeText("shown/.hidden", "secret");
+		files.writeText("shown/sub/b.html", "<p>b</p>");
+		File.symlink(files.writeText("outside.txt", "outside"), Path.join(files.root, "shown/out"));
+		HTTPServerLimits limits = HTTPServerLimits();
+		limits.maxConnectionsPerAddress = 40;
+		limits.headerTimeoutMs = 1500;
+		limits.idleTimeoutMs = 2500;
+		limits.answerTimeoutMs = 1500;
+		self.files = files;
+		self.said = said;
+		self.kept = kept;
+		self.readers = readers;
+		self.room = room;
+		self.server = HTTPServer.start(here(), routesOf(files.path("shown"), said, kept, readers, room), ["example.org", "www.example.com"], limits, (request, error) => {
+			said.push(f"error at {request.path}: {error.message()}");
+		});
+	}
+
+	string folder { get => self.files.path("shown"); }
+
+	SocketAddr address { get => self.server.address; }
+
+	Wire wire() {
+		return Wire.to(self.address);
+	}
+
+	/// Sends requests over one connection, and returns their answers.
+	Vector<WireAnswer> ask(Vector<const MemoryRange<u8>> requests) {
+		Wire wire = self.wire();
+		wire.send(joined(requests));
+		return requests.map((sent) => wire.answer(sent.length > 5 && string.fromBytes(sent.sliceTo(5)) == "HEAD "));
+	}
+
+	WireAnswer one(MemoryRange<u8> request) {
+		return self.ask([request])[0];
+	}
+
+	/// How many have asked `/never`, and how many of them still wait for an answer.
+	(i64, i64) waiting() {
+		MutexGuard<Vector<HTTPAnswer>> kept = self.kept.lock();
+		return (kept.value.length, kept.value.filter((answer) => answer.isOpen).length);
+	}
+
+	/// The next thing that a function of the server said.
+	string next() {
+		return self.said.popWithin(i64(PATIENCE_MS) * 1000000) || "nothing";
+	}
+
+	/// Ends it. What still has a client's place keeps the server, whose functions have the last three. A broadcast forgets who has gone when it sends.
+	void ends() {
+		self.server.stop(GRACE_MS);
+		self.readers.send("");
+		self.room.send("");
+		self.kept.lock().value.clear();
+	}
+
+	/// Stops the server, and expects that it said these things and nothing else since the last call of `next`, and that it didn't have to wait.
+	void stops(Vector<string> expected) {
+		i64 start = Clock.monotonicMillis();
+		self.ends();
+		Expect.lessThan(Clock.monotonicMillis() - start, 1500, "ms until the server had stopped");
+		Vector<string> heard = [];
+		string? line = self.said.tryPop();
+		while (line != null) {
+			heard.push(line);
+			line = self.said.tryPop();
+		}
+		Expect.equalItems(heard, expected);
+	}
+}
+
+HTTPRoutes routesOf(string folder, BlockingQueue<string> said, Mutex<Vector<HTTPAnswer>> kept, Broadcast readers, Broadcast room) {
+	HTTPRoutes routes = HTTPRoutes();
+	routes.always("/health", HTTPResponse.withText(200, "fine"));
+	routes.get("/allocations", (request) => HTTPResponse.withText(200, f"{Runtime.allocationCount()}"));
+	routes.get("/hello/{name}", (request) => HTTPResponse.withText(200, f"Hello, {request.part("name")}!"));
+	@send Function<HTTPResponse(HTTPRequest)> seen = (request) => {
+		HTTPHeaders headers = request.headers;
+		return HTTPResponse.withText(200, f"{headers["Host"] || "-"} {headers["Cache-Control"] || "-"} {headers["Custom-Key"] || "-"} {headers["Cookie"] || "-"}");
+	};
+	routes.get("/", seen);
+	routes.get("/index.html", seen);
+	routes.get("/rest/{path...}", (request) => HTTPResponse.withText(200, request.part("path")));
+	routes.get("/query", (request) => HTTPResponse.withText(200, request.query("q") || "none"));
+	routes.files("/files", folder);
+	routes.files("/listed", folder, listsFolders = true);
+	routes.upload(HTTPMethod.Put, "/files/{name}", (request) => HTTPUpload.toFile(folder, request.part("name"), () => HTTPResponse(201)), maxBytes = 3000000);
+	routes.upload(HTTPMethod.Post, "/digest", (request) => {
+		SHA256 digest = SHA256();
+		return HTTPUpload((bytes) => {
+			digest.update(bytes);
+		}, () => HTTPResponse.withText(200, Hex.encode(digest.finish())));
+	});
+	routes.post("/echo", (request) => {
+		MemoryRange<u8> body = request.body.clone();
+		return HTTPResponse(200, "", null, body);
+	});
+	routes.later(HTTPMethod.Get, "/later/{text}", (request, answer) => {
+		string text = request.part("text");
+		spawn(() => {
+			Clock.sleepMillis(300);
+			answer.send(HTTPResponse.withText(200, text));
+		});
+	});
+	routes.later(HTTPMethod.Get, "/forgotten", (request, answer) => {});
+	routes.later(HTTPMethod.Get, "/never", (request, answer) => {
+		kept.lock().value.push(answer);
+	});
+	routes.get("/broken", (request) => {
+		throw StateError("a secret");
+	});
+	routes.get("/teapot", (request) => {
+		throw HTTPError(418, "short and stout");
+	});
+	routes.events("/news", (request, events) => {
+		readers.add(events);
+		events.sendEvent("two\nlines", "start", "7");
+	});
+	routes.get("/say/{text}", (request) => {
+		readers.send(request.part("text"));
+		return HTTPResponse(204);
+	});
+	routes.webSocket("/chat", (request, socket) => {
+		room.add(socket);
+		return WebSocketListener((message) => {
+			if (message.isText) {
+				room.send(message.text);
+			} else {
+				socket.sendBytes(message.bytes);
+			}
+		}, (code, reason) => {
+			said.push(f"left {code} {reason}");
+		});
+	});
+	HTTPRoutes inner = routes.group("/inner");
+	inner.before((request) => {
+		string? name = request.headers["X-User"];
+		return name == null ? HTTPCheck.Answer(HTTPResponse.withText(401, "who?")) : HTTPCheck.User(name);
+	});
+	inner.get("/name", (request) => HTTPResponse.withText(200, request.user || ""));
+	return routes;
+}

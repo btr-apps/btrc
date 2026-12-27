@@ -1,0 +1,134 @@
+//! Whom a program trusts: the certificates that it adds or that a variable names, those that it never trusts, and the system's own verifier.
+
+import Library.Core.Bytes.Hex;
+import Library.Core.Time.Clock;
+import Library.Crypto.{X509Anchors, X509Certificate, X509Chain, X509Key, X509Name};
+import Library.Net.{SystemTrust, TLSKeySchedule, TrustStore};
+import Library.System.{Env, File, Path};
+import Library.Testing.{Expect, Test, TestRunner};
+import CryptoTests.X509Certificates;
+
+/// Where the chain of a good leaf leads if `distrusted` was added before the root or after it.
+void expectDistrusted(string distrusted, bool isFirst) {
+	TrustStore store = TrustStore();
+	if (!isFirst) {
+		store.addRoot(certificate(FIRM_ROOT));
+	}
+	store.addDistrustedDER("not a certificate".toBytes());
+	store.addDistrustedDER(certificate(distrusted).rawDER);
+	if (isFirst) {
+		store.addRoot(certificate(FIRM_ROOT));
+	}
+	try {
+		store.verifyPeerChain([certificate(FIRM_GOOD).rawDER, certificate(FIRM).rawDER], "localhost");
+		Expect.fail(f"{certificate(distrusted).subjectCommonName} is trusted");
+	} catch (TLSCertificateError e) {
+		Expect.isTrue(e.verifyStatus == X509VerifyStatus.ExtendedKeyUsageViolation, e.message());
+	}
+}
+
+@test void aDistrustedCertificateRejectsEachChainThatHasIt() {
+	TrustStore store = TrustStore();
+	store.addRoot(certificate(FIRM_ROOT));
+	store.addDistrustedDER("not a certificate".toBytes());
+	store.verifyPeerChain([certificate(FIRM_GOOD).rawDER, certificate(FIRM).rawDER], "localhost");
+	for distrusted in [FIRM_GOOD, FIRM, FIRM_ROOT] {
+		expectDistrusted(distrusted, false);
+		expectDistrusted(distrusted, true);
+	}
+}
+
+/// Many servers send their root too, and nobody has to check its signature.
+@test void aRootWithSha1MayBeSentAlong() {
+	MemoryRange<u8> root = X509Certificate.parsePEM(pem(SHA1_ROOT), true).rawDER.clone();
+	TrustStore store = TrustStore();
+	store.addRootDER(root);
+	X509Certificate leaf = store.verifyPeerChain([certificate(SHA1_ROOTS_LEAF).rawDER, root], "localhost");
+	Expect.isTrue(leaf.isFor(X509Host.DNS("localhost")));
+	Expect.throws(() => {
+		store.verifyPeerChain([X509Certificate.parsePEM(pem(SHA1_LEAF), true).rawDER], "localhost");
+	});
+}
+
+/// Takes the variables away that name certificates, and says as Nix does that there is no file.
+void clearVariables() {
+	Env.unset("CURL_CA_BUNDLE");
+	Env.unset("SSL_CERT_FILE");
+	Env.unset("SSL_CERT_DIR");
+	Env.set("NIX_SSL_CERT_FILE", "/no-cert-file.crt");
+}
+
+@test void variablesNameOtherCertificatesThanTheSystems() {
+	Test.needs(TestNeed.Folders);
+	TestDir dir = TestDir.create("trust-variables");
+	try {
+		dir.writeText("one/root.pem", pem(ROOT));
+		dir.writeText("two/root.pem", pem(P384_ROOT));
+		dir.writeText("both.pem", pem(ROOT) + pem(ED25519_ROOT));
+		string one = Path.join(dir.root, "one");
+		string two = Path.join(dir.root, "two");
+		clearVariables();
+		Expect.isFalse(TrustStore.hasEnvOverride());
+		Env.set("SSL_CERT_DIR", one);
+		Expect.equal(TrustStore.system().length, 1);
+		// Folders are listed as in PATH.
+		Env.set("SSL_CERT_DIR", one + PlatformInfo.current().listSep + two);
+		Expect.equal(TrustStore.system().length, 2);
+		Env.set("SSL_CERT_FILE", Path.join(dir.root, "both.pem"));
+		Expect.equal(TrustStore.system().length, 2);
+		TrustStore.system().verifyPeerChain([certificate(LEAF).rawDER, certificate(MIDDLE).rawDER], "localhost");
+	} finally {
+		dir.close();
+	}
+}
+
+/// A name that leads nowhere is an error, and doesn't mean the system's certificates.
+@test void aVariableThatNamesNothingIsAnError() {
+	clearVariables();
+	Env.set("SSL_CERT_FILE", "/does/not/exist.pem");
+	Expect.throws(() => {
+		TrustStore.system();
+	}, "explicit SSL_CERT_FILE path does not exist");
+	Env.unset("SSL_CERT_FILE");
+	Env.set("SSL_CERT_DIR", "/does/not/exist");
+	Expect.throws(() => {
+		TrustStore.system();
+	}, "explicit SSL_CERT_DIR directory does not exist");
+}
+
+@test(timeoutMs = 60000) void aMacHasItsOwnCertificatesAndVerifier() {
+	Test.needs(TestNeed.MacOS);
+	clearVariables();
+	Expect.greaterThan(TrustStore.fromPEMFile("/etc/ssl/cert.pem").length, 100);
+	Expect.greaterThan(TrustStore.system().length, 100);
+	ICertificateVerifier? verifier = TrustStore.platformVerifier();
+	if (verifier == null) {
+		throw StateError("macOS has a verifier");
+	}
+	for each in [(certificate(ROOT).rawDER, "localhost", X509VerifyStatus.UntrustedRoot), (Hex.decode("deadbeef"), "localhost", X509VerifyStatus.MalformedCertificate), (certificate(ROOT).rawDER, string.fromBytes(Hex.decode("610062")), X509VerifyStatus.HostnameMismatch)] {
+		var (der, host, wanted) = each;
+		try {
+			verifier.verifyPeerChain(TrustAnchors.joined([der]), host);
+			Expect.fail(f"a chain for {host} is trusted");
+		} catch (TLSCertificateError e) {
+			Expect.isTrue(wanted == X509VerifyStatus.UntrustedRoot || e.verifyStatus == wanted, e.message());
+		}
+	}
+	// It goes by the time that it is asked for: a root that is good today wasn't before it was made.
+	i64 now = Clock.unixSeconds();
+	bool hasAsked = false;
+	for root in X509Certificate.parsePEMBundle(File.readText("/etc/ssl/cert.pem"), true) {
+		if (!hasAsked && root.notBeforeUnix < now && now < root.notAfterUnix && root.signatureAlgorithm != X509SignatureAlgorithm.UnsupportedLegacy) {
+			try {
+				verifier.verifyPeerChain(TrustAnchors.joined([root.rawDER]), "", now, false, false);
+				hasAsked = true;
+			} catch (TLSCertificateError e) {
+				continue;
+			}
+			Expect.throws(() => {
+				verifier.verifyPeerChain(TrustAnchors.joined([root.rawDER]), "", root.notBeforeUnix - 86400, false, false);
+			});
+		}
+	}
+	Expect.isTrue(hasAsked, "macOS trusts a root of its own");
+}

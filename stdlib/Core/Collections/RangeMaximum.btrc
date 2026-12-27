@@ -3,10 +3,10 @@
 
 import Library.Core.Bytes.Bits;
 import Library.Core.Error;
-import Library.Core.IIterable;
 import Library.Core.Math;
 import Library.Core.Memory.Memory;
 import Library.Core.Memory.Storage;
+import Library.Core.Vector;
 
 const i64 RANGE_MAX_LIMIT = i64(1) << 60;
 
@@ -37,12 +37,12 @@ public class RangeMaximum {
 		self.tree = buf;
 	}
 
-	/// Builds a `RangeMaximum` from any `IIterable<i64>` in O(n) time.
-	public static RangeMaximum fromValues(IIterable<i64> values) {
+	/// Builds a `RangeMaximum` from a list in O(n) time.
+	public static RangeMaximum fromValues(Vector<i64> values) {
 		i64 n = values.length;
 		RangeMaximum rm = RangeMaximum(n);
 		for (i64 i = 0; i < n; i += 1) {
-			Memory.write(rm.tree.start, rm.base + i, values.get(i));
+			Memory.write(rm.tree.start, rm.base + i, values[i]);
 		}
 		for (i64 i = rm.base - 1; i > 0; i -= 1) {
 			i64 a = Memory.read(rm.tree.start, i * 2);

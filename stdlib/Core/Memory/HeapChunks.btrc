@@ -81,12 +81,13 @@ const u64 MOST_SHARED = 1 << (SPAN_BITS - 1);
 /// one span less for each 64 that are given. When fewer are in use later, each row that is given takes one along that
 /// was kept in its chunk until then.
 ///
-/// All this is for a program that works. A thread that has waited for a second in a function of Core gives its own spans
-/// back, and within three seconds the free ones follow, so a program at rest has no more than its blocks: see
+/// All this is for a program that works. A thread that has waited for a second in a function of Core gives its own
+/// spans back, and within three seconds the free ones follow, so a program at rest has no more than its blocks: see
 /// Library.Core.Concurrency.LongSleep. While its threads wait in functions of C, it keeps 4 MB of free spans, and each
 /// thread 4 empty ones of 64 KB. If others have freed the thread's blocks, it also keeps the 16 spans that it filled
 /// last and one for each size of block, and half as many free ones stay for them: of 128 MB that 16 threads freed for
-/// each other 33 MB. And if the program needed its peak twice, nearly all of it stays, until 64 times as much was given.
+/// each other 33 MB. And if the program needed its peak twice, nearly all of it stays, until 64 times as much was
+/// given.
 const u64 KEEP_SPANS = 64;
 const u64 FORGET = 64;
 /// How many nanoseconds are at least between two looks.
@@ -389,9 +390,9 @@ const i64 TRIES = 8;
 	}
 }
 
-/// Gives the memory of as many free spans back as nobody has needed since the last look, however much the program needed
-/// before. A thread that has nothing to do calls it with the time. It does nothing within a second of the last look, so
-/// threads that go to sleep one after the other don't take anything from those that work.
+/// Gives the memory of as many free spans back as nobody has needed since the last look, however much the program
+/// needed before. A thread that has nothing to do calls it with the time. It does nothing within a second of the last
+/// look, so threads that go to sleep one after the other don't take anything from those that work.
 @noThrow void giveUnneeded(u64 now) {
 	Address<HeapUnit>? rows = null;
 	takeLock(CHUNKS_LOCK);

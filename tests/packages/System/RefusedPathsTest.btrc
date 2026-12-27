@@ -1,0 +1,24 @@
+//! Names that lead out of a folder, or that some system can't have.
+
+import Library.System.{Directory, Path};
+import Library.Testing.Expect;
+
+@test void aPathThatIsntSafeEverywhereIsNotSafe() {
+	for path in ["a\nb", "a<b", "a|b", "a?b", "a*b"] {
+		Expect.isFalse(Path.isSafeRelative(path), path);
+	}
+	Expect.isTrue(Path.isSafeRelative("good/sub/file.txt"));
+}
+
+@test void theNameOfATemporaryFolderLeadsNowhereElse() {
+	for prefix in ["../escape", "sub/dir", "a\\b", "c:bad", "."] {
+		string made = "";
+		try {
+			made = Directory.makeTempDir(prefix);
+		} catch (PlatformError refused) {
+			continue;
+		}
+		Directory.removeAll(made);
+		Expect.fail(f"'{prefix}' gave '{made}'");
+	}
+}
