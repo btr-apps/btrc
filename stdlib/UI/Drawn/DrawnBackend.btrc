@@ -209,8 +209,11 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 
 	public void detachChild(Handle<View> _parent, Handle<View> _child) {}
 
-	public void updateProps(ViewTree _tree, Handle<View> handle, u64 _dirtyMask) {
+	public void updateProps(ViewTree tree, Handle<View> handle, u64 dirtyMask) {
 		self.controls.change(handle);
+		if (tree.kindOf(handle) == ControlKind.Button && (dirtyMask & (PROP_BIT_TITLE | PROP_BIT_TEXT | PROP_BIT_ICON)) != 0) {
+			self.controls.changeWords(handle);
+		}
 	}
 
 	public void setMenu(Handle<View> handle, @ui Function<Vector<Command>(Point?)>? shown, Commands commands) {
@@ -231,7 +234,12 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 		self.controls.shift(handle, Point(x, y));
 	}
 
-	public void endBatchArrange() {}
+	public void endBatchArrange() {
+		UISession? session = self.session;
+		if (session != null) {
+			self.controls.endPlaces(session.tree);
+		}
+	}
 
 	public void setThemeMode(ThemeMode mode) {
 		if (mode != self.mode) {

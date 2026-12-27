@@ -1,7 +1,7 @@
 //! PlaceRows: where the parts of controls are, each on its way from one place to the next.
 
 import Library.Core.MemoryRange;
-import Library.Geometry.Rect;
+import Library.Geometry.{Point, Rect};
 import Library.UI.Themes.{Appearance, Move, Part};
 import Library.UI.Themes.Motion.{MoveTable, MovingRows};
 
@@ -72,6 +72,19 @@ public class PlaceRows {
 		f64 x = place.x + place.width / 2.0 - now.x - now.width / 2.0;
 		f64 y = place.y + place.height / 2.0 - now.y - now.height / 2.0;
 		self.rows.go(row, 0, self.table.numberOf(appearance.move(Change.Place, piece, part, Math.hypot(x, y))));
+	}
+
+	/// The same on `move`.
+	public void goBy(i64 row, Rect place, Move move) {
+		self.rows.next[0] = vectorOf(place);
+		if (self.rows.isOther(row, 0)) {
+			self.rows.go(row, 0, self.table.numberOf(move));
+		}
+	}
+
+	/// Lets `row` be seen `by` away from where it's seen now, and go to a place that is as far from its last one.
+	public void shift(i64 row, Point by) {
+		self.rows.shift(row, 0, f32x4(f32(by.x), f32(by.y), 0.0, 0.0));
 	}
 
 	/// Where `row` is seen in this frame. Its size is never below 0, wherever a spring goes.
