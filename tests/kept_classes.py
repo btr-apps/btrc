@@ -255,6 +255,7 @@ def of_python(words: list[str], cwd: str, manifests: list[list[str]], test: Path
         if "engine" not in found:
             return found
     found |= {"engine", "spec", "stdlib/Core"}.union(*map(tool, RUN_BY_ENGINE))
+    found |= {f"{place}/btrc.toml" for place, _ in packages("stdlib").values()}  # for the names
     known = re.search(r"^TOOLS = (\{.*?\})", (ROOT / "engine/python/btrc/cli.py").read_text(), re.M | re.S)
     for each in {*rest} & {*(tools := ast.literal_eval(known[1]) if known else {})}:
         found |= tool(tools[each])
@@ -293,11 +294,13 @@ def units(log: Path, test: str) -> set[str]:
     file, found, listed = ROOT / "tests" / f"{module}.py", set(), set()
     for place in (sys.modules[f"tests.{module}"], *(getattr(sys.modules[f"tests.{module}"], each) for each in rest[:1])):
         found |= {unit(each) for each in getattr(place, "READS", ())}
-    for line in log.read_text().splitlines():
-        kind, *what = json.loads(line)
+    noted = [json.loads(line) for line in log.read_text().splitlines()]
+    opened = {what[0] for kind, *what in noted if kind == "file"}
+    # The engine reads each manifest of the library to learn the names. A package counts if a build has read more of it than that.
+    found |= {unit(each) for each in opened if os.path.basename(each) != "btrc.toml"}
+    found |= {each for each in opened if unit(each) not in found}
+    for kind, *what in noted:
         match kind:
-            case "file":
-                found.add(unit(what[0]))
             case "names":
                 listed.add(what[0])
             case "outside":
@@ -401,13 +404,13 @@ def records(name: str) -> list[dict]:
     return [json.loads(each.read_text()) for each in found]
 
 
-def keep(name: str, needs: set[str], tests: list[str]) -> str:
+def keep(name: str, needs: set[str], tests: list[str], skipped: dict[str, str]) -> str:
     """Writes the record of tests that have passed, or returns why it didn't."""
     for each in sorted(needs):
         if not each.startswith(("pattern:", "names:", "program:", "outside:")):
             if other := next((file for file in inside(each) if stamps(ROOT / file) != state()[file][:-1]), ""):
                 return f"{other} has changed since the tests began"
-    text = json.dumps({"system": system(), "tests": sorted(tests), "needs": {each: digest(each) for each in sorted(needs)}}, indent=1)
+    text = json.dumps({"system": system(), "tests": sorted(tests), "skipped": skipped, "needs": {each: digest(each) for each in sorted(needs)}}, indent=1)
     folder = KEPT / name
     folder.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile("w", dir=folder, delete=False) as file:
@@ -427,19 +430,30 @@ def changed(record: dict) -> list[str]:
 # Commands
 
 class Result(unittest.TextTestResult):
-    """Notes which tests have passed. One that expects to fail and does has passed, and one that skips itself hasn't."""
+    """Notes which tests have passed. One that skips itself hasn't. One that skips a part, such as a device that isn't here, has passed, and
+    why it did is in the record, so that each run says it again."""
 
     def __init__(self, *arguments, **options):
         super().__init__(*arguments, **options)
-        self.passed = []
+        self.passed, self.whole, self.parts = set(), set(), {}
 
     def addSuccess(self, test):
         super().addSuccess(test)
-        self.passed.append(test.id())
+        self.passed.add(test.id())
 
     def addExpectedFailure(self, test, err):
         super().addExpectedFailure(test, err)
-        self.passed.append(test.id())
+        self.passed.add(test.id())
+
+    def addSkip(self, test, reason):
+        super().addSkip(test, reason)
+        if part := getattr(test, "test_case", None):
+            self.parts[part.id()] = reason
+        else:
+            self.whole.add(test.id())
+
+    def run_here(self) -> list[str]:
+        return sorted((self.passed | {*self.parts}) - self.whole)
 
 
 class Runner(unittest.TextTestRunner):
@@ -473,9 +487,9 @@ def run(name: str) -> int:
         sys.path[:0] = [each for each in (str(ROOT), str(ROOT / "tests")) if each not in sys.path]
         program = unittest.main(module=None, argv=["kept_classes", name], exit=False, verbosity=2, durations=0, testRunner=Runner)
         result, watch.busy = program.result, True  # what follows is this tool's own reading
-        if result.wasSuccessful() and result.passed:
+        if result.wasSuccessful() and result.run_here():
             try:
-                why = keep(of_class(name), units(Path(log.name), name), result.passed)
+                why = keep(of_class(name), units(Path(log.name), name), result.run_here(), result.parts)
             except Exception as error:  # what it needs can't be read, so it runs the next time
                 why = f"what it needs can't be read: {type(error).__name__}: {error}"
             if why:
@@ -523,10 +537,13 @@ def show(times: str, only: list[str]) -> None:
             lines.append((took.get(name, 1e9), name, len(tests)))
             continue
         single = {f"{name}.{test._testMethodName}": test for test in tests}
-        passed = set() if os.environ.get("BTRC_FORGET") else {
-            test for record in records(f"tests.{name}") if not changed(record) for test in record["tests"]}
+        same = [] if os.environ.get("BTRC_FORGET") else [each for each in records(f"tests.{name}") if not changed(each)]
+        passed = {test for record in same for test in record["tests"]}
+        parts = {test: why for record in reversed(same) for test, why in record["skipped"].items()}
         left = {each: test for each, test in single.items() if f"tests.{each}" not in passed or said(test, "RUNS_ALWAYS")}
         before += len(single) - len(left)
+        for why in (why for test, why in parts.items() if test.removeprefix("tests.") not in left):
+            print(f"skipped {why!r}", file=sys.stderr)
         for each in [each for each, test in left.items() if len(left) < len(single) and decorated(test) is not None]:
             print(f"skipped {decorated(left.pop(each))!r}", file=sys.stderr)  # it would only say again why it doesn't run here
         whole = max(took.get(name, 0), sum(took.get(each, 0) for each in single))

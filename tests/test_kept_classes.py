@@ -14,21 +14,24 @@ from pathlib import Path
 
 TOOL = Path(__file__).with_name("kept_classes.py")
 LANGUAGE = ("import os\nfrom pathlib import Path\nROOT = Path(__file__).resolve().parents[3]\n\n\n"
-            "def build(package):\n    for folder in (ROOT / 'engine/python/btrc', ROOT / 'spec', package):\n"
+            "def build(package):\n    names = [each.read_text() for each in (ROOT / 'stdlib').glob('*/btrc.toml')]\n"
+            "    for folder in (ROOT / 'engine/python/btrc', ROOT / 'spec', package):\n"
             "        for name in sorted(os.listdir(folder)):\n            if (folder / name).is_file():\n"
-            "                (folder / name).read_bytes()\n    return package\n")
+            "                (folder / name).read_bytes()\n    return names\n")
 # A class builds a package of its own or runs one through the command, and one of them has nothing to do with btrc.
 TESTS = {"test_words": "import helper\n\n\nclass Words(unittest.TestCase):\n    def test_one(self):\n        self.assertTrue(helper.WORD)\n",
          "test_uses": "from btrc.build import ROOT, build\n\n\nclass Uses(unittest.TestCase):\n    def test_a(self):\n"
                       "        build(ROOT / 'stdlib/A')\n\n    def test_b(self):\n        build(ROOT / 'stdlib/A')\n"
                       "        build(ROOT / 'stdlib/B')\n",
-         "test_runs": "import subprocess\nimport sys\nimport tempfile\nfrom pathlib import Path\n\nTOML = '[package]\\nstdlib = [\"Library.B\"]\\n'\n\n\n"
+         "test_runs": "import subprocess\nimport sys\nimport tempfile\nfrom pathlib import Path\n\n"
+                      "TOML = '[package]\\nstdlib = [\"Library.B\"]\\n'\n\n\n"
                       "class Runs(unittest.TestCase):\n    def test_one(self):\n        with tempfile.TemporaryDirectory() as folder:\n"
                       "            Path(folder, 'btrc.toml').write_text(TOML)\n"
                       "            subprocess.run([sys.executable, '-m', 'btrc.cli', 'check', folder],\n"
                       "                           capture_output=True)\n",
          "test_skips": "class Skips(unittest.TestCase):\n    def test_here(self):\n        pass\n\n    def test_there(self):\n"
-                       "        self.skipTest('there is no phone')\n",
+                       "        self.skipTest('there is no phone')\n\n    def test_partly(self):\n        with self.subTest():\n"
+                       "            self.skipTest('no Metal here')\n",
          "test_always": "RUNS_ALWAYS = 'it asks the clock'\n\n\nclass Always(unittest.TestCase):\n    def test_one(self):\n        pass\n",
          "test_reads": "READS = ['docs']\n\n\nclass Reads(unittest.TestCase):\n    def test_one(self):\n        pass\n",
          "test_fails": "class Fails(unittest.TestCase):\n    def test_one(self):\n        self.fail('always')\n"}
@@ -101,6 +104,9 @@ class KeptClasses(unittest.TestCase):
         self.assertEqual(self.changed("stdlib/B/B.btrc"), BUILDS)
         self.assertEqual(self.changed("stdlib/C/C.btrc"), [])
 
+    def test_a_manifest_that_each_build_reads_for_its_name(self):
+        self.assertEqual(self.changed("stdlib/C/btrc.toml"), BUILDS)
+
     def test_a_package_that_another_one_uses(self):
         self.assertEqual(self.changed("stdlib/A/A.btrc"), BUILDS)
 
@@ -125,6 +131,9 @@ class KeptClasses(unittest.TestCase):
         everything = sorted(f"{name}.{re.search(r'class (\w+)', text)[1]}" for name, text in TESTS.items())
         self.assertEqual(self.listed(BTRC_CC="another"), everything)
         self.assertEqual(self.listed(BTRC_FORGET="1"), everything)
+
+    def test_a_reason_for_a_part_that_did_not_run_is_said_again(self):
+        self.assertIn("skipped 'no Metal here'", self.tool("list", "../times").stderr)
 
     def test_a_class_that_took_long_is_divided(self):
         self.assertIn("test_uses.Uses", self.listed("test_uses.Uses 59\n", BTRC_FORGET="1"))
