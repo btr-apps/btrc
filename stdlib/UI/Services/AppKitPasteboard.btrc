@@ -74,8 +74,10 @@ NSPasteboardItem boardItemOf(Content content, i64 index) {
 	if (item == null) {
 		throw PlatformError("NSPasteboardItem", -1);
 	}
-	string? path = index < content.files.length ? content.files[index].path : null;
-	NSString? link = path != null ? NSURL_absoluteString(NSURL_fileURLWithPath(makeAppKitString(path))) : null;
+	PickedFile? file = index < content.files.length ? content.files[index] : null;
+	string? path = file.path;
+	// Without `isFolder` the system would look at the disk for it.
+	NSString? link = path != null && file != null ? NSURL_absoluteString(NSURL_fileURLWithPath_isDirectory(makeAppKitString(path), file.isFolder)) : null;
 	if (link != null) {
 		NSPasteboardItem_setString_forType(item, link, makeAppKitString(BOARD_FILE));
 	}

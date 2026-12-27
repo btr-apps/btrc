@@ -286,7 +286,7 @@ void configureSavePanel(NSSavePanel panel, FilePickerOptions options) {
 		}
 	}
 	if (!options.initialDirectory.isEmpty) {
-		NSURL? dirURL = NSURL_fileURLWithPath(makeAppKitString(options.initialDirectory));
+		NSURL? dirURL = NSURL_fileURLWithPath_isDirectory(makeAppKitString(options.initialDirectory), true);
 		if (dirURL != null) {
 			NSSavePanel_setDirectoryURL(panel, dirURL);
 		}
