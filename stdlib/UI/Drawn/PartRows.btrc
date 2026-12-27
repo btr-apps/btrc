@@ -4,7 +4,7 @@ import Library.Core.MemoryRange;
 import Library.Geometry.Rect;
 import Library.UI.Drawn.{ControlState, DrawnNode, DrawnSurfaces, RowPool};
 import Library.UI.Painter.{DrawList, Glass, LookRow};
-import Library.UI.Themes.{Appearance, Look, Part};
+import Library.UI.Themes.{Appearance, Look, Move, Part};
 import Library.UI.Themes.Motion.{LookRows, PlaceRows};
 
 /// How many parts a window can show at once, and how many of them can have a look of their own.
@@ -88,10 +88,13 @@ class PartRows {
 	}
 
 	/// Lets the part `row` be at `place` in its control. What says a value glides there, and so do the edges of a pressed button and of those
-	/// beside it. All else is there at once. What is on its way stays on it when something else about the control changes.
-	void showPlace(i64 row, Rect place, Piece piece, Part part) {
+	/// beside it. With `room` the control gets another size because a button has other words, and its boxes go there on that move. All else is there
+	/// at once. What is on its way stays on it when something else about the control changes.
+	void showPlace(i64 row, Rect place, Piece piece, Part part, Move? room = null) {
 		Part? before = self.asked[row].part;
-		if (before != null && isGliding(piece, before, part)) {
+		if (before != null && room != null) {
+			self.places.goBy(row, place, room);
+		} else if (before != null && isGliding(piece, before, part)) {
 			self.places.go(row, place, self.appearance, piece, part);
 		} else if (before == null || !self.places.isBoundFor(row, place)) {
 			self.places.put(row, place);

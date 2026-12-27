@@ -5,7 +5,7 @@ import Library.Fonts.GlyphOutline;
 import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
 import Library.UI.{ControlCatalog, ThemeCatalog};
-import Library.UI.Drawn.{Beats, ButtonGroup, ControlPieces, ControlState, ControlTexts, DrawnChoices, DrawnField, DrawnMenu, DrawnNode, DrawnPointer, DrawnSurfaces, DrawnThumbs, MovingWords, NodeLetters, PartRows, RowPool};
+import Library.UI.Drawn.{Beats, ButtonGroup, ControlPieces, ControlState, ControlTexts, DrawnChoices, DrawnField, DrawnMenu, DrawnNode, DrawnPointer, DrawnSurfaces, DrawnThumbs, MovingWords, NodeLetters, PartRows, RoomMoves, RowPool};
 import Library.UI.Items.ShownItem;
 import Library.UI.Layout.LayoutFrame;
 import Library.UI.Painter.{DrawList, Instance, LookRow};
@@ -62,6 +62,7 @@ class DrawnControls {
 	private const Vector<i64> bars = [];
 	/// The progress bars of work of which nobody knows how long it takes.
 	private const Beats endless = Beats();
+	private const RoomMoves rooms = RoomMoves();
 	private Touch touch = Touch();
 	/// Where the last press was in the window, or null after a key. A popover opens from there.
 	Point? pressedAt = null;
@@ -84,6 +85,7 @@ class DrawnControls {
 		}
 		self.words.clear();
 		self.endless.clear();
+		self.rooms.finish();
 		self.changeAll();
 		self.isAllNew = true;
 		self.appearance = appearance;
@@ -113,6 +115,7 @@ class DrawnControls {
 			self.nodes.resize(length, DrawnNode());
 			self.seen.resize(length, Seen());
 			self.arrangedIn.resize(length, 0);
+			self.rooms.fit(length);
 			self.letters.resize(length, null);
 		}
 		self.end(node);
@@ -124,6 +127,8 @@ class DrawnControls {
 		i64 slot = node.slot;
 		self.words.end(slot);
 		self.endless.end(slot);
+		self.rooms.end(slot);
+		self.arrangedIn[slot] = 0;
 		DrawnNode drawn = self.nodes[slot];
 		i64 bar = self.bars.indexOf(slot);
 		if (bar >= 0) {
@@ -191,39 +196,6 @@ class DrawnControls {
 	/// In how many seconds something changes by itself, or null: the caret comes or goes, or words and progress bars that stand for work get their
 	/// next look.
 	f64? nextBeat { get => sooner(self.field?.nextBeat(self.appearance.caretBeat), sooner(self.words.busy.next, self.endless.next)); }
-
-	/// Gives the words that stand for work their next look when it's time. Nothing else of their labels changes with that.
-	private void beatWords(f64 seconds) {
-		if (!self.words.busy.pass(seconds, self.appearance.busyBeat)) {
-			return;
-		}
-		for slot in self.words.busy.slots {
-			i64 row = self.nodes[slot].firstPart + self.nodes[slot].pieceCount;
-			Asked? asked = self.nodes[slot].firstPart < 0 ? null : self.parts.asked[row];
-			if (asked != null && asked.part.isBusy) {
-				Part part = asked.part;
-				part.beat = self.words.busy.now;
-				self.parts.asked[row] = Asked(asked.piece, part, asked.own);
-				self.parts.looks.goBy(self.parts.lookOf[row], self.appearance.busyWords(asked.own.text || part.ink(Ink.TextPrimary), part), self.appearance.theme.busyMove, part);
-			}
-		}
-	}
-
-	/// Gives the progress bars of work without a known end their next look when it's time. Nothing else of them changes with that.
-	private void beatProgress(f64 seconds) {
-		if (!self.endless.pass(seconds, self.appearance.progressBeat)) {
-			return;
-		}
-		for slot in self.endless.slots {
-			i64 row = self.nodes[slot].firstPart + PROGRESS_PART;
-			Asked? asked = self.nodes[slot].firstPart < 0 ? null : self.parts.asked[row];
-			if (asked != null && asked.piece == Piece.ProgressFill) {
-				Part part = asked.part;
-				part.beat = self.endless.now;
-				self.parts.showPart(row, Asked(asked.piece, part, asked.own));
-			}
-		}
-	}
 
 	/// Whether some letters of the label in `slot` are still on their way.
 	private bool isCrossing(i64 slot) {
@@ -294,6 +266,9 @@ class DrawnControls {
 	void place(Handle<View> node, Rect place) {
 		DrawnNode drawn = self.nodes[node.slot];
 		bool isResized = drawn.place.width != place.width || drawn.place.height != place.height;
+		if (self.wasSeen(node.slot)) {
+			self.rooms.note(node.slot, drawn.place, place);
+		}
 		drawn.place = place;
 		self.nodes[node.slot] = drawn;
 		self.isMoved = true;
@@ -307,7 +282,28 @@ class DrawnControls {
 		DrawnNode drawn = self.nodes[node.slot];
 		drawn.shift = shift;
 		self.nodes[node.slot] = drawn;
+		if (shift != Point(0.0, 0.0)) {
+			self.rooms.leave(node.slot);
+		}
 		self.isMoved = true;
+	}
+
+	/// Hears that the button `node` has another title, text or icon, so its neighbors may have to give way.
+	void changeWords(Handle<View> node) {
+		Asked? box = self.wasSeen(node.slot) && self.nodes[node.slot].pieceCount > 0 ? self.parts.asked[self.nodes[node.slot].firstPart] : null;
+		if (box != null) {
+			self.rooms.ask(node.slot, box.part);
+		}
+	}
+
+	/// Hears that the nodes of `tree` have their new places.
+	void endPlaces(ViewTree tree) {
+		self.rooms.begin(tree, self.appearance);
+	}
+
+	/// Whether the node in `slot` was in the last frame, in this theme.
+	private bool wasSeen(i64 slot) {
+		return !self.isAllNew && self.arrangedIn[slot] == self.arrangement;
 	}
 
 	/// Hears what the pointer is on and what is pressed.
@@ -354,8 +350,8 @@ class DrawnControls {
 		}
 		self.changed.clear();
 		self.blink(seconds);
-		self.beatWords(seconds);
-		self.beatProgress(seconds);
+		beatWords(self.words.busy, self.parts, self.nodes, seconds);
+		beatProgress(self.endless, self.parts, self.nodes, seconds);
 		self.parts.looks.tick(seconds);
 		for (i64 i = 0; i < self.parts.looks.count; i += 1) {
 			i64 row = self.parts.looks.movingAt(i);
@@ -366,7 +362,8 @@ class DrawnControls {
 		self.parts.writeForms();
 		self.parts.places.tick(seconds);
 		self.moveSurfaces();
-		if (self.isMoved || self.parts.places.count > 0) {
+		self.rooms.tick(seconds);
+		if (self.isMoved || self.parts.places.count > 0 || self.rooms.count > 0) {
 			self.isMoved = false;
 			self.rows.glyphs.begin();
 			i64 generation = self.rows.glyphs.generation;
@@ -384,8 +381,9 @@ class DrawnControls {
 		}
 		self.isAllNew = false;
 		bool isLookNext = self.parts.looks.endFrame();
+		bool isRoomNext = self.rooms.endFrame();
 		// A bar can have heard only now that the content below it has scrolled.
-		return self.parts.places.endFrame() || isLookNext || self.thumbs.isWaiting || !self.changed.isEmpty;
+		return self.parts.places.endFrame() || isLookNext || isRoomNext || self.thumbs.isWaiting || !self.changed.isEmpty;
 	}
 
 	/// Asks the theme for all parts of `node`, and writes their instances again.
@@ -445,6 +443,7 @@ class DrawnControls {
 		bool hasTextPart = isLabel || isField || isQuiet;
 		self.fitParts(slot, pieces, pieces + (change != null ? 3 : hasTextPart ? 1 : 0));
 		DrawnNode drawn = self.nodes[slot];
+		Move? room = self.rooms.sizing(slot);
 		for (i64 at = 0; at < pieces; at += 1) {
 			Piece piece = at == frame ? Piece.Focus : choices != null ? choices.pieceAt(at) : isTile ? Piece.Row : pieceAt(tree, node, at, given);
 			if (piece == Piece.ScrollThumb) {
@@ -466,7 +465,7 @@ class DrawnControls {
 			if (piece == Piece.Button) {
 				place = self.placeInGroup(host, node, size, part);
 			}
-			self.parts.showPlace(drawn.firstPart + at, place, piece, part);
+			self.parts.showPlace(drawn.firstPart + at, place, piece, part, isField && at > 0 && at != frame ? null : room);
 			self.parts.showPart(drawn.firstPart + at, Asked(piece, part, at == 0 && piece != Piece.TabMark ? own : OwnLook()));
 		}
 		Rect words = Rect(0.0, 0.0, size.width, size.height);
@@ -876,7 +875,8 @@ class DrawnControls {
 	private Seen seenIn(ViewTree tree, Handle<View> node, Seen around) {
 		i64 slot = node.slot;
 		DrawnNode drawn = self.nodes[slot];
-		Point shift = Point(around.shift.x + drawn.shift.x, around.shift.y + drawn.shift.y);
+		Point away = self.rooms.awayAt(slot);
+		Point shift = Point(around.shift.x + drawn.shift.x + away.x, around.shift.y + drawn.shift.y + away.y);
 		Point corner = Point(drawn.place.x + shift.x, drawn.place.y + shift.y);
 		i64 number = around.surface;
 		i64 group = around.inside;

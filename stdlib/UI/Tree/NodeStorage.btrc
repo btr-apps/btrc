@@ -540,6 +540,11 @@ class NodeStorage {
 		return storage.texts[s].isEmpty ? storage.titles[s] : storage.texts[s];
 	}
 
+	/// Forgets how large the text or the control in slot `s` is, since it shows something else now.
+	@ui void forgetText(i64 s) {
+		self.laidTexts[s] = LaidText();
+	}
+
 	/// Takes away what the node in slot `s` has from the look of the system, as far as `flags` names it, since it gets its own now.
 	void dropFlags(i64 s, u64 flags) {
 		self.flags[s] = self.flags[s] & ~flags;
