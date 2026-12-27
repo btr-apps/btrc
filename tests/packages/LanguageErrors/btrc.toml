@@ -1,7 +1,9 @@
 # Programs that the compiler refuses. A comment beside each mistake has its error. Most were moved from Python by move.py.
 [package]
 name = "LanguageErrors"
-stdlib = ["Library.Core"]
+stdlib = ["Library.Core", "Library.GPU", "Library.Geometry", "Library.System"]
 
 [dependencies]
+Neighbor = { path = "../../corpus/Neighbor" }
+Objects = { path = "../../corpus/Objects" }
 Shapes = { path = "../../corpus/Shapes" }

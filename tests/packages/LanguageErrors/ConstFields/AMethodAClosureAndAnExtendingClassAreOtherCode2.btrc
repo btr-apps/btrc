@@ -1,0 +1,103 @@
+//! Only the constructors of its own type set a `public const` field, and what a program has tested about one holds as long as its object.
+
+class Track {
+	public const string name;
+	public const i64 plays = 3;
+	public i64 heard = 0;
+
+	public Track(string name, i64 plays = 3) {
+		self.name = name;
+		if (plays != 3) {
+			self.plays = plays;
+		}
+	}
+}
+
+struct Size {
+	public const i64 width;
+	public const i64 height = 2;
+}
+
+struct Spot {
+	public i64 x = 0;
+
+	@mut public void move() {
+		self.x += 1;
+	}
+}
+
+class Holder {
+	public const Spot spot = Spot();
+	public const Vector<i64> list = [1, 2];
+	public const i64[3] cells = [1, 2, 3];
+
+	public Holder() {}
+}
+
+class Box<T> {
+	public const T value;
+
+	public Box(T value) {
+		self.value = value;
+	}
+}
+
+class Song {
+	public const i64 plays = 1;
+
+	public Song() {
+		Function<void()> later = () => {
+			self.plays = 2; // 8: error E0108: 'plays' is const: only the constructors of 'Song' can set it
+		};
+		later();
+	}
+}
+
+void aMethodAClosureAndAnExtendingClassAreOtherCode2() {}
+
+struct Part {
+	@range(min = 1) public const i64 at = 0; // 40: error E0142: value isn't proven >= 1
+}
+
+void aStructKeepsTheRangeOfAConstFieldWhateverMakesIt2() {}
+
+class Row {
+	public i64 x = 1;
+	public const Row? next;
+	public Row? open = null;
+	private Row? hidden = null;
+	public Row(Row? next) {
+		self.next = next;
+		if (self.next != null) {
+			self.next = null;
+			self.x = self.next.x; // 22: error E0119: this may have no value: put it in a variable, and check that with `!= null` first
+		}
+	}
+	public Row? shown() {
+		return self.hidden;
+	}
+	public void hide() {
+		self.hidden = null;
+	}
+	public i64 inside() {
+		if (self.hidden != null) {
+			self.hide();
+			return 1;
+		}
+		return 0;
+	}
+}
+
+struct Place {
+	public const Row? row;
+	public i64 n = 0;
+	public Place(Row? row) {
+		self.row = row;
+	}
+}
+
+Row make() {
+	return Row(null);
+}
+
+void aTestForNullTellsNothingAboutAnotherValue11() {}

@@ -1,0 +1,58 @@
+//! Asks the readers what a file declares, as a binding does: with the names that it wants and the words of its convention.
+
+import DeclarationReaders.{ClassPath, Declarations, WebIDL};
+import Library.Core.Data.{JSON, JSONNode};
+import Library.Testing.Expect;
+
+JSONValue texts(Vector<string> all) {
+	return JSONValue.Array(all.map((each) => JSONValue.Text(each)));
+}
+
+/// What a binding with these names wants of a reader.
+Wanted wantedOf(string reader, Map<string, Vector<string>> words, Vector<string> types, Vector<string> names) {
+	Map<string, JSONValue> syntax = {};
+	for role, each in words {
+		syntax[role] = texts(each);
+	}
+	JSONValue thread = JSONValue.Object({"exposure": JSONValue.Text("Window"), "effect": JSONValue.Text("ui")});
+	return Wanted(JSON.stringify(JSONValue.Object({
+		"reader": JSONValue.Text(reader), "syntax": JSONValue.Object(syntax), "types": texts(types), "names": texts(names),
+		"threads": JSONValue.Array([thread]),
+	})));
+}
+
+Found readIDL(string text) {
+	Found found = Found();
+	Wanted wanted = wantedOf("idl", {
+		"idl_decl": ["interface", "namespace", "dictionary", "enum", "typedef", "callback"], "idl_typedef": ["typedef"],
+		"idl_enum": ["enum"], "idl_callback": ["callback"], "idl_mod": ["partial", "mixin", "includes"], "idl_static": ["static"],
+		"idl_namespace": ["namespace"], "idl_optional": ["optional"], "idl_attribute": ["attribute"], "idl_readonly": ["readonly"],
+		"idl_member_mod": ["attribute", "readonly", "const", "inherit"], "idl_nothing": ["undefined"], "idl_promise": ["Promise"],
+		"idl_sequence": ["sequence"], "idl_exposed": ["Exposed"],
+	}, ["undefined", "boolean", "double", "long", "unsigned long", "DOMString"], []);
+	WebIDL(wanted, found, "own.idl", text.toBytes()).read();
+	return found;
+}
+
+/// Reads a class file, or an archive of them, for a binding that wants these names. `versions` is the SDK's file of versions.
+Found readClasses(string file, const MemoryRange<u8> data, Vector<string> names, string versions = "") {
+	Found found = Found();
+	ClassPath classes = ClassPath(wantedOf("java", {
+		"java_nullable": ["Nullable"], "java_nonnull": ["NonNull"], "java_ui_thread": ["UiThread"],
+		"java_worker_thread": ["WorkerThread"], "java_availability": ["RequiresApi"],
+		"java_closeable": ["java/io/Closeable", "java/lang/AutoCloseable"], "java_class_ext": [".class"], "java_jar_ext": [".jar"],
+		"java_versions": ["data/api-versions.xml"],
+		"java_string_desc": ["Ljava/lang/String;"],
+	}, ["V", "Z", "B", "C", "S", "I", "J", "F", "D"], names), found);
+	classes.add(file, data);
+	if (versions != "") {
+		classes.add("data/api-versions.xml", versions.toBytes());
+	}
+	classes.read();
+	return found;
+}
+
+/// What a reader found under a name, as a binding gets it.
+JSONNode rowOf(Map<string, JSONValue> all, string name) {
+	return JSON.read(JSON.stringify(Expect.notNull(all[name], name)));
+}
