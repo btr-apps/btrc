@@ -7,6 +7,7 @@ import Library.Testing.Expect;
 import Library.UI.{Inspection, ThemeCatalog};
 import Library.UI.Backends.DrawnWindow;
 import Library.UI.Drawn.DrawnBackend;
+import Library.UI.Services.Menu;
 import Library.UI.Themes.SoMa;
 import Library.UI.Tree.Session;
 import Library.UI.View.{UI, View};
@@ -78,6 +79,38 @@ class KeyWindow {
 		Expect.equal(title.value, "Late");
 		Expect.equal(window.typed, "Late");
 	} finally {
+		window.session.close();
+	}
+}
+
+@test void theRowUndoOfTheMenuDoesWhatItsKeyDoes() {
+	State<string> title = State("Late");
+	State<i64> count = State(0);
+	Commands commands = Commands();
+	commands.action("count", "Count", () => {
+		count.value += 1;
+		commands.record(() => {
+			count.value -= 1;
+		}, () => {
+			count.value += 1;
+		});
+	});
+	KeyWindow window = KeyWindow(UI.column([UI.textField(title).labeled("Title")]), commands);
+	MenuBar bar = MenuBar(commands, () => window.backend);
+	try {
+		commands.press("count");
+		window.press("End");
+		window.backend.typed("!");
+		Expect.isTrue(bar.triggerItem("undo"));
+		Expect.equal(title.value, "Late");
+		Expect.equal(count.value, 1, "what was typed goes first");
+		Expect.isTrue(bar.triggerItem("redo"));
+		Expect.equal(title.value, "Late!");
+		bar.triggerItem("undo");
+		Expect.isTrue(bar.triggerItem("undo"));
+		Expect.equal(count.value, 0, "then comes the step of the app");
+	} finally {
+		bar.close();
 		window.session.close();
 	}
 }

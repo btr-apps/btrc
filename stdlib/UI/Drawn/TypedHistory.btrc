@@ -40,6 +40,11 @@ class TypedHistory {
 		self.leftAt = caret;
 	}
 
+	/// Whether there's a step to take back, or with `isForward` one that was taken back.
+	bool has(bool isForward) {
+		return !(isForward ? self.future : self.past).isEmpty;
+	}
+
 	/// The state before the last step, or with `isForward` the one after the next step that was taken back. `now` is the one to come back to. Null if
 	/// there's none.
 	TypedState? step(TypedState now, bool isForward) {

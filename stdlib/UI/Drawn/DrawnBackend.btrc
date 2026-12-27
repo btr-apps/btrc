@@ -39,7 +39,7 @@ struct NodeCommands {
 /// the session. A test does the same with `session.dispatchEvent` or with `pointerDown`, `pointerMove`, `pointerUp`, `menuAsked`, `keyDown` and
 /// `scroll`, and calls `advance` for each frame. A key that isn't for anything becomes a text, as the keyboard and the input methods of the system
 /// make it, and that goes to `typed`, or to `compose` as long as the input method isn't done.
-public class DrawnBackend implements IUIBackend, IUIDrawnControls, IUIDrawnContent, IUITextEditing, IUIMenuButtons, IFrameCapture {
+public class DrawnBackend implements IUIBackend, IUIDrawnControls, IUIDrawnContent, IUITextEditing, IUITypedSteps, IUIMenuButtons, IFrameCapture {
 	private DrawnTheme theme;
 	private ThemeMode mode;
 	private Appearance appearance;
@@ -761,6 +761,14 @@ public class DrawnBackend implements IUIBackend, IUIDrawnControls, IUIDrawnConte
 		DrawnField? field = self.typing.typedInto;
 		KeyChord? keys = KeyChord.parse(edit == TextEdit.Cut ? "Primary+X" : edit == TextEdit.Copy ? "Primary+C" : edit == TextEdit.Paste ? "Primary+V" : "Primary+A");
 		return session != null && field != null && keys != null && !field.edit.isComposing && self.typing.pressInField(session, field, keys);
+	}
+
+	public bool hasTypedStep(bool isRedo) {
+		return self.typing.typedInto.edit?.canGoBack(isRedo) == true;
+	}
+
+	public bool takeTypedStep(bool isRedo) {
+		return self.typing.goBack(isRedo);
 	}
 
 	public bool typed(string text, TextSpan? instead = null) {
