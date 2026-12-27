@@ -1,0 +1,589 @@
+//! The end of a program: what it has started ends with it, however it ends, and it can finish its work when it's asked to end.
+//!
+//! Each test starts this program a second time, in a role that a variable names. The second one starts children and writes their numbers
+//! to a file, and the test ends it from outside and looks at them.
+
+import Library.Core.Collections.Deque;
+import Library.Core.Concurrency.{MainQueue, Task};
+import Library.Core.Memory.Runtime;
+import Library.Core.Text.UTF8;
+import Library.Core.Time.Clock;
+import Library.System.{ChildPipe, Directory, EndRequest, Env, File, Path, Process, Signal, TargetOS};
+import Library.Testing.{Expect, Test, TestRunner};
+
+/// What the second program does.
+const string ROLE = "BTRC_END_ROLE";
+/// The file for its numbers.
+const string NUMBERS = "BTRC_END_NUMBERS";
+/// This program under a name that no other test has. There it only sleeps, so the test finds its own children and no others.
+const string SLEEP = "BTRC_END_SLEEP";
+/// What else the role needs.
+const string MORE = "BTRC_END_MORE";
+
+/// A child that ends with the object that has it.
+class Held {
+	@closes const ChildProcess child;
+	/// Set to the object itself where `main` has to return while the child runs: it then never ends, and nobody waits.
+	Held? itself = null;
+
+	Held(@closes ChildProcess child) {
+		self.child = child;
+	}
+
+	~Held() {
+		self.child.close();
+	}
+}
+
+/// The second program.
+class Second {
+	const string path = Env.getOr(NUMBERS, "");
+	const string sleep = Env.getOr(SLEEP, "");
+	const string more = Env.getOr(MORE, "");
+	/// The full name of the test, the last argument of this program.
+	const string test = Runtime.args().last() || "";
+
+	/// Writes the numbers to a file at once, for the test to read.
+	void tell(Vector<i64> numbers, string suffix = "") {
+		File.writeText(f"{self.path}{suffix}.new", string.join(numbers.map((one) => f"{one}\n"), ""));
+		File.rename(f"{self.path}{suffix}.new", f"{self.path}{suffix}");
+	}
+
+	Held sleeper(bool keepsRunning = false) {
+		return Held(Process.spawn(self.sleep, ["--records", self.test], keepsRunning = keepsRunning));
+	}
+
+	/// A command for a shell that starts the sleeper.
+	string sleeping { get => f"{self.sleep} --records {self.test}"; }
+
+	/// The last of three programs starts a shell, which starts the sleeper.
+	void chain() {
+		i64 depth = self.more.parseI64() || 0;
+		self.tell([i64(Process.pid())], f"{depth}");
+		string script = f"echo $$ > {self.path}.sh; {self.sleeping}; echo more > {self.path}.more";
+		Held next = Held(depth == 0 ? Process.spawn("sh", ["-c", script]) : Process.spawn(Process.executablePath(), ["--records", self.test], {MORE: f"{depth - 1}"}));
+		next.child.wait();
+	}
+
+	void many() {
+		Vector<Task<Held>> starting = [];
+		for (i64 i = 0; i < (self.more.parseI64() || 0); i += 1) {
+			starting.push(spawn(() => Second().sleeper()));
+		}
+		Vector<Held> all = [];
+		for each in starting {
+			all.push(each.take());
+		}
+		self.tell(all.map((Held one) => i64(one.child.pid)));
+		all[0].child.wait();
+	}
+
+	void goesOn() {
+		Held ends = self.sleeper();
+		Held goesOn = self.sleeper(keepsRunning = true);
+		self.tell([i64(ends.child.pid), i64(goesOn.child.pid)]);
+		ends.child.wait();
+	}
+
+	/// The second child starts after the test has ended the guard.
+	void again() {
+		Held first = self.sleeper();
+		self.tell([i64(first.child.pid)]);
+		while (!File.exists(f"{self.path}.go")) {
+			Clock.sleepMillis(1);
+		}
+		Held second = self.sleeper();
+		self.tell([i64(second.child.pid)], ".2");
+		first.child.wait();
+	}
+
+	/// The guard looks for as long as the first child doesn't listen. The second one ends at once, and its pipe with it.
+	void beside() {
+		Held deaf = Held(Process.spawn("sh", ["-c", f"trap '' TERM; exec {self.sleeping}"]));
+		Process.run("sh", ["-c", self.more]);
+		deaf.child.wait();
+	}
+
+	void late() {
+		try {
+			Process.run(self.sleep, ["--records", self.test], timeoutMs = 200);
+		} catch (PlatformError error) {
+			Console.print(error.kind == ErrorKind.TimedOut ? "timed out" : error.message());
+		}
+	}
+
+	/// Starts one child after the other, and all of them stay.
+	void restless() {
+		Vector<Held> all = [];
+		File.writeText(self.path, "");
+		while (true) {
+			all.push(self.sleeper());
+		}
+	}
+
+	void done() {
+		Held child = self.sleeper();
+		self.tell([i64(child.child.pid)]);
+		child.itself = child;
+	}
+
+	/// Ends some time after it was asked to, with a file that isn't there otherwise. The thread that waits for the guard's end is there
+	/// before the listener.
+	void asked() {
+		Process.run("sh", ["-c", "exit 0"]);
+		Vector<i64> asked = [];
+		EndRequest.handle(() => {
+			asked.push(Clock.monotonicMillis());
+		});
+		self.tell([i64(Process.pid())]);
+		while (asked.isEmpty || Clock.monotonicMillis() - asked[0] < (self.more.parseI64() || 0)) {
+			MainThread.waitForValues(100000000);
+		}
+		File.writeText(f"{self.path}.saved", f"{asked.length}");
+	}
+
+	/// Plays the role that the variable names, and returns whether there is one.
+	static bool plays() {
+		Test.needs(TestNeed.POSIX);
+		Test.needs(TestNeed.ChildProcesses);
+		if (Path.fileName(Runtime.args()[0]).startsWith("rest-")) {
+			Clock.sleepMillis(600000);
+			return true;
+		}
+		string? role = Env.get(ROLE);
+		if (role == null) {
+			return false;
+		}
+		Second second = Second();
+		switch (role) {
+			case "chain":
+				second.chain();
+			case "many":
+				second.many();
+			case "goesOn":
+				second.goesOn();
+			case "again":
+				second.again();
+			case "run":
+				Process.run("sh", ["-c", second.more]);
+			case "beside":
+				second.beside();
+			case "late":
+				second.late();
+			case "restless":
+				second.restless();
+			case "done":
+				second.done();
+			case "asked":
+				second.asked();
+			default:
+				throw InvalidArgumentError(role);
+		}
+		return true;
+	}
+}
+
+/// What one test starts and looks at.
+class Ending {
+	const TestDir folder;
+	const string path;
+	const string sleep;
+	const string test;
+
+	Ending(SourceLocation at = @sourceLocation()) {
+		TestDir folder = TestDir.create("btrc-end-");
+		self.folder = folder;
+		self.path = folder.path("numbers");
+		self.sleep = folder.path(f"rest-{Process.pid()}-{Clock.monotonicNanos()}");
+		self.test = f"{at.module.split(".")[1]}.{at.function}";
+		File.symlink(Process.executablePath(), self.sleep);
+	}
+
+	~Ending() {
+		try {
+			for each in self.running() {
+				kill("KILL", each);
+			}
+		} catch (IError error) {}
+		self.folder.close();
+	}
+
+	/// The arguments of the second program. One that names no test too makes `main` return 1, which shows whose exit code it is.
+	Vector<string> arguments(bool returnsOne) {
+		return returnsOne ? ["--records", "no test has this name", self.test] : ["--records", self.test];
+	}
+
+	Map<string, string> variables(string role, string more) {
+		return {ROLE: role, MORE: more, NUMBERS: self.path, SLEEP: self.sleep, "BTRC_REPORT": ""};
+	}
+
+	/// Starts the second program. What it prints goes into a pipe, and its errors into another one: it says which objects it leaves.
+	Held start(string role, string more = "", bool returnsOne = false, Vector<string> inside = []) {
+		Vector<string> words = inside.clone();
+		words.push(Process.executablePath());
+		words.extend(self.arguments(returnsOne));
+		return Held(Process.spawn(words[0], words.sliceFrom(1), self.variables(role, more), pipes = true, errors = ChildErrors.Piped));
+	}
+
+	/// The command for a shell that starts the sleeper.
+	string sleeping { get => f"{self.sleep} --records {self.test}"; }
+
+	/// The numbers that the program has written to the file, once it's there.
+	Vector<i64> numbers(string suffix = "") {
+		string file = f"{self.path}{suffix}";
+		Expect.isTrue(soon(() => File.exists(file) && !File.readText(file).trim().isEmpty), f"no {file}");
+		Vector<i64> found = [];
+		for line in File.readText(file).trim().split("\n") {
+			found.push(line.parseI64() || -1);
+		}
+		return found;
+	}
+
+	/// The sleepers of this test that run, with the shells that wait for them.
+	Vector<i64> running() {
+		return processes().filter((each) => each.command.contains(self.sleep) && !each.isOver).map((each) => each.number);
+	}
+
+	void allEnd() {
+		Expect.isTrue(soon(() => self.running().isEmpty), "some still run");
+	}
+
+	/// Removes what an earlier program of this test has written.
+	void forget() {
+		for each in Directory.list(self.folder.root) {
+			if (each.name.startsWith("numbers")) {
+				File.remove(each.path);
+			}
+		}
+	}
+}
+
+/// A process that `ps` shows.
+struct Shown {
+	i64 number;
+	i64 parent;
+	bool isOver;
+	string command;
+}
+
+Vector<Shown> processes() {
+	Vector<Shown> found = [];
+	for line in Process.run("ps", ["-A", "-o", "pid=", "-o", "ppid=", "-o", "stat=", "-o", "args="]).stdout.split("\n") {
+		Vector<string> words = line.split(" ").filter((word) => !word.isEmpty);
+		if (words.length > 3) {
+			found.push(Shown(words[0].parseI64() || -1, words[1].parseI64() || -1, words[2].contains("Z"), string.join(words.sliceFrom(3), " ")));
+		}
+	}
+	return found;
+}
+
+Vector<i64> guards(Held program) {
+	i64 parent = i64(program.child.pid);
+	return processes().filter((each) => each.parent == parent && each.command.startsWith("btrc-guard") && !each.isOver).map((each) => each.number);
+}
+
+bool runs(i64 number) {
+	return processes().filter((each) => each.number == number && !each.isOver).length > 0;
+}
+
+/// The session of a process. macOS shows none, so there it is the group, and a process that begins a session begins one too.
+string sessionOf(i64 number) {
+	string column = PlatformInfo.current().target == TargetOS.MacOS ? "pgid=" : "sid=";
+	return Process.run("ps", ["-o", column, "-p", f"{number}"]).stdout.trim();
+}
+
+void kill(string signal, i64 number) {
+	Process.run("kill", [f"-{signal}", f"{number}"]);
+}
+
+/// Whether something becomes true within a minute.
+bool soon(Function<bool()> isTrue) {
+	i64 start = Clock.monotonicMillis();
+	while (!isTrue()) {
+		if (Clock.monotonicMillis() - start > 60000) {
+			return false;
+		}
+		Clock.sleepMillis(10);
+	}
+	return true;
+}
+
+/// What a program printed until it ended, without the lines for a runner.
+string printed(Held program) {
+	StringBuilder text = StringBuilder();
+	MemoryRange<u8> part = MemoryRange.allocate<u8>(4096);
+	i64 count = program.child.output.read(part);
+	while (count > 0) {
+		text.append(UTF8.decodeLossy(part.sliceTo(count)));
+		count = program.child.output.read(part);
+	}
+	return string.join(text.toString().split("\n").filter((line) => !line.isEmpty && !line.startsWith("\u{1e}")), "\n");
+}
+
+@test(timeoutMs = 120000) void theWholeChainEndsWhenTheFirstProgramIsKilled() {
+	if (Second.plays()) {
+		return;
+	}
+	Ending ending = Ending();
+	for signal in [Signal.SIGKILL, Signal.SIGSEGV] {
+		ending.forget();
+		Held first = ending.start("chain", "2");
+		Vector<i64> chain = [];
+		for suffix in ["2", "1", "0", ".sh"] {
+			chain.push(ending.numbers(suffix)[0]);
+		}
+		Expect.isTrue(soon(() => ending.running().length >= 2), "the shell and its sleeper don't run");
+		first.child.kill(signal);
+		first.child.wait();
+		ending.allEnd();
+		Expect.isTrue(soon(() => chain.filter((each) => runs(each)).isEmpty), "a program of the chain still runs");
+		Expect.isFalse(File.exists(f"{ending.path}.more"), "the shell went on after its sleeper was ended");
+	}
+}
+
+@test(timeoutMs = 120000) void twoHundredChildrenEndAtOnce() {
+	if (Second.plays()) {
+		return;
+	}
+	Ending ending = Ending();
+	Held program = ending.start("many", "200");
+	Set<i64> children = Set<i64>();
+	for each in ending.numbers() {
+		children.add(each);
+	}
+	Expect.equal(children.length, 200);
+	program.child.kill(Signal.SIGKILL);
+	ending.allEnd();
+}
+
+@test(timeoutMs = 120000) void aChildThatMayGoOnDoes() {
+	if (Second.plays()) {
+		return;
+	}
+	Ending ending = Ending();
+	Held program = ending.start("goesOn");
+	Vector<i64> children = ending.numbers();
+	Expect.notEqual(sessionOf(children[1]), sessionOf(children[0]));
+	program.child.kill(Signal.SIGKILL);
+	Expect.isTrue(soon(() => !runs(children[0])), "the other child still runs");
+	Clock.sleepMillis(500);
+	Expect.equalItems(ending.running(), [children[1]]);
+}
+
+/// The guard has none of the program's streams, so a reader of its output isn't held up.
+@test(timeoutMs = 120000) void theChildrenOfAProgramThatIsDoneEnd() {
+	if (Second.plays()) {
+		return;
+	}
+	Ending ending = Ending();
+	Held program = ending.start("done", returnsOne = true);
+	ending.numbers();
+	Expect.equal(printed(program), "");
+	Expect.equal(program.child.wait(), i32(1));
+	Expect.equal(program.child.terminationSignal, i32(0));
+	ending.allEnd();
+}
+
+/// The inner shell ends at once. Its sleeper still writes to the run's output, and doesn't end when it's asked.
+@test(timeoutMs = 120000) void whatHasLostItsParentAndWhatDoesNotListenEndToo() {
+	if (Second.plays()) {
+		return;
+	}
+	Ending ending = Ending();
+	string sleeping = ending.sleeping;
+	Held program = ending.start("run", f"sh -c 'trap \"\" TERM; {sleeping} &'; trap '' TERM; {sleeping}; {sleeping}");
+	Expect.isTrue(soon(() => ending.running().length == 3), "not all three run");
+	program.child.kill(Signal.SIGKILL);
+	i64 ended = Clock.monotonicMillis();
+	ending.allEnd();
+	Expect.greaterThan(Clock.monotonicMillis() - ended, 1500, "nobody asked them first");
+}
+
+/// The number of a pipe is free once the pipe is closed, and macOS gives it to the next one. So while the guard ends the children, others
+/// in the same group get pipes with these numbers: programs that this test waits for, and shells that have lost their parent.
+@test(timeoutMs = 240000) void whatOthersStartMeanwhileGoesOn() {
+	if (Second.plays()) {
+		return;
+	}
+	Ending ending = Ending();
+	string there = f"{ending.path}.there";
+	for (i64 round = 0; round < 3; round += 1) {
+		ending.forget();
+		Held program = ending.start("beside", f": > {there}; exec {ending.sleeping}");
+		Expect.isTrue(soon(() => File.exists(there) && ending.running().length == 2), "not both run");
+		program.child.kill(Signal.SIGKILL);
+		program.child.wait();
+		Deque<Held> open = Deque<Held>();
+		i64 ended = 0;
+		i64 start = Clock.monotonicMillis();
+		while (open.length > 0 || Clock.monotonicMillis() - start < 2000) {
+			// Each has a pipe, and the system gives a process only so many of them at once.
+			if (Clock.monotonicMillis() - start < 2000 && open.length < 64) {
+				for script in ["sleep 0.3 && echo on", "(sleep 0.3 && echo on) &"] {
+					open.pushBack(Held(Process.spawn("/bin/sh", ["-c", script], pipes = true, errors = ChildErrors.WithOutput)));
+				}
+				continue;
+			}
+			Held? other = open.popFront();
+			if (other != null) {
+				string which = f"{ended % 2 == 0 ? "a program" : "an orphan"}, number {ended} of those that others started";
+				Expect.equal(printed(other), "on", which);
+				Expect.equal(other.child.wait(), i32(0), which);
+				Expect.equal(other.child.terminationSignal, i32(0), which);
+				ended += 1;
+			}
+		}
+		ending.allEnd();
+	}
+}
+
+/// A process with numbers of its own for what it starts, as the first one of a container has. It needs no rights, but not every Linux lets
+/// a user make one.
+///
+/// The first process of a container adopts whatever has lost its parent. If that's a script, its own processes look like that too.
+@test(timeoutMs = 600000) void whatTheFirstScriptOfAContainerStartsGoesOn() {
+	Test.needs(TestNeed.Linux);
+	if (Second.plays()) {
+		return;
+	}
+	Vector<string> container = ["--user", "--map-root-user", "--pid", "--fork", "--mount-proc", "setsid"];
+	Vector<string> trying = container.clone();
+	trying.push("true");
+	if (Process.findExecutable("unshare") == null || Process.run("unshare", trying).exitCode != 0) {
+		throw TestNeedError(TestNeed.ChildProcesses);
+	}
+	Ending ending = Ending();
+	string script = string.join([
+		"for round in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do",
+		f"rm -f {ending.path}; {Process.executablePath()} --records {ending.test} & program=$!; own=",
+		f"until [ -e {ending.path} ]; do sleep 0.01; done",
+		"for each in 1 2 3 4 5 6 7 8 9 10; do sleep 1 & own=\"$own $!\"; [ $each != 7 ] || kill -9 $program; done",
+		"for each in $own; do wait $each || echo \"round $round: $each ended with $?\"; done",
+		"done; echo done",
+	], "\n");
+	container.extend(["sh", "-c", script]);
+	ProcessOutput ran = Process.run("unshare", container, ending.variables("restless", ""), timeoutMs = 590000);
+	Expect.equalItems(ran.stdout.split("\n").filter((line) => !line.startsWith("\u{1e}") && !line.isEmpty), ["done"], ran.stderr);
+}
+
+@test(timeoutMs = 240000) void aChildThatIsJustStartingEnds() {
+	if (Second.plays()) {
+		return;
+	}
+	Ending ending = Ending();
+	for (i64 round = 0; round < 40; round += 1) {
+		ending.forget();
+		Held program = ending.start("restless");
+		Expect.isTrue(soon(() => File.exists(ending.path)), "the program doesn't start");
+		Clock.sleepMillis(Clock.monotonicNanos() % 50);
+		program.child.kill(Signal.SIGKILL);
+		program.child.wait();
+		ending.allEnd();
+	}
+}
+
+@test(timeoutMs = 120000) void aGuardThatWasKilledIsReplaced() {
+	if (Second.plays()) {
+		return;
+	}
+	Ending ending = Ending();
+	Held program = ending.start("again");
+	Vector<i64> children = ending.numbers();
+	Vector<i64> found = guards(program);
+	Expect.equal(found.length, 1);
+	kill("TERM", found[0]); // which it doesn't hear
+	Clock.sleepMillis(200);
+	Expect.isTrue(runs(found[0]), "the guard ended when it was asked");
+	kill("KILL", found[0]);
+	File.writeText(f"{ending.path}.go", "");
+	children.extend(ending.numbers(".2"));
+	Vector<i64> running = ending.running();
+	running.sort();
+	children.sort();
+	Expect.equalItems(running, children);
+	program.child.kill(Signal.SIGKILL);
+	ending.allEnd();
+}
+
+/// Nothing is told after its end, so only that itself can show it. One that is stopped before has the last news unread.
+@test(timeoutMs = 240000) void aGuardThatIsKilledBetweenTwoChildrenIsReplaced() {
+	if (Second.plays()) {
+		return;
+	}
+	Ending ending = Ending();
+	for isStopped in [false, true] {
+		ending.forget();
+		Held program = ending.start("again");
+		ending.numbers();
+		Vector<i64> ended = guards(program);
+		Expect.equal(ended.length, 1);
+		if (isStopped) {
+			kill("STOP", ended[0]);
+		}
+		File.writeText(f"{ending.path}.go", "");
+		ending.numbers(".2");
+		for (i64 i = 0; i < 4; i += 1) {
+			kill("KILL", ended[ended.length - 1]);
+			Vector<i64> next = [];
+			Expect.isTrue(soon(() => {
+				next.extend(guards(program).filter((each) => !ended.contains(each)));
+				return !next.isEmpty;
+			}), "no guard follows");
+			ended.push(next[0]);
+		}
+		Expect.equal(ending.running().length, 2);
+		program.child.kill(Signal.SIGKILL);
+		ending.allEnd();
+	}
+}
+
+/// The App Sandbox refuses the list. It is tried here without an app, which would leave a container in the user's library.
+@test(timeoutMs = 120000) void aSandboxedAppMayNotListTheProcesses() {
+	Test.needs(TestNeed.MacOS);
+	if (Second.plays()) {
+		return;
+	}
+	Ending ending = Ending();
+	Vector<string> inside = ["/usr/bin/sandbox-exec", "-p", "(version 1) (allow default) (deny process-info-listpids)"];
+	Held program = ending.start("goesOn", inside = inside);
+	Vector<i64> children = ending.numbers();
+	program.child.kill(Signal.SIGKILL);
+	Expect.isTrue(soon(() => !runs(children[0])), "the child still runs");
+	Expect.isTrue(runs(children[1]), "the child that may go on has ended");
+	Expect.equal(printed(ending.start("late", inside = inside)), "timed out");
+	Expect.equalItems(ending.running(), [children[1]]);
+}
+
+@test(timeoutMs = 120000) void aProgramThatIsAskedToEndFinishesFirst() {
+	if (Second.plays()) {
+		return;
+	}
+	Ending ending = Ending();
+	for signal in [Signal.SIGTERM, Signal.SIGHUP, Signal.SIGINT] {
+		ending.forget();
+		Held program = ending.start("asked", "200", returnsOne = true);
+		ending.numbers();
+		program.child.kill(signal);
+		program.child.kill(signal);
+		Expect.equal(program.child.waitFor(60000) || -1, i32(1), f"{signal}");
+		Expect.equal(program.child.terminationSignal, i32(0), f"{signal}");
+		Expect.equal(File.readText(f"{ending.path}.saved"), "1", f"{signal}");
+	}
+}
+
+@test(timeoutMs = 120000) void aSecondCtrlCEndsAProgramThatStillWorks() {
+	if (Second.plays()) {
+		return;
+	}
+	Ending ending = Ending();
+	Held program = ending.start("asked", "60000");
+	ending.numbers();
+	program.child.kill(Signal.SIGTERM);
+	Clock.sleepMillis(1500);
+	program.child.kill(Signal.SIGTERM);
+	Expect.isTrue(program.child.waitFor(500) == null, "a second request ended it");
+	program.child.kill(Signal.SIGINT);
+	program.child.waitFor(60000);
+	Expect.equal(program.child.terminationSignal, Process.signalNumber(Signal.SIGINT));
+	Expect.isFalse(File.exists(f"{ending.path}.saved"), "it finished all the same");
+}

@@ -1,0 +1,62 @@
+//! What is proven for an index ends where the variable gets another range.
+
+struct Pair {
+	public MemoryRange<i64> a;
+	public MemoryRange<i64> b;
+}
+
+@noThrow i64 anotherRangeThanTheOneThatWasAsked(MemoryRange<i64> own, MemoryRange<i64> other, i64 n) {
+	if (n >= 0 && n < own.length) {
+		return other[n];
+	}
+	return n;
+}
+
+@noThrow i64 anotherRangeInTheVariable(MemoryRange<i64> given, MemoryRange<i64> other, i64 n) {
+	MemoryRange<i64> own = given;
+	if (n >= 0 && n < own.length) {
+		own = other;
+		return own[n];
+	}
+	return n;
+}
+
+@noThrow i64 anotherRangeOnOneWay(MemoryRange<i64> given, MemoryRange<i64> other, i64 n) {
+	MemoryRange<i64> own = given;
+	if (n >= 0 && n < own.length) {
+		if (n == 2) {
+			own = other;
+		}
+		return own[n];
+	}
+	return n;
+}
+
+@noThrow i64 anotherRangeInALoop(MemoryRange<i64> given, MemoryRange<i64> other, i64 n) {
+	MemoryRange<i64> own = given;
+	i64 most = own.length;
+	for (i64 i = 0; i < most; i += 1) {
+		n += own[i];
+		own = other;
+	}
+	return n;
+}
+
+@noThrow i64 aCopyOfTheRangeBefore(MemoryRange<i64> given, MemoryRange<i64> other, i64 n) {
+	MemoryRange<i64> own = given;
+	MemoryRange<i64> copy = own;
+	own = other;
+	if (n >= 0 && n < own.length) {
+		return copy[n];
+	}
+	return n;
+}
+
+@noThrow i64 anotherRangeInAField(MemoryRange<i64> own, MemoryRange<i64> other, i64 n) {
+	Pair p = Pair(own, other);
+	if (n >= 0 && n < p.a.length) {
+		p.a = other;
+		return p.a[n];
+	}
+	return n;
+}

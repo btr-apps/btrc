@@ -158,6 +158,8 @@ class Pools(Programs):
             package = manifest("Gallery", "Library.Core", "Library.System")
             (workspace.package / "btrc.toml").write_text(package)
             return workspace
+        if not any("Probe." in line for line in lines):  # only what looks into Core needs a copy with more in it
+            return super().program(lines, HELPERS.replace("import Library.Core.Probe;", "") + before, corpus, modules)
         workspace = super().program(lines, HELPERS + before, corpus, modules)
         (workspace.root / "Core" / "Probe.btrc").write_text(PROBE)
         return workspace
