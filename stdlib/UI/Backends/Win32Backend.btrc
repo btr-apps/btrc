@@ -26,7 +26,7 @@ import Library.UI.Win32.RawWin32;
 const f64 RATE_WITHOUT_DISPLAY = 1.0;
 
 /// The views of one window of Windows.
-public class Win32Backend implements IUIBackend, IUIQuestions, IFrameCapture {
+public class Win32Backend implements IUIBackend, IUIQuestions, IUIMenuButtons, IUITextEditing, IFrameCapture {
 	/// The window that it fills, which it closes at the end.
 	const Win32Window window;
 	private const Win32Program program;
@@ -272,9 +272,21 @@ public class Win32Backend implements IUIBackend, IUIQuestions, IFrameCapture {
 		if (session != null) {
 			session.gestures.doubleClickNanos = i64(GetDoubleClickTime()) * 1000000;
 			session.host.focus.reachesAll = true;
+			self.showSecrets(session.host);
 		}
 		self.views.markAll();
 		self.followWindow(false);
+	}
+
+	/// Gives the password fields what the app has for them. The tree has no secrets, so they had none before there was a session.
+	private void showSecrets(ControlHost host) {
+		for node in self.views.windows {
+			Win32Peer? peer = self.views.peers[node];
+			HWND? control = peer.control;
+			if (peer != null && control != null && peer.kind == ControlKind.PasswordField) {
+				self.controls.update(host.tree, host, node, peer.kind, control, PROP_BIT_TEXT, self.views.scale);
+			}
+		}
 	}
 
 	/// Tells the session of the window's display, and of its size if Windows has changed that.
@@ -419,6 +431,29 @@ public class Win32Backend implements IUIBackend, IUIQuestions, IFrameCapture {
 	/// As in the settings of Windows 11, where each row is a card.
 	public FormLook formLook { get => FormLook(Insets.symmetric(24.0, 16.0), 48.0, Insets.symmetric(CARD_INSET, 6.0), mostWidth = 1000.0, headingGap = 6.0, headingInset = 1.0, rowGap = 4.0, buttonAlign = LayoutAlign.Start); }
 
+	public bool openMenuOf(Handle<View> handle) {
+		return !self.isClosed && self.menus.openBelow(handle);
+	}
+
+	public bool editText(TextEdit edit) {
+		Win32Peer? peer = self.isClosed ? null : self.views.peers[self.views.focusShown];
+		HWND? field = peer != null && controlIsTyped(peer.kind) ? peer.control : null;
+		if (field == null) {
+			return false;
+		}
+		switch (edit) {
+			case TextEdit.Cut:
+				SendMessageW(field, WM_CUT, 0, 0);
+			case TextEdit.Copy:
+				SendMessageW(field, WM_COPY, 0, 0);
+			case TextEdit.Paste:
+				SendMessageW(field, WM_PASTE, 0, 0);
+			case TextEdit.SelectAll:
+				SendMessageW(field, EM_SETSEL, 0, -1);
+		}
+		return true;
+	}
+
 	// The nodes.
 
 	public void createNativeNode(Handle<View> handle, ControlKind kind) {
@@ -476,7 +511,7 @@ public class Win32Backend implements IUIBackend, IUIQuestions, IFrameCapture {
 		around.mark(peer.rect);
 		HWND? control = peer.control;
 		if (control != null) {
-			self.controls.update(tree, handle, peer.kind, control, dirtyMask, self.views.scale);
+			self.controls.update(tree, session?.host, handle, peer.kind, control, dirtyMask, self.views.scale);
 			ValidateRect(control);
 			peer.fieldPrint?.renew();
 			if ((dirtyMask & (PROP_BIT_FONT | PROP_BIT_OPTIONS)) != 0) {

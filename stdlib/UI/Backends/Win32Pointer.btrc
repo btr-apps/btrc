@@ -2,7 +2,7 @@
 
 import Library.Geometry.Point;
 import Library.UI.Backends.{Win32Constants, Win32Program};
-import Library.UI.Input.{MouseButton, PointerKind};
+import Library.UI.Input.Pointer;
 import Library.UI.Win32.RawWin32;
 
 /// How many of its last places Windows keeps of the mouse.

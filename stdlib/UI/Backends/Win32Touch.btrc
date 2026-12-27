@@ -6,7 +6,7 @@
 import Library.Core.Collections.Handle;
 import Library.Geometry.Point;
 import Library.UI.Backends.{Win32Constants, Win32Keys, Win32Pointer, Win32Scroll, Win32Views};
-import Library.UI.Input.{Drag, HeldKeys, MouseButton, Pointer, PointerKind};
+import Library.UI.Input.{Drag, HeldKeys, Pointer};
 import Library.UI.Inspection;
 import Library.UI.Tree.{PointerTakers, Session};
 import Library.UI.View.View;

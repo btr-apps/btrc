@@ -7,7 +7,7 @@ import Library.Core.Collections.Handle;
 import Library.Geometry.Point;
 import Library.UI.Backends.{Win32Areas, Win32Constants, Win32Keys, Win32Palette, Win32Pointer, Win32Program, Win32Scroll};
 import Library.UI.ControlCatalog;
-import Library.UI.Input.{HeldKeys, Keymap, MouseButton, Pointer, PointerKind};
+import Library.UI.Input.{HeldKeys, Keymap, Pointer};
 import Library.UI.Inspection;
 import Library.UI.Win32.RawWin32;
 import Library.UI.Tree.Session;
@@ -63,7 +63,7 @@ class Win32Input {
 				MouseButton? button = self.pressed;
 				self.pressed = null;
 				if (button != null) {
-					session.dispatchEvent(UISyntheticEvent.PointerCancel(self.mouseAt(at, button)));
+					session.dispatchEvent(UISyntheticEvent.PointerCancel(self.mouse(at, button)));
 				}
 				return self.scroll.release();
 			default:
@@ -72,7 +72,7 @@ class Win32Input {
 	}
 
 	/// The mouse at `at` of the window, when the message came that is handled now.
-	private Pointer mouseAt(Point at, MouseButton button = MouseButton.Primary, i64 clicks = 0, f64 pressure = 1.0) {
+	private Pointer mouse(Point at, MouseButton button = MouseButton.Primary, i64 clicks = 0, f64 pressure = 1.0) {
 		return Pointer(at, self.clock.nanosOf(u32(GetMessageTime())), heldKeys(), kindOfMessage(), button, clicks, pressure);
 	}
 
@@ -82,7 +82,7 @@ class Win32Input {
 		if (self.pressed != null) {
 			return false;
 		}
-		Pointer pointer = self.mouseAt(at, button);
+		Pointer pointer = self.mouse(at, button);
 		i64 clicks = self.clicks.take(button, at, pointer.time);
 		if (!session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(at, pointer.time, pointer.held, pointer.kind, button, clicks)))) {
 			return false;
@@ -100,7 +100,7 @@ class Win32Input {
 		}
 		self.pressed = null;
 		ReleaseCapture();
-		session.dispatchEvent(UISyntheticEvent.PointerUp(self.mouseAt(at, button)));
+		session.dispatchEvent(UISyntheticEvent.PointerUp(self.mouse(at, button)));
 		return true;
 	}
 
@@ -110,7 +110,7 @@ class Win32Input {
 		if (button == null) {
 			return false;
 		}
-		Pointer last = self.mouseAt(at, button);
+		Pointer last = self.mouse(at, button);
 		for (i64 i = self.path.read() - 1; i >= 0 && self.pressed != null; i -= 1) {
 			Point way = self.path.fromMessage(i);
 			Point place = Point(at.x + way.x / scale, at.y + way.y / scale);
@@ -122,7 +122,7 @@ class Win32Input {
 	/// Tells the session that the mouse is over `at` and presses nothing. A finger doesn't do that, and `Win32Touch` tells of a pen.
 	void hover(UISession session, Point at) {
 		if (kindOfMessage() == PointerKind.Mouse) {
-			session.dispatchEvent(UISyntheticEvent.Hover(self.mouseAt(at, pressure = 0.0)));
+			session.dispatchEvent(UISyntheticEvent.Hover(self.mouse(at, pressure = 0.0)));
 		}
 	}
 
@@ -140,7 +140,7 @@ class Win32Input {
 		// Away from the person is up, but to the right.
 		f64 x = isAcross ? way : (hasShift ? -way : 0.0);
 		f64 y = isSideways ? 0.0 : -way;
-		if (session.dispatchEvent(UISyntheticEvent.Wheel(self.mouseAt(at, pressure = 0.0), x, y))) {
+		if (session.dispatchEvent(UISyntheticEvent.Wheel(self.mouse(at, pressure = 0.0), x, y))) {
 			self.scroll.stop();
 		} else {
 			self.scroll.scroll(session, at, x, y, hasNotches);
@@ -183,4 +183,9 @@ class Win32Input {
 		// Windows would only beep for these.
 		return isTaken || isReturn || name == "escape" || name == "tab";
 	}
+}
+
+/// The mouse at `at` of the window, with the keys that are held now.
+Pointer mouseAt(Point at, i64 time) {
+	return Pointer(at, time, heldKeys());
 }

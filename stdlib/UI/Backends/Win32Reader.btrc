@@ -99,7 +99,7 @@ i32 readerKindOf(ControlHost host, Handle<View> node) {
 			return 50000;
 		case ControlKind.Picker:
 			return 50003;
-		case ControlKind.TextField, ControlKind.SearchField:
+		case ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField:
 			return 50004;
 		case ControlKind.Image, ControlKind.Canvas:
 			return 50006;
@@ -462,7 +462,7 @@ string readerValueOf(ControlHost host, Handle<View> node) {
 		f64 whole = tree.maxValueOf(node) - least;
 		return whole <= 0.0 ? "" : f"{i64(Math.round(100.0 * (tree.valueOf(node) - least) / whole))}%";
 	}
-	return controlIsTyped(kind) ? tree.textOf(node) : "";
+	return controlIsTyped(kind) && kind != ControlKind.PasswordField ? tree.textOf(node) : "";
 }
 
 /// Whether a reader says `text` with `node`, as its name or its value. Two texts are two elements, also when they are the same.

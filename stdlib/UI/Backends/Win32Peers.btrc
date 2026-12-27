@@ -27,6 +27,8 @@ class Win32Peer {
 	/// What Windows was told last of the control's place.
 	PixelPlace place = PixelPlace(0, 0, -1, -1);
 	bool isShown = false;
+	/// Whether Windows' timer moves it, which is an endless progress bar.
+	bool isMoving = false;
 	/// The last look at all places that has found it.
 	i64 seen = 0;
 
@@ -70,7 +72,7 @@ struct SeenNode {
 		case ControlKind.SegmentedControl:
 			return ("SysTabControl32", WS_TABSTOP | TCS_FIXEDWIDTH);
 		case ControlKind.ProgressIndicator:
-			return ("msctls_progress32", 0);
+			return ("msctls_progress32", PBS_MARQUEE);
 		default:
 			return ("", 0);
 	}

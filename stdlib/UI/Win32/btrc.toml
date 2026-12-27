@@ -42,6 +42,13 @@ os = ["windows"]
 modules = ["Library.UI.Win32.RawCommonControls"]
 load = ["comctl32.dll"]
 
+# What a field is for, which the input of Windows knows. Only an app that says it opens this.
+
+[[native.libraries]]
+os = ["windows"]
+modules = ["Library.UI.Win32.RawInputScope"]
+load = ["msctf.dll"]
+
 # Only version 6 has task dialogs.
 
 [[native.libraries]]
@@ -73,7 +80,7 @@ symbols = [
 	"FindWindowExW", "GetWindowThreadProcessId", "threadOf", "GetConsoleWindow", "GetSystemMetricsForDpi", "CreateIconIndirect", "DestroyIcon", "iconInside", "thisProgram", "RECT", "POINT", "MSG", "PAINTSTRUCT",
 	"WNDCLASSEXW", "ACTCTXW", "BITMAPINFO", "MARGINS", "MONITORINFO", "MONITORINFOEXW", "DEVMODEW", "SCROLLINFO", "DWM_TIMING_INFO", "POINTER_INFO", "POINTER_PEN_INFO",
 	"MOUSEMOVEPOINT", "GESTUREINFO", "GESTURECONFIG", "POINTS",
-	"TRACKMOUSEEVENT", "COMBOBOXINFO", "MENUITEMINFOW", "MENUINFO", "ICONINFO",
+	"TRACKMOUSEEVENT", "COMBOBOXINFO", "MENUITEMINFOW", "MENUINFO", "ICONINFO", "TPMPARAMS",
 ]
 
 [native.bindings.resources]
@@ -87,6 +94,7 @@ Win32Bitmap = { types = ["HBITMAP"], ownership = "borrowed" }
 Win32Object = { types = ["HGDIOBJ"], ownership = "borrowed" }
 Win32Font = { types = ["HFONT"], ownership = "borrowed" }
 Win32Monitor = { types = ["HMONITOR"], ownership = "borrowed" }
+Win32Gesture = { types = ["HGESTUREINFO"], ownership = "borrowed" }
 Win32Library = { types = ["HMODULE", "HINSTANCE"], ownership = "borrowed" }
 # The choice of the common controls, which stays until the program ends, and the number that stands for this process.
 Win32Handle = { types = ["HANDLE"], ownership = "borrowed" }
@@ -201,7 +209,7 @@ SetMenu = { status = "none", parameters = { arg1 = "nullable" } }
 DrawMenuBar = { status = "none" }
 SetMenuInfo = { status = "none", parameters = { arg1 = "handle:MENUINFO" } }
 # It handles the messages of the app until the menu is closed.
-TrackPopupMenuEx = { status = "none", blocking = "", parameters = { arg5 = "null" } }
+TrackPopupMenuEx = { status = "none", blocking = "", parameters = { arg5 = "handle:TPMPARAMS" } }
 ExcludeClipRect = { status = "none", parameters = { arg0 = "as:u64" } }
 GetCurrentProcess = { status = "nullWin" }
 SetForegroundWindow = { status = "none" }
@@ -243,6 +251,18 @@ CreateEventW = { status = "nullWin", parameters = { arg0 = "null", arg3 = "nulla
 SetEvent = { status = "none" }
 VirtualAlloc = { status = "nullWin", result = "view:ForeignWriteView", parameters = { arg0 = "null" } }
 WaitForSingleObject = { status = "none", thread = "worker" }
+
+[[native.bindings]]
+module = "Library.UI.Win32.RawInputScope"
+os = ["windows"]
+sdk-header = ["windows.h", "inputscope.h"]
+symbols = ["SetInputScope"]
+
+[native.bindings.resources]
+HWND.module = "Library.UI.Win32.RawWin32"
+
+[native.bindings.overrides]
+SetInputScope = { status = "none" }
 
 [[native.bindings]]
 module = "Library.UI.Win32.RawRegistry"

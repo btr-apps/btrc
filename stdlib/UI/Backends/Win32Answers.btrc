@@ -5,9 +5,9 @@
 import Library.Core.Collections.Handle;
 import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
-import Library.UI.Backends.{Win32Areas, Win32Constants, Win32ControlLook, Win32Controls, Win32FieldPrint, Win32Frames, Win32Input, Win32Keys, Win32Palette, Win32Peers, Win32Picture, Win32Program, Win32Scroll, Win32Text, Win32Touch, Win32Views, Win32Window, Win32WindowMenus};
+import Library.UI.Backends.{Win32Areas, Win32Constants, Win32ControlLook, Win32Controls, Win32FieldPrint, Win32Fields, Win32Frames, Win32Input, Win32Keys, Win32Palette, Win32Peers, Win32Picture, Win32Program, Win32Scroll, Win32Text, Win32Touch, Win32Views, Win32Window, Win32WindowMenus};
 import Library.UI.ControlCatalog;
-import Library.UI.Input.{HeldKeys, MouseButton};
+import Library.UI.Input.{HeldKeys, Pointer};
 import Library.UI.Inspection;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.{ControlHost, Session, ViewTree};
@@ -161,7 +161,14 @@ class Win32Answers {
 		}
 		switch (message) {
 			case WM_NCHITTEST:
-				return session.host.isShown(node) ? null : HTTRANSPARENT;
+				// What is behind a progress bar takes the presses on it.
+				return session.host.isShown(node) && peer.kind != ControlKind.ProgressIndicator ? null : HTTRANSPARENT;
+			case WM_TIMER:
+				if (peer.kind != ControlKind.ProgressIndicator) {
+					return null;
+				}
+				self.picture.moveOn(session.host, node, peer);
+				return 0;
 			case WM_SETFOCUS:
 				if (node != self.views.focusShown) {
 					self.views.focusShown = node;
@@ -287,10 +294,7 @@ class Win32Answers {
 				host.dispatchSelect(node, index);
 			}
 		} else if (controlIsTyped(peer.kind) && what == EN_CHANGE && node != self.composed) {
-			string text = windowText(control);
-			if (text != host.tree.textOf(node)) {
-				host.dispatchSetText(node, text);
-			}
+			takeText(host, node, control);
 		}
 	}
 

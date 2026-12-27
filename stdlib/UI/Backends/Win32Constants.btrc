@@ -113,6 +113,7 @@ const u32 BS_AUTOCHECKBOX = 0x0003;
 const u32 CS_DBLCLKS = 0x0008;
 const u32 ES_CENTER = 0x0001;
 const u32 ES_RIGHT = 0x0002;
+const u32 ES_PASSWORD = 0x0020;
 const u32 ES_AUTOHSCROLL = 0x0080;
 const u32 CBS_DROPDOWNLIST = 0x0003;
 
@@ -213,6 +214,8 @@ const u64 TB_ENDTRACK = 8;
 const u32 PBM_SETPOS = 0x0402;
 const u32 PBM_SETRANGE32 = 0x0406;
 const u32 PBM_GETPOS = 0x0408;
+const u32 PBS_MARQUEE = 0x0008;
+const u32 PBM_SETMARQUEE = 0x040A;
 
 // winuser.h: scroll bars.
 const i32 SB_HORZ = 0;
@@ -316,7 +319,9 @@ const i32 UIA_IS_ENABLED = 30010;
 const i32 UIA_AUTOMATION_ID = 30011;
 const i32 UIA_IS_CONTROL = 30016;
 const i32 UIA_IS_CONTENT = 30017;
+const i32 UIA_IS_PASSWORD = 30019;
 const i32 UIA_IS_OFFSCREEN = 30022;
+const i32 UIA_ARIA_STATES = 30102;
 /// The properties of a control whose changes a reader is told.
 const i32 UIA_VALUE_TEXT = 30045;
 const i32 UIA_RANGE_VALUE = 30047;
@@ -341,6 +346,7 @@ const u32 WTNCA_NODRAWICON = 2;
 const u32 WTNCA_NOSYSMENU = 4;
 const u32 WM_TIMER = 0x0113;
 const u32 WM_CUT = 0x0300;
+const u32 WM_COPY = 0x0301;
 const u32 WM_PASTE = 0x0302;
 const u32 WM_CLEAR = 0x0303;
 const u32 WM_UNDO = 0x0304;

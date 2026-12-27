@@ -4,12 +4,13 @@ import Library.Core.Collections.Handle;
 import Library.Geometry.Rect;
 import Library.Image.Color;
 import Library.Interop.Windows.WideString;
-import Library.UI.Backends.{Win32Areas, Win32Constants, Win32ControlLook, Win32Drawing, Win32Look, Win32Palette, Win32Peers, Win32Program, Win32Text};
+import Library.UI.Backends.{Win32Areas, Win32Constants, Win32ControlLook, Win32Drawing, Win32Fields, Win32Look, Win32Palette, Win32Peers, Win32Program, Win32Text};
 import Library.UI.ControlCatalog;
+import Library.UI.Input.TextPurpose;
 import Library.UI.Inspection;
 import Library.UI.Win32.{RawCommonControls, RawWin32};
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{NodeStorage, TextParts, ViewTree};
+import Library.UI.Tree.{ControlHost, FieldParts, NodeStorage, TextParts, ViewTree};
 import Library.UI.View.View;
 
 /// Windows knows a control by the slot of its node and this.
@@ -41,6 +42,8 @@ class Win32Controls {
 	bool isTelling { get; private set; } = false;
 	/// Windows tells once that the pointer has left a window, if it was asked.
 	private u64 asked = 0;
+	/// Whether a field was for something else than any text.
+	private bool hasPurposes = false;
 	private const PAINTSTRUCT painting = PAINTSTRUCT();
 	private const TRACKMOUSEEVENT leaving = TRACKMOUSEEVENT();
 
@@ -94,17 +97,17 @@ class Win32Controls {
 		}
 	}
 
-	/// Tells `control` what has changed of its node.
-	void update(ViewTree tree, Handle<View> node, ControlKind kind, HWND control, u64 changed, f64 scale) {
+	/// Tells `control` what has changed of its node. There is no `host` before the window has its session.
+	void update(ViewTree tree, ControlHost? host, Handle<View> node, ControlKind kind, HWND control, u64 changed, f64 scale) {
 		self.isTelling = true;
 		try {
-			self.tell(tree, node, kind, control, changed, scale);
+			self.tell(tree, host, node, kind, control, changed, scale);
 		} finally {
 			self.isTelling = false;
 		}
 	}
 
-	private void tell(ViewTree tree, Handle<View> node, ControlKind kind, HWND control, u64 changed, f64 scale) {
+	private void tell(ViewTree tree, ControlHost? host, Handle<View> node, ControlKind kind, HWND control, u64 changed, f64 scale) {
 		if ((changed & PROP_BIT_ENABLED) != 0) {
 			EnableWindow(control, tree.isEnabled(node) ? 1 : 0);
 		}
@@ -127,8 +130,8 @@ class Win32Controls {
 				if ((changed & PROP_BIT_CHECKED) != 0) {
 					SendMessageW(control, BM_SETCHECK, tree.isChecked(node) ? 1 : 0, 0);
 				}
-			case ControlKind.TextField, ControlKind.SearchField:
-				self.tellField(tree, node, control, changed);
+			case ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField:
+				self.tellField(tree, host, node, kind, control, changed);
 			case ControlKind.Slider:
 				if ((changed & (PROP_BIT_VALUE | PROP_BIT_MIN_VALUE | PROP_BIT_MAX_VALUE)) != 0) {
 					f64 low = tree.minValueOf(node);
@@ -145,13 +148,18 @@ class Win32Controls {
 		}
 	}
 
-	private void tellField(ViewTree tree, Handle<View> node, HWND control, u64 changed) {
+	private void tellField(ViewTree tree, ControlHost? host, Handle<View> node, ControlKind kind, HWND control, u64 changed) {
 		if ((changed & PROP_BIT_TEXT) != 0) {
-			string text = tree.textOf(node);
-			// What a person has typed is there already, and setting it again would move the cursor.
-			if (windowText(control) != text) {
-				SetWindowTextW(control, utf8ToWideNullTerminated(text.replace("\0", "")));
+			if (kind != ControlKind.PasswordField) {
+				showText(control, tree.textOf(node));
+			} else if (host != null) {
+				showSecretIn(host, node, control);
 			}
+		}
+		TextPurpose purpose = purposeOf(tree, node);
+		if ((changed & PROP_BIT_PURPOSE) != 0 && (purpose != TextPurpose.Plain || self.hasPurposes)) {
+			self.hasPurposes = true;
+			setPurposeOf(control, purpose);
 		}
 		if ((changed & PROP_BIT_TEXT_ALIGN) != 0) {
 			setEdge(control, ownAlignOf(tree, node));
@@ -223,6 +231,29 @@ class Win32Controls {
 	void takeLeave(HWND window) {
 		if (self.asked == window.rawAddress()) {
 			self.asked = 0;
+		}
+	}
+
+	/// Lets Windows' timer move the endless progress bar of `peer` once each `period` nanoseconds, or stops it.
+	void setMoving(Win32Peer peer, bool isMoving, i64 period) {
+		HWND? control = peer.control;
+		if (control != null && peer.isMoving != isMoving) {
+			peer.isMoving = isMoving;
+			SendMessageW(control, PBM_SETMARQUEE, isMoving ? 1 : 0, Math.max(1, period / 1000000));
+		}
+	}
+
+	/// Draws the next step of an endless progress bar into its own window, so that nothing else in the window is drawn for it. `ground` is the color
+	/// behind it.
+	void paintEndless(Win32Look look, HWND control, PixelPlace place, Color ground, f64 scale) {
+		HDC context = GetDC(control);
+		try {
+			self.drawIn(context.rawAddress(), place.width, place.height, scale, (painter, area) => {
+				painter.clear(ground);
+				look.drawEndless(painter, area, false, 1.0);
+			});
+		} finally {
+			ReleaseDC(control, context);
 		}
 	}
 

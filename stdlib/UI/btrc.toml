@@ -664,6 +664,7 @@ modules = [
 	"Backends/Win32Drawing.btrc",
 	"Backends/Win32Element.btrc",
 	"Backends/Win32FieldPrint.btrc",
+	"Backends/Win32Fields.btrc",
 	"Backends/Win32Frames.btrc",
 	"Backends/Win32Input.btrc",
 	"Backends/Win32Keys.btrc",

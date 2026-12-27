@@ -8,7 +8,7 @@ import Library.UI.Backends.{Win32Constants, Win32Peers, Win32Read, Win32Reader, 
 import Library.UI.ControlCatalog;
 import Library.UI.Items.ShownItem;
 import Library.UI.Win32.{RawReader, RawReaderValues};
-import Library.UI.Tree.{ControlHost, NodeHandlers, TextParts, ViewTree};
+import Library.UI.Tree.{ControlHost, NodeHandlers, NodeMenu, TextParts, ValueText, ViewTree};
 import Library.UI.View.View;
 
 /// One view, or the whole window when `node` is none. Windows keeps its object for as long as a reader has it, so the object asks
@@ -237,6 +237,12 @@ class Win32Element {
 					if (reader.isSaidBeside(host, self.node)) {
 						reader.write(result, IS_BOOL, 0);
 					}
+				case UIA_IS_PASSWORD:
+					reader.write(result, IS_BOOL, kind == ControlKind.PasswordField ? TRUE_IN_COM : 0);
+				case UIA_ARIA_STATES:
+					if (kind == ControlKind.ProgressIndicator && isEndless(tree, self.node)) {
+						reader.writeText(result, "busy=true");
+					}
 				case UIA_HEADING:
 					if (kind == ControlKind.Label && isHeading(tree, self.node)) {
 						reader.write(result, IS_NUMBER, u64(UIA_FIRST_HEADING));
@@ -377,14 +383,14 @@ class Win32Element {
 					(state) => @weak(self)?.giveState(state) || IS_GONE);
 				self.turning = turning;
 				turningPart(turning, any, into);
-			} else if (id == UIA_VALUE && (controlIsTyped(kind) || !readerValueOf(host, self.node).isEmpty)) {
+			} else if (id == UIA_VALUE && kind != ControlKind.PasswordField && (controlIsTyped(kind) || !readerValueOf(host, self.node).isEmpty)) {
 				ValueSink value = self.value || ValueSink(
 					(text) => @weak(self)?.takeText(text) || IS_GONE,
 					(text) => @weak(self)?.giveText(text) || IS_GONE,
 					(isFixed) => @weak(self)?.giveFixed(isFixed, true) || IS_GONE);
 				self.value = value;
 				valuePart(value, any, into);
-			} else if (id == UIA_RANGE && (kind == ControlKind.Slider || kind == ControlKind.ProgressIndicator || kind == ControlKind.LevelIndicator)) {
+			} else if (id == UIA_RANGE && (kind == ControlKind.Slider || kind == ControlKind.ProgressIndicator && !isEndless(host.tree, self.node) || kind == ControlKind.LevelIndicator)) {
 				RangeSink range = self.range || RangeSink(
 					(to) => @weak(self)?.takeNumber(to) || IS_GONE,
 					(now) => @weak(self)?.giveRange(0, now) || IS_GONE,
@@ -416,7 +422,7 @@ class Win32Element {
 					(result) => @weak(self)?.giveList(result) || IS_GONE);
 				self.choosing = choosing;
 				choosingPart(choosing, any, into);
-			} else if (id == UIA_EXPAND && (kind == ControlKind.Disclosure || shownItemOf(host, self.node).isOpen != null)) {
+			} else if (id == UIA_EXPAND && (kind == ControlKind.Disclosure || opensMenu(host.tree, self.node) || shownItemOf(host, self.node).isOpen != null)) {
 				OpenSink opening = self.opening || OpenSink(
 					() => @weak(self)?.open(true) || IS_GONE,
 					() => @weak(self)?.open(false) || IS_GONE,
@@ -449,9 +455,15 @@ class Win32Element {
 		});
 	}
 
-	/// Opens or closes the row of a tree with its own button.
+	/// Opens or closes the row of a tree with its own button, or opens the menu of a button.
 	@noThrow private i32 open(bool isOpen) {
 		return self.with((reader, host) => {
+			if (opensMenu(host.tree, self.node)) {
+				if (isOpen) {
+					self.press();
+				}
+				return;
+			}
 			Handle<View> opener = host.tree.kindOf(self.node) == ControlKind.Disclosure ? self.node : openerIn(host.tree, self.node);
 			if (!opener.isNone && host.tree.isChecked(opener) != isOpen) {
 				host.dispatchToggle(opener);
