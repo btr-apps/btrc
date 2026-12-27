@@ -318,7 +318,7 @@ class Stdlib(unittest.TestCase):
     ANDROID = {"aaudio"}
     WINDOWS = set(("m kernel32 ws2_32 winhttp bcrypt crypt32 ole32 shell32 user32 gdi32 dwmapi d3d12 dxgi iphlpapi "
                    "psapi hid setupapi winusb avrt uuid winmm uxtheme d2d1 dwrite advapi32 uiautomationcore oleaut32 "
-                   "api-ms-win-core-winrt-l1-1-0 api-ms-win-core-winrt-string-l1-1-0").split())
+                   "shlwapi shcore api-ms-win-core-winrt-l1-1-0 api-ms-win-core-winrt-string-l1-1-0").split())
 
     def holds(self, target: str, flags: list[str], source: Path | None = None) -> None:
         for before, flag in zip(["", *flags], flags):
