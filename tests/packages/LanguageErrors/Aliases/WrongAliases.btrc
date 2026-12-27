@@ -1,0 +1,16 @@
+//! An alias needs a type, never stands for itself, and is no value.
+
+alias Missing = Nowhere; // 17: error E0102: unknown type 'Nowhere'
+
+alias Self = Self; // 14: error E0102: 'Self' stands for itself
+
+alias Open = Vector; // 14: error E0102: 'Vector' takes 1 type argument, not 0
+
+alias Twice = i64;
+
+alias Again = i64;
+alias Again = f32; // 7: error E0111: 'Again' is already declared in LanguageErrors.Aliases.WrongAliases
+
+void readsAnAlias() {
+	var value = Twice; // 14: error E0101: 'Twice' is a type, not a variable
+}

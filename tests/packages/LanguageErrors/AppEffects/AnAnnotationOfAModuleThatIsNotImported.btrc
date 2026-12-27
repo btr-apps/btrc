@@ -1,0 +1,3 @@
+//! `Neighbor.Rules` declares `@network`, and this module doesn't import it.
+
+@network void send() {} // 2: error E0101: unknown annotation '@network'
