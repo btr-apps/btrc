@@ -67,3 +67,9 @@
 "test_audio_mac.AudioUnitTests.test_a_refused_microphone_is_an_error_of_its_own_type" = "changed package: the module that asks for the microphone belongs to Library.Audio.Devices alone, so the test is a part of a copy of it"
 "test_audio_threads.AudioThreadsTest.test_the_reader_gives_a_plan_back_with_its_only_reference" = "header: it counts the calls of the runtime's own C functions, with a C header and a compiler that the test puts in front"
 "test_audio_mac.AudioUnitTests.test_a_slice_fills_the_buffer_of_each_channel" = "changed package: it calls the callback of the system inside a copy of Library.Audio.Devices"
+
+# Tests that have moved and whose Python form stays until a run on that system.
+[kept]
+"test_stdlib_audio_hw_xplat.CrossPlatformAudioHardwareTests.test_live_macos_coreaudio_iokit_and_virtual_dsp" = "macos: its moved form has not run on a Mac yet"
+"test_audio_graph.DeviceStreamTest.test_the_default_output_of_this_mac_calls_back_in_step_with_the_clock" = "macos: its moved form has not run on a Mac yet"
+"test_audio_graph.DeviceStreamTest.test_each_block_that_this_mac_gets_too_late_is_one_xrun" = "macos: its moved form has not run on a Mac yet"
