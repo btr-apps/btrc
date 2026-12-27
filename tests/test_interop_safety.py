@@ -888,11 +888,14 @@ class WhatTheCompilerSees(Interop):
         for circle in ("typedef one two;\ntypedef two one;\n", "typedef one one;\n", "typedef one *two;\ntypedef two one;\n",
                        "typedef one two;\ntypedef two three;\ntypedef three four[2];\ntypedef four one;\ntypedef four one;\n",
                        "typedef int one;\ntypedef one *two;\ntypedef two one;\n"):
-            for taken in ("one", "one *"):
+            for taken in ("one", "one *", "_one", "_one *"):  # nobody asks which header should declare a name with `_`
                 with self.subTest(circle=circle, taken=taken):
+                    name = taken.removesuffix(" *")
                     header = f"{circle}int take({taken}from);\n".replace("onefrom", "one from")
-                    said = "\n".join(self.package('symbols = ["take"]\n', header, "void main() {}\n").diagnostics)
-                    reason = (f"fixed-size array 'from' of 'take' ({taken}) not bindable" if "[2]" in circle
+                    said = "\n".join(self.package('symbols = ["take"]\n', re.sub(r"\b_?one\b", name, header), "void main() {}\n").diagnostics)
+                    reason = ("box.h uses the type 'one', which none of the headers before it declares"
+                              if name == "one" and "int one" not in circle
+                              else f"fixed-size array 'from' of 'take' ({taken}) not bindable" if "[2]" in circle
                               else "cannot classify parameter 'from' of 'take'")
                     self.assertRegex(said, re.escape(reason) + r"|box\.h:\d+:\d+: error: ")
 
