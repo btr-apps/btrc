@@ -318,10 +318,14 @@ tests = [
 ]
 
 [[cannot]]
-why = "looks at this computer: at the driver's socket while the program runs, and the guest gives files back at the end"
+why = "looks at this computer: gives btrc-drive in the guest the path of a socket or an app here. tests/packages/Tools/DriveTest.btrc has both sides there"
 on = ["windows"]
 tests = [
 	"tests.test_btrc_drive.TestBtrcDriveAndTestingUI.test_live_e2e_btrc_drive_binary_cli_roi_filmstrip_run_and_mcp",
+	"tests.test_testing_checks.Drive.test_the_exit_code_says_what_happened",
+	"tests.test_testing_journeys.Journeys.test_expect_and_query_compare_what_the_app_shows",
+	"tests.test_testing_journeys.Journeys.test_input_that_nobody_took_fails",
+	"tests.test_testing_journeys.Journeys.test_wait_lasts_until_what_it_expects_or_its_limit",
 ]
 
 [[cannot]]
