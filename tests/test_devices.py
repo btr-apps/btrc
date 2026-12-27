@@ -289,7 +289,7 @@ class TestDevices(unittest.TestCase):
                 if why := device(name).missing():
                     self.skipTest(f"no {name} here: {why}")
                 if device(name).target == "android":
-                    self.skipTest("App.file doesn't open files there yet")
+                    self.skipTest("this app has no window, and tests/test_ui_android.py reads the files of one that has")
                 self.assertEqual(run_on(name, BROUGHT).output.splitlines(), ["one file", "a file in a folder", "loaded: one file"])
 
     def test_a_device_that_is_missing_is_an_error(self):
