@@ -1,0 +1,430 @@
+//! One side of an HTTP/2 connection as a test plays it (RFC 9113): any frames, right or wrong, and code of its own that reads what comes.
+
+import Library.Core.Bytes.{ByteReader, ByteWriter};
+import NetTests.Wire;
+
+const string PREFACE = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+
+/// The kinds of frames (RFC 9113, 6).
+const u8 DATA = 0;
+const u8 HEADERS = 1;
+const u8 PRIORITY = 2;
+const u8 RESET = 3;
+const u8 SETTINGS = 4;
+const u8 PUSH = 5;
+const u8 PING = 6;
+const u8 GO_AWAY = 7;
+const u8 WINDOW = 8;
+const u8 CONTINUATION = 9;
+
+/// The flags of frames.
+const u8 END = 1;
+const u8 ACK = 1;
+const u8 END_HEADERS = 4;
+const u8 PADDED = 8;
+const u8 HAS_PRIORITY = 32;
+
+/// The codes of errors (RFC 9113, 7).
+const i64 NO_ERROR = 0;
+const i64 PROTOCOL_ERROR = 1;
+const i64 FLOW_CONTROL_ERROR = 3;
+const i64 STREAM_CLOSED = 5;
+const i64 FRAME_SIZE_ERROR = 6;
+const i64 REFUSED_STREAM = 7;
+const i64 CANCEL = 8;
+const i64 COMPRESSION_ERROR = 9;
+const i64 ENHANCE_YOUR_CALM = 11;
+
+/// The settings (RFC 9113, 6.5.2).
+const u16 TABLE_SIZE = 1;
+const u16 ENABLE_PUSH = 2;
+const u16 MAX_STREAMS = 3;
+const u16 INITIAL_WINDOW = 4;
+const u16 FRAME_SIZE = 5;
+
+/// The names of the static table (RFC 7541, appendix A), from number 1 on.
+const string STATIC_NAMES = ":authority :method :method :path :path :scheme :scheme :status :status :status :status :status :status :status accept-charset accept-encoding accept-language accept-ranges accept access-control-allow-origin age allow authorization cache-control content-disposition content-encoding content-language content-length content-location content-range content-type cookie date etag expect expires from host if-match if-modified-since if-none-match if-range if-unmodified-since last-modified link location max-forwards proxy-authenticate proxy-authorization range referer refresh retry-after server set-cookie strict-transport-security transfer-encoding user-agent vary via www-authenticate";
+/// The values that its first entries have, those of 1 to 16.
+const string STATIC_VALUES = "-,GET,POST,/,/index.html,http,https,200,204,206,304,400,404,500,-,gzip";
+
+MemoryRange<u8> frame(u8 kind, i64 flags = 0, i64 stream = 0, MemoryRange<u8>? data = null) {
+	ByteWriter out = ByteWriter();
+	out.writeU24BE(u32(data == null ? 0 : data.length));
+	out.writeU8(kind);
+	out.writeU8(u8(flags));
+	out.writeU32BE(u32(stream));
+	if (data != null) {
+		out.writeBytes(data);
+	}
+	return out.take();
+}
+
+/// A number whose first byte has `bits` for it, behind `first` (RFC 7541, 5.1).
+MemoryRange<u8> packedNumber(i64 first, i64 bits, i64 value) {
+	ByteWriter out = ByteWriter();
+	i64 most = (1 << bits) - 1;
+	if (value < most) {
+		out.writeU8(u8(first | value));
+		return out.take();
+	}
+	out.writeU8(u8(first | most));
+	i64 left = value - most;
+	while (left >= 128) {
+		out.writeU8(u8(left % 128 + 128));
+		left /= 128;
+	}
+	out.writeU8(u8(left));
+	return out.take();
+}
+
+/// A text as it is, without the code for texts.
+MemoryRange<u8> packedText(string text) {
+	return joined([packedNumber(0, 7, text.length), text.toBytes()]);
+}
+
+/// Headers, each with its name and its value. With 0x40 as `first` they go into the table of the other side.
+MemoryRange<u8> packed(Vector<(string, string)> headers, u8 first = 0) {
+	ByteWriter out = ByteWriter();
+	for header in headers {
+		var (name, value) = header;
+		out.writeU8(first);
+		out.writeBytes(packedText(name));
+		out.writeBytes(packedText(value));
+	}
+	return out.take();
+}
+
+MemoryRange<u8> asks(string path, string method = "GET", Vector<(string, string)>? more = null) {
+	Vector<(string, string)> headers = [(":method", method), (":scheme", "http"), (":path", path), (":authority", "localhost")];
+	headers.extend(more || Vector<(string, string)>());
+	return packed(headers);
+}
+
+/// A whole request.
+MemoryRange<u8> gets(i64 stream, string path, Vector<(string, string)>? more = null) {
+	return frame(HEADERS, END | END_HEADERS, stream, asks(path, "GET", more));
+}
+
+/// The head of a request with a body.
+MemoryRange<u8> posts(i64 stream, string path, Vector<(string, string)>? more = null) {
+	return frame(HEADERS, END_HEADERS, stream, asks(path, "POST", more));
+}
+
+MemoryRange<u8> settings(Vector<(u16, i64)>? values = null) {
+	ByteWriter out = ByteWriter();
+	for setting in values || Vector<(u16, i64)>() {
+		var (number, value) = setting;
+		out.writeU16BE(number);
+		out.writeU32BE(u32(value));
+	}
+	return frame(SETTINGS, data = out.take());
+}
+
+/// The same bytes `count` times.
+MemoryRange<u8> times(i64 count, MemoryRange<u8> frame) {
+	ByteWriter out = ByteWriter();
+	for (i64 i = 0; i < count; i += 1) {
+		out.writeBytes(frame);
+	}
+	return out.take();
+}
+
+MemoryRange<u8> number32(i64 value) {
+	ByteWriter out = ByteWriter();
+	out.writeU32BE(u32(value));
+	return out.take();
+}
+
+MemoryRange<u8> window(i64 stream, i64 count) {
+	return frame(WINDOW, 0, stream, number32(count));
+}
+
+MemoryRange<u8> resets(i64 stream, i64 code = CANCEL) {
+	return frame(RESET, 0, stream, number32(code));
+}
+
+/// The start of a client, with these settings.
+MemoryRange<u8> clientStart(Vector<(u16, i64)>? values = null) {
+	return joined([PREFACE.toBytes(), settings(values)]);
+}
+
+/// The head of an answer.
+MemoryRange<u8> answerHead(i64 stream, Vector<(string, string)>? more = null, i64 status = 200, bool ends = false) {
+	Vector<(string, string)> headers = [(":status", f"{status}")];
+	headers.extend(more || Vector<(string, string)>());
+	return frame(HEADERS, END_HEADERS | (ends ? END : 0), stream, packed(headers));
+}
+
+/// Reads headers as this library writes them: without a table of its own and without the code for texts.
+class HeaderBlock {
+	private const ByteReader bytes;
+	private const Vector<string> names = STATIC_NAMES.split(" ");
+	private const Vector<string> values = STATIC_VALUES.split(",");
+
+	HeaderBlock(MemoryRange<u8> data) {
+		self.bytes = ByteReader(data);
+	}
+
+	private i64 number(i64 first, i64 bits) {
+		i64 most = (1 << bits) - 1;
+		i64 value = first & most;
+		if (value < most) {
+			return value;
+		}
+		i64 unit = 1;
+		i64 next = 128;
+		while (next >= 128) {
+			next = i64(self.bytes.readU8());
+			value += next % 128 * unit;
+			unit *= 128;
+		}
+		return value;
+	}
+
+	private string text() {
+		i64 first = i64(self.bytes.readU8());
+		if (first >= 128) {
+			throw StateError("a text is in the code for texts");
+		}
+		return self.bytes.readString(self.number(first, 7));
+	}
+
+	Vector<(string, string)> headers() {
+		Vector<(string, string)> found = [];
+		while (!self.bytes.isEOF) {
+			i64 first = i64(self.bytes.readU8());
+			if (first >= 0x80) {
+				i64 place = self.number(first, 7);
+				found.push((self.names[place - 1], self.values[place - 1]));
+			} else if (first >= 0x20 && first < 0x40) {
+				if (self.number(first, 5) != 0) {
+					throw StateError("the table of headers grows");
+				}
+			} else {
+				i64 place = self.number(first, 4);
+				string name = place == 0 ? self.text() : self.names[place - 1];
+				found.push((name, self.text()));
+			}
+		}
+		return found;
+	}
+}
+
+/// What has come for one stream.
+class WireStream {
+	Vector<(string, string)> headers = [];
+	const ByteWriter bytes = ByteWriter();
+	/// The status of each head that has come.
+	const Vector<string> heads = [];
+	bool hasEnded = false;
+	i64? reset = null;
+
+	WireStream() {}
+
+	MemoryRange<u8> body { get => self.bytes.toMemoryRange(); }
+
+	string text { get => self.bytes.toString(); }
+
+	/// The value of a header, or an empty text.
+	string header(string name) {
+		for each in self.headers {
+			var (known, value) = each;
+			if (known == name) {
+				return value;
+			}
+		}
+		return "";
+	}
+}
+
+/// Sends any bytes, and sorts what comes from the other side.
+class HTTP2Wire {
+	const Wire wire;
+	/// Whether it gives the other side room for more as soon as something has come, and says that it has heard its settings.
+	private bool gives;
+	private const Map<i64, WireStream> streams = {};
+	/// The requests that `next` has given.
+	private const Set<i64> given = Set<i64>();
+	/// Why the other side says goodbye, and the last stream that it has taken.
+	i64? gone = null;
+	i64? last = null;
+	const Vector<string> pongs = [];
+	const Vector<MemoryRange<u8>> settingsHeard = [];
+
+	HTTP2Wire(Wire wire, bool gives = true) {
+		self.wire = wire;
+		self.gives = gives;
+	}
+
+	/// Connects to a server and sends `start`, or the usual start of a client.
+	static HTTP2Wire to(Wire wire, MemoryRange<u8>? start = null, bool gives = true) {
+		HTTP2Wire made = HTTP2Wire(wire, gives);
+		wire.send(start || clientStart());
+		return made;
+	}
+
+	@noThrow void close() {
+		self.wire.close();
+	}
+
+	/// From now on it says nothing by itself, or does so again.
+	void setGiving(bool gives) {
+		self.gives = gives;
+	}
+
+	void send(Vector<const MemoryRange<u8>> frames) {
+		self.wire.send(joined(frames));
+	}
+
+	WireStream stream(i64 number) {
+		WireStream? known = self.streams[number];
+		if (known != null) {
+			return known;
+		}
+		WireStream made = WireStream();
+		self.streams[number] = made;
+		return made;
+	}
+
+	/// Begins as the server does: takes the start of the client and says these settings.
+	static HTTP2Wire host(Wire wire, Vector<(u16, i64)>? values = null) {
+		if (string.fromBytes(wire.take(PREFACE.length)) != PREFACE) {
+			throw StateError("the client began with something else");
+		}
+		return HTTP2Wire.to(wire, settings(values));
+	}
+
+	/// The next request that is there as a whole, and hasn't been given yet.
+	i64 next() {
+		while (true) {
+			i64? first = null;
+			for number, stream in self.streams {
+				if (stream.hasEnded && !self.given.has(number) && (first == null || number < first)) {
+					first = number;
+				}
+			}
+			if (first != null) {
+				self.given.add(first);
+				return first;
+			}
+			self.read();
+		}
+	}
+
+	/// Whether a request is there as a whole and `next` hasn't given it.
+	bool hasNext() {
+		for number, stream in self.streams {
+			if (stream.hasEnded && !self.given.has(number)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/// Answers a request with a body.
+	void reply(i64 number, MemoryRange<u8> body, i64 status = 200) {
+		self.send([answerHead(number, status = status), frame(DATA, END, number, body)]);
+	}
+
+	void replyText(i64 number, string body) {
+		self.reply(number, body.toBytes());
+	}
+
+	/// Whether anything has come for a stream.
+	bool knows(i64 number) {
+		return self.streams.has(number);
+	}
+
+	/// Takes the next frame, and returns its kind.
+	u8 read() {
+		ByteReader head = ByteReader(self.wire.take(9));
+		i64 length = i64(head.readU24BE());
+		u8 kind = head.readU8();
+		i64 flags = i64(head.readU8());
+		i64 number = i64(head.readU32BE());
+		MemoryRange<u8> data = self.wire.take(length);
+		WireStream stream = number == 0 ? WireStream() : self.stream(number);
+		switch (kind) {
+			case HEADERS:
+				if ((flags & END_HEADERS) == 0) {
+					throw StateError("headers come in parts");
+				}
+				stream.headers = HeaderBlock(data).headers();
+				stream.heads.push(stream.header(":status"));
+			case DATA:
+				stream.bytes.writeBytes(data);
+				if (self.gives && length > 0) {
+					self.send([window(0, length)]);
+					if ((flags & END) == 0) {
+						self.send([window(number, length)]);
+					}
+				}
+			case RESET:
+				stream.reset = i64(ByteReader(data).readU32BE());
+			case GO_AWAY:
+				ByteReader goodbye = ByteReader(data);
+				self.last = i64(goodbye.readU32BE());
+				self.gone = i64(goodbye.readU32BE());
+			case PING:
+				self.pongs.push(string.fromBytes(data));
+			case SETTINGS:
+				self.settingsHeard.push(data);
+				if (self.gives && (flags & ACK) == 0) {
+					self.send([frame(SETTINGS, ACK)]);
+				}
+			default:
+		}
+		if ((kind == DATA || kind == HEADERS) && (flags & END) != 0) {
+			stream.hasEnded = true;
+		}
+		return kind;
+	}
+
+	/// The whole answer to a request, or what came of it until the server reset it.
+	WireStream answer(i64 number) {
+		WireStream stream = self.stream(number);
+		while (!stream.hasEnded && stream.reset == null) {
+			self.read();
+		}
+		return stream;
+	}
+
+	i64 status(i64 number) {
+		return numberIn(self.answer(number).header(":status"));
+	}
+
+	/// Reads until this many bytes have come for the streams together, and then what else the server sends without being asked. Returns how
+	/// many they are then.
+	i64 waitFor(Vector<i64> numbers, i64 count) {
+		while (self.count(numbers) < count) {
+			self.read();
+		}
+		self.settle();
+		return self.count(numbers);
+	}
+
+	private i64 count(Vector<i64> numbers) {
+		return numbers.reduce<i64>(0, (sum, number) => sum + self.stream(number).bytes.length);
+	}
+
+	/// Waits until the other side has read all that was sent, and has said what it has to say to that.
+	void settle() {
+		for (i64 time = 0; time < 2; time += 1) {
+			i64 count = self.pongs.length;
+			self.send([frame(PING, data = "settled?".toBytes())]);
+			while (self.pongs.length == count) {
+				self.read();
+			}
+		}
+	}
+
+	/// Reads to the end of the connection, and returns why the other side ended it.
+	i64? ends() {
+		try {
+			while (true) {
+				self.read();
+			}
+		} catch (EndOfWire over) {} catch (PlatformError reset) {}
+		return self.gone;
+	}
+}
