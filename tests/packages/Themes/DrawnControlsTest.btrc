@@ -143,3 +143,18 @@ class KeyWindow {
 		backend.createNativeNode(Handle(), ControlKind.WebView);
 	}, "WebView");
 }
+
+@test void aPasswordThatIsThereAtTheStartGetsTheNextLetter() {
+	State<SecretText> password = State(SecretText("ab".toBytes()));
+	KeyWindow window = KeyWindow(UI.column([UI.passwordField(password, "Password")]), Commands());
+	try {
+		Expect.equal(window.typed, "\u{2022}".repeat(2));
+		window.press("End");
+		MemoryRange<u16> letter = MemoryRange.allocate<u16>(1);
+		letter[0] = 'c';
+		Expect.isTrue(window.backend.typedSecret(letter));
+		Expect.isTrue(password.value == SecretText("abc".toBytes()));
+	} finally {
+		window.session.close();
+	}
+}
