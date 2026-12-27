@@ -1,7 +1,8 @@
 //! WindowsNowPlaying: what plays, in the media controls of Windows, and the media keys, through the classes of `Windows.Media`.
 
 import Library.Audio.NowPlaying.{BackgroundPlace, NowPlayingSystem};
-import Library.Audio.NowPlaying.Windows.{RawControls, RawFactory, RawStream};
+import Library.Audio.NowPlaying.Windows.{RawControls, RawFactory};
+import Library.Core.Bytes.Bytes;
 import Library.Core.Concurrency.MainQueue;
 import Library.Interop.WindowsRuntime.RuntimeObject;
 
@@ -191,10 +192,17 @@ IInspectable there(IInspectable? object) {
 
 /// The factory of a class of the Windows Runtime. The first call for a class loads its library.
 IInspectable classOf(string name) {
-	GUID factory = GUID(0x35, 0, 0); // IActivationFactory
-	factory.Data4[0] = 0xC0;
-	factory.Data4[7] = 0x46;
-	return there(RoGetActivationFactory(textFor(name), factory));
+	return there(RoGetActivationFactory(textFor(name), numberOf("00000035-0000-0000-c000-000000000046"))); // IActivationFactory
+}
+
+/// The number of an interface, for the functions of Windows here.
+GUID numberOf(string number) {
+	MemoryRange<u8> bytes = numberBytes(number);
+	GUID made = GUID(Bytes.readU32LE(bytes, 0), Bytes.readU16LE(bytes, 4), Bytes.readU16LE(bytes, 6));
+	for (i64 i = 0; i < 8; i += 1) {
+		made.Data4[i] = bytes[8 + i];
+	}
+	return made;
 }
 
 /// An object of a class that needs nothing to begin with.
@@ -205,7 +213,8 @@ IInspectable madeBy(string name) {
 /// A picture for Windows, which reads it from memory once it shows it.
 IInspectable pictureOf(const MemoryRange<u8> cover) {
 	IStream? bytes = SHCreateMemStream(cover);
-	IInspectable? stream = bytes == null ? null : CreateRandomAccessStreamOverStream(bytes, BSOS_DEFAULT());
+	GUID kind = numberOf("905a0fe1-bc53-11df-8c49-001e4fc686da"); // IRandomAccessStream
+	IInspectable? stream = bytes == null ? null : CreateRandomAccessStreamOverStream(bytes, i32(BSOS_DEFAULT()), kind);
 	IInspectable pictures = asPictures(classOf("Windows.Storage.Streams.RandomAccessStreamReference"));
-	return there(pictureFromStream(pictures, asStream(there(stream))));
+	return there(pictureFromStream(pictures, there(stream)));
 }

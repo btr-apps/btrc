@@ -14,19 +14,22 @@ system = "api-ms-win-core-winrt-l1-1-0"
 
 [[native.libraries]]
 os = ["windows"]
-modules = ["Library.Audio.NowPlaying.Windows.RawStream"]
+modules = ["Library.Audio.NowPlaying.Windows.RawFactory"]
 system = "shlwapi"
 
 [[native.libraries]]
 os = ["windows"]
-modules = ["Library.Audio.NowPlaying.Windows.RawStream"]
+modules = ["Library.Audio.NowPlaying.Windows.RawFactory"]
 system = "shcore"
 
 [[native.bindings]]
 module = "Library.Audio.NowPlaying.Windows.RawFactory"
 os = ["windows"]
-sdk-header = ["windows.h", "inspectable.h", "activation.h", "roapi.h"]
-symbols = ["RoGetActivationFactory", "IActivationFactory_ActivateInstance", "CoIncrementMTAUsage"]
+sdk-header = ["windows.h", "inspectable.h", "activation.h", "roapi.h", "objidl.h", "shlwapi.h", "shcore.h"]
+symbols = [
+	"RoGetActivationFactory", "IActivationFactory_ActivateInstance", "CoIncrementMTAUsage", "SHCreateMemStream",
+	"CreateRandomAccessStreamOverStream", "BSOS_DEFAULT",
+]
 
 [native.bindings.resources]
 # "All the threads in the process that have been initialized as free-threaded reside in a single apartment. Therefore, there is no need to
@@ -40,17 +43,6 @@ COMMtaUsage = { types = ["CO_MTA_USAGE_COOKIE"], release = "CoDecrementMTAUsage"
 RoGetActivationFactory = { blocking = "io", parameters = { activatableClassId = "nullable", factory = "out_handle:IInspectable" } }
 IActivationFactory_ActivateInstance = { blocking = "io", parameters = { instance = "out" } }
 CoIncrementMTAUsage = { parameters = { arg0 = "out" } }
-
-[[native.bindings]]
-module = "Library.Audio.NowPlaying.Windows.RawStream"
-os = ["windows"]
-sdk-header = ["windows.h", "inspectable.h", "objidl.h", "shlwapi.h", "shcore.h"]
-symbols = ["SHCreateMemStream", "CreateRandomAccessStreamOverStream", "BSOS_DEFAULT"]
-
-[native.bindings.resources]
-IInspectable.module = "Library.Audio.NowPlaying.Windows.RawFactory"
-
-[native.bindings.overrides]
 SHCreateMemStream = { parameters = { pInit = "buffer:cbInit" } }
 CreateRandomAccessStreamOverStream = { parameters = { ppv = "out_handle:IInspectable" } }
 
@@ -64,7 +56,7 @@ symbols = [
 	"removeKeyHandler", "addPlaceHandler", "removePlaceHandler", "updateTimeline", "setEndTime", "setMaxSeekTime", "setPosition",
 	"keyOfEvent", "placeOfEvent", "clearDisplay", "setDisplayType", "musicOfDisplay", "setThumbnail", "updateDisplay", "setTitle",
 	"setArtist", "setAlbumTitle", "pictureFromStream", "asPlayer2", "asPlayer3", "asCommandManager", "asControls", "asControls2",
-	"asTimeline", "asKeyEvent", "asPlaceEvent", "asDisplay", "asMusic", "asMusic2", "asStream", "asPicture", "asPictures",
+	"asTimeline", "asKeyEvent", "asPlaceEvent", "asDisplay", "asMusic", "asMusic2", "asPicture", "asPictures",
 ]
 
 [native.bindings.resources]
@@ -113,7 +105,6 @@ asPlaceEvent = { of = "IWinRT_Object_QueryInterface", parameters = { id = "const
 asDisplay = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Windows_Media_ISystemMediaTransportControlsDisplayUpdater", result = "out_handle:IInspectable" } }
 asMusic = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Windows_Media_IMusicDisplayProperties", result = "out_handle:IInspectable" } }
 asMusic2 = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Windows_Media_IMusicDisplayProperties2", result = "out_handle:IInspectable" } }
-asStream = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Windows_Storage_Streams_IRandomAccessStream", result = "out_handle:IInspectable" } }
 asPicture = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Windows_Storage_Streams_IRandomAccessStreamReference", result = "out_handle:IInspectable" } }
 asPictures = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Windows_Storage_Streams_IRandomAccessStreamReferenceStatics", result = "out_handle:IInspectable" } }
 
