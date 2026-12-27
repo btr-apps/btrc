@@ -91,7 +91,7 @@ class KeyWindow {
 	Commands commands = Commands();
 	commands.action("count", "Count", () => {
 		count.value += 1;
-		commands.record(() => {
+		@weak(commands)?.record(() => {
 			count.value -= 1;
 		}, () => {
 			count.value += 1;

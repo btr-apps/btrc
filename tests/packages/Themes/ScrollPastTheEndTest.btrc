@@ -26,7 +26,7 @@ class LongPage {
 		UISession session = UISession.withBackend(backend, SIDE, SIDE, 120.0, backend, ThemeMode.Light);
 		self.session = session;
 		backend.attachSession(session);
-		UI.window("Page", SIDE, SIDE).body(UI.scroll(UI.column([UI.spacer().height(100.0).background(Ink.Danger), UI.spacer().height(800.0)], gap = 0.0))).mount(session.host);
+		UI.window("Page", SIDE, SIDE).body(UI.scroll(UI.column([UI.column([]).height(100.0).background(Ink.Danger), UI.column([]).height(800.0)], gap = 0.0))).mount(session.host);
 		session.sync();
 		backend.advance(0.0);
 	}

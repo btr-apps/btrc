@@ -306,18 +306,24 @@ public class Legibility {
 				below = seen(paint, below, 0.0, isSolid);
 			}
 			if (isFill(piece)) {
-				text = self.worse(text, piece, part, fillOf(look, below, isSolid), below, least);
+				text = self.unpublished(text, self.worse(null, piece, part, fillOf(look, below, isSolid), below, least));
 				continue;
 			}
-			for (i64 step = 0; step <= steps; step += 1) {
-				f64 at = steps == 0 ? 0.0 : f64(step) / f64(steps);
-				Color own = ground == null ? below : seen(ground, below, at, isSolid);
-				for (i64 side = 0; side < sides; side += 1) {
+			for (i64 side = 0; side < sides; side += 1) {
+				Unreadable? sideText = null;
+				Unreadable? sideIcon = null;
+				Unreadable? sideQuiet = null;
+				for (i64 step = 0; step <= steps; step += 1) {
+					f64 at = steps == 0 ? 0.0 : f64(step) / f64(steps);
+					Color own = ground == null ? below : seen(ground, below, at, isSolid);
 					Color lit = over == null || side > 0 ? own : seen(over, own, at, isSolid);
-					text = self.worseOf(text, look.text, look.opacity, piece, part, lit, below, least);
-					icon = self.worseOf(icon, look.icon, look.opacity, piece, part, lit, below, least);
-					quiet = self.worseOf(quiet, look.quiet, look.opacity, piece, part, lit, below, least);
+					sideText = self.worseOf(sideText, look.text, look.opacity, piece, part, lit, below, least);
+					sideIcon = self.worseOf(sideIcon, look.icon, look.opacity, piece, part, lit, below, least);
+					sideQuiet = self.worseOf(sideQuiet, look.quiet, look.opacity, piece, part, lit, below, least);
 				}
+				text = self.unpublished(text, sideText);
+				icon = self.unpublished(icon, sideIcon);
+				quiet = self.unpublished(quiet, sideQuiet);
 			}
 		}
 		for fault in [text, icon, quiet] {
@@ -340,10 +346,15 @@ public class Legibility {
 
 	private Unreadable? worse(Unreadable? worst, Piece piece, Part part, Color color, Color ground, f64 least) {
 		f64 has = color.contrast(ground);
-		if (has >= least || self.isPublished(color, ground, has, part.mode) || (worst != null && worst.contrast <= has)) {
+		return has >= least || (worst != null && worst.contrast <= has) ? worst : Unreadable(piece, part, color, ground, has, least);
+	}
+
+	/// The worse of `worst` and `found`, unless `found` is a published pair of the theme's original.
+	private Unreadable? unpublished(Unreadable? worst, Unreadable? found) {
+		if (found == null || self.isPublished(found.color, found.ground, found.contrast, found.part.mode)) {
 			return worst;
 		}
-		return Unreadable(piece, part, color, ground, has, least);
+		return worst != null && worst.contrast <= found.contrast ? worst : found;
 	}
 
 	/// What's behind a choice or a row of a menu, the lowest first: the box around all of them, and for the chosen one the mark that glides there.

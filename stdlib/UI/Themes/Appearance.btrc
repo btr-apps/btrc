@@ -17,8 +17,8 @@ const f64 HEAVIEST = 900.0;
 const f64 BUSY_OPACITY = 0.5;
 /// For how many seconds it has each of the two at least.
 const f64 CALM_BEAT = 1.0;
-/// What can't be used, with more contrast: 7.4 to black, and clearly darker than the texts and lines that can be used.
-const Color CONTRAST_DISABLED = Color(154, 154, 154, 255);
+/// What can't be used, with more contrast: 7.4 on a dark card and 8.8 on black, and clearly darker than the texts and lines that can be used.
+const Color CONTRAST_DISABLED = Color(168, 168, 168, 255);
 /// How strong the layer behind a dialog is with more contrast.
 const f64 CONTRAST_SHADE = 0.8;
 
@@ -263,7 +263,8 @@ public class Appearance {
 
 	private Paint paint(Ink ink, Part part) {
 		if (ink == Ink.TextSecondary && !part.isEnabled && self.chosen.isEmpty) {
-			return Paint.flat(CONTRAST_DISABLED);
+			bool isClear = CONTRAST_DISABLED.contrast(part.ink(Ink.Canvas)) >= 7.0 && CONTRAST_DISABLED.contrast(part.ink(Ink.Surface)) >= 7.0;
+			return Paint.flat(isClear ? CONTRAST_DISABLED : part.ink(Ink.TextSecondary));
 		}
 		return Paint.flat(self.chosen.isEmpty ? part.ink(ink) : self.chosen[i64(ink)]);
 	}

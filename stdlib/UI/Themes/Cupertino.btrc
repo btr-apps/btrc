@@ -42,7 +42,7 @@ const Tone BLUE_MAIN = Tone(0x007AFFFF, 0x007AFFFF);
 const Tone BLUE = Tone(0x0277F8FF, 0x117DFFFF);
 const Tone BLUE_HELD = Tone(0x0061E5FF, 0x2E93FFFF);
 const Tone BLUE_ROW = Tone(0x0064E1FF, 0x0059D1FF);
-const Tone BLUE_BAR = Tone(0x007AFFFF, 0x007AFFFF);
+const Tone BLUE_BAR = Tone(0x007AFFFF, 0x1B83FFFF);
 const Tone SYMBOL = Tone(0x0076FFFF, 0x0090FFFF);
 const Tone FOCUS = Tone(0x0067F47F, 0x1AA9FF7F, 0x1AA9FFFF);
 /// Behind the letters of a field that are selected.
@@ -58,7 +58,7 @@ const Tone GREEN = Tone(0x34C759FF, 0x30D158FF, 0x4AD968FF);
 /// The forms of the four colors that this maker publishes for more contrast. Small symbols have them, and the grounds of badges with white
 /// numbers, for which the plain ones are too bright.
 const Tone CLEAR_BLUE = Tone(0x1E6EF4FF, 0x5CB8FFFF);
-const Tone CLEAR_RED = Tone(0xE9152DFF, 0xFF6165FF);
+const Tone CLEAR_RED = Tone(0xE9152DFF, 0xFF8184FF);
 const Tone CLEAR_ORANGE = Tone(0xC55300FF, 0xFFA056FF);
 const Tone CLEAR_GREEN = Tone(0x008932FF, 0x4AD968FF);
 /// Glass over a picture is darkened, so that white can be read on it above any picture.
@@ -145,13 +145,13 @@ public class Cupertino extends DrawnTheme {
 		self.color(Ink.Surface, Color.hex(0xFFFFFFFF), Color.hex(0x1E1E1EFF));
 		self.color(Ink.Elevated, Color.hex(CLEAR_SOLID.light), Color.hex(CLEAR_SOLID.dark));
 		self.color(Ink.TextPrimary, Color.hex(LABEL.light), Color.hex(LABEL.dark));
-		self.color(Ink.TextSecondary, Color.hex(SECOND_LABEL.light), Color.hex(SECOND_LABEL.dark));
-		self.color(Ink.Accent, Color.hex(0x0068DAFF), Color.hex(0x419CFFFF));
+		self.color(Ink.TextSecondary, Color.hex(0x0000008C), Color.hex(SECOND_LABEL.dark));
+		self.color(Ink.Accent, Color.hex(0x0068DAFF), Color.hex(0x5BAAFFFF));
 		self.color(Ink.AccentForeground, Color.white, Color.black);
 		self.color(Ink.Border, Color.hex(SEPARATOR.light), Color.hex(SEPARATOR.dark));
-		self.color(Ink.Danger, Color.hex(0xE9152DFF), Color.hex(0xFF6165FF));
-		self.color(Ink.Warning, Color.hex(0xC55300FF), Color.hex(ORANGE.dark));
-		self.color(Ink.Success, Color.hex(0x008932FF), Color.hex(GREEN.dark));
+		self.color(Ink.Danger, Color.hex(0xD8132AFF), Color.hex(0xFF8184FF));
+		self.color(Ink.Warning, Color.hex(0xB64D00FF), Color.hex(ORANGE.dark));
+		self.color(Ink.Success, Color.hex(0x007F2EFF), Color.hex(GREEN.dark));
 		self.color(Ink.Selection, Color.hex(CHOSEN_FILL.light), Color.hex(CHOSEN_FILL.dark));
 		self.corner(Corner.Small, 6.0);
 		self.corner(Corner.Medium, 8.0);
