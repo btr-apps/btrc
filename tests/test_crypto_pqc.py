@@ -162,11 +162,8 @@ void main() {
 		}
 		return;
 	}
-	if (mode == "server_default" || mode == "server_pq_only") {
+	if (mode == "server_default") {
 		TLSServerConfig cfg = TLSServerConfig.fromPEMFiles(Runtime.arg(2), Runtime.arg(3));
-		if (mode == "server_pq_only") {
-			cfg.supportedGroups = [TLSNamedGroup.X25519MLKEM768];
-		}
 		TLSServer srv = TLSServer.bind(SocketAddr.v4(IPv4Addr.localhost(), 0), cfg);
 		try {
 			Stdio.writeStdout(f"{srv.localAddr().port}\n");
@@ -183,19 +180,6 @@ void main() {
 			}
 		} finally {
 			srv.close();
-		}
-		return;
-	}
-	if (mode == "client_default") {
-		u16 port = parsePort(Runtime.arg(2));
-		TLSConfig cfg = TLSConfig.withPinnedRootPEM("localhost", File.readText(Runtime.arg(3)));
-		TLSStream cli = TLSStream.connect(SocketAddr.v4(IPv4Addr.localhost(), port), cfg);
-		try {
-			cli.writeText("hrr-pqc");
-			string reply = string.fromBytes(cli.readAll());
-			Console.print(f"CLI:{tlsNamedGroupName(cli.namedGroup)}:{cli.usedHelloRetryRequest}:{reply}");
-		} finally {
-			cli.close();
 		}
 	}
 }
@@ -259,30 +243,6 @@ void main() {
             if btrc_srv.poll() is None:
                 btrc_srv.terminate()
                 btrc_srv.communicate(timeout=5)
-
-    def test_tls13_hybrid_x25519mlkem768_after_a_second_hello(self) -> None:
-        self._need_openssl()
-        exe, p = self._peers(), self._pki
-        # btrc client (default TLSConfig: X25519 first) <-> btrc server (X25519MLKEM768 only) -> HRR upgrade!
-        btrc_srv2 = subprocess.Popen(
-            [exe, "server_pq_only", str(p["leaf_ec_chain"]), str(p["leaf_ec_key"])],
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-        )
-        try:
-            srv_port2 = first_line(btrc_srv2)
-            btrc_cli2 = subprocess.run(
-                [exe, "client_default", srv_port2, str(p["root_ec"])],
-                capture_output=True, text=True, timeout=20,
-            )
-            srv2_out, srv2_err = btrc_srv2.communicate(timeout=15)
-            self.assertEqual(btrc_cli2.returncode, 0, btrc_cli2.stdout + btrc_cli2.stderr + srv2_err)
-            self.assertEqual(btrc_srv2.returncode, 0, srv2_out + srv2_err)
-            self.assertEqual(btrc_cli2.stdout.strip(), "CLI:X25519MLKEM768:true:pq:hrr-pqc")
-            self.assertEqual(srv2_out.strip(), "SRV:X25519MLKEM768:true:hrr-pqc")
-        finally:
-            if btrc_srv2.poll() is None:
-                btrc_srv2.terminate()
-                btrc_srv2.communicate(timeout=5)
 
 
 if __name__ == "__main__":

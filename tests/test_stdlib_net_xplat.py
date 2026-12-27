@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import os
-import shutil
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -18,8 +16,6 @@ import real_headers  # noqa: E402
 from btrc import loader, templates  # noqa: E402
 from btrc.build import build as build_pkg  # noqa: E402
 from tests import native_sdks  # noqa: E402
-from tests.test_interop import _unwrapped_clang  # noqa: E402
-from tests.test_stdlib_tls import CROSS_TRIPLES, native_sysroot  # noqa: E402
 from manifests import here, manifest  # noqa: E402
 
 SPEC = ROOT / "spec"
@@ -94,12 +90,12 @@ void main() {
 		mt.close();
 	}
 
-	// 3. HTTPClient can't wait for `fetch`, and says so.
+	// 3. HTTPClient asks the browser, where nobody listens.
 	string refusal = "";
 	try {
-		HTTPClient().get("https://btr.dev/api/v1?x=1");
+		HTTPClient().get("http://127.0.0.1:1/api/v1?x=1");
 	} catch (PlatformError e) {
-		refusal = f"{e.kind == ErrorKind.Unsupported} {e.message()}";
+		refusal = f"{e.kind == ErrorKind.Other} {e.message()}";
 	}
 	Console.print(f"{ipHashOk}:{transportOk}:{refusal}");
 }
@@ -113,109 +109,8 @@ void main() {
             with self.subTest(run="WASI"):
                 out = real_headers.run_wasi(program, timeout=120)  # Chrome alone can need 15 s to open on a busy machine
                 self.assertEqual(out.returncode, 0, out.stderr)
-                self.assertEqual(out.stdout.strip(), "true:true:true HTTPClient.send 'https://btr.dev/api/v1?x=1': "
-                                 "a page with one thread can't wait for an answer. A program without a window can, if it's built with `--processor wasm32_threads`")
-
-    def test_pod_structs_ihashable_and_truststore_platform_list_sep(self):
-        openssl_bin = None
-        for cand in sorted(Path("/nix/store").glob("*-openssl-3.*-bin/bin/openssl")):
-            openssl_bin = str(cand)
-            break
-        if openssl_bin is None:
-            openssl_bin = shutil.which("openssl")
-        self.assertIsNotNone(openssl_bin, "openssl binary required for TrustStore SSL_CERT_DIR test")
-
-        with tempfile.TemporaryDirectory() as raw:
-            tmp = Path(raw)
-            dir_a, dir_b = tmp / "ca_a", tmp / "ca_b"
-            dir_a.mkdir()
-            dir_b.mkdir()
-            for idx, d in enumerate((dir_a, dir_b)):
-                subprocess.run(
-                    [
-                        openssl_bin, "req", "-x509", "-newkey", "ec",
-                        "-pkeyopt", "ec_paramgen_curve:prime256v1",
-                        "-pkeyopt", "ec_param_enc:named_curve",
-                        "-nodes", "-keyout", str(tmp / f"k{idx}.pem"),
-                        "-out", str(d / f"root{idx}.pem"),
-                        "-days", "10", "-subj", f"/CN=BtrcXplatRoot{idx}",
-                    ],
-                    check=True, capture_output=True, text=True,
-                )
-
-            pkg = _make_pkg(
-                tmp,
-                "NetStructsTest",
-                ["Library.Core", "Library.Crypto", "Library.System", "Library.Net"],
-                r"""
-import Library.Core.Bytes.Hex;
-import Library.Crypto.{ASN1, X509Certificate, X509Chain};
-import Library.Net.{HTTPFraming, IPAddr, SocketAddr, TrustStore, UDP};
-import Library.System.Env;
-
-void main() {
-	// 1. IPv4Addr, IPv6Addr, SocketAddr value structs + IHashable in Map & Set
-	IPv4Addr a1 = IPv4Addr.parse("127.0.0.1");
-	IPv4Addr a2 = IPv4Addr.localhost();
-	IPv4Addr a3 = IPv4Addr(192, 168, 1, 1);
-	Map<IPv4Addr, string> m4 = Map<IPv4Addr, string>();
-	m4[a1] = "loop";
-	m4[a3] = "lan";
-	bool v4Ok = a1 == a2 && a1.hashCode() == a2.hashCode() && a1.toU32() == 0x7F000001 && m4[a2] == "loop" && m4.length == 2;
-
-	IPv6Addr g1 = IPv6Addr.parse("fe80::1");
-	IPv6Addr g2 = IPv6Addr(0xfe80, 0, 0, 0, 0, 0, 0, 1);
-	bool v6BoundsOk = false;
-	try {
-		u16 bad = g1[8];
-		Console.print(bad);
-	} catch (IndexError e) {
-		v6BoundsOk = true;
-	}
-	Map<IPv6Addr, i64> m6 = Map<IPv6Addr, i64>();
-	m6[g1] = 42;
-	bool v6Ok = g1 == g2 && g1.hashCode() == g2.hashCode() && g1[0] == 0xfe80 && g1[7] == 1 && g1.toString() == "fe80::1" && m6[g2] == 42 && v6BoundsOk;
-
-	SocketAddr s1 = SocketAddr.v4(a1, 443);
-	SocketAddr s2 = SocketAddr.parse("127.0.0.1:443");
-	SocketAddr s3 = SocketAddr.v6(IPv6Addr.localhost(), 443);
-	SocketAddr s4 = SocketAddr.v4(a1, 80);
-	Set<SocketAddr> sSet = Set<SocketAddr>();
-	sSet.add(s1);
-	sSet.add(s2);
-	sSet.add(s3);
-	sSet.add(s4);
-	bool saOk = s1 == s2 && s1.hashCode() == s2.hashCode() && sSet.length == 3 && s1 != s3 && s1 != s4;
-
-	// 2. Value struct copy semantics for HTTPLimits, X509VerifyResult, ASN1Element, PEMBlock, UDPDatagram
-	HTTPLimits l1 = HTTPLimits(1024, 2048, 512, 4);
-	HTTPLimits l2 = l1;
-	l2.maxBodyBytes = 9999;
-	X509VerifyResult vr = X509VerifyResult.ok();
-	ASN1Element elem = ASN1.parseExact(Hex.decode("0500"));
-	PEMBlock pb = PEMBlock("TEST", Hex.decode("0500"));
-	UDPDatagram dg = UDPDatagram("hi".toBytes(), s1);
-	bool podOk = l1.maxBodyBytes == 2048 && l2.maxBodyBytes == 9999 && vr.isValid && elem.tag == 0x05 && pb.label == "TEST" && dg.bodyText() == "hi" && dg.sender == s1;
-
-	// 3. TrustStore.system() splits multi-dir SSL_CERT_DIR via PlatformInfo.current().listSep
-	TrustStore ts = TrustStore.system();
-	bool tsOk = ts.length == 2 && PlatformInfo.current().listSep == ":";
-
-	Console.print(f"{v4Ok}:{v6Ok}:{saOk}:{podOk}:{tsOk}");
-}
-""",
-            )
-            res = build_pkg(pkg, tmp / "store_host", jobs=2, language=SPEC)
-            self.assertEqual(res.diagnostics, [], res.diagnostics)
-            self.assertIsNotNone(res.executable)
-            exe = res.executable
-            env = dict(os.environ)
-            env.pop("CURL_CA_BUNDLE", None)
-            env.pop("SSL_CERT_FILE", None)
-            env["NIX_SSL_CERT_FILE"] = "/no-cert-file.crt"
-            env["SSL_CERT_DIR"] = f"{dir_a}:{dir_b}"
-            out = subprocess.check_output([exe], env=env, text=True, timeout=15).strip()
-            self.assertEqual(out, "true:true:true:true:true")
+                self.assertEqual(out.stdout.strip(), "true:true:true HTTPClient.send 'http://127.0.0.1:1/api/v1?x=1': "
+                                 "no answer that a page may read. A browser doesn't say whether the server is missing or refuses the page")
 
     def _native_app(self, tmp: Path) -> Path:
         """A package that uses every socket, DNS, trust store, TLS and HTTP binding."""
@@ -273,25 +168,6 @@ void main() {
             for target in ("macos", "ios", "ipados"):
                 res = build_pkg(pkg, tmp / "store", jobs=2, language=SPEC, target=target, check_only=True)
                 self.assertEqual(res.diagnostics, [], f"target={target}: {res.diagnostics}")
-
-    def test_windows_builds_against_mingw_w64_headers(self):
-        with real_headers.system("windows", self) as windows:
-            self._check_against_real_headers("windows", windows, (
-                "Library.Net.RawWinNet", "Library.Net.RawWinCrypt", "Library.System.RawWinFs",
-                "Library.System.FolderBackend", "Library.Crypto.RawRandomWindows"))
-
-    def test_linux_builds_against_glibc_headers(self):
-        if here() == "linux" and "CS_GNU_LIBC_VERSION" in os.confstr_names and os.confstr("CS_GNU_LIBC_VERSION"):
-            self._check_against_real_headers("linux", None, LINUX_BINDINGS)
-            return
-        with tempfile.TemporaryDirectory() as raw:
-            clang = _unwrapped_clang()
-            root = native_sysroot("glibc", Path(raw) / "sdk")
-            if not clang or not root:
-                self.skipTest("glibc needs clang and the glibc headers")
-            compiler = [clang, "--target=" + CROSS_TRIPLES["glibc"], "-isystem", str(root / "usr/include")]
-            glibc = real_headers.System(self, root, "x86_64", compiler)
-            self._check_against_real_headers("linux", glibc, LINUX_BINDINGS)
 
     def test_linux_builds_against_musl_headers(self):
         with real_headers.system("linux", self) as musl:

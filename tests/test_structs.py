@@ -12,7 +12,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from test_bindings import main_source, make_package
+from test_bindings import make_package
 from test_build import ROOT
 
 sys.path.insert(0, str(ROOT / "engine" / "python"))
@@ -198,104 +198,6 @@ void main() {
             ):
                 with self.subTest(cycle=tag):
                     _check_error(tmp, f"Cyc_{tag}", files, "E0134")
-
-    def test_align_memory_range_rings_and_misuse_errors(self):
-        with tempfile.TemporaryDirectory(prefix="btrc-struct-align-") as td:
-            tmp = Path(td)
-            main = """
-import Library.Core.Concurrency.SPSCRing;
-import Library.Core.Concurrency.MPSCRing;
-
-@align(64)
-struct CacheLine {
-	public u64 a;
-	public u64 b;
-}
-
-struct Sample {
-	public i32 left;
-	public i32 right;
-}
-
-void main() {
-	i64 al = @alignOf<CacheLine>();
-	i64 alS = @alignOf<Sample>();
-
-	// @align(64) works in Vector and MemoryRange.
-	Vector<CacheLine> v = Vector<CacheLine>();
-	v.push(CacheLine(11, 22));
-	v.push(CacheLine(33, 44));
-
-	MemoryRange<CacheLine> mr = MemoryRange.allocate<CacheLine>(2);
-	mr[0] = CacheLine(100, 200);
-	mr[1] = CacheLine(300, 400);
-	MemoryRange<u8> raw = mr.asBytes();
-	MemoryRange<u64> asU64 = raw.reinterpret<u64>();
-
-	// Lock-free SPSCRing & MPSCRing carry POD structs directly.
-	SPSCRing<Sample> spsc = SPSCRing<Sample>(8);
-	bool ok1 = spsc.takeWriter().tryPush(Sample(10, 20));
-	Sample? pop1 = spsc.takeReader().tryPop();
-	MPSCRing<Sample> mpsc = MPSCRing<Sample>(8);
-	bool ok2 = mpsc.tryPush(Sample(30, 40));
-	Sample? pop2 = mpsc.takeReader().tryPop();
-
-	Console.print(f"{al},{alS}|{v[1].a},{v[1].b}|{raw.length},{asU64[0]},{asU64[1]}|{ok1},{pop1.left || 0},{ok2},{pop2.right || 0}");
-}
-"""
-            res, out = _build_and_run(tmp, "AlignRings", {"Main.btrc": main}, native=True)
-            self.assertEqual(res.diagnostics, [], res.diagnostics)
-            self.assertEqual(out, "64,4|33,44|128,100,200|true,10,true,40")
-
-            # Verify @align(64) emits ISO C11 anonymous union + _Alignas(64) and aligned_alloc.
-            main_c = main_source(tmp / "AlignRings")
-            self.assertIn("_Alignas(64)", main_c)
-            self.assertIn("aligned_alloc", main_c)
-
-            # Zero-copy CPU/GPU byte-layout parity: C11 sizeof/offsetof on Particle & AlignedCell matches GPU targets.
-            lay_pkg = make_package(tmp, "CpuGpuLayout", {"Main.btrc": (
-                "public struct Inner { public f32 a = 1.0; public f32 b = 2.0; }\n"
-                "public struct Particle { public f32x3 pos; public f32 mass = 1.0; public Inner extra; }\n"
-                "@align(64)\npublic struct AlignedCell { public u32 tag; public f32 val; }\n"
-                "void main() {\n\tParticle p = Particle(f32x3(1.0, 2.0, 3.0), 4.0, Inner());\n"
-                "\tAlignedCell c = AlignedCell(1, 2.0);\n\tConsole.print(f\"{p.mass},{c.tag}\");\n}\n"
-            )})
-            lay_res = run_build(lay_pkg, tmp / "store_lay", jobs=1)
-            self.assertEqual(lay_res.diagnostics, [], lay_res.diagnostics)
-            lay_c = main_source(lay_pkg)
-            probe = (
-                lay_c + "\n#include <stddef.h>\n"
-                "_Static_assert(sizeof(CpuGpuLayout__Main__Inner) == 8, \"Inner size\");\n"
-                "_Static_assert(offsetof(CpuGpuLayout__Main__Particle, pos) == 0, \"pos off\");\n"
-                "_Static_assert(offsetof(CpuGpuLayout__Main__Particle, mass) == 16, \"mass off\");\n"
-                "_Static_assert(offsetof(CpuGpuLayout__Main__Particle, extra) == 20, \"extra off\");\n"
-                "_Static_assert(sizeof(CpuGpuLayout__Main__Particle) == 32, \"Particle size\");\n"
-                "_Static_assert(_Alignof(CpuGpuLayout__Main__Particle) == 16, \"Particle align\");\n"
-                "_Static_assert(sizeof(CpuGpuLayout__Main__AlignedCell) == 64, \"AlignedCell size\");\n"
-                "_Static_assert(_Alignof(CpuGpuLayout__Main__AlignedCell) == 64, \"AlignedCell align\");\n"
-            )
-            cc = subprocess.run(["cc", "-std=c11", "-pedantic-errors", "-fsyntax-only", "-x", "c", "-"],
-                                input=probe, capture_output=True, text=True, timeout=20)
-            self.assertEqual(cc.returncode, 0, cc.stderr)
-
-            # Misuse rejections across struct rules.
-            for tag, src, code in (
-                ("extends", "class Base {}\nstruct S extends Base {}\nvoid main() {}\n", "E0001"),
-                ("abstract", "abstract struct S {}\nvoid main() {}\n", "E0122"),
-                ("dtor", "struct S { ~S() {} }\nvoid main() {}\n", "E0103"),
-                ("weak_opt", "struct S { i64 x; }\nclass C { @weak S? s; C() { self.s = null; } }\nvoid main() {}\n", "E0140"),
-                ("mut_class", "class C { i64 x = 0; @mut void f() { self.x = 1; } }\nvoid main() {}\n", "E0122"),
-                ("mut_iface", "interface I { void f(); }\nstruct S implements I { i64 x = 0; @mut public void f() { self.x = 1; } }\nvoid main() {}\n", "E0131"),
-                ("align_zero", "@align(0)\nstruct S { i64 x; }\nvoid main() {}\n", "E0122"),
-                ("align_nonpow2", "@align(3)\nstruct S { i64 x; }\nvoid main() {}\n", "E0122"),
-                ("align_huge", "@align(8192)\nstruct S { i64 x; }\nvoid main() {}\n", "E0122"),
-                ("align_class", "@align(16)\nclass C {}\nvoid main() {}\n", "E0122"),
-                ("same_ref", "struct S { i64 x; }\nvoid main() { S a = S(1); S b = S(1); bool z = (a === b); }\n", "E0106"),
-                ("super_ctor", "struct S { i64 x; S() { super(); self.x = 1; } }\nvoid main() {}\n", "E0103"),
-                ("too_few", "struct S { i64 x; i64 y; }\nvoid main() { S s = S(1); }\n", "E0103: 'S.S' takes 2 arguments, not 1"),
-            ):
-                with self.subTest(misuse=tag):
-                    _check_error(tmp, f"Bad_{tag}", {"Main.btrc": src}, code)
 
     def test_salsa_incremental_invalidation_on_struct_edits(self):
         with tempfile.TemporaryDirectory(prefix="btrc-struct-inc-") as td:

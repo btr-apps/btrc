@@ -1,0 +1,7 @@
+//! What a type knows about itself: `T.size`, `T.name`, `T.zero`, `T.min` and `T.max`.
+
+void f() {
+	i32.max = 3; // 5: error E0108: '=' needs an expression that can be assigned to
+}
+
+void aTypeWithoutOneSaysSo4() {}

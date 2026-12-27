@@ -1,0 +1,7 @@
+//! What a type knows about itself: `T.size`, `T.name`, `T.zero`, `T.min` and `T.max`.
+
+string f() {
+	return string.max; // 16: error E0101: 'string' has no member 'max'
+}
+
+void aTypeWithoutOneSaysSo1() {}

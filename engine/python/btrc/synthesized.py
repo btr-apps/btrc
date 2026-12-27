@@ -2,6 +2,8 @@
 operators that are made from the fields and the accessors of public fields, as trees that are checked like written ones,
 and the values of an enum."""
 
+from collections.abc import Callable
+
 from .layout import finish_enum_categories
 from .lexer import lex, number
 from .loader import ACCESS, TYPE, VALUE, Language
@@ -10,19 +12,21 @@ from .parser import LEAF, MANY, NODE, Parser
 TYPE_TREE, VALUE_TREE = 6, 7  # where a row of a type's fields has the trees of the field's type and initial value
 
 
-def unplaced(tree: list) -> list:
-    """A copy of a tree that stands nowhere in the file."""
+def unplaced(tree: list, place: Callable[[int], int] = lambda token: 0) -> list:
+    """A copy of a tree that stands nowhere in the file, or in another place."""
     if tree[0] == LEAF:
-        return [LEAF, 0, tree[2]]
+        return [LEAF, place(tree[1]), tree[2]]
     if tree[0] == MANY:
-        return [MANY, [unplaced(each) for each in tree[1]]]
-    return [NODE, tree[1], 0, 0, [unplaced(each) for each in tree[4]]] if tree[0] == NODE else [*tree]
+        return [MANY, [unplaced(each, place) for each in tree[1]]]
+    return [NODE, tree[1], place(tree[2]), place(tree[3]), [unplaced(each, place) for each in tree[4]]] if (
+        tree[0] == NODE) else [*tree]
 
 
 def columns(rows: list, *places: int) -> list[list]:
-    """For each of these places the trees that all rows have there, as a list of the program: a name, or a tree."""
-    return [[MANY, [[LEAF, 0, row[at]] if isinstance(row[at], str) else unplaced(row[at]) for row in rows]]
-            for at in places]
+    """For each of these places the trees that all rows have there, as a list of the program: a name, or a tree. Only
+    an initial value keeps its place, for the lines of what it makes."""
+    return [[MANY, [[LEAF, 0, row[at]] if isinstance(row[at], str) else row[at] if at == VALUE_TREE else unplaced(
+        row[at]) for row in rows]] for at in places]
 
 
 def called(name: str) -> str:

@@ -1,0 +1,28 @@
+# Programs that the compiler refuses, with a library of the system. A comment beside each mistake has its error.
+[package]
+name = "InteropErrors"
+stdlib = ["Library.Core", "Library.Interop.Apple", "Library.Interop.Posix"]
+
+[[native.bindings]]
+module = "InteropErrors.Unix"
+os = ["macos", "ios", "ipados", "linux", "android"]
+conventions = "posix"
+sdk-header = ["dirent.h", "unistd.h"]
+symbols = ["getpid", "opendir", "usleep"]
+
+[native.bindings.overrides]
+getpid.blocking = "io"
+
+[[native.bindings]]
+module = "InteropErrors.Locks"
+os = ["macos"]
+sdk-header = ["Foundation/Foundation.h"]
+symbols = ["NSRecursiveLock.lock"]
+
+[[platform.modules]]
+os = ["macos"]
+modules = ["AppleErrors.btrc"]
+
+[[platform.modules]]
+os = ["macos", "ios", "ipados", "linux", "android"]
+modules = ["PosixErrors.btrc", "UnixErrors.btrc"]

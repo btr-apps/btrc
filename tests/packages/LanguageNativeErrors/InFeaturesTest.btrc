@@ -1,0 +1,27 @@
+//! An error that the program's own code throws where a feature runs it: a hash, a comparison, a text or the end of an object.
+
+public class Bad implements IHashable, IFormattable {
+	public u64 hashCode() {
+		throw StateError("hash");
+	}
+	public bool operator ==(Bad other) {
+		throw StateError("equal");
+	}
+	public string toString() {
+		throw StateError("text");
+	}
+}
+
+public struct Pair {
+	public Bad one;
+	public i64 two;
+	public bool operator ==(Pair other) {
+		return self.one == other.one;
+	}
+}
+
+@noThrow u64 quiet(Bad a) {
+	return @hashWith<IHashable>(a); // error E0136: 'quiet' forbids 'throws', reached 'throws' via quiet > Bad.hashCode
+}
+
+void aHashInAFunctionThatMustNotThrow() {}

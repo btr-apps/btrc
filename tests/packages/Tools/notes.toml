@@ -1,0 +1,5 @@
+# What a person says about the tests in this package that stand for Python ones. The tables are those of ../notes.toml.
+
+[stays]
+"test_docs.DocsTests.test_runs_samples_in_non_btrc_mini_language_via_entry_pattern" = "a language of its own"
+"test_docs.DocsTests.test_every_sample_of_the_standard_library_runs" = "asks the compiler's own modules which files a system has"

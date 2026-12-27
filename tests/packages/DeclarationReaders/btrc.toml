@@ -1,0 +1,8 @@
+# Tests of the reader of class files of the JVM and of Web IDL. A binding's own words come from spec/conventions. These tests give the
+# few that they need, and make the files.
+[package]
+name = "DeclarationReaderTests"
+stdlib = ["Library.Core", "Library.Testing"]
+
+[dependencies]
+DeclarationReaders = { path = "../../../tools/declaration-readers" }
