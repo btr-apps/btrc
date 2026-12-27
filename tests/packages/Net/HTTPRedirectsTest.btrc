@@ -4,7 +4,7 @@ import Library.Core.Concurrency.Mutex;
 import Library.Core.Time.Clock;
 import Library.Net.{HTTP, HTTPClient, HTTPFraming};
 import Library.Testing.{Expect, Test};
-import NetTests.{CertificatesOfTests, PlayedServer, Resources, Wire};
+import NetTests.{PlayedServer, Resources, Wire};
 
 /// A request that came: its method, its target and its body, and the names of its headers.
 class Came {
