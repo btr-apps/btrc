@@ -213,7 +213,7 @@ annotation too. Explain with btrc code.
 - `nix flake check` passes. It runs every test, the limits included.
 - If Python changed, the speed command passes, and its table is in the commit message.
 - This file still describes the repo. A commit that changes how things work changes this file.
-- One small commit on `main`, with a clean tree. This repo is local: never add a remote or push.
+- One small commit on `main`, with a clean tree. Never push upstream without the owner's explicit request.
 
 ## Commands
 
