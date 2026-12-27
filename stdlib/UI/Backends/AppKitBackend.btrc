@@ -29,7 +29,7 @@ const u64 APPKIT_EVENT_MASK_ANY = 0xFFFFFFFFFFFFFFFF;
 const i64 DEFAULT_PUMP_EVENT_LIMIT = 64;
 
 /// The windows and controls of macOS.
-public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, IUIMenuButtons, IFrameCapture {
+public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, IUITypedSteps, IUIMenuButtons, IFrameCapture {
 	private const AppKitQuestion alert = AppKitQuestion();
 	HandleMap<View, NodePeer> peers = HandleMap<View, NodePeer>();
 	HandleMap<View, NodePlace> places = HandleMap<View, NodePlace>();
@@ -406,6 +406,23 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 		return true;
 	}
 
+	public bool isInText { get => isOnlyRead(self.hostWindow.editor); }
+
+	public bool hasTypedStep(bool isRedo) {
+		return typedStepsOf(self.hostWindow.editor, isRedo) != null;
+	}
+
+	/// AppKit tells of the new text as after a key.
+	public bool takeTypedStep(bool isRedo) {
+		NSUndoManager? steps = typedStepsOf(self.hostWindow.editor, isRedo);
+		if (steps != null && isRedo) {
+			NSUndoManager_redo(steps);
+		} else if (steps != null) {
+			NSUndoManager_undo(steps);
+		}
+		return steps != null;
+	}
+
 	public bool editText(TextEdit edit) {
 		NSView? editor = self.hostWindow.editor;
 		return editor != null && AppKitInput.edit(editor, edit == TextEdit.Cut ? "x" : edit == TextEdit.Copy ? "c" : edit == TextEdit.Paste ? "v" : "a");
@@ -596,7 +613,7 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 			self.destroyNativeNode(before);
 		}
 		AppKitWindow? hw = self.hostWindow;
-		NSView? made = createNativeControlView(kind, hw != null && !hw.isClosed ? hw.rootView : null);
+		NSView? made = createNativeControlView(kind, hw != null && !hw.isClosed ? hw.rootView : null, handle.slot + 1);
 		if (made == null) {
 			throw PlatformError("AppKit made no view", -1);
 		}
@@ -640,7 +657,6 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 			called.close();
 			throw error;
 		}
-		NSControl_setTag(made, handle.slot + 1);
 		NSControl_setTarget(made, called.target);
 		NSControl_setAction(made, self.action);
 		if (called.typing != null) {

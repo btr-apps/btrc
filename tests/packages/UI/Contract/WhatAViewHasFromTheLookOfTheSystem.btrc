@@ -1,4 +1,4 @@
-//! Moved from test_ui_contract.Contract.
+//! What a view can read and show, and what a backend and an application of a system get and say.
 
 import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
@@ -115,6 +115,8 @@ void showRowInside() {
 	}
 }
 
+/// Room, corners and the height of a row come from the system where the app gives none, and follow it. A popover is a sheet in a
+/// narrow window. Only cards, sheets and selected rows are round without being asked.
 @test void whatAViewHasFromTheLookOfTheSystem() {
 	Test.prints([
 		"tool 16 4 33 20, padded 0 28 400 58, own 0 92 400 25, sheet 0 300 400 300 true", "20 30 30, row 44",

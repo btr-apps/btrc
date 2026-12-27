@@ -1,0 +1,56 @@
+//! JobStack: a job that stops in the middle and goes on later, in a page with one thread.
+
+import Library.Core.Concurrency.{Atomic, Thread};
+import Library.Core.IError;
+import Library.Core.Math;
+import Library.Core.Memory.Memory;
+
+/// A stack of its own for one job after another, so that a long one makes no picture of the page late: it stops when the picture is due and
+/// goes on after it. The browser needs JavaScript Promise Integration for that. Without it a job runs to its end in `begin`.
+class JobStack {
+	private const @noThrow @send Function<void()> job;
+	private const Ending ending = Ending();
+	private bool isUsed = false;
+	/// 1 once the job may go on.
+	private AtomicCell<i32> isAwake = @cell(i32(0));
+
+	/// Each `begin` runs `job`.
+	JobStack(@noThrow @send Function<void()> job) {
+		self.job = job;
+	}
+
+	/// Whether the calling job can suspend itself now: see `Runtime.canWait`. This isn't `@realtime`, since realtime code never can.
+	@noThrow @send static bool canSuspend() {
+		return !Thread.runBeside() && Thread.canWait();
+	}
+
+	/// Whether no job is on this stack, so that the next one can begin.
+	@noThrow @realtime @send bool isFree { get => !self.isUsed || self.ending.hasEnded; }
+
+	/// Runs the job until it ends or waits for the first time, and returns whether it has ended.
+	@noThrow @blocking(spawn) @allocates @send bool begin() {
+		self.isUsed = true;
+		bool hasBegun = false;
+		try {
+			hasBegun = self.ending.start(self.job);
+		} catch (IError withoutMemory) {}
+		if (!hasBegun) {
+			self.job();
+			self.isUsed = false;
+		}
+		return self.isFree;
+	}
+
+	/// Suspends the calling job, which is the one of this stack, until `goOn`. Where `canSuspend` is false it does nothing.
+	@noThrow @blocking(threadWait) @send void suspend() {
+		Memory.atomicStore(self.isAwake, 0, i32(MemoryOrder.Relaxed));
+		while (Memory.atomicLoad(self.isAwake, i32(MemoryOrder.Relaxed)) == 0 && Thread.wait(self.isAwake, 0, I64_MAX) >= 0) {}
+	}
+
+	/// Lets the suspended job of this stack go on, which it does once the program has returned to the browser. So the caller does
+	/// nothing else after this.
+	@noThrow @send void goOn() {
+		Memory.atomicStore(self.isAwake, 1, i32(MemoryOrder.Relaxed));
+		Thread.wake(self.isAwake, false);
+	}
+}

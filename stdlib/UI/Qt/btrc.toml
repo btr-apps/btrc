@@ -278,3 +278,7 @@ contextless = true
 sig-type = "QtCode"
 closed-value = "0"
 calls = [{ symbol = "_ZN7QString11fromRawDataEPK5QCharx", fn = "address", name = "addressOfQWidgetPaintEventCall" }]
+
+[[platform.modules]]
+os = ["linux"]
+modules = ["Classes.btrc"]

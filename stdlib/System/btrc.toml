@@ -2,7 +2,7 @@
 [package]
 name = "Library.System"
 native = true
-stdlib = ["Library.Core", "Library.Interop.Posix", "Library.Interop.Apple", "Library.Interop.Windows", "Library.Interop.Web"]
+stdlib = ["Library.Core", "Library.Interop.Posix", "Library.Interop.Android", "Library.Interop.Apple", "Library.Interop.Windows", "Library.Interop.Web"]
 
 # One file per system for each module that differs between them.
 [platform]
@@ -66,8 +66,6 @@ modules = [
 	{ module = "Library.System.ComputerBackend", os = ["linux", "android"], file = "ComputerLinux.btrc" },
 	{ module = "Library.System.ComputerBackend", os = ["windows"], file = "ComputerWindows.btrc" },
 	{ module = "Library.System.ComputerBackend", os = ["ios", "ipados", "web"], file = "ComputerUnknown.btrc" },
-	{ module = "Library.System.ProgramEndCall", os = ["macos", "ios", "ipados", "linux", "android", "windows"], file = "ProgramEndNative.btrc" },
-	{ module = "Library.System.ProgramEndCall", os = ["web"], file = "ProgramEndWeb.btrc" },
 	{ module = "Library.System.PowerBackend", os = ["macos"], file = "PowerMac.btrc" },
 	{ module = "Library.System.PowerBackend", os = ["ios", "ipados"], file = "PowerAppleMobile.btrc" },
 	{ module = "Library.System.PowerBackend", os = ["linux", "android"], file = "PowerLinux.btrc" },
@@ -161,6 +159,21 @@ host_statistics64.parameters = { arg2 = "handle:vm_statistics64_data_t", arg3 = 
 [[native.bindings]]
 module = "Library.System.RawProgramEnd"
 os = ["macos", "ios", "ipados", "linux", "android", "windows"]
+sdk-header = ["stdlib.h"]
+
+[[native.bindings.callbacks]]
+name = "EndingFunction"
+thread = "worker"
+contextless = true
+c-result = "void"
+params = []
+calls = [{ name = "callAtExit", symbol = "atexit", fn = "arg0" }]
+
+# The same of WASI's C library.
+[[native.bindings]]
+module = "Library.System.RawProgramEnd"
+os = ["web"]
+conventions = "posix"
 sdk-header = ["stdlib.h"]
 
 [[native.bindings.callbacks]]

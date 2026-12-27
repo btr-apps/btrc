@@ -11,7 +11,7 @@ import Library.UI.IconCatalog;
 import Library.UI.Inspection;
 import Library.UI.MaterialCatalog;
 import Library.UI.RawAppKit;
-import Library.UI.Services.{AppKitServices, Menu};
+import Library.UI.Services.{AppKitServices, Links, Menu};
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.{ControlHost, FieldParts, NodeMenu, TextParts, ValueText, ViewTree};
 import Library.UI.View.View;
@@ -227,8 +227,16 @@ NSView? makeLabel() {
 	return label;
 }
 
-/// Creates the real native macOS AppKit peer view for `kind`.
-NSView? createNativeControlView(ControlKind kind, NSView? windowRoot) {
+/// Creates the real native macOS AppKit peer view for `kind`, tagging controls with `tag` when positive.
+NSView? createNativeControlView(ControlKind kind, NSView? windowRoot, i64 tag = 0) {
+	NSView? made = makeNativeControlView(kind, windowRoot);
+	if (made != null && tag > 0 && (isAppKitControlKind(kind) || kind == ControlKind.Label)) {
+		NSControl_setTag(made, tag);
+	}
+	return made;
+}
+
+NSView? makeNativeControlView(ControlKind kind, NSView? windowRoot) {
 	switch (kind) {
 		case ControlKind.Window:
 			return windowRoot != null ? windowRoot : makeFlippedView("BtrcUiFlippedView");
@@ -470,6 +478,14 @@ void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind
 	}
 	if ((dirtyMask & PROP_BIT_HEADING) != 0 && kind == ControlKind.Label) {
 		NSAccessibility_setAccessibilityRole(v, isHeading(tree, handle) ? makeAppKitString("AXHeading") : NSAccessibilityStaticTextRole());
+	}
+	if ((dirtyMask & PROP_BIT_LINK) != 0 && kind == ControlKind.Button && !addressOf(tree, handle).isEmpty) {
+		NSButton_setBordered(v, false);
+		NSButton_setContentTintColor(v, NSColor_linkColor());
+		NSAccessibility_setAccessibilityRole(v, NSAccessibilityLinkRole());
+	}
+	if ((dirtyMask & PROP_BIT_SELECTABLE) != 0 && kind == ControlKind.Label) {
+		NSTextField_setSelectable(v, isSelectable(tree, handle));
 	}
 	if ((dirtyMask & PROP_BIT_DESTRUCTIVE) != 0 && kind == ControlKind.Button) {
 		NSButton_setHasDestructiveAction(v, tree.isDestructive(handle));

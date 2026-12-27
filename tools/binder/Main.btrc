@@ -1,37 +1,26 @@
 //! Main: the program `binder`. It reads the text that a C compiler makes of a binding's headers, and writes the module of a binding.
-//! It opens no file by itself. bind_headers.py and bind_emit.py are the other side.
+//! It opens no file by itself. bind_headers.py and bind_gen.py are the other side.
 //!
 //! The first part of a request is JSON: what the convention says of C, and what the binding wants. The text of the headers as C comes
 //! after it, and then the one as Objective-C, if some header needs that. The first part of the answer is JSON. If it has `lines`, the
-//! headers that these lines include have words of Objective-C, and nothing else was read. If not, a part follows for each kind of
-//! declaration, with a line for each name: the name, a tab, and the declaration.
+//! headers that these lines include have words of Objective-C, and nothing else was read. If it has `more`, the text as Objective-C is
+//! needed too.
 //!
-//! A request whose JSON has `names` asks instead what types these names of C are, and one with `module` for the text of that module.
+//! What follows is what the request asks for. With `binding` it's the text of the module. The declarations of that one can come from
+//! another reader; the parts are then the lines for the functions, the types, the tags and the constants. With `bound` it's what
+//! tools/declarations has to know of the headers. Without one of them, a part follows for each kind of declaration, with a line for each
+//! name: the name, a tab, and the declaration.
 
-import Binder.{Convention, Grammar, Headers, ModuleText, Names, Reader, Rows, Source};
+import Binder.{Binding, Headers};
 import Library.Core.Data.{JSON, JSONNode};
 import ToolRequests.Requests;
-
-/// The types that a manifest gives for the arguments in place of `...`, each in a line, which is empty for a text that is no type.
-MemoryRange<u8> namedTypes(JSONNode said) {
-	Grammar grammar = Grammar(Convention(Names(), said, Map<string, Macro>()));
-	RowWriter rows = RowWriter();
-	for text in said["names"].items {
-		TypeName? type = grammar.typeIn(text.text);
-		if (type != null) {
-			type.write(rows);
-		}
-		rows.end();
-	}
-	return rows.toString().toBytes();
-}
 
 void main() {
 	answerRequests((Vector<MemoryRange<u8>> parts) => {
 		JSONNode said = JSON.read(string.fromBytes(parts[0]));
-		if (said["module"].exists) {
-			return [ModuleWriter(said).text().toBytes()];
+		if (said["binding"].exists) {
+			return moduleOf(said, parts.sliceFrom(1));
 		}
-		return said["names"].exists ? [namedTypes(said)] : declarations(said, parts.sliceFrom(1));
+		return said["bound"].exists ? declaredOf(said, parts.sliceFrom(1)) : declarations(said, parts.sliceFrom(1));
 	});
 }

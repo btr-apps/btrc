@@ -72,18 +72,6 @@ class ConnectedStreams {
 	}
 }
 
-/// Both ends of a connection in memory, which leaves nothing open.
-class ConnectedMemory {
-	const MemoryTransport near;
-	const MemoryTransport far;
-
-	ConnectedMemory() {
-		MemoryTransport near = MemoryTransport.create();
-		self.near = near;
-		self.far = near.makePeer();
-	}
-}
-
 /// A server of TLS on a free port of this computer unless a test says where.
 class TLSServerOfTests {
 	const TLSServer server;

@@ -16,7 +16,7 @@ import Library.UI.Layout.{EdgeRoom, GridTrack, LayoutAlign, ViewLook};
 import Library.UI.MaterialCatalog;
 import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
-import Library.UI.Services.UIServices;
+import Library.UI.Services.{Links, UIServices};
 import Library.UI.Tree.{AreaParts, ControlHost, FieldParts, LookParts, NodeMenu, RunningApp, ValueText};
 import Library.UI.View.Axis;
 import Library.UI.View.Canvas;
@@ -267,6 +267,33 @@ public class UI {
 		});
 	}
 
+	/// A text that opens `address` in the person's browser when it's pressed, or in their mail program for one that begins with `mailto:`. It looks as
+	/// a link of the system does, and as a button of the system where that has none.
+	///
+	/// ```btrc
+	/// import Library.UI.View.{UI, View};
+	///
+	/// View help() {
+	/// 	return UI.link("How syncing works", "https://example.com/sync");
+	/// }
+	/// ```
+	public static View link(@lazy @ui Function<string()> title, string address) {
+		return View(ControlKind.Button).bind<string>(title, (host, node, now) => {
+			host.tree.setTitle(node, now);
+		}).with((host, node) => {
+			setAddress(host.tree, node, address);
+			host.onClick(node, (_node) => {
+				@ui Function<void(Command, string)>? showError = @weak(host).commands.dialogs.showError;
+				Command opens = Command("link", "Open Link");
+				Links.open(address).whenDone((ended) => {
+					if (ended.error != "" && showError != null) {
+						showError(opens, ended.error);
+					}
+				});
+			});
+		});
+	}
+
 	/// A button that opens a menu with `shown` right below it, and looks as the system shows such a button. `shown` is read each time before the
 	/// menu opens. A choice that is alone in it has its options as rows, with a mark at the one that is chosen.
 	///
@@ -427,7 +454,9 @@ public class UI {
 				UI.edit<string>(value, text, DragPhase.Move);
 			});
 			host.onTextEnded(node, (_node, text, isKept) => {
-				UI.edit<string>(value, text, isKept ? DragPhase.End : DragPhase.Cancel);
+				if (field != null || !isKept || value.peek() != text) {
+					UI.edit<string>(value, text, isKept ? DragPhase.End : DragPhase.Cancel);
+				}
 			});
 		}).bind<string>(() => value.value, (host, node, now) => {
 			host.tree.setText(node, now);

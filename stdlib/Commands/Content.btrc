@@ -250,7 +250,7 @@ class TextType extends ContentType {
 	}
 
 	override Content? partOf(Content content) {
-		return content.hasText ? content : null;
+		return content.hasText ? Content.ofText(content.text) : null;
 	}
 
 	override Content? contentIn(CommandArguments args) {
@@ -269,7 +269,7 @@ class ItemsType<T> extends ContentType {
 	}
 
 	override Content? partOf(Content content) {
-		return content.hasItems<T>() ? content : null;
+		return content.hasItems<T>() ? Content.ofItems<T>(content.itemsOf<T>()) : null;
 	}
 
 	override CommandParameter parameter() {

@@ -1,0 +1,90 @@
+//! Structs that are compared, that are keys of a map, and that a program takes out of an interface again.
+
+import Library.Core.Collections.Array;
+import Library.Testing.Test;
+
+struct Pt {
+	public f64 x = 0.0;
+	public f64 y = 0.0;
+}
+
+struct CustomEq {
+	public i64 x = 0;
+	public bool operator ==(CustomEq o) {
+		return (self.x / 10) == (o.x / 10);
+	}
+}
+
+struct RichKey {
+	public string tag;
+	public f32x3 pos;
+	public f32x3x3 rot;
+}
+
+struct FastKey implements IHashable {
+	public i64 id;
+	public u64 hashCode() {
+		return u64(self.id * 17 + 3);
+	}
+}
+
+struct Label implements IFormattable {
+	public i64 n;
+	public string toString() {
+		return f"{self.n}";
+	}
+}
+
+struct Other implements IFormattable {
+	public i64 n;
+	public string toString() {
+		return f"{self.n}";
+	}
+}
+
+struct RcLabel implements IFormattable {
+	public string s;
+	public string toString() {
+		return self.s;
+	}
+}
+
+@test void aStructIsComparedFoundAsAKeyAndTakenOutOfAnInterface() {
+	Test.prints(["true,true,true,true,true,true|hit|77,88|fast|0|9,true,true,hi"]);
+	f64 nan = 0.0 / 0.0;
+	bool eq1 = Pt(1.0, 2.0) == Pt(1.0, 2.0);
+	bool eq2 = Pt(1.0, 2.0) != Pt(1.0, 3.0);
+	bool eq3 = Pt(-0.0, 0.0) == Pt(0.0, -0.0);
+	bool eq4 = Pt(nan, 1.0) != Pt(nan, 1.0);
+	bool eq5 = CustomEq(11) == CustomEq(19);
+	Vector<Pt> pts = [Pt(1.0, 2.0), Pt(3.0, 4.0)];
+	bool hasPt = pts.contains(Pt(3.0, 4.0));
+	Map<Pt, string> ptMap = Map<Pt, string>();
+	ptMap[Pt(1.0, 2.0)] = "hit";
+	Map<RichKey, i64> rm = Map<RichKey, i64>();
+	RichKey rk1 = RichKey("a", f32x3(1.0, 2.0, 3.0), f32x3x3(1.0));
+	RichKey rk2 = RichKey("b", f32x3(1.0, 2.0, 3.0), f32x3x3(1.0));
+	rm[rk1] = 77;
+	rm[rk2] = 88;
+	Map<FastKey, string> fm = Map<FastKey, string>();
+	fm[FastKey(5)] = "fast";
+	Array<Pt> arr = Array.zeroed<Pt>(3);
+	IFormattable f = Label(9);
+	Label? lb = f as Label?;
+	Other? ot = f as Other?;
+	IFormattable? nilF = null;
+	Label? nilLb = nilF as Label?;
+	IFormattable rf = RcLabel("hi");
+	RcLabel? rlb = rf as RcLabel?;
+	i64 lbN = lb != null ? lb.n : -1;
+	string rlbS = rlb != null ? rlb.s : "no";
+	string? ptOpt = ptMap[Pt(1.0, 2.0)];
+	string ptv = ptOpt != null ? ptOpt : "no";
+	i64? r1 = rm[rk1];
+	i64 rv1 = r1 != null ? r1 : 0;
+	i64? r2 = rm[rk2];
+	i64 rv2 = r2 != null ? r2 : 0;
+	string? fmOpt = fm[FastKey(5)];
+	string fmv = fmOpt != null ? fmOpt : "no";
+	Console.print(f"{eq1},{eq2},{eq3},{eq4},{eq5},{hasPt}|{ptv}|{rv1},{rv2}|{fmv}|{arr[2].x}|{lbN},{ot == null},{nilLb == null},{rlbS}");
+}

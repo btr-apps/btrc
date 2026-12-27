@@ -1,0 +1,153 @@
+//! What a closure on another thread may do: use what it makes, and change nothing that another thread can change.
+
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Concurrency.Task;
+import Library.Testing.Test;
+
+abstract class Source<T> {
+	public abstract T read(i64 n);
+	public T twice() {
+		self.read(1);
+		return self.read(2);
+	}
+}
+
+class Counter extends Source<i64> {
+	private Atomic<i64> now = Atomic<i64>(0);
+	public Counter() {}
+	@send @noThrow public override i64 read(i64 n) {
+		return self.now.add(n) + n;
+	}
+}
+
+class Later extends Counter {
+	public Later() {
+		super();
+	}
+}
+
+class Plain extends Source<i64> {
+	i64 all = 0;
+	public override i64 read(i64 n) {
+		if (n < 0) {
+			throw StateError("less");
+		}
+		self.all += n;
+		return self.all;
+	}
+}
+
+i64 spawned(Later counter) {
+	return spawn(() => counter.read(5)).join();
+}
+
+@noThrow i64 quiet(Later counter) {
+	return counter.read(1);
+}
+
+@test void aCallGoesByWhatTheTypeItIsMadeThroughPromises2() {
+	Test.prints(["5", "3"]);
+	Console.print(spawned(Later()));
+	Console.print(Plain().read(3));
+}
+
+class Cache {
+	private MemoryRange<u8>? data = null;
+	@send public void keep(MemoryRange<u8> bytes) {
+		self.data = bytes.clone();
+	}
+}
+
+@test void aSendMethodMustTakeOverTheMemoryItKeeps2() {
+	Test.prints([]);
+	Cache c = Cache();
+	c.keep(MemoryRange.allocate<u8>(1));
+}
+
+i64 sum(Vector<i64> v) {
+	i64 all = 0;
+	for each in v {
+		all += each;
+	}
+	return all;
+}
+
+class Box {
+	public Vector<i64> items = [1];
+	public i64 n = 0;
+	public Task<i64>? task = null;
+}
+
+Task<i64> own() {
+	Vector<i64> v = [1, 2, 3];
+	return spawn(() => sum(v));
+}
+
+i64 fine(Vector<i64> v) {
+	Vector<Task<i64>> all = [spawn(() => 1)];
+	Task<i64> t = spawn(() => sum(v));
+	return t.join();
+}
+
+@test void aThreadDoesntOutliveTheCodeThatMadeWhatItUses() {
+	Test.prints(["6", "6"]);
+	Console.print(own().join());
+	Console.print(fine([1, 2, 3]));
+}
+
+class Pool {
+	public Atomic<i64> n = Atomic<i64>(0);
+	@send void runBest() {
+		self.n.add(1);
+	}
+}
+
+class Queue {
+	Pool pool;
+	public Vector<i64> asked;
+	public @send Function<void()>? job;
+	Queue(i64 count) {
+		Pool requests = Pool();
+		Vector<i64> keys = [count];
+		self.pool = requests;
+		self.asked = keys;
+		self.job = () => {
+			requests.runBest();
+		};
+	}
+	i64 run() {
+		self.asked.push(1);
+		@send Function<void()>? job = self.job;
+		if (job != null) {
+			job();
+		}
+		return self.pool.n.get();
+	}
+}
+
+class Jobs {
+	Vector<VoidTask> all = [];
+	void keep(VoidTask task) {
+		self.all.push(task);
+	}
+}
+
+void start(Jobs jobs, @send Function<void()> work) {
+	jobs.keep(spawn(() => work()));
+}
+
+void later(Jobs jobs, Queue queue) {
+	start(jobs, queue.job || () => {
+		sum([1]);
+	});
+}
+
+@test void anObjectCanKeepAClosureForAnotherThread() {
+	Test.prints(["1", "2"]);
+	Queue queue = Queue(2);
+	Console.print(queue.run());
+	Jobs jobs = Jobs();
+	later(jobs, queue);
+	jobs.all[0].join();
+	Console.print(queue.pool.n.get());
+}

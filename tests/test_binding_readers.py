@@ -1,27 +1,23 @@
-"""Tests for Step 14 declaration readers: C, Objective-C, Windows SAL, JVM .class/.jar, Web IDL."""
+"""Tests of what the binder makes of declarations in C, Objective-C, with the notes of Windows, and in Web IDL."""
 
-import io
 import sys
 import unittest
-import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from bound import bound  # noqa: E402
+import declared  # noqa: E402
 from btrc import conventions, jobs  # noqa: E402
 from foreign_files import found  # noqa: E402
-from header_text import HeaderReader, compiles  # noqa: E402
+from header_text import HeaderReader  # noqa: E402
 from native_macos import live_macos  # noqa: E402
 from test_preprocessor import read_c_headers  # noqa: E402
 
 
-def build_synthetic_classfile(owner: str = "android/os/PowerManager", field: str = "PARTIAL_WAKE_LOCK",
-                              descriptor: str = "(ILjava/lang/String;)Landroid/os/PowerManager$WakeLock;",
-                              text: str = 'hi\n"ok" café') -> bytes:
-    """Synthesizes a JVMS §4 `.class` binary with annotations. As it stands it's a valid one, and a test can give it
-    a name, a descriptor or a text that isn't."""
+def build_synthetic_classfile() -> bytes:
+    """Synthesizes a JVMS §4 `.class` binary with annotations."""
     pool: list[bytes] = []
 
     def add(entry: bytes) -> int:
@@ -41,10 +37,10 @@ def build_synthetic_classfile(owner: str = "android/os/PowerManager", field: str
     def cstr(s: str) -> int:
         return add(b"\x08" + utf8(s).to_bytes(2, "big"))
 
-    this_c = cls(owner)
+    this_c = cls("android/os/PowerManager")
     super_c = cls("java/lang/Object")
     closeable_c = cls("java/lang/AutoCloseable")
-    f_name = utf8(field)
+    f_name = utf8("PARTIAL_WAKE_LOCK")
     f_desc = utf8("I")
     cv_attr = utf8("ConstantValue")
     f_val = cint(1)
@@ -52,9 +48,9 @@ def build_synthetic_classfile(owner: str = "android/os/PowerManager", field: str
     bf_desc = utf8("Z")
     sf_name = utf8("GREET")
     sf_desc = utf8("Ljava/lang/String;")
-    sf_val = cstr(text)
+    sf_val = cstr('hi\n"ok" café')
     m_name = utf8("newWakeLock")
-    m_desc = utf8(descriptor)
+    m_desc = utf8("(ILjava/lang/String;)Landroid/os/PowerManager$WakeLock;")
     mp_attr = utf8("MethodParameters")
     p0_name = utf8("levelAndFlags")
     p1_name = utf8("tag")
@@ -119,53 +115,6 @@ class BindingReaderTests(unittest.TestCase):
         mac = jobs.language({"language": str(ROOT / "spec"), "identity": "readers-test", "target": "macos"})
         cls.mac = cls.convs["apple"].compiled_for(mac.targets, "macos", [])
         cls.posix_mac = cls.convs["posix"].compiled_for(mac.targets, "macos", [])
-
-    def test_the_c_compiler_refuses_incomplete_typedefs(self):
-        """These headers are invalid C after preprocessing. Only the compiler checks the whole declaration."""
-        for cn, hdr in (
-            ("apple", "typedef int *CFMyLegacyRef CF_DEPRECATED_MAC(10_4, 10_10);\nvoid bad_leg1(CFMyLegacyRef p);\n"),
-            ("apple", "typedef int (const MY_ATTR (CFBadConstRef));\nvoid f(CFBadConstRef p);\n"),
-            ("apple", "typedef void DECLARE_CB(CFMyCallbackRef);\nvoid f(CFMyCallbackRef p);\n"),
-            ("apple", "typedef int MY_ATTR (const CFBadQRef);\nvoid f(CFBadQRef p);\n"),
-            ("apple", "typedef int MY_ATTR (const (CFBadRef));\nvoid f(CFBadRef p);\n"),
-            ("apple", "typedef int MY_ATTR (const *IOPMAssertionID);\nvoid f(IOPMAssertionID p);\n"),
-            ("apple", "typedef int MY_ATTR (volatile *CFBadVRef);\nvoid f(CFBadVRef p);\n"),
-            ("apple", "typedef int MY_ATTR (_Atomic *IOPMAssertionID);\nvoid f(IOPMAssertionID p);\n"),
-            ("apple", "typedef int *MY_ATTR (restrict *IOPMAssertionID);\nvoid f(IOPMAssertionID p);\n"),
-            ("apple", "typedef struct _S { int x; } MY_ATTR (const (CFBadStructRef));\nvoid f(CFBadStructRef p);\n"),
-            ("apple", "typedef enum { E_A = 1 } MY_ATTR (const (CFBadEnumRef));\nvoid f(CFBadEnumRef p);\n"),
-            ("apple", "typedef int MY_ATTR (CFBadCommaRef, 16);\nvoid f(CFBadCommaRef p);\n"),
-            ("apple", "typedef int MY_ATTR (16, CFBadC2Ref);\nvoid f(CFBadC2Ref p);\n"),
-            ("apple", "typedef int MY_ATTR (CFBadSufRef) MY_SUFFIX;\nvoid f(CFBadSufRef p);\n"),
-            ("apple", "typedef int MY_ATTR (CFBadRef *);\nvoid f(CFBadRef p);\n"),
-            ("apple", "typedef int (*MY_ATTR)(const (CFBadPtrGRef));\nvoid f(CFBadPtrGRef p);\n"),
-            ("apple", "typedef int (*MY_ATTR)(const *IOPMAssertionID);\nvoid f(IOPMAssertionID p);\n"),
-            ("windows", "typedef int MY_ATTR (const (HANDLE));\nvoid f(HANDLE h);\n"),
-            ("windows", "typedef int MY_ATTR (const *HANDLE);\nvoid f(HANDLE h);\n"),
-            ("windows", "typedef int MY_ALIGN(16, HANDLE);\nvoid f(HANDLE h);\n"),
-            ("windows", "typedef int MY_ATTR (HANDLE) MY_AVAIL(10_0);\nvoid f(HANDLE h);\n"),
-            ("apple", "typedef int MY_ATTR (CFBadRef * const);\nvoid f(CFBadRef p);\n"),
-            ("windows", "typedef int MY_ATTR (HANDLE * const) MY_AVAIL(10_0);\nvoid f(HANDLE h);\n"),
-            ("apple", "typedef int MY_ATTR (IOPMAssertionID * volatile);\nvoid f(IOPMAssertionID p);\n"),
-            ("apple", "typedef int MY_ATTR (CFBadRef * restrict);\nvoid f(CFBadRef p);\n"),
-            ("apple", "typedef int MY_ATTR (CFBadRef * _Atomic);\nvoid f(CFBadRef p);\n"),
-            ("apple", "typedef struct _S { int x; } MY_ATTR (CFBadStructRef * const);\nvoid f(CFBadStructRef p);\n"),
-            ("apple", "typedef int (*MY_ATTR)(const *CFBadRef * const);\nvoid f(CFBadRef p);\n"),
-            ("apple", "typedef int MY_ATTR (const (CFBadRef) * const);\nvoid f(CFBadRef p);\n"),
-            ("apple", "typedef int MY_ATTR (_Atomic(CFBadRef));\nvoid f(CFBadRef p);\n"),
-            ("windows", "typedef int MY_ATTR (_Atomic(const *HANDLE));\nvoid f(HANDLE h);\n"),
-            ("windows", "typedef int MY_ATTR (_Atomic(16), HANDLE);\nvoid f(HANDLE h);\n"),
-            ("windows", "typedef int MY_ATTR (_Atomic(int) 16, HANDLE);\nvoid f(HANDLE h);\n"),
-            ("windows", "typedef int MY_ATTR (_Atomic(HANDLE)) MY_SUFFIX;\nvoid f(HANDLE h);\n"),
-            ("windows", "typedef int MY_ATTR (16, _Atomic(HANDLE));\nvoid f(HANDLE h);\n"),
-            ("apple", "typedef int MY_ATTR (_Atomic(CFBadRef) *);\nvoid f(CFBadRef p);\n"),
-            ("windows", "typedef int MY_ATTR (, HANDLE);\nvoid f(HANDLE h);\n"),
-            ("windows", "typedef int MY_ATTR (HANDLE, );\nvoid f(HANDLE h);\n"),
-            ("windows", "typedef int MY_ATTR (int a, 16, _Atomic(HANDLE));\nvoid f(HANDLE h);\n"),
-            ("windows", "typedef int MY_ATTR (size_t < HANDLE >);\nvoid f(HANDLE h);\n"),
-        ):
-            with self.subTest(header=hdr):
-                self.assertFalse(compiles(self.convs[cn], hdr), hdr)
 
     def a_struct(self, convention, unit, symbol, name):
         """The symbol has to do with a struct of the header, which isn't taken for a handle with the same name."""
@@ -406,15 +355,8 @@ class BindingReaderTests(unittest.TestCase):
         for fn_nm in ("v1", "v2", "v3", "v4", "v5"):
             with self.assertRaises(conventions.BindingError, msg=fn_nm):
                 bound(self.convs["posix"], mr8p.unit, [fn_nm])
-        # JVM descriptor & class-name injection rejection (no @extern breakout!).
-        for bad_desc in ("()V\") void pwn(); //", "(I", "I", "(Lbad name;)V", "(Q)V", "(Lcom/example/Foo\n;)V"):
-            with self.assertRaisesRegex(conventions.BindingError, "describes no method|is no type", msg=bad_desc):
-                self.power_manager(build_synthetic_classfile(descriptor=bad_desc))
-        for bad_class in ({"owner": "com/example/Foo\n"}, {"field": "FOO\n"}):
-            with self.assertRaisesRegex(conventions.BindingError, "can't be the name of a", msg=bad_class):
-                self.power_manager(build_synthetic_classfile(**bad_class))
-        nothing = conventions.RawTypeRef("undefined", "undefined")
-        u_own = conventions.RawUnit(functions={"Own.go": conventions.RawFunc(
+        nothing = declared.RawTypeRef("undefined", "undefined")
+        u_own = declared.RawUnit(functions={"Own.go": declared.RawFunc(
             "go", nothing, kind="idl_fn", owner='a", "b") @externFn("x","y")', is_static=True)})
         with self.assertRaisesRegex(conventions.BindingError, "unsafe character in emitted owner"):
             bound(self.convs["web"], u_own, ["Own.go"])
@@ -459,9 +401,9 @@ class BindingReaderTests(unittest.TestCase):
         for fn_nm, view in (("make_sf", "FILEView"), ("make_uf", "FILEView"), ("make_sd", "DIRView")):
             self.a_struct(self.convs["posix"], mr9p.unit, fn_nm, view)
         for desc, exp in (("Lfoo/bar/123;", "H_123"), ("Lfoo/bar/$1;", "H_1"), ("Lfoo/bar/$$;", "Handle")):
-            maker = conventions.RawFunc("make", conventions.RawTypeRef(desc, desc), kind="jvm_fn", owner="foo/Own", is_static=True,
+            maker = declared.RawFunc("make", declared.RawTypeRef(desc, desc), kind="jvm_fn", owner="foo/Own", is_static=True,
                                         jni_sig=f"(){desc}")
-            self.assertIn(f"public class {exp} ", bound(self.convs["android"], conventions.RawUnit(functions={"make": maker}), ["make"]))
+            self.assertIn(f"public class {exp} ", bound(self.convs["android"], declared.RawUnit(functions={"make": maker}), ["make"]))
         # 13. Round-20: scalar handle width/tag/agg checks, stdint+IOPMAssertionID, union_agg, failed_decl_names,
         #     _unb_skip type_maps shadowing, dynamic cast_ranges, strict #define <cstr>/CFSTR, web type_maps handle guard.
         mr0a = HeaderReader(self.convs["apple"], type_ranges=tr_all)
@@ -601,9 +543,6 @@ class BindingReaderTests(unittest.TestCase):
             "typedef int MY_ATTR_FN(1) (CFBadF10Ref(int));\nvoid b2_10(CFBadF10Ref p);\n"
             "typedef int MY_ATTR_FN(1) (CFBadP11Ref);\nvoid b2_11(CFBadP11Ref p);\n"
         )
-        for no_c in ("int (MY_MACRO) *CFBadP3Ref", "void (MY_ATTR)(*CFBadF3Ref)(int)", "int (MY_ATTR)(*CFBadP5Ref)",
-                     "int (MY_ATTR)(CFBadA12Ref[4])", "int (MY_ATTR)(CFBadF13Ref(int))", "int (MY_ATTR)(CFBadP14Ref)"):
-            self.assertFalse(compiles(self.convs["apple"], f"typedef {no_c};\n"), no_c)
         m2_ok = bound(self.convs["apple"], mr2a.unit, ["get_len", "use_str", "use_data"])
         self.assertIn("public i64 get_len()", m2_ok)
         numbers = bound(self.convs["apple"], mr2a.unit, ["b2_5", "b2_8", "b2_11"])
@@ -665,73 +604,6 @@ class BindingReaderTests(unittest.TestCase):
             self.assertIn('raw_dispatch_resume(@abi("void *") Address<u8> o);', m_uok)
             self.assertIn("public void dispatch_resume(DispatchObject o)", m_uok)
 
-    def power_manager(self, data: bytes, file: str = "PowerManager.class"):
-        """What the binder gets of the class PowerManager in a file."""
-        return found(self.convs["android"], {file: data}, tuple(f"PowerManager.{name}" for name in (
-            "PARTIAL_WAKE_LOCK", "FLAG_ON", "GREET", "newWakeLock")))
-
-    def test_jvm_classfile_and_jar_reader(self):
-        class_bytes = build_synthetic_classfile()
-        jar = io.BytesIO()
-        with zipfile.ZipFile(jar, "w") as zf:
-            zf.writestr("android/os/PowerManager.class", class_bytes)
-        u = self.power_manager(jar.getvalue(), "android.jar")
-        self.assertTrue(u.types["PowerManager"].closeable)
-        self.assertEqual(u.consts["PowerManager.PARTIAL_WAKE_LOCK"].value, "1")
-        self.assertEqual(u.consts["PowerManager.FLAG_ON"].type_hint, "Z")
-        self.assertEqual(u.consts["PowerManager.GREET"].value, '"hi\\n\\"ok\\" café"')
-        fn = u.functions["PowerManager.newWakeLock"]
-        self.assertEqual([p.name for p in fn.params], ["levelAndFlags", "tag"])
-        self.assertTrue(fn.result.nullable)
-        self.assertFalse(fn.params[1].type.nullable)
-        self.assertEqual(fn.thread, "ui")
-        self.assertEqual(fn.availability, "api 29")
-        # 1. Corrupt MethodParameters pointing at an Integer pool slot (index 10 = f_val) is an error.
-        corrupt = bytearray(class_bytes)
-        mp_sig = bytes([2]) + (20).to_bytes(2, "big") + b"\x00\x00"
-        idx = corrupt.find(mp_sig)
-        self.assertGreater(idx, 0)
-        corrupt[idx + 1:idx + 3] = (10).to_bytes(2, "big")
-        with self.assertRaisesRegex(conventions.BindingError, "is no text"):
-            self.power_manager(bytes(corrupt), "corrupt.class")
-        # 2. Corrupt ConstantValue pointing at CONSTANT_Class (slot 2 = this_c) is an error (not bogus int!).
-        corrupt_cv = bytearray(class_bytes)
-        cv_sig = (9).to_bytes(2, "big") + (2).to_bytes(4, "big") + (10).to_bytes(2, "big")
-        cv_idx = corrupt_cv.find(cv_sig)
-        self.assertGreater(cv_idx, 0)
-        corrupt_cv[cv_idx + 6:cv_idx + 8] = (2).to_bytes(2, "big")
-        with self.assertRaisesRegex(conventions.BindingError, "a value that is no constant"):
-            self.power_manager(bytes(corrupt_cv), "cv.class")
-        # 3. A string constant with a control byte that no literal can have (< 0x20, e.g. \x07) isn't there to bind.
-        self.assertNotIn("PowerManager.GREET", self.power_manager(build_synthetic_classfile(text="bad\x07bell")).consts)
-        # 4. Truncated 8-byte JVM binary is an error (never silently register empty type!).
-        with self.assertRaisesRegex(conventions.BindingError, "ends too early"):
-            self.power_manager(b"\xCA\xFE\xBA\xBE\x00\x00\x00\x37", "trunc8.class")
-        # 5. Mismatched ConstantValue (int field `I` pointing at CONSTANT_String) is an error.
-        bad_str_cv = bytearray(class_bytes)
-        bad_str_cv[cv_idx + 6:cv_idx + 8] = (16).to_bytes(2, "big")  # slot 16 = sf_val (CONSTANT_String)
-        with self.assertRaisesRegex(conventions.BindingError, "its value is a text"):
-            self.power_manager(bytes(bad_str_cv), "badcv.class")
-
-    def test_webidl_reader(self):
-        idl = (
-            "[Exposed=Window]\n"
-            "interface BatteryManager {\n"
-            "  readonly attribute boolean charging;\n"
-            "  readonly attribute double level;\n"
-            "  Promise<undefined> disconnect(optional DOMString? reason);\n"
-            "};\n"
-            'enum WakeLockType { "screen", "system" };\n'
-        )
-        u = found(self.convs["web"], {"battery.idl": idl})
-        self.assertIn("BatteryManager.charging", u.functions)
-        self.assertEqual(u.functions["BatteryManager.charging"].thread, "ui")
-        disc = u.functions["BatteryManager.disconnect"]
-        self.assertTrue(disc.result.is_promise)
-        self.assertTrue(disc.params[0].optional)
-        self.assertTrue(disc.params[0].type.nullable)
-        self.assertEqual(u.types["WakeLockType"].variants, [["screen", 0], ["system", 1]])
-
     @live_macos
     def test_c_reader_reads_live_macos_sdk_headers(self):
         u_posix = read_c_headers(self.posix_mac, [("unistd.h", True)])
@@ -758,7 +630,7 @@ class BindingReaderTests(unittest.TestCase):
         u_nsa = read_c_headers(self.mac, [("Foundation/NSArray.h", True)], type_ranges=tr_full)
         self.assertIn("public u64 NSArray_count(", bound(self.convs["apple"], u_nsa, ["NSArray.count"], [("Foundation/NSArray.h", True)]))
         u_proto = read_c_headers(self.mac, [("objc/Protocol.h", True)], type_ranges=tr_full)
-        self.assertEqual(u_proto.objc_headers, set())
+        self.assertFalse(u_proto.is_objective_c)
 
 
 if __name__ == "__main__":

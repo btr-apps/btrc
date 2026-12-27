@@ -162,8 +162,16 @@ class PlatformTCPListener {
 		return ownPosixAddress(self.fd);
 	}
 
-	/// The number that a `Poller` waits for.
-	@send i64 handle { get => i64(self.fd.raw()); }
+	/// The number that a `Poller` waits for, or -1 once the socket is closed.
+	@noThrow @send i64 handle {
+		get {
+			try {
+				return i64(self.fd.raw());
+			} catch (IError closed) {
+				return -1;
+			}
+		}
+	}
 
 	@inline @realtime @send bool isClosed { get => self.fd.isClosed; }
 
@@ -195,8 +203,16 @@ class PlatformRawSocket {
 		return self.fd.raw();
 	}
 
-	/// The number that a `Poller` waits for.
-	i64 handle { get => i64(self.fd.raw()); }
+	/// The number that a `Poller` waits for, or -1 once the socket is closed.
+	@noThrow i64 handle {
+		get {
+			try {
+				return i64(self.fd.raw());
+			} catch (IError closed) {
+				return -1;
+			}
+		}
+	}
 
 	/// Enables or disables Nagle's algorithm (`TCP_NODELAY`) on this TCP socket.
 	void setNoDelay(bool enabled) {

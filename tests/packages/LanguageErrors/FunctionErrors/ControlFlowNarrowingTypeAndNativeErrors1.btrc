@@ -1,0 +1,134 @@
+//! Wrong uses of functions as values.
+
+void controlFlowNarrowingTypeAndNativeErrors1() {
+	while (true) {
+		var f = () => {
+			break; // 4: error E0117: 'break' is only for a loop or a branch
+		};
+		break;
+	}
+}
+
+void controlFlowNarrowingTypeAndNativeErrors2() {
+	while (true) {
+		var f = () => {
+			continue; // 4: error E0117: 'continue' is only for the body of a loop
+		};
+		break;
+	}
+}
+
+void controlFlowNarrowingTypeAndNativeErrors3() {
+	Function<i64(bool)> f = (b) => { // 26: error E0109: closure returns i64, but it can reach its end without returning
+		if (b) {
+			return 1;
+		}
+	};
+}
+
+void controlFlowNarrowingTypeAndNativeErrors4() {
+	var f = (bool b) => {
+		if (b) {
+			return i64(1);
+		}
+		return; // 3: error E0109: can't mix empty 'return' and valued 'return' in a closure
+	};
+}
+
+/// Mutating an outer narrowed optional drops narrowing inside a closure -> E0119.
+void controlFlowNarrowingTypeAndNativeErrors5() {
+	string? s = "hi";
+	if (s != null) {
+		var f = () => s.length;
+		s = null;
+		Console.print(f()); // 17: error E0119: this may have no value: put it in a variable, and check that with `!= null` first
+	}
+}
+
+void controlFlowNarrowingTypeAndNativeErrors6() {
+	string? s = "hi";
+	if (s != null) {
+		var f = () => s.byteAt(0); // 17: error E0121: this may have no value: call the method with `?.`, or check it with `!= null` first
+		s = null;
+		Console.print(f());
+	}
+}
+
+/// Calling non-callable, unchecked optional closure, bare untyped lambda, void param, invalid effect, native fn.
+void controlFlowNarrowingTypeAndNativeErrors7() {
+	i64 n = 5;
+	n(1); // 2: error E0106: no 'n' takes (a number)
+}
+
+void controlFlowNarrowingTypeAndNativeErrors8() {
+	i64 n = 5;
+	(n)(1); // 5: error E0106: no '(' takes (i64, a number)
+}
+
+void controlFlowNarrowingTypeAndNativeErrors9() {
+	Function<void()>? cb = null;
+	cb(); // 2: error E0119: this may have no value: check it with `!= null` first
+}
+
+void controlFlowNarrowingTypeAndNativeErrors10() {
+	var f = (x) => x * 2; // 10: error E0104: can't infer which type this is
+}
+
+void controlFlowNarrowingTypeAndNativeErrors11() {
+	var f = () => 42; // 10: error E0104: can't infer which type this is
+}
+
+void controlFlowNarrowingTypeAndNativeErrors12() {
+	Function<i64(void)> f = () => 1; // 2: error E0102: 'Function<i64(void)>' is no type: void has no values
+}
+
+void controlFlowNarrowingTypeAndNativeErrors13() {
+	@blocking(io) Function<void()> f = () => {}; // 2: error E0139: effect qualifier on 'Function<void()>' must restrict an effect
+}
+
+class Box {}
+
+void controlFlowNarrowingTypeAndNativeErrors14() {
+	Console.print(Box); // 16: error E0101: 'Box' is a type, not a variable
+}
+
+const Function<i64()> F = () => 1; // 27: error E0118: the value of a module's constant is made of numbers, texts, operators and other constants
+
+void controlFlowNarrowingTypeAndNativeErrors15() {
+	Console.print(i64(0));
+}
+
+const i64 X = (() => i64(1))(); // 29: error E0118: the value of a module's constant is made of numbers, texts, operators and other constants
+
+void controlFlowNarrowingTypeAndNativeErrors16() {
+	Console.print(i64(0));
+}
+
+void controlFlowNarrowingTypeAndNativeErrors17() {
+	Function<void?()>? f = null; // 19: error E0102: 'Function<void?()>' is no type: void? has no values
+}
+
+void controlFlowNarrowingTypeAndNativeErrors18() {
+	@blocking(io) Function<void()>? f = null; // 32: error E0139: effect qualifier on 'Function<void()>' must restrict an effect
+}
+
+/// Void binding to generic type parameter (`map`, `callIt`) and `return voidExpr;` inside block lambdas -> E0103.
+void controlFlowNarrowingTypeAndNativeErrors19() {
+	Vector<i64> xs = [1, 2];
+	xs.map((x) => Console.print(x)); // 9: error E0103: expected a value, found void
+}
+
+T callIt<T>(Function<T()> g) {
+	T x = g();
+	return x;
+}
+
+void controlFlowNarrowingTypeAndNativeErrors20() {
+	callIt(() => {}); // 9: error E0103: expected a value, found void
+}
+
+void controlFlowNarrowingTypeAndNativeErrors21() {
+	var f = (i64 x) => {
+		return Console.print(x); // 10: error E0103: expected a value, found void
+	};
+}

@@ -1,8 +1,0 @@
-//! PlatformMIDI on a system whose MIDI this library doesn't have.
-
-import Library.Audio.MIDIDevices.MIDIBackend;
-
-/// The system's own MIDI.
-IMIDIBackend createPlatformMIDIBackend() {
-	throw MIDIUnsupportedError("this library has no MIDI devices on this system yet");
-}

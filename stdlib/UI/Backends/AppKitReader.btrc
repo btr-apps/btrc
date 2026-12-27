@@ -78,7 +78,7 @@ public struct AppKitReader {
 	public i64? textLengthOf(Handle<View> handle) {
 		self.backend.ensureOpen();
 		NodePeer? peer = self.backend.peers[handle];
-		if (peer == null || !controlIsTyped(peer.kind)) {
+		if (peer == null || !isFieldOfAppKit(peer.kind)) {
 			return null;
 		}
 		NSString? text = NSControl_stringValue(peer.view);

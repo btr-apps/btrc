@@ -1,6 +1,6 @@
 //! CommandDialogs: what a person is asked before a command runs, and told when it fails.
 
-import Library.Commands.{Command, CommandRun, Commands, Content};
+import Library.Commands.{Command, CommandRun, Commands, Content, StartedCommands};
 import Library.Core.Data.JSON;
 import Library.Core.Reactive.Background;
 import Library.Core.Text.SecretText;
@@ -38,9 +38,20 @@ public class CommandDialogs {
 		if (askFiles == null) {
 			throw StateError(f"'{command.name}' needs files, and nobody can be asked for them here");
 		}
-		self.follow(command, () => askFiles(commands.labelOf(command.name, command.label), files.endings, files.isSeveral, files.isFolders, (chosen) => {
-			@weak(commands)?.give(command.name, Content.ofFiles(chosen));
-		}));
+		self.follow(command, () => {
+			string label = commands.labelOf(command.name, command.label);
+			Run asked = askFiles(label, files.endings, files.isSeveral, files.isFolders, (chosen) => {
+				@weak(commands)?.give(command.name, Content.ofFiles(chosen));
+			});
+			if (!asked.isDone) {
+				StartedCommands all = commands.started;
+				StartedCommand waiting = all.add(command, label, "");
+				asked.whenDone((_ended) => {
+					@weak(all)?.remove(waiting);
+				});
+			}
+			return asked;
+		});
 	}
 
 	/// Asks a person for the arguments of `command`, and runs it with them. Whoever gives them has agreed to it.

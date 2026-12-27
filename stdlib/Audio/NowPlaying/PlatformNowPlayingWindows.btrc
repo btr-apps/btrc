@@ -1,0 +1,7 @@
+//! PlatformNowPlaying on Windows.
+
+import Library.Audio.NowPlaying.{BackgroundPlace, NowPlayingSystem, WindowsNowPlaying};
+
+INowPlayingSystem platformNowPlaying() {
+	return BackgroundPlace(() => WindowsNowPlaying());
+}

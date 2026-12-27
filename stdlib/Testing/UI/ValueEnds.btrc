@@ -47,7 +47,8 @@ public Vector<ValueEnd> valueEndsOf(IUIDriverTarget target) {
 			if (left < 0 || top < 0 || right >= picture.width || bottom > picture.height || right <= left || bottom <= top) {
 				continue;
 			}
-			i64? last = lastDrawn(picture, left, right, top, bottom);
+			Color ground = row.background || picture.surface.colorAt(right, (top + bottom) / 2);
+			i64? last = lastDrawn(picture, left, right, top, bottom, ground);
 			if (last != null) {
 				ends.push(ValueEnd(row.title, row.frame.right - f64(last + 1) / scale));
 			}
@@ -60,8 +61,7 @@ public Vector<ValueEnd> valueEndsOf(IUIDriverTarget target) {
 ///
 /// A row ends where its card does, and the round corner of the card can reach into the last columns. So the value is what comes before the
 /// first empty column from the right. If no column is empty, the value goes up to the edge.
-i64? lastDrawn(FrameBuffer picture, i64 left, i64 right, i64 top, i64 bottom) {
-	Color ground = picture.surface.colorAt(right, (top + bottom) / 2);
+i64? lastDrawn(FrameBuffer picture, i64 left, i64 right, i64 top, i64 bottom, Color ground) {
 	i64 x = right;
 	while (x >= left && isDrawn(picture, x, top, bottom, ground)) {
 		x -= 1;

@@ -2,6 +2,7 @@
 
 import Library.Core.Bytes.BitStream;
 import Library.Core.Compression.{CodeRange, CopyFinder, Inflater, PrefixCode, PrefixEncoder};
+import Library.Core.Concurrency.Thread;
 import Library.Core.Math;
 import Library.Core.MemoryRange;
 
@@ -76,9 +77,11 @@ class DeflateEncoder {
 				self.learn(at, end, isFirst);
 				isFirst = false;
 				at = self.gather(at, end);
+				Thread.giveWay();
 			}
 			isFirst = false;
 			self.writeBlock(self.input.subrange(start, at - start), isLast && at == self.input.length);
+			Thread.giveWay();
 		}
 		if (!isLast) {
 			self.writeStored(MemoryRange.allocate<u8>(0), false);

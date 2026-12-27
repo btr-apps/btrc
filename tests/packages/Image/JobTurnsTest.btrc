@@ -1,0 +1,116 @@
+//! Cooperative yielding (`Thread.giveWay`) in image codecs, resize, and pixel conversions.
+
+import Library.Core.Concurrency.{Atomic, JobQueue};
+import Library.Image.{CFAPattern, Color, ColorSpace, Image, JPEGCodec, PixelFormat, PNGCodec, QOICodec, RawImage, Resize, TIFFCodec, TIFFCompression};
+import Library.System.File;
+import Library.Testing.{Expect, Test};
+import ImageTests.MadeJPEG;
+
+/// Runs `work` as a job whose generation advances right before it starts, so the first `Thread.giveWay` inside `work` drops the job.
+void expectGivesWay(string name, @send Function<void()> work) {
+	JobGroup group = JobGroup();
+	Atomic<i64> completed = Atomic<i64>(0);
+	JobQueue<i64> jobs = JobQueue<i64>(group, 1, (i64 _item, RunningJob _running) => {
+		group.startGeneration(0);
+		work();
+		completed.add(1);
+	});
+	jobs.add(1);
+	while (group.doneCount + group.droppedCount + group.failedCount == 0) {
+		runNextJob();
+	}
+	jobs.close();
+	Expect.equal(group.droppedCount, 1, f"{name}: droppedCount");
+	Expect.equal(group.doneCount, 0, f"{name}: doneCount");
+	Expect.equal(group.failedCount, 0, f"{name}: failedCount");
+	Expect.equal(completed.get(), 0, f"{name}: should stop before returning");
+}
+
+/// Builds a small test image with varied pixels.
+Image sampleImage(i64 width, i64 height) {
+	Image img = Image.allocate(width, height, PixelFormat.RGBA8, ColorSpace.SRGB);
+	for (i64 y = 0; y < height; y += 1) {
+		for (i64 x = 0; x < width; x += 1) {
+			img.setColorAt(x, y, Color(u8((x * 5 + y * 3) & 255), u8((x * 7 + y * 11) & 255), u8((x * 13 + y * 2) & 255), 255));
+		}
+	}
+	return img;
+}
+
+@test void imageCodecsAndOpsGiveWayInJobs() {
+	Image img = sampleImage(64, 64);
+	const MemoryRange<u8> baseline = JPEGCodec.encode(img, 85, true);
+	const MemoryRange<u8> progressive = jpeg([flat(64, 64)], JPEGLayout(progressive = true));
+	const MemoryRange<u8> restarted = jpeg([flat(64, 64)], JPEGLayout(restart = 2));
+	const MemoryRange<u8> png = PNGCodec.encode(img);
+	const MemoryRange<u8> tiffPlain = TIFFCodec.encode(img, TIFFCompression.None);
+	const MemoryRange<u8> tiffDeflate = TIFFCodec.encode(img, TIFFCompression.Deflate);
+	const MemoryRange<u8> qoi = QOICodec.encode(img);
+	const MemoryRange<u8> lossless = File.readBytes("data/LosslessSamplesWithEveryPredictor/1.jpg");
+	MemoryRange<u16> rawData = MemoryRange.allocate<u16>(64 * 64);
+	for (i64 i = 0; i < rawData.length; i += 1) {
+		rawData[i] = u16((i * 197) & 65535);
+	}
+	const MemoryRange<u16> rawSamples = rawData;
+
+	expectGivesWay("JPEGCodec.decode(baseline)", () => {
+		JPEGCodec.decode(baseline);
+	});
+	expectGivesWay("JPEGCodec.decode(progressive)", () => {
+		JPEGCodec.decode(progressive);
+	});
+	expectGivesWay("JPEGCodec.decode(restarts)", () => {
+		JPEGCodec.decode(restarted);
+	});
+	expectGivesWay("JPEGCodec.decodeScaled", () => {
+		JPEGCodec.decodeScaled(baseline, 16, 16);
+	});
+	expectGivesWay("JPEGCodec.decodeLossless", () => {
+		JPEGCodec.decodeLossless(lossless);
+	});
+	expectGivesWay("JPEGCodec.encode", () => {
+		JPEGCodec.encode(sampleImage(64, 64), 85, true);
+	});
+	expectGivesWay("PNGCodec.decode", () => {
+		PNGCodec.decode(png);
+	});
+	expectGivesWay("PNGCodec.encode", () => {
+		PNGCodec.encode(sampleImage(64, 64));
+	});
+	expectGivesWay("PNGCodec.encodeOnThreads", () => {
+		PNGCodec.encodeOnThreads(sampleImage(64, 64));
+	});
+	expectGivesWay("Image.resized", () => {
+		sampleImage(64, 64).resized(16, 16, ResizeFilter.Lanczos3);
+	});
+	expectGivesWay("TIFFCodec.decode(None)", () => {
+		TIFFCodec.decode(tiffPlain);
+	});
+	expectGivesWay("TIFFCodec.decode(Deflate)", () => {
+		TIFFCodec.decode(tiffDeflate);
+	});
+	expectGivesWay("TIFFCodec.encode(None)", () => {
+		TIFFCodec.encode(sampleImage(64, 64), TIFFCompression.None);
+	});
+	expectGivesWay("TIFFCodec.encode(Deflate)", () => {
+		TIFFCodec.encode(sampleImage(64, 64), TIFFCompression.Deflate);
+	});
+	expectGivesWay("QOICodec.decode", () => {
+		QOICodec.decode(qoi);
+	});
+	expectGivesWay("QOICodec.encode", () => {
+		QOICodec.encode(sampleImage(64, 64));
+	});
+	expectGivesWay("RawImage.demosaic", () => {
+		RawImage(64, 64, CFAPattern.RGGB, rawSamples, CameraColorProfile.linearSRGB()).demosaic();
+	});
+	expectGivesWay("Image.toFormat", () => {
+		sampleImage(64, 64).toFormat(PixelFormat.RGBA32F);
+	});
+	expectGivesWay("Image.toColorSpace", () => {
+		sampleImage(64, 64).toColorSpace(ColorSpace.LinearSRGB);
+	});
+	expectGivesWay("Image.rotate90CW", () => {
+		sampleImage(64, 64).rotate90CW();
+	});
+}

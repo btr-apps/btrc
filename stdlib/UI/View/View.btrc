@@ -185,7 +185,7 @@ public class View {
 
 	/// Takes all the room of a row or a column, for a view that has no size of its own. The size and the place that the app gives count.
 	View fill() {
-		return self.grow().withAll((host, node) => {
+		return self.withAll((host, node) => {
 			fillAcross(host.tree, node);
 		});
 	}
@@ -555,6 +555,14 @@ public class View {
 	public View heading() {
 		return self.with((host, node) => {
 			setHeading(host.tree, node);
+		});
+	}
+
+	/// Lets a person select the text of a label and copy it, as for an error, an address or a number: `UI.label(error.value).selectable()`. A press
+	/// on the text is for that then, so a row that a person chooses with a click shouldn't have such a text.
+	public View selectable() {
+		return self.with((host, node) => {
+			setSelectable(host.tree, node);
 		});
 	}
 

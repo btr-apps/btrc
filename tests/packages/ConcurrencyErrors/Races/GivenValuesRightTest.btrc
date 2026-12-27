@@ -1,0 +1,102 @@
+//! What a function is given in two threads. In none of these does a thread change what another uses at the same time, so the compiler accepts them.
+
+import Library.Core.Concurrency.Slot;
+
+class Item {
+	public i64 n = 0;
+	public void add() {
+		self.n += 1;
+	}
+}
+
+class Sealed {
+	private i64 n;
+	public Sealed(i64 n) {
+		self.n = n;
+	}
+	@send public i64 value() {
+		return self.n;
+	}
+}
+
+void give(Slot<Item> slot, Slot<Item> other, @exclusive Item item, bool yes) {
+	if (yes) {
+		slot.put(item);
+	} else {
+		other.put(item);
+	}
+}
+
+void bothArmsOfAnIf() {
+	give(Slot<Item>(), Slot<Item>(), Item(), true);
+	Console.print("end");
+}
+
+void give2(Slot<Item> slot, @exclusive Item item, bool yes) {
+	if (yes) {
+		slot.put(item);
+		return;
+	}
+	item.add();
+}
+
+void anArmThatReturnsAndAUseAfterIt() {
+	give2(Slot<Item>(), Item(), true);
+	Console.print("end");
+}
+
+void give3(Slot<Item> slot, i64 rounds) {
+	Item item = Item();
+	for (i64 k = 0; k < rounds; k += 1) {
+		slot.put(item);
+		item = Item();
+	}
+	item.add();
+}
+
+void aLoopThatHasANewOneInEachRound() {
+	give3(Slot<Item>(), 2);
+	Console.print("end");
+}
+
+void give4(Slot<Item> slot, @exclusive Item item, bool yes) {
+	try {
+		if (yes) {
+			slot.put(item);
+		}
+		throw StateError("late");
+	} catch (IError error) {
+		Console.print(error.message());
+	}
+}
+
+void aTryAndNoUseInItsCatch() {
+	give4(Slot<Item>(), Item(), true);
+	Console.print("end");
+}
+
+void give5(Slot<Item> slot, @exclusive Item item, i64 way) {
+	switch (way) {
+		case 1:
+			slot.put(item);
+		default:
+			item.add();
+	}
+}
+
+void aCaseOfASwitchAndAUseInAnotherOne() {
+	give5(Slot<Item>(), Item(), 1);
+	Console.print("end");
+}
+
+void give6(Slot<Sealed> slot, @exclusive Sealed item, bool yes) {
+	if (yes) {
+		slot.put(item);
+	}
+	Console.print(item.value());
+}
+
+void aUseAfterItThatAnyThreadCanHave() {
+	give6(Slot<Sealed>(), Sealed(1), true);
+	Console.print("end");
+}

@@ -5,12 +5,34 @@ From the repository root:
     nix develop -c env PYTHONPATH=.:tests:engine/python python3 -B -m unittest tests.test_audio_phones
 """
 
+import shutil
+import tempfile
+import threading
+import time
 import unittest
+import wave
 from pathlib import Path
 
 from tests.devices import device, run_on
+from tests.devices.iphone import xcrun
 
-PROGRAM = Path(__file__).parent / "audio_phone"
+PROGRAM, AWAY = Path(__file__).parent / "audio_phone", Path(__file__).parent / "audio_iphone_away"
+
+
+class Person(threading.Thread):
+    """Opens the settings when the app has written AWAY, and goes back to the app after some seconds."""
+
+    def __init__(self, phone, said: Path):
+        super().__init__(daemon=True)
+        self.phone, self.said, self.is_over = phone, said, threading.Event()
+
+    def run(self):
+        while not (self.said.exists() and "AWAY" in self.said.read_text()):
+            if self.is_over.wait(0.2):
+                return
+        xcrun("simctl", "launch", self.phone.known, "com.apple.Preferences")
+        time.sleep(8)
+        xcrun("simctl", "launch", self.phone.known, "btrc.audioaway")
 
 
 class PhoneTests(unittest.TestCase):
@@ -55,6 +77,38 @@ class PhoneTests(unittest.TestCase):
             "true AVAudioSessionCategoryAmbient", "AVAudioSessionCategoryPlayAndRecord", f"true {runs} AVAudioSessionCategoryPlayAndRecord", runs]))
         if f"{heard}true" not in done.output:
             self.skipTest("the simulator gets only silence from this Mac: may it use the microphone?")
+
+    def check_away(self, plays_on: bool) -> list[str]:
+        """What the app writes that a person puts away while its song plays."""
+        phone = device("iphone")
+        if why := phone.missing():
+            self.skipTest(f"no iphone here: {why}")
+        with tempfile.TemporaryDirectory(prefix="btrc-audio-") as held:
+            folder = Path(held).resolve()
+            with wave.open(str(folder / "song.wav"), "wb") as file:
+                file.setparams((1, 2, 8000, 0, "NONE", ""))
+                file.writeframes(bytes(2 * 8000 * 120))
+            app = shutil.copytree(AWAY, folder / "app")
+            if not plays_on:
+                (app / "btrc.toml").write_text((app / "btrc.toml").read_text().replace("background-sound = true\n", ""))
+            person = Person(phone, folder / "said")
+            person.start()
+            try:
+                done = run_on("iphone", app, [folder, "plays on" if plays_on else "waits"], timeout=240, files=[folder / "song.wav"])
+            finally:
+                person.is_over.set()
+                person.join()
+            said = (folder / "said").read_text() if (folder / "said").exists() else ""
+        self.assertEqual(done.exit, 0, f"{done.output}\n{said}")
+        return said.splitlines()
+
+    def test_a_music_app_plays_on_while_a_person_puts_it_away_on_an_iphone(self):
+        plays = "true AudioStreamState.Running ''"
+        self.assertEqual(self.check_away(True), ["AWAY", f"away: {plays}, goes on: true", f"back: {plays}"])
+
+    def test_the_sound_of_another_app_waits_until_a_person_comes_back_on_an_iphone(self):
+        self.assertEqual(self.check_away(False), [
+            "AWAY", "away: true AudioStreamState.Interrupted '', goes on: false", "back: true AudioStreamState.Running ''"])
 
 
 if __name__ == "__main__":

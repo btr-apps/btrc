@@ -117,7 +117,19 @@ def linked(run):
     for name, path in beside.items():
         run.write(os.path.join(folder, name), Path(path).read_bytes(), executable=True)
     return {"objects": objects, "flags": [flag for link in used for flag in link["flags"]],
-            "files": files, "digests": digests, "beside": [os.path.join(folder, name) for name in beside]}
+            "files": files, "digests": digests, "beside": [os.path.join(folder, name) for name in beside],
+            "brought": (yield from brought(run, table, sorted({table["owner"][path] for path in reachable})))}
+
+
+def brought(run, table: dict, packages: list[str]):
+    """What the program brings with it, by its name in the folder `Files`: the files of the app that is built, and those
+    of the `packages` that the program has modules of, each in a folder with the name of the package."""
+    said = dict(zip(packages, (yield [("manifest", root) for root in packages])))
+    named = [(root, f"{table['packages'][root]}/{name}", name) for root, each in said.items()
+             for name in each["data"].get("package", {}).get("files", ())]
+    own = said.get(run.package, {}).get("data", {}).get("app", {}).get("files", ())
+    return {place.rstrip("/"): os.path.join(root, name.rstrip("/"))
+            for root, place, name in [*named, *((run.package, name, name) for name in own)]}
 
 
 def c_name(run, table: dict) -> str:

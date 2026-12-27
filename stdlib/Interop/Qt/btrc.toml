@@ -154,3 +154,7 @@ contextless = true
 sig-type = "QtAnswerCode"
 closed-value = "0"
 calls = [{ symbol = "_ZN9QtPrivate7trimmedE14QByteArrayView", fn = "address", name = "addressOfQtAnswerCall" }]
+
+[[platform.modules]]
+os = ["linux"]
+modules = ["Qt.btrc", "QtLetters.btrc", "QtLives.btrc", "QtMemory.btrc", "QtObject.btrc", "QtSpeech.btrc", "QtTables.btrc", "QtValue.btrc"]

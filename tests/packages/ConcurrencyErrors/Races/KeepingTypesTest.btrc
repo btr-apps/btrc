@@ -1,0 +1,345 @@
+//! Types that keep what they get in two threads. In each of these one thread changes what another uses at the same time.
+
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Concurrency.Parallel;
+import Library.Core.Concurrency.Task;
+
+class Synth {
+	f32 phase = 0.0;
+	Atomic<f32> gain = Atomic<f32>(1.0);
+	@dsp public void process() {
+		self.phase += 0.1;
+	}
+	@send public f32 peek() {
+		return self.phase;
+	}
+	@send public void setGain(f32 g) {
+		self.gain.set(g);
+	}
+}
+
+class Level {
+	Atomic<i64> all = Atomic<i64>(0);
+	@dsp public void process() {
+		self.all.add(1);
+	}
+	@send public i64 get() {
+		return self.all.get();
+	}
+}
+
+class Settings {
+	public Vector<i64> list = [1];
+	Atomic<i64> n = Atomic<i64>(0);
+	@send public i64 get() {
+		return self.n.get();
+	}
+	public void change() {
+		self.list.push(1);
+	}
+}
+
+class Shelf {
+	Vector<i64> list = [1];
+	@send public i64 size() {
+		return self.list.length;
+	}
+	public void add() {
+		self.list.push(1);
+	}
+}
+
+class Item {
+	public i64 n = 0;
+}
+
+class Hands {
+	Item item = Item();
+	@send public Item get() {
+		return self.item;
+	}
+}
+
+class Given {
+	Vector<i64> list;
+	public Given(Vector<i64> list) {
+		self.list = list;
+	}
+	@send public i64 size() {
+		return self.list.length;
+	}
+}
+
+class Fixed {
+	public const i64 size = 3;
+	string name = "a";
+	@send public string label() {
+		return f"{self.name}{self.size}";
+	}
+	public string twice() {
+		return self.name + self.name;
+	}
+}
+
+class Outer {
+	Shelf shelf = Shelf();
+	@send public i64 size() {
+		return self.shelf.size();
+	}
+	public void add() {
+		self.shelf.add();
+	}
+}
+
+class Outer2 {
+	Shelf shelf = Shelf();
+	@send public i64 size() {
+		return self.shelf.size();
+	}
+}
+
+class Device {
+	@dsp Function<void()>? work = null;
+	public void start(@dsp Function<void()> work) {
+		self.work = work;
+	}
+}
+
+class Board {
+	@send Function<void()>? work = null;
+	public void start(@send Function<void()> work) {
+		self.work = work;
+	}
+}
+
+void twoThreadsRunAMethodForOne() {
+	Synth s = Synth();
+	VoidTask a = spawn(() => s.process());
+	VoidTask b = spawn(() => s.process()); // 21: error E0136: this can't be used here: another thread uses 's' until 'a' is joined, and 'Synth.process', which doesn't say @send, changes it
+	a.join();
+	b.join();
+}
+
+void anotherMethodMeanwhile() {
+	Synth s = Synth();
+	VoidTask a = spawn(() => s.process());
+	s.setGain(0.5); // 2: error E0136: this can't be used here: another thread uses 's' until 'a' is joined, and 'Synth.process', which doesn't say @send, changes it
+	a.join();
+}
+
+void readHereChangedThere() {
+	Synth s = Synth();
+	VoidTask a = spawn(() => {
+		f32 x = s.peek();
+	});
+	s.process(); // 2: error E0136: 'readHereChangedThere' reaches a write to an object via readHereChangedThere > Synth.process: another thread uses 's' until 'a' is joined
+	a.join();
+}
+
+void aCallbackHasItAndThisCode() {
+	Synth s = Synth();
+	Device d = Device();
+	d.start(() => s.process());
+	s.setGain(0.1); // 2: error E0136: this can't be used here: another thread uses 's', and no variable has its task, and 'Synth.process', which doesn't say @send, changes it
+}
+
+void twoCallbacks() {
+	Synth s = Synth();
+	Device d = Device();
+	d.start(() => s.process());
+	d.start(() => s.process()); // 10: error E0136: this can't be used here: another thread uses 's', and no variable has its task, and 'Synth.process', which doesn't say @send, changes it
+}
+
+void aCallbackInALoop() {
+	Synth s = Synth();
+	Device d = Device();
+	for (i64 i = 0; i < 2; i += 1) {
+		d.start(() => s.process()); // 11: error E0136: this can't be used here: another thread uses 's', and no variable has its task, and 'Synth.process', which doesn't say @send, changes it
+	}
+}
+
+void go(Synth s) {
+	Device d = Device();
+	d.start(() => s.process()); // 2: error E0136: another thread still uses 's' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+}
+
+void aCallbackHasWhatWasGiven() {
+	go(Synth());
+}
+
+void severalThreadsAtOnce() {
+	Synth s = Synth();
+	Parallel.forRange(0, 9, (i64 i) => s.process()); // 2: error E0136: this function can run it on several threads at once, and 'Synth.process', which doesn't say @send, changes 's'
+}
+
+void inAParallelFor() {
+	Synth s = Synth();
+	Vector<i64> v = [1, 2];
+	parallel for each in v { // 2: error E0136: this function can run it on several threads at once, and 'Synth.process', which doesn't say @send, changes 's'
+		s.process();
+	}
+}
+
+void aCallbackHasAListInAnObject() {
+	Shelf s = Shelf();
+	Device d = Device();
+	d.start(() => {
+		i64 n = s.size();
+	});
+	s.add(); // 2: error E0136: 'aCallbackHasAListInAnObject' reaches a write to an object via aCallbackHasAListInAnObject > Shelf.add > Vector.push: another thread uses 's', and no variable has its task
+}
+
+void go2(Shelf s) {
+	Device d = Device();
+	d.start(() => { // 2: error E0136: another thread still uses 's' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+		i64 n = s.size();
+	});
+}
+
+void theSameGiven() {
+	go2(Shelf());
+}
+
+void itHandsOutAnObject() {
+	Hands h = Hands();
+	Device d = Device();
+	d.start(() => {
+		i64 n = h.get().n;
+	});
+	h.get().n = 3; // 12: error E0136: a write to an object isn't allowed here: another thread uses 'h', and no variable has its task
+}
+
+void whatItsConstructorGot() {
+	Vector<i64> v = [1];
+	Given g = Given(v);
+	Device d = Device();
+	d.start(() => {
+		i64 n = g.size();
+	});
+	v.push(1); // 2: error E0136: 'whatItsConstructorGot' reaches a write to an object via whatItsConstructorGot > Vector.push: another thread uses 'v', and no variable has its task
+}
+
+void anObjectInAFieldThatChanges() {
+	Outer o = Outer();
+	Device d = Device();
+	d.start(() => {
+		i64 n = o.size();
+	});
+	o.add(); // 2: error E0136: 'anObjectInAFieldThatChanges' reaches a write to an object via anObjectInAFieldThatChanges > Outer.add > Shelf.add > Vector.push: another thread uses 'o', and no variable has its task
+}
+
+void aBoundMethodTwice() {
+	Synth s = Synth();
+	VoidTask a = spawn(s.process); // 22: error E0136: closure in 'aBoundMethodTwice' forbids 'sharedMut', reached a write to an object via aBoundMethodTwice > Synth.process: the closure has a 'Synth', which another thread can change
+	VoidTask b = spawn(s.process); // 21: error E0136: this can't be used here: another thread uses 's' until 'a' is joined, and 'Synth.process', which doesn't say @send, changes it // 22: error E0136: closure in 'aBoundMethodTwice' forbids 'sharedMut', reached a write to an object via aBoundMethodTwice > Synth.process: the closure has a 'Synth', which another thread can change
+	a.join();
+	b.join();
+}
+
+interface IRun {
+	@dsp void process();
+}
+
+class Synth2 implements IRun {
+	f32 phase = 0.0;
+	@dsp public void process() {
+		self.phase += 0.1;
+	}
+}
+
+void throughAnInterface() {
+	Synth2 s = Synth2();
+	IRun r = s;
+	VoidTask a = spawn(() => r.process());
+	s.process(); // 2: error E0136: this can't be used here: another thread uses 's' until 'a' is joined, and 'IRun.process', which doesn't say @send, changes it // 2: error E0136: 'throughAnInterface' reaches a write to an object via throughAnInterface > Synth2.process: another thread uses 's' until 'a' is joined
+	a.join();
+}
+
+void aClosureInAVariable() {
+	Synth s = Synth();
+	@send Function<void()> f = () => s.process();
+	VoidTask a = spawn(f);
+	s.process(); // 2: error E0136: this can't be used here: another thread uses 's' until 'a' is joined, and 'Synth.process', which doesn't say @send, changes it // 2: error E0136: 'aClosureInAVariable' reaches a write to an object via aClosureInAVariable > Synth.process: another thread uses 's' until 'a' is joined
+	a.join();
+}
+
+class Rack {
+	Synth one = Synth();
+	@dsp public void process() {
+		self.one.process();
+	}
+}
+
+void throughAFieldOfTheObject() {
+	Rack r = Rack();
+	VoidTask a = spawn(() => r.process());
+	r.process(); // 2: error E0136: this can't be used here: another thread uses 'r' until 'a' is joined, and 'Rack.process', which doesn't say @send, changes it // 2: error E0136: 'throughAFieldOfTheObject' reaches a write to an object via throughAFieldOfTheObject > Rack.process > Synth.process: another thread uses 'r' until 'a' is joined
+	a.join();
+}
+
+class Draws {
+	Shelf s;
+	@send Function<void(i64)> body;
+	public Draws() {
+		Shelf s = Shelf();
+		self.s = s;
+		self.body = (i64 i) => { // 13: error E0136: another thread still uses 's' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+			i64 n = s.size();
+		};
+	}
+	public void draw() {
+		Parallel.forRange(0, 9, self.body);
+		self.s.add();
+	}
+	Board b = Board();
+	public void other() {
+		self.b.start(() => {
+			self.go();
+		});
+	}
+	@send void go() {
+		self.body(3);
+	}
+}
+
+void theSameAndAThreadGetsIt() {
+	Draws d = Draws();
+	d.draw();
+	d.other();
+}
+
+class Runs {
+	@send Function<void()> body;
+	public Runs(Shelf s) {
+		self.body = () => { // 13: error E0136: another thread still uses 's' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+			i64 n = s.size();
+		};
+	}
+	public VoidTask go() {
+		return spawn(self.body);
+	}
+}
+
+void aClosureInAFieldThatATaskGets() {
+	Runs r = Runs(Shelf());
+	r.go();
+}
+
+class Runs2 {
+	@send Function<void()> body;
+	public Runs2(Shelf s) {
+		self.body = () => { // 13: error E0136: another thread still uses 's' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+			i64 n = s.size();
+		};
+	}
+	@send public void go() {
+		self.body();
+	}
+}
+
+/// A closure in a field that @send code calls.
+void aClosureInAFieldThatSendCodeCalls() {
+	Runs2 r = Runs2(Shelf());
+	VoidTask t = spawn(() => r.go());
+	t.join();
+}

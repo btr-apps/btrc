@@ -118,7 +118,7 @@ class Waits(Programs):
         self.assertEqual((ran.stdout, ran.stderr[:3000]), ("8004000\n", ""))
 
     def web(self, lines, before=""):
-        """Run the single-threaded web target under WASI."""
+        """Runs it in a page with one thread."""
         workspace = self.program((lines,), before, "Gallery", {})
         with real_headers.system("web", self) as web:
             made = workspace.build(jobs=2, target="web")
@@ -153,12 +153,17 @@ class Waits(Programs):
             MutexGuard<i64> guard = n.lock();
             CondVar changed = CondVar();
             Console.print(changed.wait(guard, 0));
+            Console.print(changed.wait(guard, 1000));
+            VoidTask waking = spawn(() => { Clock.sleepMillis(1); changed.wakeAll(); });
+            Console.print(changed.wait(guard) == I64_MAX);
+            Mutex<i64> other = Mutex<i64>(0);
+            MutexGuard<i64> held = other.lock();
             try { changed.wait(guard, 1000); } catch (PlatformError e) { Console.print(e.message()); }
             try { changed.wait(guard); } catch (PlatformError e) { Console.print(e.message()); }
             Console.print(n.tryLock() == null);
-            n.lock();""")
+            n.lock();""", "import Library.Core.Time.Clock;\n")
         self.assertEqual(ran.stdout.splitlines(), [
-            "5", "false", "0", *["CondVar.wait: this page has no threads, so nothing can wait in it"] * 2, "true"])
+            "5", "false", "0", "0", "true", *["CondVar.wait: this page has one thread, and it can't wait here: see Runtime.canWait"] * 2, "true"])
         self.assertNotEqual(ran.returncode, 0)
         self.assertIn("hasOtherThreads", ran.stderr)
 

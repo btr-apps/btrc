@@ -59,7 +59,10 @@ string linesOf(i64 count) {
 }
 
 @test void returnIsTypedTabLeavesAndPrimaryReturnSubmits() {
-	Test.prints(["Return for the field true", "sent one\ntwo", "Tab went on true", "Escape keeps one\ntwo\nthree", "steps 2", "undone one\ntwo", "undone "]);
+	Test.prints([
+		"Return for the field true", "sent one", "two", "Tab went on true", "Escape keeps one", "two", "three",
+		"steps 2", "undone one", "two", "undone ",
+	]);
 	UISession session = UISession.headless(400, 400, 60.0);
 	try {
 		Commands commands = session.commands;

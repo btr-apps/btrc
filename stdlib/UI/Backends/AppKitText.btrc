@@ -6,7 +6,7 @@
 import Library.Core.Bytes.Hash;
 import Library.Core.Collections.{Handle, HandleMap};
 import Library.Geometry.Rect;
-import Library.UI.Backends.{AppKitAreas, AppKitBackend, AppKitControls, AppKitLook};
+import Library.UI.Backends.{AppKitAreas, AppKitBackend, AppKitControls, AppKitFonts, AppKitLook};
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
 import Library.UI.Layout.TextMeasurer;
@@ -189,6 +189,7 @@ class AppKitTextMeasurer implements ITextMeasurer {
 	private const bool isMirrored;
 
 	AppKitTextMeasurer() {
+		BroughtFonts.tell();
 		NSApplication? app = NSApplication_sharedApplication();
 		self.isMirrored = app != null && NSApplication_userInterfaceLayoutDirection(app) != 0;
 	}
