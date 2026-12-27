@@ -137,9 +137,11 @@ class JobTurns {
 		return waiting >= 0;
 	}
 
-	/// When a turn that begins now has to be over where no picture is due. The next job begins in it, however long the last ones were.
-	@noThrow @realtime @send i64 deadlineAfter(i64 nanos) {
-		return Math.satAdd(Math.satAdd(Clock.monotonicNanos(), self.longest), nanos);
+	/// Begins a turn of `nanos` where no picture of the program is due, and returns its deadline. The next job begins in it, however long the
+	/// last ones were.
+	@noThrow @realtime @send i64 beginAlone(i64 nanos) {
+		self.longest = 0;
+		return Math.satAdd(Clock.monotonicNanos(), nanos);
 	}
 
 	@noThrow @realtime @send private void learn(i64 length) {

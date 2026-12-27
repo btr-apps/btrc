@@ -26,9 +26,9 @@ const i64 PIECES_PER_THREAD = 8;
 const i64 PAGE_SEATS = 16;
 /// How long the pieces are about that one thread does of a loop before it gives way.
 const i64 LOOP_PIECE_NANOS = 100000;
-/// How long that thread does jobs at a time where the program has no loop for them, before the page hears of its events. Browsers call what
-/// takes longer than this a long task. The pause after it takes 4 ms in Chrome, so with much less the jobs would wait more than they work.
-const i64 ALONE_NANOS = 50000000;
+/// How long that thread does jobs at a time where the program has no loop for them. Then it's the turn of the page, which can have pictures
+/// and events of its own. This is half the time between two pictures at 120 Hz.
+const i64 ALONE_NANOS = 4000000;
 
 /// Which of the cells at `OWN_TASKS` counts the work that waits for the pool's first thread.
 const i64 UNSTARTED = 16;
@@ -581,7 +581,7 @@ class Pool {
 			Thread.wait(silent, 0, 1);
 			heard = Memory.atomicLoad(self.bell, i32(MemoryOrder.Relaxed));
 			if (self.forJobs.count == 0) {
-				i64 deadline = turns.deadlineAfter(ALONE_NANOS);
+				i64 deadline = turns.beginAlone(ALONE_NANOS);
 				while (turns.runNext(self, deadline)) {}
 				heard -= turns.hasNext(self) ? 1 : 0;
 			}
