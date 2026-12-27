@@ -2,7 +2,7 @@
 
 import Library.Geometry.{Point, Rect};
 import Library.Image.{Color, Image};
-import Library.Testing.Expect;
+import Library.Testing.{Expect, Measure};
 import Library.UI.{FrameBuffer, Inspection, ThemeCatalog};
 import Library.UI.Drawn.DrawnBackend;
 import Library.UI.Input.Pointer;
@@ -118,6 +118,23 @@ class LongPage {
 		Expect.equal(part.width, 30);
 		Expect.equal(part.height, 40);
 		Expect.isTrue(part.bytes == frame.surface.crop(50, 40, 30, 40).bytes);
+	} finally {
+		page.session.close();
+	}
+}
+
+@test void theWayBackMakesNoObject() {
+	LongPage page = LongPage();
+	try {
+		page.move(ScrollPhase.Begins, -600.0);
+		page.backend.advance(1.0 / 120.0);
+		page.move(ScrollPhase.Ends, 0.0);
+		page.backend.advance(1.0 / 120.0);
+		i64 before = Measure.allocations();
+		for (i64 i = 0; i < 20; i += 1) {
+			page.backend.advance(1.0 / 120.0);
+		}
+		Expect.equal(Measure.allocations() - before, 0);
 	} finally {
 		page.session.close();
 	}

@@ -4,7 +4,8 @@ import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
 import Library.Core.Reactive.State;
 import Library.Core.Text.SecretText;
-import Library.Testing.Expect;
+import Library.Geometry.Point;
+import Library.Testing.{Expect, Measure};
 import Library.UI.{ControlCatalog, Inspection, ThemeCatalog};
 import Library.UI.Backends.DrawnWindow;
 import Library.UI.Drawn.DrawnBackend;
@@ -154,6 +155,22 @@ class KeyWindow {
 		letter[0] = 'c';
 		Expect.isTrue(window.backend.typedSecret(letter));
 		Expect.isTrue(password.value == SecretText("abc".toBytes()));
+	} finally {
+		window.session.close();
+	}
+}
+
+@test void aButtonUnderThePointerChangesWithoutAnObject() {
+	Commands commands = Commands();
+	KeyWindow window = KeyWindow(UI.column([UI.button(commands.action("save", "Save", () => {})).background(Ink.Accent), UI.slider(State<f64>(0.5))]), commands);
+	try {
+		window.backend.point(Point(WIDTH / 2.0, 12.0));
+		window.backend.advance(1.0 / 120.0);
+		i64 before = Measure.allocations();
+		for (i64 i = 0; i < 12; i += 1) {
+			window.backend.advance(1.0 / 120.0);
+		}
+		Expect.equal(Measure.allocations() - before, 0);
 	} finally {
 		window.session.close();
 	}
