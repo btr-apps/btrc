@@ -17,7 +17,9 @@ class ParallelItems<T> implements ILoopItems {
 		Vector<T>? list = items as Vector<T>?;
 		if (list == null) {
 			Vector<T> copied = Vector<T>(items.length);
-			copied.extend(items);
+			for item in items {
+				copied.push(item);
+			}
 			list = copied;
 		}
 		self.all = list;
