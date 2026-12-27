@@ -1,6 +1,7 @@
 //! SystemLetters: the letters that no font of the app has, as pictures from the system.
 
 import Library.Core.Concurrency.AtomicSlot;
+import Library.Core.IError;
 import Library.Core.Reactive.{Background, State};
 import Library.Fonts.{FontFace, GlyphOutline, LetterPicture};
 import Library.Fonts.System.{DrawnText, SystemText};
@@ -133,17 +134,28 @@ public class SystemLetters implements IGlyphShapes, IGlyphPictures, ILetterSourc
 		self.asked.truncate(0);
 		bool isBold = self.isBold;
 		Run drawing = Run.start<Vector<MadeLetter>>(() => drawLetters(handed.take(), isBold), (made) => {
-			self.take(made);
+			@weak(self)?.take(made);
 		});
 		self.drawing = drawing;
 		drawing.whenDone((ended) => {
-			self.drawing = null;
-			if (ended.error != "") {
-				self.error = ended.error;
-				self.isAsked.clear();
-			}
-			self.changed.value += 1;
+			@weak(self)?.finish(ended.error);
 		});
+	}
+
+	private void finish(string error) {
+		self.drawing = null;
+		if (error != "") {
+			self.error = error;
+			self.isAsked.clear();
+		}
+		self.changed.value += 1;
+	}
+
+	/// The work in the background doesn't keep these letters. When the last window with them closes, nobody needs its result.
+	public ~SystemLetters() {
+		try {
+			self.drawing?.cancel();
+		} catch (IError ignored) {}
 	}
 
 	private void take(Vector<MadeLetter> made) {

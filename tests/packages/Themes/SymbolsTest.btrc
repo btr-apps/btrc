@@ -31,6 +31,14 @@ void checkAll(string name, SymbolSet set) {
 	}
 }
 
+/// A window can still have the shapes of a theme that it doesn't use any more.
+@test void theShapesOfASetThatIsGoneAreEmpty() {
+	GlyphSpace space = GlyphSpace();
+	IGlyphShapes shapes = OwnSymbols().shapesFor(SymbolForm(16.0, 16.0, 1.5));
+	shapes.outlineOf(i64(IconKind.Play), space);
+	Expect.isTrue(space.outline.isEmpty);
+}
+
 @test void everyThemeDrawsEveryIcon() {
 	checkAll("own", OwnSymbols());
 	checkAll("SoMa", SoMaSymbols());
