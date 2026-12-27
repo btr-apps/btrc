@@ -832,7 +832,7 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 			// The ring took the place of a border.
 			shownBits |= tree.showsFocus(handle) ? 0 : PROP_BIT_BORDER_COLOR;
 		}
-		syncControlVisualProps(self.eventHost, tree, handle, kind, v, shownBits, self.colors);
+		syncControlVisualProps(tree, handle, kind, v, shownBits, self.colors);
 		if (kind == ControlKind.Slider && (dirtyMask & PROP_BIT_VALUE) != 0) {
 			tellSliderValue(self.eventHost, handle, v);
 		}

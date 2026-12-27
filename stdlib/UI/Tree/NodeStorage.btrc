@@ -2,6 +2,7 @@
 
 import Library.Core.Collections.Handle;
 import Library.Core.Reactive.Bindings;
+import Library.Core.Text.SecretText;
 import Library.Image.{Color, Image};
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
@@ -213,6 +214,8 @@ class NodeStorage {
 	Map<i64, Image> images;
 	/// How the picture of an image fills it, where that isn't `Fit`.
 	Map<i64, ImageFit> imageFits = Map<i64, ImageFit>();
+	/// The texts of the password fields. They're in no other list, so whoever asks for a text can't show one by mistake.
+	Map<i64, SecretText> secrets = Map<i64, SecretText>();
 	/// The shapes of the canvases that an app draws.
 	Map<i64, Canvas> drawings = Map<i64, Canvas>();
 	Vector<Vector<string>?> optionLists;
@@ -503,6 +506,7 @@ class NodeStorage {
 		self.images.remove(s);
 		self.imageFits.remove(s);
 		self.drawings.remove(s);
+		self.secrets.remove(s);
 		self.optionLists[s] = null;
 	}
 
@@ -645,6 +649,7 @@ class NodeStorage {
 		self.images.remove(s);
 		self.imageFits.remove(s);
 		self.drawings.remove(s);
+		self.secrets.remove(s);
 		self.optionLists[s] = null;
 	}
 }

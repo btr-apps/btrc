@@ -15,9 +15,8 @@ class NodeHandlers {
 	@ui Function<void(Handle<View>)>? doubleClick = null;
 	@ui Function<void(Handle<View>, string)>? text = null;
 	@ui Function<void(Handle<View>, string, bool)>? textEnd = null;
-	/// Hears what a person types into a password field, and what the field has now.
+	/// Hears what a person types into a password field.
 	@ui Function<void(SecretText)>? typed = null;
-	SecretText? secret = null;
 	/// What Return runs in a field.
 	@ui Function<void()>? submit = null;
 	@ui Function<void(Handle<View>, Drag)>? drag = null;
