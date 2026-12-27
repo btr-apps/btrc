@@ -181,18 +181,18 @@ public class LookWindow {
 		session.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.Light));
 		session.sync();
 		place.backend.attachSession(session);
-		self.steps = self.leaveContrast != null && place.backend.hasHighContrast ? LOOK_STEPS + 1 : LOOK_STEPS;
+		self.steps = self.leaveContrast != null && place.backend.person.moreContrast ? LOOK_STEPS + 1 : LOOK_STEPS;
 		self.opened = Clock.monotonicMillis();
 		place.backend.showWindow();
 		ViewLook look = place.backend.viewLook;
-		Console.print(f"open, {place.size.width} by {place.size.height}, scale {place.scale}; gap {look.gap}, padding {look.padding}, corners {look.smallCorner} {look.mediumCorner} {look.largeCorner}, rows {look.rowHeight}, less motion {place.backend.reducesMotion}");
+		Console.print(f"open, {place.size.width} by {place.size.height}, scale {place.scale}; gap {look.gap}, padding {look.padding}, corners {look.smallCorner} {look.mediumCorner} {look.largeCorner}, rows {look.rowHeight}, less motion {place.backend.person.lessMotion}, not asked yet {place.backend.person.notAsked}");
 		MainQueue<i64> numbers = MainQueue<i64>((step) => {
 			i64 start = Clock.monotonicMillis();
 			try {
 				if (step == FIRST) {
 					self.lookForFirst(session);
 				} else if (step == OVER) {
-					self.isOver.set(self.coming == GONE_STEP ? self.dialogOf(session).isEmpty : !session.backend.hasHighContrast && self.hasUsualFrame(session));
+					self.isOver.set(self.coming == GONE_STEP ? self.dialogOf(session).isEmpty : !session.backend.person.moreContrast && self.hasUsualFrame(session));
 				} else {
 					self.coming = step + 1;
 					self.isOver.set(false);
@@ -313,7 +313,7 @@ public class LookWindow {
 				Rect free = Rect(0.0, 0.0, seen.size.width, seen.size.height).insetBy(self.bars);
 				seen.expect(Math.abs(dialog.centerX - free.centerX) < 2.0 && Math.abs(dialog.centerY - free.centerY) < 2.0, f"the dialog isn't in the middle of {free}: {dialog}");
 				Color ground = seen.shot.ground(dialog);
-				seen.expect(session.backend.hasHighContrast ? isNear(ground, session.backend.colorOf(Ink.Elevated), 9) : ground.luminance > 0.7, f"the dialog is {written(ground)}");
+				seen.expect(session.backend.person.moreContrast ? isNear(ground, session.backend.colorOf(Ink.Elevated), 9) : ground.luminance > 0.7, f"the dialog is {written(ground)}");
 				seen.expect(seen.shot.contrast(dialog) > TEXT_CONTRAST, "the dialog has no text that can be read");
 				self.isAsking.value = false;
 				self.tell(seen);
@@ -360,7 +360,7 @@ public class LookWindow {
 			case LEFT_STEP:
 				Checks seen = self.shoot(session, "contrast-left");
 				session.backend.closeWindow();
-				seen.expect(!session.backend.hasHighContrast, "the person's high contrast is still on");
+				seen.expect(!session.backend.person.moreContrast, "the person's high contrast is still on");
 				self.looks(session, seen, session.themeMode == ThemeMode.Dark);
 				self.tell(seen);
 			default:
@@ -373,14 +373,14 @@ public class LookWindow {
 	private void places(Checks seen, bool isHighContrast = false) {
 		Vector<ControlKind>? weak = self.weakLines;
 		if (weak != null) {
-			seen.places(isHighContrast ? [] : weak);
+			seen.places(isHighContrast ? [] : weak, isHighContrast);
 		}
 	}
 
 	/// A window in one of the app's looks has its ground, its cards and its accent, and texts that can be read. A high contrast that the person
 	/// has on for all apps goes before all of that, whatever the app has asked for.
 	private void looks(UISession session, Checks seen, bool isDark, Color? ground = null, Color? accent = null) {
-		if (session.backend.hasHighContrast) {
+		if (session.backend.person.moreContrast) {
 			seen.expect(session.themeMode == ThemeMode.HighContrast, f"the mode is {session.themeMode} in the person's high contrast");
 			seen.margin(null, session.backend.colorOf(Ink.Canvas));
 			seen.texts(HIGH_CONTRAST);
@@ -448,7 +448,7 @@ public class LookWindow {
 
 	/// Some of the pictures on the way are neither the first one nor the last.
 	private void hasMoved(UISession session, Checks seen) {
-		if (session.backend.reducesMotion) {
+		if (session.backend.person.lessMotion) {
 			return;
 		}
 		i64 between = 0;

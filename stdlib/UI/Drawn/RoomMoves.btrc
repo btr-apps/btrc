@@ -1,0 +1,197 @@
+//! RoomMoves: how the views of a window go to their new places when a button gets other words.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.{Point, Rect};
+import Library.UI.{ControlCatalog, ThemeCatalog};
+import Library.UI.Themes.{Appearance, Move, Part};
+import Library.UI.Themes.Motion.PlaceRows;
+import Library.UI.Tree.{TextParts, ViewTree};
+import Library.UI.View.View;
+
+/// What the layout has moved by less than this, in points, has only another rounding.
+const f64 LEAST_ROOM = 0.01;
+
+/// A button whose words are other ones, and what the theme was asked for its box before that.
+struct Asking {
+	const i64 slot;
+	const Part part;
+}
+
+/// A node that the layout has put somewhere else.
+struct Placed {
+	const i64 slot;
+	const Rect before;
+	const Rect after;
+	/// Whether the app lets it move there by itself, with `View.animate`.
+	const bool isAnimated = false;
+
+	/// How far back in the window it was.
+	Point back { get => Point(self.before.x - self.after.x, self.before.y - self.after.y); }
+
+	bool isResized { get => self.before.width != self.after.width || self.before.height != self.after.height; }
+}
+
+/// The room that a button takes changes with its words, and then its neighbors give way: all that this layout has moved goes on the one move that
+/// the theme has for `Change.Room` of that button, so edges that touch stay together. The boxes that get another size go on it too, and `sizing`
+/// says which. What a person sees goes on from where it is when the next change comes before the end. Presses count where the layout has put things.
+///
+/// Another text in a label or a field moves nothing, and neither does another size of the window: those come too often, or from the person's hand.
+/// What is new and what a view scrolls is at its place at once.
+class RoomMoves {
+	/// By the slot of a node, how far from its place in its parent it's seen. Each goes to (0, 0).
+	private const PlaceRows away = PlaceRows();
+	/// By the slot, the place in `placed` plus one, or 0, and whether its box goes to another size with the next frame.
+	private Vector<i64> placedAt = [];
+	private Vector<bool> isSizing = [];
+	private const Vector<Asking> asking = [];
+	private const Vector<Placed> placed = [];
+	private Move move = Move.none();
+	private bool isRightToLeft = false;
+
+	RoomMoves() {}
+
+	/// Makes room for so many slots.
+	void fit(i64 slots) {
+		self.away.fit(slots);
+		self.placedAt.resize(slots, 0);
+		self.isSizing.resize(slots, false);
+	}
+
+	/// Hears that the button in `slot` has other words since the last layout. `part` is what the theme was asked for its box.
+	void ask(i64 slot, Part part) {
+		self.asking.push(Asking(slot, part));
+	}
+
+	/// Hears that the layout has put the node in `slot`, which was seen in the last frame, from `before` to `after`.
+	void note(i64 slot, Rect before, Rect after) {
+		if (self.asking.isEmpty || before == after) {
+			return;
+		}
+		i64 known = self.placedAt[slot] - 1;
+		if (known >= 0) {
+			self.placed[known] = Placed(slot, self.placed[known].before, after);
+			return;
+		}
+		self.placed.push(Placed(slot, before, after));
+		self.placedAt[slot] = self.placed.length;
+	}
+
+	/// Hears that the app moves the node in `slot` itself.
+	void leave(i64 slot) {
+		i64 known = self.placedAt[slot] - 1;
+		if (known >= 0) {
+			self.placed[known] = Placed(slot, self.placed[known].before, self.placed[known].after, true);
+		}
+	}
+
+	/// Hears that the layout is done, and lets all that it has moved go there, if that was for a button with other words.
+	void begin(ViewTree tree, Appearance appearance) {
+		Asking? widest = null;
+		f64 most = LEAST_ROOM;
+		for each in self.asking {
+			i64 known = self.placedAt[each.slot] - 1;
+			f64 wider = known < 0 ? 0.0 : Math.abs(self.placed[known].after.width - self.placed[known].before.width);
+			if (wider > most) {
+				most = wider;
+				widest = each;
+			}
+		}
+		if (widest != null && !self.hasOtherWindow(tree)) {
+			self.isRightToLeft = widest.part.isRightToLeft;
+			self.move = appearance.move(Change.Room, Piece.Button, widest.part, most);
+			for each in self.placed {
+				self.send(tree, each);
+			}
+		}
+		self.forgetPlaced();
+	}
+
+	/// Whether the window itself has another size.
+	private bool hasOtherWindow(ViewTree tree) {
+		for each in self.placed {
+			Handle<View> node = tree.handleAtSlot(each.slot);
+			if (each.isResized && !node.isNone && tree.parentOf(node).isNone) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/// Lets one node go from where it's seen to its new place, as far as its parent doesn't take it along.
+	private void send(ViewTree tree, Placed each) {
+		Handle<View> node = tree.handleAtSlot(each.slot);
+		if (node.isNone) {
+			return;
+		}
+		self.isSizing[each.slot] = self.isSizing[each.slot] || each.isResized;
+		Handle<View> parent = tree.parentOf(node);
+		if (each.isAnimated || parent.isNone || tree.kindOf(parent) == ControlKind.Viewport) {
+			return;
+		}
+		i64 around = self.placedAt[parent.slot] - 1;
+		Point along = around < 0 ? Point(0.0, 0.0) : self.placed[around].back;
+		// The words of a label lie at one of its sides or in its middle, and they are what a person sees of it.
+		f64 side = tree.kindOf(node) == ControlKind.Label ? self.sideOf(textAlignOf(tree, node) || TextAlign.Start) : 0.0;
+		f64 x = each.back.x - along.x + side * (each.before.width - each.after.width);
+		f64 y = each.back.y - along.y;
+		if (Math.abs(x) < LEAST_ROOM && Math.abs(y) < LEAST_ROOM) {
+			return;
+		}
+		self.away.shift(each.slot, Point(x, y));
+		self.away.goBy(each.slot, Rect(0.0, 0.0, 0.0, 0.0), self.move);
+	}
+
+	/// Where in a label its words are: 0 for the left side, 1 for the right one.
+	private f64 sideOf(TextAlign align) {
+		return align == TextAlign.Center ? 0.5 : (align == TextAlign.End) != self.isRightToLeft ? 1.0 : 0.0;
+	}
+
+	private void forgetPlaced() {
+		for each in self.placed {
+			self.placedAt[each.slot] = 0;
+		}
+		self.placed.clear();
+		self.asking.clear();
+	}
+
+	/// The move on which the boxes of the node in `slot` go to their new size, or null when they're there at once. The next time it's null.
+	Move? sizing(i64 slot) {
+		bool isSizing = self.isSizing[slot];
+		self.isSizing[slot] = false;
+		return isSizing ? self.move : null;
+	}
+
+	/// How far from its place in its parent the node in `slot` is seen.
+	Point awayAt(i64 slot) {
+		Rect now = self.away.seenAt(slot);
+		return Point(now.x, now.y);
+	}
+
+	/// How many nodes move in this frame.
+	i64 count { get => self.away.count; }
+
+	void tick(f64 seconds) {
+		// A layout that has moved nothing leaves them here.
+		self.asking.clear();
+		self.away.tick(seconds);
+	}
+
+	/// Ends the frame, and says whether the window needs another one.
+	bool endFrame() {
+		return self.away.endFrame();
+	}
+
+	/// Hears that the node in `slot` is gone.
+	void end(i64 slot) {
+		self.away.put(slot, Rect(0.0, 0.0, 0.0, 0.0));
+		self.isSizing[slot] = false;
+	}
+
+	/// Lets everything be at its place.
+	void finish() {
+		self.away.finish();
+		for (i64 slot = 0; slot < self.isSizing.length; slot += 1) {
+			self.isSizing[slot] = false;
+		}
+	}
+}

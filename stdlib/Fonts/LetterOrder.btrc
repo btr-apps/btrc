@@ -1,0 +1,107 @@
+//! LetterOrder: the order from left to right of a line that has words of Hebrew, Arabic and the like in it.
+//!
+//! It covers what labels and sentences need: words from the right, with numbers and words from the left among them. It has no signs that
+//! force a direction, and no direction within a direction within a direction.
+
+import Library.Core.Text.{Unicode, UTF8};
+import Library.Fonts.{FontFace, JoinedLetters};
+
+/// Brackets that face the other way in a line from the right. Each stands beside its partner.
+const string BRACKETS = "()[]{}<>";
+
+/// Puts the letters of `line` from the one numbered `first` on in their order. They stand one after the other, as they are read, and belong
+/// to `text` in `face`. It changes nothing in a line without letters from the right.
+void orderLine(FontFace face, string text, LineSetting setting, Vector<PlacedGlyph> line, i64 first) {
+	i64 at = first;
+	// A line has the direction of its first letter that has one.
+	while (at < line.length && !isLeft(text, line[at])) {
+		if (isRight(text, line[at])) {
+			mirror(face, text, setting, line, first, line.length - 1);
+			return;
+		}
+		at += 1;
+	}
+	while (at < line.length) {
+		if (!isRight(text, line[at])) {
+			at += 1;
+			continue;
+		}
+		i64 last = at;
+		for (i64 next = at + 1; next < line.length && !isLeft(text, line[next]); next += 1) {
+			last = isRight(text, line[next]) ? next : last;
+		}
+		mirror(face, text, setting, line, at, last);
+		at = last + 1;
+	}
+}
+
+/// Turns the order of the letters from `first` to `last` around. Words from the left and numbers among them move as they are.
+void mirror(FontFace face, string text, LineSetting setting, Vector<PlacedGlyph> line, i64 first, i64 last) {
+	f64 start = f64(line[first].x);
+	f64 end = endOf(face, text, setting, line[last]);
+	i64 at = first;
+	while (at <= last) {
+		i64 until = at;
+		if (isLeft(text, line[at])) {
+			for (i64 next = at + 1; next <= last && !isRight(text, line[next]); next += 1) {
+				until = isLeft(text, line[next]) || isNumber(text, line[next]) ? next : until;
+			}
+		} else if (isNumber(text, line[at])) {
+			while (until < last && line[until + 1].at == line[until].at + 1 && !isRight(text, line[until + 1]) && !isSpace(text, line[until + 1])) {
+				until += 1;
+			}
+			// A sign after a number, such as a period, isn't a part of it.
+			while (!isNumber(text, line[until])) {
+				until -= 1;
+			}
+		}
+		f64 move = start + end - endOf(face, text, setting, line[until]) - f64(line[at].x);
+		bool isTurned = until == at && !isLeft(text, line[at]);
+		for (i64 one = at; one <= until; one += 1) {
+			PlacedGlyph glyph = line[one];
+			u16 shape = isTurned && glyph.shapes == null ? turned(face, text, glyph) : glyph.glyph;
+			line[one] = PlacedGlyph(shape, glyph.x + f32(move), glyph.y, glyph.at, glyph.shapes);
+		}
+		at = until + 1;
+	}
+}
+
+/// Where `glyph` ends, without the space after it.
+f64 endOf(FontFace face, string text, LineSetting setting, PlacedGlyph glyph) {
+	ILetterSource? others = setting.others;
+	if (glyph.shapes != null && others != null) {
+		OtherLetter? other = others.letterFor(text, i64(glyph.at), wholeEnd(text, i64(glyph.at)), setting.size);
+		return f64(glyph.x) + (other == null ? 0.0 : other.width * setting.size);
+	}
+	return f64(glyph.x) + f64(face.widthOf(i64(glyph.glyph))) * setting.size;
+}
+
+/// The outline of the bracket that faces the other way, or that of `glyph` itself if it's no bracket.
+u16 turned(FontFace face, string text, PlacedGlyph glyph) {
+	i64 at = BRACKETS.indexOf(text.slice(i64(glyph.at), i64(glyph.at) + 1));
+	return at < 0 ? glyph.glyph : u16(face.glyphOf(i64(BRACKETS.byteAt(at % 2 == 0 ? at + 1 : at - 1))));
+}
+
+bool isRight(string text, PlacedGlyph glyph) {
+	return glyph.shapes != null && isFromRight(codeOf(text, glyph));
+}
+
+bool isLeft(string text, PlacedGlyph glyph) {
+	i64 code = codeOf(text, glyph);
+	return Unicode.isLetter(i32(code)) && !isFromRight(code);
+}
+
+bool isNumber(string text, PlacedGlyph glyph) {
+	return Unicode.isDigit(i32(codeOf(text, glyph)));
+}
+
+/// Whether `glyph` is a space, which only a line for a caret has among its letters.
+bool isSpace(string text, PlacedGlyph glyph) {
+	i64 code = codeOf(text, glyph);
+	return code == SPACE || code == NO_BREAK_SPACE || code == TAB;
+}
+
+i64 codeOf(string text, PlacedGlyph glyph) {
+	var (code, _size) = UTF8.decodeNextString(text, i64(glyph.at));
+	return i64(code);
+}

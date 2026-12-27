@@ -1,0 +1,167 @@
+//! DrawnChoices: the choices of a segmented control and the tabs of a window. How wide they are, where they lie, and their words and icons.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.Rect;
+import Library.UI.{ControlCatalog, IconCatalog, ThemeCatalog};
+import Library.UI.Drawn.{ControlState, ControlTexts, DrawnTexts};
+import Library.UI.Themes.{Appearance, Glyph, Look, Part, TextSetter, TextStyle};
+import Library.UI.Tree.{OptionParts, ViewTree};
+import Library.UI.View.View;
+
+/// Whether `node` is drawn as tabs: the app says that its options are the parts of a window, and the theme has a look for that. In another
+/// theme they are a segmented control.
+bool showsTabs(ViewTree tree, Handle<View> node, Appearance appearance) {
+	return appearance.theme.hasTabs && tree.kindOf(node) == ControlKind.SegmentedControl && isTabs(tree, node);
+}
+
+/// How many parts such a control has: what is behind the choices or marks the chosen tab, the choices, and the mark that glides to one of them.
+i64 choicePieceCount(ViewTree tree, Handle<View> node, Appearance appearance) {
+	return 1 + tree.optionsOf(node).length + (appearance.hasSegmentThumb && !showsTabs(tree, node, appearance) ? 1 : 0);
+}
+
+/// How wide the icon of a choice is with the gap to its words, or 0 for one without an icon.
+f64 signWidth(Appearance appearance, Piece piece, IconKind icon, bool hasWords, Part part) {
+	return icon == IconKind.None ? 0.0 : appearance.glyph(piece, icon, part).size + (hasWords ? appearance.room(piece, part).gap : 0.0);
+}
+
+/// How wide each choice has to be for all that is in it, with the room of the theme at both sides.
+@ui Vector<f64> choiceWidths(ViewTree tree, Handle<View> node, Appearance appearance, TextSetter setter, Part part) {
+	Piece piece = showsTabs(tree, node, appearance) ? Piece.Tab : Piece.Segment;
+	Room room = appearance.room(piece, part);
+	TextStyle style = styleOf(appearance, piece, tree.fontOf(node), part, appearance.person.textSize);
+	Vector<string> options = tree.optionsOf(node);
+	Vector<f64> widths = [];
+	for (i64 at = 0; at < options.length; at += 1) {
+		string words = options[at];
+		f64 inside = setter.measure(style, words).width + signWidth(appearance, piece, optionIconOf(tree, node, at), !words.isEmpty, part);
+		widths.push(Math.max(room.width, Math.ceil(inside + 2.0 * room.padding)));
+	}
+	return widths;
+}
+
+/// How large the whole control is. All choices of a segmented control are as wide as the widest one, and each tab has its own width.
+@ui Size sizeOfChoices(ViewTree tree, Handle<View> node, Appearance appearance, TextSetter setter, Part part) {
+	Vector<f64> widths = choiceWidths(tree, node, appearance, setter, part);
+	f64 gaps = f64(Math.max(0, widths.length - 1));
+	f64 widest = 0.0;
+	f64 all = 0.0;
+	for width in widths {
+		widest = Math.max(widest, width);
+		all += width;
+	}
+	if (showsTabs(tree, node, appearance)) {
+		Room tab = appearance.room(Piece.Tab, part);
+		return Size(all + gaps * tab.between, tab.height);
+	}
+	Room track = appearance.room(Piece.SegmentTrack, part);
+	return Size(f64(widths.length) * widest + gaps * track.gap + 2.0 * track.padding, track.height);
+}
+
+/// One segmented control, or the tabs of one window, in the size that the layout has given it. Its parts are, from below to above: the track of
+/// the segments or the mark of the chosen tab, each choice, and the mark of the chosen segment if the theme has one.
+class DrawnChoices {
+	/// The words and the icons, each on the part of its choice, and where they lie in the control.
+	const Vector<ControlText> texts = [];
+	const Vector<ControlSign> signs = [];
+	private const Vector<Rect> places = [];
+	/// What the theme is told about each choice.
+	private const Vector<Part> parts = [];
+	private const Appearance appearance;
+	private const bool areTabs;
+	/// What it's told about the whole control, and which choice is chosen, or -1.
+	private const Part state;
+	private const Rect whole;
+	private const i64 chosen;
+
+	@ui DrawnChoices(ViewTree tree, Handle<View> node, Appearance appearance, TextSetter setter, Part state, Size size, Touch touch) {
+		self.appearance = appearance;
+		self.state = state;
+		self.whole = Rect(0.0, 0.0, size.width, size.height);
+		bool areTabs = showsTabs(tree, node, appearance);
+		self.areTabs = areTabs;
+		Vector<string> options = tree.optionsOf(node);
+		i64 chosen = tree.selectedIndexOf(node);
+		self.chosen = chosen < options.length ? chosen : -1;
+		Piece piece = areTabs ? Piece.Tab : Piece.Segment;
+		Room room = appearance.room(piece, state);
+		Room track = appearance.room(Piece.SegmentTrack, state);
+		Vector<f64> widths = areTabs ? choiceWidths(tree, node, appearance, setter, state) : [];
+		f64 edge = areTabs ? 0.0 : track.padding;
+		f64 gap = areTabs ? room.between : track.gap;
+		f64 share = (size.width - 2.0 * edge - f64(options.length - 1) * gap) / f64(Math.max(1, options.length));
+		f64 x = edge;
+		for (i64 at = 0; at < options.length; at += 1) {
+			Rect place = Rect(x, edge, areTabs ? widths[at] : share, size.height - 2.0 * edge);
+			x += place.width + gap;
+			Part part = choiceOf(state, tree, node, at, touch);
+			part.width = place.width;
+			part.height = place.height;
+			self.places.push(fromStart(place, size.width, part));
+			self.parts.push(part);
+			TextStyle style = styleOf(appearance, piece, tree.fontOf(node), part, appearance.person.textSize);
+			self.fill(at, place, piece, room, part, options[at], style, optionIconOf(tree, node, at), setter);
+		}
+	}
+
+	/// Puts the word and the icon of the choice `at` into `place`, which is counted from where a person begins to read. Both together are in the
+	/// middle of a segment, and at the start of a tab, which can be wider than they need.
+	@ui private void fill(i64 at, Rect place, Piece piece, Room room, Part part, string words, TextStyle style, IconKind icon, TextSetter setter) {
+		Rect inside = self.areTabs ? Rect(place.x + room.padding, place.y, Math.max(0.0, place.width - 2.0 * room.padding), place.height) : place;
+		f64 taken = Math.min(inside.width, signWidth(self.appearance, piece, icon, !words.isEmpty, part));
+		bool isAtEnd = false;
+		if (icon != IconKind.None) {
+			Glyph glyph = self.appearance.glyph(piece, icon, part);
+			isAtEnd = glyph.isAtEnd;
+			f64 both = Math.min(inside.width, taken + setter.measure(style, words).width);
+			f64 begins = inside.x + (self.areTabs ? 0.0 : (inside.width - both) / 2.0);
+			Rect area = Rect(isAtEnd ? begins + both - glyph.size : begins, place.y, glyph.size, place.height);
+			self.signs.push(ControlSign(glyph, fromStart(area, self.whole.width, part), at + 1));
+		}
+		if (!words.isEmpty) {
+			Rect area = Rect(isAtEnd ? inside.x : inside.x + taken, place.y, inside.width - taken, place.height);
+			self.texts.push(ControlText(words, fromStart(area, self.whole.width, part), style, self.areTabs ? TextAlign.Start : TextAlign.Center, at + 1));
+		}
+	}
+
+	/// What the part `at` of the control is.
+	Piece pieceAt(i64 at) {
+		if (at == 0) {
+			return self.areTabs ? Piece.TabMark : Piece.SegmentTrack;
+		}
+		return at > self.places.length ? Piece.SegmentThumb : self.areTabs ? Piece.Tab : Piece.Segment;
+	}
+
+	/// What the theme is told about the part `at`. A mark has the facts of the choice that it marks.
+	Part partAt(i64 at) {
+		if (at > 0 && at <= self.parts.length) {
+			return self.parts[at - 1];
+		}
+		return self.chosen < 0 || at == 0 && !self.areTabs ? self.state : self.parts[self.chosen];
+	}
+
+	/// Where the part `at` lies in the control. While nothing is chosen a mark has no size, so that it's not seen and doesn't glide to the first
+	/// choice of all.
+	Rect placeAt(i64 at) {
+		if (at > 0 && at <= self.places.length) {
+			return self.places[at - 1];
+		}
+		if (at == 0 && !self.areTabs) {
+			return self.whole;
+		}
+		if (self.chosen < 0) {
+			return Rect(0.0, 0.0, 0.0, 0.0);
+		}
+		Rect on = self.places[self.chosen];
+		if (!self.areTabs) {
+			return on;
+		}
+		Room line = self.appearance.room(Piece.TabMark, self.parts[self.chosen]);
+		return Rect(on.x + line.padding, on.y + on.height - line.across - line.height, Math.max(0.0, on.width - 2.0 * line.padding), line.height);
+	}
+
+	/// What it's called as something that has the focus.
+	Piece around { get => self.areTabs ? Piece.Tab : Piece.SegmentTrack; }
+
+	/// What the frame for the focus is around: the chosen one, or the whole control while there is none.
+	Rect focused { get => self.chosen < 0 ? self.whole : self.places[self.chosen]; }
+}

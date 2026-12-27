@@ -67,6 +67,7 @@ class Kid extends Base {
 
 /// An object that isn't marked as shared would end on the other thread, at once, and count its references wrongly.
 @test void anObjectThatItsParentSharedBeforeItsFieldsHadValues() {
+	Test.needs(TestNeed.Threads);
 	Test.prints(["0", "5"]);
 	Mutex<Box> box = Mutex<Box>(Box());
 	Atomic<bool> filled = Atomic<bool>(false);

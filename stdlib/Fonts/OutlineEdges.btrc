@@ -1,0 +1,256 @@
+//! OutlineEdges: how much of each pixel an outline covers, by its exact area.
+//!
+//! Parts of a letter may lie over each other, as in most fonts whose weight can change. What two of them cover counts once: only the edges between
+//! inside and outside add anything. Adding the areas of the parts by themselves would make a pixel too dark wherever two edges share it.
+
+import Library.Core.MemoryRange;
+
+/// How far a curve may be from the straight lines that it's drawn with, in pixels.
+const f32 TOLERANCE = 0.01;
+const i64 MOST_STEPS = 64;
+/// A slice of a row in which two edges meet is cut there, but never into ones that are lower than this, in pixels.
+const f32 LEAST_SLICE = 0.00390625;
+/// Edges that are this near to each other don't meet in a way that could be seen, in pixels.
+const f32 MEETING = 0.001;
+/// How many edges are kept, how many can go through one row, and how many are looked at for one outline. No letter that anybody has drawn comes
+/// near to these. A damaged one can, and then its parts count by themselves, which takes no longer than its lines are long.
+const i64 MOST_EDGES = 16384;
+const i64 MOST_IN_ROW = 256;
+const i64 MOST_WORK = 4000000;
+
+/// A straight piece of an outline, in pixels.
+struct OutlineEdge {
+	const f32 top;
+	const f32 bottom;
+	/// Where it is at `top`, and how far it goes to the right on each pixel down.
+	const f32 x;
+	const f32 slope;
+	/// 1 if the outline goes down here, and -1 if it goes up.
+	const i32 way;
+
+	@inline f32 at(f32 y) {
+		return self.x + (y - self.top) * self.slope;
+	}
+}
+
+/// Where an edge is at the upper side of a slice and at its lower one.
+struct EdgeCrossing {
+	const f32 above;
+	const f32 below;
+	const i32 way;
+}
+
+/// The edges of one outline, and what they cover: `begin`, then each of its curves, then `end`. Each row of pixels is cut into slices wherever an
+/// edge begins or ends in it or meets another, so within a slice they stand side by side. Whoever draws keeps one of these, and then it asks for no
+/// memory.
+class OutlineEdges {
+	private const Vector<OutlineEdge> edges = [];
+	/// Those that go through the row, and where its slices end.
+	private const Vector<OutlineEdge> inRow = [];
+	private const Vector<f32> cuts = [];
+	/// The edges in one slice, from left to right.
+	private const Vector<EdgeCrossing> crossings = [];
+	/// What they are added to: `height` rows of `across` numbers.
+	private MemoryRange<f32> cover = MemoryRange.allocate<f32>(0);
+	private i64 across = 0;
+	private i64 height = 0;
+	private i64 work = 0;
+	/// Whether there were too many of them.
+	private bool isPlain = false;
+
+	OutlineEdges() {}
+
+	/// Starts an outline whose cover goes into `cover`, which is all zeros and has `height` rows of `across` numbers, two more than there are pixels.
+	/// Adding a row up from the left then gives the covered part of each pixel, below 0 if the outline goes the other way around.
+	void begin(MemoryRange<f32> cover, i64 across, i64 height) {
+		self.cover = cover;
+		self.across = across;
+		self.height = height;
+		self.work = 0;
+		self.isPlain = false;
+		self.edges.truncate(0);
+	}
+
+	/// Adds a curve as straight lines, as many as its bend needs.
+	void addCurve(f32 x0, f32 y0, f32 controlX, f32 controlY, f32 x1, f32 y1) {
+		f64 bend = Math.hypot(f64(x0 - controlX * 2.0 + x1), f64(y0 - controlY * 2.0 + y1));
+		i64 steps = Math.clamp(i64(Math.ceil(Math.sqrt(bend * 0.25 / f64(TOLERANCE)))), 1, MOST_STEPS);
+		f32 x = x0;
+		f32 y = y0;
+		for (i64 step = 1; step <= steps; step += 1) {
+			f32 t = f32(step) / f32(steps);
+			f32 rest = 1.0 - t;
+			f32 toX = step == steps ? x1 : x0 * rest * rest + controlX * 2.0 * rest * t + x1 * t * t;
+			f32 toY = step == steps ? y1 : y0 * rest * rest + controlY * 2.0 * rest * t + y1 * t * t;
+			self.addLine(x, y, toX, toY);
+			x = toX;
+			y = toY;
+		}
+	}
+
+	private void addLine(f32 x0, f32 y0, f32 x1, f32 y1) {
+		if (y0 == y1) {
+			return;
+		}
+		bool isDown = y0 < y1;
+		self.edges.push(OutlineEdge(Math.min(y0, y1), Math.max(y0, y1), isDown ? x0 : x1, (x1 - x0) / (y1 - y0), isDown ? 1 : -1));
+		if (self.edges.length == MOST_EDGES) {
+			self.addPlainly(0, self.height);
+			self.edges.truncate(0);
+			self.isPlain = true;
+		}
+	}
+
+	void end() {
+		if (self.isPlain) {
+			self.addPlainly(0, self.height);
+			return;
+		}
+		for (i64 row = 0; row < self.height; row += 1) {
+			if (self.work > MOST_WORK || !self.beginRow(f32(row), f32(row + 1))) {
+				self.addPlainly(row, row + 1);
+				continue;
+			}
+			f32 from = f32(row);
+			for (i64 at = 0; at < self.cuts.length; at += 1) {
+				while (from < self.cuts[at]) {
+					f32 to = self.sliceEnd(from, self.cuts[at]);
+					self.coverSlice(row, to - from);
+					from = to;
+				}
+			}
+		}
+	}
+
+	/// Adds the area of each edge by itself, in the rows from `first` to before `last`.
+	private void addPlainly(i64 first, i64 last) {
+		for edge in self.edges {
+			for (i64 row = i64(Math.max(edge.top, f32(first))); row < last && f32(row) < edge.bottom; row += 1) {
+				f32 from = Math.max(edge.top, f32(row));
+				f32 to = Math.min(edge.bottom, f32(row + 1));
+				self.addArea(row, edge.at(from), edge.at(to), edge.way > 0 ? to - from : from - to);
+			}
+		}
+	}
+
+	/// Finds the edges of the row between `top` and `bottom`, and where they begin and end in it. False if there are too many.
+	private bool beginRow(f32 top, f32 bottom) {
+		self.inRow.truncate(0);
+		self.cuts.truncate(0);
+		self.work += self.edges.length;
+		for edge in self.edges {
+			if (edge.top < bottom && edge.bottom > top) {
+				if (self.inRow.length == MOST_IN_ROW) {
+					return false;
+				}
+				self.inRow.push(edge);
+				if (edge.top > top) {
+					self.cut(edge.top);
+				}
+				if (edge.bottom < bottom) {
+					self.cut(edge.bottom);
+				}
+			}
+		}
+		if (!self.inRow.isEmpty) {
+			self.cuts.push(bottom);
+		}
+		return true;
+	}
+
+	/// Puts `y` in its place among the cuts, once.
+	private void cut(f32 y) {
+		i64 at = self.cuts.length;
+		while (at > 0 && self.cuts[at - 1] > y) {
+			at -= 1;
+		}
+		if (at == 0 || self.cuts[at - 1] != y) {
+			self.cuts.insert(at, y);
+		}
+	}
+
+	/// Finds the edges between `from` and `to`, where none begins or ends, and returns `to`, or where the first two of them meet before that.
+	private f32 sliceEnd(f32 from, f32 to) {
+		f32 end = to;
+		f32 meets = self.cross(from, end);
+		while (meets < end) {
+			end = meets;
+			meets = self.cross(from, end);
+		}
+		return end;
+	}
+
+	/// Puts the edges between `from` and `to` in their order, and returns where the first two beside each other meet, or `to`.
+	private f32 cross(f32 from, f32 to) {
+		self.crossings.truncate(0);
+		self.work += self.inRow.length;
+		for edge in self.inRow {
+			if (edge.top <= from && edge.bottom >= to) {
+				EdgeCrossing crossing = EdgeCrossing(edge.at(from), edge.at(to), edge.way);
+				i64 at = self.crossings.length;
+				while (at > 0 && self.crossings[at - 1].above + self.crossings[at - 1].below > crossing.above + crossing.below) {
+					at -= 1;
+				}
+				self.work += self.crossings.length - at;
+				self.crossings.insert(at, crossing);
+			}
+		}
+		f32 first = to;
+		if (to - from > LEAST_SLICE) {
+			for (i64 at = 1; at < self.crossings.length; at += 1) {
+				f32 above = self.crossings[at].above - self.crossings[at - 1].above;
+				f32 below = self.crossings[at].below - self.crossings[at - 1].below;
+				if (above < -MEETING || below < -MEETING) {
+					first = Math.min(first, Math.max(from + LEAST_SLICE, from + (to - from) * above / (above - below)));
+				}
+			}
+		}
+		return first;
+	}
+
+	/// Adds what lies between the edges of a slice of `row` that is `part` of a pixel high.
+	private void coverSlice(i64 row, f32 part) {
+		i32 around = 0;
+		for each in self.crossings {
+			bool wasOutside = around == 0;
+			around += each.way;
+			if (wasOutside != (around == 0)) {
+				self.addArea(row, each.above, each.below, wasOutside ? part : -part);
+			}
+		}
+	}
+
+	/// Adds what lies to the right of a line from `above` to `below`.
+	private void addArea(i64 row, f32 above, f32 below, f32 part) {
+		f32 most = f32(self.across - 2);
+		coverRow(self.cover, row * self.across, Math.clamp(Math.min(above, below), f32(0.0), most), Math.clamp(Math.max(above, below), f32(0.0), most), part);
+	}
+}
+
+/// Adds what lies to the right of a line that goes from `left` to `right` within the row that starts at `row`, and through `part` of its height: the
+/// pixels that it's in get the part right of it, and the next one the rest.
+void coverRow(MemoryRange<f32> cover, i64 row, f32 left, f32 right, f32 part) {
+	i64 first = i64(left);
+	i64 last = i64(Math.ceil(f64(right)));
+	if (last <= first + 1) {
+		// All of it is in one pixel, whose part right of the line is a trapezoid.
+		f32 beside = (left + right) * 0.5 - f32(first);
+		cover[row + first] += part * (1.0 - beside);
+		cover[row + first + 1] += part * beside;
+		return;
+	}
+	f32 each = 1.0 / (right - left);
+	// What each pixel has covered is a triangle in the first one, and grows by the same from one to the next.
+	f32 inFirst = 1.0 - (left - f32(first));
+	f32 before = 0.5 * each * inFirst * inFirst;
+	cover[row + first] += part * before;
+	for (i64 column = first + 1; column < last - 1; column += 1) {
+		f32 now = each * (f32(column) + 0.5 - left);
+		cover[row + column] += part * (now - before);
+		before = now;
+	}
+	f32 inLast = right - f32(last - 1);
+	f32 end = 1.0 - 0.5 * each * inLast * inLast;
+	cover[row + last - 1] += part * (end - before);
+	cover[row + last] += part * (1.0 - end);
+}

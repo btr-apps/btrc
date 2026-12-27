@@ -1,0 +1,4 @@
+# Tests of sound that need a program of their own: one that ends, and one with little memory. The program starts itself again for each.
+[package]
+name = "AudioEndsTests"
+stdlib = ["Library.Audio", "Library.Core", "Library.System", "Library.Testing"]

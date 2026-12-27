@@ -1,0 +1,68 @@
+//! A shader of the software device is a function that the program registers.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Concurrency.JobQueue;
+import Library.GPU.CommandEncoder;
+import Library.GPU.Device;
+import Library.GPU.Format;
+import Library.GPU.FrameStream;
+import Library.GPU.NativeDevice;
+import Library.GPU.PipelineDesc;
+import Library.GPU.ReadbackRing;
+import Library.GPU.RenderPassDesc;
+import Library.GPU.Settings;
+import Library.GPU.ShaderModule;
+import Library.GPU.Tile;
+import Library.GPU.TileStore;
+import Library.GPU.UploadRing;
+import Library.Testing.Test;
+
+@test void softwareDeviceRefusesAShaderThatNobodyRegistered() {
+	Test.prints([
+		"no shader is registered as 'nowhere' (command 2, dispatch)",
+		"no shader is registered as 'novert' (command 2, draw)", "0 dispatches, 0 draws",
+	]);
+	GPUDevice dev = GPUDevice.createSoftware();
+	try {
+		GPUComputePipeline cp = dev.createComputePipeline(ShaderModule.fromSoftware("nowhere", GPUShaderStage.Compute, 4, 1, 1), "cp");
+		try {
+			GPURenderPipeline rp = dev.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware("novert", GPUShaderStage.Vertex), ShaderModule.fromSoftware("nofrag", GPUShaderStage.Pixel), label = "rp"));
+			try {
+				GPUTexture rt = dev.createTexture(4, 4, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, 1, 1, "rt");
+				try {
+					GPUCommandEncoder a = dev.createCommandEncoder("compute");
+					a.beginComputePass();
+					a.setComputePipeline(cp.id);
+					a.dispatch(1);
+					a.endComputePass();
+					try {
+						dev.queue.submit(a.finish());
+						Console.print("no error");
+					} catch (StateError e) {
+						Console.print(e.message());
+					}
+					GPUCommandEncoder b = dev.createCommandEncoder("render");
+					b.beginRenderPass(ColorAttachmentDesc(rt.id));
+					b.setRenderPipeline(rp.id);
+					b.draw(3);
+					b.endRenderPass();
+					try {
+						dev.queue.submit(b.finish());
+						Console.print("no error");
+					} catch (StateError e) {
+						Console.print(e.message());
+					}
+					Console.print(f"{dev.executed.dispatches} dispatches, {dev.executed.draws} draws");
+				} finally {
+					rt.close();
+				}
+			} finally {
+				rp.close();
+			}
+		} finally {
+			cp.close();
+		}
+	} finally {
+		dev.close();
+	}
+}

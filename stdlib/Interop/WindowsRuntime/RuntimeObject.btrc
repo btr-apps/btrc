@@ -64,7 +64,7 @@ public class RuntimeObject {
 	/// The object as COM has it. Only the classes of the packages need it.
 	public const IInspectable object;
 	/// What the object calls in the program: the items of a list, or functions in place of its own.
-	private Vector<IKeptHandler> keptParts = [];
+	private Vector<IKeptHandler>? keptParts = null;
 
 	public RuntimeObject(IInspectable object) {
 		self.object = object;
@@ -75,7 +75,9 @@ public class RuntimeObject {
 
 	/// Has a part that the object calls end with this.
 	public void keep(IKeptHandler part) {
-		self.keptParts.push(part);
+		Vector<IKeptHandler> parts = self.keptParts || [];
+		parts.push(part);
+		self.keptParts = parts;
 	}
 }
 

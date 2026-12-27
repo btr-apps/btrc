@@ -1,0 +1,74 @@
+//! GtkQuestion: the question of a window as libadwaita's `AdwAlertDialog`, which it draws in the window.
+
+import Library.UI.Backends.{GtkLibrary, GtkSignals, GtkWindow};
+import Library.UI.Gtk.RawGtk;
+import Library.UI.Question;
+
+/// The question that a window has now.
+class GtkQuestion {
+	/// The dialog, or null when there is none.
+	GtkObject? dialog { get; private set; } = null;
+	private const Vector<KeptHandler> handlers = [];
+
+	/// Whether it's open, so that every key and every press is for libadwaita.
+	bool isOpen { get => self.dialog != null; }
+
+	/// Shows `question` over `window` and returns at once. `answered` runs when a person has chosen. False if there is no window, or no
+	/// libadwaita that has such a dialog.
+	bool show(Question question, GtkWindow? window, @ui Function<void(i64)> answered) {
+		if (window == null || window.isClosed || !Gtk.hasAlertDialog()) {
+			return false;
+		}
+		GtkObject dialog = need(adw_alert_dialog_new(question.title, question.text), "adw_alert_dialog_new");
+		for (i64 place = 0; place < question.answers.length; place += 1) {
+			self.offer(dialog, question.answers[place], place, answered);
+		}
+		i64? usual = question.usualPlace;
+		if (usual != null) {
+			adw_alert_dialog_set_default_response(dialog, answerName(usual));
+			if (question.answers.length > 1) {
+				adw_alert_dialog_set_response_appearance(dialog, answerName(usual), code(ADW_RESPONSE_SUGGESTED()));
+			}
+		}
+		i64? cancel = question.cancelPlace;
+		if (cancel != null) {
+			adw_alert_dialog_set_close_response(dialog, answerName(cancel));
+		} else {
+			// Escape doesn't close it then. An answer still does, with `close`.
+			adw_dialog_set_can_close(dialog, 0);
+		}
+		self.dialog = dialog;
+		adw_dialog_present(dialog, window.widget);
+		return true;
+	}
+
+	/// Adds the button for the answer at `place`.
+	private void offer(GtkObject dialog, Answer answer, i64 place, @ui Function<void(i64)> answered) {
+		string name = answerName(place);
+		// An underline in a label would mark the letter after it.
+		adw_alert_dialog_add_response(dialog, name, answer.label.replace("_", "__"));
+		if (answer.role == AnswerRole.Destroys) {
+			adw_alert_dialog_set_response_appearance(dialog, name, code(ADW_RESPONSE_DESTRUCTIVE()));
+		}
+		self.handlers.push(KeptHandler(GtkHandler.tell(dialog, f"response::{name}", () => {
+			answered(place);
+		})));
+	}
+
+	/// Takes the dialog away without an answer. One that a person has answered is on its way out already.
+	@noThrow void close() {
+		GtkObject? dialog = self.dialog;
+		self.dialog = null;
+		closeAll(self.handlers);
+		if (dialog != null) {
+			try {
+				adw_dialog_force_close(dialog);
+			} catch (IError ignored) {}
+		}
+	}
+}
+
+/// What libadwaita calls the answer at `place`.
+string answerName(i64 place) {
+	return f"answer-{place}";
+}

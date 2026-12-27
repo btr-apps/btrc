@@ -1,0 +1,142 @@
+//! WinUIQuestion: the question of a window as WinUI's own `ContentDialog`.
+
+import Library.Interop.WindowsRuntime.RuntimeObject;
+import Library.UI.Backends.WinUIBackend;
+import Library.UI.Question;
+import Library.UI.Tree.Values;
+import Library.UI.WinUI.Classes;
+
+/// Which answer each button of the dialog gives. WinUI has three at most, and they stand from the left as here.
+struct DialogButtons {
+	/// The one that a person most likely wants.
+	const i64? primary;
+	const i64? secondary;
+	/// The one that leaves all as it is, which Escape gives as well.
+	const i64? close;
+}
+
+/// The buttons for `question`, or null if it has more answers than WinUI has buttons.
+DialogButtons? dialogButtonsOf(Question question) {
+	i64? close = question.cancelPlace;
+	Vector<i64> others = [];
+	for (i64 place = question.answers.length - 1; place >= 0; place -= 1) {
+		if (place != close) {
+			others.push(place);
+		}
+	}
+	return others.length > 2 ? null : DialogButtons(others.length > 0 ? others[0] : null, others.length > 1 ? others[1] : null, close);
+}
+
+/// The question that a window has now. WinUI shows one dialog at a time, and one is open until its movement has ended.
+class WinUIQuestion {
+	private const ContentDialogStatics dialogs = ContentDialogStatics();
+	private const PropertyValueStatics texts = PropertyValueStatics();
+	private RuntimeHandlers handlers = RuntimeHandlers();
+	/// The dialog that WinUI has open, also while it goes away.
+	private ContentDialog? open = null;
+	/// What is asked, or null if nobody needs an answer.
+	private Question? asked = null;
+	/// Shows the question that came while the last dialog went away.
+	private @ui Function<void()>? next = null;
+	/// The window that is asked.
+	@weak WinUIBackend? backend = null;
+
+	/// Whether WinUI has a dialog open, or one that still goes away. It gives the keys to what had them before when that has gone.
+	bool isShown { get => self.open != null; }
+
+	/// Shows `question` over the window of `root` in its light or dark look. False if it has too many answers for WinUI.
+	bool show(Question question, XamlRoot root, ElementTheme theme) {
+		DialogButtons? found = dialogButtonsOf(question);
+		if (found == null) {
+			return false;
+		}
+		DialogButtons buttons = found;
+		self.asked = question;
+		if (self.open != null) {
+			self.next = () => {
+				@weak(self)?.begin(question, buttons, root, theme);
+			};
+			return true;
+		}
+		self.begin(question, buttons, root, theme);
+		return true;
+	}
+
+	private void begin(Question question, DialogButtons buttons, XamlRoot root, ElementTheme theme) {
+		ContentDialog dialog = self.dialogs.make();
+		dialog.xamlRoot = root;
+		dialog.requestedTheme = theme;
+		dialog.title = self.texts.createString(question.title.replace("\0", ""));
+		dialog.content = question.text.isEmpty ? null : self.texts.createString(question.text.replace("\0", ""));
+		dialog.primaryButtonText = labelOf(question, buttons.primary);
+		dialog.secondaryButtonText = labelOf(question, buttons.secondary);
+		dialog.closeButtonText = labelOf(question, buttons.close);
+		i64? usual = question.usualPlace;
+		dialog.defaultButton = usual == null ? ContentDialogButton.None : usual == buttons.primary ? ContentDialogButton.Primary : ContentDialogButton.Close;
+		RuntimeHandlers handlers = RuntimeHandlers();
+		dialog.onClosing(handlers, (ContentDialog? _sender, ContentDialogClosingEventArgs? event) => {
+			// Escape closes each dialog, also one that needs an answer.
+			if (event != null && event.result == ContentDialogResult.None && buttons.close == null && @weak(self)?.isAsked(question) == true) {
+				event.cancel = true;
+			}
+		});
+		dialog.onClosed(handlers, (ContentDialog? _sender, ContentDialogClosedEventArgs? event) => {
+			ContentDialogResult result = event.result || ContentDialogResult.None;
+			i64? place = result == ContentDialogResult.Primary ? buttons.primary : result == ContentDialogResult.Secondary ? buttons.secondary : buttons.close;
+			@weak(self)?.end(place);
+		});
+		self.handlers = handlers;
+		self.open = dialog;
+		try {
+			dialog.showAsync();
+		} catch (IError error) {
+			self.open = null;
+			throw error;
+		}
+	}
+
+	private bool isAsked(Question question) {
+		return self.asked === question;
+	}
+
+	/// WinUI's dialog is gone. Within its event it doesn't open another one yet, so the answer comes in the next turn.
+	private void end(i64? place) {
+		self.backend?.postQuestionAnswer(place || -1);
+	}
+
+	void answer(i64 place) {
+		self.open = null;
+		self.handlers = RuntimeHandlers();
+		@ui Function<void()>? next = self.next;
+		self.next = null;
+		try {
+			if (next != null) {
+				next();
+				return;
+			}
+			Question? asked = self.asked;
+			self.asked = null;
+			asked?.answer(place);
+		} catch (IError error) {
+			tellOfError(error);
+		}
+		if (self.open == null) {
+			// The session may have given the focus to another control than the one that WinUI has given the keys back to.
+			self.backend?.regainKeys();
+		}
+	}
+
+	/// Takes the dialog away without an answer, if there is one.
+	@noThrow void close() {
+		self.asked = null;
+		self.next = null;
+		try {
+			self.open?.hide();
+		} catch (IError ignored) {}
+	}
+}
+
+/// What the button for the answer at `place` says. WinUI shows none without a text.
+string labelOf(Question question, i64? place) {
+	return place == null ? "" : question.answers[place].label.replace("\0", "");
+}

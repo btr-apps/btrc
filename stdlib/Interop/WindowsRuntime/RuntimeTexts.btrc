@@ -33,6 +33,23 @@ public class RuntimeTexts implements IRuntimeItems {
 	}
 }
 
+/// A text for one call of a function of the Windows Runtime, as the number that the function takes. It makes no object, and `endText` has to
+/// end it.
+public u64 madeText(string text) {
+	if (text == "") {
+		return 0;
+	}
+	MemoryRange<u16> wide = utf8ToWideNullTerminated(text);
+	return WindowsCreateString(wide, u32(wide.length - 1));
+}
+
+/// Ends a text that `madeText` made, once the function has it.
+public void endText(u64 text) {
+	if (text != 0) {
+		WindowsDeleteString(text);
+	}
+}
+
 /// The text at an address that a function of the Windows Runtime gave for one call.
 public string lentText(u64 address) {
 	return address == 0 ? "" : wideToUTF8(WindowsGetStringRawBuffer(address).readWideStringAt(0, i64(WindowsGetStringLen(address))));
@@ -43,6 +60,22 @@ public string givenText(u64 address) {
 	try {
 		return lentText(address);
 	} finally {
-		WindowsDeleteString(address);
+		endText(address);
 	}
+}
+
+/// The units of a text that the caller of a function has to end, which this does. It's for a password, which belongs into no string. The caller
+/// wipes them.
+public MemoryRange<u16> givenUnits(u64 address) {
+	try {
+		return address == 0 ? MemoryRange.allocate<u16>(0) : WindowsGetStringRawBuffer(address).readWideStringAt(0, i64(WindowsGetStringLen(address)));
+	} finally {
+		endText(address);
+	}
+}
+
+/// Gives `use` a text of these units for one call of a function, as the number that the function takes.
+public void withUnits(const MemoryRange<u16> units, Function<void(u64)> use) {
+	HString? text = units.isEmpty ? null : WindowsCreateString(units);
+	use(text == null ? 0 : text.rawAddress());
 }

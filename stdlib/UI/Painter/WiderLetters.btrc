@@ -1,0 +1,27 @@
+//! WiderLetters: by how much macOS draws letters wider than their font has them.
+//!
+//! It moves every line of a letter outward, and further the brighter the text is, since bright letters on a dark ground look thinner. What's behind
+//! the text and how strong its color is don't matter. The numbers were measured on macOS 27, on an upright bar and on a dash of its own font, for
+//! 20 sizes, six weights and every gray.
+
+import Library.Image.Color;
+
+/// The letters are as the font has them.
+public const u8 NOT_WIDER = 0;
+/// How many steps of brightness there are.
+const i64 STEPS = 5;
+/// How much wider a stroke in black gets, as part of the text's size, and how much more it is with each step.
+const f64 WIDER_IN_BLACK = 0.0115;
+const f64 WIDER_BY_STEP = 0.005;
+/// No stroke gets wider than this, in pixels.
+const f64 WIDEST = 0.6;
+
+/// The step for a text in `color`, from 1 for the darkest ones to 5.
+@noThrow @realtime public u8 widerStepOf(Color color) {
+	return u8(1.0 + Math.round(color.luminance * f64(STEPS - 1)));
+}
+
+/// How many pixels wider and higher each stroke is at `step`, for a text whose size is `pixels`.
+@noThrow @realtime public f64 widerBy(u8 step, f64 pixels) {
+	return step == NOT_WIDER ? 0.0 : Math.min(pixels * (WIDER_IN_BLACK + f64(step - 1) * WIDER_BY_STEP), WIDEST);
+}

@@ -1,0 +1,6 @@
+# Icons from github.com/google/material-design-icons, Apache 2.0, copyright Google LLC, with their numbers written shorter. The licence comes
+# with every app that has them.
+[package]
+name = "Library.UI.Symbols.Material"
+stdlib = ["Library.UI", "Library.UI.Symbols"]
+files = ["LICENSE.txt"]

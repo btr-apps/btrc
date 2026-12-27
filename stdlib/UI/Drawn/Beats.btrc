@@ -1,0 +1,94 @@
+//! Beats: which views of a window get another look again and again while some work goes on, and when.
+
+import Library.UI.Drawn.{ControlPieces, DrawnNode, PartRows};
+import Library.UI.ThemeCatalog;
+import Library.UI.Themes.{Appearance, Part};
+
+/// The slots of these views, and for how long there have been some. All of them have the same beat, so they change in the same frame and the
+/// window needs no other one for them. Beat 0 is the look that the first of them comes with. Beat 1 begins with the first time that passes, so
+/// that it moves from its first frame on, and each later one after the length of a beat.
+class Beats {
+	const Vector<i64> slots = [];
+	private f64 passed = 0.0;
+	/// How many seconds a beat has, or 0 for views that keep their look.
+	private f64 length = 0.0;
+
+	Beats() {}
+
+	void clear() {
+		self.slots.truncate(0);
+	}
+
+	/// Takes the view in `slot` in, if it isn't there already.
+	void begin(i64 slot) {
+		if (self.slots.indexOf(slot) < 0) {
+			self.slots.push(slot);
+		}
+	}
+
+	void end(i64 slot) {
+		i64 at = self.slots.indexOf(slot);
+		if (at >= 0) {
+			self.slots.swapRemove(at);
+		}
+	}
+
+	i64 now { get => self.length <= 0.0 || self.passed <= 0.0 ? 0 : 1 + i64(Math.floor(self.passed / self.length)); }
+
+	/// Hears that `seconds` have passed and that a beat has `length`. Returns whether another one has begun.
+	bool pass(f64 seconds, f64 length) {
+		i64 before = self.now;
+		self.length = length;
+		self.passed = self.slots.isEmpty ? 0.0 : self.passed + seconds;
+		return !self.slots.isEmpty && self.now != before;
+	}
+
+	/// In how many seconds the next one begins, or null if there's none.
+	f64? next {
+		get {
+			if (self.slots.isEmpty || self.length <= 0.0) {
+				return null;
+			}
+			return self.passed <= 0.0 ? 0.0 : self.length * (Math.floor(self.passed / self.length) + 1.0) - self.passed;
+		}
+	}
+}
+
+/// Gives the words that stand for work their next look when it's time. Nothing else of their labels changes with that.
+void beatWords(Beats busy, PartRows parts, Vector<DrawnNode> nodes, f64 seconds) {
+	Appearance appearance = parts.appearance;
+	if (!busy.pass(seconds, appearance.busyBeat)) {
+		return;
+	}
+	for slot in busy.slots {
+		i64 row = nodes[slot].firstPart + nodes[slot].pieceCount;
+		Asked? asked = nodes[slot].firstPart < 0 ? null : parts.asked[row];
+		if (asked != null && asked.part.isBusy) {
+			Part part = asked.part;
+			part.beat = busy.now;
+			parts.asked[row] = Asked(asked.piece, part, asked.own);
+			parts.looks.goBy(parts.lookOf[row], appearance.busyWords(asked.own.text || part.ink(Ink.TextPrimary), part), appearance.theme.busyMove, part);
+		}
+	}
+}
+
+/// Gives the progress bars of work without a known end their next look when it's time. Nothing else of them changes with that.
+void beatProgress(Beats endless, PartRows parts, Vector<DrawnNode> nodes, f64 seconds) {
+	if (!endless.pass(seconds, parts.appearance.progressBeat)) {
+		return;
+	}
+	for slot in endless.slots {
+		i64 row = nodes[slot].firstPart + PROGRESS_PART;
+		Asked? asked = nodes[slot].firstPart < 0 ? null : parts.asked[row];
+		if (asked != null && asked.piece == Piece.ProgressFill) {
+			Part part = asked.part;
+			part.beat = endless.now;
+			parts.showPart(row, Asked(asked.piece, part, asked.own));
+		}
+	}
+}
+
+/// The one of two times that comes sooner. Each of them can be missing.
+f64? sooner(f64? one, f64? other) {
+	return one == null ? other : other == null ? one : Math.min(one, other);
+}

@@ -36,7 +36,14 @@ MTLObject? objectAt(u64 address) {
 }
 
 MTLObject? objectProperty(MTLObject? owner, string name) {
-	return owner == null ? null : NSObject_valueForKey(owner, makeNSString(name));
+	if (owner == null) {
+		return null;
+	}
+	MTLObject? cls = NSObject_valueForKey(owner, makeNSString("class"));
+	if (cls == null || !class_respondsToSelector(cls, sel_registerName(name))) {
+		return null;
+	}
+	return NSObject_valueForKey(owner, makeNSString(name));
 }
 
 /// The 8 bytes that `obj` returns from the method `name`, or null if it has no such method. A smaller result fills

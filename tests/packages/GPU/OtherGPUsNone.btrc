@@ -1,0 +1,6 @@
+//! The GPUs beside the system's own one: none on these systems.
+
+import Library.GPU.Device;
+
+/// Runs `body` with each of them.
+void onOtherGPUs(Function<void(GPUDevice)> _body) {}

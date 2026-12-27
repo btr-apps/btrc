@@ -1,0 +1,112 @@
+//! `UploadRing`, `ReadbackRing` and `TileStore` in the frames of one device.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Concurrency.JobQueue;
+import Library.GPU.CommandEncoder;
+import Library.GPU.Device;
+import Library.GPU.Format;
+import Library.GPU.FrameStream;
+import Library.GPU.NativeDevice;
+import Library.GPU.PipelineDesc;
+import Library.GPU.ReadbackRing;
+import Library.GPU.RenderPassDesc;
+import Library.GPU.Settings;
+import Library.GPU.ShaderModule;
+import Library.GPU.Tile;
+import Library.GPU.TileStore;
+import Library.GPU.UploadRing;
+import Library.Testing.Test;
+
+MemoryRange<u8> filled(i64 length, u8 first) {
+	MemoryRange<u8> out = MemoryRange.allocate<u8>(length);
+	for (i64 i = 0; i < length; i += 1) {
+		out[i] = u8((i64(first) + i) & 255);
+	}
+	return out;
+}
+
+void buffers(GPUDevice dev) {
+	UploadRing up = UploadRing(dev, 4096, 1024);
+	ReadbackRing back = ReadbackRing(dev, 2, 64);
+	MemoryRange<u8> got = MemoryRange.allocate<u8>(64);
+	GPUBuffer dst = dev.createBuffer(64, BUFFER_USAGE_COPY_DST | BUFFER_USAGE_COPY_SRC);
+	try {
+		GPUCommandEncoder enc = dev.createCommandEncoder("buffers");
+		bool sent = up.uploadToBuffer(enc, dst, 16, filled(32, 5));
+		i64 ticket = back.requestCopy(enc, dst, 20, 8, 7) || 0;
+		bool early = back.isReady(ticket) || back.pollNextReady(got) != null;
+		i64 fence = dev.queue.submit(enc.finish());
+		bool unknown = back.isReady(ticket + 256);
+		dev.queue.waitFor(fence);
+		var (gotTicket, tag, len) = back.pollNextReady(got) || (0, 0, 0);
+		Console.print(f"{sent} {early} {unknown} {gotTicket == ticket} {tag} {len} {got[0]} {got[7]} {back.activeCount}");
+		// The frame before has given its bytes back, so a whole one fits, and nothing else is in use.
+		GPUCommandEncoder more = dev.createCommandEncoder();
+		Console.print(f"{up.slice(more, 1024) != null}, {up.usedBytes} bytes in use");
+	} finally {
+		dst.close();
+	}
+}
+
+void tiles(GPUDevice dev) {
+	JobGroup jobs = JobGroup(1, 4);
+	// Devices pad rows to different lengths. A frame has room for a small and a full tile, and a byte too little for one more.
+	i64 row = dev.limits.textureRowPitchAlignment;
+	i64 smallTile = (8 + row - 1) / row * row * 2;
+	i64 fullTile = (32 + row - 1) / row * row * 8;
+	TileStore store = TileStore(dev, 8, 8, GPUFormat.RGBA8Unorm, 4, smallTile + 2 * fullTile - 1, jobs, framesInFlight = 2);
+	try {
+		TileKey a = TileKey(0, 1, 2, 3);
+		TileKey b = TileKey(0, 1, 2, 4);
+		GPUCommandEncoder enc = dev.createCommandEncoder("tiles");
+		bool low = store.put(enc, a, TileLODState.LowRes, filled(16, 1));
+		bool full = store.put(enc, b, TileLODState.FullRes, filled(256, 9));
+		bool noRoom = store.put(enc, a, TileLODState.FullRes, filled(256, 2));
+		i64 fence = dev.queue.submit(enc.finish());
+		Console.print(f"{low} {full} {noRoom}");
+		TileEntry? ta = store.tile(a);
+		TileEntry? tb = store.tile(b);
+		if (ta != null && tb != null) {
+			MemoryRange<u8> pa = store.texture.readMipBytes(ta.mipLevel, ta.layer);
+			MemoryRange<u8> pb = store.texture.readMipBytes(tb.mipLevel, tb.layer);
+			i64 pitch = pb.length / 8;
+			Console.print(f"mip {ta.mipLevel} {pa[0]} {pa[7]}, mip {tb.mipLevel} {pb[0]} {pb[pitch * 7 + 31]}, {store.tileBytes(ta.mipLevel)} and {store.tileBytes(tb.mipLevel)} bytes");
+		}
+		// A later frame has room again once the GPU has finished the first.
+		dev.queue.waitFor(fence);
+		GPUCommandEncoder next = dev.createCommandEncoder("next");
+		Console.print(store.put(next, a, TileLODState.FullRes, filled(256, 2)));
+		dev.queue.submit(next.finish());
+	} finally {
+		store.close();
+	}
+}
+
+@test void uploadsTilesAndReadbacksGoThroughMemoryOfTheSoftwareDevice() {
+	Test.prints([
+		"true false false true 7 8 9 16 0", "true, 1024 bytes in use", "true true false",
+		"mip 2 1 8, mip 0 9 8, 16 and 256 bytes", "true",
+	]);
+	GPUDevice cpu = GPUDevice.createSoftware();
+	try {
+		buffers(cpu);
+		tiles(cpu);
+	} finally {
+		cpu.close();
+	}
+}
+
+@test void uploadsTilesAndReadbacksGoThroughMemoryOfTheGPU() {
+	Test.needs(TestNeed.GPU);
+	Test.prints([
+		"true false false true 7 8 9 16 0", "true, 1024 bytes in use", "true true false",
+		"mip 2 1 8, mip 0 9 8, 16 and 256 bytes", "true",
+	]);
+	GPUDevice gpu = openNativeDevice();
+	try {
+		buffers(gpu);
+		tiles(gpu);
+	} finally {
+		gpu.close();
+	}
+}

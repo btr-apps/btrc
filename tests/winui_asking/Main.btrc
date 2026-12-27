@@ -1,0 +1,34 @@
+//! Main: the window "Asking" with WinUI. The driver, asking.ps1, presses the buttons of its questions through UI Automation.
+
+import Library.Core.Concurrency.MainQueue;
+import Library.Core.Reactive.Background;
+import Library.Core.Text.ConsoleOutput;
+import Library.System.Process;
+import Library.UI.Backends.{WinUI, WinUIApplication};
+import UILook.Asking;
+
+const string PRESSED = "asked 'Save the changes?', 'They're lost if you don't.', with 'Save', 'Don't Save', 'Cancel'\npressed Don't Save\npressed Cancel\npressed Save";
+
+i32 main() {
+	ConsoleOutput.useThread();
+	if (!useWinUI()) {
+		Console.print("this machine has no WinUI");
+		return 2;
+	}
+	Asking asking = Asking();
+	Background<string> driving = Background("");
+	WinUIApplication system = WinUIApplication();
+	system.run(() => {
+		asking.open(system);
+		MainThread.startThreads();
+		// The window goes on by itself after the driver has pressed its buttons, and closes in the end.
+		driving.run(() => Process.run("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "asking.ps1", f"{Process.pid()}"], timeoutMs = 120000).stdout);
+	}, null, () => {
+		asking.close();
+	});
+	string said = driving.value.replace("\r\n", "\n").trim();
+	Console.print(f"{said}{driving.error}\n{asking.result}");
+	bool isRight = said == PRESSED && asking.result == Asking.RIGHT;
+	Console.print(isRight ? "each answer gets back" : "the answers are others");
+	return isRight ? 0 : 1;
+}

@@ -1,0 +1,227 @@
+//! ModelMotion: where the drives and joints of one model are at this moment.
+
+import Library.Geometry.Quaternion;
+import Library.UI.Models.{Drive, Model};
+import Library.UI.Motion.Spring;
+
+/// Closer to its end than this, and slower than this in a second, a drive stands still. Nobody sees less on a small picture.
+const f64 STILL = 0.0005;
+/// The part of its speed that a hop keeps when it lands.
+const f64 REBOUND = 0.3;
+
+/// How one drive moves right now.
+struct DriveState {
+	f64 value = 0.0;
+	f64 speed = 0.0;
+	f64 target = 0.0;
+	/// Seconds until its kick comes, or less than 0 for none.
+	f64 wait = -1.0;
+	bool isMoving = false;
+}
+
+/// Where a joint is now: three rows, which give the new x, y and z of a place of the resting model.
+public struct JointRows {
+	public f32x4 x = f32x4(1.0, 0.0, 0.0, 0.0);
+	public f32x4 y = f32x4(0.0, 1.0, 0.0, 0.0);
+	public f32x4 z = f32x4(0.0, 0.0, 1.0, 0.0);
+}
+
+/// The motion of one model on the screen. It allocates nothing after the constructor.
+public class ModelMotion {
+	public const Model model;
+	private DriveState[MOST_DRIVES] states = [DriveState(); MOST_DRIVES];
+	private JointRows[MOST_JOINTS] rows = [JointRows(); MOST_JOINTS];
+	private bool isDirty = true;
+	@realtime public bool isChosen { get; private set; } = false;
+	@realtime public bool isNear { get; private set; } = false;
+	/// Whether a drive is on its way.
+	@realtime public bool isMoving { get; private set; } = false;
+
+	public ModelMotion(Model model) {
+		self.model = model;
+		self.settle();
+	}
+
+	/// Says whether the model is chosen and whether the pointer is over it. Becoming chosen starts its one move, and a call that changes
+	/// nothing does nothing. With `isStill` everything is at its end at once, for a person who wants less motion.
+	public void change(bool isChosen, bool isNear, bool isStill = false) {
+		bool begins = isChosen && !self.isChosen;
+		if (isChosen == self.isChosen && isNear == self.isNear) {
+			return;
+		}
+		self.isChosen = isChosen;
+		self.isNear = isNear;
+		self.aim();
+		if (isStill) {
+			self.settle();
+		} else if (begins) {
+			self.start();
+		}
+	}
+
+	/// Starts the kicks, winds and hops.
+	private void start() {
+		for (i64 i = 0; i < self.model.drives.length && i < MOST_DRIVES; i += 1) {
+			Drive drive = self.model.drives[i];
+			DriveState state = self.states[i];
+			switch (drive.kind) {
+				case DriveKind.Follow:
+					{}
+				case DriveKind.Kick:
+					state.wait = drive.delay;
+				case DriveKind.Wind:
+					state.target += drive.amount;
+				case DriveKind.Hop:
+					// The speed that lands after `seconds`.
+					state.speed = Math.max(state.speed, 4.0 * drive.amount / drive.seconds);
+			}
+			state.isMoving = true;
+			self.states[i] = state;
+		}
+		self.isMoving = true;
+	}
+
+	/// Gives each `Follow` its end.
+	private void aim() {
+		for (i64 i = 0; i < self.model.drives.length && i < MOST_DRIVES; i += 1) {
+			Drive drive = self.model.drives[i];
+			if (drive.kind == DriveKind.Follow) {
+				self.states[i].target = (self.isChosen ? drive.chosen : drive.rest) + (self.isNear ? drive.near : 0.0);
+				self.states[i].isMoving = true;
+				self.isMoving = true;
+			}
+		}
+	}
+
+	/// Puts every drive at its end.
+	private void settle() {
+		for (i64 i = 0; i < self.model.drives.length && i < MOST_DRIVES; i += 1) {
+			Drive drive = self.model.drives[i];
+			f64 end = drive.kind == DriveKind.Follow ? (self.isChosen ? drive.chosen : drive.rest) + (self.isNear ? drive.near : 0.0) : self.states[i].target;
+			self.states[i] = DriveState(end, 0.0, end);
+		}
+		self.isMoving = false;
+		self.isDirty = true;
+	}
+
+	/// Lets `seconds` pass. Returns whether anything has moved, and so has to be drawn again.
+	public bool advance(f64 seconds) {
+		if (!self.isMoving || !(seconds > 0.0)) {
+			return false;
+		}
+		bool isMoving = false;
+		for (i64 i = 0; i < self.model.drives.length && i < MOST_DRIVES; i += 1) {
+			if (self.states[i].isMoving) {
+				self.states[i] = stepped(self.model.drives[i], self.states[i], self.isChosen, seconds);
+				isMoving = isMoving || self.states[i].isMoving;
+			}
+		}
+		self.isMoving = isMoving;
+		self.isDirty = true;
+		return true;
+	}
+
+	/// Where drive `index` is.
+	public f32 driveAt(i64 index) {
+		return index >= 0 && index < MOST_DRIVES ? f32(self.states[index].value) : f32(0.0);
+	}
+
+	/// Where joint `index` is.
+	public JointRows jointAt(i64 index) {
+		if (self.isDirty) {
+			self.place();
+			self.isDirty = false;
+		}
+		return index >= 0 && index < MOST_JOINTS ? self.rows[index] : JointRows();
+	}
+
+	private void place() {
+		f32x4x4[MOST_JOINTS] placed = [f32x4x4(1.0); MOST_JOINTS];
+		for (i64 i = 0; i < self.model.joints.length && i < MOST_JOINTS; i += 1) {
+			Joint joint = self.model.joints[i];
+			f32 value = self.driveAt(i64(joint.drive));
+			f32x4x4 turn = Quaternion.fromAxisAngle(joint.axis, joint.turn * value).toMat4();
+			f32x3 size = joint.growth * value + 1.0;
+			f32x4 x = turn[0] * size.x;
+			f32x4 y = turn[1] * size.y;
+			f32x4 z = turn[2] * size.z;
+			f32x3 held = joint.pivot;
+			f32x3 at = held + joint.shift * value - (x.xyz * held.x + y.xyz * held.y + z.xyz * held.z);
+			f32x4x4 own = f32x4x4(x, y, z, f32x4(at.x, at.y, at.z, 1.0));
+			i64 parent = i64(joint.parent);
+			placed[i] = parent >= 0 && parent < MOST_JOINTS ? matmul(placed[parent], own) : own;
+			f32x4x4 rows = transpose(placed[i]);
+			self.rows[i] = JointRows(rows[0], rows[1], rows[2]);
+		}
+	}
+}
+
+/// `state` after `seconds`.
+DriveState stepped(Drive drive, DriveState state, bool isChosen, f64 seconds) {
+	DriveState next = state;
+	switch (drive.kind) {
+		case DriveKind.Follow:
+			next = sprung(isChosen ? drive.spring : drive.back, state, seconds);
+		case DriveKind.Kick:
+			if (state.wait >= 0.0 && state.wait > seconds) {
+				next = sprung(drive.spring, state, seconds);
+				next.wait = state.wait - seconds;
+				next.isMoving = true;
+			} else if (state.wait >= 0.0) {
+				next = sprung(drive.spring, state, state.wait);
+				next.speed += drive.amount;
+				next = sprung(drive.spring, next, seconds - state.wait);
+				next.wait = -1.0;
+			} else {
+				next = sprung(drive.spring, state, seconds);
+			}
+		case DriveKind.Wind:
+			// After its time a twentieth of the way is left, which nobody sees go.
+			f64 left = (state.target - state.value) * Math.exp(-3.0 * seconds / drive.seconds);
+			next.value = state.target - left;
+			next.isMoving = Math.abs(left) > STILL;
+		case DriveKind.Hop:
+			next = fallen(8.0 * drive.amount / (drive.seconds * drive.seconds), state, seconds);
+	}
+	if (!next.isMoving) {
+		next.value = next.target;
+		next.speed = 0.0;
+	}
+	return next;
+}
+
+DriveState sprung(Spring spring, DriveState state, f64 seconds) {
+	DriveState next = state;
+	SpringStep step = spring.step(seconds);
+	f64 away = state.value - state.target;
+	next.value = state.target + step.away(away, state.speed);
+	next.speed = step.speed(away, state.speed);
+	next.isMoving = Math.abs(next.value - next.target) > STILL || Math.abs(next.speed) > STILL * 10.0;
+	return next;
+}
+
+/// A fall to 0 with `gravity`, and up again from there.
+DriveState fallen(f64 gravity, DriveState state, f64 seconds) {
+	DriveState next = state;
+	f64 left = seconds;
+	// Each landing takes most of the speed, so a few are enough for any time.
+	for (i64 landing = 0; landing < 8; landing += 1) {
+		f64 down = Math.sqrt(next.speed * next.speed + 2.0 * gravity * next.value);
+		f64 lands = (next.speed + down) / gravity;
+		if (lands > left) {
+			next.value = Math.max(0.0, next.value + next.speed * left - 0.5 * gravity * left * left);
+			next.speed -= gravity * left;
+			return next;
+		}
+		left -= lands;
+		next.value = 0.0;
+		next.speed = down * REBOUND;
+		if (next.speed * next.speed < 2.0 * gravity * STILL * 4.0) {
+			break;
+		}
+	}
+	next.value = 0.0;
+	next.speed = 0.0;
+	next.isMoving = false;
+	return next;
+}

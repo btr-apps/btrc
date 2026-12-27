@@ -1,0 +1,6 @@
+# Figtree, a plain and friendly sans serif with weights from 300 to 900. The files are as their makers give them out, under the SIL Open Font License in OFL.txt, which goes along with every app that
+# has this font.
+[package]
+name = "Library.Fonts.Figtree"
+stdlib = ["Library.Core", "Library.Fonts"]
+files = ["Figtree.ttf", "OFL.txt"]

@@ -37,7 +37,7 @@ class Step {
 
 /// The app, which Android's main thread looks after a hundred times a second, as the UI library would.
 class MusicApp implements IKeptByProgram {
-	private const AudioEngine audio = AudioEngine();
+	private const AudioEngine audio;
 	private const Commands commands = Commands();
 	private const State<i64> number = State(0);
 	private const State<AudioPlayer> player;
@@ -55,11 +55,15 @@ class MusicApp implements IKeptByProgram {
 	private Tick? clock = null;
 
 	MusicApp() {
-		self.player = State(self.audio.openFile("song0.wav"));
+		AudioEngine audio = AudioEngine();
+		self.audio = audio;
+		self.player = State(audio.openFile("song0.wav"));
 	}
 
 	void begin() {
-		Command next = self.commands.action("song.next", "Next Song", () => { self.go(1); }, isEnabled = () => self.number.value == 0);
+		Command next = self.commands.action("song.next", "Next Song", () => {
+			self.go(1);
+		}, isEnabled = () => self.number.value == 0);
 		self.shown = NowPlaying(self.commands, () => Track(self.player.value, self.number.value == 0 ? FIRST_SONG : SECOND_SONG, artist = "Miles Davis", album = "Kind of Blue"), next = next);
 		self.plan();
 		self.clock = Tick(() => {
@@ -93,6 +97,13 @@ class MusicApp implements IKeptByProgram {
 
 	private f64 place { get => self.player.value.seconds.peek(); }
 
+	private string shownFailure {
+		get {
+			NowPlaying? shown = self.shown;
+			return shown == null ? "" : shown.failure;
+		}
+	}
+
 	private void look() {
 		self.looks += 1;
 		say(f"LOOK {self.looks}");
@@ -112,7 +123,7 @@ class MusicApp implements IKeptByProgram {
 			self.awayPlace = self.place;
 		});
 		self.wait("three seconds away", () => Clock.monotonicNanos() - self.awaySince > 3000000000, () => {
-			say(f"away: {self.player.value.isPlaying}, goes on: {self.place > self.awayPlace + 1.0} '{self.shown?.failure || ""}'");
+			say(f"away: {self.player.value.isPlaying}, goes on: {self.place > self.awayPlace + 1.0} '{self.shownFailure}'");
 			self.look();
 		});
 		self.wait("a look", () => self.hasLooked, () => {
@@ -126,7 +137,7 @@ class MusicApp implements IKeptByProgram {
 			say("KEY next");
 		});
 		self.wait("the next song", () => self.number.value == 1 && self.place > 0.2, () => {
-			say(f"{SECOND_SONG}: {self.player.value.isPlaying} '{self.shown?.failure || ""}'");
+			say(f"{SECOND_SONG}: {self.player.value.isPlaying} '{self.shownFailure}'");
 			self.look();
 		});
 		self.wait("a third look", () => self.hasLooked, () => {
@@ -168,7 +179,7 @@ class MusicApp implements IKeptByProgram {
 				done.after();
 			}
 			if (self.next < self.steps.length && Clock.monotonicNanos() > self.end) {
-				self.fail(f"it never came: {self.steps[self.next].what}, at {self.place} '{self.shown?.failure || ""}' '{self.player.value.failure}'");
+				self.fail(f"it never came: {self.steps[self.next].what}, at {self.place} '{self.shownFailure}' '{self.player.value.failure}'");
 				return;
 			}
 			Handler? handler = self.handler;

@@ -2,7 +2,7 @@
 
 import Library.Core.Concurrency.Task;
 import Library.Core.Concurrency.{AtomicSlot, MPSCRing, SPSCRing};
-import Library.Testing.Expect;
+import Library.Testing.{Expect, Test};
 
 @test void aRingForOneWriter() {
 	SPSCRing<i64> ring = SPSCRing<i64>(4);
@@ -45,6 +45,7 @@ Task<i64> pushing(MPSCRing<i64> ring, i64 first, i64 last) {
 }
 
 @test void twoThreadsWriteIntoOneRing() {
+	Test.needs(TestNeed.Threads);
 	MPSCRing<i64> ring = MPSCRing<i64>(64);
 	MPSCReader<i64> reader = ring.takeReader();
 	Task<i64> one = pushing(ring, 1, 100);
@@ -89,6 +90,7 @@ Task<i64> pushing(MPSCRing<i64> ring, i64 first, i64 last) {
 
 /// Each number comes through once and in its order, whoever is faster.
 @test void aSlotBetweenTwoThreads() {
+	Test.needs(TestNeed.Threads);
 	AtomicSlot<i64> way = AtomicSlot<i64>();
 	Task<bool> taker = spawn(() => {
 		i64 expected = 1;

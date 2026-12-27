@@ -1,0 +1,149 @@
+//! PrototypeSheet: the picture of a prototype with one control in one state in each of its cells, and the list of what lies where.
+
+import Library.Core.Bytes.Hex;
+import Library.Core.Data.{JSON, JSONNode};
+import Library.Core.MemoryRange;
+import Library.Geometry.Rect;
+import Library.Image.{Color, Image, PNGCodec};
+import Library.System.File;
+import Library.UI.ThemeCatalog;
+import Library.UI.Themes.{Palette, Part};
+import Library.UI.Themes.Gallery.{LookPictures, PartStates};
+
+/// One control in one state, such as `Button.Main.hover`. All places are in points, from the corner of the cell.
+struct PrototypeCell {
+	const string name;
+	/// Where the cell is on the sheet.
+	const Rect place;
+	const Vector<PlacedPart> parts;
+	/// Where the prototype has words, symbols and pictures. A theme's looks alone have none of them.
+	const Vector<Rect> content;
+	/// The prototype's picture, and the same place without the control.
+	const Image picture;
+	const Image empty;
+}
+
+/// All cells of a theme in one mode and at one number of pixels for a point.
+class PrototypeSheet {
+	const string name;
+	const f64 scale;
+	/// Whether the controls lie over a picture, as those of glass do, and not on one color.
+	const bool hasBehind;
+	const Vector<PrototypeCell> cells;
+
+	/// Reads `data/<theme>.json` and the sheet beside it. A part whose ground has colors of its own names one of `palettes`.
+	PrototypeSheet(string theme, ThemeMode mode, i64 scale, Map<string, Palette> palettes) {
+		string word = mode == ThemeMode.Light ? "light" : "dark";
+		string name = f"{theme}-{word}-{scale}x";
+		self.name = name;
+		self.scale = f64(scale);
+		Image picture = PNGCodec.decode(File.readBytes(f"data/{name}.png"));
+		string behind = f"data/{name}-behind.png";
+		bool hasBehind = File.exists(behind);
+		self.hasBehind = hasBehind;
+		Image? without = hasBehind ? PNGCodec.decode(File.readBytes(behind)) : null;
+		Vector<PrototypeCell> cells = [];
+		for cell in JSON.read(File.readText(f"data/{theme}.json"))["cells"].items {
+			JSONNode seen = cell[word];
+			Vector<PlacedPart> parts = [];
+			for piece in seen["pieces"].items {
+				parts.push(PlacedPart(named<Piece>(piece["piece"].text), placeOf(piece["at"]), partOf(piece, mode, palettes)));
+			}
+			Vector<Rect> content = [];
+			for list in ["texts", "symbols", "pictures"] {
+				if (seen[list].exists) {
+					for item in seen[list].items {
+						content.push(placeOf(item["at"]));
+					}
+				}
+			}
+			Rect place = placeOf(cell["cell"]);
+			Image shown = cropped(picture, place, f64(scale));
+			Image empty = without != null ? cropped(without, place, f64(scale)) : Image.allocate(shown.width, shown.height);
+			if (!hasBehind) {
+				empty.fill(colorOf(seen["ground"].text));
+			}
+			cells.push(PrototypeCell(cell["id"].text, place, parts, content, shown, empty));
+		}
+		self.cells = cells;
+	}
+}
+
+Image cropped(Image sheet, Rect place, f64 scale) {
+	return sheet.crop(i64(Math.round(place.x * scale)), i64(Math.round(place.y * scale)), i64(Math.round(place.width * scale)), i64(Math.round(place.height * scale)));
+}
+
+/// `[x, y, width, height]`.
+Rect placeOf(JSONNode node) {
+	return Rect(node.items[0].number, node.items[1].number, node.items[2].number, node.items[3].number);
+}
+
+/// `#RRGGBB`.
+Color colorOf(string text) {
+	MemoryRange<u8> bytes = Hex.decode(text.sliceFrom(1));
+	if (bytes.length != 3) {
+		throw FormatError(f"{text} is no color");
+	}
+	return Color(bytes[0], bytes[1], bytes[2]);
+}
+
+/// The value of an enum with this name.
+T named<T : discrete>(string name) {
+	for (i64 i = 0; i < 256; i += 1) {
+		T? value = T.of(i);
+		if (value != null && wordFor(value) == name) {
+			return value;
+		}
+	}
+	throw FormatError(f"nothing here is called {name}");
+}
+
+/// The facts of a part, by the names that `Part` has for them.
+Part partOf(JSONNode node, ThemeMode mode, Map<string, Palette> palettes) {
+	Part part = Part();
+	part.mode = mode;
+	for field in node.fields {
+		JSONNode value = field.value;
+		switch (field.key) {
+			case "piece", "at":
+				continue;
+			case "role":
+				part.role = named<Role>(value.text);
+			case "scale":
+				part.scale = named<Scale>(value.text);
+			case "place":
+				part.place = named<Place>(value.text);
+			case "around":
+				part.around = named<Piece>(value.text);
+			case "meaning":
+				part.meaning = named<Meaning>(value.text);
+			case "palette":
+				part.palette = palettes[value.text];
+			case "index":
+				part.index = value.integer;
+			case "count":
+				part.count = value.integer;
+			case "value":
+				part.value = value.number;
+			case "isEnabled":
+				part.isEnabled = value.boolean;
+			case "isHovered":
+				part.isHovered = value.boolean;
+			case "isPressed":
+				part.isPressed = value.boolean;
+			case "isFocused":
+				part.isFocused = value.boolean;
+			case "isOn":
+				part.isOn = value.boolean;
+			case "isMixed":
+				part.isMixed = value.boolean;
+			case "isOpen":
+				part.isOpen = value.boolean;
+			case "hasKeys":
+				part.hasKeys = value.boolean;
+			default:
+				throw FormatError(f"a part has no fact {field.key}");
+		}
+	}
+	return part;
+}

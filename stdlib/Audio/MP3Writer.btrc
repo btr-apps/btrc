@@ -1,0 +1,193 @@
+//! MP3Writer: writes an MP3 file part by part. `createAudio` makes one.
+
+import Library.Audio.{AudioWriter, MP3FrameEncoder, MP3Header, MP3Reader};
+import Library.Core.Bytes.{Bytes, ByteWriter};
+
+/// The place of each hundredth of the sound, as a part of 256 of the file. A player jumps by it without reading the headers.
+const i64 MP3_PLACE_COUNT = 100;
+
+/// The writer remembers where frames start for these places, and then only every second of them when there are so many.
+const i64 MP3_MOST_MARKS = 1024;
+
+/// Bytes of the first frame behind its description: "Xing" or "Info", four numbers, the places, and the encoder's delays.
+const i64 MP3_INFO_BYTES = 4 + 4 + 4 + 4 + MP3_PLACE_COUNT + 4 + 36;
+
+/// Writes MP3 files of 1 or 2 channels. The first frame says how many follow and how much silence an encoder and a decoder put around the
+/// sound, so a player can leave it out.
+class MP3Writer implements IAudioWriter {
+	private const IAudioStore store;
+	private const MP3FrameEncoder encoder;
+	private const i64 rate;
+	private const i64 channelCount;
+	private const bool isConstant;
+	/// The frame that says it all, and its header.
+	private const MP3Header info;
+	/// Samples that don't fill a granule yet, and how many of them each channel has.
+	private const Vector<MemoryRange<f32>> block = [];
+	private i64 waiting = 0;
+	/// All samples that came in, the frames that were made, and the byte after those that can't change any more.
+	private i64 taken = 0;
+	private i64 frames = 0;
+	private i64 end;
+	/// Where every `markStep`th frame starts.
+	private Vector<i64> marks = [];
+	private i64 markStep = 1;
+	/// The checksum of all bytes behind the first frame, up to `end`.
+	private u32 checksum = 0;
+	private bool isFinished = false;
+
+	/// `bitrate` is 0 for frames that have as many bits as their sound needs.
+	MP3Writer(IAudioStore store, f64 sampleRate, i64 channels, i64 bitrate) {
+		i64 rate = checkedRate(sampleRate, channels, 192000.0, 2, "an MP3");
+		MP3FrameEncoder encoder = MP3FrameEncoder(rate, channels, bitrate);
+		MP3Header info = encoder.headerFor(encoder.header.sideStart + encoder.header.sideBytes + MP3_INFO_BYTES);
+		self.store = store;
+		self.encoder = encoder;
+		self.rate = rate;
+		self.channelCount = channels;
+		self.isConstant = bitrate > 0;
+		self.info = info;
+		self.end = info.bytes;
+		for (i64 c = 0; c < channels; c += 1) {
+			self.block.push(MemoryRange.allocate<f32>(MP3_GRANULE));
+		}
+		self.writeInfo(info.bytes);
+	}
+
+	public f64 sampleRate { get => f64(self.rate); }
+	public i64 channels { get => self.channelCount; }
+	public i64 frameCount { get => self.taken; }
+
+	public void write(Vector<MemoryRange<f32>> samples, i64 offset, i64 frames) {
+		requirePart(samples, self.channelCount, offset, frames, self.isFinished);
+		i64 before = self.frames;
+		i64 done = 0;
+		while (done < frames) {
+			i64 count = Math.min(frames - done, MP3_GRANULE - self.waiting);
+			for (i64 c = 0; c < self.channelCount; c += 1) {
+				MemoryRange<f32> to = self.block[c];
+				for (i64 i = 0; i < count; i += 1) {
+					f32 value = samples[c][offset + done + i];
+					// A value that is no number would spoil all others of its block.
+					to[self.waiting + i] = Math.isFinite(value) ? Math.clamp(value, -1.0, 1.0) : 0.0;
+				}
+			}
+			self.waiting += count;
+			self.taken += count;
+			done += count;
+			if (self.waiting == MP3_GRANULE) {
+				self.waiting = 0;
+				self.push(self.block);
+			}
+		}
+		if (self.frames != before) {
+			self.writeFrames();
+		}
+	}
+
+	private void push(Vector<MemoryRange<f32>>? samples) {
+		i64 start = self.end + self.encoder.open.all.length;
+		if (!self.encoder.push(samples)) {
+			return;
+		}
+		if (self.frames % self.markStep == 0) {
+			self.marks.push(start);
+			if (self.marks.length == MP3_MOST_MARKS) {
+				Vector<i64> fewer = [];
+				for (i64 i = 0; i < MP3_MOST_MARKS; i += 2) {
+					fewer.push(self.marks[i]);
+				}
+				self.marks = fewer;
+				self.markStep *= 2;
+			}
+		}
+		self.frames += 1;
+		if (self.encoder.open.isAlmostFull) {
+			self.writeOpen();
+		}
+	}
+
+	/// Writes all frames that are in memory. Those with room are written again when the next ones fill it. Returns the size of the file.
+	private i64 writeOpen() {
+		MP3OpenFrames open = self.encoder.open;
+		const MemoryRange<u8> bytes = open.all;
+		self.store.writeAt(self.end, bytes);
+		i64 size = self.end + bytes.length;
+		i64 closed = open.closed;
+		self.checksum = checksumOf(self.checksum, bytes.sliceTo(closed));
+		self.end += closed;
+		open.dropClosed();
+		return size;
+	}
+
+	private void writeFrames() {
+		self.writeInfo(self.writeOpen());
+	}
+
+	public void finish() {
+		if (self.isFinished) {
+			return;
+		}
+		self.isFinished = true;
+		if (self.taken == 0) {
+			return;
+		}
+		for channel in self.block {
+			channel.fillRange(0.0, self.waiting, MP3_GRANULE - self.waiting);
+		}
+		if (self.waiting > 0) {
+			self.waiting = 0;
+			self.push(self.block);
+		}
+		// The end of the sound comes out of the decoder later than it came in.
+		while (self.frames * self.encoder.header.frames < self.taken + MP3_ENCODER_DELAY + MP3_DECODER_DELAY) {
+			self.push(null);
+		}
+		self.encoder.open.leave(self.encoder.open.room);
+		self.writeFrames();
+	}
+
+	/// Writes the first frame for a file of `size` bytes.
+	private void writeInfo(i64 size) {
+		i64 decoded = self.frames * self.encoder.header.frames;
+		i64 sound = Math.clamp(decoded - MP3_ENCODER_DELAY - MP3_DECODER_DELAY, 0, self.taken);
+		i64 padding = Math.clamp(decoded - MP3_ENCODER_DELAY - sound, 0, 4095);
+		ByteWriter out = ByteWriter(self.info.bytes);
+		out.writeU32BE(self.encoder.wordOf(self.info));
+		out.writeBytes(MemoryRange.allocate<u8>(self.info.sideBytes));
+		out.writeString(self.isConstant ? "Info" : "Xing");
+		// It has the number of frames, the size, the places and the quality, which says nothing here.
+		out.writeU32BE(15);
+		out.writeU32BE(u32(self.frames));
+		out.writeU32BE(u32(Math.min(size, 0xFFFFFFFF)));
+		for (i64 i = 0; i < MP3_PLACE_COUNT; i += 1) {
+			i64 mark = self.frames * i / MP3_PLACE_COUNT / self.markStep;
+			out.writeU8(mark < self.marks.length ? u8(Math.min(self.marks[mark] * 256 / size, 255)) : 0);
+		}
+		out.writeU32BE(0);
+		// Players look for the four letters of the encoder that invented these numbers before they believe the delays. The other five are the
+		// version, which says who wrote them.
+		out.writeString("LAMEbtrc ");
+		out.writeU8(self.isConstant ? 1 : 0);
+		out.writeBytes(MemoryRange.allocate<u8>(1 + 4 + 2 + 2 + 1 + 1));
+		out.writeU24BE(u32(MP3_ENCODER_DELAY << 12 | padding));
+		out.writeBytes(MemoryRange.allocate<u8>(1 + 1 + 2));
+		out.writeU32BE(u32(Math.min(size, 0xFFFFFFFF)));
+		out.writeU16BE(u16(self.checksum));
+		out.writeU16BE(u16(checksumOf(0, out.toMemoryRange())));
+		out.writeBytes(MemoryRange.allocate<u8>(self.info.bytes - out.length));
+		self.store.writeAt(0, out.toMemoryRange());
+	}
+}
+
+/// CRC-16 with the lowest bit first, as the first frame has it, of `bytes` behind those that `before` is the sum of.
+u32 checksumOf(u32 before, const MemoryRange<u8> bytes) {
+	u32 sum = before;
+	for (i64 i = 0; i < bytes.length; i += 1) {
+		sum ^= u32(bytes[i]);
+		for (i64 bit = 0; bit < 8; bit += 1) {
+			sum = (sum & 1) == 1 ? sum >> 1 ^ 0xA001 : sum >> 1;
+		}
+	}
+	return sum;
+}

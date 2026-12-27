@@ -1,0 +1,178 @@
+//! SceneTextures: the textures that a painter needs for materials: the picture that it draws, and what a material sees of it.
+
+import Library.Geometry.Rect;
+import Library.GPU.{CommandEncoder, Device, PipelineDesc, RenderPassDesc, ShaderCalls};
+import Library.GPU.{Format, Settings, ShaderModule};
+import Library.UI.Painter.{Behind, BehindStages, PaintTarget};
+
+/// The width and the height of the textures are multiples of this, so a window whose size changes seldom needs new ones, and every level
+/// has whole pixels.
+const i32 SCENE_STEP = 512;
+
+/// The picture is drawn here first, because no shader can read a window's own texture while it draws into it.
+class SceneTextures {
+	private const GPUDevice device;
+	private const ShaderCalls shaders;
+	/// Reads between the pixels of one level.
+	const GPUSampler smooth;
+	/// What has been drawn so far.
+	GPUTexture picture;
+	/// The same as it was when a material was reached, and its softer levels: 1, 3, 5 and 7 in `odd`, and 2, 4, 6 and 8 in `even`.
+	GPUTexture sharp;
+	GPUTexture odd;
+	GPUTexture even;
+	private GPURenderPipeline? halves = null;
+	private GPURenderPipeline? shows = null;
+	/// The picture as it was before a group that fades, made when there is one for the first time.
+	private GPUTexture? before = null;
+	private GPURenderPipeline? fades = null;
+	private GPUFormat format = GPUFormat.BGRA8Unorm;
+	private i32 width = 1;
+	private i32 height = 1;
+
+	SceneTextures(GPUDevice device, ShaderCalls shaders) {
+		self.device = device;
+		self.shaders = shaders;
+		self.smooth = device.createSampler(SamplerDesc(mipFilter = GPUFilterMode.Nearest, label = "smooth"));
+		self.picture = pictureOf(device, SCENE_STEP, SCENE_STEP, GPUFormat.BGRA8Unorm, "picture");
+		self.sharp = pictureOf(device, SCENE_STEP, SCENE_STEP, GPUFormat.BGRA8Unorm, "sharp");
+		self.odd = levelsOf(device, SCENE_STEP / 2, SCENE_STEP / 2, "odd levels");
+		self.even = levelsOf(device, SCENE_STEP / 4, SCENE_STEP / 4, "even levels");
+	}
+
+	~SceneTextures() {
+		self.close();
+	}
+
+	@closes @noThrow void close() {
+		self.halves = null;
+		self.shows = null;
+		self.fades = null;
+		self.before?.close();
+		self.smooth.close();
+		self.picture.close();
+		self.sharp.close();
+		self.odd.close();
+		self.even.close();
+	}
+
+	/// How many pixels the textures have.
+	f32x2 room { get => f32x2(f32(self.picture.width), f32(self.picture.height)); }
+
+	/// Gets ready for a picture like `target`. Only a larger one or another format needs new textures.
+	void fit(PaintTarget target) {
+		self.width = target.width;
+		self.height = target.height;
+		i32 across = roundedUp(target.width);
+		i32 down = roundedUp(target.height);
+		if (self.halves == null || self.format != target.format) {
+			self.makePipelines(target.format);
+		} else if (across <= self.picture.width && down <= self.picture.height) {
+			return;
+		}
+		self.format = target.format;
+		self.before?.close();
+		self.before = null;
+		self.picture = pictureOf(self.device, across, down, target.format, "picture");
+		self.sharp = pictureOf(self.device, across, down, target.format, "sharp");
+		self.odd = levelsOf(self.device, across / 2, down / 2, "odd levels");
+		self.even = levelsOf(self.device, across / 4, down / 4, "even levels");
+	}
+
+	/// Lets a pass draw only into the part of the textures that is the window.
+	void useWindow(GPUCommandEncoder encoder) {
+		encoder.setViewport(Rect(0.0, 0.0, f64(self.width), f64(self.height)));
+	}
+
+	/// Copies the picture as it is now, and makes its softer levels.
+	void takeBehind(GPUCommandEncoder encoder) {
+		encoder.copyTextureToTexture(TextureRegion(self.picture.id, 0, 0, self.width, self.height), TextureRegion(self.sharp.id, 0, 0, self.width, self.height));
+		GPURenderPipeline? pipeline = self.halves;
+		if (pipeline == null) {
+			return;
+		}
+		i32 across = self.width;
+		i32 down = self.height;
+		f32x2 room = self.room;
+		for (i32 level = 1; level <= i32(SOFT_LEVELS); level += 1) {
+			GPUTexture above = level == 1 ? self.sharp : level % 2 == 0 ? self.odd : self.even;
+			i32 aboveMip = level == 1 ? 0 : level % 2 == 0 ? level - 2 : level - 3;
+			HalveOrder order = HalveOrder(f32x2(f32(across), f32(down)), room, f32(aboveMip));
+			across = Math.max(across / 2, 1);
+			down = Math.max(down / 2, 1);
+			room = room * 0.5;
+			GPUTexture to = level % 2 == 1 ? self.odd : self.even;
+			encoder.beginRenderPass(ColorAttachmentDesc(to.id, GPULoadOp.DontCare, GPUStoreOp.Store, mipLevel = level % 2 == 1 ? level - 1 : level - 2));
+			encoder.setViewport(Rect(0.0, 0.0, f64(across), f64(down)));
+			encoder.setRenderPipeline(pipeline.id);
+			self.shaders.bind(encoder, GPU.call(coverAll));
+			self.shaders.bind(encoder, GPU.call(halve, above.argument(), self.smooth.argument(), order));
+			encoder.draw(3);
+			encoder.endRenderPass();
+		}
+	}
+
+	/// Keeps the picture as it is before a group is drawn that fades.
+	void keep(GPUCommandEncoder encoder) {
+		if (self.before == null) {
+			self.before = pictureOf(self.device, self.picture.width, self.picture.height, self.format, "before a group");
+		}
+		GPUTexture? kept = self.before;
+		if (kept == null) {
+			return;
+		}
+		encoder.copyTextureToTexture(TextureRegion(self.picture.id, 0, 0, self.width, self.height), TextureRegion(kept.id, 0, 0, self.width, self.height));
+	}
+
+	/// Takes the group back as far as it isn't `seen`, in the pass that draws the picture.
+	void fade(GPUCommandEncoder encoder, f32 seen) {
+		GPUTexture? kept = self.before;
+		GPURenderPipeline? pipeline = self.fades;
+		if (kept == null || pipeline == null) {
+			return;
+		}
+		encoder.setRenderPipeline(pipeline.id);
+		encoder.setBlendColor(f32x4(clamp(seen, 0.0, 1.0)));
+		self.shaders.bind(encoder, GPU.call(coverAll));
+		self.shaders.bind(encoder, GPU.call(showScene, kept.argument()));
+		encoder.draw(3);
+	}
+
+	/// Shows the finished picture in `target`, which has the window's size.
+	void show(GPUCommandEncoder encoder, PaintTarget target) {
+		GPURenderPipeline? pipeline = self.shows;
+		if (pipeline == null) {
+			return;
+		}
+		encoder.beginRenderPass(ColorAttachmentDesc(target.id, GPULoadOp.DontCare));
+		encoder.setRenderPipeline(pipeline.id);
+		self.shaders.bind(encoder, GPU.call(coverAll));
+		self.shaders.bind(encoder, GPU.call(showScene, self.picture.argument()));
+		encoder.draw(3);
+		encoder.endRenderPass();
+	}
+
+	private void makePipelines(GPUFormat format) {
+		HalveOrder order = HalveOrder(f32x2(1.0), f32x2(1.0), 0.0);
+		ShaderModule corner = self.shaders.module(GPU.call(coverAll));
+		ShaderModule half = self.shaders.module(GPU.call(halve, self.sharp.argument(), self.smooth.argument(), order));
+		ShaderModule all = self.shaders.module(GPU.call(showScene, self.picture.argument()));
+		self.halves = self.device.createRenderPipeline(RenderPipelineDesc(corner, half, [ColorTargetState(GPUFormat.RGBA16Float)], label = "softer levels"));
+		self.shows = self.device.createRenderPipeline(RenderPipelineDesc(corner, all, [ColorTargetState(format)], label = "finished picture"));
+		ColorTargetState mixes = ColorTargetState(format, true, GPUBlendFactor.OneMinusConstantColor, GPUBlendFactor.ConstantColor);
+		self.fades = self.device.createRenderPipeline(RenderPipelineDesc(corner, all, [mixes], label = "group that fades"));
+	}
+}
+
+i32 roundedUp(i32 length) {
+	return (Math.max(length, 1) + SCENE_STEP - 1) / SCENE_STEP * SCENE_STEP;
+}
+
+GPUTexture pictureOf(GPUDevice device, i32 width, i32 height, GPUFormat format, string name) {
+	return device.createTexture(width, height, format, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_SRC | TEXTURE_USAGE_COPY_DST, label = name);
+}
+
+/// A texture for every second level: the first one, and each that has a quarter of the pixels of the one before.
+GPUTexture levelsOf(GPUDevice device, i32 width, i32 height, string name) {
+	return device.createTexture(width, height, GPUFormat.RGBA16Float, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_SAMPLED, mipLevels = 7, label = name);
+}

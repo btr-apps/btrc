@@ -10,6 +10,7 @@ From the repository root:
 from __future__ import annotations
 
 import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -19,7 +20,7 @@ from btrc.build import build
 from manifests import here
 
 from tests import native_sdks, real_headers
-from tests.test_audio_apps import APP, GUITAR, PLAYER, SYNTH
+from tests.audio_app_sources import APP, GUITAR, PLAYER, SYNTH
 from tests.test_audio_graph import manifest
 
 STORE = tempfile.TemporaryDirectory()
@@ -84,6 +85,22 @@ void main() {
 }
 """
 
+# All of audio that has code of Apple's in it: streams, the question for the microphone, MIDI devices and the media keys.
+SOUND = """import Library.Audio.Devices.{AudioEngine, AudioPlayer};
+import Library.Audio.MIDIDevices.{MIDIEngine, MIDIInput};
+import Library.Audio.NowPlaying.{NowPlaying, Track};
+import Library.Commands.Commands;
+
+void main() {
+	AudioEngine audio = AudioEngine(records = true);
+	MIDIEngine midi = MIDIEngine();
+	MIDIInput keys = midi.openInput();
+	AudioPlayer song = audio.openFile("song.flac");
+	NowPlaying shown = NowPlaying(Commands(), () => Track(song, "Song"));
+	Console.print(f"{keys.deviceName} {shown.failure}");
+}
+"""
+
 
 def source() -> str:
     imports = APP
@@ -93,18 +110,18 @@ def source() -> str:
 
 
 class AppTests(unittest.TestCase):
-    def check(self, target: str, folder: Path, sdk: native_sdks.Sdk | real_headers.System | None) -> None:
-        package = folder / "Studio"
+    def check(self, target: str, folder: Path, sdk: native_sdks.Sdk | real_headers.System | None, main: str = "", check_only: bool = True) -> None:
+        package = folder / f"Studio-{target}"
         package.mkdir()
         (package / "btrc.toml").write_text(manifest(
             "Studio", "Library.Core", "Library.Audio", "Library.Audio.Devices", "Library.Audio.MIDIDevices", "Library.Audio.NowPlaying",
             "Library.Commands", "Library.System", "Library.UI"))
-        (package / "Main.btrc").write_text(source())
+        (package / "Main.btrc").write_text(main or source())
         with mock.patch.dict(os.environ):
             os.environ.pop("SDKROOT", None)
             if sdk is not None:
                 os.environ.update(SDKROOT=str(sdk.root), BTRC_CC=native_sdks._script(folder / "cc", list(sdk.compiler)))
-            result = build(package, Path(STORE.name), jobs=2, target=target, check_only=True)
+            result = build(package, Path(STORE.name), jobs=2, target=target, check_only=check_only)
         self.assertEqual(result.diagnostics, [], result.diagnostics)
 
     def setUp(self):
@@ -118,6 +135,13 @@ class AppTests(unittest.TestCase):
     def test_ios(self):
         self.check("ios", self.folder, native_sdks.apple(self, "iphoneos"))
 
+    @unittest.skipUnless(sys.platform == "darwin", "needs Xcode")
+    def test_the_c_for_sound_on_apples_systems_compiles(self):
+        """A manifest can name a type for a block that the C of a program doesn't know, and only the C compiler finds that."""
+        for target, sdk in ("macos", "macosx"), ("ios", "iphoneos"):
+            with self.subTest(target):
+                self.check(target, self.folder, native_sdks.apple(self, sdk), SOUND, check_only=False)
+
     def test_macos(self):
         self.check("macos", self.folder, None if here() == "macos" else native_sdks.apple(self, "macosx"))
 
@@ -129,7 +153,8 @@ class AppTests(unittest.TestCase):
             self.check("windows", self.folder, windows)
 
     def test_web(self):
-        self.check("web", self.folder, None)
+        with real_headers.system("web", self) as web:
+            self.check("web", self.folder, web)
 
 
 if __name__ == "__main__":

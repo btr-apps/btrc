@@ -1,0 +1,90 @@
+//! WinUIMenuButtons: the buttons whose press opens a menu.
+//!
+//! WinUI has a control of its own for them, with an arrow, which a screen reader reads as open or closed. It opens the menu by itself, for a
+//! press, a key and a screen reader, and the rows are made right before that.
+
+import Library.Core.Collections.{Handle, HandleMap};
+import Library.UI.Backends.{Win32Menus, WinUIAnswers, WinUIBackend, WinUIMenus, WinUIPeers, WinUIViews};
+import Library.UI.ControlCatalog;
+import Library.UI.View.View;
+import Library.UI.WinUI.Classes;
+
+class WinUIMenuButtons {
+	private const HandleMap<View, WinUIPeer> peers;
+	private const WinUIViews views;
+	private const WinUIMenus menus;
+	private const WinUIAnswers answers;
+	/// The window that the buttons are in.
+	@weak WinUIBackend? backend = null;
+
+	WinUIMenuButtons(HandleMap<View, WinUIPeer> peers, WinUIViews views, WinUIMenus menus, WinUIAnswers answers) {
+		self.peers = peers;
+		self.views = views;
+		self.menus = menus;
+		self.answers = answers;
+	}
+
+	/// Has the button `node`, whose press opens its menu, be WinUI's control for that. It has nothing yet of what the tree says.
+	WinUIPeer change(Handle<View> node, WinUIPeer before) {
+		if (before.opened != null) {
+			return before;
+		}
+		DropDownButton button = self.views.menuButton();
+		MenuFlyout menu = self.menus.emptyMenu();
+		WinUIPeer made = WinUIPeer(ControlKind.Button, button);
+		made.parent = before.parent;
+		made.rect = before.rect;
+		made.menu = before.menu;
+		made.opened = menu;
+		UIElementCollection? around = self.backend?.aroundOf(before);
+		if (around != null) {
+			var (index, isThere) = around.indexOf(before.view);
+			if (isThere) {
+				around.removeAt(index);
+				around.insertAt(index, made.view);
+			}
+		}
+		menu.onOpening(made.handlers, () => {
+			@weak(self)?.fill(node);
+		});
+		button.flyout = menu;
+		self.peers[node] = made;
+		self.answers.watch(node, made);
+		return made;
+	}
+
+	/// Gives the menu of `node`, which opens now, the rows of now.
+	private void fill(Handle<View> node) {
+		self.backend?.answer((session) => {
+			// What a person has typed before counts for what the menu shows.
+			session.finishInput();
+			WinUIPeer? peer = self.peers[node];
+			MenuFlyout? shown = peer.opened;
+			if (shown != null) {
+				self.menus.refill(shown, peer.menu.menu.peer as Win32MenuPeer?, (error) => session.report(error));
+			}
+		});
+	}
+
+	/// Opens the menu of `node` right below it, without a press. False if it has no rows now.
+	bool openBelow(Handle<View> node) {
+		WinUIPeer? peer = self.peers[node];
+		WinUIBackend? backend = self.backend;
+		Win32MenuPeer? menu = peer.menu.menu.peer as Win32MenuPeer?;
+		if (peer == null || backend == null || menu == null) {
+			return false;
+		}
+		MenuFlyout? own = peer.opened;
+		if (own == null) {
+			return self.menus.open(menu, peer.core, 0.0, peer.rect.height, (error) => {
+				@weak(backend).live?.report(error);
+			});
+		}
+		menu.prepare();
+		if (menu.entries.isEmpty) {
+			return false;
+		}
+		openAt(own, peer.core, 0.0, peer.rect.height);
+		return true;
+	}
+}

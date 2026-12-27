@@ -1,0 +1,93 @@
+//! PointerFilm: the pointer goes over the main button of a theme, presses it and leaves, as one picture for each frame at 50 frames a second.
+
+import Library.Commands.{Command, Commands};
+import Library.Geometry.{Point, Rect};
+import Library.Image.{Image, PNGCodec};
+import Library.System.File;
+import Library.UI.{ControlCatalog, FrameBuffer, ThemeCatalog};
+import Library.UI.Drawn.DrawnBackend;
+import Library.UI.Input.Pointer;
+import Library.UI.Themes.DrawnTheme;
+import Library.UI.Tree.Session;
+import Library.UI.View.{UI, Window};
+import ThemeLook.Film;
+
+/// A GIF can't show more.
+const f64 PER_SECOND = 50.0;
+const f64 WIDE = 360.0;
+const f64 HIGH = 112.0;
+
+/// Where the pointer is `at` seconds after the start, as a share of the main button's width and height from its middle.
+struct Stop {
+	const f64 at;
+	const f64 x;
+	const f64 y;
+}
+
+/// Between two of these moments the button is held.
+const f64 DOWN = 3.0;
+const f64 UP = 3.2;
+
+Vector<Stop> stops() {
+	return [
+		Stop(0.0, -0.75, 0.9), Stop(0.4, -0.75, 0.9), Stop(0.8, -0.38, 0.1), Stop(1.3, -0.38, 0.1), Stop(2.3, 0.38, -0.1), Stop(2.8, 0.0, 0.0), Stop(3.7, 0.0, 0.0),
+		Stop(4.1, 0.45, 1.0), Stop(5.2, 0.45, 1.0),
+	];
+}
+
+Point pointerAt(Vector<Stop> plan, f64 now, Rect button) {
+	i64 next = 1;
+	while (next < plan.length - 1 && plan[next].at < now) {
+		next += 1;
+	}
+	Stop from = plan[next - 1];
+	Stop to = plan[next];
+	f64 way = Math.clamp01((now - from.at) / (to.at - from.at));
+	f64 share = way * way * (3.0 - 2.0 * way);
+	return Point(button.x + button.width * (0.5 + from.x + (to.x - from.x) * share), button.y + button.height * (0.5 + from.y + (to.y - from.y) * share));
+}
+
+Window mainButton(Commands commands) {
+	Command add = commands.action("add", "Add to library", () => {});
+	Command cancel = commands.action("cancel", "Cancel", () => {});
+	return UI.window("Film", WIDE, HIGH).body(UI.row([UI.button(add).background(Ink.Accent), UI.button(cancel)], gap = 16.0).pad(32.0));
+}
+
+/// Writes the pictures of the film into `folder`, as `name`-10000.png and so on.
+void pointerFilm(string folder, string name, DrawnTheme theme, ThemeMode mode) {
+	Commands commands = Commands();
+	DrawnBackend backend = DrawnBackend(theme, WIDE, HIGH, SCALE, mode);
+	UISession session = UISession.withBackend(backend, WIDE, HIGH, PER_SECOND, backend, mode, SCALE, commands = commands);
+	try {
+		backend.attachSession(session);
+		mainButton(commands).mount(session.host);
+		session.sync();
+		Vector<Stop> plan = stops();
+		FrameBuffer frame = FrameBuffer();
+		bool isDown = false;
+		i64 count = i64(plan[plan.length - 1].at * PER_SECOND);
+		for (i64 i = 0; i < count; i += 1) {
+			f64 now = f64(i) / PER_SECOND;
+			i64 nanos = i64(now * 1.0e9);
+			// The button gets its width with its font, which can come after the first frame.
+			Point pointer = pointerAt(plan, now, placeOf(session, "Add to library"));
+			backend.pointerMove(Pointer(pointer, nanos));
+			bool isHeld = now >= DOWN && now < UP;
+			if (isHeld && !isDown) {
+				backend.pointerDown(Pointer(pointer, nanos));
+			} else if (!isHeld && isDown) {
+				backend.pointerUp(Pointer(pointer, nanos));
+			}
+			isDown = isHeld;
+			session.frame(1.0 / PER_SECOND, () => { backend.advance(1.0 / PER_SECOND); });
+			backend.captureFrame(frame);
+			Image image = Image.allocate(frame.width, frame.height);
+			image.bytes.copyRange(0, frame.pixels(), 0, frame.width * frame.height * 4);
+			drawPointer(image, pointer, isDown);
+			File.writeBytes(f"{folder}/{name}-{10000 + i}.png", PNGCodec.encode(image));
+		}
+		Console.print(f"{name}: {count} frames");
+	} finally {
+		session.close();
+	}
+}

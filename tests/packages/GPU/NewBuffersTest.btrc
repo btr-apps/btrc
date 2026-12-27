@@ -1,0 +1,251 @@
+//! A new buffer has zeros on every device, also in memory where a closed one left something.
+//!
+//! The tests fill buffers with a pattern, close them, make new ones and count those with another byte than zero. They do so for each kind of
+//! memory that a buffer can have, once the device is done and while it still works, and also let commands read the new ones first.
+//! Then they write over one buffer many times, and a command and the CPU have to find what the writes before them left.
+
+import Library.Core.Bytes.Bytes;
+import Library.Core.MemoryRange;
+import Library.GPU.{CommandEncoder, Device, Queue, Settings};
+import Library.Testing.{Expect, Test};
+import GPUTests.Devices;
+
+const i64 LONGEST = 20971520;
+/// Below and above the pieces that the backends take from their blocks, and one that a small block has no room for.
+const i64[7] SIZES = [1, 100, 4096, 65536, 70000, 3145733, LONGEST];
+const i64[7] OTHERS = [333, 5000, 131072, 40000, 9437184, 2097152, 12582912];
+
+class Held {
+	GPUBuffer buffer;
+
+	Held(GPUDevice device, i64 size, u32 usage) {
+		self.buffer = device.createBuffer(size, usage);
+	}
+}
+
+class Buffers {
+	GPUDevice device;
+	u32 usage;
+	Vector<Held> open = [];
+	MemoryRange<u8> pattern;
+	MemoryRange<u8> found = MemoryRange.allocate<u8>(LONGEST);
+	MemoryRange<u8> before = MemoryRange.allocate<u8>(3145732);
+
+	Buffers(GPUDevice device, u32 usage) {
+		MemoryRange<u8> pattern = MemoryRange.allocate<u8>(LONGEST);
+		pattern.fill(0xA5);
+		self.device = device;
+		self.usage = usage;
+		self.pattern = pattern;
+	}
+
+	/// Makes buffers of `sizes` bytes, and returns how many of them have something else than zeros.
+	i64 make(i64[7] sizes) {
+		i64 wrong = 0;
+		for size in sizes {
+			Held made = Held(self.device, size, self.usage);
+			MemoryRange<u8> bytes = self.found.sliceTo(size);
+			bytes.fill(0xFF);
+			made.buffer.readInto(0, bytes);
+			wrong += isZero(bytes) ? 0 : 1;
+			self.open.push(made);
+		}
+		return wrong;
+	}
+
+	/// Fills every buffer with the pattern and closes it.
+	void close() {
+		for held in self.open {
+			held.buffer.writeBytes(0, self.pattern.sliceTo(held.buffer.byteLength));
+		}
+		// Direct3D copies what was written before the next commands, so there have to be some.
+		self.device.queue.submit(self.device.createCommandEncoder().finish());
+		for held in self.open {
+			held.buffer.close();
+		}
+		self.open.clear();
+	}
+
+	/// How many new buffers of `sizes` bytes give something else than zeros to a command that comes right after them.
+	i64 copied(i64[7] sizes) {
+		i64 wrong = 0;
+		GPUBuffer to = self.device.createBuffer(LONGEST, self.usage);
+		try {
+			for size in sizes {
+				i64 length = size - size % 4;
+				if (length > 0) {
+					MemoryRange<u8> bytes = self.found.sliceTo(length);
+					to.writeBytes(0, self.pattern.sliceTo(length));
+					Held made = Held(self.device, size, self.usage);
+					GPUCommandEncoder encoder = self.device.createCommandEncoder();
+					encoder.copyBufferToBuffer(made.buffer.id, 0, to.id, 0, length);
+					self.device.queue.submit(encoder.finish());
+					self.open.push(made);
+					to.readInto(0, bytes);
+					wrong += isZero(bytes) ? 0 : 1;
+				}
+			}
+		} finally {
+			to.close();
+		}
+		return wrong;
+	}
+
+	/// How many new buffers lose something that is written after the first bytes, or have more than that. A command reads
+	/// the first bytes, before the write or after it.
+	i64 written(i64[7] sizes) {
+		i64 wrong = 0;
+		GPUBuffer to = self.device.createBuffer(4096, self.usage);
+		try {
+			for size in sizes {
+				for commandFirst in [true, false] {
+					if (size < 4096 + 1000) {
+						continue;
+					}
+					Held made = Held(self.device, size, self.usage);
+					GPUCommandEncoder encoder = self.device.createCommandEncoder();
+					encoder.copyBufferToBuffer(made.buffer.id, 0, to.id, 0, 4096);
+					if (commandFirst) {
+						self.device.queue.submit(encoder.finish());
+						made.buffer.writeBytes(4096, self.pattern.sliceTo(1000));
+					} else {
+						made.buffer.writeBytes(4096, self.pattern.sliceTo(1000));
+						self.device.queue.submit(encoder.finish());
+					}
+					self.open.push(made);
+					MemoryRange<u8> bytes = self.found.sliceTo(size);
+					made.buffer.readInto(0, bytes);
+					bool kept = bytes.subrange(4096, 1000) == self.pattern.sliceTo(1000);
+					bytes.subrange(4096, 1000).fill(0);
+					wrong += kept && isZero(bytes) ? 0 : 1;
+				}
+			}
+		} finally {
+			to.close();
+		}
+		return wrong;
+	}
+
+	/// Writes over parts of a buffer again and again, more than any backend keeps waiting, with one command in between.
+	/// Returns whether that command and the CPU find what the writes before them left.
+	bool inOrder() {
+		const i64 length = 3145732;
+		MemoryRange<u8> wanted = MemoryRange.allocate<u8>(length);
+		MemoryRange<u8> found = self.found.sliceTo(length);
+		bool right = true;
+		i64 random = 7;
+		GPUBuffer to = self.device.createBuffer(length, self.usage);
+		try {
+			GPUBuffer from = self.device.createBuffer(length, self.usage);
+			try {
+				for (i64 write = 0; write < 400; write += 1) {
+					random = (random * 48271) % 2147483647;
+					i64 size = 1 + random % (write % 4 == 0 ? 1500000 : 3000);
+					random = (random * 48271) % 2147483647;
+					MemoryRange<u8> part = wanted.subrange(random % (length - size), size);
+					part.fill(u8(1 + write % 255));
+					from.writeBytes(random % (length - size), part);
+					if (write == 250) {
+						GPUCommandEncoder encoder = self.device.createCommandEncoder();
+						encoder.copyBufferToBuffer(from.id, 0, to.id, 0, length);
+						self.device.queue.submit(encoder.finish());
+						from.readInto(0, found);
+						right = right && found == wanted;
+						self.before.copyFrom(wanted);
+					}
+				}
+				from.readInto(0, found);
+				right = right && found == wanted;
+				to.readInto(0, found);
+				right = right && found == self.before;
+			} finally {
+				from.close();
+			}
+		} finally {
+			to.close();
+		}
+		return right;
+	}
+}
+
+bool isZero(MemoryRange<u8> bytes) {
+	i64 at = 0;
+	while (at + 8 <= bytes.length) {
+		if (Bytes.readU64LE(bytes, at) != 0) {
+			return false;
+		}
+		at += 8;
+	}
+	while (at < bytes.length) {
+		if (bytes[at] != 0) {
+			return false;
+		}
+		at += 1;
+	}
+	return true;
+}
+
+void check(GPUDevice device, u32 usage) {
+	Buffers buffers = Buffers(device, usage);
+	Expect.equal(buffers.make(SIZES), 0, "the first ones");
+	buffers.close();
+	device.queue.waitIdle();
+	Expect.equal(buffers.make(SIZES), 0, "the same sizes");
+	buffers.close();
+	device.queue.waitIdle();
+	Expect.equal(buffers.make(OTHERS), 0, "other sizes");
+	buffers.close();
+	Expect.equal(buffers.make(SIZES), 0, "while the device works");
+	buffers.close();
+	if ((usage & BUFFER_USAGE_COPY_SRC) != 0 && (usage & BUFFER_USAGE_COPY_DST) != 0) {
+		device.queue.waitIdle();
+		Expect.equal(buffers.copied(SIZES), 0, "read by a command");
+		buffers.close();
+		device.queue.waitIdle();
+		Expect.equal(buffers.written(OTHERS), 0, "written in the middle");
+		buffers.close();
+		Expect.isTrue(buffers.inOrder(), "writes in order");
+	}
+	device.queue.waitIdle();
+}
+
+const u32 COPIED = BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST;
+const u32 UPLOAD = BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_MAP_WRITE;
+const u32 READBACK = BUFFER_USAGE_COPY_DST | BUFFER_USAGE_MAP_READ;
+const u32 VERTICES = BUFFER_USAGE_VERTEX | BUFFER_USAGE_INDEX;
+
+@test(timeoutMs = 60000) void newBuffersOfTheSoftwareDeviceHaveZeros() {
+	for usage in [COPIED, UPLOAD, READBACK, VERTICES] {
+		onSoftware((device) => {
+			check(device, usage);
+		});
+	}
+}
+
+@test(timeoutMs = 60000) void newBuffersThatCommandsUseHaveZeros() {
+	Test.needs(TestNeed.GPU);
+	onOwnGPU((device) => {
+		check(device, COPIED);
+	});
+}
+
+@test(timeoutMs = 60000) void newBuffersThatTheProcessorWritesHaveZeros() {
+	Test.needs(TestNeed.GPU);
+	onOwnGPU((device) => {
+		check(device, UPLOAD);
+	});
+}
+
+@test(timeoutMs = 60000) void newBuffersThatTheProcessorReadsHaveZeros() {
+	Test.needs(TestNeed.GPU);
+	onOwnGPU((device) => {
+		check(device, READBACK);
+	});
+}
+
+@test(timeoutMs = 60000) void newBuffersOfVerticesHaveZeros() {
+	Test.needs(TestNeed.GPU);
+	onOwnGPU((device) => {
+		check(device, VERTICES);
+	});
+}

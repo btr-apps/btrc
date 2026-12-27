@@ -32,6 +32,9 @@ const u64 APPKIT_MAGNIFY = 30;
 /// The bits of `NSEvent.phase` for fingers that are lifted, and for a gesture that the system has taken.
 const u64 APPKIT_PHASE_ENDED = 8;
 const u64 APPKIT_PHASE_CANCELED = 16;
+/// The bits for a gesture that begins, and for fingers that lie there and may begin one.
+const u64 APPKIT_PHASE_BEGAN = 1;
+const u64 APPKIT_PHASE_MAY_BEGIN = 32;
 /// What `NSEvent.subtype` says of a mouse event that a pen has made.
 const i64 APPKIT_TABLET_POINT = 1;
 /// What `NSEvent.pointingDeviceType` calls the end of a pen that rubs out.
@@ -53,6 +56,20 @@ bool isPointerPressed() {
 /// When `event` happened, on the clock of `Clock.monotonicNanos`.
 i64 nanosOf(NSEvent event) {
 	return i64(NSEvent_timestamp(event) * NANOS_IN_A_SECOND);
+}
+
+/// Where in a movement of two fingers the wheel event `event` is.
+ScrollPhase scrollPhaseOf(NSEvent event) {
+	u64 ended = APPKIT_PHASE_ENDED | APPKIT_PHASE_CANCELED;
+	u64 glide = NSEvent_momentumPhase(event);
+	if (glide != 0) {
+		return (glide & ended) != 0 ? ScrollPhase.GlideEnds : ScrollPhase.Glides;
+	}
+	u64 phase = NSEvent_phase(event);
+	if (phase == 0) {
+		return ScrollPhase.Steps;
+	}
+	return (phase & ended) != 0 ? ScrollPhase.Ends : phase == APPKIT_PHASE_MAY_BEGIN ? ScrollPhase.Rests : phase == APPKIT_PHASE_BEGAN ? ScrollPhase.Begins : ScrollPhase.Moves;
 }
 
 /// The button that a mouse event is about.
@@ -136,7 +153,7 @@ class AppKitInput {
 			case APPKIT_SCROLL_WHEEL:
 				f64 step = NSEvent_hasPreciseScrollingDeltas(event) ? 1.0 : WHEEL_LINE;
 				Pointer at = Pointer(window.pointOf(event), nanosOf(event), heldIn(event));
-				return session.dispatchEvent(UISyntheticEvent.Wheel(at, (0.0 - NSEvent_scrollingDeltaX(event)) * step, (0.0 - NSEvent_scrollingDeltaY(event)) * step));
+				return session.dispatchEvent(UISyntheticEvent.Wheel(at, (0.0 - NSEvent_scrollingDeltaX(event)) * step, (0.0 - NSEvent_scrollingDeltaY(event)) * step, scrollPhaseOf(event)));
 			case APPKIT_TABLET_PROXIMITY:
 				self.isEraser = NSEvent_pointingDeviceType(event) == APPKIT_ERASER;
 				return false;

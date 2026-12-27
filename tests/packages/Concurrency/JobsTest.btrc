@@ -47,6 +47,13 @@ JobPriority priorityOf(i64 n) {
 	return n == 0 ? JobPriority.Critical : n == 1 ? JobPriority.Visible : n == 2 ? JobPriority.Prefetch : JobPriority.Background;
 }
 
+/// Goes in a loop that waits for another thread. In a page with one thread the others run only while this one waits.
+@send void letOthersRun() {
+	if (!Runtime.hasThreads()) {
+		Clock.sleepMillis(1);
+	}
+}
+
 /// A queue whose jobs wait until the gate opens.
 class Held {
 	public JobGroup group;
@@ -63,18 +70,18 @@ class Held {
 		self.jobs = JobQueue<i64>(group, capacity, (i64 number, RunningJob job) => {
 			if (number < 0) {
 				gate.set(1);
-				while (gate.get() == 1) {}
+				while (gate.get() == 1) { letOthersRun(); }
 				return;
 			}
 			ran.lock().value.push(number);
 		});
 		self.jobs.add(-1, JobPriority.Critical);
 		// The slot is free when the handler starts.
-		while (gate.get() == 0) {}
+		while (gate.get() == 0) { letOthersRun(); }
 	}
 	public void finish() {
 		self.gate.set(2);
-		while (self.group.waitingCount > 0 || self.group.doneCount == 0) {}
+		while (self.group.waitingCount > 0 || self.group.doneCount == 0) { letOthersRun(); }
 		self.jobs.close();
 	}
 }
@@ -189,7 +196,6 @@ i64 countFine(i64 rounds, Function<bool(i64)> isFine) {
 }
 
 @test void aCancelledJobFreesItsRoomAndItsObject() {
-	Test.needs(TestNeed.Threads);
 	Test.prints(["true", "true", "2", "true", "false", "false", "false"]);
 
 	Atomic<i64> ends = Atomic<i64>(0);
@@ -209,7 +215,6 @@ i64 countFine(i64 rounds, Function<bool(i64)> isFine) {
 
 /// Job 1 goes stale in the queue. Job 3 arrives stale. Only job 4 can use the last slot.
 @test void aMovedJobBelongsToTheLanesGenerationOfNow() {
-	Test.needs(TestNeed.Threads);
 	Test.prints(["true", "true", "2", "2", "4", "2"]);
 
 	Held held = Held(3);
@@ -229,7 +234,6 @@ i64 countFine(i64 rounds, Function<bool(i64)> isFine) {
 
 /// `close` waits for them, except in a job of the same queue, which would wait for itself.
 @test void closingEndsTheJobsThatRun() {
-	Test.needs(TestNeed.Threads);
 	Test.prints(["true", "true", "1", "0"]);
 
 	Atomic<i64> running = Atomic<i64>(0);
@@ -242,7 +246,7 @@ i64 countFine(i64 rounds, Function<bool(i64)> isFine) {
 	for (i64 i = 0; i < 8; i += 1) {
 		slow.add(i);
 	}
-	while (running.get() == 0) {}
+	while (running.get() == 0) { letOthersRun(); }
 	slow.close();
 	Console.print(done.get() == running.get());
 	Console.print(slow.add(1).isNone);
@@ -262,7 +266,7 @@ i64 countFine(i64 rounds, Function<bool(i64)> isFine) {
 		own.add(1);
 		own.add(2);
 	}
-	while (group.waitingCount > 0 || group.doneCount == 0) {}
+	while (group.waitingCount > 0 || group.doneCount == 0) { letOthersRun(); }
 	Console.print(group.doneCount + group.droppedCount - 1);
 	Console.print(group.waitingCount);
 	queues.lock().value.clear();
@@ -274,7 +278,6 @@ i64 countFine(i64 rounds, Function<bool(i64)> isFine) {
 }
 
 @test void jobsAndRangesAllocateNothing() {
-	Test.needs(TestNeed.Threads);
 	Test.prints(["0", "0"]);
 
 	Held held = Held(2);
@@ -302,7 +305,6 @@ i64 countFine(i64 rounds, Function<bool(i64)> isFine) {
 }
 
 @test void movedAndCancelledJobsRunInTheOrderOfAModel() {
-	Test.needs(TestNeed.Threads);
 	Test.prints(["200"]);
 	Console.print(countFine(200, (i64 seed) => againstModel(u64(seed) * 7919)));
 }
@@ -392,7 +394,7 @@ void closeWhileJobsCome(i64 rounds, i64 turns, bool fromThreads) {
 			for (i64 i = 0; i < turns; i += 1) {
 				Turn(all.queues[round], tally, true).give();
 			}
-			while (all.came[round].get() == 0) {}
+			while (all.came[round].get() == 0) { letOthersRun(); }
 			// Another moment in each round.
 			i64 until = Clock.monotonicNanos() + (done + round) * 37 % 1000;
 			while (Clock.monotonicNanos() < until) {}
@@ -412,11 +414,14 @@ void closeWhileJobsCome(i64 rounds, i64 turns, bool fromThreads) {
 	Console.print(f"{tally.made.get() - tally.ended.get()} {waiting} {tally.given.get() - counted - tally.refused.get()}");
 }
 
-/// From a job of the queue, and from threads outside.
-@test void noJobStaysInAQueueThatClosesWhileItComes() {
-	Test.needs(TestNeed.Threads);
-	Test.prints(["0 0 0", "0 0 0"]);
+@test void noJobStaysInAQueueThatClosesWhileItsJobsGoBack() {
+	Test.prints(["0 0 0"]);
 	closeWhileJobsCome(500, 8, false);
+}
+
+@test void noJobStaysInAQueueThatClosesWhileThreadsGiveItJobs() {
+	Test.needs(TestNeed.Threads);
+	Test.prints(["0 0 0"]);
 	closeWhileJobsCome(500, 0, true);
 }
 
@@ -556,6 +561,25 @@ string countsOf(i64 rows, i64 end, @send Function<void(i64)> doRow) {
 	// No thread does an item once the job has ended, because the loop's list can be gone.
 	Clock.sleepMillis(5);
 	Expect.equal(begun.get(), last);
+}
+
+@test void aLoopInOrderEndsAfterTheItemInWhichNobodyWantsTheJobAnyMore() {
+	Atomic<i64> taken = Atomic<i64>(0);
+	JobGroup group = JobGroup();
+	JobQueue<i64> jobs = JobQueue<i64>(group, 1, (i64 _job, RunningJob _running) => {
+		Parallel.inOrder(100, (i64 number) => number, (i64 number) => {
+			taken.add(1);
+			if (number == 3) {
+				group.startGeneration(0);
+			}
+		});
+		taken.add(1000);
+	});
+	jobs.add(1);
+	while (group.doneCount + group.droppedCount == 0) {
+		runNextJob();
+	}
+	Expect.equal(f"taken {taken.get()}, dropped {group.droppedCount}", "taken 4, dropped 1");
 }
 
 @test void theErrorOfAnItemComesBeforeTheEndOfTheJob() {

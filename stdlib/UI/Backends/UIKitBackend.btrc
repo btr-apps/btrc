@@ -15,9 +15,7 @@ import Library.UI.Inspection;
 import Library.UI.Items.ShownItem;
 import Library.UI.Layout.{EdgeRoom, FormLook, TextMeasurer, ViewLook};
 import Library.UI.Services.{Menu, UIKitServices};
-import Library.UI.Question;
-import Library.UI.Theme;
-import Library.UI.ThemeCatalog;
+import Library.UI.{Person, Question, Theme, ThemeCatalog};
 import Library.UI.Tree.{ControlHost, Session, ValueText, ViewTree};
 import Library.UI.UIKit.RawUIKit;
 import Library.UI.View.View;
@@ -111,9 +109,8 @@ public class UIKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 
 	public FormLook formLook { get => self.forms.look; }
 	public ViewLook viewLook { get => self.forms.viewLook(self.window.isDark); }
-	public bool reducesMotion { get => UIAccessibilityIsReduceMotionEnabled(); }
-	/// The traits say what the person has chosen, whichever mode the app has asked for.
-	public bool hasHighContrast { get => modeOf(self.window.traits) == ThemeMode.HighContrast; }
+	/// The traits say which contrast the person has chosen, whichever mode the app has asked for.
+	public Person person { get => Person(moreContrast = modeOf(self.window.traits) == ThemeMode.HighContrast, lessMotion = UIAccessibilityIsReduceMotionEnabled(), direction = systemDirection(), textSize = self.measurer.textScale); }
 
 	private void ensureOpen() {
 		if (self.isClosed) {
@@ -263,7 +260,7 @@ public class UIKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 
 	/// Follows the person, who wants more or less motion now.
 	void followMotion() {
-		self.live?.readColorsAgain();
+		self.live?.followPerson();
 	}
 
 	/// Shows all texts and controls in the size that the person has chosen for text now.

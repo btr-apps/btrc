@@ -1,0 +1,98 @@
+//! The fonts that Apple's systems have for their own controls, read out of the system while the app runs. Nothing of them is in an app.
+
+import Library.Core.Bytes.Bytes;
+import Library.Fonts.{FontFace, FontFamily, FontFile};
+import Library.Fonts.System.{RawCoreText, SystemText};
+
+const string SANS = ".AppleSystemUIFont";
+const string MONO = ".AppleSystemUIFontMonospaced";
+const string MONO_NAME = ".AppleSystemUIFontMonospaced-Regular";
+/// The start of a TrueType file, and what it says there about each table.
+const u32 TRUE_TYPE_FILE = 0x00010000;
+const i64 FILE_START = 12;
+const i64 TABLE_ENTRY = 16;
+/// Any size: the tables are the same for all.
+const f64 ANY_SIZE = 13.0;
+
+/// Where the axes are for a text's weight, as `CTFontCopyVariation` says it for the nine weights of `CTFontWeight` on macOS 27.
+struct WeightAxes {
+	const f64 weight;
+	const f64 axis;
+	/// Of the axis `YAXS`, which only the font with equal widths has.
+	const f64 height = 0.0;
+}
+
+/// The family of a theme for this system, with files that `readInstalledFont` can read, or null if there is none. The system's letters for texts
+/// of up to 17 points are all the same, and so are those from 96 points on.
+public FontFamily? installedFamily(string? onApple, string? _onWindows, string? _onAndroid, string? _onLinux) {
+	return onApple == SANS ? FontFamily(SANS, [FontSource(SANS, leastCut = 17.0, mostCut = 96.0)]) : onApple == MONO ? FontFamily(MONO, [FontSource(MONO)]) : null;
+}
+
+/// The font `file` of a family from `installedFamily` as a TrueType file. It copies some megabytes, so it's work for the background.
+public MemoryRange<u8> readInstalledFont(string file) {
+	CTFont? named = file == MONO ? CTFontCreateWithName(charactersOf(MONO_NAME), ANY_SIZE) : CTFontCreateUIFontForLanguage(SYSTEM_FONT, ANY_SIZE, null);
+	// The system gives another font for a name that it doesn't know, and that one has no axes.
+	if (named == null || CTFontCopyTable(named, numberOf("fvar"), 0) == null) {
+		throw FormatError(f"this system has no {file}");
+	}
+	Vector<(string, CFData)> tables = [];
+	i64 size = FILE_START;
+	// Those that a `FontFile` reads. The others are half a megabyte of names and kinds.
+	for tag in ["GDEF", "GPOS", "GSUB", "HVAR", "OS/2", "avar", "cmap", "fvar", "glyf", "gvar", "head", "hhea", "hmtx", "loca", "maxp", "trak"] {
+		CFData? table = CTFontCopyTable(named, numberOf(tag), 0);
+		if (table != null) {
+			tables.push((tag, table));
+			size += TABLE_ENTRY + CFDataGetLength(table);
+		}
+	}
+	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(size);
+	Bytes.writeU32BE(bytes, 0, TRUE_TYPE_FILE);
+	Bytes.writeU16BE(bytes, 4, u16(tables.length));
+	i64 entry = FILE_START;
+	i64 start = FILE_START + tables.length * TABLE_ENTRY;
+	for each in tables {
+		var (tag, table) = each;
+		i64 length = CFDataGetLength(table);
+		tag.copyIntoRange(bytes, entry);
+		Bytes.writeU32BE(bytes, entry + 8, u32(start));
+		Bytes.writeU32BE(bytes, entry + 12, u32(length));
+		CFDataGetBytePtr(table).copyBytesAt(0, bytes.subrange(start, length));
+		entry += TABLE_ENTRY;
+		start += length;
+	}
+	return bytes;
+}
+
+/// Where the axes of `file` are for a text of `weight` with the letters for the size `cut`.
+public Vector<(string, f64)> installedAxes(string file, f64 weight, f64 cut) {
+	if (file == MONO) {
+		WeightAxes own = axesAt([
+			WeightAxes(300.0, 294.673, 294.673), WeightAxes(400.0, 400.0, 324.334), WeightAxes(500.0, 483.535, 320.702), WeightAxes(600.0, 571.307, 324.939),
+			WeightAxes(700.0, 683.293, 335.835), WeightAxes(800.0, 900.0, 294.673),
+		], weight);
+		return [("wght", own.axis), ("YAXS", own.height)];
+	}
+	WeightAxes own = axesAt([
+		WeightAxes(100.0, 30.925), WeightAxes(200.0, 110.725), WeightAxes(300.0, 274.315), WeightAxes(400.0, 400.0), WeightAxes(500.0, 510.0),
+		WeightAxes(600.0, 590.0), WeightAxes(700.0, 700.0), WeightAxes(800.0, 860.0), WeightAxes(900.0, 1000.0),
+	], weight);
+	return [("wght", own.axis), ("opsz", cut)];
+}
+
+/// The numbers for `weight`, which go evenly from one of `known` to the next.
+WeightAxes axesAt(Vector<WeightAxes> known, f64 weight) {
+	WeightAxes before = known[0];
+	for each in known {
+		if (each.weight >= weight) {
+			f64 share = each.weight > before.weight ? Math.clamp((weight - before.weight) / (each.weight - before.weight), 0.0, 1.0) : 1.0;
+			return WeightAxes(weight, Math.lerp(before.axis, each.axis, share), Math.lerp(before.height, each.height, share));
+		}
+		before = each;
+	}
+	return before;
+}
+
+/// The name of a table as the number that Core Text takes.
+u32 numberOf(string tag) {
+	return u32(tag.byteAt(0)) << 24 | u32(tag.byteAt(1)) << 16 | u32(tag.byteAt(2)) << 8 | u32(tag.byteAt(3));
+}

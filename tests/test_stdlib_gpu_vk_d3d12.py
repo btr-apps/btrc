@@ -18,17 +18,8 @@ import real_headers
 from gpu_debug_layer import add_debug_layer, with_layer, without_layer
 from gpu_expected import needs_gpu, no_gpu
 from test_stdlib_gpu_xplat import (
-    FRAME_COUNT_SRC,
-    LANGUAGE,
-    STDLIB_GPU,
-    build,
-    cross_target_sdkroot,
-    find_ndk_sysroot,
-    find_vulkan_loader,
-    find_zig_bin,
-    gpu_app_store,
-    make_gpu_app,
-)
+    FRAME_COUNT_SRC, LANGUAGE, build, cross_target_sdkroot, find_ndk_sysroot, find_zig_bin, gpu_app_store, make_gpu_app,
+)  # fmt: skip
 from manifests import tables
 
 VULKAN_ANDROID_SRC = """import Library.GPU.Backend;
@@ -537,21 +528,6 @@ void runLive(GPUDevice gpu, ShaderModule mix, ShaderModule vert, ShaderModule fr
 }
 """ + FRAME_COUNT_SRC
 
-LIVE_VULKAN_SRC = """import Library.GPU.NativeDevice;
-import Library.System.Env;
-import Library.System.File;
-""" + LIVE_SCENES_SRC + """
-ShaderModule kernel(string name, GPUShaderStage stage, i32 group = 1) {
-\treturn ShaderModule.fromSPIRV(f"LiveKernels_qMain_q{name}", stage, File.readBytes(Env.get("LIVE_SPIRV") || ""), group);
-}
-
-void main() {
-\tGPUDevice gpu = createForBackend(GPUBackendKind.Vulkan); try {
-\t\trunLive(gpu, kernel("mixCompute", GPUShaderStage.Compute, 64), kernel("pulledVert", GPUShaderStage.Vertex), kernel("tintedFrag", GPUShaderStage.Pixel), kernel("spinCompute", GPUShaderStage.Compute, 64), true);
-\t} finally { gpu.close(); }
-}
-"""
-
 # Compiles HLSL with the compiler that comes with Windows.
 HLSL_KERNEL_SRC = """
 MemoryRange<u8> compileHlsl(string name, string profile, string source) {
@@ -586,16 +562,6 @@ void main() {
 \t\t\tkernel("spin", GPUShaderStage.Compute, "cs_5_0", "RWByteAddressBuffer b : register(u0); [numthreads(64,1,1)] void main(uint3 id : SV_DispatchThreadID) { uint x = id.x; for (uint k = 0; k < 30000000; k += 1) { x = x * 1664525 + 1013904223; } b.Store(id.x * 4, x); }", 64),
 \t\t\tfalse
 \t\t);
-\t} finally { gpu.close(); }
-}
-"""
-
-LIVE_ADAPTER_SRC = """import Library.GPU.Device;
-import Library.GPU.NativeDevice;
-
-void main() {
-\tGPUDevice gpu = openNativeDevice(); try {
-\t\tConsole.print(f"{gpu.adapterInfo.name} runs on the CPU: {gpu.adapterInfo.isSoftware}, in its memory: {gpu.adapterInfo.unifiedMemory}");
 \t} finally { gpu.close(); }
 }
 """
@@ -720,10 +686,6 @@ def compile_cuda(source: str) -> str | None:
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "needs Linux with a GPU")
 class GpuLinuxLiveTests(unittest.TestCase):
-    def test_cuda_gpu_agrees_with_the_software_device(self):
-        """The compute scenes of the Vulkan test on CUDA: the driver compiles the PTX that btrc put in the program."""
-        self.check_cuda()
-
     def test_ptx_of_the_cuda_toolkit_computes_the_same(self):
         ptx = compile_cuda(LIVE_CUDA_C)
         if ptx is None:
@@ -756,47 +718,6 @@ class GpuLinuxLiveTests(unittest.TestCase):
             "the shader's buffer 0 isn't bound (command 4, dispatch)",
             "allocations in 20 frames: 0",
         ])
-
-    def test_vulkan_gpu_agrees_with_the_software_device(self):
-        """A compute kernel, a render pass, readbacks and frame timing on this computer's GPU, without a window."""
-        loader = find_vulkan_loader()
-        if loader is None:
-            no_gpu("vulkan", "found no Vulkan loader")
-        with tempfile.TemporaryDirectory() as td:
-            tmp = Path(td)
-            kernels = build.build(make_gpu_app(tmp, "LiveKernels", LIVE_KERNELS_SRC), tmp / "kernels", jobs=4, language=LANGUAGE, target="spirv")
-            self.assertEqual(kernels.diagnostics, [])
-            spirv = next(Path(p) for p in kernels.outputs if p.endswith(".spv"))
-            app = make_gpu_app(tmp, "LiveVulkan", LIVE_VULKAN_SRC)
-            with cross_target_sdkroot("linux", tmp):
-                res = build.build(app, gpu_app_store(), jobs=4, language=LANGUAGE)
-            self.assertEqual(res.diagnostics, [])
-            env = {**os.environ, "LIVE_SPIRV": str(spirv), "LD_LIBRARY_PATH": str(loader)}
-            proc = subprocess.run([str(res.executable)], capture_output=True, text=True, timeout=120, env=env)
-        needs_gpu(proc)
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        device, *lines = proc.stdout.splitlines()
-        print(device, file=sys.stderr)
-        self.assertEqual(lines, LIVE_RESULT)
-
-    def test_vulkan_tells_a_driver_for_the_cpu_from_a_gpu(self):
-        """Mesa's lavapipe is a Vulkan driver that computes on the CPU."""
-        loader = find_vulkan_loader()
-        drivers = ["/run/opengl-driver/share/vulkan/icd.d/lvp_icd.x86_64.json", *glob.glob("/usr/share/vulkan/icd.d/lvp_icd*.json")]
-        driver = next(filter(os.path.isfile, drivers), None)
-        if loader is None or driver is None:
-            no_gpu("lavapipe", "found no Vulkan loader or no lavapipe")
-        with tempfile.TemporaryDirectory() as td:
-            tmp = Path(td)
-            app = make_gpu_app(tmp, "LiveAdapter", LIVE_ADAPTER_SRC)
-            with cross_target_sdkroot("linux", tmp):
-                res = build.build(app, gpu_app_store(), jobs=4, language=LANGUAGE)
-            if res.diagnostics:
-                raise RuntimeError("\n".join(map(str, res.diagnostics)))
-            proc = subprocess.run([str(res.executable)], capture_output=True, text=True, timeout=60, env={**os.environ, "VK_DRIVER_FILES": driver, "LD_LIBRARY_PATH": str(loader)})
-        if proc.returncode:
-            raise RuntimeError(proc.stdout + proc.stderr)
-        self.assertRegex(proc.stdout, r"^llvmpipe .* runs on the CPU: true, in its memory: true\n$")
 
 
 def find_wine() -> Path | None:

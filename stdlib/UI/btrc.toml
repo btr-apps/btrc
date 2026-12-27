@@ -67,18 +67,9 @@ file = "Backends/MissingQt.btrc"
 [[platform.modules]]
 os = ["linux"]
 modules = [
-	"Backends/QtApplication.btrc",
-	"Backends/QtBackend.btrc",
-	"Backends/QtControls.btrc",
-	"Backends/QtInput.btrc",
-	"Backends/QtKeys.btrc",
-	"Backends/QtLook.btrc",
-	"Backends/QtMenus.btrc",
-	"Backends/QtPeers.btrc",
-	"Backends/QtPictures.btrc",
-	"Backends/QtText.btrc",
-	"Backends/QtWindow.btrc",
-	"Backends/QtWords.btrc",
+	"Backends/QtApplication.btrc", "Backends/QtBackend.btrc", "Backends/QtControls.btrc", "Backends/QtInput.btrc",
+	"Backends/QtKeys.btrc", "Backends/QtLook.btrc", "Backends/QtMenus.btrc", "Backends/QtPeers.btrc",
+	"Backends/QtPictures.btrc", "Backends/QtQuestion.btrc", "Backends/QtText.btrc", "Backends/QtWindow.btrc", "Backends/QtWords.btrc",
 	"Services/QtServices.btrc",
 ]
 
@@ -102,7 +93,8 @@ os = ["web"]
 modules = [
 	"Backends/DomBackend.btrc", "Backends/DomControls.btrc", "Backends/DomDrawing.btrc", "Backends/DomFrames.btrc",
 	"Backends/DomInput.btrc", "Backends/DomItems.btrc", "Backends/DomJobs.btrc", "Backends/DomKeys.btrc", "Backends/DomLook.btrc",
-	"Backends/DomPeers.btrc", "Backends/DomStyle.btrc", "Backends/DomText.btrc", "Backends/DomWindow.btrc",
+	"Backends/DomPeers.btrc", "Backends/DomQuestion.btrc", "Backends/DomStyle.btrc", "Backends/DomText.btrc",
+	"Backends/DomTitle.btrc", "Backends/DomWindow.btrc",
 	"Services/WebFiles.btrc", "Services/WebMenu.btrc", "Services/WebPromise.btrc", "Services/WebServices.btrc",
 ]
 
@@ -115,8 +107,8 @@ file = "Backends/GtkApplication.btrc"
 os = ["linux"]
 modules = [
 	"Backends/GtkBackend.btrc", "Backends/GtkCapture.btrc", "Backends/GtkControls.btrc", "Backends/GtkDrawing.btrc",
-	"Backends/GtkFrames.btrc", "Backends/GtkInput.btrc", "Backends/GtkInstance.btrc", "Backends/GtkKeys.btrc", "Backends/GtkLibrary.btrc", "Backends/GtkLooks.btrc",
-	"Backends/GtkPeers.btrc", "Backends/GtkPlacing.btrc", "Backends/GtkProgram.btrc", "Backends/GtkReader.btrc", "Backends/GtkRows.btrc", "Backends/GtkSheet.btrc", "Backends/GtkSignals.btrc",
+	"Backends/GtkFrames.btrc", "Backends/GtkIcons.btrc", "Backends/GtkInput.btrc", "Backends/GtkInstance.btrc", "Backends/GtkKeys.btrc", "Backends/GtkLibrary.btrc", "Backends/GtkLooks.btrc",
+	"Backends/GtkPeers.btrc", "Backends/GtkPlacing.btrc", "Backends/GtkProgram.btrc", "Backends/GtkQuestion.btrc", "Backends/GtkReader.btrc", "Backends/GtkRows.btrc", "Backends/GtkSheet.btrc", "Backends/GtkSignals.btrc",
 	"Backends/GtkSliders.btrc", "Backends/GtkText.btrc",
 	"Backends/GtkWindow.btrc", "Services/GtkServices.btrc",
 ]
@@ -124,23 +116,12 @@ modules = [
 [[platform.modules]]
 os = ["macos"]
 modules = [
-	"Backends/AppKitFrames.btrc",
-	"Backends/AppKitControls.btrc",
-	"Backends/AppKitFields.btrc",
-	"Backends/AppKitDrags.btrc",
-	"Backends/AppKitPeers.btrc",
-	"Backends/AppKitCapture.btrc",
-	"Backends/AppKitDrawing.btrc", "Backends/AppKitText.btrc", "Backends/AppKitLook.btrc", "Backends/AppKitFonts.btrc", "Backends/AppKitAreas.btrc",
-	"Backends/AppKitBackend.btrc",
-	"Backends/AppKitForm.btrc",
-	"Backends/AppKitQuestion.btrc",
-	"Backends/AppKitWake.btrc",
-	"Backends/AppKitWindow.btrc",
-	"Backends/AppKitKeys.btrc",
-	"Backends/AppKitInput.btrc",
-	"Backends/AppKitReader.btrc",
-	"Services/AppKitServices.btrc",
-	"Services/AppKitPasteboard.btrc",
+	"Backends/AppKitAreas.btrc", "Backends/AppKitBackend.btrc", "Backends/AppKitCapture.btrc", "Backends/AppKitControls.btrc",
+	"Backends/AppKitDrags.btrc", "Backends/AppKitDrawing.btrc", "Backends/AppKitDrawnView.btrc", "Backends/AppKitElements.btrc",
+	"Backends/AppKitFields.btrc", "Backends/AppKitFonts.btrc", "Backends/AppKitForm.btrc", "Backends/AppKitFrames.btrc",
+	"Backends/AppKitInput.btrc", "Backends/AppKitKeys.btrc", "Backends/AppKitLook.btrc", "Backends/AppKitPeers.btrc",
+	"Backends/AppKitQuestion.btrc", "Backends/AppKitReader.btrc", "Backends/AppKitText.btrc", "Backends/AppKitWake.btrc",
+	"Backends/AppKitWindow.btrc", "Services/AppKitPasteboard.btrc", "Services/AppKitServices.btrc",
 ]
 
 [[native.bindings]]
@@ -151,6 +132,18 @@ symbols = ["NSAutoreleasePool.new", "NSAutoreleasePool.drain"]
 
 [native.bindings.resources]
 PoolRef = { types = ["NSAutoreleasePool"], ownership = "borrowed" }
+
+# Keeps what a person types from other programs. AppKit has it only in its own password field.
+[[native.libraries]]
+os = ["macos"]
+modules = ["Library.UI.RawSecureInput"]
+framework = "Carbon"
+
+[[native.bindings]]
+module = "Library.UI.RawSecureInput"
+os = ["macos"]
+sdk-header = ["Carbon/Carbon.h"]
+symbols = ["EnableSecureEventInput", "DisableSecureEventInput"]
 
 [[native.bindings]]
 module = "Library.UI.RawAppKit"
@@ -177,7 +170,8 @@ sdk-header = [
 	"AppKit/NSStatusBar.h", "AppKit/NSStatusBarButton.h", "AppKit/NSStatusItem.h",
 	"AppKit/NSPasteboardItem.h", "AppKit/NSDragging.h", "AppKit/NSDraggingItem.h",
 	"AppKit/NSEvent.h", "AppKit/NSTrackingArea.h", "AppKit/NSText.h", "AppKit/NSTextView.h", "AppKit/NSTextInputClient.h", "Foundation/NSUndoManager.h",
-	"Foundation/NSRunLoop.h", "QuartzCore/CADisplayLink.h", "CoreFoundation/CFRunLoop.h",
+	"AppKit/NSTextInputContext.h", "AppKit/NSCursor.h", "AppKit/NSAccessibilityElement.h", "AppKit/NSAccessibilityConstants.h", "QuartzCore/CAMetalLayer.h",
+	"Foundation/NSRange.h", "Foundation/NSRunLoop.h", "QuartzCore/CADisplayLink.h", "CoreFoundation/CFRunLoop.h",
 ]
 symbols = [
 	"objc_lookUpClass", "class_createInstance", "sel_registerName", "CGColorSpaceCreateDeviceRGB", "CGColorCreateSRGB",
@@ -205,7 +199,7 @@ symbols = [
 	"NSDate.distantPast", "NSDate.dateWithTimeIntervalSinceNow:",
 	"NSEvent.otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:",
 	"NSApplication.postEvent:atStart:", "NSApplication.currentEvent", "NSApplication.mainMenu", "NSApplication.isFullKeyboardAccessEnabled",
-	"NSEvent.type", "NSEvent.phase", "NSEvent.windowNumber", "NSEvent.locationInWindow", "-NSEvent.modifierFlags", "NSEvent.timestamp",
+	"NSEvent.type", "NSEvent.phase", "NSEvent.momentumPhase", "NSEvent.windowNumber", "NSEvent.locationInWindow", "-NSEvent.modifierFlags", "NSEvent.timestamp",
 	"NSEvent.clickCount", "NSEvent.buttonNumber", "NSEvent.pressure", "NSEvent.subtype", "NSEvent.tilt", "NSEvent.pointingDeviceType", "NSEvent.rotation",
 	"NSEvent.hasPreciseScrollingDeltas", "NSEvent.scrollingDeltaX", "NSEvent.scrollingDeltaY", "NSWindow.setAcceptsMouseMovedEvents:",
 	"NSEvent.charactersIgnoringModifiers", "NSEvent.magnification", "NSEvent.doubleClickInterval", "NSString.characterAtIndex:",
@@ -272,7 +266,7 @@ symbols = [
 	"NSImageSymbolConfiguration.configurationWithPointSize:weight:", "NSImage.imageWithSymbolConfiguration:", "NSImage.size",
 	"NSImage.CGImageForProposedRect:context:hints:", "NSTrackingArea.alloc", "NSTrackingArea.initWithRect:options:owner:userInfo:",
 	"NSTrackingMouseEnteredAndExited", "NSTrackingActiveInKeyWindow", "NSTrackingInVisibleRect", "NSView.addTrackingArea:",
-	"NSView.removeTrackingArea:", "NSValue.valueWithNonretainedObject:", "NSValue.nonretainedObjectValue",
+	"NSView.removeTrackingArea:", "NSValue.valueWithNonretainedObject:",
 	"NSVisualEffectView.setMaterial:", "NSVisualEffectView.setBlendingMode:", "NSVisualEffectView.setState:",
 	"NSClipView.scrollToPoint:", "NSScrollView.new", "NSScrollView.setDocumentView:", "NSScrollView.contentView",
 	"NSScrollView.documentVisibleRect", "NSScrollView.reflectScrolledClipView:",
@@ -300,7 +294,7 @@ symbols = [
 	"NSDraggingInfo.draggingPasteboard", "NSDraggingInfo.draggingLocation", "NSDraggingInfo.draggingSequenceNumber",
 	"NSDraggingInfo.draggingSourceOperationMask", "NSDraggingInfo.setNumberOfValidItemsForDrop:",
 	"NSView.bitmapImageRepForCachingDisplayInRect:", "NSView.cacheDisplayInRect:toBitmapImageRep:",
-	"NSImage.alloc", "NSImage.initWithSize:", "NSImage.addRepresentation:",
+	"NSImage.alloc", "NSImage.initWithSize:", "NSImage.initWithCGImage:size:", "NSImage.addRepresentation:",
 	"NSMenu.alloc", "NSMenu.initWithTitle:", "NSMenu.title", "NSMenu.addItem:", "NSMenu.removeAllItems",
 	"NSMenu.numberOfItems", "NSMenu.itemAtIndex:", "NSMenu.update", "NSMenu.setDelegate:", "NSMenu.popUpMenuPositioningItem:atLocation:inView:",
 	"NSControl.sendActionOn:", "NSEventMaskLeftMouseDown", "NSAccessibilityMenuButtonRole",
@@ -324,6 +318,16 @@ symbols = [
 	"kCFRunLoopBeforeWaiting", "kCFRunLoopAfterWaiting",
 	"NSDefaultRunLoopMode", "NSDate.distantFuture", "NSApplication.effectiveAppearance",
 	"NSNotificationCenter.removeObserver:name:object:", "NSViewBoundsDidChangeNotification", "NSView.setPostsBoundsChangedNotifications:",
+	# The view of a window whose controls btrc draws.
+	"CAMetalLayer.new", "CAMetalLayer.setDelegate:", "CALayer.setContentsGravity:", "kCAGravityTopLeft", "NSValue.getValue:size:", "NSView.setAutoresizingMask:",
+	"NSView.convertRect:toView:", "NSView.inLiveResize", "NSWindow.convertRectToScreen:", "NSWindow.convertPointFromScreen:", "NSCursor.IBeamCursor", "NSCursor.arrowCursor", "NSCursor.set",
+	"NSView.inputContext", "NSTextInputContext.handleEvent:", "NSTextInputContext.discardMarkedText", "NSTextInputContext.invalidateCharacterCoordinates",
+	"NSTextInputClient.selectedRange", "NSAttributedString.isKindOfClass:", "NSAttributedString.string", "NSAttributedString.copy",
+	"NSView.performSelector:withObject:afterDelay:", "NSObject.cancelPreviousPerformRequestsWithTarget:",
+	# What VoiceOver finds in it.
+	"NSMutableArray.setObject:atIndexedSubscript:", "NSNumber.numberWithDouble:", "NSNumber.copy", "NSStringFromSelector",
+	"NSAccessibilityPostNotification", "NSAccessibilityFocusedUIElementChangedNotification", "NSAccessibilityLayoutChangedNotification",
+	"NSAccessibilityValueChangedNotification", "NSAccessibilitySelectedTextChangedNotification",
 ]
 
 [native.bindings.resources]
@@ -333,8 +337,11 @@ NSView = { types = [
 	"NSResponder", "NSWindow", "NSView", "NSClipView", "NSButton", "NSStatusBarButton", "NSTextField", "NSSearchField", "NSSecureTextField",
 	"NSSlider", "NSSwitch", "NSPopUpButton", "NSSegmentedControl", "NSProgressIndicator", "NSLevelIndicator", "NSImageView",
 	"NSVisualEffectView", "NSControl", "NSScrollView", "NSAppearanceCustomization", "NSAccessibility",
-	"NSText", "NSTextView", "NSTextInputClient", "NSStandardKeyBindingResponding", "NSTextContent",
+	"NSText", "NSTextView", "NSTextInputClient", "NSStandardKeyBindingResponding", "NSTextContent", "NSAccessibilityElement",
 ] }
+NSTextInputContext = { types = ["NSTextInputContext"] }
+NSCursor = { types = ["NSCursor"] }
+CALayer = { types = ["CALayer", "CAMetalLayer"] }
 NSArray = { types = ["NSArray", "NSMutableArray"] }
 NSSavePanel = { types = ["NSSavePanel", "NSOpenPanel"] }
 NSAlert = { types = ["NSAlert"] }
@@ -375,10 +382,16 @@ CFRunLoopObserverCreateWithHandler = { parameters = { block = "callback_fn:UILoo
 "NSSavePanel.beginSheetModalForWindow:completionHandler:" = { parameters = { handler = "callback_fn:UIPanelAnswer" } }
 "NSAlert.beginSheetModalForWindow:completionHandler:" = { parameters = { handler = "callback_fn:UIPanelAnswer" } }
 "NSAppearance.performAsCurrentDrawingAppearance:" = { parameters = { block = "callback_fn:UIWithAppearance" } }
-"NSValue.valueWithNonretainedObject:" = { parameters = { anObject = "handle:UIAppearanceWatch" } }
+"NSValue.valueWithNonretainedObject:" = { parameters = { anObject = "handle:CALayer" } }
+"NSValue.getValue:size:" = { parameters = { value = "raw_buffer" } }
+"NSAttributedString.copy" = { result = "nullable_handle:NSString" }
+"NSNumber.copy" = { result = "nullable_handle:NSString" }
+"NSView.performSelector:withObject:afterDelay:" = { parameters = { anArgument = "nullable_handle:NSView" } }
+"NSObject.cancelPreviousPerformRequestsWithTarget:" = { parameters = { aTarget = "handle:NSView" } }
+"NSMutableArray.setObject:atIndexedSubscript:" = { parameters = { obj = "handle:NSView" } }
+NSAccessibilityPostNotification = { parameters = { element = "handle:NSView" } }
 "NSImage.CGImageForProposedRect:context:hints:" = { parameters = { proposedDestRect = "nullable_raw_buffer" } }
 "NSTrackingArea.initWithRect:options:owner:userInfo:" = { parameters = { owner = "nullable_handle:UIPointerWatch" } }
-"NSValue.nonretainedObjectValue" = { result = "nullable_handle:NSView" }
 "NSMenu.setDelegate:" = { parameters = { delegate = "nullable_handle:UIMenuOpening" } }
 "NSText.setDelegate:" = { parameters = { delegate = "nullable_handle:UIAreaEvents" } }
 "NSTextField.setDelegate:" = { parameters = { delegate = "nullable_handle:UIFieldEvents" } }
@@ -389,6 +402,7 @@ CFRunLoopObserverCreateWithHandler = { parameters = { block = "callback_fn:UILoo
 "NSWindow.displayLinkWithTarget:selector:" = { parameters = { target = "handle:UIRefreshTarget" } }
 CTLineGetTypographicBounds = { parameters = { ascent = "out", descent = "out", leading = "out" } }
 "CALayer.setDelegate:" = { parameters = { delegate = "nullable_handle:UICanvasPainter" } }
+"CAMetalLayer.setDelegate:" = { parameters = { delegate = "nullable_handle:UIDrawnLayer" } }
 "CALayer.setContents:" = { parameters = { contents = "nullable_handle:CGImage" } }
 # All three put a value into a dictionary. Each has one type of value here.
 "NSMutableDictionary.setObject:forKey:" = { parameters = { anObject = "handle:NSFont", aKey = "handle:NSString" } }
@@ -671,67 +685,155 @@ methods = [
 	] },
 ]
 
+# The layer of a window whose controls btrc draws, for AppKitDrawnView. After `setNeedsDisplay` Core Animation calls it on the main thread when it
+# commits what the window has changed, after all handlers. Drawing can wait for the GPU, and a frame takes the values of other threads.
+[[native.bindings.delegates]]
+name = "UIDrawnLayer"
+objc-name = "BtrcUiDrawnLayer"
+thread = "caller"
+super = "NSObject"
+protocols = ["CALayerDelegate"]
+methods = [
+	{ name = "onDisplay", selector = "displayLayer:", c-result = "void", result = "void", encoding = "v@:@", params = [
+		{ name = "layer", c-type = "uintptr_t", type = "u64" },
+	] },
+]
+
+# The one view of a window whose controls btrc draws, for AppKitDrawnView. AppKit calls all of it on the main thread: for keys, for what an input
+# method composes from them, for a screen reader that asks what is in the window, and when the time that the view has asked for has come.
+[[native.bindings.delegates]]
+name = "UIDrawnView"
+objc-name = "BtrcUiDrawnView"
+thread = "ui"
+super = "NSView"
+protocols = ["NSTextInputClient"]
+methods = [
+	{ name = "onIsFlipped", selector = "isFlipped", c-result = "BOOL", result = "bool", closed-value = "true", encoding = "B@:", params = [] },
+	{ name = "onTakesKeys", selector = "acceptsFirstResponder", c-result = "BOOL", result = "bool", closed-value = "false", encoding = "B@:", params = [] },
+	{ name = "onScaled", selector = "viewDidChangeBackingProperties", c-result = "void", result = "void", encoding = "v@:", params = [] },
+	{ name = "onWake", selector = "onWake:", c-result = "void", result = "void", encoding = "v@:@", params = [
+		{ name = "nothing", c-type = "uintptr_t", type = "u64" },
+	] },
+	{ name = "onKey", selector = "keyDown:", c-result = "void", result = "void", encoding = "v@:@", params = [
+		{ name = "event", c-type = "id", role = "handle", handle = "NSEvent" },
+	] },
+	{ name = "onTyped", selector = "insertText:replacementRange:", c-result = "void", result = "void", encoding = "v@:@{_NSRange=QQ}", params = [
+		{ name = "text", c-type = "id", role = "handle", handle = "NSAttributedString" },
+		{ name = "instead", c-type = "NSRange" },
+	] },
+	{ name = "onComposed", selector = "setMarkedText:selectedRange:replacementRange:", c-result = "void", result = "void", encoding = "v@:@{_NSRange=QQ}{_NSRange=QQ}", params = [
+		{ name = "text", c-type = "id", role = "handle", handle = "NSAttributedString" },
+		{ name = "chosen", c-type = "NSRange" },
+		{ name = "instead", c-type = "NSRange" },
+	] },
+	{ name = "onComposingEnded", selector = "unmarkText", c-result = "void", result = "void", encoding = "v@:", params = [] },
+	{ name = "onUnusedKey", selector = "doCommandBySelector:", c-result = "void", result = "void", encoding = "v@::", params = [
+		{ name = "command", c-type = "uintptr_t", type = "u64" },
+	] },
+	{ name = "onSelected", selector = "selectedRange", c-result = "NSRange", result = "NSRange", encoding = "{_NSRange=QQ}@:", params = [] },
+	{ name = "onMarked", selector = "markedRange", c-result = "NSRange", result = "NSRange", encoding = "{_NSRange=QQ}@:", params = [] },
+	{ name = "onHasMarked", selector = "hasMarkedText", c-result = "BOOL", result = "bool", closed-value = "false", encoding = "B@:", params = [] },
+	{ name = "onPieceAsked", selector = "attributedSubstringForProposedRange:actualRange:", c-result = "id", result = "nullable_handle:NSAttributedString", encoding = "@@:{_NSRange=QQ}^{_NSRange=QQ}", params = [
+		{ name = "asked", c-type = "NSRange" },
+		{ name = "actual", c-type = "uintptr_t", type = "u64" },
+	] },
+	{ name = "onLooksAsked", selector = "validAttributesForMarkedText", c-result = "id", result = "nullable_handle:NSArray", encoding = "@@:", params = [] },
+	{ name = "onPlaceAsked", selector = "firstRectForCharacterRange:actualRange:", c-result = "CGRect", result = "CGRect", encoding = "{CGRect={CGPoint=dd}{CGSize=dd}}@:{_NSRange=QQ}^{_NSRange=QQ}", params = [
+		{ name = "asked", c-type = "NSRange" },
+		{ name = "actual", c-type = "uintptr_t", type = "u64" },
+	] },
+	{ name = "onLetterAsked", selector = "characterIndexForPoint:", c-result = "unsigned long", result = "u64", closed-value = "0", encoding = "Q@:{CGPoint=dd}", params = [
+		{ name = "at", c-type = "CGPoint" },
+	] },
+	{ name = "onPartsAsked", selector = "accessibilityChildren", c-result = "id", result = "nullable_handle:NSArray", encoding = "@@:", params = [] },
+	{ name = "onPartAsked", selector = "accessibilityHitTest:", c-result = "id", result = "nullable_handle:NSView", encoding = "@@:{CGPoint=dd}", params = [
+		{ name = "at", c-type = "CGPoint" },
+	] },
+	{ name = "onFocusAsked", selector = "accessibilityFocusedUIElement", c-result = "id", result = "nullable_handle:NSView", encoding = "@@:", params = [] },
+]
+
+# One part of such a window as VoiceOver finds it, for AppKitElements: a control, a text, an item of a list. AppKit asks it on the main thread.
+[[native.bindings.delegates]]
+name = "UIDrawnElement"
+objc-name = "BtrcUiDrawnElement"
+thread = "ui"
+super = "NSAccessibilityElement"
+methods = [
+	{ name = "onParent", selector = "accessibilityParent", c-result = "id", result = "nullable_handle:NSView", encoding = "@@:", params = [] },
+	{ name = "onParts", selector = "accessibilityChildren", c-result = "id", result = "nullable_handle:NSArray", encoding = "@@:", params = [] },
+	{ name = "onPlace", selector = "accessibilityFrame", c-result = "CGRect", result = "CGRect", encoding = "{CGRect={CGPoint=dd}{CGSize=dd}}@:", params = [] },
+	{ name = "onAllows", selector = "isAccessibilitySelectorAllowed:", c-result = "BOOL", result = "bool", closed-value = "false", encoding = "B@::", params = [
+		{ name = "method", c-type = "SEL", role = "handle", handle = "ObjcSel" },
+	] },
+	{ name = "onRole", selector = "accessibilityRole", c-result = "id", result = "nullable_handle:NSString", encoding = "@@:", params = [] },
+	{ name = "onSubrole", selector = "accessibilitySubrole", c-result = "id", result = "nullable_handle:NSString", encoding = "@@:", params = [] },
+	{ name = "onLabel", selector = "accessibilityLabel", c-result = "id", result = "nullable_handle:NSString", encoding = "@@:", params = [] },
+	{ name = "onValue", selector = "accessibilityValue", c-result = "id", result = "nullable_handle:NSString", encoding = "@@:", params = [] },
+	{ name = "onValueText", selector = "accessibilityValueDescription", c-result = "id", result = "nullable_handle:NSString", encoding = "@@:", params = [] },
+	{ name = "onPlaceholder", selector = "accessibilityPlaceholderValue", c-result = "id", result = "nullable_handle:NSString", encoding = "@@:", params = [] },
+	{ name = "onLeast", selector = "accessibilityMinValue", c-result = "id", result = "nullable_handle:NSNumber", encoding = "@@:", params = [] },
+	{ name = "onGreatest", selector = "accessibilityMaxValue", c-result = "id", result = "nullable_handle:NSNumber", encoding = "@@:", params = [] },
+	{ name = "onIsEnabled", selector = "isAccessibilityEnabled", c-result = "BOOL", result = "bool", closed-value = "false", encoding = "B@:", params = [] },
+	{ name = "onIsSelected", selector = "isAccessibilitySelected", c-result = "BOOL", result = "bool", closed-value = "false", encoding = "B@:", params = [] },
+	{ name = "onIsFocused", selector = "isAccessibilityFocused", c-result = "BOOL", result = "bool", closed-value = "false", encoding = "B@:", params = [] },
+	{ name = "onIsOpen", selector = "isAccessibilityDisclosed", c-result = "BOOL", result = "bool", closed-value = "false", encoding = "B@:", params = [] },
+	{ name = "onIndex", selector = "accessibilityIndex", c-result = "long", result = "i64", encoding = "q@:", params = [] },
+	{ name = "onLevel", selector = "accessibilityDisclosureLevel", c-result = "long", result = "i64", encoding = "q@:", params = [] },
+	{ name = "onCount", selector = "accessibilityRowCount", c-result = "long", result = "i64", encoding = "q@:", params = [] },
+	{ name = "onFocus", selector = "setAccessibilityFocused:", c-result = "void", result = "void", encoding = "v@:B", params = [
+		{ name = "isFocused", c-type = "BOOL", type = "bool" },
+	] },
+	{ name = "onOpen", selector = "setAccessibilityDisclosed:", c-result = "void", result = "void", encoding = "v@:B", params = [
+		{ name = "isOpen", c-type = "BOOL", type = "bool" },
+	] },
+	{ name = "onSetValue", selector = "setAccessibilityValue:", c-result = "void", result = "void", encoding = "v@:@", params = [
+		{ name = "value", c-type = "id", role = "handle", handle = "NSAttributedString" },
+	] },
+	{ name = "onPress", selector = "accessibilityPerformPress", c-result = "BOOL", result = "bool", closed-value = "false", encoding = "B@:", params = [] },
+	{ name = "onMore", selector = "accessibilityPerformIncrement", c-result = "BOOL", result = "bool", closed-value = "false", encoding = "B@:", params = [] },
+	{ name = "onLess", selector = "accessibilityPerformDecrement", c-result = "BOOL", result = "bool", closed-value = "false", encoding = "B@:", params = [] },
+	{ name = "onMenu", selector = "accessibilityPerformShowMenu", c-result = "BOOL", result = "bool", closed-value = "false", encoding = "B@:", params = [] },
+	{ name = "onLength", selector = "accessibilityNumberOfCharacters", c-result = "long", result = "i64", encoding = "q@:", params = [] },
+	{ name = "onSelectedText", selector = "accessibilitySelectedText", c-result = "id", result = "nullable_handle:NSString", encoding = "@@:", params = [] },
+	{ name = "onSelectedRange", selector = "accessibilitySelectedTextRange", c-result = "NSRange", result = "NSRange", encoding = "{_NSRange=QQ}@:", params = [] },
+	{ name = "onSelect", selector = "setAccessibilitySelectedTextRange:", c-result = "void", result = "void", encoding = "v@:{_NSRange=QQ}", params = [
+		{ name = "range", c-type = "NSRange" },
+	] },
+	{ name = "onTextIn", selector = "accessibilityStringForRange:", c-result = "id", result = "nullable_handle:NSString", encoding = "@@:{_NSRange=QQ}", params = [
+		{ name = "range", c-type = "NSRange" },
+	] },
+	{ name = "onPlaceOf", selector = "accessibilityFrameForRange:", c-result = "CGRect", result = "CGRect", encoding = "{CGRect={CGPoint=dd}{CGSize=dd}}@:{_NSRange=QQ}", params = [
+		{ name = "range", c-type = "NSRange" },
+	] },
+]
+
 # Windows: the windows, controls and drawing of Win32Backend. What they use of Windows is in the package `Library.UI.Win32`.
 
 [[platform.modules]]
 os = ["windows"]
 modules = [
-	"Backends/Win32Answers.btrc",
-	"Backends/Win32AppIcon.btrc",
-	"Backends/Win32Areas.btrc",
-	"Backends/Win32Backend.btrc",
-	"Backends/Win32Capture.btrc",
-	"Backends/Win32Constants.btrc",
-	"Backends/Win32ControlLook.btrc",
-	"Backends/Win32Controls.btrc",
-	"Backends/Win32Drawing.btrc",
-	"Backends/Win32Element.btrc",
-	"Backends/Win32FieldPrint.btrc",
-	"Backends/Win32Frames.btrc",
-	"Backends/Win32Input.btrc",
-	"Backends/Win32Keys.btrc",
-	"Backends/Win32Look.btrc",
-	"Backends/Win32Menus.btrc",
-	"Backends/Win32Palette.btrc",
-	"Backends/Win32Peers.btrc",
-	"Backends/Win32Picture.btrc",
-	"Backends/Win32Placed.btrc",
-	"Backends/Win32Program.btrc",
-	"Backends/Win32Read.btrc",
-	"Backends/Win32Reader.btrc",
-	"Backends/Win32Reading.btrc",
-	"Backends/Win32Scroll.btrc",
-	"Backends/Win32Taskbar.btrc",
-	"Backends/Win32Text.btrc",
-	"Backends/Win32TextLayout.btrc",
-	"Backends/Win32Views.btrc",
-	"Backends/Win32Window.btrc",
-	"Backends/Win32WindowMenus.btrc",
-	"Backends/Win32Words.btrc",
-	"Services/Win32FileDialog.btrc",
-	"Services/Win32Services.btrc",
-	"Services/Win32Tray.btrc",
+	"Backends/Win32Answers.btrc", "Backends/Win32AppIcon.btrc", "Backends/Win32Areas.btrc", "Backends/Win32Backend.btrc",
+	"Backends/Win32Capture.btrc", "Backends/Win32Constants.btrc", "Backends/Win32ControlLook.btrc", "Backends/Win32Controls.btrc",
+	"Backends/Win32Drawing.btrc", "Backends/Win32Element.btrc", "Backends/Win32FieldPrint.btrc", "Backends/Win32Fields.btrc",
+	"Backends/Win32Fonts.btrc", "Backends/Win32Frames.btrc", "Backends/Win32Input.btrc", "Backends/Win32Keys.btrc",
+	"Backends/Win32Look.btrc", "Backends/Win32Menus.btrc", "Backends/Win32Palette.btrc", "Backends/Win32Peers.btrc",
+	"Backends/Win32Picture.btrc", "Backends/Win32Placed.btrc", "Backends/Win32Pointer.btrc", "Backends/Win32Program.btrc",
+	"Backends/Win32Question.btrc", "Backends/Win32Read.btrc", "Backends/Win32Reader.btrc", "Backends/Win32Reading.btrc",
+	"Backends/Win32Scroll.btrc", "Backends/Win32Taskbar.btrc", "Backends/Win32Text.btrc", "Backends/Win32TextAreas.btrc",
+	"Backends/Win32TextLayout.btrc", "Backends/Win32Told.btrc", "Backends/Win32Touch.btrc", "Backends/Win32Views.btrc",
+	"Backends/Win32Window.btrc", "Backends/Win32WindowMenus.btrc", "Backends/Win32Words.btrc", "Services/Win32FileDialog.btrc",
+	"Services/Win32Services.btrc", "Services/Win32Tray.btrc",
 ]
 
 # WinUI 3, which an app of Windows has only if it says `useWinUI()`. Its classes are in the package `Library.UI.WinUI`.
 [[platform.modules]]
 os = ["windows"]
 modules = [
-	"Backends/WinUIAccent.btrc",
-	"Backends/WinUIAnswers.btrc",
-	"Backends/WinUIApplication.btrc",
-	"Backends/WinUIBackend.btrc",
-	"Backends/WinUIBar.btrc",
-	"Backends/WinUIControls.btrc",
-	"Backends/WinUIInput.btrc",
-	"Backends/WinUILook.btrc",
-	"Backends/WinUIMeasures.btrc",
-	"Backends/WinUIMenus.btrc",
-	"Backends/WinUIPeers.btrc",
-	"Backends/WinUIPictures.btrc",
-	"Backends/WinUIReading.btrc",
-	"Backends/WinUISliders.btrc",
-	"Backends/WinUIViews.btrc",
+	"Backends/WinUIAccent.btrc", "Backends/WinUIAnswers.btrc", "Backends/WinUIApplication.btrc", "Backends/WinUIBackend.btrc",
+	"Backends/WinUIBar.btrc", "Backends/WinUIControls.btrc", "Backends/WinUIFields.btrc", "Backends/WinUIFonts.btrc",
+	"Backends/WinUIInput.btrc", "Backends/WinUILook.btrc", "Backends/WinUIMeasures.btrc", "Backends/WinUIMenuButtons.btrc",
+	"Backends/WinUIMenus.btrc", "Backends/WinUIPeers.btrc", "Backends/WinUIPictures.btrc", "Backends/WinUIQuestion.btrc",
+	"Backends/WinUIReading.btrc", "Backends/WinUIScrolling.btrc", "Backends/WinUISliders.btrc", "Backends/WinUIViews.btrc",
 	"Backends/WinUIWindow.btrc",
 ]
 
@@ -778,7 +880,7 @@ symbols = [
 	"Event.target", "Event.timeStamp", "Event.type", "EventTarget.constructor", "EventTarget.dispatchEvent", "FileList.item",
 	"FileList.length", "HTMLAnchorElement.setDownload", "HTMLAnchorElement.setHref", "HTMLCanvasElement.getContext",
 	"HTMLCanvasElement.setHeight", "HTMLCanvasElement.setWidth", "HTMLCanvasElement.width", "HTMLDialogElement.close",
-	"HTMLDialogElement.showModal", "HTMLElement.blur", "HTMLElement.click", "HTMLElement.focus", "HTMLElement.hidePopover",
+	"HTMLDialogElement.open", "HTMLDialogElement.showModal", "HTMLElement.blur", "HTMLElement.click", "HTMLElement.focus", "HTMLElement.hidePopover",
 	"HTMLElement.offsetHeight", "HTMLElement.offsetWidth", "HTMLElement.setStyle", "HTMLElement.setTabIndex",
 	"HTMLElement.showPopover", "HTMLInputElement.checked", "HTMLInputElement.files", "HTMLInputElement.setAccept",
 	"HTMLInputElement.setChecked", "HTMLInputElement.setDisabled", "HTMLInputElement.setMax", "HTMLInputElement.setMin",
@@ -787,7 +889,7 @@ symbols = [
 	"HTMLLabelElement.setHtmlFor", "HTMLMeterElement.setHigh", "HTMLMeterElement.setMax", "HTMLMeterElement.setMin",
 	"HTMLMeterElement.setValue", "HTMLNumberedElement.setAttribute", "HTMLNumberedElement.style", "HTMLProgressElement.setMax", "HTMLProgressElement.setValue",
 	"HTMLSelectElement.selectedIndex", "HTMLSelectElement.setSelectedIndex", "ImageData.constructor", "JSON.parse",
-	"KeyboardEvent.code", "KeyboardEvent.key", "MediaQueryList.matches", "MessageChannel.constructor", "MessageChannel.port1",
+	"KeyboardEvent.code", "KeyboardEvent.key", "KeyboardEvent.repeat", "MediaQueryList.matches", "MessageChannel.constructor", "MessageChannel.port1",
 	"MessageChannel.port2", "MessagePort.postMessage", "MessagePort.start", "Navigator.clipboard", "Navigator.platform",
 	"Navigator.userAgent", "Node.appendChild", "Node.cloneNode", "Node.insertBefore", "Node.replaceChild",
 	"Node.setTextContent", "PointerEvent.altKey", "PointerEvent.button", "PointerEvent.clientX", "PointerEvent.clientY",

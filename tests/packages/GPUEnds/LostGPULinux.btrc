@@ -1,0 +1,119 @@
+//! A program that breaks its CUDA device: a kernel writes to an address that isn't there. Then it looks at what each call says.
+
+import Library.Core.MemoryRange;
+import Library.GPU.{Backend, CUDABackend, CommandEncoder, Device, DeviceLoss, NativeDevice, PipelineDesc, Queue, Settings, ShaderModule};
+import Library.System.Env;
+import Library.Testing.Expect;
+
+const string KERNEL = ".version 7.0\n.target sm_60\n.address_size 64\n.visible .entry astray() {\n\t.reg .b64 %at;\n\tmov.b64 %at, 8;\n\tst.global.u32 [%at], 1;\n\tret;\n}\n";
+/// CUDA's number for a kernel that touched memory that isn't its own: CUDA_ERROR_ILLEGAL_ADDRESS in cuda.h.
+const i64 ILLEGAL_ADDRESS = 700;
+const u32 COPIED = BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST;
+
+/// "lost, 700" for the error of a device that is gone, the message of any other one, and "" without one.
+string told(Function<void()> run) {
+	try {
+		run();
+		return "";
+	} catch (GPUDeviceLostError error) {
+		return f"lost, {error.code}";
+	} catch (IError error) {
+		return error.message();
+	}
+}
+
+/// Copies a number through the device, to see that it works.
+void works(GPUDevice device) {
+	GPUBuffer a = device.createBuffer(4, COPIED);
+	try {
+		GPUBuffer b = device.createBuffer(4, COPIED);
+		try {
+			Vector<u8> seven = [7, 0, 0, 0];
+			a.writeBytes(0, seven.memoryRange());
+			GPUCommandEncoder encoder = device.createCommandEncoder();
+			encoder.copyBufferToBuffer(a.id, 0, b.id, 0, 4);
+			device.queue.submit(encoder.finish());
+			Expect.equal(b.readBytes(0, 4)[0], u8(7));
+		} finally {
+			b.close();
+		}
+	} finally {
+		a.close();
+	}
+}
+
+void worksOnce(@closes GPUDevice device) {
+	try {
+		works(device);
+	} finally {
+		device.close();
+	}
+}
+
+GPUDevice? openedCUDA() {
+	try {
+		return GPUDevice.create(CUDABackend.open());
+	} catch (IError error) {
+		if (!error.message().contains("CUDA found no GPU") || (Env.get("BTRC_EXPECT_GPUS") || "").split(",").contains("cuda")) {
+			throw error;
+		}
+		return null;
+	}
+}
+
+/// Does all of it, and throws what is wrong. Without CUDA it says so.
+void loseTheGPU() {
+	GPUDevice? first = openedCUDA();
+	if (first == null) {
+		Console.print("no CUDA");
+		return;
+	}
+	try {
+		works(first);
+		lose(first);
+	} finally {
+		first.close();
+	}
+	Expect.equal(told(() => worksOnce(GPUDevice.create(CUDABackend.open()))), f"cuCtxCreate: an error of the library (code {ILLEGAL_ADDRESS})");
+	Expect.equal(told(() => worksOnce(GPUDevice.createSoftware())), "");
+	Expect.equal(told(() => worksOnce(createForBackend(GPUBackendKind.Vulkan))), "");
+	Console.print("each call said it");
+}
+
+void lose(GPUDevice device) {
+	GPUBuffer kept = device.createBuffer(4, COPIED);
+	try {
+		ShaderModule astray = ShaderModule.fromEmbedded(ShaderFormat.CUDA, ShaderReflection("astray", GPUShaderStage.Compute), KERNEL.toBytes());
+		GPUComputePipeline pipeline = device.createComputePipeline(astray);
+		try {
+			GPUCommandEncoder encoder = device.createCommandEncoder();
+			encoder.beginComputePass();
+			encoder.setComputePipeline(pipeline.id);
+			encoder.dispatch(1);
+			encoder.endComputePass();
+			GPUCommandBuffer commands = encoder.finish();
+			string lost = f"lost, {ILLEGAL_ADDRESS}";
+			// The kernel may still run when its own submission returns.
+			Expect.containsItem(["", lost], told(() => {
+				device.queue.submit(commands);
+			}));
+			// The first of these has to notice it by itself.
+			Expect.equal(told(() => device.queue.waitIdle()), lost, "wait");
+			Expect.equal(told(() => {
+				device.queue.poll();
+			}), lost, "poll");
+			Expect.equal(told(() => {
+				device.queue.submit(commands);
+			}), lost, "submit");
+			Expect.equal(told(() => device.createBuffer(4, BUFFER_USAGE_COPY_SRC).close()), lost, "make a buffer");
+			Expect.equal(told(() => kept.writeBytes(0, MemoryRange.allocate<u8>(4))), lost, "write");
+			Expect.equal(told(() => {
+				kept.readBytes(0, 4);
+			}), lost, "read");
+		} finally {
+			pipeline.close();
+		}
+	} finally {
+		kept.close();
+	}
+}

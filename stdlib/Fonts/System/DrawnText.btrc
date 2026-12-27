@@ -1,0 +1,95 @@
+//! DrawnText: a text as the system draws it.
+
+import Library.Core.Text.{Unicode, UTF8};
+
+/// How wide and high a picture may be, in pixels. A larger one doesn't fit into the texture of a painter.
+public const i64 MOST_TEXT_PIXELS = 1024;
+const i64 PIXEL_BYTES = 4;
+/// Room around a line for letters that go beyond it, as part of the text's size. The accents of Vietnamese and the signs of Thai do.
+const f64 AROUND_LETTERS = 0.5;
+
+/// One line of text, drawn in black on nothing. All numbers are in pixels.
+public struct DrawnText {
+	public const i64 width = 0;
+	public const i64 height = 0;
+	/// How far the picture's upper left corner is to the right of the text's origin on the baseline, and below it.
+	public const i64 left = 0;
+	public const i64 top = 0;
+	/// How far the next letter is from the origin.
+	public const f64 advance = 0.0;
+	/// Row by row from above, 4 bytes for each pixel: red, green, blue and alpha, where the colors are multiplied by alpha already.
+	public const MemoryRange<u8> pixels;
+	/// Where each letter but the first begins, as a share of `advance` counted from where a person begins to read. Null for a single letter.
+	public const Vector<f64>? stops = null;
+}
+
+/// The `stops` of `text`. `placeOf` says for a byte of it how far from the left edge the letter there begins, or from the right one for all.
+Vector<f64>? stopsIn(string text, f64 advance, Function<f64(i64)> placeOf) {
+	i64 at = Unicode.graphemeEnd(text, 0);
+	if (at >= text.length || advance <= 0.0) {
+		return null;
+	}
+	f64 first = placeOf(0);
+	Vector<f64> stops = [];
+	while (at < text.length) {
+		stops.push(Math.clamp(Math.abs(placeOf(at) - first) / advance, 0.0, 1.0));
+		at = Unicode.graphemeEnd(text, at);
+	}
+	return stops;
+}
+
+/// How many units of UTF-16 the first `end` bytes of `text` have, for systems that count in these.
+i64 unitsBefore(string text, i64 end) {
+	return UTF8.encodeUTF16Units(text.slice(0, end)).length;
+}
+
+/// `pixels` with their colors multiplied by their alpha.
+MemoryRange<u8> multiplied(const MemoryRange<u8> pixels) {
+	MemoryRange<u8> made = MemoryRange.allocate<u8>(pixels.length);
+	for (i64 at = 0; at + 3 < pixels.length; at += 4) {
+		u32 alpha = u32(pixels[at + 3]);
+		for (i64 color = at; color < at + 3; color += 1) {
+			made[color] = u8((u32(pixels[color]) * alpha + 127) / 255);
+		}
+		made[at + 3] = u8(alpha);
+	}
+	return made;
+}
+
+/// What was drawn into `pixels`, which are `width` by `height` large, without the empty rows and columns around it. The text's origin is `left` pixels
+/// from the left edge and `above` pixels below the upper one.
+DrawnText cropped(const MemoryRange<u8> pixels, i64 width, i64 height, i64 left, i64 above, f64 advance, Vector<f64>? stops) {
+	i64 firstRow = height;
+	i64 lastRow = -1;
+	i64 firstColumn = width;
+	i64 lastColumn = -1;
+	for (i64 row = 0; row < height; row += 1) {
+		for (i64 column = 0; column < width; column += 1) {
+			if (pixels[(row * width + column) * PIXEL_BYTES + 3] != 0) {
+				firstRow = Math.min(firstRow, row);
+				lastRow = row;
+				firstColumn = Math.min(firstColumn, column);
+				lastColumn = Math.max(lastColumn, column);
+			}
+		}
+	}
+	if (lastRow < 0) {
+		return DrawnText(0, 0, 0, 0, advance, MemoryRange.allocate<u8>(0), stops);
+	}
+	i64 across = lastColumn - firstColumn + 1;
+	i64 down = lastRow - firstRow + 1;
+	MemoryRange<u8> made = MemoryRange.allocate<u8>(across * down * PIXEL_BYTES);
+	for (i64 row = 0; row < down; row += 1) {
+		made.subrange(row * across * PIXEL_BYTES, across * PIXEL_BYTES).copyFrom(pixels.subrange(((firstRow + row) * width + firstColumn) * PIXEL_BYTES, across * PIXEL_BYTES));
+	}
+	return DrawnText(across, down, firstColumn - left, firstRow - above, advance, made, stops);
+}
+
+/// Turns pixels with blue first, as Windows and Cairo have them, into ones with red first.
+void putRedFirst(MemoryRange<u8> pixels) {
+	for (i64 at = 0; at + 3 < pixels.length; at += PIXEL_BYTES) {
+		u8 blue = pixels[at];
+		pixels[at] = pixels[at + 2];
+		pixels[at + 2] = blue;
+	}
+}

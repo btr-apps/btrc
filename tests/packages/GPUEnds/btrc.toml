@@ -1,0 +1,15 @@
+# Tests of GPUs that need a program of their own: CUDA gives no new device to a program whose shader broke the first one, and Metal's
+# validation is on or off from the start and ends the program. This program starts itself again for each.
+[package]
+name = "GPUEndsTests"
+stdlib = ["Library.Core", "Library.GPU", "Library.System", "Library.Testing"]
+
+[[platform.modules]]
+module = "GPUEndsTests.LostGPU"
+os = ["linux"]
+file = "LostGPULinux.btrc"
+
+[[platform.modules]]
+module = "GPUEndsTests.LostGPU"
+os = ["macos", "ios", "ipados", "android", "windows", "web"]
+file = "LostGPUNone.btrc"

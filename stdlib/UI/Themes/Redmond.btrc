@@ -1,0 +1,653 @@
+//! Redmond: a gray window with lighter paper on it, controls that stand up through the light on their edge, and one accent.
+
+import Library.Core.Math.Curve;
+import Library.Fonts.Selawik.SelawikFamily;
+import Library.Image.Color;
+import Library.UI.Symbols.Fluent.FluentSymbols;
+import Library.UI.{IconCatalog, ThemeCatalog};
+import Library.UI.Themes.{DrawnTheme, Glyph, Look, Move, Paint, Palette, Part, TextStyle};
+
+/// The three grounds that nothing shines through: the window's edge with its bar and its sidebar, the paper for the content, and what opens
+/// over it.
+const Tone BASE = Tone(0xF3F3F3FF, 0x202020FF);
+const Tone PAPER = Tone(0xF9F9F9FF, 0x282828FF);
+const Tone OPENED = Tone(0xF9F9F9FF, 0x2C2C2CFF);
+/// What opens is a frosted pane, which keeps the hues behind it and gives them this light.
+const Tone PANE_LIGHT = Tone(0xFCFCFCD9, 0x2C2C2CF5);
+const Tone DIALOG = Tone(0xFFFFFFFF, 0x2B2B2BFF);
+
+/// Every gray is black or white with some of its strength, so that the ground shines through.
+const Tone TEXT = Tone(0x000000E4, 0xFFFFFFFF);
+const Tone SECONDARY = Tone(0x0000009E, 0xFFFFFFC5);
+const Tone DISABLED = Tone(0x0000005C, 0xFFFFFF5D);
+const Tone ON_ACCENT = Tone(0xFFFFFFFF, 0x000000FF);
+/// A text or a mark on what is pressed gets weaker, as the original publishes it. The list in LegibilityTest has what that costs.
+const Tone ON_ACCENT_PRESSED = Tone(0xFFFFFFB3, 0x00000080);
+const Tone ON_ACCENT_DISABLED = Tone(0xFFFFFFFF, 0xFFFFFF87);
+const Tone ACCENT_DISABLED = Tone(0x00000037, 0xFFFFFF28);
+
+/// What stands up: a button, a field and a picker.
+const Tone STANDING = Tone(0xFFFFFFB3, 0xFFFFFF0F);
+const Tone STANDING_HOVER = Tone(0xF9F9F980, 0xFFFFFF15);
+const Tone STANDING_PRESSED = Tone(0xF9F9F94D, 0xFFFFFF08);
+const Tone STANDING_DISABLED = Tone(0xF9F9F94D, 0xFFFFFF0B);
+const Tone WRITING = Tone(0xFFFFFFFF, 0x1E1E1EB3);
+/// What lies flat until somebody touches it. Pressed is weaker than under the pointer.
+const Tone FLAT_HOVER = Tone(0x00000009, 0xFFFFFF0F);
+const Tone FLAT_PRESSED = Tone(0x00000006, 0xFFFFFF0A);
+/// The inside of an empty checkbox and of a switch that is off.
+const Tone HOLLOW = Tone(0x00000006, 0x00000019);
+const Tone HOLLOW_HOVER = Tone(0x0000000F, 0xFFFFFF0B);
+const Tone HOLLOW_PRESSED = Tone(0x00000018, 0xFFFFFF12);
+const Tone STRONG = Tone(0x00000072, 0xFFFFFF8B);
+const Tone STRONG_DISABLED = Tone(0x00000037, 0xFFFFFF28);
+const Tone THUMB = Tone(0xFFFFFFFF, 0x454545FF);
+const Tone CARD = Tone(0xFFFFFFB3, 0xFFFFFF0D);
+
+const Tone LINE = Tone(0x0000000F, 0xFFFFFF12);
+/// Where the light falls on the edge in the dark, and where the shadow is in the light.
+const Tone LINE_LIT = Tone(0x00000029, 0xFFFFFF18);
+const Tone LINE_ON_ACCENT = Tone(0xFFFFFF14, 0xFFFFFF14);
+const Tone LINE_LIT_ON_ACCENT = Tone(0x00000066, 0x00000023);
+const Tone CARD_LINE = Tone(0x0000000F, 0x00000019);
+const Tone OPENED_LINE = Tone(0x0000000F, 0x00000033);
+const Tone DIALOG_LINE = Tone(0x75757566, 0x75757566);
+const Tone DIVIDER = Tone(0x0000000F, 0xFFFFFF15);
+const Tone SELECTED = Tone(0x0078D466, 0x0078D4FF);
+const Tone INNER_RING = Tone(0xFFFFFFB3, 0x000000B3);
+
+const Tone DONE = Tone(0x0F7B0FFF, 0x6CCB5FFF);
+const Tone WARNING = Tone(0x9D5D00FF, 0xFCE100FF);
+const Tone FAILED = Tone(0xC42B1CFF, 0xFF99A4FF);
+const Tone DONE_SOFT = Tone(0xDFF6DDFF, 0x393D1BFF);
+const Tone WARNING_SOFT = Tone(0xFFF4CEFF, 0x433519FF);
+const Tone FAILED_SOFT = Tone(0xFDE7E9FF, 0x442726FF);
+
+/// Everything is a multiple of 4: what a person uses has corners of 4 points, and what opens over the window has 8.
+const f64 CONTROL = 4.0;
+const f64 OPEN = 8.0;
+/// How strong the accent is under the pointer and while it's pressed.
+const f64 ACCENT_HOVER = 0.9;
+const f64 ACCENT_PRESSED = 0.8;
+/// The bar beside what is chosen, and how short it gets under a finger.
+const f64 BAR_WIDTH = 3.0;
+const f64 BAR_LENGTH = 16.0;
+const f64 BAR_LENGTH_PRESSED = 10.0;
+/// The disc of a slider's thumb with its line, and the dot in it.
+const f64 DISC = 22.0;
+const f64 DOT = 12.0;
+/// The lower part of a dialog, which holds its buttons.
+const f64 DIALOG_BUTTONS = 80.0;
+
+/// The theme of the city's maker of windows: calm grays, where the light on the edge of a button says that it can be pressed. Under a finger
+/// the light goes out and the text gets weaker, so the button sinks. Nothing else gets a shadow but what opens over the window.
+///
+/// The accent is on the main button, on what is on, and as a short bar beside what is chosen. An app with another accent says so with
+/// `color(Ink.Accent, ...)`. All moves are curves that begin fast and end slowly, and none swings.
+public class Redmond extends DrawnTheme {
+	private const Vector<Shadow> openedDepth = [Shadow(8.0, 10.67, Color(0, 0, 0, 36), spread = -1.0)];
+	private const Vector<Shadow> openedDepthInDark = [Shadow(8.0, 10.67, Color(0, 0, 0, 66), spread = -1.0)];
+	private const Vector<Shadow> tooltipDepth = [Shadow(4.0, 5.33, Color(0, 0, 0, 36), spread = -1.0)];
+	private const Vector<Shadow> tooltipDepthInDark = [Shadow(4.0, 5.33, Color(0, 0, 0, 66), spread = -1.0)];
+	private const Vector<Shadow> dialogDepth = [Shadow(2.0, 14.22, Color(0, 0, 0, 38), spread = -1.0), Shadow(32.0, 42.67, Color(0, 0, 0, 48), spread = -1.0)];
+	private const Vector<Shadow> dialogDepthInDark = [Shadow(2.0, 14.22, Color(0, 0, 0, 94), spread = -1.0), Shadow(32.0, 42.67, Color(0, 0, 0, 94), spread = -1.0)];
+
+	private const Material pane = Material(30.0, Color(252, 252, 252, 0), Color.hex(OPENED.light), noise = 0.02);
+	private const Material paneInDark = Material(30.0, Color(44, 44, 44, 38), Color.hex(OPENED.dark), noise = 0.02);
+
+	private const Move fade = Move.along(0.083, Curve.bezier(0.0, 0.0, 1.0, 1.0));
+	private const Move quick = Move.along(0.083, Curve.bezier(0.0, 0.0, 0.0, 1.0));
+	private const Move fast = Move.along(0.167, Curve.bezier(0.0, 0.0, 0.0, 1.0));
+	private const Move normal = Move.along(0.25, Curve.bezier(0.0, 0.0, 0.0, 1.0));
+	private const Move slow = Move.along(0.333, Curve.bezier(0.0, 0.0, 0.0, 1.0));
+	private const Move growing = Move.along(0.167, Curve.bezier(0.167, 0.167, 0.0, 1.0));
+	private const Move knob = Move.along(0.367, Curve.bezier(0.1, 0.9, 0.2, 1.0));
+	private const Move travel = Move.along(0.25, Curve.bezier(0.55, 0.55, 0.0, 1.0));
+
+	/// The free font has the widths of the one in Windows. Only its strong letters run a little wider, and more so in large texts.
+	private const Typeface sans = Typeface(selawik(), onWindows = "Segoe UI Variable", fits = [
+		Fit(400.0, 400.0), Fit(600.0, 600.0, -0.01, size = 14.0), Fit(600.0, 600.0, -0.011, size = 18.0), Fit(600.0, 600.0, -0.0114, size = 20.0),
+		Fit(600.0, 600.0, -0.012, size = 28.0), Fit(600.0, 600.0, -0.0149, size = 40.0),
+	]);
+
+	public Redmond() {
+		super();
+		self.symbols = FluentSymbols();
+		self.hasTabs = true;
+		self.menuPlace = MenuPlace.OverChosen;
+		self.caretBeat = 0.53;
+		// 24 points end the text, and 24 more begin the part with the buttons.
+		self.answersRoom = 40.0;
+		self.color(Ink.Canvas, Color.hex(BASE.light), Color.hex(BASE.dark));
+		self.color(Ink.Surface, Color.hex(PAPER.light), Color.hex(PAPER.dark));
+		self.color(Ink.Elevated, Color.hex(OPENED.light), Color.hex(OPENED.dark));
+		self.color(Ink.TextPrimary, Color.hex(TEXT.light), Color.hex(TEXT.dark));
+		self.color(Ink.TextSecondary, Color.hex(SECONDARY.light), Color.hex(SECONDARY.dark));
+		self.color(Ink.Accent, Color.hex(0x0067C0FF), Color.hex(0x4CC2FFFF));
+		self.color(Ink.AccentForeground, Color.hex(ON_ACCENT.light), Color.hex(ON_ACCENT.dark));
+		self.color(Ink.Border, Color.hex(LINE.light), Color.hex(LINE.dark));
+		self.color(Ink.Danger, Color.hex(FAILED.light), Color.hex(FAILED.dark));
+		self.color(Ink.Warning, Color.hex(WARNING.light), Color.hex(WARNING.dark));
+		self.color(Ink.Success, Color.hex(DONE.light), Color.hex(DONE.dark));
+		self.color(Ink.Selection, Color.hex(FLAT_HOVER.light), Color.hex(FLAT_HOVER.dark));
+		self.corner(Corner.Small, 4.0);
+		self.corner(Corner.Medium, 4.0);
+		self.corner(Corner.Large, 8.0);
+	}
+
+	/// The line around a control is part of its room, so a text begins one point after the padding that the maker says.
+	public override Room room(Piece piece, Part part) {
+		switch (piece) {
+			case Piece.Button, Piece.Picker:
+				return Room(self.high(part), 12.0);
+			case Piece.Field, Piece.SearchField:
+				return Room(self.high(part), 11.0);
+			case Piece.Checkbox, Piece.Radio:
+				return Room(20.0, 0.0, width = 20.0);
+			case Piece.SwitchTrack:
+				return Room(20.0, 4.0, width = 40.0);
+			case Piece.SwitchThumb:
+				return Room(12.0, 0.0, width = 12.0);
+			case Piece.SliderThumb:
+				// The disc is wider than its room, and stands out by 2 points at both ends of the track.
+				return Room(32.0, 0.0, width = 18.0);
+			case Piece.ProgressTrack, Piece.ProgressFill:
+				return Room(3.0, 0.0);
+			case Piece.SegmentTrack:
+				return Room(40.0, 0.0, gap = 8.0);
+			case Piece.Segment:
+				return Room(40.0, 12.0);
+			case Piece.Tab:
+				return Room(32.0, 8.0, gap = 10.0, width = 100.0);
+			case Piece.ScrollThumb:
+				return Room(0.0, 3.0, width = 6.0);
+			case Piece.Menu:
+				// The list of a picker is as wide as the picker.
+				return part.around == Piece.Picker ? Room(0.0, 0.0, across = 5.0) : Room(0.0, 0.0, gap = 0.0, across = 2.0, width = 96.0);
+			case Piece.MenuItem:
+				return part.around == Piece.Picker ? Room(part.isTouched ? 44.0 : 35.0, 17.0, gap = 12.0) : Room(part.isTouched ? 41.0 : 33.0, 15.0, gap = 12.0);
+			case Piece.Row:
+				if (part.place == Place.Card) {
+					return Room(part.scale == Scale.Small ? 40.0 : 52.0, 16.0, gap = 20.0);
+				}
+				return Room(part.scale == Scale.Small && !part.isTouched ? 32.0 : 40.0, 16.0, gap = part.place == Place.Sidebar ? 16.0 : 12.0);
+			case Piece.Header:
+				return Room(32.0, 16.0);
+			case Piece.Focus:
+				switch (part.around) {
+					case Piece.SliderTrack:
+						return Room(0.0, 4.0, across = -3.0);
+					case Piece.SwitchTrack, Piece.Checkbox, Piece.Radio:
+						return Room(0.0, 4.0, across = 1.0);
+					case Piece.Row, Piece.MenuItem:
+						// Its lines end where the row does.
+						return Room(0.0, -3.0, across = -3.0);
+					default:
+						return Room(0.0, 0.0);
+				}
+			case Piece.Divider:
+				// From one edge of the card or the menu to the other, inside its line.
+				return part.place == Place.Popover ? Room(1.0, 0.0, gap = 1.0) : Room(1.0, 1.0, across = 1.0);
+			case Piece.Bar:
+				return Room(48.0, 12.0, gap = 4.0);
+			case Piece.Sidebar:
+				return Room(0.0, 0.0, gap = 0.0, across = 4.0, width = 220.0);
+			case Piece.Card, Piece.Popover:
+				return Room(0.0, 16.0, gap = 12.0, across = 16.0);
+			case Piece.Dialog:
+				return Room(0.0, 24.0, across = 24.0, width = 320.0);
+			case Piece.Tooltip:
+				return Room(32.0, 10.0);
+			case Piece.Message:
+				return Room(48.0, 16.0, gap = 14.0);
+			case Piece.Badge:
+				return Room(16.0, 4.0, gap = 4.0, width = 16.0);
+			default:
+				return super.room(piece, part);
+		}
+	}
+
+	/// The paper that the content is on. The bar and the sidebar around it are a step darker.
+	public override Look window(Part part) {
+		return self.plate(part, PAPER, TEXT, 0.0);
+	}
+
+	public override Look bar(Part part) {
+		return self.plate(part, BASE, TEXT, 0.0).bordered(Edge(self.paint(part, CARD_LINE), 1.0, span = EdgeSpan.Bottom));
+	}
+
+	public override Look sidebar(Part part) {
+		return self.plate(part, BASE, TEXT, 0.0).bordered(Edge(self.paint(part, CARD_LINE), 1.0, span = EdgeSpan.End));
+	}
+
+	public override Look button(Part part) {
+		bool isMain = part.role == Role.Main || part.role == Role.Send || part.isOn;
+		Tone text = part.role == Role.Danger ? FAILED : part.isPressed ? SECONDARY : TEXT;
+		Look look = isMain ? self.accented(part) : part.role == Role.Quiet ? self.flat(part, text, CONTROL) : self.standing(part, text);
+		if (part.place == Place.Picture) {
+			// On a picture it gets the ground of what opens over a window, since nobody knows what's behind it.
+			look.over = look.ground;
+			look.ground = self.paint(part, OPENED);
+		}
+		return look;
+	}
+
+	public override Look picker(Part part) {
+		return self.hushed(part, self.standing(part, part.isPressed ? SECONDARY : TEXT));
+	}
+
+	/// It has no ring: the line below its text gets the accent and is twice as thick.
+	public override Look field(Part part) {
+		if (!part.isEnabled) {
+			return self.hushed(part, self.inset(self.plate(part, STANDING_DISABLED, DISABLED, CONTROL), self.paint(part, LINE)));
+		}
+		if (part.isFocused || part.isWrong) {
+			Paint below = part.isWrong ? self.paint(part, FAILED) : self.accentOf(part);
+			return self.hushed(part, self.plate(part, part.isFocused ? WRITING : STANDING, TEXT, CONTROL).bordered(Edge(self.paint(part, LINE), 1.0)).lined(Edge(below, part.isFocused ? 2.0 : 1.0, span = EdgeSpan.Bottom)));
+		}
+		Paint edge = Paint.gradient(part.color(STRONG), part.color(LINE), 270.0, length = 1.0, start = 1.0);
+		return self.hushed(part, self.inset(self.plate(part, part.isHovered || part.isTarget ? STANDING_HOVER : STANDING, TEXT, CONTROL), edge));
+	}
+
+	/// Two lines, so that one of them can be seen on every ground. They go 3 points beyond the frame. A field has none.
+	public override Look focusFrame(Part part) {
+		// Around a slider, the frame lies inside its room, and its outer corner is that of a button.
+		Look look = Look.bare(self.paint(part, TEXT)).round(Corners.all(part.around == Piece.SliderTrack ? 1.0 : CONTROL));
+		if (!part.isFocused || part.around == Piece.Field || part.around == Piece.SearchField) {
+			return look;
+		}
+		return look.focused(Edge(self.paint(part, TEXT), 2.0, EdgeSide.Outside, 1.0), Edge(self.paint(part, INNER_RING), 1.0, EdgeSide.Outside));
+	}
+
+	/// The accent of the system in both modes. In the light it's weaker, since the letters on it stay black.
+	public override Look selection(Part part) {
+		return self.plate(part, SELECTED, TEXT, 0.0);
+	}
+
+	public override Look checkbox(Part part) {
+		return self.marked(part, CONTROL);
+	}
+
+	public override Look radio(Part part) {
+		return self.marked(part, part.height / 2.0);
+	}
+
+	public override Look switchTrack(Part part) {
+		Look look = self.marked(part, part.height / 2.0);
+		// The line of a checkbox gets weaker under a finger, and that of a switch doesn't.
+		return part.isPressed && part.isEnabled && !part.isOn ? look.bordered(Edge(self.paint(part, STRONG), 1.0)) : look;
+	}
+
+	/// The knob gets larger under the pointer. Under a finger it gets longer, toward the middle of the track.
+	public override Look switchThumb(Part part) {
+		f64 larger = part.isPressed || part.isHovered ? 2.0 : 0.0;
+		Look look = Look.on(self.paint(part, !part.isEnabled ? DISABLED : part.isOn ? ON_ACCENT : SECONDARY), self.paint(part, TEXT), (part.height + larger) / 2.0);
+		if (part.isOn && part.isEnabled) {
+			look = look.bordered(Edge(self.roundLight(part, part.height + larger), 1.0));
+		}
+		return part.isPressed ? look.grown(5.0, larger).moved(x = part.isOn ? -1.5 : 1.5) : look.grown(larger, larger);
+	}
+
+	public override Look sliderTrack(Part part) {
+		return self.plate(part, part.isEnabled ? STRONG : STRONG_DISABLED, TEXT, part.height / 2.0);
+	}
+
+	public override Look sliderFill(Part part) {
+		return Look.on(part.isEnabled ? self.accentOf(part) : self.paint(part, ACCENT_DISABLED), self.paint(part, TEXT), part.height / 2.0);
+	}
+
+	/// A dot of the accent in a disc. The dot is the surface and the disc is a line around it, so the dot can get larger under the pointer and
+	/// smaller under a finger while the disc stays.
+	public override Look sliderThumb(Part part) {
+		f64 dot = DOT * (part.isPressed ? 0.71 : part.isHovered || !part.isEnabled ? 1.167 : 0.86);
+		f64 around = (DISC - 2.0 - dot) / 2.0;
+		Look look = self.sliderFill(part).round(Corners.all(dot / 2.0)).grown(dot - part.width, dot - part.height);
+		look = look.bordered(Edge(self.paint(part, THUMB), around, EdgeSide.Outside)).lined(Edge(self.light(part, LINE_LIT, LINE), 1.0, EdgeSide.Outside, around));
+		return look;
+	}
+
+	/// A thin line with the thicker one of what is done on it.
+	public override Look progressTrack(Part part) {
+		return self.plate(part, STRONG, TEXT, 0.5).grown(0.0, -2.0);
+	}
+
+	public override Look progressFill(Part part) {
+		Paint done = part.isWrong ? self.paint(part, FAILED) : self.accentOf(part);
+		return Look.on(done, self.paint(part, TEXT), part.height / 2.0);
+	}
+
+	public override Look segmentTrack(Part part) {
+		return Look.bare(self.paint(part, part.isEnabled ? TEXT : DISABLED)).round(Corners.all(CONTROL));
+	}
+
+	/// Only words, with a short line of the accent below the chosen one.
+	public override Look segment(Part part) {
+		bool isTouched = part.isHovered || part.isPressed;
+		Look look = Look.bare(self.paint(part, !part.isEnabled ? DISABLED : isTouched ? SECONDARY : TEXT)).round(Corners.all(CONTROL));
+		f64 length = part.isOn ? BAR_LENGTH : 4.0;
+		Paint below = part.isEnabled ? self.accentOf(part) : self.paint(part, ACCENT_DISABLED);
+		return look.lined(Edge(part.isOn ? below : below.faded(0.0), BAR_WIDTH, span = EdgeSpan.Bottom, inset = Math.max(0.0, (part.width - length) / 2.0)));
+	}
+
+	/// The chosen one is made of the same paper as the content below it.
+	public override Look tab(Part part) {
+		Corners corner = Corners(OPEN, OPEN, 0.0, 0.0);
+		Look look = part.isOn ? self.plate(part, PAPER, TEXT, OPEN) : self.flat(part, TEXT, OPEN);
+		return look.round(corner);
+	}
+
+	/// Thin while something scrolls, and wide for the pointer.
+	public override Look scrollThumb(Part part) {
+		bool isWide = part.isHovered || part.isPressed;
+		return self.plate(part, STRONG, TEXT, isWide ? 3.0 : 1.0).grown(isWide ? 0.0 : -4.0, 0.0);
+	}
+
+	public override Look menu(Part part) {
+		return self.opened(part, OPEN).shadowed(part.isDark ? self.openedDepthInDark : self.openedDepth);
+	}
+
+	public override Look popover(Part part) {
+		return self.menu(part);
+	}
+
+	public override Look tooltip(Part part) {
+		return self.opened(part, CONTROL).shadowed(part.isDark ? self.tooltipDepthInDark : self.tooltipDepth);
+	}
+
+	/// Its ground is smaller than its room, so that two of them never touch.
+	public override Look menuItem(Part part) {
+		Tone text = part.role == Role.Danger ? FAILED : part.isPressed ? SECONDARY : TEXT;
+		if (part.around == Piece.Picker) {
+			return self.chosen(part, self.flat(part, text, CONTROL)).grown(-10.0, -4.0);
+		}
+		return self.flat(part, text, CONTROL).grown(-8.0, -4.0).withQuiet(self.paint(part, part.isEnabled ? SECONDARY : DISABLED));
+	}
+
+	/// The chosen one is gray and has the bar at its beginning, which grows out of its middle.
+	public override Look row(Part part) {
+		if (part.place == Place.Card && !part.isOn && !part.isTarget) {
+			return Look.bare(self.paint(part, part.isEnabled ? TEXT : DISABLED)).withQuiet(self.paint(part, part.isEnabled ? SECONDARY : DISABLED));
+		}
+		return self.chosen(part, self.flat(part, TEXT, CONTROL)).grown(-8.0, -4.0).withQuiet(self.paint(part, part.isEnabled ? SECONDARY : DISABLED));
+	}
+
+	/// `flat` as it is where `part` is the chosen one of several.
+	private Look chosen(Part part, Look flat) {
+		Look look = flat;
+		if (part.isOn) {
+			look.ground = self.paint(part, part.isHovered && !part.isPressed ? FLAT_PRESSED : FLAT_HOVER);
+		}
+		f64 high = part.height - 4.0;
+		f64 length = !part.isOn ? 0.0 : part.isPressed ? BAR_LENGTH_PRESSED : BAR_LENGTH;
+		Paint beside = part.isEnabled ? self.accentOf(part) : self.paint(part, ACCENT_DISABLED);
+		return look.lined(Edge(part.isOn ? beside : beside.faded(0.0), BAR_WIDTH, span = EdgeSpan.Start, inset = Math.max(0.0, (high - length) / 2.0)));
+	}
+
+	public override Look header(Part part) {
+		return Look.bare(self.paint(part, TEXT));
+	}
+
+	public override Look divider(Part part) {
+		return self.plate(part, DIVIDER, TEXT, 0.0);
+	}
+
+	public override Look card(Part part) {
+		return self.inset(self.plate(part, CARD, TEXT, CONTROL), self.paint(part, CARD_LINE)).withQuiet(self.paint(part, SECONDARY));
+	}
+
+	/// The lower part is as dark as the edge of the window and holds the buttons.
+	public override Look dialog(Part part) {
+		Paint ground = Paint.gradient(part.color(DIALOG), part.color(BASE), 90.0, length = 0.5, start = Math.max(0.0, part.height - DIALOG_BUTTONS));
+		Look look = Look.on(ground, self.paint(part, TEXT), OPEN).withQuiet(self.paint(part, SECONDARY));
+		return self.inset(look, self.paint(part, DIALOG_LINE)).shadowed(part.isDark ? self.dialogDepthInDark : self.dialogDepth);
+	}
+
+	public override Look shade(Part part) {
+		return Look.on(Paint.flat(Color(0, 0, 0, 77)), self.paint(part, TEXT), 0.0);
+	}
+
+	/// The ground and the icon have the color of what it is about, and the text stays black or white.
+	public override Look message(Part part) {
+		Tone ground = OPENED;
+		Paint icon = self.accentOf(part);
+		switch (part.meaning) {
+			case Meaning.Done:
+				ground = DONE_SOFT;
+				icon = self.paint(part, DONE);
+			case Meaning.Warning:
+				ground = WARNING_SOFT;
+				icon = self.paint(part, WARNING);
+			case Meaning.Failed:
+				ground = FAILED_SOFT;
+				icon = self.paint(part, FAILED);
+			case Meaning.None, Meaning.Info:
+				ground = OPENED;
+		}
+		Look look = self.inset(self.plate(part, ground, TEXT, CONTROL), self.paint(part, CARD_LINE));
+		look.icon = icon;
+		return look.shadowed(part.isDark ? self.openedDepthInDark : self.openedDepth);
+	}
+
+	public override Look badge(Part part) {
+		switch (part.meaning) {
+			case Meaning.None, Meaning.Info:
+				return Look.on(self.accentOf(part), Paint.flat(part.ink(Ink.AccentForeground)), part.height / 2.0);
+			case Meaning.Done:
+				return self.plate(part, DONE, ON_ACCENT, part.height / 2.0);
+			case Meaning.Warning:
+				return self.plate(part, WARNING, ON_ACCENT, part.height / 2.0);
+			case Meaning.Failed:
+				return self.plate(part, FAILED, ON_ACCENT, part.height / 2.0);
+		}
+	}
+
+	/// A dialog settles from slightly larger, and a message comes up from below.
+	public override Look arriving(Piece piece, Part part) {
+		switch (piece) {
+			case Piece.Dialog:
+				return self.look(piece, part).faded(0.0, 1.05);
+			case Piece.Menu:
+				// It unrolls from half its height, away from the control that opened it, or in both directions from the chosen row.
+				return self.look(piece, part).faded(0.0).grown(-2.0, -2.0 - part.height / 2.0).moved(y = (part.originY - 0.5) * part.height / 2.0);
+			case Piece.Popover:
+				return self.look(piece, part).faded(0.0).moved(y = part.originY > 0.5 ? 8.0 : -8.0);
+			case Piece.Message:
+				return self.look(piece, part).faded(0.0).moved(y = 24.0);
+			default:
+				return super.arriving(piece, part);
+		}
+	}
+
+	/// What was opened fades where it is.
+	public override Look leaving(Piece piece, Part part) {
+		return self.look(piece, part).faded(0.0, piece == Piece.Dialog ? 1.05 : 1.0);
+	}
+
+	/// Colors take a twelfth of a second, and texts and lines change at once. What moves begins fast.
+	public override Move move(Change change, Piece piece, Part part, f64 distance) {
+		switch (change) {
+			case Change.Color:
+				return piece == Piece.Field || piece == Piece.SearchField ? Move.none() : self.fade;
+			case Change.Text, Change.Depth, Change.Focus:
+				return Move.none();
+			case Change.Form:
+				switch (piece) {
+					case Piece.SwitchThumb:
+						return self.quick;
+					case Piece.SliderThumb:
+						return part.isHovered || part.isPressed ? self.normal : self.fast;
+					case Piece.Row:
+						return self.growing;
+					case Piece.Segment, Piece.ScrollThumb:
+						return self.fast;
+					default:
+						return Move.none();
+				}
+			case Change.Place:
+				// The thumb of a slider is where the value is, at once.
+				return piece == Piece.SliderThumb || piece == Piece.SliderFill ? Move.none() : piece == Piece.SwitchThumb ? self.knob : piece == Piece.ProgressFill ? self.slow : self.travel;
+			case Change.Room:
+				return self.slow;
+			case Change.Arrive:
+				return self.normal;
+			case Change.Leave:
+				return self.fast;
+			case Change.FadeIn, Change.FadeOut:
+				return self.fade;
+		}
+	}
+
+	/// Two weights, and the size makes the order. In a control the text stands a little above the middle.
+	public override TextStyle text(Piece piece, Font role, TextUse use, Part part) {
+		TextStyle style = self.sized(piece, role, part);
+		f64 raised = 0.0;
+		switch (piece) {
+			case Piece.Button, Piece.Field, Piece.SearchField:
+				raised = 0.5;
+			case Piece.Picker:
+				raised = 1.0;
+			case Piece.MenuItem:
+				raised = part.around == Piece.Picker ? 1.0 : 0.5;
+			default:
+				return style;
+		}
+		return TextStyle(style.face, style.size, style.line, style.weight, raised = raised);
+	}
+
+	private TextStyle sized(Piece piece, Font role, Part part) {
+		if (role == Font.Caption || piece == Piece.Tooltip) {
+			return TextStyle(self.sans, 12.0, 16.0);
+		}
+		if (piece == Piece.Badge) {
+			return TextStyle(self.sans, 11.0, 14.0);
+		}
+		if (piece == Piece.Header) {
+			return TextStyle(self.sans, 14.0, 20.0, 600.0);
+		}
+		if (role == Font.Title && (piece == Piece.Dialog || part.place == Place.Dialog)) {
+			return TextStyle(self.sans, 20.0, 28.0, 600.0);
+		}
+		switch (role) {
+			case Font.LargeTitle:
+				return TextStyle(self.sans, 40.0, 52.0, 600.0);
+			case Font.Title:
+				return TextStyle(self.sans, 28.0, 36.0, 600.0);
+			case Font.Headline:
+				return TextStyle(self.sans, 20.0, 28.0, 600.0);
+			case Font.Subheadline:
+				return TextStyle(self.sans, 14.0, 20.0, 600.0);
+			default:
+				return TextStyle(self.sans, 14.0, 20.0);
+		}
+	}
+
+	/// Thin outlines, and filled for what is on.
+	public override Glyph glyph(Piece piece, IconKind icon, Part part) {
+		if (piece == Piece.MenuItem && icon == IconKind.Check && part.around == Piece.Picker) {
+			// The chosen one has the bar at its beginning.
+			return Glyph(icon, 0.0, GlyphForm.Outline, 1.0);
+		}
+		bool isFilled = icon == IconKind.Play || icon == IconKind.Pause || piece == Piece.Message;
+		f64 size = piece == Piece.Checkbox || piece == Piece.Picker ? 12.0 : piece == Piece.Row && part.place == Place.Card ? 20.0 : 16.0;
+		return Glyph(icon, size, isFilled ? GlyphForm.Filled : GlyphForm.Outline, 1.0, isAtEnd = piece == Piece.SearchField);
+	}
+
+	/// As high as a control is. A finger needs 40 points.
+	private f64 high(Part part) {
+		return part.scale == Scale.Huge ? 48.0 : part.isTouched || part.scale == Scale.Large ? 40.0 : part.scale == Scale.Small ? 24.0 : 32.0;
+	}
+
+	private Paint paint(Part part, Tone tone) {
+		return Paint.flat(part.color(tone));
+	}
+
+	private Look plate(Part part, Tone ground, Tone text, f64 corner) {
+		return Look.on(self.paint(part, ground), self.paint(part, text), corner);
+	}
+
+	/// The accent of the app, weaker while it's touched.
+	private Paint accentOf(Part part, f64 strength = 1.0) {
+		return Paint.flat(faded(part.ink(Ink.Accent), strength));
+	}
+
+	/// The light on the edge of what stands up. In the light the edge is darker below, and in the dark it's brighter above.
+	private Paint light(Part part, Tone lit, Tone rest) {
+		return Paint.gradient(part.color(lit), part.color(rest), part.isDark ? 90.0 : 270.0, length = 2.0, start = 1.0);
+	}
+
+	/// The same on a knob, where it follows the curve.
+	private Paint roundLight(Part part, f64 height) {
+		return part.isDark ? Paint.gradient(part.color(LINE_LIT), part.color(LINE), 90.0, length = height * 0.2, start = height * 0.3) : Paint.gradient(part.color(LINE), part.color(LINE_LIT), 90.0, length = height * 0.2, start = height * 0.5);
+	}
+
+	/// `look` with a line of one point in `edge` around its ground. The ground ends where the line begins, since both let through what's behind
+	/// them.
+	private Look inset(Look look, Paint edge) {
+		Look next = look.grown(-2.0, -2.0).bordered(Edge(edge, 1.0, EdgeSide.Outside)).round(look.corner.further(-1.0));
+		next.movesContent = false;
+		return next;
+	}
+
+	/// What a person can press, with the light on its edge. Under a finger the light goes out.
+	private Look standing(Part part, Tone text) {
+		if (!part.isEnabled) {
+			return self.inset(self.plate(part, STANDING_DISABLED, DISABLED, CONTROL), self.paint(part, LINE));
+		}
+		Tone ground = part.isPressed ? STANDING_PRESSED : part.isHovered || part.isOpen || part.isTarget ? STANDING_HOVER : STANDING;
+		return self.inset(self.plate(part, ground, text, CONTROL), part.isPressed ? self.paint(part, LINE) : self.light(part, LINE_LIT, LINE));
+	}
+
+	/// The same in the accent, whose ground goes on below its line.
+	private Look accented(Part part) {
+		if (!part.isEnabled) {
+			return self.plate(part, ACCENT_DISABLED, ON_ACCENT_DISABLED, CONTROL);
+		}
+		if (part.isPressed) {
+			return Look.on(self.accentOf(part, ACCENT_PRESSED), self.paint(part, ON_ACCENT_PRESSED), CONTROL);
+		}
+		f64 strength = part.isHovered || part.isOpen || part.isTarget ? ACCENT_HOVER : 1.0;
+		Paint edge = Paint.gradient(part.color(LINE_LIT_ON_ACCENT), part.color(LINE_ON_ACCENT), 270.0, length = 2.0, start = 1.0);
+		return Look.on(self.accentOf(part, strength), Paint.flat(part.ink(Ink.AccentForeground)), CONTROL).bordered(Edge(edge, 1.0));
+	}
+
+	/// What shows its ground only while it's touched.
+	private Look flat(Part part, Tone text, f64 corner) {
+		Look look = Look.bare(self.paint(part, part.isEnabled ? text : DISABLED)).round(Corners.all(corner));
+		if (part.isEnabled && (part.isPressed || part.isHovered || part.isOpen || part.isTarget)) {
+			look.ground = self.paint(part, part.isPressed ? FLAT_PRESSED : FLAT_HOVER);
+		}
+		look.movesContent = false;
+		return look;
+	}
+
+	/// A box, a disc or a track: hollow with a strong line, or full of the accent.
+	private Look marked(Part part, f64 corner) {
+		if (part.isOn || part.isMixed) {
+			if (!part.isEnabled) {
+				return self.plate(part, ACCENT_DISABLED, ON_ACCENT_DISABLED, corner);
+			}
+			f64 strength = part.isPressed ? ACCENT_PRESSED : part.isHovered ? ACCENT_HOVER : 1.0;
+			return Look.on(self.accentOf(part, strength), self.paint(part, part.isPressed ? ON_ACCENT_PRESSED : ON_ACCENT), corner);
+		}
+		if (!part.isEnabled) {
+			return self.plate(part, HOLLOW, DISABLED, corner).bordered(Edge(self.paint(part, STRONG_DISABLED), 1.0));
+		}
+		Look look = self.plate(part, part.isPressed ? HOLLOW_PRESSED : part.isHovered ? HOLLOW_HOVER : HOLLOW, TEXT, corner);
+		return look.bordered(Edge(self.paint(part, part.isPressed ? STRONG_DISABLED : STRONG), 1.0));
+	}
+
+	/// The pane of what opens over the window. Its line lies on its shadow.
+	private Look opened(Part part, f64 corner) {
+		Look look = Look.on(Paint.through(part.isDark ? self.paneInDark : self.pane), self.paint(part, TEXT), corner).withQuiet(self.paint(part, SECONDARY));
+		Color light = part.color(PANE_LIGHT);
+		return self.inset(look.light(Paint(light, light, blend = Blend.Luminosity)), self.paint(part, OPENED_LINE)).cutting();
+	}
+
+	/// `look` with a placeholder and an icon that are quieter than its text: the magnifier of a search field, the arrow of a picker.
+	private Look hushed(Part part, Look look) {
+		Look next = look.withQuiet(self.paint(part, part.isEnabled ? SECONDARY : DISABLED));
+		next.icon = next.quiet;
+		return next;
+	}
+
+}

@@ -16,7 +16,7 @@ import Library.UI.Input.Keymap;
 import Library.UI.Inspection;
 import Library.UI.Items.ShownItem;
 import Library.UI.Layout.{EdgeRoom, FormLook, TextMeasurer, ViewLook};
-import Library.UI.{Theme, ThemeCatalog};
+import Library.UI.{Person, Theme, ThemeCatalog};
 import Library.UI.Tree.{ControlHost, Session, ViewTree};
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
@@ -34,7 +34,6 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 	private const AndroidFades fades = AndroidFades();
 	private const AndroidSheets sheets = AndroidSheets();
 	/// Whether the person wanted less motion when the session heard of it last.
-	private bool isCalm = false;
 	/// The look of the app's own, if it has one.
 	private Theme? own = null;
 	private AndroidWindow window;
@@ -49,7 +48,7 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 	/// Who gets what a person does in the window.
 	@weak UISession? session = null;
 	private Handle<View> windowNode = Handle();
-	/// The field that has the keyboard, or none.
+	/// The node that has the session's focus, as far as Android knows, or none.
 	private Handle<View> focusShown = Handle();
 	private const AndroidSliders sliders = AndroidSliders();
 	/// Whether a view gets from here what it otherwise tells of a person.
@@ -85,7 +84,8 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 		}, () => {
 			@weak(self)?.goBack();
 		}, () => {
-			@weak(self)?.followContrast();
+			UISession? session = @weak(self).live;
+			session?.readColorsAgain();
 		});
 		AndroidEvents? events = self.events;
 		if (events != null) {
@@ -105,8 +105,7 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 
 	public FormLook formLook { get => self.look.form; }
 	public ViewLook viewLook { get => self.look.view; }
-	public bool reducesMotion { get => !ValueAnimator_areAnimatorsEnabled(); }
-	public bool hasHighContrast { get => self.window.hasHighContrast; }
+	public Person person { get => Person(moreContrast = self.window.hasHighContrast, lessMotion = !ValueAnimator_areAnimatorsEnabled(), direction = self.look.isMirrored ? Direction.RightToLeft : Direction.LeftToRight, textSize = self.look.textScale); }
 
 	/// The size of the content, in points.
 	Size size {
@@ -138,7 +137,6 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 	public void attachSession(UISession? session) {
 		self.ensureOpen();
 		self.session = session;
-		self.isCalm = self.reducesMotion;
 		self.followWindow();
 	}
 
@@ -162,9 +160,8 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 			return;
 		}
 		session.setActive(isActive);
-		if (isActive && self.reducesMotion != self.isCalm) {
-			self.isCalm = self.reducesMotion;
-			session.readColorsAgain();
+		if (isActive) {
+			session.followPerson();
 		}
 	}
 
@@ -175,7 +172,7 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 
 	private void showFrame(i64 seenAt) {
 		UISession? session = self.live;
-		if (session == null) {
+		if (session == null || !self.window.isKnown) {
 			return;
 		}
 		try {
@@ -184,12 +181,15 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 				session.renewViews();
 			}
 			self.fades.comeBack();
-			self.restSliders(session.host);
+			if (self.sliders.showFrame(session.host, self.peers)) {
+				self.askForFrame();
+			}
 		} catch (IError error) {
 			session.report(error);
 		}
 		session.showFrame(seenAt);
 		try {
+			self.window.showContent();
 			self.sheets.follow(session.host);
 			Handle<View> front = frontLayer(session.host, self.layers);
 			self.window.setBack(!front.isNone);
@@ -227,6 +227,8 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 		}
 		f64 density = self.look.density;
 		session.followWindow(size, rate, density, Insets(covered.left / density, covered.top / density, covered.right / density, covered.bottom / density));
+		self.window.isKnown = true;
+		self.askForFrame();
 	}
 
 	/// Follows Android, which has another size of text or another density for the activity now.
@@ -236,11 +238,6 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 			self.live?.measureAgain();
 		}
 		self.followWindow();
-	}
-
-	/// Follows a person who wants another contrast now.
-	private void followContrast() {
-		self.live?.readColorsAgain();
 	}
 
 	private void takeLook(ThemeMode theme) {
@@ -309,7 +306,7 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 
 	/// The node that `view` shows, or none.
 	private Handle<View> nodeOf(AndroidView? view) {
-		i64 slot = view != null ? i64(View_getId(view)) - 1 : -1;
+		i64 slot = view != null ? i64(idOfNode(view)) - 1 : -1;
 		return slot >= 0 && slot < self.peers.slotCount ? self.peers.handleAt(slot) : Handle();
 	}
 
@@ -443,7 +440,9 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 		leaveScroll(self.peers[parent].scroll, child);
 		self.sheets.end(child);
 		if (above != null && peer != null) {
-			takeOut(peer.view);
+			self.showWithout(() => {
+				takeOut(peer.view);
+			});
 		}
 	}
 
@@ -478,11 +477,16 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 			peer.painter?.showImage(tree.imageOf(handle), tree.imageFitOf(handle), tree.iconOf(handle), argbOf(tree.foregroundOf(handle) || self.look.colorOf(Ink.TextPrimary)));
 			peer.painter?.showCanvas(tree.drawingOf(handle));
 		}
+		if (peer.kind == ControlKind.SegmentedControl && (dirtyMask & PROP_BIT_OPTIONS) != 0) {
+			self.events?.listenToSegments(peer.view);
+		}
 		if (peer.kind == ControlKind.Label && (dirtyMask & TEXT_BITS) != 0) {
 			self.measurer.change(handle);
 		}
 		if ((dirtyMask & PROP_BIT_FOCUSED) != 0) {
-			self.showFocus(handle, peer, tree.isFocused(handle));
+			if (tree.isFocused(handle) != (self.focusShown == handle)) {
+				self.moveFocus(tree, tree.isFocused(handle) ? handle : Handle());
+			}
 			if (peer.kind == ControlKind.Viewport || peer.kind == ControlKind.Canvas) {
 				showFocusLine(peer.view, self.look, tree.showsFocus(handle));
 			}
@@ -763,7 +767,11 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 			if (pressed == null) {
 				return false;
 			}
-			return session.pressKey(pressed);
+			if (!session.pressKey(pressed) && !self.sliders.page(session.host, self.peers[session.host.focusedHandle], pressed)) {
+				return false;
+			}
+			self.askForFrame();
+			return true;
 		} catch (IError error) {
 			session.report(error);
 			return false;
@@ -802,9 +810,11 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 				case ControlKind.Slider:
 					self.sliders.move(host, handle, valueIn(host.tree, handle, view));
 					self.askForFrame();
+					return;
 				default:
 					return;
 			}
+			session.finishInput();
 		});
 	}
 
@@ -814,6 +824,7 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 			Handle<View> handle = self.nodeOf(view);
 			if (!self.isShowing && session.host.tree.isValid(handle) && index >= 0 && index != session.host.tree.selectedIndexOf(handle)) {
 				session.host.dispatchSelect(handle, index);
+				session.finishInput();
 			}
 		});
 	}
@@ -827,21 +838,6 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 				self.askForFrame();
 			}
 		});
-	}
-
-	/// Ends the drags of the sliders that rest. One whose value was changed meanwhile, such as by an undo, shows that now.
-	private void restSliders(ControlHost host) {
-		bool isMoving = !self.sliders.isEmpty && self.sliders.showFrame(host, (handle) => {
-			NodePeer? peer = self.peers[handle];
-			if (peer != null) {
-				self.showWithout(() => {
-					showSlider(host.tree, handle, peer.view);
-				});
-			}
-		});
-		if (isMoving) {
-			self.askForFrame();
-		}
 	}
 
 	/// Does `work`, which changes views, without telling the session of it as if a person had done it.
@@ -861,6 +857,7 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 		self.tell((session) => {
 			if (!self.isShowing) {
 				takeTyped(session.host, self.peers, self.focusShown);
+				session.finishInput();
 			}
 		});
 	}
@@ -872,51 +869,56 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 			session.pressKey(KeyChord(KeyName.of("return")));
 			if (!session.isClosed && session.host.focusedHandle == handle) {
 				session.host.setFocus(Handle());
+				session.finishInput();
 			}
 		});
 	}
 
-	/// Follows the focus of Android, which has come to the field `view` or has left it.
+	/// Follows the focus of Android, which has come to the control `view` or has left it, as with an arrow key. When the session has moved
+	/// it itself, there's nothing to finish, and it's in the middle of that.
 	@noThrow void followFocus(AndroidView? view, bool isHere) {
 		self.tell((session) => {
 			ControlHost host = session.host;
 			Handle<View> handle = self.nodeOf(view);
-			if (!host.tree.isValid(handle)) {
+			if (view == null || !host.tree.isValid(handle)) {
 				return;
 			}
-			if (view != null) {
+			if (isTextControl(host.tree.kindOf(handle))) {
 				self.look.tintLine(view, isHere);
-			}
-			if (isHere) {
-				if (self.focusShown != handle) {
-					self.focusShown = handle;
-					host.setFocus(handle);
+				if (!isHere) {
+					takeText(host, self.peers, handle);
 				}
-				return;
 			}
-			takeText(host, self.peers, handle);
-			if (host.editedNode == handle) {
+			if (!isHere && host.editedNode == handle) {
 				host.endTextEditing();
 			}
-			if (self.focusShown == handle) {
-				self.focusShown = Handle();
-				host.setFocus(Handle());
+			if (self.isShowing || isHere == (self.focusShown == handle)) {
+				return;
+			}
+			self.focusShown = isHere ? handle : Handle();
+			host.setFocus(self.focusShown);
+			// Android is in the middle of its work when a view loses the focus, so the window only changes for the one that gets it.
+			if (isHere) {
+				session.finishInput();
+				if (host.focusedHandle != handle) {
+					// It's behind a dialog.
+					self.moveFocus(host.tree, host.focusedHandle);
+				}
 			}
 		});
 	}
 
-	/// Brings the keyboard to a field that has got the focus, and puts it away when the field has lost it.
-	private void showFocus(Handle<View> handle, NodePeer peer, bool isFocused) {
-		if (!isTextControl(peer.kind) || isFocused == (self.focusShown == handle)) {
-			return;
-		}
-		self.focusShown = isFocused ? handle : Handle();
-		if (isFocused) {
-			View_requestFocus(peer.view);
-		} else {
-			View_requestFocus(self.window.root);
-		}
-		self.window.showKeyboard(isFocused ? peer.view : null);
+	/// Moves Android's focus to the control `node`, with the keyboard for a field, or to the root if no view of it can take the focus.
+	private void moveFocus(ViewTree tree, Handle<View> node) {
+		self.focusShown = node;
+		NodePeer? peer = self.peers[node];
+		AndroidView? view = peer != null ? focusViewOf(tree, node, peer.view) : null;
+		self.showWithout(() => {
+			if (view == null || !View_requestFocus(view)) {
+				View_requestFocus(self.window.root);
+			}
+		});
+		self.window.showKeyboard(peer != null && isTextControl(peer.kind) ? view : null);
 	}
 
 	/// Takes TalkBack's focus away from the cell `handle` if it shows another item than the one that TalkBack knows.

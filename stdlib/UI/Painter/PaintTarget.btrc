@@ -1,0 +1,20 @@
+//! PaintTarget: what a painter draws into.
+
+import Library.Core.Collections.Handle;
+import Library.GPU.{Device, Format, PipelineDesc};
+
+/// A texture of the device, or a frame of a window's swapchain.
+public struct PaintTarget {
+	public const Handle<GPUTexture> id;
+	public const i32 width;
+	public const i32 height;
+	public const GPUFormat format;
+
+	public static PaintTarget ofTexture(GPUTexture texture) {
+		return PaintTarget(texture.id, texture.width, texture.height, texture.format);
+	}
+
+	public static PaintTarget ofFrame(SwapchainFrame frame) {
+		return PaintTarget(frame.textureId, frame.width, frame.height, frame.format);
+	}
+}

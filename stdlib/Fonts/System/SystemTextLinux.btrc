@@ -1,0 +1,102 @@
+//! SystemPen on Linux: Pango finds a font for each letter, joins the letters of a word where its script does that, and draws them with Cairo. GTK
+//! has both. Where GTK is missing nothing is drawn, and the app's font shows its sign for a letter that it lacks.
+
+import Library.Fonts.System.DrawnText;
+import Library.UI.Gtk.RawPango;
+
+const f64 PANGO_UNITS = 1024.0;
+const i32 CAIRO_FORMAT_ARGB32 = 0;
+/// Gray edges, letters as their font has them, and widths that aren't rounded, as for the app's own letters.
+const i32 CAIRO_ANTIALIAS_GRAY = 2;
+const i32 CAIRO_HINT_STYLE_NONE = 1;
+const i32 CAIRO_HINT_METRICS_OFF = 1;
+
+/// Draws texts in the system's font. Every thread can have one.
+public class SystemPen {
+	private const bool isBold;
+	private const bool isThere;
+
+	public SystemPen(bool isBold) {
+		self.isBold = isBold;
+		self.isThere = RawPangoLibrary.isLoaded();
+	}
+
+	/// `text` in one line that is `points` large, for a screen that has `scale` pixels for each point, or null if it can't be drawn.
+	public DrawnText? draw(string text, f64 points, f64 scale) {
+		f64 pixels = points * scale;
+		if (!self.isThere) {
+			return null;
+		}
+		// Pango needs something to draw on before it says how large a text is.
+		PangoWords measured = self.wordsOf(text, pixels, drawingOn(MemoryRange.allocate<u8>(PIXEL_BYTES), 1, 1));
+		var (across, down) = pango_layout_get_size(measured);
+		f64 advance = f64(across) / PANGO_UNITS;
+		f64 baseline = f64(pango_layout_get_baseline(measured)) / PANGO_UNITS;
+		i64 around = i64(Math.ceil(pixels * AROUND_LETTERS));
+		i64 above = i64(Math.ceil(baseline)) + around;
+		i64 width = i64(Math.ceil(advance)) + 2 * around;
+		i64 height = i64(Math.ceil(f64(down) / PANGO_UNITS)) + 2 * around;
+		if (width > MOST_TEXT_PIXELS || height > MOST_TEXT_PIXELS) {
+			return null;
+		}
+		MemoryRange<u8> bytes = MemoryRange.allocate<u8>(width * height * PIXEL_BYTES);
+		bytes.fill(0);
+		PangoSheet sheet = sheetOn(bytes, width, height);
+		PangoDrawing drawing = drawingOf(sheet);
+		cairo_move_to(drawing, f64(around), f64(above) - baseline);
+		pango_cairo_show_layout(drawing, self.wordsOf(text, pixels, drawing));
+		cairo_surface_flush(sheet);
+		i32 status = i32(cairo_status(drawing));
+		if (status != 0) {
+			throw PlatformError("pango_cairo_show_layout", status);
+		}
+		putRedFirst(bytes);
+		Vector<f64>? stops = stopsIn(text, advance, (at) => {
+			var (_line, across) = pango_layout_index_to_line_x(measured, i32(at), 0);
+			return f64(across) / PANGO_UNITS;
+		});
+		return cropped(bytes, width, height, around, above, advance, stops);
+	}
+
+	private PangoWords wordsOf(string text, f64 pixels, PangoDrawing drawing) {
+		PangoWords? words = pango_cairo_create_layout(drawing);
+		PangoEdges? edges = cairo_font_options_create();
+		PangoFontName? name = pango_font_description_from_string(self.isBold ? "sans-serif Semi-Bold" : "sans-serif");
+		if (words == null || edges == null || name == null) {
+			throw PlatformError("pango_cairo_create_layout", -1);
+		}
+		PangoSettings? settings = pango_layout_get_context(words);
+		if (settings == null) {
+			throw PlatformError("pango_layout_get_context", -1);
+		}
+		cairo_font_options_set_antialias(edges, CAIRO_ANTIALIAS_GRAY);
+		cairo_font_options_set_hint_style(edges, CAIRO_HINT_STYLE_NONE);
+		cairo_font_options_set_hint_metrics(edges, CAIRO_HINT_METRICS_OFF);
+		pango_cairo_context_set_font_options(settings, edges);
+		pango_layout_context_changed(words);
+		pango_font_description_set_absolute_size(name, pixels * PANGO_UNITS);
+		pango_layout_set_font_description(words, name);
+		pango_layout_set_text(words, text, i32(text.length));
+		return words;
+	}
+}
+
+PangoSheet sheetOn(MemoryRange<u8> bytes, i64 width, i64 height) {
+	PangoSheet? sheet = cairo_image_surface_create_for_data(bytes, CAIRO_FORMAT_ARGB32, i32(width), i32(height), i32(width * PIXEL_BYTES));
+	if (sheet == null) {
+		throw PlatformError("cairo_image_surface_create_for_data", -1);
+	}
+	return sheet;
+}
+
+PangoDrawing drawingOf(PangoSheet sheet) {
+	PangoDrawing? drawing = cairo_create(sheet);
+	if (drawing == null) {
+		throw PlatformError("cairo_create", -1);
+	}
+	return drawing;
+}
+
+PangoDrawing drawingOn(MemoryRange<u8> bytes, i64 width, i64 height) {
+	return drawingOf(sheetOn(bytes, width, height));
+}

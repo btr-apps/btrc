@@ -1,0 +1,6 @@
+# Inter, a sans serif for screens, with weights from 100 to 900 and drawings for sizes from 14 to 32. The files are as their makers give them out, under the SIL Open Font License in OFL.txt, which goes along with every app that
+# has this font.
+[package]
+name = "Library.Fonts.Inter"
+stdlib = ["Library.Core", "Library.Fonts"]
+files = ["Inter.ttf", "OFL.txt"]

@@ -3,7 +3,7 @@
 import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
 import Library.System.Env;
-import Library.UI.Backends.{AppKitControls, AppKitDrags, AppKitInput, AppKitLook, AppKitWake};
+import Library.UI.Backends.{AppKitControls, AppKitDrags, AppKitDrawnView, AppKitInput, AppKitLook, AppKitWake, DrawnWindow};
 import Library.UI.FrameBuffer;
 import Library.UI.RawAppKit;
 import Library.UI.ThemeCatalog;
@@ -41,14 +41,8 @@ f64? refreshRateOf(NSScreen screen) {
 	} catch (IError ignored) {}
 }
 
-/// `watch` as the view that it is.
-NSView? viewOfWatch(UIAppearanceWatch watch) {
-	NSValue? wrapped = NSValue_valueWithNonretainedObject(watch);
-	return wrapped != null ? NSValue_nonretainedObjectValue(wrapped) : null;
-}
-
 /// Owned macOS `NSWindow` + `HostViewController` + flipped root `NSView` (`@closes`, idempotent destructor).
-public class AppKitWindow {
+public class AppKitWindow implements IUIDrawnWindow {
 	private NSView? win;
 	private HostViewController? controller;
 	/// The view that holds all others.
@@ -226,10 +220,7 @@ public class AppKitWindow {
 				quietly(recolored);
 			});
 			self.watch = watch;
-			NSView? view = viewOfWatch(watch);
-			if (view != null) {
-				NSView_addSubview(root, view);
-			}
+			NSView_addSubview(root, watch);
 		}
 	}
 
@@ -314,6 +305,10 @@ public class AppKitWindow {
 			throw StateError("AppKitWindow is closed");
 		}
 		NSWindow_setTitle(w, makeAppKitString(title));
+	}
+
+	public IUIDrawnView openDrawnView(IUIDrawnContent content) {
+		return AppKitDrawnView(self, content);
 	}
 
 	/// Shows the window and all its views in the appearance for `theme`.

@@ -1,0 +1,74 @@
+//! DesignDistrictSymbols: strong outlines with round ends, drawn here on a grid of 32.
+
+import Library.UI.IconCatalog;
+import Library.UI.Symbols.{OwnSymbols, SymbolSet};
+
+/// The side of the square that these are drawn in.
+const f64 SIDE = 32.0;
+
+/// Icons for a pen of 3 at 32. The signs of a player are filled, and the tick has straight ends.
+public class DesignDistrictSymbols extends OwnSymbols {
+	public DesignDistrictSymbols() {
+		super();
+	}
+
+	public override Symbol symbolOf(IconKind icon, bool isFilled, f64 size) {
+		switch (icon) {
+			case IconKind.Play:
+				return Symbol("M9 5.5v21l17-10.5Z", "M9 5.5v21l17-10.5Z", SIDE);
+			case IconKind.Pause:
+				return Symbol("", "M7 4h6v24H7ZM19 4h6v24h-6Z", SIDE);
+			case IconKind.Stop:
+				return Symbol("", "M6 6h20v20H6Z", SIDE);
+			case IconKind.Record:
+				return Symbol("", "M16 5a11 11 0 1 1 0 22a11 11 0 1 1 0-22Z", SIDE);
+			case IconKind.Undo:
+				return Symbol("M11 4.5 4.5 11l6.5 6.5M5.5 11h14.5a8 8 0 0 1 0 16h-6", "", SIDE);
+			case IconKind.Redo:
+				return Symbol("M21 4.5l6.5 6.5-6.5 6.5M26.5 11H12a8 8 0 0 0 0 16h6", "", SIDE);
+			case IconKind.Search:
+				return Symbol("M13.5 3.5a10 10 0 1 0 0 20a10 10 0 1 0 0-20ZM21 21l8 8", "", SIDE);
+			case IconKind.Folder:
+				return Symbol("M6 6h7l3.5 4H26a2 2 0 0 1 2 2v12.5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2Z", "", SIDE);
+			case IconKind.File:
+				return Symbol("M8 4h10.5l7 7v15a2 2 0 0 1-2 2H8.5a2 2 0 0 1-2-2V6A2 2 0 0 1 8.5 4ZM18.5 4v7h7", "", SIDE);
+			case IconKind.Save:
+				return Symbol("M6.5 4.5H22l5.5 5.5v15.5a2 2 0 0 1-2 2h-19a2 2 0 0 1-2-2v-19a2 2 0 0 1 2-2ZM10 4.5v6.5h10.5V4.5M9 27.5V18h14v9.5", "", SIDE);
+			case IconKind.Export:
+				return Symbol("M16 20V4M9.5 10.5 16 4l6.5 6.5M5 18v8a2 2 0 0 0 2 2h18a2 2 0 0 0 2-2v-8", "", SIDE);
+			case IconKind.Add:
+				return Symbol("M16 4v24M4 16h24", "", SIDE);
+			case IconKind.Remove:
+				return Symbol("M4 16h24", "", SIDE);
+			case IconKind.Trash:
+				return Symbol("M4 8h24M12 8V4h8v4M7 8l1.4 20h15.2L25 8M13 14v8M19 14v8", "", SIDE);
+			case IconKind.Close:
+				return Symbol("M6 6l20 20M26 6 6 26", "", SIDE);
+			case IconKind.Check:
+				// The outline of a line 3 wide, since a pen with round ends draws the others.
+				return Symbol("", "M3.861 14.839 11.4 22.379 28.139 5.639 30.261 7.761 11.4 26.621 1.739 16.961Z", SIDE);
+			case IconKind.Warning:
+				return Symbol("M16 4.5 29 27H3ZM16 13v6", "M16 21.5a1.7 1.7 0 1 1 0 3.4a1.7 1.7 0 1 1 0-3.4Z", SIDE);
+			case IconKind.Error:
+				return Symbol("M16 4a12 12 0 1 0 0 24a12 12 0 1 0 0-24ZM16 10v7", "M16 20a1.9 1.9 0 1 1 0 3.8a1.9 1.9 0 1 1 0-3.8Z", SIDE);
+			case IconKind.Info:
+				return Symbol("M16 4a12 12 0 1 0 0 24a12 12 0 1 0 0-24ZM16 15v7", "M16 8.2a1.9 1.9 0 1 1 0 3.8a1.9 1.9 0 1 1 0-3.8Z", SIDE);
+			case IconKind.ChevronRight:
+				return Symbol("M11 5.5 21.5 16 11 26.5", "", SIDE);
+			case IconKind.ChevronDown:
+				return Symbol("M5.5 11 16 21.5 26.5 11", "", SIDE);
+			case IconKind.ChevronUpDown:
+				return Symbol("M9.5 12 16 5.5l6.5 6.5M9.5 20l6.5 6.5 6.5-6.5", "", SIDE);
+			case IconKind.Sidebar:
+				return Symbol("M7 5h18a3 3 0 0 1 3 3v16a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V8a3 3 0 0 1 3-3ZM12 5v22", "", SIDE);
+			case IconKind.Inspector:
+				return Symbol("M7 5h18a3 3 0 0 1 3 3v16a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V8a3 3 0 0 1 3-3ZM20 5v22", "", SIDE);
+			case IconKind.Album:
+				return Symbol("M16 4a12 12 0 1 0 0 24a12 12 0 1 0 0-24ZM16 13a3 3 0 1 0 0 6a3 3 0 1 0 0-6Z", "", SIDE);
+			case IconKind.Playlist:
+				return Symbol("M4 7h24M4 16h11M4 25h8", "M20 16.5v10.5l8.5-5.25Z", SIDE);
+			default:
+				return super.symbolOf(icon, isFilled, size);
+		}
+	}
+}

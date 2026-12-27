@@ -1,0 +1,80 @@
+//! ModelLook: the five objects of Library.UI.Models at rest and on their way, in light and dark, as one picture. Its arguments are the file for the
+//! picture and, for the GPU of this computer instead of the software device, `native`. At the top of a worktree:
+//!
+//!     PYTHONPATH=engine/python python3 -B -m btrc.cli run tests/model_look -- <file.png> native
+//!
+//! It says how many triangles each has, how long the drawing took, and how many allocations 60 frames need while all of them move.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Time.Clock;
+import Library.GPU.{CommandEncoder, Device, Format, NativeDevice, Queue, RenderPassDesc, Settings};
+import Library.Image.{Color, Image, PNGCodec};
+import Library.System.File;
+import Library.Testing.Measure;
+import Library.UI.Models.{Model, ModelLight, ModelTiles};
+import Library.UI.Models.Objects;
+
+const i32 SIDE = 256;
+
+void paste(Image sheet, GPUTexture pictures, i32 layer, i64 left, i64 top, f32 ground) {
+	MemoryRange<u8> seen = pictures.readMipBytes(0, layer);
+	i64 pitch = pictures.mipRowPitch(0);
+	for (i64 y = 0; y < SIDE; y += 1) {
+		for (i64 x = 0; x < SIDE; x += 1) {
+			i64 at = y * pitch + x * 4;
+			f32 rest = ground * (1.0 - f32(seen[at + 3]) / 255.0);
+			sheet.setPixelAt(left + x, top + y, f32x4(f32(seen[at]) / 255.0 + rest, f32(seen[at + 1]) / 255.0 + rest, f32(seen[at + 2]) / 255.0 + rest, 1.0));
+		}
+	}
+}
+
+void main(Vector<string> args) {
+	bool isNative = args.length > 2 && args[2] == "native";
+	GPUDevice device = isNative ? openNativeDevice() : GPUDevice.createSoftware(); try {
+	GPUTexture pictures = device.createTextureWithDesc(GPUTextureDesc(SIDE, SIDE, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC, GPUTextureDimension.D2Array, depthOrArrayLayers = 10)); try {
+		ModelTiles tiles = ModelTiles(device, SIDE, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+		Vector<Handle<ModelTile>> all = [];
+		for model in [recordCrate(), recordPlayer(), cassette(), volumeKnob(), heart()] {
+			Console.print(f"{model.mesh.corners.length / 3} triangles, {model.parts.length} parts");
+			for light in [ModelLight.Day, ModelLight.Night] {
+				Handle<ModelTile>? made = tiles.open(model, 64.0, 2.0, light);
+				if (made != null) { all.push(made); }
+			}
+		}
+		// The rows are moments after the choice, and the last one is long after it.
+		Vector<f64> moments = [0.0, 0.10, 0.10, 0.15, 3.0];
+		Image sheet = Image.allocate(10 * SIDE, moments.length * SIDE);
+		for (i64 row = 0; row < moments.length; row += 1) {
+			if (row == 1) { for handle in all { tiles.change(handle, true, false); } }
+			tiles.advance(moments[row]);
+			i64 before = Clock.monotonicNanos();
+			GPUCommandEncoder encoder = device.createCommandEncoder();
+			tiles.draw(encoder, pictures);
+			device.queue.submit(encoder.finish());
+			device.queue.waitIdle();
+			Console.print(f"ten pictures took {f64(Clock.monotonicNanos() - before) / 1000000.0} ms");
+			for (i64 column = 0; column < 10; column += 1) {
+				paste(sheet, pictures, i32(column), column * SIDE, row * SIDE, column % 2 == 0 ? f32(1.0) : f32(0.071));
+			}
+		}
+		File.writeBytes(args[1], PNGCodec.encode(sheet));
+		for handle in all { tiles.change(handle, false, false); }
+		GPUCommandEncoder again = device.createCommandEncoder();
+		i64 moving = 0;
+		i64 sending = 0;
+		for (i64 frame = 0; frame < 61; frame += 1) {
+			again.reset();
+			tiles.change(all[0], frame % 20 < 10, false);
+			i64 first = Measure.allocations();
+			tiles.advance(1.0 / 120.0);
+			tiles.draw(again, pictures);
+			i64 drawn = Measure.allocations();
+			device.queue.submit(again.finish());
+			device.queue.waitIdle();
+			// The first frame may allocate.
+			moving += frame == 0 ? 0 : drawn - first;
+			sending += frame == 0 ? 0 : Measure.allocations() - drawn;
+		}
+		Console.print(f"60 frames in motion: {moving} allocations for moving and drawing, {sending} for sending to the device");
+	} finally { pictures.close(); } } finally { device.close(); }
+}

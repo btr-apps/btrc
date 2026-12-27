@@ -4,17 +4,20 @@
 import Library.Core.Collections.Handle;
 import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
-import Library.Interop.Qt.Qt;
+import Library.Interop.Qt.{Qt, QtLetters};
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
 import Library.UI.Layout.{FormLook, ViewLook};
 import Library.UI.MaterialCatalog;
 import Library.UI.Qt.{Classes, Raw};
+import Library.UI.Services.AppFonts;
 import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.View;
 
+/// The oldest Qt that an app can use: the one of Debian 12 and Ubuntu 24.04. This file does without what came later, where Qt hasn't got it.
+const string OLDEST_QT = "6.4";
 /// Breeze's colors for what is wrong, what needs care and what is fine. Qt has no names for these.
 const u32 BREEZE_DANGER = 0xFFDA4453;
 const u32 BREEZE_WARNING = 0xFFF67400;
@@ -74,8 +77,21 @@ u8 mixedByte(u8 under, u8 over, f64 part) {
 	return u8(Math.round(f64(under) * (1.0 - part) + f64(over) * part));
 }
 
+/// Which optional functions of Qt this version has, read once when the app starts.
+struct QtSupport {
+	const bool hasAccessibility;
+	const bool hasColorScheme;
+	const bool hasSetColorScheme;
+	const bool hasMotionPreference;
+
+	static QtSupport read() {
+		return QtSupport(RawLibrary.has(RawFunction.QStyleHints_accessibility), RawLibrary.has(RawFunction.QStyleHints_colorScheme), RawLibrary.has(RawFunction.QStyleHints_setColorScheme), RawLibrary.has(RawFunction.QAccessibilityHints_motionPreference));
+	}
+}
+
 class QtColors {
 	private const Qt qt;
+	private const QtSupport support;
 	/// One pixel, on which a brush of Qt shows its color.
 	private const QImage spot;
 	private const Map<Ink, Color> known = {};
@@ -96,17 +112,18 @@ class QtColors {
 	/// The palettes of texts, by their color.
 	private const Map<u32, QPalette> texts = {};
 
-	QtColors(Qt qt, ThemeMode mode) {
+	QtColors(Qt qt, ThemeMode mode, QtSupport support) {
 		self.qt = qt;
+		self.support = support;
 		self.mode = mode;
-		self.isDark = isDarkIn(qt, mode);
+		self.isDark = isDarkIn(qt, mode, support);
 		self.spot = makeQImage(qt, 1, 1, QImageFormat.Format_ARGB32);
 	}
 
 	/// The desktop has other colors now, or the window is light or dark.
 	void change(ThemeMode mode) {
 		self.mode = mode;
-		self.isDark = isDarkIn(self.qt, mode);
+		self.isDark = isDarkIn(self.qt, mode, self.support);
 		self.isOther = null;
 		self.forget();
 	}
@@ -145,7 +162,7 @@ class QtColors {
 		QPalette found = QGuiApplication.palette(self.qt);
 		bool? isOther = self.isOther;
 		if (isOther == null) {
-			bool isDark = self.colorIn(found, QPaletteColorRole.Window).luminance < self.colorIn(found, QPaletteColorRole.WindowText).luminance;
+			bool isDark = hasLightTexts(self.qt, found);
 			bool? wanted = self.isDark;
 			isOther = wanted != null && wanted != isDark;
 			self.isOther = isOther;
@@ -159,7 +176,7 @@ class QtColors {
 	/// A palette with these colors. Qt works out the others from them, such as those of the edges and of what is disabled.
 	private QPalette breeze(u32 window, u32 text, u32 view, u32 button) {
 		QPalette made = makeQPalette(self.qt, makeQColor(self.qt, button), makeQColor(self.qt, window));
-		for each in [(QPaletteColorRole.WindowText, text), (QPaletteColorRole.Text, text), (QPaletteColorRole.ButtonText, text), (QPaletteColorRole.ToolTipText, text), (QPaletteColorRole.ToolTipBase, view), (QPaletteColorRole.Base, view), (QPaletteColorRole.Accent, BREEZE_ACCENT), (QPaletteColorRole.Highlight, BREEZE_ACCENT), (QPaletteColorRole.HighlightedText, BREEZE_LIGHT_VIEW)] {
+		for each in [(QPaletteColorRole.WindowText, text), (QPaletteColorRole.Text, text), (QPaletteColorRole.ButtonText, text), (QPaletteColorRole.ToolTipText, text), (QPaletteColorRole.ToolTipBase, view), (QPaletteColorRole.Base, view), (accentRole(self.qt), BREEZE_ACCENT), (QPaletteColorRole.Highlight, BREEZE_ACCENT), (QPaletteColorRole.HighlightedText, BREEZE_LIGHT_VIEW)] {
 			var (role, color) = each;
 			for group in [QPaletteColorGroup.Active, QPaletteColorGroup.Inactive] {
 				made.setBrush(group, role, self.brushOf(colorIn(color)));
@@ -187,7 +204,7 @@ class QtColors {
 				// More contrast means that no text is weaker than the others.
 				return self.mode == ThemeMode.HighContrast ? self.of(Ink.TextPrimary) : mixed(self.of(Ink.Surface), self.of(Ink.TextPrimary), 0.7);
 			case Ink.Accent:
-				return self.role(QPaletteColorRole.Accent);
+				return self.role(accentRole(self.qt));
 			case Ink.AccentForeground:
 				return self.role(QPaletteColorRole.HighlightedText);
 			case Ink.Border:
@@ -259,7 +276,7 @@ class QtColors {
 		if (known != null) {
 			return known;
 		}
-		Color found = self.seenSource(kind, [QPaletteColorRole.Highlight, QPaletteColorRole.Accent], self.lineSourceOf(kind));
+		Color found = self.seenSource(kind, [QPaletteColorRole.Highlight, accentRole(self.qt)], self.lineSourceOf(kind));
 		self.accentSources[kind] = found;
 		return found;
 	}
@@ -332,12 +349,7 @@ class QtColors {
 	}
 
 	private Color colorIn(QPalette palette, QPaletteColorRole role) {
-		QBrush brush = palette.brush(QPaletteColorGroup.Active, role);
-		self.spot.fill(0);
-		QPainter painter = makeQPainter(self.qt, self.spot);
-		painter.fillRect(QRectF(0.0, 0.0, 1.0, 1.0), brush);
-		painter.close();
-		return colorIn(self.spot.pixel(0, 0));
+		return colorAt(self.qt, self.spot, palette, role);
 	}
 
 	QBrush brushOf(Color color) {
@@ -402,10 +414,43 @@ QWidget sampleOf(Qt qt, ControlKind kind, QWidget card) {
 	return makeQLineEdit(qt, card);
 }
 
+/// What the person wishes for all apps, or null before Qt 6.10, which doesn't know.
+QAccessibilityHints? wishesOf(Qt qt, QtSupport support) {
+	return support.hasAccessibility ? QGuiApplication.styleHints(qt)?.accessibility() : null;
+}
+
+/// The color that `palette` has for `role`, which `spot`, an image of one pixel, shows.
+Color colorAt(Qt qt, QImage spot, QPalette palette, QPaletteColorRole role) {
+	spot.fill(0);
+	QPainter painter = makeQPainter(qt, spot);
+	painter.fillRect(QRectF(0.0, 0.0, 1.0, 1.0), palette.brush(QPaletteColorGroup.Active, role));
+	painter.close();
+	return colorIn(spot.pixel(0, 0));
+}
+
+/// What a palette has the accent as. Before Qt 6.6 it's the color of what is selected.
+QPaletteColorRole accentRole(Qt qt) {
+	return qt.isAtLeast("6.6") ? QPaletteColorRole.Accent : QPaletteColorRole.Highlight;
+}
+
+/// Whether the texts of a window with `palette` are lighter than what is behind them.
+bool hasLightTexts(Qt qt, QPalette palette) {
+	QImage spot = makeQImage(qt, 1, 1, QImageFormat.Format_ARGB32);
+	return colorAt(qt, spot, palette, QPaletteColorRole.Window).luminance < colorAt(qt, spot, palette, QPaletteColorRole.WindowText).luminance;
+}
+
+/// Whether the desktop's colors are dark, or null if it doesn't say. Before Qt 6.5 its texts are lighter than what is behind them then.
+bool? isDesktopDark(Qt qt, QtSupport support) {
+	if (!support.hasColorScheme) {
+		return hasLightTexts(qt, QGuiApplication.palette(qt));
+	}
+	QtColorScheme found = QGuiApplication.styleHints(qt)?.colorScheme() || QtColorScheme.Unknown;
+	return found == QtColorScheme.Unknown ? null : found == QtColorScheme.Dark;
+}
+
 /// Whether the person wants no animations. A desktop says so itself, and Plasma's switch also sets the time that they take to 0.
-bool animationsAreOff(Qt qt, QWidget widget) {
-	QAccessibilityHints? wishes = QGuiApplication.styleHints(qt)?.accessibility();
-	if (wishes != null && wishes.motionPreference() == QtMotionPreference.ReducedMotion) {
+bool animationsAreOff(Qt qt, QWidget widget, QtSupport support) {
+	if (support.hasMotionPreference && wishesOf(qt, support)?.motionPreference() == QtMotionPreference.ReducedMotion) {
 		return true;
 	}
 	QStyle? style = widget.style();
@@ -422,18 +467,17 @@ f64 barRoomOf(QWidget widget) {
 }
 
 /// Whether a window in `mode` is dark. One with high contrast is as the desktop, and null if that doesn't say which it is.
-bool? isDarkIn(Qt qt, ThemeMode mode) {
+bool? isDarkIn(Qt qt, ThemeMode mode, QtSupport support) {
 	if (mode != ThemeMode.HighContrast) {
 		return mode == ThemeMode.Dark;
 	}
-	QtColorScheme found = QGuiApplication.styleHints(qt)?.colorScheme() || QtColorScheme.Unknown;
-	return found == QtColorScheme.Unknown ? null : found == QtColorScheme.Dark;
+	return isDesktopDark(qt, support);
 }
 
 /// Asks the desktop for its light or its dark colors, and says whether that is new. High contrast has those that the person has chosen, also after
-/// the app has asked for others.
-bool askForColors(Qt qt, ThemeMode mode) {
-	QStyleHints? hints = QGuiApplication.styleHints(qt);
+/// the app has asked for others. Qt can ask since 6.8, and before that a window that differs from the desktop has Breeze's colors.
+bool askForColors(Qt qt, ThemeMode mode, QtSupport support) {
+	QStyleHints? hints = support.hasSetColorScheme ? QGuiApplication.styleHints(qt) : null;
 	bool isDark = mode == ThemeMode.Dark;
 	if (hints == null || mode != ThemeMode.HighContrast && (hints.colorScheme() == QtColorScheme.Dark) == isDark) {
 		return false;
@@ -443,16 +487,11 @@ bool askForColors(Qt qt, ThemeMode mode) {
 }
 
 /// The theme that the desktop has now.
-ThemeMode desktopTheme(Qt qt) {
-	QStyleHints? hints = QGuiApplication.styleHints(qt);
-	QAccessibilityHints? wishes = hints?.accessibility();
-	if (hints == null) {
-		return ThemeMode.Light;
-	}
-	if (wishes != null && wishes.contrastPreference() == QtContrastPreference.HighContrast) {
+ThemeMode desktopTheme(Qt qt, QtSupport support) {
+	if (wishesOf(qt, support)?.contrastPreference() == QtContrastPreference.HighContrast) {
 		return ThemeMode.HighContrast;
 	}
-	return hints.colorScheme() == QtColorScheme.Dark ? ThemeMode.Dark : ThemeMode.Light;
+	return isDesktopDark(qt, support) == true ? ThemeMode.Dark : ThemeMode.Light;
 }
 
 /// A font, and how large its letters are.
@@ -498,9 +537,13 @@ const f64 USUAL_DPI = 96.0;
 class QtFonts {
 	private const Qt qt;
 	private const Vector<QtTextFont> made = [];
+	private const Vector<string> broughtPaths;
+	/// Whether Qt knows the fonts that the app brings.
+	private bool areBroughtTold = false;
 
 	QtFonts(Qt qt) {
 		self.qt = qt;
+		self.broughtPaths = appFontPaths();
 	}
 
 	/// The desktop has another font now.
@@ -517,6 +560,7 @@ class QtFonts {
 		QFont font = QGuiApplication.font(self.qt);
 		string? family = asked.family;
 		if (family != null) {
+			self.tellBrought(family);
 			// Qt takes the desktop's when it hasn't got this one.
 			font.setFamily(family);
 		}
@@ -538,9 +582,24 @@ class QtFonts {
 				font.setWeight(QFontWeight.DemiBold);
 			}
 		}
+		if (asked.hasEqualDigits) {
+			useEqualDigits(font);
+		}
 		QtTextFont found = QtTextFont(asked, font, makeQFontMetrics(self.qt, font), makeQFontMetricsF(self.qt, font));
 		self.made.push(found);
 		return found;
+	}
+
+	/// Tells Qt of the fonts that the app brings, the first time that it hasn't got a family.
+	private void tellBrought(string family) {
+		if (self.areBroughtTold || QFontDatabase.hasFamily(self.qt, family)) {
+			return;
+		}
+		self.areBroughtTold = true;
+		for path in self.broughtPaths {
+			// One that Qt can't read is as if it weren't there.
+			QFontDatabase.addApplicationFont(self.qt, path);
+		}
 	}
 
 	/// How much larger the desktop shows texts than usual.

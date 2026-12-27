@@ -59,6 +59,8 @@ const u64 NODE_FLAG_TITLE_BAR = 3 * NODE_FLAG_SMALL_TITLE;
 const u64 NODE_FLAG_DROP_TARGET = 536870912;
 const u64 NODE_FLAG_GIVES = 1073741824;
 const u64 NODE_FLAG_OPENS_MENU = 4294967296;
+/// A label whose words stand for work that is going on.
+const u64 NODE_FLAG_BUSY = 2147483648;
 const u64 NODE_FLAG_ROUND = 8589934592;
 const u64 NODE_FLAG_ENDLESS = 17179869184;
 const u64 NODE_FLAG_SELECTABLE = 34359738368;
@@ -113,6 +115,17 @@ class NodeBinding {
 			entry.next = null;
 			entry = next;
 		}
+	}
+}
+
+/// What the options of a picker have beside their words.
+class OptionLook {
+	const Vector<IconKind> icons;
+	const bool isTabs;
+
+	OptionLook(Vector<IconKind> icons, bool isTabs) {
+		self.icons = icons;
+		self.isTabs = isTabs;
 	}
 }
 
@@ -230,6 +243,8 @@ class NodeStorage {
 	/// The shapes of the canvases that an app draws.
 	Map<i64, Canvas> drawings = Map<i64, Canvas>();
 	Vector<Vector<string>?> optionLists;
+	/// The icons of the options, and whether they are tabs, for the few nodes that have one of them.
+	Map<i64, OptionLook> optionLooks = Map<i64, OptionLook>();
 	/// The bindings of each node, the newest first.
 	Vector<NodeBinding?> bindings;
 
@@ -519,6 +534,7 @@ class NodeStorage {
 		self.images.remove(s);
 		self.imageFits.remove(s);
 		self.drawings.remove(s);
+		self.optionLooks.remove(s);
 		self.secrets.remove(s);
 		self.addresses.remove(s);
 		self.optionLists[s] = null;
@@ -669,6 +685,7 @@ class NodeStorage {
 		self.images.remove(s);
 		self.imageFits.remove(s);
 		self.drawings.remove(s);
+		self.optionLooks.remove(s);
 		self.secrets.remove(s);
 		self.addresses.remove(s);
 		self.optionLists[s] = null;

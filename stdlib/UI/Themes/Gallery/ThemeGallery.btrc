@@ -1,0 +1,107 @@
+//! ThemeGallery: a window with every part of a theme in every state.
+
+import Library.Commands.{Commands, Parameter};
+import Library.Core.Reactive.{Background, StateList};
+import Library.Geometry.Rect;
+import Library.Image.Image;
+import Library.UI.Items.ItemLayout;
+import Library.UI.Layout.LayoutAlign;
+import Library.UI.ThemeCatalog;
+import Library.UI.Themes.{DrawnTheme, Part};
+import Library.UI.Themes.Gallery.{LookPictures, PartStates};
+import Library.UI.View.{UI, View, Window};
+
+/// How wide a cell of the gallery is at least, in points, and how many pixels a point of its picture has.
+const f64 CELL = 240.0;
+const f64 PICTURE_SCALE = 2.0;
+
+/// A theme in the gallery. The pictures are made on other threads, and each of them makes a theme of its own.
+public struct GalleryTheme {
+	public const string name;
+	public const @send Function<DrawnTheme()> make;
+}
+
+/// One picture of the gallery: the state with the number `state` of `piece`.
+struct GalleryCell {
+	const Piece piece;
+	const i64 state;
+	const string name;
+}
+
+/// The picture in a cell of the window. It's made again when the cell shows something else, and the old one is seen until then.
+class CellPicture {
+	private Background<Image?> made = Background<Image?>(null);
+	private string shown = "";
+
+	Image? of(GalleryTheme theme, GalleryCell cell, ThemeMode mode) {
+		string asked = f"{theme.name} {cell.name} {mode}";
+		if (asked != self.shown) {
+			self.shown = asked;
+			@send Function<DrawnTheme()> make = theme.make;
+			Piece piece = cell.piece;
+			i64 state = cell.state;
+			self.made.run(() => pictureOf(make(), piece, state, mode));
+		}
+		return self.made.value;
+	}
+}
+
+/// Shows themes to whoever makes one: a picture for each state of each `Piece`, in the light, in the dark or with more contrast. A person
+/// chooses the theme and the mode above.
+///
+/// ```btrc ignore
+/// UI.run((commands) => [ThemeGallery.window(commands, [GalleryTheme("San Jose", () => SanJose()), GalleryTheme("Mine", () => Brand())])]);
+/// ```
+public class ThemeGallery {
+	public static Window window(Commands commands, Vector<GalleryTheme> themes) {
+		Choice theme = commands.choice("gallery.theme", "Theme", themes.map((each) => each.name));
+		Choice mode = commands.choice("gallery.mode", "Mode", ["Light", "Dark", "More contrast"]);
+		StateList<GalleryCell> cells = StateList<GalleryCell>(allCells());
+		View list = UI.items<GalleryCell>(cells, (cell) => {
+			CellPicture picture = CellPicture();
+			return UI.column([
+				UI.spacer(), UI.image(picture.of(themes[theme.value], cell.value, MODES[mode.value])).align(LayoutAlign.Center),
+				UI.label(cell.value.name).font(Font.Caption).align(LayoutAlign.Center), UI.spacer(),
+			], gap = 4.0);
+		}, ItemLayout.Grid(CELL));
+		return UI.window(f"Themes: {theme.text}", 1000.0, 760.0).body(UI.column([UI.row([UI.picker(theme), UI.picker(mode, PickerStyle.Segments), UI.spacer()], gap = 12.0).pad(12.0), list.grow()], gap = 0.0));
+	}
+}
+
+const ThemeMode[3] MODES = [ThemeMode.Light, ThemeMode.Dark, ThemeMode.HighContrast];
+
+/// Every state of every piece. The names are the same for all themes.
+Vector<GalleryCell> allCells() {
+	Vector<GalleryCell> cells = [];
+	DrawnTheme plain = DrawnTheme();
+	for piece in allPieces() {
+		Vector<ShownState> states = statesOf(plain, piece, ThemeMode.Light);
+		for (i64 i = 0; i < states.length; i += 1) {
+			cells.push(GalleryCell(piece, i, f"{wordFor(piece)}: {states[i].name}"));
+		}
+	}
+	return cells;
+}
+
+/// The state with the number `state` of `piece`, on the ground of the theme's window.
+public Image pictureOf(DrawnTheme theme, Piece piece, i64 state, ThemeMode mode) {
+	ShownState shown = statesOf(theme, piece, mode)[state];
+	LookPictures pictures = LookPictures(theme);
+	return pictures.draw(shown.parts, shown.size, pictures.groundIn(mode), PICTURE_SCALE).forDisplay(PICTURE_SCALE);
+}
+
+/// All states of `piece` in one picture, from left to right.
+public Image lineOf(DrawnTheme theme, Piece piece, ThemeMode mode) {
+	Vector<PlacedPart> parts = [];
+	f64 x = 0.0;
+	f64 high = 0.0;
+	for state in statesOf(theme, piece, mode) {
+		for part in state.parts {
+			parts.push(PlacedPart(part.piece, Rect(part.place.x + x, part.place.y, part.place.width, part.place.height), part.part));
+		}
+		x += state.size.width;
+		high = Math.max(high, state.size.height);
+	}
+	LookPictures pictures = LookPictures(theme);
+	return pictures.draw(parts, Size(x, high), pictures.groundIn(mode), PICTURE_SCALE).forDisplay(PICTURE_SCALE);
+}

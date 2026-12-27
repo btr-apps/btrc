@@ -1,0 +1,259 @@
+//! LayoutTable: what a font says about letters beside each other. `GPOS` has how close two of them stand, and `GSUB` has other
+//! outlines for some letters.
+
+import Library.Fonts.FontPart;
+
+const i64 PAIRS = 2;
+const i64 MOVED_BY_ANOTHER = 9;
+const i64 SINGLE = 1;
+/// A letter that changes only between certain others.
+const i64 BETWEEN = 6;
+const i64 CHANGED_BY_ANOTHER = 7;
+/// What isn't in a class or a list.
+const u16 NOWHERE = 0xFFFF;
+
+/// The parts of `table` for the feature `tag`, each of the kind `kind`, one list for each lookup. `another` is the kind that only says where the
+/// part really is. It takes the writing system of Latin letters, or the one that a font has for all others.
+Vector<Vector<FontPart>> partsFor(FontPart table, string tag, i64 kind, i64 another) {
+	FontPart scripts = table.from(table.u16At(4));
+	FontPart features = table.from(table.u16At(6));
+	FontPart lookups = table.from(table.u16At(8));
+	Vector<Vector<FontPart>> found = [];
+	i64 scriptAt = -1;
+	i64 count = scripts.u16At(0);
+	scripts.require(2, count, 6);
+	for (i64 i = 0; i < count; i += 1) {
+		string name = string.fromBytes(scripts.bytes.subrange(2 + i * 6, 4));
+		if (name == "latn" || name == "DFLT" && scriptAt < 0) {
+			scriptAt = scripts.u16At(6 + i * 6);
+		}
+	}
+	if (scriptAt < 0) {
+		return found;
+	}
+	FontPart script = scripts.from(scriptAt);
+	i64 usualAt = script.u16At(0);
+	if (usualAt == 0) {
+		return found;
+	}
+	FontPart usual = script.from(usualAt);
+	i64 all = features.u16At(0);
+	features.require(2, all, 6);
+	Vector<i64> wanted = [];
+	for (i64 i = 0; i < usual.u16At(4); i += 1) {
+		i64 feature = usual.u16At(6 + i * 2);
+		if (feature >= all) {
+			throw FormatError("a writing system has a feature that isn't there");
+		}
+		if (string.fromBytes(features.bytes.subrange(2 + feature * 6, 4)) == tag) {
+			FontPart of = features.from(features.u16At(6 + feature * 6));
+			for (i64 j = 0; j < of.u16At(2); j += 1) {
+				i64 lookup = of.u16At(4 + j * 2);
+				if (!wanted.contains(lookup)) {
+					wanted.push(lookup);
+				}
+			}
+		}
+	}
+	wanted.sort();
+	for number in wanted {
+		if (number >= lookups.u16At(0)) {
+			throw FormatError("a feature has a lookup that isn't there");
+		}
+		Vector<FontPart> parts = partsIn(lookups, number, kind, another);
+		if (!parts.isEmpty) {
+			found.push(parts);
+		}
+	}
+	return found;
+}
+
+/// The parts of the kind `kind` in the lookup `number`.
+Vector<FontPart> partsIn(FontPart lookups, i64 number, i64 kind, i64 another) {
+	FontPart lookup = lookups.from(lookups.u16At(2 + number * 2));
+	Vector<FontPart> parts = [];
+	for (i64 i = 0; i < lookup.u16At(4); i += 1) {
+		FontPart part = lookup.from(lookup.u16At(6 + i * 2));
+		i64 partKind = lookup.u16At(0);
+		if (partKind == another) {
+			partKind = part.u16At(2);
+			part = part.from(part.u32At(4));
+		}
+		if (partKind == kind) {
+			parts.push(part);
+		}
+	}
+	return parts;
+}
+
+/// For each of `count` outlines its place in the list `list`, or `NOWHERE`.
+MemoryRange<u16> placesIn(FontPart list, i64 count) {
+	MemoryRange<u16> places = MemoryRange.allocate<u16>(count);
+	places.fill(NOWHERE);
+	i64 form = list.u16At(0);
+	i64 length = list.u16At(2);
+	if (form == 1) {
+		list.require(4, length, 2);
+		for (i64 i = 0; i < length; i += 1) {
+			i64 glyph = list.u16At(4 + i * 2);
+			if (glyph < count) {
+				places[glyph] = u16(i);
+			}
+		}
+		return places;
+	}
+	if (form != 2) {
+		throw FormatError("a list of outlines has an unknown form");
+	}
+	list.require(4, length, 6);
+	for (i64 i = 0; i < length; i += 1) {
+		i64 first = list.u16At(4 + i * 6);
+		i64 last = Math.min(list.u16At(6 + i * 6), count - 1);
+		i64 place = list.u16At(8 + i * 6);
+		for (i64 glyph = first; glyph <= last; glyph += 1) {
+			places[glyph] = u16(Math.min(place + glyph - first, i64(NOWHERE)));
+		}
+	}
+	return places;
+}
+
+/// For each of `count` outlines the number of its class in `classes`, which is 0 for those that aren't there.
+MemoryRange<u16> classesIn(FontPart classes, i64 count) {
+	MemoryRange<u16> found = MemoryRange.allocate<u16>(count);
+	i64 form = classes.u16At(0);
+	if (form == 1) {
+		i64 first = classes.u16At(2);
+		i64 length = classes.u16At(4);
+		classes.require(6, length, 2);
+		for (i64 i = 0; i < length && first + i < count; i += 1) {
+			found[first + i] = u16(classes.u16At(6 + i * 2));
+		}
+		return found;
+	}
+	if (form != 2) {
+		throw FormatError("the classes of the outlines have an unknown form");
+	}
+	i64 length = classes.u16At(2);
+	classes.require(4, length, 6);
+	for (i64 i = 0; i < length; i += 1) {
+		i64 last = Math.min(classes.u16At(6 + i * 6), count - 1);
+		for (i64 glyph = classes.u16At(4 + i * 6); glyph <= last; glyph += 1) {
+			found[glyph] = u16(classes.u16At(8 + i * 6));
+		}
+	}
+	return found;
+}
+
+/// The outlines that `table`, a `GSUB`, has in place of `glyphs` for the feature `tag`. One without another stays.
+Vector<i64> replaced(FontPart table, string tag, Vector<i64> glyphs, i64 count) {
+	Vector<i64> now = glyphs.clone();
+	for parts in partsFor(table, tag, SINGLE, CHANGED_BY_ANOTHER) {
+		replaceWith(parts, now, count);
+	}
+	return now;
+}
+
+/// Puts the outlines that one lookup has into `now`.
+void replaceWith(Vector<FontPart> parts, Vector<i64> now, i64 count) {
+	Vector<bool> isDone = [];
+	isDone.resize(now.length, false);
+	for part in parts {
+		MemoryRange<u16> places = placesIn(part.from(part.u16At(2)), count);
+		for (i64 i = 0; i < now.length; i += 1) {
+			u16 place = places[now[i]];
+			if (place == NOWHERE || isDone[i]) {
+				continue;
+			}
+			i64 other = part.u16At(0) == 1 ? (now[i] + part.u16At(4)) & 0xFFFF : part.u16At(6 + i64(place) * 2);
+			if (other < count) {
+				now[i] = other;
+				isDone[i] = true;
+			}
+		}
+	}
+}
+
+/// The outline that `table`, a `GSUB`, has in place of `glyph` where `left` and `right` are beside it, such as a higher colon between two digits.
+/// It's `glyph` itself if there is no other.
+i64 replacedBetween(FontPart table, string tag, i64 left, i64 glyph, i64 right, i64 count) {
+	for parts in partsFor(table, tag, BETWEEN, CHANGED_BY_ANOTHER) {
+		for part in parts {
+			i64 number = lookupBetween(part, left, glyph, right, count);
+			FontPart lookups = table.from(table.u16At(8));
+			if (number >= 0 && number < lookups.u16At(0)) {
+				Vector<i64> now = [glyph];
+				replaceWith(partsIn(lookups, number, SINGLE, CHANGED_BY_ANOTHER), now, count);
+				return now[0];
+			}
+		}
+	}
+	return glyph;
+}
+
+/// Which lookup changes `glyph` between `left` and `right`, as `part` says, or -1. One that looks farther than to the letter beside it doesn't.
+i64 lookupBetween(FontPart part, i64 left, i64 glyph, i64 right, i64 count) {
+	i64 form = part.u16At(0);
+	if (form == 3) {
+		return lookupByLists(part, left, glyph, right, count);
+	}
+	if (form != 2 || placesIn(part.from(part.u16At(2)), count)[glyph] == NOWHERE) {
+		return -1;
+	}
+	i64 own = classOf(part, 6, glyph, count);
+	i64 rulesAt = own < part.u16At(10) ? part.u16At(12 + own * 2) : 0;
+	if (rulesAt == 0) {
+		return -1;
+	}
+	i64 before = classOf(part, 4, left, count);
+	i64 after = classOf(part, 8, right, count);
+	FontPart rules = part.from(rulesAt);
+	for (i64 i = 0; i < rules.u16At(0); i += 1) {
+		i64 number = lookupByClasses(rules.from(rules.u16At(2 + i * 2)), before, after);
+		if (number >= 0) {
+			return number;
+		}
+	}
+	return -1;
+}
+
+/// The same for a part that has a list of outlines for each place.
+i64 lookupByLists(FontPart part, i64 left, i64 glyph, i64 right, i64 count) {
+	i64 at = 2;
+	for (i64 i = 0; i < 3; i += 1) {
+		i64 places = part.u16At(at);
+		i64 here = i == 0 ? left : i == 1 ? glyph : right;
+		if (places > 1 || places == 0 && i == 1 || places == 1 && placesIn(part.from(part.u16At(at + 2)), count)[here] == NOWHERE) {
+			return -1;
+		}
+		at += 2 + places * 2;
+	}
+	return firstLookup(part, at);
+}
+
+/// The same for one rule with the classes that the letters before and after have.
+i64 lookupByClasses(FontPart rule, i64 before, i64 after) {
+	i64 earlier = rule.u16At(0);
+	if (earlier > 1 || earlier == 1 && rule.u16At(2) != before) {
+		return -1;
+	}
+	i64 at = 2 + earlier * 2;
+	if (rule.u16At(at) != 1) {
+		return -1; // it changes several letters
+	}
+	i64 later = rule.u16At(at + 2);
+	if (later > 1 || later == 1 && rule.u16At(at + 4) != after) {
+		return -1;
+	}
+	return firstLookup(rule, at + 4 + later * 2);
+}
+
+/// The first of the changes that `part` lists at `at`, if it is one of the letter in the middle, or -1.
+i64 firstLookup(FontPart part, i64 at) {
+	return part.u16At(at) > 0 && part.u16At(at + 2) == 0 ? part.u16At(at + 4) : -1;
+}
+
+/// The class of `glyph` in the classes that `part` has at `at`. Without any, all outlines are in class 0.
+i64 classOf(FontPart part, i64 at, i64 glyph, i64 count) {
+	i64 classesAt = part.u16At(at);
+	return classesAt == 0 ? 0 : i64(classesIn(part.from(classesAt), count)[glyph]);
+}

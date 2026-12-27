@@ -1,0 +1,31 @@
+//! Letters are as much wider as macOS draws them, by their size and the brightness of their color.
+
+import Library.Image.Color;
+import Library.Testing.{Expect, Test};
+import Library.UI.Painter.WiderLetters;
+
+@test void theStepFollowsTheBrightness() {
+	// The grays where macOS goes on to the next step.
+	Vector<(i64, i64)> steps = [(0, 1), (99, 1), (100, 2), (164, 2), (165, 3), (207, 3), (208, 4), (240, 4), (241, 5), (255, 5)];
+	for each in steps {
+		var (gray, step) = each;
+		Expect.equal(i64(widerStepOf(Color(u8(gray), u8(gray), u8(gray)))), step, f"{gray}");
+	}
+	// Green looks brighter than red, and blue is dark.
+	Expect.equal(i64(widerStepOf(Color(255, 0, 0))), 2);
+	Expect.equal(i64(widerStepOf(Color(0, 255, 0))), 4);
+	Expect.equal(i64(widerStepOf(Color(0, 0, 255))), 1);
+	// How much of the ground shines through doesn't matter.
+	Expect.equal(i64(widerStepOf(Color(255, 255, 255, 60))), 5);
+}
+
+/// The numbers are measured: a bar in the system's font at these sizes, in black and in white.
+@test void strokesAreAsWideAsOnMacOS() {
+	Vector<(f64, f64, f64)> measured = [(18.0, 0.208, 0.569), (26.0, 0.302, 0.6), (34.0, 0.392, 0.592), (48.0, 0.557, 0.596), (96.0, 0.596, 0.596)];
+	for each in measured {
+		var (pixels, black, white) = each;
+		Expect.near(widerBy(1, pixels), black, 0.01);
+		Expect.near(widerBy(5, pixels), white, 0.01);
+	}
+	Expect.equal(widerBy(NOT_WIDER, 26.0), 0.0);
+}

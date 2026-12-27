@@ -1,0 +1,151 @@
+//! When a frame is late, by the rate of the display, and what waits for the GPU and what doesn't.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Concurrency.JobQueue;
+import Library.Core.Time.Clock;
+import Library.GPU.CommandEncoder;
+import Library.GPU.Device;
+import Library.GPU.Format;
+import Library.GPU.FrameStream;
+import Library.GPU.NativeDevice;
+import Library.GPU.PipelineDesc;
+import Library.GPU.ReadbackRing;
+import Library.GPU.RenderPassDesc;
+import Library.GPU.Settings;
+import Library.GPU.ShaderModule;
+import Library.GPU.Tile;
+import Library.GPU.TileStore;
+import Library.GPU.UploadRing;
+import Library.Testing.{Expect, Test};
+
+/// A kernel that runs for some hundredths of a second, in Metal's language, which only Apple's systems compile.
+string spinning() {
+	return string.join([
+		"#include <metal_stdlib>",
+		"using namespace metal;",
+		"kernel void spin(device float *a [[buffer(0)]], uint i [[thread_position_in_grid]]) { float x = a[i]; for (uint k = 0; k < 20000000; k++) { x = fma(x, 0.999f, 0.5f); } a[i] = x; }",
+	], "\n");
+}
+
+@test void framesAreTimedByTheExactRateOfTheDisplay() {
+	Test.prints([
+		"1 late, 16683350 ns, 59.94 Hz", "a display's refresh rate must be above 0 and at most 1000000000 Hz",
+		"a swapchain without a window knows no rate: true, 0 ns",
+	]);
+	// A frame of 16.7 ms fits the period of a 59.94 Hz display, and one of 16.8 ms doesn't.
+	FrameStream stream = FrameStream(59.94);
+	for (i64 i = 0; i < 2; i += 1) {
+		FrameSlot? slot = stream.acquireNextFrame(i, 1000);
+		if (slot != null) {
+			stream.present(slot, i + 1, 1000 + 16680000 + i * 10000);
+		}
+	}
+	Console.print(f"{stream.missedDeadlineCount} late, {i64(stream.refreshPeriodNs)} ns, {stream.displayRateHz || 0.0} Hz");
+	GPUDevice dev = GPUDevice.createSoftware();
+	try {
+		IGPUSwapchain chain = dev.createSwapchain(SwapchainDesc(8, 8));
+		try {
+			try {
+				chain.frameStream.displayRateHz = -1.0;
+			} catch (InvalidArgumentError e) {
+				Console.print(e.message());
+			}
+			Console.print(f"a swapchain without a window knows no rate: {chain.refreshRateHz == null}, {i64(chain.frameStream.refreshPeriodNs)} ns");
+		} finally {
+			chain.close();
+		}
+	} finally {
+		dev.close();
+	}
+}
+
+@test void aFrameThatTheGpuFinishesLateIsLate() {
+	Test.needs(TestNeed.GPU);
+	Test.needs(TestNeed.MacOS);
+	GPUDevice dev = openNativeDevice();
+	try {
+		GPUComputePipeline pipe = dev.createComputePipeline(ShaderModule.fromMSL("spin", GPUShaderStage.Compute, spinning(), 64), "spin");
+		try {
+			GPUBuffer a = dev.createBuffer(1024, BUFFER_USAGE_STORAGE);
+			try {
+				IGPUSwapchain chain = dev.createSwapchain(SwapchainDesc(16, 16));
+				try {
+					chain.frameStream.displayRateHz = 120.0;
+					i64 waited = 0;
+					for (i32 i = 0; i < 2; i += 1) {
+						SwapchainFrame? frame = chain.acquireNextDrawable(dev.queue.completedFence);
+						if (frame == null) {
+							throw StateError("no drawable");
+						}
+						GPUCommandEncoder enc = dev.createCommandEncoder("frame");
+						if (i == 0) {
+							enc.beginComputePass();
+							enc.setComputePipeline(pipe.id);
+							enc.bindBuffer(0, a.id);
+							enc.dispatch(4);
+							enc.endComputePass();
+						}
+						i64 submitted = dev.queue.submitAndPresent(enc.finish(), chain, frame);
+						i64 before = Clock.monotonicNanos();
+						dev.queue.waitFor(submitted);
+						if (i == 0) {
+							waited = Clock.monotonicNanos() - before;
+						}
+					}
+					FrameTiming slow = chain.frameStream[0];
+					string clocks = f"it took {slow.frameDurationNs} ns, and this thread waited {waited} ns";
+					Expect.isTrue(slow.overBudget, clocks);
+					Expect.greaterThan(slow.frameDurationNs, 8333333, clocks);
+				} finally {
+					chain.close();
+				}
+			} finally {
+				a.close();
+			}
+		} finally {
+			pipe.close();
+		}
+	} finally {
+		dev.close();
+	}
+}
+
+@test void readingAFinishedBufferDoesNotWaitForLaterWork() {
+	Test.needs(TestNeed.GPU);
+	Test.needs(TestNeed.MacOS);
+	Test.prints(["64 bytes, still running: true", "still running: false"]);
+	GPUDevice dev = openNativeDevice();
+	try {
+		GPUComputePipeline pipe = dev.createComputePipeline(ShaderModule.fromMSL("spin", GPUShaderStage.Compute, spinning(), 64), "spin");
+		try {
+			GPUBuffer busy = dev.createBuffer(1024, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC);
+			try {
+				GPUBuffer done = dev.createBuffer(64, BUFFER_USAGE_COPY_DST | BUFFER_USAGE_MAP_READ);
+				try {
+					GPUCommandEncoder copy = dev.createCommandEncoder("copy");
+					copy.copyBufferToBuffer(busy.id, 0, done.id, 0, 64);
+					dev.queue.waitFor(dev.queue.submit(copy.finish()));
+					GPUCommandEncoder enc = dev.createCommandEncoder("spin");
+					enc.beginComputePass();
+					enc.setComputePipeline(pipe.id);
+					enc.bindBuffer(0, busy.id);
+					enc.dispatch(4);
+					enc.endComputePass();
+					i64 later = dev.queue.submit(enc.finish());
+					i64 read = done.readBytes(0, 64).length;
+					Console.print(f"{read} bytes, still running: {dev.queue.poll() < later}");
+					busy.readBytes(0, 4);
+					Console.print(f"still running: {dev.queue.poll() < later}");
+				} finally {
+					done.close();
+				}
+			} finally {
+				busy.close();
+			}
+		} finally {
+			pipe.close();
+		}
+	} finally {
+		dev.close();
+	}
+}

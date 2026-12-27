@@ -15,6 +15,22 @@ os = ["linux"]
 modules = ["Library.Interop.Qt.RawSpeech"]
 load = ["libQt6Gui.so.6"]
 
+# The features of a font, which a Qt before 6.7 hasn't got.
+[[native.libraries]]
+os = ["linux"]
+modules = ["Library.Interop.Qt.RawFonts"]
+load = ["libQt6Gui.so.6"]
+
+[[native.bindings]]
+module = "Library.Interop.Qt.RawFonts"
+os = ["linux"]
+declarations = ["qt.toml"]
+thread = "ui"
+symbols = ["QFont_setFeature"]
+
+[native.bindings.overrides]
+QFont_setFeature = { of = "_ZN5QFont10setFeatureENS_3TagEj" }
+
 [[native.bindings]]
 module = "Library.Interop.Qt.Raw"
 os = ["linux"]
@@ -106,7 +122,7 @@ module = "Library.Interop.Qt.RawSpeech"
 os = ["linux"]
 declarations = ["qt.toml"]
 thread = "ui"
-symbols = ["QtWords3", "QtWords4", "QAccessible_of", "QVariant_make", "ownCast"]
+symbols = ["QtWords2", "QtWords3", "QtWords4", "QAccessible_of", "QVariant_make", "ownCast"]
 
 [native.bindings.resources]
 QtCastSlot = { types = ["QtSlot_ownCast"], ownership = "borrowed", nullable = true }
@@ -123,7 +139,8 @@ sig-type = "QtCode"
 closed-value = "0"
 calls = [{ symbol = "_ZN7QString11fromRawDataEPK5QCharx", fn = "address", name = "addressOfQtCastCall" }]
 
-# These two give more than one word, so their addresses come from functions that say where in a text a letter is: at the end of an empty one.
+# These two give more than one word. So their addresses come from a function that says where in a text a letter is, at the end of an empty one, and
+# from one that says where a text is without the spaces around it.
 [[native.bindings.callbacks]]
 name = "QtKeysCall"
 contextless = true
@@ -136,8 +153,8 @@ name = "QtAnswerCall"
 contextless = true
 sig-type = "QtAnswerCode"
 closed-value = "0"
-calls = [{ symbol = "_ZN9QtPrivate12qustrcasechrE11QStringViewDs", fn = "address", name = "addressOfQtAnswerCall" }]
+calls = [{ symbol = "_ZN9QtPrivate7trimmedE14QByteArrayView", fn = "address", name = "addressOfQtAnswerCall" }]
 
 [[platform.modules]]
 os = ["linux"]
-modules = ["Qt.btrc", "QtLives.btrc", "QtMemory.btrc", "QtObject.btrc", "QtSpeech.btrc", "QtTables.btrc", "QtValue.btrc"]
+modules = ["Qt.btrc", "QtLetters.btrc", "QtLives.btrc", "QtMemory.btrc", "QtObject.btrc", "QtSpeech.btrc", "QtTables.btrc", "QtValue.btrc"]

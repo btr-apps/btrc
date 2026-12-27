@@ -1,0 +1,220 @@
+//! PartRows: how each part of the controls of a window looks, and where it is in its control.
+
+import Library.Core.MemoryRange;
+import Library.Geometry.Rect;
+import Library.UI.Drawn.{ControlState, DrawnNode, DrawnSurfaces, RowPool};
+import Library.UI.Painter.{DrawList, Glass, LookRow, WiderLetters};
+import Library.UI.Themes.{Appearance, Look, Move, Part};
+import Library.UI.Themes.Motion.{LookRows, PlaceRows};
+
+/// How many parts a window can show at once, and how many of them can have a look of their own.
+const i64 MOST_PARTS = 8192;
+const i64 MOST_LOOKS = 2048;
+
+/// All parts of a window, by the row that each has for the painter. It asks the theme for a look only when the question is a new one, lets the
+/// look and the place go where they belong, and tells the painter how they are seen on the way.
+class PartRows {
+	const DrawList rows;
+	private const DrawnSurfaces surfaces;
+	Appearance appearance;
+	LookRows looks;
+	/// The first row is a plain one that belongs to the painter.
+	private const RowPool lookPool = RowPool(MOST_LOOKS, reserved = 1);
+	/// What was asked, and the row of its look, or -1 for a label that has the text of what it's on.
+	const Vector<Asked?> asked = [];
+	MemoryRange<i64> lookOf = MemoryRange.allocate<i64>(MOST_PARTS);
+	/// Where it is in its node.
+	const PlaceRows places = PlaceRows();
+	/// The step of `WiderLetters` for the text of each look, in the color that it has or goes to.
+	MemoryRange<u8> widerOf = MemoryRange.allocate<u8>(MOST_LOOKS);
+	/// For how many shadows it has room, outside and inside.
+	MemoryRange<i64> shadowsOf = MemoryRange.allocate<i64>(MOST_PARTS);
+	MemoryRange<i64> innerShadowsOf = MemoryRange.allocate<i64>(MOST_PARTS);
+	private MemoryRange<f32x4> row = MemoryRange.allocate<f32x4>(LOOK_VECTORS);
+	/// How many kinds of glass the list has, and the numbers of the one that is written next, or of an outline.
+	private i64 glassCount = 0;
+	private MemoryRange<f32x4> glass = MemoryRange.allocate<f32x4>(GLASS_VECTORS);
+	private MemoryRange<f32x4> outline = MemoryRange.allocate<f32x4>(SHAPE_VECTORS);
+
+	PartRows(DrawList rows, DrawnSurfaces surfaces, Appearance appearance) {
+		self.rows = rows;
+		self.surfaces = surfaces;
+		self.appearance = appearance;
+		self.looks = LookRows(appearance.mixing());
+		self.looks.fit(MOST_LOOKS);
+		self.asked.resize(MOST_PARTS, null);
+		self.places.fit(MOST_PARTS);
+		self.lookOf.fill(-1);
+	}
+
+	/// Takes another theme, or the same one for another person. All parts have been forgotten before.
+	void useAppearance(Appearance appearance) {
+		self.appearance = appearance;
+		self.looks = LookRows(appearance.mixing());
+		self.looks.fit(MOST_LOOKS);
+		self.glassCount = 0;
+	}
+
+	/// Tells the painter how the look `row` is seen now.
+	void write(i64 row) {
+		self.looks.copy(row, self.row);
+		if (self.surfaces.withLook(row) != null) {
+			// These three are numbers of its groups, so they count for all that is on it.
+			MemoryRange<LookRow> own = self.row.reinterpret<LookRow>();
+			LookRow look = own[0];
+			look.opacity = 1.0;
+			look.size = 1.0;
+			look.shift = f32x2(0.0);
+			own[0] = look;
+		}
+		self.rows.setLookVectors(row, self.row);
+		u32 shape = self.row.reinterpret<LookRow>()[0].shape;
+		if (shape > 0) {
+			self.looks.copyOutline(i64(shape) - 1, self.outline);
+			self.rows.setShape(i64(shape), self.outline);
+		}
+	}
+
+	/// Writes the outlines that have moved, and the kinds of glass that are new.
+	void writeForms() {
+		for (i64 i = 0; i < self.looks.outlineCount; i += 1) {
+			i64 row = self.looks.movingOutlineAt(i);
+			self.looks.copyOutline(row, self.outline);
+			self.rows.setShape(row + 1, self.outline);
+		}
+		while (self.glassCount < self.looks.glassLength) {
+			self.looks.copyGlass(self.glassCount, self.glass);
+			self.glassCount += 1;
+			self.rows.setGlass(self.glassCount, self.glass);
+		}
+	}
+
+	/// Lets the part `row` be at `place` in its control. What says a value glides there, and so do the edges of a pressed button and of those
+	/// beside it. With `room` the control gets another size because a button has other words, and its boxes go there on that move. All else is there
+	/// at once. What is on its way stays on it when something else about the control changes.
+	void showPlace(i64 row, Rect place, Piece piece, Part part, Move? room = null) {
+		Part? before = self.asked[row].part;
+		if (before != null && room != null) {
+			self.places.goBy(row, place, room);
+		} else if (before != null && isGliding(piece, before, part)) {
+			self.places.go(row, place, self.appearance, piece, part);
+		} else if (before == null || !self.places.isBoundFor(row, place)) {
+			self.places.put(row, place);
+		}
+	}
+
+	/// Lets the part `row` look as the theme says for `asked`: at once if it's new, and else on its way there.
+	void showPart(i64 row, Asked asked) {
+		Asked? before = self.asked[row];
+		if (before != null && before == asked) {
+			return;
+		}
+		Look look = self.lookFor(asked);
+		self.asked[row] = asked;
+		self.countShadows(row, look);
+		i64 own = self.lookOf[row];
+		DrawnSurface? surface = own < 0 ? null : self.surfaces.withLook(own);
+		if (surface != null && surface.isLeaving) {
+			// It goes on fading. If it comes back, it's asked again.
+			return;
+		}
+		// What depends on the size, such as a corner of half the height, is there at once like the size itself.
+		bool isResized = own >= 0 && before != null && asked.differsInSizeFrom(before) && !self.looks.isGoing(own);
+		if (own >= 0) {
+			self.widerOf[own] = widerStepOf(look.text.from);
+		}
+		if (own >= 0 && !isResized) {
+			self.looks.go(own, look, self.appearance, asked.piece, asked.part);
+			return;
+		}
+		if (own < 0) {
+			own = self.takeLook();
+			self.lookOf[row] = own;
+			self.widerOf[own] = widerStepOf(look.text.from);
+		}
+		self.looks.put(own, look, asked.part);
+		self.write(own);
+	}
+
+	/// How the theme and the app want the part `asked`. A caret isn't seen at every second beat, and what marks something isn't without a width.
+	Look lookFor(Asked asked) {
+		Look look = asked.own.over(self.appearance.look(asked.piece, asked.part));
+		bool isMark = asked.piece == Piece.Caret || asked.piece == Piece.Selection || asked.piece == Piece.SegmentThumb || asked.piece == Piece.TabMark;
+		bool isGone = asked.piece == Piece.Caret && asked.part.beat % 2 == 1 || isMark && asked.part.width <= 0.0;
+		return isGone ? look.faded(0.0) : look;
+	}
+
+	/// Lets the words on the part `row` look like `look` at once.
+	void putWords(i64 row, Look look, Part part) {
+		if (self.lookOf[row] < 0) {
+			self.lookOf[row] = self.takeLook();
+		}
+		self.widerOf[self.lookOf[row]] = widerStepOf(look.text.from);
+		self.looks.put(self.lookOf[row], look, part);
+		self.write(self.lookOf[row]);
+	}
+
+	/// A text with a part of its own moves with the look of the part that it's on: the text of a field, which is cut off at the field's ends, and
+	/// one that is less important, as the placeholder of a field, which has the color that the look has for such texts.
+	void showWords(i64 row, i64 on, Size size, bool isQuiet) {
+		self.places.put(row, Rect(0.0, 0.0, size.width, size.height));
+		Asked? box = self.asked[on];
+		if (box == null) {
+			return;
+		}
+		Asked asked = Asked(box.piece, box.part, box.own, isQuiet);
+		Asked? before = self.asked[row];
+		if (before != null && before == asked) {
+			return;
+		}
+		Look around = self.lookFor(box);
+		Look look = Look.bare(isQuiet ? around.quiet || around.text : around.text);
+		look.opacity = around.opacity;
+		self.asked[row] = asked;
+		if (self.lookOf[row] >= 0) {
+			self.widerOf[self.lookOf[row]] = widerStepOf(look.text.from);
+		}
+		// Another text isn't the same one in another color.
+		if (self.lookOf[row] >= 0 && before != null && before.isQuiet == isQuiet) {
+			self.looks.go(self.lookOf[row], look, self.appearance, asked.piece, asked.part);
+			return;
+		}
+		if (self.lookOf[row] < 0) {
+			self.lookOf[row] = self.takeLook();
+			self.widerOf[self.lookOf[row]] = widerStepOf(look.text.from);
+		}
+		self.looks.put(self.lookOf[row], look, asked.part);
+		self.write(self.lookOf[row]);
+	}
+
+	/// The row of a look that nobody has.
+	i64 takeLook() {
+		i64 look = self.lookPool.take(1);
+		if (look < 0) {
+			throw StateError(f"a window that we draw can't show more than {MOST_LOOKS} parts with a look of their own at once");
+		}
+		return look;
+	}
+
+	void forgetLook(i64 row) {
+		if (self.lookOf[row] >= 0) {
+			self.looks.forget(self.lookOf[row]);
+			self.lookPool.give(self.lookOf[row], 1);
+			self.lookOf[row] = -1;
+		}
+	}
+
+	/// Keeps for how many shadows the part `row` needs room: as many as the look with the most of them had.
+	void countShadows(i64 row, Look look) {
+		self.shadowsOf[row] = Math.max(self.shadowsOf[row], shadowCountOf(look, false));
+		self.innerShadowsOf[row] = Math.max(self.innerShadowsOf[row], shadowCountOf(look, true));
+	}
+
+	/// Forgets the part `row`, whose node is gone or has fewer parts now.
+	void forgetPart(i64 row) {
+		self.forgetLook(row);
+		self.asked[row] = null;
+		self.shadowsOf[row] = 0;
+		self.innerShadowsOf[row] = 0;
+	}
+}

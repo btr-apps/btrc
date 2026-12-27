@@ -1,0 +1,5 @@
+# Tests of the reader of fonts. data/letters.txt has pictures of letters that FreeType 2.14.3 made at 16 times the size, and data/lines.txt the
+# lengths of lines from HarfBuzz 13.2.1, in the units of each font.
+[package]
+name = "FontsTests"
+stdlib = ["Library.Core", "Library.Fonts", "Library.Fonts.System", "Library.System", "Library.Testing"]

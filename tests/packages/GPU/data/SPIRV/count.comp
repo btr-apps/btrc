@@ -1,0 +1,6 @@
+#version 450
+layout(local_size_x = 1) in;
+layout(binding = 0) buffer Out { uvec4 found; };
+layout(binding = 16) uniform utexture2D from;
+layout(binding = 32) uniform sampler how;
+void main() { found = textureLod(usampler2D(from, how), vec2(0.5), 0.0); }

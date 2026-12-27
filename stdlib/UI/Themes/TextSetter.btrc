@@ -1,0 +1,523 @@
+//! TextSetter: how wide and high a text is in a theme's font, and where each of its letters goes.
+
+import Library.Core.Concurrency.AtomicSlot;
+import Library.Core.IError;
+import Library.Core.Reactive.{Background, State};
+import Library.Fonts.{CaretLine, FontFace, FontFamily, FontFile, JoinedLetters, KeySigns};
+import Library.Fonts.System.{InstalledFont, SystemLetters};
+import Library.Geometry.Rect;
+import Library.System.App;
+import Library.UI.Layout.TextLines;
+import Library.UI.ThemeCatalog;
+import Library.UI.Themes.{DrawnTheme, Part, TextStyle};
+
+const i64 ELLIPSIS = 0x2026;
+/// Wider than any text, for one that never breaks by itself.
+const f64 ANY_WIDTH = 1e12;
+/// A place that comes out this much too narrow, in points, still counts as wide enough: a layout adds and takes away what `measure` returned.
+const f64 ROUNDING = 0.01;
+/// The lines of the signs of keys are this wide, as part of the text's size, and so much wider with each of the steps from weight 100 to 900.
+const f64 KEY_PEN = 0.018;
+const f64 KEY_PEN_GROWS = 0.0155;
+const i64 KEY_WEIGHTS = 9;
+/// From this weight on the system draws its letters in bold.
+const f64 BOLD = 600.0;
+
+/// A text's letters in their places. Whoever shows a text keeps one and has it filled again when the text or its place changes, and then it asks
+/// for no memory unless the text is longer than all before.
+public class PlacedText {
+	/// The font to draw them with, or null while it's loaded. Then there are no letters either.
+	public FontFace? face = null;
+	/// The size to draw them in, in points. It's not always that of the style, since a font that stands in for another is set larger or smaller.
+	public f64 size = 0.0;
+	/// From left to right and from top to bottom, without the spaces.
+	public const Vector<PlacedGlyph> glyphs = [];
+
+	public PlacedText() {}
+}
+
+/// A text's font as it is here, with the numbers for its lines.
+struct TextSetting {
+	const FontFace? face;
+	const LineSetting line;
+	/// From the top of a line to its baseline, in points.
+	const f64 baseline;
+}
+
+/// A line as it's set: its bytes up to before `end`, without the spaces that it ends with, and where the next one starts, or -1.
+struct SetLine {
+	const i64 end;
+	const i64 next;
+	const f64 width;
+	/// Whether three dots follow.
+	const bool isCut = false;
+}
+
+/// Sets texts in the fonts of themes. An app has one for all its windows, since it keeps the fonts that it has loaded.
+///
+/// Where the system has a theme's own family, it's read from there, and the font that ships with the theme isn't loaded.
+///
+/// A font is loaded in the background when a text needs it for the first time. Until it's there, the text has the nearest weight of its family.
+/// Without any of the family, `measure` counts all letters as equally wide, and `set` places none. `changed` goes up when a font has come, so a
+/// view that reads it is laid out again. `prepare` and `DrawnBackend.isReady` see to it that nobody sees a window without its letters.
+public class TextSetter {
+	/// How many fonts have come so far.
+	public const State<i64> changed;
+	private const Vector<LoadedFont> fonts = [];
+	private const Vector<LoadedFace> faces = [];
+	/// What the fonts lack, for texts of the weights 100 to 900.
+	private const Vector<OtherLetters> others = [];
+	private const SystemLetters regular;
+	private const SystemLetters bold;
+
+	public TextSetter() {
+		State<i64> changed = State<i64>(0);
+		SystemLetters regular = SystemLetters(false, changed);
+		SystemLetters bold = SystemLetters(true, changed);
+		self.changed = changed;
+		self.regular = regular;
+		self.bold = bold;
+		for (i64 step = 1; step <= KEY_WEIGHTS; step += 1) {
+			self.others.push(OtherLetters(KeySigns(KEY_PEN + f64(step) * KEY_PEN_GROWS), f64(step) * 100.0 >= BOLD ? bold : regular));
+		}
+	}
+
+	/// How much room `text` takes. Its lines are at most `width` wide, and there are at most `lines` of them, or as many as it needs if that's 0.
+	/// The width is that of its longest line, without the space after its last letter. A text without letters has the height of a line.
+	@ui public Size measure(TextStyle style, string text, f64 width = ANY_WIDTH, i64 lines = 0) {
+		TextSetting setting = self.settingOf(style);
+		f64 widest = 0.0;
+		i64 count = 0;
+		i64 at = 0;
+		while (at >= 0) {
+			SetLine line = lineAt(setting, text, at, width, count + 1 == lines);
+			widest = Math.max(widest, line.width);
+			at = line.next;
+			count += 1;
+		}
+		return Size(widest, f64(count) * style.line);
+	}
+
+	/// Fills `into` with the letters of `text` in `area`, from its top down, in the same lines that `measure` counts for its width. What doesn't
+	/// fit into `lines` ends with three dots; 0 is as many lines as it needs. In an app that's read from right to left, a text starts on the right.
+	@ui public void set(TextStyle style, string text, Rect area, TextAlign align, i64 lines, PlacedText into, bool isRightToLeft = false) {
+		TextSetting setting = self.settingOf(style);
+		FontFace? face = setting.face;
+		into.glyphs.truncate(0);
+		into.face = face;
+		into.size = setting.line.size;
+		if (face == null) {
+			return;
+		}
+		i64 count = 0;
+		i64 at = 0;
+		while (at >= 0) {
+			SetLine line = lineAt(setting, text, at, area.width, count + 1 == lines);
+			f64 free = area.width - line.width;
+			f64 left = align == TextAlign.Center ? free * 0.5 : (align == TextAlign.End) != isRightToLeft ? free : 0.0;
+			f64 y = area.y + f64(count) * style.line + setting.baseline;
+			f64 length = face.setLine(text, at, line.end, setting.line, into.glyphs, area.x + left, y);
+			if (line.isCut) {
+				// The dots stand where they'd stand as a part of the line, so the line is set once more only as far as numbers go.
+				FontPen pen = penAfter(setting, text, at, line.end);
+				pen.add(ELLIPSIS);
+				into.glyphs.push(pen.placed(area.x + left, y, line.end));
+			}
+			at = line.next;
+			count += 1;
+		}
+	}
+
+	/// How far below the top of a line in `style` its letters stand.
+	@ui public f64 baselineOf(TextStyle style) {
+		return self.settingOf(style).baseline;
+	}
+
+	/// Has `into` read `text`, which is one line, for a caret in it.
+	@ui public void readLine(TextStyle style, string text, CaretLine into) {
+		TextSetting setting = self.settingOf(style);
+		into.read(setting.face, text, setting.line);
+	}
+
+	/// The font for `style`, if it's there, and the numbers for its lines. A font that isn't is loaded.
+	@ui private TextSetting settingOf(TextStyle style) {
+		Typeface? type = style.face;
+		if (type == null) {
+			return TextSetting(null, LineSetting(style.size, style.tracking, style.wordSpace, style.hasEqualDigits), style.line * 0.75 - style.raised);
+		}
+		FontFamily? installed = type.installed;
+		if (installed != null) {
+			FontSource own = installed.sourceFor(style.weight);
+			LoadedFont font = self.fontFor(own, true);
+			if (font.error == "") {
+				var (weight, cut) = own.axesFor(style.weight, style.cut || style.size);
+				LineSetting line = LineSetting(style.size, style.tracking, style.wordSpace, style.hasEqualDigits, self.othersFor(style.weight));
+				return settingWith(style, self.faceFor(font, installed, weight, cut), line, null, null);
+			}
+		}
+		Fit fit = type.fitFor(style.weight, style.size);
+		f64 size = style.size * type.size;
+		f64? own = type.cut;
+		f64? asked = style.cut;
+		FontSource source = type.shipped.sourceFor(style.weight);
+		var (axis, cut) = source.axesFor(fit.axis, own != null ? own : asked != null ? asked : style.size);
+		// The numbers of the style are parts of its own size, and those of a line are parts of the font's.
+		LineSetting line = LineSetting(size, (style.tracking + fit.tracking) / type.size, (style.wordSpace + fit.wordSpace) / type.size, style.hasEqualDigits, self.othersFor(style.weight));
+		return settingWith(style, self.faceFor(self.fontFor(source, false), type.shipped, axis, cut), line, type.ascent, type.descent);
+	}
+
+	/// Has the system draw the letters that texts have asked for since the last time. Whoever draws a frame calls it at the end.
+	@ui public void askSystem() {
+		self.regular.send();
+		self.bold.send();
+	}
+
+	/// What a text as heavy as `weight` gets from elsewhere.
+	@ui private OtherLetters othersFor(f64 weight) {
+		return self.others[Math.clamp(i64(Math.round(weight / 100.0)), 1, KEY_WEIGHTS) - 1];
+	}
+
+	/// `font` at a weight and a cut. While that is made, it's the one of `family` that is nearest to it, or null without any.
+	@ui private FontFace? faceFor(LoadedFont font, FontFamily family, f64 axis, f64 cut) {
+		FontFace? nearest = null;
+		f64 least = Math.inf();
+		bool isAsked = false;
+		for face in self.faces {
+			FontFace? made = face.face;
+			bool isSame = face.source.file == font.source.file && face.axis == axis && face.cut == cut;
+			if (isSame && made != null) {
+				return made;
+			}
+			isAsked = isAsked || isSame;
+			f64 distance = Math.abs(face.axis - axis) + Math.abs(face.cut - cut);
+			if (made != null && distance < least && family.has(face.source)) {
+				nearest = made;
+				least = distance;
+			}
+		}
+		if (!isAsked) {
+			LoadedFace made = LoadedFace(font.source, axis, cut, self.changed);
+			self.faces.push(made);
+			font.give(made);
+		}
+		return nearest;
+	}
+
+	/// Starts to load the fonts that `theme` has for the texts of a window. An app does it before anything else: they are read while the window is
+	/// made, and are there for its first frame.
+	@ui public void prepare(DrawnTheme theme, ThemeMode mode) {
+		Part part = Part();
+		part.theme = theme;
+		part.mode = mode;
+		for role in [Font.Body, Font.Headline, Font.LargeTitle, Font.Title, Font.Subheadline, Font.Caption] {
+			self.settingOf(theme.text(Piece.Window, role, TextUse.Control, part));
+		}
+		self.settingOf(theme.text(Piece.Button, Font.Body, TextUse.Control, part));
+	}
+
+	/// The font of `source`, which the system has if `isInstalled`, and otherwise the app.
+	@ui private LoadedFont fontFor(FontSource source, bool isInstalled) {
+		for font in self.fonts {
+			if (font.source.file == source.file) {
+				return font;
+			}
+		}
+		LoadedFont font = LoadedFont(source, isInstalled, self.changed);
+		self.fonts.push(font);
+		font.load();
+		return font;
+	}
+
+	/// Whether a font or a letter that a text needs is still on its way.
+	@ui public bool isWaiting {
+		get {
+			if (self.regular.isWaiting || self.bold.isWaiting) {
+				return true;
+			}
+			for face in self.faces {
+				if (face.isWaiting) {
+					return true;
+				}
+			}
+			return false;
+		}
+	}
+
+	/// Why a font isn't there, for whoever looks for a text that nobody sees, or "". One of the system's own that can't be read has another in its
+	/// place.
+	@ui public string error {
+		get {
+			for font in self.fonts {
+				if (font.error != "" && !font.isInstalled) {
+					return font.error;
+				}
+			}
+			for face in self.faces {
+				if (face.error != "") {
+					return face.error;
+				}
+			}
+			return self.regular.error != "" ? self.regular.error : self.bold.error;
+		}
+	}
+}
+
+/// What the fonts lack: the signs of keys, which are drawn here, and all else from the system.
+class OtherLetters implements ILetterSource {
+	private const KeySigns keys;
+	private const SystemLetters system;
+
+	OtherLetters(KeySigns keys, SystemLetters system) {
+		self.keys = keys;
+		self.system = system;
+	}
+
+	public OtherLetter? letterFor(string text, i64 start, i64 end, f64 size) {
+		OtherLetter? key = self.keys.letterFor(text, start, end, size);
+		return key != null ? key : self.system.letterFor(text, start, end, size);
+	}
+}
+
+/// Ends work in the background whose result nobody needs any more, because the last window with these fonts has closed.
+void leave(Run? work) {
+	try {
+		work?.cancel();
+	} catch (IError ignored) {}
+}
+
+/// How a text of `style` is set with `face`, whose lines go as far up and down as the font says, unless `ascent` and `descent` do.
+TextSetting settingWith(TextStyle style, FontFace? face, LineSetting line, f64? ascent, f64? descent) {
+	if (face == null) {
+		return TextSetting(null, line, style.line * 0.75 - style.raised);
+	}
+	f64 above = ascent != null ? ascent * style.size : face.ascent * line.size;
+	f64 below = descent != null ? descent * style.size : face.descent * line.size;
+	return TextSetting(face, line, (style.line - above - below) * 0.5 + above - style.raised);
+}
+
+/// A font, and what has become of it. The work that loads it doesn't keep it, so it goes when nobody else has it.
+class LoadedFont {
+	const FontSource source;
+	/// Whether it's the system's own. Then no file of the app is read.
+	const bool isInstalled;
+	string error { get; private set; } = "";
+	/// All faces are made from this one, and nothing in it changes.
+	private FontFile? file = null;
+	private Run? loading = null;
+	/// The faces that are made from it when it's there.
+	private const Vector<LoadedFace> waiting = [];
+	private const State<i64> changed;
+
+	LoadedFont(FontSource source, bool isInstalled, State<i64> changed) {
+		self.source = source;
+		self.isInstalled = isInstalled;
+		self.changed = changed;
+	}
+
+	/// Reads it in the background, and then has the faces made that wait for it.
+	@ui void load() {
+		if (self.isInstalled) {
+			string name = self.source.file;
+			self.read(() => FontFile(readInstalledFont(name)));
+			return;
+		}
+		Run loading = App.file(self.source.file).load((bytes) => {
+			AtomicSlot<MemoryRange<u8>> handed = AtomicSlot<MemoryRange<u8>>(bytes.clone());
+			@weak(self)?.read(() => FontFile(handed.take()));
+		});
+		self.follow(loading);
+	}
+
+	@ui private void read(@send Function<FontFile()> read) {
+		self.follow(Run.start<FontFile>(read, (file) => {
+			@weak(self)?.take(file);
+		}));
+	}
+
+	@ui private void follow(Run loading) {
+		self.loading = loading;
+		loading.whenDone((ended) => {
+			@weak(self)?.finish(ended.error);
+		});
+	}
+
+	@ui private void take(FontFile file) {
+		self.file = file;
+		for face in self.waiting {
+			face.make(file, self);
+		}
+		self.waiting.truncate(0);
+	}
+
+	/// Keeps why it can't be used, if `error` says so.
+	void finish(string error) {
+		if (error == "") {
+			return;
+		}
+		self.error = error;
+		for face in self.waiting {
+			face.fail(error);
+		}
+		self.waiting.truncate(0);
+		if (self.isInstalled) {
+			// All texts are set again, and take the font that ships with the theme.
+			self.changed.value += 1;
+		}
+	}
+
+	/// Has `face` made, now or when the font is there.
+	@ui void give(LoadedFace face) {
+		FontFile? file = self.file;
+		if (file != null) {
+			face.make(file, self);
+		} else if (self.error != "") {
+			face.fail(self.error);
+		} else {
+			self.waiting.push(face);
+		}
+	}
+
+	~LoadedFont() {
+		leave(self.loading);
+	}
+}
+
+/// A font at one weight and cut, and what has become of it.
+class LoadedFace {
+	const FontSource source;
+	const f64 axis;
+	const f64 cut;
+	FontFace? face { get; private set; } = null;
+	string error { get; private set; } = "";
+	private const State<i64> changed;
+	private Run? making = null;
+
+	LoadedFace(FontSource source, f64 axis, f64 cut, State<i64> changed) {
+		self.source = source;
+		self.axis = axis;
+		self.cut = cut;
+		self.changed = changed;
+	}
+
+	bool isWaiting { get => self.face == null && self.error == ""; }
+
+	/// Makes it in the background from `file`, which `font` has. The axes of the system's font have other numbers than the weights of a text.
+	@ui void make(FontFile file, LoadedFont font) {
+		bool isInstalled = font.isInstalled;
+		string name = self.source.file;
+		f64 axis = self.axis;
+		f64 cut = self.cut;
+		Run making = Run.start<FaceNumbers>(() => file.numbersAt(isInstalled ? installedAxes(name, axis, cut) : settingsOf(axis, cut)), (numbers) => {
+			@weak(self)?.take(FontFace(file, numbers));
+		});
+		self.making = making;
+		making.whenDone((ended) => {
+			@weak(self)?.fail(ended.error);
+			if (isInstalled) {
+				// Then the font that ships with the theme takes the place of all its weights.
+				@weak(font)?.finish(ended.error);
+			}
+		});
+	}
+
+	@ui private void take(FontFace face) {
+		self.face = face;
+		self.changed.value += 1;
+	}
+
+	/// Keeps why there is no font, if `error` says so.
+	void fail(string error) {
+		self.error = error == "" ? "" : f"{self.source.file}: {error}";
+	}
+
+	~LoadedFace() {
+		leave(self.making);
+	}
+}
+
+/// The line of `text` that starts at `start` and is at most `width` wide. It ends after a word, or within one that is longer than a line, and has
+/// at least one letter. If it's the last that there's room for and the text goes on, three dots end it.
+@ui SetLine lineAt(TextSetting setting, string text, i64 start, f64 width, bool isLast) {
+	f64 most = width + ROUNDING;
+	FontPen pen = FontPen(setting.face, setting.line);
+	i64 at = start;
+	// Up to the last letter, and up to where the line can end.
+	i64 end = start;
+	f64 endWidth = 0.0;
+	i64 breakEnd = start;
+	f64 breakWidth = 0.0;
+	i64 breakNext = start;
+	i32 before = ' ';
+	while (at < text.length) {
+		if (text.byteAt(at) == '\n') {
+			return isLast ? cutLineAt(setting, text, start, width) : SetLine(end, at + 1, endWidth);
+		}
+		TextLetter letter = wholeAt(text, at);
+		if (isBreakingSpace(letter.code)) {
+			pen.addText(text, at, letter.end);
+			at = letter.end;
+			breakEnd = end;
+			breakWidth = endWidth;
+			breakNext = at;
+			before = ' ';
+			continue;
+		}
+		if (before != ' ' && breaksBetween(before, letter, end - breakNext > 1)) {
+			breakEnd = at;
+			breakWidth = endWidth;
+			breakNext = at;
+		}
+		pen.addText(text, at, letter.end);
+		if (pen.length > most && at > start) {
+			if (isLast) {
+				return cutLineAt(setting, text, start, width);
+			}
+			return breakNext > start ? SetLine(breakEnd, breakNext, breakWidth) : SetLine(at, at, endWidth);
+		}
+		at = letter.end;
+		end = at;
+		endWidth = pen.length;
+		before = letter.code;
+	}
+	return SetLine(end, -1, endWidth);
+}
+
+/// The start of the line at `start`, as far as it fits with three dots after it.
+@ui SetLine cutLineAt(TextSetting setting, string text, i64 start, f64 width) {
+	f64 most = width + ROUNDING;
+	FontPen pen = FontPen(setting.face, setting.line);
+	FontPen dots = pen;
+	dots.add(ELLIPSIS);
+	i64 at = start;
+	i64 end = start;
+	f64 endWidth = dots.length;
+	while (at < text.length && text.byteAt(at) != '\n') {
+		TextLetter letter = wholeAt(text, at);
+		pen.addText(text, at, letter.end);
+		at = letter.end;
+		if (isBreakingSpace(letter.code)) {
+			continue;
+		}
+		dots = pen;
+		dots.add(ELLIPSIS);
+		if (dots.length > most) {
+			break;
+		}
+		end = at;
+		endWidth = dots.length;
+	}
+	return SetLine(end, -1, endWidth, true);
+}
+
+/// A pen after the bytes of `text` from `start` to before `end`.
+@ui FontPen penAfter(TextSetting setting, string text, i64 start, i64 end) {
+	FontPen pen = FontPen(setting.face, setting.line);
+	pen.addText(text, start, end);
+	return pen;
+}
+
+/// The letter at the byte `at` of `text`, or the word there if its letters join.
+@ui TextLetter wholeAt(string text, i64 at) {
+	TextLetter letter = letterAt(text, at);
+	return isJoined(i64(letter.code)) ? TextLetter(letter.code, letter.columns, wholeEnd(text, at)) : letter;
+}

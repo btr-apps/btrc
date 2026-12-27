@@ -117,14 +117,14 @@ public class AudioEngine {
 		return controls;
 	}
 
-	/// Plays the WAV or FLAC file at `path` when `play` is called, on the default device and at the file's own rate. It returns before the
+	/// Plays the WAV, FLAC or MP3 file at `path` when `play` is called, on the default device and at the file's own rate. It returns before the
 	/// file is open: `duration` is 0.0 until then, and `failure` says why it can't be. `whenEnded` is called when the last sample has
 	/// passed the speaker, such as to go on with the next file of a list.
 	public AudioPlayer openFile(string path, @ui Function<void()>? whenEnded = null) {
 		return AudioPlayer(self.newStream(AudioEndpoint(), null), self.requests, path, whenEnded);
 	}
 
-	/// Records what a microphone or an instrument gives into a new WAV or FLAC file, as the end of `path` says, from now until `stop`. Without
+	/// Records what a microphone or an instrument gives into a new WAV, FLAC or MP3 file, as the end of `path` says, from now until `stop`. Without
 	/// `input` it's the default device. It returns before the device is open. `whenSaved` is called when the file is finished, such
 	/// as to show it in a list. A name that is taken already is refused, in `failure`.
 	///

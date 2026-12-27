@@ -1,4 +1,4 @@
-//! AudioReader: the sound of a WAV or FLAC file part by part, for one that is longer than memory should hold.
+//! AudioReader: the sound of a WAV, FLAC or MP3 file part by part, for one that is longer than memory should hold.
 //! ```btrc
 //! import Library.Audio.{AudioReader, SampleFormat, WAVCodec};
 //!
@@ -15,6 +15,7 @@
 
 import Library.Audio.FLACFrameDecoder;
 import Library.Audio.FLACReader;
+import Library.Audio.MP3Reader;
 import Library.Audio.WAVReader;
 import Library.Core.Bytes.Bytes;
 
@@ -69,7 +70,8 @@ public interface IAudioReader {
 	i64 read(Vector<MemoryRange<f32>> out, i64 offset, i64 frames);
 }
 
-/// Opens a file by what it starts with, whatever its name is. It throws a `FormatError` when it's neither WAV nor FLAC.
+/// Opens a file by what it starts with, whatever its name is. It throws a `FormatError` when it's neither WAV nor FLAC
+/// nor MP3.
 public IAudioReader openAudio(IAudioBytes bytes) {
 	MemoryRange<u8> start = MemoryRange.allocate<u8>(4);
 	if (bytes.readAt(0, start) == 4) {
@@ -79,8 +81,11 @@ public IAudioReader openAudio(IAudioBytes bytes) {
 		if (WAVLayout.begins(Bytes.readU32LE(start, 0))) {
 			return WAVReader(bytes);
 		}
+		if (beginsLikeMP3(Bytes.readU32BE(start, 0))) {
+			return MP3Reader(bytes);
+		}
 	}
-	throw FormatError("this isn't a WAV or a FLAC file");
+	throw FormatError("this isn't a WAV, a FLAC or an MP3 file");
 }
 
 /// Where the speakers of a sound usually stand that doesn't say it, for 1 to 8 channels: what FLAC says of its channels (RFC 9639,

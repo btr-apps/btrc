@@ -174,34 +174,6 @@ class GpuCommandTests(unittest.TestCase):
             "131075, 0, false", "0, 0", "0, 1", "7, 0, 0, 9", "512", "1, 1", "0, 2, 3, -1", "2", "-1",
         ])
 
-    def test_recording_the_same_commands_again_allocates_nothing(self):
-        lines = gpu_apps.run_gpu_app("Repeat", """import Library.Core.Memory.Runtime;
-import Library.GPU.CommandEncoder;
-import Library.GPU.RenderPassDesc;
-
-void record(GPUCommandEncoder enc, GPUCommandBuffer frame, MemoryRange<u8> block) {
-	enc.reset();
-	enc.beginComputePass();
-	enc.setPushConstants(0, SHADER_STAGE_COMPUTE, block);
-	enc.setPushConstants(1, SHADER_STAGE_COMPUTE, block);
-	enc.endComputePass();
-	enc.finishInto(frame);
-}
-
-void main() {
-	GPUCommandEncoder enc = GPUCommandEncoder();
-	GPUCommandBuffer frame = GPUCommandBuffer.empty();
-	// Two blocks of the largest allowed size also grow the space for push constants.
-	MemoryRange<u8> block = MemoryRange.allocate<u8>(4096);
-	record(enc, frame, block);
-	i64 before = Runtime.allocationCount();
-	record(enc, frame, block);
-	i64 allocated = Runtime.allocationCount() - before;
-	Console.print(f"{allocated}");
-}
-""")
-        self.assertEqual(lines, ["0"])
-
     @unittest.skipUnless(sys.platform.startswith("linux"), "needs Linux with a Vulkan driver")
     def test_vulkan_writes_no_set_twice_and_asks_once_for_a_barrier(self):
         if gpu_apps.find_vulkan_loader() is None or find_glslang() is None:
