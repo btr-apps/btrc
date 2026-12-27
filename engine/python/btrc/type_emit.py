@@ -3,6 +3,7 @@
 from collections.abc import Iterable
 
 from . import layout, read_only, releases
+from .inference import Core
 from .loader import HELPER, Type, renamed
 from .reader import LanguageError
 from .symbol_table import value_parts
@@ -75,6 +76,14 @@ class TypeWriter:
         else:  # its declaration has the rest
             self.includes.update(emit.includes)
         return text
+
+    def use(self, core: Core, emit: Emit) -> None:
+        """Adds what a use of a node's feature needs in the sections of the file."""
+        if emit.needs:
+            saved_lines, self.emit_lines = self.emit_lines, False
+            self.need(emit, (each.fill(lambda slot: self.slot(core, slot)[0]) for _, each in emit.needs),
+                      after=[self.value_dep(each) for each in core.types.values() if isinstance(each, str)])
+            self.emit_lines = saved_lines
 
     def need(self, emit: Emit, texts: Iterable[str], symbol: str = "", after: Iterable[str | None] = ()) -> None:
         """Adds the headers of a template and its `texts` for the sections of the file. Each comes after what filling it

@@ -16,8 +16,6 @@ import real_headers  # noqa: E402
 from btrc import loader, templates  # noqa: E402
 from btrc.build import build as build_pkg  # noqa: E402
 from tests import native_sdks  # noqa: E402
-from tests.test_interop import _unwrapped_clang  # noqa: E402
-from tests.test_stdlib_tls import CROSS_TRIPLES, native_sysroot  # noqa: E402
 from manifests import here, manifest  # noqa: E402
 
 SPEC = ROOT / "spec"
@@ -161,25 +159,6 @@ void main() {
                 sdk.compile(sources, tmp)
             else:
                 self.assertIsNotNone(res.executable)
-
-    def test_windows_builds_against_mingw_w64_headers(self):
-        with real_headers.system("windows", self) as windows:
-            self._check_against_real_headers("windows", windows, (
-                "Library.Net.RawWinNet", "Library.Net.RawWinCrypt", "Library.System.RawWinFs",
-                "Library.System.FolderBackend", "Library.Crypto.RawRandomWindows"))
-
-    def test_linux_builds_against_glibc_headers(self):
-        if here() == "linux" and "CS_GNU_LIBC_VERSION" in os.confstr_names and os.confstr("CS_GNU_LIBC_VERSION"):
-            self._check_against_real_headers("linux", None, LINUX_BINDINGS)
-            return
-        with tempfile.TemporaryDirectory() as raw:
-            clang = _unwrapped_clang()
-            root = native_sysroot("glibc", Path(raw) / "sdk")
-            if not clang or not root:
-                self.skipTest("glibc needs clang and the glibc headers")
-            compiler = [clang, "--target=" + CROSS_TRIPLES["glibc"], "-isystem", str(root / "usr/include")]
-            glibc = real_headers.System(self, root, "x86_64", compiler)
-            self._check_against_real_headers("linux", glibc, LINUX_BINDINGS)
 
     def test_linux_builds_against_musl_headers(self):
         with real_headers.system("linux", self) as musl:

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -23,21 +22,6 @@ from manifests import manifest  # noqa: E402
 SPEC = ROOT / "spec"
 CORE = ROOT / "stdlib" / "Core"
 STDLIB = ROOT / "stdlib"
-
-
-def _unwrapped_clang() -> str | None:
-    """Finds the unwrapped clang binary (Nix's cc-wrapper injects host-only flags on cross targets)."""
-    for cand in ("clang", "cc"):
-        exe = build.executable_on_path(cand)
-        if not exe:
-            continue
-        out = subprocess.run([exe, "--version"], capture_output=True, text=True).stdout
-        for line in out.splitlines():
-            if line.startswith("InstalledDir:"):
-                raw = Path(line.split(":", 1)[1].strip()) / "clang"
-                if raw.is_file():
-                    return str(raw)
-    return None
 
 
 def _make_consumer(tmp: Path, name: str, deps: list[tuple[str, Path]], files: dict[str, str]) -> Path:

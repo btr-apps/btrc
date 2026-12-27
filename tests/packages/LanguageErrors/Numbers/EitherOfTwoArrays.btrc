@@ -1,0 +1,7 @@
+//! Where a program can use a constant as a number.
+
+void a(bool big) {
+	i32[2] x = big ? [1, 2] : [3, 4, 5]; // 28: error E0103: 3 elements given, 2 needed
+}
+
+void eitherOfTwoArrays() {}

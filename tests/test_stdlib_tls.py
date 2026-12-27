@@ -1,49 +1,11 @@
-"""The certificates that the tests of TLS share, made with OpenSSL, and the headers of the systems that clang alone can compile for."""
+"""The certificates that the tests of TLS share, made with OpenSSL."""
 
 from __future__ import annotations
 
 import glob
-import os
 import shutil
 import subprocess
-import sys
 from pathlib import Path
-
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "engine" / "python"))
-
-# A `clang` triple for each platform whose C this Mac compiles but does not run. Android names API 28, the first with `aligned_alloc`,
-# `getrandom` and `posix_spawn`.
-CROSS_TRIPLES = {"windows": "x86_64-pc-windows-gnu", "glibc": "x86_64-linux-gnu", "musl": "x86_64-linux-musl", "android": "aarch64-linux-android29"}
-
-
-def native_sysroot(platform: str, out: Path) -> Path | None:
-    """Makes `out` an SDKROOT of the platform's real C headers from the Nix store: MinGW-w64, x86-64 glibc or musl, or Android NDK r29.
-
-    Returns None when the store does not have them.
-    """
-    store = Path("/nix/store")
-    zig = sorted(store.glob("*-zig-*/lib/zig/libc/include"))[-1:]
-    if platform == "windows":
-        roots = [inc / "any-windows-any" for inc in zig]
-    elif platform == "musl":
-        roots = [inc / part for inc in zig for part in ("x86_64-linux-musl", "generic-musl", "x86-linux-any", "any-linux-any")]
-    elif platform == "glibc":
-        roots = [inc for inc in sorted(store.glob("*-glibc-2.*-dev/include"))
-                 if "__x86_64__" in (inc / "bits" / "wordsize.h").read_text()][-1:]
-    else:
-        ndk = sorted(store.glob("*-ndk-29.*/libexec/android-sdk/ndk/*/toolchains/llvm/prebuilt/*/sysroot/usr/include"))[-1:]
-        roots = [inc / part for inc in ndk for part in ("aarch64-linux-android", ".")]
-    if not roots:
-        return None
-    for root in roots:
-        for folder, _, names in os.walk(root, followlinks=True):
-            made = out / "usr" / "include" / Path(folder).relative_to(root)
-            made.mkdir(parents=True, exist_ok=True)
-            for name in names:
-                if not (made / name).exists():
-                    (made / name).symlink_to(Path(folder) / name)
-    return out
 
 
 def _find_openssl3() -> str | None:
