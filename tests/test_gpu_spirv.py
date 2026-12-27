@@ -19,7 +19,7 @@ from unittest import mock
 import test_stdlib_gpu_xplat as gpu_apps
 from test_stdlib_gpu_faults import copy_gpu
 from test_stdlib_gpu_rules import find_glslang
-from test_stdlib_gpu_xplat import LANGUAGE, build, cross_target_sdkroot, make_gpu_app
+from test_stdlib_gpu_xplat import LANGUAGE, build, cross_target_sdkroot, gpu_app_store, make_gpu_app
 
 SHADERS = {
     # `deep` gets its texture through two functions, and `heights` is read without a sampler.
@@ -173,7 +173,7 @@ class SpirvFacts(unittest.TestCase):
 
     def program(self, name: str, source: str) -> Path:
         with cross_target_sdkroot("linux", self.tmp):
-            made = build.build(make_gpu_app(self.tmp, name, source), self.tmp / "store", jobs=4, language=LANGUAGE)
+            made = build.build(make_gpu_app(self.tmp, name, source), gpu_app_store(), jobs=4, language=LANGUAGE)
         self.assertEqual(made.diagnostics, [])
         return made.executable
 

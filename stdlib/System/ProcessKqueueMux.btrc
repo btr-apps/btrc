@@ -32,7 +32,6 @@ class QuietPipeWriter {
 				passInterrupted(e);
 			}
 		}
-		return 0;
 	}
 }
 

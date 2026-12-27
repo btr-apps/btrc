@@ -22,11 +22,6 @@ ROOT = Path(__file__).resolve().parents[1]
 STATUS = re.search(r"enum X509VerifyStatus : u8 \{ (.*?) \}", (ROOT / "stdlib/Crypto/X509Chain.btrc").read_text())[1].split(", ")
 
 
-def der(tag: int, *parts: bytes) -> bytes:
-    content = b"".join(parts)
-    return bytes([tag, *([0x81] if len(content) > 127 else []), len(content)]) + content
-
-
 PROGRAM = """import Library.Core.Concurrency.Task;
 import Library.Core.Memory.Runtime;
 import Library.Crypto.{ASN1, X509Certificate, X509Chain};

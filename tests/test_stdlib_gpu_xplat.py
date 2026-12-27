@@ -137,18 +137,18 @@ def run_shader_app(executable: str | Path, native: bool) -> list[str]:
 
 
 @cache
-def gpu_app_store() -> str:
-    """One store for all programs of this process, so that the library is compiled once."""
+def gpu_app_store() -> Path:
+    """One store for all programs that the tests of this process build, so that the library is compiled once."""
     folder = tempfile.TemporaryDirectory(prefix="btrc-gpu-store-")
     atexit.register(folder.cleanup)
-    return folder.name
+    return Path(folder.name)
 
 
 def run_gpu_app(name: str, main_src: str) -> list[str]:
     """Builds a program for this computer and returns the lines it prints."""
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
-        res = build.build(make_gpu_app(tmp, name, main_src), Path(gpu_app_store()), jobs=4, language=LANGUAGE)
+        res = build.build(make_gpu_app(tmp, name, main_src), gpu_app_store(), jobs=4, language=LANGUAGE)
         if res.diagnostics:
             raise AssertionError("\n".join(map(str, res.diagnostics)))
         proc = subprocess.run([str(res.executable)], capture_output=True, text=True, timeout=60, env={**os.environ, "BTRC_GUI_BACKGROUND": "1"})
@@ -254,7 +254,7 @@ class GpuXplatTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td, real_headers.system("web", self) as web:
             tmp = Path(td)
             app = make_gpu_app(tmp, "WebDeviceApp", WEB_DEVICE_SRC)
-            res = build.build(app, tmp / "store", jobs=4, language=LANGUAGE, target="web")
+            res = build.build(app, gpu_app_store(), jobs=4, language=LANGUAGE, target="web")
             self.assertEqual(res.diagnostics, [])
             program = web.link(res.outputs, tmp, "device.wasm")
             with self.subTest(run="WASI"):
@@ -274,7 +274,7 @@ class GpuXplatTests(unittest.TestCase):
             app = make_gpu_app(tmp, "SoftwareOnly", SOFTWARE_ONLY_SRC)
             cc = native_sdks._script(tmp / "cc-musl", sdk.compiler)
             with mock.patch.dict(os.environ, {"BTRC_CC": cc}):
-                res = build.build(app, tmp / "store", jobs=4, language=LANGUAGE, target="linux", processor=sdk.processor)
+                res = build.build(app, gpu_app_store(), jobs=4, language=LANGUAGE, target="linux", processor=sdk.processor)
             self.assertEqual(res.diagnostics, [])
             sources = sorted(map(str, (app / "build" / f"linux-{sdk.processor}").rglob("*.c")))
             exe = sdk.link(sources, tmp, "app")
@@ -305,7 +305,7 @@ class GpuXplatTests(unittest.TestCase):
             for tgt in targets:
                 with self.subTest(target=tgt):
                     with real_headers.for_target(tgt, self):
-                        res = build.build(pkg, tmp / "store", jobs=4, language=LANGUAGE, target=tgt, check_only=True)
+                        res = build.build(pkg, gpu_app_store(), jobs=4, language=LANGUAGE, target=tgt, check_only=True)
                         self.assertEqual(res.diagnostics, [], f"{tgt}: {res.diagnostics}")
 
     def test_the_gpu_sources_stay_within_their_limits(self):

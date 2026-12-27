@@ -17,7 +17,9 @@ import native_sdks
 import real_headers
 from gpu_debug_layer import add_debug_layer, with_layer, without_layer
 from gpu_expected import needs_gpu, no_gpu
-from test_stdlib_gpu_xplat import FRAME_COUNT_SRC, LANGUAGE, build, cross_target_sdkroot, find_ndk_sysroot, find_zig_bin, make_gpu_app
+from test_stdlib_gpu_xplat import (
+    FRAME_COUNT_SRC, LANGUAGE, build, cross_target_sdkroot, find_ndk_sysroot, find_zig_bin, gpu_app_store, make_gpu_app,
+)  # fmt: skip
 from manifests import tables
 
 VULKAN_ANDROID_SRC = """import Library.GPU.Backend;
@@ -255,7 +257,7 @@ class GpuVulkanD3d12CudaTests(unittest.TestCase):
             tmp = Path(td)
             pkg = make_gpu_app(tmp, "VkAndroidTest", VULKAN_ANDROID_SRC)
             with cross_target_sdkroot("android", tmp) as inc:
-                res = build.build(pkg, tmp / "store", jobs=4, language=LANGUAGE, target="android")
+                res = build.build(pkg, gpu_app_store(), jobs=4, language=LANGUAGE, target="android")
                 self.assertEqual(res.diagnostics, [], res.diagnostics)
                 c_files = [
                     Path(p) for p in res.outputs
@@ -279,7 +281,7 @@ class GpuVulkanD3d12CudaTests(unittest.TestCase):
             tmp = Path(td)
             pkg = make_gpu_app(tmp, "WinAllGpuTest", WINDOWS_ALL_BACKENDS_SRC)
             with cross_target_sdkroot("windows", tmp) as inc:
-                res = build.build(pkg, tmp / "store", jobs=4, language=LANGUAGE, target="windows")
+                res = build.build(pkg, gpu_app_store(), jobs=4, language=LANGUAGE, target="windows")
                 self.assertEqual(res.diagnostics, [], res.diagnostics)
                 c_files = [
                     Path(p) for p in res.outputs
@@ -306,7 +308,7 @@ class GpuVulkanD3d12CudaTests(unittest.TestCase):
             tmp = Path(td)
             pkg = make_gpu_app(tmp, "LinuxGpuTest", LINUX_VK_CUDA_SRC)
             with mock.patch.dict(os.environ, {"BTRC_CC": native_sdks._script(tmp / "cc-musl", sdk.compiler)}):
-                res = build.build(pkg, tmp / "store", jobs=4, language=LANGUAGE, target="linux", processor=sdk.processor)
+                res = build.build(pkg, gpu_app_store(), jobs=4, language=LANGUAGE, target="linux", processor=sdk.processor)
             self.assertEqual(res.diagnostics, [], res.diagnostics)
             c_files = sorted((pkg / "build" / f"linux-{sdk.processor}").glob("Library.GPU.*.c"))
             self.assertGreaterEqual(len(c_files), 10, f"expected >= 10 Linux GPU C files, got {len(c_files)}")
@@ -701,7 +703,7 @@ class GpuLinuxLiveTests(unittest.TestCase):
             ptx = tmp / "live.ptx"
             ptx.write_text(kernels)
             with cross_target_sdkroot("linux", tmp):
-                res = build.build(app, tmp / "store", jobs=4, language=LANGUAGE)
+                res = build.build(app, gpu_app_store(), jobs=4, language=LANGUAGE)
             if res.diagnostics:
                 raise RuntimeError("\n".join(map(str, res.diagnostics)))
             env = {**os.environ, **({"LIVE_PTX": str(ptx)} if kernels else {}), "LD_LIBRARY_PATH": str(driver)}
@@ -734,7 +736,7 @@ def build_d3d12_program(tmp: Path, name: str, source: str) -> Path:
     add_debug_layer(app, name)
     exe = tmp / f"{name}.exe"
     with cross_target_sdkroot("windows", tmp) as inc:
-        res = build.build(app, tmp / "store", jobs=4, language=LANGUAGE, target="windows")
+        res = build.build(app, gpu_app_store(), jobs=4, language=LANGUAGE, target="windows")
         if res.diagnostics:
             raise RuntimeError("\n".join(map(str, res.diagnostics)))
         libraries = ["d3d12", "dxgi", "dxguid", "d3dcompiler_47", "dwmapi", "user32", "ole32", "ws2_32", "bcrypt"]
