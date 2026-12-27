@@ -480,6 +480,33 @@ class TypesOfC(Interop):
                         with self.assertRaisesRegex(conventions.BindingError, "takes \\(struct _Opaque \\*\\), not \\(struct _Missing \\*\\)|no header"):
                             bind_gen.module_of(job, language, conventions.load_surface(language), ({}, {}))
 
+    def test_a_given_block_checks_its_settings_and_thread_safety(self):
+        header = "@interface Loader\n- (void)load:(void (^)(void (^done)(id value)))handler;\n@end\n"
+        for bad, pattern in (
+                ({"mode": "c"}, "mode = \"objcBlock\""),
+                ({"mode": "objcBlock", "c-result": "int"}, "without a result"),
+                ({"mode": "objcBlock", "realtime": True}, "no 'calls', 'realtime' or 'closed-value'")):
+            with self.subTest(bad), self.assertRaisesRegex(conventions.BindingError, pattern):
+                module_for(
+                    header, ["Loader.load:"], "apple", "macos", objc_compiler(),
+                    overrides={"Loader.load:": {"parameters": {"handler": "callback_fn:Load"}}},
+                    extras={"resources": {"Item": {"types": ["id", "Loader"], "ownership": "borrowed"}},
+                            "callbacks": [{"name": "Done", "given": True, **bad}, {
+                                "name": "Load", "mode": "objcBlock", "thread": "ui", "c-result": "void",
+                                "params": [{"name": "done", "c-type": "id", "role": "handle", "handle": "Done"}]}]})
+        for send, expected in ((True, "@send @ui public void call("), (False, "\t@ui public void call(")):
+            with self.subTest(send=send):
+                source = module_for(
+                    header, ["Loader.load:"], "apple", "macos", objc_compiler(),
+                    overrides={"Loader.load:": {"parameters": {"handler": "callback_fn:Load"}}},
+                    extras={"resources": {"Item": {"types": ["id", "Loader"], "ownership": "borrowed", "send": send}},
+                            "callbacks": [
+                                {"name": "Done", "given": True, "mode": "objcBlock",
+                                 "params": [{"name": "value", "c-type": "id", "role": "handle", "handle": "Item"}]},
+                                {"name": "Load", "mode": "objcBlock", "thread": "ui", "c-result": "void",
+                                 "params": [{"name": "done", "c-type": "id", "role": "handle", "handle": "Done"}]}]})
+                self.assertIn(expected, source)
+
 
 class MethodsOfObjectiveC(Interop):
     """A method is named by the class that gets the message, wherever the headers declare it."""

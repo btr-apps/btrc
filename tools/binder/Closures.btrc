@@ -404,10 +404,15 @@ class Closures {
 		string cTypes = "";
 		string raw = "";
 		string arguments = "";
+		bool isShared = true;
 		Vector<string> parameters = [];
 		for each in self.passing.parameters(listed, what, false, setFrom(["raw"]), false) {
 			bool isObject = each.role == "handle";
 			refuse(!isObject && each.role != "value", () => f"{what}: a given block gets numbers and objects, not '{each.name}' with the role '{each.role}'");
+			if (isObject) {
+				HandleClass? handle = self.handles.find(each.type);
+				isShared = isShared && handle != null && handle.isShared;
+			}
 			string cType = isObject && each.isPointer ? language.callback("cVoidPtr") : each.cType;
 			parameters.push(f"{isObject ? language.module("optType", {"inner": each.type}) : each.type} {each.name}");
 			cTypes += f", {cType}";
@@ -419,7 +424,8 @@ class Closures {
 		}
 		self.module.imports.add(language.callback("givenImport"));
 		self.module.blocks.push(language.callback("givenClass", {
-			"name": name, "before": before, "c_types": cTypes, "raw_params": raw, "args": arguments, "params": string.join(parameters, ", "),
+			"name": name, "send": isShared ? language.templates.part("handle", "sendMark") : "",
+			"before": before, "c_types": cTypes, "raw_params": raw, "args": arguments, "params": string.join(parameters, ", "),
 		}));
 		self.handles.name(HandleClass(name, "borrowed", language.pointer, self.rules.word("objc_id")));
 	}
