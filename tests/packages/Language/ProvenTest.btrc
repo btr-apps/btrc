@@ -1,7 +1,7 @@
 //! A private field that only its class's constructors assign never changes once the object is made, so a proof about it holds across a call
 //! and a loop reads it once.
 
-import Library.Testing.Test;
+import Library.Testing.{Expect, Test};
 
 class Block {
     public MemoryRange<i32> data;
@@ -126,4 +126,12 @@ i32 left(Cells r, i64 n) {
 	Console.print(inside(r)(6));
 	try { left(r, 9); } catch (IError e) { Console.print("caught"); }
 	Console.print(left(r, 4));
+}
+
+/// Its result can be 0, and its parameter can't.
+@range(min = 0) i64 before(@range(min = 1) i64 number = 3) { return number - 1; }
+
+@test void anArgumentThatIsLeftOutHasNotTheRangeOfTheResult() {
+	Expect.equal(before(), 2);
+	Expect.equal(before(3), 2);
 }

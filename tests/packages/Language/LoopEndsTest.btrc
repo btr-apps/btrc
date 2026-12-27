@@ -59,6 +59,15 @@ struct Meter {
 	i64 count = 4;
 
 	@mut @realtime public void run() { for (i64 i = 0; i < self.count; i += 1) { self.sum += i; } }
+
+	@mut @realtime public void add(i64 by = 1) { self.sum += by; }
+}
+
+/// The loop leaves out what its call of a method that changes the meter has a default for.
+@realtime i64 added(i64 rounds) {
+	Meter meter = Meter();
+	for (i64 i = 0; i < rounds; i += 1) { meter.add(); }
+	return meter.sum;
 }
 
 @realtime i64 tries() {
@@ -72,7 +81,7 @@ struct Meter {
 i64 waits(i64 value) { i64 left = value; while (left != 0) { left -= 1; } return left; }
 
 @test void aLoopWhoseNumberMovesToALimitEnds() {
-	Test.prints(["110", "4", "4", "3", "5", "6", "3", "0"]);
+	Test.prints(["110", "4", "4", "3", "5", "6", "7", "3", "0"]);
 	Console.print(counts(10));
 	Console.print(blocks(100, 32));
 	Console.print(stepped(10, 3));
@@ -81,6 +90,7 @@ i64 waits(i64 value) { i64 left = value; while (left != 0) { left -= 1; } return
 	var meter = Meter();
 	meter.run();
 	Console.print(meter.sum);
+	Console.print(added(7));
 	Console.print(tries());
 	Console.print(waits(3));
 }
