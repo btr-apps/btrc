@@ -226,6 +226,11 @@ class HTTPServerCore extends HTTPConnectionTable {
 		return HTTPServerConnection(HTTPService(self.limits, self.bodies, self.answersTo, self.find, self.allowed, self.onError, self.isStopping, self.tls), place);
 	}
 
+	/// Closes the listener if no thread of the pool has done so. The poller has ended, so nobody else has it.
+	@send void endListener() {
+		self.listener.tryTake()?.close();
+	}
+
 	/// Goes on accepting, which stops while all places are taken.
 	@send override void onRoom(PollPlace place) {
 		place.other(HTTP_LISTENER_PLACE).call();
@@ -343,6 +348,7 @@ public class HTTPServer {
 			return;
 		}
 		self.core.stop(self.poller, graceMillis);
+		self.core.endListener();
 		self.over.lock().value = true;
 		self.ended.wakeAll();
 	}
