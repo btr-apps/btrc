@@ -2,6 +2,8 @@
 
 import Library.Commands.Command;
 import Library.Commands.CommandArguments;
+import Library.Commands.CommandDialogs;
+import Library.Commands.CommandFiles;
 import Library.Commands.CommandHistory;
 import Library.Commands.CommandIndexes;
 import Library.Commands.CommandJournal;
@@ -10,22 +12,22 @@ import Library.Commands.Content;
 import Library.Commands.Field;
 import Library.Commands.Parameter;
 import Library.Commands.RegisteredCommand;
-import Library.Core.Concurrency.MainQueue;
+import Library.Commands.StartedCommands;
 import Library.Core.Data.JSON;
 import Library.Core.Math.ParameterRange;
 import Library.Core.Reactive.Background;
 import Library.Core.Reactive.State;
 import Library.Core.Reactive.StateList;
 import Library.Core.Text.SecretText;
-import Library.Core.Time.Clock;
-import Library.System.{Path, PickedFile};
 
 const i64 UNDO_LIMIT = 512;
 const i64 JOURNAL_LIMIT = 4096;
-/// How long `waitForRuns` sleeps at most before it looks again.
-const i64 RUN_WAIT_NANOS = 1000000000;
 /// How many parameters of a command that takes a content say where it goes.
 const i64 PLACE_PARAMETERS = 4;
+
+/// The commands that every app has. An app that registers one of such a name has its own in place of it.
+const string UNDO = "undo";
+const string REDO = "redo";
 
 /// An index built in registration order, such as the keyboard shortcuts of a window.
 public interface ICommandIndex {
@@ -76,19 +78,10 @@ public class Commands implements IUndoLog {
 		}
 	}
 	private i64 listChanges = 0;
-	/// Asks a person whether a command that `needsConfirmation` may run, and calls the function if so. The UI sets it, for `press`.
-	public @ui Function<void(Command, @ui Function<void()>)>? askFirst = null;
-	/// Tells a person why a command failed that `press` has run. The UI sets it. Without it, the error is thrown.
-	public @ui Function<void(Command, string)>? showError = null;
-	/// Asks a person for the arguments of a command that needs some, and calls the function with them if they go on. A window sets it.
-	public @ui Function<void(Command, @ui Function<void(Map<string, JSONValue>, Map<string, SecretText>)>)>? askArguments = null;
+	/// What a person is asked and told around a command that `press` or `give` runs.
+	public const CommandDialogs dialogs = CommandDialogs();
 	/// Whether the system, or the browser that shows the app, keeps these keys for itself, such as Primary+N. The UI sets it.
 	public @ui Function<bool(string)>? isKept = null;
-	/// Whether the window has a dialog open, so that its menu bar runs only the commands with `ofApp`. The UI sets it.
-	public @ui Function<bool()>? hasDialog = null;
-	/// Asks a person for files, and gives them to the function: with this title, only those with one of the endings unless there are none,
-	/// several or one, and folders or files. The UI sets it, for `press` and a command that takes files.
-	public @ui Function<Run(string, Vector<string>, bool, bool, @ui Function<void(Vector<PickedFile>)>)>? askFiles = null;
 	/// Tells the window that a command, or undo, has kept the open previews, so that the drags behind them have ended. The UI sets it.
 	public @ui Function<void()>? previewsKept = null;
 	private const CommandHistory history;
@@ -98,11 +91,9 @@ public class Commands implements IUndoLog {
 	private UndoEntry? open = null;
 	/// The previews that are open, in the order in which they began.
 	private Vector<OpenPreview> previews = [];
-	/// Counts each change of what can be undone and of the journal, each preview that begins or ends, and each command that begins or
-	/// ends in the background. What a view can read of these reads the one that it follows.
+	/// Counts each change of what can be undone and of the journal, and each preview that begins or ends. What a view can read of these reads the one that it follows.
 	private const State<i64> changes = State(0);
 	private const State<i64> previewChanges = State(0);
-	private const State<i64> startedChanges = State(0);
 	/// The commands of the open transaction, or null when the open run is none.
 	private Vector<LoggedCommand>? logged = null;
 	private bool running = false;
@@ -113,8 +104,8 @@ public class Commands implements IUndoLog {
 	private bool destroys = false;
 	/// How many run numbers were given out.
 	private i64 numbered = 0;
-	/// Those that work in the background now, in the order in which they began.
-	private Vector<StartedCommand> started = [];
+	/// Those that work in the background now.
+	const StartedCommands started = StartedCommands();
 
 	/// Keeps the last `undoLimit` steps, and the last `journalLimit` entries of the journal.
 	public Commands(i64 undoLimit = UNDO_LIMIT, i64 journalLimit = JOURNAL_LIMIT) {
@@ -261,7 +252,52 @@ public class Commands implements IUndoLog {
 		return command;
 	}
 
-	/// The command called `name`, or null.
+	/// Gives the command called `name` a title that follows the state. Its buttons, the menus, the palette and the questions about it show
+	/// that in place of its label, and it names the step of undo. MCP and the command line keep the label, and the palette finds both.
+	///
+	/// ```btrc ignore
+	/// Command play = commands.action("song.play", "Play or Pause", () => { song.isPlaying.value = !song.isPlaying.value; });
+	/// commands.setTitle("song.play", song.isPlaying.value ? "Pause" : "Play");
+	/// UI.button(play);
+	/// ```
+	///
+	/// A command that is registered again has no title until it gets another one.
+	public void setTitle(string name, @lazy @ui Function<string()> title) {
+		Map<string, RegisteredCommand> registered = self.registered.peek();
+		RegisteredCommand? found = registered[name];
+		if (found == null) {
+			throw InvalidArgumentError(f"there is no command '{name}'");
+		}
+		registered[name] = found.titled(title);
+		self.registered.value = registered;
+	}
+
+	/// What the command called `name` is called now: its title if that follows a state, and otherwise its label. It's `missing` if there is
+	/// no such command. A binding that reads this follows the title.
+	public string labelOf(string name, string missing = "") {
+		Map<string, RegisteredCommand> _followed = self.registered.value;
+		return self.known(name).label || missing;
+	}
+
+	/// All titles that follow a state, Undo and Redo first, so that a menu that keeps its rows knows when to make them again.
+	public string titles {
+		get {
+			string all = f"{stepTitle("Undo", self.undoLabel)}\n{stepTitle("Redo", self.redoLabel)}";
+			for each in self.registered.value.values() {
+				if (each.title != null) {
+					all = f"{all}\n{each.label}";
+				}
+			}
+			return all;
+		}
+	}
+
+	/// Undoes the last step, for a button and a menu. Its title names the step: "Undo Rename Layer". It can run while there is one.
+	public Command undoCommand { get => self.registeredAs(UNDO).command; }
+	/// Makes the step again that was undone last.
+	public Command redoCommand { get => self.registeredAs(REDO).command; }
+
+	/// The command called `name`, or null. Undo and Redo are only here if the app has registered its own.
 	public Command? find(string name) {
 		RegisteredCommand? found = self.registered.peek()[name];
 		return found.command;
@@ -280,7 +316,8 @@ public class Commands implements IUndoLog {
 
 	/// Whether the command called `name` can run now. A binding that reads this follows the states that it depends on.
 	public bool isEnabled(string name) {
-		return self.registered.value[name]?.canRun() == true;
+		Map<string, RegisteredCommand> _followed = self.registered.value;
+		return self.known(name)?.canRun() == true;
 	}
 
 	/// Whether the value that the command called `name` sets is on, for the mark in a menu. With an `option`, whether that is the
@@ -289,17 +326,18 @@ public class Commands implements IUndoLog {
 		return self.registered.value[name]?.isOn(option);
 	}
 
-	/// What a menu calls `command`: its label, with three dots if a person is asked for something before it runs, as every system does it.
+	/// What a menu calls `command` now, with three dots if a person is asked for something before it runs, as every system does it.
 	public string menuLabelOf(Command command) {
 		bool asks = self.registered.peek()[command.name].types.files != null || command.needsArguments;
-		return asks && !command.label.endsWith("…") && !command.label.endsWith("...") ? f"{command.label}…" : command.label;
+		string label = self.labelOf(command.name, command.label);
+		return asks && !label.endsWith("…") && !label.endsWith("...") ? f"{label}…" : label;
 	}
 
 	/// Does what a click on a button or in a menu and a shortcut do: runs the command, or switches the value that it sets on or
 	/// off. With an `option`, it chooses that one. False when it can't run now.
 	///
-	/// A command that needs arguments or files asks a person for them, and before one that `needsConfirmation`, `askFirst` asks. If the
-	/// command fails, also later in the background, `showError` tells the person.
+	/// A command that needs arguments or files asks a person for them, and before one that `needsConfirmation`, whether it may
+	/// run. If the command fails, also later in the background, the person is told. `dialogs` does all that.
 	public bool press(string name, string option = "") {
 		RegisteredCommand found = self.registeredAs(name);
 		if (!found.canRun()) {
@@ -307,16 +345,16 @@ public class Commands implements IUndoLog {
 		}
 		FilesType? files = found.types.files;
 		if (files != null) {
-			self.askThenGive(found.command, files);
+			self.dialogs.giveFiles(self, found.command, files);
 			return true;
 		}
 		bool? isOn = found.isOn();
 		if (option.isEmpty && isOn == null && found.command.needsArguments) {
-			self.askThenStart(found.command);
+			self.dialogs.giveArguments(self, found.command);
 			return true;
 		}
 		Map<string, JSONValue>? arguments = !option.isEmpty ? {"value": JSONValue.Text(option)} : (isOn != null ? {"value": JSONValue.Bool(!isOn)} : null);
-		self.startAsked(found.command, (commands, confirmed) => commands.start(name, arguments, confirmed));
+		self.dialogs.start(self, found.command, (commands, confirmed) => commands.start(name, arguments, confirmed));
 		return true;
 	}
 
@@ -327,85 +365,35 @@ public class Commands implements IUndoLog {
 	}
 
 	/// Runs the command called `name` with a content that is there, as a drop does. False when it takes nothing of that or can't run now. As
-	/// with `press`, `askFirst` asks a person first if the command needs that, and `showError` tells them what went wrong.
+	/// with `press`, `dialogs` asks a person first if the command needs that, and tells them what went wrong.
 	public bool give(string name, Content content, ContentPlace place = ContentPlace()) {
 		RegisteredCommand found = self.registeredAs(name);
 		Content? part = found.types?.partOf(content);
 		if (part == null || !found.canRun()) {
 			return false;
 		}
-		self.startAsked(found.command, (commands, confirmed) => commands.startGiven(name, linesOf(part, place), confirmed, part, place));
+		self.dialogs.start(self, found.command, (commands, confirmed) => commands.startGiven(name, linesOf(part, place), confirmed, part, place));
 		return true;
 	}
 
-	/// Asks a person for the files of a command, and runs it with them.
-	private void askThenGive(Command command, FilesType files) {
-		@ui Function<Run(string, Vector<string>, bool, bool, @ui Function<void(Vector<PickedFile>)>)>? askFiles = self.askFiles;
-		if (askFiles == null) {
-			throw StateError(f"'{command.name}' needs files, and nobody can be asked for them here");
-		}
-		self.startFor(command, () => askFiles(command.label, files.endings, files.isSeveral, files.isFolders, (chosen) => {
-			@weak(self)?.give(command.name, Content.ofFiles(chosen));
-		}));
-	}
-
-	/// Asks a person for the arguments of a command, and runs it with them. Whoever gives them has agreed to it.
-	private void askThenStart(Command command) {
-		@ui Function<void(Command, @ui Function<void(Map<string, JSONValue>, Map<string, SecretText>)>)>? askArguments = self.askArguments;
-		if (askArguments == null) {
-			throw StateError(f"'{command.name}' needs arguments, and nobody can be asked for them here");
-		}
-		askArguments(command, (arguments, secrets) => {
-			Commands? commands = @weak(self);
-			if (commands != null) {
-				commands.startFor(command, () => commands.start(command.name, arguments, true, secrets));
-			}
-		});
-	}
-
-	/// Calls `start` with these commands, after a person has agreed if the command needs that.
-	private void startAsked(Command command, @ui Function<Run(Commands, bool)> start) {
-		@ui Function<void(Command, @ui Function<void()>)>? askFirst = self.askFirst;
-		if (askFirst == null || !command.needsConfirmation) {
-			self.startFor(command, () => start(self, false));
-			return;
-		}
-		askFirst(command, () => {
-			Commands? commands = @weak(self);
-			if (commands != null) {
-				commands.startFor(command, () => start(commands, true));
-			}
-		});
-	}
-
-	/// Calls `start` for a person who waits for no answer, but hears of an error.
-	private void startFor(Command command, @ui Function<Run()> start) {
-		@ui Function<void(Command, string)>? showError = self.showError;
-		if (showError == null) {
-			start().whenDone((ended) => {
-				if (ended.error != "" && !ended.isCanceled) {
-					throw StateError(ended.error);
-				}
-			});
-			return;
-		}
-		try {
-			start().whenDone((ended) => {
-				if (ended.error != "" && !ended.isCanceled) {
-					showError(command, ended.error);
-				}
-			});
-		} catch (IError error) {
-			showError(command, error.message());
-		}
-	}
-
 	private RegisteredCommand registeredAs(string name) {
-		RegisteredCommand? found = self.registered.peek()[name];
+		RegisteredCommand? found = self.known(name);
 		if (found == null) {
 			throw InvalidArgumentError(f"there is no command '{name}'");
 		}
 		return found;
+	}
+
+	/// The command called `name` that the app has registered, or else Undo and Redo, which are made when somebody asks for them.
+	private RegisteredCommand? known(string name) {
+		RegisteredCommand? found = self.registered.peek()[name];
+		if (found != null || name != UNDO && name != REDO) {
+			return found;
+		}
+		bool undoes = name == UNDO;
+		string label = undoes ? "Undo" : "Redo";
+		Command command = Command(name, label, shortcut = undoes ? "Primary+Z" : "Primary+Shift+Z", menu = "Edit", section = UNDO);
+		return RegisteredCommand(command, (_args) => JSONValue.Bool(undoes ? self.undo() : self.redo()), null, () => (undoes ? self.undoCount : self.redoCount) > 0, null, null, () => stepTitle(label, undoes ? self.undoLabel : self.redoLabel), true);
 	}
 
 	/// Runs a command and returns what it answers. Its arguments are checked first. Inside another command, it's a part of that
@@ -435,52 +423,11 @@ public class Commands implements IUndoLog {
 		if (types.files == null || !given.has("files")) {
 			throw InvalidArgumentError(f"'{name}' needs {string.join(found.command.parameters.slice(0, found.command.parameters.length - PLACE_PARAMETERS).map<string>((each) => f"'{each.name}'"), " or ")}");
 		}
-		return self.startWithPaths(found, given.texts("files"), place, confirmed);
-	}
-
-	/// Runs a command that takes files with those at `paths`, after a job has looked at them.
-	private CommandRun startWithPaths(RegisteredCommand found, Vector<string> paths, ContentPlace place, bool confirmed) {
-		Command command = found.command;
-		for path in paths {
-			if (!Path.isAbsolute(path)) {
-				throw InvalidArgumentError(f"'{path}' isn't a whole path from the root of the disk");
-			}
-		}
-		if (command.needsConfirmation && !confirmed) {
-			throw ConfirmationError(command);
-		}
-		CommandRun run = CommandRun();
-		StartedCommand waiting = self.addStarted(command, "");
-		Run looking = lookAt(paths, (all) => {
-			Commands? commands = @weak(self);
-			for facts in all {
-				if (!facts.isThere) {
-					throw InvalidArgumentError(f"there is nothing at '{facts.path}'");
-				}
-			}
-			Content? part = found.types?.partOf(Content.ofFiles(all.map<PickedFile>((facts) => facts.file())));
-			if (commands == null || part == null) {
-				throw InvalidArgumentError(f"'{command.name}' takes no files of this kind");
-			}
-			CommandRun begun = commands.startGiven(command.name, linesOf(part, place), confirmed, part, place);
-			run.follow(begun);
-			begun.whenDone((ended) => {
-				run.give(begun.answer);
-				run.end(ended.error, ended.isCanceled);
-			});
-		});
-		run.follow(looking);
-		looking.whenDone((ended) => {
-			@weak(self)?.removeStarted(waiting);
-			if (ended.error != "") {
-				run.end(ended.error, ended.isCanceled);
-			}
-		});
-		return run;
+		return startWithFiles(self, found, given.texts("files"), place, confirmed);
 	}
 
 	/// Runs a command with a content that is there, if it needs one.
-	private CommandRun startGiven(string name, Map<string, JSONValue>? arguments, bool confirmed, Content? content = null, ContentPlace place = ContentPlace(), Map<string, SecretText>? secrets = null) {
+	CommandRun startGiven(string name, Map<string, JSONValue>? arguments, bool confirmed, Content? content = null, ContentPlace place = ContentPlace(), Map<string, SecretText>? secrets = null) {
 		RegisteredCommand found = self.registeredAs(name);
 		Command command = found.command;
 		@ui Function<JSONValue(CommandArguments)>? handler = found.handler;
@@ -492,6 +439,9 @@ public class Commands implements IUndoLog {
 		if (command.needsConfirmation && !confirmed) {
 			throw ConfirmationError(command);
 		}
+		if (found.isStep && handler != null) {
+			return CommandRun.done(handler(values));
+		}
 		if (self.running && handler != null) {
 			return CommandRun.done(self.executeInside(command, handler, values));
 		}
@@ -500,7 +450,7 @@ public class Commands implements IUndoLog {
 			self.startBackground(found, values, given, run);
 			return run;
 		}
-		UndoEntry entry = self.begin(command.name, command.label, command.destructive);
+		UndoEntry entry = self.begin(command.name, found.label, command.destructive);
 		try {
 			run.give(handler(values));
 		} catch (IError error) {
@@ -522,7 +472,8 @@ public class Commands implements IUndoLog {
 		if (self.running) {
 			throw StateError(f"'{command.name}' works in the background, so it can't run inside another command");
 		}
-		UndoEntry entry = self.begin(command.name, command.label, command.destructive);
+		string label = each.label;
+		UndoEntry entry = self.begin(command.name, label, command.destructive);
 		Run work = Run();
 		try {
 			work = starter(values);
@@ -543,7 +494,7 @@ public class Commands implements IUndoLog {
 		}
 		run.follow(work);
 		// The work can last longer than the commands, so it doesn't keep them.
-		StartedCommand started = self.addStarted(command, given);
+		StartedCommand started = self.started.add(command, label, given);
 		work.wrap((change) => {
 			Commands? commands = @weak(self);
 			if (commands == null) {
@@ -555,7 +506,7 @@ public class Commands implements IUndoLog {
 			string error = ended.error;
 			Commands? commands = @weak(self);
 			if (commands != null) {
-				commands.removeStarted(started);
+				commands.started.remove(started);
 				if (error == "" && !started.isKept) {
 					try {
 						commands.use(started, () => {});
@@ -568,18 +519,6 @@ public class Commands implements IUndoLog {
 		});
 	}
 
-	private StartedCommand addStarted(Command command, string given) {
-		StartedCommand started = StartedCommand(command, given);
-		self.started.push(started);
-		self.startedChanges.value = self.startedChanges.peek() + 1;
-		return started;
-	}
-
-	private void removeStarted(StartedCommand started) {
-		self.started = self.started.filter((each) => each !== started);
-		self.startedChanges.value = self.startedChanges.peek() + 1;
-	}
-
 	/// Calls `change`, which uses the result of a command that worked in the background, as that command. The previews that are open
 	/// stay open.
 	private void use(StartedCommand started, @ui Function<void()> change) {
@@ -587,7 +526,7 @@ public class Commands implements IUndoLog {
 		if (self.running || self.undoing) {
 			throw StateError(f"the result of '{command.name}' came while another command was running");
 		}
-		UndoEntry entry = self.enter(UndoEntry(command.name, command.label), self.newNumber(), command.destructive);
+		UndoEntry entry = self.enter(UndoEntry(command.name, started.label), self.newNumber(), command.destructive);
 		try {
 			change();
 		} catch (IError error) {
@@ -601,8 +540,7 @@ public class Commands implements IUndoLog {
 	/// The commands that work in the background now, in the order in which they began. A binding that reads this follows them.
 	public Vector<Command> working {
 		get {
-			i64 _followed = self.startedChanges.value;
-			return self.started.map<Command>((each) => each.command);
+			return self.started.commands;
 		}
 	}
 
@@ -612,15 +550,7 @@ public class Commands implements IUndoLog {
 		if (self.running || self.undoing) {
 			throw StateError("a command can't wait for those that work in the background");
 		}
-		i64 end = Math.satAdd(Clock.monotonicNanos(), nanos || I64_MAX);
-		while (!self.started.isEmpty) {
-			i64 left = end - Clock.monotonicNanos();
-			if (left <= 0) {
-				return false;
-			}
-			MainThread.waitForValues(Math.min(left, RUN_WAIT_NANOS));
-		}
-		return true;
+		return self.started.wait(nanos);
 	}
 
 	/// Keeps what a command did: its line in the journal and its step of undo.
@@ -803,7 +733,7 @@ public class Commands implements IUndoLog {
 				throw StateError(f"'{name}' can't be undone, so it has no preview");
 			}
 			place = self.previews.length;
-			self.previews.push(OpenPreview(UndoEntry(name, command != null ? command.label : name), self.newNumber(), self.valueOf(name)));
+			self.previews.push(OpenPreview(UndoEntry(name, self.labelOf(name, name)), self.newNumber(), self.valueOf(name)));
 			self.tellOfPreview();
 		}
 		OpenPreview now = self.previews[place];
@@ -1003,4 +933,9 @@ public class Commands implements IUndoLog {
 	public StateList<T> list<T>(Vector<T> items = []) {
 		return StateList<T>(items, self);
 	}
+}
+
+/// What Undo or Redo is called when `step` is what it's about: "Undo Rename Layer".
+string stepTitle(string label, string? step) {
+	return step == null ? label : f"{label} {step}";
 }

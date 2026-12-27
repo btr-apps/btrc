@@ -822,7 +822,7 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 			// The ring took the place of a border.
 			shownBits |= tree.showsFocus(handle) ? 0 : PROP_BIT_BORDER_COLOR;
 		}
-		syncControlVisualProps(self.eventHost, tree, handle, kind, v, shownBits, self.colors);
+		syncControlVisualProps(tree, handle, kind, v, shownBits, self.colors);
 		if (kind == ControlKind.TextArea) {
 			self.areas.of(handle)?.show(tree, dirtyMask, self.colors);
 		}

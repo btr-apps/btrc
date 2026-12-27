@@ -71,8 +71,12 @@ Handle<View> inside(UISession session, Handle<View> parent, ControlKind kind, st
 		Handle<View> cover = inside(session, group, ControlKind.Image, "cover");
 		Handle<View> play = inside(session, group, ControlKind.Button, "play");
 		Handle<View> alone = inside(session, root, ControlKind.Label, "alone");
-		host.onClick(card, (Handle<View> clicked) => { Console.print(f"card {clicked == card}"); });
-		host.onDoubleClick(card, (Handle<View> clicked) => { Console.print(f"card twice {clicked == card}"); });
+		host.onClick(card, (Handle<View> clicked) => {
+			Console.print(f"card {clicked == card}");
+		});
+		host.onDoubleClick(card, (Handle<View> clicked) => {
+			Console.print(f"card twice {clicked == card}");
+		});
 		session.sync();
 		for node in [title, cover, card] {
 			Console.print(session.dispatchEvent(UISyntheticEvent.Click(node)));
@@ -87,7 +91,9 @@ Handle<View> inside(UISession session, Handle<View> parent, ControlKind kind, st
 		Console.print("a button keeps its click, and so does a label with a handler");
 		session.dispatchEvent(UISyntheticEvent.Click(play));
 		session.dispatchEvent(UISyntheticEvent.Click(alone));
-		host.onClick(title, (Handle<View> clicked) => { Console.print(f"title {clicked == title}"); });
+		host.onClick(title, (Handle<View> clicked) => {
+			Console.print(f"title {clicked == title}");
+		});
 		session.dispatchEvent(UISyntheticEvent.Click(title));
 		session.tree.setEnabled(card, false);
 		Console.print(session.dispatchEvent(UISyntheticEvent.Click(cover)));
@@ -239,9 +245,7 @@ string status(AutoQAReport report) {
 }
 
 AutoQAReport check(UISession session, string metric) {
-	GoalRegistry goals = GoalRegistry()
-		.addMilestone(MilestoneSpec("m1", "First", 1))
-		.addGoal(GoalSpec("goal", "Goal", "perf", metric, GoalComparator.LessOrEqual, 1000.0, "count", "test", "m1", 1));
+	GoalRegistry goals = GoalRegistry().addMilestone(MilestoneSpec("m1", "First", 1)).addGoal(GoalSpec("goal", "Goal", "perf", metric, GoalComparator.LessOrEqual, 1000.0, "count", "test", "m1", 1));
 	return AutoQAHarness.runHeadlessSuite(session, 320.0, 240.0, 640.0, 400.0, 3, 5, 6, null, null, null, goals);
 }
 

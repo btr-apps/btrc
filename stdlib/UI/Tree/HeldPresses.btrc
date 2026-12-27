@@ -1,19 +1,21 @@
-//! HeldPresses: the views that are pressed now, each from the press of a finger until that finger is lifted.
+//! HeldPresses: the views that are pressed now, each from the press of a finger or a button until that is released.
 
 import Library.Core.Collections.Handle;
 import Library.UI.Input.Pointer;
 import Library.UI.Tree.{ControlHost, PointerTakers};
 import Library.UI.View.View;
 
-/// How many fingers press at once at most. A screen tells of ten, and of more only when it's as large as a table.
+/// How many fingers and buttons press at once at most. A screen tells of ten fingers, and of more only when it's as large as a table.
 const i64 MOST_FINGERS = 32;
 
-/// What a view does when it's pressed, and when it isn't any more.
+/// What a view does when `button` presses it, and when it doesn't any more. A finger and the tip of a pen are the primary button.
 class PressTaker {
+	const MouseButton button;
 	const @ui Function<void(Pointer)> begins;
 	const @ui Function<void()>? ends;
 
-	PressTaker(@ui Function<void(Pointer)> begins, @ui Function<void()>? ends) {
+	PressTaker(MouseButton button, @ui Function<void(Pointer)> begins, @ui Function<void()>? ends) {
+		self.button = button;
 		self.begins = begins;
 		self.ends = ends;
 	}
@@ -25,7 +27,7 @@ struct HeldPress {
 	const PressTaker taker;
 }
 
-/// Calls the end of each press that has begun, whatever happens to the view and to the finger.
+/// Calls the end of each press that has begun, whatever happens to the view, the finger and the button.
 class HeldPresses {
 	private const ControlHost host;
 	private const Vector<HeldPress> held = Vector<HeldPress>(MOST_FINGERS);
@@ -34,24 +36,24 @@ class HeldPresses {
 		self.host = host;
 	}
 
-	/// Presses the view at `pointer` that wants to hear of it at once, and returns whether there is one.
+	/// Presses the view at `pointer` that wants to hear of its button at once, and returns whether there is one.
 	bool begin(Pointer pointer) {
-		Handle<View> node = pointer.button == MouseButton.Primary ? takerAt(self.host, pointer.at, PointerUse.Press) : Handle();
-		PressTaker? taker = self.host.isInteractable(node) ? self.host.handlers[node].press : null;
+		Handle<View> node = takerAt(self.host, pointer.at, PointerUse.Press, pointer.button);
+		PressTaker? taker = self.host.isInteractable(node) ? self.host.handlers[node]?.pressOf(pointer.button) : null;
 		if (taker == null || self.held.length == MOST_FINGERS) {
 			return false;
 		}
 		// A system that forgot to say that the finger was lifted.
-		self.end(pointer.finger);
+		self.end(pointer);
 		self.held.push(HeldPress(pointer.finger, node, taker));
 		taker.begins(pointer.from(cornerOf(self.host, node)));
 		return true;
 	}
 
-	/// Ends the press of `finger`, and returns whether there was one.
-	bool end(i64 finger) {
+	/// Ends the press of `pointer`'s finger and button, and returns whether there was one.
+	bool end(Pointer pointer) {
 		for (i64 i = 0; i < self.held.length; i += 1) {
-			if (self.held[i].finger == finger) {
+			if (self.held[i].finger == pointer.finger && self.held[i].taker.button == pointer.button) {
 				self.endAt(i);
 				return true;
 			}

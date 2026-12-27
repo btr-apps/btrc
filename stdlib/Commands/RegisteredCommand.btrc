@@ -16,6 +16,22 @@ struct RegisteredCommand {
 	const @ui Function<JSONValue()>? value;
 	/// What it takes, for a command that needs a content.
 	const ContentTypes? types = null;
+	/// What it's called now, if that follows a state.
+	const @ui Function<string()>? title = null;
+	/// Whether it undoes or redoes a step, so that it's none itself.
+	const bool isStep = false;
+
+	/// What a person reads for it now.
+	string label {
+		get {
+			@ui Function<string()>? title = self.title;
+			return title == null ? self.command.label : title();
+		}
+	}
+
+	RegisteredCommand titled(@ui Function<string()> title) {
+		return RegisteredCommand(self.command, self.handler, self.starter, self.isEnabled, self.value, self.types, title);
+	}
 
 	bool canRun() {
 		@ui Function<bool()>? isEnabled = self.isEnabled;
@@ -29,18 +45,6 @@ struct RegisteredCommand {
 			return null;
 		}
 		return option.isEmpty ? JSON.asBool(value()) : JSON.asString(value()) == option;
-	}
-}
-
-/// A command whose work is in the background, and whether its result was used, which keeps it in the journal.
-class StartedCommand {
-	const Command command;
-	const string arguments;
-	bool isKept = false;
-
-	StartedCommand(Command command, string arguments) {
-		self.command = command;
-		self.arguments = arguments;
 	}
 }
 
