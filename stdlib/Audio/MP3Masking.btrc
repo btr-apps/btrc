@@ -14,6 +14,11 @@ const f64 MP3_TONE_DISTANCE = 29.0;
 const f64 MP3_FALL_ABOVE = 12.0;
 const f64 MP3_FALL_BELOW = 27.0;
 
+/// A band whose spectral flatness is below this many dB starts to count as a tone, and reaches full tonality over so many dB more.
+/// White noise has a flatness around -2.5 dB regardless of band width (Johnston 1988).
+const f64 MP3_FLAT_NOISE_DB = -3.0;
+const f64 MP3_FLAT_SPAN_DB = 15.0;
+
 /// How loud the loudest sine of a file is taken to be played, in dB. The threshold of hearing follows from that.
 const f64 MP3_LOUDEST = 96.0;
 
@@ -127,13 +132,25 @@ class MP3Masking {
 		return (here * here + across * across) * 0.5;
 	}
 
+	/// How tone-like a band of `width` frequencies is from the ratio of its geometric and arithmetic mean energies, in 0 to 1.
+	@inline private static f64 tonalityOf(f32 energy, f64 logSum, i64 width) {
+		f64 mean = f64(energy) / f64(width);
+		if (mean <= 0.0) {
+			return 0.0;
+		}
+		f64 flatnessDb = 4.342944819 * (logSum / f64(width) - Math.log(mean));
+		return Math.clamp((MP3_FLAT_NOISE_DB - flatnessDb) / MP3_FLAT_SPAN_DB, 0.0, 1.0);
+	}
+
 	private void lookAtLong(const MemoryRange<f32> frequencies) {
 		f32[22] hiding = [0.0; 22];
 		i64 at = 0;
 		for (i64 band = 0; band < self.long.count; band += 1) {
 			f32 energy = 0.0;
 			f32 surprise = 0.0;
-			i64 end = at + i64(self.long.widths[band]);
+			f64 logSum = 0.0;
+			i64 width = i64(self.long.widths[band]);
+			i64 end = at + width;
 			for (; at < end; at += 1) {
 				f32 part = MP3Masking.energyAt(at > 0 ? frequencies[at - 1] : 0.0, frequencies[at], at + 1 < MP3_GRANULE ? frequencies[at + 1] : 0.0);
 				f32 strength = f32(Math.sqrt(f64(part)));
@@ -141,11 +158,13 @@ class MP3Masking {
 				f32 expected = 2.0 * self.before[at] - self.earlier[at];
 				f32 difference = Math.abs(strength - expected);
 				energy += part;
+				logSum += Math.log(f64(part) + 0.000000000001);
 				surprise += part * (difference / (strength + Math.abs(expected) + 0.000000001));
 				self.earlier[at] = self.before[at];
 				self.before[at] = strength;
 			}
-			f64 tone = energy > 0.0 ? Math.clamp(-0.299 - 0.43 * Math.log(Math.max(f64(surprise / energy), 0.0001)), 0.0, 1.0) : 0.0;
+			f64 steady = energy > 0.0 ? Math.clamp(-0.299 - 0.43 * Math.log(Math.max(f64(surprise / energy), 0.0001)), 0.0, 1.0) : 0.0;
+			f64 tone = Math.max(steady, MP3Masking.tonalityOf(energy, logSum, width));
 			f64 distance = MP3_NOISE_DISTANCE + tone * (MP3_TONE_DISTANCE - MP3_NOISE_DISTANCE);
 			hiding[band] = energy * f32(powerOf(-distance));
 			self.energy[band] = energy;
@@ -166,18 +185,22 @@ class MP3Masking {
 		f32[13] hiding = [0.0; 13];
 		f32 below = 0.0;
 		i64 start = 0;
-		f32 factor = f32(powerOf(-MP3_NOISE_DISTANCE - 2.0));
 		for (i64 band = 0; band < self.short.count; band += 1) {
 			i64 width = i64(self.short.widths[band]);
 			i64 first = start + block * width;
 			f32 energy = 0.0;
+			f64 logSum = 0.0;
 			for (i64 i = first; i < first + width; i += 1) {
 				// The next frequency of this block is behind the other two blocks at the end of a band.
 				i64 next = i + 1 < first + width ? i + 1 : start + 3 * width + (band + 1 < self.short.count ? block * i64(self.short.widths[band + 1]) : 0);
-				energy += MP3Masking.energyAt(below, frequencies[i], next < MP3_GRANULE ? frequencies[next] : 0.0);
+				f32 part = MP3Masking.energyAt(below, frequencies[i], next < MP3_GRANULE ? frequencies[next] : 0.0);
+				energy += part;
+				logSum += Math.log(f64(part) + 0.000000000001);
 				below = frequencies[i];
 			}
-			hiding[band] = energy * factor;
+			f64 tone = MP3Masking.tonalityOf(energy, logSum, width);
+			f64 distance = MP3_NOISE_DISTANCE + 2.0 + tone * (MP3_TONE_DISTANCE - MP3_NOISE_DISTANCE - 6.0);
+			hiding[band] = energy * f32(powerOf(-distance));
 			self.energy[3 * band + block] = energy;
 			start += 3 * width;
 		}

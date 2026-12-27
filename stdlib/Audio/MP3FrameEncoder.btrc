@@ -256,10 +256,14 @@ class MP3FrameEncoder {
 			// A frame has more bits than the others if it needs more than they usually do. As long as there isn't much room in earlier ones,
 			// it leaves some of its own.
 			i64 needed = self.quantizeAll(0.0);
-			f64 share = self.usualBits <= 0.0 ? 1.0 : f64(needed) / self.usualBits;
-			self.usualBits += (f64(needed) - self.usualBits) * (self.usualBits <= 0.0 ? 1.0 : MP3_CHANGE_OF_USUAL);
+			i64 actual = 0;
+			for each in self.coded {
+				actual += each.part.bits;
+			}
+			f64 share = self.usualBits <= 0.0 ? 1.0 : Math.clamp(f64(actual) / self.usualBits, 0.5, 2.0);
+			self.usualBits += (f64(actual) - self.usualBits) * (self.usualBits <= 0.0 ? 1.0 : MP3_CHANGE_OF_USUAL);
 			f64 saved = before < most / 2 ? MP3_SAVED_SHARE : 0.0;
-			f64 wanted = Math.min(f64(own) * (share - saved), f64(own) + f64(before) * MP3_SHARE_OF_ROOM);
+			f64 wanted = Math.min(f64(own) * Math.max(share - saved, 0.4), f64(own) + f64(before) * MP3_SHARE_OF_ROOM);
 			// With less than this, there would be more room at the end than the next frame can begin in.
 			self.fit(needed, i64(Math.max(wanted, f64(before + own - most))) * 8, true);
 		} else {
@@ -304,9 +308,18 @@ class MP3FrameEncoder {
 
 	/// Returns the sum of the bits, or more than any frame has if one of the parts has too many.
 	private i64 quantizeAll(f64 slack) {
+		f64 total = 0.0;
+		for each in self.coded {
+			for (i64 i = 0; i < MP3_GRANULE; i += 1) {
+				f64 value = f64(each.frequencies[i]);
+				total += value * value;
+			}
+		}
+		f32 factor = f32(Math.pow(2.0, slack));
+		f32 lineFloor = slack > 0.0 ? f32(total / f64(self.coded.length * MP3_GRANULE) * (Math.pow(2.0, slack) - 1.0) * 0.005) : 0.0;
 		i64 bits = 0;
 		for each in self.coded {
-			self.quantizer.quantize(each, f32(Math.pow(2.0, slack)));
+			self.quantizer.quantize(each, factor, lineFloor);
 			bits += each.part.bits > MP3_MOST_BITS ? 1 << 30 : each.part.bits;
 		}
 		return bits;

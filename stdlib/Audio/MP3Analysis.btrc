@@ -17,7 +17,7 @@ const i64[5] MP3_ATTACK_BANDS = [2, 5, 10, 18, 32];
 /// all bands together.
 const f32 MP3_ATTACK_RATIO = 8.0;
 const f32 MP3_ATTACK_FLOOR = 0.000001;
-const f32 MP3_ATTACK_SHARE = 0.002;
+const f32 MP3_ATTACK_SHARE = 0.02;
 
 /// The numbers that all channels are analysed with.
 class MP3AnalysisFactors {

@@ -141,7 +141,18 @@ def scale_groups(kind: int, is_full: bool, has_places: bool, shape: int) -> list
     return list(zip(SLOW_COUNTS[row][shape], sizes, strict=True))
 
 
-def random_frame(chance: random.Random, rate: int, blocks: tuple[int, ...], mixed: bool, extension: int) -> bytes:
+def next_block(chance: random.Random, blocks: tuple[int, ...], last: int) -> int:
+    """Next legal block kind: a short block comes after a start or short block, and a stop block follows it (ISO/IEC 11172-3, 2.4.3.4.9)."""
+    if SHORT not in blocks or blocks == (SHORT,):
+        return chance.choice(blocks)
+    if last == 1:
+        return SHORT
+    if last == SHORT:
+        return chance.choice((SHORT, 3))
+    return chance.choice((LONG, 1))
+
+
+def random_frame(chance: random.Random, rate: int, blocks: tuple[int, ...], mixed: bool, extension: int, state: list[int]) -> bytes:
     """A frame that no encoder here writes: its values are only 0, 1 and -1, which have a code without a table, and all else is by chance."""
     rates = (44100, 48000, 32000, 22050, 24000, 16000, 11025, 12000, 8000)
     is_full, at = rate >= 32000, rates.index(rate)
@@ -153,7 +164,9 @@ def random_frame(chance: random.Random, rate: int, blocks: tuple[int, ...], mixe
 
     put(side, 0, 9 if is_full else 8)
     put(side, 0, 3 if is_full else 2)
-    kinds = [chance.choice(blocks) for _ in range(2 if is_full else 1)]
+    for _ in range(2 if is_full else 1):
+        state[0] = next_block(chance, blocks, state[0])
+        kinds.append(state[0])
     shared = [chance.getrandbits(4) if is_full and SHORT not in kinds else 0 for _ in range(2)]
     for each in shared if is_full else ():
         put(side, each, 4)
@@ -163,16 +176,40 @@ def random_frame(chance: random.Random, rate: int, blocks: tuple[int, ...], mixe
         for channel in range(2):
             own: list[str] = []
             has_places = channel == 1 and extension & 1 == 1
-            kind = chance.randrange(16 if is_full else 488 if has_places else 512)
+            if is_full:
+                kind = chance.randrange(16)
+            elif has_places:
+                # At the lower rates, mpg123 treats 0-bit groups as "no place", while ffmpeg and btrc take 0.
+                valid = [k for k in range(488) if all(bits > 0 for count, bits in scale_groups(k, False, True, shape) if count > 0)]
+                kind = chance.choice(valid)
+            else:
+                kind = chance.randrange(512)
             for group, (count, bits) in enumerate(scale_groups(kind, is_full, has_places, shape)):
                 if granule == 1 and shared[channel] >> (3 - group) & 1:
                     continue
                 for _ in range(count):
-                    # At the lower rates the two programs don't take the highest number as "no place", as the standard says, and one takes 7 for it.
-                    allowed = [each for each in range(1 << bits) if not has_places or is_full or bits == 0 or each not in (7, (1 << bits) - 1)]
+                    # MPEG-1 places are 0..7 (8..15 is undefined and reads past mpg123's table); at the lower rates ffmpeg's table stops
+                    # before 16 and the two programs disagree on 7 and on the highest number.
+                    if has_places and is_full:
+                        allowed = list(range(min(1 << bits, 8)))
+                    elif has_places:
+                        allowed = [each for each in range(min(1 << bits, 16)) if bits == 0 or each not in (7, (1 << bits) - 1)]
+                    else:
+                        allowed = list(range(1 << bits))
                     put(own, chance.choice(allowed), bits)
-            for _ in range(chance.randrange(100, 145) if channel == 0 else chance.choice((0, chance.randrange(94)))):
+            # On MPEG-1 intensity stereo, mpg123 leaves band 0 out of intensity stereo even when ch1 is silent there; keep band 0 non-zero in
+            # ch1 so both reference decoders agree with the standard on every remaining band.
+            min_quads = 0 if not (is_full and has_places) else 3 if block == SHORT and not is_mixed else 1
+            if channel == 0:
+                quads = chance.randrange(100, 145)
+            elif min_quads:
+                quads = chance.randrange(min_quads, 94)
+            else:
+                quads = chance.choice((0, chance.randrange(94)))
+            for quad in range(quads):
                 values = [chance.choice((0, 0, 1, -1)) for _ in range(4)]
+                if quad < min_quads and not any(values):
+                    values[0] = 1
                 put(own, sum(1 << 3 - i for i, value in enumerate(values) if value == 0), 4)
                 own += ["1" if value < 0 else "0" for value in values if value]
             whole = "".join(own)
@@ -272,7 +309,8 @@ void main() {{
                     for extension in range(4):
                         chance = random.Random(f"{rate} {name} {extension}")
                         file = Path(raw) / f"{rate}, {name}, {extension}.mp3"
-                        file.write_bytes(b"".join(random_frame(chance, rate, blocks, mixed, extension) for _ in range(30)))
+                        state = [SHORT if blocks == (SHORT,) else LONG]
+                        file.write_bytes(b"".join(random_frame(chance, rate, blocks, mixed, extension, state) for _ in range(30)))
                         names.append(file.name)
             lines = self.run_lines(MUSIC + f"""
 void main() {{
@@ -288,14 +326,22 @@ void main() {{
 }}
 """)
         self.assertEqual(len(lines), len(names))
-        self.assertEqual([line for line in sorted(lines) if min(map(int, line.partition(": ")[2].split()[:2])) < 90], [])
+        # On lower-rate mixed blocks with intensity stereo, mpg123 disagrees with ffmpeg and the standard; compare with ffmpeg there, and both elsewhere.
+        def wrong(line: str) -> bool:
+            name, _, rest = line.partition(": ")
+            first, second = map(int, rest.split()[:2])
+            parts = name.removesuffix(".mp3").split(", ")
+            mpeg2_mixed_is = int(parts[0]) < 32000 and "mixed" in parts and int(parts[-1]) & 1 == 1
+            return first < 90 if mpeg2_mixed_is else min(first, second) < 90
+
+        self.assertEqual([line for line in sorted(lines) if wrong(line)], [])
 
 
 class FileTests(EngineProgram):
     def test_a_file_has_the_sound_from_its_first_sample_to_its_last(self):
         lines = self.run_lines(MUSIC + """
 void main() {
-	for frames in [0, 1, 575, 576, 1152, 5000, 47999] {
+	for frames in [i64(0), 1, 575, 576, 1152, 5000, 47999] {
 		Vector<MemoryRange<f32>> sound = musicOf(frames, 2, 48000);
 		MemoryRange<u8> file = written(sound, 48000, 0);
 		IAudioReader reader = openAudio(AudioBytesInMemory(file));
@@ -316,7 +362,7 @@ void main() {
 	Console.print(f"{first} {last}");
 }
 """)
-        self.assertEqual(lines, [*(f"{frames} 2 48000.0 true" for frames in (0, 1, 575, 576, 1152, 5000, 47999)), "0 8999"])
+        self.assertEqual(lines, [*(f"{frames} 2 48000 true" for frames in (0, 1, 575, 576, 1152, 5000, 47999)), "0 8999"])
 
     def test_after_a_jump_the_samples_are_the_same_as_without(self):
         lines = self.run_lines(MUSIC + """
@@ -356,7 +402,7 @@ void compare(MemoryRange<f32> one) {
 	Vector<MemoryRange<f32>> sound = [one];
 	f64 last = 0.0;
 	string all = "";
-	for bitrate in [64000, 96000, 128000, 192000, 256000, 320000] {
+	for bitrate in [i64(64000), 96000, 128000, 192000, 256000, 320000] {
 		f64 now = clearness(sound, readAll(openAudio(AudioBytesInMemory(written(sound, 44100, bitrate)))));
 		all += now >= last ? "." : f" {bitrate}: {now} after {last}";
 		last = now;
@@ -433,7 +479,7 @@ void main() {
 	Console.print(looked(joined([front, file, behind])));
 	// Without its first frame, nobody knows how much of the sound an encoder has put in front of it.
 	MemoryRange<u8> bare = file.sliceFrom(417);
-	Console.print(f"{looked(bare).parseI64() || 0 > 50000}");
+	Console.print(f"{(looked(bare).parseI64() || 0) > 50000}");
 	// A cut file ends with its last whole frame, and 100 wrong bytes in the middle cost no more than some frames.
 	Console.print(f"{(looked(bare.sliceTo(9000)).parseI64() || 0) % 1152}");
 	MemoryRange<u8> spoiled = file.clone();

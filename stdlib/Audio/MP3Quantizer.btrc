@@ -85,9 +85,8 @@ class MP3Coded {
 	MemoryRange<f32> noise = MemoryRange.allocate<f32>(MP3_MOST_BANDS);
 	MemoryRange<i32> scales = MemoryRange.allocate<i32>(MP3_MOST_BANDS);
 	MemoryRange<i32> numbers = MemoryRange.allocate<i32>(MP3_GRANULE);
-	/// How many bits the loudness of the first and the second half of the bands has.
-	i64 lowBits = 0;
-	i64 highBits = 0;
+	/// How many bits the loudness of each of the four groups of bands has.
+	i64[4] scaleBits = [0, 0, 0, 0];
 	/// How many bands the first and the second region of a long block have.
 	i64 firstBands = 1;
 	i64 secondBands = 1;
@@ -135,9 +134,9 @@ class MP3Quantizer {
 		self.isSlowest = header.rateIndex == 8;
 	}
 
-	/// Finds the numbers and the code of `coded` for `slack` times the noise that it should have, and sets the number of bits. If that is more
-	/// than once, bands that should have less than they hide lose that first.
-	void quantize(MP3Coded coded, f32 slack) {
+	/// Finds the numbers and the code of `coded` for `slack` times the noise that it should have, plus `lineFloor` per frequency when a frame
+	/// has fewer bits than its bands want, and sets the number of bits.
+	void quantize(MP3Coded coded, f32 slack, f32 lineFloor = 0.0) {
 		MP3Part part = coded.part;
 		bool isShort = part.block == MP3Block.Short;
 		const MemoryRange<i32> widths = isShort ? self.shortBands.widths : self.longBands.widths;
@@ -148,8 +147,8 @@ class MP3Quantizer {
 		i64 start = 0;
 		for (i64 band = 0; band < widths.length; band += 1) {
 			i64 width = i64(widths[band]);
-			f32 allowed = slack <= 1.0 ? coded.noise[band] * slack : Math.min(coded.noise[band] * slack * slack, coded.hidden[band] * slack);
-			self.findGain(coded.frequencies, band, start, width, allowed);
+			f32 base = slack <= 1.0 ? coded.noise[band] * slack : Math.min(coded.noise[band] * slack, coded.hidden[band]);
+			self.findGain(coded.frequencies, band, start, width, base + f32(width) * lineFloor);
 			start += width;
 		}
 		if (isShort) {
@@ -241,7 +240,7 @@ class MP3Quantizer {
 		for (i64 band = 0; band < MP3_LONG_COUNT && part.isRaised; band += 1) {
 			coded.scales[band] -= i32(MP3_RAISES[band]);
 		}
-		self.chooseScaleBits(coded, 11, MP3_LONG_COUNT - 1);
+		self.chooseScaleBits(coded, false);
 	}
 
 	/// The same for short blocks, each of which has a gain too.
@@ -289,7 +288,7 @@ class MP3Quantizer {
 			i64 own = best - 8 * part.blockGains[band % 3];
 			coded.scales[band] = i32(gain == MP3_SILENT_GAIN ? 0 : self.scaleOf(band, own - gain, own, part.scaleStep, shortScaleLimit(band, count)));
 		}
-		self.chooseScaleBits(coded, 18, count - 3);
+		self.chooseScaleBits(coded, true);
 	}
 
 	/// How often a band makes its steps smaller by `step` to get `missing` below `gain`, as far as its numbers stay small enough.
@@ -298,37 +297,39 @@ class MP3Quantizer {
 		return Math.clamp((Math.max(missing, 0) + step - 1) / step, 0, Math.max(most, 0));
 	}
 
-	/// Finds how many bits the numbers of the bands up to `middle` and of the others need.
-	private void chooseScaleBits(MP3Coded coded, i64 middle, i64 end) {
-		i32 low = 0;
-		i32 high = 0;
-		for (i64 band = 0; band < end; band += 1) {
-			if (band < middle) {
-				low = Math.max(low, coded.scales[band]);
-			} else {
-				high = Math.max(high, coded.scales[band]);
+	/// Finds how many bits the loudness numbers of each of the four groups of bands need.
+	private void chooseScaleBits(MP3Coded coded, bool isShort) {
+		i64[4] counts = isShort ? [9, 9, 9, 9] : [6, 5, 5, 5];
+		i64[4] need = [0, 0, 0, 0];
+		i64 at = 0;
+		for (i64 group = 0; group < 4; group += 1) {
+			i32 top = 0;
+			for (i64 i = 0; i < counts[group]; i += 1) {
+				top = Math.max(top, coded.scales[at + i]);
 			}
+			need[group] = bitsOf(i64(top));
+			at += counts[group];
 		}
-		i64 lowBits = bitsOf(i64(low));
-		i64 highBits = bitsOf(i64(high));
 		if (!self.isFull) {
-			// The lower rates have a kind for all numbers of bits, for four groups of bands. The first two and the last two are alike here.
-			coded.lowBits = lowBits;
-			coded.highBits = highBits;
-			coded.part.scaleKind = (lowBits * 5 + lowBits) * 16 + highBits * 4 + highBits;
+			// The lower rates code the four groups independently.
+			coded.scaleBits = need;
+			coded.part.scaleKind = (need[0] * 5 + need[1]) * 16 + need[2] * 4 + need[3];
 			return;
 		}
+		i64 lowBits = Math.max(need[0], need[1]);
+		i64 highBits = Math.max(need[2], need[3]);
+		i64 middle = counts[0] + counts[1];
+		i64 rest = counts[2] + counts[3];
 		i64 best = -1;
 		for (i64 kind = 0; kind < 16; kind += 1) {
-			i64 size = MP3_LOW_SCALE_BITS[kind] * middle + MP3_HIGH_SCALE_BITS[kind] * (end - middle);
-			i64 least = best < 0 ? 0 : MP3_LOW_SCALE_BITS[best] * middle + MP3_HIGH_SCALE_BITS[best] * (end - middle);
+			i64 size = MP3_LOW_SCALE_BITS[kind] * middle + MP3_HIGH_SCALE_BITS[kind] * rest;
+			i64 least = best < 0 ? 0 : MP3_LOW_SCALE_BITS[best] * middle + MP3_HIGH_SCALE_BITS[best] * rest;
 			if (MP3_LOW_SCALE_BITS[kind] >= lowBits && MP3_HIGH_SCALE_BITS[kind] >= highBits && (best < 0 || size < least)) {
 				best = kind;
 			}
 		}
 		coded.part.scaleKind = best;
-		coded.lowBits = MP3_LOW_SCALE_BITS[best];
-		coded.highBits = MP3_HIGH_SCALE_BITS[best];
+		coded.scaleBits = [MP3_LOW_SCALE_BITS[best], MP3_LOW_SCALE_BITS[best], MP3_HIGH_SCALE_BITS[best], MP3_HIGH_SCALE_BITS[best]];
 	}
 
 	/// Works out the numbers.
@@ -379,7 +380,8 @@ class MP3Quantizer {
 		part.hasPlainQuads = end - pairs < quadBits;
 		i64 bits = signs + Math.min(end - pairs, quadBits);
 		bits += part.block == MP3Block.Long ? self.chooseRegions(coded, widths) : self.chooseTwo(coded);
-		i64 scales = part.block == MP3Block.Short ? coded.lowBits * 18 + coded.highBits * 18 : coded.lowBits * 11 + coded.highBits * 10;
+		i64[4] counts = part.block == MP3Block.Short ? [9, 9, 9, 9] : [6, 5, 5, 5];
+		i64 scales = coded.scaleBits[0] * counts[0] + coded.scaleBits[1] * counts[1] + coded.scaleBits[2] * counts[2] + coded.scaleBits[3] * counts[3];
 		part.bits = bits + scales;
 	}
 
@@ -506,10 +508,13 @@ class MP3Quantizer {
 	void write(MP3Coded coded, BitWriter out) {
 		MP3Part part = coded.part;
 		bool isShort = part.block == MP3Block.Short;
-		i64 middle = isShort ? 18 : 11;
-		i64 end = isShort ? 36 : 21;
-		for (i64 band = 0; band < end; band += 1) {
-			out.writeBitsMSB(u64(coded.scales[band]), band < middle ? coded.lowBits : coded.highBits);
+		i64[4] counts = isShort ? [9, 9, 9, 9] : [6, 5, 5, 5];
+		i64 at = 0;
+		for (i64 group = 0; group < 4; group += 1) {
+			for (i64 i = 0; i < counts[group]; i += 1) {
+				out.writeBitsMSB(u64(coded.scales[at + i]), coded.scaleBits[group]);
+			}
+			at += counts[group];
 		}
 		const MemoryRange<i32> numbers = coded.numbers;
 		i64 firstEnd = 0;

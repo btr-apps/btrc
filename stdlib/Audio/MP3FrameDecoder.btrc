@@ -248,7 +248,8 @@ class MP3FrameDecoder {
 				}
 				if (hasPlaces) {
 					i32 place = self.scales[MP3_MOST_BANDS + at];
-					self.places[at] = i64(place) == none ? -1 : place;
+					bool isNone = header.isFull ? i64(place) >= none : i64(place) == none;
+					self.places[at] = isNone ? -1 : place;
 				}
 				at += 1;
 			}
