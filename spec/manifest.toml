@@ -17,6 +17,7 @@ c-name = ['[A-Za-z_][A-Za-z0-9_]*(?: +[A-Za-z_][A-Za-z0-9_]*)*', "the name of a 
 file = ['[A-Za-z0-9_][A-Za-z0-9_+.-]*', "the name of a file: the system decides in which folders it looks"]
 library = ['[A-Za-z0-9_][A-Za-z0-9_+.-]*', "the name of a library"]
 path = ['(?:[\w+@][\w+@. -]*/)*[\w+@][\w+@. -]*', "a path inside the package"]
+library-file = ['(?:(?:[\w+@]|\{processor\})(?:[\w+@. -]|\{processor\})*/)*[\w+@][\w+@. -]*', "a path inside the package"]
 brought = ['(?:[\w+@][\w+@. -]*/)*[\w+@][\w+@. -]*/?', "a file or a folder inside the package"]
 input = ['[^\x00-\x1f]+', "a path from the package's folder"]
 conventions-input = ['[^\x00-\x1f]+', "a path from the package's folder"]
@@ -110,7 +111,9 @@ file = "{path}"
 # - system, framework: the system has it, and the program is linked with it.
 # - pkg-config: the same, and pkg-config says where it and its headers are.
 # - file: a static or a shared library in the package. A shared one is copied beside the program and has to have the name
-#   that it gives itself, on macOS with @rpath/ before it.
+#   that it gives itself, on macOS with @rpath/ before it. For a system whose libraries are for one processor each, a folder in
+#   the path can have {processor} in its name, as in `libs/{processor}/libtune.so`. That is `x86_64` or `aarch64`, as after
+#   `--processor`, and without that the one that the C compiler makes programs for.
 # - sources: C that is compiled with the program. It can include the .h files of its package, with `include-dirs` and
 #   `defines` as the compiler's -I and -D.
 [[native.libraries]]
@@ -120,7 +123,7 @@ load = ["{file}"]
 system = "{library}"
 framework = "{name}"
 pkg-config = "{library}"
-file = "{path}"
+file = "{library-file}"
 sources = ["{path}"]
 include-dirs = ["{path}"]
 
