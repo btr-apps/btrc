@@ -1,0 +1,31 @@
+//! Web system services: reports honest unsupported errors where browser pages have no desktop file manager, trash or synchronous host bridge.
+
+/// Placeholder token on the web target (never active without a Screen Wake Lock host bridge).
+class AwakeToken {
+	AwakeToken() {}
+
+	@closes @noThrow @send void close() {}
+}
+
+@blocking(io) @send void platformOpenURL(string address, bool isBackground) {
+	if (isBackground) {
+		return;
+	}
+	throw PlatformError("System.open", path = address, kind = ErrorKind.Unsupported, detail = "a web page opens links from a user gesture via UI.link");
+}
+
+@blocking(io) @send void platformOpenPath(string path, bool _isBackground) {
+	throw PlatformError("System.open", path = path, kind = ErrorKind.Unsupported, detail = "a web page has no local desktop apps");
+}
+
+@blocking(io) @send void platformShowPath(string path, bool _isBackground) {
+	throw PlatformError("System.show", path = path, kind = ErrorKind.Unsupported, detail = "a web page has no desktop file manager");
+}
+
+@blocking(io) @send void platformTrashPaths(Vector<string> _paths) {
+	throw PlatformError("System.trash", kind = ErrorKind.Unsupported, detail = "a web page has no system trash");
+}
+
+@noThrow @send AwakeToken? acquireAwakeToken(string _reason) {
+	return null;
+}

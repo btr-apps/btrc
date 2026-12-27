@@ -50,6 +50,7 @@ DOES_NOT_WAIT = """
     CertCloseStore CertCreateCertificateContext CertAddEncodedCertificateToStore CertFreeCertificateContext CertFreeCertificateChain
     CertVerifyCertificateChainPolicy
     RoInitialize RoUninitialize RoGetActivationFactory TryCreatePackageDependency AddPackageDependency CoTaskMemAlloc
+    CoInitializeEx CoUninitialize ILFree SetThreadExecutionState
     WindowsCreateString WindowsDuplicateString WindowsDeleteString WindowsGetStringLen WindowsGetStringRawBuffer
     IActivationFactory_ActivateInstance IInspectable_GetRuntimeClassName IInspectable_QueryInterface IWinRT_ChangeHandler_Invoke
     IWinRT_Object_QueryInterface WinRT_Iterable_QueryInterface WinRT_Iterator_QueryInterface WinRT_ObservableVector_QueryInterface
@@ -94,7 +95,7 @@ SOUNDS_ONLY = """
     NSApplication.sendEvent: NSSearchField.setSendsSearchStringImmediately: NSWindow.setAcceptsMouseMovedEvents: NSGraphicsContext.flushGraphics CGContextFlush pw_stream_connect NSAutoreleasePool.drain
     IDXGISwapChain3_GetFrameLatencyWaitableObject HTMLDialogElement.open HTMLDialogElement.showModal HTMLInputElement.setAccept
     GdiFlush IFileOpenDialog_GetResults ShutdownBlockReasonCreate ShutdownBlockReasonDestroy
-    UIApplication.openSessions UIDocumentPickerViewController.initForOpeningContentTypes:asCopy: UIGestureRecognizer.setDelaysTouchesEnded:
+    UIApplication.openSessions UIApplication.setIdleTimerDisabled: UIDocumentPickerViewController.initForOpeningContentTypes:asCopy: UIGestureRecognizer.setDelaysTouchesEnded:
     UISceneWillConnectNotification UISceneDidDisconnectNotification UIView.setAccessibilityElementsBlock: UIView.setAccessibilityValueBlock:
     UIView.setAccessibilityViewIsModal:
     UIViewController.presentViewController:animated:completion: UIViewController.presentedViewController UIViewController.presentationController

@@ -1,0 +1,161 @@
+//! Cross-platform OS services (`Library.System.Services.System`): URL/path open validation, reveal validation, OS trash, and keeping the display awake.
+
+import Library.System.{Directory, Env, File, Path, TargetOS};
+import Library.System.Services.System;
+import Library.Testing.Expect;
+
+/// Runs `work` with `BTRC_GUI_BACKGROUND=1` so tests never launch external apps or file manager windows.
+void inBackground(Function<void()> work) {
+	string? prior = Env.get("BTRC_GUI_BACKGROUND");
+	Env.set("BTRC_GUI_BACKGROUND", "1");
+	try {
+		work();
+	} finally {
+		if (prior == null) {
+			Env.unset("BTRC_GUI_BACKGROUND");
+		} else {
+			Env.set("BTRC_GUI_BACKGROUND", prior);
+		}
+	}
+}
+
+@test void openValidatesURLsAndLocalPathsWithoutLaunchingInBackground() {
+	Expect.throws(() => {
+		System.open("");
+	}, "empty");
+	Expect.throws(() => {
+		System.open("https://example.com/has space");
+	}, "whitespace");
+	Expect.throws(() => {
+		System.open("https://example.com/\nline");
+	}, "control");
+	Expect.throws(() => {
+		System.open("/nonexistent/btrc-open-missing-file-9f8e7d");
+	}, "no such file");
+
+	string folder = Directory.makeTempDir("btrc_sys_open_");
+	try {
+		string sample = Path.join(folder, "note.txt");
+		File.writeText(sample, "hello");
+		inBackground(() => {
+			System.open("https://example.com/help");
+			System.open("mailto:test@example.com");
+			System.open("tel:+15550100");
+			TargetOS os = PlatformInfo.current().target;
+			if (os == TargetOS.MacOS || os == TargetOS.Linux || os == TargetOS.Windows) {
+				System.open(sample);
+				System.show(sample);
+			}
+		});
+	} finally {
+		Directory.removeAll(folder);
+	}
+}
+
+@test void showRejectsInvalidAndMissingPaths() {
+	Expect.throws(() => {
+		System.show("");
+	}, "empty");
+	try {
+		System.show("/nonexistent/btrc-show-missing-file-9f8e7d");
+		Expect.fail("missing path must fail");
+	} catch (PlatformError e) {
+		Expect.isTrue(e.kind == ErrorKind.NotFound, e.message());
+	}
+}
+
+@test void trashValidatesAtomicallyAndMovesFilesToSystemTrash() {
+	// Empty list is always a no-op.
+	System.trash([]);
+	Expect.throws(() => {
+		System.trash([""]);
+	}, "empty");
+
+	string folder = Directory.makeTempDir("btrc_sys_trash_");
+	try {
+		string kept = Path.join(folder, "kept.txt");
+		File.writeText(kept, "must remain untouched");
+		string missing = Path.join(folder, "missing.txt");
+		try {
+			System.trash([kept, missing]);
+			Expect.fail("trashing a list containing a missing file must fail");
+		} catch (PlatformError e) {
+			Expect.isTrue(e.kind == ErrorKind.NotFound, e.message());
+		}
+		Expect.isTrue(File.exists(kept), "valid path must remain untouched when another path in the list is missing");
+
+		TargetOS os = PlatformInfo.current().target;
+		if (os == TargetOS.Linux) {
+			string fakeDataHome = Path.join(folder, "xdg_data");
+			Directory.create(fakeDataHome);
+			string? oldXdg = Env.get("XDG_DATA_HOME");
+			Env.set("XDG_DATA_HOME", fakeDataHome);
+			try {
+				string first = Path.join(folder, "hello world.txt");
+				string sub = Path.join(folder, "sub");
+				Directory.create(sub);
+				string second = Path.join(sub, "hello world.txt");
+				File.writeText(first, "one");
+				File.writeText(second, "two");
+				System.trash([first, second]);
+				Expect.isFalse(File.exists(first));
+				Expect.isFalse(File.exists(second));
+				string filesDir = Path.join(Path.join(fakeDataHome, "Trash"), "files");
+				string infoDir = Path.join(Path.join(fakeDataHome, "Trash"), "info");
+				Expect.equal(File.readText(Path.join(filesDir, "hello world.txt")), "one");
+				Expect.equal(File.readText(Path.join(filesDir, "hello world.txt.1")), "two");
+				string infoText = File.readText(Path.join(infoDir, "hello world.txt.trashinfo"));
+				Expect.isTrue(infoText.startsWith("[Trash Info]\nPath="), infoText);
+				Expect.isTrue(infoText.contains("hello%20world.txt"), infoText);
+				Expect.isTrue(infoText.contains("\nDeletionDate="), infoText);
+			} finally {
+				if (oldXdg == null) {
+					Env.unset("XDG_DATA_HOME");
+				} else {
+					Env.set("XDG_DATA_HOME", oldXdg);
+				}
+			}
+		} else if (os == TargetOS.MacOS) {
+			string name = f"btrc_trash_test_{Path.fileName(folder)}.txt";
+			string victim = Path.join(folder, name);
+			File.writeText(victim, "trash me");
+			System.trashFile(victim);
+			Expect.isFalse(File.exists(victim));
+			// Clean up the test file from ~/.Trash so test runs leave no debris.
+			string? home = Env.get("HOME");
+			if (home != null) {
+				string inTrash = Path.join(Path.join(home, ".Trash"), name);
+				if (File.exists(inTrash)) {
+					File.remove(inTrash);
+				}
+			}
+		}
+	} finally {
+		Directory.removeAll(folder);
+	}
+}
+
+@test void keepsAwakeToggleAndScopedGuardAreIdempotentAndSafe() {
+	Expect.isFalse(System.isKeepingAwake());
+	bool active = System.keepsAwake(true, "btrc test playback");
+	Expect.equal(System.isKeepingAwake(), active);
+	// Calling keepsAwake(true) a second time is idempotent.
+	Expect.equal(System.keepsAwake(true, "btrc test playback"), active);
+	TargetOS os = PlatformInfo.current().target;
+	if (os == TargetOS.MacOS) {
+		Expect.isTrue(active);
+	}
+	Expect.isFalse(System.keepsAwake(false));
+	Expect.isFalse(System.isKeepingAwake());
+	// Second release is also a safe no-op.
+	Expect.isFalse(System.keepsAwake(false));
+
+	AwakeGuard guard = System.keepAwake("btrc scoped guard");
+	try {
+		if (os == TargetOS.MacOS) {
+			Expect.isTrue(guard.isActive);
+		}
+	} finally {
+		guard.close();
+	}
+}
