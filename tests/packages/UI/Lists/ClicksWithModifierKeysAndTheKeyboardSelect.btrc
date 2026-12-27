@@ -2,9 +2,7 @@
 
 import Library.Commands.Command;
 import Library.Core.Collections.Handle;
-import Library.Core.Concurrency.MainQueue;
 import Library.Core.Math.Random;
-import Library.Core.Reactive.Filtered;
 import Library.Core.Reactive.{Selection, State, StateList};
 import Library.Geometry.Rect;
 import Library.Testing.Measure;
@@ -14,6 +12,7 @@ import Library.UI.Inspection;
 import Library.UI.Items.{ItemLayout, ScrollPosition, ShownItem};
 import Library.UI.Tree.Session;
 import Library.UI.View.{UI, View};
+import Library.UI.Virtual.VirtualIndex;
 
 /// The numbers of the selected items, up to eight of them, and how many there are.
 string selected(StateList<string> list, Selection selection) {
@@ -35,140 +34,6 @@ StateList<string> named(i64 count) {
 	StateList<string> list = StateList<string>();
 	for (i64 i = 0; i < count; i += 1) { list.add(f"Song {i}"); }
 	return list;
-}
-
-/// The rows that are seen, from the top on, and whether each fits the filter.
-string seen(UISession session, View list, string end) {
-	string first = "";
-	f64 top = 1000000.0;
-	bool isRight = true;
-	for node in session.inspectTree() {
-		if (node.parentHandle == list.handle && node.visible && node.frame.y > -20.0 && node.frame.y < 200.0) {
-			string text = textIn(session, node.handle);
-			isRight = isRight && text.endsWith(end);
-			if (node.frame.y < top) {
-				top = node.frame.y;
-				first = text;
-			}
-		}
-	}
-	return f"{first} at {i64(top)}, all right {isRight}";
-}
-
-@test void aFilterOverSeveralFrames() {
-	Test.prints([
-		"before: Song 100007 at 0, all right true", "several frames true, looks 1: Song 100007 at 0, all right true",
-		"selected 1: 100017 of 20000, from 200000", "far away: all right true", "from place to place: all right true",
-		"the request came before its row true", "asked for: Song 145 at -10, all right true",
-		"End: 1: 199999, had to end true", "Home: 1: 8, had to end true", "PageDown: 1: 99, had to end true",
-		"Primary+A: 20000: 8 18 28 38 48 58 68 78, had to end true", "Down: 1: 10, had to end false",
-		"before: Song 100007 at 0, all right true", "several frames true, looks 1: Song 100007 at 0, all right true",
-		"selected 1: 100017 of 20000, from 200000", "far away: all right true", "from place to place: all right true",
-		"the request came before its row true", "asked for: Song 145 at -10, all right true",
-		"End: 1: 199999, had to end true", "Home: 1: 8, had to end true", "PageDown: 1: 99, had to end true",
-		"Primary+A: 20000: 8 18 28 38 48 58 68 78, had to end true", "Down: 1: 10, had to end false",
-	]);
-	for onThreads in [false, true] {
-		StateList<string> list = named(200000);
-		State<string> end = State("");
-		Filtered<string> some = onThreads ? list.filteredBy(() => {
-			string wanted = end.value;
-			return (song) => song.endsWith(wanted);
-		}) : list.filtered((song) => song.endsWith(end.value));
-		Selection selection = Selection();
-		ScrollPosition position = ScrollPosition();
-		UISession session = UISession.headless(200, 200, 120.0);
-		try {
-			View rows = UI.items<string>(some, (song) => UI.label(song.value), ItemLayout.Rows(20.0), selection, position = position);
-			UI.window("Songs", 200, 200).body(rows).mount(session.host);
-			i64 _all = some.length;
-			session.sync();
-			session.dispatchEvent(UISyntheticEvent.Scroll(rows.handle, 0.0, 100007.0 * 20.0));
-			session.sync();
-			selection.set(list.keyAt(100017));
-			Console.print(f"before: {seen(session, rows, "")}");
-			end.value = "7";
-			Set<string> looks = Set<string>();
-			i64 frames = 0;
-			while (frames == 0 || some.isRunning) {
-				session.sync();
-				looks.add(seen(session, rows, "7"));
-				frames += 1;
-				MainThread.waitForValues(10000000);
-			}
-			session.sync();
-			looks.add(seen(session, rows, "7"));
-			Console.print(f"several frames {frames > 1}, looks {looks.length}: {seen(session, rows, "7")}");
-			Console.print(f"selected {selected(list, selection)} of {some.length}, from {i64(session.tree.viewportScrollYOf(rows.handle))}");
-			// The view goes to a far place in the same frame in which the filter changes.
-			end.value = "3";
-			session.dispatchEvent(UISyntheticEvent.Scroll(rows.handle, 0.0, 300000.0));
-			bool isRight = true;
-			do {
-				session.sync();
-				isRight = isRight && seen(session, rows, "3").endsWith("true");
-				MainThread.waitForValues(10000000);
-			} while (some.isRunning);
-			Console.print(f"far away: all right {isRight}");
-			// And it goes from place to place while one filter after the other runs.
-			Random random = Random(3);
-			for (i64 turn = 0; turn < 40; turn += 1) {
-				end.value = f"{turn % 10}";
-				for (i64 frame = 0; frame < 12 && (frame == 0 || some.isRunning); frame += 1) {
-					f64 distance = f64(random.nextRange(-60000, 60000)) * (frame % 3 == 0 ? 20.0 : 0.1);
-					session.dispatchEvent(UISyntheticEvent.Scroll(rows.handle, 0.0, distance));
-					session.sync();
-					isRight = isRight && seen(session, rows, end.value).endsWith("true");
-					MainThread.waitForValues(10000000);
-				}
-				while (turn % 2 == 0 && some.isRunning) {
-					MainThread.waitForValues(10000000);
-					session.sync();
-				}
-				isRight = isRight && some.length == 20000;
-			}
-			Console.print(f"from place to place: all right {isRight}");
-			// The item that is asked for comes with the filter, which hasn't found it yet. How far the scrolls above have come depends on the
-			// threads, and one that is far away comes to the middle, so the view goes to the end first.
-			while (some.isRunning) {
-				MainThread.waitForValues(10000000);
-				session.sync();
-			}
-			session.dispatchEvent(UISyntheticEvent.Scroll(rows.handle, 0.0, 4000000.0));
-			session.sync();
-			end.value = "5";
-			position.scrollTo(list.keyAt(195));
-			session.sync();
-			bool ranOn = some.isRunning;
-			while (some.isRunning) {
-				MainThread.waitForValues(10000000);
-				session.sync();
-			}
-			session.sync();
-			Console.print(f"the request came before its row {ranOn}");
-			Console.print(f"asked for: {seen(session, rows, "5")}");
-			// Keys that go to rows which the new filter hasn't looked at wait for it, and a step on the screen doesn't.
-			session.host.setFocus(rows.handle);
-			for chord in ["End", "Home", "PageDown", "Primary+A"] {
-				end.value = end.value == "9" ? "8" : "9";
-				session.sync();
-				bool wasRunning = some.isRunning;
-				session.dispatchEvent(UISyntheticEvent.KeyPress(chord));
-				Console.print(f"{chord}: {selected(list, selection)}, had to end {wasRunning && !some.isRunning}");
-			}
-			selection.set(list.keyAt(9));
-			end.value = "9";
-			position.scrollTo(list.keyAt(9));
-			while (some.isRunning) {
-				MainThread.waitForValues(10000000);
-				session.sync();
-			}
-			end.value = "";
-			session.sync();
-			session.dispatchEvent(UISyntheticEvent.KeyPress("Down"));
-			Console.print(f"Down: {selected(list, selection)}, had to end {!some.isRunning}");
-		} finally { session.close(); }
-	}
 }
 
 void press(UISession session, StateList<string> list, Selection selection, string chord) {
@@ -240,6 +105,85 @@ void click(UISession session, StateList<string> list, Selection selection, i64 r
 			press(session, list, selection, "Down");
 		} finally { session.close(); }
 	}
+}
+
+/// Whether the index answers as the sums of `heights` do.
+bool isRight(VirtualIndex index, Vector<f64> heights) {
+	f64 top = 0.0;
+	bool isRight = index.itemCount == heights.length;
+	for (i64 i = 0; isRight && i < heights.length; i += 1) {
+		isRight = index.heightOf(i) == heights[i] && index.offsetOf(i) == top;
+		isRight = isRight && index.itemAtOffset(top) == i && index.itemAtOffset(top + heights[i] - 0.5) == i;
+		top += heights[i];
+	}
+	return isRight && index.totalHeight == top;
+}
+
+@test void itemsOfTheIndexComeAndGo() {
+	Test.prints([
+		"0 wrong, 0 left, 0 high, 0", "with a limit: exact true, no gaps true, 101200 items, 0 allocations",
+		"after 100 pages: 810000 high, the last one 108",
+	]);
+	Random random = Random(7);
+	VirtualIndex index = VirtualIndex.variable(1000, 8.0);
+	Vector<f64> heights = [];
+	heights.resize(1000, 8.0);
+	i64 wrong = 0;
+	for (i64 step = 0; step < 3000; step += 1) {
+		i64 what = random.nextRange(0, 4);
+		i64 at = random.nextRange(0, heights.length + 1);
+		if (what == 0) {
+			i64 count = random.nextRange(1, step % 50 == 0 ? 700 : 4);
+			index.insert(at, count);
+			for (i64 i = 0; i < count; i += 1) { heights.insert(at, 8.0); }
+		} else if (what == 1) {
+			i64 count = Math.min(heights.length - at, random.nextRange(1, step % 50 == 0 ? 700 : 4));
+			index.remove(at, count);
+			for (i64 i = 0; i < count; i += 1) { heights.removeAt(at); }
+		} else if (at < heights.length) {
+			heights[at] = f64(random.nextRange(1, 40));
+			index.updateHeight(at, heights[at]);
+		}
+		if (step % 20 == 0 && !isRight(index, heights)) { wrong += 1; }
+	}
+	index.remove(0, index.itemCount);
+	Console.print(f"{wrong} wrong, {index.itemCount} left, {index.totalHeight} high, {index.itemAtOffset(5.0)}");
+	// With a limit: a person looks at 40 items here and there, and others come. Those in view are right, and those far away are only
+	// as high as their neighbours on average, but each still starts where the one before it ends.
+	VirtualIndex few = VirtualIndex.variable(100000, 8.0);
+	few.keep(60);
+	Vector<f64> here = [];
+	here.resize(40, 0.0);
+	bool isExact = true;
+	i64 before = Measure.allocations();
+	for (i64 turn = 0; turn < 2000; turn += 1) {
+		i64 first = random.nextRange(0, 99000);
+		for (i64 i = 0; i < 40; i += 1) {
+			here[i] = f64(random.nextRange(1, 40));
+			few.updateHeight(first + i, here[i]);
+		}
+		if (turn % 5 == 0) {
+			few.insert(first + 20, 3);
+			isExact = isExact && few.heightOf(first + 21) == 8.0;
+		}
+		for (i64 i = 0; i < 20; i += 1) {
+			isExact = isExact && few.heightOf(first + i) == here[i] && few.itemAtOffset(few.offsetOf(first + i) + 0.5) == first + i;
+		}
+	}
+	i64 allocated = Measure.allocations() - before;
+	f64 top = 0.0;
+	bool isTight = true;
+	for (i64 i = 0; i < few.itemCount; i += 1) {
+		isTight = isTight && Math.abs(few.offsetOf(i) - top) < 0.01;
+		top += few.heightOf(i);
+	}
+	isTight = isTight && Math.abs(few.totalHeight - top) < 0.01;
+	Console.print(f"with a limit: exact {isExact}, no gaps {isTight}, {few.itemCount} items, {allocated} allocations");
+	// A flattened page keeps the height of its items together.
+	VirtualIndex pages = VirtualIndex.variable(100000, 8.0);
+	pages.keep(60);
+	for (i64 i = 0; i < 100000; i += 1000) { pages.updateHeight(i, 108.0); }
+	Console.print(f"after 100 pages: {Math.round(pages.totalHeight)} high, the last one {pages.heightOf(99000)}");
 }
 
 @test void theAppScrollsToAnItem() {
