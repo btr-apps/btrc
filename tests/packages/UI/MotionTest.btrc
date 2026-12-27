@@ -1,4 +1,5 @@
-//! Moved from test_ui_motion.Motion.
+//! What `View.animate` does: a view goes to its new place, size, opacity and color on a spring, fades when it comes or goes, and is there
+//! at once for a person who wants no motion. The numbers are what a person sees in each frame, as the backend gets it.
 
 import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;

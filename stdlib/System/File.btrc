@@ -1,6 +1,7 @@
 //! Files: open ones, and what can be done with the path of one.
 
 import Library.Core.Bytes.{ByteQueue, ByteStream};
+import Library.Core.Concurrency.JobMark;
 import Library.System.FileBackend;
 import Library.System.FolderBackend;
 
@@ -59,16 +60,19 @@ public class File implements IByteStream {
 	@closes private const PlatformFileHandle inner;
 	private const string filePath;
 	private const bool appends;
+	/// Keeps the job that opened the file to write it from ending early, so that no half of a file stays.
+	private const JobHold? hold;
 
-	File(@closes PlatformFileHandle inner, string path, bool appends = false) {
+	File(@closes PlatformFileHandle inner, string path, bool isWritten = true, bool appends = false) {
 		self.inner = inner;
 		self.filePath = path;
 		self.appends = appends;
+		self.hold = isWritten ? JobHold() : null;
 	}
 
 	/// Opens an existing file for reading.
 	public static File openRead(string path) {
-		return File(PlatformFileHandle.openRead(path), path);
+		return File(PlatformFileHandle.openRead(path), path, isWritten = false);
 	}
 
 	/// Opens an existing file for reading and writing without truncating its contents.
@@ -84,7 +88,7 @@ public class File implements IByteStream {
 
 	/// Opens or creates a file for appending at the end. Only a new file gets `mode`.
 	public static File openAppend(string path, u32 mode = 0o644) {
-		return File(PlatformFileHandle.openAppend(path, mode), path, true);
+		return File(PlatformFileHandle.openAppend(path, mode), path, appends = true);
 	}
 
 	/// Creates or truncates a file for reading and writing. Only a new file gets `mode`, as with `openWrite`.
@@ -200,6 +204,9 @@ public class File implements IByteStream {
 	/// Closes the file. Safe to call more than once. A write error that the system finds only now is lost: call `sync` first
 	/// when the content matters.
 	@closes @noThrow public void close() {
+		if (!self.inner.isClosed) {
+			self.hold?.release();
+		}
 		self.inner.close();
 	}
 

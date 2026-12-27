@@ -15,8 +15,8 @@ from pathlib import Path
 TOOL = Path(__file__).with_name("kept_classes.py")
 # An engine that opens every file of the library, and says which modules it has read.
 LANGUAGE = ("import os\nfrom pathlib import Path\nfrom types import SimpleNamespace\nROOT = Path(__file__).resolve().parents[3]\n\n\n"
-            "def build(package, *read):\n"
-            "    for folder in (ROOT / 'engine/python/btrc', ROOT / 'spec', *sorted((ROOT / 'stdlib').iterdir()), package):\n"
+            "def build(package, *read, profile='', only_look=False):\n"
+            "    for folder in (ROOT / 'engine/python/btrc', ROOT / 'spec', *sorted((ROOT / 'stdlib').iterdir()), Path(package)):\n"
             "        for name in sorted(os.listdir(folder)):\n            if (folder / name).is_file():\n"
             "                (folder / name).read_bytes()\n"
             "    return SimpleNamespace(steps=[SimpleNamespace(stage='parse', name=each) for each in read])\n")
@@ -33,6 +33,14 @@ TESTS = {"test_words": "import helper\n\n\nclass Words(unittest.TestCase):\n    
                       "            Path(folder, 'btrc.toml').write_text(TOML)\n"
                       "            subprocess.run([sys.executable, '-m', 'btrc.cli', 'check', folder],\n"
                       "                           capture_output=True)\n",
+         # The store of the tools is a folder that is called `tools` itself, and it stays.
+         "test_tool": "import btrc.build\nimport os\nimport subprocess\nfrom pathlib import Path\n\n\n"
+                      "class Tool(unittest.TestCase):\n    def test_one(self):\n"
+                      "        store = Path(os.environ['BTRC_KEPT_CLASSES']).with_name('tools')\n"
+                      "        program = store / 'tools/0123456789abcdef/formatter/build/bin/formatter'\n"
+                      "        program.parent.mkdir(parents=True, exist_ok=True)\n"
+                      "        program.unlink(missing_ok=True)\n        program.symlink_to('/bin/sh')\n"
+                      "        subprocess.run([str(program), '-c', 'true'], check=True)\n",
          "test_skips": "class Skips(unittest.TestCase):\n    def test_here(self):\n        pass\n\n    def test_there(self):\n"
                        "        self.skipTest('there is no phone')\n\n    def test_partly(self):\n        with self.subTest():\n"
                        "            self.skipTest('no Metal here')\n",
@@ -125,7 +133,8 @@ class KeptClasses(unittest.TestCase):
         self.assertEqual(self.changed("engine/python/btrc/cli.py"), BUILDS)
 
     def test_a_tool_that_the_engine_runs(self):
-        self.assertEqual(self.changed("tools/formatter/btrc.toml"), ["test_runs.Runs"])
+        self.assertEqual(self.changed("tools/formatter/btrc.toml"), ["test_runs.Runs", "test_tool.Tool"])
+        self.assertEqual(self.changed("tools/binder/btrc.toml"), ["test_runs.Runs"])
 
     def test_what_a_line_names_that_nothing_sees(self):
         self.assertEqual(self.changed("docs/page.txt"), ["test_reads.Reads"])

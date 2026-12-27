@@ -1,4 +1,4 @@
-//! Moved from test_ui_contract.Contract.
+//! What a view can read and show, and what a backend and an application of a system get and say.
 
 import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
@@ -131,6 +131,8 @@ void resize() {
 	} finally { session.close(); }
 }
 
+/// Bars that take room get it from the content, and only where there is something to scroll. A text that is longer beside its bar
+/// keeps the bar, so the same size of the view always has the same one.
 @test void theRoomOfAScrollBar() {
 	Test.prints([
 		"a long content: | 185, over it none 200", "a short content: none 200, over it none 200",

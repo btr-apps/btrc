@@ -1,4 +1,4 @@
-//! Moved from test_ui_lists.Lists.
+//! What a person selects in a list with the keyboard and with modifier keys, how a list scrolls to an item, and rows of different heights.
 
 import Library.Commands.Command;
 import Library.Core.Collections.Handle;
@@ -82,6 +82,7 @@ string look(UISession session, View list, Vector<f64> heights) {
 	return f"{isRight && end >= 300.0}, {first}";
 }
 
+/// The first frame is right, and so is each one after a scroll, a jump and a change of rows that aren't seen.
 @test void rowsOfDifferentHeights() {
 	Test.prints([
 		"1000: true, Message 0 at 0", "down: true, true, Message 113 at -38", "far: true, Message 496 at -30",
