@@ -1,5 +1,9 @@
 # What a person says about the tests of this package that were written by hand, by the names of their Python forms.
 
+# These ran nowhere on Linux, because they need macOS, where they have passed. Each says so itself with `Test.needs`:
+#   CodesTest.anErrorOfAppleHasItsName, FilesTest.moreThanTwoGigabytesAtOnce, FilesTest.aCopyKeepsTheMarkOfTheInternet,
+#   ProcessesTest.aChildDoesNotWaitForANeighbour, ProcessesTest.aChildGetsEveryByteOfAVariable
+
 [written]
 
 # These check a tool, the build or the emitted C, not the library.

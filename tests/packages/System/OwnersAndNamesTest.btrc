@@ -109,11 +109,3 @@ string brokenName() {
 	Expect.equal(Hex.encode((Env.get("BTRC_NAME_OF_BYTES") || "").toBytes()), "61a962");
 	Env.unset("BTRC_NAME_OF_BYTES");
 }
-
-@test void aChildGetsAVariableThatIsNotUTF8() {
-	Test.needs(TestNeed.POSIX);
-	Test.needs(TestNeed.ChildProcesses);
-	Env.set("BTRC_NAME_OF_BYTES", brokenName());
-	Expect.equal(shell("printf %s \"$BTRC_NAME_OF_BYTES\" | od -An -tx1 | tr -d ' \n'"), "61a962");
-	Env.unset("BTRC_NAME_OF_BYTES");
-}

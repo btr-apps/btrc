@@ -1,5 +1,5 @@
-//! A sleep of the tool that `strace` interrupts. C on Linux gives the field for a signal's function a name that only a macro knows, so no
-//! binding can set it.
+//! A sleep of the tool that `strace` interrupts. C on Linux gives the field for a signal's function a name that only a macro knows, and
+//! Android one with a type of another name, so no binding can set it.
 
 import Library.Core.Time.Clock;
 import Library.System.Terminal;

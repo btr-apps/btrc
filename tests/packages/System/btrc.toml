@@ -15,8 +15,8 @@ modules = [
 	{ module = "SystemTests.Seen", os = ["windows", "web"], file = "SeenElsewhere.btrc" },
 	{ module = "SystemTests.HandedOver", os = ["macos", "ios", "ipados", "linux", "android"], file = "HandedOver.btrc" },
 	{ module = "SystemTests.NamesForCTest", os = ["macos", "ios", "ipados", "linux", "android"], file = "NamesForCTest.btrc" },
-	{ module = "SystemTests.SleepTool", os = ["macos", "ios", "ipados", "android"], file = "SleepTool.btrc" },
-	{ module = "SystemTests.SleepTool", os = ["linux"], file = "SleepToolLinux.btrc" },
+	{ module = "SystemTests.SleepTool", os = ["macos", "ios", "ipados"], file = "SleepTool.btrc" },
+	{ module = "SystemTests.SleepTool", os = ["linux", "android"], file = "SleepToolLinux.btrc" },
 	{ module = "SystemTests.SwapNames", os = ["linux", "android"], file = "SwapNamesLinux.btrc" },
 	{ module = "SystemTests.SwapNames", os = ["macos", "ios", "ipados"], file = "SwapNamesApple.btrc" },
 	{ module = "SystemTests.SwappedFolderTest", os = ["macos", "ios", "ipados", "linux", "android"], file = "SwappedFolderTest.btrc" },
@@ -28,7 +28,7 @@ modules = [
 # and holds no lock. C has a struct `sigaction` too, which keeps the name.
 [[native.bindings]]
 module = "SystemTests.RawTool"
-os = ["linux"]
+os = ["linux", "android"]
 conventions = "posix"
 sdk-header = ["signal.h", "unistd.h", "stdlib.h", "sys/resource.h"]
 symbols = [
@@ -41,30 +41,6 @@ sigignore.status = "none"
 setAction = { of = "sigaction", status = "none", parameters = { arg1 = "handle:sigaction", arg2 = "null" } }
 copyDescriptor = { of = "dup2", status = "none" }
 ptsname = { result = "text", status = "none" }
-
-[[native.bindings]]
-module = "SystemTests.RawTool"
-os = ["android"]
-conventions = "posix"
-sdk-header = ["signal.h", "unistd.h", "stdlib.h", "sys/resource.h"]
-symbols = [
-	"sigignore", "setAction", "SIGCHLD", "SIGINT", "SIGQUIT", "SIGUSR1", "copyDescriptor", "setrlimit", "RLIMIT_NOFILE", "posix_openpt", "grantpt", "unlockpt",
-	"ptsname",
-]
-
-[native.bindings.overrides]
-sigignore.status = "none"
-setAction = { of = "sigaction", status = "none", parameters = { arg1 = "handle:sigaction", arg2 = "null" } }
-copyDescriptor = { of = "dup2", status = "none" }
-ptsname = { result = "text", status = "none" }
-
-[[native.bindings.callbacks]]
-name = "SignalHandler"
-thread = "caller"
-contextless = true
-c-result = "void"
-params = [{ name = "number", c-type = "int" }]
-calls = [{ name = "handleSignal", symbol = "sigaction", nullable = ["arg2"], fn = "arg1.sa_handler", values = { sa_sigaction = "null", sa_restorer = "null" } }]
 
 [[native.bindings]]
 module = "SystemTests.RawTool"

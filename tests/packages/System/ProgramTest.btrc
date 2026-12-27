@@ -65,11 +65,12 @@ import SystemTests.RunningTool;
 	Expect.equal(waits.length, 1, string.join(waits, "; "));
 }
 
-/// On Linux `strace` ends the wait three times as a signal does.
+/// On Linux `strace` ends the wait three times as a signal does. Android has no `strace`, and no binding can set a function for a signal there.
 @test(timeoutMs = 60000) void aSignalDoesNotShortenASleep() {
 	Test.needs(TestNeed.POSIX);
 	Test.needs(TestNeed.ChildProcesses);
-	if (PlatformInfo.current().target == TargetOS.Linux) {
+	if (PlatformInfo.current().target != TargetOS.MacOS) {
+		Test.needs(TestNeed.Linux);
 		Room room = Room();
 		string waits = "futex,nanosleep,clock_nanosleep";
 		Vector<string> signals = ["strace", "-qq", "-o", room.at("calls"), "-e", f"trace={waits}", "-e", f"inject={waits}:error=EINTR:when=1..3"];
