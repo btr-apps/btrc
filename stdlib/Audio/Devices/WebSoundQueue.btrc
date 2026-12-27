@@ -1,0 +1,71 @@
+//! WebSoundQueue: the script that runs on a browser's audio thread. A browser takes nothing else there.
+
+/// The name of the script's class.
+const string SOUND_QUEUE = "btrc-sound";
+
+/// Numbers at the beginning of a message from the queue: how many frames it wants, when they pass the context's clock, and how many
+/// gaps there were since the last message. The samples of the microphone follow.
+const i64 QUEUE_NUMBERS = 3;
+
+/// A queue of samples between the page's thread and the audio thread.
+///
+/// A message to it has the number of frames that it should have waiting, and then samples. With 0 it plays what it has and wants no more,
+/// and with -1 it ends after that. It says so with a question for 0 frames. It asks as soon as there is room for a block. With a
+/// microphone each block of that is the question, and one is left out while the queue is as long as it may be.
+string soundQueueScript() {
+	return string.join([
+		"registerProcessor('btrc-sound', class extends AudioWorkletProcessor {",
+		"constructor({ processorOptions }) {",
+		"super();",
+		"Object.assign(this, processorOptions, { blocks: [], at: 1, left: 0, wanted: 0, gaps: 0, count: 0, isAsked: false, isEmpty: true, isResting: true });",
+		"this.heard = new Float32Array(this.block * this.inputs);",
+		"this.port.onmessage = ({ data }) => {",
+		"this.isAsked = this.isResting = false;",
+		"this.wanted = data[0];",
+		"if (data.length === 1) return;",
+		"this.blocks.push(data);",
+		"this.left += (data.length - 1) / this.outputs;",
+		"this.isEmpty = false;",
+		"};",
+		"}",
+		"tell(asked, time, sound) {",
+		"const message = new ArrayBuffer(24 + (sound ? sound.byteLength : 0));",
+		"new Float64Array(message, 0, 3).set([asked, time, this.gaps]);",
+		"if (sound) new Float32Array(message, 24).set(sound);",
+		"this.gaps = 0;",
+		"this.port.postMessage(message, [message]);",
+		"}",
+		"process([from], [to]) {",
+		"const frames = to[0].length;",
+		"let frame = 0;",
+		"for (; frame < frames && this.left > 0; frame++) {",
+		"const block = this.blocks[0];",
+		"for (let each = 0; each < this.outputs; each++) to[each][frame] = block[this.at++];",
+		"this.left--;",
+		"if (this.at === block.length) { this.blocks.shift(); this.at = 1; }",
+		"}",
+		"const next = currentTime + (frames + this.left) / sampleRate;",
+		"if (frame < frames && this.outputs > 0 && this.wanted > 0 && !this.isEmpty) {",
+		"this.isEmpty = true;",
+		"this.gaps++;",
+		"}",
+		"if (this.wanted <= 0 && this.left === 0 && !this.isResting) {",
+		"this.isResting = true;",
+		"this.tell(0, next);",
+		"}",
+		"if (this.wanted > 0 && this.inputs > 0) {",
+		"for (frame = 0; frame < frames; frame++) {",
+		"for (let each = 0; each < this.inputs; each++) this.heard[this.count * this.inputs + each] = from[each] ? from[each][frame] : 0;",
+		"if (++this.count < this.block) continue;",
+		"this.count = 0;",
+		"if (this.left < this.longest) this.tell(this.block, next, this.heard);",
+		"}",
+		"} else if (this.wanted - this.left >= this.block && !this.isAsked) {",
+		"this.isAsked = true;",
+		"this.tell(this.wanted - this.left, next);",
+		"}",
+		"return this.wanted >= 0 || this.left > 0;",
+		"}",
+		"});",
+	], "\n");
+}

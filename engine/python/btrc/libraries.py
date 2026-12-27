@@ -109,15 +109,29 @@ def linked(run):
     used = [link for each in found for link in each["links"] if not link["modules"]
             or any(table["names"].get(module) in reachable for module in link["modules"])]
     objects = yield [tuple(source) for link in used for source in link["sources"]]
-    folder, beside = os.path.join(run.output, "bin", joined(run.target_name, run.profile)), {}
+    beside: dict[str, str] = {}
     for path in (path for link in used for path in link["beside"]):
-        if beside.setdefault(made := os.path.join(folder, os.path.basename(path)), path) != path:
-            raise BuildError("E0144", f"{beside[made]} and {path} can't both be beside the program")
-    digests = yield [("file", path) for link in used for path in link["files"]]
-    for made, path in beside.items():
-        run.write(made, Path(path).read_bytes(), executable=True)
-    return {"objects": objects, "flags": [flag for link in used for flag in link["flags"]], "digests": digests,
-            "files": [path for link in used for path in link["files"]], "beside": [*beside]}
+        if beside.setdefault(name := os.path.basename(path), path) != path:
+            raise BuildError("E0144", f"{beside[name]} and {path} can't both be beside the program")
+    files = [path for link in used for path in link["files"]]
+    digests = yield [("file", path) for path in files]
+    folder = os.path.join(run.output, "bin", joined(run.target_name, run.profile))
+    for name, path in beside.items():
+        run.write(os.path.join(folder, name), Path(path).read_bytes(), executable=True)
+    return {"objects": objects, "flags": [flag for link in used for flag in link["flags"]],
+            "files": files, "digests": digests, "beside": [os.path.join(folder, name) for name in beside],
+            "brought": (yield from brought(run, table, sorted({table["owner"][path] for path in reachable})))}
+
+
+def brought(run, table: dict, packages: list[str]):
+    """What the program brings with it, by its name in the folder `Files`: the files of the app that is built, and those
+    of the `packages` that the program has modules of, each in a folder with the name of the package."""
+    said = dict(zip(packages, (yield [("manifest", root) for root in packages])))
+    named = [(root, f"{table['packages'][root]}/{name}", name) for root, each in said.items()
+             for name in each["data"].get("package", {}).get("files", ())]
+    own = said.get(run.package, {}).get("data", {}).get("app", {}).get("files", ())
+    return {place.rstrip("/"): os.path.join(root, name.rstrip("/"))
+            for root, place, name in [*named, *((run.package, name, name) for name in own)]}
 
 
 def c_name(run, table: dict) -> str:

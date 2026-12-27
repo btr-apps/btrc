@@ -2,3 +2,19 @@
 [package]
 name = "NetTests"
 stdlib = ["Library.Core", "Library.Crypto", "Library.Net", "Library.Scripting", "Library.System", "Library.Testing"]
+
+# A page in a browser has no sockets: it asks through the browser, and it can't be a server. It hasn't got the library's TLS either.
+[[platform.modules]]
+os = ["macos", "ios", "ipados", "linux", "android", "windows"]
+modules = [
+	"ChannelStreamTest.btrc", "DeadlinesTest.btrc", "ErrorTextsTest.btrc", "HTTP2ClientTest.btrc", "HTTP2ServerTest.btrc", "HTTP2Wire.btrc",
+	"HTTPClientConnectionsTest.btrc", "HTTPRedirectsTest.btrc", "HTTPSServerTest.btrc", "HTTPServerTest.btrc", "HTTPUploadsTest.btrc",
+	"LibraryNet/LiveTcpUdpLoopbackAndDns.btrc", "NetSecurityHardeningTest.btrc", "PlayedServer.btrc", "PlayedTLS.btrc", "PlayedTLSClient.btrc",
+	"PlayedTLSServer.btrc", "Resources.btrc", "ServerOfTests.btrc", "ServersAreFreedTest.btrc", "ServersInThreadsTest.btrc", "SocketsTest.btrc",
+	"StdlibNetCrossPlatformTest.btrc", "TLSBlockedPeerTest.btrc", "TLSMessagesTest.btrc", "TLSProtocolTest.btrc", "ThisSystemTest.btrc", "TrustTest.btrc",
+	"Wire.btrc",
+]
+
+[[platform.modules]]
+os = ["macos", "ios", "ipados", "linux", "android"]
+modules = ["LibrarySystem/TablesErrorPathAndEnvClock.btrc"]

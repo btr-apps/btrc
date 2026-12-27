@@ -1,0 +1,595 @@
+//! What the library writes, moves, deletes and reads, seen by the system.
+
+import Library.Core.Concurrency.{Atomic, Task};
+import Library.System.{Directory, Env, File, Path, ProcessMetrics, TargetOS};
+import Library.Testing.{Expect, Test};
+import SystemTests.Room;
+import SystemTests.Seen;
+
+// Paths
+
+/// The parts of a path, with `|` between them.
+string partsOf(string path) {
+	return f"{Path.parent(path)} {Path.fileName(path)} {Path.normalize(path)} {Path.isAbsolute(path)} {string.join(Path.split(path), "|")}";
+}
+
+@test void aBackslashIsPartOfAName() {
+	Test.needs(TestNeed.POSIX);
+	Expect.equal(partsOf("d/x\\y"), "d x\\y d/x\\y false d|x\\y");
+	Expect.equal(partsOf("\\x"), ". \\x \\x false \\x");
+	Expect.equal(partsOf("C:\\x\\..\\y"), ". C:\\x\\..\\y C:\\x\\..\\y false C:\\x\\..\\y");
+}
+
+@test void joinStaysInTheFolderForANameWithABackslash() {
+	Test.needs(TestNeed.POSIX);
+	Expect.equal(Path.join("d", "\\foo"), "d/\\foo");
+	Expect.equal(Path.join("d", "x\\y"), "d/x\\y");
+	Expect.equal(Path.join("d\\e", "f"), "d\\e/f");
+	Expect.equal(Path.join("d", "C:\\foo"), "d/C:\\foo");
+}
+
+// removeAll
+
+@test void removeAllStaysInItsFolderForAnyName() {
+	Test.needs(TestNeed.POSIX);
+	Room room = Room();
+	Vector<string> outside = ["d\\x\\y", "sub", "foo"];
+	for name in outside {
+		room.write(name, "outside");
+	}
+	for name in ["x\\y", "..\\sub", "\\foo", "new\nline", " ", "...", "-rf", "*", "é", "C:\\foo"] {
+		room.write(f"d/{name}");
+		room.write(f"d/dir {name}/{name}");
+	}
+	Directory.removeAll(room.at("d"));
+	Expect.isFalse(room.has("d"));
+	for name in outside {
+		Expect.equal(room.read(name), "outside", name);
+	}
+}
+
+@test void removeAllRemovesLinksAndNotWhatTheyName() {
+	Test.needs(TestNeed.POSIX);
+	Room room = Room();
+	string keep = room.write("keep/file", "outside");
+	room.folderAt("d/sub");
+	i64 number = 0;
+	for target in ["../keep", keep, "../keep/file", "missing", ".", ".."] {
+		room.link(target, f"d/link{number}");
+		room.link(target, f"d/sub/link{number}");
+		number += 1;
+	}
+	Directory.removeAll(room.at("d"));
+	Expect.isFalse(room.has("d"));
+	Expect.equal(room.read("keep/file"), "outside");
+}
+
+@test void removeAllOfALinkRemovesTheLink() {
+	Test.needs(TestNeed.POSIX);
+	Room room = Room();
+	room.write("keep/file", "outside");
+	for given in ["link", "link/"] {
+		room.link("keep", "link");
+		Directory.removeAll(room.at(given));
+		Expect.isFalse(room.isLink("link"), given);
+		Expect.equal(room.read("keep/file"), "outside", given);
+	}
+}
+
+@test void removeAllRefusesAPathThatNamesNoEntry() {
+	Test.needs(TestNeed.POSIX);
+	Room room = Room();
+	room.write("a/b/file", "outside");
+	for given in ["a/b/.", "a/b/..", "a/b/../"] {
+		Expect.equal(errorOf(() => {
+			Directory.removeAll(room.at(given));
+		}), "InvalidPath", given);
+		Expect.equal(room.read("a/b/file"), "outside", given);
+	}
+}
+
+/// The tree is deeper than the longest path, and has more folders than a process may have files open.
+@test(timeoutMs = 60000) void removeAllOfADeepTree() {
+	Test.needs(TestNeed.POSIX);
+	Room room = Room();
+	for (i64 i = 0; i < 600; i += 1) {
+		Directory.create("deep");
+		Directory.setCurrent("deep");
+	}
+	Directory.setCurrent(room.root);
+	Directory.removeAll(room.at("deep"));
+	Expect.isFalse(room.has("deep"));
+}
+
+@test void removeAllSaysWhatItMayNotRemove() {
+	Test.needs(TestNeed.POSIX);
+	Room room = Room();
+	room.write("d/locked/file");
+	room.folderAt("d/closed");
+	File.setPermissions(room.at("d/closed"), 0); // empty, so nobody has to look into it
+	File.setPermissions(room.at("d/locked"), 0o500);
+	if (!isRoot()) {
+		Expect.equal(errorOf(() => {
+			Directory.removeAll(room.at("d"));
+		}), "PermissionDenied");
+		Expect.isTrue(room.has("d/locked/file"));
+		File.setPermissions(room.at("d/locked"), 0o700);
+	}
+	Directory.removeAll(room.at("d"));
+	Expect.isFalse(room.has("d"));
+}
+
+// copy
+
+@test void copyOntoItselfKeepsTheFile() {
+	Test.needs(TestNeed.POSIX);
+	Test.needs(TestNeed.HardLinks);
+	Room room = Room();
+	string path = room.write("a", "hello");
+	room.link("a", "link");
+	nameToo(path, room.at("hard"));
+	for to in ["a", "link", "hard", "./a"] {
+		Expect.equal(File.copy(path, room.at(to)), 5, to);
+		Expect.equal(room.read("a"), "hello", to);
+	}
+	Expect.isTrue(room.isLink("link"));
+	Expect.equal(identityOf("a"), identityOf("hard"));
+}
+
+@test void copyKeepsTheMode() {
+	Test.needs(TestNeed.POSIX);
+	Room room = Room();
+	for mode, shown in {u32(0o755): "-rwxr-xr-x", u32(0o600): "-rw-------", u32(0o444): "-r--r--r--"} {
+		string from = room.write(f"from{mode}", "text", mode);
+		Expect.equal(File.copy(from, room.at(f"to{mode}")), 4);
+		Expect.equal(room.read(f"to{mode}"), "text");
+		Expect.equal(room.mode(f"to{mode}"), shown);
+	}
+}
+
+@test void copyOverAFileKeepsThatFilesMode() {
+	Test.needs(TestNeed.POSIX);
+	Room room = Room();
+	Expect.equal(File.copy(room.write("a", "new"), room.write("secret", "old", 0o600)), 3);
+	Expect.equal(room.read("secret"), "new");
+	Expect.equal(room.mode("secret"), "-rw-------");
+}
+
+@test void aCopyThatFailsKeepsTheOldFile() {
+	Test.needs(TestNeed.POSIX);
+	Room room = Room();
+	string old = room.write("old", "important");
+	string folder = room.folderAt("folder");
+	Expect.equal(errorOf(() => {
+		File.copy(folder, old);
+	}), "IsDirectory");
+	Expect.equal(room.read("old"), "important");
+	Expect.equal(errorOf(() => {
+		File.copy(room.at("missing"), old);
+	}), "NotFound");
+	Expect.equal(room.read("old"), "important");
+	Expect.equalItems(room.names(), ["folder", "old"]);
+}
+
+/// Root may write it, but a new file doesn't take its place there either: it keeps its mode.
+@test void aFileThatMayNotBeWrittenIsNotReplaced() {
+	Test.needs(TestNeed.POSIX);
+	Room room = Room();
+	string source = room.write("a", "new");
+	string old = room.write("old", "important", 0o444);
+	string wanted = isRoot() ? "none" : "PermissionDenied";
+	Expect.equal(errorOf(() => {
+		File.copy(source, old);
+	}), wanted);
+	Expect.equal(errorOf(() => {
+		File.atomicWriteText(old, "new");
+	}), wanted);
+	Expect.equal(room.read("old"), isRoot() ? "new" : "important");
+	Expect.equal(room.mode("old"), "-r--r--r--");
+	Expect.equalItems(room.names(), ["a", "old"]);
+}
+
+@test void copyWritesThroughALink() {
+	Test.needs(TestNeed.POSIX);
+	Room room = Room();
+	room.write("sub/target", "old");
+	room.link("sub/target", "link");
+	Expect.equal(File.copy(room.write("a", "new"), room.at("link")), 3);
+	Expect.isTrue(room.isLink("link"));
+	Expect.equal(room.read("sub/target"), "new");
+}
+
+@test void copyToADeviceLeavesTheDevice() {
+	Test.needs(TestNeed.POSIX);
+	Room room = Room();
+	Expect.equal(File.copy(room.write("a", "text"), "/dev/null"), 4);
+	Expect.equal(Expect.notNull(entryAt("/dev/null")).mode.slice(0, 1), "c");
+}
+
+// atomicWrite
+
+@test void atomicWriteKeepsTheMode() {
+	Test.needs(TestNeed.POSIX);
+	Room room = Room();
+	for mode, shown in {u32(0o600): "-rw-------", u32(0o640): "-rw-r-----", u32(0o755): "-rwxr-xr-x"} {
+		File.atomicWriteText(room.write(f"file{mode}", "old", mode), "new");
+		Expect.equal(room.read(f"file{mode}"), "new");
+		Expect.equal(room.mode(f"file{mode}"), shown);
+	}
+}
+
+/// A new file gets `0o666` less the umask. One that is there, and one whose mode is given, don't care about it.
+@test void atomicWriteUsesTheUmaskForANewFileAndAGivenModeAsItIs() {
+	Test.needs(TestNeed.POSIX);
+	Room room = Room();
+	string plain = room.write("plain", mode = 0o666);
+	string secret = room.write("secret", mode = 0o644);
+	for mask, shown in {u32(0o022): "-rw-r--r--", u32(0o027): "-rw-r-----", u32(0): "-rw-rw-rw-"} {
+		setMask(mask);
+		File.atomicWriteText(room.at(f"new{mask}"), "text");
+		Expect.equal(room.mode(f"new{mask}"), shown);
+	}
+	setMask(0o077);
+	File.atomicWriteText(secret, "text", 0o600);
+	File.atomicWriteText(room.at("shared"), "text", 0o644);
+	File.atomicWriteText(plain, "text");
+	Expect.equal(room.mode("shared"), "-rw-r--r--");
+	Expect.equal(room.mode("secret"), "-rw-------");
+	Expect.equal(room.mode("plain"), "-rw-rw-rw-");
+}
+
+@test void atomicWriteWritesThroughLinks() {
+	Test.needs(TestNeed.POSIX);
+	Room room = Room();
+	string target = room.write("sub/target", "old", 0o600);
+	room.link("target", "sub/inner");
+	room.link("sub/inner", "link");
+	room.link(target, "absolute");
+	for name in ["link", "absolute"] {
+		File.atomicWriteText(room.at(name), f"new {name}");
+		Expect.isTrue(room.isLink(name));
+		Expect.equal(room.read("sub/target"), f"new {name}");
+		Expect.equal(room.mode("sub/target"), "-rw-------");
+	}
+	Expect.isTrue(room.isLink("sub/inner"));
+}
+
+@test void atomicWriteToTheLongestName() {
+	Test.needs(TestNeed.POSIX);
+	Room room = Room();
+	string name = "n".repeat(255);
+	File.atomicWriteText(room.at(name), "text");
+	Expect.equal(room.read(name), "text");
+}
+
+@test void atomicWriteThatFailsLeavesNothingBehind() {
+	Test.needs(TestNeed.POSIX);
+	Room room = Room();
+	string folder = room.folderAt("folder");
+	Expect.equal(errorOf(() => {
+		File.atomicWriteText(folder, "text");
+	}), "IsDirectory");
+	Expect.equalItems(room.names(), ["folder"]);
+	Expect.equal(errorOf(() => {
+		File.atomicWriteText(room.at("missing/file"), "text");
+	}), "NotFound");
+	Expect.equal(errorOf(() => {
+		File.atomicWriteText(room.at("new/"), "text");
+	}), "IsDirectory");
+	Expect.equalItems(room.names(), ["folder"]);
+}
+
+// createAll and the temporary folder
+
+@test void createAllReadsThePathAsTheSystemDoes() {
+	Test.needs(TestNeed.POSIX);
+	Room room = Room();
+	room.folderAt("far/inner");
+	room.link("far/inner", "link");
+	Directory.createAll(room.at("link/../new/a\\b"));
+	Expect.equal(room.mode("far/new/a\\b").slice(0, 1), "d");
+	Expect.isFalse(room.has("new"));
+}
+
+@test void theTemporaryFolderIsReadAsTheSystemReadsIt() {
+	Test.needs(TestNeed.POSIX);
+	Env.set("TMPDIR", "link/..//");
+	Expect.equal(Directory.tempDir(), "link/..");
+}
+
+// Reading
+
+@test void readFilesOfEverySize() {
+	Test.needs(TestNeed.POSIX);
+	Room room = Room();
+	for length in [i64(0), 1, 16383, 16384, 16385, 100000] {
+		string sized = "0123456789abcdef-".repeat(length / 17 + 1).slice(0, length);
+		File.writeText(room.at("sized"), sized);
+		Expect.equal(Expect.notNull(entryAt("sized")).size, length);
+		MemoryRange<u8> read = File.readBytes(room.at("sized"));
+		Expect.equal(read.length, length);
+		Expect.isTrue(string.fromBytes(read) == room.read("sized"), f"{length} bytes");
+	}
+}
+
+@test(timeoutMs = 60000) void readingTakesTheMemoryOfTheFileOnce() {
+	Test.needs(TestNeed.POSIX);
+	Room room = Room();
+	i64 size = 67108864;
+	makeZeros(room.at("large"), size);
+	i64 before = ProcessMetrics.sample().rssBytes;
+	Expect.equal(File.readBytes(room.at("large")).length, size);
+	i64 peak = ProcessMetrics.sample().peakRSSBytes - before;
+	Expect.greaterThan(peak, size / 2);
+	Expect.lessThan(peak, size * 5 / 4);
+}
+
+/// Removes the dynamic `[bpf]` tail that the kernel adds and drops in `/proc/kallsyms` while other jobs run.
+string staticPartOf(string path, string text) {
+	if (path != "/proc/kallsyms") {
+		return text;
+	}
+	i64 firstBpf = text.indexOf("\t[bpf]");
+	if (firstBpf < 0) {
+		return text;
+	}
+	i64 start = text.slice(0, firstBpf).lastIndexOf("\n");
+	return start < 0 ? "" : text.slice(0, start + 1);
+}
+
+/// Linux says that these files have 0 bytes.
+@test void readWhatTellsNoSize() {
+	Test.needs(TestNeed.POSIX);
+	Room room = Room();
+	Expect.equal(File.readBytes("/dev/null").length, 0);
+	Map<string, i64> files = {"/proc/version": 10, "/proc/kallsyms": 100000};
+	for path, least in files {
+		if (PlatformInfo.current().target == TargetOS.Linux) {
+			string read = string.fromBytes(File.readBytes(path));
+			Expect.greaterThan(read.length, least);
+			string seen = contentOf(path);
+			if (read != seen) {
+				string readStatic = staticPartOf(path, read);
+				Expect.greaterThan(readStatic.length, least, path);
+				Expect.isTrue(read.endsWith("\n"), path);
+				Expect.isTrue(readStatic == staticPartOf(path, seen), path);
+			}
+		}
+	}
+	makePipe(room.at("pipe"));
+	string sent = "0123456789".repeat(20000);
+	VoidTask writer = spawn(() => writeInto(room.at("pipe"), sent));
+	Expect.isTrue(string.fromBytes(File.readBytes(room.at("pipe"))) == sent);
+	writer.join();
+}
+
+@test(timeoutMs = 60000) void readAFileThatGrowsAndShrinksMeanwhile() {
+	Test.needs(TestNeed.POSIX);
+	Room room = Room();
+	string path = room.write("changing");
+	i64 largest = 8388608;
+	Atomic<bool> isDone = Atomic<bool>(false);
+	VoidTask changing = spawn(() => {
+		File file = File.openReadWrite(path);
+		try {
+			while (!isDone.get()) {
+				for size in [i64(1), largest, largest / 3, 0, largest / 2] {
+					file.truncate(size);
+				}
+			}
+		} finally {
+			file.close();
+		}
+	});
+	try {
+		for (i64 i = 0; i < 20; i += 1) {
+			Expect.lessOrEqual(File.readBytes(path).length, 2 * largest);
+		}
+	} finally {
+		isDone.set(true);
+		changing.join();
+	}
+}
+
+@test void aFileLargerThanMemoryIsAnError() {
+	Test.needs(TestNeed.POSIX);
+	Room room = Room();
+	string path = room.write("huge");
+	i64 bits = 60;
+	File file = File.openReadWrite(path);
+	try {
+		while (bits > 39 && errorOf(() => {
+			file.truncate(i64(1) << bits);
+		}) != "none") {
+			bits -= 1;
+		}
+	} finally {
+		file.close();
+	}
+	Expect.greaterThan(bits, 39, "this file system has no files of 1 TB");
+	bool isRefused = false;
+	try {
+		File.readBytes(path);
+	} catch (OutOfMemory error) {
+		isRefused = true;
+	}
+	Expect.isTrue(isRefused);
+}
+
+/// One call takes any length elsewhere, and does what it can.
+@test(timeoutMs = 60000) void moreThanTwoGigabytesAtOnce() {
+	Test.needs(TestNeed.MacOS);
+	Room room = Room();
+	makeZeros(room.at("large"), 2147483653);
+	MemoryRange<u8> large = File.readBytes(room.at("large"));
+	Expect.equal(large.length, 2147483653);
+	File.writeBytes("/dev/null", large);
+}
+
+@test void seekInFrontOfTheFile() {
+	Test.needs(TestNeed.POSIX);
+	Room room = Room();
+	File file = File.openRead(room.write("a"));
+	try {
+		Expect.equal(file.seek(5), 5);
+		Expect.notEqual(errorOf(() => {
+			file.seek(-1);
+		}), "none");
+	} finally {
+		file.close();
+	}
+}
+
+// Walking
+
+string kindOf(DirEntry entry) {
+	return entry.isDirectory ? "folder" : entry.isFile ? "file" : entry.isSymlink ? "link" : "other";
+}
+
+Vector<string> walked(string path, bool skipUnreadable = false) {
+	return Directory.walk(path, skipUnreadable = skipUnreadable).map((entry) => f"{entry.path} {kindOf(entry)}");
+}
+
+/// The error of a walk, with the path that it names.
+string failedWalk(string path) {
+	try {
+		Directory.walk(path);
+	} catch (PlatformError error) {
+		return f"{nameOf(error.kind)} {error.path}";
+	}
+	return "none";
+}
+
+Room roomWithTree() {
+	Room room = Room();
+	for name in ["top/a/x", "top/a/deep/y", "top/b", "top/.git/z"] {
+		room.write(name);
+	}
+	room.link("a", "top/link");
+	makePipe(room.at("top/pipe"));
+	return room;
+}
+
+@test void walk() {
+	Test.needs(TestNeed.POSIX);
+	Room room = roomWithTree();
+	Expect.equalItems(walked("top"), [
+		"top/.git folder", "top/.git/z file", "top/a folder", "top/a/deep folder", "top/a/deep/y file", "top/a/x file", "top/b file", "top/link link", "top/pipe other",
+	]);
+	Expect.equal(failedWalk("top/missing"), "NotFound top/missing");
+	Expect.equalItems(walked("top/link"), ["top/link/deep folder", "top/link/deep/y file", "top/link/x file"]);
+	Expect.isTrue(room.has("top"));
+}
+
+/// With `skipUnreadable` each folder that can't be read is left out, but the first one is an error in any case. Root may enter all.
+@test void walkSaysWhichFolderItMayNotEnter() {
+	Test.needs(TestNeed.POSIX);
+	Room room = roomWithTree();
+	try {
+		File.setPermissions(room.at("top"), 0o444);
+		if (isRoot()) {
+			Expect.equal(walked("top").length, 9);
+			return;
+		}
+		Expect.equal(failedWalk("top"), "PermissionDenied top/.git");
+		Expect.equalItems(walked("top", skipUnreadable = true), ["top/.git folder", "top/a folder", "top/b file", "top/link link", "top/pipe other"]);
+		File.setPermissions(room.at("top"), 0);
+		Expect.equal(failedWalk("top"), "PermissionDenied top");
+	} finally {
+		File.setPermissions(room.at("top"), 0o755);
+	}
+}
+
+// Links
+
+@test void theRealPath() {
+	Test.needs(TestNeed.POSIX);
+	Room room = Room();
+	room.write("a/b/file");
+	room.link("a/b", "link");
+	Directory.setCurrent("a/b");
+	string folder = currentPath();
+	Directory.setCurrent(room.root);
+	Expect.equal(File.realPath("link/../b/./file"), f"{folder}/file");
+	Expect.equal(File.realPath("link"), folder);
+	for missing in ["a/none", "", "none/.."] {
+		Expect.equal(errorOf(() => {
+			File.realPath(missing);
+		}), "NotFound", missing);
+	}
+}
+
+@test void aCopyKeepsTheMarkOfTheInternet() {
+	Test.needs(TestNeed.MacOS);
+	Room room = Room();
+	string mark = "0081;65a00000;Safari;";
+	string source = room.write("saved", mode = 0o644);
+	shell("/usr/bin/xattr -w com.apple.quarantine \"$1\" saved", [mark]);
+	File.setPermissions(source, 0o444);
+	room.write("there");
+	for target in ["new", "there"] {
+		Expect.equal(File.copy(source, room.at(target)), 1);
+		Expect.equal(shell("/usr/bin/xattr -p com.apple.quarantine \"$1\"", [target]).trim(), mark);
+	}
+}
+
+// Facts about files
+
+@test void aTimeBefore1970() {
+	Test.needs(TestNeed.POSIX);
+	Room room = Room();
+	room.write("old");
+	setTime(room.at("old"), -2, 500000000);
+	FileInfo info = File.info(room.at("old"));
+	Expect.equal(info.modifiedSec, -2);
+	Expect.equal(info.modifiedNsec, u32(500000000));
+}
+
+/// The number of the volume and that of the file, as the system says them.
+string identityOf(string path) {
+	return Expect.notNull(entryAt(path)).identity;
+}
+
+@test void infoHasNanosecondsAndTheIdentity() {
+	Test.needs(TestNeed.POSIX);
+	Room room = Room();
+	string path = room.write("a", "hello");
+	setTime(path, 1700000000, 123456789);
+	FileInfo info = File.info(path);
+	Expect.equal(info.size, 5);
+	Expect.equal(info.modifiedSec, 1700000000);
+	Expect.equal(info.modifiedNsec, u32(123456789));
+	FileId id = File.id(path);
+	Expect.equal(f"{id.volume} {id.file}", identityOf(path));
+}
+
+@test void namesOfOneFileHaveOneIdentity() {
+	Test.needs(TestNeed.POSIX);
+	Test.needs(TestNeed.HardLinks);
+	Room room = Room();
+	string path = room.write("a");
+	string other = room.write("b");
+	nameToo(path, room.at("hard"));
+	room.link("hard", "link");
+	File open = File.openRead(path);
+	try {
+		Expect.isTrue(open.fileId() == File.id(room.at("link")));
+		Expect.isFalse(open.fileId() == File.id(other));
+	} finally {
+		open.close();
+	}
+}
+
+@test void freeBytes() {
+	Test.needs(TestNeed.POSIX);
+	Room room = Room();
+	i64 before = freeBytesOf(room.root); // others write to the disk meanwhile
+	i64 told = Directory.freeBytes(room.root);
+	i64 after = freeBytesOf(room.root);
+	i64 slack = 1073741824;
+	Expect.greaterOrEqual(told, Math.min(before, after) - slack);
+	Expect.lessOrEqual(told, Math.max(before, after) + slack);
+	Expect.equal(errorOf(() => {
+		Directory.freeBytes(room.at("missing"));
+	}), "NotFound");
+}

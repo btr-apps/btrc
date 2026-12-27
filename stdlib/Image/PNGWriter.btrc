@@ -2,7 +2,7 @@
 
 import Library.Core.Bytes.{Bytes, ByteWriter};
 import Library.Core.Compression.{Adler32, Deflate};
-import Library.Core.Concurrency.{Parallel, Progress};
+import Library.Core.Concurrency.{Parallel, Progress, Thread};
 import Library.Image.{Image, ImageHeaders, PixelFormat, PNGChunks, PNGFilters};
 
 /// About how many bytes the rows of a part have. Every part is compressed by itself, which costs little with this many.
@@ -43,6 +43,7 @@ struct PNGLayout {
 			const MemoryRange<u8> row = self.isDeep ? swapped[y % 2] : self.row(pixels, y);
 			i64 start = (y - first) * self.lineBytes;
 			out[start] = u8(filters.write(row, above, self.filter, out.subrange(start + 1, self.rowBytes)));
+			Thread.giveWay();
 		}
 		return out;
 	}

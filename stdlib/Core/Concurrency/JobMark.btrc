@@ -1,0 +1,64 @@
+//! JobMark: what the pool knows of the job that a thread does, so that one that nobody wants any more can end early.
+
+import Library.Core.Concurrency.{Atomic, Pool};
+import Library.Core.Memory.Memory;
+
+/// The job that a seat of the pool does now. A loop that the job runs on several threads takes this along to each of them. There is no
+/// reference in it: the group of the job stays as long as the job runs, and so do its loops.
+struct JobMark {
+	/// The count of the generations that the job's lane has had, and what it is as long as somebody wants the job.
+	Address<AtomicCell<i64>>? lane = null;
+	i64 generation = 0;
+	/// The priority of the job, as a number.
+	i64 priority = 0;
+	/// Which job of the seat this is, counted from 1.
+	i64 number = 0;
+	/// How many times something keeps it from ending early: see `JobHold`.
+	i64 holds = 0;
+
+	/// Whether nobody wants the job any more, so that `Thread.giveWay` ends it.
+	@inline @noThrow @realtime @send bool isUnwanted {
+		get {
+			Address<AtomicCell<i64>>? lane = self.lane;
+			return lane != null && self.holds <= 0 && Memory.atomicLoad(Memory.read(lane, 0), i32(MemoryOrder.Relaxed)) != self.generation;
+		}
+	}
+}
+
+/// Keeps the job that makes this from ending early until `release`: it goes on also when nobody wants it any more. An open file has one while
+/// it's being written, so that no half of a file stays.
+///
+/// ```btrc
+/// import Library.Core.Concurrency.{JobMark, JobQueue, Thread};
+///
+/// void main() {
+/// 	JobGroup group = JobGroup();
+/// 	JobQueue<i64> jobs = JobQueue<i64>(group, 4, (i64 parts, RunningJob job) => {
+/// 		JobHold hold = JobHold();
+/// 		group.startGeneration(0); // From here on nobody wants it.
+/// 		for (i64 i = 0; i < parts; i += 1) { Thread.giveWay(); }
+/// 		hold.release();
+/// 	});
+/// 	jobs.add(3);
+/// 	while (group.doneCount == 0) { runNextJob(); }
+/// 	Console.print(group.droppedCount); // => 0
+/// }
+/// ```
+public struct JobHold {
+	/// The seat of the job plus one and its number there, or 0 outside a job.
+	private const i64 seat;
+	private const i64 number;
+
+	@noThrow @realtime @send public JobHold() {
+		i64 seat = Memory.read(Memory.own<i64>(OWN_SEAT), 0);
+		self.seat = seat;
+		self.number = seat == 0 ? 0 : Pool.ready().hold(seat - 1);
+	}
+
+	/// Lets the job end early again. This is called once. It does nothing on another thread, or once the job is over.
+	@noThrow @realtime @send public void release() {
+		if (self.number != 0 && self.seat == Memory.read(Memory.own<i64>(OWN_SEAT), 0)) {
+			Pool.ready().letGo(self.seat - 1, self.number);
+		}
+	}
+}

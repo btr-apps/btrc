@@ -1,0 +1,220 @@
+//! WindowsNowPlaying: what plays, in the media controls of Windows, and the media keys, through the classes of `Windows.Media`.
+
+import Library.Audio.NowPlaying.{BackgroundPlace, NowPlayingSystem};
+import Library.Audio.NowPlaying.Windows.{RawControls, RawFactory};
+import Library.Core.Bytes.Bytes;
+import Library.Core.Concurrency.MainQueue;
+import Library.Interop.WindowsRuntime.RuntimeObject;
+
+/// A second in the times of the Windows Runtime, which count 100 nanoseconds.
+const f64 TICKS = 10000000.0;
+/// How often Microsoft's guide to these controls asks for the place while a track plays: about every 5 seconds.
+const i64 PLACE_PAUSE = 5000000000;
+/// Values of `MediaPlaybackStatus` and `MediaPlaybackType`.
+const i32 CLOSED = 0;
+const i32 PLAYING = 3;
+const i32 PAUSED = 4;
+const i32 MUSIC = 1;
+
+/// The place of an app's tracks on Windows.
+class WindowsNowPlaying implements IPlayingPlace {
+	/// Keeps COM's multithreaded apartment there, without a thread in it. The jobs run on threads that are in no apartment, so
+	/// they are in that one, and one of them can use the objects that another has made.
+	private COMMtaUsage? apartment;
+	private WindowsControls? controls = null;
+
+	WindowsNowPlaying() {
+		COMMtaUsage? apartment = CoIncrementMTAUsage();
+		if (apartment == null) {
+			throw StateError("Windows has no multithreaded apartment for COM");
+		}
+		self.apartment = apartment;
+	}
+
+	/// The objects go before the apartment.
+	~WindowsNowPlaying() {
+		self.controls = null;
+		self.apartment = null;
+	}
+
+	public i64 repeatAfter { get => PLACE_PAUSE; }
+
+	public void show(TrackFacts track, TrackFacts? before, @exclusive MemoryRange<u8>? cover, MainSender<PlayingWish> wishes) {
+		WindowsControls controls = self.controls || WindowsControls(wishes);
+		self.controls = controls;
+		if (before == null || before.number != track.number) {
+			controls.showTrack(track, cover);
+		}
+		controls.showState(track);
+	}
+}
+
+/// The media controls that Windows has for this program, with their keys.
+class WindowsControls {
+	/// Windows gives its controls to a window or to a media player. This one never gets anything to play, so that a program without
+	/// a window has them too.
+	private const IInspectable player;
+	private const IInspectable controls;
+	/// The same object with the functions that Windows 10 added.
+	private const IInspectable timeline;
+	private const IInspectable display;
+	private const WindowsKeys keys;
+
+	WindowsControls(MainSender<PlayingWish> wishes) {
+		IInspectable player = madeBy("Windows.Media.Playback.MediaPlayer");
+		// Otherwise the player shows its own state there, which is that it has nothing.
+		setCommandManagerEnabled(
+			asCommandManager(there(commandManagerOfPlayer(asPlayer3(player)))), false);
+		IInspectable object = there(controlsOfPlayer(asPlayer2(player)));
+		IInspectable controls = asControls(object);
+		IInspectable timeline = asControls2(object);
+		self.player = player;
+		self.controls = controls;
+		self.timeline = timeline;
+		self.display = asDisplay(there(displayOfControls(controls)));
+		self.keys = WindowsKeys(controls, timeline, wishes);
+		setEnabled(controls, true);
+		setPlayEnabled(controls, true);
+		setPauseEnabled(controls, true);
+		setStopEnabled(controls, true);
+	}
+
+	~WindowsControls() {
+		try {
+			setPlaybackStatus(self.controls, CLOSED);
+			setEnabled(self.controls, false);
+		} catch (IError neverComes) {}
+	}
+
+	/// Shows a new track.
+	void showTrack(TrackFacts track, const MemoryRange<u8>? cover) {
+		clearDisplay(self.display);
+		setDisplayType(self.display, MUSIC);
+		IInspectable music = there(musicOfDisplay(self.display));
+		IInspectable names = asMusic(music);
+		setTitle(names, textFor(track.title));
+		setArtist(names, textFor(track.artist));
+		setAlbumTitle(asMusic2(music), textFor(track.album));
+		if (cover != null && !cover.isEmpty) {
+			setThumbnail(self.display, pictureOf(cover));
+		}
+		updateDisplay(self.display);
+	}
+
+	/// Shows whether the track plays, where it is, and which keys do something.
+	void showState(TrackFacts track) {
+		setNextEnabled(self.controls, track.canGoNext);
+		setPreviousEnabled(self.controls, track.canGoBack);
+		setPlaybackStatus(self.controls, track.isPlaying ? PLAYING : PAUSED);
+		IInspectable place = asTimeline(madeBy("Windows.Media.SystemMediaTransportControlsTimelineProperties"));
+		if (track.duration > 0.0) {
+			i64 end = i64(track.duration * TICKS);
+			setEndTime(place, end);
+			setMaxSeekTime(place, end);
+			setPosition(place, i64(track.now * TICKS));
+		}
+		updateTimeline(self.timeline, place);
+	}
+}
+
+/// The keys of the controls, which call the app as long as this exists. Windows calls on a thread of its own.
+class WindowsKeys {
+	private const IInspectable controls;
+	private const IInspectable timeline;
+	private const MediaKeySink pressed;
+	private const MediaKeySink moved;
+	private i64 pressedToken = 0;
+	private i64 movedToken = 0;
+
+	WindowsKeys(IInspectable controls, IInspectable timeline, MainSender<PlayingWish> wishes) {
+		self.controls = controls;
+		self.timeline = timeline;
+		self.pressed = MediaKeySink((IInspectable? sender, IInspectable? event) => passKey(event, wishes));
+		self.moved = MediaKeySink((IInspectable? sender, IInspectable? event) => passPlace(event, wishes));
+		self.pressedToken = addKeyHandler(controls, self.pressed);
+		self.movedToken = addPlaceHandler(timeline, self.moved);
+	}
+
+	~WindowsKeys() {
+		try {
+			removeKeyHandler(self.controls, self.pressedToken);
+			removePlaceHandler(self.timeline, self.movedToken);
+		} catch (IError neverComes) {}
+		self.pressed.close();
+		self.moved.close();
+	}
+}
+
+@noThrow @send i32 passKey(IInspectable? event, MainSender<PlayingWish> wishes) {
+	try {
+		PlayingWish? wish = event == null ? null : wishOf(keyOfEvent(asKeyEvent(event)));
+		if (wish != null) {
+			pass(wishes, wish);
+		}
+	} catch (IError gone) {}
+	return 0;
+}
+
+@noThrow @send i32 passPlace(IInspectable? event, MainSender<PlayingWish> wishes) {
+	try {
+		if (event != null) {
+			i64 place = placeOfEvent(asPlaceEvent(event));
+			pass(wishes, PlayingWish.GoTo(f64(place) / TICKS));
+		}
+	} catch (IError gone) {}
+	return 0;
+}
+
+/// What a `SystemMediaTransportControlsButton` asks for. Only the ones that are turned on here come.
+@send PlayingWish? wishOf(i32 button) {
+	switch (button) {
+		case 0:
+			return PlayingWish.Play;
+		case 1:
+			return PlayingWish.Pause;
+		case 2:
+			return PlayingWish.Stop;
+		case 6:
+			return PlayingWish.Next;
+		case 7:
+			return PlayingWish.Previous;
+		default:
+			return null;
+	}
+}
+
+IInspectable there(IInspectable? object) {
+	if (object == null) {
+		throw StateError("Windows has no media controls for this program");
+	}
+	return object;
+}
+
+/// The factory of a class of the Windows Runtime. The first call for a class loads its library.
+IInspectable classOf(string name) {
+	return there(RoGetActivationFactory(textFor(name), numberOf("00000035-0000-0000-c000-000000000046"))); // IActivationFactory
+}
+
+/// The number of an interface, for the functions of Windows here.
+GUID numberOf(string number) {
+	MemoryRange<u8> bytes = numberBytes(number);
+	GUID made = GUID(Bytes.readU32LE(bytes, 0), Bytes.readU16LE(bytes, 4), Bytes.readU16LE(bytes, 6));
+	for (i64 i = 0; i < 8; i += 1) {
+		made.Data4[i] = bytes[8 + i];
+	}
+	return made;
+}
+
+/// An object of a class that needs nothing to begin with.
+IInspectable madeBy(string name) {
+	return there(IActivationFactory_ActivateInstance(classOf(name)));
+}
+
+/// A picture for Windows, which reads it from memory once it shows it.
+IInspectable pictureOf(const MemoryRange<u8> cover) {
+	IStream? bytes = SHCreateMemStream(cover);
+	GUID kind = numberOf("905a0fe1-bc53-11df-8c49-001e4fc686da"); // IRandomAccessStream
+	IInspectable? stream = bytes == null ? null : CreateRandomAccessStreamOverStream(bytes, i32(BSOS_DEFAULT()), kind);
+	IInspectable pictures = asPictures(classOf("Windows.Storage.Streams.RandomAccessStreamReference"));
+	return there(pictureFromStream(pictures, there(stream)));
+}

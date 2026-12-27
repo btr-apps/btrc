@@ -1,0 +1,27 @@
+//! Fields: a window that is open until an edit closes it. Its width can't change once it is made, and a proof can rest on that.
+
+const i64 WIDE = 2 * 4;
+
+public class Window {
+	private i64 size;
+	public Vector<i32> list = [1, 2, 3, 4];
+	public Window(i64 size) {
+		self.size = size;
+	}
+	@inline @realtime public i64 width { get => self.size; }
+	public bool wide() {
+		return self.size > WIDE;
+	}
+}
+
+public bool open(Window window) {
+	return true;
+}
+
+public i64 plain() {
+	return 1;
+}
+
+public i64 seven() {
+	return 7;
+}

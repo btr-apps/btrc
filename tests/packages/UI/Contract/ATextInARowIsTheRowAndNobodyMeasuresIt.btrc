@@ -1,4 +1,4 @@
-//! Moved from test_ui_contract.Contract.
+//! What a view can read and show, and what a backend and an application of a system get and say.
 
 import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
@@ -26,6 +26,7 @@ class Asked implements ITextMeasurer {
 	@ui public f64 textScale { get => 1.5; }
 	@ui public Size sizeOfControl(ViewTree tree, Handle<View> control) { self.questions += 1; return self.drawn.sizeOfControl(tree, control); }
 	@ui public TextExtent measure(Handle<View> label, string text, TextFont font) { self.questions += 1; return self.drawn.measure(label, text, font); }
+	@ui public f64? baselineOf(ViewTree tree, Handle<View> control, f64 height) { self.questions += 1; return self.drawn.baselineOf(tree, control, height); }
 	@ui public i64 countLines(Handle<View> label, string text, TextFont font, f64 width) { self.questions += 1; return self.drawn.countLines(label, text, font, width); }
 }
 
@@ -88,6 +89,8 @@ void show(string name, ItemLayout layout, Selection? selection, @ui Function<Vie
 	} finally { session.close(); }
 }
 
+/// The list has given the row its size, so the backend isn't asked. A row that a person can press or that has a color stands in a
+/// box from side to side. Only a row that is as high as its text needs a measurement.
 @test void aTextInARowIsTheRowAndNobodyMeasuresIt() {
 	Test.prints([
 		"a list: 1 a row, the text from 16 to 184, 40 high, asked never and never while it scrolls",

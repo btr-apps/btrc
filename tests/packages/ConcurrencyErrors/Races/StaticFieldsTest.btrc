@@ -1,0 +1,152 @@
+//! Static fields in two threads. In each of these one thread changes what another uses at the same time.
+
+import Library.Core.Concurrency.Task;
+
+interface IReceiver {
+	bool takeOne();
+}
+
+class Counter {
+	public i64 n = 0;
+	public void add() {
+		self.n += 1;
+	}
+}
+
+class Item implements IReceiver {
+	public Counter c = Counter();
+	public bool takeOne() {
+		self.c.add();
+		return true;
+	}
+}
+
+class Receivers {
+	private static Map<i64, IReceiver> all = Map<i64, IReceiver>();
+	private static i64 made = 0;
+	public static i64 add(IReceiver receiver) {
+		Receivers.made += 1;
+		Receivers.all[Receivers.made] = receiver;
+		return Receivers.made;
+	}
+	public static IReceiver? find(i64 number) {
+		return Receivers.all[number];
+	}
+	public static void remove(i64 number) {
+		Receivers.all.remove(number);
+	}
+	public static i64 count() {
+		return Receivers.all.length;
+	}
+}
+
+class Names {
+	private static Vector<string> all = ["a", "b"];
+	public static i64 count() {
+		return Names.all.length;
+	}
+}
+
+class Holder {
+	public Vector<Task<i64>> tasks = [];
+	public Function<void()> click = () => {};
+}
+
+i64 look(Item item) {
+	return item.c.n;
+}
+
+void aTaskCountsWhatMainAdds() {
+	Item mine = Item();
+	i64 at = Receivers.add(mine);
+	Task<i64> t = spawn(() => Receivers.count()); // 28: error E0136: closure in 'aTaskCountsWhatMainAdds' forbids 'sharedMut', reached 'Receivers.all', which 'Receivers.add' changes via aTaskCountsWhatMainAdds > Receivers.count > Receivers.all
+	i64 n = t.join();
+	Console.print(mine.c.n);
+}
+
+void mainChangesAGivenObjectThroughTheField() {
+	Item mine = Item();
+	i64 at = Receivers.add(mine);
+	Task<i64> t = spawn(() => look(mine));
+	try {
+		Receivers.find(at)?.takeOne(); // 3: error E0136: another thread uses 'mine' until 't' is joined, and this can change that through a field that all threads share
+	} finally {
+		i64 n = t.join();
+	}
+	Console.print(mine.c.n);
+}
+
+void mainAddsTheObjectWhileTheTaskReadsIt() {
+	Item mine = Item();
+	Task<i64> t = spawn(() => look(mine));
+	try {
+		i64 at = Receivers.add(mine); // 12: error E0136: 'mainAddsTheObjectWhileTheTaskReadsIt' reaches 'sharedMut' via mainAddsTheObjectWhileTheTaskReadsIt > Receivers.add: another thread uses 'mine' until 't' is joined
+		Receivers.find(at)?.takeOne(); // 3: error E0136: another thread uses 'mine' until 't' is joined, and this can change that through a field that all threads share
+	} finally {
+		i64 n = t.join();
+	}
+	Console.print(mine.c.n);
+}
+
+void other(Item given) {
+	Task<i64> t = spawn(() => look(given));
+	try {
+		Receivers.find(1)?.takeOne(); // 3: error E0136: another thread uses 'given' until 't' is joined, and this can change that through a field that all threads share
+	} finally {
+		i64 n = t.join();
+	}
+}
+
+void aParameterThatTheFieldCanHave() {
+	Item mine = Item();
+	i64 at = Receivers.add(mine);
+	other(mine);
+	Console.print(mine.c.n);
+}
+
+void aTaskThatNothingJoins() {
+	Item mine = Item();
+	i64 at = Receivers.add(mine);
+	Holder h = Holder();
+	h.tasks.push(spawn(() => look(mine))); // 9: error E0136: another thread still uses 'mine' when this function has ended, and a field that all threads share can lead to it
+	Receivers.find(at)?.takeOne(); // 2: error E0136: another thread uses 'mine', and no variable has its task, and this can change that through a field that all threads share
+	Console.print(mine.c.n);
+}
+
+void aClosureDoesIt() {
+	Item mine = Item();
+	i64 at = Receivers.add(mine);
+	Holder h = Holder();
+	Task<i64> t = spawn(() => look(mine));
+	try {
+		h.click = () => { // 13: error E0136: another thread uses 'mine' until 't' is joined, and this can change that through a field that all threads share
+			Receivers.find(at)?.takeOne();
+		};
+		h.click();
+	} finally {
+		i64 n = t.join();
+	}
+	Console.print(mine.c.n);
+}
+
+class Cells {
+	private static Counter one = Counter();
+	public static void step() {
+		Cells.one.n += 1;
+	}
+	public static i64 run() {
+		Counter c = Cells.one;
+		Task<i64> t = spawn(() => c.n); // 23: error E0136: closure in 'Cells.run' forbids 'sharedMut', reached 'Cells.one', which 'Cells.step' changes via Cells.run > Cells.one
+		try {
+			Cells.step(); // 4: error E0136: another thread uses 'c' until 't' is joined, and this can change that through a field that all threads share
+		} finally {
+			return t.join();
+		}
+	}
+}
+
+void aTaskGetsWhatTheFieldHas() {
+	Item mine = Item();
+	Console.print(Cells.run());
+	Console.print(mine.c.n);
+}

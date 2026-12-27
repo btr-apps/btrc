@@ -1,0 +1,7 @@
+//! PlatformNowPlaying in a page of a browser.
+
+import Library.Audio.NowPlaying.{BackgroundPlace, NowPlayingSystem, WebNowPlaying};
+
+INowPlayingSystem platformNowPlaying() {
+	return BackgroundPlace(() => WebNowPlaying());
+}

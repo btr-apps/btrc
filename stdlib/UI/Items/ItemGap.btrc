@@ -1,0 +1,44 @@
+//! ItemGap: the line between two items of a list, where something that is dragged over it would go.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.{Point, Rect};
+import Library.UI.ControlCatalog;
+import Library.UI.Items.ItemLayout;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.ControlHost;
+import Library.UI.View.View;
+
+/// How thick the line is, in points.
+const f64 GAP_LINE = 2.0;
+
+/// The line of one list. It's made for the first drag over the list and kept, and a movement only changes its place.
+class ItemGap {
+	private Handle<View> line = Handle();
+	/// Before which item it is, or -1 while it isn't shown.
+	private i64 index = -1;
+
+	ItemGap() {}
+
+	/// Shows the line before the item at `index` of the list `list`, which is scrolled to `from` and whose rows stay `margin` from the sides.
+	void show(ControlHost host, Handle<View> list, ItemPlaces places, i64 index, f64 from, f64 margin) {
+		if (!host.tree.isValid(self.line)) {
+			self.line = host.createChild(list, ControlKind.Grid);
+			host.tree.setCornerRadius(self.line, 0.5 * GAP_LINE);
+			host.tree.setZIndex(self.line, 1);
+		}
+		self.index = index;
+		Rect at = places.gapBefore(index, GAP_LINE);
+		Rect seen = places.isSideways ? Rect(at.x - from, at.y, at.width, at.height) : Rect(at.x + margin, at.y - from, Math.max(0.0, at.width - 2.0 * margin), at.height);
+		host.tree.setBackground(self.line, host.look.colorOf(Ink.Accent), host.look.systemInk(Ink.Accent));
+		host.tree.setLocalPosition(self.line, seen.x, seen.y);
+		host.tree.setPreferredSize(self.line, seen.width, seen.height);
+		host.tree.setVisible(self.line, true);
+	}
+
+	void hide(ControlHost host) {
+		if (self.index >= 0 && host.tree.isValid(self.line)) {
+			host.tree.setVisible(self.line, false);
+		}
+		self.index = -1;
+	}
+}

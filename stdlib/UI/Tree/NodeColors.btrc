@@ -5,6 +5,7 @@ import Library.Image.Color;
 import Library.UI.Backends.UIBackend;
 import Library.UI.ControlCatalog;
 import Library.UI.MaterialCatalog;
+import Library.UI.Services.Links;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.View;
@@ -19,13 +20,13 @@ Color? paintedBackground(ViewTree tree, IUIBackend system, ThemeMode theme, Hand
 	MaterialKind material = tree.materialOf(handle);
 	if (kind == ControlKind.Window) {
 		return system.colorOf(Ink.Canvas);
-	} else if (kind == ControlKind.Button) {
+	} else if (kind == ControlKind.Button && addressOf(tree, handle).isEmpty) {
 		return system.colorOf(Ink.Accent);
 	} else if (material != MaterialKind.None && controlIsContainer(kind)) {
 		return materialTint(theme, material);
 	} else if (kind == ControlKind.Surface || kind == ControlKind.Canvas || kind == ControlKind.Image || kind == ControlKind.WebView) {
 		return system.colorOf(Ink.Surface);
-	} else if (kind == ControlKind.Section || kind == ControlKind.Toolbar || kind == ControlKind.Popover || kind == ControlKind.Dialog || kind == ControlKind.TextField || kind == ControlKind.SearchField || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl || kind == ControlKind.Switch) {
+	} else if (kind == ControlKind.Section || kind == ControlKind.Toolbar || kind == ControlKind.Popover || kind == ControlKind.Dialog || controlIsTyped(kind) || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl || kind == ControlKind.Switch) {
 		return system.colorOf(Ink.Elevated);
 	}
 	return null;
@@ -43,6 +44,6 @@ Color backgroundBehind(ViewTree tree, IUIBackend system, ThemeMode theme, Handle
 }
 
 Color foregroundShown(ViewTree tree, IUIBackend system, Handle<View> handle) {
-	bool button = tree.kindOf(handle) == ControlKind.Button;
-	return tree.foregroundOf(handle) || system.colorOf(button ? Ink.AccentForeground : Ink.TextPrimary);
+	Ink usual = tree.kindOf(handle) != ControlKind.Button ? Ink.TextPrimary : addressOf(tree, handle).isEmpty ? Ink.AccentForeground : Ink.Accent;
+	return tree.foregroundOf(handle) || system.colorOf(usual);
 }

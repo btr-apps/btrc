@@ -1,0 +1,21 @@
+# What a person says about the Python tests that belong to this package.
+
+# Tests that stay in Python. Each reason begins with what the test needs that a test in btrc hasn't got: a C header, a second
+# language, a sanitizer, zig, the cache of a second build, another profile, a module inside Core, a part of the compiler, or the
+# C that the compiler has written.
+[stays]
+"test_jobs.Jobs.test_the_thread_sanitizer_finds_nothing_while_queues_close" = "sanitizer"
+"test_mutex.Waits.test_the_thread_sanitizer_finds_nothing" = "sanitizer"
+"test_mutex.Waits.test_objects_end_in_a_task_that_runs_where_it_is_started" = "zig: a build for a system without threads"
+"test_mutex.Waits.test_a_system_without_threads_says_so" = "zig: a build for a system without threads"
+"test_mutex.Waits.test_an_apple_system_without_the_public_call_wakes_threads_at_once" = "second language: a macOS without the call"
+"test_list_parts.ListParts.test_the_thread_sanitizer_finds_nothing_while_a_list_changes_that_threads_read" = "sanitizer"
+"test_threads.Threads.test_a_callback_on_another_thread_changes_nothing_that_it_was_given" = "header: C calls back on a thread of its own"
+"test_threads.Threads.test_the_search_for_a_broken_restriction_ends_where_releases_go_in_a_circle" = "compiler: how long it searches, and the errors are in files of the stdlib"
+"test_threads.Threads.test_an_override_in_another_package_keeps_the_restrictions_of_its_callers" = "compiler: the error is in a file of the other package"
+"test_threads.Threads.test_an_override_checks_nothing_again_but_the_restrictions" = "cache: what a second build checks again"
+"test_threads.Threads.test_the_restrictions_are_searched_again_only_when_what_code_does_changes" = "cache: what a second build checks again"
+"test_threads.Threads.test_what_a_task_captures_is_checked_again_when_its_type_changes" = "cache: what a second build checks again"
+
+# Tests that were written by hand in place of the Python ones.
+[written]

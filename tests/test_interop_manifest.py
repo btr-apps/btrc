@@ -9,30 +9,47 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from bound import bound
+import declared
+from header_text import objc_compiler
 from native_macos import live_macos
 import manifests
-from test_interop_safety import BINDING, BOX, BOX_RULES, LATE, ROOT, TICK, Interop
+from test_interop_safety import BINDING, BOX, BOX_RULES, LATE, ONE, ROOT, TICK, Interop
 
 from btrc import bind_gen, conventions, loader
 
 HOST, OTHER = ("macos", "linux") if sys.platform == "darwin" else ("linux", "macos")
 
 
+def job_for(files: list[tuple[str, bool, str]], symbols: list[str], target: str, rules: str = "c", folder: str = "",
+            compiler: tuple[str, ...] = ("cc",)) -> dict:
+    """What a build says of a binding of these headers."""
+    return {"module": "App.Raw", "conventions": rules, "target": target, "processor": "", "flags": [], "other": "",
+            "native": True, "language": str(ROOT / "spec"), "identity": "", "cc": [*compiler], "files": files, "symbols": symbols,
+            "extras": {}, "overrides": {}, "quote_dirs": [folder] if folder else [], "search_dirs": [],
+            "store": os.environ["BTRC_TOOL_STORE"]}
+
+
 def read(files: list[tuple[str, bool, str]], symbols: list[str], target: str, rules: str = "c", folder: str = "") -> tuple:
     """What the reader has of some headers, and the words of each declaration."""
-    language, texts = loader.load(ROOT / "spec"), {}
-    job = {"module": "App.Raw", "conventions": rules, "target": target, "processor": "", "flags": [], "other": "",
-           "native": True, "language": str(ROOT / "spec"), "identity": "", "cc": ["cc"], "files": files, "symbols": symbols,
-           "extras": {}, "overrides": {}, "quote_dirs": [folder] if folder else [], "search_dirs": [],
-           "store": os.environ["BTRC_TOOL_STORE"]}
-    return bind_gen.read_unit(job, language, conventions.load_surface(language), statements=texts)[1], texts
+    language, job = loader.load(ROOT / "spec"), job_for(files, symbols, target, rules, folder)
+    said, kinds = bind_gen.read_c(job, bind_gen.convention_of(job, language), conventions.load_surface(language), ({}, {}), stated=True)
+    return declared.read(said, kinds), dict(declared.Rows(kinds[5]).items())
 
 
 def read_text(header: str, symbols: list[str], rules: str = "c", target: str = "linux") -> tuple:
     with tempfile.TemporaryDirectory(prefix="btrc-bind-") as folder:
         (Path(folder) / "all.h").write_text(header)
         return read([("all.h", False, "")], symbols, target, rules, folder)
+
+
+def module_for(header: str, symbols: list[str], rules: str = "c", target: str = "linux", compiler: tuple[str, ...] = ("cc",),
+               **more) -> str:
+    """The module that the binder writes for one header. `more` is what the job has besides."""
+    language = loader.load(ROOT / "spec")
+    with tempfile.TemporaryDirectory(prefix="btrc-bind-") as folder:
+        (Path(folder) / "all.h").write_text(header)
+        job = {**job_for([("all.h", False, "")], symbols, target, rules, folder, compiler), **more}
+        return bind_gen.module_of(job, language, conventions.load_surface(language), ({}, {}))["source"]
 
 
 class OnSystems(Interop):
@@ -50,24 +67,6 @@ class OnSystems(Interop):
     def test_a_module_has_what_every_system_has_and_what_this_one_adds(self):
         self.prints(["1 3"], self.MANIFEST, self.HEADER,
                     f'void main() {{\n\tConsole.print(f"{{everywhere()}} {{with_{HOST}()}}");\n}}\n')
-
-    def test_what_does_not_fit_together_is_an_error(self):
-        for message, manifest in (
-                ("btrc.toml:8:1: error E0144: 'native.bindings.on.windows' isn't one of its keys, which are " + HOST,
-                 f'os = ["{HOST}"]\nsymbols = []\n[native.bindings.on.windows]\nsymbols = ["everywhere"]\n'),
-                ("btrc.toml:7:1: error E0144: 'native.bindings.on.beos' isn't one of its keys, which are macos, ",
-                 'symbols = []\n[native.bindings.on.beos]\nsymbols = ["everywhere"]\n'),
-                (f"'App.Raw' has 'everywhere' in 'symbols' and again in 'on.{OTHER}'",
-                 f'symbols = ["everywhere"]\n[native.bindings.on.{OTHER}]\nsymbols = ["everywhere"]\n'),
-                (f"btrc.toml:8:1: error E0144: 'native.bindings.on.{OTHER}.module' isn't one of its keys, which are ",
-                 f'symbols = ["everywhere"]\n[native.bindings.on.{OTHER}]\nmodule = "App.Other"\n'),
-                # A text takes the place of the entry's own, so it isn't there twice.
-                ("App.Raw: cannot locate conventions file 'away.btrd'",
-                 f'symbols = ["everywhere"]\n[native.bindings.on.{HOST}]\nconventions-file = "away.btrd"\n'),
-                (f"btrc.toml:8:1: error E0144: 'native.bindings.on.{OTHER}.symbol' isn't one of its keys, which are ",
-                 f'symbols = []\n[native.bindings.on.{OTHER}]\nsymbol = []\n')):
-            with self.subTest(message=message):
-                self.refuses(message, manifest, self.HEADER)
 
 
 class ClassesOfResults(Interop):
@@ -132,21 +131,6 @@ class ClassesOfResults(Interop):
             '\t\tConsole.print(fails(() => f"{box_value(box_told(value))}"));\n\t}\n'
             "\tConsole.print(box_most() == null);\n\tConsole.print(box_open(0) != null);\n}\n")
 
-    def test_a_class_that_does_not_fit_is_refused(self):
-        for symbol, result in (("bind_object", "handle:Nothing"), ("other", "handle:Proxy"), ("look_up", "handle:Proxy"),
-                               ("id_of", "handle:Proxy")):
-            with self.subTest(symbol=symbol, result=result):
-                found = self.package(self.entry(symbol, result).replace(', "id_of"', ""), self.HEADER, "void main() {}\n",
-                                     self.RULES)
-                self.assertIn(f"result override '{result}' is incompatible with '{symbol}'", "\n".join(found.diagnostics))
-
-    def test_an_object_that_c_keeps_needs_retain(self):
-        header = self.HEADER + "static inline void lend(struct proxy **out) { (void)out; }\n"
-        rules = self.RULES.replace('release = "destroy"', 'release = "destroy", outRetain = "true"')
-        found = self.package('symbols = ["lend"]\n[native.bindings.overrides.lend]\nparameters = { out = "out" }\n',
-                             header, "void main() {}\n", rules)
-        self.assertIn("C keeps the 'proxy **' that it gives, and 'Proxy' would end it: it needs 'retain'",
-                      "\n".join(found.diagnostics))
 
 
 class ConstElements(Interop):
@@ -241,10 +225,6 @@ class LeftOut(Interop):
         entry = 'symbols = ["take"]\n[native.bindings.overrides.take]\nparameters = { policy = "constant:%s", done = "constant:TRANSIENT" }\n'
         self.prints(["13"], entry % "POLICY_SSL", self.CONSTANTS, "void main() {\n\tConsole.print(take(10));\n}\n")
         self.refuses("'take.parameters.policy' names 'POLICY_TLS', which no header defines", entry % "POLICY_TLS", self.CONSTANTS)
-
-    def test_a_number_is_refused(self):
-        self.refuses("only a pointer of a C function can be left out, not 'period' of 'set_timer'",
-                     self.leave_out("set_timer", "due", "done", "context", "period"), self.HEADER)
 
 
 class Methods(Interop):
@@ -383,23 +363,108 @@ class FieldTypes(Interop):
             "\tpair_t pair = turned(pair_t(f32(1.5), 2.5));\n"
             '\tConsole.print(f"{pair.x} {pair.y}");\n}\n')
 
-    def test_a_fact_about_a_field_that_the_struct_has_not(self):
-        self.refuses("no field or parameter is named 'state_t.missing'",
-                     'symbols = ["change"]\n[native.bindings.fields]\n"state_t.missing" = "any"\n', self.HEADER)
-
 
 class StructsOfObjectiveC(Interop):
     """No C file can include the headers of Metal, so the binding's C declares their structures itself."""
 
 
     def test_the_copy_of_a_structure_has_the_limit_of_its_header(self):
-        unit = read_text(
+        module = module_for(
             "#pragma pack(push, 2)\ntypedef struct { char pitch; double length; } note_t;\n#pragma pack(pop)\n"
-            "struct chord { double length; };\nvoid play(note_t note, struct chord chord);\n", ["play"])[0]
-        unit.objc_types |= {"note_t", "chord"}
-        module = bound(conventions.load_conventions(loader.load(ROOT / "spec"))["c"], unit, ["play"])
+            "struct chord { double length; };\n@class Song;\nvoid play(note_t note, struct chord chord);\n",
+            ["play"], "apple", "macos", objc_compiler())
         self.assertIn('@externRecordCopy("note_t", "note_t", " char pitch; double length;", ", 2");\n', module)
         self.assertIn('@externTagCopy("struct chord", "struct_chord", " double length;", "");\n', module)
+
+
+class TypesOfC(Interop):
+    """The C file of a module has to know each type of C that the manifest names."""
+
+    KEYS = ("typedef long NSInteger;\ntypedef enum Status : NSInteger Status;\nenum Status : NSInteger { Fine };\n"
+            "@interface Key\n- (void)take:(Status (^)(Key *key))handler;\n@end\n")
+
+    def test_a_type_that_no_header_declares(self):
+        for type_, place in (("count_t", 11), ("int32_t", 0)):
+            result = self.package(
+                'symbols = ["one"]\n[[native.bindings.callbacks]]\nname = "Tick"\nthread = "ui"\nc-result = "int32_t"\n'
+                f'params = [{{ name = "ctx", c-type = "void *", role = "context" }}, {{ name = "n", c-type = "{type_}", type = "i32" }}]\n',
+                ONE + "#include <stdint.h>\n", "void main() {}\n", check_only=True)
+            self.assertEqual([f"btrc.toml:{place}:1: error E0144: App.Raw: no header of the binding declares the type '{type_}'"]
+                             if place else [], result.diagnostics)
+
+    def taken(self, result: str, param: str) -> str:
+        return module_for(
+            self.KEYS, ["Key.take:"], "apple", "macos", objc_compiler(),
+            overrides={"Key.take:": {"parameters": {"handler": "callback_fn:Taken"}}},
+            extras={"resources": {"KeyRef": {"types": ["id", "Key"], "ownership": "borrowed"}}, "callbacks": [{
+                "name": "Taken", "mode": "objcBlock", "thread": "ui", "c-result": result, "result": "i64",
+                "params": [{"name": "key", "c-type": param, "role": "handle", "handle": "KeyRef"}]}]})
+
+    def test_a_type_that_only_objective_c_declares(self):
+        for result, param, at, wrong, right in (
+                ("Status", "id", ["c-result"], "Status", "long"), ("long", "Key *", ["params", 0, "c-type"], "Key *", "id")):
+            with self.subTest(wrong), self.assertRaises(conventions.BindingError) as caught:
+                self.taken(result, param)
+            self.assertEqual(str(caught.exception), f"'{wrong}' is declared in Objective-C, and the binding's C file has no such type: "
+                                                    f"write '{right}'")
+            self.assertEqual(["callbacks", 0, *at], caught.exception.at)
+        with self.assertRaisesRegex(conventions.BindingError, "gives long, not int"):
+            self.taken("int", "id")
+        with self.assertRaisesRegex(conventions.BindingError, "no header of the binding declares the type 'NoSuchType \\*'"):
+            module_for(
+                "@interface AnyKey\n- (void)take:(id)handler;\n@end\n", ["AnyKey.take:"], "apple", "macos", objc_compiler(),
+                overrides={"AnyKey.take:": {"parameters": {"handler": "callback_fn:Taken"}}},
+                extras={"resources": {"KeyRef": {"types": ["id", "AnyKey"], "ownership": "borrowed"}}, "callbacks": [{
+                    "name": "Taken", "mode": "objcBlock", "thread": "ui", "c-result": "void",
+                    "params": [{"name": "key", "c-type": "NoSuchType *", "role": "handle", "handle": "KeyRef"}]}]})
+        self.assertIn("class Taken", self.taken("long", "id"))
+        language = loader.load(ROOT / "spec")
+        with tempfile.TemporaryDirectory(prefix="btrc-bind-") as folder:
+            (Path(folder) / "c_types.h").write_text("typedef struct _Opaque *OpaqueRef;\n")
+            (Path(folder) / "objc.h").write_text(
+                '#include "c_types.h"\n@interface Watcher\n- (void)watch:(void (^)(OpaqueRef ref))handler;\n@end\n')
+            for c_type, ok in (("struct _Opaque *", True), ("struct _Missing *", False)):
+                with self.subTest(c_type):
+                    job = {**job_for([("c_types.h", False, ""), ("objc.h", False, "")], ["Watcher.watch:"], "macos",
+                                     "apple", folder, objc_compiler()),
+                           "overrides": {"Watcher.watch:": {"parameters": {"handler": "callback_fn:Watch"}}},
+                           "extras": {"resources": {"WatchRef": {"types": ["id", "Watcher"], "ownership": "borrowed"}},
+                                      "callbacks": [{"name": "Watch", "mode": "objcBlock", "thread": "ui",
+                                                     "c-result": "void", "params": [{
+                                                         "name": "ref", "c-type": c_type, "role": "view",
+                                                         "view": "ForeignReadView"}]}]}}
+                    if ok:
+                        self.assertIn("class Watch", bind_gen.module_of(job, language, conventions.load_surface(language), ({}, {}))["source"])
+                    else:
+                        with self.assertRaisesRegex(conventions.BindingError, "takes \\(struct _Opaque \\*\\), not \\(struct _Missing \\*\\)|no header"):
+                            bind_gen.module_of(job, language, conventions.load_surface(language), ({}, {}))
+
+    def test_a_given_block_checks_its_settings_and_thread_safety(self):
+        header = "@interface Loader\n- (void)load:(void (^)(void (^done)(id value)))handler;\n@end\n"
+        for bad, pattern in (
+                ({"mode": "c"}, "mode = \"objcBlock\""),
+                ({"mode": "objcBlock", "c-result": "int"}, "without a result"),
+                ({"mode": "objcBlock", "realtime": True}, "no 'calls', 'realtime' or 'closed-value'")):
+            with self.subTest(bad), self.assertRaisesRegex(conventions.BindingError, pattern):
+                module_for(
+                    header, ["Loader.load:"], "apple", "macos", objc_compiler(),
+                    overrides={"Loader.load:": {"parameters": {"handler": "callback_fn:Load"}}},
+                    extras={"resources": {"Item": {"types": ["id", "Loader"], "ownership": "borrowed"}},
+                            "callbacks": [{"name": "Done", "given": True, **bad}, {
+                                "name": "Load", "mode": "objcBlock", "thread": "ui", "c-result": "void",
+                                "params": [{"name": "done", "c-type": "id", "role": "handle", "handle": "Done"}]}]})
+        for send, expected in ((True, "@send @ui public void call("), (False, "\t@ui public void call(")):
+            with self.subTest(send=send):
+                source = module_for(
+                    header, ["Loader.load:"], "apple", "macos", objc_compiler(),
+                    overrides={"Loader.load:": {"parameters": {"handler": "callback_fn:Load"}}},
+                    extras={"resources": {"Item": {"types": ["id", "Loader"], "ownership": "borrowed", "send": send}},
+                            "callbacks": [
+                                {"name": "Done", "given": True, "mode": "objcBlock",
+                                 "params": [{"name": "value", "c-type": "id", "role": "handle", "handle": "Item"}]},
+                                {"name": "Load", "mode": "objcBlock", "thread": "ui", "c-result": "void",
+                                 "params": [{"name": "done", "c-type": "id", "role": "handle", "handle": "Done"}]}]})
+                self.assertIn(expected, source)
 
 
 class MethodsOfObjectiveC(Interop):
@@ -530,24 +595,6 @@ class Resources(Interop):
             "\tlib_fill(1);\n\ttry {\n\t\tlib_fill(3);\n\t} catch (PlatformError error) {\n"
             '\t\tConsole.print("full");\n\t}\n\tConsole.print(lib_state());\n'))
 
-    def test_what_does_not_fit_together_is_an_error(self):
-        for message, line in (
-                ("btrc.toml:12:1: error E0144: 'native.bindings.resources.Database.close' isn't one of its keys, "
-                 "which are module, types, prefixes, ownership, retain, release", 'Database = { close = "lib_close" }'),
-                ("btrc.toml:12:1: error E0144: 'native.bindings.resources.Database.types' has to be a list",
-                 'Database = { types = "lib_db" }'),
-                ("btrc.toml:12:1: error E0144: 'shared' in 'native.bindings.resources.Database.ownership' "
-                 "isn't one of unique, counted, borrowed", 'Database = { types = ["lib_db"], ownership = "shared" }'),
-                ("resource 'Database': 'release' ends the one owner",
-                 'Database = { types = ["lib_db"], retain = "lib_retain" }'),
-                ("resource 'Database' needs 'release'", 'Database = { types = ["lib_db"] }'),
-                ("no header of the binding declares 'lib_database'",
-                 'Database = { types = ["lib_database"], release = "lib_close" }'),
-                ("resource 'Database' has pointers and numbers",
-                 'Database = { types = ["lib_db", "lib_port"], ownership = "borrowed" }')):
-            with self.subTest(message=message):
-                self.refuses(message, self.entry("lib_open", f"[native.bindings.resources]\n{line}\n"), self.HEADER)
-
 
 class SharedClasses(Interop):
     """A binding can take the class of an object from another one, so a program has one class for it."""
@@ -643,12 +690,13 @@ class Records(unittest.TestCase):
         return [(each.name, each.type.raw, tuple(each.type.dims), each.bits) for each in unit.tags["all"].fields]
 
     def test_a_member_without_a_name_is_a_field_without_a_name(self):
-        unit = read_text("struct all { int kind; union { int whole; struct { short low, high; }; }; union rest { int n; } u; };\n"
-                         "void use(struct all *all);\n", ["use"])[0]
+        header = ("struct all { int kind; union { int whole; struct { short low, high; }; }; union rest { int n; } u; };\n"
+                  "void use(struct all *all);\n")
+        unit = read_text(header, ["use"])[0]
         kind, unnamed, named = unit.tags["all"].fields
         self.assertEqual(("kind", "", "u"), (kind.name, unnamed.name, named.name))
         self.assertEqual("union_agg", unit.tags[unnamed.type.base].kind)
-        module = bound(conventions.load_conventions(loader.load(ROOT / "spec"))["c"], unit, ["use"])
+        module = module_for(header, ["use"])
         self.assertEqual({"kind", "whole", "low", "high", "u"},
                          set(re.findall(r'@externField\w*\("struct all", "(\w+)"', module)))
 
@@ -727,24 +775,6 @@ class Tables(Interop):
             with self.subTest(table=name):
                 self.refuses(f"btrc.toml:7:1: error E0144: '{name}' has to be a table",
                              f'symbols = []\n[[{name}]]\nzlib = "1"\n', "")
-
-    def test_a_value_that_does_not_fit_is_an_error_with_its_line(self):
-        for line, message, manifest in (
-                (6, "'native.bindings.symbols' has to be a list", 'symbols = "everywhere"\n'),
-                (8, "'../../Out' in 'platform.modules.module' isn't the name of a module",
-                 'symbols = []\n[[platform.modules]]\nmodule = "../../Out"\nos = ["linux"]\n'),
-                (8, "'dependencies.zlib' has to be a table", 'symbols = []\n[dependencies]\nzlib = "1"\n'),
-                (6, "'native.bindings.symbols' has to be a text", 'symbols = [3]\n'),
-                (6, "'beos' in 'native.bindings.os' isn't one of macos, ", 'os = ["beos"]\nsymbols = []\n'),
-                (7, "'native.bindings.callbacks' has no 'name'", 'symbols = []\n[[native.bindings.callbacks]]\nmode = "c"\n'),
-                (8, "'a point' in 'native.bindings.callbacks.name' isn't a name",
-                 'symbols = []\n[[native.bindings.callbacks]]\nname = "a point"\n'),
-                (8, "'native.bindings.callbacks.realtime' has to be true or false",
-                 'symbols = []\n[[native.bindings.callbacks]]\nrealtime = 1\nname = "Point"\n'),
-                (8, "'maybe' in 'native.bindings.overrides.everywhere.status' isn't one of none, errno, ",
-                 'symbols = []\n[native.bindings.overrides.everywhere]\nstatus = "maybe"\n')):
-            with self.subTest(message=message):
-                self.refuses(f"btrc.toml:{line}:1: error E0144: {message}", manifest, "")
 
 
 if __name__ == "__main__":

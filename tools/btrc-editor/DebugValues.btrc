@@ -66,6 +66,17 @@ class RawValue {
 /// What a collection is: what its elements are read from.
 enum Shape { Plain, Text, Sequence, Keys, Pairs }
 
+/// How the values of a type are shown, by the type's full name. The type of a text isn't among them.
+Shape shapeOf(string path) {
+	if (path == "Library.Core.Vector.Vector" || path == "Library.Core.Collections.Array.Array") {
+		return Shape.Sequence;
+	}
+	if (path == "Library.Core.Set.Set") {
+		return Shape.Keys;
+	}
+	return path == "Library.Core.Map.Map" ? Shape.Pairs : Shape.Plain;
+}
+
 /// A value as btrc writes it.
 class ShownValue {
 	const string text;
@@ -263,8 +274,7 @@ class DebugValues {
 		if (type.path == "Library.Core.String.string") {
 			return ShownValue(self.quoted(value, depth == 0 ? TEXT_BYTES : INNER_TEXT_BYTES), type.text, value, Shape.Text);
 		}
-		Shape shape = type.path == "Library.Core.Vector.Vector" || type.path == "Library.Core.Collections.Array.Array" ? Shape.Sequence
-			: type.path == "Library.Core.Set.Set" ? Shape.Keys : type.path == "Library.Core.Map.Map" ? Shape.Pairs : Shape.Plain;
+		Shape shape = shapeOf(type.path);
 		if (shape == Shape.Plain) {
 			EnumCase? found = self.carried(value);
 			string name = found == null ? type.name : f"{type.name}.{found.name}";

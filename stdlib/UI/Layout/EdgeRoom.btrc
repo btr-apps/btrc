@@ -1,0 +1,80 @@
+//! EdgeRoom: what scrolls goes on under the bars of the system, and only its content keeps off them.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.{Point, Rect};
+import Library.UI.ControlCatalog;
+import Library.UI.Layout.LayoutFrame;
+import Library.UI.Tree.{FocusScopes, NodeStorage, ViewTree};
+import Library.UI.View.View;
+import Library.UI.Virtual.ViewportMode;
+
+/// A view closer than this to the edge of the safe area touches it.
+const f64 AT_EDGE = 0.5;
+
+/// Whether the node at `s` scrolls down, or is a form, whose content does.
+@inline @ui bool scrollsDown(NodeStorage st, i64 s) {
+	return st.kinds[s] == ControlKind.Form || st.kinds[s] == ControlKind.Viewport && st.viewportModes[s] == ViewportMode.ScrollY;
+}
+
+/// Whether the node at `s` scrolls sideways.
+@inline @ui bool scrollsAcross(NodeStorage st, i64 s) {
+	return st.kinds[s] == ControlKind.Viewport && st.viewportModes[s] == ViewportMode.ScrollX;
+}
+
+/// Lets the node at `s`, whose place in the window is solved, reach to the edges of the window on the sides that it scrolls to, where only
+/// the room of the bars is between. `covered` is that room and `window` the whole window. What is in another view that scrolls, or in
+/// a dialog, stays as it is.
+///
+/// Its children don't move in the window: `childShift` says how far they are from its new start.
+@ui void reachEdges(LayoutFrame frame, NodeStorage st, i64 s, bool isRoot, Insets covered, Size window) {
+	i64 parent = isRoot ? -1 : st.parentSlots[s];
+	bool isFree = isRoot || parent >= 0 && frame.canReach[parent] && st.kinds[parent] != ControlKind.Viewport && !isLayer(st.kinds[s]) && (st.flags[s] & NODE_FLAG_OVER_WINDOW) == 0;
+	frame.canReach[s] = isFree;
+	f64 before = 0.0;
+	f64 after = 0.0;
+	if (isFree && scrollsDown(st, s)) {
+		before = Math.abs(frame.currY[s] - covered.top) < AT_EDGE ? covered.top : 0.0;
+		after = Math.abs(window.height - covered.bottom - frame.currY[s] - frame.currH[s]) < AT_EDGE ? covered.bottom : 0.0;
+		f64 top = before > 0.0 ? 0.0 : frame.currY[s];
+		f64 bottom = after > 0.0 ? window.height : frame.currY[s] + frame.currH[s];
+		frame.relY[s] += top - frame.currY[s];
+		frame.currY[s] = top;
+		frame.currH[s] = bottom - top;
+	} else if (isFree && scrollsAcross(st, s)) {
+		before = Math.abs(frame.currX[s] - covered.left) < AT_EDGE ? covered.left : 0.0;
+		after = Math.abs(window.width - covered.right - frame.currX[s] - frame.currW[s]) < AT_EDGE ? covered.right : 0.0;
+		f64 left = before > 0.0 ? 0.0 : frame.currX[s];
+		f64 right = after > 0.0 ? window.width : frame.currX[s] + frame.currW[s];
+		frame.relX[s] += left - frame.currX[s];
+		frame.currX[s] = left;
+		frame.currW[s] = right - left;
+	}
+	st.roomBefore[s] = before;
+	st.roomAfter[s] = after;
+}
+
+/// How far the children of the node at `s` are moved in it, since it begins under a bar.
+@inline @ui Point childShift(NodeStorage st, i64 s) {
+	f64 before = st.roomBefore[s];
+	return scrollsAcross(st, s) ? Point(before, 0.0) : Point(0.0, before);
+}
+
+/// How much of the node at `s` lies under the bars of the system.
+@ui Insets coveredAt(NodeStorage st, i64 s) {
+	f64 before = st.roomBefore[s];
+	f64 after = st.roomAfter[s];
+	return scrollsAcross(st, s) ? Insets(before, 0.0, after, 0.0) : Insets(0.0, before, 0.0, after);
+}
+
+/// How much of the scroll view `node` lies under the bars of the system at its two ends: the status bar and the title at the top, and the
+/// home indicator, the buttons of the system or the keyboard at the bottom. Its content begins after the first and ends before the second.
+public Insets coveredOf(ViewTree tree, Handle<View> node) {
+	return coveredAt(tree.storage, tree.requireSlot(node));
+}
+
+/// How large the content of the scroll view `node` is in points, with that room at its two ends. So large is what a backend scrolls.
+public Size contentSizeOf(ViewTree tree, Handle<View> node) {
+	f64 zoom = tree.viewportZoomOf(node);
+	Insets covered = coveredOf(tree, node);
+	return Size(tree.viewportContentWidthOf(node) * zoom + covered.horizontal, tree.viewportContentHeightOf(node) * zoom + covered.vertical);
+}

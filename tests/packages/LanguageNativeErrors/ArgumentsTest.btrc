@@ -1,0 +1,7 @@
+//! Named and default arguments of functions, methods, constructors, generics and optional calls.
+
+@native i64 f(i64 x = 5); // 13: error E0103: 'f' can't declare default values with '@native'
+
+void nativeDeclarationCannotHaveDefaultValues() {
+	Console.print(true);
+}

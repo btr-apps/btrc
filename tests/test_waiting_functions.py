@@ -16,7 +16,7 @@ import unittest
 from functools import cache
 from pathlib import Path
 
-from btrc import bind_waits, conventions, loader
+from btrc import conventions, loader
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -29,7 +29,7 @@ DOES_NOT_WAIT = """
     posix_spawn_file_actions_init posix_spawn_file_actions_destroy posix_spawn_file_actions_adddup2 posix_spawn_file_actions_addopen
     posix_spawn_file_actions_addclose posix_spawn_file_actions_addchdir_np posix_spawn_file_actions_addinherit_np
     posix_spawnattr_init posix_spawnattr_destroy posix_spawnattr_setflags posix_spawnattr_setsigdefault posix_spawnattr_setsigmask
-    socket bind listen shutdown setsockopt getsockopt getsockname getpeername freeaddrinfo gai_strerror ioctlsocket closesocket
+    socket bind listen shutdown setsockopt getsockopt getsockname getpeername getpeereid freeaddrinfo gai_strerror ioctlsocket closesocket
     WSAStartup WSACleanup
     arc4random_buf BCryptGenRandom Crypto.getRandomValues
     proc_listallpids proc_pidinfo proc_pidfdinfo task_self_trap task_name_for_pid mach_port_deallocate task_info
@@ -44,8 +44,8 @@ DOES_NOT_WAIT = """
     CreateNamedPipeW CreateMutexW ReleaseMutex CredFree CreateEventW SetEvent ResetEvent CancelIoEx SetHandleInformation DuplicateHandle CloseHandle GetStdHandle
     InitializeProcThreadAttributeList UpdateProcThreadAttribute DeleteProcThreadAttributeList CreateJobObjectW
     SetInformationJobObject AssignProcessToJobObject IsProcessInJob TerminateJobObject TerminateProcess GetExitCodeProcess
-    CreateToolhelp32Snapshot Process32FirstW Process32NextW OpenProcess GetProcessId GetProcessMemoryInfo GetProcessTimes
-    GetSystemTimes GlobalMemoryStatusEx GetConsoleCP GetConsoleMode SetConsoleMode
+    CreateToolhelp32Snapshot Process32FirstW Process32NextW OpenProcess OpenProcessToken GetTokenInformation GetProcessId
+    GetProcessMemoryInfo GetProcessTimes GetSystemTimes GlobalMemoryStatusEx GetConsoleCP GetConsoleMode SetConsoleMode
     CreateFileMappingW MapViewOfFile
     CertCloseStore CertCreateCertificateContext CertAddEncodedCertificateToStore CertFreeCertificateContext CertFreeCertificateChain
     CertVerifyCertificateChainPolicy
@@ -86,12 +86,12 @@ SOUNDS_LIKE_WAITING = re.compile(r"wait|sync|modal|sleep|join|(?<!text)block|ope
 SOUNDS_ONLY = """
     vkCreateDescriptorPool snd_pcm_nonblock pw_proxy_sync cuMemcpyAsync cuMemcpy3DAsync cuMemsetD8Async vkGetPhysicalDeviceSurfacePresentModesKHR
     MTLCommandBuffer.presentDrawable: CAMetalLayer.setDisplaySyncEnabled: CAMetalLayer.setAllowsNextDrawableTimeout:
-    NSSavePanel.beginSheetModalForWindow:completionHandler: NSAlert.beginSheetModalForWindow:completionHandler:
+    NSSavePanel.beginSheetModalForWindow:completionHandler: NSAlert.beginSheetModalForWindow:completionHandler: NSImage.addRepresentation:
     NSOpenPanel.openPanel NSOpenPanel.URLs NSOpenPanel.allowsMultipleSelection NSOpenPanel.canChooseDirectories
     NSOpenPanel.canChooseFiles NSOpenPanel.setAllowsMultipleSelection: NSOpenPanel.setCanChooseDirectories:
     NSOpenPanel.setCanChooseFiles: MTLLibrary.newFunctionWithName: MTLLibrary.newFunctionWithName:constantValues:error:
     NSNotificationCenter.addObserverForName:object:queue:usingBlock:
-    NSApplication.sendEvent: NSSearchField.setSendsSearchStringImmediately: NSGraphicsContext.flushGraphics CGContextFlush pw_stream_connect NSAutoreleasePool.drain
+    NSApplication.sendEvent: NSSearchField.setSendsSearchStringImmediately: NSWindow.setAcceptsMouseMovedEvents: NSGraphicsContext.flushGraphics CGContextFlush pw_stream_connect NSAutoreleasePool.drain
     IDXGISwapChain3_GetFrameLatencyWaitableObject HTMLDialogElement.open HTMLDialogElement.showModal HTMLInputElement.setAccept
     GdiFlush IFileOpenDialog_GetResults ShutdownBlockReasonCreate ShutdownBlockReasonDestroy
     UIApplication.openSessions UIDocumentPickerViewController.initForOpeningContentTypes:asCopy: UIGestureRecognizer.setDelaysTouchesEnded:
@@ -113,6 +113,8 @@ SOUNDS_ONLY = """
     QDialog.open QtSlot_QDialog_open_call QEvent.setAccepted QtSlot_QEvent_setAccepted_call QLibraryInfo.path
     QFileDialog.setAcceptMode _ZN11QFileDialog13setAcceptModeENS_10AcceptModeE _ZN12QLibraryInfo4pathENS_11LibraryPathE
     _ZN4QPenC2ERK6QBrushdN2Qt8PenStyleENS3_11PenCapStyleENS3_12PenJoinStyleE
+    AudioWorkletNode.connect AudioWorkletNode.disconnect MediaStreamAudioSourceNode.connect MediaStreamAudioSourceNode.disconnect
+    MIDIPort.open MIDIPort.send IWinRT_Windows_Media_ISystemMediaTransportControls_put_IsStopEnabled
 """.split()
 
 KNOWN = {*DOES_NOT_WAIT.split(), *SOUNDS_ONLY, *NOT_HERE, "QPen.QPen(QBrush, qreal, Qt::PenStyle, Qt::PenCapStyle, Qt::PenJoinStyle)"}
@@ -128,7 +130,7 @@ def functions(binding: dict):
              "QtWords4"}
     constant = re.compile(r"[A-Z][A-Z0-9_]*|k[A-Z]\w+|[A-Z]+_[A-Z0-9_]+|(_SC|SYS)_\w+"
                           r"|(e|AudioCategory_|AVAudio\w+(Option|Permission|Reason))[A-Z]\w+"
-                          r"|(File|JobObject)\w+Info(rmation|Ex)?|GetFileExInfoStandard")
+                          r"|(File|JobObject)\w+Info(rmation|Ex)?|GetFileExInfoStandard|Token(User|Owner)")
     for name in binding.get("symbols", ()):
         override = binding.get("overrides", {}).get(name, {})
         symbol = override.get("of", name)
@@ -146,12 +148,23 @@ def spec() -> tuple[dict, conventions.Surface]:
     return conventions.load_conventions(language), conventions.load_surface(language)
 
 
+def waiting(convention: conventions.Convention, kinds: str) -> dict[str, str]:
+    """The functions that the convention marks, each with the kind of its work. A name goes with each of the rule's `endings` too."""
+    words = lambda rule, key: [word.strip() for word in rule.get(key, "").split(",") if word.strip()]
+    found = {}
+    for rule in reversed(convention.rules_of("blocking")):
+        if rule.get("to") not in kinds.split(","):
+            raise AssertionError(f"rule '{rule['_id']}' needs one of these as `to`: {kinds}")
+        found |= {name + end: rule["to"] for name in words(rule, "symbols") for end in ("", *words(rule, "endings"))}
+    return found
+
+
 def each_function():
     """Each bound function, what its convention says and what the manifest says."""
     known, surface = spec()
     own = dict(each.strip().split(":") for each in surface.part("host", "conventions").split(","))
     kinds = surface.part("host", "blockingKinds")
-    marks = {name: bind_waits.waiting(convention, kinds) for name, convention in known.items()}
+    marks = {name: waiting(convention, kinds) for name, convention in known.items()}
     for path in manifests():
         package = path.relative_to(ROOT / "stdlib").parts[0]
         for binding in bindings(path):

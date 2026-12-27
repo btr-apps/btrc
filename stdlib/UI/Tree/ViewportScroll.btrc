@@ -20,12 +20,12 @@ void setBars(ViewTree tree, Handle<View> node, bool isDown, bool isAcross) {
 	setBarFlags(tree, node, NODE_FLAG_BARS, (isDown ? NODE_FLAG_BAR_DOWN : 0) | (isAcross ? NODE_FLAG_BAR_ACROSS : 0));
 }
 
-void setBarFlags(ViewTree tree, Handle<View> node, u32 known, u32 now) {
+void setBarFlags(ViewTree tree, Handle<View> node, u64 known, u64 now) {
 	i64? slot = tree.slotOf(node);
 	if (slot == null) {
 		return;
 	}
-	u32 flags = tree.storage.flags[slot] & (~known) | now;
+	u64 flags = tree.storage.flags[slot] & (~known) | now;
 	if (flags != tree.storage.flags[slot]) {
 		tree.storage.flags[slot] = flags;
 		tree.markDirtySlot(slot, PROP_BIT_LAYOUT);

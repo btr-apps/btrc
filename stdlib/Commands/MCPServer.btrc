@@ -1,6 +1,7 @@
 //! MCPServer: the commands of a program as the tools of the Model Context Protocol.
 
 import Library.Commands.Command;
+import Library.Commands.CommandRun;
 import Library.Commands.CommandArguments;
 import Library.Commands.Commands;
 import Library.Core.Data.JSON;

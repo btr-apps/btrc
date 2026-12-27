@@ -23,7 +23,7 @@ struct ReceiverPlace {
 	@weak IMainReceiver? receiver;
 }
 
-/// Hears of each job that is given on a system without threads, where nobody does it until `runNextJob` is called.
+/// Hears of each job that is given on a system without threads. From then on nobody does it until `runNextJob` is called.
 public interface IJobWatcher {
 	/// It's called in the middle of anything, so it only sees to it that the loop comes back soon.
 	@noThrow @realtime @send void onJobGiven();

@@ -9,7 +9,7 @@ import Library.UI.Backends.UIBackend;
 import Library.UI.Input.Keymap;
 import Library.UI.Services.{Menu, UIServices};
 import Library.UI.Theme;
-import Library.UI.Tree.{Session, Values};
+import Library.UI.Tree.{CopyPaste, Drops, Session, Values};
 import Library.UI.View.Window;
 
 /// How often the app looks whether live reload has brought newer code.
@@ -41,6 +41,10 @@ class RunningApp implements IKeptByProgram {
 	@weak private UISession? used = null;
 	private MenuBar? bar = null;
 	private bool hasEnded = false;
+	/// What a person drags out of one of the windows, for all of them.
+	private const OwnDrag drag = OwnDrag();
+	/// Whether "New Window" is there.
+	private bool offersWindow = false;
 	/// Hears of newer code of the app while live reload runs it.
 	private MainQueue<i64>? patches = null;
 
@@ -56,7 +60,8 @@ class RunningApp implements IKeptByProgram {
 	void open() {
 		IUIApplication system = self.system;
 		self.commands.isKept = (shortcut) => system.keepsKeys(shortcut);
-		bool canOpenMore = self.newWindow != null && self.system.hasManyWindows;
+		bool canOpenMore = self.canOpenMore;
+		self.offersWindow = canOpenMore;
 		if (canOpenMore) {
 			// It stands first in its menu, so it comes before the commands of the app.
 			self.offerWindow("");
@@ -73,6 +78,7 @@ class RunningApp implements IKeptByProgram {
 		if (canOpenMore) {
 			self.offerWindow(freeShortcut(self.commands, ["Primary+N", "Primary+Shift+N"]));
 		}
+		addCopyPaste(self.commands, () => @weak(self).used.copyPaste);
 		MenuBar bar = MenuBar(self.commands);
 		self.bar = bar;
 		bar.install();
@@ -106,6 +112,24 @@ class RunningApp implements IKeptByProgram {
 			}
 		});
 		following.detach();
+	}
+
+	private bool canOpenMore { get => self.newWindow != null && self.system.hasManyWindows; }
+
+	/// Asks the system again whether a person can have more windows, and adds "New Window" or takes it away if the answer is another one now.
+	/// The windows that are open stay.
+	void windowsMayHaveChanged() {
+		bool canOpenMore = self.canOpenMore;
+		if (self.hasEnded || canOpenMore == self.offersWindow) {
+			return;
+		}
+		self.offersWindow = canOpenMore;
+		if (canOpenMore) {
+			self.offerWindow(freeShortcut(self.commands, ["Primary+N", "Primary+Shift+N"]));
+			self.commands.putFirst(NEW_WINDOW);
+		} else {
+			self.commands.unregister(NEW_WINDOW);
+		}
 	}
 
 	/// Adds the command for one more window, or gives it another shortcut.
@@ -149,6 +173,7 @@ class RunningApp implements IKeptByProgram {
 		UISession session = made.session;
 		self.windows.push(made);
 		session.app = self;
+		session.drops.own = self.drag;
 		window.session = session;
 		session.followTheme(self.theme);
 		window.mount(session.host);

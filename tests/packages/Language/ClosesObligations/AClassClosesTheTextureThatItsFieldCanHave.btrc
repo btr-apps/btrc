@@ -1,0 +1,225 @@
+//! An object that has to be closed is closed once on every way.
+
+import Library.GPU.Device;
+import Library.GPU.Format;
+import Library.Testing.Test;
+
+class Canvas {
+	private const GPUDevice device;
+	@closes private GPUTexture? texture = null;
+
+	Canvas(GPUDevice device) {
+		self.device = device;
+	}
+
+	~Canvas() {
+		GPUTexture? last = self.texture;
+		if (last != null) {
+			last.close();
+		}
+	}
+
+	/// Whether that needed another texture.
+	bool resize(i32 width) {
+		GPUTexture? old = self.texture;
+		if (old != null) {
+			if (old.width == width) {
+				return false;
+			}
+			old.close();
+			self.texture = null;
+		}
+		self.texture = self.device.createTexture(width, 4, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED);
+		return true;
+	}
+
+	void ready() {
+		GPUTexture? now = self.texture;
+		if (now == null) {
+			now = self.device.createTexture(8, 4, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED);
+			self.texture = now;
+		}
+		Console.print(now.width);
+	}
+}
+
+@test void aClassClosesTheTextureThatItsFieldCanHave() {
+	Test.prints(["8", "false true", "16"]);
+	GPUDevice device = GPUDevice.createSoftware();
+	try {
+		Canvas canvas = Canvas(device);
+		canvas.ready();
+		Console.print(f"{canvas.resize(8)} {canvas.resize(16)}");
+		canvas.ready();
+	} finally {
+		device.close();
+	}
+}
+
+class Port {
+	private bool isOpen = true;
+	public Port() {}
+	~Port() {
+		self.check();
+		self.close();
+	}
+	@noThrow public void check() {
+		Console.print("check");
+	}
+	@closes @noThrow public void close() {
+		if (self.isOpen) {
+			Console.print("closed");
+		}
+		self.isOpen = false;
+	}
+}
+
+@test void aDestructorClosesItsOwnObjectOnce() {
+	Test.prints(["closed", "end", "check"]);
+	Port port = Port();
+	port.close();
+	Console.print("end");
+}
+
+class GPUFence {
+	public i64 id;
+	public GPUFence(i64 id) {
+		self.id = id;
+	}
+	@noThrow public i64 tag() {
+		return self.id;
+	}
+	@closes @noThrow public void wait(i64 ms) {
+		i64 x = ms;
+	}
+	@closes @noThrow public void close() {}
+	@closes @noThrow public void finish() {
+		self.close();
+	}
+}
+
+@noThrow GPUFence openFence(i64 id) {
+	return GPUFence(id);
+}
+
+@noThrow GPUFence? maybeFence(bool ok, i64 id) {
+	return ok ? GPUFence(id) : null;
+}
+
+void mayFail(bool fail) {
+	if (fail) {
+		throw Error("boom");
+	}
+}
+
+@noThrow void safeStep(GPUFence f) {
+	i64 t = f.tag();
+}
+
+class Keep {
+	public Function<i64()>? work = null;
+}
+
+i64 ask(Function<i64()> work) {
+	return work();
+}
+
+i64 twice(Function<i64()> work) {
+	return ask(work) + ask(() => work() + 1);
+}
+
+i64 keep(Keep keep, Function<i64()> work) {
+	keep.work = work;
+	return 1;
+}
+
+i64 later(Keep to, Function<i64()> work) {
+	return keep(to, () => work());
+}
+
+interface IRun {
+	i64 run(Function<i64()> work);
+}
+
+class Now implements IRun {
+	public i64 run(Function<i64()> work) {
+		return work();
+	}
+}
+
+class Late implements IRun {
+	Keep keep = Keep();
+	public i64 run(Function<i64()> work) {
+		self.keep.work = work;
+		return 1;
+	}
+}
+
+@test void aLambdaCanUseAnOpenObjectWhereNothingKeepsTheLambda() {
+	Test.prints(["4", "9", "4", "4"]);
+	Keep to = Keep();
+	var f = openFence(4);
+	try {
+		Console.print(ask(() => f.tag()));
+		Console.print(twice(() => f.tag()));
+		Console.print(Now().run(() => f.tag()));
+		Console.print(ask(() => ask(() => f.tag())));
+	} finally {
+		f.close();
+	}
+}
+
+interface ICloseable {
+	@closes @noThrow void close();
+}
+
+class Pipe implements ICloseable {
+	public i64 fd;
+	public Pipe(i64 fd) {
+		self.fd = fd;
+	}
+	@closes @noThrow public void close() {}
+}
+
+class SubPipe extends Pipe {
+	public SubPipe(i64 fd) {
+		super(fd);
+	}
+	@closes @noThrow public override void close() {}
+}
+
+@test void interfaceAndInheritanceClosesPreservation() {
+	Test.prints(["ok"]);
+	ICloseable r = SubPipe(3);
+	r.close();
+	Console.print("ok");
+}
+
+class Stage {
+	@closes private GPUFence dev;
+	Stage(@closes GPUFence dev) {
+		self.dev = dev;
+	}
+	@closes @noThrow void close() {
+		self.dev.close();
+	}
+}
+
+@test void rejectsLeaksOnAllPathsOverwritesThrowsAndDiscards() {
+	Test.prints([]);
+	Stage s = Stage(openFence(1));
+	s.close();
+}
+
+/// Valid closure factory returning @closes resource when closed, and valid move transfer.
+@test void soundnessCompoundConditionsTryScopeLoopsCallablesAndMoves() {
+	Test.prints(["1", "2"]);
+	Function<GPUFence()> factory = () => openFence(1);
+	var f1 = factory();
+	Console.print(f1.tag());
+	f1.close();
+	var a = openFence(2);
+	var b = a;
+	Console.print(b.tag());
+	b.close();
+}
