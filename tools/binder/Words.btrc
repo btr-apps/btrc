@@ -1,6 +1,7 @@
 //! Words: the names and whole numbers that the binder compares, and the names that it makes.
 
 import Binder.Names;
+import Library.Core.Data.JSON;
 import ToolRequests.Requests;
 
 /// What a name ends with in a wrapper beside a parameter's own: no other parameter can have such a name.
@@ -20,6 +21,16 @@ Set<string> setFrom(Vector<string> all) {
 void refuse(bool isWrong, @lazy Function<string()> why) {
 	if (isWrong) {
 		throw Refusal([why()]);
+	}
+}
+
+/// A refusal of what one place of the binding says in btrc.toml, as a path of keys and places in lists.
+class Misstated extends Refusal {
+	const Vector<JSONValue> at;
+
+	Misstated(Vector<JSONValue> at, string why) {
+		super([why]);
+		self.at = at;
 	}
 }
 

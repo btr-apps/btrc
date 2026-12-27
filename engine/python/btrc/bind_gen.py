@@ -11,7 +11,7 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 
-from . import bind_headers, conventions, jobs, reader, tools
+from . import bind_headers, conventions, jobs, manifest, reader, tools
 from .conventions import BindingError
 from .scheduler import Again, Job
 from .store import digest, key
@@ -190,7 +190,9 @@ def read_c(job: dict, conv: conventions.Convention, surf: conventions.Surface, s
         for source in sources:
             note_files(source, [Path(each).resolve() for each in own], [name for name, *_ in job["files"]], seen)
     if why := made[0].get("refused"):
-        raise BindingError(why)
+        error = BindingError(why)
+        error.at = made[0].get("at", ())
+        raise error
     return made
 
 
@@ -291,7 +293,7 @@ def run_bind_job(job: dict) -> bytes:
     # An OSError isn't among them: the store would give it back after the disk is all right again.
     except (BindingError, reader.LanguageError, ValueError, IndexError, KeyError) as err:
         name = f"{job['module']}: " if isinstance(err, BindingError) else ""
-        made = {"diagnostics": stated([f"{name}{err}"])}
+        made = {"diagnostics": stated([f"{name}{err}"]), "at": err.at if isinstance(err, BindingError) else ()}
     return json.dumps({**made, "files": {str(path): each for path, each in read.items()},
                        "absent": [str(path) for path in absent]}).encode()
 
@@ -367,6 +369,12 @@ def bind_entry(run, root: str, _, host: str, entry_json: str):
             if entry["resources"][name].get("module") == module:
                 res["diagnostics"] += stated(disagreements(name, (mod_name, res["classes"][name]),
                                                            (module, made["classes"].get(name))))
+    if res.get("at"):
+        file, [found] = os.path.join(root, manifest.MANIFEST), (yield [("manifest", root)])
+        own = next(n for n, each in enumerate(found["data"]["native"]["bindings"])
+                   if each["module"] == mod_name and host in each.get("os", [host]))
+        at = run.display(file), manifest.line_of(run.read(file), ("native", "bindings", own, *res["at"])), 1
+        res["diagnostics"] = [[*at, *each[3:]] for each in res["diagnostics"]]
     if res["diagnostics"]:
         return {"diagnostics": res["diagnostics"], "deps": paths, "absent": absent}
     btrc_path, src_bytes = str(out_dir / f"{mod_name}.{run.language.name}"), res["source"].encode("utf-8")

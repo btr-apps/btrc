@@ -2,6 +2,7 @@
 //! an Objective-C header declares can't be included, so the C file declares it again.
 
 import Binder.{Bound, Constants, Language, Matching, Rows, Rules, Structs, Templates, Types, Unit, Values, Words};
+import Library.Core.Data.{JSON, JSONNode, JSONTape};
 
 /// The roles that have a length beside them.
 bool isPaired(string role) {
@@ -185,10 +186,51 @@ class Checks {
 		return number;
 	}
 
-	/// All checks of the module. `structs` are the names that C has for its structs.
-	Vector<string> text(Vector<string> structs) {
+	/// Refuses a type of C that a manifest names if the module's C file doesn't have it: the headers don't declare it, or only one of
+	/// Objective-C does, which that file can't include. `at` is where the manifest has `said`.
+	private void checkStated(JSONNode said, Vector<JSONValue> at) {
+		if (said.kind == JSONTapeKind.Object) {
+			for each in said.fields {
+				at.push(JSONValue.Text(each.key));
+				if (each.value.kind != JSONTapeKind.Text) {
+					self.checkStated(each.value, at);
+				} else if (each.key == "c-type" || each.key == "c-result" || each.key == "handle-c-type" || each.key == "fn-c-type") {
+					self.checkType(each.value.text, at);
+				}
+				at.pop();
+			}
+		} else if (said.kind == JSONTapeKind.Array) {
+			for (i64 i = 0; i < said.items.length; i += 1) {
+				at.push(JSONValue.Int(i));
+				self.checkStated(said.items[i], at);
+				at.pop();
+			}
+		}
+	}
+
+	private void checkType(string said, Vector<JSONValue> at) {
+		TypeName type = self.types.spelled(said);
+		bool isObject = self.unit.classes.has(type.base);
+		if (isObject || self.unit.foreignTypes.has(type.base)) {
+			string inC = isObject ? self.rules.word("objc_id") : self.inC(type);
+			if (isObject || type.pointers > 0 || inC != withTag(type.base, type.tag, "")) {
+				throw Misstated(at.clone(), f"'{said}' is declared in Objective-C, and the binding's C file has no such type: write '{inC}'");
+			}
+			return;
+		}
+		bool isKnown = self.rules.types.has(type.base) || type.base == self.language.empty || type.base == self.rules.word("objc_id");
+		if (!isKnown && self.types.known(type.base, type.tag) == null && type.function == null) {
+			throw Misstated(at.clone(), f"no header of the binding declares the type '{said}'");
+		}
+	}
+
+	/// All checks of the module. `structs` are the names that C has for its structs, and `said` has what the manifest says of the binding.
+	Vector<string> text(Vector<string> structs, Vector<JSONNode> said) {
 		self.declareStructs(structs);
 		self.declareAgain();
+		for each in said {
+			self.checkStated(each, []);
+		}
 		Set<string> called = Set<string>();
 		for each in self.module.handles.values() {
 			called.add(each.retain);

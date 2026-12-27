@@ -38,7 +38,7 @@ class Methods {
 	/// The name of a C type, one name for two spellings of a type and for all objects of Objective-C.
 	string nameOf(TypeName type) {
 		string object = self.rules.word("objc_id");
-		if (type.pointers == 1 && self.unit.classes.has(type.base)) {
+		if (type.pointers == 1 && self.unit.classes.has(type.base) || self.types.isBlock(type)) {
 			return object;
 		}
 		if (type.pointers == 0 && type.base == object) {

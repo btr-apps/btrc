@@ -117,7 +117,7 @@ class Binding {
 			}
 			Vector<string> names = values.map((ValueStruct each) => each.cType);
 			names.extend(structs.map((StructClass each) => each.cType));
-			module.blocks.extend(Checks(round.matcher).text(names));
+			module.blocks.extend(Checks(round.matcher).text(names, [entry, self.binding["overrides"]]));
 		}
 		head.texts("link_flags", module.linkFlags);
 		head.set("classes", JSONValue.Object(classes));
@@ -240,6 +240,9 @@ public Vector<MemoryRange<u8>> moduleOf(JSONNode said, Vector<MemoryRange<u8>> p
 		if (plain != null) {
 			texts.push(Binding(said, unitOf(read, plain, said), plain.convention.held).write(read.answer));
 		}
+	} catch (Misstated error) {
+		read.answer.set("refused", JSONValue.Text(error.message()));
+		read.answer.set("at", JSONValue.Array(error.at));
 	} catch (Error error) {
 		read.answer.set("refused", JSONValue.Text(error.message()));
 	}

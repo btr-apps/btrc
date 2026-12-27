@@ -260,7 +260,6 @@ methods = [
 	{ name = "onProxy", selector = "autoContentAccessingProxy", result = "nullable_handle:Thing" },
 ]
 
-<<<<<<< HEAD
 # A block that the system gives a block of the program.
 [[native.bindings]]
 module = "InteropTests.GivenBlocks"
@@ -305,7 +304,8 @@ c-result = "void"
 params = [
 	{ name = "data", c-type = "id", role = "handle", handle = "Any" },
 	{ name = "error", c-type = "id", role = "handle", handle = "Any" },
-=======
+]
+
 # An object of the program that gets objects from the parser of XML, which keeps them no longer than the call.
 [[native.bindings]]
 module = "InteropTests.Parsing"
@@ -336,7 +336,6 @@ methods = [
 		{ name = "qualified", c-type = "id", role = "handle", handle = "Any" },
 		{ name = "attributes", c-type = "id", role = "handle", handle = "Any" },
 	] },
->>>>>>> step3-classifier
 ]
 
 [[platform.modules]]
@@ -351,9 +350,5 @@ modules = ["LinuxTest.btrc"]
 os = ["macos"]
 modules = [
 	"AppleLibraryTest.btrc", "AppleTest.btrc", "AppleTextTest.btrc", "MetalDeviceTest.btrc", "MetalTest.btrc", "ObjectiveCClassTest.btrc",
-<<<<<<< HEAD
-	"ObjectiveCGivenTest.btrc", "ObjectiveCGiverTest.btrc", "ObjectiveCTest.btrc",
-=======
-	"ObjectiveCGiverTest.btrc", "ObjectiveCLentTest.btrc", "ObjectiveCTest.btrc",
->>>>>>> step3-classifier
+	"ObjectiveCGivenTest.btrc", "ObjectiveCGiverTest.btrc", "ObjectiveCLentTest.btrc", "ObjectiveCTest.btrc",
 ]
