@@ -13,11 +13,13 @@ import os
 import re
 import secrets
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 from unittest import mock
 
@@ -420,36 +422,76 @@ class TestSecretService(LimitsTestCase):
                 self.assertRegex(self.says("keep", "a", "01ff"), kept)
                 self.assertRegex(self.says("show", "a"), shown)
 
-    def test_with_the_store_of_gnome(self) -> None:
-        """GNOME Keyring writes its files in the home of the test. What it has kept is there again when it has started again."""
-        keyring = os.environ.get("BTRC_KEYRING")
-        if not keyring:
-            real_headers.not_tested("the store of GNOME: BTRC_KEYRING doesn't name it")
-            self.skipTest("no GNOME Keyring")
-        self.start_bus()
-        password, secret = secrets.token_hex(16), secrets.token_hex(3000)
+    def kept_twice(self, start: Callable[[int], subprocess.Popen], pattern: str) -> None:
+        """All checks with a store that `start` starts, and a secret that is there again when the store has started again. No file with this pattern has it
+        as plain text."""
+        secret = secrets.token_hex(3000)
         for turn in range(2):
-            store = subprocess.Popen([keyring, "--foreground", "--unlock", "--components=secrets"], env=self.env, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                                     stderr=(log := (self.home / f"log{turn}").open("w")), text=True)
-            log.close()
+            store = start(turn)
             self.addCleanup(store.wait, 20)
             self.addCleanup(store.kill)
-            store.stdin.write(password)
-            store.stdin.close()
             ends = time.monotonic() + 300  # it writes its files to the disk first, and a disk that is busy takes a minute for that
             while self.says("isAvailable") != "true":
                 self.assertLess(time.monotonic(), ends, (self.home / f"log{turn}").read_text())
                 time.sleep(0.2)
             if turn == 0:
-                self.assertEqual(self.says("keep", "a", secret), "")
                 self.assertEqual(self.says(), f"{CHECKS} passed")
+                self.assertEqual(self.says("keep", "a", secret), "")
+                while not any(path.stat().st_size > len(secret) // 2 for path in self.home.rglob(pattern)):  # KDE's writes some seconds later
+                    self.assertLess(time.monotonic(), ends, "the store hasn't written its file")
+                    time.sleep(0.2)
             self.assertEqual(self.says("show", "a"), secret)
             store.terminate()
             store.wait(20)
-        files = [path for path in self.home.rglob("*.keyring")]
-        self.assertTrue(files)
-        for path in files:
+        for path in self.home.rglob(pattern):
             self.assertNotIn(bytes.fromhex(secret)[:32], path.read_bytes())
+
+    def test_with_the_store_of_gnome(self) -> None:
+        """GNOME Keyring writes its files in the home of the test."""
+        keyring = os.environ.get("BTRC_KEYRING")
+        if not keyring:
+            real_headers.not_tested("the store of GNOME: BTRC_KEYRING doesn't name it")
+            self.skipTest("no GNOME Keyring")
+        self.start_bus()
+        password = secrets.token_hex(16)
+
+        def start(turn: int) -> subprocess.Popen:
+            with (self.home / f"log{turn}").open("w") as log:
+                store = subprocess.Popen([keyring, "--foreground", "--unlock", "--components=secrets"], env=self.env, stdin=subprocess.PIPE,
+                                         stdout=subprocess.DEVNULL, stderr=log, text=True)
+            store.stdin.write(password)
+            store.stdin.close()
+            return store
+
+        self.kept_twice(start, "*.keyring")
+
+    def test_with_the_store_of_kde(self) -> None:
+        """KDE's ksecretd gets the key of its wallet in the way that the sign-in gives it one, so it asks nobody. Its windows would be drawn nowhere."""
+        program = shutil.which("ksecretd")
+        if not program:
+            real_headers.not_tested("the store of KDE: there is no ksecretd here")
+            self.skipTest("no ksecretd")
+        self.start_bus()
+        (self.home / ".config").mkdir()
+        (self.home / ".config/kwalletrc").write_text("[Wallet]\nFirst Use=false\nPrompt on Open=false\n\n[org.freedesktop.secrets]\napiEnabled=true\n")
+        key = secrets.token_bytes(56)
+
+        def start(turn: int) -> subprocess.Popen:
+            read, write = os.pipe()
+            variables = self.env | {"QT_QPA_PLATFORM": "offscreen"}
+            with socket.socket(socket.AF_UNIX) as asks, socket.socket(socket.AF_UNIX) as tells, (self.home / f"log{turn}").open("w") as log:
+                asks.bind(path := str(self.home / f"sign-in{turn}"))
+                asks.listen(1)
+                store = subprocess.Popen([program, "--pam-login", str(read), str(asks.fileno())], env=variables | {"PAM_KWALLET5_LOGIN": path},
+                                         stdin=subprocess.DEVNULL, stdout=log, stderr=log, pass_fds=(read, asks.fileno()))
+                os.close(read)
+                os.write(write, key)
+                os.close(write)
+                tells.connect(path)
+                tells.sendall("".join(f"{name}={value}\n" for name, value in variables.items()).encode())
+            return store
+
+        self.kept_twice(start, "*.kwl")
 
 
 if __name__ == "__main__":
