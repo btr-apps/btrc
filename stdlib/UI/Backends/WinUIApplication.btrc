@@ -146,7 +146,8 @@ public class WinUIApplication implements IUIApplication {
 				shared?.append(own);
 				PersonAccent? person = self.person;
 				self.accent = person == null ? null : WinUIAccent(own, person);
-				self.views = WinUIViews();
+				Win32Program? program = self.program;
+				self.views = program == null ? null : WinUIViews(program.fonts);
 				self.menus = WinUIMenus();
 				self.post(WM_APP_READY);
 			} catch (IError error) {

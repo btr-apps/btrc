@@ -1,0 +1,23 @@
+//! Main: the window "Own font" with Qt. The first argument is a font of this computer in which every letter is equally wide, and the second one is
+//! the name of its family.
+
+import Library.Core.Text.ConsoleOutput;
+import Library.UI.Backends.{Qt, QtApplication};
+import UILook.OwnFont;
+
+i32 main(Vector<string> args) {
+	ConsoleOutput.useThread();
+	if (!useQt()) {
+		Console.print("this computer has no Qt 6");
+		return 77;
+	}
+	string family = "Btrc" + "o".repeat(args[2].length - 4);
+	bringFont(args[1], args[2], family);
+	OwnFont window = OwnFont(family, (_backend, _wide) => {});
+	QtApplication system = QtApplication();
+	system.run(() => window.open(system), null, () => {
+		window.close();
+	});
+	Console.print(window.result);
+	return window.result == OwnFont.RIGHT ? 0 : 1;
+}

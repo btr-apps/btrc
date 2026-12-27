@@ -352,6 +352,20 @@ class Windows(unittest.TestCase):
             done = self._run("qt_look", root, environment)
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
+    def test_a_font_that_the_app_brings(self) -> None:
+        """Every letter of the font is equally wide, and it has a name that this computer doesn't know."""
+        if shutil.which("fc-match") is None:
+            self.skipTest("there is no fc-match here")
+        with self._display() as (root, environment):
+            asked = ["fc-match", "--format=%{file}\\n%{family[0]}", "monospace"]
+            font, family = subprocess.run(asked, capture_output=True, text=True, timeout=60, env=environment, check=True).stdout.split("\n")
+            command = [self._built("qt_fonts", root), font, family]
+            done = subprocess.run(command, capture_output=True, text=True, timeout=180, env=environment, cwd=root / "qt_fonts")
+        if done.returncode == NO_QT:
+            self.skipTest("programs find no Qt 6 here")
+        self.assertEqual(done.stdout.splitlines(), ["the system's font: i and W have two widths", "the app's font: i and W have one width"], done.stderr)
+        self.assertEqual(done.returncode, 0)
+
     def test_what_a_person_wishes_for_all_apps(self) -> None:
         """High contrast, less motion and dark colors change while a window is open, as a desktop portal says it."""
         with self._display() as (root, environment), contextlib.ExitStack() as running:

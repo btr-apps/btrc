@@ -10,6 +10,7 @@ import Library.UI.Inspection;
 import Library.UI.Layout.{FormLook, ViewLook};
 import Library.UI.MaterialCatalog;
 import Library.UI.Qt.{Classes, Raw};
+import Library.UI.Services.AppFonts;
 import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ViewTree;
@@ -498,6 +499,8 @@ const f64 USUAL_DPI = 96.0;
 class QtFonts {
 	private const Qt qt;
 	private const Vector<QtTextFont> made = [];
+	/// Whether Qt knows the fonts that the app brings.
+	private bool areBroughtTold = false;
 
 	QtFonts(Qt qt) {
 		self.qt = qt;
@@ -517,6 +520,7 @@ class QtFonts {
 		QFont font = QGuiApplication.font(self.qt);
 		string? family = asked.family;
 		if (family != null) {
+			self.tellBrought(family);
 			// Qt takes the desktop's when it hasn't got this one.
 			font.setFamily(family);
 		}
@@ -544,6 +548,18 @@ class QtFonts {
 		QtTextFont found = QtTextFont(asked, font, makeQFontMetrics(self.qt, font), makeQFontMetricsF(self.qt, font));
 		self.made.push(found);
 		return found;
+	}
+
+	/// Tells Qt of the fonts that the app brings, the first time that it hasn't got a family.
+	private void tellBrought(string family) {
+		if (self.areBroughtTold || QFontDatabase.hasFamily(self.qt, family)) {
+			return;
+		}
+		self.areBroughtTold = true;
+		for path in appFontPaths() {
+			// One that Qt can't read is as if it weren't there.
+			QFontDatabase.addApplicationFont(self.qt, path);
+		}
 	}
 
 	/// How much larger the desktop shows texts than usual.

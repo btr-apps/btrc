@@ -709,6 +709,7 @@ modules = [
 	"Backends/WinUIBackend.btrc",
 	"Backends/WinUIBar.btrc",
 	"Backends/WinUIControls.btrc",
+	"Backends/WinUIFonts.btrc",
 	"Backends/WinUIInput.btrc",
 	"Backends/WinUILook.btrc",
 	"Backends/WinUIMeasures.btrc",

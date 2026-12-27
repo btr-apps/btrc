@@ -1,5 +1,6 @@
 """Windows of WinUI 3 that use themselves as a person does: `tests/winui_settings` with a list and with controls of several sizes,
-`tests/winui_look`, what a screen reader gets of `tests/winui_spoken`, the menu in `tests/winui_menu` and the questions of `tests/winui_asking`.
+`tests/winui_look`, what a screen reader gets of `tests/winui_spoken`, the menu in `tests/winui_menu`, the questions of `tests/winui_asking`
+and the font that `tests/winui_fonts` brings.
 All are built here. They run only where BTRC_WINUI=yes says that the runtime of the Windows App SDK is installed and its licence is accepted.
 
 From the repository root:
@@ -56,6 +57,9 @@ class TestWinUI(unittest.TestCase):
 
     def test_the_answers_to_a_question(self) -> None:
         self._use("winui_asking", "each answer gets back")
+
+    def test_a_font_that_the_app_brings(self) -> None:
+        self._use("winui_fonts", "the app's font is seen")
 
 
 if __name__ == "__main__":

@@ -487,6 +487,7 @@ symbols = [
 	"releaseLayout", "IDWriteTextLayout_SetTrimming", "IDWriteTextLayout_SetMaxWidth", "IDWriteTextLayout_SetMaxHeight", "IDWriteTextLayout_GetMetrics",
 	"IDWriteTextLayout_GetLineMetrics", "IDWriteTextLayout_SetTextAlignment", "IDWriteTextLayout_SetTypography", "IDWriteFactory_CreateTypography",
 	"IDWriteTypography_AddFontFeature", "IDWriteFactory_GetSystemFontCollection", "IDWriteFontCollection_FindFamilyName",
+	"IDWriteFontCollection_GetFontFamily", "IDWriteFontFamily_GetFirstMatchingFont", "IDWriteFont_GetWeight",
 	"createFactory5", "IDWriteFactory5_CreateFontSetBuilder", "IDWriteFactory5_CreateFontFileReference", "IDWriteFontSetBuilder1_AddFontFile",
 	"IDWriteFontSetBuilder1_CreateFontSet", "IDWriteFactory5_CreateFontCollectionFromFontSet",
 ]
@@ -505,6 +506,8 @@ IDWriteFactory_CreateEllipsisTrimmingSign = { parameters = { arg2 = "out_handle:
 IDWriteFactory_CreateTypography = { parameters = { arg1 = "out_handle:IDWriteTypography" } }
 IDWriteFactory_GetSystemFontCollection = { parameters = { arg1 = "out_handle:FontCollection" } }
 IDWriteFontCollection_FindFamilyName = { parameters = { arg1 = "wide_text", arg2 = "out", arg3 = "out" } }
+IDWriteFontCollection_GetFontFamily = { parameters = { arg2 = "out_handle:IDWriteFontFamily" } }
+IDWriteFontFamily_GetFirstMatchingFont = { parameters = { arg4 = "out_handle:IDWriteFont" } }
 releaseLayout = { of = "IDWriteTextLayout_Release", status = "none" }
 IDWriteTextLayout_GetMetrics = { parameters = { arg1 = "out" } }
 IDWriteTextLayout_GetLineMetrics = { status = "none", parameters = { arg1 = "nullable_raw_buffer", arg3 = "out" } }

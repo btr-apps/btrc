@@ -256,6 +256,11 @@ class SystemFonts {
 		return made;
 	}
 
+	/// Whether the app brings `family`, and Windows hasn't got it.
+	bool isBrought(string family) {
+		return !hasFamily(self.known, family) && self.brought.having(family) != null;
+	}
+
 	SystemFont symbolsOf(f64 size) {
 		for font in self.symbolFonts {
 			if (font.size == size) {
