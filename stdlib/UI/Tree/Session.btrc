@@ -10,8 +10,7 @@ import Library.Core.Reactive.{Bindings, State};
 import Library.Core.Text.{ConsoleOutput, SecretText};
 import Library.Core.Time.Clock;
 import Library.Geometry.{Point, Rect};
-import Library.UI.Backends.DrawnUIBackend;
-import Library.UI.Backends.UIBackend;
+import Library.UI.Backends.{DrawnUIBackend, DrawnWindow, UIBackend};
 import Library.UI.ControlCatalog;
 import Library.UI.Input.{GestureRecognizer, HeldKeys, Keymap, Pinch, Pointer};
 import Library.UI.Inspection;
@@ -36,6 +35,8 @@ const i64 JOB_LENGTH_FADE = 8;
 /// `Keymap` and `GestureRecognizer`.
 public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher {
 	public const IUIBackend backend;
+	/// The same backend if it draws the controls itself, or null.
+	const IUIDrawnControls? drawn;
 	IFrameCapture? frameCapture;
 	public const ControlHost host;
 	public const Commands commands;
@@ -102,6 +103,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		}
 		ControlHost host = ControlHost(backend, initialCapacity, backingScale, theme);
 		self.backend = backend;
+		self.drawn = backend as IUIDrawnControls?;
 		self.askedTheme = theme;
 		self.frameCapture = capture;
 		self.host = host;
@@ -335,9 +337,11 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		} catch (IError error) {
 			self.report(error);
 		}
+		// The controls that btrc draws can move by themselves, such as the light in a button.
+		bool isShownMoving = !self.isClosed && self.drawn?.showFrame(seenAt) == true;
 		self.isInFrame = false;
 		self.isMoving = !self.isClosed && self.needsFrame;
-		if (self.isMoving || !self.isClosed && MainThread.hasLeft()) {
+		if (isShownMoving || self.isMoving || !self.isClosed && MainThread.hasLeft()) {
 			self.askForFrame();
 		}
 	}
@@ -609,7 +613,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	}
 
 	/// Whether `chord` types a character into the field that has the focus.
-	private bool typesInField(KeyChord chord) {
+	public bool typesInField(KeyChord chord) {
 		Handle<View> focused = self.host.focusedHandle;
 		if (focused.isNone || !chord.isCharacter) {
 			return false;
@@ -620,6 +624,12 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	/// Does what the key `pressed` is for, and returns whether it is for something. A character that is typed into a field isn't
 	/// given to this.
 	bool pressKey(KeyChord pressed) {
+		IUIDrawnControls? drawn = self.drawn;
+		return drawn != null ? drawn.takeKey(pressed) : self.giveKeyToViews(pressed);
+	}
+
+	/// The same without the controls of a backend that draws them. That one calls it for the keys that it has no use for.
+	public bool giveKeyToViews(KeyChord pressed) {
 		bool isTaken = self.useKey(pressed);
 		self.finishInput();
 		return isTaken;
@@ -690,7 +700,15 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		}
 	}
 
+	/// Does what `ev` means, and returns whether it was for something. A backend that draws its controls gets it first.
 	public bool dispatchEvent(UISyntheticEvent ev) {
+		self.ensureOpen();
+		IUIDrawnControls? drawn = self.drawn;
+		return drawn != null ? drawn.takeEvent(ev) : self.giveToViews(ev);
+	}
+
+	/// The same without the controls of a backend that draws them. That one calls it for what they have no use for.
+	public bool giveToViews(UISyntheticEvent ev) {
 		self.ensureOpen();
 		bool isTaken = self.handle(ev);
 		switch (ev) {

@@ -1,0 +1,545 @@
+//! AccessibilityTree: what a screen reader finds in a window whose controls btrc draws, for the backend of any system.
+//!
+//! The controls of a system say by themselves what they are, and a backend only adds what the app knows better. A window of a theme has none of them,
+//! so here is all that they'd say: what a thing is and how it's called, what it's set to, where it is, and what a person can do with it. It comes
+//! from the same tree as the picture, and it's worked out when somebody asks. Nothing is kept, so a window that no reader looks at pays nothing.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Text.UTF8;
+import Library.Geometry.{Point, Rect};
+import Library.UI.Backends.{DrawnWindow, UIBackend};
+import Library.UI.{ControlCatalog, Inspection};
+import Library.UI.Items.ShownItem;
+import Library.UI.Tree.{ControlHost, NodeHandlers, NodeMenu, OptionParts, Session, TextParts, ValueText, ViewTree};
+import Library.UI.View.View;
+
+/// How far a reader moves a slider with one step, as a part of the way from its least to its greatest value.
+const f64 READER_STEP = 0.05;
+/// How much of what a scroll view shows is still there after a page.
+const f64 KEPT_OF_PAGE = 0.1;
+
+/// What a part of a window is for a screen reader. A system has a role or a type of its own for each.
+public enum AccessibleRole : u8 {
+	Group, Text, Heading, Image, Button, MenuButton, Disclosure, Switch, TextField, SearchField, PasswordField, Slider, Picker,
+	/// A control that shows all its choices, and one of them.
+	RadioGroup, RadioButton,
+	/// The same for the parts of a window.
+	TabList, Tab,
+	Progress, Level, ScrollArea,
+	/// A list, a tree, and an item in either.
+	List, Tree, Item,
+	Toolbar, Popover, Dialog, WebPage,
+}
+
+/// One thing at which a screen reader can stop: a view, a choice of a control that shows several, or an item of a list.
+public struct AccessiblePart {
+	public const Handle<View> node;
+	/// Which choice of `node` it is, or -1 for the whole view.
+	public const i64 choice = -1;
+	/// The number of the item if `node` is the cell of one. A cell shows one item after the other, and another item is another part.
+	public const u64? item = null;
+}
+
+/// The number that a control is set to, and between which two it can be.
+public struct AccessibleRange {
+	public const f64 value;
+	public const f64 least;
+	public const f64 greatest;
+}
+
+/// Reads the window of a session, and does there what a person asks for with a screen reader. A part that is gone by now has no place and does
+/// nothing, so whoever still has one can ask without care.
+public class AccessibilityTree {
+	private const UISession session;
+
+	public AccessibilityTree(UISession session) {
+		self.session = session;
+	}
+
+	private ControlHost host { get => self.session.host; }
+
+	/// Whether `part` is still in the window, and shows the same item.
+	public bool has(AccessiblePart part) {
+		ControlHost host = self.host;
+		if (self.session.isClosed || !host.tree.isValid(part.node) || !isThere(host.tree, part.node)) {
+			return false;
+		}
+		return part.choice >= 0 ? part.choice < host.tree.optionsOf(part.node).length : shownItemOf(host, part.node).key == part.item;
+	}
+
+	/// The part that shows all of `node`.
+	private AccessiblePart partOf(Handle<View> node) {
+		return AccessiblePart(node, item = shownItemOf(self.host, node).key);
+	}
+
+	/// The parts right inside `around`, or for null those of the window, in the order in which one reads them. While a dialog is open, the window has
+	/// nothing else.
+	public Vector<AccessiblePart> partsIn(AccessiblePart? around) {
+		ControlHost host = self.host;
+		Vector<AccessiblePart> parts = [];
+		if (self.session.isClosed || around != null && (around.choice >= 0 || !self.has(around))) {
+			return parts;
+		}
+		Handle<View> dialog = host.focus.dialog;
+		if (around == null && !dialog.isNone && host.tree.isValid(dialog)) {
+			return [self.partOf(dialog)];
+		}
+		Handle<View> node = around == null ? host.root : around.node;
+		if (host.tree.kindOf(node) == ControlKind.SegmentedControl) {
+			for (i64 at = 0; at < host.tree.optionsOf(node).length; at += 1) {
+				parts.push(AccessiblePart(node, at));
+			}
+			return parts;
+		}
+		self.collect(node, parts);
+		if (host.tree.kindOf(node) == ControlKind.Viewport) {
+			// A list uses the views of its rows again, so only their places say which one comes first.
+			parts.sortBy((one, other) => comparePlaces(self.placeOf(one), self.placeOf(other)));
+		}
+		return parts;
+	}
+
+	private void collect(Handle<View> around, Vector<AccessiblePart> into) {
+		ViewTree tree = self.host.tree;
+		Handle<View> child = tree.firstChildOf(around);
+		while (!child.isNone) {
+			if (isThere(tree, child)) {
+				if (self.isRead(child)) {
+					into.push(self.partOf(child));
+				} else {
+					self.collect(child, into);
+				}
+			}
+			child = tree.nextSiblingOf(child);
+		}
+	}
+
+	/// Whether a reader stops at `node`. A view that only holds others isn't read by itself, and a name that a control in it has too is said with
+	/// the control.
+	private bool isRead(Handle<View> node) {
+		ControlHost host = self.host;
+		ViewTree tree = host.tree;
+		if (shownItemOf(host, node) != null || isListOf(host, node)) {
+			return true;
+		}
+		string name = readNameOf(tree, node);
+		switch (tree.kindOf(node)) {
+			case ControlKind.Label:
+				return !name.isEmpty && !self.isSaidBeside(node, name);
+			case ControlKind.Grid, ControlKind.Surface, ControlKind.Section, ControlKind.Form, ControlKind.Row:
+				return host.handlers[node]?.forClick(false) != null || !name.isEmpty && !isNamedInside(tree, node, name);
+			case ControlKind.Image, ControlKind.Canvas:
+				return host.handlers[node]?.forClick(false) != null || !name.isEmpty;
+			default:
+				return true;
+		}
+	}
+
+	/// Whether the label `node` only shows the name of the view beside it, such as in a row of a form. A reader says that with the view, so it would
+	/// come twice.
+	private bool isSaidBeside(Handle<View> node, string text) {
+		ViewTree tree = self.host.tree;
+		Handle<View> around = tree.parentOf(node);
+		Handle<View> child = around.isNone ? Handle() : tree.firstChildOf(around);
+		while (!child.isNone) {
+			if (child != node && tree.kindOf(child) != ControlKind.Label && (readNameOf(tree, child) == text || isNamedInside(tree, child, text))) {
+				return true;
+			}
+			child = tree.nextSiblingOf(child);
+		}
+		return false;
+	}
+
+	/// The part around `part`, or null for the window.
+	public AccessiblePart? parentOf(AccessiblePart part) {
+		ControlHost host = self.host;
+		if (part.choice >= 0) {
+			return self.partOf(part.node);
+		}
+		if (!host.tree.isValid(part.node)) {
+			return null;
+		}
+		Handle<View> node = host.tree.parentOf(part.node);
+		while (!node.isNone && node != host.root && !self.isRead(node)) {
+			node = host.tree.parentOf(node);
+		}
+		return node.isNone || node == host.root ? null : self.partOf(node);
+	}
+
+	/// The innermost part that a person sees at `at`, in points from the upper left corner of the window's content, or null.
+	public AccessiblePart? partAt(Point at) {
+		ControlHost host = self.host;
+		Handle<View> node = host.hitTest(at.x, at.y);
+		while (!node.isNone && node != host.root && !self.isRead(node)) {
+			node = host.tree.parentOf(node);
+		}
+		if (node.isNone || node == host.root) {
+			return null;
+		}
+		for part in self.partsIn(self.partOf(node)) {
+			if (part.choice >= 0 && self.placeOf(part).contains(at)) {
+				return part;
+			}
+		}
+		return self.partOf(node);
+	}
+
+	/// The part that has the keys, or null. In a control with several choices it's the chosen one, and in a list the item that is selected.
+	public AccessiblePart? focused {
+		get {
+			ControlHost host = self.host;
+			Handle<View> node = host.focusedHandle;
+			if (self.session.isClosed || node.isNone || !host.tree.isValid(node)) {
+				return null;
+			}
+			if (host.tree.kindOf(node) == ControlKind.SegmentedControl && host.tree.selectedIndexOf(node) >= 0) {
+				return AccessiblePart(node, host.tree.selectedIndexOf(node));
+			}
+			if (isListOf(host, node)) {
+				for part in self.partsIn(self.partOf(node)) {
+					if (shownItemOf(host, part.node).isSelected == true) {
+						return part;
+					}
+				}
+			}
+			return self.partOf(node);
+		}
+	}
+
+	public AccessibleRole roleOf(AccessiblePart part) {
+		ControlHost host = self.host;
+		ViewTree tree = host.tree;
+		if (!self.has(part)) {
+			return AccessibleRole.Group;
+		}
+		if (part.choice >= 0) {
+			return isTabs(tree, part.node) ? AccessibleRole.Tab : AccessibleRole.RadioButton;
+		}
+		if (part.item != null) {
+			return AccessibleRole.Item;
+		}
+		if (isListOf(host, part.node)) {
+			Handle<View> cell = tree.firstChildOf(part.node);
+			return !cell.isNone && shownItemOf(host, cell).level != null ? AccessibleRole.Tree : AccessibleRole.List;
+		}
+		switch (tree.kindOf(part.node)) {
+			case ControlKind.Label:
+				return isHeading(tree, part.node) ? AccessibleRole.Heading : AccessibleRole.Text;
+			case ControlKind.Image, ControlKind.Canvas:
+				return host.handlers[part.node]?.forClick(false) != null ? AccessibleRole.Button : AccessibleRole.Image;
+			case ControlKind.Button:
+				return opensMenu(tree, part.node) ? AccessibleRole.MenuButton : AccessibleRole.Button;
+			case ControlKind.Disclosure:
+				return AccessibleRole.Disclosure;
+			case ControlKind.Switch:
+				return AccessibleRole.Switch;
+			case ControlKind.TextField:
+				return AccessibleRole.TextField;
+			case ControlKind.SearchField:
+				return AccessibleRole.SearchField;
+			case ControlKind.PasswordField:
+				return AccessibleRole.PasswordField;
+			case ControlKind.Slider:
+				return AccessibleRole.Slider;
+			case ControlKind.Picker:
+				return AccessibleRole.Picker;
+			case ControlKind.SegmentedControl:
+				return isTabs(tree, part.node) ? AccessibleRole.TabList : AccessibleRole.RadioGroup;
+			case ControlKind.ProgressIndicator:
+				return AccessibleRole.Progress;
+			case ControlKind.LevelIndicator:
+				return AccessibleRole.Level;
+			case ControlKind.Viewport:
+				return AccessibleRole.ScrollArea;
+			case ControlKind.Toolbar:
+				return AccessibleRole.Toolbar;
+			case ControlKind.Popover:
+				return AccessibleRole.Popover;
+			case ControlKind.Dialog:
+				return AccessibleRole.Dialog;
+			case ControlKind.WebView:
+				return AccessibleRole.WebPage;
+			case ControlKind.Window, ControlKind.Grid, ControlKind.Surface, ControlKind.Form, ControlKind.Section, ControlKind.Row:
+				return AccessibleRole.Group;
+		}
+	}
+
+	/// How `part` is called, or empty. An item without a name of its own has the texts that are in it.
+	public string nameOf(AccessiblePart part) {
+		if (!self.has(part)) {
+			return "";
+		}
+		ViewTree tree = self.host.tree;
+		if (part.choice >= 0) {
+			return tree.optionsOf(part.node)[part.choice];
+		}
+		string own = readNameOf(tree, part.node);
+		bool holdsTexts = part.item != null || self.host.handlers[part.node]?.forClick(false) != null;
+		return !own.isEmpty || !holdsTexts ? own : string.join(textsIn(tree, part.node, []), ", ");
+	}
+
+	/// What `part` is set to as a person reads it, such as "-6 dB", the text of a field or the chosen option, or empty. That of a password is only as
+	/// long as it.
+	public string valueOf(AccessiblePart part) {
+		if (part.choice >= 0 || !self.has(part)) {
+			return "";
+		}
+		ViewTree tree = self.host.tree;
+		switch (tree.kindOf(part.node)) {
+			case ControlKind.TextField, ControlKind.SearchField:
+				return tree.textOf(part.node);
+			case ControlKind.PasswordField:
+				return "\u{2022}".repeat(UTF8.codePointCount(tree.textOf(part.node)));
+			case ControlKind.Picker, ControlKind.SegmentedControl:
+				return tree.chosenOptionOf(part.node);
+			case ControlKind.Slider:
+				return spokenValueOf(self.host, part.node);
+			default:
+				return valueTextOf(self.host, part.node);
+		}
+	}
+
+	/// What an empty field shows, or empty.
+	public string placeholderOf(AccessiblePart part) {
+		return self.has(part) && controlIsTyped(self.host.tree.kindOf(part.node)) ? self.host.tree.placeholderOf(part.node) : "";
+	}
+
+	/// The number of a slider, a bar or a meter, or null.
+	public AccessibleRange? rangeOf(AccessiblePart part) {
+		if (part.choice >= 0 || !self.has(part)) {
+			return null;
+		}
+		ViewTree tree = self.host.tree;
+		switch (tree.kindOf(part.node)) {
+			case ControlKind.Slider:
+				return AccessibleRange(tree.valueOf(part.node), tree.minValueOf(part.node), tree.maxValueOf(part.node));
+			case ControlKind.ProgressIndicator, ControlKind.LevelIndicator:
+				return AccessibleRange(tree.progressOf(part.node), 0.0, 1.0);
+			default:
+				return null;
+		}
+	}
+
+	/// Whether `part` is switched on, chosen or selected, or null for one that can't be.
+	public bool? isOn(AccessiblePart part) {
+		if (!self.has(part)) {
+			return null;
+		}
+		ViewTree tree = self.host.tree;
+		if (part.choice >= 0) {
+			return tree.selectedIndexOf(part.node) == part.choice;
+		}
+		ShownItem? item = shownItemOf(self.host, part.node);
+		if (item != null) {
+			return item.isSelected;
+		}
+		ControlKind kind = tree.kindOf(part.node);
+		return kind == ControlKind.Switch || kind == ControlKind.Button && tree.isChecked(part.node) ? tree.isChecked(part.node) : null;
+	}
+
+	/// Whether what `part` opens is open, or null for one that opens nothing.
+	public bool? isOpen(AccessiblePart part) {
+		if (!self.has(part)) {
+			return null;
+		}
+		return self.host.tree.kindOf(part.node) == ControlKind.Disclosure ? self.host.tree.isChecked(part.node) : shownItemOf(self.host, part.node).isOpen;
+	}
+
+	/// The item that `part` shows, with its place among all of them, or null.
+	public ShownItem? itemOf(AccessiblePart part) {
+		return part.choice < 0 && self.has(part) ? shownItemOf(self.host, part.node) : null;
+	}
+
+	/// How many items the list `part` has, whether they are seen or not.
+	public i64 itemCountOf(AccessiblePart part) {
+		for each in self.partsIn(part) {
+			ShownItem? item = shownItemOf(self.host, each.node);
+			if (item != null) {
+				return item.count;
+			}
+		}
+		return 0;
+	}
+
+	public bool isEnabled(AccessiblePart part) {
+		return self.has(part) && self.host.tree.isEnabled(part.node);
+	}
+
+	/// Whether `part` stands for work that is going on.
+	public bool isBusyPart(AccessiblePart part) {
+		return self.has(part) && isBusy(self.host.tree, part.node);
+	}
+
+	/// Whether `part` can have the keys.
+	public bool canFocus(AccessiblePart part) {
+		return self.isEnabled(part) && (controlIsFocusable(self.host.tree.kindOf(part.node)) || shownItemOf(self.host, part.node).isSelected != null);
+	}
+
+	/// Where `part` is, in points from the upper left corner of the window's content. One that is gone has no size.
+	public Rect placeOf(AccessiblePart part) {
+		if (!self.has(part)) {
+			return Rect();
+		}
+		Rect whole = self.host.layout.frame.rectOf(self.host.tree, part.node) || Rect();
+		return part.choice < 0 ? whole : self.session.drawn?.placeOfChoice(part.node, part.choice) || whole;
+	}
+
+	/// Whether a press on `part` does something.
+	public bool canPress(AccessiblePart part) {
+		if (!self.isEnabled(part)) {
+			return false;
+		}
+		ControlKind kind = self.host.tree.kindOf(part.node);
+		NodeHandlers? own = self.host.handlers[part.node];
+		bool isPressed = kind == ControlKind.Button || kind == ControlKind.Disclosure || kind == ControlKind.Switch || kind == ControlKind.Picker;
+		return part.choice >= 0 || isPressed || own.selectItem != null || own != null && own.forClick(false) != null;
+	}
+
+	/// Presses `part`: it runs a command, turns a switch, opens a picker or selects an item. Returns whether that was possible.
+	public bool press(AccessiblePart part) {
+		if (!self.canPress(part)) {
+			return false;
+		}
+		ControlHost host = self.host;
+		@ui Function<bool()>? select = host.handlers[part.node].selectItem;
+		bool isDone = part.choice >= 0 ? host.dispatchSelect(part.node, part.choice) : host.tree.kindOf(part.node) == ControlKind.Picker ? self.openMenu(part) : select != null ? select() : host.dispatchClick(part.node);
+		self.session.finishInput();
+		return isDone;
+	}
+
+	/// Opens or closes what `part` opens: a disclosure, or the row of a tree.
+	public bool setOpen(AccessiblePart part, bool isOpen) {
+		if (!self.isEnabled(part) || self.isOpen(part) == null) {
+			return false;
+		}
+		ViewTree tree = self.host.tree;
+		Handle<View> opener = tree.kindOf(part.node) == ControlKind.Disclosure ? part.node : openerInside(tree, part.node);
+		if (!opener.isNone && tree.isChecked(opener) != isOpen) {
+			self.host.dispatchToggle(opener);
+			self.session.finishInput();
+		}
+		return !opener.isNone;
+	}
+
+	/// Whether `part` has a menu.
+	public bool hasMenu(AccessiblePart part) {
+		if (!self.isEnabled(part)) {
+			return false;
+		}
+		return self.host.tree.kindOf(part.node) == ControlKind.Picker || self.host.handlers[part.node].menu != null;
+	}
+
+	/// Opens the menu of `part`, as the second button of a mouse does.
+	public bool openMenu(AccessiblePart part) {
+		if (!self.isEnabled(part)) {
+			return false;
+		}
+		IUIMenuButtons? menus = self.session.host.backend as IUIMenuButtons?;
+		bool isOpened = menus != null && menus.openMenuOf(part.node);
+		self.session.finishInput();
+		return isOpened;
+	}
+
+	/// Moves a slider by a step, or a scroll view by a page: 1 is on and -1 is back.
+	public bool step(AccessiblePart part, i64 direction) {
+		if (!self.isEnabled(part)) {
+			return false;
+		}
+		AccessibleRange? range = self.rangeOf(part);
+		ControlKind kind = self.host.tree.kindOf(part.node);
+		if (kind == ControlKind.Viewport) {
+			f64 page = self.placeOf(part).height * (1.0 - KEPT_OF_PAGE) * f64(direction);
+			return self.session.dispatchEvent(UISyntheticEvent.Scroll(part.node, 0.0, page));
+		}
+		return kind == ControlKind.Slider && range != null && self.setNumber(part, range.value + f64(direction) * READER_STEP * (range.greatest - range.least));
+	}
+
+	/// Sets a slider to `value`, or to the nearest that it can have.
+	public bool setNumber(AccessiblePart part, f64 value) {
+		AccessibleRange? range = self.rangeOf(part);
+		if (range == null || !self.isEnabled(part) || self.host.tree.kindOf(part.node) != ControlKind.Slider || !Math.isFinite(value)) {
+			return false;
+		}
+		bool isSet = self.host.dispatchSlider(part.node, Math.clamp(value, range.least, range.greatest), true);
+		self.session.finishInput();
+		return isSet;
+	}
+
+	/// Puts `text` into the field `part`, in place of what it has.
+	public bool setText(AccessiblePart part, string text) {
+		if (!self.isEnabled(part) || !controlIsTyped(self.host.tree.kindOf(part.node))) {
+			return false;
+		}
+		bool isSet = self.host.dispatchSetText(part.node, text);
+		self.session.finishInput();
+		return isSet;
+	}
+
+	/// Gives the keys to `part`. An item gets selected, and its list has the keys then.
+	public bool focus(AccessiblePart part) {
+		if (!self.canFocus(part)) {
+			return false;
+		}
+		bool isItem = part.item != null;
+		if (isItem) {
+			self.press(part);
+		}
+		bool isFocused = self.host.setFocus(isItem ? self.host.tree.parentOf(part.node) : part.node);
+		self.session.finishInput();
+		return isFocused;
+	}
+}
+
+/// Whether `node` is seen, and not only until it has faded.
+bool isThere(ViewTree tree, Handle<View> node) {
+	return tree.isVisible(node) && !tree.isLeaving(node);
+}
+
+/// What a reader calls `node`, or empty. The title of a picker is what is chosen, so that's not its name.
+string readNameOf(ViewTree tree, Handle<View> node) {
+	ControlKind kind = tree.kindOf(node);
+	string given = tree.ariaLabelOf(node);
+	if (!given.trim().isEmpty) {
+		return given;
+	}
+	switch (kind) {
+		case ControlKind.Label:
+			return tree.textOf(node);
+		case ControlKind.Picker, ControlKind.SegmentedControl:
+			return "";
+		default:
+			string title = tree.titleOf(node);
+			return title.isEmpty && kind == ControlKind.Button ? tree.textOf(node) : title;
+	}
+}
+
+/// Whether something in `node` is called `name`.
+bool isNamedInside(ViewTree tree, Handle<View> node, string name) {
+	Handle<View> child = tree.firstChildOf(node);
+	while (!child.isNone) {
+		if (tree.kindOf(child) != ControlKind.Label && readNameOf(tree, child) == name || isNamedInside(tree, child, name)) {
+			return true;
+		}
+		child = tree.nextSiblingOf(child);
+	}
+	return false;
+}
+
+/// The arrow of the tree's row in `node`, or none.
+Handle<View> openerInside(ViewTree tree, Handle<View> node) {
+	Handle<View> child = tree.firstChildOf(node);
+	while (!child.isNone) {
+		Handle<View> found = tree.kindOf(child) == ControlKind.Disclosure ? child : openerInside(tree, child);
+		if (!found.isNone) {
+			return found;
+		}
+		child = tree.nextSiblingOf(child);
+	}
+	return Handle();
+}
+
+/// From above to below, and then from the left to the right.
+i64 comparePlaces(Rect one, Rect other) {
+	f64 apart = one.y == other.y ? one.x - other.x : one.y - other.y;
+	return apart < 0.0 ? -1 : (apart > 0.0 ? 1 : 0);
+}

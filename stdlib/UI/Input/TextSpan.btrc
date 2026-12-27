@@ -20,7 +20,7 @@ public struct TextSpan {
 	}
 
 	/// This span within a text of `length` bytes.
-	TextSpan within(i64 length) {
+	public TextSpan within(i64 length) {
 		i64 start = Math.clamp(self.start, 0, length);
 		return TextSpan(start, Math.clamp(self.end, start, length));
 	}

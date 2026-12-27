@@ -206,6 +206,7 @@ import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
 import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
+import Library.UI.Backends.DrawnWindow;
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
@@ -364,14 +365,17 @@ public struct OpenedWindow {
 	public const ThemeMode theme;
 	/// Takes pictures of the window, for a test and the driver of the app. Null where that can't be done.
 	public const IFrameCapture? capture;
+	/// Takes a view that btrc draws in place of the system's controls. Null on a system that has none yet.
+	public const IUIDrawnWindow? drawn;
 
-	public OpenedWindow(IUIBackend backend, Size size, f64 refreshHz, f64 scale, ThemeMode theme, IFrameCapture? capture = null) {
+	public OpenedWindow(IUIBackend backend, Size size, f64 refreshHz, f64 scale, ThemeMode theme, IFrameCapture? capture = null, IUIDrawnWindow? drawn = null) {
 		self.backend = backend;
 		self.size = size;
 		self.refreshHz = refreshHz;
 		self.scale = scale;
 		self.theme = theme;
 		self.capture = capture;
+		self.drawn = drawn;
 	}
 }
 
