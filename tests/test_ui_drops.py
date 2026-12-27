@@ -32,6 +32,11 @@ string lit(Told backend, UISession session, Vector<View> views) {
 	return all.isEmpty ? " nothing" : all;
 }
 
+/// What a job finds at `paths`.
+Vector<PickedFile> filesAt(Vector<string> paths) {
+	return paths.map<PickedFile>((path) => factsOf(path).file());
+}
+
 string titlesIn(StateList<string> list) {
 	string all = "";
 	for (i64 i = 0; i < list.length; i += 1) { all += list.get(i); }
@@ -96,14 +101,14 @@ void main() {
 		hover(backend, session, views, "the command can't run", pictures, photos);
 		isOpen.value = true;
 		session.sync();
-		bool isTaken = session.dispatchEvent(UISyntheticEvent.DropOn(photos.handle, Point(10.0, 20.0), ["/a/Sunset.PNG", "/a/notes.txt", "/a/b.jpg"]));
+		bool isTaken = session.dispatchEvent(UISyntheticEvent.DropOn(photos.handle, Point(10.0, 20.0), filesAt(["/a/Sunset.PNG", "/a/notes.txt", "/a/b.jpg"])));
 		JournalEntry last = session.commands.journal[session.commands.journal.length - 1];
 		Console.print(f"{isTaken}: {names.length} photos, undo {session.commands.undoLabel}, {last.command} {last.arguments}");
 		session.commands.undo();
 		Console.print(f"{names.length} photos");
 		session.dispatchEvent(UISyntheticEvent.DropOn(text.handle, Point(5.0, 5.0), [], "Hello"));
 		Console.print(note.value);
-		Console.print(session.dispatchEvent(UISyntheticEvent.DropOn(text.handle, Point(5.0, 5.0), ["/a/b.pdf"])));
+		Console.print(session.dispatchEvent(UISyntheticEvent.DropOn(text.handle, Point(5.0, 5.0), filesAt(["/a/b.pdf"]))));
 	} finally { session.close(); }
 }
 """
