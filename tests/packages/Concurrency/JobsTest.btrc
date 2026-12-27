@@ -2,19 +2,26 @@
 
 import Library.Core.Collections.Handle;
 import Library.Core.Concurrency.Task;
-import Library.Core.Concurrency.{Atomic, JobQueue, Mutex, Parallel};
+import Library.Core.Concurrency.{Atomic, JobMark, JobQueue, Mutex, Parallel, Progress, Thread};
 import Library.Core.Memory.Runtime;
 import Library.Core.Time.Clock;
-import Library.Testing.Test;
+import Library.Testing.{Expect, Test};
 
 class Ends {
 	Atomic<i64> ends;
-	public Ends(Atomic<i64> ends) { self.ends = ends; }
-	public ~Ends() { self.ends.add(1); }
+	public Ends(Atomic<i64> ends) {
+		self.ends = ends;
+	}
+	public ~Ends() {
+		self.ends.add(1);
+	}
 	@send public void keep() {}
 }
 
-struct TileJob { Ends owner; i64 at; }
+struct TileJob {
+	Ends owner;
+	i64 at;
+}
 
 /// A job that the model knows of.
 class Known {
@@ -29,7 +36,9 @@ class Known {
 		self.distance = distance;
 	}
 	public bool isBefore(Known other) {
-		if (self.priority != other.priority) { return self.priority < other.priority; }
+		if (self.priority != other.priority) {
+			return self.priority < other.priority;
+		}
 		return self.distance != other.distance ? self.distance < other.distance : self.number < other.number;
 	}
 }
@@ -87,7 +96,9 @@ bool againstModel(u64 seed) {
 		if (what < 5) {
 			Handle<i64> made = held.jobs.add(number, priorityOf(priority), distance);
 			isFine = isFine && made.isNone == (all.length == capacity);
-			if (!made.isNone) { all.push(Known(made, number, priority, distance)); }
+			if (!made.isNone) {
+				all.push(Known(made, number, priority, distance));
+			}
 			number += 1;
 		} else if (what < 8 && all.length > 0) {
 			Known one = all[pick % all.length];
@@ -112,7 +123,9 @@ bool againstModel(u64 seed) {
 	for (i64 at = 0; at < ran.length && at < all.length; at += 1) {
 		i64 first = 0;
 		for (i64 other = 1; other < all.length; other += 1) {
-			if (all[first].number < 0 || all[other].number >= 0 && all[other].isBefore(all[first])) { first = other; }
+			if (all[first].number < 0 || all[other].number >= 0 && all[other].isBefore(all[first])) {
+				first = other;
+			}
 		}
 		isFine = isFine && all[first].number == ran[at];
 		all[first].number = -1;
@@ -128,7 +141,9 @@ bool byThreads(i64 rounds) {
 	Atomic<i64> ends = Atomic<i64>(0);
 	Atomic<i64> given = Atomic<i64>(0);
 	Atomic<i64> takenBack = Atomic<i64>(0);
-	JobQueue<TileJob> jobs = JobQueue<TileJob>(group, 64, (TileJob tile, RunningJob job) => { ran.add(1); });
+	JobQueue<TileJob> jobs = JobQueue<TileJob>(group, 64, (TileJob tile, RunningJob job) => {
+		ran.add(1);
+	});
 	Parallel.forRange(0, count, (i64 worker) => {
 		u64 state = u64(worker) * 77 + 5;
 		Vector<Handle<TileJob>> mine = [];
@@ -138,100 +153,119 @@ bool byThreads(i64 rounds) {
 			if (what < 3 || mine.length == 0) {
 				Handle<TileJob> made = jobs.add(TileJob(Ends(ends), round), priorityOf(what % 4), i64(state >> 50) % 100);
 				given.add(1);
-				if (made.isNone) { takenBack.add(1); } else { mine.push(made); }
+				if (made.isNone) {
+					takenBack.add(1);
+				} else {
+					mine.push(made);
+				}
 			} else if (what < 6) {
 				jobs.move(mine[i64(state >> 40) % mine.length], priorityOf(what - 3), i64(state >> 50) % 100);
 			} else {
 				i64 at = i64(state >> 40) % mine.length;
-				if (jobs.cancel(mine[at])) { takenBack.add(1); }
+				if (jobs.cancel(mine[at])) {
+					takenBack.add(1);
+				}
 				mine.removeAt(at);
 			}
 		}
 	});
-	while (group.waitingCount > 0) { runNextJob(); }
+	while (group.waitingCount > 0) {
+		runNextJob();
+	}
 	jobs.close();
 	bool isFine = ran.get() + takenBack.get() == given.get() && ends.get() == given.get();
-	if (!isFine) { Console.print(f"ran {ran.get()} back {takenBack.get()} given {given.get()} ended {ends.get()} waiting {group.waitingCount}"); }
+	if (!isFine) {
+		Console.print(f"ran {ran.get()} back {takenBack.get()} given {given.get()} ended {ends.get()} waiting {group.waitingCount}");
+	}
 	return isFine;
 }
 
 i64 countFine(i64 rounds, Function<bool(i64)> isFine) {
 	i64 fine = 0;
-	for (i64 round = 1; round <= rounds; round += 1) { fine += isFine(round) ? 1 : 0; }
+	for (i64 round = 1; round <= rounds; round += 1) {
+		fine += isFine(round) ? 1 : 0;
+	}
 	return fine;
 }
 
 @test void aCancelledJobFreesItsRoomAndItsObject() {
+	Test.needs(TestNeed.Threads);
 	Test.prints(["true", "true", "2", "true", "false", "false", "false"]);
-	
-            Atomic<i64> ends = Atomic<i64>(0);
-            Held held = Held(1);
-            JobQueue<TileJob> tiles = JobQueue<TileJob>(held.group, 1, (TileJob tile, RunningJob job) => {});
-            Handle<TileJob> tile = tiles.add(TileJob(Ends(ends), 1));
-            Console.print(tiles.add(TileJob(Ends(ends), 2)).isNone);
-            Console.print(tiles.cancel(tile));
-            Console.print(ends.get());
-            Handle<TileJob> again = tiles.add(TileJob(Ends(ends), 3));
-            Console.print(again.slot == tile.slot);
-            Console.print(tiles.move(tile, JobPriority.Critical) || tiles.cancel(tile));
-            Console.print(held.jobs.cancel(Handle<i64>(again.bits)));
-            Console.print(tiles.cancel(Handle<TileJob>()));
-            held.finish();
+
+	Atomic<i64> ends = Atomic<i64>(0);
+	Held held = Held(1);
+	JobQueue<TileJob> tiles = JobQueue<TileJob>(held.group, 1, (TileJob tile, RunningJob job) => {});
+	Handle<TileJob> tile = tiles.add(TileJob(Ends(ends), 1));
+	Console.print(tiles.add(TileJob(Ends(ends), 2)).isNone);
+	Console.print(tiles.cancel(tile));
+	Console.print(ends.get());
+	Handle<TileJob> again = tiles.add(TileJob(Ends(ends), 3));
+	Console.print(again.slot == tile.slot);
+	Console.print(tiles.move(tile, JobPriority.Critical) || tiles.cancel(tile));
+	Console.print(held.jobs.cancel(Handle<i64>(again.bits)));
+	Console.print(tiles.cancel(Handle<TileJob>()));
+	held.finish();
 }
 
 /// Job 1 goes stale in the queue. Job 3 arrives stale. Only job 4 can use the last slot.
 @test void aMovedJobBelongsToTheLanesGenerationOfNow() {
+	Test.needs(TestNeed.Threads);
 	Test.prints(["true", "true", "2", "2", "4", "2"]);
-	
-            Held held = Held(3);
-            held.jobs.add(1, JobPriority.Background, 0, 1);
-            Handle<i64> renewed = held.jobs.add(2, JobPriority.Background, 5, 1);
-            i64 old = held.group.generation(1);
-            i64 now = held.group.startGeneration(1);
-            Console.print(held.jobs.move(renewed, JobPriority.Visible));
-            Console.print(held.jobs.add(3, JobPriority.Critical, 0, 1, old).isNone);
-            held.jobs.add(4, JobPriority.Background, 0, 1, now);
-            held.finish();
-            Console.print(held.ran.lock().value.length);
-            Console.print(held.ran.lock().value[0]);
-            Console.print(held.ran.lock().value[1]);
-            Console.print(held.group.droppedCount);
+
+	Held held = Held(3);
+	held.jobs.add(1, JobPriority.Background, 0, 1);
+	Handle<i64> renewed = held.jobs.add(2, JobPriority.Background, 5, 1);
+	i64 old = held.group.generation(1);
+	i64 now = held.group.startGeneration(1);
+	Console.print(held.jobs.move(renewed, JobPriority.Visible));
+	Console.print(held.jobs.add(3, JobPriority.Critical, 0, 1, old).isNone);
+	held.jobs.add(4, JobPriority.Background, 0, 1, now);
+	held.finish();
+	Console.print(held.ran.lock().value.length);
+	Console.print(held.ran.lock().value[0]);
+	Console.print(held.ran.lock().value[1]);
+	Console.print(held.group.droppedCount);
 }
 
 /// `close` waits for them, except in a job of the same queue, which would wait for itself.
 @test void closingEndsTheJobsThatRun() {
+	Test.needs(TestNeed.Threads);
 	Test.prints(["true", "true", "1", "0"]);
-	
-            Atomic<i64> running = Atomic<i64>(0);
-            Atomic<i64> done = Atomic<i64>(0);
-            JobQueue<i64> slow = JobQueue<i64>(JobGroup(2), 8, (i64 number, RunningJob job) => {
-                running.add(1);
-                Clock.sleepMillis(20);
-                done.add(1);
-            });
-            for (i64 i = 0; i < 8; i += 1) { slow.add(i); }
-            while (running.get() == 0) {}
-            slow.close();
-            Console.print(done.get() == running.get());
-            Console.print(slow.add(1).isNone);
 
-            JobGroup group = JobGroup(1);
-            Mutex<Vector<JobQueue<i64>>> queues = Mutex<Vector<JobQueue<i64>>>([]);
-            JobQueue<i64> own = JobQueue<i64>(group, 8, (i64 number, RunningJob job) => {
-                MutexGuard<Vector<JobQueue<i64>>> guard = queues.lock();
-                for mine in guard.value { mine.close(); }
-            });
-            {
-                // The first job waits for the list until both are there.
-                MutexGuard<Vector<JobQueue<i64>>> guard = queues.lock();
-                guard.value.push(own);
-                own.add(1);
-                own.add(2);
-            }
-            while (group.waitingCount > 0 || group.doneCount == 0) {}
-            Console.print(group.doneCount + group.droppedCount - 1);
-            Console.print(group.waitingCount);
-            queues.lock().value.clear();
+	Atomic<i64> running = Atomic<i64>(0);
+	Atomic<i64> done = Atomic<i64>(0);
+	JobQueue<i64> slow = JobQueue<i64>(JobGroup(2), 8, (i64 number, RunningJob job) => {
+		running.add(1);
+		Clock.sleepMillis(20);
+		done.add(1);
+	});
+	for (i64 i = 0; i < 8; i += 1) {
+		slow.add(i);
+	}
+	while (running.get() == 0) {}
+	slow.close();
+	Console.print(done.get() == running.get());
+	Console.print(slow.add(1).isNone);
+
+	JobGroup group = JobGroup(1);
+	Mutex<Vector<JobQueue<i64>>> queues = Mutex<Vector<JobQueue<i64>>>([]);
+	JobQueue<i64> own = JobQueue<i64>(group, 8, (i64 number, RunningJob job) => {
+		MutexGuard<Vector<JobQueue<i64>>> guard = queues.lock();
+		for mine in guard.value {
+			mine.close();
+		}
+	});
+	{
+		// The first job waits for the list until both are there.
+		MutexGuard<Vector<JobQueue<i64>>> guard = queues.lock();
+		guard.value.push(own);
+		own.add(1);
+		own.add(2);
+	}
+	while (group.waitingCount > 0 || group.doneCount == 0) {}
+	Console.print(group.doneCount + group.droppedCount - 1);
+	Console.print(group.waitingCount);
+	queues.lock().value.clear();
 }
 
 @test void eachJobRunsOrIsCancelledOnce() {
@@ -240,27 +274,35 @@ i64 countFine(i64 rounds, Function<bool(i64)> isFine) {
 }
 
 @test void jobsAndRangesAllocateNothing() {
+	Test.needs(TestNeed.Threads);
 	Test.prints(["0", "0"]);
-	
-            Held held = Held(2);
-            Handle<i64> one = held.jobs.add(2);
-            i64 before = Runtime.allocationCount();
-            for (i64 i = 0; i < 1000; i += 1) {
-                held.jobs.move(one, JobPriority.Visible, i);
-                held.jobs.cancel(one);
-                one = held.jobs.add(2, JobPriority.Prefetch, i);
-            }
-            Console.print(Runtime.allocationCount() - before);
-            held.finish();
-            Atomic<i64> sum = Atomic<i64>(0);
-            @send Function<void(i64)> add = (i64 i) => { sum.add(i); };
-            for (i64 i = 0; i < 100; i += 1) { Parallel.forRange(0, 1000, add); }
-            before = Runtime.allocationCount();
-            for (i64 i = 0; i < 100; i += 1) { Parallel.forRange(0, 1000, add); }
-            Console.print(Runtime.allocationCount() - before);
+
+	Held held = Held(2);
+	Handle<i64> one = held.jobs.add(2);
+	i64 before = Runtime.allocationCount();
+	for (i64 i = 0; i < 1000; i += 1) {
+		held.jobs.move(one, JobPriority.Visible, i);
+		held.jobs.cancel(one);
+		one = held.jobs.add(2, JobPriority.Prefetch, i);
+	}
+	Console.print(Runtime.allocationCount() - before);
+	held.finish();
+	Atomic<i64> sum = Atomic<i64>(0);
+	@send Function<void(i64)> add = (i64 i) => {
+		sum.add(i);
+	};
+	for (i64 i = 0; i < 100; i += 1) {
+		Parallel.forRange(0, 1000, add);
+	}
+	before = Runtime.allocationCount();
+	for (i64 i = 0; i < 100; i += 1) {
+		Parallel.forRange(0, 1000, add);
+	}
+	Console.print(Runtime.allocationCount() - before);
 }
 
 @test void movedAndCancelledJobsRunInTheOrderOfAModel() {
+	Test.needs(TestNeed.Threads);
 	Test.prints(["200"]);
 	Console.print(countFine(200, (i64 seed) => againstModel(u64(seed) * 7919)));
 }
@@ -278,10 +320,14 @@ class Turn {
 	}
 	@send void give() {
 		self.tally.given.add(1);
-		if (self.queue.add(self).isNone) { self.tally.refused.add(1); }
+		if (self.queue.add(self).isNone) {
+			self.tally.refused.add(1);
+		}
 	}
 	@send void run() {
-		if (self.goesBack) { self.give(); }
+		if (self.goesBack) {
+			self.give();
+		}
 	}
 }
 
@@ -321,8 +367,12 @@ class Rounds {
 /// Gives jobs to the queue of each round until it has closed.
 @send void giveToEach(Rounds all, Tally tally, Atomic<i64> closed) {
 	for (i64 round = 0; round < 100; round += 1) {
-		if (closed.get() <= round) { all.came[round].add(1); }
-		while (closed.get() <= round) { Turn(all.queues[round], tally, false).give(); }
+		if (closed.get() <= round) {
+			all.came[round].add(1);
+		}
+		while (closed.get() <= round) {
+			Turn(all.queues[round], tally, false).give();
+		}
 	}
 }
 
@@ -339,7 +389,9 @@ void closeWhileJobsCome(i64 rounds, i64 turns, bool fromThreads) {
 		VoidTask first = spawn(() => giveToEach(all, tally, closed));
 		VoidTask second = spawn(() => giveToEach(all, tally, closed));
 		for (i64 round = 0; round < 100; round += 1) {
-			for (i64 i = 0; i < turns; i += 1) { Turn(all.queues[round], tally, true).give(); }
+			for (i64 i = 0; i < turns; i += 1) {
+				Turn(all.queues[round], tally, true).give();
+			}
 			while (all.came[round].get() == 0) {}
 			// Another moment in each round.
 			i64 until = Clock.monotonicNanos() + (done + round) * 37 % 1000;
@@ -354,12 +406,15 @@ void closeWhileJobsCome(i64 rounds, i64 turns, bool fromThreads) {
 			counted += group.doneCount + group.droppedCount;
 		}
 	}
-	for (i64 wait = 0; wait < 500 && tally.ended.get() < tally.made.get(); wait += 1) { Clock.sleepMillis(10); }
+	for (i64 wait = 0; wait < 500 && tally.ended.get() < tally.made.get(); wait += 1) {
+		Clock.sleepMillis(10);
+	}
 	Console.print(f"{tally.made.get() - tally.ended.get()} {waiting} {tally.given.get() - counted - tally.refused.get()}");
 }
 
 /// From a job of the queue, and from threads outside.
 @test void noJobStaysInAQueueThatClosesWhileItComes() {
+	Test.needs(TestNeed.Threads);
 	Test.prints(["0 0 0", "0 0 0"]);
 	closeWhileJobsCome(500, 8, false);
 	closeWhileJobsCome(500, 0, true);
@@ -367,27 +422,205 @@ void closeWhileJobsCome(i64 rounds, i64 turns, bool fromThreads) {
 
 @test void placesOfQueuesAreUsedAgain() {
 	Test.prints(["3000", "1000", "too many queues of jobs are open: there is room for 1024", "1025"]);
-	
-            Atomic<i64> ran = Atomic<i64>(0);
-            for (i64 i = 0; i < 3000; i += 1) {
-                JobQueue<i64> one = JobQueue<i64>(JobGroup(), 1, (i64 number, RunningJob job) => { ran.add(number); });
-                one.add(1);
-                while (ran.get() <= i) { runNextJob(); }
-                one.close();
-            }
-            Console.print(ran.get());
-            JobGroup group = JobGroup();
-            Vector<JobQueue<i64>> all = [];
-            for (i64 i = 0; i < 1000; i += 1) {
-                all.push(JobQueue<i64>(group, 1, (i64 number, RunningJob job) => { ran.add(number); }));
-            }
-            for each in all { each.add(1); }
-            while (ran.get() < 4000) { runNextJob(); }
-            Console.print(ran.get() - 3000);
-            Function<JobQueue<i64>()> more = () => JobQueue<i64>(group, 1, (i64 number, RunningJob job) => {});
-            while (all.length < 1024) { all.push(more()); }
-            try { more(); } catch (StateError e) { Console.print(e.message()); }
-            all[500].close();
-            all.push(more());
-            Console.print(all.length);
+
+	Atomic<i64> ran = Atomic<i64>(0);
+	for (i64 i = 0; i < 3000; i += 1) {
+		JobQueue<i64> one = JobQueue<i64>(JobGroup(), 1, (i64 number, RunningJob job) => {
+			ran.add(number);
+		});
+		one.add(1);
+		while (ran.get() <= i) {
+			runNextJob();
+		}
+		one.close();
+	}
+	Console.print(ran.get());
+	JobGroup group = JobGroup();
+	Vector<JobQueue<i64>> all = [];
+	for (i64 i = 0; i < 1000; i += 1) {
+		all.push(JobQueue<i64>(group, 1, (i64 number, RunningJob job) => {
+			ran.add(number);
+		}));
+	}
+	for each in all {
+		each.add(1);
+	}
+	while (ran.get() < 4000) {
+		runNextJob();
+	}
+	Console.print(ran.get() - 3000);
+	Function<JobQueue<i64>()> more = () => JobQueue<i64>(group, 1, (i64 number, RunningJob job) => {});
+	while (all.length < 1024) {
+		all.push(more());
+	}
+	try {
+		more();
+	} catch (StateError e) {
+		Console.print(e.message());
+	}
+	all[500].close();
+	all.push(more());
+	Console.print(all.length);
+}
+
+/// Does one job of `rows` rows, which nobody wants any more from row `end` on, and returns what the group counts of it then.
+string countsOf(i64 rows, i64 end, @send Function<void(i64)> doRow) {
+	JobGroup group = JobGroup();
+	JobQueue<i64> jobs = JobQueue<i64>(group, 1, (i64 _job, RunningJob _running) => {
+		for (i64 row = 0; row < rows; row += 1) {
+			if (row == end) {
+				group.startGeneration(0);
+			}
+			doRow(row);
+			Thread.giveWay();
+		}
+	});
+	jobs.add(1);
+	while (group.doneCount + group.droppedCount == 0) {
+		runNextJob();
+	}
+	jobs.close();
+	return f"done {group.doneCount}, failed {group.failedCount}, dropped {group.droppedCount}";
+}
+
+@test void aJobThatNobodyWantsEndsWhereItGivesWay() {
+	Atomic<i64> rows = Atomic<i64>(0);
+	Atomic<i64> ends = Atomic<i64>(0);
+	Expect.equal(countsOf(1000, 3, (_row) => {
+		Ends owner = Ends(ends);
+		rows.add(1);
+	}), "done 0, failed 0, dropped 1");
+	Expect.equal(rows.get(), 4);
+	Expect.equal(ends.get(), 4);
+	Expect.equal(countsOf(5, 9, (_row) => {
+		rows.add(1);
+	}), "done 1, failed 0, dropped 0");
+	Expect.equal(rows.get(), 9);
+	// Outside a job there is nothing to end.
+	Thread.giveWay();
+}
+
+/// What cleans up after the job can give way too.
+@test void aJobIsEndedOnlyOnce() {
+	Atomic<i64> cleaned = Atomic<i64>(0);
+	JobGroup group = JobGroup();
+	JobQueue<i64> jobs = JobQueue<i64>(group, 1, (i64 _job, RunningJob _running) => {
+		try {
+			group.startGeneration(0);
+			Thread.giveWay();
+			cleaned.add(1000);
+		} finally {
+			for (i64 i = 0; i < 5; i += 1) {
+				Thread.giveWay();
+				Parallel.forRange(0, 10, (_part) => {
+					cleaned.add(1);
+				});
+			}
+		}
+	});
+	jobs.add(1);
+	while (group.droppedCount == 0) {
+		runNextJob();
+	}
+	Expect.equal(cleaned.get(), 50);
+}
+
+@test void aLoopOfAJobThatNobodyWantsLeavesItemsOut() {
+	Atomic<i64> begun = Atomic<i64>(0);
+	Atomic<i64> ended = Atomic<i64>(0);
+	Atomic<i64> after = Atomic<i64>(0);
+	JobGroup group = JobGroup();
+	JobQueue<i64> jobs = JobQueue<i64>(group, 1, (i64 count, RunningJob running) => {
+		Parallel.forRange(0, count, (i64 item) => {
+			begun.add(1);
+			if (item == 0) {
+				group.startGeneration(0);
+			}
+			while (!running.isStale && Runtime.hasThreads()) {}
+			Parallel.forRange(0, 3, (_part) => {
+				Thread.giveWay();
+			});
+			ended.add(1);
+		});
+		after.add(1);
+	});
+	jobs.add(100000);
+	while (group.droppedCount == 0) {
+		runNextJob();
+	}
+	i64 last = begun.get();
+	Expect.isTrue(last < 100000);
+	Expect.equal(ended.get(), 0);
+	Expect.equal(after.get(), 0);
+	Expect.equal(group.failedCount, 0);
+	// No thread does an item once the job has ended, because the loop's list can be gone.
+	Clock.sleepMillis(5);
+	Expect.equal(begun.get(), last);
+}
+
+@test void theErrorOfAnItemComesBeforeTheEndOfTheJob() {
+	JobGroup group = JobGroup();
+	JobQueue<i64> jobs = JobQueue<i64>(group, 1, (i64 _job, RunningJob _running) => {
+		Parallel.forRange(0, 1000, (i64 item) => {
+			if (item == 0) {
+				group.startGeneration(0);
+				throw StateError("broken");
+			}
+			Thread.giveWay();
+		});
+	});
+	jobs.add(1);
+	while (group.doneCount + group.droppedCount == 0) {
+		runNextJob();
+	}
+	Expect.equal(f"failed {group.failedCount}, dropped {group.droppedCount}", "failed 1, dropped 0");
+}
+
+@test void aJobThatHoldsItselfComesToItsEnd() {
+	Atomic<i64> rows = Atomic<i64>(0);
+	Atomic<i64> whileHeld = Atomic<i64>(0);
+	Expect.equal(countsOf(1, 0, (_row) => {
+		JobHold hold = JobHold();
+		Parallel.forRange(0, 1000, (_item) => {
+			Thread.giveWay();
+			rows.add(1);
+		});
+		whileHeld.set(rows.get());
+		hold.release();
+		Thread.giveWay();
+		rows.add(1);
+	}), "done 0, failed 0, dropped 1");
+	Expect.equal(whileHeld.get(), 1000);
+	Expect.equal(rows.get(), 1000);
+}
+
+/// Only its own job is held by a `JobHold`, also when a later one lets go of it.
+@test void aJobHoldOfAnEarlierJobDoesNothing() {
+	Mutex<Vector<JobHold>> kept = Mutex<Vector<JobHold>>([]);
+	Expect.equal(countsOf(1, 9, (_row) => {
+		kept.lock().value.push(JobHold());
+	}), "done 1, failed 0, dropped 0");
+	Atomic<i64> rows = Atomic<i64>(0);
+	Expect.equal(countsOf(3, 0, (_row) => {
+		JobHold own = JobHold();
+		MutexGuard<Vector<JobHold>> early = kept.lock();
+		for (i64 i = 0; i < early.value.length; i += 1) {
+			early.value[i].release();
+		}
+		early.unlock();
+		Thread.giveWay();
+		rows.add(1);
+		own.release();
+	}), "done 0, failed 0, dropped 1");
+	Expect.equal(rows.get(), 1);
+}
+
+@test void workThatIsCanceledCountsAsDropped() {
+	Progress progress = Progress((_share) => {});
+	Expect.equal(countsOf(5, 9, (i64 row) => {
+		if (row == 2) {
+			progress.cancel();
+		}
+		progress.report(0.5);
+	}), "done 0, failed 0, dropped 1");
 }

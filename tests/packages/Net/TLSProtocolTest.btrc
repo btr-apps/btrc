@@ -4,7 +4,7 @@
 import Library.Crypto.{X509Chain, X509Identity};
 import Library.Net.{TLS, TLSConfig, TLSKeySchedule, TLSServer, TLSWireTable, Transport, TrustStore};
 import Library.Testing.Expect;
-import NetTests.{CertificatesOfTests, PlayedTLS, PlayedTLSClient, PlayedTLSServer, Resources};
+import NetTests.{CertificatesOfTests, MessagesInMemory, PlayedTLS, PlayedTLSClient, PlayedTLSServer};
 
 /// What a stream gives until five letters or the end have come. The dots between tickets don't count.
 string firstWord(TLSStream stream) {
