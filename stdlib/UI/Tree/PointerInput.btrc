@@ -5,7 +5,7 @@ import Library.Core.Math;
 import Library.Geometry.{Point, Rect};
 import Library.UI.ControlCatalog;
 import Library.UI.Input.{Drag, GestureRecognizer, Pinch, Pointer};
-import Library.UI.Tree.{ControlHost, FocusScopes, NodeHandlers, ValueText, ViewTree};
+import Library.UI.Tree.{ControlHost, FocusScopes, HeldPresses, NodeHandlers, PointerTakers, ValueText, ViewTree};
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
 
@@ -27,9 +27,23 @@ class PointerInput {
 	private Point dragStart = Point();
 	/// The view that hears where the pointer is, while it is over it.
 	private Handle<View> hoveredNode = Handle();
+	/// The views that hear of a press at once, one for each finger and each button.
+	private const HeldPresses presses;
 
 	PointerInput(ControlHost host) {
 		self.host = host;
+		self.presses = HeldPresses(host);
+	}
+
+	/// Ends all that is pressed, for a window that closes.
+	void close() {
+		self.presses.endAll();
+		self.cancel();
+	}
+
+	/// Tells the views what has come since the last frame.
+	void tell() {
+		self.presses.check();
 	}
 
 	private void see(Pointer pointer) {
@@ -42,25 +56,26 @@ class PointerInput {
 	bool press(Pointer pointer) {
 		ControlHost host = self.host;
 		self.see(pointer);
+		bool isHeard = self.presses.begin(pointer);
 		if (pointer.button != MouseButton.Primary || pointer.finger != self.pressing.finger && !self.pressedNode.isNone) {
-			return false;
+			return isHeard;
 		}
 		f64 x = pointer.at.x;
 		f64 y = pointer.at.y;
 		Handle<View> hit = host.hitTest(x, y);
 		if (hit.isNone || !host.isInteractable(hit)) {
-			return false;
+			return isHeard;
 		}
 		host.focus.press(host, hit);
 		if (!host.isInteractable(hit)) {
 			// The change of a text has ended, and its handler took the node away.
-			return false;
+			return isHeard;
 		}
-		self.draggedNode = self.dragTakerOf(hit);
+		self.draggedNode = takerFrom(host, hit, PointerUse.Drag);
 		self.dragStart = pointer.at;
 		self.pressing = pointer;
 		if (host.pressedBy(hit).isNone && self.draggedNode.isNone) {
-			return false;
+			return isHeard;
 		}
 		host.capturedHandle = hit;
 		if (host.tree.kindOf(hit) == ControlKind.Slider) {
@@ -77,24 +92,8 @@ class PointerInput {
 	}
 
 	/// Whether `pointer` is the finger or the button that presses now.
-	bool isPressing(Pointer pointer) {
+	private bool isPressing(Pointer pointer) {
 		return pointer.finger == self.pressing.finger && pointer.button == MouseButton.Primary;
-	}
-
-	/// The nearest view from `target` outwards that takes a drag, as far as its window, or none. A control around it, such
-	/// as a button, keeps its drags.
-	private Handle<View> dragTakerOf(Handle<View> target) {
-		ViewTree tree = self.host.tree;
-		Handle<View> node = target;
-		while (tree.isValid(node)) {
-			if (self.host.handlers[node].drag != null) {
-				return node;
-			}
-			ControlKind kind = tree.kindOf(node);
-			bool isWindow = kind == ControlKind.Window || kind == ControlKind.Popover || kind == ControlKind.Dialog;
-			node = isWindow || controlIsInteractive(kind) && !controlIsContainer(kind) ? Handle() : tree.parentOf(node);
-		}
-		return Handle();
 	}
 
 	/// Sends the view that is dragged how far the drag is, and returns whether it took it.
@@ -194,7 +193,7 @@ class PointerInput {
 	/// Drags `target` from one point to another, for a driver, and ends the drag for `isWhole`.
 	bool dragFrom(Handle<View> target, Point from, Point to, bool isFine, bool isWhole) {
 		if (!self.host.isSlider(target)) {
-			self.draggedNode = self.host.isInteractable(target) ? self.dragTakerOf(target) : Handle();
+			self.draggedNode = self.host.isInteractable(target) ? takerFrom(self.host, target, PointerUse.Drag) : Handle();
 			self.dragStart = from;
 			Pointer end = Pointer(to);
 			bool taken = self.drag(DragPhase.Move, end);
@@ -210,6 +209,13 @@ class PointerInput {
 			return self.host.dispatchSlider(target, self.gestures.previewValue, true);
 		}
 		return self.host.dispatchSlider(target, self.gestures.previewValue, false);
+	}
+
+	/// Ends what `pointer` presses because the system has taken it, and returns whether that was something. A view that heard of the press hears
+	/// of its end.
+	bool lose(Pointer pointer) {
+		bool wasHeard = self.presses.end(pointer);
+		return self.isPressing(pointer) && self.cancel() || wasHeard;
 	}
 
 	/// Ends the press that is going on as if it had never been, and returns whether there was one.
@@ -240,8 +246,9 @@ class PointerInput {
 	bool release(Pointer pointer) {
 		self.see(pointer);
 		ControlHost host = self.host;
+		bool wasHeard = self.presses.end(pointer);
 		if (!self.isPressing(pointer)) {
-			return false;
+			return wasHeard;
 		}
 		f64 x = pointer.at.x;
 		f64 y = pointer.at.y;
@@ -251,7 +258,7 @@ class PointerInput {
 		host.capturedHandle = Handle();
 		if (pressed.isNone) {
 			host.endSliderGesture(self.gestures.activeTarget);
-			return false;
+			return wasHeard;
 		}
 		if (host.tree.kindOf(pressed) == ControlKind.Slider) {
 			if (ended == GestureActionKind.DragCommit) {
@@ -269,7 +276,7 @@ class PointerInput {
 		Handle<View> taker = host.pressedBy(pressed);
 		Handle<View> over = host.hitTest(x, y);
 		if (taker.isNone || over.isNone || host.pressedBy(over) != taker) {
-			return false;
+			return wasHeard;
 		}
 		bool clicked = host.dispatchClick(pressed);
 		bool twice = ended == GestureActionKind.DoubleClick && host.dispatchDoubleClick(pressed);

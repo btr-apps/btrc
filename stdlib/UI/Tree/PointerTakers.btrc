@@ -1,0 +1,48 @@
+//! PointerTakers: which view a press is for.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.{Point, Rect};
+import Library.UI.ControlCatalog;
+import Library.UI.Input.Pointer;
+import Library.UI.Tree.{ControlHost, FocusScopes, NodeHandlers, ViewTree};
+import Library.UI.View.View;
+
+/// What a view does with a pointer that is pressed on it.
+public enum PointerUse : u8 {
+	/// It hears of the press at once, as the key of a piano does.
+	Press,
+	/// It follows the pointer until it's released.
+	Drag,
+}
+
+/// Whether a view at `at` uses a press before it's a tap: one that is dragged, or that hears of a press at once. A backend for fingers asks
+/// it when a finger comes down. For true, the session gets the finger from that moment on, before the system can take it for a scroll.
+public bool takesPressAt(ControlHost host, Point at) {
+	Handle<View> hit = host.hitTest(at.x, at.y);
+	return !takerFrom(host, hit, PointerUse.Press).isNone || !takerFrom(host, hit, PointerUse.Drag).isNone;
+}
+
+/// The nearest view from the one at `at` outwards that uses a press of `button` so, as far as its window, or none. A control around it, such as
+/// a button, keeps its presses.
+public Handle<View> takerAt(ControlHost host, Point at, PointerUse use, MouseButton button = MouseButton.Primary) {
+	return takerFrom(host, host.hitTest(at.x, at.y), use, button);
+}
+
+Handle<View> takerFrom(ControlHost host, Handle<View> target, PointerUse use, MouseButton button = MouseButton.Primary) {
+	ViewTree tree = host.tree;
+	Handle<View> node = target;
+	while (tree.isValid(node)) {
+		if (host.handlers[node]?.hasUse(use, button) == true) {
+			return node;
+		}
+		ControlKind kind = tree.kindOf(node);
+		node = kind == ControlKind.Window || isLayer(kind) || controlIsInteractive(kind) && !controlIsContainer(kind) ? Handle() : tree.parentOf(node);
+	}
+	return Handle();
+}
+
+/// Where the top left of `node` is in the window.
+Point cornerOf(ControlHost host, Handle<View> node) {
+	Rect place = host.layout.frame.rectOf(host.tree, node) || Rect();
+	return Point(place.x, place.y);
+}

@@ -1,0 +1,272 @@
+//! Whom the library trusts: what a `TrustStore` loads, what it says about the rest, and why a chain is refused.
+
+import Library.Core.Concurrency.Task;
+import Library.Core.Memory.Runtime;
+import Library.Core.Time.Clock;
+import Library.Crypto.{X509Certificate, X509Chain, X509Identity};
+import Library.Net.{TLSConfig, TLSKeySchedule, TrustStore};
+import Library.System.{Env, File};
+import Library.Testing.{Expect, Test};
+import NetTests.{CertificatesOfTests, NameConstraintCertificates, PolicyCertificates, Resources, TrustCertificates};
+
+/// The certificates of a peer as they come over a connection.
+@exclusive @send MemoryRange<u8> chainOf(Vector<string> bodies) {
+	Vector<const MemoryRange<u8>> chain = [];
+	for body in bodies {
+		chain.push(certificateBytes(body));
+	}
+	return TrustAnchors.joined(chain);
+}
+
+/// What `anchors` say about a chain: why it's refused, or `Valid`, and the text of the error.
+@send (X509VerifyStatus, string) verdict(ICertificateVerifier anchors, Vector<string> bodies, string host = "localhost", i64? time = null) {
+	try {
+		X509Certificate shown = time == null ? anchors.verifyPeerChain(chainOf(bodies), host) : anchors.verifyPeerChain(chainOf(bodies), host, time);
+		return shown.rawDER == certificateBytes(bodies[0]) ? (X509VerifyStatus.Valid, "") : (X509VerifyStatus.EmptyChain, "it gave another certificate");
+	} catch (TLSCertificateError refused) {
+		return (refused.verifyStatus, refused.message());
+	}
+}
+
+void expectStatus(X509VerifyStatus wanted, Vector<string> bodies, string host = "localhost", string root = ROOT, string? about = null) {
+	var (status, why) = verdict(TrustStore.fromPEM(certificateFile([root])).anchors(), bodies, host);
+	Expect.isTrue(status == wanted, f"{about || host}: {status} {why}");
+}
+
+/// Expects that a store can't be made of a file with this text, neither by its name nor as the one that the environment names, and why.
+void expectNoStore(FolderOfTests files, string text, string why) {
+	string path = files.writeText("store.pem", text);
+	Expect.throws(() => {
+		TrustStore.fromPEMFile(path);
+	}, why);
+	Env.set("SSL_CERT_FILE", path);
+	Expect.throws(() => {
+		TrustStore.system();
+	}, why);
+	Env.set("SSL_CERT_FILE", "");
+}
+
+/// No variable names a store, as on a computer where nobody has set one.
+void clearVariables() {
+	for name in ["CURL_CA_BUNDLE", "SSL_CERT_FILE", "NIX_SSL_CERT_FILE", "SSL_CERT_DIR"] {
+		Env.set(name, "");
+	}
+}
+
+@test void aStoreThatLoadsNothingIsAnErrorThatSaysWhy() {
+	clearVariables();
+	FolderOfTests files = FolderOfTests("btrc_trust_");
+	string damaged = pemBlock("CERTIFICATE", "MAMCAQU=");
+	string good = certificateFile([ROOT]);
+	expectNoStore(files, "not a certificate", "no certificate");
+	expectNoStore(files, "", "no certificate");
+	expectNoStore(files, damaged, "tbsCertificate");
+	expectNoStore(files, pemBlock("EC PRIVATE KEY", LEAF_EC_KEY), "no certificate");
+	expectNoStore(files, good.slice(0, good.indexOf("-----END")), "unterminated");
+	expectNoStore(files, pemBlock("CERTIFICATE", "****"), "Base64");
+	string missing = files.path("nothing-here.pem");
+	Expect.throws(() => {
+		TrustStore.fromPEMFile(missing);
+	}, "nothing-here.pem");
+}
+
+@test void oneGoodCertificateInAFolderIsEnough() {
+	clearVariables();
+	FolderOfTests files = FolderOfTests("btrc_trust_");
+	string damaged = pemBlock("CERTIFICATE", "MAMCAQU=");
+	files.writeText("folder/readme", "");
+	File.remove(files.path("folder/readme"));
+	string folder = files.path("folder");
+	Env.set("SSL_CERT_DIR", folder);
+	Expect.throws(() => {
+		TrustStore.system();
+	}, folder);
+	files.writeText("folder/damaged.pem", damaged);
+	Expect.throws(() => {
+		TrustStore.system();
+	}, "damaged.pem");
+	files.writeText("folder/good.pem", damaged + certificateFile([ROOT]));
+	files.writeBytes("folder/good.der", certificateBytes(ROOT));
+	TrustStore store = TrustStore.system();
+	Expect.equal(store.length, 1);
+	Expect.equal(store.skipped.length, 2);
+	for name in ["folder/damaged.pem", "folder/good.pem"] {
+		Expect.isTrue(!store.skipped.filter((line) => line.contains(files.path(name))).isEmpty, name);
+	}
+}
+
+/// What the connections of eight threads hear about one chain from the same certificates, each verdict once.
+Vector<string> heardByThreads(TrustAnchors anchors, string host, i64 connections) {
+	Vector<Task<Vector<string>>> tasks = [];
+	for (i64 i = 0; i < 8; i += 1) {
+		tasks.push(spawn(() => {
+			Vector<string> found = [];
+			for (i64 j = 0; j < connections; j += 1) {
+				var (status, why) = verdict(anchors, [LEAF, AUTHORITY], host);
+				if (!found.contains(f"{status} {why}")) {
+					found.push(f"{status} {why}");
+				}
+			}
+			return found;
+		}));
+	}
+	Vector<string> all = [];
+	for task in tasks {
+		for each in task.join() {
+			if (!all.contains(each)) {
+				all.push(each);
+			}
+		}
+	}
+	return all;
+}
+
+@test(timeoutMs = 30000) void threadsShareTheCertificatesOfAStore() {
+	string damaged = pemBlock("CERTIFICATE", "MAMCAQU=");
+	for each in [(certificateFile([ROOT]), "localhost", X509VerifyStatus.Valid, ""), (certificateFile([ROOT]), "elsewhere", X509VerifyStatus.HostnameMismatch, "'elsewhere'"), (pemBlock("TRUSTED CERTIFICATE", REJECTED_ROOT), "localhost", X509VerifyStatus.ExtendedKeyUsageViolation, "distrusted"), (pemBlock("TRUSTED CERTIFICATE", MAIL_ROOT), "localhost", X509VerifyStatus.ExtendedKeyUsageViolation, "serverAuth"), (damaged + certificateFile([OTHER_ROOT]), "localhost", X509VerifyStatus.UntrustedRoot, "(1 certificates of the trust store couldn't be loaded)")] {
+		var (pem, host, wanted, words) = each;
+		TrustStore store = TrustStore.fromPEM(pem);
+		Vector<string> heard = heardByThreads(store.anchors(), host, 2);
+		var (status, why) = verdict(store.anchors(), [LEAF, AUTHORITY], host);
+		Expect.equalItems(heard, [f"{status} {why}"]);
+		Expect.isTrue(status == wanted, heard[0]);
+		Expect.contains(why, words);
+	}
+	// What the threads have stays as it was, and the store knows of the certificate that is distrusted now.
+	TrustStore store = TrustStore.fromPEM(certificateFile([ROOT]));
+	TrustAnchors before = store.anchors();
+	store.addDistrustedDER(certificateBytes(AUTHORITY));
+	Expect.equalItems(heardByThreads(before, "localhost", 2), [f"{X509VerifyStatus.Valid} "]);
+	var (status, why) = verdict(store.anchors(), [LEAF, AUTHORITY]);
+	Expect.isTrue(status == X509VerifyStatus.ExtendedKeyUsageViolation, why);
+}
+
+@test(timeoutMs = 60000) void aThousandConnectionsShareThem() {
+	Expect.equalItems(heardByThreads(TrustStore.fromPEM(certificateFile([ROOT])).anchors(), "localhost", 125), [f"{X509VerifyStatus.Valid} "]);
+}
+
+/// How many allocations a check needs, once the store is ready.
+i64 allocationsOfACheck(Vector<string> roots) {
+	TrustAnchors anchors = TrustStore.fromPEM(certificateFile(roots)).anchors();
+	MemoryRange<u8> chain = chainOf([LEAF, AUTHORITY]);
+	anchors.verifyPeerChain(chain.clone(), "localhost");
+	i64 before = Runtime.allocationCount();
+	anchors.verifyPeerChain(chain.clone(), "localhost");
+	return Runtime.allocationCount() - before;
+}
+
+@test(timeoutMs = 30000) void theNumberOfRootsDoesntMatterForACheck() {
+	Vector<string> many = [ROOT, OTHER_ROOT];
+	for authority in namedAuthorities() {
+		many.push(authority.body);
+	}
+	for chain in policyChains() {
+		many.push(chain.bodies[1]);
+		many.push(chain.bodies[2]);
+	}
+	Expect.greaterThan(many.length, 41);
+	Expect.equal(allocationsOfACheck(many), allocationsOfACheck([ROOT, OTHER_ROOT]));
+}
+
+/// A root that was renewed with another key keeps its name, and in some stores both are there.
+@test(timeoutMs = 30000) void rootsCanHaveTheSameName() {
+	Vector<Vector<i64>> stores = [[0, 1, 2], [2, 1, 0], [0, 2], [1]];
+	for numbers in stores {
+		TrustAnchors anchors = TrustStore.fromPEM(certificateFile(numbers.map((number) => renewed()[number]))).anchors();
+		for (i64 number = 0; number < 3; number += 1) {
+			var (status, why) = verdict(anchors, [ofRenewed()[number]]);
+			Expect.isTrue(status == (numbers.contains(number) ? X509VerifyStatus.Valid : X509VerifyStatus.BadSignature), f"{number} of {numbers.length}: {status} {why}");
+		}
+	}
+}
+
+@test void aCommonNameIsNoHostName() {
+	expectStatus(X509VerifyStatus.HostnameMismatch, [WITHOUT_NAMES, AUTHORITY]);
+}
+
+@test void anAddressIsNoDnsName() {
+	for host in ["127.0.0.2", "::1", "[::1]", "0:0:0:0:0:0:0:1"] {
+		expectStatus(X509VerifyStatus.Valid, [WITH_ADDRESSES, AUTHORITY], host);
+	}
+	for host in ["127.0.0.1", "[127.0.0.2", "::2", "127.1", ""] {
+		expectStatus(X509VerifyStatus.HostnameMismatch, [WITH_ADDRESSES, AUTHORITY], host);
+	}
+}
+
+@test void aNameBeyondAsciiOrWithANulIsMalformed() {
+	for body in withOddNames() {
+		expectStatus(X509VerifyStatus.MalformedCertificate, [body, AUTHORITY]);
+	}
+}
+
+@test void moreNamesAndConstraintsThanAnyoneNeedsAreRefused() {
+	expectStatus(X509VerifyStatus.NameConstraintsViolation, [WIDE_LEAF, WIDE_AUTHORITY]);
+	expectStatus(X509VerifyStatus.Valid, [NARROW_LEAF, WIDE_AUTHORITY]);
+}
+
+@test(timeoutMs = 30000) void anAuthorityIssuesOnlyForTheNamesThatItMay() {
+	for authority in namedAuthorities() {
+		for leaf in authority.leaves {
+			expectStatus(leaf.isAllowed ? X509VerifyStatus.Valid : X509VerifyStatus.NameConstraintsViolation, [leaf.body, authority.body], about = f"{authority.constraints}: {leaf.name}");
+		}
+	}
+}
+
+@test void aKeyHasToBelongToItsCertificate() {
+	FolderOfTests files = FolderOfTests("btrc_trust_");
+	string chain = files.writeText("chain.pem", certificateFile([LEAF_EC, INT_EC]));
+	string key = files.writeText("own.key", pemBlock("EC PRIVATE KEY", LEAF_EC_KEY));
+	string other = files.writeText("other.key", pemBlock("EC PRIVATE KEY", CLIENT_EC_KEY));
+	TLSConfig.readIdentity(chain, key);
+	Expect.throws(() => {
+		TLSConfig.readIdentity(chain, other);
+	}, "doesn't belong");
+}
+
+@test void onlyACertificateAuthorityCanIssue() {
+	expectStatus(X509VerifyStatus.NotCA, [UNDER_PLAIN, PLAIN_ISSUER], about = "a server's certificate");
+	expectStatus(X509VerifyStatus.NotCA, [UNDER_NOT_SAID, NOT_SAID_ISSUER], about = "one that doesn't say what it is");
+	expectStatus(X509VerifyStatus.KeyUsageViolation, [UNDER_NO_SIGN, NO_SIGN_ISSUER], about = "an authority that may not sign certificates");
+}
+
+@test(timeoutMs = 30000) void aChainFollowsThePoliciesThatItsAuthoritiesDemand() {
+	for chain in policyChains() {
+		expectStatus(chain.isGood ? X509VerifyStatus.Valid : X509VerifyStatus.PolicyViolation, chain.bodies, about = chain.what);
+	}
+}
+
+/// Apple has a root on P-521, which this library doesn't have.
+@test(timeoutMs = 30000) void theSystemsOwnRootsLoad() {
+	Test.needs(TestNeed.POSIX);
+	clearVariables();
+	if (["/etc/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt", "/etc/ssl/certs/ca-bundle.crt"].filter((path) => File.exists(path)).isEmpty) {
+		return;
+	}
+	TrustStore store = TrustStore.system();
+	Expect.greaterThan(store.length, 100);
+	for reason in store.skipped {
+		Expect.contains(reason, "unsupported EC curve");
+	}
+}
+
+/// 1 June 2026.
+const i64 JUNE = 1780272000;
+
+/// What macOS says about these chains, with its own codes. It trusts none of the roots here.
+@test(timeoutMs = 60000) void macosSaysWhatIsWrong() {
+	Test.needs(TestNeed.MacOS);
+	clearVariables();
+	ICertificateVerifier? system = TrustStore.platformVerifier();
+	if (system == null) {
+		throw StateError("macOS has no verifier");
+	}
+	Vector<string> good = [ONE_YEAR, AUTHORITY, ROOT];
+	for each in [("localhost", JUNE, good, X509VerifyStatus.UntrustedRoot, "(code -67843)"), ("localhost", JUNE, [UNDER_NO_AUTHORITY, NO_AUTHORITY, ROOT], X509VerifyStatus.NotCA, "(code -67605)"), ("localhost", JUNE, [THOUSAND_DAYS, ROOT], X509VerifyStatus.UntrustedRoot, "(code -67901)"),
+	// What the certificate says about itself is checked before the system is asked.
+	("other", JUNE, good, X509VerifyStatus.HostnameMismatch, "'other'"), ("localhost", JUNE + 300 * 86400, good, X509VerifyStatus.Expired, "expired"), ("localhost", JUNE - 200 * 86400, good, X509VerifyStatus.NotYetValid, "not yet valid"), ("localhost", JUNE, [AUTHORITY, ROOT], X509VerifyStatus.HostnameMismatch, "'localhost'")] {
+		var (host, time, chain, wanted, words) = each;
+		var (status, why) = verdict(system, chain, host, time);
+		Expect.isTrue(status == wanted, why);
+		Expect.contains(why, words);
+	}
+}
