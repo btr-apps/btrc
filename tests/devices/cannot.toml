@@ -671,11 +671,6 @@ tests = [
 ]
 
 [[cannot]]
-why = "the simulator's MTLCommandBuffer.GPUEndTime is wrong: it says 3.8 ms for 20 million steps that wait for each other, and the program waits 608 ms"
-on = ["iphone", "iphone27", "ipad"]
-tests = ["tests.test_stdlib_gpu_xplat.GpuXplatTests.test_a_frame_that_the_gpu_finishes_late_is_late"]
-
-[[cannot]]
 why = "qemu gives a child of `vfork` memory of its own, so glibc never hears that a program couldn't be started"
 on = ["linux-arm64-glibc"]
 tests = [
