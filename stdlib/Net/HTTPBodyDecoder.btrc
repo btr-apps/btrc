@@ -13,6 +13,45 @@ void makeBodyRoom(ByteQueue body, i64 count, i64? length) {
 	body.room(length != null && body.length + count > HTTP_BODY_FIRST_BYTES ? length - body.length : count);
 }
 
+/// Gives a body piece by piece.
+interface IHTTPBodySource {
+	/// Waits for the next bytes, `most` at most, and returns them, or null at the end. They hold until the next call.
+	const MemoryRange<u8>? next(i64 most);
+}
+
+/// The body of an answer, which has something open that it comes from.
+interface IHTTPAnswerBody extends IHTTPBodySource {
+	/// Lets go of what the body comes from. If it isn't at its end, the server hears that nobody wants the rest. Safe to call more than once.
+	@noThrow void letGo();
+}
+
+/// All of the body that `source` gives, which is to have `length` bytes, or any number for null, and `maxBytes` at most.
+@exclusive MemoryRange<u8> readWholeBody(IHTTPBodySource source, i64? length, i64 maxBytes) {
+	if (length != null && length > maxBytes) {
+		throw FormatError(f"HTTP body of {length} bytes exceeds {maxBytes} bytes");
+	}
+	i64 most = Math.min(length || I64_MAX, maxBytes);
+	MemoryRange<u8> body = MemoryRange.allocate<u8>(Math.min(most, HTTP_BODY_FIRST_BYTES));
+	i64 used = 0;
+	while (true) {
+		const MemoryRange<u8>? part = source.next(HTTP_LARGE_READ_BYTES);
+		if (part == null) {
+			return body.sliceTo(used);
+		}
+		if (part.length > most - used) {
+			throw FormatError(f"HTTP body exceeds {most} bytes");
+		}
+		if (part.length > body.length - used) {
+			MemoryRange<u8> larger = MemoryRange.allocate<u8>(length != null ? most : Math.min(most, Math.max(2 * body.length, used + part.length)));
+			larger.copyRange(0, body, 0, used);
+			body = larger;
+		}
+		body.copyRange(used, part, 0, part.length);
+		used += part.length;
+	}
+	throw StateError("unreachable");
+}
+
 /// How long the line with the size of a chunk can be, and how many bytes all such lines and the trailer can have beside the sizes.
 const i64 HTTP_CHUNK_LINE_BYTES = 1024;
 const i64 HTTP_CHUNK_EXTRA_BYTES = 16384;
@@ -63,11 +102,12 @@ class HTTPBodyDecoder {
 		return !self.isChunked && input.length >= self.left;
 	}
 
-	/// The next bytes of the body, which are taken from `input` and hold until something else is done with it. Null if none have come.
-	MemoryRange<u8>? next(ByteQueue input) {
+	/// The next bytes of the body, `most` at most, which are taken from `input` and hold until something else is done with it. Null if none have
+	/// come.
+	MemoryRange<u8>? next(ByteQueue input, i64 most = I64_MAX) {
 		while (!self.isOver) {
 			if (!self.isChunked || self.step == HTTPChunkStep.Data) {
-				i64 count = Math.min(self.left, input.length);
+				i64 count = Math.min(most, Math.min(self.left, input.length));
 				if (count == 0) {
 					return null;
 				}

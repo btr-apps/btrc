@@ -4,9 +4,9 @@ import Library.Core.Bytes.Hex;
 import Library.Core.Time.DateTime;
 import Library.Crypto.SystemRandom;
 import Library.Net.HTTP;
+import Library.Net.HTTPBody;
 import Library.Net.HTTPDate;
 import Library.Net.HTTPUpload;
-import Library.Net.MIMEType;
 import Library.Net.URL;
 import Library.System.{Directory, File, Path};
 
@@ -16,61 +16,6 @@ const i32 HTTP_STATUS_NOT_FOUND = 404;
 const i32 HTTP_STATUS_BAD_RANGE = 416;
 /// How many random bytes are in the name of a file that isn't whole yet.
 const i64 HTTP_PART_NAME_BYTES = 12;
-
-/// The part of a file that is the body of an answer. It reads the file bit by bit while the answer goes out.
-class HTTPFileBody {
-	@closes private const File file;
-	private i64 offset;
-	/// How many bytes are still to come.
-	i64 left;
-
-	HTTPFileBody(@closes File file, i64 offset, i64 length) {
-		self.file = file;
-		self.offset = offset;
-		self.left = length;
-	}
-
-	~HTTPFileBody() {
-		self.file.close();
-	}
-
-	/// Reads the next bytes, as many as `into` has room for, and returns how many.
-	i64 read(MemoryRange<u8> into) {
-		i64 count = self.file.readAt(self.offset, into.sliceTo(Math.min(self.left, into.length)));
-		if (count <= 0) {
-			throw StateError("the file has become shorter while it was sent");
-		}
-		self.offset += count;
-		self.left -= count;
-		return count;
-	}
-
-	/// The answer with all of the file at `path`.
-	static HTTPResponse answer(string path, string? type) {
-		string sent = type || MIMEType.fromExtension(Path.extension(path));
-		File file = File.openRead(path);
-		i64 size = 0;
-		try {
-			FileInfo info = file.fileInfo();
-			if (!info.isFile) {
-				throw PlatformError("open", path = path, kind = ErrorKind.Other, detail = "not a file");
-			}
-			size = info.size;
-		} catch (IError e) {
-			file.close();
-			throw e;
-		}
-		return HTTPFileBody.over(file, 0, size, HTTP_STATUS_OK, sent);
-	}
-
-	static HTTPResponse over(@closes File file, i64 offset, i64 length, i32 statusCode, string type) {
-		HTTPFileBody body = HTTPFileBody(file, offset, length);
-		HTTPResponse response = HTTPResponse(statusCode);
-		response.headers.add("Content-Type", type);
-		response.file = body;
-		return response;
-	}
-}
 
 /// Whether what `path` leads to, through all links, is in `folder`.
 bool isInside(string folder, string path) {
@@ -216,7 +161,7 @@ class HTTPFolder {
 				throw HTTPError(HTTP_STATUS_NOT_FOUND);
 			}
 			FileInfo info = file.fileInfo();
-			type = MIMEType.fromExtension(Path.extension(path));
+			type = HTTPFileBody.typeOf(path);
 			tag = f"\"{Hex.encodeNumber(u64(info.size))}-{Hex.encodeNumber(u64(info.modifiedSec))}-{Hex.encodeNumber(u64(info.modifiedNsec))}\"";
 			modified = info.modifiedSec;
 			size = info.size;
@@ -276,44 +221,29 @@ class HTTPFolder {
 	}
 }
 
-/// An upload that goes into a file. It writes a file with a name of its own, which takes the right name at the end.
-class HTTPFileUpload implements IHTTPUpload {
+/// A file that gets its name only once all of it is there. Until then it has one of its own, and it goes away with this.
+class HTTPPartFile {
 	private File? file;
 	private const string partPath;
 	private const string path;
-	private const Function<HTTPResponse()> finishing;
 
-	HTTPFileUpload(string folder, string name, Function<HTTPResponse()> finish) {
-		if (!Path.isSafeRelative(name) || name.endsWith("/") || !HTTPFolder.isPublic(name)) {
-			throw HTTPError(HTTP_STATUS_BAD_REQUEST, "this isn't a name for a file");
-		}
-		string path = Path.join(folder, name);
-		string parent = Path.parent(path);
-		if (!isInside(folder, parent)) {
-			throw HTTPError(HTTP_STATUS_BAD_REQUEST, "this isn't a name for a file");
-		}
+	HTTPPartFile(string path) {
+		string partPath = Path.join(Path.parent(path), f".{Hex.encode(SystemRandom.bytes(HTTP_PART_NAME_BYTES))}.part");
 		self.path = path;
-		string partPath = Path.join(parent, f".{Hex.encode(SystemRandom.bytes(HTTP_PART_NAME_BYTES))}.part");
 		self.partPath = partPath;
-		self.finishing = finish;
 		self.file = File.createNew(partPath);
 	}
 
-	@send ~HTTPFileUpload() {
-		File? file = self.file;
-		if (file != null) {
-			file.close();
-			try {
-				File.remove(self.partPath);
-			} catch (IError ignored) {}
-		}
+	@send ~HTTPPartFile() {
+		self.discard();
 	}
 
-	public void receive(const MemoryRange<u8> bytes) {
+	void write(const MemoryRange<u8> bytes) {
 		self.file?.writeAll(bytes);
 	}
 
-	public HTTPResponse finish() {
+	/// Gives the file its name, in place of an old one.
+	void finish() {
 		File? file = self.file;
 		self.file = null;
 		file?.close();
@@ -323,10 +253,10 @@ class HTTPFileUpload implements IHTTPUpload {
 			File.remove(self.partPath);
 			throw e;
 		}
-		return self.finishing();
 	}
 
-	@noThrow public void cancel() {
+	/// Leaves nothing of it, unless it has its name already.
+	@noThrow @send void discard() {
 		File? file = self.file;
 		self.file = null;
 		if (file != null) {
@@ -335,5 +265,36 @@ class HTTPFileUpload implements IHTTPUpload {
 				File.remove(self.partPath);
 			} catch (IError ignored) {}
 		}
+	}
+}
+
+/// An upload that goes into a file.
+class HTTPFileUpload implements IHTTPUpload {
+	private const HTTPPartFile file;
+	private const Function<HTTPResponse()> finishing;
+
+	HTTPFileUpload(string folder, string name, Function<HTTPResponse()> finish) {
+		if (!Path.isSafeRelative(name) || name.endsWith("/") || !HTTPFolder.isPublic(name)) {
+			throw HTTPError(HTTP_STATUS_BAD_REQUEST, "this isn't a name for a file");
+		}
+		string path = Path.join(folder, name);
+		if (!isInside(folder, Path.parent(path))) {
+			throw HTTPError(HTTP_STATUS_BAD_REQUEST, "this isn't a name for a file");
+		}
+		self.finishing = finish;
+		self.file = HTTPPartFile(path);
+	}
+
+	public void receive(const MemoryRange<u8> bytes) {
+		self.file.write(bytes);
+	}
+
+	public HTTPResponse finish() {
+		self.file.finish();
+		return self.finishing();
+	}
+
+	@noThrow public void cancel() {
+		self.file.discard();
 	}
 }
