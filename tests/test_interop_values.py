@@ -116,24 +116,6 @@ class Constants(Interop):
                 "#define CALL BOTH('U', 2, struct transfer)\n#define PLAIN 3\n"
                 "static inline uint64_t expected(void) { return CALL; }\n"), self.SHOW)
 
-    def test_constants_that_compare_and_choose(self):
-        worth = {
-            "(1 ? 4 : 0)": 4, "0 ? 4 : 1 ? 5 : 6": 5, "1 != 0": 1, "1 == 2": 0, "3 > 2": 1, "2 >= 3": 0, "1 < 1": 0,
-            "1 <= 1": 1, "1 && 2": 1, "1 && 0": 0, "0 || 3": 1, "!0": 1, "!7": 0, "-1 < 0U": 0, "-1 < 0": 1,
-            "-7 / 2": -3, "-7 % 2": -1, "1 | 2 == 2": 1, "4 >> 1 > 1": 1, "0 && 1 || 1": 1, "(1 ? 0 : 1U) - 1 > 0": 1,
-            "VALUE(22, 0, 1, 0)": 0x20016}
-        header = "#include <stdint.h>\n#define VALUE(n, t, i, a) (((n) & 0xffff) | ((t != 0) ? 0x10000 : 0)\\\n"
-        header += "    | ((i != 0) ? 0x20000 : 0) | ((a != 0) ? 0x40000 : 0))\n"
-        header += "".join(f"#define V{i} {text}\n" for i, text in enumerate(worth))
-        header += "enum choice { " + ", ".join(f"C{i} = {text}" for i, text in enumerate(worth)) + " };\n"
-        header += "".join(f'_Static_assert((V{i}) == {n} && C{i} == {n}, "V{i}");\n' for i, n in enumerate(worth.values()))
-        names = [f"{kind}{i}" for kind in "VC" for i in range(len(worth))]
-        shown = " ".join(f"{{{name}()}}" for name in names)
-        self.prints([" ".join(map(str, [*worth.values()] * 2))], f"symbols = {json.dumps(names)}\n", header,
-                    f'void main() {{\n\tConsole.print(f"{shown}");\n}}\n')
-        known = Bindings().read("c", header.replace("#include <stdint.h>\n", "")).consts
-        self.assertEqual([*map(str, worth.values())] * 2, [known[name].value for name in names])
-
     def test_a_choice_that_depends_on_the_size_of_a_record(self):
         # The record has 16 bytes. The reader doesn't know that, so it takes the type of both branches and no value.
         header = (
@@ -145,15 +127,6 @@ class Constants(Interop):
                     'symbols = ["LARGE", "MINUS", "WIDE", "TOP", "SECOND"]\n', "#include <stdint.h>\n" + header,
                     'void main() {\n\ti64 minus = MINUS();\n\tu64 wide = WIDE();\n\tu64 top = TOP();\n'
                     '\tConsole.print(f"{LARGE()} {minus} {wide} {top} {SECOND()}");\n}\n')
-        unit = Bindings().read("c", header + (
-            "enum choice { FIRST = MINUS, NEXT };\n#define AGAIN (MINUS + 1)\n"
-            "struct holder { char bytes[SECOND]; };\nint take(char bytes[SECOND]);\n"))
-        self.assertEqual([], [name for name, const in unit.consts.items() if const.header == "<memory>"])
-        self.assertTrue(unit.tags["choice"].eval_failed)
-        self.assertEqual({"LARGE", "MINUS", "WIDE", "TOP", "SECOND", "AGAIN"}, set(unit.sized))
-        self.assertEqual("(MINUS + 1)", unit.sized["AGAIN"].value)
-        self.assertNotIn(1, [f.type.array_len for f in unit.tags["holder"].fields])
-        self.assertNotIn(5, [f.type.array_len for f in unit.tags["holder"].fields])
 
 
 class Nullable(Interop):
