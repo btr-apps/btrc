@@ -1,0 +1,59 @@
+//! What a closure on another thread may do: use what it makes, and change nothing that another thread can change.
+
+import Library.Core.Concurrency.Task;
+import Library.Testing.Test;
+
+class Shared {
+	public static i64 total = 0;
+	public static const i64 LIMIT = 3;
+	public Shared() {}
+	public void add() {
+		Shared.total += 1;
+	}
+}
+
+void work() {
+	Shared.total += 1;
+}
+
+i64 total() {
+	return Shared.total;
+}
+
+@test void threadsCannotShareAStaticFieldThatChanges() {
+	Test.prints(["3"]);
+	var a = spawn(() => Shared.LIMIT);
+	Console.print(a.join());
+}
+
+i64 sum(Vector<i64> v) {
+	i64 all = 0;
+	for each in v {
+		all += each;
+	}
+	return all;
+}
+
+class Box {
+	public Vector<i64> items = [1];
+	public i64 n = 0;
+	public Task<i64>? task = null;
+}
+
+void both(Vector<i64> v, Vector<i64> w) {
+	Vector<i64> own = [];
+	Task<i64> t = spawn(() => sum(v));
+	try {
+		own.push(w.length);
+	} finally {
+		own.push(t.join());
+	}
+	Console.print(own[1]);
+	w.push(1);
+}
+
+@test void twoObjectsThatCodeIsGivenCanBeTheSame() {
+	Test.prints(["3"]);
+	Vector<i64> v = [1, 2];
+	both(v, v);
+}

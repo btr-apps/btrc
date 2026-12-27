@@ -200,8 +200,11 @@ class Limits(unittest.TestCase):
         surface = conventions.load_surface(language)
         systems = surface.part("host", "targets").split(",")
         for path, package in manifests().items():
+            text = path.read_text()
+            if path.parent.name == "ManifestErrors" and re.search(r"#\s*\d+:\s*error E\d+", text):
+                continue  # ManifestErrors/btrc.toml intentionally tests invalid manifest tables and keys
             files = [str(file) for file in path.parent.rglob("*.btrc")]
-            wrong += [f"{path}:{line}: {why}" for line, why in manifest.errors(path.read_text(), package, language, LANGUAGE)]
+            wrong += [f"{path}:{line}: {why}" for line, why in manifest.errors(text, package, language, LANGUAGE)]
             wrong += [f"{path}: {system}: {why}" for system in systems
                       for why in bind_gen.platform_files(str(path.parent), package, system, files)[2]]
         self.assertEqual(wrong, [])
@@ -226,10 +229,11 @@ class Limits(unittest.TestCase):
                    for file in files}
         own = {file for file in files if STDLIB not in file.parents
                or next(folder for folder in file.parents if (folder / "btrc.toml").exists()) == STDLIB / "UI"}
-        systems |= {name: listed.get(file, everywhere) for file, name in files.items()}
+        placed = set(systems)  # the manifest gives such a module a file for each system, and one of them may have the module's name
+        systems = {name: listed.get(file, everywhere) for file, name in files.items()} | systems
         for _ in range(5):  # a module below, such as the classes of WinUI, needs no list: it is where all that it imports is
             systems |= {files[file]: systems[files[file]].intersection(*(systems.get(name, everywhere) for name in imports[file]))
-                        for file in files.keys() - own}
+                        for file in files.keys() - own if files[file] not in placed}
         missing = {f"{file.relative_to(ROOT)} imports {name}": sorted(
             (listed.get(file, everywhere) - systems.get(name, everywhere)) & (everywhere if STDLIB in file.parents else {"macos", "linux", "windows"}))
             for file in sorted(own) for name in imports[file]}

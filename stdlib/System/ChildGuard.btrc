@@ -173,7 +173,8 @@ class GuardLink {
 	}
 
 	void runs(i32 child, i32 pid) {
-		GuardNews news = GuardNews(i32(GuardStep.Runs), child, i64(pid));
+		ProcessFacts? facts = readProcessFacts(pid);
+		GuardNews news = GuardNews(i32(GuardStep.Runs), child, i64(pid), facts == null ? 0 : facts.started);
 		self.running[child] = news;
 		self.tell(news);
 	}

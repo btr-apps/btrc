@@ -1,0 +1,73 @@
+//! What an app writes once for every system.
+
+import Library.Commands.{Command, Commands};
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.{Background, State, StateList};
+import Library.Image.Image;
+import Library.UI.BitmapFont;
+import Library.Core.Math.Curve;
+import Library.UI.ControlCatalog;
+import Library.UI.Items.{Item, ItemLayout};
+import Library.UI.Layout.GridTrack;
+import Library.UI.FrameBuffer;
+import Library.UI.Services.Clipboard;
+import Library.UI.Services.FilePicker;
+import Library.UI.Services.Menu;
+import Library.UI.Services.TrayItem;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.Session;
+import Library.UI.View.Pane;
+import Library.UI.View.UI;
+import Library.UI.View.View;
+import Library.UI.Virtual.LODRefinery;
+
+/// The services of a system and most views, in one function that nobody calls: it would write to the clipboard of whoever runs the tests, and
+/// open a dialog. Every check of this package for a system shows that an app with them builds there.
+void everythingAnAppUses() {
+	LODRefinery<i64> lod = createLocalLODRefinery<i64>(4, 4, 4, 4);
+	try {
+		lod.setVisibleWindow(0, 8);
+		lod.requestRefine(1, LODStage.Preview, 0, () => 10);
+		lod.requestRefinePhysical(2, LODStage.Viewport, 1, 64.0, 2.0, 2.0, (i64 px) => px);
+		lod.drainCompleted(8);
+		lod.cancelStaleWork();
+	} finally {
+		lod.close();
+	}
+
+	Clipboard.writeText("x");
+	Clipboard.readText((_text) => {});
+	Clipboard.clear();
+
+	Commands cmds = Commands();
+	Menu m = Menu("M", [cmds.action("a", "A", () => {}, section = "one"), cmds.action("b", "B", () => {}, section = "two")], cmds);
+	try {
+		bool _sep = m.isSeparatorAt(1);
+		TrayItem t = TrayItem("T");
+		try {
+			t.menu = m;
+		} finally {
+			t.close();
+		}
+	} finally {
+		m.close();
+	}
+
+	FilePickerOptions opts = FilePickerOptions("Open");
+	Run _asked = FilePicker.open(opts, (_picked) => {});
+
+	UISession ses = UISession.headless(128, 96, 120.0, ThemeMode.Dark, 1.0);
+	try {
+		Handle<View> root = ses.host.createNode(ControlKind.Window, "root");
+		UI.split([UI.pane(UI.image(Image.allocate(32, 24))), UI.pane(UI.canvas((_canvas) => {}), PaneRole.Inspector)]).mount(ses.host, root);
+		StateList<i64> numbers = StateList<i64>([1, 2, 3]);
+		UI.items<i64>(numbers, (number) => UI.label(f"{number.value}"), ItemLayout.Grid(40.0)).mount(ses.host, root);
+		UI.items<i64>(numbers, (number) => UI.label(f"{number.value}"), ItemLayout.Strip(40.0)).mount(ses.host, root);
+		State<Curve> tones = State(Curve.flat(0.5));
+		View form = UI.form([UI.section("Track", [UI.slider(cmds.number("gain", "Gain", 0.5)), UI.toggle(cmds.flag("mute", "Mute"))])]);
+		UI.layers([UI.columns([GridBreakpoint(0.0, 2)], [form, UI.curveEditor(tones)]), UI.dialog(UI.label("Export"), State(false))]).mount(ses.host, root);
+		ses.sync();
+	} finally {
+		ses.close();
+	}
+}

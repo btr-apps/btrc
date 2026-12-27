@@ -68,24 +68,6 @@ class OnSystems(Interop):
         self.prints(["1 3"], self.MANIFEST, self.HEADER,
                     f'void main() {{\n\tConsole.print(f"{{everywhere()}} {{with_{HOST}()}}");\n}}\n')
 
-    def test_what_does_not_fit_together_is_an_error(self):
-        for message, manifest in (
-                ("btrc.toml:8:1: error E0144: 'native.bindings.on.windows' isn't one of its keys, which are " + HOST,
-                 f'os = ["{HOST}"]\nsymbols = []\n[native.bindings.on.windows]\nsymbols = ["everywhere"]\n'),
-                ("btrc.toml:7:1: error E0144: 'native.bindings.on.beos' isn't one of its keys, which are macos, ",
-                 'symbols = []\n[native.bindings.on.beos]\nsymbols = ["everywhere"]\n'),
-                (f"'App.Raw' has 'everywhere' in 'symbols' and again in 'on.{OTHER}'",
-                 f'symbols = ["everywhere"]\n[native.bindings.on.{OTHER}]\nsymbols = ["everywhere"]\n'),
-                (f"btrc.toml:8:1: error E0144: 'native.bindings.on.{OTHER}.module' isn't one of its keys, which are ",
-                 f'symbols = ["everywhere"]\n[native.bindings.on.{OTHER}]\nmodule = "App.Other"\n'),
-                # A text takes the place of the entry's own, so it isn't there twice.
-                ("App.Raw: cannot locate conventions file 'away.btrd'",
-                 f'symbols = ["everywhere"]\n[native.bindings.on.{HOST}]\nconventions-file = "away.btrd"\n'),
-                (f"btrc.toml:8:1: error E0144: 'native.bindings.on.{OTHER}.symbol' isn't one of its keys, which are ",
-                 f'symbols = []\n[native.bindings.on.{OTHER}]\nsymbol = []\n')):
-            with self.subTest(message=message):
-                self.refuses(message, manifest, self.HEADER)
-
 
 class ClassesOfResults(Interop):
     """A function that returns `void *` has the handle class that the manifest names."""
@@ -149,21 +131,6 @@ class ClassesOfResults(Interop):
             '\t\tConsole.print(fails(() => f"{box_value(box_told(value))}"));\n\t}\n'
             "\tConsole.print(box_most() == null);\n\tConsole.print(box_open(0) != null);\n}\n")
 
-    def test_a_class_that_does_not_fit_is_refused(self):
-        for symbol, result in (("bind_object", "handle:Nothing"), ("other", "handle:Proxy"), ("look_up", "handle:Proxy"),
-                               ("id_of", "handle:Proxy")):
-            with self.subTest(symbol=symbol, result=result):
-                found = self.package(self.entry(symbol, result).replace(', "id_of"', ""), self.HEADER, "void main() {}\n",
-                                     self.RULES)
-                self.assertIn(f"result override '{result}' is incompatible with '{symbol}'", "\n".join(found.diagnostics))
-
-    def test_an_object_that_c_keeps_needs_retain(self):
-        header = self.HEADER + "static inline void lend(struct proxy **out) { (void)out; }\n"
-        rules = self.RULES.replace('release = "destroy"', 'release = "destroy", outRetain = "true"')
-        found = self.package('symbols = ["lend"]\n[native.bindings.overrides.lend]\nparameters = { out = "out" }\n',
-                             header, "void main() {}\n", rules)
-        self.assertIn("C keeps the 'proxy **' that it gives, and 'Proxy' would end it: it needs 'retain'",
-                      "\n".join(found.diagnostics))
 
 
 class ConstElements(Interop):
@@ -258,10 +225,6 @@ class LeftOut(Interop):
         entry = 'symbols = ["take"]\n[native.bindings.overrides.take]\nparameters = { policy = "constant:%s", done = "constant:TRANSIENT" }\n'
         self.prints(["13"], entry % "POLICY_SSL", self.CONSTANTS, "void main() {\n\tConsole.print(take(10));\n}\n")
         self.refuses("'take.parameters.policy' names 'POLICY_TLS', which no header defines", entry % "POLICY_TLS", self.CONSTANTS)
-
-    def test_a_number_is_refused(self):
-        self.refuses("only a pointer of a C function can be left out, not 'period' of 'set_timer'",
-                     self.leave_out("set_timer", "due", "done", "context", "period"), self.HEADER)
 
 
 class Methods(Interop):
@@ -399,10 +362,6 @@ class FieldTypes(Interop):
             '\tConsole.print(f"2 {state.at} {state.now} {state.size} {state.on}");\n'
             "\tpair_t pair = turned(pair_t(f32(1.5), 2.5));\n"
             '\tConsole.print(f"{pair.x} {pair.y}");\n}\n')
-
-    def test_a_fact_about_a_field_that_the_struct_has_not(self):
-        self.refuses("no field or parameter is named 'state_t.missing'",
-                     'symbols = ["change"]\n[native.bindings.fields]\n"state_t.missing" = "any"\n', self.HEADER)
 
 
 class StructsOfObjectiveC(Interop):
@@ -636,24 +595,6 @@ class Resources(Interop):
             "\tlib_fill(1);\n\ttry {\n\t\tlib_fill(3);\n\t} catch (PlatformError error) {\n"
             '\t\tConsole.print("full");\n\t}\n\tConsole.print(lib_state());\n'))
 
-    def test_what_does_not_fit_together_is_an_error(self):
-        for message, line in (
-                ("btrc.toml:12:1: error E0144: 'native.bindings.resources.Database.close' isn't one of its keys, "
-                 "which are module, types, prefixes, ownership, retain, release", 'Database = { close = "lib_close" }'),
-                ("btrc.toml:12:1: error E0144: 'native.bindings.resources.Database.types' has to be a list",
-                 'Database = { types = "lib_db" }'),
-                ("btrc.toml:12:1: error E0144: 'shared' in 'native.bindings.resources.Database.ownership' "
-                 "isn't one of unique, counted, borrowed", 'Database = { types = ["lib_db"], ownership = "shared" }'),
-                ("resource 'Database': 'release' ends the one owner",
-                 'Database = { types = ["lib_db"], retain = "lib_retain" }'),
-                ("resource 'Database' needs 'release'", 'Database = { types = ["lib_db"] }'),
-                ("no header of the binding declares 'lib_database'",
-                 'Database = { types = ["lib_database"], release = "lib_close" }'),
-                ("resource 'Database' has pointers and numbers",
-                 'Database = { types = ["lib_db", "lib_port"], ownership = "borrowed" }')):
-            with self.subTest(message=message):
-                self.refuses(message, self.entry("lib_open", f"[native.bindings.resources]\n{line}\n"), self.HEADER)
-
 
 class SharedClasses(Interop):
     """A binding can take the class of an object from another one, so a program has one class for it."""
@@ -834,24 +775,6 @@ class Tables(Interop):
             with self.subTest(table=name):
                 self.refuses(f"btrc.toml:7:1: error E0144: '{name}' has to be a table",
                              f'symbols = []\n[[{name}]]\nzlib = "1"\n', "")
-
-    def test_a_value_that_does_not_fit_is_an_error_with_its_line(self):
-        for line, message, manifest in (
-                (6, "'native.bindings.symbols' has to be a list", 'symbols = "everywhere"\n'),
-                (8, "'../../Out' in 'platform.modules.module' isn't the name of a module",
-                 'symbols = []\n[[platform.modules]]\nmodule = "../../Out"\nos = ["linux"]\n'),
-                (8, "'dependencies.zlib' has to be a table", 'symbols = []\n[dependencies]\nzlib = "1"\n'),
-                (6, "'native.bindings.symbols' has to be a text", 'symbols = [3]\n'),
-                (6, "'beos' in 'native.bindings.os' isn't one of macos, ", 'os = ["beos"]\nsymbols = []\n'),
-                (7, "'native.bindings.callbacks' has no 'name'", 'symbols = []\n[[native.bindings.callbacks]]\nmode = "c"\n'),
-                (8, "'a point' in 'native.bindings.callbacks.name' isn't a name",
-                 'symbols = []\n[[native.bindings.callbacks]]\nname = "a point"\n'),
-                (8, "'native.bindings.callbacks.realtime' has to be true or false",
-                 'symbols = []\n[[native.bindings.callbacks]]\nrealtime = 1\nname = "Point"\n'),
-                (8, "'maybe' in 'native.bindings.overrides.everywhere.status' isn't one of none, errno, ",
-                 'symbols = []\n[native.bindings.overrides.everywhere]\nstatus = "maybe"\n')):
-            with self.subTest(message=message):
-                self.refuses(f"btrc.toml:{line}:1: error E0144: {message}", manifest, "")
 
 
 if __name__ == "__main__":

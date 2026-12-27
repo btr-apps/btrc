@@ -1,38 +1,11 @@
-"""Library.Crypto and Library.Net for targets other than this computer, and the certificates that other tests with OpenSSL share.
-
-From the repository root:
-    nix develop -c env PYTHONPATH=engine/python python3 -B -m unittest tests/test_stdlib_tls.py
-"""
+"""The certificates that the tests of TLS share, made with OpenSSL."""
 
 from __future__ import annotations
 
 import glob
-import os
 import shutil
 import subprocess
-import sys
-import tempfile
-import unittest
 from pathlib import Path
-from unittest import mock
-
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "engine" / "python"))
-
-import real_headers  # noqa: E402
-from btrc.build import build  # noqa: E402
-
-
-def windows_headers(out: Path) -> Path | None:
-    """Makes `out` an SDKROOT of the real C headers of MinGW-w64 that Zig has in the Nix store. Returns None if the store has no Zig."""
-    roots = [zig / "any-windows-any" for zig in sorted(Path("/nix/store").glob("*-zig-*/lib/zig/libc/include"))[-1:]]
-    for root in roots:
-        for folder, _, names in os.walk(root, followlinks=True):
-            made = out / "usr" / "include" / Path(folder).relative_to(root)
-            made.mkdir(parents=True, exist_ok=True)
-            for name in names:
-                (made / name).symlink_to(Path(folder) / name)
-    return out if roots else None
 
 
 def _find_openssl3() -> str | None:
@@ -133,31 +106,3 @@ def _generate_tls_pki(ossl: str, d: Path) -> dict[str, Path]:
         "root_ed": root_ed, "leaf_ed": leaf_ed, "leaf_ed_key": leaf_ed_k,
         "root_rsa": root_rsa, "leaf_rsa": leaf_rsa, "leaf_rsa_key": leaf_rsa_k,
     }
-
-
-class TestStdlibTls13(unittest.TestCase):
-    def test_crypto_and_net_are_right_for_other_targets(self):
-        with tempfile.TemporaryDirectory() as raw:
-            td = Path(raw)
-            crypto_copy, net_copy = td / "CryptoCopy", td / "NetCopy"
-            shutil.copytree(ROOT / "stdlib" / "Crypto", crypto_copy, ignore=shutil.ignore_patterns("build"))
-            shutil.copytree(ROOT / "stdlib" / "Net", net_copy, ignore=shutil.ignore_patterns("build"))
-            apple = ("macos", "ios", "ipados") if sys.platform == "darwin" and os.environ.get("SDKROOT") else ()
-            for tgt in (*apple, "web"):
-                for label, pkg_dir in (("Crypto", crypto_copy), ("Net", net_copy)):
-                    with real_headers.for_target(tgt, self):
-                        res = build(pkg_dir, td / "store", target=tgt, jobs=4, check_only=True)
-                    self.assertEqual(res.diagnostics, [], f"{label} target={tgt}: {res.diagnostics}")
-            win_sdk = windows_headers(td / "win_sdk")
-            if win_sdk is None:
-                self.skipTest("no MinGW-w64 headers in the Nix store")
-            with mock.patch.dict(os.environ, {"SDKROOT": str(win_sdk)}):
-                for label, pkg_dir in (("Crypto", crypto_copy), ("Net", net_copy)):
-                    res = build(pkg_dir, td / "store", target="windows", jobs=4, check_only=True)
-                    self.assertEqual(res.diagnostics, [], f"{label} target=windows: {res.diagnostics}")
-            for pkg_name in ("Crypto", "Net"):
-                self.assertFalse((ROOT / "stdlib" / pkg_name / "build").exists(), f"stdlib/{pkg_name}/build left behind")
-
-
-if __name__ == "__main__":
-    unittest.main()

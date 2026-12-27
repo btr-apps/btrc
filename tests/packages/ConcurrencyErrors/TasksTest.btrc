@@ -1,0 +1,187 @@
+//! What a task and `parallel for` may do, and which code may start them.
+
+import Library.Core.Concurrency.{Task, Thread};
+
+@realtime void startsAndWaitsInRealtimeCode() {
+	i64 x = 1;
+	var w = spawn(() => x); // 10: error E0136: 'Task.start' has effect 'blocks:spawn', forbidden here (blocks)
+	w.join();
+}
+
+@ui void startsInUiCode() {
+	i64 x = 1;
+	var w = spawn(() => x); // 10: error E0136: 'Task.start' has effect 'blocks:spawn', forbidden here (blocks): let another thread do it, with 'Background<T>.run' of Library.Core, which returns at once
+}
+
+@ui void waitsInUiCode(Task<i64> t) {
+	i64 x = t.join(); // 10: error E0136: 'Task.join' has effect 'blocks:threadWait', forbidden here (blocks): let another thread do it, with 'Background<T>.run' of Library.Core, which returns at once
+}
+
+@realtime void loopsInRealtimeCode(Vector<i64> xs) {
+	parallel for x in xs {} // 2: error E0136: 'Parallel.forEach' has effect 'blocks:spawn', forbidden here (blocks), in the body of 'parallel for'
+}
+
+@ui void loopsInUiCode(Vector<i64> xs) {
+	parallel for x in xs {} // 2: error E0136: 'Parallel.forEach' has effect 'blocks:spawn', forbidden here (blocks): let another thread do it, with 'Background<T>.run' of Library.Core, which returns at once, in the body of 'parallel for'
+}
+
+void changesAVariableOfTheCode() {
+	i64 sum = 0;
+	var w = spawn(() => { // 16: error E0136: another thread can't use 'sum': it changes here, so copy it into a variable of its own
+		sum += 1;
+		return sum;
+	});
+	w.join();
+}
+
+void readsAVariableThatTheCodeChanges() {
+	i64 sum = 0;
+	var w = spawn(() => sum); // 16: error E0136: another thread can't use 'sum': it changes here, so copy it into a variable of its own
+	sum = 5;
+	w.join();
+}
+
+void changesAVariableInALoop() {
+	i64 sum = 0;
+	Vector<i64> xs = [1, 2];
+	parallel for x in xs { // 2: error E0136: another thread can't use 'sum': it changes here, so copy it into a variable of its own, in the body of 'parallel for'
+		sum += x;
+	}
+}
+
+void callsAClosureThatChangesAVariable() {
+	i64 x = 0;
+	Function<void()> bad = () => {
+		x += 1;
+	};
+	var w = spawn(() => {
+		bad(); // 3: error E0136: call to '(' isn't allowed here: another thread can use 'bad' too, so leave that to an Atomic, or to @send code
+	});
+	w.join();
+}
+
+void startsAClosureThatChangesAVariable() {
+	i64 x = 0;
+	Function<i64()> f = () => {
+		x += 1;
+		return x;
+	};
+	var w = spawn(f); // 10: error E0106: no 'spawn' takes (Function<i64()>)
+}
+
+void leavesTheLoop() {
+	Vector<i64> xs = [1, 2];
+	parallel for x in xs {
+		break; // 3: error E0117: 'break' is only for a loop or a branch
+	}
+}
+
+void goesOnWithTheLoop() {
+	Vector<i64> xs = [1, 2];
+	parallel for x in xs {
+		continue; // 3: error E0117: 'continue' is only for the body of a loop
+	}
+}
+
+void startsAThreadItself() {
+	Thread.start(() => {}); // 9: error E0115: 'start' isn't exported, so only its package can use it
+}
+
+// Neither a function, nor a method, nor a method as a value hides what the closure does.
+
+void run(Function<void()> cb) {
+	cb();
+}
+
+class Runner {
+	public Function<void()> cb;
+	public Runner(Function<void()> cb) {
+		self.cb = cb;
+	}
+	public void go() {
+		self.cb();
+	}
+}
+
+void throughAFunction() {
+	i64 x = 0;
+	Function<void()> bad = () => {
+		x += 1;
+	};
+	var w = spawn(() => { // 16: error E0136: another thread can't use 'bad': its type doesn't say that it's safe there
+		run(bad);
+	});
+	w.join();
+}
+
+void throughAMethod() {
+	i64 x = 0;
+	Function<void()> bad = () => {
+		x += 1;
+	};
+	var r = Runner(bad);
+	var w = spawn(() => {
+		r.go(); // 3: error E0136: closure in 'throughAMethod' forbids 'sharedMut', reached unguaranteed call via throughAMethod > Runner.go > (: another thread can use 'r' too, so leave that to an Atomic, or to @send code
+	});
+	w.join();
+}
+
+void throughAMethodAsAValue() {
+	i64 x = 0;
+	Function<void()> bad = () => {
+		x += 1;
+	};
+	var r = Runner(bad);
+	var w = spawn(r.go); // 10: error E0106: no 'spawn' takes (Function<void()>)
+	w.join();
+}
+
+// `@dsp` promises what `@send` does: the closure can neither write a variable of the code around it nor read one that changes.
+
+void writesInASendClosure() {
+	i64 x = 0;
+	@send Function<i64()> bad = () => { // 30: error E0136: another thread can't use 'x': it changes here, so copy it into a variable of its own
+		x += 1;
+		return x;
+	};
+	x = 5;
+}
+
+void readsInASendClosure() {
+	i64 x = 0;
+	@send Function<i64()> bad = () => x; // 30: error E0136: another thread can't use 'x': it changes here, so copy it into a variable of its own
+	x = 5;
+}
+
+void writesInADspClosure() {
+	i64 x = 0;
+	@dsp Function<i64()> bad = () => { // 29: error E0136: another thread can't use 'x': it changes here, so copy it into a variable of its own
+		x += 1;
+		return x;
+	};
+	x = 5;
+}
+
+void readsInADspClosure() {
+	i64 x = 0;
+	@dsp Function<i64()> bad = () => x; // 29: error E0136: another thread can't use 'x': it changes here, so copy it into a variable of its own
+	x = 5;
+}
+
+interface IAdder<T> {
+	T doubled();
+}
+
+class BadHolder<T> implements IAdder<T> { // 7: error E0130: 'BadHolder' needs code for 'doubled' of 'IAdder'
+	public T value;
+	public BadHolder(T value) {
+		self.value = value;
+	}
+	@when(T : integer) @inline public T doubled() {
+		return self.value + self.value;
+	}
+}
+
+void aMethodForNumbersIsNoneForTexts() {
+	IAdder<string> a = BadHolder<string>("hi");
+}

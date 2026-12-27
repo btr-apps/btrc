@@ -1,0 +1,12 @@
+//! `const MemoryRange<T>`: a range that its holder reads and doesn't write.
+
+import Library.Testing.Test;
+
+@test void anInterfaceKeepsABorrowedResultReadOnly() {
+	Test.prints(["2"]);
+	MemoryRange<f32> a = MemoryRange.allocate<f32>(4);
+	a.fill(2.0);
+	const MemoryRange<f32> b = a;
+	IIterable<f32> items = b;
+	Console.print(items.get(0));
+}

@@ -1,0 +1,175 @@
+//! An object that a call uses lasts until the call has ended, whatever other code does to its owner. A destructor makes its object's number negative, so a use after the end shows.
+
+import Library.Testing.Test;
+
+class Item {
+	public i64 n;
+	public Item(i64 n) {
+		self.n = n;
+	}
+	~Item() {
+		try {
+			Console.print(f"ends {self.n}");
+		} catch (IError e) {}
+	}
+}
+
+struct Pair {
+	public Item one;
+	public i64 two;
+	public Pair(Item one, i64 two) {
+		self.one = one;
+		self.two = two;
+	}
+}
+
+i64 twice(Function<i64(i64)> f) {
+	return f(1) + f(2);
+}
+
+i64 kept(Function<i64(i64)> f, Holder holder) {
+	holder.last = f;
+	return f(3);
+}
+
+i64 inside(Function<i64(i64)> f) {
+	Function<i64()> g = () => f(4);
+	return g();
+}
+
+i64 again(Function<i64(i64)> f) {
+	Function<i64(i64)> g = f;
+	return g(5);
+}
+
+i64 passed(Function<i64(i64)> f) {
+	return twice(f);
+}
+
+i64 absent(Function<i64(i64)>? f) {
+	return f == null ? 0 : f(2);
+}
+
+i64 defaulted(i64 a, Function<i64(i64)> f = (x) => x) {
+	return f(a);
+}
+
+i64 failing(Function<i64(i64)> f) {
+	i64 a = f(1);
+	if (a > 0) {
+		throw StateError("after the first");
+	}
+	return f(2);
+}
+
+T first<T>(Function<T(i64)> make) {
+	return make(0);
+}
+
+class Holder {
+	public Function<i64(i64)>? last = null;
+	public Holder() {}
+	public static i64 run(Function<i64(i64)> f) {
+		return f(6);
+	}
+	private i64 mine(Function<i64(i64)> f) {
+		return f(7);
+	}
+	public i64 both(Item item) {
+		return self.mine((x) => x + item.n) + Holder.run((x) => x * item.n);
+	}
+}
+
+class Runner {
+	public Runner() {}
+	public i64 open(Function<i64(i64)> f) {
+		return f(1);
+	}
+	public i64 alone(Function<i64(i64)> f) {
+		return f(2);
+	}
+}
+
+class Keeper extends Runner {
+	public Function<i64(i64)>? last = null;
+	public Keeper() {
+		super();
+	}
+	public override i64 open(Function<i64(i64)> f) {
+		self.last = f;
+		return f(3);
+	}
+}
+
+i64 every(Item item, i64 from) {
+	i64 sum = from;
+	i64 made = twice((x) => {
+		sum += x * item.n;
+		return sum;
+	});
+	return made * 100 + sum;
+}
+
+/// A public method that another class replaces, here `open`, can keep it.
+@test void aLambdaLastsAsLongAsSomethingCanCallIt() {
+	Test.prints([
+		"twice 30", "pair 70", "text 9", "kept 30", "last 90", "inside 14", "again 15", "passed 23", "absent 12 11 5",
+		"both 77", "every 4231", "caught", "caught in it", "made 40 10", "nested 49", "some true -17",
+		"open 30 alone 20", "later 80", "3 30 2 123", "loop 3", "loop 23", "ends 40", "ends 20", "ends 10",
+	]);
+	Holder holder = Holder();
+	Item item = Item(10);
+	Pair pair = Pair(Item(20), 5);
+	string text = "a" + f"{item.n}";
+	Console.print(f"twice {twice((x) => x * item.n)}");
+	Console.print(f"pair {twice((x) => x * pair.one.n + pair.two)}");
+	Console.print(f"text {twice((x) => x + text.length)}");
+	Console.print(f"kept {kept((x) => x * item.n, holder)}");
+	Function<i64(i64)>? last = holder.last;
+	if (last != null) {
+		Console.print(f"last {last(9)}");
+	}
+	Console.print(f"inside {inside((x) => x + item.n)}");
+	Console.print(f"again {again((x) => x + item.n)}");
+	Console.print(f"passed {passed((x) => x + item.n)}");
+	Console.print(f"absent {absent((x) => x + item.n)} {defaulted(1, (x) => x + item.n)} {defaulted(5)}");
+	Console.print(f"both {holder.both(item)}");
+	Console.print(f"every {every(item, 1)}");
+	try {
+		Console.print(f"{failing((x) => x + item.n)}");
+	} catch (StateError error) {
+		Console.print("caught");
+	}
+	try {
+		Console.print(f"{twice((x) => {
+			if (x > 1) {
+				throw StateError("in it");
+			}
+			return x + item.n;
+		})}");
+	} catch (StateError error) {
+		Console.print("caught in it");
+	}
+	Item made = first((x) => Item(x + 30 + item.n));
+	Console.print(f"made {made.n} {first((x) => item).n}");
+	i64 nested = twice((x) => twice((y) => x * y + item.n));
+	Console.print(f"nested {nested}");
+	bool some = item.n > 5 && twice((x) => x + item.n) > 3;
+	Console.print(f"some {some} {item.n > 50 ? twice((x) => x + item.n) : twice((x) => x - item.n)}");
+	Keeper keeper = Keeper();
+	Runner runner = keeper;
+	Console.print(f"open {runner.open((x) => x * item.n)} alone {runner.alone((x) => x * item.n)}");
+	Function<i64(i64)>? later = keeper.last;
+	if (later != null) {
+		Console.print(f"later {later(8)}");
+	}
+	Vector<i64> list = [3, 1, 2];
+	Vector<i64> more = list.map((each) => each * item.n);
+	Vector<i64> few = list.filter((each) => each * item.n > 15);
+	list.sortBy((a, b) => (a - b) * item.n);
+	Console.print(f"{more.length} {more[0]} {few.length} {list[0]}{list[1]}{list[2]}");
+	for (i64 i = 0; i < 2; i += 1) {
+		Console.print(f"loop {twice((x) => x + i * item.n)}");
+	}
+	holder.last = null;
+}

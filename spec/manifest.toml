@@ -36,10 +36,13 @@ input = ['\.|(?:\./)?[\w+@][\w+@. -]*(?:/[\w+@][\w+@. -]*)*/?', "a path that sta
 conventions-input = ['(?!)', "allowed in a package from a repository"]
 
 # What the package is. `stdlib` has the packages that come with btrc and that this one uses. A program that uses this
-# package has the names of a `prelude` without an import, and a `native` one can declare what the target supplies.
+# package has the names of a `prelude` without an import, and a `native` one can declare what the target supplies. `files` are the files and
+# folders that a program brings with it if it has a module of this package, such as a font with its licence. The program finds them in a
+# folder with the name of the package, as in `App.file("Library.Fonts.Figtree/Figtree.ttf")`.
 [package]
 "name!" = "{package}"
 stdlib = ["{package}"]
+files = ["{brought}"]
 prelude = false
 native = false
 

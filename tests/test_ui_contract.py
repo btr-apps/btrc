@@ -161,7 +161,7 @@ void main() {
 """
 
 PROPERTIES = re.findall(r"PROP_BIT_\w+(?= = )", (test_stdlib_ui.UI_STDLIB / "ControlCatalog.btrc").read_text())
-ICONS = re.findall(r'case IconKind\.(\w+):\s+return IconNames\(.*"([^"]*)"\);', (test_stdlib_ui.UI_STDLIB / "IconCatalog.btrc").read_text())
+ICONS = re.findall(r'case IconKind\.(\w+):\s+(?://[^\n]*\n\s+)*return IconNames\(.*"([^"]*)"\);', (test_stdlib_ui.UI_STDLIB / "IconCatalog.btrc").read_text())
 
 # A backend that keeps which properties it was told of.
 RENEWED = HEAD + """
@@ -240,7 +240,7 @@ class Contract(test_stdlib_ui.UiProgram):
         """One arc of a path is at most a half here, so a part that begins with an arc has as many as it takes to come back to its start."""
         self.assertGreater(len(ICONS), 20)
         circles = [(name, part) for name, path in ICONS for part in path.split("M") if re.match(r"[\d.]+ [\d.]+a", part)]
-        self.assertEqual([name for name, _part in circles], ["None", "Record", "Search", "Settings", "Info"])
+        self.assertEqual([name for name, _part in circles], ["None", "Record", "Search", "Settings", "Info", "Album", "Album", "Playlist"])
         for name, part in circles:
             arcs = [[float(number) for number in re.findall(r"-?[\d.]+", arc)] for arc in part.split("a")[1:]]
             self.assertEqual((sum(arc[5] for arc in arcs), sum(arc[6] for arc in arcs)), (0.0, 0.0), f"{name}: {part}")
