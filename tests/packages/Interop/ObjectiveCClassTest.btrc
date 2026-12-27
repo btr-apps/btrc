@@ -1,0 +1,48 @@
+//! Operations whose `main` is a closure: an object of the program's own class goes wherever Objective-C wants one of its superclass.
+//! Written by hand.
+
+import InteropTests.Operations;
+import Library.Testing.{Expect, Test};
+
+/// An operation whose `main` is a closure goes wherever Objective-C wants an operation.
+@test void anObjectOfTheProgramsOwnClassIsOneOfItsSuperclass() {
+	i64 runs = 0;
+	Job job = Job(() => {
+		runs += 1;
+	});
+	try {
+		Work last = Job(() => {
+			runs += 10;
+		});
+		NSOperation_addDependency(last, job);
+		Expect.equal(NSArray_count(NSOperation_dependencies(last)), 1);
+		NSOperation_start(job);
+		NSOperation_start(last);
+		Expect.equal(runs, 11);
+		Expect.isTrue(NSOperation_isFinished(job));
+		Expect.isTrue(last.rawAddress() != 0);
+	} finally {
+		job.close();
+	}
+}
+
+@test void anObjectWhoseSuperclassHasNoClassHereIsOneOfTheNextAbove() {
+	i64 runs = 0;
+	BlockJob job = BlockJob(() => {
+		runs += 1;
+	});
+	try {
+		Work last = BlockJob(() => {
+			runs += 10;
+		});
+		NSOperation_addDependency(last, job);
+		Expect.equal(NSArray_count(NSOperation_dependencies(last)), 1);
+		NSOperation_start(job);
+		NSOperation_start(last);
+		Expect.equal(runs, 11);
+		Expect.isTrue(NSOperation_isFinished(job));
+		Expect.isTrue(last.rawAddress() != 0);
+	} finally {
+		job.close();
+	}
+}

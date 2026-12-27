@@ -1,0 +1,145 @@
+//! Files that are made to cost much memory, and what the readers say about their limits.
+
+import Library.Core.Bytes.ByteWriter;
+import Library.Core.Compression.{Deflate, Zlib};
+import Library.Core.Memory.Runtime;
+import Library.Image.{Image, JPEGCodec, PixelFormat, PNGCodec, QOICodec, TIFFCodec};
+import Library.Testing.Expect;
+import ImageTests.{MadeBytes, MadeJPEG, MadePNG, MadeTIFF};
+
+@test void aTiffIsUnpackedOnlyAsFarAsItsImageGoes() {
+	Vector<f64> values = valuesOf(3, 40, 1, (x, y, _c) => f64((y * 3 + x) * 7 % 256));
+	MemoryRange<u8> whole = tiff(3, 40, values, 8, 1, TIFFLayout(compression = TIFF_DEFLATE, tileWidth = 16, tileHeight = 64));
+	// The image needs 40 of the tile's 64 rows, and the data stops in the middle of the others.
+	MemoryRange<u8> rows = zeros(40 * 16);
+	for (i64 i = 0; i < 120; i += 1) {
+		rows[i / 3 * 16 + i % 3] = u8(i * 7 % 256);
+	}
+	MemoryRange<u8> packed = Zlib.compress(joined([rows, Noise(1).bytes(24 * 16)]));
+	Image image = TIFFCodec.decode(withBlocks(whole, [packed.sliceTo(packed.length - 200)]));
+	Expect.equal(f"{image.width} x {image.height}", "3 x 40");
+	for (i64 i = 0; i < 120; i += 1) {
+		Expect.equal(i64(image.bytes[i]), i * 7 % 256, f"pixel {i}");
+	}
+}
+
+@test(timeoutMs = 60000) void aTiffUnpacksToALimit() {
+	// 30 tiles of 100,000,000 columns and one row, for an image with one column.
+	MemoryRange<u8> tall = tiff(1, 30, valuesOf(1, 30, 1, (_x, _y, _c) => 9.0), 8, 1, TIFFLayout(compression = TIFF_DEFLATE, tileWidth = 16, tileHeight = 1));
+	MemoryRange<u8> wide = withBlocks(tall, [Zlib.compress(zeros(100000000))]);
+	Expect.lessThan(wide.length, 2000000);
+	i64 at = entryOf(wide, 322);
+	MemoryRange<u8> file = replaced(wide, at, at + 12, joined([le16([322, 4]), le32([1, 100000000])]));
+	Expect.throws(() => {
+		TIFFCodec.decode(file);
+	}, "TIFF: its strips and tiles unpack to more than 268435456 bytes");
+}
+
+/// How often the reader asks for memory.
+i64 allocations(MemoryRange<u8> file) {
+	i64 before = Runtime.allocationCount();
+	TIFFCodec.decode(file);
+	return Runtime.allocationCount() - before;
+}
+
+@test void thePredictorOfATiffIsReadOnce() {
+	Vector<f64> values = valuesOf(4, 200, 1, (x, y, _c) => f64((y * 4 + x) % 256));
+	i64 one = allocations(tiff(4, 200, values, 8, 1, TIFFLayout(compression = TIFF_LZW, rows = 100)));
+	i64 many = allocations(tiff(4, 200, values, 8, 1, TIFFLayout(compression = TIFF_LZW, rows = 1)));
+	i64 plain = allocations(tiff(4, 200, values, 8, 1, TIFFLayout(compression = TIFF_PACK_BITS, rows = 1)));
+	// LZW needs two tables. PackBits has no predictor, and allocates only what every strip needs.
+	Expect.lessOrEqual((many - one - plain + one) / 198, 2);
+}
+
+/// The beginning of a QOI, and the 8 bytes of its end after some that don't matter.
+MemoryRange<u8> qoiOf(i64 width, i64 height, i64 channels, MemoryRange<u8> pixels) {
+	return joined(["qoif".toBytes(), be32([width, height]), bytesOf([channels, 0]), pixels, bytesOf([0, 0, 0, 0, 0, 0, 0, 1])]);
+}
+
+@test void aSizeThatNoImageCanHaveIsAnErrorOfTheFile() {
+	Function<void(string, Function<Image()>)> refuses = (name, decode) => {
+		try {
+			decode();
+		} catch (FormatError error) {
+			return;
+		}
+		Expect.fail(f"{name} was read");
+	};
+	refuses("a wide QOI", () => QOICodec.decode(qoiOf(70000, 1, 4, zeros(30))));
+	refuses("a tall QOI", () => QOICodec.decode(qoiOf(1, 4000000000, 3, zeros(30))));
+	refuses("a wide PNG", () => PNGCodec.decode(png(70000, PNG_GRAY, [zeros(70000)])));
+	MemoryRange<u8> small = tiff(4464, 1, valuesOf(4464, 1, 1, (_x, _y, _c) => 0.0), 8, 1);
+	i64 at = entryOf(small, 256);
+	refuses("a wide TIFF", () => TIFFCodec.decode(replaced(small, at, at + 12, joined([le16([256, 4]), le32([1, 70000])]))));
+}
+
+@test(timeoutMs = 60000) void aPngPhotoIsReadWithTheDefaultLimit() {
+	i64 bytes = 4200 * 4200 * 4;
+	MemoryRange<u8> file = joined([pngHead(4200, 4200, PNG_RGBA), chunk("IDAT", Zlib.compress(zeros(bytes + 4200))), pngEnd()]);
+	Expect.equal(PNGCodec.decode(file).bytes.length, bytes);
+}
+
+/// What reading a file with a limit says, and how many bytes it asked for.
+string limited(MemoryRange<u8> file, i64 most) {
+	try {
+		return Image.decode(file, most).problem || "whole";
+	} catch (OutOfMemory error) {
+		return f"{error.message()} ({error.requested})";
+	} catch (InvalidArgumentError error) {
+		return error.message();
+	}
+}
+
+@test void anErrorNamesTheLimitAndWhatWasNeeded() {
+	MemoryRange<u8> one = jpeg([flat(64, 64), flat(64, 64), flat(64, 64)]);
+	MemoryRange<u8> many = jpeg([flat(64, 64), flat(64, 64), flat(64, 64)], JPEGLayout(progressive = true));
+	Vector<MemoryRange<u8>> rows = [];
+	for (i64 y = 0; y < 64; y += 1) {
+		rows.push(zeros(64));
+	}
+	MemoryRange<u8> gray = png(64, PNG_GRAY, rows);
+	MemoryRange<u8> strip = tiff(64, 64, valuesOf(64, 64, 1, (_x, _y, _c) => 1.0), 8, 1);
+	MemoryRange<u8> tiles = tiff(20, 20, valuesOf(20, 20, 1, (_x, _y, _c) => 1.0), 8, 1, TIFFLayout(tileWidth = 64, tileHeight = 16));
+	// 66 runs of 62 pixels, and one of 4.
+	Vector<i64> runs = [];
+	runs.resize(66, 0xFD);
+	runs.push(0xC3);
+	MemoryRange<u8> qoi = qoiOf(64, 64, 4, bytesOf(runs));
+	for most in [i64(0), -1] {
+		// Each codec says it for itself: `Image.decode` only finds the kind of the file.
+		Vector<Function<void()>> calls = [
+			() => {
+				JPEGCodec.decode(one, most);
+			}, () => {
+				JPEGCodec.decode(many, most);
+			}, () => {
+				PNGCodec.decode(gray, most);
+			},
+			() => {
+				TIFFCodec.decode(strip, most);
+			}, () => {
+				QOICodec.decode(qoi, most);
+			}, () => {
+				JPEGCodec.decodeLossless(one, most);
+			},
+		];
+		for call in calls {
+			Expect.throws(call, "maxBytes must be positive");
+		}
+	}
+	Function<string(string, i64)> image = (kind, size) => f"{kind}: the image takes {size} bytes, and maxBytes allows 4095 ({size})";
+	Expect.equal(limited(one, 4095), image("JPEG", 16384));
+	Expect.equal(limited(many, 4095), image("JPEG", 16384));
+	Expect.equal(limited(gray, 4095), image("PNG", 4096));
+	Expect.equal(limited(strip, 4095), image("TIFF", 4096));
+	Expect.equal(limited(qoi, 4095), image("QOI", 16384));
+	Function<string(string, i64)> work = (kind, size) => f"{kind}: decoding takes {size} bytes besides the image, and maxBytes allows {size - 1} ({size})";
+	Expect.equal(limited(one, 16384), "whole");
+	Expect.equal(limited(many, 26111), work("JPEG", 26112));
+	Expect.equal(limited(many, 26112), "whole");
+	Expect.equal(limited(gray, 4096), "whole");
+	Expect.equal(limited(strip, 4096), "whole");
+	Expect.equal(limited(qoi, 16384), "whole");
+	Expect.equal(limited(tiles, 1023), work("TIFF", 1024));
+	Expect.equal(limited(tiles, 1024), "whole");
+}

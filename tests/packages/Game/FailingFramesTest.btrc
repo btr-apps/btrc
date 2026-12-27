@@ -21,7 +21,7 @@ import Library.Game.SceneRenderer;
 import Library.Geometry.Camera3D;
 import Library.Geometry.{Bounds, Quaternion, Transform};
 import Library.Geometry.{Camera2D, Camera3D, Frustum};
-import Library.Testing.Test;
+import Library.Testing.{Expect, Test};
 
 const i32 SIZE = 64;
 
@@ -74,7 +74,9 @@ Red drawSquare(f32x4x4 matrix, f32x3 center, f32 half) {
 			f32x2 c = corner(inp.vertexId) * half;
 			out.position = matrix * f32x4(center.x + c.x, center.y + c.y, center.z, 1.0);
 		});
-		sw.registerPixelShader("p", (SoftwareFragmentInput inp) => { inp.emit(f32x4(1.0, 0.0, 0.0, 1.0)); });
+		sw.registerPixelShader("p", (SoftwareFragmentInput inp) => {
+			inp.emit(f32x4(1.0, 0.0, 0.0, 1.0));
+		});
 		GPURenderPipeline pipe = dev.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware("v", GPUShaderStage.Vertex), ShaderModule.fromSoftware("p", GPUShaderStage.Pixel), label = "p"));
 		try {
 			GPUTexture rt = dev.createTexture(SIZE, SIZE, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC);
@@ -86,9 +88,15 @@ Red drawSquare(f32x4x4 matrix, f32x3 center, f32 half) {
 				enc.endRenderPass();
 				dev.queue.submit(enc.finish());
 				return redOf(rt);
-			} finally { rt.close(); }
-		} finally { pipe.close(); }
-	} finally { dev.close(); }
+			} finally {
+				rt.close();
+			}
+		} finally {
+			pipe.close();
+		}
+	} finally {
+		dev.close();
+	}
 }
 
 /// A target to draw scenes on, and the pipeline that `place` gives every square.
@@ -130,7 +138,9 @@ void onDevice(SoftwareBackend sw, Function<void(Stage)> body) {
 			f32x2 c = corner(inp.vertexId) * f32(0.5);
 			out.position = camera * (world * f32x4(c.x, c.y, 0.0, 1.0));
 		});
-		sw.registerPixelShader("p", (SoftwareFragmentInput inp) => { inp.emit(f32x4(1.0, 0.0, 0.0, 1.0)); });
+		sw.registerPixelShader("p", (SoftwareFragmentInput inp) => {
+			inp.emit(f32x4(1.0, 0.0, 0.0, 1.0));
+		});
 		Vector<VertexBufferLayoutDesc> layouts = [SceneRenderer.instanceLayout()];
 		Vector<VertexAttributeDesc> attributes = SceneRenderer.instanceAttributes(0);
 		GPURenderPipeline pipe = dev.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware("v", GPUShaderStage.Vertex), ShaderModule.fromSoftware("p", GPUShaderStage.Pixel), vertexLayouts = layouts, vertexAttributes = attributes, label = "p"));
@@ -138,9 +148,15 @@ void onDevice(SoftwareBackend sw, Function<void(Stage)> body) {
 			GPUTexture target = dev.createTexture(SIZE, SIZE, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC);
 			try {
 				body(Stage(dev, pipe, target));
-			} finally { target.close(); }
-		} finally { pipe.close(); }
-	} finally { dev.close(); }
+			} finally {
+				target.close();
+			}
+		} finally {
+			pipe.close();
+		}
+	} finally {
+		dev.close();
+	}
 }
 
 Handle<Entity> place(Scene scene, Stage stage, f32x3 at, i32 vertices = 6, i32 sortKey = 0) {
@@ -161,9 +177,15 @@ Camera3D front() {
 class LateBackend extends SoftwareBackend {
 	public i64 done = 0;
 
-	public LateBackend() { super(); }
-	public override i64 pollCompletedFence() { return self.done; }
-	public override i64? finishedNs(i64 ticket) { return ticket <= self.done ? super.finishedNs(ticket) : null; }
+	public LateBackend() {
+		super();
+	}
+	public override i64 pollCompletedFence() {
+		return self.done;
+	}
+	public override i64? finishedNs(i64 ticket) {
+		return ticket <= self.done ? super.finishedNs(ticket) : null;
+	}
 }
 
 /// Renders one frame and says how it ended.
@@ -219,5 +241,24 @@ void check(LateBackend late, Stage stage) {
 		"in flight 3, shown 3, dropped 1", "frame 4", "true",
 	]);
 	LateBackend late = LateBackend();
-	onDevice(late, (Stage stage) => { check(late, stage); });
+	onDevice(late, (Stage stage) => {
+		check(late, stage);
+	});
+}
+
+/// Renders 300 frames at a time that no clock has.
+@test void aTimeThatIsRefusedLeavesTheViewFree() {
+	onStage((Stage stage) => {
+		Scene scene = Scene();
+		Handle<Entity> square = place(scene, stage, f32x3(0.0, 0.0, 0.0));
+		Camera3D cam = front();
+		FrameStream stream = FrameStream(60.0);
+		for (i64 i = 0; i < 300; i += 1) {
+			scene.setPosition(square, f32x3(f32(i) * f32(0.001), 0.0, 0.0));
+			Expect.equal(frame(stage, scene, cam, stream, -1), "refused");
+		}
+		Expect.lessOrEqual(stage.renderer.instanceBufferCount, 1);
+		Expect.equal(stream.inFlightCount + stream.presentedCount + stream.droppedFrameCount, 0);
+		Expect.equal(frame(stage, scene, cam, stream, null), "frame 1");
+	});
 }
