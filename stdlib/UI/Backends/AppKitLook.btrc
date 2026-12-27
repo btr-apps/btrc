@@ -1,7 +1,7 @@
 //! AppKitLook: the colors and fonts that macOS has for what an app says they are for, and what its appearance is.
 
 import Library.Image.Color;
-import Library.UI.Backends.AppKitControls;
+import Library.UI.Backends.{AppKitAreas, AppKitControls};
 import Library.UI.ControlCatalog;
 import Library.UI.Layout.ViewLook;
 import Library.UI.RawAppKit;
@@ -33,7 +33,7 @@ bool barsTakeRoom() {
 /// `NSTableView`, whose style is "inset" on a Mac, and the font is the one of the title in an `NSAlert`.
 ViewLook appKitViewLook() {
 	f64 barRoom = barsTakeRoom() ? NSScroller_scrollerWidthForControlSize_scrollerStyle(NSControlSizeRegular(), NSScrollerStyleLegacy()) : 0.0;
-	return ViewLook(padding = 16.0, smallCorner = 6.0, mediumCorner = 10.0, largeCorner = 16.0, barRoom = barRoom, rowMargin = 16.0, selectionMargin = 10.0, questionFont = Font.Headline);
+	return ViewLook(padding = 16.0, smallCorner = 6.0, mediumCorner = 10.0, largeCorner = 16.0, barRoom = barRoom, rowMargin = 16.0, selectionMargin = 10.0, questionFont = Font.Headline, areaInsets = appKitAreaInsets());
 }
 
 /// Maps `ThemeMode` to a macOS `NSAppearance` (`Aqua`, `DarkAqua`, or `AccessibilityHighContrastDarkAqua` with `DarkAqua` fallback).
@@ -211,17 +211,19 @@ class AppKitColors {
 }
 
 /// The font of macOS for what a text is for, or one in the size and weight of the app's own. A family of the app's own takes the place of
-/// the system's, if there is one of that name.
+/// the system's, if macOS has one of that name or the app brings it.
 NSFont? appKitFontOf(TextFont wanted) {
 	NSFont? system = systemFontOf(wanted);
 	string? family = wanted.family;
-	NSFontManager? fonts = family != null ? NSFontManager_sharedFontManager() : null;
-	NSFont? own = null;
-	if (system != null && family != null && fonts != null) {
-		own = NSFontManager_fontWithFamily_traits_weight_size(fonts, makeAppKitString(family), 0, NSFontManager_weightOfFont(fonts, system), NSFont_pointSize(system));
-	}
+	NSFont? own = system != null && family != null ? fontInFamily(system, family) : null;
 	NSFont? font = own || system;
 	return font != null && wanted.hasEqualDigits ? withEqualDigits(font) : font;
+}
+
+/// The font of `family` with the size and the weight of `font`, or null when macOS knows no such family.
+NSFont? fontInFamily(NSFont font, string family) {
+	NSFontManager? fonts = NSFontManager_sharedFontManager();
+	return fonts != null ? NSFontManager_fontWithFamily_traits_weight_size(fonts, makeAppKitString(family), 0, NSFontManager_weightOfFont(fonts, font), NSFont_pointSize(font)) : null;
 }
 
 /// `font` with digits that are equally wide, or as it is when it has none.

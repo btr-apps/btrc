@@ -1,0 +1,17 @@
+//! Main: an app with two windows, which keeps no variable for either. It opens the second one by itself.
+
+import Library.Core.Concurrency.MainQueue;
+import Library.UI.View.UI;
+import TwoWindows.Page;
+
+void main() {
+	MainQueue<i64>? steps = null;
+	UI.run((commands) => {
+		MainQueue<i64> values = MainQueue<i64>((_step) => {
+			commands.execute("window.new");
+		});
+		steps = values;
+		values.sender.send(1);
+		return [UI.window("First", 320.0, 120.0).body(page("first"))];
+	}, newWindow = (_commands) => UI.window("Second", 320.0, 120.0).body(page("second")));
+}

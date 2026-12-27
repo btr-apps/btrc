@@ -2,7 +2,7 @@
 //! `ControlHost`, `Commands`, `Keymap` and `GestureRecognizer`.
 
 import Library.Core.Memory.Runtime;
-import Library.Commands.{Command, Commands};
+import Library.Commands.{Command, CommandDialogs, Commands};
 import Library.Core.Collections.Handle;
 import Library.Core.Concurrency.{JobQueue, MainQueue, WriteWatchers};
 import Library.Core.Data.JSON;
@@ -147,28 +147,42 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	/// Lets the commands ask their questions and tell their errors in this window. Of the windows of an app, that is the one that
 	/// was used last.
 	void takeCommands() {
-		self.commands.askFirst = (command, run) => {
+		CommandDialogs dialogs = self.commands.dialogs;
+		dialogs.askFirst = (command, run) => {
 			@weak(self)?.askBefore(command, run);
 		};
-		self.commands.askArguments = (command, run) => {
+		dialogs.askArguments = (command, run) => {
 			@weak(self)?.askForArguments(command, run);
 		};
-		self.commands.askFiles = (title, endings, isSeveral, isFolders, chosen) => {
+		dialogs.askFiles = (title, endings, isSeveral, isFolders, chosen) => {
 			FilePickerOptions options = FilePickerOptions(title, !isFolders, isFolders, isSeveral, endings);
 			return FilePicker.open(options, chosen);
 		};
-		self.commands.showError = (command, error) => {
+		dialogs.showError = (command, error) => {
 			@weak(self)?.tell(command, error);
 		};
-		self.commands.hasDialog = () => {
+		dialogs.hasDialog = () => {
 			return @weak(self).host.hasDialog == true;
 		};
+		self.commands.hasTypedStep = (isRedo) => @weak(self)?.typedIn(isRedo) != null;
+		self.commands.takeTypedStep = (isRedo) => @weak(self)?.typedIn(isRedo)?.takeTypedStep(isRedo) == true;
 		self.commands.previewsKept = () => {
 			UISession? session = @weak(self);
 			if (session != null) {
 				session.host.endSliderGesture();
 			}
 		};
+	}
+
+	/// The backend, if it can take back what a person has typed in the field that they change now, or for `isRedo` write it again. What the field
+	/// had before is a step of the app.
+	private IUITypedSteps? typedIn(bool isRedo) {
+		Handle<View> field = self.host.editedNode;
+		if (!self.host.tree.isValid(field) || !isRedo && self.host.tree.textOf(field) == self.host.textBefore) {
+			return null;
+		}
+		IUITypedSteps? typed = self.backend as IUITypedSteps?;
+		return typed != null && typed.hasTypedStep(isRedo) ? typed : null;
 	}
 
 	/// How many pictures a second the display shows that the window is on.
@@ -205,8 +219,9 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 
 	/// Asks whether `command` should run.
 	private void askBefore(Command command, @ui Function<void()> run) {
-		Answer yes = Answer(command.label, command.destructive ? AnswerRole.Destroys : AnswerRole.Usual);
-		self.ask(Question(f"{command.label}?", command.description, [Answer("Cancel", AnswerRole.Cancel), yes], (place) => {
+		string label = self.commands.labelOf(command.name, command.label);
+		Answer yes = Answer(label, command.destructive ? AnswerRole.Destroys : AnswerRole.Usual);
+		self.ask(Question(f"{label}?", command.description, [Answer("Cancel", AnswerRole.Cancel), yes], (place) => {
 			if (place == 1) {
 				run();
 			}
@@ -216,8 +231,9 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	/// Asks for what `command` needs, in a dialog with a field for each of its parameters.
 	private void askForArguments(Command command, @ui Function<void(Map<string, JSONValue>, Map<string, SecretText>)> run) {
 		ArgumentsForm form = ArgumentsForm(command);
-		Answer yes = Answer(command.label, command.destructive ? AnswerRole.Destroys : AnswerRole.Usual);
-		self.ask(Question(command.label, command.description, [Answer("Cancel", AnswerRole.Cancel), yes], (place) => {
+		string label = self.commands.labelOf(command.name, command.label);
+		Answer yes = Answer(label, command.destructive ? AnswerRole.Destroys : AnswerRole.Usual);
+		self.ask(Question(label, command.description, [Answer("Cancel", AnswerRole.Cancel), yes], (place) => {
 			if (place == 1) {
 				run(form.arguments, form.secrets);
 			}
@@ -290,7 +306,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 			Console.printError(f"'{command.label}' failed while its window closed: {error}");
 			return;
 		}
-		self.ask(Question(f"{command.label} didn't work", error, [Answer("OK")], (_place) => {}));
+		self.ask(Question(f"{self.commands.labelOf(command.name, command.label)} didn't work", error, [Answer("OK")], (_place) => {}));
 	}
 
 	/// Hears that a state was written which the window shows.
@@ -578,12 +594,16 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		}
 		self.host.focus.follow(self.host);
 		bool isInFront = self.host.focus.isInFront(self.host, self.host.editedNode);
-		bool edited = self.host.cancelTextEditing();
+		// What a person has written in several lines isn't thrown away with one key.
+		Handle<View> field = self.host.editedNode;
+		bool isArea = self.host.tree.isValid(field) && self.host.tree.kindOf(field) == ControlKind.TextArea;
+		bool edited = isArea ? self.host.endTextEditing() : self.host.cancelTextEditing();
 		return edited && !isInFront || self.host.focus.dismiss(self.host) || edited;
 	}
 
 	/// Clicks the node that has the focus, as Space and Return do. In a field, Return ends the change of its text, and runs what the field submits.
-	private bool activateFocused() {
+	/// In one of several lines it's a new line, and Return with Command or Ctrl does that.
+	private bool activateFocused(bool isFromArea = false) {
 		if (self.host.focus.isSystemAsking) {
 			Question? question = self.question;
 			i64? usual = question != null ? question.usualPlace : null;
@@ -595,6 +615,9 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		}
 		ControlKind kind = self.host.tree.kindOf(focused);
 		if (controlIsTyped(kind)) {
+			if (isFromArea != (kind == ControlKind.TextArea)) {
+				return false;
+			}
 			bool isEnded = self.host.endTextEditing();
 			return submitFrom(self.host, focused) || isEnded;
 		}
@@ -652,7 +675,9 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 			case KeyDispatchOutcome.Activate:
 				return self.activateFocused() || self.host.dispatchKey(pressed);
 			case KeyDispatchOutcome.Unhandled:
-				return self.host.dispatchKey(pressed) || self.scrollByKey(pressed);
+				KeyChord? submit = KeyChord.parse("Primary+Return");
+				bool submits = submit != null && pressed == submit;
+				return self.host.dispatchKey(pressed) || submits && self.activateFocused(true) || self.scrollByKey(pressed);
 			default:
 				return true;
 		}
@@ -862,11 +887,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		self.isClosed = true;
 		self.isClosing = true;
 		self.host.commands = null;
-		self.commands.askFirst = null;
-		self.commands.askArguments = null;
-		self.commands.askFiles = null;
-		self.commands.showError = null;
-		self.commands.hasDialog = null;
+		self.commands.dialogs.clear();
 		try {
 			for question in self.waiting {
 				question.withdraw();
@@ -882,7 +903,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		try {
 			Handle<View> rootH = self.host.root;
 			if (self.host.tree.isValid(rootH)) {
-				self.host.destroySubtree(rootH);
+				self.host.dropSubtree(rootH);
 			}
 		} catch (IError ignored) {}
 		try {

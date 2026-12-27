@@ -236,7 +236,7 @@ public class AccessibilityTree {
 				return AccessibleRole.Disclosure;
 			case ControlKind.Switch:
 				return AccessibleRole.Switch;
-			case ControlKind.TextField:
+			case ControlKind.TextField, ControlKind.TextArea:
 				return AccessibleRole.TextField;
 			case ControlKind.SearchField:
 				return AccessibleRole.SearchField;
@@ -289,10 +289,10 @@ public class AccessibilityTree {
 		}
 		ViewTree tree = self.host.tree;
 		switch (tree.kindOf(part.node)) {
-			case ControlKind.TextField, ControlKind.SearchField:
+			case ControlKind.TextField, ControlKind.SearchField, ControlKind.TextArea:
 				return tree.textOf(part.node);
 			case ControlKind.PasswordField:
-				SecretText? secret = secretOf(self.host, part.node);
+				SecretText? secret = secretOf(tree, part.node);
 				return secret == null ? "" : "\u{2022}".repeat(charactersIn(secret.bytes));
 			case ControlKind.Picker, ControlKind.SegmentedControl:
 				return tree.chosenOptionOf(part.node);

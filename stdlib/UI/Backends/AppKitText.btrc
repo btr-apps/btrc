@@ -6,7 +6,7 @@
 import Library.Core.Bytes.Hash;
 import Library.Core.Collections.{Handle, HandleMap};
 import Library.Geometry.Rect;
-import Library.UI.Backends.{AppKitBackend, AppKitControls, AppKitLook};
+import Library.UI.Backends.{AppKitAreas, AppKitBackend, AppKitControls, AppKitFonts, AppKitLook};
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
 import Library.UI.Layout.TextMeasurer;
@@ -189,6 +189,7 @@ class AppKitTextMeasurer implements ITextMeasurer {
 	private const bool isMirrored;
 
 	AppKitTextMeasurer() {
+		BroughtFonts.tell();
 		self.isMirrored = systemDirection() == Direction.RightToLeft;
 	}
 
@@ -226,6 +227,9 @@ class AppKitTextMeasurer implements ITextMeasurer {
 
 	/// AppKit says it for a control that is as high as it likes to be.
 	@ui public f64? baselineOf(ViewTree tree, Handle<View> control, f64 height) {
+		if (tree.kindOf(control) == ControlKind.TextArea) {
+			return areaBaselineOf(tree.fontOf(control));
+		}
 		NSView? view = self.backend?.viewOf(control);
 		if (view == null || Math.abs(Math.ceil(NSView_intrinsicContentSize(view).height) - height) >= 1.0) {
 			return null;

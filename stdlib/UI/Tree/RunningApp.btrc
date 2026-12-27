@@ -82,7 +82,7 @@ class RunningApp implements IKeptByProgram {
 			self.offerWindow(freeShortcut(self.commands, ["Primary+N", "Primary+Shift+N"]));
 		}
 		addCopyPaste(self.commands, () => @weak(self).used.copyPaste);
-		MenuBar bar = MenuBar(self.commands, () => @weak(self).used.backend as IUITypedSteps?);
+		MenuBar bar = MenuBar(self.commands);
 		self.bar = bar;
 		bar.install();
 		for window in wanted {

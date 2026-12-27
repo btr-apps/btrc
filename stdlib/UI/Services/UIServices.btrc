@@ -124,6 +124,13 @@ public interface IContentClipboard {
 	void writeContent(Content content, @ui Function<void(string)> answer);
 }
 
+/// A system that can open an address outside of the app.
+public interface ILinkOpener {
+	/// Opens `address` in the person's browser, mail program or phone, and gives `answer` the error, or "" once the system has it. `Links` has
+	/// checked how it begins, and that it has no spaces.
+	void openLink(string address, @ui Function<void(string)> answer);
+}
+
 /// The one application object of the program, which the program keeps.
 class ApplicationPlace implements IKeptByProgram {
 	const IUIApplication system;

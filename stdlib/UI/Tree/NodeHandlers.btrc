@@ -15,9 +15,8 @@ class NodeHandlers {
 	@ui Function<void(Handle<View>)>? doubleClick = null;
 	@ui Function<void(Handle<View>, string)>? text = null;
 	@ui Function<void(Handle<View>, string, bool)>? textEnd = null;
-	/// Hears what a person types into a password field, and what the field has now.
+	/// Hears what a person types into a password field.
 	@ui Function<void(SecretText)>? typed = null;
-	SecretText? secret = null;
 	/// What Return runs in a field.
 	@ui Function<void()>? submit = null;
 	@ui Function<void(Handle<View>, Drag)>? drag = null;
@@ -25,8 +24,8 @@ class NodeHandlers {
 	Axis along = Axis.Both;
 	/// Takes all points of a drag, in place of `drag`.
 	@ui Function<void(Stroke)>? stroke = null;
-	/// What a press does before it's a click or a drag.
-	PressTaker? press = null;
+	/// What a press does before it's a click or a drag, one for each button.
+	Vector<PressTaker>? presses = null;
 	@ui Function<void(Handle<View>, f64, DragPhase)>? slider = null;
 	@ui Function<void(Handle<View>, bool)>? toggle = null;
 	@ui Function<void(Handle<View>, i64)>? select = null;
@@ -77,8 +76,21 @@ class NodeHandlers {
 		return "";
 	}
 
-	bool hasUse(PointerUse use) {
-		return use == PointerUse.Press ? self.press != null : self.drag != null || self.stroke != null;
+	/// What `button` does with the node when it's pressed, or null when nobody asks for it.
+	PressTaker? pressOf(MouseButton button) {
+		Vector<PressTaker>? presses = self.presses;
+		if (presses != null) {
+			for each in presses {
+				if (each.button == button) {
+					return each;
+				}
+			}
+		}
+		return null;
+	}
+
+	bool hasUse(PointerUse use, MouseButton button) {
+		return use == PointerUse.Press ? self.pressOf(button) != null : self.drag != null || self.stroke != null;
 	}
 
 	/// The handler of a click, or of a double click.

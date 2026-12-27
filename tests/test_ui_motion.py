@@ -24,7 +24,7 @@ BACKEND = test_ui_contract.RENEWED[:test_ui_contract.RENEWED.index("void main()"
 	}""").replace(
     "public void arrangeNode(Handle<View> _handle, f64 _x, f64 _y, f64 _width, f64 _height) {}",
     "public void arrangeNode(Handle<View> handle, f64 _x, f64 _y, f64 width, f64 height) { self.sizes[handle] = Size(width, height); }").replace(
-    "public bool reducesMotion { get => false; }", "public bool reducesMotion { get => self.isCalm; }").replace(
+    "public Person person { get => Person(); }", "public Person person { get => Person(lessMotion = self.isCalm); }").replace(
     "@noThrow public void askForFrame() {}", "@noThrow public void askForFrame() { self.asked += 1; }") + """
 const f64 FRAME = 1.0 / 120.0;
 

@@ -140,7 +140,7 @@ public class ViewTree {
 	@inline @ui void markDirtySlot(i64 slot, u64 mask) {
 		self.storage.dirtyMasks[slot] = self.storage.dirtyMasks[slot] | mask;
 		self.layoutChanges += (mask & PROP_BIT_LAYOUT) != 0 ? 1 : 0;
-		if ((mask & SIZING_BITS) != 0 && ((mask & SIZING_BITS) != PROP_BIT_TEXT || !controlIsTyped(self.storage.kinds[slot]))) {
+		if ((mask & SIZING_BITS) != 0 && ((mask & SIZING_BITS) != PROP_BIT_TEXT || !controlIsTyped(self.storage.kinds[slot]) || self.storage.kinds[slot] == ControlKind.TextArea)) {
 			self.storage.forgetText(slot);
 		}
 		if (self.storage.inDirty[slot] == 0) {

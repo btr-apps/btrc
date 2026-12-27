@@ -49,16 +49,16 @@ public class CopyPaste {
 				Content? content = self.given(false);
 				return content != null && self.canMove(content);
 			case COPY:
-				return self.canGive;
+				return self.isInText || self.canGive;
 			default:
-				return self.host.handlers[self.host.focusedHandle].lead != null;
+				return self.isInText || self.host.handlers[self.host.focusedHandle].lead != null;
 		}
 	}
 
 	/// Does the command called `name`, and returns what the rest of it does later.
 	Run start(string name) {
 		TextEdit edit = name == CUT ? TextEdit.Cut : name == COPY ? TextEdit.Copy : name == PASTE ? TextEdit.Paste : TextEdit.SelectAll;
-		if (self.isInField) {
+		if (self.isInField || self.isInText && (edit == TextEdit.Copy || edit == TextEdit.SelectAll)) {
 			self.fields?.editText(edit);
 			return ended();
 		}
@@ -110,6 +110,14 @@ public class CopyPaste {
 
 	/// What the system does in a field, or null where it only does that by its own keys.
 	private IUITextEditing? fields { get => self.session.backend as IUITextEditing?; }
+
+	/// Whether a person selects the text of a label now, which they can copy.
+	private bool isInText {
+		get {
+			IUITextEditing? fields = self.fields;
+			return fields != null && fields.isInText;
+		}
+	}
 
 	/// What the keys act on in the list `node`, or null if it isn't a list with a selection.
 	private ItemLead? leadOf(Handle<View> node, bool shows) {

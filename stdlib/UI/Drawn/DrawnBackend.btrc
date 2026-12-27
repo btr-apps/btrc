@@ -825,6 +825,8 @@ public class DrawnBackend implements IUIBackend, IUIDrawnControls, IUIDrawnConte
 		return session != null && field != null && keys != null && !field.edit.isComposing && self.typing.pressInField(session, field, keys);
 	}
 
+	public bool isInText { get => false; }
+
 	public bool hasTypedStep(bool isRedo) {
 		return self.typing.typedInto.edit?.canGoBack(isRedo) == true;
 	}

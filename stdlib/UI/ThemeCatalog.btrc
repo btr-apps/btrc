@@ -28,8 +28,9 @@ public struct TextFont {
 	/// In points, for a person who hasn't chosen larger text. For a role it's what we draw in a window of our own.
 	public const f64 size;
 	public const FontWeight weight;
-	/// The family of the font, such as `Avenir Next`, or null for the system's, which also counts when there is no such family here. With
-	/// a `role`, the size and the weight are still the system's.
+	/// The family of the font, such as `Avenir Next`, or null for the system's, which also counts when there is no such family here. The app
+	/// can bring it: `files = ["Inter.ttf"]` under [app] in its btrc.toml, and then `Inter` is a family as any other. With a `role`, the
+	/// size and the weight are still the system's.
 	public const string? family;
 	/// Whether all digits are equally wide, so that a number that changes keeps its place.
 	public const bool hasEqualDigits;

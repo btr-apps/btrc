@@ -456,7 +456,7 @@ class DrawnControls {
 		if (field != null) {
 			texts = [field.arrange(texts[0], self.appearance, self.setter, state)];
 		} else if (tree.kindOf(node) == ControlKind.PasswordField && !texts[0].isQuiet) {
-			SecretText? secret = secretOf(host, node);
+			SecretText? secret = secretOf(tree, node);
 			texts = [texts[0].saying(secret == null ? "" : dotsFor(secret))];
 		}
 		WordChange? change = isLabel ? self.changeOf(host, node, texts[0]) : null;

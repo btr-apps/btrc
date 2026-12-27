@@ -16,8 +16,7 @@ import Library.UI.Items.ItemLayout;
 import Library.UI.Layout.TextLines;
 import Library.UI.Layout.{FormLook, LayoutAlign, TextMeasurer, ViewLook};
 import Library.UI.Services.{FallbackServices, Menu, UIServices};
-import Library.UI.Theme;
-import Library.UI.ThemeCatalog;
+import Library.UI.{Person, Theme, ThemeCatalog};
 import Library.UI.Tree.{ControlHost, Session, ViewTree};
 import Library.UI.View.{UI, View, Window};
 
@@ -30,6 +29,7 @@ class Families implements ITextMeasurer {
 	@ui public f64 textScale { get => 1.0; }
 	@ui public Size sizeOfControl(ViewTree tree, Handle<View> control) { return desktopControlSize(tree, control, (text, font) => drawnAs(text, font)); }
 	@ui public TextExtent measure(Handle<View> _label, string text, TextFont font) { return drawnAs(text, font); }
+	@ui public f64? baselineOf(ViewTree _tree, Handle<View> _control, f64 _height) { return null; }
 	@ui public i64 countLines(Handle<View> _label, string text, TextFont font, f64 width) {
 		return countTextLines(text, i64(width / drawnAs("a", font).width + 0.001));
 	}
@@ -59,8 +59,7 @@ class Told implements IUIBackend {
 	public Color colorOf(Ink ink) { return themeColor(ThemeMode.Dark, ink); }
 	public FormLook formLook { get => desktopFormLook(); }
 	public ViewLook viewLook { get => ViewLook(); }
-	public bool reducesMotion { get => false; }
-	public bool hasHighContrast { get => false; }
+	public Person person { get => Person(); }
 	public void useTheme(Theme? _theme) {}
 	public void resizeSurface(f64 _width, f64 _height) {}
 	public void setBackingScale(f64 _scale) {}

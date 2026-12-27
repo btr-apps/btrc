@@ -9,7 +9,7 @@ import Library.Core.Collections.{Handle, HandleMap};
 import Library.Core.Concurrency.MainQueue;
 import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
-import Library.UI.Backends.{AppKitCapture, AppKitControls, AppKitDrags, AppKitDrawing, AppKitFields, AppKitForm, AppKitFrames, AppKitInput, AppKitLook, AppKitPeers, AppKitQuestion, AppKitReader, AppKitText, AppKitWake, AppKitWindow, UIBackend};
+import Library.UI.Backends.{AppKitAreas, AppKitCapture, AppKitControls, AppKitDrags, AppKitDrawing, AppKitFields, AppKitForm, AppKitFrames, AppKitInput, AppKitLook, AppKitPeers, AppKitQuestion, AppKitReader, AppKitText, AppKitWake, AppKitWindow, UIBackend};
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.Inspection;
@@ -28,10 +28,11 @@ const u64 APPKIT_EVENT_MASK_ANY = 0xFFFFFFFFFFFFFFFF;
 const i64 DEFAULT_PUMP_EVENT_LIMIT = 64;
 
 /// The windows and controls of macOS.
-public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, IUIMenuButtons, IFrameCapture {
+public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, IUITypedSteps, IUIMenuButtons, IFrameCapture {
 	private const AppKitQuestion alert = AppKitQuestion();
 	HandleMap<View, NodePeer> peers = HandleMap<View, NodePeer>();
 	HandleMap<View, NodePlace> places = HandleMap<View, NodePlace>();
+	const AppKitAreas areas = AppKitAreas();
 	const ObjcSel action = actionSelector();
 	AppKitWindow? hostWindow = null;
 	/// Who gets what a person does in the window.
@@ -377,16 +378,23 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 		return slot >= 0 && slot < self.peers.slotCount ? self.peers.handleAt(slot) : Handle();
 	}
 
+	/// The node of the field in which `editor` takes the keys, or none.
+	Handle<View> nodeOfEditor(NSView editor) {
+		NSView? field = NSText_isFieldEditor(editor) ? NSText_delegate(editor) : null;
+		return field != null ? self.nodeOf(field) : self.areas.nodeOf(editor);
+	}
+
 	/// Types `text` into the field `handle` in place of its text, through AppKit's editor as from the keyboard. False if it is
 	/// no field of an attached window.
 	public bool typeText(Handle<View> handle, string text) {
 		self.ensureOpen();
 		NSView? field = self.viewOf(handle);
 		AppKitWindow? window = self.hostWindow;
-		if (field == null || !self.isControl(handle) || window == null || window.isClosed) {
+		AppKitArea? area = self.areas.of(handle);
+		if (field == null || area == null && !self.isControl(handle) || window == null || window.isClosed) {
 			return false;
 		}
-		window.focus(field);
+		window.focus(area != null ? area.text : field);
 		NSView? editor = window.editor;
 		if (editor == null) {
 			return false;
@@ -394,6 +402,23 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 		NSText_selectAll(editor, null);
 		NSStandardKeyBindingResponding_insertText(editor, makeAppKitString(text));
 		return true;
+	}
+
+	public bool isInText { get => isOnlyRead(self.hostWindow.editor); }
+
+	public bool hasTypedStep(bool isRedo) {
+		return typedStepsOf(self.hostWindow.editor, isRedo) != null;
+	}
+
+	/// AppKit tells of the new text as after a key.
+	public bool takeTypedStep(bool isRedo) {
+		NSUndoManager? steps = typedStepsOf(self.hostWindow.editor, isRedo);
+		if (steps != null && isRedo) {
+			NSUndoManager_redo(steps);
+		} else if (steps != null) {
+			NSUndoManager_undo(steps);
+		}
+		return steps != null;
 	}
 
 	public bool editText(TextEdit edit) {
@@ -546,46 +571,11 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 		if (host == null || peer == null || !host.tree.isValid(handle)) {
 			return;
 		}
-		ControlKind k = peer.kind;
-		NSView v = peer.view;
-		if (k == ControlKind.Button) {
-			host.dispatchClick(handle);
-		} else if (k == ControlKind.Switch || k == ControlKind.Disclosure) {
-			bool liveOn = (k == ControlKind.Switch ? NSSwitch_state(v) : NSButton_state(v)) != 0;
-			if (host.tree.isChecked(handle) == liveOn) {
-				host.withQuiet(() => {
-					host.tree.setChecked(handle, !liveOn);
-				});
-			}
-			host.dispatchToggle(handle);
-		} else if (k == ControlKind.Slider) {
-			bool isEnd = !isPointerPressed();
-			host.dispatchSlider(handle, NSControl_doubleValue(v), isEnd);
-			self.showNow();
-			if (isEnd) {
-				tellSliderValue(host, handle, v);
-			}
-		} else if (k == ControlKind.Picker) {
-			i64 idx = NSPopUpButton_indexOfSelectedItem(v);
-			if (idx >= 0) {
-				host.dispatchSelect(handle, idx);
-			}
-		} else if (k == ControlKind.SegmentedControl) {
-			i64 idx = NSSegmentedControl_selectedSegment(v);
-			if (idx >= 0) {
-				host.dispatchSelect(handle, idx);
-			}
-		} else if (controlIsTyped(k)) {
-			// A search field also sends its action when its text is cleared.
-			takeText(host, handle, v);
-			if (k == ControlKind.TextField && !self.input.isAfterReturn) {
-				host.endTextEditing();
-			}
-		}
+		self.input.use(self, host, handle, peer.kind, peer.view);
 	}
 
 	/// Shows what has changed while AppKit follows a pointer that is pressed, when no other frame is drawn.
-	private void showNow() {
+	void showNow() {
 		UISession? session = self.session;
 		if (session != null && !session.isClosed) {
 			session.sync();
@@ -600,12 +590,14 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 		if (host == null || field == null || !host.tree.isValid(handle)) {
 			return;
 		}
+		AppKitArea? area = self.areas.of(handle);
+		area?.showHint();
 		NSView? editor = window != null && !window.isClosed ? window.editor : null;
 		if (!isEnd && editor != null && NSTextInputClient_hasMarkedText(editor)) {
 			// An input method composes a character, which isn't typed yet.
 			return;
 		}
-		takeText(host, handle, field);
+		takeText(host, handle, field, area);
 		if (isEnd && host.editedNode == handle) {
 			host.endTextEditing();
 		}
@@ -619,7 +611,7 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 			self.destroyNativeNode(before);
 		}
 		AppKitWindow? hw = self.hostWindow;
-		NSView? made = createNativeControlView(kind, hw != null && !hw.isClosed ? hw.rootView : null);
+		NSView? made = createNativeControlView(kind, hw != null && !hw.isClosed ? hw.rootView : null, handle.slot + 1);
 		if (made == null) {
 			throw PlatformError("AppKit made no view", -1);
 		}
@@ -639,6 +631,9 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 				FormPart? part = FormPart.of(made, kind);
 				part?.show(self.colors);
 				self.peers[handle] = NodePeer(kind, made, null, scroll, canvas, picture, null, part);
+				if (kind == ControlKind.TextArea) {
+					self.areas.add(AppKitArea(handle, made, (isEnd) => @weak(self)?.tellTyping(handle, isEnd)));
+				}
 			} catch (IError error) {
 				canvas?.close();
 				throw error;
@@ -650,7 +645,7 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 			try {
 				@weak(self)?.handleNativeAction(handle);
 			} catch (IError ignored) {}
-		}), controlIsTyped(kind) ? self.typingIn(handle) : null);
+		}), isFieldOfAppKit(kind) ? self.typingIn(handle) : null);
 		try {
 			self.peers[handle] = NodePeer(kind, made, called, null);
 			if (self.colors.isThemed) {
@@ -660,7 +655,6 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 			called.close();
 			throw error;
 		}
-		NSControl_setTag(made, handle.slot + 1);
 		NSControl_setTarget(made, called.target);
 		NSControl_setAction(made, self.action);
 		if (called.typing != null) {
@@ -683,6 +677,7 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 		NodePeer? peer = self.peers.remove(handle);
 		NodePlace? place = self.places.remove(handle);
 		self.labelTexts.forget(handle);
+		self.areas.forget(handle);
 		self.windowNodeHandle = self.windowNodeHandle == handle ? Handle() : self.windowNodeHandle;
 		self.focusShown = self.focusShown == handle ? Handle() : self.focusShown;
 		ScrollPeer? scroll = peer.scroll;
@@ -817,7 +812,8 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 			return;
 		}
 		self.focusShown = isFocused ? handle : Handle();
-		window.focus(isFocused && isInteractiveAppKitControl(peer.kind) ? peer.view : null);
+		AppKitArea? area = self.areas.of(handle);
+		window.focus(!isFocused ? null : area != null ? area.text : isInteractiveAppKitControl(peer.kind) ? peer.view : null);
 	}
 
 	public void updateProps(ViewTree tree, Handle<View> handle, u64 dirtyMask) {
@@ -840,7 +836,10 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 			// The ring took the place of a border.
 			shownBits |= tree.showsFocus(handle) ? 0 : PROP_BIT_BORDER_COLOR;
 		}
-		syncControlVisualProps(self.eventHost, tree, handle, kind, v, shownBits, self.colors);
+		syncControlVisualProps(tree, handle, kind, v, shownBits, self.colors);
+		if (kind == ControlKind.TextArea) {
+			self.areas.of(handle)?.show(tree, dirtyMask, self.colors);
+		}
 		if (kind == ControlKind.Slider && (dirtyMask & PROP_BIT_VALUE) != 0) {
 			tellSliderValue(self.eventHost, handle, v);
 		}

@@ -23,8 +23,7 @@ import Library.UI.Input.Keymap;
 import Library.UI.Inspection;
 import Library.UI.Layout.{FormLook, LayoutAlign, TextMeasurer, ViewLook};
 import Library.UI.Services.{FallbackServices, Menu, UIServices};
-import Library.UI.Theme;
-import Library.UI.ThemeCatalog;
+import Library.UI.{Person, Theme, ThemeCatalog};
 import Library.UI.Tree.{ControlHost, Session, ViewTree};
 import Library.UI.View.{UI, View, Window};
 """
@@ -189,8 +188,7 @@ class Told implements IUIBackend {
 	public Color colorOf(Ink ink) { return themeColor(ThemeMode.Dark, ink); }
 	public FormLook formLook { get => desktopFormLook(); }
 	public ViewLook viewLook { get => ViewLook(); }
-	public bool reducesMotion { get => false; }
-	public bool hasHighContrast { get => false; }
+	public Person person { get => Person(); }
 	public void useTheme(Theme? _theme) {}
 	public void resizeSurface(f64 _width, f64 _height) {}
 	public void setBackingScale(f64 _scale) {}
@@ -226,6 +224,32 @@ void main() {
 }
 """.replace("PROPS", " ".join(f'if ((told & {name}) == 0) {{ Console.print("{name} isn\'t told"); }}' for name in PROPERTIES))
 
+# What a backend hears of a field in a form, which is the only one that has its lines from its row.
+FIELDS = RENEWED[:RENEWED.index("void main()")].replace("import Library.UI.Tree.{ControlHost, Session, ViewTree};", "import Library.UI.Tree.{ControlHost, Session, TextParts, ViewTree};") + """
+string heard(Told backend, UISession session, View field) {
+	u64 told = backend.told[field.handle] || 0;
+	TextAlign? align = textAlignOf(session.tree, field.handle);
+	string place = align == null ? "the system's" : align == TextAlign.End ? "end" : "start";
+	backend.told.clear();
+	return f"{(told & PROP_BIT_TEXT_ALIGN) != 0 ? "told" : "not told"}: {place}";
+}
+
+void main() {
+	Told backend = Told();
+	UISession session = UISession.withBackend(backend, 480.0, 200.0, 60.0);
+	try {
+		State<string> text = State("Berlin");
+		View field = UI.textField(text, "City").labeled("City");
+		UI.window("Fields", 480.0, 200.0).body(UI.form([UI.section("Place", [field])])).mount(session.host);
+		Vector<f64> widths = [480.0, 130.0, 131.0, 480.0];
+		for width in widths {
+			session.dispatchEvent(UISyntheticEvent.Resize(width, 200.0));
+			session.sync();
+			Console.print(f"{width} {heard(backend, session, field)}");
+		}
+	} finally { session.close(); }
+}
+"""
 WINDOWS = WINDOWS.replace("TOLD", RENEWED[RENEWED.index("class Told"):RENEWED.index("void main()")])
 
 # A phone that can have more windows only while it's unfolded.
@@ -254,37 +278,12 @@ void main() {
 }
 """
 
-FIELDS = RENEWED[:RENEWED.index("void main()")].replace("import Library.UI.Tree.{ControlHost, Session, ViewTree};", "import Library.UI.Tree.{ControlHost, Session, TextParts, ViewTree};") + """
-string heard(Told backend, UISession session, View field) {
-	u64 told = backend.told[field.handle] || 0;
-	TextAlign? align = textAlignOf(session.tree, field.handle);
-	string place = align == null ? "the system's" : align == TextAlign.End ? "end" : "start";
-	backend.told.clear();
-	return f"{(told & PROP_BIT_TEXT_ALIGN) != 0 ? "told" : "not told"}: {place}";
-}
-
-void main() {
-	Told backend = Told();
-	UISession session = UISession.withBackend(backend, 480.0, 200.0, 60.0);
-	try {
-		State<string> text = State("Berlin");
-		View field = UI.textField(text, "City").labeled("City");
-		UI.window("Fields", 480.0, 200.0).body(UI.form([UI.section("Place", [field])])).mount(session.host);
-		Vector<f64> widths = [480.0, 130.0, 131.0, 480.0];
-		for width in widths {
-			session.dispatchEvent(UISyntheticEvent.Resize(width, 200.0));
-			session.sync();
-			Console.print(f"{width} {heard(backend, session, field)}");
-		}
-	} finally { session.close(); }
-}
-"""
-
 
 class Contract(test_stdlib_ui.UiProgram):
     def test_new_window_comes_and_goes_with_what_the_system_can_do(self):
         """It's always the first command, and nothing changes when the answer is the same."""
-        less, more = "song.save Primary+S", "window.new Primary+N, song.save Primary+S"
+        edit = "edit.cut Primary+X, edit.copy Primary+C, edit.paste Primary+V, edit.selectAll Primary+A"
+        less, more = f"song.save Primary+S, {edit}", f"window.new Primary+N, song.save Primary+S, {edit}"
         lines = self._run_ui_prog(FOLDED)
         self.assertEqual([each.rpartition(", changed ")[0] for each in lines], [
             f"false: {less}", f"true: {more}", f"true: {more}", f"false: {less}", f"true: {more}"])

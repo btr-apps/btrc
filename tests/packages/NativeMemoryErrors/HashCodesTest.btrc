@@ -41,11 +41,11 @@ u64 any<K>(K key) {
 }
 
 @realtime u64 hashOfAnObject(Key key) {
-	return @hashWith<IHashable>(key); // 9: error E0136: 'hashOfAnObject' forbids 'throws', reached 'throws' via hashOfAnObject > Key.hashCode // 9: error E0136: 'hashOfAnObject' forbids 'allocates', reached 'allocates' via hashOfAnObject > Key.hashCode
+	return @hashWith<IHashable>(key); // 9: error E0136: 'hashOfAnObject' forbids 'throws', reached 'throws' via hashOfAnObject > Key.hashCode
 }
 
 @realtime u64 hashOfABase(Base key) {
-	return @hashWith<IHashable>(key); // 9: error E0136: 'hashOfABase' forbids 'throws', reached 'throws' via hashOfABase > IHashable.hashCode > Key.hashCode // 9: error E0136: 'hashOfABase' forbids 'allocates', reached 'allocates' via hashOfABase > IHashable.hashCode > Key.hashCode
+	return @hashWith<IHashable>(key); // 9: error E0136: 'hashOfABase' forbids 'throws', reached 'throws' via hashOfABase > IHashable.hashCode > Key.hashCode
 }
 
 @realtime u64 hashOfAStruct(Own key) {
@@ -53,15 +53,15 @@ u64 any<K>(K key) {
 }
 
 @realtime u64 hashOfAField(Holds key) {
-	return @hashWith<IHashable>(key); // 9: error E0136: 'hashOfAField' forbids 'throws', reached 'throws' via hashOfAField > Key.hashCode // 9: error E0136: 'hashOfAField' forbids 'allocates', reached 'allocates' via hashOfAField > Key.hashCode
+	return @hashWith<IHashable>(key); // 9: error E0136: 'hashOfAField' forbids 'throws', reached 'throws' via hashOfAField > Key.hashCode
 }
 
 @realtime u64 hashOfAnObjectInACall(Key key) {
-	return any(key); // 9: error E0136: 'hashOfAnObjectInACall' forbids 'throws', reached 'throws' via hashOfAnObjectInACall > any > Key.hashCode // 9: error E0136: 'hashOfAnObjectInACall' forbids 'allocates', reached 'allocates' via hashOfAnObjectInACall > any > Key.hashCode
+	return any(key); // 9: error E0136: 'hashOfAnObjectInACall' forbids 'throws', reached 'throws' via hashOfAnObjectInACall > any > Key.hashCode
 }
 
 @realtime u64 hashOfABaseInACall(Base key) {
-	return any(key); // 9: error E0136: 'hashOfABaseInACall' forbids 'throws', reached 'throws' via hashOfABaseInACall > any > IHashable.hashCode > Key.hashCode // 9: error E0136: 'hashOfABaseInACall' forbids 'allocates', reached 'allocates' via hashOfABaseInACall > any > IHashable.hashCode > Key.hashCode
+	return any(key); // 9: error E0136: 'hashOfABaseInACall' forbids 'throws', reached 'throws' via hashOfABaseInACall > any > IHashable.hashCode > Key.hashCode
 }
 
 @realtime u64 hashOfAStructInACall(Own key) {
@@ -69,7 +69,7 @@ u64 any<K>(K key) {
 }
 
 @realtime u64 hashOfAFieldInACall(Holds key) {
-	return any(key); // 9: error E0136: 'hashOfAFieldInACall' forbids 'throws', reached 'throws' via hashOfAFieldInACall > any > Key.hashCode // 9: error E0136: 'hashOfAFieldInACall' forbids 'allocates', reached 'allocates' via hashOfAFieldInACall > any > Key.hashCode
+	return any(key); // 9: error E0136: 'hashOfAFieldInACall' forbids 'throws', reached 'throws' via hashOfAFieldInACall > any > Key.hashCode
 }
 
 void aRestrictionCoversTheHashCodesThatAFunctionRuns() {

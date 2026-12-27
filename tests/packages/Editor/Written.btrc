@@ -1,0 +1,68 @@
+//! Written: what a command writes, read while it runs.
+
+import Library.Core.Concurrency.{BlockingQueue, Task};
+import Library.Core.Text.UTF8;
+import Library.Core.Time.Clock;
+import Library.System.ChildPipe;
+
+const i64 READ_BYTES = 4096;
+
+/// How many of the first `count` bytes are left without a character at their end of which the rest hasn't come yet.
+@send i64 wholeCharacters(const MemoryRange<u8> bytes, i64 count) {
+	for (i64 back = 1; back <= Math.min(count, 3); back += 1) {
+		u8 byte = bytes[count - back];
+		if (byte < 0x80) {
+			return count;
+		}
+		if (byte >= 0xC0) { // the first of 2 to 4 bytes
+			i64 length = byte >= 0xF0 ? 4 : byte >= 0xE0 ? 3 : 2;
+			return length > back ? count - back : count;
+		}
+	}
+	return count;
+}
+
+/// What a command writes to one of its outputs, as it comes.
+public class Written {
+	private const BlockingQueue<string> parts = BlockingQueue<string>();
+	private StringBuilder text = StringBuilder();
+
+	public Written(ChildPipe pipe) {
+		BlockingQueue<string> parts = self.parts;
+		spawn(() => {
+			try {
+				MemoryRange<u8> room = MemoryRange.allocate<u8>(READ_BYTES);
+				i64 left = 0; // the bytes at the start of `room` that begin a character
+				i64 count = pipe.read(room);
+				while (count > 0) {
+					i64 whole = wholeCharacters(room, left + count);
+					parts.push(UTF8.decodeLossy(room.sliceTo(whole)));
+					left += count - whole;
+					for (i64 at = 0; at < left; at += 1) {
+						room[at] = room[whole + at];
+					}
+					count = pipe.read(room.sliceFrom(left));
+				}
+			} catch (IError ended) {} // the test has closed the pipe
+			parts.close();
+		}).detach();
+	}
+
+	/// All that has come so far.
+	public string now() {
+		string? part = self.parts.tryPop();
+		while (part != null) {
+			self.text.append(part);
+			part = self.parts.tryPop();
+		}
+		return self.text.toString();
+	}
+
+	/// All of it, when the command has ended.
+	public string whole() {
+		while (!self.parts.isClosed) {
+			Clock.sleepMillis(1);
+		}
+		return self.now();
+	}
+}

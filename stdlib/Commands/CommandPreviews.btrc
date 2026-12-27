@@ -23,7 +23,7 @@ class CommandPreviews {
 				throw StateError(f"'{name}' can't be undone, so it has no preview");
 			}
 			place = self.items.length;
-			self.items.push(OpenPreview(UndoEntry(name, command != null ? command.label : name), commands.newNumber(), commands.valueOf(name)));
+			self.items.push(OpenPreview(UndoEntry(name, commands.labelOf(name, name)), commands.newNumber(), commands.valueOf(name)));
 			self.tell();
 		}
 		OpenPreview now = self.items[place];

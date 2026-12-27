@@ -1,0 +1,40 @@
+//! A label whose text a person can select and copy.
+
+import Library.Core.Reactive.State;
+import Library.Geometry.{Point, Rect};
+import Library.Testing.Test;
+import Library.UI.Input.Pointer;
+import Library.UI.Inspection;
+import Library.UI.Tree.{Session, TextParts};
+import Library.UI.View.{UI, View};
+
+@test void aTextThatCanBeSelectedKeepsItsPresses() {
+	Test.prints(["true false", "row 1", "row 1", "only the text of a label can be made selectable"]);
+	State<i64> presses = State<i64>(0);
+	View error = UI.label("No room on the disk").size(200.0, 20.0).selectable();
+	View name = UI.label("Backup").size(200.0, 20.0);
+	View row = UI.column([name, error], gap = 0.0);
+	UISession session = UISession.headless(400, 300, 60.0);
+	try {
+		UI.window("Songs", 400.0, 300.0).body(row).mount(session.host);
+		session.host.onClick(row.handle, (_row) => {
+			presses.value += 1;
+		});
+		session.sync();
+		Console.print(f"{isSelectable(session.tree, error.handle)} {isSelectable(session.tree, name.handle)}");
+		for each in [name, error] {
+			Rect place = session.host.layout.frame.rectOf(session.tree, each.handle) || Rect();
+			Point at = place.center;
+			session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(at, 1000000)));
+			session.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(at, 2000000)));
+			Console.print(f"row {presses.value}");
+		}
+		try {
+			UI.window("Wrong", 400.0, 300.0).body(UI.column([]).selectable()).mount(session.host);
+		} catch (IError error) {
+			Console.print(error.message());
+		}
+	} finally {
+		session.close();
+	}
+}

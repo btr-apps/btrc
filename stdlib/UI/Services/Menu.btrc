@@ -20,14 +20,8 @@
 
 import Library.Commands.Command;
 import Library.Commands.Commands;
-import Library.UI.Backends.UIBackend;
 import Library.UI.Services.{FallbackServices, UIServices};
 
-/// The two rows that stand first in the menu "Edit" of every app. An app that has a command of this name puts it in their place.
-const string UNDO = "undo";
-const string REDO = "redo";
-/// The step that they name while it's about what a person has typed into a field.
-const string TYPING = "Typing";
 const string EDIT_MENU = "Edit";
 /// The rows below them, which `CopyPaste` adds as commands. An app that has a command of one of these names keeps its own.
 const string CUT = "edit.cut";
@@ -54,8 +48,8 @@ struct MenuRow {
 	}
 
 	/// The row of `command`. One that sets one of several options is a menu with these.
-	static MenuRow of(Command command) {
-		return command.options.isEmpty ? MenuRow(command) : MenuRow(null, command.label, MenuRow.optionsOf(command));
+	static MenuRow of(Commands commands, Command command) {
+		return command.options.isEmpty ? MenuRow(command) : MenuRow(null, commands.labelOf(command.name, command.label), MenuRow.optionsOf(command));
 	}
 
 	static Vector<MenuRow> optionsOf(Command command) {
@@ -83,33 +77,33 @@ struct MenuSection {
 }
 
 /// The rows of a menu with these commands in it, in their order. A menu of only one choice has its options as rows.
-Vector<MenuRow> rowsOf(Vector<Command> commands) {
-	if (commands.length == 1 && !commands[0].options.isEmpty) {
-		return MenuRow.optionsOf(commands[0]);
+Vector<MenuRow> rowsOf(Commands commands, Vector<Command> shown) {
+	if (shown.length == 1 && !shown[0].options.isEmpty) {
+		return MenuRow.optionsOf(shown[0]);
 	}
 	Vector<MenuRow> rows = [];
 	string section = "";
-	for command in commands {
+	for command in shown {
 		if (!rows.isEmpty && command.section != section) {
 			rows.push(MenuRow(null));
 		}
 		section = command.section;
-		rows.push(MenuRow.of(command));
+		rows.push(MenuRow.of(commands, command));
 	}
 	return rows;
 }
 
-/// The rows of the menu `path`, from the commands whose `menu` names it or a menu in it. The menu bar has the empty path.
+/// The rows of the menu `path`, from those of `shown` whose `menu` names it or a menu in it. The menu bar has the empty path.
 ///
 /// The commands of a section stand together, and the sections in the order of their first commands. A menu in this menu is in
 /// the section of the command before it.
-Vector<MenuRow> rowsAt(string path, Vector<Command> commands) {
+Vector<MenuRow> rowsAt(Commands commands, string path, Vector<Command> shown) {
 	i64 depth = path.isEmpty ? 0 : path.split("/").length;
 	string start = path.isEmpty ? "" : path + "/";
 	Vector<MenuSection> sections = [];
 	Vector<string> menus = [];
 	i64 last = 0;
-	for command in commands {
+	for command in shown {
 		bool isHere = command.menu == path;
 		if (command.menu.isEmpty || !isHere && !command.menu.startsWith(start)) {
 			continue;
@@ -124,13 +118,13 @@ Vector<MenuRow> rowsAt(string path, Vector<Command> commands) {
 			}
 		}
 		if (isHere) {
-			sections[last].rows.push(MenuRow.of(command));
+			sections[last].rows.push(MenuRow.of(commands, command));
 			continue;
 		}
 		string title = command.menu.split("/")[depth];
 		if (!menus.contains(title)) {
 			menus.push(title);
-			sections[last].rows.push(MenuRow(null, title, rowsAt(start + title, commands)));
+			sections[last].rows.push(MenuRow(null, title, rowsAt(commands, start + title, shown)));
 		}
 	}
 	Vector<MenuRow> rows = [];
@@ -145,19 +139,14 @@ Vector<MenuRow> rowsAt(string path, Vector<Command> commands) {
 	return rows;
 }
 
-/// What undoes or redoes the step called `step` in the menu bar, or null when the app has a command of that name.
-Command? historyRow(Commands commands, string name, string label, string shortcut, string? step) {
-	return commands.find(name) != null ? null : Command(name, step == null ? label : f"{label} {step}", shortcut = shortcut, menu = EDIT_MENU, section = UNDO);
-}
-
 /// Whether `command` is one of those that `CopyPaste` adds.
 bool isClipboardRow(Command command) {
 	return command.section == CLIPBOARD_SECTION && command.menu == EDIT_MENU;
 }
 
 /// All commands of a menu bar: those of the app, with Undo, Redo, Cut, Copy, Paste and Select All first in the menu "Edit". Without such a menu
-/// there is one after "File". Undo and Redo name the steps `undoLabel` and `redoLabel`.
-Vector<Command> commandsOfBar(Commands commands, string? undoLabel, string? redoLabel) {
+/// there is one after "File".
+Vector<Command> commandsOfBar(Commands commands) {
 	Vector<Command> all = commands.all().filter((each) => !isClipboardRow(each));
 	Vector<Command> clipboard = commands.all().filter((each) => isClipboardRow(each));
 	i64 place = 0;
@@ -168,13 +157,11 @@ Vector<Command> commandsOfBar(Commands commands, string? undoLabel, string? redo
 	for (i64 i = clipboard.length - 1; i >= 0; i -= 1) {
 		all.insert(place, clipboard[i]);
 	}
-	Command? redo = historyRow(commands, REDO, "Redo", "Primary+Shift+Z", redoLabel);
-	if (redo != null) {
-		all.insert(place, redo);
-	}
-	Command? undo = historyRow(commands, UNDO, "Undo", "Primary+Z", undoLabel);
-	if (undo != null) {
-		all.insert(place, undo);
+	// An app that has a command of this name puts it where it wants.
+	for step in [commands.redoCommand, commands.undoCommand] {
+		if (commands.find(step.name) == null) {
+			all.insert(place, step);
+		}
 	}
 	return all;
 }
@@ -200,8 +187,6 @@ public class Menu {
 	/// Whether it's the menu bar of a window or in it. Then it has Undo and Redo, and runs only commands of the app while the window has a
 	/// dialog open.
 	bool isInBar = false;
-	/// Gives the window whose fields take back by themselves what a person has typed, or null. Only a menu bar has it.
-	@ui Function<IUITypedSteps?()>? typing = null;
 	public bool isClosed { get; private set; } = false;
 
 	/// Shows `shown`, with a line between neighbours of different sections. It doesn't matter which menu a command names.
@@ -246,25 +231,12 @@ public class Menu {
 		return self.commands.isOn(name, option) == true;
 	}
 
-	/// The window in which a person has typed something that the row `name`, Undo or Redo, is about now, or null.
-	private IUITypedSteps? typedIn(string name) {
-		@ui Function<IUITypedSteps?()>? typing = self.typing;
-		IUITypedSteps? typed = typing == null || name != UNDO && name != REDO ? null : typing();
-		return typed != null && typed.hasTypedStep(name == REDO) ? typed : null;
-	}
-
 	private bool canRun(string row) {
 		var (name, _option) = partsOfRow(self.commands, row);
-		if (self.typedIn(name) != null) {
-			return true;
-		}
 		Command? command = self.commands.find(name);
-		@ui Function<bool()>? hasDialog = self.isInBar && command.ofApp != true ? self.commands.hasDialog : null;
-		if (hasDialog != null && hasDialog()) {
+		@ui Function<bool()>? hasDialog = self.isInBar && command.ofApp != true ? self.commands.dialogs.hasDialog : null;
+		if (hasDialog != null && hasDialog() && !self.commands.isAboutTyping(name)) {
 			return false;
-		}
-		if (command == null && self.isInBar) {
-			return name == UNDO ? self.commands.undoCount > 0 : name == REDO && self.commands.redoCount > 0;
 		}
 		return self.commands.isEnabled(name);
 	}
@@ -275,21 +247,12 @@ public class Menu {
 			return;
 		}
 		var (name, option) = partsOfRow(self.commands, row);
-		if (self.typedIn(name)?.takeTypedStep(name == REDO) == true) {
-			return;
-		}
-		if (self.commands.find(name) != null) {
-			self.commands.press(name, option);
-		} else if (name == UNDO) {
-			self.commands.undo();
-		} else {
-			self.commands.redo();
-		}
+		self.commands.press(name, option);
 	}
 
 	/// Shows `shown` in place of the commands that are in the menu. When that fails, the menu keeps those.
 	public void setCommands(Vector<Command> shown) {
-		self.setRows(rowsOf(shown));
+		self.setRows(rowsOf(self.commands, shown));
 	}
 
 	/// Gets the commands from `refresh`. When that fails, the menu shows none, since the old ones can be about something else.
@@ -324,7 +287,6 @@ public class Menu {
 			} else {
 				Menu sub = Menu(row.title, [], self.commands);
 				sub.isInBar = self.isInBar;
-				sub.typing = self.typing;
 				IMenuPeer subPeer = sub.peer;
 				KeptMenu kept = KeptMenu(sub);
 				subs.push(kept);
@@ -381,26 +343,20 @@ public class Menu {
 }
 
 /// The menu bar of an app, with the menus that its commands name: `"File"`, or `"File/Export"` for a menu in a menu. "Edit" is always
-/// there, and has Undo and Redo first, with the name of the step that they're about. In a field that's what a person has typed there, and then the
-/// steps of the app.
+/// there, and has Undo and Redo first, with the name of the step that they're about.
 public class MenuBar {
 	private const Menu root;
 	private const Commands commands;
 	/// The `listRevision` of the commands that are shown, or -1 before the first time.
 	private i64 shownRevision = -1;
-	/// The steps that Undo and Redo name.
-	private string? shownUndo = null;
-	private string? shownRedo = null;
-	private const @ui Function<IUITypedSteps?()>? typing;
+	/// The `titles` of the commands that are shown.
+	private string shownTitles = "";
 	public bool isClosed { get; private set; } = false;
 
-	/// `typing` gives the window that a person uses, if its fields take back by themselves what was typed.
-	public MenuBar(Commands commands, @ui Function<IUITypedSteps?()>? typing = null) {
+	public MenuBar(Commands commands) {
 		self.commands = commands;
-		self.typing = typing;
 		self.root = Menu("MainMenu", [], commands);
 		self.root.isInBar = true;
-		self.root.typing = typing;
 		self.root.peer.beforeOpening(() => {
 			@weak(self)?.update();
 		});
@@ -409,21 +365,17 @@ public class MenuBar {
 
 	public i64 menuCount { get => self.root.itemCount; }
 
-	/// Shows the commands that were added, and no more those that were taken away. The bar does that by itself before a menu
+	/// Shows the commands that were added and no more those that were taken away, with their titles of now. The bar does that by itself before a menu
 	/// opens. In a binding, it does it as soon as the list of commands changes, so that a new menu is there before a click.
 	public void update() {
 		i64 revision = self.commands.listRevision;
-		@ui Function<IUITypedSteps?()>? typing = self.typing;
-		IUITypedSteps? typed = typing != null ? typing() : null;
-		string? undo = typed?.hasTypedStep(false) == true ? TYPING : self.commands.undoLabel;
-		string? redo = typed?.hasTypedStep(true) == true ? TYPING : self.commands.redoLabel;
-		if (self.isClosed || self.shownRevision == revision && self.shownUndo == undo && self.shownRedo == redo) {
+		string titles = self.commands.titles;
+		if (self.isClosed || self.shownRevision == revision && self.shownTitles == titles) {
 			return;
 		}
-		self.root.setRows(rowsAt("", commandsOfBar(self.commands, undo, redo)));
+		self.root.setRows(rowsAt(self.commands, "", commandsOfBar(self.commands)));
 		self.shownRevision = revision;
-		self.shownUndo = undo;
-		self.shownRedo = redo;
+		self.shownTitles = titles;
 	}
 
 	/// Makes this the menu bar of the app: `NSApplication.mainMenu` on macOS.

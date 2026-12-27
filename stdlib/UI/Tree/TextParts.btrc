@@ -62,6 +62,11 @@ public bool isHeading(ViewTree tree, Handle<View> node) {
 	return (tree.storage.flags[tree.requireSlot(node)] & NODE_FLAG_HEADING) != 0;
 }
 
+/// Whether a person can select the text of the label `node` and copy it. Then the system has the presses on it.
+public bool isSelectable(ViewTree tree, Handle<View> node) {
+	return (tree.storage.flags[tree.requireSlot(node)] & NODE_FLAG_SELECTABLE) != 0;
+}
+
 /// How a phone shows the title of the window whose top node is `root`. One without a title has no bar.
 public TitleBar titleBarOf(ViewTree tree, Handle<View> root) {
 	u64 asked = tree.storage.flags[tree.requireSlot(root)] & NODE_FLAG_TITLE_BAR;
@@ -74,6 +79,14 @@ public TitleBar titleBarOf(ViewTree tree, Handle<View> root) {
 /// Says how a phone shows the title of a window.
 void setTitleBar(ViewTree tree, Handle<View> root, TitleBar bar) {
 	setBits(tree, root, NODE_FLAG_TITLE_BAR, u64(bar) * NODE_FLAG_SMALL_TITLE, PROP_BIT_TITLE);
+}
+
+/// Lets a person select the text of a label. The other views have no text of that kind, or a field that can do it already.
+void setSelectable(ViewTree tree, Handle<View> node) {
+	if (tree.kindOf(node) != ControlKind.Label) {
+		throw InvalidArgumentError("only the text of a label can be made selectable");
+	}
+	setBits(tree, node, NODE_FLAG_SELECTABLE, NODE_FLAG_SELECTABLE, PROP_BIT_SELECTABLE);
 }
 
 /// Says where the lines of a label or a field lie.

@@ -18,45 +18,57 @@ const i64 LAST_RANK = 3;
 class PaletteRow {
 	const Command command;
 	const string option;
-	/// What it's called: `"Sort: By Date"` for an option.
+	/// What it's called now: `"Sort: By Date"` for an option.
 	const string label;
 
-	PaletteRow(Command command, string option = "") {
+	/// A row for `command`, which is called `title` now.
+	PaletteRow(Command command, string title, string option = "") {
 		self.command = command;
 		self.option = option;
-		self.label = option.isEmpty ? command.label : f"{command.label}: {option}";
+		self.label = option.isEmpty ? title : f"{title}: {option}";
 	}
 }
 
-/// The rows for `commands`. A choice has one for each of its options.
-Vector<PaletteRow> paletteRows(Vector<Command> commands) {
+/// The rows for all of `commands`. A choice has one for each of its options.
+Vector<PaletteRow> paletteRows(Commands commands) {
 	Vector<PaletteRow> rows = [];
-	for command in commands {
+	for command in commands.all() {
+		string title = commands.labelOf(command.name, command.label);
 		if (command.options.isEmpty) {
-			rows.push(PaletteRow(command));
+			rows.push(PaletteRow(command, title));
 			continue;
 		}
 		for option in command.options {
-			rows.push(PaletteRow(command, option));
+			rows.push(PaletteRow(command, title, option));
 		}
 	}
 	return rows;
 }
 
-/// How well a row fits the text `wanted`, which is in small letters: 0 when its label begins with it, then a word of the label, any part of
-/// it, and last its name and its description. It's -1 when nothing of it fits.
+/// How well `label` fits the text `wanted`, which is in small letters: 0 when it begins with it, then a word of it, and then any part.
+i64 rankIn(string label, string wanted) {
+	string small = label.toLowerASCII();
+	return !small.contains(wanted) ? LAST_RANK : small.startsWith(wanted) ? 0 : small.contains(f" {wanted}") ? 1 : 2;
+}
+
+/// How well a row fits `wanted`: what it's called now and the label of its command, and last its name and its description. It's -1 when
+/// nothing of it fits.
 i64 rankOf(PaletteRow row, string wanted) {
-	string label = row.label.toLowerASCII();
-	if (label.contains(wanted)) {
-		return label.startsWith(wanted) ? 0 : label.contains(f" {wanted}") ? 1 : 2;
+	i64 rank = rankIn(row.label, wanted);
+	if (row.label != row.command.label) {
+		rank = Math.min(rank, rankIn(row.command.label, wanted));
+	}
+	if (rank < LAST_RANK) {
+		return rank;
 	}
 	return row.command.name.toLowerASCII().contains(wanted) || row.command.description.toLowerASCII().contains(wanted) ? LAST_RANK : -1;
 }
 
-/// The rows for those of `commands` that fit what a person has typed, the best first, and otherwise in their own order.
-StateList<PaletteRow> fitting(Vector<Command> commands, string typed) {
+/// The rows for those of `commands` that fit what a person has typed, the best first, and otherwise in their own order. None while the
+/// palette is closed.
+StateList<PaletteRow> fitting(Commands commands, bool isOpen, string typed) {
 	string wanted = typed.toLowerASCII();
-	Vector<PaletteRow> rows = paletteRows(commands);
+	Vector<PaletteRow> rows = isOpen ? paletteRows(commands) : [];
 	Vector<PaletteRow> found = [];
 	for (i64 rank = 0; rank <= LAST_RANK; rank += 1) {
 		found.extend(rows.filter((row) => rankOf(row, wanted) == rank));
@@ -89,7 +101,7 @@ class PaletteChoice {
 View paletteView(Commands commands, State<bool> isOpen) {
 	State<string> typed = State("");
 	PaletteChoice choice = PaletteChoice();
-	Computed<StateList<PaletteRow>> found = Computed(() => fitting(isOpen.value ? commands.all() : [], typed.value));
+	Computed<StateList<PaletteRow>> found = Computed(() => fitting(commands, isOpen.value, typed.value));
 	View list = UI.items<PaletteRow>(found.value, (row) => {
 		@ui Function<void()> run = () => {
 			isOpen.value = false;

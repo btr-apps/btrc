@@ -113,6 +113,8 @@ SOUNDS_ONLY = """
     QDialog.open QtSlot_QDialog_open_call QEvent.setAccepted QtSlot_QEvent_setAccepted_call QLibraryInfo.path
     QFileDialog.setAcceptMode _ZN11QFileDialog13setAcceptModeENS_10AcceptModeE _ZN12QLibraryInfo4pathENS_11LibraryPathE
     _ZN4QPenC2ERK6QBrushdN2Qt8PenStyleENS3_11PenCapStyleENS3_12PenJoinStyleE
+    AudioWorkletNode.connect AudioWorkletNode.disconnect MediaStreamAudioSourceNode.connect MediaStreamAudioSourceNode.disconnect
+    MIDIPort.open MIDIPort.send IWinRT_Windows_Media_ISystemMediaTransportControls_put_IsStopEnabled
 """.split()
 
 KNOWN = {*DOES_NOT_WAIT.split(), *SOUNDS_ONLY, *NOT_HERE, "QPen.QPen(QBrush, qreal, Qt::PenStyle, Qt::PenCapStyle, Qt::PenJoinStyle)"}

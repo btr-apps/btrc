@@ -42,7 +42,7 @@ i64 pieceCountOf(ViewTree tree, Handle<View> node, Piece? given) {
 	switch (tree.kindOf(node)) {
 		case ControlKind.Window, ControlKind.Toolbar, ControlKind.Popover, ControlKind.Dialog, ControlKind.Button, ControlKind.Disclosure, ControlKind.Picker, ControlKind.Section:
 			return 1;
-		case ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField:
+		case ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField, ControlKind.TextArea:
 			// The box, what is selected, the caret, and the line below letters that are still composed. A field has all of them also when nobody
 			// types into it, so the number of its parts stays.
 			return MARK_PART + 1;
@@ -86,7 +86,7 @@ Piece pieceAt(ViewTree tree, Handle<View> node, i64 at, Piece? given = null) {
 			return Piece.Dialog;
 		case ControlKind.Button, ControlKind.Disclosure:
 			return Piece.Button;
-		case ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField:
+		case ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField, ControlKind.TextArea:
 			return at >= SELECTION_PART && at < CARET_PART ? Piece.Selection : at == CARET_PART || at == MARK_PART ? Piece.Caret : tree.kindOf(node) == ControlKind.SearchField ? Piece.SearchField : Piece.Field;
 		case ControlKind.Picker:
 			return Piece.Picker;

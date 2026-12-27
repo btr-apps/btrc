@@ -92,7 +92,7 @@ class DrawnTyping {
 		if (field == null && !isField) {
 			return null;
 		}
-		DrawnField? now = isField ? DrawnField(focused, host.tree.textOf(focused), host.tree.kindOf(focused) != ControlKind.PasswordField ? null : secretOf(host, focused) || SecretText("".toBytes())) : null;
+		DrawnField? now = isField ? DrawnField(focused, host.tree.textOf(focused), host.tree.kindOf(focused) != ControlKind.PasswordField ? null : secretOf(host.tree, focused) || SecretText("".toBytes())) : null;
 		self.field = now;
 		self.controls.useField(now);
 		self.window?.guardTyping();
@@ -115,7 +115,7 @@ class DrawnTyping {
 			field.edit.follow(text);
 			return isOther;
 		}
-		SecretText? secret = secretOf(host, field.node);
+		SecretText? secret = secretOf(host.tree, field.node);
 		if (secret == null || field.edit.isComposing || field.edit.secret == secret) {
 			return false;
 		}

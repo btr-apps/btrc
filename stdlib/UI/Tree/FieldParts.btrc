@@ -7,7 +7,7 @@ import Library.UI.Input.TextPurpose;
 import Library.UI.Tree.{ControlHost, ViewTree};
 import Library.UI.View.View;
 
-/// What the tree has for the text of a password field with something in it: the same as `SecretText` as text.
+/// What a driver, an inspection and a screen reader's check see of a password: the same as `SecretText` as text.
 const string HIDDEN_TEXT = "(secret)";
 
 /// What the field `node` is for.
@@ -54,9 +54,16 @@ bool typeText(ControlHost host, Handle<View> node, string text) {
 }
 
 /// The text of the password field `node`, for the backend to show, or null for another node. A backend looks with `PROP_BIT_TEXT`, and writes it
-/// into the control only when that has another one, so that the cursor stays where it is.
-public SecretText? secretOf(ControlHost host, Handle<View> node) {
-	return host.tree.isValid(node) ? host.handlers[node].secret : null;
+/// into the control only when that has another one, so that the cursor stays where it is. `ViewTree.textOf` is empty for such a field.
+public SecretText? secretOf(ViewTree tree, Handle<View> node) {
+	i64? slot = tree.slotOf(node);
+	return slot != null ? tree.storage.secrets[slot] : null;
+}
+
+/// What anybody may read of the text in `node`: of a password only that there is one.
+string readableTextOf(ViewTree tree, Handle<View> node) {
+	SecretText? secret = secretOf(tree, node);
+	return secret == null ? tree.textOf(node) : secret.isEmpty ? "" : HIDDEN_TEXT;
 }
 
 /// Gives the app what a person has typed into the password field `node`, in UTF-8, and returns whether that is new to it. The backend wipes
@@ -136,15 +143,15 @@ public MemoryRange<u16> unitsOf(SecretText text) {
 
 /// Lets the password field `node` have `text`.
 void showSecret(ControlHost host, Handle<View> node, SecretText text) {
+	i64 slot = host.tree.requireSlot(node);
 	if (!holdsSecret(host, node, text)) {
-		host.tree.setText(node, text.isEmpty ? "" : HIDDEN_TEXT);
-		host.tree.markDirtySlot(host.tree.requireSlot(node), PROP_BIT_TEXT);
+		host.tree.markDirtySlot(slot, PROP_BIT_TEXT);
 	}
 	// Also when both are the same text, since the app drops the object that it had.
-	host.handlersFor(node).secret = text;
+	host.tree.storage.secrets[slot] = text;
 }
 
 bool holdsSecret(ControlHost host, Handle<View> node, SecretText text) {
-	SecretText? shown = host.handlers[node].secret;
+	SecretText? shown = secretOf(host.tree, node);
 	return shown != null ? shown == text : text.isEmpty;
 }

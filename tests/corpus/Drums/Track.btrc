@@ -1,0 +1,15 @@
+//! Track: a drum track.
+
+/// A drum track.
+public class Track {
+	public Vector<i64> beats = [1, 2, 3];
+
+	/// The sum of all beats, counted from `from`.
+	public i64 sum(i64 from) {
+		i64 total = 0;
+		for (i64 at = from; at < self.beats.length; at += 1) {
+			total += self.beats[at];
+		}
+		return total;
+	}
+}

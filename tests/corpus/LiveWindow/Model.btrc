@@ -1,0 +1,17 @@
+//! Model: what the app keeps while live reload changes its window.
+
+import Library.Core.Reactive.{State, StateList};
+
+public class Model {
+	public const State<string> name = State("");
+	public const State<bool> isLoud = State(false);
+	public const StateList<string> songs;
+
+	public Model() {
+		Vector<string> names = [];
+		for (i64 i = 0; i < 1000; i += 1) {
+			names.push(f"Song {i}");
+		}
+		self.songs = StateList<string>(names);
+	}
+}

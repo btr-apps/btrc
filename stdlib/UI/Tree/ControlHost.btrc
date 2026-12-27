@@ -14,7 +14,7 @@ import Library.UI.Inspection;
 import Library.UI.Layout.{LayoutEngine, LayoutFrame};
 import Library.UI.Motion.Motions;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{FocusScopes, HitTest, InspectedNode, LookParts, NodeHandlers, NodeMenu, NodeStorage, SizeHandlers, SliderDrags, SystemLook, ViewRebuilds, ViewRenewal, ViewTree};
+import Library.UI.Tree.{FocusScopes, HitTest, InspectedNode, LookParts, NodeHandlers, NodeMenu, NodeStorage, PointerTakers, SizeHandlers, SliderDrags, SystemLook, ViewRebuilds, ViewRenewal, ViewTree};
 import Library.UI.View.View;
 
 /// Shared host coordinating `ViewTree`, `LayoutEngine`, and any `IUIBackend` without view rebuilds.
@@ -92,6 +92,7 @@ public class ControlHost {
 		self.pixels = State(backingScale);
 		self.look = SystemLook(backend, theme);
 		self.layout.barRoom = self.look.viewNow.barRoom;
+		self.layout.areaInsets = self.look.viewNow.areaInsets;
 		self.motions.isReduced = self.look.person.lessMotion;
 	}
 
@@ -128,6 +129,7 @@ public class ControlHost {
 	void readLook() {
 		self.look.readAgain();
 		self.layout.barRoom = self.look.viewNow.barRoom;
+		self.layout.areaInsets = self.look.viewNow.areaInsets;
 	}
 
 	@inline @realtime public bool isQuiet { get => self.quietDepth > 0; }
@@ -249,9 +251,8 @@ public class ControlHost {
 		self.editedNode = self.editedNode == handle ? Handle() : self.editedNode;
 	}
 
-	/// Destroys `subtreeRoot` and all descendants, their bindings and their backend peers. When the
-	/// backend fails, the nodes and the other peers are gone all the same, and the first error is thrown at the end.
-	public void destroySubtree(Handle<View> subtreeRoot) {
+	/// Destroys `subtreeRoot` and all descendants without moving focus elsewhere, for closing the whole window.
+	void dropSubtree(Handle<View> subtreeRoot) {
 		Handle<View> oldParent = self.tree.parentOf(subtreeRoot);
 		if (!oldParent.isNone || self.rootNode == subtreeRoot) {
 			self.rebuilds.remember(self.tree, oldParent, subtreeRoot);
@@ -280,9 +281,18 @@ public class ControlHost {
 			self.sliders.end(h);
 			self.rootNode = self.rootNode == h ? Handle() : self.rootNode;
 		}
-		self.focus.follow(self);
 		if (failed != null) {
 			throw failed;
+		}
+	}
+
+	/// Destroys `subtreeRoot` and all descendants, their bindings and their backend peers. When the
+	/// backend fails, the nodes and the other peers are gone all the same, and the first error is thrown at the end.
+	public void destroySubtree(Handle<View> subtreeRoot) {
+		try {
+			self.dropSubtree(subtreeRoot);
+		} finally {
+			self.focus.follow(self);
 		}
 	}
 
@@ -704,12 +714,10 @@ public class ControlHost {
 		i64 slot = self.tree.slotOf(target) || -1;
 		while (slot >= 0) {
 			Handle<View> node = self.tree.handleAtSlot(slot);
-			ControlKind kind = self.tree.kindOf(node);
 			if (self.handlers[node]?.forClick(isDouble) != null) {
 				return node;
 			}
-			bool isWindow = kind == ControlKind.Window || kind == ControlKind.Popover || kind == ControlKind.Dialog;
-			slot = isWindow || controlIsInteractive(kind) && !controlIsContainer(kind) ? -1 : self.tree.storage.parentSlots[slot];
+			slot = keepsPresses(self.tree, node) ? -1 : self.tree.storage.parentSlots[slot];
 		}
 		return Handle();
 	}
@@ -850,6 +858,7 @@ public class ControlHost {
 		if (cb != null) {
 			cb(target, text);
 		}
+		self.commands?.followTyping();
 		return true;
 	}
 
@@ -876,6 +885,7 @@ public class ControlHost {
 		if (cb != null) {
 			cb(field, self.tree.textOf(field), isKept);
 		}
+		self.commands?.followTyping();
 		return true;
 	}
 

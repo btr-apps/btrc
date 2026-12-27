@@ -98,7 +98,7 @@ class KeyWindow {
 		});
 	});
 	KeyWindow window = KeyWindow(UI.column([UI.textField(title).labeled("Title")]), commands);
-	MenuBar bar = MenuBar(commands, () => window.backend);
+	MenuBar bar = MenuBar(commands);
 	try {
 		commands.press("count");
 		window.press("End");

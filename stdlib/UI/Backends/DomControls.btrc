@@ -88,6 +88,8 @@ Element makeControl(ControlKind kind) {
 			return makeInput("search", "n");
 		case ControlKind.PasswordField:
 			return makeInput("password", "n");
+		case ControlKind.TextArea:
+			return makeBox("textarea", "n");
 		case ControlKind.Slider:
 			Element slider = makeInput("range", "n");
 			HTMLInputElement_setStep(slider, "any");

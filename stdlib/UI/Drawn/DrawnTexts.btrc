@@ -64,7 +64,7 @@ class DrawnTexts implements ITextMeasurer {
 					return Size(room.height, room.height);
 				}
 				return Size(Math.max(room.width, Math.ceil(words + icon + (icon > 0.0 ? room.gap : 0.0) + 2.0 * room.padding)), room.height);
-			case ControlKind.TextField, ControlKind.PasswordField:
+			case ControlKind.TextField, ControlKind.PasswordField, ControlKind.TextArea:
 				return Size(FIELD_WIDTH, self.appearance.room(Piece.Field, part).height);
 			case ControlKind.SearchField:
 				Room field = self.appearance.room(Piece.SearchField, part);

@@ -213,7 +213,7 @@ Place placeOf(ViewTree tree, Handle<View> node) {
 				return Place.Dialog;
 			case ControlKind.Section:
 				return Place.Card;
-			case ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField:
+			case ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField, ControlKind.TextArea:
 				return Place.Field;
 			default:
 				switch (tree.materialOf(around)) {

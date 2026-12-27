@@ -13,8 +13,7 @@ import Library.UI.Input.Keymap;
 import Library.UI.Inspection;
 import Library.UI.Layout.{FormLook, LayoutAlign, TextMeasurer, ViewLook};
 import Library.UI.Services.{FallbackServices, Menu, UIServices};
-import Library.UI.Theme;
-import Library.UI.ThemeCatalog;
+import Library.UI.{Person, Theme, ThemeCatalog};
 import Library.UI.Tree.{ControlHost, Session, ViewTree};
 import Library.UI.View.{UI, View, Window};
 
@@ -52,8 +51,7 @@ class Told implements IUIBackend {
 	public Color colorOf(Ink ink) { return themeColor(ThemeMode.Dark, ink); }
 	public FormLook formLook { get => desktopFormLook(); }
 	public ViewLook viewLook { get => ViewLook(); }
-	public bool reducesMotion { get => false; }
-	public bool hasHighContrast { get => false; }
+	public Person person { get => Person(); }
 	public void useTheme(Theme? _theme) {}
 	public void resizeSurface(f64 _width, f64 _height) {}
 	public void setBackingScale(f64 _scale) {}
@@ -161,9 +159,13 @@ void tryApp(bool? packed, bool hasMore, bool hasTwo = false) {
 /// A command whose keys the system keeps has none. The package and `UI.run` have to say the same of more windows.
 @test void keysThatTheSystemKeepsAndAnAppThatItsPackageKnows() {
 	Test.prints([
-		"window.new has ''", "tab.close has ''", "song.save has 'Primary+S'", "window.new has ''", "tab.close has ''",
-		"song.save has 'Primary+S'", "tab.close has ''", "song.save has 'Primary+S'", "two windows", "tab.close has ''",
-		"song.save has 'Primary+S'",
+		"window.new has ''", "tab.close has ''", "song.save has 'Primary+S'", "edit.cut has 'Primary+X'",
+		"edit.copy has 'Primary+C'", "edit.paste has 'Primary+V'", "edit.selectAll has 'Primary+A'", "window.new has ''",
+		"tab.close has ''", "song.save has 'Primary+S'", "edit.cut has 'Primary+X'", "edit.copy has 'Primary+C'",
+		"edit.paste has 'Primary+V'", "edit.selectAll has 'Primary+A'", "tab.close has ''", "song.save has 'Primary+S'",
+		"edit.cut has 'Primary+X'", "edit.copy has 'Primary+C'", "edit.paste has 'Primary+V'", "edit.selectAll has 'Primary+A'",
+		"two windows", "tab.close has ''", "song.save has 'Primary+S'", "edit.cut has 'Primary+X'", "edit.copy has 'Primary+C'",
+		"edit.paste has 'Primary+V'", "edit.selectAll has 'Primary+A'",
 		"btrc.toml says `many-windows = true` under [app], but the app has one window, and UI.run got no `newWindow`",
 		"the app can have more than one window, but btrc.toml doesn't say `many-windows = true` under [app]",
 		"the app can have more than one window, but btrc.toml doesn't say `many-windows = true` under [app]",

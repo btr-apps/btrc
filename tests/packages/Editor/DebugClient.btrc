@@ -1,0 +1,246 @@
+//! DebugClient: the editor's side of a session with the debugger.
+
+import EditorTests.{Connection, PackageCopy, StartedProcesses};
+import Library.Core.Data.{JSON, JSONNode};
+import Library.System.{Env, File, Process, TargetOS};
+import Library.Testing.{Expect, Test};
+
+const string XCODE = "/Applications/Xcode.app/Contents/Developer/usr/bin/lldb-dap";
+
+/// Ends a test where there is no LLDB, or where macOS would ask somebody for a password.
+public void needsDebugger() {
+	bool isMac = PlatformInfo.current().target == TargetOS.MacOS;
+	bool has = Process.findExecutable("lldb-dap") != null || (isMac && File.exists(XCODE));
+	if (!has || (isMac && !Process.run("/usr/sbin/DevToolsSecurity", ["-status"]).stdout.contains("enabled"))) {
+		throw TestNeedError(TestNeed.Debugger);
+	}
+	Env.unset("ZERO_AR_DATE"); // Nix's shell sets it, and a program that is built elsewhere doesn't have it
+}
+
+/// A line of a file where the program has to stop: the first that has this text.
+public struct Stop {
+	public const string file;
+	public const string text;
+}
+
+/// What an editor shows of a variable.
+public class Shown {
+	public const string name;
+	public const string type;
+	public const string value;
+	/// The number to ask for what is in it, or 0.
+	public const i64 inside;
+
+	Shown(JSONNode found) {
+		self.name = found["name"].text;
+		self.type = found["type"].textOr("");
+		self.value = found["value"].text;
+		self.inside = found["variablesReference"].integer;
+	}
+}
+
+/// A debugger for a copy of a package, until `end`.
+public class DebugClient {
+	public const PackageCopy package;
+	public const Connection server;
+	public const StartedProcesses started;
+	private Vector<JSONNode> events = [];
+	private Map<i64, JSONNode> answers = Map<i64, JSONNode>();
+	private i64 sent = 0;
+	private i64 launch = 0;
+	/// The thread that stopped last, and the function whose variables the editor shows.
+	public i64 thread = 0;
+	public i64 frame = 0;
+	/// Why it stopped, in the debugger's words.
+	public string why { get; private set; } = "";
+
+	/// Starts the package's program. It waits until `run`.
+	public DebugClient(PackageCopy package, Vector<string> args = []) {
+		self.package = package;
+		Connection server = Connection("dap");
+		self.server = server;
+		self.started = StartedProcesses(i64(server.process.pid));
+		self.ask("initialize", {"adapterID": JSONValue.Text("btrc")});
+		self.launch = self.send("launch", {"package": JSONValue.Text(package.folder), "args": JSONValue.Array(args.map((each) => JSONValue.Text(each)))});
+	}
+
+	// Messages
+
+	public i64 send(string command, Map<string, JSONValue> given) {
+		self.sent += 1;
+		self.server.send({"seq": JSONValue.Int(self.sent), "type": JSONValue.Text("request"), "command": JSONValue.Text(command), "arguments": JSONValue.Object(given)});
+		return self.sent;
+	}
+
+	private void take(string waitsFor) {
+		JSONNode message = self.server.next(waitsFor);
+		if (message["type"].text == "event") {
+			self.events.push(message);
+		} else {
+			self.answers[message["request_seq"].integer] = message;
+		}
+	}
+
+	/// The whole answer to a request, which says whether that went well.
+	public JSONNode answer(i64 number, string command) {
+		while (true) {
+			JSONNode? found = self.answers[number];
+			if (found != null) {
+				self.answers.remove(number);
+				return found;
+			}
+			self.take(f"the answer to {command}");
+		}
+		throw StateError("no answer");
+	}
+
+	public JSONNode ask(string command, Map<string, JSONValue> given) {
+		JSONNode answer = self.answer(self.send(command, given), command);
+		Expect.isTrue(answer["success"].boolean, f"{command}: {answer["message"].textOr("")}");
+		return answer["body"];
+	}
+
+	/// What the start of the program came to.
+	public JSONNode launched() {
+		return self.answer(self.launch, "launch");
+	}
+
+	/// Waits for an event with this name.
+	public JSONNode event(string name) {
+		while (true) {
+			i64 at = self.events.map((each) => each["event"].text).indexOf(name);
+			if (at >= 0) {
+				return self.events.removeAt(at)["body"];
+			}
+			for each in self.answers.values() {
+				Expect.isTrue(each["success"].boolean, each["message"].textOr("a request is refused"));
+			}
+			self.take(f"the event {name}");
+		}
+		throw StateError("no event");
+	}
+
+	// The program
+
+	/// Runs the program, with a breakpoint at each of these lines. With `thrown` it stops at every `throw` too.
+	public void run(Vector<Stop> stops = [], bool thrown = false) {
+		self.event("initialized");
+		Map<string, Vector<i64>> lines = {};
+		for each in stops {
+			Vector<i64> known = lines[each.file] || [];
+			known.push(self.package.lineOf(each.file, each.text));
+			lines[each.file] = known;
+		}
+		for file, numbers in lines {
+			JSONNode set = self.ask("setBreakpoints", {
+				"source": JSONValue.Object({"path": JSONValue.Text(self.package.path(file))}),
+				"breakpoints": JSONValue.Array(numbers.map((line) => JSONValue.Object({"line": JSONValue.Int(line)}))),
+			});
+			Vector<i64> found = [];
+			for each in set["breakpoints"].items {
+				found.push(each["line"].integer);
+			}
+			Expect.equalItems(found, numbers, file);
+		}
+		self.ask("setExceptionBreakpoints", {"filters": JSONValue.Array(thrown ? [JSONValue.Text("thrown")] : [])});
+		self.ask("configurationDone", {});
+		JSONNode started = self.launched();
+		Expect.isTrue(started["success"].boolean, started["message"].textOr(""));
+	}
+
+	/// The functions that a thread is in, the innermost first, each with its line: `Track.sum:23`.
+	public Vector<string> functions(i64 thread) {
+		JSONItems found = self.ask("stackTrace", {"threadId": JSONValue.Int(thread), "startFrame": JSONValue.Int(0), "levels": JSONValue.Int(20)})["stackFrames"].items;
+		self.frame = found.length > 0 ? found[0]["id"].integer : 0;
+		Vector<string> names = [];
+		for each in found {
+			names.push(f"{each["name"].text}:{each["line"].integer}");
+		}
+		return names.isEmpty ? [":0"] : names;
+	}
+
+	/// Waits until the program stops, and says where, as `functions` does. `reason` is what it stopped for.
+	public Vector<string> stopped(string reason) {
+		JSONNode event = self.event("stopped");
+		self.why = event["text"].textOr("");
+		self.thread = event["threadId"].integer;
+		Expect.equal(event["reason"].text, reason);
+		return self.functions(self.thread);
+	}
+
+	/// Goes on with `next`, `stepIn`, `stepOut` or `continue`, until the program stops for `reason`.
+	public Vector<string> go(string command, string reason = "step") {
+		self.ask(command, {"threadId": JSONValue.Int(self.thread)});
+		return self.stopped(reason);
+	}
+
+	/// How `functions` writes a function that is at the line with this text.
+	public string place(string function, string file, string text) {
+		return f"{function}:{self.package.lineOf(file, text)}";
+	}
+
+	// Values
+
+	/// What is in a value, by its number: all of it, or `count` parts from the one with the number `start`.
+	public Vector<Shown> inside(i64 number, i64 start = 0, i64 count = 0) {
+		Map<string, JSONValue> asked = {"variablesReference": JSONValue.Int(number)};
+		if (count > 0) {
+			asked["start"] = JSONValue.Int(start);
+			asked["count"] = JSONValue.Int(count);
+		}
+		Vector<Shown> made = [];
+		for each in self.ask("variables", asked)["variables"].items {
+			made.push(Shown(each));
+		}
+		return made;
+	}
+
+	/// The variables of the function that the editor shows, by their names.
+	public Map<string, Shown> variables() {
+		JSONItems scopes = self.ask("scopes", {"frameId": JSONValue.Int(self.frame)})["scopes"].items;
+		Expect.equal(scopes.length, 1);
+		Map<string, Shown> made = {};
+		for each in self.inside(scopes[0]["variablesReference"].integer) {
+			made[each.name] = each;
+		}
+		return made;
+	}
+
+	/// What the editor shows for an expression under the pointer.
+	public JSONNode evaluate(string text) {
+		i64 number = self.send("evaluate", {"expression": JSONValue.Text(text), "frameId": JSONValue.Int(self.frame), "context": JSONValue.Text("hover")});
+		return self.answer(number, f"evaluate {text}");
+	}
+
+	// The end
+
+	/// Ends the session as an editor does. Nothing of it may still run after that.
+	public void disconnect() {
+		self.started.look();
+		self.ask("disconnect", {});
+		Expect.equal(self.server.process.wait(), 0);
+		self.hasEnded();
+	}
+
+	/// Nothing that the session started may run any longer, or none of its programs with `part` in the name.
+	public void hasEnded(string part = "") {
+		Expect.equalItems(self.started.leftOver(part), []);
+	}
+
+	/// Ends what is left of it in every case.
+	@closes public void end() {
+		self.started.look();
+		self.server.close();
+		self.started.leftOver();
+	}
+}
+
+/// Gives `work` a debugger for a package that runs with these arguments.
+public void inDebugger(PackageCopy package, Function<void(DebugClient)> work, Vector<string> args = []) {
+	DebugClient client = DebugClient(package, args);
+	try {
+		work(client);
+	} finally {
+		client.end();
+	}
+}

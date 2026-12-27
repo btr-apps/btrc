@@ -238,7 +238,7 @@ def let_go(checker, node: Core) -> list[str]:
 
 def taken(node: Core, kept: bool = False) -> list[str]:
     """The types of what a closure takes with it: its captures, or the object of a bound method. With `kept` only of
-    what it keeps alive."""
+    what it keeps alive, so without what is @weak."""
     return [each.type for each in ((node.closure or {}).get("captures", ()) if node.feature.callable == "statements"
                                    else node.values if node.feature.callable == "bound" else ())
             if isinstance(each, (Core, Local)) and not (kept and isinstance(each, Local) and each.weak)]
@@ -286,7 +286,7 @@ def holds(checker, nodes: Iterable[Core], given: Iterable[Local]) -> Iterator[tu
             yield from ((to, each) for each in source(value) or ends(value))
         wanted = [to for to in ends(node) if node not in put or not is_abstract(types[to])]
         yield from ((to, each) for each in source(node) for to in wanted if is_abstract(types[to]))
-        has = [each.type for each in node.values if isinstance(each, Core)] if node.feature.cast else taken(node)
+        has = [each.type for each in node.values if isinstance(each, Core)] if node.feature.cast else taken(node, True)
         yield from ((to, each) for to in wanted for name in has if counted(types, name)
                     for each in ending(types, name) if each not in wanted)
 
@@ -308,7 +308,7 @@ def unset(types: Types, place: Core) -> str | None:
     return name if declared and declared[2] else None
 
 
-def lasts(checker, declaration: Core) -> tuple[dict[Core, list], list[Core], list[tuple[str, str]]]:
+def lasts(checker, declaration: Core, shares) -> tuple[dict[Core, list], list[Core], list[tuple[str, str]]]:
     """What can lose its last reference at each node, by the node's id: a call, whose result does, or
     the name of a type, of which any object can. And the calls whose results the declaration returns,
     and each type of an error with the one that a handler catches for it.
@@ -335,8 +335,11 @@ def lasts(checker, declaration: Core) -> tuple[dict[Core, list], list[Core], lis
     results += [call for local in {each for _, names in returned for each in names} for call in got.get(local, ())]
     found: dict[Core, list] = {}
     fields: set[str | None] = {None}  # those that a constructor has set for the first time
+    places = {node.values[place] for node in nodes for place, _ in node.feature.assigns}
     for index, node in enumerate(nodes):
         feature, ends = node.feature, let_go(checker, node)
+        if node not in places and is_weak_expr(types, node) and not shares(checker, node.type):
+            ends += objects(types, node.type)
         for parameter, value in zip(feature.parameters, node.values):
             if isinstance(value, Local):
                 if catches := [each.subtype for each in feature.parameters if each.subtype is not None]:

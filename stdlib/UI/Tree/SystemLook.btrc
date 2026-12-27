@@ -2,9 +2,9 @@
 
 import Library.Core.Reactive.State;
 import Library.Image.Color;
-import Library.UI.Backends.UIBackend;
+import Library.UI.Backends.{DrawnWindow, UIBackend};
 import Library.UI.Layout.{FormLook, ViewLook};
-import Library.UI.{ControlCatalog, Person, Theme, ThemeCatalog};
+import Library.UI.{Person, Theme, ThemeCatalog};
 
 /// What the backend says of the look of its system. A binding that reads something here runs again when the person switches between
 /// light and dark, or chooses another accent color, more contrast or larger text.
@@ -46,7 +46,7 @@ public class SystemLook {
 	/// `ink`, if `colorOf` gives the system's color for it, which a backend may take in place of the number. Null for a color of the app's
 	/// theme, unless the backend draws the controls itself: it knows the theme's colors, and has to know what one is for.
 	Ink? systemInk(Ink ink) {
-		return self.backend.backendKind == UIBackendKind.Drawn || self.own?.colorOf(ink, self.mode) == null ? ink : null;
+		return self.backend as IUIDrawnControls? != null || self.own?.colorOf(ink, self.mode) == null ? ink : null;
 	}
 
 	public FormLook form {

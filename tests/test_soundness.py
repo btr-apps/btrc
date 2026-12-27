@@ -106,7 +106,7 @@ class Soundness(Programs):
         for value, declared in (("Key(1)", "Key"), ("Child()", "Base"), ("Own()", "Own"), ("Holds()", "Holds")):
             for call in ("@hashWith<IHashable>(key)", "any(key)"):
                 with self.subTest(value + call):
-                    self.assertIn("forbids 'allocates'", self.reports_code(
+                    self.assertIn("forbids 'throws'", self.reports_code(
                         "E0136", f"Console.print(hash({value}));", before=KEYS + f"""
         struct Holds {{ public Key key = Key(1); }}
         u64 any<K>(K key) {{ return @hashWith<IHashable>(key); }}
@@ -237,10 +237,24 @@ class Soundness(Programs):
         """
         rows = 'Shown shown = Shown();', 'Rows rows = Rows();'
         self.prints(["dropped", "drop"], *rows,
-                    "rows.all.push(() => { Shown? it = @weak(shown); if (it != null) { it.again = null; } });", "rows.drop();",
+                    "rows.all.push(() => { Shown? one = @weak(shown); if (one != null) { one.again = null; } });",
+                    "rows.drop();",
                     'Console.print("dropped");', "shown.loud = null;", before=LOUD + types)
         self.assertIn("via Rows.drop", self.reports_code(
             "E0136", *rows, "rows.all.push(() => { shown.again = null; });", "rows.drop();", before=LOUD + types))
+
+    def test_a_reference_made_from_a_weak_one_can_be_the_last(self):
+        """Only where another thread can have the object, and drop it while this code uses it."""
+        sent = """
+        class Sent { @blocking(io) public ~Sent() { Console.print("drop"); } @send public i64 hello() { return 1; } }
+        class Seen { @weak public Sent? sent = null; @weak public Loud? loud = null; }
+        """
+        for use in ("seen.sent?.hello();", "Sent? one = seen.sent; one?.hello();"):
+            with self.subTest(use):
+                self.assertIn("via f > Sent > Sent.~", self.reports_code(
+                    "E0136", before=f"{LOUD}{sent}@ui void f(Seen seen) {{ {use} }}"))
+        self.prints(["drop"], "Loud loud = Loud();", "Seen seen = Seen();", "seen.loud = loud;", "f(seen);",
+                    before=LOUD + sent + "@ui void f(Seen seen) { Loud? one = seen.loud; one?.hello(); }\n")
 
     def test_what_realtime_code_lets_go_of_ends_in_the_code_after_it(self):
         slot = LOUD + """

@@ -97,7 +97,7 @@ Vector<ControlText> textsOf(ViewTree tree, Handle<View> node, Appearance appeara
 			f64 free = Math.max(0.0, (track.hasWords ? size.width : track.width) - 2.0 * track.padding - thumb);
 			Rect half = fromStart(Rect(track.padding + (part.isOn ? 0.0 : thumb), 0.0, free, size.height), size.width, part);
 			return [ControlText(word, half, styleOf(appearance, Piece.SwitchTrack, track.hasWords ? font : TextFont.of(Font.Caption), part, scale), TextAlign.Center)];
-		case ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField:
+		case ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField, ControlKind.TextArea:
 			Piece field = pieceAt(tree, node, 0);
 			f64 padding = appearance.room(field, part).padding;
 			string typed = tree.textOf(node);

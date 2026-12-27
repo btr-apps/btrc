@@ -5,11 +5,16 @@ import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
 import Library.Core.Reactive.State;
 import Library.Core.Text.{SecretText, UTF8};
+import Library.Geometry.Point;
+import Library.Image.Color;
 import Library.Testing.Test;
+import Library.UI.Backends.{DrawnUIBackend, UIBackend};
 import Library.UI.ControlCatalog;
 import Library.UI.Input.TextPurpose;
 import Library.UI.Inspection;
-import Library.UI.Tree.{ControlHost, FieldParts, Session};
+import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
+import Library.UI.{Person, Theme, ThemeCatalog};
+import Library.UI.Tree.{ControlHost, FieldParts, Session, ViewTree};
 import Library.UI.View.{UI, View};
 
 /// A window with a form to sign in.
@@ -47,7 +52,7 @@ class SignIn {
 
 @test void aPasswordIsInTheFieldAndInTheAppAndNowhereElse() {
 	Test.prints([
-		"tree '' inspected ''", "true", "tree '(secret)' inspected '(secret)'", "7 bytes in the app, 7 for the control, 6 units",
+		"tree '' inspected ''", "true", "tree '' inspected '(secret)'", "7 bytes in the app, 7 for the control, 6 units",
 		"false: the same again", "steps of undo 0", "tree '' inspected '', 0 for the control",
 	]);
 	SignIn app = SignIn();
@@ -55,13 +60,13 @@ class SignIn {
 	Handle<View> field = app.node("password");
 	Console.print(typeSecret(app.session.host, field, "sésame".toBytes()));
 	Console.print(app.seen());
-	SecretText? shown = secretOf(app.session.host, field);
+	SecretText? shown = secretOf(app.session.tree, field);
 	Console.print(f"{app.password.value.bytes.length} bytes in the app, {shown != null ? shown.bytes.length : -1} for the control, {shown != null ? unitsOf(shown).length : -1} units");
 	Console.print(f"{typeSecret(app.session.host, field, "sésame".toBytes())}: the same again");
 	Console.print(f"steps of undo {app.session.commands.undoCount}");
 	app.password.value = SecretText("".toBytes());
 	string seen = app.seen();
-	shown = secretOf(app.session.host, field);
+	shown = secretOf(app.session.tree, field);
 	Console.print(f"{seen}, {shown != null ? shown.bytes.length : -1} for the control");
 	app.session.close();
 }
@@ -118,4 +123,58 @@ class SignIn {
 	typeSecret(app.session.host, app.node("password"), "abc".toBytes());
 	Console.print(JSON.isNull(commands.execute("account.open", secrets = {"password": app.password.value})) ? "Null" : "a value");
 	app.session.close();
+}
+
+/// A backend that notes what it can read of a password field, for a window that has no session yet.
+class NotesPasswords implements IUIBackend {
+	public UIBackendKind backendKind { get => UIBackendKind.Drawn; }
+	public ITextMeasurer texts { get => DrawnTextMeasurer(); }
+	public void attachSession(UISession? _session) {
+		Console.print("a session");
+	}
+	@noThrow public void askForFrame() {}
+	public void showWindow() {}
+	public void closeWindow() {}
+	public void createNativeNode(Handle<View> _handle, ControlKind _kind) {}
+	public void destroyNativeNode(Handle<View> _handle) {}
+	public void attachChild(Handle<View> _parent, Handle<View> _child) {}
+	public void detachChild(Handle<View> _parent, Handle<View> _child) {}
+	public void setMenu(Handle<View> _handle, @ui Function<Vector<Command>(Point?)>? _shown, Commands _commands) {}
+	public void updateProps(ViewTree tree, Handle<View> handle, u64 dirtyMask) {
+		SecretText? secret = secretOf(tree, handle);
+		if (secret != null && (dirtyMask & PROP_BIT_TEXT) != 0) {
+			Console.print(f"a password of {secret.bytes.length} bytes, and the text '{tree.textOf(handle)}'");
+		}
+	}
+	public void beginBatchArrange() {}
+	public void arrangeNode(Handle<View> _handle, f64 _x, f64 _y, f64 _width, f64 _height) {}
+	public void endBatchArrange() {}
+	public void shiftNode(Handle<View> _handle, f64 _x, f64 _y) {}
+	public void setThemeMode(ThemeMode _mode) {}
+	public Color colorOf(Ink ink) {
+		return themeColor(ThemeMode.Dark, ink);
+	}
+	public FormLook formLook { get => desktopFormLook(); }
+	public ViewLook viewLook { get => ViewLook(); }
+	public Person person { get => Person(); }
+	public void useTheme(Theme? _theme) {}
+	public void resizeSurface(f64 _width, f64 _height) {}
+	public void setBackingScale(f64 _scale) {}
+}
+
+/// The first picture of a window is made before the backend hears of its session.
+@test void aBackendHasThePasswordFromTheStart() {
+	Test.prints(["a password of 3 bytes, and the text ''", "a session", "a password of 4 bytes, and the text ''"]);
+	NotesPasswords backend = NotesPasswords();
+	UISession session = UISession.withBackend(backend, 300.0, 200.0, 60.0);
+	try {
+		State<SecretText> password = State(SecretText("abc".toBytes()));
+		UI.window("Account", 300, 200).body(UI.passwordField(password, "Password")).mount(session.host);
+		session.sync();
+		backend.attachSession(session);
+		password.value = SecretText("abcd".toBytes());
+		session.sync();
+	} finally {
+		session.close();
+	}
 }

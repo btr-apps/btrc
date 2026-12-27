@@ -1,6 +1,7 @@
 //! ProgramEndCall: how C calls a function when the program ends.
 
 import Library.Core.Concurrency.AtomicSlot;
+import Library.Core.Memory.Runtime;
 import Library.System.ProgramEnd;
 import Library.System.RawProgramEnd;
 
@@ -26,7 +27,10 @@ class EndingCall {
 	}
 }
 
-/// Has `ProgramEnd.callAll` called at the end of the program. The caller sees to it that this is called once.
+/// Has `ProgramEnd.callAll` called at the end of the program. The caller sees to it that this is called once. In a page without threads
+/// the program goes on after `main` has returned, and ends with the page, which tells it nothing: there nothing calls `callAll`.
 @send void callAtProgramEnd() {
-	EndingCall.kept.tryPut(EndingCall());
+	if (Runtime.hasThreads()) {
+		EndingCall.kept.tryPut(EndingCall());
+	}
 }

@@ -1,0 +1,114 @@
+//! PageThread: the thread of the page, for a program that runs beside it.
+//!
+//! A program with threads runs in workers of the browser, because the thread of a page may not wait. But much of a browser is there on
+//! the page's thread alone, such as its sound, its elements and its clipboard.
+
+import Library.Core.Concurrency.{Mutex, Thread};
+import Library.Core.Memory.Runtime;
+import Library.Interop.Web.RawPage;
+
+/// The work that waits, in the order in which it came. The page takes from `next`, and turns `added` around once that is empty.
+class PageQueue {
+	private Vector<IThreadWork> added = [];
+	private Vector<IThreadWork> next = [];
+
+	PageQueue() {}
+
+	void add(IThreadWork work) {
+		self.added.push(work);
+	}
+
+	@exclusive IThreadWork? take() {
+		if (self.next.isEmpty) {
+			self.next = self.added;
+			self.added = [];
+			self.next.reverse();
+		}
+		return self.next.pop();
+	}
+}
+
+/// The function that the page calls, for as long as the program runs.
+class PageCaller {
+	@closes private const OnPageWork function;
+	static Mutex<PageCaller?> kept = Mutex<PageCaller?>(null);
+
+	PageCaller() {
+		self.function = OnPageWork(() => {
+			try {
+				PageThread.runAll();
+			} catch (IError neverComes) {}
+		});
+	}
+
+	~PageCaller() {
+		self.function.close();
+	}
+
+	/// Returns whether the page has it.
+	@send static bool begin() {
+		MutexGuard<PageCaller?> guard = PageCaller.kept.lock();
+		if (guard.value != null) {
+			return true;
+		}
+		PageCaller made = PageCaller();
+		if (!handToPage(made.function)) {
+			return false;
+		}
+		guard.value = made;
+		return true;
+	}
+}
+
+/// The thread of the page. What it does runs in the program itself, with the same memory: only an instance of its own is there, which the
+/// first work makes. It does one thing at a time, and none of them may wait for another thread: a `join` there is an error, while a
+/// `Mutex` is locked as soon as nobody else has it.
+///
+/// A `ThreadBound` keeps an object of the browser there for all threads of the program:
+///
+/// ```btrc
+/// import Library.Core.Concurrency.{Mutex, ThreadBound};
+/// import Library.Interop.Web.PageThread;
+///
+/// void main() {
+/// 	ThreadBound<Vector<i64>> numbers = ThreadBound<Vector<i64>>(PageThread(), () => [1, 2]);
+/// 	Console.print(numbers.ask<bool>((guard) => PageThread.isHere() && guard.value.length == 2)); // => true
+/// }
+/// ```
+///
+/// In a program without threads everything runs on the page's thread, so each work is done at once.
+public class PageThread implements IWorkThread {
+	private static Mutex<PageQueue> queue = Mutex<PageQueue>(PageQueue());
+
+	public PageThread() {}
+
+	/// Whether this code runs on the page's thread.
+	@noThrow @send public static bool isHere() {
+		return !Runtime.hasThreads() || !Runtime.canWait();
+	}
+
+	@send public bool give(IThreadWork work) {
+		if (PageThread.isHere()) {
+			work.run();
+			return true;
+		}
+		if (!PageCaller.begin()) {
+			return false;
+		}
+		PageThread.queue.lock().value.add(work);
+		return ProgramPage_wake();
+	}
+
+	/// Does all work that waits. Only the page calls it, on its thread. A task keeps the error of its work, and any other is printed.
+	@send static void runAll() {
+		IThreadWork? work = PageThread.queue.lock().value.take();
+		while (work != null) {
+			try {
+				work.run();
+			} catch (IError error) {
+				Console.printError(error.message());
+			}
+			work = PageThread.queue.lock().value.take();
+		}
+	}
+}

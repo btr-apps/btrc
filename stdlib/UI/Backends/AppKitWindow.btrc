@@ -274,7 +274,8 @@ public class AppKitWindow implements IUIDrawnWindow {
 		}
 	}
 
-	/// The editor that AppKit puts into the field in which a person types, or null while there is no such field.
+	/// What takes the keys while a person types: the editor that AppKit puts into a field of one line, or the text view of a field of several.
+	/// Null while there is no such field.
 	NSView? editor {
 		get {
 			NSView? w = self.win;
@@ -285,7 +286,7 @@ public class AppKitWindow implements IUIDrawnWindow {
 			// A field for a password has an editor of its own.
 			NSView? first = w != null ? NSWindow_firstResponder(w) : null;
 			ObjcClass? texts = objc_lookUpClass("NSText");
-			return first != null && texts != null && NSView_isKindOfClass(first, texts) && NSText_isFieldEditor(first) ? first : null;
+			return first != null && texts != null && NSView_isKindOfClass(first, texts) ? first : null;
 		}
 	}
 
