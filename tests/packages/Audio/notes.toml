@@ -1,0 +1,4 @@
+# What a person says about the tests of this package that were written by hand, by the names of their Python forms.
+
+[written]
+"test_stdlib_scripting_structs.TestStdlibRound2Structs.test_audio_dsp_slab_parity_and_packed_layouts" = ["Audio filtersAndVoicesInWholeCacheLines", "Audio aReverbByBlocksAndBySamples", "Audio aDelayByBlocksAndBySamples"]

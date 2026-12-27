@@ -46,6 +46,9 @@ public struct ImageInfo {
 	}
 }
 
+/// How many values of a row are converted together.
+const i64 IMAGE_LANES = 16;
+
 /// How many pixels an image has at least for all processors to work on it.
 const i64 IMAGE_MIN_SHARED_PIXELS = 65536;
 
@@ -63,9 +66,9 @@ struct RowBand {
 	i64 from;
 	i64 end;
 
-	/// The `height` rows of an image in parts: one if it is small, and a few for each processor if it isn't.
-	static Vector<RowBand> of(i64 width, i64 height) {
-		i64 count = width * height < IMAGE_MIN_SHARED_PIXELS ? 1 : Math.min(Runtime.cpuCount() * 4, height);
+	/// The `height` rows of an image in parts: one if it is small, and otherwise at most `most`, which is a few for each processor.
+	static Vector<RowBand> of(i64 width, i64 height, i64 most = Runtime.cpuCount() * 4) {
+		i64 count = width * height < IMAGE_MIN_SHARED_PIXELS ? 1 : Math.min(most, height);
 		Vector<RowBand> bands = Vector<RowBand>(count);
 		for (i64 i = 0; i < count; i += 1) {
 			bands.push(RowBand(height * i / count, height * (i + 1) / count));
@@ -367,8 +370,27 @@ public class Image {
 		}
 		PixelFormat format = self.format;
 		MemoryRange<u8> bytes = self.bytes;
+		i64 width = self.width;
+		if (format == PixelFormat.RGBA8) {
+			// Most images are so.
+			MemoryRange<f32> values = pixels.viewAs<f32>();
+			i64 end = width * 4;
+			i64 done = 0;
+			for (; done <= end - IMAGE_LANES; done += IMAGE_LANES) {
+				u8[IMAGE_LANES] given = bytes.getArray<IMAGE_LANES>(at + done);
+				f32[IMAGE_LANES] made = [0.0; IMAGE_LANES];
+				for (i64 i = 0; i < IMAGE_LANES; i += 1) {
+					made[i] = f32(given[i]) * f32(1.0 / 255.0);
+				}
+				values.setArray(done, made);
+			}
+			for (; done < end; done += 1) {
+				values[done] = f32(bytes[at + done]) * f32(1.0 / 255.0);
+			}
+			return;
+		}
 		i64 size = format.bytesPerPixel;
-		for (i64 x = 0; x < self.width; x += 1) {
+		for (i64 x = 0; x < width; x += 1) {
 			pixels[x] = format.pixelAt(bytes, at + x * size);
 		}
 	}

@@ -1,0 +1,18 @@
+//! What only a graphics processor can do isn't for `main`, nor for `@dsp` code, and one kind of shader can't do what another can.
+
+@dsp void readsAnIdInDspCode() {
+	u32 i = GPU.globalId().x; // 10: error E0136: 'GPU.globalId' has effect 'gpuComputeOnly', forbidden here (gpuComputeOnly)
+}
+
+@gpu(pixel) f32x4 waitsInAPixelFunction() {
+	GPU.waitForWorkgroup(); // 2: error E0149: 'GPU.waitForWorkgroup' is for the body of a compute function or a loop there, where every thread of a workgroup comes
+	return f32x4(1.0);
+}
+
+@gpu(compute) void discardsAPixelInAComputeFunction() {
+	discardPixel(); // 2: error E0136: 'discardPixel' has effect 'gpuPixelOnly', forbidden here (gpuPixelOnly)
+}
+
+@gpu(compute) void writesToAReadBuffer(ReadBuffer<f32> only) {
+	only[0] = 1.0; // 6: error E0108: '=' needs an expression that can be assigned to
+}

@@ -1,0 +1,15 @@
+//! A function and a variable of a header that only Objective-C can read.
+//! Written by hand.
+
+import InteropTests.MetalDevice;
+import Library.Testing.{Expect, Test};
+
+@test void aFunctionOfAnObjectiveCHeaderGivesAnObject() {
+	Test.needs(TestNeed.GPU);
+	MTLObject device = Expect.notNull(MTLCreateSystemDefaultDevice());
+	Expect.isTrue(MTLDevice_hasUnifiedMemory(device));
+}
+
+@test void aVariableOfAnObjectiveCHeaderHasItsText() {
+	Expect.isTrue(NSString_length(MTLCommandBufferErrorDomain()) > 5);
+}

@@ -1,4 +1,4 @@
-//! Moved from test_memory_range.Ranges.
+//! Code of the program's that runs at a place that doesn't name it, and changes there what a proof rests on.
 
 import Library.Testing.Test;
 
@@ -121,6 +121,7 @@ i32 read(Holder h) {
     return range[3];
 }
 
+/// The list can't let go of the memory while the range is open, and the holder can get another list.
 @test void aRangeOverTheMemoryOfAList1() {
 	Test.prints(["4"]);
 	Holder h = Holder();

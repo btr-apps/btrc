@@ -1,0 +1,4 @@
+# Programs that the compiler refuses. A comment beside each mistake has its error.
+[package]
+name = "NetErrors"
+stdlib = ["Library.Core", "Library.Crypto", "Library.Net"]

@@ -1,4 +1,4 @@
-//! Moved from test_language.Statements.
+//! Loops, the conditional and constants.
 
 import Hello.Geometry;
 import Library.Testing.Test;

@@ -116,13 +116,6 @@ class Constants(Interop):
                 "#define CALL BOTH('U', 2, struct transfer)\n#define PLAIN 3\n"
                 "static inline uint64_t expected(void) { return CALL; }\n"), self.SHOW)
 
-    @unittest.skipUnless(sys.platform == "linux", "Linux's own headers")
-    def test_constants_of_the_linux_headers(self):
-        self.prints(
-            [f"{0xC0185502} {0x90044802}"],
-            'sdk-header = ["linux/ioctl.h", "linux/usbdevice_fs.h", "linux/hidraw.h"]\nsymbols = ["USBDEVFS_BULK", "HIDIOCGRDESC"]\n',
-            "", 'void main() {\n\tConsole.print(f"{USBDEVFS_BULK()} {HIDIOCGRDESC()}");\n}\n')
-
     def test_constants_that_compare_and_choose(self):
         worth = {
             "(1 ? 4 : 0)": 4, "0 ? 4 : 1 ? 5 : 6": 5, "1 != 0": 1, "1 == 2": 0, "3 > 2": 1, "2 >= 3": 0, "1 < 1": 0,
@@ -140,12 +133,6 @@ class Constants(Interop):
                     f'void main() {{\n\tConsole.print(f"{shown}");\n}}\n')
         known = Bindings().read("c", header.replace("#include <stdint.h>\n", "")).consts
         self.assertEqual([*map(str, worth.values())] * 2, [known[name].value for name in names])
-
-    def test_an_operand_that_c_skips_has_no_say(self):
-        # C divides only in the last two, which have no value.
-        for text, value in (("0 && (1 / 0)", "0"), ("1 || (1 / 0)", "1"), ("1 ? 4 : (1 / 0)", "4"), ("1 / 0", None), ("1 % 0", None)):
-            known = Bindings().read("c", f"#define V ({text})\nenum choice {{ C = V }};\n").consts
-            self.assertEqual({name: value for name in ("V", "C") if value}, {name: each.value for name, each in known.items()}, text)
 
     def test_a_choice_that_depends_on_the_size_of_a_record(self):
         # The record has 16 bytes. The reader doesn't know that, so it takes the type of both branches and no value.

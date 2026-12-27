@@ -1,4 +1,4 @@
-//! Moved from test_tuples.Tuples.
+//! Tuples and destructuring: variadic Tuple<T...>, var (a, b) = ..., and _ discards.
 
 const (i32, i32) plain = (1, 2);
 

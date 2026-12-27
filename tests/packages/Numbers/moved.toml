@@ -1,0 +1,27 @@
+# The tests in Python that btrc tests have taken the place of, each with a digest of what it was then, and the literal ones that
+# stay, with the reason. move.py writes this file.
+
+[moved]
+"test_core_numbers.Elementary.test_angles" = { digest = "s266b85362b8331d", tests = ["Numbers angles"] }
+"test_core_numbers.Elementary.test_angles_of_a_point" = { digest = "s3faada1c390716e", tests = ["Numbers anglesOfAPoint"] }
+"test_core_numbers.Elementary.test_logarithms" = { digest = "s33fb6bca3cd0ce8", tests = ["Numbers logarithms", "Numbers logarithmsOfPowersAreExact"] }
+"test_core_numbers.Elementary.test_powers" = { digest = "s2e2c7dc455ea3ba", tests = ["Numbers exponentialsAndPowers"] }
+"test_core_numbers.Elementary.test_roots_and_scaling" = { digest = "s3a940390258652e", tests = ["Numbers cubeRootsAndHypotenuses", "Numbers scalingRoundsOnce"] }
+"test_core_numbers.Elementary.test_special_values_are_those_of_ieee_754" = { digest = "s40b046909039e68", tests = ["Numbers specialValues", "Numbers theAngleOfAPointAtAnEdge"] }
+"test_core_numbers.Elementary.test_whole_numbers" = { digest = "s425c69b008890c9", tests = ["Numbers wholeNumbers"] }
+"test_core_numbers.Functions.test_square_roots_are_correctly_rounded" = { digest = "s51361be8e28986f", tests = ["Numbers squareRootsAreCorrectlyRounded"] }
+"test_core_numbers.Functions.test_square_roots_of_zero_infinity_and_negative_numbers" = { digest = "s512e28820aa2b18", tests = ["Numbers squareRootsAreCorrectlyRounded"] }
+"test_core_numbers.Locale.test_a_german_locale_changes_no_number" = { digest = "sa3fb7e459c5d128", tests = ["Numbers aGermanLocaleChangesNoNumber"] }
+"test_core_numbers.NumberText.test_every_bf16" = { digest = "se29af22ef9c2e02", tests = ["Numbers everyBf16"] }
+"test_core_numbers.NumberText.test_every_f16" = { digest = "s426bb9e470d7e3d", tests = ["Numbers everyF16"] }
+"test_core_numbers.NumberText.test_everyday_numbers" = { digest = "sff76f9228cf1179", tests = ["Numbers everydayNumbers"] }
+"test_core_numbers.NumberText.test_numbers_that_parsers_get_wrong" = { digest = "sb2d254ebc81c314", tests = ["Numbers numbersThatParsersGetWrong"] }
+"test_core_numbers.NumberText.test_powers_of_two_and_their_neighbours" = { digest = "s3bb57686c541ffc", tests = ["Numbers powersOfTwoAndTheirNeighbours"] }
+"test_core_numbers.NumberText.test_random_bits_read_back_as_the_same_number_from_the_shortest_text" = { digest = "s0e427b5f097c512", tests = ["Numbers anyNumberIsReadBackFromItsShortestText"] }
+"test_core_numbers.NumberText.test_singles" = { digest = "s7242ae5f9f51b62", tests = ["Numbers singles"] }
+"test_core_numbers.NumberText.test_subnormal_numbers" = { digest = "s11d280739047a50", tests = ["Numbers subnormalNumbers"] }
+"test_core_numbers.NumberText.test_text_that_is_no_number" = { digest = "s5622b287dd88fed", tests = ["Numbers textThatIsNoNumber"] }
+"test_core_numbers.NumberText.test_the_middle_between_two_numbers_goes_to_the_even_one" = { digest = "s41c0552ae51799f", tests = ["Numbers theMiddleBetweenTwoNumbersGoesToTheEvenOne"] }
+"test_core_numbers.Products.test_all_128_bits_of_a_product" = { digest = "sde57cd64e78a53f", tests = ["Numbers allBitsOfAProduct"] }
+
+[left]

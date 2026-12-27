@@ -376,7 +376,7 @@ public class X509PrivateKey {
 	private MemoryRange<u8> rawSecret;
 	private const RSAPrivateKey? rsaKey;
 
-	X509PrivateKey(X509PublicKeyKind kind, MemoryRange<u8> rawSecret, RSAPrivateKey? rsaKey, bool isPSSOnly = false, X509SignatureAlgorithm? pssRequiredAlgo = null) {
+	X509PrivateKey(X509PublicKeyKind kind, @exclusive MemoryRange<u8> rawSecret, RSAPrivateKey? rsaKey, bool isPSSOnly = false, X509SignatureAlgorithm? pssRequiredAlgo = null) {
 		self.kind = kind;
 		self.isPSSOnly = isPSSOnly;
 		self.pssRequiredAlgo = pssRequiredAlgo;
@@ -605,7 +605,7 @@ public class X509PrivateKey {
 	}
 
 	/// Whether `publicKey` is the public half of this key.
-	public bool belongsTo(X509PublicKey publicKey) {
+	@send public bool belongsTo(X509PublicKey publicKey) {
 		if (self.kind != publicKey.kind) {
 			return false;
 		}
@@ -614,18 +614,25 @@ public class X509PrivateKey {
 				RSAPrivateKey? mine = self.rsaKey;
 				RSAPublicKey? theirs = publicKey.rsaKey;
 				return mine != null && theirs != null && mine.n == theirs.n && mine.e == theirs.e;
-			case X509PublicKeyKind.P256:
-				return ConstantTime.equals(NISTCurve.p256().publicKey(self.rawSecret), publicKey.rawBytes);
-			case X509PublicKeyKind.P384:
-				return ConstantTime.equals(NISTCurve.p384().publicKey(self.rawSecret), publicKey.rawBytes);
+			case X509PublicKeyKind.P256, X509PublicKeyKind.P384:
+				return ConstantTime.equals(X509PrivateKey.publicHalf(self.kind, self.rawSecret), publicKey.rawBytes);
 			case X509PublicKeyKind.Ed25519:
 				return ConstantTime.equals(self.rawSecret.sliceFrom(X509_ED25519_KEY_BYTES), publicKey.rawBytes);
 		}
 	}
 
+	/// The curve of a key of `kind`, which only the caller has, since it works with memory of its own.
+	@exclusive private static NISTCurve ownCurve(X509PublicKeyKind kind) {
+		return kind == X509PublicKeyKind.P384 ? NISTCurve.p384() : NISTCurve.p256();
+	}
+
+	@exclusive private static MemoryRange<u8> publicHalf(X509PublicKeyKind kind, const MemoryRange<u8> secret) {
+		return X509PrivateKey.ownCurve(kind).publicKey(secret).clone();
+	}
+
 	/// An ECDSA signature in DER, which has a curve and working memory of its own.
 	@exclusive private static MemoryRange<u8> signECDSA(X509PublicKeyKind kind, const MemoryRange<u8> secret, const MemoryRange<u8> message) {
-		NISTCurve curve = kind == X509PublicKeyKind.P384 ? NISTCurve.p384() : NISTCurve.p256();
+		NISTCurve curve = X509PrivateKey.ownCurve(kind);
 		// The compiler can't tell that nothing else has what the encoder made. Of a copy it can.
 		return ASN1.encodeECDSASignature(curve.sign(secret, message), curve.bytes).clone();
 	}

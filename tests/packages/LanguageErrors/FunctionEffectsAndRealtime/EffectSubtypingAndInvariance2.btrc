@@ -1,4 +1,4 @@
-//! Moved from test_functions.FunctionEffectsAndRealtime.
+//! First-class functions, arrow closures, captures, ARC, effects, and Vector functional methods.
 
 i64 plain(i64 x) { return x; }
 

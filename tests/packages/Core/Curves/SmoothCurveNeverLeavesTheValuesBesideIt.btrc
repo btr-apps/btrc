@@ -1,4 +1,4 @@
-//! Moved from test_core_curves.TestCurves.
+//! `Curve` and `ParameterRange` of `Library.Core.Math`.
 
 import Library.Core.Math.Curve;
 import Library.Core.Math.ParameterRange;

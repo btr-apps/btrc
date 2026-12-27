@@ -1,4 +1,4 @@
-//! Moved from test_functions.FunctionEffectsAndRealtime.
+//! First-class functions, arrow closures, captures, ARC, effects, and Vector functional methods.
 
 void take(Vector<Function<i64(i64)>> v) {}
 
