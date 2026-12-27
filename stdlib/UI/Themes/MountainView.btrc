@@ -582,10 +582,13 @@ public class MountainView extends DrawnTheme {
 		Color quiet = look.quiet.from || layer;
 		Color ground = look.ground.from || self.role(part, MountainView.behind(part));
 		f64 least = part.isHighContrast ? 7.0 : 4.5;
+		// The layer brings the ground closer to the texts, so the weaker of the two decides, and only the ground is new in each step.
+		f64 light = layer.luminance;
+		f64 quietLight = quiet == layer ? light : quiet.luminance;
 		f64 left = strength;
 		while (left > LEAST_LAYER) {
-			Color seen = faded(layer, left).over(ground);
-			if (layer.contrast(seen) >= least && quiet.contrast(seen) >= least) {
+			f64 behind = faded(layer, left).over(ground).luminance;
+			if (contrastOf(light, behind) >= least && contrastOf(quietLight, behind) >= least) {
 				break;
 			}
 			left -= 0.01;
@@ -642,6 +645,11 @@ public class MountainView extends DrawnTheme {
 		}
 		return next;
 	}
+}
+
+/// The contrast between two colors of these luminances, as `Color.contrast` has it.
+@inline @noThrow f64 contrastOf(f64 one, f64 other) {
+	return (Math.max(one, other) + 0.05) / (Math.min(one, other) + 0.05);
 }
 
 /// One of four numbers for the size of a control.
