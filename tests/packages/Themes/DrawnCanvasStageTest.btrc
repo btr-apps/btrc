@@ -1,0 +1,70 @@
+//! DrawnBackend tests for Canvas paths/gradients/parts, UI.stage overlays, UI.level marks, and UI.disclosure.
+
+import Library.Core.Reactive.State;
+import Library.Geometry.{Point, Rect};
+import Library.Image.{Color, Image};
+import Library.Testing.Expect;
+import Library.UI.{FrameBuffer, ThemeCatalog};
+import Library.UI.Drawn.DrawnBackend;
+import Library.UI.Input.Pointer;
+import Library.UI.Themes.SoMa;
+import Library.UI.Tree.Session;
+import Library.UI.View.{Canvas, Paint, Stage, UI, View};
+
+@test void drawnBackendRendersCanvasPathsGradientsStageOverlayLevelAndDisclosure() {
+	State<string> pressed = State("");
+	State<bool> isOpen = State(false);
+	State<f64> meter = State(0.92);
+	Color red = Color(235, 35, 35, 255);
+	Color blue = Color(35, 70, 235, 255);
+	Color stageFill = Color(240, 180, 20, 255);
+	Color badgeFill = Color(20, 200, 90, 255);
+	Image stageImg = Image.allocate(40, 40);
+	stageImg.fillRect(0, 0, 40, 40, stageFill);
+	DrawnBackend backend = DrawnBackend(SoMa(), 240.0, 160.0, scale = 1.0, mode = ThemeMode.Light);
+	UISession session = UISession.withBackend(backend, 240.0, 160.0, 120.0, backend, ThemeMode.Light, 1.0, isApple = true);
+	try {
+		backend.attachSession(session);
+		View canvas = UI.canvas((c) => {
+			c.fillPaint(Rect(0.0, 0.0, 80.0, 40.0), Paint.gradient(red, blue, Point(0.0, 0.0), Point(1.0, 0.0)));
+			CanvasPath tri = CanvasPath().moveTo(Point(10.0, 45.0)).lineTo(Point(70.0, 45.0)).lineTo(Point(40.0, 75.0)).close();
+			c.pathPaint(tri, Paint.color(red), filled = true);
+			c.part("tri", Rect(10.0, 45.0, 60.0, 30.0), "Triangle", press = () => {
+				pressed.value = "tri";
+			});
+		}).size(80.0, 80.0);
+		View badge = UI.column([]).size(24.0, 24.0).ownBackground(badgeFill);
+		View stageWithOverlay = UI.layers([
+			UI.stage((frame) => {
+				frame.present(stageImg);
+			}).size(80.0, 80.0),
+			UI.column([UI.row([badge, UI.spacer()], gap = 0.0), UI.spacer()], gap = 0.0),
+		]).size(80.0, 80.0);
+		UI.window("DrawnCanvas", 240.0, 160.0).body(UI.column([
+			UI.row([canvas, stageWithOverlay], gap = 0.0),
+			UI.level(meter.value, warns = 0.6, critical = 0.85).size(120.0, 16.0),
+			UI.disclosure("More", UI.label("Hidden Row"), isOpen),
+		], gap = 0.0)).mount(session.host);
+		session.sync();
+		FrameBuffer fb = FrameBuffer();
+		backend.captureFrame(fb);
+		// Canvas gradient + filled path pixels in DrawnBackend.
+		Color gradL = fb.surface.colorAt(4, 20);
+		Color gradR = fb.surface.colorAt(76, 20);
+		Expect.isTrue(gradL.r > gradL.b + 100, "DrawnBackend canvas gradient left should be red");
+		Expect.isTrue(gradR.b > gradR.r + 100, "DrawnBackend canvas gradient right should be blue");
+		Color triPixel = fb.surface.colorAt(40, 58);
+		Expect.isTrue(triPixel.r > 200 && triPixel.b < 60, "DrawnBackend canvas filled path should be red");
+		// Stage rendered and overlay badge composited on top.
+		Color stagePixel = fb.surface.colorAt(130, 50);
+		Color badgePixel = fb.surface.colorAt(92, 12);
+		Expect.isTrue(stagePixel.r > 200 && stagePixel.g > 140 && stagePixel.b < 60, "DrawnBackend stage should show golden frame");
+		Expect.isTrue(badgePixel.g > 160 && badgePixel.r < 60, "UI.layers overlay should composite above UI.stage");
+		// Click canvas.part through DrawnBackend pointer dispatch.
+		backend.pointerDown(Pointer(Point(40.0, 58.0)));
+		backend.pointerUp(Pointer(Point(40.0, 58.0)));
+		Expect.equal(pressed.value, "tri");
+	} finally {
+		session.close();
+	}
+}

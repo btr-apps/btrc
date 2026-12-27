@@ -11,7 +11,7 @@ import Library.UI.Inspection;
 import Library.UI.Items.ShownItem;
 import Library.UI.Qt.{Classes, Raw};
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{Session, TextParts, ValueText, ViewTree};
+import Library.UI.Tree.{CanvasParts, Session, TextParts, ValueText, ViewTree};
 import Library.UI.View.View;
 
 /// A slider and a bar of Qt count in whole numbers, so each has this many steps. A key moves a slider by a hundredth.
@@ -293,7 +293,8 @@ class QtControls {
 			if (span > 0.0 && Math.isFinite(value) && (low != 0.0 || span != 1.0 || value != 0.0)) {
 				part = Math.clamp((value - low) / span, 0.0, 1.0);
 			}
-			Color color = self.colors.of(part >= QT_LEVEL_DANGER ? Ink.Danger : (part >= QT_LEVEL_WARNING ? Ink.Warning : Ink.Success));
+			var (warnMark, critMark) = levelMarksOf(tree, node);
+			Color color = self.colors.of(part >= critMark ? Ink.Danger : (part >= warnMark ? Ink.Warning : Ink.Success));
 			bar.setPalette(self.colors.paletteWith([(QPaletteColorRole.Highlight, color as Color?), (QPaletteColorRole.Accent, color as Color?)]));
 		}
 		if (isEndless(tree, node)) {

@@ -1,0 +1,220 @@
+//! Gap 19 `UI.loaded` and `UI.nothing`: grace delay before skeleton placeholder rows of exact row height,
+//! empty-state view with action, error view with selectable text and Try Again, and stale content beneath an offline banner.
+
+import Library.Commands.Command;
+import Library.Core.Collections.Handle;
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Reactive.{Background, State};
+import Library.Core.Time.Clock;
+import Library.Geometry.Rect;
+import Library.Testing.{Expect, Test};
+import Library.UI.Backends.DrawnUIBackend;
+import Library.UI.Inspection;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.Session;
+import Library.UI.View.{UI, View};
+
+bool isNodeVisible(UISession session, string tag) {
+	Handle<View> h = session.tree.findByTag(tag);
+	return session.tree.isValid(h) && session.tree.isVisible(h);
+}
+
+void pumpUntilIdle(UISession session, Background<Vector<string>> bg) {
+	for (i64 i = 0; i < 2000 && (i == 0 || bg.isRunning); i += 1) {
+		session.frame(0.008, () => {});
+		if (bg.isRunning) {
+			Clock.sleepMillis(1);
+		}
+	}
+	session.sync();
+}
+
+@test void graceDelayShowsSkeletonRowsOfExactHeightThenRealContentAndRests() {
+	Atomic<bool> release = Atomic<bool>(false);
+	Background<Vector<string>> data = Background<Vector<string>>([]);
+	DrawnUIBackend backend = DrawnUIBackend(400, 360, ThemeMode.Dark, 1.0);
+	UISession session = UISession.withBackend(backend, 400.0, 360.0, 60.0);
+	try {
+		View page = UI.loaded<Vector<string>>(
+			data,
+			(rows) => UI.column(rows.map<View>((r) => UI.label(r))),
+			isEmpty = (rows) => rows.isEmpty,
+			rowHeight = 36.0,
+			placeholderRows = 4,
+			graceMillis = 250,
+		);
+		UI.window("Library", 400, 360).body(page).mount(session.host);
+		session.sync();
+
+		data.run(() => {
+			while (!release.get()) {
+				Clock.sleepMillis(1);
+			}
+			return ["Track A", "Track B"];
+		});
+		session.sync();
+
+		// During the 250 ms grace period, skeleton rows stay hidden.
+		Expect.isFalse(isNodeVisible(session, "loaded.waiting"), "skeleton must stay hidden during grace");
+		Expect.isFalse(isNodeVisible(session, "loaded.content"));
+		session.frame(0.10, () => {});
+		Expect.isFalse(isNodeVisible(session, "loaded.waiting"), "skeleton still hidden at 100 ms");
+
+		// Past 250 ms, 4 skeleton rows appear at the requested 36.0 pt row height.
+		session.frame(0.16, () => {});
+		Expect.isTrue(isNodeVisible(session, "loaded.waiting"), "skeleton appears after grace delay");
+		for (i64 i = 0; i < 4; i += 1) {
+			Handle<View> row = session.tree.findByTag(f"loaded.skeleton.{i}");
+			Expect.isTrue(session.tree.isValid(row));
+			Rect box = Expect.notNull(session.host.layout.frame.rectOf(session.tree, row));
+			Expect.near(box.height, 36.0, 1.0);
+		}
+
+		// Once in Waiting (no longer in Grace), the window rests without asking for idle frames.
+		i64 askedWhileWaiting = backend.askedFrameCount;
+		session.frame(0.016, () => {});
+		Expect.equal(backend.askedFrameCount, askedWhileWaiting, "waiting phase must not spin frames");
+
+		// Finish loading: skeleton hides and real content mounts.
+		release.set(true);
+		pumpUntilIdle(session, data);
+		Expect.isFalse(isNodeVisible(session, "loaded.waiting"));
+		Expect.isTrue(isNodeVisible(session, "loaded.content"));
+		bool sawTrackA = false;
+		bool sawTrackB = false;
+		for node in session.inspectTree() {
+			if (node.text == "Track A") {
+				sawTrackA = true;
+			}
+			if (node.text == "Track B") {
+				sawTrackB = true;
+			}
+		}
+		Expect.isTrue(sawTrackA && sawTrackB);
+	} finally {
+		release.set(true);
+		session.close();
+	}
+}
+
+@test void emptyStateShowsNothingViewAndRunsAction() {
+	Background<Vector<string>> data = Background<Vector<string>>([]);
+	i64 imported = 0;
+	UISession session = UISession.headless(400, 300, 60.0);
+	try {
+		Command importCmd = session.commands.action("lib.import", "Import", () => {
+			imported += 1;
+		});
+		View page = UI.loaded<Vector<string>>(
+			data,
+			(rows) => UI.column(rows.map<View>((r) => UI.label(r))),
+			empty = UI.nothing("No tracks yet", "Import files to get started.", importCmd),
+			isEmpty = (rows) => rows.isEmpty,
+		);
+		UI.window("Empty", 400, 300).body(page).mount(session.host);
+		session.sync();
+
+		Expect.isTrue(isNodeVisible(session, "loaded.empty"));
+		Expect.isFalse(isNodeVisible(session, "loaded.content"));
+		Handle<View> button = Handle();
+		for node in session.inspectTree() {
+			if (node.title == "Import") {
+				button = node.handle;
+			}
+		}
+		Expect.isFalse(button.isNone);
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.Click(button)));
+		Expect.equal(imported, 1);
+	} finally {
+		session.close();
+	}
+}
+
+@test void errorStateShowsSelectableMessageAndRetryRecovers() {
+	Background<Vector<string>> data = Background<Vector<string>>([]);
+	i64 attempts = 0;
+	UISession session = UISession.headless(400, 300, 60.0);
+	try {
+		@ui Function<void()> load = () => {
+			attempts += 1;
+			i64 attempt = attempts;
+			data.run(() => {
+				if (attempt == 1) {
+					throw StateError("server timed out");
+				}
+				return ["Recovered Item"];
+			});
+		};
+		View page = UI.loaded<Vector<string>>(
+			data,
+			(rows) => UI.column(rows.map<View>((r) => UI.label(r))),
+			isEmpty = (rows) => rows.isEmpty,
+			retry = load,
+		);
+		UI.window("Errors", 400, 300).body(page).mount(session.host);
+		load();
+		pumpUntilIdle(session, data);
+
+		Expect.isTrue(isNodeVisible(session, "loaded.failed"));
+		Expect.isFalse(isNodeVisible(session, "loaded.content"));
+		Handle<View> errNode = session.tree.findByTag("loaded.error.text");
+		Expect.equal(session.tree.textOf(errNode), "server timed out");
+
+		// Clicking Try Again retries and displays the recovered content.
+		Handle<View> retryBtn = session.tree.findByTag("loaded.retry");
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.Click(retryBtn)));
+		pumpUntilIdle(session, data);
+		Expect.equal(attempts, 2);
+		Expect.isFalse(isNodeVisible(session, "loaded.failed"));
+		Expect.isTrue(isNodeVisible(session, "loaded.content"));
+		bool sawRecovered = false;
+		for node in session.inspectTree() {
+			if (node.text == "Recovered Item") {
+				sawRecovered = true;
+			}
+		}
+		Expect.isTrue(sawRecovered);
+	} finally {
+		session.close();
+	}
+}
+
+@test void offlineStateKeepsStaleContentVisibleBeneathTopNoticeBar() {
+	State<bool> offline = State(false);
+	Background<Vector<string>> data = Background<Vector<string>>([]);
+	UISession session = UISession.headless(400, 300, 60.0);
+	try {
+		View page = UI.loaded<Vector<string>>(
+			data,
+			(rows) => UI.column(rows.map<View>((r) => UI.label(r))),
+			isEmpty = (rows) => rows.isEmpty,
+			isOffline = offline.value,
+		);
+		UI.window("Offline", 400, 300).body(page).mount(session.host);
+		data.run(() => ["Cached Song"]);
+		pumpUntilIdle(session, data);
+
+		Expect.isTrue(isNodeVisible(session, "loaded.content"));
+		Expect.isFalse(isNodeVisible(session, "loaded.offline"));
+
+		// Going offline keeps previously loaded content shown beneath the top offline banner.
+		offline.value = true;
+		session.sync();
+		Expect.isTrue(isNodeVisible(session, "loaded.offline"));
+		Expect.isTrue(isNodeVisible(session, "loaded.content"));
+		Rect bannerBox = Expect.notNull(session.host.layout.frame.rectOf(session.tree, session.tree.findByTag("loaded.offline")));
+		Rect contentBox = Expect.notNull(session.host.layout.frame.rectOf(session.tree, session.tree.findByTag("loaded.content")));
+		Expect.isTrue(bannerBox.bottom <= contentBox.y + 1.0, "offline notice sits above stale content");
+
+		// Even if a refresh fails while offline, stale content remains visible beneath the offline notice.
+		data.run(() => {
+			throw StateError("network unreachable");
+		});
+		pumpUntilIdle(session, data);
+		Expect.isTrue(isNodeVisible(session, "loaded.offline"));
+		Expect.isTrue(isNodeVisible(session, "loaded.content"));
+		Expect.isFalse(isNodeVisible(session, "loaded.failed"));
+	} finally {
+		session.close();
+	}
+}

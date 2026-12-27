@@ -2,13 +2,14 @@
 //! predictive Back dismissal order, adaptive Places, closable/reorderable Tabs, and keyboard-moved split dividers.
 
 import Library.Core.Collections.Handle;
-import Library.Core.Reactive.{State, StateList};
+import Library.Core.Reactive.{Selection, State, StateList};
 import Library.Geometry.Rect;
 import Library.Testing.Expect;
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.Input.Cursor;
 import Library.UI.Inspection;
+import Library.UI.Items.{ItemLayout, ListFeatures};
 import Library.UI.Tree.{BackNavigation, NodeExtras, Session};
 import Library.UI.View.{Pages, Pane, Places, Tabs, UI, View};
 
@@ -314,6 +315,38 @@ bool isSeen(UISession session, Handle<View> node) {
 		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.Back(BackPhase.End, 1.0)));
 		session.sync();
 		Expect.isFalse(sideOpen.value);
+	} finally {
+		session.close();
+	}
+}
+
+@test void listSelectionModeInterceptsPredictiveBackBeforePages() {
+	UISession session = UISession.headless(400, 600, 120.0);
+	try {
+		StateList<string> songs = StateList<string>(["One", "Two", "Three"]);
+		Selection chosen = Selection();
+		chosen.set(songs.keyAt(0));
+		ListSelectionMode mode = ListSelectionMode();
+		mode.enter();
+		Pages pages = Pages(UI.label("Home"), "Home", "/");
+		View listPage = UI.items<string>(songs, (item) => UI.label(item.value), ItemLayout.Rows(32.0), selection = chosen, selectionMode = mode);
+		UI.window("ListBack", 400, 600).body(UI.pages(pages)).mount(session.host);
+		session.sync();
+		pages.open(listPage, "Songs", "/songs");
+		session.sync();
+		// While list selection mode is active, Back Begin/Move does not slide the page, and End exits selection mode first.
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.Back(BackPhase.Begin, 0.0)));
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.Back(BackPhase.Move, 0.5)));
+		Expect.near(pages.backProgress, 0.0);
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.Back(BackPhase.End, 1.0)));
+		session.sync();
+		Expect.isFalse(mode.isActive.value);
+		Expect.equal(chosen.length, 0);
+		Expect.equal(pages.depth.value, 2);
+		// Next Back pops the page.
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.Back(BackPhase.End, 1.0)));
+		session.sync();
+		Expect.equal(pages.depth.value, 1);
 	} finally {
 		session.close();
 	}

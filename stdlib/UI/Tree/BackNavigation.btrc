@@ -2,7 +2,7 @@
 
 import Library.Core.Collections.Handle;
 import Library.UI.Inspection;
-import Library.UI.Tree.{ControlHost, FocusScopes, Session};
+import Library.UI.Tree.{ControlHost, FocusScopes, GamepadFocus, Session};
 import Library.UI.View.View;
 
 /// Selection mode intercepts Back before page navigation.
@@ -75,8 +75,11 @@ class BackRegistry {
 			}
 			return true;
 		}
-		// 3. Selection mode handlers (priority >= BACK_PRIORITY_SELECTION).
+		// 3. Selection mode and row swipe trays (priority >= BACK_PRIORITY_SELECTION, plus local node Back handlers).
 		if (self.dispatchBand(host, BACK_PRIORITY_SELECTION, I64_MAX, phase, clamped)) {
+			return true;
+		}
+		if (phase == BackPhase.End && cancelLocalMode(host)) {
 			return true;
 		}
 		// 4. Page / narrow pane handlers (priority < BACK_PRIORITY_SELECTION).

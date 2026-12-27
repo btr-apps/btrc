@@ -58,7 +58,7 @@ string appKitRole(AccessibleRole role) {
 			return "AXToolbar";
 		case AccessibleRole.WebPage:
 			return "AXWebArea";
-		case AccessibleRole.Group, AccessibleRole.Popover, AccessibleRole.Dialog, AccessibleRole.Navigation, AccessibleRole.Region, AccessibleRole.Status:
+		case AccessibleRole.Group, AccessibleRole.Popover, AccessibleRole.Dialog, AccessibleRole.Video, AccessibleRole.Navigation, AccessibleRole.Region, AccessibleRole.Status:
 			return "AXGroup";
 	}
 }

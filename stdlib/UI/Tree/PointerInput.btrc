@@ -4,9 +4,10 @@ import Library.Core.Collections.Handle;
 import Library.Core.Math;
 import Library.Geometry.{Point, Rect};
 import Library.UI.ControlCatalog;
-import Library.UI.Input.{Drag, GestureRecognizer, Pinch, Pointer};
-import Library.UI.Tree.{ControlHost, FocusScopes, HeldPresses, NodeHandlers, PointerTakers, Popovers, StrokeInput, ValueText, ViewTree};
-import Library.UI.View.View;
+import Library.UI.Input.{Drag, GestureRecognizer, HeldKeys, Pinch, Pointer};
+import Library.UI.Items.ListFeatures;
+import Library.UI.Tree.{CanvasParts, ControlHost, FocusScopes, HeldPresses, NodeHandlers, PointerTakers, StrokeInput, ValueText, ViewTree};
+import Library.UI.View.{Canvas, View};
 import Library.UI.Virtual.ViewportMode;
 
 /// How far the pointer goes over a slider from its least to its greatest value when the slider has no size yet, and how much a point changes
@@ -22,8 +23,9 @@ class PointerInput {
 	Pointer last { get; private set; } = Pointer();
 	/// Where the primary button or a finger was pressed last, or null before that.
 	Point? pressedAt { get; private set; } = null;
-	/// The pointer that presses, as it was last.
+	/// The pointer that presses, as it was last, and when the press began.
 	private Pointer pressing = Pointer();
+	private i64 pressDownTime = 0;
 	/// The view that a press was on or in and that takes a drag, and where the press was.
 	private Handle<View> draggedNode = Handle();
 	private Point dragStart = Point();
@@ -34,6 +36,8 @@ class PointerInput {
 	/// The views that hear of a press at once, one for each finger and each button.
 	private const HeldPresses presses;
 	const StrokeInput strokes;
+	/// Identifier of the interactive `CanvasPart` pressed in the active primary press, or empty.
+	private string pressedPart = "";
 
 	PointerInput(ControlHost host) {
 		self.host = host;
@@ -59,6 +63,7 @@ class PointerInput {
 	private void see(Pointer pointer) {
 		self.last = pointer;
 		self.host.held = pointer.held;
+		self.host.lastPointerKind = pointer.kind;
 	}
 
 	/// Presses the node below `pointer`, and returns whether the press is for something: a slider that can now be dragged, or a node that takes a
@@ -66,18 +71,23 @@ class PointerInput {
 	bool press(Pointer pointer) {
 		ControlHost host = self.host;
 		self.see(pointer);
-		bool isHeard = self.presses.begin(pointer);
-		if (pointer.button != MouseButton.Primary || pointer.finger != self.pressing.finger && !self.pressedNode.isNone) {
-			return isHeard;
-		}
 		f64 x = pointer.at.x;
 		f64 y = pointer.at.y;
+		bool isOther = pointer.finger != self.pressing.finger && !self.pressedNode.isNone;
+		if (!isOther && host.focus.closeBeside(host, host.hitTest(x, y))) {
+			// The press is for what is there without the popover.
+			host.syncFrame(host.viewportWidth, host.viewportHeight);
+		}
+		bool isHeard = self.presses.begin(pointer);
+		if (pointer.button != MouseButton.Primary) {
+			host.focus.beginInput(); // that isn't a click, so the next one on the same view counts
+			return isHeard;
+		}
+		if (isOther) {
+			return isHeard;
+		}
 		self.pressedAt = pointer.at;
 		Handle<View> hit = host.hitTest(x, y);
-		if (dismissPopoversOutside(host, hit, pointer.at)) {
-			return true;
-		}
-		hit = host.hitTest(x, y);
 		if (hit.isNone || !host.isInteractable(hit)) {
 			return isHeard;
 		}
@@ -89,7 +99,10 @@ class PointerInput {
 		self.draggedNode = takerFrom(host, hit, PointerUse.Drag);
 		self.dragStart = pointer.at;
 		self.pressing = pointer;
-		if (host.pressedBy(hit).isNone && self.draggedNode.isNone) {
+		self.pressDownTime = pointer.time;
+		CanvasPart? part = canvasPartAt(host, hit, pointer.at);
+		self.pressedPart = part != null && part.press != null ? part.id : "";
+		if (host.pressedBy(hit).isNone && self.draggedNode.isNone && self.pressedPart.isEmpty) {
 			return isHeard;
 		}
 		host.capturedHandle = hit;
@@ -289,6 +302,8 @@ class PointerInput {
 		Pointer now = self.pressing;
 		bool dragged = moved && self.drag(DragPhase.Cancel, Pointer(self.dragStart, now.time, now.held, now.kind, finger = now.finger));
 		self.draggedNode = Handle();
+		self.pressedPart = "";
+		self.host.focus.beginInput();
 		bool drawn = self.strokes.cancel();
 		Handle<View> held = self.host.capturedHandle;
 		self.host.capturedHandle = Handle();
@@ -299,7 +314,7 @@ class PointerInput {
 	Handle<View> pressedNode {
 		get {
 			Handle<View> pressed = self.gestures.isActive ? self.gestures.activeTarget : Handle();
-			bool isUsed = !self.host.pressedBy(pressed).isNone || !self.draggedNode.isNone && self.host.isInteractable(pressed);
+			bool isUsed = !self.host.pressedBy(pressed).isNone || (!self.draggedNode.isNone || !self.pressedPart.isEmpty) && self.host.isInteractable(pressed);
 			return self.host.capturedHandle == pressed && isUsed ? pressed : Handle();
 		}
 	}
@@ -338,17 +353,60 @@ class PointerInput {
 			host.endSliderGesture(pressed);
 			return ended == GestureActionKind.DoubleClick && host.dispatchDoubleClick(pressed) || host.isInteractable(pressed);
 		}
+		string partId = self.pressedPart;
+		self.pressedPart = "";
 		if (ended == GestureActionKind.DragCommit && !self.draggedNode.isNone) {
 			return self.drag(DragPhase.End, pointer);
 		}
 		self.draggedNode = Handle();
-		Handle<View> taker = host.pressedBy(pressed);
 		Handle<View> over = host.hitTest(x, y);
+		if (!partId.isEmpty && over == pressed) {
+			CanvasPart? released = canvasPartAt(host, pressed, pointer.at);
+			@ui Function<void()>? act = released != null && released.id == partId ? released.press : null;
+			if (act != null && host.quietDepth == 0) {
+				act();
+				return true;
+			}
+		}
+		Handle<View> taker = host.pressedBy(pressed);
 		if (taker.isNone || over.isNone || host.pressedBy(over) != taker) {
+			host.focus.beginInput(); // no click comes of this press, so the next one on the same view counts
 			return wasHeard || isDrawn;
 		}
-		bool clicked = host.dispatchClick(pressed);
-		bool twice = ended == GestureActionKind.DoubleClick && host.dispatchDoubleClick(pressed);
-		return clicked || twice;
+		if (pointer.kind == PointerKind.Finger && ListSelectionMode.isLongPress(self.pressDownTime, pointer.time)) {
+			if (self.dispatchLongPress(pressed)) {
+				return true;
+			}
+		}
+		return self.click(pressed, ended == GestureActionKind.DoubleClick, self.gestures.opensWithOneClick || opensItemWithOneTap(host));
+	}
+
+	/// Clicks `target`, and does what a double click is for if `isSecond`. Where `isOneEnough`, the first click opens already what has `View.opens`,
+	/// and the second one opens nothing again. With a key held a click only selects.
+	bool click(Handle<View> target, bool isSecond, bool isOneEnough) {
+		ControlHost host = self.host;
+		host.suppressOneTapOpen = false;
+		bool opens = isOneEnough && host.opensAt(target) ? !isSecond && host.held == HeldKeys() : isSecond;
+		// The press may have closed what this would open again.
+		bool isDue = opens && host.focus.closer.isNone;
+		bool isTaken = host.dispatchClick(target);
+		return isDue && !host.suppressOneTapOpen && host.dispatchDoubleClick(target) || isTaken;
+	}
+
+	private bool dispatchLongPress(Handle<View> target) {
+		ControlHost host = self.host;
+		Handle<View> at = target;
+		while (host.tree.isValid(at)) {
+			@ui Function<bool(Handle<View>)>? handler = host.handlers[at].longPress;
+			if (handler != null && handler(at)) {
+				return true;
+			}
+			ControlKind kind = host.tree.kindOf(at);
+			if (kind == ControlKind.Window || isLayer(kind)) {
+				break;
+			}
+			at = host.tree.parentOf(at);
+		}
+		return false;
 	}
 }

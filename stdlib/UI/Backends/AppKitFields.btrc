@@ -83,6 +83,17 @@ NSUndoManager? typedStepsOf(NSView? editor, bool isRedo) {
 	return steps != null && (isRedo ? NSUndoManager_canRedo(steps) : NSUndoManager_canUndo(steps)) ? steps : null;
 }
 
+/// Undoes or redoes what was typed in `editor`. Returns whether there was a step to take.
+bool runTypedStep(NSView? editor, bool isRedo) {
+	NSUndoManager? steps = typedStepsOf(editor, isRedo);
+	if (steps != null && isRedo) {
+		NSUndoManager_redo(steps);
+	} else if (steps != null) {
+		NSUndoManager_undo(steps);
+	}
+	return steps != null;
+}
+
 /// The text of `field` in UTF-16, for a password. The caller wipes it.
 MemoryRange<u16> unitsIn(NSView field) {
 	return unitsInText(NSControl_stringValue(field));

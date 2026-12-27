@@ -23,7 +23,8 @@ import Library.UI.Tree.FieldParts;
 import Library.UI.Tree.NodeStorage;
 import Library.UI.Tree.HitTest;
 import Library.UI.Tree.Session;
-import Library.UI.Tree.{AreaParts, TextParts, ValueText};
+import Library.UI.Tree.{AreaParts, CanvasParts, TextParts, ValueText};
+import Library.UI.View.ImageFit;
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.{Canvas, View};
 
@@ -293,8 +294,10 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture, IUIAnnouncemen
 			if (Math.isFinite(span) && span > 0.0 && Math.isFinite(val) && (lo != 0.0 || hi != 1.0 || val != 0.0)) {
 				frac = Math.clamp((val - lo) / span, 0.0, 1.0);
 			}
+			var (warns, critical) = levelMarksOf(tree, handle);
+			Color levelFill = frac >= critical ? self.colorOf(Ink.Danger) : frac >= warns ? self.colorOf(Ink.Warning) : acc;
 			painter.box(Rect(x, y, w, h), h * 0.5, elev, borderColor, 1.0, op);
-			painter.box(Rect(x, y, w * frac, h), h * 0.5, acc, acc, 0.0, op);
+			painter.box(Rect(x, y, w * frac, h), h * 0.5, levelFill, levelFill, 0.0, op);
 		} else if (kind == ControlKind.TextArea) {
 			painter.box(Rect(x, y, w, h), rad, customBg || elev, borderColor, Math.max(1.0, borderW), op);
 			string text = measuredText(tree.storage, tree.requireSlot(handle));
@@ -322,16 +325,16 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture, IUIAnnouncemen
 				txt = tree.titleOf(handle);
 			}
 			painter.paragraph(txt, tree.fontOf(handle).size, tree.mostLinesOf(handle), Rect(x + inset, y, w - 2.0 * inset, h), fgColor, op, textAlignOf(tree, handle) || TextAlign.Start);
-		} else if (kind == ControlKind.Canvas || kind == ControlKind.Image) {
+		} else if (kind == ControlKind.Canvas || kind == ControlKind.Image || kind == ControlKind.Stage || kind == ControlKind.Video) {
 			Canvas? drawing = kind == ControlKind.Canvas ? tree.drawingOf(handle) : null;
 			Image? attachedImg = tree.imageOf(handle);
 			if (drawing != null) {
 				if (customBg != null) {
 					painter.box(Rect(x, y, w, h), rad, customBg, borderColor, borderW, op);
 				}
-				painter.shapes(drawing, Rect(x, y, w, h), self.themeMode, op);
+				painter.shapesWith(drawing, Rect(x, y, w, h), (ink) => self.colorOf(ink), op);
 			} else if (attachedImg != null) {
-				painter.picture(attachedImg, Rect(x, y, w, h), tree.imageFitOf(handle), rad, customBg || Color(0, 0, 0, 0), borderColor, borderW, op);
+				painter.picture(attachedImg, Rect(x, y, w, h), kind == ControlKind.Image ? tree.imageFitOf(handle) : ImageFit.Stretch, rad, customBg || Color(0, 0, 0, 0), borderColor, borderW, op);
 			} else {
 				Color cBg = customBg || surf;
 				painter.box(Rect(x, y, w, h), rad, cBg, borderColor, Math.max(1.0, borderW), op);

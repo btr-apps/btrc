@@ -24,7 +24,7 @@ Color? paintedBackground(ViewTree tree, IUIBackend system, ThemeMode theme, Hand
 		return system.colorOf(Ink.Accent);
 	} else if (material != MaterialKind.None && controlIsContainer(kind)) {
 		return materialTint(theme, material);
-	} else if (kind == ControlKind.Surface || kind == ControlKind.Canvas || kind == ControlKind.Image || kind == ControlKind.WebView) {
+	} else if (kind == ControlKind.Surface || kind == ControlKind.Canvas || kind == ControlKind.Image || kind == ControlKind.WebView || kind == ControlKind.Stage || kind == ControlKind.Video) {
 		return system.colorOf(Ink.Surface);
 	} else if (kind == ControlKind.Section || kind == ControlKind.Toolbar || kind == ControlKind.Popover || kind == ControlKind.Dialog || controlIsTyped(kind) || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl || kind == ControlKind.Switch) {
 		return system.colorOf(Ink.Elevated);

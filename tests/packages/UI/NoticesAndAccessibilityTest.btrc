@@ -202,7 +202,11 @@ Handle<View> findTitle(UISession session, string title) {
 		// Custom actions auto-exposed from `.menu([...])` on AccessibilityTree and UIInspectNode.
 		AccessibilityTree a11y = AccessibilityTree(session);
 		AccessiblePart mixPart = AccessiblePart(mixBtn.handle);
-		Vector<AccessibleAction> actions = a11y.actionsOf(mixPart);
+		Vector<string> actionLabels = a11y.actionsOf(mixPart);
+		Expect.equal(actionLabels.length, 2);
+		Expect.equal(actionLabels[0], "Play");
+		Expect.equal(actionLabels[1], "Remove");
+		Vector<AccessibleAction> actions = a11y.customActionsOf(mixPart);
 		Expect.equal(actions.length, 2);
 		Expect.equal(actions[0].name, "track.play");
 		Expect.equal(actions[1].name, "track.remove");

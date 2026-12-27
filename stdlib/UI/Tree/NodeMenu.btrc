@@ -49,20 +49,27 @@ class NodeMenu {
 	}
 
 	/// What a menu on `node` shows when it opens now for a click at the point `at` of the window, or without one. The items around
-	/// the view that was clicked are selected before `shown` is asked, so its commands act on them. So one menu serves a whole list.
+	/// the view that was clicked are selected before `shown` is asked, so its commands act on them. So one menu serves a whole list. What can't
+	/// run now isn't there on a system that leaves it out.
 	static Vector<Command> commandsAt(ControlHost host, Handle<View> node, Point? at, @ui Function<Vector<Command>()> shown) {
 		if (!host.isInteractable(node)) {
 			return [];
 		}
 		Handle<View> clicked = at != null ? host.hitTest(at.x, at.y) : node;
-		if (NodeMenu.selectAround(host, NodeMenu.isIn(host, clicked, node) ? clicked : node)) {
-			// The system draws no frame of the window while the menu is open, so the new selection has to be on screen before.
+		bool isChanged = at != null && host.focus.closeBeside(host, clicked);
+		host.focus.beginInput(); // a menu isn't a click, so the next one on the same view counts
+		if (NodeMenu.selectAround(host, NodeMenu.isIn(host, clicked, node) ? clicked : node) || isChanged) {
+			// The system draws no frame of the window while the menu is open, so what has changed has to be on screen before.
 			host.syncFrame(host.viewportWidth, host.viewportHeight);
 			if (!host.isInteractable(node)) {
 				return [];
 			}
 		}
-		return shown();
+		Vector<Command> all = shown();
+		Commands? commands = host.commands;
+		// The menu of a button shows them gray, as the menu bar does.
+		bool leavesOut = host.look.viewNow.menusLeaveOut && !opensMenu(host.tree, node);
+		return commands != null && leavesOut ? all.filter((command) => commands.isEnabled(command.name)) : all;
 	}
 
 	private static bool isIn(ControlHost host, Handle<View> inner, Handle<View> outer) {

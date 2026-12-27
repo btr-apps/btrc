@@ -3,10 +3,11 @@
 import AppFacts.{AppFacts, AppFiles, AppIcon, DesktopEntry};
 import Library.Core.Compression.Gzip;
 import Library.System.{Directory, File, Path};
-import LinuxApp.Tar;
+import LinuxApp.{LinuxProgram, Tar};
 
-/// Makes the folder `out` from the program in the file `program` and the `libraries` that it loads from beside it, and `out`.tar.gz with the
-/// same in it. The files that the app brings are in `share` under the name of the program.
+/// Makes the folder `out` from the program in the file `program` and the `libraries` that it brings, and `out`.tar.gz with the same in it. The
+/// libraries are in `lib` and the files that the app brings in `share`, each under the name of the program. So the apps of one system can have
+/// different libraries with one name. A program that was linked in Nix's shell gets the loader and the folders of every other Linux.
 public void writeLinuxApp(AppFacts app, string program, Vector<string> libraries, string out) {
 	AppIcon? icon = app.icon.isEmpty ? null : AppIcon(app.icon);
 	string name = Path.fileName(program);
@@ -17,9 +18,13 @@ public void writeLinuxApp(AppFacts app, string program, Vector<string> libraries
 		Directory.removeAll(out);
 	}
 	Directory.createAll(Path.join(out, "bin"));
-	File.copy(program, Path.join(out, f"bin/{name}"));
+	copyPortable(program, Path.join(out, f"bin/{name}"), 0o755);
+	string brought = Path.join(out, f"lib/{name}");
+	if (!libraries.isEmpty) {
+		Directory.createAll(brought);
+	}
 	for library in libraries {
-		File.copy(library, Path.join(out, f"bin/{Path.fileName(library)}"));
+		copyPortable(library, Path.join(brought, Path.fileName(library)), 0o644);
 	}
 	string entries = Path.join(out, "share/applications");
 	Directory.createAll(entries);
@@ -37,17 +42,22 @@ public void writeLinuxApp(AppFacts app, string program, Vector<string> libraries
 	File.writeBytes(f"{out}.tar.gz", Gzip.compress(packed(out)));
 }
 
-/// The folder `out` as a tar file, in which all names begin with that of the folder.
-MemoryRange<u8> packed(string out) {
+/// The names of the files in `folder` in the order of the alphabet, with `/` between their parts.
+Vector<string> filesIn(string folder) {
 	Vector<string> names = [];
-	for entry in Directory.walk(out) {
+	for entry in Directory.walk(folder) {
 		if (entry.isFile) {
-			names.push(Path.relativeTo(entry.path, out).replace("\\", "/"));
+			names.push(Path.relativeTo(entry.path, folder).replace("\\", "/"));
 		}
 	}
 	names.sort();
+	return names;
+}
+
+/// The folder `out` as a tar file, in which all names begin with that of the folder.
+MemoryRange<u8> packed(string out) {
 	Tar tar = Tar();
-	for name in names {
+	for name in filesIn(out) {
 		tar.add(f"{Path.fileName(out)}/{name}", File.readBytes(Path.join(out, name)), name.startsWith("bin/"));
 	}
 	return tar.finish();

@@ -1,0 +1,25 @@
+//! Main: the look window with UIKit's controls.
+
+import Library.UI.Backends.UIKitApplication;
+import Library.UI.ThemeCatalog;
+import UIKitLook.Ending;
+import UILook.Look;
+
+void main() {
+	LookWindow made = LookWindow();
+	// All of these are UIKit's own colors.
+	made.systems = [Ink.Accent, Ink.TextPrimary, Ink.TextSecondary, Ink.Danger, Ink.Warning, Ink.Success];
+	made.also = (session, _name) => {
+		LookWindow? window = @weak(made);
+		if (window != null) {
+			window.bars = session.safeArea;
+		}
+	};
+	made.over = () => {
+		exit(@weak(made)?.finish() == true ? 0 : 1);
+	};
+	UIKitApplication system = UIKitApplication();
+	system.run(() => made.open(system), null, () => {
+		made.session?.closeAtOnce();
+	});
+}

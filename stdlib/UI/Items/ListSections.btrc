@@ -1,0 +1,336 @@
+//! ListSections: dense section index and virtualized sticky section headings exposed to screen readers.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.{Bindings, State, StateList};
+import Library.Geometry.Rect;
+import Library.UI.ControlCatalog;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.{ControlHost, TextParts};
+import Library.UI.View.{UI, View};
+
+/// Default height of a section heading row in points.
+public const f64 DEFAULT_SECTION_HEIGHT = 28.0;
+
+/// Dense metadata for one contiguous section of items.
+struct SectionEntry {
+	const string key;
+	/// Index of the first item belonging to this section.
+	const i64 startItem;
+	/// Number of contiguous items in this section.
+	const i64 itemCount;
+	/// Content-space Y coordinate where this section's heading starts.
+	const f64 headingY;
+	/// Content-space Y coordinate where this section's first item starts.
+	const f64 itemsY;
+}
+
+/// Precomputed section layout index; rebuilt only when the item list changes, queried in `O(log sections)` with zero allocations during scroll.
+public class SectionIndex {
+	private Vector<SectionEntry> entries = [];
+	private Vector<f64> itemStarts = [];
+	public f64 headingHeight { get; private set; } = DEFAULT_SECTION_HEIGHT;
+	public f64 rowStep { get; private set; } = 28.0;
+	public f64 gap { get; private set; } = 0.0;
+	public f64 totalLength { get; private set; } = 0.0;
+	public f64 minSectionSpan { get; private set; } = DEFAULT_SECTION_HEIGHT;
+
+	public SectionIndex() {}
+
+	public i64 sectionCount { get => self.entries.length; }
+	public i64 itemCount { get => self.itemStarts.length; }
+
+	/// Rebuilds dense section spans and item Y offsets from `keys` (one section label per item).
+	public void build(Vector<string> keys, f64 headingHeight, f64 rowHeight, f64 gap, i64 columns = 1) {
+		self.entries.clear();
+		self.itemStarts.clear();
+		self.headingHeight = Math.max(1.0, headingHeight);
+		self.gap = Math.max(0.0, gap);
+		self.rowStep = Math.max(1.0, rowHeight) + self.gap;
+		i64 cols = Math.max(1, columns);
+		if (keys.isEmpty) {
+			self.totalLength = 0.0;
+			return;
+		}
+		self.itemStarts.reserve(keys.length);
+		f64 y = 0.0;
+		i64 start = 0;
+		while (start < keys.length) {
+			string sectionKey = keys[start];
+			i64 end = start + 1;
+			while (end < keys.length && keys[end] == sectionKey) {
+				end += 1;
+			}
+			i64 count = end - start;
+			f64 headingY = y;
+			f64 itemsY = y + self.headingHeight + self.gap;
+			self.entries.push(SectionEntry(sectionKey, start, count, headingY, itemsY));
+			for (i64 i = 0; i < count; i += 1) {
+				self.itemStarts.push(itemsY + f64(i / cols) * self.rowStep);
+			}
+			i64 lines = (count + cols - 1) / cols;
+			y = itemsY + f64(lines) * self.rowStep;
+			start = end;
+		}
+		self.totalLength = Math.max(0.0, y - self.gap);
+		f64 minSpan = Math.inf();
+		for (i64 i = 0; i + 1 < self.entries.length; i += 1) {
+			f64 span = self.entries[i + 1].headingY - self.entries[i].headingY;
+			if (span < minSpan) {
+				minSpan = span;
+			}
+		}
+		self.minSectionSpan = Math.isFinite(minSpan) && minSpan > 0.0 ? minSpan : self.headingHeight + self.rowStep;
+	}
+
+	/// Section index whose span covers scroll offset `from`, found by binary search in `O(log sections)` with zero allocations.
+	public i64 sectionAtOffset(f64 from) {
+		if (self.entries.isEmpty) {
+			return -1;
+		}
+		i64 lo = 0;
+		i64 hi = self.entries.length - 1;
+		for (i64 step = 0; step < 64 && lo < hi; step += 1) {
+			i64 mid = (lo + hi + 1) / 2;
+			if (self.entries[mid].headingY <= from) {
+				lo = mid;
+			} else {
+				hi = mid - 1;
+			}
+		}
+		return lo;
+	}
+
+	/// Sticky viewport-space Y offset for `section` when scrolled to `from`.
+	///
+	/// The active section stays pinned at `0.0` until the next section pushes it upward smoothly.
+	public f64 stickyViewportY(i64 section, f64 from) {
+		if (section < 0 || section >= self.entries.length) {
+			return 0.0;
+		}
+		f64 natural = self.entries[section].headingY;
+		if (natural >= from) {
+			return natural - from;
+		}
+		if (section + 1 < self.entries.length) {
+			f64 limit = self.entries[section + 1].headingY - self.headingHeight;
+			return Math.min(from, limit) - from;
+		}
+		return 0.0;
+	}
+
+	public string keyOf(i64 section) {
+		return section >= 0 && section < self.entries.length ? self.entries[section].key : "";
+	}
+
+	public f64 headingYOf(i64 section) {
+		return section >= 0 && section < self.entries.length ? self.entries[section].headingY : 0.0;
+	}
+
+	public i64 startItemOf(i64 section) {
+		return section >= 0 && section < self.entries.length ? self.entries[section].startItem : 0;
+	}
+
+	public f64 itemOffsetOf(i64 itemIndex) {
+		return itemIndex >= 0 && itemIndex < self.itemStarts.length ? self.itemStarts[itemIndex] : 0.0;
+	}
+
+	/// Scroll offset that keeps `itemIndex` visible below the sticky heading.
+	public f64 revealing(i64 itemIndex, f64 from, f64 shown) {
+		if (itemIndex < 0 || itemIndex >= self.itemStarts.length) {
+			return from;
+		}
+		f64 top = self.itemStarts[itemIndex];
+		f64 bottom = top + self.rowStep - self.gap;
+		if (top < from + self.headingHeight) {
+			return Math.max(0.0, top - self.headingHeight);
+		}
+		if (bottom > from + shown) {
+			return Math.max(0.0, bottom - shown);
+		}
+		return from;
+	}
+
+	/// Visible item range `(first, end)` for viewport `[from, from + shown]` plus `spare` lines, in `O(log items)` with zero allocations.
+	public (i64, i64) seenRange(f64 from, f64 shown, i64 columns, i64 spare) {
+		i64 n = self.itemStarts.length;
+		if (n == 0) {
+			return (0, 0);
+		}
+		i64 lo = 0;
+		i64 hi = n;
+		for (i64 step = 0; step < 64 && lo < hi; step += 1) {
+			i64 mid = (lo + hi) / 2;
+			if (self.itemStarts[mid] + self.rowStep <= from) {
+				lo = mid + 1;
+			} else {
+				hi = mid;
+			}
+		}
+		i64 first = Math.max(0, lo - spare * columns);
+		f64 bottom = from + shown;
+		lo = first;
+		hi = n;
+		for (i64 step = 0; step < 64 && lo < hi; step += 1) {
+			i64 mid = (lo + hi) / 2;
+			if (self.itemStarts[mid] < bottom) {
+				lo = mid + 1;
+			} else {
+				hi = mid;
+			}
+		}
+		i64 end = Math.min(n, lo + spare * columns);
+		return (first, end);
+	}
+}
+
+/// One recycled heading view slot.
+class SectionSlot {
+	const State<string> title;
+	const View view;
+	i64 section = -1;
+
+	SectionSlot(State<string> title, View view) {
+		self.title = title;
+		self.view = view;
+	}
+}
+
+/// Manages a recycled pool of visible sticky section headings inside a virtualized `ItemsView`.
+class StickySectionHeadings<T> {
+	const @ui Function<string(T)> sectionOf;
+	const @ui Function<View(State<string>)>? headingBuilder;
+	const SectionIndex index = SectionIndex();
+	private Vector<SectionSlot> pool = [];
+	private i64 lastCount = -1;
+	private i64 lastSignature = 0;
+	private f64 lastRowHeight = -1.0;
+	private f64 lastGap = -1.0;
+	private i64 lastColumns = -1;
+	private Vector<string> keyScratch = [];
+	/// Section title currently pinned at the top of the viewport.
+	string activeTitle { get; private set; } = "";
+
+	StickySectionHeadings(@ui Function<string(T)> sectionOf, @ui Function<View(State<string>)>? headingBuilder) {
+		self.sectionOf = sectionOf;
+		self.headingBuilder = headingBuilder;
+	}
+
+	/// Rebuilds the dense section index when items or row metrics change, in `O(1)` with zero allocations when unchanged during scroll.
+	void syncIndex(IItems<T> items, f64 headingHeight, f64 rowHeight, f64 gap, i64 columns) {
+		i64 sig = self.signatureOf(items);
+		if (items.length == self.lastCount && sig == self.lastSignature && rowHeight == self.lastRowHeight && gap == self.lastGap && columns == self.lastColumns) {
+			return;
+		}
+		self.keyScratch.clear();
+		self.keyScratch.reserve(items.length);
+		for (i64 i = 0; i < items.length; i += 1) {
+			self.keyScratch.push(self.sectionOf(items.get(i)));
+		}
+		self.index.build(self.keyScratch, headingHeight, rowHeight, gap, columns);
+		self.lastCount = items.length;
+		self.lastSignature = sig;
+		self.lastRowHeight = rowHeight;
+		self.lastGap = gap;
+		self.lastColumns = columns;
+	}
+
+	private i64 signatureOf(IItems<T> items) {
+		i64 n = items.length;
+		if (n == 0) {
+			return 0;
+		}
+		if (n <= 64) {
+			i64 h = n;
+			for (i64 i = 0; i < n; i += 1) {
+				h = h * 31 + items.revisionAt(i) + i64(items.keyAt(i).bits & 0xFFFF);
+			}
+			return h;
+		}
+		i64 h = n;
+		i64[5] probes = [0, n / 4, n / 2, (3 * n) / 4, n - 1];
+		for (i64 i = 0; i < 5; i += 1) {
+			i64 at = probes[i];
+			h = h * 31 + items.revisionAt(at) + i64(items.keyAt(at).bits & 0xFFFF);
+		}
+		return h;
+	}
+
+	/// Positions only the visible section headings (plus the sticky active heading), recycling slots with zero per-frame allocations.
+	void arrange(ControlHost host, Handle<View> listNode, f64 from, f64 viewportWidth, f64 viewportHeight, f64 sideMargin) {
+		i64 total = self.index.sectionCount;
+		if (total == 0 || viewportHeight <= 0.0) {
+			self.activeTitle = "";
+			for slot in self.pool {
+				slot.section = -1;
+				host.tree.setVisible(slot.view.handle, false);
+			}
+			return;
+		}
+		i64 first = self.index.sectionAtOffset(from);
+		self.activeTitle = self.index.keyOf(first);
+		i64 last = first;
+		while (last + 1 < total && self.index.headingYOf(last + 1) < from + viewportHeight) {
+			last += 1;
+		}
+		i64 needed = last - first + 1;
+		// Preallocate the maximum heading slots that can ever appear simultaneously in the viewport so scrolling allocates nothing.
+		i64 maxNeeded = Math.min(total, Math.max(needed, i64(Math.ceil(viewportHeight / Math.max(1.0, self.index.minSectionSpan))) + 1));
+		while (self.pool.length < maxNeeded) {
+			self.addSlot(host, listNode);
+		}
+		f64 width = Math.max(1.0, viewportWidth - 2.0 * sideMargin);
+		f64 height = self.index.headingHeight;
+		for (i64 i = 0; i < self.pool.length; i += 1) {
+			SectionSlot slot = self.pool[i];
+			if (i < needed) {
+				i64 sec = first + i;
+				string title = self.index.keyOf(sec);
+				if (slot.title.peek() != title) {
+					slot.title.value = title;
+				}
+				slot.section = sec;
+				f64 y = self.index.stickyViewportY(sec, from);
+				Rect snapped = Rect(sideMargin, y, width, height).snapped(host.backingScale);
+				host.tree.setVisible(slot.view.handle, true);
+				host.tree.setLocalPosition(slot.view.handle, snapped.x, snapped.y);
+				host.tree.setPreferredSize(slot.view.handle, snapped.width, snapped.height);
+				host.tree.setZIndex(slot.view.handle, sec == first ? 20 : 10);
+			} else {
+				slot.section = -1;
+				host.tree.setVisible(slot.view.handle, false);
+			}
+		}
+	}
+
+	private void addSlot(ControlHost host, Handle<View> listNode) {
+		State<string> title = State("");
+		View? built = null;
+		@ui Function<View(State<string>)>? custom = self.headingBuilder;
+		Bindings.build(() => {
+			if (custom != null) {
+				built = custom(title);
+			} else {
+				built = UI.label(title.value).font(Font.Subheadline).heading().background(Ink.Elevated).pad(6.0);
+			}
+		});
+		View view = built || UI.label(title.value).heading();
+		// Always expose section headings to screen readers regardless of custom heading builder.
+		view.with((live, node) => {
+			setHeading(live.tree, node);
+			live.bind(node, (bound) => {
+				bound.tree.setARIALabel(node, title.value);
+			});
+		});
+		view.mount(host, listNode);
+		host.tree.setFlexGrow(view.handle, 0.0);
+		self.pool.push(SectionSlot(title, view));
+	}
+
+	void unmountAll(ControlHost host) {
+		Vector<SectionSlot> gone = self.pool;
+		self.pool = [];
+		for slot in gone {
+			slot.view.unmount(host);
+		}
+	}
+}

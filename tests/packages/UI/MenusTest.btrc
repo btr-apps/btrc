@@ -1,0 +1,137 @@
+//! What a menu at the pointer has and which keys undo, redo and cancel, as each system has it.
+
+import Library.Commands.{Command, Commands};
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.State;
+import Library.Geometry.Point;
+import Library.Image.Color;
+import Library.Testing.Test;
+import Library.UI.Backends.DrawnUIBackend;
+import Library.UI.Backends.UIBackend;
+import Library.UI.ControlCatalog;
+import Library.UI.Inspection;
+import Library.UI.Layout.{FormLook, LayoutAlign, TextMeasurer, ViewLook};
+import Library.UI.{Person, Theme, ThemeCatalog};
+import Library.UI.Tree.{Session, ViewTree};
+import Library.UI.View.{UI, View};
+
+/// Shows nothing. It is a system of the kind that the test says, and keeps what a menu asks.
+class OtherSystem implements IUIBackend {
+	const UIBackendKind kind;
+	const bool leavesOut;
+	public @ui Function<Vector<Command>(Point?)>? shown = null;
+	public OtherSystem(UIBackendKind kind, bool leavesOut) {
+		self.kind = kind;
+		self.leavesOut = leavesOut;
+	}
+	public UIBackendKind backendKind { get => self.kind; }
+	public ITextMeasurer texts { get => DrawnTextMeasurer(); }
+	public void attachSession(UISession? _session) {}
+	@noThrow public void askForFrame() {}
+	public void showWindow() {}
+	public void closeWindow() {}
+	public void createNativeNode(Handle<View> _handle, ControlKind _kind) {}
+	public void destroyNativeNode(Handle<View> _handle) {}
+	public void attachChild(Handle<View> _parent, Handle<View> _child) {}
+	public void detachChild(Handle<View> _parent, Handle<View> _child) {}
+	public void setMenu(Handle<View> _handle, @ui Function<Vector<Command>(Point?)>? shown, Commands _commands) {
+		self.shown = shown || self.shown;
+	}
+	public void updateProps(ViewTree _tree, Handle<View> _handle, u64 _dirtyMask) {}
+	public void beginBatchArrange() {}
+	public void arrangeNode(Handle<View> _handle, f64 _x, f64 _y, f64 _width, f64 _height) {}
+	public void endBatchArrange() {}
+	public void shiftNode(Handle<View> _handle, f64 _x, f64 _y) {}
+	public void setThemeMode(ThemeMode _mode) {}
+	public Color colorOf(Ink ink) {
+		return themeColor(ThemeMode.Dark, ink);
+	}
+	public FormLook formLook { get => desktopFormLook(); }
+	public ViewLook viewLook { get => ViewLook(menusLeaveOut = self.leavesOut); }
+	public Person person { get => Person(); }
+	public void useTheme(Theme? _theme) {}
+	public void resizeSurface(f64 _width, f64 _height) {}
+	public void setBackingScale(f64 _scale) {}
+}
+
+/// The names of what the menu of a photo shows, where one of its three commands can't run.
+string menuOn(UIBackendKind kind, bool leavesOut) {
+	OtherSystem system = OtherSystem(kind, leavesOut);
+	UISession session = UISession.withBackend(system, 400.0, 300.0, 120.0);
+	try {
+		Commands commands = session.commands;
+		Command open = commands.action("open", "Open", () => {});
+		Command paste = commands.action("paste", "Paste", () => {}, isEnabled = () => false);
+		Command trash = commands.action("trash", "Trash", () => {});
+		State<bool> isOpen = State(true);
+		View page = UI.label("Photo").size(200.0, 100.0).menu([open, paste, trash]);
+		UI.window("Photos", 400, 300).body(UI.layers([page, UI.popover(UI.label("More"), isOpen).size(50.0, 50.0).align(LayoutAlign.End)])).mount(session.host);
+		session.sync();
+		@ui Function<Vector<Command>(Point?)>? shown = system.shown;
+		string names = "";
+		Vector<Command> all = shown != null ? shown(Point(10.0, 10.0)) : [];
+		for command in all {
+			names = f"{names} {command.name}";
+		}
+		return f"{names}, the popover is open {isOpen.value}";
+	} finally {
+		session.close();
+	}
+}
+
+@test void aMenuLeavesOutWhatCannotRunWhereTheSystemDoes() {
+	Test.prints([
+		"Windows: open trash, the popover is open false", "Linux: open paste trash, the popover is open false",
+	]);
+	Console.print(f"Windows:{menuOn(UIBackendKind.WinUI3, true)}");
+	Console.print(f"Linux:{menuOn(UIBackendKind.Gtk4Adw, false)}");
+}
+
+/// Which of the keys do something, after an edit that was undone, and with a popover open.
+void keysOn(string name, UIBackendKind kind, bool isApple) {
+	UISession session = UISession.withBackend(OtherSystem(kind, false), 400.0, 300.0, 120.0, isApple = isApple);
+	try {
+		Commands commands = session.commands;
+		i64 edits = 0;
+		commands.action("edit", "Edit", () => {
+			edits += 1;
+			@weak(commands)?.record(() => {
+				edits -= 1;
+			}, () => {
+				edits += 1;
+			});
+		});
+		State<bool> isOpen = State(true);
+		UI.window("Song", 400, 300).body(UI.layers([UI.label("Song"), UI.popover(UI.label("More"), isOpen)])).mount(session.host);
+		session.sync();
+		commands.press("edit");
+		commands.undo();
+		session.dispatchEvent(UISyntheticEvent.KeyPress("Ctrl+Y"));
+		bool isRedone = edits == 1;
+		session.dispatchEvent(UISyntheticEvent.KeyPress("Cmd+."));
+		Console.print(f"{name}: Ctrl+Y redoes {isRedone}, Cmd+period closes {!isOpen.value}");
+		if (isApple) {
+			i64 stopped = 0;
+			commands.action("stop", "Stop", () => {
+				stopped += 1;
+			}, "Cmd+.");
+			isOpen.value = true;
+			session.dispatchEvent(UISyntheticEvent.KeyPress("Cmd+."));
+			Console.print(f"with a command of the app: stopped {stopped}, open {isOpen.value}");
+		}
+	} finally {
+		session.close();
+	}
+}
+
+@test void theKeysAreThoseOfTheSystem() {
+	Test.prints([
+		"a Mac: Ctrl+Y redoes false, Cmd+period closes true", "with a command of the app: stopped 1, open true",
+		"Windows: Ctrl+Y redoes true, Cmd+period closes false", "Win32: Ctrl+Y redoes true, Cmd+period closes false",
+		"Linux: Ctrl+Y redoes false, Cmd+period closes false",
+	]);
+	keysOn("a Mac", UIBackendKind.AppKit, true);
+	keysOn("Windows", UIBackendKind.WinUI3, false);
+	keysOn("Win32", UIBackendKind.Win32, false);
+	keysOn("Linux", UIBackendKind.Qt6, false);
+}

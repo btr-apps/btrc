@@ -244,6 +244,8 @@ class NodeStorage {
 	Map<i64, string> addresses = Map<i64, string>();
 	/// The shapes of the canvases that an app draws.
 	Map<i64, Canvas> drawings = Map<i64, Canvas>();
+	/// Custom (warning, critical) thresholds for `LevelIndicator` nodes.
+	Map<i64, (f64, f64)> levelMarks = Map<i64, (f64, f64)>();
 	Vector<Vector<string>?> optionLists;
 	/// The icons of the options, and whether they are tabs, for the few nodes that have one of them.
 	Map<i64, OptionLook> optionLooks = Map<i64, OptionLook>();
@@ -490,7 +492,7 @@ class NodeStorage {
 		self.progresses[s] = 0.0;
 		self.opacities[s] = 1.0;
 		// What an app shows or draws itself gets no frame that it hasn't asked for.
-		bool isPlain = kind == ControlKind.Image || kind == ControlKind.Canvas;
+		bool isPlain = kind == ControlKind.Image || kind == ControlKind.Canvas || kind == ControlKind.Stage || kind == ControlKind.Video;
 		self.borderWidths[s] = isPlain ? 0.0 : 1.0;
 		self.cornerRadii[s] = isRound(kind) ? DEFAULT_CORNER_RADIUS : 0.0;
 		self.fonts[s] = TextFont.of(Font.Body);
@@ -543,6 +545,7 @@ class NodeStorage {
 		self.images.remove(s);
 		self.imageFits.remove(s);
 		self.drawings.remove(s);
+		self.levelMarks.remove(s);
 		self.optionLooks.remove(s);
 		self.secrets.remove(s);
 		self.addresses.remove(s);
@@ -700,6 +703,7 @@ class NodeStorage {
 		self.images.remove(s);
 		self.imageFits.remove(s);
 		self.drawings.remove(s);
+		self.levelMarks.remove(s);
 		self.optionLooks.remove(s);
 		self.secrets.remove(s);
 		self.addresses.remove(s);

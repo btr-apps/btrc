@@ -384,7 +384,7 @@ public class LayoutEngine {
 					LaidText typed = self.laidText(st, s);
 					mw = mw > 0.0 ? mw : AREA_WIDTH;
 					mh = mh > 0.0 ? mh : self.labelHeight(st, s, typed, typed.lines);
-				case ControlKind.Image, ControlKind.Canvas, ControlKind.WebView:
+				case ControlKind.Image, ControlKind.Canvas, ControlKind.WebView, ControlKind.Stage, ControlKind.Video:
 					mw = mw > 0.0 ? mw : UNKNOWN_SIZE.width;
 					mh = mh > 0.0 ? mh : UNKNOWN_SIZE.height;
 				default:

@@ -104,7 +104,7 @@ const u64 SIZING_BITS = PROP_BIT_TEXT | PROP_BIT_TITLE | PROP_BIT_FONT | PROP_BI
 
 /// Irreducible retained UI tree controls (containers and leaves). `Form`, `Section` and `Row` are the parts of `UI.form`, as `FormLook`
 /// says. A `TextArea` is a field of several lines. A `Disclosure` is the small button that opens and closes what is in a row of a tree, and `isChecked` says whether that's open. `Pages` holds a navigation stack, `Places` holds top-level destinations, and `Notice` holds a transient toast or persistent banner.
-public enum ControlKind : u8 { Window = 0, Viewport = 1, Grid = 2, Surface = 3, Toolbar = 4, Popover = 5, Dialog = 6, Label = 7, Button = 8, TextField = 9, SearchField = 10, Slider = 11, Switch = 12, Picker = 13, SegmentedControl = 14, ProgressIndicator = 15, LevelIndicator = 16, Image = 17, Canvas = 18, WebView = 19, Form = 20, Section = 21, Row = 22, Disclosure = 23, PasswordField = 24, TextArea = 25, Pages = 26, Places = 27, Notice = 28 }
+public enum ControlKind : u8 { Window = 0, Viewport = 1, Grid = 2, Surface = 3, Toolbar = 4, Popover = 5, Dialog = 6, Label = 7, Button = 8, TextField = 9, SearchField = 10, Slider = 11, Switch = 12, Picker = 13, SegmentedControl = 14, ProgressIndicator = 15, LevelIndicator = 16, Image = 17, Canvas = 18, WebView = 19, Form = 20, Section = 21, Row = 22, Disclosure = 23, PasswordField = 24, TextArea = 25, Stage = 26, Video = 27, Pages = 28, Places = 29, Notice = 30 }
 
 /// How a phone shows the title of a window, in the bar that the system has for it at the top. `Large` is a large title that shrinks into the
 /// bar when a person scrolls, and `Small` is always in the bar. With `None` there's no bar, for a game, a player or a picture that goes
@@ -172,12 +172,14 @@ public enum TitleBar : u8 { Large = 0, Small = 1, None = 2 }
 			return "progressbar";
 		case ControlKind.LevelIndicator:
 			return "meter";
-		case ControlKind.Image:
+		case ControlKind.Image, ControlKind.Stage:
 			return "img";
 		case ControlKind.Canvas:
 			return "canvas";
 		case ControlKind.WebView:
 			return "document";
+		case ControlKind.Video:
+			return "video";
 		case ControlKind.Form:
 			return "form";
 		case ControlKind.Section, ControlKind.Row:
@@ -204,7 +206,7 @@ struct ControlTraits {
 			return ControlTraits(false, false, true);
 		case ControlKind.Viewport:
 			return ControlTraits(true, true, true);
-		case ControlKind.Button, ControlKind.TextArea, ControlKind.TextField, ControlKind.SearchField, ControlKind.Slider, ControlKind.Switch, ControlKind.Picker, ControlKind.SegmentedControl, ControlKind.Canvas, ControlKind.WebView, ControlKind.Disclosure, ControlKind.PasswordField:
+		case ControlKind.Button, ControlKind.TextArea, ControlKind.TextField, ControlKind.SearchField, ControlKind.Slider, ControlKind.Switch, ControlKind.Picker, ControlKind.SegmentedControl, ControlKind.Canvas, ControlKind.Stage, ControlKind.Video, ControlKind.WebView, ControlKind.Disclosure, ControlKind.PasswordField:
 			return ControlTraits(true, true, false);
 		case ControlKind.Label, ControlKind.ProgressIndicator, ControlKind.LevelIndicator, ControlKind.Image:
 			return ControlTraits(false, false, false);
@@ -291,6 +293,10 @@ struct ControlTraits {
 			return "PasswordField";
 		case ControlKind.TextArea:
 			return "TextArea";
+		case ControlKind.Stage:
+			return "Stage";
+		case ControlKind.Video:
+			return "Video";
 		case ControlKind.Pages:
 			return "Pages";
 		case ControlKind.Places:

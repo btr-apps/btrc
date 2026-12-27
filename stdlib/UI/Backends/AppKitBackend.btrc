@@ -9,7 +9,7 @@ import Library.Core.Collections.{Handle, HandleMap};
 import Library.Core.Concurrency.MainQueue;
 import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
-import Library.UI.Backends.{AppKitAreas, AppKitCapture, AppKitControls, AppKitDrags, AppKitDrawing, AppKitFields, AppKitForm, AppKitFrames, AppKitInput, AppKitLook, AppKitPeers, AppKitQuestion, AppKitReader, AppKitText, AppKitWake, AppKitWindow, UIBackend};
+import Library.UI.Backends.{AppKitAreas, AppKitCapture, AppKitControls, AppKitDrags, AppKitDrawing, AppKitFields, AppKitForm, AppKitFrames, AppKitInput, AppKitLook, AppKitPeers, AppKitQuestion, AppKitReader, AppKitText, AppKitWake, AppKitWindow, DrawnWindow, UIBackend};
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.Inspection;
@@ -28,7 +28,7 @@ const u64 APPKIT_EVENT_MASK_ANY = 0xFFFFFFFFFFFFFFFF;
 const i64 DEFAULT_PUMP_EVENT_LIMIT = 64;
 
 /// The windows and controls of macOS.
-public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, IUITypedSteps, IUIMenuButtons, IFrameCapture {
+public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, IUITypedSteps, IUIMenuButtons, IUIStages, IFrameCapture {
 	private const AppKitQuestion alert = AppKitQuestion();
 	HandleMap<View, NodePeer> peers = HandleMap<View, NodePeer>();
 	HandleMap<View, NodePlace> places = HandleMap<View, NodePlace>();
@@ -410,15 +410,15 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 		return typedStepsOf(self.hostWindow.editor, isRedo) != null;
 	}
 
-	/// AppKit tells of the new text as after a key.
+	/// Takes back or redoes what was typed in the active editor and syncs the field text to the host.
 	public bool takeTypedStep(bool isRedo) {
-		NSUndoManager? steps = typedStepsOf(self.hostWindow.editor, isRedo);
-		if (steps != null && isRedo) {
-			NSUndoManager_redo(steps);
-		} else if (steps != null) {
-			NSUndoManager_undo(steps);
+		NSView? editor = self.hostWindow.editor;
+		bool ran = editor != null && runTypedStep(editor, isRedo);
+		Handle<View> node = ran && editor != null ? self.nodeOfEditor(editor) : Handle();
+		if (!node.isNone) {
+			self.handleTyping(node, false);
 		}
-		return steps != null;
+		return ran;
 	}
 
 	public bool editText(TextEdit edit) {
@@ -626,7 +626,7 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 		}
 		if (!isInteractiveAppKitControl(kind)) {
 			CanvasPeer? canvas = kind == ControlKind.Canvas ? CanvasPeer.of(made, self.colors) : null;
-			PictureLayer? picture = kind == ControlKind.Canvas || kind == ControlKind.Image ? PictureLayer(made) : null;
+			PictureLayer? picture = hasPictureLayer(kind) ? PictureLayer(made) : null;
 			try {
 				FormPart? part = FormPart.of(made, kind);
 				part?.show(self.colors);
@@ -949,6 +949,10 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 		});
 	}
 
+	public DrawnSurface? surfaceOf(Handle<View> handle) {
+		NodePeer? peer = self.peers[handle];
+		return peer != null && peer.kind == ControlKind.Stage ? stageSurfaceOf(peer.view, self.backingScale) : null;
+	}
 	public bool showQuestion(Question question) {
 		NSView? window = self.hostWindow.handle;
 		return window != null && self.alert.show(question, window, appearanceFor(self.themeMode));
@@ -970,15 +974,8 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 				CATransaction_commit();
 			} catch (IError ignored) {}
 		}
-		for peer in self.peers.slots {
-			try {
-				peer?.end();
-			} catch (IError ignored) {}
-		}
+		closeAllAppKitPeers(self.peers, self.places, self.scrollers);
 		try {
-			self.peers.clear();
-			self.places.clear();
-			self.scrollers.clear();
 			self.alert.close();
 		} catch (IError ignored) {}
 		self.frames?.close();
