@@ -14,6 +14,7 @@
 
 import Library.Core.Collections.Handle;
 import Library.Core.Error;
+import Library.Core.IError;
 import Library.Core.IIterable;
 import Library.Core.Math;
 import Library.Core.Memory.Storage;
@@ -55,7 +56,7 @@ public interface IUndoLog {
 class ListPart<T> {
 	/// Has the items, in the list or not.
 	private ItemTable<T> table;
-	/// Where the items are when they're in the list, in rising order.
+	/// Where the items were when they were last put in or taken out, in rising order. While more come, they're as each of them came.
 	Vector<i64> places = [];
 	Vector<Handle<T>> keys = [];
 	bool isIn = false;
@@ -67,6 +68,8 @@ class ListPart<T> {
 	}
 
 	void add(i64 place, Handle<T> key) {
+		self.places.makeRoom();
+		self.keys.makeRoom();
 		self.places.push(place);
 		self.keys.push(key);
 	}
@@ -109,6 +112,11 @@ public class StateList<T> extends ItemSource<T> implements IItems<T> {
 	/// The last change of values, and the step of undo that it's in, to keep the values only once in each step.
 	@weak ListValues<T>? lastValues = null;
 	private i64 lastRun = -1;
+	/// The items that came last, the step of undo that they're in, and the number of that change. What comes next in the same step goes to
+	/// them.
+	@weak ListPart<T>? lastPart = null;
+	private i64 lastPartRun = -1;
+	private i64 lastPartChange = -1;
 
 	/// Starts with `items`. With a `log`, each change is recorded there.
 	public StateList(Vector<T> items = [], IUndoLog? log = null) {
@@ -222,17 +230,65 @@ public class StateList<T> extends ItemSource<T> implements IItems<T> {
 
 	/// Adds items at the end.
 	public void addAll(Vector<T> items) {
-		self.include(self.partOf(items, self.order.length));
+		ListPart<T> part = self.partOf(items, self.order.length);
+		if (part.keys.isEmpty) {
+			return;
+		}
+		if (self.log != null) {
+			self.recordAdded(part);
+		}
+		self.putIn(part);
+		self.lastPartChange = self.lastChange;
 	}
 
 	/// Puts an item before the one at `index`, or at the end, and returns its key.
+	///
+	/// In a document all items that come one after the other in the same command are one part of its step of undo. So a list can be filled
+	/// one by one, and takes memory for the items alone.
 	public Handle<T> insert(i64 index, T item) {
 		if (index < 0 || index > self.order.length) {
 			throw IndexError(index, self.order.length);
 		}
-		ListPart<T> part = self.partOf([item], index);
-		self.include(part);
-		return part.keys[0];
+		Handle<T> key = self.table.insert(item);
+		try {
+			self.makeRoom(1);
+			if (self.log != null) {
+				self.recordOne(index, key);
+			}
+		} catch (IError notAdded) {
+			self.table.remove(key);
+			throw notAdded;
+		}
+		self.lastChange += 1;
+		self.order.insert(index, key);
+		self.revisions[key.slot] = self.lastChange;
+		self.lastPartChange = self.lastChange;
+		self.changedOne(key, isMove = true);
+		return key;
+	}
+
+	/// Notes for undo that an item is about to come: with those that came just before in the same step, or as the first of a new part.
+	private void recordOne(i64 index, Handle<T> key) {
+		ListPart<T>? last = self.lastPart;
+		if (last != null && self.lastPartChange == self.lastChange && self.goesOn(self.lastPartRun)) {
+			last.add(index, key);
+			return;
+		}
+		ListPart<T> part = ListPart<T>(self.table, 1);
+		self.recordAdded(part);
+		part.add(index, key);
+		part.isIn = true;
+	}
+
+	private void recordAdded(ListPart<T> part) {
+		self.record(() => {
+			self.takeOut(part);
+		}, () => {
+			self.putIn(part);
+		});
+		IUndoLog? log = self.log;
+		self.lastPart = part;
+		self.lastPartRun = log != null ? log.runNumber : -1;
 	}
 
 	/// Takes out all items and puts `items` in, which have new keys. It's one step of undo.
@@ -243,7 +299,7 @@ public class StateList<T> extends ItemSource<T> implements IItems<T> {
 		}
 		ListPart<T> before = self.partAt(places);
 		ListPart<T> after = self.partOf(items, 0);
-		self.makeRoom(after);
+		self.makeRoom(after.keys.length);
 		self.record(() => {
 			self.takeOut(after);
 			self.putIn(before);
@@ -281,9 +337,14 @@ public class StateList<T> extends ItemSource<T> implements IItems<T> {
 		self.table.set(key, value);
 		self.lastChange += 1;
 		self.revisions[key.slot] = self.lastChange;
+		self.changedOne(key, isMove = false);
+	}
+
+	/// Tells the readers that the item with this key has changed.
+	private void changedOne(Handle<T> key, bool isMove) {
 		ChangeRecord? changes = self.changes;
 		if (changes != null && changes.takes(1)) {
-			changes.add(key.bits, false);
+			changes.add(key.bits, isMove);
 		}
 		self.version.value = self.lastChange;
 	}
@@ -296,8 +357,19 @@ public class StateList<T> extends ItemSource<T> implements IItems<T> {
 	/// Takes out the item with this key. Does nothing when it isn't in the list.
 	public void removeItem(Handle<T> key) {
 		i64 place = self.find(key);
-		if (place >= 0) {
+		if (place < 0) {
+			return;
+		}
+		if (self.log != null) {
 			self.removeAt([place]);
+			return;
+		}
+		self.order.remove(key.slot);
+		self.lastChange += 1;
+		try {
+			self.changedOne(key, isMove = true);
+		} finally {
+			self.table.remove(key);
 		}
 	}
 
@@ -370,11 +442,16 @@ public class StateList<T> extends ItemSource<T> implements IItems<T> {
 		}
 	}
 
+	/// Whether the step of undo with this number still goes on.
+	private bool goesOn(i64 run) {
+		IUndoLog? log = self.log;
+		return log != null && log.isRunning && log.runNumber == run;
+	}
+
 	/// Whether the step of undo that `lastValues` belongs to still goes on. Then it has these items' values from before it already, as when
 	/// a drag changes the same ones again and again.
 	private bool isInStep() {
-		IUndoLog? log = self.log;
-		return log != null && self.lastValues != null && log.isRunning && log.runNumber == self.lastRun;
+		return self.lastValues != null && self.goesOn(self.lastRun);
 	}
 
 	private void changeAt(Vector<i64> places, @ui Function<T(T)> change) {
@@ -452,18 +529,6 @@ public class StateList<T> extends ItemSource<T> implements IItems<T> {
 		return part;
 	}
 
-	private void include(ListPart<T> part) {
-		if (part.keys.isEmpty) {
-			return;
-		}
-		self.record(() => {
-			self.takeOut(part);
-		}, () => {
-			self.putIn(part);
-		});
-		self.putIn(part);
-	}
-
 	private void removeAt(Vector<i64> places) {
 		if (places.isEmpty) {
 			return;
@@ -478,20 +543,20 @@ public class StateList<T> extends ItemSource<T> implements IItems<T> {
 	}
 
 	private void moveTo(ListPart<T> part, Vector<i64> places) {
-		self.makeRoom(part);
+		self.makeRoom(part.keys.length);
 		self.takeOut(part);
 		part.places = places;
 		self.place(part);
 	}
 
-	/// Makes room for `part`, so that nothing fails while keys move.
-	private void makeRoom(ListPart<T> part) {
+	/// Makes room for so many more keys, so that nothing fails while keys move.
+	private void makeRoom(i64 added) {
 		self.revisions.resize(Math.max(self.revisions.length, self.table.slotCount), 0);
-		self.order.reserve(part.keys.length, self.table.slotCount);
+		self.order.reserve(added, self.table.slotCount);
 	}
 
 	private void putIn(ListPart<T> part) {
-		self.makeRoom(part);
+		self.makeRoom(part.keys.length);
 		self.place(part);
 	}
 
@@ -514,8 +579,17 @@ public class StateList<T> extends ItemSource<T> implements IItems<T> {
 		if (!part.isIn || part.keys.isEmpty) {
 			return;
 		}
+		bool isRising = true;
 		for (i64 i = 0; i < part.keys.length; i += 1) {
 			part.places[i] = self.find(part.keys[i]);
+			isRising = isRising && (i == 0 || part.places[i - 1] < part.places[i]);
+		}
+		if (!isRising) {
+			// They came one by one, each at a place of its own.
+			part.places.sortBy((a, b) => a - b);
+			for (i64 i = 0; i < part.keys.length; i += 1) {
+				part.keys[i] = self.order.at(part.places[i]);
+			}
 		}
 		self.order.takeOut(part.keys);
 		part.isIn = false;

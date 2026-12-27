@@ -71,6 +71,17 @@ public struct AppKitReader {
 		return isHidden ? HIDDEN_TEXT : appKitText(text);
 	}
 
+	/// How long the text in a field of AppKit is, in UTF-16, or null for another view. It's all that a password says, and its dots show as much.
+	public i64? textLengthOf(Handle<View> handle) {
+		self.backend.ensureOpen();
+		NodePeer? peer = self.backend.peers[handle];
+		if (peer == null || !controlIsTyped(peer.kind)) {
+			return null;
+		}
+		NSString? text = NSControl_stringValue(peer.view);
+		return text != null ? i64(NSString_length(text)) : 0;
+	}
+
 	/// Reads the live selected index of a native `Picker` (`NSPopUpButton`) or `SegmentedControl`, or `null`.
 	public i64? selectedIndexOf(Handle<View> handle) {
 		self.backend.ensureOpen();

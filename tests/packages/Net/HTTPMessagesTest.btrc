@@ -1,0 +1,322 @@
+//! What the library accepts as an HTTP/1.1 message, what it writes, and what is left of a connection that becomes something else (RFC 9112).
+
+import Library.Core.Bytes.Hex;
+import Library.Core.Memory.Runtime;
+import Library.Net.{HTTP, HTTPClient, HTTPFraming, Transport};
+import Library.Testing.Expect;
+import NetTests.Wire;
+
+/// What a server reads in a request, or "refused".
+string asRequest(MemoryRange<u8> raw) {
+	try {
+		HTTPRequest got = HTTPCodec.decodeRequest(raw);
+		return f"{httpMethodName(got.method)} {got.target} {got.headers.get("X") || "-"} {got.bodyText()}";
+	} catch (FormatError e) {
+		return "refused";
+	}
+}
+
+/// What a client reads in the answer to a request with the method `asked`, or "refused".
+string asResponse(MemoryRange<u8> raw, HTTPMethod asked = HTTPMethod.Get) {
+	try {
+		HTTPResponse got = HTTPCodec.decodeResponse(raw, asked);
+		return f"{got.statusCode} {got.reasonPhrase} {got.headers.get("X") || "-"} {got.bodyText()}";
+	} catch (FormatError e) {
+		return "refused";
+	}
+}
+
+@test void aRequestIsReadOrRefused() {
+	for each in [("GET / HTTP/1.1\r\nHost: a\r\nX: 1\r\n\r\n", "GET / 1 "), ("GET / HTTP/1.0\r\n\r\n", "GET / - "), ("GET / HTTP/1.1\r\n\r\n", "refused"), ("GET / HTTP/1.1\r\nHost: a\r\nHost: a\r\n\r\n", "refused"), ("GET / HTTP/1.0\r\nHost: a\r\nHost: b\r\n\r\n", "refused"), ("POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 2\r\n\r\nab", "POST / - ab"), ("POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 2\r\n\r\nabGET /", "refused"), ("GET / HTTP/1.1\r\nHost: a\r\n\r\nGET /", "refused"), ("POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nab\r\n0\r\n\r\n", "POST / - ab"), ("POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nab\r\n0\r\n\r\nX", "refused"), ("POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nabX\n0\r\n\r\n", "refused"), ("POST / HTTP/1.0\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n", "refused"),
+	// RFC 9112, 5.2: a server refuses a line that goes on in the next one, or joins them.
+	("GET / HTTP/1.1\r\nHost: a\r\nX: 1\r\n 2\r\n\r\n", "refused"), ("GET / HTTP/1.1\r\nHost: a\r\nX: 1\nY: 2\r\n\r\n", "refused")] {
+		var (raw, wanted) = each;
+		Expect.equal(asRequest(raw.toBytes()), wanted, raw);
+	}
+	// A name with a byte beyond ASCII is no name, and a value may have one.
+	string head = "GET / HTTP/1.1\r\nHost: a\r\n";
+	Expect.equal(asRequest(joined([head.toBytes(), "X".toBytes(), Hex.decode("e9"), ": 1\r\n\r\n".toBytes()])), "refused");
+	Expect.equal(asRequest(joined([head.toBytes(), "X: caf".toBytes(), Hex.decode("e9"), "\r\n\r\n".toBytes()])), "GET / caf\u{fffd} ");
+}
+
+@test void anAnswerIsReadOrRefused() {
+	for each in [("HTTP/1.1 200 OK\r\nX: 1\r\n  2\r\n\t3 \r\nY: 4\r\n\r\n", "200 OK 1 2 3 "), ("HTTP/1.1 200 OK\r\n X: 1\r\n\r\n", "refused"), ("HTTP/1.1 200\r\n\r\nto the end", "200 OK - to the end"), ("HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nab", "refused"), ("HTTP/1.1 200 OK\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nab", "refused"), ("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Length: 2\r\n\r\nab", "refused"), ("HTTP/1.1 200 OK\r\nContent-Length: 2, 2\r\n\r\nab", "refused"), ("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n", "refused"), ("HTTP/1.1 99 OK\r\n\r\n", "refused"), ("HTTP/1.1 2000 OK\r\n\r\n", "refused")] {
+		var (raw, wanted) = each;
+		Expect.equal(asResponse(raw.toBytes()), wanted, raw);
+	}
+	Expect.equal(asResponse(joined(["HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\na".toBytes(), Hex.decode("ff")])), "200 OK - a\u{fffd}");
+}
+
+/// What was asked decides how an answer goes on (RFC 9112, 6.3).
+@test void someAnswersHaveNoBody() {
+	for each in [(HTTPMethod.Head, "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n", "200 OK - "), (HTTPMethod.Head, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n", "200 OK - "), (HTTPMethod.Head, "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello", "refused"), (HTTPMethod.Get, "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n", "refused"), (HTTPMethod.Get, "HTTP/1.1 304 Not Modified\r\nContent-Length: 5\r\n\r\n", "304 Not Modified - "), (HTTPMethod.Get, "HTTP/1.1 304 Not Modified\r\nContent-Length: 5\r\n\r\nhello", "refused"), (HTTPMethod.Get, "HTTP/1.1 204 No Content\r\n\r\n", "204 No Content - "), (HTTPMethod.Get, "HTTP/1.1 204 No Content\r\n\r\nhello", "refused"), (HTTPMethod.Get, "HTTP/1.1 100 Continue\r\n\r\n", "100 Continue - "), (HTTPMethod.Connect, "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n", "200 OK - "), (HTTPMethod.Connect, "HTTP/1.1 403 No\r\nContent-Length: 5\r\n\r\nhello", "403 No - hello")] {
+		var (asked, raw, wanted) = each;
+		Expect.equal(asResponse(raw.toBytes(), asked), wanted, f"{httpMethodName(asked)}: {raw}");
+	}
+}
+
+/// A message as `make` writes it, with "|" for each end of a line, or "refused".
+string written(Function<MemoryRange<u8>()> make) {
+	try {
+		return string.fromBytes(make()).replace("\r\n", "|");
+	} catch (FormatError e) {
+		return "refused";
+	}
+}
+
+HTTPHeaders headersOf(Vector<(string, string)> all) {
+	HTTPHeaders headers = HTTPHeaders();
+	for header in all {
+		var (name, value) = header;
+		headers.add(name, value);
+	}
+	return headers;
+}
+
+@test void anAnswerIsWrittenWithTheLengthThatItHas() {
+	Vector<(string, string)> none = [];
+	for each in [(i64(204), none, "", "HTTP/1.1 204 No Content||"), (204, none, "body", "refused"), (204, [("Content-Length", "0")], "", "refused"), (304, [("Content-Length", "9")], "", "HTTP/1.1 304 Not Modified|Content-Length: 9||"), (304, none, "", "HTTP/1.1 304 Not Modified||"), (304, none, "body", "refused"), (200, none, "", "HTTP/1.1 200 OK|Content-Length: 0||"), (200, none, "body", "HTTP/1.1 200 OK|Content-Length: 4||body"), (200, [("Content-Length", "9")], "body", "refused"), (200, [("Content-Length", "4")], "body", "HTTP/1.1 200 OK|Content-Length: 4||body"), (200, [("Content-Length", "4"), ("Content-Length", "4")], "body", "refused")] {
+		var (status, headers, body, wanted) = each;
+		Expect.equal(written(() => HTTPCodec.encodeResponse(HTTPResponse(i32(status), "", headersOf(headers), body.toBytes()))), wanted, f"{status} {headers.length} {body}");
+	}
+	Expect.equal(written(() => HTTPCodec.encodeResponse(HTTPResponse(200, "", null, "body".toBytes()), false, HTTPMethod.Head)), "HTTP/1.1 200 OK|Content-Length: 4||");
+	Expect.equal(written(() => HTTPCodec.encodeResponse(HTTPResponse(200, "", headersOf([("Content-Length", "9")])), false, HTTPMethod.Head)), "HTTP/1.1 200 OK|Content-Length: 9||");
+}
+
+@test void aRequestIsWrittenInOneWayOnly() {
+	Vector<(string, string)> none = [];
+	for each in [(HTTPMethod.Post, [("Transfer-Encoding", "chunked")], "body", false, "refused"), (HTTPMethod.Post, [("Transfer-Encoding", "gzip")], "body", true, "refused"), (HTTPMethod.Post, [("Transfer-Encoding", "chunked")], "body", true, "POST / HTTP/1.1|Transfer-Encoding: chunked||4|body|0||"), (HTTPMethod.Post, [("Content-Length", "4")], "body", true, "POST / HTTP/1.1|Transfer-Encoding: chunked||4|body|0||"), (HTTPMethod.Trace, none, "body", false, "refused"), (HTTPMethod.Trace, none, "", false, "TRACE / HTTP/1.1||")] {
+		var (method, headers, body, isInChunks, wanted) = each;
+		Expect.equal(written(() => HTTPCodec.encodeRequest(HTTPRequest(method, "/", headersOf(headers), body.toBytes()), isInChunks)), wanted, f"{httpMethodName(method)} {isInChunks} {body}");
+	}
+}
+
+/// Whether `headers` takes a header with this name and this value.
+bool takes(HTTPHeaders headers, string name, string value) {
+	try {
+		headers.set(name, value);
+		return true;
+	} catch (FormatError e) {
+		return false;
+	}
+}
+
+@test void headersKeepTheirOrderAndDontMindTheCaseOfNames() {
+	HTTPHeaders headers = HTTPHeaders();
+	// The second time in the memory of the first.
+	for (i64 round = 0; round < 2; round += 1) {
+		headers.add("Connection", "keep-alive ,\tUpGrade");
+		headers.add("X-Tag", "one");
+		headers.add("connection", "close");
+		headers.add("x-tag", "two, three");
+		Expect.equal(headers.length, 4);
+		Expect.equal(headers.count("CONNECTION"), 2);
+		Expect.equalItems(headers.getAll("X-TAG"), ["one", "two, three"]);
+		Expect.isTrue(headers.lists("connection", "upgrade"));
+		Expect.isTrue(headers.lists("Connection", "close"));
+		Expect.isFalse(headers.lists("Connection", "clos"));
+		Expect.isFalse(headers.lists("X-Tag", ""));
+		Expect.isFalse(headers.lists("none", "a"));
+		headers.set("X-Tag", "four");
+		headers.remove("absent");
+		Vector<string> all = headers.entries().map((each) => {
+			var (name, value) = each;
+			return f"{name}={value}";
+		});
+		Expect.equalItems(all, ["Connection=keep-alive ,\tUpGrade", "connection=close", "X-Tag=four"]);
+		headers.remove("connection");
+		Expect.equal(headers.length, 1);
+		Expect.equal(headers["x-tag"] || "-", "four");
+		Expect.isNull(headers["connection"]);
+		headers.clear();
+		Expect.isTrue(headers.isEmpty);
+		Expect.isNull(headers["x-tag"]);
+	}
+}
+
+@test void aHeaderCantHaveWhatWouldEndItsLine() {
+	HTTPHeaders headers = HTTPHeaders();
+	for name in ["", "a b", "a:", "\u{e9}", "a\r\nb"] {
+		Expect.isFalse(takes(headers, name, "1"), f"the name '{name}'");
+	}
+	for value in ["a\r\nb: c", "a\nb", "a\0", "a\u{7f}"] {
+		Expect.isFalse(takes(headers, "X", value), f"the value '{value}'");
+	}
+	Expect.isTrue(takes(headers, "X", "a\tb"));
+	Expect.equal(headers.length, 1);
+	Expect.equal(headers["X"] || "-", "a\tb");
+}
+
+@test void askingForAHeaderAllocatesNothing() {
+	HTTPHeaders headers = headersOf([("X", "a\tb")]);
+	i64 before = Runtime.allocationCount();
+	i64 found = 0;
+	for (i64 i = 0; i < 100; i += 1) {
+		found += headers.has("X") && !headers.lists("X", "b") && headers.count("X") == 1 ? 1 : 0;
+	}
+	i64 made = Runtime.allocationCount() - before;
+	Expect.equal(found, 100);
+	Expect.equal(made, 0);
+}
+
+@test void aRequestSplitsItsTarget() {
+	HTTPRequest request = HTTPRequest(HTTPMethod.Get, "/a%20b?x=1&y=%c3%a9+2&x=3&z");
+	Expect.equal(request.path, "/a%20b");
+	Expect.equal(request.query("x") || "-", "1");
+	Expect.equal(request.query("y") || "-", "\u{e9} 2");
+	Expect.equal(request.query("z") || "-", "");
+	Expect.isNull(request.query("w"));
+	request.target = "/c?x=%zz";
+	Expect.equal(request.path, "/c");
+	try {
+		request.query("x");
+		Expect.fail("'%zz' is no character");
+	} catch (HTTPError refused) {
+		Expect.equal(refused.statusCode, 400);
+	}
+	Expect.isNull(HTTPRequest(HTTPMethod.Get, "*").query("x"));
+}
+
+/// What a request gets from a server that has already sent `answer`, and what is still there for the caller afterwards.
+string over(HTTPMethod method, string answer, bool upgrades = false) {
+	MemoryTransport transport = MemoryTransport.create();
+	try {
+		transport.injectIncoming(answer.toBytes());
+		HTTPHeaders headers = HTTPHeaders();
+		if (upgrades) {
+			headers.set("Upgrade", "echo");
+		}
+		HTTPResponse got = HTTPClient.sendOverTransport(transport, method, "http://[::1]:8080/x?y", null, headers);
+		MemoryRange<u8> rest = MemoryRange.allocate<u8>(16);
+		i64 left = transport.read(rest);
+		string line = string.fromBytes(transport.drainOutgoing()).split("\r\n")[0];
+		return f"{line}; {got.statusCode} {got.bodyText()}; {string.fromBytes(rest.subrange(0, left))}";
+	} catch (FormatError e) {
+		return e.message();
+	} finally {
+		transport.close();
+	}
+}
+
+/// Expects that all of `size` bytes that came right after `answer` are still there for the caller, and nothing else.
+void expectLeaves(HTTPMethod method, string answer, i64 size) {
+	MemoryRange<u8> after = anyBytes(size);
+	MemoryTransport transport = MemoryTransport.create();
+	try {
+		transport.injectIncoming(answer.toBytes());
+		transport.injectIncoming(after);
+		HTTPClient.sendOverTransport(transport, method, "http://a/", null, headersOf([("Upgrade", "echo")]));
+		MemoryRange<u8> rest = MemoryRange.allocate<u8>(size + 1);
+		i64 count = 0;
+		i64 got = transport.read(rest);
+		while (got > 0) {
+			count += got;
+			got = transport.read(rest.sliceFrom(count));
+		}
+		Expect.equal(count, size, httpMethodName(method));
+		Expect.isTrue(rest.sliceTo(count) == after, f"{size} bytes after {httpMethodName(method)}");
+	} finally {
+		transport.close();
+	}
+}
+
+@test void aConnectionThatBecomesSomethingElseLosesNothing() {
+	string interim = "HTTP/1.1 103 Early Hints\r\n\r\n";
+	for size in [i64(0), 1, 4096, 16384, 100000] {
+		expectLeaves(HTTPMethod.Connect, "HTTP/1.1 200 OK\r\n\r\n", size);
+		expectLeaves(HTTPMethod.Get, interim + "HTTP/1.1 101 Switching Protocols\r\n\r\n", size);
+	}
+	Expect.equal(over(HTTPMethod.Connect, "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello"), "CONNECT [::1]:8080 HTTP/1.1; 200 ; hello");
+	Expect.equal(over(HTTPMethod.Connect, "HTTP/1.1 403 No\r\nContent-Length: 2\r\n\r\nno"), "CONNECT [::1]:8080 HTTP/1.1; 403 no; ");
+	Expect.equal(over(HTTPMethod.Get, "HTTP/1.1 101 Switching Protocols\r\n\r\nhello", true), "GET /x?y HTTP/1.1; 101 ; hello");
+	Expect.equal(over(HTTPMethod.Get, "HTTP/1.1 101 Switching Protocols\r\n\r\nhello"), "the HTTP server switched protocols without being asked");
+	string answer = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+	Expect.equal(over(HTTPMethod.Get, interim.repeat(16) + answer), "GET /x?y HTTP/1.1; 200 ok; ");
+	Expect.equal(over(HTTPMethod.Get, interim.repeat(17) + answer), "exceeded maximum HTTP 1xx interim responses");
+	try {
+		HTTPClient().send(HTTPMethod.Connect, "http://127.0.0.1:1/");
+		Expect.fail("a client can't give its caller a connection");
+	} catch (PlatformError refused) {
+		Expect.isTrue(refused.kind == ErrorKind.Unsupported, refused.message());
+	}
+}
+
+/// Takes what it gets at once, like a TLS stream with room in its last record, but sends the end only when asked again. The server says first
+/// that it goes on, and the rest only once it has everything.
+class SlowEnd implements ITransport {
+	private const Vector<string> says = ["HTTP/1.1 100 Continue\r\n\r\n", "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"];
+	private i64 said = 0;
+	private bool isOut = true;
+	private bool closed = false;
+	i64 got = 0;
+
+	SlowEnd() {}
+
+	public i64 read(MemoryRange<u8> buffer) {
+		return self.readBefore(buffer, null);
+	}
+
+	public i64? readDeadline() {
+		return null;
+	}
+
+	public i64 readBefore(MemoryRange<u8> buffer, i64? deadlineNs) {
+		if (self.said == 1 && !self.isOut) {
+			throw FormatError("the server waits for the end of the request");
+		}
+		MemoryRange<u8> data = self.says[self.said].toBytes();
+		buffer.copyRange(0, data, 0, data.length);
+		self.said += 1;
+		return data.length;
+	}
+
+	public i64 write(const MemoryRange<u8> data) {
+		self.writeAll(data);
+		return data.length;
+	}
+
+	public void writeAll(const MemoryRange<u8> data) {
+		self.got += data.length;
+		self.isOut = true;
+	}
+
+	public i64? writeDeadline() {
+		return null;
+	}
+
+	public void writeAllBefore(const MemoryRange<u8> data, i64? deadlineNs) {
+		self.writeAll(data);
+	}
+
+	public i64? readNow(MemoryRange<u8> buffer) {
+		return self.readBefore(buffer, null);
+	}
+
+	public (i64, bool) writeNow(const MemoryRange<u8> data) {
+		return self.writeUntilReadable(data, null);
+	}
+
+	public (i64, bool) writeUntilReadable(const MemoryRange<u8> data, i64? deadlineNs) {
+		self.got += data.length;
+		self.isOut = data.length == 0;
+		return (data.length, self.isOut);
+	}
+
+	@realtime public bool isClosed { get => self.closed; }
+
+	@closes @noThrow public void close() {
+		self.closed = true;
+	}
+}
+
+@test void theEndOfARequestIsSentBeforeTheAnswerIsAwaited() {
+	SlowEnd transport = SlowEnd();
+	try {
+		HTTPResponse got = HTTPClient.sendOverTransport(transport, HTTPMethod.Post, "http://a/", MemoryRange.allocate<u8>(20000));
+		Expect.equal(got.statusCode, 200);
+		Expect.equal(got.bodyText(), "ok");
+		Expect.greaterThan(transport.got, 19999);
+	} finally {
+		transport.close();
+	}
+}
