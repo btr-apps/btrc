@@ -17,9 +17,10 @@ namespace Reflect {
   MediaKeys get(PageNavigator target, DOMString name);
 };
 
-// Makes the options of a call from their text.
+// Makes the options of a call from their text, and reads a key press whose optional fields may be absent.
 namespace JSON {
   PageOptions parse(DOMString text);
+  DOMString stringify(MediaKeyPress value);
 };
 
 interface MediaMetadata {
@@ -37,9 +38,6 @@ interface MediaKeys {
   undefined setActionHandler(DOMString action, PageOptions? nothing);
 };
 
-// What the browser tells of a key. A number that this key hasn't comes as one that isn't a number.
+// What the browser tells of a key. Its fields depend on the key, so `JSON.stringify` reads whichever ones are there.
 interface MediaKeyPress {
-  readonly attribute DOMString action;
-  readonly attribute double seekOffset;
-  readonly attribute double seekTime;
 };

@@ -4,7 +4,7 @@ import Library.Audio.NowPlaying.{BackgroundPlace, NowPlayingSystem};
 import Library.Audio.NowPlaying.Web.RawMediaSession;
 import Library.Core.Bytes.Base64;
 import Library.Core.Concurrency.{MainQueue, ThreadBound};
-import Library.Core.Data.JSON;
+import Library.Core.Data.{JSON, JSONNode};
 import Library.Interop.Web.PageThread;
 
 /// The keys that always do something. The browser calls each one by its name.
@@ -31,7 +31,7 @@ class WebControls {
 		self.session = PageNavigator_mediaSession(navigator);
 		self.pressed = OnMediaKey((press) => {
 			try {
-				PlayingWish? wish = press == null ? null : wishOf(MediaKeyPress_action(press), MediaKeyPress_seekTime(press), MediaKeyPress_seekOffset(press));
+				PlayingWish? wish = press == null ? null : wishOf(JSON.read(JSON_stringify(press)));
 				if (wish != null) {
 					wishes.send(wish);
 				}
@@ -103,10 +103,11 @@ class WebNowPlaying implements IPlayingPlace {
 	}
 }
 
-/// What a key asks for. `place` and `step` are seconds, or no number if the key has none.
-@send PlayingWish? wishOf(string key, f64 place, f64 step) {
+/// What a key asks for. `seekTime` and `seekOffset` are seconds, or missing if the key has none.
+PlayingWish? wishOf(JSONNode press) {
+	f64 step = press["seekOffset"].numberOr(0.0);
 	f64 seconds = Math.isFinite(step) && step > 0.0 ? step : USUAL_STEP;
-	switch (key) {
+	switch (press["action"].textOr("")) {
 		case "play":
 			return PlayingWish.Play;
 		case "pause":
@@ -118,7 +119,8 @@ class WebNowPlaying implements IPlayingPlace {
 		case PREVIOUS_KEY:
 			return PlayingWish.Previous;
 		case "seekto":
-			return Math.isFinite(place) ? PlayingWish.GoTo(place) : null;
+			f64 place = press["seekTime"].numberOr(-1.0);
+			return Math.isFinite(place) && place >= 0.0 ? PlayingWish.GoTo(place) : null;
 		case "seekforward":
 			return PlayingWish.GoBy(seconds);
 		case "seekbackward":

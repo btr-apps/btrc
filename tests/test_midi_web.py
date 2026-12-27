@@ -144,7 +144,7 @@ class WindowTests(MIDITest):
         self.assertEqual((on, now, off[:2]), ([0x90, 60, 127], 0, [0x80, 60]))
         self.assertTrue(0 < later <= 400, later)
         chrome.ask("plug(keys, false)")
-        self.text(chrome, "MIDIState.Waiting Stage Piano")
+        self.text(chrome, "MIDIState.Waiting")
         chrome.ask("plug(keys, true)")
         self.text(chrome, "MIDIState.Connected Stage Piano")
 

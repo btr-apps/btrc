@@ -11,7 +11,7 @@ os = ["web"]
 conventions = "web"
 idl = ["tables/web_media.webidl"]
 symbols = [
-	"JSON.parse", "MediaKeyPress.action", "MediaKeyPress.seekOffset", "MediaKeyPress.seekTime", "MediaKeys.setActionHandler",
+	"JSON.parse", "JSON.stringify", "MediaKeys.setActionHandler",
 	"MediaMetadata.constructor", "MediaSession.setMetadata", "MediaSession.setPlaybackState", "MediaSession.setPositionState",
 	"Page.navigator", "PageNavigator.mediaSession", "Reflect.get", "Reflect.has",
 ]
