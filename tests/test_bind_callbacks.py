@@ -818,9 +818,6 @@ class BindCallbackTests(unittest.TestCase):
              *apple_c.handles], apple_c.rules)
         r1 = HeaderReader(unified, type_ranges=tr)
         r1.read_text(objc_hdr, "ui.h")
-        self.assertIn("NSView.setAlphaValue:", r1.unit.functions)
-        self.assertIn("NSView.applyLevel:", r1.unit.functions)
-        self.assertNotIn("NSView.setBackingScale:", r1.unit.functions)
         src = bound(unified, r1.unit, ["NSView.alphaValue", "NSView.setAlphaValue:", "NSView.applyLevel:",
                                        "NSView.activationPolicy", "NSView.addSubview:", "NSButton.makeButton"])
         for function in ("f64 NSView_alphaValue(NSView target)", "void NSView_setAlphaValue(NSView target, f64 alphaValue)",

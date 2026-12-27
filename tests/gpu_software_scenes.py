@@ -119,7 +119,7 @@ class Rig {
 	Rig() {
 		SoftwareBackend sw = SoftwareBackend();
 		self.sw = sw;
-		self.dev = GPUDevice.create(sw, GPULimits());
+		self.dev = GPUDevice.create(sw, GPULimits(maxTextureDimension2D = LARGEST));
 		sw.registerVertexShader("plain", (SoftwareVertexInput inp, SoftwareVertexOutput out) => {
 			out.position = inp.readBufferF32x4(0, i64(inp.vertexId) * 32);
 			out.setVarying(0, inp.readBufferF32x4(0, i64(inp.vertexId) * 32 + 16));

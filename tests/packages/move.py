@@ -33,9 +33,7 @@ import re
 import subprocess
 import sys
 import tomllib
-from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
-from multiprocessing import get_context
 from pathlib import Path
 
 import gone
@@ -467,8 +465,8 @@ def write(package: str, programs: list[Program], errors: bool) -> dict[str, Modu
     """Writes one package. Returns its modules by path."""
     folder = PACKAGES / package
     known = tomllib.loads((folder / "btrc.toml").read_text()) if (folder / "btrc.toml").exists() else {}
-    if more := known.keys() - {"package", "dependencies"}:
-        raise SystemExit(f"{folder / 'btrc.toml'} has [{', '.join(sorted(more))}], which this tool can't write again: give those tests a package of their own")
+    # What a hand has written behind these two tables stays, such as the modules that only one system can build.
+    rest = re.search(r"(?ms)^\[(?!package\]|dependencies\b).*", (folder / "btrc.toml").read_text()) if known.keys() - {"package", "dependencies"} else None
     clear(folder)
     name = f"{package}Tests" if not errors else package
     found = modules(programs, name)
@@ -483,7 +481,7 @@ def write(package: str, programs: list[Program], errors: bool) -> dict[str, Modu
              *(f"{key} = {json.dumps(value)}" for key, value in known.get("package", {}).items() if key not in ("name", "stdlib"))]  # by hand
     if needed:
         lines += ["", "[dependencies]", *(f"{each} = {{ path = {json.dumps(needed[each]['path'])} }}" for each in sorted(needed))]
-    OWN.write(folder / "btrc.toml", "\n".join(lines) + "\n")
+    OWN.write(folder / "btrc.toml", "\n".join(lines) + "\n" + (f"\n{rest[0]}" if rest else ""))
     if not errors:
         OWN.write(folder / "Main.btrc", "//! The program of these tests.\n\nimport Library.Testing.TestProgram;\n\n"
                                         "i32 main(Vector<string> args) {\n\treturn TestProgram.run(@tests(), args);\n}\n")
@@ -612,8 +610,7 @@ def delete(packages: list[str]) -> None:
     """Deletes the Python form of what has moved to these packages, and says which stay and why."""
     known = lists(PACKAGES)
     files = sorted({test.partition(".")[0] for package in packages for test in known[package]["moved"] if is_there(test)})
-    with ProcessPoolExecutor(mp_context=get_context("spawn")) as pool:
-        now = {test: seen for each in pool.map(digests_of, files) for test, seen in each.items()}
+    now = {test: seen for each in literal.apart(digests_of, files) for test, seen in each.items()}
     for package in packages:
         going, why = {}, {}
         for test, new in known[package]["moved"].items():
@@ -735,16 +732,16 @@ def digests_of(file: str) -> dict[str, str]:
     """The digests of the tests of one Python file as it is now. One that can't be moved any more has none."""
     if not (ROOT / "tests" / f"{file}.py").exists():
         return {}
-    return {each.name: digest(each) if not each.why or each.name in others() else "" if each.refused else text_digest(each.name)
-            for each in literal.every([file])}
+    texts = {test for each in lists(PACKAGES).values() for test, new in each["moved"].items() if new["digest"].startswith("s")}
+    return {each.name: text_digest(each.name) if each.name in texts else digest(each) if not each.why or each.name in others() else
+            "" if each.refused else text_digest(each.name) for each in literal.every([file])}
 
 
 def changed() -> int:
     """Names the moved tests whose Python form has changed since. Their packages have to be moved again."""
     old = {test: (package, new["digest"]) for package, each in lists(PACKAGES).items() for test, new in each["moved"].items()
            if is_there(test) or not gone.settled(PACKAGES, OURS, new["tests"])}
-    with ProcessPoolExecutor(mp_context=get_context("spawn")) as pool:  # a file for each processor
-        now = {test: seen for each in pool.map(digests_of, sorted({test.partition(".")[0] for test in old})) for test, seen in each.items()}
+    now = {test: seen for each in literal.apart(digests_of, sorted({test.partition(".")[0] for test in old})) for test, seen in each.items()}
     other = sorted((package, test) for test, (package, seen) in old.items() if now.get(test) != seen)
     for package, test in other:
         print(f"{package}: {test} isn't what was moved. Again: python3 -B tests/packages/move.py {package}")
