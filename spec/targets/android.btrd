@@ -145,7 +145,7 @@ helper entryStart;
 helper writeLine;
 
 @emit("btrc__contract__",
-	helpers = "static _Noreturn void btrc__contract__(const char *kind__) {{\n\t{helper.endLines}();\n\tfputs(kind__, stderr);\n\tfputc('\\n', stderr);\n#if defined(BTRC_APP)\n\t__android_log_assert(NULL, \"btrc\", \"%s\", kind__);\n#else\n\texit(1);\n#endif\n}}")
+	helpers = "static _Noreturn void btrc__contract__(const char *kind__) {{\n\t{helper.endLines}();\n\tfputs(kind__, stderr);\n\tfputc('\\n', stderr);\n#if defined(BTRC_APP)\n\t__android_log_assert(NULL, \"btrc\", \"%s\", kind__);\n#else\n\tif ({helper.rtDepth} != 0) {{\n\t\t(void)fflush(stderr);\n\t\t_Exit(1);\n\t}}\n\texit(1);\n#endif\n}}")
 @include("android/log.h", "stdio.h", "stdlib.h")
 helper contract;
 

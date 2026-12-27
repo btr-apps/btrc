@@ -281,6 +281,10 @@ public class TileStore extends TransientMemory {
 				self.noteFailure(pool.keyOf(at), error.message());
 			} else if (part == null || !self.requests.isWanted(at)) {
 				self.requests.dropped += 1;
+			} else if (pool.isIn(at, TileRequestState.Canceled)) {
+				// It isn't a failure, so the view asks for it anew.
+				self.requests.dropped += 1;
+				self.changes += 1;
 			} else {
 				TileCommit result = self.place(enc, pool.keyOf(at), pool.stageOf(at), part);
 				if (result == TileCommit.Later) {

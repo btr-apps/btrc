@@ -1,10 +1,10 @@
-# Audio devices of macOS, iOS, iPadOS, Windows, Linux and Android: what there is, and streams that play and record.
+# Audio devices of macOS, iOS, iPadOS, Windows, Linux, Android and browsers: what there is, and streams that play and record.
 #
-# Streams have run on macOS, on Windows, on Linux through PipeWire and ALSA, in the iPhone simulator, and in the emulators of
-# Android 10 and 16. They haven't run on a real phone or tablet.
+# Streams have run on macOS, on Windows, on Linux through PipeWire and ALSA, in the iPhone simulator, in the emulators of
+# Android 10 and 16, and in Chrome. They haven't run on a real phone or tablet, or in Safari or Firefox.
 [package]
 name = "Library.Audio.Devices"
-stdlib = ["Library.Core", "Library.Audio", "Library.Audio.Devices.Android", "Library.Audio.Devices.Apple", "Library.Audio.Devices.Linux", "Library.Audio.Devices.Windows", "Library.Interop.Android", "Library.Interop.Posix", "Library.System"]
+stdlib = ["Library.Core", "Library.Audio", "Library.Audio.Devices.Android", "Library.Audio.Devices.Apple", "Library.Audio.Devices.Linux", "Library.Audio.Devices.Web", "Library.Audio.Devices.Windows", "Library.Interop.Android", "Library.Interop.Posix", "Library.Interop.Web", "Library.System"]
 
 # Which modules each system has, for Library.Audio.Devices.
 
@@ -62,3 +62,7 @@ modules = ["WasapiBackend.btrc", "WasapiDevices.btrc", "WasapiFormat.btrc"]
 [[platform.modules]]
 os = ["android"]
 modules = ["AAudioBackend.btrc", "AndroidFocus.btrc", "AndroidRoutes.btrc"]
+
+[[platform.modules]]
+os = ["web"]
+modules = ["WebAudioBackend.btrc", "WebAudioPage.btrc", "WebAudioStream.btrc", "WebContext.btrc", "WebNode.btrc", "WebQueue.btrc", "WebSound.btrc", "WebSoundBlock.btrc", "WebSoundQueue.btrc"]

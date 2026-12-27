@@ -1,0 +1,185 @@
+//! Lists and items in two threads. These are right, and the compiler refuses them. That one of them is accepted is good news.
+
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Concurrency.Task;
+
+class Item {
+	public i64 n = 0;
+	public Vector<i64> list = [1];
+	public Item? next = null;
+	public i64 size {
+		get => self.list.length;
+		set {
+			self.list.push(value);
+		}
+	}
+	public void step() {
+		self.n += 1;
+		self.list.push(self.n);
+	}
+	public i64 sum() {
+		return sum(self.list);
+	}
+}
+
+i64 sum(Vector<i64> v) {
+	i64 all = 0;
+	for (i64 k = 0; k < 3000; k += 1) {
+		for each in v {
+			all += each;
+		}
+	}
+	return all;
+}
+
+i64 look(Item b) {
+	return sum(b.list);
+}
+
+void grow(Vector<i64> v) {
+	for (i64 k = 0; k < 3000; k += 1) {
+		v.push(1);
+	}
+}
+
+class Box {
+	public Vector<i64> items = [1];
+	public Task<i64>? task = null;
+	public Item item = Item();
+}
+
+void aListOfTasksThatAreAllJoined() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Vector<Task<i64>> all = [];
+	for (i64 k = 0; k < 3; k += 1) {
+		all.push(spawn(() => sum(v)));
+	}
+	for each in all {
+		i64 n = each.join();
+	}
+	grow(v); // 2: error E0136: 'aListOfTasksThatAreAllJoined' reaches a write to an object via aListOfTasksThatAreAllJoined > grow > Vector.push: another thread uses 'v', and no variable has its task
+	Console.print("end");
+	Console.print(v.length + b.n);
+}
+
+class Job {
+	public Vector<i64> v = [1];
+	private Task<i64>? t = null;
+	public void start() {
+		Vector<i64> w = self.v;
+		self.t = spawn(() => sum(w)); // 10: error E0136: another thread still uses 'w' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+	}
+	public i64 stop() {
+		Task<i64>? t = self.t;
+		return t != null ? t.join() : 0;
+	}
+}
+
+void anObjectThatWaitsForItsOwnTask() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Job j = Job();
+	j.start();
+	i64 n = j.stop();
+	j.v.push(1);
+	Console.print("end");
+	Console.print(v.length + b.n);
+}
+
+void go(Item a, Item c) {
+	Task<i64> t = spawn(() => look(a));
+	Item d = Item(); // 11: error E0136: another thread still uses 'a' when this function has ended, and other code could change it then: join the task on every way out of the function, as a 'finally' does, or leave what it does with that to @send code
+	d.step();
+	d.n = look(c);
+	t.join();
+	a.step();
+	c.step();
+}
+
+void aFunctionThatReadsTwoObjectsAndChangesAThird() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Item c = Item();
+	go(b, c);
+	Console.print("end");
+	Console.print(v.length + b.n);
+}
+
+void aMapOfTasks() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Map<i64, Task<i64>> all = {1: spawn(() => sum(v))};
+	Task<i64>? t = all[1];
+	i64 n = t != null ? t.join() : 0;
+	grow(v); // 2: error E0136: 'aMapOfTasks' reaches a write to an object via aMapOfTasks > grow > Vector.push: another thread uses 'v', and no variable has its task
+	Console.print("end");
+	Console.print(v.length + b.n);
+}
+
+void text() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	string s = f"{v.length}";
+	Task<i64> t = spawn(() => s.length); // 22: error E0136: another thread can't use 's': it changes here, so copy it into a variable of its own
+	s = f"{s}b";
+	t.join();
+	Console.print("end");
+	Console.print(v.length + b.n);
+}
+
+class Set {
+	public Vector<i64> plain = [1];
+	public Item item = Item();
+	Atomic<i64> level = Atomic<i64>(0);
+	@send public i64 gain { get => self.level.get(); }
+	@send public Vector<i64> all() {
+		return self.plain;
+	}
+	@send public Item one { get => self.item; }
+	@send public MemoryRange<i64> range() {
+		return self.plain.memoryRange();
+	}
+	@send public Function<void()> doer() {
+		return () => {
+			self.plain.push(1);
+		};
+	}
+	@send public Iterator2 walk() {
+		return Iterator2(self.plain);
+	}
+	@send public void each(@send Function<void(Item)> f) {
+		f(self.item);
+	}
+	@send public Set me() {
+		return self;
+	}
+	public void more() {
+		self.plain.push(1);
+	}
+	@send public i64 length { get => self.plain.length; }
+	public Vector<VoidTask> tasks = [];
+}
+
+class Iterator2 {
+	public Vector<i64> v;
+	public Iterator2(Vector<i64> v) {
+		self.v = v;
+	}
+}
+
+void onlyAGetterOfAnAtomic() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Set s = Set();
+	s.tasks.push(spawn(() => { // 9: error E0136: 'onlyAGetterOfAnAtomic' reaches a write to an object via onlyAGetterOfAnAtomic > Vector.push: another thread uses 's', and no variable has its task
+		for (i64 i = 0; i < 20000; i += 1) {
+			i64 n = s.gain;
+		}
+	}));
+	for (i64 i = 0; i < 20000; i += 1) {
+		s.more();
+	}
+	Console.print("end");
+	Console.print(v.length + b.n);
+}

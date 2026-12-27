@@ -1,0 +1,475 @@
+//! Objects with `@send` methods in two threads. In none of these does a thread change what another uses at the same time, so the compiler accepts them.
+
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Concurrency.Parallel;
+import Library.Core.Concurrency.Task;
+
+class Counter {
+	public i64 n = 0;
+	public string name = "a";
+	public Counter? next = null;
+	public Vector<i64> list = [1];
+	public void add() {
+		self.n += 1;
+	}
+}
+
+class Slot<T> {
+	private T held;
+	public Slot(T held) {
+		self.held = held;
+	}
+	@send public T get() {
+		return self.held;
+	}
+	@send public void set(T held) {
+		self.held = held;
+	}
+}
+
+class Reads {
+	const MemoryRange<u8> all;
+	i64 at = 0;
+	public Reads(const MemoryRange<u8> all) {
+		self.all = all;
+	}
+	public i64 next() {
+		self.at += 1;
+		return i64(self.all[self.at - 1]);
+	}
+}
+
+i64 two(const MemoryRange<u8> all) {
+	Reads r = Reads(all.sliceTo(8));
+	i64 first = r.next();
+	return first + r.next();
+}
+
+void anObjectOfItsOwnReadsARangeThatItWasGiven() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	MemoryRange<u8> b = MemoryRange.allocate<u8>(64);
+	Task<i64> t = spawn(() => {
+		Reads r = Reads(b);
+		i64 first = r.next();
+		return first + r.next() + two(b);
+	});
+	i64 n = t.join();
+	b.fill(2);
+	Console.print(counter.n + list.length);
+}
+
+string says(Counter given) {
+	Counter own = Counter();
+	own.n += 1;
+	return f"{given.n} {own.n}";
+}
+
+i64 bump(Counter given) {
+	Counter().n += 1;
+	return given.n;
+}
+
+void aFunctionThatMakesATextAndAnObjectOfItsOwn() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	Task<string> t = spawn(() => says(counter));
+	Task<i64> u = spawn(() => bump(counter));
+	i64 n = counter.n;
+	t.join();
+	u.join();
+	Console.print(counter.n + list.length);
+}
+
+class Part {
+	private Atomic<i64> ended;
+	private Counter seen;
+	public Part(Atomic<i64> ended, Counter seen) {
+		self.ended = ended;
+		self.seen = seen;
+	}
+	~Part() {
+		self.ended.add(self.seen.n);
+	}
+}
+
+class Whole {
+	private Part e;
+	public Whole(Part e) {
+		self.e = e;
+	}
+}
+
+void aDestructorThatOnlyReadsWhatWasGiven() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	Atomic<i64> ended = Atomic<i64>(0);
+	VoidTask t = spawn(() => {
+		Vector<Part> all = [Part(ended, counter)];
+		Whole o = Whole(all[0]);
+		all.clear();
+	});
+	i64 n = counter.n;
+	t.join();
+	Console.print(counter.n + list.length);
+}
+
+class Ends {
+	private Counter c;
+	public Ends(Counter c) {
+		self.c = c;
+	}
+	~Ends() {
+		self.c.n += 1;
+	}
+}
+
+class Outer {
+	public Ends e;
+	public Outer(Ends e) {
+		self.e = e;
+	}
+}
+
+void aDestructorThatWritesWhenTheTaskHasEnded() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	VoidTask t = spawn(() => {
+		i64 n = counter.n;
+	});
+	t.join();
+	Outer e = Outer(Ends(counter));
+	Console.print(counter.n + list.length);
+}
+
+void iterationOverAGivenList() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	spawn(() => {
+		i64 t = 0;
+		for x in list {
+			t += x;
+		}
+	}).join();
+	Console.print(counter.n + list.length);
+}
+
+/// MemoryRange.fill.
+void memoryRangeFill() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	MemoryRange<u8> b = MemoryRange.allocate<u8>(8);
+	spawn(() => {
+		b.fill(1);
+	}).join();
+	Console.print(counter.n + list.length);
+}
+
+void memoryRangeElementAndTheTaskIsJoined() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	MemoryRange<u8> b = MemoryRange.allocate<u8>(8);
+	spawn(() => {
+		b[0] = 1;
+	}).join();
+	Console.print(counter.n + list.length);
+}
+
+void blur(MemoryRange<f32> out, const MemoryRange<f32> from) {
+	for (i64 i = 0; i < out.length; i += 1) {
+		out[i] = from[i] * 0.5;
+	}
+}
+
+void aFunctionWithoutAMarkReadsWhatOthersCanReadAndWritesToWhatOneThreadHas() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	MemoryRange<f32> b = MemoryRange.allocate<f32>(512);
+	const MemoryRange<f32> from = MemoryRange.allocate<f32>(512);
+	VoidTask t = spawn(() => {
+		blur(b, from);
+	});
+	f32 x = from[1];
+	t.join();
+	x = b[1];
+	Console.print(counter.n + list.length);
+}
+
+/// MemoryRange.copyFrom, and both after the join.
+void memoryRangeCopyFromAndBothAfterTheJoin() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	MemoryRange<u8> b = MemoryRange.allocate<u8>(8);
+	MemoryRange<u8> c = MemoryRange.allocate<u8>(8);
+	VoidTask t = spawn(() => {
+		b.copyFrom(c);
+	});
+	t.join();
+	b.fill(2);
+	c.fill(1);
+	Console.print(counter.n + list.length);
+}
+
+@send void clear(MemoryRange<u8> all) {
+	all.fill(0);
+}
+
+void aFunctionOfItsOwnWritesToARangeThatOneThreadHas() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	MemoryRange<u8> b = MemoryRange.allocate<u8>(8);
+	spawn(() => clear(b)).join();
+	b[0] = 1;
+	Console.print(counter.n + list.length);
+}
+
+void ramp(MemoryRange<f32> out, i64 first) {
+	for (i64 i = 0; i < out.length; i += 1) {
+		out[i] = f32(first + i);
+	}
+}
+
+void eachCallOfAParallelLoopWritesToItsOwnPart() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	MemoryRange<f32> b = MemoryRange.allocate<f32>(4096);
+	Parallel.forParts(b, 512, (i64 first, MemoryRange<f32> part) => {
+		ramp(part, first);
+		part[0] = 0.5;
+	});
+	f32 x = b[0];
+	Console.print(counter.n + list.length);
+}
+
+void aParallelLoopWritesToRowsOfItsOwn() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	Atomic<i64> sum = Atomic<i64>(0);
+	parallel for n in list {
+		MemoryRange<i64> row = MemoryRange.allocate<i64>(8);
+		row.fill(n);
+		row[1] = 5;
+		sum.add(row[0]);
+	}
+	counter.n = sum.get();
+	Console.print(counter.n + list.length);
+}
+
+class Picture {
+	private Vector<f32> all = [1.0, 2.0];
+	public Picture() {}
+	@send public void readRow(i64 y, MemoryRange<f32> into) {
+		into[0] = self.all[y];
+	}
+	@send public f32 first(const MemoryRange<f32> row) {
+		return row[0];
+	}
+}
+
+void aParallelLoopHasAnObjectThatAnyThreadCanUseFillRowsOfItsOwn() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	Picture picture = Picture();
+	parallel for n in list {
+		MemoryRange<f32> row = MemoryRange.allocate<f32>(8);
+		for (i64 y = 0; y < 2; y += 1) {
+			picture.readRow(y, row);
+			row[1] = 2.0;
+			f32 x = picture.first(row);
+		}
+	}
+	Console.print(counter.n + list.length);
+}
+
+void aParallelLoopOverRangesThatItOnlyReads() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	MemoryRange<i64> b = MemoryRange.allocate<i64>(8);
+	Atomic<i64> sum = Atomic<i64>(0);
+	Vector<const MemoryRange<i64>> all = [b, b];
+	parallel for part in all {
+		sum.add(part[0]);
+	}
+	counter.n = sum.get();
+	Console.print(counter.n + list.length);
+}
+
+class Tiles {
+	private @send Function<void(i64, MemoryRange<u8>)> fill;
+	public Tiles(@send Function<void(i64, MemoryRange<u8>)> fill) {
+		self.fill = fill;
+	}
+	@send public void make(i64 n, MemoryRange<u8> into) {
+		self.fill(n, into);
+	}
+}
+
+void aCallbackThatFillsWhatItGetsWithAnImageThatItReads() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	const MemoryRange<u8> picture = MemoryRange.allocate<u8>(64);
+	Tiles tiles = Tiles((i64 n, MemoryRange<u8> into) => {
+		into.fill(0);
+		into.copyFrom(picture);
+		into[0] = u8(n);
+	});
+	tiles.make(1, MemoryRange.allocate<u8>(64));
+	Console.print(counter.n + list.length);
+}
+
+void twoThreadsJoinOneTask() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	Task<i64> t = spawn(() => 5);
+	VoidTask u = spawn(() => {
+		i64 k = t.join();
+	});
+	counter.n = t.join();
+	u.join();
+	Console.print(counter.n + list.length);
+}
+
+void aCapturedListIsOnlyReadByLength() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	spawn(() => {
+		i64 x = list.length;
+	}).join();
+	Console.print(counter.n + list.length);
+}
+
+void aClosuresOwnObjectBesideAListThatIsRead() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	Task<i64> t = spawn(() => {
+		i64 best = 0;
+		Vector<i64> mine = [];
+		for x in list {
+			mine.push(x);
+		}
+		return mine.length;
+	});
+	counter.n = t.join();
+	Console.print(counter.n + list.length);
+}
+
+void aClosuresOwnObjectBesideMemoryRange() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	MemoryRange<u8> b = MemoryRange.allocate<u8>(8);
+	Task<i64> t = spawn(() => {
+		StringBuilder s = StringBuilder();
+		s.append("a");
+		s.append(f"{b[0]}");
+		return s.toString().length;
+	});
+	counter.n = t.join();
+	Console.print(counter.n + list.length);
+}
+
+void parallelForSumsIntoItsOwnList() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	Vector<i64> all = [1, 2, 3];
+	Atomic<i64> sum = Atomic<i64>(0);
+	parallel for c in all {
+		Vector<i64> mine = [];
+		for x in list {
+			mine.push(x * c);
+		}
+		sum.add(mine.length);
+	}
+	counter.n = sum.get();
+	Console.print(counter.n + list.length);
+}
+
+void aFileNameListAndABuilder() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	Vector<string> names = ["a", "b"];
+	Task<string> t = spawn(() => {
+		StringBuilder s = StringBuilder();
+		for n in names {
+			s.append(n);
+		}
+		return s.toString();
+	});
+	counter.name = t.join();
+	Console.print(counter.n + list.length);
+}
+
+class Node {
+	public Node? other = null;
+	public Vector<Node> many = [];
+	public i64 n = 0;
+}
+
+i64 churn(i64 k) {
+	i64 s = 0;
+	for (i64 i = 0; i < k; i += 1) {
+		Node a = Node();
+		Node b = Node();
+		a.other = b;
+		b.other = a;
+		a.many.push(b);
+		b.many.push(a);
+		a.n = i;
+		s += b.n + a.n;
+	}
+	return s;
+}
+
+void aTasksObjectWithACycleChangedByMainLater() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	Task<Node> a = spawn(() => {
+		Node x = Node();
+		Node y = Node();
+		x.other = y;
+		y.other = x;
+		x.many.push(y);
+		return x;
+	});
+	Node got = a.join();
+	got.n = 4;
+	got.many.push(got);
+	got.other = null;
+	counter.n = got.n;
+	Console.print(counter.n + list.length);
+}
+
+void aReactiveOrMapRead() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	Map<string, i64> all = {"a": 1};
+	spawn(() => {
+		i64? x = all["a"];
+	}).join();
+	Console.print(counter.n + list.length);
+}
+
+/// An @arena or using block.
+void anArenaOrUsingBlock() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	spawn(() => {
+		Vector<i64> v = list;
+		v = [1];
+	}).join();
+	Console.print(counter.n + list.length);
+}
+
+struct Has {
+	public Vector<i64> v = [1];
+}
+
+void aLocalStructWithAListChangedInTheClosure() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	Has h = Has();
+	spawn(() => {
+		Has k = h;
+		k.v = [2];
+	}).join();
+	Console.print(counter.n + list.length);
+}

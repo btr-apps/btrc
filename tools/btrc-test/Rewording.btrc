@@ -39,7 +39,7 @@ bool haveOtherWords(Vector<NamedError> comments, Vector<NamedError> errors) {
 		if (comments[i].code != errors[i].code || comments[i].column != 0 && comments[i].column != errors[i].column) {
 			return false;
 		}
-		isOther = isOther || comments[i].text != errors[i].text;
+		isOther = isOther || !comments[i].says(errors[i]);
 	}
 	return isOther;
 }

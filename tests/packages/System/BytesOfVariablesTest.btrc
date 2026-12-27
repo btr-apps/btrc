@@ -1,0 +1,34 @@
+//! A variable of the environment has any bytes but 0, and they come through a `string` as they are.
+
+import Library.Core.Bytes.Hex;
+import Library.System.{Env, Process};
+import Library.Testing.{Expect, Test};
+
+/// The second half of a letter between two whole ones.
+string brokenValue() {
+	return "a" + "é".slice(1, 2) + "b";
+}
+
+@test void theListOfAllVariablesHasOneThatIsNotUTF8() {
+	Test.needs(TestNeed.POSIX);
+	Env.set("BTRC_NAME_OF_BYTES", brokenValue());
+	try {
+		Expect.equal(Hex.encode((Env.all()["BTRC_NAME_OF_BYTES"] || "").toBytes()), "61a962");
+	} finally {
+		Env.unset("BTRC_NAME_OF_BYTES");
+	}
+}
+
+/// One child gets the environment as it is, and one with a variable of its own beside it.
+@test void aChildGetsAVariableThatIsNotUTF8() {
+	Test.needs(TestNeed.POSIX);
+	Test.needs(TestNeed.ChildProcesses);
+	Env.set("BTRC_NAME_OF_BYTES", brokenValue());
+	try {
+		Vector<string> args = ["-c", "printf %s \"$BTRC_NAME_OF_BYTES$BTRC_MORE\" | od -An -tx1 | tr -d ' \\n'"];
+		Expect.equal(Process.run("sh", args).stdout, "61a962");
+		Expect.equal(Process.run("sh", args, env = {"BTRC_MORE": "c"}).stdout, "61a96263");
+	} finally {
+		Env.unset("BTRC_NAME_OF_BYTES");
+	}
+}

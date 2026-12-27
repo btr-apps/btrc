@@ -1,0 +1,23 @@
+//! AppFonts: the fonts among the files that the app brings, for a system that has to hear of them from the program.
+
+import Library.System.App;
+
+/// Where the fonts are that the app brings: those that `files` under [app] in its btrc.toml names. A backend tells its system of them the
+/// first time that somebody asks for a family that the system hasn't got, so an app without fonts of its own pays nothing for this. An app
+/// that is packed for macOS or iOS has them in its own description, and the system knows them already.
+Vector<string> appFontPaths() {
+	Vector<string> paths = [];
+	for file in App.files() {
+		string? path = isFont(file.name) ? file.path : null;
+		if (path != null) {
+			paths.push(path);
+		}
+	}
+	return paths;
+}
+
+/// Whether a file with this name holds a font, or several.
+bool isFont(string name) {
+	string lower = name.toLowerASCII();
+	return lower.endsWith(".ttf") || lower.endsWith(".otf") || lower.endsWith(".ttc") || lower.endsWith(".otc");
+}

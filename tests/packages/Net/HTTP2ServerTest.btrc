@@ -7,7 +7,7 @@ import Library.Crypto.SHA256;
 import Library.Net.HTTPServer;
 import Library.System.{File, Path};
 import Library.Testing.{Expect, Test};
-import NetTests.{HTTP2Wire, Resources, ServerOfTests, Wire};
+import NetTests.{HTTP2Wire, MessagesInMemory, ServerOfTests, Wire};
 
 @test(timeoutMs = 60000) void manyRequestsShareOneConnection() {
 	Test.needs(TestNeed.Sockets);

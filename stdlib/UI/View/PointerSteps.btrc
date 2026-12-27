@@ -1,0 +1,47 @@
+//! PointerSteps: makes one undo step of all that a drag or a stroke changes.
+
+import Library.Commands.{Command, Commands};
+import Library.UI.Input.Drag;
+import Library.UI.Tree.ControlHost;
+
+/// Runs a view's function for each part of a drag or of a stroke. With a `step`, what the function changes in the document belongs to one undo
+/// step with that command's name. The function for the commands is made once, so a movement allocates nothing.
+class PointerSteps<T> {
+	private const Command? step;
+	private const @ui Function<void(T)> run;
+	private T now;
+	private @ui Function<void()>? change = null;
+
+	/// `none` is any part. It's never given to `run`.
+	PointerSteps(Command? step, @ui Function<void(T)> run, T none) {
+		self.step = step;
+		self.run = run;
+		self.now = none;
+		self.change = () => {
+			PointerSteps<T>? steps = @weak(self);
+			if (steps != null) {
+				steps.run(steps.now);
+			}
+		};
+	}
+
+	void go(ControlHost host, DragPhase phase, T now) {
+		Command? step = self.step;
+		Commands? commands = host.commands;
+		@ui Function<void()>? change = self.change;
+		if (step == null || commands == null || change == null) {
+			self.run(now);
+			return;
+		}
+		if (phase == DragPhase.Cancel) {
+			commands.dropPreview(step.name);
+			self.run(now);
+			return;
+		}
+		self.now = now;
+		commands.preview(step.name, change);
+		if (phase == DragPhase.End) {
+			commands.keepPreview(step.name);
+		}
+	}
+}

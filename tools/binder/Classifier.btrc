@@ -1,0 +1,466 @@
+//! Classifier: what each symbol of a binding is in the headers, and what a function gives back, how it fails, and whether it waits.
+//! The manifest says it first, then the header, and then the convention of its system.
+
+import Binder.{Arguments, Bound, Calls, Constants, Facts, Handles, Language, Matching, Memory, Methods, Overrides, Rows, Rules, Types, Unit, Words};
+import ToolRequests.Requests;
+
+/// The checks that keep the result, since it's more than a sign of an error.
+bool keepsResult(string check) {
+	return ["nullErrno", "nullWin", "invalidWin", "invalidErrno", "endErrno", "jniException", "errno", "wsa"].contains(check);
+}
+
+/// The checks for which null is the error.
+bool isNullCheck(string check) {
+	return check == "nullErrno" || check == "nullWin";
+}
+
+/// What a manifest says of an error by the name of its check.
+Map<string, string> checked(string check, string fail = "-1") {
+	if (check == "none") {
+		return {};
+	}
+	return {"check": check, "ok": "0", "fail": fail, "consumes": keepsResult(check) ? "f" : "t"};
+}
+
+/// The functions that the convention marks because they can wait, each with the kind of its work. A name goes with each of the rule's
+/// `endings` too.
+Map<string, string> waitingBy(Rules rules, string kinds) {
+	Map<string, string> found = {};
+	for rule in rules.of("blocking") {
+		refuse(!kinds.split(",").contains(rule["to"]), () => f"rule '{rule["_id"]}' needs one of these as `to`: {kinds}");
+		Vector<string> endings = [""];
+		endings.extend(rule.list("endings"));
+		for name in rule.list("symbols") {
+			for ending in endings {
+				if (!found.has(name + ending)) {
+					found[name + ending] = rule["to"];
+				}
+			}
+		}
+	}
+	return found;
+}
+
+class Classifier {
+	const Matcher matcher;
+	const Methods methods;
+	const Calls calls;
+	private const Language language;
+	private const Rules rules;
+	private const Unit unit;
+	private const BoundModule module;
+	private const Overrides overrides;
+	private const Facts facts;
+	private const Constants constants;
+	private const Set<string> infallible;
+	/// The thread of the module's functions, if the manifest names one.
+	private const string thread;
+	private const Set<string> used = Set<string>();
+
+	Classifier(Matcher matcher, Methods methods, Calls calls, Overrides overrides, Facts facts, string thread) {
+		self.matcher = matcher;
+		self.methods = methods;
+		self.calls = calls;
+		self.language = matcher.language;
+		self.rules = matcher.rules;
+		self.unit = matcher.unit;
+		self.module = matcher.module;
+		self.overrides = overrides;
+		self.facts = facts;
+		self.constants = Constants(matcher, overrides);
+		self.infallible = matcher.rules.wordsOf("infallible", "symbols");
+		self.thread = thread;
+		self.module.waits = waitingBy(matcher.rules, matcher.language.templates.part("host", "blockingKinds"));
+	}
+
+	/// A name that nothing in the module has yet. With `hasRaw` the function of C gets one beside it.
+	private string newName(string raw, string otherwise, bool hasRaw = false) {
+		string base = safeName(raw, self.matcher.reserved, otherwise);
+		string name = base;
+		for (i64 at = 1; self.used.has(name) || hasRaw && self.used.has(f"raw_{name}"); at += 1) {
+			name = f"{base}_{at}";
+		}
+		self.used.add(name);
+		if (hasRaw) {
+			self.used.add(f"raw_{name}");
+		}
+		return name;
+	}
+
+	/// Finds each symbol in the headers, and gives the module the functions, constants and enums that they are.
+	void classify(Vector<string> symbols) {
+		for symbol in symbols {
+			Override? said = self.overrides[symbol];
+			string of = said != null && said.has("of") ? said["of"] : symbol;
+			CFunction? function = self.methods.find(of, true) || self.unit.functions[of];
+			Constant? constant = self.unit.constants[symbol] || self.unit.sized[symbol];
+			CType? choice = self.matcher.types.enumOf(symbol);
+			if (function == null && constant == null && choice == null && self.rules.isC) {
+				function = self.methods.find(of);
+			}
+			if (function != null) {
+				self.module.functions.push(self.function(function, of, !function.owner.isEmpty && of == symbol ? "" : symbol, {}, null));
+			} else if (constant != null) {
+				bool isInline = self.unit.isOutsideC(constant.path) && !constant.isVariable;
+				refuse(isInline && !(constant.isMacro && wholeIn(constant.value) != null), () => f"C constant '{symbol}' comes from non-C11 header '{constant.header || "None"}'");
+				self.rules.refuseNewer(symbol, constant.availability);
+				self.module.constants.push(self.constants.classify(constant, symbol, self.newName(constant.name, "item"), isInline));
+			} else if (choice != null) {
+				string name = safeName(choice.name, self.matcher.reserved);
+				BoundEnum made = self.constants.enumOf(choice, symbol, name);
+				refuse(!self.used.add(name), () => f"duplicate symbol '{symbol}' ('{name}')");
+				self.module.enums.push(made);
+			} else {
+				throw Refusal([f"symbol '{symbol}' not found in declared headers/sources"]);
+			}
+		}
+		self.addCalls();
+		Memory(self.language, self.rules).resolve(self.module.functions, self.module.handles);
+		self.checkHandles();
+		self.overrides.checkUsed();
+		for name in self.overrides.names() {
+			Override? said = self.overrides[name];
+			if (said != null && said.has("blocking")) {
+				self.module.waits[name] = said["blocking"];
+			}
+		}
+	}
+
+	private void checkHandles() {
+		Vector<string> both = self.module.handles.keys().filter((string name) => self.used.has(name));
+		both.sort();
+		refuse(!both.isEmpty, () => f"handle '{both[0]}' collides with another symbol in module");
+		for handle in self.module.handles.values() {
+			self.matcher.handles.checkHelpers(handle);
+		}
+	}
+
+	/// Adds the functions of C that take a declared callback. An entry of only a `symbol` names a function that the module has already: C calls
+	/// there what an earlier function kept of the callback, as a run loop does.
+	private void addCalls() {
+		for callback in self.calls.callbacks {
+			for call in callback.calls {
+				if (!call.isRun) {
+					self.module.functions.push(self.callOf(callback, call));
+				}
+			}
+		}
+		for callback in self.calls.callbacks {
+			for call in callback.calls {
+				if (call.isRun) {
+					Vector<BoundFunction> of = self.module.functions.filter((BoundFunction each) => each.key == call.symbol || each.safeName == call.symbol);
+					refuse(of.isEmpty, () => f"callback '{callback.name}' call '{call.symbol}' names no 'fn', so it has to be one of the module's 'symbols': a function that calls what C has kept");
+					for each in of {
+						each.runs.push(callback.name);
+					}
+				}
+			}
+		}
+	}
+
+	/// The function of C of an entry in a callback's `calls`. The callback comes first.
+	private BoundFunction callOf(Callback callback, Call call) {
+		Map<string, string> roles = self.calls.rolesOf(callback, call, self.used);
+		CFunction? function = self.unit.functions[call.symbol];
+		if (function == null) {
+			throw Refusal([f"callback '{callback.name}' call helper '{call.symbol}' is not declared in any C11-included header"]);
+		}
+		BoundFunction made = self.function(function, call.symbol, call.name, roles, call);
+		made.parameters.sortByKey((BoundParameter each) => each.role == "callback_ctx" ? i64(0) : each.role == "callback_fn" ? i64(1) : i64(2));
+		if (!call.context.isEmpty && !call.context.contains(".")) {
+			made.parameters[1].element = made.parameters[0].name;
+		}
+		return made;
+	}
+
+	/// A function as the module has it. `given` are the roles that a callback's `call` gives its parameters.
+	private BoundFunction function(CFunction function, string key, string name, Map<string, string> given, Call? call) {
+		Override said = self.overrides.use([name, key, function.name]);
+		bool isListed = said.has("variadic");
+		refuse(function.isVariadic && !isListed, () => f"variadic function '{key}' cannot be bound directly");
+		refuse(isListed && (!function.isVariadic || function.kind != "c_fn"), () => f"variadic override on incompatible function '{key}'");
+		if (!said.says("newer")) {
+			self.rules.refuseNewer(key, function.availability, f". Is it asked for first? Then [native.bindings.overrides] of this module needs \"{key}\" = \{ newer = true \}");
+		}
+		Map<string, string> roles = {};
+		for each, role in said.parameters {
+			roles[each] = role;
+		}
+		for each, role in given {
+			roles[each] = role;
+		}
+		for each, role in self.facts.ofParameters(function, roles, self.matcher) {
+			roles[each] = role;
+		}
+		Vector<Parameter> parameters = function.parameters.clone();
+		if (function.isVariadic) {
+			Vector<string> types = said.list("variadic");
+			for (i64 at = 0; at < types.length; at += 1) {
+				parameters.push(Parameter(f"varg{at}", self.matcher.types.spelled(types[at])));
+			}
+		}
+		Arguments arguments = Arguments(self.matcher, self.calls, function, key, parameters, roles, call);
+		BoundFunction made = BoundFunction(function.name, key, function.kind);
+		made.parameters = arguments.classify();
+		made.length = said.has("length") ? arguments.named(said["length"]) : "";
+		self.finish(made, function, said, name);
+		return made;
+	}
+
+	private void finish(BoundFunction made, CFunction function, Override said, string name) {
+		TypeName type = self.matcher.resolve(function.result);
+		made.owner = function.owner;
+		made.isStatic = function.isStatic;
+		made.signature = function.signature;
+		made.header = function.header || "";
+		made.method = function.method;
+		made.newer = self.rules.newer(function.availability);
+		made.isRealtime = said.says("realtime");
+		made.status = self.statusOf(function, said);
+		refuse(self.matcher.types.isCallback(type), () => f"callback result of '{made.key}' (type '{function.result.raw}') is not bindable");
+		made.result = self.resultOf(made, function, said, type);
+		self.checkResult(made, said);
+		Vector<GivenBack> back = givenBack(made, self.language);
+		for each in back {
+			HandleClass? handle = each.role.endsWith("handle") ? self.module.handles[each.handle] : null;
+			refuse(back.length > 1 && handle != null && handle.closes, () => f"multi-value result of '{made.key}' contains '@closes' handle");
+		}
+		string own = function.name == "<init>" ? "new" : function.name;
+		string shown = function.owner.isEmpty ? own : f"{lastPart(function.owner, "/")}_{own}";
+		made.safeName = self.newName(name.isEmpty ? shown : name, "fn", true);
+		HandleClass? handle = made.role == "handle" ? self.module.handles[made.handle] : null;
+		Row? number = self.matcher.numberOrValue(type);
+		bool isValue = number != null && !number["value"].isEmpty;
+		string cResult = isValue && number != null ? number["foreign"] : self.matcher.inC(type);
+		made.cResult = handle != null && !handle.abiType.isEmpty ? handle.abiType : cResult;
+		made.waits = self.waitOf(function, said, type);
+		if (made.isRealtime) {
+			self.checkRealtime(made, type);
+		}
+		string thread = !made.waits.isEmpty || made.isRealtime ? "" : self.thread.isEmpty ? function.thread : self.thread;
+		made.thread = said.has("thread") ? said["thread"] : thread;
+		made.wholeResult = self.language.together(back.map((GivenBack each) => each.type), self.language.empty);
+	}
+
+	/// How a function says that it failed: the manifest says, or the convention by the type of its result.
+	private Map<string, string> statusOf(CFunction function, Override said) {
+		string check = said["status"];
+		if (!said.has("status") && self.infallible.has(function.name)) {
+			return {};
+		}
+		for rule in self.rules.of("status") {
+			Vector<string> types = rule.list("types");
+			bool isOf = function.result.tag.isEmpty && (types.contains(function.result.base) || types.contains(function.result.raw));
+			if (said.has("status")) {
+				if (isOf && rule["check"] == check) {
+					return checked(check, rule.has("fail") ? rule["fail"] : "-1");
+				}
+			} else if (isOf || types.contains("*")) {
+				return rule["check"].isEmpty ? {} : rule.all();
+			}
+		}
+		return said.has("status") ? checked(check) : {};
+	}
+
+	/// What a function gives back.
+	private BoundResult resultOf(BoundFunction made, CFunction function, Override said, TypeName type) {
+		string role = said["result"];
+		string empty = self.language.empty;
+		string key = made.key;
+		bool isForeign = made.kind == "jvm_fn" || made.kind == "idl_fn";
+		bool isChecked = isNullCheck(made.check) || made.check == "invalidWin" || made.check == "invalidErrno";
+		if (role.startsWith("view:") || role == "copy" || role == "str_array") {
+			return self.matcher.memoryResult(role, type, key);
+		}
+		if (!type.element.isEmpty) {
+			string element = self.matcher.elementOfSequence(type.element);
+			refuse(element.isEmpty || element == empty, () => f"unknown sequence element '{type.element}' in '{key}'");
+			bool isNullable = type.nullable == true;
+			string range = self.matcher.range(element, false);
+			string whole = self.matcher.optional(range, isNullable);
+			return BoundResult("scalar", whole, isForeign ? whole : range, isNullable);
+		}
+		Row? known = self.matcher.numberOrValue(type);
+		string number = known != null ? known["to"] : type.pointers == 0 ? self.matcher.enumOf(type) : "";
+		if (!number.isEmpty) {
+			bool isNullable = type.nullable == true;
+			refuse(isNullable && (number == empty || !isForeign), () => f"result of '{key}' cannot be nullable");
+			string whole = self.matcher.optional(number, isNullable);
+			return BoundResult(number == empty ? "unit" : "scalar", whole, isForeign ? whole : number, isNullable);
+		}
+		bool isText = role == "text" && type.pointers == 1 && self.language.isByte(self.matcher.elementOf(type) || "");
+		(string, string)? text = self.matcher.textOrBytes(type, "out", isText);
+		if (text != null) {
+			var (kind, inBtrc) = text;
+			bool isNullable = !isChecked && type.canBeNull;
+			return BoundResult(kind, self.matcher.optional(inBtrc, isNullable), self.language.pointer, isNullable);
+		}
+		HandleClass? handle = self.calls.named(role, type, key, "result ") || self.matcher.classOf(type);
+		if (handle == null) {
+			throw Refusal([f"cannot classify result of '{key}' (type '{function.result.raw}')"]);
+		}
+		bool isStruct = handle.ownership == "allocated" || self.matcher.isPointerUnion(type);
+		refuse(isStruct, () => f"structure or union result of '{key}' (type '{function.result.raw}') is not bindable");
+		string ownership = ownershipOf(function, handle, role, self.rules);
+		bool isEnded = ownership == "borrowed" && !handle.release.isEmpty && !handle.isCounted && handle.closer.isEmpty;
+		refuse(isEnded, () => f"borrowed result '{key}' cannot wrap releasing handle '{handle.name}' without retain");
+		bool isNullable = !isChecked && (type.nullable == true || handle.rawType == self.language.pointer && type.canBeNull);
+		if (role.contains("handle:")) {
+			isNullable = role.startsWith("nullable_") && !isNullCheck(made.check);
+		}
+		isNullable = isNullable || made.isRealtime; // it can't throw where the system breaks its word
+		return BoundResult("handle", self.matcher.optional(handle.name, isNullable), handle.rawType, isNullable, ownership, handle.name);
+	}
+
+	/// Refuses what the manifest says of a result that is another one, and a check that can't be made of it.
+	private void checkResult(BoundFunction made, Override said) {
+		string role = said["result"];
+		bool isNamed = ["view", "copy", "str_array"].contains(made.role) || made.role == "handle" && role != "text";
+		refuse(!role.isEmpty && !isNamed && !(role == "text" && made.role == "text"), () => f"result override '{role}' is incompatible with '{made.key}'");
+		string check = made.check;
+		string raw = made.rawResult;
+		bool isPointer = raw == self.language.pointer;
+		bool isSigned = made.role == "scalar" && self.language.isSigned(raw);
+		bool isFine = true;
+		switch (check) {
+			case "nullErrno", "nullWin", "invalidWin", "invalidErrno":
+				isFine = isPointer;
+			case "endErrno":
+				isFine = isPointer || isSigned;
+			case "jniException":
+				isFine = made.kind == "jvm_fn";
+			case "wsa":
+				isFine = isSigned || made.role == "handle" && self.language.isWhole(raw);
+			case "errno", "negative":
+				isFine = isSigned;
+			case "nonZero", "winBool":
+				isFine = made.role == "scalar" && self.language.isWhole(raw);
+			default:
+				break;
+		}
+		refuse(!isFine, () => f"status check '{check}' is incompatible with result '{raw}' of '{made.key}'");
+	}
+
+	/// The kind of work that a caller waits for, or nothing: the manifest says, or the convention by the function's name in C. A method
+	/// counts as the one of its class's superclasses and protocols does.
+	private string waitOf(CFunction function, Override said, TypeName type) {
+		if (said.has("blocking")) {
+			return said["blocking"];
+		}
+		Vector<string> names = [function.name, function.symbol];
+		if (!function.owner.isEmpty) {
+			names = self.unit.family(function.owner).map((string each) => f"{each}.{function.name}");
+		}
+		for name in names {
+			string? kind = self.module.waits[name];
+			if (kind != null) {
+				return kind;
+			}
+		}
+		return type.isPromise ? self.language.templates.part("host", "defaultBlocking") : "";
+	}
+
+	/// Refuses `realtime = true` for a function that can throw, wait or need memory.
+	private void checkRealtime(BoundFunction made, TypeName type) {
+		HandleClass? handle = made.role == "handle" ? self.matcher.classOf(type) : null;
+		bool isFree = ["unit", "scalar", "view"].contains(made.role) || handle != null && handle.isLent;
+		bool isPlain = (made.kind == "c_fn" || made.kind == "idl_fn") && made.status.length == 0 && made.waits.isEmpty;
+		refuse(!isPlain || !isFree, () => f"realtime override on '{made.key}' forbids status checks, blocking, or heap/text results");
+		Vector<string> roles = [
+			"scalar", "view", "out_view", "buffer", "inout_buffer", "raw_buffer", "out_scalar", "inout_scalar", "handle", "callback_ctx", "left_out",
+		];
+		for each in made.parameters {
+			bool isWrong = !roles.contains(each.role) || each.ownership == "consumed" || each.check == "nonNegative";
+			refuse(isWrong, () => f"realtime override on '{made.key}' forbids parameter '{each.name}' ({each.role})");
+			Range? length = self.language.ranges[each.lengthType];
+			bool canFail = length != null && length.high.isBelow(Whole((u64(1) << 63) - 1));
+			refuse((each.role == "buffer" || each.role == "inout_buffer") && each.lengthPlace >= 0 && canFail, () => f"realtime override on '{made.key}' forbids throwing length check on '{each.name}'");
+		}
+	}
+}
+
+/// One of the things that a call gives back: its role, its type in btrc and its handle's class.
+struct GivenBack {
+	const string role;
+	const string type;
+	const string handle;
+
+	GivenBack(string role, string type, string handle) {
+		self.role = role;
+		self.type = type;
+		self.handle = handle;
+	}
+}
+
+/// What a call gives back: the result if no check takes it, and then the out parameters. An array gives each of its elements.
+Vector<GivenBack> givenBack(BoundFunction function, Language language) {
+	Vector<BoundParameter> results = function.parameters.filter((BoundParameter each) => each.isResult);
+	Vector<GivenBack> found = [];
+	if (function.role != "unit" && !function.consumesResult(!results.isEmpty)) {
+		found.push(GivenBack(function.role, function.type, function.handle));
+	}
+	for each in results {
+		string type = each.role == "out_array" ? each.element : each.role == "inout_buffer" ? each.lengthType : each.type;
+		for (i64 at = 0; at < (each.role == "out_array" ? each.count : i64(1)); at += 1) {
+			found.push(GivenBack(each.role, type, each.handle));
+		}
+	}
+	return found;
+}
+
+/// Finds the text of each error whose number is the library's own. It's the first of the functions `names` that the failed call has arguments
+/// for: the number, and an object that it had itself.
+void nameErrors(Vector<BoundFunction> functions, Vector<string> names, Language language) {
+	Map<string, BoundFunction> known = {};
+	for each in functions {
+		known[each.key] = each;
+	}
+	Vector<BoundFunction> texts = [];
+	for name in names {
+		BoundFunction? found = known[name];
+		refuse(found == null || found.role != "text", () => f"'{name}' in 'error-text' gives no text");
+		if (found != null) {
+			texts.push(found);
+		}
+	}
+	for function in functions {
+		if (!function.status.has("own")) {
+			continue;
+		}
+		string said = language.templates.part("wrapper", "ownError");
+		for (i64 at = texts.length - 1; at >= 0; at -= 1) {
+			string? given = texts[at].key == function.key ? null : argumentsOf(texts[at], function, language);
+			if (given != null) {
+				said = language.templates.fill("wrapper", "ownErrorOf", {"call": f"{texts[at].safeName}({given})", "other": said});
+			}
+		}
+		Map<string, string> status = {"text": said};
+		for key, value in function.status {
+			if (key != "text") {
+				status[key] = value;
+			}
+		}
+		function.status = status;
+	}
+}
+
+/// What the call of a function that gives an error's text gets from the call that failed, or null if that hasn't all of it.
+string? argumentsOf(BoundFunction text, BoundFunction failed, Language language) {
+	Vector<string> given = [];
+	for each in text.parameters {
+		string value = "";
+		if (each.role == "scalar") {
+			value = language.callback("castExpr", {"type": each.type, "expr": "raw_res"});
+		} else if (each.role == "handle") {
+			for had in failed.parameters {
+				bool isIt = had.role == "handle" && had.ownership != "consumed" && !had.isNullable && had.handle == each.handle;
+				value = value.isEmpty && isIt ? had.name : value;
+			}
+		}
+		if (value.isEmpty) {
+			return null;
+		}
+		given.push(value);
+	}
+	return string.join(given, ", ");
+}

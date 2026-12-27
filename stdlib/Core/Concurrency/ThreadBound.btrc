@@ -1,0 +1,211 @@
+//! ThreadBound: a value that one thread uses alone, for a program whose other threads have work for it.
+
+import Library.Core.Concurrency.{Atomic, Mutex, Task, Thread};
+import Library.Core.{Error, IError, SourceLocation};
+import Library.Core.Memory.Storage;
+
+/// Where a `ThreadBound` keeps its value. The value's thread calls all of this, for one work after the other, so the mutex is free but for
+/// what a work itself calls.
+///
+/// A value can have this too, for the callbacks that a system calls later on the value's thread. Such a callback must not have the value
+/// itself, since for all the compiler knows another thread could have it by then:
+///
+/// ```btrc
+/// import Library.Core.Concurrency.{Mutex, Thread, ThreadBound};
+///
+/// /// A thread that does each work at once.
+/// class Here implements IWorkThread {
+/// 	public Here() {}
+///
+/// 	@send public bool give(IThreadWork work) {
+/// 		work.run();
+/// 		return true;
+/// 	}
+/// }
+///
+/// void main() {
+/// 	BoundPlace<Vector<i64>> place = BoundPlace<Vector<i64>>();
+/// 	ThreadBound<Vector<i64>> numbers = ThreadBound<Vector<i64>>(Here(), () => [1, 2], place);
+/// 	@send Function<void()> callback = () => {
+/// 		MutexGuard<Vector<i64>>? guard = place.tryLock();
+/// 		if (guard != null) {
+/// 			guard.value.push(3);
+/// 		}
+/// 	};
+/// 	callback();
+/// 	Console.print(numbers.ask<i64>((guard) => guard.value.length)); // => 3
+/// }
+/// ```
+public class BoundPlace<T> {
+	private Mutex<T>? value = null;
+	private IError? error = null;
+	/// The value's thread, once there is a value.
+	private const Atomic<u64> owner = Atomic<u64>(0);
+
+	public BoundPlace() {}
+
+	/// The value, or null while a work has it, before it's made, after its end, and on every other thread.
+	@exclusive @send public MutexGuard<T>? tryLock() {
+		return (!Thread.runBeside() || self.owner.get() == Thread.current()) ? self.value?.tryLock() : null;
+	}
+
+	@send void fill(@send Function<T()> make) {
+		self.owner.set(Thread.current());
+		try {
+			self.value = Mutex<T>(make());
+		} catch (IError thrown) {
+			self.error = thrown;
+		}
+	}
+
+	@send R use<R>(@send Function<R(MutexGuard<T>)> work) {
+		Mutex<T>? value = self.value;
+		if (value == null) {
+			throw self.error || StateError("the value has ended");
+		}
+		MutexGuard<T>? guard = value.tryLock();
+		if (guard == null) {
+			throw StateError("work with a value can't wait for other work with the same value");
+		}
+		return work(guard);
+	}
+
+	@send void empty() {
+		self.value = null;
+	}
+}
+
+/// Makes the value.
+class BoundStart<T> implements IThreadWork {
+	private const BoundPlace<T> place;
+	private const @send Function<T()> make;
+
+	BoundStart(BoundPlace<T> place, @send Function<T()> make) {
+		self.place = place;
+		self.make = make;
+	}
+
+	@send public void run() {
+		self.place.fill(self.make);
+	}
+}
+
+/// Ends the value.
+class BoundEnd<T> implements IThreadWork {
+	private const BoundPlace<T> place;
+
+	BoundEnd(BoundPlace<T> place) {
+		self.place = place;
+	}
+
+	@send public void run() {
+		self.place.empty();
+	}
+}
+
+/// One work with the value, and the task that waits for it.
+class BoundWork<T, R> implements IThreadWork {
+	private const BoundPlace<T> place;
+	private const TaskThread thread;
+	private const Storage<R> box;
+	private @send Function<R(MutexGuard<T>)>? work;
+
+	BoundWork(BoundPlace<T> place, TaskThread thread, Storage<R> box, @send Function<R(MutexGuard<T>)> work) {
+		self.place = place;
+		self.thread = thread;
+		self.box = box;
+		self.work = work;
+	}
+
+	@send public void run() {
+		self.thread.begin();
+		try {
+			self.doWork();
+		} catch (IError thrown) {
+			self.thread.fail(thrown);
+		}
+		self.thread.end();
+		self.thread.endHere();
+	}
+
+	/// Nobody has the function any more after this.
+	@send private void doWork() {
+		@send Function<R(MutexGuard<T>)>? work = self.work;
+		self.work = null;
+		if (work != null) {
+			self.box.begin(self.place.use<R>(work));
+		}
+	}
+}
+
+/// A value that only one thread uses, such as an object that a system gives to its own thread alone. It's made there, and it ends there
+/// after the last work for it. Any thread can have this, and gives the value's thread work with it. The work gets the value in a guard,
+/// as from a mutex:
+///
+/// ```btrc
+/// import Library.Core.Concurrency.{Mutex, Thread, ThreadBound};
+///
+/// /// A thread that does each work at once.
+/// class Here implements IWorkThread {
+/// 	public Here() {}
+///
+/// 	@send public bool give(IThreadWork work) {
+/// 		work.run();
+/// 		return true;
+/// 	}
+/// }
+///
+/// void main() {
+/// 	ThreadBound<Vector<i64>> numbers = ThreadBound<Vector<i64>>(Here(), () => [1, 2]);
+/// 	numbers.tell((guard) => {
+/// 		guard.value.push(3);
+/// 	});
+/// 	Console.print(numbers.ask<i64>((guard) => guard.value.length)); // => 3
+/// }
+/// ```
+public class ThreadBound<T> {
+	private const IWorkThread thread;
+	private const BoundPlace<T> place;
+
+	/// Has `make` called on `thread`. If that fails, every work fails with its error. A `place` is only needed by a value with callbacks.
+	public ThreadBound(IWorkThread thread, @send Function<T()> make, BoundPlace<T> place = BoundPlace<T>()) {
+		self.thread = thread;
+		self.place = place;
+		if (!thread.give(BoundStart<T>(place, make))) {
+			throw refusedWork();
+		}
+	}
+
+	/// Calls `work` on the value's thread after all that came before it. The task has what it gives.
+	@allocates @exclusive @send public Task<R> start<R>(@send Function<R(MutexGuard<T>)> work, SourceLocation place = @sourceLocation()) {
+		TaskThread thread = TaskThread(place.function);
+		Storage<R> box = Storage.withRoom<R>(1);
+		if (!self.thread.give(BoundWork<T, R>(self.place, thread, box, work))) {
+			throw refusedWork();
+		}
+		return Task<R>(thread, box);
+	}
+
+	/// The same, and waits for what it gives. It throws what `work` throws.
+	@blocking(threadWait) @allocates @exclusive @send public R ask<R>(@send Function<R(MutexGuard<T>)> work, SourceLocation place = @sourceLocation()) {
+		return self.start<R>(work, place).take();
+	}
+
+	/// The same for work that gives nothing, without a wait. An error is printed, as that of a task that nobody joins.
+	@allocates @send public void tell(@send Function<void(MutexGuard<T>)> work, SourceLocation place = @sourceLocation()) {
+		self.start<bool>((guard) => {
+			work(guard);
+			return true;
+		}, place);
+	}
+
+	@send public ~ThreadBound() {
+		try {
+			self.thread.give(BoundEnd<T>(self.place));
+		} catch (IError noMemory) {}
+	}
+}
+
+@send StateError refusedWork() {
+	return StateError("the thread takes no more work");
+}

@@ -1,0 +1,17 @@
+//! Main: makes the objects, waits for the patch, and says what they give now.
+
+import Library.Core.Time.Clock;
+import LiveKinds.Kinds;
+
+void main() {
+	Base base = Child();
+	ISized sized = base;
+	Pair pair = Pair();
+	Box<i64> box = Box<i64>();
+	Console.print(step());
+	while (version() == 1001) {}
+	Clock.sleepMillis(50);
+	Console.print(f"{sized.size()} {base.replaced()} {base.shown()} {base.height} {Base.fixed()} {pair.number()} {pair.grown()} {box.number()}");
+	Console.print(step());
+	Console.print(isChild(base));
+}

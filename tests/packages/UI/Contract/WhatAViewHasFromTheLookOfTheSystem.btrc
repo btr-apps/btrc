@@ -1,4 +1,4 @@
-//! Moved from test_ui_contract.Contract.
+//! What a view can read and show, and what a backend and an application of a system get and say.
 
 import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
@@ -19,8 +19,8 @@ import Library.UI.ThemeCatalog;
 import Library.UI.Tree.{ControlHost, Session, ViewTree};
 import Library.UI.View.{UI, View, Window};
 
-ViewLook phone(f64 padding) {
-	return ViewLook(gap = 6.0, padding = padding, toolbarInsets = Insets.symmetric(16.0, 4.0), mediumCorner = 20.0, largeCorner = 30.0, rowHeight = 44.0, sheetsBelow = 600.0);
+ViewLook phone(f64 padding, f64 selectionMargin = 0.0) {
+	return ViewLook(gap = 6.0, padding = padding, toolbarInsets = Insets.symmetric(16.0, 4.0), mediumCorner = 20.0, largeCorner = 30.0, rowHeight = 44.0, sheetsBelow = 600.0, selectionMargin = selectionMargin);
 }
 
 class Told implements IUIBackend {
@@ -29,7 +29,9 @@ class Told implements IUIBackend {
 	public Told() {}
 	public UIBackendKind backendKind { get => UIBackendKind.Drawn; }
 	public ITextMeasurer texts { get => DrawnTextMeasurer(); }
-	public void attachSession(UISession? session) { self.session = session; }
+	public void attachSession(UISession? session) {
+		self.session = session;
+	}
 	@noThrow public void askForFrame() {}
 	public void showWindow() {}
 	public void closeWindow() {}
@@ -38,16 +40,26 @@ class Told implements IUIBackend {
 	public void attachChild(Handle<View> _parent, Handle<View> _child) {}
 	public void detachChild(Handle<View> _parent, Handle<View> _child) {}
 	public void setMenu(Handle<View> _handle, @ui Function<Vector<Command>(Point?)>? _shown, Commands _commands) {}
-	public void updateProps(ViewTree _tree, Handle<View> handle, u64 dirtyMask) { self.told[handle] = dirtyMask; }
+	public void updateProps(ViewTree _tree, Handle<View> handle, u64 dirtyMask) {
+		self.told[handle] = dirtyMask;
+	}
 	public void beginBatchArrange() {}
 	public void arrangeNode(Handle<View> _handle, f64 _x, f64 _y, f64 _width, f64 _height) {}
 	public void endBatchArrange() {}
 	public void shiftNode(Handle<View> _handle, f64 _x, f64 _y) {}
 	public void setThemeMode(ThemeMode _mode) {}
-	public Color colorOf(Ink ink) { return themeColor(ThemeMode.Dark, ink); }
+	public Color colorOf(Ink ink) {
+		return themeColor(ThemeMode.Dark, ink);
+	}
 	public FormLook formLook { get => desktopFormLook(); }
 	public ViewLook viewLook { get; private set; } = phone(16.0);
-	public void lookWider() { self.viewLook = phone(20.0); }
+	public void lookWider() {
+		self.viewLook = phone(20.0);
+	}
+	/// The color of a selected row keeps off the sides of its list, as on a Mac.
+	public void keepOffSides() {
+		self.viewLook = phone(16.0, 10.0);
+	}
 	public bool reducesMotion { get => false; }
 	public bool hasHighContrast { get => false; }
 	public void useTheme(Theme? _theme) {}
@@ -64,7 +76,7 @@ string placeOf(UISession session, View view) {
 	return place == null ? "none" : f"{place.x} {place.y} {place.width} {place.height}";
 }
 
-/// What can fill the window goes to its corners, and a selected row has the system's.
+/// What can fill the window goes to its corners, and so does the color of a row that goes from side to side.
 void showCorners() {
 	UISession session = UISession.withBackend(Told(), 400.0, 600.0, 60.0);
 	try {
@@ -83,16 +95,35 @@ void showCorners() {
 		isPlaying.value = true;
 		session.sync();
 		Console.print(f"a button with {before}, then {tree.iconOf(play.handle)}, {tree.titleOf(play.handle)}");
-	} finally { session.close(); }
+	} finally {
+		session.close();
+	}
 }
 
+/// Such a row has the system's small corner where its color keeps off the sides.
+void showRowInside() {
+	Told backend = Told();
+	backend.keepOffSides();
+	UISession session = UISession.withBackend(backend, 400.0, 600.0, 60.0);
+	try {
+		View chosen = UI.items<string>(StateList<string>(["a"]), (song) => UI.label(song.value), selection = Selection());
+		UI.window("Row", 400.0, 600.0).body(chosen).mount(session.host);
+		session.sync();
+		Console.print(f"a row inside {session.tree.cornerRadiusOf(session.tree.firstChildOf(chosen.handle))}");
+	} finally {
+		session.close();
+	}
+}
+
+/// Room, corners and the height of a row come from the system where the app gives none, and follow it. A popover is a sheet in a
+/// narrow window. Only cards, sheets and selected rows are round without being asked.
 @test void whatAViewHasFromTheLookOfTheSystem() {
 	Test.prints([
 		"tool 16 4 33 20, padded 0 28 400 58, own 0 92 400 25, sheet 0 300 400 300 true", "20 30 30, row 44",
 		"sheet 0 270 400 300", "sheet 300 164 200 300 false, told true",
 		"tool 16 4 33 20, padded 0 28 800 66, own 0 100 800 25, sheet 300 164 200 300 false", "open false",
-		"window 0, dimming 0, dialog 30, list 0, row 4, column 0, button 6",
-		"a button with IconKind.Play, then IconKind.Pause, Play",
+		"window 0, dimming 0, dialog 30, list 0, row 0, column 0, button 6",
+		"a button with IconKind.Play, then IconKind.Pause, Play", "a row inside 4",
 	]);
 	Told backend = Told();
 	UISession session = UISession.withBackend(backend, 400.0, 600.0, 60.0);
@@ -124,6 +155,9 @@ void showCorners() {
 		Console.print(placesOf(session, tool, padded, own, sheet));
 		session.host.dismiss(sheet.handle);
 		Console.print(f"open {isOpen.value}");
-	} finally { session.close(); }
+	} finally {
+		session.close();
+	}
 	showCorners();
+	showRowInside();
 }

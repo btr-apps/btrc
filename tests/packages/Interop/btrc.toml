@@ -11,10 +11,10 @@ stdlib = [
 module = "InteropTests.Unix"
 os = ["macos", "linux"]
 conventions = "posix"
-sdk-header = ["dirent.h", "stdio.h", "sys/mman.h", "unistd.h"]
+sdk-header = ["dirent.h", "math.h", "stdio.h", "sys/mman.h", "unistd.h"]
 symbols = [
 	"getpid", "dup", "pipe", "read", "write", "close", "dup2", "fopen", "fileno", "opendir", "dirfd", "readdir", "sysconf", "mmap",
-	"PROT_READ", "MAP_PRIVATE", "MAP_ANONYMOUS", "_SC_OPEN_MAX", "_SC_TRACE", "usleep",
+	"PROT_READ", "MAP_PRIVATE", "MAP_ANONYMOUS", "_SC_OPEN_MAX", "_SC_TRACE", "usleep", "lgamma", "signgam",
 ]
 
 [native.bindings.overrides]
@@ -105,6 +105,13 @@ symbols = [
 	"dispatch_queue_create", "dispatch_time", "dispatch_suspend", "dispatch_resume", "DISPATCH_TIME_FOREVER",
 	"SecCertificateCopySerialNumberData",
 ]
+
+[[native.bindings]]
+module = "InteropTests.Kernel"
+os = ["macos"]
+conventions = "apple"
+sdk-header = ["mach/mach.h"]
+symbols = ["thread_switch", "SWITCH_OPTION_NONE", "KERN_INVALID_ARGUMENT"]
 
 [[native.bindings]]
 module = "InteropTests.Metal"
@@ -253,6 +260,84 @@ methods = [
 	{ name = "onProxy", selector = "autoContentAccessingProxy", result = "nullable_handle:Thing" },
 ]
 
+# A block that the system gives a block of the program.
+[[native.bindings]]
+module = "InteropTests.GivenBlocks"
+os = ["macos"]
+sdk-header = ["objc/runtime.h", "Foundation/Foundation.h"]
+symbols = [
+	"NSItemProvider.new", "NSItemProvider.registerDataRepresentationForTypeIdentifier:visibility:loadHandler:",
+	"NSItemProvider.loadDataRepresentationForTypeIdentifier:completionHandler:", "NSItemProviderRepresentationVisibilityAll",
+	"NSData.dataWithBytes:length:", "NSData.length", "NSString.stringWithUTF8String:",
+]
+
+[native.bindings.resources]
+Any = { types = ["id"], prefixes = ["NS"], send = true }
+
+[native.bindings.overrides]
+"NSItemProvider.registerDataRepresentationForTypeIdentifier:visibility:loadHandler:" = { parameters = { loadHandler = "callback_fn:Load" } }
+"NSItemProvider.loadDataRepresentationForTypeIdentifier:completionHandler:" = { parameters = { completionHandler = "callback_fn:Loaded" } }
+
+[[native.bindings.callbacks]]
+name = "Answer"
+given = true
+mode = "objcBlock"
+thread = "worker"
+params = [
+	{ name = "data", c-type = "id", role = "handle", handle = "Any" },
+	{ name = "error", c-type = "id", role = "handle", handle = "Any" },
+]
+
+[[native.bindings.callbacks]]
+name = "Load"
+mode = "objcBlock"
+thread = "worker"
+c-result = "id"
+result = "nullable_handle:Any"
+params = [{ name = "answer", c-type = "id", role = "handle", handle = "Answer" }]
+
+[[native.bindings.callbacks]]
+name = "Loaded"
+mode = "objcBlock"
+thread = "worker"
+c-result = "void"
+params = [
+	{ name = "data", c-type = "id", role = "handle", handle = "Any" },
+	{ name = "error", c-type = "id", role = "handle", handle = "Any" },
+]
+
+# An object of the program that gets objects from the parser of XML, which keeps them no longer than the call.
+[[native.bindings]]
+module = "InteropTests.Parsing"
+os = ["macos"]
+sdk-header = ["objc/runtime.h", "Foundation/Foundation.h"]
+symbols = [
+	"NSAutoreleasePool.new", "NSAutoreleasePool.drain", "NSData.dataWithBytes:length:", "NSDictionary.count", "NSXMLParser.alloc",
+	"NSXMLParser.initWithData:", "NSXMLParser.setDelegate:", "NSXMLParser.parse",
+]
+
+[native.bindings.resources]
+Any = { types = ["id"], prefixes = ["NS"] }
+Pool = { types = ["NSAutoreleasePool"], ownership = "borrowed" }
+
+[native.bindings.overrides]
+"NSXMLParser.setDelegate:" = { parameters = { delegate = "nullable_handle:Elements" } }
+
+[[native.bindings.delegates]]
+name = "Elements"
+objc-name = "BtrcTestElements"
+super = "NSObject"
+thread = "ui"
+methods = [
+	{ name = "onElement", selector = "parser:didStartElement:namespaceURI:qualifiedName:attributes:", c-result = "void", result = "void", params = [
+		{ name = "parser", c-type = "uintptr_t", type = "u64" },
+		{ name = "element", c-type = "id", role = "handle", handle = "Any" },
+		{ name = "space", c-type = "id", role = "handle", handle = "Any" },
+		{ name = "qualified", c-type = "id", role = "handle", handle = "Any" },
+		{ name = "attributes", c-type = "id", role = "handle", handle = "Any" },
+	] },
+]
+
 [[platform.modules]]
 os = ["macos", "linux"]
 modules = ["PosixTest.btrc", "UnixTest.btrc"]
@@ -265,5 +350,5 @@ modules = ["LinuxTest.btrc"]
 os = ["macos"]
 modules = [
 	"AppleLibraryTest.btrc", "AppleTest.btrc", "AppleTextTest.btrc", "MetalDeviceTest.btrc", "MetalTest.btrc", "ObjectiveCClassTest.btrc",
-	"ObjectiveCGiverTest.btrc", "ObjectiveCTest.btrc",
+	"ObjectiveCGivenTest.btrc", "ObjectiveCGiverTest.btrc", "ObjectiveCLentTest.btrc", "ObjectiveCTest.btrc",
 ]

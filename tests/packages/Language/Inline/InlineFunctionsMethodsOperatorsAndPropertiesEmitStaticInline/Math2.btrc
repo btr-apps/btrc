@@ -1,0 +1,104 @@
+@inline public i64 square(i64 x) {
+	return x * x;
+}
+
+public @inline i64 cube(i64 x = 2) {
+	return x * square(x);
+}
+
+@inline public T larger<T : IComparable>(T a, T b) {
+	return a < b ? b : a;
+}
+
+public interface IRead {
+	i64 size { get; }
+	i64 at(i64 index);
+}
+
+public class Gauge implements IRead {
+	private i64 base;
+
+	public Gauge(i64 base) {
+		self.base = base;
+	}
+
+	private i64 bonus() {
+		return 1;
+	}
+
+	@inline private i64 doubled() {
+		return self.base * 2;
+	}
+
+	private @inline i64 tripled() {
+		return self.base * 3;
+	}
+
+	@inline public i64 size { get => self.base; }
+
+	public @inline i64 at(i64 index) {
+		return self.doubled() + self.tripled() + self.bonus() + index;
+	}
+
+	@inline public i64 operator [](i64 index) {
+		return self.at(index);
+	}
+
+	@inline public static i64 addOne(i64 x) {
+		return x + 1;
+	}
+}
+
+public class BaseOp {
+	public i64 v { get => 1; }
+	public i64 step(i64 x) {
+		return x;
+	}
+}
+
+public class FastOp extends BaseOp {
+	private i64 raw = 5;
+	@inline public override i64 v { get => self.raw; }
+	@inline public override i64 step(i64 x) {
+		return x + self.raw;
+	}
+	@inline public i64 rw {
+		get {
+			return self.raw;
+		}
+		set {
+			self.raw = value;
+		}
+	}
+	@inline public void bump(i64 d) {
+		self.raw += d;
+	}
+}
+
+public class Note {
+	public i64 id;
+	public Note(i64 id) {
+		self.id = id;
+	}
+	~Note() {
+		Console.print(0 - self.id);
+	}
+}
+
+@inline public i64 useLocal(i64 x) {
+	Note a = Note(x);
+	Note b = Note(x + 1);
+	return a.id + b.id;
+}
+
+@inline public i64 fact(i64 n) {
+	return n <= 1 ? 1 : n * fact(n - 1);
+}
+
+@inline public bool isEven(i64 n) {
+	return n == 0 ? true : isOdd(n - 1);
+}
+
+@inline public bool isOdd(i64 n) {
+	return n == 0 ? false : isEven(n - 1);
+}

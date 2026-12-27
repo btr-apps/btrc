@@ -9,7 +9,7 @@ from __future__ import annotations
 import unittest
 
 from test_game_pixels import LATE_DEVICE, SCENE
-from test_stdlib_game import _run_game_prog
+from game_program import _run_game_prog
 
 FRAMES = SCENE + LATE_DEVICE + """
 /// Renders one frame and says how it ended.

@@ -1,0 +1,74 @@
+//! StartedProcesses: the processes that a command has started, so that a test sees whether they end with it.
+
+import Library.Core.Time.Clock;
+import Library.System.{OtherProcess, Process, Signal};
+
+const i64 END_MILLISECONDS = 30000;
+
+/// One of them, with the name of its program.
+public class StartedProcess {
+	public const OtherProcess process;
+	public const string name;
+
+	StartedProcess(OtherProcess process, string name) {
+		self.process = process;
+		self.name = name;
+	}
+}
+
+/// All that a process has started, and what those have started, as far as somebody has looked.
+public class StartedProcesses {
+	private const i64 root;
+	public Vector<StartedProcess> all = [];
+
+	/// `root` is the number of the first one, which counts too.
+	public StartedProcesses(i64 root) {
+		self.root = root;
+	}
+
+	/// Looks which there are now, and keeps those that it has seen before.
+	public void look() {
+		Vector<i64> parents = [self.root];
+		Vector<Vector<string>> lines = Process.run("ps", ["-axo", "pid=,ppid=,stat=,comm="]).stdout.split("\n").map((line) => line.split(" ").filter((word) => !word.isEmpty));
+		for (i64 at = 0; at < parents.length; at += 1) {
+			for words in lines {
+				if (words.length < 4 || words[2].startsWith("Z")) {
+					continue; // it has ended, and only its parent hasn't noticed
+				}
+				i64 number = words[0].parseI64() || 0;
+				if (words[1].parseI64() == parents[at] && !parents.contains(number)) {
+					parents.push(number);
+				}
+				if (number == parents[at] && self.all.filter((each) => i64(each.process.pid) == number && each.process.isRunning).isEmpty) {
+					OtherProcess? found = OtherProcess.find(i32(number));
+					if (found != null) {
+						self.all.push(StartedProcess(found, string.join(words.sliceFrom(3), " ")));
+					}
+				}
+			}
+		}
+	}
+
+	/// The one whose program's name has one of these in it, if there is one that runs.
+	public StartedProcess? named(Vector<string> parts) {
+		return self.all.filter((each) => !parts.filter((part) => each.name.contains(part)).isEmpty && each.process.isRunning).first();
+	}
+
+	/// Waits until none of them runs whose program's name has `part` in it. One that still does after a while is ended here, and its
+	/// name returned.
+	public Vector<string> leftOver(string part = "") {
+		Vector<StartedProcess> named = self.all.filter((each) => each.name.contains(part));
+		i64 until = Clock.monotonicMillis() + END_MILLISECONDS;
+		while (!named.filter((each) => each.process.isRunning).isEmpty && Clock.monotonicMillis() < until) {
+			Clock.sleepMillis(20);
+		}
+		Vector<string> left = [];
+		for each in named {
+			if (each.process.isRunning) {
+				left.push(each.name);
+				each.process.kill(Signal.SIGKILL);
+			}
+		}
+		return left;
+	}
+}

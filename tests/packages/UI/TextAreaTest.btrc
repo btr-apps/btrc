@@ -1,0 +1,97 @@
+//! A field of several lines: how high it is, what Return, Tab and Escape do in it, and undo.
+
+import Library.Commands.{Command, Commands, Field};
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.State;
+import Library.Geometry.Rect;
+import Library.Testing.Test;
+import Library.UI.ControlCatalog;
+import Library.UI.Inspection;
+import Library.UI.Tree.Session;
+import Library.UI.View.{UI, View};
+
+f64 heightOf(UISession session, View view) {
+	session.sync();
+	Rect place = session.host.layout.frame.rectOf(session.tree, view.handle) || Rect();
+	return place.height;
+}
+
+/// A text of `count` lines.
+string linesOf(i64 count) {
+	Vector<string> lines = [];
+	for (i64 i = 0; i < count; i += 1) {
+		lines.push(f"line {i}");
+	}
+	return string.join(lines, "\n");
+}
+
+@test void itGrowsWithItsTextBetweenTwoLimits() {
+	Test.prints(["empty as two lines true", "a third line is one more true", "four lines two more true", "ten lines as four true", "wrapped as four true", "shorter again true", "refused: a field of several lines shows 1 line at least, and not 5 to 3"]);
+	UISession session = UISession.headless(400, 400, 60.0);
+	try {
+		State<string> notes = State("");
+		View area = UI.textArea(notes, "Notes", lines = 2, most = 4).width(200.0);
+		UI.window("Notes", 400, 400).body(UI.column([area])).mount(session.host);
+		f64 empty = heightOf(session, area);
+		notes.value = linesOf(2);
+		f64 two = heightOf(session, area);
+		Console.print(f"empty as two lines {empty == two && two > 0.0}");
+		notes.value = linesOf(3);
+		f64 step = heightOf(session, area) - two;
+		Console.print(f"a third line is one more {step > 0.0}");
+		notes.value = linesOf(4);
+		f64 four = heightOf(session, area);
+		Console.print(f"four lines two more {Math.abs(four - two - 2.0 * step) <= 1.0}");
+		notes.value = linesOf(10);
+		Console.print(f"ten lines as four {heightOf(session, area) == four}");
+		notes.value = "a long line that is broken because the field is narrow ".repeat(6);
+		Console.print(f"wrapped as four {heightOf(session, area) == four}");
+		notes.value = "short";
+		Console.print(f"shorter again {heightOf(session, area) == two}");
+		try {
+			UI.textArea(notes, lines = 5, most = 3);
+		} catch (IError error) {
+			Console.print(f"refused: {error.message()}");
+		}
+	} finally {
+		session.close();
+	}
+}
+
+@test void returnIsTypedTabLeavesAndPrimaryReturnSubmits() {
+	Test.prints([
+		"Return for the field true", "sent one", "two", "Tab went on true", "Escape keeps one", "two", "three",
+		"steps 2", "undone one", "two", "undone ",
+	]);
+	UISession session = UISession.headless(400, 400, 60.0);
+	try {
+		Commands commands = session.commands;
+		Text notes = commands.text("song.notes", "Notes");
+		State<string> name = State("");
+		Command send = commands.action("song.send", "Send", () => {
+			Console.print(f"sent {notes.value}");
+		});
+		View area = UI.textArea(notes).submits(send);
+		View field = UI.textField(name, "Name");
+		UI.window("Notes", 400, 400).body(UI.column([area, field])).mount(session.host);
+		session.sync();
+		session.host.setFocus(area.handle);
+		Console.print(f"Return for the field {!session.dispatchEvent(UISyntheticEvent.KeyPress("Return"))}");
+		session.dispatchEvent(UISyntheticEvent.TextInput(area.handle, "one"));
+		session.dispatchEvent(UISyntheticEvent.TextInput(area.handle, "one\ntwo"));
+		session.dispatchEvent(UISyntheticEvent.KeyPress("Primary+Return"));
+		session.dispatchEvent(UISyntheticEvent.KeyPress("Tab"));
+		Console.print(f"Tab went on {session.host.focusedHandle == field.handle}");
+		session.host.setFocus(area.handle);
+		session.dispatchEvent(UISyntheticEvent.TextInput(area.handle, "one\ntwo\nthree"));
+		session.dispatchEvent(UISyntheticEvent.KeyPress("Escape"));
+		Console.print(f"Escape keeps {notes.value}");
+		Console.print(f"steps {commands.undoCount}");
+		commands.undo();
+		Console.print(f"undone {notes.value}");
+		commands.undo();
+		Console.print(f"undone {notes.value}");
+	} finally {
+		session.close();
+	}
+}

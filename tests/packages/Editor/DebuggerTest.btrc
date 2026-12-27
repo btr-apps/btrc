@@ -1,0 +1,319 @@
+//! The debugger: sessions as an editor has them, with LLDB behind it.
+
+import EngineClient.EngineClient;
+import EditorTests.{DebugClient, PackageCopy, Patience, StartedProcesses};
+import Library.Core.Data.{JSON, JSONNode};
+import Library.Core.Time.Clock;
+import Library.System.{Directory, Path, Process, Signal};
+import Library.Testing.{Expect, Test};
+
+const string TWICE = "i32 twice(i32 number) {\n\treturn number * 2;\n}\n\ni32 main() {\n\treturn twice(3) - 6;\n}\n";
+
+/// Gives `work` a debugger for the package Tracks.
+void inTracks(Function<void(DebugClient)> work) {
+	needsDebugger();
+	PackageCopy package = PackageCopy("Tracks", "Tracks");
+	try {
+		inDebugger(package, work);
+	} finally {
+		package.close();
+	}
+}
+
+/// How a test writes variables: `sum: i64 = 14`.
+Vector<string> written(Vector<Shown> values) {
+	return values.map((each) => f"{each.name}: {each.type} = {each.value}");
+}
+
+/// The value of a variable of the function that the editor shows.
+string valueOf(DebugClient client, string name) {
+	return Expect.notNull(client.variables()[name], name).value;
+}
+
+@test(timeoutMs = 7200000) void valuesOfEachKind() {
+	Test.needs(TestNeed.Compiler);
+	inTracks((client) => {
+		string stop = "Console.print(f\"{sign}";
+		client.run([Stop("Main", stop)]);
+		Expect.equalItems(client.stopped("breakpoint"), [client.place("main", "Main", stop)]);
+		Map<string, Shown> found = client.variables();
+		Vector<Shown> some = [];
+		for name in ["sign", "state", "trim", "undo", "tag", "byte", "none", "some", "other", "isLoud", "sum", "result"] {
+			some.push(Expect.notNull(found[name], name));
+		}
+		Expect.equalItems(written(some), [
+			"sign: string = \"𝄞 \\\"a\\\"\"", "state: State = State.Playing", "trim: Edit = Edit.Trim(start = 1, end = 20)", "undo: Edit = Edit.Undo",
+			"tag: Tag = Tag.Snare", "byte: u8 = 200", "none: i64? = null", "some: i64? = 4", "other: Track? = null", "isLoud: bool = true", "sum: i64 = 14",
+			"result: i64 = 24",
+		]);
+		Expect.equalItems(written(client.inside(Expect.notNull(found["names"]).inside)), ["[0]: string = \"a\"", "[1]: string = \"b\""]);
+		Expect.equalItems(written(client.inside(Expect.notNull(found["counts"]).inside)), ["\"kick\": i64 = 3", "\"snare\": i64 = 5", "\"hat\": i64 = 8"]);
+		Vector<Shown> first = client.inside(Expect.notNull(found["first"]).inside);
+		Expect.containsItem(written(first), "name: string = \"drums\"");
+		Expect.containsItem(written(first), "count: i64 = 3");
+		Shown beats = Expect.notNull(first.filter((each) => each.name == "beats").first());
+		Expect.equalItems(client.inside(beats.inside).map((each) => each.value), ["1", "2", "3"]);
+		// A removed key leaves a gap in the map's storage, which no part of the answer shows.
+		Expect.equalItems(client.inside(Expect.notNull(found["many"]).inside, start = 65, count = 6).map((each) => each.name), ["66", "67", "68", "69", "71", "72"]);
+
+		Map<string, string> values = {
+			"many.length": "98", "many[2]": "\"2\"", "places[1].x": "3", "trim.end": "20", "first.beats[2]": "3", "beats": "{4, 2}",
+		};
+		for text, value in values {
+			Expect.equal(client.evaluate(text)["body"]["result"].textOr("nothing"), value, text);
+		}
+		Expect.isFalse(client.evaluate("many[70]")["success"].boolean);
+		client.disconnect();
+	});
+}
+
+@test(timeoutMs = 7200000) void steps() {
+	Test.needs(TestNeed.Compiler);
+	inTracks((client) => {
+		client.run([Stop("Main", "i64 sum = first.sum"), Stop("Main", "i64 result =")]);
+		string call = client.place("main", "Main", "i64 sum = first.sum");
+		Expect.equalItems(client.stopped("breakpoint"), [call]);
+		Expect.equalItems(client.go("stepIn"), [client.place("Track.sum", "Track", "i64 total = self.count"), call]);
+		Expect.equal(client.go("next")[0], client.place("Track.sum", "Track", "for (i64 at = from"));
+		Expect.equalItems(client.go("stepOut").map((each) => each.split(":")[0]), ["main"]);
+		string result = client.place("main", "Main", "i64 result =");
+		Expect.equalItems(client.go("continue", "breakpoint"), [result]);
+
+		// The lambda is on another line than its call, and has the variable that it holds.
+		Vector<string> functions = client.go("stepIn");
+		Expect.equal(functions.length, 2);
+		Expect.isTrue(functions[0].endsWith(f":{client.package.lineOf("Main", "=> each * sum")}"), functions[0]);
+		Expect.equal(functions[1], result);
+		Expect.equalItems(written(client.variables().values()), ["each: i64 = 2", "sum: i64 = 8"]);
+		// The function that called it, at the same stop, and then this one again.
+		JSONItems frames = client.ask("stackTrace", {"threadId": JSONValue.Int(client.thread), "startFrame": JSONValue.Int(0), "levels": JSONValue.Int(2)})["stackFrames"].items;
+		client.frame = frames[1]["id"].integer;
+		Expect.equal(valueOf(client, "tag"), "Tag.Snare");
+		Expect.isNull(client.variables()["each"]);
+		client.frame = frames[0]["id"].integer;
+		Expect.equal(valueOf(client, "each"), "2");
+		// The other call on the line comes with one of the next two steps.
+		Vector<string> seen = [client.go("stepIn")[0], client.go("stepIn")[0]];
+		Expect.isFalse(seen.filter((each) => each.startsWith("twice:")).isEmpty, f"{seen}");
+		client.disconnect();
+	});
+}
+
+@test(timeoutMs = 7200000) void functionsFarOut() {
+	Test.needs(TestNeed.Compiler);
+	inTracks((client) => {
+		client.run([Stop("Main", "return 0;")]);
+		client.stopped("breakpoint");
+		JSONNode found = client.ask("stackTrace", {"threadId": JSONValue.Int(client.thread), "startFrame": JSONValue.Int(50), "levels": JSONValue.Int(20)});
+		Expect.equal(found["stackFrames"].items.length, 12);
+		Expect.equal(found["stackFrames"].items[11]["name"].text, "main");
+		Expect.equal(found["totalFrames"].integer, 62);
+		client.disconnect();
+	});
+}
+
+@test(timeoutMs = 7200000) void anErrorThatIsThrown() {
+	Test.needs(TestNeed.Compiler);
+	inTracks((client) => {
+		client.run(thrown = true);
+		Expect.equalItems(client.stopped("exception"), [client.place("Track.fail", "Track", "throw StateError"), client.place("main", "Main", "first.fail()")]);
+		Expect.contains(client.why, "it failed");
+		client.disconnect();
+	});
+}
+
+/// Builds a package as `btrc-build build` does, which puts the program into the store.
+void build(PackageCopy package) {
+	Vector<string> words = builderCommand(["build", package.folder, "--profile", "debug"]);
+	ProcessOutput done = Process.run(words[0], words.sliceFrom(1));
+	Expect.isTrue(done.isSuccess, done.stderr);
+}
+
+void stopsInTwice(PackageCopy package) {
+	build(package);
+	inDebugger(package, (client) => {
+		client.run([Stop("Main", "return number")]);
+		Expect.equalItems(client.stopped("breakpoint"), ["twice:2", "main:6"]);
+		client.disconnect();
+	});
+}
+
+@test(timeoutMs = 7200000) void aProgramThatWasLinkedBefore() {
+	Test.needs(TestNeed.Compiler);
+	needsDebugger();
+	// The store has the program already after an edit that is undone, and in a copy of the package.
+	PackageCopy first = PackageCopy("Twice", modules = {"Main": TWICE});
+	try {
+		for text in [TWICE, TWICE.replace("* 2", "+ number"), TWICE] {
+			first.write("Main", text);
+			build(first);
+		}
+		stopsInTwice(first);
+	} finally {
+		first.close();
+	}
+	PackageCopy second = PackageCopy("Twice", modules = {"Main": TWICE});
+	try {
+		stopsInTwice(second);
+	} finally {
+		second.close();
+	}
+}
+
+@test(timeoutMs = 7200000) void threads() {
+	Test.needs(TestNeed.Compiler);
+	needsDebugger();
+	PackageCopy package = PackageCopy("Busy", "Busy");
+	try {
+		inDebugger(package, (client) => {
+			client.run();
+			Vector<i64> numbers = threadsOf(client);
+			Expect.isFalse(numbers.isEmpty); // an editor can pause only a thread
+			while (true) {
+				client.ask("pause", {"threadId": JSONValue.Int(numbers[0])});
+				client.stopped("pause");
+				numbers = threadsOf(client);
+				if (numbers.length == 2 && numbers.filter((each) => client.functions(each)[0].startsWith("count:")).length == 2) {
+					break;
+				}
+				client.ask("continue", {"threadId": JSONValue.Int(client.thread)}); // it hasn't come so far yet
+			}
+			for (i64 at = 0; at < 2; at += 1) {
+				string from = at == 0 ? "7" : "5";
+				Expect.isTrue(client.functions(numbers[at])[0].startsWith("count:"));
+				Expect.equal(valueOf(client, "from"), from);
+				client.thread = numbers[at];
+				Expect.isTrue(client.go("next")[0].startsWith("count:"));
+				Expect.equal(client.thread, numbers[at]); // no other one stopped
+				Expect.equal(valueOf(client, "from"), from);
+			}
+			client.disconnect();
+		});
+	} finally {
+		package.close();
+	}
+}
+
+Vector<i64> threadsOf(DebugClient client) {
+	Vector<i64> numbers = [];
+	for each in client.ask("threads", {})["threads"].items {
+		numbers.push(each["id"].integer);
+	}
+	return numbers;
+}
+
+/// How a session ends that nobody disconnects.
+enum End { EditorGone, ServerAsked, ServerKilled, DebuggerKilled, HelperKilled }
+
+/// Ends the debugger behind the server, and checks that the program ends with it and that the editor hears of that.
+void killDebugger(DebugClient client, Vector<string> names) {
+	StartedProcess debugger = Expect.notNull(client.started.named(names));
+	debugger.process.kill(Signal.SIGKILL);
+	client.event("terminated");
+	client.hasEnded("Sleepy");
+	client.ask("disconnect", {});
+}
+
+void endSession(DebugClient client, End how) {
+	switch (how) {
+		case End.EditorGone:
+			client.server.process.input.close();
+		case End.ServerAsked:
+			client.server.process.kill();
+		case End.ServerKilled:
+			client.server.process.kill(Signal.SIGKILL);
+		case End.DebuggerKilled:
+			killDebugger(client, ["lldb-dap"]);
+		case End.HelperKilled:
+			killDebugger(client, ["lldb-server", "debugserver"]);
+	}
+}
+
+@test(timeoutMs = 7200000) void theProgramEndsWithTheSession() {
+	Test.needs(TestNeed.Compiler);
+	needsDebugger();
+	PackageCopy package = PackageCopy("Sleepy", "Sleepy");
+	try {
+		for state in ["runs", "is stopping", "is stopped"] {
+			for how in [End.EditorGone, End.ServerAsked, End.ServerKilled, End.DebuggerKilled, End.HelperKilled] {
+				inDebugger(package, (client) => {
+					client.run();
+					client.started.look();
+					Expect.notNull(client.started.named(["Sleepy"]), f"{state}, {how}");
+					if (state != "runs") {
+						client.ask("pause", {"threadId": JSONValue.Int(1)});
+					}
+					if (state == "is stopped") {
+						client.stopped("pause");
+					}
+					endSession(client, how);
+					Expect.equalItems(client.started.leftOver(), [], f"{state}, {how}");
+				});
+			}
+		}
+	} finally {
+		package.close();
+	}
+}
+
+/// Runs Sleepy with a child, and ends the session or kills the debugger. Returns the child when that is over.
+StartedProcess childOf(PackageCopy package, Vector<string> args, bool killsDebugger) {
+	Vector<StartedProcess> found = [];
+	inDebugger(package, (client) => {
+		client.run();
+		i64 until = Clock.monotonicMillis() + 60000;
+		while (found.isEmpty && Clock.monotonicMillis() < until) {
+			client.started.look();
+			StartedProcess? child = client.started.named(["sleep"]);
+			if (child != null) {
+				found.push(child);
+				client.started.all = client.started.all.filter((each) => each.process.pid != child.process.pid);
+			}
+		}
+		if (killsDebugger) {
+			killDebugger(client, ["lldb-dap"]);
+		} else {
+			client.ask("disconnect", {});
+		}
+		client.hasEnded();
+	}, args);
+	return Expect.notNull(found.first(), "the child");
+}
+
+@test(timeoutMs = 7200000) void aChildEndsWithTheProgramUnlessItWasStartedToGoOn() {
+	Test.needs(TestNeed.Compiler);
+	needsDebugger();
+	PackageCopy package = PackageCopy("Sleepy", "Sleepy");
+	try {
+		for killsDebugger in [false, true] {
+			StartedProcess child = childOf(package, ["100"], killsDebugger);
+			i64 until = Clock.monotonicMillis() + 30000;
+			while (child.process.isRunning && Clock.monotonicMillis() < until) {
+				Clock.sleepMillis(20);
+			}
+			Expect.isFalse(child.process.isRunning);
+		}
+		StartedProcess alone = childOf(package, ["100", "alone"], killsDebugger = false);
+		Expect.isTrue(alone.process.isRunning);
+		alone.process.kill(Signal.SIGKILL);
+	} finally {
+		package.close();
+	}
+}
+
+@test(timeoutMs = 7200000) void errorsOfTheCompiler() {
+	Test.needs(TestNeed.Compiler);
+	needsDebugger();
+	PackageCopy package = PackageCopy("Wrong", modules = {"Main": "//! Main: has a mistake.\n\nvoid main() {\n\tConsole.print(5 + missing);\n}\n"});
+	try {
+		inDebugger(package, (client) => {
+			JSONNode answer = client.launched();
+			Expect.isFalse(answer["success"].boolean);
+			Expect.contains(answer["message"].text, "Main.btrc:4:");
+			Expect.contains(answer["message"].text, "missing");
+			client.disconnect();
+		});
+	} finally {
+		package.close();
+	}
+}

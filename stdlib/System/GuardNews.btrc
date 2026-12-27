@@ -9,7 +9,7 @@ enum GuardStep : i32 {
 	Program = 0,
 	/// A child is about to start: `number` is the time, and `first` and `second` are the pipes that it writes to, or 0.
 	Begins = 1,
-	/// The child has the process id `number`.
+	/// The child has the process id `number`, and started at `first` if known.
 	Runs = 2,
 	/// The child has ended, or it couldn't start.
 	Ends = 3,

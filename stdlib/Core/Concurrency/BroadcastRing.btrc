@@ -40,7 +40,8 @@ public class BroadcastRing {
 	/// For the item with the number `n`, its place has `2 * n + 2` before the item's own numbers, and one less while a thread writes them.
 	private Storage<AtomicCell<i64>> words;
 	private Storage<AtomicCell<i64>> cells = LineCells.room(1);
-	private const i64 room;
+	/// How many items the ring has room for.
+	public const i64 capacity;
 
 	/// A ring with room for at least `minCapacity` items: the next power of two.
 	public BroadcastRing(i64 minCapacity) {
@@ -53,12 +54,9 @@ public class BroadcastRing {
 			// As if the round before this one had been written.
 			Memory.atomicStore(Memory.read(words.start, place * PLACE_WORDS), 2 * (place - room) + 2, i32(MemoryOrder.Relaxed));
 		}
-		self.room = room;
+		self.capacity = room;
 		self.words = words;
 	}
-
-	/// How many items the ring has room for.
-	@inline @dsp @noThrow @send public i64 capacity { get => self.room; }
 
 	/// Puts an item in. It returns false, and the item is lost, only if another thread has been stopped in the middle of putting one in while
 	/// a whole round of others came.
@@ -66,8 +64,8 @@ public class BroadcastRing {
 		LineCells cells = LineCells(self.cells.start);
 		i64 number = cells.get(PUT, MemoryOrder.Relaxed);
 		@proven("some thread always gets ahead") while (true) {
-			i64 place = (number & (self.room - 1)) * PLACE_WORDS;
-			i64 before = 2 * (number - self.room) + 2;
+			i64 place = (number & (self.capacity - 1)) * PLACE_WORDS;
+			i64 before = 2 * (number - self.capacity) + 2;
 			i64 state = Memory.atomicLoad(Memory.read(self.words.start, place), i32(MemoryOrder.Acquire));
 			if (state < before) {
 				return false;
@@ -90,7 +88,7 @@ public class BroadcastRing {
 
 	/// A reader of what is put in from now on. It belongs to one thread at a time.
 	@exclusive @send public BroadcastReader newReader() {
-		return BroadcastReader(self.words, self.cells, self.room, LineCells(self.cells.start).get(PUT, MemoryOrder.Acquire));
+		return BroadcastReader(self.words, self.cells, self.capacity, LineCells(self.cells.start).get(PUT, MemoryOrder.Acquire));
 	}
 }
 

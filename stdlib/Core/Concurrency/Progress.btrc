@@ -28,7 +28,7 @@
 //!
 //! `Run.startWithProgress` and `Background.runWithProgress` give their work one of these, and `Run.progress` is what a window shows of it.
 
-import Library.Core.Concurrency.Atomic;
+import Library.Core.Concurrency.{Atomic, Thread};
 import Library.Core.Error;
 import Library.Core.Math;
 
@@ -50,12 +50,13 @@ public class Progress {
 		self.canceled.set(true, MemoryOrder.Relaxed);
 	}
 
-	/// Says how much of the work is done, from 0 to 1. Throws a `CanceledError` if nobody needs the work any more, which ends it. So work
-	/// calls this after each piece of it, about every 10 ms.
+	/// Says how much of the work is done, from 0 to 1, and gives way as `Thread.giveWay` does. Throws a `CanceledError` if nobody needs the
+	/// work any more, which ends it. So work calls this after each piece of it, about every 10 ms, and `Thread.giveWay` in between.
 	@send public void report(f64 share) {
 		if (self.isCanceled) {
 			throw CanceledError();
 		}
 		self.changed(Math.clamp(share, 0.0, 1.0));
+		Thread.giveWay();
 	}
 }

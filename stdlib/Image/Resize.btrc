@@ -1,5 +1,6 @@
 //! Resize: how the pixels of an image give those of a larger or smaller one.
 
+import Library.Core.Concurrency.Thread;
 import Library.Core.Memory.Runtime;
 import Library.Image.{Image, PixelFormat};
 
@@ -127,6 +128,7 @@ class Resizer {
 				Resizer.multiply(given);
 				self.resizeRow(given, kept.subrange(next % most * keptStride, keptStride));
 				next += 1;
+				Thread.giveWay();
 			}
 			for (i64 at = 0; at < keptStride; at += RESIZE_LANES) {
 				f32[RESIZE_LANES] sums = [0.0; RESIZE_LANES];
@@ -141,6 +143,7 @@ class Resizer {
 			}
 			Resizer.divide(pixels.sliceTo(width));
 			self.out.writeRow(y, pixels);
+			Thread.giveWay();
 		}
 	}
 

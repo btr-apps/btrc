@@ -1,0 +1,27 @@
+//! A thread can give a text that it makes to a queue.
+
+import Library.Core.Concurrency.BlockingQueue;
+import Library.Testing.Test;
+
+string text(i64 i) {
+	return f"{i + 1}";
+}
+
+@test void aThreadCanGiveATextThatItMakesToAQueue() {
+	Test.prints(["3", "4", "ab3"]);
+	BlockingQueue<string> q = BlockingQueue<string>(4);
+	i64 i = 3;
+	spawn(() => {
+		q.push(f"{i}");
+	}).join();
+	spawn(() => {
+		q.push(text(i));
+	}).join();
+	spawn(() => {
+		string s = "a" + f"b{i}";
+		q.push(s);
+	}).join();
+	while (q.length > 0) {
+		Console.print(q.pop() || "none");
+	}
+}

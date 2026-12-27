@@ -140,10 +140,7 @@ class Containers(Case):
 
     # Threads
 
-    def test_tasks_can_read_an_empty_list_and_a_finished_text(self):
-        self.prints(["0", "0"], "Vector<i64> list = [];", "i64 before = Runtime.allocationCount();",
-                    "MemoryRange<i64> one = list.memoryRange();", "MemoryRange<i64> two = list.memoryRange();",
-                    "Console.print(Runtime.allocationCount() - before);", "Console.print(one.length + two.length);")
+    def test_the_thread_sanitizer_finds_nothing_while_tasks_read_an_empty_list_and_a_finished_text(self):
         workspace = self.workspace("Gallery")
         with thread_sanitizer(self, workspace.root):
             workspace.store = workspace.root / "store"

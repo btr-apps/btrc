@@ -1,0 +1,290 @@
+//! What a closure on another thread may do: use what it makes, and change nothing that another thread can change.
+
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Concurrency.BlockingQueue;
+import Library.Core.Concurrency.Task;
+import Library.Testing.Test;
+
+abstract class Source<T> {
+	public abstract T read(i64 n);
+	public T twice() {
+		self.read(1);
+		return self.read(2);
+	}
+}
+
+class Counter extends Source<i64> {
+	private Atomic<i64> now = Atomic<i64>(0);
+	public Counter() {}
+	@send @noThrow public override i64 read(i64 n) {
+		return self.now.add(n) + n;
+	}
+}
+
+class Later extends Counter {
+	public Later() {
+		super();
+	}
+}
+
+class Plain extends Source<i64> {
+	i64 all = 0;
+	public override i64 read(i64 n) {
+		if (n < 0) {
+			throw StateError("less");
+		}
+		self.all += n;
+		return self.all;
+	}
+}
+
+i64 spawned(Counter counter) {
+	return spawn(() => counter.read(5)).join();
+}
+
+@noThrow i64 quiet(Counter counter) {
+	return counter.read(1);
+}
+
+@test void aCallGoesByWhatTheTypeItIsMadeThroughPromises1() {
+	Test.prints(["5", "3"]);
+	Console.print(spawned(Counter()));
+	Console.print(Plain().read(3));
+}
+
+class Progress {
+	public const Atomic<i64> blocks = Atomic<i64>(0);
+	public Progress() {}
+}
+
+class Link {
+	public const Progress progress = Progress();
+	public Link() {}
+}
+
+i64 run(Link link) {
+	Task<i64> task = spawn(() => {
+		Vector<Link> all = [link];
+		all.push(link);
+		for each in all {
+			each.progress.blocks.add(1);
+		}
+		return all.length;
+	});
+	link.progress.blocks.add(1);
+	return task.join();
+}
+
+/// A list of objects with such a field leads to nothing that another thread could change, so a task can fill it.
+/// It can't if the field gets another object, or has one that is for one thread.
+@test void aConstFieldThatAnyThreadCanUse() {
+	Test.prints(["2 3"]);
+	Link link = Link();
+	i64 length = run(link);
+	Console.print(f"{length} {link.progress.blocks.get()}");
+}
+
+class Item {
+	public i64 n = 0;
+	public void bump() {
+		self.n += 1;
+	}
+}
+
+class Maker {
+	public Vector<i64> all = [];
+	public Vector<Item> items = [];
+	@send public i64 count(i64 n) {
+		Vector<i64> own = Vector<i64>();
+		for (i64 i = 0; i < n; i += 1) {
+			own.push(i);
+		}
+		Item item = Item();
+		item.bump();
+		Vector<Item> mine = [item];
+		mine[0].bump();
+
+		return own.length * 10 + mine[0].n;
+	}
+}
+
+@test void aSendMethodCanChangeWhatItMakes() {
+	Test.prints(["32"]);
+	Maker maker = Maker();
+	Console.print(spawn(() => maker.count(3)).join());
+}
+
+class Cache {
+	private MemoryRange<u8>? data = null;
+	@send public void keep(@exclusive MemoryRange<u8> bytes) {
+		self.data = bytes;
+	}
+}
+
+@test void aSendMethodMustTakeOverTheMemoryItKeeps1() {
+	Test.prints([]);
+	Cache c = Cache();
+	c.keep(MemoryRange.allocate<u8>(1));
+}
+
+struct Spot {
+	public i64 x = 0;
+	@mut public void move() {
+		self.x += 1;
+	}
+}
+
+class Point {
+	public i64 x = 0;
+	public Spot spot = Spot();
+	public Point? next = null;
+	public Vector<i64> list = [1];
+	@inline public void step() {
+		self.x += 1;
+	}
+	public static void change(Point point) {
+		point.x = 4;
+	}
+}
+
+@test void aSpawnedClosureCantWriteToAnObjectThatItWasGiven() {
+	Test.prints(["8 3 2"]);
+	Atomic<i64> sum = Atomic<i64>(0);
+	Task<Point> task = spawn(() => {
+		Point p = Point();
+		p.x = 7;
+		p.step();
+		p.spot.move();
+		p.list[0] = 3;
+		Spot spot = Spot();
+		spot.x = 1;
+		spot.move();
+		sum.add(spot.x);
+		return p;
+	});
+	Point p = task.join();
+	Console.print(f"{p.x} {p.list[0]} {sum.get()}");
+}
+
+interface ISized {
+	i64 size();
+}
+
+class Two implements ISized {
+	public i64 size() {
+		return 2;
+	}
+}
+
+class Base {
+	public i64 size() {
+		return 3;
+	}
+}
+
+class Three extends Base implements ISized {}
+
+i64 total(Vector<ISized> all) {
+	i64 n = 0;
+	for each in all {
+		n += each.size();
+	}
+	return n;
+}
+
+i64 broken() {
+	throw Error("big");
+}
+
+@test void aTaskCanCallWhatImplementsAnInterface() {
+	Test.prints(["5", "3", "big"]);
+	Console.print(spawn(() => {
+		Vector<ISized> v = Vector<ISized>();
+		v.push(Two());
+		v.push(Three());
+		return total(v);
+	}).join());
+	Console.print(spawn(() => {
+		Vector<i64> v = [1, 2, 3];
+		IIterable<i64> all = v;
+		return all.length;
+	}).join());
+	Console.print(spawn(() => {
+		try {
+			return f"{broken()}";
+		} catch (IError e) {
+			return e.message();
+		}
+	}).join());
+}
+
+class Work {
+	public Vector<i64> list = [];
+	public void step(i64 n) {
+		self.list.push(n);
+	}
+}
+
+@test void aTaskCanGiveAwayAnObjectThatItMade() {
+	Test.prints(["3", "3", "7"]);
+	i64 count = 3;
+	Atomic<i64> done = Atomic<i64>(0);
+	Task<Work> task = spawn(() => {
+		Work work = Work();
+		for (i64 i = 0; i < count; i += 1) {
+			work.step(i);
+			done.add(1);
+		}
+		return work;
+	});
+	Work work = task.join();
+	Console.print(work.list.length);
+	Console.print(done.get());
+	work.step(7);
+	Console.print(work.list[3]);
+}
+
+class Settings {
+	Atomic<i64> level = Atomic<i64>(0);
+	i64 plain = 0;
+	@send public i64 gain { get => self.level.get(); }
+	@send public void add(i64 by) {
+		self.level.add(by);
+	}
+	public void reset() {
+		self.plain = 0;
+		self.level.set(0);
+	}
+	public i64 read() {
+		return self.plain;
+	}
+}
+
+class Holder {
+	public Settings settings = Settings();
+}
+
+class Stream {
+	Vector<VoidTask> tasks = [];
+	public void start(Settings settings, Holder holder) {
+		self.tasks.push(spawn(() => {
+			settings.add(settings.gain + 1);
+		}));
+	}
+}
+
+@test void aThreadCanOutliveTheCodeThatGaveItWhatAnyThreadCanCall() {
+	Test.prints(["3", "5"]);
+	Settings settings = Settings();
+	settings.add(1);
+	Stream stream = Stream();
+	stream.start(settings, Holder());
+	stream.tasks[0].join();
+	Console.print(settings.gain);
+	VoidTask task = spawn(() => settings.add(5));
+	settings.read();
+	task.join();
+	settings.reset();
+	spawn(() => settings.add(5)).join();
+	Console.print(settings.gain);
+}

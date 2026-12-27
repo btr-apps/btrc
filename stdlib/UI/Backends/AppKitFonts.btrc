@@ -1,0 +1,25 @@
+//! AppKitFonts: the fonts that the app brings, which macOS hears of from the program.
+
+import Library.UI.Backends.AppKitControls;
+import Library.UI.RawAppKit;
+import Library.UI.Services.AppFonts;
+
+/// macOS knows the fonts of a packed app before that runs. A program as `btrc-build` leaves it says them itself.
+class BroughtFonts {
+	private static bool areTold = false;
+
+	/// Tells macOS of them, for this program alone, and returns whether that's new. Only the first call does something.
+	static bool tell() {
+		if (BroughtFonts.areTold) {
+			return false;
+		}
+		BroughtFonts.areTold = true;
+		bool isNew = false;
+		for path in appFontPaths() {
+			NSURL? place = NSURL_fileURLWithPath_isDirectory(makeAppKitString(path), false);
+			// One that macOS can't read is as if it weren't there, and the text has the system's font.
+			isNew = place != null && CTFontManagerRegisterFontsForURL(place, kCTFontManagerScopeProcess(), null) || isNew;
+		}
+		return isNew;
+	}
+}

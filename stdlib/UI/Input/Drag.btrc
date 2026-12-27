@@ -1,7 +1,7 @@
 //! Drag: a pointer that moves while it is pressed.
 
 import Library.Geometry.Point;
-import Library.UI.Input.HeldKeys;
+import Library.UI.Input.{HeldKeys, Pointer};
 
 /// How far a drag is, of a slider or of another view.
 public enum DragPhase {
@@ -20,10 +20,14 @@ public struct Drag {
 	public const DragPhase phase;
 	/// Where the pointer was pressed.
 	public const Point start;
+	/// The pointer as it is now, with its pressure.
+	public const Pointer pointer;
+
 	/// Where it is now.
-	public const Point at;
+	@inline @realtime public Point at { get => self.pointer.at; }
+
 	/// The modifier keys that are held now, such as Shift for a drag in one direction only.
-	public const HeldKeys held = HeldKeys();
+	@inline @realtime public HeldKeys held { get => self.pointer.held; }
 
 	/// How far to the right the pointer is from where it was pressed.
 	@inline @realtime public f64 x { get => self.at.x - self.start.x; }

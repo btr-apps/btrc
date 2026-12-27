@@ -1,0 +1,14 @@
+//! Stroke: the points that a pen, a finger or a mouse goes over while it's pressed.
+
+import Library.UI.Input.{Drag, Pointer};
+
+/// A part of a stroke: all that the system has said of the pointer since the last part. There is at most one part for each frame.
+public struct Stroke {
+	/// `Move` while the stroke goes on, `End` with its last points, and `Cancel` when it's taken back, without points.
+	public const DragPhase phase;
+	/// Whether the stroke begins with this part. A tap is a stroke of one part and one point.
+	public const bool isFirst;
+	/// The points in their order, from the top left of the view, each with its time, its pressure and its tilt. A pen has several for each
+	/// frame. The next part uses the same memory, so copy what has to stay.
+	public const Vector<Pointer> points;
+}

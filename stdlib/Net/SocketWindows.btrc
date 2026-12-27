@@ -2,9 +2,8 @@
 
 import Library.Core.Concurrency.Atomic;
 import Library.Core.Time.{Clock, Duration};
-import Library.Net.IPAddr;
+import Library.Net.{IPAddr, SocketAddr};
 import Library.Net.RawWinNet;
-import Library.Net.SocketAddr;
 import Library.Net.SocketDeadline;
 
 const u16 WIN_WINSOCK_VERSION_2_2 = 0x0202;
@@ -89,10 +88,11 @@ class WinSocket {
 		} catch (IError ignored) {}
 	}
 
-	/// Takes over a new socket and one call of `startWinsock`. If the socket can't be made non-blocking, both are given back.
-	private static WinSocket own(Socket raw) {
+	/// Takes over a new socket and one call of `startWinsock`. If `prepare` fails or the socket can't be made non-blocking, both are given back.
+	private static WinSocket own(Socket raw, Function<void(Socket)> prepare = (ignored) => {}) {
 		WinSocket sock = WinSocket(raw);
 		try {
+			prepare(raw);
 			var (_, _) = ioctlsocket(raw, WIN_FIONBIO, 1);
 		} catch (IError e) {
 			sock.close();
@@ -115,6 +115,37 @@ class WinSocket {
 	/// Opens a TCP or UDP socket for an address of the kind of `addr`.
 	static WinSocket open(SocketAddr addr, i64 type, i64 protocol) {
 		return WinSocket.own(WinSocket.openSocket(addr.ipv6 == null ? AF_INET() : AF_INET6(), type, protocol));
+	}
+
+	/// Opens a socket for a socket file, which `prepare` connects or binds while its calls still wait.
+	static WinSocket openUnix(Function<void(Socket)> prepare) {
+		return WinSocket.own(WinSocket.openSocket(AF_UNIX(), SOCK_STREAM(), 0), prepare);
+	}
+
+	/// Opens one that wakes who waits at another: `shutdown` wakes nobody on Windows. It's connected to itself, so that nobody else can send
+	/// to it, and has nothing to read before `ring`.
+	static WinSocket openAlarm() {
+		SocketAddr any = SocketAddr.v4(IPv4Addr.localhost(), 0);
+		WinSocket sock = WinSocket.open(any, SOCK_DGRAM(), IPPROTO_UDP());
+		try {
+			MemoryRange<i32> on = MemoryRange.allocate<i32>(1);
+			on[0] = 1;
+			setsockopt(sock.raw(), i32(SOL_SOCKET()), i32(SO_EXCLUSIVEADDRUSE()), on.asBytes());
+			bind(sock.raw(), encodeWinSockAddr(any), winSockAddrLength(any));
+			SocketAddr own = sock.localAddr();
+			connect(sock.raw(), encodeWinSockAddr(own), winSockAddrLength(own));
+		} catch (IError e) {
+			sock.close();
+			throw e;
+		}
+		return sock;
+	}
+
+	/// Wakes all who wait with this one as their alarm, and all who begin to later.
+	@noThrow @send void ring() {
+		try {
+			send(self.raw(), MemoryRange.allocate<u8>(1), 0);
+		} catch (IError ignored) {}
 	}
 
 	/// The next client that waits at this one.
@@ -156,14 +187,15 @@ class WinSocket {
 	}
 
 	/// Waits for any of `events`, an error or a hang-up, returning what happened or 0 once the deadline has passed. `waiting` has room for
-	/// one entry.
+	/// one entry. A second one is that of an alarm, which counts as a hang-up once it rings.
 	@send i16 waitFor(MemoryRange<WSAPOLLFD> waiting, i16 events, i64? deadlineNs) {
 		while (true) {
 			waiting[0] = WSAPOLLFD(self.id(), events, 0);
 			i32 waitMs = SocketDeadline.pollMs(deadlineNs);
 			try {
 				if (WSAPoll(waiting, waitMs) > 0) {
-					return waiting[0].revents;
+					bool isEnded = waiting.length > 1 && waiting[1].revents != 0;
+					return waiting[0].revents | (isEnded ? i16(POLLHUP()) : 0);
 				}
 				if (waitMs == 0) {
 					return 0;
@@ -253,8 +285,16 @@ class PlatformTCPListener {
 		return self.sock.localAddr();
 	}
 
-	/// The number that a `Poller` waits for.
-	@send i64 handle { get => self.sock.handle; }
+	/// The number that a `Poller` waits for, or -1 once the socket is closed.
+	@noThrow @send i64 handle {
+		get {
+			try {
+				return self.sock.handle;
+			} catch (IError closed) {
+				return -1;
+			}
+		}
+	}
 
 	@noThrow @realtime @send bool isClosed { get => self.sock.isClosed; }
 
@@ -282,8 +322,16 @@ class PlatformRawSocket {
 		self.sock.close();
 	}
 
-	/// The number that a `Poller` waits for.
-	i64 handle { get => self.sock.handle; }
+	/// The number that a `Poller` waits for, or -1 once the socket is closed.
+	@noThrow i64 handle {
+		get {
+			try {
+				return self.sock.handle;
+			} catch (IError closed) {
+				return -1;
+			}
+		}
+	}
 
 	u64 rawSocketId() {
 		return self.sock.id();
