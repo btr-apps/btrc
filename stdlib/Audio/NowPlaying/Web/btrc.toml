@@ -18,7 +18,7 @@ symbols = [
 
 [[native.bindings.callbacks]]
 name = "OnMediaKey"
-thread = "caller"
+thread = "worker"
 mode = "c"
 params = [{ name = "press", role = "handle", handle = "MediaKeyPress", c-type = "unsigned long" }, { name = "context", role = "context", c-type = "void *" }]
 calls = [{ name = "hearKey", symbol = "MediaSession.setActionHandler", fn = "handler", ctx = "handlerContext" }]

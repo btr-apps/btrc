@@ -60,7 +60,8 @@ class WebMIDIBackend implements IMIDIBackend {
 	WebMIDIBackend() {
 		WebMIDIFacts facts = WebMIDIFacts();
 		self.facts = facts;
-		self.midi = ThreadBound<WebMIDI>(PageThread(), () => WebMIDI(facts));
+		BoundPlace<WebMIDI> place = BoundPlace<WebMIDI>();
+		self.midi = ThreadBound<WebMIDI>(PageThread(), () => WebMIDI(facts, place), place);
 	}
 
 	@exclusive public Vector<MIDIDevice> devices() {

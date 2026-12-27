@@ -19,7 +19,7 @@ symbols = [
 
 [[native.bindings.callbacks]]
 name = "OnMIDIEvent"
-thread = "caller"
+thread = "worker"
 mode = "c"
 params = [{ name = "event", role = "handle", handle = "MIDINews", c-type = "unsigned long" }, { name = "context", role = "context", c-type = "void *" }]
 calls = [
@@ -30,7 +30,7 @@ calls = [
 # What comes of a promise.
 [[native.bindings.callbacks]]
 name = "OnMIDIResult"
-thread = "caller"
+thread = "worker"
 mode = "c"
 params = [{ name = "value", role = "handle", handle = "Result", c-type = "unsigned long" }, { name = "context", role = "context", c-type = "void *" }]
 calls = [

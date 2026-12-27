@@ -8,7 +8,10 @@ import Library.Core.Data.JSON;
 import Library.Interop.Web.PageThread;
 
 /// The keys that always do something. The browser calls each one by its name.
-const Vector<string> TRACK_KEYS = ["play", "pause", "stop", "seekto", "seekbackward", "seekforward"];
+Vector<string> trackKeys() {
+	return ["play", "pause", "stop", "seekto", "seekbackward", "seekforward"];
+}
+
 const string NEXT_KEY = "nexttrack";
 const string PREVIOUS_KEY = "previoustrack";
 /// How many seconds a key goes on or back when the browser leaves it to the page.
@@ -34,14 +37,14 @@ class WebControls {
 				}
 			} catch (IError ignored) {}
 		});
-		for key in TRACK_KEYS {
+		for key in trackKeys() {
 			self.offer(key, true);
 		}
 	}
 
 	~WebControls() {
 		try {
-			for key in TRACK_KEYS {
+			for key in trackKeys() {
 				self.offer(key, false);
 			}
 			self.offer(NEXT_KEY, false);
@@ -101,7 +104,7 @@ class WebNowPlaying implements IPlayingPlace {
 }
 
 /// What a key asks for. `place` and `step` are seconds, or no number if the key has none.
-PlayingWish? wishOf(string key, f64 place, f64 step) {
+@send PlayingWish? wishOf(string key, f64 place, f64 step) {
 	f64 seconds = Math.isFinite(step) && step > 0.0 ? step : USUAL_STEP;
 	switch (key) {
 		case "play":

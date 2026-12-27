@@ -78,11 +78,10 @@ class OpenPlace {
 
 	/// Does what the main thread asks. `open` makes the place, for the first track.
 	@send static void answer(i64 number, @send Function<IPlayingPlace()> open, @exclusive PlaceRequest request) {
-		OpenPlace? now = OpenPlace.all.tryTake(number);
 		switch (request) {
 			case PlaceRequest.Show(track, cover, wishes, queue):
 				try {
-					OpenPlace place = now || OpenPlace(open());
+					OpenPlace place = OpenPlace.all.tryTake(number) || OpenPlace(open());
 					place.show(track, cover.tryTake(), wishes);
 					place.repeatLater(queue);
 					OpenPlace.all.put(number, place);
@@ -91,12 +90,17 @@ class OpenPlace {
 					wishes.send(PlayingWish.Failed(error.message()));
 				}
 			case PlaceRequest.Repeat:
-				if (now != null) {
-					now.repeat();
-					OpenPlace.all.put(number, now);
-				}
+				OpenPlace.sayAgain(number);
 			case PlaceRequest.End(queue):
-				break;
+				OpenPlace.all.tryTake(number); // Nobody else has it, so this ends it.
+		}
+	}
+
+	@send private static void sayAgain(i64 number) {
+		OpenPlace? place = OpenPlace.all.tryTake(number);
+		if (place != null) {
+			place.repeat();
+			OpenPlace.all.put(number, place);
 		}
 	}
 

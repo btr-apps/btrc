@@ -3,7 +3,7 @@
 import Library.Audio.{MIDIMessage, MIDITranslator};
 import Library.Audio.MIDIDevices.{MIDIBackend, MIDIDevice};
 import Library.Audio.MIDIDevices.Web.RawWebMIDI;
-import Library.Core.Concurrency.Atomic;
+import Library.Core.Concurrency.{Atomic, Mutex, ThreadBound};
 import Library.Core.Data.JSON;
 
 /// What the state of a port that is plugged in is.
@@ -22,41 +22,28 @@ MIDIPort portWith(PortMap ports, MIDIDevice device) {
 	return port;
 }
 
-/// The browser's answer to the question for its MIDI.
-class WebMIDIAnswer {
-	private const OnMIDIResult failed;
-	private const OnMIDIResult done;
-	private string error = "";
+/// What the browser calls with a port's messages. It has only the port's number, and finds the port through the place of all of them.
+OnMIDIEvent messagesFor(BoundPlace<WebMIDI> place, i64 number) {
+	return OnMIDIEvent((event) => {
+		try {
+			MutexGuard<WebMIDI>? midi = place.tryLock();
+			if (midi != null && event != null) {
+				midi.value.pass(number, event);
+			}
+		} catch (IError ignored) {}
+	});
+}
 
-	/// Gives `take` the browser's `MIDIAccess`, or null and the name of the error, such as "NotAllowedError". Nothing comes after this has
-	/// ended.
-	WebMIDIAnswer(Promised promised, Function<void(Result?, string)> take) {
-		self.failed = OnMIDIResult((reason) => {
-			try {
-				string? name = reason == null ? null : Result_name(reason);
-				@weak(self)?.fail(name || "Error");
-			} catch (IError ignored) {}
-		});
-		// This one is called in any case, since the first gives nothing on.
-		self.done = OnMIDIResult((value) => {
-			try {
-				WebMIDIAnswer? live = @weak(self);
-				if (live != null) {
-					take(live.error == "" ? value : null, live.error);
-				}
-			} catch (IError ignored) {}
-		});
-		hearResult(self.done, hearError(self.failed, promised));
-	}
-
-	private void fail(string name) {
-		self.error = name;
-	}
-
-	~WebMIDIAnswer() {
-		self.failed.close();
-		self.done.close();
-	}
+/// What the browser calls with its answer to the question for its MIDI, or with why there is none.
+OnMIDIResult answersFor(BoundPlace<WebMIDI> place, bool isError) {
+	return OnMIDIResult((value) => {
+		try {
+			MutexGuard<WebMIDI>? midi = place.tryLock();
+			if (midi != null) {
+				midi.value.noteAnswer(value, isError);
+			}
+		} catch (IError ignored) {}
+	});
 }
 
 /// A port that plays into the program.
@@ -67,22 +54,16 @@ class WebMIDISource {
 	private const MIDITranslator cable = MIDITranslator();
 	private const OnMIDIEvent played;
 
-	WebMIDISource(MIDIPort port, MIDISource source) {
+	WebMIDISource(MIDIPort port, MIDISource source, BoundPlace<WebMIDI> place, i64 number) {
 		self.port = port;
 		self.source = source;
-		self.played = OnMIDIEvent((event) => {
-			try {
-				if (event != null) {
-					@weak(self)?.pass(event);
-				}
-			} catch (IError ignored) {}
-		});
+		self.played = messagesFor(place, number);
 		hearPort(self.played, port, "midimessage", false);
 		MIDIPort_open(port);
 	}
 
 	/// The browser says when a message came on the clock that `Clock.monotonicNanos` reads in a page.
-	private void pass(MIDINews event) {
+	void pass(MIDINews event) {
 		i64 time = i64(MIDINews_timeStamp(event) * 1000000.0);
 		for byte in MIDINews_data(event).toBytes() {
 			MIDIMessage? message = self.cable.read(byte);
@@ -111,7 +92,10 @@ class WebMIDIFacts {
 /// The browser's `MIDIAccess` and the ports that the program has open, each with a number.
 class WebMIDI {
 	private const WebMIDIFacts facts;
-	private WebMIDIAnswer? asking = null;
+	private const BoundPlace<WebMIDI> place;
+	private IMIDIChanges? changes = null;
+	private OnMIDIResult? failed = null;
+	private OnMIDIResult? done = null;
 	private Result? access = null;
 	/// Why the browser has given no access, or "".
 	private string refusal = "";
@@ -120,8 +104,10 @@ class WebMIDI {
 	private Map<i64, MIDIPort> targets = {};
 	private i64 lastNumber = 0;
 
-	WebMIDI(WebMIDIFacts facts) {
+	/// `place` is where this is.
+	WebMIDI(WebMIDIFacts facts, BoundPlace<WebMIDI> place) {
 		self.facts = facts;
+		self.place = place;
 	}
 
 	/// Asks the browser for its MIDI, which asks the person, and tells `changes` when the answer is there and whenever a device comes or goes.
@@ -135,18 +121,34 @@ class WebMIDI {
 			changes.tell();
 		});
 		self.changed = changed;
+		self.changes = changes;
+		OnMIDIResult failed = answersFor(self.place, true);
+		self.failed = failed;
+		OnMIDIResult done = answersFor(self.place, false);
+		self.done = done;
 		PageOptions wanted = JSON_parse(JSON.stringify(JSONValue.Object({"sysex": JSONValue.Bool(false)})));
-		self.asking = WebMIDIAnswer(PageNavigator_requestMIDIAccess(navigator, wanted), (access, error) => {
-			WebMIDI? live = @weak(self);
-			if (live != null) {
-				live.access = access;
-				live.refusal = error;
-				if (access != null) {
-					hearPorts(changed, access, "statechange", false);
-				}
-				changes.tell();
+		hearResult(done, hearError(failed, PageNavigator_requestMIDIAccess(navigator, wanted)));
+	}
+
+	/// The browser has given its `MIDIAccess`, or an error with a name, such as "NotAllowedError". It calls once more after an error, with
+	/// nothing.
+	void noteAnswer(Result? value, bool isError) {
+		if (isError) {
+			string? name = value == null ? null : Result_name(value);
+			self.refusal = name || "Error";
+		} else if (self.refusal == "") {
+			self.access = value;
+			OnMIDIEvent? changed = self.changed;
+			if (value != null && changed != null) {
+				hearPorts(changed, value, "statechange", false);
 			}
-		});
+		}
+		self.changes?.tell();
+	}
+
+	/// A port has a message.
+	void pass(i64 number, MIDINews event) {
+		self.sources[number]?.pass(event);
 	}
 
 	/// Every device there is now. It's empty until the person has answered.
@@ -174,7 +176,7 @@ class WebMIDI {
 	/// Lets `source` have what a device plays. Returns the number of the open port.
 	i64 openInput(MIDIDevice device, MIDISource source) {
 		self.lastNumber += 1;
-		self.sources[self.lastNumber] = WebMIDISource(portWith(Result_inputs(self.needed()), device), source);
+		self.sources[self.lastNumber] = WebMIDISource(portWith(Result_inputs(self.needed()), device), source, self.place, self.lastNumber);
 		return self.lastNumber;
 	}
 
@@ -192,7 +194,7 @@ class WebMIDI {
 		MemoryRange<u8> bytes = MemoryRange.allocate<u8>(MAX_MIDI_BYTES);
 		i64 count = writeMIDIBytes(message, bytes);
 		if (port != null && count > 0) {
-			MIDIPort_send(port, bytes[0..count], f64(message.time) / 1000000.0);
+			MIDIPort_send(port, bytes.subrange(0, count), f64(message.time) / 1000000.0);
 		}
 	}
 
@@ -214,6 +216,8 @@ class WebMIDI {
 
 	~WebMIDI() {
 		self.changed?.close();
+		self.failed?.close();
+		self.done?.close();
 	}
 }
 
