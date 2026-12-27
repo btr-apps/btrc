@@ -29,7 +29,7 @@ public MemoryRange<u8> madeFont(string family, bool isBold, u16 advance) {
 	// In the order of their names, as the format wants them.
 	Vector<FontTable> tables = [
 		FontTable("OS/2", factsTable(isBold, i16(advance))), FontTable("cmap", lettersTable()), FontTable("glyf", boxesTable(i16(advance))),
-		FontTable("head", headTable(isBold, i16(advance))), FontTable("hhea", linesTable(advance)), FontTable("hmtx", widthsTable(advance)),
+		FontTable("head", headTable(isBold, i16(advance))), FontTable("hhea", linesTable(i16(advance))), FontTable("hmtx", widthsTable(advance)),
 		FontTable("loca", placesTable()), FontTable("maxp", sizesTable()), FontTable("name", namesTable(family, isBold ? "Bold" : "Regular")),
 		FontTable("post", postTable()),
 	];
@@ -125,7 +125,7 @@ ByteWriter headTable(bool isBold, i16 advance) {
 }
 
 /// `hhea`: the lines, and that one width counts for all letters.
-ByteWriter linesTable(u16 advance) {
+ByteWriter linesTable(i16 advance) {
 	return tableOf([1, 0, ASCENT, DESCENT, 0, advance, SIDE, SIDE, advance - SIDE, 1, 0, 0, 0, 0, 0, 0, 0, 1]);
 }
 

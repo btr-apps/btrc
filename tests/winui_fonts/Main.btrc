@@ -8,6 +8,10 @@ import UILook.OwnFont;
 /// DirectWrite's widths and those of WinUI differ by less than a point.
 const f64 NEAR = 1.0;
 
+f64 tenths(f64 width) {
+	return Math.round(width * 10.0) / 10.0;
+}
+
 i32 main() {
 	ConsoleOutput.useThread();
 	if (!useWinUI()) {
@@ -21,7 +25,8 @@ i32 main() {
 		if (own != null) {
 			for label in labels {
 				var (measured, wanted) = own.textWidths(label.handle) || (0.0, 0.0);
-				drawn.push(f"measured {measured:.1f}, drawn {wanted:.1f}{Math.abs(measured - wanted) < NEAR ? "" : " WRONG"}");
+				string verdict = Math.abs(measured - wanted) < NEAR ? "" : " WRONG";
+				drawn.push(f"measured {tenths(measured)}, drawn {tenths(wanted)}{verdict}");
 			}
 		}
 	});
