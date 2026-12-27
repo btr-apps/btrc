@@ -94,7 +94,7 @@ class Run:
                 if self.inputs.cc is None:
                     raise BuildError("E0900", self.no_compiler())
                 same = self.last and self.last["environment"] == self.inputs.environment and not turn
-                stamps = self.last["tools"][0] if same else {}
+                stamps = (self.last["tools"] or [{}])[0] if same else {}
                 self.unsure = self.inputs.cc[0] in stamps and all(stamp_of(path) == stamps[path] for path in stamps)
                 self.tools = self.last["tools"] if self.unsure else self.last and self.answer()
             stale, graph = self.prepare(not turn)
@@ -203,7 +203,7 @@ class Run:
             stale, graph = self.graph[0], Graph(self.graph[1])
         else:
             stale, graph = [], library and installed.begin(self) or Graph({})
-            self.begun = [node for node in graph if not node[1:] and node != ("sdkroot",)]
+            self.begun = [node for node in graph if not node[1:] and node not in {("sdkroot",), ("compiler",)}]
         self.stamp([path for _, paths in self.inputs.packages for path in paths])
         self.stamp([*self.record.get("extra_inputs", ()), *self.record.get("absent_inputs", ())])
         self.outputs = dict(self.record["outputs"])  # path -> [size, mtime, inode, digest, the node that wrote it]
@@ -220,9 +220,11 @@ class Run:
             engine.change(("file", path), self.digests.get(path))
         if self.tools:
             engine.change(("compiler",), self.tools[2])
+        elif ("compiler",) in engine.graph:
+            engine.forced.add(("compiler",))
         engine.forced.update(self.begun)
         engine.change(("sdkroot",), os.environ.get("SDKROOT", ""))
-        if (tools := engine.graph.get(("toolchain",))) and tools[0]["said"] != self.tools[1]:
+        if (tools := engine.graph.get(("toolchain",))) and (not self.tools or tools[0]["said"] != self.tools[1]):
             engine.force(("toolchain",))
         for path, entry in self.outputs.items():
             if stamp_of(path) != entry[:3]:
@@ -241,13 +243,13 @@ class Run:
             "bind entry", "libraries") for p in e[0].get(field, ())}) for field in ("deps", "absent"))
         base_files = set(self.inputs.files(self.compiles)) | set(live_extra)
         live_stamps = {p: s for p, s in self.stamps.items() if p in base_files}
-        env = (self.inputs.environment if self.compiles else
+        env = (self.inputs.environment if self.compiles or ("compiler",) in self.engine.graph else
                {"SDKROOT": os.environ.get("SDKROOT", "")} if ("sdkroot",) in self.engine.graph else {})
         record = {
             "store": str(self.store.root), "identity": self.identity, "environment": env, "target": self.target_name,
             "profile": self.profile, "compiles": self.compiles, "outputs_list": list(value.get("outputs", ())),
             "why": value.get("why", ""), "suffixes": list(self.inputs.suffixes), "roots": self.roots,
-            "list": self.inputs.files(self.compiles), "inputs": live_stamps, "tools": self.tools,
+            "list": self.inputs.files(self.compiles), "inputs": live_stamps, "tools": self.tools or [{}, "", ""],
             "watched": self.watched, "folders": self.folders, "extra_inputs": live_extra, "absent_inputs": live_absent,
             "outputs": self.outputs, "saved": time.time_ns(), "steps": [(step.stage, step.name) for step in steps],
             "diagnostics": value["diagnostics"], "executable": value["executable"], "owed": value.get("owed", ()),

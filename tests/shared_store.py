@@ -40,9 +40,31 @@ KEEP = 3  # days, since a store that stays from one run of the suite to the next
 
 def checked(store: Path, package: str, target: str, jobs: int) -> tuple[str, list[str]]:
     """Checks a package of stdlib/ for a system, whose headers SDKROOT names. Returns what it did, and its errors."""
+    pkg_root = os.path.realpath(CORE.parent / package)
+    pkg_name = tomllib.loads((Path(pkg_root) / "btrc.toml").read_text())["package"]["name"]
+    from btrc.build import LANGUAGE, Inputs
+    from btrc.program import Program
+    from btrc.queries import Start
+
+    class Package(Program):
+        def reachable(self):
+            [table] = yield [("table",)]
+            found, wanted = [], [path for path, root in table["owner"].items() if root == pkg_root]
+            while wanted:
+                found += wanted
+                yield Start(("diagnostics", path) for path in self.shown(table, wanted))
+                answers = yield [*(("scope", path) for path in wanted), *(("forms", path) for path in wanted)]
+                needed = [table["language"].get(name) for names in answers[len(wanted):] for name in names]
+                wanted = [other for other in dict.fromkeys(
+                    [*(other for scope in answers[:len(wanted)] for other in scope["visible"]), *needed])
+                    if other and other not in found]
+            return found
+
     with tempfile.TemporaryDirectory(prefix="btrc-shared-") as folder:  # a build writes beside the files
-        shutil.copytree(CORE.parent / package, copy := Path(folder, Path(package).name), ignore=shutil.ignore_patterns("build"))
-        result = build(copy, store, jobs=jobs, keep_days=KEEP, target=target, check_only=True)
+        root = os.path.realpath(folder)
+        Path(root, "btrc.toml").write_text(f'[package]\nname = "Check"\nstdlib = ["{pkg_name}"]\n')
+        inputs = Inputs(root, str(LANGUAGE), target, "", True)
+        result = Package(root, os.path.realpath(store), jobs, inputs, KEEP * 86400, None).run(time.perf_counter())
     return f"{len(result.ran())} jobs in {result.seconds:.1f} s", result.diagnostics
 
 

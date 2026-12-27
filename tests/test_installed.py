@@ -120,5 +120,88 @@ class Installed(unittest.TestCase):
         self.assertLessEqual(ran["check"], 4, ran)
 
 
+class InstalledNativeCompiler(unittest.TestCase):
+    """Installed graph with a native-binding package whose `bind entry` depends on `compiler`."""
+
+    @classmethod
+    def setUpClass(cls):
+        folder = tempfile.TemporaryDirectory(prefix="btrc-installed-native-")
+        cls.addClassCleanup(folder.cleanup)
+        cls.library = Path(folder.name).resolve() / "library"
+        cls.native_pkg = "Library.Interop.Windows" if os.name == "nt" else "Library.Interop.Posix"
+        said = installed.make(os.path.join(folder.name, "work"), str(cls.library),
+                              packages=("Library.Core", cls.native_pkg))
+        assert not said, said
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(prefix="btrc-test-native-")
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name).resolve()
+        self.package = self.root / "Hello"
+        self.package.mkdir()
+        (self.package / "btrc.toml").write_text(manifest("Hello", "Library.Core", self.native_pkg))
+        (self.package / "Program.btrc").write_text(
+            f"import {self.native_pkg}.Raw;\nvoid main() {{\n\tConsole.print(i64(1));\n}}\n"
+        )
+        environment = mock.patch.dict(os.environ, {"BTRC_SHARED_STORE": str(self.library)})
+        environment.start()
+        self.addCleanup(environment.stop)
+
+    def test_editor_with_installed_bindings_and_different_compiler_environment(self):
+        # 1. Matching ambient compiler reuses prebuilt bindings with zero bind jobs.
+        editor = ide.IdeWorkspace(self.package, self.root / "store-same")
+        self.addCleanup(editor.shutdown)
+        self.assertEqual([], editor.diagnostics("Program.btrc"))
+        ran = collections.Counter(stage for stage, _, did in editor.prog.engine.steps if did)
+        self.assertEqual(0, ran["bind"], ran)
+
+        # 2. Different ambient compiler environment (as in a Nix build sandbox) must settle cleanly,
+        #    never raising "'compiler' had its value before what it reads was settled: see FIRST".
+        with mock.patch.dict(os.environ, {"NIX_CFLAGS_COMPILE": "-DBTRC_SANDBOX_TEST=1"}):
+            sandbox_editor = ide.IdeWorkspace(self.package, self.root / "store-sandbox")
+            self.addCleanup(sandbox_editor.shutdown)
+            self.assertEqual([], sandbox_editor.diagnostics("Program.btrc"))
+            # Subsequent buffer edits and diagnostics must keep working without looping errors.
+            sandbox_editor.set_buffer("Program.btrc",
+                                      f"import {self.native_pkg}.Raw;\nvoid main() {{\n\tConsole.print(i64(2));\n}}\n")
+            self.assertEqual([], sandbox_editor.diagnostics("Program.btrc"))
+            sandbox_editor.prog.keep()
+
+        # 3. Reopening saved editor state under yet another compiler environment must also work cleanly.
+        with mock.patch.dict(os.environ, {"NIX_CFLAGS_COMPILE": "-DBTRC_SANDBOX_TEST=2"}):
+            reopened = ide.IdeWorkspace(self.package, self.root / "store-sandbox")
+            self.addCleanup(reopened.shutdown)
+            self.assertEqual([], reopened.diagnostics("Program.btrc"))
+
+        # 4. Running the editor with no C compiler on PATH must not crash `mark()`.
+        with mock.patch.dict(os.environ, {"BTRC_CC": "/nonexistent/btrc-missing-cc"}):
+            no_cc = ide.IdeWorkspace(self.package, self.root / "store-nocc")
+            self.addCleanup(no_cc.shutdown)
+            diags = no_cc.diagnostics("Program.btrc")
+            self.assertTrue(isinstance(diags, list))
+
+    def test_build_falling_back_to_installed_graph_with_different_compiler(self):
+        # First build saves state (so `self.last` is populated with `tools`).
+        store = self.root / "store-build"
+        first = build(self.package, store)
+        self.assertEqual([], first.diagnostics)
+        # Simulate an engine upgrade (`last["identity"] != self.identity`) so `prepare()` falls back to
+        # `installed.begin()` while `self.tools` is already populated for a different sandbox compiler.
+        from btrc.program import Program
+        from btrc.build import LANGUAGE, Inputs
+        with mock.patch.dict(os.environ, {"NIX_CFLAGS_COMPILE": "-DBTRC_SANDBOX_BUILD=1"}):
+            inputs = Inputs(str(self.package), str(LANGUAGE))
+            run = Program(str(self.package), str(store), 1, inputs, 30 * 86400, None)
+            orig_saved = run.saved_state
+
+            def stale_saved(target: str, profile: str):
+                saved, graph = orig_saved(target, profile)
+                return ({**saved, "identity": "stale-identity"} if saved else None), graph
+
+            run.saved_state = stale_saved
+            made = run.run(0.0)
+        self.assertEqual([], made.diagnostics)
+
+
 if __name__ == "__main__":
     unittest.main()

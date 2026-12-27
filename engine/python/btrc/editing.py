@@ -10,7 +10,7 @@ import os
 from collections.abc import Callable, Generator, Iterator
 from contextlib import contextmanager
 
-from .build import Inputs, read_target, state_path
+from .build import Inputs, read_target, stamp_of, state_path
 from .lexer import Tokens, lex
 from .program import Program
 from .queries import ACTIONS, DEPENDENCIES, DEPENDENTS, FIRST, VALUE, Engine
@@ -127,12 +127,17 @@ class OverlayProgram(Program):
         self.flags, self.link_flags = self.target.flags_for("") or [], self.target.flags_of("link", "")
         if self.state != state_path(self.package, self.target_name, STATE):
             self.load_state(self.target_name)
+        if self.inputs.cc:
+            same = self.last and self.last["environment"] == self.inputs.environment
+            stamps = (self.last["tools"] or [{}])[0] if same else {}
+            ok = self.inputs.cc[0] in stamps and all(stamp_of(path) == stamps[path] for path in stamps)
+            self.tools = self.last["tools"] if ok else None
         stale, graph = self.prepare()
         self.pool = Pool(self.store, 1, "")
         self.engine = Turns(self.rules(), graph, stale, self.pool, self.store, stops=stops)
         self.start()
         for name, path in [node for node in self.engine.graph if node[0] == "file"]:  # `start` has loaded these
-            if path not in self.digests and not os.path.exists(path):  # it came after the last start and is gone
+            if self.owned_root(path, "bindings") is None and path not in self.digests and not os.path.exists(path):
                 self.engine.change((name, path), None)
         for node in self.record.get("owed", ()):
             self.engine.force(node)
