@@ -1,0 +1,67 @@
+//! The parts of Library.Interop.Windows and Library.Interop.Web that are btrc alone, which every system runs.
+//! Written by hand.
+
+import Library.Core.Data.JSON;
+import Library.Core.Text.Locale;
+import Library.Interop.Web.WebPlatform;
+import Library.Interop.Windows.WideString;
+import Library.Testing.{Expect, Test};
+
+string fromNumbers(Vector<i64> numbers) {
+	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(numbers.length);
+	for (i64 i = 0; i < numbers.length; i += 1) {
+		bytes[i] = u8(numbers[i]);
+	}
+	return string.fromBytes(bytes, bytes.length);
+}
+
+Vector<i64> wide(string text) {
+	MemoryRange<u16> units = utf8ToWideNullTerminated(text);
+	Vector<i64> numbers = [];
+	for (i64 i = 0; i < units.length; i += 1) {
+		numbers.push(i64(units[i]));
+	}
+	return numbers;
+}
+
+/// A letter of one byte, one of two and one of three: 'A', U+00E9 and U+4E2D.
+@test void aTextGoesToWindowsAndBack() {
+	string text = fromNumbers([65, 195, 169, 228, 184, 173]);
+	Expect.equalItems(wide(text), [65, 233, 20013, 0]);
+	Expect.equal(wideToUTF8(utf8ToWideNullTerminated(text)), text);
+}
+
+/// U+1F680 has the halves D83D and DE80.
+@test void aLetterOfFourBytesHasTwoHalves() {
+	string rocket = fromNumbers([240, 159, 154, 128]);
+	Expect.equalItems(wide(rocket), [0xD83D, 0xDE80, 0]);
+	Expect.equal(wideToUTF8(utf8ToWideNullTerminated(rocket)), rocket);
+}
+
+@test void halfALetterOfWindowsComesBackAsItWas() {
+	MemoryRange<u16> half = MemoryRange.allocate<u16>(2);
+	half[0] = 0xD800;
+	Expect.equalItems(wide(wideToUTF8(half)), [0xD800, 0]);
+}
+
+@test void bytesThatAreNoTextBecomeTheReplacementCharacter() {
+	string half = "é".slice(0, 1);
+	Expect.equalItems(wide(half + half), [0xFFFD, 0xFFFD, 0]);
+	Expect.equalItems(wide(""), [0]);
+}
+
+@test void aLocaleOfAnySystemBecomesATag() {
+	Expect.equal(Locale.normalizeTag("EN_us"), "en-US");
+	Expect.equal(Locale.normalizeTag("zh_Hans_cn"), "zh-Hans-CN");
+	Expect.equal(Locale.normalizeTag("de_DE_x_FOO"), "de-DE-x-foo");
+	Expect.equal(Locale.normalizeTag("x_ab_cd"), "x-ab-cd");
+}
+
+@test void thePowerOfABrowserIsAPlainValue() {
+	Expect.isTrue(WebPowerState(true, 90).charging);
+}
+
+/// The modules at the top of Library.Core are there without an import. This one is in a folder.
+@test void aModuleInAFolderIsThereWithAnImport() {
+	Expect.equal(JSON.stringify(JSONValue.Int(42)), "42");
+}

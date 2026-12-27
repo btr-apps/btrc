@@ -1,0 +1,309 @@
+//! JPEG files, made by hand from the rules of the format (ITU T.81): a plain transform, plain tables, and divisors that are all 1.
+
+import Library.Core.Bytes.ByteWriter;
+import ImageTests.MadeBytes;
+
+/// The values of one component of an image, and how many of its samples are on the space of one of the others across and down.
+struct Plane {
+	public const i64 width;
+	public const i64 height;
+	public const i64 across;
+	public const i64 down;
+	public const Vector<i64> values;
+
+	public Plane(i64 width, i64 height, Function<i64(i64, i64)> at, i64 across = 1, i64 down = 1) {
+		self.width = width;
+		self.height = height;
+		self.across = across;
+		self.down = down;
+		Vector<i64> values = Vector<i64>(width * height);
+		for (i64 y = 0; y < height; y += 1) {
+			for (i64 x = 0; x < width; x += 1) {
+				values.push(at(x, y));
+			}
+		}
+		self.values = values;
+	}
+
+	/// The value there. Beyond the plane, its edges go on.
+	public i64 at(i64 x, i64 y) {
+		return self.values[Math.min(y, self.height - 1) * self.width + Math.min(x, self.width - 1)];
+	}
+}
+
+/// A plane of one value.
+Plane flat(i64 width, i64 height, i64 value = 128, i64 across = 1, i64 down = 1) {
+	return Plane(width, height, (_x, _y) => value, across, down);
+}
+
+MemoryRange<u8> segment(i64 marker, const MemoryRange<u8> content) {
+	return joined([bytesOf([255, marker]), be16([content.length + 2]), content]);
+}
+
+MemoryRange<u8> adobe(i64 transform) {
+	return segment(0xEE, joined(["Adobe".toBytes(), be16([100, 0, 0]), bytesOf([transform])]));
+}
+
+MemoryRange<u8> jpegProfile(const MemoryRange<u8> profile) {
+	return segment(0xE2, joined(["ICC_PROFILE\0".toBytes(), bytesOf([1, 1]), profile]));
+}
+
+/// The places of a block's 64 coefficients in the order of a file: along the diagonals, every other one upwards.
+Vector<i64> zigzag() {
+	Vector<i64> order = [];
+	for (i64 diagonal = 0; diagonal < 15; diagonal += 1) {
+		for (i64 k = 0; k <= diagonal; k += 1) {
+			i64 y = diagonal % 2 == 1 ? k : diagonal - k;
+			i64 x = diagonal - y;
+			if (x < 8 && y < 8) {
+				order.push(y * 8 + x);
+			}
+		}
+	}
+	return order;
+}
+
+/// The bits of a scan. A byte of 255 has a 0 after it.
+class ScanBits {
+	public ByteWriter out = ByteWriter();
+	private i64 last = 0;
+	private i64 count = 0;
+
+	ScanBits() {}
+
+	void add(i64 value, i64 size) {
+		for (i64 k = size - 1; k >= 0; k -= 1) {
+			self.last = self.last * 2 + (value >> k & 1);
+			self.count += 1;
+			if (self.count == 8) {
+				self.out.writeU8(u8(self.last));
+				if (self.last == 255) {
+					self.out.writeU8(0);
+				}
+				self.last = 0;
+				self.count = 0;
+			}
+		}
+	}
+
+	/// Fills the last byte with ones.
+	void end() {
+		while (self.count > 0) {
+			self.add(1, 1);
+		}
+	}
+
+	/// The number of bits that a coefficient takes.
+	static i64 sizeOf(i64 value) {
+		i64 size = 0;
+		while (Math.abs(value) >> size > 0) {
+			size += 1;
+		}
+		return size;
+	}
+
+	void coefficient(i64 value, i64 size) {
+		self.add(value > 0 ? value : value + (1 << size) - 1, size);
+	}
+}
+
+/// How a file is stored.
+struct JPEGLayout {
+	/// One scan with the first coefficients, and then one with the others of each component.
+	public bool progressive = false;
+	/// How many units there are between two restart markers.
+	public i64 restart = 0;
+}
+
+/// Makes one file.
+class JPEGMaker {
+	private const Vector<Plane> planes;
+	private const JPEGLayout layout;
+	private const Vector<i64> order = zigzag();
+	private Vector<f64> cosines = [];
+
+	JPEGMaker(Vector<Plane> planes, JPEGLayout layout) {
+		self.planes = planes;
+		self.layout = layout;
+		for (i64 u = 0; u < 8; u += 1) {
+			for (i64 x = 0; x < 8; x += 1) {
+				self.cosines.push((u == 0 ? Math.sqrt(0.125) : 0.5) * Math.cos(f64((2 * x + 1) * u) * Math.pi() / 16.0));
+			}
+		}
+	}
+
+	/// The coefficients of a block in the order of the file, in steps of 1 (T.81, A.3.3).
+	private Vector<i64> coefficients(Plane plane, i64 blockX, i64 blockY) {
+		Vector<f64> rows = [];
+		for (i64 y = 0; y < 8; y += 1) {
+			for (i64 u = 0; u < 8; u += 1) {
+				f64 sum = 0.0;
+				for (i64 x = 0; x < 8; x += 1) {
+					sum += f64(plane.at(blockX * 8 + x, blockY * 8 + y) - 128) * self.cosines[u * 8 + x];
+				}
+				rows.push(sum);
+			}
+		}
+		Vector<i64> out = [];
+		for place in self.order {
+			f64 sum = 0.0;
+			for (i64 y = 0; y < 8; y += 1) {
+				sum += rows[y * 8 + place % 8] * self.cosines[place / 8 * 8 + y];
+			}
+			out.push(i64(Math.round(sum)));
+		}
+		return out;
+	}
+
+	/// The code of a run of zeros and the size of the number after it: all have eight bits, and `tables` lists them in this order.
+	private static i64 codeOf(i64 run, i64 size) {
+		return size == 0 ? run : 16 + run * 10 + size - 1;
+	}
+
+	private void others(ScanBits bits, Vector<i64> block) {
+		i64 run = 0;
+		for (i64 k = 1; k < 64; k += 1) {
+			if (block[k] == 0) {
+				run += 1;
+				continue;
+			}
+			while (run > 15) {
+				bits.add(JPEGMaker.codeOf(15, 0), 8);
+				run -= 16;
+			}
+			i64 size = ScanBits.sizeOf(block[k]);
+			bits.add(JPEGMaker.codeOf(run, size), 8);
+			bits.coefficient(block[k], size);
+			run = 0;
+		}
+		if (run > 0) {
+			bits.add(0, 8);
+		}
+	}
+
+	/// A scan over the blocks of one component, or over those of all of them if `only` is below 0.
+	private MemoryRange<u8> scan(i64 only, bool hasFirst, bool hasOthers, const MemoryRange<u8> header) {
+		ByteWriter out = ByteWriter();
+		out.writeBytes(segment(0xDA, header));
+		i64 across = only < 0 ? 1 : (self.planes[only].width + 7) / 8;
+		i64 down = only < 0 ? 1 : (self.planes[only].height + 7) / 8;
+		if (only < 0) {
+			i64 mostAcross = 1;
+			i64 mostDown = 1;
+			for plane in self.planes {
+				mostAcross = Math.max(mostAcross, plane.across);
+				mostDown = Math.max(mostDown, plane.down);
+			}
+			across = (self.planes[0].width + 8 * mostAcross - 1) / (8 * mostAcross);
+			down = (self.planes[0].height + 8 * mostDown - 1) / (8 * mostDown);
+		}
+		Vector<i64> before = [0, 0, 0, 0];
+		ScanBits bits = ScanBits();
+		for (i64 unit = 0; unit < across * down; unit += 1) {
+			if (self.layout.restart > 0 && unit > 0 && unit % self.layout.restart == 0) {
+				bits.end();
+				bits.out.writeU8(255);
+				bits.out.writeU8(u8(0xD0 + (unit / self.layout.restart - 1) % 8));
+				before = [0, 0, 0, 0];
+			}
+			for (i64 c = Math.max(only, 0); c < (only < 0 ? self.planes.length : only + 1); c += 1) {
+				Plane plane = self.planes[c];
+				i64 blocks = only < 0 ? plane.across * plane.down : 1;
+				for (i64 n = 0; n < blocks; n += 1) {
+					i64 x = only < 0 ? unit % across * plane.across + n % plane.across : unit % across;
+					i64 y = only < 0 ? unit / across * plane.down + n / plane.across : unit / across;
+					Vector<i64> block = self.coefficients(plane, x, y);
+					if (hasFirst) {
+						i64 more = block[0] - before[c];
+						before[c] = block[0];
+						i64 size = ScanBits.sizeOf(more);
+						bits.add(size, 4);
+						bits.coefficient(more, size);
+					}
+					if (hasOthers) {
+						self.others(bits, block);
+					}
+				}
+			}
+		}
+		bits.end();
+		out.writeBytes(bits.out.toMemoryRange());
+		return out.toMemoryRange();
+	}
+
+	MemoryRange<u8> file(Vector<const MemoryRange<u8>> segments, Vector<i64> ids) {
+		i64 count = self.planes.length;
+		Vector<i64> every = [count];
+		Vector<i64> frame = [count];
+		for (i64 c = 0; c < count; c += 1) {
+			every.push(ids[c]);
+			every.push(0);
+			frame.push(ids[c]);
+			frame.push(self.planes[c].across * 16 + self.planes[c].down);
+			frame.push(0);
+		}
+		Vector<i64> divisors = [0];
+		divisors.resize(65, 1);
+		Vector<i64> firstSizes = [0, 0, 0, 0, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+		for (i64 size = 0; size < 12; size += 1) {
+			firstSizes.push(size);
+		}
+		Vector<i64> otherSizes = [16, 0, 0, 0, 0, 0, 0, 0, 176, 0, 0, 0, 0, 0, 0, 0, 0];
+		for (i64 run = 0; run < 16; run += 1) {
+			otherSizes.push(run * 16);
+		}
+		for (i64 run = 0; run < 16; run += 1) {
+			for (i64 size = 1; size < 11; size += 1) {
+				otherSizes.push(run * 16 + size);
+			}
+		}
+		Vector<const MemoryRange<u8>> parts = [bytesOf([255, 0xD8])];
+		parts.extend(segments);
+		parts.push(segment(0xDB, bytesOf(divisors)));
+		parts.push(segment(self.layout.progressive ? 0xC2 : 0xC0, joined([
+			bytesOf([8]), be16([self.planes[0].height, self.planes[0].width]), bytesOf(frame),
+		])));
+		parts.push(segment(0xC4, bytesOf(firstSizes)));
+		parts.push(segment(0xC4, bytesOf(otherSizes)));
+		if (self.layout.restart > 0) {
+			parts.push(segment(0xDD, be16([self.layout.restart])));
+		}
+		if (self.layout.progressive) {
+			parts.push(self.scan(-1, true, false, joined([bytesOf(every), zeros(3)])));
+			for (i64 c = 0; c < count; c += 1) {
+				parts.push(self.scan(c, false, true, bytesOf([1, ids[c], 0, 1, 63, 0])));
+			}
+		} else {
+			parts.push(self.scan(-1, true, true, joined([bytesOf(every), bytesOf([0, 63, 0])])));
+		}
+		parts.push(bytesOf([255, 0xD9]));
+		return joined(parts);
+	}
+}
+
+/// A file of these components, whose first one has the size of the image. `segments` come first in it.
+MemoryRange<u8> jpeg(Vector<Plane> planes, JPEGLayout layout = JPEGLayout(), Vector<const MemoryRange<u8>> segments = [], Vector<i64> ids = [1, 2, 3]) {
+	return JPEGMaker(planes, layout).file(segments, ids);
+}
+
+/// Where the restart markers of a file are.
+Vector<i64> restartsOf(const MemoryRange<u8> file) {
+	Vector<i64> found = [];
+	for (i64 at = 0; at + 1 < file.length; at += 1) {
+		if (file[at] == 255 && file[at + 1] >= 0xD0 && file[at + 1] <= 0xD7) {
+			found.push(at);
+		}
+	}
+	return found;
+}
+
+/// Where the scans of a file begin.
+Vector<i64> scansOf(const MemoryRange<u8> file) {
+	Vector<i64> found = [];
+	for (i64 at = 0; at + 1 < file.length; at += 1) {
+		if (file[at] == 255 && file[at + 1] == 0xDA) {
+			found.push(at);
+		}
+	}
+	return found;
+}
