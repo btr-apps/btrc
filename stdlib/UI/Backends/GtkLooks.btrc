@@ -5,13 +5,13 @@
 
 import Library.Geometry.Rect;
 import Library.Image.Color;
+import Library.System.Env;
 import Library.UI.Backends.{GtkLibrary, GtkProgram, GtkText};
 import Library.UI.ControlCatalog;
 import Library.UI.Layout.{FormLook, ViewLook};
 import Library.UI.MaterialCatalog;
 import Library.UI.Gtk.RawGtk;
-import Library.UI.Theme;
-import Library.UI.ThemeCatalog;
+import Library.UI.{Person, Theme, ThemeCatalog};
 
 /// GTK's priority for the style sheet of an app.
 const u32 APP_PRIORITY = 600;
@@ -197,8 +197,13 @@ string controlSheet() {
 		"levelbar.btrc block.normal { background-color: @accent_bg_color; }",
 		"levelbar.btrc block.warning { background-color: @warning_bg_color; }",
 		"levelbar.btrc block.critical { background-color: @error_bg_color; }",
-		".btrc-sidebar { background-color: @sidebar_bg_color; }",
-		".btrc-toolbar { background-color: @headerbar_bg_color; }",
+		"button.btrc.circular { min-width: 36px; min-height: 36px; padding: 0; }",
+		"button.btrc.link { color: @accent_color; padding: 2px 4px; }",
+		"separator.btrc { min-width: 1px; min-height: 1px; background-color: alpha(currentColor, 0.12); }",
+		"entry.btrc.error, spinbutton.btrc.error { box-shadow: inset 0 0 0 1px @error_color; }",
+		".btrc-range { min-height: 24px; }",
+		".btrc-sidebar { background-color: alpha(@sidebar_bg_color, 0.96); }",
+		".btrc-toolbar { background-color: alpha(@headerbar_bg_color, 0.94); border-bottom: 1px solid alpha(currentColor, 0.10); }",
 		// Inside the edges, since a view above it in the tree may cut off what is outside.
 		".btrc-focus { outline: 2px solid alpha(@accent_color, 0.5); outline-offset: -2px; }",
 		".btrc-shade { color: @shade_color; }",
@@ -206,8 +211,15 @@ string controlSheet() {
 		"expander-widget.btrc > box > title { padding: 0 4px; }",
 		".btrc-over-header { background-color: black; }",
 		".btrc-popover { background-color: @popover_bg_color; color: @popover_fg_color; border-radius: 15px; box-shadow: 0 1px 5px 1px alpha(black, 0.09), 0 2px 14px 3px alpha(black, 0.05), 0 0 0 1px alpha(black, 0.05); }",
+		".btrc-teaching { background-color: @popover_bg_color; color: @popover_fg_color; border-radius: 12px; box-shadow: 0 2px 12px alpha(black, 0.16), 0 0 0 2px @accent_color; }",
 		".btrc-sheet { background-color: @dialog_bg_color; color: @dialog_fg_color; border-radius: 15px; box-shadow: 0 3px 9px 1px alpha(black, 0.5), 0 0 0 1px alpha(black, 0.15); }",
-		".btrc-osd { background-color: alpha(@popover_bg_color, 0.92); color: @popover_fg_color; border-radius: 12px; }",
+		".btrc-osd { background-color: alpha(@popover_bg_color, 0.92); color: @popover_fg_color; border-radius: 12px; box-shadow: 0 2px 10px alpha(black, 0.18), 0 0 0 1px alpha(currentColor, 0.08); }",
+		".btrc-notice-toast { background-color: @popover_bg_color; color: @popover_fg_color; border-radius: 999px; padding: 6px 14px; box-shadow: 0 3px 12px alpha(black, 0.25), 0 0 0 1px alpha(currentColor, 0.12); }",
+		".btrc-notice-banner { background-color: alpha(@accent_bg_color, 0.14); color: @window_fg_color; border-radius: 10px; box-shadow: inset 0 0 0 1px alpha(@accent_color, 0.35); }",
+		".btrc-solid .btrc-sidebar { background-color: @sidebar_bg_color; }",
+		".btrc-solid .btrc-toolbar { background-color: @headerbar_bg_color; }",
+		".btrc-solid .btrc-osd { background-color: @popover_bg_color; }",
+		".btrc-solid .btrc-notice-banner { background-color: @card_bg_color; }",
 	], "\n");
 }
 
@@ -219,7 +231,7 @@ string contrastSheet(bool isOld) {
 }
 
 /// The class of a container with `material`, or "" for none.
-string materialClass(ControlKind kind, MaterialKind material) {
+public string materialClass(ControlKind kind, MaterialKind material) {
 	switch (material) {
 		case MaterialKind.None:
 			return kind == ControlKind.Toolbar ? "btrc-toolbar" : kind == ControlKind.Popover ? "btrc-popover" : kind == ControlKind.Dialog ? "btrc-sheet" : "";
@@ -507,6 +519,23 @@ class GtkLooks {
 		return wantsLess || !flagOf(settings, "gtk-enable-animations");
 	}
 
+	/// Whether surfaces should stay opaque: true in high contrast or when transparency reduction is requested.
+	static bool reducesTransparency() {
+		return GtkLooks.systemTheme() == ThemeMode.HighContrast || Env.getBool("GTK_REDUCE_TRANSPARENCY", false);
+	}
+
+	/// Whether the system desktop font is configured at semibold/bold weight (`>= 600`).
+	static bool prefersBoldText() {
+		GtkObject settings = need(gtk_settings_get_for_display(Gtk.display()), "gtk_settings_get_for_display");
+		GtkFontWords? desc = pango_font_description_from_string(wordsOf(settings, "gtk-font-name"));
+		return desc != null && pango_font_description_get_weight(desc) >= 600;
+	}
+
+	/// The default reading direction of GTK widgets on this desktop.
+	static Direction textDirection() {
+		return gtk_widget_get_default_direction() == code(GTK_TEXT_DIR_RTL()) ? Direction.RightToLeft : Direction.LeftToRight;
+	}
+
 	/// Shows the program light, dark or with a high contrast. As long as that is the system's own setting, it follows the system.
 	void setTheme(ThemeMode mode) {
 		self.mode = mode;
@@ -554,13 +583,13 @@ string themeRules(Theme theme, ThemeMode mode) {
 		rules.push(f".btrc-ground \{ background-color: {cssColor(ground)}; \}");
 	}
 	if (text != null) {
-		rules.push(f".btrc-ground, .btrc-ground .card, .btrc-popover, .btrc-sheet, .btrc-osd, .btrc-ground bottom-sheet > sheet \{ color: {cssColor(text)}; \}");
+		rules.push(f".btrc-ground, .btrc-ground .card, .btrc-popover, .btrc-teaching, .btrc-sheet, .btrc-osd, .btrc-notice-banner, .btrc-ground bottom-sheet > sheet \{ color: {cssColor(text)}; \}");
 	}
 	if (surface != null) {
 		rules.push(f".btrc-sidebar, .btrc-toolbar \{ background-color: {cssColor(surface)}; \}");
 	}
 	if (raised != null) {
-		rules.push(f".btrc-ground .card, .btrc-popover, .btrc-sheet, .btrc-osd, .btrc-ground bottom-sheet > sheet \{ background-color: {cssColor(raised)}; \}");
+		rules.push(f".btrc-ground .card, .btrc-popover, .btrc-teaching, .btrc-sheet, .btrc-osd, .btrc-notice-banner, .btrc-ground bottom-sheet > sheet \{ background-color: {cssColor(raised)}; \}");
 	}
 	if (border != null) {
 		rules.push(f".btrc-line-above \{ box-shadow: inset 0 1px {cssColor(border)}; \}");

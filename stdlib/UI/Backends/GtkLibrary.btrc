@@ -81,6 +81,8 @@ public class Gtk {
 	private static bool foundToggleGroup = false;
 	private static bool foundSheet = false;
 	private static bool foundAlertDialog = false;
+	private static bool foundAnnounce = false;
+	private static bool foundCalendarSet = false;
 	/// Why GTK can't be used, once that is known.
 	private static GtkProblem problem = GtkProblem.NotTried;
 
@@ -107,6 +109,16 @@ public class Gtk {
 	/// Whether libadwaita has its dialog for questions, which is new in 1.5.
 	static bool hasAlertDialog() {
 		return Gtk.foundAlertDialog;
+	}
+
+	/// Whether GTK has live screen-reader announcements (`gtk_accessible_announce`, new in 4.14).
+	static bool hasAnnounce() {
+		return Gtk.foundAnnounce;
+	}
+
+	/// Whether `GtkCalendar` has year/month/day setters (new in 4.14).
+	static bool hasCalendarSet() {
+		return Gtk.foundCalendarSet;
 	}
 
 	/// Whether GTK is at least 4.`minor`. Only for a GTK that is open.
@@ -168,6 +180,8 @@ public class Gtk {
 		Gtk.foundToggleGroup = RawGtkLibrary.has(RawGtkFunction.adw_toggle_group_new);
 		Gtk.foundSheet = RawGtkLibrary.has(RawGtkFunction.adw_bottom_sheet_new);
 		Gtk.foundAlertDialog = RawGtkLibrary.has(RawGtkFunction.adw_alert_dialog_new);
+		Gtk.foundAnnounce = RawGtkLibrary.has(RawGtkFunction.gtk_accessible_announce);
+		Gtk.foundCalendarSet = RawGtkLibrary.has(RawGtkFunction.gtk_calendar_set_year);
 		if (Gtk.foundAdwaita) {
 			adw_init();
 		}

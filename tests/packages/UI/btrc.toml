@@ -44,4 +44,4 @@ modules = [
 
 [[platform.modules]]
 os = ["linux"]
-modules = ["LinuxTrayProtocolTest.btrc"]
+modules = ["LinuxTrayProtocolTest.btrc", "LinuxGtkQtCraftTest.btrc"]

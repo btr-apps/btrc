@@ -100,8 +100,8 @@ class ShownMenu {
 		string command = row.name;
 		self.names[command] = name;
 		var (canRun, isOn) = menu.stateOf(command);
-		// Only a row that is on has a state, or GTK would draw an empty box beside every other one.
-		GtkVariant? state = isOn ? g_variant_new_boolean(1) : null;
+		// A checkable or active row gets a boolean state so GTK renders native GNOME checkmarks.
+		GtkVariant? state = row.isCheckable || isOn ? g_variant_new_boolean(isOn ? 1 : 0) : null;
 		GtkObject action = need(state != null ? g_simple_action_new_stateful(name, state) : g_simple_action_new(name), "g_simple_action_new");
 		g_simple_action_set_enabled(action, canRun ? 1 : 0);
 		self.handlers.push(KeptHandler(GtkHandler.tell(action, "activate", () => {

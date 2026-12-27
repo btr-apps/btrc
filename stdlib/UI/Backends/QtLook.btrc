@@ -5,15 +5,17 @@ import Library.Core.Collections.Handle;
 import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
 import Library.Interop.Qt.{Qt, QtLetters};
+import Library.System.Env;
+import Library.UI.Backends.QtPictures;
 import Library.UI.ControlCatalog;
+import Library.UI.Input.Cursor;
 import Library.UI.Inspection;
 import Library.UI.Layout.{FormLook, ViewLook};
 import Library.UI.MaterialCatalog;
+import Library.UI.{Person, Theme, ThemeCatalog};
 import Library.UI.Qt.{Classes, Raw};
 import Library.UI.Services.AppFonts;
-import Library.UI.Theme;
-import Library.UI.ThemeCatalog;
-import Library.UI.Tree.ViewTree;
+import Library.UI.Tree.{NodeExtras, ViewTree};
 import Library.UI.View.View;
 
 /// The oldest Qt that an app can use: the one of Debian 12 and Ubuntu 24.04. This file does without what came later, where Qt hasn't got it.
@@ -30,11 +32,15 @@ const f64 STRONG_LINE_PART = 0.6;
 const u32 BREEZE_LIGHT_WINDOW = 0xFFEFF0F1;
 const u32 BREEZE_LIGHT_TEXT = 0xFF232629;
 const u32 BREEZE_LIGHT_VIEW = 0xFFFFFFFF;
+const u32 BREEZE_LIGHT_ALT = 0xFFF7F7F7;
 const u32 BREEZE_LIGHT_BUTTON = 0xFFFCFCFC;
+const u32 BREEZE_LIGHT_PLACEHOLDER = 0xFF6E7378;
 const u32 BREEZE_DARK_WINDOW = 0xFF202326;
 const u32 BREEZE_DARK_TEXT = 0xFFFCFCFC;
 const u32 BREEZE_DARK_VIEW = 0xFF141618;
+const u32 BREEZE_DARK_ALT = 0xFF1B1E20;
 const u32 BREEZE_DARK_BUTTON = 0xFF292C30;
+const u32 BREEZE_DARK_PLACEHOLDER = 0xFFA1A9B1;
 const u32 BREEZE_ACCENT = 0xFF3DAEE9;
 /// The contrast that a text needs with what is behind it (WCAG 2.2, level AA).
 const f64 LEAST_CONTRAST = 4.5;
@@ -170,13 +176,13 @@ class QtColors {
 		if (isOther == false) {
 			return found;
 		}
-		return self.isDark == true ? self.breeze(BREEZE_DARK_WINDOW, BREEZE_DARK_TEXT, BREEZE_DARK_VIEW, BREEZE_DARK_BUTTON) : self.breeze(BREEZE_LIGHT_WINDOW, BREEZE_LIGHT_TEXT, BREEZE_LIGHT_VIEW, BREEZE_LIGHT_BUTTON);
+		return self.isDark == true ? self.breeze(BREEZE_DARK_WINDOW, BREEZE_DARK_TEXT, BREEZE_DARK_VIEW, BREEZE_DARK_ALT, BREEZE_DARK_BUTTON, BREEZE_DARK_PLACEHOLDER) : self.breeze(BREEZE_LIGHT_WINDOW, BREEZE_LIGHT_TEXT, BREEZE_LIGHT_VIEW, BREEZE_LIGHT_ALT, BREEZE_LIGHT_BUTTON, BREEZE_LIGHT_PLACEHOLDER);
 	}
 
 	/// A palette with these colors. Qt works out the others from them, such as those of the edges and of what is disabled.
-	private QPalette breeze(u32 window, u32 text, u32 view, u32 button) {
+	private QPalette breeze(u32 window, u32 text, u32 view, u32 altView, u32 button, u32 placeholder) {
 		QPalette made = makeQPalette(self.qt, makeQColor(self.qt, button), makeQColor(self.qt, window));
-		for each in [(QPaletteColorRole.WindowText, text), (QPaletteColorRole.Text, text), (QPaletteColorRole.ButtonText, text), (QPaletteColorRole.ToolTipText, text), (QPaletteColorRole.ToolTipBase, view), (QPaletteColorRole.Base, view), (accentRole(self.qt), BREEZE_ACCENT), (QPaletteColorRole.Highlight, BREEZE_ACCENT), (QPaletteColorRole.HighlightedText, BREEZE_LIGHT_VIEW)] {
+		for each in [(QPaletteColorRole.WindowText, text), (QPaletteColorRole.Text, text), (QPaletteColorRole.ButtonText, text), (QPaletteColorRole.ToolTipText, text), (QPaletteColorRole.ToolTipBase, view), (QPaletteColorRole.Base, view), (QPaletteColorRole.AlternateBase, altView), (QPaletteColorRole.PlaceholderText, placeholder), (accentRole(self.qt), BREEZE_ACCENT), (QPaletteColorRole.Highlight, BREEZE_ACCENT), (QPaletteColorRole.HighlightedText, BREEZE_LIGHT_VIEW)] {
 			var (role, color) = each;
 			for group in [QPaletteColorGroup.Active, QPaletteColorGroup.Inactive] {
 				made.setBrush(group, role, self.brushOf(colorIn(color)));
@@ -328,7 +334,7 @@ class QtColors {
 		QImage drawn = card.grab(qRectOf(0, 0, 96, 64)).toImage();
 		i32 width = drawn.width();
 		i32 height = drawn.height();
-		bool isAcross = kind == ControlKind.Switch;
+		bool isAcross = kind == ControlKind.Switch || kind == ControlKind.Button || kind == ControlKind.Picker;
 		i32 end = isAcross ? width : height;
 		bool hasBegun = false;
 		for (i32 i = 0; i < end; i += 1) {
@@ -399,8 +405,8 @@ class QtColors {
 }
 
 /// Whether only a line that the style draws shows where a control of `kind` is.
-bool isInLine(ControlKind kind) {
-	return kind == ControlKind.TextField || kind == ControlKind.SearchField || kind == ControlKind.Switch || kind == ControlKind.Slider;
+bool isInLine(ControlKind kind, ThemeMode mode = ThemeMode.Light) {
+	return kind == ControlKind.TextField || kind == ControlKind.SearchField || kind == ControlKind.NumberField || kind == ControlKind.DateField || kind == ControlKind.Switch || kind == ControlKind.Slider || mode == ThemeMode.HighContrast && (kind == ControlKind.Button || kind == ControlKind.Picker);
 }
 
 /// A control of `kind` with nothing in it, inside of `card`.
@@ -410,6 +416,12 @@ QWidget sampleOf(Qt qt, ControlKind kind, QWidget card) {
 	}
 	if (kind == ControlKind.Slider) {
 		return makeQSlider(qt, QtOrientation.Horizontal, card);
+	}
+	if (kind == ControlKind.Button) {
+		return makeQPushButton(qt, card);
+	}
+	if (kind == ControlKind.Picker) {
+		return makeQComboBox(qt, card);
 	}
 	return makeQLineEdit(qt, card);
 }
@@ -629,27 +641,85 @@ struct QtBoxLook {
 	bool isSeen { get => self.fill != null || self.line != null && self.width > 0.0; }
 }
 
+/// Whether surfaces should stay opaque on Qt (high contrast or explicit transparency reduction).
+bool reducesTransparencyQt(Qt qt, QtSupport support) {
+	return desktopTheme(qt, support) == ThemeMode.HighContrast || Env.getBool("QT_REDUCE_TRANSPARENCY", false);
+}
+
+/// The desktop reading direction reported by Qt.
+Direction qtDirection(Qt qt) {
+	return QGuiApplication.layoutDirection(qt) == QtLayoutDirection.RightToLeft ? Direction.RightToLeft : Direction.LeftToRight;
+}
+
+/// Maps `cursor` to a native Qt `QCursor` (standard `Qt::CursorShape` or pixmap cursor with hotspot).
+QCursor qtCursorOf(Qt qt, Cursor cursor) {
+	switch (cursor) {
+		case Cursor.Default:
+			return makeQCursor(qt, QtCursorShape.ArrowCursor);
+		case Cursor.Pointer:
+			return makeQCursor(qt, QtCursorShape.PointingHandCursor);
+		case Cursor.Text:
+			return makeQCursor(qt, QtCursorShape.IBeamCursor);
+		case Cursor.Crosshair:
+			return makeQCursor(qt, QtCursorShape.CrossCursor);
+		case Cursor.Move:
+			return makeQCursor(qt, QtCursorShape.SizeAllCursor);
+		case Cursor.Grab:
+			return makeQCursor(qt, QtCursorShape.OpenHandCursor);
+		case Cursor.Grabbing:
+			return makeQCursor(qt, QtCursorShape.ClosedHandCursor);
+		case Cursor.ResizeSideways:
+			return makeQCursor(qt, QtCursorShape.SizeHorCursor);
+		case Cursor.ResizeUpDown:
+			return makeQCursor(qt, QtCursorShape.SizeVerCursor);
+		case Cursor.ResizeNWSE:
+			return makeQCursor(qt, QtCursorShape.SizeFDiagCursor);
+		case Cursor.ResizeNESW:
+			return makeQCursor(qt, QtCursorShape.SizeBDiagCursor);
+		case Cursor.NotAllowed:
+			return makeQCursor(qt, QtCursorShape.ForbiddenCursor);
+		case Cursor.Wait:
+			return makeQCursor(qt, QtCursorShape.WaitCursor);
+		case Cursor.Custom(image, hotspot):
+			return makeQCursorWithPixmap(qt, QPixmap.fromImage(qt, qImageOf(qt, image), 0), i32(Math.round(hotspot.x)), i32(Math.round(hotspot.y)));
+	}
+}
+
 /// The box of `node`, from what the app has said of it and what it is.
-QtBoxLook qtBoxOf(ViewTree tree, Handle<View> node, ControlKind kind, QtColors colors) {
+QtBoxLook qtBoxOf(ViewTree tree, Handle<View> node, ControlKind kind, QtColors colors, bool lessTransparency = false) {
 	Color? fill = tree.backgroundOf(node);
 	Color? line = tree.borderColorOf(node);
 	f64 width = tree.borderWidthOf(node);
 	f64 radius = tree.cornerRadiusOf(node);
 	MaterialKind material = tree.materialOf(node);
 	if (material != MaterialKind.None) {
-		// Breeze has no glass, so what lies over other views is solid there.
-		fill = fill || colors.of(Ink.Elevated);
+		Color base = material == MaterialKind.Sidebar || material == MaterialKind.Toolbar ? colors.of(Ink.Surface) : colors.of(Ink.Elevated);
+		if (fill == null) {
+			bool solid = lessTransparency || colors.mode == ThemeMode.HighContrast;
+			u8 alpha = solid ? 255 : material == MaterialKind.HUD || material == MaterialKind.Overlay ? 236 : 244;
+			fill = Color(base.r, base.g, base.b, alpha);
+		}
 		line = line || colors.of(Ink.Border);
 		width = Math.max(1.0, width);
 	}
-	if (kind == ControlKind.Surface) {
+	if (kind == ControlKind.Surface || kind == ControlKind.Toolbar) {
 		fill = fill || colors.of(Ink.Surface);
-	} else if (kind == ControlKind.Toolbar) {
-		fill = fill || colors.of(Ink.Surface);
-	} else if (kind == ControlKind.Popover || kind == ControlKind.Dialog) {
+	} else if (kind == ControlKind.Popover) {
+		bool teach = anchorOf(tree, node).isTeaching == true;
+		fill = fill || colors.of(Ink.Elevated);
+		line = line || colors.of(teach ? Ink.Accent : Ink.Border);
+		width = Math.max(teach ? 2.0 : 1.0, width);
+		radius = radius > 0.0 ? radius : (teach ? 8.0 : BREEZE_CORNER);
+	} else if (kind == ControlKind.Dialog) {
 		fill = fill || colors.of(Ink.Surface);
 		line = line || colors.of(Ink.Border);
 		width = Math.max(1.0, width);
+	} else if (kind == ControlKind.Notice) {
+		bool isBanner = noticeOf(tree, node).kind == NoticeKind.Banner;
+		fill = fill || colors.of(Ink.Elevated);
+		line = line || colors.of(isBanner ? Ink.Accent : Ink.Border);
+		width = Math.max(1.0, width);
+		radius = radius > 0.0 ? radius : (isBanner ? BREEZE_CORNER : 16.0);
 	} else if (kind == ControlKind.Section) {
 		// The rows of a group stand on one card, as in the settings of Plasma.
 		fill = fill || colors.of(Ink.Elevated);

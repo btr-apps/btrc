@@ -2,7 +2,7 @@
 
 import Library.Geometry.{Point, Rect};
 import Library.System.Env;
-import Library.UI.Backends.{GtkLibrary, GtkPlacing, GtkProgram, GtkSheet, GtkSignals};
+import Library.UI.Backends.{GtkLibrary, GtkPlacing, GtkProgram, GtkSheet, GtkSignals, UIBackend};
 import Library.UI.FrameBuffer;
 import Library.UI.Gtk.RawGtk;
 import Library.UI.Tree.Values;
@@ -38,6 +38,8 @@ public class GtkWindow {
 	const GtkObject surface;
 	/// Opens the app's own menu. It's hidden as long as the app has none.
 	private const GtkObject menuButton;
+	/// The header bar (AdwHeaderBar or GtkHeaderBar), hidden in immersive quiet mode.
+	private const GtkObject headerBar;
 	private const Vector<KeptHandler> handlers = [];
 	private const GtkProgram program;
 	/// What tells of the display that the window is on.
@@ -47,6 +49,12 @@ public class GtkWindow {
 	/// The size of the content that was asked for, until GTK has given the window one.
 	private Size asked = Size(640.0, 480.0);
 	private Size given = Size();
+	private Size minSize = Size();
+	private bool isAboveNow = false;
+	private bool isQuietNow = false;
+	private bool isPrivateNow = false;
+	private string representedPath = "";
+	private bool representedEdited = false;
 	/// Whether a person has asked to close it. The program does that.
 	public bool isLeft { get; private set; } = false;
 	public bool isClosed { get; private set; } = false;
@@ -59,6 +67,8 @@ public class GtkWindow {
 		PlacedBox root = PlacedBox(program.placing());
 		GtkObject button = need(gtk_button_new(), "gtk_button_new");
 		gtk_button_set_icon_name(button, "open-menu-symbolic");
+		gtk_widget_set_tooltip_text(button, "Main Menu");
+		gtk_accessible_say_text(button, code(GTK_ACCESSIBLE_PROPERTY_LABEL()), "Main Menu", -1);
 		gtk_widget_set_visible(button, program.mainMenu == null ? 0 : 1);
 		self.program = program;
 		self.isBackground = Env.getBool("BTRC_GUI_BACKGROUND", false);
@@ -67,6 +77,7 @@ public class GtkWindow {
 		bool hasAdwaita = Gtk.hasAdwaita();
 		GtkObject widget = need(hasAdwaita ? adw_window_new() : gtk_window_new(), "gtk_window_new");
 		GtkObject header = need(hasAdwaita ? adw_header_bar_new() : gtk_header_bar_new(), "gtk_header_bar_new");
+		self.headerBar = header;
 		if (hasAdwaita) {
 			GtkObject bars = need(adw_toolbar_view_new(), "adw_toolbar_view_new");
 			adw_header_bar_pack_end(header, button);
@@ -302,6 +313,79 @@ public class GtkWindow {
 	/// Does what a click on the button of the app's menu does. False while the button is hidden.
 	bool pressMenuButton() {
 		return !self.isClosed && gtk_widget_get_visible(self.menuButton) != 0 && gtk_widget_activate(self.menuButton) != 0;
+	}
+
+	bool isFullScreen { get => !self.isClosed && gtk_window_is_fullscreen(self.widget) != 0; }
+
+	void setMinSize(Size minSize) {
+		self.ensureOpen();
+		self.minSize = Size(Math.max(0.0, minSize.width), Math.max(0.0, minSize.height));
+		gtk_widget_set_size_request(self.widget, self.minSize.width > 0.0 ? i32(Math.ceil(self.minSize.width)) : -1, self.minSize.height > 0.0 ? i32(Math.ceil(self.minSize.height)) : -1);
+	}
+
+	void setFullScreen(bool isFullScreen) {
+		self.ensureOpen();
+		if (isFullScreen) {
+			gtk_window_fullscreen(self.widget);
+		} else {
+			gtk_window_unfullscreen(self.widget);
+		}
+	}
+
+	void setAbove(bool isAbove) {
+		self.ensureOpen();
+		self.isAboveNow = isAbove;
+	}
+
+	void setQuiet(bool isQuiet) {
+		self.ensureOpen();
+		self.isQuietNow = isQuiet;
+		gtk_widget_set_visible(self.headerBar, isQuiet ? 0 : 1);
+	}
+
+	void setPrivate(bool isPrivate) {
+		self.ensureOpen();
+		self.isPrivateNow = isPrivate;
+	}
+
+	void setRepresentedFile(string path, bool isEdited) {
+		self.ensureOpen();
+		self.representedPath = path;
+		self.representedEdited = isEdited;
+	}
+
+	void minimize() {
+		self.ensureOpen();
+		gtk_window_minimize(self.widget);
+	}
+
+	void setSolid(bool solid) {
+		if (self.isClosed) {
+			return;
+		}
+		if (solid) {
+			gtk_widget_add_css_class(self.widget, "btrc-solid");
+		} else {
+			gtk_widget_remove_css_class(self.widget, "btrc-solid");
+		}
+	}
+
+	void setCursorName(string? name) {
+		if (!self.isClosed) {
+			gtk_widget_set_cursor_from_name(self.root.widget, name);
+		}
+	}
+
+	void setCustomCursor(GtkObject? cursor) {
+		if (!self.isClosed) {
+			gtk_widget_set_cursor(self.root.widget, cursor);
+		}
+	}
+
+	void announce(string text, AnnouncementPriority priority) {
+		if (!self.isClosed && !text.isEmpty && Gtk.hasAnnounce()) {
+			gtk_accessible_announce(self.widget, text, code(priority == AnnouncementPriority.Assertive ? GTK_ACCESSIBLE_ANNOUNCEMENT_PRIORITY_HIGH() : GTK_ACCESSIBLE_ANNOUNCEMENT_PRIORITY_MEDIUM()));
+		}
 	}
 
 	@closes @noThrow public void close() {

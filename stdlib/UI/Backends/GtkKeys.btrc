@@ -70,6 +70,8 @@ string nameOf(u32 value) {
 			return "end";
 		case 0xFF9C:
 			return "end";
+		case 0xFF67:
+			return "menu";
 		default:
 			return "";
 	}
@@ -137,7 +139,7 @@ string gtkKeyName(string name) {
 }
 
 /// `shortcut` as GTK writes it, such as `<Control><Shift>s`, or "" for one that is none.
-string gtkShortcut(string shortcut) {
+public string gtkShortcut(string shortcut) {
 	KeyChord? chord = shortcut.isEmpty ? null : KeyChord.parse(shortcut);
 	if (chord == null) {
 		return "";
@@ -154,7 +156,7 @@ string gtkShortcut(string shortcut) {
 const string DESKTOP_KEYS = "Alt+Tab Shift+Alt+Tab Alt+F4 Alt+F2 Alt+Space Ctrl+Alt+Delete";
 
 /// Whether the desktop keeps the keys `shortcut` for itself, so that no app gets them.
-bool desktopKeeps(string shortcut) {
+public bool desktopKeeps(string shortcut) {
 	KeyChord? asked = KeyChord.parse(shortcut);
 	return asked != null && (asked.meta || isOneOfKeys(shortcut, DESKTOP_KEYS.split(" "), false));
 }

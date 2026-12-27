@@ -34,6 +34,8 @@ class QtPlace {
 
 /// What `useQt` has an app run on. A test runs it itself, to get the session of a window.
 public class QtApplication implements IUIApplication, IUIStayAlive {
+	/// Keeps finished `QApplication` handles alive until process exit so `deleteLater` never runs on `QApplication` inside `EarlyMainThread` teardown.
+	private static Vector<QApplication> retired = [];
 	private const Vector<QtPlace> places = [];
 	private const QtServices given = QtServices();
 	private Qt? qt = null;
@@ -97,7 +99,14 @@ public class QtApplication implements IUIApplication, IUIStayAlive {
 			}
 			self.end(end);
 			words.end();
-			application.end();
+			// Flush DeferredDelete events for closed windows and translators while QApplication is still active.
+			try {
+				qt.whenWoken(() => QCoreApplication.quit(qt));
+				qt.waker.wake();
+				QApplication.exec(qt);
+				qt.whenWoken(null);
+			} catch (IError ignored) {}
+			QtApplication.retired.push(application);
 		}
 		qt.settle();
 	}

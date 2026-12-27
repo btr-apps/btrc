@@ -42,13 +42,16 @@ public struct GtkReader {
 		if (peer.kind == ControlKind.Label) {
 			return gtk_label_get_text(peer.widget);
 		}
+		if (peer.date != null) {
+			return gtk_editable_get_text(peer.date.entry);
+		}
 		return peer.kind == ControlKind.Button ? gtk_button_get_label(peer.widget) : isGtkField(peer.kind) ? gtk_editable_get_text(peer.widget) : null;
 	}
 
 	/// Whether GTK's switch for `handle` is on, or its button that opens a row, or null for another view.
 	public bool? switchStateOf(Handle<View> handle) {
 		NodePeer? peer = self.peerOf(handle);
-		return peer == null || peer.kind != ControlKind.Switch && peer.kind != ControlKind.Disclosure ? null : isOnNow(peer.kind, peer.widget);
+		return peer == null || peer.kind != ControlKind.Switch && peer.kind != ControlKind.Disclosure ? null : isOnNow(peer.kind, peer.widget, peer.isCheckButton);
 	}
 
 	/// The number of the choice that GTK shows in a picker or a segmented control, or null for another view.
@@ -70,6 +73,9 @@ public struct GtkReader {
 		}
 		if (peer.kind == ControlKind.ProgressIndicator) {
 			return gtk_progress_bar_get_fraction(peer.widget);
+		}
+		if (peer.kind == ControlKind.NumberField) {
+			return gtk_spin_button_get_value(peer.widget);
 		}
 		return peer.kind == ControlKind.LevelIndicator ? gtk_level_bar_get_value(peer.widget) : peer.kind == ControlKind.Slider ? gtk_range_get_value(peer.widget) : null;
 	}
@@ -243,11 +249,15 @@ public struct GtkReader {
 	/// Types `text` into the field `handle` in place of its text. False if it's no field.
 	public bool type(Handle<View> handle, string text) {
 		NodePeer? peer = self.peerOf(handle);
-		if (peer == null || !isGtkField(peer.kind)) {
+		if (peer == null) {
 			return false;
 		}
-		gtk_widget_grab_focus(peer.widget);
-		gtk_editable_set_text(peer.widget, text);
+		GtkObject? target = peer.date != null ? peer.date.entry : isGtkField(peer.kind) ? peer.widget : null;
+		if (target == null) {
+			return false;
+		}
+		gtk_widget_grab_focus(target);
+		gtk_editable_set_text(target, text);
 		return true;
 	}
 

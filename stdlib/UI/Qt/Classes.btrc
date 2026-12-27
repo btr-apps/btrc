@@ -110,6 +110,13 @@ public class QGuiApplication extends QCoreApplication {
 		qt.settle();
 	}
 
+	/// `layoutDirection()`.
+	public static QtLayoutDirection layoutDirection(Qt qt) {
+		i32 answer = QGuiApplication_layoutDirection();
+		qt.settle();
+		return QtLayoutDirection(answer);
+	}
+
 	/// `styleHints()`.
 	public static QStyleHints? styleHints(Qt qt) {
 		u64 answer = QGuiApplication_styleHints();
@@ -459,6 +466,81 @@ public class QWidget extends QObject {
 		self.qt.settle();
 	}
 
+	/// `setAccessibleDescription(const QString & description)`.
+	@inline
+	public void setAccessibleDescription(string description) {
+		u64 descriptionText = self.qt.newText(description);
+		QWidget_setAccessibleDescription(self.address, descriptionText);
+		self.qt.endText(descriptionText);
+		self.qt.settle();
+	}
+
+	/// `setToolTip(const QString &)`.
+	@inline
+	public void setToolTip(string value0) {
+		u64 value0Text = self.qt.newText(value0);
+		QWidget_setToolTip(self.address, value0Text);
+		self.qt.endText(value0Text);
+		self.qt.settle();
+	}
+
+	/// `setCursor(const QCursor &)`.
+	@inline
+	public void setCursor(QCursor value0) {
+		QWidget_setCursor(self.address, value0.address);
+		self.qt.settle();
+	}
+
+	/// `unsetCursor()`.
+	@inline
+	public void unsetCursor() {
+		QWidget_unsetCursor(self.address);
+		self.qt.settle();
+	}
+
+	/// `setMinimumSize(int minw, int minh)`.
+	@inline
+	public void setMinimumSize(i32 minw, i32 minh) {
+		QWidget_setMinimumSize(self.address, minw, minh);
+		self.qt.settle();
+	}
+
+	/// `showFullScreen()`.
+	@inline
+	public void showFullScreen() {
+		QWidget_showFullScreen(self.address);
+		self.qt.settle();
+	}
+
+	/// `showNormal()`.
+	@inline
+	public void showNormal() {
+		QWidget_showNormal(self.address);
+		self.qt.settle();
+	}
+
+	/// `showMinimized()`.
+	@inline
+	public void showMinimized() {
+		QWidget_showMinimized(self.address);
+		self.qt.settle();
+	}
+
+	/// `isFullScreen()`.
+	@inline
+	public bool isFullScreen() {
+		bool answer = QWidget_isFullScreen(self.address);
+		self.qt.settle();
+		return answer;
+	}
+
+	/// `setWindowFlag(Qt::WindowType, bool on)`.
+	@inline
+	public void setWindowFlag(QtWindowType value0, bool on = true) {
+		QWidget_setWindowFlag(self.address, i32(value0), on);
+		self.qt.settle();
+	}
+
 	/// `setGraphicsEffect(QGraphicsEffect * effect)`.
 	@inline
 	public void setGraphicsEffect(QGraphicsEffect? effect) {
@@ -755,7 +837,8 @@ public class QStyleHints extends QObject {
 	}
 
 	/// `singleClickActivation()`.
-	@inline public bool singleClickActivation() {
+	@inline
+	public bool singleClickActivation() {
 		bool answer = QStyleHints_singleClickActivation(self.address);
 		self.qt.settle();
 		return answer;
@@ -988,6 +1071,31 @@ public class QPixmap extends QPaintDevice {
 
 }
 
+/// `QCursor`.
+/// These functions are only in the headers of C++, so this can't have them: `QCursor(QCursor)`, `swap(QCursor)`, `bitmap(Qt::ReturnByValueConstant)`, `mask(Qt::ReturnByValueConstant)`, `setPos(QPoint)`, `setPos(QScreen*,QPoint)`.
+public class QCursor extends QtValue {
+	public QCursor(QtMade made) {
+		super(made);
+	}
+
+}
+
+/// Makes an object with `QCursor.QCursor(Qt::CursorShape)`.
+public QCursor makeQCursor(Qt qt, QtCursorShape shape) {
+	u64 place = qt.space(8);
+	new_makeQCursor(place, i32(shape));
+	qt.settle();
+	return QCursor(QtMade.value(qt, place, (u64 at) => endOfQCursor(at)));
+}
+
+/// Makes an object with `QCursor.QCursor(QPixmap, int, int) as makeQCursorWithPixmap`.
+public QCursor makeQCursorWithPixmap(Qt qt, QPixmap pixmap, i32 hotX = -1, i32 hotY = -1) {
+	u64 place = qt.space(8);
+	new_makeQCursorWithPixmap(place, pixmap.address, hotX, hotY);
+	qt.settle();
+	return QCursor(QtMade.value(qt, place, (u64 at) => endOfQCursor(at)));
+}
+
 /// `QGraphicsEffect`.
 /// These functions are only in the headers of C++, so this can't have them: `tr(char*,char*,int)`.
 public class QGraphicsEffect extends QObject {
@@ -1201,6 +1309,13 @@ public class QLabel extends QFrame {
 		self.qt.settle();
 	}
 
+	/// `setTextInteractionFlags(Qt::TextInteractionFlags flags)`.
+	@inline
+	public void setTextInteractionFlags(i32 flags) {
+		QLabel_setTextInteractionFlags(self.address, flags);
+		self.qt.settle();
+	}
+
 }
 
 /// Makes an object with `QLabel.QLabel(QWidget *, Qt::WindowFlags)`.
@@ -1233,6 +1348,27 @@ public class QFrame extends QWidget {
 		self.qt.settle();
 	}
 
+	/// `setFrameShadow(Shadow)`.
+	@inline
+	public void setFrameShadow(QFrameShadow value0) {
+		QFrame_setFrameShadow(self.address, i32(value0));
+		self.qt.settle();
+	}
+
+	/// `setLineWidth(int)`.
+	@inline
+	public void setLineWidth(i32 value0) {
+		QFrame_setLineWidth(self.address, value0);
+		self.qt.settle();
+	}
+
+	/// `setMidLineWidth(int)`.
+	@inline
+	public void setMidLineWidth(i32 value0) {
+		QFrame_setMidLineWidth(self.address, value0);
+		self.qt.settle();
+	}
+
 }
 
 /// `QAbstractButton`.
@@ -1255,6 +1391,13 @@ public class QAbstractButton extends QWidget {
 	@inline
 	public void setIcon(QIcon icon) {
 		QAbstractButton_setIcon(self.address, icon.address);
+		self.qt.settle();
+	}
+
+	/// `setIconSize(const QSize & size)`.
+	@inline
+	public void setIconSize(QSize size) {
+		QAbstractButton_setIconSize(self.address, size);
 		self.qt.settle();
 	}
 
@@ -1366,6 +1509,20 @@ public class QPushButton extends QAbstractButton {
 		self.qt.settle();
 	}
 
+	/// `setFlat(bool)`.
+	@inline
+	public void setFlat(bool value0) {
+		QPushButton_setFlat(self.address, value0);
+		self.qt.settle();
+	}
+
+	/// `setDefault(bool)`.
+	@inline
+	public void setDefault(bool value0) {
+		QPushButton_setDefault(self.address, value0);
+		self.qt.settle();
+	}
+
 }
 
 /// Makes an object with `QPushButton.QPushButton(QWidget *)`.
@@ -1454,6 +1611,28 @@ public class QCheckBox extends QAbstractButton {
 		super(made);
 	}
 
+	/// `setTristate(bool y)`.
+	@inline
+	public void setTristate(bool y = true) {
+		QCheckBox_setTristate(self.address, y);
+		self.qt.settle();
+	}
+
+	/// `setCheckState(Qt::CheckState state)`.
+	@inline
+	public void setCheckState(QtCheckState state) {
+		QCheckBox_setCheckState(self.address, i32(state));
+		self.qt.settle();
+	}
+
+	/// `checkState()`.
+	@inline
+	public QtCheckState checkState() {
+		i32 answer = QCheckBox_checkState(self.address);
+		self.qt.settle();
+		return QtCheckState(answer);
+	}
+
 }
 
 /// Makes an object with `QCheckBox.QCheckBox(QWidget *)`.
@@ -1493,6 +1672,13 @@ public class QToolButton extends QAbstractButton {
 		self.qt.settle();
 	}
 
+	/// `setToolButtonStyle(Qt::ToolButtonStyle style)`.
+	@inline
+	public void setToolButtonStyle(QtToolButtonStyle style) {
+		QToolButton_setToolButtonStyle(self.address, i32(style));
+		self.qt.settle();
+	}
+
 }
 
 /// Makes an object with `QToolButton.QToolButton`.
@@ -1509,6 +1695,313 @@ public QtMade beginQToolButton(Qt qt, QWidget? parent = null) {
 	new_makeQToolButton(place, parent == null ? 0 : parent.address);
 	qt.settle();
 	return QtMade.extended(qt, place, "QToolButton", 56, 3, 5, [(30, codeOfQWidgetPaintEvent(qt)), (6, codeOfQObjectEventFilter(qt))]);
+}
+
+/// `QToolBar`.
+/// These functions are only in the headers of C++, so this can't have them: `tr(char*,char*,int)`, `isAreaAllowed(Qt::ToolBarArea)`.
+public class QToolBar extends QWidget {
+	public QToolBar(QtMade made) {
+		super(made);
+	}
+
+	/// `setMovable(bool movable)`.
+	@inline
+	public void setMovable(bool movable) {
+		QToolBar_setMovable(self.address, movable);
+		self.qt.settle();
+	}
+
+	/// `setFloatable(bool floatable)`.
+	@inline
+	public void setFloatable(bool floatable) {
+		QToolBar_setFloatable(self.address, floatable);
+		self.qt.settle();
+	}
+
+}
+
+/// Makes an object with `QToolBar.QToolBar(QWidget *)`.
+public QToolBar makeQToolBar(Qt qt, QWidget? parent = null) {
+	u64 place = qt.space(40);
+	new_makeQToolBar(place, parent == null ? 0 : parent.address);
+	qt.settle();
+	return QToolBar(QtMade.object(qt, place));
+}
+
+/// Makes the object of C++ for a class that extends this one, whose constructor gives it to `super`.
+public QtMade beginQToolBar(Qt qt, QWidget? parent = null) {
+	u64 place = qt.space(40);
+	new_makeQToolBar(place, parent == null ? 0 : parent.address);
+	qt.settle();
+	return QtMade.extended(qt, place, "QToolBar", 53, 3, 5, [(30, codeOfQWidgetPaintEvent(qt)), (6, codeOfQObjectEventFilter(qt))]);
+}
+
+/// `QDoubleSpinBox`.
+/// These functions are only in the headers of C++, so this can't have them: `tr(char*,char*,int)`.
+public class QDoubleSpinBox extends QAbstractSpinBox {
+	public QDoubleSpinBox(QtMade made) {
+		super(made);
+	}
+
+	/// `setRange(double min, double max)`.
+	@inline
+	public void setRange(f64 min, f64 max) {
+		QDoubleSpinBox_setRange(self.address, min, max);
+		self.qt.settle();
+	}
+
+	/// `setSingleStep(double val)`.
+	@inline
+	public void setSingleStep(f64 val) {
+		QDoubleSpinBox_setSingleStep(self.address, val);
+		self.qt.settle();
+	}
+
+	/// `setDecimals(int prec)`.
+	@inline
+	public void setDecimals(i32 prec) {
+		QDoubleSpinBox_setDecimals(self.address, prec);
+		self.qt.settle();
+	}
+
+	/// `setValue(double val)`.
+	@inline
+	public void setValue(f64 val) {
+		QDoubleSpinBox_setValue(self.address, val);
+		self.qt.settle();
+	}
+
+	/// `value()`.
+	@inline
+	public f64 value() {
+		f64 answer = QDoubleSpinBox_value(self.address);
+		self.qt.settle();
+		return answer;
+	}
+
+	/// Calls `handler` at each signal `valueChanged`, until `close` of the connection or the end of this object.
+	public QtConnection onValueChanged(@ui Function<void(f64)> handler) {
+		Qt qt = self.qt;
+		return qt.connect(self, "valueChanged(double)", (QtArguments values) => handler(qt.memory.at(values.at(0), 8).readF64At(0)));
+	}
+
+}
+
+/// Makes an object with `QDoubleSpinBox.QDoubleSpinBox(QWidget *)`.
+public QDoubleSpinBox makeQDoubleSpinBox(Qt qt, QWidget? parent = null) {
+	u64 place = qt.space(40);
+	new_makeQDoubleSpinBox(place, parent == null ? 0 : parent.address);
+	qt.settle();
+	return QDoubleSpinBox(QtMade.object(qt, place));
+}
+
+/// Makes the object of C++ for a class that extends this one, whose constructor gives it to `super`.
+public QtMade beginQDoubleSpinBox(Qt qt, QWidget? parent = null) {
+	u64 place = qt.space(40);
+	new_makeQDoubleSpinBox(place, parent == null ? 0 : parent.address);
+	qt.settle();
+	return QtMade.extended(qt, place, "QDoubleSpinBox", 60, 3, 5, [(30, codeOfQWidgetPaintEvent(qt)), (6, codeOfQObjectEventFilter(qt))]);
+}
+
+/// `QAbstractSpinBox`.
+public class QAbstractSpinBox extends QWidget {
+	public QAbstractSpinBox(QtMade made) {
+		super(made);
+	}
+
+}
+
+/// `QDateEdit`.
+/// These functions are only in the headers of C++, so this can't have them: `tr(char*,char*,int)`.
+public class QDateEdit extends QDateTimeEdit {
+	public QDateEdit(QtMade made) {
+		super(made);
+	}
+
+}
+
+/// Makes an object with `QDateEdit.QDateEdit(QWidget *)`.
+public QDateEdit makeQDateEdit(Qt qt, QWidget? parent = null) {
+	u64 place = qt.space(40);
+	new_makeQDateEdit(place, parent == null ? 0 : parent.address);
+	qt.settle();
+	return QDateEdit(QtMade.object(qt, place));
+}
+
+/// Makes the object of C++ for a class that extends this one, whose constructor gives it to `super`.
+public QtMade beginQDateEdit(Qt qt, QWidget? parent = null) {
+	u64 place = qt.space(40);
+	new_makeQDateEdit(place, parent == null ? 0 : parent.address);
+	qt.settle();
+	return QtMade.extended(qt, place, "QDateEdit", 60, 3, 5, [(30, codeOfQWidgetPaintEvent(qt)), (6, codeOfQObjectEventFilter(qt))]);
+}
+
+/// `QDateTimeEdit`.
+/// These functions are only in the headers of C++, so this can't have them: `tr(char*,char*,int)`.
+public class QDateTimeEdit extends QAbstractSpinBox {
+	public QDateTimeEdit(QtMade made) {
+		super(made);
+	}
+
+	/// `setCalendarPopup(bool enable)`.
+	@inline
+	public void setCalendarPopup(bool enable) {
+		QDateTimeEdit_setCalendarPopup(self.address, enable);
+		self.qt.settle();
+	}
+
+	/// `setDate(QDate date)`.
+	@inline
+	public void setDate(QDate date) {
+		QDateTimeEdit_setDate(self.address, date);
+		self.qt.settle();
+	}
+
+	/// `date()`.
+	@inline
+	public QDate date() {
+		QDate answer = QDateTimeEdit_date(self.address);
+		self.qt.settle();
+		return answer;
+	}
+
+	/// Calls `handler` at each signal `dateChanged`, until `close` of the connection or the end of this object.
+	public QtConnection onDateChanged(@ui Function<void(QDate)> handler) {
+		Qt qt = self.qt;
+		return qt.connect(self, "dateChanged(QDate)", (QtArguments values) => handler(readQDate(qt, values.at(0))));
+	}
+
+}
+
+/// `QColorDialog`.
+/// These functions are only in the headers of C++, so this can't have them: `tr(char*,char*,int)`.
+public class QColorDialog extends QDialog {
+	public QColorDialog(QtMade made) {
+		super(made);
+	}
+
+	/// `setCurrentColor(const QColor & color)`.
+	@inline
+	public void setCurrentColor(QColor color) {
+		QColorDialog_setCurrentColor(self.address, color.address);
+		self.qt.settle();
+	}
+
+	/// `setOption(ColorDialogOption option, bool on)`.
+	@inline
+	public void setOption(QColorDialogColorDialogOption option, bool on = true) {
+		QColorDialog_setOption(self.address, i32(option), on);
+		self.qt.settle();
+	}
+
+	/// Calls `handler` at each signal `colorSelected`, until `close` of the connection or the end of this object.
+	public QtConnection onColorSelected(@ui Function<void(QColor)> handler) {
+		Qt qt = self.qt;
+		return qt.connect(self, "colorSelected(QColor)", (QtArguments values) => handler(QtMade.sure<QColor>(qColorAt(qt, values.at(0)))));
+	}
+
+}
+
+/// Makes an object with `QColorDialog.QColorDialog(QWidget *)`.
+public QColorDialog makeQColorDialog(Qt qt, QWidget? parent = null) {
+	u64 place = qt.space(40);
+	new_makeQColorDialog(place, parent == null ? 0 : parent.address);
+	qt.settle();
+	return QColorDialog(QtMade.object(qt, place));
+}
+
+/// Makes the object of C++ for a class that extends this one, whose constructor gives it to `super`.
+public QtMade beginQColorDialog(Qt qt, QWidget? parent = null) {
+	u64 place = qt.space(40);
+	new_makeQColorDialog(place, parent == null ? 0 : parent.address);
+	qt.settle();
+	return QtMade.extended(qt, place, "QColorDialog", 57, 3, 5, [(30, codeOfQWidgetPaintEvent(qt)), (6, codeOfQObjectEventFilter(qt))]);
+}
+
+/// `QDialog`.
+/// These functions are only in the headers of C++, so this can't have them: `tr(char*,char*,int)`.
+public class QDialog extends QWidget {
+	public QDialog(QtMade made) {
+		super(made);
+	}
+
+	/// `open()`. For a class with its own, `symbols` has to say `override QDialog.open`.
+	@inline
+	public void open() {
+		QDialog_open(self.address);
+		self.qt.settle();
+	}
+
+	/// Calls `handler` at each signal `rejected`, until `close` of the connection or the end of this object.
+	public QtConnection onRejected(@ui Function<void()> handler) {
+		Qt qt = self.qt;
+		return qt.connect(self, "rejected()", (QtArguments _values) => handler());
+	}
+
+}
+
+/// `QColor`.
+/// These functions are only in the headers of C++, so this can't have them: `QColor()`, `QColor(int,int,int,int)`, `spec()`, `QColor(Spec,ushort,ushort,ushort,ushort,ushort)`.
+public class QColor extends QtValue {
+	public QColor(QtMade made) {
+		super(made);
+	}
+
+	/// `setRgba(QRgb rgba)`.
+	@inline
+	public void setRgba(u32 rgba) {
+		QColor_setRgba(self.address, rgba);
+		self.qt.settle();
+	}
+
+	/// `red()`.
+	@inline
+	public i32 red() {
+		i32 answer = QColor_red(self.address);
+		self.qt.settle();
+		return answer;
+	}
+
+	/// `green()`.
+	@inline
+	public i32 green() {
+		i32 answer = QColor_green(self.address);
+		self.qt.settle();
+		return answer;
+	}
+
+	/// `blue()`.
+	@inline
+	public i32 blue() {
+		i32 answer = QColor_blue(self.address);
+		self.qt.settle();
+		return answer;
+	}
+
+	/// `alpha()`.
+	@inline
+	public i32 alpha() {
+		i32 answer = QColor_alpha(self.address);
+		self.qt.settle();
+		return answer;
+	}
+
+	/// `rgba()`.
+	@inline
+	public u32 rgba() {
+		u32 answer = QColor_rgba(self.address);
+		self.qt.settle();
+		return answer;
+	}
+
+}
+
+/// Makes an object with `QColor.QColor(QRgb)`.
+public QColor makeQColor(Qt qt, u32 rgb) {
+	u64 place = qt.space(16);
+	new_makeQColor(place, rgb);
+	qt.settle();
+	return QColor(QtMade.value(qt, place, null));
 }
 
 /// `QLineEdit`.
@@ -2291,28 +2784,6 @@ public QtMade beginQFileDialog(Qt qt, QWidget? parent = null, string caption = "
 	return QtMade.extended(qt, place, "QFileDialog", 57, 3, 5, [(30, codeOfQWidgetPaintEvent(qt)), (6, codeOfQObjectEventFilter(qt))]);
 }
 
-/// `QDialog`.
-/// These functions are only in the headers of C++, so this can't have them: `tr(char*,char*,int)`.
-public class QDialog extends QWidget {
-	public QDialog(QtMade made) {
-		super(made);
-	}
-
-	/// `open()`. For a class with its own, `symbols` has to say `override QDialog.open`.
-	@inline
-	public void open() {
-		QDialog_open(self.address);
-		self.qt.settle();
-	}
-
-	/// Calls `handler` at each signal `rejected`, until `close` of the connection or the end of this object.
-	public QtConnection onRejected(@ui Function<void()> handler) {
-		Qt qt = self.qt;
-		return qt.connect(self, "rejected()", (QtArguments _values) => handler());
-	}
-
-}
-
 /// `QMessageBox`.
 /// These functions are only in the headers of C++, so this can't have them: `tr(char*,char*,int)`, `information(QWidget*,QString,QString,StandardButton,StandardButton)`, `question(QWidget*,QString,QString,StandardButton,StandardButton)`, `warning(QWidget*,QString,QString,StandardButton,StandardButton)`, `critical(QWidget*,QString,QString,StandardButton,StandardButton)`.
 public class QMessageBox extends QDialog {
@@ -2609,30 +3080,6 @@ public QImage makeQImage(Qt qt, i32 width, i32 height, QImageFormat format) {
 	return QImage(QtMade.value(qt, place, (u64 at) => endOfQImage(at)));
 }
 
-/// `QColor`.
-/// These functions are only in the headers of C++, so this can't have them: `QColor()`, `QColor(int,int,int,int)`, `spec()`, `QColor(Spec,ushort,ushort,ushort,ushort,ushort)`.
-public class QColor extends QtValue {
-	public QColor(QtMade made) {
-		super(made);
-	}
-
-	/// `setRgba(QRgb rgba)`.
-	@inline
-	public void setRgba(u32 rgba) {
-		QColor_setRgba(self.address, rgba);
-		self.qt.settle();
-	}
-
-}
-
-/// Makes an object with `QColor.QColor(QRgb)`.
-public QColor makeQColor(Qt qt, u32 rgb) {
-	u64 place = qt.space(16);
-	new_makeQColor(place, rgb);
-	qt.settle();
-	return QColor(QtMade.value(qt, place, null));
-}
-
 /// `QFontDatabase`.
 public class QFontDatabase extends QtValue {
 	public QFontDatabase(QtMade made) {
@@ -2760,6 +3207,9 @@ public QFontMetricsF makeQFontMetricsF(Qt qt, QFont font) {
 /// `QLibraryInfo::LibraryPath`. `Qml2ImportsPath` is `QmlImportsPath`.
 public enum QLibraryInfoLibraryPath : i32 { PrefixPath = 0, DocumentationPath = 1, HeadersPath = 2, LibrariesPath = 3, LibraryExecutablesPath = 4, BinariesPath = 5, PluginsPath = 6, QmlImportsPath = 7, ArchDataPath = 8, DataPath = 9, TranslationsPath = 10, ExamplesPath = 11, TestsPath = 12, SettingsPath = 100 }
 
+/// `Qt::LayoutDirection`.
+public enum QtLayoutDirection : i32 { LeftToRight = 0, RightToLeft = 1, LayoutDirectionAuto = 2 }
+
 /// `Qt::ColorScheme`.
 public enum QtColorScheme : i32 { Unknown = 0, Light = 1, Dark = 2 }
 
@@ -2783,6 +3233,12 @@ public enum QtFocusPolicy : i32 { NoFocus = 0, TabFocus = 1, ClickFocus = 2, Str
 
 /// `Qt::FocusReason`.
 public enum QtFocusReason : i32 { MouseFocusReason = 0, TabFocusReason = 1, BacktabFocusReason = 2, ActiveWindowFocusReason = 3, PopupFocusReason = 4, ShortcutFocusReason = 5, MenuBarFocusReason = 6, OtherFocusReason = 7, NoFocusReason = 8 }
+
+/// `Qt::WindowType`. `X11BypassWindowManagerHint` is `BypassWindowManagerHint`. `ExpandedClientAreaHint` is `MaximizeUsingFullscreenGeometryHint`.
+public enum QtWindowType : i32 { Widget = 0, Window = 1, Dialog = 3, Sheet = 5, Drawer = 7, Popup = 9, Tool = 11, ToolTip = 13, SplashScreen = 15, Desktop = 17, SubWindow = 18, ForeignWindow = 33, CoverWindow = 65, WindowType_Mask = 255, MSWindowsFixedSizeDialogHint = 256, MSWindowsOwnDC = 512, BypassWindowManagerHint = 1024, FramelessWindowHint = 2048, WindowTitleHint = 4096, WindowSystemMenuHint = 8192, WindowMinimizeButtonHint = 16384, WindowMaximizeButtonHint = 32768, WindowMinMaxButtonsHint = 49152, WindowContextHelpButtonHint = 65536, WindowShadeButtonHint = 131072, WindowStaysOnTopHint = 262144, WindowTransparentForInput = 524288, WindowOverridesSystemGestures = 1048576, WindowDoesNotAcceptFocus = 2097152, MaximizeUsingFullscreenGeometryHint = 4194304, NoTitleBarBackgroundHint = 8388608, CustomizeWindowHint = 33554432, WindowStaysOnBottomHint = 67108864, WindowCloseButtonHint = 134217728, MacWindowToolBarButtonHint = 268435456, BypassGraphicsProxyWidget = 536870912, NoDropShadowWindowHint = 1073741824, WindowFullscreenButtonHint = -2147483648 }
+
+/// `Qt::CursorShape`. `LastCursor` is `DragLinkCursor`.
+public enum QtCursorShape : i32 { ArrowCursor = 0, UpArrowCursor = 1, CrossCursor = 2, WaitCursor = 3, IBeamCursor = 4, SizeVerCursor = 5, SizeHorCursor = 6, SizeBDiagCursor = 7, SizeFDiagCursor = 8, SizeAllCursor = 9, BlankCursor = 10, SplitVCursor = 11, SplitHCursor = 12, PointingHandCursor = 13, ForbiddenCursor = 14, WhatsThisCursor = 15, BusyCursor = 16, OpenHandCursor = 17, ClosedHandCursor = 18, DragCopyCursor = 19, DragMoveCursor = 20, DragLinkCursor = 21, BitmapCursor = 24, CustomCursor = 25 }
 
 /// `QEvent::Type`. `ApplicationActivated` is `ApplicationActivate`. `ApplicationDeactivated` is `ApplicationDeactivate`.
 public enum QEventType : i32 { None = 0, Timer = 1, MouseButtonPress = 2, MouseButtonRelease = 3, MouseButtonDblClick = 4, MouseMove = 5, KeyPress = 6, KeyRelease = 7, FocusIn = 8, FocusOut = 9, FocusAboutToChange = 23, Enter = 10, Leave = 11, Paint = 12, Move = 13, Resize = 14, Create = 15, Destroy = 16, Show = 17, Hide = 18, Close = 19, Quit = 20, ParentChange = 21, ParentAboutToChange = 131, ThreadChange = 22, WindowActivate = 24, WindowDeactivate = 25, ShowToParent = 26, HideToParent = 27, Wheel = 31, WindowTitleChange = 33, WindowIconChange = 34, ApplicationWindowIconChange = 35, ApplicationFontChange = 36, ApplicationLayoutDirectionChange = 37, ApplicationPaletteChange = 38, PaletteChange = 39, Clipboard = 40, Speech = 42, MetaCall = 43, SockAct = 50, WinEventAct = 132, DeferredDelete = 52, DragEnter = 60, DragMove = 61, DragLeave = 62, Drop = 63, DragResponse = 64, ChildAdded = 68, ChildPolished = 69, ChildRemoved = 71, ShowWindowRequest = 73, PolishRequest = 74, Polish = 75, LayoutRequest = 76, UpdateRequest = 77, UpdateLater = 78, EmbeddingControl = 79, ActivateControl = 80, DeactivateControl = 81, ContextMenu = 82, InputMethod = 83, TabletMove = 87, LocaleChange = 88, LanguageChange = 89, LayoutDirectionChange = 90, Style = 91, TabletPress = 92, TabletRelease = 93, OkRequest = 94, HelpRequest = 95, IconDrag = 96, FontChange = 97, EnabledChange = 98, ActivationChange = 99, StyleChange = 100, IconTextChange = 101, ModifiedChange = 102, MouseTrackingChange = 109, WindowBlocked = 103, WindowUnblocked = 104, WindowStateChange = 105, ReadOnlyChange = 106, ToolTip = 110, WhatsThis = 111, StatusTip = 112, ActionChanged = 113, ActionAdded = 114, ActionRemoved = 115, FileOpen = 116, Shortcut = 117, ShortcutOverride = 51, WhatsThisClicked = 118, ToolBarChange = 120, ApplicationActivate = 121, ApplicationDeactivate = 122, QueryWhatsThis = 123, EnterWhatsThisMode = 124, LeaveWhatsThisMode = 125, ZOrderChange = 126, HoverEnter = 127, HoverLeave = 128, HoverMove = 129, AcceptDropsChange = 152, ZeroTimerEvent = 154, GraphicsSceneMouseMove = 155, GraphicsSceneMousePress = 156, GraphicsSceneMouseRelease = 157, GraphicsSceneMouseDoubleClick = 158, GraphicsSceneContextMenu = 159, GraphicsSceneHoverEnter = 160, GraphicsSceneHoverMove = 161, GraphicsSceneHoverLeave = 162, GraphicsSceneHelp = 163, GraphicsSceneDragEnter = 164, GraphicsSceneDragMove = 165, GraphicsSceneDragLeave = 166, GraphicsSceneDrop = 167, GraphicsSceneWheel = 168, GraphicsSceneLeave = 220, KeyboardLayoutChange = 169, DynamicPropertyChange = 170, TabletEnterProximity = 171, TabletLeaveProximity = 172, NonClientAreaMouseMove = 173, NonClientAreaMouseButtonPress = 174, NonClientAreaMouseButtonRelease = 175, NonClientAreaMouseButtonDblClick = 176, MacSizeChange = 177, ContentsRectChange = 178, MacGLWindowChange = 179, FutureCallOut = 180, GraphicsSceneResize = 181, GraphicsSceneMove = 182, CursorChange = 183, ToolTipChange = 184, NetworkReplyUpdated = 185, GrabMouse = 186, UngrabMouse = 187, GrabKeyboard = 188, UngrabKeyboard = 189, StateMachineSignal = 192, StateMachineWrapped = 193, TouchBegin = 194, TouchUpdate = 195, TouchEnd = 196, NativeGesture = 197, RequestSoftwareInputPanel = 199, CloseSoftwareInputPanel = 200, WinIdChange = 203, Gesture = 198, GestureOverride = 202, ScrollPrepare = 204, Scroll = 205, Expose = 206, InputMethodQuery = 207, OrientationChange = 208, TouchCancel = 209, ThemeChange = 210, SockClose = 211, PlatformPanel = 212, StyleAnimationUpdate = 213, ApplicationStateChange = 214, WindowChangeInternal = 215, ScreenChangeInternal = 216, PlatformSurface = 217, Pointer = 218, TabletTrackingChange = 219, WindowAboutToChangeInternal = 221, DevicePixelRatioChange = 222, ChildWindowAdded = 223, ChildWindowRemoved = 224, ParentWindowAboutToChange = 225, ParentWindowChange = 226, SafeAreaMarginsChange = 227, User = 1000, MaxUser = 65535 }
@@ -2808,8 +3264,20 @@ public enum QtTextFlag : i32 { TextSingleLine = 256, TextDontClip = 512, TextExp
 /// `Qt::TextFormat`.
 public enum QtTextFormat : i32 { PlainText = 0, RichText = 1, AutoText = 2, MarkdownText = 3 }
 
+/// `Qt::TextInteractionFlag`.
+public enum QtTextInteractionFlag : i32 { NoTextInteraction = 0, TextSelectableByMouse = 1, TextSelectableByKeyboard = 2, LinksAccessibleByMouse = 4, LinksAccessibleByKeyboard = 8, TextEditable = 16, TextEditorInteraction = 19, TextBrowserInteraction = 13 }
+
+/// `Qt::CheckState`.
+public enum QtCheckState : i32 { Unchecked = 0, PartiallyChecked = 1, Checked = 2 }
+
 /// `Qt::ArrowType`.
 public enum QtArrowType : i32 { NoArrow = 0, UpArrow = 1, DownArrow = 2, LeftArrow = 3, RightArrow = 4 }
+
+/// `Qt::ToolButtonStyle`.
+public enum QtToolButtonStyle : i32 { ToolButtonIconOnly = 0, ToolButtonTextOnly = 1, ToolButtonTextBesideIcon = 2, ToolButtonTextUnderIcon = 3, ToolButtonFollowStyle = 4 }
+
+/// `QColorDialog::ColorDialogOption`.
+public enum QColorDialogColorDialogOption : i32 { ShowAlphaChannel = 1, NoButtons = 2, DontUseNativeDialog = 4, NoEyeDropperButton = 8 }
 
 /// `QLineEdit::EchoMode`.
 public enum QLineEditEchoMode : i32 { Normal = 0, NoEcho = 1, Password = 2, PasswordEchoOnEdit = 3 }
@@ -2825,6 +3293,9 @@ public enum QComboBoxSizeAdjustPolicy : i32 { AdjustToContents = 0, AdjustToCont
 
 /// `QFrame::Shape`.
 public enum QFrameShape : i32 { NoFrame = 0, Box = 1, Panel = 2, WinPanel = 3, HLine = 4, VLine = 5, StyledPanel = 6 }
+
+/// `QFrame::Shadow`.
+public enum QFrameShadow : i32 { Plain = 16, Raised = 32, Sunken = 48 }
 
 /// `Qt::ScrollBarPolicy`.
 public enum QtScrollBarPolicy : i32 { ScrollBarAsNeeded = 0, ScrollBarAlwaysOff = 1, ScrollBarAlwaysOn = 2 }
@@ -2960,6 +3431,16 @@ public QPoint readQPoint(Qt qt, u64 address) {
 /// The object at an address that C++ gave.
 public QMenu? qMenuAt(Qt qt, u64 address) {
 	return address == 0 ? null : qt.known(address) as QMenu? || QMenu(QtMade.found(qt, address));
+}
+
+/// The `QDate` at an address.
+public QDate readQDate(Qt qt, u64 address) {
+	return QDate(qt.memory.at(address, 8).readI64At(0));
+}
+
+/// The object at an address that C++ gave.
+public QColor? qColorAt(Qt qt, u64 address) {
+	return address == 0 ? null : QColor(QtMade.found(qt, address));
 }
 
 /// The object at an address that C++ gave.

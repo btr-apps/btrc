@@ -62,7 +62,7 @@ KeyChord? qtChordOf(i32 key, i32 modifiers) {
 }
 
 /// `shortcut` as a menu of Qt writes it, such as `Ctrl+Shift+S`, or "" for one that is none.
-string qtShortcut(string shortcut) {
+public string qtShortcut(string shortcut) {
 	KeyChord? chord = shortcut.isEmpty ? null : KeyChord.parse(shortcut);
 	return chord == null ? "" : chord.format(false);
 }
@@ -70,7 +70,7 @@ string qtShortcut(string shortcut) {
 /// The keys that Plasma and other desktops keep for themselves, besides all with Super.
 const string PLASMA_KEYS = "Alt+Tab Shift+Alt+Tab Alt+F4 Alt+F2 Alt+F3 Alt+Space Ctrl+Alt+Delete";
 
-bool plasmaKeeps(string shortcut) {
+public bool plasmaKeeps(string shortcut) {
 	KeyChord? asked = KeyChord.parse(shortcut);
 	return asked != null && (asked.meta || isOneOfKeys(shortcut, PLASMA_KEYS.split(" "), false));
 }

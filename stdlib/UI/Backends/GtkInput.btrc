@@ -32,6 +32,8 @@ class GtkInput {
 	private const GtkObject hold = need(gtk_gesture_long_press_new(), "gtk_gesture_long_press_new");
 	private GtkHandler? held = null;
 	private Point? touchedAt = null;
+	/// Last hovered content point sent to the session so redundant motion after paint stays a no-op.
+	private Point? lastHover = null;
 
 	GtkInput(GtkBackend backend, GtkWindow window) {
 		self.backend = backend;
@@ -81,8 +83,14 @@ class GtkInput {
 		if (kind == code(GDK_KEY_PRESS())) {
 			return self.key(backend, session, event);
 		}
-		// GTK sends a motion after each picture in which something under the pointer has moved, and scrolls by itself.
-		if (kind == code(GDK_MOTION_NOTIFY()) && !self.hasPress || kind == code(GDK_SCROLL())) {
+		if (kind == code(GDK_LEAVE_NOTIFY())) {
+			if (self.lastHover != null) {
+				self.lastHover = null;
+				session.dispatchEvent(UISyntheticEvent.Hover(null));
+			}
+			return false;
+		}
+		if (kind == code(GDK_SCROLL())) {
 			return false;
 		}
 		// A menu over the window has a surface of its own.
@@ -96,6 +104,10 @@ class GtkInput {
 		}
 		Point at = self.window.pointOf(x, y);
 		session.host.held = heldIn(event);
+		if (kind == code(GDK_MOTION_NOTIFY()) && !self.hasPress) {
+			self.hover(session, event, at);
+			return false;
+		}
 		if (kind == code(GDK_BUTTON_PRESS()) || kind == code(GDK_MOTION_NOTIFY()) || kind == code(GDK_BUTTON_RELEASE())) {
 			self.pointer(backend, session, event, kind, at);
 		} else if (kind == code(GDK_TOUCHPAD_PINCH())) {
@@ -106,6 +118,22 @@ class GtkInput {
 			return false;
 		}
 		return false;
+	}
+
+	/// Updates hover hints and pointer cursor without waking an idle window on duplicate coordinates.
+	private void hover(UISession session, GtkEvent event, Point at) {
+		if (!self.isContent(at)) {
+			if (self.lastHover != null) {
+				self.lastHover = null;
+				session.dispatchEvent(UISyntheticEvent.Hover(null));
+			}
+			return;
+		}
+		if (self.lastHover == at) {
+			return;
+		}
+		self.lastHover = at;
+		session.dispatchEvent(UISyntheticEvent.Hover(Pointer(at, i64(gdk_event_get_time(event)) * NANOS_IN_A_MILLI, heldIn(event))));
 	}
 
 	private void pointer(GtkBackend backend, UISession session, GtkEvent event, i32 kind, Point at) {
@@ -211,13 +239,14 @@ class GtkInput {
 		string name = pressed.key;
 		if (backend.isTyping) {
 			bool isPlain = !pressed.ctrl && !pressed.meta && !pressed.alt;
-			bool isTyped = isPlain && name != "escape" && name != "tab" && name != "return" && name != "enter";
+			bool isNav = name == "backspace" || name == "delete" || name == "left" || name == "right" || name == "home" || name == "end";
+			bool isTyped = isPlain && (pressed.isCharacter || isNav);
 			bool isEdit = pressed.ctrl && !pressed.alt && !pressed.meta && (name == "x" || name == "c" || name == "v" || name == "a");
 			if (isTyped || isEdit) {
 				return false;
 			}
 		}
-		bool opensMenu = name == "f10" && pressed.shift;
+		bool opensMenu = name == "menu" || name == "f10" && pressed.shift;
 		if (opensMenu && backend.openMenuOf(session.host.focusedHandle)) {
 			return true;
 		}

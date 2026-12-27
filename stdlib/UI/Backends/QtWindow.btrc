@@ -3,7 +3,7 @@
 import Library.Geometry.Rect;
 import Library.Interop.Qt.Qt;
 import Library.System.Env;
-import Library.UI.Backends.{QtLook, QtMenus, QtPeers};
+import Library.UI.Backends.{QtLook, QtMenus, QtPeers, UIBackend};
 import Library.UI.FrameBuffer;
 import Library.UI.Qt.{Classes, Raw};
 
@@ -21,6 +21,13 @@ class QtWindow {
 	private QMenuBar? bar = null;
 	/// How high the menu bar is.
 	f64 top { get; private set; } = 0.0;
+	private QLabel? announcer = null;
+	private Size minSize = Size();
+	private bool isAboveNow = false;
+	private bool isQuietNow = false;
+	private bool isPrivateNow = false;
+	private string representedPath = "";
+	private bool representedEdited = false;
 	/// The person or the app has closed it, so that only `close` is left to do.
 	bool isLeft { get; private set; } = false;
 	bool isClosed { get; private set; } = false;
@@ -35,7 +42,9 @@ class QtWindow {
 		self.root = root;
 		whole.setWindowTitle(title.replace("\0", ""));
 		whole.setAttribute(QtWidgetAttribute.WA_ShowWithoutActivating, qtWorksInBackground());
+		whole.setAttribute(QtWidgetAttribute.WA_MouseTracking, true);
 		root.putInto(whole);
+		root.setAttribute(QtWidgetAttribute.WA_MouseTracking, true);
 		// So that the keys have a place to go when no control has them.
 		root.setFocusPolicy(QtFocusPolicy.StrongFocus);
 		root.setAutoFillBackground(true);
@@ -91,14 +100,97 @@ class QtWindow {
 			height = i64(whole.y2 - whole.y1 + 1);
 		}
 		QMenuBar? bar = self.bar;
-		i64 top = bar == null ? 0 : i64(bar.heightForWidth(i32(width)));
+		i64 top = bar == null || self.isQuietNow ? 0 : i64(bar.heightForWidth(i32(width)));
 		self.top = f64(top);
+		bar?.setVisible(!self.isQuietNow);
 		bar?.setGeometry(qRectOf(0, 0, width, top));
 		self.root.setGeometry(qRectOf(0, top, width, Math.max(0, height - top)));
 	}
 
 	void setTitle(string title) {
 		self.whole.setWindowTitle(title.replace("\0", ""));
+	}
+
+	bool isFullScreen { get => !self.isClosed && self.whole.isFullScreen(); }
+
+	void setMinSize(Size minSize) {
+		self.minSize = Size(Math.max(0.0, minSize.width), Math.max(0.0, minSize.height));
+		self.whole.setMinimumSize(i32(Math.ceil(self.minSize.width)), i32(Math.ceil(self.minSize.height + self.top)));
+	}
+
+	void setFullScreen(bool isFullScreen) {
+		if (self.isClosed) {
+			return;
+		}
+		if (isFullScreen) {
+			self.whole.showFullScreen();
+		} else {
+			self.whole.showNormal();
+		}
+	}
+
+	void setAbove(bool isAbove) {
+		if (self.isClosed || isAbove == self.isAboveNow) {
+			return;
+		}
+		self.isAboveNow = isAbove;
+		bool wasVisible = self.whole.isVisibleTo(null);
+		self.whole.setWindowFlag(QtWindowType.WindowStaysOnTopHint, isAbove);
+		if (wasVisible) {
+			self.whole.show();
+		}
+	}
+
+	void setQuiet(bool isQuiet) {
+		if (self.isClosed || isQuiet == self.isQuietNow) {
+			return;
+		}
+		self.isQuietNow = isQuiet;
+		self.fit();
+	}
+
+	void setPrivate(bool isPrivate) {
+		self.isPrivateNow = isPrivate;
+	}
+
+	void setRepresentedFile(string path, bool isEdited) {
+		self.representedPath = path;
+		self.representedEdited = isEdited;
+	}
+
+	void minimize() {
+		if (!self.isClosed) {
+			self.whole.showMinimized();
+		}
+	}
+
+	void setCursor(QCursor? cursor) {
+		if (self.isClosed) {
+			return;
+		}
+		if (cursor != null) {
+			self.root.setCursor(cursor);
+		} else {
+			self.root.unsetCursor();
+		}
+	}
+
+	/// Announces `text` to AT-SPI via an off-canvas accessible label owned by `root`.
+	void announce(string text, AnnouncementPriority priority) {
+		if (self.isClosed || text.isEmpty) {
+			return;
+		}
+		QLabel? live = self.announcer;
+		if (live == null) {
+			live = makeQLabel(self.qt, self.root);
+			live.setAttribute(QtWidgetAttribute.WA_TransparentForMouseEvents, true);
+			live.setGeometry(qRectOf(-10, -10, 1, 1));
+			live.setVisible(true);
+			self.announcer = live;
+		}
+		live.setAccessibleDescription(priority == AnnouncementPriority.Assertive ? "alert" : "status");
+		live.setAccessibleName(text);
+		live.setText(text);
 	}
 
 	/// Shows the rows of `menu` as a menu bar, or none for null. The content keeps its size.
@@ -168,6 +260,7 @@ class QtWindow {
 		try {
 			self.whole.setVisible(false);
 			self.bar = null;
+			self.announcer = null;
 			self.whole.end();
 		} catch (IError error) {
 			self.qt.fail(error);

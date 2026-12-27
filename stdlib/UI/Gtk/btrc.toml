@@ -32,7 +32,7 @@ symbols = [
 	"GTK_REDUCED_MOTION_REDUCE", "gtk_init_check", "gtk_get_major_version", "gtk_get_minor_version",
 	"gtk_get_micro_version", "g_main_context_iteration", "g_main_context_wakeup", "g_timeout_source_new", "g_source_set_ready_time", "g_source_attach",
 	"g_main_context_find_source_by_id", "g_source_remove", "g_closure_new_simple", "g_signal_connect_closure", "g_signal_handler_disconnect", "g_signal_send",
-	"g_value_set_boolean", "g_object_get_property", "g_object_set_property", "g_value_get_int", "g_value_get_string", "g_value_make", "g_value_set_enum", "g_value_set_int",
+	"g_value_set_boolean", "g_object_get_property", "g_object_set_property", "g_value_get_int", "g_value_get_string", "g_value_get_boxed", "g_value_unset", "g_value_make", "g_value_set_enum", "g_value_set_int",
 	"g_value_put_flag", "g_bytes_new", "g_list_model_get_n_items", "g_list_model_get_object", "g_list_store_new", "g_list_store_append",
 	"g_file_new_for_path", "g_file_get_path", "g_menu_new", "g_menu_append_section", "g_menu_append_submenu", "g_menu_append_item", "g_menu_item_new",
 	"g_menu_item_set_attribute_value", "g_variant_new_string", "g_variant_new_boolean", "g_simple_action_new", "g_simple_action_new_stateful",
@@ -45,7 +45,7 @@ symbols = [
 	"gdk_texture_downloader_set_format", "gdk_texture_downloader_download_into", "gdk_event_get_event_type", "gdk_event_get_surface",
 	"gdk_event_get_position", "gdk_event_get_modifier_state", "gdk_event_get_time", "gdk_event_triggers_context_menu", "gdk_button_event_get_button",
 	"gdk_key_event_get_keyval", "gdk_keyval_to_unicode", "gdk_keyval_to_lower", "gdk_touchpad_event_get_pinch_scale",
-	"gdk_touchpad_event_get_gesture_phase", "GDK_MOTION_NOTIFY", "GDK_SCROLL", "GDK_BUTTON_PRESS", "GDK_BUTTON_RELEASE", "GDK_KEY_PRESS", "GDK_TOUCH_BEGIN",
+	"gdk_touchpad_event_get_gesture_phase", "GDK_MOTION_NOTIFY", "GDK_LEAVE_NOTIFY", "GDK_SCROLL", "GDK_BUTTON_PRESS", "GDK_BUTTON_RELEASE", "GDK_KEY_PRESS", "GDK_TOUCH_BEGIN",
 	"GDK_TOUCH_UPDATE", "GDK_TOUCH_END", "GDK_TOUCH_CANCEL", "GDK_TOUCHPAD_PINCH", "GDK_TOUCHPAD_GESTURE_PHASE_BEGIN", "GDK_SHIFT_MASK",
 	"GDK_CONTROL_MASK", "GDK_ALT_MASK", "GDK_SUPER_MASK", "GDK_META_MASK", "gtk_widget_snapshot_child", "gtk_snapshot_new", "gtk_snapshot_save",
 	"gtk_snapshot_restore", "gtk_snapshot_scale", "gtk_snapshot_translate", "gtk_snapshot_push_clip", "gtk_snapshot_push_rounded_clip",
@@ -56,6 +56,7 @@ symbols = [
 	"pango_layout_get_line_count", "pango_layout_get_size", "pango_attr_list_new", "pango_attr_list_insert", "pango_attr_foreground_new",
 	"pango_attr_foreground_alpha_new", "PANGO_WRAP_WORD_CHAR", "PANGO_ELLIPSIZE_END", "PANGO_ELLIPSIZE_NONE", "gtk_window_new", "gtk_window_set_title",
 	"gtk_window_set_default_size", "gtk_window_present", "gtk_window_destroy", "gtk_window_set_child", "gtk_window_set_titlebar",
+	"gtk_window_fullscreen", "gtk_window_unfullscreen", "gtk_window_is_fullscreen", "gtk_window_minimize",
 	"gtk_window_get_focus", "gtk_window_set_focus", "gtk_window_set_focus_visible", "gtk_window_is_active", "gtk_window_get_toplevels", "gtk_header_bar_new", "gtk_header_bar_pack_end",
 	"gtk_native_get_surface", "gtk_native_get_renderer", "gtk_native_get_surface_transform", "gtk_box_new", "gtk_box_append", "gtk_box_remove",
 	"gtk_widget_set_layout_manager", "gtk_box_set_homogeneous", "gtk_scrolled_window_new", "gtk_scrolled_window_set_child",
@@ -64,31 +65,41 @@ symbols = [
 	"gtk_adjustment_set_step_increment", "gtk_adjustment_set_page_increment", "gtk_label_new", "gtk_label_set_text", "gtk_label_get_text",
 	"gtk_label_set_wrap", "gtk_label_set_wrap_mode", "gtk_label_set_lines", "gtk_label_set_ellipsize", "gtk_label_set_xalign",
 	"gtk_label_set_justify", "GTK_JUSTIFY_LEFT", "GTK_JUSTIFY_CENTER", "GTK_JUSTIFY_RIGHT", "gtk_editable_set_alignment", "pango_attr_font_features_new",
-	"gtk_label_set_attributes", "gtk_button_new", "gtk_button_set_label", "gtk_button_get_label", "gtk_button_set_child", "gtk_button_set_icon_name",
+	"gtk_label_set_attributes", "gtk_label_set_selectable", "gtk_button_new", "gtk_button_set_label", "gtk_button_get_label", "gtk_button_set_child", "gtk_button_set_icon_name",
 	"gtk_toggle_button_new", "gtk_button_get_child", "gtk_toggle_button_set_active", "gtk_toggle_button_get_active", "gtk_toggle_button_set_group",
+	"gtk_check_button_new", "gtk_check_button_set_active", "gtk_check_button_get_active", "gtk_check_button_set_inconsistent",
 	"gtk_entry_new", "gtk_entry_set_placeholder_text", "gtk_search_entry_new", "gtk_search_entry_set_placeholder_text", "gtk_editable_set_text",
-	"gtk_editable_get_text", "gtk_editable_set_position", "gtk_scale_new_with_range", "gtk_scale_set_draw_value", "gtk_range_set_value",
+	"gtk_editable_get_text", "gtk_editable_set_position", "gtk_spin_button_new_with_range", "gtk_spin_button_set_range", "gtk_spin_button_set_increments",
+	"gtk_spin_button_set_value", "gtk_spin_button_get_value", "gtk_spin_button_set_digits", "gtk_calendar_new", "gtk_calendar_set_year", "gtk_calendar_set_month", "gtk_calendar_set_day", "gtk_calendar_get_date",
+	"g_date_time_get_year", "g_date_time_get_month", "g_date_time_get_day_of_month",
+	"gtk_color_dialog_new", "gtk_color_dialog_set_with_alpha", "gtk_color_dialog_button_new", "gtk_color_dialog_button_set_rgba",
+	"gtk_separator_new", "gtk_scale_new_with_range", "gtk_scale_set_draw_value", "gtk_range_set_value",
 	"gtk_range_set_range", "gtk_range_set_round_digits", "gtk_range_get_value", "gtk_range_get_adjustment", "gtk_switch_new", "gtk_switch_set_active",
 	"gtk_switch_get_active", "gtk_expander_new", "gtk_expander_set_expanded", "gtk_expander_get_expanded", "g_dgettext", "gtk_string_list_new", "gtk_drop_down_new", "gtk_drop_down_set_model", "gtk_drop_down_set_selected",
-	"gtk_drop_down_get_selected", "gtk_progress_bar_new", "gtk_progress_bar_set_fraction", "gtk_progress_bar_get_fraction", "gtk_level_bar_new",
+	"gtk_drop_down_get_selected", "gtk_progress_bar_new", "gtk_progress_bar_set_fraction", "gtk_progress_bar_get_fraction", "gtk_progress_bar_pulse", "gtk_level_bar_new",
 	"gtk_level_bar_set_min_value", "gtk_level_bar_set_max_value", "gtk_level_bar_set_value", "gtk_level_bar_get_value",
 	"gtk_level_bar_add_offset_value", "gtk_level_bar_remove_offset_value", "gtk_image_new", "gtk_image_set_from_icon_name", "gtk_icon_theme_get_for_display", "gtk_icon_theme_has_icon", "gtk_icon_theme_add_search_path", "gtk_image_set_pixel_size",
 	"gtk_picture_new", "gtk_picture_set_paintable", "gtk_picture_set_content_fit", "gtk_picture_set_can_shrink", "GTK_CONTENT_FIT_FILL",
 	"gtk_widget_set_visible", "gtk_widget_get_visible", "gtk_widget_should_layout", "gtk_widget_get_mapped", "gtk_widget_map", "gtk_widget_unmap",
 	"gtk_widget_set_sensitive", "gtk_widget_set_opacity", "gtk_widget_set_hexpand", "gtk_widget_set_vexpand", "gtk_widget_set_valign", "gtk_widget_set_halign", "GTK_ALIGN_END",
-	"gtk_widget_get_first_child", "gtk_widget_get_next_sibling", "gtk_widget_get_prev_sibling", "gtk_widget_insert_after", "gtk_widget_get_direction", "gtk_widget_set_direction", "GTK_TEXT_DIR_NONE", "GTK_TEXT_DIR_LTR", "GTK_TEXT_DIR_RTL",
+	"gtk_widget_get_first_child", "gtk_widget_get_next_sibling", "gtk_widget_get_prev_sibling", "gtk_widget_insert_after", "gtk_widget_get_direction", "gtk_widget_set_direction", "gtk_widget_get_default_direction", "GTK_TEXT_DIR_NONE", "GTK_TEXT_DIR_LTR", "GTK_TEXT_DIR_RTL",
 	"GTK_ALIGN_START", "GTK_ALIGN_CENTER", "gtk_widget_set_overflow", "GTK_OVERFLOW_HIDDEN", "gtk_widget_grab_focus", "gtk_widget_set_focusable",
-	"gtk_widget_activate", "gtk_widget_add_css_class", "gtk_widget_has_css_class", "gtk_widget_remove_css_class", "gtk_widget_set_tooltip_text", "gtk_widget_set_parent",
+	"gtk_widget_activate", "gtk_widget_add_css_class", "gtk_widget_has_css_class", "gtk_widget_remove_css_class", "gtk_widget_set_tooltip_text",
+	"gtk_widget_set_cursor_from_name", "gtk_widget_set_cursor", "gdk_cursor_new_from_texture", "gtk_widget_set_parent",
 	"gtk_widget_unparent", "gtk_widget_get_parent", "gtk_widget_get_width", "gtk_widget_get_height", "gtk_widget_measure", "gtk_widget_size_allocate",
 	"gtk_widget_queue_allocate", "gtk_widget_queue_resize", "gtk_widget_compute_point", "gtk_widget_compute_bounds", "gtk_widget_create_pango_layout",
 	"gtk_widget_get_color", "gtk_label_get_layout", "pango_layout_copy", "pango_layout_set_height", "pango_layout_set_ellipsize",
 	"pango_attr_size_new_absolute", "pango_attr_weight_new", "pango_attr_family_new",
-	"pango_font_description_from_string", "pango_font_description_get_family", "GTK_ACCESSIBLE_ROLE_FORM", "GTK_ACCESSIBLE_ROLE_GROUP", "GTK_ACCESSIBLE_ROLE_TOOLBAR",
-	"GTK_ACCESSIBLE_ROLE_DIALOG", "GTK_ACCESSIBLE_ROLE_IMG", "gtk_widget_add_controller", "gtk_event_controller_focus_new", "gtk_widget_realize",
+	"pango_font_description_from_string", "pango_font_description_get_family", "pango_font_description_get_weight",
+	"GTK_ACCESSIBLE_ROLE_FORM", "GTK_ACCESSIBLE_ROLE_GROUP", "GTK_ACCESSIBLE_ROLE_TOOLBAR", "GTK_ACCESSIBLE_ROLE_LINK",
+	"GTK_ACCESSIBLE_ROLE_ALERT", "GTK_ACCESSIBLE_ROLE_STATUS", "GTK_ACCESSIBLE_ROLE_REGION", "GTK_ACCESSIBLE_ROLE_NAVIGATION", "GTK_ACCESSIBLE_ROLE_TAB",
+	"GTK_ACCESSIBLE_ROLE_DIALOG", "GTK_ACCESSIBLE_ROLE_IMG", "gtk_accessible_announce", "GTK_ACCESSIBLE_ANNOUNCEMENT_PRIORITY_MEDIUM", "GTK_ACCESSIBLE_ANNOUNCEMENT_PRIORITY_HIGH",
+	"GTK_ACCESSIBLE_STATE_INVALID", "GTK_ACCESSIBLE_INVALID_TRUE", "GTK_ACCESSIBLE_INVALID_FALSE", "GTK_ACCESSIBLE_PROPERTY_DESCRIPTION", "gtk_widget_add_controller", "gtk_event_controller_focus_new", "gtk_widget_realize",
 	"gtk_widget_pick", "GTK_PICK_DEFAULT", "gtk_widget_get_css_name", "gtk_widget_remove_controller", "gtk_widget_insert_action_group",
 	"GTK_ORIENTATION_HORIZONTAL", "GTK_ORIENTATION_VERTICAL", "gtk_event_controller_legacy_new", "gtk_event_controller_set_propagation_phase",
 	"gtk_gesture_long_press_new", "gtk_gesture_single_set_touch_only", "gtk_gesture_set_state", "GTK_EVENT_SEQUENCE_CLAIMED",
-	"gtk_event_controller_get_current_event", "GTK_PHASE_CAPTURE", "gtk_popover_menu_new_from_model", "gtk_popover_set_pointing_to",
+	"gtk_event_controller_get_current_event", "GTK_PHASE_CAPTURE", "gtk_popover_new", "gtk_popover_set_child", "gtk_popover_set_autohide",
+	"gtk_popover_menu_new_from_model", "gtk_popover_set_pointing_to",
 	"gtk_popover_popup", "gtk_popover_popdown", "gtk_css_provider_new", "gtk_css_provider_load_from_string",
 	"gtk_style_context_remove_provider_for_display", "gtk_settings_get_for_display", "GTK_INTERFACE_CONTRAST_MORE",
 	"GTK_INTERFACE_CONTRAST_NO_PREFERENCE", "GTK_INTERFACE_COLOR_SCHEME_DARK", "GTK_INTERFACE_COLOR_SCHEME_LIGHT",
@@ -114,10 +125,10 @@ symbols = [
 [native.bindings.resources.GtkObject]
 types = [
 	"GObject", "GtkWidget", "GtkWindow", "GtkNative", "GtkRoot", "GtkBox", "GtkLayoutManager", "GtkScrolledWindow", "GtkAdjustment", "GtkLabel",
-	"GtkButton", "GtkToggleButton", "GtkEntry", "GtkSearchEntry", "GtkEditable", "GtkScale", "GtkRange", "GtkSwitch", "GtkExpander", "GtkStringList",
+	"GtkButton", "GtkToggleButton", "GtkCheckButton", "GtkEntry", "GtkSearchEntry", "GtkSpinButton", "GtkCalendar", "GtkColorDialog", "GtkColorDialogButton", "GtkSeparator", "GtkEditable", "GtkScale", "GtkRange", "GtkSwitch", "GtkExpander", "GtkStringList",
 	"GtkDropDown", "GtkProgressBar", "GtkLevelBar", "GtkImage", "GtkIconTheme", "GtkPicture", "GtkHeaderBar", "GtkPopover", "GtkPopoverMenu",
 	"GtkMenuButton", "GtkCssProvider", "GtkStyleProvider", "GtkEventController", "GtkGesture", "GtkGestureSingle", "GtkAccessible", "GtkFileDialog", "GtkFileFilter",
-	"GtkSettings", "GtkSnapshot", "GtkATContext", "GdkDisplay", "GdkMonitor", "GdkSurface", "GdkFrameClock", "GdkClipboard", "GdkContentProvider",
+	"GtkSettings", "GtkSnapshot", "GtkATContext", "GdkDisplay", "GdkMonitor", "GdkSurface", "GdkFrameClock", "GdkClipboard", "GdkContentProvider", "GdkCursor",
 	"GdkPaintable", "GdkTexture", "GskRenderer", "PangoLayout", "GListModel", "GListStore", "GFile", "GMenu", "GMenuModel",
 	"GMenuItem", "GSimpleAction", "GSimpleActionGroup", "GAction", "GActionMap", "GActionGroup", "GAsyncResult", "GtkViewport", "GApplication", "GDBusConnection",
 	"AdwWindow", "AdwToolbarView", "AdwHeaderBar", "AdwWindowTitle", "AdwOverlaySplitView", "AdwStyleManager", "AdwToggleGroup",
@@ -147,6 +158,7 @@ GtkDownloader = { types = ["GdkTextureDownloader"], release = "gdk_texture_downl
 GtkTextLooks = { types = ["PangoAttrList"], retain = "pango_attr_list_ref", release = "pango_attr_list_unref" }
 GtkFontWords = { types = ["PangoFontDescription"], release = "pango_font_description_free", nullable = true }
 GtkTextLook = { types = ["PangoAttribute"], release = "pango_attribute_destroy" }
+GtkDateTime = { types = ["GDateTime"], release = "g_date_time_unref", nullable = true }
 
 [native.bindings.errors]
 int = "none"
@@ -198,6 +210,22 @@ gtk_scrolled_window_new.thread = "ui"
 gtk_label_new.thread = "ui"
 gtk_button_new.thread = "ui"
 gtk_toggle_button_new.thread = "ui"
+gtk_check_button_new.thread = "ui"
+gtk_spin_button_new_with_range.thread = "ui"
+gtk_calendar_new.thread = "ui"
+gtk_calendar_get_date = { result = "owned" }
+gtk_color_dialog_new.thread = "ui"
+gtk_color_dialog_button_new = { thread = "ui", parameters = { dialog = "nullable" } }
+g_value_get_boxed = { result = "view:ForeignReadView" }
+g_value_unset.thread = "ui"
+gtk_separator_new.thread = "ui"
+gtk_popover_new.thread = "ui"
+gtk_popover_set_child = { parameters = { child = "nullable" } }
+gtk_widget_set_cursor_from_name = { parameters = { name = "nullable_text" } }
+gtk_widget_set_cursor = { parameters = { cursor = "nullable" } }
+gdk_cursor_new_from_texture = { result = "owned", parameters = { fallback = "nullable" } }
+gtk_widget_get_default_direction.thread = "ui"
+pango_font_description_get_weight.thread = "ui"
 gtk_entry_new.thread = "ui"
 gtk_search_entry_new.thread = "ui"
 gtk_scale_new_with_range.thread = "ui"

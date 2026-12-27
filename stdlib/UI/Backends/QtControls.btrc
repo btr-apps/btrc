@@ -1,22 +1,26 @@
 //! QtControls: gives the controls and the texts of Qt what the view tree says.
 
 import Library.Core.Collections.Handle;
+import Library.Core.Error;
+import Library.Core.Time.DateTime;
 import Library.Geometry.Rect;
 import Library.Image.Color;
 import Library.Interop.Qt.{Qt, QtLetters};
 import Library.UI.Backends.{QtLook, QtPeers, QtPictures, QtText, QtWords};
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
+import Library.UI.Input.Cursor;
 import Library.UI.Inspection;
 import Library.UI.Items.ShownItem;
 import Library.UI.Qt.{Classes, Raw};
+import Library.UI.Services.Links;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{CanvasParts, Session, TextParts, ValueText, ViewTree};
-import Library.UI.View.View;
+import Library.UI.Tree.{CanvasParts, ControlHost, FormParts, Hints, NodeExtras, Session, TextParts, ValueText, ViewTree};
+import Library.UI.View.{FormControls, View};
 
 /// A slider and a bar of Qt count in whole numbers, so each has this many steps. A key moves a slider by a hundredth.
 const i32 QT_SLIDER_PARTS = 10000;
-const u64 QT_COLOR_BITS = PROP_BIT_FOREGROUND | PROP_BIT_BACKGROUND | PROP_BIT_DESTRUCTIVE;
+const u64 QT_COLOR_BITS = PROP_BIT_FOREGROUND | PROP_BIT_BACKGROUND | PROP_BIT_DESTRUCTIVE | PROP_BIT_WRONG | PROP_BIT_LINK;
 const u64 QT_LEVEL_BITS = PROP_BIT_VALUE | PROP_BIT_MIN_VALUE | PROP_BIT_MAX_VALUE | PROP_BIT_PROGRESS;
 const f64 QT_LEVEL_WARNING = 0.75;
 const f64 QT_LEVEL_DANGER = 0.9;
@@ -24,7 +28,7 @@ const f64 QT_LEVEL_DANGER = 0.9;
 const f64 BUTTON_SYMBOL = 16.0;
 
 /// A text for a control in which `&` marks the letter that Alt presses.
-string withoutMarks(string text) {
+public string withoutMarks(string text) {
 	return text.contains("&") ? text.replace("&", "&&") : text;
 }
 
@@ -74,11 +78,11 @@ class QtControls {
 	}
 
 	/// Shows what has changed of `node`.
-	void update(ViewTree tree, Handle<View> node, QtPeer peer, u64 changed) {
-		self.quietly(() => self.tell(tree, node, peer, changed));
+	void update(ViewTree tree, Handle<View> node, QtPeer peer, u64 changed, ControlHost? host = null) {
+		self.quietly(() => self.tell(tree, node, peer, changed, host));
 	}
 
-	private void tell(ViewTree tree, Handle<View> node, QtPeer peer, u64 changed) {
+	private void tell(ViewTree tree, Handle<View> node, QtPeer peer, u64 changed, ControlHost? host) {
 		if ((changed & PROP_BIT_FONT) != 0 && (isQtControl(peer.kind) || peer.kind == ControlKind.Label)) {
 			self.setFont(tree, node, peer);
 		}
@@ -87,6 +91,31 @@ class QtControls {
 		}
 		if ((changed & (PROP_BIT_TITLE | PROP_BIT_ARIA_LABEL)) != 0 && peer.kind != ControlKind.Label) {
 			peer.core.setAccessibleName(spokenNameOf(peer.kind, tree.ariaLabelOf(node), tree.titleOf(node)));
+		}
+		if ((changed & (PROP_BIT_HINT | PROP_BIT_ARIA_LABEL | PROP_BIT_TITLE | PROP_BIT_ICON)) != 0 && peer.kind != ControlKind.Window) {
+			string explicit = hintOf(tree, node);
+			string tip = !explicit.isEmpty ? explicit : host != null ? effectiveHintOf(host, node) : (peer.kind == ControlKind.Button && tree.iconOf(node) != IconKind.None && tree.titleOf(node).isEmpty ? tree.ariaLabelOf(node) : "");
+			peer.core.setToolTip(tip);
+		}
+		if ((changed & (PROP_BIT_CURSOR | PROP_BIT_LINK)) != 0) {
+			Cursor? cur = cursorOf(tree, node);
+			if (cur == null && peer.kind == ControlKind.Button && !addressOf(tree, node).isEmpty) {
+				cur = Cursor.Pointer;
+			}
+			if (cur != null) {
+				peer.view.setCursor(qtCursorOf(self.qt, cur));
+			} else {
+				peer.view.unsetCursor();
+			}
+		}
+		if ((changed & PROP_BIT_WRONG) != 0) {
+			peer.core.setAccessibleDescription(wrongOf(tree, node));
+		}
+		if ((changed & PROP_BIT_REGION) != 0 && peer.kind != ControlKind.Label) {
+			string reg = regionOf(tree, node);
+			if (!reg.isEmpty) {
+				peer.core.setAccessibleName(reg);
+			}
 		}
 		switch (peer.kind) {
 			case ControlKind.Label:
@@ -97,15 +126,20 @@ class QtControls {
 					QLabel? label = peer.core as QLabel?;
 					label?.setAlignment(alignmentOfQt(tree, node) | i32(QtAlignmentFlag.AlignTop));
 				}
-				if ((changed & PROP_BIT_HEADING) != 0) {
-					readAsHeading(peer.core, isHeading(tree, node));
+				if ((changed & PROP_BIT_HEADING) != 0 && isHeading(tree, node)) {
+					try {
+						readAsHeading(peer.core, true);
+					} catch (PlatformError ignored) {}
+				}
+				if ((changed & PROP_BIT_SELECTABLE) != 0) {
+					(peer.core as QLabel?)?.setTextInteractionFlags(isSelectable(tree, node) ? (i32(QtTextInteractionFlag.TextSelectableByMouse) | i32(QtTextInteractionFlag.TextSelectableByKeyboard)) : i32(QtTextInteractionFlag.NoTextInteraction));
 				}
 			case ControlKind.Button:
-				if ((changed & (PROP_BIT_TITLE | PROP_BIT_ICON)) != 0) {
+				if ((changed & (PROP_BIT_TITLE | PROP_BIT_ICON | PROP_BIT_BACKGROUND | PROP_BIT_FOREGROUND | PROP_BIT_DESTRUCTIVE | PROP_BIT_LINK)) != 0) {
 					self.fillButton(tree, node, peer);
 				}
 			case ControlKind.Switch:
-				(peer.core as QCheckBox?)?.setChecked(tree.isChecked(node));
+				self.tellSwitch(tree, node, peer);
 			case ControlKind.Disclosure:
 				bool isOpen = tree.isChecked(node);
 				QToolButton? arrow = peer.core as QToolButton?;
@@ -113,8 +147,18 @@ class QtControls {
 				self.nameOpener(tree, node, peer);
 			case ControlKind.TextField, ControlKind.SearchField:
 				self.tellField(tree, node, peer, changed);
+			case ControlKind.NumberField:
+				self.tellNumber(tree, node, peer, changed);
+			case ControlKind.DateField:
+				self.tellDate(tree, node, peer, changed);
+			case ControlKind.ColorField:
+				if ((changed & (PROP_BIT_VALUE | PROP_BIT_BACKGROUND | PROP_BIT_FOREGROUND)) != 0) {
+					self.tellColor(tree, node, peer);
+				}
 			case ControlKind.Slider:
 				self.tellSlider(tree, node, peer);
+			case ControlKind.RangeSlider:
+				self.tellRange(tree, node, peer);
 			case ControlKind.Picker:
 				self.tellPicker(tree, node, peer, changed);
 			case ControlKind.SegmentedControl:
@@ -138,6 +182,10 @@ class QtControls {
 
 	/// Gives a text or a control its colors. A control without one of the app's own has the desktop's.
 	void dress(ViewTree tree, Handle<View> node, QtPeer peer) {
+		QLabel? line = peer.dividerLine;
+		if (line != null) {
+			line.setPalette(self.colors.paletteWith([(QPaletteColorRole.WindowText, self.colors.of(Ink.Border) as Color?)]));
+		}
 		Color? text = tree.foregroundOf(node);
 		Color? ground = tree.backgroundOf(node);
 		if (peer.kind == ControlKind.Label) {
@@ -147,12 +195,28 @@ class QtControls {
 		if (!isQtControl(peer.kind)) {
 			return;
 		}
-		if (tree.isDestructive(node)) {
+		bool isLink = peer.kind == ControlKind.Button && !addressOf(tree, node).isEmpty;
+		bool isSuggested = peer.kind == ControlKind.Button && tree.backgroundInkOf(node) == Ink.Accent && !tree.isDestructive(node) && !isLink;
+		if (isLink) {
+			text = text || self.colors.of(Ink.Accent);
+		} else if (isSuggested) {
+			Color fg = text || self.colors.of(Ink.AccentForeground);
+			Color base = ground || self.colors.of(Ink.Accent);
+			ground = base.contrast(fg) >= LEAST_CONTRAST ? base : Color(0x1B, 0x76, 0xB8, 255);
+			text = fg;
+		} else if (tree.isDestructive(node)) {
 			text = text || self.colors.of(Ink.Danger);
 		}
-		Color? lines = isInLine(peer.kind) ? self.colors.lineSourceOf(peer.kind) : null;
-		Color? accent = peer.kind == ControlKind.Slider || peer.kind == ControlKind.Switch ? self.colors.accentSourceOf(peer.kind) : null;
+		bool isInvalid = !wrongOf(tree, node).isEmpty;
+		Color? lines = isInvalid ? self.colors.of(Ink.Danger) as Color? : (isInLine(peer.kind, self.colors.mode) ? self.colors.lineSourceOf(peer.kind) as Color? : null);
+		Color? accent = peer.kind == ControlKind.Slider || peer.kind == ControlKind.RangeSlider || peer.kind == ControlKind.Switch ? self.colors.accentSourceOf(ControlKind.Slider == peer.kind || ControlKind.RangeSlider == peer.kind ? ControlKind.Slider : ControlKind.Switch) as Color? : null;
 		QPalette palette = self.colors.paletteWith([(QPaletteColorRole.Window, lines), (QPaletteColorRole.Highlight, accent), (QPaletteColorRole.Accent, accent), (QPaletteColorRole.ButtonText, text), (QPaletteColorRole.Text, text), (QPaletteColorRole.WindowText, text), (QPaletteColorRole.Button, ground), (QPaletteColorRole.Base, ground)]);
+		QtRangePeer? range = peer.range;
+		if (range != null) {
+			range.low.setPalette(palette);
+			range.high.setPalette(palette);
+			return;
+		}
 		peer.core.setPalette(palette);
 	}
 
@@ -182,9 +246,40 @@ class QtControls {
 			return;
 		}
 		IconKind icon = tree.iconOf(node);
-		Color ink = tree.foregroundOf(node) || self.colors.of(tree.isDestructive(node) ? Ink.Danger : Ink.TextPrimary);
+		string title = tree.titleOf(node);
+		bool isLink = !addressOf(tree, node).isEmpty;
+		bool isIconOnly = icon != IconKind.None && title.isEmpty;
+		bool isSuggested = tree.backgroundInkOf(node) == Ink.Accent && !tree.isDestructive(node) && !isLink;
+		Handle<View> parent = tree.parentOf(node);
+		Handle<View> grand = !parent.isNone && tree.kindOf(parent) == ControlKind.Grid ? tree.parentOf(parent) : Handle();
+		bool isInToolbar = !parent.isNone && tree.kindOf(parent) == ControlKind.Toolbar || !grand.isNone && tree.kindOf(grand) == ControlKind.Toolbar;
+		button.setDefault(isSuggested && !isIconOnly);
+		button.setFlat(isLink || isIconOnly || isInToolbar && !isSuggested && !tree.isDestructive(node) && tree.backgroundOf(node) == null);
+		if (isIconOnly) {
+			peer.isCircularIcon = true;
+			Color? bg = tree.backgroundOf(node) || (isSuggested ? self.colors.of(Ink.Accent) as Color? : isInToolbar ? null : self.colors.of(Ink.Elevated) as Color?);
+			Color? ring = isInToolbar && bg == null ? null : self.colors.of(Ink.Border) as Color?;
+			Color fg = tree.foregroundOf(node) || self.colors.of(isSuggested ? Ink.AccentForeground : tree.isDestructive(node) ? Ink.Danger : Ink.TextPrimary);
+			button.setIconSize(QSize(32, 32));
+			button.setIcon(qtCircularIcon(self.qt, self.colors, self.pictures, icon, fg, bg, ring, self.pictures.scale));
+			button.setText("");
+			return;
+		}
+		peer.isCircularIcon = false;
+		Color ink = tree.foregroundOf(node) || self.colors.of(isLink ? Ink.Accent : isSuggested ? Ink.AccentForeground : tree.isDestructive(node) ? Ink.Danger : Ink.TextPrimary);
+		button.setIconSize(QSize(16, 16));
 		button.setIcon(self.pictures.iconOf(icon, ink, i64(Math.ceil(BUTTON_SYMBOL * self.pictures.scale))));
-		button.setText(withoutMarks(tree.titleOf(node)));
+		button.setText(withoutMarks(title));
+	}
+
+	private void tellSwitch(ViewTree tree, Handle<View> node, QtPeer peer) {
+		QCheckBox? box = peer.core as QCheckBox?;
+		if (box == null) {
+			return;
+		}
+		bool mixed = isMixed(tree, node);
+		box.setTristate(mixed);
+		box.setCheckState(mixed ? QtCheckState.PartiallyChecked : tree.isChecked(node) ? QtCheckState.Checked : QtCheckState.Unchecked);
 	}
 
 	private void tellField(ViewTree tree, Handle<View> node, QtPeer peer, u64 changed) {
@@ -205,6 +300,48 @@ class QtControls {
 		}
 	}
 
+	private void tellNumber(ViewTree tree, Handle<View> node, QtPeer peer, u64 changed) {
+		QDoubleSpinBox? spin = peer.core as QDoubleSpinBox?;
+		if (spin == null) {
+			return;
+		}
+		if ((changed & (PROP_BIT_MIN_VALUE | PROP_BIT_MAX_VALUE)) != 0 && tree.maxValueOf(node) > tree.minValueOf(node)) {
+			spin.setRange(tree.minValueOf(node), tree.maxValueOf(node));
+		}
+		if ((changed & PROP_BIT_STEP) != 0) {
+			f64 step = stepOf(tree, node);
+			spin.setSingleStep(step);
+			spin.setDecimals(qtDecimalsForStep(step));
+		}
+		if ((changed & (PROP_BIT_VALUE | PROP_BIT_MIN_VALUE | PROP_BIT_MAX_VALUE)) != 0 && Math.abs(spin.value() - tree.valueOf(node)) > 1.0e-9) {
+			spin.setValue(tree.valueOf(node));
+		}
+	}
+
+	private void tellDate(ViewTree tree, Handle<View> node, QtPeer peer, u64 changed) {
+		QDateEdit? edit = peer.core as QDateEdit?;
+		if (edit == null || (changed & (PROP_BIT_TEXT | PROP_BIT_VALUE)) == 0) {
+			return;
+		}
+		DateTime? parsed = parseDateText(tree.textOf(node));
+		i64 days = parsed != null ? DateTime.daysFromCivil(parsed.year, parsed.month, parsed.day) : i64(Math.round(tree.valueOf(node)));
+		i64 jd = days + QT_UNIX_EPOCH_JD;
+		if (edit.date().jd != jd) {
+			edit.setDate(QDate(jd));
+		}
+	}
+
+	private void tellColor(ViewTree tree, Handle<View> node, QtPeer peer) {
+		QPushButton? button = peer.core as QPushButton?;
+		if (button == null) {
+			return;
+		}
+		Color swatch = swatchColorOf(tree, node);
+		button.setIconSize(QSize(16, 16));
+		button.setIcon(qtSwatchIcon(self.qt, self.colors, swatch, self.colors.of(Ink.Border), self.pictures.scale));
+		button.setText(qtHexColor(swatch));
+	}
+
 	private void tellSlider(ViewTree tree, Handle<View> node, QtPeer peer) {
 		QSlider? slider = peer.core as QSlider?;
 		if (slider != null) {
@@ -212,6 +349,23 @@ class QtControls {
 			if (slider.value() != at) {
 				slider.setValue(at);
 			}
+		}
+	}
+
+	private void tellRange(ViewTree tree, Handle<View> node, QtPeer peer) {
+		QtRangePeer? range = peer.range;
+		if (range == null) {
+			return;
+		}
+		f64 minV = tree.minValueOf(node);
+		f64 span = tree.maxValueOf(node) - minV;
+		i32 lo = span > 0.0 ? i32(Math.round(Math.clamp((tree.valueOf(node) - minV) / span, 0.0, 1.0) * f64(QT_SLIDER_PARTS))) : 0;
+		i32 hi = span > 0.0 ? i32(Math.round(Math.clamp((highValueOf(tree, node) - minV) / span, 0.0, 1.0) * f64(QT_SLIDER_PARTS))) : QT_SLIDER_PARTS;
+		if (range.low.value() != lo) {
+			range.low.setValue(lo);
+		}
+		if (range.high.value() != hi) {
+			range.high.setValue(hi);
 		}
 	}
 
@@ -308,10 +462,19 @@ class QtControls {
 
 	/// Fits the parts of a view that has another size now.
 	void fit(ViewTree tree, Handle<View> node, QtPeer peer) {
+		i64 w = i64(Math.max(0.0, peer.frame.width));
+		i64 h = i64(Math.max(0.0, peer.frame.height));
 		if (peer.kind == ControlKind.Label) {
 			self.fitLabel(tree, node, peer);
 		} else if (peer.kind == ControlKind.SegmentedControl) {
 			self.fitSegments(peer);
+		} else if (peer.kind == ControlKind.RangeSlider) {
+			peer.range?.fit(peer.frame.width, peer.frame.height);
+		} else if (peer.kind == ControlKind.Toolbar) {
+			peer.toolbarBar?.setGeometry(qRectOf(0, 0, w, Math.max(0, h - 1)));
+			peer.dividerLine?.setGeometry(qRectOf(0, Math.max(0, h - 1), w, 1));
+		} else if (peer.kind == ControlKind.Row) {
+			peer.dividerLine?.setGeometry(qRectOf(12, 0, Math.max(0, w - 24), 1));
 		}
 	}
 }
