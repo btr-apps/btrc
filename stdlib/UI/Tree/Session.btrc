@@ -147,12 +147,25 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		self.commands.hasDialog = () => {
 			return @weak(self).host.hasDialog == true;
 		};
+		self.commands.hasTypedStep = (isRedo) => @weak(self)?.typedIn(isRedo) != null;
+		self.commands.takeTypedStep = (isRedo) => @weak(self)?.typedIn(isRedo)?.takeTypedStep(isRedo) == true;
 		self.commands.previewsKept = () => {
 			UISession? session = @weak(self);
 			if (session != null) {
 				session.host.endSliderGesture();
 			}
 		};
+	}
+
+	/// The backend, if it can take back what a person has typed in the field that they change now, or for `isRedo` write it again. What the field
+	/// had before is a step of the app.
+	private IUITypedSteps? typedIn(bool isRedo) {
+		Handle<View> field = self.host.editedNode;
+		if (!self.host.tree.isValid(field) || !isRedo && self.host.tree.textOf(field) == self.host.textBefore) {
+			return null;
+		}
+		IUITypedSteps? typed = self.backend as IUITypedSteps?;
+		return typed != null && typed.hasTypedStep(isRedo) ? typed : null;
 	}
 
 	/// How many pictures a second the display shows that the window is on.
