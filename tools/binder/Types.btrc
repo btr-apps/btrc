@@ -306,6 +306,13 @@ class Types {
 		return own != null || known == null || known.kind != CTypeKind.Signature || target == null ? own : target.function;
 	}
 
+	/// Whether it is a block, which counts as an object. A block can have a name, as a function can.
+	bool isBlock(TypeName type) {
+		CType? known = type.tag.isEmpty ? self.unit.types[type.base] : null;
+		TypeName? target = known == null ? null : known.target;
+		return partAfter(target == null ? type.raw : target.raw, "(").trimStart().startsWith("^");
+	}
+
 	/// The function type of a typedef, or of a field, as in `pw_stream_events.process`.
 	CFunction? functionNamed(string name) {
 		Vector<string> parts = name.split(".");

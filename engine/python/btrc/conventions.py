@@ -16,9 +16,9 @@ from .reader import Annotation, Declaration, LanguageError, read
 
 
 class BindingError(RuntimeError):
-    """What keeps a binding from being made."""
+    """What keeps a binding from being made. `at` is the part of the binding in btrc.toml that is wrong, if known."""
 
-    code = "E0144"
+    code, at = "E0144", ()
 
 
 class MissingHeader(BindingError):

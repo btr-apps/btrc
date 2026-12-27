@@ -41,12 +41,12 @@ MediaRef = { types = [
 "MPRemoteCommand.addTargetWithHandler:" = { parameters = { handler = "callback_fn:MediaKeyBlock" } }
 "MPRemoteCommand.removeTarget:" = { parameters = { target = "nullable_handle:MediaRef" } }
 
-# The header doesn't say on which thread it calls this.
+# The header doesn't say on which thread it calls this. The result is an MPRemoteCommandHandlerStatus, which the C of a program doesn't know.
 [[native.bindings.callbacks]]
 name = "MediaKeyBlock"
 thread = "worker"
 mode = "objcBlock"
-c-result = "MPRemoteCommandHandlerStatus"
+c-result = "long"
 result = "i64"
 closed-value = "200"
-params = [{ name = "event", c-type = "MPRemoteCommandEvent *", role = "handle", handle = "MediaRef" }]
+params = [{ name = "event", c-type = "id", role = "handle", handle = "MediaRef" }]
