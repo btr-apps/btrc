@@ -5,7 +5,7 @@ import Library.Core.Concurrency.Task;
 import Library.Crypto.{ChaCha20, X509Certificate, X509Identity};
 import Library.Net.{SocketAddr, TCP, TLS, TLSConfig, TLSKeySchedule, TLSServer, TLSWireTable, Transport, TrustStore};
 import Library.Testing.{Expect, Test};
-import NetTests.{CertificatesOfTests, PlayedTLS, PlayedTLSClient, PlayedTLSServer, Resources, TLSProtocolTest, Wire};
+import NetTests.{CertificatesOfTests, MessagesInMemory, PlayedTLS, PlayedTLSClient, PlayedTLSServer, Resources, TLSProtocolTest, Wire};
 
 /// The alert with which a client ends that hears these records, whatever it said itself, and what it wrote.
 (string, string) heard(Vector<string> records) {
