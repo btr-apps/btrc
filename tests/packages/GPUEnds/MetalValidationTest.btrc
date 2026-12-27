@@ -1,0 +1,27 @@
+//! What Metal's own validation accepts. It ends a program that hands Metal something wrong.
+
+import GPUEndsTests.Program;
+import Library.System.Process;
+import Library.Testing.{Expect, Test};
+
+void runsValidated(string name) {
+	Test.needs(TestNeed.GPU);
+	Test.needs(TestNeed.MacOS);
+	Test.needs(TestNeed.ChildProcesses);
+	ProcessOutput end = Process.run(Process.executablePath(), [], {PROGRAM: name, "MTL_DEBUG_LAYER": "1", "BTRC_GUI_BACKGROUND": "1"}, timeoutMs = 100000);
+	Expect.equal(end.exitCode, i32(0), end.stderr);
+	Expect.contains(end.stderr, "Metal API Validation Enabled");
+}
+
+/// Also those that changed while other pipelines drew, and those of a second pass.
+@test(timeoutMs = 120000) void aDrawHasTheNewestBindings() {
+	runsValidated("bindings");
+}
+
+@test(timeoutMs = 120000) void aVertexBufferWithStride0GivesEveryVertexTheSame() {
+	runsValidated("stride 0");
+}
+
+@test(timeoutMs = 120000) void metalTellsWhatAFunctionReads() {
+	runsValidated("readers");
+}

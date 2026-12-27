@@ -1,0 +1,46 @@
+//! A play button for a file, as an app would write it.
+
+import AudioAppsTests.AppWindows;
+import Library.Audio.{SampleFormat, WAVCodec};
+import Library.Audio.Devices.{AudioEngine, AudioPlayer, VirtualAudioBackend};
+import Library.Commands.{Command, CommandArguments, Commands, Parameter};
+import Library.Core.Data.JSON;
+import Library.System.File;
+import Library.Testing.Test;
+import Library.UI.View.{UI, View};
+
+/// A window that plays a file.
+View playerView(Commands commands, AudioPlayer player) {
+	Command play = commands.action("play", "Play", () => player.toggle(), "space");
+	Parameter place = commands.number("place", "Place", 0.0, read = () => player.share.value, write = (share) => {
+		player.share.value = share;
+	});
+	return UI.column([
+		UI.row([UI.button(play), UI.slider(place)]),
+		UI.label(f"{i64(player.seconds.value)} of {i64(player.duration)} s"),
+		UI.label(player.failure),
+	]);
+}
+
+@test(timeoutMs = 120000) void aPlayButtonForAFile() {
+	Test.prints(["true", "false"]);
+	inFolder((folder) => {
+		string path = f"{folder}/song.wav";
+		MemoryRange<f32> song = MemoryRange.allocate<f32>(480000);
+		song.fill(0.25);
+		File.writeBytes(path, WAVCodec.encode(WAVAudio(48000, SampleFormat.I16, [song])));
+		VirtualAudioBackend devices = VirtualAudioBackend.simple(48000.0, 128);
+		AudioEngine audio = AudioEngine(connect = () => devices);
+		AudioPlayer player = audio.openFile(path);
+		inWindow((commands) => playerView(commands, player), (session) => {
+			frames(session, devices, "the duration", () => texts(session).contains("0 of 10 s"));
+			session.commands.press("play");
+			frames(session, devices, "the first second", () => texts(session).contains("1 of 10 s"));
+			session.commands.execute("place", {"value": JSONValue.Number(0.5)});
+			Console.print(texts(session).contains("5 of 10 s"));
+			frames(session, devices, "the next second", () => texts(session).contains("6 of 10 s"));
+			session.commands.press("play");
+			Console.print(player.isPlaying);
+		});
+	});
+}

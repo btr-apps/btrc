@@ -221,7 +221,7 @@ void main() {
 	File.writeText(f"{folder}/old.wav", "an old take");
 	show("a name that is taken", audio.recordFile(f"{folder}/old.wav"));
 	Console.print(File.readText(f"{folder}/old.wav"));
-	show("another kind", audio.recordFile(f"{folder}/song.mp3"));
+	show("another kind", audio.recordFile(f"{folder}/song.ogg"));
 	show("no folder", audio.recordFile(f"{folder}/none/song.wav"));
 	show("numbers with a point", audio.recordFile(f"{folder}/song.flac", format = SampleFormat.F32));
 	AudioRecorder never = audio.recordFile(f"{folder}/never.wav", AudioEndpoint("missing"));
@@ -264,7 +264,7 @@ void main() {
         self.assertEqual(lines, [
             "a name that is taken: false there is a file '/old.wav' already, and a recording doesn't replace it",
             "an old take",
-            "another kind: false the name of a recording ends in .wav or .flac, and this one is '/song.mp3'",
+            "another kind: false the name of a recording ends in .wav, .flac or .mp3, and this one is '/song.ogg'",
             lines[3],
             "numbers with a point: false a FLAC file has whole numbers for samples, and this asks for floating point",
             lines[5], f"a stop before the first sound: {nothing}", "a stop while the stream is stopped: true ",

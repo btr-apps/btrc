@@ -1,0 +1,440 @@
+//! MP3FrameEncoder: turns samples into the frames of an MP3 file.
+
+import Library.Audio.{MP3Analysis, MP3FrameDecoder, MP3Header, MP3Masking, MP3Quantizer, MP3Tables, MP3Transform};
+import Library.Core.Bytes.{BitStream, Bytes, ByteWriter};
+
+/// How many samples later the sound begins in a file than in what the encoder got, without the delay of a decoder: a granule because each
+/// block goes over two, less the 48 that its filters need less than a decoder is said to have.
+const i64 MP3_ENCODER_DELAY = 528;
+
+/// The bits of a header that all frames of this encoder have: the 11 that are always set, Layer III, no checksum, and an original.
+const u32 MP3_HEADER_START = 0xFFE30004;
+
+/// The frames that still have room stay in so many bytes. The longest has 1,441, and there can be 24 of the shortest.
+const i64 MP3_OPEN_BYTES = 65536;
+
+/// A frame of a file with a constant bitrate can take so much of the room that those before it left. The rest is for a harder one.
+const f64 MP3_SHARE_OF_ROOM = 0.8;
+
+/// A frame leaves so much of its own room as long as there is little, and what frames usually need follows the last ones so fast.
+const f64 MP3_SAVED_SHARE = 0.05;
+const f64 MP3_CHANGE_OF_USUAL = 0.05;
+
+/// How far the noise can be from what the model says so that a frame has the bits that it should, as a power of two, and how closely that
+/// is looked for.
+const f64 MP3_LEAST_SLACK = -24.0;
+const f64 MP3_MOST_SLACK = 44.0;
+const f64 MP3_SLACK_STEP = 0.2;
+
+/// Frames in a row, of which the last ones have room for the numbers of the next one.
+class MP3OpenFrames {
+	private MemoryRange<u8> bytes = MemoryRange.allocate<u8>(MP3_OPEN_BYTES);
+	private i64 used = 0;
+	/// Where the room of each frame starts and ends that has some.
+	private Vector<i64> starts = [];
+	private Vector<i64> ends = [];
+
+	MP3OpenFrames() {}
+
+	/// How many bytes of room there are.
+	i64 room {
+		get {
+			i64 sum = 0;
+			for (i64 i = 0; i < self.starts.length; i += 1) {
+				sum += self.ends[i] - self.starts[i];
+			}
+			return sum;
+		}
+	}
+
+	bool isAlmostFull { get => self.used > MP3_OPEN_BYTES / 2; }
+
+	/// Adds a frame of `length` bytes that begins with `start`. The others are room.
+	void add(const MemoryRange<u8> start, i64 length) {
+		self.bytes.copyRange(self.used, start, 0, start.length);
+		self.bytes.fillRange(0, self.used + start.length, length - start.length);
+		if (length > start.length) {
+			self.starts.push(self.used + start.length);
+			self.ends.push(self.used + length);
+		}
+		self.used += length;
+	}
+
+	/// Puts bytes into the room.
+	void fill(const MemoryRange<u8> from) {
+		i64 done = 0;
+		while (done < from.length) {
+			i64 count = Math.min(self.ends[0] - self.starts[0], from.length - done);
+			self.bytes.copyRange(self.starts[0], from, done, count);
+			done += count;
+			self.leave(count);
+		}
+	}
+
+	/// Leaves the next `count` bytes of the room as they are.
+	void leave(i64 count) {
+		i64 left = count;
+		while (left > 0) {
+			i64 here = Math.min(self.ends[0] - self.starts[0], left);
+			self.starts[0] += here;
+			left -= here;
+			if (self.starts[0] == self.ends[0]) {
+				self.starts.removeAt(0);
+				self.ends.removeAt(0);
+			}
+		}
+	}
+
+	/// All bytes that are here.
+	const MemoryRange<u8> all { get => self.bytes.sliceTo(self.used); }
+
+	/// How many of them can't change any more.
+	i64 closed { get => self.starts.length == 0 ? self.used : self.starts[0]; }
+
+	/// Forgets those that can't change any more.
+	void dropClosed() {
+		i64 count = self.closed;
+		self.bytes.copyRange(0, self.bytes, count, self.used - count);
+		self.used -= count;
+		for (i64 i = 0; i < self.starts.length; i += 1) {
+			self.starts[i] -= count;
+			self.ends[i] -= count;
+		}
+	}
+}
+
+/// Encodes granule after granule. All its memory but that of the bits is taken once.
+class MP3FrameEncoder {
+	/// A frame of this file without padding. Of its header, the bitrate can change.
+	const MP3Header header;
+	private const u32 word;
+	private const i64 channels;
+	/// The bitrate that all frames have, as its place in the table, or 0 if each has its own.
+	private const i64 fixedIndex;
+	private const Vector<MP3Analysis> analyses = [];
+	private const Vector<MP3Masking> maskings = [];
+	private const Vector<MP3Coded> coded = [];
+	private const MP3Bands longBands;
+	private const MP3Bands shortBands;
+	private const MP3Quantizer quantizer;
+	private const f64 rate;
+	const MP3OpenFrames open = MP3OpenFrames();
+	private MP3Block lastBlock = MP3Block.Long;
+	/// Granules that came in, and those of this frame that are analysed.
+	private i64 pushed = 0;
+	private i64 analysed = 0;
+	/// What is left of a byte for each frame, when a bitrate and a rate don't give whole ones.
+	private i64 owed = 0;
+	/// How many bits the last frames would have liked to have.
+	private f64 usualBits = 0.0;
+
+	/// `bitrate` is 0 for frames that have as many bits as they need.
+	MP3FrameEncoder(i64 sampleRate, i64 channels, i64 bitrate) {
+		u32 word = headerWord(sampleRate, channels);
+		i64 index = 0;
+		if (bitrate > 0) {
+			const i64[15] rates = sampleRate >= 32000 ? MP3_FAST_BITRATES : MP3_SLOW_BITRATES;
+			for (i64 i = 1; i < 15; i += 1) {
+				index = rates[i] * 1000 == bitrate ? i : index;
+			}
+			if (index == 0) {
+				Vector<string> known = [];
+				for (i64 i = 1; i < 15; i += 1) {
+					known.push(f"{rates[i] * 1000}");
+				}
+				throw InvalidArgumentError(f"an MP3 file with {sampleRate} samples a second can have {string.join(known, ", ")} bits a second, and not {bitrate}");
+			}
+		}
+		MP3Header header = headerOf(word, Math.max(index, 1));
+		MP3Bands longBands = MP3Bands(header.rateIndex, false, MP3_LONG_COUNT);
+		MP3Bands shortBands = MP3Bands(header.rateIndex, true, 0);
+		MP3AnalysisFactors factors = MP3AnalysisFactors(MP3Factors());
+		MP3Hearing long = MP3Hearing(longBands, f64(sampleRate));
+		MP3Hearing short = MP3Hearing(shortBands, f64(sampleRate));
+		self.word = word;
+		self.header = header;
+		self.channels = channels;
+		self.fixedIndex = index;
+		self.rate = f64(sampleRate);
+		self.longBands = longBands;
+		self.shortBands = shortBands;
+		self.quantizer = MP3Quantizer(MP3Words(), header, longBands, shortBands);
+		for (i64 c = 0; c < channels; c += 1) {
+			self.analyses.push(MP3Analysis(factors));
+			self.maskings.push(MP3Masking(long, short));
+		}
+		for (i64 i = 0; i < header.granules * channels; i += 1) {
+			self.coded.push(MP3Coded());
+		}
+	}
+
+	/// The shortest frame that has room for `bytes` in all, and not less than those of a constant bitrate have.
+	MP3Header headerFor(i64 bytes) {
+		i64 index = Math.max(self.fixedIndex, 1);
+		while (index < 14 && headerOf(self.word, index).bytes < bytes) {
+			index += 1;
+		}
+		return headerOf(self.word, index);
+	}
+
+	/// The first four bytes of a frame like `header`.
+	u32 wordOf(MP3Header header) {
+		for (i64 index = 1; index < 15; index += 1) {
+			if (headerOf(self.word, index).bitrate == header.bitrate) {
+				return self.word | u32(index) << 12;
+			}
+		}
+		return self.word;
+	}
+
+	/// Takes the next 576 samples of each channel, or silence for null. Returns whether that was the end of a frame, which is in `open` then.
+	bool push(Vector<MemoryRange<f32>>? samples) {
+		for (i64 c = 0; c < self.channels; c += 1) {
+			self.analyses[c].push(samples?.get(c), 0);
+		}
+		self.pushed += 1;
+		if (self.pushed == 1) {
+			return false;
+		}
+		self.analyse();
+		self.analysed += 1;
+		if (self.analysed < self.header.granules) {
+			return false;
+		}
+		self.analysed = 0;
+		self.encode();
+		return true;
+	}
+
+	/// Works out the frequencies of a granule, and what noise they can have. Both channels have the same kind of block, so that they can be
+	/// coded as a middle and a side.
+	private void analyse() {
+		bool isSudden = false;
+		bool isNextSudden = false;
+		for each in self.analyses {
+			isSudden = isSudden || each.startsIn(0);
+			isNextSudden = isNextSudden || each.startsIn(1);
+		}
+		bool wasShort = self.lastBlock == MP3Block.Short;
+		// After a block that prepares for a short one, there has to be one, and between two of them there is no room for another.
+		bool isShort = isSudden || self.lastBlock == MP3Block.Start || wasShort && isNextSudden;
+		MP3Block block = isShort ? MP3Block.Short : wasShort ? MP3Block.Stop : isNextSudden ? MP3Block.Start : MP3Block.Long;
+		self.lastBlock = block;
+		for (i64 c = 0; c < self.channels; c += 1) {
+			MP3Coded coded = self.coded[self.analysed * self.channels + c];
+			self.analyses[c].transform(block, self.shortBands.widths);
+			self.maskings[c].look(self.analyses[c].frequencies, isShort);
+			coded.part.block = block;
+			coded.frequencies.copyFrom(self.analyses[c].frequencies);
+			coded.energy.copyFrom(self.maskings[c].energy);
+			coded.hidden.copyFrom(self.maskings[c].hidden);
+			coded.noise.copyFrom(self.maskings[c].noise);
+		}
+	}
+
+	private void encode() {
+		bool isMidSide = self.channels == 2 && self.isShorterAsMiddle();
+		if (isMidSide) {
+			for (i64 granule = 0; granule < self.header.granules; granule += 1) {
+				self.makeMiddle(self.coded[2 * granule], self.coded[2 * granule + 1]);
+			}
+		}
+		i64 before = self.open.room;
+		i64 most = self.header.isFull ? 511 : 255;
+		i64 overhead = self.header.sideStart + self.header.sideBytes;
+		bool isPadded = false;
+		i64 index = 14;
+		if (self.fixedIndex > 0) {
+			index = self.fixedIndex;
+			i64 whole = (self.header.isFull ? 144 : 72) * self.header.bitrate;
+			self.owed += whole % self.header.sampleRate;
+			if (self.owed >= self.header.sampleRate) {
+				self.owed -= self.header.sampleRate;
+				isPadded = true;
+			}
+			i64 own = headerOf(self.word, index).bytes + (isPadded ? 1 : 0) - overhead;
+			// A frame has more bits than the others if it needs more than they usually do. As long as there isn't much room in earlier ones,
+			// it leaves some of its own.
+			i64 needed = self.quantizeAll(0.0);
+			i64 actual = 0;
+			for each in self.coded {
+				actual += each.part.bits;
+			}
+			f64 share = self.usualBits <= 0.0 ? 1.0 : Math.clamp(f64(actual) / self.usualBits, 0.5, 2.0);
+			self.usualBits += (f64(actual) - self.usualBits) * (self.usualBits <= 0.0 ? 1.0 : MP3_CHANGE_OF_USUAL);
+			f64 saved = before < most / 2 ? MP3_SAVED_SHARE : 0.0;
+			f64 wanted = Math.min(f64(own) * Math.max(share - saved, 0.4), f64(own) + f64(before) * MP3_SHARE_OF_ROOM);
+			// With less than this, there would be more room at the end than the next frame can begin in.
+			self.fit(needed, i64(Math.max(wanted, f64(before + own - most))) * 8, true);
+		} else {
+			i64 bits = self.fit(self.quantizeAll(0.0), (before + headerOf(self.word, 14).bytes - overhead) * 8, false);
+			index = 1;
+			while ((before + headerOf(self.word, index).bytes - overhead) * 8 < bits) {
+				index += 1;
+			}
+		}
+		u32 word = self.word | u32(index) << 12 | (isPadded ? 0x200 : 0) | (isMidSide ? 0x20 : 0);
+		BitWriter numbers = BitWriter(2048);
+		for each in self.coded {
+			self.quantizer.write(each, numbers);
+		}
+		self.open.add(self.sideOf(word, before), headerOf(self.word, index).bytes + (isPadded ? 1 : 0));
+		self.open.fill(numbers.finishMSB());
+		self.open.leave(Math.max(self.open.room - most, 0));
+	}
+
+	/// Quantizes all channels with the same distance to the noise that they can have, so that they need just less than `wanted` bits, if
+	/// that is possible. Without `isExact` they can also need fewer. `bits` is what they need now. Returns the sum of the bits.
+	private i64 fit(i64 bits, i64 wanted, bool isExact) {
+		if (bits <= wanted && !isExact) {
+			return bits;
+		}
+		// `low` has too many bits, and `high` never has.
+		f64 low = bits > wanted ? 0.0 : MP3_LEAST_SLACK;
+		f64 high = bits > wanted ? MP3_MOST_SLACK : 0.0;
+		while (high - low > MP3_SLACK_STEP) {
+			f64 middle = (low + high) / 2.0;
+			i64 now = self.quantizeAll(middle);
+			if (now > wanted) {
+				low = middle;
+			} else if (now * 32 >= wanted * 31) {
+				return now;
+			} else {
+				high = middle;
+			}
+		}
+		return self.quantizeAll(high);
+	}
+
+	/// Returns the sum of the bits, or more than any frame has if one of the parts has too many.
+	private i64 quantizeAll(f64 slack) {
+		f64 total = 0.0;
+		for each in self.coded {
+			for (i64 i = 0; i < MP3_GRANULE; i += 1) {
+				f64 value = f64(each.frequencies[i]);
+				total += value * value;
+			}
+		}
+		f32 factor = f32(Math.pow(2.0, slack));
+		f32 lineFloor = slack > 0.0 ? f32(total / f64(self.coded.length * MP3_GRANULE) * (Math.pow(2.0, slack) - 1.0) * 0.005) : 0.0;
+		i64 bits = 0;
+		for each in self.coded {
+			self.quantizer.quantize(each, factor, lineFloor);
+			bits += each.part.bits > MP3_MOST_BITS ? 1 << 30 : each.part.bits;
+		}
+		return bits;
+	}
+
+	/// Whether the numbers of the middle and the side of two channels are likely to be shorter than those of left and right.
+	private bool isShorterAsMiddle() {
+		f64 apart = 0.0;
+		f64 together = 0.0;
+		for (i64 granule = 0; granule < self.header.granules; granule += 1) {
+			MP3Coded left = self.coded[2 * granule];
+			MP3Coded right = self.coded[2 * granule + 1];
+			const MemoryRange<i32> widths = left.part.block == MP3Block.Short ? self.shortBands.widths : self.longBands.widths;
+			i64 start = 0;
+			for (i64 band = 0; band < widths.length; band += 1) {
+				i64 end = start + i64(widths[band]);
+				f32 middle = 0.0;
+				f32 side = 0.0;
+				for (i64 i = start; i < end; i += 1) {
+					f32 sum = left.frequencies[i] + right.frequencies[i];
+					f32 difference = left.frequencies[i] - right.frequencies[i];
+					middle += sum * sum;
+					side += difference * difference;
+				}
+				f64 width = f64(end - start);
+				f64 noise = f64(Math.min(left.noise[band], right.noise[band]));
+				apart += width * (likelyBits(f64(left.energy[band]), f64(left.noise[band])) + likelyBits(f64(right.energy[band]), f64(right.noise[band])));
+				together += width * (likelyBits(f64(middle) / 2.0, noise) + likelyBits(f64(side) / 2.0, noise));
+				start = end;
+			}
+		}
+		return together < apart;
+	}
+
+	/// Makes the middle and the side of two channels. The noise of each goes to both sides, so it can have as much as the softer one.
+	private void makeMiddle(MP3Coded left, MP3Coded right) {
+		for (i64 i = 0; i < MP3_GRANULE; i += 1) {
+			f32 sum = left.frequencies[i] + right.frequencies[i];
+			f32 difference = left.frequencies[i] - right.frequencies[i];
+			left.frequencies[i] = sum * 0.70710678;
+			right.frequencies[i] = difference * 0.70710678;
+		}
+		for (i64 band = 0; band < MP3_MOST_BANDS; band += 1) {
+			f32 hidden = Math.min(left.hidden[band], right.hidden[band]);
+			left.hidden[band] = hidden;
+			right.hidden[band] = hidden;
+			f32 noise = Math.min(left.noise[band], right.noise[band]);
+			left.noise[band] = noise;
+			right.noise[band] = noise;
+		}
+	}
+
+	/// The header of a frame and the description of its granules, whose numbers begin `back` bytes of room before it.
+	private MemoryRange<u8> sideOf(u32 word, i64 back) {
+		BitWriter out = BitWriter(64);
+		bool isFull = self.header.isFull;
+		out.writeBitsMSB(u64(word), 32);
+		out.writeBitsMSB(u64(back), isFull ? 9 : 8);
+		// Bits for the maker of the file, and which bands are as loud as in the granule before, which are none here.
+		out.writeBitsMSB(0, isFull ? (self.channels == 1 ? 5 + 4 : 3 + 8) : self.channels);
+		for each in self.coded {
+			MP3Part part = each.part;
+			out.writeBitsMSB(u64(part.bits), 12);
+			out.writeBitsMSB(u64(part.pairedValues / 2), 9);
+			out.writeBitsMSB(u64(part.gain + 210), 8);
+			out.writeBitsMSB(u64(part.scaleKind), isFull ? 4 : 9);
+			if (part.block == MP3Block.Long) {
+				out.writeBitsMSB(0, 1);
+				for (i64 i = 0; i < 3; i += 1) {
+					out.writeBitsMSB(u64(part.tables[i]), 5);
+				}
+				out.writeBitsMSB(u64(each.firstBands - 1), 4);
+				out.writeBitsMSB(u64(each.secondBands - 1), 3);
+			} else {
+				bool isShort = part.block == MP3Block.Short;
+				out.writeBitsMSB(1, 1);
+				out.writeBitsMSB(u64(u8(part.block)), 2);
+				out.writeBitsMSB(0, 1);
+				out.writeBitsMSB(u64(part.tables[0]), 5);
+				out.writeBitsMSB(u64(part.tables[1]), 5);
+				for (i64 i = 0; i < 3; i += 1) {
+					out.writeBitsMSB(isShort ? u64(part.blockGains[i]) : 0, 3);
+				}
+			}
+			if (isFull) {
+				out.writeBitsMSB(part.isRaised ? 1 : 0, 1);
+			}
+			out.writeBitsMSB(part.scaleStep == 4 ? 1 : 0, 1);
+			out.writeBitsMSB(part.hasPlainQuads ? 1 : 0, 1);
+		}
+		return out.finishMSB();
+	}
+}
+
+/// About how many bits a value needs in a band of this energy.
+f64 likelyBits(f64 energy, f64 noise) {
+	return Math.log2(1.0 + energy / noise);
+}
+
+/// The first four bytes of a frame without its bitrate. It throws for a rate that MP3 files don't have.
+u32 headerWord(i64 sampleRate, i64 channels) {
+	for (i64 version = 0; version < 4; version += 1) {
+		for (i64 rate = 0; rate < 3 && version != 1; rate += 1) {
+			if (MP3_RATES[rate] / (version == 3 ? 1 : version == 2 ? 2 : 4) == sampleRate) {
+				return MP3_HEADER_START | u32(version) << 19 | u32(rate) << 10 | (channels == 1 ? 0xC0 : 0x40);
+			}
+		}
+	}
+	throw InvalidArgumentError(f"an MP3 file can have 8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100 or 48000 samples a second, and not {sampleRate}");
+}
+
+MP3Header headerOf(u32 word, i64 index) {
+	MP3Header? header = MP3Header.read(word | u32(index) << 12);
+	if (header == null) {
+		throw StateError("the encoder made a header that can't be");
+	}
+	return header;
+}

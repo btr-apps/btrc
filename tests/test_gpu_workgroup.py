@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 from dxil_container import verify_dxil
-from test_gpu import build, verify_metal_live, verify_spirv
+from test_gpu import verify_metal_live, verify_spirv
 from test_gpu_math import GpuCase
 
 KERNELS = """
@@ -20,14 +20,6 @@ const u32 TILE = 4;
 
 @gpu(compute) public void row(ReadWriteBuffer<u32> output) { output[GPU.localId().x] = 1; }
 """
-
-NO_NUMBER = "E0102: a length is a whole number, or a constant that is one"
-WRONG = {
-    "[0, 1, 1]": "E0102: a length is a whole number from 1, not 0",
-    "[8, 8, TILE - 4]": "E0102: a length is a whole number from 1, not 0",
-    "[70000, 1, 1]": "E0105: 70000 doesn't fit in u16",
-    "[8, SIDE, 1]": f"{NO_NUMBER}, not 'SIDE'",
-}
 
 
 class Workgroups(GpuCase):
@@ -62,13 +54,6 @@ class Workgroups(GpuCase):
         self.assertEqual(sizes, [[8, 4, 2], [64, 1, 1]])
         for name, path in self.outputs("dxil").items():
             verify_dxil(path.read_bytes(), (8, 4, 2) if "tiles" in name else (64, 1, 1))
-
-    def test_a_size_is_three_numbers_from_1(self):
-        lines = "".join(f"@gpu(compute, workgroup = {size}) void wrong{n}(ReadWriteBuffer<u32> output) {{}}\n"
-                        for n, size in enumerate(WRONG))
-        package = self.package("Shaders", {"Kernels.btrc": f"const u32 TILE = 4;\n{lines}"})
-        found = build(package, self.store, target="metal")
-        self.assertEqual([each.partition(" error ")[2] for each in found.diagnostics], list(WRONG.values()))
 
 
 if __name__ == "__main__":

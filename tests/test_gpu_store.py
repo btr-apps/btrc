@@ -11,10 +11,9 @@ from pathlib import Path
 
 from dxil_container import verify_dxil
 from gpu_expected import needs_gpu, no_gpu
-from test_gpu import build, verify_metal_live, verify_spirv
+from test_gpu import verify_metal_live, verify_spirv
 from test_gpu_math import GpuCase
 from test_stdlib_gpu_vk_d3d12 import build_d3d12_program, find_wine, find_zig_bin, run_windows_program
-from test_stdlib_gpu_xplat import make_gpu_app, run_shader_app
 
 KERNELS = """
 /// The place of each texel, scaled. The groups reach over the edges, and those places write nothing.
@@ -117,12 +116,6 @@ void main() {
 
 SEEN = ["0 191 255 0, 0 3 13 -0.5", "32 191 255 0, 0.5 3 13 -0.5", "191 191 255 0, 3 3 13 -0.5", "refused"]
 
-WRONG = {
-    "@gpu(pixel) f32x4 paint(WriteTexture2D<rgba8unorm> output) { return f32x4(1.0); }": "E0136",
-    "@gpu(compute) void half(WriteTexture2D<f32> output) {}": "E0102",
-    "@gpu(compute) void read(WriteTexture2D<rgba8unorm> output, WriteBuffer<f32x4> to) { to[0] = load(output, u32x2(0), 0); }": "E0106",
-}
-
 
 class Stores(GpuCase):
 
@@ -140,26 +133,6 @@ class Stores(GpuCase):
         dxil = {Path(each).stem.rpartition(".")[2]: Path(each).read_bytes() for each in self.built(package, "dxil").outputs}
         self.assertEqual(verify_dxil(dxil["places"], (8, 8, 1))["resources"], [(2, 0, 1, 1), (6, 0, 0, 0)])
         self.assertEqual(verify_dxil(dxil["copies"], (4, 4, 1))["resources"], [(3, 0, 0, 0), (6, 0, 1, 1), (6, 0, 2, 2)])
-
-    def test_errors(self):
-        for text, code in WRONG.items():
-            with self.subTest(text[:40]):
-                found = build(self.package("Stored", {"Kernels.btrc": text}), self.store, target="metal", check_only=True).diagnostics
-                self.assertEqual([each.partition(" error ")[2][:5] for each in found], [code], found)
-
-    def lines(self, native: bool) -> list[str]:
-        main = MAIN.replace("@DEVICE@", "openNativeDevice()" if native else "GPUDevice.createSoftware()").replace(
-            "@NATIVE@", "import Library.GPU.NativeDevice;\n" if native else "")
-        package = make_gpu_app(self.package("Folder", {}).parent, "Stored", main)
-        (package / "Kernels.btrc").write_text(KERNELS)
-        return run_shader_app(self.built(package).executable, native)
-
-    def test_the_cpu_stores(self):
-        self.assertEqual(self.lines(False), SEEN)
-
-    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "needs a GPU of this system")
-    def test_the_gpu_stores_the_same(self):
-        self.assertEqual(self.lines(True), SEEN)
 
     @unittest.skipUnless(sys.platform == "win32" or sys.platform.startswith("linux"), "needs Windows, or Linux with Wine")
     def test_direct3d_12_stores_the_same(self):

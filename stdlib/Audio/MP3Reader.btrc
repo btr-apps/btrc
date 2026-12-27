@@ -1,0 +1,331 @@
+//! MP3Reader: the sound of an MP3 file part by part, from any sample on.
+
+import Library.Audio.{AudioReader, MP3FrameDecoder, MP3Header};
+import Library.Core.Bytes.Bytes;
+
+/// How many bytes an `MP3Reader` has of its file.
+const i64 MP3_WINDOW_BYTES = 65536;
+
+/// The reader knows where each of so many frames starts, and goes on from there to those in between.
+const i64 MP3_INDEX_STEP = 64;
+
+/// How many samples later the sound comes out of a decoder than it went into the encoder: 528 of its filters, and one.
+const i64 MP3_DECODER_DELAY = 529;
+
+/// So many frames in a row are sure to be some, since other bytes can look like one.
+const i64 MP3_SURE_FRAMES = 3;
+
+/// The first three bytes of an ID3v2 tag, "ID3".
+const u32 ID3_MAGIC = 0x494433;
+
+/// The first three bytes of the tags that stand behind the sound: "TAG" of ID3v1, "APE" and Lyrics3's "LYR".
+const u32 ID3V1_START = 0x544147;
+const u32 APE_START = 0x415045;
+const u32 LYRICS_START = 0x4C5952;
+
+/// Whether a file starts with an ID3 tag or with a frame, as MP3 files do.
+bool beginsLikeMP3(u32 start) {
+	return start >> 8 == ID3_MAGIC || MP3Header.read(start) != null;
+}
+
+/// Where the frames of a file are. An MP3 file has no numbers in its frames, so this goes from one to the next, once.
+class MP3Frames {
+	private const IAudioBytes bytes;
+	private MemoryRange<u8> window = MemoryRange.allocate<u8>(MP3_WINDOW_BYTES);
+	private i64 windowStart = 0;
+	private i64 windowLength = 0;
+	/// What all headers of this file have in common, and how long the frames are if they don't say it.
+	private u32 same = 0;
+	private i64 freeBytes = 0;
+	/// Where each frame starts whose number is a multiple of `MP3_INDEX_STEP`.
+	private Vector<i64> index = [];
+	/// The number of the last frame that was found, and the byte after it.
+	private i64 lastNumber = -1;
+	private i64 lastEnd = 0;
+	/// How many frames there are, or -1 as long as nobody has looked.
+	private i64 count = -1;
+
+	MP3Frames(IAudioBytes bytes) {
+		self.bytes = bytes;
+	}
+
+	/// The file's bytes from `offset` on: `count` of them, or as many as there are.
+	const MemoryRange<u8> at(i64 offset, i64 count) {
+		if (offset < self.windowStart || offset + count > self.windowStart + self.windowLength) {
+			self.windowStart = offset;
+			self.windowLength = self.bytes.readAt(offset, self.window);
+		}
+		return self.window.subrange(offset - self.windowStart, Math.clamp(self.windowStart + self.windowLength - offset, 0, count));
+	}
+
+	private u32 wordAt(i64 offset) {
+		const MemoryRange<u8> word = self.at(offset, MP3_HEADER_BYTES);
+		return word.length < MP3_HEADER_BYTES ? 0 : Bytes.readU32BE(word, 0);
+	}
+
+	/// The header of the frame at `offset`, or null if there is no whole frame of this file.
+	MP3Header? headerAt(i64 offset) {
+		u32 word = self.wordAt(offset);
+		MP3Header? header = (word & MP3_SAME_BITS) == self.same ? MP3Header.read(word, self.freeBytes) : null;
+		return header != null && offset + header.bytes <= self.bytes.length ? header : null;
+	}
+
+	/// Finds the first frame, and what all others have in common with it. Returns where it starts, or -1 for a file without any.
+	i64 begin() {
+		i64 from = 0;
+		// A file can have more than one tag. The 4 bytes of their sizes have 7 bits each.
+		while (true) {
+			const MemoryRange<u8> tag = self.at(from, 10);
+			if (tag.length < 10 || Bytes.readU32BE(tag, 0) >> 8 != ID3_MAGIC) {
+				break;
+			}
+			u32 size = Bytes.readU32BE(tag, 6);
+			from += 10 + i64((size & 0x7F) | (size >> 1 & 0x3F80) | (size >> 2 & 0x1FC000) | (size >> 3 & 0xFE00000)) + (tag[5] >> 4 & 1 == 1 ? 10 : 0);
+		}
+		for (i64 at = from; at + MP3_HEADER_BYTES <= self.bytes.length; at += 1) {
+			u32 word = self.wordAt(at);
+			if (word >> 21 == 0x7FF && self.isFirst(at, word)) {
+				return at;
+			}
+		}
+		return -1;
+	}
+
+	/// Whether the frame at `offset` is followed by others like it.
+	private bool isFirst(i64 offset, u32 word) {
+		self.same = word & MP3_SAME_BITS;
+		self.freeBytes = 0;
+		if ((word >> 12 & 15) == 0) {
+			self.freeBytes = self.findFreeBytes(offset, word);
+		}
+		i64 at = offset;
+		for (i64 i = 0; i < MP3_SURE_FRAMES; i += 1) {
+			MP3Header? header = self.headerAt(at);
+			if (header == null) {
+				return i > 0 && self.isTagOrEnd(at);
+			}
+			at += header.bytes;
+		}
+		return true;
+	}
+
+	/// Whether the sound is over at `offset`, because the file is or because a tag starts there.
+	bool isTagOrEnd(i64 offset) {
+		const MemoryRange<u8> bytes = self.at(offset, 3);
+		if (bytes.length < 3) {
+			return bytes.length == 0;
+		}
+		u32 name = u32(bytes[0]) << 16 | u32(bytes[1]) << 8 | u32(bytes[2]);
+		return name == ID3V1_START || name == APE_START || name == LYRICS_START;
+	}
+
+	/// How long the frames of a file are whose headers don't say it: as far as the next header, without the padding of this one.
+	private i64 findFreeBytes(i64 offset, u32 word) {
+		i64 padding = i64(word >> 9 & 1);
+		for (i64 length = MP3_HEADER_BYTES + 9; length < MP3_LONGEST_FRAME; length += 1) {
+			u32 next = self.wordAt(offset + length);
+			if ((next & MP3_SAME_BITS) == self.same && (next >> 12 & 15) == 0 && MP3Header.read(next, length) != null) {
+				i64 second = offset + 2 * length - padding + i64(next >> 9 & 1);
+				if (second >= self.bytes.length || (self.wordAt(second) & MP3_SAME_BITS) == self.same) {
+					return length - padding;
+				}
+			}
+		}
+		return 0;
+	}
+
+	/// Starts the numbers with the frame at `offset`.
+	void startAt(i64 offset) {
+		self.index.clear();
+		self.lastNumber = -1;
+		self.lastEnd = offset;
+		self.count = -1;
+	}
+
+	/// Goes to the frame after the last one that was found, over what isn't one, and returns where it starts, or -1 at the end.
+	private i64 findNext() {
+		for (i64 at = self.lastEnd; at + MP3_HEADER_BYTES <= self.bytes.length; at += 1) {
+			MP3Header? header = self.headerAt(at);
+			if (header == null) {
+				continue;
+			}
+			i64 end = at + header.bytes;
+			// After something else, only a frame with another one behind it is sure to be one.
+			if (at != self.lastEnd && end < self.bytes.length && self.headerAt(end) == null) {
+				continue;
+			}
+			self.lastNumber += 1;
+			self.lastEnd = end;
+			if (self.lastNumber % MP3_INDEX_STEP == 0 && self.lastNumber / MP3_INDEX_STEP == self.index.length) {
+				self.index.push(at);
+			}
+			return at;
+		}
+		self.count = self.lastNumber + 1;
+		return -1;
+	}
+
+	/// How many frames there are. The first call looks at them all.
+	i64 countAll() {
+		if (self.count < 0) {
+			self.goBefore(self.index.length * MP3_INDEX_STEP);
+			while (self.findNext() >= 0) {}
+		}
+		return self.count;
+	}
+
+	/// Goes to the last known place in front of frame `number`, so that `findNext` finds the next one after it.
+	private void goBefore(i64 number) {
+		i64 place = Math.min(number / MP3_INDEX_STEP, self.index.length - 1);
+		if (place >= 0 && (self.lastNumber >= number || self.lastNumber < place * MP3_INDEX_STEP)) {
+			self.lastNumber = place * MP3_INDEX_STEP - 1;
+			self.lastEnd = self.index[place];
+		}
+	}
+
+	/// Where frame `number` starts, or -1 if there are fewer.
+	i64 find(i64 number) {
+		self.goBefore(number);
+		while (self.lastNumber < number - 1) {
+			if (self.findNext() < 0) {
+				return -1;
+			}
+		}
+		return self.findNext();
+	}
+}
+
+/// Reads an MP3 file part by part: MPEG-1, 2 and 2.5, Layer III. It has a small part of the file in memory.
+///
+/// The frames of an MP3 file have no numbers. If the file doesn't say how many there are, making a reader goes through its headers, which
+/// takes as long as reading the file; and a jump goes through those that no call has come to yet. After a jump the samples are the same
+/// as without one.
+///
+/// An encoder puts silence in front of the sound and after it. If the file says how much, it isn't part of the sound here.
+///
+/// Few files have checksums, so a broken frame is silent or sounds wrong, and the sound goes on after it.
+public class MP3Reader implements IAudioReader {
+	private const MP3Frames frames;
+	private const MP3FrameDecoder decoder;
+	private const i64 frameLength;
+	/// Samples in front of the sound that the decoder gives and nobody should hear.
+	private const i64 skipped;
+	/// The frame that was decoded last, or -1.
+	private i64 decoded = -1;
+
+	/// Finds the first frame. It throws a `FormatError` for a file without any.
+	public MP3Reader(IAudioBytes bytes) {
+		MP3Frames frames = MP3Frames(bytes);
+		i64 start = frames.begin();
+		MP3Header? header = start < 0 ? null : frames.headerAt(start);
+		if (header == null) {
+			throw FormatError("this file has no frames of MPEG Audio Layer III");
+		}
+		MP3Info? info = MP3Info.read(header, frames.at(start, header.bytes));
+		frames.startAt(info == null ? start : start + header.bytes);
+		// The count is right only for a file that still has the size that it was written with, up to a tag behind the sound.
+		i64 known = 0;
+		if (info != null && info.frameCount > 0 && info.byteCount > 0) {
+			known = frames.isTagOrEnd(start + info.byteCount) ? info.frameCount : 0;
+		}
+		i64 count = known > 0 ? known : frames.countAll();
+		// Samples that the encoder put in front of the sound and after it. Without them nobody knows about the decoder's either.
+		i64 delay = info == null ? 0 : info.delay;
+		i64 silence = info == null ? 0 : delay + info.padding;
+		i64 skipped = silence > 0 ? delay + MP3_DECODER_DELAY : 0;
+		i64 all = count * header.frames;
+		self.frames = frames;
+		self.decoder = MP3FrameDecoder(header);
+		self.frameLength = header.frames;
+		self.skipped = skipped;
+		self.sampleRate = f64(header.sampleRate);
+		self.channels = header.channels;
+		self.frameCount = Math.max(Math.min(all - silence, all - skipped), 0);
+	}
+
+	public f64 sampleRate { get; private set; }
+	public i64 channels { get; private set; }
+	public u32 speakers { get => usualSpeakers(self.channels); }
+	public i64 frameCount { get; private set; }
+	public i64 position { get; private set; } = 0;
+
+	public void seek(i64 frame) {
+		self.position = Math.clamp(frame, 0, self.frameCount);
+	}
+
+	/// Decodes frame `number`, and before it those that its sound needs.
+	private void decode(i64 number) {
+		if (number != self.decoded + 1) {
+			// The filters need the two frames before it to have the same state as without a jump. The first of these can have bytes in
+			// frames before it.
+			i64 first = Math.max(number - 2, 0);
+			self.decoder.clear();
+			for (i64 i = Math.max(first - self.framesBefore(first), 0); i < first; i += 1) {
+				self.take(i, false);
+			}
+			for (i64 i = first; i < number; i += 1) {
+				self.take(i, true);
+			}
+		}
+		self.take(number, true);
+		self.decoded = number;
+	}
+
+	/// How many frames in front of frame `number` have the bytes that it can need.
+	private i64 framesBefore(i64 number) {
+		i64 at = self.frames.find(number);
+		MP3Header? header = at < 0 ? null : self.frames.headerAt(at);
+		if (header == null) {
+			return 0;
+		}
+		// Frames can differ in length, and the shortest that this rate has are a lot shorter than most.
+		i64 usual = Math.max(header.bytes - header.sideStart - header.sideBytes, 1);
+		return Math.min(4 * (MP3_RESERVOIR / usual + 1), MP3_RESERVOIR);
+	}
+
+	private void take(i64 number, bool isDecoded) {
+		i64 at = self.frames.find(number);
+		MP3Header? header = at < 0 ? null : self.frames.headerAt(at);
+		if (header == null) {
+			throw FormatError("the MP3 file ends before its last sample");
+		}
+		const MemoryRange<u8> frame = self.frames.at(at, header.bytes);
+		if (isDecoded) {
+			self.decoder.decode(header, frame);
+		} else {
+			self.decoder.pass(header, frame);
+		}
+		self.isMono = header.channels == 1;
+	}
+
+	/// Whether the last frame has one channel. Then it's the sound of both in a file that has two.
+	private bool isMono = false;
+
+	public i64 read(Vector<MemoryRange<f32>> out, i64 offset, i64 frames) {
+		i64 wanted = Math.clamp(frames, 0, self.frameCount - self.position);
+		i64 done = 0;
+		while (done < wanted) {
+			i64 at = self.position + self.skipped;
+			i64 number = at / self.frameLength;
+			if (number != self.decoded) {
+				try {
+					self.decode(number);
+				} catch (FormatError broken) {
+					self.decoded = -1;
+					if (done > 0) {
+						return done;
+					}
+					throw broken;
+				}
+			}
+			i64 from = at - number * self.frameLength;
+			i64 count = Math.min(wanted - done, self.frameLength - from);
+			for (i64 c = 0; c < self.channels; c += 1) {
+				out[c].copyRange(offset + done, self.decoder.sound[self.isMono ? 0 : c], from, count);
+			}
+			self.position += count;
+			done += count;
+		}
+		return done;
+	}
+}

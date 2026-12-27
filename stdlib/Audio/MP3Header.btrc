@@ -1,0 +1,126 @@
+//! MP3Header: the first four bytes of a frame of MPEG Audio Layer III (ISO/IEC 11172-3, 2.4.1.3, and ISO/IEC 13818-3), and what a
+//! file says about its whole sound in the first one.
+
+import Library.Core.Bytes.Bytes;
+
+const i64 MP3_HEADER_BYTES = 4;
+
+/// The bits that all frames of a file have in common: the 11 that are set in every header, the version, the layer and the rate.
+const u32 MP3_SAME_BITS = 0xFFFE0C00;
+
+/// Samples of a channel in a granule, the part of a frame that is coded alone.
+const i64 MP3_GRANULE = 576;
+
+/// The longest frame that this reads: 640 kbit/s at 32,000 Hz.
+const i64 MP3_LONGEST_FRAME = 2881;
+
+/// Thousands of bits a second, for MPEG-1 and for the lower rates.
+const i64[15] MP3_FAST_BITRATES = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320];
+const i64[15] MP3_SLOW_BITRATES = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160];
+const i64[3] MP3_RATES = [44100, 48000, 32000];
+
+struct MP3Header {
+	/// Whether it's MPEG-1, whose frames have two granules. MPEG-2 and 2.5, for the lower rates, have one.
+	const bool isFull;
+	const i64 sampleRate;
+	/// The place of the rate in the tables of bands.
+	const i64 rateIndex;
+	const i64 channels;
+	const i64 bitrate;
+	/// Bytes of the whole frame, with this header.
+	const i64 bytes;
+	const bool hasChecksum;
+	/// Whether the channels are the middle and the side, and whether the right one has only places for its high bands.
+	const bool isMidSide;
+	const bool hasPlaces;
+
+	/// Reads a header, or returns null for bytes that aren't one. `freeBytes` is how long the frames of this file are without their
+	/// padding, for one whose headers don't say it, or 0.
+	static MP3Header? read(u32 word, i64 freeBytes = 0) {
+		i64 version = i64(word >> 19 & 3);
+		i64 bitrateIndex = i64(word >> 12 & 15);
+		i64 rate = i64(word >> 10 & 3);
+		if (word >> 21 != 0x7FF || version == 1 || (word >> 17 & 3) != 1 || bitrateIndex == 15 || rate == 3 || (word & 3) == 2 || bitrateIndex == 0 && freeBytes == 0) {
+			return null;
+		}
+		return MP3Header(word, version, bitrateIndex, rate, freeBytes);
+	}
+
+	private MP3Header(u32 word, i64 version, i64 bitrateIndex, i64 rate, i64 freeBytes) {
+		bool isFull = version == 3;
+		i64 sampleRate = MP3_RATES[rate] / (isFull ? 1 : version == 2 ? 2 : 4);
+		i64 bitrate = (isFull ? MP3_FAST_BITRATES[bitrateIndex] : MP3_SLOW_BITRATES[bitrateIndex]) * 1000;
+		i64 mode = i64(word >> 6 & 3);
+		self.isFull = isFull;
+		self.sampleRate = sampleRate;
+		self.rateIndex = rate + (isFull ? 0 : version == 2 ? 3 : 6);
+		self.bitrate = bitrate;
+		self.bytes = (bitrate == 0 ? freeBytes : (isFull ? 144 : 72) * bitrate / sampleRate) + i64(word >> 9 & 1);
+		self.hasChecksum = (word >> 16 & 1) == 0;
+		self.channels = mode == 3 ? 1 : 2;
+		self.isMidSide = mode == 1 && (word >> 5 & 1) == 1;
+		self.hasPlaces = mode == 1 && (word >> 4 & 1) == 1;
+	}
+
+	i64 granules { get => self.isFull ? 2 : 1; }
+
+	/// Samples of each channel in the frame.
+	i64 frames { get => self.granules * MP3_GRANULE; }
+
+	/// Where the description of the granules starts, and how long it is.
+	i64 sideStart { get => MP3_HEADER_BYTES + (self.hasChecksum ? 2 : 0); }
+	i64 sideBytes { get => self.isFull ? (self.channels == 1 ? 17 : 32) : (self.channels == 1 ? 9 : 17); }
+}
+
+/// What the first frame says of the file, if it has no sound of its own. LAME and others write it.
+struct MP3Info {
+	/// Frames after this one, and the bytes of all with this one. They are 0 if it doesn't say so.
+	const i64 frameCount;
+	const i64 byteCount;
+	/// Samples that the encoder put in front of the sound and after it.
+	const i64 delay;
+	const i64 padding;
+
+	/// Reads it, or returns null if `frame` has sound.
+	static MP3Info? read(MP3Header header, const MemoryRange<u8> frame) {
+		i64 start = header.sideStart + header.sideBytes;
+		if (frame.length >= start + 8) {
+			u32 name = Bytes.readU32BE(frame, start);
+			if (name == 0x58696E67 || name == 0x496E666F) { // "Xing", and "Info" where all frames are equally long.
+				return MP3Info.ofXing(frame, start + 4);
+			}
+		}
+		if (frame.length >= 36 + 18 && Bytes.readU32BE(frame, 36) == 0x56425249) { // "VBRI"
+			return MP3Info(i64(Bytes.readU32BE(frame, 50)), i64(Bytes.readU32BE(frame, 46)), 0, 0);
+		}
+		return null;
+	}
+
+	private static MP3Info ofXing(const MemoryRange<u8> frame, i64 start) {
+		u32 has = Bytes.readU32BE(frame, start);
+		i64 at = start + 4;
+		i64[4] sizes = [4, 4, 100, 4];
+		i64[4] places = [0, 0, 0, 0];
+		for (i64 i = 0; i < 4; i += 1) {
+			if ((has >> u32(i) & 1) == 1) {
+				places[i] = at;
+				at += sizes[i];
+			}
+		}
+		if (at > frame.length) {
+			return MP3Info(0, 0, 0, 0);
+		}
+		// The encoder's name has 9 bytes, and its delays come 12 bytes after that.
+		u32 name = at + 24 <= frame.length ? Bytes.readU32BE(frame, at) : 0;
+		bool hasDelays = name == 0x4C414D45 || name == 0x4C617663 || name == 0x4C617666 || name == 0x62747263; // "LAME", "Lavc", "Lavf", "btrc"
+		u32 delays = hasDelays ? Bytes.readU32BE(frame, at + 20) & 0xFFFFFF : 0;
+		return MP3Info(places[0] == 0 ? 0 : i64(Bytes.readU32BE(frame, places[0])), places[1] == 0 ? 0 : i64(Bytes.readU32BE(frame, places[1])), i64(delays >> 12), i64(delays & 0xFFF));
+	}
+
+	private MP3Info(i64 frameCount, i64 byteCount, i64 delay, i64 padding) {
+		self.frameCount = frameCount;
+		self.byteCount = byteCount;
+		self.delay = delay;
+		self.padding = padding;
+	}
+}

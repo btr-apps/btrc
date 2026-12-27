@@ -2,3 +2,13 @@
 [package]
 name = "AudioTests"
 stdlib = ["Library.Audio", "Library.Audio.Devices", "Library.Core", "Library.System", "Library.Testing"]
+
+[[platform.modules]]
+module = "AudioTests.ALSAFiles"
+os = ["linux"]
+file = "ALSAFilesLinux.btrc"
+
+[[platform.modules]]
+module = "AudioTests.ALSAFiles"
+os = ["macos", "ios", "ipados", "android", "windows", "web"]
+file = "ALSAFilesNone.btrc"

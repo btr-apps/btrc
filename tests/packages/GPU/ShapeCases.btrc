@@ -1,0 +1,127 @@
+//! The shapes that the tests of covered pixels draw, for the software device and for this computer's GPU.
+
+import GPUTests.{DrawingRules, SoftwareScenes};
+import Library.Core.Math;
+import Library.Core.Math.Random;
+import Library.Core.MemoryRange;
+import Library.GPU.{CommandEncoder, Device, Format, RenderPassDesc, Settings};
+import Library.Geometry.Rect;
+
+/// A triangle whose corners, in 1/256 pixel, have a w that is a power of 2, so that the device gets exactly these positions.
+struct SlantedTriangle {
+	const Vector<i64> shape;
+	const Vector<f64> w;
+	const Vector<f64> values;
+
+	Vector<f32> vertices() {
+		Vector<f32> made = [];
+		for (i64 k = 0; k < 3; k += 1) {
+			addVertex(made, f64(self.shape[k * 2]) / 256.0, f64(self.shape[k * 2 + 1]) / 256.0, 0.5, self.w[k], f32x4(f32(self.values[k]), 1.0, 0.0, 0.0));
+		}
+		return made;
+	}
+
+	f64 valueAt(f64 x, f64 y) {
+		return valueInPerspective(self.shape.map((place) => f64(place)), self.w, self.values, x, y);
+	}
+}
+
+Vector<SlantedTriangle> slantedTriangles() {
+	Random random = Random(8);
+	Vector<SlantedTriangle> made = [];
+	for (i64 n = 0; n < 12; n += 1) {
+		Vector<i64> shape = [];
+		Vector<f64> w = [];
+		Vector<f64> values = [];
+		for (i64 k = 0; k < 3; k += 1) {
+			shape.extend([random.nextRange(-CELL, 17 * CELL), random.nextRange(-CELL, 17 * CELL)]);
+			w.push(Math.pow(2.0, f64(random.nextRange(-2, 3))));
+			values.push(f64(random.nextRange(-64, 65)) / 16.0);
+		}
+		made.push(SlantedTriangle(shape, w, values));
+	}
+	return made;
+}
+
+ColorTargetState added() {
+	return ColorTargetState(blendEnabled = true, srcColorBlend = GPUBlendFactor.One, dstColorBlend = GPUBlendFactor.One);
+}
+
+/// A plane below the eye that goes from behind it to far away, as a net of triangles whose corners are moved by less than a quarter of the
+/// net's width, so that none folds over. Each pixel below the horizon should get it once.
+Vector<f32> ground() {
+	Random random = Random(9);
+	const i64 across = 9;
+	Vector<f32> x = [];
+	Vector<f32> z = [];
+	for (i64 n = 0; n < across * across; n += 1) {
+		x.push(f32(f64(n % across - 4) * 16.0 + between(random, -3.9, 3.9)));
+		z.push(f32(f64(n / across - 3) * 4.0 + between(random, -0.9, 0.9)));
+	}
+	Vector<f32> made = [];
+	for (i64 row = 0; row < across - 1; row += 1) {
+		for (i64 column = 0; column < across - 1; column += 1) {
+			i64 a = row * across + column;
+			i64 c = a + across;
+			Vector<i64> corners = (column + row) % 2 == 1 ? [a, a + 1, c, c, a + 1, c + 1] : [a, a + 1, c + 1, a, c + 1, c];
+			for n in corners {
+				made.extend([x[n], -1.0, z[n] - 0.0625, z[n], 1.0 / 255.0, 0.0, 0.0, 0.0]);
+			}
+		}
+	}
+	return made;
+}
+
+/// Adds 1/255 to each of 64 x 64 pixels three times, with a small triangle for each: more vertices than the software device keeps at once.
+Vector<f32> smallTriangles() {
+	const i64 count = 3 * 4096 * 3;
+	Vector<f32> vertices = Vector<f32>(count * 8);
+	for (i64 n = 0; n < count; n += 1) {
+		i64 pixel = n / 3 & 4095;
+		f32 x = f32(pixel & 63) + (n % 3 == 1 ? f32(1.0) : f32(0.25));
+		f32 y = f32(pixel >> 6) + (n % 3 == 2 ? f32(1.0) : f32(0.25));
+		vertices.extend([x / 32.0 - 1.0, 1.0 - y / 32.0, 0.0, 1.0, 1.0 / 255.0, 0.0, 0.0, 0.0]);
+	}
+	return vertices;
+}
+
+/// A picture that was drawn at once, and in bands of 8 rows.
+struct BandedPicture {
+	const MemoryRange<u8> whole;
+	const MemoryRange<u8> parts;
+}
+
+/// Draws large triangles over each other, which let some of what is below them through.
+BandedPicture inBands(SceneRig rig) {
+	Random random = Random(12);
+	Vector<f32> layers = [];
+	for (i64 n = 0; n < 36; n += 1) {
+		f32x4 color = f32x4(f32(random.nextF64()), f32(random.nextF64()), f32(random.nextF64()), f32(between(random, 0.2, 0.8)));
+		addVertex(layers, f64(random.nextRange(-4096, 8192)) / 256.0, f64(random.nextRange(-4096, 8192)) / 256.0, 0.5, 1.0, color);
+	}
+	MemoryRange<u8> vertices = floatBytes(layers);
+	GPURenderPipeline pipeline = rig.pipeline("shown", GPUTopology.TriangleList, 1, ColorTargetState(blendEnabled = true));
+	try {
+		GPUTexture whole = rig.device.createTexture(1024, 512, GPUFormat.RGBA8Unorm, DRAWN);
+		try {
+			GPUTexture parts = rig.device.createTexture(1024, 512, GPUFormat.RGBA8Unorm, DRAWN);
+			try {
+				rig.drawOnce(RenderPassDesc([cleared(whole.id)]), pipeline, vertices);
+				rig.drawOnce(RenderPassDesc([cleared(parts.id)]), pipeline, vertices, (encoder) => {
+					for (i32 y = 0; y < 504; y += 8) {
+						encoder.setScissor(Rect(0.0, f64(y), 1024.0, 8.0));
+						encoder.draw(i32(vertices.length / 32));
+					}
+					encoder.setScissor(Rect(0.0, 504.0, 1024.0, 8.0));
+				});
+				return BandedPicture(texelsOf(whole), texelsOf(parts));
+			} finally {
+				parts.close();
+			}
+		} finally {
+			whole.close();
+		}
+	} finally {
+		pipeline.close();
+	}
+}

@@ -1,0 +1,246 @@
+//! Which pixels this computer's GPU covers, by the rules in DrawingRules. Where a device's result isn't the exact one, the rule that allows it
+//! is named, and is the bound. See `Freedom` for the drivers that go further.
+
+import GPUTests.{DeviceScenes, DrawingRules, SceneCases, ShapeCases, SoftwareScenes, ViewCases};
+import Library.Core.Bytes.Bytes;
+import Library.Core.Math;
+import Library.Core.MemoryRange;
+import Library.GPU.{Device, Format, RenderPassDesc, Settings};
+import Library.Testing.{Expect, Test};
+
+/// Whether a step of 1/256 pixel, or of more of them, changes what a rule says about a point.
+bool isUndecided(Function<bool(Vector<i64>, i64, i64)> covers, Vector<i64> shape, i64 x, i64 y, i64 step) {
+	bool first = covers(shape, x - step, y - step);
+	i64 by = Math.max(1, step / 4);
+	for (i64 right = -step; right <= step; right += by) {
+		for (i64 down = -step; down <= step; down += by) {
+			if (covers(shape, x + right, y + down) != first) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+/// Whether a point is so near to an edge of a triangle that it can be on the other side if the corners are moved by `step`.
+bool isBesideSide(Vector<i64> shape, i64 x, i64 y, i64 step) {
+	return isBesideEdge(shape.map((place) => f64(place)), f64(x), f64(y), f64(step));
+}
+
+/// Positions are exact here, so every device with 8 bits below a pixel covers the same ones: the top-left rule leaves nothing open. A device
+/// with fewer moves the corners, so the pixels beside an edge are.
+void coversTheSame(GPUTopology topology, Function<bool(Vector<i64>, i64, i64)> covers, Vector<Vector<i64>> shapes) {
+	withDevice((each) => {
+		Vector<MemoryRange<u8>> pictures = each.rig.shapes(topology, shapes[0].length / 2, cornersOf(shapes));
+		for (i64 n = 0; n < shapes.length; n += 1) {
+			for (i64 pixel = 0; pixel < SIZE * SIZE; pixel += 1) {
+				i64 x = pixel % SIZE * CELL + 128;
+				i64 y = pixel / SIZE * CELL + 128;
+				bool isOpen = each.moved > 0 && (topology == GPUTopology.TriangleList ? isBesideSide(shapes[n], x, y, each.moved) : isUndecided(covers, shapes[n], x, y, each.moved));
+				if (!isOpen) {
+					Expect.equal(i64(pictures[n][pixel * 4]), covers(shapes[n], x, y) ? 255 : 0, f"{shapes[n]}, pixel {pixel}");
+				}
+			}
+		}
+	});
+}
+
+@test(timeoutMs = 60000) void aGPUCoversTheSamePixelsOfATriangle() {
+	Test.needs(TestNeed.GPU);
+	coversTheSame(GPUTopology.TriangleList, inTriangle, shapesAt(3, 60, 1));
+}
+
+@test(timeoutMs = 60000) void aGPUCoversTheSamePixelsOfAPoint() {
+	Test.needs(TestNeed.GPU);
+	coversTheSame(GPUTopology.PointList, onPoint, shapesAt(1, 24, 12));
+}
+
+/// A sample within 1/256 pixel of an edge can go either way, and the average is rounded up or down.
+@test(timeoutMs = 60000) void aGPUAveragesTheSamplesThatItCovers() {
+	Test.needs(TestNeed.GPU);
+	Vector<Vector<i64>> shapes = shapesAt(3, 20, 1);
+	withDevice((each) => {
+		for samples in [i32(2), 4, 8] {
+			if (!each.hasSamples(samples)) {
+				continue;
+			}
+			Vector<MemoryRange<u8>> pictures = each.rig.shapes(GPUTopology.TriangleList, 3, cornersOf(shapes), samples = samples);
+			Vector<i64> places = samplePlaces(samples);
+			for (i64 n = 0; n < shapes.length; n += 1) {
+				for (i64 pixel = 0; pixel < SIZE * SIZE; pixel += 1) {
+					i64 least = 0;
+					i64 most = 0;
+					for (i64 k = 0; k < places.length; k += 2) {
+						i64 x = pixel % SIZE * CELL + places[k];
+						i64 y = pixel / SIZE * CELL + places[k + 1];
+						bool isOpen = each.moved > 0 ? isBesideSide(shapes[n], x, y, each.moved) : isUndecided(inTriangle, shapes[n], x, y, 1);
+						bool isCovered = inTriangle(shapes[n], x, y);
+						least += isCovered && !isOpen ? 1 : 0;
+						most += isCovered || isOpen ? 1 : 0;
+					}
+					i64 code = i64(pictures[n][pixel * 4]);
+					string what = f"{shapes[n]}, pixel {pixel} with {samples} samples";
+					Expect.greaterOrEqual(code, least * 255 / i64(samples), what);
+					Expect.lessOrEqual(code, (most * 255 + i64(samples) - 1) / i64(samples), what);
+				}
+			}
+		}
+	});
+}
+
+/// A line covers the diamonds that it leaves, or, for Vulkan with `strictLines`, the rectangle around it. A pixel that is exactly on the border
+/// can go either way.
+@test(timeoutMs = 60000) void aGPUDrawsLinesByOneOfTheTwoRules() {
+	Test.needs(TestNeed.GPU);
+	Vector<Vector<i64>> shapes = shapesAt(2, 80, 2);
+	withDevice((each) => {
+		Vector<MemoryRange<u8>> pictures = each.rig.shapes(GPUTopology.LineList, 2, cornersOf(shapes));
+		Vector<string> wrong = [];
+		for rule in [i64(0), 1] {
+			Function<bool(Vector<i64>, i64, i64)> covers = rule == 0 ? onLine : inRectangle;
+			string found = "";
+			for (i64 n = 0; n < shapes.length; n += 1) {
+				for (i64 pixel = 0; pixel < SIZE * SIZE; pixel += 1) {
+					i64 x = pixel % SIZE * CELL + 128;
+					i64 y = pixel / SIZE * CELL + 128;
+					if ((pictures[n][pixel * 4] != 0) != covers(shapes[n], x, y) && !isUndecided(covers, shapes[n], x, y, Math.max(1, each.moved))) {
+						found += f"{shapes[n]}, pixel {pixel}; ";
+					}
+				}
+			}
+			wrong.push(found);
+		}
+		Expect.isTrue(wrong[0].isEmpty || wrong[1].isEmpty, f"diamonds: {wrong[0]}\nrectangles: {wrong[1]}");
+	});
+}
+
+@test(timeoutMs = 60000) void aGPUCoversEachPixelOfANetOnce() {
+	Test.needs(TestNeed.GPU);
+	withDevice((each) => {
+		Vector<f32> net = ground();
+		MemoryRange<u8> cut = each.rig.shapes(GPUTopology.TriangleList, net.length / 8, net, 64, target = added())[0];
+		for (i64 pixel = 40 * 64; pixel < 63 * 64; pixel += 1) {
+			Expect.equal(i64(cut[pixel * 4]), 1, f"row {pixel / 64}, column {pixel % 64}");
+		}
+		Vector<f32> small = smallTriangles();
+		MemoryRange<u8> many = each.rig.shapes(GPUTopology.TriangleList, small.length / 8, small, 64, target = added())[0];
+		for (i64 pixel = 0; pixel < 64 * 64; pixel += 1) {
+			Expect.equal(i64(many[pixel * 4]), 3, f"pixel {pixel}");
+		}
+	});
+}
+
+@test(timeoutMs = 60000) void aGPUDrawsTheSamePictureWholeAndInBands() {
+	Test.needs(TestNeed.GPU);
+	withDevice((each) => {
+		BandedPicture picture = inBands(each.rig);
+		Expect.isTrue(picture.whole == picture.parts, "the pictures are the same");
+	});
+}
+
+/// The same pixels, and values within the rounding of a few operations in `f32`, or of a place as far away as a corner is moved.
+@test(timeoutMs = 60000) void aGPUInterpolatesInPerspective() {
+	Test.needs(TestNeed.GPU);
+	withDevice((each) => {
+		for slanted in slantedTriangles() {
+			MemoryRange<u8> picture = each.rig.shapes(GPUTopology.TriangleList, 3, slanted.vertices(), target = ColorTargetState(GPUFormat.RGBA32Float))[0];
+			for (i64 pixel = 0; pixel < SIZE * SIZE; pixel += 1) {
+				i64 x = pixel % SIZE * CELL + 128;
+				i64 y = pixel / SIZE * CELL + 128;
+				if (each.moved > 0 && isBesideSide(slanted.shape, x, y, each.moved)) {
+					continue;
+				}
+				bool isCovered = inTriangle(slanted.shape, x, y);
+				string what = f"{slanted.shape}, pixel {pixel}";
+				Expect.near(f64(Bytes.readF32LE(picture, pixel * 16 + 4)), isCovered ? 1.0 : 0.0, 1.0 / 1048576.0, what);
+				f64 least = isCovered ? Math.inf() : 0.0;
+				f64 most = isCovered ? -Math.inf() : 0.0;
+				for (i64 corner = 0; isCovered && corner < 4; corner += 1) {
+					f64 value = slanted.valueAt(f64(x + (corner % 2 * 2 - 1) * each.moved), f64(y + (corner / 2 * 2 - 1) * each.moved));
+					least = Math.min(least, value);
+					most = Math.max(most, value);
+				}
+				f64 got = f64(Bytes.readF32LE(picture, pixel * 16));
+				Expect.greaterOrEqual(got, least - 1.0 / 262144.0, what);
+				Expect.lessOrEqual(got, most + 1.0 / 262144.0, what);
+			}
+		}
+	});
+}
+
+/// The largest viewports that a device takes: those of most devices, or those with the least that WebGPU asks for.
+i64 largestOf(DeviceRig each) {
+	i64 most = i64(each.rig.device.limits.maxTextureDimension2D);
+	Expect.greaterOrEqual(most, 8192);
+	return most >= 16384 ? 16384 : 8192;
+}
+
+/// The viewport is applied in `f32`, which moves a corner by up to 2 steps of 1/256 pixel here. Pixels that a side of the viewport cuts can be
+/// drawn or not: Vulkan cuts the triangle there, Metal rounds the side outwards, and Direct3D 12 rounds it down. When a triangle is much larger
+/// than the target, devices cut it with less precision: see `Freedom`. The RTX 4090 keeps to the 2 steps.
+void isWithinTwoSteps(DeviceRig each, ViewCase view, Vector<i64> drawn) {
+	Vector<f64> places = view.places();
+	f64 size = Math.max(
+		Math.max(places[0], Math.max(places[2], places[4])) - Math.min(places[0], Math.min(places[2], places[4])),
+		Math.max(places[1], Math.max(places[3], places[5])) - Math.min(places[1], Math.min(places[3], places[5])),
+	);
+	Vector<i64> wanted = view.wanted();
+	for (i64 pixel = 0; pixel < SIZE * SIZE; pixel += 1) {
+		i64 x = pixel % SIZE;
+		i64 y = pixel / SIZE;
+		if (((drawn[y] ^ wanted[y]) >> x & 1) == 0 || view.isCutAt(0, x) || view.isCutAt(1, y)) {
+			continue;
+		}
+		Expect.isTrue(isBesideEdge(places, f64(x * CELL + 128), f64(y * CELL + 128), f64(2 + each.moved) + size * each.freedom.cut), f"viewport {view.view}, scissor {view.scissor}, corners {view.corners} at ({x}, {y}): drew {drawn}, not {wanted}");
+	}
+}
+
+@test(timeoutMs = 120000) void aGPUPlacesEveryCornerOfLargeViewportsWithinTwoSteps() {
+	Test.needs(TestNeed.GPU);
+	withDevice((each) => {
+		Vector<ViewCase> cases = viewCases(400, 18, largestOf(each));
+		Vector<Vector<i64>> found = viewed(each.rig, cases);
+		for (i64 n = 0; n < cases.length; n += 1) {
+			isWithinTwoSteps(each, cases[n], found[n]);
+		}
+	});
+}
+
+@test(timeoutMs = 60000) void aGPUShowsEachPixelOfTheLargestViewportOnce() {
+	Test.needs(TestNeed.GPU);
+	withDevice((each) => {
+		for largest in largestViews(largestOf(each)) {
+			Vector<ViewCase> cases = largest.cases();
+			Vector<Vector<i64>> found = viewed(each.rig, cases);
+			for (i64 n = 0; n < found.length; n += 2) {
+				i64 drawn = 0;
+				for (i64 y = 0; y < SIZE; y += 1) {
+					drawn |= found[n][y] | found[n + 1][y];
+				}
+				if (each.freedom.dropsFar && n == 0 && drawn == 0) {
+					continue;
+				}
+				for (i64 y = 0; y < SIZE; y += 1) {
+					string where = f"start {largest.start}, pair {n / 2}, row {y}";
+					Expect.equal(found[n][y] & found[n + 1][y], 0, where);
+					Expect.equal(found[n][y] | found[n + 1][y], largest.wantedRow(y), where);
+				}
+			}
+		}
+	});
+}
+
+/// NaN draws nothing anywhere. What infinity does is left open.
+@test(timeoutMs = 60000) void aGPUDrawsNothingForAPositionWithNaN() {
+	Test.needs(TestNeed.GPU);
+	withDevice((each) => {
+		i64 largest = largestOf(each);
+		for (i64 k = 0; k < 4; k += 1) {
+			Vector<f32> corner = [-1.0, -1.0, 0.5, 1.0];
+			corner[k] = nan();
+			for row in viewed(each.rig, [withCorner(corner, largest)])[0] {
+				Expect.equal(row, 0, f"{corner}");
+			}
+		}
+	});
+}

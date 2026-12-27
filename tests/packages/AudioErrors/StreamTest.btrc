@@ -1,0 +1,13 @@
+//! What an app may not do with a stream.
+
+import Library.Audio.Devices.{AudioBlock, AudioDeviceHost, AudioStream, VirtualAudioBackend};
+
+class Quiet implements IAudioCallback {
+	@dsp public void process(AudioBlock block) {}
+}
+
+void aStreamThatNobodyClosesIsRefused() {
+	AudioDeviceHost host = AudioDeviceHost.withBackend(VirtualAudioBackend.simple(48000.0, 128));
+	AudioStream leaked = host.open(AudioStreamConfig(AudioEndpoint()), Quiet());
+	leaked.start(); // 2: error E0141: 'leaked' may not be closed if an error occurs
+}

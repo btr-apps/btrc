@@ -28,13 +28,13 @@ symbols = [
 [native.bindings.resources]
 Context = { module = "Library.Interop.Android.RawAndroidApp" }
 Handler = { module = "Library.Interop.Android.RawAndroidApp" }
+ByteArray = { module = "Library.Interop.Android.RawAndroidApp" }
 # Any thread can use the service, the devices and their ports.
 MidiManager = { types = ["Landroid/media/midi/MidiManager;"], send = true }
 MidiDeviceInfo = { types = ["Landroid/media/midi/MidiDeviceInfo;"], send = true }
 Bundle = { types = ["Landroid/os/Bundle;", "Landroid/os/BaseBundle;"] }
 # It's closed by whoever got it from the listener, not by the listener's function, which only passes it on.
 MidiDevice = { types = ["Landroid/media/midi/MidiDevice;"], closes = false, send = true }
-ByteArray = { types = ["[B"], send = true }
 MidiInputPort = { types = ["Landroid/media/midi/MidiInputPort;", "Landroid/media/midi/MidiReceiver;"], send = true }
 MidiOutputPort = { types = ["Landroid/media/midi/MidiOutputPort;", "Landroid/media/midi/MidiSender;"], send = true }
 

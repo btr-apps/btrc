@@ -5,7 +5,6 @@ From the repository root:
     nix develop -c env PYTHONPATH=tests python3 -B -m unittest tests/test_gpu_equal.py
 """
 
-import struct
 import unittest
 from pathlib import Path
 
@@ -62,15 +61,6 @@ CASES = {"compared": "f32(compared(i))"}
 
 
 class GpuEqual(GpuCase):
-    def test_the_cpu_finds_every_field_that_differs(self):
-        same = 1 + 4 + 8
-        wanted = [same, 2 + 4 + 8, 2 + 8, 2 + 4 + 8, 2 + 4, 2 + 4 + 8 + 16, same, same]
-        found = self.on_the_cpu(CASES, CELLS)[:16]
-        self.assertEqual([struct.unpack("f", struct.pack("I", bits))[0] for bits in found], wanted * 2)
-
-    def test_the_gpu_says_the_same(self):
-        self.compare(CASES, CELLS)
-
     def test_every_target_accepts_the_shader(self):
         self.shader("wgsl", CASES, CELLS)
         self.shader("spirv", CASES, CELLS)

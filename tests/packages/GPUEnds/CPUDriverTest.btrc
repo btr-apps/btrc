@@ -1,0 +1,30 @@
+//! Mesa's lavapipe is a Vulkan driver that computes on the CPU, and the device says so.
+
+import GPUEndsTests.Program;
+import Library.System.{Env, File, Process};
+import Library.Testing.{Expect, Test};
+
+/// Where NixOS and other Linux systems have the file that names the driver.
+Vector<string> manifests() {
+	return ["/run/opengl-driver/share/vulkan/icd.d/lvp_icd.x86_64.json", "/usr/share/vulkan/icd.d/lvp_icd.x86_64.json", "/usr/share/vulkan/icd.d/lvp_icd.json"];
+}
+
+@test(timeoutMs = 60000) void aVulkanDriverForTheCPUSaysThatItIsOne() {
+	Test.needs(TestNeed.GPU);
+	Test.needs(TestNeed.Linux);
+	Test.needs(TestNeed.ChildProcesses);
+	string? manifest = null;
+	for path in manifests() {
+		if (manifest == null && File.exists(path)) {
+			manifest = path;
+		}
+	}
+	if (manifest == null) {
+		Expect.isFalse((Env.get("BTRC_EXPECT_GPUS") || "").split(",").contains("lavapipe"), "found no manifest of lavapipe");
+		return;
+	}
+	ProcessOutput end = Process.run(Process.executablePath(), [], {PROGRAM: DESCRIBES_THE_GPU, "VK_DRIVER_FILES": manifest}, timeoutMs = 50000);
+	Expect.equal(end.exitCode, i32(0), end.stderr);
+	Expect.isTrue(end.stdout.startsWith("llvmpipe "), end.stdout);
+	Expect.isTrue(end.stdout.endsWith(" runs on the CPU: true, in its memory: true\n"), end.stdout);
+}

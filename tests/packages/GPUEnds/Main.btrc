@@ -1,0 +1,32 @@
+//! The program of these tests, and of the programs that they start.
+
+import GPUEndsTests.{LostGPU, Program, ValidatedMetal};
+import Library.GPU.{Backend, Device, NativeDevice};
+import Library.System.Env;
+import Library.Testing.TestProgram;
+
+i32 main(Vector<string> args) {
+	string? name = Env.get(PROGRAM);
+	if (name == null) {
+		return TestProgram.run(@tests(), args);
+	}
+	switch (name) {
+		case LOSES_THE_GPU:
+			loseTheGPU();
+		case DESCRIBES_THE_GPU:
+			describeTheGPU();
+		default:
+			validated(name);
+	}
+	return 0;
+}
+
+void describeTheGPU() {
+	GPUDevice device = openNativeDevice();
+	try {
+		GPUAdapterInfo info = device.adapterInfo;
+		Console.print(f"{info.name} runs on the CPU: {info.isSoftware}, in its memory: {info.unifiedMemory}");
+	} finally {
+		device.close();
+	}
+}

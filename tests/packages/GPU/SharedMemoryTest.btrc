@@ -1,0 +1,179 @@
+//! Memory that a workgroup shares, atomic numbers and the wait for a workgroup: each GPU gives every word that the CPU gives.
+
+import Library.Core.Bytes.Bytes;
+import Library.Core.MemoryRange;
+import Library.GPU.{CommandEncoder, Device, Queue, Settings, ShaderCalls};
+import Library.Testing.{Expect, Test};
+import GPUTests.{Devices, SharedMemory};
+
+/// 8 bits: neighbours are written at the same time, and what doesn't fit wraps.
+@gpu(compute) void bytes(ReadBuffer<u8> text, ReadWriteBuffer<u8> turned, WriteBuffer<i32> sums) {
+	@shared u8[64] near;
+	@shared i8[64] signs;
+	u32 first = GPU.workgroupId().x * 64;
+	u32 me = GPU.localId().x;
+	near[me] = text[first + me] + 200;
+	signs[me] = i8(i32(text[first + me]) - 128);
+	GPU.waitForWorkgroup();
+	u32 other = 63 - me;
+	turned[first + me] = near[other];
+	sums[first + me] = i32(signs[other]) * 1000 + i32(near[other]);
+}
+
+@gpu(compute) void halves(ReadBuffer<u32> input, WriteBuffer<u32> output) {
+	@shared u16[64] near;
+	@shared i16[64] signs;
+	u32 first = GPU.workgroupId().x * 64;
+	u32 me = GPU.localId().x;
+	near[me] = u16(input[first + me] & 65535);
+	signs[me] = i16(i32(input[first + me] >> 16) - 32768);
+	GPU.waitForWorkgroup();
+	u32 other = 63 - me;
+	output[first + me] = u32(i32(signs[other]) * 3) + u32(near[other]);
+}
+
+@gpu(compute) void smallFloats(ReadBuffer<u32> input, WriteBuffer<f32> output) {
+	@shared f16[64] near;
+	u32 first = GPU.workgroupId().x * 64;
+	u32 me = GPU.localId().x;
+	near[me] = f16(f32(input[first + me] & 1023) * 0.25);
+	GPU.waitForWorkgroup();
+	output[first + me] = f32(near[63 - me]) * 2.0;
+}
+
+@gpu(compute) void doubles(ReadBuffer<u32> input, WriteBuffer<u32> output) {
+	@shared u64[64] near;
+	u32 first = GPU.workgroupId().x * 64;
+	u32 me = GPU.localId().x;
+	near[me] = u64(input[first + me]) * 5000000011;
+	GPU.waitForWorkgroup();
+	u64 other = near[63 - me];
+	output[first + me] = u32(other >> 32) ^ u32(other & 0xFFFFFFFF);
+}
+
+/// A device and what runs functions on it.
+class Runner {
+	GPUDevice device;
+	ShaderCalls shaders;
+
+	Runner(GPUDevice device) {
+		self.device = device;
+		self.shaders = ShaderCalls(device);
+	}
+
+	/// Runs the function that `call` names for each place in `size`, and returns what the three buffers hold afterwards.
+	Vector<MemoryRange<u8>> run(Vector<MemoryRange<u8>> given, i32x3 size, Function<GPUCall(GPUBuffer, GPUBuffer, GPUBuffer)> call) {
+		MemoryRange<u8> unused = MemoryRange.allocate<u8>(16);
+		MemoryRange<u8> second = given.length > 1 ? given[1] : unused;
+		MemoryRange<u8> third = given.length > 2 ? given[2] : unused;
+		u32 usage = BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST;
+		GPUBuffer a = self.device.createBuffer(given[0].length, usage);
+		try {
+			GPUBuffer b = self.device.createBuffer(second.length, usage);
+			try {
+				GPUBuffer c = self.device.createBuffer(third.length, usage);
+				try {
+					a.writeBytes(0, given[0]);
+					b.writeBytes(0, second);
+					c.writeBytes(0, third);
+					GPUCommandEncoder encoder = self.device.createCommandEncoder();
+					encoder.beginComputePass();
+					self.shaders.dispatch(encoder, call(a, b, c), size.x, size.y, size.z);
+					encoder.endComputePass();
+					self.device.queue.submit(encoder.finish());
+					return [a.readBytes(0, given[0].length), b.readBytes(0, second.length), c.readBytes(0, third.length)];
+				} finally {
+					c.close();
+				}
+			} finally {
+				b.close();
+			}
+		} finally {
+			a.close();
+		}
+	}
+}
+
+/// Runs a function on each GPU and on the CPU, and compares every word that the buffers hold afterwards. `any` is the word of the first
+/// buffer that any thread may win: only whether one did is compared.
+void compares(Vector<MemoryRange<u8>> given, i32x3 size, Function<GPUCall(GPUBuffer, GPUBuffer, GPUBuffer)> call, i64 any = -1) {
+	onEachGPU((gpu) => {
+		onSoftware((cpu) => {
+			Vector<MemoryRange<u8>> wanted = Runner(cpu).run(given, size, call);
+			Vector<MemoryRange<u8>> made = Runner(gpu).run(given, size, call);
+			i64 words = 0;
+			i64 wrong = 0;
+			string first = "";
+			for (i64 n = 0; n < wanted.length; n += 1) {
+				for (i64 at = 0; at < wanted[n].length / 4; at += 1) {
+					u32 want = Bytes.readU32LE(wanted[n], at * 4);
+					u32 got = Bytes.readU32LE(made[n], at * 4);
+					words += 1;
+					if (n == 0 && at == any ? (want == 0) != (got == 0) : want != got) {
+						wrong += 1;
+						first = first.isEmpty ? f", first word {at} of buffer {n}: {got}, not {want}" : first;
+					}
+				}
+			}
+			Expect.equal(wrong, 0, f"{wrong} of {words} words are wrong on {gpu.adapterInfo.name}{first}");
+		});
+	});
+}
+
+const i64 COUNT = 200000;
+const i32 GROUPS = 150;
+const i64 PLACES = 9600; // 64 for each group
+
+MemoryRange<u8> zeros(i64 count) {
+	return numbers(count, (_n) => 0);
+}
+
+MemoryRange<u8> values() {
+	return numbers(COUNT, (n) => u32((n * n + n / 7) % 1000));
+}
+
+/// Numbers whose bits look random.
+MemoryRange<u8> many() {
+	return numbers(PLACES, (n) => u32(n % 65536) * 48271);
+}
+
+const i32x3 LINE = i32x3(9600, 1, 1);
+
+@test void threadsCountInSharedAtomicNumbers() {
+	Test.needs(TestNeed.GPU);
+	compares([values(), zeros(64)], i32x3(GROUPS * 64, 1, 1), (a, b, _c) => GPU.call(histogram, a.argument(), b.argument(), u32(COUNT), u32(GROUPS) * 64));
+}
+
+@test void threadsAddUpABlockInRounds() {
+	Test.needs(TestNeed.GPU);
+	compares([values(), zeros(COUNT)], i32x3(i32(COUNT), 1, 1), (a, b, _c) => GPU.call(blockSums, a.argument(), b.argument(), u32(COUNT)));
+}
+
+@test void everyOperationOnAnAtomicNumber() {
+	Test.needs(TestNeed.GPU);
+	compares([numbers(9, (n) => n == 1 || n == 2 || n == 4 ? U32_MAX : 0), numbers(6, (n) => n == 1 ? U32_MAX - 999 : 0)], i32x3(GROUPS * 4, 2, 2), (a, b, _c) => GPU.call(operations, a.argument(), b.argument()), 7);
+}
+
+@test void sharedStructuresAndMatricesInLoopsWithWaits() {
+	Test.needs(TestNeed.GPU);
+	compares([lightsOf(i64(GROUPS) * 8), zeros(i64(GROUPS) * 32)], i32x3(GROUPS * 8, 1, 1), (a, b, _c) => GPU.call(mixed, a.argument(), b.argument()));
+}
+
+@test void whatAThreadWritesIsThereForTheOthersAfterAWait() {
+	Test.needs(TestNeed.GPU);
+	compares([numbers(PLACES, (n) => u32(n * 31 % 257))], LINE, (a, _b, _c) => GPU.call(handed, a.argument()));
+	compares([zeros(PLACES), zeros(PLACES)], LINE, (a, b, _c) => GPU.call(told, a.argument(), b.argument()));
+}
+
+@test void sharedNumbersOf8And16Bits() {
+	Test.needs(TestNeed.GPU);
+	compares([many(), many(), zeros(PLACES)], LINE, (a, b, c) => GPU.call(bytes, a.argument(), b.argument(), c.argument()));
+	compares([many(), zeros(PLACES)], LINE, (a, b, _c) => GPU.call(halves, a.argument(), b.argument()));
+	compares([many(), zeros(PLACES)], LINE, (a, b, _c) => GPU.call(smallFloats, a.argument(), b.argument()));
+}
+
+/// Wine's compiler of shaders has none of these in shared memory, and says E_NOTIMPL. Windows has them.
+@test void sharedNumbersOf64Bits() {
+	Test.needs(TestNeed.GPU);
+	compares([many(), zeros(PLACES)], LINE, (a, b, _c) => GPU.call(doubles, a.argument(), b.argument()));
+}
