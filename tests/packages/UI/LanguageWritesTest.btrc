@@ -104,4 +104,7 @@ i64 toldOf(Vector<Rests> all) {
 	before = shown.told.times;
 	other.value = 3;
 	Console.print(f"after it has run again: told {shown.told.times - before} times");
+	// These two keep what they show.
+	limit.close();
+	thrower.close();
 }
