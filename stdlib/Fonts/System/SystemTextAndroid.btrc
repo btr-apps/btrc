@@ -37,7 +37,7 @@ public class SystemPen {
 		if (width > MOST_TEXT_PIXELS || height > MOST_TEXT_PIXELS) {
 			return null;
 		}
-		Bitmap_Config? format = Bitmap_Config_valueOf("ARGB_8888");
+		BitmapConfig? format = Bitmap_Config_valueOf("ARGB_8888");
 		if (format == null) {
 			throw PlatformError("Bitmap.Config.valueOf", -1);
 		}
