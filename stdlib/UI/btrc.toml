@@ -130,7 +130,7 @@ modules = [
 	"Backends/AppKitDrags.btrc",
 	"Backends/AppKitPeers.btrc",
 	"Backends/AppKitCapture.btrc",
-	"Backends/AppKitDrawing.btrc", "Backends/AppKitText.btrc", "Backends/AppKitLook.btrc",
+	"Backends/AppKitDrawing.btrc", "Backends/AppKitText.btrc", "Backends/AppKitLook.btrc", "Backends/AppKitFonts.btrc",
 	"Backends/AppKitBackend.btrc",
 	"Backends/AppKitForm.btrc",
 	"Backends/AppKitQuestion.btrc",
@@ -161,7 +161,7 @@ sdk-header = [
 	"CoreGraphics/CGDataProvider.h", "CoreGraphics/CGImage.h", "CoreGraphics/CGContext.h", "CoreGraphics/CGBitmapContext.h",
 	"Foundation/NSObjCRuntime.h", "Foundation/NSScriptClassDescription.h", "Foundation/NSString.h", "Foundation/NSURL.h",
 	"Foundation/NSArray.h", "Foundation/NSData.h", "Foundation/NSDate.h", "Foundation/NSDictionary.h", "Foundation/NSValue.h",
-	"Foundation/NSNull.h", "Foundation/NSNotification.h", "Foundation/NSAttributedString.h", "CoreText/CTLine.h", "CoreText/CTFontDescriptor.h", "CoreText/SFNTLayoutTypes.h", "CoreText/CTStringAttributes.h", "CoreText/CTTypesetter.h",
+	"Foundation/NSNull.h", "Foundation/NSNotification.h", "Foundation/NSAttributedString.h", "CoreText/CTLine.h", "CoreText/CTFontDescriptor.h", "CoreText/CTFontManager.h", "CoreText/SFNTLayoutTypes.h", "CoreText/CTStringAttributes.h", "CoreText/CTTypesetter.h",
 	"Foundation/NSGeometry.h",
 	"AppKit/NSGraphics.h", "AppKit/NSAppearance.h", "AppKit/NSApplication.h",
 	"AppKit/NSWindow.h", "AppKit/NSResponder.h", "AppKit/NSViewController.h",
@@ -192,7 +192,7 @@ symbols = [
 	"CTTypesetterCreateWithAttributedString", "CTTypesetterSuggestLineBreak", "CTTypesetterCreateLine", "NSAttributedString.length",
 	"NSControl.setLineBreakMode:", "NSControl.cell", "NSCell.setTruncatesLastVisibleLine:", "NSTextField.setMaximumNumberOfLines:",
 	"NSView.intrinsicContentSize", "NSView.firstBaselineOffsetFromTop", "NSView.alignmentRectInsets", "NSView.frameForAlignmentRect:", "NSView.setClipsToBounds:", "NSApplication.userInterfaceLayoutDirection",
-	"CTFontDescriptorCreateCopyWithFeature", "NSFont.fontDescriptor", "NSFont.fontWithDescriptor:size:",
+	"CTFontDescriptorCreateCopyWithFeature", "CTFontManagerRegisterFontsForURL", "kCTFontManagerScopeProcess", "NSFont.fontDescriptor", "NSFont.fontWithDescriptor:size:",
 	"kNumberSpacingType", "kMonospacedNumbersSelector", "kCTFontAttributeName", "kCTForegroundColorFromContextAttributeName",
 	"NSAttributedString.alloc", "NSAttributedString.initWithString:attributes:", "NSMutableDictionary.dictionaryWithCapacity:",
 	"NSMutableDictionary.setObject:forKey:", "NSMutableDictionary.setValue:forKey:", "NSMutableDictionary.setObject:forKeyedSubscript:",
@@ -346,7 +346,8 @@ NSNull = { types = ["NSNull"] }
 NSAttributedString = { types = ["NSAttributedString", "CFAttributedStringRef"] }
 NSMutableDictionary = { types = ["NSMutableDictionary", "NSDictionary"] }
 NSMenuItem = { types = ["NSMenuItem"] }
-NSURL = { types = ["NSURL"] }
+NSURL = { types = ["NSURL", "CFURLRef"] }
+CFErrorPlace = { types = ["CFErrorRef *"], ownership = "borrowed", nullable = true }
 NSData = { types = ["NSData", "CFDataRef"] }
 NSDraggingInfo = { types = ["NSDraggingInfo"], ownership = "borrowed" }
 NSDraggingItem = { types = ["NSDraggingItem"] }
@@ -357,6 +358,7 @@ CgDecodePtr = { types = ["CGFloat *"], ownership = "borrowed", nullable = true }
 # What an `id` is.
 [native.bindings.overrides]
 CGBitmapContextCreate = { parameters = { data = "raw_buffer" } }
+CTFontManagerRegisterFontsForURL = { parameters = { error = "nullable_handle:CFErrorPlace" } }
 class_createInstance = { result = "nullable_handle:NSView" }
 CFRunLoopObserverCreateWithHandler = { parameters = { block = "callback_fn:UILoopObserver" } }
 "NSArray.objectAtIndex:" = { result = "nullable_handle:NSURL" }
