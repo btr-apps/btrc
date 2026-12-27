@@ -19,8 +19,134 @@
 "test_stdlib_system_net.TestLibraryNet.test_live_tcp_udp_loopback_and_dns" = { digest = "bd3473d2b11e4d34", tests = ["Net liveTcpUdpLoopbackAndDns"] }
 "test_stdlib_system_net.TestLibraryNet.test_live_unix_loopback" = { digest = "f8529783a15adf24", tests = ["Net liveUnixLoopback"] }
 "test_stdlib_system_net.TestLibraryNet.test_url_mime_http_status_and_codec" = { digest = "06ba9742a4670da5", tests = ["Net urlMimeHttpStatusAndCodec"] }
+"test_json_rpc.JSONRPC.test_messages_in_a_stream" = { digest = "se9f456862892b31", tests = ["Net aLongMessageWithAHeader", "Net bothFormsInOneStream", "Net messagesThatAreRefused", "Net streamsThatEndInAMessage", "Net aNotificationHasNoNumber"] }
 "test_net_client_connections.TestClientConnections.test_the_compiler_refuses_what_would_change_a_request_that_is_sent" = { digest = "sf41e2931e8d6a34", tests = ["NetErrors nobodyChangesABodyThatIsSent", "NetErrors nobodyReadsABodyThatIsSent", "NetErrors nobodyKeepsAPartOfABodyThatIsSent", "NetErrors nobodyChangesHeadersThatAreSent", "NetErrors nobodySendsHeadersTwice", "NetErrors nobodySendsHeadersThatAnotherHas", "NetErrors copiesCanBeSentAgain"] }
+"test_net_http_server.TestHTTPServer.test_routes" = { digest = "s289b92cad8d4420", tests = ["Net everyRouteAnswersWithItsOwnFunction"] }
+"test_net_http_server.TestHTTPServer.test_methods" = { digest = "s3f0c5b5ac543d50", tests = ["Net aServerSaysWhichMethodsAPathHas"] }
+"test_net_http_server.TestHTTPServer.test_requests_that_make_no_sense" = { digest = "s30ad41420002116", tests = ["Net requestsThatMakeNoSenseAreRefused"] }
+"test_net_http_server.TestHTTPServer.test_bodies" = { digest = "s084c03788a5b183", tests = ["Net aBodyArrivesWholeInOnePieceAndInMany"] }
+"test_net_http_server.TestHTTPServer.test_requests_in_a_row" = { digest = "s88b106eed432e46", tests = ["Net requestsInARowAreAnsweredInTheirOrder"] }
+"test_net_http_server.TestHTTPServer.test_a_fixed_answer_allocates_nothing" = { digest = "s5e2a3b4c9cc88ca", tests = ["Net aFixedAnswerAllocatesNothing"] }
+"test_net_http_server.TestHTTPServer.test_an_announced_length_takes_no_memory" = { digest = "s7b83f602838e966", tests = ["Net anAnnouncedLengthTakesNoMemory"] }
+"test_net_http_server.TestHTTPServer.test_files" = { digest = "s981a0f38430228c", tests = ["Net aFolderGivesItsFilesAndNothingElse"] }
+"test_net_http_server.TestHTTPServer.test_uploads" = { digest = "s86a4c1fe3b65575", tests = ["Net anUploadIsAWholeFileOrNone"] }
+"test_net_http_server.TestHTTPServer.test_events" = { digest = "se16fa3acc213cec", tests = ["Net eventsGoToEveryClientThatIsStillThere"] }
+"test_net_http_server.TestHTTPServer.test_web_sockets" = { digest = "seacd4a35b6aca75", tests = ["Net messagesOfAWebSocketGoToEveryone", "Net framesThatBreakTheRulesCloseAWebSocketWithTheirCode"] }
+"test_net_http_server.TestHTTPServer.test_a_web_socket_whose_client_is_gone" = { digest = "seea2d5cffb6555d", tests = ["Net aWebSocketWhoseClientIsGoneIsClosed"] }
+"test_net_http_server.TestHTTPServer.test_web_sockets_that_are_refused" = { digest = "sb802f94230ff5fc", tests = ["Net aWebSocketOfAnotherPageOrAnotherVersionIsRefused"] }
+"test_net_http_server.TestHTTPServer.test_time_limits" = { digest = "sd41b5c44fcc3666", tests = ["Net whatTakesTooLongEnds"] }
+"test_net_http_server.TestHTTPServer.test_connections_of_one_address" = { digest = "s556fe7dc94ea8d0", tests = ["Net oneAddressHasSoManyConnectionsAndNoMore"] }
+"test_net_http_server.TestHTTPServer.test_stop" = { digest = "sb80c726f044d0df", tests = ["Net aServerThatStopsAnswersWhatIsOpen"] }
+"test_net_http2_server.TestHTTP2Server.test_requests" = { digest = "s644112329b73d48", tests = ["Net manyRequestsShareOneConnection"] }
+"test_net_http2_server.TestHTTP2Server.test_events" = { digest = "s29935f1e4d642cf", tests = ["Net eventsComeOverHttp2Too"] }
+"test_net_http2_server.TestHTTP2Server.test_blocks_of_headers" = { digest = "sba0cefc337279ed", tests = ["Net headersAreReadAsTheRfcShowsThem", "Net theTableOfHeadersForgetsTheOldestFirst", "Net headersThatCantBeReadEndTheConnection"] }
+"test_net_http2_server.TestHTTP2Server.test_frames_that_make_no_sense" = { digest = "s4ac33241a1b3e31", tests = ["Net framesThatMakeNoSenseEndTheConnection", "Net aMistakeInOneStreamEndsThatStream"] }
+"test_net_http2_server.TestHTTP2Server.test_requests_that_make_no_sense" = { digest = "s2ce78583e73925b", tests = ["Net requestsWithWrongHeadersAreReset", "Net requestsThatTheServerCantServeGetTheirStatus"] }
+"test_net_http2_server.TestHTTP2Server.test_windows" = { digest = "sa60c90d4c9f39fe", tests = ["Net theServerSendsNoMoreThanThereIsRoomFor"] }
+"test_net_http2_server.TestHTTP2Server.test_a_fixed_answer_allocates_nothing" = { digest = "s33157a4e3bf10d8", tests = ["Net aFixedAnswerOverHttp2AllocatesNothing"] }
+"test_net_http2_server.TestHTTP2Server.test_floods" = { digest = "s432d7cacaf92be4", tests = ["Net aClientThatOnlyCostsSomethingIsSentAway", "Net aShortBlockOfHeadersCantBecomeALongOne"] }
+"test_net_http2_server.TestHTTP2Server.test_time_limits" = { digest = "s60777864a67b9fb", tests = ["Net whatTakesTooLongOverHttp2Ends"] }
+"test_net_http2_server.TestHTTP2Server.test_stop" = { digest = "s0688a964db5a435", tests = ["Net aServerThatStopsAnswersTheStreamsThatAreOpen"] }
+"test_net_client_connections.TestClientConnections.test_a_connection_carries_one_request_after_the_other" = { digest = "s4e6d330e09e985c", tests = ["Net aConnectionCarriesOneRequestAfterTheOther"] }
+"test_net_client_connections.TestClientConnections.test_a_connection_that_the_server_ends" = { digest = "s81144b0122e1b72", tests = ["Net aRequestGoesOutAgainOnlyIfTheServerMayHaveEndedItsConnection"] }
+"test_net_client_connections.TestClientConnections.test_threads_share_a_client" = { digest = "s2ba91306a1bea23", tests = ["Net threadsShareAClient"] }
+"test_net_client_connections.TestClientConnections.test_web_socket_with_our_server" = { digest = "s16769d807ee81d7", tests = ["Net aWebSocketGivesBackWhatOurServerSends"] }
+"test_net_client_connections.TestClientConnections.test_web_socket_with_another_server" = { digest = "sa0c77896044e70c", tests = ["Net aWebSocketSpeaksAsTheRfcSays"] }
+"test_net_client_connections.TestClientConnections.test_answers_that_open_no_web_socket" = { digest = "sf4210be22c29370", tests = ["Net anAnswerThatIsntTheRightOneOpensNoWebSocket"] }
+"test_net_client_connections.TestClientConnections.test_servers_that_break_the_rules" = { digest = "s3c649c6286f60eb", tests = ["Net aServerThatBreaksTheRulesOfWebSocketsHearsWhich"] }
+"test_net_client_connections.TestClientConnections.test_stop" = { digest = "s802652ea5b9a4a9", tests = ["Net aClientThatStopsSaysSoToItsWebSockets"] }
+"test_net_client_connections.TestClientConnections.test_over_tls" = { digest = "s3ece5b323a1ad86", tests = ["Net requestsAndWebSocketsGoOverTls"] }
+"test_net_http2_client.TestHTTP2Client.test_requests" = { digest = "s116ebd03e2cb7d6", tests = ["Net requestsAndTheirAnswersArriveWhole"] }
+"test_net_http2_client.TestHTTP2Client.test_many_at_once" = { digest = "sf563c60aaeb48c1", tests = ["Net threadsShareOneConnection"] }
+"test_net_http2_client.TestHTTP2Client.test_small_windows" = { digest = "s8dfecd2ede47947", tests = ["Net aClientSendsNoMoreThanTheServerHasRoomFor"] }
+"test_net_http2_client.TestHTTP2Client.test_an_answer_before_the_request_is_out" = { digest = "s77435c9aa88a572", tests = ["Net anAnswerBeforeTheRequestIsOutEndsTheRequest"] }
+"test_net_http2_client.TestHTTP2Client.test_requests_that_go_out_again" = { digest = "s373754fe09ff182", tests = ["Net aRequestGoesOutAgainIfTheServerHasntLookedAtIt"] }
+"test_net_http2_client.TestHTTP2Client.test_answers_that_break_the_rules" = { digest = "sfd71a9dff9f219a", tests = ["Net anAnswerThatBreaksARuleIsAnErrorThatSaysWhich"] }
+"test_net_http2_client.TestHTTP2Client.test_a_server_that_says_nothing" = { digest = "sa33358dcef4bb43", tests = ["Net aServerThatSaysNothingIsGivenUp"] }
+"test_net_http2_client.TestHTTP2Client.test_stop" = { digest = "s3662c79cd205032", tests = ["Net aClientThatStopsSaysGoodbye"] }
+"test_net_http2_client.TestHTTP2Client.test_with_our_server" = { digest = "s5b740cf13fbb6a6", tests = ["Net aClientFindsOurServerAgainAfterItWasGone"] }
+"test_net_https_server.TestHTTPSServer.test_names_of_the_certificate" = { digest = "s2c2418670c2cd70", tests = ["Net aServerAnswersForTheNamesOfItsCertificateOnly"] }
+"test_net_https_server.TestHTTPSServer.test_web_socket" = { digest = "s30b53883dad7f48", tests = ["Net aWebSocketGoesOverTls"] }
+"test_net_https_server.TestHTTPSServer.test_a_new_certificate" = { digest = "s6adc2d8789cc9de", tests = ["Net aNewCertificateIsForNewConnections"] }
+"test_net_https_server.TestHTTPSServer.test_many_at_once" = { digest = "s7a2a1adc32a970a", tests = ["Net manyClientsAtOnceGetTheirAnswers"] }
+"test_net_https_server.TestHTTPSServer.test_one_after_the_other" = { digest = "sb372b07ad7765b5", tests = ["Net aPlaceOfOneClientIsFreeForTheNext"] }
+"test_net_https_server.TestHTTPSServer.test_clients_that_speak_no_tls" = { digest = "s3a494541f47cf03", tests = ["Net clientsThatSpeakNoTlsAreSentAway"] }
+"test_net_client_certificates.TestClientCertificates.test_a_thousand_connections" = { digest = "s25d9f2170586925", tests = ["Net aThousandClientsShowTheirCertificates"] }
+"test_net_client_certificates.TestClientCertificates.test_a_request_says_whose_certificate_it_came_with" = { digest = "sa6774bc00d056ba", tests = ["Net aRequestSaysWhoseCertificateItCameWith"] }
+"test_net_http.TestHttp.test_messages_that_are_read" = { digest = "s953ea6a9c01d64b", tests = ["Net aRequestIsReadOrRefused", "Net anAnswerIsReadOrRefused"] }
+"test_net_http.TestHttp.test_headers_and_the_target_of_a_request" = { digest = "sf8cc4b1903b5ba3", tests = ["Net headersKeepTheirOrderAndDontMindTheCaseOfNames", "Net aHeaderCantHaveWhatWouldEndItsLine", "Net askingForAHeaderAllocatesNothing", "Net aRequestSplitsItsTarget"] }
+"test_net_http.TestHttp.test_answers_without_a_body" = { digest = "s239d5b3a7ee6a0d", tests = ["Net someAnswersHaveNoBody"] }
+"test_net_http.TestHttp.test_the_end_of_a_request_is_sent_before_the_answer_is_awaited" = { digest = "s4aab76190ff7dbf", tests = ["Net theEndOfARequestIsSentBeforeTheAnswerIsAwaited"] }
+"test_net_http.TestHttp.test_messages_that_are_written" = { digest = "sae87e714f910450", tests = ["Net anAnswerIsWrittenWithTheLengthThatItHas", "Net aRequestIsWrittenInOneWayOnly"] }
+"test_net_http.TestHttp.test_a_connection_that_becomes_something_else_loses_nothing" = { digest = "sd48d528ac0066d5", tests = ["Net aConnectionThatBecomesSomethingElseLosesNothing"] }
+"test_net_http.TestHttp.test_redirects_to_the_same_server" = { digest = "s3b3fd3590ec592e", tests = ["Net aRedirectToTheSameServerKeepsTheHeaders"] }
+"test_net_http.TestHttp.test_redirects_to_another_server" = { digest = "s411e48e66809eea", tests = ["Net aRedirectToAnotherServerTakesNoSecretsAlong"] }
+"test_net_http.TestHttp.test_a_redirect_out_of_https_is_refused" = { digest = "sfdbfb4c65589b6e", tests = ["Net aRedirectOutOfHttpsIsRefused"] }
+"test_net_http.TestHttp.test_one_limit_holds_for_the_whole_request" = { digest = "s61051d5abf220f2", tests = ["Net oneLimitHoldsForTheWholeRequest"] }
+"test_net_uploads.TestUploads.test_a_refusal_ends_the_upload" = { digest = "sb8d9c7e8df609ed", tests = ["Net aRefusalEndsTheUpload"] }
+"test_net_uploads.TestUploads.test_an_answer_is_read_after_the_write_has_failed" = { digest = "s8e9e3fe7d52f339", tests = ["Net anAnswerIsReadAfterTheWriteHasFailed"] }
+"test_net_uploads.TestUploads.test_a_server_that_gives_no_answer" = { digest = "s075daf1fef9584b", tests = ["Net aServerThatGivesNoAnswerIsAnError"] }
+"test_net_uploads.TestUploads.test_interim_answers_do_not_end_the_upload" = { digest = "saef382821ffa6bb", tests = ["Net interimAnswersDontEndTheUpload"] }
+"test_net_uploads.TestUploads.test_an_answer_of_what_is_still_being_sent" = { digest = "sf636bec897d2a5e", tests = ["Net anAnswerCanHaveWhatIsStillBeingSent"] }
+"test_net_uploads.TestUploads.test_an_answer_that_never_ends" = { digest = "se53aa23cc4e3d9a", tests = ["Net anAnswerThatNeverEndsRunsIntoTheLimit"] }
+"test_net_limits.TestWriteDeadline.test_tcp_write_to_a_peer_that_never_reads" = { digest = "sd11c71b4d294e7f", tests = ["Net aWriteToAPeerThatNeverReadsHasOneDeadline"] }
+"test_net_limits.TestWriteDeadline.test_tls_write_to_a_peer_that_never_reads" = { digest = "s1c44c01b8f0dec9", tests = ["Net aWriteToAPeerThatNeverReadsHasOneDeadline"] }
+"test_net_limits.TestWriteDeadline.test_tcp_write_to_a_slow_peer_has_one_deadline" = { digest = "sa627797c20eefcf", tests = ["Net aWriteToASlowPeerHasOneDeadline"] }
+"test_net_limits.TestWriteDeadline.test_tls_write_to_a_slow_peer_has_one_deadline" = { digest = "s53c1bbe8084dd00", tests = ["Net aWriteToASlowPeerHasOneDeadline"] }
+"test_net_limits.TestDefaultDeadlines.test_connect" = { digest = "s51066581af503e8", tests = ["Net connectingHasADeadline", "Net connectingHasADeadlineOfItsOwn"] }
+"test_net_limits.TestDefaultDeadlines.test_handshakes_with_a_silent_peer" = { digest = "sbf368c03a03f26f", tests = ["Net aHandshakeWithASilentPeerEnds"] }
+"test_net_limits.TestDefaultDeadlines.test_tls_handshakes_with_a_peer_that_drips" = { digest = "sf8ef923ac0eeb0e", tests = ["Net aHandshakeWithAPeerThatDripsEnds"] }
+"test_net_limits.TestDefaultDeadlines.test_tls_close_with_a_peer_that_stopped_reading" = { digest = "sb48a0901f02fd08", tests = ["Net closingTlsDoesntWaitForAPeerThatStoppedReading"] }
+"test_net_limits.TestDefaultDeadlines.test_channel_close_with_a_peer_that_stopped_reading" = { digest = "s1acbd44c0d423a0", tests = ["Net closingAChannelDoesntWaitForAPeerThatStoppedReading"] }
+"test_net_limits.TestChannelStream.test_two_processes_talk_and_know_each_other" = { digest = "sbbd992606b28267", tests = ["Net twoSidesTalkAndKnowEachOther"] }
+"test_net_limits.TestChannelStream.test_a_cut_connection_is_not_a_clean_end" = { digest = "scf532bff97251de", tests = ["Net aCutConnectionIsNoCleanEnd"] }
+"test_net_limits.TestChannelStream.test_a_changed_frame_or_length_ends_the_channel" = { digest = "s39927dd8626e257", tests = ["Net aChangedFrameOrLengthEndsTheChannel"] }
+"test_net_limits.TestChannelStream.test_the_handshake_has_one_deadline" = { digest = "s90252638b5d75eb", tests = ["Net pairingHasOneDeadline"] }
+"test_net_limits.TestInsideSpawn.test_tcp" = { digest = "sc864e5055091792", tests = ["Net aTaskCanWaitForConnectionsAndNames"] }
+"test_net_limits.TestInsideSpawn.test_udp_names_and_signatures" = { digest = "s3457bed0db64a06", tests = ["Net aTaskCanWaitForConnectionsAndNames"] }
+"test_net_limits.TestInsideSpawn.test_http" = { digest = "sc455d08ce8eba46", tests = ["Net aTaskCanWaitForConnectionsAndNames"] }
+"test_net_limits.TestInsideSpawn.test_tls_client" = { digest = "s2d5e1d097798bc0", tests = ["Net aSilentClientDoesntKeepAServerFromTheNext"] }
+"test_net_limits.TestInsideSpawn.test_tls_handshake_of_an_accepted_connection" = { digest = "s7fd3c882e51e4e5", tests = ["Net aSilentClientDoesntKeepAServerFromTheNext", "NetErrors anotherThreadCannotFinishTheHandshakeOfAConnection"] }
+"test_net_limits.TestInsideSpawn.test_channel" = { digest = "sac228889e255eeb", tests = ["Net aTaskCanHaveOneSideOfAChannel"] }
+"test_net_codes.TestNetCodes.test_every_number_of_tls_comes_back" = { digest = "s635ff150974be89", tests = ["Net everyNumberOfTlsIsTheOneThatItWasWrittenFor"] }
+"test_net_codes.TestNetCodes.test_an_alert_has_its_name_in_the_rfc" = { digest = "se57050f016184cd", tests = ["Net everyAlertHasTheNameThatTheRfcGivesIt"] }
+"test_net_codes.TestNetCodes.test_statuses_are_those_that_python_knows" = { digest = "sdb5c9e711e5570a", tests = ["Net everyStatusHasItsRegisteredPhrase"] }
+"test_net_codes.TestMediaTypes.test_an_opus_file_is_ogg" = { digest = "sa5e0ab57bbb10cc", tests = ["Net aFileHasItsRegisteredType"] }
+"test_net_codes.TestMediaTypes.test_matroska_has_its_registered_type" = { digest = "sa8a6a088f06a618", tests = ["Net aFileHasItsRegisteredType"] }
+"test_net_codes.TestMediaTypes.test_a_library_of_windows_has_the_type_of_a_program" = { digest = "sd57592ecd9aba0f", tests = ["Net aFileHasItsRegisteredType"] }
+"test_net_error_texts.TestErrorTexts.test_of_a_text_that_cant_be_read" = { digest = "sc2a340da02d1bb2", tests = ["Net anErrorOfAUrlDoesntQuoteWhatIsSecretInIt", "Net anErrorOfTheClientDoesntQuoteWhatIsSecretInItsUrl", "Net anErrorOfAMessageDoesntQuoteTheMessage"] }
+"test_net_error_texts.TestErrorTexts.test_of_a_server_that_gives_no_answer" = { digest = "s932a3eba68a786e", tests = ["Net anErrorOfAServerNamesItAndThePathOnly"] }
+"test_net_sockets.TestSockets.test_an_address_keeps_its_interface" = { digest = "s009504094a0c6d6", tests = ["Net anAddressKeepsTheNumberOfItsInterface", "Net aLinkLocalAddressLeadsToItsInterface"] }
+"test_net_sockets.TestSockets.test_a_limit_of_zero_takes_what_is_there" = { digest = "s24960c809648a34", tests = ["Net aLimitOfZeroTakesWhatIsThere"] }
+"test_net_sockets.TestSockets.test_an_unknown_name_gives_the_code_of_the_system" = { digest = "sc3e06d89a1a7383", tests = ["Net anUnknownNameGivesTheCodeOfTheSystem"] }
+"test_net_sockets.TestSockets.test_a_datagram_says_when_it_was_cut" = { digest = "s4fd5334565b2288", tests = ["Net aDatagramSaysWhenItWasCut"] }
+"test_net_trust.TestTrust.test_a_store_that_loads_nothing_is_an_error_that_says_why" = { digest = "s2944280cf503d13", tests = ["Net aStoreThatLoadsNothingIsAnErrorThatSaysWhy", "Net oneGoodCertificateInAFolderIsEnough"] }
+"test_net_trust.TestTrust.test_threads_share_the_certificates_of_a_store" = { digest = "s0b81c3890618bad", tests = ["Net threadsShareTheCertificatesOfAStore"] }
+"test_net_trust.TestTrust.test_a_thousand_connections_share_them" = { digest = "s32c7df56b37fb1d", tests = ["Net aThousandConnectionsShareThem"] }
+"test_net_trust.TestTrust.test_the_number_of_roots_doesnt_matter_for_a_check" = { digest = "scba8e150582c51d", tests = ["Net theNumberOfRootsDoesntMatterForACheck"] }
+"test_net_trust.TestTrust.test_roots_can_have_the_same_name" = { digest = "s51ac4d4b25d09ca", tests = ["Net rootsCanHaveTheSameName"] }
+"test_net_trust.TestTrust.test_a_common_name_is_no_host_name" = { digest = "sdf9ccb5b233bd24", tests = ["Net aCommonNameIsNoHostName"] }
+"test_net_trust.TestTrust.test_an_address_is_no_dns_name" = { digest = "s0f194394a01e394", tests = ["Net anAddressIsNoDnsName"] }
+"test_net_trust.TestTrust.test_a_name_beyond_ascii_or_with_a_nul_is_malformed" = { digest = "s9e2381543152201", tests = ["Net aNameBeyondAsciiOrWithANulIsMalformed"] }
+"test_net_trust.TestTrust.test_more_names_and_constraints_than_anyone_needs_are_refused" = { digest = "s488bdf04d60714b", tests = ["Net moreNamesAndConstraintsThanAnyoneNeedsAreRefused"] }
+"test_net_trust.TestTrust.test_constraints_on_mail_addresses_and_uris" = { digest = "sbb291477eb970d6", tests = ["Net anAuthorityIssuesOnlyForTheNamesThatItMay"] }
+"test_net_trust.TestTrust.test_a_key_has_to_belong_to_its_certificate" = { digest = "s58e76d41892249d", tests = ["Net aKeyHasToBelongToItsCertificate"] }
+"test_net_trust.TestTrust.test_only_a_certificate_authority_can_issue" = { digest = "s2acd3a798c7fe18", tests = ["Net onlyACertificateAuthorityCanIssue"] }
+"test_net_trust.TestTrust.test_policies_are_checked_as_openssl_does" = { digest = "sa1af27ca1c57476", tests = ["Net aChainFollowsThePoliciesThatItsAuthoritiesDemand"] }
+"test_net_trust.TestTrust.test_the_systems_own_roots_load" = { digest = "s0a4efdd8740cdc7", tests = ["Net theSystemsOwnRootsLoad"] }
+"test_net_trust.TestTrust.test_macos_says_what_is_wrong" = { digest = "s489b1805b5705bb", tests = ["Net macosSaysWhatIsWrong"] }
+"test_stdlib_tls.TestStdlibTls13.test_adversarial_memory_transport_tls_and_http_framing" = { digest = "sfa5461d73be87d7", tests = ["Net aClientRefusesADowngrade", "Net aClientRefusesOddAlertsAndExtensions", "Net aRecordCanBePaddedToTheLimit", "Net anAnswerCanComeInSmallParts", "Net aProgramCantSayWhoIsAskedOrHowLongTheBodyIs", "Net answersWithoutABodyFollowEachOther", "Net aLengthThatFitsInNoNumberIsRefused", "Net aCompressedAnswerComesPlain", "Net aCompressedBodyCountsWithWhatItBecomes", "Net aProgramThatAsksForACodingGetsTheBodyAsItCame", "Net anAnswerHasFourCodingsAtMost", "Net aTaskCanWaitForConnectionsAndNames"] }
+"test_stdlib_tls.TestStdlibTls13.test_hello_retry_request_key_share_rules" = { digest = "sa42e1895d1688e2", tests = ["Net aClientFollowsOnlyARetryThatChangesSomething", "Net aServerNamesTheGroupThatItWants"] }
+"test_stdlib_tls.TestStdlibTls13.test_pure_btrc_tls13_loopback_p384_mtls_exporter_ipv6_timeout_and_hrr" = { digest = "s63162e4463899a9", tests = ["Net bothSidesShowCertificatesAndExportTheSameKey", "Net bothSidesAgreeOnAGroupAfterARetry", "Net bothSidesHearThatNoProtocolFits", "Net aReadHasItsLimit"] }
+"test_stdlib_tls_blocked_peer.TestBlockedPeer.test_a_limit_of_zero_takes_what_is_there" = { digest = "s4187487e5137d38", tests = ["Net aLimitOfZeroTakesWhatHasCome"] }
+"test_stdlib_tls_blocked_peer.TestBlockedPeer.test_reads_never_wait_for_the_peer_to_read" = { digest = "s9dc7822ecb244e4", tests = ["Net readsNeverWaitForThePeerToRead", "Net requestsWithoutEndDontStopReads"] }
+"test_stdlib_tls_blocked_peer.TestBlockedPeer.test_what_came_before_a_failed_write_can_be_read" = { digest = "sf3ed52dffbe1695", tests = ["Net whatCameBeforeAFailedWriteCanBeRead"] }
+"test_stdlib_tls_blocked_peer.TestBlockedPeer.test_a_write_that_stops_for_something_to_read" = { digest = "sb56063d92e85521", tests = ["Net aWriteStopsForSomethingToRead", "Net aWriteGoesOnForARequest"] }
+"test_stdlib_tls_blocked_peer.TestBlockedPeer.test_requests_for_new_keys_are_answered_with_the_next_write" = { digest = "saa45e3682428d2a", tests = ["Net requestsForNewKeysAreAnsweredWithTheNextWrite"] }
+"test_stdlib_tls_protocol.TestTlsProtocol.test_client" = { digest = "scf5d5c382c8e6df", tests = ["Net aClientTakesWhatTheRfcAllows", "Net aClientRefusesABadServerHello", "Net aClientRefusesABadHandshake", "Net aClientRefusesBadRecordsAfterTheHandshake", "Net aClientChecksWhoTheServerIs", "Net aWriteAfterARefusalGivesTheReason", "Net aTimeOutInTheMiddleOfARecordLosesNothing"] }
+"test_stdlib_tls_protocol.TestTlsProtocol.test_server" = { digest = "seabbbe7b002f05c", tests = ["Net aServerTakesWhatTheRfcAllows", "Net aServerRefusesABadClientHello", "Net aServerRefusesWhatItCantDecrypt", "Net aServerAsksAgainForAShareOrWithACookie", "Net aServerMissesTheCertificateThatItNeeds"] }
+"test_stdlib_tls_trace.TestTrace.test_every_secret_and_record_is_the_one_in_the_rfc" = { digest = "s53ed2004b0d21fd", tests = ["Net everySecretAndRecordIsTheOneInTheRfc", "Net recordsOfEveryLengthComeBackAndAllocateNothing"] }
+"test_stdlib_net_xplat.TestStdlibNetCrossPlatform.test_pod_structs_ihashable_and_truststore_platform_list_sep" = { digest = "s7270d7580c0bfa2", tests = ["Net equalAddressesAreOneKey", "Net anIPv6AddressHasEightParts", "Net aSocketAddressIsItsAddressAndItsPort", "Net aCopyOfAValueChangesByItself", "Crypto variablesNameOtherCertificatesThanTheSystems"] }
+"test_crypto_pqc.TestPostQuantumCrypto.test_tls13_hybrid_x25519mlkem768_after_a_second_hello" = { digest = "s61fecd86b26a68b", tests = ["Net bothSidesAgreeOnTheHybridGroupAfterARetry"] }
 
 [left]
-"test_net_limits.TestWriteDeadline.test_tcp_write_to_a_peer_that_never_reads" = "tcpWriteToAPeerThatNeverReads: line 1 that it prints is \"send: connection reset by peer (code 104) after 241 ms\", not \"timed out in time\""
-"test_net_limits.TestWriteDeadline.test_tcp_write_to_a_slow_peer_has_one_deadline" = "tcpWriteToASlowPeerHasOneDeadline: line 1 that it prints is \"send: connection reset by peer (code 104) after 242 ms\", not \"timed out in time\""

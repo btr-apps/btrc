@@ -83,8 +83,9 @@ def reasons(file: str) -> list[tuple[str, int, bool, str]]:
     found = []
     try:
         tests = literal.every([file])
-    except TimeoutError as error:  # what the file does when it's imported, or what a class prepares
-        return [(f"{file}.{kind}.{name}", line, False, str(error)) for (kind, name), line in lines(file).items() if name.startswith("test")]
+    except Exception as error:  # noqa: BLE001 - in what the file does when it's imported, or in what a class prepares
+        why = str(error) if isinstance(error, TimeoutError) else f"can't be read: {type(error).__name__}: {error}"
+        return [(f"{file}.{kind}.{name}", line, False, why) for (kind, name), line in lines(file).items() if name.startswith("test")]
     finally:
         arm(0)
     for test in tests:

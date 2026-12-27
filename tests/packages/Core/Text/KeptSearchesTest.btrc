@@ -1,0 +1,81 @@
+//! A search that is kept and used again, and one pattern that several threads search with.
+
+import Library.Core.Concurrency.Task;
+import Library.Core.Memory.Runtime;
+import Library.Core.Text.Regex;
+import Library.Testing.Expect;
+
+class Patterns {
+	static Regex Pair = Regex.compile("(\\w+)=(\\d+)?");
+}
+
+const string LINE = "é: size=42, name=, =, last=7";
+
+/// The sum of the places of all matches and their second groups.
+i64 places(RegexSearch pair, i64 rounds) {
+	i64 sum = 0;
+	for (i64 i = 0; i < rounds; i += 1) {
+		for (bool isFound = pair.find(LINE); isFound; isFound = pair.findNext()) {
+			(i64, i64)? number = pair.groupSpan(2);
+			sum += pair.start * 100 + pair.end;
+			if (number != null) {
+				var (from, to) = number;
+				sum += (from * 100 + to) * 10000;
+			}
+		}
+	}
+	return sum;
+}
+
+/// `size=42` is at 4 to 11 with its number at 9 to 11, `name=` at 13 to 18, and `last=7` at 23 to 29 with its number at 28 to 29.
+const i64 ALL_PLACES = 411 + 9110000 + 1318 + 2329 + 28290000;
+
+@test void aSearchThatIsKeptAllocatesNothing() {
+	RegexSearch pair = RegexSearch(Patterns.Pair);
+	Expect.equal(places(pair, 1), ALL_PLACES);
+	i64 before = Runtime.allocationCount();
+	i64 more = places(pair, 100);
+	i64 allocated = Runtime.allocationCount() - before;
+	Expect.equal(allocated, 0);
+	Expect.equal(more, ALL_PLACES * 100);
+}
+
+@test void whatASearchHasBetweenItsMatches() {
+	RegexSearch pair = RegexSearch(Patterns.Pair);
+	Expect.isTrue(pair.isMatch(LINE));
+	Expect.isFalse(pair.findNext());
+	Expect.isNull(pair.group(0));
+	Expect.isTrue(pair.find(LINE, 13));
+	Expect.equal(pair.group(1), "name");
+	Expect.isNull(pair.group(2));
+	RegexMatch kept = pair.match();
+	Expect.isTrue(pair.findNext());
+	Expect.equal(pair.group(0), "last=7");
+	Expect.equal(kept.text, "name=");
+	Expect.isFalse(pair.findNext());
+	Expect.isFalse(pair.find(LINE, 100));
+	Expect.equal(Expect.throws(() => {
+		Console.print(pair.start);
+	}), "the last search found no match");
+}
+
+@test void onePatternServesSeveralThreads() {
+	Vector<Task<i64>> tasks = [];
+	for (i64 i = 0; i < 4; i += 1) {
+		tasks.push(spawn(() => places(RegexSearch(Patterns.Pair), 1000)));
+	}
+	for task in tasks {
+		Expect.equal(task.join(), ALL_PLACES * 1000);
+	}
+}
+
+/// What a match can start with, and where a match can take nothing.
+@test void whereMatchesStart() {
+	for each in [
+		("[^a-y]", [i64(3), 4, 6, 7, 8, 9, 10]), ("é", [4]), ("x*", [0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11]), ("$", [11]), ("\\bz", [9]), ("\\D9", [6]),
+		(".", [0, 1, 2, 3, 4, 7, 8, 9, 10]),
+	] {
+		var (pattern, starts) = each;
+		Expect.equalItems(Regex.compile(pattern).findAll("abc é\n9 zz").map<i64>((match) => match.start), starts, pattern);
+	}
+}

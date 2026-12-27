@@ -110,6 +110,8 @@
           # For the tests that need clang beside gcc. As a package it would take the name `cc`.
           BTRC_CLANG = "${pkgs.llvmPackages.clang}/bin/clang";
           BTRC_LLVM_PROFDATA = "${pkgs.llvmPackages.llvm}/bin/llvm-profdata";
+          # The store of GNOME, which tests/test_system_secrets.py runs in a home of its own.
+          BTRC_KEYRING = "${pkgs.gnome-keyring}/bin/gnome-keyring-daemon";
         });
       });
     };

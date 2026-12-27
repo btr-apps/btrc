@@ -1,0 +1,8 @@
+//! An index that isn't proven to be in range is checked once, before what it is for.
+
+void step(i32[4] a) {
+	i32 n = 0;
+	for (i32 i = 0; a[i] != 9; a[i] = 9) { i = 5000; n += 1; if (n > 2) { break; } } // 31: error E0142: index 5000 is out of range for length 4
+}
+
+void aCheckInAConditionSaysNothingAboutWhatFollowsALoop() {}
