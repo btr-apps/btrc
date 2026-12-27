@@ -1,0 +1,83 @@
+//! QtQuestion: the question of a window as Qt's own `QMessageBox`.
+
+import Library.Interop.Qt.Qt;
+import Library.UI.Backends.{QtControls, QtLook, QtWindow};
+import Library.UI.FrameBuffer;
+import Library.UI.Qt.Classes;
+import Library.UI.Question;
+import Library.UI.Tree.Values;
+
+/// `text` for a label of Qt that shows a text with tags as HTML, so that it's seen as it's written.
+string asWritten(string text) {
+	if (!text.contains("<") && !text.contains("&")) {
+		return text;
+	}
+	string escaped = text.replace("&", "&amp;").replace("<", "&lt;").replace("\n", "<br>");
+	return f"<span>{escaped}</span>";
+}
+
+/// The question that a window has now.
+class QtQuestion {
+	private const Qt qt;
+	private QMessageBox? box = null;
+
+	QtQuestion(Qt qt) {
+		self.qt = qt;
+	}
+
+	/// Shows `question` over `window` and returns at once.
+	void show(Question question, QWidget window) {
+		QMessageBox box = makeQMessageBox(self.qt, window);
+		box.setText(asWritten(question.title));
+		box.setInformativeText(asWritten(question.text));
+		Vector<QPushButton?> buttons = [];
+		for answer in question.answers {
+			QMessageBoxButtonRole role = answer.role == AnswerRole.Cancel ? QMessageBoxButtonRole.RejectRole : answer.role == AnswerRole.Destroys ? QMessageBoxButtonRole.DestructiveRole : QMessageBoxButtonRole.AcceptRole;
+			buttons.push(box.addButton(withoutMarks(answer.label), role));
+		}
+		i64? usual = question.usualPlace;
+		if (usual != null) {
+			box.setDefaultButton(buttons[usual]);
+		}
+		i64? cancel = question.cancelPlace;
+		if (cancel != null) {
+			box.setEscapeButton(buttons[cancel]);
+		}
+		for (i64 place = 0; place < buttons.length; place += 1) {
+			i64 chosen = place;
+			buttons[place]?.onClicked((bool _isChecked) => {
+				@weak(self)?.answer(question, chosen);
+			});
+		}
+		self.box = box;
+		box.open();
+	}
+
+	private void answer(Question question, i64 place) {
+		self.close();
+		try {
+			question.answer(place);
+		} catch (IError error) {
+			tellOfError(error);
+		}
+	}
+
+	/// Draws the box, if there is one, into the middle of a picture of its window. Where it really stands is up to the desktop.
+	void draw(FrameBuffer into) {
+		QMessageBox? box = self.box;
+		if (box != null) {
+			QImage image = box.grab(qRectOf(0, 0, -1, -1)).toImage();
+			copyImage(self.qt, image, into, (into.width - i64(image.width())) / 2, (into.height - i64(image.height())) / 2);
+		}
+	}
+
+	/// Takes the box away without an answer, if there is one.
+	@noThrow void close() {
+		QMessageBox? box = self.box;
+		self.box = null;
+		try {
+			box?.setVisible(false);
+			box?.end();
+		} catch (IError ignored) {}
+	}
+}

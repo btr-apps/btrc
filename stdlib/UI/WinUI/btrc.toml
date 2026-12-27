@@ -18,11 +18,11 @@ symbols = [
 	"IWinRT_Microsoft_UI_Xaml_IApplication3_put_DispatcherShutdownMode",
 	"IWinRT_Inside_Microsoft_UI_Xaml_IApplicationOverrides_OnLaunched",
 	"IWinRT_Microsoft_UI_Xaml_IApplicationStatics_Start",
-	"IWinRT_Microsoft_UI_Xaml_IResourceDictionary_get_MergedDictionaries",
-	"IWinRT_Microsoft_UI_Xaml_IResourceDictionary_get_ThemeDictionaries",
 	"IWinRT_Microsoft_UI_Xaml_IUnhandledExceptionEventArgs_get_Message",
 	"IWinRT_Microsoft_UI_Xaml_IUnhandledExceptionEventArgs_get_Handled",
 	"IWinRT_Microsoft_UI_Xaml_IUnhandledExceptionEventArgs_put_Handled",
+	"IWinRT_Microsoft_UI_Xaml_IResourceDictionary_get_MergedDictionaries",
+	"IWinRT_Microsoft_UI_Xaml_IResourceDictionary_get_ThemeDictionaries",
 	"IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_ResourceDictionary_GetAt",
 	"IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_ResourceDictionary_get_Size",
 	"IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_ResourceDictionary_GetView",
@@ -82,6 +82,19 @@ symbols = [
 	"IWinRT_Microsoft_UI_Xaml_Controls_IItemContainer_put_Child",
 	"IWinRT_Microsoft_UI_Xaml_Controls_IItemContainer_get_IsSelected",
 	"IWinRT_Microsoft_UI_Xaml_Controls_IItemContainer_put_IsSelected",
+	"IWinRT_Microsoft_UI_Xaml_IWindowFactory_CreateInstance",
+	"IWinRT_Microsoft_UI_Xaml_IWindow_get_Content",
+	"IWinRT_Microsoft_UI_Xaml_IWindow_put_Content",
+	"IWinRT_Microsoft_UI_Xaml_IWindow_get_Title",
+	"IWinRT_Microsoft_UI_Xaml_IWindow_put_Title",
+	"IWinRT_Microsoft_UI_Xaml_IWindow_add_Activated",
+	"IWinRT_Microsoft_UI_Xaml_IWindow_remove_Activated",
+	"IWinRT_Microsoft_UI_Xaml_IWindow_add_Closed",
+	"IWinRT_Microsoft_UI_Xaml_IWindow_remove_Closed",
+	"IWinRT_Microsoft_UI_Xaml_IWindow_add_SizeChanged",
+	"IWinRT_Microsoft_UI_Xaml_IWindow_remove_SizeChanged",
+	"IWinRT_Microsoft_UI_Xaml_IWindow_Activate",
+	"IWinRT_Microsoft_UI_Xaml_IWindow_Close",
 	"IWinRT_Microsoft_UI_Xaml_IUIElement_get_DesiredSize",
 	"IWinRT_Microsoft_UI_Xaml_IUIElement_get_Opacity",
 	"IWinRT_Microsoft_UI_Xaml_IUIElement_put_Opacity",
@@ -96,6 +109,7 @@ symbols = [
 	"IWinRT_Microsoft_UI_Xaml_IUIElement_put_XamlRoot",
 	"IWinRT_Microsoft_UI_Xaml_IUIElement_get_Shadow",
 	"IWinRT_Microsoft_UI_Xaml_IUIElement_put_Shadow",
+	"IWinRT_Microsoft_UI_Xaml_IUIElement_get_FocusState",
 	"IWinRT_Microsoft_UI_Xaml_IUIElement_get_UseSystemFocusVisuals",
 	"IWinRT_Microsoft_UI_Xaml_IUIElement_put_UseSystemFocusVisuals",
 	"IWinRT_Microsoft_UI_Xaml_IUIElement_get_IsTabStop",
@@ -125,24 +139,10 @@ symbols = [
 	"IWinRT_Microsoft_UI_Xaml_IUIElement_add_BringIntoViewRequested",
 	"IWinRT_Microsoft_UI_Xaml_IUIElement_remove_BringIntoViewRequested",
 	"IWinRT_Microsoft_UI_Xaml_IUIElement_Measure",
-	"IWinRT_Microsoft_UI_Xaml_IUIElement_Arrange",
 	"IWinRT_Microsoft_UI_Xaml_IUIElement_CapturePointer",
 	"IWinRT_Microsoft_UI_Xaml_IUIElement_ReleasePointerCapture",
 	"IWinRT_Microsoft_UI_Xaml_IUIElement_UpdateLayout",
 	"IWinRT_Microsoft_UI_Xaml_IUIElement_Focus",
-	"IWinRT_Microsoft_UI_Xaml_IWindowFactory_CreateInstance",
-	"IWinRT_Microsoft_UI_Xaml_IWindow_get_Content",
-	"IWinRT_Microsoft_UI_Xaml_IWindow_put_Content",
-	"IWinRT_Microsoft_UI_Xaml_IWindow_get_Title",
-	"IWinRT_Microsoft_UI_Xaml_IWindow_put_Title",
-	"IWinRT_Microsoft_UI_Xaml_IWindow_add_Activated",
-	"IWinRT_Microsoft_UI_Xaml_IWindow_remove_Activated",
-	"IWinRT_Microsoft_UI_Xaml_IWindow_add_Closed",
-	"IWinRT_Microsoft_UI_Xaml_IWindow_remove_Closed",
-	"IWinRT_Microsoft_UI_Xaml_IWindow_add_SizeChanged",
-	"IWinRT_Microsoft_UI_Xaml_IWindow_remove_SizeChanged",
-	"IWinRT_Microsoft_UI_Xaml_IWindow_Activate",
-	"IWinRT_Microsoft_UI_Xaml_IWindow_Close",
 	"IWinRT_Microsoft_UI_Xaml_IXamlRoot_get_RasterizationScale",
 	"IWinRT_Microsoft_UI_Xaml_IWindowActivatedEventArgs_get_WindowActivationState",
 	"IWinRT_Microsoft_UI_Xaml_Controls_IMenuBarFactory_CreateInstance",
@@ -160,10 +160,10 @@ symbols = [
 	"IWinRT_Windows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Controls_MenuBarItem_GetAt",
 	"IWinRT_Windows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Controls_MenuBarItem_get_Size",
 	"IWinRT_Windows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Controls_MenuBarItem_IndexOf",
+	"IWinRT_Microsoft_UI_Xaml_Controls_IMenuBarItemFactory_CreateInstance",
 	"IWinRT_Microsoft_UI_Xaml_Controls_IMenuBarItem_get_Title",
 	"IWinRT_Microsoft_UI_Xaml_Controls_IMenuBarItem_put_Title",
 	"IWinRT_Microsoft_UI_Xaml_Controls_IMenuBarItem_get_Items",
-	"IWinRT_Microsoft_UI_Xaml_Controls_IMenuBarItemFactory_CreateInstance",
 	"IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuFlyoutItemBase_GetAt",
 	"IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuFlyoutItemBase_get_Size",
 	"IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuFlyoutItemBase_GetView",
@@ -293,6 +293,7 @@ symbols = [
 	"IWinRT_Microsoft_UI_Xaml_Automation_IAutomationPropertiesStatics_SetPositionInSet",
 	"IWinRT_Microsoft_UI_Xaml_Automation_IAutomationPropertiesStatics_SetSizeOfSet",
 	"IWinRT_Microsoft_UI_Xaml_Automation_IAutomationPropertiesStatics_SetLevel",
+	"IWinRT_Microsoft_UI_Xaml_Automation_IAutomationPropertiesStatics_SetHeadingLevel",
 	"IWinRT_Microsoft_UI_Xaml_Controls_IPanel_get_Children",
 	"IWinRT_Microsoft_UI_Xaml_Controls_IPanel_get_Background",
 	"IWinRT_Microsoft_UI_Xaml_Controls_IPanel_put_Background",
@@ -319,7 +320,31 @@ symbols = [
 	"IWinRT_Microsoft_UI_Xaml_Controls_IStackPanel_put_Spacing",
 	"IWinRT_Microsoft_UI_Xaml_Controls_IContentControl_get_Content",
 	"IWinRT_Microsoft_UI_Xaml_Controls_IContentControl_put_Content",
+	"IWinRT_Microsoft_UI_Xaml_Controls_IContentDialogFactory_CreateInstance",
+	"IWinRT_Microsoft_UI_Xaml_Controls_IContentDialog_get_Title",
+	"IWinRT_Microsoft_UI_Xaml_Controls_IContentDialog_put_Title",
+	"IWinRT_Microsoft_UI_Xaml_Controls_IContentDialog_get_PrimaryButtonText",
+	"IWinRT_Microsoft_UI_Xaml_Controls_IContentDialog_put_PrimaryButtonText",
+	"IWinRT_Microsoft_UI_Xaml_Controls_IContentDialog_get_SecondaryButtonText",
+	"IWinRT_Microsoft_UI_Xaml_Controls_IContentDialog_put_SecondaryButtonText",
+	"IWinRT_Microsoft_UI_Xaml_Controls_IContentDialog_get_CloseButtonText",
+	"IWinRT_Microsoft_UI_Xaml_Controls_IContentDialog_put_CloseButtonText",
+	"IWinRT_Microsoft_UI_Xaml_Controls_IContentDialog_get_DefaultButton",
+	"IWinRT_Microsoft_UI_Xaml_Controls_IContentDialog_put_DefaultButton",
+	"IWinRT_Microsoft_UI_Xaml_Controls_IContentDialog_add_Closing",
+	"IWinRT_Microsoft_UI_Xaml_Controls_IContentDialog_remove_Closing",
+	"IWinRT_Microsoft_UI_Xaml_Controls_IContentDialog_add_Closed",
+	"IWinRT_Microsoft_UI_Xaml_Controls_IContentDialog_remove_Closed",
+	"IWinRT_Microsoft_UI_Xaml_Controls_IContentDialog_Hide",
+	"IWinRT_Microsoft_UI_Xaml_Controls_IContentDialog_ShowAsync",
+	"IWinRT_Microsoft_UI_Xaml_Controls_IContentDialogClosingEventArgs_get_Result",
+	"IWinRT_Microsoft_UI_Xaml_Controls_IContentDialogClosingEventArgs_get_Cancel",
+	"IWinRT_Microsoft_UI_Xaml_Controls_IContentDialogClosingEventArgs_put_Cancel",
+	"IWinRT_Microsoft_UI_Xaml_Controls_IContentDialogClosedEventArgs_get_Result",
 	"IWinRT_Microsoft_UI_Xaml_Controls_IButtonFactory_CreateInstance",
+	"IWinRT_Microsoft_UI_Xaml_Controls_IDropDownButtonFactory_CreateInstance",
+	"IWinRT_Microsoft_UI_Xaml_Controls_IButton_get_Flyout",
+	"IWinRT_Microsoft_UI_Xaml_Controls_IButton_put_Flyout",
 	"IWinRT_Microsoft_UI_Xaml_Controls_Primitives_IButtonBase_add_Click",
 	"IWinRT_Microsoft_UI_Xaml_Controls_Primitives_IButtonBase_remove_Click",
 	"IWinRT_Microsoft_UI_Xaml_Controls_IToggleSwitch_get_IsOn",
@@ -333,8 +358,26 @@ symbols = [
 	"IWinRT_Microsoft_UI_Xaml_Controls_ITextBoxFactory_CreateInstance",
 	"IWinRT_Microsoft_UI_Xaml_Controls_ITextBox_get_Text",
 	"IWinRT_Microsoft_UI_Xaml_Controls_ITextBox_put_Text",
+	"IWinRT_Microsoft_UI_Xaml_Controls_ITextBox_get_SelectedText",
+	"IWinRT_Microsoft_UI_Xaml_Controls_ITextBox_put_SelectedText",
+	"IWinRT_Microsoft_UI_Xaml_Controls_ITextBox_get_SelectionLength",
+	"IWinRT_Microsoft_UI_Xaml_Controls_ITextBox_put_SelectionLength",
+	"IWinRT_Microsoft_UI_Xaml_Controls_ITextBox_get_SelectionStart",
+	"IWinRT_Microsoft_UI_Xaml_Controls_ITextBox_put_SelectionStart",
+	"IWinRT_Microsoft_UI_Xaml_Controls_ITextBox_get_AcceptsReturn",
+	"IWinRT_Microsoft_UI_Xaml_Controls_ITextBox_put_AcceptsReturn",
+	"IWinRT_Microsoft_UI_Xaml_Controls_ITextBox_get_TextAlignment",
+	"IWinRT_Microsoft_UI_Xaml_Controls_ITextBox_put_TextAlignment",
+	"IWinRT_Microsoft_UI_Xaml_Controls_ITextBox_get_TextWrapping",
+	"IWinRT_Microsoft_UI_Xaml_Controls_ITextBox_put_TextWrapping",
+	"IWinRT_Microsoft_UI_Xaml_Controls_ITextBox_get_IsSpellCheckEnabled",
+	"IWinRT_Microsoft_UI_Xaml_Controls_ITextBox_put_IsSpellCheckEnabled",
+	"IWinRT_Microsoft_UI_Xaml_Controls_ITextBox_get_InputScope",
+	"IWinRT_Microsoft_UI_Xaml_Controls_ITextBox_put_InputScope",
 	"IWinRT_Microsoft_UI_Xaml_Controls_ITextBox_get_PlaceholderText",
 	"IWinRT_Microsoft_UI_Xaml_Controls_ITextBox_put_PlaceholderText",
+	"IWinRT_Microsoft_UI_Xaml_Controls_ITextBox_get_CanUndo",
+	"IWinRT_Microsoft_UI_Xaml_Controls_ITextBox_get_CanRedo",
 	"IWinRT_Microsoft_UI_Xaml_Controls_ITextBox_add_TextChanged",
 	"IWinRT_Microsoft_UI_Xaml_Controls_ITextBox_remove_TextChanged",
 	"IWinRT_Microsoft_UI_Xaml_Controls_ITextBox_add_TextCompositionStarted",
@@ -342,6 +385,38 @@ symbols = [
 	"IWinRT_Microsoft_UI_Xaml_Controls_ITextBox_add_TextCompositionEnded",
 	"IWinRT_Microsoft_UI_Xaml_Controls_ITextBox_remove_TextCompositionEnded",
 	"IWinRT_Microsoft_UI_Xaml_Controls_ITextBox_SelectAll",
+	"IWinRT_Microsoft_UI_Xaml_Controls_ITextBox_Undo",
+	"IWinRT_Microsoft_UI_Xaml_Controls_ITextBox_Redo",
+	"IWinRT_Microsoft_UI_Xaml_Controls_ITextBox_PasteFromClipboard",
+	"IWinRT_Microsoft_UI_Xaml_Controls_ITextBox_CopySelectionToClipboard",
+	"IWinRT_Microsoft_UI_Xaml_Controls_ITextBox_CutSelectionToClipboard",
+	"IWinRT_Microsoft_UI_Xaml_Controls_ITextBox_ClearUndoRedoHistory",
+	"IWinRT_Microsoft_UI_Xaml_Controls_IPasswordBox_get_Password",
+	"IWinRT_Microsoft_UI_Xaml_Controls_IPasswordBox_put_Password",
+	"IWinRT_Microsoft_UI_Xaml_Controls_IPasswordBox_get_PlaceholderText",
+	"IWinRT_Microsoft_UI_Xaml_Controls_IPasswordBox_put_PlaceholderText",
+	"IWinRT_Microsoft_UI_Xaml_Controls_IPasswordBox_get_InputScope",
+	"IWinRT_Microsoft_UI_Xaml_Controls_IPasswordBox_put_InputScope",
+	"IWinRT_Microsoft_UI_Xaml_Controls_IPasswordBox_add_PasswordChanged",
+	"IWinRT_Microsoft_UI_Xaml_Controls_IPasswordBox_remove_PasswordChanged",
+	"IWinRT_Microsoft_UI_Xaml_Controls_IPasswordBox_SelectAll",
+	"IWinRT_Microsoft_UI_Xaml_Controls_IPasswordBox_PasteFromClipboard",
+	"IWinRT_Microsoft_UI_Xaml_Input_IInputScope_get_Names",
+	"IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Input_InputScopeName_GetAt",
+	"IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Input_InputScopeName_get_Size",
+	"IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Input_InputScopeName_GetView",
+	"IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Input_InputScopeName_IndexOf",
+	"IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Input_InputScopeName_SetAt",
+	"IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Input_InputScopeName_InsertAt",
+	"IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Input_InputScopeName_RemoveAt",
+	"IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Input_InputScopeName_Append",
+	"IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Input_InputScopeName_RemoveAtEnd",
+	"IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Input_InputScopeName_Clear",
+	"IWinRT_Windows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Input_InputScopeName_GetAt",
+	"IWinRT_Windows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Input_InputScopeName_get_Size",
+	"IWinRT_Windows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Input_InputScopeName_IndexOf",
+	"IWinRT_Microsoft_UI_Xaml_Input_IInputScopeName_get_NameValue",
+	"IWinRT_Microsoft_UI_Xaml_Input_IInputScopeName_put_NameValue",
 	"IWinRT_Microsoft_UI_Xaml_Controls_ISliderFactory_CreateInstance",
 	"IWinRT_Microsoft_UI_Xaml_Controls_Primitives_IThumb_get_IsDragging",
 	"IWinRT_Microsoft_UI_Xaml_Controls_IComboBoxFactory_CreateInstance",
@@ -373,10 +448,12 @@ symbols = [
 	"IWinRT_Windows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Controls_SelectorBarItem_GetAt",
 	"IWinRT_Windows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Controls_SelectorBarItem_get_Size",
 	"IWinRT_Windows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Controls_SelectorBarItem_IndexOf",
+	"IWinRT_Microsoft_UI_Xaml_Controls_ISelectorBarItemFactory_CreateInstance",
 	"IWinRT_Microsoft_UI_Xaml_Controls_ISelectorBarItem_get_Text",
 	"IWinRT_Microsoft_UI_Xaml_Controls_ISelectorBarItem_put_Text",
-	"IWinRT_Microsoft_UI_Xaml_Controls_ISelectorBarItemFactory_CreateInstance",
 	"IWinRT_Microsoft_UI_Xaml_Controls_IProgressBarFactory_CreateInstance",
+	"IWinRT_Microsoft_UI_Xaml_Controls_IProgressBar_get_IsIndeterminate",
+	"IWinRT_Microsoft_UI_Xaml_Controls_IProgressBar_put_IsIndeterminate",
 	"IWinRT_Microsoft_UI_Xaml_Controls_ITextBlock_get_FontSize",
 	"IWinRT_Microsoft_UI_Xaml_Controls_ITextBlock_put_FontSize",
 	"IWinRT_Microsoft_UI_Xaml_Controls_ITextBlock_get_FontFamily",
@@ -389,6 +466,8 @@ symbols = [
 	"IWinRT_Microsoft_UI_Xaml_Controls_ITextBlock_put_TextWrapping",
 	"IWinRT_Microsoft_UI_Xaml_Controls_ITextBlock_get_TextTrimming",
 	"IWinRT_Microsoft_UI_Xaml_Controls_ITextBlock_put_TextTrimming",
+	"IWinRT_Microsoft_UI_Xaml_Controls_ITextBlock_get_TextAlignment",
+	"IWinRT_Microsoft_UI_Xaml_Controls_ITextBlock_put_TextAlignment",
 	"IWinRT_Microsoft_UI_Xaml_Controls_ITextBlock_get_Text",
 	"IWinRT_Microsoft_UI_Xaml_Controls_ITextBlock_put_Text",
 	"IWinRT_Microsoft_UI_Xaml_Controls_ITextBlock_get_LineHeight",
@@ -400,6 +479,7 @@ symbols = [
 	"IWinRT_Microsoft_UI_Xaml_Controls_ITextBlock_get_IsTextScaleFactorEnabled",
 	"IWinRT_Microsoft_UI_Xaml_Controls_ITextBlock_put_IsTextScaleFactorEnabled",
 	"IWinRT_Microsoft_UI_Xaml_Controls_ITextBlock_get_IsTextTrimmed",
+	"IWinRT_Microsoft_UI_Xaml_Documents_ITypographyStatics_SetNumeralAlignment",
 	"IWinRT_Microsoft_UI_Xaml_Controls_IFontIconFactory_CreateInstance",
 	"IWinRT_Microsoft_UI_Xaml_Controls_IFontIcon_get_Glyph",
 	"IWinRT_Microsoft_UI_Xaml_Controls_IFontIcon_put_Glyph",
@@ -434,9 +514,17 @@ symbols = [
 	"IWinRT_Microsoft_UI_Xaml_Controls_IScrollViewer_remove_ViewChanged",
 	"IWinRT_Microsoft_UI_Xaml_Controls_IScrollViewer_ScrollToHorizontalOffset",
 	"IWinRT_Microsoft_UI_Xaml_Controls_IScrollViewer_ScrollToVerticalOffset",
+	"IWinRT_Microsoft_UI_Xaml_Controls_IScrollViewerStatics_SetHorizontalScrollBarVisibility",
+	"IWinRT_Microsoft_UI_Xaml_Controls_IScrollViewerStatics_SetVerticalScrollBarVisibility",
 	"IWinRT_Microsoft_UI_Xaml_Controls_IMenuFlyoutFactory_CreateInstance",
 	"IWinRT_Microsoft_UI_Xaml_Controls_IMenuFlyout_get_Items",
 	"IWinRT_Microsoft_UI_Xaml_Controls_IMenuFlyout_ShowAt",
+	"IWinRT_Microsoft_UI_Xaml_Controls_Primitives_IFlyoutBase_get_Placement",
+	"IWinRT_Microsoft_UI_Xaml_Controls_Primitives_IFlyoutBase_put_Placement",
+	"IWinRT_Microsoft_UI_Xaml_Controls_Primitives_IFlyoutBase_get_IsOpen",
+	"IWinRT_Microsoft_UI_Xaml_Controls_Primitives_IFlyoutBase_add_Opening",
+	"IWinRT_Microsoft_UI_Xaml_Controls_Primitives_IFlyoutBase_remove_Opening",
+	"IWinRT_Microsoft_UI_Xaml_Controls_Primitives_IFlyoutBase_Hide",
 	"IWinRT_Microsoft_UI_Xaml_Controls_IMenuFlyoutItemFactory_CreateInstance",
 	"IWinRT_Microsoft_UI_Xaml_Controls_IMenuFlyoutItem_get_Text",
 	"IWinRT_Microsoft_UI_Xaml_Controls_IMenuFlyoutItem_put_Text",
@@ -448,14 +536,9 @@ symbols = [
 	"IWinRT_Microsoft_UI_Xaml_Controls_IToggleMenuFlyoutItem_get_IsChecked",
 	"IWinRT_Microsoft_UI_Xaml_Controls_IToggleMenuFlyoutItem_put_IsChecked",
 	"IWinRT_Microsoft_UI_Xaml_Controls_IMenuFlyoutSeparatorFactory_CreateInstance",
-	"IWinRT_Microsoft_UI_Windowing_IAppWindow_get_TitleBar",
 	"IWinRT_Microsoft_UI_Windowing_IAppWindow_add_Changed",
 	"IWinRT_Microsoft_UI_Windowing_IAppWindow_remove_Changed",
 	"IWinRT_Microsoft_UI_Windowing_IAppWindow2_ResizeClient",
-	"IWinRT_Microsoft_UI_Windowing_IAppWindowTitleBar_get_IconShowOptions",
-	"IWinRT_Microsoft_UI_Windowing_IAppWindowTitleBar_put_IconShowOptions",
-	"IWinRT_Microsoft_UI_Windowing_IAppWindowTitleBar3_get_PreferredTheme",
-	"IWinRT_Microsoft_UI_Windowing_IAppWindowTitleBar3_put_PreferredTheme",
 	"IWinRT_Microsoft_UI_Input_IPointerPoint_get_Position",
 	"IWinRT_Microsoft_UI_Input_IPointerPoint_get_Properties",
 	"IWinRT_Microsoft_UI_Input_IPointerPoint_get_Timestamp",
@@ -467,21 +550,6 @@ symbols = [
 	"IWinRT_Microsoft_UI_Xaml_Controls_IMenuFlyoutSubItem_get_Text",
 	"IWinRT_Microsoft_UI_Xaml_Controls_IMenuFlyoutSubItem_put_Text",
 	"IWinRT_Microsoft_UI_Xaml_Automation_Peers_ISliderAutomationPeerFactory_CreateInstanceWithOwner",
-	"asMicrosoft_UI_Xaml_IResourceDictionary",
-	"asWindows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Media_GradientStop",
-	"asMicrosoft_UI_Xaml_Controls_IControlTemplate",
-	"asMicrosoft_UI_Xaml_IUIElement",
-	"asMicrosoft_UI_Xaml_IXamlRoot",
-	"asMicrosoft_UI_Xaml_Controls_IMenuBarItem",
-	"asMicrosoft_UI_Xaml_Controls_IMenuFlyoutItemBase",
-	"asMicrosoft_UI_Xaml_Media_IShadow",
-	"asMicrosoft_UI_Xaml_Input_IPointer",
-	"asMicrosoft_UI_Xaml_Automation_IAutomationProperty",
-	"asMicrosoft_UI_Xaml_IDependencyObject",
-	"asMicrosoft_UI_Xaml_Media_IFontFamily",
-	"asMicrosoft_UI_Xaml_Media_IBrush",
-	"asMicrosoft_UI_Xaml_Controls_ISelectorBarItem",
-	"asMicrosoft_UI_Xaml_Media_IImageSource",
 	"asMicrosoft_UI_Xaml_IApplicationOverrides",
 	"asMicrosoft_UI_Xaml_IApplication",
 	"asMicrosoft_UI_Xaml_IUIElementOverrides",
@@ -492,31 +560,42 @@ symbols = [
 	"asMicrosoft_UI_Xaml_IApplication3",
 	"asMicrosoft_UI_Xaml_IApplicationFactory",
 	"asMicrosoft_UI_Xaml_IApplicationStatics",
+	"asMicrosoft_UI_Xaml_IResourceDictionary",
 	"asWindows_Foundation_Collections_IMap_Object_Object",
+	"asMicrosoft_UI_Xaml_IDependencyObject",
 	"asMicrosoft_UI_Xaml_IUnhandledExceptionEventArgs",
 	"asWindows_Foundation_Collections_IVector_Microsoft_UI_Xaml_ResourceDictionary",
 	"asWindows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_ResourceDictionary",
 	"asWindows_Foundation_Collections_IMapView_Object_Object",
 	"asMicrosoft_UI_Xaml_Media_IGradientBrush",
+	"asMicrosoft_UI_Xaml_Media_IBrush",
+	"asWindows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Media_GradientStop",
 	"asMicrosoft_UI_Xaml_Media_IGradientStop",
 	"asMicrosoft_UI_Xaml_Markup_IXamlReaderStatics",
 	"asMicrosoft_UI_Xaml_Controls_IControl",
 	"asMicrosoft_UI_Xaml_IFrameworkElement",
+	"asMicrosoft_UI_Xaml_IUIElement",
+	"asMicrosoft_UI_Xaml_Controls_IControlTemplate",
 	"asMicrosoft_UI_Xaml_Controls_IItemContainer",
 	"asMicrosoft_UI_Xaml_Controls_IItemContainerFactory",
 	"asMicrosoft_UI_Xaml_IWindow",
 	"asMicrosoft_UI_Xaml_IWindow2",
 	"asMicrosoft_UI_Xaml_IWindowFactory",
+	"asMicrosoft_UI_Xaml_IXamlRoot",
 	"asMicrosoft_UI_Xaml_IWindowActivatedEventArgs",
 	"asMicrosoft_UI_Xaml_Controls_IMenuBar",
 	"asMicrosoft_UI_Xaml_Controls_IMenuBarFactory",
 	"asWindows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuBarItem",
+	"asMicrosoft_UI_Xaml_Controls_IMenuBarItem",
 	"asWindows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Controls_MenuBarItem",
 	"asMicrosoft_UI_Xaml_Controls_IMenuBarItemFactory",
 	"asWindows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuFlyoutItemBase",
+	"asMicrosoft_UI_Xaml_Controls_IMenuFlyoutItemBase",
 	"asWindows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Controls_MenuFlyoutItemBase",
 	"asMicrosoft_UI_Windowing_IAppWindow2",
 	"asMicrosoft_UI_Windowing_IAppWindow",
+	"asMicrosoft_UI_Xaml_Media_IShadow",
+	"asMicrosoft_UI_Xaml_Input_IPointer",
 	"asWindows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Input_Pointer",
 	"asMicrosoft_UI_Xaml_Input_IPointerRoutedEventArgs",
 	"asMicrosoft_UI_Xaml_IRoutedEventArgs",
@@ -526,9 +605,11 @@ symbols = [
 	"asMicrosoft_UI_Input_IPointerPoint",
 	"asMicrosoft_UI_Xaml_Automation_Peers_IAutomationPeerStatics",
 	"asMicrosoft_UI_Xaml_Automation_Peers_IAutomationPeer",
+	"asMicrosoft_UI_Xaml_Automation_IAutomationProperty",
 	"asMicrosoft_UI_Xaml_Automation_IValuePatternIdentifiersStatics",
 	"asMicrosoft_UI_Xaml_Automation_IAutomationPropertiesStatics",
 	"asMicrosoft_UI_Xaml_Automation_IAutomationPropertiesStatics2",
+	"asMicrosoft_UI_Xaml_Media_IFontFamily",
 	"asMicrosoft_UI_Xaml_Controls_IPanel",
 	"asWindows_Foundation_Collections_IVector_Microsoft_UI_Xaml_UIElement",
 	"asMicrosoft_UI_Xaml_Controls_ICanvasFactory",
@@ -537,11 +618,23 @@ symbols = [
 	"asMicrosoft_UI_Xaml_Controls_IStackPanel",
 	"asMicrosoft_UI_Xaml_Controls_IStackPanelFactory",
 	"asMicrosoft_UI_Xaml_Controls_IContentControl",
+	"asMicrosoft_UI_Xaml_Controls_IContentDialog",
+	"asMicrosoft_UI_Xaml_Controls_IContentDialogFactory",
+	"asMicrosoft_UI_Xaml_Controls_IContentDialogClosingEventArgs",
+	"asMicrosoft_UI_Xaml_Controls_IContentDialogClosedEventArgs",
+	"asMicrosoft_UI_Xaml_Controls_IButton",
 	"asMicrosoft_UI_Xaml_Controls_Primitives_IButtonBase",
 	"asMicrosoft_UI_Xaml_Controls_IButtonFactory",
+	"asMicrosoft_UI_Xaml_Controls_IDropDownButtonFactory",
+	"asMicrosoft_UI_Xaml_Controls_Primitives_IFlyoutBase",
 	"asMicrosoft_UI_Xaml_Controls_IToggleSwitch",
 	"asMicrosoft_UI_Xaml_Controls_ITextBox",
 	"asMicrosoft_UI_Xaml_Controls_ITextBoxFactory",
+	"asMicrosoft_UI_Xaml_Input_IInputScope",
+	"asMicrosoft_UI_Xaml_Controls_IPasswordBox",
+	"asWindows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Input_InputScopeName",
+	"asMicrosoft_UI_Xaml_Input_IInputScopeName",
+	"asWindows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Input_InputScopeName",
 	"asMicrosoft_UI_Xaml_Controls_Primitives_IRangeBase",
 	"asMicrosoft_UI_Xaml_Controls_ISliderFactory",
 	"asMicrosoft_UI_Xaml_Controls_Primitives_IThumb",
@@ -553,19 +646,24 @@ symbols = [
 	"asMicrosoft_UI_Xaml_Controls_ISelectorBar",
 	"asMicrosoft_UI_Xaml_Controls_ISelectorBarFactory",
 	"asWindows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_SelectorBarItem",
+	"asMicrosoft_UI_Xaml_Controls_ISelectorBarItem",
 	"asWindows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Controls_SelectorBarItem",
 	"asMicrosoft_UI_Xaml_Controls_ISelectorBarItemFactory",
+	"asMicrosoft_UI_Xaml_Controls_IProgressBar",
 	"asMicrosoft_UI_Xaml_Controls_IProgressBarFactory",
 	"asMicrosoft_UI_Xaml_Controls_ITextBlock",
+	"asMicrosoft_UI_Xaml_Documents_ITypographyStatics",
 	"asMicrosoft_UI_Xaml_Controls_IFontIcon",
 	"asMicrosoft_UI_Xaml_Controls_IIconElement",
 	"asMicrosoft_UI_Xaml_Controls_IFontIconFactory",
 	"asMicrosoft_UI_Xaml_Controls_IImage",
+	"asMicrosoft_UI_Xaml_Media_IImageSource",
 	"asMicrosoft_UI_Xaml_Media_Imaging_IWriteableBitmap",
 	"asMicrosoft_UI_Xaml_Media_ISolidColorBrush",
 	"asMicrosoft_UI_Xaml_Media_IThemeShadowFactory",
 	"asMicrosoft_UI_Xaml_Media_IVisualTreeHelperStatics",
 	"asMicrosoft_UI_Xaml_Controls_IScrollViewer",
+	"asMicrosoft_UI_Xaml_Controls_IScrollViewerStatics",
 	"asMicrosoft_UI_Xaml_Controls_IMenuFlyout",
 	"asMicrosoft_UI_Xaml_Controls_IMenuFlyoutFactory",
 	"asMicrosoft_UI_Xaml_Controls_IMenuFlyoutItem",
@@ -573,8 +671,6 @@ symbols = [
 	"asMicrosoft_UI_Xaml_Controls_IToggleMenuFlyoutItem",
 	"asMicrosoft_UI_Xaml_Controls_IToggleMenuFlyoutItemFactory",
 	"asMicrosoft_UI_Xaml_Controls_IMenuFlyoutSeparatorFactory",
-	"asMicrosoft_UI_Windowing_IAppWindowTitleBar3",
-	"asMicrosoft_UI_Windowing_IAppWindowTitleBar",
 	"asMicrosoft_UI_Input_IPointerPointProperties",
 	"asWindows_Foundation_IPropertyValueStatics",
 	"asMicrosoft_UI_Xaml_Media_Imaging_IWriteableBitmapFactory",
@@ -588,25 +684,9 @@ symbols = [
 
 [native.bindings.resources]
 IInspectable.module = "Library.Interop.WindowsRuntime.Raw"
-HString.module = "Library.Interop.WindowsRuntime.RawText"
 TaskMemory.module = "Library.Interop.WindowsRuntime.RawMemory"
 
 [native.bindings.overrides]
-asMicrosoft_UI_Xaml_IResourceDictionary = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_IResourceDictionary", result = "out_handle:IInspectable" } }
-asWindows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Media_GradientStop = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Media_GradientStop", result = "out_handle:IInspectable" } }
-asMicrosoft_UI_Xaml_Controls_IControlTemplate = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Controls_IControlTemplate", result = "out_handle:IInspectable" } }
-asMicrosoft_UI_Xaml_IUIElement = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_IUIElement", result = "out_handle:IInspectable" } }
-asMicrosoft_UI_Xaml_IXamlRoot = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_IXamlRoot", result = "out_handle:IInspectable" } }
-asMicrosoft_UI_Xaml_Controls_IMenuBarItem = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Controls_IMenuBarItem", result = "out_handle:IInspectable" } }
-asMicrosoft_UI_Xaml_Controls_IMenuFlyoutItemBase = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Controls_IMenuFlyoutItemBase", result = "out_handle:IInspectable" } }
-asMicrosoft_UI_Xaml_Media_IShadow = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Media_IShadow", result = "out_handle:IInspectable" } }
-asMicrosoft_UI_Xaml_Input_IPointer = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Input_IPointer", result = "out_handle:IInspectable" } }
-asMicrosoft_UI_Xaml_Automation_IAutomationProperty = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Automation_IAutomationProperty", result = "out_handle:IInspectable" } }
-asMicrosoft_UI_Xaml_IDependencyObject = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_IDependencyObject", result = "out_handle:IInspectable" } }
-asMicrosoft_UI_Xaml_Media_IFontFamily = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Media_IFontFamily", result = "out_handle:IInspectable" } }
-asMicrosoft_UI_Xaml_Media_IBrush = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Media_IBrush", result = "out_handle:IInspectable" } }
-asMicrosoft_UI_Xaml_Controls_ISelectorBarItem = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Controls_ISelectorBarItem", result = "out_handle:IInspectable" } }
-asMicrosoft_UI_Xaml_Media_IImageSource = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Media_IImageSource", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_IApplicationOverrides = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_IApplicationOverrides", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_IApplication = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_IApplication", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_IUIElementOverrides = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_IUIElementOverrides", result = "out_handle:IInspectable" } }
@@ -617,31 +697,42 @@ asMicrosoft_UI_Xaml_Automation_Provider_IValueProvider = { of = "IWinRT_Object_Q
 asMicrosoft_UI_Xaml_IApplication3 = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_IApplication3", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_IApplicationFactory = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_IApplicationFactory", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_IApplicationStatics = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_IApplicationStatics", result = "out_handle:IInspectable" } }
+asMicrosoft_UI_Xaml_IResourceDictionary = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_IResourceDictionary", result = "out_handle:IInspectable" } }
 asWindows_Foundation_Collections_IMap_Object_Object = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Windows_Foundation_Collections_IMap_Object_Object", result = "out_handle:IInspectable" } }
+asMicrosoft_UI_Xaml_IDependencyObject = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_IDependencyObject", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_IUnhandledExceptionEventArgs = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_IUnhandledExceptionEventArgs", result = "out_handle:IInspectable" } }
 asWindows_Foundation_Collections_IVector_Microsoft_UI_Xaml_ResourceDictionary = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_ResourceDictionary", result = "out_handle:IInspectable" } }
 asWindows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_ResourceDictionary = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Windows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_ResourceDictionary", result = "out_handle:IInspectable" } }
 asWindows_Foundation_Collections_IMapView_Object_Object = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Windows_Foundation_Collections_IMapView_Object_Object", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_Media_IGradientBrush = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Media_IGradientBrush", result = "out_handle:IInspectable" } }
+asMicrosoft_UI_Xaml_Media_IBrush = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Media_IBrush", result = "out_handle:IInspectable" } }
+asWindows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Media_GradientStop = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Media_GradientStop", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_Media_IGradientStop = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Media_IGradientStop", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_Markup_IXamlReaderStatics = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Markup_IXamlReaderStatics", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_Controls_IControl = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Controls_IControl", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_IFrameworkElement = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_IFrameworkElement", result = "out_handle:IInspectable" } }
+asMicrosoft_UI_Xaml_IUIElement = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_IUIElement", result = "out_handle:IInspectable" } }
+asMicrosoft_UI_Xaml_Controls_IControlTemplate = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Controls_IControlTemplate", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_Controls_IItemContainer = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Controls_IItemContainer", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_Controls_IItemContainerFactory = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Controls_IItemContainerFactory", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_IWindow = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_IWindow", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_IWindow2 = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_IWindow2", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_IWindowFactory = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_IWindowFactory", result = "out_handle:IInspectable" } }
+asMicrosoft_UI_Xaml_IXamlRoot = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_IXamlRoot", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_IWindowActivatedEventArgs = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_IWindowActivatedEventArgs", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_Controls_IMenuBar = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Controls_IMenuBar", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_Controls_IMenuBarFactory = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Controls_IMenuBarFactory", result = "out_handle:IInspectable" } }
 asWindows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuBarItem = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuBarItem", result = "out_handle:IInspectable" } }
+asMicrosoft_UI_Xaml_Controls_IMenuBarItem = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Controls_IMenuBarItem", result = "out_handle:IInspectable" } }
 asWindows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Controls_MenuBarItem = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Windows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Controls_MenuBarItem", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_Controls_IMenuBarItemFactory = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Controls_IMenuBarItemFactory", result = "out_handle:IInspectable" } }
 asWindows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuFlyoutItemBase = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuFlyoutItemBase", result = "out_handle:IInspectable" } }
+asMicrosoft_UI_Xaml_Controls_IMenuFlyoutItemBase = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Controls_IMenuFlyoutItemBase", result = "out_handle:IInspectable" } }
 asWindows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Controls_MenuFlyoutItemBase = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Windows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Controls_MenuFlyoutItemBase", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Windowing_IAppWindow2 = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Windowing_IAppWindow2", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Windowing_IAppWindow = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Windowing_IAppWindow", result = "out_handle:IInspectable" } }
+asMicrosoft_UI_Xaml_Media_IShadow = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Media_IShadow", result = "out_handle:IInspectable" } }
+asMicrosoft_UI_Xaml_Input_IPointer = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Input_IPointer", result = "out_handle:IInspectable" } }
 asWindows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Input_Pointer = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Windows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Input_Pointer", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_Input_IPointerRoutedEventArgs = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Input_IPointerRoutedEventArgs", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_IRoutedEventArgs = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_IRoutedEventArgs", result = "out_handle:IInspectable" } }
@@ -651,9 +742,11 @@ asMicrosoft_UI_Xaml_IBringIntoViewRequestedEventArgs = { of = "IWinRT_Object_Que
 asMicrosoft_UI_Input_IPointerPoint = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Input_IPointerPoint", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_Automation_Peers_IAutomationPeerStatics = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Automation_Peers_IAutomationPeerStatics", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_Automation_Peers_IAutomationPeer = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Automation_Peers_IAutomationPeer", result = "out_handle:IInspectable" } }
+asMicrosoft_UI_Xaml_Automation_IAutomationProperty = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Automation_IAutomationProperty", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_Automation_IValuePatternIdentifiersStatics = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Automation_IValuePatternIdentifiersStatics", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_Automation_IAutomationPropertiesStatics = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Automation_IAutomationPropertiesStatics", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_Automation_IAutomationPropertiesStatics2 = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Automation_IAutomationPropertiesStatics2", result = "out_handle:IInspectable" } }
+asMicrosoft_UI_Xaml_Media_IFontFamily = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Media_IFontFamily", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_Controls_IPanel = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Controls_IPanel", result = "out_handle:IInspectable" } }
 asWindows_Foundation_Collections_IVector_Microsoft_UI_Xaml_UIElement = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_UIElement", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_Controls_ICanvasFactory = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Controls_ICanvasFactory", result = "out_handle:IInspectable" } }
@@ -662,11 +755,23 @@ asMicrosoft_UI_Xaml_Controls_IBorder = { of = "IWinRT_Object_QueryInterface", pa
 asMicrosoft_UI_Xaml_Controls_IStackPanel = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Controls_IStackPanel", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_Controls_IStackPanelFactory = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Controls_IStackPanelFactory", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_Controls_IContentControl = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Controls_IContentControl", result = "out_handle:IInspectable" } }
+asMicrosoft_UI_Xaml_Controls_IContentDialog = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Controls_IContentDialog", result = "out_handle:IInspectable" } }
+asMicrosoft_UI_Xaml_Controls_IContentDialogFactory = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Controls_IContentDialogFactory", result = "out_handle:IInspectable" } }
+asMicrosoft_UI_Xaml_Controls_IContentDialogClosingEventArgs = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Controls_IContentDialogClosingEventArgs", result = "out_handle:IInspectable" } }
+asMicrosoft_UI_Xaml_Controls_IContentDialogClosedEventArgs = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Controls_IContentDialogClosedEventArgs", result = "out_handle:IInspectable" } }
+asMicrosoft_UI_Xaml_Controls_IButton = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Controls_IButton", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_Controls_Primitives_IButtonBase = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Controls_Primitives_IButtonBase", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_Controls_IButtonFactory = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Controls_IButtonFactory", result = "out_handle:IInspectable" } }
+asMicrosoft_UI_Xaml_Controls_IDropDownButtonFactory = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Controls_IDropDownButtonFactory", result = "out_handle:IInspectable" } }
+asMicrosoft_UI_Xaml_Controls_Primitives_IFlyoutBase = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Controls_Primitives_IFlyoutBase", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_Controls_IToggleSwitch = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Controls_IToggleSwitch", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_Controls_ITextBox = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Controls_ITextBox", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_Controls_ITextBoxFactory = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Controls_ITextBoxFactory", result = "out_handle:IInspectable" } }
+asMicrosoft_UI_Xaml_Input_IInputScope = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Input_IInputScope", result = "out_handle:IInspectable" } }
+asMicrosoft_UI_Xaml_Controls_IPasswordBox = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Controls_IPasswordBox", result = "out_handle:IInspectable" } }
+asWindows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Input_InputScopeName = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Input_InputScopeName", result = "out_handle:IInspectable" } }
+asMicrosoft_UI_Xaml_Input_IInputScopeName = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Input_IInputScopeName", result = "out_handle:IInspectable" } }
+asWindows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Input_InputScopeName = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Windows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Input_InputScopeName", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_Controls_Primitives_IRangeBase = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Controls_Primitives_IRangeBase", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_Controls_ISliderFactory = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Controls_ISliderFactory", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_Controls_Primitives_IThumb = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Controls_Primitives_IThumb", result = "out_handle:IInspectable" } }
@@ -678,19 +783,24 @@ asWindows_Foundation_Collections_IVector_Object = { of = "IWinRT_Object_QueryInt
 asMicrosoft_UI_Xaml_Controls_ISelectorBar = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Controls_ISelectorBar", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_Controls_ISelectorBarFactory = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Controls_ISelectorBarFactory", result = "out_handle:IInspectable" } }
 asWindows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_SelectorBarItem = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_SelectorBarItem", result = "out_handle:IInspectable" } }
+asMicrosoft_UI_Xaml_Controls_ISelectorBarItem = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Controls_ISelectorBarItem", result = "out_handle:IInspectable" } }
 asWindows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Controls_SelectorBarItem = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Windows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Controls_SelectorBarItem", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_Controls_ISelectorBarItemFactory = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Controls_ISelectorBarItemFactory", result = "out_handle:IInspectable" } }
+asMicrosoft_UI_Xaml_Controls_IProgressBar = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Controls_IProgressBar", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_Controls_IProgressBarFactory = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Controls_IProgressBarFactory", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_Controls_ITextBlock = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Controls_ITextBlock", result = "out_handle:IInspectable" } }
+asMicrosoft_UI_Xaml_Documents_ITypographyStatics = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Documents_ITypographyStatics", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_Controls_IFontIcon = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Controls_IFontIcon", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_Controls_IIconElement = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Controls_IIconElement", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_Controls_IFontIconFactory = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Controls_IFontIconFactory", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_Controls_IImage = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Controls_IImage", result = "out_handle:IInspectable" } }
+asMicrosoft_UI_Xaml_Media_IImageSource = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Media_IImageSource", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_Media_Imaging_IWriteableBitmap = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Media_Imaging_IWriteableBitmap", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_Media_ISolidColorBrush = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Media_ISolidColorBrush", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_Media_IThemeShadowFactory = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Media_IThemeShadowFactory", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_Media_IVisualTreeHelperStatics = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Media_IVisualTreeHelperStatics", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_Controls_IScrollViewer = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Controls_IScrollViewer", result = "out_handle:IInspectable" } }
+asMicrosoft_UI_Xaml_Controls_IScrollViewerStatics = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Controls_IScrollViewerStatics", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_Controls_IMenuFlyout = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Controls_IMenuFlyout", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_Controls_IMenuFlyoutFactory = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Controls_IMenuFlyoutFactory", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_Controls_IMenuFlyoutItem = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Controls_IMenuFlyoutItem", result = "out_handle:IInspectable" } }
@@ -698,8 +808,6 @@ asMicrosoft_UI_Xaml_Controls_IMenuFlyoutItemFactory = { of = "IWinRT_Object_Quer
 asMicrosoft_UI_Xaml_Controls_IToggleMenuFlyoutItem = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Controls_IToggleMenuFlyoutItem", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_Controls_IToggleMenuFlyoutItemFactory = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Controls_IToggleMenuFlyoutItemFactory", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_Controls_IMenuFlyoutSeparatorFactory = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Controls_IMenuFlyoutSeparatorFactory", result = "out_handle:IInspectable" } }
-asMicrosoft_UI_Windowing_IAppWindowTitleBar3 = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Windowing_IAppWindowTitleBar3", result = "out_handle:IInspectable" } }
-asMicrosoft_UI_Windowing_IAppWindowTitleBar = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Windowing_IAppWindowTitleBar", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Input_IPointerPointProperties = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Input_IPointerPointProperties", result = "out_handle:IInspectable" } }
 asWindows_Foundation_IPropertyValueStatics = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Windows_Foundation_IPropertyValueStatics", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_Media_Imaging_IWriteableBitmapFactory = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Media_Imaging_IWriteableBitmapFactory", result = "out_handle:IInspectable" } }
@@ -779,8 +887,16 @@ name = "ObjectObjectHandler"
 thread = "ui"
 handle-pattern = '^WinRT_ObjectObjectHandler\s*\*$'
 handle-c-type = "WinRT_ObjectObjectHandler *"
-iids = ["94ea2b94-e9cc-49e0-c0ff-ee64ca8f5b90", "3427c1b6-5eca-5631-84b8-5bae732fb67f", "e5299329-636a-5c20-a38a-12df43f6d038", "2a954d28-7f8b-5479-8ce9-900424a0409f", "5ac3fe68-1312-5598-b097-5c789fe72fba", "a48a71e1-8bb4-5597-9e31-903a3f6a04fb", "db68e7cc-9a2b-527d-9989-25284daccc03", "dae23d85-69ca-5bdf-805b-6161a3a215cc", "0c81075c-3bd9-5c90-bd8a-2a89bc154f35", "239588e3-453a-5e9a-bc37-a08803f53f22", "5d8ddcff-45d8-5e7c-9b8b-c41d2893c6a1", "bcc3cc9b-1608-5871-b582-e5c2247ba142", "bcc52f19-43de-5469-8a77-a274dd3ae14e", "23f0e209-9455-54cb-b8bc-0b49553c7dcc", "a232390d-0e34-595e-8931-fa928a9909f4", "058bfd44-ae51-5b80-b228-6bce60901268", "d792e426-9f8e-544a-9a21-9836aabe896b", "f7a501b9-e277-5611-87b0-0e0607622183", "cda07756-1584-5049-9ad1-cca782242d34"]
+iids = ["94ea2b94-e9cc-49e0-c0ff-ee64ca8f5b90", "3427c1b6-5eca-5631-84b8-5bae732fb67f", "e5299329-636a-5c20-a38a-12df43f6d038", "2a954d28-7f8b-5479-8ce9-900424a0409f", "5ac3fe68-1312-5598-b097-5c789fe72fba", "a48a71e1-8bb4-5597-9e31-903a3f6a04fb", "db68e7cc-9a2b-527d-9989-25284daccc03", "dae23d85-69ca-5bdf-805b-6161a3a215cc", "0c81075c-3bd9-5c90-bd8a-2a89bc154f35", "239588e3-453a-5e9a-bc37-a08803f53f22", "ef348aea-e353-5cd4-866a-d1fc93957424", "aa8730ec-c9bd-50ea-8714-da30c29590d9", "5d8ddcff-45d8-5e7c-9b8b-c41d2893c6a1", "bcc3cc9b-1608-5871-b582-e5c2247ba142", "bcc52f19-43de-5469-8a77-a274dd3ae14e", "23f0e209-9455-54cb-b8bc-0b49553c7dcc", "a232390d-0e34-595e-8931-fa928a9909f4", "058bfd44-ae51-5b80-b228-6bce60901268", "f7a501b9-e277-5611-87b0-0e0607622183", "cda07756-1584-5049-9ad1-cca782242d34"]
 methods = [{ name = "invoke", c-result = "HRESULT", result = "i32", closed-value = "0", params = [{ name = "value0", role = "handle", handle = "IInspectable", c-type = "void *" }, { name = "value1", role = "handle", handle = "IInspectable", c-type = "void *" }] }]
+
+[[native.bindings.com-sinks]]
+name = "U64U64Handler"
+thread = "ui"
+handle-pattern = '^WinRT_U64U64Handler\s*\*$'
+handle-c-type = "WinRT_U64U64Handler *"
+iids = ["94ea2b94-e9cc-49e0-c0ff-ee64ca8f5b90", "d792e426-9f8e-544a-9a21-9836aabe896b", "c50898f6-c536-5f47-8583-8b2c2438a13b"]
+methods = [{ name = "invoke", c-result = "HRESULT", result = "i32", closed-value = "0", params = [{ name = "value0", c-type = "uintptr_t", type = "u64" }, { name = "value1", c-type = "uintptr_t", type = "u64" }] }]
 
 [[native.bindings.com-sinks]]
 name = "OuterApplication"

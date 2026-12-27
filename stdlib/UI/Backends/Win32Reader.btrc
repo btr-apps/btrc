@@ -6,12 +6,12 @@ import Library.Core.Collections.{Handle, HandleMap};
 import Library.Core.Reactive.Background;
 import Library.Geometry.Rect;
 import Library.Interop.Windows.WideString;
-import Library.UI.Backends.{Win32Constants, Win32Element, Win32Peers, Win32Placed, Win32Read, Win32Words};
+import Library.UI.Backends.{Win32Constants, Win32Element, Win32Peers, Win32Placed, Win32Read, Win32Told, Win32Words};
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
 import Library.UI.Items.ShownItem;
 import Library.UI.Win32.{RawReader, RawReaderValues};
-import Library.UI.Tree.{ControlHost, NodeHandlers, ValueText, ViewTree};
+import Library.UI.Tree.{ControlHost, NodeHandlers, TextParts, ValueText, ViewTree};
 import Library.UI.View.View;
 
 const i32 DONE = 0;
@@ -27,10 +27,11 @@ const i32 IS_PART = 2;
 const u32 ON_OWN_THREAD = 0x02 | 0x20;
 /// The number that every runtime number of a part of a window begins with.
 const u32 BELOW_WINDOW = 3;
-const u64 IS_NOTHING = 0;
-const u64 IS_NUMBER = 3;
-const u64 IS_TEXT = 8;
-const u64 IS_BOOL = 11;
+const u16 IS_NOTHING = 0;
+const u16 IS_NUMBER = 3;
+const u16 IS_REAL = 5;
+const u16 IS_TEXT = 8;
+const u16 IS_BOOL = 11;
 const u64 TRUE_IN_COM = 0xFFFF;
 /// How long a text that a reader sets can be, in UTF-16.
 const i64 MOST_UNITS = 1 << 20;
@@ -98,8 +99,10 @@ i32 readerKindOf(ControlHost host, Handle<View> node) {
 			return 50000;
 		case ControlKind.Picker:
 			return 50003;
-		case ControlKind.TextField, ControlKind.SearchField:
+		case ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField:
 			return 50004;
+		case ControlKind.TextArea:
+			return 50030;
 		case ControlKind.Image, ControlKind.Canvas:
 			return 50006;
 		case ControlKind.ProgressIndicator, ControlKind.LevelIndicator:
@@ -174,6 +177,9 @@ class Win32Reader {
 			known.end();
 		}
 		Win32Element made = Win32Element(self, node, key);
+		if (!node.isNone && host != null) {
+			made.told.keep(ReadValue.of(host, node));
+		}
 		if (node.isNone) {
 			self.window = made;
 		} else {
@@ -244,11 +250,11 @@ class Win32Reader {
 		}
 	}
 
-	/// Whether `node` is a text that only shows the name or the value of the element before or after it, such as the label in a row of a form
-	/// and the heading of a group. A reader says that with the element, so it would come twice.
+	/// Whether `node` is a text that only shows the name or the value of the element before or after it, such as the label in a row of a form.
+	/// A reader says that with the element, so it would come twice. A heading stays, since a person goes from one to the next.
 	bool isSaidBeside(ControlHost host, Handle<View> node) {
 		ViewTree tree = host.tree;
-		if (tree.kindOf(node) != ControlKind.Label) {
+		if (tree.kindOf(node) != ControlKind.Label || isHeading(tree, node)) {
 			return false;
 		}
 		string text = tree.textOf(node);
@@ -314,8 +320,8 @@ class Win32Reader {
 	}
 
 	/// Writes a value as Windows wants it: 24 bytes, with its kind first.
-	void write(ForeignWriteView result, u64 kind, u64 value) {
-		self.value[0] = kind;
+	void write(ForeignWriteView result, u16 kind, u64 value) {
+		self.value[0] = u64(kind);
 		self.value[1] = value;
 		self.value[2] = 0;
 		result.writeBytesAt(0, self.value.asBytes());
@@ -360,6 +366,14 @@ class Win32Reader {
 			if (self.keysIn(host, host.focusedHandle) == cell) {
 				self.elementOf(cell).tell(UIA_FOCUS_CHANGED);
 			}
+		}
+	}
+
+	/// Tells the readers the new value of a control, or that a row is open or closed now. Only what a reader has asked for before is told.
+	void tellValue(ControlHost host, Handle<View> node) {
+		Win32Element? known = self.elements[node];
+		if (known != null && known.key == itemAround(host, node).key) {
+			known.tellValue(host, UiaClientsAreListening() != 0);
 		}
 	}
 
@@ -431,7 +445,7 @@ string readerNameOf(ViewTree tree, Handle<View> node) {
 		return spoken;
 	}
 	string title = tree.titleOf(node);
-	return title.isEmpty && isWin32Field(kind) ? tree.placeholderOf(node) : title;
+	return title.isEmpty && controlIsTyped(kind) ? tree.placeholderOf(node) : title;
 }
 
 /// What a reader says that `node` is set to, or empty.
@@ -450,7 +464,7 @@ string readerValueOf(ControlHost host, Handle<View> node) {
 		f64 whole = tree.maxValueOf(node) - least;
 		return whole <= 0.0 ? "" : f"{i64(Math.round(100.0 * (tree.valueOf(node) - least) / whole))}%";
 	}
-	return isWin32Field(kind) ? tree.textOf(node) : "";
+	return controlIsTyped(kind) && kind != ControlKind.PasswordField ? tree.textOf(node) : "";
 }
 
 /// Whether a reader says `text` with `node`, as its name or its value. Two texts are two elements, also when they are the same.

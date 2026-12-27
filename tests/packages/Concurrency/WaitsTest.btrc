@@ -15,16 +15,15 @@ import Library.Testing.Test;
                     self.task = task;
                     guard.value = true;
                 }
-                @send public void drop() { while (!self.isKept.lock().value) {} self.task = null; }
+                @send public void drop() { while (!self.isKept.lock().value) { Clock.sleepMillis(1); } self.task = null; }
             }
 
 @test void aTaskCanLetGoOfItself() {
-	Test.needs(TestNeed.Threads);
 	Test.prints(["true", "ended"]);
 	
             Atomic<bool> isOver = Atomic<bool>(false);
             { Keeper keeper = Keeper(); keeper.keep(spawn(() => { keeper.drop(); isOver.set(true); })); }
-            while (!isOver.get()) {}
+            while (!isOver.get()) { Clock.sleepMillis(1); }
             Console.print(isOver.get());
             Task<i64> none = spawn(() => 3);
             none.join();

@@ -1,0 +1,124 @@
+//! Win32Pointer: what Windows says of the mouse beside its messages: the time, how many clicks a press makes, and all places where it was.
+
+import Library.Geometry.Point;
+import Library.UI.Backends.{Win32Constants, Win32Program};
+import Library.UI.Input.Pointer;
+import Library.UI.Win32.RawWin32;
+
+/// How many of its last places Windows keeps of the mouse.
+const i64 MOST_PLACES = 64;
+/// How many different times a message can have.
+const i64 ALL_TIMES = 0x100000000;
+
+/// How far `now` is after `before`, in milliseconds, for the times of two messages. Windows begins at 0 again after 49 days.
+@realtime i64 millisBetween(u32 before, u32 now) {
+	i64 way = (i64(now) - i64(before)) & (ALL_TIMES - 1);
+	return way < ALL_TIMES / 2 ? way : way - ALL_TIMES;
+}
+
+/// The times of messages in nanoseconds, which go on where those of Windows begin at 0 again.
+class MessageClock {
+	private u32 last = 0;
+	private i64 millis = -1;
+
+	MessageClock() {}
+
+	@realtime i64 nanosOf(u32 time) {
+		self.millis = self.millis < 0 ? i64(time) : self.millis + millisBetween(self.last, time);
+		self.last = time;
+		return self.millis * 1000000;
+	}
+}
+
+/// Counts the presses of a button that come one after the other at one place, in the time and the room that the person has set in Windows.
+class ClickCount {
+	private MouseButton button = MouseButton.Primary;
+	private Point place = Point();
+	private i64 time = 0;
+	private i64 count = 0;
+
+	ClickCount() {}
+
+	/// Which one of them the press of `button` at `at` is.
+	i64 take(MouseButton button, Point at, i64 time) {
+		f64 across = f64(GetSystemMetricsForDpi(SM_CXDOUBLECLK, u32(PIXELS_AN_INCH))) * 0.5;
+		f64 down = f64(GetSystemMetricsForDpi(SM_CYDOUBLECLK, u32(PIXELS_AN_INCH))) * 0.5;
+		bool isSame = button == self.button && Math.abs(at.x - self.place.x) <= across && Math.abs(at.y - self.place.y) <= down;
+		self.count = isSame && self.count > 0 && time - self.time <= i64(GetDoubleClickTime()) * 1000000 ? self.count + 1 : 1;
+		self.button = button;
+		self.place = at;
+		self.time = time;
+		return self.count;
+	}
+}
+
+/// All places where the mouse has been since the last message. Windows makes one message of several movements.
+class MousePath {
+	private MemoryRange<MOUSEMOVEPOINT> asked = MemoryRange.allocate<MOUSEMOVEPOINT>(1);
+	/// The youngest one is the first.
+	private MemoryRange<MOUSEMOVEPOINT> found = MemoryRange.allocate<MOUSEMOVEPOINT>(MOST_PLACES);
+	private u32 lastTime = 0;
+	private u32 lastPlace = 0;
+
+	MousePath() {}
+
+	/// Begins at the place of the message that is handled now.
+	void begin() {
+		self.lastTime = u32(GetMessageTime());
+		self.lastPlace = GetMessagePos();
+	}
+
+	/// Reads the places up to that of the message that is handled now, and returns how many are new. That is one or more.
+	i64 read() {
+		u32 time = u32(GetMessageTime());
+		u32 place = GetMessagePos();
+		// Windows wants a place beyond the left or the upper edge of the first display as a number without a sign.
+		MOUSEMOVEPOINT now = MOUSEMOVEPOINT(i32(place & 0xFFFF), i32(place >> 16), time, 0);
+		self.asked[0] = now;
+		i32 count = GetMouseMovePointsEx(u32(self.asked.asBytes().length), self.asked, self.found, i32(MOST_PLACES), GMMP_USE_DISPLAY_POINTS);
+		i64 fresh = 0;
+		// On some displays Windows gives the places in other pixels than those of the message. Then only the message counts.
+		if (count > 0 && packed(self.found[0]) == place) {
+			while (fresh < i64(count) && !self.isOld(self.found[fresh])) {
+				fresh += 1;
+			}
+		}
+		if (fresh == 0) {
+			self.found[0] = now;
+			fresh = 1;
+		}
+		self.lastTime = time;
+		self.lastPlace = place;
+		return fresh;
+	}
+
+	private bool isOld(MOUSEMOVEPOINT point) {
+		i64 way = millisBetween(self.lastTime, point.time);
+		return way < 0 || way == 0 && packed(point) == self.lastPlace;
+	}
+
+	/// When the mouse was at the place `index`, where 0 is the youngest one.
+	u32 timeAt(i64 index) {
+		return self.found[index].time;
+	}
+
+	/// How many pixels the place `index` is from that of the message.
+	Point fromMessage(i64 index) {
+		u32 place = packed(self.found[index]);
+		return Point(f64(lowHalf(i64(place)) - lowHalf(i64(self.lastPlace))), f64(highHalf(i64(place)) - highHalf(i64(self.lastPlace))));
+	}
+}
+
+/// A place as a message has it, in one number.
+u32 packed(MOUSEMOVEPOINT point) {
+	return u32(i64(point.x) & 0xFFFF) | u32(i64(point.y) & 0xFFFF) << 16;
+}
+
+/// What the message of the mouse that is handled now comes from. Windows also makes them from a finger or a pen that nobody else takes.
+PointerKind kindOfMessage() {
+	u64 about = u64(GetMessageExtraInfo());
+	if ((about & 0xFFFFFF00) != MADE_FROM_POINTER) {
+		return PointerKind.Mouse;
+	}
+	return (about & MADE_FROM_FINGER) != 0 ? PointerKind.Finger : PointerKind.Pen;
+}

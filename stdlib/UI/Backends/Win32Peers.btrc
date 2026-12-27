@@ -27,6 +27,8 @@ class Win32Peer {
 	/// What Windows was told last of the control's place.
 	PixelPlace place = PixelPlace(0, 0, -1, -1);
 	bool isShown = false;
+	/// Whether Windows' timer moves it, which is an endless progress bar.
+	bool isMoving = false;
 	/// The last look at all places that has found it.
 	i64 seen = 0;
 
@@ -60,24 +62,27 @@ struct SeenNode {
 			return ("BUTTON", WS_TABSTOP | BS_AUTOCHECKBOX);
 		case ControlKind.TextField, ControlKind.SearchField:
 			return ("EDIT", WS_TABSTOP | ES_AUTOHSCROLL);
+		case ControlKind.TextArea:
+			return ("EDIT", WS_TABSTOP | ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN);
+		case ControlKind.PasswordField:
+			// It shows dots, writes nothing to the clipboard, and tells screen readers only that it's for a password.
+			return ("EDIT", WS_TABSTOP | ES_AUTOHSCROLL | ES_PASSWORD);
 		case ControlKind.Picker:
 			return ("COMBOBOX", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST);
 		case ControlKind.Slider:
 			return ("msctls_trackbar32", WS_TABSTOP | TBS_NOTICKS);
 		case ControlKind.SegmentedControl:
 			return ("SysTabControl32", WS_TABSTOP | TCS_FIXEDWIDTH);
+		case ControlKind.ProgressIndicator:
+			return ("msctls_progress32", PBS_MARQUEE);
 		default:
 			return ("", 0);
 	}
 }
 
-@realtime bool isWin32Field(ControlKind kind) {
-	return kind == ControlKind.TextField || kind == ControlKind.SearchField;
-}
-
 /// Whether Windows tells screen readers what the control is: a field with its text, or a list of choices.
 @realtime bool isReadByWindows(ControlKind kind) {
-	return isWin32Field(kind) || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl;
+	return controlIsTyped(kind) || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl;
 }
 
 /// Whether the node is a window that this program draws.

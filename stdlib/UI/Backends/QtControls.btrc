@@ -3,7 +3,7 @@
 import Library.Core.Collections.Handle;
 import Library.Geometry.Rect;
 import Library.Image.Color;
-import Library.Interop.Qt.Qt;
+import Library.Interop.Qt.{Qt, QtLetters};
 import Library.UI.Backends.{QtLook, QtPeers, QtPictures, QtText, QtWords};
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
@@ -11,7 +11,7 @@ import Library.UI.Inspection;
 import Library.UI.Items.ShownItem;
 import Library.UI.Qt.{Classes, Raw};
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{Session, ValueText, ViewTree};
+import Library.UI.Tree.{Session, TextParts, ValueText, ViewTree};
 import Library.UI.View.View;
 
 /// A slider and a bar of Qt count in whole numbers, so each has this many steps. A key moves a slider by a hundredth.
@@ -20,10 +20,24 @@ const u64 QT_COLOR_BITS = PROP_BIT_FOREGROUND | PROP_BIT_BACKGROUND | PROP_BIT_D
 const u64 QT_LEVEL_BITS = PROP_BIT_VALUE | PROP_BIT_MIN_VALUE | PROP_BIT_MAX_VALUE | PROP_BIT_PROGRESS;
 const f64 QT_LEVEL_WARNING = 0.75;
 const f64 QT_LEVEL_DANGER = 0.9;
+/// How large Qt's styles show the symbol of a button.
+const f64 BUTTON_SYMBOL = 16.0;
 
 /// A text for a control in which `&` marks the letter that Alt presses.
 string withoutMarks(string text) {
 	return text.contains("&") ? text.replace("&", "&&") : text;
+}
+
+/// Where the lines of a text lie. In a language that is read from the right, Qt itself has the left for the right.
+i32 alignmentOfQt(ViewTree tree, Handle<View> node) {
+	switch (textAlignOf(tree, node) || TextAlign.Start) {
+		case TextAlign.Center:
+			return i32(QtAlignmentFlag.AlignHCenter);
+		case TextAlign.End:
+			return i32(QtAlignmentFlag.AlignRight);
+		default:
+			return i32(QtAlignmentFlag.AlignLeft);
+	}
 }
 
 class QtControls {
@@ -31,6 +45,7 @@ class QtControls {
 	private const QtColors colors;
 	private const QtFonts fonts;
 	private const QtTextMeasurer texts;
+	private const QtPictures pictures;
 	private const string openWord;
 	private const string closeWord;
 	/// Calls it with the peer and the number of a segment that a person has chosen.
@@ -38,11 +53,12 @@ class QtControls {
 	/// Whether the program sets a control now, which then tells of a change that nobody has made.
 	bool isQuiet { get; private set; } = false;
 
-	QtControls(Qt qt, QtColors colors, QtFonts fonts, QtTextMeasurer texts) {
+	QtControls(Qt qt, QtColors colors, QtFonts fonts, QtTextMeasurer texts, QtPictures pictures) {
 		self.qt = qt;
 		self.colors = colors;
 		self.fonts = fonts;
 		self.texts = texts;
+		self.pictures = pictures;
 		self.openWord = qtWord(qt, "Open");
 		self.closeWord = qtWord(qt, "Close");
 	}
@@ -76,6 +92,13 @@ class QtControls {
 			case ControlKind.Label:
 				if ((changed & (PROP_BIT_TEXT | PROP_BIT_TITLE | PROP_BIT_FONT | PROP_BIT_MOST_LINES)) != 0) {
 					self.fitLabel(tree, node, peer);
+				}
+				if ((changed & PROP_BIT_TEXT_ALIGN) != 0) {
+					QLabel? label = peer.core as QLabel?;
+					label?.setAlignment(alignmentOfQt(tree, node) | i32(QtAlignmentFlag.AlignTop));
+				}
+				if ((changed & PROP_BIT_HEADING) != 0) {
+					readAsHeading(peer.core, isHeading(tree, node));
 				}
 			case ControlKind.Button:
 				if ((changed & (PROP_BIT_TITLE | PROP_BIT_ICON)) != 0) {
@@ -159,11 +182,9 @@ class QtControls {
 			return;
 		}
 		IconKind icon = tree.iconOf(node);
-		QIcon picture = qIconOf(self.qt, icon);
-		string title = tree.titleOf(node);
-		button.setIcon(picture);
-		// Where the theme has no such symbol, a button without a title says its name.
-		button.setText(withoutMarks(title.isEmpty && icon != IconKind.None && picture.isNull() ? tree.ariaLabelOf(node) : title));
+		Color ink = tree.foregroundOf(node) || self.colors.of(tree.isDestructive(node) ? Ink.Danger : Ink.TextPrimary);
+		button.setIcon(self.pictures.iconOf(icon, ink, i64(Math.ceil(BUTTON_SYMBOL * self.pictures.scale))));
+		button.setText(withoutMarks(tree.titleOf(node)));
 	}
 
 	private void tellField(ViewTree tree, Handle<View> node, QtPeer peer, u64 changed) {
@@ -178,6 +199,9 @@ class QtControls {
 		}
 		if ((changed & PROP_BIT_PLACEHOLDER) != 0) {
 			field.setPlaceholderText(tree.placeholderOf(node));
+		}
+		if ((changed & PROP_BIT_TEXT_ALIGN) != 0) {
+			field.setAlignment(alignmentOfQt(tree, node) | i32(QtAlignmentFlag.AlignVCenter));
 		}
 	}
 

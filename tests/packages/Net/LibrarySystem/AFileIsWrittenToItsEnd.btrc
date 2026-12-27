@@ -36,3 +36,33 @@ import Library.Testing.{Expect, Test};
 	Expect.isFalse(File.exists(f"{path}.after"));
 	Directory.removeAll(root);
 }
+
+/// The new content goes to a file beside the old one until it's whole.
+@test void aFileThatNobodyWantsReplacedAnyMoreKeepsItsContent() {
+	Test.needs(TestNeed.Folders);
+	string root = Directory.makeTempDir("btrc_job_");
+	string path = Path.join(root, "kept");
+	File.writeText(path, "old");
+	JobGroup group = JobGroup();
+	JobQueue<string> jobs = JobQueue<string>(group, 1, (string path, RunningJob _running) => {
+		i64 part = 0;
+		File.replace(path, () => {
+			part += 1;
+			if (part == 2) {
+				group.startGeneration(0);
+			}
+			Thread.giveWay();
+			const MemoryRange<u8>? next = part > 3 ? null : "new".toBytes();
+			return next;
+		});
+	});
+	jobs.add(path);
+	while (group.doneCount + group.droppedCount == 0) {
+		runNextJob();
+	}
+	jobs.close();
+	Expect.equal(group.droppedCount, 1);
+	Expect.equal(File.readText(path), "old");
+	Expect.equal(Directory.list(root).length, 1);
+	Directory.removeAll(root);
+}

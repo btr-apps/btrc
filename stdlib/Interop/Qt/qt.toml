@@ -1,6 +1,7 @@
 # The functions of Qt's core that the classes of this package call, by their names in the library. The sizes and places here
 # are asserted by the C++ compiler whenever `btrc-build bind` makes classes of Qt: see `cxx_facts` in spec/conventions/qt.btrd.
 QtString = "typedef struct QtString { uint64_t data; uint64_t text; int64_t length; } QtString;"
+QtWords2 = "typedef struct QtWords2 { uint64_t w0; uint64_t w1; } QtWords2;"
 QtWords3 = "typedef struct QtWords3 { uint64_t w0; uint64_t w1; uint64_t w2; } QtWords3;"
 QtWords4 = "typedef struct QtWords4 { uint64_t w0; uint64_t w1; uint64_t w2; uint64_t w3; } QtWords4;"
 QtNumber = "typedef struct QtNumber { uint64_t address; uint64_t length; } QtNumber;"
@@ -34,6 +35,7 @@ _ZN16QCoreApplication9postEventEP7QObjectP6QEventi = "void _ZN16QCoreApplication
 _ZN6QEventC1ENS_4TypeE = "void _ZN6QEventC1ENS_4TypeE(uint64_t self, int32_t type);"
 _ZN11QMetaObject10ConnectionD1Ev = "void _ZN11QMetaObject10ConnectionD1Ev(uint64_t self);"
 _ZN11QAccessible24queryAccessibleInterfaceEP7QObject = "uint64_t _ZN11QAccessible24queryAccessibleInterfaceEP7QObject(uint64_t object);"
+_ZN5QFont10setFeatureENS_3TagEj = "void _ZN5QFont10setFeatureENS_3TagEj(uint64_t self, uint32_t tag, uint32_t value);"
 _ZN8QVariantC1E9QMetaTypePKv = "void _ZN8QVariantC1E9QMetaTypePKv(uint64_t self, uint64_t type, uint64_t copy);"
 _ZN9QtPrivate8qustrchrE11QStringViewDs = "uint64_t _ZN9QtPrivate8qustrchrE11QStringViewDs(int64_t length, QtKeysCode address, uint16_t letter);"
-_ZN9QtPrivate12qustrcasechrE11QStringViewDs = "uint64_t _ZN9QtPrivate12qustrcasechrE11QStringViewDs(int64_t length, QtAnswerCode address, uint16_t letter);"
+_ZN9QtPrivate7trimmedE14QByteArrayView = "QtWords2 _ZN9QtPrivate7trimmedE14QByteArrayView(int64_t length, QtAnswerCode address);"

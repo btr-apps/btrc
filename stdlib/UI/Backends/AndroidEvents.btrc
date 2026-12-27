@@ -64,6 +64,9 @@ class AndroidEvents {
 
 	/// Has `view`, which shows a control of this `kind`, tell what a person does with it.
 	void listen(AndroidView view, ControlKind kind) {
+		if (canHaveFocus(kind)) {
+			View_setOnFocusChangeListener(view, self.focus);
+		}
 		switch (kind) {
 			case ControlKind.Canvas, ControlKind.Image, ControlKind.Viewport:
 				View_setAccessibilityDelegate(view, self.speech);
@@ -75,7 +78,6 @@ class AndroidEvents {
 			case ControlKind.TextField, ControlKind.SearchField:
 				TextView_addTextChangedListener(view, self.typing);
 				TextView_setOnEditorActionListener(view, self.returns);
-				View_setOnFocusChangeListener(view, self.focus);
 				View_setAccessibilityDelegate(view, self.speech);
 			case ControlKind.Slider:
 				SeekBar_setOnSeekBarChangeListener(view, self.slides);
@@ -91,6 +93,17 @@ class AndroidEvents {
 				RadioGroup_setOnCheckedChangeListener(view, self.segments);
 			default:
 				return;
+		}
+	}
+
+	/// Has the segments of `group`, which Android gives the focus one by one, tell of that.
+	void listenToSegments(AndroidView group) {
+		for (i32 i = 0; i < ViewGroup_getChildCount(group); i += 1) {
+			AndroidView? segment = ViewGroup_getChildAt(group, i);
+			if (segment != null) {
+				View_setOnFocusChangeListener(segment, self.focus);
+				View_setRevealOnFocusHint(segment, false);
+			}
 		}
 	}
 

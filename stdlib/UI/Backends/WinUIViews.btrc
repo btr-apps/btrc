@@ -5,7 +5,7 @@
 
 import Library.Core.Bytes.Hex;
 import Library.Interop.WindowsRuntime.RuntimeObject;
-import Library.UI.Backends.WinUISliders;
+import Library.UI.Backends.{Win32Text, WinUIFields, WinUIFonts, WinUISliders};
 import Library.UI.RawWinUI;
 import Library.UI.Win32.RawWin32;
 import Library.UI.WinUI.{Classes, Raw};
@@ -31,8 +31,10 @@ class WinUIViews {
 	private const StackPanelStatics stacks = StackPanelStatics();
 	private const TextBlockStatics texts = TextBlockStatics();
 	private const ButtonStatics buttons = ButtonStatics();
+	private const DropDownButtonStatics menuButtons = DropDownButtonStatics();
 	private const ToggleSwitchStatics switches = ToggleSwitchStatics();
 	private const TextBoxStatics fields = TextBoxStatics();
+	private const PasswordBoxStatics hiddenFields = PasswordBoxStatics();
 	private const SliderStatics sliders = SliderStatics();
 	private const SpokenPeers sliderPeers = SpokenPeers();
 	private const ComboBoxStatics pickers = ComboBoxStatics();
@@ -52,9 +54,19 @@ class WinUIViews {
 	private ControlTemplate? bare = null;
 	private const PropertyValueStatics values = PropertyValueStatics();
 	private const AutomationPropertiesStatics names = AutomationPropertiesStatics();
+	private const TypographyStatics digits = TypographyStatics();
 	private const VisualTreeHelperStatics parts = VisualTreeHelperStatics();
 	private const Map<u32, SolidColorBrush> brushes = {};
+	private const WinUIFonts fonts;
+	/// The fonts by what WinUI finds them by.
 	private const Map<string, FontFamily> families = {};
+
+	/// How often WinUI has been told where a view is.
+	i64 moves { get; private set; } = 0;
+
+	WinUIViews(SystemFonts fonts) {
+		self.fonts = WinUIFonts(fonts);
+	}
 
 	/// Lets go of what it keeps, before WinUI ends.
 	@noThrow void forget() {
@@ -103,6 +115,13 @@ class WinUIViews {
 		return made;
 	}
 
+	/// A button that opens a menu, with WinUI's arrow for that.
+	DropDownButton menuButton(bool isAsked = false) {
+		DropDownButton made = self.menuButtons.make();
+		self.fit(made, isAsked);
+		return made;
+	}
+
 	/// The button that opens and closes a row of a tree. Only its arrow is seen, until the pointer is on it.
 	Button opener() {
 		Button made = self.button();
@@ -124,6 +143,24 @@ class WinUIViews {
 	TextBox field(bool isAsked = false) {
 		TextBox made = self.fields.make();
 		self.fit(made, isAsked);
+		return made;
+	}
+
+	/// A field that shows dots for what is typed.
+	PasswordBox hiddenField() {
+		PasswordBox made = self.hiddenFields.make();
+		self.fit(made);
+		return made;
+	}
+
+	/// A field of several lines. It scrolls when it has more of them than it has room for.
+	TextBox area() {
+		TextBox made = self.field();
+		made.acceptsReturn = true;
+		made.textWrapping = TextWrapping.Wrap;
+		made.isSpellCheckEnabled = true;
+		self.setPadding(made, TEXT_LEFT, TEXT_TOP, TEXT_RIGHT, TEXT_BOTTOM);
+		self.scrollers.setVerticalScrollBarVisibility(made, ScrollBarVisibility.Auto);
 		return made;
 	}
 
@@ -233,6 +270,29 @@ class WinUIViews {
 		return found.filter((text) => text.isTextTrimmed).map<string>((text) => text.text);
 	}
 
+	/// How wide `text` is when it has all the room it wants, for a test.
+	f64 drawnWidth(TextBlock text) {
+		f64 given = text.width;
+		text.width = Math.nan();
+		try {
+			text.measure(Size(f32(Math.inf()), f32(Math.inf())));
+			return f64(text.desiredSize.Width);
+		} finally {
+			text.width = given;
+		}
+	}
+
+	/// How wide `text` would be in the font that WinUI finds by `source`, for a test. It takes its own when it finds none.
+	f64 widthIn(TextBlock text, string source) {
+		FontFamily? own = text.fontFamily;
+		text.fontFamily = self.familyAt(source);
+		try {
+			return self.drawnWidth(text);
+		} finally {
+			text.fontFamily = own;
+		}
+	}
+
 	/// Each text that `view` draws, with the size of its font, for a test.
 	Vector<(string, f64)> drawnTexts(UIElement view) {
 		Vector<TextBlock> found = [];
@@ -312,12 +372,16 @@ class WinUIViews {
 	}
 
 	/// A font by its name. WinUI makes one from a text only for a program that extends the class, or for the reader of XAML.
-	private FontFamily? familyOf(string name) {
+	private FontFamily? familyOf(string family, i32 weight) {
+		return self.familyAt(self.fonts.sourceOf(family, weight));
+	}
+
+	private FontFamily? familyAt(string name) {
 		FontFamily? known = self.families[name];
 		if (known != null) {
 			return known;
 		}
-		TextBlock? sample = textBlockOf(self.reader.load(f"<TextBlock xmlns='{XAML_NAMES}' FontFamily='{name}'/>").object);
+		TextBlock? sample = textBlockOf(self.reader.load(f"<TextBlock xmlns='{XAML_NAMES}' FontFamily='{asAttribute(name)}'/>").object);
 		FontFamily? made = sample == null ? null : sample.fontFamily;
 		if (made != null) {
 			self.families[name] = made;
@@ -326,14 +390,24 @@ class WinUIViews {
 	}
 
 	void setFont(TextBlock text, string family, f64 size, i32 weight, f64 lineHeight) {
-		text.fontFamily = self.familyOf(family);
+		text.fontFamily = self.familyOf(family, weight);
 		text.fontSize = size;
 		text.fontWeight = FontWeight(u16(weight));
 		text.lineHeight = lineHeight;
 	}
 
+	/// Has all digits of `text` equally wide, or as the font has them by itself.
+	void setEqualDigits(TextBlock text, bool isEqual) {
+		self.digits.setNumeralAlignment(text, isEqual ? FontNumeralAlignment.Tabular : FontNumeralAlignment.Normal);
+	}
+
+	/// Whether a screen reader takes `view` for the heading of what follows it.
+	void setHeading(UIElement view, bool isHeading) {
+		self.names.setHeadingLevel(view, isHeading ? AutomationHeadingLevel.Level1 : AutomationHeadingLevel.None);
+	}
+
 	void setControlFont(Control control, string family, f64 size, i32 weight) {
-		control.fontFamily = self.familyOf(family);
+		control.fontFamily = self.familyOf(family, weight);
 		control.fontSize = size;
 		control.fontWeight = FontWeight(u16(weight));
 	}
@@ -363,7 +437,7 @@ class WinUIViews {
 	/// A character of a font for symbols.
 	FontIcon icon(string symbol, string symbolFont, f64 size) {
 		FontIcon made = self.icons.make();
-		made.fontFamily = self.familyOf(symbolFont);
+		made.fontFamily = self.familyOf(symbolFont, 400);
 		made.glyph = symbol;
 		made.fontSize = size;
 		made.isHitTestVisible = false;
@@ -396,6 +470,7 @@ class WinUIViews {
 
 	/// Puts `view` at a point of the canvas that it is in.
 	void move(UIElement view, f64 x, f64 y) {
+		self.moves += 1;
 		self.canvases.setLeft(view, x);
 		self.canvases.setTop(view, y);
 	}
@@ -491,9 +566,19 @@ string writtenColor(u32 color) {
 	return f"#{Hex.encode(parts)}";
 }
 
+/// `text` between the quotes of XAML. An app can give a family any name.
+string asAttribute(string text) {
+	return text.replace("&", "&amp;").replace("'", "&apos;").replace("<", "&lt;");
+}
+
 /// A color as WinUI has it, from one with the alpha in the highest byte.
 Color colorOfWinUI(u32 color) {
 	return Color(u8(color >> 24), u8(color >> 16 & 0xFF), u8(color >> 8 & 0xFF), u8(color & 0xFF));
+}
+
+/// A color of WinUI in one number, as `colorOfWinUI` takes it.
+u32 numberOfWinUI(Color color) {
+	return u32(color.A) << 24 | u32(color.R) << 16 | u32(color.G) << 8 | u32(color.B);
 }
 
 /// Whether an element has a pointer that is pressed.

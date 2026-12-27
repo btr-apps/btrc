@@ -16,6 +16,18 @@ const string LIGHT_SET = "Light";
 const string DARK_SET = "Default";
 /// The line below a field with the keys. It has two colors, of which the first is the accent.
 const string FIELD_LINE = "TextControlElevationBorderFocusedBrush";
+/// The line around a button and a picker, which has two colors as well, and the one while it's pressed or can't be used.
+const string BUTTON_LINE = "ControlElevationBorderBrush";
+const string FLAT_LINE = "ControlStrokeColorDefaultBrush";
+
+/// The colors of a high contrast that only the app asks for.
+struct AppContrast {
+	const Color accent;
+	/// What is seen on `accent`.
+	const Color onAccent;
+	/// What shows where a control is.
+	const Color line;
+}
 
 /// The colors that WinUI makes of one accent in light or in dark windows.
 struct AccentSteps {
@@ -65,9 +77,10 @@ class WinUIAccent {
 	private const ResourceDictionary resources;
 	/// Whether the brushes were changed. Until then WinUI follows the person by itself.
 	private bool isChanged = false;
-	/// The app's theme, and the colors of a high contrast that only the app asks for.
+	/// What WinUI has for the lines around buttons and pickers in each set, once a high contrast has changed them.
+	private const Map<string, Vector<u32>> usualLines = {};
 	private Theme? theme = null;
-	private (Color, Color)? contrast = null;
+	private AppContrast? contrast = null;
 	private PersonAccent person;
 
 	WinUIAccent(ResourceDictionary resources, PersonAccent person) {
@@ -81,14 +94,15 @@ class WinUIAccent {
 	}
 
 	/// Gives the controls their accent. WinUI has a high contrast only for a person who wants it for all apps. So where the app alone asks for
-	/// one, `contrast` is its accent and what is seen on that, and goes before the theme's.
-	void show((Color, Color)? contrast) {
+	/// one, `contrast` goes before the theme's.
+	void show(AppContrast? contrast) {
 		self.contrast = contrast;
+		self.drawLines(LIGHT_SET, contrast.line);
+		self.drawLines(DARK_SET, contrast.line);
 		if (contrast != null) {
-			var (fill, onFill) = contrast;
 			self.isChanged = true;
-			self.fill(LIGHT_SET, AccentSteps.of(fill, onFill, false));
-			self.fill(DARK_SET, AccentSteps.of(fill, onFill, true));
+			self.fill(LIGHT_SET, AccentSteps.of(contrast.accent, contrast.onAccent, false));
+			self.fill(DARK_SET, AccentSteps.of(contrast.accent, contrast.onAccent, true));
 			return;
 		}
 		Theme? theme = self.theme;
@@ -110,12 +124,54 @@ class WinUIAccent {
 		self.show(self.contrast);
 	}
 
-	private void fill(string name, AccentSteps steps) {
+	/// WinUI's brushes with the name `name`.
+	private ResourceDictionary setOf(string name) {
 		RuntimeObject? found = self.resources.themeDictionaries?.lookup(self.values.createString(name));
 		if (found == null) {
 			throw StateError(f"WinUI has no colors with the name {name}");
 		}
-		ResourceDictionary set = ResourceDictionary(found.object);
+		return ResourceDictionary(found.object);
+	}
+
+	/// The colors of a brush of `set` that goes from one to another.
+	private Vector<GradientStop> stopsOf(ResourceDictionary set, string name) {
+		RuntimeObject? brush = set.lookup(self.values.createString(name));
+		GradientStopCollection? all = brush == null ? null : LinearGradientBrush(brush.object).gradientStops;
+		Vector<GradientStop> stops = [];
+		for (u32 i = 0; all != null && i < all.size; i += 1) {
+			GradientStop? stop = all.getAt(i);
+			if (stop != null) {
+				stops.push(stop);
+			}
+		}
+		return stops;
+	}
+
+	/// Draws the lines around buttons and pickers in one color, or as WinUI has them for null. WinUI's own can hardly be seen.
+	private void drawLines(string name, Color? color) {
+		Vector<u32>? usual = self.usualLines[name];
+		if (color == null && usual == null) {
+			return;
+		}
+		ResourceDictionary set = self.setOf(name);
+		Vector<GradientStop> stops = self.stopsOf(set, BUTTON_LINE);
+		RuntimeObject? found = set.lookup(self.values.createString(FLAT_LINE));
+		SolidColorBrush? flat = found == null ? null : SolidColorBrush(found.object);
+		if (usual == null) {
+			usual = stops.map<u32>((stop) => numberOfWinUI(stop.color));
+			usual.push(flat == null ? 0 : numberOfWinUI(flat.color));
+			self.usualLines[name] = usual;
+		}
+		for (i64 i = 0; i < stops.length; i += 1) {
+			stops[i].color = colorOfWinUI(color == null ? usual[i] : packedColor(color));
+		}
+		if (flat != null) {
+			flat.color = colorOfWinUI(color == null ? usual[stops.length] : packedColor(color));
+		}
+	}
+
+	private void fill(string name, AccentSteps steps) {
+		ResourceDictionary set = self.setOf(name);
 		Vector<(string, Color)> brushes = [
 			("AccentFillColorDefaultBrush", steps.fill),
 			("AccentFillColorSecondaryBrush", steps.fill),
@@ -134,11 +190,9 @@ class WinUIAccent {
 				SolidColorBrush(brush.object).color = colorOfWinUI(packedColor(color));
 			}
 		}
-		RuntimeObject? field = set.lookup(self.values.createString(FIELD_LINE));
-		GradientStopCollection? parts = field == null ? null : LinearGradientBrush(field.object).gradientStops;
-		GradientStop? line = parts == null || parts.size == 0 ? null : parts.getAt(0);
-		if (line != null) {
-			line.color = colorOfWinUI(packedColor(steps.fill));
+		Vector<GradientStop> line = self.stopsOf(set, FIELD_LINE);
+		if (!line.isEmpty) {
+			line[0].color = colorOfWinUI(packedColor(steps.fill));
 		}
 	}
 }

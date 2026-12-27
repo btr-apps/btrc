@@ -1,0 +1,282 @@
+//! Win32Touch: fingers and pens on a screen.
+//!
+//! A view that uses a press gets the finger or the pen at once, with all its places and how hard it's pressed. All others are for Windows, which
+//! makes a click, a scroll with its momentum or a gesture of two fingers of them.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.Point;
+import Library.UI.Backends.{Win32Constants, Win32Frames, Win32Keys, Win32Pointer, Win32Scroll, Win32Views};
+import Library.UI.Input.{Drag, HeldKeys, Pointer};
+import Library.UI.Inspection;
+import Library.UI.Tree.{PointerTakers, Session};
+import Library.UI.View.View;
+import Library.UI.Win32.RawWin32;
+
+/// More fingers than two hands have.
+const i64 MOST_POINTERS = 12;
+/// How many movements Windows puts together in one message at most, as far as this reads them.
+const i64 MOST_RECORDS = 64;
+/// What Windows says of a pen that is pressed as hard as it can be.
+const f64 FULL_PRESSURE = 1024.0;
+/// How much the last movement counts for how fast a finger is.
+const f64 SPEED_SHARE = 0.3;
+/// A finger that has rested this long before it's lifted throws nothing, in nanoseconds.
+const i64 REST_NANOS = 60000000;
+
+/// A finger or a pen that the session has.
+struct HeldPointer {
+	const u32 id;
+	const bool isPen;
+	/// Where it was last.
+	const Pointer last;
+	/// The scroll view that it moves, since the view that had it goes the other way, or none.
+	const Handle<View> scrolled = Handle();
+	/// How fast it moves then, in points a second.
+	const Point speed = Point();
+}
+
+class Win32Touch {
+	private const Win32Views views;
+	private const Win32Scroll scroll;
+	private const MessageClock clock;
+	private Vector<HeldPointer> held = [];
+	/// What Windows writes into for each message. The youngest record is the first.
+	private const POINTER_INFO fingers = POINTER_INFO(MOST_RECORDS);
+	private const POINTER_PEN_INFO pens = POINTER_PEN_INFO(MOST_RECORDS);
+	private MemoryRange<u32> count = MemoryRange.allocate<u32>(1);
+	private const GESTUREINFO gesture = GESTUREINFO();
+	private MemoryRange<GESTURECONFIG> wanted = MemoryRange.allocate<GESTURECONFIG>(3);
+	/// The scroll view that a gesture moves, and where the fingers were, how far from each other and how they were turned at the last message.
+	private Handle<View> scrolled = Handle();
+	private Point place = Point();
+	private f64 distance = 0.0;
+	private f64 angle = 0.0;
+	private bool isPinching = false;
+	private bool isPenNear = false;
+
+	Win32Touch(Win32Views views, Win32Scroll scroll, MessageClock clock) {
+		self.views = views;
+		self.scroll = scroll;
+		self.clock = clock;
+		self.held.reserve(MOST_POINTERS);
+	}
+
+	/// Handles a message of a finger or a pen. False leaves it to Windows.
+	bool take(UISession session, u32 message, u64 first) {
+		u32 id = u32(first & 0xFFFF);
+		u32 flags = u32((first >> 16) & 0xFFFF);
+		if (message == WM_POINTERDOWN) {
+			return self.begin(session, id);
+		}
+		i64 at = self.placeOf(id);
+		if (at < 0) {
+			self.hover(session, message, id, flags);
+			return false;
+		}
+		if (message == WM_POINTERUPDATE) {
+			self.follow(session, id);
+		} else if (message == WM_POINTERUP) {
+			self.follow(session, id);
+			self.end(session, id, (flags & POINTER_FLAG_CANCELED) != 0);
+		} else if (message == WM_POINTERCAPTURECHANGED) {
+			self.end(session, id, true);
+		}
+		return true;
+	}
+
+	private i64 placeOf(u32 id) {
+		for (i64 i = 0; i < self.held.length; i += 1) {
+			if (self.held[i].id == id) {
+				return i;
+			}
+		}
+		return -1;
+	}
+
+	/// Reads up to `most` records of the message for `id`, and returns how many there are.
+	private i64 read(u32 id, bool isPen, i64 most) {
+		self.count[0] = u32(most);
+		i32 isRead = isPen ? GetPointerPenInfoHistory(id, self.count, self.pens) : GetPointerInfoHistory(id, self.count, self.fingers);
+		return isRead == 0 ? 0 : Math.min(i64(self.count[0]), most);
+	}
+
+	/// What the record `index` says.
+	private Pointer pointerOf(i64 index, u32 id, bool isPen, HeldKeys keys) {
+		POINTER_INFO about = isPen ? self.pens[index].pointerInfo : self.fingers[index];
+		Point at = self.views.pointAt(about.ptPixelLocation.x, about.ptPixelLocation.y);
+		i64 time = self.clock.nanosOf(about.dwTime);
+		if (!isPen) {
+			return Pointer(at, time, keys, PointerKind.Finger, finger = i64(id));
+		}
+		POINTER_PEN_INFO pen = self.pens[index];
+		MouseButton button = (pen.penFlags & PEN_FLAG_BARREL) != 0 ? MouseButton.Secondary : MouseButton.Primary;
+		f64 pressure = (pen.penMask & PEN_MASK_PRESSURE) != 0 ? f64(pen.pressure) / FULL_PRESSURE : 1.0;
+		// Windows gives 0 for what the pen doesn't measure.
+		return Pointer(at, time, keys, PointerKind.Pen, button, 0, pressure, Point(f64(pen.tiltX), f64(pen.tiltY)), (pen.penFlags & (PEN_FLAG_INVERTED | PEN_FLAG_ERASER)) != 0);
+	}
+
+	/// Reads whether `id` is a pen or a finger, and gives its youngest record, or null for anything else.
+	private (Pointer, bool)? youngest(u32 id) {
+		u32 kind = self.read(id, false, 1) == 0 ? 0 : u32(self.fingers[0].pointerType);
+		if (kind != PT_TOUCH && (kind != PT_PEN || self.read(id, true, 1) == 0)) {
+			return null;
+		}
+		return (self.pointerOf(0, id, kind == PT_PEN, heldKeys()), kind == PT_PEN);
+	}
+
+	private bool begin(UISession session, u32 id) {
+		self.scroll.stop();
+		(Pointer, bool)? found = self.held.length < MOST_POINTERS ? self.youngest(id) : null;
+		if (found == null) {
+			return false;
+		}
+		var (pointer, isPen) = found;
+		if (!takesPressAt(session.host, pointer.at) || !session.dispatchEvent(UISyntheticEvent.PointerDown(pointer))) {
+			return false;
+		}
+		self.held.push(HeldPointer(id, isPen, pointer));
+		return true;
+	}
+
+	/// Sends all movements of a message, the oldest one first.
+	private void follow(UISession session, u32 id) {
+		HeldKeys keys = heldKeys();
+		bool isPen = self.held[self.placeOf(id)].isPen;
+		for (i64 i = self.read(id, isPen, MOST_RECORDS) - 1; i >= 0; i -= 1) {
+			// A handler of the app can open a dialog, in which Windows gives other messages.
+			i64 at = self.placeOf(id);
+			if (at < 0 || session.isClosed) {
+				return;
+			}
+			HeldPointer before = self.held[at];
+			Pointer now = self.pointerOf(i, id, isPen, keys);
+			if (!before.scrolled.isNone) {
+				self.keep(self.drag(session, before, now));
+				continue;
+			}
+			self.keep(HeldPointer(id, isPen, now));
+			if (now.at != before.last.at || isPen) {
+				if (!session.dispatchEvent(UISyntheticEvent.PointerMove(now)) && !isPen) {
+					self.giveUp(session, id, now);
+				}
+			}
+		}
+	}
+
+	/// The view has given the finger up, which goes the other way. From here on it scrolls what the view is in. Windows doesn't take a finger any
+	/// more whose press it didn't get.
+	private void giveUp(UISession session, u32 id, Pointer now) {
+		session.dispatchEvent(UISyntheticEvent.PointerCancel(now));
+		self.keep(HeldPointer(id, false, now, self.scroll.scrollerOf(session.host, session.host.hitTest(now.at.x, now.at.y))));
+	}
+
+	/// Keeps what is new of a finger or a pen, unless it has gone while a handler of the app ran.
+	private void keep(HeldPointer changed) {
+		i64 at = self.placeOf(changed.id);
+		if (at >= 0) {
+			self.held[at] = changed;
+		}
+	}
+
+	private HeldPointer drag(UISession session, HeldPointer before, Pointer now) {
+		Point way = Point(before.last.at.x - now.at.x, before.last.at.y - now.at.y);
+		f64 seconds = f64(now.time - before.last.time) / NANOS_IN_A_SECOND;
+		session.dispatchEvent(UISyntheticEvent.Scroll(before.scrolled, way.x, way.y));
+		if (seconds <= 0.0) {
+			return HeldPointer(before.id, false, now, before.scrolled, before.speed);
+		}
+		Point speed = Point(Math.lerp(before.speed.x, way.x / seconds, SPEED_SHARE), Math.lerp(before.speed.y, way.y / seconds, SPEED_SHARE));
+		return HeldPointer(before.id, false, now, before.scrolled, speed);
+	}
+
+	private void end(UISession session, u32 id, bool isTaken) {
+		i64 at = self.placeOf(id);
+		if (at < 0) {
+			return;
+		}
+		HeldPointer held = self.held.removeAt(at);
+		if (!held.scrolled.isNone) {
+			bool isThrown = !isTaken && self.clock.nanosOf(u32(GetMessageTime())) - held.last.time < REST_NANOS;
+			if (isThrown) {
+				self.scroll.glide(session, held.scrolled, held.speed);
+			}
+			return;
+		}
+		session.dispatchEvent(isTaken ? UISyntheticEvent.PointerCancel(held.last) : UISyntheticEvent.PointerUp(held.last));
+	}
+
+	/// Follows a pen that is over the screen and doesn't touch it.
+	private void hover(UISession session, u32 message, u32 id, u32 flags) {
+		if (message == WM_POINTERLEAVE) {
+			if (self.isPenNear && (flags & POINTER_FLAG_INRANGE) == 0) {
+				self.isPenNear = false;
+				session.dispatchEvent(UISyntheticEvent.Hover(null));
+			}
+			return;
+		}
+		if (message != WM_POINTERUPDATE || (flags & POINTER_FLAG_INCONTACT) != 0) {
+			return;
+		}
+		(Pointer, bool)? found = self.youngest(id);
+		if (found != null) {
+			var (pointer, isPen) = found;
+			if (isPen) {
+				self.isPenNear = true;
+				session.dispatchEvent(UISyntheticEvent.Hover(pointer));
+			}
+		}
+	}
+
+	// What Windows makes of the fingers that nobody else takes.
+
+	/// Tells Windows, which asks before each gesture, what it may make of the fingers on `window`. On a slider a movement across is a drag.
+	void chooseGestures(HWND window, bool isSlider) {
+		self.scroll.stop();
+		u32 pan = GC_PAN | GC_PAN_WITH_SINGLE_FINGER_VERTICALLY | GC_PAN_WITH_GUTTER | GC_PAN_WITH_INERTIA;
+		u32 across = GC_PAN_WITH_SINGLE_FINGER_HORIZONTALLY;
+		self.wanted[0] = GESTURECONFIG(GID_PAN, isSlider ? pan : pan | across, isSlider ? across : 0);
+		self.wanted[1] = GESTURECONFIG(GID_ZOOM, GC_ALLGESTURES, 0);
+		self.wanted[2] = GESTURECONFIG(GID_ROTATE, GC_ALLGESTURES, 0);
+		SetGestureConfig(window, 0, u32(self.wanted.length), self.wanted, u32(self.wanted.asBytes().length / self.wanted.length));
+	}
+
+	/// Handles a gesture that the message has as `second`. False leaves it to Windows.
+	bool takeGesture(UISession session, i64 second) {
+		GESTUREINFO about = self.gesture;
+		if (GetGestureInfo(u64(second), about) == 0) {
+			return false;
+		}
+		u32 kind = about.dwID;
+		if (kind == GID_END && self.isPinching) {
+			self.isPinching = false;
+			session.dispatchEvent(UISyntheticEvent.Pinch(self.place.x, self.place.y, 1.0, phase = DragPhase.End));
+		}
+		if (kind != GID_PAN && kind != GID_ZOOM && kind != GID_ROTATE) {
+			return false;
+		}
+		u64 number = about.ullArguments;
+		Point at = self.views.pointAt(i32(about.ptsLocation.x), i32(about.ptsLocation.y));
+		CloseGestureInfoHandle(u64(second));
+		Point moved = Point(at.x - self.place.x, at.y - self.place.y);
+		f64 distance = f64(number & 0xFFFFFFFF);
+		f64 angle = f64(number & 0xFFFF) / 65535.0 * 4.0 * Math.pi() - 2.0 * Math.pi();
+		f64 factor = kind == GID_ZOOM && self.distance > 0.0 ? distance / self.distance : 1.0;
+		// Windows counts a turn to the left as one above 0.
+		f64 turn = kind == GID_ROTATE ? self.angle - angle : 0.0;
+		self.place = at;
+		self.distance = kind == GID_ZOOM ? distance : 0.0;
+		self.angle = kind == GID_ROTATE ? angle : 0.0;
+		if ((about.dwFlags & GF_BEGIN) != 0) {
+			// The first message only says where the fingers are.
+			self.scrolled = self.scroll.scrollerOf(session.host, session.host.hitTest(at.x, at.y));
+			return true;
+		}
+		// With one finger, a pan has no distance.
+		if ((kind != GID_PAN || distance > 0.0) && session.dispatchEvent(UISyntheticEvent.Pinch(at.x, at.y, factor, turn, moved))) {
+			self.isPinching = true;
+		} else if (kind == GID_PAN && !self.scrolled.isNone) {
+			session.dispatchEvent(UISyntheticEvent.Scroll(self.scrolled, -moved.x, -moved.y));
+		}
+		return true;
+	}
+}
