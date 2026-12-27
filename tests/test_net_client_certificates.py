@@ -91,6 +91,11 @@ class TestClientCertificates(LimitsTestCase):
         with thread_sanitizer(self, self.tmp):
             program = self.build("AskingThreads", PROGRAM)
         self.start(program)
+        with ThreadPoolExecutor(16) as pool:  # the number of a socket whose handshake failed goes to one of the next clients
+            asked = [pool.submit(self.ask, name) for name in ("", "cli_ec") * 100]
+        self.assertEqual({done.result() for done in asked[1::2]}, {b"fine"})
+        for done in asked[::2]:
+            self.assertIsInstance(done.exception(), (ssl.SSLError, ConnectionError))
         self.many(100)
 
 

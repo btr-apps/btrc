@@ -26,7 +26,8 @@ A test that skips itself while it runs always runs, since nothing else shows whe
 `RUNS_ALWAYS = "why"` in its class or file. `READS = ["docs"]` there names what this can't see: what a program reads that isn't named in
 its arguments or its source.
 
-A class that took more than LONG seconds is divided, so that its tests run side by side. One with a common start is after ALIKE.
+A class that took more than LONG seconds is divided, so that its tests run side by side. One with a common start is after ALIKE,
+unless a line `EACH_ALONE = True` in it says that its tests share nothing that took time.
 BTRC_FORGET=1 lists every test. The run that decides about a release uses it.
 """
 
@@ -673,7 +674,7 @@ def show(times: str, only: list[str]) -> None:
         for each in [each for each, test in left.items() if len(left) < len(single) and decorated(test) is not None]:
             print(f"skipped {decorated(left.pop(each))!r}", file=sys.stderr)  # it would only say again why it doesn't run here
         whole = max(took.get(name, 0), sum(took.get(each, 0) for each in single))
-        if len(left) == len(single) and (len(single) == 1 or whole < (ALIKE if shared_start(tests[0]) else LONG)):
+        if len(left) == len(single) and (len(single) == 1 or whole < (ALIKE if shared_start(tests[0]) and not said(tests[0], "EACH_ALONE") else LONG)):
             lines.append((whole or 1e9, name, len(single)))
         elif left:
             lines += [(took.get(each, whole / len(single) or 1e9), each, 1) for each in left]
