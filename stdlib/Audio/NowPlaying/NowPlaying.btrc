@@ -36,7 +36,7 @@ import Library.Core.Time.Clock;
 /// ```
 ///
 /// Nothing is shown before the first track plays. Then it stays, also while it's paused, until the function returns null or nothing has the
-/// `NowPlaying` any more. Windows and the web have no part here yet, and `failure` says so.
+/// `NowPlaying` any more. A browser shows a page's track once it's heard, and `failure` says so if it has no place for one.
 ///
 /// On a phone the sound goes on while the app is put away if its btrc.toml has `background-sound = true` under `[app]`.
 public class NowPlaying implements IWriteWatcher {

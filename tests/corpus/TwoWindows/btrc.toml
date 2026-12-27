@@ -1,0 +1,4 @@
+# Two real windows for live reload.
+[package]
+name = "TwoWindows"
+stdlib = ["Library.Core", "Library.UI"]

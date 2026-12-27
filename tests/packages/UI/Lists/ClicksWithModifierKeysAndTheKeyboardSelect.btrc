@@ -4,10 +4,10 @@ import Library.Commands.Command;
 import Library.Core.Collections.Handle;
 import Library.Core.Math.Random;
 import Library.Core.Reactive.{Selection, State, StateList};
-import Library.Geometry.Rect;
+import Library.Geometry.{Point, Rect};
 import Library.Testing.Measure;
 import Library.Testing.Test;
-import Library.UI.Input.HeldKeys;
+import Library.UI.Input.{HeldKeys, Pointer};
 import Library.UI.Inspection;
 import Library.UI.Items.{ItemLayout, ScrollPosition, ShownItem};
 import Library.UI.Tree.Session;
@@ -28,11 +28,15 @@ string selected(StateList<string> list, Selection selection) {
 }
 
 /// The text in a row.
-string textIn(UISession session, Handle<View> row) { return string.join(textsIn(session.tree, row, []), " "); }
+string textIn(UISession session, Handle<View> row) {
+	return string.join(textsIn(session.tree, row, []), " ");
+}
 
 StateList<string> named(i64 count) {
 	StateList<string> list = StateList<string>();
-	for (i64 i = 0; i < count; i += 1) { list.add(f"Song {i}"); }
+	for (i64 i = 0; i < count; i += 1) {
+		list.add(f"Song {i}");
+	}
 	return list;
 }
 
@@ -45,8 +49,8 @@ void press(UISession session, StateList<string> list, Selection selection, strin
 /// Clicks the row that is so many rows below the top of the view.
 void click(UISession session, StateList<string> list, Selection selection, i64 row, HeldKeys held = HeldKeys()) {
 	f64 y = f64(row) * 20.0 + 10.0;
-	session.dispatchEvent(UISyntheticEvent.PointerDown(30.0, y, 0, held));
-	session.dispatchEvent(UISyntheticEvent.PointerUp(30.0, y, 1, held));
+	session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(Point(30.0, y), 0, held)));
+	session.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(Point(30.0, y), 1, held)));
 	session.sync();
 	Console.print(f"click {row} {selected(list, selection)}");
 }
@@ -68,7 +72,9 @@ void click(UISession session, StateList<string> list, Selection selection, i64 r
 		try {
 			StateList<string> list = named(100000);
 			Selection selection = Selection();
-			Command open = session.commands.action("song.open", "Open", () => { Console.print(f"open {selected(list, selection)}"); });
+			Command open = session.commands.action("song.open", "Open", () => {
+				Console.print(f"open {selected(list, selection)}");
+			});
 			View rows = UI.items<string>(list, (song) => UI.label(song.value).opens(open), ItemLayout.Rows(20.0), selection);
 			UI.window("Songs", 200, 200).body(rows).mount(session.host);
 			session.sync();
@@ -79,7 +85,9 @@ void click(UISession session, StateList<string> list, Selection selection, i64 r
 			click(session, list, selection, 7, more);
 			click(session, list, selection, 9, HeldKeys(shift = true));
 			click(session, list, selection, 1);
-			if (!isApple) { continue; }
+			if (!isApple) {
+				continue;
+			}
 			press(session, list, selection, "Down");
 			press(session, list, selection, "Shift+Down");
 			press(session, list, selection, "Shift+Down");
@@ -103,7 +111,9 @@ void click(UISession session, StateList<string> list, Selection selection, i64 r
 			press(session, list, selection, "Down");
 			list.removeItem(list.keyAt(51));
 			press(session, list, selection, "Down");
-		} finally { session.close(); }
+		} finally {
+			session.close();
+		}
 	}
 }
 
@@ -135,16 +145,22 @@ bool isRight(VirtualIndex index, Vector<f64> heights) {
 		if (what == 0) {
 			i64 count = random.nextRange(1, step % 50 == 0 ? 700 : 4);
 			index.insert(at, count);
-			for (i64 i = 0; i < count; i += 1) { heights.insert(at, 8.0); }
+			for (i64 i = 0; i < count; i += 1) {
+				heights.insert(at, 8.0);
+			}
 		} else if (what == 1) {
 			i64 count = Math.min(heights.length - at, random.nextRange(1, step % 50 == 0 ? 700 : 4));
 			index.remove(at, count);
-			for (i64 i = 0; i < count; i += 1) { heights.removeAt(at); }
+			for (i64 i = 0; i < count; i += 1) {
+				heights.removeAt(at);
+			}
 		} else if (at < heights.length) {
 			heights[at] = f64(random.nextRange(1, 40));
 			index.updateHeight(at, heights[at]);
 		}
-		if (step % 20 == 0 && !isRight(index, heights)) { wrong += 1; }
+		if (step % 20 == 0 && !isRight(index, heights)) {
+			wrong += 1;
+		}
 	}
 	index.remove(0, index.itemCount);
 	Console.print(f"{wrong} wrong, {index.itemCount} left, {index.totalHeight} high, {index.itemAtOffset(5.0)}");
@@ -182,7 +198,9 @@ bool isRight(VirtualIndex index, Vector<f64> heights) {
 	// A flattened page keeps the height of its items together.
 	VirtualIndex pages = VirtualIndex.variable(100000, 8.0);
 	pages.keep(60);
-	for (i64 i = 0; i < 100000; i += 1000) { pages.updateHeight(i, 108.0); }
+	for (i64 i = 0; i < 100000; i += 1000) {
+		pages.updateHeight(i, 108.0);
+	}
 	Console.print(f"after 100 pages: {Math.round(pages.totalHeight)} high, the last one {pages.heightOf(99000)}");
 }
 
@@ -226,7 +244,9 @@ bool isRight(VirtualIndex index, Vector<f64> heights) {
 			line += f"{chord} {i64(session.tree.viewportScrollYOf(rows.handle))} ";
 		}
 		Console.print(line);
-	} finally { session.close(); }
+	} finally {
+		session.close();
+	}
 }
 
 @test void theArrowsInAGrid() {
@@ -247,5 +267,7 @@ bool isRight(VirtualIndex index, Vector<f64> heights) {
 			line += f"{chord} {selected(list, selection)} | ";
 		}
 		Console.print(line);
-	} finally { session.close(); }
+	} finally {
+		session.close();
+	}
 }

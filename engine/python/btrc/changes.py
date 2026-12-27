@@ -60,9 +60,10 @@ from .symbol_table import Local, Types, UserType, Word, value_parts
 
 
 def call_parts(node: Core) -> tuple[int, dict, Core | Local | None, list] | None:
-    """Where a call has its function, the function, the object that it is a method of, and its arguments."""
+    """Where a call has its function, the function, the object that it is a method of, and its arguments. An argument
+    that is left out names the function too, and is no call of it."""
     index = next((i for i in node.feature.calls if isinstance(node.values[i], dict)), None)
-    if index is None:
+    if index is None or node.feature.default_argument:
         return None
     pairs = [*zip(node.feature.parameters, node.values)]
     given = [v for p, v in pairs if p.takes == "value" or p.takes == "Variable" and not p.has("declares")]

@@ -86,12 +86,12 @@ SOUNDS_LIKE_WAITING = re.compile(r"wait|sync|modal|sleep|join|(?<!text)block|ope
 SOUNDS_ONLY = """
     vkCreateDescriptorPool snd_pcm_nonblock pw_proxy_sync cuMemcpyAsync cuMemcpy3DAsync cuMemsetD8Async vkGetPhysicalDeviceSurfacePresentModesKHR
     MTLCommandBuffer.presentDrawable: CAMetalLayer.setDisplaySyncEnabled: CAMetalLayer.setAllowsNextDrawableTimeout:
-    NSSavePanel.beginSheetModalForWindow:completionHandler: NSAlert.beginSheetModalForWindow:completionHandler:
+    NSSavePanel.beginSheetModalForWindow:completionHandler: NSAlert.beginSheetModalForWindow:completionHandler: NSImage.addRepresentation:
     NSOpenPanel.openPanel NSOpenPanel.URLs NSOpenPanel.allowsMultipleSelection NSOpenPanel.canChooseDirectories
     NSOpenPanel.canChooseFiles NSOpenPanel.setAllowsMultipleSelection: NSOpenPanel.setCanChooseDirectories:
     NSOpenPanel.setCanChooseFiles: MTLLibrary.newFunctionWithName: MTLLibrary.newFunctionWithName:constantValues:error:
     NSNotificationCenter.addObserverForName:object:queue:usingBlock:
-    NSApplication.sendEvent: NSSearchField.setSendsSearchStringImmediately: NSGraphicsContext.flushGraphics CGContextFlush pw_stream_connect NSAutoreleasePool.drain
+    NSApplication.sendEvent: NSSearchField.setSendsSearchStringImmediately: NSWindow.setAcceptsMouseMovedEvents: NSGraphicsContext.flushGraphics CGContextFlush pw_stream_connect NSAutoreleasePool.drain
     IDXGISwapChain3_GetFrameLatencyWaitableObject HTMLDialogElement.open HTMLDialogElement.showModal HTMLInputElement.setAccept
     GdiFlush IFileOpenDialog_GetResults ShutdownBlockReasonCreate ShutdownBlockReasonDestroy
     UIApplication.openSessions UIDocumentPickerViewController.initForOpeningContentTypes:asCopy: UIGestureRecognizer.setDelaysTouchesEnded:
@@ -113,6 +113,8 @@ SOUNDS_ONLY = """
     QDialog.open QtSlot_QDialog_open_call QEvent.setAccepted QtSlot_QEvent_setAccepted_call QLibraryInfo.path
     QFileDialog.setAcceptMode _ZN11QFileDialog13setAcceptModeENS_10AcceptModeE _ZN12QLibraryInfo4pathENS_11LibraryPathE
     _ZN4QPenC2ERK6QBrushdN2Qt8PenStyleENS3_11PenCapStyleENS3_12PenJoinStyleE
+    AudioWorkletNode.connect AudioWorkletNode.disconnect MediaStreamAudioSourceNode.connect MediaStreamAudioSourceNode.disconnect
+    MIDIPort.open MIDIPort.send IWinRT_Windows_Media_ISystemMediaTransportControls_put_IsStopEnabled
 """.split()
 
 KNOWN = {*DOES_NOT_WAIT.split(), *SOUNDS_ONLY, *NOT_HERE, "QPen.QPen(QBrush, qreal, Qt::PenStyle, Qt::PenCapStyle, Qt::PenJoinStyle)"}

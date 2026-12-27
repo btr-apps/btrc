@@ -67,7 +67,7 @@ class IdeTests(unittest.TestCase):
             [missing, own] = server.diagnostics("System.btrc")
             self.assertEqual((missing["line"], missing["column"], missing["code"]), (1, 8, "E0147"))
             self.assertEqual((own["line"], own["code"]), (4, "E0103"))
-            self.assertRegex(missing["message"], "makes no programs for it: .*not WebAssembly.*BTRC_CC=")
+            self.assertRegex(missing["message"], "makes no programs for it: .*(?:not WebAssembly|-msimd128).*BTRC_CC=")
             self.assertEqual([(each["line"], each["code"]) for each in server.diagnostics("Own.btrc")], [(4, "E0103")])
             self.assertEqual(server.hover("Own.btrc", 3, 23)["type"], "i64 number()")
             self.assertIn("number", [each["label"] for each in server.completions("Own.btrc", 3, 21)])

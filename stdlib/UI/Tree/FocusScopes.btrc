@@ -155,7 +155,7 @@ class FocusScopes {
 		if (kind == ControlKind.Disclosure && FocusScopes.isOpenedWithKeys(host, node)) {
 			return false;
 		}
-		return self.reachesAll || kind == ControlKind.TextField || kind == ControlKind.SearchField || kind == ControlKind.WebView;
+		return self.reachesAll || controlIsTyped(kind) || kind == ControlKind.WebView;
 	}
 
 	/// The first control in `outer` where Tab stops, or else the first view there that scrolls, or none.
@@ -250,7 +250,7 @@ class FocusScopes {
 		bool isInView = true;
 		Handle<View> viewport = viewportAround(host, self.focused);
 		while (!viewport.isNone) {
-			Rect shown = host.layout.frame.rectOf(host.tree, viewport) || Rect();
+			Rect shown = host.layout.shownOf(host.tree, viewport) || Rect();
 			around = Size(around.width + shown.width, around.height + shown.height);
 			isInView = isInView && place.right > shown.x && place.x < shown.right && place.bottom > shown.y && place.y < shown.bottom;
 			viewport = viewportAround(host, viewport);

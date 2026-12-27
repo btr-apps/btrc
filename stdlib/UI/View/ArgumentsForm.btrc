@@ -1,0 +1,131 @@
+//! ArgumentsForm: the fields in which a person gives a command the arguments that it needs.
+
+import Library.Commands.{Command, Commands, Field, Parameter};
+import Library.Core.Data.JSON;
+import Library.Core.Reactive.State;
+import Library.Core.Text.SecretText;
+import Library.UI.ControlCatalog;
+import Library.UI.Input.TextPurpose;
+import Library.UI.View.UI;
+import Library.UI.View.View;
+
+/// The field for one parameter of a command.
+class ArgumentField {
+	const CommandParameter parameter;
+	const View view;
+	/// What the person has given, or null while that is nothing that the parameter takes.
+	const @ui Function<JSONValue?()> read;
+	/// The secret that the person has typed, for a parameter that is one.
+	const State<SecretText>? secret;
+
+	ArgumentField(CommandParameter parameter, View view, @ui Function<JSONValue?()> read, State<SecretText>? secret = null) {
+		self.parameter = parameter;
+		self.view = view.labeled(parameter.label).id(f"argument.{parameter.name}");
+		self.read = read;
+		self.secret = secret;
+	}
+
+	/// The field for `parameter`, whose value is a field of `values` until the command runs. Null for a kind that nobody can type.
+	static ArgumentField? of(CommandParameter parameter, Commands values) {
+		JSONValue fallback = parameter.fallback || JSONValue.Null;
+		string name = parameter.name;
+		switch (parameter.kind) {
+			case ParameterKind.Text:
+				string first = JSON.asString(fallback) || "";
+				if (!parameter.options.isEmpty) {
+					Choice choice = values.choice(name, parameter.label, parameter.options, Math.max(0, parameter.options.indexOf(first)));
+					return ArgumentField(parameter, UI.picker(choice), () => JSONValue.Text(choice.text));
+				}
+				Text text = values.text(name, parameter.label, first);
+				return ArgumentField(parameter, UI.textField(text), () => text.value.isEmpty && parameter.required ? null : JSONValue.Text(text.value));
+			case ParameterKind.Integer:
+				Text whole = values.text(name, parameter.label, ArgumentField.numberText(fallback));
+				return ArgumentField(parameter, UI.textField(whole, purpose = TextPurpose.Number), () => {
+					i64? number = whole.value.trim().parseI64();
+					return number != null ? JSONValue.Int(number) : null;
+				});
+			case ParameterKind.Number:
+				Text typed = values.text(name, parameter.label, ArgumentField.numberText(fallback));
+				return ArgumentField(parameter, UI.textField(typed, purpose = TextPurpose.Number), () => {
+					f64? number = typed.value.trim().parseF64();
+					return number != null ? JSONValue.Number(number) : null;
+				});
+			case ParameterKind.Flag:
+				Flag flag = values.flag(name, parameter.label, JSON.asBool(fallback) == true);
+				return ArgumentField(parameter, UI.toggle(flag), () => JSONValue.Bool(flag.value));
+			case ParameterKind.Secret:
+				State<SecretText> secret = State(SecretText(MemoryRange.allocate<u8>(0)));
+				return ArgumentField(parameter, UI.passwordField(secret), () => null, secret);
+			case ParameterKind.List, ParameterKind.Object:
+				return null;
+		}
+	}
+
+	private static string numberText(JSONValue value) {
+		return JSON.isNull(value) ? "" : JSON.stringify(value);
+	}
+
+	/// Whether there is what the parameter needs. A binding that reads this follows what is typed.
+	bool isReady {
+		get {
+			State<SecretText>? secret = self.secret;
+			if (secret != null) {
+				return !self.parameter.required || !secret.value.isEmpty;
+			}
+			return !self.parameter.required || self.read() != null;
+		}
+	}
+}
+
+/// The fields for all that a person can give a command, in the order of its parameters. What it can do without starts with the value that it
+/// would have.
+class ArgumentsForm {
+	private const Commands values = Commands();
+	const Vector<ArgumentField> fields = [];
+
+	ArgumentsForm(Command command) {
+		for parameter in command.parameters {
+			ArgumentField? field = ArgumentField.of(parameter, self.values);
+			if (field != null) {
+				self.fields.push(field);
+			}
+		}
+	}
+
+	/// Whether the command can run with what is there.
+	bool isReady { get => self.fields.filter((field) => !field.isReady).isEmpty; }
+
+	Map<string, JSONValue> arguments {
+		get {
+			Map<string, JSONValue> given = {};
+			for field in self.fields {
+				JSONValue? value = field.read();
+				if (value != null) {
+					given[field.parameter.name] = value;
+				}
+			}
+			return given;
+		}
+	}
+
+	Map<string, SecretText> secrets {
+		get {
+			Map<string, SecretText> given = {};
+			for field in self.fields {
+				State<SecretText>? secret = field.secret;
+				if (secret != null && !secret.peek().isEmpty) {
+					given[field.parameter.name] = secret.peek();
+				}
+			}
+			return given;
+		}
+	}
+
+	/// The fields under each other. Return in one of them calls `go`.
+	View view(@ui Function<void()> go) {
+		return UI.form(self.fields.map<View>((field) => field.view.with((host, node) => {
+			host.handlersFor(node).submit = go;
+			host.tree.markDirtySlot(host.tree.requireSlot(node), PROP_BIT_PURPOSE);
+		})));
+	}
+}

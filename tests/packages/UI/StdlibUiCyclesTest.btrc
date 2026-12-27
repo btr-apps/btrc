@@ -15,7 +15,7 @@ import Library.Testing.Test;
 import Library.UI.Backends.DrawnUIBackend;
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
-import Library.UI.Input.Drag;
+import Library.UI.Input.{Drag, Pointer};
 import Library.UI.Items.{Item, ItemLayout};
 import Library.UI.Layout.GridTrack;
 import Library.UI.ThemeCatalog;
@@ -34,10 +34,7 @@ import Library.UI.Virtual.LODRefinery;
 	Rect off = r.offsetBy(3.0, -4.0);
 	Rect uni = r.unionWith(Rect(50.0, 0.0, 100.0, 30.0));
 	Rect empUni = Rect(0.0, 0.0, 0.0, 0.0).unionWith(r);
-	bool rectOk = r.origin == Point(10.0, 20.0) && r.size == Size(100.0, 50.0)
-		&& ins == Rect(15.0, 30.0, 80.0, 30.0) && clamped == Rect(90.0, 60.0, 0.0, 0.0)
-		&& off == Rect(13.0, 16.0, 100.0, 50.0) && uni == Rect(10.0, 0.0, 140.0, 70.0)
-		&& empUni == r && r.unionWith(Rect(0.0, 0.0, 0.0, 0.0)) == r;
+	bool rectOk = r.origin == Point(10.0, 20.0) && r.size == Size(100.0, 50.0) && ins == Rect(15.0, 30.0, 80.0, 30.0) && clamped == Rect(90.0, 60.0, 0.0, 0.0) && off == Rect(13.0, 16.0, 100.0, 50.0) && uni == Rect(10.0, 0.0, 140.0, 70.0) && empUni == r && r.unionWith(Rect(0.0, 0.0, 0.0, 0.0)) == r;
 
 	ViewTree vt = ViewTree(4);
 	Handle<View> n1 = vt.createNode(ControlKind.Canvas, "c1");
@@ -57,13 +54,13 @@ import Library.UI.Virtual.LODRefinery;
 	vt.setGridTrackColumns(n1, [GridTrack.fixed(10.0)]);
 	vt.setGridTrackRows(n1, [GridTrack.fixed(20.0)]);
 	// The node keeps them when the tree grows, and the next node in its slot has none of them.
-	for (i64 i = 0; i < 10; i += 1) { vt.createNode(ControlKind.Label, f"more {i}"); }
-	bool growOk = vt.imageOf(n1) != null && vt.optionsOf(n1).length == 2
-		&& vt.trackValueOf(n1, false, 0) == 10.0 && vt.trackValueOf(n1, true, 0) == 20.0;
+	for (i64 i = 0; i < 10; i += 1) {
+		vt.createNode(ControlKind.Label, f"more {i}");
+	}
+	bool growOk = vt.imageOf(n1) != null && vt.optionsOf(n1).length == 2 && vt.trackValueOf(n1, false, 0) == 10.0 && vt.trackValueOf(n1, true, 0) == 20.0;
 	vt.destroySubtree(n1);
 	Handle<View> recycled = vt.createNode(ControlKind.Canvas, "c2");
-	bool slotOk = growOk && vt.imageOf(recycled) == null && vt.optionsOf(recycled).isEmpty
-		&& vt.trackValueOf(recycled, false, 0) == null && vt.trackValueOf(recycled, true, 0) == null;
+	bool slotOk = growOk && vt.imageOf(recycled) == null && vt.optionsOf(recycled).isEmpty && vt.trackValueOf(recycled, false, 0) == null && vt.trackValueOf(recycled, true, 0) == null;
 
 	LODRefinery<f32x4> ref = createLocalLODRefinery<f32x4>(4, 4, 4, 4);
 	bool lodOk = false;
@@ -76,8 +73,7 @@ import Library.UI.Virtual.LODRefinery;
 		ref.close();
 	}
 
-	bool eqOk = GridTrack.fixed(10.0) == GridTrack.fixed(10.0)
-		&& GridTrack.fixed(10.0) != GridTrack.fr(10.0);
+	bool eqOk = GridTrack.fixed(10.0) == GridTrack.fixed(10.0) && GridTrack.fixed(10.0) != GridTrack.fr(10.0);
 
 	Console.print(f"{rectOk}:{noDirtyOnNull && dirtyOnSet && imgSetOk && dirtyOnClear && slotOk}:{lodOk && eqOk}");
 }
@@ -139,7 +135,7 @@ WeakRef<ControlHost> mountAllSixWidgetsAndDrop(Commands cmds) {
 	Handle<View> curve = UI.curveEditor(tones).size(200.0, 200.0).mount(host, root);
 	host.syncFrame(640.0, 1600.0);
 	Rect plot = host.layout.frame.rectOf(host.tree, curve) || Rect();
-	host.dispatchDrag(curve, Drag(DragPhase.End, plot.center, Point(plot.centerX, plot.y + 60.0)));
+	host.dispatchDrag(curve, Drag(DragPhase.End, plot.center, Pointer(Point(plot.centerX, plot.y + 60.0))));
 	i64 pointsMade = tones.value.length;
 	host.dispatchDoubleClick(curve);
 
@@ -180,17 +176,25 @@ bool bindInScopedViewTree(Bindings bindings, State<i64> state, BoxI64 hits) {
 		bool goes = node == gone;
 		tree.attachBinding(node, bindings.add(() => {
 			state.value;
-			if (goes) { other.value; }
+			if (goes) {
+				other.value;
+			}
 			hits.count += 1;
 		}));
 	}
-	if (hits.count != 4 || tree.bindingCountOf(lbl) != 2 || tree.bindingCountOf(gone) != 2) { return false; }
+	if (hits.count != 4 || tree.bindingCountOf(lbl) != 2 || tree.bindingCountOf(gone) != 2) {
+		return false;
+	}
 	hits.count = 0;
 	other.value = 1;
-	if (bindings.runChanged() != 2 || hits.count != 2) { return false; }
+	if (bindings.runChanged() != 2 || hits.count != 2) {
+		return false;
+	}
 	tree.destroySubtree(gone);
 	other.value = 2;
-	if (tree.bindingCountOf(gone) != 0 || bindings.runChanged() != 0 || hits.count != 2) { return false; }
+	if (tree.bindingCountOf(gone) != 0 || bindings.runChanged() != 0 || hits.count != 2) {
+		return false;
+	}
 	hits.count = 0;
 	state.value = 1;
 	return tree.bindingCountOf(lbl) == 2 && bindings.runChanged() == 2 && hits.count == 2;
@@ -253,8 +257,7 @@ bool bindInScopedViewTree(Bindings bindings, State<i64> state, BoxI64 hits) {
 	host.dispatchClick(openerOf(host, rows, "Group 27"));
 	host.syncFrame(300.0, 100.0);
 	i64 rowsAfterCollapse = outline.length;
-	bool scrollToggleOk = openedFirst && hadFocus && recycledSlots && rowsAfterFirst == 41 && noOpener && rowsAfterLeafClick == 41
-		&& rowsAfterExpand == 42 && isLeafShown && rowsAfterCollapse == 41 && openerOf(host, rows, "Leaf 27").isNone;
+	bool scrollToggleOk = openedFirst && hadFocus && recycledSlots && rowsAfterFirst == 41 && noOpener && rowsAfterLeafClick == 41 && rowsAfterExpand == 42 && isLeafShown && rowsAfterCollapse == 41 && openerOf(host, rows, "Leaf 27").isNone;
 	tv.unmount(host);
 
 	// (d) Grid placement overflow caps + LayoutEngine safety + refactored property setters.
@@ -265,10 +268,26 @@ bool bindInScopedViewTree(Bindings bindings, State<i64> state, BoxI64 hits) {
 	bool rejHugeRow = false;
 	bool rejHugeSpan = false;
 	bool rejNegCol = false;
-	try { host.tree.setGridPlacement(child, MAX_GRID_PLACEMENT_INDEX + 1, 0); } catch (InvalidArgumentError _e) { rejHugeCol = true; }
-	try { host.tree.setGridPlacement(child, 0, I64_MAX); } catch (InvalidArgumentError _e) { rejHugeRow = true; }
-	try { host.tree.setGridPlacement(child, 0, 0, I64_MAX, 1); } catch (InvalidArgumentError _e) { rejHugeSpan = true; }
-	try { host.tree.setGridPlacement(child, -2, 0); } catch (InvalidArgumentError _e) { rejNegCol = true; }
+	try {
+		host.tree.setGridPlacement(child, MAX_GRID_PLACEMENT_INDEX + 1, 0);
+	} catch (InvalidArgumentError _e) {
+		rejHugeCol = true;
+	}
+	try {
+		host.tree.setGridPlacement(child, 0, I64_MAX);
+	} catch (InvalidArgumentError _e) {
+		rejHugeRow = true;
+	}
+	try {
+		host.tree.setGridPlacement(child, 0, 0, I64_MAX, 1);
+	} catch (InvalidArgumentError _e) {
+		rejHugeSpan = true;
+	}
+	try {
+		host.tree.setGridPlacement(child, -2, 0);
+	} catch (InvalidArgumentError _e) {
+		rejNegCol = true;
+	}
 	host.tree.setGridPlacement(child, MAX_GRID_PLACEMENT_INDEX, MAX_GRID_PLACEMENT_INDEX, MAX_GRID_PLACEMENT_INDEX, MAX_GRID_PLACEMENT_INDEX);
 	host.root = grid;
 	host.capturedHandle = child;

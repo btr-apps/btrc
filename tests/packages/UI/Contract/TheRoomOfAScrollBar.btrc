@@ -25,7 +25,9 @@ class Told implements IUIBackend {
 	public Told() {}
 	public UIBackendKind backendKind { get => UIBackendKind.Drawn; }
 	public ITextMeasurer texts { get => DrawnTextMeasurer(); }
-	public void attachSession(UISession? session) { self.session = session; }
+	public void attachSession(UISession? session) {
+		self.session = session;
+	}
 	@noThrow public void askForFrame() {}
 	public void showWindow() {}
 	public void closeWindow() {}
@@ -34,16 +36,22 @@ class Told implements IUIBackend {
 	public void attachChild(Handle<View> _parent, Handle<View> _child) {}
 	public void detachChild(Handle<View> _parent, Handle<View> _child) {}
 	public void setMenu(Handle<View> _handle, @ui Function<Vector<Command>(Point?)>? _shown, Commands _commands) {}
-	public void updateProps(ViewTree _tree, Handle<View> handle, u64 dirtyMask) { self.told[handle] = dirtyMask; }
+	public void updateProps(ViewTree _tree, Handle<View> handle, u64 dirtyMask) {
+		self.told[handle] = dirtyMask;
+	}
 	public void beginBatchArrange() {}
 	public void arrangeNode(Handle<View> _handle, f64 _x, f64 _y, f64 _width, f64 _height) {}
 	public void endBatchArrange() {}
 	public void shiftNode(Handle<View> _handle, f64 _x, f64 _y) {}
 	public void setThemeMode(ThemeMode _mode) {}
-	public Color colorOf(Ink ink) { return themeColor(ThemeMode.Dark, ink); }
+	public Color colorOf(Ink ink) {
+		return themeColor(ThemeMode.Dark, ink);
+	}
 	public FormLook formLook { get => desktopFormLook(); }
 	public ViewLook viewLook { get; private set; } = ViewLook(barRoom = 15.0);
-	public void lieOver() { self.viewLook = ViewLook(); }
+	public void lieOver() {
+		self.viewLook = ViewLook();
+	}
 	public bool reducesMotion { get => false; }
 	public bool hasHighContrast { get => false; }
 	public void useTheme(Theme? _theme) {}
@@ -74,7 +82,9 @@ void show(string name, View content, Axis axis = Axis.Vertical) {
 		session.measureAgain();
 		session.sync();
 		Console.print(f"{name}: {before}, over it {barsOf(session, view)} {widthOf(session, content)}");
-	} finally { session.close(); }
+	} finally {
+		session.close();
+	}
 }
 
 View listOf(i64 count, ItemLayout layout) {
@@ -96,7 +106,9 @@ void showList(string name, View list) {
 		session.dispatchEvent(UISyntheticEvent.Scroll(list.handle, 100000.0, 100000.0));
 		session.sync();
 		Console.print(f"{name}: {barsOf(session, list)}, a cell {cell}, scrolled to {session.tree.viewportScrollXOf(list.handle)} {session.tree.viewportScrollYOf(list.handle)}");
-	} finally { session.close(); }
+	} finally {
+		session.close();
+	}
 }
 
 /// In windows of each height, first higher and higher and then lower again, how often the bar comes and goes.
@@ -128,7 +140,9 @@ void resize() {
 			bars.push(now);
 		}
 		Console.print(f"higher and lower: {changes} changes, {others} heights with another bar than before, {cutOff} cut off, {bars[0]} and {bars[160]}");
-	} finally { session.close(); }
+	} finally {
+		session.close();
+	}
 }
 
 /// Bars that take room get it from the content, and only where there is something to scroll. A text that is longer beside its bar

@@ -1,0 +1,94 @@
+//! WebNode: how the page of a program with threads plays a stream. The browser's audio thread calls the program itself for each block, and the
+//! page's thread has what belongs to the browser.
+
+import Library.Audio.Devices.{DeviceBackend, WebAudioPage, WebAudioStream, WebContext, WebSoundBlock};
+import Library.Audio.Devices.Web.RawWebAudio;
+import Library.Core.Data.JSON;
+import Library.Interop.Web.ScopePlace;
+
+/// A stream's node.
+class WebNode extends WebContextUser {
+	private const WebContext context;
+	private const DeviceFormat format;
+	private const WebLink link;
+	private const WebMicrophone? microphone;
+	private const OnPageBlock block;
+	private AudioWorkletNode? node = null;
+	private MediaStreamAudioSourceNode? source = null;
+	/// Whether the stream runs, and whether the context counts it.
+	private bool isStarted = false;
+	private bool isInside = false;
+
+	WebNode(WebContext context, DeviceFormat format, WebLink link, WebMicrophone? microphone) {
+		self.context = context;
+		self.format = format;
+		self.link = link;
+		self.microphone = microphone;
+		self.block = OnPageBlock((samples, frames, seconds) => link.render(samples, i64(frames), seconds));
+		context.whenReady(self);
+	}
+
+	override void onScript(bool isThere) {
+		ScopePlace? place = self.context.place;
+		if (!isThere || place == null) {
+			self.link.isBroken.set(true);
+			return;
+		}
+		i64 outputs = self.format.outputChannels;
+		PageOptions options = optionsOf({
+			"numberOfInputs": JSONValue.Int(self.format.inputChannels > 0 ? 1 : 0), "numberOfOutputs": JSONValue.Int(1),
+			"outputChannelCount": JSONValue.Array([JSONValue.Int(Math.max(outputs, 1))]),
+		});
+		ProgramScope scope = scopeOf(self.block, f64(place.address), optionsOf({
+			"inputs": JSONValue.Int(self.format.inputChannels), "outputs": JSONValue.Int(outputs), "most": JSONValue.Int(self.format.maxFrames), "block": JSONValue.Int(place.block),
+		}));
+		Reflect_set(options, "processorOptions", scope);
+		AudioWorkletNode node = AudioWorkletNode_constructor(self.context.context, SOUND_BLOCK, options);
+		ProgramScope_hear(scope, AudioWorkletNode_port(node));
+		self.node = node;
+		// A browser calls only what leads to a speaker. The output of a stream that only records is silent.
+		AudioWorkletNode_connect(node, AudioContext_destination(self.context.context));
+		WebMicrophone? microphone = self.microphone;
+		if (microphone != null) {
+			MediaStreamAudioSourceNode source = AudioContext_createMediaStreamSource(self.context.context, microphone.stream);
+			MediaStreamAudioSourceNode_connect(source, node);
+			self.source = source;
+		}
+		self.enter();
+	}
+
+	override void onClock(i64 zero) {
+		self.link.setClock(zero, i64(f64(self.context.latency) / self.format.sampleRate * 1000000000.0));
+	}
+
+	override void begin() {
+		self.isStarted = true;
+		self.enter();
+	}
+
+	private void enter() {
+		if (self.isStarted && !self.isInside && self.node != null) {
+			self.isInside = self.context.enter(self);
+		}
+	}
+
+	override void rest() {
+		self.isStarted = false;
+		self.isInside = false;
+		self.context.leave(self);
+	}
+
+	~WebNode() {
+		self.block.close();
+		try {
+			MediaStreamAudioSourceNode? source = self.source;
+			if (source != null) {
+				MediaStreamAudioSourceNode_disconnect(source);
+			}
+			AudioWorkletNode? node = self.node;
+			if (node != null) {
+				AudioWorkletNode_disconnect(node);
+			}
+		} catch (IError gone) {}
+	}
+}

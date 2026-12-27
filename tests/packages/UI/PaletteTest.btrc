@@ -1,0 +1,93 @@
+//! A person types in the command palette, picks with the arrow keys, and runs with Return.
+
+import Library.Commands.{Command, Commands, Parameter};
+import Library.Core.Collections.Handle;
+import Library.Core.Data.JSON;
+import Library.Core.Reactive.State;
+import Library.Image.Color;
+import Library.Testing.Test;
+import Library.UI.ControlCatalog;
+import Library.UI.Inspection;
+import Library.UI.Tree.Session;
+import Library.UI.View.{UI, View};
+
+/// The names of the commands that the palette shows, with a star at the selected one.
+string found(UISession session, Commands commands) {
+	session.sync();
+	Vector<UIInspectNode> labels = session.inspectTree().filter((node) => node.kind == ControlKind.Label && !commands.all().filter((each) => each.label == node.text).isEmpty);
+	labels.sortBy((a, b) => a.frame.y < b.frame.y ? -1 : a.frame.y > b.frame.y ? 1 : 0);
+	return string.join(labels.map<string>((label) => {
+		Color? ground = session.tree.backgroundOf(label.parentHandle);
+		return f"{label.text}{ground != null && ground.a > 0 ? "*" : ""}";
+	}), ", ");
+}
+
+void press(UISession session, string keys) {
+	session.dispatchEvent(UISyntheticEvent.KeyPress(keys));
+}
+
+@test void returnRunsTheBestMatchOrTheOneThatAnArrowSelected() {
+	Test.prints([
+		"Show Display Settings*, Play, Play Backwards, Delete Song", "Play*, Play Backwards, Show Display Settings", "Play, Play Backwards*, Show Display Settings",
+		"typing goes on: true", "backwards", "closed: true", "Delete Song", "closed: false", "Show Display Settings*, Play, Play Backwards, Delete Song", "display",
+	]);
+	UISession session = UISession.headless(800, 600, 120.0);
+	try {
+		Commands commands = session.commands;
+		State<bool> isOpen = State(true);
+		State<bool> canDelete = State(false);
+		commands.action("display", "Show Display Settings", () => {
+			Console.print("display");
+		});
+		commands.action("play", "Play", () => {
+			Console.print("play");
+		});
+		commands.action("back", "Play Backwards", () => {
+			Console.print("backwards");
+		});
+		commands.register(Command("delete", "Delete Song"), (_args) => JSONValue.Null, isEnabled = () => canDelete.value);
+		UI.window("Song", 800, 600).body(UI.layers([UI.label("Song"), UI.commandPalette(commands, isOpen)])).mount(session.host);
+		Console.print(found(session, commands));
+		Handle<View> field = session.host.focusedHandle;
+		session.dispatchEvent(UISyntheticEvent.TextInput(field, "pLay"));
+		Console.print(found(session, commands));
+		press(session, "Down");
+		Console.print(found(session, commands));
+		Console.print(f"typing goes on: {session.host.focusedHandle == field}");
+		press(session, "Return");
+		Console.print(f"closed: {!isOpen.value}");
+		isOpen.value = true;
+		session.sync();
+		session.dispatchEvent(UISyntheticEvent.TextInput(session.host.focusedHandle, "del"));
+		Console.print(found(session, commands));
+		press(session, "Return");
+		Console.print(f"closed: {!isOpen.value}");
+		isOpen.value = false;
+		session.sync();
+		isOpen.value = true;
+		Console.print(found(session, commands));
+		press(session, "Return");
+	} finally {
+		session.close();
+	}
+}
+
+@test void aChoiceHasARowForEachOfItsOptions() {
+	Test.prints(["By Name", "By Date", "closed: true"]);
+	UISession session = UISession.headless(800, 600, 120.0);
+	try {
+		State<bool> isOpen = State(true);
+		Commands commands = session.commands;
+		Choice sort = commands.choice("view.sort", "Sort", ["By Name", "By Date"]);
+		UI.window("Songs", 800, 600).body(UI.layers([UI.label("Songs"), UI.commandPalette(commands, isOpen)])).mount(session.host);
+		session.sync();
+		Console.print(sort.text);
+		session.dispatchEvent(UISyntheticEvent.TextInput(session.host.focusedHandle, "date"));
+		session.sync();
+		press(session, "Return");
+		Console.print(sort.text);
+		Console.print(f"closed: {!isOpen.value}");
+	} finally {
+		session.close();
+	}
+}

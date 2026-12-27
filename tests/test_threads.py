@@ -46,8 +46,10 @@ class Threads(Programs):
         declared.write_text(declared.read_text() + 'Bases = { path = "../Bases" }\n')
         found = workspace.build().diagnostics
         self.assertEqual(2, len(found), found)
-        self.assertTrue(any("'draw' forbids 'blocks', reached 'blocks:threadWait' via draw > Base.size > Loud.size"
-                            in each for each in found), found)
+        self.assertTrue(any(
+            "Program.btrc:" in each and
+            "Bases.User runs this: 'draw' forbids 'blocks', reached 'blocks:threadWait' via Loud.size" in each
+            for each in found), found)
         self.assertTrue(any("closure in 'main' forbids 'sharedMut'" in each for each in found), found)
 
     def test_an_override_checks_nothing_again_but_the_restrictions(self):

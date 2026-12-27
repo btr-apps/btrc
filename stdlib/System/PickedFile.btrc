@@ -99,7 +99,7 @@ public class PathContent implements IPickedContent {
 /// A file or folder that a person has chosen. Not every system gives a path for it: a browser has none, and Android has an address
 /// that only it understands. So an app reads and writes it here, which works everywhere.
 ///
-/// ```btrc compile-only
+/// ```btrc ignore
 /// import Library.UI.Services.FilePicker;
 ///
 /// void main() {
@@ -125,6 +125,22 @@ public class PickedFile {
 		self.path = path;
 		self.isFolder = isFolder;
 	}
+
+	/// Finds the files and folders at `paths`, and gives those that exist to `found`. A job looks at them, since a disk can take its time.
+	public static Run at(Vector<string> paths, @ui Function<void(Vector<PickedFile>)> found) {
+		return lookAt(paths, (all) => {
+			Vector<PickedFile> files = [];
+			for facts in all {
+				if (facts.isThere) {
+					files.push(facts.file());
+				}
+			}
+			found(files);
+		});
+	}
+
+	/// What is behind the last dot of its name, in small letters: `png` for `Sunset.PNG`, and empty without a dot.
+	public string ending { get => endingOf(self.name); }
 
 	/// Reads the file and gives its bytes to `take` in order, one part after the other, in a job where the system has threads. `take`
 	/// copies what it needs, since the next part uses the same memory. Then `done` is called on the main thread.
@@ -175,14 +191,20 @@ class TextPart {
 }
 
 /// What the system says about a path that a person has chosen.
-struct PathFacts {
-	const string path;
-	const i64? size;
-	const bool isFolder;
-	const bool isThere;
+public struct PathFacts {
+	public const string path;
+	public const i64? size;
+	public const bool isFolder;
+	public const bool isThere;
+
+	/// The file that they're about.
+	public PickedFile file() {
+		return PickedFile(Path.fileName(self.path), PathContent(self.path), self.size, self.path, self.isFolder);
+	}
 }
 
-@send PathFacts factsOf(string path) {
+/// Looks what is at `path`. It waits for the disk, so it belongs into a job.
+@send public PathFacts factsOf(string path) {
 	if (!File.exists(path)) {
 		return PathFacts(path, null, false, false);
 	}
@@ -190,47 +212,23 @@ struct PathFacts {
 	return PathFacts(path, info.isFile ? info.size : null, info.isDirectory, true);
 }
 
-/// Gives `answer` the files at `paths`, for a system whose dialogs give paths. A job looks at them first, since a disk can take its time.
-/// With `isThere`, only those that exist.
-void answerPaths(Vector<string> paths, bool isThere, @ui Function<void(Vector<PickedFile>)> answer) {
+/// Looks in a job what is at `paths`, and gives that to `found` in their order.
+public Run lookAt(Vector<string> paths, @ui Function<void(Vector<PathFacts>)> found) {
 	// A text can't change, so the job may have it. No path has a zero in it.
 	string all = string.join(paths, "\0");
-	Run.start<Vector<PathFacts>>(() => {
-		Vector<PathFacts> found = [];
+	return Run.start<Vector<PathFacts>>(() => {
+		Vector<PathFacts> facts = [];
 		for path in all.split("\0") {
 			if (path != "") {
-				found.push(factsOf(path));
+				facts.push(factsOf(path));
 			}
 		}
-		return found;
-	}, (found) => {
-		Vector<PickedFile> files = [];
-		for facts in found {
-			if (facts.isThere || !isThere) {
-				files.push(PickedFile(Path.fileName(facts.path), PathContent(facts.path), facts.size, facts.path, facts.isFolder));
-			}
-		}
-		answer(files);
-	});
+		return facts;
+	}, found);
 }
 
-/// Lets `write` write the file at `path`, and then gives it to `answer`, for a system that has asked for the place already. For null,
-/// the person has chosen none.
-void saveAtPath(string? path, @ui Function<Run(PickedFile)> write, @ui Function<void(PickedFile?, string)> answer) {
-	if (path == null) {
-		answer(null, "");
-		return;
-	}
-	answerPaths([path], false, (files) => {
-		write(files[0]).whenDone((run) => {
-			if (run.error != "") {
-				answer(null, run.error);
-			} else {
-				// Now it's there, and has another size.
-				answerPaths([path], false, (saved) => {
-					answer(saved[0], "");
-				});
-			}
-		});
-	});
+/// What is behind the last dot of a file's name, in small letters: `png` for `Sunset.PNG`, and empty without a dot.
+public string endingOf(string name) {
+	string all = Path.extension(name);
+	return all.isEmpty ? "" : all.slice(1, all.length).toLowerASCII();
 }

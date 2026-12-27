@@ -52,7 +52,8 @@ import Library.UI.View.{UI, View, Window};
 		return [first];
 	}, () => { Console.print("ends"); }, newWindow = (_commands) => {
 		if (more.length == 2) { throw StateError("no more windows"); }
-		Window next = UI.window(f"Another {more.length + 1}", 240.0, 120.0);
+		string title = f"Another {more.length + 1}";
+		Window next = UI.window(title, 240.0, 120.0);
 		next.body(UI.label("another"));
 		more.push(next);
 		return next;
