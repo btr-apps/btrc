@@ -52,7 +52,12 @@ file = "InstalledFontApple.btrc"
 
 [[platform.modules]]
 module = "Library.Fonts.System.InstalledFont"
-os = ["web", "windows", "linux", "android"]
+os = ["windows"]
+file = "InstalledFontWindows.btrc"
+
+[[platform.modules]]
+module = "Library.Fonts.System.InstalledFont"
+os = ["web", "linux", "android"]
 file = "InstalledFontNone.btrc"
 
 [[platform.modules]]

@@ -21,7 +21,7 @@ FontFile? installedFile(FontSource? source) {
 }
 
 @test void aLineIsAsLongAsTheSystemSetsIt() {
-	FontSource? source = installedFont(".AppleSystemUIFont", null, null, null);
+	FontSource? source = installedFamily(".AppleSystemUIFont", null, null, null)?.sourceFor(400.0);
 	FontFile? file = installedFile(source);
 	Vector<f64> sizes = [9.0, 11.0, 13.0, 15.0, 17.0, 20.0, 26.0, 34.0, 100.0];
 	for isBold in [false, true] {
@@ -42,7 +42,7 @@ FontFile? installedFile(FontSource? source) {
 }
 
 @test void aLetterHasTheSystemsOutline() {
-	FontSource? source = installedFont(".AppleSystemUIFont", null, null, null);
+	FontSource? source = installedFamily(".AppleSystemUIFont", null, null, null)?.sourceFor(400.0);
 	FontFile? file = installedFile(source);
 	GlyphSpace space = GlyphSpace();
 	Vector<f64> sizes = [13.0, 26.0, 60.0];
@@ -84,7 +84,7 @@ i64 coverAt(const MemoryRange<u8> pixels, i64 bytes, i64 at, i64 x, i64 y, i64 w
 }
 
 @test void theFontWithEqualWidthsHasThem() {
-	FontSource? source = installedFont(".AppleSystemUIFontMonospaced", null, null, null);
+	FontSource? source = installedFamily(".AppleSystemUIFontMonospaced", null, null, null)?.sourceFor(400.0);
 	FontFace? face = installedFace(source, installedFile(source), 600.0, 13.0);
 	if (face != null) {
 		Expect.equal(face.widthOf(face.glyphOf('i')), face.widthOf(face.glyphOf('W')));
@@ -92,6 +92,21 @@ i64 coverAt(const MemoryRange<u8> pixels, i64 bytes, i64 at, i64 x, i64 y, i64 w
 }
 
 @test void aFamilyThatNobodyHasIsNotRead() {
-	Expect.isTrue(installedFont("Papyrus of nobody", "Papyrus of nobody", "Papyrus of nobody", "Papyrus of nobody") == null);
-	Expect.isTrue(installedFont(null, null, null, null) == null);
+	Expect.isTrue(installedFamily("Papyrus of nobody", "Papyrus of nobody", "Papyrus of nobody", "Papyrus of nobody") == null);
+	Expect.isTrue(installedFamily(null, null, null, null) == null);
+}
+
+@test void eachFileOfAFamilyThatWindowsHasCanBeRead() {
+	for name in ["Segoe UI", "Segoe UI Variable"] {
+		FontFamily? family = installedFamily(null, name, null, null);
+		if (family == null) {
+			continue;
+		}
+		for source in family.sources {
+			FontFile file = FontFile(readInstalledFont(source.file));
+			var (axis, cut) = source.axesFor(600.0, 14.0);
+			FontFace face = FontFace(file, file.numbersAt(installedAxes(source.file, axis, cut)));
+			Expect.isTrue(face.setLine("Library", 0, 7, LineSetting(14.0)) > 30.0, source.file);
+		}
+	}
 }

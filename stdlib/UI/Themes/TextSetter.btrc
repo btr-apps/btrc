@@ -145,13 +145,14 @@ public class TextSetter {
 		if (type == null) {
 			return TextSetting(null, LineSetting(style.size, style.tracking, style.wordSpace, style.hasEqualDigits), style.line * 0.75 - style.raised);
 		}
-		FontSource? installed = type.installed;
+		FontFamily? installed = type.installed;
 		if (installed != null) {
-			LoadedFont font = self.fontFor(installed, true);
+			FontSource own = installed.sourceFor(style.weight);
+			LoadedFont font = self.fontFor(own, true);
 			if (font.error == "") {
-				var (weight, cut) = installed.axesFor(style.weight, style.cut || style.size);
+				var (weight, cut) = own.axesFor(style.weight, style.cut || style.size);
 				LineSetting line = LineSetting(style.size, style.tracking, style.wordSpace, style.hasEqualDigits, self.othersFor(style.weight));
-				return settingWith(style, self.faceFor(font, null, weight, cut), line, null, null);
+				return settingWith(style, self.faceFor(font, installed, weight, cut), line, null, null);
 			}
 		}
 		Fit fit = type.fitFor(style.weight, style.size);
@@ -176,22 +177,20 @@ public class TextSetter {
 		return self.others[Math.clamp(i64(Math.round(weight / 100.0)), 1, KEY_WEIGHTS) - 1];
 	}
 
-	/// `font` at a weight and a cut. While that is made, it's the one of `family` that is nearest to it, or null without any. A font of the system is
-	/// a family by itself.
-	@ui private FontFace? faceFor(LoadedFont font, FontFamily? family, f64 axis, f64 cut) {
+	/// `font` at a weight and a cut. While that is made, it's the one of `family` that is nearest to it, or null without any.
+	@ui private FontFace? faceFor(LoadedFont font, FontFamily family, f64 axis, f64 cut) {
 		FontFace? nearest = null;
 		f64 least = Math.inf();
 		bool isAsked = false;
 		for face in self.faces {
 			FontFace? made = face.face;
-			bool isOfFont = face.source.file == font.source.file;
-			bool isSame = isOfFont && face.axis == axis && face.cut == cut;
+			bool isSame = face.source.file == font.source.file && face.axis == axis && face.cut == cut;
 			if (isSame && made != null) {
 				return made;
 			}
 			isAsked = isAsked || isSame;
 			f64 distance = Math.abs(face.axis - axis) + Math.abs(face.cut - cut);
-			if (made != null && distance < least && (family == null ? isOfFont : family.has(face.source))) {
+			if (made != null && distance < least && family.has(face.source)) {
 				nearest = made;
 				least = distance;
 			}
@@ -318,8 +317,8 @@ class LoadedFont {
 	/// Reads it in the background, and then has the faces made that wait for it.
 	@ui void load() {
 		if (self.isInstalled) {
-			string family = self.source.file;
-			self.read(() => FontFile(readInstalledFont(family)));
+			string name = self.source.file;
+			self.read(() => FontFile(readInstalledFont(name)));
 			return;
 		}
 		Run loading = App.file(self.source.file).load((bytes) => {
@@ -405,10 +404,10 @@ class LoadedFace {
 	/// Makes it in the background from `file`, which `font` has. The axes of the system's font have other numbers than the weights of a text.
 	@ui void make(FontFile file, LoadedFont font) {
 		bool isInstalled = font.isInstalled;
-		string family = self.source.file;
+		string name = self.source.file;
 		f64 axis = self.axis;
 		f64 cut = self.cut;
-		Run making = Run.start<FaceNumbers>(() => file.numbersAt(isInstalled ? installedAxes(family, axis, cut) : settingsOf(axis, cut)), (numbers) => {
+		Run making = Run.start<FaceNumbers>(() => file.numbersAt(isInstalled ? installedAxes(name, axis, cut) : settingsOf(axis, cut)), (numbers) => {
 			@weak(self)?.take(FontFace(file, numbers));
 		});
 		self.making = making;

@@ -22,18 +22,18 @@ struct WeightAxes {
 	const f64 height = 0.0;
 }
 
-/// The family of a theme for this system, as a font that `readInstalledFont` can read, or null if there is none. The system's letters for texts
+/// The family of a theme for this system, with files that `readInstalledFont` can read, or null if there is none. The system's letters for texts
 /// of up to 17 points are all the same, and so are those from 96 points on.
-public FontSource? installedFont(string? onApple, string? _onWindows, string? _onAndroid, string? _onLinux) {
-	return onApple == SANS ? FontSource(SANS, leastCut = 17.0, mostCut = 96.0) : onApple == MONO ? FontSource(MONO) : null;
+public FontFamily? installedFamily(string? onApple, string? _onWindows, string? _onAndroid, string? _onLinux) {
+	return onApple == SANS ? FontFamily(SANS, [FontSource(SANS, leastCut = 17.0, mostCut = 96.0)]) : onApple == MONO ? FontFamily(MONO, [FontSource(MONO)]) : null;
 }
 
-/// The font `family` as a TrueType file. It copies some megabytes, so it's work for the background.
-public MemoryRange<u8> readInstalledFont(string family) {
-	CTFont? named = family == MONO ? CTFontCreateWithName(charactersOf(MONO_NAME), ANY_SIZE) : CTFontCreateUIFontForLanguage(SYSTEM_FONT, ANY_SIZE, null);
+/// The font `file` of a family from `installedFamily` as a TrueType file. It copies some megabytes, so it's work for the background.
+public MemoryRange<u8> readInstalledFont(string file) {
+	CTFont? named = file == MONO ? CTFontCreateWithName(charactersOf(MONO_NAME), ANY_SIZE) : CTFontCreateUIFontForLanguage(SYSTEM_FONT, ANY_SIZE, null);
 	// The system gives another font for a name that it doesn't know, and that one has no axes.
 	if (named == null || CTFontCopyTable(named, numberOf("fvar"), 0) == null) {
-		throw FormatError(f"this system has no {family}");
+		throw FormatError(f"this system has no {file}");
 	}
 	Vector<(string, CFData)> tables = [];
 	i64 size = FILE_START;
@@ -45,27 +45,27 @@ public MemoryRange<u8> readInstalledFont(string family) {
 			size += TABLE_ENTRY + CFDataGetLength(table);
 		}
 	}
-	MemoryRange<u8> file = MemoryRange.allocate<u8>(size);
-	Bytes.writeU32BE(file, 0, TRUE_TYPE_FILE);
-	Bytes.writeU16BE(file, 4, u16(tables.length));
+	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(size);
+	Bytes.writeU32BE(bytes, 0, TRUE_TYPE_FILE);
+	Bytes.writeU16BE(bytes, 4, u16(tables.length));
 	i64 entry = FILE_START;
 	i64 start = FILE_START + tables.length * TABLE_ENTRY;
 	for each in tables {
 		var (tag, table) = each;
 		i64 length = CFDataGetLength(table);
-		tag.copyIntoRange(file, entry);
-		Bytes.writeU32BE(file, entry + 8, u32(start));
-		Bytes.writeU32BE(file, entry + 12, u32(length));
-		CFDataGetBytePtr(table).copyBytesAt(0, file.subrange(start, length));
+		tag.copyIntoRange(bytes, entry);
+		Bytes.writeU32BE(bytes, entry + 8, u32(start));
+		Bytes.writeU32BE(bytes, entry + 12, u32(length));
+		CFDataGetBytePtr(table).copyBytesAt(0, bytes.subrange(start, length));
 		entry += TABLE_ENTRY;
 		start += length;
 	}
-	return file;
+	return bytes;
 }
 
-/// Where the axes of `family` are for a text of `weight` with the letters for the size `cut`.
-public Vector<(string, f64)> installedAxes(string family, f64 weight, f64 cut) {
-	if (family == MONO) {
+/// Where the axes of `file` are for a text of `weight` with the letters for the size `cut`.
+public Vector<(string, f64)> installedAxes(string file, f64 weight, f64 cut) {
+	if (file == MONO) {
 		WeightAxes own = axesAt([
 			WeightAxes(300.0, 294.673, 294.673), WeightAxes(400.0, 400.0, 324.334), WeightAxes(500.0, 483.535, 320.702), WeightAxes(600.0, 571.307, 324.939),
 			WeightAxes(700.0, 683.293, 335.835), WeightAxes(800.0, 900.0, 294.673),

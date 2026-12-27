@@ -2,17 +2,17 @@
 
 import Library.Fonts.FontFamily;
 
-/// The family of a theme for this system, as a font that `readInstalledFont` can read, or null if there is none.
-public FontSource? installedFont(string? _onApple, string? _onWindows, string? _onAndroid, string? _onLinux) {
+/// The family of a theme for this system, with files that `readInstalledFont` can read, or null if there is none.
+public FontFamily? installedFamily(string? _onApple, string? _onWindows, string? _onAndroid, string? _onLinux) {
 	return null;
 }
 
-/// The font `family` as a TrueType file.
-public MemoryRange<u8> readInstalledFont(string family) {
-	throw FormatError(f"{family} can't be read on this system");
+/// The font `file` of a family from `installedFamily` as a TrueType file.
+public MemoryRange<u8> readInstalledFont(string file) {
+	throw FormatError(f"{file} can't be read on this system");
 }
 
-/// Where the axes of `family` are for a text of `weight` with the letters for the size `cut`.
-public Vector<(string, f64)> installedAxes(string _family, f64 weight, f64 cut) {
+/// Where the axes of `file` are for a text of `weight` with the letters for the size `cut`.
+public Vector<(string, f64)> installedAxes(string _file, f64 weight, f64 cut) {
 	return [("wght", weight), ("opsz", cut)];
 }

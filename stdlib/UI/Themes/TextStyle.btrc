@@ -46,7 +46,7 @@ public class Typeface {
 	/// Without any, the shipped font gets the original's weight and nothing more.
 	public const Vector<Fit> fits;
 	/// The one of these families that the system here has and that can be read, or null.
-	public const FontSource? installed;
+	public const FontFamily? installed;
 
 	public Typeface(FontFamily shipped, string? onApple = null, string? onWindows = null, string? onAndroid = null, string? onLinux = null, f64 size = 1.0, f64? ascent = null, f64? descent = null, f64? cut = null, Vector<Fit>? fits = null) {
 		self.shipped = shipped;
@@ -59,7 +59,7 @@ public class Typeface {
 		self.descent = descent;
 		self.cut = cut;
 		self.fits = fits == null ? [] : fits;
-		self.installed = installedFont(onApple, onWindows, onAndroid, onLinux);
+		self.installed = installedFamily(onApple, onWindows, onAndroid, onLinux);
 	}
 
 	/// What the shipped font needs for a text of `weight` and `size`.
