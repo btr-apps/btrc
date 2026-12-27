@@ -1,0 +1,145 @@
+//! DomQuestion: the question of a window, as a dialog of the page.
+
+import Library.UI.Backends.{DomControls, DomStyle};
+import Library.UI.Question;
+import Library.UI.RawDom;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.Session;
+
+const string QUESTION_CLASS = "question";
+const string QUESTION_TITLE = "question-title";
+const string QUESTION_TEXT = "question-text";
+
+/// What a question looks like. A browser has no look for one, so it has the colors and the font of the page. The answers stand beside each
+/// other with the last one at the end, and in a narrow page above each other with the last one on top.
+string questionRules() {
+	return string.join([
+		"dialog.question{width:380px;max-width:calc(100vw - 32px);max-height:calc(100dvh - 32px);margin:auto;padding:20px;overflow:auto;border:1px solid transparent;border-radius:14px;background:var(--ink1);color:var(--ink3);box-shadow:0 12px 40px #0006}",
+		".question::backdrop{background:#0000004d}",
+		".question h2{margin:0;font:inherit;font-size:1.1em;font-weight:600;overflow-wrap:anywhere}",
+		".question p{margin:.5em 0 0;color:var(--ink4);white-space:pre-wrap;overflow-wrap:anywhere;-webkit-user-select:text;user-select:text;cursor:auto}",
+		".answers{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;margin-top:20px}",
+		".answers button{min-width:5rem;min-height:2rem;padding:0 14px;font:inherit;touch-action:manipulation}",
+		"@media (pointer:coarse){.answers button{min-height:2.75rem}}",
+		"@media (max-width:480px){.answers{flex-direction:column-reverse}}",
+		"@media (forced-colors:none){.answers button{appearance:none;-webkit-appearance:none;border:1px solid var(--line);border-radius:8px;background:var(--ink1);color:var(--ink3)}",
+		f".answers button.usual\{border-color:transparent;background:var(--ink5);color:var(--ink6)\}.answers button.danger\{border-color:transparent;background:var(--ink8);color:{bothOf(Ink.AccentForeground)}\}",
+		"@media (hover:hover){.answers button:hover{box-shadow:inset 0 0 0 100vmax color-mix(in srgb,currentColor 8%,transparent)}}",
+		".answers button:active{box-shadow:inset 0 0 0 100vmax color-mix(in srgb,currentColor 18%,transparent)}}",
+	], "");
+}
+
+/// The question that the page shows, if any. The browser presses the button that has the keys, and tells of Escape and of the gesture that
+/// goes back with `cancel`.
+class DomQuestion {
+	private const Element root;
+	private Element? dialog = null;
+	private Question? asked = null;
+
+	DomQuestion(Element root) {
+		self.root = root;
+	}
+
+	/// Shows `question` over the page. The keys are at the answer that Return gives, or at the one that cancels if Return gives none.
+	void show(Question question) {
+		self.close();
+		Element dialog = makeBox("dialog", QUESTION_CLASS, "alertdialog");
+		self.addText(dialog, "h2", QUESTION_TITLE, "aria-labelledby", question.title);
+		if (!question.text.isEmpty) {
+			self.addText(dialog, "p", QUESTION_TEXT, "aria-describedby", question.text);
+		}
+		Element answers = makeBox("div", "answers");
+		i64 first = question.usualPlace || question.cancelPlace || 0;
+		for (i64 place = 0; place < question.answers.length; place += 1) {
+			Answer answer = question.answers[place];
+			bool isUsual = question.usualPlace == place;
+			Element button = makeBox("button", isUsual ? "usual" : answer.role == AnswerRole.Destroys ? "danger" : "");
+			HTMLInputElement_setType(button, "button");
+			HTMLInputElement_setValue(button, f"{place}");
+			Node_setTextContent(button, answer.label);
+			if (place == first) {
+				Element_setAttribute(button, "autofocus", "");
+			}
+			Node_appendChild(answers, button);
+		}
+		Node_appendChild(dialog, answers);
+		Node_appendChild(self.root, dialog);
+		self.dialog = dialog;
+		self.asked = question;
+		HTMLDialogElement_showModal(dialog);
+	}
+
+	private void addText(Element dialog, string tag, string id, string says, string text) {
+		Element made = makeElement(tag);
+		Element_setId(made, id);
+		Node_setTextContent(made, text);
+		Element_setAttribute(dialog, says, id);
+		Node_appendChild(dialog, made);
+	}
+
+	/// Puts the question in front of a dialog of the app that has opened after it.
+	void raise() {
+		Element? dialog = self.dialog;
+		if (dialog != null) {
+			HTMLDialogElement_close(dialog);
+			HTMLDialogElement_showModal(dialog);
+		}
+	}
+
+	/// Handles `event` of this `type` if it's in the question, and returns whether it is.
+	bool hears(UISession session, string type, Event event) {
+		Element? dialog = self.dialog;
+		Question? asked = self.asked;
+		if (dialog == null || asked == null) {
+			return false;
+		}
+		Element? target = Event_target(event);
+		if (target == null || Element_closest(target, "." + QUESTION_CLASS) == null) {
+			return false;
+		}
+		Element? button = Element_closest(target, "button");
+		switch (type) {
+			case "click":
+				if (button != null) {
+					asked.answer(HTMLInputElement_value(button).parseI64() || -1);
+					session.finishInput();
+				}
+			case "cancel":
+				Event_preventDefault(event);
+				asked.leave();
+				session.finishInput();
+			case "close":
+				// Chrome closes a dialog with the second Escape, whatever the page says to the first. One without a way out opens again.
+				if (!HTMLDialogElement_open(dialog)) {
+					if (!asked.leave()) {
+						HTMLDialogElement_showModal(dialog);
+					}
+					session.finishInput();
+				}
+			case "keydown":
+				bool isReturn = KeyboardEvent_key(event) == "Enter";
+				if (isReturn && KeyboardEvent_repeat(event)) {
+					// The key that has asked the question is still down, and must not answer it.
+					Event_preventDefault(event);
+				} else if (isReturn && button == null) {
+					asked.answer(asked.usualPlace || -1);
+					session.finishInput();
+				}
+			default:
+		}
+		return true;
+	}
+
+	/// Takes the question away. The browser gives the keys back to what had them.
+	@noThrow void close() {
+		Element? dialog = self.dialog;
+		self.dialog = null;
+		self.asked = null;
+		try {
+			if (dialog != null) {
+				HTMLDialogElement_close(dialog);
+				Element_remove(dialog);
+			}
+		} catch (IError ignored) {}
+	}
+}

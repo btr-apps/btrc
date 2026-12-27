@@ -373,7 +373,7 @@ public class LookWindow {
 	private void places(Checks seen, bool isHighContrast = false) {
 		Vector<ControlKind>? weak = self.weakLines;
 		if (weak != null) {
-			seen.places(isHighContrast ? [] : weak);
+			seen.places(isHighContrast ? [] : weak, isHighContrast);
 		}
 	}
 

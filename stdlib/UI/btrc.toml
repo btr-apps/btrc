@@ -69,7 +69,7 @@ os = ["linux"]
 modules = [
 	"Backends/QtApplication.btrc", "Backends/QtBackend.btrc", "Backends/QtControls.btrc", "Backends/QtInput.btrc",
 	"Backends/QtKeys.btrc", "Backends/QtLook.btrc", "Backends/QtMenus.btrc", "Backends/QtPeers.btrc",
-	"Backends/QtPictures.btrc", "Backends/QtText.btrc", "Backends/QtWindow.btrc", "Backends/QtWords.btrc",
+	"Backends/QtPictures.btrc", "Backends/QtQuestion.btrc", "Backends/QtText.btrc", "Backends/QtWindow.btrc", "Backends/QtWords.btrc",
 	"Services/QtServices.btrc",
 ]
 
@@ -93,7 +93,8 @@ os = ["web"]
 modules = [
 	"Backends/DomBackend.btrc", "Backends/DomControls.btrc", "Backends/DomDrawing.btrc", "Backends/DomFrames.btrc",
 	"Backends/DomInput.btrc", "Backends/DomItems.btrc", "Backends/DomJobs.btrc", "Backends/DomKeys.btrc", "Backends/DomLook.btrc",
-	"Backends/DomPeers.btrc", "Backends/DomStyle.btrc", "Backends/DomText.btrc", "Backends/DomWindow.btrc",
+	"Backends/DomPeers.btrc", "Backends/DomQuestion.btrc", "Backends/DomStyle.btrc", "Backends/DomText.btrc",
+	"Backends/DomTitle.btrc", "Backends/DomWindow.btrc",
 	"Services/WebFiles.btrc", "Services/WebMenu.btrc", "Services/WebPromise.btrc", "Services/WebServices.btrc",
 ]
 
@@ -106,8 +107,8 @@ file = "Backends/GtkApplication.btrc"
 os = ["linux"]
 modules = [
 	"Backends/GtkBackend.btrc", "Backends/GtkCapture.btrc", "Backends/GtkControls.btrc", "Backends/GtkDrawing.btrc",
-	"Backends/GtkFrames.btrc", "Backends/GtkInput.btrc", "Backends/GtkInstance.btrc", "Backends/GtkKeys.btrc", "Backends/GtkLibrary.btrc", "Backends/GtkLooks.btrc",
-	"Backends/GtkPeers.btrc", "Backends/GtkPlacing.btrc", "Backends/GtkProgram.btrc", "Backends/GtkReader.btrc", "Backends/GtkRows.btrc", "Backends/GtkSheet.btrc", "Backends/GtkSignals.btrc",
+	"Backends/GtkFrames.btrc", "Backends/GtkIcons.btrc", "Backends/GtkInput.btrc", "Backends/GtkInstance.btrc", "Backends/GtkKeys.btrc", "Backends/GtkLibrary.btrc", "Backends/GtkLooks.btrc",
+	"Backends/GtkPeers.btrc", "Backends/GtkPlacing.btrc", "Backends/GtkProgram.btrc", "Backends/GtkQuestion.btrc", "Backends/GtkReader.btrc", "Backends/GtkRows.btrc", "Backends/GtkSheet.btrc", "Backends/GtkSignals.btrc",
 	"Backends/GtkSliders.btrc", "Backends/GtkText.btrc",
 	"Backends/GtkWindow.btrc", "Services/GtkServices.btrc",
 ]
@@ -811,62 +812,28 @@ methods = [
 [[platform.modules]]
 os = ["windows"]
 modules = [
-	"Backends/Win32Answers.btrc",
-	"Backends/Win32AppIcon.btrc",
-	"Backends/Win32Areas.btrc",
-	"Backends/Win32Backend.btrc",
-	"Backends/Win32Capture.btrc",
-	"Backends/Win32Constants.btrc",
-	"Backends/Win32ControlLook.btrc",
-	"Backends/Win32Controls.btrc",
-	"Backends/Win32Drawing.btrc",
-	"Backends/Win32Element.btrc",
-	"Backends/Win32FieldPrint.btrc",
-	"Backends/Win32Frames.btrc",
-	"Backends/Win32Input.btrc",
-	"Backends/Win32Keys.btrc",
-	"Backends/Win32Look.btrc",
-	"Backends/Win32Menus.btrc",
-	"Backends/Win32Palette.btrc",
-	"Backends/Win32Peers.btrc",
-	"Backends/Win32Picture.btrc",
-	"Backends/Win32Placed.btrc",
-	"Backends/Win32Program.btrc",
-	"Backends/Win32Read.btrc",
-	"Backends/Win32Reader.btrc",
-	"Backends/Win32Reading.btrc",
-	"Backends/Win32Scroll.btrc",
-	"Backends/Win32Taskbar.btrc",
-	"Backends/Win32Text.btrc",
-	"Backends/Win32TextLayout.btrc",
-	"Backends/Win32Views.btrc",
-	"Backends/Win32Window.btrc",
-	"Backends/Win32WindowMenus.btrc",
-	"Backends/Win32Words.btrc",
-	"Services/Win32FileDialog.btrc",
-	"Services/Win32Services.btrc",
-	"Services/Win32Tray.btrc",
+	"Backends/Win32Answers.btrc", "Backends/Win32AppIcon.btrc", "Backends/Win32Areas.btrc", "Backends/Win32Backend.btrc",
+	"Backends/Win32Capture.btrc", "Backends/Win32Constants.btrc", "Backends/Win32ControlLook.btrc", "Backends/Win32Controls.btrc",
+	"Backends/Win32Drawing.btrc", "Backends/Win32Element.btrc", "Backends/Win32FieldPrint.btrc", "Backends/Win32Fields.btrc",
+	"Backends/Win32Fonts.btrc", "Backends/Win32Frames.btrc", "Backends/Win32Input.btrc", "Backends/Win32Keys.btrc",
+	"Backends/Win32Look.btrc", "Backends/Win32Menus.btrc", "Backends/Win32Palette.btrc", "Backends/Win32Peers.btrc",
+	"Backends/Win32Picture.btrc", "Backends/Win32Placed.btrc", "Backends/Win32Pointer.btrc", "Backends/Win32Program.btrc",
+	"Backends/Win32Question.btrc", "Backends/Win32Read.btrc", "Backends/Win32Reader.btrc", "Backends/Win32Reading.btrc",
+	"Backends/Win32Scroll.btrc", "Backends/Win32Taskbar.btrc", "Backends/Win32Text.btrc", "Backends/Win32TextAreas.btrc",
+	"Backends/Win32TextLayout.btrc", "Backends/Win32Told.btrc", "Backends/Win32Touch.btrc", "Backends/Win32Views.btrc",
+	"Backends/Win32Window.btrc", "Backends/Win32WindowMenus.btrc", "Backends/Win32Words.btrc", "Services/Win32FileDialog.btrc",
+	"Services/Win32Services.btrc", "Services/Win32Tray.btrc",
 ]
 
 # WinUI 3, which an app of Windows has only if it says `useWinUI()`. Its classes are in the package `Library.UI.WinUI`.
 [[platform.modules]]
 os = ["windows"]
 modules = [
-	"Backends/WinUIAccent.btrc",
-	"Backends/WinUIAnswers.btrc",
-	"Backends/WinUIApplication.btrc",
-	"Backends/WinUIBackend.btrc",
-	"Backends/WinUIBar.btrc",
-	"Backends/WinUIControls.btrc",
-	"Backends/WinUIInput.btrc",
-	"Backends/WinUILook.btrc",
-	"Backends/WinUIMeasures.btrc",
-	"Backends/WinUIMenus.btrc",
-	"Backends/WinUIPeers.btrc",
-	"Backends/WinUIPictures.btrc",
-	"Backends/WinUIReading.btrc",
-	"Backends/WinUISliders.btrc",
-	"Backends/WinUIViews.btrc",
+	"Backends/WinUIAccent.btrc", "Backends/WinUIAnswers.btrc", "Backends/WinUIApplication.btrc", "Backends/WinUIBackend.btrc",
+	"Backends/WinUIBar.btrc", "Backends/WinUIControls.btrc", "Backends/WinUIFields.btrc", "Backends/WinUIFonts.btrc",
+	"Backends/WinUIInput.btrc", "Backends/WinUILook.btrc", "Backends/WinUIMeasures.btrc", "Backends/WinUIMenuButtons.btrc",
+	"Backends/WinUIMenus.btrc", "Backends/WinUIPeers.btrc", "Backends/WinUIPictures.btrc", "Backends/WinUIQuestion.btrc",
+	"Backends/WinUIReading.btrc", "Backends/WinUIScrolling.btrc", "Backends/WinUISliders.btrc", "Backends/WinUIViews.btrc",
 	"Backends/WinUIWindow.btrc",
 ]
 
@@ -913,7 +880,7 @@ symbols = [
 	"Event.target", "Event.timeStamp", "Event.type", "EventTarget.constructor", "EventTarget.dispatchEvent", "FileList.item",
 	"FileList.length", "HTMLAnchorElement.setDownload", "HTMLAnchorElement.setHref", "HTMLCanvasElement.getContext",
 	"HTMLCanvasElement.setHeight", "HTMLCanvasElement.setWidth", "HTMLCanvasElement.width", "HTMLDialogElement.close",
-	"HTMLDialogElement.showModal", "HTMLElement.blur", "HTMLElement.click", "HTMLElement.focus", "HTMLElement.hidePopover",
+	"HTMLDialogElement.open", "HTMLDialogElement.showModal", "HTMLElement.blur", "HTMLElement.click", "HTMLElement.focus", "HTMLElement.hidePopover",
 	"HTMLElement.offsetHeight", "HTMLElement.offsetWidth", "HTMLElement.setStyle", "HTMLElement.setTabIndex",
 	"HTMLElement.showPopover", "HTMLInputElement.checked", "HTMLInputElement.files", "HTMLInputElement.setAccept",
 	"HTMLInputElement.setChecked", "HTMLInputElement.setDisabled", "HTMLInputElement.setMax", "HTMLInputElement.setMin",
@@ -922,7 +889,7 @@ symbols = [
 	"HTMLLabelElement.setHtmlFor", "HTMLMeterElement.setHigh", "HTMLMeterElement.setMax", "HTMLMeterElement.setMin",
 	"HTMLMeterElement.setValue", "HTMLNumberedElement.setAttribute", "HTMLNumberedElement.style", "HTMLProgressElement.setMax", "HTMLProgressElement.setValue",
 	"HTMLSelectElement.selectedIndex", "HTMLSelectElement.setSelectedIndex", "ImageData.constructor", "JSON.parse",
-	"KeyboardEvent.code", "KeyboardEvent.key", "MediaQueryList.matches", "MessageChannel.constructor", "MessageChannel.port1",
+	"KeyboardEvent.code", "KeyboardEvent.key", "KeyboardEvent.repeat", "MediaQueryList.matches", "MessageChannel.constructor", "MessageChannel.port1",
 	"MessageChannel.port2", "MessagePort.postMessage", "MessagePort.start", "Navigator.clipboard", "Navigator.platform",
 	"Navigator.userAgent", "Node.appendChild", "Node.cloneNode", "Node.insertBefore", "Node.replaceChild",
 	"Node.setTextContent", "PointerEvent.altKey", "PointerEvent.button", "PointerEvent.clientX", "PointerEvent.clientY",

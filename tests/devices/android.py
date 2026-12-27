@@ -365,6 +365,8 @@ class Emulator(Device):
     def app(self, apk: Path, arguments: list[str], timeout: float, there: str, streams: Streams) -> int:
         """Installs an app, runs it until its process ends, and takes it off again."""
         name = subprocess.run([self.parts["build-tools"] / "aapt2", "dump", "packagename", apk], check=True, capture_output=True, text=True).stdout.strip()
+        # A previous run may have left this package signed with another key.
+        self.adb("uninstall", name, check=False)
         self.adb("install", "-r", "-t", "-g", apk)  # with -g it has every right that its manifest names
         try:
             for right in re.findall(r"(android\.permission\.\w+): granted=", self.adb("shell", "dumpsys", "package", name) if self.refuses else ""):

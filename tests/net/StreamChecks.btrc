@@ -1,0 +1,158 @@
+//! Reads the bodies of answers while they come: slowly, in part, into a file, and beside other requests. Reads those of requests while they are sent.
+
+import Library.Core.Concurrency.Atomic;
+import Library.Crypto.X509Certificate;
+import Library.Net.{HTTP, HTTPBody, HTTPClient, HTTPFraming, HTTPResponseStream, HTTPServer, TLSConfig};
+import Library.System.{Directory, File, Path};
+import Library.Testing.Expect;
+import NetChecks.LoadChecks;
+import NetChecks.Report;
+
+const i64 PIECE_BYTES = 100000;
+const i64 OTHER_REQUESTS = 50;
+
+/// Reads the rest of a large body from `at` on, and looks at every byte.
+void readRest(HTTPResponseStream answer, i64 at, i64 length) {
+	MemoryRange<u8> piece = MemoryRange.allocate<u8>(PIECE_BYTES);
+	i64 place = at;
+	i64 count = answer.read(piece);
+	while (count > 0) {
+		Expect.isTrue(isBody(piece.sliceTo(count), place), f"other bytes from {place} on");
+		place += count;
+		count = answer.read(piece);
+	}
+	Expect.equal(place, length);
+	Expect.equal(answer.received, length);
+	Expect.equal(answer.read(piece), 0);
+}
+
+/// Begins to read a large body, asks for much else, and then reads the rest.
+void readsSlowly(HTTPClient client, string url, i64 length) {
+	HTTPResponseStream answer = client.open(HTTPMethod.Get, f"{url}/files/large");
+	try {
+		Expect.equal(answer.statusCode, 200);
+		Expect.equal(answer.length || -1, length);
+		MemoryRange<u8> first = MemoryRange.allocate<u8>(1000);
+		i64 count = answer.read(first);
+		Expect.isTrue(count > 0 && isBody(first.sliceTo(count), 0), f"{count} bytes");
+		for (i64 i = 0; i < OTHER_REQUESTS; i += 1) {
+			Expect.equal(client.get(f"{url}/files/small").bodyText(), "small");
+		}
+		readRest(answer, count, length);
+	} finally {
+		answer.close();
+	}
+}
+
+/// Closes an answer after its first bytes. The client goes on with the next request.
+void leaves(HTTPClient client, string url) {
+	HTTPResponseStream answer = client.open(HTTPMethod.Get, f"{url}/files/large");
+	try {
+		Expect.equal(answer.read(MemoryRange.allocate<u8>(10)), 10);
+	} finally {
+		answer.close();
+	}
+	Expect.equal(client.get(f"{url}/files/small").bodyText(), "small");
+}
+
+/// Downloads a file once in full and once until half of it is there.
+void downloads(HTTPClient client, string url, i64 length) {
+	string folder = Directory.makeTempDir("net_download_");
+	try {
+		string path = Path.join(folder, "got");
+		Expect.isFalse(client.download(f"{url}/files/large", path, (done, all) => done < (all || 0) / 2));
+		Expect.equal(Directory.list(folder).length, 0);
+		Expect.isTrue(client.download(f"{url}/files/large", path));
+		Expect.equal(Directory.list(folder).length, 1);
+		MemoryRange<u8> got = File.readBytes(path);
+		Expect.equal(got.length, length);
+		Expect.isTrue(isBody(got, 0), "the file has other bytes");
+		Expect.throws(() => {
+			client.download(f"{url}/files/none", path);
+		}, "404");
+		Expect.equal(File.readBytes(path).length, length);
+	} finally {
+		Directory.removeAll(folder);
+	}
+}
+
+/// The bytes of a large body, without saying how many they are.
+class Unmeasured implements IHTTPBody {
+	private const i64 size;
+	private const bool isShort;
+	private i64 at = 0;
+
+	/// With `isShort` it says that there's one byte more.
+	Unmeasured(i64 size, bool isShort = false) {
+		self.size = size;
+		self.isShort = isShort;
+	}
+
+	public i64? length { get => self.isShort ? self.size + 1 : null; }
+
+	public i64 read(MemoryRange<u8> into) {
+		// Pieces of different lengths, so that chunks and frames of all kinds come out.
+		i64 count = Math.min(self.size - self.at, Math.min(into.length, 1 + self.at % PIECE_BYTES));
+		fillBody(into.sliceTo(count), self.at);
+		self.at += count;
+		return count;
+	}
+
+	public bool startAgain() {
+		return false;
+	}
+}
+
+/// Sends a file and a body of unknown length, breaks one off, and tries some that the server refuses or sends elsewhere.
+void uploads(HTTPClient client, string url, string path, i64 length) {
+	Atomic<i64> last = Atomic<i64>(0);
+	HTTPResponse? answer = client.upload(f"{url}/look", path, (done, all) => {
+		last.set(done);
+		return all == length;
+	}, method = HTTPMethod.Post);
+	Expect.equal(answer?.bodyText(), f"{length} true");
+	Expect.equal(last.get(), length);
+	Expect.isTrue(client.upload(f"{url}/look", path, (done, all) => done < length / 2, method = HTTPMethod.Post) == null);
+
+	HTTPResponseStream looked = client.open(HTTPMethod.Post, f"{url}/look", from = Unmeasured(length));
+	try {
+		Expect.equal(string.fromBytes(looked.readAll(100)), f"{length} true");
+	} finally {
+		looked.close();
+	}
+	Expect.throws(() => {
+		client.open(HTTPMethod.Post, f"{url}/look", from = Unmeasured(length, true)).close();
+	}, "the body of a request is shorter than it said");
+
+	HTTPResponse? refused = client.upload(f"{url}/none", path);
+	Expect.isTrue(refused != null && refused.statusCode == 404);
+	Expect.equal(client.upload(f"{url}/moved", path, method = HTTPMethod.Post)?.bodyText(), f"{length} true");
+	Expect.throws(() => {
+		client.open(HTTPMethod.Post, f"{url}/moved", from = Unmeasured(length)).close();
+	}, "its body can't be read twice");
+	Expect.equal(client.get(f"{url}/files/small").bodyText(), "small");
+}
+
+void streams(HTTPServer server, HTTPClient client, string url, string path, i64 length) {
+	readsSlowly(client, url, length);
+	leaves(client, url);
+	downloads(client, url, length);
+	uploads(client, url, path, length);
+	client.stop();
+	server.stop(LIMIT_MS);
+}
+
+public void checkStreams(Report report, i64 megabytes) {
+	i64 length = megabytes * MEGABYTE;
+	report.check(f"client: {megabytes} MB read as they come over HTTP/1.1", () => withLarge(length, (routes, path) => {
+		HTTPServer server = HTTPServer.start(ownAddress(false), routes);
+		streams(server, HTTPClient(), f"http://{server.address}", path, length);
+	}));
+	report.check(f"client: {megabytes} MB read as they come over HTTP/2 and TLS", () => withLarge(length, (routes, path) => {
+		string certificate = File.readText(CERTIFICATE);
+		HTTPServer server = HTTPServer.start(ownAddress(false), routes, tls = TLSServerConfig.fromPEMFiles(CERTIFICATE, KEY));
+		HTTPClientConfig config = HTTPClientConfig();
+		config.pinnedRootsDER = [X509Certificate.parsePEMBundle(certificate)[0].rawDER];
+		streams(server, HTTPClient(config), f"https://localhost:{server.address.port}", path, length);
+	}));
+}

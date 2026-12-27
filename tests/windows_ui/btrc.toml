@@ -1,7 +1,7 @@
-# A settings window of Win32 that uses itself as a person does. tests/test_ui_windows.py runs it.
+# A window of Win32 with the icon of its app. tests/test_ui_windows.py runs it.
 [package]
 name = "WindowsUI"
-stdlib = ["Library.Commands", "Library.Core", "Library.Interop.Windows", "Library.UI"]
+stdlib = ["Library.Core", "Library.Interop.Windows", "Library.UI"]
 
 [app]
 name = "Windows UI"
@@ -13,24 +13,12 @@ icon = "icon.png"
 module = "WindowsUI.Raw"
 os = ["windows"]
 sdk-header = ["windows.h", "winuser.h"]
-symbols = [
-	"FindWindowExW", "PostMessageW", "GetClientRect", "GetGUIThreadInfo", "GetCurrentProcessId", "GetWindowThreadProcessId",
-	"GetWindowTextLengthW", "GetWindowTextW", "SendMessageW", "GetClassNameW", "PeekMessageW", "RECT", "GUITHREADINFO", "MSG",
-]
+symbols = ["FindWindowExW", "PostMessageW", "GetCurrentProcessId", "GetWindowThreadProcessId", "SendMessageW"]
 
 [native.bindings.resources]
 HWND = { ownership = "borrowed", nullable = false, send = true }
 
-[native.bindings.fields]
-cbSize = "size"
-
 [native.bindings.overrides]
 SendMessageW = { status = "none" }
-PeekMessageW = { status = "none", blocking = "", parameters = { arg0 = "handle:MSG", arg1 = "null" } }
 FindWindowExW = { status = "none", result = "nullable_handle:HWND", parameters = { arg0 = "nullable", arg1 = "nullable", arg2 = "wide_text", arg3 = "nullable_wide_text" } }
-GetClientRect = { parameters = { arg1 = "out" } }
-GetGUIThreadInfo = { parameters = { arg1 = "handle:GUITHREADINFO" } }
 GetWindowThreadProcessId = { status = "none", parameters = { arg1 = "raw_buffer" } }
-GetWindowTextLengthW = { status = "none" }
-GetWindowTextW = { status = "none", parameters = { arg1 = "buffer:arg2" } }
-GetClassNameW = { status = "none", parameters = { arg1 = "buffer:arg2" } }

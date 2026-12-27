@@ -99,6 +99,9 @@ class Win32Frames {
 	/// Whether the window is minimized.
 	bool isPaused { get; private set; } = false;
 
+	/// How long a refresh of the display takes, in nanoseconds.
+	i64 period { get => Math.max(1, self.link.period.get()); }
+
 	/// Posts to `bell`, with `number`. `rate` is that of the display, in refreshes a second.
 	Win32Frames(HWND bell, u64 number, f64 rate) {
 		RefreshLink link = RefreshLink(bell, number, rate);
@@ -141,7 +144,7 @@ class Win32Frames {
 	/// When a person sees the picture that is drawn now, on the clock of `Clock.monotonicNanos`. Pictures that follow each other are whole
 	/// periods apart, however late each message comes, so what moves does it evenly.
 	i64 seenAt() {
-		i64 period = Math.max(1, self.link.period.get());
+		i64 period = self.period;
 		i64 next = Clock.monotonicNanos() + period;
 		i64 since = next - self.lastSeen;
 		i64 steps = Math.max(1, (since + period / 2) / period);

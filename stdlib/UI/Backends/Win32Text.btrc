@@ -5,7 +5,7 @@
 import Library.Core.Bytes.ASCII;
 import Library.Core.Collections.{Handle, HandleMap};
 import Library.Interop.Windows.WideString;
-import Library.UI.Backends.{Win32Constants, Win32TextLayout};
+import Library.UI.Backends.{Win32Constants, Win32Fonts, Win32TextAreas, Win32TextLayout};
 import Library.Geometry.Rect;
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
@@ -13,7 +13,7 @@ import Library.UI.Inspection;
 import Library.UI.Layout.TextMeasurer;
 import Library.UI.Win32.{RawDirectWrite, RawWin32};
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.ViewTree;
+import Library.UI.Tree.{NodeMenu, ValueText, ViewTree};
 import Library.UI.View.View;
 
 const GUID IID_IDWriteFactory = GUID(0xb859ee5a, 0xd838, 0x4b5b, [0xa2, 0xe8, 0x1a, 0xdc, 0x7d, 0x93, 0xdb, 0x48]);
@@ -35,6 +35,8 @@ const f64 TEXT_UNTIL = 20.0;
 const f64 CONTROL_HEIGHT = 32.0;
 const f64 LEAST_BUTTON = 80.0;
 const f64 SWITCH_WIDTH = 40.0;
+/// How wide a slider is that stands for a knob, since Windows has none.
+const f64 KNOB_WIDTH = 72.0;
 const f64 SWITCH_HEIGHT = 20.0;
 const f64 ICON_GAP = 8.0;
 /// How large the arrow of a picker is.
@@ -55,15 +57,20 @@ class SystemFont {
 	const IDWriteTextFormat format;
 	/// What stands at the end of a text that is cut off.
 	const IDWriteInlineObject ellipsis;
-	/// How high one line of it is.
+	/// How high one line of it is, and how far below its top the letters stand.
 	const f64 lineHeight;
+	const f64 baseline;
+	/// How its texts are shaped, or null for the font's own way.
+	const IDWriteTypography? features;
 
-	SystemFont(IDWriteFactory factory, string family, f64 size, i32 weight, bool isForSigns = false) {
+	/// `fonts` has the family when Windows hasn't.
+	SystemFont(IDWriteFactory factory, FontCollection? fonts, string family, f64 size, i32 weight, bool isForSigns = false, bool hasEqualDigits = false) {
 		self.isForSigns = isForSigns;
+		self.features = hasEqualDigits ? equalDigits(factory) : null;
 		self.family = family;
 		self.size = size;
 		self.weight = weight;
-		IDWriteTextFormat format = IDWriteFactory_CreateTextFormat(factory, utf8ToWideNullTerminated(family), weight, DWRITE_STYLE_NORMAL, DWRITE_STRETCH_NORMAL, f32(size), utf8ToWideNullTerminated(""));
+		IDWriteTextFormat format = IDWriteFactory_CreateTextFormat(factory, utf8ToWideNullTerminated(family), fonts, weight, DWRITE_STYLE_NORMAL, DWRITE_STRETCH_NORMAL, f32(size), utf8ToWideNullTerminated(""));
 		// A label of Windows has lines of whole pixels, each as high as the font, and no room between them. So lines are evenly far
 		// apart, and the leading is 0.
 		TextLayout line = TextLayout.of(factory, utf8ToWideNullTerminated("x").sliceTo(1), format);
@@ -75,7 +82,33 @@ class SystemFont {
 		self.format = format;
 		self.ellipsis = IDWriteFactory_CreateEllipsisTrimmingSign(factory, format);
 		self.lineHeight = lineHeight;
+		self.baseline = f64(about[0].baseline);
 	}
+
+	/// How high the text of a field is in one with the height `room`, and how far below the top of that it begins.
+	@realtime (f64, f64) placeInField(f64 room) {
+		f64 high = Math.min(room, Math.ceil(self.lineHeight) + 1.0);
+		return (high, Math.floor((room - high) * 0.5));
+	}
+}
+
+/// Shapes a text with digits that are equally wide. Windows leaves out what it does by itself for a text that says how it's shaped, so
+/// that is in it too: the kerning, and the forms of letters beside each other.
+IDWriteTypography equalDigits(IDWriteFactory factory) {
+	IDWriteTypography made = IDWriteFactory_CreateTypography(factory);
+	for name in ["tnum", "kern", "liga", "clig", "calt"] {
+		IDWriteTypography_AddFontFeature(made, DWRITE_FONT_FEATURE(featureNumber(name), 1));
+	}
+	return made;
+}
+
+/// The name of a feature as Windows takes it: four letters in one number, the first one lowest.
+i32 featureNumber(string name) {
+	i32 number = 0;
+	for (i64 i = 3; i >= 0; i -= 1) {
+		number = number << 8 | i32(name.byteAt(i));
+	}
+	return number;
 }
 
 struct KnownFont {
@@ -133,10 +166,17 @@ i32 codeOfIcon(IconKind icon) {
 	return code;
 }
 
+/// Whether one of `fonts` is of `family`.
+bool hasFamily(FontCollection fonts, string family) {
+	var (_index, exists) = IDWriteFontCollection_FindFamilyName(fonts, utf8ToWideNullTerminated(family));
+	return exists != 0;
+}
+
 /// The fonts of the program. Its texts have a few kinds, so a font is found by looking at all of them.
 class SystemFonts {
 	const IDWriteFactory factory;
-	private const IDWriteFontCollection known;
+	private const FontCollection known;
+	private const BroughtFonts brought = BroughtFonts();
 	/// Whether Windows has the font of Windows 11, which has another shape for small and for large texts.
 	private const bool isVariable;
 	private const string symbols;
@@ -151,16 +191,11 @@ class SystemFonts {
 
 	SystemFonts() {
 		IDWriteFactory factory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, IID_IDWriteFactory);
-		IDWriteFontCollection known = IDWriteFactory_GetSystemFontCollection(factory, 0);
+		FontCollection known = IDWriteFactory_GetSystemFontCollection(factory, 0);
 		self.factory = factory;
 		self.known = known;
-		self.isVariable = SystemFonts.has(known, VARIABLE_FONT);
-		self.symbols = SystemFonts.has(known, SYMBOL_FONT) ? SYMBOL_FONT : OLDER_SYMBOL_FONT;
-	}
-
-	private static bool has(IDWriteFontCollection known, string family) {
-		var (_index, exists) = IDWriteFontCollection_FindFamilyName(known, utf8ToWideNullTerminated(family));
-		return exists != 0;
+		self.isVariable = hasFamily(known, VARIABLE_FONT);
+		self.symbols = hasFamily(known, SYMBOL_FONT) ? SYMBOL_FONT : OLDER_SYMBOL_FONT;
 	}
 
 	/// `text` as DirectWrite sets it in `font`. Who keeps it calls `release`.
@@ -169,7 +204,12 @@ class SystemFonts {
 			self.units = MemoryRange.allocate<u16>(text.length * 2);
 		}
 		i64 length = writeWideText(text, self.units);
-		return TextLayout.of(self.factory, self.units.sliceTo(length), font.format);
+		TextLayout made = TextLayout.of(self.factory, self.units.sliceTo(length), font.format);
+		IDWriteTypography? features = font.features;
+		if (features != null) {
+			made.shapeWith(features, length);
+		}
+		return made;
 	}
 
 	/// The text with the character `code`, which is made once.
@@ -206,13 +246,23 @@ class SystemFonts {
 		f64 size = usual * self.textScale;
 		string family = !self.isVariable ? OLDER_TEXT_FONT : size < SMALL_UNTIL ? "Segoe UI Variable Small" : size < TEXT_UNTIL ? VARIABLE_FONT : "Segoe UI Variable Display";
 		string? own = wanted.family;
-		if (own != null && SystemFonts.has(self.known, own)) {
+		bool isKnown = own != null && hasFamily(self.known, own);
+		FontCollection? brought = own != null && !isKnown ? self.brought.having(own) : null;
+		if (own != null && (isKnown || brought != null)) {
 			family = own;
 		}
-		SystemFont made = SystemFont(self.factory, family, size, weight);
+		SystemFont made = SystemFont(self.factory, brought, family, size, weight, false, wanted.hasEqualDigits);
 		self.fonts.push(KnownFont(wanted, made));
 		return made;
 	}
+
+	/// Whether the app brings `family`, and Windows hasn't got it.
+	bool isBrought(string family) {
+		return !hasFamily(self.known, family) && self.brought.having(family) != null;
+	}
+
+	/// The font files that the app brings.
+	Vector<string> broughtPaths { get => self.brought.paths; }
 
 	SystemFont symbolsOf(f64 size) {
 		for font in self.symbolFonts {
@@ -220,7 +270,7 @@ class SystemFonts {
 				return font;
 			}
 		}
-		SystemFont made = SystemFont(self.factory, self.symbols, size, 400, true);
+		SystemFont made = SystemFont(self.factory, null, self.symbols, size, 400, true);
 		self.symbolFonts.push(made);
 		return made;
 	}
@@ -276,6 +326,7 @@ class SetText {
 	/// How wide its widest line is when only its own breaks count.
 	f64 naturalWidth { get; private set; } = 0.0;
 	private bool isTrimmed = false;
+	private TextAlign align = TextAlign.Start;
 
 	SetText(SystemFonts fonts, string text, SystemFont font) {
 		self.fonts = fonts;
@@ -308,6 +359,7 @@ class SetText {
 		self.width = f64(ENDLESS);
 		self.height = f64(ENDLESS);
 		self.isTrimmed = false;
+		self.align = TextAlign.Start;
 		self.measure();
 	}
 
@@ -318,14 +370,22 @@ class SetText {
 	}
 
 	i64 linesIn(f64 width) {
-		// Nothing breaks in a width that has room for the widest line.
-		f64 wanted = width >= self.naturalWidth ? f64(ENDLESS) : Math.max(1.0, width);
+		// Nothing breaks in a width that has room for the widest line. But lines that end somewhere need to know where.
+		f64 wanted = width >= self.naturalWidth && self.align == TextAlign.Start ? f64(ENDLESS) : Math.max(1.0, width);
 		if (wanted != self.width) {
 			self.layout.setWidth(wanted);
 			self.width = wanted;
 			self.lines = i64(self.layout.size.lineCount);
 		}
 		return self.lines;
+	}
+
+	/// Says where in their place the lines lie. The next `fit` puts them there.
+	void setAlign(TextAlign align) {
+		if (align != self.align) {
+			self.layout.setAlign(align);
+			self.align = align;
+		}
 	}
 
 	/// Breaks the text for a place of `width` by `height` with room for `most` lines, or 0 for as many as fit. What is too much is cut
@@ -351,6 +411,8 @@ class SetText {
 class Win32TextMeasurer implements ITextMeasurer {
 	private const HandleMap<View, SetText> texts = HandleMap<View, SetText>();
 	private const HandleMap<View, Vector<SetText>> parts = HandleMap<View, Vector<SetText>>();
+	/// What counts the lines of each field of several lines, whose text Windows breaks itself.
+	const HandleMap<View, AreaLines> areas = HandleMap<View, AreaLines>();
 	private const SystemFonts fonts;
 
 	Win32TextMeasurer(SystemFonts fonts) {
@@ -368,11 +430,12 @@ class Win32TextMeasurer implements ITextMeasurer {
 				string title = tree.titleOf(control);
 				f64 text = title.isEmpty ? 0.0 : self.setText(control, title, tree.fontOf(control)).naturalWidth;
 				f64 icon = tree.iconOf(control) == IconKind.None ? 0.0 : font.size + 2.0 + (title.isEmpty ? 0.0 : ICON_GAP);
-				return Size(title.isEmpty ? high : Math.max(LEAST_BUTTON, text + icon + 24.0), high);
-			case ControlKind.TextField, ControlKind.SearchField:
+				f64 arrow = opensMenu(tree, control) ? ICON_GAP + CHEVRON : 0.0;
+				return Size(title.isEmpty ? high + arrow : Math.max(LEAST_BUTTON, text + icon + arrow + 24.0), high);
+			case ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField:
 				return Size(180.0, high);
 			case ControlKind.Slider:
-				return Size(140.0, CONTROL_HEIGHT);
+				return Size(isKnob(tree, control) ? KNOB_WIDTH : 140.0, CONTROL_HEIGHT);
 			case ControlKind.Switch:
 				return Size(SWITCH_WIDTH, SWITCH_HEIGHT);
 			case ControlKind.Picker:
@@ -398,17 +461,35 @@ class Win32TextMeasurer implements ITextMeasurer {
 	}
 
 	@ui public TextExtent measure(Handle<View> label, string text, TextFont font) {
+		AreaLines? area = self.areas[label];
+		if (area != null) {
+			return area.measure(text, self.fonts.of(font));
+		}
 		SetText set = self.setText(label, text, font);
 		return TextExtent(set.naturalWidth, set.linesIn(f64(ENDLESS)), set.font.lineHeight);
 	}
 
-	/// Not said yet, so the views of a row are in its middle.
-	@ui public f64? baselineOf(ViewTree _tree, Handle<View> _control, f64 _height) {
-		return null;
+	/// A label has its text at the top, and the other controls have it in the middle. GDI writes that of a field, on whole pixels.
+	@ui public f64? baselineOf(ViewTree tree, Handle<View> control, f64 height) {
+		SystemFont font = self.fonts.of(tree.fontOf(control));
+		switch (tree.kindOf(control)) {
+			case ControlKind.Label:
+				return font.baseline;
+			case ControlKind.Button, ControlKind.Picker, ControlKind.SegmentedControl:
+				return (height - font.lineHeight) * 0.5 + font.baseline;
+			case ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField:
+				var (_high, top) = font.placeInField(height);
+				return top + Math.round(font.baseline);
+			case ControlKind.TextArea:
+				return AREA_DOWN + Math.round(font.baseline);
+			default:
+				return null;
+		}
 	}
 
 	@ui public i64 countLines(Handle<View> label, string text, TextFont font, f64 width) {
-		return self.setText(label, text, font).linesIn(width);
+		AreaLines? area = self.areas[label];
+		return area != null ? area.count(text, self.fonts.of(font), width) : self.setText(label, text, font).linesIn(width);
 	}
 
 	/// The text of `label` as it is set, which is new only when the text or its font is.
@@ -442,6 +523,7 @@ class Win32TextMeasurer implements ITextMeasurer {
 	@noThrow void forget(Handle<View> label) {
 		self.texts.remove(label);
 		self.parts.remove(label);
+		self.areas.remove(label);
 	}
 }
 
@@ -449,6 +531,7 @@ struct SizedFont {
 	/// In pixels.
 	const i32 height;
 	const i32 weight;
+	const string family;
 	const Win32Font font;
 }
 
@@ -462,20 +545,22 @@ class ControlFonts {
 	Win32Font of(SystemFont font, f64 scale) {
 		i32 height = i32(Math.round(font.size * scale));
 		for known in self.made {
-			if (known.height == height && known.weight == font.weight) {
+			if (known.height == height && known.weight == font.weight && known.family == font.family) {
 				return known.font;
 			}
 		}
 		Win32Font made = CreateFontW(-height, 0, 0, 0, font.weight, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, utf8ToWideNullTerminated(font.family));
-		self.made.push(SizedFont(height, font.weight, made));
+		self.made.push(SizedFont(height, font.weight, font.family, made));
 		return made;
 	}
 
 	/// Lets go of the fonts. No control may still have one.
-	void clear() {
+	@noThrow void clear() {
 		for known in self.made {
 			deleteFont(known.font);
 		}
-		self.made.clear();
+		try {
+			self.made.clear();
+		} catch (IError ignored) {}
 	}
 }

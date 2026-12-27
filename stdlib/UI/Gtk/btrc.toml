@@ -63,6 +63,7 @@ symbols = [
 	"GTK_POLICY_EXTERNAL", "gtk_adjustment_get_value", "gtk_adjustment_set_value", "gtk_adjustment_get_upper", "gtk_adjustment_set_upper",
 	"gtk_adjustment_set_step_increment", "gtk_adjustment_set_page_increment", "gtk_label_new", "gtk_label_set_text", "gtk_label_get_text",
 	"gtk_label_set_wrap", "gtk_label_set_wrap_mode", "gtk_label_set_lines", "gtk_label_set_ellipsize", "gtk_label_set_xalign",
+	"gtk_label_set_justify", "GTK_JUSTIFY_LEFT", "GTK_JUSTIFY_CENTER", "GTK_JUSTIFY_RIGHT", "gtk_editable_set_alignment", "pango_attr_font_features_new",
 	"gtk_label_set_attributes", "gtk_button_new", "gtk_button_set_label", "gtk_button_get_label", "gtk_button_set_child", "gtk_button_set_icon_name",
 	"gtk_toggle_button_new", "gtk_button_get_child", "gtk_toggle_button_set_active", "gtk_toggle_button_get_active", "gtk_toggle_button_set_group",
 	"gtk_entry_new", "gtk_entry_set_placeholder_text", "gtk_search_entry_new", "gtk_search_entry_set_placeholder_text", "gtk_editable_set_text",
@@ -71,7 +72,7 @@ symbols = [
 	"gtk_switch_get_active", "gtk_expander_new", "gtk_expander_set_expanded", "gtk_expander_get_expanded", "g_dgettext", "gtk_string_list_new", "gtk_drop_down_new", "gtk_drop_down_set_model", "gtk_drop_down_set_selected",
 	"gtk_drop_down_get_selected", "gtk_progress_bar_new", "gtk_progress_bar_set_fraction", "gtk_progress_bar_get_fraction", "gtk_level_bar_new",
 	"gtk_level_bar_set_min_value", "gtk_level_bar_set_max_value", "gtk_level_bar_set_value", "gtk_level_bar_get_value",
-	"gtk_level_bar_add_offset_value", "gtk_level_bar_remove_offset_value", "gtk_image_new", "gtk_image_set_from_icon_name", "gtk_image_set_pixel_size",
+	"gtk_level_bar_add_offset_value", "gtk_level_bar_remove_offset_value", "gtk_image_new", "gtk_image_set_from_icon_name", "gtk_icon_theme_get_for_display", "gtk_icon_theme_has_icon", "gtk_icon_theme_add_search_path", "gtk_image_set_pixel_size",
 	"gtk_picture_new", "gtk_picture_set_paintable", "gtk_picture_set_content_fit", "gtk_picture_set_can_shrink", "GTK_CONTENT_FIT_FILL",
 	"gtk_widget_set_visible", "gtk_widget_get_visible", "gtk_widget_should_layout", "gtk_widget_get_mapped", "gtk_widget_map", "gtk_widget_unmap",
 	"gtk_widget_set_sensitive", "gtk_widget_set_opacity", "gtk_widget_set_hexpand", "gtk_widget_set_vexpand", "gtk_widget_set_valign", "gtk_widget_set_halign", "GTK_ALIGN_END",
@@ -93,12 +94,14 @@ symbols = [
 	"gtk_style_context_add_provider_for_display", "gtk_accessible_say_text", "gtk_accessible_say_place", "gtk_accessible_say_state",
 	"gtk_accessible_say_number", "gtk_accessible_reset_relation", "gtk_accessible_reset_state", "gtk_accessible_reset_property",
 	"GTK_ACCESSIBLE_RELATION_POS_IN_SET", "GTK_ACCESSIBLE_RELATION_LABELLED_BY", "gtk_accessible_say_label", "GTK_ACCESSIBLE_RELATION_SET_SIZE", "GTK_ACCESSIBLE_STATE_SELECTED", "GTK_ACCESSIBLE_STATE_EXPANDED", "GTK_ACCESSIBLE_STATE_HIDDEN",
-	"GTK_ACCESSIBLE_PROPERTY_LEVEL", "GTK_ACCESSIBLE_ROLE_OPTION", "GTK_ACCESSIBLE_ROLE_TREE_ITEM", "GTK_ACCESSIBLE_ROLE_LIST", "gtk_test_accessible_check_number", "gtk_widget_get_realized",
+	"GTK_ACCESSIBLE_PROPERTY_LEVEL", "GTK_ACCESSIBLE_ROLE_HEADING", "GTK_ACCESSIBLE_ROLE_OPTION", "GTK_ACCESSIBLE_ROLE_TREE_ITEM", "GTK_ACCESSIBLE_ROLE_LIST", "gtk_test_accessible_check_number", "gtk_widget_get_realized",
 	"gtk_viewport_set_scroll_to_focus", "g_set_prgname", "g_set_application_name", "g_get_application_name", "g_key_file_new", "g_key_file_load_from_file", "g_key_file_has_group",
 	"g_key_file_get_locale_string", "g_application_id_is_valid", "g_application_new", "g_application_register",
 	"g_application_get_is_registered", "g_application_get_is_remote", "g_application_activate", "g_application_get_dbus_connection",
 	"g_dbus_connection_flush_sync",
-	 "gtk_test_accessible_check_text", "gtk_accessible_get_at_context", "gtk_accessible_get_accessible_role",
+	 "gtk_test_accessible_check_text", "gtk_accessible_get_at_context", "gtk_accessible_get_accessible_role", "adw_alert_dialog_new", "adw_alert_dialog_add_response",
+	"adw_alert_dialog_set_response_appearance", "adw_alert_dialog_set_default_response", "adw_alert_dialog_set_close_response", "ADW_RESPONSE_SUGGESTED",
+	"ADW_RESPONSE_DESTRUCTIVE", "adw_dialog_present", "adw_dialog_close", "adw_dialog_get_default_widget", "adw_dialog_set_can_close", "adw_dialog_force_close",
 	"GTK_ACCESSIBLE_PROPERTY_LABEL", "GTK_ACCESSIBLE_PROPERTY_VALUE_TEXT", "gtk_root_set_focus", "gtk_file_dialog_new", "gtk_file_dialog_set_title", "gtk_file_dialog_set_initial_name",
 	"gtk_file_dialog_set_initial_folder", "gtk_file_dialog_set_filters", "gtk_file_dialog_open_finish", "gtk_file_dialog_open_multiple_finish",
 	"gtk_file_dialog_save_finish", "gtk_file_dialog_select_folder_finish", "gtk_file_dialog_select_multiple_folders_finish", "gtk_file_filter_new",
@@ -111,13 +114,13 @@ symbols = [
 types = [
 	"GObject", "GtkWidget", "GtkWindow", "GtkNative", "GtkRoot", "GtkBox", "GtkLayoutManager", "GtkScrolledWindow", "GtkAdjustment", "GtkLabel",
 	"GtkButton", "GtkToggleButton", "GtkEntry", "GtkSearchEntry", "GtkEditable", "GtkScale", "GtkRange", "GtkSwitch", "GtkExpander", "GtkStringList",
-	"GtkDropDown", "GtkProgressBar", "GtkLevelBar", "GtkImage", "GtkPicture", "GtkHeaderBar", "GtkPopover", "GtkPopoverMenu",
+	"GtkDropDown", "GtkProgressBar", "GtkLevelBar", "GtkImage", "GtkIconTheme", "GtkPicture", "GtkHeaderBar", "GtkPopover", "GtkPopoverMenu",
 	"GtkMenuButton", "GtkCssProvider", "GtkStyleProvider", "GtkEventController", "GtkAccessible", "GtkFileDialog", "GtkFileFilter",
 	"GtkSettings", "GtkSnapshot", "GtkATContext", "GdkDisplay", "GdkMonitor", "GdkSurface", "GdkFrameClock", "GdkClipboard", "GdkContentProvider",
 	"GdkPaintable", "GdkTexture", "GskRenderer", "PangoLayout", "GListModel", "GListStore", "GFile", "GMenu", "GMenuModel",
 	"GMenuItem", "GSimpleAction", "GSimpleActionGroup", "GAction", "GActionMap", "GActionGroup", "GAsyncResult", "GtkViewport", "GApplication", "GDBusConnection",
 	"AdwWindow", "AdwToolbarView", "AdwHeaderBar", "AdwWindowTitle", "AdwOverlaySplitView", "AdwStyleManager", "AdwToggleGroup",
-	"AdwToggle", "AdwBottomSheet", "GtkOverlay", "GtkStyleContext",
+	"AdwToggle", "AdwBottomSheet", "AdwDialog", "AdwAlertDialog", "GtkOverlay", "GtkStyleContext",
 ]
 ownership = "counted"
 retain = "g_object_ref_sink"
@@ -159,6 +162,8 @@ adw_style_manager_get_default.thread = "ui"
 adw_toggle_group_new.thread = "ui"
 adw_toggle_new.thread = "ui"
 adw_bottom_sheet_new.thread = "ui"
+adw_alert_dialog_new.thread = "ui"
+adw_dialog_present = { parameters = { parent = "nullable" } }
 gtk_overlay_new.thread = "ui"
 gsk_transform_translate = { thread = "ui", parameters = { next = "null" } }
 gtk_widget_allocate = { parameters = { transform = "consumed" } }
@@ -180,6 +185,7 @@ gsk_stroke_new.thread = "ui"
 pango_attr_size_new_absolute.thread = "ui"
 pango_attr_weight_new.thread = "ui"
 pango_attr_family_new.thread = "ui"
+pango_attr_font_features_new.thread = "ui"
 pango_font_description_from_string.thread = "ui"
 pango_layout_set_attributes = { parameters = { attrs = "nullable" } }
 pango_attr_foreground_new.thread = "ui"

@@ -69,6 +69,7 @@ class Browser(Web):
             for word in self.asks.keys() & PERMISSIONS.keys():
                 chrome.send("Browser.setPermission", permission={"name": PERMISSIONS[word]}, origin="/".join(page.url.split("/")[:3]),
                             setting="denied" if word in self.refuses else "granted")
+            chrome.take_keys()
             chrome.open(page.url)
             return page.result(timeout, streams, chrome.told)
 

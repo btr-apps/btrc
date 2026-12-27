@@ -48,7 +48,7 @@ string familiesOf(string own) {
 /// The looks of a label's text in a font and a color of the app's own, or null when the theme says both.
 GtkTextLooks? labelLooks(TextFont font, Color? color, f64 textScale) {
 	string? family = font.family;
-	if (font.role != null && family == null && color == null) {
+	if (font.role != null && family == null && color == null && !font.hasEqualDigits) {
 		return null;
 	}
 	GtkTextLooks? looks = pango_attr_list_new();
@@ -61,6 +61,9 @@ GtkTextLooks? labelLooks(TextFont font, Color? color, f64 textScale) {
 	}
 	if (family != null) {
 		addLook(looks, pango_attr_family_new(familiesOf(family)));
+	}
+	if (font.hasEqualDigits) {
+		addLook(looks, pango_attr_font_features_new("tnum=1"));
 	}
 	if (color != null) {
 		// Pango has 16 bits for each channel.

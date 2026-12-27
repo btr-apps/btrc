@@ -30,6 +30,7 @@ example.com 8443
 refused with -2147024809
 a CollectionChange.ItemInserted true, a CollectionChange.ItemChanged true, replaced true, 2
 PropertyType.Rect 1 2 3.5 4
+0 objects for 10 texts, 11 changes, Gr\u00fc\u00dfe \U0001f600
 de-DE en-US ja-JP (1, true) (0, false)
 2 2.5 [1.5,2.5]
 [3, 1, 4, 1, 5] ["eins", "", "drei"]

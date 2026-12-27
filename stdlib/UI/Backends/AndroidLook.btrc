@@ -58,6 +58,9 @@ const i32 SHARE_STEP = 8;
 /// The corner of the system's button, the room above and below it in its view, and a unit of the room at its sides and in it, in points.
 const f64 BUTTON_CORNER = 4.0;
 const f64 BUTTON_ROOM_DOWN = 6.0;
+/// How far the mark around a button in a row goes beyond its text, and its corners, in points.
+const f64 MARK_ROOM = 8.0;
+const f64 MARK_CORNER = 12.0;
 const f64 BUTTON_PART = 4.0;
 /// How wide the line around a button is in a high contrast.
 const f64 OUTLINE = 1.5;
@@ -404,6 +407,18 @@ class AndroidLook {
 		Drawable made = RippleDrawable_new(pressed, self.buttonShape(self.buttonGround, line), self.buttonShape(Color.white, Color.white));
 		LayerDrawable_setPaddingMode(made, LARGEST_PADDING);
 		return made;
+	}
+
+	/// What is behind a button in a row of a form, which is only its text: nothing, until a press or the focus shows a round shape that
+	/// begins a little before the text.
+	Drawable rowButton() {
+		i32 room = i32(Math.round(MARK_ROOM * self.density));
+		Drawable shape = GradientDrawable_new();
+		GradientDrawable_setColor(shape, argbOf(Color.white));
+		GradientDrawable_setCornerRadius(shape, f32(MARK_CORNER * self.density));
+		// This is the room inside of the shape, and the shape is as much larger than the view, so the text stays where it is.
+		GradientDrawable_setPadding(shape, room, 0, room, 0);
+		return InsetDrawable_new_1(RippleDrawable_new(ColorStateList_valueOf(argbOf(self.attribute(colorControlHighlight(), Ink.Selection))), null, shape), -room, 0, -room, 0);
 	}
 
 	private Drawable circle(Color color, f64 room) {

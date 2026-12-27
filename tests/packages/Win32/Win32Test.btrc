@@ -1,0 +1,113 @@
+//! Windows of Win32 that use themselves, on a display of Windows.
+
+import Library.Testing.{Expect, Test};
+import Win32Tests.{Asking, Look, Pointing, Settings, Writing};
+
+@test(timeoutMs = 300000) void aSettingsWindowIsUsed() {
+	Test.needs(TestNeed.Windows);
+	Test.needs(TestNeed.Window);
+	Test.prints([
+		"at first: Speakers, 80%, muted false, reset 0 times",
+		"the slider clicked in the middle: Speakers, 50%, muted false, reset 0 times",
+		"a step to the right: Speakers, 51%, muted false, reset 0 times",
+		"a page down: Speakers, 61%, muted false, reset 0 times",
+		"a page up: Speakers, 51%, muted false, reset 0 times",
+		"the switch clicked: Speakers, 51%, muted true, reset 0 times",
+		"Space: Speakers, 51%, muted false, reset 0 times",
+		"the button clicked: Speakers, 80%, muted false, reset 1 times",
+		"Tab: ComboBox",
+		"Tab: msctls_trackbar32",
+		"Tab: Start Muted",
+		"Tab: Reset Sound",
+		"Tab: ComboBox",
+		"Tab: msctls_trackbar32",
+		"while a menu is open: Speakers, 80%, muted false, reset 1 times",
+		"open before and after: true",
+		"while an edge moves: Speakers, 80%, muted false, reset 1 times",
+		"moving before and after: true",
+		"ends",
+		"returned"
+	]);
+	useSettings();
+}
+
+@test(timeoutMs = 300000) void aWindowIsPointedAt() {
+	Test.needs(TestNeed.Windows);
+	Test.needs(TestNeed.Window);
+	Test.prints([
+		"over the view: over 34 24 with 0, a password of 3",
+		"two clicks: pressed at 34 24, click 1, pressed at 34 24, click 2, a password of 3",
+		"a button at the side: the side button at 34 24, let go, a password of 3",
+		"a notch of the wheel: turned 0 -60, a password of 3",
+		"a notch with Shift: turned -60 0, a password of 3",
+		"the second button opens a menu: true",
+		"after the menu: nothing, a password of 3",
+		"the field hides what it has: true, 3 characters",
+		"two more characters: nothing, a password of 6",
+		"the button opens its menu: true",
+		"a row chosen: duplicated, a password of 6",
+		"ends",
+		"returned"
+	]);
+	usePointer();
+}
+
+@test(timeoutMs = 300000) void severalLinesAreWritten() {
+	Test.needs(TestNeed.Windows);
+	Test.needs(TestNeed.Window);
+	Test.prints([
+		"2 rows for 1 lines, 0 above",
+		"eight letters: a|b|c|d|e|f|g|h",
+		"6 rows for 8 lines, 2 above",
+		"6 rows for 8 lines, 0 above",
+		"a press at the end of the bar: a|b|c|d|e|f|g|h",
+		"6 rows for 8 lines, 2 above",
+		"the app writes a sentence: It has more words than one line of the field has room for.|And a second line.|",
+		"4 rows for 4 lines, 0 above",
+		"Control held: It has more words than one line of the field has room for.|And a second line.|",
+		"sent 78 bytes",
+		"Return with it: It has more words than one line of the field has room for.|And a second line.|",
+		"Control let go: It has more words than one line of the field has room for.|And a second line.|",
+		"all taken away: ",
+		"2 rows for 1 lines, 0 above",
+		"Tab: ",
+		"now Send",
+		"ends",
+		"returned"
+	]);
+	useWriting();
+}
+
+@test(timeoutMs = 300000) void aWindowAsks() {
+	Test.needs(TestNeed.Windows);
+	Test.needs(TestNeed.Window);
+	Test.prints([
+		"a dialog of Windows with Löschen 1 left of Abbrechen",
+		"in the picture: true",
+		"Return: [0]",
+		"Escape: [0, 0]",
+		"the button: [0, 0, 1]",
+		"a driver before it shows: [0, 0, 1, 1]",
+		"a click and a driver at once: 5",
+		"nobody needs it: 5",
+		"each answer: Don't Save 0, Cancel 1, Save 2",
+		"in the dark it's the dialog of the library",
+		"ends",
+		"returned",
+		"it has gone: true"
+	]);
+	useQuestions();
+}
+
+@test(timeoutMs = 300000) void aWindowClosesBeforeItsDialogShows() {
+	Test.needs(TestNeed.Windows);
+	Test.needs(TestNeed.Window);
+	Test.prints(["ends", "returned", "it has gone: true"]);
+	useQuestions(true);
+}
+
+@test(timeoutMs = 300000) void theLookIsRight() {
+	Test.needs(TestNeed.Windows);
+	Test.needs(TestNeed.Window);
+	Expect.isTrue(isLookRight());
+}

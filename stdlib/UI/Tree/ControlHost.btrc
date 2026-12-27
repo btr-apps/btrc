@@ -334,13 +334,9 @@ public class ControlHost {
 		}
 		NodeStorage st = self.tree.storage;
 		i64 cur = slotOpt;
-		i64? rootSlot = null;
-		if (!self.rootNode.isNone) {
-			i64? rs = self.tree.slotOf(self.rootNode);
-			if (rs == null) {
-				return false;
-			}
-			rootSlot = rs;
+		i64? rootSlot = self.rootNode.isNone ? null : self.tree.slotOf(self.rootNode);
+		if (!self.rootNode.isNone && rootSlot == null) {
+			return false;
 		}
 		while (cur >= 0) {
 			if ((st.flags[cur] & (NODE_FLAG_VISIBLE | NODE_FLAG_LEAVING)) != NODE_FLAG_VISIBLE) {

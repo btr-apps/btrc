@@ -1,6 +1,6 @@
-# The look window with Win32.
+# A font that the app brings, in a window of Qt 6.
 [package]
-name = "Win32Look"
+name = "QtFonts"
 stdlib = ["Library.Core", "Library.UI"]
 
 [dependencies]

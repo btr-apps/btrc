@@ -1,0 +1,60 @@
+//! WinUIFonts: the fonts that the app brings, as WinUI finds them. It takes none from the program, only the place of a file with the name of the
+//! family in it. In an app without a package, `ms-appx:///` is the program's folder.
+
+import Library.Interop.Windows.WideString;
+import Library.System.{Path, Process};
+import Library.UI.Backends.{Win32Constants, Win32Fonts, Win32Text};
+import Library.UI.Win32.RawDirectWrite;
+
+/// What WinUI finds a family with a weight by.
+struct FontSource {
+	const string family;
+	const i32 weight;
+	const string source;
+}
+
+class WinUIFonts {
+	private const SystemFonts fonts;
+	private const Vector<FontSource> known = [];
+
+	WinUIFonts(SystemFonts fonts) {
+		self.fonts = fonts;
+	}
+
+	/// The name of the family, or for one that only the app has, the place of its file.
+	string sourceOf(string family, i32 weight) {
+		for each in self.known {
+			if (each.weight == weight && each.family == family) {
+				return each.source;
+			}
+		}
+		string? path = self.fonts.isBrought(family) ? fileWith(self.fonts.broughtPaths, family, weight) : null;
+		string source = path == null ? family : f"ms-appx:///{Path.relativeTo(path, Path.parent(Process.executablePath())).replace("\\", "/")}#{family}";
+		self.known.push(FontSource(family, weight, source));
+		return source;
+	}
+}
+
+/// The app's file that has `family` in the weight that is nearest to `weight`. WinUI takes one file for a font, and a family can have several.
+string? fileWith(Vector<string> paths, string family, i32 weight) {
+	string? nearest = null;
+	i32 least = 0;
+	for path in paths {
+		FontCollection? fonts = collectionOf([path]);
+		if (fonts != null && hasFamily(fonts, family)) {
+			i32 off = Math.abs(nearestWeight(fonts, family, weight) - weight);
+			if (nearest == null || off < least) {
+				nearest = path;
+				least = off;
+			}
+		}
+	}
+	return nearest;
+}
+
+/// The weight of the font that DirectWrite takes for `weight`. `fonts` has the family.
+i32 nearestWeight(FontCollection fonts, string family, i32 weight) {
+	var (index, _exists) = IDWriteFontCollection_FindFamilyName(fonts, utf8ToWideNullTerminated(family));
+	IDWriteFontFamily all = IDWriteFontCollection_GetFontFamily(fonts, index);
+	return i32(IDWriteFont_GetWeight(IDWriteFontFamily_GetFirstMatchingFont(all, weight, DWRITE_STRETCH_NORMAL, DWRITE_STYLE_NORMAL)));
+}

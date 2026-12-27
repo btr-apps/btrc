@@ -1,6 +1,9 @@
 //! AndroidSliders: what fingers, the keys and TalkBack do with the sliders of Android. Each drag is one step for undo.
 
-import Library.Core.Collections.Handle;
+import Library.Core.Collections.{Handle, HandleMap};
+import Library.UI.Backends.{AndroidControls, AndroidPeers};
+import Library.UI.ControlCatalog;
+import Library.UI.Input.Keymap;
 import Library.UI.Tree.ControlHost;
 import Library.UI.View.View;
 
@@ -19,9 +22,6 @@ class MovingSlider {
 
 class AndroidSliders {
 	private const Vector<MovingSlider> moving = [];
-
-	/// Whether no slider moves.
-	bool isEmpty { get => self.moving.isEmpty; }
 
 	/// Whether a person moves the slider `node`, which then stays where they have it.
 	bool has(Handle<View> node) {
@@ -58,9 +58,25 @@ class AndroidSliders {
 		host.dispatchSlider(node, value, false);
 	}
 
+	/// Moves the slider that has the focus, shown by `peer`, by a tenth if `pressed` is a key for pages, which Android's own slider leaves
+	/// alone. Returns whether it is.
+	bool page(ControlHost host, NodePeer? peer, KeyChord pressed) {
+		Handle<View> node = host.focusedHandle;
+		f64 tenths = pressed.move == MoveKey.PageUp ? 0.1 : pressed.move == MoveKey.PageDown ? -0.1 : 0.0;
+		if (tenths == 0.0 || peer == null || !host.tree.isValid(node) || host.tree.kindOf(node) != ControlKind.Slider) {
+			return false;
+		}
+		f64 low = host.tree.minValueOf(node);
+		f64 high = host.tree.maxValueOf(node);
+		self.move(host, node, Math.clamp(host.tree.valueOf(node) + (high - low) * tenths, low, high));
+		// The next key goes on from here.
+		showSlider(host.tree, node, peer.view);
+		return true;
+	}
+
 	/// Ends the drags that rest in this frame, which haven't moved and have no finger, since TalkBack and the keys move a slider without
-	/// one. `rested` hears of each. Returns whether another frame has to look again.
-	bool showFrame(ControlHost host, @ui Function<void(Handle<View>)> rested) {
+	/// one. One whose value was changed meanwhile, such as by an undo, shows that now. Returns whether another frame has to look again.
+	bool showFrame(ControlHost host, HandleMap<View, NodePeer> peers) {
 		bool isMoving = false;
 		for (i64 i = self.moving.length - 1; i >= 0; i -= 1) {
 			MovingSlider slider = self.moving[i];
@@ -70,7 +86,10 @@ class AndroidSliders {
 			} else if (!slider.isHeld) {
 				self.moving.removeAt(i);
 				host.commitSlider(slider.node);
-				rested(slider.node);
+				NodePeer? peer = peers[slider.node];
+				if (peer != null) {
+					showSlider(host.tree, slider.node, peer.view);
+				}
 			}
 		}
 		return isMoving;

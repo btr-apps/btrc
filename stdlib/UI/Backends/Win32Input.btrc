@@ -1,10 +1,11 @@
 //! Win32Input: what a person does in a window of Windows, as events for its `UISession`.
 //!
-//! The controls of Windows work by themselves. The session gets the presses and drags on other views, the wheel, and the keys.
+//! The controls of Windows work by themselves. The session gets the presses and drags on other views, the mouse over all of them, the wheel
+//! and the keys.
 
 import Library.Core.Collections.Handle;
 import Library.Geometry.Point;
-import Library.UI.Backends.{Win32Areas, Win32Constants, Win32Keys, Win32Palette, Win32Program, Win32Scroll};
+import Library.UI.Backends.{Win32Areas, Win32Constants, Win32Keys, Win32Palette, Win32Pointer, Win32Program, Win32Scroll};
 import Library.UI.ControlCatalog;
 import Library.UI.Input.{HeldKeys, Keymap, Pointer};
 import Library.UI.Inspection;
@@ -15,36 +16,35 @@ import Library.UI.View.View;
 /// How much larger one notch of the wheel with Control makes a content.
 const f64 ZOOM_NOTCH = 1.1;
 
-/// When the message came that is handled now, in nanoseconds.
-i64 messageNanos() {
-	return i64(u32(GetMessageTime())) * 1000000;
-}
-
 class Win32Input {
-	/// Whether the session has the press that is going on.
-	private bool hasPress = false;
+	/// The button of the mouse whose press the session has, or null.
+	private MouseButton? pressed = null;
+	private const ClickCount clicks = ClickCount();
+	private const MousePath path = MousePath();
+	const MessageClock clock = MessageClock();
 	const Win32Scroll scroll = Win32Scroll();
 
 	Win32Input() {}
 
-	/// Handles a message of the pointer in `area` at the point `at` of the window. Returns whether the area has to be drawn again.
-	bool pointer(UISession session, Win32Area area, u32 message, Point at) {
+	/// Handles a message of the mouse in `area` at the point `at` of the window, of which one has `scale` pixels. Returns whether the area has to be
+	/// drawn again. `held` says which buttons are held.
+	bool pointer(UISession session, Win32Area area, u32 message, u64 held, Point at, f64 scale) {
 		switch (message) {
 			case WM_LBUTTONDOWN:
 				if (self.scroll.press(session, area.rect, at)) {
 					SetCapture(area.window);
 					return true;
 				}
-				self.press(session, area.window, at);
+				self.press(session, area.window, MouseButton.Primary, at);
 				return false;
 			case WM_MOUSEMOVE:
 				if (self.scroll.drag(session, area.rect, at)) {
 					return true;
 				}
-				if (self.hasPress) {
-					session.dispatchEvent(UISyntheticEvent.PointerMove(mouseAt(at, messageNanos())));
+				if (self.follow(session, at, scale)) {
 					return false;
 				}
+				self.hover(session, held, at);
 				bool isView = !area.node.isNone && session.host.tree.isValid(area.node) && session.host.tree.kindOf(area.node) == ControlKind.Viewport;
 				// Something else can lie over the scroll view there.
 				bool isSeen = isView && self.scroll.scrollerOf(session.host, session.host.hitTest(at.x, at.y)) == area.node;
@@ -56,17 +56,14 @@ class Win32Input {
 					ReleaseCapture();
 					return true;
 				}
-				if (self.hasPress) {
-					self.hasPress = false;
-					ReleaseCapture();
-					session.dispatchEvent(UISyntheticEvent.PointerUp(mouseAt(at, messageNanos())));
-				}
+				self.release(session, MouseButton.Primary, at);
 				return false;
 			case WM_CAPTURECHANGED:
 				// Windows gives the pointer to another window.
-				if (self.hasPress) {
-					self.hasPress = false;
-					session.dispatchEvent(UISyntheticEvent.PointerCancel(mouseAt(at, messageNanos())));
+				MouseButton? button = self.pressed;
+				self.pressed = null;
+				if (button != null) {
+					session.dispatchEvent(UISyntheticEvent.PointerCancel(self.mouse(at, button)));
 				}
 				return self.scroll.release();
 			default:
@@ -74,27 +71,80 @@ class Win32Input {
 		}
 	}
 
-	/// Gives a press to the session, and the pointer to `window` until it is released.
-	void press(UISession session, HWND window, Point at) {
+	/// The mouse at `at` of the window, when the message came that is handled now.
+	private Pointer mouse(Point at, MouseButton button = MouseButton.Primary, i64 clicks = 0, f64 pressure = 1.0) {
+		return Pointer(at, self.clock.nanosOf(u32(GetMessageTime())), heldKeys(), kindOfMessage(), button, clicks, pressure);
+	}
+
+	/// Gives a press to the session, and the mouse to `window` until it is released. False if the session doesn't want it, or has another one.
+	bool press(UISession session, HWND window, MouseButton button, Point at) {
 		self.scroll.stop();
-		self.hasPress = session.dispatchEvent(UISyntheticEvent.PointerDown(mouseAt(at, messageNanos())));
-		if (self.hasPress) {
-			SetCapture(window);
+		if (self.pressed != null) {
+			return false;
+		}
+		Pointer pointer = self.mouse(at, button);
+		i64 clicks = self.clicks.take(button, at, pointer.time);
+		if (!session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(at, pointer.time, pointer.held, pointer.kind, button, clicks)))) {
+			return false;
+		}
+		self.pressed = button;
+		self.path.begin();
+		SetCapture(window);
+		return true;
+	}
+
+	/// Ends the press of `button`. False if the session has none of it.
+	bool release(UISession session, MouseButton button, Point at) {
+		if (self.pressed != button) {
+			return false;
+		}
+		self.pressed = null;
+		ReleaseCapture();
+		session.dispatchEvent(UISyntheticEvent.PointerUp(self.mouse(at, button)));
+		return true;
+	}
+
+	/// Sends all places where the mouse has been since the last message, the oldest one first. False if the session has no press.
+	private bool follow(UISession session, Point at, f64 scale) {
+		MouseButton? button = self.pressed;
+		if (button == null) {
+			return false;
+		}
+		Pointer last = self.mouse(at, button);
+		for (i64 i = self.path.read() - 1; i >= 0 && self.pressed != null; i -= 1) {
+			Point way = self.path.fromMessage(i);
+			Point place = Point(at.x + way.x / scale, at.y + way.y / scale);
+			session.dispatchEvent(UISyntheticEvent.PointerMove(Pointer(place, self.clock.nanosOf(self.path.timeAt(i)), last.held, last.kind, button)));
+		}
+		return true;
+	}
+
+	/// Tells the session that the mouse is over `at`, if none of its buttons is `held`. A finger doesn't do that, and `Win32Touch` tells of a pen.
+	void hover(UISession session, u64 held, Point at) {
+		if ((held & MK_BUTTONS) == 0 && kindOfMessage() == PointerKind.Mouse) {
+			session.dispatchEvent(UISyntheticEvent.Hover(self.mouse(at, pressure = 0.0)));
 		}
 	}
 
-	/// Handles a turn of the wheel by `turn`, of which a notch is 120, or two fingers on a touch pad, which send small parts of one.
-	void wheel(UISession session, Point at, i32 turn, bool isAcross, Win32Choices choices) {
-		HeldKeys held = heldKeys();
-		if (held.ctrl) {
+	/// Handles a turn of the wheel by `turn`, of which a notch is 120, or two fingers on a touch pad, which send small parts of one. `keys` says which
+	/// of Shift and Control the message has: a touch pad sends Control for two fingers that zoom.
+	void wheel(UISession session, Point at, i32 turn, u64 keys, bool isAcross, Win32Choices choices) {
+		if ((keys & MK_CONTROL) != 0) {
 			session.dispatchEvent(UISyntheticEvent.Pinch(at.x, at.y, Math.pow(ZOOM_NOTCH, f64(turn) / WHEEL_NOTCH)));
 			return;
 		}
-		bool isSideways = isAcross || held.shift;
+		bool hasShift = (keys & MK_SHIFT) != 0;
+		bool isSideways = isAcross || hasShift;
 		f64 way = f64(turn) / WHEEL_NOTCH * (isSideways ? choices.wheelAcross : choices.wheelDown) * WHEEL_LINE;
 		bool hasNotches = turn % i32(WHEEL_NOTCH) == 0;
 		// Away from the person is up, but to the right.
-		self.scroll.scroll(session, at, isAcross ? way : (held.shift ? -way : 0.0), isSideways ? 0.0 : -way, hasNotches);
+		f64 x = isAcross ? way : (hasShift ? -way : 0.0);
+		f64 y = isSideways ? 0.0 : -way;
+		if (session.dispatchEvent(UISyntheticEvent.Wheel(self.mouse(at, pressure = 0.0), x, y))) {
+			self.scroll.stop();
+		} else {
+			self.scroll.scroll(session, at, x, y, hasNotches);
+		}
 	}
 
 	/// Gives a key to the session before Windows gets it, and returns true if Windows shouldn't. `field` is the field in which a person
@@ -114,6 +164,7 @@ class Win32Input {
 		HeldKeys held = heldKeys();
 		bool isReturn = name == "return" || name == "enter";
 		bool isWriting = held.ctrl == held.alt && !held.meta;
+		bool isArea = session.host.tree.isValid(session.host.focusedHandle) && session.host.tree.kindOf(session.host.focusedHandle) == ControlKind.TextArea;
 		if (isWriting && !isReturn && name != "escape" && name != "tab") {
 			return false;
 		}
@@ -127,11 +178,11 @@ class Win32Input {
 			}
 		}
 		bool isTaken = session.pressKey(pressed);
-		if (isReturn && !session.isClosed && GetFocus()?.rawAddress() == field.rawAddress()) {
+		if (isReturn && !isArea && !session.isClosed && GetFocus()?.rawAddress() == field.rawAddress()) {
 			SendMessageW(field, EM_SETSEL, 0, -1);
 		}
-		// Windows would only beep for these.
-		return isTaken || isReturn || name == "escape" || name == "tab";
+		// In several lines Return begins another one. Windows would only beep for the rest of these.
+		return isTaken || isReturn && !(isArea && isWriting) || name == "escape" || name == "tab";
 	}
 }
 

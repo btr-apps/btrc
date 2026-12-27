@@ -3,26 +3,61 @@
 import Library.Core.Bytes.{ASCII, ByteQueue};
 import Library.Core.Concurrency.Slot;
 import Library.Net.HPACK;
+import Library.Net.HPACKTables;
 import Library.Net.HTTP;
 import Library.Net.HTTP1Session;
+import Library.Net.HTTP2Answer;
 import Library.Net.HTTP2Frames;
 import Library.Net.HTTP2SharedConnection;
 import Library.Net.HTTP2Stream;
-import Library.Net.HTTPBodyDecoder;
-import Library.Net.HTTPCall;
 import Library.Net.HTTPFraming;
 
-/// Sends what `order` asks for, and collects what comes back until all of it is there.
+/// The headers of `request` in the form of HPACK. They don't depend on the connection that they go out over.
+@exclusive MemoryRange<u8> http2HeadersOf(HTTPRequest request) {
+	HTTPHeaders headers = request.headers;
+	ByteQueue block = ByteQueue(256);
+	switch (request.method) {
+		case HTTPMethod.Get:
+			HPACKEncoder.addKnown(block, HPACK_METHOD);
+		case HTTPMethod.Post:
+			HPACKEncoder.addKnown(block, HPACK_POST);
+		default:
+			HPACKEncoder.addValue(block, HPACK_METHOD, httpMethodName(request.method).toBytes());
+	}
+	HPACKEncoder.addKnown(block, HPACK_HTTPS);
+	HPACKEncoder.addValue(block, HPACK_AUTHORITY, headers.bytesOf("Host") || MemoryRange.allocate<u8>(0));
+	HPACKEncoder.addValue(block, HPACK_PATH, request.targetRange());
+	for (i64 i = 0; i < headers.length; i += 1) {
+		MemoryRange<u8> name = headers.nameAt(i);
+		MemoryRange<u8> value = headers.valueAt(i);
+		bool isOther = isAboutConnection(name) || isTextIgnoringCase(name, "host") || (isTextIgnoringCase(name, "te") && !isTextIgnoringCase(value, "trailers"));
+		if (!isOther) {
+			HPACKEncoder.add(block, name, value);
+		}
+	}
+	i64? length = request.bodyLength;
+	if (length != null && (length > 0 || HTTPCodec.needsLength(request.method))) {
+		HPACKEncoder.addNumber(block, HPACK_CONTENT_LENGTH, length);
+	}
+	return block.waiting().clone();
+}
+
+/// Sends what `order` asks for, and hands on what comes back.
 class HTTP2ClientStream implements IHeaderReceiver {
 	const HTTP2Order order;
-	const HTTPCall call;
+	const HTTP2Sending sending;
 	/// The number of its stream.
 	const i64 stream;
 	private const HTTPLimits limits;
-	HTTP2Window window = HTTP2Window(H2_CLIENT_WINDOW);
+	private HTTP2Window window = HTTP2Window(H2_WINDOW, H2_CLIENT_WINDOW);
 	i64 sendWindow { get; private set; }
-	/// What of the request's body is still to be sent.
-	MemoryRange<u8> left { get; private set; }
+	/// How many bytes of the request's body went out, if that was there in full.
+	private i64 sent = 0;
+	/// What has come of a body that is read while it's sent, and whether that is the end of it.
+	private const Slot<ByteQueue> outgoing = Slot<ByteQueue>();
+	private bool isLast;
+	/// Whether the server has heard that this is all of the request.
+	bool sentAll { get; private set; } = false;
 	/// When the request began, and when something of it went out or something of the answer came last.
 	const i64 begunAt;
 	i64 workedAt { get; private set; }
@@ -39,19 +74,24 @@ class HTTP2ClientStream implements IHeaderReceiver {
 	/// How long the body is, if the server says so, and how many bytes of it have come.
 	private i64? length = null;
 	private i64 received = 0;
-	private const Slot<ByteQueue> body = Slot<ByteQueue>();
+	/// What has come of the body, and whether anything has come at all, that the thread which waits for the answer hasn't heard of.
+	private const Slot<ByteQueue> coming = Slot<ByteQueue>();
+	private bool hasNews = false;
 	/// Whether all of the answer is there.
 	bool isDone { get; private set; } = false;
 
-	HTTP2ClientStream(HTTP2Order order, HTTPCall call, i64 stream, i64 sendWindow, HTTPLimits limits, i64 now) {
+	HTTP2ClientStream(HTTP2Order order, HTTP2Sending sending, i64 stream, i64 sendWindow, HTTPLimits limits, i64 now) {
 		self.order = order;
-		self.call = call;
+		self.sending = sending;
 		self.stream = stream;
 		self.sendWindow = sendWindow;
 		self.limits = limits;
-		self.left = call.request.body;
 		self.begunAt = now;
 		self.workedAt = now;
+		self.isLast = !sending.isStreamed;
+		self.sentAll = !sending.isStreamed && sending.length == 0;
+		self.coming.put(HTTP2AnswerState.newQueue());
+		self.outgoing.put(HTTP2AnswerState.newQueue());
 	}
 
 	/// Lets this side send `count` more bytes, or fewer if that is less than zero. Returns false if that is more than there can be.
@@ -60,9 +100,50 @@ class HTTP2ClientStream implements IHeaderReceiver {
 		return self.sendWindow <= H2_LARGEST_WINDOW;
 	}
 
-	/// Notes that the next `count` bytes of the body went out.
+	/// Takes more of a body that is read while it's sent, if nothing is left of what came before.
+	void takeMore(i64 now) {
+		if (self.isLast || self.left > 0) {
+			return;
+		}
+		ByteQueue? empty = self.outgoing.take();
+		if (empty != null) {
+			self.outgoing.put(self.order.answer.takeOutgoing(empty));
+			self.isLast = self.order.answer.isOutgoingOver();
+			if (self.left > 0 || self.isLast) {
+				self.workedAt = now;
+			}
+		}
+	}
+
+	/// Whether this side waits for the program to read more of the request's body.
+	bool waitsForMore { get => !self.isLast && self.left == 0; }
+
+	/// How many bytes of the request's body can be sent now.
+	i64 left { get => self.sending.isStreamed ? self.waitingBytes() : self.sending.length - self.sent; }
+
+	private i64 waitingBytes() {
+		ByteQueue? outgoing = self.outgoing.peek();
+		return outgoing == null ? 0 : outgoing.length;
+	}
+
+	/// Whether nothing follows the next `count` bytes.
+	bool endsWith(i64 count) {
+		return self.isLast && count == self.left;
+	}
+
+	/// The next `count` of them.
+	const MemoryRange<u8> nextBytes(i64 count) {
+		return self.sending.isStreamed ? self.outgoing.peek()?.waiting(count) || MemoryRange.allocate<u8>(0) : self.sending.part(self.sent, count);
+	}
+
+	/// Notes that they went out.
 	void noteSent(i64 count, i64 now) {
-		self.left = self.left.sliceFrom(count);
+		self.sentAll = self.endsWith(count);
+		if (self.sending.isStreamed) {
+			self.outgoing.peek()?.drop(count);
+		} else {
+			self.sent += count;
+		}
 		self.sendWindow -= count;
 		self.workedAt = now;
 	}
@@ -131,11 +212,13 @@ class HTTP2ClientStream implements IHeaderReceiver {
 		}
 		self.hasAnswer = true;
 		self.headerBytes = 0;
-		self.hasBody = HTTPCodec.mayHaveBody(self.statusCode, self.call.request.method);
+		self.hasBody = HTTPCodec.mayHaveBody(self.statusCode, self.sending.method);
 		MemoryRange<u8>? length = self.headers.bytesOf("Content-Length");
 		if (length != null && self.hasBody) {
 			self.length = self.readLength(length);
 		}
+		self.order.answer.putHead(HTTPResponse(self.statusCode, "", self.headers.clone(), null, "HTTP/2"));
+		self.hasNews = true;
 		if (ends) {
 			self.takeEnd();
 		}
@@ -169,9 +252,6 @@ class HTTP2ClientStream implements IHeaderReceiver {
 		} catch (FormatError e) {
 			throw self.error(e.message());
 		}
-		if (length > self.limits.maxBodyBytes) {
-			throw self.error(f"HTTP body of {length} bytes exceeds {self.limits.maxBodyBytes} bytes", HTTP2Code.Cancel);
-		}
 		return length;
 	}
 
@@ -181,22 +261,18 @@ class HTTP2ClientStream implements IHeaderReceiver {
 		if (!self.hasAnswer || (!bytes.isEmpty && !self.hasBody)) {
 			throw self.error("data came where no body belongs");
 		}
-		if (!self.window.take(counted)) {
+		if (!self.window.hold(counted)) {
 			throw self.error("more data came than the window allows", HTTP2Code.FlowControlError);
 		}
+		// What fills the frame up doesn't wait for anybody.
+		self.window.free(counted - bytes.length);
 		self.received += bytes.length;
 		if (self.received > (self.length || I64_MAX)) {
 			throw self.error("the body is longer than its Content-Length");
 		}
-		if (self.received > self.limits.maxBodyBytes) {
-			throw self.error(f"HTTP body exceeds {self.limits.maxBodyBytes} bytes", HTTP2Code.Cancel);
-		}
 		if (!bytes.isEmpty) {
-			i64 most = Math.min(self.length || I64_MAX, self.limits.maxBodyBytes);
-			ByteQueue body = self.body.take() || ByteQueue(Math.min(most, HTTP_BODY_FIRST_BYTES), limit = most);
-			makeBodyRoom(body, bytes.length, self.length);
-			body.push(bytes);
-			self.body.put(body);
+			self.coming.peek()?.push(bytes);
+			self.hasNews = true;
 		}
 		if (ends) {
 			self.takeEnd();
@@ -212,22 +288,32 @@ class HTTP2ClientStream implements IHeaderReceiver {
 
 	/// Whether the same request can go out again after the connection was lost.
 	bool mayRepeat() {
-		return !self.hasAnswer && HTTPFraming.mayRepeat(self.call.request.method);
+		return !self.hasAnswer && HTTPFraming.mayRepeat(self.sending.method);
 	}
 
-	/// Gives the call back with its answer.
+	/// Gives the thread that waits for the answer what has come of it.
+	void tellNews() {
+		ByteQueue? coming = self.hasNews ? self.coming.take() : null;
+		if (coming != null) {
+			self.hasNews = false;
+			self.coming.put(self.order.answer.putBytes(coming));
+		}
+	}
+
+	/// How many bytes the server may send again, once it's worth a frame, or else 0.
+	i64 giveBack() {
+		self.window.free(self.order.answer.countTaken());
+		return self.window.giveBack();
+	}
+
+	/// Notes that nothing more comes: all of the answer is there, or the server hasn't dealt with the request and nothing of one is.
 	void finish() {
-		MemoryRange<u8>? body = self.body.take()?.takeAll();
-		self.order.finish(HTTP2Outcome.of(self.call.after(HTTPResponse(self.statusCode, "", self.headers.clone(), body, "HTTP/2"))));
+		self.tellNews();
+		self.order.end(self.sending.takeRequest());
 	}
 
-	/// Gives the call back as it was.
-	void giveBack() {
-		self.order.finish(HTTP2Outcome.of(self.call.again()));
-	}
-
-	/// Ends the call with an error. `kind` is null if the server has broken a rule.
+	/// Ends the request with an error. `kind` is null if the server has broken a rule.
 	void fail(string problem, ErrorKind? kind) {
-		self.order.finish(HTTP2Outcome.failed(problem, kind));
+		self.order.end(self.sending.takeRequest(), problem, kind);
 	}
 }

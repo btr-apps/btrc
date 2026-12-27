@@ -157,6 +157,12 @@ class Win32Views {
 
 	// Their windows.
 
+	/// Has Windows draw the line and the shadow around a popover or a dialog in the theme.
+	private void showFrame(HWND window) {
+		setWindowNumber(window, DWMWA_USE_IMMERSIVE_DARK_MODE, self.colors.theme == ThemeMode.Light ? 0 : 1);
+		setWindowNumber(window, DWMWA_BORDER_COLOR, self.colors.theme == ThemeMode.HighContrast ? gdiColor(self.colors.of(Ink.Border)) : DWMWA_COLOR_DEFAULT);
+	}
+
 	/// Makes what Windows has for `node`.
 	void create(Handle<View> node, ControlKind kind) {
 		HWND whole = self.window.handle();
@@ -165,7 +171,7 @@ class Win32Views {
 			HWND made = self.program.open("", (isPopup ? WS_POPUP : WS_CHILD) | WS_CLIPSIBLINGS, isPopup ? WS_EX_TOOLWINDOW | WS_EX_LAYERED : WS_EX_TRANSPARENT, whole, self.owner, node.slot);
 			if (isPopup) {
 				setWindowNumber(made, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND);
-				setWindowNumber(made, DWMWA_USE_IMMERSIVE_DARK_MODE, self.colors.theme == ThemeMode.Light ? 0 : 1);
+				self.showFrame(made);
 			}
 			Win32Area area = Win32Area(node, made, isPopup, isPopup ? self.program.drawing : null);
 			self.areas.push(area);
@@ -225,7 +231,7 @@ class Win32Views {
 	void dress() {
 		for area in self.areas {
 			if (area.isPopup) {
-				setWindowNumber(area.window, DWMWA_USE_IMMERSIVE_DARK_MODE, self.colors.theme == ThemeMode.Light ? 0 : 1);
+				self.showFrame(area.window);
 			}
 		}
 		for node in self.windows {
@@ -251,6 +257,10 @@ class Win32Views {
 				if (peer != null && control != null) {
 					self.controls.setFont(tree, node, peer.kind, control, scale);
 					peer.place = PixelPlace(0, 0, -1, -1);
+					if (peer.kind == ControlKind.TextArea) {
+						// Its lines are whole pixels high, so the layout has to ask again.
+						tree.markDirtySlot(i64(node.slot), PROP_BIT_FONT | PROP_BIT_LAYOUT);
+					}
 				}
 			}
 		}
@@ -336,7 +346,7 @@ class Win32Views {
 			Win32Peer? peer = self.peers[node];
 			HWND? control = peer.control;
 			if (peer != null && control != null) {
-				self.controls.fit(control, peer.kind, peer.place, choicesIn(tree, node).length || 0);
+				self.controls.fit(tree, node, peer, control);
 			}
 		}
 		self.resized.clear();
@@ -432,7 +442,7 @@ class Win32Views {
 		if (control == null) {
 			return;
 		}
-		Rect inner = isWin32Field(peer.kind) ? self.controls.fieldRect(peer.kind, tree.fontOf(node), rect) : rect;
+		Rect inner = controlIsTyped(peer.kind) ? self.controls.fieldRect(peer.kind, tree.fontOf(node), rect) : rect;
 		PixelPlace place = PixelPlace.of(inner, around.rect.origin, self.scale);
 		if (place.width <= 0 || place.height <= 0) {
 			return;

@@ -8,7 +8,7 @@
 "test_jobs.Jobs.test_each_job_runs_or_is_cancelled_once" = { digest = "4fc341d642f6bf7b", tests = ["Concurrency eachJobRunsOrIsCancelledOnce"] }
 "test_jobs.Jobs.test_jobs_and_ranges_allocate_nothing" = { digest = "b6212496f07d5560", tests = ["Concurrency jobsAndRangesAllocateNothing"] }
 "test_jobs.Jobs.test_moved_and_cancelled_jobs_run_in_the_order_of_a_model" = { digest = "da01dbe6f58f01c1", tests = ["Concurrency movedAndCancelledJobsRunInTheOrderOfAModel"] }
-"test_jobs.Jobs.test_no_job_stays_in_a_queue_that_closes_while_it_comes" = { digest = "e0ca88c807bcd9d5", tests = ["Concurrency noJobStaysInAQueueThatClosesWhileItComes"] }
+"test_jobs.Jobs.test_no_job_stays_in_a_queue_that_closes_while_it_comes" = { digest = "e0ca88c807bcd9d5", tests = ["Concurrency noJobStaysInAQueueThatClosesWhileItsJobsGoBack", "Concurrency noJobStaysInAQueueThatClosesWhileThreadsGiveItJobs"] }
 "test_jobs.Jobs.test_places_of_queues_are_used_again" = { digest = "191bb614b21ef0f2", tests = ["Concurrency placesOfQueuesAreUsedAgain"] }
 "test_mutex.Mutexes.test_a_guard_gives_nothing_once_it_has_unlocked_or_on_another_thread" = { digest = "5ec9b405ae3fa290", tests = ["Concurrency aGuardGivesNothingOnceItHasUnlockedOrOnAnotherThread"] }
 "test_mutex.Mutexes.test_a_guard_unlocks_at_the_end_of_its_block_however_that_ends" = { digest = "b323275b0bdb74fd", tests = ["Concurrency aGuardUnlocksAtTheEndOfItsBlockHoweverThatEnds"] }
