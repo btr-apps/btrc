@@ -1,0 +1,51 @@
+//! A block that the system gives the program, which calls it to answer. A `completionHandler` of a delegate's method is one too.
+//! Written by hand.
+
+import InteropTests.GivenBlocks;
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Time.Clock;
+import Library.Testing.{Expect, Test};
+
+/// What the program answers comes back to its own block, on any thread, and a second answer never leaves the program.
+@test void aGivenBlockIsCalledOnce() {
+	const Atomic<i64> got = Atomic<i64>(-1);
+	const Atomic<bool> isRefused = Atomic<bool>(false);
+	Any provider = Expect.notNull(NSItemProvider_new());
+	Any kind = Expect.notNull(NSString_stringWithUTF8String("public.data"));
+	Load load = Load((Answer? answer) => {
+		if (answer != null) {
+			try {
+				answer.call(NSData_dataWithBytes_length("four".toBytes()), null);
+				answer.call(null, null);
+			} catch (StateError twice) {
+				isRefused.set(true);
+			} catch (IError other) {
+				got.set(-3);
+			}
+		}
+		return null;
+	});
+	try {
+		Loaded loaded = Loaded((Any? data, Any? error) => {
+			try {
+				bool isFour = data != null && error == null && NSData_length(data) == 4;
+				got.set(isFour ? 4 : -2);
+			} catch (IError other) {
+				got.set(-4);
+			}
+		});
+		try {
+			NSItemProvider_registerDataRepresentationForTypeIdentifier_visibility_loadHandler(provider, kind, NSItemProviderRepresentationVisibilityAll(), load);
+			NSItemProvider_loadDataRepresentationForTypeIdentifier_completionHandler(provider, kind, loaded);
+			for (i64 waited = 0; waited < 1000 && !(got.get() != -1 && isRefused.get()); waited += 1) {
+				Clock.sleepNanos(10000000);
+			}
+		} finally {
+			loaded.close();
+		}
+	} finally {
+		load.close();
+	}
+	Expect.equal(got.get(), 4);
+	Expect.isTrue(isRefused.get());
+}

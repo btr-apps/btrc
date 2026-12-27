@@ -130,6 +130,14 @@
 //!   its first picture. `sizeOfControl` says how large it is. Elsewhere it's a short line. A progress bar for which `isEndless(tree, node)` is true
 //!   moves in the system's own way, which also says to a screen reader that it's busy, and stops when it has a share again. The system
 //!   moves it, so no frame of the window is for that, and one with less motion does what the system does.
+//! - Links: a button for which `addressOf(tree, node)` isn't empty is a link. The backend shows it as its system shows one, without a frame, in the
+//!   system's color for links, and with that role for a screen reader. `PROP_BIT_LINK` says so before its first picture. A press goes to
+//!   `dispatchClick` as with every button, and the library opens the address through `ILinkOpener` of the system's services. In a browser it's an
+//!   `<a>` with that `href`, so that the browser's own menu and keys for links work, and then it opens the address itself.
+//! - Texts to copy: a label for which `isSelectable(tree, node)` is true lets a person select its text and copy it, with the system's own selection,
+//!   its keys and its menu. `PROP_BIT_SELECTABLE` says so before its first picture. The system has the presses on it, and `takesPressAt` is false there.
+//!   No field of the app has the focus while a person selects, so call `host.setFocus(Handle())` when that begins, and give the keys to the app
+//!   except those for selecting and copying.
 //! - Fields of several lines: `TextArea` is the system's own field of that kind, with its scrolling, its search and its spelling. It holds the text of
 //!   `textOf` as the other fields do, and tells what is typed in the same way. Return and the arrow keys stay in it, Tab leaves it, and all
 //!   other keys go to the session first. The layout makes it as high as its lines and `ViewLook.areaInsets`, between the fewest and the most
@@ -320,6 +328,16 @@ public interface IUIBackend {
 	void setBackingScale(f64 scale);
 }
 
+/// A backend that can take back what a person has typed into its fields, bit by bit, as the fields of most systems do. Undo and Redo ask it before
+/// the app, from a key, a menu and a button, as long as the change of the text goes on. When it has ended, all of it is one step of the app.
+public interface IUITypedSteps {
+	/// Whether the field that has the keyboard has something typed to take back, or for `isRedo` to write again.
+	bool hasTypedStep(bool isRedo);
+
+	/// Takes it back, or for `isRedo` writes it again, and tells the host of the new text as after a key. False when there is none.
+	bool takeTypedStep(bool isRedo);
+}
+
 /// A backend whose system has a question of its own, such as a sheet with an `NSAlert` on macOS and a `UIAlertController` on iOS. The
 /// session asks it whenever a window has a question and the app has no theme. For all other questions, and for a backend without this,
 /// the library shows a dialog of its own.
@@ -358,6 +376,9 @@ public enum TextEdit : u8 { Cut, Copy, Paste, SelectAll }
 public interface IUITextEditing {
 	/// Does `edit` in the field that has the keyboard, as its keys do. False when there is none.
 	bool editText(TextEdit edit);
+
+	/// Whether the keys are in the text of a label that a person selects, which `editText` can copy.
+	bool isInText { get; }
 }
 
 /// A window that a system has made, which isn't shown yet.

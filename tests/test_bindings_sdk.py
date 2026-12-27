@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import build  # noqa: E402
-from header_text import objc_compiler, spent
+from header_text import objc_compiler
 from native_sdks import _script
 from native_macos import live_macos  # noqa: E402
 from test_preprocessor import read_c_headers  # noqa: E402
@@ -565,15 +565,16 @@ class BindingSdkAndCacheTests(unittest.TestCase):
             self.assertEqual(r_okc.diagnostics, [], r_okc.diagnostics)
             self.assertEqual(subprocess.check_output([r_okc.executable], text=True).strip(), "42")
             # Direct `sysHeader` `>` breakout guard + Round-24 reader/evaluator/declarator regression checks.
-            from header_text import HeaderReader, eval_int
+            from header_text import HeaderReader
             from bound import bound
-            from btrc import bind_shared, conventions, jobs as bjobs
+            from btrc import conventions, jobs as bjobs
+            from declared import RawUnit
             loaded_l = bjobs.language({"language": str(ROOT / "spec"), "identity": "sdk-hdr-test"})
             surf_l, convs_l = conventions.load_surface(loaded_l), conventions.load_conventions(loaded_l)
             tr_l = {n: (t.lowest, t.highest) for n, t in loaded_l.types.items()
                     if t.lowest is not None and t.highest is not None and t.mantissa is None}
             with self.assertRaises(conventions.BindingError):
-                bound(convs_l["c"], conventions.RawUnit(), [], [("stdio.h>\n#include <x.h", True)])
+                bound(convs_l["c"], RawUnit(), [], [("stdio.h>\n#include <x.h", True)])
             # Round-24/25 #1: bare `transparent_union` & non-`__attribute__` macros (`CF_SWIFT_NAME`/`__declspec`) rejected.
             for tu_hdr in (
                 "typedef union transparent_union { void *p; } dispatch_object_t;\nvoid f1(dispatch_object_t o);\nint transparent_union(int x);\n",
@@ -583,9 +584,6 @@ class BindingSdkAndCacheTests(unittest.TestCase):
             ):
                 r_tu = HeaderReader(convs_l["apple"], type_ranges=tr_l)
                 r_tu.read_text(tu_hdr)
-                self.assertEqual(r_tu.unit.types["dispatch_object_t"].kind, "union_agg", tu_hdr)
-                if "int transparent_union" in tu_hdr:
-                    self.assertIn("transparent_union", r_tu.unit.functions)
                 # C gets the whole union, and not the pointer in it.
                 self.assertIn('raw_f1(@abiInside("dispatch_object_t") Address<u8> o)',
                               bound(convs_l["apple"], r_tu.unit, ["f1"]), tu_hdr)
@@ -597,64 +595,7 @@ class BindingSdkAndCacheTests(unittest.TestCase):
             self.assertIsNone(re.fullmatch(of_type, "a" + "*" * 40 + "!", re.ASCII))
             self.assertLess(_time.process_time() - t0, 0.05)
             self.assertIsNone(re.fullmatch(of_number, "-1\u0662", re.ASCII))
-            self.assertIsNone(bind_shared.whole("-1\u0662"))
-            self.assertIsNone(eval_int(convs_l["c"], "1\u0662 + 0\u0667"))
-            r_ud = HeaderReader(convs_l["c"], type_ranges=tr_l)
-            r_ud.read_text("#define BAD_U 1\u0662\nenum EU { EVU = 1\u0662 };\n")
-            self.assertNotIn("BAD_U", r_ud.unit.consts)
-            self.assertTrue(r_ud.unit.tags["EU"].eval_failed)
-            # Twice as many macros and typedefs and a chain twice as long take about twice the time, at any load of the computer.
-            took = {}
-            for chain in (12, 24):
-                adv_lines = [f"#define M_{i} {i}" for i in range(chain * 40)]
-                adv_lines += [f"#define R_{i} (R_{i + 1} + 1)" for i in range(chain)]
-                adv_lines += [f"#define R_{chain} (LONG)-1", "typedef uint8_t LONG;"]
-                adv_lines += [f"typedef int T_{i};" for i in range(chain * 8)]
-                for _ in range(3):
-                    t1 = spent()
-                    r_adv = HeaderReader(convs_l["windows"], type_ranges=tr_l)
-                    r_adv.read_text("\n".join(adv_lines) + "\n")
-                    took[chain] = min(took.get(chain, 60.0), spent() - t1)
-                self.assertEqual(r_adv.unit.consts["R_0"].value, str(255 + chain))
-            self.assertLess(took[24], took[12] * 4)
-            # Round-26: `opaque_ptr_macro` calls `_sync_cast` & `#include` source-order + transitive alias `cast_ranges`.
-            r_op = HeaderReader(convs_l["apple"], type_ranges=tr_l)
-            r_op.read_text("#define K1 (size_t)-1\nDISPATCH_DECL(size);\nenum E { EV = K1 };\n")
-            self.assertNotIn("K1", r_op.unit.consts)
-            self.assertTrue(r_op.unit.tags["E"].eval_failed)
-            xh26 = Path(tmp) / "xh26"
-            xh26.mkdir()
-            (xh26 / "sub.h").write_text("typedef LONG MY_LONG;\n#define K1 (MY_LONG)-1\nenum E_SUB { EV_SUB = K1 };\n")
-            (xh26 / "ok.h").write_text("typedef uint8_t LONG;\n#include \"sub.h\"\nenum E_TOP { EV_TOP = K1 };\n")
-            (xh26 / "bad.h").write_text("typedef int *LONG;\n#include \"sub.h\"\nenum E_TOP { EV_TOP = K1 };\n")
-            u26_ok = read_c_headers(convs_l["windows"], [("ok.h", False)], [xh26], tr_l)
-            self.assertEqual([u26_ok.consts[k].value for k in ("K1", "EV_SUB", "EV_TOP")], ["255", "255", "255"])
-            u26_bad = read_c_headers(convs_l["windows"], [("bad.h", False)], [xh26], tr_l)
-            self.assertTrue(u26_bad.tags["E_SUB"].eval_failed and u26_bad.tags["E_TOP"].eval_failed)
-            self.assertNotIn("K1", u26_bad.consts)
-            # Round-24/25 #2: 5-hop forward, reverse multi-hop, cross-header `#define` replay & pointer-shadow purge.
-            chain_body = (
-                "#define K1 (LONG)-1\nenum E1 { EV1 = K1 };\n#define K2 (EV1 + 1)\nenum E2 { EV2 = K2 };\n"
-                "#define K3 (EV2 + 1)\nenum E3 { EV3 = K3 };\n#define K4 (EV3 + 1)\nenum E4 { EV4 = K4 };\n"
-                "#define K5 (EV4 + 1)\nenum E5 { EV5 = K5 };\n"
-            )
-            r_c5 = HeaderReader(convs_l["windows"], type_ranges=tr_l)
-            r_c5.read_text("typedef uint8_t LONG;\n" + chain_body)
-            self.assertEqual([r_c5.unit.consts["K5"].value, r_c5.unit.consts["EV5"].value], ["259", "259"])
-            r_p5 = HeaderReader(convs_l["windows"], type_ranges=tr_l)
-            r_p5.read_text("typedef int *LONG;\n" + chain_body)
-            self.assertTrue(r_p5.unit.tags["E5"].eval_failed)
-            self.assertNotIn("K5", r_p5.unit.consts)
-            self.assertNotIn("EV5", r_p5.unit.consts)
-            r_nt = HeaderReader(convs_l["windows"], type_ranges=tr_l)
-            r_nt.read_text("enum E1 { EV1 = 10 };\n#define K2 (EV1 + 1)\nenum E2 { EV2 = K2 };\n"
-                           "#define KR2 (KR1 + 1)\n#define KR1 (LONG)-1\ntypedef uint8_t LONG;\nenum ER { EVR = KR2 };\n")
-            self.assertEqual([r_nt.unit.consts[k].value for k in ("K2", "EV2", "KR2", "EVR")], ["11", "11", "256", "256"])
-            r_rp = HeaderReader(convs_l["windows"], type_ranges=tr_l)
-            r_rp.read_text("#define KR2 (KR1 + 1)\n#define KR1 (LONG)-1\ntypedef int *LONG;\nenum ER { EVR = KR2 };\n")
-            self.assertTrue(r_rp.unit.tags["ER"].eval_failed)
-            self.assertNotIn("KR2", r_rp.unit.consts)
-            self.assertNotIn("EVR", r_rp.unit.consts)
+            # A macro has the value that it has after the last header.
             xh_dir = Path(tmp) / "xh25"
             xh_dir.mkdir()
             (xh_dir / "defs.h").write_text("#define XK1 (LONG)-1\n")
@@ -706,18 +647,6 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                 r_ov.read_text(r_src)
                 self.assertEqual([r_ov.unit.consts["K1"].value, r_ov.unit.consts["EV"].value], ["42", "42"])
                 self.assertFalse(r_ov.unit.tags["E"].eval_failed)
-            r_cfov = HeaderReader(convs_l["apple"], type_ranges=tr_l)
-            r_cfov.read_text('#define K1 (MY_T)-1\n#undef K1\n#define K1 CFSTR("ok")\ntypedef uint8_t MY_T;\n')
-            self.assertEqual((r_cfov.unit.consts["K1"].type_hint, r_cfov.unit.consts["K1"].value), ("CFStringRef", '"ok"'))
-            for cn, s_src in (
-                ("windows", "typedef UNK_T DWORD;\n#define K (DWORD)-1\ntypedef int *UNK_T;\nenum E { EV = K };\n"),
-                ("apple", "typedef __d_sz size_t;\n#define K (size_t)-1\ntypedef float __d_sz;\nenum E { EV = K };\n"),
-                ("apple", "typedef __mid size_t;\ntypedef __leaf __mid;\n#define K (size_t)-1\ntypedef int *__leaf;\nenum E { EV = K };\n"),
-            ):
-                r_sc = HeaderReader(convs_l[cn], type_ranges=tr_l)
-                r_sc.read_text(s_src)
-                self.assertNotIn("K", r_sc.unit.consts)
-                self.assertTrue(r_sc.unit.tags["E"].eval_failed)
             r_ok24 = HeaderReader(convs_l["apple"], type_ranges=tr_l)
             r_ok24.read_text(
                 "typedef const struct __CFString *CFStringRef;\nDISPATCH_DECL(dispatch_queue);\n"

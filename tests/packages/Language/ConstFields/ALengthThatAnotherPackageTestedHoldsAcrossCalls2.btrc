@@ -1,0 +1,20 @@
+//! Only the constructors of its own type set a `public const` field, and what a program has tested about one holds as long as its object.
+
+import Library.Testing.Test;
+import Neighbor.Row;
+
+@test void aLengthThatAnotherPackageTestedHoldsAcrossCalls2() {
+	Test.prints(["348", "42", "0"]);
+	Row row = Row(8);
+	i64 sum = 0;
+	for (i64 i = 0; i < row.length; i += 1) {
+		sum += row[i];
+		row.touch();
+	}
+	Console.print(sum);
+	if (row.length > 2) {
+		row.touch();
+		Console.print(row[2]);
+	}
+	Console.print(row[7]);
+}

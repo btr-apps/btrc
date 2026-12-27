@@ -1,0 +1,65 @@
+//! Main: an app that says what a person sees in its window each time that this changes.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Time.Clock;
+import Library.UI.ControlCatalog;
+import Library.UI.Inspection;
+import Library.UI.Tree.{Session, ViewTree};
+import Library.UI.View.{UI, View};
+import LiveWindow.{Model, Screen};
+
+/// What a person sees in the window, and what has the focus.
+string seen(UISession session) {
+	ViewTree tree = session.tree;
+	UIInspectNode? list = session.inspectNode(tree.findByTag("songs"));
+	f64 top = list == null ? 0.0 : list.frame.y;
+	string title = "";
+	string song = "none";
+	f64 highest = Math.inf();
+	for node in session.inspectTree() {
+		if (node.kind != ControlKind.Label || !node.visible) {
+			continue;
+		}
+		if (!node.text.startsWith("Song")) {
+			title = title.isEmpty ? node.text : title;
+		} else if (node.frame.bottom > top && node.frame.y < highest) {
+			highest = node.frame.y;
+			song = node.text;
+		}
+	}
+	Handle<View> focused = session.host.focusedHandle;
+	f64 text = tree.viewportScrollYOf(tree.findByTag("text"));
+	f64 songs = tree.viewportScrollYOf(tree.findByTag("songs"));
+	return f"{title}, focus {focused.isNone ? "none" : tree.tagOf(focused)}, name {tree.textOf(tree.findByTag("name"))}, loud {tree.isChecked(tree.findByTag("loud"))}, text at {text}, songs at {songs} from {song}";
+}
+
+void main() {
+	Model model = Model();
+	UISession session = UISession.headless(400, 600, 60.0);
+	try {
+		UI.window("Live", 400.0, 600.0).body(screen(model)).mount(session.host);
+		session.frame(0.016, () => {});
+		Handle<View> field = session.tree.findByTag("name");
+		session.host.setFocus(field);
+		session.host.dispatchSetText(field, "Wal");
+		session.host.dispatchToggle(session.tree.findByTag("loud"));
+		session.host.setFocus(field);
+		session.dispatchEvent(UISyntheticEvent.Scroll(session.tree.findByTag("text"), 0.0, 120.0));
+		session.dispatchEvent(UISyntheticEvent.Scroll(session.tree.findByTag("songs"), 0.0, 400.0));
+		session.frame(0.016, () => {});
+		string before = "";
+		while (session.tree.textOf(session.tree.findByTag("title")) != "last") {
+			string now = seen(session);
+			if (now != before) {
+				Console.print(now);
+			}
+			before = now;
+			session.frame(0.016, () => {});
+			Clock.sleepMillis(5);
+		}
+		session.host.dispatchSetText(session.tree.findByTag("name"), "Waltz");
+		Console.print(f"{seen(session)}, the app has {model.name.value}");
+	} finally {
+		session.close();
+	}
+}

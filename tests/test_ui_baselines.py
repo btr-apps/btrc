@@ -8,7 +8,8 @@ import test_ui_contract
 from native_macos import live_session
 
 # A backend whose controls have their texts at other places than in the middle, and none of them on a whole pixel.
-STATED = test_ui_contract.MARGINS[:test_ui_contract.MARGINS.index("string placeOf(")].replace(
+STATED = test_ui_contract.RENEWED[:test_ui_contract.RENEWED.index("void main()")].replace(
+    "import Library.UI.Layout.{", "import Library.UI.Items.ItemLayout;\nimport Library.UI.Layout.{").replace(
     "ITextMeasurer texts { get => DrawnTextMeasurer(); }", "ITextMeasurer texts { get; private set; } = Stated();").replace("class Told", """class Stated implements ITextMeasurer {
 	public i64 questions = 0;
 	const DrawnTextMeasurer drawn = DrawnTextMeasurer();
@@ -33,9 +34,14 @@ Rect placeOf(UISession session, View view) {
 }
 
 /// Where the text of `view` stands in the window, or its middle when it has no such place.
-f64 lineOf(UISession session, View view) {
+f64 lineOf(UISession session, View view, f64 scale) {
 	Rect place = placeOf(session, view);
-	return place.y + (session.host.layout.baselineOf(session.tree, view.handle) || 0.5 * place.height);
+	f64? told = session.host.layout.baselineOf(session.tree, view.handle);
+	if (told == null && !session.tree.textOf(view.handle).contains("\\n")) {
+		f64? raw = session.backend.texts.baselineOf(session.tree, view.handle, place.height);
+		told = raw != null ? Math.round(raw * scale) / scale : null;
+	}
+	return place.y + (told || 0.5 * place.height);
 }
 
 """
@@ -53,16 +59,19 @@ void show(f64 scale, f64 height, LayoutAlign align) {
 		View find = UI.button(session.commands.action("find", "Find", () => {}));
 		View words = UI.label("two\\nlines");
 		View row = UI.row([name, title, field, find, words], align = align);
-		UI.window("Rows", 600.0, 200.0).body(UI.column([row.height(height)])).mount(session.host);
+		if (height > 0.0) {
+			row.height(height);
+		}
+		UI.window("Rows", 600.0, 200.0).body(UI.column([row])).mount(session.host);
 		session.sync();
 		f64 pixel = 1.0 / scale;
-		f64 line = lineOf(session, name);
+		f64 line = lineOf(session, name, scale);
 		bool isOne = true;
 		for view in [title, field, find] {
-			isOne = isOne && Math.abs(lineOf(session, view) - line) < 0.001;
+			isOne = isOne && Math.abs(lineOf(session, view, scale) - line) < 0.001;
 		}
 		Rect whole = placeOf(session, row);
-		bool isMiddle = Math.abs(lineOf(session, words) - whole.centerY) <= pixel;
+		bool isMiddle = Math.abs(lineOf(session, words, scale) - whole.centerY) <= pixel;
 		bool isInside = true;
 		for view in [name, title, field, find, words] {
 			Rect place = placeOf(session, view);

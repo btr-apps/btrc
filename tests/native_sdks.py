@@ -23,6 +23,7 @@ from typing import NamedTuple, NoReturn
 
 ZIG = "/nix/store/*-zig-0*/bin/zig"
 MUSL = f"/nix/store/*-linux-musl-gcc-wrapper-*/bin/{os.uname().machine}-unknown-linux-musl-gcc"
+GCC = "/nix/store/*-unknown-linux-gnu-gcc-wrapper-*/bin/*-unknown-linux-gnu-gcc"
 NDK = "/nix/store/*-android-sdk-ndk-*/libexec/android-sdk/ndk/*/toolchains/llvm/prebuilt/*"
 CLASSES = "/nix/store/*-android-sdk-platforms-*/libexec/android-sdk/platforms/android-36/android.jar"
 ALSA = "/nix/store/*-alsa-lib-*-dev/include"
@@ -82,7 +83,15 @@ def android_app(test: unittest.TestCase, folder: Path) -> Sdk:
     (platform / "data").mkdir(parents=True)
     for name in (classes.name, "data/api-versions.xml"):  # a link would lead out of the folder, and a binding reads nothing outside of it
         shutil.copyfile(classes.parent / name, platform / name)
-    (folder / "usr").symlink_to(ndk.root / "usr")
+    # Keep `usr/include` inside `SDKROOT` so `bind_headers.sdk_folders` accepts it when no native Android compiler is set.
+    include = folder / "usr/include"
+    for at, _, names in os.walk(ndk.root / "usr/include", followlinks=True):
+        here = include / os.path.relpath(at, ndk.root / "usr/include")
+        here.mkdir(parents=True, exist_ok=True)
+        for name in names:
+            (here / name).symlink_to(Path(at) / name)
+    if (ndk.root / "usr/lib").exists():
+        (folder / "usr/lib").symlink_to(ndk.root / "usr/lib")
     return Sdk(folder, ndk.compiler)
 
 
@@ -120,6 +129,12 @@ def original_musl(test: unittest.TestCase, folder: Path, *flags: str) -> dict[st
     """The same with GCC and the musl of its authors, which zig changes. Without `-static` in `flags`, a program loads it."""
     compiler = _found(MUSL) or _missing(test, f"GCC for musl in its Nix store ({MUSL})")
     return {"BTRC_CC": _script(folder / f"cc-original-musl{''.join(flags)}", [str(compiler)], shlex.join(flags))}
+
+
+def gcc(test: unittest.TestCase) -> str:
+    """GCC for Linux with glibc, on whatever system. It refuses C that every clang takes, also zig's and Apple's."""
+    own = shutil.which("gcc") if sys.platform.startswith("linux") else None
+    return own or str(_found(GCC) or _missing(test, f"GCC for Linux in its Nix store ({GCC})"))
 
 
 def apple(test: unittest.TestCase, platform: str) -> Sdk:

@@ -5,7 +5,7 @@ import Library.Core.Math;
 import Library.Geometry.{Point, Rect};
 import Library.UI.ControlCatalog;
 import Library.UI.Input.Pointer;
-import Library.UI.Tree.{ControlHost, FocusScopes, NodeHandlers, ViewTree};
+import Library.UI.Tree.{ControlHost, FocusScopes, NodeHandlers, TextParts, ViewTree};
 import Library.UI.View.{Axis, View};
 
 /// What a view does with a pointer that is pressed on it.
@@ -43,10 +43,15 @@ Handle<View> takerFrom(ControlHost host, Handle<View> target, PointerUse use, Mo
 		if (host.handlers[node]?.hasUse(use, button) == true) {
 			return node;
 		}
-		ControlKind kind = tree.kindOf(node);
-		node = kind == ControlKind.Window || isLayer(kind) || controlIsInteractive(kind) && !controlIsContainer(kind) ? Handle() : tree.parentOf(node);
+		node = keepsPresses(tree, node) ? Handle() : tree.parentOf(node);
 	}
 	return Handle();
+}
+
+/// Whether no view around `node` gets a press on it: a control and a text that can be selected keep theirs, and a window and a layer end them.
+bool keepsPresses(ViewTree tree, Handle<View> node) {
+	ControlKind kind = tree.kindOf(node);
+	return kind == ControlKind.Window || isLayer(kind) || controlIsInteractive(kind) && !controlIsContainer(kind) || isSelectable(tree, node);
 }
 
 /// Whether a movement from `start` to `at` goes along `axis` more than across it.

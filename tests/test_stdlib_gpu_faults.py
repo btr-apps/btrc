@@ -18,7 +18,7 @@ from unittest import mock
 
 import test_stdlib_gpu_xplat as gpu_apps
 from gpu_expected import goes_without, no_gpu
-from test_stdlib_gpu_xplat import LANGUAGE, STDLIB_GPU, build, find_vulkan_include, find_vulkan_loader, make_gpu_app
+from test_stdlib_gpu_xplat import LANGUAGE, STDLIB_GPU, build, find_vulkan_include, find_vulkan_loader, gpu_app_store, make_gpu_app
 from manifests import tables
 
 # A surface without a window. Only the test binds it: Android's library has no `vkCreateHeadlessSurfaceEXT`.
@@ -166,7 +166,7 @@ class GpuFaultTests(unittest.TestCase):
             vulkan_headers(tmp)
             with mock.patch.object(gpu_apps, "STDLIB_GPU", library_with_headless_surfaces(tmp)):
                 app = make_gpu_app(tmp, name, source)
-            res = build.build(app, tmp / "store", jobs=4, language=LANGUAGE)
+            res = build.build(app, gpu_app_store(), jobs=4, language=LANGUAGE)
             self.assertEqual(res.diagnostics, [])
             env = {**os.environ, "VK_DRIVER_FILES": self.driver, "LD_LIBRARY_PATH": str(self.loader)}
             proc = subprocess.run([str(res.executable)], capture_output=True, text=True, timeout=120, env=env)

@@ -61,6 +61,7 @@ const u64 NODE_FLAG_GIVES = 1073741824;
 const u64 NODE_FLAG_OPENS_MENU = 4294967296;
 const u64 NODE_FLAG_ROUND = 8589934592;
 const u64 NODE_FLAG_ENDLESS = 17179869184;
+const u64 NODE_FLAG_SELECTABLE = 34359738368;
 const u64 NODE_FLAG_LOOK = NODE_FLAG_LOOK_GAP | NODE_FLAG_LOOK_PADDING | NODE_FLAG_LOOK_CORNER;
 
 const i64 MAX_NODE_STORAGE_CAP = 1048576;
@@ -224,6 +225,8 @@ class NodeStorage {
 	Map<i64, ImageFit> imageFits = Map<i64, ImageFit>();
 	/// The texts of the password fields. They're in no other list, so whoever asks for a text can't show one by mistake.
 	Map<i64, SecretText> secrets = Map<i64, SecretText>();
+	/// What the links open.
+	Map<i64, string> addresses = Map<i64, string>();
 	/// The shapes of the canvases that an app draws.
 	Map<i64, Canvas> drawings = Map<i64, Canvas>();
 	Vector<Vector<string>?> optionLists;
@@ -517,6 +520,7 @@ class NodeStorage {
 		self.imageFits.remove(s);
 		self.drawings.remove(s);
 		self.secrets.remove(s);
+		self.addresses.remove(s);
 		self.optionLists[s] = null;
 	}
 
@@ -666,6 +670,7 @@ class NodeStorage {
 		self.imageFits.remove(s);
 		self.drawings.remove(s);
 		self.secrets.remove(s);
+		self.addresses.remove(s);
 		self.optionLists[s] = null;
 	}
 }

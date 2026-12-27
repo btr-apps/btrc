@@ -1,0 +1,22 @@
+//! A text goes to C up to its end, or not at all.
+
+import Library.Interop.Posix.Raw;
+import Library.Testing.{Expect, Test};
+import SystemTests.Room;
+
+@test void aFileIsNotDeletedByANameWithANul() {
+	Test.needs(TestNeed.POSIX);
+	Room room = Room();
+	room.write("a", "kept");
+	room.write("c");
+	bool isRefused = false;
+	try {
+		unlink("a\0b");
+	} catch (NULError error) {
+		isRefused = true;
+	}
+	unlink("c");
+	Expect.isTrue(isRefused);
+	Expect.isTrue(room.has("a"));
+	Expect.isFalse(room.has("c"));
+}

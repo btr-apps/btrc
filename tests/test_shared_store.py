@@ -393,7 +393,7 @@ class SharedStore(unittest.TestCase):
     # What the system refuses once isn't an answer about these headers: the next build asks again.
     def test_an_error_of_the_system_is_not_kept(self):
         self.header("static inline int which(void) {\n\treturn 1;\n}\n")
-        with mock.patch.object(bind_gen, "read_unit", side_effect=OSError(66, "Directory not empty", "/somewhere")):
+        with mock.patch.object(bind_gen, "read_c", side_effect=OSError(66, "Directory not empty", "/somewhere")):
             self.assertIn("Directory not empty", "\n".join(build(self.package, self.store).diagnostics))
         self.assertEqual(self.prints(), "1")
 

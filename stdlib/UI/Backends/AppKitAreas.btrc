@@ -2,7 +2,7 @@
 
 import Library.Core.Collections.Handle;
 import Library.Geometry.Rect;
-import Library.UI.Backends.{AppKitControls, AppKitLook};
+import Library.UI.Backends.{AppKitControls, AppKitFields, AppKitLook};
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
 import Library.UI.RawAppKit;
@@ -86,11 +86,7 @@ class AppKitArea {
 		Handle<View> node = self.node;
 		if ((dirty & PROP_BIT_TEXT) != 0 && self.written != tree.textOf(node)) {
 			NSText_setString(self.text, makeAppKitString(tree.textOf(node)));
-			// The steps that AppKit keeps are about the text before, and would change the wrong places.
-			NSUndoManager? steps = NSResponder_undoManager(self.text);
-			if (steps != null) {
-				NSUndoManager_removeAllActions(steps);
-			}
+			forgetTyped(self.text);
 		}
 		if ((dirty & PROP_BIT_ENABLED) != 0) {
 			NSText_setEditable(self.text, tree.isEnabled(node));

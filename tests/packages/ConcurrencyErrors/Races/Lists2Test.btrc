@@ -1,0 +1,532 @@
+//! Lists and items in two threads. In each of these one thread changes what another uses at the same time.
+
+import Library.Core.Concurrency.Task;
+
+class Item {
+	public i64 n = 0;
+	public Vector<i64> list = [1];
+	public Item? next = null;
+	public i64 size {
+		get => self.list.length;
+		set {
+			self.list.push(value);
+		}
+	}
+	public void step() {
+		self.n += 1;
+		self.list.push(self.n);
+	}
+	public i64 sum() {
+		return sum(self.list);
+	}
+}
+
+i64 sum(Vector<i64> v) {
+	i64 all = 0;
+	for (i64 k = 0; k < 3000; k += 1) {
+		for each in v {
+			all += each;
+		}
+	}
+	return all;
+}
+
+i64 look(Item b) {
+	return sum(b.list);
+}
+
+void grow(Vector<i64> v) {
+	for (i64 k = 0; k < 3000; k += 1) {
+		v.push(1);
+	}
+}
+
+class Box {
+	public Vector<i64> items = [1];
+	public Task<i64>? task = null;
+	public Item item = Item();
+}
+
+/// +=.
+void anOperatorThatChanges() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Task<i64> t = spawn(() => look(b));
+	for (i64 k = 0; k < 3000; k += 1) {
+		b.n += 1; // 7: error E0136: a write to an object isn't allowed here: another thread uses 'b' until 't' is joined
+		b.list[0] += 1;
+	}
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+void anIndex() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Task<i64> t = spawn(() => sum(v));
+	for (i64 k = 0; k < 3000; k += 1) {
+		v[0] = k; // 8: error E0136: 'anIndex' reaches a write to an object via anIndex > Vector.operator []= > Memory.replace: another thread uses 'v' until 't' is joined
+	}
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+void aClosureMadeBefore() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Function<void()> f = () => {
+		grow(v);
+	};
+	Task<i64> t = spawn(() => sum(v));
+	f(); // 2: error E0136: call to '(' isn't allowed here: another thread uses 'v' until 't' is joined
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+void aClosureInAClosure() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Function<void()> f = () => {
+		Function<void()> g = () => {
+			grow(v);
+		};
+		g();
+	};
+	Task<i64> t = spawn(() => sum(v));
+	f(); // 2: error E0136: call to '(' isn't allowed here: another thread uses 'v' until 't' is joined
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+void run(Function<void()> f) {
+	f();
+}
+
+void aClosureGivenToAFunction() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Task<i64> t = spawn(() => sum(v));
+	run(() => { // 2: error E0136: 'aClosureGivenToAFunction' reaches unguaranteed call via aClosureGivenToAFunction > run > (: another thread uses 'v' until 't' is joined
+		grow(v);
+	});
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+class Acts {
+	public Function<void()> f;
+	public Acts(Function<void()> f) {
+		self.f = f;
+	}
+}
+
+void aClosureInAnObject() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Acts a = Acts(() => {
+		grow(v);
+	});
+	Task<i64> t = spawn(() => sum(v));
+	a.f(); // 2: error E0136: call to '(' isn't allowed here: another thread uses 'v' until 't' is joined
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+void aBoundMethod() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Function<void()> f = b.step;
+	Task<i64> t = spawn(() => look(b));
+	for (i64 k = 0; k < 3000; k += 1) {
+		f(); // 3: error E0136: call to '(' isn't allowed here: another thread uses 'b' until 't' is joined
+	}
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+void sort() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Task<i64> t = spawn(() => sum(v));
+	v.sort(); // 2: error E0136: 'sort' reaches unguaranteed call via sort > Vector.sort > Vector.sortBy > (: another thread uses 'v' until 't' is joined
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+bool ok(Item i) {
+	grow(i.list);
+	return true;
+}
+
+@requires(ok(i)) void go(Item i) {}
+
+void aContract() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Task<i64> t = spawn(() => look(b));
+	go(b); // 2: error E0136: 'aContract' reaches a write to an object via aContract > go > ok > grow > Vector.push: another thread uses 'b' until 't' is joined
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+class Keep {
+	public Vector<i64> list = [1];
+	@send public i64 sum() {
+		return self.list.length;
+	}
+	public void grow() {
+		grow(self.list);
+	}
+}
+
+/// A @send method that writes.
+void aSendMethodThatWrites() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Keep k = Keep();
+	Task<i64> t = spawn(() => k.sum());
+	k.grow(); // 2: error E0136: 'aSendMethodThatWrites' reaches a write to an object via aSendMethodThatWrites > Keep.grow > grow > Vector.push: another thread uses 'k' until 't' is joined
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+class Turns implements IIterable<i64> {
+	public Item i;
+	public Turns(Item i) {
+		self.i = i;
+	}
+	public i64 length { get => 1; }
+	public i64 get(i64 index) {
+		grow(self.i.list);
+		return 1;
+	}
+}
+
+void aLoopOverAnObjectThatWrites() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Task<i64> t = spawn(() => look(b));
+	for each in Turns(b) {} // 2: error E0136: 'aLoopOverAnObjectThatWrites' reaches a write to an object via aLoopOverAnObjectThatWrites > IIterable.get > Turns.get > grow > Vector.push: another thread uses 'b' until 't' is joined
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+void aTaskInAnObject() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Box x = Box();
+	x.task = spawn(() => sum(v));
+	grow(v); // 2: error E0136: 'aTaskInAnObject' reaches a write to an object via aTaskInAnObject > grow > Vector.push: another thread uses 'v', and no variable has its task
+	Console.print(v.length + b.n);
+}
+
+void aTaskInAList() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Vector<Task<i64>> all = [];
+	all.push(spawn(() => sum(v)));
+	grow(v); // 2: error E0136: 'aTaskInAList' reaches a write to an object via aTaskInAList > grow > Vector.push: another thread uses 'v', and no variable has its task
+	Console.print(v.length + b.n);
+}
+
+struct Slip {
+	public Task<i64> t;
+}
+
+void aTaskInAStruct() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Slip s = Slip(spawn(() => sum(v)));
+	grow(v); // 2: error E0136: 'aTaskInAStruct' reaches a write to an object via aTaskInAStruct > grow > Vector.push: another thread uses 'v', and no variable has its task
+	s.t.join();
+	Console.print(v.length + b.n);
+}
+
+Task<i64> same(Task<i64> t) {
+	return t;
+}
+
+void aTaskThatAFunctionHandsBack() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Task<i64> t = same(spawn(() => sum(v)));
+	grow(v); // 2: error E0136: 'aTaskThatAFunctionHandsBack' reaches a write to an object via aTaskThatAFunctionHandsBack > grow > Vector.push: another thread uses 'v', and no variable has its task
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+void keep(Box x, Task<i64> t) {
+	x.task = t;
+}
+
+void aTaskThatAFunctionKeeps() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Box x = Box();
+	keep(x, spawn(() => sum(v)));
+	grow(v); // 2: error E0136: 'aTaskThatAFunctionKeeps' reaches a write to an object via aTaskThatAFunctionKeeps > grow > Vector.push: another thread uses 'v', and no variable has its task
+	Console.print(v.length + b.n);
+}
+
+Task<i64> keep2(Box x, Task<i64> t) {
+	x.task = t;
+	return t;
+}
+
+void aTaskThatAFunctionKeepsAndOneGets() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Box x = Box();
+	keep2(x, spawn(() => sum(v))).join();
+	Task<i64> t = keep2(x, spawn(() => sum(v)));
+	grow(v); // 2: error E0136: 'aTaskThatAFunctionKeepsAndOneGets' reaches a write to an object via aTaskThatAFunctionKeepsAndOneGets > grow > Vector.push: another thread uses 'v', and no variable has its task
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+void aSecondNameTheFirstIsJoinedByItsEnd() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Task<i64>? u = null;
+	{
+		Task<i64> t = spawn(() => sum(v));
+		u = t;
+	}
+	grow(v); // 2: error E0136: 'aSecondNameTheFirstIsJoinedByItsEnd' reaches a write to an object via aSecondNameTheFirstIsJoinedByItsEnd > grow > Vector.push: another thread uses 'v' until 'u' is joined
+	u?.join();
+	Console.print(v.length + b.n);
+}
+
+void aSecondNameTheFirstGetsAnother() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Task<i64> t = spawn(() => sum(v));
+	Task<i64> u = t;
+	t = spawn(() => 1);
+	grow(v); // 2: error E0136: 'aSecondNameTheFirstGetsAnother' reaches a write to an object via aSecondNameTheFirstGetsAnother > grow > Vector.push: another thread uses 'v' until 't' is joined
+	u.join();
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+void joinedInOneBranch() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Task<i64> t = spawn(() => sum(v));
+	if (v.length > 5) {
+		t.join();
+	}
+	grow(v); // 2: error E0136: 'joinedInOneBranch' reaches a write to an object via joinedInOneBranch > grow > Vector.push: another thread uses 'v' until 't' is joined
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+void joinedInOneArmOfASwitch() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Task<i64> t = spawn(() => sum(v));
+	switch (v.length) {
+		case 7:
+			t.join();
+		default:
+			{}
+	}
+	grow(v); // 2: error E0136: 'joinedInOneArmOfASwitch' reaches a write to an object via joinedInOneArmOfASwitch > grow > Vector.push: another thread uses 'v' until 't' is joined
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+void joinedAfterABreak() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Task<i64> t = spawn(() => sum(v));
+	for (i64 k = 0; k < 3; k += 1) {
+		if (v.length > 1) {
+			break;
+		}
+		t.join();
+	}
+	grow(v); // 2: error E0136: 'joinedAfterABreak' reaches a write to an object via joinedAfterABreak > grow > Vector.push: another thread uses 'v' until 't' is joined
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+void aLoopThatMayNotRun() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Task<i64> t = spawn(() => sum(v));
+	for (i64 k = 9; k < 3; k += 1) {
+		t.join();
+	}
+	grow(v); // 2: error E0136: 'aLoopThatMayNotRun' reaches a write to an object via aLoopThatMayNotRun > grow > Vector.push: another thread uses 'v' until 't' is joined
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+void aLoopThatStartsOneAndWritesAtItsStart() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Task<i64>? t = null;
+	for (i64 k = 0; k < 3; k += 1) {
+		grow(v); // 3: error E0136: 'aLoopThatStartsOneAndWritesAtItsStart' reaches a write to an object via aLoopThatStartsOneAndWritesAtItsStart > grow > Vector.push: another thread uses 'v' until 't' is joined
+		t = spawn(() => sum(v));
+	}
+	t?.join();
+	Console.print(v.length + b.n);
+}
+
+/// Joined with &&.
+void joinedWith() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Task<i64> t = spawn(() => sum(v));
+	bool q = v.length > 5 && t.join() > 1;
+	grow(v); // 2: error E0136: 'joinedWith' reaches a write to an object via joinedWith > grow > Vector.push: another thread uses 'v' until 't' is joined
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+/// Joined with ?:.
+void joinedWith2() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Task<i64> t = spawn(() => sum(v));
+	i64 q = v.length > 5 ? t.join() : 1;
+	grow(v); // 2: error E0136: 'joinedWith2' reaches a write to an object via joinedWith2 > grow > Vector.push: another thread uses 'v' until 't' is joined
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+/// Joined with ?. of another.
+void joinedWithOfAnother() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Task<i64>? u = null;
+	Task<i64> t = spawn(() => sum(v));
+	u?.join();
+	grow(v); // 2: error E0136: 'joinedWithOfAnother' reaches a write to an object via joinedWithOfAnother > grow > Vector.push: another thread uses 'v' until 't' is joined
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+void startedInAClosureThatAssignsIt() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Task<i64>? t = null;
+	Function<void()> go = () => {
+		t = spawn(() => sum(v)); // 5: error E0136: another thread still uses 'v' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+	};
+	go();
+	grow(v);
+	t?.join();
+	Console.print(v.length + b.n);
+}
+
+void startedInAClosureThatReturnsIt() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Function<Task<i64>()> go = () => spawn(() => sum(v)); // 35: error E0136: another thread still uses 'v' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+	Task<i64> t = go();
+	grow(v);
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+void joinedInAClosureThatNeverRuns() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Task<i64> t = spawn(() => sum(v));
+	Function<i64()> wait = () => t.join();
+	grow(v); // 2: error E0136: 'joinedInAClosureThatNeverRuns' reaches a write to an object via joinedInAClosureThatNeverRuns > grow > Vector.push: another thread uses 'v', and no variable has its task
+	i64 k = wait();
+	Console.print(v.length + b.n);
+}
+
+void joinedByASecondThreadThatIsntJoined() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Task<i64> t = spawn(() => sum(v));
+	Task<i64> u = spawn(() => t.join());
+	grow(v); // 2: error E0136: 'joinedByASecondThreadThatIsntJoined' reaches a write to an object via joinedByASecondThreadThatIsntJoined > grow > Vector.push: another thread uses 'v' until 't' is joined
+	u.join();
+	Console.print(v.length + b.n);
+}
+
+void joinedInACatchOnly() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Task<i64> t = spawn(() => sum(v));
+	try {
+		i64 k = v[0];
+	} catch (IError e) {
+		t.join();
+	}
+	grow(v); // 2: error E0136: 'joinedInACatchOnly' reaches a write to an object via joinedInACatchOnly > grow > Vector.push: another thread uses 'v' until 't' is joined
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+void thrownBeforeItIsJoinedInAFinally() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Task<i64>? t = null;
+	try {
+		t = spawn(() => sum(v));
+		i64 k = v[9];
+		t.join();
+	} catch (IError e) {
+		grow(v); // 3: error E0136: 'thrownBeforeItIsJoinedInAFinally' reaches a write to an object via thrownBeforeItIsJoinedInAFinally > grow > Vector.push: another thread uses 'v' until 't' is joined
+	}
+	t?.join();
+	Console.print(v.length + b.n);
+}
+
+void go2(Vector<i64> v, Task<i64> t) {
+	grow(v);
+	t.join();
+}
+
+void aFunctionWithTheObjectAndTheTask() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Task<i64> t = spawn(() => sum(v));
+	go2(v, t); // 2: error E0136: 'aFunctionWithTheObjectAndTheTask' reaches a write to an object via aFunctionWithTheObjectAndTheTask > go2 > grow > Vector.push: another thread uses 'v', and no variable has its task
+	Console.print(v.length + b.n);
+}
+
+(Vector<i64>, Task<i64>) both() {
+	Vector<i64> v = [1];
+	return (v, spawn(() => sum(v))); // 9: error E0136: another thread still uses 'v' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+}
+
+void aFunctionThatMakesBoth() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	var (w, t) = both();
+	grow(w);
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+class Job {
+	public Vector<i64> v;
+	public Task<i64> t;
+	public Job(Vector<i64> v, Task<i64> t) {
+		self.v = v;
+		self.t = t;
+	}
+}
+
+Job make() {
+	Vector<i64> v = [1];
+	return Job(v, spawn(() => sum(v))); // 9: error E0136: another thread still uses 'v' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+}
+
+void aFunctionThatMakesAnObjectWithBoth() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Job j = make();
+	grow(j.v);
+	j.t.join();
+	Console.print(v.length + b.n);
+}

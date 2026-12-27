@@ -1,0 +1,74 @@
+//! Language: what the binder knows of btrc itself: the templates of its text, the numbers that its types have, and its names.
+
+import Binder.{Rules, Templates, Words};
+import Library.Core.Data.JSONNode;
+
+class Language {
+	const Templates templates;
+	/// The types of whole numbers.
+	const Map<string, Range> ranges = {};
+	const Set<string> floats;
+	/// The types that a callback can have: whole numbers, and those with a fraction of at least 32 bits.
+	const Set<string> scalars;
+	/// The size and the alignment of a type, for those whose layout C has too.
+	const Map<string, Vector<string>> layouts = {};
+	/// What nothing in a binding can be called.
+	const Set<string> names;
+	/// The structs that show memory of C's: `ro` for the one that can only read it, and `rw`.
+	const Map<string, string> views = {};
+	const string pointer;
+	const string empty;
+	const string flag;
+	const string byte;
+
+	Language(JSONNode said, Templates templates) {
+		self.templates = templates;
+		self.floats = setOf(said["floats"]);
+		self.scalars = setOf(said["scalars"]);
+		self.names = setOf(said["names"]);
+		self.pointer = templates.part("module", "rawPtr");
+		self.empty = templates.part("module", "rawVoid");
+		self.flag = templates.part("module", "rawBool");
+		self.byte = templates.part("module", "rawByte");
+		for each in said["ranges"].fields {
+			Whole? low = wholeIn(each.value.items[0].text);
+			Whole? high = wholeIn(each.value.items[1].text);
+			if (low != null && high != null) {
+				self.ranges[each.key] = Range(low, high);
+			}
+		}
+		for each in said["layouts"].fields {
+			self.layouts[each.key] = listOf(each.value);
+		}
+		self.views[templates.part("cb", "readViewName")] = "ro";
+		self.views[templates.part("cb", "writeViewName")] = "rw";
+	}
+
+	string module(string part, Map<string, string> given = {}) {
+		return given.length == 0 ? self.templates.part("module", part) : self.templates.fill("module", part, given);
+	}
+
+	string callback(string part, Map<string, string> given = {}) {
+		return given.length == 0 ? self.templates.part("cb", part) : self.templates.fill("cb", part, given);
+	}
+
+	bool isWhole(string type) {
+		return self.ranges.has(type);
+	}
+
+	bool isSigned(string type) {
+		Range? range = self.ranges[type];
+		return range != null && range.isSigned;
+	}
+
+	/// Whether each element of such memory is a byte.
+	bool isByte(string type) {
+		Range? range = self.ranges[type];
+		return range != null && !range.low.isBelow(Whole(128, true)) && !Whole(255).isBelow(range.high);
+	}
+
+	/// What a function gives back, as one type: nothing, one, or several together.
+	string together(Vector<string> parts, string none) {
+		return parts.isEmpty ? none : parts.length == 1 ? parts[0] : self.module("pairType", {"elems": string.join(parts, ", ")});
+	}
+}

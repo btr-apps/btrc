@@ -54,18 +54,19 @@ class Form {
 	/// Whether a macro can put something in here.
 	const bool isOpen;
 	private const Vector<Form>? ownItems;
-	private const Cell? ownCell;
-	private const Memory? ownMemory;
-	private const Form? ownSlots;
+	const Cell? asCell;
+	const Memory? asMemory;
+	/// The slots of a variable.
+	const Form? slots;
 
 	Form(FormKind kind, string text = "", Vector<Form>? items = null, bool isOpen = false, Cell? cell = null, Memory? memory = null, Form? slots = null) {
 		self.kind = kind;
 		self.text = text;
 		self.ownItems = items;
 		self.isOpen = isOpen;
-		self.ownCell = cell;
-		self.ownMemory = memory;
-		self.ownSlots = slots;
+		self.asCell = cell;
+		self.asMemory = memory;
+		self.slots = slots;
 	}
 
 	static Form atom(string text) {
@@ -111,10 +112,6 @@ class Form {
 	bool isNothing { get => self.kind == FormKind.Nothing; }
 	/// A list's forms, or a value's parts.
 	Vector<Form> items { get => self.ownItems || []; }
-	Cell? asCell { get => self.ownCell; }
-	Memory? asMemory { get => self.ownMemory; }
-	/// The slots of a variable.
-	Form? slots { get => self.ownSlots; }
 
 	/// The word that a list begins with, or nothing.
 	string head { get => self.isList && !self.items.isEmpty ? self.items[0].text : ""; }

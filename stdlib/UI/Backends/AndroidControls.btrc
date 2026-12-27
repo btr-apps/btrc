@@ -112,8 +112,8 @@ AndroidView makePlainControl(ControlKind kind, AndroidLook look) {
 			return makeField(look, false);
 		case ControlKind.SearchField:
 			return makeField(look, true);
-		case ControlKind.PasswordField:
-			throw InvalidArgumentError("this backend has no field for a password yet");
+		case ControlKind.PasswordField, ControlKind.TextArea:
+			throw InvalidArgumentError("this backend has no such field yet");
 		case ControlKind.Slider:
 			AndroidView slider = SeekBar_new(context);
 			ProgressBar_setMax(slider, SLIDER_STEPS);
@@ -443,7 +443,7 @@ void showProps(ViewTree tree, Handle<View> handle, ControlKind kind, AndroidView
 			if ((dirty & (PROP_BIT_MIN_VALUE | PROP_BIT_MAX_VALUE | PROP_BIT_VALUE | PROP_BIT_PROGRESS)) != 0) {
 				showLevel(tree, handle, view, look, dirty);
 			}
-		case ControlKind.Window, ControlKind.Viewport, ControlKind.Grid, ControlKind.Surface, ControlKind.Toolbar, ControlKind.Popover, ControlKind.Dialog, ControlKind.Canvas, ControlKind.WebView, ControlKind.Image, ControlKind.Form, ControlKind.Section, ControlKind.Row, ControlKind.PasswordField:
+		case ControlKind.Window, ControlKind.Viewport, ControlKind.Grid, ControlKind.Surface, ControlKind.Toolbar, ControlKind.Popover, ControlKind.Dialog, ControlKind.Canvas, ControlKind.WebView, ControlKind.Image, ControlKind.Form, ControlKind.Section, ControlKind.Row, ControlKind.PasswordField, ControlKind.TextArea:
 			break;
 	}
 	if ((dirty & (PROP_BIT_BACKGROUND | PROP_BIT_CORNER_RADIUS | PROP_BIT_BORDER_WIDTH | PROP_BIT_BORDER_COLOR | PROP_BIT_MATERIAL)) != 0) {

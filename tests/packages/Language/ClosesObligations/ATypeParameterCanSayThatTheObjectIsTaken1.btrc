@@ -1,0 +1,99 @@
+//! An object that has to be closed is closed once on every way.
+
+import Library.Testing.Test;
+
+class GPUFence {
+	public i64 id;
+	public GPUFence(i64 id) {
+		self.id = id;
+	}
+	@noThrow public i64 tag() {
+		return self.id;
+	}
+	@closes @noThrow public void wait(i64 ms) {
+		i64 x = ms;
+	}
+	@closes @noThrow public void close() {}
+	@closes @noThrow public void finish() {
+		self.close();
+	}
+}
+
+@noThrow GPUFence openFence(i64 id) {
+	return GPUFence(id);
+}
+
+@noThrow GPUFence? maybeFence(bool ok, i64 id) {
+	return ok ? GPUFence(id) : null;
+}
+
+void mayFail(bool fail) {
+	if (fail) {
+		throw Error("boom");
+	}
+}
+
+@noThrow void safeStep(GPUFence f) {
+	i64 t = f.tag();
+}
+
+class Room<T> {
+	public const T door;
+	public i64 number = 0;
+	@noThrow public Room(@closes T door) {
+		self.door = door;
+	}
+}
+
+class Hall<T> {
+	public const T door;
+	public Hall(@closes T door) {
+		check(1);
+		self.door = door;
+	}
+}
+
+class Shed<T> {
+	public const T door;
+	@noThrow public Shed(T door) {
+		self.door = door;
+	}
+}
+
+void check(i64 number) {
+	if (number < 0) {
+		throw StateError("no");
+	}
+}
+
+Room<T> room<T>(@closes T door) {
+	return Room<T>(door);
+}
+
+void shed<T>(Function<T()> make) {
+	T door = make();
+	var kept = Shed<T>(door);
+	check(1);
+}
+
+/// A type with nothing to close is as it was, and a second use of what a room has taken is an error.
+@test void aTypeParameterCanSayThatTheObjectIsTaken1() {
+	Test.prints(["7 true"]);
+	u32 plain = 7;
+	Room<u32> number = room<u32>(plain);
+	Room<GPUFence> held = room<GPUFence>(openFence(5));
+	Console.print(f"{number.door} {held.number == 0}");
+}
+
+/// An error between taking and keeping would lose it.
+@test void aTypeParameterCanSayThatTheObjectIsTaken2() {
+	Test.prints(["7"]);
+	Console.print(Hall<u32>(7).door);
+}
+
+/// Without the word it's refused for a type that has something to close, and the error names the word.
+@test void aTypeParameterCanSayThatTheObjectIsTaken3() {
+	Test.prints(["ok"]);
+	shed<u32>(() => 7);
+	Console.print("ok");
+}

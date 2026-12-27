@@ -1,0 +1,89 @@
+//! Which thread lets go of what C has: a handle, or a function of the program that C calls.
+//! Written by hand.
+
+import InteropErrors.Unix;
+
+class Holder {
+	public RealtimeCall? realtime = null;
+	public WorkerCall? worker = null;
+	public WindowCall? window = null;
+	public CallerCall? caller = null;
+	/// The function that ends this one waits, as the manifest says. The other one's doesn't.
+	public CFile? file = null;
+	public DirectoryStream? folder = null;
+}
+
+/// Another thread ends what realtime code lets go of.
+@realtime void realtimeCodeLetsGoOfAll(Holder holder) {
+	holder.realtime = null;
+	holder.worker = null;
+	holder.file = null;
+	holder.folder = null;
+}
+
+/// The end of a callback waits for a call that is on another thread. If C calls only on this one, there is none.
+@ui void codeOfTheWindowLetsGoOfWhatOnlyItsThreadCalls(Holder holder) {
+	holder.window = null;
+	holder.caller = null;
+}
+
+@ui void codeOfTheWindowKeepsWhatARealtimeThreadCalls(Holder holder) {
+	holder.realtime = null; // error E0136: 'codeOfTheWindowKeepsWhatARealtimeThreadCalls' forbids 'blocks', reached 'blocks:threadWait' via codeOfTheWindowKeepsWhatARealtimeThreadCalls > RealtimeCall > RealtimeCall.~: this can drop the last reference to a 'RealtimeCall', so hand it to code without this restriction and drop it there
+}
+
+@ui void codeOfTheWindowKeepsWhatAWorkerCalls(Holder holder) {
+	holder.worker = null; // error E0136: 'codeOfTheWindowKeepsWhatAWorkerCalls' forbids 'blocks', reached 'blocks:threadWait' via codeOfTheWindowKeepsWhatAWorkerCalls > WorkerCall > WorkerCall.~: this can drop the last reference to a 'WorkerCall', so hand it to code without this restriction and drop it there
+}
+
+@ui void codeOfTheWindowLetsGoOfAHandleWhoseEndIsQuick(Holder holder) {
+	holder.folder = null;
+}
+
+@ui void codeOfTheWindowKeepsAHandleWhoseEndWaits(Holder holder) {
+	holder.file = null; // error E0136: 'codeOfTheWindowKeepsAHandleWhoseEndWaits' forbids 'blocks', reached 'blocks:threadWait' via codeOfTheWindowKeepsAHandleWhoseEndWaits > CFile > CFile.~: this can drop the last reference to a 'CFile', so hand it to code without this restriction and drop it there
+}
+
+/// Closing a handle waits as the function that ends it does.
+void otherCodeClosesAHandleWhoseEndWaits(@closes CFile file) {
+	file.close();
+}
+
+@ui void codeOfTheWindowClosesAHandleWhoseEndIsQuick(@closes DirectoryStream folder) {
+	folder.close();
+}
+
+@ui void codeOfTheWindowClosesNoHandleWhoseEndWaits(@closes CFile file) {
+	file.close(); // error E0136: 'CFile.close' has effect 'blocks:threadWait', forbidden here (blocks): let another thread do it, with 'Background<T>.run' of Library.Core, which returns at once
+}
+
+/// A callback for realtime code changes nothing that others have.
+void aCallbackForRealtimeCodeEndsNoOtherCallback() {
+	Holder holder = Holder();
+	RealtimeCall call = RealtimeCall(() => {
+		holder.worker = null; // error E0136: a write to an object isn't allowed here: another thread can use 'holder' too, so leave that to an Atomic, or to @send code
+	});
+	call.close();
+}
+
+void aCallbackForRealtimeCodeEndsNoHandle() {
+	Holder holder = Holder();
+	RealtimeCall call = RealtimeCall(() => {
+		holder.folder = null; // error E0136: a write to an object isn't allowed here: another thread can use 'holder' too, so leave that to an Atomic, or to @send code
+	});
+	call.close();
+}
+
+void aCallbackForRealtimeCodeReadsWhatItsFunctionHas() {
+	Holder holder = Holder();
+	RealtimeCall call = RealtimeCall(() => {
+		DirectoryStream? kept = holder.folder;
+	});
+	call.close();
+}
+
+void aCallbackForRealtimeCodeReadsNothingThatItsFunctionWasGiven(Holder holder) {
+	RealtimeCall call = RealtimeCall(() => { // error E0136: another thread still uses 'holder' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+		DirectoryStream? kept = holder.folder;
+	});
+	call.close();
+}

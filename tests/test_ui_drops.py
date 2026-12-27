@@ -14,7 +14,9 @@ HEAD = test_ui_contract.RENEWED[:test_ui_contract.RENEWED.index("void main()")].
     "import Library.UI.Layout.{", "import Library.UI.Items.ItemLayout;\nimport Library.UI.Layout.{").replace(
     "Tree.{ControlHost, Session, ViewTree}", "Tree.{ControlHost, Drops, Session, ViewTree}")
 # The head may name the commands already, for the windows of its own tests.
-HEAD = ("" if "import Library.Commands" in HEAD else "import Library.Commands.{Command, Commands, Content};\n") + HEAD + """
+HEAD = (HEAD.replace("import Library.Commands.{Command, Commands};", "import Library.Commands.{Command, CommandJournal, Commands, Content};")
+        if "import Library.Commands.{Command, Commands};" in HEAD else
+        ("" if "import Library.Commands" in HEAD else "import Library.Commands.{Command, CommandJournal, Commands, Content};\n") + HEAD) + """
 Point middleOf(UISession session, View view) {
 	return (session.host.layout.frame.rectOf(session.tree, view.handle) || Rect()).center;
 }
@@ -30,6 +32,11 @@ string lit(Told backend, UISession session, Vector<View> views) {
 	}
 	backend.told.clear();
 	return all.isEmpty ? " nothing" : all;
+}
+
+/// What a job finds at `paths`.
+Vector<PickedFile> filesAt(Vector<string> paths) {
+	return paths.map<PickedFile>((path) => factsOf(path).file());
 }
 
 string titlesIn(StateList<string> list) {
@@ -96,14 +103,14 @@ void main() {
 		hover(backend, session, views, "the command can't run", pictures, photos);
 		isOpen.value = true;
 		session.sync();
-		bool isTaken = session.dispatchEvent(UISyntheticEvent.DropOn(photos.handle, Point(10.0, 20.0), ["/a/Sunset.PNG", "/a/notes.txt", "/a/b.jpg"]));
+		bool isTaken = session.dispatchEvent(UISyntheticEvent.DropOn(photos.handle, Point(10.0, 20.0), filesAt(["/a/Sunset.PNG", "/a/notes.txt", "/a/b.jpg"])));
 		JournalEntry last = session.commands.journal[session.commands.journal.length - 1];
 		Console.print(f"{isTaken}: {names.length} photos, undo {session.commands.undoLabel}, {last.command} {last.arguments}");
 		session.commands.undo();
 		Console.print(f"{names.length} photos");
 		session.dispatchEvent(UISyntheticEvent.DropOn(text.handle, Point(5.0, 5.0), [], "Hello"));
 		Console.print(note.value);
-		Console.print(session.dispatchEvent(UISyntheticEvent.DropOn(text.handle, Point(5.0, 5.0), ["/a/b.pdf"])));
+		Console.print(session.dispatchEvent(UISyntheticEvent.DropOn(text.handle, Point(5.0, 5.0), filesAt(["/a/b.pdf"]))));
 	} finally { session.close(); }
 }
 """
@@ -113,11 +120,10 @@ void main() {
 	Told backend = Told();
 	UISession session = UISession.withBackend(backend, 200.0, 400.0, 60.0);
 	try {
-		StateList<string> songs = session.commands.list<string>();
+		StateList<string> songs = session.commands.list<string>(["a", "b", "c", "d", "e", "f"]);
 		StateList<string> other = session.commands.list<string>();
 		StateList<i64> numbers = StateList<i64>();
 		numbers.add(1);
-		for title in ["a", "b", "c", "d", "e", "f"] { songs.add(title); }
 		Selection chosen = Selection();
 		Command move = session.commands.receive("songs.move", "Move Songs", [ContentType.items<string>()], (given) => {
 			if (given.isCopy) { Console.print("a copy"); } else { songs.move(given.items<string>(), given.index || songs.length); }
@@ -155,18 +161,19 @@ void main() {
 		session.drops.drop(Point(place.centerX, place.bottom - 1.0), empty);
 		Console.print(f"{titlesIn(songs)}, undo {session.commands.undoLabel}");
 		session.commands.undo();
+		session.sync();
 		Console.print(titlesIn(songs));
 		Point below = middleOf(session, copies);
 		session.drops.begin(Point(place.centerX, place.y + 10.0));
 		Console.print(f"{session.drops.over(below, nothing)}, with Ctrl {session.drops.over(below, nothing, HeldKeys(ctrl = true))}");
 		session.drops.drop(below, empty);
 		session.drops.begin(Point(place.centerX, place.y + 10.0));
-		Console.print(session.drops.over(Point(place.centerX, place.y + 50.0), nothing, HeldKeys(ctrl = true)));
+		Console.print(f"{session.drops.over(Point(place.centerX, place.y + 50.0), nothing, HeldKeys(ctrl = true))}");
 		session.drops.drop(Point(place.centerX, place.y + 50.0), empty, HeldKeys(ctrl = true));
 		Console.print(f"{titlesIn(songs)} and {titlesIn(other)}");
 		// The first list only changes its own order.
 		session.drops.begin(Point(below.x, below.y - 40.0));
-		Console.print(session.drops.over(Point(place.centerX, place.y + 30.0), nothing));
+		Console.print(f"{session.drops.over(Point(place.centerX, place.y + 30.0), nothing)}");
 		session.drops.end();
 		// Without a mouse: Alt and the arrows run the same command.
 		session.host.setFocus(list.handle);
@@ -182,9 +189,9 @@ void main() {
 		Console.print(f"keys:{orders}, undo {session.commands.undoLabel}");
 		// A number is no song.
 		session.drops.begin(Point(place.centerX, middleOf(session, counts).y - 45.0));
-		Console.print(session.drops.over(below, nothing));
+		Console.print(f"{session.drops.over(below, nothing)}");
 		session.drops.end();
-		Console.print(session.drops.over(below, nothing));
+		Console.print(f"{session.drops.over(below, nothing)}");
 	} finally { session.close(); }
 }
 """
@@ -223,7 +230,7 @@ class Drops(test_stdlib_ui.UiProgram):
             "pictures: DropEffect.Copy, on 0", "unknown: DropEffect.Copy, nothing", "papers: DropEffect.Copy, off 0 on 3", "words: DropEffect.None, off 3",
             "words: DropEffect.Copy, on 1", "papers: DropEffect.Copy, nothing", "two files: DropEffect.Copy, off 1 on 3", "pictures: DropEffect.Copy, nothing",
             "left: off 3", "behind a dialog: DropEffect.None", "the command can't run: DropEffect.Copy, on 3", "at 10 20, before -1",
-            'true: 2 photos, undo Add Photos, photos.add {"files":["Sunset.PNG","b.jpg"],"x":10,"y":20}', "0 photos", "Hello", "one", "true"])
+            'true: 2 photos, undo Add Photos, photos.add {"copy": true, "files": ["Sunset.PNG", "b.jpg"], "x": 10.0, "y": 20.0}', "0 photos", "Hello", "one", "true"])
 
     def test_items_move_in_their_list_and_are_copied_to_another_one(self):
         """Alt and the arrows run the same command without a mouse."""
@@ -233,7 +240,7 @@ class Drops(test_stdlib_ui.UiProgram):
         self.assertEqual(len({line.split(", ")[2] for line in lines[2:6]}), 1, lines)
         self.assertEqual(lines[6:], [
             "scrolled 20", "acdefb, undo Move Songs", "abcdef", "DropEffect.Copy, with Ctrl DropEffect.Copy", "copy true", "DropEffect.Copy", "a copy",
-            "abcdef and a", "DropEffect.None", "keys: adbcef adebcf adbcef abcdef bcadef bcadef bcadef!, undo Move Songs", "DropEffect.None", "DropEffect.None"])
+            "abcdef and b", "DropEffect.None", "keys: adbcef adebcf adbcef abcdef bcadef bcadef bcadef!, undo Move Songs", "DropEffect.None", "DropEffect.None"])
 
     def test_a_drag_over_a_long_list_makes_no_object(self):
         self.assertEqual(self._run_ui_prog(COUNTED), ["0 objects"])

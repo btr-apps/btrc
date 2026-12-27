@@ -121,7 +121,7 @@ Corner cornerOf(u64 flag, ControlKind kind, ViewLook look) {
 	}
 }
 
-/// Lets `node` fill its row from top to bottom, or its column from side to side, unless the app has said how high or how wide it is.
+/// Lets `node` fill its row or column along each axis where the app hasn't said how wide or high it is.
 void fillAcross(ViewTree tree, Handle<View> node) {
 	i64? slot = tree.slotOf(node);
 	if (slot == null) {
@@ -129,6 +129,9 @@ void fillAcross(ViewTree tree, Handle<View> node) {
 	}
 	i64 parent = tree.storage.parentSlots[slot];
 	bool isInRow = parent >= 0 && (tree.storage.flags[parent] & NODE_FLAG_HORIZONTAL) != 0;
+	if ((isInRow ? tree.storage.prefW[slot] : tree.storage.prefH[slot]) <= 0.0) {
+		tree.setFlexGrow(node, 1.0);
+	}
 	if ((isInRow ? tree.storage.prefH[slot] : tree.storage.prefW[slot]) <= 0.0) {
 		tree.setAlignSelf(node, LayoutAlign.Stretch);
 	}

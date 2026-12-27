@@ -7,6 +7,7 @@ stdlib = ["Library.Core", "Library.Commands", "Library.Interop.Android", "Librar
 [app]
 name = "UI test"
 identifier = "btrc.uitest"
+files = ["files"]
 
 [[native.bindings]]
 module = "AndroidUI.RawFinger"

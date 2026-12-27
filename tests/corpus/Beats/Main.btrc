@@ -1,0 +1,20 @@
+//! Main: runs the tests, or says how many beats there are until there are none.
+
+import Beats.Beat;
+import Library.Core.Time.Clock;
+import Library.Testing.TestProgram;
+
+i32 main(Vector<string> args) {
+	if (args.length > 1) {
+		return TestProgram.run(@tests(), args);
+	}
+	i64 last = 0;
+	while (count() > 0) {
+		if (count() != last) {
+			last = count();
+			Console.print(f"beat {last}");
+		}
+		Clock.sleepMillis(5);
+	}
+	return 0;
+}

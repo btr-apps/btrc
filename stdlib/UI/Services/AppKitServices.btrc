@@ -286,7 +286,7 @@ void configureSavePanel(NSSavePanel panel, FilePickerOptions options) {
 		}
 	}
 	if (!options.initialDirectory.isEmpty) {
-		NSURL? dirURL = NSURL_fileURLWithPath(makeAppKitString(options.initialDirectory));
+		NSURL? dirURL = NSURL_fileURLWithPath_isDirectory(makeAppKitString(options.initialDirectory), true);
 		if (dirURL != null) {
 			NSSavePanel_setDirectoryURL(panel, dirURL);
 		}
@@ -561,7 +561,7 @@ class AppKitTray implements ITrayPeer {
 	}
 }
 
-class AppKitServices implements IUIServices, IContentClipboard {
+class AppKitServices implements IUIServices, IContentClipboard, ILinkOpener {
 	/// The panel that is open, which AppKit keeps.
 	@weak private PanelQuestion? asked = null;
 
@@ -611,6 +611,18 @@ class AppKitServices implements IUIServices, IContentClipboard {
 		}
 		NSPasteboard_clearContents(board);
 		answer(NSPasteboard_writeObjects(board, items) ? "" : "macOS didn't take this for the clipboard");
+	}
+
+	public void openLink(string address, @ui Function<void(string)> answer) {
+		string error = "";
+		Run.start<string>(() => {
+			NSURL? place = NSURL_URLWithString(makeAppKitString(address));
+			return place != null && NSWorkspace_openURL(NSWorkspace_sharedWorkspace(), place) ? "" : f"macOS has no app that opens {address}";
+		}, (result) => {
+			error = result;
+		}).whenDone((ended) => {
+			answer(ended.error != "" ? ended.error : error);
+		});
 	}
 
 	public void askOpen(FilePickerOptions options, @ui Function<void(Vector<PickedFile>)> answer) {

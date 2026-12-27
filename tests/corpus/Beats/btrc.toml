@@ -1,0 +1,4 @@
+# A package for the marks beside tests and samples, and for live reload from the editor. Some of its tests fail on purpose.
+[package]
+name = "Beats"
+stdlib = ["Library.Core", "Library.Testing"]

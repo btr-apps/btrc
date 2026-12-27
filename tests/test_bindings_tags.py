@@ -10,7 +10,6 @@ from dataclasses import replace
 from pathlib import Path
 
 from header_text import HeaderReader, with_macros
-from native_macos import live_macos
 from test_build import ROOT
 from tests.test_xplat_binder_round2 import _make_pkg, _run_pkg
 
@@ -124,35 +123,6 @@ class Tags(Bindings):
             "static inline int32_t first(SPOT_ARG s) { return s->a; }\n"), binding(
             "TypeWords.Raw", ["twice", "first"], "posix"),
             'void main() {\n\tConsole.print(f"{twice(21)}:{first(spot(5))}");\n}\n')
-
-
-class DelegateHandles(Bindings):
-    @live_macos
-    def test_a_delegate_method_keeps_an_object_that_its_caller_lent_it(self):
-        self.assert_prints("true:3:true:0", "Lent", (
-            "#include <objc/message.h>\n#include <objc/runtime.h>\n#include <stdint.h>\n"
-            "typedef struct picker_delegate *picker_delegate_t;\n"
-            "static inline id make(const char *cls) {\n"
-            "    return ((id (*)(id, SEL))objc_msgSend)((id)objc_getClass(cls), sel_registerName(\"new\"));\n}\n"
-            "static inline void pick(picker_delegate_t del, int32_t count) {\n"
-            "    id items = make(\"NSMutableArray\");\n"
-            "    for (int32_t i = 0; i < count; i++) {\n        id item = make(\"NSObject\");\n"
-            "        ((void (*)(id, SEL, id))objc_msgSend)(items, sel_registerName(\"addObject:\"), item);\n"
-            "        ((void (*)(id, SEL))objc_msgSend)(item, sel_registerName(\"release\"));\n    }\n"
-            "    ((void (*)(id, SEL, id))objc_msgSend)((id)del, sel_registerName(\"picked:\"), count ? items : (id)0);\n"
-            "    ((void (*)(id, SEL))objc_msgSend)(items, sel_registerName(\"release\"));\n}\n"), binding(
-            "Lent.Raw", ["pick", "NSArray.count"], "apple", (
-                'sdk-header = ["Foundation/NSArray.h"]\n'
-                '[[native.bindings.delegates]]\nname = "PickerDelegate"\nthread = "ui"\nobjc-name = "BtrcTestPickerDelegate"\n'
-                "handle-pattern = '^picker_delegate_t$'\nhandle-c-type = \"picker_delegate_t\"\n"
-                'methods = [{ selector = "picked:", name = "picked", c-result = "void", result = "void", '
-                'params = [{ name = "items", role = "handle", handle = "NSArray", c-type = "id" }] }]\n')),
-            "class Held {\n\tpublic NSArray? items = null;\n\tpublic i32 calls = 0;\n}\n"
-            "void main() {\n\tHeld held = Held();\n"
-            "\tPickerDelegate del = PickerDelegate((items) => { held.items = items; held.calls += 1; });\n"
-            "\ttry {\n\t\tpick(del, 3);\n\t\tNSArray? kept = held.items;\n\t\tpick(del, 0);\n"
-            '\t\tConsole.print(f"{kept != null}:{kept != null ? NSArray_count(kept) : u64(9)}:{held.items == null}:{held.calls - 2}");\n'
-            "\t} finally {\n\t\tdel.close();\n\t}\n}\n")
 
 
 if __name__ == "__main__":

@@ -50,6 +50,7 @@ void showText(ViewTree tree, Handle<View> handle, NSView field) {
 		string text = tree.textOf(handle);
 		if (appKitText(NSControl_stringValue(field)) != text) {
 			NSControl_setStringValue(field, makeAppKitString(text));
+			forgetTyped(field);
 		}
 		return;
 	}
@@ -60,6 +61,26 @@ void showText(ViewTree tree, Handle<View> handle, NSView field) {
 	}
 	shown.wipe();
 	wanted.wipe();
+}
+
+/// Forgets what was typed bit by bit in the window of `field`, which has another text now. Those steps are about the text before, and would
+/// change the wrong places.
+void forgetTyped(NSView field) {
+	NSUndoManager? steps = NSResponder_undoManager(field);
+	if (steps != null) {
+		NSUndoManager_removeAllActions(steps);
+	}
+}
+
+/// Whether `editor` is in the text of a label, which a person can select and copy.
+bool isOnlyRead(NSView? editor) {
+	return editor != null && !NSText_isEditable(editor);
+}
+
+/// What AppKit keeps of the typing in `editor`, if there is something to take back, or for `isRedo` to write again.
+NSUndoManager? typedStepsOf(NSView? editor, bool isRedo) {
+	NSUndoManager? steps = editor != null ? NSResponder_undoManager(editor) : null;
+	return steps != null && (isRedo ? NSUndoManager_canRedo(steps) : NSUndoManager_canUndo(steps)) ? steps : null;
 }
 
 /// The text of `field` in UTF-16, for a password. The caller wipes it.

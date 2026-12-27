@@ -1,0 +1,360 @@
+//! The language server: sessions as an editor has them, with a real engine behind it.
+
+import EditorTests.{Editor, Patience};
+import Library.Core.Data.{JSON, JSONNode};
+import Library.Core.Time.Clock;
+import Library.Testing.{Expect, Test};
+
+const string PROGRESS = "{\"window\": {\"workDoneProgress\": true}, \"workspace\": {\"codeLens\": {\"refreshSupport\": true}}}";
+const string WATCHES = "{\"workspace\": {\"didChangeWatchedFiles\": {\"dynamicRegistration\": true}}}";
+/// The pause after a key before an error on the line that is being typed shows, less what a clock may be off.
+const i64 PAUSE_MILLISECONDS = 350;
+
+/// The texts of a list of objects that they have under `key`.
+Vector<string> textsOf(JSONNode list, string key) {
+	Vector<string> made = [];
+	for item in list.items {
+		made.push(item[key].text);
+	}
+	return made;
+}
+
+/// The names that the server colors in a line, each with its kind.
+Vector<string> colorsOf(Editor editor, string name, string line) {
+	Map<string, JSONValue> asked = editor.document(name);
+	asked["range"] = JSONValue.Object({"start": Expect.notNull(editor.at(name, line, line)["position"]), "end": Expect.notNull(editor.at(name, line)["position"])});
+	JSONNode kinds = editor.started["capabilities"]["semanticTokensProvider"]["legend"]["tokenTypes"];
+	JSONItems data = editor.answer("textDocument/semanticTokens/range", asked)["data"].items;
+	Vector<string> made = [];
+	i64 at = 0;
+	for (i64 token = 0; token < data.length; token += 5) {
+		Expect.equal(data[token].integer, token == 0 ? editor.package.lineOf(name, line) - 1 : 0);
+		at += data[token + 1].integer;
+		made.push(f"{at}+{data[token + 2].integer} {kinds.items[data[token + 3].integer].text}");
+	}
+	return made;
+}
+
+@test(timeoutMs = 7200000) void questionsAboutAnOpenFile() {
+	Test.needs(TestNeed.Compiler);
+	inEditor("Drums", (editor) => {
+		Expect.equal(editor.started["capabilities"]["positionEncoding"].text, "utf-16");
+		editor.open("Main");
+		editor.showsNoErrors("Main");
+		Expect.equalItems(editor.said.map((said) => said["method"].text), ["client/registerCapability"]);
+		// An editor answers with a result, which wants nothing back.
+		editor.server.send({"jsonrpc": JSONValue.Text("2.0"), "id": editor.said[0]["id"].value, "result": JSONValue.Null});
+
+		// The name is behind a sign that is two units long in UTF-16.
+		string sum = editor.spot("Main", "first.sum", "sum");
+		Expect.equal(sum, "Main 8:34-37");
+		Map<string, JSONValue> place = editor.at("Main", "first.sum", "sum");
+		JSONNode hover = editor.answer("textDocument/hover", place);
+		Expect.contains(hover["contents"]["value"].text, "i64 Track.sum(i64 from)");
+		Expect.contains(hover["contents"]["value"].text, "The sum of all beats");
+		Expect.equal(editor.found(hover, "Main"), sum);
+		string declared = editor.spot("Track", "i64 sum(", "sum");
+		Expect.equal(editor.found(editor.answer("textDocument/definition", place)), declared);
+		Expect.isTrue(editor.answer("textDocument/hover", editor.at("Main", "plays.\n")).isNull);
+
+		JSONNode items = editor.answer("textDocument/completion", place);
+		Expect.equalItems(textsOf(items, "label"), ["beats", "sum"]);
+		Expect.equalItems(textsOf(items, "detail"), ["Vector<i64>", "i64 sum(i64 from)"]);
+		Expect.lessThan(items.items[0]["sortText"].text, items.items[1]["sortText"].text);
+		JSONNode more = editor.answer("completionItem/resolve", Expect.notNull(JSON.asObject(items.items[1].value)));
+		Expect.contains(more["documentation"]["value"].text, "The sum of all beats");
+		Expect.equal(JSON.stringify(editor.answer("completionItem/resolve", {"label": JSONValue.Text("x")}).value), "{\"label\": \"x\"}");
+
+		JSONNode called = editor.answer("textDocument/signatureHelp", editor.at("Main", "first.sum("));
+		Expect.equalItems(textsOf(called["signatures"], "label"), ["i64 sum(i64 from)"]);
+		Expect.equalItems(textsOf(called["signatures"].items[0]["parameters"], "label"), ["i64 from"]);
+		Expect.equal(called["activeParameter"].integer, 0);
+		Expect.isTrue(editor.answer("textDocument/signatureHelp", editor.at("Main", "Track first")).isNull);
+		Expect.equalItems(colorsOf(editor, "Main", "\ti64 sum = sign == \"𝄞é\" ? first.sum(1) : 0;"), [
+			"5+3 variable", "11+4 variable", "27+5 variable", "33+3 function",
+		]);
+		Expect.equalItems(colorsOf(editor, "Main", "\tstring sign = \"𝄞é\";"), ["1+6 type", "8+4 variable"]);
+
+		Expect.equal(editor.refused("textDocument/none", {})["code"].integer, -32601);
+		Expect.isTrue(editor.answer("shutdown", {}).isNull);
+		Expect.equal(editor.refused("textDocument/hover", place)["code"].integer, -32600);
+		editor.tell("exit", {});
+		Expect.equal(editor.server.process.wait(), 0);
+	}, WATCHES);
+}
+
+@test(timeoutMs = 7200000) void usesAndAnotherName() {
+	Test.needs(TestNeed.Compiler);
+	inEditor("Drums", (editor) => {
+		editor.open("Main");
+		editor.showsNoErrors("Main");
+		Map<string, JSONValue> place = editor.at("Main", "first.sum", "sum");
+		string here = editor.spot("Main", "first.sum", "sum");
+		string there = editor.spot("Track", "i64 sum(", "sum");
+		place["context"] = JSONValue.Object({"includeDeclaration": JSONValue.Bool(true)});
+		Vector<string> found = [];
+		for each in editor.answer("textDocument/references", place).items {
+			found.push(editor.found(each));
+		}
+		Expect.equalItems(found, [here, there]);
+		place["context"] = JSONValue.Object({"includeDeclaration": JSONValue.Bool(false)});
+		JSONNode uses = editor.answer("textDocument/references", place);
+		Expect.equal(uses.items.length, 1);
+		Expect.equal(editor.found(uses.items[0]), here);
+
+		Expect.isTrue(editor.answer("textDocument/prepareRename", editor.at("Track", "i64 sum(", "sum")).isNull); // it isn't open
+		JSONNode asked = editor.answer("textDocument/prepareRename", editor.at("Main", "first.sum", "sum"));
+		Expect.equal(asked["placeholder"].text, "sum");
+		Expect.equal(editor.found(asked, "Main"), here);
+		place["newName"] = JSONValue.Text("added");
+		JSONNode changes = editor.answer("textDocument/rename", place)["changes"];
+		Expect.equal(changes.fields.length, 2);
+		for name in ["Main", "Track"] {
+			JSONItems edits = changes[editor.uri(name)].items;
+			Expect.equal(edits.length, 1);
+			Expect.equal(edits[0]["newText"].text, "added");
+			Expect.equal(editor.found(edits[0], name), name == "Main" ? here : there);
+		}
+		Map<string, JSONValue> taken = editor.at("Main", "i64 sum", "sum");
+		taken["newName"] = JSONValue.Text("sign");
+		JSONNode refused = editor.refused("textDocument/rename", taken);
+		Expect.equal(refused["code"].integer, -32803);
+		Expect.contains(refused["message"].text, "Main.btrc:8:");
+		Expect.contains(editor.refused("textDocument/prepareRename", editor.at("Main", "string sign", "string"))["message"].text, "isn't yours to change");
+	});
+}
+
+@test(timeoutMs = 7200000) void errorsWhileSomebodyTypes() {
+	Test.needs(TestNeed.Compiler);
+	inEditor("Drums", (editor) => {
+		editor.open("Main");
+		editor.showsNoErrors("Main");
+
+		// An error on the line that is being typed waits for a pause.
+		i64 changed = Clock.monotonicMillis();
+		editor.change("Main", "sum(1)", "sum(\"a\")");
+		JSONNode errors = editor.showsErrors("Main");
+		Expect.greaterOrEqual(editor.server.lastAt - changed, PAUSE_MILLISECONDS);
+		Expect.equal(editor.versionShown("Main"), 2);
+		Expect.equal(errors.items[0]["severity"].integer, 1);
+		Expect.isTrue(editor.found(errors.items[0], "Main").startsWith("Main 8:38-"), editor.found(errors.items[0], "Main"));
+		editor.change("Main", "sum(\"a\")", "sum(1)");
+		editor.showsNoErrors("Main");
+
+		// The one that an edit makes in another file shows too.
+		editor.open("Track");
+		editor.change("Track", "i64 from", "string from");
+		editor.showsErrors("Main");
+		editor.change("Track", "string from", "i64 from");
+		editor.showsNoErrors("Main");
+
+		// Only what differs is replaced. A text with a syntax error stays as it is.
+		editor.change("Track", "\t\ti64 total", "\t\t  i64 total");
+		JSONNode edits = editor.answer("textDocument/formatting", editor.document("Track"));
+		Expect.equal(edits.items.length, 1);
+		Expect.equal(edits.items[0]["newText"].text, "");
+		Expect.equal(editor.found(edits.items[0], "Track"), editor.spot("Track", "\t\t  i64 total", "  "));
+
+		// A new text doesn't wait for the check of an older one, and only the last one's errors stay.
+		for (i64 key = 0; key < 20; key += 1) {
+			editor.change("Track", "  i64 total", "(i64 total");
+			editor.change("Track", "(i64 total", "  i64 total");
+		}
+		editor.showsNoErrors("Track");
+		editor.change("Track", "  i64 total", "(i64 total");
+		Expect.isTrue(editor.answer("textDocument/formatting", editor.document("Track")).isNull);
+		editor.close("Track");
+	});
+}
+
+@test(timeoutMs = 7200000) void filesThatCome() {
+	Test.needs(TestNeed.Compiler);
+	inEditor("Drums", (editor) => {
+		editor.open("Main");
+		editor.showsNoErrors("Main");
+		editor.package.write("New", "i64 made() {\n\treturn \"a\";\n}\n");
+		editor.changedOnDisk("New", 1);
+		Expect.equal(editor.showsErrors("New").items[0]["range"]["start"]["line"].integer, 1);
+		// One that is for another system has an engine of its own.
+		editor.open("FarWindows");
+		Expect.contains(editor.answer("textDocument/hover", editor.at("FarWindows", "return x", "x"))["contents"]["value"].text, "i64 x");
+	});
+}
+
+@test(timeoutMs = 7200000) void mistakesInTheManifest() {
+	Test.needs(TestNeed.Compiler);
+	inEditor("Drums", (editor) => {
+		string right = editor.package.read("btrc.toml");
+		editor.open("Main");
+		editor.showsNoErrors("Main");
+		for wrong in [
+			(f"{right}\n[broken\n", "[broken", "Expected ']'"), (right.replace("Library.Core", "Library.Cor"), "stdlib", "no package 'Library.Cor' comes with btrc"),
+		] {
+			var (text, line, message) = wrong;
+			editor.package.write("btrc.toml", text);
+			editor.changedOnDisk("btrc.toml", 2);
+			JSONNode errors = editor.shown("btrc.toml", message, (errors) => errors.items.length == 1 && errors.items[0]["message"].text.contains(message));
+			Expect.equal(errors.items[0]["range"]["start"]["line"].integer + 1, editor.package.lineOf("btrc.toml", line));
+		}
+		editor.package.write("btrc.toml", right);
+		editor.changedOnDisk("btrc.toml", 2);
+		editor.showsNoErrors("btrc.toml");
+		editor.showsNoErrors("Main");
+		Expect.contains(editor.answer("textDocument/hover", editor.at("Main", "first.sum", "sum"))["contents"]["value"].text, "Track.sum");
+	});
+}
+
+/// A question about a word in Play, what the server has to say of it, and the place of its declaration in Kit.
+struct Question {
+	const string around;
+	const string word;
+	const string says;
+	const string declared;
+	const string name;
+}
+
+@test(timeoutMs = 7200000) void namesOfEachKind() {
+	Test.needs(TestNeed.Compiler);
+	inEditor("Drums", (editor) => {
+		for name in ["Kit", "Play"] {
+			editor.open(name);
+			editor.showsNoErrors(name);
+		}
+		for each in [
+			Question("Meter.most", "most", "i64 Meter.most", "static i64 most", "most"), Question("(true).level", "level", "i64 Meter.level", "i64 level", "level"),
+			Question("apart.level", "level", "i64 Meter.level", "i64 level", "level"), Question("left.isLoudest", "isLoudest", "bool Meter.isLoudest", "bool isLoudest", "isLoudest"),
+			Question("pair.side", "side", "T Pair.side(bool isLeft)", "T side", "side"), Question("pair.left", "left", "Meter Pair.left", "T left", "left"),
+			Question("Stroke.Soft", "Soft", "Stroke Stroke.Soft", "\tSoft", "Soft"), Question("Vector<Meter>", "Meter", "Meter", "class Meter", "Meter"),
+			Question("extends Meter", "Meter", "Meter", "class Meter", "Meter"),
+			Question("left - -", "- -", "Meter Meter.operator -(Meter other)", "operator -(Meter", "operator"),
+			Question("- -pair", "-pair", "Meter Meter.operator -()", "operator -()", "operator"),
+		] {
+			Map<string, JSONValue> place = editor.at("Play", each.around, each.word);
+			Expect.contains(editor.answer("textDocument/hover", place)["contents"]["value"].text, each.says, each.around);
+			string found = editor.found(editor.answer("textDocument/definition", place));
+			string wanted = editor.spot("Kit", each.declared, each.name);
+			Expect.equal(found.split("-")[0], wanted.split("-")[0], each.around);
+		}
+		for each in [Question("i64 level {", "level", "i64 Meter.level", "", ""), Question("T side(", "side", "T Pair.side(bool isLeft)", "", "")] {
+			Expect.contains(editor.answer("textDocument/hover", editor.at("Kit", each.around, each.word))["contents"]["value"].text, each.says);
+		}
+	});
+}
+
+@test(timeoutMs = 7200000) void whatCanStandBehindAName() {
+	Test.needs(TestNeed.Compiler);
+	inEditor("Drums", (editor) => {
+		editor.open("Play");
+		editor.showsNoErrors("Play");
+		Map<string, Vector<string>> wanted = {
+			"(true).": ["at", "isLoudest", "level"], "Meter.": ["most"], "? Stroke.": ["Hard", "Soft"], "pair.": ["left", "right", "side"],
+			"Console.": ["print", "printError"],
+		};
+		for before, labels in wanted {
+			Vector<string> found = textsOf(editor.answer("textDocument/completion", editor.at("Play", before)), "label");
+			found.sort();
+			Expect.equalItems(found, labels, before);
+		}
+	});
+}
+
+/// A place in a file where somebody gives a name another one, and the texts around every use of it.
+struct Renamed {
+	const string file;
+	const string around;
+	const string old;
+	const string new;
+	const Vector<string> uses;
+}
+
+/// The text with the edits, which come in any order.
+string edited(string text, JSONNode edits) {
+	Vector<string> lines = text.split("\n");
+	Vector<JSONNode> all = [];
+	for each in edits.items {
+		all.push(each);
+	}
+	all.sortByKey((each) => -each["range"]["start"]["line"].integer * 65536 - each["range"]["start"]["character"].integer);
+	for each in all {
+		i64 number = each["range"]["start"]["line"].integer;
+		Expect.equal(each["range"]["end"]["line"].integer, number);
+		string line = lines[number]; // these files have only ASCII, so a unit is a byte
+		lines[number] = line.slice(0, each["range"]["start"]["character"].integer) + each["newText"].text + line.sliceFrom(each["range"]["end"]["character"].integer);
+	}
+	return string.join(lines, "\n");
+}
+
+@test(timeoutMs = 7200000) void anotherNameForEachKind() {
+	Test.needs(TestNeed.Compiler);
+	inEditor("Drums", (editor) => {
+		for name in ["Kit", "Play"] {
+			editor.open(name);
+			editor.showsNoErrors(name);
+		}
+		Vector<string> level = [".level", "level {"];
+		Vector<string> most = [".most", "most ="];
+		for each in [
+			Renamed("Play", "Meter.most", "most", "highest", most), Renamed("Kit", "i64 most", "most", "highest", most),
+			Renamed("Play", "apart.level", "level", "loudness", level), Renamed("Kit", "i64 level {", "level", "loudness", level),
+			Renamed("Play", "left.isLoudest", "isLoudest", "isTop", ["isLoudest"]), Renamed("Play", "Stroke.Soft", "Soft", "Gentle", ["Soft"]),
+			Renamed("Play", "pair.side", "side", "part", ["side("]), Renamed("Kit", "class Meter", "Meter", "Gauge", ["Meter"]),
+			Renamed("Play", "Pair<", "Pair", "Couple", ["Pair"]),
+		] {
+			Map<string, JSONValue> place = editor.at(each.file, each.around, each.old);
+			place["newName"] = JSONValue.Text(each.new);
+			JSONNode changes = editor.answer("textDocument/rename", place)["changes"];
+			for name in ["Kit", "Play"] {
+				string wanted = editor.text(name);
+				for around in each.uses {
+					wanted = wanted.replace(around, around.replace(each.old, each.new));
+				}
+				Expect.equal(edited(editor.text(name), changes[editor.uri(name)]), wanted, f"{each.old} in {name}");
+			}
+		}
+		Map<string, JSONValue> taken = editor.at("Play", "left.isLoudest", "isLoudest");
+		taken["newName"] = JSONValue.Text("most");
+		Expect.contains(editor.refused("textDocument/rename", taken)["message"].text, f"Kit.btrc:{editor.package.lineOf("Kit", "bool isLoudest")}: 'Meter.most' is already declared");
+	});
+}
+
+@test(timeoutMs = 7200000) void aLongRenameShowsHowFarItIsAndCanBeStopped() {
+	Test.needs(TestNeed.Compiler);
+	inEditor("Drums", (editor) => {
+		StringBuilder text = StringBuilder();
+		text.append("//! Many: names one thing in many places.\n\npublic i64 one() {\n\treturn 1;\n}\n");
+		for (i64 at = 0; at < 600; at += 1) {
+			text.append(f"\npublic i64 more{at}() \{\n\treturn one() + {at};\n\}\n");
+		}
+		editor.package.write("Many", text.toString());
+		editor.open("Many");
+		editor.showsNoErrors("Many");
+		editor.tell("$/setTrace", {"value": JSONValue.Text("messages")});
+		Map<string, JSONValue> rename = editor.at("Many", "i64 one", "one");
+		rename["newName"] = JSONValue.Text("first");
+		i64 long = editor.send("textDocument/rename", rename);
+		while (editor.saidOf("$/progress").isEmpty) {
+			Expect.isFalse(isAnswer(editor.next("the first message of the rename"), long), "the rename is through before it says anything");
+		}
+		JSONNode first = editor.saidOf("$/progress")[0]["params"];
+		Expect.equal(first["value"]["title"].text, "Renames to first");
+		Expect.isTrue(first["value"]["cancellable"].boolean);
+		string message = first["value"]["message"].text;
+		Expect.isTrue((message.startsWith("reads file ") || message.startsWith("checks declaration ")) && message.contains(" of "), message);
+		editor.tell("window/workDoneProgress/cancel", {"token": first["token"].value});
+		Expect.equal(editor.wait(long, "the rename")["error"]["message"].text, "cancelled");
+
+		// The engine works on it no longer, so it answers the next question.
+		Expect.contains(editor.answer("textDocument/hover", editor.at("Many", "i64 one", "one"))["contents"]["value"].text, "i64 one()");
+		while (editor.saidOf("$/logTrace").filter((each) => each["params"]["message"].text.contains("Stop")).isEmpty) {
+			editor.next("the end of the rename in the engine");
+		}
+		Expect.equal(Expect.notNull(editor.saidOf("$/progress").last())["params"]["value"]["message"].text, "stopped");
+		editor.said.clear();
+		JSONNode made = editor.answer("textDocument/rename", rename)["changes"][editor.uri("Many")];
+		Expect.equal(made.items.length, editor.text("Many").split("one()").length - 1);
+		Vector<JSONNode> said = editor.saidOf("$/progress").map((each) => each["params"]["value"]);
+		Expect.equal(said[0]["kind"].text, "begin");
+		Expect.equal(said[said.length - 1]["kind"].text, "end");
+		Expect.equal(said[said.length - 1]["message"].text, "done");
+	}, PROGRESS);
+}

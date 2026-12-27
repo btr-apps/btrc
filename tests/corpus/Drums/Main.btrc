@@ -1,0 +1,10 @@
+//! Main: plays.
+
+import Drums.Track;
+
+void main() {
+	Track first = Track();
+	string sign = "𝄞é";
+	i64 sum = sign == "𝄞é" ? first.sum(1) : 0;
+	Console.print(f"{sign} {sum}");
+}

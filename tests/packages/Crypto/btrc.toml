@@ -2,3 +2,8 @@
 [package]
 name = "CryptoTests"
 stdlib = ["Library.Core", "Library.Crypto", "Library.Net", "Library.System", "Library.Testing"]
+
+# A page in a browser hasn't got the library's TLS: the browser judges certificates.
+[[platform.modules]]
+os = ["macos", "ios", "ipados", "linux", "android", "windows"]
+modules = ["TrustStoreTest.btrc"]

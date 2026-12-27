@@ -1,0 +1,7 @@
+//! Tasks, `parallel for` and atomics: what they give, and what the compiler refuses.
+
+class Bad<T> {
+	@when(U : integer) public void f() {} // 8: error E0122: 'U' isn't a type parameter of 'Bad'
+}
+
+void constrainedGenericMethodsAndMisuse5() {}
