@@ -97,7 +97,7 @@ void show(NSMenu menu, string name) {
 		u64 held = NSMenuItem_keyEquivalentModifierMask(item);
 		NSMenu? submenu = NSMenuItem_submenu(item);
 		if (submenu != null) { inside.push(submenu); }
-		string keys = key.isEmpty ? "" : f" ({(held & 0x20000) != 0 ? "Shift+" : ""}{(held & 0x80000) != 0 ? "Alt+" : ""}Cmd+{key.toUpper()})";
+		string keys = key.isEmpty ? "" : f" ({(held & 0x20000) != 0 ? "Shift+" : ""}{(held & 0x80000) != 0 ? "Alt+" : ""}Cmd+{key.toUpperASCII()})";
 		rows.push(title.isEmpty ? "-" : f"{submenu != null || NSMenuItem_isEnabled(item) ? "" : "x "}{title}{keys}");
 	}
 	Console.print(f"{name}: {string.join(rows, ", ")}");
@@ -162,7 +162,8 @@ MainQueue<i64> stepsOf(Vector<@ui Function<void()>> steps) {
 # "menus" shows the menu bar and presses Cmd+Q, and "own" does it with a command of the app for Copy. "quit" asks the app's delegate itself, as
 # the menu does, while a question is open. "logout" and "closed" send the program itself the event with which the system asks an app at the end of
 # a person's session, and no other program hears of it. "undo" types into a field.
-PROGRAM = """import Library.Core.Collections.Handle;
+PROGRAM = """import Library.Commands.Field;
+import Library.Core.Collections.Handle;
 import Library.Core.Concurrency.MainQueue;
 import Library.Core.Time.Clock;
 import Library.UI.Backends.{AppKitBackend, AppKitWindow};
@@ -185,8 +186,12 @@ void run(string mode) {
 		@ui Function<Question(string)> about = (title) => Question(title, "", [Answer("Cancel", AnswerRole.Cancel), Answer("Save")], (_place) => {});
 		Question first = about("Save the first song?");
 		Question second = about("Save the second song?");
-		@ui Function<void()> askToQuit = mode == "quit" ? () => { Console.print(f"answers {askDelegate()}"); } : endSession;
-		steps = stepsOf(mode == "menus" || mode == "own" ? [() => { showBar(); }, () => { press("q", 12, 0x100000); }, giveUp] : [
+		@ui Function<void()> askToQuit = mode == "quit" ? () => { Console.print(f"answers {askDelegate()}"); } : () => { endSession(); };
+		if (mode == "menus" || mode == "own") {
+			steps = stepsOf([() => { showBar(); }, () => { press("q", 12, 0x100000); }, () => { giveUp(); }]);
+			return [window];
+		}
+		steps = stepsOf([
 			() => { window.ask(first); },
 			askToQuit,
 			() => { Console.print(f"asks {first.isOpen}"); first.answer(0); },
@@ -196,7 +201,7 @@ void run(string mode) {
 				Console.print(f"asks {second.isOpen}");
 				if (mode == "closed") { window.close(); } else { second.answer(1); }
 			},
-			giveUp,
+			() => { giveUp(); },
 		]);
 		return [window];
 	}, () => { Console.print("ends"); });
@@ -209,9 +214,12 @@ void type(AppKitWindow window, AppKitBackend backend, UISession session) {
 	session.sync();
 	window.show();
 	MenuBar bar = MenuBar(session.commands);
-	bar.install();
+	try { bar.install(); typeInto(name, backend, session); } finally { bar.close(); }
+}
+
+void typeInto(Text name, AppKitBackend backend, UISession session) {
 	Handle<View> field = session.tree.findByTag("name");
-	@ui Function<void(string)> tell = (what) => {
+	Function<void(string)> tell = (what) => {
 		i64 end = Clock.monotonicNanos() + 400000000;
 		while (Clock.monotonicNanos() < end) { backend.pumpEvents(); Clock.sleepNanos(4000000); }
 		session.sync();
@@ -233,7 +241,6 @@ void type(AppKitWindow window, AppKitBackend backend, UISession session) {
 	tell("the finished edit undone");
 	press("z", 6, 0x100000);
 	tell("the step before it");
-	bar.close();
 }
 
 void undo() {

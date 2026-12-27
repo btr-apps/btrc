@@ -4,7 +4,7 @@ import Library.Core.Reactive.Background;
 import Library.UI.Backends.{AppKitControls, AppKitKeys};
 import Library.UI.Input.Keymap;
 import Library.UI.RawAppKit;
-import Library.UI.Services.{AppKitMenuBar, FilePicker, PickedFile, UIServices};
+import Library.UI.Services.{AppKitMenuBar, FilePicker, Menu, PickedFile, UIServices};
 
 const i64 MODAL_RESPONSE_OK = 1;
 const f64 VARIABLE_STATUS_ITEM_LENGTH = -1.0;

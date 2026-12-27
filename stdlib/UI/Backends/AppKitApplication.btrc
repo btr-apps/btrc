@@ -1,6 +1,5 @@
 //! AppKitApplication: an app of macOS, with its windows and its event loop.
 
-import Library.Core.Concurrency.MainQueue;
 import Library.Geometry.Rect;
 import Library.UI.Backends.{AppKitBackend, AppKitControls, AppKitLook, AppKitWake, AppKitWindow, UIBackend};
 import Library.UI.Input.Keymap;
@@ -35,22 +34,13 @@ class AppKitApplication implements IUIApplication {
 	private Vector<AppKitPlace> places = [];
 	private Function<void()>? another = null;
 	private Function<void()>? end = null;
-	/// Whether the person's session is about to end, and AppKit waits in a loop of its own for the reply of `goOnQuitting`.
+	/// Whether the person's session is about to end, and AppKit waits in a loop of its own for `reply`. The loop of the app stands still then.
 	private bool isWaitedFor = false;
-	/// Closes the windows that have been left meanwhile, since the loop of the app stands still.
-	private const MainQueue<bool> leaving;
+	/// What `reply` is to say, once that is known.
+	private bool? answer = null;
 	/// How many windows the app has asked for, which the loop opens next.
 	private i64 wanted = 0;
 	public IUIServices services { get; private set; } = AppKitServices();
-
-	AppKitApplication() {
-		self.leaving = MainQueue<bool>((_isLeft) => {
-			AppKitApplication? live = @weak(self);
-			if (live != null && live.isWaitedFor) {
-				live.closeLeft();
-			}
-		});
-	}
 
 	public bool isApple { get => true; }
 	public bool hasManyWindows { get => true; }
@@ -66,19 +56,30 @@ class AppKitApplication implements IUIApplication {
 		self.another = another;
 		self.end = end;
 		NSApplication app = ensureAppKitApplication();
-		AppKitWake wake = AppKitWake();
-		UIAppEvents events = UIAppEvents((u64 _app) => {
-			AppKitApplication? live = @weak(self);
-			return live != null ? live.quit() : TERMINATE_NOW;
-		}, (u64 _sender) => {
-			@weak(self)?.selectAll();
-		}, (u64 _item) => @weak(self).listInUse != null);
+		AppKitWake wake = AppKitWake(() => {
+			@weak(self)?.goOnWaiting();
+		});
 		try {
-			NSApplication_setDelegate(app, events);
-			self.runUntilClosed(app, open);
+			UIAppEvents events = UIAppEvents((u64 _app) => {
+				AppKitApplication? live = @weak(self);
+				return live != null ? live.quit() : TERMINATE_NOW;
+			}, (u64 _sender) => {
+				@weak(self)?.selectAll();
+			}, (u64 _item) => {
+				AppKitApplication? live = @weak(self);
+				return live != null && live.canSelectAll;
+			});
+			try {
+				NSApplication_setDelegate(app, events);
+				try {
+					self.runUntilClosed(app, open);
+				} finally {
+					NSApplication_setDelegate(app, null);
+				}
+			} finally {
+				events.close();
+			}
 		} finally {
-			NSApplication_setDelegate(app, null);
-			events.close();
 			wake.close();
 		}
 	}
@@ -97,7 +98,6 @@ class AppKitApplication implements IUIApplication {
 					return TERMINATE_NEVER;
 				}
 				self.isWaitedFor = true;
-				self.leaving.sender.send(true);
 				return TERMINATE_LATER;
 			}
 			if (isLogout) {
@@ -126,8 +126,7 @@ class AppKitApplication implements IUIApplication {
 		return false;
 	}
 
-	/// Goes on with quitting after the question that held it up has ended, unless a person has chosen Cancel. If AppKit waits for that, it gets
-	/// its one reply here and nowhere else, also after an error.
+	/// Goes on with quitting after the question that held it up has ended, unless a person has chosen Cancel.
 	@noThrow private void goOnQuitting(AnswerRole? role) {
 		bool goesOn = role != AnswerRole.Cancel;
 		try {
@@ -138,20 +137,39 @@ class AppKitApplication implements IUIApplication {
 			goesOn = false;
 			tellOfError(error);
 		}
-		bool isWaitedFor = self.isWaitedFor;
-		self.isWaitedFor = false;
 		try {
-			if (isWaitedFor) {
-				if (goesOn) {
-					self.finish();
-				}
-				NSApplication_replyToApplicationShouldTerminate(ensureAppKitApplication(), goesOn);
+			if (self.isWaitedFor) {
+				self.answer = goesOn;
 			} else if (goesOn) {
 				self.leaveAll();
 			}
 		} catch (IError error) {
 			tellOfError(error);
 		}
+	}
+
+	/// Does what the loop of the app would, while AppKit waits in its own: closes the windows that have been left, and gives AppKit the answer.
+	private void goOnWaiting() {
+		if (!self.isWaitedFor) {
+			return;
+		}
+		self.closeLeft();
+		bool? answer = self.answer;
+		if (answer != null) {
+			self.reply(answer);
+		}
+	}
+
+	/// Answers AppKit, which waits for it, once and nowhere else.
+	private void reply(bool goesOn) {
+		self.isWaitedFor = false;
+		self.answer = null;
+		if (goesOn) {
+			self.finish();
+		}
+		NSApplication_replyToApplicationShouldTerminate(ensureAppKitApplication(), goesOn);
+		// The loop is about to sleep, and looks at the answer only after an event.
+		wakeAppKit();
 	}
 
 	/// Tells the app that it ends. An error in that doesn't hold up the end of the person's session.
@@ -190,6 +208,16 @@ class AppKitApplication implements IUIApplication {
 				}
 			}
 			return null;
+		}
+	}
+
+	@noThrow private bool canSelectAll {
+		get {
+			try {
+				return self.listInUse != null;
+			} catch (IError ignored) {
+				return false;
+			}
 		}
 	}
 
@@ -274,12 +302,6 @@ class AppKitApplication implements IUIApplication {
 		AppKitPlace place = AppKitPlace(AppKitWindow.create(title, theme), AppKitBackend(theme));
 		AppKitWindow window = place.window;
 		self.places.push(place);
-		window.left = () => {
-			AppKitApplication? live = @weak(self);
-			if (live != null && live.isWaitedFor) {
-				live.leaving.sender.send(true);
-			}
-		};
 		window.setContentSize(width, height);
 		place.backend.attachWindow(window);
 		var (rate, scale) = window.display;

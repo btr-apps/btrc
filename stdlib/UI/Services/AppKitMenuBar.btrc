@@ -137,7 +137,8 @@ class AppKitSystemMenus {
 /// Adds to the menu "Edit" what AppKit does itself with whatever has the focus, but for what the app has a command for, as `has` says of its name.
 void completeEdit(NSMenu menu, @ui Function<bool(string)> has) {
 	bool isFirst = true;
-	for (name, label, action, key) in [(CUT, "Cut", "cut:", "x"), (COPY, "Copy", "copy:", "c"), (PASTE, "Paste", "paste:", "v"), (SELECT_ALL, "Select All", "selectAll:", "a")] {
+	for row in [(CUT, "Cut", "cut:", "x"), (COPY, "Copy", "copy:", "c"), (PASTE, "Paste", "paste:", "v"), (SELECT_ALL, "Select All", "selectAll:", "a")] {
+		var (name, label, action, key) = row;
 		if (has(name)) {
 			continue;
 		}
