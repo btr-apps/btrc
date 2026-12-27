@@ -68,6 +68,8 @@ class AppKitMenuItems {
 	Vector<MenuTarget> targets = [];
 	/// Which of the `targets` is the item with an id.
 	Map<string, i64> places;
+	/// The menus that its items open.
+	private Vector<AppKitMenu> menus = [];
 
 	AppKitMenuItems(@ui Function<void(string)>? onInvoke, @ui Function<(bool, bool)(string)>? stateOf) {
 		self.invokeCb = onInvoke;
@@ -101,6 +103,7 @@ class AppKitMenuItems {
 		AppKitMenu? submenu = entry.submenu as AppKitMenu?;
 		if (submenu != null) {
 			NSMenuItem_setSubmenu(item, submenu.nativeMenu);
+			self.menus.push(submenu);
 			self.objs.push(item);
 			return;
 		}
@@ -140,6 +143,11 @@ class AppKitMenuItems {
 		self.objs.push(item);
 	}
 
+	/// Whether the command called `name` is one of its items, or in a menu of one.
+	bool has(string name) {
+		return self.places.has(name) || self.menus.filter((AppKitMenu each) => each.shown.has(name)).length > 0;
+	}
+
 	@noThrow void letGo() {
 		self.invokeCb = null;
 		self.stateOf = null;
@@ -150,6 +158,7 @@ class AppKitMenuItems {
 			}
 			self.objs.clear();
 			self.places.clear();
+			self.menus.clear();
 		} catch (IError ignored) {}
 		for each in self.targets {
 			each.target.close();
@@ -223,7 +232,7 @@ class AppKitMenu implements IMenuPeer {
 		for item in items.objs {
 			NSMenu_addItem(self.nativeMenu, item);
 		}
-		self.system?.complete(self.nativeMenu);
+		self.system?.complete(self.nativeMenu, (name) => items.has(name));
 		old.letGo();
 	}
 
@@ -251,7 +260,7 @@ class AppKitMenu implements IMenuPeer {
 		if (self.system == null) {
 			AppKitSystemMenus system = AppKitSystemMenus(app);
 			self.system = system;
-			system.complete(self.nativeMenu);
+			system.complete(self.nativeMenu, (name) => self.shown.has(name));
 		}
 		NSApplication_setMainMenu(app, self.nativeMenu);
 	}

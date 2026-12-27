@@ -2,9 +2,9 @@
 
 import Library.UI.Backends.{AppKitControls, AppKitKeys, AppKitWindow};
 import Library.UI.RawAppKit;
+import Library.UI.Services.Menu;
 
 const string FILE_MENU = "File";
-const string EDIT_MENU = "Edit";
 const string WINDOW_MENU = "Window";
 const string HELP_MENU = "Help";
 
@@ -75,8 +75,8 @@ class AppKitSystemMenus {
 	}
 
 	/// Puts these menus around those of the app in `bar`, and what macOS does itself into its menus "File" and "Edit". An item of the app
-	/// with the same keys stands before it, so that one gets them.
-	void complete(NSMenu bar) {
+	/// with the same keys stands before it, so that one gets them. `has` says whether the bar has the command of a name.
+	void complete(NSMenu bar, @ui Function<bool(string)> has) {
 		for item in self.lent {
 			NSMenu_removeItem(self.windows, item);
 		}
@@ -95,11 +95,8 @@ class AppKitSystemMenus {
 				hasFile = true;
 				NSMenu_addItem(menu, NSMenuItem_separatorItem());
 				NSMenu_addItem(menu, closeItem());
-			} else if (title == EDIT_MENU && !hasItem(menu, "Copy")) {
-				NSMenu_addItem(menu, NSMenuItem_separatorItem());
-				for each in [systemItem("Cut", "cut:", "x"), systemItem("Copy", "copy:", "c"), systemItem("Paste", "paste:", "v"), systemItem("Select All", "selectAll:", "a")] {
-					NSMenu_addItem(menu, each);
-				}
+			} else if (title == EDIT_MENU) {
+				completeEdit(menu, has);
 			} else if (title == WINDOW_MENU) {
 				asked = item;
 				self.takeRows(menu);
@@ -137,15 +134,19 @@ class AppKitSystemMenus {
 	}
 }
 
-/// Whether `menu` has an item called `title`. An app with commands of its own for the clipboard keeps those.
-bool hasItem(NSMenu menu, string title) {
-	for (i64 at = 0; at < NSMenu_numberOfItems(menu); at += 1) {
-		NSMenuItem? item = NSMenu_itemAtIndex(menu, at);
-		if (item != null && appKitText(NSMenuItem_title(item)) == title) {
-			return true;
+/// Adds to the menu "Edit" what AppKit does itself with whatever has the focus, but for what the app has a command for, as `has` says of its name.
+void completeEdit(NSMenu menu, @ui Function<bool(string)> has) {
+	bool isFirst = true;
+	for (name, label, action, key) in [(CUT, "Cut", "cut:", "x"), (COPY, "Copy", "copy:", "c"), (PASTE, "Paste", "paste:", "v"), (SELECT_ALL, "Select All", "selectAll:", "a")] {
+		if (has(name)) {
+			continue;
 		}
+		if (isFirst) {
+			NSMenu_addItem(menu, NSMenuItem_separatorItem());
+			isFirst = false;
+		}
+		NSMenu_addItem(menu, systemItem(label, action, key));
 	}
-	return false;
 }
 
 NSMenuItem closeItem() {

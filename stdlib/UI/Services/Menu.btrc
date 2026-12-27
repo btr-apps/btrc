@@ -26,6 +26,11 @@ import Library.UI.Services.{FallbackServices, UIServices};
 const string UNDO = "undo";
 const string REDO = "redo";
 const string EDIT_MENU = "Edit";
+/// Commands for what has the focus. Where an app has none of one of these names, macOS has a row for it itself.
+const string CUT = "edit.cut";
+const string COPY = "edit.copy";
+const string PASTE = "edit.paste";
+const string SELECT_ALL = "edit.selectAll";
 
 /// A row of a menu: a command, a line between two sections, or a menu with rows of its own.
 struct MenuRow {

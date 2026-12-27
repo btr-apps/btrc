@@ -283,7 +283,7 @@ symbols = [
 	"NSMenuItem.alloc", "NSMenuItem.initWithTitle:action:keyEquivalent:", "NSMenuItem.separatorItem",
 	"NSMenuItem.isSeparatorItem", "NSMenuItem.isEnabled", "NSMenuItem.setTarget:", "NSMenuItem.setAction:",
 	"NSMenuItem.setState:", "NSMenuItem.setSubmenu:", "NSMenuItem.setKeyEquivalentModifierMask:",
-	"NSMenuItem.title", "NSMenuItem.setTitle:", "NSMenuItem.submenu", "NSMenu.insertItem:atIndex:", "NSMenu.removeItem:", "NSApplication.setServicesMenu:",
+	"NSMenuItem.setTitle:", "NSMenuItem.submenu", "NSMenu.insertItem:atIndex:", "NSMenu.removeItem:", "NSApplication.setServicesMenu:",
 	"NSApplication.setWindowsMenu:", "NSApplication.setDelegate:", "NSApplication.replyToApplicationShouldTerminate:", "NSWindow.setPreventsApplicationTerminationWhenModal:", "NSApplication.keyWindow", "NSRunningApplication.currentApplication",
 	"NSRunningApplication.localizedName", "NSResponder.undoManager", "NSUndoManager.canUndo", "NSUndoManager.canRedo", "NSUndoManager.undo",
 	"NSUndoManager.redo", "NSUndoManager.undoMenuItemTitle", "NSUndoManager.redoMenuItemTitle", "NSAppleEventManager.sharedAppleEventManager",

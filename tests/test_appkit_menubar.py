@@ -159,8 +159,8 @@ MainQueue<i64> stepsOf(Vector<@ui Function<void()>> steps) {
 }
 """
 
-# "menus" shows the menu bar and presses Cmd+Q. "quit" asks the app's delegate itself, as the menu does, while a question is open. "logout" and
-# "closed" send the program itself the event with which the system asks an app at the end of a person's session, and no other program hears of it.
+# "menus" shows the menu bar and presses Cmd+Q, and "own" does it with a command of the app for Copy. "quit" asks the app's delegate itself,
+# as the menu does, while a question is open. "logout" and "closed" send the program itself the event with which the system asks an app at the end of a person's session, and no other program hears of it.
 # "undo" types into a field.
 PROGRAM = """import Library.Core.Collections.Handle;
 import Library.Core.Concurrency.MainQueue;
@@ -180,12 +180,13 @@ void run(string mode) {
 		commands.action("song.play", "Play", () => {}, "", "Song");
 		commands.action("window.mixer", "Mixer", () => {}, "Primary+M", "Window");
 		commands.action("help.keys", "Keys", () => {}, "", "Help");
+		if (mode == "own") { commands.action("edit.copy", "Copy Song", () => {}, "Primary+C", "Edit"); }
 		Window window = UI.window("Songs", 300, 200).body(UI.label("Songs"));
 		@ui Function<Question(string)> about = (title) => Question(title, "", [Answer("Cancel", AnswerRole.Cancel), Answer("Save")], (_place) => {});
 		Question first = about("Save the first song?");
 		Question second = about("Save the second song?");
 		@ui Function<void()> askToQuit = mode == "quit" ? () => { Console.print(f"answers {askDelegate()}"); } : endSession;
-		steps = stepsOf(mode == "menus" ? [() => { showBar(); }, () => { press("q", 12, 0x100000); }, giveUp] : [
+		steps = stepsOf(mode == "menus" || mode == "own" ? [() => { showBar(); }, () => { press("q", 12, 0x100000); }, giveUp] : [
 			() => { window.ask(first); },
 			askToQuit,
 			() => { Console.print(f"asks {first.isOpen}"); first.answer(0); },
@@ -294,6 +295,12 @@ class AppKitMenuBar(unittest.TestCase):
             "Help: Keys",
             "ends", "after it",
         ])
+
+    @live_session
+    def test_a_command_of_the_app_stands_in_place_of_the_row_of_the_system(self):
+        [edit] = [line for line in self.lines("own") if line.startswith("Edit: ")]
+        self.assertEqual(edit.replace("x ", ""), "Edit: Undo (Cmd+Z), Redo (Shift+Cmd+Z), -, Copy Song (Cmd+C), -, "
+                                                 "Cut (Cmd+X), Paste (Cmd+V), Select All (Cmd+A)")
 
     @live_session
     def test_quit_waits_for_an_open_question(self):
