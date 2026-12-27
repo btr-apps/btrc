@@ -4,7 +4,7 @@
 import Library.Core.Bytes.{ByteWriter, Bytes, Hex};
 import Library.Crypto.{ChaCha20, Digest, HMAC, SHA256};
 import Library.Net.{TLSWireTable, Transport};
-import NetTests.Wire;
+import NetTests.{MessagesInMemory, Wire};
 
 const u8 CHANGE_CIPHER_SPEC = 20;
 const u8 ALERT = 21;

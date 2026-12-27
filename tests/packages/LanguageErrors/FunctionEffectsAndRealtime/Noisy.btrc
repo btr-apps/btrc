@@ -1,0 +1,5 @@
+//! A function that prints, for realtime code in another module.
+
+public void noisy() {
+	Console.print(i64(1));
+}

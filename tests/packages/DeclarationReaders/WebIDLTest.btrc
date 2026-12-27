@@ -1,0 +1,41 @@
+//! What a binding gets of a file of Web IDL.
+//! Written by hand.
+
+import DeclarationReaderTests.Asked;
+import DeclarationReaders.Declarations;
+import Library.Core.Data.JSONNode;
+import Library.Testing.{Expect, Test};
+
+@test void anInterfaceHasFunctionsForItsAttributesAndOperations() {
+	Found found = readIDL("[Exposed=Window]\ninterface BatteryManager {\n  readonly attribute boolean charging;\n  readonly attribute double level;\n" + "  Promise<undefined> disconnect(optional DOMString? reason);\n};\nenum WakeLockType { \"screen\", \"system\" };\n");
+	Vector<string> names = found.functions.keys();
+	names.sort();
+	Expect.equalItems(names, ["BatteryManager.charging", "BatteryManager.disconnect", "BatteryManager.level"]);
+	Expect.equal(rowOf(found.functions, "BatteryManager.charging")["thread"].text, "ui");
+	JSONNode disconnect = rowOf(found.functions, "BatteryManager.disconnect");
+	Expect.isTrue(disconnect["result"]["is_promise"].boolean);
+	JSONNode reason = disconnect["params"].items[0];
+	Expect.isTrue(reason["optional"].boolean);
+	Expect.isTrue(reason["type"]["nullable"].boolean);
+	Expect.equalItems(variantsOf(found, "WakeLockType"), ["screen=0", "system=1"]);
+	Expect.isFalse(rowOf(found.types, "WakeLockType")["eval_failed"].boolean);
+}
+
+Vector<string> variantsOf(Found found, string name) {
+	Vector<string> all = [];
+	for each in rowOf(found.types, name)["variants"].items {
+		all.push(f"{each.items[0].text}={each.items[1].integer}");
+	}
+	return all;
+}
+
+/// The others would get wrong numbers, so no program can use one of its names.
+@test void anEnumWithATextThatDoesNotEndIsMarked() {
+	for text in [
+		"enum Bad { \"a\\\"\n, \"ok\" };", "enum Bad { \"ok\", \"a\\\"\n };", "enum Bad { \"a\\\"\n \"ok\" };", "enum Bad { \"ok\", \"a\\\" };",
+		"enum Bad { \"a\\\" };", "enum Bad { \"ok\", \"bad\"", "enum Bad { \"ok\" \"bad\" };", "enum Bad { , \"ok\" };",
+		"enum Bad { \"ok\", , \"bad\" };",
+	] {
+		Expect.isTrue(rowOf(readIDL(text + "\n").types, "Bad")["eval_failed"].boolean, text);
+	}
+}

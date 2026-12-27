@@ -149,7 +149,7 @@ import Library.Testing.Test;
 		okRan.add(1);
 	});
 	bool wasOpen = !jobs.add(false, JobPriority.Critical).isNone && !jobs.add(true).isNone;
-	while (group.doneCount < 2) {}
+	while (group.doneCount < 2) { runNextJob(); }
 	jobs.close();
 	Console.print(wasOpen && okRan.get() == 1 && group.failedCount == 1 && jobs.add(false).isNone);
 

@@ -1,0 +1,9 @@
+//! Realtime code can't read a static field that is made at its first use, since another thread may be making it then.
+
+class Table {
+	public static Vector<i32> all = [1, 2];
+}
+
+@realtime i64 count() {
+	return Table.all.length; // 14: error E0136: 'count' forbids 'blocks', reached 'blocks' via count > Table.all: 'Table.all' is made when it's first used, and another thread may be making it then: read it before, and give this code the object in a variable or a field // 14: error E0136: 'count' forbids 'allocates', reached 'allocates' via count > Table.all // 14: error E0136: 'count' forbids 'throws', reached 'throws' via count > Table.all > Vector.push
+}

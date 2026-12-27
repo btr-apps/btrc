@@ -8,7 +8,7 @@ import Library.Crypto.SHA256;
 import Library.Net.{Broadcast, HTTP, HTTPAnswer, HTTPRoutes, HTTPServer, HTTPService, HTTPUpload, SocketAddr, WebSocket};
 import Library.System.{File, Path};
 import Library.Testing.Expect;
-import NetTests.{Resources, Wire};
+import NetTests.{MessagesInMemory, Resources, Wire};
 
 /// How long the server gets to answer what is open when it stops.
 const i64 GRACE_MS = 2000;

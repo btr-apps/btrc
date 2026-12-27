@@ -1,0 +1,11 @@
+//! A struct that holds an object without `==` has none either.
+
+class Obj {}
+
+struct Wrap {
+	public Obj o;
+}
+
+void compares() {
+	bool b = Wrap(Obj()) == Wrap(Obj()); // 23: error E0106: no '==' takes (Wrap, Wrap)
+}
