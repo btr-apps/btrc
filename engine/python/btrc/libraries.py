@@ -115,7 +115,7 @@ def linked(run):
     folder = os.path.join(run.output, "bin", joined(run.target_name, run.profile))
     for name, path in beside.items():
         run.write(os.path.join(folder, name), Path(path).read_bytes(), executable=True)
-    rpath = [flag.format(name=table["packages"][-1]) for flag in target(run).flags_of("rpath") if beside]
+    rpath = [flag.format(name=table["packages"][run.package]) for flag in target(run).flags_of("rpath") if beside]
     return {"objects": objects, "flags": [*(flag for link in used for flag in link["flags"]), *rpath],
             "files": files, "digests": digests, "beside": [os.path.join(folder, name) for name in beside]}
 

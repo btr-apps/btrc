@@ -159,9 +159,9 @@ MainQueue<i64> stepsOf(Vector<@ui Function<void()>> steps) {
 }
 """
 
-# "menus" shows the menu bar and presses Cmd+Q, and "own" does it with a command of the app for Copy. "quit" asks the app's delegate itself,
-# as the menu does, while a question is open. "logout" and "closed" send the program itself the event with which the system asks an app at the end of a person's session, and no other program hears of it.
-# "undo" types into a field.
+# "menus" shows the menu bar and presses Cmd+Q, and "own" does it with a command of the app for Copy. "quit" asks the app's delegate itself, as
+# the menu does, while a question is open. "logout" and "closed" send the program itself the event with which the system asks an app at the end of
+# a person's session, and no other program hears of it. "undo" types into a field.
 PROGRAM = """import Library.Core.Collections.Handle;
 import Library.Core.Concurrency.MainQueue;
 import Library.Core.Time.Clock;
@@ -259,6 +259,8 @@ void main(Vector<string> words) {
 
 
 class AppKitMenuBar(unittest.TestCase):
+    maxDiff = None
+
     @classmethod
     def setUpClass(cls):
         cls.folder = tempfile.TemporaryDirectory()
