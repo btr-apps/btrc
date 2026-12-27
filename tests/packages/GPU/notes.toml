@@ -239,6 +239,7 @@
 
 # Tests that have moved and whose Python form stays until a run on that system.
 [kept]
+"test_stdlib_cpu_stages.CpuStages.test_the_gpu_draws_the_same" = "macos, windows: theGPUDrawsTheSame runs on Linux alone until Metal's code for a vertex function without a ReadBuffer has btrc_qlast (the compiler's fault, in spec/targets/metal.btrd)"
 "test_stdlib_gpu_render.TestStdlibGpuRender.test_live_metal_vs_software_pixel_parity_and_cametallayer_swapchain" = "macos: its moved form has not run on a Mac yet"
 "test_stdlib_gpu_render.TestStdlibGpuRender.test_live_metal_vs_software_round1_feature_parity_and_guards" = "macos: its moved form has not run on a Mac yet"
 "test_stdlib_gpu_render_extra.TestStdlibGpuRenderRound2.test_live_metal_vs_software_round2_parity_and_guards" = "macos: its moved form has not run on a Mac yet"
