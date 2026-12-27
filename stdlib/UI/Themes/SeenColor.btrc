@@ -60,7 +60,16 @@ public Color seen(Paint paint, Color behind, f64 at = 0.0, bool isSolid = false)
 		return material.solid.over(behind);
 	}
 	Glass? glass = material.glass;
-	return mixed(paint.blend, between(paint.from, paint.to, at), glass == null ? behind : glass.over(behind));
+	return mixed(paint.blend, colorOf(paint, at), glass == null ? behind : glass.over(behind));
+}
+
+/// The color of `paint` at `at`, over the third color that it can have between the two others.
+Color colorOf(Paint paint, f64 at) {
+	Color? middle = paint.middle;
+	if (middle == null) {
+		return between(paint.from, paint.to, at);
+	}
+	return at < paint.middleAt ? between(paint.from, middle, at / paint.middleAt) : between(middle, paint.to, (at - paint.middleAt) / Math.max(1.0 - paint.middleAt, 0.0001));
 }
 
 Color between(Color from, Color to, f64 at) {

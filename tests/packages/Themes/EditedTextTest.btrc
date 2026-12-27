@@ -149,3 +149,28 @@ string shown(EditedText edit) {
 	Expect.equal(unitsBefore(text, text.length), 6);
 	Expect.equal(TextSpan.ofUnits(text, 90, 3).start, text.length);
 }
+
+@test void aMenuIsForTheWordUnderThePointer() {
+	EditedText edit = EditedText("Late Night Drive");
+	edit.askAt(7, true, true);
+	Expect.equal(shown(edit), "Late [Night] Drive");
+	// What is selected there stays so.
+	edit.selectAll();
+	edit.askAt(7, true, true);
+	Expect.equal(shown(edit), "[Late Night Drive]");
+	// All was selected because the field has just got the keys, and not by the person.
+	edit.askAt(7, true, false);
+	Expect.equal(shown(edit), "Late [Night] Drive");
+	edit.askAt(2, false, true);
+	Expect.equal(shown(edit), "La|te Night Drive");
+}
+
+@test void anArrowGoesTheWayThatItShows() {
+	EditedText edit = EditedText("אב");
+	edit.pressAt(0, 1, false);
+	KeyChord left = Expect.notNull(KeyChord.parse("Left"), "the key");
+	edit.press(left, true, true);
+	Expect.equal(edit.caret, 2);
+	edit.press(left, true, false);
+	Expect.equal(edit.caret, 0);
+}

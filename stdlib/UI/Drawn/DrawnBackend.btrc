@@ -8,7 +8,7 @@ import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
 import Library.UI.{ControlCatalog, FrameBuffer, Inspection, Person, Theme, ThemeCatalog};
 import Library.UI.Backends.{DrawnWindow, UIBackend};
-import Library.UI.Drawn.{ControlState, DrawnControls, DrawnField, DrawnKeys, DrawnMenu, DrawnScreen, DrawnTexts, DrawnThumbs, EditedText};
+import Library.UI.Drawn.{ControlState, DrawnControls, DrawnField, DrawnKeys, DrawnMenu, DrawnScreen, DrawnTexts, DrawnThumbs, DrawnTyping};
 import Library.UI.Input.{HeldKeys, Keymap, Pointer, TextSpan};
 import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
 import Library.UI.Painter.SoftwarePainter;
@@ -80,8 +80,7 @@ public class DrawnBackend implements IUIBackend, IUIDrawnControls, IUIDrawnConte
 	/// Whether the press that opened the menu goes on, and whether the pointer has moved since. Letting go over a row chooses it then.
 	private bool isHeldOpen = false;
 	private bool hasMoved = false;
-	/// The field that a person types into, or null.
-	private DrawnField? field = null;
+	private const DrawnTyping typing;
 	/// Called when the window needs a frame.
 	public @noThrow @ui Function<void()>? onFrameAsked = null;
 
@@ -98,8 +97,11 @@ public class DrawnBackend implements IUIBackend, IUIDrawnControls, IUIDrawnConte
 		self.appearance = appearance;
 		TextSetter setter = letters || TextSetter();
 		self.setter = setter;
-		self.controls = DrawnControls(appearance, setter);
+		DrawnControls controls = DrawnControls(appearance, setter);
+		self.controls = controls;
 		self.measurer = DrawnTexts(appearance, setter);
+		self.typing = DrawnTyping(controls);
+		self.typing.window = self;
 	}
 
 	/// Whether the window can be seen: all letters that it shows are there, or can't come. A host opens a window hidden, lays it out, and shows it
@@ -197,7 +199,14 @@ public class DrawnBackend implements IUIBackend, IUIDrawnControls, IUIDrawnConte
 
 	/// Shows itself in `window` from now on, drawn by `device`.
 	void useWindow(IUIDrawnWindow window, GPUDevice device) {
-		self.screen = DrawnScreen.open(window.openDrawnView(self), device, self.controls.rows, self.pixelsWide, self.pixelsHigh);
+		self.controls.objects.useDevice(device, isCopying = false);
+		self.screen = DrawnScreen.open(window.openDrawnView(self), device, self.controls.rows, self.controls.objects, self.pixelsWide, self.pixelsHigh);
+	}
+
+	/// Has `device` draw the lit objects of the theme for `captureFrame`, such as `GPUDevice.createSoftware()`. Without it a picture has their
+	/// outlines.
+	public void copyObjects(GPUDevice device) {
+		self.controls.objects.useDevice(device, isCopying = true);
 	}
 
 	public UISession? openSession {
@@ -261,7 +270,8 @@ public class DrawnBackend implements IUIBackend, IUIDrawnControls, IUIDrawnConte
 		self.isMoving = self.advance(seconds);
 		self.controls.rows.background = self.colorOf(Ink.Canvas).values;
 		bool isDrawn = screen.draw(self.pixelsWide, self.pixelsHigh);
-		if (self.isHidden && isDrawn && self.isReady) {
+		self.controls.prepareObjects();
+		if (self.isHidden && isDrawn && self.isReady && !self.controls.objects.isPreparing) {
 			self.isHidden = false;
 			self.system?.showWindow();
 		}
@@ -290,11 +300,7 @@ public class DrawnBackend implements IUIBackend, IUIDrawnControls, IUIDrawnConte
 			}
 		}
 		self.menus.remove(handle.slot);
-		DrawnField? field = self.field;
-		if (field != null && field.node == handle) {
-			self.field = null;
-			self.controls.useField(null);
-		}
+		self.typing.forget(handle);
 		self.controls.end(handle);
 	}
 
@@ -460,6 +466,10 @@ public class DrawnBackend implements IUIBackend, IUIDrawnControls, IUIDrawnConte
 			if (self.menus.has(node.slot)) {
 				return self.openCommandsOf(session, node, at);
 			}
+			Rect? place = controlIsTyped(host.tree.kindOf(node)) ? host.layout.frame.rectOf(host.tree, node) : null;
+			if (place != null) {
+				return self.openFieldMenu(session, node, place, at);
+			}
 			node = host.tree.parentOf(node);
 		}
 		return false;
@@ -479,6 +489,15 @@ public class DrawnBackend implements IUIBackend, IUIDrawnControls, IUIDrawnConte
 		});
 		self.show(session, menu, at == null ? place : Rect(at.x, at.y, 0.0, 0.0), 0.0, -1);
 		return true;
+	}
+
+	/// Opens the menu that a field has if the app gives it none.
+	private bool openFieldMenu(UISession session, Handle<View> node, Rect place, Point? at) {
+		DrawnMenu? menu = self.typing.menuOf(session, node, place, at);
+		if (menu != null) {
+			self.show(session, menu, at == null ? place : Rect(at.x, at.y, 0.0, 0.0), 0.0, -1);
+		}
+		return menu != null;
 	}
 
 	/// Hears that the person presses, and returns whether that was for something.
@@ -517,13 +536,13 @@ public class DrawnBackend implements IUIBackend, IUIDrawnControls, IUIDrawnConte
 		}
 		bool isTaken = session.giveToViews(UISyntheticEvent.PointerDown(pointer));
 		self.hasPress = isTaken;
-		DrawnField? field = self.fieldIn(host);
+		DrawnField? field = self.typing.fieldIn(host);
 		if (field != null && host.hitTest(at.x, at.y) == field.node) {
 			self.endComposing();
 			self.controls.arrangeField(host);
-			Point? inside = self.insideField(host, field, at);
+			Point? inside = self.typing.insideField(host, field, at);
 			if (inside != null) {
-				field.press(self.setter, inside, pointer.time, pointer.held.shift);
+				field.press(inside, pointer.time, pointer.held.shift);
 				self.controls.change(field.node);
 				isTaken = true;
 			}
@@ -609,10 +628,11 @@ public class DrawnBackend implements IUIBackend, IUIDrawnControls, IUIDrawnConte
 			menu.goTo(session.host, row);
 			return true;
 		}
-		DrawnField? field = self.fieldIn(session.host);
+		DrawnField? field = self.typing.fieldIn(session.host);
 		if (field != null && field.isSelecting) {
-			Point? inside = self.insideField(session.host, field, at);
-			if (inside != null && !self.isFinger && field.drag(self.setter, inside.x)) {
+			self.controls.arrangeField(session.host);
+			Point? inside = self.typing.insideField(session.host, field, at);
+			if (inside != null && !self.isFinger && field.drag(inside.x)) {
 				self.controls.change(field.node);
 			}
 			return true;
@@ -644,7 +664,7 @@ public class DrawnBackend implements IUIBackend, IUIDrawnControls, IUIDrawnConte
 			self.isHeldOpen = false;
 			return true;
 		}
-		DrawnField? field = self.fieldIn(session.host);
+		DrawnField? field = self.typing.fieldIn(session.host);
 		if (field != null) {
 			field.isSelecting = false;
 		}
@@ -686,12 +706,12 @@ public class DrawnBackend implements IUIBackend, IUIDrawnControls, IUIDrawnConte
 			session.finishInput();
 			return true;
 		}
-		DrawnField? field = self.fieldIn(host);
+		DrawnField? field = self.typing.fieldIn(host);
 		if (field != null && field.edit.isComposing) {
 			// The arrows and the return key choose a word then, so all keys go to the input method.
 			return false;
 		}
-		if (field != null && self.pressInField(session, field, pressed)) {
+		if (field != null && self.typing.pressInField(session, field, pressed)) {
 			return true;
 		}
 		Handle<View> focused = host.focusedHandle;
@@ -726,186 +746,48 @@ public class DrawnBackend implements IUIBackend, IUIDrawnControls, IUIDrawnConte
 	/// Does `edit` in the field that has the keys, as the menu "Edit" wants it.
 	public bool editText(TextEdit edit) {
 		UISession? session = self.openSession;
-		DrawnField? field = self.typedInto;
+		DrawnField? field = self.typing.typedInto;
 		KeyChord? keys = KeyChord.parse(edit == TextEdit.Cut ? "Primary+X" : edit == TextEdit.Copy ? "Primary+C" : edit == TextEdit.Paste ? "Primary+V" : "Primary+A");
-		return session != null && field != null && keys != null && !field.edit.isComposing && self.pressInField(session, field, keys);
+		return session != null && field != null && keys != null && !field.edit.isComposing && self.typing.pressInField(session, field, keys);
 	}
 
-	/// The field that has the keys, or null. When another one gets them, all of its text is selected.
-	private DrawnField? fieldIn(ControlHost host) {
-		Handle<View> focused = host.focusedHandle;
-		bool isField = !focused.isNone && controlIsTyped(host.tree.kindOf(focused));
-		DrawnField? field = self.field;
-		if (field != null && isField && field.node == focused) {
-			string text = host.tree.textOf(focused);
-			if (text != field.edit.known) {
-				field.edit.follow(text);
-				self.controls.change(focused);
-			}
-			return field;
-		}
-		if (field == null && !isField) {
-			return null;
-		}
-		DrawnField? now = isField ? DrawnField(focused, host.tree.textOf(focused), host.tree.kindOf(focused) == ControlKind.PasswordField) : null;
-		self.field = now;
-		self.controls.useField(now);
-		if (field != null && field.edit.isComposing) {
-			// The person has gone on without choosing, so the letters stay as they are.
-			field.edit.endComposing();
-			self.screen?.forgetComposing();
-			host.dispatchSetText(field.node, field.edit.text);
-			self.session?.finishInput();
-		}
-		return now;
-	}
-
-	/// Where `at` in the window is in `field`.
-	private Point? insideField(ControlHost host, DrawnField field, Point at) {
-		Rect? place = host.layout.frame.rectOf(host.tree, field.node);
-		return place == null ? null : Point(at.x - place.x, at.y - place.y);
-	}
-
-	/// Gives `field` the keys `pressed`, and returns whether they were for its text.
-	private bool pressInField(UISession session, DrawnField field, KeyChord pressed) {
-		EditResult result = field.edit.press(pressed, session.isAppleShortcuts);
-		switch (result) {
-			case EditResult.None:
-				return false;
-			case EditResult.Moved:
-				break;
-			case EditResult.Changed:
-				self.tellText(session, field);
-			case EditResult.Copy:
-				Clipboard.writeText(field.edit.selected);
-			case EditResult.Cut:
-				Clipboard.writeText(field.edit.selected);
-				field.edit.type("");
-				self.tellText(session, field);
-			case EditResult.Paste:
-				// The answer can come later, when the person may be in another field already.
-				Clipboard.readText((text) => {
-					if (text != null) {
-						@weak(self)?.paste(field, text);
-					}
-				});
-		}
-		field.rest();
-		self.controls.change(field.node);
-		self.askForFrame();
-		return true;
-	}
-
-	private void paste(DrawnField field, string text) {
-		if (self.field === field) {
-			self.typed(text);
-		}
-	}
-
-	/// Hears that the person has typed `text`, with the keyboard or an input method of the system, and returns whether a field took it. It goes in the
-	/// place of what was composed, or else of what is selected, or of `instead`, as when a letter gets its accent afterwards.
 	public bool typed(string text, TextSpan? instead = null) {
-		UISession? session = self.session;
-		DrawnField? field = self.typedInto;
-		if (session == null || field == null || text.isEmpty && instead == null && !field.edit.isComposing) {
-			return false;
-		}
-		field.edit.type(text, instead == null ? null : field.edit.behind(instead));
-		self.showTyped(session, field);
-		return true;
+		return self.typing.typed(text, instead);
 	}
 
-	/// Hears that an input method composes `letters`, in which `chosen` is selected or has the caret, and returns whether a field took them. The app
-	/// hears of the text when `typed` or `endComposing` comes. Without letters the person has given up.
 	public bool compose(string letters, TextSpan chosen, TextSpan? instead = null) {
-		UISession? session = self.session;
-		DrawnField? field = self.typedInto;
-		if (session == null || field == null) {
-			return false;
-		}
-		field.edit.compose(letters, chosen, instead == null ? null : field.edit.behind(instead));
-		self.showTyped(session, field);
-		return true;
+		return self.typing.compose(letters, chosen, instead);
 	}
 
-	/// Takes what is composed as it is. Whoever has the window lets the input method know if it wasn't the one to say so: `fieldText` has nothing
-	/// marked any more after a press into the field, after another field has the keys and after the app has set the text.
 	public void endComposing() {
-		UISession? session = self.session;
-		DrawnField? field = self.field;
-		if (session != null && field != null && field.edit.isComposing) {
-			field.edit.endComposing();
-			self.showTyped(session, field);
-		}
+		self.typing.endComposing();
 	}
 
-	/// The field that letters go to, or null while a menu is open.
-	private DrawnField? typedInto {
-		get {
-			UISession? session = self.session;
-			return session == null || self.menu != null ? null : self.fieldIn(session.host);
-		}
-	}
-
-	private void showTyped(UISession session, DrawnField field) {
-		field.rest();
-		if (!field.edit.isComposing) {
-			self.tellText(session, field);
-		}
-		self.controls.change(field.node);
-		self.askForFrame();
-	}
-
-	/// Selects `span` of that field, or puts its caret there.
 	public void select(TextSpan span) {
-		DrawnField? field = self.typedInto;
-		if (field != null) {
-			field.edit.select(field.edit.behind(span));
-			field.rest();
-			self.controls.change(field.node);
-			self.askForFrame();
-		}
+		self.typing.select(span);
 	}
 
-	/// What the field with the keys has, or null if none has them.
-	public FieldText? fieldText {
-		get {
-			DrawnField? field = self.typedInto;
-			return field == null ? null : FieldText(field.edit.shown, field.edit.inShown(TextSpan(field.edit.start, field.edit.end)), field.edit.inShown(field.edit.marked));
-		}
-	}
+	public FieldText? fieldText { get => self.typing.fieldText; }
 
-	/// Where the letters `span` of that field are seen in the window, for the list of words that an input method shows beside them. For a place
-	/// between two letters it has no width.
 	public Rect? rectOf(TextSpan span) {
-		UISession? session = self.session;
-		DrawnField? field = self.typedInto;
-		Rect? place = session == null || field == null ? null : session.host.layout.frame.rectOf(session.tree, field.node);
-		if (session == null || field == null || place == null) {
-			return null;
-		}
-		self.controls.arrangeField(session.host);
-		Rect inside = field.rectOf(self.setter, span);
-		return Rect(place.x + inside.x, place.y + inside.y, inside.width, inside.height);
+		return self.typing.rectOf(span);
 	}
 
-	/// Before which byte of that field's text `at` in the window is, or null if it isn't in the field.
 	public i64? letterAt(Point at) {
-		UISession? session = self.session;
-		DrawnField? field = self.typedInto;
-		Point? inside = session == null || field == null || session.host.hitTest(at.x, at.y) != field.node ? null : self.insideField(session.host, field, at);
-		if (session == null || field == null || inside == null) {
-			return null;
-		}
-		self.controls.arrangeField(session.host);
-		return field.placeAt(self.setter, inside.x);
+		return self.typing.letterAt(at);
 	}
 
-	/// Gives the app the new text of `field`. It can answer with another one, as a field does that takes only digits.
-	private void tellText(UISession session, DrawnField field) {
-		session.host.dispatchSetText(field.node, field.edit.text);
-		session.finishInput();
-		self.fieldIn(session.host);
+	/// Has the input method of the system forget what it composes, because the person has gone on.
+	void forgetComposing() {
+		self.screen?.forgetComposing();
+	}
+
+	/// Whether a menu is open, which has the keys then.
+	bool hasMenu {
+		get {
+			UISession? session = self.openSession;
+			return session != null && self.openMenu(session.host) != null;
+		}
 	}
 
 	/// In how many seconds the window needs a frame although nothing moves, because the caret comes or goes. Null if it doesn't.
@@ -936,7 +818,7 @@ public class DrawnBackend implements IUIBackend, IUIDrawnControls, IUIDrawnConte
 		if (menu != null) {
 			hovered = menu.activeNode;
 		}
-		self.fieldIn(host);
+		self.typing.fieldIn(host);
 		i64 hoveredChoice = at == null ? -1 : self.choiceUnder(session, hovered, at);
 		self.controls.useTouch(Touch(hovered, host.pressedBy(session.pressedNode), menu == null ? Handle() : menu.owner, hoveredChoice, self.pressedChoice, thumb, !self.held.isNone, self.isFinger));
 		bool isMoving = self.controls.refresh(host, seconds);
@@ -947,6 +829,7 @@ public class DrawnBackend implements IUIBackend, IUIDrawnControls, IUIDrawnConte
 	/// Draws the window into `into` as it's seen now.
 	public void captureFrame(FrameBuffer into) {
 		self.advance(0.0);
+		self.controls.objects.copy();
 		into.resize(i64(Math.ceil(self.width * self.scale)), i64(Math.ceil(self.height * self.scale)), self.scale);
 		self.controls.rows.background = self.colorOf(Ink.Canvas).values;
 		self.painter.draw(self.controls.rows, into.surface);

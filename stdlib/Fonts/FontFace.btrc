@@ -1,7 +1,7 @@
 //! FontFace: a font at one weight. It knows how wide its letters are and how they look.
 
 import Library.Core.Concurrency.Atomic;
-import Library.Core.Text.UTF8;
+import Library.Core.Text.{Unicode, UTF8};
 import Library.Fonts.{FontFile, FontPart, FontVariations, GlyphOutline, JoinedLetters, Kerning, LetterOrder};
 
 /// Numbers for fonts and sets of symbols, each used once.

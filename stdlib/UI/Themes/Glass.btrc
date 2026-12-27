@@ -126,7 +126,7 @@ public struct GlassTint {
 /// A kind of glass, which a `Material` names. The same glass looks different on a small piece and on a large one, so its numbers aren't those
 /// of one part: `smallSide` and `largeSide` are the shorter sides, in points, between which it goes over from one to the other.
 ///
-/// A theme makes each kind once.
+/// A theme makes each kind once and keeps it. Every `Glass` that a look has takes a row of the painter for good, and there are 95.
 ///
 /// ```btrc ignore
 /// const Glass clear = Glass(GlassFace(1.03, 0.4, 1.2), GlassBend(0.5, 60.0), light = GlassLight(1.9, 1.2, 0.85, 1.8));

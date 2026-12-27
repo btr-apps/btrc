@@ -44,6 +44,9 @@ public class DrawnTheme extends Theme {
 	public f64 busyBeat = 1.0;
 	/// How they go from one look to the next.
 	public Move busyMove = Move.along(1.0, Curve.bezier(0.4, 0.0, 0.6, 1.0));
+	/// The same two for a progress bar of work of which nobody knows how long it takes, which is asked for `busyProgress`.
+	public f64 progressBeat = 1.0;
+	public Move progressMove = Move.along(1.0, Curve.bezier(0.4, 0.0, 0.6, 1.0));
 	/// How the letters of a label that change come, while those before them go the same way. Null is at once.
 	public Move? wordMove = null;
 	/// How blurred they are at the start, as part of their size.
@@ -148,7 +151,7 @@ public class DrawnTheme extends Theme {
 			case Piece.ProgressTrack:
 				return self.progressTrack(part);
 			case Piece.ProgressFill:
-				return self.progressFill(part);
+				return part.isBusy ? self.busyProgress(part) : self.progressFill(part);
 			case Piece.SegmentTrack:
 				return self.segmentTrack(part);
 			case Piece.Segment:
@@ -208,11 +211,6 @@ public class DrawnTheme extends Theme {
 		return self.arriving(piece, part);
 	}
 
-	/// How many seconds `piece` keeps a look while it's busy, before it's asked for the next with another `Part.beat`. 0 for one that stays.
-	public f64 beat(Piece piece, Part part) {
-		return 0.0;
-	}
-
 	/// How `change` gets there. `distance` is how far it goes, in points, or 0 for what has no distance.
 	public Move move(Change change, Piece piece, Part part, f64 distance) {
 		return Move.on(Spring.Quick);
@@ -238,6 +236,13 @@ public class DrawnTheme extends Theme {
 	/// and `part.beat` counts from when the work began. They get weaker and stronger by default.
 	public Look busyWords(Color color, Part part) {
 		return Look.bare(Paint.flat(color)).faded(part.beat % 2 == 0 ? 1.0 : 0.5);
+	}
+
+	/// What a progress bar shows while nobody knows how long the work takes, as `isEndless` says. It's `Piece.ProgressFill` with `Part.isBusy`, and it
+	/// lies in the middle, as wide as its `room` says or as the whole bar. `Part.beat` counts from when the work began, `Look.spin` turns it all the
+	/// time, and `progressTrack` is behind it. The bar is full by default and gets weaker and stronger.
+	public Look busyProgress(Part part) {
+		return self.progressFill(part).faded(part.beat % 2 == 0 ? 1.0 : 0.4);
 	}
 
 	/// How `icon` is drawn on `piece`. Its color is `icon` of the look that it lies on.

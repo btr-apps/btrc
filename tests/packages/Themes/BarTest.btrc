@@ -1,0 +1,40 @@
+//! The bar of a window changes when the content below it scrolls, and goes back when that is at its top again.
+
+import Library.Geometry.Point;
+import Library.Image.Color;
+import Library.Testing.Expect;
+import Library.UI.{FrameBuffer, ThemeCatalog};
+import Library.UI.Drawn.DrawnBackend;
+import Library.UI.Themes.{MountainView, Part, Scheme};
+import Library.UI.Tree.Session;
+import Library.UI.View.{UI, View};
+
+/// The color of the window near its upper corner, where the bar has nothing on it.
+Color colorOfBar(UISession session, DrawnBackend backend) {
+	for (i64 i = 0; i < 90; i += 1) {
+		session.frame(1.0 / 60.0, () => { backend.advance(1.0 / 60.0); });
+	}
+	FrameBuffer frame = FrameBuffer();
+	backend.captureFrame(frame);
+	i64 first = (2 * frame.width + 2) * 4;
+	return Color(frame.pixels()[first], frame.pixels()[first + 1], frame.pixels()[first + 2], 255);
+}
+
+@test void theBarGetsDarkerWhileTheContentBelowItHasScrolled() {
+	MountainView theme = MountainView();
+	Part bar = theme.part(Piece.Bar, 300.0);
+	DrawnBackend backend = DrawnBackend(theme, 300.0, 200.0, 1.0);
+	UISession session = UISession.withBackend(backend, 300.0, 200.0, 60.0, backend, ThemeMode.Light);
+	try {
+		backend.attachSession(session);
+		UI.window("Songs", 300.0, 200.0).toolbar([UI.label("Songs")]).body(UI.scroll(UI.column([UI.spacer().height(900.0)]))).mount(session.host);
+		session.sync();
+		Expect.equal(colorOfBar(session, backend), theme.role(bar, ColorRole.Surface));
+		backend.scroll(Point(150.0, 150.0), 0.0, 40.0);
+		Expect.equal(colorOfBar(session, backend), theme.role(bar, ColorRole.SurfaceContainer));
+		backend.scroll(Point(150.0, 150.0), 0.0, -400.0);
+		Expect.equal(colorOfBar(session, backend), theme.role(bar, ColorRole.Surface));
+	} finally {
+		session.close();
+	}
+}

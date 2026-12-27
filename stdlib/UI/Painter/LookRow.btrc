@@ -34,12 +34,13 @@ public const u32 LINE_SECOND = 1;
 public const u32 LINE_INNER_RING = 2;
 public const u32 LINE_RING = 3;
 
-/// How the colors of a paint lie: the first one everywhere, along a line across the box, around the pointer, or along a line as a
-/// band that is `to` in the middle and `from` on both sides.
+/// How the colors of a paint lie: the first one everywhere, along a line across the box, around the pointer, along a line as a band that is `to`
+/// in the middle and `from` on both sides, or around the middle of the box in the direction of a clock.
 public const u32 PAINT_FLAT = 0;
 public const u32 PAINT_LINE = 1;
 public const u32 PAINT_POINTER = 2;
 public const u32 PAINT_BAND = 3;
+public const u32 PAINT_AROUND = 4;
 
 /// What a paint does with what's under it, in the same order as `Blend`.
 public const u32 BLEND_OVER = 0;
@@ -57,6 +58,10 @@ public const u32 SPAN_RIGHT = 4;
 public const u32 SPAN_SIDES = 5;
 public const u32 SPAN_NO_BOTTOM = 6;
 public const u32 SPAN_NO_TOP = 7;
+/// A line along a share of the circle in the box, and not along its outline.
+public const u32 SPAN_ARC = 8;
+/// Spokes that end at the circle in the box. Each has a color of its own on the way from the first color of the paint to the second.
+public const u32 SPAN_SPOKES = 9;
 
 /// The two colors of a paint. A flat one has the same color twice.
 public struct PaintColors {
@@ -90,7 +95,8 @@ public struct EdgeForm {
 	/// How far the outer side of the line stands out from the box: 0 for a line just inside of it, and `width` plus the gap for one
 	/// outside.
 	public f32 outer = 0.0;
-	/// How much shorter a line on one side of the box is at each of its ends, which are round then.
+	/// How much shorter a line on one side of the box is at each of its ends, which are round then. With `SPAN_ARC` it's how much of the circle the
+	/// line follows, from 0 to 1, and with `SPAN_SPOKES` how many there are, each as long as `width`.
 	public f32 inset = 0.0;
 	/// Keeps the form at a whole vector.
 	public f32 unused = 0.0;

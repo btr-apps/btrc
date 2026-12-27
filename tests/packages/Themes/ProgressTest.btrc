@@ -1,0 +1,122 @@
+//! A progress bar of work of which nobody knows how long it takes: how large it is, when it gets its next look, and that it stops.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.State;
+import Library.Geometry.Rect;
+import Library.Image.Color;
+import Library.Testing.Expect;
+import Library.UI.{ControlCatalog, FrameBuffer, Person, ThemeCatalog};
+import Library.UI.Drawn.DrawnBackend;
+import Library.UI.Layout.LayoutFrame;
+import Library.UI.Themes.{Appearance, DrawnTheme, Look, MountainView, Paint, Part};
+import Library.UI.Tree.Session;
+import Library.UI.View.{UI, View};
+
+/// A quarter of a circle in red for work without a known end, 40 points wide and 4 thick.
+class QuarterRing extends DrawnTheme {
+	public QuarterRing() {
+		super();
+	}
+
+	public override Room room(Piece piece, Part part) {
+		return piece == Piece.ProgressFill && part.isBusy ? Room(40.0, 0.0, width = 40.0) : super.room(piece, part);
+	}
+
+	public override Look progressTrack(Part part) {
+		return Look.bare(Paint.flat(Color.black));
+	}
+
+	public override Look busyProgress(Part part) {
+		return Look.bare(Paint.flat(Color.black)).bordered(Edge.arc(Paint.flat(Color(255, 0, 0, 255)), 4.0, 0.25));
+	}
+}
+
+/// How large the progress bar of `session` is.
+Rect placeOfBar(UISession session) {
+	LayoutFrame frame = session.host.layout.frame;
+	for (i64 i = 0; i < frame.visibleNodeCount; i += 1) {
+		i64 slot = frame.topoSlotAt(i);
+		Handle<View> node = session.tree.handleAtSlot(slot);
+		if (!node.isNone && session.tree.kindOf(node) == ControlKind.ProgressIndicator) {
+			return frame.rectAtSlot(slot);
+		}
+	}
+	throw StateError("the window has no progress bar");
+}
+
+@test void aBarWithoutAnEndGetsItsNextLookWithEachBeat() {
+	State<f64?> share = State<f64?>(null);
+	DrawnBackend backend = DrawnBackend(MountainView(), 240.0, 120.0, 1.0);
+	UISession session = UISession.withBackend(backend, 240.0, 120.0, 60.0, backend, ThemeMode.Light);
+	try {
+		backend.attachSession(session);
+		UI.window("Work", 240.0, 120.0).body(UI.column([UI.progress(share.value)]).pad(20.0)).mount(session.host);
+		session.sync();
+		backend.advance(0.0);
+		Expect.equal(placeOfBar(session).height, 38.0);
+		// It moves from the first frame on.
+		Expect.near(backend.nextBeat || 1.0, 0.0, 1.0e-9);
+		Expect.isTrue(backend.advance(0.25), "it turns, so the window needs a frame");
+		Expect.near(backend.nextBeat || 0.0, 0.40, 1.0e-9);
+		backend.advance(0.5);
+		Expect.near(backend.nextBeat || 0.0, 0.55, 1.0e-9);
+		share.value = 0.4;
+		session.sync();
+		backend.advance(0.0);
+		Expect.equal(placeOfBar(session).height, 4.0);
+		Expect.isTrue(backend.nextBeat == null, "a bar that shows how much is done has no beat");
+	} finally {
+		session.close();
+	}
+}
+
+@test void aThemeWithoutASignOfItsOwnLetsTheBarGetWeakerAndStronger() {
+	Appearance appearance = Appearance(DrawnTheme(), Person());
+	Part part = appearance.theme.part(Piece.ProgressFill, 140.0);
+	part.isBusy = true;
+	Expect.equal(appearance.look(Piece.ProgressFill, part).opacity, 1.0);
+	part.beat = 1;
+	Expect.equal(appearance.look(Piece.ProgressFill, part).opacity, 0.4);
+	Expect.equal(appearance.progressBeat, 1.0);
+}
+
+@test void nothingTurnsForAPersonWhoWantsLessMotion() {
+	Appearance appearance = Appearance(MountainView(), Person(lessMotion = true));
+	Part part = appearance.theme.part(Piece.ProgressFill, 38.0);
+	part.isBusy = true;
+	Look first = appearance.look(Piece.ProgressFill, part);
+	part.beat = 1;
+	Look second = appearance.look(Piece.ProgressFill, part);
+	Expect.equal(first.spin, 0.0);
+	Expect.equal(second.turn, 0.0);
+	Expect.isTrue(first.shape === second.shape, "it keeps its shape");
+	Expect.equal(first.opacity, 1.0);
+	Expect.equal(second.opacity, 0.5);
+	Expect.equal(appearance.progressBeat, 1.0);
+}
+
+@test void aShareOfACircleBeginsAboveAndGoesClockwise() {
+	DrawnBackend backend = DrawnBackend(QuarterRing(), 80.0, 80.0, 1.0);
+	UISession session = UISession.withBackend(backend, 80.0, 80.0, 60.0, backend, ThemeMode.Light);
+	try {
+		backend.attachSession(session);
+		UI.window("Work", 80.0, 80.0).body(UI.column([UI.progress(null)]).pad(20.0)).mount(session.host);
+		session.sync();
+		backend.advance(0.0);
+		FrameBuffer frame = FrameBuffer();
+		backend.captureFrame(frame);
+		// The middle of the line is 18 points from the middle of the window, so it's 12.7 across and down in each quarter.
+		Expect.isTrue(isRed(frame, 52, 27), "above at the right");
+		Expect.isFalse(isRed(frame, 52, 52), "below at the right");
+		Expect.isFalse(isRed(frame, 27, 52), "below at the left");
+		Expect.isFalse(isRed(frame, 27, 27), "above at the left");
+		Expect.isFalse(isRed(frame, 40, 40), "in the middle");
+	} finally {
+		session.close();
+	}
+}
+
+bool isRed(FrameBuffer frame, i64 x, i64 y) {
+	i64 first = (y * frame.width + x) * 4;
+	return frame.pixels()[first] > 200 && frame.pixels()[first + 1] < 60;
+}

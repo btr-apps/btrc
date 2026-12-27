@@ -6,7 +6,7 @@ import Library.UI.{ControlCatalog, IconCatalog, ThemeCatalog};
 import Library.UI.Drawn.{ControlPieces, ControlState, ControlTexts, DrawnChoices};
 import Library.UI.Layout.TextMeasurer;
 import Library.UI.Themes.{Appearance, DrawnTheme, Glyph, Look, Part, TextSetter, TextStyle};
-import Library.UI.Tree.ViewTree;
+import Library.UI.Tree.{TextParts, ViewTree};
 import Library.UI.View.View;
 
 /// How wide a field and a slider like to be when nobody says it. They get as long as the place that they have.
@@ -44,6 +44,7 @@ class DrawnTexts implements ITextMeasurer {
 		part.theme = self.appearance.theme;
 		part.isTouched = self.isTouched;
 		part.role = tree.isDestructive(control) ? Role.Danger : Role.Plain;
+		part.isBusy = showsWork(tree, control);
 		return part;
 	}
 
@@ -80,7 +81,12 @@ class DrawnTexts implements ITextMeasurer {
 			case ControlKind.Slider:
 				return Size(SLIDER_WIDTH, Math.max(self.appearance.room(Piece.SliderTrack, part).height, self.appearance.room(Piece.SliderThumb, part).height));
 			case ControlKind.ProgressIndicator, ControlKind.LevelIndicator:
-				return Size(SLIDER_WIDTH, self.appearance.room(Piece.ProgressTrack, part).height);
+				Room track = self.appearance.room(Piece.ProgressTrack, part);
+				if (!part.isBusy) {
+					return Size(SLIDER_WIDTH, track.height);
+				}
+				Room sign = self.appearance.room(Piece.ProgressFill, part);
+				return Size(sign.width > 0.0 ? Math.max(sign.width, track.width) : SLIDER_WIDTH, Math.max(sign.height, track.height));
 			case ControlKind.Picker:
 				Room box = self.appearance.room(Piece.Picker, part);
 				return Size(Math.ceil(self.widestOption(tree, control, Piece.Picker, font, part) + 2.0 * box.padding + box.gap + self.appearance.glyph(Piece.Picker, IconKind.ChevronDown, part).size), box.height);

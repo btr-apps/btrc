@@ -22,28 +22,33 @@ const i64 AT_EDGE_FORM = 3;
 const i64 AT_LINE_FORM = 4;
 /// A paint has four vectors: the color that it begins with, the one that it ends with, and where those two lie: `startShare, startPoints,
 /// endShare, endPoints`, as in the painter's `PaintLine`. The last one is the angle in degrees, and the `PAINT_` number with 256 times the
-/// `BLEND_` number.
+/// `BLEND_` number. Only `over` has two more there: 1 if it's a light that spreads from the pointer, and with which share of its size it begins.
+/// The ground has other two: where its third color lies on the way, in percent, and 1 if it has one.
 const i64 AT_GROUND = 5;
 /// The glass of the ground: blur, saturation, bend and light, and in the next vector its noise.
 const i64 AT_GLASS = 9;
 const i64 AT_NOISE = 10;
-const i64 AT_OVER = 11;
-const i64 AT_EDGE = 15;
-const i64 AT_LINE = 19;
-const i64 AT_TEXT = 23;
-const i64 AT_ICON = 27;
+/// The third color of the ground. Without one it's what the two others mix to in the middle, so a gradient of two can turn into one of three.
+const i64 AT_GROUND_MIDDLE = 11;
+const i64 AT_OVER = 12;
+const i64 AT_EDGE = 16;
+const i64 AT_LINE = 20;
+const i64 AT_TEXT = 24;
+const i64 AT_ICON = 28;
 /// The focus rings: the paint, and then the form of the line.
-const i64 AT_INNER_RING = 31;
-const i64 AT_RING = 36;
+const i64 AT_INNER_RING = 32;
+const i64 AT_RING = 37;
 /// The shadows, each with its color and then `x, y, blur, spread`. Those outside come first, and in both the first is on top.
-const i64 AT_SHADOWS = 41;
-const i64 AT_INNER_SHADOWS = 65;
+const i64 AT_SHADOWS = 42;
+const i64 AT_INNER_SHADOWS = 66;
 /// How far the whole part is from its place, and by how many degrees it's turned, and in the next vector its size.
-const i64 AT_SHIFT = 73;
-const i64 AT_WHOLE = 74;
+const i64 AT_SHIFT = 74;
+const i64 AT_WHOLE = 75;
 /// The opacity and the blur of the whole part.
-const i64 AT_FADE = 75;
-const i64 LOOK_NUMBERS = 76;
+const i64 AT_FADE = 76;
+/// How much of its size a light that spreads has, of 1. Any other paint has all of it.
+const i64 AT_SPREAD = 77;
+const i64 LOOK_NUMBERS = 78;
 
 /// What moves together: each group has a move of its own.
 const i64 GROUP_FORM = 0;
@@ -53,11 +58,12 @@ const i64 GROUP_FOCUS = 3;
 const i64 GROUP_DEPTH = 4;
 const i64 GROUP_WHOLE = 5;
 const i64 GROUP_FADE = 6;
-const i64 LOOK_GROUPS = 7;
+const i64 GROUP_SPREAD = 7;
+const i64 LOOK_GROUPS = 8;
 
 /// Where each group begins, and the width of a row at last.
 Vector<i64> startsOfLook() {
-	return [AT_CORNERS, AT_GROUND, AT_TEXT, AT_INNER_RING, AT_SHADOWS, AT_SHIFT, AT_FADE, LOOK_NUMBERS];
+	return [AT_CORNERS, AT_GROUND, AT_TEXT, AT_INNER_RING, AT_SHADOWS, AT_SHIFT, AT_FADE, AT_SPREAD, LOOK_NUMBERS];
 }
 
 /// Whether vector `at` is a color.
@@ -71,7 +77,7 @@ bool isColorAt(i64 at) {
 	if (at >= AT_OVER && at < AT_INNER_RING) {
 		return (at - AT_OVER) % 4 < 2;
 	}
-	return at == AT_GROUND || at == AT_GROUND + 1;
+	return at == AT_GROUND || at == AT_GROUND + 1 || at == AT_GROUND_MIDDLE;
 }
 
 /// Turns looks into numbers, and colors into what is mixed on the way and back.
@@ -93,10 +99,16 @@ struct LookNumbers {
 		Wave? wave = look.wave;
 		row[AT_CONTENT] = wave != null ? fourOf(LookNumbers.contentOf(look, part), wave.height, wave.length, self.isRightToLeft ? -wave.speed : wave.speed) : fourOf(LookNumbers.contentOf(look, part), 0.0, 40.0, 0.0);
 		self.paint(look.ground, row, AT_GROUND);
+		self.middle(look.ground, row);
 		Material? glass = look.ground.material;
 		row[AT_GLASS] = glass != null ? fourOf(glass.blur, glass.saturation, glass.bend, glass.light) : fourOf(0.0, 1.0, 0.0, 0.0);
 		row[AT_NOISE] = fourOf(glass.noise || 0.0, 0.0, 0.0, 0.0);
 		self.paint(look.over, row, AT_OVER);
+		if (look.spread != null && (look.over.spot || 0.0) > 0.0) {
+			f32x4 way = row[AT_OVER + 3];
+			row[AT_OVER + 3] = f32x4(way.x, way.y, 1.0, f32(look.spreadFrom));
+		}
+		row[AT_SPREAD] = f32x4(1.0, 0.0, 0.0, 0.0);
 		self.edge(look.edge, row, AT_EDGE, AT_EDGE_FORM);
 		self.edge(look.line, row, AT_LINE, AT_LINE_FORM);
 		self.paint(look.text, row, AT_TEXT);
@@ -131,8 +143,20 @@ struct LookNumbers {
 		row[at + 1] = self.mixable(paint.to);
 		f64? length = paint.spot > 0.0 ? paint.spot : paint.length;
 		row[at + 2] = fourOf(0.0, paint.start, length == null ? 1.0 : 0.0, length != null ? paint.start + length : 0.0);
-		u32 lies = paint.spot > 0.0 ? PAINT_POINTER : paint.from == paint.to ? PAINT_FLAT : paint.isBand ? PAINT_BAND : PAINT_LINE;
+		u32 lies = paint.spot > 0.0 ? PAINT_POINTER : paint.from == paint.to && paint.middle == null ? PAINT_FLAT : paint.isBand ? PAINT_BAND : paint.isAround ? PAINT_AROUND : PAINT_LINE;
 		row[at + 3] = fourOf(self.isRightToLeft ? 180.0 - paint.angle : paint.angle, f64(lies + 256 * u32(paint.blend)), 0.0, 0.0);
+	}
+
+	/// Adds the third color of `ground` to what `paint` has written.
+	private void middle(Paint? ground, MemoryRange<f32x4> row) {
+		if (ground == null) {
+			row[AT_GROUND_MIDDLE] = f32x4(0.0);
+			return;
+		}
+		Color? middle = ground.middle;
+		f32x4 way = row[AT_GROUND + 3];
+		row[AT_GROUND_MIDDLE] = middle != null ? self.mixable(middle) : self.between(ground.from, ground.to);
+		row[AT_GROUND + 3] = f32x4(way.x, way.y, f32(middle != null ? 100.0 * ground.middleAt : 50.0), f32(middle != null ? 1.0 : 0.0));
 	}
 
 	private void edge(Edge? edge, MemoryRange<f32x4> row, i64 paint, i64 form) {
@@ -176,7 +200,22 @@ struct LookNumbers {
 
 	/// `color` as it's kept while it moves.
 	f32x4 mixable(Color color) {
-		f32x4 values = color.values;
+		return self.kept(color.values);
+	}
+
+	/// What the painter shows in the middle of a gradient from `from` to `to`, as it's kept.
+	private f32x4 between(Color from, Color to) {
+		f32x4 first = from.values;
+		f32x4 last = to.values;
+		f32 alpha = (first.w + last.w) * f32(0.5);
+		if (alpha <= f32(0.0)) {
+			return f32x4(0.0);
+		}
+		f32x3 color = (first.xyz * first.w + last.xyz * last.w) * (f32(0.5) / alpha);
+		return self.kept(f32x4(color.x, color.y, color.z, alpha));
+	}
+
+	private f32x4 kept(f32x4 values) {
 		f32x3 mixed = ColorSpace.SRGB.convert(values.rgb, self.mixing) * values.a;
 		return f32x4(mixed.x, mixed.y, mixed.z, values.a);
 	}

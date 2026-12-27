@@ -3,20 +3,26 @@
 import Library.Fonts.{FontFace, GlyphOutline};
 import Library.Geometry.Rect;
 import Library.Image.Color;
-import Library.UI.Drawn.{ControlTexts, MovingWords};
-import Library.UI.Painter.DrawList;
+import Library.UI.Drawn.{ControlTexts, DrawnObjects, MovingWords};
+import Library.UI.Painter.{DrawList, Instance, PictureTexture};
 import Library.UI.Themes.{Glyph, TextSetter, TextStyle};
 
 /// How far from its place a letter may be drawn, in pixels, before all of them are written again.
 const f64 LETTER_DRIFT = 1.0 / 256.0;
 
-/// An icon in its place in the part `at`.
+/// An icon in its place in the part `at`, and its picture if it's an object.
 struct PlacedSign {
 	const IGlyphShapes shapes;
 	const Glyph glyph;
 	const f64 x;
 	const f64 y;
 	const i64 at;
+	const ObjectSpot? spot;
+}
+
+/// The place nearest to `at`, counted from `corner` in the window, that is at the edge of a pixel.
+f64 onPixel(f64 corner, f64 at, f64 scale) {
+	return Math.round((corner + at) * scale) / scale - corner;
 }
 
 /// The texts and the icons of one node. A node keeps one and fills it again when something changes, which asks for no memory unless a text is
@@ -114,9 +120,9 @@ class NodeLetters {
 		self.count += 1;
 	}
 
-	/// Adds `sign`, whose part has its upper left corner at `(x, y)` in the control.
-	void addSign(IGlyphShapes shapes, ControlSign sign, f64 x, f64 y) {
-		self.signs.push(PlacedSign(shapes, sign.glyph, sign.area.x - x, sign.area.y - y + (sign.area.height - sign.glyph.size) / 2.0, sign.at));
+	/// Adds `sign`, whose part has its upper left corner at `(x, y)` in the control. With `spot` it's that picture, around the middle of its square.
+	void addSign(IGlyphShapes shapes, ControlSign sign, f64 x, f64 y, ObjectSpot? spot) {
+		self.signs.push(PlacedSign(shapes, sign.glyph, sign.area.x - x, sign.area.y - y + (sign.area.height - sign.glyph.size) / 2.0, sign.at, spot));
 	}
 
 	/// Whether they have to be written for a node whose corner is at `(x, y)` in the window, `lead` points to the right of their places.
@@ -154,6 +160,17 @@ class NodeLetters {
 			}
 		}
 		for sign in self.signs {
+			ObjectSpot? spot = sign.spot;
+			if (spot != null) {
+				DrawnPart around = rows.partAt(part + sign.at);
+				DrawnGroup group = rows.groupAt(i64(around.group));
+				f64 side = sign.glyph.size;
+				f64 left = onPixel(f64(group.offset.x) + f64(around.place.x), sign.x + lead + (side - spot.width) / 2.0, scale);
+				f64 top = onPixel(f64(group.offset.y) + f64(around.place.y), sign.y + (side - spot.height) / 2.0, scale);
+				rows.setPicture(next, u32(part + sign.at), left, top, PictureSpot(i64(spot.layer), 0, 0, i64(Math.round(spot.width * scale)), i64(Math.round(spot.height * scale))));
+				next += 1;
+				continue;
+			}
 			next += rows.setGlyph(next, u32(part + sign.at), sign.shapes, i64(sign.glyph.icon), sign.glyph.size, sign.x + lead, sign.y, isIcon = true) ? 1 : 0;
 		}
 		return next - first;

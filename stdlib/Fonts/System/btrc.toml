@@ -1,9 +1,12 @@
 # The letters that no font of the app has, such as those of Arabic and Chinese, and emoji. The system draws them, in the background, and an app
 # shows its pictures between its own letters. `SystemLetters` has all of the work that is the same everywhere. Each system has only one
-# function: `drawSystemText`, which draws a text in black.
+# class: `SystemPen`, which draws a text in black.
 [package]
 name = "Library.Fonts.System"
-stdlib = ["Library.Core", "Library.Fonts", "Library.Interop.Web", "Library.System"]
+stdlib = [
+	"Library.Core", "Library.Fonts", "Library.Interop.Android", "Library.Interop.Web", "Library.Interop.Windows", "Library.System", "Library.UI.Android",
+	"Library.UI.Gtk", "Library.UI.Win32",
+]
 
 [[native.bindings]]
 module = "Library.Fonts.System.RawCoreText"
@@ -27,6 +30,8 @@ CTFont = { types = ["CTFontRef"] }
 
 [native.bindings.overrides]
 CGBitmapContextCreate = { parameters = { data = "raw_buffer" } }
+# Letters are never turned or stretched here.
+CTFontCreateCopyWithSymbolicTraits = { parameters = { matrix = "null" } }
 CTLineGetTypographicBounds = { parameters = { ascent = "out", descent = "out", leading = "out" } }
 # The font is the only attribute that is set here.
 CFAttributedStringSetAttribute = { parameters = { value = "handle:CTFont" } }
@@ -43,5 +48,15 @@ file = "SystemTextWeb.btrc"
 
 [[platform.modules]]
 module = "Library.Fonts.System.SystemText"
-os = ["windows", "linux", "android"]
-file = "SystemTextNone.btrc"
+os = ["windows"]
+file = "SystemTextWindows.btrc"
+
+[[platform.modules]]
+module = "Library.Fonts.System.SystemText"
+os = ["linux"]
+file = "SystemTextLinux.btrc"
+
+[[platform.modules]]
+module = "Library.Fonts.System.SystemText"
+os = ["android"]
+file = "SystemTextAndroid.btrc"

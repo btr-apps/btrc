@@ -7,8 +7,10 @@
 //! the names asks for something else:
 //!
 //! - `film`: the pictures of a film, in which a person uses some of the controls.
+//! - `pointer`: those of a film in which the pointer goes over the main button and presses it, in `SoMa-pointer-light-10000.png` and so on.
 //! - `words`: the same of a time that counts, a text that says what is going on, and a field that somebody types into.
 //! - `tabs`: the same of the parts of a window, with icons and without.
+//! - `work`: the same of a progress bar, first without a known end and then with one.
 //! - `hover`, `pressed` or `focus`: every control as it looks with the pointer over it, pressed, or reached with Tab, in `SoMa-focus-light.png`.
 //! - `typing`: every field as it looks while somebody types into it, with a caret or with a word that is selected.
 //! - `scripts`: texts in Chinese, Arabic and others, whose letters come from the system.
@@ -29,7 +31,7 @@ import Library.UI.Layout.LayoutFrame;
 import Library.UI.Themes.{Cupertino, DesignDistrict, Dogpatch, DrawnTheme, MountainView, Redmond, SanJose, SoMa, TextSetter};
 import Library.UI.Tree.Session;
 import Library.UI.View.{UI, View, Window};
-import ThemeLook.{Film, Layers, Scripts, States};
+import ThemeLook.{Film, Layers, PointerFilm, Scripts, States};
 
 const f64 WIDTH = 640.0;
 const f64 HEIGHT = 760.0;
@@ -119,7 +121,8 @@ void main() {
 	}
 	string folder = words[1];
 	string way = words[2];
-	bool isWay = isState(way) || way == "film" || way == "words" || way == "tabs" || way == "layers" || way == "scripts" || way == "contrast" || way == "large";
+	bool isFilm = way == "film" || way == "words" || way == "tabs" || way == "work";
+	bool isWay = isFilm || isState(way) || way == "pointer" || way == "layers" || way == "scripts" || way == "contrast" || way == "large";
 	for theme in words.sliceFrom(isWay ? 3 : 2) {
 		if (way == "contrast") {
 			picture(folder, theme, f"{theme}-contrast", ThemeMode.HighContrast, person = Person(moreContrast = true));
@@ -127,8 +130,10 @@ void main() {
 		}
 		for mode in [ThemeMode.Light, ThemeMode.Dark] {
 			string name = mode == ThemeMode.Dark ? "dark" : "light";
-			if (way == "film" || way == "words" || way == "tabs") {
+			if (isFilm) {
 				film(folder, f"{theme}-{name}", themeNamed(theme), mode, way);
+			} else if (way == "pointer") {
+				pointerFilm(folder, f"{theme}-pointer-{name}", themeNamed(theme), mode);
 			} else if (way == "layers") {
 				layers(folder, f"{theme}-layers-{name}", themeNamed(theme), mode);
 			} else {

@@ -2,7 +2,7 @@
 
 import Library.Core.Concurrency.AtomicSlot;
 import Library.Core.Reactive.{Background, State};
-import Library.Fonts.{FontFace, FontFamily, FontFile, JoinedLetters, KeySigns};
+import Library.Fonts.{CaretLine, FontFace, FontFamily, FontFile, JoinedLetters, KeySigns};
 import Library.Fonts.System.SystemLetters;
 import Library.Geometry.Rect;
 import Library.System.App;
@@ -130,28 +130,10 @@ public class TextSetter {
 		return self.settingOf(style).baseline;
 	}
 
-	/// How far from the start of `text`, which is one line, a caret stands before the byte `at`. The spaces before it count.
-	@ui public f64 caretAt(TextStyle style, string text, i64 at) {
+	/// Has `into` read `text`, which is one line, for a caret in it.
+	@ui public void readLine(TextStyle style, string text, CaretLine into) {
 		TextSetting setting = self.settingOf(style);
-		return at == 0 ? 0.0 : penAfter(setting, text, 0, at).next;
-	}
-
-	/// The place in `text`, which is one line, where a caret stands nearest to `x`: before a letter, or at the end.
-	@ui public i64 placeAt(TextStyle style, string text, f64 x) {
-		TextSetting setting = self.settingOf(style);
-		FontPen pen = FontPen(setting.face, setting.line);
-		i64 at = 0;
-		f64 before = 0.0;
-		while (at < text.length) {
-			i64 end = wholeAt(text, at).end;
-			pen.addText(text, at, end);
-			if (x < (before + pen.next) * 0.5) {
-				return at;
-			}
-			before = pen.next;
-			at = end;
-		}
-		return text.length;
+		into.read(setting.face, text, setting.line);
 	}
 
 	/// The font for `style`, if it's there, and the numbers for its lines. A font that isn't is loaded.

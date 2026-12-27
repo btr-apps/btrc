@@ -378,6 +378,15 @@ void syncControlVisualProps(ControlHost? host, ViewTree tree, Handle<View> handl
 		}
 	} else if (kind == ControlKind.ProgressIndicator) {
 		if ((dirtyMask & PROP_BIT_PROGRESS) != 0) {
+			bool isMoving = isEndless(tree, handle);
+			if (isMoving != NSProgressIndicator_isIndeterminate(v)) {
+				NSProgressIndicator_setIndeterminate(v, isMoving);
+				if (isMoving) {
+					NSProgressIndicator_startAnimation(v, null);
+				} else {
+					NSProgressIndicator_stopAnimation(v, null);
+				}
+			}
 			NSProgressIndicator_setDoubleValue(v, tree.progressOf(handle));
 		}
 	} else if (kind == ControlKind.LevelIndicator) {

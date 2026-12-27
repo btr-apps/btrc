@@ -4,5 +4,5 @@
 [package]
 name = "Library.UI.Drawn"
 stdlib = [
-	"Library.Commands", "Library.Core", "Library.Fonts", "Library.GPU", "Library.Geometry", "Library.Image", "Library.UI", "Library.UI.Painter", "Library.UI.Symbols", "Library.UI.Themes", "Library.UI.Themes.Motion",
+	"Library.Commands", "Library.Core", "Library.Fonts", "Library.GPU", "Library.Geometry", "Library.Image", "Library.UI", "Library.UI.Models", "Library.UI.Painter", "Library.UI.Symbols", "Library.UI.Themes", "Library.UI.Themes.Motion",
 ]

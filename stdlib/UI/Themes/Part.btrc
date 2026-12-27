@@ -62,9 +62,12 @@ public struct Part {
 	public bool isOpen = false;
 	/// Something is dragged over it, and it would take that.
 	public bool isTarget = false;
+	/// It's a bar, and the content below it has scrolled away from its top.
+	public bool isScrolled = false;
 	/// It works on something, and nobody knows how long that takes.
 	public bool isBusy = false;
-	/// How many beats have passed since `isBusy` began. The theme is asked for another look at each, `DrawnTheme.beat` seconds apart.
+	/// How many beats have passed since `isBusy` began. The theme is asked for another look at each: `DrawnTheme.busyBeat` seconds apart for words,
+	/// and `DrawnTheme.progressBeat` for a progress bar.
 	public i64 beat = 0;
 	/// It's a progress bar or the dot at the end of one, and no slider.
 	public bool isProgress = false;

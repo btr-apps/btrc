@@ -147,6 +147,38 @@ f32 sidesCoverage(f32x2 at, f32x2 half, f32x4 corners, f32 smooth, u32 span, f32
 	return max(coverageAt(widenedDistance(at, half, bySide(sides, outer, 0.0), rimCorners, smooth)) - hole, 0.0);
 }
 
+/// How much of a pixel a line covers that follows `share` of a circle, from above and clockwise. `radius` is that of the middle of the line, and its
+/// ends are round. `at` is counted from the middle of the circle.
+f32 arcCoverage(f32x2 at, f32 radius, f32 width, f32 share) {
+	if (share <= 0.0) {
+		return 0.0;
+	}
+	// Seen from the middle of the line, both halves are the same, so one of them is enough.
+	f32 turn = 3.14159265 * min(share, 1.0);
+	f32x2 end = f32x2(sin(turn), cos(turn));
+	f32x2 half = f32x2(abs(at.x * end.y + at.y * end.x), at.x * end.x - at.y * end.y);
+	bool isPastEnd = half.x * end.y > half.y * end.x;
+	return coverageAt((isPastEnd ? length(half - end * radius) : abs(length(half) - radius)) - 0.5 * width);
+}
+
+/// How wide a spoke is, as part of its length.
+const f32 SPOKE_WIDTH = 0.4;
+
+/// Which of `count` spokes is closest to `at`. 0 is the one above, and they go on against the clock.
+f32 spokeAt(f32x2 at, f32 count) {
+	f32 clockwise = floor(atan2(at.x, -at.y) / 6.2831855 * count + 0.5);
+	return clockwise > 0.0 ? count - clockwise : -clockwise;
+}
+
+/// How much of a pixel is covered by one of `count` spokes, which are `long` and end `radius` from the middle, with round ends.
+f32 spokesCoverage(f32x2 at, f32 radius, f32 long, f32 count) {
+	f32 turn = -spokeAt(at, count) * 6.2831855 / count;
+	f32x2 way = f32x2(sin(turn), -cos(turn));
+	f32 half = 0.5 * SPOKE_WIDTH * long;
+	f32 along = max(abs(dot(at, way) - radius + 0.5 * long) - 0.5 * long + half, 0.0);
+	return coverageAt(length(f32x2(at.x * way.y - at.y * way.x, along)) - half);
+}
+
 /// The integral of the bell curve from the middle to `x` standard deviations times the root of 2, from -1 to 1. It misses by less
 /// than 0.0005 (Abramowitz and Stegun, 7.1.27).
 f32 bellArea(f32 x) {
@@ -210,6 +242,9 @@ f32x4 paintLineOf(PaintLine line, u32 paint, f32x2 half, f32 scale, f32x2 pointe
 		return f32x4(pointer.x, pointer.y, per, -inner * per);
 	}
 	f32x2 along = line.along / max(length(line.along), 0.0001);
+	if (paint == PAINT_AROUND) {
+		return f32x4(along.x, along.y, 0.0, 0.0);
+	}
 	f32 size = 2.0 * dot(abs(along), half);
 	f32 start = size * line.startShare + line.startPoints * scale;
 	f32 reach = size * line.endShare + line.endPoints * scale - start;
@@ -219,6 +254,9 @@ f32x4 paintLineOf(PaintLine line, u32 paint, f32x2 half, f32 scale, f32x2 pointe
 
 /// The same line for a shape whose middle is `by` away from the one that the line was made for.
 f32x4 movedLine(f32x4 line, u32 paint, f32x2 by) {
+	if (paint == PAINT_AROUND) {
+		return f32x4(line.x, line.y, line.z - by.x, line.w - by.y);
+	}
 	return paint == PAINT_POINTER ? f32x4(line.x - by.x, line.y - by.y, line.z, line.w) : f32x4(line.x, line.y, line.z + dot(line.xy, by), 0.0);
 }
 
@@ -226,6 +264,11 @@ f32x4 movedLine(f32x4 line, u32 paint, f32x2 by) {
 f32 paintPlace(u32 paint, f32x4 line, f32x2 at) {
 	if (paint == PAINT_FLAT) {
 		return 0.0;
+	}
+	if (paint == PAINT_AROUND) {
+		f32x2 from = at - line.zw;
+		f32 turn = atan2(line.x * from.y - line.y * from.x, dot(from, line.xy)) / 6.2831855;
+		return turn < 0.0 ? turn + 1.0 : turn;
 	}
 	f32 place = paint == PAINT_POINTER ? length(at - line.xy) * line.z + line.w : dot(at, line.xy) + line.z;
 	place = clamp(place, 0.0, 1.0);
@@ -299,4 +342,20 @@ f32 shapeDistance(f32x2 at, f32 unit, f32 near, f32 next, f32 between) {
 /// One of the four numbers of a vector, by its place.
 f32 partOf(f32x4 four, u32 at) {
 	return at == 0 ? four.x : at == 1 ? four.y : at == 2 ? four.z : four.w;
+}
+
+/// A number from 0 to 1 for a pixel of the window, which is another one for each of its neighbors.
+f32 grainAt(f32x2 pixel) {
+	return fract(52.982918 * fract(dot(floor(pixel), f32x2(0.06711056, 0.00583715))));
+}
+
+/// `color` with up to half a step of 8 bits more or less, by pixel. Without it, a color that changes slowly gets stripes when it's rounded.
+/// What isn't opaque gets more or less alpha, because a dark shadow has no color that could get less.
+f32x4 dithered(f32x4 color, f32x2 pixel) {
+	f32 more = (grainAt(pixel) - 0.5) / 255.0;
+	if (color.w >= 1.0) {
+		f32x3 moved = max(color.xyz + f32x3(more), f32x3(0.0));
+		return f32x4(moved.x, moved.y, moved.z, color.w);
+	}
+	return color.w <= 0.0 ? color : color * clamp(1.0 + more / color.w, 0.0, 1.0 / color.w);
 }

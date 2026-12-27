@@ -27,11 +27,11 @@ struct DrawnMenuRow {
 	const bool isOn = false;
 	const bool isEnabled = true;
 	const bool isDestructive = false;
-	/// Whether a line is between it and the row above.
+	/// Whether another section begins with it.
 	const bool isAfterLine = false;
 }
 
-/// The rows for `shown`, with a line where another section begins.
+/// The rows for `shown`, by their sections.
 Vector<DrawnMenuRow> menuRowsOf(Vector<Command> shown, Commands commands, bool isApple) {
 	Vector<DrawnMenuRow> rows = [];
 	string section = "";
@@ -55,6 +55,8 @@ class DrawnMenu {
 	Handle<View> panel = Handle();
 	private const Vector<Handle<View>> nodes = [];
 	private const Vector<Handle<View>> lines = [];
+	/// The surfaces of the sections, if the theme wants one for each.
+	private const Vector<Handle<View>> groups = [];
 	/// The row that the pointer or the keys are on, or -1.
 	i64 active = -1;
 	/// The point of it that it opens from, as shares of its size.
@@ -76,13 +78,16 @@ class DrawnMenu {
 		Room box = appearance.room(Piece.Menu, part);
 		Room each = appearance.room(Piece.MenuItem, part);
 		Room line = appearance.room(Piece.Divider, part);
+		bool isGrouped = box.between > 0.0 && self.sectionCount > 1;
+		// Between two sections, and between two rows of one.
+		f64 apart = isGrouped ? box.between + 2.0 * box.across : line.height + 2.0 * line.gap;
 		f64 widest = 0.0;
 		f64 inside = 0.0;
 		// From the upper edge of the menu to the middle of the chosen row.
 		f64 chosenAt = 0.0;
 		for (i64 i = 0; i < self.rows.length; i += 1) {
 			widest = Math.max(widest, self.widthOf(self.rows[i], appearance, setter, part));
-			inside += self.rows[i].isAfterLine ? line.height + 2.0 * line.gap : 0.0;
+			inside += self.rows[i].isAfterLine ? apart : i > 0 ? each.between : 0.0;
 			chosenAt = i == chosen ? box.across + inside + each.height / 2.0 : chosenAt;
 			inside += each.height;
 		}
@@ -117,7 +122,9 @@ class DrawnMenu {
 			self.panel = host.createChild(layer, ControlKind.Popover, "", (panel) => {
 				tree.setLocalPosition(panel, x, y);
 				tree.setPreferredSize(panel, width, height);
-				tree.setPadding(panel, box.padding, box.across, box.padding, box.across);
+				if (!isGrouped) {
+					tree.setPadding(panel, box.padding, box.across, box.padding, box.across);
+				}
 				tree.setGap(panel, 0.0);
 				tree.setAlign(panel, LayoutAlign.Stretch);
 				Handle<View> list = panel;
@@ -126,28 +133,38 @@ class DrawnMenu {
 					tree.setViewportMode(window, ViewportMode.ScrollY);
 					tree.setFlexGrow(window, 1.0);
 					list = host.createChild(window, ControlKind.Grid);
-					tree.setGap(list, 0.0);
 					tree.setAlign(list, LayoutAlign.Stretch);
 				}
-				self.fill(host, list, Size(Math.max(0.0, width - 2.0 * box.padding), each.height), line);
+				tree.setGap(list, isGrouped ? box.between : 0.0);
+				self.fill(host, list, Size(Math.max(0.0, width - 2.0 * box.padding), each.height), line, each.between, isGrouped ? box : null);
 			});
 		});
 	}
 
-	private void fill(ControlHost host, Handle<View> list, Size size, Room line) {
+	/// Adds the rows to `list`, `between` apart. With a `group` each section gets a surface, which has that room around its rows.
+	private void fill(ControlHost host, Handle<View> list, Size size, Room line, f64 between, Room? group) {
 		ViewTree tree = host.tree;
+		Handle<View> into = list;
 		for (i64 i = 0; i < self.rows.length; i += 1) {
 			DrawnMenuRow row = self.rows[i];
-			if (row.isAfterLine) {
+			if (group != null && (i == 0 || row.isAfterLine)) {
+				into = host.createChild(list, ControlKind.Grid);
+				tree.setPadding(into, group.padding, group.across, group.padding, group.across);
+				tree.setGap(into, 0.0);
+				tree.setAlign(into, LayoutAlign.Stretch);
+				self.groups.push(into);
+			} else if (row.isAfterLine) {
 				Handle<View> around = host.createChild(list, ControlKind.Grid);
 				tree.setPadding(around, line.padding, line.gap, line.across, line.gap);
 				tree.setAlign(around, LayoutAlign.Stretch);
 				Handle<View> drawn = host.createChild(around, ControlKind.Grid);
 				tree.setPreferredSize(drawn, Math.max(0.0, size.width - line.padding - line.across), line.height);
 				self.lines.push(drawn);
+			} else if (i > 0 && between > 0.0) {
+				tree.setPreferredSize(host.createChild(into, ControlKind.Grid), size.width, between);
 			}
 			i64 at = i;
-			Handle<View> node = host.createChild(list, ControlKind.Button);
+			Handle<View> node = host.createChild(into, ControlKind.Button);
 			tree.setTitle(node, row.label);
 			tree.setChecked(node, row.isOn);
 			tree.setDestructive(node, row.isDestructive);
@@ -165,7 +182,48 @@ class DrawnMenu {
 
 	/// The part of a menu that `node` is, or null for any other view.
 	Piece? pieceOf(Handle<View> node) {
-		return node == self.panel ? Piece.Menu : self.rowOf(node) >= 0 ? Piece.MenuItem : self.lines.contains(node) ? Piece.Divider : null;
+		return node == self.panel || self.groups.contains(node) ? Piece.Menu : self.rowOf(node) >= 0 ? Piece.MenuItem : self.lines.contains(node) ? Piece.Divider : null;
+	}
+
+	/// Whether `node` is only what holds the surfaces of the sections, which has none itself.
+	bool isAroundGroups(Handle<View> node) {
+		return node == self.panel && !self.groups.isEmpty;
+	}
+
+	private i64 sectionCount {
+		get {
+			i64 count = 1;
+			for row in self.rows {
+				count += row.isAfterLine ? 1 : 0;
+			}
+			return count;
+		}
+	}
+
+	/// `part`, which is that of `node`, with its place: that of a surface among those of the sections, and that of a row in its section.
+	Part placed(Part part, Handle<View> node) {
+		Part next = part;
+		for (i64 i = 0; i < self.groups.length; i += 1) {
+			if (self.groups[i] == node) {
+				next.index = i;
+				next.count = self.groups.length;
+				return next;
+			}
+		}
+		i64 row = self.rowOf(node);
+		if (row >= 0) {
+			i64 first = row;
+			while (first > 0 && !self.rows[first].isAfterLine) {
+				first -= 1;
+			}
+			i64 end = row + 1;
+			while (end < self.rows.length && !self.rows[end].isAfterLine) {
+				end += 1;
+			}
+			next.index = row - first;
+			next.count = end - first;
+		}
+		return next;
 	}
 
 	/// The row that `node` shows, or -1.
@@ -242,7 +300,7 @@ class DrawnMenu {
 		if (next != self.active) {
 			self.active = next;
 			if (next >= 0) {
-				host.setFocus(self.nodes[next]);
+				host.setFocusInMenu(self.nodes[next]);
 			}
 		}
 	}

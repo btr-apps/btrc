@@ -145,3 +145,31 @@ EdgeSpan? spanOf(Look look) {
 	Expect.isTrue(theme.tab(part).line == null);
 	Expect.equal(theme.move(Change.Place, Piece.TabMark, part, 100.0).seconds, 0.2);
 }
+
+/// Work without a known end has a ring in place of the bar, of which a quarter goes around once in a second.
+@test void aRingGoesAroundWhileNobodyKnowsHowLongItTakes() {
+	SanJose theme = SanJose();
+	Vector<(Scale, f64, f64)> sizes = [(Scale.Small, 16.0, 2.0), (Scale.Regular, 32.0, 3.0), (Scale.Large, 64.0, 4.0)];
+	for each in sizes {
+		var (scale, size, line) = each;
+		Part part = Part();
+		part.scale = scale;
+		part.isBusy = true;
+		Expect.equal(theme.room(Piece.ProgressFill, part).width, size);
+		Expect.equal(theme.room(Piece.ProgressTrack, part).height, size);
+		Edge? ring = theme.look(Piece.ProgressTrack, part).edge;
+		Edge? moving = theme.look(Piece.ProgressFill, part).edge;
+		Expect.isTrue(ring != null && moving != null, "both are lines");
+		if (ring != null && moving != null) {
+			Expect.equal(ring.width, line);
+			Expect.equal(ring.inset, 1.0);
+			Expect.equal(moving.width, line);
+			Expect.equal(moving.inset, 0.25);
+		}
+		part.beat = 3;
+		Expect.equal(theme.look(Piece.ProgressFill, part).turn, 1080.0);
+		Expect.equal(theme.move(Change.Form, Piece.ProgressFill, part, 0.0).seconds, theme.progressBeat);
+	}
+	// It's a bar again when the end is known.
+	Expect.equal(theme.room(Piece.ProgressTrack, theme.part(Piece.ProgressTrack, 200.0)).height, 6.0);
+}

@@ -29,7 +29,7 @@ public WebText? drawWebText(string text, string font, i64 most) {
 		return null;
 	}
 	if (width <= 2 || height <= 2) {
-		return WebText(advance = advance, pixels = MemoryRange.allocate<u8>(0));
+		return WebText(0, 0, 0, 0, advance, MemoryRange.allocate<u8>(0));
 	}
 	OffscreenCanvasRenderingContext2D pen = penOf(OffscreenCanvas_constructor(u32(width), u32(height)), font);
 	OffscreenCanvasRenderingContext2D_fillText(pen, text, f64(-left), f64(-top));

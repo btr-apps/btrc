@@ -78,6 +78,8 @@ public const u64 PROP_BIT_PURPOSE = u64(1) << 34;
 public const u64 PROP_BIT_OPENS_MENU = u64(1) << 35;
 /// Whether the words of a label stand for work that is going on, which `isBusy` says.
 public const u64 PROP_BIT_BUSY = u64(1) << 36;
+/// Whether a slider is a round knob, which `isKnob` says. 36 is kept for `busy`.
+public const u64 PROP_BIT_ROUND = u64(1) << 37;
 /// Every property of a node, also one that this list gets later: all that a backend shows of a view that it makes once more.
 public const u64 ALL_PROPS = ~u64(0);
 

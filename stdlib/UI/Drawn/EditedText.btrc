@@ -157,8 +157,8 @@ public class EditedText {
 	}
 
 	/// Does what the keys `pressed` are for in a text on a system of Apple's or another one. They are for something else if that is `None`, as
-	/// those for copying are when nothing is selected.
-	public EditResult press(KeyChord pressed, bool isApple) {
+	/// those for copying are when nothing is selected. An arrow goes the way that it shows, so with `isFromRight` the left one goes on in the text.
+	public EditResult press(KeyChord pressed, bool isApple, bool isFromRight = false) {
 		HeldKeys held = pressed.held(isApple);
 		EditStep step = isApple ? held.meta ? EditStep.All : held.alt ? EditStep.Word : EditStep.Letter : held.ctrl ? EditStep.Word : EditStep.Letter;
 		step = self.isSecret && step == EditStep.Word ? EditStep.All : step;
@@ -169,7 +169,8 @@ public class EditedText {
 		if (isOther) {
 			return EditResult.None;
 		}
-		switch (pressed.move) {
+		MoveKey move = !isFromRight ? pressed.move : pressed.move == MoveKey.Left ? MoveKey.Right : pressed.move == MoveKey.Right ? MoveKey.Left : pressed.move;
+		switch (move) {
 			case MoveKey.Left:
 				return self.go(self.hasSelection && !held.shift && step == EditStep.Letter ? self.start : self.before(step), held.shift);
 			case MoveKey.Right:
@@ -254,6 +255,14 @@ public class EditedText {
 		self.takenTo = self.wordEnd(at);
 		self.anchorAt = self.takenFrom;
 		self.caretAt = self.takenTo;
+	}
+
+	/// Takes a press before the letter at `at` that asks for a menu. What is selected there stays so, and with `keeps` false nothing is. Otherwise a
+	/// system of Apple's takes the word there, and another one places the caret.
+	public void askAt(i64 at, bool isApple, bool keeps) {
+		if (!keeps || !self.hasSelection || at < self.start || at > self.end) {
+			self.pressAt(at, isApple ? 2 : 1, false);
+		}
 	}
 
 	/// Selects from the last press to `at`.

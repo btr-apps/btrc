@@ -2,6 +2,7 @@
 
 import Library.GPU.{Backend, CommandEncoder, Device, PipelineDesc};
 import Library.UI.Backends.DrawnWindow;
+import Library.UI.Drawn.ObjectSigns;
 import Library.UI.Painter.{DrawList, GPUPainter, PaintTarget};
 
 /// What the GPU calls the surface of a system.
@@ -26,20 +27,22 @@ class DrawnScreen {
 	private const GPUDevice device;
 	private const IGPUSwapchain chain;
 	private const GPUPainter painter;
+	private const ObjectSigns objects;
 	/// Records one frame. It's made for the first one and kept.
 	private Function<void(GPUCommandEncoder, SwapchainFrame)>? record = null;
 	/// Whether the last frame had all changes of the list.
 	private bool isWhole = false;
 
-	@noThrow private DrawnScreen(@closes IUIDrawnView view, GPUDevice device, @closes IGPUSwapchain chain, @closes GPUPainter painter) {
+	@noThrow private DrawnScreen(@closes IUIDrawnView view, GPUDevice device, @closes IGPUSwapchain chain, @closes GPUPainter painter, ObjectSigns objects) {
 		self.view = view;
 		self.device = device;
 		self.chain = chain;
 		self.painter = painter;
+		self.objects = objects;
 	}
 
-	/// Shows `list` in `view`, which is `width` by `height` pixels large.
-	static DrawnScreen open(@closes IUIDrawnView view, GPUDevice device, DrawList list, i32 width, i32 height) {
+	/// Shows `list` with its `objects` in `view`, which is `width` by `height` pixels large.
+	static DrawnScreen open(@closes IUIDrawnView view, GPUDevice device, DrawList list, ObjectSigns objects, i32 width, i32 height) {
 		IGPUSwapchain? chain = null;
 		GPUPainter? painter = null;
 		try {
@@ -51,7 +54,7 @@ class DrawnScreen {
 			view.close();
 			throw error;
 		}
-		return DrawnScreen(view, device, chain, painter);
+		return DrawnScreen(view, device, chain, painter, objects);
 	}
 
 	/// Shows the list as it is now, `width` by `height` pixels large. False if the GPU still works on all earlier frames or couldn't take every
@@ -63,6 +66,7 @@ class DrawnScreen {
 		Function<void(GPUCommandEncoder, SwapchainFrame)> record = self.record || (encoder, frame) => {
 			DrawnScreen? screen = @weak(self);
 			if (screen != null) {
+				screen.objects.draw(encoder, screen.painter);
 				screen.isWhole = screen.painter.draw(encoder, PaintTarget.ofFrame(frame));
 			}
 		};

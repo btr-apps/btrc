@@ -1,0 +1,75 @@
+//! Where a caret stands in a line with words from the left and from the right, and what a selection covers there.
+
+import Library.Fonts.{CaretLine, FontFace};
+import Library.Testing.{Expect, Test};
+import FontsTests.{FontReaderTest, OtherLettersTest};
+
+CaretLine lineOf(string text) {
+	CaretLine line = CaretLine();
+	line.read(faceOf("Inter/Inter.ttf", "400", "0"), text, LineSetting(10.0, others = AllLetters()));
+	return line;
+}
+
+/// The pieces of what is selected, in points.
+string covered(CaretLine line, i64 from, i64 to, i64 most = 9) {
+	const Vector<CaretSpan> spans = [];
+	line.spansOf(from, to, most, spans);
+	return string.join(spans.map<string>((span) => f"{i64(Math.round(span.left))}-{i64(Math.round(span.right))}"), " ");
+}
+
+@test void aCaretGoesFromTheLeft() {
+	string text = "Late é";
+	CaretLine line = lineOf(text);
+	FontFace face = faceOf("Inter/Inter.ttf", "400", "0");
+	Expect.equal(line.caretAt(0), 0.0);
+	Expect.equal(line.caretAt(text.length), face.setLine(text, 0, text.length, LineSetting(10.0)));
+	Expect.equal(line.lead, 0.0);
+	for (i64 at = 1; at <= 5; at += 1) {
+		Expect.isTrue(line.caretAt(at) > line.caretAt(at - 1));
+		Expect.equal(line.placeAt(line.caretAt(at) + 0.1), at);
+	}
+	Expect.equal(line.placeAt(1000.0), text.length);
+	Expect.equal(line.placeAt(-5.0), 0);
+}
+
+/// `AllLetters` has each word of Hebrew as wide as the text is high, 10 points, and so each of its two letters 5.
+@test void aCaretGoesFromTheRight() {
+	string text = "אב";
+	CaretLine line = lineOf(text);
+	Expect.equal(line.caretAt(0), 10.0);
+	Expect.equal(line.caretAt(2), 5.0);
+	Expect.equal(line.caretAt(4), 0.0);
+	Expect.equal(line.placeAt(9.0), 0);
+	Expect.equal(line.placeAt(6.0), 2);
+	Expect.equal(line.placeAt(-3.0), 4);
+	Expect.isTrue(line.isFromRightAt(0) && line.isFromRightAt(4));
+	Expect.equal(covered(line, 0, 2), "5-10");
+}
+
+@test void aSpaceAtTheEndLiesOnTheLeftThere() {
+	CaretLine line = lineOf("אב ");
+	f64 space = line.length - 10.0;
+	Expect.isTrue(space > 1.0);
+	Expect.equal(line.caretAt(5), 0.0);
+	Expect.isTrue(Math.abs(line.lead - space) < 0.01, "the word makes room for it");
+	Expect.isTrue(Math.abs(line.caretAt(0) - line.length) < 0.01);
+}
+
+/// "a" and then two words of Hebrew, which stand in the other order behind it.
+@test void aSelectionCanHaveTwoPieces() {
+	string text = "a אב גד";
+	CaretLine line = lineOf(text);
+	i64 second = text.indexOf("ג");
+	Expect.isFalse(line.isFromRightAt(0));
+	Expect.isTrue(line.isFromRightAt(second));
+	f64 end = line.length;
+	Expect.isTrue(line.caretAt(second) < line.caretAt(2), "the second word is on the left of the first");
+	Expect.equal(covered(line, 0, text.length), f"0-{i64(Math.round(end))}");
+	const Vector<CaretSpan> spans = [];
+	// The letter, its space and the first word, without the second one that lies between them.
+	line.spansOf(0, second - 1, 9, spans);
+	Expect.equal(spans.length, 2);
+	Expect.isTrue(Math.abs(spans[1].right - end) < 0.01 && Math.abs(spans[1].left - (end - 10.0)) < 0.01);
+	line.spansOf(0, second - 1, 1, spans);
+	Expect.equal(spans.length, 1);
+}

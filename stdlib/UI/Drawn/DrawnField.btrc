@@ -1,8 +1,9 @@
 //! DrawnField: the field that has the keys, with its caret and what is selected, as far as they are seen.
 
 import Library.Core.Collections.Handle;
+import Library.Fonts.CaretLine;
 import Library.Geometry.{Point, Rect};
-import Library.UI.Drawn.{ControlTexts, EditedText};
+import Library.UI.Drawn.{ControlPieces, ControlTexts, EditedText};
 import Library.UI.Input.TextSpan;
 import Library.UI.ThemeCatalog;
 import Library.UI.Themes.{Appearance, Look, Part, TextSetter, TextStyle};
@@ -25,18 +26,20 @@ const f64 MARK_SHARE = 0.5;
 class DrawnField {
 	const Handle<View> node;
 	const EditedText edit;
-	/// Where the caret, the selection and the line below composed letters lie in the control. They are 0 wide if there's nothing to see.
+	/// Where the caret, the pieces of the selection and the line below composed letters lie in the control. They are 0 wide if there's nothing to
+	/// see.
 	Rect caret = Rect(0.0, 0.0, 0.0, 0.0);
-	Rect selection = Rect(0.0, 0.0, 0.0, 0.0);
+	const Vector<Rect> selections = [];
 	Rect mark = Rect(0.0, 0.0, 0.0, 0.0);
 	/// The part of the control in which its text is seen.
 	Rect shown = Rect(0.0, 0.0, 0.0, 0.0);
 	/// Whether the press goes on that has placed the caret.
 	bool isSelecting = false;
-	/// Where the text begins, how far it's scrolled, and how it's set.
+	/// Where its letters are, where the first one begins in the control, and how far the text is scrolled.
+	const CaretLine line = CaretLine();
 	private f64 left = 0.0;
 	private f64 scrolled = 0.0;
-	private TextStyle style = TextStyle.of(Font.Body);
+	private const Vector<CaretSpan> spans = [];
 	/// For how long the caret has been in its place, in seconds.
 	private f64 rested = 0.0;
 	private i64 clicks = 0;
@@ -49,6 +52,9 @@ class DrawnField {
 		EditedText edit = EditedText(text, isSecret);
 		edit.selectAll();
 		self.edit = edit;
+		for (i64 i = 0; i < SELECTION_PIECES; i += 1) {
+			self.selections.push(Rect(0.0, 0.0, 0.0, 0.0));
+		}
 	}
 
 	/// The text as it has to be set for the next frame, where `usual` is how the field shows it without the keys, and `state` the control's.
@@ -58,14 +64,14 @@ class DrawnField {
 		string text = self.edit.shown;
 		Room mark = appearance.room(Piece.Caret, state);
 		Room behind = appearance.room(Piece.Selection, state);
-		f64 length = setter.caretAt(style, text, text.length);
-		f64 place = setter.caretAt(style, text, self.edit.shownAt(self.edit.caret));
+		setter.readLine(style, text, self.line);
+		f64 length = self.line.length;
+		f64 place = self.line.caretAt(self.edit.shownAt(self.edit.caret));
 		// The caret has room after the last letter.
 		f64 most = Math.max(0.0, length + mark.width - area.width);
 		f64 free = Math.max(0.0, area.width - mark.width - length);
 		self.scrolled = Math.clamp(Math.clamp(self.scrolled, place + mark.width - area.width, place), 0.0, most);
 		self.left = area.x - self.scrolled + (usual.align == TextAlign.Center ? free * 0.5 : (usual.align == TextAlign.End) != state.isRightToLeft ? free : 0.0);
-		self.style = style;
 		self.shown = Rect(area.x - OVERHANG, area.y, area.width + 2.0 * OVERHANG, area.height);
 		f64 middle = area.y + area.height * 0.5 - style.raised;
 		f64 high = Math.min(area.height, mark.height > 0.0 ? mark.height : style.size * CARET_SHARE);
@@ -74,50 +80,66 @@ class DrawnField {
 		bool hasCaret = state.isActive && !self.edit.hasSelection;
 		self.caret = Rect(Math.round((self.left + place) * pixels) / pixels, middle - high * 0.5, hasCaret ? mark.width : 0.0, high);
 		TextSpan chosen = self.edit.inShown(TextSpan(self.edit.start, self.edit.end));
-		f64 from = setter.caretAt(style, text, chosen.start);
-		f64 to = setter.caretAt(style, text, chosen.end);
-		self.selection = Rect(self.left + from, middle - behindHigh * 0.5, to - from, behindHigh);
-		TextSpan marked = self.edit.inShown(self.edit.marked);
-		f64 markFrom = marked.isEmpty ? 0.0 : setter.caretAt(style, text, marked.start);
-		f64 markTo = marked.isEmpty ? 0.0 : setter.caretAt(style, text, marked.end);
-		self.mark = Rect(self.left + markFrom, Math.round((middle + style.size * MARK_SHARE) * pixels) / pixels, markTo - markFrom, MARK_HEIGHT);
+		self.line.spansOf(chosen.start, chosen.end, SELECTION_PIECES, self.spans);
+		for (i64 i = 0; i < SELECTION_PIECES; i += 1) {
+			CaretSpan span = i < self.spans.length ? self.spans[i] : CaretSpan(0.0, 0.0);
+			self.selections[i] = Rect(self.left + span.left, middle - behindHigh * 0.5, span.right - span.left, behindHigh);
+		}
+		CaretSpan marked = self.wholeOf(self.edit.inShown(self.edit.marked));
+		self.mark = Rect(self.left + marked.left, Math.round((middle + style.size * MARK_SHARE) * pixels) / pixels, marked.right - marked.left, MARK_HEIGHT);
 		if (text.isEmpty) {
 			return usual;
 		}
 		// It's all there, however long it is, and cut off at the ends of the field.
-		return ControlText(text, Rect(self.left, area.y, length + style.size, area.height), style, state.isRightToLeft ? TextAlign.End : TextAlign.Start, usual.at);
+		return ControlText(text, Rect(self.left + self.line.lead, area.y, length + style.size, area.height), style, state.isRightToLeft ? TextAlign.End : TextAlign.Start, usual.at);
+	}
+
+	/// What the letters `span` cover in the line, from the first to the last one, or the place of a caret if there are none.
+	private CaretSpan wholeOf(TextSpan span) {
+		if (span.isEmpty) {
+			f64 at = self.line.caretAt(span.start);
+			return CaretSpan(at, at);
+		}
+		self.line.spansOf(span.start, span.end, 1, self.spans);
+		return self.spans.isEmpty ? CaretSpan(0.0, 0.0) : self.spans[0];
 	}
 
 	/// Where `span` of the letters that a person sees is in the control. It's as high as a selection, and has no width for a place between two letters.
-	Rect rectOf(TextSetter setter, TextSpan span) {
-		string text = self.edit.shown;
-		TextSpan inside = span.within(text.length);
-		f64 from = Math.clamp(self.left + setter.caretAt(self.style, text, inside.start), self.shown.x, self.shown.right);
-		f64 to = Math.clamp(self.left + setter.caretAt(self.style, text, inside.end), from, self.shown.right);
-		return Rect(from, self.selection.y, to - from, self.selection.height);
+	Rect rectOf(TextSpan span) {
+		CaretSpan inside = self.wholeOf(span.within(self.edit.shown.length));
+		f64 from = Math.clamp(self.left + inside.left, self.shown.x, self.shown.right);
+		f64 to = Math.clamp(self.left + inside.right, from, self.shown.right);
+		return Rect(from, self.selections[0].y, to - from, self.selections[0].height);
 	}
 
 	/// The place in the text that is nearest to `x` in the control.
-	i64 placeAt(TextSetter setter, f64 x) {
-		return self.edit.behindShown(setter.placeAt(self.style, self.edit.shown, x - self.left));
+	i64 placeAt(f64 x) {
+		return self.edit.behindShown(self.line.placeAt(x - self.left));
 	}
 
 	/// Takes a press at `at` in the control, `nanos` after the start of the clock. Two in a row take a word, and three take all.
-	void press(TextSetter setter, Point at, i64 nanos, bool isSelecting) {
+	void press(Point at, i64 nanos, bool isSelecting) {
 		bool isNext = nanos - self.clickedNanos <= NEXT_CLICK_NANOS && Math.abs(at.x - self.clickedAt.x) <= NEXT_CLICK_REACH && Math.abs(at.y - self.clickedAt.y) <= NEXT_CLICK_REACH;
 		self.clicks = isNext && self.clicks > 0 && self.clicks < 3 ? self.clicks + 1 : 1;
 		self.clickedNanos = nanos;
 		self.clickedAt = at;
 		self.isSelecting = true;
-		self.edit.pressAt(self.placeAt(setter, at.x), self.clicks, isSelecting);
+		self.edit.pressAt(self.placeAt(at.x), self.clicks, isSelecting);
+		self.rest();
+	}
+
+	/// Takes a press at `x` in the control that asks for a menu. `keeps` says whether the field had the keys before, with something selected.
+	void ask(f64 x, bool isApple, bool keeps) {
+		self.edit.askAt(self.placeAt(x), isApple, keeps);
+		self.isSelecting = false;
 		self.rest();
 	}
 
 	/// Hears that the press has moved to `x` in the control. Returns whether something else is selected now.
-	bool drag(TextSetter setter, f64 x) {
+	bool drag(f64 x) {
 		i64 start = self.edit.start;
 		i64 end = self.edit.end;
-		self.edit.dragTo(self.placeAt(setter, x));
+		self.edit.dragTo(self.placeAt(x));
 		self.rest();
 		return self.edit.start != start || self.edit.end != end;
 	}

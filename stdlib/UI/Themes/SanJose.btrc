@@ -66,6 +66,9 @@ const f64 SELECTED_HOVERED_ROW = 0.15;
 /// How far a press pushes a control away, in points, and how near the eye in front of it is at least.
 const f64 PRESS_DEPTH = 2.0;
 const f64 LEAST_EYE = 24.0;
+/// The part of its ring that the sign for work without a known end has a color on, and how many seconds it takes to go around.
+const f64 WAITING_SHARE = 0.25;
+const f64 WAITING_ROUND = 1.0;
 /// How far a menu and a dialog move while they come.
 const f64 MENU_SHIFT = 4.0;
 const f64 DIALOG_SHIFT = 20.0;
@@ -93,6 +96,8 @@ public class SanJose extends DrawnTheme {
 	/// The dialog waits until the window behind it is nearly dark.
 	private const Move dialogIn = Move.along(0.25, Curve.bezier(0.45, 0.0, 0.4, 1.0), 0.16);
 	private const Move dialogOut = Move.along(0.13, Curve.bezier(0.45, 0.0, 0.4, 1.0));
+	/// Slow above and fast below, since each round begins and ends there.
+	private const Move waiting = Move.along(WAITING_ROUND, Curve.bezier(0.45, 0.0, 0.4, 1.0));
 	private const Move messageMove = Move.along(0.4, Curve.bezier(0.25, 0.1, 0.25, 1.0));
 
 	/// The sister of the maker's own font, which nobody else may ship. The weights and the spaces between letters and words in `text` make its
@@ -103,6 +108,7 @@ public class SanJose extends DrawnTheme {
 		super();
 		self.symbols = SpectrumSymbols();
 		self.hasTabs = true;
+		self.progressBeat = WAITING_ROUND;
 		// The answers of a question are 32 points below its text.
 		self.answersAtEnd = true;
 		self.answersRoom = 24.0;
@@ -151,7 +157,8 @@ public class SanJose extends DrawnTheme {
 			case Piece.SliderThumb:
 				return Room(18.0 + 2.0 * step, 0.0, width = 18.0 + 2.0 * step);
 			case Piece.ProgressTrack, Piece.ProgressFill:
-				return Room(4.0 + 2.0 * step, 0.0);
+				f64 ring = ringOf(part);
+				return part.isBusy ? Room(ring, 0.0, width = ring) : Room(4.0 + 2.0 * step, 0.0);
 			case Piece.SegmentTrack:
 				return Room(height, 0.0, gap = 4.0);
 			case Piece.Segment:
@@ -276,6 +283,18 @@ public class SanJose extends DrawnTheme {
 	public override Look sliderThumb(Part part) {
 		Tone tone = !part.isEnabled ? DISABLED_TEXT : isActive(part) ? STRONG : TEXT;
 		return touched(plate(part, CONTENT, TEXT, part.height / 2.0).bordered(firm(part, tone)), part);
+	}
+
+	/// While nobody knows how long it takes, a ring stands in the middle in place of the bar.
+	public override Look progressTrack(Part part) {
+		return part.isBusy ? waitingRing(part, LINE, 1.0) : super.progressTrack(part);
+	}
+
+	/// A quarter of the ring goes around once with each beat.
+	public override Look busyProgress(Part part) {
+		Look look = waitingRing(part, ACCENT_FILL, WAITING_SHARE);
+		look.turn = 360.0 * f64(part.beat);
+		return look;
 	}
 
 	public override Look progressFill(Part part) {
@@ -413,6 +432,9 @@ public class SanJose extends DrawnTheme {
 	}
 
 	public override Move move(Change change, Piece piece, Part part, f64 distance) {
+		if (part.isBusy && piece == Piece.ProgressFill && change == Change.Form) {
+			return self.waiting;
+		}
 		switch (change) {
 			case Change.Arrive, Change.FadeIn:
 				return piece == Piece.Message ? self.messageMove : piece == Piece.Dialog ? self.dialogIn : piece == Piece.Shade ? self.shadeIn : self.menuIn;
@@ -614,6 +636,17 @@ Look meant(Part part, f64 corner) {
 		case Meaning.Failed:
 			return plate(part, NEGATIVE_FILL, ON_COLOR, corner);
 	}
+}
+
+/// How large the ring for work without a known end is. There are three sizes of it.
+f64 ringOf(Part part) {
+	return part.scale == Scale.Small ? 16.0 : part.scale == Scale.Regular ? 32.0 : 64.0;
+}
+
+/// A line along `share` of that ring, which is thicker for a larger one.
+Look waitingRing(Part part, Tone tone, f64 share) {
+	f64 width = part.scale == Scale.Small ? 2.0 : part.scale == Scale.Regular ? 3.0 : 4.0;
+	return Look.bare(ink(part, TEXT)).bordered(Edge.arc(ink(part, tone), width, share));
 }
 
 Edge firm(Part part, Tone tone) {

@@ -1,0 +1,59 @@
+//! SystemPen on Android, whose own fonts have the letters of every script and the emoji.
+
+import Library.Core.Text.UTF8;
+import Library.Fonts.System.DrawnText;
+import Library.UI.Android.RawAndroid;
+
+const i32 USUAL_WEIGHT = 400;
+const i32 BOLD_WEIGHT = 600;
+const i32 BLACK = -16777216;
+
+/// Draws texts in the system's font. Every thread can have one.
+public class SystemPen {
+	private const Paint paint;
+
+	public SystemPen(bool isBold) {
+		Paint paint = TextPaint_new();
+		Paint_setAntiAlias(paint, true);
+		Paint_setColor(paint, BLACK);
+		Paint_setTypeface(paint, Typeface_create(null, isBold ? BOLD_WEIGHT : USUAL_WEIGHT, false));
+		self.paint = paint;
+	}
+
+	/// `text` in one line that is `pixels` high, or null if it can't be drawn.
+	public DrawnText? draw(string text, f64 pixels) {
+		Paint_setTextSize(self.paint, f32(pixels));
+		const MemoryRange<u16> units = UTF8.encodeUTF16Units(text);
+		U16Array letters = U16Array.make(units.length);
+		letters.write(units);
+		f64 advance = f64(Paint_measureText(self.paint, letters, 0, i32(units.length)));
+		i64 around = i64(Math.ceil(pixels * AROUND_LETTERS));
+		// The way up to the top of a letter is negative.
+		i64 above = i64(Math.ceil(-f64(Paint_ascent(self.paint)))) + around;
+		i64 width = i64(Math.ceil(advance)) + 2 * around;
+		i64 height = above + i64(Math.ceil(f64(Paint_descent(self.paint)))) + around;
+		if (width > MOST_TEXT_PIXELS || height > MOST_TEXT_PIXELS) {
+			return null;
+		}
+		Bitmap_Config? format = Bitmap_Config_valueOf("ARGB_8888");
+		if (format == null) {
+			throw PlatformError("Bitmap.Config.valueOf", -1);
+		}
+		Bitmap picture = Bitmap_createBitmap_1(i32(width), i32(height), format);
+		Canvas_drawText(Canvas_new(picture), text, f32(around), f32(above), self.paint);
+		I32Array read = I32Array.make(width * height);
+		Bitmap_getPixels(picture, read, 0, i32(width), 0, 0, i32(width), i32(height));
+		Bitmap_recycle(picture);
+		MemoryRange<i32> colors = MemoryRange.allocate<i32>(width * height);
+		read.read(colors);
+		MemoryRange<u8> bytes = MemoryRange.allocate<u8>(width * height * PIXEL_BYTES);
+		for (i64 at = 0; at < colors.length; at += 1) {
+			i32 color = colors[at];
+			bytes[at * PIXEL_BYTES] = u8((color >> 16) & 0xFF);
+			bytes[at * PIXEL_BYTES + 1] = u8((color >> 8) & 0xFF);
+			bytes[at * PIXEL_BYTES + 2] = u8(color & 0xFF);
+			bytes[at * PIXEL_BYTES + 3] = u8((color >> 24) & 0xFF);
+		}
+		return cropped(multiplied(bytes), width, height, around, above, advance);
+	}
+}

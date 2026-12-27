@@ -18,7 +18,7 @@ import Library.UI.MaterialCatalog;
 import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
 import Library.UI.Services.UIServices;
-import Library.UI.Tree.{ControlHost, FieldParts, LookParts, NodeMenu, OptionParts, RunningApp};
+import Library.UI.Tree.{ControlHost, FieldParts, LookParts, NodeMenu, OptionParts, RunningApp, ValueText};
 import Library.UI.View.Axis;
 import Library.UI.View.Canvas;
 import Library.UI.View.CommandPalette;
@@ -414,10 +414,20 @@ public class UI {
 		return field != null ? toggle.labeled(field.label) : toggle;
 	}
 
-	/// How much of something is done, from 0 to 1.
-	public static View progress(@lazy @ui Function<f64()> share) {
-		return View(ControlKind.ProgressIndicator).bind<f64>(share, (host, node, now) => {
-			host.tree.setProgress(node, Math.clamp(now, 0.0, 1.0));
+	/// How much of something is done, from 0 to 1. Null says that something goes on and nobody knows how long it takes: the same bar moves then in the
+	/// system's way until there is a share, and a screen reader says that it's busy.
+	///
+	/// ```btrc
+	/// import Library.Core.Reactive.State;
+	/// import Library.UI.View.{UI, View};
+	///
+	/// View download(State<i64> read, State<i64?> whole) {
+	/// 	return UI.progress(whole.value != null ? f64(read.value) / f64(whole.value || 1) : null);
+	/// }
+	/// ```
+	public static View progress(@lazy @ui Function<f64?()> share) {
+		return View(ControlKind.ProgressIndicator).bind<f64?>(share, (host, node, now) => {
+			showShare(host.tree, node, now);
 		});
 	}
 
