@@ -45,6 +45,14 @@ class Methods {
 			return type.base;
 		}
 		TypeName found = self.inC(type).copy();
+		CType? choice = found.pointers == 0 ? self.types.known(found.base, found.tag) : null;
+		if (choice != null && choice.kind == CTypeKind.Enum) {
+			const Function<TypeName?(string)> read = self.types.read;
+			TypeName? under = read(self.types.typeOfEnum(choice));
+			if (under != null && under.base != found.base) {
+				return self.nameOf(under);
+			}
+		}
 		Row known = self.rules.type(found.base);
 		if (known.has("same")) {
 			found.raw = found.raw.replace(found.base, known["same"]);

@@ -207,6 +207,24 @@ class Checks {
 		}
 	}
 
+	/// Whether any non-Objective-C typedef in the headers names `tag base` (as `typedef struct __CFRunLoopObserver * ...` does).
+	private bool isTagInC(string base, string tag) {
+		if (tag.isEmpty) {
+			return false;
+		}
+		for name in self.unit.types.names() {
+			if (self.unit.foreignTypes.has(name)) {
+				continue;
+			}
+			CType? each = self.unit.types[name];
+			TypeName? target = each == null ? null : each.target;
+			if (target != null && target.base == base && target.tag == tag) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	private void checkType(string said, Vector<JSONValue> at) {
 		const Function<TypeName?(string)> read = self.types.read;
 		TypeName? type = read(said);
@@ -216,7 +234,7 @@ class Checks {
 		}
 		bool isObject = self.unit.classes.has(type.base);
 		bool isForeign = isObject || self.unit.foreignTypes.has(type.base);
-		if (!isForeign && !self.rules.types.has(type.base) && self.types.known(type.base, type.tag) == null) {
+		if (!isForeign && !self.rules.types.has(type.base) && self.types.known(type.base, type.tag) == null && !self.isTagInC(type.base, type.tag)) {
 			throw Misstated(at.clone(), f"no header of the binding declares the type '{said}'");
 		}
 		string inC = isObject ? object : isForeign ? self.inC(type) : "";

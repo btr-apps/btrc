@@ -16,7 +16,7 @@ from .reader import Annotation, Declaration, LanguageError, read
 
 
 class BindingError(RuntimeError):
-    """What keeps a binding from being made. `at` is the part of the binding in btrc.toml that is wrong, if it's known."""
+    """What keeps a binding from being made. `at` is the part of the binding in btrc.toml that is wrong, if known."""
 
     code, at = "E0144", ()
 
