@@ -108,7 +108,8 @@ import Library.Testing.{Expect, Test};
 string includedOf(Vector<(string, string)> headers) {
 	StringBuilder all = StringBuilder();
 	i64 line = 1;
-	for (name, text) in headers {
+	for each in headers {
+		var (name, text) = each;
 		all.append(f"# {line} \"btrc.toml\"\n# 1 \"/sdk/{name}\" 1\n{text}\n");
 		line += 1;
 		all.append(f"# {line} \"btrc.toml\" 2\n");
@@ -118,8 +119,8 @@ string includedOf(Vector<(string, string)> headers) {
 
 /// mmddk.h needs mmsyscom.h before it, and a C compiler only finds that out when it compiles the binding.
 @test void aHeaderNeedsTheOneWithItsTypesBeforeIt() {
-	const (string, string) types = ("mmsyscom.h", "typedef void (*CALLBACK_OF_TIME)(unsigned id);");
-	const (string, string) uses = ("mmddk.h", "unsigned start(unsigned delay, CALLBACK_OF_TIME call);");
+	var types = ("mmsyscom.h", "typedef void (*CALLBACK_OF_TIME)(unsigned id);");
+	var uses = ("mmddk.h", "unsigned start(unsigned delay, CALLBACK_OF_TIME call);");
 	Expect.equalItems(Found.read(includedOf([types, uses])).functions.keys(), ["start"]);
 	Expect.throws(() => { Found.read(includedOf([uses, types])); }, "mmddk.h uses the type 'CALLBACK_OF_TIME', which none of the headers before it declares");
 }
