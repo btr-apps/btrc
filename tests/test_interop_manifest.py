@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 
 import declared
-from bound import bound
+from header_text import objc_compiler
 from native_macos import live_macos
 import manifests
 from test_interop_safety import BINDING, BOX, BOX_RULES, LATE, ROOT, TICK, Interop
@@ -20,13 +20,18 @@ from btrc import bind_gen, conventions, loader
 HOST, OTHER = ("macos", "linux") if sys.platform == "darwin" else ("linux", "macos")
 
 
+def job_for(files: list[tuple[str, bool, str]], symbols: list[str], target: str, rules: str = "c", folder: str = "",
+            compiler: tuple[str, ...] = ("cc",)) -> dict:
+    """What a build says of a binding of these headers."""
+    return {"module": "App.Raw", "conventions": rules, "target": target, "processor": "", "flags": [], "other": "",
+            "native": True, "language": str(ROOT / "spec"), "identity": "", "cc": [*compiler], "files": files, "symbols": symbols,
+            "extras": {}, "overrides": {}, "quote_dirs": [folder] if folder else [], "search_dirs": [],
+            "store": os.environ["BTRC_TOOL_STORE"]}
+
+
 def read(files: list[tuple[str, bool, str]], symbols: list[str], target: str, rules: str = "c", folder: str = "") -> tuple:
     """What the reader has of some headers, and the words of each declaration."""
-    language = loader.load(ROOT / "spec")
-    job = {"module": "App.Raw", "conventions": rules, "target": target, "processor": "", "flags": [], "other": "",
-           "native": True, "language": str(ROOT / "spec"), "identity": "", "cc": ["cc"], "files": files, "symbols": symbols,
-           "extras": {}, "overrides": {}, "quote_dirs": [folder] if folder else [], "search_dirs": [],
-           "store": os.environ["BTRC_TOOL_STORE"]}
+    language, job = loader.load(ROOT / "spec"), job_for(files, symbols, target, rules, folder)
     said, kinds = bind_gen.read_c(job, bind_gen.convention_of(job, language), conventions.load_surface(language), ({}, {}), stated=True)
     return declared.read(said, kinds), dict(declared.Rows(kinds[5]).items())
 
@@ -35,6 +40,15 @@ def read_text(header: str, symbols: list[str], rules: str = "c", target: str = "
     with tempfile.TemporaryDirectory(prefix="btrc-bind-") as folder:
         (Path(folder) / "all.h").write_text(header)
         return read([("all.h", False, "")], symbols, target, rules, folder)
+
+
+def module_for(header: str, symbols: list[str], rules: str = "c", target: str = "linux", compiler: tuple[str, ...] = ("cc",)) -> str:
+    """The module that the binder writes for one header."""
+    language = loader.load(ROOT / "spec")
+    with tempfile.TemporaryDirectory(prefix="btrc-bind-") as folder:
+        (Path(folder) / "all.h").write_text(header)
+        job = job_for([("all.h", False, "")], symbols, target, rules, folder, compiler)
+        return bind_gen.module_of(job, language, conventions.load_surface(language), ({}, {}))["source"]
 
 
 class OnSystems(Interop):
@@ -395,11 +409,10 @@ class StructsOfObjectiveC(Interop):
 
 
     def test_the_copy_of_a_structure_has_the_limit_of_its_header(self):
-        unit = read_text(
+        module = module_for(
             "#pragma pack(push, 2)\ntypedef struct { char pitch; double length; } note_t;\n#pragma pack(pop)\n"
-            "struct chord { double length; };\nvoid play(note_t note, struct chord chord);\n", ["play"])[0]
-        unit.objc_types |= {"note_t", "chord"}
-        module = bound(conventions.load_conventions(loader.load(ROOT / "spec"))["c"], unit, ["play"])
+            "struct chord { double length; };\n@interface Song\n- (void)play:(note_t)note with:(struct chord)chord;\n@end\n",
+            ["Song.play:with:"], "apple", "macos", objc_compiler())
         self.assertIn('@externRecordCopy("note_t", "note_t", " char pitch; double length;", ", 2");\n', module)
         self.assertIn('@externTagCopy("struct chord", "struct_chord", " double length;", "");\n', module)
 
@@ -645,12 +658,13 @@ class Records(unittest.TestCase):
         return [(each.name, each.type.raw, tuple(each.type.dims), each.bits) for each in unit.tags["all"].fields]
 
     def test_a_member_without_a_name_is_a_field_without_a_name(self):
-        unit = read_text("struct all { int kind; union { int whole; struct { short low, high; }; }; union rest { int n; } u; };\n"
-                         "void use(struct all *all);\n", ["use"])[0]
+        header = ("struct all { int kind; union { int whole; struct { short low, high; }; }; union rest { int n; } u; };\n"
+                  "void use(struct all *all);\n")
+        unit = read_text(header, ["use"])[0]
         kind, unnamed, named = unit.tags["all"].fields
         self.assertEqual(("kind", "", "u"), (kind.name, unnamed.name, named.name))
         self.assertEqual("union_agg", unit.tags[unnamed.type.base].kind)
-        module = bound(conventions.load_conventions(loader.load(ROOT / "spec"))["c"], unit, ["use"])
+        module = module_for(header, ["use"])
         self.assertEqual({"kind", "whole", "low", "high", "u"},
                          set(re.findall(r'@externField\w*\("struct all", "(\w+)"', module)))
 

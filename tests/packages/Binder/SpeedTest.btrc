@@ -1,0 +1,110 @@
+//! No header takes the reader long, however it is written: the time grows with the number of tokens, and nothing goes too deep.
+//! Written by hand.
+
+import BinderTests.Asked;
+import Library.Core.Time.Clock;
+import Library.Testing.{Expect, Test};
+
+/// `count` lines, each with its number in place of `#`, and the number before it in place of `~`.
+string many(i64 count, string line, i64 first = 0) {
+	StringBuilder all = StringBuilder();
+	for (i64 i = first; i < first + count; i += 1) {
+		all.append(line.replace("#", f"{i}").replace("~", f"{i - 1}"));
+		all.append("\n");
+	}
+	return all.toString();
+}
+
+string deep(i64 depth, string open, string middle, string close) {
+	return open.repeat(depth) + middle + close.repeat(depth);
+}
+
+i64 nanosFor(string text, Map<string, string> macros) {
+	i64 start = Clock.monotonicNanos();
+	Found.readObjectiveC(text, macros = macros);
+	return Clock.monotonicNanos() - start;
+}
+
+/// Compares the time for each text with the time for as many characters of plain typedefs, measured beside it: a computer with much to
+/// do makes both slower. A request takes some time of its own, and one that is too slow gets two more tries.
+void expectFast(Map<string, string> texts, Map<string, string> macros = {}) {
+	string plain = many(8000, "typedef int T_#;");
+	i64 usual = nanosFor(plain, {});
+	for name, text in texts {
+		i64 took = nanosFor(text, macros);
+		i64 most = usual / 5 + 4 * usual / plain.length * text.length;
+		for (i64 i = 0; i < 2 && took > most; i += 1) {
+			usual = Math.max(usual, nanosFor(plain, {}));
+			most = usual / 5 + 4 * usual / plain.length * text.length;
+			took = Math.min(took, nanosFor(text, macros));
+		}
+		Expect.isTrue(took <= most, f"{name} takes {took / 1000} us, and may take {most / 1000} us");
+	}
+}
+
+/// The shortest of three.
+i64 bestNanosFor(string text) {
+	i64 best = nanosFor(text, {});
+	for (i64 i = 0; i < 2; i += 1) {
+		best = Math.min(best, nanosFor(text, {}));
+	}
+	return best;
+}
+
+/// With a search through all types for each new one, it would take sixteen times as long.
+@test void aHeaderThatIsFourTimesAsLongTakesFourTimesAsLong() {
+	i64 few = bestNanosFor(many(4000, "typedef int T_#;"));
+	i64 all = bestNanosFor(many(16000, "typedef int T_#;"));
+	Expect.isTrue(all < few * 9, f"4,000 types take {few / 1000} us, and 16,000 take {all / 1000} us");
+}
+
+@test void aDeclarationCanGoThousandsOfLevelsDeep() {
+	expectFast({
+		"parentheses": f"typedef int {deep(1500, "(", "x", ")")};\n", "types of a class": f"typedef void (*f)({deep(600, "NSArray<", "int", " >")} *x);\n",
+		"atomic": f"typedef void f({deep(1200, "_Atomic(", "int", ")")});\n", "pointers": f"typedef void f(int {deep(1200, "(*", "p", ")")});\n",
+		"after an attribute": f"typedef int __attribute__((__deprecated__)) {deep(1200, "(", "16", ")")};\n",
+		"functions": f"void f({deep(1200, "void (*a)(", "int x", ")")});\n", "names of types": f"typedef void f({deep(35, "size_t (", "int", ")")});\n",
+		"unknown names": f"typedef void f(int ({deep(30, "DWORD (", "16", ")")}));\n",
+		"functions with two parameters": f"typedef void __attribute__((__deprecated__)) ({deep(200, "int a, int (*p)(", "16", ")")});\n",
+	});
+}
+
+@test void aListCanHaveThousandsOfParts() {
+	expectFast({
+		"parameters": f"typedef void f({"int, ".repeat(7999)}int);\n", "dimensions": f"typedef int A{"[1]".repeat(4000)};\n",
+		"terms": f"static const int X = {"(a < b) + ".repeat(1999)}(a < b);\n", "open classes": f"typedef Foo {"< ".repeat(2000)}Bar;\n",
+		"open dimensions": f"typedef int {"[ ".repeat(2000)}HANDLE;\n", "an open text": "\"" + "\\\"".repeat(3000) + "\\",
+		"functions": many(2000, "typedef int T_#;") + many(2000, "int f_#(int x);"),
+	});
+}
+
+/// Types that stand for the next one, for the last one, for each other or for two different ones.
+@test void aTypeCanStandForThousandsOfOthers() {
+	string last = many(2999, "typedef T_~ *T_#;", 1);
+	expectFast({
+		"the next one": many(4000, "typedef N_# M_#;") + many(500, "typedef T_# T_~;", 1) + "typedef int *T_500;\n",
+		"a pointer to the next one": many(800, "typedef P_# *P_~;", 1), "the last one": many(3999, "typedef T_~ T_#;", 1),
+		"a pointer to the last one": last, "used before": many(3999, "typedef T_# *D_#;", 1) + many(3999, "typedef T_~ T_#;", 1),
+		"the end of a chain": last + many(3000, "typedef Q_# *R_#;") + many(3000, "typedef T_2999 *Q_#;"),
+		"the same again": last + "typedef T_2998 *T_2999;\n".repeat(4000),
+		"the start and the end": last + many(3000, "typedef T_0 *Q_#;\ntypedef T_2999 *Q_#;"),
+		"a circle": last + "typedef T_2999 *T_0;\n".repeat(3000),
+		"now one and now another": last + "typedef T_0 *M;\ntypedef M *K;\n" + "typedef T_2999 *M;\ntypedef T_2998 *M;\n".repeat(1500),
+	});
+}
+
+/// The compiler gives each line with a macro, also the ones that change it.
+@test void aHeaderCanHaveThousandsOfMacros() {
+	string chain = many(1999, "#define D_# (D_~ + 1)", 1);
+	Map<string, string> macros = {"LAST": deep(2000, "(", "1", " + 1)")};
+	expectFast({
+		"a chain": chain, "one that changes": chain + "#undef M\n#define M (D_1999 + 1)\n".repeat(3000), "calls": many(4000, "#define F_#(x) ((x) + #)"),
+	}, macros);
+	Expect.equal(Found.read(chain, macros).valueOf("LAST"), "2001");
+}
+
+@test void anEnumCanUseTheOneBefore() {
+	string all = "enum { E_0 = 1 };\n" + many(1599, "enum { E_# = (E_~ + 1) };", 1);
+	expectFast({"enums": all});
+	Expect.equal(Found.read(all).valueOf("E_1599"), "1600");
+}

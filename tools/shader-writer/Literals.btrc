@@ -9,8 +9,8 @@ bool isSymbol(string atom) {
 }
 
 /// The numbers that an atom without a symbol stands for, by its tag: the bits of a float (`fl16`, `fl32`, `fl64`), the two
-/// halves of 64 bits (`w64`), an integer with its sign in the lowest bit (`svbr`), the words (`zstr`) or bytes (`ascii`) of a
-/// text, a sum (`sum`), and without a tag 32 bits.
+/// halves of 64 bits (`w64`), an integer with its sign in the lowest bit (`svbr`), any of these in seven pieces of six bits, of which each
+/// but the last says that another follows (`wide`), the words (`zstr`) or bytes (`ascii`) of a text, a sum (`sum`), and without a tag 32 bits.
 Vector<u64> numbersOf(string atom) {
 	i64 colon = atom.indexOf(":");
 	if (colon < 0) {
@@ -31,6 +31,13 @@ Vector<u64> numbersOf(string atom) {
 		case "svbr":
 			u64 value = integer(text);
 			return [value >> 63 == 0 ? value << 1 : (0 - value) << 1 | 1];
+		case "wide":
+			u64 value = numbersOf(text)[0];
+			u64 pieces = 0;
+			for (u64 i = 0; i < 7; i += 1) {
+				pieces |= (value >> i * 5 & 31 | (i < 6 ? 32 : 0)) << i * 6;
+			}
+			return [pieces];
 		case "zstr":
 			return textWords(unquoted(text));
 		case "ascii":

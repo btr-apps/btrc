@@ -2,6 +2,7 @@
 //! Written by hand.
 
 import BinderTests.Asked;
+import Library.Core.Data.JSONNode;
 import Library.Testing.{Expect, Test};
 
 /// `typedef __u16 __bitwise __le16;`, where the macro stands for nothing.
@@ -110,7 +111,7 @@ string includedOf(Vector<(string, string)> headers) {
 	i64 line = 1;
 	for each in headers {
 		var (name, text) = each;
-		all.append(f"# {line} \"btrc.toml\"\n# 1 \"/sdk/{name}\" 1\n{text}\n");
+		all.append(f"# {line} \"btrc.toml\"\n#include <{name}>\n# 1 \"/sdk/{name}\" 1\n{text}\n");
 		line += 1;
 		all.append(f"# {line} \"btrc.toml\" 2\n");
 	}
@@ -122,7 +123,9 @@ string includedOf(Vector<(string, string)> headers) {
 	var types = ("mmsyscom.h", "typedef void (*CALLBACK_OF_TIME)(unsigned id);");
 	var uses = ("mmddk.h", "unsigned start(unsigned delay, CALLBACK_OF_TIME call);");
 	Expect.equalItems(Found.read(includedOf([types, uses])).functions.keys(), ["start"]);
-	Expect.throws(() => { Found.read(includedOf([uses, types])); }, "mmddk.h uses the type 'CALLBACK_OF_TIME', which none of the headers before it declares");
+	Expect.throws(() => {
+		Found.read(includedOf([uses, types]));
+	}, "mmddk.h uses the type 'CALLBACK_OF_TIME', which none of the headers before it declares");
 }
 
 /// Headers of a system can rely on each other in ways that only the compiler sees, so those that another header includes aren't checked.
@@ -132,4 +135,122 @@ string includedOf(Vector<(string, string)> headers) {
 		"typedef int later_t;", "# 2 \"btrc.toml\" 2",
 	]));
 	Expect.isTrue(found.types.has("later_t"));
+}
+
+/// A name with `*` is a pointer, also beside one that isn't. A struct without a name gets one from the reader.
+@test void oneTypedefHasSeveralNames() {
+	Found found = Found.read(linesOf([
+		"typedef struct _OVERLAPPED { int a; } OVERLAPPED, *LPOVERLAPPED;",
+		"typedef struct __attribute__((packed)) _PackedHdr { int a; } PackedHdr, *PPackedHdr;", "typedef struct { int v; } *OnlyPtr;",
+	]));
+	Expect.equal(found.type("OVERLAPPED")["kind"].text, "aggregate");
+	Expect.equal(found.type("LPOVERLAPPED")["kind"].text, "type_alias");
+	Expect.equal(found.type("PackedHdr")["kind"].text, "aggregate");
+	Expect.equal(found.targetOf("PPackedHdr"), "_PackedHdr *");
+	Expect.isTrue(found.tags.has("_PackedHdr"));
+	Expect.isFalse(found.tags.has("__attribute__"));
+	Expect.isTrue(found.type("OnlyPtr")["target"]["base"].text.startsWith("__anon_"));
+}
+
+/// Parentheses and attributes around a name change nothing.
+@test void aNameCanStandInParentheses() {
+	Found found = Found.read(linesOf([
+		"void a(const char * (*out));", "void b(int __attribute__((__unused__)) (*out));", "void c(int __stdcall (*out));",
+		"void d(int (*out));", "struct passwd *getpwuid(int uid);",
+	]));
+	Map<string, string> shown = {
+		"a": "void (out: char**)", "b": "void (out: int*)", "c": "void (out: int*)", "d": "void (out: int*)",
+		"getpwuid": "passwd* (uid: int)",
+	};
+	for name, expected in shown {
+		Expect.equal(found.shown(name), expected, name);
+	}
+}
+
+/// Nor is a variable a function, or a word of C the name of one or of a type.
+@test void whatIsNoCGivesNoNames() {
+	Found found = Found.read(linesOf([
+		"typedef int A;", "typedef A B;", "typedef B A;", "typedef int (bad[(]);", "typedef int bad2[(][)];",
+		"extern const __typeof__(int) my_var;", "typedef int __typeof__;", "unsigned int __stdcall (my_var1);",
+		"static const unsigned int __attribute__((__unused__)) (MY_CONST) = 42;", "unsigned int __extension__ (my_var2);",
+		"typedef int (const);",
+	]));
+	Expect.equal(found.type("A")["kind"].text, "type_alias");
+	Expect.equalItems(found.functions.keys(), []);
+	for name in ["__typeof__", "const", "int"] {
+		Expect.isFalse(found.types.has(name), name);
+	}
+}
+
+/// A struct or an enum in an attribute, and a variable with one, leave the one of the header as it is.
+@test void aTagKeepsWhatItWasDeclaredWith() {
+	Found found = Found.read(linesOf([
+		"enum RealE { X = 10, Y = 20 };", "enum RealE g = { X };", "enum RealE const g2 = { X };",
+		"enum RealE _Alignas(enum Fake { A = 1, B = 2 }) g3;",
+		"enum RealE __attribute__((aligned(sizeof(enum Fake2 { A2 = 1, B2 = 2 })))) g4;", "struct RealS { int a; int b; };",
+		"struct RealS gs = { 1, 2 };", "struct RealS __attribute__((aligned(sizeof(struct FakeS { int z; })))) gs2;",
+		"union RealU { void *p; } __attribute__((__transparent_union__));", "union RealU gu = { 0 };",
+	]));
+	Vector<string> variants = [];
+	for each in Expect.notNull(found.tags["RealE"])["variants"].items {
+		variants.push(f"{each.items[0].text}={each.items[1].integer}");
+	}
+	Expect.equalItems(variants, ["X=10", "Y=20"]);
+	Expect.equal(found.valueOf("X"), "10");
+	Expect.equalItems(found.fieldsOf("RealS"), ["a: int", "b: int"]);
+	Expect.equalItems(found.fieldsOf("RealU"), ["p: void *"]);
+}
+
+@test void aDeclarationWithoutAnEndIsNotThere() {
+	Expect.isFalse(Found.read("enum BadE { A = 1, B\n").tags.has("BadE"));
+	Found found = Found.read(linesOf([
+		"enum Stolen (*fn_p)(enum Inner { X = 1, Y = 2 });", "union BadU { void *p; } __attribute__((__transparent_union__) __bad;",
+	]));
+	Expect.isFalse(found.tags.has("Stolen"));
+	Expect.isFalse(found.tags.has("BadU"));
+}
+
+/// GCC and Clang pass the first member of such a union. Another name or attribute with this word in it says nothing of the kind.
+@test void anAttributeMakesAUnionTransparent() {
+	for text in [
+		"typedef union transparent_union { void *p; } any;", "typedef union { void *p; } any, transparent_union;",
+		"typedef union { void *p; } __attribute__((swift_name(\"transparent_union\"))) any;",
+		"typedef union { void *p; } __declspec(transparent_union) any;",
+	] {
+		Expect.equal(Found.read(text + "\nint use(any o);\n").type("any")["kind"].text, "union_agg", text);
+	}
+	for text in [
+		"typedef union { void *p; void *q; } any __attribute__((__transparent_union__));",
+		"typedef union __attribute__((aligned(256), transparent_union)) { void *p; } any;",
+	] {
+		Expect.equal(Found.read(text + "\n").type("any")["kind"].text, "ptr_union", text);
+	}
+	Expect.equal(Found.read("typedef union { void *p; } any;\nint transparent_union(int x);\n").shown("transparent_union"), "int (x: int)");
+}
+
+/// The type can come from the same declaration, and a length from a constant or a cast.
+@test void theLengthOfAnArrayTypeIsWorkedOut() {
+	Map<string, i64> lengths = {
+		"typedef int T, Y[((T) 5)];": 5, "typedef int32_t T, Y[((T)256) + 1];": 257, "typedef uint8_t T, Y[((T)256) + 1];": 1,
+		"typedef unsigned int T, Y[(((T) -1) >> 28) + 20];": 35, "enum { N = 3 };\ntypedef int Y[N * 2];": 6,
+	};
+	for text, length in lengths {
+		Expect.equal(Found.read(text + "\n").type("Y")["target"]["array_len"].integer, length, text);
+	}
+	JSONNode unknown = Found.read("typedef struct S { int a; } T, Y[((T)256) + 1];\n").type("Y")["target"]["array_len"];
+	Expect.equal(unknown.integer, 0, "a cast to a struct has no value");
+}
+
+@test void aParameterOfWindowsSaysWhatGoesInAndOut() {
+	Found found = Found.read(linesOf([
+		"NTSTATUS __stdcall BCryptGenRandom(_In_opt_ BCRYPT_ALG_HANDLE hAlgorithm, _Out_writes_bytes_(cbBuffer) BYTE *pbBuffer, " + "_In_ ULONG cbBuffer, _In_ ULONG dwFlags);",
+		"HANDLE __stdcall CreateFileW(_In_ LPCWSTR lpFileName, _In_ DWORD dwDesiredAccess);", "int size(_Out_ int *all);",
+	]), words = wordsOfWindows());
+	Expect.equal(found.shown("BCryptGenRandom"), "NTSTATUS (hAlgorithm: BCRYPT_ALG_HANDLE null, pbBuffer: BYTE*, cbBuffer: ULONG, dwFlags: ULONG)");
+	JSONNode buffer = found.function("BCryptGenRandom")["params"].items[1]["type"];
+	Expect.equal(buffer["sal_dir"].text, "out");
+	Expect.equal(buffer["sal_count"].text, "cbBuffer");
+	Expect.isTrue(buffer["sal_bytes"].boolean);
+	Expect.equal(found.function("size")["params"].items[0]["type"]["sal_dir"].text, "out");
+	Expect.equal(found.shown("CreateFileW"), "HANDLE (lpFileName: LPCWSTR, dwDesiredAccess: DWORD)");
 }

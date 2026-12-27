@@ -70,7 +70,7 @@ class DocsTests(unittest.TestCase):
             if name == "Library.UI":
                 continue
             data = tomllib.loads((folder / "btrc.toml").read_text())
-            modules, errors = bind_gen.platform_files(str(folder), data, host, paths)
+            modules, _, errors = bind_gen.platform_files(str(folder), data, host, paths)
             self.assertEqual(errors, [])
             files = [path for path in paths if modules.get(path) != "" and "```btrc" in Path(path).read_text()]
             if files:
