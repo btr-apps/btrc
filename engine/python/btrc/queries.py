@@ -198,7 +198,7 @@ class Engine:
 
     def force(self, node: tuple) -> None:
         """Runs a node's rule again even if its inputs didn't change, as when its output file is gone."""
-        if node in self.graph:
+        if node in self.graph and node not in self.done:
             self.forced.add(node)
             self.mark([node])
 
