@@ -2,17 +2,23 @@
 
 import Library.Commands.{Command, Commands, Content};
 import Library.Core.Collections.Handle;
+import Library.Core.Reactive.{Bindings, State};
 import Library.Core.Text.SecretText;
 import Library.Geometry.Point;
-import Library.UI.Input.{Drag, Drop, Keymap, Pinch, Pointer, Stroke};
+import Library.Image.Color;
+import Library.UI.Input.{Drag, Drop, Keymap, Pinch, Pointer, RawInput, Stroke};
 import Library.UI.Items.{ItemLead, ShownItem};
-import Library.UI.Tree.{ControlHost, HeldPresses, PointerTakers};
+import Library.UI.Tree.{ControlHost, HeldPresses, PointerTakers, RegionCycle};
 import Library.UI.View.{Axis, View};
 
 /// The handlers of one node. `ControlHost` has one for each node with a handler, so a node without any costs nothing.
 class NodeHandlers {
 	@ui Function<void(Handle<View>)>? click = null;
 	@ui Function<void(Handle<View>)>? doubleClick = null;
+	/// Handles a finger long press on the node (for example entering list selection mode). Returns whether it consumed the release.
+	@ui Function<bool(Handle<View>)>? longPress = null;
+	/// Whether the double click opens the node, so that one tap of a finger does it as well.
+	bool opens = false;
 	@ui Function<void(Handle<View>, string)>? text = null;
 	@ui Function<void(Handle<View>, string, bool)>? textEnd = null;
 	/// Hears what a person types into a password field.
@@ -27,6 +33,16 @@ class NodeHandlers {
 	/// What a press does before it's a click or a drag, one for each button.
 	Vector<PressTaker>? presses = null;
 	@ui Function<void(Handle<View>, f64, DragPhase)>? slider = null;
+	/// Updates both endpoints of a `RangeSlider`.
+	@ui Function<void(Handle<View>, f64, f64, DragPhase)>? range = null;
+	/// Steps a `NumberField` or `DateField` by `delta` steps (positive or negative).
+	@ui Function<void(Handle<View>, i64)>? step = null;
+	/// Picks a color on a `ColorField`.
+	@ui Function<void(Handle<View>, Color)>? color = null;
+	/// Computes autocomplete suggestions for a text field's current input.
+	@ui Function<Vector<string>(string)>? suggests = null;
+	/// Accepts an autocomplete suggestion chosen by click or keyboard.
+	@ui Function<void(Handle<View>, string)>? pickSuggestion = null;
 	@ui Function<void(Handle<View>, bool)>? toggle = null;
 	@ui Function<void(Handle<View>, i64)>? select = null;
 	@ui Function<void(ControlHost, Handle<View>)>? placeOnScroll = null;
@@ -37,6 +53,10 @@ class NodeHandlers {
 	/// Takes a wheel for something else than scrolling.
 	@ui Function<void(Pointer, f64, f64)>? wheel = null;
 	@ui Function<void()>? dismiss = null;
+	/// Whether clicking the dimmed backdrop outside a dialog dismisses it.
+	bool backdropCloses = false;
+	/// Ends a local mode such as list selection mode on Escape or Back. Returns whether something was ended.
+	@ui Function<bool()>? back = null;
 	/// Takes a key that is pressed while the node has the focus, and returns whether it did something with it.
 	@ui Function<bool(KeyChord)>? key = null;
 	/// Selects the item that the node shows, and returns whether it wasn't selected yet. A menu does it before it opens.
@@ -55,6 +75,8 @@ class NodeHandlers {
 	@ui Function<string()>? valueText = null;
 	/// The commands of its menu.
 	@ui Function<Vector<Command>()>? menu = null;
+	/// The command that a button invokes, used for automatic hover/focus hints.
+	string commandName = "";
 
 	/// What a person drags out of the node.
 	@ui Function<Content?(Point)>? given = null;
@@ -65,6 +87,14 @@ class NodeHandlers {
 	@ui Function<i64(Point?)>? gapAt = null;
 	/// What the keys act on in a list with a selection. With true the list shows that item first if the person has scrolled away from it.
 	@ui Function<ItemLead(bool)>? lead = null;
+	/// Window region landmark kind for F6 cycling, and optional name.
+	WindowRegion region = WindowRegion.None;
+	string regionName = "";
+	/// Minimum extent declared by a split pane on this node, and its split axis (for automatic window minimum size).
+	f64 paneMin = 0.0;
+	Axis? paneAxis = null;
+	/// Direct raw input handler installed by `View.input(...)`.
+	@ui Function<void(InputEvent)>? rawInput = null;
 
 	/// The command that takes `offer` and can run now, or "" for none. `isOwn` says whether that comes out of the node itself.
 	string commandFor(ContentOffer offer, Commands commands, bool isOwn) {
@@ -96,5 +126,28 @@ class NodeHandlers {
 	/// The handler of a click, or of a double click.
 	@ui Function<void(Handle<View>)>? forClick(bool isDouble) {
 		return isDouble ? self.doubleClick : self.click;
+	}
+}
+
+/// Elapsed monotonic frame clock (ns) for UI grace timers, notifying bindings only while at least one reads `time`.
+class FrameClock {
+	const State<i64> time = State(0);
+	private i64 elapsed = 0;
+
+	FrameClock() {}
+
+	i64 nowNanos { get => self.elapsed; }
+
+	bool isTimed(Bindings bindings) {
+		return bindings.isRead(self.time);
+	}
+
+	void advance(Bindings bindings, i64 deltaNanos) {
+		if (deltaNanos > 0) {
+			self.elapsed += deltaNanos;
+		}
+		if (bindings.isRead(self.time)) {
+			self.time.value = self.elapsed;
+		}
 	}
 }

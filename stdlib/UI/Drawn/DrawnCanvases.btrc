@@ -1,0 +1,208 @@
+//! DrawnCanvases: rasterizes `Canvas`, `Image`, `Stage`, and `Video` views into pooled `PictureTexture` tiles for `DrawnBackend`.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.Rect;
+import Library.Image.{Color, Image, PixelFormat};
+import Library.UI.Backends.SoftwarePainter;
+import Library.UI.ControlCatalog;
+import Library.UI.Painter.{DrawList, PictureTexture};
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.ViewTree;
+import Library.UI.View.{Canvas, ImageFit, View};
+
+/// One uploaded tile of a rasterized node picture.
+struct CanvasTile {
+	const f64 x;
+	const f64 y;
+	const PictureSpot spot;
+}
+
+/// Reusable scratch surface and tile list owned by one node slot.
+class SlotCanvas {
+	Image? surface = null;
+	SoftwarePainter? painter = null;
+	const Vector<CanvasTile> tiles = [];
+
+	SlotCanvas() {}
+}
+
+/// Whether `kind` renders custom pixels or canvas shapes through `DrawnCanvases`.
+@inline @realtime bool isPictureControl(ControlKind kind) {
+	return kind == ControlKind.Canvas || kind == ControlKind.Image || kind == ControlKind.Stage || kind == ControlKind.Video;
+}
+
+/// Manages pooled `PictureTexture` layers and zero-allocation per-frame rasterization for canvas, image, stage, and video nodes.
+class DrawnCanvases {
+	private const PictureTexture pictures;
+	private const Vector<SlotCanvas?> slots = [];
+	private const Vector<i64> freeLayers = [];
+	private MemoryRange<u8> tileBuf = MemoryRange.allocate<u8>(PICTURE_SIDE * PICTURE_SIDE * 4);
+
+	DrawnCanvases(PictureTexture pictures) {
+		self.pictures = pictures;
+	}
+
+	void resize(i64 length) {
+		self.slots.resize(length, null);
+	}
+
+	/// Number of picture tile instances currently attached to `slot`.
+	i64 tileCount(i64 slot) {
+		SlotCanvas? entry = slot >= 0 && slot < self.slots.length ? self.slots[slot] : null;
+		return entry == null ? 0 : entry.tiles.length;
+	}
+
+	/// Releases all layers owned by `slot` back to the free pool.
+	void end(i64 slot) {
+		if (slot < 0 || slot >= self.slots.length) {
+			return;
+		}
+		SlotCanvas? entry = self.slots[slot];
+		if (entry == null) {
+			return;
+		}
+		self.releaseTiles(entry);
+	}
+
+	/// Releases every active tile across all slots back to the free pool.
+	void clear() {
+		for (i64 i = 0; i < self.slots.length; i += 1) {
+			SlotCanvas? entry = self.slots[i];
+			if (entry != null) {
+				self.releaseTiles(entry);
+			}
+		}
+	}
+
+	private void releaseTiles(SlotCanvas entry) {
+		for tile in entry.tiles {
+			self.freeLayers.push(tile.spot.layer);
+		}
+		entry.tiles.clear();
+	}
+
+	private i64 takeLayer() {
+		i64? reused = self.freeLayers.pop();
+		if (reused != null) {
+			return reused;
+		}
+		if (!self.pictures.ensureLayers(1)) {
+			return -1;
+		}
+		return self.pictures.takeLayers(1);
+	}
+
+	/// Rasterizes `node`'s image and/or canvas into pooled `PictureTexture` tiles.
+	void update(ViewTree tree, Handle<View> node, Size size, f64 scale, @ui Function<Color(Ink)> colorOf) {
+		i64 slot = node.slot;
+		if (!isPictureControl(tree.kindOf(node))) {
+			self.end(slot);
+			return;
+		}
+		Image? image = tree.imageOf(node);
+		Canvas? drawing = tree.kindOf(node) == ControlKind.Canvas ? tree.drawingOf(node) : null;
+		i64 pw = i64(Math.ceil(size.width * scale));
+		i64 ph = i64(Math.ceil(size.height * scale));
+		if ((image == null && drawing == null) || pw <= 0 || ph <= 0) {
+			self.end(slot);
+			return;
+		}
+		SlotCanvas entry = self.slots[slot] || SlotCanvas();
+		self.slots[slot] = entry;
+		Image surface = self.prepareSurface(entry, pw, ph);
+		SoftwarePainter painter = entry.painter || SoftwarePainter(surface);
+		painter.surface = surface;
+		entry.painter = painter;
+		painter.drawSurface(image, tree.imageFitOf(node), drawing, size, scale, colorOf);
+		i64 cols = (pw + PICTURE_SIDE - 1) / PICTURE_SIDE;
+		i64 rows = (ph + PICTURE_SIDE - 1) / PICTURE_SIDE;
+		i64 wanted = cols * rows;
+		while (entry.tiles.length > wanted) {
+			CanvasTile? dropped = entry.tiles.pop();
+			if (dropped != null) {
+				self.freeLayers.push(dropped.spot.layer);
+			}
+		}
+		i64 index = 0;
+		for (i64 ry = 0; ry < rows; ry += 1) {
+			i64 ty = ry * PICTURE_SIDE;
+			i64 th = Math.min(PICTURE_SIDE, ph - ty);
+			for (i64 rx = 0; rx < cols; rx += 1) {
+				i64 tx = rx * PICTURE_SIDE;
+				i64 tw = Math.min(PICTURE_SIDE, pw - tx);
+				i64 layer = index < entry.tiles.length ? entry.tiles[index].spot.layer : self.takeLayer();
+				if (layer < 0) {
+					break;
+				}
+				PictureSpot spot = PictureSpot(layer, 0, 0, tw, th);
+				self.uploadTile(surface, tx, ty, spot);
+				CanvasTile tile = CanvasTile(f64(tx) / scale, f64(ty) / scale, spot);
+				if (index < entry.tiles.length) {
+					entry.tiles[index] = tile;
+				} else {
+					entry.tiles.push(tile);
+				}
+				index += 1;
+			}
+		}
+	}
+
+	private Image prepareSurface(SlotCanvas entry, i64 width, i64 height) {
+		Image? existing = entry.surface;
+		if (existing != null && existing.width == width && existing.height == height) {
+			existing.bytes.fill(0);
+			return existing;
+		}
+		Image made = Image.allocate(width, height, PixelFormat.RGBA8);
+		entry.surface = made;
+		return made;
+	}
+
+	private void uploadTile(Image surface, i64 tx, i64 ty, PictureSpot spot) {
+		const MemoryRange<u8> src = surface.bytes;
+		i64 stride = surface.strideBytes;
+		i64 tw = spot.width;
+		i64 th = spot.height;
+		i64 dstRowBytes = tw * 4;
+		for (i64 y = 0; y < th; y += 1) {
+			i64 sRow = (ty + y) * stride + tx * 4;
+			i64 dRow = y * dstRowBytes;
+			for (i64 x = 0; x < tw; x += 1) {
+				i64 s = sRow + x * 4;
+				i64 d = dRow + x * 4;
+				u32 a = u32(src[s + 3]);
+				if (a == 255) {
+					self.tileBuf[d] = src[s];
+					self.tileBuf[d + 1] = src[s + 1];
+					self.tileBuf[d + 2] = src[s + 2];
+					self.tileBuf[d + 3] = 255;
+				} else if (a == 0) {
+					self.tileBuf[d] = 0;
+					self.tileBuf[d + 1] = 0;
+					self.tileBuf[d + 2] = 0;
+					self.tileBuf[d + 3] = 0;
+				} else {
+					self.tileBuf[d] = u8((u32(src[s]) * a + 127) / 255);
+					self.tileBuf[d + 1] = u8((u32(src[s + 1]) * a + 127) / 255);
+					self.tileBuf[d + 2] = u8((u32(src[s + 2]) * a + 127) / 255);
+					self.tileBuf[d + 3] = u8(a);
+				}
+			}
+		}
+		self.pictures.write(spot, self.tileBuf, dstRowBytes);
+	}
+
+	/// Emits `DRAWS_PICTURE` instances for `slot` starting at instance row `first` and returns the next row.
+	i64 write(DrawList rows, i64 first, u32 part, i64 slot) {
+		SlotCanvas? entry = slot >= 0 && slot < self.slots.length ? self.slots[slot] : null;
+		if (entry == null) {
+			return first;
+		}
+		i64 next = first;
+		for tile in entry.tiles {
+			rows.setPicture(next, part, tile.x, tile.y, tile.spot);
+			next += 1;
+		}
+		return next;
+	}
+}

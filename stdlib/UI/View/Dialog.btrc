@@ -29,27 +29,20 @@ View raised(ControlKind kind, MaterialKind material, View content) {
 /// A dialog with `content`, in the middle of a layer that dims the whole window, as much as the system does, and keeps all input from it.
 /// The dialog is at most as large as the window without its safe area and its margins. `leave` takes it away when a person presses Escape,
 /// or when they click the dimmed backdrop if `backdropCloses` is true.
-View dialogView(View content, @ui Function<void()> leave, bool backdropCloses = false) {
-	View sheet = dismissed(raised(ControlKind.Dialog, MaterialKind.Sheet, content), leave).align(LayoutAlign.Center);
-	if (backdropCloses) {
-		sheet = sheet.press((_p) => {});
-	}
-	View layer = UI.layers([sheet]).with((host, node) => {
+View dialogView(View content, @ui Function<void()> leave, bool backdropCloses = true) {
+	return UI.layers([dismissed(raised(ControlKind.Dialog, MaterialKind.Sheet, content), leave, backdropCloses).align(LayoutAlign.Center)]).with((host, node) => {
 		host.tree.setCoversWindow(node);
 		host.bind(node, (live) => {
 			leaveMargins(live, node);
 			live.tree.setBackground(node, Color(0, 0, 0, u8(Math.round(live.look.view.dimming * 255.0))));
 		});
 	});
-	return backdropCloses ? layer.press((_p) => {
-		leave();
-	}) : layer;
 }
 
-/// Calls `leave` when a person leaves `layer` with Escape.
-View dismissed(View layer, @ui Function<void()> leave) {
+/// Calls `leave` when a person leaves `layer` with Escape (or by clicking outside when `backdropCloses` is true).
+View dismissed(View layer, @ui Function<void()> leave, bool backdropCloses = false) {
 	return layer.with((host, node) => {
-		host.onDismissed(node, leave);
+		host.onDismissed(node, leave, backdropCloses);
 	});
 }
 
@@ -109,7 +102,7 @@ Handle<View> showDialog(ControlHost host, Question question) {
 	parts.push(answers(buttons));
 	Handle<View> dialog = dialogView(UI.column(parts).width(QUESTION_WIDTH), () => {
 		question.leave();
-	}).with((_host, node) => {
+	}, backdropCloses = false).with((_host, node) => {
 		host.tree.setZIndex(node, QUESTION_LEVEL);
 	}).mount(host, host.root);
 	// Return gives the answer that does no harm. The first of the fields gets the focus by itself, as in every dialog.

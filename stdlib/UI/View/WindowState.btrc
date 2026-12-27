@@ -1,0 +1,140 @@
+//! WindowState: window roles, remembered frame/pane state, automatic minimum size from panes, and live window property bindings.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Concurrency.{MainQueue, MainReceivers};
+import Library.Core.Reactive.State;
+import Library.Geometry.Rect;
+import Library.UI.Backends.UIBackend;
+import Library.UI.ControlCatalog;
+import Library.UI.Tree.{ControlHost, NodeHandlers, NodeStorage, Session, ViewTree};
+import Library.UI.View.{Axis, View, Window};
+
+/// Semantic role of a window. `Settings` opens at most one window; `Tool` floats above the main window; `Document` keeps macOS apps alive after closing.
+public enum WindowRole : u8 { Main = 0, Settings = 1, Tool = 2, Document = 3 }
+
+/// Saved geometry and pane sizes remembered for a window key.
+public class WindowRecord {
+	public f64 width;
+	public f64 height;
+	public Map<string, f64> panes = Map<string, f64>();
+
+	public WindowRecord(f64 width, f64 height) {
+		self.width = width;
+		self.height = height;
+	}
+}
+
+/// Process-wide store of remembered window geometry and pane sizes, written immediately on change.
+public class WindowMemory implements IKeptByProgram {
+	private const Map<string, WindowRecord> records = Map<string, WindowRecord>();
+
+	WindowMemory() {}
+
+	static WindowMemory shared() {
+		IKeptByProgram? found = MainThread.kept((thing) => (thing as WindowMemory?) != null);
+		if (found != null) {
+			WindowMemory? existing = found as WindowMemory?;
+			if (existing != null) {
+				return existing;
+			}
+		}
+		WindowMemory created = WindowMemory();
+		MainThread.keep(created);
+		return created;
+	}
+
+	/// Restores the last saved record for `key`, or null if none was saved yet.
+	public static WindowRecord? restore(string key) {
+		return key.isEmpty ? null : WindowMemory.shared().records[key];
+	}
+
+	/// Immediately saves `size` under `key`.
+	public static void saveSize(string key, Size size) {
+		if (key.isEmpty || !(size.width >= 1.0 && size.height >= 1.0)) {
+			return;
+		}
+		WindowMemory store = WindowMemory.shared();
+		WindowRecord? existing = store.records[key];
+		if (existing != null) {
+			existing.width = size.width;
+			existing.height = size.height;
+		} else {
+			store.records[key] = WindowRecord(size.width, size.height);
+		}
+	}
+
+	/// Saves a named pane size under window `key`.
+	public static void savePane(string key, string paneTag, f64 size) {
+		if (key.isEmpty || paneTag.isEmpty || !(size >= 0.0)) {
+			return;
+		}
+		WindowMemory store = WindowMemory.shared();
+		WindowRecord record = store.records[key] || WindowRecord(0.0, 0.0);
+		record.panes[paneTag] = size;
+		store.records[key] = record;
+	}
+
+	/// Clears all remembered window records (for tests or reset).
+	public static void clear() {
+		WindowMemory.shared().records.clear();
+	}
+}
+
+/// Computes the automatic minimum content size derived from mounted split panes (`Pane.least`) combined with `explicitMin`.
+public Size effectiveWindowMinSize(ControlHost host, Size explicitMin) {
+	f64 minW = explicitMin.width;
+	f64 minH = explicitMin.height;
+	ViewTree tree = host.tree;
+	for (i64 i = 0; i < host.handlers.slotCount; i += 1) {
+		Handle<View> node = host.handlers.handleAt(i);
+		if (!tree.isValid(node)) {
+			continue;
+		}
+		NodeHandlers? h = host.handlers[node];
+		if (h == null || h.paneMin <= 0.0) {
+			continue;
+		}
+		if (h.paneAxis == Axis.Vertical) {
+			minH = Math.max(minH, h.paneMin);
+		} else {
+			minW = Math.max(minW, h.paneMin);
+		}
+	}
+	return Size(minW, minH);
+}
+
+/// Applies static and reactive window properties (min size, full screen, above, quiet, private, represented file, remembered size) to `session`.
+void bindWindowProperties(Window window, UISession session) {
+	IUIWindowProperties? props = session.backend as IUIWindowProperties?;
+	Handle<View> root = session.host.root;
+	if (props != null) {
+		props.setPrivate(window.privateWindow);
+		props.setRepresentedFile(window.representedFile, window.isEdited);
+		props.setMinSize(effectiveWindowMinSize(session.host, Size(window.minWidth, window.minHeight)));
+	}
+	@ui Function<bool()>? fs = window.fullScreenRead;
+	if (fs != null && props != null && session.host.tree.isValid(root)) {
+		session.host.bind(root, (_live) => {
+			props.setFullScreen(fs());
+		});
+	}
+	@ui Function<bool()>? above = window.aboveRead;
+	if (above != null && props != null && session.host.tree.isValid(root)) {
+		session.host.bind(root, (_live) => {
+			props.setAbove(above());
+		});
+	}
+	@ui Function<bool()>? quiet = window.quietRead;
+	if (quiet != null && props != null && session.host.tree.isValid(root)) {
+		session.host.bind(root, (_live) => {
+			props.setQuiet(quiet());
+		});
+	}
+	string key = window.memoryKey;
+	if (!key.isEmpty && session.host.tree.isValid(root)) {
+		WindowMemory.saveSize(key, Size(session.viewportW, session.viewportH));
+		session.host.onResized(root, (_node, size) => {
+			WindowMemory.saveSize(key, size);
+		});
+	}
+}

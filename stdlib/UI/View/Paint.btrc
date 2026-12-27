@@ -1,0 +1,63 @@
+//! Paint: what fills or strokes a shape on a `Canvas`: a theme ink, a solid color, or a linear gradient.
+
+import Library.Geometry.Point;
+import Library.Image.Color;
+import Library.UI.ThemeCatalog;
+
+/// Whether a `Paint` resolves from the active theme, holds a solid color, or blends between two colors.
+public enum PaintKind : u8 { Ink = 0, Color = 1, Gradient = 2 }
+
+/// What paints a shape on a `Canvas`.
+///
+/// ```btrc
+/// import Library.Image.Color;
+/// import Library.UI.View.Paint;
+///
+/// Paint fill = Paint.gradient(Color.hex(0x4C9AFFFF), Color.hex(0x1E3A8AFF));
+/// ```
+public struct Paint {
+	public const PaintKind kind;
+	public const Ink ink;
+	public const Color from;
+	public const Color to;
+	/// Gradient endpoints in normalized shape coordinates: `(0, 0)` top-left to `(0, 1)` bottom-left by default.
+	public const Point start;
+	public const Point end;
+
+	/// A paint that follows `ink` in the active theme and mode.
+	public static Paint ofInk(Ink ink) {
+		return Paint(PaintKind.Ink, ink, Color.transparent, Color.transparent, Point(0.0, 0.0), Point(0.0, 1.0));
+	}
+
+	/// A paint of an explicit color, unchanged by the theme.
+	public static Paint color(Color color) {
+		return Paint(PaintKind.Color, Ink.TextPrimary, color, color, Point(0.0, 0.0), Point(0.0, 1.0));
+	}
+
+	/// A linear gradient from `from` at `start` to `to` at `end`, in normalized `[0, 1]` shape coordinates.
+	public static Paint gradient(Color from, Color to, Point start = Point(0.0, 0.0), Point end = Point(0.0, 1.0)) {
+		return Paint(PaintKind.Gradient, Ink.TextPrimary, from, to, start, end);
+	}
+
+	/// Resolves the primary color of this paint (`ofInk(ink)` for a theme ink, `from` for solid color or gradient start).
+	@inline public Color primary(@ui Function<Color(Ink)> ofInk) {
+		return self.kind == PaintKind.Ink ? ofInk(self.ink) : self.from;
+	}
+
+	/// Resolves the color at normalized coordinates `(u, v)` in `[0, 1] x [0, 1]` given `resolvedPrimary`.
+	@inline @realtime public Color sample(Color resolvedPrimary, f64 u, f64 v) {
+		if (self.kind != PaintKind.Gradient) {
+			return resolvedPrimary;
+		}
+		f64 dx = self.end.x - self.start.x;
+		f64 dy = self.end.y - self.start.y;
+		f64 len2 = dx * dx + dy * dy;
+		f64 t = len2 > 0.0 ? Math.clamp(((u - self.start.x) * dx + (v - self.start.y) * dy) / len2, 0.0, 1.0) : 0.0;
+		return Color(
+			u8(Math.clamp(Math.round(Math.lerp(f64(self.from.r), f64(self.to.r), t)), 0.0, 255.0)),
+			u8(Math.clamp(Math.round(Math.lerp(f64(self.from.g), f64(self.to.g), t)), 0.0, 255.0)),
+			u8(Math.clamp(Math.round(Math.lerp(f64(self.from.b), f64(self.to.b), t)), 0.0, 255.0)),
+			u8(Math.clamp(Math.round(Math.lerp(f64(self.from.a), f64(self.to.a), t)), 0.0, 255.0)),
+		);
+	}
+}

@@ -33,7 +33,7 @@ struct BoxLook {
 /// The numbers of WinUI for views that say none: 4 points for the corners of a control, and 8 for a card and for what lies over the window.
 /// The margins are those of a row in a `ListView`, and the font is that of the title in a `ContentDialog`. `line` is how high a line of text is. A popover can be larger than its window, so it's never a sheet.
 ViewLook winUIViewLook(f64 line) {
-	return ViewLook(gap = 8.0, padding = 16.0, toolbarInsets = Insets.symmetric(12.0, 6.0), smallCorner = CONTROL_CORNER, mediumCorner = LAYER_RADIUS, largeCorner = LAYER_RADIUS, surfaceCorner = Corner.Medium, sheetCorner = Corner.Medium, rowHeight = Math.max(40.0, Math.ceil(line) + 16.0), dimming = 0.3, rowMargin = 16.0, selectionMargin = 4.0, questionFont = Font.Title, areaInsets = winUIAreaInsets());
+	return ViewLook(gap = 8.0, padding = 16.0, toolbarInsets = Insets.symmetric(12.0, 6.0), smallCorner = CONTROL_CORNER, mediumCorner = LAYER_RADIUS, largeCorner = LAYER_RADIUS, surfaceCorner = Corner.Medium, sheetCorner = Corner.Medium, rowHeight = Math.max(40.0, Math.ceil(line) + 16.0), dimming = 0.3, rowMargin = 16.0, selectionMargin = 4.0, questionFont = Font.Title, areaInsets = winUIAreaInsets(), menusLeaveOut = true);
 }
 
 /// A color as WinUI's brushes have it, with the alpha in the highest byte. Without one nothing is seen.
@@ -60,7 +60,7 @@ Color layerLine(Win32Palette colors) {
 }
 
 /// The box of `node`, from what the app has said of it and what it is.
-BoxLook boxOf(ViewTree tree, Handle<View> node, ControlKind kind, Win32Palette colors) {
+BoxLook boxOf(ViewTree tree, Handle<View> node, ControlKind kind, Win32Palette colors, Size size = Size()) {
 	Color? fill = tree.backgroundOf(node);
 	Color? line = tree.borderColorOf(node);
 	f64 width = tree.borderWidthOf(node);
@@ -95,5 +95,5 @@ BoxLook boxOf(ViewTree tree, Handle<View> node, ControlKind kind, Win32Palette c
 		width = Math.max(1.0, width);
 		radius = CARD_RADIUS;
 	}
-	return BoxLook(fill, line, line == null ? 0.0 : width, radius);
+	return BoxLook(fill, line, line == null ? 0.0 : width, clampCornerRadius(radius, size.width, size.height));
 }

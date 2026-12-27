@@ -4,9 +4,11 @@ import Library.Core.Collections.Handle;
 import Library.Core.Math;
 import Library.Geometry.{Point, Rect};
 import Library.UI.ControlCatalog;
-import Library.UI.Input.{Drag, GestureRecognizer, Pinch, Pointer};
-import Library.UI.Tree.{ControlHost, FocusScopes, HeldPresses, NodeHandlers, PointerTakers, StrokeInput, ValueText, ViewTree};
-import Library.UI.View.View;
+import Library.UI.Input.{Drag, GestureRecognizer, HeldKeys, Pinch, Pointer};
+import Library.UI.Items.ListFeatures;
+import Library.UI.Person;
+import Library.UI.Tree.{CanvasParts, ControlHost, FocusScopes, FormParts, HeldPresses, NodeHandlers, PointerTakers, StrokeInput, ValueText, ViewTree};
+import Library.UI.View.{Canvas, View};
 import Library.UI.Virtual.ViewportMode;
 
 /// How far the pointer goes over a slider from its least to its greatest value when the slider has no size yet, and how much a point changes
@@ -22,8 +24,9 @@ class PointerInput {
 	Pointer last { get; private set; } = Pointer();
 	/// Where the primary button or a finger was pressed last, or null before that.
 	Point? pressedAt { get; private set; } = null;
-	/// The pointer that presses, as it was last.
+	/// The pointer that presses, as it was last, and when the press began.
 	private Pointer pressing = Pointer();
+	private i64 pressDownTime = 0;
 	/// The view that a press was on or in and that takes a drag, and where the press was.
 	private Handle<View> draggedNode = Handle();
 	private Point dragStart = Point();
@@ -34,6 +37,12 @@ class PointerInput {
 	/// The views that hear of a press at once, one for each finger and each button.
 	private const HeldPresses presses;
 	const StrokeInput strokes;
+	/// Whether a `RangeSlider` drag is moving the upper thumb instead of the lower thumb.
+	private bool dragsHighThumb = false;
+	private f64 rangeBeforeLow = 0.0;
+	private f64 rangeBeforeHigh = 1.0;
+	/// Identifier of the interactive `CanvasPart` pressed in the active primary press, or empty.
+	private string pressedPart = "";
 
 	PointerInput(ControlHost host) {
 		self.host = host;
@@ -56,9 +65,10 @@ class PointerInput {
 		self.strokes.tell();
 	}
 
-	private void see(Pointer pointer) {
+	void see(Pointer pointer) {
 		self.last = pointer;
 		self.host.held = pointer.held;
+		self.host.lastPointerKind = pointer.kind;
 	}
 
 	/// Presses the node below `pointer`, and returns whether the press is for something: a slider that can now be dragged, or a node that takes a
@@ -66,12 +76,24 @@ class PointerInput {
 	bool press(Pointer pointer) {
 		ControlHost host = self.host;
 		self.see(pointer);
-		bool isHeard = self.presses.begin(pointer);
-		if (pointer.button != MouseButton.Primary || pointer.finger != self.pressing.finger && !self.pressedNode.isNone) {
-			return isHeard;
-		}
 		f64 x = pointer.at.x;
 		f64 y = pointer.at.y;
+		bool isOther = pointer.finger != self.pressing.finger && !self.pressedNode.isNone;
+		if (!isOther && host.focus.closeBeside(host, host.hitTest(x, y))) {
+			// The press is for what is there without the popover, unless a dialog backdrop consumed it.
+			host.syncFrame(host.viewportWidth, host.viewportHeight);
+			if (host.focus.closedDialog) {
+				return true;
+			}
+		}
+		bool isHeard = self.presses.begin(pointer);
+		if (pointer.button != MouseButton.Primary) {
+			host.focus.beginInput(); // that isn't a click, so the next one on the same view counts
+			return isHeard;
+		}
+		if (isOther) {
+			return isHeard;
+		}
 		self.pressedAt = pointer.at;
 		Handle<View> hit = host.hitTest(x, y);
 		if (hit.isNone || !host.isInteractable(hit)) {
@@ -85,7 +107,10 @@ class PointerInput {
 		self.draggedNode = takerFrom(host, hit, PointerUse.Drag);
 		self.dragStart = pointer.at;
 		self.pressing = pointer;
-		if (host.pressedBy(hit).isNone && self.draggedNode.isNone) {
+		self.pressDownTime = pointer.time;
+		CanvasPart? part = canvasPartAt(host, hit, pointer.at);
+		self.pressedPart = part != null && part.press != null ? part.id : "";
+		if (host.pressedBy(hit).isNone && self.draggedNode.isNone && self.pressedPart.isEmpty) {
 			return isHeard;
 		}
 		host.capturedHandle = hit;
@@ -93,10 +118,30 @@ class PointerInput {
 			f64 low = host.tree.minValueOf(hit);
 			f64 high = host.tree.maxValueOf(hit);
 			Rect? solved = host.layout.frame.rectOf(host.tree, hit);
-			f64 sweep = solved != null && solved.width > 0.0 && !isKnob(host.tree, hit) ? solved.width : DEFAULT_DRAG_SWEEP_PX;
+			bool knob = isKnob(host.tree, hit);
+			f64 sweep = solved != null && solved.width > 0.0 && !knob ? solved.width : DEFAULT_DRAG_SWEEP_PX;
 			f64 perPixel = high > low ? (high - low) / sweep : DEFAULT_VALUE_PER_PIXEL;
-			self.gestures.pointerDown(hit, x, y, host.tree.valueOf(hit), low, high, perPixel);
+			bool reverseX = !knob && host.look.person.direction == Direction.RightToLeft;
+			self.gestures.pointerDown(hit, x, y, host.tree.valueOf(hit), low, high, perPixel, reverseX);
 			return host.beginSliderGesture(hit);
+		}
+		if (host.tree.kindOf(hit) == ControlKind.RangeSlider) {
+			f64 lo = host.tree.minValueOf(hit);
+			f64 hi = host.tree.maxValueOf(hit);
+			f64 curLow = host.tree.valueOf(hit);
+			f64 curHigh = highValueOf(host.tree, hit);
+			Rect? solved = host.layout.frame.rectOf(host.tree, hit);
+			f64 sweep = solved != null && solved.width > 0.0 ? solved.width : DEFAULT_DRAG_SWEEP_PX;
+			f64 perPixel = hi > lo ? (hi - lo) / sweep : DEFAULT_VALUE_PER_PIXEL;
+			bool isRTL = host.look.person.direction == Direction.RightToLeft;
+			f64 frac = solved != null && solved.width > 0.0 ? Math.clamp((x - solved.x) / solved.width, 0.0, 1.0) : 0.5;
+			f64 normAt = isRTL ? 1.0 - frac : frac;
+			f64 posAt = lo + normAt * (hi - lo);
+			self.dragsHighThumb = Math.abs(posAt - curHigh) < Math.abs(posAt - curLow);
+			self.rangeBeforeLow = curLow;
+			self.rangeBeforeHigh = curHigh;
+			self.gestures.pointerDown(hit, x, y, self.dragsHighThumb ? curHigh : curLow, lo, hi, perPixel, isRTL);
+			return true;
 		}
 		self.gestures.pointerDown(hit, x, y);
 		if (!self.draggedNode.isNone) {
@@ -128,7 +173,9 @@ class PointerInput {
 			self.see(pointer);
 		}
 		ControlHost host = self.host;
-		Handle<View> node = pointer != null ? host.hitTest(pointer.at.x, pointer.at.y) : Handle();
+		Handle<View> rawHit = pointer != null ? host.hitTest(pointer.at.x, pointer.at.y) : Handle();
+		host.hints.onHover(host, rawHit);
+		Handle<View> node = rawHit;
 		while (host.isInteractable(node) && host.handlers[node].hover == null) {
 			ControlKind kind = host.tree.kindOf(node);
 			node = kind == ControlKind.Window || isLayer(kind) ? Handle() : host.tree.parentOf(node);
@@ -227,6 +274,12 @@ class PointerInput {
 		if (self.host.tree.kindOf(active) == ControlKind.Slider) {
 			return self.host.dispatchSlider(active, self.gestures.previewValue, false);
 		}
+		if (self.host.tree.kindOf(active) == ControlKind.RangeSlider) {
+			f64 next = self.gestures.previewValue;
+			f64 lo = self.dragsHighThumb ? self.host.tree.valueOf(active) : Math.min(next, highValueOf(self.host.tree, active));
+			f64 hi = self.dragsHighThumb ? Math.max(next, self.host.tree.valueOf(active)) : highValueOf(self.host.tree, active);
+			return dispatchRange(self.host, active, lo, hi, false);
+		}
 		if (self.strokes.isActive) {
 			return true;
 		}
@@ -240,6 +293,26 @@ class PointerInput {
 
 	/// Drags `target` from one point to another, for a driver, and ends the drag for `isWhole`.
 	bool dragFrom(Handle<View> target, Point from, Point to, bool isFine, bool isWhole) {
+		if (self.host.tree.kindOf(target) == ControlKind.RangeSlider) {
+			f64 lo = self.host.tree.minValueOf(target);
+			f64 hi = self.host.tree.maxValueOf(target);
+			f64 curLow = self.host.tree.valueOf(target);
+			f64 curHigh = highValueOf(self.host.tree, target);
+			bool isRTL = self.host.look.person.direction == Direction.RightToLeft;
+			Rect? solved = self.host.layout.frame.rectOf(self.host.tree, target);
+			f64 sweep = solved != null && solved.width > 0.0 ? solved.width : DEFAULT_DRAG_SWEEP_PX;
+			f64 perPixel = hi > lo ? (hi - lo) / sweep : DEFAULT_VALUE_PER_PIXEL;
+			f64 frac = solved != null && solved.width > 0.0 ? Math.clamp((from.x - solved.x) / solved.width, 0.0, 1.0) : 0.5;
+			f64 posAt = lo + (isRTL ? 1.0 - frac : frac) * (hi - lo);
+			bool highThumb = Math.abs(posAt - curHigh) < Math.abs(posAt - curLow);
+			self.gestures.pointerDown(target, from.x, from.y, highThumb ? curHigh : curLow, lo, hi, perPixel, isRTL);
+			self.gestures.pointerMove(to.x, to.y, isFine);
+			if (isWhole) {
+				self.gestures.pointerUp(to.x, to.y, 3);
+			}
+			f64 next = self.gestures.previewValue;
+			return dispatchRange(self.host, target, highThumb ? curLow : Math.min(next, curHigh), highThumb ? Math.max(next, curLow) : curHigh, isWhole);
+		}
 		if (!self.host.isSlider(target)) {
 			self.draggedNode = self.host.isInteractable(target) ? takerFrom(self.host, target, PointerUse.Drag) : Handle();
 			self.dragStart = from;
@@ -258,8 +331,10 @@ class PointerInput {
 		}
 		f64 low = self.host.tree.minValueOf(target);
 		f64 high = self.host.tree.maxValueOf(target);
+		bool knob = isKnob(self.host.tree, target);
+		bool reverseX = !knob && self.host.look.person.direction == Direction.RightToLeft;
 		f64 perPixel = high > low ? (high - low) / DEFAULT_DRAG_SWEEP_PX : DEFAULT_VALUE_PER_PIXEL;
-		self.gestures.pointerDown(target, from.x, from.y, self.host.tree.valueOf(target), low, high, perPixel);
+		self.gestures.pointerDown(target, from.x, from.y, self.host.tree.valueOf(target), low, high, perPixel, reverseX);
 		self.gestures.pointerMove(to.x, to.y, isFine);
 		if (isWhole) {
 			self.gestures.pointerUp(to.x, to.y, 3);
@@ -283,9 +358,15 @@ class PointerInput {
 		Pointer now = self.pressing;
 		bool dragged = moved && self.drag(DragPhase.Cancel, Pointer(self.dragStart, now.time, now.held, now.kind, finger = now.finger));
 		self.draggedNode = Handle();
+		self.pressedPart = "";
+		self.host.focus.beginInput();
 		bool drawn = self.strokes.cancel();
 		Handle<View> held = self.host.capturedHandle;
 		self.host.capturedHandle = Handle();
+		if (self.host.tree.isValid(held) && self.host.tree.kindOf(held) == ControlKind.RangeSlider && moved) {
+			dispatchRange(self.host, held, self.rangeBeforeLow, self.rangeBeforeHigh, true);
+			return true;
+		}
 		return self.host.cancelSliderGesture(held) || dragged || drawn || pressed;
 	}
 
@@ -293,7 +374,7 @@ class PointerInput {
 	Handle<View> pressedNode {
 		get {
 			Handle<View> pressed = self.gestures.isActive ? self.gestures.activeTarget : Handle();
-			bool isUsed = !self.host.pressedBy(pressed).isNone || !self.draggedNode.isNone && self.host.isInteractable(pressed);
+			bool isUsed = !self.host.pressedBy(pressed).isNone || (!self.draggedNode.isNone || !self.pressedPart.isEmpty) && self.host.isInteractable(pressed);
 			return self.host.capturedHandle == pressed && isUsed ? pressed : Handle();
 		}
 	}
@@ -332,17 +413,94 @@ class PointerInput {
 			host.endSliderGesture(pressed);
 			return ended == GestureActionKind.DoubleClick && host.dispatchDoubleClick(pressed) || host.isInteractable(pressed);
 		}
+		if (host.tree.kindOf(pressed) == ControlKind.RangeSlider) {
+			self.pressedPart = "";
+			if (ended == GestureActionKind.DragCommit) {
+				f64 next = self.gestures.previewValue;
+				f64 lo = self.dragsHighThumb ? host.tree.valueOf(pressed) : Math.min(next, highValueOf(host.tree, pressed));
+				f64 hi = self.dragsHighThumb ? Math.max(next, host.tree.valueOf(pressed)) : highValueOf(host.tree, pressed);
+				return dispatchRange(host, pressed, lo, hi, true);
+			}
+			return host.isInteractable(pressed);
+		}
+		if (host.tree.kindOf(pressed) == ControlKind.NumberField && ended == GestureActionKind.Click) {
+			self.pressedPart = "";
+			Rect? solved = host.layout.frame.rectOf(host.tree, pressed);
+			if (solved != null && solved.width > 48.0) {
+				bool isRTL = host.look.person.direction == Direction.RightToLeft;
+				f64 stepW = 22.0;
+				f64 localX = x - solved.x;
+				if (!isRTL) {
+					if (localX >= solved.width - stepW) {
+						return stepControl(host, pressed, 1);
+					}
+					if (localX >= solved.width - 2.0 * stepW) {
+						return stepControl(host, pressed, -1);
+					}
+				} else {
+					if (localX < stepW) {
+						return stepControl(host, pressed, 1);
+					}
+					if (localX < 2.0 * stepW) {
+						return stepControl(host, pressed, -1);
+					}
+				}
+			}
+		}
+		string partId = self.pressedPart;
+		self.pressedPart = "";
 		if (ended == GestureActionKind.DragCommit && !self.draggedNode.isNone) {
 			return self.drag(DragPhase.End, pointer);
 		}
 		self.draggedNode = Handle();
-		Handle<View> taker = host.pressedBy(pressed);
 		Handle<View> over = host.hitTest(x, y);
+		if (!partId.isEmpty && over == pressed) {
+			CanvasPart? released = canvasPartAt(host, pressed, pointer.at);
+			@ui Function<void()>? act = released != null && released.id == partId ? released.press : null;
+			if (act != null && host.quietDepth == 0) {
+				act();
+				return true;
+			}
+		}
+		Handle<View> taker = host.pressedBy(pressed);
 		if (taker.isNone || over.isNone || host.pressedBy(over) != taker) {
+			host.focus.beginInput(); // no click comes of this press, so the next one on the same view counts
 			return wasHeard || isDrawn;
 		}
-		bool clicked = host.dispatchClick(pressed);
-		bool twice = ended == GestureActionKind.DoubleClick && host.dispatchDoubleClick(pressed);
-		return clicked || twice;
+		if (pointer.kind == PointerKind.Finger && ListSelectionMode.isLongPress(self.pressDownTime, pointer.time)) {
+			if (self.dispatchLongPress(pressed)) {
+				return true;
+			}
+		}
+		return self.click(pressed, ended == GestureActionKind.DoubleClick, self.gestures.opensWithOneClick || opensItemWithOneTap(host));
+	}
+
+	/// Clicks `target`, and does what a double click is for if `isSecond`. Where `isOneEnough`, the first click opens already what has `View.opens`,
+	/// and the second one opens nothing again. With a key held a click only selects.
+	bool click(Handle<View> target, bool isSecond, bool isOneEnough) {
+		ControlHost host = self.host;
+		host.suppressOneTapOpen = false;
+		bool opens = isOneEnough && host.opensAt(target) ? !isSecond && host.held == HeldKeys() : isSecond;
+		// The press may have closed what this would open again.
+		bool isDue = opens && host.focus.closer.isNone;
+		bool isTaken = host.dispatchClick(target);
+		return isDue && !host.suppressOneTapOpen && host.dispatchDoubleClick(target) || isTaken;
+	}
+
+	private bool dispatchLongPress(Handle<View> target) {
+		ControlHost host = self.host;
+		Handle<View> at = target;
+		while (host.tree.isValid(at)) {
+			@ui Function<bool(Handle<View>)>? handler = host.handlers[at].longPress;
+			if (handler != null && handler(at)) {
+				return true;
+			}
+			ControlKind kind = host.tree.kindOf(at);
+			if (kind == ControlKind.Window || isLayer(kind)) {
+				break;
+			}
+			at = host.tree.parentOf(at);
+		}
+		return false;
 	}
 }

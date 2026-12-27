@@ -1,0 +1,247 @@
+//! Tabs: closable, reorderable document tabs (`UI.tabs`).
+
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.{State, StateList};
+import Library.UI.ControlCatalog;
+import Library.UI.Input.{Drag, Keymap};
+import Library.UI.Layout.LayoutAlign;
+import Library.UI.MaterialCatalog;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.ControlHost;
+import Library.UI.View.{UI, View};
+
+const f64 TAB_REORDER_DRAG_PX = 36.0;
+
+/// Moves the tab at `from` to `to` in `items` and keeps `selected` tracking the moved item.
+public bool moveTab<T>(StateList<T> items, State<i64> selected, i64 from, i64 to) {
+	i64 count = items.length;
+	if (from < 0 || from >= count || to < 0 || to >= count || from == to) {
+		return false;
+	}
+	T value = items[from];
+	items.removeItem(items.keyAt(from));
+	items.insert(to, value);
+	if (selected.peek() == from) {
+		selected.value = to;
+	} else if (from < selected.peek() && to >= selected.peek()) {
+		selected.value = selected.peek() - 1;
+	} else if (from > selected.peek() && to <= selected.peek()) {
+		selected.value = selected.peek() + 1;
+	}
+	return true;
+}
+
+class TabSlot<T> {
+	const Handle<T> key;
+	Handle<View> headerNode = Handle();
+	Handle<View> contentNode = Handle();
+
+	TabSlot(Handle<T> key) {
+		self.key = key;
+	}
+}
+
+/// Manages mounted tab header buttons and tab content panes for `UI.tabs`.
+class TabsMount<T> {
+	const StateList<T> items;
+	const @ui Function<string(T)> title;
+	const @ui Function<View(T)> content;
+	const State<i64> selected;
+	const @ui Function<void(T)>? closes;
+	const bool reorderable;
+	Handle<View> stripNode = Handle();
+	Handle<View> bodyNode = Handle();
+	Vector<TabSlot<T>> slots = [];
+
+	TabsMount(StateList<T> items, @ui Function<string(T)> title, @ui Function<View(T)> content, State<i64> selected, @ui Function<void(T)>? closes, bool reorderable) {
+		self.items = items;
+		self.title = title;
+		self.content = content;
+		self.selected = selected;
+		self.closes = closes;
+		self.reorderable = reorderable;
+	}
+
+	void sync(ControlHost host) {
+		if (!host.tree.isValid(self.stripNode) || !host.tree.isValid(self.bodyNode)) {
+			return;
+		}
+		i64 count = self.items.length;
+		if (count == 0) {
+			self.selected.value = 0;
+		} else {
+			i64 clamped = Math.clamp(self.selected.peek(), 0, count - 1);
+			if (clamped != self.selected.peek()) {
+				self.selected.value = clamped;
+			}
+		}
+		// Remove slots whose items are no longer in `items`.
+		for (i64 i = self.slots.length - 1; i >= 0; i -= 1) {
+			if (self.items.placeOf(self.slots[i].key) < 0) {
+				TabSlot<T> gone = self.slots.removeAt(i);
+				if (host.tree.isValid(gone.headerNode)) {
+					host.destroySubtree(gone.headerNode);
+				}
+				if (host.tree.isValid(gone.contentNode)) {
+					host.destroySubtree(gone.contentNode);
+				}
+			}
+		}
+		// Ensure every live item has a mounted slot in the current list order.
+		Vector<TabSlot<T>> ordered = [];
+		Vector<Handle<View>> stripOrder = [];
+		for (i64 i = 0; i < count; i += 1) {
+			Handle<T> key = self.items.keyAt(i);
+			TabSlot<T>? found = self.findSlot(key);
+			if (found == null) {
+				TabSlot<T> made = self.mountSlot(host, key, self.items[i]);
+				ordered.push(made);
+				stripOrder.push(made.headerNode);
+			} else {
+				ordered.push(found);
+				stripOrder.push(found.headerNode);
+			}
+		}
+		self.slots = ordered;
+		// Reorder strip children to match `items` order cleanly.
+		for (i64 i = 0; i < stripOrder.length; i += 1) {
+			Handle<View> child = stripOrder[i];
+			if (host.tree.isValid(child) && host.tree.parentOf(child) == self.stripNode) {
+				host.removeChild(self.stripNode, child);
+				host.appendChild(self.stripNode, child);
+			}
+		}
+		// Show only the selected tab's content pane.
+		i64 chosen = Math.clamp(self.selected.peek(), 0, Math.max(0, count - 1));
+		for (i64 i = 0; i < self.slots.length; i += 1) {
+			TabSlot<T> slot = self.slots[i];
+			if (host.tree.isValid(slot.contentNode)) {
+				host.tree.setVisible(slot.contentNode, i == chosen);
+			}
+		}
+	}
+
+	private TabSlot<T>? findSlot(Handle<T> key) {
+		for slot in self.slots {
+			if (slot.key == key) {
+				return slot;
+			}
+		}
+		return null;
+	}
+
+	private TabSlot<T> mountSlot(ControlHost host, Handle<T> key, T value) {
+		TabSlot<T> slot = TabSlot<T>(key);
+		StateList<T> items = self.items;
+		State<i64> selected = self.selected;
+		@ui Function<string(T)> titleFn = self.title;
+		@ui Function<void(T)>? closeFn = self.closes;
+		bool canReorder = self.reorderable;
+		View tabBtn = View(ControlKind.Button).id(f"tab.select.{key.slot}").with((live, btn) => {
+			live.bind(btn, (bound) => {
+				i64 place = items.placeOf(key);
+				if (place < 0) {
+					return;
+				}
+				bool active = selected.value == place;
+				bound.tree.setTitle(btn, titleFn(items[place]));
+				bound.tree.setChecked(btn, active);
+				Ink bg = active ? Ink.Accent : Ink.Surface;
+				Ink fg = active ? Ink.AccentForeground : Ink.TextPrimary;
+				bound.motions.setBackground(bound, btn, bound.look.colorOf(bg), bound.look.systemInk(bg));
+				bound.motions.setForeground(bound, btn, bound.look.colorOf(fg), bound.look.systemInk(fg));
+			});
+			live.onClick(btn, (_btn) => {
+				i64 place = items.placeOf(key);
+				if (place >= 0) {
+					selected.value = place;
+				}
+			});
+			if (canReorder) {
+				live.onDragged(btn, (_btn, drag) => {
+					if (drag.phase != DragPhase.End) {
+						return;
+					}
+					i64 place = items.placeOf(key);
+					if (place < 0) {
+						return;
+					}
+					if (drag.x >= TAB_REORDER_DRAG_PX && place + 1 < items.length) {
+						moveTab<T>(items, selected, place, place + 1);
+					} else if (drag.x <= -TAB_REORDER_DRAG_PX && place > 0) {
+						moveTab<T>(items, selected, place, place - 1);
+					}
+				});
+			}
+			live.onKey(btn, (pressed) => {
+				i64 place = items.placeOf(key);
+				if (place < 0) {
+					return false;
+				}
+				if (canReorder && pressed.alt) {
+					if (pressed.move == MoveKey.Left && place > 0) {
+						return moveTab<T>(items, selected, place, place - 1);
+					}
+					if (pressed.move == MoveKey.Right && place + 1 < items.length) {
+						return moveTab<T>(items, selected, place, place + 1);
+					}
+					return false;
+				}
+				if (pressed.move == MoveKey.Left && place > 0) {
+					selected.value = place - 1;
+					return true;
+				}
+				if (pressed.move == MoveKey.Right && place + 1 < items.length) {
+					selected.value = place + 1;
+					return true;
+				}
+				return false;
+			});
+		});
+		Vector<View> headerParts = [tabBtn];
+		if (closeFn != null) {
+			View closeBtn = View(ControlKind.Button).id(f"tab.close.{key.slot}").describe("Close tab").with((live, btn) => {
+				live.tree.setTitle(btn, "x");
+				live.onClick(btn, (_btn) => {
+					i64 place = items.placeOf(key);
+					if (place >= 0) {
+						closeFn(items[place]);
+					}
+				});
+			});
+			headerParts.push(closeBtn);
+		}
+		View header = UI.row(headerParts, gap = 2.0, align = LayoutAlign.Center);
+		slot.headerNode = header.mount(host, self.stripNode);
+		View body = self.content(value).grow();
+		slot.contentNode = body.mount(host, self.bodyNode);
+		return slot;
+	}
+}
+
+/// Builds a document tabs view over `items` with closable and reorderable tabs.
+View tabsView<T>(StateList<T> items, @ui Function<string(T)> title, @ui Function<View(T)> content, State<i64>? selected = null, @ui Function<void(T)>? closes = null, bool reorderable = true) {
+	State<i64> chosen = selected || State(0);
+	TabsMount<T> mount = TabsMount<T>(items, title, content, chosen, closes, reorderable);
+	View strip = View(ControlKind.Surface).id("tabs.strip").with((host, node) => {
+		host.tree.setHorizontal(node, true);
+		host.tree.setAlign(node, LayoutAlign.Center);
+		host.tree.setMaterial(node, MaterialKind.Toolbar);
+		host.tree.setPadding(node, 4.0, 4.0, 4.0, 4.0);
+		host.tree.setGap(node, 6.0);
+		mount.stripNode = node;
+	});
+	View body = View(ControlKind.Grid).id("tabs.body").grow().with((host, node) => {
+		host.tree.setAlign(node, LayoutAlign.Stretch);
+		mount.bodyNode = node;
+		host.bind(node, (live) => {
+			i64 _len = items.length;
+			for (i64 i = 0; i < _len; i += 1) {
+				i64 _rev = items.revisionAt(i);
+			}
+			i64 _sel = chosen.value;
+			mount.sync(live);
+		});
+	});
+	return UI.column([strip, body], gap = 0.0, align = LayoutAlign.Stretch);
+}

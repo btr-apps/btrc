@@ -1,20 +1,32 @@
 //! Display: the display that a window is on.
 
 import Library.Core.Reactive.{Bindings, State};
+import Library.Geometry.Rect;
 
 /// The display that a window is on. A binding that reads from it runs again when the window has moved to another one, or when a person
 /// has changed its settings.
 ///
 /// An app that draws with the GPU itself tells its swapchain there: `chain.frameStream.displayRateHz = display.refreshHz`.
 public class Display {
+	/// Identifier of this display (for targeting a window with `window.on(display)`), or empty for the default display.
+	public const string id;
 	const State<f64> rate;
 	const State<f64> pixels;
+	/// Physical hinge or fold rectangle in logical window coordinates, or null on a flat display.
+	const State<Rect?> fold;
 	private const State<i64> time = State(0);
 	private i64 shownAt = 0;
 
-	Display(f64 refreshHz, State<f64> pixels) {
+	Display(f64 refreshHz, State<f64> pixels, string id = "", Rect? hinge = null) {
+		self.id = id;
 		self.rate = State(refreshHz);
 		self.pixels = pixels;
+		self.fold = State<Rect?>(hinge);
+	}
+
+	/// Creates a display descriptor with `id` (e.g. a secondary monitor or foldable display) for targeting with `window.on(display)`.
+	public static Display named(string id, f64 refreshHz = 60.0, f64 scale = 1.0, Rect? hinge = null) {
+		return Display(refreshHz, State(scale), id, hinge);
 	}
 
 	/// How many pictures it shows a second.
@@ -22,6 +34,16 @@ public class Display {
 
 	/// How many of its pixels are as wide as a point.
 	public f64 scale { get => self.pixels.value; }
+
+	/// Physical hinge/fold area that nothing important should cover, or null on a flat screen. A binding that reads it follows changes.
+	public Rect? hinge { get => self.fold.value; }
+
+	/// Updates the physical hinge/fold rectangle (called by a backend or test when folding state changes).
+	public void setHinge(Rect? hinge) {
+		if (self.fold.peek() != hinge) {
+			self.fold.value = hinge;
+		}
+	}
 
 	/// When a person will see the picture that is made now, on the clock of `Clock.monotonicNanos`. A binding that reads it runs for
 	/// every picture, and the window rests only when none does. So read it only while something moves:
@@ -32,6 +54,9 @@ public class Display {
 			return self.shownAt;
 		}
 	}
+
+	/// Last known presentation timestamp without subscribing the current binding to every refresh.
+	public i64 seenAtNow { get => self.shownAt; }
 
 	/// Whether something in the window of `bindings` needs the time of every picture.
 	bool isTimed(Bindings bindings) {

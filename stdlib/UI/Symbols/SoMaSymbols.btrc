@@ -52,6 +52,8 @@ public class SoMaSymbols extends OwnSymbols {
 				return Symbol("M10 3a7 7 0 1 0 0 14a7 7 0 1 0 0-14ZM10 8.9v5", "M10 5.9a.8.8 0 1 1 0 1.6a.8.8 0 1 1 0-1.6Z");
 			case IconKind.ChevronRight:
 				return Symbol("M8 5.5l4.5 4.5L8 14.5");
+			case IconKind.ChevronLeft:
+				return Symbol("M12 5.5l-4.5 4.5L12 14.5");
 			case IconKind.ChevronDown:
 				return Symbol("M5.5 8l4.5 4.5L14.5 8");
 			case IconKind.ChevronUpDown:
@@ -66,6 +68,12 @@ public class SoMaSymbols extends OwnSymbols {
 				return Symbol("M10 3a7 7 0 1 0 0 14a7 7 0 1 0 0-14ZM10 8.2a1.8 1.8 0 1 0 0 3.6a1.8 1.8 0 1 0 0-3.6Z");
 			case IconKind.Playlist:
 				return Symbol("M3 5.5h14M3 10h8M3 14.5h6M13.5 13.1a1.7 1.7 0 1 0 0 3.4a1.7 1.7 0 1 0 0-3.4ZM15.2 14.8V9l2.3.9");
+			case IconKind.Chat:
+				return Symbol("M4 4.5h12a1.5 1.5 0 0 1 1.5 1.5v7a1.5 1.5 0 0 1-1.5 1.5H8.5l-3.5 2.5v-2.5H4A1.5 1.5 0 0 1 2.5 13V6A1.5 1.5 0 0 1 4 4.5Z");
+			case IconKind.Sparkles:
+				return Symbol("M9.5 4 11 8.5 15.5 10 11 11.5 9.5 16 8 11.5 3.5 10 8 8.5ZM15 4l.5 1.5 1.5.5-1.5.5-.5 1.5-.5-1.5-1.5-.5 1.5-.5Z");
+			case IconKind.Send:
+				return Symbol("M16.5 4 3.5 9.5l5.5 2L16.5 4ZM16.5 4l-5.5 12.5-2-5");
 			default:
 				return super.symbolOf(icon, isFilled, size);
 		}

@@ -1,0 +1,58 @@
+//! Locale-aware parameter and unit formatting tests (`textIn` and `Parameter.textFor`).
+
+import Library.Commands.{Commands, Parameter};
+import Library.Core.Math.ParameterRange;
+import Library.Testing.Expect;
+
+@test void defaultTextInStaysUnlocalizedForBackwardCompatibility() {
+	Expect.equal(textIn(Unit.None, 1234.5), "1234.5");
+	Expect.equal(textIn(Unit.None, 42.0), "42");
+	Expect.equal(textIn(Unit.Percent, 0.8), "80%");
+	Expect.equal(textIn(Unit.Decibels, -6.5), "-6.5 dB");
+	Expect.equal(textIn(Unit.Decibels, 0.0), "0 dB");
+	Expect.equal(textIn(Unit.Hertz, 440.0), "440 Hz");
+	Expect.equal(textIn(Unit.Hertz, 1250.0), "1.25 kHz");
+	Expect.equal(textIn(Unit.Seconds, 0.25), "0.25 s");
+	Expect.equal(textIn(Unit.Degrees, 180.0), "180°");
+}
+
+@test void localeTextInFormatsDecimalsGroupingAndPercentPerLocale() {
+	// en-US
+	Expect.equal(textIn(Unit.None, 1234.5, "en-US"), "1,234.5");
+	Expect.equal(textIn(Unit.Percent, 0.75, "en-US"), "75%");
+	Expect.equal(textIn(Unit.Decibels, -6.5, "en-US"), "-6.5 dB");
+	Expect.equal(textIn(Unit.Hertz, 1500.0, "en-US"), "1.5 kHz");
+	Expect.equal(textIn(Unit.Seconds, 1.25, "en-US"), "1.25 s");
+	Expect.equal(textIn(Unit.Degrees, 1080.0, "en-US"), "1,080°");
+
+	// de-DE (comma decimal, dot grouping, nbsp before %)
+	Expect.equal(textIn(Unit.None, 1234.5, "de-DE"), "1.234,5");
+	Expect.equal(textIn(Unit.Percent, 0.75, "de-DE"), "75\u{00a0}%");
+	Expect.equal(textIn(Unit.Decibels, -6.5, "de-DE"), "-6,5 dB");
+	Expect.equal(textIn(Unit.Hertz, 1500.0, "de-DE"), "1,5 kHz");
+	Expect.equal(textIn(Unit.Seconds, 1.25, "de-DE"), "1,25 s");
+	Expect.equal(textIn(Unit.Degrees, 1080.0, "de-DE"), "1.080°");
+
+	// de-CH (dot decimal, apostrophe grouping, nbsp before %)
+	Expect.equal(textIn(Unit.None, 1234.5, "de-CH"), "1'234.5");
+	Expect.equal(textIn(Unit.Percent, 0.75, "de-CH"), "75\u{00a0}%");
+	Expect.equal(textIn(Unit.Decibels, -6.5, "de-CH"), "-6.5 dB");
+	Expect.equal(textIn(Unit.Hertz, 1500.0, "de-CH"), "1.5 kHz");
+
+	// fr-FR (comma decimal, narrow nbsp grouping and before %)
+	Expect.equal(textIn(Unit.None, 1234.5, "fr-FR"), "1\u{202f}234,5");
+	Expect.equal(textIn(Unit.Percent, 0.75, "fr-FR"), "75\u{202f}%");
+	Expect.equal(textIn(Unit.Decibels, -6.5, "fr-FR"), "-6,5 dB");
+
+	// tr-TR (leading %)
+	Expect.equal(textIn(Unit.Percent, 0.5, "tr-TR"), "%50");
+}
+
+@test void parameterTextForUsesLocale() {
+	Commands commands = Commands();
+	Parameter gain = commands.number("track.gain", "Gain", -3.5, -24.0, 12.0, Unit.Decibels);
+	Expect.equal(gain.text, "-3.5 dB");
+	Expect.equal(gain.textFor("de-DE"), "-3,5 dB");
+	Expect.equal(gain.textFor("de-CH"), "-3.5 dB");
+	Expect.equal(gain.textFor("fr-FR"), "-3,5 dB");
+}

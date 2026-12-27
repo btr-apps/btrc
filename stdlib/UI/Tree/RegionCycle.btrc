@@ -1,0 +1,361 @@
+//! RegionCycle: F6 / Shift+F6 cycling across window regions (toolbar -> sidebar -> content -> inspector -> custom).
+
+import Library.Core.Collections.Handle;
+import Library.UI.Backends.UIBackend;
+import Library.UI.ControlCatalog;
+import Library.UI.Input.{HeldKeys, Keymap, RawInput};
+import Library.UI.Inspection;
+import Library.UI.Layout.LayoutFrame;
+import Library.UI.Question;
+import Library.UI.Tree.{BackNavigation, ControlHost, FieldParts, FocusScopes, FormParts, GamepadFocus, Landmarks, NodeHandlers, NodeStorage, OptionParts, Popovers, RunningApp, Session, ViewTree, ViewportScroll};
+import Library.UI.View.View;
+
+/// Major landmark region of a window visited by F6 / Shift+F6.
+public enum WindowRegion : u8 { None = 0, Toolbar = 1, Sidebar = 2, Content = 3, Inspector = 4, Custom = 5 }
+
+struct RegionStop {
+	const Handle<View> region;
+	const Handle<View> firstFocus;
+	const i64 order;
+}
+
+/// Rank ordering regions as toolbar -> sidebar -> content -> inspector -> custom.
+@inline @noThrow i64 regionRank(WindowRegion kind) {
+	switch (kind) {
+		case WindowRegion.Toolbar:
+			return 0;
+		case WindowRegion.Sidebar:
+			return 1;
+		case WindowRegion.Content:
+			return 2;
+		case WindowRegion.Inspector:
+			return 3;
+		case WindowRegion.Custom:
+			return 4;
+		case WindowRegion.None:
+			return 5;
+	}
+}
+
+/// The region kind of `node`: `Toolbar` by control kind, an explicit region on its handlers, or `Custom` for landmarks/`.region(...)`/`Places`.
+WindowRegion regionOf(ControlHost host, Handle<View> node) {
+	if (host.tree.kindOf(node) == ControlKind.Toolbar) {
+		return WindowRegion.Toolbar;
+	}
+	WindowRegion own = host.handlers[node].region || WindowRegion.None;
+	if (own != WindowRegion.None) {
+		return own;
+	}
+	return isLandmark(host.tree, node) ? WindowRegion.Custom : WindowRegion.None;
+}
+
+/// First focusable node inside `region` (excluding descendants inside a nested region), or none.
+Handle<View> firstStopInRegion(ControlHost host, Handle<View> region) {
+	ViewTree tree = host.tree;
+	NodeStorage nodes = tree.storage;
+	i64 end = tree.slotOf(region) || -1;
+	i64 slot = end >= 0 ? nodes.firstChildren[end] : -1;
+	while (slot >= 0) {
+		Handle<View> node = tree.handleAtSlot(slot);
+		if (regionOf(host, node) != WindowRegion.None) {
+			// Skip into next sibling rather than descending into a nested region.
+			i64 skip = nodes.nextSiblings[slot];
+			while (skip < 0 && slot != end) {
+				slot = nodes.parentSlots[slot];
+				if (slot == end) {
+					break;
+				}
+				skip = nodes.nextSiblings[slot];
+			}
+			slot = slot == end ? -1 : skip;
+			continue;
+		}
+		if (host.isInteractable(node) && controlIsFocusable(tree.kindOf(node))) {
+			return node;
+		}
+		i64 next = nodes.firstChildren[slot];
+		while (next < 0 && slot != end) {
+			next = nodes.nextSiblings[slot];
+			slot = nodes.parentSlots[slot];
+		}
+		slot = slot == end ? -1 : next;
+	}
+	return Handle();
+}
+
+/// Moves keyboard focus to the next (`step = 1`, F6) or previous (`step = -1`, Shift+F6) window region that has a focusable control.
+bool cycleRegion(ControlHost host, i64 step) {
+	if (host.hasDialog) {
+		return false;
+	}
+	LayoutFrame painted = host.layout.frame;
+	Vector<RegionStop> stops = [];
+	for (i64 i = 0; i < painted.visibleNodeCount; i += 1) {
+		Handle<View> node = host.tree.handleAtSlot(painted.topoSlotAt(i));
+		WindowRegion kind = regionOf(host, node);
+		if (kind == WindowRegion.None || !host.isInteractable(node)) {
+			continue;
+		}
+		Handle<View> target = firstStopInRegion(host, node);
+		if (!target.isNone) {
+			stops.push(RegionStop(node, target, regionRank(kind) * 100000 + i));
+		}
+	}
+	if (stops.isEmpty) {
+		return false;
+	}
+	stops.sortBy((a, b) => a.order < b.order ? -1 : a.order > b.order ? 1 : 0);
+	Handle<View> focused = host.focusedHandle;
+	i64 current = -1;
+	for (i64 i = 0; i < stops.length; i += 1) {
+		if (!focused.isNone && FocusScopes.isIn(host.tree, focused, stops[i].region)) {
+			current = i;
+		}
+	}
+	i64 next = current < 0 ? (step > 0 ? 0 : stops.length - 1) : (current + step + stops.length) % stops.length;
+	Handle<View> target = stops[next].firstFocus;
+	if (!host.setFocus(target)) {
+		return false;
+	}
+	if (!host.tree.isFocusMarked) {
+		host.tree.isFocusMarked = true;
+		i64? slot = host.tree.slotOf(target);
+		if (slot != null) {
+			host.tree.markDirtySlot(slot, PROP_BIT_FOCUSED);
+		}
+	}
+	return true;
+}
+
+/// Enables or disables direct input capture for `handle` and notifies `IUICapture` on the backend if implemented.
+void setInputCapture(ControlHost host, Handle<View> handle, bool active) {
+	Handle<View> next = active && host.tree.isValid(handle) ? handle : Handle();
+	if (next == host.inputCaptureNode && (active || next.isNone)) {
+		return;
+	}
+	host.inputCaptureNode = next;
+	(host.backend as IUICapture?)?.capture(next, !next.isNone, !next.isNone);
+}
+
+/// Delivers `event` to the view currently capturing raw input in `host`, returning whether it was consumed.
+bool sendCapturedInput(ControlHost host, InputEvent event) {
+	Handle<View> cap = host.inputCaptureNode;
+	if (cap.isNone || !host.isInteractable(cap)) {
+		return false;
+	}
+	@ui Function<void(InputEvent)>? handler = host.handlers[cap].rawInput;
+	if (handler == null) {
+		return false;
+	}
+	handler(event);
+	return true;
+}
+
+/// Cycles the active tab (`PickerStyle.Tabs` segmented control) by `step` (+1 next, -1 previous), wrapping around.
+bool cycleTabs(ControlHost host, i64 step) {
+	if (host.hasDialog) {
+		return false;
+	}
+	LayoutFrame painted = host.layout.frame;
+	ViewTree tree = host.tree;
+	Handle<View> focused = host.focusedHandle;
+	Handle<View> firstTabs = Handle();
+	Handle<View> nearTabs = Handle();
+	for (i64 i = 0; i < painted.visibleNodeCount; i += 1) {
+		Handle<View> node = tree.handleAtSlot(painted.topoSlotAt(i));
+		if (tree.kindOf(node) != ControlKind.SegmentedControl || !host.isInteractable(node) || !isTabs(tree, node)) {
+			continue;
+		}
+		if (tree.optionsOf(node).length < 2) {
+			continue;
+		}
+		if (firstTabs.isNone) {
+			firstTabs = node;
+		}
+		if (!focused.isNone && FocusScopes.isIn(tree, focused, tree.parentOf(node))) {
+			nearTabs = node;
+		}
+	}
+	Handle<View> target = !nearTabs.isNone ? nearTabs : firstTabs;
+	if (target.isNone) {
+		return false;
+	}
+	i64 count = tree.optionsOf(target).length;
+	i64 cur = Math.clamp(tree.selectedIndexOf(target), 0, count - 1);
+	i64 next = (cur + step + count) % count;
+	return host.dispatchSelect(target, next);
+}
+
+/// Handles platform default key outcomes (window close, quit, minimize, settings, full screen, tabs, back/forward, refresh)
+/// when no explicit app command or role claimed the chord.
+bool handleDefaultKey(UISession session, KeyDispatchOutcome outcome, KeyChord pressed) {
+	switch (outcome) {
+		case KeyDispatchOutcome.CloseWindow:
+			RunningApp? app = session.app;
+			if (app != null) {
+				app.closeSession(session);
+			} else {
+				session.backend.closeWindow();
+			}
+			return true;
+		case KeyDispatchOutcome.QuitApp:
+			RunningApp? app = session.app;
+			if (app != null) {
+				app.requestQuit();
+			} else {
+				requestAppQuit();
+			}
+			return true;
+		case KeyDispatchOutcome.MinimizeWindow:
+			IUIWindowProperties? props = session.backend as IUIWindowProperties?;
+			if (props != null) {
+				props.minimize();
+				return true;
+			}
+			return session.host.dispatchKey(pressed);
+		case KeyDispatchOutcome.OpenSettings:
+			return session.app?.focusSettings() == true || session.host.dispatchKey(pressed);
+		case KeyDispatchOutcome.ToggleFullScreen:
+			if (session.app?.toggleFullScreen(session) == true) {
+				return true;
+			}
+			IUIWindowProperties? props = session.backend as IUIWindowProperties?;
+			if (props != null) {
+				props.setFullScreen(!props.isFullScreen);
+				return true;
+			}
+			return session.host.dispatchKey(pressed);
+		case KeyDispatchOutcome.PrevTab:
+			return cycleTabs(session.host, -1) || session.host.dispatchKey(pressed);
+		case KeyDispatchOutcome.NextTab:
+			return cycleTabs(session.host, 1) || session.host.dispatchKey(pressed);
+		case KeyDispatchOutcome.NavigateBack:
+			return session.host.dispatchKey(pressed) || session.host.back.dispatch(session, BackPhase.End, 1.0);
+		case KeyDispatchOutcome.NavigateForward:
+			return session.host.dispatchKey(pressed);
+		case KeyDispatchOutcome.Refresh:
+			session.host.dispatchKey(pressed);
+			session.askForFrame();
+			return true;
+		default:
+			return false;
+	}
+}
+
+/// Gives a key to the focused node, bubbling through ancestors to the nearest dialog, popover, or window.
+/// When a dialog is open without a focused child control (or focused on the dialog itself), dispatches to the dialog and its content.
+bool dispatchKeyOn(ControlHost host, KeyChord pressed) {
+	Handle<View> at = host.focusedHandle;
+	while (!at.isNone && host.tree.isValid(at)) {
+		if (host.giveKey(at, pressed)) {
+			return true;
+		}
+		ControlKind kind = host.tree.kindOf(at);
+		if (kind == ControlKind.Dialog || kind == ControlKind.Popover || kind == ControlKind.Window) {
+			if (kind == ControlKind.Dialog) {
+				break;
+			}
+			return false;
+		}
+		at = host.tree.parentOf(at);
+	}
+	Handle<View> dialog = host.focus.dialog;
+	if (!dialog.isNone && host.tree.isValid(dialog)) {
+		Handle<View> inner = host.tree.firstChildOf(dialog);
+		return host.giveKey(dialog, pressed) || !inner.isNone && host.giveKey(inner, pressed);
+	}
+	return false;
+}
+
+/// Cancels what a person is doing in `session`, as Escape / Cmd+. does.
+bool cancelSession(UISession session) {
+	if (session.pointing.cancel()) {
+		return true;
+	}
+	if (session.host.focus.isSystemAsking) {
+		return session.question?.leave() == true;
+	}
+	if (clearSuggestionsIfOpen(session.host, session.host.focusedHandle)) {
+		return true;
+	}
+	session.host.focus.follow(session.host);
+	Handle<View> focused = session.host.focusedHandle;
+	if (session.host.tree.isValid(focused) && session.host.tree.kindOf(focused) == ControlKind.SearchField && !session.host.tree.textOf(focused).isEmpty) {
+		session.host.dispatchSetText(focused, "");
+		session.host.endTextEditing();
+		return true;
+	}
+	bool isInFront = session.host.focus.isInFront(session.host, session.host.editedNode) || hasDismissibleAncestor(session.host, session.host.editedNode);
+	Handle<View> field = session.host.editedNode;
+	bool isArea = session.host.tree.isValid(field) && session.host.tree.kindOf(field) == ControlKind.TextArea;
+	bool edited = isArea ? session.host.endTextEditing() : session.host.cancelTextEditing();
+	if (edited && !isInFront || session.host.focus.dismiss(session.host) || dismissFocusedAncestor(session.host) || edited) {
+		return true;
+	}
+	return cancelLocalMode(session.host);
+}
+
+/// Clicks or submits the focused control in `session`, as Space and Return do.
+bool activateSessionFocus(UISession session, bool isFromArea = false) {
+	if (session.host.focus.isSystemAsking) {
+		Question? question = session.question;
+		i64? usual = question != null ? question.usualPlace : null;
+		return question != null && usual != null && question.answer(usual);
+	}
+	Handle<View> focused = session.host.focusedHandle;
+	if (focused.isNone) {
+		return false;
+	}
+	ControlKind kind = session.host.tree.kindOf(focused);
+	if (controlIsTyped(kind)) {
+		if (isFromArea != (kind == ControlKind.TextArea)) {
+			return false;
+		}
+		if (acceptHighlightedSuggestion(session.host, focused)) {
+			return true;
+		}
+		bool isEnded = session.host.endTextEditing();
+		return submitFrom(session.host, focused) || isEnded;
+	}
+	bool clicks = kind == ControlKind.Button || kind == ControlKind.Switch || kind == ControlKind.Disclosure || kind == ControlKind.Canvas || kind == ControlKind.Stage || kind == ControlKind.Video || kind == ControlKind.ColorField;
+	if (clicks && session.host.dispatchClick(focused)) {
+		return true;
+	}
+	return submitFrom(session.host, focused);
+}
+
+/// Dispatches `pressed` through raw input capture, keymap bindings, region/landmark cycling, and platform defaults.
+bool dispatchSessionKey(UISession session, KeyChord pressed) {
+	session.useCommands();
+	session.host.focus.beginInput();
+	if (sendCapturedInput(session.host, InputEvent.KeyDown(pressed))) {
+		return true;
+	}
+	Handle<View> focused = session.host.focusedHandle;
+	ControlKind focusedKind = !focused.isNone && session.host.tree.isValid(focused) ? session.host.tree.kindOf(focused) : ControlKind.Grid;
+	bool spaceActivates = !focused.isNone && session.host.tree.showsFocus(focused) && (focusedKind == ControlKind.Button || focusedKind == ControlKind.Switch || focusedKind == ControlKind.Disclosure);
+	KeyDispatchOutcome outcome = session.keymap.press(pressed, session.commands, session.isAppleShortcuts, session.host.hasDialog, spaceActivates);
+	switch (outcome) {
+		case KeyDispatchOutcome.FocusNext:
+			return !session.host.focusNext().isNone;
+		case KeyDispatchOutcome.FocusPrev:
+			return !session.host.focusPrev().isNone;
+		case KeyDispatchOutcome.FocusNextRegion:
+			return cycleRegion(session.host, 1) || cycleLandmark(session.host, false);
+		case KeyDispatchOutcome.FocusPrevRegion:
+			return cycleRegion(session.host, -1) || cycleLandmark(session.host, true);
+		case KeyDispatchOutcome.Cancel:
+			return session.cancel();
+		case KeyDispatchOutcome.Activate:
+			return session.activateFocused() || session.host.dispatchKey(pressed);
+		case KeyDispatchOutcome.Unhandled:
+			KeyChord? submit = KeyChord.parse("Primary+Return");
+			bool submits = submit != null && pressed == submit;
+			bool plainArrow = pressed.move != MoveKey.None && pressed.held(session.isAppleShortcuts) == HeldKeys();
+			return session.host.dispatchKey(pressed) || submits && session.activateFocused(true) || scrollFocusedByKey(session, pressed) || plainArrow && session.host.focus.moveByArrow(session.host, pressed.move);
+		case KeyDispatchOutcome.Command, KeyDispatchOutcome.Undo, KeyDispatchOutcome.Redo:
+			return true;
+		default:
+			return handleDefaultKey(session, outcome, pressed);
+	}
+}

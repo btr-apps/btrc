@@ -10,6 +10,8 @@ import Library.UI.Backends.SoftwarePainter;
 import Library.UI.BitmapFont;
 import Library.UI.Backends.UIBackend;
 import Library.UI.ControlCatalog;
+import Library.UI.{IconCatalog, IconDrawing};
+import Library.UI.Input.Cursor;
 import Library.UI.Inspection;
 import Library.UI.Layout.{FormLook, LayoutEngine, LayoutFrame, TextMeasurer, ViewLook};
 import Library.UI.MaterialCatalog;
@@ -19,10 +21,13 @@ import Library.UI.{Person, Theme, ThemeCatalog};
 import Library.UI.Services.Links;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.FieldParts;
+import Library.UI.Tree.FormParts;
 import Library.UI.Tree.NodeStorage;
 import Library.UI.Tree.HitTest;
+import Library.UI.Tree.OptionParts;
 import Library.UI.Tree.Session;
-import Library.UI.Tree.{AreaParts, TextParts, ValueText};
+import Library.UI.Tree.{AreaParts, CanvasParts, TextParts, ValueText};
+import Library.UI.View.ImageFit;
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.{Canvas, View};
 
@@ -31,10 +36,19 @@ const f64 SECTION_RADIUS = 10.0;
 /// What a password field shows for a password, however long that is.
 const string HIDDEN_DOTS = "********";
 const f64 ROW_LINE_INSET = 10.0;
+const i64 MOST_DRAWN_ICONS = 64;
+
+/// A cached rasterized vector icon for `DrawnUIBackend` so steady-state frames allocate nothing.
+struct DrawnIconCache {
+	const IconKind icon;
+	const i64 side;
+	const Color ink;
+	const Image image;
+}
 
 /// Draws every control itself, on the CPU and only when somebody asks for a picture. The same tree gives the same pixels on every
 /// system, so tests and screenshots of windows without a display use it.
-public class DrawnUIBackend implements IUIBackend, IFrameCapture {
+public class DrawnUIBackend implements IUIBackend, IFrameCapture, IUICapture, IUIWindowProperties, IUIAnnouncements, IUICursors {
 	/// Logical viewport width.
 	public i64 logicalWidth { get; private set; }
 	/// Logical viewport height.
@@ -48,6 +62,7 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 	/// Draws into the caller's frame during a capture, and holds one unused pixel otherwise.
 	SoftwarePainter painter;
 	Image idleSurface;
+	private const Vector<DrawnIconCache> iconCache = [];
 	ViewTree? boundTree = null;
 	LayoutEngine? boundLayout = null;
 	private Motions? boundMotions = null;
@@ -57,9 +72,67 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 	public i64 propUpdateCount { get; private set; } = 0;
 	/// How often the session has asked for a frame.
 	public i64 askedFrameCount { get; private set; } = 0;
+	/// Input capture state recorded through `IUICapture`.
+	public Handle<View> capturedInputNode { get; private set; } = Handle();
+	public bool capturedKeys { get; private set; } = false;
+	public bool capturedPointer { get; private set; } = false;
+	/// Window properties recorded through `IUIWindowProperties`.
+	public Size windowMinSize { get; private set; } = Size();
+	public bool windowFullScreen { get; private set; } = false;
+	public bool windowAbove { get; private set; } = false;
+	public bool windowQuiet { get; private set; } = false;
+	public bool windowPrivate { get; private set; } = false;
+	public string windowFile { get; private set; } = "";
+	public bool windowEdited { get; private set; } = false;
+	public bool windowMinimized { get; private set; } = false;
+	public bool windowClosed { get; private set; } = false;
+	/// Live announcements sent to screen readers through this backend.
+	public const Vector<string> announcements = [];
+	/// Active pointer cursor requested by the session.
+	public Cursor activeCursor { get; private set; } = Cursor.Default;
+	/// Width below which popovers become bottom sheets in tests (`0.0` keeps floating popovers at any width).
+	public f64 sheetsBelow = 0.0;
+
+	public bool isFullScreen { get => self.windowFullScreen; }
+
+	public void capture(Handle<View> handle, bool keys, bool pointer) {
+		self.capturedInputNode = keys || pointer ? handle : Handle();
+		self.capturedKeys = keys;
+		self.capturedPointer = pointer;
+	}
+
+	public void setMinSize(Size minSize) {
+		self.windowMinSize = minSize;
+	}
+
+	public void setFullScreen(bool isFullScreen) {
+		self.windowFullScreen = isFullScreen;
+	}
+
+	public void setAbove(bool isAbove) {
+		self.windowAbove = isAbove;
+	}
+
+	public void setQuiet(bool isQuiet) {
+		self.windowQuiet = isQuiet;
+	}
+
+	public void setPrivate(bool isPrivate) {
+		self.windowPrivate = isPrivate;
+	}
+
+	public void setRepresentedFile(string path, bool isEdited) {
+		self.windowFile = path;
+		self.windowEdited = isEdited;
+	}
+
+	public void minimize() {
+		self.windowMinimized = true;
+	}
 
 	/// Creates a deterministic SDF UI backend at logical `(width, height)` and display `backingScale`.
-	public DrawnUIBackend(i64 width = 640, i64 height = 400, ThemeMode theme = ThemeMode.Dark, f64 backingScale = 1.0) {
+	public DrawnUIBackend(i64 width = 640, i64 height = 400, ThemeMode theme = ThemeMode.Dark, f64 backingScale = 1.0, f64 sheetsBelow = 0.0) {
+		self.sheetsBelow = sheetsBelow;
 		i64 maxDim = i64(UI_MAX_SURFACE_DIM);
 		if (width < 1 || height < 1 || width > maxDim || height > maxDim) {
 			throw InvalidArgumentError(f"DrawnUIBackend logical dimensions must be in 1..{UI_MAX_SURFACE_DIM}");
@@ -94,7 +167,7 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 	}
 
 	public FormLook formLook { get => desktopFormLook(); }
-	public ViewLook viewLook { get => ViewLook(rowMargin = 12.0); }
+	public ViewLook viewLook { get => ViewLook(rowMargin = 12.0, sheetsBelow = self.sheetsBelow); }
 	/// A test and an image have nobody who has chosen anything. A test can set it, and calls `session.followPerson()` then.
 	public Person person { get; set; } = Person();
 
@@ -143,6 +216,16 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 		self.height = ph;
 	}
 
+	public void announce(string text, AnnouncementPriority _priority = AnnouncementPriority.Polite) {
+		if (!text.isEmpty) {
+			self.announcements.push(text);
+		}
+	}
+
+	public void setCursor(Cursor cursor) {
+		self.activeCursor = cursor;
+	}
+
 	public void createNativeNode(Handle<View> handle, ControlKind kind) {}
 	public void destroyNativeNode(Handle<View> handle) {}
 	public void attachChild(Handle<View> parent, Handle<View> child) {}
@@ -154,7 +237,9 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 
 	public void showWindow() {}
 
-	public void closeWindow() {}
+	public void closeWindow() {
+		self.windowClosed = true;
+	}
 
 	/// Nobody shows its pictures by itself, so it only counts.
 	@noThrow public void askForFrame() {
@@ -185,6 +270,31 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 		}
 	}
 
+	/// Returns a cached antialiased SDF picture for `icon` at `side` physical pixels in `ink`.
+	private Image iconPicture(IconKind icon, i64 side, Color ink) {
+		i64 px = Math.max(1, side);
+		for cached in self.iconCache {
+			if (cached.icon == icon && cached.side == px && cached.ink == ink) {
+				return cached.image;
+			}
+		}
+		if (self.iconCache.length >= MOST_DRAWN_ICONS) {
+			self.iconCache.removeAt(0);
+		}
+		Image made = iconImage(icon, px, ink);
+		self.iconCache.push(DrawnIconCache(icon, px, ink, made));
+		return made;
+	}
+
+	/// Draws `icon` inside logical `area` in `ink` at opacity `op`.
+	private void drawIcon(IconKind icon, Rect area, Color ink, f64 op) {
+		if (icon == IconKind.None || area.width <= 0.0 || area.height <= 0.0) {
+			return;
+		}
+		i64 side = Math.max(1, i64(Math.ceil(Math.min(area.width, area.height) * self.backingScale)));
+		self.painter.picture(self.iconPicture(icon, side, ink), area, ImageFit.Stretch, 0.0, Color.transparent, Color.transparent, 0.0, op);
+	}
+
 	/// Draws one node. `share` is the opacity of all that it's in.
 	private void renderNode(ViewTree tree, Handle<View> handle, f64 x, f64 y, f64 w, f64 h, f64 share) {
 		SoftwarePainter painter = self.painter;
@@ -204,16 +314,19 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 		Color? customFg = tree.foregroundOf(handle);
 		Color? customBdr = tree.borderColorOf(handle);
 		Color fgColor = customFg || ink;
-		Color borderColor = tree.isFocused(handle) ? acc : (customBdr || bdr);
-		f64 borderW = tree.isFocused(handle) ? 2.0 : tree.borderWidthOf(handle);
-		f64 rad = tree.cornerRadiusOf(handle);
+		bool isInvalid = !wrongOf(tree, handle).isEmpty;
+		Color borderColor = isInvalid ? self.colorOf(Ink.Danger) : (tree.isFocused(handle) ? acc : (customBdr || bdr));
+		f64 borderW = isInvalid || tree.isFocused(handle) ? 2.0 : tree.borderWidthOf(handle);
+		bool isRTL = self.person.direction == Direction.RightToLeft;
+		f64 rawRad = tree.cornerRadiusOf(handle);
+		f64 rad = clampCornerRadius(rawRad, w, h);
 		f64 inset = textInsetOf(kind);
 		MaterialKind mat = tree.materialOf(handle);
 
 		if (kind == ControlKind.Window) {
 			Color bg = customBg || canv;
 			painter.box(Rect(x, y, w, h), 0.0, bg, borderColor, 0.0, op);
-		} else if (kind == ControlKind.Surface || kind == ControlKind.Toolbar || kind == ControlKind.Popover || kind == ControlKind.Dialog) {
+		} else if (kind == ControlKind.Surface || kind == ControlKind.Toolbar || kind == ControlKind.Popover || kind == ControlKind.Dialog || kind == ControlKind.Notice) {
 			Color matBase = mat != MaterialKind.None ? materialTint(self.themeMode, mat) : (kind == ControlKind.Surface ? surf : elev);
 			Color fill = customBg || matBase;
 			Color matBdr = mat != MaterialKind.None ? materialBorder(self.themeMode, mat) : borderColor;
@@ -223,28 +336,58 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 		} else if (kind == ControlKind.Button) {
 			Color btnBg = customBg || (tree.isDestructive(handle) ? self.colorOf(Ink.Danger) : acc);
 			Color btnInk = customFg || accInk;
-			painter.box(Rect(x, y, w, h), rad, btnBg, borderColor, borderW, op);
 			string lbl = tree.titleOf(handle);
 			if (lbl.isEmpty) {
 				lbl = tree.textOf(handle);
 			}
-			painter.text(lbl, x + inset, y + Math.max(2.0, (h - f64(BITMAP_FONT_HEIGHT)) * 0.5), w - 2.0 * inset, btnInk, op);
+			IconKind ic = tree.iconOf(handle);
+			bool isIconOnly = ic != IconKind.None && lbl.isEmpty;
+			f64 btnRad = isIconOnly && rawRad == DEFAULT_CORNER_RADIUS ? Math.min(w, h) * 0.5 : rad;
+			painter.box(Rect(x, y, w, h), btnRad, btnBg, borderColor, borderW, op);
+			if (isIconOnly) {
+				f64 side = Math.min(16.0, Math.max(8.0, Math.min(w, h) * 0.55));
+				self.drawIcon(ic, Rect(x + (w - side) * 0.5, y + (h - side) * 0.5, side, side), btnInk, op);
+			} else if (ic != IconKind.None) {
+				f64 side = Math.min(14.0, Math.max(8.0, h * 0.5));
+				f64 textW = f64(UTF8.codePointCount(lbl) * BITMAP_FONT_ADVANCE);
+				f64 total = side + 4.0 + textW;
+				f64 startX = x + Math.max(inset, (w - total) * 0.5);
+				self.drawIcon(ic, Rect(startX, y + (h - side) * 0.5, side, side), btnInk, op);
+				painter.text(lbl, startX + side + 4.0, y + Math.max(2.0, (h - f64(BITMAP_FONT_HEIGHT)) * 0.5), Math.max(0.0, x + w - inset - (startX + side + 4.0)), btnInk, op);
+			} else {
+				painter.text(lbl, x + inset, y + Math.max(2.0, (h - f64(BITMAP_FONT_HEIGHT)) * 0.5), w - 2.0 * inset, btnInk, op);
+			}
 		} else if (kind == ControlKind.Disclosure) {
-			painter.text(tree.isChecked(handle) ? "v" : ">", x + Math.max(0.0, (w - f64(BITMAP_FONT_WIDTH)) * 0.5), y + Math.max(0.0, (h - f64(BITMAP_FONT_HEIGHT)) * 0.5), w, customFg || self.colorOf(Ink.TextSecondary), op);
+			string arrow = tree.isChecked(handle) ? "v" : (isRTL ? "<" : ">");
+			painter.text(arrow, x + Math.max(0.0, (w - f64(BITMAP_FONT_WIDTH)) * 0.5), y + Math.max(0.0, (h - f64(BITMAP_FONT_HEIGHT)) * 0.5), w, customFg || self.colorOf(Ink.TextSecondary), op);
 		} else if (kind == ControlKind.Switch) {
 			bool on = tree.isChecked(handle);
-			Color track = on ? acc : elev;
+			bool mixed = isMixed(tree, handle);
+			if (toggleStyleOf(tree, handle) == ToggleStyle.Check) {
+				f64 side = Math.min(w, h);
+				f64 bx = isRTL ? (x + w - side) : x;
+				f64 by = y + (h - side) * 0.5;
+				Color boxBg = on || mixed ? acc : elev;
+				painter.box(Rect(bx, by, side, side), 4.0, boxBg, on || mixed ? acc : borderColor, 1.5, op);
+				if (mixed) {
+					painter.box(Rect(bx + 5.0, by + side * 0.5 - 1.0, Math.max(2.0, side - 10.0), 2.0), 1.0, accInk, accInk, 0.0, op);
+				} else if (on) {
+					painter.text("v", bx + Math.max(0.0, (side - f64(BITMAP_FONT_WIDTH)) * 0.5), by + Math.max(0.0, (side - f64(BITMAP_FONT_HEIGHT)) * 0.5), side, accInk, op);
+				}
+				return;
+			}
+			Color track = on || mixed ? acc : elev;
 			painter.box(Rect(x, y, w, h), h * 0.5, track, borderColor, 1.0, op);
 			f64 knobSz = Math.max(4.0, h - 6.0);
-			f64 knobX = on ? (x + w - knobSz - 3.0) : (x + 3.0);
+			f64 knobX = mixed ? (x + (w - knobSz) * 0.5) : ((on != isRTL) ? (x + w - knobSz - 3.0) : (x + 3.0));
 			painter.box(Rect(knobX, y + 3.0, knobSz, knobSz), knobSz * 0.5, accInk, borderColor, 0.0, op);
-		} else if (kind == ControlKind.Slider) {
+		} else if (kind == ControlKind.Slider || kind == ControlKind.RangeSlider) {
 			f64 lo = tree.minValueOf(handle);
 			f64 hi = tree.maxValueOf(handle);
 			f64 span = hi - lo;
 			f64 delta = tree.valueOf(handle) - lo;
 			f64 norm = (Math.isFinite(span) && span > 0.0 && Math.isFinite(delta)) ? Math.clamp(delta / span, 0.0, 1.0) : 0.0;
-			if (isKnob(tree, handle)) {
+			if (kind == ControlKind.Slider && isKnob(tree, handle)) {
 				f64 radius = Math.max(0.0, Math.min(w, h) * 0.5 - 1.0);
 				Point center = Point(x + w * 0.5, y + h * 0.5);
 				painter.box(Rect(center.x - radius, center.y - radius, 2.0 * radius, 2.0 * radius), radius, elev, borderColor, 1.0, op);
@@ -255,16 +398,34 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 				return;
 			}
 			f64 trackY = y + h * 0.5 - 3.0;
-			painter.box(Rect(x + 4.0, trackY, Math.max(0.0, w - 8.0), 6.0), 3.0, elev, borderColor, 1.0, op);
-			painter.box(Rect(x + 4.0, trackY, Math.max(0.0, (w - 8.0) * norm), 6.0), 3.0, acc, acc, 0.0, op);
-			f64 thumbX = x + 4.0 + Math.max(0.0, (w - 16.0) * norm);
+			f64 trackW = Math.max(0.0, w - 8.0);
+			painter.box(Rect(x + 4.0, trackY, trackW, 6.0), 3.0, elev, borderColor, 1.0, op);
+			if (kind == ControlKind.RangeSlider) {
+				f64 hiVal = highValueOf(tree, handle) - lo;
+				f64 normHi = (Math.isFinite(span) && span > 0.0 && Math.isFinite(hiVal)) ? Math.clamp(hiVal / span, norm, 1.0) : norm;
+				f64 a = isRTL ? 1.0 - normHi : norm;
+				f64 b = isRTL ? 1.0 - norm : normHi;
+				painter.box(Rect(x + 4.0 + trackW * a, trackY, Math.max(0.0, trackW * (b - a)), 6.0), 3.0, acc, acc, 0.0, op);
+				f64 t1 = x + 4.0 + Math.max(0.0, (w - 16.0) * a);
+				f64 t2 = x + 4.0 + Math.max(0.0, (w - 16.0) * b);
+				painter.box(Rect(t1, y + h * 0.5 - 6.0, 12.0, 12.0), 6.0, accInk, acc, 1.5, op);
+				painter.box(Rect(t2, y + h * 0.5 - 6.0, 12.0, 12.0), 6.0, accInk, acc, 1.5, op);
+				return;
+			}
+			f64 fillW = trackW * norm;
+			f64 fillX = isRTL ? (x + 4.0 + trackW - fillW) : (x + 4.0);
+			painter.box(Rect(fillX, trackY, Math.max(0.0, fillW), 6.0), 3.0, acc, acc, 0.0, op);
+			f64 thumbPos = isRTL ? 1.0 - norm : norm;
+			f64 thumbX = x + 4.0 + Math.max(0.0, (w - 16.0) * thumbPos);
 			painter.box(Rect(thumbX, y + h * 0.5 - 6.0, 12.0, 12.0), 6.0, accInk, acc, 1.5, op);
 		} else if (kind == ControlKind.ProgressIndicator) {
 			f64 frac = Math.clamp(tree.progressOf(handle), 0.0, 1.0);
 			painter.box(Rect(x, y, w, h), h * 0.5, elev, borderColor, 1.0, op);
 			// A piece in the middle says that something goes on. A theme moves it.
 			bool isGoingOn = isEndless(tree, handle);
-			painter.box(Rect(isGoingOn ? x + w * 0.35 : x, y, w * (isGoingOn ? 0.3 : frac), h), h * 0.5, acc, acc, 0.0, op);
+			f64 fillW = w * (isGoingOn ? 0.3 : frac);
+			f64 fillX = isGoingOn ? x + w * 0.35 : (isRTL ? x + w - fillW : x);
+			painter.box(Rect(fillX, y, fillW, h), h * 0.5, acc, acc, 0.0, op);
 		} else if (kind == ControlKind.LevelIndicator) {
 			f64 lo = tree.minValueOf(handle);
 			f64 hi = tree.maxValueOf(handle);
@@ -274,8 +435,46 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 			if (Math.isFinite(span) && span > 0.0 && Math.isFinite(val) && (lo != 0.0 || hi != 1.0 || val != 0.0)) {
 				frac = Math.clamp((val - lo) / span, 0.0, 1.0);
 			}
+			var (warns, critical) = levelMarksOf(tree, handle);
+			Color levelFill = frac >= critical ? self.colorOf(Ink.Danger) : frac >= warns ? self.colorOf(Ink.Warning) : acc;
 			painter.box(Rect(x, y, w, h), h * 0.5, elev, borderColor, 1.0, op);
-			painter.box(Rect(x, y, w * frac, h), h * 0.5, acc, acc, 0.0, op);
+			f64 fillW = w * frac;
+			painter.box(Rect(isRTL ? x + w - fillW : x, y, fillW, h), h * 0.5, levelFill, levelFill, 0.0, op);
+		} else if (kind == ControlKind.ColorField) {
+			painter.box(Rect(x, y, w, h), rad, customBg || elev, borderColor, Math.max(1.0, borderW), op);
+			f64 swatch = Math.max(8.0, h - 8.0);
+			f64 sx = isRTL ? (x + w - swatch - 4.0) : (x + 4.0);
+			painter.box(Rect(sx, y + 4.0, swatch, swatch), 3.0, swatchColorOf(tree, handle), borderColor, 1.0, op);
+			f64 tx = isRTL ? x + 6.0 : sx + swatch + 6.0;
+			painter.text(tree.textOf(handle), tx, y + Math.max(2.0, (h - f64(BITMAP_FONT_HEIGHT)) * 0.5), Math.max(0.0, w - swatch - 14.0), fgColor, op);
+		} else if (kind == ControlKind.NumberField) {
+			painter.box(Rect(x, y, w, h), rad, customBg || elev, borderColor, Math.max(1.0, borderW), op);
+			f64 stepW = w > 52.0 ? 22.0 : 0.0;
+			if (stepW > 0.0) {
+				f64 minusX = isRTL ? x + stepW : x + w - 2.0 * stepW;
+				f64 plusX = isRTL ? x : x + w - stepW;
+				painter.box(Rect(minusX, y + 2.0, stepW - 2.0, Math.max(4.0, h - 4.0)), 3.0, surf, borderColor, 1.0, op);
+				painter.box(Rect(plusX, y + 2.0, stepW - 2.0, Math.max(4.0, h - 4.0)), 3.0, surf, borderColor, 1.0, op);
+				painter.text("-", minusX + 6.0, y + Math.max(2.0, (h - f64(BITMAP_FONT_HEIGHT)) * 0.5), stepW, fgColor, op);
+				painter.text("+", plusX + 6.0, y + Math.max(2.0, (h - f64(BITMAP_FONT_HEIGHT)) * 0.5), stepW, fgColor, op);
+			}
+			f64 textX = isRTL ? x + 2.0 * stepW + inset : x + inset;
+			painter.text(tree.textOf(handle), textX, y + Math.max(2.0, (h - f64(BITMAP_FONT_HEIGHT)) * 0.5), Math.max(0.0, w - 2.0 * stepW - 2.0 * inset), fgColor, op);
+		} else if (kind == ControlKind.SegmentedControl && isChoiceList(tree, handle)) {
+			Vector<string> options = tree.optionsOf(handle);
+			i64 chosen = tree.selectedIndexOf(handle);
+			f64 rowH = options.isEmpty ? h : h / f64(options.length);
+			for (i64 i = 0; i < options.length; i += 1) {
+				f64 ry = y + f64(i) * rowH;
+				f64 radioX = isRTL ? (x + w - 18.0) : (x + 4.0);
+				f64 radioY = ry + (rowH - 14.0) * 0.5;
+				painter.box(Rect(radioX, radioY, 14.0, 14.0), 7.0, elev, i == chosen ? acc : borderColor, 1.5, op);
+				if (i == chosen) {
+					painter.box(Rect(radioX + 4.0, radioY + 4.0, 6.0, 6.0), 3.0, acc, acc, 0.0, op);
+				}
+				f64 tx = isRTL ? x + 4.0 : x + 24.0;
+				painter.text(options[i], tx, ry + Math.max(2.0, (rowH - f64(BITMAP_FONT_HEIGHT)) * 0.5), Math.max(0.0, w - 28.0), fgColor, op);
+			}
 		} else if (kind == ControlKind.TextArea) {
 			painter.box(Rect(x, y, w, h), rad, customBg || elev, borderColor, Math.max(1.0, borderW), op);
 			string text = measuredText(tree.storage, tree.requireSlot(handle));
@@ -284,7 +483,42 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 			Rect inside = Rect(x + around.left, y + around.top, Math.max(0.0, w - around.horizontal), Math.max(0.0, h - around.vertical));
 			i64 most = i64(tree.maxValueOf(handle));
 			painter.paragraph(text.isEmpty ? tree.placeholderOf(handle) : text, tree.fontOf(handle).size, most, inside, text.isEmpty ? self.colorOf(Ink.TextSecondary) : fgColor, op, textAlignOf(tree, handle) || TextAlign.Start, true);
-		} else if (controlIsTyped(kind) || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl) {
+		} else if (kind == ControlKind.SegmentedControl) {
+			Color fieldBg = customBg || elev;
+			f64 segRad = isTabs(tree, handle) ? Math.min(w, h) * 0.5 : rad;
+			painter.box(Rect(x, y, w, h), segRad, fieldBg, borderColor, Math.max(1.0, borderW), op);
+			Vector<string> opts = tree.optionsOf(handle);
+			if (opts.isEmpty) {
+				painter.text(tree.titleOf(handle), x + inset, y + Math.max(2.0, (h - f64(BITMAP_FONT_HEIGHT)) * 0.5), w - 2.0 * inset, fgColor, op);
+			} else {
+				i64 sel = tree.selectedIndexOf(handle);
+				f64 pad = 2.0;
+				f64 segW = Math.max(1.0, (w - 2.0 * pad) / f64(opts.length));
+				f64 segH = Math.max(1.0, h - 2.0 * pad);
+				f64 pillRad = Math.max(0.0, segRad - pad);
+				for (i64 i = 0; i < opts.length; i += 1) {
+					f64 sx = x + pad + f64(i) * segW;
+					bool isSel = i == sel;
+					if (isSel) {
+						painter.box(Rect(sx, y + pad, segW, segH), pillRad, acc, acc, 0.0, op);
+					}
+					Color segInk = isSel ? accInk : fgColor;
+					string opt = opts[i];
+					IconKind segIc = optionIconOf(tree, handle, i);
+					f64 textW = f64(UTF8.codePointCount(opt) * BITMAP_FONT_ADVANCE);
+					f64 icSide = segIc != IconKind.None ? Math.min(14.0, Math.max(8.0, segH * 0.55)) : 0.0;
+					f64 icGap = segIc != IconKind.None && !opt.isEmpty ? 4.0 : 0.0;
+					f64 total = icSide + icGap + textW;
+					f64 startX = sx + Math.max(2.0, (segW - total) * 0.5);
+					if (segIc != IconKind.None) {
+						self.drawIcon(segIc, Rect(startX, y + pad + (segH - icSide) * 0.5, icSide, icSide), segInk, op);
+					}
+					if (!opt.isEmpty) {
+						painter.text(opt, startX + icSide + icGap, y + Math.max(2.0, (h - f64(BITMAP_FONT_HEIGHT)) * 0.5), Math.max(0.0, sx + segW - 2.0 - (startX + icSide + icGap)), segInk, op);
+					}
+				}
+			}
+		} else if (controlIsTyped(kind) || kind == ControlKind.Picker) {
 			Color fieldBg = customBg || elev;
 			painter.box(Rect(x, y, w, h), rad, fieldBg, borderColor, Math.max(1.0, borderW), op);
 			// It draws no more of a password than that there is one.
@@ -303,16 +537,22 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 				txt = tree.titleOf(handle);
 			}
 			painter.paragraph(txt, tree.fontOf(handle).size, tree.mostLinesOf(handle), Rect(x + inset, y, w - 2.0 * inset, h), fgColor, op, textAlignOf(tree, handle) || TextAlign.Start);
-		} else if (kind == ControlKind.Canvas || kind == ControlKind.Image) {
+		} else if (kind == ControlKind.Canvas || kind == ControlKind.Image || kind == ControlKind.Stage || kind == ControlKind.Video) {
 			Canvas? drawing = kind == ControlKind.Canvas ? tree.drawingOf(handle) : null;
 			Image? attachedImg = tree.imageOf(handle);
 			if (drawing != null) {
 				if (customBg != null) {
 					painter.box(Rect(x, y, w, h), rad, customBg, borderColor, borderW, op);
 				}
-				painter.shapes(drawing, Rect(x, y, w, h), self.themeMode, op);
+				painter.shapesWith(drawing, Rect(x, y, w, h), (ink) => self.colorOf(ink), op);
 			} else if (attachedImg != null) {
-				painter.picture(attachedImg, Rect(x, y, w, h), tree.imageFitOf(handle), rad, customBg || Color(0, 0, 0, 0), borderColor, borderW, op);
+				painter.picture(attachedImg, Rect(x, y, w, h), kind == ControlKind.Image ? tree.imageFitOf(handle) : ImageFit.Stretch, rad, customBg || Color(0, 0, 0, 0), borderColor, borderW, op);
+			} else if (kind == ControlKind.Image && tree.iconOf(handle) != IconKind.None) {
+				if (customBg != null) {
+					painter.box(Rect(x, y, w, h), rad, customBg, borderColor, borderW, op);
+				}
+				f64 side = Math.min(w, h);
+				self.drawIcon(tree.iconOf(handle), Rect(x + (w - side) * 0.5, y + (h - side) * 0.5, side, side), fgColor, op);
 			} else {
 				Color cBg = customBg || surf;
 				painter.box(Rect(x, y, w, h), rad, cBg, borderColor, Math.max(1.0, borderW), op);

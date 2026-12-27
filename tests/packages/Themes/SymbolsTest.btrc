@@ -39,6 +39,14 @@ void checkAll(string name, SymbolSet set) {
 	Expect.isTrue(space.outline.isEmpty);
 }
 
+f64 meanX(GlyphOutline outline) {
+	f64 sum = 0.0;
+	for point in outline.points {
+		sum += f64(point.x);
+	}
+	return outline.points.isEmpty ? 0.5 : sum / f64(outline.points.length);
+}
+
 @test void everyThemeDrawsEveryIcon() {
 	checkAll("own", OwnSymbols());
 	checkAll("SoMa", SoMaSymbols());
@@ -47,4 +55,38 @@ void checkAll(string name, SymbolSet set) {
 	checkAll("Lucide", LucideSymbols());
 	checkAll("Material", MaterialSymbols());
 	checkAll("Spectrum", SpectrumSymbols());
+}
+
+@test void chevronLeftDiffersFromChevronRightAndMirrorsInRtl() {
+	Vector<(string, SymbolSet)> sets = [
+		("own", OwnSymbols()),
+		("SoMa", SoMaSymbols()),
+		("Design District", DesignDistrictSymbols()),
+		("Fluent", FluentSymbols()),
+		("Lucide", LucideSymbols()),
+		("Material", MaterialSymbols()),
+		("Spectrum", SpectrumSymbols()),
+	];
+	GlyphSpace leftSpace = GlyphSpace();
+	GlyphSpace rightSpace = GlyphSpace();
+	GlyphSpace rtlSpace = GlyphSpace();
+	for each in sets {
+		var (name, set) = each;
+		IGlyphShapes ltr = set.shapesFor(SymbolForm(16.0, 16.0, 1.5, false, false));
+		IGlyphShapes rtl = set.shapesFor(SymbolForm(16.0, 16.0, 1.5, false, true));
+		leftSpace.outline.clear();
+		rightSpace.outline.clear();
+		rtlSpace.outline.clear();
+		ltr.outlineOf(i64(IconKind.ChevronLeft), leftSpace);
+		ltr.outlineOf(i64(IconKind.ChevronRight), rightSpace);
+		rtl.outlineOf(i64(IconKind.ChevronLeft), rtlSpace);
+		Expect.isFalse(leftSpace.outline.isEmpty, f"{name} ChevronLeft non-empty");
+		// Horizontally mirrored geometry: LTR ChevronLeft mirrors LTR ChevronRight around 0.5 and matches it in RTL.
+		f64 lx = meanX(leftSpace.outline);
+		f64 rx = meanX(rightSpace.outline);
+		f64 rtlLx = meanX(rtlSpace.outline);
+		Expect.isTrue(Math.abs(lx - rx) > 0.02, f"{name} ChevronLeft ({lx}) differs from ChevronRight ({rx})");
+		Expect.isTrue(Math.abs((lx + rx) - 1.0) < 0.05, f"{name} ChevronLeft ({lx}) mirrors ChevronRight ({rx})");
+		Expect.isTrue(Math.abs(rtlLx - rx) < 0.05, f"{name} RTL ChevronLeft ({rtlLx}) matches LTR ChevronRight ({rx})");
+	}
 }

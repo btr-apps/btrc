@@ -1,0 +1,232 @@
+//! SoftwarePath: zero-allocation CPU rasterizer for vector paths (lines, quadratic and cubic curves, stroked or filled)
+//! and linear-gradient paints on `SoftwarePainter`.
+
+import Library.Geometry.{Point, Rect};
+import Library.Image.{Color, Image};
+import Library.UI.Backends.{RoundedBox, SoftwarePainter};
+import Library.UI.View.{Canvas, Paint};
+
+/// Sub-rows per pixel for vertical antialiasing of filled paths.
+const i64 FILL_SAMPLES = 4;
+
+/// Distance from `p` to the finite line segment `(a, b)`, and the closest parameter `t` in `[0, 1]`.
+@inline @realtime f64 distanceToSegment(Point p, Point a, Point b) {
+	f64 dx = b.x - a.x;
+	f64 dy = b.y - a.y;
+	f64 len2 = dx * dx + dy * dy;
+	f64 t = len2 > 0.0 ? Math.clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) / len2, 0.0, 1.0) : 0.0;
+	return Math.hypot(p.x - (a.x + dx * t), p.y - (a.y + dy * t));
+}
+
+/// Reusable scratch buffers for stroking and filling `Canvas` paths and gradients with zero per-frame allocations.
+class SoftwarePath {
+	private const Vector<Point> points = [];
+	private const Vector<i64> ends = [];
+	private const Vector<f64> xs = [];
+	private const Vector<i32> dirs = [];
+	private const Vector<f64> rowCov = [];
+
+	SoftwarePath() {}
+
+	/// Draws a rounded box or outline painted with `paint` (supporting linear gradients per pixel).
+	@realtime void boxPainted(Image surface, f64 scale, PixelClip clip, Rect at, f64 radius, Paint paint, Color primary, f64 borderWidth, bool isFill, f64 opacity) {
+		if (at.isEmpty || !(opacity > 0.0)) {
+			return;
+		}
+		RoundedBox box = RoundedBox(at.x, at.y, at.width, at.height, radius, borderWidth, scale, clip.left, clip.top, clip.right, clip.bottom);
+		f64 invW = at.width > 0.0 ? 1.0 / at.width : 0.0;
+		f64 invH = at.height > 0.0 ? 1.0 / at.height : 0.0;
+		for (i64 y = box.top; y < box.bottom; y += 1) {
+			BoxRow row = box.rowAt(y);
+			f64 v = ((f64(y) + 0.5) / scale - at.y) * invH;
+			for (i64 x = row.start; x < row.end; x += 1) {
+				f64 distance = x >= row.runStart && x < row.runEnd ? row.distance : box.distanceAt(x, row.below);
+				if (!isFill && !box.isBorder(distance)) {
+					continue;
+				}
+				f64 u = ((f64(x) + 0.5) / scale - at.x) * invW;
+				Color color = paint.sample(primary, u, v);
+				surface.blendRun(x, y, 1, color, box.coverage(distance) * opacity);
+			}
+		}
+	}
+
+	/// Draws a straight line painted with `paint`.
+	@realtime void linePainted(Image surface, f64 scale, PixelClip clip, Point from, Point to, f64 width, Paint paint, Color primary, f64 opacity) {
+		f64 length = Math.hypot(to.x - from.x, to.y - from.y);
+		if (!Math.isFinite(length) || !(length > 0.0) || !(width > 0.0) || !(opacity > 0.0)) {
+			return;
+		}
+		f64 half = width * 0.5;
+		f64 pad = half + 1.0 / scale;
+		f64 minX = Math.min(from.x, to.x) - pad;
+		f64 minY = Math.min(from.y, to.y) - pad;
+		f64 spanX = Math.abs(to.x - from.x) + 2.0 * pad;
+		f64 spanY = Math.abs(to.y - from.y) + 2.0 * pad;
+		PixelClip seen = clip.within(Rect(minX, minY, spanX, spanY), scale);
+		f64 invX = Math.abs(to.x - from.x) > 0.0001 ? 1.0 / (to.x - from.x) : 0.0;
+		f64 invY = Math.abs(to.y - from.y) > 0.0001 ? 1.0 / (to.y - from.y) : 0.0;
+		for (i64 y = seen.top; y < seen.bottom; y += 1) {
+			f64 py = (f64(y) + 0.5) / scale;
+			f64 v = invY != 0.0 ? Math.clamp((py - from.y) * invY, 0.0, 1.0) : 0.5;
+			for (i64 x = seen.left; x < seen.right; x += 1) {
+				f64 px = (f64(x) + 0.5) / scale;
+				f64 dist = distanceToSegment(Point(px, py), from, to) - half;
+				f64 cov = Math.clamp(0.5 - dist * scale, 0.0, 1.0);
+				if (cov > 0.0) {
+					f64 u = invX != 0.0 ? Math.clamp((px - from.x) * invX, 0.0, 1.0) : 0.5;
+					surface.blendRun(x, y, 1, paint.sample(primary, u, v), cov * opacity);
+				}
+			}
+		}
+	}
+
+	/// Strokes or fills `span` of `canvas` shifted by `shift` into `surface`.
+	void drawPath(Image surface, f64 scale, PixelClip clip, Canvas canvas, PathSpan span, Point shift, f64 width, Paint paint, Color primary, f64 opacity) {
+		if (!(opacity > 0.0)) {
+			return;
+		}
+		flattenPath(canvas, span, shift, self.points, self.ends, Math.max(0.1, 0.25 / Math.max(1.0, scale)));
+		if (self.points.length < 2) {
+			return;
+		}
+		f64 minX = self.points[0].x;
+		f64 maxX = minX;
+		f64 minY = self.points[0].y;
+		f64 maxY = minY;
+		for pt in self.points {
+			minX = Math.min(minX, pt.x);
+			maxX = Math.max(maxX, pt.x);
+			minY = Math.min(minY, pt.y);
+			maxY = Math.max(maxY, pt.y);
+		}
+		Rect bounds = Rect(minX, minY, maxX - minX, maxY - minY);
+		if (span.filled) {
+			self.fillFlattened(surface, scale, clip, bounds, paint, primary, opacity);
+		} else if (width > 0.0) {
+			self.strokeFlattened(surface, scale, clip, bounds, width, paint, primary, opacity);
+		}
+	}
+
+	/// Antialiased stroke using minimum distance across all flattened segments (clean round joins, no double-alpha seams).
+	private void strokeFlattened(Image surface, f64 scale, PixelClip clip, Rect bounds, f64 width, Paint paint, Color primary, f64 opacity) {
+		f64 half = width * 0.5;
+		f64 pad = half + 1.0 / scale;
+		PixelClip seen = clip.within(Rect(bounds.x - pad, bounds.y - pad, bounds.width + 2.0 * pad, bounds.height + 2.0 * pad), scale);
+		if (seen.isEmpty) {
+			return;
+		}
+		f64 invW = bounds.width > 0.0 ? 1.0 / bounds.width : 0.0;
+		f64 invH = bounds.height > 0.0 ? 1.0 / bounds.height : 0.0;
+		for (i64 y = seen.top; y < seen.bottom; y += 1) {
+			f64 py = (f64(y) + 0.5) / scale;
+			f64 v = (py - bounds.y) * invH;
+			for (i64 x = seen.left; x < seen.right; x += 1) {
+				f64 px = (f64(x) + 0.5) / scale;
+				Point p = Point(px, py);
+				f64 best = 1.0e9;
+				i64 start = 0;
+				for end in self.ends {
+					for (i64 i = start; i + 1 < end; i += 1) {
+						f64 d = distanceToSegment(p, self.points[i], self.points[i + 1]);
+						if (d < best) {
+							best = d;
+						}
+					}
+					start = end;
+				}
+				f64 cov = Math.clamp(0.5 - (best - half) * scale, 0.0, 1.0);
+				if (cov > 0.0) {
+					f64 u = (px - bounds.x) * invW;
+					surface.blendRun(x, y, 1, paint.sample(primary, u, v), cov * opacity);
+				}
+			}
+		}
+	}
+
+	/// Non-zero winding fill rasterizer with vertical sub-row supersampling and exact horizontal edge coverage.
+	private void fillFlattened(Image surface, f64 scale, PixelClip clip, Rect bounds, Paint paint, Color primary, f64 opacity) {
+		PixelClip seen = clip.within(bounds, scale);
+		if (seen.isEmpty) {
+			return;
+		}
+		i64 spanW = seen.right - seen.left;
+		if (self.rowCov.length < spanW) {
+			self.rowCov.resize(spanW, 0.0);
+		}
+		f64 invW = bounds.width > 0.0 ? 1.0 / bounds.width : 0.0;
+		f64 invH = bounds.height > 0.0 ? 1.0 / bounds.height : 0.0;
+		f64 invSamples = 1.0 / f64(FILL_SAMPLES);
+		for (i64 y = seen.top; y < seen.bottom; y += 1) {
+			for (i64 k = 0; k < spanW; k += 1) {
+				self.rowCov[k] = 0.0;
+			}
+			for (i64 s = 0; s < FILL_SAMPLES; s += 1) {
+				f64 sy = (f64(y) + (f64(s) + 0.5) * invSamples) / scale;
+				self.collectCrossings(sy);
+				if (self.xs.length < 2) {
+					continue;
+				}
+				i32 winding = 0;
+				for (i64 i = 0; i + 1 < self.xs.length; i += 1) {
+					winding += self.dirs[i];
+					if (winding != 0) {
+						self.accumulateSpan(seen.left, seen.right, self.xs[i] * scale, self.xs[i + 1] * scale);
+					}
+				}
+			}
+			f64 v = ((f64(y) + 0.5) / scale - bounds.y) * invH;
+			for (i64 k = 0; k < spanW; k += 1) {
+				f64 cov = Math.clamp(self.rowCov[k] * invSamples, 0.0, 1.0);
+				if (cov > 0.0) {
+					i64 x = seen.left + k;
+					f64 u = ((f64(x) + 0.5) / scale - bounds.x) * invW;
+					surface.blendRun(x, y, 1, paint.sample(primary, u, v), cov * opacity);
+				}
+			}
+		}
+	}
+
+	private void accumulateSpan(i64 leftClip, i64 rightClip, f64 x0, f64 x1) {
+		if (x1 <= x0) {
+			return;
+		}
+		i64 first = Math.max(leftClip, i64(Math.floor(x0)));
+		i64 last = Math.min(rightClip, i64(Math.ceil(x1)));
+		for (i64 x = first; x < last; x += 1) {
+			f64 cov = Math.min(x1, f64(x + 1)) - Math.max(x0, f64(x));
+			if (cov > 0.0) {
+				self.rowCov[x - leftClip] += cov;
+			}
+		}
+	}
+
+	private void collectCrossings(f64 sy) {
+		self.xs.clear();
+		self.dirs.clear();
+		i64 start = 0;
+		for end in self.ends {
+			if (end - start >= 2) {
+				for (i64 i = start; i < end; i += 1) {
+					Point a = self.points[i];
+					Point b = self.points[i + 1 < end ? i + 1 : start];
+					if ((a.y <= sy && b.y > sy) || (b.y <= sy && a.y > sy)) {
+						f64 cx = a.x + (sy - a.y) * (b.x - a.x) / (b.y - a.y);
+						i32 dir = b.y > a.y ? 1 : -1;
+						i64 at = self.xs.length;
+						self.xs.push(cx);
+						self.dirs.push(dir);
+						while (at > 0 && self.xs[at - 1] > cx) {
+							self.xs[at] = self.xs[at - 1];
+							self.dirs[at] = self.dirs[at - 1];
+							at -= 1;
+						}
+						self.xs[at] = cx;
+						self.dirs[at] = dir;
+					}
+				}
+			}
+			start = end;
+		}
+	}
+}

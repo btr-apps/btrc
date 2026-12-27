@@ -18,12 +18,25 @@ public class SystemLook {
 	/// What the system gives a view that says nothing, for one that isn't a binding.
 	ViewLook viewNow { get; private set; }
 	/// What the person had chosen in the system when the backend was asked last.
-	Person person { get; private set; }
+	private Person systemPerson;
+	/// Optional direction override set by the UI driver or tests.
+	Direction? directionOverride = null;
+
+	public Person person {
+		get {
+			Direction? dir = self.directionOverride;
+			if (dir == null || dir == self.systemPerson.direction) {
+				return self.systemPerson;
+			}
+			Person p = self.systemPerson;
+			return Person(p.moreContrast, p.lessMotion, p.lessTransparency, p.boldText, p.shapesBesideColors, p.marksOnSwitches, p.invertedColors, p.opensWithOneTap, dir, p.locale, p.textSize);
+		}
+	}
 
 	SystemLook(IUIBackend backend, ThemeMode theme) {
 		self.backend = backend;
 		self.viewNow = backend.viewLook;
-		self.person = backend.person;
+		self.systemPerson = backend.person;
 		self.theme = State(theme);
 	}
 
@@ -71,7 +84,7 @@ public class SystemLook {
 
 	/// Asks the backend again what the person has chosen.
 	void askPerson() {
-		self.person = self.backend.person;
+		self.systemPerson = self.backend.person;
 	}
 
 	/// Lets everything that has read the look read it again.

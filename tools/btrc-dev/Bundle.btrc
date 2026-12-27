@@ -6,7 +6,7 @@ import Library.Core.Bytes.Bytes;
 import Library.Core.Data.{JSON, JSONNode, TOML};
 import Library.Crypto.SHA256;
 import Library.System.{Directory, File, Path};
-import LinuxApp.LinuxFolder;
+import LinuxApp.{DebianPackage, LinuxFolder, LinuxProgram};
 import WindowsApp.WindowsFolder;
 
 /// The name under which a page asks for its program.
@@ -145,8 +145,8 @@ struct PackedApp {
 	const string folder;
 	/// What is left to do before the system starts it, or "".
 	const string left = "";
-	/// The same as one file, or "" where nobody gives an app on like that.
-	const string archive = "";
+	/// The same as one file, in each form in which people give an app on.
+	const Vector<string> archives = [];
 }
 
 /// Makes an app in the folder `out` from `program` and the `libraries` beside it, or returns null if their system runs them as they are.
@@ -164,13 +164,25 @@ PackedApp? packApp(AppFacts app, string program, Vector<string> libraries, strin
 	if (Bytes.readU32BE(made, 0) == ELF) {
 		writeLinuxApp(app, program, libraries, folder);
 		string archive = f"{folder}.tar.gz";
+		LinuxProgram about = LinuxProgram(made, program);
 		string left = f"To have the app among those of the desktop, unpack {archive} into ~/.local with tar's --strip-components=1. Or start bin/{Path.fileName(program)} in its folder, wherever that is.";
-		return PackedApp(folder, left, archive);
+		left += about.libraryVersion.isEmpty ? "" : f" It needs glibc {about.libraryVersion} or a newer one.";
+		left += about.isOfNix ? " NixOS starts it only with nix-ld." : "";
+		if (about.processor.isEmpty) {
+			return PackedApp(folder, left, [archive]);
+		}
+		string debian = f"{folder}.deb";
+		left += f" On Debian and Ubuntu, install {debian} with apt.";
+		Vector<string> unknown = writeDebianPackage(app, folder, debian);
+		if (!unknown.isEmpty) {
+			left += f" It doesn't tell apt that the app needs {string.join(unknown, ", ")}, since btrc doesn't know the packages.";
+		}
+		return PackedApp(folder, left, [archive, debian]);
 	}
 	if (Bytes.readU16BE(made, 0) == WINDOWS) {
 		string named = Path.join(out, folderNameOf(app));
 		writeWindowsApp(app, program, libraries, named);
-		return PackedApp(named, archive = f"{named}.zip");
+		return PackedApp(named, archives = [f"{named}.zip"]);
 	}
 	return null;
 }
@@ -197,8 +209,8 @@ public string writeBundle(JSONNode built, string package, string profile, string
 	}
 	if (packed != null) {
 		sources = [];
-		if (!packed.archive.isEmpty) {
-			files.push(describe(Path.fileName(packed.archive), File.readBytes(packed.archive)));
+		for archive in packed.archives {
+			files.push(describe(Path.fileName(archive), File.readBytes(archive)));
 		}
 		for entry in Directory.walk(packed.folder) {
 			if (entry.isFile) {

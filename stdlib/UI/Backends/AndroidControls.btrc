@@ -10,6 +10,7 @@ import Library.UI.Backends.{AndroidAccessibility, AndroidIcons, AndroidLook, And
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.Inspection;
+import Library.UI.Layout.ViewLook;
 import Library.UI.MaterialCatalog;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.{NodeStorage, TextParts, ValueText, ViewTree};
@@ -108,13 +109,13 @@ AndroidView makePlainControl(ControlKind kind, AndroidLook look) {
 			AndroidView button = Button_new(context);
 			TextView_setAllCaps(button, false);
 			return button;
-		case ControlKind.TextField:
+		case ControlKind.TextField, ControlKind.NumberField, ControlKind.DateField, ControlKind.ColorField:
 			return makeField(look, false);
 		case ControlKind.SearchField:
 			return makeField(look, true);
 		case ControlKind.PasswordField, ControlKind.TextArea:
 			throw InvalidArgumentError("this backend has no such field yet");
-		case ControlKind.Slider:
+		case ControlKind.Slider, ControlKind.RangeSlider:
 			AndroidView slider = SeekBar_new(context);
 			ProgressBar_setMax(slider, SLIDER_STEPS);
 			// By itself a slider goes on by a twentieth with an arrow key.
@@ -143,7 +144,7 @@ AndroidView makePlainControl(ControlKind kind, AndroidLook look) {
 			return bar;
 		case ControlKind.Image:
 			return View_new(context);
-		case ControlKind.Window, ControlKind.Viewport, ControlKind.Grid, ControlKind.Surface, ControlKind.Toolbar, ControlKind.Popover, ControlKind.Dialog, ControlKind.Canvas, ControlKind.WebView, ControlKind.Form, ControlKind.Section, ControlKind.Row:
+		case ControlKind.Window, ControlKind.Viewport, ControlKind.Grid, ControlKind.Surface, ControlKind.Toolbar, ControlKind.Popover, ControlKind.Dialog, ControlKind.Canvas, ControlKind.Stage, ControlKind.Video, ControlKind.WebView, ControlKind.Form, ControlKind.Section, ControlKind.Row, ControlKind.Pages, ControlKind.Places, ControlKind.Notice:
 			AndroidView group = FrameLayout_new(context);
 			ViewGroup_setClipChildren(group, kind == ControlKind.Viewport);
 			Color? card = kind == ControlKind.Row || kind == ControlKind.Section ? look.card : null;
@@ -451,9 +452,14 @@ void showProps(ViewTree tree, Handle<View> handle, ControlKind kind, AndroidView
 	if ((dirty & PROP_BIT_ENABLED) != 0 && isUsedControl(kind)) {
 		View_setEnabled(view, tree.isEnabled(handle));
 	}
-	if ((dirty & (PROP_BIT_ARIA_LABEL | PROP_BIT_TITLE)) != 0 && kind != ControlKind.Window) {
+	if ((dirty & (PROP_BIT_ARIA_LABEL | PROP_BIT_TITLE | PROP_BIT_ICON)) != 0 && kind != ControlKind.Window) {
+		string spoken = spokenNameOf(kind, tree.ariaLabelOf(handle), tree.titleOf(handle));
 		// TalkBack would read the name of a field in place of its text, so it hears that from `describe`, as the name of a row's arrow.
-		View_setContentDescription(view, isTextControl(kind) ? "" : spokenNameOf(kind, tree.ariaLabelOf(handle), tree.titleOf(handle)));
+		View_setContentDescription(view, isTextControl(kind) ? "" : spoken);
+		if (kind == ControlKind.Button) {
+			bool isIconOnly = tree.iconOf(handle) != IconKind.None && shownTitle(tree, handle).isEmpty;
+			View_setTooltipText(view, isIconOnly ? spoken : "");
+		}
 	}
 	switch (kind) {
 		case ControlKind.Label, ControlKind.TextField, ControlKind.SearchField:
@@ -499,7 +505,7 @@ void showProps(ViewTree tree, Handle<View> handle, ControlKind kind, AndroidView
 			if ((dirty & (PROP_BIT_MIN_VALUE | PROP_BIT_MAX_VALUE | PROP_BIT_VALUE | PROP_BIT_PROGRESS)) != 0) {
 				showLevel(tree, handle, view, look, dirty);
 			}
-		case ControlKind.Window, ControlKind.Viewport, ControlKind.Grid, ControlKind.Surface, ControlKind.Toolbar, ControlKind.Popover, ControlKind.Dialog, ControlKind.Canvas, ControlKind.WebView, ControlKind.Image, ControlKind.Form, ControlKind.Section, ControlKind.Row, ControlKind.PasswordField, ControlKind.TextArea:
+		case ControlKind.Window, ControlKind.Viewport, ControlKind.Grid, ControlKind.Surface, ControlKind.Toolbar, ControlKind.Popover, ControlKind.Dialog, ControlKind.Canvas, ControlKind.Stage, ControlKind.Video, ControlKind.WebView, ControlKind.Image, ControlKind.Form, ControlKind.Section, ControlKind.Row, ControlKind.PasswordField, ControlKind.TextArea, ControlKind.Pages, ControlKind.Places, ControlKind.Notice, ControlKind.NumberField, ControlKind.DateField, ControlKind.ColorField, ControlKind.RangeSlider:
 			break;
 	}
 	if ((dirty & (PROP_BIT_BACKGROUND | PROP_BIT_CORNER_RADIUS | PROP_BIT_BORDER_WIDTH | PROP_BIT_BORDER_COLOR | PROP_BIT_MATERIAL)) != 0) {
@@ -528,16 +534,17 @@ void showFocusLine(AndroidView group, AndroidLook look, bool isShown) {
 }
 
 /// Shows the color, the round corners, the border and the shadow of a view.
-void showBox(ViewTree tree, Handle<View> handle, ControlKind kind, AndroidView view, AndroidLook look) {
+void showBox(ViewTree tree, Handle<View> handle, ControlKind kind, AndroidView view, AndroidLook look, Size size = Size()) {
 	bool isOver = kind == ControlKind.Popover || kind == ControlKind.Dialog;
 	Color? fill = tree.backgroundOf(handle);
 	if (fill == null && tree.materialOf(handle) != MaterialKind.None) {
 		fill = look.colorOf(isOver ? Ink.Elevated : Ink.Surface);
 	}
 	Color? border = tree.borderColorOf(handle);
-	f64 radius = tree.coversWindow(handle) ? 0.0 : tree.cornerRadiusOf(handle);
+	f64 rawRadius = tree.coversWindow(handle) ? 0.0 : tree.cornerRadiusOf(handle);
+	f64 radius = clampCornerRadius(rawRadius, size.width, size.height);
 	// A control and the parts of a form have a ground of their own, and a node has round corners from the start.
-	bool isPlain = isUsedControl(kind) || kind == ControlKind.Row || kind == ControlKind.Section || radius == DEFAULT_CORNER_RADIUS;
+	bool isPlain = isUsedControl(kind) || kind == ControlKind.Row || kind == ControlKind.Section || rawRadius == DEFAULT_CORNER_RADIUS;
 	if (fill == null && border == null && (radius <= 0.0 || isPlain)) {
 		return;
 	}
@@ -552,5 +559,12 @@ void showBox(ViewTree tree, Handle<View> handle, ControlKind kind, AndroidView v
 	if (isOver) {
 		// A sheet lies on a shade, and a dialog that comes later has to be above both.
 		View_setElevation(view, f32((tree.isSheet(handle) ? OVER_BARS : kind == ControlKind.Dialog ? DIALOG_SHADOW : POPOVER_SHADOW) * look.density));
+	}
+}
+
+/// Re-clamps `Corner.Full` pill radii once Android arranges `view` to `size`.
+void syncArrangedAndroidBox(ViewTree? tree, Handle<View> handle, ControlKind kind, AndroidView view, AndroidLook look, Size size) {
+	if (tree != null && tree.isValid(handle) && tree.cornerRadiusOf(handle) >= FULL_CORNER * 0.5) {
+		showBox(tree, handle, kind, view, look, size);
 	}
 }

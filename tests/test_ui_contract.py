@@ -42,6 +42,7 @@ class Quiet implements IUIApplication {
 		try { open(); } finally { end(); }
 	}
 	@noThrow public void askForWindow() {}
+	@noThrow public void quit() {}
 	public OpenedWindow openWindow(string _title, f64 width, f64 height) {
 		return OpenedWindow(DrawnUIBackend(i64(width), i64(height), ThemeMode.Dark, 1.0), Size(width, height), 60.0, 1.0, ThemeMode.Dark);
 	}

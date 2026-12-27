@@ -1,6 +1,6 @@
 //! AppKitPeers: what `AppKitBackend` keeps for each node.
 
-import Library.Core.Collections.Handle;
+import Library.Core.Collections.{Handle, HandleMap};
 import Library.Geometry.{Point, Rect};
 import Library.UI.Backends.{AppKitControls, AppKitDrawing, AppKitForm, AppKitLook};
 import Library.UI.ControlCatalog;
@@ -144,4 +144,18 @@ struct NodePlace {
 		self.frame = frame;
 		self.shift = shift;
 	}
+}
+
+/// Closes every active AppKit peer and clears peer, place, and scroller tables.
+@noThrow void closeAllAppKitPeers(HandleMap<View, NodePeer> peers, HandleMap<View, NodePlace> places, Vector<Handle<View>> scrollers) {
+	for peer in peers.slots {
+		try {
+			peer?.end();
+		} catch (IError ignored) {}
+	}
+	try {
+		peers.clear();
+		places.clear();
+		scrollers.clear();
+	} catch (IError ignored) {}
 }

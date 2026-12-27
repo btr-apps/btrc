@@ -1,0 +1,33 @@
+//! Span: one styled or clickable run inside `UI.text(Vector<Span>)`.
+
+import Library.Commands.Command;
+import Library.Image.Color;
+import Library.UI.ThemeCatalog;
+
+/// A styled or interactive piece of inline text inside `UI.text`.
+///
+/// ```btrc
+/// import Library.UI.ThemeCatalog;
+/// import Library.UI.View.{Span, UI, View};
+///
+/// View signedIn(string name) {
+/// 	return UI.text([Span("Signed in as "), Span(name, FontWeight.Bold)]);
+/// }
+/// ```
+public class Span {
+	public const string text;
+	public const FontWeight? weight;
+	public const Ink? ink;
+	public const Color? ownColor;
+	public const Command? command;
+	public const string address;
+
+	public Span(string text, FontWeight? weight = null, Ink? ink = null, Color? color = null, Command? command = null, string address = "") {
+		self.text = text;
+		self.weight = weight;
+		self.ink = ink;
+		self.ownColor = color;
+		self.command = command;
+		self.address = address;
+	}
+}

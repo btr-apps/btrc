@@ -29,7 +29,9 @@ import Library.UI.View.Window;
 /// The tag of the node with the focus, or the title of a button without one.
 string focus(UISession session) {
 	Handle<View> node = session.host.focusedHandle;
-	if (node.isNone) { return "none"; }
+	if (node.isNone) {
+		return "none";
+	}
 	string tag = session.tree.tagOf(node);
 	return !tag.isEmpty ? tag : session.tree.titleOf(node);
 }
@@ -80,14 +82,20 @@ void state(UISession session, string what, i64 saved, i64 exported, bool isExpor
 		State<string> name = State("song");
 		Command save = commands.action("song.save", "Save", () => {
 			saved += 1;
-			@weak(commands)?.record(() => { saved -= 1; }, () => { saved += 1; });
+			@weak(commands)?.record(() => {
+				saved -= 1;
+			}, () => {
+				saved += 1;
+			});
 		}, "Primary+S");
-		Command write = commands.action("song.write", "Write", () => { exported += 1; }, "Primary+E");
+		Command write = commands.action("song.write", "Write", () => {
+			exported += 1;
+		}, "Primary+E");
 		commands.register(Command("song.clear", "Clear", needsConfirmation = true), (_args) => JSONValue.Null);
 		View form = UI.column([UI.label("Export"), UI.textField(name).id("name"), UI.button(write).id("write"), UI.popover(UI.toggle(State(true)).id("more"), showing)]);
 		View second = UI.dialog(UI.textField(State("")).id("second"), naming);
 		View page = UI.column([UI.button(save).id("save"), UI.textField(State("title")).id("title")]);
-		UI.window("Song", 800, 600).body(UI.layers([page, UI.dialog(form, exporting), second])).mount(session.host);
+		UI.window("Song", 800, 600).body(UI.layers([page, UI.dialog(form, exporting, backdropCloses = false), second])).mount(session.host);
 		session.sync();
 		session.host.setFocus(session.tree.findByTag("title"));
 		keys(session, "Primary+S");

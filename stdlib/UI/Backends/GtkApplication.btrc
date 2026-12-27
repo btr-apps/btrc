@@ -80,13 +80,14 @@ class ValueSource {
 	}
 }
 
-class GtkApplication implements IUIApplication {
+class GtkApplication implements IUIApplication, IUIStayAlive {
 	private Vector<GtkPlace> places = [];
 	private Function<void()>? another = null;
 	/// What the desktop knows of the app. Null for one that isn't installed.
 	private InstalledApp? installed = null;
 	/// How many windows the app has asked for, which the loop opens next.
 	private i64 wanted = 0;
+	private bool staysOpen = false;
 
 	public IUIServices services { get; private set; } = GtkServices();
 
@@ -151,6 +152,20 @@ class GtkApplication implements IUIApplication {
 		} catch (IError ignored) {}
 	}
 
+	public void setStaysAlive(bool stays) {
+		self.staysOpen = stays;
+	}
+
+	@noThrow public void quit() {
+		self.staysOpen = false;
+		try {
+			for place in self.places {
+				place.window.leave();
+			}
+			Gtk.wake();
+		} catch (IError ignored) {}
+	}
+
 	/// Opens the windows that were asked for. The loop can wait, and the handler that asked can't.
 	private void openWanted() {
 		Function<void()>? another = self.another;
@@ -165,7 +180,7 @@ class GtkApplication implements IUIApplication {
 	private void showWindows(Function<void()> open, Function<void()> end) {
 		try {
 			open();
-			while (!self.places.isEmpty) {
+			while (!self.places.isEmpty || self.staysOpen) {
 				Gtk.turn(true);
 				self.openWanted();
 				self.closeLeft();

@@ -1,0 +1,415 @@
+//! Pages: reactive navigation stack with adaptive wide side-by-side / narrow stacked layout,
+//! route addresses, scroll/focus/text preservation on back, and predictive Back gestures.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.State;
+import Library.UI.ControlCatalog;
+import Library.UI.Inspection;
+import Library.UI.Layout.{GridTrack, LayoutAlign};
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.{BackNavigation, ControlHost, FocusScopes, NodeStorage, ViewTree};
+import Library.UI.View.{UI, View};
+
+/// Default width breakpoint above which two pages show side by side instead of stacked.
+const f64 DEFAULT_WIDE_BREAKPOINT = 720.0;
+
+struct SavedScroll {
+	const Handle<View> viewport;
+	const f64 scrollX;
+	const f64 scrollY;
+	const f64 zoom;
+
+	SavedScroll(Handle<View> viewport, f64 scrollX, f64 scrollY, f64 zoom) {
+		self.viewport = viewport;
+		self.scrollX = scrollX;
+		self.scrollY = scrollY;
+		self.zoom = zoom;
+	}
+}
+
+/// One entry on a `Pages` navigation stack.
+class PageEntry {
+	const i64 id;
+	const View content;
+	const string title;
+	const string address;
+	Handle<View> wrapper = Handle();
+	Handle<View> header = Handle();
+	Handle<View> savedFocus = Handle();
+	Vector<SavedScroll> savedScrolls = [];
+
+	PageEntry(i64 id, View content, string title, string address) {
+		self.id = id;
+		self.content = content;
+		self.title = title;
+		self.address = address;
+	}
+}
+
+/// Reactive navigation stack of pages. `UI.pages(pages)` displays it side by side in wide windows and stacked with Back in narrow ones.
+///
+/// ```btrc ignore
+/// Pages pages = Pages(libraryPage, "Library", "/");
+/// pages.open(albumPage(album), album.title, f"/album/{album.id}");
+/// UI.pages(pages)
+/// ```
+public class Pages {
+	/// Number of pages currently on the stack (always at least 1).
+	public const State<i64> depth = State(1);
+	/// Title of the topmost page.
+	public const State<string> currentTitle;
+	/// Route address of the topmost page (e.g. `"/album/12"`).
+	public const State<string> currentAddress;
+	/// Predictive Back gesture progress in `[0, 1]` while a back swipe is moving.
+	public const State<f64> gestureProgress = State(0.0);
+	const State<i64> revision = State(0);
+	Vector<PageEntry> entries = [];
+	private i64 nextId = 1;
+	private @ui Function<View?(string)>? resolver = null;
+	@weak PagesMount? activeMount = null;
+
+	public Pages(View root, string title = "", string address = "/") {
+		self.currentTitle = State(title);
+		self.currentAddress = State(address);
+		self.entries.push(PageEntry(self.nextId, root, title, address));
+		self.nextId += 1;
+	}
+
+	/// Whether a Back action will pop a page rather than passing through to the system.
+	public bool canGoBack { get => self.depth.value > 1; }
+
+	/// Current route address of the top page.
+	public string address { get => self.currentAddress.value; }
+
+	/// Title of the top page.
+	public string title { get => self.currentTitle.value; }
+
+	/// Current predictive Back swipe progress (`0.0` when idle, `(0, 1]` during a Back gesture).
+	public f64 backProgress { get => self.gestureProgress.value; }
+
+	/// Registers a route resolver used by `openAddress(...)` when navigating to an address not already on the stack.
+	public Pages onAddress(@ui Function<View?(string)> resolve) {
+		self.resolver = resolve;
+		return self;
+	}
+
+	/// Pushes `content` onto the navigation stack, preserving the previous page's scroll position, focus, and typed text.
+	public void open(View content, string title = "", string address = "") {
+		self.activeMount?.captureTop();
+		PageEntry next = PageEntry(self.nextId, content, title, address);
+		self.nextId += 1;
+		self.entries.push(next);
+		self.gestureProgress.value = 0.0;
+		self.publish();
+		self.activeMount?.syncNow();
+	}
+
+	/// Pops the top page if more than one page is open, restoring the previous page's scroll position, focus, and typed text.
+	public bool back() {
+		if (self.entries.length <= 1) {
+			self.gestureProgress.value = 0.0;
+			return false;
+		}
+		PageEntry popped = self.entries.removeAt(self.entries.length - 1);
+		self.gestureProgress.value = 0.0;
+		self.publish();
+		self.activeMount?.afterPop(popped);
+		return true;
+	}
+
+	/// Pops all pages above the root page.
+	public void popToRoot() {
+		while (self.entries.length > 1) {
+			self.back();
+		}
+	}
+
+	/// Navigates to `address`: pops back to an existing entry with that address, or resolves and opens a new page via `resolve` / `onAddress`.
+	public bool openAddress(string address, @ui Function<View?(string)>? resolve = null, string title = "") {
+		if (address.isEmpty) {
+			return false;
+		}
+		for (i64 i = self.entries.length - 1; i >= 0; i -= 1) {
+			if (self.entries[i].address == address) {
+				while (self.entries.length - 1 > i) {
+					self.back();
+				}
+				return true;
+			}
+		}
+		@ui Function<View?(string)>? fn = resolve || self.resolver;
+		if (fn == null) {
+			return false;
+		}
+		View? made = fn(address);
+		if (made == null) {
+			return false;
+		}
+		self.open(made, title, address);
+		return true;
+	}
+
+	/// Replaces the entire stack with a new root page.
+	public void reset(View root, string title = "", string address = "/") {
+		Vector<PageEntry> old = [];
+		for entry in self.entries {
+			old.push(entry);
+		}
+		self.entries.clear();
+		self.entries.push(PageEntry(self.nextId, root, title, address));
+		self.nextId += 1;
+		self.gestureProgress.value = 0.0;
+		self.publish();
+		self.activeMount?.afterReset(old);
+	}
+
+	void setBackProgress(f64 progress) {
+		self.gestureProgress.value = Math.clamp(progress, 0.0, 1.0);
+	}
+
+	private void publish() {
+		PageEntry top = self.entries[self.entries.length - 1];
+		self.depth.value = self.entries.length;
+		self.currentTitle.value = top.title;
+		self.currentAddress.value = top.address;
+		self.revision.value = self.revision.peek() + 1;
+	}
+}
+
+/// Manages the mounted DOM/tree nodes for one `UI.pages(pages)` instance.
+class PagesMount {
+	const Pages pages;
+	const f64 wideBreakpoint;
+	@weak ControlHost? host = null;
+	Handle<View> container = Handle();
+	f64 width = 0.0;
+	bool isWide = false;
+	private bool hadTwoColumns = false;
+
+	PagesMount(Pages pages, f64 wideBreakpoint) {
+		self.pages = pages;
+		self.wideBreakpoint = wideBreakpoint;
+	}
+
+	void attach(ControlHost host, Handle<View> container) {
+		self.host = host;
+		self.container = container;
+		self.pages.activeMount = self;
+		self.sync(host);
+	}
+
+	void resize(ControlHost host, f64 width) {
+		if (Math.abs(width - self.width) <= 0.5) {
+			return;
+		}
+		self.width = width;
+		self.isWide = width >= self.wideBreakpoint;
+		self.layoutEntries(host);
+	}
+
+	/// Captures viewport scroll offsets and focus inside the current top page before pushing a new page.
+	void captureTop() {
+		ControlHost? host = self.host;
+		if (host == null || self.pages.entries.isEmpty) {
+			return;
+		}
+		PageEntry top = self.pages.entries[self.pages.entries.length - 1];
+		if (top.wrapper.isNone || !host.tree.isValid(top.wrapper)) {
+			return;
+		}
+		top.savedFocus = !host.focusedHandle.isNone && FocusScopes.isIn(host.tree, host.focusedHandle, top.wrapper) ? host.focusedHandle : Handle();
+		top.savedScrolls.clear();
+		collectViewports(host.tree, top.wrapper, top.savedScrolls);
+	}
+
+	void syncNow() {
+		ControlHost? host = self.host;
+		if (host != null && host.tree.isValid(self.container)) {
+			self.sync(host);
+		}
+	}
+
+	void afterPop(PageEntry popped) {
+		ControlHost? host = self.host;
+		if (host == null || !host.tree.isValid(self.container)) {
+			return;
+		}
+		if (!popped.wrapper.isNone && host.tree.isValid(popped.wrapper)) {
+			host.destroySubtree(popped.wrapper);
+		}
+		self.sync(host);
+		if (!self.pages.entries.isEmpty) {
+			PageEntry top = self.pages.entries[self.pages.entries.length - 1];
+			for saved in top.savedScrolls {
+				if (host.tree.isValid(saved.viewport)) {
+					host.tree.setViewportCamera(saved.viewport, saved.scrollX, saved.scrollY, saved.zoom);
+				}
+			}
+			if (!top.savedFocus.isNone && host.focus.canFocus(host, top.savedFocus)) {
+				host.setFocus(top.savedFocus);
+			}
+		}
+	}
+
+	void afterReset(Vector<PageEntry> removed) {
+		ControlHost? host = self.host;
+		if (host == null || !host.tree.isValid(self.container)) {
+			return;
+		}
+		for entry in removed {
+			if (!entry.wrapper.isNone && host.tree.isValid(entry.wrapper)) {
+				host.destroySubtree(entry.wrapper);
+			}
+		}
+		self.sync(host);
+	}
+
+	void sync(ControlHost host) {
+		if (!host.tree.isValid(self.container)) {
+			return;
+		}
+		for (i64 i = 0; i < self.pages.entries.length; i += 1) {
+			PageEntry entry = self.pages.entries[i];
+			if (entry.wrapper.isNone || !host.tree.isValid(entry.wrapper)) {
+				self.mountEntry(host, entry, i > 0);
+			}
+		}
+		self.layoutEntries(host);
+	}
+
+	private void mountEntry(ControlHost host, PageEntry entry, bool showBackButton) {
+		Pages pages = self.pages;
+		Vector<View> parts = [];
+		View? headerView = null;
+		if (showBackButton) {
+			View backBtn = View(ControlKind.Button).id("pages.back").with((live, btn) => {
+				live.tree.setTitle(btn, "Back");
+				live.onClick(btn, (_btn) => {
+					pages.back();
+				});
+			});
+			Vector<View> barItems = [backBtn];
+			if (!entry.title.isEmpty) {
+				barItems.push(UI.label(entry.title).font(Font.Headline).grow());
+			}
+			View bar = UI.row(barItems, align = LayoutAlign.Center).pad(4.0);
+			headerView = bar;
+			parts.push(bar);
+		}
+		parts.push(entry.content.grow());
+		View wrapper = UI.column(parts, gap = 0.0, align = LayoutAlign.Stretch).grow();
+		entry.wrapper = wrapper.mount(host, self.container);
+		if (headerView != null) {
+			entry.header = headerView.handle;
+		}
+	}
+
+	void layoutEntries(ControlHost host) {
+		if (!host.tree.isValid(self.container)) {
+			return;
+		}
+		i64 count = self.pages.entries.length;
+		bool sideBySide = self.isWide && count >= 2;
+		if (sideBySide != self.hadTwoColumns) {
+			self.hadTwoColumns = sideBySide;
+			host.tree.setGridTrackColumns(self.container, sideBySide ? [GridTrack.fr(), GridTrack.fr()] : [GridTrack.fr()], sideBySide ? 1.0 : 0.0);
+			host.tree.setGridTrackRows(self.container, [GridTrack.fr()], 0.0);
+		}
+		for (i64 i = 0; i < count; i += 1) {
+			PageEntry entry = self.pages.entries[i];
+			if (entry.wrapper.isNone || !host.tree.isValid(entry.wrapper)) {
+				continue;
+			}
+			clearSlideOffset(host.tree, entry.wrapper);
+			bool isTop = i == count - 1;
+			bool isPrev = sideBySide && i == count - 2;
+			bool shown = isTop || isPrev;
+			host.tree.setVisible(entry.wrapper, shown);
+			if (shown) {
+				host.tree.setGridPlacement(entry.wrapper, sideBySide && isTop ? 1 : 0, 0);
+			}
+			if (!entry.header.isNone && host.tree.isValid(entry.header)) {
+				host.tree.setVisible(entry.header, !sideBySide && i > 0);
+			}
+		}
+		host.tree.setTitle(self.container, sideBySide ? "wide" : "narrow");
+	}
+
+	bool handleBack(ControlHost host, BackPhase phase, f64 progress) {
+		if (!self.pages.canGoBack) {
+			return false;
+		}
+		PageEntry top = self.pages.entries[self.pages.entries.length - 1];
+		switch (phase) {
+			case BackPhase.Begin:
+				self.pages.setBackProgress(0.0);
+				return true;
+			case BackPhase.Move:
+				self.pages.setBackProgress(progress);
+				if (!self.isWide && !top.wrapper.isNone && host.tree.isValid(top.wrapper) && self.width > 0.0) {
+					host.tree.setLocalPosition(top.wrapper, progress * self.width, 0.0);
+				}
+				return true;
+			case BackPhase.Cancel:
+				self.pages.setBackProgress(0.0);
+				if (!top.wrapper.isNone && host.tree.isValid(top.wrapper)) {
+					clearSlideOffset(host.tree, top.wrapper);
+				}
+				return true;
+			case BackPhase.End:
+				self.pages.setBackProgress(0.0);
+				return self.pages.back();
+		}
+	}
+}
+
+void clearSlideOffset(ViewTree tree, Handle<View> node) {
+	i64? slot = tree.slotOf(node);
+	if (slot != null && (tree.storage.flags[slot] & NODE_FLAG_EXPLICIT_POS) != 0) {
+		tree.storage.flags[slot] = tree.storage.flags[slot] & (~NODE_FLAG_EXPLICIT_POS);
+		tree.markDirtySlot(slot, PROP_BIT_LAYOUT);
+	}
+}
+
+void collectViewports(ViewTree tree, Handle<View> root, Vector<SavedScroll> out) {
+	i64? slot = tree.slotOf(root);
+	if (slot == null) {
+		return;
+	}
+	if (tree.kindOf(root) == ControlKind.Viewport) {
+		out.push(SavedScroll(root, tree.viewportScrollXOf(root), tree.viewportScrollYOf(root), tree.viewportZoomOf(root)));
+	}
+	i64 child = tree.storage.firstChildren[slot];
+	while (child >= 0) {
+		collectViewports(tree, tree.handleAtSlot(child), out);
+		child = tree.storage.nextSiblings[child];
+	}
+}
+
+/// Builds a `ControlKind.Pages` view backed by `pages`.
+View pagesView(Pages pages, f64 wideBreakpoint = DEFAULT_WIDE_BREAKPOINT) {
+	if (!Math.isFinite(wideBreakpoint) || wideBreakpoint <= 0.0) {
+		throw InvalidArgumentError(f"a pages wide breakpoint must be positive, and not {wideBreakpoint}");
+	}
+	PagesMount mount = PagesMount(pages, wideBreakpoint);
+	return View(ControlKind.Pages).with((host, node) => {
+		host.tree.setAlign(node, LayoutAlign.Stretch);
+		host.tree.setGridTrackColumns(node, [GridTrack.fr()], 0.0);
+		host.tree.setGridTrackRows(node, [GridTrack.fr()], 0.0);
+		mount.attach(host, node);
+		host.onResized(node, (_node, size) => {
+			ControlHost? live = @weak(host);
+			if (live != null) {
+				mount.resize(live, size.width);
+			}
+		});
+		host.registerBackHandler(node, BACK_PRIORITY_PAGE, (phase, progress) => {
+			ControlHost? live = @weak(host);
+			return live != null && mount.handleBack(live, phase, progress);
+		});
+		host.bind(node, (live) => {
+			i64 _rev = pages.revision.value;
+			mount.sync(live);
+		});
+	});
+}

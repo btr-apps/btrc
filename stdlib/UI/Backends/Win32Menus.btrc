@@ -360,8 +360,8 @@ class Win32OpenMenu {
 			about.fState = (canRun ? 0 : MFS_DISABLED) | (isOn ? MFS_CHECKED : 0);
 			about.wID = u32(index + 1);
 			about.dwItemData = u64(self.number) << 32 | u64(index);
-			// Nobody sees this text, but a screen reader says it.
-			about.dwTypeData = utf8ToWideNullTerminated(entry.label.replace("\0", "").replace("&", "&&"));
+			// Nobody sees this text, but a screen reader and Win32 Alt mnemonics use it.
+			about.dwTypeData = utf8ToWideNullTerminated(mnemonicLabel(entry.label.replace("\0", ""), entry.letter, "&"));
 			Win32MenuPeer? inner = entry.submenu as Win32MenuPeer?;
 			Win32Menu? made = inner == null ? null : CreatePopupMenu();
 			if (inner != null && made != null) {

@@ -1,0 +1,197 @@
+//! Gap 16 audit tests: Canvas paths, curves, solid/gradient Paint, clip, moved, and named accessible parts.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.State;
+import Library.Geometry.{Bezier, Point, Rect};
+import Library.Image.{Color, Image};
+import Library.Testing.{Expect, Measure};
+import Library.UI.{ControlCatalog, FrameBuffer, Inspection, ThemeCatalog};
+import Library.UI.Input.Pointer;
+import Library.UI.Tree.{AccessibilityTree, CanvasParts, Session};
+import Library.UI.View.{Canvas, Paint, UI, View};
+
+i64 colorDiff(Color a, Color b) {
+	return Math.max(Math.max(Math.abs(i64(a.r) - i64(b.r)), Math.abs(i64(a.g) - i64(b.g))), Math.abs(i64(a.b) - i64(b.b)));
+}
+
+@test void canvasDrawsPathsCurvesAndFills() {
+	Color red = Color(240, 40, 40, 255);
+	Color green = Color(40, 220, 60, 255);
+	Color blue = Color(40, 100, 240, 255);
+	UISession session = UISession.headless(96, 64, 120.0);
+	try {
+		UI.window("Paths", 96.0, 64.0).body(UI.canvas((canvas) => {
+			CanvasPath tri = CanvasPath().moveTo(Point(8.0, 8.0)).lineTo(Point(40.0, 8.0)).lineTo(Point(24.0, 40.0)).close();
+			canvas.pathPaint(tri, Paint.color(red), filled = true);
+			CanvasPath quad = CanvasPath().moveTo(Point(48.0, 48.0)).quadTo(Point(68.0, 8.0), Point(88.0, 48.0));
+			canvas.pathPaint(quad, Paint.color(green), width = 3.0);
+			Bezier cubic = Bezier(Point(8.0, 56.0), Point(32.0, 44.0), Point(64.0, 64.0), Point(88.0, 56.0));
+			canvas.curvePaint(cubic, Paint.color(blue), width = 3.0);
+		}).grow()).mount(session.host);
+		session.sync();
+		FrameBuffer frame = FrameBuffer();
+		session.captureFrame(frame);
+		// Inside the filled triangle: solid red.
+		Expect.isTrue(colorDiff(frame.surface.colorAt(24, 18), red) < 4, "filled triangle interior should be red");
+		// Outside the triangle: background.
+		Expect.isTrue(colorDiff(frame.surface.colorAt(4, 4), red) > 60, "outside triangle should remain background");
+		// Quadratic curve apex at t=0.5 is (68, 28): should have green stroke pixels nearby.
+		bool sawGreen = false;
+		for (i64 dy = -2; dy <= 2; dy += 1) {
+			if (colorDiff(frame.surface.colorAt(68, 28 + dy), green) < 40) {
+				sawGreen = true;
+			}
+		}
+		Expect.isTrue(sawGreen, "quadratic curve apex should be stroked in green");
+		// Cubic curve midpoint at t=0.5 is (48, 54.5): should have blue stroke pixels nearby.
+		bool sawBlue = false;
+		for (i64 dy = -2; dy <= 2; dy += 1) {
+			if (colorDiff(frame.surface.colorAt(48, 54 + dy), blue) < 40) {
+				sawBlue = true;
+			}
+		}
+		Expect.isTrue(sawBlue, "cubic Bezier midpoint should be stroked in blue");
+	} finally {
+		session.close();
+	}
+}
+
+@test void canvasSupportsSolidColorAndLinearGradientPaint() {
+	Color leftColor = Color(255, 0, 0, 255);
+	Color rightColor = Color(0, 0, 255, 255);
+	UISession session = UISession.headless(80, 40, 120.0);
+	try {
+		UI.window("Gradients", 80.0, 40.0).body(UI.canvas((canvas) => {
+			Paint grad = Paint.gradient(leftColor, rightColor, Point(0.0, 0.0), Point(1.0, 0.0));
+			canvas.fillPaint(Rect(0.0, 0.0, 80.0, 20.0), grad);
+			CanvasPath diamond = CanvasPath().moveTo(Point(40.0, 22.0)).lineTo(Point(76.0, 31.0)).lineTo(Point(40.0, 39.0)).lineTo(Point(4.0, 31.0)).close();
+			canvas.pathPaint(diamond, grad, filled = true);
+		}).grow()).mount(session.host);
+		session.sync();
+		FrameBuffer frame = FrameBuffer();
+		session.captureFrame(frame);
+		Color nearLeft = frame.surface.colorAt(2, 10);
+		Color nearMid = frame.surface.colorAt(40, 10);
+		Color nearRight = frame.surface.colorAt(77, 10);
+		Expect.isTrue(nearLeft.r > 230 && nearLeft.b < 25, "gradient left edge should be red");
+		Expect.isTrue(nearMid.r > 100 && nearMid.r < 160 && nearMid.b > 100 && nearMid.b < 160, "gradient midpoint should blend red and blue");
+		Expect.isTrue(nearRight.b > 230 && nearRight.r < 25, "gradient right edge should be blue");
+		Color diamondMid = frame.surface.colorAt(40, 31);
+		Expect.isTrue(diamondMid.r > 100 && diamondMid.b > 100, "gradient filled path midpoint should blend red and blue");
+	} finally {
+		session.close();
+	}
+}
+
+@test void canvasClipAndMovedNestAndRestore() {
+	Color red = Color(240, 40, 40, 255);
+	Color blue = Color(40, 80, 240, 255);
+	UISession session = UISession.headless(64, 64, 120.0);
+	try {
+		UI.window("ClipMove", 64.0, 64.0).body(UI.canvas((canvas) => {
+			canvas.clip(Rect(10.0, 10.0, 20.0, 20.0), () => {
+				canvas.moved(Point(15.0, 15.0), () => {
+					canvas.fillPaint(Rect(0.0, 0.0, 40.0, 40.0), Paint.color(red));
+				});
+			});
+			canvas.fillPaint(Rect(40.0, 40.0, 12.0, 12.0), Paint.color(blue));
+		}).grow()).mount(session.host);
+		session.sync();
+		FrameBuffer frame = FrameBuffer();
+		session.captureFrame(frame);
+		// Shifted by +5 inside clip [10..30]: red occupies [15..30, 15..30].
+		Expect.isTrue(colorDiff(frame.surface.colorAt(12, 12), red) > 60, "before moved origin should remain background");
+		Expect.isTrue(colorDiff(frame.surface.colorAt(20, 20), red) < 4, "inside clip and moved rect should be red");
+		Expect.isTrue(colorDiff(frame.surface.colorAt(34, 20), red) > 60, "outside clip right edge should remain background");
+		// After clip/moved restore, blue box at (40, 40) is unclipped and unshifted.
+		Expect.isTrue(colorDiff(frame.surface.colorAt(45, 45), blue) < 4, "box after clip/moved should render at (45, 45)");
+	} finally {
+		session.close();
+	}
+}
+
+@test void canvasPartsHitTestClickBoundsAndAccessibility() {
+	State<string> clicked = State("");
+	Handle<View> canvasHandle = Handle();
+	UISession session = UISession.headless(120, 80, 120.0);
+	try {
+		UI.window("Parts", 120.0, 80.0).body(UI.canvas((canvas) => {
+			canvas.moved(Point(10.0, 10.0), () => {
+				canvas.part("clip-a", Rect(0.0, 0.0, 40.0, 30.0), "Intro Clip", press = () => {
+					clicked.value = "clip-a";
+				});
+				canvas.part("clip-b", Rect(20.0, 10.0, 40.0, 30.0), "Verse Clip", press = () => {
+					clicked.value = "clip-b";
+				});
+			});
+			canvas.clip(Rect(70.0, 10.0, 20.0, 20.0), () => {
+				canvas.part("label-only", Rect(65.0, 5.0, 40.0, 40.0), "Region Marker");
+			});
+		}).grow()).mount(session.host);
+		session.sync();
+		canvasHandle = session.tree.firstChildOf(session.host.root);
+		// Clipped + shifted window-space bounds.
+		Rect? rectA = canvasPartRect(session.host, canvasHandle, "clip-a");
+		Rect? rectMarker = canvasPartRect(session.host, canvasHandle, "label-only");
+		Expect.isTrue(rectA != null && rectA == Rect(10.0, 10.0, 40.0, 30.0), "clip-a should reflect moved offset");
+		Expect.isTrue(rectMarker != null && rectMarker == Rect(70.0, 10.0, 20.0, 20.0), "label-only should be intersected with active clip");
+		// Overlap at (35, 25): topmost part (clip-b) wins pointer click.
+		session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(Point(35.0, 25.0))));
+		session.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(Point(35.0, 25.0))));
+		Expect.equal(clicked.value, "clip-b");
+		// Non-overlapping region of clip-a at (15, 15).
+		session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(Point(15.0, 15.0))));
+		session.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(Point(15.0, 15.0))));
+		Expect.equal(clicked.value, "clip-a");
+		// AccessibilityTree exposes named parts as children of the canvas.
+		AccessibilityTree a11y = AccessibilityTree(session);
+		Vector<AccessiblePart> children = a11y.partsIn(AccessiblePart(canvasHandle));
+		Expect.equal(children.length, 3);
+		Expect.equal(a11y.nameOf(children[0]), "Intro Clip");
+		Expect.equal(a11y.roleOf(children[0]), AccessibleRole.Button);
+		Expect.equal(a11y.nameOf(children[1]), "Verse Clip");
+		Expect.equal(a11y.nameOf(children[2]), "Region Marker");
+		Expect.equal(a11y.roleOf(children[2]), AccessibleRole.Group);
+		Expect.isFalse(a11y.canPress(children[2]));
+		Expect.isTrue(a11y.canPress(children[1]));
+		AccessiblePart? hit = a11y.partAt(Point(35.0, 25.0));
+		Expect.isTrue(hit != null && a11y.nameOf(hit) == "Verse Clip", "a11y hit test should find topmost canvas part");
+		Expect.isTrue(a11y.press(children[1]));
+		Expect.equal(clicked.value, "clip-b");
+	} finally {
+		session.close();
+	}
+}
+
+@test void canvasSteadyRedrawReusesPathAndShapeBuffers() {
+	State<f64> shift = State(0.0);
+	CanvasPath curve = CanvasPath().moveTo(Point(4.0, 4.0)).cubicTo(Point(20.0, 4.0), Point(20.0, 28.0), Point(44.0, 28.0));
+	Paint grad = Paint.gradient(Color(255, 100, 0, 255), Color(0, 100, 255, 255));
+	UISession session = UISession.headless(64, 48, 120.0);
+	try {
+		UI.window("Perf", 64.0, 48.0).body(UI.canvas((canvas) => {
+			f64 dx = shift.value;
+			canvas.clip(Rect(0.0, 0.0, 64.0, 48.0), () => {
+				canvas.moved(Point(dx, 0.0), () => {
+					canvas.fillPaint(Rect(2.0, 2.0, 20.0, 20.0), grad);
+					canvas.pathPaint(curve, grad, width = 2.0);
+				});
+			});
+		}).grow()).mount(session.host);
+		FrameBuffer frame = FrameBuffer();
+		session.sync();
+		session.captureFrame(frame);
+		// Warm up once, then measure steady-state redraw + rasterization.
+		shift.value = 1.0;
+		session.sync();
+		session.captureFrame(frame);
+		i64 before = Measure.allocations();
+		shift.value = 2.0;
+		session.sync();
+		session.captureFrame(frame);
+		i64 delta = Measure.allocations() - before;
+		Expect.isTrue(delta <= 4, f"steady canvas redraw should allocate near zero, got {delta}");
+	} finally {
+		session.close();
+	}
+}

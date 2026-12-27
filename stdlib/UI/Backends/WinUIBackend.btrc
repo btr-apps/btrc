@@ -46,7 +46,7 @@ public class WinUIBackend implements IUIBackend, IUIQuestions, IUIMenuButtons, I
 	private const WinUIReading reading;
 	private const WinUIScrolling scrolling;
 	private const WinUIPictures pictures;
-	private const WinUIInput input = WinUIInput();
+	const WinUIInput input = WinUIInput();
 	private const Win32Frames frames;
 	private const HWND bell;
 	private const u64 number;
@@ -282,6 +282,7 @@ public class WinUIBackend implements IUIBackend, IUIQuestions, IUIMenuButtons, I
 				self.focusShown = node;
 				self.isFocusLeft = false;
 				session.host.setFocus(node);
+				self.input.focusControl(session, node, self.peers[node].core);
 			} else if (!hasKeys && session.host.editedNode == node) {
 				session.host.endTextEditing();
 				forgetSteps(self.peers[node]);
@@ -791,7 +792,7 @@ public class WinUIBackend implements IUIBackend, IUIQuestions, IUIMenuButtons, I
 			self.window.root.background = self.views.brushOf(packedColor(tree.backgroundOf(node) || self.colors.of(Ink.Canvas)));
 			return;
 		}
-		BoxLook look = boxOf(tree, node, peer.kind, self.colors);
+		BoxLook look = boxOf(tree, node, peer.kind, self.colors, peer.rect.size);
 		Border? box = peer.box;
 		if (box == null && !look.isSeen) {
 			return;

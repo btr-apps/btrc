@@ -3,11 +3,13 @@
 import Library.Core.Reactive.State;
 import Library.Geometry.Rect;
 import Library.UI.ControlCatalog;
-import Library.UI.Input.Drag;
+import Library.UI.Input.{Cursor, Drag, Keymap};
+import Library.UI.Inspection;
 import Library.UI.Layout.GridTrack;
 import Library.UI.MaterialCatalog;
+import Library.UI.Person;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.ControlHost;
+import Library.UI.Tree.{BackNavigation, ControlHost, NodeExtras, NodeHandlers, RegionCycle};
 import Library.UI.Layout.LayoutAlign;
 import Library.UI.View.{Axis, PaneFit};
 import Library.UI.View.View;
@@ -15,6 +17,8 @@ import Library.UI.View.View;
 /// How wide the part of a divider is that a person can grab, and the empty part on each side of its line.
 const f64 DIVIDER_SIZE = 5.0;
 const f64 DIVIDER_MARGIN = 2.0;
+const f64 DIVIDER_KEY_STEP = 12.0;
+const f64 DIVIDER_KEY_LARGE_STEP = 48.0;
 
 /// What a pane is for. The system gives a sidebar and an inspector their own look.
 public enum PaneRole : u8 { Content = 0, Sidebar = 1, Inspector = 2 }
@@ -30,6 +34,8 @@ public class Pane {
 	/// How large it is on the screen now, or 0 while it's closed, and whether its divider is there.
 	const State<f64> shown;
 	const State<bool> hasLine;
+	/// Width or height of the divider track (normally `DIVIDER_SIZE`, widened over a foldable display hinge).
+	const State<f64> lineSize = State(DIVIDER_SIZE);
 	/// Whether another pane has the place of this one, which fills the rest.
 	const State<bool> isCovered = State(false);
 	/// What `PaneFit` has set `open` to, and whether the pane is closed only until there's room.
@@ -72,11 +78,17 @@ public class Pane {
 		self.size.value = phase == DragPhase.Cancel ? before : Math.clamp(from + distance, self.least, largest);
 	}
 
-	/// The pane's content with the look of its role.
-	View framed() {
+	/// The pane's content with the look of its role, region landmark, and minimum-size hint.
+	View framed(Axis axis) {
 		bool atSide = self.role != PaneRole.Content;
+		WindowRegion region = self.role == PaneRole.Sidebar ? WindowRegion.Sidebar : self.role == PaneRole.Inspector ? WindowRegion.Inspector : WindowRegion.Content;
+		f64 minExtent = self.least;
 		return View(atSide ? ControlKind.Surface : ControlKind.Grid, [self.view.grow()]).with((host, node) => {
 			host.tree.setAlign(node, LayoutAlign.Stretch);
+			NodeHandlers h = host.handlersFor(node);
+			h.region = region;
+			h.paneMin = minExtent;
+			h.paneAxis = axis;
 			if (atSide) {
 				host.tree.setMaterial(node, MaterialKind.Sidebar);
 				host.tree.setCornerRadius(node, 0.0);
@@ -95,10 +107,57 @@ f64 shownSize(ControlHost host, View view, bool across) {
 }
 
 /// The divider of `pane`, which grows by a drag to the right or down, or with `isAfter` by one to the left or up.
+/// Its inner handle is focusable by Tab so arrow keys resize the pane (`Shift` for larger steps, `Home`/`End` for min/max).
 View divider(Pane pane, Pane filling, View fillingView, bool across, bool isAfter) {
-	View line = View(ControlKind.Grid).grow().background(Ink.Border);
+	Cursor shape = across ? Cursor.ResizeSideways : Cursor.ResizeUpDown;
+	View line = View(ControlKind.Canvas).grow().background(Ink.Border).with((host, node) => {
+		host.tree.setARIALabel(node, "Split divider");
+		setCursor(host.tree, node, shape);
+		host.onDragged(node, (_node, drag) => {
+			ControlHost? live = @weak(host);
+			if (live == null) {
+				return;
+			}
+			// The divider stays under the finger.
+			live.motions.moveAtOnce();
+			f64 distance = across ? drag.x : drag.y;
+			f64 spare = Math.max(0.0, shownSize(live, fillingView, across) - filling.least);
+			pane.drag(isAfter ? -distance : distance, drag.phase, pane.shown.peek() + spare);
+		});
+		host.onKey(node, (pressed) => {
+			ControlHost? live = @weak(host);
+			if (live == null) {
+				return false;
+			}
+			f64 step = pressed.shift ? DIVIDER_KEY_LARGE_STEP : DIVIDER_KEY_STEP;
+			f64 spare = Math.max(0.0, shownSize(live, fillingView, across) - filling.least);
+			f64 room = pane.shown.peek() + spare;
+			f64 largest = Math.max(pane.least, Math.min(pane.most, room));
+			MoveKey move = pressed.move;
+			if (move == MoveKey.Home) {
+				live.motions.moveAtOnce();
+				pane.size.value = pane.least;
+				return true;
+			}
+			if (move == MoveKey.End) {
+				live.motions.moveAtOnce();
+				pane.size.value = largest;
+				return true;
+			}
+			bool neg = across ? move == MoveKey.Left : move == MoveKey.Up;
+			bool pos = across ? move == MoveKey.Right : move == MoveKey.Down;
+			if (!neg && !pos) {
+				return false;
+			}
+			f64 delta = (pos ? step : -step) * (isAfter ? -1.0 : 1.0);
+			live.motions.moveAtOnce();
+			pane.size.value = Math.clamp(pane.shown.peek() + delta, pane.least, largest);
+			return true;
+		});
+	}).id(pane.view.tag.isEmpty ? "" : f"{pane.view.tag}.divider.handle");
 	return View(ControlKind.Grid, [line]).with((host, node) => {
 		host.tree.setAlign(node, LayoutAlign.Stretch);
+		setCursor(host.tree, node, shape);
 		if (across) {
 			host.tree.setPadding(node, DIVIDER_MARGIN, 0.0, DIVIDER_MARGIN, 0.0);
 		} else {
@@ -113,7 +172,9 @@ View divider(Pane pane, Pane filling, View fillingView, bool across, bool isAfte
 			live.motions.moveAtOnce();
 			f64 distance = across ? drag.x : drag.y;
 			f64 spare = Math.max(0.0, shownSize(live, fillingView, across) - filling.least);
-			pane.drag(isAfter ? -distance : distance, drag.phase, pane.shown.peek() + spare);
+			bool isFlipped = across && live.look.person.direction == Direction.RightToLeft;
+			bool neg = isAfter != isFlipped;
+			pane.drag(neg ? -distance : distance, drag.phase, pane.shown.peek() + spare);
 		});
 	}).visible(() => pane.hasLine.value).id(pane.view.tag.isEmpty ? "" : f"{pane.view.tag}.divider");
 }
@@ -133,8 +194,8 @@ View splitView(Vector<Pane> panes, Axis axis) {
 	}
 	bool across = axis == Axis.Horizontal;
 	Pane filling = panes[fill];
-	View fillingView = filling.framed();
-	PaneFit fit = PaneFit(panes, filling);
+	View fillingView = filling.framed(axis);
+	PaneFit fit = PaneFit(panes, filling, across);
 	Vector<GridTrack> tracks = [];
 	Vector<View> children = [];
 	View split = View(ControlKind.Grid, children).with((host, node) => {
@@ -142,7 +203,19 @@ View splitView(Vector<Pane> panes, Axis axis) {
 		host.tree.setGridTrackColumns(node, across ? tracks : [GridTrack.fr()], 0.0);
 		host.tree.setGridTrackRows(node, across ? [GridTrack.fr()] : tracks, 0.0);
 		host.onResized(node, (_node, size) => {
-			fit.resize(across ? size.width : size.height);
+			ControlHost? live = @weak(host);
+			Rect? frame = live != null ? live.layout.frame.rectOf(live.tree, node) : null;
+			fit.resize(across ? size.width : size.height, across ? (frame != null ? frame.x : 0.0) : (frame != null ? frame.y : 0.0));
+		});
+		host.bind(node, (live) => {
+			State<Rect?>? fold = live.hinge;
+			fit.setHinge(fold != null ? fold.value : null);
+		});
+		host.registerBackHandler(node, BACK_PRIORITY_PAGE, (phase, _progress) => {
+			if (!fit.hasCovering) {
+				return false;
+			}
+			return phase != BackPhase.End || fit.closeCovering();
 		});
 	});
 	for (i64 i = 0; i < panes.length; i += 1) {
@@ -160,7 +233,7 @@ View splitView(Vector<Pane> panes, Axis axis) {
 		GridTrack grab = GridTrack.fixed(DIVIDER_SIZE);
 		tracks.push(isAfter ? grab : sized);
 		tracks.push(isAfter ? sized : grab);
-		children.push(onTrack(pane.framed(), paneTrack, across));
+		children.push(onTrack(pane.framed(axis), paneTrack, across));
 		children.push(onTrack(line, lineTrack, across));
 		split.bind<bool>(() => pane.open.value, (_host, _node, _isOpen) => {
 			fit.opened(pane);
@@ -169,7 +242,9 @@ View splitView(Vector<Pane> panes, Axis axis) {
 		}).bind<f64>(() => pane.shown.value, (host, node, size) => {
 			host.tree.setTrackFraction(node, !across, paneTrack, size);
 		}).bind<bool>(() => pane.hasLine.value, (host, node, hasLine) => {
-			host.tree.setTrackFraction(node, !across, lineTrack, hasLine ? DIVIDER_SIZE : 0.0);
+			host.tree.setTrackFraction(node, !across, lineTrack, hasLine ? pane.lineSize.peek() : 0.0);
+		}).bind<f64>(() => pane.lineSize.value, (host, node, lineWidth) => {
+			host.tree.setTrackFraction(node, !across, lineTrack, pane.hasLine.peek() ? lineWidth : 0.0);
 		});
 	}
 	return split;

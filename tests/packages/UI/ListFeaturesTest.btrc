@@ -1,0 +1,507 @@
+//! Gap 11 list behaviors: one-tap vs double-click open, long-press selection mode, sticky section headings,
+//! sortable/resizable/reorderable table columns, row swipe actions, rubber-band selection, type-select, pull-to-refresh, and paging strip snap.
+
+import Library.Commands.{Command, Commands};
+import Library.Core.Collections.Handle;
+import Library.Core.Data.JSON;
+import Library.Core.Reactive.{Selection, State, StateList};
+import Library.Geometry.{Point, Rect};
+import Library.Testing.{Expect, Measure, Test};
+import Library.UI.{Person, ThemeCatalog};
+import Library.UI.Backends.DrawnUIBackend;
+import Library.UI.ControlCatalog;
+import Library.UI.Input.{HeldKeys, Pointer};
+import Library.UI.Inspection;
+import Library.UI.Items.{Item, ItemLayout, ListFeatures, TableColumns};
+import Library.UI.Tree.{AccessibilityTree, Session};
+import Library.UI.View.{UI, View};
+
+struct GroupedRow {
+	public const string group;
+	public const string title;
+}
+
+struct Track {
+	public const string title;
+	public const string artist;
+	public const i64 seconds;
+}
+
+Point centerOf(UISession session, Handle<View> node) {
+	Rect r = Expect.notNull(session.host.layout.frame.rectOf(session.tree, node));
+	return Point(r.x + r.width * 0.5, r.y + r.height * 0.5);
+}
+
+Handle<View> findCellWithText(UISession session, string text) {
+	for node in session.inspectTree() {
+		if (node.text == text) {
+			return node.handle;
+		}
+	}
+	throw StateError(f"no visible node with text '{text}'");
+}
+
+void tapAt(UISession session, Point at, PointerKind kind, i64 downTime = 1000000000, i64 upTime = 1050000000, i64 clicks = 1) {
+	session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(at, time = downTime, kind = kind, clicks = clicks)));
+	session.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(at, time = upTime, kind = kind, clicks = clicks)));
+}
+
+void dragAcross(UISession session, Point from, Point to, PointerKind kind = PointerKind.Mouse, HeldKeys held = HeldKeys(), bool cancelWithEscape = false) {
+	session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(from, time = 1000000000, held = held, kind = kind)));
+	Point mid = Point((from.x + to.x) * 0.5, (from.y + to.y) * 0.5);
+	session.dispatchEvent(UISyntheticEvent.PointerMove(Pointer(mid, time = 1020000000, held = held, kind = kind)));
+	session.dispatchEvent(UISyntheticEvent.PointerMove(Pointer(to, time = 1040000000, held = held, kind = kind)));
+	if (cancelWithEscape) {
+		session.dispatchEvent(UISyntheticEvent.KeyPress("Escape"));
+	} else {
+		session.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(to, time = 1060000000, held = held, kind = kind)));
+	}
+}
+
+@test void oneTapForFingerAndPersonDoubleClickForMouse() {
+	StateList<string> rows = StateList<string>(["First", "Second", "Third"]);
+	Selection chosen = Selection();
+	i64 opened = 0;
+	DrawnUIBackend backend = DrawnUIBackend(300, 240, ThemeMode.Dark, 1.0);
+	UISession session = UISession.withBackend(backend, 300.0, 240.0, 60.0);
+	try {
+		Command openCmd = session.commands.action("row.open", "Open", () => {
+			opened += 1;
+		});
+		View list = UI.items<string>(rows, (item) => UI.label(item.value), ItemLayout.Rows(32.0), selection = chosen, opens = openCmd);
+		UI.window("List", 300, 240).body(list).mount(session.host);
+		session.sync();
+
+		Point firstCenter = centerOf(session, findCellWithText(session, "First"));
+		// Single mouse click selects but does not open.
+		tapAt(session, firstCenter, PointerKind.Mouse, 1000000000, 1040000000, 1);
+		Expect.equal(opened, 0);
+		Expect.equal(chosen.length, 1);
+
+		// Mouse double-click opens.
+		tapAt(session, firstCenter, PointerKind.Mouse, 2000000000, 2040000000, 2);
+		Expect.equal(opened, 1);
+
+		// Finger single tap opens immediately.
+		Point secondCenter = centerOf(session, findCellWithText(session, "Second"));
+		tapAt(session, secondCenter, PointerKind.Finger, 3000000000, 3040000000, 1);
+		Expect.equal(opened, 2);
+		Expect.isTrue(chosen.has<string>(rows.keyAt(1)));
+
+		// Person.opensWithOneTap opens on a single mouse click too.
+		backend.person = Person(opensWithOneTap = true);
+		session.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.Dark));
+		Point thirdCenter = centerOf(session, findCellWithText(session, "Third"));
+		tapAt(session, thirdCenter, PointerKind.Mouse, 4000000000, 4040000000, 1);
+		Expect.equal(opened, 3);
+	} finally {
+		session.close();
+	}
+}
+
+@test void longPressEntersSelectionModeAndBackExitsIt() {
+	StateList<string> rows = StateList<string>(["One", "Two", "Three"]);
+	Selection chosen = Selection();
+	ListSelectionMode mode = ListSelectionMode();
+	i64 opened = 0;
+	UISession session = UISession.headless(300, 240, 60.0);
+	try {
+		Command openCmd = session.commands.action("row.open", "Open", () => {
+			opened += 1;
+		});
+		View list = UI.items<string>(rows, (item) => UI.label(item.value), ItemLayout.Rows(32.0), selection = chosen, opens = openCmd, selectionMode = mode);
+		UI.window("SelectMode", 300, 240).body(list).mount(session.host);
+		session.sync();
+
+		Point firstCenter = centerOf(session, findCellWithText(session, "One"));
+		// Finger press held 500 ms enters selection mode and selects the row without opening it.
+		tapAt(session, firstCenter, PointerKind.Finger, 1000000000, 1500000000, 1);
+		Expect.isTrue(mode.isActive.value);
+		Expect.equal(opened, 0);
+		Expect.equal(chosen.length, 1);
+		Expect.isTrue(chosen.has<string>(rows.keyAt(0)));
+
+		// Tapping another row while in selection mode adds it to selection without opening.
+		Point secondCenter = centerOf(session, findCellWithText(session, "Two"));
+		tapAt(session, secondCenter, PointerKind.Finger, 2000000000, 2040000000, 1);
+		Expect.equal(opened, 0);
+		Expect.equal(chosen.length, 2);
+		Expect.isTrue(chosen.has<string>(rows.keyAt(0)));
+		Expect.isTrue(chosen.has<string>(rows.keyAt(1)));
+
+		// Back (Escape) ends selection mode.
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.KeyPress("Escape")));
+		Expect.isFalse(mode.isActive.value);
+	} finally {
+		session.close();
+	}
+}
+
+@test void stickySectionHeadingsPinPushUpExposeA11yAndAllocateNothing() {
+	Vector<GroupedRow> seed = [];
+	for (i64 i = 0; i < 6; i += 1) {
+		seed.push(GroupedRow("Alpha", f"Alpha {i}"));
+	}
+	for (i64 i = 0; i < 6; i += 1) {
+		seed.push(GroupedRow("Beta", f"Beta {i}"));
+	}
+	for (i64 i = 0; i < 6; i += 1) {
+		seed.push(GroupedRow("Gamma", f"Gamma {i}"));
+	}
+	StateList<GroupedRow> rows = StateList<GroupedRow>(seed);
+	UISession session = UISession.headless(320, 200, 60.0);
+	try {
+		View list = UI.items<GroupedRow>(
+			rows,
+			(item) => UI.label(item.value.title),
+			ItemLayout.Rows(30.0),
+			sections = (row) => row.group,
+		);
+		UI.window("Sections", 320, 200).body(list).mount(session.host);
+		session.sync();
+
+		// Heading "Alpha" is pinned at y == 0 and exposed as an accessible Heading.
+		AccessibilityTree a11y = AccessibilityTree(session);
+		bool sawAlphaHeading = false;
+		Vector<AccessiblePart> queue = a11y.partsIn(null);
+		while (!queue.isEmpty) {
+			AccessiblePart part = queue.removeAt(0);
+			if (a11y.roleOf(part) == AccessibleRole.Heading && a11y.nameOf(part) == "Alpha") {
+				sawAlphaHeading = true;
+			}
+			queue.extend(a11y.partsIn(part));
+		}
+		Expect.isTrue(sawAlphaHeading, "section heading must be exposed as AccessibleRole.Heading");
+
+		Handle<View> alphaBar = session.tree.parentOf(findCellWithText(session, "Alpha"));
+		Rect alpha0 = Expect.notNull(session.host.layout.frame.rectOf(session.tree, alphaBar));
+		Expect.near(alpha0.y, 0.0, 1.0);
+
+		// Scroll 60pt inside Alpha: Alpha stays pinned at y == 0.
+		session.dispatchEvent(UISyntheticEvent.Scroll(list.handle, 0.0, 60.0));
+		session.sync();
+		Rect alphaPinned = Expect.notNull(session.host.layout.frame.rectOf(session.tree, session.tree.parentOf(findCellWithText(session, "Alpha"))));
+		Expect.near(alphaPinned.y, 0.0, 1.0);
+
+		// Scroll near Beta's heading (28 + 6*30 = 208): at 194, Beta pushes Alpha upward (y < 0).
+		session.dispatchEvent(UISyntheticEvent.Scroll(list.handle, 0.0, 134.0));
+		session.sync();
+		Rect alphaPushed = Expect.notNull(session.host.layout.frame.rectOf(session.tree, session.tree.parentOf(findCellWithText(session, "Alpha"))));
+		Expect.isTrue(alphaPushed.y < -1.0, f"expected Alpha pushed upward, got y={alphaPushed.y}");
+
+		// Scroll into Beta (past 208): Beta is now pinned at y == 0.
+		session.dispatchEvent(UISyntheticEvent.Scroll(list.handle, 0.0, 40.0));
+		session.sync();
+		Rect betaPinned = Expect.notNull(session.host.layout.frame.rectOf(session.tree, session.tree.parentOf(findCellWithText(session, "Beta"))));
+		Expect.near(betaPinned.y, 0.0, 1.0);
+	} finally {
+		session.close();
+	}
+
+	// Virtualization & zero-allocation scroll verification at scale (10,000 sectioned rows).
+	Vector<GroupedRow> big = [];
+	big.reserve(10000);
+	for (i64 i = 0; i < 10000; i += 1) {
+		big.push(GroupedRow(f"Section {i / 50}", f"Item {i}"));
+	}
+	StateList<GroupedRow> bigList = StateList<GroupedRow>(big);
+	UISession bigSession = UISession.headless(360, 400, 60.0);
+	try {
+		View list = UI.items<GroupedRow>(
+			bigList,
+			(item) => UI.label(item.value.title),
+			ItemLayout.Rows(28.0),
+			sections = (row) => row.group,
+		);
+		UI.window("BigSections", 360, 400).body(list).mount(bigSession.host);
+		bigSession.sync();
+		// Strict O(visible) slot count: far fewer mounted nodes than 10,000 items.
+		Expect.isTrue(bigSession.inspectTree().length < 120, "sectioned list must stay O(visible)");
+		for (i64 i = 0; i < 15; i += 1) {
+			bigSession.dispatchEvent(UISyntheticEvent.Scroll(list.handle, 0.0, 45.0));
+			bigSession.frame(1.0 / 60.0, () => {});
+		}
+		i64 before = Measure.allocations();
+		for (i64 i = 0; i < 40; i += 1) {
+			bigSession.dispatchEvent(UISyntheticEvent.Scroll(list.handle, 0.0, 45.0));
+			bigSession.frame(1.0 / 60.0, () => {});
+		}
+		Expect.equal(Measure.allocations() - before, 0, "scrolling sectioned list must allocate nothing");
+	} finally {
+		bigSession.close();
+	}
+}
+
+@test void tableColumnsSortResizeReorderPreserveStateAndExposeHeaders() {
+	StateList<Track> tracks = StateList<Track>([
+		Track("Zebra", "Maya", 210),
+		Track("Amber", "Leo", 95),
+		Track("Nocturne", "Aria", 180),
+	]);
+	Vector<Column<Track>> columns = [
+		Column<Track>("Title", (t) => t.title, width = 140.0, minWidth = 80.0, maxWidth = 260.0),
+		Column<Track>("Artist", (t) => t.artist, width = 120.0, minWidth = 60.0, maxWidth = 240.0),
+		Column<Track>("Length", (t) => f"{t.seconds}s", width = 90.0, compare = (a, b) => a.seconds - b.seconds),
+	];
+	TableColumnsState colState = TableColumnsState();
+
+	UISession session = UISession.headless(420, 300, 60.0);
+	try {
+		View tbl = UI.table<Track>(tracks, columns, state = colState, layout = ItemLayout.Rows(28.0));
+		UI.window("Tracks", 420, 300).body(tbl).mount(session.host);
+		session.sync();
+
+		// Column headers are exposed as Headings with column-header accessible labels.
+		Handle<View> lenHeader = session.tree.findByTag("table.header.2");
+		Expect.isTrue(session.tree.isValid(lenHeader));
+		Expect.equal(session.tree.ariaLabelOf(lenHeader), "Length, column header");
+
+		// Click Length header -> sorts ascending (95s, 180s, 210s).
+		session.dispatchEvent(UISyntheticEvent.Click(lenHeader));
+		session.sync();
+		Expect.equal(colState.sortColumn.value, "Length");
+		Expect.equal(colState.sortDirection.value, SortDirection.Ascending);
+		Expect.contains(session.tree.ariaLabelOf(lenHeader), "sorted ascending");
+		Rect rAmber = Expect.notNull(session.host.layout.frame.rectOf(session.tree, findCellWithText(session, "Amber")));
+		Rect rZebra = Expect.notNull(session.host.layout.frame.rectOf(session.tree, findCellWithText(session, "Zebra")));
+		Expect.isTrue(rAmber.y < rZebra.y, "ascending sort puts Amber (95s) above Zebra (210s)");
+
+		// Click Length header again -> sorts descending (210s above 95s).
+		session.dispatchEvent(UISyntheticEvent.Click(lenHeader));
+		session.sync();
+		Expect.equal(colState.sortDirection.value, SortDirection.Descending);
+		Expect.contains(session.tree.ariaLabelOf(lenHeader), "sorted descending");
+		rAmber = Expect.notNull(session.host.layout.frame.rectOf(session.tree, findCellWithText(session, "Amber")));
+		rZebra = Expect.notNull(session.host.layout.frame.rectOf(session.tree, findCellWithText(session, "Zebra")));
+		Expect.isTrue(rZebra.y < rAmber.y, "descending sort puts Zebra (210s) above Amber (95s)");
+
+		// Drag resize handle of column 0 right by +50pt (140 -> 190).
+		Handle<View> resizer0 = session.tree.findByTag("table.resize.0");
+		Point rStart = centerOf(session, resizer0);
+		dragAcross(session, rStart, Point(rStart.x + 50.0, rStart.y));
+		session.sync();
+		Expect.near(colState.widthOf("Title", 140.0), 190.0, 2.0);
+
+		// Drag Title header right by +60pt to reorder Title after Artist.
+		Handle<View> titleHeader = session.tree.findByTag("table.header.0");
+		Point hStart = centerOf(session, titleHeader);
+		dragAcross(session, hStart, Point(hStart.x + 60.0, hStart.y));
+		session.sync();
+		Expect.equalItems(colState.order.value, ["Artist", "Title", "Length"]);
+	} finally {
+		session.close();
+	}
+
+	// Remounting a new table with the preserved TableColumnsState restores order, widths, and sort.
+	UISession second = UISession.headless(420, 300, 60.0);
+	try {
+		View tbl2 = UI.table<Track>(tracks, columns, state = colState, layout = ItemLayout.Rows(28.0));
+		UI.window("Tracks2", 420, 300).body(tbl2).mount(second.host);
+		second.sync();
+		Expect.equalItems(colState.order.value, ["Artist", "Title", "Length"]);
+		Expect.near(colState.widthOf("Title", 140.0), 190.0, 2.0);
+		Expect.equal(colState.sortColumn.value, "Length");
+		Expect.equal(colState.sortDirection.value, SortDirection.Descending);
+		Expect.equal(second.tree.titleOf(second.tree.findByTag("table.header.0")), "Artist");
+	} finally {
+		second.close();
+	}
+}
+
+@test void rowSwipesRevealTriggerCloseOnBackAndMirrorToA11y() {
+	StateList<string> rows = StateList<string>(["Inbox Message"]);
+	i64 pinned = 0;
+	i64 archived = 0;
+	UISession session = UISession.headless(360, 160, 60.0);
+	try {
+		Command pinCmd = session.commands.action("msg.pin", "Pin", () => {
+			pinned += 1;
+		});
+		Command archiveCmd = session.commands.action("msg.archive", "Archive", () => {
+			archived += 1;
+		});
+		View list = UI.items<string>(
+			rows,
+			(item) => UI.label(item.value).swipes(leading = [pinCmd], trailing = [archiveCmd]),
+			ItemLayout.Rows(44.0),
+		);
+		UI.window("Mail", 360, 160).body(list).mount(session.host);
+		session.sync();
+
+		Handle<View> rowLabel = findCellWithText(session, "Inbox Message");
+		Point rowCenter = centerOf(session, rowLabel);
+
+		// Partial swipe right (+60pt) reveals the leading action tray without firing Pin.
+		dragAcross(session, rowCenter, Point(rowCenter.x + 60.0, rowCenter.y), PointerKind.Finger);
+		session.sync();
+		Expect.equal(pinned, 0);
+		Handle<View> leadTray = session.tree.findByTag("swipe.leading");
+		Expect.isTrue(session.tree.isValid(leadTray) && session.tree.isVisible(leadTray));
+
+		// Escape (Back) closes the revealed swipe tray.
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.KeyPress("Escape")));
+		session.sync();
+		Expect.isFalse(session.tree.isVisible(leadTray));
+
+		// Full swipe left (-160pt) triggers the primary trailing command (Archive) automatically.
+		Point startRight = Point(rowCenter.x + 80.0, rowCenter.y);
+		dragAcross(session, startRight, Point(startRight.x - 160.0, startRight.y), PointerKind.Finger);
+		session.sync();
+		Expect.equal(archived, 1);
+
+		// Swipe actions are mirrored into screen-reader actions on the row.
+		AccessibilityTree a11y = AccessibilityTree(session);
+		Vector<string> foundActions = [];
+		AccessiblePart? actionOwner = null;
+		Vector<AccessiblePart> queue = a11y.partsIn(null);
+		while (!queue.isEmpty) {
+			AccessiblePart part = queue.removeAt(0);
+			Vector<string> acts = a11y.actionsOf(part);
+			if (!acts.isEmpty) {
+				foundActions = acts;
+				actionOwner = part;
+				break;
+			}
+			queue.extend(a11y.partsIn(part));
+		}
+		Expect.containsItem(foundActions, "Pin");
+		Expect.containsItem(foundActions, "Archive");
+		Expect.isTrue(actionOwner != null && a11y.performAction(actionOwner, "Pin"));
+		Expect.equal(pinned, 1);
+	} finally {
+		session.close();
+	}
+}
+
+@test void rubberBandSelectsIntersectingGridItemsAndEscapeCancels() {
+	Vector<string> labels = [];
+	for (i64 i = 0; i < 9; i += 1) {
+		labels.push(f"Tile {i}");
+	}
+	StateList<string> tiles = StateList<string>(labels);
+	Selection chosen = Selection();
+	UISession session = UISession.headless(300, 300, 60.0);
+	try {
+		View grid = UI.items<string>(
+			tiles,
+			(item) => UI.label(item.value),
+			ItemLayout.Grid(100.0),
+			selection = chosen,
+		);
+		UI.window("Grid", 300, 300).body(grid).mount(session.host);
+		session.sync();
+
+		// Drag rubber-band across the first two tiles in row 0.
+		dragAcross(session, Point(10.0, 10.0), Point(160.0, 60.0));
+		session.sync();
+		Expect.equal(chosen.length, 2);
+		Expect.isTrue(chosen.has<string>(tiles.keyAt(0)));
+		Expect.isTrue(chosen.has<string>(tiles.keyAt(1)));
+
+		// Shift+drag across tile 2 adds it without dropping tiles 0 and 1.
+		dragAcross(session, Point(210.0, 10.0), Point(280.0, 60.0), held = HeldKeys(shift = true));
+		session.sync();
+		Expect.equal(chosen.length, 3);
+		Expect.isTrue(chosen.has<string>(tiles.keyAt(2)));
+
+		// Starting a new drag and pressing Escape restores the 3-item selection.
+		dragAcross(session, Point(10.0, 120.0), Point(90.0, 180.0), cancelWithEscape = true);
+		session.sync();
+		Expect.equal(chosen.length, 3);
+		Expect.isTrue(chosen.has<string>(tiles.keyAt(0)));
+		Expect.isTrue(chosen.has<string>(tiles.keyAt(1)));
+		Expect.isTrue(chosen.has<string>(tiles.keyAt(2)));
+	} finally {
+		session.close();
+	}
+}
+
+@test void typeSelectJumpsByRollingPrefix() {
+	StateList<string> fruits = StateList<string>(["Alpha", "Apricot", "Banana", "Berry", "Cherry"]);
+	Selection chosen = Selection();
+	UISession session = UISession.headless(300, 240, 60.0);
+	try {
+		View list = UI.items<string>(
+			fruits,
+			(item) => UI.label(item.value),
+			ItemLayout.Rows(30.0),
+			selection = chosen,
+			textOf = (s) => s,
+		);
+		UI.window("Fruits", 300, 240).body(list).mount(session.host);
+		session.sync();
+		session.host.setFocus(list.handle);
+
+		// Typing 'b' jumps to "Banana".
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.KeyPress("b")));
+		Expect.isTrue(chosen.has<string>(fruits.keyAt(2)));
+
+		// Typing 'e' shortly after refines prefix "be" -> "Berry".
+		session.frame(0.1, () => {});
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.KeyPress("e")));
+		Expect.isTrue(chosen.has<string>(fruits.keyAt(3)));
+
+		// After > 800 ms pause, typing 'a' then 'p' starts a fresh query "ap" -> "Apricot".
+		session.frame(1.0, () => {});
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.KeyPress("a")));
+		Expect.isTrue(chosen.has<string>(fruits.keyAt(0)));
+		session.frame(0.1, () => {});
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.KeyPress("p")));
+		Expect.isTrue(chosen.has<string>(fruits.keyAt(1)));
+	} finally {
+		session.close();
+	}
+}
+
+@test void pullToRefreshAndRefreshShortcuts() {
+	StateList<string> items = StateList<string>(["A", "B", "C"]);
+	i64 refreshed = 0;
+	UISession session = UISession.headless(300, 240, 60.0);
+	try {
+		Command refreshCmd = session.commands.action("feed.refresh", "Refresh", () => {
+			refreshed += 1;
+		});
+		View list = UI.items<string>(items, (item) => UI.label(item.value), ItemLayout.Rows(32.0), refresh = refreshCmd);
+		UI.window("Feed", 300, 240).body(list).mount(session.host);
+		session.sync();
+
+		// Short downward finger pull (30pt < 60pt) does not refresh.
+		dragAcross(session, Point(120.0, 20.0), Point(120.0, 50.0), PointerKind.Finger);
+		Expect.equal(refreshed, 0);
+
+		// Full downward finger pull (80pt >= 60pt) triggers refresh on release.
+		dragAcross(session, Point(120.0, 20.0), Point(120.0, 100.0), PointerKind.Finger);
+		Expect.equal(refreshed, 1);
+
+		// F5 and Control+R trigger refresh when the list is focused.
+		session.host.setFocus(list.handle);
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.KeyPress("F5")));
+		Expect.equal(refreshed, 2);
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.KeyPress("Control+R")));
+		Expect.equal(refreshed, 3);
+	} finally {
+		session.close();
+	}
+}
+
+@test void pagingStripSnapsToNearestStop() {
+	StateList<string> pages = StateList<string>(["Page 0", "Page 1", "Page 2", "Page 3"]);
+	UISession session = UISession.headless(200, 140, 60.0);
+	try {
+		View strip = UI.items<string>(pages, (item) => UI.label(item.value), ItemLayout.Strip(200.0, stops = true));
+		UI.window("Pager", 200, 140).body(strip).mount(session.host);
+		session.sync();
+
+		// Scroll past halfway to Page 1 (130pt) -> snaps cleanly to 200.0.
+		session.dispatchEvent(UISyntheticEvent.Scroll(strip.handle, 130.0, 0.0));
+		session.sync();
+		Expect.near(session.tree.viewportScrollXOf(strip.handle), 200.0, 1.0);
+
+		// Small scroll forward (+40pt to 240pt) -> snaps back to 200.0.
+		session.dispatchEvent(UISyntheticEvent.Scroll(strip.handle, 40.0, 0.0));
+		session.sync();
+		Expect.near(session.tree.viewportScrollXOf(strip.handle), 200.0, 1.0);
+	} finally {
+		session.close();
+	}
+}

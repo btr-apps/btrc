@@ -7,9 +7,10 @@ import Library.Geometry.Point;
 import Library.Interop.WindowsRuntime.RuntimeObject;
 import Library.UI.Backends.{UIBackend, Win32Constants, Win32Input, Win32Keys, Win32Scroll, WinUIFields, WinUIPeers, WinUIViews};
 import Library.UI.ControlCatalog;
-import Library.UI.Input.{HeldKeys, Keymap};
+import Library.UI.Input.{HeldKeys, Keymap, Pointer};
 import Library.UI.Inspection;
 import Library.UI.Tree.Session;
+import Library.UI.View.View;
 import Library.UI.WinUI.Classes;
 
 const i64 NANOS_IN_A_MICROSECOND = 1000;
@@ -22,10 +23,13 @@ class WinUIInput {
 	private Pointer? held = null;
 	/// Whether a key was the last thing that a person used. Then the control with the keys has a ring around it.
 	bool isByKey { get; private set; } = false;
+	/// Whether the pointer was, which WinUI also says when it only moves over a control.
+	bool isByPointer { get; private set; } = true;
 
 	WinUIInput() {}
 
 	void take(PointerStep step, UISession session, UIElement root, PointerRoutedEventArgs event) {
+		self.isByPointer = true;
 		switch (step) {
 			case PointerStep.Press:
 				self.press(session, root, event);
@@ -40,14 +44,33 @@ class WinUIInput {
 		}
 	}
 
+	/// Follows a control of WinUI that has got the keys. A control keeps its presses, so the session hears of one by the focus that comes with it,
+	/// and WinUI says whether it came so.
+	void focusControl(UISession session, Handle<View> node, UIElement? control) {
+		if (control.focusState == FocusState.Pointer) {
+			session.closeBeside(node);
+		}
+	}
+
+	/// Follows a control of WinUI that does now what it's for. The press before it brought no focus if the control had it already.
+	void useControl(UISession session, Handle<View> node) {
+		if (self.isByPointer) {
+			session.closeBeside(node);
+		}
+	}
+
 	/// Takes a press on a view that is no control of WinUI.
 	private void press(UISession session, UIElement root, PointerRoutedEventArgs event) {
 		self.isByKey = false;
 		PointerPoint? point = event.getCurrentPoint(root);
-		if (point == null || self.held != null || point.properties.isLeftButtonPressed != true) {
+		if (point == null || self.held != null) {
 			return;
 		}
 		var (x, y, micros) = placeOfPointer(point);
+		if (point.properties.isLeftButtonPressed != true) {
+			session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(Point(x, y), micros * NANOS_IN_A_MICROSECOND, heldKeys(), button = MouseButton.Secondary)));
+			return;
+		}
 		if (session.dispatchEvent(UISyntheticEvent.PointerDown(mouseAt(Point(x, y), micros * NANOS_IN_A_MICROSECOND)))) {
 			self.held = event.pointer;
 			root.capturePointer(event.pointer);
@@ -56,8 +79,11 @@ class WinUIInput {
 	}
 
 	private void move(UISession session, UIElement root, PointerRoutedEventArgs event) {
-		PointerPoint? point = self.held == null ? null : event.getCurrentPoint(root);
-		if (point != null) {
+		PointerPoint? point = event.getCurrentPoint(root);
+		if (point.properties.isLeftButtonPressed == false) {
+			session.host.focus.closer = Handle(); // the press of a control is over, also when it was no click
+		}
+		if (point != null && self.held != null) {
 			var (x, y, micros) = placeOfPointer(point);
 			session.dispatchEvent(UISyntheticEvent.PointerMove(mouseAt(Point(x, y), micros * NANOS_IN_A_MICROSECOND)));
 		}
@@ -99,6 +125,7 @@ class WinUIInput {
 		var (number, isExtended) = numberOfKey(event);
 		// Shift, Control and Alt alone do nothing yet.
 		self.isByKey = self.isByKey || number < 0x10 || number > 0x12;
+		self.isByPointer = false;
 		KeyChord? pressed = number == VK_PROCESSKEY ? null : chordOf(number, isExtended ? KEY_IS_EXTENDED : 0);
 		if (pressed == null) {
 			return false;

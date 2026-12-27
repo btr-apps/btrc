@@ -1,0 +1,107 @@
+//! Gap 23 audit tests: UI.level, UI.disclosure, and UI.page controls.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.State;
+import Library.Geometry.{Point, Rect};
+import Library.Image.Color;
+import Library.Testing.Expect;
+import Library.UI.{ControlCatalog, FrameBuffer, Inspection, ThemeCatalog};
+import Library.UI.Input.Pointer;
+import Library.UI.Tree.{CanvasParts, Session};
+import Library.UI.View.{UI, View};
+
+Handle<View> findKind(UISession session, Handle<View> from, ControlKind wanted) {
+	if (session.tree.kindOf(from) == wanted) {
+		return from;
+	}
+	Handle<View> child = session.tree.firstChildOf(from);
+	while (!child.isNone) {
+		Handle<View> found = findKind(session, child, wanted);
+		if (!found.isNone) {
+			return found;
+		}
+		child = session.tree.nextSiblingOf(child);
+	}
+	return Handle();
+}
+
+@test void levelMeterHonorsThresholdsAndColors() {
+	State<f64> level = State(0.4);
+	UISession session = UISession.headless(120, 32, 120.0);
+	try {
+		UI.window("Level", 120.0, 32.0).body(UI.level(level.value, warns = 0.6, critical = 0.85).size(100.0, 16.0)).mount(session.host);
+		session.sync();
+		Handle<View> meter = findKind(session, session.host.root, ControlKind.LevelIndicator);
+		Expect.isFalse(meter.isNone);
+		var (warnMark, critMark) = levelMarksOf(session.tree, meter);
+		Expect.near(warnMark, 0.6);
+		Expect.near(critMark, 0.85);
+		FrameBuffer fb = FrameBuffer();
+		session.captureFrame(fb);
+		Color okColor = themeColor(ThemeMode.Dark, Ink.Accent);
+		Color warnColor = themeColor(ThemeMode.Dark, Ink.Warning);
+		Color dangerColor = themeColor(ThemeMode.Dark, Ink.Danger);
+		Expect.equal(fb.surface.colorAt(10, 8), okColor);
+		level.value = 0.7;
+		session.sync();
+		session.captureFrame(fb);
+		Expect.equal(fb.surface.colorAt(10, 8), warnColor);
+		level.value = 0.92;
+		session.sync();
+		session.captureFrame(fb);
+		Expect.equal(fb.surface.colorAt(10, 8), dangerColor);
+	} finally {
+		session.close();
+	}
+}
+
+@test void disclosureTogglesContentVisibilityViaButtonAndHeading() {
+	State<bool> isOpen = State(false);
+	UISession session = UISession.headless(220, 120, 120.0);
+	try {
+		UI.window("Disclosure", 220.0, 120.0).body(UI.disclosure("Advanced", UI.label("Secret Details"), isOpen)).mount(session.host);
+		session.sync();
+		Handle<View> opener = findKind(session, session.host.root, ControlKind.Disclosure);
+		Expect.isFalse(opener.isNone);
+		Expect.isFalse(session.tree.isChecked(opener));
+		Expect.isFalse(isOpen.value);
+		// Click the disclosure button to open.
+		Rect openerRect = session.host.layout.frame.rectOf(session.tree, opener) || Rect();
+		Point openerMid = Point(openerRect.x + openerRect.width * 0.5, openerRect.y + openerRect.height * 0.5);
+		session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(openerMid)));
+		session.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(openerMid)));
+		session.sync();
+		Expect.isTrue(isOpen.value);
+		Expect.isTrue(session.tree.isChecked(opener));
+		// Click the heading label beside it to collapse.
+		Handle<View> heading = session.tree.nextSiblingOf(opener);
+		Rect headingRect = session.host.layout.frame.rectOf(session.tree, heading) || Rect();
+		Point headingMid = Point(headingRect.x + 12.0, headingRect.y + headingRect.height * 0.5);
+		session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(headingMid)));
+		session.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(headingMid)));
+		session.sync();
+		Expect.isFalse(isOpen.value);
+		Expect.isFalse(session.tree.isChecked(opener));
+	} finally {
+		session.close();
+	}
+}
+
+@test void pageBindsAddressAndDocumentRole() {
+	State<string> url = State("https://example.com/start");
+	UISession session = UISession.headless(240, 160, 120.0);
+	try {
+		UI.window("Page", 240.0, 160.0).body(UI.page(url.value).grow()).mount(session.host);
+		session.sync();
+		Handle<View> pageNode = findKind(session, session.host.root, ControlKind.WebView);
+		Expect.isFalse(pageNode.isNone);
+		UIInspectNode info = Expect.notNull(session.inspectNode(pageNode));
+		Expect.equal(info.role, "document");
+		Expect.equal(info.address, "https://example.com/start");
+		url.value = "https://example.com/next";
+		session.sync();
+		Expect.equal(Expect.notNull(session.inspectNode(pageNode)).address, "https://example.com/next");
+	} finally {
+		session.close();
+	}
+}

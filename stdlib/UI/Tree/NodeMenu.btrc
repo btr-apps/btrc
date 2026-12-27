@@ -25,6 +25,37 @@ class NodeMenu {
 		return host.isInteractable(node) && (host.backend as IUIMenuButtons?)?.openMenuOf(node) == true;
 	}
 
+	/// Gives `handle` a menu (or removes it when `shown` is null) and pushes it to the backend.
+	static void set(ControlHost host, Handle<View> handle, @ui Function<Vector<Command>()>? shown, bool onPress = false) {
+		Commands? commands = host.commands;
+		if (commands == null) {
+			return;
+		}
+		if (shown == null) {
+			host.backend.setMenu(handle, null, commands);
+			host.handlersFor(handle).menu = null;
+			return;
+		}
+		host.handlersFor(handle).menu = shown;
+		if (onPress) {
+			setOpensMenu(host.tree, handle);
+		}
+		NodeMenu.give(host, handle);
+	}
+
+	/// Gives the backend the menu of `handle`, if it has one.
+	static void give(ControlHost host, Handle<View> handle) {
+		@ui Function<Vector<Command>()>? asked = host.handlers[handle].menu;
+		Commands? commands = host.commands;
+		if (asked == null || commands == null) {
+			return;
+		}
+		host.backend.setMenu(handle, (at) => {
+			ControlHost? live = @weak(host);
+			return live != null ? NodeMenu.commandsAt(live, handle, at, asked) : Vector<Command>();
+		}, commands);
+	}
+
 	/// Does what a person does who opens the menu of `node`, or of the view around it that has one, and chooses `row`: the name of a command,
 	/// or `"sort=By Date"` for an option of one. False when no such row can be chosen now.
 	static bool choose(ControlHost host, Handle<View> node, string row) {
@@ -49,20 +80,27 @@ class NodeMenu {
 	}
 
 	/// What a menu on `node` shows when it opens now for a click at the point `at` of the window, or without one. The items around
-	/// the view that was clicked are selected before `shown` is asked, so its commands act on them. So one menu serves a whole list.
+	/// the view that was clicked are selected before `shown` is asked, so its commands act on them. So one menu serves a whole list. What can't
+	/// run now isn't there on a system that leaves it out.
 	static Vector<Command> commandsAt(ControlHost host, Handle<View> node, Point? at, @ui Function<Vector<Command>()> shown) {
 		if (!host.isInteractable(node)) {
 			return [];
 		}
 		Handle<View> clicked = at != null ? host.hitTest(at.x, at.y) : node;
-		if (NodeMenu.selectAround(host, NodeMenu.isIn(host, clicked, node) ? clicked : node)) {
-			// The system draws no frame of the window while the menu is open, so the new selection has to be on screen before.
+		bool isChanged = at != null && host.focus.closeBeside(host, clicked);
+		host.focus.beginInput(); // a menu isn't a click, so the next one on the same view counts
+		if (NodeMenu.selectAround(host, NodeMenu.isIn(host, clicked, node) ? clicked : node) || isChanged) {
+			// The system draws no frame of the window while the menu is open, so what has changed has to be on screen before.
 			host.syncFrame(host.viewportWidth, host.viewportHeight);
 			if (!host.isInteractable(node)) {
 				return [];
 			}
 		}
-		return shown();
+		Vector<Command> all = shown();
+		Commands? commands = host.commands;
+		// The menu of a button shows them gray, as the menu bar does.
+		bool leavesOut = host.look.viewNow.menusLeaveOut && !opensMenu(host.tree, node);
+		return commands != null && leavesOut ? all.filter((command) => commands.isEnabled(command.name)) : all;
 	}
 
 	private static bool isIn(ControlHost host, Handle<View> inner, Handle<View> outer) {

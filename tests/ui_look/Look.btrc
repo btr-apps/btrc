@@ -4,9 +4,9 @@
 import Library.Commands.{Command, Commands, Field, Parameter};
 import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
-import Library.Core.Concurrency.{Atomic, MainQueue, Task};
+import Library.Core.Concurrency.{Atomic, AtomicSlot, MainQueue, Task};
 import Library.Core.Math.Curve;
-import Library.Core.Reactive.{Outline, Selection, State, StateList};
+import Library.Core.Reactive.{Background, Outline, Selection, State, StateList};
 import Library.Core.Time.{Clock, Duration};
 import Library.Geometry.{Point, Rect};
 import Library.Image.{Color, Image, PNGCodec};
@@ -47,6 +47,11 @@ const i64 MOVING_MILLISECONDS = 30;
 const i64 STEP_MILLISECONDS = 800;
 /// After which step something moves.
 const i64 MOVING_STEP = 10;
+
+struct SavedShot {
+	const string name;
+	const Image image;
+}
 
 class Folder {
 	public const i64 number;
@@ -96,6 +101,10 @@ public class LookWindow {
 	public Vector<ControlKind>? weakLines = null;
 	/// How much room the bars of the system take at the edges of the window, which the program of each system says as well.
 	public Insets bars = Insets();
+	/// The theme that the window has, or null for the look of the system.
+	private Theme? theme = null;
+	/// The inks whose colors come from the system on this platform. The program for the platform names them, and none is let off otherwise.
+	public Vector<Ink> systems = [];
 	private MainQueue<i64>? numbers = null;
 	/// How many steps are over, and how many milliseconds the longest one took.
 	private const Atomic<i64> ended = Atomic<i64>(0);
@@ -108,6 +117,8 @@ public class LookWindow {
 	private const Vector<string> onTheWay = [];
 	/// Is called after each picture with its name, for one that the backend takes in another way.
 	public @ui Function<void(UISession, string)>? also = null;
+	/// Runs after the last step, for a system whose windows an app can't close. Otherwise the window closes.
+	public @ui Function<void()>? over = null;
 	/// Turns the person's high contrast off, if the program can. Then the window is looked at once more after its other steps.
 	public @ui Function<void()>? leaveContrast = null;
 	/// Whether the system draws the window's own frame without it already, which can come a while after it has told the programs.
@@ -117,6 +128,7 @@ public class LookWindow {
 	private i64 coming = 0;
 	private const Atomic<bool> isOver = Atomic<bool>(false);
 	public i64 done { get; private set; } = 0;
+	private Run? saving = null;
 
 	public LookWindow() {
 		Commands commands = Commands();
@@ -175,7 +187,7 @@ public class LookWindow {
 	public void open(IUIApplication system) {
 		self.bar.install();
 		OpenedWindow place = system.openWindow(self.window.title, self.window.width, self.window.height);
-		UISession session = UISession.withBackend(place.backend, place.size.width, place.size.height, place.refreshHz, place.capture, ThemeMode.Light, place.scale, isApple = false, commands = self.commands);
+		UISession session = UISession.withBackend(place.backend, place.size.width, place.size.height, place.refreshHz, place.capture, ThemeMode.Light, place.scale, isApple = system.isApple, commands = self.commands);
 		self.session = session;
 		self.window.mount(session.host);
 		session.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.Light));
@@ -204,6 +216,10 @@ public class LookWindow {
 			}
 			self.longest = Math.max(self.longest, Clock.monotonicMillis() - start);
 			self.ended.add(1);
+			@ui Function<void()>? over = self.over;
+			if (step == self.steps - 1 && over != null) {
+				over();
+			}
 		});
 		MainSender<i64> sender = numbers.sender;
 		self.numbers = numbers;
@@ -264,12 +280,12 @@ public class LookWindow {
 				Checks seen = self.shoot(session, "tree-open");
 				self.looks(session, seen, false);
 				self.isShown(session, seen, "Albums");
-				session.useTheme(warm());
+				self.wear(session, warm());
 				self.tell(seen);
 			case 2:
 				Checks seen = self.shoot(session, "warm");
 				self.looks(session, seen, false, Color.hex(0xFBF3E6FF), Color.hex(0x8A3A0BFF));
-				session.useTheme(cool());
+				self.wear(session, cool());
 				self.tell(seen);
 			case 3:
 				Checks seen = self.shoot(session, "cool");
@@ -289,7 +305,7 @@ public class LookWindow {
 				seen.accent(self.slider, session.backend.colorOf(Ink.Accent));
 				seen.expect(!isNear(seen.ground, Color.hex(0x0E1F1CFF), 9) && !isNear(seen.ground, Color.hex(0xE9F5F3FF), 9), "the theme's ground is there in high contrast");
 				session.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.Dark));
-				session.useTheme(null);
+				self.wear(session, null);
 				self.tell(seen);
 			case 6:
 				Checks seen = self.shoot(session, "dark");
@@ -336,7 +352,7 @@ public class LookWindow {
 				self.tell(seen);
 			case 11:
 				Checks seen = self.shoot(session, "moved");
-				seen.texts();
+				seen.texts(systems = self.systems, theme = self.theme);
 				self.places(seen);
 				self.hasMoved(session, seen);
 				self.commands.press("app.louder");
@@ -392,11 +408,16 @@ public class LookWindow {
 		if (self.hasCards) {
 			seen.card(isDark);
 		}
-		seen.texts();
+		seen.texts(systems = self.systems, theme = self.theme);
 		self.places(seen);
 		if (accent != null) {
 			seen.accent(self.slider, accent);
 		}
+	}
+
+	private void wear(UISession session, Theme? theme) {
+		self.theme = theme;
+		session.useTheme(theme);
 	}
 
 	/// Ends a step, with an error if its picture shows something else.
@@ -503,5 +524,31 @@ public class LookWindow {
 		Console.print(f"the longest step took {self.longest} ms");
 		Console.print(f"{self.done} of {all} steps, {self.pictures.length} pictures");
 		return self.done == all;
+	}
+
+	/// Writes the pictures in the background for a system whose windows an app can't close, and calls `done` with whether all went well.
+	public void finishInBackground(@ui Function<void(bool)> done) {
+		Vector<SavedShot> copy = [];
+		for shot in self.pictures {
+			Image image = Image.allocate(shot.width, shot.height);
+			image.bytes.copyRange(0, shot.pixels, 0, shot.pixels.length);
+			copy.push(SavedShot(shot.name, image));
+		}
+		i64 all = self.steps + MOVING_PICTURES;
+		Console.print(f"the longest step took {self.longest} ms");
+		Console.print(f"{self.done} of {all} steps, {copy.length} pictures");
+		bool ok = self.done == all;
+		AtomicSlot<Vector<SavedShot>> handed = AtomicSlot<Vector<SavedShot>>(copy);
+		self.saving = Run.start<bool>(() => {
+			try {
+				for shot in handed.take() {
+					File.writeBytes(f"{shot.name}.png", PNGCodec.encodeOnThreads(shot.image, PNGFilterMode.Sub));
+				}
+				return ok;
+			} catch (IError error) {
+				Console.printError(error.message());
+				return false;
+			}
+		}, done);
 	}
 }

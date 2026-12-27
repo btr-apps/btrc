@@ -47,6 +47,8 @@ class DomApplication implements IUIApplication {
 		}
 	}
 
+	@noThrow public void quit() {}
+
 	public OpenedWindow openWindow(string title, f64 _width, f64 _height) {
 		if (self.opened != null) {
 			throw PlatformError("UI.run", kind = ErrorKind.Unsupported, detail = "a page has room for one window");

@@ -88,12 +88,7 @@ class SymbolShapes implements IGlyphShapes {
 			return;
 		}
 		IconKind icon = IconKind(u8(glyph));
-		bool mirror = self.isRightToLeft && pointsSomewhere(icon);
-		IconKind drawn = icon == IconKind.ChevronLeft ? IconKind.ChevronRight : icon;
-		if (icon == IconKind.ChevronLeft) {
-			mirror = !mirror;
-		}
-		Symbol symbol = set.symbolOf(drawn, self.isFilled, self.cut);
+		Symbol symbol = set.symbolOf(icon, self.isFilled, self.cut);
 		f64 scale = 1.0 / symbol.side;
 		if (symbol.lines != "") {
 			space.line.read(symbol.lines, scale);
@@ -103,7 +98,7 @@ class SymbolShapes implements IGlyphShapes {
 			space.line.read(symbol.shape, scale);
 			space.line.fill(space.outline);
 		}
-		if (mirror) {
+		if (self.isRightToLeft && pointsSomewhere(icon)) {
 			space.outline.mirror();
 		}
 	}

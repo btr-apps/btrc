@@ -5,7 +5,9 @@ import Library.Geometry.{Point, Rect};
 import Library.Image.{Color, Image, PixelFormat};
 import Library.Interop.Qt.Qt;
 import Library.UI.Backends.QtLook;
+import Library.UI.ControlCatalog;
 import Library.UI.{IconCatalog, IconDrawing};
+import Library.UI.Layout.ViewLook;
 import Library.UI.Qt.{Classes, Raw};
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ViewTree;
@@ -56,6 +58,9 @@ class QtPictures {
 	private const QtFonts fonts;
 	private const Vector<QtKeptImage> kept = [];
 	private const Vector<QtDrawnIcon> drawn = [];
+	private const Vector<Point> flatPoints = [];
+	private const Vector<f64> crossX = [];
+	private const Vector<i64> crossW = [];
 	/// How many pixels of the display a point has.
 	f64 scale = 1.0;
 
@@ -89,7 +94,10 @@ class QtPictures {
 		return made;
 	}
 
-	private QImage pictureOf(Image image) {
+	private QImage pictureOf(Image image, bool isLive = false) {
+		if (isLive) {
+			return qImageOf(self.qt, image);
+		}
 		for each in self.kept {
 			if (each.image === image) {
 				return each.picture;
@@ -123,7 +131,7 @@ class QtPictures {
 		} else {
 			painter.setBrush(self.colors.brushOf(fill));
 		}
-		f64 radius = Math.clamp(look.radius - half, 0.0, Math.min(middle.width, middle.height) * 0.5);
+		f64 radius = Math.max(0.0, clampCornerRadius(look.radius, area.width, area.height) - half);
 		painter.drawRoundedRect(qRectFOf(middle), radius, radius, QtSizeMode.AbsoluteSize);
 	}
 
@@ -135,7 +143,7 @@ class QtPictures {
 			painter.fillRect(qRectFOf(area), self.colors.brushOf(color));
 			return;
 		}
-		f64 round = Math.min(radius, Math.min(area.width, area.height) * 0.5);
+		f64 round = clampCornerRadius(radius, area.width, area.height);
 		painter.setRenderHint(QPainterRenderHint.Antialiasing, true);
 		painter.setPenStyle(QtPenStyle.NoPen);
 		painter.setBrush(self.colors.brushOf(color));
@@ -151,7 +159,8 @@ class QtPictures {
 		ImageFit fit = tree.imageFitOf(node);
 		if (image != null) {
 			Rect at = placeImage(Size(f64(image.width), f64(image.height)), size, fit, scale);
-			self.picture(painter, image, at, fit != ImageFit.Pixels);
+			ControlKind kind = tree.kindOf(node);
+			self.picture(painter, image, at, fit != ImageFit.Pixels, kind == ControlKind.Stage || kind == ControlKind.Video);
 		} else if (tree.iconOf(node) != IconKind.None) {
 			i64 side = i64(Math.floor(Math.min(size.width, size.height)));
 			QRect place = qRectOf(i64(Math.floor((size.width - f64(side)) * 0.5)), i64(Math.floor((size.height - f64(side)) * 0.5)), side, side);
@@ -164,34 +173,101 @@ class QtPictures {
 		}
 	}
 
-	private void picture(QPainter painter, Image image, Rect at, bool isSmooth) {
+	private void picture(QPainter painter, Image image, Rect at, bool isSmooth, bool isLive = false) {
 		if (!at.isEmpty) {
 			painter.setRenderHint(QPainterRenderHint.SmoothPixmapTransform, isSmooth);
-			painter.drawImage(qRectFOf(at), self.pictureOf(image), QRectF(0.0, 0.0, f64(image.width), f64(image.height)), 0);
+			painter.drawImage(qRectFOf(at), self.pictureOf(image, isLive), QRectF(0.0, 0.0, f64(image.width), f64(image.height)), 0);
 		}
 	}
 
 	private void shapes(QPainter painter, Canvas canvas, Size size, f64 scale) {
-		for shape in canvas.shapes {
-			Rect area = Rect(shape.from.x, shape.from.y, shape.to.x - shape.from.x, shape.to.y - shape.from.y);
-			if (!Math.isFinite(area.x + area.y + area.width + area.height) || !Math.isFinite(shape.width) || !Math.isFinite(shape.radius)) {
+		i64 saves = 0;
+		try {
+			for shape in canvas.shapes {
+				if (shape.kind == ShapeKind.Clip) {
+					if (shape.content != 0) {
+						Rect cut = Rect(shape.from.x, shape.from.y, shape.to.x - shape.from.x, shape.to.y - shape.from.y);
+						painter.save();
+						saves += 1;
+						painter.setClipRect(qRectFOf(cut), QtClipOperation.IntersectClip);
+					} else if (saves > 0) {
+						painter.restore();
+						saves -= 1;
+					}
+					continue;
+				}
+				if (shape.kind == ShapeKind.Transform) {
+					if (shape.content != 0) {
+						painter.save();
+						saves += 1;
+						painter.translate(QPointF(shape.from.x, shape.from.y));
+					} else if (saves > 0) {
+						painter.restore();
+						saves -= 1;
+					}
+					continue;
+				}
+				Rect area = Rect(shape.from.x, shape.from.y, shape.to.x - shape.from.x, shape.to.y - shape.from.y);
+				if (!Math.isFinite(area.x + area.y + area.width + area.height) || !Math.isFinite(shape.width) || !Math.isFinite(shape.radius)) {
+					continue;
+				}
+				Color ink = shape.colorWith((i) => self.colors.of(i));
+				switch (shape.kind) {
+					case ShapeKind.Box:
+						self.fill(painter, area, shape.radius, ink);
+					case ShapeKind.Outline:
+						self.outline(painter, area, shape.radius, shape.width, ink);
+					case ShapeKind.Line:
+						self.line(painter, shape.from, shape.to, shape.width, ink);
+					case ShapeKind.Text:
+						self.text(painter, canvas.texts[shape.content], shape.font, area, ink);
+					case ShapeKind.Picture:
+						self.picture(painter, canvas.pictures[shape.content], area, true);
+					case ShapeKind.Wave:
+						self.wave(painter, canvas.waves[shape.content], area, size, scale, ink);
+					case ShapeKind.Path:
+						if (shape.content >= 0 && shape.content < canvas.paths.length) {
+							self.drawPath(painter, canvas, canvas.paths[shape.content], shape.width, scale, ink);
+						}
+					case ShapeKind.Clip, ShapeKind.Transform:
+						break;
+				}
+			}
+		} finally {
+			while (saves > 0) {
+				painter.restore();
+				saves -= 1;
+			}
+		}
+	}
+
+	private void drawPath(QPainter painter, Canvas canvas, PathSpan span, f64 width, f64 scale, Color ink) {
+		flattenPathContours(canvas, span, self.flatPoints);
+		if (self.flatPoints.length < 2) {
+			return;
+		}
+		if (span.filled) {
+			f64 step = 1.0 / Math.max(1.0, scale);
+			QBrush brush = self.colors.brushOf(ink);
+			fillPathSpans(self.flatPoints, step, self.crossX, self.crossW, (x, y, w) => {
+				painter.fillRect(QRectF(x, y, w, step), brush);
+			});
+			return;
+		}
+		if (!(width > 0.0)) {
+			return;
+		}
+		Point? prev = null;
+		for pt in self.flatPoints {
+			if (!Math.isFinite(pt.x) || !Math.isFinite(pt.y)) {
+				prev = null;
 				continue;
 			}
-			Color ink = self.colors.of(shape.ink);
-			switch (shape.kind) {
-				case ShapeKind.Box:
-					self.fill(painter, area, shape.radius, ink);
-				case ShapeKind.Outline:
-					self.outline(painter, area, shape.radius, shape.width, ink);
-				case ShapeKind.Line:
-					self.line(painter, shape.from, shape.to, shape.width, ink);
-				case ShapeKind.Text:
-					self.text(painter, canvas.texts[shape.content], shape.font, area, ink);
-				case ShapeKind.Picture:
-					self.picture(painter, canvas.pictures[shape.content], area, true);
-				case ShapeKind.Wave:
-					self.wave(painter, canvas.waves[shape.content], area, size, scale, ink);
+			Point? last = prev;
+			if (last != null) {
+				self.line(painter, last, pt, width, ink);
 			}
+			prev = pt;
 		}
 	}
 

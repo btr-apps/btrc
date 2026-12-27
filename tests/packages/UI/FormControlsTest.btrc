@@ -1,0 +1,351 @@
+//! Form controls & validation tests: NumberField, ToggleStyle + mixed, PickerStyle.List,
+//! DateField, ColorField, RangeSlider, textField suggests, View.wrong, UI.disclosure, and UI.form(done, cancel).
+
+import Library.Commands.{Command, Commands, Parameter};
+import Library.Core.Collections.Handle;
+import Library.Core.Math.ParameterRange;
+import Library.Core.Reactive.State;
+import Library.Core.Time.DateTime;
+import Library.Geometry.{Point, Rect};
+import Library.Image.Color;
+import Library.Testing.Expect;
+import Library.UI.Backends.DrawnUIBackend;
+import Library.UI.ControlCatalog;
+import Library.UI.FrameBuffer;
+import Library.UI.Input.Pointer;
+import Library.UI.Inspection;
+import Library.UI.Person;
+import Library.UI.Tree.{AccessibilityTree, FormParts, Session};
+import Library.UI.View.{Form, UI, View};
+
+@test void numberFieldTypesStepsArrowsWheelAndLocale() {
+	UISession session = UISession.headless(420, 240, 120.0);
+	try {
+		Parameter gain = session.commands.number("track.gain", "Gain", -6.0, -24.0, 12.0, Unit.Decibels, step = 0.5);
+		UI.window("Num", 420, 240).body(UI.column([
+			UI.number(gain).width(180.0).id("gain"),
+		])).mount(session.host);
+		session.sync();
+
+		Handle<View> h = session.tree.findByTag("gain");
+		Expect.equal(session.tree.kindOf(h), ControlKind.NumberField);
+		Expect.equal(session.tree.textOf(h), "-6 dB");
+
+		// Focus + arrow keys Up / Down step by 0.5.
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.Focus(h)));
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.KeyPress("Up")));
+		session.sync();
+		Expect.near(gain.value, -5.5);
+		Expect.equal(session.tree.textOf(h), "-5.5 dB");
+
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.KeyPress("Down")));
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.KeyPress("Down")));
+		session.sync();
+		Expect.near(gain.value, -6.5);
+
+		// Wheel up increases, wheel down decreases.
+		Rect r = session.inspectNode(h).frame || Rect();
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.Wheel(Pointer(r.center), 0.0, -10.0)));
+		session.sync();
+		Expect.near(gain.value, -6.0);
+
+		// Clicking + button on trailing edge increments; clicking - decrements.
+		Point plusPt = Point(r.x + r.width - 8.0, r.centerY);
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(plusPt, 1))));
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(plusPt, 2))));
+		session.sync();
+		Expect.near(gain.value, -5.5);
+
+		Point minusPt = Point(r.x + r.width - 30.0, r.centerY);
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(minusPt, 3))));
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(minusPt, 4))));
+		session.sync();
+		Expect.near(gain.value, -6.0);
+
+		// Typing a value with unit and committing clamps to range and supports undo.
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.TextInput(h, "3.5 dB")));
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.KeyPress("Return")));
+		session.sync();
+		Expect.near(gain.value, 3.5);
+		Expect.equal(session.tree.textOf(h), "3.5 dB");
+
+		Expect.isTrue(session.commands.undo());
+		session.sync();
+		Expect.near(gain.value, -6.0);
+
+		// Locale-aware display & parsing in de-DE.
+		DrawnUIBackend? headless = session.backend as DrawnUIBackend?;
+		if (headless != null) {
+			headless.person = Person(locale = "de-DE");
+			session.followPerson();
+			session.sync();
+		}
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.TextInput(h, "-2,5 dB")));
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.KeyPress("Return")));
+		session.sync();
+		Expect.near(gain.value, -2.5);
+		Expect.equal(session.tree.textOf(h), "-2,5 dB");
+
+		// Renders cleanly without error.
+		FrameBuffer fb = FrameBuffer();
+		session.captureFrame(fb);
+		Expect.isTrue(fb.width > 0);
+	} finally {
+		session.close();
+	}
+}
+
+@test void toggleStyleCheckAndMixedStateAndPickerList() {
+	UISession session = UISession.headless(420, 320, 120.0);
+	try {
+		State<bool> keeps = State(false);
+		State<bool> isMixedState = State(true);
+		State<bool> instant = State(true);
+		Choice format = session.commands.choice("export.format", "Format", ["PNG", "JPEG", "TIFF"], 0);
+
+		UI.window("Checks", 420, 320).body(UI.column([
+			UI.toggle(keeps, style = ToggleStyle.Check, mixed = isMixedState.value).labeled("Keep Originals").id("chk"),
+			UI.toggle(instant, style = ToggleStyle.Switch).labeled("Live Preview").id("sw"),
+			UI.picker(format, style = PickerStyle.List).id("fmt_list"),
+		])).mount(session.host);
+		session.sync();
+
+		Handle<View> chk = session.tree.findByTag("chk");
+		Handle<View> sw = session.tree.findByTag("sw");
+		Handle<View> fmt = session.tree.findByTag("fmt_list");
+
+		Expect.equal(toggleStyleOf(session.tree, chk), ToggleStyle.Check);
+		Expect.equal(toggleStyleOf(session.tree, sw), ToggleStyle.Switch);
+		Expect.isTrue(isMixed(session.tree, chk));
+		Expect.isFalse(isMixed(session.tree, sw));
+		Expect.equal(session.inspectNode(chk).role, "checkbox");
+		Expect.equal(session.inspectNode(sw).role, "switch");
+		Expect.isTrue(session.inspectNode(chk).mixed == true);
+
+		AccessibilityTree a11y = AccessibilityTree(session);
+		Expect.equal(a11y.roleOf(AccessiblePart(chk)), AccessibleRole.Checkbox);
+		Expect.isTrue(a11y.isMixedPart(AccessiblePart(chk)));
+		Expect.equal(a11y.roleOf(AccessiblePart(sw)), AccessibleRole.Switch);
+
+		// Clicking mixed checkbox toggles it and clears mixed.
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.Click(chk)));
+		session.sync();
+		Expect.isTrue(keeps.value);
+		Expect.isFalse(isMixed(session.tree, chk));
+
+		// PickerStyle.List lays out vertically with 3 options and RadioGroup/RadioButton roles.
+		Expect.isTrue(isChoiceList(session.tree, fmt));
+		Expect.isTrue(session.inspectNode(fmt).isChoiceList == true);
+		Rect fmtRect = session.inspectNode(fmt).frame || Rect();
+		Expect.isTrue(fmtRect.height >= 72.0);
+		Expect.equal(a11y.roleOf(AccessiblePart(fmt)), AccessibleRole.RadioGroup);
+		Expect.equal(a11y.partsIn(AccessiblePart(fmt)).length, 3);
+		Expect.isTrue(session.host.dispatchSelect(fmt, 2));
+		session.sync();
+		Expect.equal(format.value, 2);
+		Expect.equal(format.text, "TIFF");
+
+		FrameBuffer fb = FrameBuffer();
+		session.captureFrame(fb);
+		Expect.isTrue(fb.width > 0);
+	} finally {
+		session.close();
+	}
+}
+
+@test void dateColorRangeSuggestionsWrongAndDisclosure() {
+	UISession session = UISession.headless(460, 460, 120.0);
+	try {
+		State<DateTime> day = State(DateTime(2026, 1, 31));
+		State<Color> clipColor = State(Color(255, 128, 0, 255));
+		State<f64> lo = State(0.2);
+		State<f64> hi = State(0.8);
+		State<string> city = State("");
+		State<string> name = State("");
+		State<bool> open = State(false);
+		Vector<string> cities = ["Zurich", "Zug", "Zermatt", "Berlin"];
+
+		UI.window("Values", 460, 460).body(UI.column([
+			UI.date(day).id("day_field"),
+			UI.color(clipColor).id("color_field"),
+			UI.range(lo, hi, 0.0, 1.0).width(200.0).id("range_slider"),
+			UI.textField(city, "City", suggests = (typed) => cities.filter((c) => c.toLowerASCII().startsWith(typed.toLowerASCII()))).id("city_field"),
+			UI.form([
+				UI.textField(name, "Name").labeled("Name").wrong(name.value.isEmpty ? "Give it a name" : "").id("name_field"),
+			]).height(110.0),
+			UI.disclosure("Advanced", UI.label("Secret Details").id("adv_body"), open).id("adv_disc"),
+		], gap = 6.0)).mount(session.host);
+		session.sync();
+
+		// DateField: display, arrow day stepping, Shift+Up month stepping (Jan 31 -> Feb 28), typed ISO parse.
+		Handle<View> dayH = session.tree.findByTag("day_field");
+		Expect.equal(session.tree.kindOf(dayH), ControlKind.DateField);
+		Expect.equal(session.tree.textOf(dayH), "2026-01-31");
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.Focus(dayH)));
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.KeyPress("Shift+Up")));
+		session.sync();
+		Expect.equal(day.value.month, 2);
+		Expect.equal(day.value.day, 28);
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.KeyPress("Up")));
+		session.sync();
+		Expect.equal(day.value.month, 3);
+		Expect.equal(day.value.day, 1);
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.TextInput(dayH, "2026-12-26")));
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.KeyPress("Return")));
+		session.sync();
+		Expect.equal(day.value.month, 12);
+		Expect.equal(day.value.day, 26);
+
+		// ColorField: hex display + hex parsing + dispatchColor.
+		Handle<View> colH = session.tree.findByTag("color_field");
+		Expect.equal(session.tree.kindOf(colH), ControlKind.ColorField);
+		Expect.equal(session.tree.textOf(colH), "#FF8000");
+		Expect.isTrue(dispatchColor(session.host, colH, Color(16, 32, 48, 255)));
+		session.sync();
+		Expect.equal(clipColor.value, Color(16, 32, 48, 255));
+		Expect.equal(session.tree.textOf(colH), "#102030");
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.TextInput(colH, "#0F8")));
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.KeyPress("Return")));
+		session.sync();
+		Expect.equal(clipColor.value, Color(0, 255, 136, 255));
+
+		// RangeSlider: dual thumbs + invariant lo <= hi.
+		Handle<View> rngH = session.tree.findByTag("range_slider");
+		Expect.equal(session.tree.kindOf(rngH), ControlKind.RangeSlider);
+		Expect.near(session.tree.valueOf(rngH), 0.2);
+		Expect.near(highValueOf(session.tree, rngH), 0.8);
+		Expect.isTrue(dispatchRange(session.host, rngH, 0.7, 0.4, true));
+		session.sync();
+		Expect.isTrue(lo.value <= hi.value);
+		Expect.near(lo.value, 0.7);
+		Expect.near(hi.value, 0.7);
+
+		// TextField suggests: typing populates suggestions, Down navigates, Return picks, Escape dismisses.
+		Handle<View> cityH = session.tree.findByTag("city_field");
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.Focus(cityH)));
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.TextInput(cityH, "z")));
+		session.sync();
+		Expect.equalItems(suggestionsOf(session.tree, cityH), ["Zurich", "Zug", "Zermatt"]);
+		Expect.equal(suggestionIndexOf(session.tree, cityH), 0);
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.KeyPress("Down")));
+		Expect.equal(suggestionIndexOf(session.tree, cityH), 1);
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.KeyPress("Return")));
+		session.sync();
+		Expect.equal(city.value, "Zug");
+		Expect.isTrue(suggestionsOf(session.tree, cityH).isEmpty);
+
+		// Escape dismisses suggestions without losing typed text.
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.TextInput(cityH, "ze")));
+		Expect.equalItems(suggestionsOf(session.tree, cityH), ["Zermatt"]);
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.KeyPress("Escape")));
+		Expect.isTrue(suggestionsOf(session.tree, cityH).isEmpty);
+
+		// View.wrong: exposed on node, AccessibilityTree, and cleared when valid.
+		Handle<View> nameH = session.tree.findByTag("name_field");
+		AccessibilityTree a11y = AccessibilityTree(session);
+		Expect.equal(wrongOf(session.tree, nameH), "Give it a name");
+		Expect.equal(session.inspectNode(nameH).wrong, "Give it a name");
+		Expect.isTrue(a11y.isInvalid(AccessiblePart(nameH)));
+		Expect.equal(a11y.errorOf(AccessiblePart(nameH)), "Give it a name");
+
+		name.value = "Album";
+		session.sync();
+		Expect.equal(wrongOf(session.tree, nameH), "");
+		Expect.isFalse(a11y.isInvalid(AccessiblePart(nameH)));
+
+		// Disclosure toggles hidden content.
+		Handle<View> advBody = session.tree.findByTag("adv_body");
+		Expect.isFalse(session.tree.isVisible(advBody));
+		open.value = true;
+		session.sync();
+		Expect.isTrue(session.tree.isVisible(advBody));
+
+		FrameBuffer fb = FrameBuffer();
+		session.captureFrame(fb);
+		Expect.isTrue(fb.width > 0);
+	} finally {
+		session.close();
+	}
+}
+
+@test void formDoneAndCancelOrderReturnEscapeAndDestructiveSafety() {
+	// Platform button ordering rules.
+	Expect.isTrue(formPrimaryFirst(UIBackendKind.WinUI3));
+	Expect.isTrue(formPrimaryFirst(UIBackendKind.Win32));
+	Expect.isFalse(formPrimaryFirst(UIBackendKind.AppKit));
+	Expect.isFalse(formPrimaryFirst(UIBackendKind.Gtk4Adw));
+	Expect.isFalse(formPrimaryFirst(UIBackendKind.Qt6));
+	Expect.isFalse(formPrimaryFirst(UIBackendKind.Drawn));
+
+	// Non-destructive done: Return submits, Escape cancels, Cancel precedes Save on non-Windows.
+	UISession session = UISession.headless(420, 300, 120.0);
+	try {
+		State<string> title = State("Draft");
+		i64 saved = 0;
+		i64 closed = 0;
+		Command save = session.commands.action("form.save", "Save", () => {
+			saved += 1;
+		});
+		Command close = session.commands.action("form.close", "Cancel", () => {
+			closed += 1;
+		});
+
+		UI.window("SaveForm", 420, 300).body(UI.form([
+			UI.textField(title).labeled("Title").id("title_in"),
+		], done = save, cancel = close)).mount(session.host);
+		session.sync();
+
+		// Verify Cancel is left of Save in LTR on Drawn/macOS/Linux.
+		Rect cancelRect = Rect();
+		Rect saveRect = Rect();
+		for node in session.inspectTree() {
+			if (node.kind == ControlKind.Button && node.title == "Cancel") {
+				cancelRect = node.frame;
+			} else if (node.kind == ControlKind.Button && node.title == "Save") {
+				saveRect = node.frame;
+			}
+		}
+		Expect.isTrue(cancelRect.width > 0.0 && saveRect.width > 0.0);
+		Expect.isTrue(cancelRect.x < saveRect.x);
+
+		Handle<View> titleH = session.tree.findByTag("title_in");
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.Focus(titleH)));
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.KeyPress("Return")));
+		Expect.equal(saved, 1);
+
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.KeyPress("Escape")));
+		Expect.equal(closed, 1);
+	} finally {
+		session.close();
+	}
+
+	// Destructive done: Return MUST NOT trigger done!
+	UISession destructiveSession = UISession.headless(420, 300, 120.0);
+	try {
+		State<string> confirm = State("yes");
+		i64 wiped = 0;
+		i64 cancelled = 0;
+		Command wipe = destructiveSession.commands.action("form.wipe", "Delete All", () => {
+			wiped += 1;
+		}, destructive = true);
+		Command cancel = destructiveSession.commands.action("form.cancel", "Cancel", () => {
+			cancelled += 1;
+		});
+
+		UI.window("DangerForm", 420, 300).body(UI.form([
+			UI.textField(confirm).labeled("Confirm").id("confirm_in"),
+		], done = wipe, cancel = cancel)).mount(destructiveSession.host);
+		destructiveSession.sync();
+
+		Handle<View> confirmH = destructiveSession.tree.findByTag("confirm_in");
+		Expect.isTrue(destructiveSession.dispatchEvent(UISyntheticEvent.Focus(confirmH)));
+		destructiveSession.dispatchEvent(UISyntheticEvent.KeyPress("Return"));
+		Expect.equal(wiped, 0);
+
+		// Escape still triggers cancel.
+		Expect.isTrue(destructiveSession.dispatchEvent(UISyntheticEvent.KeyPress("Escape")));
+		Expect.equal(cancelled, 1);
+	} finally {
+		destructiveSession.close();
+	}
+}

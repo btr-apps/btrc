@@ -1,7 +1,8 @@
 //! The app that tests/test_ui_ios.py uses: settings above a list with as many rows as its first argument says. With "windows" as its
 //! second one it opens a second window, with "question" it answers what its window asks, with "closing" it closes one of two while that
-//! asks something, with "keys" it goes from control to control with Tab, with "reader" it asks for the rows as VoiceOver does, with
-//! "form" it measures the settings in a picture of the display, and with "contrast" it looks at the colors of texts.
+//! asks something, with "keys" it goes from control to control with Tab, with "reader" it asks for the rows as VoiceOver does, with "bar" it
+//! scrolls a list under the bar with the title, turns the window and opens a dialog, with "form" it measures the settings in a picture of the
+//! display, and with "contrast" it looks at the colors of texts.
 
 import Library.Commands.{Command, Commands, Field, Parameter};
 import Library.Core.Memory.Runtime;
@@ -14,6 +15,11 @@ import PhoneApp.{Asking, Finger, FormPicture, RawFinger, TextColors};
 /// the list shows its rows. A simulator with much to do shows none for a while, so the time alone says nothing.
 const f64 BETWEEN_STEPS = 0.3;
 const i64 FRAMES_BETWEEN_STEPS = 10;
+const f64 ROW_HEIGHT = 44.0;
+
+bool isAt(f64 found, f64 wanted) {
+	return Math.abs(found - wanted) < 1.0;
+}
 
 /// Does the steps one after the other on the main thread, and ends the app after the last or with the first error. With `goesOn` something
 /// else ends it later.
@@ -85,9 +91,12 @@ void main() {
 	bool hasKeys = words.contains("keys");
 	bool hasReader = words.contains("reader");
 	bool hasPicture = words.contains("form");
+	bool hasBar = words.contains("bar");
 	bool hasColors = words.contains("contrast");
 	/// The element that VoiceOver stands on.
 	UIView? stood = null;
+	Turner turner = Turner();
+	State<bool> asks = State(false);
 	State<i64> added = State(0);
 	Steps? steps = null;
 	Vector<Window> opened = [];
@@ -121,7 +130,7 @@ void main() {
 			() => {
 				Console.print(f"> scenes: {titlesOfScenes()}");
 			},
-		]) : words.contains("question") ? Steps(questionSteps(commands, isMoreOpen, () => opened[0])) : words.contains("closing") ? Steps(closingSteps(() => opened), goesOn = true) : hasColors ? Steps([
+		]) : words.contains("question") ? Steps(questionSteps(commands, isMoreOpen, () => opened[0])) : words.contains("closing") ? Steps(closingSteps(() => opened, words.contains("behind")), goesOn = true) : hasColors ? Steps([
 			() => {},
 			() => {
 				Console.print(f"> as usual: {sayColors()}");
@@ -176,6 +185,60 @@ void main() {
 				string before = Finger().valueOf("Volume");
 				Finger().slide("Volume", [0.25]);
 				Console.print(f"> slider: {before}, then {Finger().valueOf("Volume")}");
+			},
+		]) : hasBar ? Steps([
+			() => {},
+			() => {
+				Finger finger = Finger();
+				Console.print(f"> top: Row 1 begins where the title ends {isAt(finger.middleOf("Row 1") - ROW_HEIGHT / 2.0, finger.titleEnd)}");
+				finger.scroll(0.5);
+			},
+			() => {},
+			() => {
+				Finger finger = Finger();
+				string first = finger.textsWith("Row ")[0];
+				Console.print(f"> middle: the title has shrunk {finger.titleShrunk > 1.0}, rows go up to the edge {finger.middleOf(first) - ROW_HEIGHT / 2.0 <= 0.0}");
+				finger.scroll(1.0);
+			},
+			() => {},
+			() => {
+				Finger finger = Finger();
+				Console.print(f"> end: the last row is above the home indicator {isAt(finger.middleOf(f"Row {count}") + ROW_HEIGHT / 2.0, finger.homeStart)}");
+				finger.scroll(0.0);
+			},
+			() => {},
+			() => {
+				Finger finger = Finger();
+				Console.print(f"> top again: the title is whole {isAt(finger.titleShrunk, 0.0)}, Row 1 begins where it ends {isAt(finger.middleOf("Row 1") - ROW_HEIGHT / 2.0, finger.titleEnd)}");
+				turner.turn(ON_ITS_SIDE);
+			},
+			() => {},
+			() => {},
+			() => {},
+			() => {
+				Finger finger = Finger();
+				Console.print(f"> turned: on its side {finger.isOnItsSide}, Row 1 begins where the title ends {isAt(finger.middleOf("Row 1") - ROW_HEIGHT / 2.0, finger.titleEnd)}");
+				turner.turn(UPRIGHT);
+			},
+			() => {},
+			() => {},
+			() => {},
+			() => {
+				Finger finger = Finger();
+				Console.print(f"> turned back: on its side {finger.isOnItsSide}, the title is whole {isAt(finger.titleShrunk, 0.0)}, Row 1 begins where it ends {isAt(finger.middleOf("Row 1") - ROW_HEIGHT / 2.0, finger.titleEnd)}");
+				asks.value = true;
+			},
+			() => {},
+			() => {},
+			() => {
+				Finger finger = Finger();
+				Console.print(f"> dialog: over the title {finger.isTitleCovered}, VoiceOver stays in it {finger.keepsReaderAt("Remove all songs?")}");
+				asks.value = false;
+			},
+			() => {},
+			() => {},
+			() => {
+				Console.print(f"> dialog gone: over the title {Finger().isTitleCovered}");
 			},
 		]) : hasKeys ? Steps([
 			() => {
@@ -254,10 +317,14 @@ void main() {
 		]);
 		Vector<View> parts = [
 			UI.form([UI.picker(device), UI.slider(volume), UI.textField(name, "Name"), UI.toggle(muted), UI.button(reset)]),
-			UI.items<string>(rows, (row) => UI.label(row.value), ItemLayout.Rows(44.0), Selection()).grow(),
+			UI.items<string>(rows, (row) => UI.label(row.value), ItemLayout.Rows(ROW_HEIGHT), Selection()).grow(),
 		];
 		if (words.contains("question")) {
 			parts.push(UI.popover(UI.textField(State("More"), "More"), isMoreOpen));
+		}
+		if (hasBar) {
+			View songs = UI.items<string>(rows, (row) => UI.label(row.value), ItemLayout.Rows(ROW_HEIGHT), Selection());
+			return [UI.window("Songs", 390.0, 800.0).body(UI.layers([songs, UI.dialog(UI.label("Remove all songs?"), asks)]))];
 		}
 		Window phone = UI.window("Phone", 390.0, 800.0).body(UI.column(parts));
 		if (hasColors) {

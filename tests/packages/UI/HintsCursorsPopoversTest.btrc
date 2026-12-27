@@ -1,0 +1,256 @@
+//! Tests for Gaps 7, 8, and 21: explicit/automatic/focus/long-press hints, standard and custom cursors,
+//! anchored popovers, click-outside/switching, one-time teaching tips, and interactive sheet detent stops.
+
+import Library.Commands.{Command, Commands};
+import Library.Core.Collections.Handle;
+import Library.Core.Data.JSON;
+import Library.Core.Reactive.State;
+import Library.Geometry.{Point, Rect};
+import Library.Image.Image;
+import Library.Testing.Expect;
+import Library.UI.Backends.DrawnUIBackend;
+import Library.UI.ControlCatalog;
+import Library.UI.IconCatalog;
+import Library.UI.Input.{Cursor, Pointer};
+import Library.UI.Inspection;
+import Library.UI.Tree.{Hints, NodeExtras, Popovers, Session};
+import Library.UI.View.{UI, View};
+
+Handle<View> findTag(UISession session, string tag) {
+	for node in session.inspectTree() {
+		if (node.tag == tag) {
+			return node.handle;
+		}
+	}
+	return Handle();
+}
+
+Point centerOf(UISession session, Handle<View> node) {
+	Rect r = session.host.layout.frame.rectOf(session.tree, node) || Rect();
+	return Point(r.x + r.width * 0.5, r.y + r.height * 0.5);
+}
+
+bool isSeen(UISession session, Handle<View> node) {
+	Handle<View> cur = node;
+	while (!cur.isNone && session.tree.isValid(cur)) {
+		if (!session.tree.isVisible(cur)) {
+			return false;
+		}
+		cur = session.tree.parentOf(cur);
+	}
+	return !node.isNone && session.tree.isValid(node);
+}
+
+Handle<View> enclosingPopover(UISession session, Handle<View> node) {
+	Handle<View> cur = node;
+	while (!cur.isNone && session.tree.isValid(cur)) {
+		if (session.tree.kindOf(cur) == ControlKind.Popover) {
+			return cur;
+		}
+		cur = session.tree.parentOf(cur);
+	}
+	return Handle();
+}
+
+@test void explicitAutomaticTabFocusAndLongPressHintsWork() {
+	UISession session = UISession.headless(600, 400, 120.0);
+	try {
+		Commands commands = session.commands;
+		Command exportCmd = Command("file.export", "Export", shortcut = "Primary+E", description = "Save rendered tracks");
+		commands.register(exportCmd, (_args) => JSONValue.Null);
+		Command copyCmd = commands.action("edit.copy", "Copy", () => {});
+		View meter = UI.label("Peak").id("meter").hint("Peak -3.2 dB");
+		View exportBtn = UI.button(exportCmd).icon(IconKind.Export).id("btn.export");
+		View truncated = UI.label("A very long song title that definitely cannot fit inside sixty points").width(60.0).atMost(60.0, 100.0).lines(1).id("lbl.trunc");
+		View withMenu = UI.label("Row with menu").id("row.menu").hint("Should not long-press").menu([copyCmd]);
+		UI.window("Hints", 600, 400).body(UI.column([meter, exportBtn, truncated, withMenu])).mount(session.host);
+		session.sync();
+		// Explicit hover hint.
+		session.dispatchEvent(UISyntheticEvent.Hover(Pointer(centerOf(session, meter.handle))));
+		Expect.equal(session.activeHint, "Peak -3.2 dB");
+		Expect.equal(session.host.hints.source, "hover");
+		// Automatic hint for command button with shortcut + description.
+		string cmdHint = effectiveHintOf(session.host, exportBtn.handle);
+		Expect.isTrue(cmdHint.contains("Export") && cmdHint.contains("Save rendered tracks"));
+		// Automatic hint for truncated single-line label returns full text.
+		Expect.equal(effectiveHintOf(session.host, truncated.handle), "A very long song title that definitely cannot fit inside sixty points");
+		// Tab focus shows tooltip for focused button.
+		session.dispatchEvent(UISyntheticEvent.Hover(null));
+		session.dispatchEvent(UISyntheticEvent.KeyPress("Tab"));
+		session.sync();
+		Expect.equal(session.host.focusedHandle, exportBtn.handle);
+		Expect.equal(session.host.hints.source, "focus");
+		Expect.equal(session.activeHint, cmdHint);
+		// Touch long-press fallback shows hint where no menu exists, and skips nodes with a menu.
+		Expect.isTrue(session.host.hints.onLongPress(session.host, meter.handle));
+		Expect.equal(session.host.hints.source, "longPress");
+		Expect.equal(session.activeHint, "Peak -3.2 dB");
+		Expect.isFalse(session.host.hints.onLongPress(session.host, withMenu.handle));
+	} finally {
+		session.close();
+	}
+}
+
+@test void cursorsUpdateAutomaticallyAndSupportCustomImageCursor() {
+	UISession session = UISession.headless(600, 400, 120.0);
+	try {
+		State<string> name = State("Track");
+		Image brush = Image.allocate(16, 16);
+		Cursor custom = Cursor.Custom(brush, Point(8.0, 8.0));
+		View field = UI.textField(name, "Name").height(32.0);
+		View link = UI.link("Docs", "https://example.com").height(32.0);
+		View cross = UI.label("Target").height(32.0).cursor(Cursor.Crosshair);
+		View stage = UI.label("Brush").height(32.0).cursor(custom);
+		UI.window("Cursors", 600, 400).body(UI.column([field, link, cross, stage], gap = 8.0)).mount(session.host);
+		session.sync();
+		DrawnUIBackend? drawn = session.backend as DrawnUIBackend?;
+		session.dispatchEvent(UISyntheticEvent.Hover(Pointer(centerOf(session, field.handle))));
+		Expect.isTrue(cursorEquals(session.activeCursor, Cursor.Text));
+		Expect.isTrue(drawn != null && cursorEquals(drawn.activeCursor, Cursor.Text));
+		session.dispatchEvent(UISyntheticEvent.Hover(Pointer(centerOf(session, link.handle))));
+		Expect.isTrue(cursorEquals(session.activeCursor, Cursor.Pointer));
+		session.dispatchEvent(UISyntheticEvent.Hover(Pointer(centerOf(session, cross.handle))));
+		Expect.isTrue(cursorEquals(session.activeCursor, Cursor.Crosshair));
+		session.dispatchEvent(UISyntheticEvent.Hover(Pointer(centerOf(session, stage.handle))));
+		Expect.isTrue(cursorEquals(session.activeCursor, custom));
+		Expect.isTrue(drawn != null && cursorEquals(drawn.activeCursor, custom));
+	} finally {
+		session.close();
+	}
+}
+
+@test void anchoredPopoversPositionClickOutsideSwitchAndFallbackToSheet() {
+	DrawnUIBackend drawn = DrawnUIBackend(800, 600, sheetsBelow = 600.0);
+	UISession session = UISession.withBackend(drawn, 800.0, 600.0, 120.0);
+	try {
+		Commands commands = session.commands;
+		State<bool> openA = State(false);
+		State<bool> openB = State(false);
+		State<bool> openCanvas = State(false);
+		State<string> draft = State("Old");
+		Command toggleA = commands.action("pop.a", "Filter", () => {
+			openA.value = !openA.peek();
+		});
+		Command toggleB = commands.action("pop.b", "Sort", () => {
+			openB.value = !openB.peek();
+		});
+		View btnA = UI.button(toggleA).id("btn.a").popover(UI.column([UI.textField(draft, "Tag").id("pop.a.field")]).width(180.0), openA);
+		View btnB = UI.button(toggleB).id("btn.b").popover(UI.label("Sort options").id("pop.b.lbl").width(180.0), openB);
+		View canvas = UI.canvas((_c) => {}).width(300.0).height(200.0).id("pop.canvas").popover(UI.label("Clip").id("pop.canvas.lbl").width(120.0), openCanvas, at = Rect(120.0, 60.0, 40.0, 30.0));
+		UI.window("Popovers", 800, 600).body(UI.column([UI.row([btnA, btnB], gap = 40.0), canvas], gap = 20.0).pad(20.0)).mount(session.host);
+		session.sync();
+		// Open popover A via button click.
+		Point ptA = centerOf(session, btnA.handle);
+		session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(ptA)));
+		session.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(ptA)));
+		session.sync();
+		Expect.isTrue(openA.value);
+		Handle<View> fieldA = findTag(session, "pop.a.field");
+		Handle<View> popA = enclosingPopover(session, fieldA);
+		Rect? popARect = session.host.layout.frame.rectOf(session.tree, popA);
+		Rect? btnARect = session.host.layout.frame.rectOf(session.tree, btnA.handle);
+		Expect.isTrue(popARect != null && btnARect != null && popARect.y >= btnARect.bottom);
+		// Edit text inside popover A and click outside: closes popover A and keeps edits!
+		session.dispatchEvent(UISyntheticEvent.Focus(fieldA));
+		session.dispatchEvent(UISyntheticEvent.TextInput(fieldA, "Updated"));
+		session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(Point(760.0, 560.0))));
+		session.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(Point(760.0, 560.0))));
+		session.sync();
+		Expect.isFalse(openA.value);
+		Expect.equal(draft.value, "Updated");
+		// Reopen A, then click A again: toggles closed without immediately reopening.
+		openA.value = true;
+		session.sync();
+		session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(ptA)));
+		session.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(ptA)));
+		session.sync();
+		Expect.isFalse(openA.value);
+		// Reopen A, then click B: closes A and opens B in a single click!
+		openA.value = true;
+		session.sync();
+		Point ptB = centerOf(session, btnB.handle);
+		session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(ptB)));
+		session.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(ptB)));
+		session.sync();
+		Expect.isFalse(openA.value);
+		Expect.isTrue(openB.value);
+		// Open canvas popover at inner rect: anchored near canvas.x + 120.
+		openB.value = false;
+		openCanvas.value = true;
+		session.sync();
+		Handle<View> canvasLbl = findTag(session, "pop.canvas.lbl");
+		Handle<View> popCanvas = enclosingPopover(session, canvasLbl);
+		Rect? popCRect = session.host.layout.frame.rectOf(session.tree, popCanvas);
+		Rect? canvasRect = session.host.layout.frame.rectOf(session.tree, canvas.handle);
+		Expect.isTrue(popCRect != null && canvasRect != null && popCRect.y >= canvasRect.y + 90.0);
+		// Narrow window falls back to a sheet.
+		session.dispatchEvent(UISyntheticEvent.Resize(375.0, 600.0));
+		session.sync();
+		Expect.isTrue(session.tree.isSheet(popCanvas));
+	} finally {
+		session.close();
+	}
+}
+
+@test void teachingTipShowsOnceUntilDismissed() {
+	resetTeachingTips();
+	UISession first = UISession.headless(600, 400, 120.0);
+	try {
+		UI.window("Teach1", 600, 400).body(UI.label("Favorite").teaches("Loved songs come first.", key = "tip.loved")).mount(first.host);
+		first.sync();
+		Handle<View> tipPop = findTag(first, "teaches.popover");
+		Handle<View> dismissBtn = findTag(first, "teaches.dismiss");
+		Expect.isTrue(isSeen(first, tipPop));
+		first.dispatchEvent(UISyntheticEvent.Click(dismissBtn));
+		first.sync();
+		Expect.isFalse(isSeen(first, tipPop));
+	} finally {
+		first.close();
+	}
+	UISession second = UISession.headless(600, 400, 120.0);
+	try {
+		UI.window("Teach2", 600, 400).body(UI.label("Favorite").teaches("Loved songs come first.", key = "tip.loved")).mount(second.host);
+		second.sync();
+		Handle<View> tipPop = findTag(second, "teaches.popover");
+		Expect.isFalse(isSeen(second, tipPop));
+	} finally {
+		second.close();
+	}
+	resetTeachingTips();
+}
+
+@test void sheetDetentStopsKeepBackgroundInteractiveAtLowerStop() {
+	DrawnUIBackend drawn = DrawnUIBackend(375, 700, sheetsBelow = 600.0);
+	UISession session = UISession.withBackend(drawn, 375.0, 700.0, 120.0);
+	try {
+		Commands commands = session.commands;
+		i64 bgClicks = 0;
+		Command bgCmd = commands.action("bg.tap", "Background Action", () => {
+			bgClicks += 1;
+		});
+		State<bool> isOpen = State(true);
+		View bgBtn = UI.button(bgCmd).id("bg.btn");
+		View sheet = UI.popover(UI.label("Sheet content"), isOpen).stops([0.5, 1.0]).id("detent.sheet");
+		UI.window("Stops", 375, 700).body(UI.layers([UI.column([bgBtn]).pad(16.0), sheet])).mount(session.host);
+		session.sync();
+		Expect.isTrue(session.tree.isSheet(sheet.handle));
+		Expect.isTrue(popoverPassesThroughOutside(session.tree, sheet.handle));
+		Rect? halfRect = session.host.layout.frame.rectOf(session.tree, sheet.handle);
+		Expect.isTrue(halfRect != null && Math.abs(halfRect.height - 350.0) <= 4.0);
+		// Background button remains interactive while sheet is at the lower 0.5 stop!
+		Point bgPt = centerOf(session, bgBtn.handle);
+		session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(bgPt)));
+		session.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(bgPt)));
+		session.sync();
+		Expect.equal(bgClicks, 1);
+		Expect.isTrue(isOpen.value);
+		// Expanding to the top stop (1.0) fills height and no longer passes outside clicks through.
+		Expect.isTrue(setPopoverStop(session.host, sheet.handle, 1));
+		session.sync();
+		Rect? fullRect = session.host.layout.frame.rectOf(session.tree, sheet.handle);
+		Expect.isTrue(fullRect != null && fullRect.height >= 690.0);
+		Expect.isFalse(popoverPassesThroughOutside(session.tree, sheet.handle));
+	} finally {
+		session.close();
+	}
+}

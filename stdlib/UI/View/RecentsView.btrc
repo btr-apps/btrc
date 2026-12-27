@@ -1,0 +1,43 @@
+//! RecentsView: `UI.recents(files, opens = ...)` — recent file list synced to the system's recent-files service.
+
+import Library.Core.Reactive.State;
+import Library.System.Path;
+import Library.UI.Layout.LayoutAlign;
+import Library.UI.Services.SystemHooks;
+import Library.UI.ThemeCatalog;
+import Library.UI.View.{UI, View};
+
+/// Builds a list view of recent files, clicking any item invokes `opens(path)` and notifies `RecentFiles.note`.
+View recentsView(@ui Function<Vector<string>()> files, @ui Function<void(string)> opens) {
+	Vector<string> initial = files();
+	for path in initial {
+		RecentFiles.note(path);
+	}
+	Vector<View> rows = [];
+	if (initial.isEmpty) {
+		rows.push(UI.label("No Recent Files").color(Ink.TextSecondary).id("recents.empty"));
+	} else {
+		for (i64 i = 0; i < initial.length; i += 1) {
+			string path = initial[i];
+			string name = Path.fileName(path);
+			string shown = name.isEmpty ? path : name;
+			View row = UI.row([
+				UI.label(shown).grow(),
+				UI.label(path).font(Font.Caption).color(Ink.TextSecondary),
+			], align = LayoutAlign.Center).id(f"recents.item.{i}").with((host, node) => {
+				host.onClick(node, (_clicked) => {
+					RecentFiles.note(path);
+					opens(path);
+				});
+			});
+			rows.push(row);
+		}
+	}
+	return UI.column(rows).id("recents.list").with((host, node) => {
+		host.bind(node, (_live) => {
+			for path in files() {
+				RecentFiles.note(path);
+			}
+		});
+	});
+}

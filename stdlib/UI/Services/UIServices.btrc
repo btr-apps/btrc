@@ -1,6 +1,7 @@
 //! UIServices: what a system gives an app besides windows: the clipboard, the questions for files, menus, and an icon beside the clock.
 
 import Library.Commands.Content;
+import Library.Core.Bytes.ASCII;
 import Library.Core.Concurrency.{MainQueue, MainReceivers};
 import Library.Core.Reactive.Background;
 import Library.System.PickedFile;
@@ -20,16 +21,51 @@ public struct MenuEntry {
 	/// Whether the command takes something away that a person may want back. A system that has a look for that shows the row in it, such as
 	/// red on an iPhone.
 	public const bool isDestructive;
+	/// Auto-assigned Alt mnemonic letter (unique within its menu), or empty when none applies.
+	public const string letter;
 
-	public MenuEntry(string name = "", string label = "", string shortcut = "", IMenuPeer? submenu = null, bool isDestructive = false) {
+	public MenuEntry(string name = "", string label = "", string shortcut = "", IMenuPeer? submenu = null, bool isDestructive = false, string letter = "") {
 		self.name = name;
 		self.label = label;
 		self.shortcut = shortcut;
 		self.submenu = submenu;
 		self.isDestructive = isDestructive;
+		self.letter = letter;
 	}
 
 	public bool isLine { get => self.label.isEmpty && self.submenu == null; }
+}
+
+/// Formats `label` with `marker` (`"_"` for GTK, `"&"` for Win32/Qt) before the Alt mnemonic `letter`, escaping literal markers first.
+public string mnemonicLabel(string label, string letter, string marker) {
+	if (letter.isEmpty) {
+		return label.replace(marker, marker + marker);
+	}
+	u8 want = ASCII.toLowerByte(letter.byteAt(0));
+	i64 at = -1;
+	bool atWordStart = true;
+	for (i64 i = 0; i < label.length; i += 1) {
+		u8 b = label.byteAt(i);
+		if (atWordStart && ASCII.toLowerByte(b) == want) {
+			at = i;
+			break;
+		}
+		atWordStart = b == ' ' || b == '-' || b == '/' || b == '_';
+	}
+	if (at < 0) {
+		for (i64 i = 0; i < label.length; i += 1) {
+			if (ASCII.toLowerByte(label.byteAt(i)) == want) {
+				at = i;
+				break;
+			}
+		}
+	}
+	if (at < 0) {
+		return label.replace(marker, marker + marker);
+	}
+	string head = label.slice(0, at).replace(marker, marker + marker);
+	string tail = label.sliceFrom(at).replace(marker, marker + marker);
+	return f"{head}{marker}{tail}";
 }
 
 /// A menu of the system. The `Menu` that has made it fills it and closes it.
@@ -129,6 +165,27 @@ public interface ILinkOpener {
 	/// Opens `address` in the person's browser, mail program or phone, and gives `answer` the error, or "" once the system has it. `Links` has
 	/// checked how it begins, and that it has no spaces.
 	void openLink(string address, @ui Function<void(string)> answer);
+}
+
+/// A system that can open its native share sheet for a `Content`.
+public interface IShareService {
+	void share(Content content, @ui Function<void(string)> answer);
+}
+
+/// A system that lists recently opened files in the Dock menu, jump list, or Open Recent menu.
+public interface IRecentFilesService {
+	void noteRecentFile(string path);
+	void clearRecentFiles();
+}
+
+/// A system that provides a permission-free photo picker.
+public interface IPhotoPickerService {
+	void pickPhotos(bool several, @ui Function<void(Vector<PickedFile>, string)> answer);
+}
+
+/// A system that can print a document, image, or text through its native print dialog.
+public interface IPrintService {
+	void printContent(Content content, string jobTitle, @ui Function<void(string)> answer);
 }
 
 /// The one application object of the program, which the program keeps.

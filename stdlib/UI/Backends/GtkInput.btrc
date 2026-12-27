@@ -28,6 +28,10 @@ class GtkInput {
 	private f64 pinched = 1.0;
 	/// Whether the session has the press of a finger on the screen.
 	private bool isTouched = false;
+	/// Tells when a finger has rested as long as the person has set for that, and where one came to the content last.
+	private const GtkObject hold = need(gtk_gesture_long_press_new(), "gtk_gesture_long_press_new");
+	private GtkHandler? held = null;
+	private Point? touchedAt = null;
 
 	GtkInput(GtkBackend backend, GtkWindow window) {
 		self.backend = backend;
@@ -38,6 +42,26 @@ class GtkInput {
 			return @weak(self)?.handle() == true;
 		});
 		gtk_widget_add_controller(window.widget, self.controller);
+		gtk_gesture_single_set_touch_only(self.hold, 1);
+		gtk_event_controller_set_propagation_phase(self.hold, code(GTK_PHASE_CAPTURE()));
+		self.held = GtkHandler.tell(self.hold, "pressed", () => {
+			GtkInput? live = @weak(self);
+			Point? at = live.touchedAt;
+			if (live != null && at != null) {
+				live.openMenuUnder(at);
+			}
+		});
+		gtk_widget_add_controller(window.widget, self.hold);
+	}
+
+	/// Opens the menu at `at`, where a finger has rested, as the right button of a mouse does. The finger does nothing more then. False if there is none.
+	bool openMenuUnder(Point at) {
+		if (self.backend?.openMenuAt(at) != true) {
+			return false;
+		}
+		gtk_gesture_set_state(self.hold, code(GTK_EVENT_SEQUENCE_CLAIMED()));
+		self.loseTouch();
+		return true;
 	}
 
 	/// Handles the event that GTK has now, before any widget does. True if a key was for the session, so that GTK doesn't get it.
@@ -88,17 +112,15 @@ class GtkInput {
 		HeldKeys held = heldIn(event);
 		i64 time = i64(gdk_event_get_time(event)) * NANOS_IN_A_MILLI;
 		if (kind == code(GDK_BUTTON_PRESS())) {
-			if (gdk_event_triggers_context_menu(event) != 0) {
-				if (self.isContent(at)) {
+			bool opensMenu = gdk_event_triggers_context_menu(event) != 0;
+			if (opensMenu || gdk_button_event_get_button(event) != LEFT_BUTTON) {
+				session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(at, time, held, button = MouseButton.Secondary)));
+				if (opensMenu && self.isContent(at)) {
 					backend.openMenuAt(at);
 				}
 				return;
 			}
-			if (gdk_button_event_get_button(event) != LEFT_BUTTON) {
-				return;
-			}
-			bool isTheirs = !self.isContent(at) || backend.isControl(session.host.hitTest(at.x, at.y));
-			self.hasPress = !isTheirs && session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(at, time, held)));
+			self.hasPress = self.isForSession(backend, session, at) && session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(at, time, held)));
 		} else if (kind == code(GDK_MOTION_NOTIFY())) {
 			session.dispatchEvent(UISyntheticEvent.PointerMove(Pointer(at, time, held)));
 		} else if (gdk_button_event_get_button(event) == LEFT_BUTTON) {
@@ -108,6 +130,16 @@ class GtkInput {
 				session.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(at, time, held)));
 			}
 		}
+	}
+
+	/// Whether a press at `at` is for the session, and for neither a control of GTK nor a scroll bar, which get it by themselves.
+	private bool isForSession(GtkBackend backend, UISession session, Point at) {
+		Handle<View> pressed = session.host.hitTest(at.x, at.y);
+		if (self.isContent(at) && !backend.isControl(pressed)) {
+			return true;
+		}
+		session.closeBeside(pressed);
+		return false;
 	}
 
 	/// Whether the content is at the point `at`, with neither a scroll bar over it nor the shade beside an open sheet.
@@ -135,7 +167,8 @@ class GtkInput {
 			backend.endSlides();
 		}
 		if (kind == code(GDK_TOUCH_BEGIN())) {
-			if (!self.isTouched && self.isContent(at) && !backend.isControl(session.host.hitTest(at.x, at.y))) {
+			self.touchedAt = self.isContent(at) ? at : null;
+			if (!self.isTouched && self.isForSession(backend, session, at)) {
 				self.isTouched = session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(at, time, held, PointerKind.Finger)));
 			}
 		} else if (!self.isTouched) {
@@ -188,15 +221,21 @@ class GtkInput {
 		if (opensMenu && backend.openMenuOf(session.host.focusedHandle)) {
 			return true;
 		}
+		if (name == "f10" && !pressed.shift && !pressed.ctrl && !pressed.alt && !pressed.meta && self.window.pressMenuButton()) {
+			return true;
+		}
 		return session.pressKey(pressed);
 	}
 
 	@closes @noThrow void close() {
 		self.handler?.close();
 		self.handler = null;
+		self.held?.close();
+		self.held = null;
 		if (!self.window.isClosed) {
 			try {
 				gtk_widget_remove_controller(self.window.widget, self.controller);
+				gtk_widget_remove_controller(self.window.widget, self.hold);
 			} catch (IError ignored) {}
 		}
 	}

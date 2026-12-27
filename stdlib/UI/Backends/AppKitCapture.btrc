@@ -46,8 +46,8 @@ void drawSheet(CGContext context, NSView sheet, NSView window, f64 height, CGCol
 }
 
 /// Draws the live AppKit view `rootView` into `into`, at logical `(logW, logH)` and `backingScale`. What the view leaves free
-/// has the color `behind`, so every pixel is opaque.
-void captureNativeView(NSView rootView, f64 logW, f64 logH, f64 backingScale, CGColor? behind, FrameBuffer into, @ui Function<void(CGContext)>? above = null) {
+/// has the color `behind`, so every pixel is opaque. When `hasGlass` is true, uses `cacheDisplayInRect` so `NSGlassEffectView` subtrees render.
+void captureNativeView(NSView rootView, f64 logW, f64 logH, f64 backingScale, CGColor? behind, FrameBuffer into, @ui Function<void(CGContext)>? above = null, bool hasGlass = false) {
 	if (!Math.isFinite(logW) || !Math.isFinite(logH) || logW < 1.0 || logH < 1.0) {
 		throw StateError("AppKitBackend.captureFrame requires a non-empty root view frame");
 	}
@@ -77,7 +77,7 @@ void captureNativeView(NSView rootView, f64 logW, f64 logH, f64 backingScale, CG
 	CGContextSetFillColorWithColor(context, behind);
 	CGContextFillRect(context, CGRect(CGPoint(0.0, 0.0), CGSize(f64(width), f64(height))));
 	bool drewGlass = false;
-	if (hasAppKitGlass()) {
+	if (hasGlass) {
 		CGRect bounds = CGRect(CGPoint(0.0, 0.0), CGSize(logW, logH));
 		NSImageRep? rep = NSView_bitmapImageRepForCachingDisplayInRect(rootView, bounds);
 		NSImage? empty = NSImage_alloc();

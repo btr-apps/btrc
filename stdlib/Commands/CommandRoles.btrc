@@ -1,0 +1,116 @@
+//! CommandRoles: platform menu placement, default shortcuts, and metadata derived from `CommandRole`.
+
+import Library.Commands.Command;
+
+/// The default menu path of `role` on Apple systems or elsewhere, or empty for `CommandRole.None`.
+/// `"App"` names the application menu on macOS (under the app's name).
+@noThrow public string roleMenu(CommandRole role, bool isApple) {
+	switch (role) {
+		case CommandRole.None:
+			return "";
+		case CommandRole.New, CommandRole.Open, CommandRole.Save, CommandRole.Close, CommandRole.Print:
+			return "File";
+		case CommandRole.Settings:
+			return isApple ? "App" : "Edit";
+		case CommandRole.Help:
+			return "Help";
+		case CommandRole.Find, CommandRole.Delete, CommandRole.Duplicate:
+			return "Edit";
+		case CommandRole.ZoomIn, CommandRole.ZoomOut, CommandRole.FullScreen, CommandRole.Sidebar:
+			return "View";
+		case CommandRole.Quit:
+			return isApple ? "App" : "File";
+		case CommandRole.About:
+			return isApple ? "App" : "Help";
+	}
+}
+
+/// The default menu section of `role`, keeping related standard commands grouped together.
+@noThrow public string roleSection(CommandRole role) {
+	switch (role) {
+		case CommandRole.None:
+			return "";
+		case CommandRole.New, CommandRole.Open:
+			return "New";
+		case CommandRole.Save:
+			return "Save";
+		case CommandRole.Close:
+			return "Close";
+		case CommandRole.Print:
+			return "Print";
+		case CommandRole.Settings:
+			return "Settings";
+		case CommandRole.Help:
+			return "Help";
+		case CommandRole.Find:
+			return "Find";
+		case CommandRole.Delete, CommandRole.Duplicate:
+			return "Edit";
+		case CommandRole.ZoomIn, CommandRole.ZoomOut:
+			return "Zoom";
+		case CommandRole.FullScreen, CommandRole.Sidebar:
+			return "View";
+		case CommandRole.Quit:
+			return "Quit";
+		case CommandRole.About:
+			return "About";
+	}
+}
+
+/// The default keyboard shortcuts for `role` on Apple systems or elsewhere.
+public Vector<string> roleShortcuts(CommandRole role, bool isApple) {
+	switch (role) {
+		case CommandRole.None, CommandRole.About:
+			return [];
+		case CommandRole.New:
+			return ["Primary+N"];
+		case CommandRole.Open:
+			return ["Primary+O"];
+		case CommandRole.Save:
+			return ["Primary+S"];
+		case CommandRole.Close:
+			return ["Primary+W"];
+		case CommandRole.Print:
+			return ["Primary+P"];
+		case CommandRole.Settings:
+			return ["Primary+,"];
+		case CommandRole.Help:
+			return isApple ? ["Primary+?"] : ["F1"];
+		case CommandRole.Find:
+			return ["Primary+F"];
+		case CommandRole.Delete:
+			return ["Delete"];
+		case CommandRole.Duplicate:
+			return ["Primary+D"];
+		case CommandRole.ZoomIn:
+			return ["Primary+=", "Primary++"];
+		case CommandRole.ZoomOut:
+			return ["Primary+-"];
+		case CommandRole.FullScreen:
+			return isApple ? ["Ctrl+Cmd+F"] : ["F11"];
+		case CommandRole.Sidebar:
+			return isApple ? ["Alt+Cmd+S"] : ["F9"];
+		case CommandRole.Quit:
+			return ["Primary+Q"];
+	}
+}
+
+/// Whether `role` belongs to the application as a whole rather than to one window.
+@noThrow public bool roleIsOfApp(CommandRole role) {
+	switch (role) {
+		case CommandRole.Settings, CommandRole.Help, CommandRole.Quit, CommandRole.About:
+			return true;
+		default:
+			return false;
+	}
+}
+
+/// Whether a command with `role` asks a person for more input or opens a sheet/dialog before acting, so its menu item ends in an ellipsis.
+@noThrow public bool roleNeedsEllipsis(CommandRole role) {
+	switch (role) {
+		case CommandRole.Open, CommandRole.Print, CommandRole.Settings:
+			return true;
+		default:
+			return false;
+	}
+}

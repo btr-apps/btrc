@@ -6,24 +6,21 @@ import Library.Core.Text.UTF8;
 import Library.System.Env;
 import Library.Geometry.Rect;
 import Library.Image.{Color, Image};
-import Library.UI.Backends.{AppKitAreas, AppKitFields, AppKitLook};
+import Library.UI.Backends.{AppKitAreas, AppKitFields, AppKitGlass, AppKitLook};
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.Inspection;
+import Library.UI.Layout.ViewLook;
 import Library.UI.MaterialCatalog;
 import Library.UI.RawAppKit;
 import Library.UI.Services.{AppKitServices, Links, Menu};
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{ControlHost, FieldParts, NodeMenu, OptionParts, TextParts, ValueText, ViewTree};
+import Library.UI.Tree.{CanvasParts, ControlHost, FieldParts, NodeMenu, OptionParts, TextParts, ValueText, ViewTree};
 import Library.UI.View.View;
 
 const i64 APPKIT_POLICY_REGULAR = 0;
 const i64 APPKIT_POLICY_ACCESSORY = 1;
 const i64 APPKIT_VE_STATE_ACTIVE = 1;
-const i64 APPKIT_GLASS_REGULAR = 0;
-const i64 APPKIT_GLASS_CLEAR = 1;
-const i64 APPKIT_SEGMENT_ROLE_TABS = 1;
-const f64 FULL_CORNER_SENTINEL = 1000.0;
 const u64 APPKIT_PROGRESS_STYLE_BAR = 0;
 const u64 APPKIT_IMAGE_SCALE_AXES = 1;
 const u64 APPKIT_IMAGE_POS_ONLY = 1;
@@ -179,42 +176,6 @@ ObjcSel actionSelector() {
 	return sel_registerName("onUiAction:");
 }
 
-/// Whether macOS 26+ Liquid Glass (`NSGlassEffectView`) is available at runtime.
-bool hasAppKitGlass() {
-	return objc_lookUpClass("NSGlassEffectView") != null;
-}
-
-/// Whether `view` responds to Objective-C selector `name` (guards macOS 27+ Liquid Glass selectors cleanly).
-bool respondsTo(NSView view, string name) {
-	return NSView_respondsToSelector(view, sel_registerName(name));
-}
-
-/// Whether `kind` renders as an `NSGlassEffectView` on macOS 26+.
-bool isGlassView(ControlKind kind) {
-	return hasAppKitGlass() && (kind == ControlKind.Surface || kind == ControlKind.Toolbar || kind == ControlKind.Popover || kind == ControlKind.Dialog);
-}
-
-/// Clamps `radius` (including `Corner.Full` = `9999.0`) against `width` and `height` so Core Animation never draws a corrupted quad.
-f64 clampedCorner(f64 radius, f64 width, f64 height) {
-	if (radius <= 0.0) {
-		return 0.0;
-	}
-	if (width > 0.0 && height > 0.0) {
-		f64 half = Math.min(width, height) * 0.5;
-		return radius >= FULL_CORNER_SENTINEL ? half : Math.min(radius, half);
-	}
-	return radius >= FULL_CORNER_SENTINEL ? 16.0 : radius;
-}
-
-/// Applies `material` to an `NSGlassEffectView` (style + macOS 27 interactive glass response).
-void applyGlassMaterial(NSView view, MaterialKind material) {
-	NSGlassEffectView_setStyle(view, material == MaterialKind.HUD ? APPKIT_GLASS_CLEAR : APPKIT_GLASS_REGULAR);
-	if (respondsTo(view, "setEffectIsInteractive:")) {
-		bool interactive = material == MaterialKind.Toolbar || material == MaterialKind.Overlay || material == MaterialKind.HUD;
-		NSView_setValue_forKey(view, NSNumber_numberWithBool(interactive), makeAppKitString("effectIsInteractive"));
-	}
-}
-
 /// The `NSVisualEffectMaterial` and the `NSVisualEffectBlendingMode` with which AppKit draws `material`.
 (i64, i64) visualEffect(MaterialKind material) {
 	switch (material) {
@@ -290,7 +251,7 @@ NSView? makeNativeControlView(ControlKind kind, NSView? windowRoot) {
 				NSScrollView_setHasHorizontalScroller(sv, false);
 			}
 			return sv;
-		case ControlKind.Grid, ControlKind.Form, ControlKind.Section, ControlKind.Row:
+		case ControlKind.Grid, ControlKind.Form, ControlKind.Section, ControlKind.Row, ControlKind.Pages, ControlKind.Places, ControlKind.Notice:
 			return makeFlippedView("BtrcUiFlippedView");
 		case ControlKind.Surface, ControlKind.Toolbar, ControlKind.Popover, ControlKind.Dialog:
 			if (hasAppKitGlass()) {
@@ -310,9 +271,11 @@ NSView? makeNativeControlView(ControlKind kind, NSView? windowRoot) {
 			return triangle;
 		case ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField:
 			return makeAppKitField(kind);
+		case ControlKind.NumberField, ControlKind.DateField, ControlKind.ColorField:
+			return makeAppKitField(ControlKind.TextField);
 		case ControlKind.TextArea:
 			return makeAppKitArea();
-		case ControlKind.Slider:
+		case ControlKind.Slider, ControlKind.RangeSlider:
 			return NSSlider_sliderWithValue_minValue_maxValue_target_action(0.0, 0.0, 1.0, null, null);
 		case ControlKind.Switch:
 			return NSSwitch_new();
@@ -345,6 +308,17 @@ NSView? makeNativeControlView(ControlKind kind, NSView? windowRoot) {
 			}
 			return iv;
 		case ControlKind.Canvas:
+			return makeFlippedView("BtrcUiFlippedView");
+		case ControlKind.Stage:
+			NSView? stage = makeFlippedView("BtrcUiFlippedView");
+			CALayer? metal = stage != null ? CAMetalLayer_new() : null;
+			if (stage != null && metal != null) {
+				CALayer_setContentsGravity(metal, kCAGravityTopLeft());
+				NSView_setLayer(stage, metal);
+				NSView_setWantsLayer(stage, true);
+			}
+			return stage;
+		case ControlKind.Video:
 			return makeFlippedView("BtrcUiFlippedView");
 		case ControlKind.WebView:
 			return makeFlippedView("BtrcUiFlippedView");
@@ -426,7 +400,7 @@ void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind
 	if ((dirtyMask & PROP_BIT_CHECKED) != 0 && kind == ControlKind.Switch) {
 		NSSwitch_setState(v, tree.isChecked(handle) ? APPKIT_CONTROL_STATE_ON : APPKIT_CONTROL_STATE_OFF);
 	}
-	if ((dirtyMask & PROP_BIT_CHECKED) != 0 && kind == ControlKind.Disclosure) {
+	if ((dirtyMask & PROP_BIT_CHECKED) != 0 && (kind == ControlKind.Disclosure || kind == ControlKind.Button)) {
 		NSButton_setState(v, tree.isChecked(handle) ? APPKIT_CONTROL_STATE_ON : APPKIT_CONTROL_STATE_OFF);
 	}
 	if ((dirtyMask & PROP_BIT_TEXT) != 0 && kind == ControlKind.Label) {
@@ -467,14 +441,15 @@ void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind
 			NSProgressIndicator_setDoubleValue(v, tree.progressOf(handle));
 		}
 	} else if (kind == ControlKind.LevelIndicator) {
-		if ((dirtyMask & (PROP_BIT_MIN_VALUE | PROP_BIT_MAX_VALUE)) != 0) {
+		if ((dirtyMask & (PROP_BIT_MIN_VALUE | PROP_BIT_MAX_VALUE | PROP_BIT_VALUE | PROP_BIT_PROGRESS)) != 0) {
 			f64 lo = tree.minValueOf(handle);
 			f64 hi = tree.maxValueOf(handle);
 			f64 span = Math.max(0.0, hi - lo);
+			var (warnMark, critMark) = levelMarksOf(tree, handle);
 			NSLevelIndicator_setMinValue(v, lo);
 			NSLevelIndicator_setMaxValue(v, hi);
-			NSLevelIndicator_setWarningValue(v, lo + span * LEVEL_WARNING_RATIO);
-			NSLevelIndicator_setCriticalValue(v, lo + span * LEVEL_CRITICAL_RATIO);
+			NSLevelIndicator_setWarningValue(v, lo + span * warnMark);
+			NSLevelIndicator_setCriticalValue(v, lo + span * critMark);
 		}
 		if ((dirtyMask & PROP_BIT_PROGRESS) != 0) {
 			NSControl_setDoubleValue(v, tree.progressOf(handle));
@@ -501,16 +476,7 @@ void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind
 		}
 	} else if (kind == ControlKind.SegmentedControl) {
 		if ((dirtyMask & PROP_BIT_OPTIONS) != 0) {
-			bool tabs = isTabs(tree, handle);
-			f64 wantedH = tree.storage.prefH[tree.requireSlot(handle)];
-			if (hasAppKitGlass()) {
-				NSSegmentedControl_setBorderShape(v, NSControlBorderShapeCapsule());
-				if (tabs) {
-					NSControl_setControlSize(v, NSControlSizeExtraLarge());
-				} else if (wantedH >= 27.0) {
-					NSControl_setControlSize(v, wantedH >= 34.0 ? NSControlSizeExtraLarge() : NSControlSizeLarge());
-				}
-			}
+			applyGlassSegments(v, isTabs(tree, handle), tree.storage.prefH[tree.requireSlot(handle)]);
 			Vector<string> opts = tree.optionsOf(handle);
 			NSSegmentedControl_setSegmentCount(v, opts.length);
 			for (i64 i = 0; i < opts.length; i += 1) {
@@ -533,15 +499,7 @@ void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind
 		}
 	}
 	if (kind == ControlKind.SearchField && (dirtyMask & PROP_BIT_LAYOUT) != 0) {
-		f64 wantedH = tree.storage.prefH[tree.requireSlot(handle)];
-		if (hasAppKitGlass()) {
-			if (respondsTo(v, "setBorderShape:")) {
-				NSView_setValue_forKey(v, NSNumber_numberWithInt(i32(NSControlBorderShapeCapsule())), makeAppKitString("borderShape"));
-			}
-			NSControl_setControlSize(v, wantedH >= 34.0 ? NSControlSizeExtraLarge() : wantedH >= 27.0 ? NSControlSizeLarge() : NSControlSizeRegular());
-		} else if (wantedH >= 27.0) {
-			NSControl_setControlSize(v, NSControlSizeLarge());
-		}
+		applyGlassSearchField(v, tree.storage.prefH[tree.requireSlot(handle)]);
 	}
 	if ((dirtyMask & PROP_BIT_FONT) != 0 && (kind == ControlKind.Label || kind == ControlKind.Button || isFieldOfAppKit(kind) || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl)) {
 		NSFont? font = appKitFontOf(tree.fontOf(handle));
@@ -590,7 +548,7 @@ void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind
 		Color? border = tree.borderColorOf(handle);
 		f64 rawRadius = tree.cornerRadiusOf(handle);
 		CGRect bounds = NSView_frame(v);
-		f64 radius = clampedCorner(rawRadius, bounds.size.width, bounds.size.height);
+		f64 radius = clampCornerRadius(rawRadius, bounds.size.width, bounds.size.height);
 		if (isGlassView(kind)) {
 			NSGlassEffectView_setCornerRadius(v, radius);
 		}
@@ -612,7 +570,7 @@ void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind
 			}
 		}
 	}
-	if ((dirtyMask & (PROP_BIT_ICON | PROP_BIT_TITLE)) != 0 && (kind == ControlKind.Button || kind == ControlKind.Image)) {
+	if ((dirtyMask & (PROP_BIT_ICON | PROP_BIT_TITLE | PROP_BIT_ARIA_LABEL)) != 0 && (kind == ControlKind.Button || kind == ControlKind.Image)) {
 		IconKind ic = tree.iconOf(handle);
 		if (ic != IconKind.None) {
 			NSImage? sym = NSImage_imageWithSystemSymbolName_accessibilityDescription(makeAppKitString(iconSfSymbol(ic)), null);
@@ -624,9 +582,7 @@ void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind
 					NSButton_setBezelStyle(v, NSBezelStyleCircular());
 					NSControl_setControlSize(v, NSControlSizeLarge());
 					string spoken = tree.ariaLabelOf(handle);
-					if (!spoken.isEmpty) {
-						NSView_setToolTip(v, makeAppKitString(spoken));
-					}
+					NSView_setToolTip(v, spoken.isEmpty ? null : makeAppKitString(spoken));
 				}
 			} else if (tree.imageOf(handle) == null) {
 				NSImageView_setImage(v, sym);

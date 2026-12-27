@@ -35,7 +35,7 @@ symbols = [
 	"UIButton.menu", "UIMenu.children", "UIMenuElement.title", "UIMenuLeaf.performWithSender:target:",
 	"UIResponder.becomeFirstResponder", "UIResponder.isFirstResponder", "UIResponder.pressesBegan:withEvent:", "NSSet.setWithObject:", "NSArray.arrayWithObject:", "NSArray.firstObject", "UIKeyInput.insertText:", "UITextField.delegate",
 	"UITextFieldDelegate.textFieldShouldReturn:", "UILabel.text",
-	"UIScrollView.setContentOffset:", "UIScrollView.contentSize",
+	"UIScrollView.setContentOffset:", "UIScrollView.contentSize", "UIScrollView.adjustedContentInset", "UIView.safeAreaInsets", "UIView.sizeThatFits:",
 	"UIWindow.rootViewController", "UIResponder.keyCommands", "UIResponder.nextResponder", "UIKeyCommand.input", "UIKeyCommand.modifierFlags",
 	"UIKeyCommand.action", "UIApplication.sendAction:to:from:forEvent:", "UIView.layer", "CALayer.borderWidth",
 	"UIViewController.presentedViewController", "UIAlertController.title", "UIAlertController.message", "UIAlertController.actions",
@@ -43,6 +43,8 @@ symbols = [
 	"UIWindow.windowScene", "UIWindowScene.traitOverrides", "UIMutableTraits.setAccessibilityContrast:", "UIView.traitCollection", "UILabel.textColor",
 	"UIColor.resolvedColorWithTraitCollection:", "UIColor.getRed:green:blue:alpha:", "UIColor.labelColor", "UIColor.secondaryLabelColor",
 	"UIColor.systemRedColor", "UIColor.systemBlueColor", "UIColor.systemBackgroundColor",
+	"UIWindowSceneGeometryPreferencesIOS.alloc", "UIWindowSceneGeometryPreferencesIOS.initWithInterfaceOrientations:",
+	"UIWindowScene.requestGeometryUpdateWithPreferences:errorHandler:", "NSError.localizedDescription", "UIView.accessibilityViewIsModal",
 ]
 
 [native.bindings.resources]
@@ -53,6 +55,8 @@ UIView = { types = [
 ] }
 CALayer = { types = ["CALayer"] }
 UIWindowScene = { types = ["UIWindowScene"] }
+UIWindowSceneGeometryPreferences = { types = ["UIWindowSceneGeometryPreferences", "UIWindowSceneGeometryPreferencesIOS"] }
+NSError = { types = ["NSError"] }
 UITraitCollection = { types = ["UITraitCollection"] }
 UITraitOverrides = { types = ["UITraitOverrides", "UIMutableTraits"] }
 UIColor = { types = ["UIColor"] }
@@ -80,6 +84,15 @@ methods = [
 	] },
 ]
 
+# Why the window didn't turn.
+[[native.bindings.callbacks]]
+name = "TurnRefused"
+thread = "ui"
+mode = "objcBlock"
+c-result = "void"
+result = "void"
+params = [{ name = "error", c-type = "id", role = "handle", handle = "NSError" }]
+
 # A key of a keyboard and its press, as UIKit gives them to the view that has the keys. No program can make UIKit's own.
 [[native.bindings.delegates]]
 name = "TypedKey"
@@ -104,6 +117,7 @@ methods = [
 # What an `id` is.
 [native.bindings.overrides]
 "CADisplayLink.displayLinkWithTarget:selector:" = { parameters = { target = "handle:RefreshTarget" } }
+"UIWindowScene.requestGeometryUpdateWithPreferences:errorHandler:" = { parameters = { errorHandler = "callback_fn:TurnRefused" } }
 object_getClass = { parameters = { obj = "handle:UIView" } }
 class_getName = { result = "text" }
 "UIWindowScene.traitOverrides" = { result = "handle:UITraitOverrides" }

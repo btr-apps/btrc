@@ -28,10 +28,11 @@ struct Win32Place {
 }
 
 /// What an app on Windows runs on. A test runs it itself, to get the session of a window.
-public class Win32Application implements IUIApplication {
+public class Win32Application implements IUIApplication, IUIStayAlive {
 	private const Vector<Win32Place> places = [];
 	/// The closed windows whose dialogs are still there.
 	private const Vector<Win32Place> leaving = [];
+	private bool staysOpen = false;
 	/// What the windows need of Windows, once the app runs.
 	private Win32Program? program = null;
 	/// A window that is never seen, while the app runs. Other threads post to it, which reaches this one also while Windows has a loop of
@@ -98,7 +99,7 @@ public class Win32Application implements IUIApplication {
 			if (self.another != null) {
 				offerWindowInTaskbar();
 			}
-			while (!self.places.isEmpty || !self.leaving.isEmpty) {
+			while (!self.places.isEmpty || !self.leaving.isEmpty || self.staysOpen) {
 				self.handleNext(program);
 				self.closeLeft();
 			}
@@ -128,6 +129,25 @@ public class Win32Application implements IUIApplication {
 		try {
 			if (bell != null) {
 				PostMessageW(bell, WM_APP_WINDOW, 0, 0);
+			}
+		} catch (IError ignored) {}
+	}
+
+	public void setStaysAlive(bool stays) {
+		self.staysOpen = stays;
+	}
+
+	@noThrow public void quit() {
+		self.staysOpen = false;
+		for place in self.places {
+			try {
+				place.backend.closeWindow();
+			} catch (IError ignored) {}
+		}
+		HWND? bell = self.bell;
+		try {
+			if (bell != null) {
+				PostMessageW(bell, WM_APP_WAKE, 0, 0);
 			}
 		} catch (IError ignored) {}
 	}

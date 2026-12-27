@@ -14,8 +14,8 @@ import Library.UI.Inspection;
 import Library.UI.Layout.{LayoutEngine, LayoutFrame};
 import Library.UI.Motion.Motions;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{FocusScopes, HitTest, InspectedNode, LookParts, NodeHandlers, NodeMenu, NodeStorage, PointerTakers, SizeHandlers, SliderDrags, SystemLook, ViewRebuilds, ViewRenewal, ViewTree};
-import Library.UI.View.View;
+import Library.UI.Tree.{BackNavigation, DirectionalFocus, Display, FocusScopes, Hints, HitTest, InspectedNode, LookParts, NodeHandlers, NodeMenu, NodeStorage, PointerTakers, RegionCycle, SizeHandlers, SliderDrags, SystemLook, ViewRebuilds, ViewRenewal, ViewTree};
+import Library.UI.View.{Notices, View};
 
 /// Shared host coordinating `ViewTree`, `LayoutEngine`, and any `IUIBackend` without view rebuilds.
 ///
@@ -31,16 +31,27 @@ public class ControlHost {
 	public f64 viewportHeight { get; private set; } = 0.0;
 	/// How many pixels a point has. What snaps to pixels in a binding reads it, and runs again on another display.
 	State<f64> pixels;
+	/// The display of the window, when attached to a `UISession`.
+	Display? display = null;
 	/// How the system looks, for a binding.
 	public const SystemLook look;
 	/// How many calls of `withQuiet` are running. While there is one, no input handler of the app is called.
 	public i64 quietDepth { get; private set; } = 0;
 	const FocusScopes focus = FocusScopes();
 	Handle<View> capturedNode = Handle();
+	/// Node currently capturing raw keyboard and pointer input via `View.input(..., captures = ...)`, or none.
+	Handle<View> inputCaptureNode = Handle();
+	/// Active session keymap (used by `UI.shortcuts`), if attached to a `UISession`.
+	@weak Keymap? keymap = null;
+	/// Display hinge rectangle state shared with `UISession.display`, for fold-aware `UI.split`.
+	State<Rect?>? hinge = null;
 	/// Hears that a person has used something in the window. The session sets it.
 	@ui Function<void()>? onUsed = null;
 	/// The modifier keys that were held at the last input of the pointer. A handler of a click reads them here.
 	public HeldKeys held = HeldKeys();
+	public PointerKind lastPointerKind = PointerKind.Mouse;
+	bool suppressOneTapOpen = false;
+	const FrameClock clock = FrameClock();
 	/// Whether the system is one of Apple's, where Command is the key for shortcuts and for a selection of several items.
 	public bool isApple = false;
 	/// How often a view was destroyed and one of the same kind and tag was then built in its place (under the same
@@ -79,6 +90,10 @@ public class ControlHost {
 
 	/// The handlers of the nodes that have some.
 	HandleMap<View, NodeHandlers> handlers = HandleMap<View, NodeHandlers>();
+	/// Registered Back gesture/press handlers, active hover/focus hint & cursor tracker, and window notices.
+	const BackRegistry back = BackRegistry();
+	public const HintTracker hints = HintTracker();
+	const WindowNotices notices = WindowNotices();
 
 	/// Creates a `ControlHost` bound to `backend` with preallocated `ViewTree` and `LayoutEngine`.
 	public ControlHost(IUIBackend backend, i64 initialCapacity = 128, f64 backingScale = 1.0, ThemeMode theme = ThemeMode.Dark) {
@@ -93,8 +108,14 @@ public class ControlHost {
 		self.look = SystemLook(backend, theme);
 		self.layout.barRoom = self.look.viewNow.barRoom;
 		self.layout.areaInsets = self.look.viewNow.areaInsets;
+		self.layout.direction = self.look.person.direction;
 		self.motions.isReduced = self.look.person.lessMotion;
 	}
+
+	/// Presentation timestamp of the next frame; reading this inside a binding subscribes to every display refresh.
+	public i64 seenAt { get => self.display.seenAt || 0; }
+	/// Last presentation timestamp without subscribing to every refresh.
+	public i64 seenAtNow { get => self.display.seenAtNow || 0; }
 
 	public Handle<View> root {
 		get => self.rootNode;
@@ -130,6 +151,7 @@ public class ControlHost {
 		self.look.readAgain();
 		self.layout.barRoom = self.look.viewNow.barRoom;
 		self.layout.areaInsets = self.look.viewNow.areaInsets;
+		self.layout.direction = self.look.person.direction;
 	}
 
 	@inline @realtime public bool isQuiet { get => self.quietDepth > 0; }
@@ -248,7 +270,14 @@ public class ControlHost {
 	private void clearNodeHandlers(Handle<View> handle) {
 		self.handlers.remove(handle);
 		self.sizeHandlers.remove(handle);
+		self.back.unregister(handle);
 		self.editedNode = self.editedNode == handle ? Handle() : self.editedNode;
+	}
+
+	/// Registers a Back gesture handler owned by `owner` at `priority` (`BACK_PRIORITY_SELECTION` or `BACK_PRIORITY_PAGE`).
+	public void registerBackHandler(Handle<View> owner, i64 priority, @ui Function<bool(BackPhase, f64)> handle) {
+		self.requireValidHandle(owner);
+		self.back.register(owner, priority, handle);
 	}
 
 	/// Destroys `subtreeRoot` and all descendants without moving focus elsewhere, for closing the whole window.
@@ -278,6 +307,9 @@ public class ControlHost {
 			self.clearNodeHandlers(h);
 			self.focus.forget(h, kind);
 			self.capturedNode = self.capturedNode == h ? Handle() : self.capturedNode;
+			if (self.inputCaptureNode == h) {
+				setInputCapture(self, Handle(), false);
+			}
 			self.sliders.end(h);
 			self.rootNode = self.rootNode == h ? Handle() : self.rootNode;
 		}
@@ -448,9 +480,11 @@ public class ControlHost {
 		self.sizeHandlers.setMeasurer(handle, measure);
 	}
 
-	/// Calls `leave` when a person leaves the dialog or the popover `handle` with Escape.
-	public void onDismissed(Handle<View> handle, @ui Function<void()> leave) {
-		self.handlersFor(handle).dismiss = leave;
+	/// Calls `leave` when a person leaves the dialog or the popover `handle` with Escape (or by clicking the backdrop when `backdropCloses` is true).
+	public void onDismissed(Handle<View> handle, @ui Function<void()> leave, bool backdropCloses = false) {
+		NodeHandlers own = self.handlersFor(handle);
+		own.dismiss = leave;
+		own.backdropCloses = backdropCloses;
 	}
 
 	/// Leaves the popover or the dialog `handle`, as Escape does. The backend calls it when a person has swiped the system's sheet away.
@@ -467,38 +501,15 @@ public class ControlHost {
 		self.handlersFor(handle).selectItem = select;
 	}
 
-	/// Gives `handle` a menu, which opens for a right click there, or takes it away if `shown` is null. `shown` gives the
-	/// commands each time, right before the menu opens. A `shown` that needs this host holds it with `@weak(host)`. While there
-	/// are no `commands`, this does nothing. With `onPress` it's a button, and a press opens the menu too.
+	/// Gives `handle` a menu, which opens for a right click there, or takes it away if `shown` is null. With `onPress` a press opens it too.
 	public void setMenu(Handle<View> handle, @ui Function<Vector<Command>()>? shown, bool onPress = false) {
 		self.requireValidHandle(handle);
-		Commands? commands = self.commands;
-		if (commands == null) {
-			return;
-		}
-		if (shown == null) {
-			self.backend.setMenu(handle, null, commands);
-			self.handlersFor(handle).menu = null;
-			return;
-		}
-		self.handlersFor(handle).menu = shown;
-		if (onPress) {
-			setOpensMenu(self.tree, handle);
-		}
-		self.giveMenu(handle);
+		NodeMenu.set(self, handle, shown, onPress);
 	}
 
 	/// Gives the backend the menu of `handle`, if it has one.
 	void giveMenu(Handle<View> handle) {
-		@ui Function<Vector<Command>()>? asked = self.handlers[handle].menu;
-		Commands? commands = self.commands;
-		if (asked == null || commands == null) {
-			return;
-		}
-		self.backend.setMenu(handle, (at) => {
-			ControlHost? host = @weak(self);
-			return host != null ? NodeMenu.commandsAt(host, handle, at, asked) : Vector<Command>();
-		}, commands);
+		NodeMenu.give(self, handle);
 	}
 
 	/// Clears all registered input callback closures across every node (breaks closure retain cycles on teardown).
@@ -592,6 +603,9 @@ public class ControlHost {
 		if (!cap.isNone && !self.isInteractable(cap)) {
 			self.capturedNode = Handle();
 		}
+		if (!self.inputCaptureNode.isNone && !self.isInteractable(self.inputCaptureNode)) {
+			setInputCapture(self, Handle(), false);
+		}
 		SliderDrag? drag = self.sliders.last;
 		if (drag != null) {
 			self.sliders.keepOnly((node) => self.isInteractable(node));
@@ -674,33 +688,12 @@ public class ControlHost {
 		if (!handle.isNone) {
 			self.tree.setFocused(handle, true);
 		}
+		self.hints.onFocus(self, handle);
 	}
 
-	/// Gives a key to the node that has the focus, bubbling up through enclosing containers to the nearest dialog, popover, or window.
-	/// When a dialog is open without a focused child control, dispatches to the dialog and its content directly.
+	/// Gives a key to the focused node, bubbling through ancestors to the nearest dialog, popover, or window.
 	bool dispatchKey(KeyChord pressed) {
-		Handle<View> at = self.focusedHandle;
-		while (!at.isNone && self.tree.isValid(at)) {
-			if (self.giveKey(at, pressed)) {
-				return true;
-			}
-			ControlKind kind = self.tree.kindOf(at);
-			if (kind == ControlKind.Dialog || kind == ControlKind.Popover || kind == ControlKind.Window) {
-				return false;
-			}
-			at = self.tree.parentOf(at);
-		}
-		Handle<View> dialog = self.focus.dialog;
-		if (!dialog.isNone && self.tree.isValid(dialog)) {
-			if (self.giveKey(dialog, pressed)) {
-				return true;
-			}
-			Handle<View> inner = self.tree.firstChildOf(dialog);
-			if (!inner.isNone && self.giveKey(inner, pressed)) {
-				return true;
-			}
-		}
-		return false;
+		return dispatchKeyOn(self, pressed);
 	}
 
 	/// Gives a key to `node`, and returns whether it did something with it.
@@ -711,12 +704,21 @@ public class ControlHost {
 
 	/// Moves the focus to the next node that can take it, or to the first one.
 	public Handle<View> focusNext() {
-		return self.focus.move(self, 1);
+		Handle<View> next = self.focus.move(self, 1);
+		self.hints.onFocus(self, next);
+		return next;
 	}
 
 	/// Moves the focus to the previous node that can take it, or to the last one.
 	public Handle<View> focusPrev() {
-		return self.focus.move(self, -1);
+		Handle<View> prev = self.focus.move(self, -1);
+		self.hints.onFocus(self, prev);
+		return prev;
+	}
+
+	/// Moves the focus to the nearest focusable control in `direction` using solved layout rectangles.
+	public Handle<View> focusDirection(FocusDirection direction) {
+		return self.focus.moveDirection(self, direction);
 	}
 
 	/// The node that a person sees at `(x, y)`, or none: the one in front, as far as the views around it that scroll show it. A list also has
@@ -740,10 +742,15 @@ public class ControlHost {
 		return Handle();
 	}
 
+	/// Whether a double click on `target` opens something, as `View.opens` says.
+	bool opensAt(Handle<View> target) {
+		return self.handlers[self.handledBy(target, true)].opens == true;
+	}
+
 	/// Whether a control of this `kind` does something with a click by itself: a field takes the focus, a switch turns. A
 	/// button and a canvas only do what a handler does.
-	@inline private static bool actsAlone(ControlKind kind) {
-		return controlIsInteractive(kind) && !controlIsContainer(kind) && kind != ControlKind.Button && kind != ControlKind.Canvas;
+	@inline static bool actsAlone(ControlKind kind) {
+		return controlIsInteractive(kind) && !controlIsContainer(kind) && kind != ControlKind.Button && kind != ControlKind.Canvas && kind != ControlKind.Stage && kind != ControlKind.Video;
 	}
 
 	/// The node that a press on `target` is for, or none when a click or a double click there does nothing.
@@ -759,7 +766,7 @@ public class ControlHost {
 	private bool callClickHandler(Handle<View> target, bool isDouble) {
 		Handle<View> node = self.handledBy(target, isDouble);
 		@ui Function<void(Handle<View>)>? handler = self.handlers[node]?.forClick(isDouble);
-		if (handler != null && self.quietDepth == 0) {
+		if (handler != null && self.quietDepth == 0 && self.focus.click(node)) {
 			handler(node);
 		}
 		return handler != null;
@@ -786,7 +793,7 @@ public class ControlHost {
 		}
 		self.focus.press(self, target);
 		ControlKind kind = self.tree.kindOf(target);
-		if (kind == ControlKind.Switch || kind == ControlKind.Disclosure) {
+		if (turnsAlone(kind)) {
 			return self.dispatchToggle(target);
 		}
 		return self.callClickHandler(target, false) || ControlHost.actsAlone(kind);
@@ -927,9 +934,10 @@ public class ControlHost {
 			return true;
 		}
 		@ui Function<void(Handle<View>, bool)>? cb = self.handlers[target].toggle;
-		if (cb != null) {
+		if (cb != null && self.focus.click(target)) {
 			cb(target, next);
 		}
+		self.focus.turned(self, target);
 		return true;
 	}
 

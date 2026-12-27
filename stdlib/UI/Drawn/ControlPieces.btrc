@@ -5,7 +5,7 @@ import Library.Geometry.{Point, Rect};
 import Library.UI.{ControlCatalog, MaterialCatalog};
 import Library.UI.Drawn.DrawnThumbs;
 import Library.UI.Themes.{Appearance, Look, Part};
-import Library.UI.Tree.ViewTree;
+import Library.UI.Tree.{FormParts, ViewTree};
 import Library.UI.View.View;
 
 /// The parts of a field after its box. What is selected can be in up to three pieces, where words from the left stand among those from the right.
@@ -27,6 +27,14 @@ f64 shareOf(ViewTree tree, Handle<View> node) {
 	return Math.isFinite(span) && span > 0.0 && Math.isFinite(way) ? Math.clamp(way / span, 0.0, 1.0) : 0.0;
 }
 
+/// How far the upper thumb of a `RangeSlider` is, from 0 to 1.
+f64 highShareOf(ViewTree tree, Handle<View> node) {
+	f64 least = tree.minValueOf(node);
+	f64 span = tree.maxValueOf(node) - least;
+	f64 way = highValueOf(tree, node) - least;
+	return Math.isFinite(span) && span > 0.0 && Math.isFinite(way) ? Math.clamp(way / span, shareOf(tree, node), 1.0) : 1.0;
+}
+
 /// Whether `node` lies over the content of the window: a dialog, the shade behind it, a popover or a menu.
 bool isSurface(ViewTree tree, Handle<View> node) {
 	ControlKind kind = tree.kindOf(node);
@@ -40,17 +48,19 @@ i64 pieceCountOf(ViewTree tree, Handle<View> node, Piece? given) {
 		return 1;
 	}
 	switch (tree.kindOf(node)) {
-		case ControlKind.Window, ControlKind.Toolbar, ControlKind.Popover, ControlKind.Dialog, ControlKind.Button, ControlKind.Disclosure, ControlKind.Picker, ControlKind.Section:
+		case ControlKind.Window, ControlKind.Toolbar, ControlKind.Popover, ControlKind.Dialog, ControlKind.Notice, ControlKind.Button, ControlKind.Disclosure, ControlKind.Picker, ControlKind.Section, ControlKind.Canvas, ControlKind.Image, ControlKind.Stage, ControlKind.Video:
 			return 1;
-		case ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField, ControlKind.TextArea:
+		case ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField, ControlKind.TextArea, ControlKind.NumberField, ControlKind.DateField:
 			// The box, what is selected, the caret, and the line below letters that are still composed. A field has all of them also when nobody
 			// types into it, so the number of its parts stays.
 			return MARK_PART + 1;
-		case ControlKind.Switch:
+		case ControlKind.ColorField:
 			return 2;
+		case ControlKind.Switch:
+			return toggleStyleOf(tree, node) == ToggleStyle.Check ? 1 : 2;
 		case ControlKind.ProgressIndicator, ControlKind.LevelIndicator:
 			return 3;
-		case ControlKind.Slider:
+		case ControlKind.Slider, ControlKind.RangeSlider:
 			return 4;
 		case ControlKind.Row:
 			// The line between it and the row above.
@@ -84,10 +94,14 @@ Piece pieceAt(ViewTree tree, Handle<View> node, i64 at, Piece? given = null) {
 			return Piece.Popover;
 		case ControlKind.Dialog:
 			return Piece.Dialog;
+		case ControlKind.Notice:
+			return Piece.Popover;
 		case ControlKind.Button, ControlKind.Disclosure:
 			return Piece.Button;
-		case ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField, ControlKind.TextArea:
+		case ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField, ControlKind.TextArea, ControlKind.NumberField, ControlKind.DateField:
 			return at >= SELECTION_PART && at < CARET_PART ? Piece.Selection : at == CARET_PART || at == MARK_PART ? Piece.Caret : tree.kindOf(node) == ControlKind.SearchField ? Piece.SearchField : Piece.Field;
+		case ControlKind.ColorField:
+			return at == 0 ? Piece.Field : Piece.Card;
 		case ControlKind.Picker:
 			return Piece.Picker;
 		case ControlKind.Section:
@@ -95,11 +109,13 @@ Piece pieceAt(ViewTree tree, Handle<View> node, i64 at, Piece? given = null) {
 		case ControlKind.Row:
 			return Piece.Divider;
 		case ControlKind.Switch:
-			return at == 0 ? Piece.SwitchTrack : Piece.SwitchThumb;
+			return toggleStyleOf(tree, node) == ToggleStyle.Check ? Piece.Checkbox : (at == 0 ? Piece.SwitchTrack : Piece.SwitchThumb);
 		case ControlKind.ProgressIndicator, ControlKind.LevelIndicator:
 			return at == 0 ? Piece.ProgressTrack : at == PROGRESS_PART ? Piece.ProgressFill : Piece.TrackEnd;
 		case ControlKind.Slider:
 			return at == 0 ? Piece.SliderTrack : at == 1 ? Piece.SliderFill : at == 2 ? Piece.TrackEnd : Piece.SliderThumb;
+		case ControlKind.RangeSlider:
+			return at == 0 ? Piece.SliderTrack : at == 1 ? Piece.SliderFill : Piece.SliderThumb;
 		default:
 			if (hasThumb(tree, node) && at == (hasBox(tree, node, given) ? 1 : 0)) {
 				return Piece.ScrollThumb;
@@ -176,6 +192,11 @@ Rect placeFromStart(ViewTree tree, Handle<View> node, i64 at, Size size, Appeara
 	f64 middle = size.height / 2.0;
 	switch (tree.kindOf(node)) {
 		case ControlKind.Switch:
+			if (toggleStyleOf(tree, node) == ToggleStyle.Check) {
+				Room box = appearance.room(Piece.Checkbox, part);
+				f64 side = Math.min(size.width, Math.min(size.height, Math.max(box.width, box.height)));
+				return Rect(0.0, middle - side / 2.0, side, side);
+			}
 			Room track = appearance.room(Piece.SwitchTrack, part);
 			f64 width = track.hasWords ? size.width : track.width;
 			if (at == 0) {
@@ -184,6 +205,28 @@ Rect placeFromStart(ViewTree tree, Handle<View> node, i64 at, Size size, Appeara
 			Room thumb = appearance.room(Piece.SwitchThumb, part);
 			f64 x = tree.isChecked(node) ? width - track.padding - thumb.width : track.padding;
 			return Rect(x, middle - thumb.height / 2.0, thumb.width, thumb.height);
+		case ControlKind.ColorField:
+			if (at == 0) {
+				return Rect(0.0, 0.0, size.width, size.height);
+			}
+			f64 swatch = Math.max(8.0, size.height - 8.0);
+			return Rect(4.0, (size.height - swatch) / 2.0, swatch, swatch);
+		case ControlKind.RangeSlider:
+			f64 high = appearance.room(Piece.SliderTrack, part).height;
+			Room thumb = appearance.room(Piece.SliderThumb, part);
+			f64 span = Math.max(0.0, size.width - thumb.width);
+			f64 x1 = shareOf(tree, node) * span;
+			f64 x2 = highShareOf(tree, node) * span;
+			switch (at) {
+				case 0:
+					return Rect(0.0, middle - high / 2.0, size.width, high);
+				case 1:
+					return Rect(x1 + thumb.width / 2.0, middle - high / 2.0, Math.max(0.0, x2 - x1), high);
+				case 2:
+					return Rect(x1, middle - thumb.height / 2.0, thumb.width, thumb.height);
+				default:
+					return Rect(x2, middle - thumb.height / 2.0, thumb.width, thumb.height);
+			}
 		case ControlKind.Slider:
 			f64 high = appearance.room(Piece.SliderTrack, part).height;
 			Room thumb = appearance.room(Piece.SliderThumb, part);

@@ -199,6 +199,9 @@ def _find(target: str, test: unittest.TestCase, root: Path, processor: str) -> S
                       [str(program), "cc", "-target", f"{processor}-linux-musl", "-D_GNU_SOURCE", "-pthread"])
     if target == "web":
         _together(WASI_PARTS, headers, root)
+        # WASI's bits/alltypes.h delegates wchar_t/wint_t/max_align_t to the compiler's <stddef.h>;
+        # zig shadows generic-musl/stddef.h with its own compiler include dir, and real wasi-sdk omits it.
+        (root / "include" / "stddef.h").unlink(missing_ok=True)
         # The page of a program reaches these two: see `@flags` in spec/targets/web.btrd.
         return System(test, root, "wasm32", [str(program), "cc", "-target", "wasm32-wasi-musl"], ["-Wl,--export-table", "-Wl,--export=__stack_pointer"])
     if target in APPLE:  # only to read: these are the C library's headers, without frameworks

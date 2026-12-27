@@ -1,0 +1,86 @@
+//! UIKitDialogs: the dialogs of a window, which lie over all of it with the dark layer behind them, also over the bar with its title. That
+//! bar belongs to the system and lies over the views of the window.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.Point;
+import Library.UI.Backends.{UIKitBackend, UIKitControls, UIKitInput, UIKitMenus};
+import Library.UI.Tree.{ControlHost, ViewTree};
+import Library.UI.UIKit.RawUIKit;
+import Library.UI.View.View;
+
+/// `UIViewAutoresizingFlexibleWidth` and `UIViewAutoresizingFlexibleHeight`.
+const u64 AS_LARGE_AS_WINDOW = 2 | 16;
+
+class UIKitDialogs {
+	/// Holds the layers. It's as large as the window and hidden while no dialog is open.
+	private const UIView page;
+	private const UIView window;
+	private const UIKitInput input;
+	private const UIKitMenus menus;
+	private Vector<Handle<View>> layers = [];
+	private bool isSeen = false;
+	private bool isOpen = false;
+
+	/// Lies over all that is in `window`, a view as large as the whole window.
+	UIKitDialogs(UIKitBackend backend, UIView window) {
+		UIView? page = UIView_new();
+		if (page == null) {
+			throw PlatformError("UIView.new", -1);
+		}
+		self.page = page;
+		self.window = window;
+		UIView_setFrame(page, UIView_bounds(window));
+		UIView_setAutoresizingMask(page, AS_LARGE_AS_WINDOW);
+		UIView_setHidden(page, true);
+		UIView_addSubview(window, page);
+		self.input = UIKitInput(backend, page, () => Point());
+		self.menus = UIKitMenus(page, (at) => @weak(backend)?.menuAt(at));
+	}
+
+	bool hasMenu { get => self.menus.isOpen; }
+
+	bool holds(Handle<View> layer) {
+		return self.layers.contains(layer);
+	}
+
+	/// Takes in the view of `layer`, wherever it was.
+	void take(Handle<View> layer, UIView view) {
+		if (!self.holds(layer)) {
+			self.layers.push(layer);
+		}
+		UIView_addSubview(self.page, view);
+	}
+
+	void forget(Handle<View> layer) {
+		self.layers = self.layers.filter((each) => each != layer);
+	}
+
+	/// Follows the dialogs that open and close, after each frame. One that fades out is still seen, and takes no touches any more. While one
+	/// is open, VoiceOver reads nothing else.
+	void follow(ControlHost host) {
+		ViewTree tree = host.tree;
+		bool isSeen = false;
+		bool isOpen = false;
+		for layer in self.layers {
+			bool isShown = tree.isValid(layer) && tree.isVisible(layer) && host.isShown(tree.parentOf(layer));
+			isSeen = isSeen || isShown;
+			isOpen = isOpen || isShown && !tree.isLeaving(layer);
+		}
+		if (isSeen != self.isSeen) {
+			self.isSeen = isSeen;
+			UIView_setHidden(self.page, !isSeen);
+			UIView_bringSubviewToFront(self.window, self.page);
+		}
+		if (isOpen != self.isOpen) {
+			self.isOpen = isOpen;
+			UIView_setUserInteractionEnabled(self.page, isOpen);
+			UIView_setAccessibilityViewIsModal(self.page, isOpen);
+			UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification(), isOpen ? self.page : null);
+		}
+	}
+
+	@closes @noThrow void close() {
+		self.input.close();
+		self.menus.close();
+	}
+}

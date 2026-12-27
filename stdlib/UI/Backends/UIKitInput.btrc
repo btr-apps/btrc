@@ -97,8 +97,14 @@ class UIKitInput {
 			}
 			backend.takeTouch();
 			Point at = self.inWindow(UITouch_locationInView(touch, self.root));
-			return !backend.isControl(session.host.hitTest(at.x, at.y));
-		} catch (IError ignored) {
+			Handle<View> pressed = session.host.hitTest(at.x, at.y);
+			bool isTheirs = backend.isControl(pressed);
+			if (isTheirs) {
+				session.closeBeside(pressed);
+			}
+			return !isTheirs;
+		} catch (IError error) {
+			self.backend.session?.report(error);
 			return false;
 		}
 	}

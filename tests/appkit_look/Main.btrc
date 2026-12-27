@@ -1,0 +1,16 @@
+//! Main: the look window with AppKit's controls.
+
+import Library.UI.Backends.PlatformApplication;
+import Library.UI.ThemeCatalog;
+import UILook.Look;
+
+i32 main() {
+	LookWindow made = LookWindow();
+	// All of these are AppKit's own colors.
+	made.systems = [Ink.Accent, Ink.TextPrimary, Ink.TextSecondary, Ink.Danger, Ink.Warning, Ink.Success];
+	AppKitApplication system = AppKitApplication();
+	system.run(() => made.open(system), null, () => {
+		made.session?.closeAtOnce();
+	});
+	return made.finish() ? 0 : 1;
+}

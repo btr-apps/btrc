@@ -1,0 +1,524 @@
+//! FormControls: typed numeric input with units and stepping, calendar date field, color well, dual-thumb range slider,
+//! autocomplete suggestions, and disclosure section builders.
+
+import Library.Commands.{Field, Parameter};
+import Library.Core.Collections.Handle;
+import Library.Core.Math.ParameterRange;
+import Library.Core.Reactive.State;
+import Library.Core.Text.{LocaleFormat, TextBuffer};
+import Library.Core.Time.DateTime;
+import Library.Image.Color;
+import Library.UI.ControlCatalog;
+import Library.UI.Input.{Drag, HeldKeys, Keymap};
+import Library.UI.Layout.LayoutAlign;
+import Library.UI.Person;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.{ControlHost, FormParts, ViewTree};
+import Library.UI.View.{UI, View};
+
+const f64 RANGE_KEY_STEP = 0.05;
+
+/// Default step increment for a numeric field when the caller passes 0.
+f64 defaultNumberStep(ParameterRange range, Unit unit) {
+	if (range.step > 0.0) {
+		return range.step;
+	}
+	switch (unit) {
+		case Unit.Percent:
+			return 0.01;
+		case Unit.Decibels:
+			return 0.5;
+		case Unit.Degrees:
+			return 1.0;
+		case Unit.Seconds:
+			return 0.1;
+		default:
+			f64 span = range.maximum - range.minimum;
+			return span >= 10.0 ? 1.0 : span / 100.0;
+	}
+}
+
+/// Parses a user-typed numeric string with optional unit suffix and locale decimal/grouping separators.
+public f64? parseLocaleNumber(string text, Unit unit, string locale = "") {
+	string s = text.trim();
+	if (s.isEmpty) {
+		return null;
+	}
+	f64 scale = 1.0;
+	string lower = s.toLowerASCII();
+	if (lower.endsWith("khz")) {
+		s = s.slice(0, s.length - 3).trim();
+		scale = 1000.0;
+	} else if (lower.endsWith("hz")) {
+		s = s.slice(0, s.length - 2).trim();
+	} else if (lower.endsWith("db")) {
+		s = s.slice(0, s.length - 2).trim();
+	} else if (s.endsWith("°")) {
+		s = s.slice(0, s.length - "°".length).trim();
+	} else if (s.endsWith("%")) {
+		s = s.slice(0, s.length - 1).trim();
+		if (unit == Unit.Percent) {
+			scale = 0.01;
+		}
+	} else if (s.startsWith("%")) {
+		s = s.sliceFrom(1).trim();
+		if (unit == Unit.Percent) {
+			scale = 0.01;
+		}
+	} else if (lower.endsWith("s") && unit == Unit.Seconds) {
+		s = s.slice(0, s.length - 1).trim();
+	}
+	if (!locale.isEmpty) {
+		NumberSymbols sym = LocaleFormat.numberSymbols(locale);
+		if (!sym.grouping.isEmpty) {
+			s = s.replace(sym.grouping, "");
+		}
+		s = s.replace("\u{202f}", "").replace("\u{00a0}", "").replace(" ", "");
+		if (sym.decimal != "." && s.contains(sym.decimal)) {
+			s = s.replace(sym.decimal, ".");
+		}
+	} else {
+		s = s.replace(" ", "");
+	}
+	f64? parsed = s.parseF64();
+	return parsed != null && Math.isFinite(parsed) ? parsed * scale : null;
+}
+
+/// Formats `color` as uppercase `#RRGGBB` (or `#RRGGBBAA` when translucent).
+public string formatHexColor(Color color) {
+	if (color.a == 255) {
+		return f"#{hexByte(color.r)}{hexByte(color.g)}{hexByte(color.b)}";
+	}
+	return f"#{hexByte(color.r)}{hexByte(color.g)}{hexByte(color.b)}{hexByte(color.a)}";
+}
+
+string hexByte(u8 value) {
+	const string HEX = "0123456789ABCDEF";
+	i64 hi = i64((value >> 4) & 0xF);
+	i64 lo = i64(value & 0xF);
+	return HEX.slice(hi, hi + 1) + HEX.slice(lo, lo + 1);
+}
+
+i64 hexDigit(u8 ch) {
+	if (ch >= '0' && ch <= '9') {
+		return i64(ch - '0');
+	}
+	if (ch >= 'a' && ch <= 'f') {
+		return 10 + i64(ch - 'a');
+	}
+	if (ch >= 'A' && ch <= 'F') {
+		return 10 + i64(ch - 'A');
+	}
+	return -1;
+}
+
+/// Parses `#RGB`, `#RRGGBB`, or `#RRGGBBAA` (with optional leading `#`) into a `Color`, or null.
+public Color? parseHexColor(string text) {
+	string s = text.trim();
+	if (s.startsWith("#")) {
+		s = s.sliceFrom(1);
+	}
+	if (s.length == 3) {
+		i64 r = hexDigit(s.byteAt(0));
+		i64 g = hexDigit(s.byteAt(1));
+		i64 b = hexDigit(s.byteAt(2));
+		return r >= 0 && g >= 0 && b >= 0 ? Color(u8(r * 17), u8(g * 17), u8(b * 17), 255) : null;
+	}
+	if (s.length != 6 && s.length != 8) {
+		return null;
+	}
+	Vector<i64> vals = [];
+	for (i64 i = 0; i < s.length; i += 2) {
+		i64 hi = hexDigit(s.byteAt(i));
+		i64 lo = hexDigit(s.byteAt(i + 1));
+		if (hi < 0 || lo < 0) {
+			return null;
+		}
+		vals.push(hi * 16 + lo);
+	}
+	return Color(u8(vals[0]), u8(vals[1]), u8(vals[2]), vals.length == 4 ? u8(vals[3]) : 255);
+}
+
+/// Formats `value` for a `DateField` in `locale` (ISO `YYYY-MM-DD` when `locale` is empty or `style == DateStyle.ISO`).
+string formatFieldDate(DateTime value, DateStyle style, string locale) {
+	if (style == DateStyle.ISO || locale.isEmpty) {
+		return LocaleFormat.formatDate(value, "en-US", DateStyle.ISO);
+	}
+	return LocaleFormat.formatDate(value, locale, style);
+}
+
+/// Parses ISO `YYYY-MM-DD` or locale-formatted numeric dates (`MM/DD/YYYY`, `DD.MM.YYYY`, `YYYY/MM/DD`) into a `DateTime`.
+public DateTime? parseDateText(string text, string locale = "") {
+	string s = text.trim();
+	if (s.isEmpty) {
+		return null;
+	}
+	// ISO-8601 `YYYY-MM-DD` always accepted in any locale.
+	Vector<string> iso = s.split("-");
+	if (iso.length == 3 && iso[0].length == 4) {
+		i64? y = iso[0].parseI64();
+		i64? m = iso[1].parseI64();
+		i64? d = iso[2].parseI64();
+		if (y != null && m != null && d != null && m >= 1 && m <= 12 && d >= 1 && d <= DateTime.daysInMonth(y, m)) {
+			return DateTime(y, m, d);
+		}
+	}
+	DateSymbols sym = LocaleFormat.dateSymbols(locale.isEmpty ? "en-US" : locale);
+	string sep = s.contains("/") ? "/" : s.contains(".") ? "." : s.contains("-") ? "-" : "";
+	if (sep.isEmpty) {
+		return null;
+	}
+	Vector<string> parts = s.split(sep);
+	if (parts.length != 3) {
+		return null;
+	}
+	i64? a = parts[0].trim().parseI64();
+	i64? b = parts[1].trim().parseI64();
+	i64? c = parts[2].trim().parseI64();
+	if (a == null || b == null || c == null) {
+		return null;
+	}
+	i64 y = sym.order == DateOrder.YearMonthDay ? a : c;
+	i64 m = sym.order == DateOrder.MonthDayYear ? a : b;
+	i64 d = sym.order == DateOrder.DayMonthYear ? a : (sym.order == DateOrder.MonthDayYear ? b : c);
+	if (m < 1 || m > 12 || d < 1 || d > DateTime.daysInMonth(y, m)) {
+		return null;
+	}
+	return DateTime(y, m, d);
+}
+
+/// Advances `date` by `days` calendar days while preserving time-of-day.
+DateTime addDays(DateTime date, i64 days) {
+	i64 epoch = DateTime.daysFromCivil(date.year, date.month, date.day) + days;
+	var (y, m, d) = DateTime.civilFromDays(epoch);
+	return DateTime(y, m, d, date.hour, date.minute, date.second, date.nanosecond);
+}
+
+/// Advances `date` by `months` calendar months, clamping the day to the target month's length.
+DateTime addMonths(DateTime date, i64 months) {
+	i64 total = date.year * 12 + (date.month - 1) + months;
+	i64 y = total >= 0 ? total / 12 : (total - 11) / 12;
+	i64 m = total - y * 12 + 1;
+	i64 d = Math.min(date.day, DateTime.daysInMonth(y, m));
+	return DateTime(y, m, d, date.hour, date.minute, date.second, date.nanosecond);
+}
+
+/// Typed number field with unit display, +/- step buttons, arrow keys, and wheel stepping.
+View numberView(IValue<f64> value, f64 min, f64 max, f64 step, Unit unit) {
+	Parameter? parameter = value as Parameter?;
+	ParameterRange range = parameter != null ? parameter.range : ParameterRange(min, max, Math.clamp(value.peek(), min, max));
+	Unit effUnit = parameter != null ? parameter.unit : unit;
+	f64 effStep = step > 0.0 ? step : defaultNumberStep(range, effUnit);
+	View field = View(ControlKind.NumberField).with((host, node) => {
+		host.tree.setRange(node, range.minimum, range.maximum);
+		setStep(host.tree, node, effStep);
+		host.handlersFor(node).valueText = () => textIn(effUnit, value.peek(), @weak(host).look.person.locale || "");
+		host.handlersFor(node).step = (_node, delta) => {
+			f64 next = range.clamp(value.peek() + f64(delta) * effStep);
+			UI.edit<f64>(value, next, DragPhase.End);
+		};
+		host.onTextChanged(node, (_node, text) => {
+			string loc = @weak(host).look.person.locale || "";
+			f64? parsed = parseLocaleNumber(text, effUnit, loc);
+			if (parsed != null) {
+				UI.edit<f64>(value, range.clamp(parsed), DragPhase.Move);
+			}
+		});
+		host.onTextEnded(node, (_node, text, isKept) => {
+			ControlHost? live = @weak(host);
+			string loc = live.look.person.locale || "";
+			if (!isKept) {
+				UI.edit<f64>(value, value.peek(), DragPhase.Cancel);
+			} else {
+				f64? parsed = parseLocaleNumber(text, effUnit, loc);
+				if (parsed != null) {
+					UI.edit<f64>(value, range.clamp(parsed), DragPhase.End);
+				} else {
+					UI.edit<f64>(value, value.peek(), DragPhase.Cancel);
+				}
+			}
+			if (live != null && live.tree.isValid(node)) {
+				live.tree.setText(node, textIn(effUnit, value.peek(), loc));
+			}
+		});
+		host.onKey(node, (pressed) => {
+			ControlHost? live = @weak(host);
+			if (live == null || pressed.held(live.isApple) != HeldKeys()) {
+				return false;
+			}
+			switch (pressed.move) {
+				case MoveKey.Up:
+					return stepControl(live, node, 1);
+				case MoveKey.Down:
+					return stepControl(live, node, -1);
+				case MoveKey.PageUp:
+					return stepControl(live, node, 10);
+				case MoveKey.PageDown:
+					return stepControl(live, node, -10);
+				default:
+					return false;
+			}
+		});
+		host.onWheel(node, (_ptr, _x, y) => {
+			ControlHost? live = @weak(host);
+			if (live != null && y != 0.0) {
+				stepControl(live, node, y < 0.0 ? 1 : -1);
+			}
+		});
+		if (parameter != null) {
+			host.onDoubleClick(node, (_node) => {
+				UI.edit<f64>(value, parameter.initial, DragPhase.End);
+			});
+		}
+	}).bind<f64>(() => value.value, (host, node, now) => {
+		host.tree.setValue(node, now);
+		if (host.editedNode != node) {
+			host.tree.setText(node, textIn(effUnit, now, host.look.person.locale));
+		}
+	});
+	return parameter != null ? field.labeled(parameter.label) : field;
+}
+
+/// Calendar date field displaying and parsing locale-aware dates with arrow/wheel day stepping.
+View dateView(IValue<DateTime> value, DateStyle style) {
+	Field<DateTime>? fieldObj = value as Field<DateTime>?;
+	View view = View(ControlKind.DateField).with((host, node) => {
+		host.handlersFor(node).valueText = () => formatFieldDate(value.peek(), style, @weak(host).look.person.locale || "");
+		host.handlersFor(node).step = (_node, delta) => {
+			UI.edit<DateTime>(value, addDays(value.peek(), delta), DragPhase.End);
+		};
+		host.onTextChanged(node, (_node, text) => {
+			string loc = @weak(host).look.person.locale || "";
+			DateTime? parsed = parseDateText(text, loc);
+			if (parsed != null) {
+				UI.edit<DateTime>(value, parsed, DragPhase.Move);
+			}
+		});
+		host.onTextEnded(node, (_node, text, isKept) => {
+			ControlHost? live = @weak(host);
+			string loc = live.look.person.locale || "";
+			if (!isKept) {
+				UI.edit<DateTime>(value, value.peek(), DragPhase.Cancel);
+			} else {
+				DateTime? parsed = parseDateText(text, loc);
+				if (parsed != null) {
+					UI.edit<DateTime>(value, parsed, DragPhase.End);
+				} else {
+					UI.edit<DateTime>(value, value.peek(), DragPhase.Cancel);
+				}
+			}
+			if (live != null && live.tree.isValid(node)) {
+				live.tree.setText(node, formatFieldDate(value.peek(), style, loc));
+			}
+		});
+		host.onKey(node, (pressed) => {
+			ControlHost? live = @weak(host);
+			if (live == null) {
+				return false;
+			}
+			HeldKeys held = pressed.held(live.isApple);
+			if (pressed.move != MoveKey.Up && pressed.move != MoveKey.Down) {
+				return false;
+			}
+			i64 dir = pressed.move == MoveKey.Up ? 1 : -1;
+			if (held == HeldKeys()) {
+				UI.edit<DateTime>(value, addDays(value.peek(), dir), DragPhase.End);
+				return true;
+			}
+			if (held.shift && !held.ctrl && !held.alt && !held.meta) {
+				UI.edit<DateTime>(value, addMonths(value.peek(), dir), DragPhase.End);
+				return true;
+			}
+			return false;
+		});
+		host.onWheel(node, (_ptr, _x, y) => {
+			ControlHost? live = @weak(host);
+			if (live != null && y != 0.0) {
+				stepControl(live, node, y < 0.0 ? 1 : -1);
+			}
+		});
+	}).bind<DateTime>(() => value.value, (host, node, now) => {
+		host.tree.setValue(node, f64(DateTime.daysFromCivil(now.year, now.month, now.day)));
+		if (host.editedNode != node) {
+			host.tree.setText(node, formatFieldDate(now, style, host.look.person.locale));
+		}
+	});
+	return fieldObj != null ? view.labeled(fieldObj.label) : view;
+}
+
+/// Color well displaying a color swatch and hex value, editable by picker or hex text input.
+View colorView(IValue<Color> value) {
+	Field<Color>? fieldObj = value as Field<Color>?;
+	View view = View(ControlKind.ColorField).with((host, node) => {
+		host.handlersFor(node).valueText = () => formatHexColor(value.peek());
+		host.handlersFor(node).color = (_node, chosen) => {
+			UI.edit<Color>(value, chosen, DragPhase.End);
+		};
+		host.onTextChanged(node, (_node, text) => {
+			Color? parsed = parseHexColor(text);
+			if (parsed != null) {
+				UI.edit<Color>(value, parsed, DragPhase.Move);
+			}
+		});
+		host.onTextEnded(node, (_node, text, isKept) => {
+			ControlHost? live = @weak(host);
+			if (!isKept) {
+				UI.edit<Color>(value, value.peek(), DragPhase.Cancel);
+			} else {
+				Color? parsed = parseHexColor(text);
+				if (parsed != null) {
+					UI.edit<Color>(value, parsed, DragPhase.End);
+				} else {
+					UI.edit<Color>(value, value.peek(), DragPhase.Cancel);
+				}
+			}
+			if (live != null && live.tree.isValid(node)) {
+				live.tree.setText(node, formatHexColor(value.peek()));
+			}
+		});
+	}).bind<Color>(() => value.value, (host, node, now) => {
+		setSwatchColor(host.tree, node, now);
+		host.tree.setValue(node, f64(now.rgba));
+		host.tree.setText(node, formatHexColor(now));
+	});
+	return fieldObj != null ? view.labeled(fieldObj.label) : view;
+}
+
+/// Dual-thumb range slider binding `from` and `to` with invariant `from <= to`.
+View rangeView(IValue<f64> from, IValue<f64> to, f64 min, f64 max) {
+	Parameter? fromParam = from as Parameter?;
+	Parameter? toParam = to as Parameter?;
+	ParameterRange range = fromParam != null ? fromParam.range : ParameterRange(min, max, min);
+	Unit unit = fromParam != null ? fromParam.unit : (toParam != null ? toParam.unit : Unit.None);
+	View slider = View(ControlKind.RangeSlider).with((host, node) => {
+		host.tree.setRange(node, 0.0, 1.0);
+		host.handlersFor(node).valueText = () => {
+			string loc = @weak(host).look.person.locale || "";
+			return f"{textIn(unit, from.peek(), loc)} to {textIn(unit, to.peek(), loc)}";
+		};
+		host.handlersFor(node).range = (_node, loPos, hiPos, phase) => {
+			f64 lo = range.valueAt(Math.min(loPos, hiPos));
+			f64 hi = range.valueAt(Math.max(loPos, hiPos));
+			if (lo > hi) {
+				hi = lo;
+			}
+			UI.edit<f64>(from, lo, phase);
+			UI.edit<f64>(to, hi, phase);
+		};
+		host.onKey(node, (pressed) => {
+			ControlHost? live = @weak(host);
+			if (live == null) {
+				return false;
+			}
+			HeldKeys held = pressed.held(live.isApple);
+			bool isRTL = live.look.person.direction == Direction.RightToLeft;
+			f64 delta = 0.0;
+			switch (pressed.move) {
+				case MoveKey.Right:
+					delta = isRTL ? -RANGE_KEY_STEP : RANGE_KEY_STEP;
+				case MoveKey.Left:
+					delta = isRTL ? RANGE_KEY_STEP : -RANGE_KEY_STEP;
+				case MoveKey.Up:
+					delta = RANGE_KEY_STEP;
+				case MoveKey.Down:
+					delta = -RANGE_KEY_STEP;
+				default:
+					return false;
+			}
+			f64 lo = live.tree.valueOf(node);
+			f64 hi = highValueOf(live.tree, node);
+			if (held.shift) {
+				return dispatchRange(live, node, lo, Math.clamp(hi + delta, lo, 1.0), true);
+			}
+			if (held == HeldKeys()) {
+				return dispatchRange(live, node, Math.clamp(lo + delta, 0.0, hi), hi, true);
+			}
+			return false;
+		});
+	}).bind<f64>(() => range.positionOf(from.value), (host, node, loPos) => {
+		f64 hiPos = Math.max(loPos, range.positionOf(to.peek()));
+		host.tree.setValue(node, loPos);
+		setHighValue(host.tree, node, hiPos);
+	}).bind<f64>(() => range.positionOf(to.value), (host, node, hiPos) => {
+		f64 loPos = Math.min(hiPos, range.positionOf(from.peek()));
+		host.tree.setValue(node, loPos);
+		setHighValue(host.tree, node, hiPos);
+	});
+	return fromParam != null ? slider.labeled(fromParam.label) : slider;
+}
+
+/// Attaches autocomplete suggestions to a text field.
+View attachSuggestions(View field, IValue<string> value, @ui Function<Vector<string>(string)> suggests) {
+	return field.with((host, node) => {
+		host.handlersFor(node).suggests = suggests;
+		host.handlersFor(node).pickSuggestion = (_node, picked) => {
+			UI.edit<string>(value, picked, DragPhase.End);
+		};
+		@ui Function<void(Handle<View>, string)>? prevText = host.handlers[node].text;
+		host.onTextChanged(node, (n, text) => {
+			if (prevText != null) {
+				prevText(n, text);
+			}
+			ControlHost? live = @weak(host);
+			if (live != null && live.tree.isValid(n)) {
+				setSuggestions(live.tree, n, text.isEmpty ? Vector<string>() : suggests(text));
+			}
+		});
+		@ui Function<void(Handle<View>, string, bool)>? prevEnd = host.handlers[node].textEnd;
+		host.onTextEnded(node, (n, text, isKept) => {
+			ControlHost? live = @weak(host);
+			if (live != null && live.tree.isValid(n)) {
+				setSuggestions(live.tree, n, []);
+			}
+			if (prevEnd != null) {
+				prevEnd(n, text, isKept);
+			}
+		});
+		host.onKey(node, (pressed) => {
+			ControlHost? live = @weak(host);
+			if (live == null || pressed.held(live.isApple) != HeldKeys()) {
+				return false;
+			}
+			Vector<string> items = suggestionsOf(live.tree, node);
+			if (pressed.move == MoveKey.Down) {
+				if (items.isEmpty) {
+					Vector<string> fresh = suggests(live.tree.textOf(node));
+					if (fresh.isEmpty) {
+						return false;
+					}
+					setSuggestions(live.tree, node, fresh);
+					return true;
+				}
+				setSuggestionIndex(live.tree, node, (suggestionIndexOf(live.tree, node) + 1) % items.length);
+				return true;
+			}
+			if (pressed.move == MoveKey.Up && !items.isEmpty) {
+				i64 cur = suggestionIndexOf(live.tree, node);
+				setSuggestionIndex(live.tree, node, cur <= 0 ? items.length - 1 : cur - 1);
+				return true;
+			}
+			return false;
+		});
+	});
+}
+
+/// A collapsible section with a disclosure triangle header and lazily shown `content`.
+View disclosureView(@ui Function<string()> title, View content, State<bool> isOpen) {
+	View opener = View(ControlKind.Disclosure).with((host, button) => {
+		host.bind(button, (live) => {
+			live.tree.setChecked(button, isOpen.value);
+		});
+		host.onToggled(button, (_button, now) => {
+			isOpen.value = now;
+		});
+		host.bind(button, (live) => {
+			live.tree.setPreferredSize(button, live.look.view.openerWidth, 0.0);
+		});
+	});
+	View heading = UI.label(title()).with((host, node) => {
+		host.onClick(node, (_node) => {
+			isOpen.value = !isOpen.peek();
+		});
+	});
+	return UI.column([UI.row([opener, heading.grow()]), content.visible(() => isOpen.value)]);
+}

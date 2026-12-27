@@ -1,0 +1,316 @@
+//! Tests for out-of-the-box platform default key commands and gestures on a bare `UI.run` app,
+//! plus clean overrides via explicit app commands and `CommandRole`.
+
+import Library.Commands.{Command, Commands, Field};
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.State;
+import Library.Geometry.Rect;
+import Library.Testing.Test;
+import Library.UI.Backends.{DrawnUIBackend, UIBackend};
+import Library.UI.ControlCatalog;
+import Library.UI.Input.Keymap;
+import Library.UI.Inspection;
+import Library.UI.Question;
+import Library.UI.Services.{FallbackServices, UIServices};
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.Session;
+import Library.UI.View.{Pane, UI, View, Window, WindowState};
+
+class DefaultKeyBackend extends DrawnUIBackend {
+	@weak public UISession? session = null;
+
+	DefaultKeyBackend(i64 w, i64 h) {
+		super(w, h, ThemeMode.Dark, 1.0);
+	}
+
+	public override void attachSession(UISession? session) {
+		self.session = session;
+	}
+}
+
+class DefaultKeyApp implements IUIApplication {
+	public const bool apple;
+	public Vector<DefaultKeyBackend> backends = [];
+	public i64 quitCount = 0;
+	public Function<void(DefaultKeyApp)>? script = null;
+	public IUIServices services { get; private set; } = FallbackServices();
+
+	DefaultKeyApp(bool apple = false) {
+		self.apple = apple;
+	}
+
+	public bool isApple { get => self.apple; }
+	public bool hasManyWindows { get => true; }
+	public bool? isPackedForManyWindows { get => null; }
+	public bool keepsKeys(string _shortcut) {
+		return false;
+	}
+
+	public void run(Function<void()> open, Function<void()>? _another, Function<void()> end) {
+		try {
+			open();
+			Function<void(DefaultKeyApp)>? script = self.script;
+			if (script != null) {
+				script(self);
+			}
+		} finally {
+			end();
+		}
+	}
+
+	@noThrow public void askForWindow() {}
+
+	@noThrow public void quit() {
+		self.quitCount += 1;
+	}
+
+	public OpenedWindow openWindow(string _title, f64 width, f64 height) {
+		DefaultKeyBackend backend = DefaultKeyBackend(i64(width), i64(height));
+		self.backends.push(backend);
+		return OpenedWindow(backend, Size(width, height), 60.0, 1.0, ThemeMode.Dark, backend);
+	}
+}
+
+@test void bareMacOSAppDefaults() {
+	Test.prints([
+		"edit true true true true",
+		"undo First Second",
+		"dismiss false false",
+		"f6 tb_btn sb_btn tabs sb_btn",
+		"tabs 0 1 2 1",
+		"fs false true false min true",
+		"nav [,] settings true",
+		"quit-ask calls=1 quits=0 open=true after-cancel=0",
+		"close-ask closed=false cancel=false proceed=true",
+		"quit-clean quits=1",
+	]);
+	DefaultKeyApp app = DefaultKeyApp(apple = true);
+	useApplication(app);
+	State<bool> popOpen = State(true);
+	Vector<string> navLog = [];
+	bool dirty = true;
+	i64 beforeCloseCalls = 0;
+	app.script = (live) => {
+		DefaultKeyBackend b = live.backends[0];
+		UISession? ses = b.session;
+		if (ses == null) {
+			return;
+		}
+		Console.print(f"edit {ses.commands.find("edit.cut") != null} {ses.commands.find("edit.copy") != null} {ses.commands.find("edit.paste") != null} {ses.commands.find("edit.selectAll") != null}");
+		var text = ses.commands.text("doc.title", "Title", "First");
+		text.set("Second");
+		ses.dispatchEvent(UISyntheticEvent.KeyPress("Cmd+Z"));
+		string afterUndo = text.value;
+		ses.dispatchEvent(UISyntheticEvent.KeyPress("Cmd+Shift+Z"));
+		Console.print(f"undo {afterUndo} {text.value}");
+
+		ses.dispatchEvent(UISyntheticEvent.KeyPress("Cmd+."));
+		bool afterPeriod = popOpen.value;
+		popOpen.value = true;
+		ses.sync();
+		ses.dispatchEvent(UISyntheticEvent.KeyPress("Escape"));
+		Console.print(f"dismiss {afterPeriod} {popOpen.value}");
+
+		ses.dispatchEvent(UISyntheticEvent.KeyPress("F6"));
+		string r1 = ses.tree.tagOf(ses.host.focusedHandle);
+		ses.dispatchEvent(UISyntheticEvent.KeyPress("F6"));
+		string r2 = ses.tree.tagOf(ses.host.focusedHandle);
+		ses.dispatchEvent(UISyntheticEvent.KeyPress("F6"));
+		string r3 = ses.tree.tagOf(ses.host.focusedHandle);
+		ses.dispatchEvent(UISyntheticEvent.KeyPress("Shift+F6"));
+		string r4 = ses.tree.tagOf(ses.host.focusedHandle);
+		Console.print(f"f6 {r1} {r2} {r3} {r4}");
+
+		Handle<View> tabs = ses.tree.findByTag("tabs");
+		i64 t0 = ses.tree.selectedIndexOf(tabs);
+		ses.dispatchEvent(UISyntheticEvent.KeyPress("Cmd+Shift+]"));
+		ses.sync();
+		i64 t1 = ses.tree.selectedIndexOf(tabs);
+		ses.dispatchEvent(UISyntheticEvent.KeyPress("Cmd+Shift+}"));
+		ses.sync();
+		i64 t2 = ses.tree.selectedIndexOf(tabs);
+		ses.dispatchEvent(UISyntheticEvent.KeyPress("Cmd+Shift+["));
+		ses.sync();
+		i64 t3 = ses.tree.selectedIndexOf(tabs);
+		Console.print(f"tabs {t0} {t1} {t2} {t3}");
+
+		bool fs0 = b.windowFullScreen;
+		ses.dispatchEvent(UISyntheticEvent.KeyPress("Ctrl+Cmd+F"));
+		bool fs1 = b.windowFullScreen;
+		ses.dispatchEvent(UISyntheticEvent.KeyPress("Ctrl+Cmd+F"));
+		bool fs2 = b.windowFullScreen;
+		ses.dispatchEvent(UISyntheticEvent.KeyPress("Cmd+M"));
+		Console.print(f"fs {fs0} {fs1} {fs2} min {b.windowMinimized}");
+
+		Handle<View> mainBtn = ses.tree.findByTag("main_btn");
+		ses.host.onKey(mainBtn, (chord) => {
+			navLog.push(chord.key);
+			return true;
+		});
+		ses.host.setFocus(mainBtn);
+		ses.dispatchEvent(UISyntheticEvent.KeyPress("Cmd+["));
+		ses.dispatchEvent(UISyntheticEvent.KeyPress("Cmd+]"));
+		UI.open(UI.window("Settings", 320, 220).role(WindowRole.Settings).body(UI.label("Prefs")));
+		bool settingsFocused = ses.dispatchEvent(UISyntheticEvent.KeyPress("Cmd+,"));
+		Console.print(f"nav {string.join(navLog, ",")} settings {settingsFocused}");
+
+		ses.dispatchEvent(UISyntheticEvent.KeyPress("Cmd+Q"));
+		bool qOpen = ses.question != null;
+		i64 qBefore = live.quitCount;
+		ses.question?.answer(0);
+		Console.print(f"quit-ask calls={beforeCloseCalls} quits={qBefore} open={qOpen} after-cancel={live.quitCount}");
+
+		ses.dispatchEvent(UISyntheticEvent.KeyPress("Cmd+W"));
+		bool cBefore = b.windowClosed;
+		ses.question?.answer(0);
+		bool cCancel = b.windowClosed;
+		ses.dispatchEvent(UISyntheticEvent.KeyPress("Cmd+W"));
+		ses.question?.answer(1);
+		Console.print(f"close-ask closed={cBefore} cancel={cCancel} proceed={b.windowClosed}");
+
+		dirty = false;
+		ses.dispatchEvent(UISyntheticEvent.KeyPress("Cmd+Q"));
+		Console.print(f"quit-clean quits={live.quitCount}");
+	};
+	UI.run((commands) => {
+		Command act = commands.action("a", "Act", () => {});
+		var tab = commands.choice("tab", "Tab", ["One", "Two", "Three"]);
+		View body = UI.layers([
+			UI.split([
+				UI.pane(UI.button(act).id("sb_btn"), PaneRole.Sidebar, size = 180.0),
+				UI.pane(UI.column([UI.picker(tab, PickerStyle.Tabs).id("tabs"), UI.button(act).id("main_btn")]), PaneRole.Content),
+			]),
+			UI.popover(UI.label("Pop"), popOpen),
+		]);
+		return [
+			UI.window("BareMac", 640, 400).toolbar([UI.button(act).id("tb_btn")]).body(body).beforeClose(() => {
+				beforeCloseCalls += 1;
+				return dirty ? Question("Unsaved?", "", [Answer("Cancel", AnswerRole.Cancel), Answer("Close")], (_place) => {}) : null;
+			}),
+		];
+	});
+}
+
+@test void bareWindowsAndLinuxAppDefaults() {
+	Test.prints([
+		"win undo=A ctrlY=B shiftZ=B fs=true f5=true ctrlR=true tabs=0,1,0 nav=left,right altF4=true",
+		"linux fs=true quit=1 close=true",
+		"mnemonics Save _As | _Copy__All | Find && &Replace",
+	]);
+	DefaultKeyApp winApp = DefaultKeyApp(apple = false);
+	useApplication(winApp);
+	Vector<string> winNav = [];
+	winApp.script = (live) => {
+		DefaultKeyBackend b = live.backends[0];
+		UISession? ses = b.session;
+		if (ses == null) {
+			return;
+		}
+		ses.keymap.isWindows = true;
+		var text = ses.commands.text("doc.name", "Name", "A");
+		text.set("B");
+		ses.dispatchEvent(UISyntheticEvent.KeyPress("Ctrl+Z"));
+		string afterZ = text.value;
+		ses.dispatchEvent(UISyntheticEvent.KeyPress("Ctrl+Y"));
+		string afterY = text.value;
+		ses.dispatchEvent(UISyntheticEvent.KeyPress("Ctrl+Z"));
+		ses.dispatchEvent(UISyntheticEvent.KeyPress("Ctrl+Shift+Z"));
+		string afterShiftZ = text.value;
+		ses.dispatchEvent(UISyntheticEvent.KeyPress("F11"));
+		ses.frame(1.0 / 60.0, () => {});
+		i64 f0 = b.askedFrameCount;
+		ses.dispatchEvent(UISyntheticEvent.KeyPress("F5"));
+		bool f5 = b.askedFrameCount > f0;
+		ses.frame(1.0 / 60.0, () => {});
+		i64 f1 = b.askedFrameCount;
+		ses.dispatchEvent(UISyntheticEvent.KeyPress("Ctrl+R"));
+		bool ctrlR = b.askedFrameCount > f1;
+		Handle<View> tabs = ses.tree.findByTag("tabs");
+		i64 t0 = ses.tree.selectedIndexOf(tabs);
+		ses.dispatchEvent(UISyntheticEvent.KeyPress("Ctrl+Tab"));
+		ses.sync();
+		i64 t1 = ses.tree.selectedIndexOf(tabs);
+		ses.dispatchEvent(UISyntheticEvent.KeyPress("Ctrl+Shift+Tab"));
+		ses.sync();
+		i64 t2 = ses.tree.selectedIndexOf(tabs);
+		Handle<View> btn = ses.tree.findByTag("btn");
+		ses.host.onKey(btn, (chord) => {
+			winNav.push(chord.key);
+			return true;
+		});
+		ses.host.setFocus(btn);
+		ses.dispatchEvent(UISyntheticEvent.KeyPress("Alt+Left"));
+		ses.dispatchEvent(UISyntheticEvent.KeyPress("Alt+Right"));
+		ses.dispatchEvent(UISyntheticEvent.KeyPress("Alt+F4"));
+		Console.print(f"win undo={afterZ} ctrlY={afterY} shiftZ={afterShiftZ} fs={b.windowFullScreen} f5={f5} ctrlR={ctrlR} tabs={t0},{t1},{t2} nav={string.join(winNav, ",")} altF4={b.windowClosed}");
+	};
+	UI.run((commands) => {
+		Command act = commands.action("a", "Act", () => {});
+		var tab = commands.choice("tab", "Tab", ["First", "Second"]);
+		return [UI.window("BareWin", 640, 400).body(UI.column([UI.picker(tab, PickerStyle.Tabs).id("tabs"), UI.button(act).id("btn")]))];
+	});
+
+	DefaultKeyApp linuxApp = DefaultKeyApp(apple = false);
+	useApplication(linuxApp);
+	linuxApp.script = (live) => {
+		DefaultKeyBackend b = live.backends[0];
+		UISession? ses = b.session;
+		if (ses == null) {
+			return;
+		}
+		ses.dispatchEvent(UISyntheticEvent.KeyPress("F11"));
+		ses.dispatchEvent(UISyntheticEvent.KeyPress("Ctrl+Q"));
+		ses.dispatchEvent(UISyntheticEvent.KeyPress("Ctrl+W"));
+		Console.print(f"linux fs={b.windowFullScreen} quit={live.quitCount} close={b.windowClosed}");
+	};
+	UI.run((_commands) => [UI.window("BareLinux", 640, 400).body(UI.label("Linux"))]);
+
+	Console.print(f"mnemonics {mnemonicLabel("Save As", "A", "_")} | {mnemonicLabel("Copy_All", "C", "_")} | {mnemonicLabel("Find & Replace", "R", "&")}");
+}
+
+@test void explicitCommandsAndRolesOverrideDefaults() {
+	Test.prints(["ran close,quit,fs,settings,new,refresh,back", "defaults closed=false quits=0 fs=false"]);
+	DefaultKeyApp app = DefaultKeyApp(apple = false);
+	useApplication(app);
+	Vector<string> ran = [];
+	app.script = (live) => {
+		DefaultKeyBackend b = live.backends[0];
+		UISession? ses = b.session;
+		if (ses == null) {
+			return;
+		}
+		ses.dispatchEvent(UISyntheticEvent.KeyPress("Ctrl+W"));
+		ses.dispatchEvent(UISyntheticEvent.KeyPress("Ctrl+Q"));
+		ses.dispatchEvent(UISyntheticEvent.KeyPress("F11"));
+		ses.dispatchEvent(UISyntheticEvent.KeyPress("Ctrl+,"));
+		ses.dispatchEvent(UISyntheticEvent.KeyPress("Ctrl+N"));
+		ses.dispatchEvent(UISyntheticEvent.KeyPress("F5"));
+		ses.dispatchEvent(UISyntheticEvent.KeyPress("Alt+Left"));
+		Console.print(f"ran {string.join(ran, ",")}");
+		Console.print(f"defaults closed={b.windowClosed} quits={live.quitCount} fs={b.windowFullScreen}");
+	};
+	UI.run((commands) => {
+		commands.action("app.close", "Close Tab", () => {
+			ran.push("close");
+		}, role = CommandRole.Close);
+		commands.action("app.quit", "Custom Quit", () => {
+			ran.push("quit");
+		}, role = CommandRole.Quit);
+		commands.action("app.fs", "Custom Full Screen", () => {
+			ran.push("fs");
+		}, role = CommandRole.FullScreen);
+		commands.action("app.settings", "Preferences", () => {
+			ran.push("settings");
+		}, role = CommandRole.Settings);
+		commands.action("app.new", "New Document", () => {
+			ran.push("new");
+		}, role = CommandRole.New);
+		commands.action("app.refresh", "Reload", () => {
+			ran.push("refresh");
+		}, shortcut = "F5");
+		commands.action("app.back", "Back", () => {
+			ran.push("back");
+		}, shortcut = "Alt+Left");
+		return [UI.window("Override", 640, 400).body(UI.label("Override"))];
+	});
+}
