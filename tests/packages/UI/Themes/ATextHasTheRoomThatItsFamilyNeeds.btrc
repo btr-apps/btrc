@@ -1,0 +1,172 @@
+//! Moved from test_ui_theme.Themes.
+
+import Library.Commands.{Command, Commands};
+import Library.Core.Collections.Handle;
+import Library.Core.Data.JSON;
+import Library.Core.Reactive.{State, StateList};
+import Library.Geometry.{Point, Rect};
+import Library.Image.Color;
+import Library.Testing.Test;
+import Library.UI.Backends.{DrawnUIBackend, UIBackend};
+import Library.UI.ControlCatalog;
+import Library.UI.Input.Keymap;
+import Library.UI.Inspection;
+import Library.UI.Items.ItemLayout;
+import Library.UI.Layout.TextLines;
+import Library.UI.Layout.{FormLook, LayoutAlign, TextMeasurer, ViewLook};
+import Library.UI.Services.{FallbackServices, Menu, UIServices};
+import Library.UI.Theme;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.{ControlHost, Session, ViewTree};
+import Library.UI.View.{UI, View, Window};
+
+TextExtent drawnAs(string text, TextFont font) {
+	return drawnTextExtent(text, font.family == "Wide" ? font.size * 2.0 : font.size);
+}
+
+class Families implements ITextMeasurer {
+	public Families() {}
+	@ui public f64 textScale { get => 1.0; }
+	@ui public Size sizeOfControl(ViewTree tree, Handle<View> control) { return desktopControlSize(tree, control, (text, font) => drawnAs(text, font)); }
+	@ui public TextExtent measure(Handle<View> _label, string text, TextFont font) { return drawnAs(text, font); }
+	@ui public i64 countLines(Handle<View> _label, string text, TextFont font, f64 width) {
+		return countTextLines(text, i64(width / drawnAs("a", font).width + 0.001));
+	}
+}
+
+class Told implements IUIBackend {
+	public Map<Handle<View>, u64> told = {};
+	@weak public UISession? session = null;
+	public Told() {}
+	public UIBackendKind backendKind { get => UIBackendKind.Drawn; }
+	public ITextMeasurer texts { get => Families(); }
+	public void attachSession(UISession? session) { self.session = session; }
+	@noThrow public void askForFrame() {}
+	public void showWindow() {}
+	public void closeWindow() {}
+	public void createNativeNode(Handle<View> _handle, ControlKind _kind) {}
+	public void destroyNativeNode(Handle<View> _handle) {}
+	public void attachChild(Handle<View> _parent, Handle<View> _child) {}
+	public void detachChild(Handle<View> _parent, Handle<View> _child) {}
+	public void setMenu(Handle<View> _handle, @ui Function<Vector<Command>(Point?)>? _shown, Commands _commands) {}
+	public void updateProps(ViewTree _tree, Handle<View> handle, u64 dirtyMask) { self.told[handle] = dirtyMask; }
+	public void beginBatchArrange() {}
+	public void arrangeNode(Handle<View> _handle, f64 _x, f64 _y, f64 _width, f64 _height) {}
+	public void endBatchArrange() {}
+	public void shiftNode(Handle<View> _handle, f64 _x, f64 _y) {}
+	public void setThemeMode(ThemeMode _mode) {}
+	public Color colorOf(Ink ink) { return themeColor(ThemeMode.Dark, ink); }
+	public FormLook formLook { get => desktopFormLook(); }
+	public ViewLook viewLook { get => ViewLook(); }
+	public bool reducesMotion { get => false; }
+	public bool hasHighContrast { get => false; }
+	public void useTheme(Theme? _theme) {}
+	public void resizeSurface(f64 _width, f64 _height) {}
+	public void setBackingScale(f64 _scale) {}
+}
+
+/// Whether the layout has the room for what the backend draws, and how large that is.
+string roomFor(UISession session, Handle<View> node, bool isBroken) {
+	ViewTree tree = session.tree;
+	Rect place = session.host.layout.frame.rectOf(tree, node) || Rect();
+	string text = tree.kindOf(node) == ControlKind.Button ? tree.titleOf(node) : tree.textOf(node);
+	TextExtent drawn = drawnAs(text, tree.fontOf(node));
+	i64 lines = isBroken ? countTextLines(text, i64(place.width / drawnAs("a", tree.fontOf(node)).width + 0.001)) : drawn.lines;
+	bool fits = (isBroken || place.width >= drawn.width) && place.height >= drawn.heightOf(lines);
+	return f"{fits} {place.width} x {place.height}";
+}
+
+@test void aTextHasTheRoomThatItsFamilyNeeds() {
+	Test.prints([
+		"the system's: title true 191 x 38, text true 500 x 36, button true 105 x 28, rows true 468 x 18, true 468 x 36, below each other true",
+		"wide: title true 382 x 76, text true 500 x 106, button true 185 x 45, rows true 468 x 36, true 468 x 71, below each other true",
+		"the system's again: title true 191 x 38, text true 500 x 36, button true 105 x 28, rows true 468 x 18, true 468 x 36, below each other true",
+	]);
+	Told backend = Told();
+	UISession session = UISession.withBackend(backend, 500.0, 600.0, 60.0);
+	try {
+		Command press = session.commands.action("press", "Press this", () => {});
+		StateList<string> songs = StateList<string>(["one", "two\nlines", "three"]);
+		Vector<View> rows = [];
+		View title = UI.label("Large title").font(Font.LargeTitle).align(LayoutAlign.Start);
+		View body = UI.label("a text of some words that takes more than one line in the window").width(300.0);
+		View button = UI.button(press).align(LayoutAlign.Start);
+		View list = UI.items<string>(songs, (song) => {
+			View row = UI.label(song.value);
+			rows.push(row);
+			return row;
+		}, ItemLayout.FittedRows(20.0)).height(300.0);
+		UI.window("Texts", 500.0, 600.0).body(UI.column([title, body, button, list])).mount(session.host);
+		for name in ["the system's", "wide", "the system's again"] {
+			session.useTheme(name == "wide" ? Theme().family("Wide") : null);
+			session.sync();
+			Rect second = session.host.layout.frame.rectOf(session.tree, rows[1].handle) || Rect();
+			Rect third = session.host.layout.frame.rectOf(session.tree, rows[2].handle) || Rect();
+			Console.print(f"{name}: title {roomFor(session, title.handle, false)}, text {roomFor(session, body.handle, true)}, button {roomFor(session, button.handle, false)}, rows {roomFor(session, rows[0].handle, false)}, {roomFor(session, rows[1].handle, false)}, below each other {third.y >= second.y + second.height}");
+		}
+	} finally { session.close(); }
+}
+
+Theme warm() {
+	return Theme().accent(light = Color.hex(0xB4430EFF), dark = Color.hex(0xFF9D5CFF)).corner(Corner.Medium, 14.0).family("Avenir Next").font(Font.LargeTitle, TextFont(34.0, FontWeight.Bold, "Didot"));
+}
+
+string said(TextFont font) {
+	return f"{font.family || "the system's"} {font.size} {font.weight} for {font.role}";
+}
+
+string shown(UISession session, View link, View still, View glass, View title) {
+	ViewTree tree = session.tree;
+	return f"{tree.foregroundOf(link.handle) || Color.transparent} for {tree.foregroundInkOf(link.handle)}, {tree.foregroundInkOf(still.handle)}, corner {tree.cornerRadiusOf(glass.handle)}, {said(tree.fontOf(title.handle))}, {said(tree.fontOf(link.handle))}";
+}
+
+@test void whatTheViewsOfAnAppWithAThemeHave() {
+	Test.prints([
+		"dark: #FF9D5C for null, Ink.TextSecondary, corner 14, Didot 34 FontWeight.Bold for null, Avenir Next 13 FontWeight.Regular for Font.Body, Avenir Next 20 FontWeight.Regular for null",
+		"#FF9D5C, on it #000000, selected #FF9D5C40, true",
+		"light: #B4430E for null, Ink.TextSecondary, corner 14, Didot 34 FontWeight.Bold for null, Avenir Next 13 FontWeight.Regular for Font.Body",
+		"more contrast: #78C8FF for Ink.Accent, Ink.TextSecondary, corner 14, Didot 34 FontWeight.Bold for null, Avenir Next 13 FontWeight.Regular for Font.Body",
+		"Ink.Accent can't be read on Ink.Surface in the mode ThemeMode.Light: #FF9D5C has a contrast of 1.9 to #F8F9FB, and a text needs 4.5. #A0633A has it",
+		"Ink.AccentForeground can't be read on Ink.Accent in the mode ThemeMode.Dark: #FFFFFF has a contrast of 2.1 to #FF9D5C, and a text needs 4.5. #444444 has it",
+		"Ink.TextPrimary can't be read on Ink.Canvas in the mode ThemeMode.Dark: #F2F4F8 has a contrast of 4.1 to #777777, and a text needs 4.5. #040404 has it",
+		"Ink.TextPrimary can't be read on Ink.Surface in the mode ThemeMode.Light: #00000060 has a contrast of 2.6 to #F8F9FB, and a text needs 4.5. #000000 has it",
+		"still: #78C8FF for Ink.Accent, Ink.TextSecondary, corner 14, Didot 34 FontWeight.Bold for null, Avenir Next 13 FontWeight.Regular for Font.Body",
+		"without: #4C9AFF for Ink.Accent, Ink.TextSecondary, corner 8, the system's 28 FontWeight.Bold for Font.LargeTitle, the system's 13 FontWeight.Regular for Font.Body",
+	]);
+	UISession session = UISession.headless(300, 300, 60.0);
+	try {
+		session.useTheme(warm());
+		View link = UI.label("a link").color(Ink.Accent);
+		View still = UI.label("still").color(Ink.TextSecondary);
+		View glass = UI.surface(UI.label("on glass"));
+		View title = UI.label("Title").font(Font.LargeTitle);
+		View own = UI.label("own").textSize(20.0);
+		UI.window("Theme", 300, 300).body(UI.column([link, still, glass, title, own])).mount(session.host);
+		session.sync();
+		Console.print(f"dark: {shown(session, link, still, glass, title)}, {said(session.tree.fontOf(own.handle))}");
+		IUIBackend system = session.backend;
+		Console.print(f"{system.colorOf(Ink.Accent)}, on it {system.colorOf(Ink.AccentForeground)}, selected {system.colorOf(Ink.Selection)}, {system.colorOf(Ink.Danger) == themeColor(ThemeMode.Dark, Ink.Danger)}");
+		session.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.Light));
+		session.sync();
+		Console.print(f"light: {shown(session, link, still, glass, title)}");
+		// Who wants more contrast gets the system's color, for which the app has none.
+		session.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.HighContrast));
+		session.sync();
+		Console.print(f"more contrast: {shown(session, link, still, glass, title)}");
+		// A theme in which something can't be read changes nothing.
+		for theme in [
+			Theme().accent(light = Color.hex(0xFF9D5CFF), dark = Color.hex(0xFF9D5CFF)),
+			Theme().accent(light = Color.hex(0xB4430EFF), dark = Color.hex(0xFF9D5CFF)).color(Ink.AccentForeground, Color.white, Color.white),
+			Theme().color(Ink.Canvas, Color.white, Color.hex(0x777777FF)),
+			Theme().color(Ink.TextPrimary, Color.black.withAlpha(0x60), Color.white)
+		] {
+			try { session.useTheme(theme); } catch (InvalidArgumentError error) { Console.print(error.message()); }
+		}
+		session.sync();
+		Console.print(f"still: {shown(session, link, still, glass, title)}");
+		session.useTheme(null);
+		session.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.Dark));
+		session.sync();
+		Console.print(f"without: {shown(session, link, still, glass, title)}");
+	} finally { session.close(); }
+}
