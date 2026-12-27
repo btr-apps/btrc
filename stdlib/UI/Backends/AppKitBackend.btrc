@@ -12,13 +12,14 @@ import Library.Image.Color;
 import Library.UI.Backends.{AppKitAreas, AppKitCapture, AppKitControls, AppKitDrags, AppKitDrawing, AppKitFields, AppKitForm, AppKitFrames, AppKitGlass, AppKitInput, AppKitLook, AppKitPeers, AppKitQuestion, AppKitReader, AppKitText, AppKitWake, AppKitWindow, DrawnWindow, UIBackend};
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
+import Library.UI.Input.Cursor;
 import Library.UI.Inspection;
 import Library.UI.Layout.{EdgeRoom, FormLook, TextMeasurer, ViewLook};
 import Library.UI.Question;
 import Library.UI.RawAppKit;
 import Library.UI.Services.{AppKitServices, Menu};
 import Library.UI.{Person, Theme, ThemeCatalog};
-import Library.UI.Tree.{ControlHost, Session, Values, ViewTree};
+import Library.UI.Tree.{ControlHost, FormParts, NodeStorage, Session, Values, ViewTree};
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
 
@@ -28,7 +29,7 @@ const u64 APPKIT_EVENT_MASK_ANY = 0xFFFFFFFFFFFFFFFF;
 const i64 DEFAULT_PUMP_EVENT_LIMIT = 64;
 
 /// The windows and controls of macOS.
-public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, IUITypedSteps, IUIMenuButtons, IUIStages, IFrameCapture {
+public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, IUITypedSteps, IUIMenuButtons, IUIStages, IUIWindowProperties, IUIAnnouncements, IUICursors, IUICapture, IFrameCapture {
 	private const AppKitQuestion alert = AppKitQuestion();
 	HandleMap<View, NodePeer> peers = HandleMap<View, NodePeer>();
 	HandleMap<View, NodePlace> places = HandleMap<View, NodePlace>();
@@ -61,6 +62,19 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 	public i64 batchArrangeDepth { get; private set; } = 0;
 	public i64 directFrameWriteCount { get; private set; } = 0;
 	public bool isClosed { get; private set; } = false;
+	/// Live cursor, announcement, capture, and accessibility test-override states.
+	public Cursor activeCursor { get; private set; } = Cursor.Default;
+	public string lastAnnouncement { get; private set; } = "";
+	public Handle<View> capturedInputNode { get; private set; } = Handle();
+	private bool fullScreenLocal = false;
+	private bool? lessTransparencyOverride = null;
+	private bool? moreContrastOverride = null;
+	private bool? boldTextOverride = null;
+	private bool? lessMotionOverride = null;
+	/// Cached accessibility flags read on init, look change, and test overrides so `updateProps` allocates nothing.
+	private bool lessTransparencyNow = false;
+	private bool moreContrastNow = false;
+	private bool boldTextNow = false;
 
 	/// Creates an `AppKitBackend` using direct by-value `CGRect`/`CGSize`/`CGPoint` AppKit messaging.
 	public AppKitBackend(ThemeMode theme = ThemeMode.Dark) {
@@ -70,6 +84,15 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 		self.colors = AppKitColors(appearanceFor(theme), theme);
 		self.runLoopDefaultModeStr = makeAppKitString("kCFRunLoopDefaultMode");
 		self.labelTexts.backend = self;
+		self.cacheAccessibility();
+	}
+
+	private void cacheAccessibility() {
+		Person p = self.person;
+		self.lessTransparencyNow = p.lessTransparency;
+		self.moreContrastNow = p.moreContrast;
+		self.boldTextNow = p.boldText;
+		self.labelTexts.boldText = p.boldText;
 	}
 
 	void ensureOpen() {
@@ -116,7 +139,65 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 		self.frames?.start();
 	}
 
-	public Person person { get => Person(moreContrast = systemTheme() == ThemeMode.HighContrast, lessMotion = NSWorkspace_accessibilityDisplayShouldReduceMotion(NSWorkspace_sharedWorkspace()), direction = systemDirection(), textSize = self.texts.textScale); }
+	public Person person { get => appKitPerson(self.texts.textScale, self.systemMode, self.lessTransparencyOverride, self.moreContrastOverride, self.boldTextOverride, self.lessMotionOverride); }
+
+	/// Overrides macOS accessibility settings on this backend (for tests verifying Reduce Transparency, Bold Text, Contrast, and Motion).
+	public void setAccessibilityOverrides(bool? lessTransparency = null, bool? moreContrast = null, bool? boldText = null, bool? lessMotion = null) {
+		self.ensureOpen();
+		self.lessTransparencyOverride = lessTransparency;
+		self.moreContrastOverride = moreContrast;
+		self.boldTextOverride = boldText;
+		self.lessMotionOverride = lessMotion;
+		self.cacheAccessibility();
+		self.showColors();
+		self.session?.followPerson();
+	}
+
+	public bool isFullScreen {
+		get {
+			AppKitWindow? hw = self.hostWindow;
+			return hw != null && !hw.isClosed ? hw.isFullScreen : self.fullScreenLocal;
+		}
+	}
+	public void setMinSize(Size minSize) {
+		self.hostWindow?.setMinSize(minSize);
+	}
+	public void setFullScreen(bool fullScreen) {
+		self.fullScreenLocal = fullScreen;
+		self.hostWindow?.setFullScreen(fullScreen);
+	}
+	public void setAbove(bool isAbove) {
+		self.hostWindow?.setAbove(isAbove);
+	}
+	public void setQuiet(bool isQuiet) {
+		self.hostWindow?.setQuiet(isQuiet);
+	}
+	public void setPrivate(bool isPrivate) {
+		self.hostWindow?.setPrivate(isPrivate);
+	}
+	public void setRepresentedFile(string path, bool isEdited) {
+		self.hostWindow?.setRepresentedFile(path, isEdited);
+	}
+	public void minimize() {
+		self.hostWindow?.minimize();
+	}
+
+	public void announce(string text, AnnouncementPriority priority = AnnouncementPriority.Polite) {
+		self.lastAnnouncement = text;
+		AppKitWindow? hw = self.hostWindow;
+		NSView? target = hw != null && !hw.isClosed ? hw.handle : self.viewOf(self.windowNodeHandle);
+		postAppKitAnnouncement(target, text, priority);
+	}
+
+	public void setCursor(Cursor cursor) {
+		self.activeCursor = cursor;
+		AppKitWindow? hw = self.hostWindow;
+		applyAppKitCursor(cursor, hw == null || hw.isBackground);
+	}
+
+	public void capture(Handle<View> handle, bool keys, bool pointer) {
+		self.capturedInputNode = keys || pointer ? handle : Handle();
+	}
 
 	public Color colorOf(Ink ink) {
 		return self.colors.colorOf(ink);
@@ -131,16 +212,7 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 
 	/// Gives the window and the controls the colors of the app's theme, or the system's again.
 	private void paintOwn() {
-		AppKitWindow? window = self.hostWindow;
-		if (window != null && !window.isClosed) {
-			window.paint(self.colors.ownOf(Ink.Canvas));
-		}
-		Color? accent = self.colors.ownOf(Ink.Accent);
-		for peer in self.peers.slots {
-			if (peer != null) {
-				tintControl(peer.kind, peer.view, accent);
-			}
-		}
+		paintThemePeers(self.hostWindow, self.peers, self.colors);
 	}
 
 	private const FormLook rows = desktopFormLook();
@@ -199,7 +271,7 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 			return;
 		}
 		var (rate, scale) = window.display;
-		session.followWindow(isAsking ? window.contentSize : Size(session.viewportW, session.viewportH), rate, self.scaleOverride == null ? scale : null);
+		session.followWindow(isAsking ? window.contentSize : Size(session.viewportW, session.viewportH), rate, self.scaleOverride == null ? scale : null, window.chromeClearance);
 	}
 
 	/// What AppKit shows now, for a test.
@@ -221,18 +293,7 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 	public f64 backingScale {
 		get {
 			self.ensureOpen();
-			f64? ov = self.scaleOverride;
-			if (ov != null) {
-				return ov;
-			}
-			AppKitWindow? hw = self.hostWindow;
-			if (hw != null && !hw.isClosed) {
-				f64 ws = hw.backingScaleFactor;
-				if (Math.isFinite(ws) && ws > 0.0) {
-					return ws;
-				}
-			}
-			return 1.0;
+			return resolveBackingScale(self.scaleOverride, self.hostWindow);
 		}
 	}
 
@@ -392,10 +453,11 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 	/// no field of an attached window.
 	public bool typeText(Handle<View> handle, string text) {
 		self.ensureOpen();
-		NSView? field = self.viewOf(handle);
+		NodePeer? peer = self.peers[handle];
+		NSView? field = peer != null && peer.number != null ? peer.number.field : peer.view;
 		AppKitWindow? window = self.hostWindow;
 		AppKitArea? area = self.areas.of(handle);
-		if (field == null || area == null && !self.isControl(handle) || window == null || window.isClosed) {
+		if (field == null || area == null && peer.number == null && !self.isControl(handle) || window == null || window.isClosed) {
 			return false;
 		}
 		window.focus(area != null ? area.text : field);
@@ -457,12 +519,7 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 	}
 
 	private void showColors() {
-		for peer in self.peers.slots {
-			if (peer != null) {
-				peer.canvas?.redraw();
-				peer.part?.show(self.colors);
-			}
-		}
+		refreshPeerColors(self.peers, self.colors, self.eventHost.tree, self.lessTransparencyNow, self.moreContrastNow);
 	}
 
 	/// Follows what the person has chosen in the settings of macOS: light or dark, more contrast, and the accent color.
@@ -472,8 +529,10 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 			return;
 		}
 		ThemeMode chosen = systemTheme();
-		if (chosen != self.systemMode) {
-			self.systemMode = chosen;
+		bool themeChanged = chosen != self.systemMode;
+		self.systemMode = chosen;
+		self.cacheAccessibility();
+		if (themeChanged) {
 			session.dispatchEvent(UISyntheticEvent.SetTheme(chosen));
 			return;
 		}
@@ -524,16 +583,7 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 		}
 		self.scaleOverride = null;
 		self.scaleOverride = scale == self.backingScale ? null : scale;
-		// AppKit does the same for its own controls.
-		for (i64 slot = 0; slot < self.peers.slotCount; slot += 1) {
-			Handle<View> node = self.peers.handleAt(slot);
-			NodePeer? peer = node.isNone ? null : self.peers[node];
-			PictureLayer? picture = peer.picture;
-			if (peer != null && picture != null) {
-				picture.place(self.rectOf(node).size || Size(), scale);
-				peer.canvas?.setScale(scale);
-			}
-		}
+		rescalePicturePeers(self.peers, self.places, scale);
 	}
 
 	/// The view of `handle`. With a `kind`, only if it is one of that kind.
@@ -543,22 +593,17 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 	}
 
 	ScrollPeer? scrollOf(Handle<View> handle) {
-		NodePeer? peer = self.peers[handle];
-		return peer == null ? null : peer.scroll;
+		return self.peers[handle].scroll;
 	}
 
 	/// Where `handle` is in the window, or null if it isn't arranged yet.
 	private Rect? rectOf(Handle<View> handle) {
-		NodePlace? place = self.places[handle];
-		return place == null ? null : place.rect;
+		return self.places[handle].rect;
 	}
 
 	/// The point of the window at which the coordinates of the views in `parent` begin.
 	private Point originIn(Handle<View> parent) {
-		Rect rect = self.rectOf(parent) || Rect(0.0, 0.0, 0.0, 0.0);
-		NodePeer? peer = self.peers[parent];
-		ScrollPeer? scroll = peer.scroll;
-		return scroll == null ? Point(rect.x, rect.y) : Point(rect.x - (scroll.across.shown - scroll.across.start), rect.y - (scroll.down.shown - scroll.down.start));
+		return originInPeer(self.peers, self.places, parent);
 	}
 
 	private void applyFrame(NSView view, f64 x, f64 y, f64 width, f64 height) {
@@ -588,22 +633,8 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 
 	/// Follows what a person types into the field `handle`, or that they have left it.
 	private void handleTyping(Handle<View> handle, bool isEnd) {
-		ControlHost? host = self.eventHost;
-		NSView? field = self.isClosed ? null : self.viewOf(handle);
-		AppKitWindow? window = self.hostWindow;
-		if (host == null || field == null || !host.tree.isValid(handle)) {
-			return;
-		}
-		AppKitArea? area = self.areas.of(handle);
-		area?.showHint();
-		NSView? editor = window != null && !window.isClosed ? window.editor : null;
-		if (!isEnd && editor != null && NSTextInputClient_hasMarkedText(editor)) {
-			// An input method composes a character, which isn't typed yet.
-			return;
-		}
-		takeText(host, handle, field, area);
-		if (isEnd && host.editedNode == handle) {
-			host.endTextEditing();
+		if (!self.isClosed) {
+			syncTypingInPeer(self.peers, self.areas, self.hostWindow, self.eventHost, handle, isEnd);
 		}
 	}
 
@@ -632,14 +663,16 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 			CanvasPeer? canvas = kind == ControlKind.Canvas ? CanvasPeer.of(made, self.colors) : null;
 			PictureLayer? picture = hasPictureLayer(kind) ? PictureLayer(made) : null;
 			NSView? glassContent = makeGlassContent(kind, made);
+			NumberPeer? number = kind == ControlKind.NumberField ? NumberPeer(made, handle.slot + 1, () => @weak(self)?.tellTyping(handle, true), (isEnd) => @weak(self)?.tellTyping(handle, isEnd), (delta) => @weak(self)?.tellStep(handle, delta)) : null;
 			try {
 				FormPart? part = FormPart.of(made, kind);
 				part?.show(self.colors);
-				self.peers[handle] = NodePeer(kind, made, null, scroll, canvas, picture, null, part, glassContent);
+				self.peers[handle] = NodePeer(kind, made, null, scroll, canvas, picture, null, part, glassContent, number);
 				if (kind == ControlKind.TextArea) {
 					self.areas.add(AppKitArea(handle, made, (isEnd) => @weak(self)?.tellTyping(handle, isEnd)));
 				}
 			} catch (IError error) {
+				number?.end();
 				canvas?.close();
 				throw error;
 			}
@@ -677,65 +710,28 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 		} catch (IError ignored) {}
 	}
 
+	@noThrow private void tellStep(Handle<View> handle, i64 delta) {
+		try {
+			ControlHost? h = self.eventHost;
+			if (h != null && h.tree.isValid(handle)) {
+				stepControl(h, handle, delta);
+			}
+		} catch (IError ignored) {}
+	}
+
 	public void destroyNativeNode(Handle<View> handle) {
 		self.ensureOpen();
-		NodePeer? peer = self.peers.remove(handle);
-		NodePlace? place = self.places.remove(handle);
 		self.labelTexts.forget(handle);
 		self.areas.forget(handle);
 		self.windowNodeHandle = self.windowNodeHandle == handle ? Handle() : self.windowNodeHandle;
 		self.focusShown = self.focusShown == handle ? Handle() : self.focusShown;
-		ScrollPeer? scroll = peer.scroll;
-		if (scroll != null) {
-			self.hostWindow?.watchScrolls(scroll.clip, false);
-			for (i64 i = self.scrollers.length - 1; i >= 0; i -= 1) {
-				if (self.scrollers[i] == handle) {
-					self.scrollers.removeAt(i);
-				}
-			}
-		}
-		if (place != null) {
-			self.removeScrollChild(place.parent, handle);
-		}
-		if (peer != null) {
-			peer.end();
-		}
-	}
-
-	private void removeScrollChild(Handle<View> parent, Handle<View> child) {
-		ScrollPeer? scroll = self.scrollOf(parent);
-		if (scroll == null) {
-			return;
-		}
-		for (i64 i = 0; i < scroll.children.length; i += 1) {
-			if (scroll.children[i] == child) {
-				scroll.children.removeAt(i);
-				return;
-			}
-		}
+		releasePeerRecord(self.peers, self.places, self.scrollers, self.hostWindow, handle);
 	}
 
 	/// AppKit opens a view's menu itself: for a right click, a click with Control, and VoiceOver's "show menu".
 	public void setMenu(Handle<View> handle, @ui Function<Vector<Command>(Point?)>? shown, Commands commands) {
 		self.ensureOpen();
-		NodePeer? peer = self.peers[handle];
-		if (peer == null) {
-			return;
-		}
-		KeptMenu? made = null;
-		if (shown != null) {
-			@ui Function<Vector<Command>(Point?)> asked = shown;
-			made = KeptMenu(Menu("", [], commands, () => asked(self.hostWindow.clickedPoint)));
-		}
-		try {
-			self.peers[handle] = peer.withMenu(made);
-		} catch (IError error) {
-			made.menu?.close();
-			throw error;
-		}
-		showMenu(peer.view, made);
-		peer.menu.menu?.close();
-		if (peer.kind == ControlKind.Label) {
+		if (replacePeerMenu(self.peers, self.hostWindow, handle, shown, commands)) {
 			self.labelTexts.setHasMenu(handle, shown != null);
 			self.placeAgain(handle);
 		}
@@ -758,24 +754,7 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 
 	public void attachChild(Handle<View> parent, Handle<View> child) {
 		self.ensureOpen();
-		NodePeer? above = self.peers[parent];
-		NodePeer? below = self.peers[child];
-		if (above == null || below == null) {
-			return;
-		}
-		self.places[child] = NodePlace(parent, self.rectOf(child));
-		ScrollPeer? scroll = above.scroll;
-		if (scroll != null) {
-			scroll.children.push(child);
-		}
-		if (above.kind == ControlKind.Row) {
-			FormPart? part = below.part == null ? FormPart.inRow(below.view, below.kind) : null;
-			if (part != null) {
-				part.show(self.colors);
-				self.peers[child] = below.withPart(part);
-			}
-		}
-		NSView_addSubview(scroll != null ? scroll.document : above.content != null ? above.content : above.view, below.view);
+		attachPeerChild(self.peers, self.places, self.colors, parent, child);
 	}
 
 	public void detachChild(Handle<View> parent, Handle<View> child) {
@@ -785,7 +764,7 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 			return;
 		}
 		self.places[child] = NodePlace(Handle(), self.rectOf(child));
-		self.removeScrollChild(parent, child);
+		removeScrollChildIn(self.peers, parent, child);
 		NSView_removeFromSuperview(view);
 	}
 
@@ -818,7 +797,8 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 		}
 		self.focusShown = isFocused ? handle : Handle();
 		AppKitArea? area = self.areas.of(handle);
-		window.focus(!isFocused ? null : area != null ? area.text : isInteractiveAppKitControl(peer.kind) ? peer.view : null);
+		NSView? target = area != null ? area.text : peer.number != null ? peer.number.field : isInteractiveAppKitControl(peer.kind) ? peer.view : null;
+		window.focus(!isFocused ? null : target);
 	}
 
 	public void updateProps(ViewTree tree, Handle<View> handle, u64 dirtyMask) {
@@ -833,6 +813,11 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 			AppKitWindow? hw = self.hostWindow;
 			if (hw != null && !hw.isClosed) {
 				hw.setTitle(tree.titleOf(handle));
+				bool isUnified = (tree.storage.flags[tree.requireSlot(handle)] & NODE_FLAG_TITLE_BAR) == 2 * NODE_FLAG_SMALL_TITLE;
+				hw.setUnifiedTitleBar(isUnified);
+				if (isUnified) {
+					self.followWindow(false);
+				}
 			}
 		}
 		u64 shownBits = dirtyMask;
@@ -841,7 +826,10 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 			// The ring took the place of a border.
 			shownBits |= tree.showsFocus(handle) ? 0 : PROP_BIT_BORDER_COLOR;
 		}
-		syncControlVisualProps(tree, handle, kind, v, shownBits, self.colors, peer.content, self.places[handle].frame);
+		syncControlVisualProps(tree, handle, kind, v, shownBits, self.colors, peer.content, self.places[handle].frame, self.lessTransparencyNow, self.moreContrastNow, self.boldTextNow);
+		if (peer.number != null) {
+			peer.number.show(tree, handle, shownBits, self.colors, self.boldTextNow);
+		}
 		if (kind == ControlKind.TextArea) {
 			self.areas.of(handle)?.show(tree, dirtyMask, self.colors);
 		}
@@ -852,17 +840,8 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 			self.labelTexts.follow(tree, handle, dirtyMask);
 			self.placeAgain(handle);
 		}
-		PictureLayer? picture = peer.picture;
-		if (picture != null && (dirtyMask & PROP_BIT_IMAGE) != 0) {
-			CATransaction_begin();
-			CATransaction_setDisableActions(true);
-			try {
-				picture.show(tree.imageOf(handle), tree.imageFitOf(handle));
-				picture.place(self.rectOf(handle).size || Size(), self.backingScale);
-				peer.canvas?.show(tree.drawingOf(handle), self.backingScale);
-			} finally {
-				CATransaction_commit();
-			}
+		if (peer.picture != null && (dirtyMask & PROP_BIT_IMAGE) != 0) {
+			syncPicturePeer(peer, tree, handle, self.rectOf(handle).size || Size(), self.backingScale);
 		}
 		if ((dirtyMask & PROP_BIT_FOCUSED) != 0) {
 			self.showFocus(handle, peer, tree.isFocused(handle));
@@ -894,7 +873,8 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 			return;
 		}
 		self.placeView(handle, peer.view, known.parent, Rect(x, y, width, height));
-		syncArrangedCorners(self.eventHost.tree, handle, peer.kind, peer.view, width, height);
+		syncArrangedCorners(self.eventHost.tree, handle, peer.kind, peer.view, width, height, peer.content);
+		peer.number?.place(Size(width, height));
 		peer.part?.place(Size(width, height), self.rows.rowInsets.left);
 		PictureLayer? picture = peer.picture;
 		if (picture != null) {

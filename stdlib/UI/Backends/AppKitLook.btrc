@@ -1,8 +1,10 @@
 //! AppKitLook: the colors and fonts that macOS has for what an app says they are for, and what its appearance is.
 
-import Library.Image.Color;
-import Library.UI.Backends.{AppKitAreas, AppKitControls};
+import Library.Geometry.Point;
+import Library.Image.{Color, Image};
+import Library.UI.Backends.{AppKitAreas, AppKitControls, UIBackend};
 import Library.UI.ControlCatalog;
+import Library.UI.Input.Cursor;
 import Library.UI.Layout.ViewLook;
 import Library.UI.RawAppKit;
 import Library.UI.{Person, Theme, ThemeCatalog};
@@ -29,11 +31,34 @@ bool barsTakeRoom() {
 	return NSScroller_preferredScrollerStyle() == NSScrollerStyleLegacy();
 }
 
+/// Whether macOS Reduce Transparency is enabled for all apps.
+bool systemReduceTransparency() {
+	NSWorkspace? ws = NSWorkspace_sharedWorkspace();
+	return ws != null && NSWorkspace_accessibilityDisplayShouldReduceTransparency(ws);
+}
+
+/// Whether macOS Increase Contrast is enabled for all apps.
+bool systemIncreaseContrast() {
+	NSWorkspace? ws = NSWorkspace_sharedWorkspace();
+	return systemTheme() == ThemeMode.HighContrast || ws != null && NSWorkspace_accessibilityDisplayShouldIncreaseContrast(ws);
+}
+
+/// Builds the live macOS `Person` settings from `NSWorkspace` and `NSApplication`, honoring optional test overrides.
+Person appKitPerson(f64 textScale, ThemeMode systemMode, bool? lessTransparencyOverride = null, bool? moreContrastOverride = null, bool? boldTextOverride = null, bool? lessMotionOverride = null) {
+	NSWorkspace? ws = NSWorkspace_sharedWorkspace();
+	bool moreContrast = moreContrastOverride != null ? moreContrastOverride : (systemMode == ThemeMode.HighContrast || ws != null && NSWorkspace_accessibilityDisplayShouldIncreaseContrast(ws));
+	bool lessMotion = lessMotionOverride != null ? lessMotionOverride : (ws != null && NSWorkspace_accessibilityDisplayShouldReduceMotion(ws));
+	bool lessTransparency = lessTransparencyOverride != null ? lessTransparencyOverride : (ws != null && NSWorkspace_accessibilityDisplayShouldReduceTransparency(ws));
+	bool shapes = ws != null && NSWorkspace_accessibilityDisplayShouldDifferentiateWithoutColor(ws);
+	bool inverted = ws != null && NSWorkspace_accessibilityDisplayShouldInvertColors(ws);
+	return Person(moreContrast = moreContrast, lessMotion = lessMotion, lessTransparency = lessTransparency, boldText = boldTextOverride, shapesBesideColors = shapes, invertedColors = inverted, direction = systemDirection(), textSize = textScale);
+}
+
 /// The room, the corners and the rows of macOS. Only the scroll bars have a call that gives how wide they are. The margins are those of an
 /// `NSTableView`, whose style is "inset" on a Mac, and the font is the one of the title in an `NSAlert`.
 ViewLook appKitViewLook() {
 	f64 barRoom = barsTakeRoom() ? NSScroller_scrollerWidthForControlSize_scrollerStyle(NSControlSizeRegular(), NSScrollerStyleLegacy()) : 0.0;
-	return ViewLook(padding = 16.0, smallCorner = 6.0, mediumCorner = 10.0, largeCorner = 16.0, barRoom = barRoom, rowMargin = 16.0, selectionMargin = 10.0, questionFont = Font.Headline, areaInsets = appKitAreaInsets(), menusLeaveOut = true);
+	return ViewLook(padding = 16.0, smallCorner = 6.0, mediumCorner = 10.0, largeCorner = 16.0, barRoom = barRoom, rowMargin = 16.0, selectionMargin = 10.0, questionFont = Font.Headline, areaInsets = appKitAreaInsets(), menusLeaveOut = true, iconButtonSize = 32.0);
 }
 
 /// Maps `ThemeMode` to a macOS `NSAppearance` (`Aqua`, `DarkAqua`, or `AccessibilityHighContrastDarkAqua` with `DarkAqua` fallback).
@@ -115,6 +140,7 @@ class AppKitColors {
 	}
 
 	bool isThemed { get => self.theme != null; }
+	ThemeMode currentMode { get => self.mode; }
 
 	/// Takes the theme of the app, or none.
 	void use(Theme? theme) {
@@ -211,9 +237,9 @@ class AppKitColors {
 }
 
 /// The font of macOS for what a text is for, or one in the size and weight of the app's own. A family of the app's own takes the place of
-/// the system's, if macOS has one of that name or the app brings it.
-NSFont? appKitFontOf(TextFont wanted) {
-	NSFont? system = systemFontOf(wanted);
+/// the system's, if macOS has one of that name or the app brings it. When `boldText` is true (`Person.boldText`), bumps weight one step.
+NSFont? appKitFontOf(TextFont wanted, bool boldText = false) {
+	NSFont? system = systemFontOf(wanted, boldText);
 	string? family = wanted.family;
 	NSFont? own = system != null && family != null ? fontInFamily(system, family) : null;
 	NSFont? font = own || system;
@@ -247,13 +273,81 @@ i64 appKitAlignment(NSView view, TextAlign align) {
 	return isFromRight == (align == TextAlign.Start) ? NSTextAlignmentRight() : NSTextAlignmentLeft();
 }
 
-NSFont? systemFontOf(TextFont wanted) {
+NSFont? systemFontOf(TextFont wanted, bool boldText = false) {
 	Font? role = wanted.role;
 	if (role == null) {
-		return NSFont_systemFontOfSize_weight(wanted.size, weightOf(wanted.weight));
+		return NSFont_systemFontOfSize_weight(wanted.size, weightOf(boldText ? bolderWeight(wanted.weight) : wanted.weight));
 	}
 	NSMutableDictionary? none = NSMutableDictionary_dictionaryWithCapacity(0);
-	return none != null ? NSFont_preferredFontForTextStyle_options(textStyleOf(role), none) : null;
+	NSFont? preferred = none != null ? NSFont_preferredFontForTextStyle_options(textStyleOf(role), none) : null;
+	if (boldText && preferred != null) {
+		NSFontManager? mgr = NSFontManager_sharedFontManager();
+		NSFont? bold = mgr != null ? NSFontManager_convertFont_toHaveTrait(mgr, preferred, NSBoldFontMask()) : null;
+		return bold || preferred;
+	}
+	return preferred;
+}
+
+FontWeight bolderWeight(FontWeight weight) {
+	switch (weight) {
+		case FontWeight.Regular:
+			return FontWeight.Medium;
+		case FontWeight.Medium:
+			return FontWeight.Semibold;
+		case FontWeight.Semibold, FontWeight.Bold:
+			return FontWeight.Bold;
+	}
+}
+
+/// Maps `cursor` to a live macOS `NSCursor` and sets it when running interactively (`!bgMode`).
+NSCursor? nativeCursorOf(Cursor cursor) {
+	switch (cursor) {
+		case Cursor.Default, Cursor.Wait, Cursor.ResizeNWSE, Cursor.ResizeNESW:
+			return NSCursor_arrowCursor();
+		case Cursor.Pointer:
+			return NSCursor_pointingHandCursor();
+		case Cursor.Text:
+			return NSCursor_IBeamCursor();
+		case Cursor.Crosshair:
+			return NSCursor_crosshairCursor();
+		case Cursor.Grab:
+			return NSCursor_openHandCursor();
+		case Cursor.Grabbing, Cursor.Move:
+			return NSCursor_closedHandCursor();
+		case Cursor.ResizeSideways:
+			return NSCursor_resizeLeftRightCursor();
+		case Cursor.ResizeUpDown:
+			return NSCursor_resizeUpDownCursor();
+		case Cursor.NotAllowed:
+			return NSCursor_operationNotAllowedCursor();
+		case Cursor.Custom(image, hotspot):
+			CGImage? cg = cgImageOf(image);
+			NSImage? empty = cg != null ? NSImage_alloc() : null;
+			NSImage? nsImg = empty != null && cg != null ? NSImage_initWithCGImage_size(empty, cg, CGSize(f64(image.width), f64(image.height))) : null;
+			NSCursor? raw = nsImg != null ? NSCursor_alloc() : null;
+			return raw != null && nsImg != null ? NSCursor_initWithImage_hotSpot(raw, nsImg, CGPoint(hotspot.x, hotspot.y)) : NSCursor_arrowCursor();
+	}
+}
+
+void applyAppKitCursor(Cursor cursor, bool bgMode) {
+	NSCursor? made = nativeCursorOf(cursor);
+	if (made != null && !bgMode) {
+		NSCursor_set(made);
+	}
+}
+
+/// Posts an `NSAccessibilityAnnouncementRequestedNotification` with `text` and `priority` to VoiceOver on `target`.
+void postAppKitAnnouncement(NSView? target, string text, AnnouncementPriority priority) {
+	if (target == null || text.isEmpty) {
+		return;
+	}
+	NSMutableDictionary? info = NSMutableDictionary_dictionaryWithObject_forKey(makeAppKitString(text), NSAccessibilityAnnouncementKey());
+	if (info == null) {
+		return;
+	}
+	i64 level = priority == AnnouncementPriority.Assertive ? NSAccessibilityPriorityHigh() : NSAccessibilityPriorityMedium();
+	NSMutableDictionary_setValue_forKey(info, NSNumber_numberWithInteger(level), NSAccessibilityPriorityKey());
+	NSAccessibilityPostNotificationWithUserInfo(target, NSAccessibilityAnnouncementRequestedNotification(), info);
 }
 
 NSString textStyleOf(Font role) {

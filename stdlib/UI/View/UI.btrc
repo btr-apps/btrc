@@ -21,7 +21,7 @@ import Library.UI.MaterialCatalog;
 import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
 import Library.UI.Services.{AppFeedback, Links, TrayItem, UIServices};
-import Library.UI.Tree.{AreaParts, BackNavigation, CanvasParts, ControlHost, FieldParts, FormParts, GamepadFocus, Landmarks, LookParts, NodeMenu, OptionParts, RunningApp, ValueText};
+import Library.UI.Tree.{AreaParts, BackNavigation, CanvasParts, ControlHost, FieldParts, FormParts, GamepadFocus, Landmarks, LookParts, NodeMenu, OptionParts, RegionCycle, RunningApp, ValueText};
 import Library.UI.View.Axis;
 import Library.UI.View.Canvas;
 import Library.UI.View.CommandPalette;
@@ -292,24 +292,14 @@ public class UI {
 	}
 
 	/// An icon-only button that runs `command`, keeping `command.label` for accessibility and hover tooltips across platforms.
-	/// Backends render it with their native icon-only styling (circular symbol button on macOS Liquid Glass, libadwaita, web, and drawn themes).
+	/// Gets native default size (`32x32` macOS, `44x44` touch, `36x36` desktop) and circular/capsule shape (`Corner.Full`), all overridable.
 	public static View iconButton(Command command, IconKind icon) {
-		return View(ControlKind.Button).with((host, node) => {
-			host.tree.setDestructive(node, command.destructive);
-			host.tree.setIcon(node, icon);
-			host.tree.setTitle(node, "");
-			host.bind(node, (live) => {
-				string label = live.commands?.labelOf(command.name, command.label) || command.label;
-				live.tree.setARIALabel(node, label);
-			});
-			host.bind(node, (live) => {
-				Commands? commands = live.commands;
-				live.tree.setEnabled(node, commands == null || commands.isEnabled(command.name));
-			});
-			host.onClick(node, (_node) => {
-				@weak(host).commands?.press(command.name);
-			});
-		});
+		return iconButtonView(command, icon);
+	}
+
+	/// A crisp 1pt hairline separator (`Axis.Horizontal` by default, or `Axis.Vertical` inside rows and toolbars) using `Ink.Border`.
+	public static View divider(Axis axis = Axis.Horizontal) {
+		return dividerView(axis);
 	}
 
 	/// A text that opens `address` in the person's browser when it's pressed, or in their mail program for one that begins with `mailto:`. It looks as
@@ -398,6 +388,12 @@ public class UI {
 			}
 			host.onSliderChanged(node, (_node, position, phase) => {
 				UI.edit<f64>(value, range.valueAt(position), phase);
+			});
+			f64 span = Math.max(1e-9, range.maximum - range.minimum);
+			f64 keyStep = range.step > 0.0 ? Math.clamp(range.step / span, 0.001, 0.5) : 0.01;
+			host.onKey(node, (pressed) => {
+				ControlHost? live = @weak(host);
+				return live != null && handleSliderKey(live, node, pressed, keyStep);
 			});
 			if (parameter != null) {
 				host.onDoubleClick(node, (_node) => {

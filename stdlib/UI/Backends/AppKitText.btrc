@@ -44,6 +44,7 @@ NSAttributedString textInSystemFont(string text, NSFont font, bool followsInk) {
 /// The system's font for a text.
 class SystemFont {
 	const TextFont wanted;
+	const bool boldText;
 	const NSFont font;
 	/// How high one line of it is in a label.
 	const f64 lineHeight;
@@ -52,8 +53,8 @@ class SystemFont {
 	/// The room that a label leaves free on each side of its text.
 	const f64 margin;
 
-	SystemFont(TextFont wanted) {
-		NSFont? font = appKitFontOf(wanted);
+	SystemFont(TextFont wanted, bool boldText = false) {
+		NSFont? font = appKitFontOf(wanted, boldText);
 		NSView? label = NSTextField_labelWithString(makeAppKitString("x"));
 		NSView? two = NSTextField_labelWithString(makeAppKitString("x\nx"));
 		if (font == null || label == null || two == null) {
@@ -62,6 +63,7 @@ class SystemFont {
 		NSControl_setFont(label, font);
 		NSControl_setFont(two, font);
 		self.wanted = wanted;
+		self.boldText = boldText;
 		self.font = font;
 		f64 lineHeight = NSView_intrinsicContentSize(label).height;
 		self.lineHeight = lineHeight;
@@ -171,7 +173,13 @@ Size usualSizeOf(ControlKind kind) {
 	switch (kind) {
 		case ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField:
 			return Size(180.0, 24.0);
-		case ControlKind.Slider, ControlKind.ProgressIndicator, ControlKind.LevelIndicator:
+		case ControlKind.NumberField:
+			return Size(110.0, 24.0);
+		case ControlKind.DateField:
+			return Size(124.0, 24.0);
+		case ControlKind.ColorField:
+			return Size(44.0, 24.0);
+		case ControlKind.Slider, ControlKind.RangeSlider, ControlKind.ProgressIndicator, ControlKind.LevelIndicator:
 			return Size(140.0, 16.0);
 		default:
 			return Size(80.0, 24.0);
@@ -182,6 +190,7 @@ Size usualSizeOf(ControlKind kind) {
 class AppKitTextMeasurer implements ITextMeasurer {
 	/// Whose views it measures.
 	@weak AppKitBackend? backend = null;
+	bool boldText = false;
 	private Vector<SystemFont> fonts = [];
 	private HandleMap<View, SetText> texts = HandleMap<View, SetText>();
 	private HandleMap<View, LabelLook> looks = HandleMap<View, LabelLook>();
@@ -196,11 +205,11 @@ class AppKitTextMeasurer implements ITextMeasurer {
 	/// An app has a few fonts, so the right one is found by looking at all of them.
 	private SystemFont fontOf(TextFont wanted) {
 		for font in self.fonts {
-			if (font.wanted == wanted) {
+			if (font.wanted == wanted && font.boldText == self.boldText) {
 				return font;
 			}
 		}
-		SystemFont made = SystemFont(wanted);
+		SystemFont made = SystemFont(wanted, self.boldText);
 		self.fonts.push(made);
 		return made;
 	}
@@ -210,7 +219,11 @@ class AppKitTextMeasurer implements ITextMeasurer {
 
 	/// As large as AppKit's view likes to be with what it shows. One that has no width of its own, such as a field, gets the usual one.
 	@ui public Size sizeOfControl(ViewTree tree, Handle<View> control) {
-		Size usual = usualSizeOf(tree.kindOf(control));
+		ControlKind kind = tree.kindOf(control);
+		Size usual = usualSizeOf(kind);
+		if (kind == ControlKind.NumberField) {
+			return usual;
+		}
 		NSView? view = self.backend?.viewOf(control);
 		if (view == null) {
 			return usual;

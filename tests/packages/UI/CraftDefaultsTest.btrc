@@ -1,0 +1,490 @@
+//! CraftDefaultsTest: verifies strong native defaults (`UI.iconButton`, `UI.divider`, `ViewLook.iconButtonSize`),
+//! complete default key-command and gesture paradigms (dialogs, popovers, SearchField/FindBar, tabs, places, sliders,
+//! range sliders, disclosures, trees), and clean app overrides.
+
+import Library.Commands.{Command, Commands, Field};
+import Library.Core.Collections.Handle;
+import Library.Core.Data.JSON;
+import Library.Core.Reactive.{Outline, Selection, State, StateList};
+import Library.Geometry.{Point, Rect};
+import Library.Testing.Expect;
+import Library.UI.Backends.{DrawnUIBackend, UIBackend};
+import Library.UI.ControlCatalog;
+import Library.UI.IconCatalog;
+import Library.UI.Input.{Keymap, Pointer};
+import Library.UI.Inspection;
+import Library.UI.Items.ItemLayout;
+import Library.UI.Layout.{LayoutAlign, ViewLook};
+import Library.UI.Person;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.{Hints, Session};
+import Library.UI.View.{Axis, FindBar, Pages, Places, UI, View};
+
+struct CraftTreeRow {
+	public i64 id;
+	public i64 parent;
+	public string name;
+}
+
+class LookOverrideBackend extends DrawnUIBackend {
+	private const ViewLook customLook;
+
+	LookOverrideBackend(i64 w, i64 h, ViewLook look) {
+		super(w, h, ThemeMode.Dark, 1.0);
+		self.customLook = look;
+	}
+
+	public override ViewLook viewLook { get => self.customLook; }
+}
+
+@test void iconButtonDefaultsSizesCornersTooltipIsOnAndOverrides() {
+	// Desktop default: 36x36, Corner.Full, tooltip from Command.label + shortcut, active isOn state.
+	UISession desktop = UISession.headless(400, 160, 60.0);
+	try {
+		Flag pin = desktop.commands.flag("item.pin", "Pin Item", false, shortcut = "Primary+P");
+		Command custom = desktop.commands.action("item.custom", "Custom", () => {});
+		View autoBtn = UI.iconButton(pin.command, IconKind.Star).id("auto");
+		View customBtn = UI.iconButton(custom, IconKind.Settings).size(48.0, 28.0).corner(Corner.Small).hint("Explicit tip").id("custom");
+		UI.window("IconBtn", 400, 160).body(UI.row([autoBtn, customBtn], gap = 8.0).pad(12.0)).mount(desktop.host);
+		desktop.sync();
+
+		Rect autoRect = desktop.host.layout.frame.rectOf(desktop.tree, autoBtn.handle) || Rect();
+		Expect.equal(autoRect.width, 36.0, "desktop iconButton default width 36");
+		Expect.equal(autoRect.height, 36.0, "desktop iconButton default height 36");
+		Expect.isTrue(desktop.tree.cornerRadiusOf(autoBtn.handle) >= FULL_CORNER * 0.5, "iconButton defaults to Corner.Full");
+		Expect.equal(desktop.tree.ariaLabelOf(autoBtn.handle), "Pin Item");
+		string autoTip = effectiveHintOf(desktop.host, autoBtn.handle);
+		Expect.isTrue(autoTip.contains("Pin Item") && autoTip.contains("Ctrl+P"), f"auto tooltip includes label and shortcut: {autoTip}");
+		Expect.isFalse(desktop.tree.isChecked(autoBtn.handle));
+
+		desktop.dispatchEvent(UISyntheticEvent.Click(autoBtn.handle));
+		desktop.sync();
+		Expect.isTrue(desktop.tree.isChecked(autoBtn.handle), "iconButton reflects active isOn state");
+
+		// Explicit overrides win cleanly.
+		Rect customRect = desktop.host.layout.frame.rectOf(desktop.tree, customBtn.handle) || Rect();
+		Expect.equal(customRect.width, 48.0, "explicit width overrides default");
+		Expect.equal(customRect.height, 28.0, "explicit height overrides default");
+		Expect.equal(desktop.tree.cornerRadiusOf(customBtn.handle), desktop.backend.viewLook.smallCorner, "explicit corner overrides Corner.Full");
+		Expect.equal(effectiveHintOf(desktop.host, customBtn.handle), "Explicit tip");
+	} finally {
+		desktop.close();
+	}
+
+	// Touch target default (rowHeight >= 44): 44x44 automatically.
+	LookOverrideBackend touchBe = LookOverrideBackend(320, 160, ViewLook(rowHeight = 44.0, openerWidth = 44.0));
+	UISession touch = UISession.withBackend(touchBe, 320.0, 160.0, 60.0);
+	try {
+		Command act = touch.commands.action("a", "Act", () => {});
+		View btn = UI.iconButton(act, IconKind.Play);
+		UI.window("Touch", 320, 160).body(UI.row([btn])).mount(touch.host);
+		touch.sync();
+		Rect r = touch.host.layout.frame.rectOf(touch.tree, btn.handle) || Rect();
+		Expect.equal(r.width, 44.0, "touch iconButton default width 44");
+		Expect.equal(r.height, 44.0, "touch iconButton default height 44");
+	} finally {
+		touch.close();
+	}
+
+	// macOS look default (iconButtonSize = 32): 32x32 automatically.
+	LookOverrideBackend macBe = LookOverrideBackend(320, 160, ViewLook(iconButtonSize = 32.0));
+	UISession mac = UISession.withBackend(macBe, 320.0, 160.0, 60.0, isApple = true);
+	try {
+		Command act = mac.commands.action("a", "Act", () => {});
+		View btn = UI.iconButton(act, IconKind.Play);
+		UI.window("Mac", 320, 160).body(UI.row([btn])).mount(mac.host);
+		mac.sync();
+		Rect r = mac.host.layout.frame.rectOf(mac.tree, btn.handle) || Rect();
+		Expect.equal(r.width, 32.0, "macOS iconButton default width 32");
+		Expect.equal(r.height, 32.0, "macOS iconButton default height 32");
+	} finally {
+		mac.close();
+	}
+}
+
+@test void dividerDefaultsHorizontalVerticalFormAndOverrides() {
+	UISession session = UISession.headless(420, 320, 60.0);
+	try {
+		View hLine = UI.divider();
+		View vLine = UI.divider(Axis.Vertical);
+		View thick = UI.divider().height(2.0).background(Ink.Accent);
+		View formLine = UI.divider();
+		View row = UI.row([UI.label("Left").height(28.0), vLine, UI.label("Right").height(28.0)], gap = 8.0, align = LayoutAlign.Stretch);
+		View form = UI.form([
+			UI.label("First").labeled("One"),
+			formLine,
+			UI.label("Second").labeled("Two"),
+		]);
+		UI.window("Dividers", 420, 320).body(UI.column([hLine, row, thick, form.grow()], gap = 6.0).pad(10.0)).mount(session.host);
+		session.sync();
+
+		Rect hr = session.host.layout.frame.rectOf(session.tree, hLine.handle) || Rect();
+		Expect.equal(hr.height, 1.0, "horizontal divider is 1pt high");
+		Expect.isTrue(hr.width >= 390.0, f"horizontal divider stretches across column (got {hr.width})");
+		Expect.equal(session.tree.backgroundInkOf(hLine.handle), Ink.Border);
+
+		Rect vr = session.host.layout.frame.rectOf(session.tree, vLine.handle) || Rect();
+		Expect.equal(vr.width, 1.0, "vertical divider is 1pt wide");
+		Expect.isTrue(vr.height >= 24.0, f"vertical divider stretches across row (got {vr.height})");
+
+		Rect tr = session.host.layout.frame.rectOf(session.tree, thick.handle) || Rect();
+		Expect.equal(tr.height, 2.0, "divider height is overridable");
+		Expect.equal(session.tree.backgroundInkOf(thick.handle), Ink.Accent);
+
+		Rect fr = session.host.layout.frame.rectOf(session.tree, formLine.handle) || Rect();
+		Expect.equal(fr.height, 1.0, "divider inside UI.form stays crisp 1pt hairline");
+	} finally {
+		session.close();
+	}
+}
+
+@test void dialogReturnActivatesPrimarySkipsDestructiveAndRespectsTextArea() {
+	UISession session = UISession.headless(600, 420, 60.0, isApple = true);
+	try {
+		State<bool> openPrimary = State(false);
+		State<bool> openDanger = State(false);
+		State<bool> openNotes = State(false);
+		State<string> title = State("Draft");
+		State<string> notes = State("Line 1");
+		i64 saved = 0;
+		i64 cancelled = 0;
+		i64 wiped = 0;
+		i64 noteSaved = 0;
+		Command triggerCmd = session.commands.action("trigger", "Open", () => {
+			openPrimary.value = true;
+		});
+		Command saveCmd = session.commands.action("dlg.save", "Save", () => {
+			saved += 1;
+			openPrimary.value = false;
+		});
+		Command cancelCmd = session.commands.action("dlg.cancel", "Cancel", () => {
+			cancelled += 1;
+			openPrimary.value = false;
+		});
+		Command wipeCmd = session.commands.action("dlg.wipe", "Delete All", () => {
+			wiped += 1;
+		}, destructive = true);
+		Command noteSaveCmd = session.commands.action("dlg.noteSave", "Apply", () => {
+			noteSaved += 1;
+		});
+
+		View triggerBtn = UI.button(triggerCmd).id("trigger");
+		View primaryDlg = UI.dialog(UI.column([
+			UI.textField(title, "Title").id("dlg.title"),
+			UI.row([UI.button(cancelCmd).id("dlg.cancel"), UI.button(saveCmd).background(Ink.Accent).id("dlg.save")], gap = 8.0),
+		], gap = 10.0).width(280.0), openPrimary);
+		View dangerDlg = UI.dialog(UI.column([
+			UI.textField(State("confirm"), "Confirm").id("danger.in"),
+			UI.row([UI.button(cancelCmd), UI.button(wipeCmd).background(Ink.Danger)], gap = 8.0),
+		], gap = 10.0).width(280.0), openDanger);
+		View notesDlg = UI.dialog(UI.column([
+			UI.textArea(notes, "Notes", lines = 3).submits(noteSaveCmd).id("notes.area"),
+			UI.button(noteSaveCmd).background(Ink.Accent).id("notes.apply"),
+		], gap = 10.0).width(280.0), openNotes);
+
+		UI.window("Dialogs", 600, 420).body(UI.layers([UI.row([triggerBtn]).pad(16.0), primaryDlg, dangerDlg, notesDlg])).mount(session.host);
+		session.sync();
+
+		// Focus trigger, open dialog, verify focus moves inside and Return activates primary Save button from TextField.
+		Expect.isTrue(session.host.setFocus(triggerBtn.handle));
+		openPrimary.value = true;
+		session.sync();
+		Handle<View> titleNode = session.tree.findByTag("dlg.title");
+		Expect.equal(session.host.focusedHandle, titleNode);
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.KeyPress("Return")));
+		session.sync();
+		Expect.equal(saved, 1, "Return inside dialog invokes primary non-destructive action");
+		Expect.equal(cancelled, 0);
+		Expect.isFalse(openPrimary.value);
+		Expect.equal(session.host.focusedHandle, triggerBtn.handle, "focus restores to trigger after dialog closes");
+
+		// Cmd+. also dismisses dialog and restores focus.
+		openPrimary.value = true;
+		session.sync();
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.KeyPress("Cmd+.")));
+		session.sync();
+		Expect.isFalse(openPrimary.value);
+		Expect.equal(session.host.focusedHandle, triggerBtn.handle);
+
+		// Destructive-only dialog: Return NEVER invokes the destructive button.
+		openDanger.value = true;
+		session.sync();
+		session.dispatchEvent(UISyntheticEvent.KeyPress("Return"));
+		session.sync();
+		Expect.equal(wiped, 0, "Return never auto-triggers destructive dialog button");
+		openDanger.value = false;
+		session.sync();
+
+		// Multiline TextArea inside dialog: plain Return is left to the TextArea (not hijacked); Primary+Return submits.
+		openNotes.value = true;
+		session.sync();
+		Handle<View> areaNode = session.tree.findByTag("notes.area");
+		Expect.equal(session.host.focusedHandle, areaNode);
+		Expect.isFalse(session.dispatchEvent(UISyntheticEvent.KeyPress("Return")), "plain Return inside TextArea is not hijacked by dialog");
+		Expect.equal(noteSaved, 0);
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.KeyPress("Primary+Return")), "Primary+Return submits TextArea");
+		Expect.equal(noteSaved, 1);
+	} finally {
+		session.close();
+	}
+}
+
+@test void popoverSupportsArrowHomeEndNavigationAndDismissal() {
+	UISession session = UISession.headless(500, 320, 60.0);
+	try {
+		State<bool> open = State(true);
+		Vector<string> ran = [];
+		Command c1 = session.commands.action("p.1", "First", () => {
+			ran.push("1");
+		});
+		Command c2 = session.commands.action("p.2", "Second", () => {
+			ran.push("2");
+		});
+		Command c3 = session.commands.action("p.3", "Third", () => {
+			ran.push("3");
+		});
+		View b1 = UI.button(c1).id("p.b1");
+		View b2 = UI.button(c2).id("p.b2");
+		View b3 = UI.button(c3).id("p.b3");
+		View pop = UI.popover(UI.column([b1, b2, b3], gap = 4.0).width(160.0), open);
+		UI.window("PopNav", 500, 320).body(UI.layers([UI.label("Base"), pop])).mount(session.host);
+		session.sync();
+
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.KeyPress("Down")));
+		Expect.equal(session.host.focusedHandle, b1.handle);
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.KeyPress("Down")));
+		Expect.equal(session.host.focusedHandle, b2.handle);
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.KeyPress("End")));
+		Expect.equal(session.host.focusedHandle, b3.handle);
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.KeyPress("Return")));
+		Expect.equal(string.join(ran, ","), "3");
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.KeyPress("Home")));
+		Expect.equal(session.host.focusedHandle, b1.handle);
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.KeyPress("Up")));
+		Expect.equal(session.host.focusedHandle, b3.handle, "Up wraps to last item");
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.KeyPress("Space")));
+		Expect.equal(string.join(ran, ","), "3,3");
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.KeyPress("Left")));
+		session.sync();
+		Expect.isFalse(open.value, "Left dismisses open popover");
+	} finally {
+		session.close();
+	}
+}
+
+@test void searchFieldAndFindBarDefaultsAndExplicitOverrides() {
+	// Standalone SearchField: Primary+F focuses it; 1st Escape clears query; 2nd Escape yields focus.
+	UISession solo = UISession.headless(500, 260, 60.0, isApple = true);
+	try {
+		State<string> query = State("jazz");
+		View search = UI.searchField(query, "Search").id("solo.search");
+		UI.window("Search", 500, 260).body(UI.column([search])).mount(solo.host);
+		solo.sync();
+
+		Expect.isTrue(solo.dispatchEvent(UISyntheticEvent.KeyPress("Cmd+F")));
+		Expect.equal(solo.host.focusedHandle, search.handle, "Cmd+F focuses standalone SearchField");
+		Expect.isTrue(solo.dispatchEvent(UISyntheticEvent.KeyPress("Escape")));
+		solo.sync();
+		Expect.equal(query.value, "", "first Escape clears non-empty SearchField");
+		Expect.equal(solo.host.focusedHandle, search.handle, "first Escape keeps focus in SearchField");
+		Expect.isTrue(solo.dispatchEvent(UISyntheticEvent.KeyPress("Escape")));
+		solo.sync();
+		Expect.isTrue(solo.host.focusedHandle.isNone, "second Escape yields focus from standalone SearchField");
+	} finally {
+		solo.close();
+	}
+
+	// Bare UI.findBar WITHOUT passing commands: Cmd+F opens, Cmd+G / Cmd+Shift+G steps matches, two-step Escape clears then closes.
+	UISession barSession = UISession.headless(600, 320, 60.0, isApple = true);
+	try {
+		FindState find = FindState();
+		Command noop = barSession.commands.action("noop", "Focus", () => {});
+		View focusBtn = UI.button(noop).id("doc.focus");
+		View bar = UI.findBar(find, "alpha one\nalpha two\nalpha three");
+		UI.window("BareFind", 600, 320).body(UI.column([focusBtn, bar])).mount(barSession.host);
+		barSession.sync();
+
+		barSession.host.setFocus(focusBtn.handle);
+		Expect.isTrue(barSession.dispatchEvent(UISyntheticEvent.KeyPress("Cmd+F")));
+		barSession.sync();
+		Expect.isTrue(find.isOpen.value, "Cmd+F opens bare FindBar without commands");
+		Handle<View> qNode = barSession.tree.findByTag("findBar.query");
+		Expect.equal(barSession.host.focusedHandle, qNode);
+		barSession.dispatchEvent(UISyntheticEvent.TextInput(qNode, "alpha"));
+		barSession.sync();
+		Expect.equal(find.countText, "1 of 3");
+		Expect.isTrue(barSession.dispatchEvent(UISyntheticEvent.KeyPress("Cmd+G")));
+		barSession.sync();
+		Expect.equal(find.countText, "2 of 3");
+		Expect.isTrue(barSession.dispatchEvent(UISyntheticEvent.KeyPress("Cmd+Shift+G")));
+		barSession.sync();
+		Expect.equal(find.countText, "1 of 3");
+
+		// First Escape on focused non-empty SearchField clears query and keeps FindBar open.
+		Expect.isTrue(barSession.dispatchEvent(UISyntheticEvent.KeyPress("Escape")));
+		barSession.sync();
+		Expect.equal(find.query.value, "");
+		Expect.isTrue(find.isOpen.value);
+
+		// Second Escape closes FindBar and restores focus.
+		Expect.isTrue(barSession.dispatchEvent(UISyntheticEvent.KeyPress("Escape")));
+		barSession.sync();
+		Expect.isFalse(find.isOpen.value);
+		Expect.equal(barSession.host.focusedHandle, focusBtn.handle);
+	} finally {
+		barSession.close();
+	}
+
+	// Explicit app CommandRole.Find overrides default Cmd+F.
+	UISession overrideSes = UISession.headless(400, 200, 60.0, isApple = true);
+	try {
+		i64 customFinds = 0;
+		overrideSes.commands.action("app.find", "Custom Find", () => {
+			customFinds += 1;
+		}, role = CommandRole.Find);
+		View search = UI.searchField(State(""), "Search");
+		UI.window("OverrideFind", 400, 200).body(UI.column([search])).mount(overrideSes.host);
+		overrideSes.sync();
+		Expect.isTrue(overrideSes.dispatchEvent(UISyntheticEvent.KeyPress("Cmd+F")));
+		Expect.equal(customFinds, 1);
+		Expect.isTrue(overrideSes.host.focusedHandle.isNone, "explicit CommandRole.Find wins over default SearchField focus");
+	} finally {
+		overrideSes.close();
+	}
+}
+
+@test void tabsPlacesSlidersDisclosuresAndTreesKeyDefaultsAndOverrides() {
+	// Cmd+1..9 and Cmd+Shift+[/] on UI.tabs, plus explicit Cmd+2 override.
+	UISession tabSes = UISession.headless(600, 320, 60.0, isApple = true);
+	try {
+		StateList<string> docs = StateList<string>(["One", "Two", "Three"]);
+		State<i64> sel = State(0);
+		i64 customCmd2 = 0;
+		tabSes.commands.action("custom.two", "Two Override", () => {
+			customCmd2 += 1;
+		}, shortcut = "Cmd+2");
+		View tabs = UI.tabs<string>(docs, (d) => d, (d) => UI.label(d), selected = sel);
+		UI.window("Tabs", 600, 320).body(tabs).mount(tabSes.host);
+		tabSes.sync();
+
+		Expect.isTrue(tabSes.dispatchEvent(UISyntheticEvent.KeyPress("Cmd+3")));
+		tabSes.sync();
+		Expect.equal(sel.value, 2, "Cmd+3 jumps to tab 3");
+		Expect.isTrue(tabSes.dispatchEvent(UISyntheticEvent.KeyPress("Cmd+1")));
+		tabSes.sync();
+		Expect.equal(sel.value, 0, "Cmd+1 jumps to tab 1");
+		Expect.isTrue(tabSes.dispatchEvent(UISyntheticEvent.KeyPress("Cmd+2")));
+		Expect.equal(customCmd2, 1, "explicit Cmd+2 command overrides tab jump");
+		Expect.equal(sel.value, 0);
+		Expect.isTrue(tabSes.dispatchEvent(UISyntheticEvent.KeyPress("Cmd+Shift+]")));
+		tabSes.sync();
+		Expect.equal(sel.value, 1, "Cmd+Shift+] cycles UI.tabs forward");
+		Expect.isTrue(tabSes.dispatchEvent(UISyntheticEvent.KeyPress("Cmd+Shift+[")));
+		tabSes.sync();
+		Expect.equal(sel.value, 0, "Cmd+Shift+[ cycles UI.tabs backward");
+	} finally {
+		tabSes.close();
+	}
+
+	// Ctrl+1..9 and Ctrl+Tab on UI.places.
+	UISession placesSes = UISession.headless(960, 400, 60.0, isApple = false);
+	try {
+		State<i64> active = State(0);
+		View places = UI.places([
+			Place("Home", IconKind.Folder, UI.label("Home")),
+			Place("Library", IconKind.Star, UI.label("Library")),
+			Place("Settings", IconKind.Settings, UI.label("Settings")),
+		], active);
+		UI.window("Places", 960, 400).body(places).mount(placesSes.host);
+		placesSes.sync();
+
+		Expect.isTrue(placesSes.dispatchEvent(UISyntheticEvent.KeyPress("Ctrl+2")));
+		placesSes.sync();
+		Expect.equal(active.value, 1, "Ctrl+2 jumps to place 2");
+		Expect.isTrue(placesSes.dispatchEvent(UISyntheticEvent.KeyPress("Ctrl+Tab")));
+		placesSes.sync();
+		Expect.equal(active.value, 2, "Ctrl+Tab cycles UI.places forward");
+		Expect.isTrue(placesSes.dispatchEvent(UISyntheticEvent.KeyPress("Ctrl+Shift+Tab")));
+		placesSes.sync();
+		Expect.equal(active.value, 1, "Ctrl+Shift+Tab cycles UI.places backward");
+	} finally {
+		placesSes.close();
+	}
+
+	// Slider Arrow / Shift+Arrow (10x) / Home / End + RTL, RangeSlider Home / End, Disclosure Right/Left, and Tree Right/Left + Range select + Select All.
+	UISession ctrlSes = UISession.headless(600, 480, 60.0, isApple = true);
+	try {
+		State<f64> gain = State(0.5);
+		State<f64> lo = State(0.2);
+		State<f64> hi = State(0.8);
+		State<bool> discOpen = State(false);
+		StateList<CraftTreeRow> treeRows = StateList<CraftTreeRow>([
+			CraftTreeRow(1, -1, "Folder"),
+			CraftTreeRow(2, 1, "Child A"),
+			CraftTreeRow(3, 1, "Child B"),
+		]);
+		Selection opened = Selection();
+		Outline<CraftTreeRow> outline = treeRows.outline((r) => r.id, (r) => r.parent, opened);
+		Handle<CraftTreeRow> rootKey = treeRows.keyAt(0);
+		Selection treeSel = Selection();
+
+		View slider = UI.slider(gain, 0.0, 1.0).id("s");
+		View rSlider = UI.range(lo, hi, 0.0, 1.0).id("rs");
+		View disc = UI.disclosure("Advanced", UI.label("Hidden"), discOpen);
+		View tree = UI.items<CraftTreeRow>(outline, (item) => UI.branch<CraftTreeRow>(outline, item, UI.label(item.value.name)), ItemLayout.Rows(28.0), selection = treeSel).height(140.0).id("tree");
+		UI.window("Controls", 600, 480).body(UI.column([slider, rSlider, disc, tree], gap = 8.0)).mount(ctrlSes.host);
+		ctrlSes.sync();
+
+		// Slider keyboard control.
+		Expect.isTrue(ctrlSes.host.setFocus(slider.handle));
+		Expect.isTrue(ctrlSes.dispatchEvent(UISyntheticEvent.KeyPress("Right")));
+		Expect.isTrue(Math.abs(gain.value - 0.51) < 0.001, f"Right steps slider by 0.01 (got {gain.value})");
+		Expect.isTrue(ctrlSes.dispatchEvent(UISyntheticEvent.KeyPress("Shift+Right")));
+		Expect.isTrue(Math.abs(gain.value - 0.61) < 0.001, f"Shift+Right steps slider by 10x (got {gain.value})");
+		Expect.isTrue(ctrlSes.dispatchEvent(UISyntheticEvent.KeyPress("Home")));
+		Expect.isTrue(Math.abs(gain.value - 0.0) < 0.001, "Home jumps slider to min");
+		Expect.isTrue(ctrlSes.dispatchEvent(UISyntheticEvent.KeyPress("End")));
+		Expect.isTrue(Math.abs(gain.value - 1.0) < 0.001, "End jumps slider to max");
+
+		// RangeSlider Home / End.
+		Expect.isTrue(ctrlSes.host.setFocus(rSlider.handle));
+		Expect.isTrue(ctrlSes.dispatchEvent(UISyntheticEvent.KeyPress("Home")));
+		Expect.isTrue(Math.abs(lo.value - 0.0) < 0.001);
+		Expect.isTrue(ctrlSes.dispatchEvent(UISyntheticEvent.KeyPress("End")));
+		Expect.isTrue(Math.abs(hi.value - 1.0) < 0.001);
+
+		// Disclosure Right expands / Left collapses.
+		Handle<View> discBtn = ctrlSes.tree.firstChildOf(ctrlSes.tree.firstChildOf(disc.handle));
+		Expect.isTrue(ctrlSes.host.setFocus(discBtn));
+		Expect.isFalse(discOpen.value);
+		Expect.isTrue(ctrlSes.dispatchEvent(UISyntheticEvent.KeyPress("Right")));
+		ctrlSes.sync();
+		Expect.isTrue(discOpen.value, "Right expands collapsed disclosure");
+		Expect.isTrue(ctrlSes.dispatchEvent(UISyntheticEvent.KeyPress("Left")));
+		ctrlSes.sync();
+		Expect.isFalse(discOpen.value, "Left collapses expanded disclosure");
+
+		// Tree Right expands / Left collapses, plus Down / Shift+Down / Cmd+A.
+		Expect.isTrue(ctrlSes.host.setFocus(tree.handle));
+		Expect.isTrue(ctrlSes.dispatchEvent(UISyntheticEvent.KeyPress("Down")));
+		ctrlSes.sync();
+		Expect.isFalse(outline.isOpen(rootKey));
+		Expect.isTrue(ctrlSes.dispatchEvent(UISyntheticEvent.KeyPress("Right")));
+		ctrlSes.sync();
+		Expect.isTrue(outline.isOpen(rootKey), "Right expands collapsed tree branch");
+		Expect.equal(outline.length, 3);
+		Expect.isTrue(ctrlSes.dispatchEvent(UISyntheticEvent.KeyPress("Shift+Down")));
+		ctrlSes.sync();
+		Expect.equal(treeSel.length, 2, "Shift+Down extends tree range selection");
+		Expect.isTrue(ctrlSes.dispatchEvent(UISyntheticEvent.KeyPress("Cmd+A")));
+		ctrlSes.sync();
+		Expect.equal(treeSel.length, 3, "Cmd+A selects all visible tree items");
+		Expect.isTrue(ctrlSes.dispatchEvent(UISyntheticEvent.KeyPress("Home")));
+		ctrlSes.sync();
+		Expect.isTrue(ctrlSes.dispatchEvent(UISyntheticEvent.KeyPress("Left")));
+		ctrlSes.sync();
+		Expect.isFalse(outline.isOpen(rootKey), "Left collapses expanded tree branch");
+	} finally {
+		ctrlSes.close();
+	}
+}

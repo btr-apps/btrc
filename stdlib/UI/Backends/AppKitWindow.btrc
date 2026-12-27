@@ -65,6 +65,15 @@ public class AppKitWindow implements IUIDrawnWindow {
 	/// What is dragged over it, or out of it.
 	AppKitDrags? drags { get; private set; } = null;
 	public bool isClosed { get; private set; } = false;
+	/// Whether this window runs under `BTRC_GUI_BACKGROUND=1`.
+	public bool isBackground { get => self.bgMode; }
+	/// Tracked native window property states (mirroring real `NSWindow` properties, safely guarded in background mode).
+	private bool fullScreenFlag = false;
+	private bool quietFlag = false;
+	private bool unifiedFlag = false;
+	private bool minimizedFlag = false;
+	private string representedPath = "";
+	private bool editedFlag = false;
 
 	private AppKitWindow(NSView window, @closes HostViewController controller, NSView rootView, bool backgroundMode) {
 		self.win = window;
@@ -371,6 +380,176 @@ public class AppKitWindow implements IUIDrawnWindow {
 			NSView_displayIfNeeded(rv);
 		}
 	}
+
+	/// Sets the native `NSWindow.contentMinSize`.
+	public void setMinSize(Size minSize) {
+		NSView? w = self.win;
+		if (self.isClosed || w == null) {
+			return;
+		}
+		if (Math.isFinite(minSize.width) && Math.isFinite(minSize.height) && minSize.width >= 0.0 && minSize.height >= 0.0) {
+			NSWindow_setContentMinSize(w, CGSize(minSize.width, minSize.height));
+		}
+	}
+
+	/// Current native `NSWindow.contentMinSize`.
+	public Size minContentSize {
+		get {
+			NSView? w = self.win;
+			if (self.isClosed || w == null) {
+				return Size();
+			}
+			CGSize s = NSWindow_contentMinSize(w);
+			return Size(s.width, s.height);
+		}
+	}
+
+	/// Whether this window is currently in full-screen mode.
+	public bool isFullScreen {
+		get {
+			NSView? w = self.win;
+			if (!self.bgMode && !self.isClosed && w != null) {
+				return (NSWindow_styleMask(w) & NSWindowStyleMaskFullScreen()) != 0;
+			}
+			return self.fullScreenFlag;
+		}
+	}
+
+	/// Toggles native macOS full-screen mode (no-op Space transition under `BTRC_GUI_BACKGROUND=1`).
+	public void setFullScreen(bool fullScreen) {
+		NSView? w = self.win;
+		self.fullScreenFlag = fullScreen;
+		if (self.isClosed || w == null || self.bgMode) {
+			return;
+		}
+		bool now = (NSWindow_styleMask(w) & NSWindowStyleMaskFullScreen()) != 0;
+		if (now != fullScreen) {
+			NSWindow_toggleFullScreen(w, null);
+		}
+	}
+
+	/// Pins this window above regular windows (`NSFloatingWindowLevel`) or restores `NSNormalWindowLevel`.
+	public void setAbove(bool isAbove) {
+		NSView? w = self.win;
+		if (self.isClosed || w == null) {
+			return;
+		}
+		NSWindow_setLevel(w, isAbove ? NSFloatingWindowLevel() : NSNormalWindowLevel());
+	}
+
+	/// Whether this window is currently at `NSFloatingWindowLevel` or higher.
+	public bool isAbove {
+		get {
+			NSView? w = self.win;
+			return !self.isClosed && w != null && NSWindow_level(w) >= NSFloatingWindowLevel();
+		}
+	}
+
+	/// Enables or disables immersive quiet mode (transparent hidden titlebar chrome).
+	public void setQuiet(bool isQuiet) {
+		self.quietFlag = isQuiet;
+		self.syncTitleBarStyle();
+	}
+
+	public bool isQuiet { get => self.quietFlag; }
+
+	/// Enables or disables unified full-bleed macOS titlebar chrome (`NSWindowStyleMaskFullSizeContentView`).
+	public void setUnifiedTitleBar(bool unified) {
+		if (self.unifiedFlag == unified) {
+			return;
+		}
+		self.unifiedFlag = unified;
+		self.syncTitleBarStyle();
+	}
+
+	private void syncTitleBarStyle() {
+		NSView? w = self.win;
+		if (self.isClosed || w == null) {
+			return;
+		}
+		bool fullBleed = self.unifiedFlag || self.quietFlag;
+		u64 mask = NSWindow_styleMask(w);
+		u64 next = fullBleed ? (mask | NSWindowStyleMaskFullSizeContentView()) : (mask & ~NSWindowStyleMaskFullSizeContentView());
+		if (next != mask) {
+			NSWindow_setStyleMask(w, next);
+		}
+		NSWindow_setTitlebarAppearsTransparent(w, fullBleed);
+		NSWindow_setTitleVisibility(w, fullBleed ? NSWindowTitleHidden() : NSWindowTitleVisible());
+	}
+
+	/// Automatic top clearance for traffic lights / unified titlebar when `TitleBar.None` full-bleed chrome is active, else empty.
+	public Insets chromeClearance {
+		get {
+			NSView? w = self.win;
+			if (!self.unifiedFlag || self.isClosed || w == null) {
+				return Insets();
+			}
+			CGRect winRect = NSWindow_frame(w);
+			CGRect layoutRect = NSWindow_contentLayoutRect(w);
+			f64 topBar = Math.max(0.0, winRect.size.height - layoutRect.size.height);
+			return Insets(0.0, topBar > 0.0 ? topBar : 28.0, 0.0, 0.0);
+		}
+	}
+
+	/// Excludes this window from screenshots and screen recordings (`NSWindowSharingNone`) or restores sharing.
+	public void setPrivate(bool isPrivate) {
+		NSView? w = self.win;
+		if (self.isClosed || w == null) {
+			return;
+		}
+		NSWindow_setSharingType(w, isPrivate ? NSWindowSharingNone() : NSWindowSharingReadOnly());
+	}
+
+	/// Whether `NSWindow.sharingType` is currently `NSWindowSharingNone`.
+	public bool isPrivate {
+		get {
+			NSView? w = self.win;
+			return !self.isClosed && w != null && NSWindow_sharingType(w) == NSWindowSharingNone();
+		}
+	}
+
+	/// Sets native `NSWindow.representedURL` and `NSWindow.documentEdited` proxy metadata.
+	public void setRepresentedFile(string path, bool isEdited) {
+		NSView? w = self.win;
+		self.representedPath = path;
+		self.editedFlag = isEdited;
+		if (self.isClosed || w == null) {
+			return;
+		}
+		NSURL? url = path.isEmpty ? null : NSURL_fileURLWithPath_isDirectory(makeAppKitString(path), false);
+		NSWindow_setRepresentedURL(w, url);
+		NSWindow_setDocumentEdited(w, isEdited);
+	}
+
+	public string representedFile {
+		get {
+			NSView? w = self.win;
+			if (self.isClosed || w == null) {
+				return self.representedPath;
+			}
+			NSURL? url = NSWindow_representedURL(w);
+			return url != null ? appKitText(NSURL_path(url)) : "";
+		}
+	}
+
+	public bool isDocumentEdited {
+		get {
+			NSView? w = self.win;
+			return !self.isClosed && w != null ? NSWindow_isDocumentEdited(w) : self.editedFlag;
+		}
+	}
+
+	/// Minimizes this window (`performMiniaturize:`, safely skipped under `BTRC_GUI_BACKGROUND=1`).
+	public void minimize() {
+		NSView? w = self.win;
+		self.minimizedFlag = true;
+		if (self.isClosed || w == null || self.bgMode) {
+			return;
+		}
+		NSWindow_performMiniaturize(w, null);
+	}
+
+	public bool isMinimized { get => self.minimizedFlag; }
 
 	@closes @noThrow public void close() {
 		if (self.isClosed) {

@@ -15,7 +15,7 @@ import Library.UI.MaterialCatalog;
 import Library.UI.RawAppKit;
 import Library.UI.Services.{AppKitServices, Links, Menu};
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{CanvasParts, ControlHost, FieldParts, NodeMenu, OptionParts, TextParts, ValueText, ViewTree};
+import Library.UI.Tree.{CanvasParts, ControlHost, FieldParts, NodeExtras, NodeMenu, OptionParts, TextParts, ValueText, ViewTree};
 import Library.UI.View.View;
 
 const i64 APPKIT_POLICY_REGULAR = 0;
@@ -119,12 +119,12 @@ CGColor? cgColorOf(Color color) {
 
 /// Whether `kind` uses AppKit `NSControl` target-action callbacks (`BtrcUiActionTarget`).
 @inline @realtime bool isInteractiveAppKitControl(ControlKind kind) {
-	return kind == ControlKind.Button || kind == ControlKind.Disclosure || kind == ControlKind.Switch || kind == ControlKind.Slider || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl || isFieldOfAppKit(kind);
+	return kind == ControlKind.Button || kind == ControlKind.Disclosure || kind == ControlKind.Switch || kind == ControlKind.Slider || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl || kind == ControlKind.DateField || kind == ControlKind.ColorField || isFieldOfAppKit(kind);
 }
 
-/// Whether `kind` is a field of one line, an `NSTextField`.
+/// Whether `kind` is a single-line `NSTextField` peer directly owned by `AppKitBackend`.
 @inline @realtime bool isFieldOfAppKit(ControlKind kind) {
-	return controlIsTyped(kind) && kind != ControlKind.TextArea;
+	return kind == ControlKind.TextField || kind == ControlKind.SearchField || kind == ControlKind.PasswordField;
 }
 
 /// Whether `kind` inherits `NSControl.enabled`.
@@ -253,10 +253,12 @@ NSView? makeNativeControlView(ControlKind kind, NSView? windowRoot) {
 			return sv;
 		case ControlKind.Grid, ControlKind.Form, ControlKind.Section, ControlKind.Row, ControlKind.Pages, ControlKind.Places, ControlKind.Notice:
 			return makeFlippedView("BtrcUiFlippedView");
-		case ControlKind.Surface, ControlKind.Toolbar, ControlKind.Popover, ControlKind.Dialog:
+		case ControlKind.Surface, ControlKind.Popover, ControlKind.Dialog:
 			if (hasAppKitGlass()) {
 				return NSGlassEffectView_new();
 			}
+			return makeFlippedView("BtrcUiFlippedVisualEffectView");
+		case ControlKind.Toolbar:
 			return makeFlippedView("BtrcUiFlippedVisualEffectView");
 		case ControlKind.Label:
 			return makeLabel();
@@ -271,8 +273,21 @@ NSView? makeNativeControlView(ControlKind kind, NSView? windowRoot) {
 			return triangle;
 		case ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField:
 			return makeAppKitField(kind);
-		case ControlKind.NumberField, ControlKind.DateField, ControlKind.ColorField:
-			return makeAppKitField(ControlKind.TextField);
+		case ControlKind.NumberField:
+			return makeFlippedView("BtrcUiFlippedView");
+		case ControlKind.DateField:
+			NSView? dp = NSDatePicker_new();
+			if (dp != null) {
+				NSDatePicker_setDatePickerStyle(dp, NSDatePickerStyleTextFieldAndStepper());
+				NSDatePicker_setDatePickerElements(dp, NSDatePickerElementFlagYearMonthDay());
+			}
+			return dp;
+		case ControlKind.ColorField:
+			NSView? cw = NSColorWell_new();
+			if (cw != null && respondsTo(cw, "setColorWellStyle:")) {
+				NSColorWell_setColorWellStyle(cw, NSColorWellStyleMinimal());
+			}
+			return cw;
 		case ControlKind.TextArea:
 			return makeAppKitArea();
 		case ControlKind.Slider, ControlKind.RangeSlider:
@@ -358,8 +373,57 @@ NSColor? textColorOf(ViewTree tree, Handle<View> node, AppKitColors colors) {
 	return color != null ? color : nsColorOf(own || colors.colorOf(ink || Ink.TextPrimary));
 }
 
-/// Applies dirty visual, value, selection, icon, layer, and image properties onto native AppKit view `v`.
-void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind, NSView v, u64 dirtyMask, AppKitColors colors, NSView? content = null, Rect? knownFrame = null) {
+/// Sets a button's attributed title with explicit foreground color and font (e.g. `Ink.AccentForeground` on a tinted button).
+void applyButtonForeground(NSView button, string title, NSColor? color, NSFont? font) {
+	if (title.isEmpty || color == null) {
+		return;
+	}
+	NSMutableDictionary? base = NSDictionary_dictionaryWithObject_forKey(color, NSForegroundColorAttributeName());
+	NSMutableDictionary? attrs = base != null ? NSMutableDictionary_dictionaryWithDictionary(base) : null;
+	if (attrs == null) {
+		return;
+	}
+	if (font != null) {
+		NSMutableDictionary_setObject_forKey(attrs, font, NSFontAttributeName());
+	}
+	NSAttributedString? empty = NSAttributedString_alloc();
+	NSAttributedString? styled = empty != null ? NSAttributedString_initWithString_attributes(empty, makeAppKitString(title), attrs) : null;
+	if (styled != null) {
+		NSButton_setAttributedTitle(button, styled);
+	}
+}
+
+/// Applies `mat` to a non-glass `NSVisualEffectView` (pre-macOS 26 or full-width `Toolbar`), with reduced-transparency fallback.
+void applyVisualEffectMaterial(NSView v, ControlKind kind, MaterialKind mat, AppKitColors colors, bool lessTransparency, bool moreContrast, bool hasExplicitBackground) {
+	bool opaque = lessTransparency || moreContrast || mat == MaterialKind.None;
+	var (material, blending) = visualEffect(mat);
+	NSVisualEffectView_setMaterial(v, material);
+	NSVisualEffectView_setBlendingMode(v, blending);
+	NSVisualEffectView_setState(v, opaque ? 0 : APPKIT_VE_STATE_ACTIVE);
+	if (!hasExplicitBackground) {
+		NSView_setWantsLayer(v, true);
+		CALayer? layer = NSView_layer(v);
+		if (layer != null) {
+			if (opaque) {
+				Color fill = colors.colorOf(mat == MaterialKind.Sidebar || mat == MaterialKind.Toolbar ? Ink.Surface : Ink.Elevated);
+				CALayer_setBackgroundColor(layer, cgColorOf(fill));
+				if (moreContrast || kind == ControlKind.Dialog || kind == ControlKind.Popover) {
+					CALayer_setBorderColor(layer, cgColorOf(colors.colorOf(Ink.Border)));
+					CALayer_setBorderWidth(layer, moreContrast ? 1.5 : 1.0);
+				} else {
+					CALayer_setBorderWidth(layer, 0.0);
+				}
+			} else {
+				CALayer_setBackgroundColor(layer, null);
+				CALayer_setBorderWidth(layer, 0.0);
+			}
+		}
+	}
+	applyGlassElevation(kind, v);
+}
+
+/// Applies dirty visual, value, selection, icon, layer, tooltip, and image properties onto native AppKit view `v`.
+void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind, NSView v, u64 dirtyMask, AppKitColors colors, NSView? content = null, Rect? knownFrame = null, bool lessTransparency = false, bool moreContrast = false, bool boldText = false) {
 	if ((dirtyMask & PROP_BIT_VISIBLE) != 0) {
 		bool hidden = !tree.isVisible(handle);
 		NSView_setHidden(v, hidden);
@@ -497,12 +561,20 @@ void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind
 				NSSegmentedControl_setSelectedSegment(v, sel);
 			}
 		}
+	} else if (kind == ControlKind.DateField) {
+		if ((dirtyMask & (PROP_BIT_VALUE | PROP_BIT_TEXT)) != 0) {
+			syncDatePicker(tree, handle, v);
+		}
+	} else if (kind == ControlKind.ColorField) {
+		if ((dirtyMask & (PROP_BIT_VALUE | PROP_BIT_BACKGROUND)) != 0) {
+			syncColorWell(tree, handle, v);
+		}
 	}
 	if (kind == ControlKind.SearchField && (dirtyMask & PROP_BIT_LAYOUT) != 0) {
 		applyGlassSearchField(v, tree.storage.prefH[tree.requireSlot(handle)]);
 	}
-	if ((dirtyMask & PROP_BIT_FONT) != 0 && (kind == ControlKind.Label || kind == ControlKind.Button || isFieldOfAppKit(kind) || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl)) {
-		NSFont? font = appKitFontOf(tree.fontOf(handle));
+	if ((dirtyMask & PROP_BIT_FONT) != 0 && (kind == ControlKind.Label || kind == ControlKind.Button || isFieldOfAppKit(kind) || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl || kind == ControlKind.DateField)) {
+		NSFont? font = appKitFontOf(tree.fontOf(handle), boldText);
 		if (font != null) {
 			NSControl_setFont(v, font);
 		}
@@ -543,6 +615,13 @@ void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind
 			NSTextField_setTextColor(v, color);
 		}
 	}
+	if ((dirtyMask & (PROP_BIT_FOREGROUND | PROP_BIT_BACKGROUND | PROP_BIT_TITLE | PROP_BIT_FONT)) != 0 && kind == ControlKind.Button && addressOf(tree, handle).isEmpty && (tree.foregroundOf(handle) != null || tree.foregroundInkOf(handle) != null)) {
+		Color? ownFg = tree.foregroundOf(handle);
+		Ink? fgInk = tree.foregroundInkOf(handle);
+		NSColor? fg = tree.backgroundOf(handle) != null ? nsColorOf(ownFg || colors.colorOf(fgInk || Ink.AccentForeground)) : textColorOf(tree, handle, colors);
+		NSButton_setContentTintColor(v, fg);
+		applyButtonForeground(v, tree.titleOf(handle), fg, appKitFontOf(tree.fontOf(handle), boldText));
+	}
 	if ((dirtyMask & (PROP_BIT_BACKGROUND | PROP_BIT_CORNER_RADIUS | PROP_BIT_BORDER_WIDTH | PROP_BIT_BORDER_COLOR)) != 0) {
 		Color? bg = tree.backgroundOf(handle);
 		Color? border = tree.borderColorOf(handle);
@@ -552,12 +631,16 @@ void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind
 		if (isGlassView(kind)) {
 			NSGlassEffectView_setCornerRadius(v, radius);
 		}
+		if (kind == ControlKind.Button && addressOf(tree, handle).isEmpty && (dirtyMask & PROP_BIT_BACKGROUND) != 0) {
+			NSButton_setBezelColor(v, bg != null ? nsColorOf(bg) : null);
+		}
 		if (bg != null || border != null || (!isGlassView(kind) && radius > 0.0)) {
 			NSView_setWantsLayer(v, true);
 			CALayer? layer = NSView_layer(v);
 			if (layer != null) {
-				CALayer_setCornerRadius(layer, radius);
-				if (radius > 0.0) {
+				f64 effectiveRadius = kind == ControlKind.Button && bg != null && radius <= 0.0 ? 6.0 : radius;
+				CALayer_setCornerRadius(layer, effectiveRadius);
+				if (effectiveRadius > 0.0) {
 					CALayer_setMasksToBounds(layer, true);
 				}
 				if (bg != null) {
@@ -570,7 +653,7 @@ void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind
 			}
 		}
 	}
-	if ((dirtyMask & (PROP_BIT_ICON | PROP_BIT_TITLE | PROP_BIT_ARIA_LABEL)) != 0 && (kind == ControlKind.Button || kind == ControlKind.Image)) {
+	if ((dirtyMask & (PROP_BIT_ICON | PROP_BIT_TITLE | PROP_BIT_ARIA_LABEL | PROP_BIT_HINT)) != 0 && (kind == ControlKind.Button || kind == ControlKind.Image)) {
 		IconKind ic = tree.iconOf(handle);
 		if (ic != IconKind.None) {
 			NSImage? sym = NSImage_imageWithSystemSymbolName_accessibilityDescription(makeAppKitString(iconSfSymbol(ic)), null);
@@ -581,7 +664,8 @@ void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind
 				if (isIconOnly) {
 					NSButton_setBezelStyle(v, NSBezelStyleCircular());
 					NSControl_setControlSize(v, NSControlSizeLarge());
-					string spoken = tree.ariaLabelOf(handle);
+					string explicitTip = hintOf(tree, handle);
+					string spoken = !explicitTip.isEmpty ? explicitTip : tree.ariaLabelOf(handle);
 					NSView_setToolTip(v, spoken.isEmpty ? null : makeAppKitString(spoken));
 				}
 			} else if (tree.imageOf(handle) == null) {
@@ -589,6 +673,14 @@ void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind
 			}
 		} else if (kind == ControlKind.Button && !opensMenu(tree, handle)) {
 			NSButton_setImage(v, null);
+		}
+	}
+	if ((dirtyMask & PROP_BIT_HINT) != 0) {
+		string tip = hintOf(tree, handle);
+		if (!tip.isEmpty) {
+			NSView_setToolTip(v, makeAppKitString(tip));
+		} else if (!(kind == ControlKind.Button && tree.iconOf(handle) != IconKind.None && tree.titleOf(handle).isEmpty)) {
+			NSView_setToolTip(v, null);
 		}
 	}
 	if ((dirtyMask & PROP_BIT_IMAGE) != 0 && kind == ControlKind.Image) {
@@ -599,12 +691,9 @@ void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind
 	if ((dirtyMask & PROP_BIT_MATERIAL) != 0 && (kind == ControlKind.Surface || kind == ControlKind.Toolbar || kind == ControlKind.Popover || kind == ControlKind.Dialog)) {
 		MaterialKind mat = tree.materialOf(handle);
 		if (isGlassView(kind)) {
-			applyGlassMaterial(v, mat);
+			applyGlassMaterial(v, mat, colors, lessTransparency, moreContrast, content, kind, tree.backgroundOf(handle) != null, tree.cornerRadiusOf(handle));
 		} else {
-			var (material, blending) = visualEffect(mat);
-			NSVisualEffectView_setMaterial(v, material);
-			NSVisualEffectView_setBlendingMode(v, blending);
-			NSVisualEffectView_setState(v, APPKIT_VE_STATE_ACTIVE);
+			applyVisualEffectMaterial(v, kind, mat, colors, lessTransparency, moreContrast, tree.backgroundOf(handle) != null);
 		}
 	}
 }

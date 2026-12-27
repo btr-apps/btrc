@@ -1,12 +1,15 @@
 //! AppKitPeers: what `AppKitBackend` keeps for each node.
 
+import Library.Commands.{Command, Commands};
 import Library.Core.Collections.{Handle, HandleMap};
 import Library.Geometry.{Point, Rect};
-import Library.UI.Backends.{AppKitControls, AppKitDrawing, AppKitForm, AppKitLook};
+import Library.Image.Color;
+import Library.UI.Backends.{AppKitAreas, AppKitControls, AppKitDrawing, AppKitFields, AppKitForm, AppKitGlass, AppKitLook, AppKitWindow};
 import Library.UI.ControlCatalog;
 import Library.UI.RawAppKit;
 import Library.UI.Services.Menu;
-import Library.UI.Tree.ViewTree;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.{ControlHost, ViewTree};
 import Library.UI.View.View;
 import Library.UI.Virtual.{ScrollAxis, ViewportMode};
 
@@ -80,10 +83,12 @@ struct NodePeer {
 	const PictureLayer? picture;
 	/// What is around it as a part of a form.
 	const FormPart? part;
+	/// Native `NSTextField` + `NSStepper` composite peer for `ControlKind.NumberField`, or null.
+	const NumberPeer? number;
 	/// What a right click on it opens.
 	const KeptMenu? menu;
 
-	@noThrow NodePeer(ControlKind kind, NSView view, ActionTarget? target, ScrollPeer? scroll, CanvasPeer? canvas = null, PictureLayer? picture = null, KeptMenu? menu = null, FormPart? part = null, NSView? content = null) {
+	@noThrow NodePeer(ControlKind kind, NSView view, ActionTarget? target, ScrollPeer? scroll, CanvasPeer? canvas = null, PictureLayer? picture = null, KeptMenu? menu = null, FormPart? part = null, NSView? content = null, NumberPeer? number = null) {
 		self.kind = kind;
 		self.view = view;
 		self.content = content;
@@ -93,22 +98,24 @@ struct NodePeer {
 		self.picture = picture;
 		self.menu = menu;
 		self.part = part;
+		self.number = number;
 	}
 
 	/// The same peer with another menu, or with none.
 	@noThrow NodePeer withMenu(KeptMenu? menu) {
-		return NodePeer(self.kind, self.view, self.target, self.scroll, self.canvas, self.picture, menu, self.part, self.content);
+		return NodePeer(self.kind, self.view, self.target, self.scroll, self.canvas, self.picture, menu, self.part, self.content, self.number);
 	}
 
 	/// The same peer for a control in a row of a form, with what it has around it there.
 	@noThrow NodePeer withPart(FormPart part) {
-		return NodePeer(self.kind, self.view, self.target, self.scroll, self.canvas, self.picture, self.menu, part, self.content);
+		return NodePeer(self.kind, self.view, self.target, self.scroll, self.canvas, self.picture, self.menu, part, self.content, self.number);
 	}
 
 	/// Takes the view out of its parent, and closes what it calls and its menu.
 	void end() {
 		self.menu.menu?.close();
 		self.part?.end();
+		self.number?.end();
 		self.canvas?.close();
 		ActionTarget? called = self.target;
 		if (called != null) {
@@ -143,6 +150,196 @@ struct NodePlace {
 		self.rect = rect;
 		self.frame = frame;
 		self.shift = shift;
+	}
+}
+
+/// Removes `child` from `parent`'s scroll child list if `parent` is a scroll view.
+void removeScrollChildIn(HandleMap<View, NodePeer> peers, Handle<View> parent, Handle<View> child) {
+	ScrollPeer? scroll = peers[parent].scroll;
+	if (scroll == null) {
+		return;
+	}
+	for (i64 i = 0; i < scroll.children.length; i += 1) {
+		if (scroll.children[i] == child) {
+			scroll.children.removeAt(i);
+			return;
+		}
+	}
+}
+
+/// Refreshes colors, glass/reduced-transparency surfaces, and form parts across all live peers.
+void refreshPeerColors(HandleMap<View, NodePeer> peers, AppKitColors colors, ViewTree? tree, bool lessTransparency, bool moreContrast) {
+	for (i64 slot = 0; slot < peers.slotCount; slot += 1) {
+		Handle<View> node = peers.handleAt(slot);
+		NodePeer? peer = node.isNone ? null : peers[node];
+		if (peer == null) {
+			continue;
+		}
+		peer.canvas?.redraw();
+		peer.part?.show(colors);
+		if (tree != null && tree.isValid(node)) {
+			if (isGlassView(peer.kind)) {
+				applyGlassMaterial(peer.view, tree.materialOf(node), colors, lessTransparency, moreContrast, peer.content, peer.kind, tree.backgroundOf(node) != null, tree.cornerRadiusOf(node));
+			} else if (peer.kind == ControlKind.Surface || peer.kind == ControlKind.Toolbar || peer.kind == ControlKind.Popover || peer.kind == ControlKind.Dialog) {
+				applyVisualEffectMaterial(peer.view, peer.kind, tree.materialOf(node), colors, lessTransparency, moreContrast, tree.backgroundOf(node) != null);
+			}
+		}
+		if (peer.kind == ControlKind.SearchField) {
+			NSAppearanceCustomization_setAppearance(peer.view, appearanceForTheme(colors.currentMode));
+		}
+		if (isInteractiveAppKitControl(peer.kind)) {
+			NSView_setNeedsDisplay(peer.view, true);
+		}
+	}
+}
+
+/// Applies app theme canvas color to `window` and accent color to every live control peer.
+void paintThemePeers(AppKitWindow? window, HandleMap<View, NodePeer> peers, AppKitColors colors) {
+	if (window != null && !window.isClosed) {
+		window.paint(colors.ownOf(Ink.Canvas));
+	}
+	Color? accent = colors.ownOf(Ink.Accent);
+	for peer in peers.slots {
+		if (peer != null) {
+			tintControl(peer.kind, peer.view, accent);
+		}
+	}
+}
+
+/// Rescales every live picture and canvas peer after a backing-scale override change.
+void rescalePicturePeers(HandleMap<View, NodePeer> peers, HandleMap<View, NodePlace> places, f64 scale) {
+	for (i64 slot = 0; slot < peers.slotCount; slot += 1) {
+		Handle<View> node = peers.handleAt(slot);
+		NodePeer? peer = node.isNone ? null : peers[node];
+		PictureLayer? picture = peer.picture;
+		if (peer != null && picture != null) {
+			NodePlace? place = places[node];
+			picture.place(place.rect.size || Size(), scale);
+			peer.canvas?.setScale(scale);
+		}
+	}
+}
+
+/// Computes the window-space origin of child views placed inside `parent`.
+Point originInPeer(HandleMap<View, NodePeer> peers, HandleMap<View, NodePlace> places, Handle<View> parent) {
+	NodePlace? place = places[parent];
+	Rect rect = place.rect || Rect(0.0, 0.0, 0.0, 0.0);
+	ScrollPeer? scroll = peers[parent].scroll;
+	return scroll == null ? Point(rect.x, rect.y) : Point(rect.x - (scroll.across.shown - scroll.across.start), rect.y - (scroll.down.shown - scroll.down.start));
+}
+
+/// Updates a picture/canvas peer inside a `CATransaction` with implicit animations disabled.
+void syncPicturePeer(NodePeer peer, ViewTree tree, Handle<View> handle, Size size, f64 scale) {
+	PictureLayer? picture = peer.picture;
+	if (picture == null) {
+		return;
+	}
+	CATransaction_begin();
+	CATransaction_setDisableActions(true);
+	try {
+		picture.show(tree.imageOf(handle), tree.imageFitOf(handle));
+		picture.place(size, scale);
+		peer.canvas?.show(tree.drawingOf(handle), scale);
+	} finally {
+		CATransaction_commit();
+	}
+}
+
+/// Computes the effective backing scale factor from an explicit override or live window.
+f64 resolveBackingScale(f64? scaleOverride, AppKitWindow? window) {
+	if (scaleOverride != null) {
+		return scaleOverride;
+	}
+	if (window != null && !window.isClosed) {
+		f64 ws = window.backingScaleFactor;
+		if (Math.isFinite(ws) && ws > 0.0) {
+			return ws;
+		}
+	}
+	return 1.0;
+}
+
+/// Replaces the context menu on `handle`'s peer and returns whether `handle` is a `Label` needing relayout.
+bool replacePeerMenu(HandleMap<View, NodePeer> peers, AppKitWindow? hostWindow, Handle<View> handle, @ui Function<Vector<Command>(Point?)>? shown, Commands commands) {
+	NodePeer? peer = peers[handle];
+	if (peer == null) {
+		return false;
+	}
+	KeptMenu? made = null;
+	if (shown != null) {
+		@ui Function<Vector<Command>(Point?)> asked = shown;
+		made = KeptMenu(Menu("", [], commands, () => asked(hostWindow.clickedPoint)));
+	}
+	try {
+		peers[handle] = peer.withMenu(made);
+	} catch (IError error) {
+		made.menu?.close();
+		throw error;
+	}
+	showMenu(peer.view, made);
+	peer.menu.menu?.close();
+	return peer.kind == ControlKind.Label;
+}
+
+/// Attaches `child`'s AppKit view beneath `parent`'s view (or scroll document / glass content) and applies form-row chrome.
+void attachPeerChild(HandleMap<View, NodePeer> peers, HandleMap<View, NodePlace> places, AppKitColors colors, Handle<View> parent, Handle<View> child) {
+	NodePeer? above = peers[parent];
+	NodePeer? below = peers[child];
+	if (above == null || below == null) {
+		return;
+	}
+	places[child] = NodePlace(parent, places[child].rect);
+	ScrollPeer? scroll = above.scroll;
+	if (scroll != null) {
+		scroll.children.push(child);
+	}
+	if (above.kind == ControlKind.Row) {
+		FormPart? part = below.part == null ? FormPart.inRow(below.view, below.kind) : null;
+		if (part != null) {
+			part.show(colors);
+			peers[child] = below.withPart(part);
+		}
+	}
+	NSView_addSubview(scroll != null ? scroll.document : above.content != null ? above.content : above.view, below.view);
+}
+
+/// Syncs live typed text from `handle`'s AppKit peer (text field, text area, or `NumberPeer`) into `host`.
+void syncTypingInPeer(HandleMap<View, NodePeer> peers, AppKitAreas areas, AppKitWindow? window, ControlHost? host, Handle<View> handle, bool isEnd) {
+	NodePeer? peer = peers[handle];
+	NSView? field = peer != null && peer.number != null ? peer.number.field : peer.view;
+	if (host == null || field == null || !host.tree.isValid(handle)) {
+		return;
+	}
+	AppKitArea? area = areas.of(handle);
+	area?.showHint();
+	NSView? editor = window != null && !window.isClosed ? window.editor : null;
+	if (!isEnd && editor != null && NSTextInputClient_hasMarkedText(editor)) {
+		return;
+	}
+	takeText(host, handle, field, area);
+	if (isEnd && host.editedNode == handle) {
+		host.endTextEditing();
+	}
+}
+
+/// Removes a destroyed node's scroll registration, parent link, and native AppKit peer.
+void releasePeerRecord(HandleMap<View, NodePeer> peers, HandleMap<View, NodePlace> places, Vector<Handle<View>> scrollers, AppKitWindow? hostWindow, Handle<View> handle) {
+	NodePeer? peer = peers.remove(handle);
+	NodePlace? place = places.remove(handle);
+	ScrollPeer? scroll = peer.scroll;
+	if (scroll != null) {
+		hostWindow?.watchScrolls(scroll.clip, false);
+		for (i64 i = scrollers.length - 1; i >= 0; i -= 1) {
+			if (scrollers[i] == handle) {
+				scrollers.removeAt(i);
+			}
+		}
+	}
+	if (place != null) {
+		removeScrollChildIn(peers, place.parent, handle);
+	}
+	if (peer != null) {
+		peer.end();
 	}
 }
 

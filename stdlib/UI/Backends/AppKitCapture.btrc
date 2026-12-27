@@ -79,12 +79,35 @@ void captureNativeView(NSView rootView, f64 logW, f64 logH, f64 backingScale, CG
 	bool drewGlass = false;
 	if (hasGlass) {
 		CGRect bounds = CGRect(CGPoint(0.0, 0.0), CGSize(logW, logH));
-		NSImageRep? rep = NSView_bitmapImageRepForCachingDisplayInRect(rootView, bounds);
+		NSAppearance? eff = NSAppearanceCustomization_effectiveAppearance(rootView);
+		NSImageRep? rep = null;
+		if (eff != null) {
+			UIWithAppearance drawInAppearance = UIWithAppearance(() => {
+				try {
+					NSImageRep? drawn = NSView_bitmapImageRepForCachingDisplayInRect(rootView, bounds);
+					if (drawn != null) {
+						NSView_cacheDisplayInRect_toBitmapImageRep(rootView, bounds, drawn);
+						rep = drawn;
+					}
+				} catch (IError ignored) {}
+			});
+			try {
+				NSAppearance_performAsCurrentDrawingAppearance(eff, drawInAppearance);
+			} finally {
+				drawInAppearance.close();
+			}
+		} else {
+			NSImageRep? drawn = NSView_bitmapImageRepForCachingDisplayInRect(rootView, bounds);
+			if (drawn != null) {
+				NSView_cacheDisplayInRect_toBitmapImageRep(rootView, bounds, drawn);
+				rep = drawn;
+			}
+		}
+		NSImageRep? finalRep = rep;
 		NSImage? empty = NSImage_alloc();
 		NSImage? img = empty != null ? NSImage_initWithSize(empty, bounds.size) : null;
-		if (rep != null && img != null) {
-			NSView_cacheDisplayInRect_toBitmapImageRep(rootView, bounds, rep);
-			NSImage_addRepresentation(img, rep);
+		if (finalRep != null && img != null) {
+			NSImage_addRepresentation(img, finalRep);
 			CGImage? cg = NSImage_CGImageForProposedRect_context_hints(img, null, null, null);
 			if (cg != null) {
 				CGContextDrawImage(context, CGRect(CGPoint(0.0, 0.0), CGSize(f64(width), f64(height))), cg);

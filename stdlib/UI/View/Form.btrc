@@ -181,6 +181,9 @@ View sectionOf(string title, Vector<View> views) {
 /// The row of `view`, with its label at the start and `view` at the end. In a row that is too narrow for both the label stands above
 /// `view`, but a switch stays beside it. If `view` has an inline `wrong` validation message, it appears right below `view`.
 View rowOf(View view) {
+	if (view.tag == "ui.divider" && view.caption.isEmpty) {
+		return view;
+	}
 	string label = view.caption;
 	bool isButton = view.kind == ControlKind.Button && label.isEmpty;
 	bool stacks = !label.isEmpty && view.kind != ControlKind.Switch;

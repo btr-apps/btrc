@@ -275,6 +275,9 @@ public struct KeyChord {
 		}
 	}
 
+	/// Whether this chord's key is an ASCII digit `'1'` through `'9'` (for `Primary+1..9` tab/place jumping).
+	@inline @realtime bool isDigit1To9 { get => self.name.high == 0 && self.name.low >= u64('1') && self.name.low <= u64('9'); }
+
 	/// Whether this chord matches `other` after resolving `Primary+` for `isApple`.
 	@inline @realtime public bool matches(KeyChord other, bool isApple) {
 		return self.name == other.name && self.heldOn(isApple) == other.heldOn(isApple);
@@ -347,6 +350,10 @@ public enum KeyDispatchOutcome : u8 {
 	NextTab = 17,
 	Refresh = 18,
 	OpenSettings = 19,
+	Find = 20,
+	FindNext = 21,
+	FindPrev = 22,
+	SelectSlot = 23,
 }
 
 /// Keyboard shortcut registry that runs commands and moves the focus.
@@ -397,6 +404,9 @@ public class Keymap {
 	private KeyChord ctrlNextTabChord;
 	private KeyChord f5Chord;
 	private KeyChord ctrlRChord;
+	private KeyChord findChord;
+	private KeyChord findNextChord;
+	private KeyChord findPrevChord;
 
 	/// Creates a `Keymap` with standard `Primary+Z`, `Primary+Shift+Z`, `Tab`, `Shift+Tab`, `F6`, `Shift+F6`, `Escape`, `Space`, `Return`, and platform window/tab/navigation defaults.
 	public Keymap() {
@@ -432,6 +442,9 @@ public class Keymap {
 		self.ctrlNextTabChord = KeyChord(KeyName.of("tab"), ctrl = true);
 		self.f5Chord = KeyChord(KeyName.of("f5"));
 		self.ctrlRChord = KeyChord(KeyName.of("r"), ctrl = true);
+		self.findChord = KeyChord(KeyName.of("f"), primary = true);
+		self.findNextChord = KeyChord(KeyName.of("g"), primary = true);
+		self.findPrevChord = KeyChord(KeyName.of("g"), primary = true, shift = true);
 	}
 
 	/// Reactive revision incremented on every bind, unbind, rebind, or reset.
@@ -643,6 +656,20 @@ public class Keymap {
 			}
 			if (!isApple && (incoming.matches(self.f5Chord, isApple) || incoming.matches(self.ctrlRChord, isApple))) {
 				return KeyDispatchOutcome.Refresh;
+			}
+			if (incoming.matches(self.findChord, isApple)) {
+				return KeyDispatchOutcome.Find;
+			}
+			if (incoming.matches(self.findPrevChord, isApple)) {
+				return KeyDispatchOutcome.FindPrev;
+			}
+			if (incoming.matches(self.findNextChord, isApple)) {
+				return KeyDispatchOutcome.FindNext;
+			}
+			HeldKeys held = incoming.held(isApple);
+			bool primaryOnly = isApple ? (held == HeldKeys(meta = true)) : (held == HeldKeys(ctrl = true));
+			if (primaryOnly && incoming.isDigit1To9) {
+				return KeyDispatchOutcome.SelectSlot;
 			}
 		}
 		if (incoming.matches(self.spaceChord, isApple) || incoming.matches(self.returnChord, isApple) || incoming.matches(self.enterChord, isApple)) {

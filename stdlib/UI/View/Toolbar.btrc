@@ -5,13 +5,16 @@ import Library.Core.Collections.Handle;
 import Library.Core.Concurrency.{MainQueue, MainReceivers};
 import Library.Core.Reactive.State;
 import Library.Geometry.Rect;
-import Library.UI.{ControlCatalog, IconCatalog, MaterialCatalog};
+import Library.UI.Backends.UIBackend;
+import Library.UI.{ControlCatalog, IconCatalog, MaterialCatalog, ThemeCatalog};
 import Library.UI.Layout.LayoutAlign;
-import Library.UI.Tree.{ControlHost, LookParts};
-import Library.UI.View.{UI, View};
+import Library.UI.Tree.{ControlHost, LookParts, NodeStorage};
+import Library.UI.View.{Axis, UI, View};
 
 /// Minimum room reserved for the overflow menu button when items do not fit.
 const f64 OVERFLOW_BUTTON_WIDTH = 36.0;
+/// Leading clearance for macOS window traffic lights when a toolbar sits inside unified full-bleed chrome (`TitleBar.None`).
+const f64 MACOS_TRAFFIC_LIGHT_LEAD = 78.0;
 
 /// Stored toolbar customization for one customizable toolbar `id`.
 public class ToolbarCustomization {
@@ -210,6 +213,17 @@ View buildToolbar(Vector<View> tools, string customId = "") {
 		live.tree.setMaterial(node, MaterialKind.Toolbar);
 		leaveGap(live, node, null);
 		leaveRoom(live, node, null);
+		live.bind(node, (bound) => {
+			Handle<View> root = bound.root;
+			if (bound.backend.backendKind == UIBackendKind.AppKit && !root.isNone && bound.tree.isValid(root)) {
+				i64 rootSlot = bound.tree.requireSlot(root);
+				bool isUnified = (bound.tree.storage.flags[rootSlot] & NODE_FLAG_TITLE_BAR) == 2 * NODE_FLAG_SMALL_TITLE;
+				if (isUnified) {
+					Insets room = bound.look.view.toolbarInsets;
+					bound.tree.setPadding(node, Math.max(room.left, MACOS_TRAFFIC_LIGHT_LEAD), room.top, room.right, room.bottom);
+				}
+			}
+		});
 		live.onSolved(node, () => {
 			ControlHost? h = @weak(live);
 			if (h == null || !h.tree.isValid(node)) {
@@ -262,6 +276,68 @@ View buttonView(Command command, Vector<Command>? more = null) {
 		split.toolbarCommands.push(each);
 	}
 	return split;
+}
+
+/// Builds an icon-only button with native default size (`ViewLook.iconButtonSize`), `Corner.Full`, command tooltip/ariaLabel,
+/// active `isOn` state, and toolbar overflow participation (all overridable via `.size()`, `.corner()`, `.hint()`, etc.).
+View iconButtonView(Command command, IconKind icon) {
+	View btn = View(ControlKind.Button).with((host, node) => {
+		host.handlersFor(node).commandName = command.name;
+		host.tree.setDestructive(node, command.destructive);
+		host.tree.setIcon(node, icon);
+		host.tree.setTitle(node, "");
+		takeCorner(host, node, Corner.Full);
+		i64 slot = host.tree.requireSlot(node);
+		bool hasW = host.tree.storage.prefW[slot] > 0.0;
+		bool hasH = host.tree.storage.prefH[slot] > 0.0;
+		if (!hasW || !hasH) {
+			host.bind(node, (live) => {
+				if (!live.tree.isValid(node)) {
+					return;
+				}
+				i64 s = live.tree.requireSlot(node);
+				f64 sz = live.look.view.iconButtonSize;
+				f64 w = hasW ? live.tree.storage.prefW[s] : sz;
+				f64 h = hasH ? live.tree.storage.prefH[s] : sz;
+				live.tree.setPreferredSize(node, w, h);
+			});
+		}
+		host.bind(node, (live) => {
+			string label = live.commands?.labelOf(command.name, command.label) || command.label;
+			live.tree.setARIALabel(node, label);
+		});
+		host.bind(node, (live) => {
+			Commands? commands = live.commands;
+			live.tree.setEnabled(node, commands == null || commands.isEnabled(command.name));
+		});
+		host.bind(node, (live) => {
+			live.tree.setChecked(node, live.commands?.isOn(command.name) == true);
+		});
+		host.onClick(node, (_node) => {
+			@weak(host).commands?.press(command.name);
+		});
+	});
+	btn.toolbarCommands.push(command);
+	return btn;
+}
+
+/// Builds a crisp 1pt hairline separator along `axis` (`Axis.Horizontal` by default) using `Ink.Border`, overridable with `.width()`/`.height()`/`.background()`.
+View dividerView(Axis axis = Axis.Horizontal) {
+	if (axis == Axis.Both) {
+		throw InvalidArgumentError("UI.divider requires Axis.Horizontal or Axis.Vertical");
+	}
+	bool horizontal = axis == Axis.Horizontal;
+	View line = View(ControlKind.Grid).id("ui.divider").align(LayoutAlign.Stretch).background(Ink.Border).with((host, node) => {
+		i64 slot = host.tree.requireSlot(node);
+		f64 curW = host.tree.storage.prefW[slot];
+		f64 curH = host.tree.storage.prefH[slot];
+		if (horizontal && curH <= 0.0) {
+			host.tree.setPreferredSize(node, curW, 1.0);
+		} else if (!horizontal && curW <= 0.0) {
+			host.tree.setPreferredSize(node, 1.0, curH);
+		}
+	});
+	return line;
 }
 
 /// Builds a command progress row shown while `command` is running in the background.

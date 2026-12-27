@@ -2,7 +2,8 @@
 
 import Library.Core.Collections.Handle;
 import Library.Geometry.Rect;
-import Library.UI.Backends.{AppKitBackend, AppKitControls, AppKitDrawing, AppKitPeers};
+import Library.Image.Color;
+import Library.UI.Backends.{AppKitBackend, AppKitControls, AppKitDrawing, AppKitFields, AppKitPeers};
 import Library.UI.ControlCatalog;
 import Library.UI.RawAppKit;
 import Library.UI.Tree.FieldParts;
@@ -44,6 +45,22 @@ public struct AppKitReader {
 		return spoken != null ? appKitText(spoken) : null;
 	}
 
+	/// Native AppKit hover tooltip (`NSView.toolTip`) on `handle`'s peer view, or `null`.
+	public string? toolTipOf(Handle<View> handle) {
+		self.backend.ensureOpen();
+		NodePeer? peer = self.backend.peers[handle];
+		NSView? v = peer != null && peer.number != null ? peer.number.field : peer.view;
+		NSString? tip = v != null ? NSView_toolTip(v) : null;
+		return tip != null ? appKitText(tip) : null;
+	}
+
+	/// Reads the live sRGB `Color` of a native `ColorField` (`NSColorWell`), or `null`.
+	public Color? colorOf(Handle<View> handle) {
+		self.backend.ensureOpen();
+		NSView? v = self.backend.viewOf(handle, ControlKind.ColorField);
+		return v != null ? colorFromWell(v) : null;
+	}
+
 	/// What VoiceOver says for the value of `handle`'s native view in place of its number, or null when it says the number.
 	public string? valueTextOf(Handle<View> handle) {
 		self.backend.ensureOpen();
@@ -68,6 +85,12 @@ public struct AppKitReader {
 		}
 		if (peer.kind == ControlKind.TextArea) {
 			return self.backend.areas.of(handle).written;
+		}
+		if (peer.kind == ControlKind.DateField) {
+			return dateTextFromPicker(peer.view);
+		}
+		if (peer.kind == ControlKind.NumberField && peer.number != null) {
+			return appKitText(NSControl_stringValue(peer.number.field));
 		}
 		NSString? text = NSControl_stringValue(peer.view);
 		bool isHidden = peer.kind == ControlKind.PasswordField && text != null && NSString_length(text) > 0;
