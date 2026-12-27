@@ -326,7 +326,7 @@ class NodePeer {
 			GtkObject view = need(gtk_scrolled_window_new(), "gtk_scrolled_window_new");
 			return NodePeer(kind, view, null, ScrollPeer(view, calls), null, null);
 		}
-		if (kind == ControlKind.Canvas) {
+		if (kind == ControlKind.Canvas || kind == ControlKind.Stage || kind == ControlKind.Video) {
 			GtkDrawing drawing = GtkDrawing(looks);
 			gtk_widget_set_focusable(drawing.widget, 1);
 			return NodePeer(kind, drawing.widget, null, null, drawing, null);

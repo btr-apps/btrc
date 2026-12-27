@@ -1,0 +1,300 @@
+//! Tests for Gaps 10, 13, and 5 remaining: window notices (toasts/banners/pause/Apple rules),
+//! app notifications/badge/progress + >1s auto-progress, accessibility custom actions/landmarks/F6/announcements,
+//! inline rich text spans, and shared Find bar.
+
+import Library.Commands.{Command, Commands};
+import Library.Core.Collections.Handle;
+import Library.Core.Data.JSON;
+import Library.Core.Reactive.{Background, State};
+import Library.Geometry.{Point, Rect};
+import Library.Testing.Expect;
+import Library.UI.Backends.{DrawnUIBackend, UIBackend};
+import Library.UI.ControlCatalog;
+import Library.UI.Input.Pointer;
+import Library.UI.Inspection;
+import Library.UI.Services.AppFeedback;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.{AccessibilityTree, Landmarks, NodeExtras, Session};
+import Library.UI.View.{FindBar, Notices, Span, UI, View, Window};
+
+Handle<View> findTag(UISession session, string tag) {
+	for node in session.inspectTree() {
+		if (node.tag == tag) {
+			return node.handle;
+		}
+	}
+	return Handle();
+}
+
+Handle<View> findTitle(UISession session, string title) {
+	for node in session.inspectTree() {
+		if (node.title == title && node.visible) {
+			return node.handle;
+		}
+	}
+	return Handle();
+}
+
+@test void windowTellsShowsToastBannerPauseUndoAndAppleRule() {
+	clearAnnouncements();
+	UISession session = UISession.headless(700, 500, 120.0, isApple = false);
+	try {
+		Commands commands = session.commands;
+		State<i64> deleted = State(0);
+		State<bool> online = State(false);
+		i64 retries = 0;
+		commands.register(Command("photo.delete", "Delete"), (args) => {
+			deleted.value = deleted.peek() + 3;
+			args.commands.record(() => {
+				deleted.value = deleted.peek() - 3;
+			}, () => {
+				deleted.value = deleted.peek() + 3;
+			});
+			return JSONValue.Null;
+		});
+		Command retry = commands.action("net.retry", "Retry", () => {
+			retries += 1;
+		});
+		Window win = UI.window("Photos", 700, 500).body(UI.label("Library"));
+		win.mount(session.host);
+		session.sync();
+		// Transient toast with Undo button + auto-announcement.
+		commands.press("photo.delete");
+		NoticeHandle toast = win.tells("3 photos deleted", undo = true, durationSeconds = 2.0);
+		session.sync();
+		Expect.isTrue(toast.isOpen);
+		Expect.equal(toast.kind, NoticeKind.Toast);
+		Expect.containsItem(recentAnnouncements(), "3 photos deleted");
+		// Hovering over the toast pauses auto-dismiss.
+		Rect toastRect = session.host.layout.frame.rectOf(session.tree, toast.node) || Rect();
+		session.dispatchEvent(UISyntheticEvent.Hover(Pointer(Point(toastRect.x + 10.0, toastRect.y + 10.0))));
+		session.frame(5.0, () => {});
+		Expect.isTrue(toast.isOpen);
+		// Reader pause also holds the notice open after hover leaves.
+		session.dispatchEvent(UISyntheticEvent.Hover(null));
+		toast.setReaderActive(true);
+		session.frame(5.0, () => {});
+		Expect.isTrue(toast.isOpen);
+		// Clicking Undo undoes the command and dismisses the toast.
+		Handle<View> undoBtn = findTitle(session, "Undo");
+		Expect.isFalse(undoBtn.isNone);
+		session.dispatchEvent(UISyntheticEvent.Click(undoBtn));
+		session.sync();
+		Expect.equal(deleted.value, 0);
+		Expect.isFalse(toast.isOpen);
+		// Auto-dismiss fires once unpaused timer expires.
+		NoticeHandle shortToast = win.tells("Copied", durationSeconds = 1.0);
+		session.sync();
+		session.frame(1.5, () => {});
+		Expect.isFalse(shortToast.isOpen);
+		// Persistent top banner stays until `stays` becomes false, and supports action button.
+		NoticeHandle banner = win.tells("You are offline", stays = !online.value, action = retry);
+		session.sync();
+		Expect.equal(banner.kind, NoticeKind.Banner);
+		Expect.isTrue(banner.persistent);
+		session.frame(10.0, () => {});
+		Expect.isTrue(banner.isOpen);
+		Handle<View> retryBtn = findTitle(session, "Retry");
+		session.dispatchEvent(UISyntheticEvent.Click(retryBtn));
+		Expect.equal(retries, 1);
+		online.value = true;
+		session.sync();
+		Expect.isFalse(banner.isOpen);
+	} finally {
+		session.close();
+	}
+	// Apple rule: compact banner instead of toast, and redundant "done"-only notice is skipped visually (still announced).
+	clearAnnouncements();
+	UISession apple = UISession.headless(700, 500, 120.0, isApple = true);
+	try {
+		Window win = UI.window("Mac", 700, 500).body(UI.label("Content"));
+		win.mount(apple.host);
+		apple.sync();
+		NoticeHandle skipped = win.tells("Done");
+		Expect.isFalse(skipped.isOpen);
+		Expect.containsItem(recentAnnouncements(), "Done");
+		NoticeHandle shown = win.tells("3 photos deleted", undo = true);
+		apple.sync();
+		Expect.isTrue(shown.isOpen);
+		Expect.equal(shown.kind, NoticeKind.Banner);
+	} finally {
+		apple.close();
+	}
+}
+
+@test void appFeedbackBadgeNotificationsAndAutoProgressWork() {
+	UIApp app = UI.app();
+	app.reset();
+	app.badge(5);
+	Expect.equal(app.badgeCount, 5);
+	app.badge(0);
+	Expect.equal(app.badgeCount, 0);
+	i64 opened = 0;
+	AppNotification note = app.notifies("Export finished", "48 photos", onOpen = () => {
+		opened += 1;
+	});
+	Expect.equal(app.lastNotification.title || "", "Export finished");
+	note.open();
+	Expect.equal(opened, 1);
+	app.progress(0.45);
+	Expect.near(app.progressShare || 0.0, 0.45);
+	app.progress(null);
+	Expect.isTrue(app.progressShare == null);
+	// Auto-progress activates when a background command runs longer than 1s and clears once done.
+	UISession session = UISession.headless(500, 300, 120.0);
+	try {
+		Commands cmds = session.commands;
+		Run work = Run();
+		i64 canceled = 0;
+		Command exportCmd = Command("export.run", "Export");
+		cmds.registerBackground(exportCmd, (_args) => work);
+		View prog = UI.commandProgress(exportCmd, share = 0.5, cancel = () => {
+			canceled += 1;
+		}).id("cmd.prog");
+		UI.window("Progress", 500, 300).body(UI.column([prog])).mount(session.host);
+		session.sync();
+		Expect.isFalse(session.tree.isVisible(prog.handle));
+		cmds.press("export.run");
+		session.sync();
+		Expect.isTrue(session.tree.isVisible(prog.handle));
+		Handle<View> cancelBtn = findTag(session, "progress.cancel.export.run");
+		Expect.isFalse(cancelBtn.isNone);
+		session.dispatchEvent(UISyntheticEvent.Click(cancelBtn));
+		Expect.equal(canceled, 1);
+		app.trackCommands(cmds, 100000000);
+		Expect.isFalse(app.autoProgressActive);
+		app.trackCommands(cmds, 600000000);
+		Expect.isFalse(app.autoProgressActive);
+		app.trackCommands(cmds, 1200000000);
+		Expect.isTrue(app.autoProgressActive);
+		work.end();
+		session.sync();
+		Expect.isFalse(session.tree.isVisible(prog.handle));
+		app.trackCommands(cmds, 1300000000);
+		Expect.isFalse(app.autoProgressActive);
+	} finally {
+		session.close();
+	}
+	app.reset();
+}
+
+@test void accessibilityCustomActionsLandmarksF6AndAnnouncementsWork() {
+	clearAnnouncements();
+	UISession session = UISession.headless(700, 500, 120.0);
+	try {
+		Commands commands = session.commands;
+		i64 played = 0;
+		Command play = commands.action("track.play", "Play", () => {
+			played += 1;
+		});
+		Command remove = commands.action("track.remove", "Remove", () => {});
+		Command sideCmd = commands.action("side.go", "Library", () => {});
+		Command mixCmd = commands.action("mix.go", "Solo", () => {});
+		View toolBtn = UI.button(play).id("tool.play");
+		View sideBtn = UI.button(sideCmd).id("side.btn");
+		View mixBtn = UI.button(mixCmd).id("mix.btn").menu([play, remove]);
+		View body = UI.row([
+			UI.column([sideBtn]).region("Sidebar"),
+			UI.column([mixBtn]).region("Mixer"),
+		]);
+		UI.window("Studio", 700, 500).toolbar([toolBtn]).body(body).mount(session.host);
+		session.sync();
+		// Custom actions auto-exposed from `.menu([...])` on AccessibilityTree and UIInspectNode.
+		AccessibilityTree a11y = AccessibilityTree(session);
+		AccessiblePart mixPart = AccessiblePart(mixBtn.handle);
+		Vector<string> actionLabels = a11y.actionsOf(mixPart);
+		Expect.equal(actionLabels.length, 2);
+		Expect.equal(actionLabels[0], "Play");
+		Expect.equal(actionLabels[1], "Remove");
+		Vector<AccessibleAction> actions = a11y.customActionsOf(mixPart);
+		Expect.equal(actions.length, 2);
+		Expect.equal(actions[0].name, "track.play");
+		Expect.equal(actions[1].name, "track.remove");
+		Expect.isTrue(a11y.performAction(mixPart, "track.play"));
+		Expect.equal(played, 1);
+		UIInspectNode? inspected = session.inspectNode(mixBtn.handle);
+		Expect.isTrue(inspected != null && inspected.actions.length == 2);
+		// Landmarks rotor lists Toolbar, Sidebar, and Mixer; F6 / Shift+F6 cycle focus between them.
+		Vector<AccessiblePart> marks = a11y.landmarks();
+		Expect.equal(marks.length, 3);
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.KeyPress("F6")));
+		Expect.equal(session.host.focusedHandle, toolBtn.handle);
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.KeyPress("F6")));
+		Expect.equal(session.host.focusedHandle, sideBtn.handle);
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.KeyPress("F6")));
+		Expect.equal(session.host.focusedHandle, mixBtn.handle);
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.KeyPress("Shift+F6")));
+		Expect.equal(session.host.focusedHandle, sideBtn.handle);
+		// Live announcements reach DrawnUIBackend and announcement log.
+		UI.announce("Saved 4 tracks");
+		Expect.containsItem(recentAnnouncements(), "Saved 4 tracks");
+		DrawnUIBackend? drawn = session.backend as DrawnUIBackend?;
+		Expect.isTrue(drawn != null && drawn.announcements.length > 0 && drawn.announcements[drawn.announcements.length - 1] == "Saved 4 tracks");
+	} finally {
+		session.close();
+	}
+}
+
+@test void richTextSpansAndFindBarWorkEndToEnd() {
+	UISession session = UISession.headless(700, 500, 120.0);
+	try {
+		Commands commands = session.commands;
+		State<string> user = State("Alex");
+		i64 changed = 0;
+		Command changeUser = commands.action("user.change", "Change", () => {
+			changed += 1;
+		});
+		Command dummy = commands.action("doc.focus", "Focus Target", () => {});
+		FindState find = FindState();
+		string logText = "First song loaded\nSecond song queued\nThird SONG playing";
+		TextMatch? lastMatch = null;
+		View focusBtn = UI.button(dummy).id("doc.btn");
+		View rich = UI.text([
+			Span("Signed in as "),
+			Span(user.value, FontWeight.Bold),
+			Span(" "),
+			Span("Change", command = changeUser),
+		]).id("rich.text");
+		View findBar = UI.findBar(find, logText, commands = commands, onMatch = (m) => {
+			lastMatch = m;
+		});
+		UI.window("TextAndFind", 700, 500).body(UI.column([focusBtn, rich, findBar])).mount(session.host);
+		session.sync();
+		// Verify rich text spans metadata, accessible text, reactive update, and clickable command span.
+		Expect.equal(spansOf(session.tree, rich.handle).length, 4);
+		Expect.equal(session.tree.ariaLabelOf(rich.handle), "Signed in as Alex Change");
+		Handle<View> changeBtn = findTitle(session, "Change");
+		Expect.isFalse(changeBtn.isNone);
+		session.dispatchEvent(UISyntheticEvent.Click(changeBtn));
+		Expect.equal(changed, 1);
+		user.value = "Jordan";
+		session.sync();
+		Expect.equal(session.tree.ariaLabelOf(rich.handle), "Signed in as Jordan Change");
+		// Focus doc button, open Find bar with Primary+F, search "song", navigate next/prev, and close with Escape.
+		session.dispatchEvent(UISyntheticEvent.Focus(focusBtn.handle));
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.KeyPress("Primary+F")));
+		session.sync();
+		Expect.isTrue(find.isOpen.value);
+		Handle<View> queryNode = findTag(session, "findBar.query");
+		Expect.equal(session.host.focusedHandle, queryNode);
+		session.dispatchEvent(UISyntheticEvent.TextInput(queryNode, "song"));
+		session.sync();
+		Expect.equal(find.matchCount.value, 3);
+		Expect.equal(find.countText, "1 of 3");
+		Expect.isTrue(lastMatch != null && lastMatch.line == 1);
+		session.dispatchEvent(UISyntheticEvent.Click(findTag(session, "findBar.next")));
+		session.sync();
+		Expect.equal(find.countText, "2 of 3");
+		Expect.isTrue(lastMatch != null && lastMatch.line == 2);
+		session.dispatchEvent(UISyntheticEvent.Click(findTag(session, "findBar.prev")));
+		session.sync();
+		Expect.equal(find.countText, "1 of 3");
+		// Escape closes Find bar and restores focus to the button focused before opening.
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.KeyPress("Escape")));
+		session.sync();
+		Expect.isFalse(find.isOpen.value);
+		Expect.equal(session.host.focusedHandle, focusBtn.handle);
+	} finally {
+		session.close();
+	}
+}

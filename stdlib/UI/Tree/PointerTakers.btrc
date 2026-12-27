@@ -21,7 +21,11 @@ public enum PointerUse : u8 {
 /// for a scroll.
 public bool takesPressAt(ControlHost host, Point at) {
 	Handle<View> hit = host.hitTest(at.x, at.y);
-	return !takerFrom(host, hit, PointerUse.Press).isNone || !takerFrom(host, hit, PointerUse.Drag).isNone;
+	if (!takerFrom(host, hit, PointerUse.Press).isNone) {
+		return true;
+	}
+	Handle<View> dragTaker = takerFrom(host, hit, PointerUse.Drag);
+	return !dragTaker.isNone && host.handlers[dragTaker].isList != true;
 }
 
 /// The nearest view from the one at `at` outwards that uses a press of `button` so, as far as its window, or none. A control around it, such as

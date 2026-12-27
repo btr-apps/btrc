@@ -60,7 +60,7 @@ struct SeenNode {
 			return ("BUTTON", WS_TABSTOP);
 		case ControlKind.Switch:
 			return ("BUTTON", WS_TABSTOP | BS_AUTOCHECKBOX);
-		case ControlKind.TextField, ControlKind.SearchField:
+		case ControlKind.TextField, ControlKind.SearchField, ControlKind.NumberField, ControlKind.DateField, ControlKind.ColorField:
 			return ("EDIT", WS_TABSTOP | ES_AUTOHSCROLL);
 		case ControlKind.TextArea:
 			return ("EDIT", WS_TABSTOP | ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN);
@@ -69,7 +69,7 @@ struct SeenNode {
 			return ("EDIT", WS_TABSTOP | ES_AUTOHSCROLL | ES_PASSWORD);
 		case ControlKind.Picker:
 			return ("COMBOBOX", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST);
-		case ControlKind.Slider:
+		case ControlKind.Slider, ControlKind.RangeSlider:
 			return ("msctls_trackbar32", WS_TABSTOP | TBS_NOTICKS);
 		case ControlKind.SegmentedControl:
 			return ("SysTabControl32", WS_TABSTOP | TCS_FIXEDWIDTH);

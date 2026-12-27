@@ -2,6 +2,7 @@
 
 import Library.Core.Collections.Handle;
 import Library.Core.Reactive.State;
+import Library.UI.View.View;
 
 /// The item that a cell shows. The function that builds a cell gets it once for each slot, and after that the slot shows one
 /// item after another. So a cell reads it where a value can change: `UI.label(photo.value.name)`.
@@ -65,5 +66,32 @@ public class Item<T> {
 		if (self.chosen.peek() != isSelected) {
 			self.chosen.value = isSelected;
 		}
+	}
+}
+
+/// A recycled cell and the item currently placed in it. A free slot has `index == -1`.
+class ItemSlot<T> {
+	const Item<T> item;
+	const View view;
+	i64 index = -1;
+	/// Where the item was placed in the content the last time, and how far it was from there to the next line.
+	f64 start = 0.0;
+	f64 step = 0.0;
+	/// Where on its line it was.
+	f64 across = 0.0;
+	/// Where the heights of fitted rows have the item, or -1, and how high it was measured to be, or 0 before that.
+	i64 row = -1;
+	f64 height = 0.0;
+	/// Whether a person uses this cell out of view, while a filter hasn't looked at its item yet.
+	bool isHeld = false;
+	/// Whether its item is gone or has left the view, and is only seen until it has faded.
+	bool isGoing = false;
+	/// Whether the item was seen here before the last change and still is, and whether the cell has got it with that change.
+	bool isKnown = false;
+	bool isGiven = false;
+
+	ItemSlot(Item<T> item, View view) {
+		self.item = item;
+		self.view = view;
 	}
 }

@@ -6,14 +6,14 @@ import Library.Fonts.GlyphOutline;
 import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
 import Library.UI.{ControlCatalog, ThemeCatalog};
-import Library.UI.Drawn.{Beats, ButtonGroup, ControlLetters, ControlPieces, ControlState, ControlTexts, DrawnChoices, DrawnField, DrawnMenu, DrawnNode, DrawnPointer, DrawnScroll, DrawnSurfaces, DrawnThumbs, EditedText, MovingWords, NodeLetters, NodeRows, ObjectSigns, PartRows, RoomMoves, RowPool};
+import Library.UI.Drawn.{Beats, ButtonGroup, ControlLetters, ControlPieces, ControlState, ControlTexts, DrawnCanvases, DrawnChoices, DrawnField, DrawnMenu, DrawnNode, DrawnPointer, DrawnScroll, DrawnSurfaces, DrawnThumbs, EditedText, MovingWords, NodeLetters, NodeRows, ObjectSigns, PartRows, RoomMoves, RowPool};
 import Library.UI.Items.ShownItem;
 import Library.UI.Layout.LayoutFrame;
 import Library.UI.Painter.{DrawList, Instance, LookRow};
 import Library.UI.Symbols.SymbolSet;
 import Library.UI.Themes.{Appearance, DrawnTheme, Glyph, Look, Move, Paint, Part, TextSetter};
 import Library.UI.Themes.Motion.{LookRows, PlaceRows};
-import Library.UI.Tree.{ControlHost, FieldParts, Siblings, TextParts, ViewTree};
+import Library.UI.Tree.{CanvasParts, ControlHost, FieldParts, FormParts, Siblings, TextParts, ViewTree};
 import Library.UI.View.View;
 
 /// How many outlines of their own a window can show at once.
@@ -45,6 +45,7 @@ class DrawnControls {
 	private Vector<i64> arrangedIn = [];
 	private i64 arrangement = 0;
 	private const ControlLetters letters;
+	private const DrawnCanvases canvases;
 
 	/// The slots of the nodes that have changed since the last frame.
 	private const Vector<i64> changed = [];
@@ -76,6 +77,7 @@ class DrawnControls {
 		NodeRows own = NodeRows(parts, letters);
 		self.parts = parts;
 		self.letters = letters;
+		self.canvases = DrawnCanvases(rows.pictures);
 		self.own = own;
 		self.nodes = own.all;
 	}
@@ -89,6 +91,7 @@ class DrawnControls {
 		self.words.clear();
 		self.endless.clear();
 		self.rooms.finish();
+		self.canvases.clear();
 		self.changeAll();
 		self.isAllNew = true;
 		self.appearance = appearance;
@@ -119,6 +122,7 @@ class DrawnControls {
 		if (slot >= self.nodes.length) {
 			i64 length = RowPool.roomFor(slot + 1);
 			self.own.resize(length);
+			self.canvases.resize(length);
 			self.seen.resize(length, Seen());
 			self.arrangedIn.resize(length, 0);
 			self.rooms.fit(length);
@@ -135,6 +139,7 @@ class DrawnControls {
 		self.rooms.end(slot);
 		self.arrangedIn[slot] = 0;
 		self.letters.objects.end(node);
+		self.canvases.end(slot);
 		DrawnNode drawn = self.nodes[slot];
 		i64 bar = self.bars.indexOf(slot);
 		if (bar >= 0) {
@@ -450,7 +455,7 @@ class DrawnControls {
 			state.around = menu.around;
 		}
 		state = menu != null && inMenu != null ? menu.placed(state, node) : state;
-		OwnLook own = menu != null && menu.isAroundGroups(node) ? OwnLook(isUnpainted = true) : ownLookOf(tree, node, given != null);
+		OwnLook own = menu != null && menu.isAroundGroups(node) ? OwnLook(isUnpainted = true) : isPictureControl(tree.kindOf(node)) && !hasBox(tree, node, given) ? OwnLook(isUnpainted = true) : ownLookOf(tree, node, given != null);
 		DrawnChoices? choices = isSegmented ? DrawnChoices(tree, node, self.appearance, self.setter, state, size, self.touch) : null;
 		Vector<ControlText> texts = choices != null ? choices.texts : menu != null && inMenu == Piece.MenuItem ? menu.textsOf(menu.rowOf(node), self.appearance, state, size) : textsOf(tree, node, self.appearance, isLabel ? pieceUnder(tree, node) : Piece.Window, state, size);
 		if (field != null) {
@@ -488,7 +493,16 @@ class DrawnControls {
 				place = self.placeInGroup(host, node, size, part);
 			}
 			self.parts.showPlace(drawn.firstPart + at, place, piece, part, isField && at > 0 && at != frame ? null : room);
-			self.parts.showPart(drawn.firstPart + at, Asked(piece, part, at == 0 && piece != Piece.TabMark ? own : OwnLook()));
+			OwnLook partOwn = at == 0 && piece != Piece.TabMark ? own : (tree.kindOf(node) == ControlKind.ColorField && at == 1 ? OwnLook(ground = swatchColorOf(tree, node), isPlain = true) : OwnLook());
+			if (piece == Piece.ProgressFill && tree.kindOf(node) == ControlKind.LevelIndicator && tree.foregroundOf(node) == null) {
+				var (warnMark, critMark) = levelMarksOf(tree, node);
+				f64 share = shareOf(tree, node);
+				if (share >= warnMark) {
+					Ink meterInk = share >= critMark ? Ink.Danger : Ink.Warning;
+					partOwn = OwnLook(ground = self.appearance.theme.colorOf(meterInk, host.themeMode) || themeColor(host.themeMode, meterInk));
+				}
+			}
+			self.parts.showPart(drawn.firstPart + at, Asked(piece, part, partOwn));
 		}
 		Rect words = Rect(0.0, 0.0, size.width, size.height);
 		Color color = Color.black;
@@ -509,6 +523,7 @@ class DrawnControls {
 		if (isLabel) {
 			self.letters.all[slot]?.remember(texts[0], color, words.x, self.words.clock, change);
 		}
+		self.canvases.update(tree, node, size, f64(self.rows.pixelsPerPoint), (ink) => self.appearance.theme.colorOf(ink, host.themeMode) || themeColor(host.themeMode, ink));
 		self.writeBoxes(slot);
 		self.isMoved = true;
 	}
@@ -617,6 +632,13 @@ class DrawnControls {
 		if (solved == null || first == null) {
 			return -1;
 		}
+		if (isChoiceList(host.tree, node)) {
+			i64 count = host.tree.optionsOf(node).length;
+			if (count <= 0 || solved.height <= 0.0 || at.y < solved.y || at.y >= solved.y + solved.height) {
+				return -1;
+			}
+			return Math.clamp(i64(Math.floor((at.y - solved.y) / (solved.height / f64(count)))), 0, count - 1);
+		}
 		f64 reach = first.piece == Piece.Tab ? self.appearance.room(Piece.Tab, first.part).between / 2.0 : solved.width;
 		return nearestPart(self.parts, drawn.firstPart + 1, Math.min(host.tree.optionsOf(node).length, drawn.pieceCount - 1), at.x - solved.x, reach);
 	}
@@ -625,7 +647,8 @@ class DrawnControls {
 	/// Its letters come after them, once it's known where in the window they are.
 	private void writeBoxes(i64 slot) {
 		DrawnNode drawn = self.nodes[slot];
-		i64 count = 0;
+		i64 tiles = self.canvases.tileCount(slot);
+		i64 count = tiles;
 		for (i64 at = 0; at < drawn.pieceCount; at += 1) {
 			i64 row = drawn.firstPart + at;
 			count += LINES_OF_PART + self.parts.shadowsOf[row] + self.parts.innerShadowsOf[row];
@@ -645,6 +668,9 @@ class DrawnControls {
 			next = self.writeInstance(next, row, DRAWS_BOX, 0);
 			for (i64 shadow = self.parts.innerShadowsOf[row] - 1; shadow >= 0; shadow -= 1) {
 				next = self.writeInstance(next, row, DRAWS_INNER_SHADOW, u32(shadow));
+			}
+			if (at == 0 && tiles > 0) {
+				next = self.canvases.write(self.rows, next, u32(row), slot);
 			}
 			next = self.writeInstance(next, row, DRAWS_EDGE, LINE_SECOND);
 			next = self.writeInstance(next, row, DRAWS_EDGE, LINE_INNER_RING);

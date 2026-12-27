@@ -1,0 +1,313 @@
+//! FormParts: retained properties and interaction dispatchers for form controls, validation errors, toggle/picker styles,
+//! color preservation, and logical-edge padding.
+
+import Library.Core.Collections.Handle;
+import Library.Image.Color;
+import Library.UI.Backends.DrawnUIBackend;
+import Library.UI.{ControlCatalog, Person};
+import Library.UI.Input.Drag;
+import Library.UI.Layout.LayoutAlign;
+import Library.UI.Tree.{ControlHost, NodeStorage, TextParts, ViewRenewal, ViewTree};
+import Library.UI.View.View;
+
+/// Whether `node` keeps its original colors when the person enables inverted colors (for example photos).
+public bool keepsColorsOf(ViewTree tree, Handle<View> node) {
+	return (tree.storage.flags[tree.requireSlot(node)] & NODE_FLAG_KEEPS_COLORS) != 0;
+}
+
+/// Marks `node` to keep its original colors when inverted colors are active.
+void setKeepsColors(ViewTree tree, Handle<View> node, bool keep) {
+	setBits(tree, node, NODE_FLAG_KEEPS_COLORS, keep ? NODE_FLAG_KEEPS_COLORS : 0, PROP_BIT_KEEPS_COLORS);
+}
+
+/// Whether `node` and its subtree keep left-to-right layout even when `Person.direction == Direction.RightToLeft`.
+public bool keepsDirectionOf(ViewTree tree, Handle<View> node) {
+	return (tree.storage.flags[tree.requireSlot(node)] & NODE_FLAG_KEEP_LTR) != 0;
+}
+
+/// Marks `node` to keep left-to-right layout even in right-to-left locales (for media transport or waveforms).
+void setKeepsDirection(ViewTree tree, Handle<View> node, bool keep) {
+	setBits(tree, node, NODE_FLAG_KEEP_LTR, keep ? NODE_FLAG_KEEP_LTR : 0, PROP_BIT_LAYOUT);
+}
+
+/// Sets padding on a single `Edge`. `Start`/`End` flip automatically in right-to-left mode; `Left`/`Right` stay physical.
+public void setEdgePadding(ViewTree tree, Handle<View> node, Edge edge, f64 points) {
+	if (!Math.isFinite(points) || points < 0.0) {
+		throw InvalidArgumentError("padding must be finite and non-negative");
+	}
+	i64 slot = tree.requireSlot(node);
+	NodeStorage st = tree.storage;
+	st.dropFlags(slot, NODE_FLAG_LOOK_PADDING);
+	switch (edge) {
+		case Edge.Start:
+			st.flags[slot] = st.flags[slot] & (~NODE_FLAG_PHYSICAL_PAD);
+			st.padL[slot] = points;
+		case Edge.End:
+			st.flags[slot] = st.flags[slot] & (~NODE_FLAG_PHYSICAL_PAD);
+			st.padR[slot] = points;
+		case Edge.Left:
+			st.flags[slot] = st.flags[slot] | NODE_FLAG_PHYSICAL_PAD;
+			st.padL[slot] = points;
+		case Edge.Right:
+			st.flags[slot] = st.flags[slot] | NODE_FLAG_PHYSICAL_PAD;
+			st.padR[slot] = points;
+		case Edge.Top:
+			st.padT[slot] = points;
+		case Edge.Bottom:
+			st.padB[slot] = points;
+	}
+	tree.markDirtySlot(slot, PROP_BIT_LAYOUT);
+}
+
+/// Sets logical start/top/end/bottom padding that flips start and end automatically in right-to-left mode.
+public void setLogicalPadding(ViewTree tree, Handle<View> node, f64 start, f64 top, f64 end, f64 bottom) {
+	i64 slot = tree.requireSlot(node);
+	tree.storage.flags[slot] = tree.storage.flags[slot] & (~NODE_FLAG_PHYSICAL_PAD);
+	tree.setPadding(node, start, top, end, bottom);
+}
+
+/// Inline validation error message for `node`, or `""` when valid.
+public string wrongOf(ViewTree tree, Handle<View> node) {
+	return tree.storage.wrongMessages[tree.requireSlot(node)] || "";
+}
+
+/// Sets or clears the inline validation error message on `node`.
+void setWrong(ViewTree tree, Handle<View> node, string message) {
+	i64 slot = tree.requireSlot(node);
+	string before = tree.storage.wrongMessages[slot] || "";
+	if (before == message) {
+		return;
+	}
+	if (message.isEmpty) {
+		tree.storage.wrongMessages.remove(slot);
+	} else {
+		tree.storage.wrongMessages[slot] = message;
+	}
+	tree.markDirtySlot(slot, PROP_BIT_WRONG | PROP_BIT_BORDER_COLOR);
+}
+
+/// Whether a toggle node renders as a switch or a check box.
+public ToggleStyle toggleStyleOf(ViewTree tree, Handle<View> node) {
+	return (tree.storage.flags[tree.requireSlot(node)] & NODE_FLAG_TOGGLE_CHECK) != 0 ? ToggleStyle.Check : ToggleStyle.Switch;
+}
+
+/// Sets the visual style of a toggle node (`Switch` or `Check`).
+void setToggleStyle(ViewTree tree, Handle<View> node, ToggleStyle style) {
+	setBits(tree, node, NODE_FLAG_TOGGLE_CHECK, style == ToggleStyle.Check ? NODE_FLAG_TOGGLE_CHECK : 0, PROP_BIT_TOGGLE_STYLE | PROP_BIT_LAYOUT);
+}
+
+/// Whether a toggle node is in its indeterminate mixed state (multi-selection).
+public bool isMixed(ViewTree tree, Handle<View> node) {
+	return (tree.storage.flags[tree.requireSlot(node)] & NODE_FLAG_MIXED) != 0;
+}
+
+/// Sets whether a toggle node is in its indeterminate mixed state.
+void setMixed(ViewTree tree, Handle<View> node, bool mixed) {
+	setBits(tree, node, NODE_FLAG_MIXED, mixed ? NODE_FLAG_MIXED : 0, PROP_BIT_MIXED | PROP_BIT_CHECKED);
+}
+
+/// Whether a `SegmentedControl` node renders as an inline vertical list of choices (`PickerStyle.List`).
+public bool isChoiceList(ViewTree tree, Handle<View> node) {
+	return (tree.storage.flags[tree.requireSlot(node)] & NODE_FLAG_PICKER_LIST) != 0;
+}
+
+/// Sets whether a `SegmentedControl` node renders as an inline choice list.
+void setChoiceList(ViewTree tree, Handle<View> node, bool isList) {
+	setBits(tree, node, NODE_FLAG_PICKER_LIST, isList ? NODE_FLAG_PICKER_LIST : 0, PROP_BIT_PICKER_STYLE | PROP_BIT_LAYOUT);
+}
+
+/// Normalized upper endpoint of a `RangeSlider` (defaults to `1.0` when unset).
+public f64 highValueOf(ViewTree tree, Handle<View> node) {
+	f64? stored = tree.storage.highValues[tree.requireSlot(node)];
+	return stored != null ? stored : tree.maxValueOf(node);
+}
+
+/// Sets the upper endpoint of a `RangeSlider`, clamped to `[valueOf(node), maxValueOf(node)]`.
+void setHighValue(ViewTree tree, Handle<View> node, f64 high) {
+	if (!Math.isFinite(high)) {
+		return;
+	}
+	i64 slot = tree.requireSlot(node);
+	f64 clamped = Math.clamp(high, tree.storage.values[slot], tree.storage.maxVals[slot]);
+	f64 before = highValueOf(tree, node);
+	if (before != clamped || tree.storage.highValues[slot] == null) {
+		tree.storage.highValues[slot] = clamped;
+		tree.markDirtySlot(slot, PROP_BIT_RANGE_HIGH | PROP_BIT_VALUE);
+	}
+}
+
+/// Step increment for a `NumberField` (defaults to `1.0`).
+public f64 stepOf(ViewTree tree, Handle<View> node) {
+	f64? stored = tree.storage.steps[tree.requireSlot(node)];
+	return stored != null && stored > 0.0 ? stored : 1.0;
+}
+
+/// Sets the step increment for a `NumberField`.
+void setStep(ViewTree tree, Handle<View> node, f64 step) {
+	if (!Math.isFinite(step) || step <= 0.0) {
+		return;
+	}
+	i64 slot = tree.requireSlot(node);
+	if (tree.storage.steps[slot] != step) {
+		tree.storage.steps[slot] = step;
+		tree.markDirtySlot(slot, PROP_BIT_STEP);
+	}
+}
+
+/// Swatch color shown by a `ColorField`.
+public Color swatchColorOf(ViewTree tree, Handle<View> node) {
+	return tree.storage.swatchColors[tree.requireSlot(node)] || Color(0, 0, 0, 255);
+}
+
+/// Sets the swatch color shown by a `ColorField`.
+void setSwatchColor(ViewTree tree, Handle<View> node, Color color) {
+	i64 slot = tree.requireSlot(node);
+	Color? before = tree.storage.swatchColors[slot];
+	if (before == null || before != color) {
+		tree.storage.swatchColors[slot] = color;
+		tree.markDirtySlot(slot, PROP_BIT_VALUE | PROP_BIT_BACKGROUND);
+	}
+}
+
+/// Active autocomplete suggestions for a text field, or empty when closed.
+public Vector<string> suggestionsOf(ViewTree tree, Handle<View> node) {
+	Vector<string>? list = tree.storage.suggestions[tree.requireSlot(node)];
+	return list != null ? list.clone() : Vector<string>();
+}
+
+/// Index of the highlighted autocomplete suggestion, or `-1` when none is highlighted.
+public i64 suggestionIndexOf(ViewTree tree, Handle<View> node) {
+	i64? idx = tree.storage.suggestionIndices[tree.requireSlot(node)];
+	return idx != null ? idx : -1;
+}
+
+/// Updates the active autocomplete suggestion list on `node`.
+void setSuggestions(ViewTree tree, Handle<View> node, Vector<string> items) {
+	i64 slot = tree.requireSlot(node);
+	if (items.isEmpty) {
+		bool had = tree.storage.suggestions.remove(slot) != null;
+		tree.storage.suggestionIndices.remove(slot);
+		if (had) {
+			tree.markDirtySlot(slot, PROP_BIT_SUGGESTIONS);
+		}
+		return;
+	}
+	tree.storage.suggestions[slot] = items.clone();
+	i64 idx = tree.storage.suggestionIndices[slot] || -1;
+	tree.storage.suggestionIndices[slot] = idx >= 0 && idx < items.length ? idx : 0;
+	tree.markDirtySlot(slot, PROP_BIT_SUGGESTIONS);
+}
+
+/// Moves the highlighted autocomplete suggestion index on `node`.
+void setSuggestionIndex(ViewTree tree, Handle<View> node, i64 index) {
+	i64 slot = tree.requireSlot(node);
+	Vector<string>? items = tree.storage.suggestions[slot];
+	if (items == null || items.isEmpty) {
+		tree.storage.suggestionIndices.remove(slot);
+		return;
+	}
+	i64 clamped = Math.clamp(index, 0, items.length - 1);
+	if (tree.storage.suggestionIndices[slot] != clamped) {
+		tree.storage.suggestionIndices[slot] = clamped;
+		tree.markDirtySlot(slot, PROP_BIT_SUGGESTIONS);
+	}
+}
+
+/// Accepts suggestion `index` on `node`, fills its text, clears the dropdown, and returns whether one was chosen.
+public bool chooseSuggestion(ControlHost host, Handle<View> node, i64 index) {
+	if (!host.isUsable(node)) {
+		return false;
+	}
+	Vector<string> items = suggestionsOf(host.tree, node);
+	if (index < 0 || index >= items.length) {
+		return false;
+	}
+	string picked = items[index];
+	setSuggestions(host.tree, node, []);
+	host.tree.setText(node, picked);
+	@ui Function<void(Handle<View>, string)>? pick = host.handlers[node].pickSuggestion;
+	if (pick != null && host.quietDepth == 0) {
+		pick(node, picked);
+	} else {
+		host.dispatchSetText(node, picked);
+		host.endTextEditing();
+	}
+	return true;
+}
+
+/// Steps a `NumberField` or `DateField` by `delta` steps (positive increments, negative decrements).
+public bool stepControl(ControlHost host, Handle<View> node, i64 delta) {
+	if (delta == 0 || !host.isUsable(node)) {
+		return false;
+	}
+	@ui Function<void(Handle<View>, i64)>? step = host.handlers[node].step;
+	if (step == null || host.quietDepth > 0) {
+		return false;
+	}
+	step(node, delta);
+	return true;
+}
+
+/// Updates both normalized endpoints of a `RangeSlider`, enforcing `low <= high`.
+public bool dispatchRange(ControlHost host, Handle<View> node, f64 low, f64 high, bool commit) {
+	if (!Math.isFinite(low) || !Math.isFinite(high) || !host.isUsable(node)) {
+		return false;
+	}
+	f64 lo = host.tree.minValueOf(node);
+	f64 hi = host.tree.maxValueOf(node);
+	f64 clampedLow = Math.clamp(low, lo, hi);
+	f64 clampedHigh = Math.clamp(Math.max(clampedLow, high), lo, hi);
+	host.tree.setValue(node, clampedLow);
+	setHighValue(host.tree, node, clampedHigh);
+	@ui Function<void(Handle<View>, f64, f64, DragPhase)>? cb = host.quietDepth == 0 ? host.handlers[node].range : null;
+	if (cb != null) {
+		cb(node, clampedLow, clampedHigh, commit ? DragPhase.End : DragPhase.Move);
+	}
+	return true;
+}
+
+/// Selects `color` on a `ColorField`.
+public bool dispatchColor(ControlHost host, Handle<View> node, Color color) {
+	if (!host.isUsable(node)) {
+		return false;
+	}
+	setSwatchColor(host.tree, node, color);
+	@ui Function<void(Handle<View>, Color)>? cb = host.quietDepth == 0 ? host.handlers[node].color : null;
+	if (cb != null) {
+		cb(node, color);
+	}
+	return true;
+}
+
+/// Clears active autocomplete suggestions on `node` if any are open, returning true when cleared.
+bool clearSuggestionsIfOpen(ControlHost host, Handle<View> node) {
+	if (node.isNone || !host.tree.isValid(node) || suggestionsOf(host.tree, node).isEmpty) {
+		return false;
+	}
+	setSuggestions(host.tree, node, []);
+	return true;
+}
+
+/// Accepts the currently highlighted autocomplete suggestion on `node`, returning true if accepted.
+bool acceptHighlightedSuggestion(ControlHost host, Handle<View> node) {
+	if (suggestionsOf(host.tree, node).isEmpty) {
+		return false;
+	}
+	i64 idx = suggestionIndexOf(host.tree, node);
+	return idx >= 0 && chooseSuggestion(host, node, idx);
+}
+
+/// Switches `host`'s reading direction override (and headless backend person) and re-solves layout.
+void applyDirection(ControlHost host, Direction direction, f64 width, f64 height) {
+	host.look.directionOverride = direction;
+	DrawnUIBackend? headless = host.backend as DrawnUIBackend?;
+	if (headless != null) {
+		Person p = headless.person;
+		headless.person = Person(p.moreContrast, p.lessMotion, p.lessTransparency, p.boldText, p.shapesBesideColors, p.marksOnSwitches, p.invertedColors, p.opensWithOneTap, direction, p.locale, p.textSize);
+	}
+	host.layout.direction = direction;
+	host.motions.moveAtOnce();
+	host.readLook();
+	changeAll(host, PROP_BIT_LAYOUT | PROP_BIT_TEXT_ALIGN);
+	host.syncFrame(width, height);
+}

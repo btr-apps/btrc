@@ -1,16 +1,23 @@
 //! Form: the sections and rows of `UI.form`, as nodes that each system shows its own way. `FormLook` says how they are laid out.
 
+import Library.Commands.Command;
 import Library.Core.Collections.Handle;
+import Library.Core.Text.TextBuffer;
 import Library.UI.ControlCatalog;
 import Library.UI.Layout.{FormLook, GridTrack, LayoutAlign};
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{ControlHost, LookParts, NodeStorage, TextParts};
-import Library.UI.View.{Axis, Scroll, UI, View};
+import Library.UI.Tree.{ControlHost, LookParts, NodeStorage, TextParts, ViewRenewal};
+import Library.UI.View.{Axis, Dialog, Scroll, UI, View};
+
+/// Whether a dialog/form action row places the primary `done` button before `cancel` on `backend` (Windows convention).
+public bool formPrimaryFirst(UIBackendKind backend) {
+	return backend == UIBackendKind.WinUI3 || backend == UIBackendKind.Win32;
+}
 
 /// Whether `view` likes to be as long as it can, or has something in it that does.
 bool isLong(View view) {
 	switch (view.kind) {
-		case ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField, ControlKind.TextArea, ControlKind.Slider, ControlKind.ProgressIndicator, ControlKind.LevelIndicator:
+		case ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField, ControlKind.TextArea, ControlKind.NumberField, ControlKind.DateField, ControlKind.Slider, ControlKind.RangeSlider, ControlKind.ProgressIndicator, ControlKind.LevelIndicator:
 			return true;
 		default:
 			for child in view.children {
@@ -42,9 +49,62 @@ bool isOneShown(Vector<View> views) {
 	return false;
 }
 
+/// Wires Return-to-submit on single-line fields inside `view` when they do not already have a submit handler.
+void bindFormSubmit(View view, Command done) {
+	if (controlIsTyped(view.kind) && view.kind != ControlKind.TextArea) {
+		view.with((host, node) => {
+			if (host.handlers[node].submit == null) {
+				host.handlersFor(node).submit = () => {
+					@weak(host).commands?.press(done.name);
+				};
+				host.tree.markDirtySlot(host.tree.requireSlot(node), PROP_BIT_PURPOSE);
+			}
+		});
+	}
+	for child in view.children {
+		bindFormSubmit(child, done);
+	}
+}
+
+/// Builds the platform-ordered button row for a form's `done` and `cancel` commands.
+View formActions(Command? done, Command? cancel) {
+	View? cancelBtn = cancel != null ? UI.button(cancel).background(Ink.Elevated).color(Ink.TextPrimary).with((host, node) => {
+		host.bind(node, (live) => {
+			live.tree.setFlexGrow(node, live.look.view.answersAtEnd ? 0.0 : 1.0);
+		});
+	}) : null;
+	View? doneBtn = done != null ? UI.button(done).background(done.destructive ? Ink.Danger : Ink.Accent).color(Ink.AccentForeground).with((host, node) => {
+		host.bind(node, (live) => {
+			live.tree.setFlexGrow(node, live.look.view.answersAtEnd ? 0.0 : 1.0);
+		});
+	}) : null;
+	Vector<View> buttons = [];
+	if (cancelBtn != null) {
+		buttons.push(cancelBtn);
+	}
+	if (doneBtn != null) {
+		buttons.push(doneBtn);
+	}
+	View row = answers(buttons);
+	if (cancelBtn != null && doneBtn != null) {
+		return row.with((host, node) => {
+			if (formPrimaryFirst(host.backend.backendKind)) {
+				orderChildren(host.tree, node, [doneBtn.handle, cancelBtn.handle]);
+			}
+		});
+	}
+	return row;
+}
+
 /// A form with the sections in `parts`. What isn't in a section gets one without a heading. The form fills its place, and its sections
-/// scroll when they are higher.
-View formOf(Vector<View> parts) {
+/// scroll when they are higher. Optional `done` and `cancel` add platform-ordered buttons with Return/Escape shortcuts (Return is never
+/// bound to a destructive `done` command).
+View formOf(Vector<View> parts, Command? done = null, Command? cancel = null) {
+	if (done != null && !done.destructive) {
+		for part in parts {
+			bindFormSubmit(part, done);
+		}
+	}
 	Vector<View> blocks = [];
 	Vector<View> loose = [];
 	for part in parts {
@@ -61,6 +121,9 @@ View formOf(Vector<View> parts) {
 	if (!loose.isEmpty) {
 		blocks.push(sectionOf("", loose));
 	}
+	if (done != null || cancel != null) {
+		blocks.push(formActions(done, cancel));
+	}
 	View column = follows(UI.column(blocks).grow().align(LayoutAlign.Center), (live, node, look) => {
 		live.tree.setGap(node, look.sectionGap);
 		live.tree.setMaxSize(node, look.mostWidth, DEFAULT_MAX_EXTENT);
@@ -75,6 +138,16 @@ View formOf(Vector<View> parts) {
 		live.tree.setStackedAlign(node, look.stackedAlign);
 	}).grow().with((host, node) => {
 		host.tree.setAlign(node, LayoutAlign.Stretch);
+		if (done != null && !done.destructive) {
+			host.handlersFor(node).submit = () => {
+				@weak(host).commands?.press(done.name);
+			};
+		}
+		if (cancel != null) {
+			host.onDismissed(node, () => {
+				@weak(host).commands?.press(cancel.name);
+			});
+		}
 	});
 }
 
@@ -106,24 +179,31 @@ View sectionOf(string title, Vector<View> views) {
 }
 
 /// The row of `view`, with its label at the start and `view` at the end. In a row that is too narrow for both the label stands above
-/// `view`, but a switch stays beside it.
+/// `view`, but a switch stays beside it. If `view` has an inline `wrong` validation message, it appears right below `view`.
 View rowOf(View view) {
 	string label = view.caption;
 	bool isButton = view.kind == ControlKind.Button && label.isEmpty;
 	bool stacks = !label.isEmpty && view.kind != ControlKind.Switch;
 	// A width that the app gives stays.
 	bool isShared = !label.isEmpty && !view.hasWidth && isLong(view);
-	Vector<View> cells = [view];
+	@ui Function<string(TextBuffer)>? wrongWhen = view.wrongWhen;
+	View control = view;
+	if (wrongWhen != null) {
+		TextBuffer errBuf = TextBuffer();
+		View errLabel = UI.label(wrongWhen).font(Font.Caption).color(Ink.Danger).visible(() => !errBuf.write(wrongWhen).isEmpty);
+		control = UI.column([view, errLabel], gap = 2.0);
+	}
+	Vector<View> cells = [control];
 	if (!label.isEmpty) {
 		cells = [follows(UI.label(label), (live, node, look) => {
 			live.tree.setFlexGrow(node, isShared ? 1.0 - look.controlShare : 1.0);
-		}), view];
+		}), control];
 	} else if (isButton) {
 		cells = [follows(View(ControlKind.Grid), (live, node, look) => {
 			live.tree.setFlexGrow(node, look.buttonAlign == LayoutAlign.End ? 1.0 : 0.0);
-		}), view];
+		}), control];
 	}
-	follows(view, (live, node, look) => {
+	follows(control, (live, node, look) => {
 		if (isShared) {
 			live.tree.setFlexGrow(node, look.controlShare);
 		} else if (label.isEmpty) {

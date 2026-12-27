@@ -1,0 +1,353 @@
+//! Tests for Gap 6: Pages navigation stack, route addresses, scroll/focus/text restore,
+//! predictive Back dismissal order, adaptive Places, closable/reorderable Tabs, and keyboard-moved split dividers.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.{Selection, State, StateList};
+import Library.Geometry.Rect;
+import Library.Testing.Expect;
+import Library.UI.ControlCatalog;
+import Library.UI.IconCatalog;
+import Library.UI.Input.Cursor;
+import Library.UI.Inspection;
+import Library.UI.Items.{ItemLayout, ListFeatures};
+import Library.UI.Tree.{BackNavigation, NodeExtras, Session};
+import Library.UI.View.{Pages, Pane, Places, Tabs, UI, View};
+
+Handle<View> findByTag(UISession session, string tag) {
+	for node in session.inspectTree() {
+		if (node.tag == tag) {
+			return node.handle;
+		}
+	}
+	return Handle();
+}
+
+Handle<View> findByTitle(UISession session, string title) {
+	for node in session.inspectTree() {
+		if (node.title == title && node.visible) {
+			return node.handle;
+		}
+	}
+	return Handle();
+}
+
+bool isSeen(UISession session, Handle<View> node) {
+	Handle<View> cur = node;
+	while (!cur.isNone && session.tree.isValid(cur)) {
+		if (!session.tree.isVisible(cur)) {
+			return false;
+		}
+		cur = session.tree.parentOf(cur);
+	}
+	return !node.isNone && session.tree.isValid(node);
+}
+
+@test void pagesShowSideBySideWhenWideAndStackedWithBackWhenNarrow() {
+	UISession session = UISession.headless(900, 500, 120.0);
+	try {
+		View root = UI.label("Library").id("page.root");
+		Pages pages = Pages(root, "Library", "/");
+		pages.onAddress((addr) => addr == "/album/12" ? UI.label("Album 12").id("page.album12") : null);
+		UI.window("Music", 900, 500).body(UI.pages(pages)).mount(session.host);
+		session.sync();
+		Expect.equal(pages.depth.value, 1);
+		Expect.isFalse(pages.canGoBack);
+		Expect.equal(pages.address, "/");
+		Expect.isTrue(pages.openAddress("/album/12", title = "Album 12"));
+		session.sync();
+		Expect.equal(pages.depth.value, 2);
+		Expect.isTrue(pages.canGoBack);
+		Expect.equal(pages.address, "/album/12");
+		Handle<View> rootNode = findByTag(session, "page.root");
+		Handle<View> albumNode = findByTag(session, "page.album12");
+		Rect? rootRect = session.host.layout.frame.rectOf(session.tree, rootNode);
+		Rect? albumRect = session.host.layout.frame.rectOf(session.tree, albumNode);
+		Expect.isTrue(rootRect != null && albumRect != null);
+		if (rootRect != null && albumRect != null) {
+			Expect.isTrue(albumRect.x > rootRect.x + 100.0);
+		}
+		// Narrow window: stacked with Back button visible, root page hidden behind top page.
+		session.dispatchEvent(UISyntheticEvent.Resize(400.0, 500.0));
+		session.sync();
+		Expect.isFalse(isSeen(session, rootNode));
+		Expect.isTrue(isSeen(session, albumNode));
+		Handle<View> backBtn = findByTitle(session, "Back");
+		Expect.isFalse(backBtn.isNone);
+		session.dispatchEvent(UISyntheticEvent.Click(backBtn));
+		session.sync();
+		Expect.equal(pages.depth.value, 1);
+		Expect.equal(pages.address, "/");
+		Expect.isTrue(isSeen(session, rootNode));
+	} finally {
+		session.close();
+	}
+}
+
+@test void pagesRestoreScrollFocusAndTypedTextOnBack() {
+	UISession session = UISession.headless(420, 400, 120.0);
+	try {
+		State<string> query = State("");
+		View field = UI.textField(query, "Filter").id("root.query");
+		Vector<View> rows = [field];
+		for (i64 i = 0; i < 30; i += 1) {
+			rows.push(UI.label(f"Track {i}").height(32.0));
+		}
+		View scroller = UI.scroll(UI.column(rows)).id("root.scroll");
+		Pages pages = Pages(scroller, "Library", "/");
+		UI.window("Restore", 420, 400).body(UI.pages(pages)).mount(session.host);
+		session.sync();
+		Handle<View> scrollNode = findByTag(session, "root.scroll");
+		Handle<View> fieldNode = findByTag(session, "root.query");
+		session.dispatchEvent(UISyntheticEvent.Scroll(scrollNode, 0.0, 120.0));
+		session.dispatchEvent(UISyntheticEvent.Focus(fieldNode));
+		session.dispatchEvent(UISyntheticEvent.TextInput(fieldNode, "Jazz"));
+		session.sync();
+		f64 scrolledY = session.tree.viewportScrollYOf(scrollNode);
+		Expect.isTrue(scrolledY > 0.0);
+		Expect.equal(query.value, "Jazz");
+		pages.open(UI.label("Details").id("page.detail"), "Details", "/detail");
+		session.sync();
+		Expect.isFalse(isSeen(session, fieldNode));
+		Expect.isTrue(pages.back());
+		session.sync();
+		Expect.equal(query.value, "Jazz");
+		Expect.near(session.tree.viewportScrollYOf(scrollNode), scrolledY);
+		Expect.equal(session.host.focusedHandle, fieldNode);
+	} finally {
+		session.close();
+	}
+}
+
+@test void predictiveBackFollowsStrictDismissalOrder() {
+	UISession session = UISession.headless(400, 600, 120.0);
+	try {
+		State<string> text = State("");
+		State<bool> popOpen = State(true);
+		State<bool> selecting = State(true);
+		View field = UI.textField(text, "Edit").id("back.field");
+		View rootPage = UI.column([field]);
+		Pages pages = Pages(rootPage, "Root", "/");
+		View body = UI.layers([
+			UI.pages(pages),
+			UI.popover(UI.column([UI.textField(text, "Pop").id("pop.field")]), popOpen),
+		]);
+		UI.window("BackOrder", 400, 600).body(body).mount(session.host);
+		session.sync();
+		session.host.registerBackHandler(rootPage.handle, BACK_PRIORITY_SELECTION, (phase, _progress) => {
+			if (!selecting.peek()) {
+				return false;
+			}
+			if (phase == BackPhase.End) {
+				selecting.value = false;
+			}
+			return true;
+		});
+		pages.open(UI.label("Second").id("page.second"), "Second", "/second");
+		session.sync();
+		// Put active text editing on the popover field (step 1: keyboard/text edit).
+		Handle<View> popField = findByTag(session, "pop.field");
+		session.dispatchEvent(UISyntheticEvent.Focus(popField));
+		session.dispatchEvent(UISyntheticEvent.TextInput(popField, "abc"));
+		session.sync();
+		// 1. Back dismisses keyboard / text edit first (popover, selection, and page stay).
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.Back(BackPhase.End, 1.0)));
+		Expect.isTrue(popOpen.value);
+		Expect.isTrue(selecting.value);
+		Expect.equal(pages.depth.value, 2);
+		// 2. Back dismisses popover next (selection and page stay).
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.Back(BackPhase.End, 1.0)));
+		Expect.isFalse(popOpen.value);
+		Expect.isTrue(selecting.value);
+		Expect.equal(pages.depth.value, 2);
+		// Re-show selection handler on active page via a selection handler on the window root.
+		Handle<View> second = findByTag(session, "page.second");
+		session.host.registerBackHandler(second, BACK_PRIORITY_SELECTION, (phase, _progress) => {
+			if (!selecting.peek()) {
+				return false;
+			}
+			if (phase == BackPhase.End) {
+				selecting.value = false;
+			}
+			return true;
+		});
+		// 3. Back dismisses selection mode before page.
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.Back(BackPhase.End, 1.0)));
+		Expect.isFalse(selecting.value);
+		Expect.equal(pages.depth.value, 2);
+		// 4. Predictive Back gesture: Begin -> Move -> Cancel keeps page open.
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.Back(BackPhase.Begin, 0.0)));
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.Back(BackPhase.Move, 0.45)));
+		Expect.near(pages.backProgress, 0.45);
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.Back(BackPhase.Cancel, 0.0)));
+		Expect.near(pages.backProgress, 0.0);
+		Expect.equal(pages.depth.value, 2);
+		// 5. Back End pops the page.
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.Back(BackPhase.End, 1.0)));
+		Expect.equal(pages.depth.value, 1);
+		// 6. On root page with nothing left, Back passes through to the system (returns false).
+		Expect.isFalse(session.dispatchEvent(UISyntheticEvent.Back(BackPhase.End, 1.0)));
+	} finally {
+		session.close();
+	}
+}
+
+@test void placesAdaptAcrossPhoneTabletDesktopAndGnome() {
+	Expect.equal(placesLayoutFor(375.0, UIBackendKind.Drawn), PlacesLayout.TabBar);
+	Expect.equal(placesLayoutFor(720.0, UIBackendKind.Drawn), PlacesLayout.Rail);
+	Expect.equal(placesLayoutFor(1100.0, UIBackendKind.Drawn), PlacesLayout.Sidebar);
+	Expect.equal(placesLayoutFor(1100.0, UIBackendKind.Gtk4Adw), PlacesLayout.ViewSwitcher);
+	UISession session = UISession.headless(375, 700, 120.0);
+	try {
+		State<i64> shown = State(0);
+		State<string> searchDraft = State("Miles");
+		View places = UI.places([
+			Place("Library", IconKind.Folder, UI.label("All albums").id("place.library")),
+			Place("Search", IconKind.Search, UI.textField(searchDraft, "Find").id("place.search")),
+		], shown).id("app.places");
+		UI.window("Places", 375, 700).body(places).mount(session.host);
+		session.sync();
+		Handle<View> nav = findByTag(session, "places.nav");
+		Handle<View> content = findByTag(session, "places.content");
+		Rect? navPhone = session.host.layout.frame.rectOf(session.tree, nav);
+		Rect? contentPhone = session.host.layout.frame.rectOf(session.tree, content);
+		Expect.isTrue(navPhone != null && contentPhone != null && navPhone.y >= contentPhone.bottom - 1.0);
+		Expect.equal(session.tree.titleOf(places.handle), "tabBar");
+		// Tablet width -> narrow vertical rail on leading edge.
+		session.dispatchEvent(UISyntheticEvent.Resize(720.0, 700.0));
+		session.sync();
+		Rect? navTablet = session.host.layout.frame.rectOf(session.tree, nav);
+		Expect.equal(session.tree.titleOf(places.handle), "rail");
+		Expect.isTrue(navTablet != null && navTablet.width < 100.0 && navTablet.height > 400.0);
+		// Desktop width -> wider sidebar on leading edge.
+		session.dispatchEvent(UISyntheticEvent.Resize(1100.0, 700.0));
+		session.sync();
+		Rect? navDesktop = session.host.layout.frame.rectOf(session.tree, nav);
+		Expect.equal(session.tree.titleOf(places.handle), "sidebar");
+		Expect.isTrue(navDesktop != null && navDesktop.width >= 180.0);
+		// Click second place button and verify content switches while keeping state.
+		Handle<View> secondBtn = findByTag(session, "place.1");
+		session.dispatchEvent(UISyntheticEvent.Click(secondBtn));
+		session.sync();
+		Expect.equal(shown.value, 1);
+		Expect.isTrue(isSeen(session, findByTag(session, "place.search")));
+		Expect.equal(searchDraft.value, "Miles");
+	} finally {
+		session.close();
+	}
+}
+
+@test void tabsSupportSelectCloseAndReorder() {
+	UISession session = UISession.headless(700, 400, 120.0);
+	try {
+		StateList<string> songs = StateList<string>(["Song A", "Song B", "Song C"]);
+		State<i64> selected = State(0);
+		Vector<string> closed = [];
+		View tabs = UI.tabs<string>(songs, (name) => name, (name) => UI.label(f"Editor: {name}").id(f"doc.{name}"), selected = selected, closes = (name) => {
+			closed.push(name);
+			for (i64 i = 0; i < songs.length; i += 1) {
+				if (songs[i] == name) {
+					songs.removeItem(songs.keyAt(i));
+					break;
+				}
+			}
+		});
+		UI.window("Tabs", 700, 400).body(tabs).mount(session.host);
+		session.sync();
+		Handle<View> tabB = findByTitle(session, "Song B");
+		Expect.isFalse(tabB.isNone);
+		session.dispatchEvent(UISyntheticEvent.Click(tabB));
+		session.sync();
+		Expect.equal(selected.value, 1);
+		Expect.isTrue(isSeen(session, findByTag(session, "doc.Song B")));
+		// Reorder Song B right with Alt+Right.
+		session.dispatchEvent(UISyntheticEvent.Focus(tabB));
+		session.dispatchEvent(UISyntheticEvent.KeyPress("Alt+Right"));
+		session.sync();
+		Expect.equal(songs[0], "Song A");
+		Expect.equal(songs[1], "Song C");
+		Expect.equal(songs[2], "Song B");
+		Expect.equal(selected.value, 2);
+		// Close Song B via its close button.
+		Handle<View> closeBtn = findByTag(session, f"tab.close.{songs.keyAt(2).slot}");
+		Expect.isFalse(closeBtn.isNone);
+		session.dispatchEvent(UISyntheticEvent.Click(closeBtn));
+		session.sync();
+		Expect.equal(closed.length, 1);
+		Expect.equal(closed[0], "Song B");
+		Expect.equal(songs.length, 2);
+		Expect.equal(selected.value, 1);
+	} finally {
+		session.close();
+	}
+}
+
+@test void splitDividerMovesByArrowKeysAndNarrowCoveringPaneClosesOnBack() {
+	UISession session = UISession.headless(900, 400, 120.0);
+	try {
+		State<bool> sideOpen = State(true);
+		Pane side = UI.pane(UI.label("Side").id("side"), PaneRole.Sidebar, size = 240.0, min = 160.0, max = 400.0, open = sideOpen);
+		Pane content = UI.pane(UI.label("Main").id("main"), min = 300.0);
+		UI.window("SplitKeys", 900, 400).body(UI.split([side, content])).mount(session.host);
+		session.sync();
+		Handle<View> div = findByTag(session, "side.divider");
+		Handle<View> handle = findByTag(session, "side.divider.handle");
+		Expect.isFalse(div.isNone);
+		Expect.isFalse(handle.isNone);
+		Expect.isTrue(cursorEquals(effectiveCursorOf(session.tree, div), Cursor.ResizeSideways));
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.KeyPress("Tab")));
+		Expect.equal(session.host.focusedHandle, handle);
+		session.dispatchEvent(UISyntheticEvent.KeyPress("Right"));
+		session.sync();
+		Expect.near(side.size.value, 252.0);
+		session.dispatchEvent(UISyntheticEvent.KeyPress("Shift+Right"));
+		session.sync();
+		Expect.near(side.size.value, 300.0);
+		session.dispatchEvent(UISyntheticEvent.KeyPress("Home"));
+		session.sync();
+		Expect.near(side.size.value, 160.0);
+		// Narrow window: open sidebar covers main, and Back closes the covering sidebar.
+		session.dispatchEvent(UISyntheticEvent.Resize(360.0, 400.0));
+		session.sync();
+		Expect.isFalse(sideOpen.value);
+		sideOpen.value = true;
+		session.sync();
+		Expect.isTrue(sideOpen.value);
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.Back(BackPhase.End, 1.0)));
+		session.sync();
+		Expect.isFalse(sideOpen.value);
+	} finally {
+		session.close();
+	}
+}
+
+@test void listSelectionModeInterceptsPredictiveBackBeforePages() {
+	UISession session = UISession.headless(400, 600, 120.0);
+	try {
+		StateList<string> songs = StateList<string>(["One", "Two", "Three"]);
+		Selection chosen = Selection();
+		chosen.set(songs.keyAt(0));
+		ListSelectionMode mode = ListSelectionMode();
+		mode.enter();
+		Pages pages = Pages(UI.label("Home"), "Home", "/");
+		View listPage = UI.items<string>(songs, (item) => UI.label(item.value), ItemLayout.Rows(32.0), selection = chosen, selectionMode = mode);
+		UI.window("ListBack", 400, 600).body(UI.pages(pages)).mount(session.host);
+		session.sync();
+		pages.open(listPage, "Songs", "/songs");
+		session.sync();
+		// While list selection mode is active, Back Begin/Move does not slide the page, and End exits selection mode first.
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.Back(BackPhase.Begin, 0.0)));
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.Back(BackPhase.Move, 0.5)));
+		Expect.near(pages.backProgress, 0.0);
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.Back(BackPhase.End, 1.0)));
+		session.sync();
+		Expect.isFalse(mode.isActive.value);
+		Expect.equal(chosen.length, 0);
+		Expect.equal(pages.depth.value, 2);
+		// Next Back pops the page.
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.Back(BackPhase.End, 1.0)));
+		session.sync();
+		Expect.equal(pages.depth.value, 1);
+	} finally {
+		session.close();
+	}
+}

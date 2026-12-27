@@ -1,0 +1,270 @@
+//! FindBar: shared inline Find bar triggered by the Find command, supporting next/previous match, match count, and Escape to close.
+
+import Library.Commands.{Command, Commands};
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.State;
+import Library.UI.Backends.UIBackend;
+import Library.UI.ControlCatalog;
+import Library.UI.Input.Keymap;
+import Library.UI.Inspection;
+import Library.UI.Layout.LayoutAlign;
+import Library.UI.MaterialCatalog;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.{BackNavigation, ControlHost, Landmarks};
+import Library.UI.View.{UI, View};
+
+/// One match range inside searched text.
+public struct TextMatch {
+	public const i64 start;
+	public const i64 end;
+	public const i64 line;
+
+	public TextMatch(i64 start, i64 end, i64 line) {
+		self.start = start;
+		self.end = end;
+		self.line = line;
+	}
+}
+
+/// Finds all non-overlapping occurrences of `query` in `text`.
+public Vector<TextMatch> findMatches(string text, string query, bool matchCase = false) {
+	Vector<TextMatch> out = [];
+	if (query.isEmpty || text.isEmpty || query.length > text.length) {
+		return out;
+	}
+	string hay = matchCase ? text : text.toLowerASCII();
+	string needle = matchCase ? query : query.toLowerASCII();
+	i64 line = 1;
+	i64 pos = 0;
+	i64 limit = hay.length - needle.length;
+	while (pos <= limit) {
+		bool matched = true;
+		for (i64 j = 0; j < needle.length; j += 1) {
+			if (hay.byteAt(pos + j) != needle.byteAt(j)) {
+				matched = false;
+				break;
+			}
+		}
+		if (matched) {
+			out.push(TextMatch(pos, pos + needle.length, line));
+			for (i64 k = 0; k < needle.length; k += 1) {
+				if (text.byteAt(pos + k) == '\n') {
+					line += 1;
+				}
+			}
+			pos += needle.length;
+		} else {
+			if (text.byteAt(pos) == '\n') {
+				line += 1;
+			}
+			pos += 1;
+		}
+	}
+	return out;
+}
+
+/// Reactive state driving `UI.findBar`.
+public class FindState {
+	public const State<bool> isOpen = State(false);
+	public const State<string> query = State("");
+	public const State<i64> currentIndex = State(0);
+	public const State<bool> matchCase = State(false);
+	public const State<i64> matchCount = State(0);
+	public Vector<TextMatch> matches { get; private set; } = [];
+
+	public FindState() {}
+
+	/// Currently highlighted match, or null when there are none.
+	public TextMatch? currentMatch {
+		get {
+			i64 count = self.matches.length;
+			if (count == 0) {
+				return null;
+			}
+			i64 idx = Math.clamp(self.currentIndex.peek(), 0, count - 1);
+			return self.matches[idx];
+		}
+	}
+
+	/// Human-readable count label such as `"1 of 3"` or `"No matches"`.
+	public string countText {
+		get {
+			string q = self.query.value;
+			if (q.isEmpty) {
+				return "";
+			}
+			i64 count = self.matchCount.value;
+			if (count <= 0) {
+				return "No matches";
+			}
+			i64 shown = Math.clamp(self.currentIndex.value, 0, count - 1) + 1;
+			return f"{shown} of {count}";
+		}
+	}
+
+	/// Opens the Find bar.
+	public void open() {
+		self.isOpen.value = true;
+	}
+
+	/// Closes the Find bar.
+	public void close() {
+		self.isOpen.value = false;
+	}
+
+	/// Moves to the next match (wrapping around).
+	public bool next() {
+		i64 count = self.matches.length;
+		if (count <= 0) {
+			return false;
+		}
+		self.currentIndex.value = (self.currentIndex.peek() + 1) % count;
+		return true;
+	}
+
+	/// Moves to the previous match (wrapping around).
+	public bool previous() {
+		i64 count = self.matches.length;
+		if (count <= 0) {
+			return false;
+		}
+		self.currentIndex.value = (self.currentIndex.peek() - 1 + count) % count;
+		return true;
+	}
+
+	/// Recomputes matches against `haystack`.
+	public void update(string haystack) {
+		self.matches = findMatches(haystack, self.query.peek(), self.matchCase.peek());
+		i64 count = self.matches.length;
+		self.matchCount.value = count;
+		if (count == 0) {
+			self.currentIndex.value = 0;
+		} else if (self.currentIndex.peek() >= count) {
+			self.currentIndex.value = 0;
+		}
+	}
+}
+
+/// Registers standard Find commands (`edit.find`, `edit.findNext`, `edit.findPrevious`) on `commands` if not already registered.
+void bindFindCommands(Commands commands, FindState state) {
+	if (commands.find("edit.find") == null) {
+		commands.action("edit.find", "Find", () => {
+			state.open();
+		}, shortcut = "Primary+F", menu = "Edit");
+	}
+	if (commands.find("edit.findNext") == null) {
+		commands.action("edit.findNext", "Find Next", () => {
+			if (state.isOpen.peek()) {
+				state.next();
+			}
+		}, shortcut = "Primary+G", menu = "Edit");
+	}
+	if (commands.find("edit.findPrevious") == null) {
+		commands.action("edit.findPrevious", "Find Previous", () => {
+			if (state.isOpen.peek()) {
+				state.previous();
+			}
+		}, shortcut = "Primary+Shift+G", menu = "Edit");
+	}
+}
+
+/// Builds a shared Find bar prefab bound to `state` and `haystack`.
+View findBarView(FindState state, @ui Function<string()> haystack, Commands? commands = null, @ui Function<void(TextMatch?)>? onMatch = null) {
+	if (commands != null) {
+		bindFindCommands(commands, state);
+	}
+	Handle<View> focusBefore = Handle();
+	bool wasOpen = false;
+	View field = UI.searchField(state.query, "Find").id("findBar.query").grow();
+	View prevBtn = View(ControlKind.Button).id("findBar.prev").describe("Previous match").with((host, btn) => {
+		host.tree.setTitle(btn, "Previous");
+		host.bind(btn, (live) => {
+			live.tree.setEnabled(btn, state.matchCount.value > 0);
+		});
+		host.onClick(btn, (_btn) => {
+			state.previous();
+		});
+	});
+	View nextBtn = View(ControlKind.Button).id("findBar.next").describe("Next match").with((host, btn) => {
+		host.tree.setTitle(btn, "Next");
+		host.bind(btn, (live) => {
+			live.tree.setEnabled(btn, state.matchCount.value > 0);
+		});
+		host.onClick(btn, (_btn) => {
+			state.next();
+		});
+	});
+	View closeBtn = View(ControlKind.Button).id("findBar.close").describe("Close Find").with((host, btn) => {
+		host.tree.setTitle(btn, "Close");
+		host.onClick(btn, (_btn) => {
+			state.close();
+		});
+	});
+	View countLbl = UI.label(state.countText).id("findBar.count").color(Ink.TextSecondary);
+	field = field.with((host, node) => {
+		host.handlersFor(node).submit = () => {
+			state.next();
+		};
+		host.onKey(node, (pressed) => {
+			if (pressed.key == "escape") {
+				state.close();
+				return true;
+			}
+			if (pressed.key == "return" || pressed.key == "enter") {
+				return pressed.shift ? state.previous() : state.next();
+			}
+			return false;
+		});
+	});
+	return View(ControlKind.Surface, [UI.row([field, countLbl, prevBtn, nextBtn, closeBtn], gap = 6.0, align = LayoutAlign.Center).pad(6.0).grow()]).id("findBar").visible(() => state.isOpen.value).with((host, node) => {
+		host.tree.setAlign(node, LayoutAlign.Stretch);
+		host.tree.setMaterial(node, MaterialKind.Toolbar);
+		host.onDismissed(node, () => {
+			state.close();
+		});
+		host.registerBackHandler(node, BACK_PRIORITY_SELECTION, (phase, _progress) => {
+			if (!state.isOpen.peek()) {
+				return false;
+			}
+			if (phase == BackPhase.End) {
+				state.close();
+			}
+			return true;
+		});
+		host.bind(node, (live) => {
+			bool open = state.isOpen.value;
+			if (open && !wasOpen) {
+				focusBefore = live.focusedHandle;
+				if (!field.handle.isNone && live.tree.isValid(field.handle)) {
+					live.setFocus(field.handle);
+				}
+			} else if (!open && wasOpen) {
+				if (!focusBefore.isNone && live.focus.canFocus(live, focusBefore)) {
+					live.setFocus(focusBefore);
+				}
+				focusBefore = Handle();
+			}
+			wasOpen = open;
+		});
+		host.bind(node, (live) => {
+			bool open = state.isOpen.value;
+			string q = state.query.value;
+			bool _case = state.matchCase.value;
+			string text = haystack();
+			if (!open) {
+				return;
+			}
+			state.update(text);
+			if (!q.isEmpty) {
+				announceIn(live, state.countText, AnnouncementPriority.Polite);
+			}
+		});
+		host.bind(node, (_live) => {
+			i64 _idx = state.currentIndex.value;
+			i64 _count = state.matchCount.value;
+			if (onMatch != null && state.isOpen.value) {
+				onMatch(state.currentMatch);
+			}
+		});
+	});
+}

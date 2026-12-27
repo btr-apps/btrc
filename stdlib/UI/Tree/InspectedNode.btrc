@@ -1,5 +1,6 @@
 //! InspectedNode: all that a test driver, an agent and a screen reader's check can read of a view.
 
+import Library.Commands.Command;
 import Library.Core.Collections.Handle;
 import Library.Geometry.Rect;
 import Library.UI.ControlCatalog;
@@ -7,8 +8,21 @@ import Library.UI.Inspection;
 import Library.UI.Items.ShownItem;
 import Library.UI.Layout.LayoutFrame;
 import Library.UI.Services.Links;
-import Library.UI.Tree.{ControlHost, FieldParts, LookParts, NodeColors, NodeMenu, NodeStorage, OptionParts, ValueText, ViewTree};
+import Library.UI.Tree.{ControlHost, FieldParts, FormParts, Hints, LookParts, NodeColors, NodeExtras, NodeMenu, NodeStorage, OptionParts, ValueText, ViewTree};
 import Library.UI.View.View;
+
+/// Command names attached via `.menu([...])` on `handle`, exposed as accessibility custom actions.
+Vector<string> actionNamesOf(ControlHost host, Handle<View> handle) {
+	@ui Function<Vector<Command>()>? menu = host.handlers[handle].menu;
+	if (menu == null) {
+		return [];
+	}
+	Vector<string> names = [];
+	for cmd in menu() {
+		names.push(cmd.name);
+	}
+	return names;
+}
 
 /// What `handle` shows now. It has to be valid.
 UIInspectNode inspected(ControlHost host, Handle<View> handle) {
@@ -16,7 +30,8 @@ UIInspectNode inspected(ControlHost host, Handle<View> handle) {
 	Rect rect = host.layout.frame.rectOf(tree, handle) || Rect(0.0, 0.0, 0.0, 0.0);
 	ControlKind kind = tree.kindOf(handle);
 	string address = addressOf(tree, handle);
-	return UIInspectNode(handle, tree.parentOf(handle), tree.tagOf(handle), kind, isListOf(host, handle) ? "list" : address != "" ? "link" : controlRole(kind), tree.titleOf(handle), readableTextOf(tree, handle), tree.valueOf(handle), tree.isChecked(handle), tree.isEnabled(handle), tree.isVisible(handle), tree.isFocused(handle), rect, visibleChildCount(tree, handle), tree.fontOf(handle).size, foregroundShown(tree, host.backend, handle), backgroundBehind(tree, host.backend, host.look.modeNow, handle), tree.zIndexOf(handle), tree.ariaLabelOf(handle), tree.placeholderOf(handle), tree.chosenOptionOf(handle), host.layout.textSizeOf(tree, handle), valueTextOf(host, handle), opensMenu(tree, handle), isTabs(tree, handle), isEndless(tree, handle), address);
+	string role = isListOf(host, handle) ? "list" : kind == ControlKind.Button && address != "" ? "link" : kind == ControlKind.Switch && toggleStyleOf(tree, handle) == ToggleStyle.Check ? "checkbox" : controlRole(kind);
+	return UIInspectNode(handle, tree.parentOf(handle), tree.tagOf(handle), kind, role, tree.titleOf(handle), readableTextOf(tree, handle), tree.valueOf(handle), tree.isChecked(handle), tree.isEnabled(handle), tree.isVisible(handle), tree.isFocused(handle), rect, visibleChildCount(tree, handle), tree.fontOf(handle).size, foregroundShown(tree, host.backend, handle), backgroundBehind(tree, host.backend, host.look.modeNow, handle), tree.zIndexOf(handle), tree.ariaLabelOf(handle), tree.placeholderOf(handle), tree.chosenOptionOf(handle), host.layout.textSizeOf(tree, handle), valueTextOf(host, handle), opensMenu(tree, handle), isTabs(tree, handle), isEndless(tree, handle), address, effectiveHintOf(host, handle), regionOf(tree, handle), actionNamesOf(host, handle), wrongOf(tree, handle), keepsColorsOf(tree, handle), isMixed(tree, handle), toggleStyleOf(tree, handle), isChoiceList(tree, handle), kind == ControlKind.RangeSlider ? highValueOf(tree, handle) : 0.0);
 }
 
 i64 visibleChildCount(ViewTree tree, Handle<View> handle) {

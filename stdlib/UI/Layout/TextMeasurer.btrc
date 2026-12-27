@@ -7,7 +7,7 @@ import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.Layout.TextLines;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{ValueText, ViewTree};
+import Library.UI.Tree.{FormParts, ValueText, ViewTree};
 import Library.UI.View.View;
 
 /// How wide a column of the drawn font is, and how far its lines are apart, for a font size of 1.
@@ -49,12 +49,18 @@ public struct TextExtent {
 			TextExtent text = measure(title.isEmpty ? tree.textOf(control) : title, font);
 			f64 icon = tree.iconOf(control) != IconKind.None ? ICON_ROOM : 0.0;
 			return Size(Math.max(64.0, text.width + icon + 24.0), Math.max(28.0, text.heightOf(text.lines) + 10.0));
-		case ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField:
+		case ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField, ControlKind.DateField:
 			return Size(180.0, 28.0);
+		case ControlKind.NumberField:
+			return Size(140.0, 28.0);
+		case ControlKind.ColorField:
+			return Size(96.0, 28.0);
 		case ControlKind.Slider:
 			return isKnob(tree, control) ? Size(KNOB_SIZE, KNOB_SIZE) : Size(140.0, 24.0);
+		case ControlKind.RangeSlider:
+			return Size(160.0, 24.0);
 		case ControlKind.Switch:
-			return Size(44.0, 24.0);
+			return toggleStyleOf(tree, control) == ToggleStyle.Check ? Size(24.0, 24.0) : Size(44.0, 24.0);
 		case ControlKind.Disclosure:
 			return Size(16.0, 16.0);
 		case ControlKind.Picker, ControlKind.SegmentedControl:
@@ -63,6 +69,9 @@ public struct TextExtent {
 			for option in tree.optionsOf(control) {
 				widest = Math.max(widest, measure(option, font).width);
 				options += 1;
+			}
+			if (kind == ControlKind.SegmentedControl && isChoiceList(tree, control)) {
+				return Size(Math.max(120.0, widest + 36.0), f64(Math.max(1, options)) * 28.0);
 			}
 			// A picker shows one option beside its arrows, and a segmented control all of them, equally wide.
 			return Size(Math.max(80.0, kind == ControlKind.Picker ? widest + 44.0 : f64(options) * (widest + 24.0)), 28.0);

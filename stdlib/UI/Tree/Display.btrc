@@ -55,6 +55,9 @@ public class Display {
 		}
 	}
 
+	/// Last known presentation timestamp without subscribing the current binding to every refresh.
+	public i64 seenAtNow { get => self.shownAt; }
+
 	/// Whether something in the window of `bindings` needs the time of every picture.
 	bool isTimed(Bindings bindings) {
 		return bindings.isRead(self.time);

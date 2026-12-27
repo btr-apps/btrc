@@ -5,17 +5,19 @@ import Library.Commands.{Command, Content};
 import Library.Core.Collections.Handle;
 import Library.Core.Reactive.State;
 import Library.Core.Text.TextBuffer;
-import Library.Geometry.Point;
+import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
-import Library.UI.Input.{Drag, Drop, HeldKeys, Keymap, Pinch, Pointer, RawInput, Stroke};
+import Library.UI.Input.{Cursor, Drag, Drop, HeldKeys, Keymap, Pinch, Pointer, RawInput, Stroke};
+import Library.UI.Items.RowSwipes;
+import Library.UI.MaterialCatalog;
 import Library.UI.Motion.Spring;
 import Library.UI.Services.SystemHooks;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{ControlHost, HeldPresses, LookParts, NodeHandlers, NodeStorage, PointerTakers, RegionCycle, TextParts, ViewRenewal, ViewTree};
+import Library.UI.Tree.{ControlHost, FormParts, HeldPresses, LookParts, NodeExtras, NodeHandlers, NodeStorage, PointerTakers, Popovers, RegionCycle, TextParts, ViewRenewal, ViewTree};
 import Library.UI.Layout.LayoutAlign;
-import Library.UI.View.{Axis, PointerSteps, UI};
+import Library.UI.View.{Axis, Dialog, PointerSteps, UI};
 
 /// The width or height of a view that has to have none. Every display rounds it to 0.
 const f64 NO_LENGTH = 1e-6;
@@ -43,6 +45,8 @@ public class View {
 	bool isSection = false;
 	/// Whether the view is shown, if the app has said so. A form hides the view's whole row with it.
 	@ui Function<bool()>? shownWhen = null;
+	/// Inline validation error message for this view, if set by `View.wrong`.
+	@ui Function<string(TextBuffer)>? wrongWhen = null;
 	/// The size that the app has given.
 	private @ui Function<f64()>? givenWidth = null;
 	private @ui Function<f64()>? givenHeight = null;
@@ -217,6 +221,44 @@ public class View {
 		}
 		return self.with((host, node) => {
 			leaveRoom(host, node, points);
+		});
+	}
+
+	/// Leaves `points` of room along one `edge`. `Edge.Start` and `Edge.End` flip automatically in right-to-left languages;
+	/// `Edge.Left` and `Edge.Right` stay physical.
+	public View padEdge(Edge edge, f64 points) {
+		return self.with((host, node) => {
+			setEdgePadding(host.tree, node, edge, points);
+		});
+	}
+
+	/// Leaves logical `start`, `top`, `end`, and `bottom` room inside the view's edges (`start` and `end` flip in RTL).
+	public View padEdges(f64 start = 0.0, f64 top = 0.0, f64 end = 0.0, f64 bottom = 0.0) {
+		return self.with((host, node) => {
+			setLogicalPadding(host.tree, node, start, top, end, bottom);
+		});
+	}
+
+	/// Keeps an image's original colors when the person turns on inverted colors (Smart Invert / Invert Colors).
+	public View keepsColors(bool keep = true) {
+		return self.with((host, node) => {
+			setKeepsColors(host.tree, node, keep);
+		});
+	}
+
+	/// Keeps this view and its children laid out left-to-right even in right-to-left languages (for media transport bars or waveforms).
+	public View keepsDirection(bool keep = true) {
+		return self.withAll((host, node) => {
+			setKeepsDirection(host.tree, node, keep);
+		});
+	}
+
+	/// Shows an inline validation error `message` beside the field and exposes the invalid state to screen readers.
+	/// Passing an empty string clears the error.
+	public View wrong(@lazy @ui Function<string(TextBuffer)> message) {
+		self.wrongWhen = message;
+		return self.bindText(message, (host, node, now) => {
+			setWrong(host.tree, node, now);
 		});
 	}
 
@@ -513,6 +555,11 @@ public class View {
 		});
 	}
 
+	/// Adds horizontal leading and trailing swipe actions to a list row, and registers the same commands in its context menu and screen-reader actions.
+	public View swipes(Vector<Command> leading = [], Vector<Command> trailing = []) {
+		return rowSwipesView(self, leading, trailing);
+	}
+
 	/// Runs `command` when a person opens the view, unless it's disabled: with a double click, with one tap of a finger, or with one click where the
 	/// system or the person has it so, as on a phone or in KDE's settings.
 	///
@@ -660,18 +707,6 @@ public class View {
 		});
 	}
 
-	/// Marks this view as a named landmark region visited by F6 / Shift+F6 and screen reader rotors.
-	public View region(string name) {
-		return self.withAll((host, node) => {
-			NodeHandlers own = host.handlersFor(node);
-			own.region = WindowRegion.Custom;
-			own.regionName = name;
-			if (host.tree.ariaLabelOf(node).isEmpty && !name.isEmpty) {
-				host.tree.setARIALabel(node, name);
-			}
-		});
-	}
-
 	/// Receives raw keyboard and pointer events directly (for guest VM screens or games). While `captures` is true, all keys and
 	/// pointer movements in the window route here and the backend is asked to capture pointer/keyboard via `IUICapture`.
 	public View input(@ui Function<void(InputEvent)> handler, State<bool>? captures = null) {
@@ -679,7 +714,7 @@ public class View {
 			host.handlersFor(node).rawInput = handler;
 			if (captures != null) {
 				host.bind(node, (live) => {
-					live.setInputCapture(node, captures.value);
+					setInputCapture(live, node, captures.value);
 				});
 			}
 		});
@@ -708,6 +743,111 @@ public class View {
 	public View id(string name) {
 		self.tag = name;
 		return self;
+	}
+
+	/// A short tooltip shown when the pointer rests on the view, when keyboard Tab focus lands on it, or on long-press on touch devices without a menu.
+	public View hint(@lazy @ui Function<string(TextBuffer)> text) {
+		return self.bindText(text, (host, node, now) => {
+			setHint(host.tree, node, now);
+		});
+	}
+
+	/// The pointer cursor shown while hovering over this view (or a custom image cursor with hotspot).
+	public View cursor(@lazy @ui Function<Cursor()> cursor) {
+		return self.bind<Cursor>(cursor, (host, node, now) => {
+			setCursor(host.tree, node, now);
+		});
+	}
+
+	/// Marks this view as a named landmark region for F6 / Shift+F6 cycling and screen-reader landmark navigation.
+	public View region(@lazy @ui Function<string(TextBuffer)> name) {
+		return self.bindText(name, (host, node, now) => {
+			setRegion(host.tree, node, now);
+			NodeHandlers own = host.handlersFor(node);
+			own.region = WindowRegion.Custom;
+			own.regionName = now;
+			if (host.tree.ariaLabelOf(node).isEmpty && !now.isEmpty) {
+				host.tree.setARIALabel(node, now);
+			}
+		});
+	}
+
+	/// Sets sheet detent stop fractions in `(0, 1]` (e.g. `[0.5, 1.0]`) on a popover when displayed as a narrow sheet.
+	/// At lower stops, the page behind the sheet stays interactive.
+	public View stops(Vector<f64> fractions) {
+		return self.with((host, node) => {
+			setStops(host.tree, node, fractions);
+			host.onSolved(node, () => {
+				ControlHost? live = @weak(host);
+				return live != null && applySheetStop(live, node);
+			});
+		});
+	}
+
+	/// Anchors a popover containing `content` beside this view (or at `at` inside a canvas) while `isOpen` is true.
+	/// Clicking outside closes it while keeping edits; clicking another button switches popovers cleanly; in narrow windows it falls back to a sheet.
+	public View popover(View content, State<bool> isOpen, @lazy @ui Function<Rect?()> at = () => null, Vector<f64> stops = []) {
+		return self.with((host, anchorNode) => {
+			Handle<View> popParent = !host.root.isNone && host.tree.isValid(host.root) ? host.root : topAncestorOf(host.tree, anchorNode);
+			if (popParent.isNone || !host.tree.isValid(popParent)) {
+				return;
+			}
+			View pop = dismissed(raised(ControlKind.Popover, MaterialKind.Popover, content), () => {
+				isOpen.value = false;
+			}).visible(() => isOpen.value).with((live, popNode) => {
+				live.tree.setZIndex(popNode, POPOVER_LEVEL);
+				if (!stops.isEmpty) {
+					setStops(live.tree, popNode, stops);
+				}
+				live.bind(popNode, (bound) => {
+					if (!bound.tree.isValid(anchorNode)) {
+						bound.destroySubtree(popNode);
+						return;
+					}
+					setAnchor(bound.tree, popNode, anchorNode, at(), false);
+				});
+				live.onSolved(popNode, () => {
+					ControlHost? current = @weak(live);
+					return current != null && positionAnchoredPopover(current, popNode);
+				});
+			});
+			pop.mount(host, popParent);
+		});
+	}
+
+	/// Shows a one-time anchored teaching tip beside this view until dismissed (or once per `key`).
+	public View teaches(string text, State<bool>? shown = null, string key = "") {
+		string tipKey = !key.isEmpty ? key : text;
+		State<bool> open = shown || State(!isTeachingDismissed(tipKey));
+		if (isTeachingDismissed(tipKey)) {
+			open.value = false;
+		}
+		View dismissBtn = View(ControlKind.Button).id("teaches.dismiss").with((live, btn) => {
+			live.tree.setTitle(btn, "Got it");
+			live.onClick(btn, (_btn) => {
+				markTeachingDismissed(tipKey);
+				open.value = false;
+			});
+		});
+		View body = UI.column([UI.label(text), UI.row([UI.spacer(), dismissBtn], align = LayoutAlign.Center)], gap = 8.0);
+		return self.with((host, anchorNode) => {
+			Handle<View> popParent = !host.root.isNone && host.tree.isValid(host.root) ? host.root : topAncestorOf(host.tree, anchorNode);
+			if (popParent.isNone || !host.tree.isValid(popParent)) {
+				return;
+			}
+			View pop = dismissed(raised(ControlKind.Popover, MaterialKind.Popover, body), () => {
+				markTeachingDismissed(tipKey);
+				open.value = false;
+			}).id("teaches.popover").visible(() => open.value).with((live, popNode) => {
+				live.tree.setZIndex(popNode, POPOVER_LEVEL);
+				setAnchor(live.tree, popNode, anchorNode, null, true);
+				live.onSolved(popNode, () => {
+					ControlHost? current = @weak(live);
+					return current != null && positionAnchoredPopover(current, popNode);
+				});
+			});
+			pop.mount(host, popParent);
+		});
 	}
 
 	/// Turns a view with room around its control into a box with the control in it, before the view gets its node.

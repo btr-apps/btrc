@@ -3,11 +3,13 @@
 import Library.Core.Reactive.State;
 import Library.Geometry.Rect;
 import Library.UI.ControlCatalog;
-import Library.UI.Input.Drag;
+import Library.UI.Input.{Cursor, Drag, Keymap};
+import Library.UI.Inspection;
 import Library.UI.Layout.GridTrack;
 import Library.UI.MaterialCatalog;
+import Library.UI.Person;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{ControlHost, NodeHandlers, RegionCycle};
+import Library.UI.Tree.{BackNavigation, ControlHost, NodeExtras, NodeHandlers, RegionCycle};
 import Library.UI.Layout.LayoutAlign;
 import Library.UI.View.{Axis, PaneFit};
 import Library.UI.View.View;
@@ -15,6 +17,8 @@ import Library.UI.View.View;
 /// How wide the part of a divider is that a person can grab, and the empty part on each side of its line.
 const f64 DIVIDER_SIZE = 5.0;
 const f64 DIVIDER_MARGIN = 2.0;
+const f64 DIVIDER_KEY_STEP = 12.0;
+const f64 DIVIDER_KEY_LARGE_STEP = 48.0;
 
 /// What a pane is for. The system gives a sidebar and an inspector their own look.
 public enum PaneRole : u8 { Content = 0, Sidebar = 1, Inspector = 2 }
@@ -103,10 +107,57 @@ f64 shownSize(ControlHost host, View view, bool across) {
 }
 
 /// The divider of `pane`, which grows by a drag to the right or down, or with `isAfter` by one to the left or up.
+/// Its inner handle is focusable by Tab so arrow keys resize the pane (`Shift` for larger steps, `Home`/`End` for min/max).
 View divider(Pane pane, Pane filling, View fillingView, bool across, bool isAfter) {
-	View line = View(ControlKind.Grid).grow().background(Ink.Border);
+	Cursor shape = across ? Cursor.ResizeSideways : Cursor.ResizeUpDown;
+	View line = View(ControlKind.Canvas).grow().background(Ink.Border).with((host, node) => {
+		host.tree.setARIALabel(node, "Split divider");
+		setCursor(host.tree, node, shape);
+		host.onDragged(node, (_node, drag) => {
+			ControlHost? live = @weak(host);
+			if (live == null) {
+				return;
+			}
+			// The divider stays under the finger.
+			live.motions.moveAtOnce();
+			f64 distance = across ? drag.x : drag.y;
+			f64 spare = Math.max(0.0, shownSize(live, fillingView, across) - filling.least);
+			pane.drag(isAfter ? -distance : distance, drag.phase, pane.shown.peek() + spare);
+		});
+		host.onKey(node, (pressed) => {
+			ControlHost? live = @weak(host);
+			if (live == null) {
+				return false;
+			}
+			f64 step = pressed.shift ? DIVIDER_KEY_LARGE_STEP : DIVIDER_KEY_STEP;
+			f64 spare = Math.max(0.0, shownSize(live, fillingView, across) - filling.least);
+			f64 room = pane.shown.peek() + spare;
+			f64 largest = Math.max(pane.least, Math.min(pane.most, room));
+			MoveKey move = pressed.move;
+			if (move == MoveKey.Home) {
+				live.motions.moveAtOnce();
+				pane.size.value = pane.least;
+				return true;
+			}
+			if (move == MoveKey.End) {
+				live.motions.moveAtOnce();
+				pane.size.value = largest;
+				return true;
+			}
+			bool neg = across ? move == MoveKey.Left : move == MoveKey.Up;
+			bool pos = across ? move == MoveKey.Right : move == MoveKey.Down;
+			if (!neg && !pos) {
+				return false;
+			}
+			f64 delta = (pos ? step : -step) * (isAfter ? -1.0 : 1.0);
+			live.motions.moveAtOnce();
+			pane.size.value = Math.clamp(pane.shown.peek() + delta, pane.least, largest);
+			return true;
+		});
+	}).id(pane.view.tag.isEmpty ? "" : f"{pane.view.tag}.divider.handle");
 	return View(ControlKind.Grid, [line]).with((host, node) => {
 		host.tree.setAlign(node, LayoutAlign.Stretch);
+		setCursor(host.tree, node, shape);
 		if (across) {
 			host.tree.setPadding(node, DIVIDER_MARGIN, 0.0, DIVIDER_MARGIN, 0.0);
 		} else {
@@ -121,7 +172,9 @@ View divider(Pane pane, Pane filling, View fillingView, bool across, bool isAfte
 			live.motions.moveAtOnce();
 			f64 distance = across ? drag.x : drag.y;
 			f64 spare = Math.max(0.0, shownSize(live, fillingView, across) - filling.least);
-			pane.drag(isAfter ? -distance : distance, drag.phase, pane.shown.peek() + spare);
+			bool isFlipped = across && live.look.person.direction == Direction.RightToLeft;
+			bool neg = isAfter != isFlipped;
+			pane.drag(neg ? -distance : distance, drag.phase, pane.shown.peek() + spare);
 		});
 	}).visible(() => pane.hasLine.value).id(pane.view.tag.isEmpty ? "" : f"{pane.view.tag}.divider");
 }
@@ -157,6 +210,12 @@ View splitView(Vector<Pane> panes, Axis axis) {
 		host.bind(node, (live) => {
 			State<Rect?>? fold = live.hinge;
 			fit.setHinge(fold != null ? fold.value : null);
+		});
+		host.registerBackHandler(node, BACK_PRIORITY_PAGE, (phase, _progress) => {
+			if (!fit.hasCovering) {
+				return false;
+			}
+			return phase != BackPhase.End || fit.closeCovering();
 		});
 	});
 	for (i64 i = 0; i < panes.length; i += 1) {

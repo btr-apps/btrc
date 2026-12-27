@@ -1,28 +1,331 @@
-//! Canvas: what an app draws itself. A canvas keeps a list of shapes, and the backend draws them, on the GPU where it can.
+//! Canvas: what an app draws itself. A canvas keeps flat, reusable lists of shapes, paths and named parts,
+//! and the backend draws them without per-frame allocations.
 
+import Library.Core.Math.Curve;
 import Library.Core.Reactive.State;
-import Library.Geometry.{Point, Rect};
-import Library.Image.Image;
+import Library.Geometry.{Bezier, Point, Rect};
+import Library.Image.{Color, Image};
 import Library.UI.ThemeCatalog;
+import Library.UI.View.Paint;
 
 /// What a shape is.
-public enum ShapeKind : u8 { Box = 0, Outline = 1, Line = 2, Text = 3, Picture = 4, Wave = 5 }
+public enum ShapeKind : u8 { Box = 0, Outline = 1, Line = 2, Text = 3, Picture = 4, Wave = 5, Path = 6, Clip = 7, Transform = 8 }
+
+/// One drawing step of a `CanvasPath`.
+public enum PathVerb : u8 { Move = 0, Line = 1, Quad = 2, Cubic = 3, Close = 4 }
+
+/// One segment of a vector path, in canvas points.
+public struct PathSegment {
+	public const PathVerb verb;
+	/// Target point (`Move`, `Line`) or first control point (`Quad`, `Cubic`).
+	public const Point p1 = Point();
+	/// Target point (`Quad`) or second control point (`Cubic`).
+	public const Point p2 = Point();
+	/// Target point (`Cubic`).
+	public const Point p3 = Point();
+}
+
+/// Slice of `Canvas.pathSegments` owned by one `ShapeKind.Path` shape.
+public struct PathSpan {
+	public const i64 start;
+	public const i64 count;
+	public const bool filled;
+}
+
+/// A named, hittable, accessible sub-region declared on a `Canvas` via `canvas.part(...)`.
+public struct CanvasPart {
+	public const string id;
+	/// Bounds in canvas-local points (already shifted by active `moved` transforms and intersected with active `clip`s).
+	public const Rect bounds;
+	/// Accessible label read by screen readers and UI inspection.
+	public const string name;
+	/// Optional action run when this part is clicked or pressed via accessibility.
+	public const @ui Function<void()>? press = null;
+}
+
+/// Builds a path of lines, quadratic curves and cubic curves for `Canvas.path`.
+public class CanvasPath {
+	public const Vector<PathSegment> segments;
+
+	public CanvasPath() {
+		self.segments = [];
+	}
+
+	public bool isEmpty { get => self.segments.isEmpty; }
+
+	/// Starts a new subpath at `to`.
+	public CanvasPath moveTo(Point to) {
+		self.segments.push(PathSegment(PathVerb.Move, to));
+		return self;
+	}
+
+	/// Adds a straight line to `to`.
+	public CanvasPath lineTo(Point to) {
+		self.segments.push(PathSegment(PathVerb.Line, to));
+		return self;
+	}
+
+	/// Adds a quadratic Bezier curve through `control` to `to`.
+	public CanvasPath quadTo(Point control, Point to) {
+		self.segments.push(PathSegment(PathVerb.Quad, control, to));
+		return self;
+	}
+
+	/// Adds a cubic Bezier curve with controls `control1` and `control2` to `to`.
+	public CanvasPath cubicTo(Point control1, Point control2, Point to) {
+		self.segments.push(PathSegment(PathVerb.Cubic, control1, control2, to));
+		return self;
+	}
+
+	/// Appends `curve` (starting a subpath at `curve.start` when the path is empty).
+	public CanvasPath bezier(Bezier curve) {
+		if (self.segments.isEmpty) {
+			self.moveTo(curve.start);
+		}
+		return self.cubicTo(curve.control1, curve.control2, curve.end);
+	}
+
+	/// Closes the current subpath with a line back to its start.
+	public CanvasPath close() {
+		self.segments.push(PathSegment(PathVerb.Close));
+		return self;
+	}
+
+	/// Builds a polyline (optionally closed) from `points`.
+	public static CanvasPath of(Vector<Point> points, bool closed = false) {
+		CanvasPath path = CanvasPath();
+		for (i64 i = 0; i < points.length; i += 1) {
+			if (i == 0) {
+				path.moveTo(points[i]);
+			} else {
+				path.lineTo(points[i]);
+			}
+		}
+		if (closed && points.length > 1) {
+			path.close();
+		}
+		return path;
+	}
+
+	/// Builds a path from a sequence of cubic `Bezier` curves.
+	public static CanvasPath ofCurves(Vector<Bezier> curves, bool closed = false) {
+		CanvasPath path = CanvasPath();
+		for (i64 i = 0; i < curves.length; i += 1) {
+			if (i == 0) {
+				path.moveTo(curves[i].start);
+			}
+			path.cubicTo(curves[i].control1, curves[i].control2, curves[i].end);
+		}
+		if (closed && !curves.isEmpty) {
+			path.close();
+		}
+		return path;
+	}
+
+	/// Samples `curve` across `area` (x in [0, 1] left-to-right, y in [0, 1] bottom-to-top) into a path.
+	public static CanvasPath fromCurve(Curve curve, Rect area, i64 steps = 0) {
+		CanvasPath path = CanvasPath();
+		if (area.isEmpty) {
+			return path;
+		}
+		i64 pieces = steps > 0 ? steps : Math.max(1, i64(Math.ceil(area.width / 2.0)));
+		for (i64 i = 0; i <= pieces; i += 1) {
+			f64 x = f64(i) / f64(pieces);
+			f64 y = Math.clamp(curve.at(x), 0.0, 1.0);
+			Point at = Point(area.x + x * area.width, area.bottom - y * area.height);
+			if (i == 0) {
+				path.moveTo(at);
+			} else {
+				path.lineTo(at);
+			}
+		}
+		return path;
+	}
+}
 
 /// One shape of a canvas, in points from the view's top left corner.
 public struct Shape {
 	public const ShapeKind kind;
 	public const Ink ink;
-	/// The top left corner, or where a line starts.
+	/// The top left corner, where a line starts, or translation offset for `Transform`.
 	public const Point from;
-	/// The bottom right corner, or where a line ends.
+	/// The bottom right corner, where a line ends, or scale for `Transform`.
 	public const Point to;
 	/// How round the corners are.
 	public const f64 radius = 0.0;
-	/// How wide a line or an outline is.
+	/// How wide a line, path stroke or outline is.
 	public const f64 width = 0.0;
 	public const Font font = Font.Body;
-	/// The place of its text, picture or wave in the canvas's list of those.
+	/// Index into texts/pictures/waves/paths, or 1 (push) / 0 (pop) for `Clip` and `Transform`.
 	public const i64 content = -1;
+	/// Paint for the shape (defaults to `Paint.ofInk(ink)` for legacy callers).
+	public const Paint paint = Paint.ofInk(Ink.TextPrimary);
+
+	/// Resolves the primary color of this shape using `ofInk` when it uses a theme ink.
+	@inline public Color colorWith(@ui Function<Color(Ink)> ofInk) {
+		return self.paint.kind == PaintKind.Ink ? ofInk(self.ink) : self.paint.from;
+	}
+
+	/// Whether this shape is painted with a linear gradient.
+	@inline @realtime public bool isGradient { get => self.paint.kind == PaintKind.Gradient; }
+}
+
+/// Flattens the path `span` of `canvas` shifted by `shift` into reusable `points` and subpath `ends` buffers.
+/// Each subpath occupies `points[prevEnd .. ends[k]]`. Allocates nothing once `points` and `ends` have capacity.
+public void flattenPath(Canvas canvas, PathSpan span, Point shift, Vector<Point> points, Vector<i64> ends, f64 tolerance = 0.25) {
+	points.clear();
+	ends.clear();
+	Point current = Point();
+	Point subStart = Point();
+	bool hasCurrent = false;
+	i64 limit = Math.min(canvas.pathSegments.length, span.start + span.count);
+	for (i64 i = Math.max(0, span.start); i < limit; i += 1) {
+		PathSegment seg = canvas.pathSegments[i];
+		switch (seg.verb) {
+			case PathVerb.Move:
+				if (hasCurrent && !points.isEmpty && (ends.isEmpty || ends[ends.length - 1] < points.length)) {
+					ends.push(points.length);
+				}
+				current = Point(seg.p1.x + shift.x, seg.p1.y + shift.y);
+				subStart = current;
+				hasCurrent = true;
+				points.push(current);
+			case PathVerb.Line:
+				Point to = Point(seg.p1.x + shift.x, seg.p1.y + shift.y);
+				if (!hasCurrent) {
+					subStart = to;
+					hasCurrent = true;
+				}
+				points.push(to);
+				current = to;
+			case PathVerb.Quad:
+				Point ctrl = Point(seg.p1.x + shift.x, seg.p1.y + shift.y);
+				Point to = Point(seg.p2.x + shift.x, seg.p2.y + shift.y);
+				if (!hasCurrent) {
+					current = ctrl;
+					subStart = ctrl;
+					hasCurrent = true;
+					points.push(current);
+				}
+				Bezier.quadratic(current, ctrl, to).addTo(points, tolerance);
+				current = to;
+			case PathVerb.Cubic:
+				Point c1 = Point(seg.p1.x + shift.x, seg.p1.y + shift.y);
+				Point c2 = Point(seg.p2.x + shift.x, seg.p2.y + shift.y);
+				Point to = Point(seg.p3.x + shift.x, seg.p3.y + shift.y);
+				if (!hasCurrent) {
+					current = c1;
+					subStart = c1;
+					hasCurrent = true;
+					points.push(current);
+				}
+				Bezier(current, c1, c2, to).addTo(points, tolerance);
+				current = to;
+			case PathVerb.Close:
+				if (hasCurrent) {
+					if (current != subStart) {
+						points.push(subStart);
+					}
+					current = subStart;
+					if (!points.isEmpty && (ends.isEmpty || ends[ends.length - 1] < points.length)) {
+						ends.push(points.length);
+					}
+					hasCurrent = false;
+				}
+		}
+	}
+	if (!points.isEmpty && (ends.isEmpty || ends[ends.length - 1] < points.length)) {
+		ends.push(points.length);
+	}
+}
+
+/// Flattens `span` into `out` in local coordinates, inserting a `(NaN, NaN)` break between subpaths.
+public void flattenPathContours(Canvas canvas, PathSpan span, Vector<Point> out, f64 tolerance = 0.25) {
+	out.clear();
+	Point current = Point();
+	Point subStart = Point();
+	bool hasCurrent = false;
+	i64 limit = Math.min(canvas.pathSegments.length, span.start + span.count);
+	for (i64 i = Math.max(0, span.start); i < limit; i += 1) {
+		PathSegment seg = canvas.pathSegments[i];
+		switch (seg.verb) {
+			case PathVerb.Move:
+				if (hasCurrent && !out.isEmpty) {
+					out.push(Point(0.0 / 0.0, 0.0 / 0.0));
+				}
+				current = seg.p1;
+				subStart = current;
+				hasCurrent = true;
+				out.push(current);
+			case PathVerb.Line:
+				if (!hasCurrent) {
+					subStart = seg.p1;
+					hasCurrent = true;
+				}
+				out.push(seg.p1);
+				current = seg.p1;
+			case PathVerb.Quad:
+				if (!hasCurrent) {
+					current = seg.p1;
+					subStart = seg.p1;
+					hasCurrent = true;
+					out.push(current);
+				}
+				Bezier.quadratic(current, seg.p1, seg.p2).addTo(out, tolerance);
+				current = seg.p2;
+			case PathVerb.Cubic:
+				if (!hasCurrent) {
+					current = seg.p1;
+					subStart = seg.p1;
+					hasCurrent = true;
+					out.push(current);
+				}
+				Bezier(current, seg.p1, seg.p2, seg.p3).addTo(out, tolerance);
+				current = seg.p3;
+			case PathVerb.Close:
+				if (hasCurrent) {
+					if (current != subStart) {
+						out.push(subStart);
+					}
+					out.push(Point(0.0 / 0.0, 0.0 / 0.0));
+					current = subStart;
+					hasCurrent = false;
+				}
+		}
+	}
+}
+
+/// Computes the bounding box of `span` in local coordinates (before any active `Transform`).
+public Rect pathBounds(Canvas canvas, PathSpan span) {
+	i64 limit = Math.min(canvas.pathSegments.length, span.start + span.count);
+	bool any = false;
+	f64 minX = 0.0;
+	f64 minY = 0.0;
+	f64 maxX = 0.0;
+	f64 maxY = 0.0;
+	for (i64 i = Math.max(0, span.start); i < limit; i += 1) {
+		PathSegment seg = canvas.pathSegments[i];
+		if (seg.verb == PathVerb.Close) {
+			continue;
+		}
+		i64 pts = seg.verb == PathVerb.Cubic ? 3 : seg.verb == PathVerb.Quad ? 2 : 1;
+		for (i64 k = 0; k < pts; k += 1) {
+			Point p = k == 0 ? seg.p1 : k == 1 ? seg.p2 : seg.p3;
+			if (!any) {
+				minX = p.x;
+				maxX = p.x;
+				minY = p.y;
+				maxY = p.y;
+				any = true;
+			} else {
+				minX = Math.min(minX, p.x);
+				maxX = Math.max(maxX, p.x);
+				minY = Math.min(minY, p.y);
+				maxY = Math.max(maxY, p.y);
+			}
+		}
+	}
+	return any ? Rect(minX, minY, maxX - minX, maxY - minY) : Rect();
 }
 
 /// How high the wave of `peaks` in `area` is at a column that is `width` wide and starts at `x`: the largest peak there, and at
@@ -54,13 +357,24 @@ public class Canvas {
 	public const Vector<Image> pictures;
 	/// The samples of the shapes. For a backend.
 	public const Vector<const MemoryRange<f32>> waves;
+	/// All path segments referenced by `ShapeKind.Path` entries.
+	public const Vector<PathSegment> pathSegments;
+	/// Path spans indexed by `Shape.content` for `ShapeKind.Path`.
+	public const Vector<PathSpan> paths;
+	/// Named, hittable, accessible sub-regions declared via `part(...)`.
+	public const Vector<CanvasPart> parts;
 	State<Size> size;
+	private Point offset = Point();
+	private const Vector<Rect> clips = [];
 
 	Canvas() {
 		self.shapes = [];
 		self.texts = [];
 		self.pictures = [];
 		self.waves = [];
+		self.pathSegments = [];
+		self.paths = [];
+		self.parts = [];
 		self.size = State(Size());
 	}
 
@@ -72,33 +386,58 @@ public class Canvas {
 		}
 	}
 
-	/// Takes all shapes away.
+	/// Takes all shapes and parts away while keeping backing capacity.
 	void clear() {
 		self.shapes.clear();
 		self.texts.clear();
 		self.pictures.clear();
 		self.waves.clear();
+		self.pathSegments.clear();
+		self.paths.clear();
+		self.parts.clear();
+		self.offset = Point();
+		self.clips.clear();
 	}
 
-	/// Fills `area`.
+	/// Fills `area` with theme `ink`.
 	public void fill(Rect area, Ink ink, f64 radius = 0.0) {
-		self.shapes.push(Shape(ShapeKind.Box, ink, area.origin, Point(area.right, area.bottom), radius));
+		self.fillPaint(area, Paint.ofInk(ink), radius);
 	}
 
-	/// Draws the outline of `area`, inside of it.
+	/// Fills `area` with `paint` (a theme ink, solid color, or linear gradient).
+	public void fillPaint(Rect area, Paint paint, f64 radius = 0.0) {
+		self.shapes.push(Shape(ShapeKind.Box, paint.ink, area.origin, Point(area.right, area.bottom), radius, paint = paint));
+	}
+
+	/// Draws the outline of `area`, inside of it, with theme `ink`.
 	public void outline(Rect area, Ink ink, f64 width = 1.0, f64 radius = 0.0) {
-		self.shapes.push(Shape(ShapeKind.Outline, ink, area.origin, Point(area.right, area.bottom), radius, width));
+		self.outlinePaint(area, Paint.ofInk(ink), width, radius);
 	}
 
-	/// Draws a straight line.
+	/// Draws the outline of `area`, inside of it, with `paint`.
+	public void outlinePaint(Rect area, Paint paint, f64 width = 1.0, f64 radius = 0.0) {
+		self.shapes.push(Shape(ShapeKind.Outline, paint.ink, area.origin, Point(area.right, area.bottom), radius, width, paint = paint));
+	}
+
+	/// Draws a straight line with theme `ink`.
 	public void line(Point from, Point to, Ink ink, f64 width = 1.0) {
-		self.shapes.push(Shape(ShapeKind.Line, ink, from, to, 0.0, width));
+		self.linePaint(from, to, Paint.ofInk(ink), width);
+	}
+
+	/// Draws a straight line with `paint`.
+	public void linePaint(Point from, Point to, Paint paint, f64 width = 1.0) {
+		self.shapes.push(Shape(ShapeKind.Line, paint.ink, from, to, 0.0, width, paint = paint));
 	}
 
 	/// Writes `text` on one line in the middle of the height of `area`, from its left edge on. What doesn't fit is cut off.
 	public void text(string text, Rect area, Ink ink = Ink.TextPrimary, Font font = Font.Body) {
+		self.textPaint(text, area, Paint.ofInk(ink), font);
+	}
+
+	/// Writes `text` on one line in `area` with `paint`.
+	public void textPaint(string text, Rect area, Paint paint, Font font = Font.Body) {
 		self.texts.push(text);
-		self.shapes.push(Shape(ShapeKind.Text, ink, area.origin, Point(area.right, area.bottom), font = font, content = self.texts.length - 1));
+		self.shapes.push(Shape(ShapeKind.Text, paint.ink, area.origin, Point(area.right, area.bottom), font = font, content = self.texts.length - 1, paint = paint));
 	}
 
 	/// Draws all of `picture` in `area`, which stretches it if the two have different shapes. The backend may keep a copy of its
@@ -108,11 +447,179 @@ public class Canvas {
 		self.shapes.push(Shape(ShapeKind.Picture, Ink.TextPrimary, area.origin, Point(area.right, area.bottom), content = self.pictures.length - 1));
 	}
 
-	/// Draws `peaks` over the width of `area`: a line up and down from its middle for each, where 1 is as high as `area`. Where
-	/// several share a pixel, the largest is seen, and silence is a line of one pixel. The canvas reads them when it is
-	/// drawn, so they have to stay until the next painting.
+	/// Draws `peaks` over the width of `area` with theme `ink`.
 	public void wave(const MemoryRange<f32> peaks, Rect area, Ink ink) {
+		self.wavePaint(peaks, area, Paint.ofInk(ink));
+	}
+
+	/// Draws `peaks` over the width of `area` with `paint`.
+	public void wavePaint(const MemoryRange<f32> peaks, Rect area, Paint paint) {
 		self.waves.push(peaks);
-		self.shapes.push(Shape(ShapeKind.Wave, ink, area.origin, Point(area.right, area.bottom), content = self.waves.length - 1));
+		self.shapes.push(Shape(ShapeKind.Wave, paint.ink, area.origin, Point(area.right, area.bottom), content = self.waves.length - 1, paint = paint));
+	}
+
+	/// Strokes or fills `path` (lines, quadratic curves, cubic curves) with theme `ink`.
+	public void path(CanvasPath path, Ink ink, f64 width = 1.5, bool filled = false) {
+		self.pathPaint(path, Paint.ofInk(ink), width, filled);
+	}
+
+	/// Strokes or fills `path` with `paint`.
+	public void pathPaint(CanvasPath path, Paint paint, f64 width = 1.5, bool filled = false) {
+		if (path.isEmpty) {
+			return;
+		}
+		i64 start = self.pathSegments.length;
+		for seg in path.segments {
+			self.pathSegments.push(seg);
+		}
+		PathSpan span = PathSpan(start, path.segments.length, filled);
+		self.paths.push(span);
+		Rect box = pathBounds(self, span);
+		self.shapes.push(Shape(ShapeKind.Path, paint.ink, box.origin, Point(box.right, box.bottom), 0.0, width, content = self.paths.length - 1, paint = paint));
+	}
+
+	/// Strokes or fills a polyline of `points` with theme `ink`.
+	public void polyline(Vector<Point> points, Ink ink, f64 width = 1.5, bool filled = false) {
+		self.pathPaint(CanvasPath.of(points, filled), Paint.ofInk(ink), width, filled);
+	}
+
+	/// Strokes or fills a polyline of `points` with `paint`.
+	public void polylinePaint(Vector<Point> points, Paint paint, f64 width = 1.5, bool filled = false) {
+		self.pathPaint(CanvasPath.of(points, filled), paint, width, filled);
+	}
+
+	/// Strokes or fills a cubic `Bezier` curve with theme `ink`.
+	public void curve(Bezier curve, Ink ink, f64 width = 1.5, bool filled = false) {
+		self.pathPaint(CanvasPath().bezier(curve), Paint.ofInk(ink), width, filled);
+	}
+
+	/// Strokes or fills a cubic `Bezier` curve with `paint`.
+	public void curvePaint(Bezier curve, Paint paint, f64 width = 1.5, bool filled = false) {
+		self.pathPaint(CanvasPath().bezier(curve), paint, width, filled);
+	}
+
+	/// Clips all shapes and parts drawn inside `body` to `area` (optionally with rounded `radius`).
+	public void clip(Rect area, @ui Function<void()> body, f64 radius = 0.0) {
+		Rect shifted = Rect(area.x + self.offset.x, area.y + self.offset.y, area.width, area.height);
+		Rect nextClip = self.clips.isEmpty ? shifted : (self.clips[self.clips.length - 1].intersection(shifted) || Rect());
+		self.clips.push(nextClip);
+		self.shapes.push(Shape(ShapeKind.Clip, Ink.TextPrimary, area.origin, Point(area.right, area.bottom), radius, content = 1));
+		try {
+			body();
+		} finally {
+			self.clips.pop();
+			self.shapes.push(Shape(ShapeKind.Clip, Ink.TextPrimary, Point(), Point(), content = 0));
+		}
+	}
+
+	/// Translates all shapes and parts drawn inside `body` by `by`.
+	public void moved(Point by, @ui Function<void()> body) {
+		Point before = self.offset;
+		self.offset = Point(before.x + by.x, before.y + by.y);
+		self.shapes.push(Shape(ShapeKind.Transform, Ink.TextPrimary, by, Point(1.0, 1.0), content = 1));
+		try {
+			body();
+		} finally {
+			self.offset = before;
+			self.shapes.push(Shape(ShapeKind.Transform, Ink.TextPrimary, Point(), Point(1.0, 1.0), content = 0));
+		}
+	}
+
+	/// Declares a named, hittable, accessible sub-region of the canvas (e.g. a clip on a timeline or a node in a graph).
+	public void part(string id, Rect bounds, string name, @ui Function<void()>? press = null) {
+		Rect shifted = Rect(bounds.x + self.offset.x, bounds.y + self.offset.y, bounds.width, bounds.height);
+		Rect visible = self.clips.isEmpty ? shifted : (self.clips[self.clips.length - 1].intersection(shifted) || Rect());
+		if (visible.isEmpty) {
+			return;
+		}
+		self.parts.push(CanvasPart(id, visible, name, press));
+	}
+
+	/// Topmost named part containing canvas-local point `at`, or null.
+	public CanvasPart? partAt(Point at) {
+		for (i64 i = self.parts.length - 1; i >= 0; i -= 1) {
+			if (self.parts[i].bounds.contains(at)) {
+				return self.parts[i];
+			}
+		}
+		return null;
+	}
+
+	/// The named part with identifier `id`, or null.
+	public CanvasPart? partById(string id) {
+		for (i64 i = self.parts.length - 1; i >= 0; i -= 1) {
+			if (self.parts[i].id == id) {
+				return self.parts[i];
+			}
+		}
+		return null;
+	}
+}
+
+/// Emits horizontal non-zero winding fill spans `(x, y, width)` for a flattened contour list `flat` at vertical `step`.
+public void fillPathSpans(Vector<Point> flat, f64 step, Vector<f64> crossX, Vector<i64> crossW, @ui Function<void(f64, f64, f64)> onSpan) {
+	if (flat.length < 3 || !(step > 0.0)) {
+		return;
+	}
+	f64 minY = 1.0e30;
+	f64 maxY = -1.0e30;
+	for pt in flat {
+		if (Math.isFinite(pt.x) && Math.isFinite(pt.y)) {
+			minY = Math.min(minY, pt.y);
+			maxY = Math.max(maxY, pt.y);
+		}
+	}
+	if (!(maxY > minY)) {
+		return;
+	}
+	i64 rows = Math.min(8192, Math.max(1, i64(Math.ceil((maxY - minY) / step))));
+	for (i64 r = 0; r < rows; r += 1) {
+		f64 y = minY + (f64(r) + 0.5) * step;
+		crossX.clear();
+		crossW.clear();
+		i64 contourStart = 0;
+		for (i64 i = 0; i <= flat.length; i += 1) {
+			bool isBreak = i == flat.length || !Math.isFinite(flat[i].x) || !Math.isFinite(flat[i].y);
+			if (!isBreak) {
+				continue;
+			}
+			i64 count = i - contourStart;
+			if (count >= 3) {
+				for (i64 e = 0; e < count; e += 1) {
+					Point a = flat[contourStart + e];
+					Point b = flat[contourStart + (e + 1) % count];
+					if ((a.y <= y && b.y > y) || (b.y <= y && a.y > y)) {
+						f64 t = (y - a.y) / (b.y - a.y);
+						crossX.push(a.x + (b.x - a.x) * t);
+						crossW.push(b.y > a.y ? 1 : -1);
+					}
+				}
+			}
+			contourStart = i + 1;
+		}
+		i64 n = crossX.length;
+		for (i64 a = 1; a < n; a += 1) {
+			f64 kx = crossX[a];
+			i64 kw = crossW[a];
+			i64 b = a - 1;
+			while (b >= 0 && crossX[b] > kx) {
+				crossX[b + 1] = crossX[b];
+				crossW[b + 1] = crossW[b];
+				b -= 1;
+			}
+			crossX[b + 1] = kx;
+			crossW[b + 1] = kw;
+		}
+		i64 winding = 0;
+		f64 runStart = 0.0;
+		for (i64 k = 0; k < n; k += 1) {
+			i64 before = winding;
+			winding += crossW[k];
+			if (before == 0 && winding != 0) {
+				runStart = crossX[k];
+			} else if (before != 0 && winding == 0 && crossX[k] > runStart) {
+				onSpan(runStart, minY + f64(r) * step, crossX[k] - runStart);
+			}
+		}
 	}
 }

@@ -1,0 +1,229 @@
+//! Notices: transient window toasts and persistent top banners (`window.tells(...)`) with hover/focus/reader pause, Apple compact banner rules, and automatic screen-reader announcements.
+
+import Library.Commands.Command;
+import Library.Core.Collections.Handle;
+import Library.Geometry.Rect;
+import Library.UI.Backends.UIBackend;
+import Library.UI.ControlCatalog;
+import Library.UI.Layout.LayoutAlign;
+import Library.UI.MaterialCatalog;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.{ControlHost, FocusScopes, Landmarks, NodeExtras, NodeStorage, Popovers};
+import Library.UI.View.{UI, View};
+
+/// Z-index for window notices above normal content and below dialogs.
+const i64 NOTICE_LEVEL = 900;
+const f64 DEFAULT_NOTICE_SECONDS = 4.0;
+const f64 NOTICE_MARGIN = 16.0;
+
+/// Whether `text` is a redundant plain "done" message that Apple HIG suppresses when there is no action or undo.
+bool isDoneOnlyText(string text) {
+	string clean = text.trim().toLowerASCII();
+	return clean == "done" || clean == "done.";
+}
+
+/// Handle to a notice shown via `window.tells(...)`.
+public class NoticeHandle {
+	public const string text;
+	public const NoticeKind kind;
+	public const bool persistent;
+	public Handle<View> node { get; private set; } = Handle();
+	public bool isOpen { get; private set; }
+	public f64 remainingSeconds { get; private set; }
+	bool isHovered = false;
+	bool isReaderActive = false;
+	@weak private ControlHost? host = null;
+
+	NoticeHandle(ControlHost? host, string text, NoticeKind kind, bool persistent, f64 durationSeconds, bool open = true) {
+		self.host = host;
+		self.text = text;
+		self.kind = kind;
+		self.persistent = persistent;
+		self.remainingSeconds = persistent ? Math.inf() : Math.max(0.1, durationSeconds);
+		self.isOpen = open;
+	}
+
+	/// Whether auto-dismiss is currently paused by pointer hover, keyboard focus inside the notice, or an active screen reader.
+	public bool isPaused {
+		get {
+			if (self.isHovered || self.isReaderActive) {
+				return true;
+			}
+			ControlHost? host = self.host;
+			return host != null && !self.node.isNone && !host.focusedHandle.isNone && host.tree.isValid(self.node) && FocusScopes.isIn(host.tree, host.focusedHandle, self.node);
+		}
+	}
+
+	/// Marks whether a screen reader is currently reading this notice (pausing auto-dismiss).
+	public void setReaderActive(bool active) {
+		self.isReaderActive = active;
+	}
+
+	/// Dismisses this notice immediately and removes its view from the window.
+	public void dismiss() {
+		if (!self.isOpen) {
+			return;
+		}
+		self.isOpen = false;
+		ControlHost? host = self.host;
+		Handle<View> target = self.node;
+		self.node = Handle();
+		if (host != null && !target.isNone && host.tree.isValid(target)) {
+			host.destroySubtree(target);
+		}
+	}
+
+	void attach(Handle<View> node) {
+		self.node = node;
+	}
+
+	void detachOnClose() {
+		self.isOpen = false;
+		self.node = Handle();
+	}
+
+	bool advance(f64 seconds) {
+		if (!self.isOpen || self.persistent || self.isPaused) {
+			return false;
+		}
+		self.remainingSeconds -= Math.max(0.0, seconds);
+		if (self.remainingSeconds <= 0.0) {
+			self.remainingSeconds = 0.0;
+			self.dismiss();
+			return true;
+		}
+		return false;
+	}
+}
+
+/// Manages active transient toasts and persistent top banners for one `ControlHost`.
+class WindowNotices {
+	private Vector<NoticeHandle> active = [];
+
+	WindowNotices() {}
+
+	bool hasTransient {
+		get {
+			for item in self.active {
+				if (item.isOpen && !item.persistent) {
+					return true;
+				}
+			}
+			return false;
+		}
+	}
+
+	/// All currently open notices in this window.
+	Vector<NoticeHandle> openNotices() {
+		return self.active.filter((item) => item.isOpen);
+	}
+
+	/// Shows a notice in `host`, announcing it to screen readers and positioning it at the top (banner) or bottom (toast).
+	NoticeHandle tell(ControlHost host, string text, bool undo = false, @ui Function<bool()>? stays = null, Command? action = null, f64 durationSeconds = DEFAULT_NOTICE_SECONDS) {
+		bool persistent = stays != null;
+		bool isApple = host.isApple;
+		// Always announce the message to screen readers.
+		announceIn(host, text, persistent ? AnnouncementPriority.Assertive : AnnouncementPriority.Polite);
+		// Apple HIG: no toast; use a compact banner, and suppress redundant "done"-only confirmations without actions.
+		if (isApple && !persistent && !undo && action == null && isDoneOnlyText(text)) {
+			return NoticeHandle(host, text, NoticeKind.Banner, false, 0.0, false);
+		}
+		if (persistent && stays != null && !stays()) {
+			return NoticeHandle(host, text, NoticeKind.Banner, true, durationSeconds, false);
+		}
+		NoticeKind kind = isApple || persistent ? NoticeKind.Banner : NoticeKind.Toast;
+		NoticeHandle handle = NoticeHandle(host, text, kind, persistent, durationSeconds, true);
+		Vector<View> parts = [UI.label(text).grow()];
+		if (undo) {
+			View undoBtn = View(ControlKind.Button).with((live, btn) => {
+				live.tree.setTitle(btn, "Undo");
+				live.onClick(btn, (_btn) => {
+					@weak(live).commands?.undo();
+					handle.dismiss();
+				});
+			});
+			parts.push(undoBtn);
+		}
+		if (action != null) {
+			Command act = action;
+			View actBtn = View(ControlKind.Button).with((live, btn) => {
+				live.tree.setTitle(btn, live.commands?.labelOf(act.name, act.label) || act.label);
+				live.onClick(btn, (_btn) => {
+					@weak(live).commands?.press(act.name);
+					if (!persistent) {
+						handle.dismiss();
+					}
+				});
+			});
+			parts.push(actBtn);
+		}
+		View noticeView = View(ControlKind.Notice, [UI.row(parts, align = LayoutAlign.Center).pad(8.0).grow()]).with((live, node) => {
+			live.tree.setAlign(node, LayoutAlign.Stretch);
+			live.tree.setMaterial(node, MaterialKind.Overlay);
+			live.tree.setZIndex(node, NOTICE_LEVEL);
+			live.tree.setARIALabel(node, text);
+			setNotice(live.tree, node, NoticeInfo(kind, text, undo, persistent));
+			live.onHovered(node, (pointer) => {
+				handle.isHovered = pointer != null;
+			});
+			if (stays != null) {
+				live.bind(node, (_bound) => {
+					if (!stays()) {
+						handle.dismiss();
+					}
+				});
+			}
+			live.onSolved(node, () => {
+				ControlHost? current = @weak(live);
+				return current != null && positionNotice(current, node, kind);
+			});
+		});
+		if (!host.root.isNone && host.tree.isValid(host.root)) {
+			Handle<View> mounted = noticeView.mount(host, host.root);
+			handle.attach(mounted);
+			positionNotice(host, mounted, kind);
+		}
+		self.active.push(handle);
+		return handle;
+	}
+
+	/// Advances transient notice timers by `seconds`.
+	void tick(f64 seconds) {
+		for (i64 i = self.active.length - 1; i >= 0; i -= 1) {
+			NoticeHandle item = self.active[i];
+			item.advance(seconds);
+			if (!item.isOpen) {
+				self.active.removeAt(i);
+			}
+		}
+	}
+
+	void clear() {
+		for item in self.active {
+			item.detachOnClose();
+		}
+		self.active.clear();
+	}
+}
+
+bool positionNotice(ControlHost host, Handle<View> node, NoticeKind kind) {
+	Size vp = viewportSizeOf(host);
+	if (!host.tree.isValid(node) || !host.tree.isVisible(node) || vp.width <= 0.0) {
+		return false;
+	}
+	i64 slot = host.tree.requireSlot(node);
+	Rect? frame = host.layout.frame.rectOf(host.tree, node);
+	f64 w = kind == NoticeKind.Banner ? Math.max(120.0, vp.width - host.safeArea.horizontal - 2.0 * NOTICE_MARGIN) : (frame != null && frame.width > 0.0 ? Math.min(frame.width, vp.width - 2.0 * NOTICE_MARGIN) : Math.min(360.0, vp.width - 2.0 * NOTICE_MARGIN));
+	f64 h = frame != null && frame.height > 0.0 ? frame.height : 40.0;
+	f64 x = kind == NoticeKind.Banner ? host.safeArea.left + NOTICE_MARGIN : Math.max(NOTICE_MARGIN, (vp.width - w) * 0.5);
+	f64 y = kind == NoticeKind.Banner ? host.safeArea.top + NOTICE_MARGIN * 0.5 : Math.max(NOTICE_MARGIN, vp.height - host.safeArea.bottom - h - NOTICE_MARGIN);
+	bool moved = Math.abs(host.tree.storage.posX[slot] - x) > 0.5 || Math.abs(host.tree.storage.posY[slot] - y) > 0.5 || (host.tree.storage.flags[slot] & NODE_FLAG_EXPLICIT_POS) == 0;
+	if (kind == NoticeKind.Banner && Math.abs(host.tree.storage.prefW[slot] - w) > 0.5) {
+		host.tree.setPreferredSize(node, w, host.tree.storage.prefH[slot]);
+		moved = true;
+	}
+	if (moved) {
+		host.tree.setLocalPosition(node, x, y);
+	}
+	return moved;
+}

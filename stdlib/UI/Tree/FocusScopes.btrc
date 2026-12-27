@@ -3,11 +3,11 @@
 import Library.Core.Collections.Handle;
 import Library.Geometry.Rect;
 import Library.UI.ControlCatalog;
+import Library.UI.Input.Keymap;
 import Library.UI.Layout.LayoutFrame;
-import Library.UI.Tree.ControlHost;
-import Library.UI.Tree.{NodeStorage, ViewportScroll};
+import Library.UI.Tree.{ControlHost, DirectionalFocus, NodeExtras, NodeStorage, ViewportScroll};
 import Library.UI.Tree.ViewTree;
-import Library.UI.View.View;
+import Library.UI.View.{Canvas, View};
 
 /// A dialog or a popover that is open, the node that had the focus before it opened, and what a person has clicked to open it, or none.
 struct FocusScope {
@@ -153,7 +153,7 @@ class FocusScopes {
 	/// Whether Tab stops at `node`. A view that scrolls is a stop when its keys do something, as in a list with a selection, or when it
 	/// can be scrolled now and nothing in it is a stop, as for a long text. A canvas is one when it does something with keys or a click.
 	/// A tree with a selection is one stop, however many of its rows can be opened.
-	private bool isStop(ControlHost host, Handle<View> node) {
+	bool isStop(ControlHost host, Handle<View> node) {
 		if (!self.canFocus(host, node)) {
 			return false;
 		}
@@ -161,8 +161,10 @@ class FocusScopes {
 		if (kind == ControlKind.Viewport) {
 			return host.handlers[node].key != null || canScroll(host, node) && self.firstIn(host, node).isNone;
 		}
-		if (kind == ControlKind.Canvas) {
-			return host.handlers[node].key != null || self.reachesAll && host.handlers[node].click != null;
+		if (kind == ControlKind.Canvas || kind == ControlKind.Stage || kind == ControlKind.Video) {
+			Canvas? drawing = kind == ControlKind.Canvas ? host.tree.drawingOf(node) : null;
+			bool hasParts = drawing != null && !drawing.parts.isEmpty;
+			return host.handlers[node].key != null || self.reachesAll && (host.handlers[node].click != null || hasParts);
 		}
 		if (kind == ControlKind.Disclosure && FocusScopes.isOpenedWithKeys(host, node)) {
 			return false;
@@ -197,7 +199,7 @@ class FocusScopes {
 
 	/// Shows the system's mark around the node with the focus, or takes it away. A person who goes with Tab has to see where they are. One
 	/// who presses something knows that.
-	private void mark(ControlHost host, bool isMarked) {
+	void mark(ControlHost host, bool isMarked) {
 		if (host.tree.isFocusMarked != isMarked) {
 			host.tree.isFocusMarked = isMarked;
 			i64? slot = host.tree.slotOf(self.focused);
@@ -248,6 +250,16 @@ class FocusScopes {
 		}
 		host.setFocus(Handle());
 		return Handle();
+	}
+
+	/// Moves the focus to the best control in `direction` using solved layout rectangles.
+	Handle<View> moveDirection(ControlHost host, FocusDirection direction, Handle<View> scopeRoot = Handle()) {
+		return moveFocusInDirection(host, self, direction, scopeRoot);
+	}
+
+	/// Moves focus with arrow keys inside a toolbar or button group. Returns whether focus moved.
+	bool moveByArrow(ControlHost host, MoveKey move) {
+		return moveFocusInButtonGroup(host, self, move);
 	}
 
 	/// Scrolls the node with the focus into view after a layout, if it has just got the focus, or if the room for it has another size now,
@@ -344,7 +356,9 @@ class FocusScopes {
 			if (isDialog || host.tree.isSheet(scope.layer) || host.handlers[scope.layer].dismiss == null || FocusScopes.isIn(host.tree, pressed, scope.layer)) {
 				break;
 			}
-			ControlKind? kind = !taker.isNone && taker == scope.opener ? host.tree.kindOf(taker) : null;
+			PopoverAnchor? anchor = anchorOf(host.tree, scope.layer);
+			bool isAnchor = anchor != null && !anchor.target.isNone && !pressed.isNone && FocusScopes.isIn(host.tree, pressed, anchor.target);
+			ControlKind? kind = !taker.isNone && (taker == scope.opener || isAnchor) ? host.tree.kindOf(taker) : null;
 			if (kind != null && !turnsAlone(kind)) {
 				if (ControlHost.actsAlone(kind)) {
 					break; // a person goes on in the field that has opened it

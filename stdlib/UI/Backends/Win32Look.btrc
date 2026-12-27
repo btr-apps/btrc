@@ -10,7 +10,7 @@ import Library.UI.IconCatalog;
 import Library.UI.Inspection;
 import Library.UI.MaterialCatalog;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{TextParts, ValueText, ViewTree};
+import Library.UI.Tree.{CanvasParts, TextParts, ValueText, ViewTree};
 import Library.UI.View.{Canvas, ImageFit, View};
 
 /// How far the ring around the view with the keys reaches beyond it.
@@ -67,8 +67,8 @@ class Win32Look {
 		self.drawBox(painter, tree, node, kind, area, opacity);
 		if (kind == ControlKind.Label) {
 			self.drawLabel(painter, tree, node, area, opacity);
-		} else if (kind == ControlKind.Image) {
-			self.drawImage(painter, tree, node, area, opacity);
+		} else if (kind == ControlKind.Image || kind == ControlKind.Stage || kind == ControlKind.Video) {
+			self.drawImage(painter, tree, node, area, opacity, kind == ControlKind.Stage || kind == ControlKind.Video);
 		} else if (kind == ControlKind.Canvas) {
 			Canvas? drawing = tree.drawingOf(node);
 			if (drawing != null) {
@@ -176,7 +176,8 @@ class Win32Look {
 			if (span > 0.0 && Math.isFinite(value) && (low != 0.0 || span != 1.0 || value != 0.0)) {
 				part = Math.clamp((value - low) / span, 0.0, 1.0);
 			}
-			ink = part >= LEVEL_DANGER ? Ink.Danger : (part >= LEVEL_WARNING ? Ink.Warning : Ink.Success);
+			var (warnMark, critMark) = levelMarksOf(tree, node);
+			ink = part >= critMark ? Ink.Danger : (part >= warnMark ? Ink.Warning : Ink.Success);
 		}
 		f64 high = Math.min(area.height, LEVEL_HEIGHT);
 		Rect track = Rect(area.x, area.y + (area.height - high) * 0.5, area.width, high);
@@ -214,11 +215,11 @@ class Win32Look {
 		painter.text(set, Point(area.x + inset, area.y), tree.foregroundOf(node) || self.colors.of(Ink.TextPrimary), opacity);
 	}
 
-	private void drawImage(Win32Painter painter, ViewTree tree, Handle<View> node, Rect area, f64 opacity) {
+	private void drawImage(Win32Painter painter, ViewTree tree, Handle<View> node, Rect area, f64 opacity, bool isLive = false) {
 		Image? image = tree.imageOf(node);
 		if (image != null) {
 			DrawnPicture? known = self.pictures[node];
-			DrawnPicture picture = known != null && known.picture === image ? known : DrawnPicture(image);
+			DrawnPicture picture = !isLive && known != null && known.picture === image ? known : DrawnPicture(image);
 			self.pictures[node] = picture;
 			Rect whole = placeImage(Size(f64(image.width), f64(image.height)), area.size, tree.imageFitOf(node), painter.pixelsPerPoint);
 			painter.clip(area);

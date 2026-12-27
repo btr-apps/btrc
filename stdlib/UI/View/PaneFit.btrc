@@ -47,6 +47,24 @@ class PaneFit {
 		self.share(null);
 	}
 
+	/// Whether a pane is currently covering the filling pane in a narrow window.
+	bool hasCovering {
+		get {
+			Pane? covered = self.alone;
+			return covered != null && covered.open.peek();
+		}
+	}
+
+	/// Closes the pane covering the filling pane in a narrow window, returning whether one was covering it.
+	bool closeCovering() {
+		Pane? covered = self.alone;
+		if (covered == null || !covered.open.peek()) {
+			return false;
+		}
+		covered.open.value = false;
+		return true;
+	}
+
 	/// Follows `open` of `pane`, unless it's what this has set itself.
 	void opened(Pane pane) {
 		bool isOpen = pane.open.peek();

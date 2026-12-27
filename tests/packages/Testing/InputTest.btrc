@@ -242,7 +242,7 @@ void ask(UIDriver driver, string method, Map<string, JSONValue> params) {
 	Test.prints([
 		"drag false", "drag false", "pointerUp false", "pointerMove false", "click false", "click false", "click false",
 		"toggleSwitch false", "toggleSwitch false", "textInput false", "setSlider false",
-		"the app shows no TextField or SearchField or PasswordField or TextArea", "the app shows no Slider", "the app shows no Switch",
+		"the app shows no TextField or SearchField or PasswordField or TextArea or NumberField or DateField or ColorField", "the app shows no Slider", "the app shows no Switch",
 		"the app shows no Viewport", "textInput true",
 		"the app shows 2 nodes that this could be for: name one with 'tag' or 'handle'", "textInput true",
 		"|one field|the one with the focus", "false", "true", "drag true", "drag false",

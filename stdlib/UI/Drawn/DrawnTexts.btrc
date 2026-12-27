@@ -6,7 +6,7 @@ import Library.UI.{ControlCatalog, IconCatalog, ThemeCatalog};
 import Library.UI.Drawn.{ControlPieces, ControlState, ControlTexts, DrawnChoices};
 import Library.UI.Layout.TextMeasurer;
 import Library.UI.Themes.{Appearance, DrawnTheme, Glyph, Look, Part, TextSetter, TextStyle};
-import Library.UI.Tree.{TextParts, ViewTree};
+import Library.UI.Tree.{FormParts, TextParts, ViewTree};
 import Library.UI.View.View;
 
 /// How wide a field and a slider like to be when nobody says it. They get as long as the place that they have.
@@ -64,12 +64,20 @@ class DrawnTexts implements ITextMeasurer {
 					return Size(room.height, room.height);
 				}
 				return Size(Math.max(room.width, Math.ceil(words + icon + (icon > 0.0 ? room.gap : 0.0) + 2.0 * room.padding)), room.height);
-			case ControlKind.TextField, ControlKind.PasswordField, ControlKind.TextArea:
+			case ControlKind.TextField, ControlKind.PasswordField, ControlKind.TextArea, ControlKind.DateField:
 				return Size(FIELD_WIDTH, self.appearance.room(Piece.Field, part).height);
+			case ControlKind.NumberField:
+				return Size(140.0, self.appearance.room(Piece.Field, part).height);
+			case ControlKind.ColorField:
+				return Size(96.0, self.appearance.room(Piece.Field, part).height);
 			case ControlKind.SearchField:
 				Room field = self.appearance.room(Piece.SearchField, part);
 				return Size(FIELD_WIDTH + self.appearance.glyph(Piece.SearchField, IconKind.Search, part).size + field.gap, field.height);
 			case ControlKind.Switch:
+				if (toggleStyleOf(tree, control) == ToggleStyle.Check) {
+					Room box = self.appearance.room(Piece.Checkbox, part);
+					return Size(box.width, box.height);
+				}
 				Room track = self.appearance.room(Piece.SwitchTrack, part);
 				f64 width = track.width;
 				if (track.hasWords) {
@@ -78,8 +86,8 @@ class DrawnTexts implements ITextMeasurer {
 					width = Math.max(width, Math.ceil(2.0 * track.padding + self.appearance.room(Piece.SwitchThumb, part).width + words + 2.0 * track.gap));
 				}
 				return Size(width, Math.max(track.height, self.appearance.room(Piece.SwitchThumb, part).height));
-			case ControlKind.Slider:
-				return Size(SLIDER_WIDTH, Math.max(self.appearance.room(Piece.SliderTrack, part).height, self.appearance.room(Piece.SliderThumb, part).height));
+			case ControlKind.Slider, ControlKind.RangeSlider:
+				return Size(kind == ControlKind.RangeSlider ? 160.0 : SLIDER_WIDTH, Math.max(self.appearance.room(Piece.SliderTrack, part).height, self.appearance.room(Piece.SliderThumb, part).height));
 			case ControlKind.ProgressIndicator, ControlKind.LevelIndicator:
 				Room track = self.appearance.room(Piece.ProgressTrack, part);
 				if (!part.isBusy) {

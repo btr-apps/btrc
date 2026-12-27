@@ -1,0 +1,332 @@
+//! Document: a file-backed model with atomic background saving, undo-step auto-save, and explicit Save command support.
+
+import Library.Commands.{Command, Commands};
+import Library.Core.Concurrency.{AtomicSlot, MainQueue};
+import Library.Core.Reactive.{Background, State};
+import Library.Core.Time.Clock;
+import Library.System.{Env, File, Path, TargetOS};
+
+/// How long `waitForSave` waits by default for a write in the background to finish.
+const i64 DOCUMENT_SAVE_WAIT_NANOS = 5000000000;
+
+/// Whether the current platform auto-saves documents without requiring explicit Save by default.
+public bool platformAutoSaves() {
+	TargetOS os = PlatformInfo.current().target;
+	return os == TargetOS.MacOS || os == TargetOS.IOS || os == TargetOS.IPadOS;
+}
+
+string documentDisplayName(string file) {
+	string base = Path.fileName(file);
+	return base.isEmpty ? "Untitled" : base;
+}
+
+/// What a window needs to show a document's path, edited state, saving, and close guard regardless of model type `T`.
+public interface IDocument {
+	/// The file path of the document. A binding that reads it follows changes such as Save As.
+	string pathText { get; }
+	/// The display name of the document (its file name).
+	string nameText { get; }
+	/// Whether there are edits not yet written to disk.
+	bool hasUnsavedEdits { get; }
+	/// Whether an atomic save is currently running in the background.
+	bool isCurrentlySaving { get; }
+	/// Why the last save failed, or "".
+	string lastSaveError { get; }
+	/// Whether undo steps trigger automatic background saves.
+	bool savesAutomatically { get; }
+	/// Starts an atomic background save of the current value.
+	@ui Run save();
+	/// Waits until any in-flight save finishes, or until `timeoutNanos` elapses. For tests and program shutdown; UI handlers use `whenSaved`.
+	void waitForSave(i64 timeoutNanos = DOCUMENT_SAVE_WAIT_NANOS);
+	/// Calls `then` on the UI thread once any in-flight save finishes (passing the error message, or `""`).
+	@ui void whenSaved(@ui Function<void(string)> then);
+	/// Connects this document to `commands` for undo-step tracking and explicit Save registration.
+	@ui void attachCommands(Commands commands);
+	/// Marks unsaved edits as discarded (for "Don't Save" before closing).
+	@ui void discardChanges();
+}
+
+/// A file-backed document of type `T`: reads from disk, tracks unsaved edits across undo steps, and writes atomically in the background.
+///
+/// On Apple systems `autoSaves` defaults to true so each undo step saves in the background. On Windows and Linux `autoSaves` defaults to
+/// false and `registerSave` exposes the standard `Primary+S` Save command.
+public class Document<T> implements IDocument {
+	/// The path of the backing file.
+	public const State<string> path;
+	/// The file name shown in window titles and close questions.
+	public const State<string> name;
+	/// The current in-memory document value.
+	public const State<T> value;
+	/// Whether edits have not yet been written to disk.
+	public const State<bool> isEdited = State(false);
+	/// Whether an atomic write is currently running in the background.
+	public const State<bool> isSaving = State(false);
+	/// The error message from the last failed save, or "".
+	public const State<string> lastError = State("");
+	/// Whether committed undo steps save automatically in the background.
+	public bool autoSaves;
+
+	private const @ui Function<MemoryRange<u8>(T)> writer;
+	/// Incremented on every edit; cleared when a save covering this generation completes.
+	private i64 editGeneration = 0;
+	private i64 savedGeneration = 0;
+	/// Tracks the undo depth on the saved branch so manual-save mode clears `isEdited` if undone back to the saved state.
+	private i64 savedUndoDepth = 0;
+	private i64 lastUndoDepth = 0;
+	private bool savedBranchIntact = true;
+	private i64 lastCommandRevision = 0;
+	/// Current in-flight background write, and whether another edit arrived while it was running.
+	private Run? activeSave = null;
+	private bool pendingSave = false;
+	private Vector<@ui Function<void(string)>> saveWaiters = [];
+	private bool commandsAttached = false;
+
+	private Document(string file, T initial, @ui Function<MemoryRange<u8>(T)> write, bool autoSaves) {
+		self.path = State(file);
+		self.name = State(documentDisplayName(file));
+		self.value = State(initial);
+		self.writer = write;
+		self.autoSaves = autoSaves;
+	}
+
+	/// Opens `file`, decodes it with `read`, and returns a reactive `Document<T>`.
+	public static Document<T> open(string file, Function<T(MemoryRange<u8>)> read, @ui Function<MemoryRange<u8>(T)> write, Commands? commands = null, bool? autoSaves = null) {
+		MemoryRange<u8> bytes = File.readBytes(file);
+		T loaded = read(bytes);
+		Document<T> doc = Document<T>(file, loaded, write, autoSaves == null ? platformAutoSaves() : autoSaves == true);
+		if (commands != null) {
+			doc.attachCommands(commands);
+		}
+		return doc;
+	}
+
+	/// Creates a new document at `file` starting from `initial`, marked edited until first saved.
+	public static Document<T> create(string file, T initial, @ui Function<MemoryRange<u8>(T)> write, Commands? commands = null, bool? autoSaves = null) {
+		Document<T> doc = Document<T>(file, initial, write, autoSaves == null ? platformAutoSaves() : autoSaves == true);
+		doc.editGeneration = 1;
+		doc.savedBranchIntact = false;
+		doc.isEdited.value = true;
+		if (commands != null) {
+			doc.attachCommands(commands);
+		}
+		return doc;
+	}
+
+	public string pathText { get => self.path.value; }
+	public string nameText { get => self.name.value; }
+	public bool hasUnsavedEdits { get => self.isEdited.value; }
+	public bool isCurrentlySaving { get => self.isSaving.value; }
+	public string lastSaveError { get => self.lastError.value; }
+	public bool savesAutomatically { get => self.autoSaves; }
+
+	/// Records a direct edit outside `Commands` (for example mutating `value.value` directly) and auto-saves when enabled.
+	@ui public void markEdited() {
+		self.editGeneration += 1;
+		self.savedBranchIntact = false;
+		self.isEdited.value = true;
+		if (self.autoSaves) {
+			self.save();
+		}
+	}
+
+	/// Watches `commands` so each committed command, undo, or redo updates `isEdited` and auto-saves when `autoSaves` is true.
+	@ui public void watch(Commands commands) {
+		self.lastCommandRevision = commands.revision;
+		self.savedUndoDepth = commands.undoCount;
+		self.lastUndoDepth = commands.undoCount;
+		self.savedBranchIntact = !self.isEdited.peek();
+		commands.onChanged((live) => {
+			Document<T>? doc = @weak(self);
+			if (doc == null) {
+				return false;
+			}
+			doc.handleCommandChange(live);
+			return true;
+		});
+	}
+
+	/// Registers the standard `Save` command (`Primary+S`, File menu) on `commands` and returns it.
+	@ui public Command registerSave(Commands commands, string commandName = "document.save") {
+		Command saveCommand = Command(commandName, "Save", shortcut = "Primary+S", menu = "File", section = "Save");
+		commands.registerBackground(saveCommand, (_args) => {
+			Document<T>? doc = @weak(self);
+			if (doc == null) {
+				Run ended = Run();
+				ended.end();
+				return ended;
+			}
+			return doc.save();
+		}, isEnabled = () => {
+			Document<T>? doc = @weak(self);
+			return doc != null && (doc.isEdited.value || !doc.lastError.value.isEmpty);
+		});
+		return saveCommand;
+	}
+
+	/// Connects both undo-step watching and the explicit `Save` command once.
+	@ui public void attachCommands(Commands commands) {
+		if (self.commandsAttached) {
+			return;
+		}
+		self.commandsAttached = true;
+		self.watch(commands);
+		self.registerSave(commands);
+	}
+
+	private void handleCommandChange(Commands commands) {
+		i64 rev = commands.revision;
+		if (rev == self.lastCommandRevision) {
+			return;
+		}
+		self.lastCommandRevision = rev;
+		i64 depth = commands.undoCount;
+		if (depth < self.savedUndoDepth && commands.redoCount == 0) {
+			// A new branch overwrote the saved point in history.
+			self.savedBranchIntact = false;
+		} else if (depth >= self.lastUndoDepth && commands.redoCount == 0 && self.lastUndoDepth < self.savedUndoDepth) {
+			self.savedBranchIntact = false;
+		}
+		self.lastUndoDepth = depth;
+		if (!self.autoSaves && self.savedBranchIntact && depth == self.savedUndoDepth) {
+			self.editGeneration = self.savedGeneration;
+			self.isEdited.value = false;
+			return;
+		}
+		self.editGeneration += 1;
+		self.isEdited.value = true;
+		if (self.autoSaves) {
+			self.save();
+		}
+	}
+
+	/// Atomically writes the current document to its file on a background thread.
+	///
+	/// Serialization happens on the UI thread into an owned byte snapshot before handing off to the worker thread. If another edit occurs
+	/// while a save is already running, the follow-up save is queued so no edit is dropped and writes never race on the same path.
+	@ui public Run save() {
+		Run? active = self.activeSave;
+		if (active != null && !active.isDone) {
+			self.pendingSave = true;
+			return active;
+		}
+		return self.startSave(self.path.peek(), false);
+	}
+
+	/// Atomically writes the current document to `newPath`, updates `path` and `name`, and clears `isEdited`.
+	@ui public Run saveAs(string newPath) {
+		self.path.value = newPath;
+		self.name.value = documentDisplayName(newPath);
+		Run? active = self.activeSave;
+		if (active != null && !active.isDone) {
+			self.pendingSave = true;
+			return active;
+		}
+		return self.startSave(newPath, true);
+	}
+
+	private Run startSave(string target, bool forceClear) {
+		i64 generation = self.editGeneration;
+		MemoryRange<u8> bytes = MemoryRange.allocate<u8>(0);
+		try {
+			bytes = self.writer(self.value.peek()).clone();
+		} catch (IError failed) {
+			string message = failed.message();
+			self.lastError.value = message.isEmpty ? "could not prepare document for saving" : message;
+			Run failedRun = Run();
+			failedRun.end(self.lastError.peek());
+			return failedRun;
+		}
+		AtomicSlot<MemoryRange<u8>> payload = AtomicSlot<MemoryRange<u8>>(bytes);
+		self.isSaving.value = true;
+		self.pendingSave = false;
+		Run run = Run.start<string>(() => {
+			MemoryRange<u8> data = payload.take();
+			bool written = false;
+			File.replace(target, () => {
+				if (written) {
+					return null;
+				}
+				written = true;
+				return data;
+			});
+			return "";
+		}, (_ok) => {
+			Document<T>? doc = @weak(self);
+			if (doc != null) {
+				doc.finishSave(generation, "", forceClear);
+			}
+		});
+		run.whenDone((ended) => {
+			if (!ended.error.isEmpty) {
+				Document<T>? doc = @weak(self);
+				if (doc != null) {
+					doc.finishSave(generation, ended.error, false);
+				}
+			}
+		});
+		self.activeSave = run;
+		return run;
+	}
+
+	private void finishSave(i64 generation, string error, bool forceClear) {
+		self.activeSave = null;
+		if (error.isEmpty) {
+			self.lastError.value = "";
+			self.savedGeneration = generation;
+			self.savedUndoDepth = self.lastUndoDepth;
+			self.savedBranchIntact = true;
+			if (forceClear || self.editGeneration == generation) {
+				self.isEdited.value = false;
+			}
+		} else {
+			self.lastError.value = error;
+			self.isEdited.value = true;
+		}
+		if (self.pendingSave) {
+			self.pendingSave = false;
+			self.startSave(self.path.peek(), false);
+		} else {
+			self.isSaving.value = false;
+			Vector<@ui Function<void(string)>> waiters = self.saveWaiters;
+			self.saveWaiters = [];
+			for then in waiters {
+				then(error);
+			}
+		}
+	}
+
+	/// Calls `then` on the UI thread once all in-flight and queued saves finish, with the error message or `""`.
+	@ui public void whenSaved(@ui Function<void(string)> then) {
+		Run? active = self.activeSave;
+		if ((active == null || active.isDone) && !self.pendingSave) {
+			then(self.lastError.peek());
+		} else {
+			self.saveWaiters.push(then);
+		}
+	}
+
+	/// Waits until all queued background saves finish, or until `timeoutNanos` has passed.
+	public void waitForSave(i64 timeoutNanos = DOCUMENT_SAVE_WAIT_NANOS) {
+		i64 deadline = Clock.monotonicNanos() + timeoutNanos;
+		while (true) {
+			Run? active = self.activeSave;
+			if ((active == null || active.isDone) && !self.pendingSave) {
+				return;
+			}
+			i64 left = deadline - Clock.monotonicNanos();
+			if (left <= 0) {
+				return;
+			}
+			MainThread.waitForValues(Math.min(left, 50000000));
+		}
+	}
+
+	/// Clears `isEdited` without writing (for discarding edits when closing a window).
+	@ui public void discardChanges() {
+		self.pendingSave = false;
+		self.savedGeneration = self.editGeneration;
+		self.savedUndoDepth = self.lastUndoDepth;
+		self.savedBranchIntact = true;
+		self.isEdited.value = false;
+	}
+}

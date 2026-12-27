@@ -1,0 +1,208 @@
+//! Places: adaptive top-level app destinations (tab bar on phone, navigation rail on tablet,
+//! sidebar on desktop, and view switcher on GNOME).
+
+import Library.Core.Reactive.State;
+import Library.UI.Backends.UIBackend;
+import Library.UI.ControlCatalog;
+import Library.UI.IconCatalog;
+import Library.UI.Input.Keymap;
+import Library.UI.Layout.{GridTrack, LayoutAlign};
+import Library.UI.MaterialCatalog;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.ControlHost;
+import Library.UI.View.{UI, View};
+
+const f64 PLACES_PHONE_WIDTH = 600.0;
+const f64 PLACES_TABLET_WIDTH = 900.0;
+const f64 TAB_BAR_HEIGHT = 56.0;
+const f64 VIEW_SWITCHER_HEIGHT = 44.0;
+const f64 RAIL_WIDTH = 72.0;
+const f64 SIDEBAR_WIDTH = 200.0;
+
+/// One top-level destination inside `UI.places`.
+public class Place {
+	public const string label;
+	public const IconKind icon;
+	public const View content;
+	public const string badge;
+
+	public Place(string label, IconKind icon, View content, string badge = "") {
+		self.label = label;
+		self.icon = icon;
+		self.content = content;
+		self.badge = badge;
+	}
+}
+
+/// How `UI.places` chooses its navigation chrome.
+public enum PlacesStyle : u8 {
+	Auto = 0,
+	TabBar = 1,
+	Rail = 2,
+	Sidebar = 3,
+	ViewSwitcher = 4,
+}
+
+/// Active adaptive presentation of a `UI.places` container.
+public enum PlacesLayout : u8 {
+	TabBar = 0,
+	Rail = 1,
+	Sidebar = 2,
+	ViewSwitcher = 3,
+}
+
+/// Computes the adaptive layout for `width` on `backend` given `style`.
+public PlacesLayout placesLayoutFor(f64 width, UIBackendKind backend, PlacesStyle style = PlacesStyle.Auto) {
+	switch (style) {
+		case PlacesStyle.TabBar:
+			return PlacesLayout.TabBar;
+		case PlacesStyle.Rail:
+			return PlacesLayout.Rail;
+		case PlacesStyle.Sidebar:
+			return PlacesLayout.Sidebar;
+		case PlacesStyle.ViewSwitcher:
+			return PlacesLayout.ViewSwitcher;
+		case PlacesStyle.Auto:
+			if (width > 0.0 && width < PLACES_PHONE_WIDTH) {
+				return PlacesLayout.TabBar;
+			}
+			if (backend == UIBackendKind.Gtk4Adw) {
+				return PlacesLayout.ViewSwitcher;
+			}
+			if (width > 0.0 && width < PLACES_TABLET_WIDTH) {
+				return PlacesLayout.Rail;
+			}
+			return PlacesLayout.Sidebar;
+	}
+}
+
+/// Human-readable name of `layout` stored on the `ControlKind.Places` node title for inspection.
+public string placesLayoutName(PlacesLayout layout) {
+	switch (layout) {
+		case PlacesLayout.TabBar:
+			return "tabBar";
+		case PlacesLayout.Rail:
+			return "rail";
+		case PlacesLayout.Sidebar:
+			return "sidebar";
+		case PlacesLayout.ViewSwitcher:
+			return "viewSwitcher";
+	}
+}
+
+/// Builds an adaptive `ControlKind.Places` view over `places` controlled by `shown`.
+View placesView(Vector<Place> places, IValue<i64> shown, PlacesStyle style = PlacesStyle.Auto) {
+	if (places.isEmpty) {
+		throw InvalidArgumentError("UI.places needs at least one Place");
+	}
+	State<PlacesLayout> activeLayout = State(placesLayoutFor(0.0, UIBackendKind.Drawn, style));
+	i64 count = places.length;
+	Vector<View> navButtons = [];
+	Vector<View> pages = [];
+	for (i64 i = 0; i < count; i += 1) {
+		i64 idx = i;
+		Place place = places[i];
+		string label = place.label;
+		string badge = place.badge;
+		View btn = View(ControlKind.Button).icon(place.icon).describe(label).id(f"place.{idx}").with((host, node) => {
+			host.bind(node, (live) => {
+				bool selected = shown.value == idx;
+				PlacesLayout mode = activeLayout.value;
+				string title = mode == PlacesLayout.Rail ? "" : (badge.isEmpty ? label : f"{label} ({badge})");
+				live.tree.setTitle(node, title);
+				live.tree.setChecked(node, selected);
+				Ink bg = selected ? Ink.Accent : Ink.Surface;
+				Ink fg = selected ? Ink.AccentForeground : Ink.TextPrimary;
+				live.motions.setBackground(live, node, live.look.colorOf(bg), live.look.systemInk(bg));
+				live.motions.setForeground(live, node, live.look.colorOf(fg), live.look.systemInk(fg));
+			});
+			host.onClick(node, (_node) => {
+				shown.value = idx;
+			});
+			host.onKey(node, (pressed) => {
+				PlacesLayout mode = activeLayout.peek();
+				bool horizontal = mode == PlacesLayout.TabBar || mode == PlacesLayout.ViewSwitcher;
+				bool prev = horizontal ? pressed.move == MoveKey.Left : pressed.move == MoveKey.Up;
+				bool next = horizontal ? pressed.move == MoveKey.Right : pressed.move == MoveKey.Down;
+				if (!prev && !next) {
+					return false;
+				}
+				i64 cur = Math.clamp(shown.peek(), 0, count - 1);
+				i64 moved = (cur + (next ? 1 : -1) + count) % count;
+				shown.value = moved;
+				return true;
+			});
+		});
+		navButtons.push(btn);
+		pages.push(place.content.grow().visible(() => Math.clamp(shown.value, 0, count - 1) == idx));
+	}
+	View navBar = View(ControlKind.Surface, navButtons).id("places.nav").with((host, node) => {
+		host.tree.setAlign(node, LayoutAlign.Stretch);
+		host.tree.setMaterial(node, MaterialKind.Sidebar);
+		host.tree.setCornerRadius(node, 0.0);
+		host.tree.setPadding(node, 6.0, 6.0, 6.0, 6.0);
+		host.tree.setGap(node, 4.0);
+		host.bind(node, (live) => {
+			PlacesLayout mode = activeLayout.value;
+			bool horizontal = mode == PlacesLayout.TabBar || mode == PlacesLayout.ViewSwitcher;
+			live.tree.setHorizontal(node, horizontal);
+			live.tree.setMaterial(node, horizontal ? MaterialKind.Toolbar : MaterialKind.Sidebar);
+		});
+	});
+	View contentPane = UI.layers(pages).id("places.content");
+	return View(ControlKind.Places, [navBar, contentPane]).with((host, node) => {
+		host.tree.setAlign(node, LayoutAlign.Stretch);
+		activeLayout.value = placesLayoutFor(host.viewportWidth, host.backend.backendKind, style);
+		host.onResized(node, (_node, size) => {
+			ControlHost? live = @weak(host);
+			if (live != null) {
+				PlacesLayout next = placesLayoutFor(size.width, live.backend.backendKind, style);
+				if (next != activeLayout.peek()) {
+					activeLayout.value = next;
+				}
+			}
+		});
+		host.bind(node, (live) => {
+			PlacesLayout mode = activeLayout.value;
+			live.tree.setTitle(node, placesLayoutName(mode));
+			switch (mode) {
+				case PlacesLayout.TabBar:
+					live.tree.setGridTrackColumns(node, [GridTrack.fr()], 0.0);
+					live.tree.setGridTrackRows(node, [GridTrack.fr(), GridTrack.fixed(TAB_BAR_HEIGHT)], 0.0);
+					if (live.tree.isValid(contentPane.handle)) {
+						live.tree.setGridPlacement(contentPane.handle, 0, 0);
+					}
+					if (live.tree.isValid(navBar.handle)) {
+						live.tree.setGridPlacement(navBar.handle, 0, 1);
+					}
+				case PlacesLayout.ViewSwitcher:
+					live.tree.setGridTrackColumns(node, [GridTrack.fr()], 0.0);
+					live.tree.setGridTrackRows(node, [GridTrack.fixed(VIEW_SWITCHER_HEIGHT), GridTrack.fr()], 0.0);
+					if (live.tree.isValid(navBar.handle)) {
+						live.tree.setGridPlacement(navBar.handle, 0, 0);
+					}
+					if (live.tree.isValid(contentPane.handle)) {
+						live.tree.setGridPlacement(contentPane.handle, 0, 1);
+					}
+				case PlacesLayout.Rail:
+					live.tree.setGridTrackColumns(node, [GridTrack.fixed(RAIL_WIDTH), GridTrack.fr()], 0.0);
+					live.tree.setGridTrackRows(node, [GridTrack.fr()], 0.0);
+					if (live.tree.isValid(navBar.handle)) {
+						live.tree.setGridPlacement(navBar.handle, 0, 0);
+					}
+					if (live.tree.isValid(contentPane.handle)) {
+						live.tree.setGridPlacement(contentPane.handle, 1, 0);
+					}
+				case PlacesLayout.Sidebar:
+					live.tree.setGridTrackColumns(node, [GridTrack.fixed(SIDEBAR_WIDTH), GridTrack.fr()], 0.0);
+					live.tree.setGridTrackRows(node, [GridTrack.fr()], 0.0);
+					if (live.tree.isValid(navBar.handle)) {
+						live.tree.setGridPlacement(navBar.handle, 0, 0);
+					}
+					if (live.tree.isValid(contentPane.handle)) {
+						live.tree.setGridPlacement(contentPane.handle, 1, 0);
+					}
+			}
+		});
+	});
+}

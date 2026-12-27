@@ -6,6 +6,7 @@ import Library.Commands.Commands;
 import Library.Commands.Field;
 import Library.Core.Data.JSON;
 import Library.Core.Math.ParameterRange;
+import Library.Core.Text.LocaleFormat;
 
 /// How a parameter's value is written for a person.
 public enum Unit : u8 {
@@ -16,20 +17,23 @@ public enum Unit : u8 {
 }
 
 /// `value` as a person reads it, with as many digits as tell two neighbouring values of a control apart.
-public string textIn(Unit unit, f64 value) {
+/// When `locale` is given (for example `"de-CH"` or `"fr-FR"`), decimal, grouping and percent rules follow that locale.
+public string textIn(Unit unit, f64 value, string locale = "") {
+	bool hasLocale = !locale.isEmpty;
+	string tag = hasLocale ? locale : "en-US";
 	switch (unit) {
 		case Unit.None:
-			return f"{Math.round(value * 100.0) / 100.0}";
+			return LocaleFormat.formatFloat(value, 2, tag, hasLocale, true);
 		case Unit.Percent:
-			return f"{i64(Math.round(value * 100.0))}%";
+			return hasLocale ? LocaleFormat.formatPercent(value, 0, tag) : f"{i64(Math.round(value * 100.0))}%";
 		case Unit.Decibels:
-			return f"{Math.round(value * 10.0) / 10.0} dB";
+			return f"{LocaleFormat.formatFloat(value, 1, tag, hasLocale, true)} dB";
 		case Unit.Hertz:
-			return value >= 1000.0 ? f"{Math.round(value / 10.0) / 100.0} kHz" : f"{i64(Math.round(value))} Hz";
+			return value >= 1000.0 ? f"{LocaleFormat.formatFloat(value / 1000.0, 2, tag, hasLocale, true)} kHz" : f"{LocaleFormat.formatInt(i64(Math.round(value)), tag, hasLocale)} Hz";
 		case Unit.Seconds:
-			return f"{Math.round(value * 100.0) / 100.0} s";
+			return f"{LocaleFormat.formatFloat(value, 2, tag, hasLocale, true)} s";
 		case Unit.Degrees:
-			return f"{i64(Math.round(value))}°";
+			return f"{LocaleFormat.formatInt(i64(Math.round(value)), tag, hasLocale)}°";
 	}
 }
 
@@ -49,6 +53,11 @@ public class Parameter extends Field<f64> {
 
 	/// The value for a person, such as `80%`.
 	public string text { get => textIn(self.unit, self.value); }
+
+	/// The value formatted for a person in `locale`, such as `"de-CH"` or `"fr-FR"`.
+	public string textFor(string locale) {
+		return textIn(self.unit, self.value, locale);
+	}
 
 	override f64 accepted(f64 value) {
 		return self.range.clamp(value);

@@ -455,6 +455,10 @@ public class DrawnBackend implements IUIBackend, IUIDrawnControls, IUIDrawnConte
 				return self.pointerMove(pointer);
 			case UISyntheticEvent.Wheel(pointer, x, y, phase):
 				return session.giveToViews(event) || self.turnWheel(pointer, x, y, phase);
+			case UISyntheticEvent.SetDirection(direction):
+				Person p = self.appearance.person;
+				self.useAppearance(Appearance(self.theme, Person(p.moreContrast, p.lessMotion, p.lessTransparency, p.boldText, p.shapesBesideColors, p.marksOnSwitches, p.invertedColors, p.opensWithOneTap, direction, p.locale, p.textSize), self.system));
+				return session.giveToViews(event);
 			default:
 				return session.giveToViews(event);
 		}

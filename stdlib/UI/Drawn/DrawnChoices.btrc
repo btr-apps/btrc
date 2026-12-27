@@ -5,7 +5,7 @@ import Library.Geometry.Rect;
 import Library.UI.{ControlCatalog, IconCatalog, ThemeCatalog};
 import Library.UI.Drawn.{ControlState, ControlTexts, DrawnTexts};
 import Library.UI.Themes.{Appearance, Glyph, Look, Part, TextSetter, TextStyle};
-import Library.UI.Tree.{OptionParts, ViewTree};
+import Library.UI.Tree.{FormParts, OptionParts, ViewTree};
 import Library.UI.View.View;
 
 /// Whether `node` is drawn as tabs: the app says that its options are the parts of a window, and the theme has a look for that. In another
@@ -16,6 +16,9 @@ bool showsTabs(ViewTree tree, Handle<View> node, Appearance appearance) {
 
 /// How many parts such a control has: what is behind the choices or marks the chosen tab, the choices, and the mark that glides to one of them.
 i64 choicePieceCount(ViewTree tree, Handle<View> node, Appearance appearance) {
+	if (isChoiceList(tree, node)) {
+		return 1 + tree.optionsOf(node).length;
+	}
 	return 1 + tree.optionsOf(node).length + (appearance.hasSegmentThumb && !showsTabs(tree, node, appearance) ? 1 : 0);
 }
 
@@ -49,6 +52,11 @@ f64 signWidth(Appearance appearance, Piece piece, IconKind icon, bool hasWords, 
 		widest = Math.max(widest, width);
 		all += width;
 	}
+	if (isChoiceList(tree, node)) {
+		Room radio = appearance.room(Piece.Radio, part);
+		f64 rowH = Math.max(28.0, radio.height + 8.0);
+		return Size(Math.max(120.0, widest + radio.width + 24.0), f64(Math.max(1, widths.length)) * rowH);
+	}
 	if (showsTabs(tree, node, appearance)) {
 		Room tab = appearance.room(Piece.Tab, part);
 		return Size(all + gaps * tab.between, tab.height);
@@ -68,6 +76,7 @@ class DrawnChoices {
 	private const Vector<Part> parts = [];
 	private const Appearance appearance;
 	private const bool areTabs;
+	private const bool isList;
 	/// What it's told about the whole control, and which choice is chosen, or -1.
 	private const Part state;
 	private const Rect whole;
@@ -77,11 +86,30 @@ class DrawnChoices {
 		self.appearance = appearance;
 		self.state = state;
 		self.whole = Rect(0.0, 0.0, size.width, size.height);
-		bool areTabs = showsTabs(tree, node, appearance);
+		bool isList = isChoiceList(tree, node);
+		bool areTabs = !isList && showsTabs(tree, node, appearance);
 		self.areTabs = areTabs;
+		self.isList = isList;
 		Vector<string> options = tree.optionsOf(node);
 		i64 chosen = tree.selectedIndexOf(node);
 		self.chosen = chosen < options.length ? chosen : -1;
+		if (isList) {
+			f64 rowH = options.isEmpty ? size.height : size.height / f64(options.length);
+			Room radio = appearance.room(Piece.Radio, state);
+			for (i64 at = 0; at < options.length; at += 1) {
+				Rect place = Rect(0.0, f64(at) * rowH, size.width, rowH);
+				Part part = choiceOf(state, tree, node, at, touch);
+				part.width = place.width;
+				part.height = place.height;
+				self.places.push(place);
+				self.parts.push(part);
+				TextStyle style = styleOf(appearance, Piece.Row, tree.fontOf(node), part, appearance.person.textSize);
+				f64 lead = radio.width + 10.0;
+				Rect area = fromStart(Rect(lead, place.y, Math.max(0.0, size.width - lead), rowH), size.width, part);
+				self.texts.push(ControlText(options[at], area, style, TextAlign.Start, at + 1));
+			}
+			return;
+		}
 		Piece piece = areTabs ? Piece.Tab : Piece.Segment;
 		Room room = appearance.room(piece, state);
 		Room track = appearance.room(Piece.SegmentTrack, state);
@@ -125,6 +153,9 @@ class DrawnChoices {
 
 	/// What the part `at` of the control is.
 	Piece pieceAt(i64 at) {
+		if (self.isList) {
+			return at == 0 ? Piece.Card : Piece.Row;
+		}
 		if (at == 0) {
 			return self.areTabs ? Piece.TabMark : Piece.SegmentTrack;
 		}

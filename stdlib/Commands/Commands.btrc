@@ -105,6 +105,8 @@ public class Commands implements IUndoLog {
 	private const CommandPreviews previews = CommandPreviews();
 	/// Counts each change of what can be undone and of the journal. What a view can read of these reads the one that it follows.
 	private const State<i64> changes = State(0);
+	/// Listeners told whenever a command, undo or redo finishes; each returns false once it no longer listens.
+	private Vector<@ui Function<bool(Commands)>> changeWatchers = [];
 	/// The commands of the open transaction, or null when the open run is none.
 	private Vector<LoggedCommand>? logged = null;
 	/// Whether Undo, 1, and Redo, 2, were about a text when somebody asked last.
@@ -617,6 +619,9 @@ public class Commands implements IUndoLog {
 		started.isKept = true;
 	}
 
+	/// Whether any command works in the background right now (does not allocate).
+	public bool hasWorking { get => self.started.hasWorking; }
+
 	/// The commands that work in the background now, in the order in which they began. A binding that reads this follows them.
 	public Vector<Command> working {
 		get {
@@ -636,12 +641,13 @@ public class Commands implements IUndoLog {
 	/// Keeps what a command did: its line in the journal and its step of undo.
 	private void keep(Command command, string given, UndoEntry entry) {
 		self.journal.add(command.destructive ? JournalKind.Destroy : JournalKind.Run, command.name, given);
-		self.tellOfChange();
+		bool historyChanged = command.destructive || !entry.steps.isEmpty;
 		if (command.destructive) {
 			self.history.clear();
 		} else if (!entry.steps.isEmpty) {
 			self.history.add(entry);
 		}
+		self.tellOfChange(historyChanged);
 	}
 
 	private JSONValue executeInside(Command command, @ui Function<JSONValue(CommandArguments)> handler, CommandArguments values) {
@@ -698,11 +704,12 @@ public class Commands implements IUndoLog {
 		for each in log {
 			self.journal.add(JournalKind.Run, each.name, each.arguments);
 		}
-		if (!log.isEmpty || !entry.steps.isEmpty) {
-			self.tellOfChange();
-		}
-		if (!entry.steps.isEmpty) {
+		bool historyChanged = !entry.steps.isEmpty;
+		if (historyChanged) {
 			self.history.add(entry);
+		}
+		if (!log.isEmpty || historyChanged) {
+			self.tellOfChange(historyChanged);
 		}
 	}
 
@@ -728,8 +735,21 @@ public class Commands implements IUndoLog {
 	/// what can be undone and redone, below.
 	public i64 revision { get => self.changes.value; }
 
-	void tellOfChange() {
+	/// Calls `watcher` after each undoable command, destructive command, undo or redo. Returning false stops watching.
+	public void onChanged(@ui Function<bool(Commands)> watcher) {
+		self.changeWatchers.push(watcher);
+	}
+
+	void tellOfChange(bool historyChanged = false) {
 		self.changes.value = self.changes.peek() + 1;
+		if (!historyChanged) {
+			return;
+		}
+		for (i64 i = self.changeWatchers.length - 1; i >= 0; i -= 1) {
+			if (!self.changeWatchers[i](self)) {
+				self.changeWatchers.removeAt(i);
+			}
+		}
 	}
 
 	/// How many steps can be undone, and how many redone.
@@ -795,7 +815,7 @@ public class Commands implements IUndoLog {
 			self.undoing = false;
 		}
 		self.journal.add(kind, entry.command, "{}");
-		self.tellOfChange();
+		self.tellOfChange(true);
 		return true;
 	}
 

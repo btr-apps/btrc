@@ -4,11 +4,11 @@ import Library.Core.Math;
 
 import Library.Geometry.{Point, Rect};
 import Library.Image.{Color, Image};
-import Library.UI.Backends.RoundedBox;
+import Library.UI.Backends.{RoundedBox, SoftwarePath};
 import Library.UI.BitmapFont;
 import Library.UI.Layout.{TextLines, TextMeasurer};
 import Library.UI.ThemeCatalog;
-import Library.UI.View.{Canvas, ImageFit};
+import Library.UI.View.{Canvas, ImageFit, Paint};
 
 const f64 ALPHA_EPS = 0.001;
 const f64 TEXT_CLIP_MIN_COORD = -65536.0;
@@ -54,13 +54,16 @@ struct PixelClip {
 }
 
 /// Draws into `surface`, in points from its top left corner. Nothing here allocates, apart from text.
-class SoftwarePainter {
-	Image surface;
+public class SoftwarePainter {
+	public Image surface;
 	/// How many pixels a point has.
-	f64 scale = 1.0;
+	public f64 scale = 1.0;
 	PixelClip clip = PixelClip();
+	private const SoftwarePath paths = SoftwarePath();
+	private const Vector<PixelClip> clipStack = [];
+	private const Vector<Point> offsetStack = [];
 
-	SoftwarePainter(Image surface) {
+	public SoftwarePainter(Image surface) {
 		self.surface = surface;
 	}
 
@@ -231,20 +234,66 @@ class SoftwarePainter {
 
 	/// Draws the shapes of a canvas in the view at `view`, which cuts them off.
 	void shapes(Canvas canvas, Rect view, ThemeMode theme, f64 opacity) {
+		self.shapesWith(canvas, view, (ink) => themeColor(theme, ink), opacity);
+	}
+
+	/// Draws the shapes of `canvas` inside `view` using `colorOf` to resolve theme inks.
+	public void shapesWith(Canvas canvas, Rect view, @ui Function<Color(Ink)> colorOf, f64 opacity) {
 		PixelClip around = self.clip;
 		self.clip = around.within(view, self.scale);
+		self.clipStack.clear();
+		self.offsetStack.clear();
+		Point offset = Point();
 		for shape in canvas.shapes {
-			Color ink = themeColor(theme, shape.ink);
-			Point from = Point(view.x + shape.from.x, view.y + shape.from.y);
-			Point to = Point(view.x + shape.to.x, view.y + shape.to.y);
+			if (shape.kind == ShapeKind.Clip) {
+				if (shape.content != 0) {
+					self.clipStack.push(self.clip);
+					Rect cut = Rect(view.x + offset.x + shape.from.x, view.y + offset.y + shape.from.y, shape.to.x - shape.from.x, shape.to.y - shape.from.y);
+					self.clip = self.clip.within(cut, self.scale);
+				} else {
+					PixelClip? prevClip = self.clipStack.pop();
+					if (prevClip != null) {
+						self.clip = prevClip;
+					}
+				}
+				continue;
+			}
+			if (shape.kind == ShapeKind.Transform) {
+				if (shape.content != 0) {
+					self.offsetStack.push(offset);
+					offset = Point(offset.x + shape.from.x, offset.y + shape.from.y);
+				} else {
+					Point? prevOffset = self.offsetStack.pop();
+					if (prevOffset != null) {
+						offset = prevOffset;
+					}
+				}
+				continue;
+			}
+			Color ink = shape.colorWith(colorOf);
+			Point shift = Point(view.x + offset.x, view.y + offset.y);
+			Point from = Point(shift.x + shape.from.x, shift.y + shape.from.y);
+			Point to = Point(shift.x + shape.to.x, shift.y + shape.to.y);
 			Rect area = Rect(from.x, from.y, to.x - from.x, to.y - from.y);
 			switch (shape.kind) {
 				case ShapeKind.Box:
-					self.box(area, shape.radius, ink, ink, 0.0, opacity);
+					if (shape.isGradient) {
+						self.paths.boxPainted(self.surface, self.scale, self.clip, area, shape.radius, shape.paint, ink, 0.0, true, opacity);
+					} else {
+						self.box(area, shape.radius, ink, ink, 0.0, opacity);
+					}
 				case ShapeKind.Outline:
-					self.box(area, shape.radius, ink.withAlpha(0), ink, shape.width, opacity);
+					if (shape.isGradient) {
+						self.paths.boxPainted(self.surface, self.scale, self.clip, area, shape.radius, shape.paint, ink, shape.width, false, opacity);
+					} else {
+						self.box(area, shape.radius, ink.withAlpha(0), ink, shape.width, opacity);
+					}
 				case ShapeKind.Line:
-					self.line(from, to, shape.width, ink, opacity);
+					if (shape.isGradient) {
+						self.paths.linePainted(self.surface, self.scale, self.clip, from, to, shape.width, shape.paint, ink, opacity);
+					} else {
+						self.line(from, to, shape.width, ink, opacity);
+					}
 				case ShapeKind.Text:
 					PixelClip cut = self.clip;
 					self.clip = cut.within(area, self.scale);
@@ -254,8 +303,27 @@ class SoftwarePainter {
 					self.picture(canvas.pictures[shape.content], area, ImageFit.Stretch, 0.0, ink.withAlpha(0), ink, 0.0, opacity);
 				case ShapeKind.Wave:
 					self.wave(canvas.waves[shape.content], area, ink, opacity);
+				case ShapeKind.Path:
+					if (shape.content >= 0 && shape.content < canvas.paths.length) {
+						self.paths.drawPath(self.surface, self.scale, self.clip, canvas, canvas.paths[shape.content], shift, shape.width, shape.paint, ink, opacity);
+					}
+				case ShapeKind.Clip, ShapeKind.Transform:
+					break;
 			}
 		}
 		self.clip = around;
+	}
+
+	/// Renders an optional `image` and `canvas` into `self.surface` at `scale` pixels per point.
+	public void drawSurface(Image? image, ImageFit fit, Canvas? canvas, Size size, f64 scale, @ui Function<Color(Ink)> colorOf) {
+		self.scale = scale;
+		self.clip = PixelClip(0, 0, self.surface.width, self.surface.height);
+		Rect area = Rect(0.0, 0.0, size.width, size.height);
+		if (image != null) {
+			self.picture(image, area, fit, 0.0, Color.transparent, Color.transparent, 0.0, 1.0);
+		}
+		if (canvas != null) {
+			self.shapesWith(canvas, area, colorOf, 1.0);
+		}
 	}
 }
