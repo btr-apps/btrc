@@ -72,8 +72,11 @@ class PointerInput {
 		f64 y = pointer.at.y;
 		bool isOther = pointer.finger != self.pressing.finger && !self.pressedNode.isNone;
 		if (!isOther && host.focus.closeBeside(host, host.hitTest(x, y))) {
-			// The press is for what is there without the popover.
+			// The press is for what is there without the popover, unless a dialog backdrop consumed it.
 			host.syncFrame(host.viewportWidth, host.viewportHeight);
+			if (host.focus.closedDialog) {
+				return true;
+			}
 		}
 		bool isHeard = self.presses.begin(pointer);
 		if (pointer.button != MouseButton.Primary) {

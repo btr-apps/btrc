@@ -78,7 +78,7 @@ symbols = [
 	"gtk_widget_set_sensitive", "gtk_widget_set_opacity", "gtk_widget_set_hexpand", "gtk_widget_set_vexpand", "gtk_widget_set_valign", "gtk_widget_set_halign", "GTK_ALIGN_END",
 	"gtk_widget_get_first_child", "gtk_widget_get_next_sibling", "gtk_widget_get_prev_sibling", "gtk_widget_insert_after", "gtk_widget_get_direction", "gtk_widget_set_direction", "GTK_TEXT_DIR_NONE", "GTK_TEXT_DIR_LTR", "GTK_TEXT_DIR_RTL",
 	"GTK_ALIGN_START", "GTK_ALIGN_CENTER", "gtk_widget_set_overflow", "GTK_OVERFLOW_HIDDEN", "gtk_widget_grab_focus", "gtk_widget_set_focusable",
-	"gtk_widget_activate", "gtk_widget_add_css_class", "gtk_widget_has_css_class", "gtk_widget_remove_css_class", "gtk_widget_set_parent",
+	"gtk_widget_activate", "gtk_widget_add_css_class", "gtk_widget_has_css_class", "gtk_widget_remove_css_class", "gtk_widget_set_tooltip_text", "gtk_widget_set_parent",
 	"gtk_widget_unparent", "gtk_widget_get_parent", "gtk_widget_get_width", "gtk_widget_get_height", "gtk_widget_measure", "gtk_widget_size_allocate",
 	"gtk_widget_queue_allocate", "gtk_widget_queue_resize", "gtk_widget_compute_point", "gtk_widget_compute_bounds", "gtk_widget_create_pango_layout",
 	"gtk_widget_get_color", "gtk_label_get_layout", "pango_layout_copy", "pango_layout_set_height", "pango_layout_set_ellipsize",
@@ -258,6 +258,7 @@ gtk_window_set_child = { parameters = { child = "nullable" } }
 gtk_window_set_focus = { parameters = { focus = "nullable" } }
 gtk_root_set_focus = { parameters = { focus = "nullable" } }
 gtk_widget_insert_after = { parameters = { previous_sibling = "nullable" } }
+gtk_widget_set_tooltip_text = { parameters = { text = "nullable_text" } }
 gtk_native_get_surface_transform = { parameters = { x = "out", y = "out" } }
 gtk_button_set_child = { parameters = { child = "nullable" } }
 gtk_toggle_button_set_group = { parameters = { group = "nullable" } }

@@ -39,6 +39,8 @@ class NodeHandlers {
 	/// Takes a wheel for something else than scrolling.
 	@ui Function<void(Pointer, f64, f64)>? wheel = null;
 	@ui Function<void()>? dismiss = null;
+	/// Whether clicking the dimmed backdrop outside a dialog dismisses it.
+	bool backdropCloses = false;
 	/// Takes a key that is pressed while the node has the focus, and returns whether it did something with it.
 	@ui Function<bool(KeyChord)>? key = null;
 	/// Selects the item that the node shows, and returns whether it wasn't selected yet. A menu does it before it opens.

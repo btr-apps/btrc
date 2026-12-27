@@ -465,9 +465,11 @@ public class ControlHost {
 		self.sizeHandlers.setMeasurer(handle, measure);
 	}
 
-	/// Calls `leave` when a person leaves the dialog or the popover `handle` with Escape.
-	public void onDismissed(Handle<View> handle, @ui Function<void()> leave) {
-		self.handlersFor(handle).dismiss = leave;
+	/// Calls `leave` when a person leaves the dialog or the popover `handle` with Escape (or by clicking the backdrop when `backdropCloses` is true).
+	public void onDismissed(Handle<View> handle, @ui Function<void()> leave, bool backdropCloses = false) {
+		NodeHandlers own = self.handlersFor(handle);
+		own.dismiss = leave;
+		own.backdropCloses = backdropCloses;
 	}
 
 	/// Leaves the popover or the dialog `handle`, as Escape does. The backend calls it when a person has swiped the system's sheet away.
@@ -693,9 +695,29 @@ public class ControlHost {
 		}
 	}
 
-	/// Gives a key to the node that has the focus, and returns whether it did something with it.
+	/// Gives a key to the focused node, bubbling through ancestors to the nearest dialog, popover, or window.
+	/// When a dialog is open without a focused child control (or focused on the dialog itself), dispatches to the dialog and its content.
 	bool dispatchKey(KeyChord pressed) {
-		return self.giveKey(self.focusedHandle, pressed);
+		Handle<View> at = self.focusedHandle;
+		while (!at.isNone && self.tree.isValid(at)) {
+			if (self.giveKey(at, pressed)) {
+				return true;
+			}
+			ControlKind kind = self.tree.kindOf(at);
+			if (kind == ControlKind.Dialog || kind == ControlKind.Popover || kind == ControlKind.Window) {
+				if (kind == ControlKind.Dialog) {
+					break;
+				}
+				return false;
+			}
+			at = self.tree.parentOf(at);
+		}
+		Handle<View> dialog = self.focus.dialog;
+		if (!dialog.isNone && self.tree.isValid(dialog)) {
+			Handle<View> inner = self.tree.firstChildOf(dialog);
+			return self.giveKey(dialog, pressed) || !inner.isNone && self.giveKey(inner, pressed);
+		}
+		return false;
 	}
 
 	/// Gives a key to `node`, and returns whether it did something with it.

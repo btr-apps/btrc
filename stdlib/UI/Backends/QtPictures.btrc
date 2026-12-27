@@ -7,6 +7,7 @@ import Library.Interop.Qt.Qt;
 import Library.UI.Backends.QtLook;
 import Library.UI.ControlCatalog;
 import Library.UI.{IconCatalog, IconDrawing};
+import Library.UI.Layout.ViewLook;
 import Library.UI.Qt.{Classes, Raw};
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ViewTree;
@@ -130,7 +131,7 @@ class QtPictures {
 		} else {
 			painter.setBrush(self.colors.brushOf(fill));
 		}
-		f64 radius = Math.clamp(look.radius - half, 0.0, Math.min(middle.width, middle.height) * 0.5);
+		f64 radius = Math.max(0.0, clampCornerRadius(look.radius, area.width, area.height) - half);
 		painter.drawRoundedRect(qRectFOf(middle), radius, radius, QtSizeMode.AbsoluteSize);
 	}
 
@@ -142,7 +143,7 @@ class QtPictures {
 			painter.fillRect(qRectFOf(area), self.colors.brushOf(color));
 			return;
 		}
-		f64 round = Math.min(radius, Math.min(area.width, area.height) * 0.5);
+		f64 round = clampCornerRadius(radius, area.width, area.height);
 		painter.setRenderHint(QPainterRenderHint.Antialiasing, true);
 		painter.setPenStyle(QtPenStyle.NoPen);
 		painter.setBrush(self.colors.brushOf(color));

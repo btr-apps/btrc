@@ -46,8 +46,8 @@ void drawSheet(CGContext context, NSView sheet, NSView window, f64 height, CGCol
 }
 
 /// Draws the live AppKit view `rootView` into `into`, at logical `(logW, logH)` and `backingScale`. What the view leaves free
-/// has the color `behind`, so every pixel is opaque.
-void captureNativeView(NSView rootView, f64 logW, f64 logH, f64 backingScale, CGColor? behind, FrameBuffer into, @ui Function<void(CGContext)>? above = null) {
+/// has the color `behind`, so every pixel is opaque. When `hasGlass` is true, uses `cacheDisplayInRect` so `NSGlassEffectView` subtrees render.
+void captureNativeView(NSView rootView, f64 logW, f64 logH, f64 backingScale, CGColor? behind, FrameBuffer into, @ui Function<void(CGContext)>? above = null, bool hasGlass = false) {
 	if (!Math.isFinite(logW) || !Math.isFinite(logH) || logW < 1.0 || logH < 1.0) {
 		throw StateError("AppKitBackend.captureFrame requires a non-empty root view frame");
 	}
@@ -76,10 +76,28 @@ void captureNativeView(NSView rootView, f64 logW, f64 logH, f64 backingScale, CG
 	}
 	CGContextSetFillColorWithColor(context, behind);
 	CGContextFillRect(context, CGRect(CGPoint(0.0, 0.0), CGSize(f64(width), f64(height))));
+	bool drewGlass = false;
+	if (hasGlass) {
+		CGRect bounds = CGRect(CGPoint(0.0, 0.0), CGSize(logW, logH));
+		NSImageRep? rep = NSView_bitmapImageRepForCachingDisplayInRect(rootView, bounds);
+		NSImage? empty = NSImage_alloc();
+		NSImage? img = empty != null ? NSImage_initWithSize(empty, bounds.size) : null;
+		if (rep != null && img != null) {
+			NSView_cacheDisplayInRect_toBitmapImageRep(rootView, bounds, rep);
+			NSImage_addRepresentation(img, rep);
+			CGImage? cg = NSImage_CGImageForProposedRect_context_hints(img, null, null, null);
+			if (cg != null) {
+				CGContextDrawImage(context, CGRect(CGPoint(0.0, 0.0), CGSize(f64(width), f64(height))), cg);
+				drewGlass = true;
+			}
+		}
+	}
 	// A layer's y goes down, and a bitmap's goes up.
 	CGContextTranslateCTM(context, 0.0, f64(height));
 	CGContextScaleCTM(context, scale, -scale);
-	CALayer_renderInContext(rootLayer, context);
+	if (!drewGlass) {
+		CALayer_renderInContext(rootLayer, context);
+	}
 	if (above != null) {
 		above(context);
 	}

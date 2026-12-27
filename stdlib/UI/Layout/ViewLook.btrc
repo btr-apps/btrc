@@ -92,4 +92,17 @@ public struct ViewLook {
 }
 
 /// More than half of any view, so its ends are round.
-const f64 FULL_CORNER = 9999.0;
+public const f64 FULL_CORNER = 9999.0;
+
+/// Clamps corner `radius` (including `Corner.Full` = `FULL_CORNER`) to half the smaller side of `(width, height)`.
+/// When dimensions are not yet known (`<= 0`), caps `Corner.Full` to a sane pill default (`16.0`) so native layers never distort.
+@inline @realtime public f64 clampCornerRadius(f64 radius, f64 width, f64 height) {
+	if (!Math.isFinite(radius) || radius <= 0.0) {
+		return 0.0;
+	}
+	if (width > 0.0 && height > 0.0) {
+		f64 half = Math.min(width, height) * 0.5;
+		return radius >= FULL_CORNER * 0.5 ? half : Math.min(radius, half);
+	}
+	return radius >= FULL_CORNER * 0.5 ? 16.0 : radius;
+}

@@ -9,8 +9,9 @@ import Library.Image.Color;
 import Library.UI.Backends.{Win32Drawing, Win32Look, Win32Palette, Win32Text};
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
+import Library.UI.Layout.ViewLook;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{NodeMenu, ViewTree};
+import Library.UI.Tree.{NodeMenu, NodeStorage, ViewTree};
 import Library.UI.View.View;
 
 /// What a person does with a control now.
@@ -85,7 +86,8 @@ class Win32ControlLook {
 		Color rest = own || self.colors.of(Ink.Elevated);
 		Color fill = state.isPressed ? mixed(ink, 0.12, rest) : (state.isHovered ? mixed(ink, 0.06, rest) : rest);
 		f64 radius = tree.cornerRadiusOf(node);
-		f64 round = radius > 0.0 ? radius : CONTROL_RADIUS;
+		bool isIconOnly = tree.kindOf(node) == ControlKind.Button && tree.titleOf(node).isEmpty && tree.iconOf(node) != IconKind.None && !opensMenu(tree, node);
+		f64 round = isIconOnly && radius <= DEFAULT_CORNER_RADIUS ? FULL_CORNER : radius > 0.0 ? radius : CONTROL_RADIUS;
 		painter.fill(area, round, fill, opacity);
 		if (own == null || tree.borderColorOf(node) != null) {
 			painter.outline(area, round, Math.max(1.0, tree.borderWidthOf(node)), tree.borderColorOf(node) || self.colors.of(Ink.Border), opacity);

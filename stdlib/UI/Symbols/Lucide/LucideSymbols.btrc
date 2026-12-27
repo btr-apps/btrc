@@ -59,6 +59,8 @@ public class LucideSymbols extends SymbolSet {
 				return Symbol("M12 2A10 10 0 1 1 12 22 10 10 0 1 1 12 2ZM12 16V12M12 8H12.01", "", 24.0);
 			case IconKind.ChevronRight:
 				return Symbol("M9 18L15 12 9 6", "", 24.0);
+			case IconKind.ChevronLeft:
+				return Symbol("M15 18L9 12 15 6", "", 24.0);
 			case IconKind.ChevronDown:
 				return Symbol("M6 9L12 15 18 9", "", 24.0);
 			case IconKind.Sidebar:

@@ -108,7 +108,7 @@ class SymbolShapes implements IGlyphShapes {
 /// show the way of a tape.
 @noThrow public bool pointsSomewhere(IconKind icon) {
 	switch (icon) {
-		case IconKind.Undo, IconKind.Redo, IconKind.ChevronRight, IconKind.Sidebar, IconKind.Inspector, IconKind.Playlist:
+		case IconKind.Undo, IconKind.Redo, IconKind.ChevronLeft, IconKind.ChevronRight, IconKind.Sidebar, IconKind.Inspector, IconKind.Playlist:
 			return true;
 		default:
 			return false;

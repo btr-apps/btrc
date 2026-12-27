@@ -4,10 +4,12 @@
 //! doesn't. Where they are and what the app has set is in the style of each element.
 
 import Library.Core.Collections.Handle;
+import Library.Geometry.Rect;
 import Library.Image.Color;
 import Library.UI.Backends.DomLook;
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
+import Library.UI.Layout.ViewLook;
 import Library.UI.MaterialCatalog;
 import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
@@ -152,6 +154,7 @@ string domSheet() {
 		".label.lines{display:-webkit-box;-webkit-box-orient:vertical;white-space:pre-wrap;overflow-wrap:anywhere}",
 		// The layout has given a button its room, so the padding has to be less than that of the ruler. Safari's own is more, and cut the text.
 		"button.n{padding:0 6px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;touch-action:manipulation}",
+		"button.n.icon-only{padding:0;border-radius:9999px;display:inline-flex;align-items:center;justify-content:center}",
 		"button.n svg{width:1.2em;height:1.2em;vertical-align:-.25em}",
 		"button.n.both svg{margin-inline-end:.4em}",
 		boxRules(),
@@ -271,7 +274,7 @@ string overflowOf(ViewportMode mode, (bool, bool)? bars) {
 }
 
 /// How the app wants the view of `node` to look, but not where it is, not whether it's seen, not how it scrolls, and not how far it has faded.
-string styleOf(ViewTree tree, Handle<View> node, ControlKind kind, ThemeMode theme, DomLook look) {
+string styleOf(ViewTree tree, Handle<View> node, ControlKind kind, ThemeMode theme, DomLook look, Size size = Size()) {
 	StringBuilder style = StringBuilder();
 	i64 level = tree.zIndexOf(node);
 	if (level != 0) {
@@ -315,7 +318,7 @@ string styleOf(ViewTree tree, Handle<View> node, ControlKind kind, ThemeMode the
 		// An outline takes no room, so what is in the view stays where the layout has put it.
 		style.append(f"outline:{width}px solid {cssColor(border)};outline-offset:{-width}px;");
 	}
-	f64 radius = tree.cornerRadiusOf(node);
+	f64 radius = clampCornerRadius(tree.cornerRadiusOf(node), size.width, size.height);
 	// A browser draws its own look only for a control whose edge no page has changed.
 	if (radius > 0.0 && (material != MaterialKind.None || behind != null || border != null || kind == ControlKind.Image || kind == ControlKind.Canvas)) {
 		style.append(tree.isSheet(node) ? f"border-radius:{radius}px {radius}px 0 0;" : f"border-radius:{radius}px;");

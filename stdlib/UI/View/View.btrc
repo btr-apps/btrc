@@ -508,6 +508,14 @@ public class View {
 		});
 	}
 
+	/// Runs `press` when a key is pressed while this view or a control inside it has focus and no command took it.
+	/// Return `true` when the key was handled.
+	public View key(@ui Function<bool(KeyChord)> press) {
+		return self.onSurface((host, node) => {
+			host.onKey(node, press);
+		});
+	}
+
 	/// Runs `command` when a person opens the view, unless it's disabled: with a double click, with one tap of a finger, or with one click where the
 	/// system or the person has it so, as on a phone or in KDE's settings.
 	///

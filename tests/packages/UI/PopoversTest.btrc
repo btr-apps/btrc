@@ -64,7 +64,7 @@ class Page {
 		View page = UI.column([UI.button(details).id("opener"), UI.button(other).id("other"), UI.toggle(isOpen).id("switch"), UI.toggle(self.isLoud).id("loud")]).align(LayoutAlign.Start);
 		View first = UI.popover(UI.column([UI.textField(self.name).id("name"), UI.button(more).id("more")]), isOpen).size(300.0, 200.0).align(LayoutAlign.Center);
 		View second = UI.popover(UI.label("Second").id("second"), isSecond).size(100.0, 50.0).align(LayoutAlign.End);
-		View question = UI.dialog(UI.label("Sure?"), self.isAsking);
+		View question = UI.dialog(UI.label("Sure?"), self.isAsking, backdropCloses = false);
 		UI.window("Song", 800, 600).body(UI.layers([page, first, second, question])).mount(self.session.host);
 		self.session.sync();
 	}

@@ -60,7 +60,7 @@ Color layerLine(Win32Palette colors) {
 }
 
 /// The box of `node`, from what the app has said of it and what it is.
-BoxLook boxOf(ViewTree tree, Handle<View> node, ControlKind kind, Win32Palette colors) {
+BoxLook boxOf(ViewTree tree, Handle<View> node, ControlKind kind, Win32Palette colors, Size size = Size()) {
 	Color? fill = tree.backgroundOf(node);
 	Color? line = tree.borderColorOf(node);
 	f64 width = tree.borderWidthOf(node);
@@ -95,5 +95,5 @@ BoxLook boxOf(ViewTree tree, Handle<View> node, ControlKind kind, Win32Palette c
 		width = Math.max(1.0, width);
 		radius = CARD_RADIUS;
 	}
-	return BoxLook(fill, line, line == null ? 0.0 : width, radius);
+	return BoxLook(fill, line, line == null ? 0.0 : width, clampCornerRadius(radius, size.width, size.height));
 }

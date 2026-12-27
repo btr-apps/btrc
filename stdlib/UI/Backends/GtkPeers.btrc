@@ -7,6 +7,7 @@ import Library.UI.Backends.{GtkControls, GtkDrawing, GtkIcons, GtkLibrary, GtkLo
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.Items.ShownItem;
+import Library.UI.Layout.ViewLook;
 import Library.UI.MaterialCatalog;
 import Library.UI.Gtk.RawGtk;
 import Library.UI.Services.Menu;
@@ -486,7 +487,7 @@ class NodePeer {
 
 	/// Gives a node its colors, its border and its font. What the theme has for them comes as a class or by its name, and follows the
 	/// theme by itself.
-	void syncLook(ViewTree tree, Handle<View> node, u64 dirtyMask, GtkLooks looks) {
+	void syncLook(ViewTree tree, Handle<View> node, u64 dirtyMask, GtkLooks looks, Size size = Size()) {
 		if ((dirtyMask & LOOK_BITS) == 0 || self.kind == ControlKind.Window) {
 			return;
 		}
@@ -503,7 +504,10 @@ class NodePeer {
 		string background = cssColorOf(tree.backgroundOf(node), tree.backgroundInkOf(node), false, isStrong);
 		Color? border = tree.borderColorOf(node);
 		// Only what the app draws has the app's corners. All else keeps the theme's.
-		f64 radius = background.isEmpty && border == null ? 0.0 : tree.cornerRadiusOf(node);
+		f64 rawRadius = background.isEmpty && border == null ? 0.0 : tree.cornerRadiusOf(node);
+		f64 w = size.width > 0.0 ? size.width : f64(gtk_widget_get_width(self.widget));
+		f64 h = size.height > 0.0 ? size.height : f64(gtk_widget_get_height(self.widget));
+		f64 radius = clampCornerRadius(rawRadius, w, h);
 		// A container shows no text, and what is in it would inherit its font, but only hear with the next picture that it's another one.
 		bool hasText = !isLabel && !controlIsContainer(self.kind);
 		TextFont? own = hasText ? ownFontOf(font, looks.textScale) : null;
@@ -517,6 +521,13 @@ class NodePeer {
 			self.setFont(fontClass(font), own);
 		}
 		self.setDestructive(self.kind == ControlKind.Button && tree.isDestructive(node) && background.isEmpty && textColor == null && textInk == null);
+	}
+
+	/// Re-clamps `Corner.Full` pill radii once GTK arranges `node` to `(width, height)`.
+	void syncCorners(ViewTree? tree, Handle<View> node, f64 width, f64 height, GtkLooks looks) {
+		if (tree != null && tree.isValid(node) && tree.cornerRadiusOf(node) >= FULL_CORNER * 0.5) {
+			self.syncLook(tree, node, PROP_BIT_CORNER_RADIUS, looks, Size(width, height));
+		}
 	}
 
 	void setLook(GtkLooks looks, SharedLook? look) {

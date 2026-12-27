@@ -606,6 +606,7 @@ public class AndroidBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 			return;
 		}
 		self.places.put(handle, peer, known.parent, Rect(x, y, width, height), self.window.pixels.height, self.look);
+		syncArrangedAndroidBox(self.live.tree, handle, peer.kind, peer.view, self.look, Size(width, height));
 		peer.painter?.setSize(Size(width, height));
 		ScrollPeer? scroll = peer.scroll;
 		if (scroll != null) {

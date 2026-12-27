@@ -1,0 +1,289 @@
+//! ValetControlsTest: tests `UI.iconButton`, `UI.items(..., lead = ...)`, `UI.dialog` backdrop dismissal,
+//! `View.key` bubbling, `SearchField` Escape-clears-first, `clampCornerRadius(Corner.Full)`, and `IconKind.ChevronLeft`.
+
+import Library.Commands.{Command, Commands};
+import Library.Core.Collections.Handle;
+import Library.Core.Data.JSON;
+import Library.Core.Reactive.{State, StateList};
+import Library.Geometry.{Point, Rect};
+import Library.Image.Color;
+import Library.Testing.{Expect, Test};
+import Library.UI.ControlCatalog;
+import Library.UI.FrameBuffer;
+import Library.UI.IconCatalog;
+import Library.UI.Input.Pointer;
+import Library.UI.Inspection;
+import Library.UI.Items.ItemLayout;
+import Library.UI.Layout.ViewLook;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.Session;
+import Library.UI.View.{UI, View};
+
+/// Counts distinct pixel colors inside logical `rect` of `frame` (at scale 1.0).
+i64 distinctColorsIn(FrameBuffer frame, Rect rect) {
+	i64 x0 = Math.clamp(i64(Math.floor(rect.x)), 0, frame.surface.width);
+	i64 y0 = Math.clamp(i64(Math.floor(rect.y)), 0, frame.surface.height);
+	i64 x1 = Math.clamp(i64(Math.ceil(rect.right)), 0, frame.surface.width);
+	i64 y1 = Math.clamp(i64(Math.ceil(rect.bottom)), 0, frame.surface.height);
+	Vector<Color> seen = [];
+	for (i64 y = y0; y < y1; y += 1) {
+		for (i64 x = x0; x < x1; x += 1) {
+			Color c = frame.surface.colorAt(x, y);
+			bool known = false;
+			for s in seen {
+				if (s == c) {
+					known = true;
+					break;
+				}
+			}
+			if (!known) {
+				seen.push(c);
+				if (seen.length >= 4) {
+					return seen.length;
+				}
+			}
+		}
+	}
+	return seen.length;
+}
+
+@test void iconButtonDispatchesCommandSyncsEnabledAndDrawsGlyph() {
+	UISession session = UISession.headless(320, 120, 60.0, ThemeMode.Dark);
+	try {
+		i64 pressed = 0;
+		State<bool> canBack = State(true);
+		Command back = Command("nav.back", "Back");
+		session.commands.register(back, (_args) => {
+			pressed += 1;
+			return JSONValue.Null;
+		}, isEnabled = () => canBack.value);
+		View btn = UI.iconButton(back, IconKind.ChevronLeft).size(36.0, 36.0);
+		UI.window("Valet", 320, 120).body(UI.row([btn]).pad(16.0)).mount(session.host);
+		session.sync();
+
+		Expect.equal(session.tree.titleOf(btn.handle), "");
+		Expect.equal(session.tree.iconOf(btn.handle), IconKind.ChevronLeft);
+		Expect.equal(session.tree.ariaLabelOf(btn.handle), "Back");
+		Expect.isTrue(session.tree.isEnabled(btn.handle));
+
+		session.dispatchEvent(UISyntheticEvent.Click(btn.handle));
+		Expect.equal(pressed, 1);
+
+		canBack.value = false;
+		session.sync();
+		Expect.isFalse(session.tree.isEnabled(btn.handle));
+
+		canBack.value = true;
+		session.sync();
+
+		FrameBuffer fb = FrameBuffer();
+		session.captureFrame(fb);
+		Rect btnRect = session.host.layout.frame.rectOf(session.tree, btn.handle) || Rect();
+		Rect inner = Rect(btnRect.x + 6.0, btnRect.y + 6.0, btnRect.width - 12.0, btnRect.height - 12.0);
+		// The button interior must contain contrasting glyph pixels, not a blank solid square.
+		Expect.isTrue(distinctColorsIn(fb, inner) >= 2, "iconButton draws vector glyph inside button");
+	} finally {
+		session.close();
+	}
+}
+
+@test void drawnUIBackendRendersAllTabSegments() {
+	UISession session = UISession.headless(360, 100, 60.0, ThemeMode.Dark);
+	try {
+		View tabs = UI.picker(session.commands.choice("valet.tab", "Section", ["All", "Watches", "Belts"]), PickerStyle.Tabs).size(300.0, 36.0);
+		UI.window("Tabs", 360, 100).body(UI.row([tabs]).pad(16.0)).mount(session.host);
+		session.sync();
+
+		FrameBuffer fb = FrameBuffer();
+		session.captureFrame(fb);
+		Rect r = session.host.layout.frame.rectOf(session.tree, tabs.handle) || Rect();
+		f64 segW = r.width / 3.0;
+		// Each segment slot must have visible rendered content (active pill + text on slot 0, text on slots 1 and 2).
+		Expect.isTrue(distinctColorsIn(fb, Rect(r.x + 4.0, r.y + 4.0, segW - 8.0, r.height - 8.0)) >= 2, "tab 0 rendered");
+		Expect.isTrue(distinctColorsIn(fb, Rect(r.x + segW + 4.0, r.y + 4.0, segW - 8.0, r.height - 8.0)) >= 2, "tab 1 rendered");
+		Expect.isTrue(distinctColorsIn(fb, Rect(r.x + segW * 2.0 + 4.0, r.y + 4.0, segW - 8.0, r.height - 8.0)) >= 2, "tab 2 rendered");
+	} finally {
+		session.close();
+	}
+}
+
+@test void itemsLeadInsetsFirstRowAndContentHeight() {
+	UISession session = UISession.headless(320, 240, 60.0);
+	try {
+		StateList<string> rows = StateList<string>(["One", "Two", "Three"]);
+		View list = UI.items<string>(rows, (item) => UI.label(item.value), ItemLayout.Rows(40.0), lead = 64.0);
+		UI.window("Lead", 320, 240).body(list).mount(session.host);
+		session.sync();
+
+		Handle<View> firstCell = session.tree.firstChildOf(list.handle);
+		Rect cellRect = session.host.layout.frame.rectOf(session.tree, firstCell) || Rect();
+		Expect.isTrue(Math.abs(cellRect.y - 64.0) <= 1.0, f"first row starts at lead=64 (got {cellRect.y})");
+		// 64 lead + 3 * 40 rows = 184.
+		f64 contentH = session.tree.viewportContentHeightOf(list.handle);
+		Expect.isTrue(Math.abs(contentH - 184.0) <= 1.0, f"content height includes lead (got {contentH})");
+	} finally {
+		session.close();
+	}
+}
+
+@test void dialogBackdropClosesByDefaultAndCanOptOutAndQuestionsStayModal() {
+	UISession session = UISession.headless(500, 400, 60.0);
+	try {
+		State<bool> defaultOpen = State(true);
+		State<bool> explicitOpen = State(false);
+		State<bool> lockedOpen = State(false);
+		i64 underlyingClicks = 0;
+		Command behind = session.commands.action("behind.hit", "Behind", () => {
+			underlyingClicks += 1;
+		});
+		View behindBtn = UI.button(behind).size(100.0, 40.0);
+		View d1 = UI.dialog(UI.label("Default").size(160.0, 80.0), defaultOpen);
+		View d2 = UI.dialog(UI.label("Explicit").size(160.0, 80.0), explicitOpen, backdropCloses = true);
+		View d3 = UI.dialog(UI.label("Locked").size(160.0, 80.0), lockedOpen, backdropCloses = false);
+		UI.window("Dialogs", 500, 400).body(UI.layers([behindBtn, d1, d2, d3])).mount(session.host);
+		session.sync();
+
+		// Synthetic driver Click on a button behind the dialog is blocked (does not fire or dismiss).
+		Expect.isFalse(session.dispatchEvent(UISyntheticEvent.Click(behindBtn.handle)), "driver Click behind dialog is blocked");
+		Expect.isTrue(defaultOpen.value, "blocked driver Click keeps dialog open");
+		Expect.equal(underlyingClicks, 0);
+
+		// Clicking inside the dialog does NOT close it.
+		session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(Point(250.0, 200.0))));
+		session.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(Point(250.0, 200.0))));
+		session.sync();
+		Expect.isTrue(defaultOpen.value, "click inside dialog keeps default dialog open");
+
+		// Clicking dimmed backdrop closes default dialog AND consumes the press (does not click button behind it).
+		session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(Point(10.0, 10.0))));
+		session.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(Point(10.0, 10.0))));
+		session.sync();
+		Expect.isFalse(defaultOpen.value, "backdrop click closes default dialog");
+		Expect.equal(underlyingClicks, 0, "backdrop click is consumed and does not hit controls underneath");
+
+		// Explicit `backdropCloses = true` also closes on backdrop click.
+		explicitOpen.value = true;
+		session.sync();
+		session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(Point(10.0, 10.0))));
+		session.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(Point(10.0, 10.0))));
+		session.sync();
+		Expect.isFalse(explicitOpen.value, "backdrop click closes explicit backdropCloses=true dialog");
+
+		// Opt-out `backdropCloses = false` ignores backdrop click, closes on Escape.
+		lockedOpen.value = true;
+		session.sync();
+		session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(Point(10.0, 10.0))));
+		session.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(Point(10.0, 10.0))));
+		session.sync();
+		Expect.isTrue(lockedOpen.value, "backdrop click does NOT close backdropCloses=false dialog");
+		session.dispatchEvent(UISyntheticEvent.KeyPress("Escape"));
+		session.sync();
+		Expect.isFalse(lockedOpen.value, "Escape closes backdropCloses=false dialog");
+
+		// Question confirmation dialog stays strictly modal (backdrop click does NOT dismiss it).
+		i64 wiped = 0;
+		session.commands.register(Command("items.wipe", "Wipe", needsConfirmation = true, destructive = true), (_a) => {
+			wiped += 1;
+			return JSONValue.Null;
+		});
+		session.commands.press("items.wipe");
+		session.sync();
+		Expect.isTrue(session.host.hasDialog, "question dialog opened");
+		session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(Point(10.0, 10.0))));
+		session.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(Point(10.0, 10.0))));
+		session.sync();
+		Expect.isTrue(session.host.hasDialog, "backdrop click does NOT dismiss Question dialog");
+		session.dispatchEvent(UISyntheticEvent.KeyPress("Escape"));
+		session.sync();
+		Expect.isFalse(session.host.hasDialog, "Escape dismisses Question dialog");
+		Expect.equal(wiped, 0);
+	} finally {
+		session.close();
+	}
+}
+
+@test void viewKeyBubblesToEnclosingContainerAndOpenDialog() {
+	UISession session = UISession.headless(400, 300, 60.0);
+	try {
+		Vector<string> heard = [];
+		State<bool> isOpen = State(false);
+		Command noop = Command("noop", "Ok");
+		session.commands.register(noop, (_a) => JSONValue.Null);
+		View btn = UI.button(noop);
+		View outer = UI.column([btn]).key((chord) => {
+			if (chord.key == "right") {
+				heard.push("outer:right");
+				return true;
+			}
+			return false;
+		});
+		View sheet = UI.dialog(UI.label("Viewer").size(200.0, 120.0).key((chord) => {
+			if (chord.key == "left" || chord.key == "right") {
+				heard.push(f"dialog:{chord.key}");
+				return true;
+			}
+			return false;
+		}), isOpen);
+		UI.window("Keys", 400, 300).body(UI.layers([outer, sheet])).mount(session.host);
+		session.sync();
+
+		Expect.isTrue(session.host.setFocus(btn.handle));
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.KeyPress("Right")));
+		Expect.equal(string.join(heard, ","), "outer:right");
+
+		// Open dialog with no focused child control: key dispatches to dialog content and does not leak to outer.
+		isOpen.value = true;
+		session.sync();
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.KeyPress("Left")));
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.KeyPress("Right")));
+		Expect.equal(string.join(heard, ","), "outer:right,dialog:left,dialog:right");
+	} finally {
+		session.close();
+	}
+}
+
+@test void searchFieldEscapeClearsQueryBeforeDismissingDialog() {
+	UISession session = UISession.headless(400, 300, 60.0);
+	try {
+		State<bool> isOpen = State(true);
+		State<string> query = State("");
+		View search = UI.searchField(query, "Filter").width(220.0);
+		UI.window("Search", 400, 300).body(UI.layers([UI.label("Base"), UI.dialog(UI.column([search]), isOpen)])).mount(session.host);
+		session.sync();
+
+		Expect.equal(session.host.focusedHandle, search.handle, "dialog auto-focuses search field");
+		session.host.dispatchSetText(search.handle, "belt");
+		session.sync();
+		Expect.equal(query.value, "belt");
+		Expect.isTrue(isOpen.value);
+
+		// First Escape clears the search query and keeps the dialog open.
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.KeyPress("Escape")));
+		session.sync();
+		Expect.equal(query.value, "");
+		Expect.isTrue(isOpen.value, "first Escape clears search text without closing dialog");
+
+		// Second Escape (now query is empty) dismisses the dialog.
+		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.KeyPress("Escape")));
+		session.sync();
+		Expect.isFalse(isOpen.value, "second Escape dismisses dialog once search text is empty");
+	} finally {
+		session.close();
+	}
+}
+
+@test void clampCornerRadiusAndChevronLeftCatalog() {
+	Expect.equal(clampCornerRadius(FULL_CORNER, 120.0, 36.0), 18.0);
+	Expect.equal(clampCornerRadius(FULL_CORNER, 40.0, 100.0), 20.0);
+	Expect.equal(clampCornerRadius(FULL_CORNER, 0.0, 0.0), 16.0);
+	Expect.equal(clampCornerRadius(6.0, 120.0, 36.0), 6.0);
+	Expect.equal(clampCornerRadius(30.0, 120.0, 36.0), 18.0);
+	Expect.equal(clampCornerRadius(-4.0, 120.0, 36.0), 0.0);
+
+	Expect.equal(iconSfSymbol(IconKind.ChevronLeft), "chevron.left");
+	Expect.equal(iconFluentGlyph(IconKind.ChevronLeft), "E76B");
+	Expect.equal(iconFreedesktop(IconKind.ChevronLeft), "go-previous");
+	Expect.equal(iconMaterial(IconKind.ChevronLeft), "chevron_left");
+	Expect.isFalse(iconVectorPath(IconKind.ChevronLeft).isEmpty);
+	Expect.isTrue(iconVectorPath(IconKind.ChevronLeft) != iconVectorPath(IconKind.ChevronRight));
+}

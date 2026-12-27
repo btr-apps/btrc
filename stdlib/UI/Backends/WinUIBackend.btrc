@@ -792,7 +792,7 @@ public class WinUIBackend implements IUIBackend, IUIQuestions, IUIMenuButtons, I
 			self.window.root.background = self.views.brushOf(packedColor(tree.backgroundOf(node) || self.colors.of(Ink.Canvas)));
 			return;
 		}
-		BoxLook look = boxOf(tree, node, peer.kind, self.colors);
+		BoxLook look = boxOf(tree, node, peer.kind, self.colors, peer.rect.size);
 		Border? box = peer.box;
 		if (box == null && !look.isSeen) {
 			return;

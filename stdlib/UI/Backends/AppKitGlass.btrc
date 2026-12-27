@@ -1,0 +1,103 @@
+//! AppKitGlass: macOS 26+ Liquid Glass containers, capsule control shapes, and corner clamping helpers.
+
+import Library.Core.Collections.{Handle, HandleMap};
+import Library.UI.Backends.{AppKitControls, AppKitPeers};
+import Library.UI.ControlCatalog;
+import Library.UI.Layout.ViewLook;
+import Library.UI.MaterialCatalog;
+import Library.UI.RawAppKit;
+import Library.UI.Tree.ViewTree;
+import Library.UI.View.View;
+
+/// Whether macOS 26+ Liquid Glass (`NSGlassEffectView`) is available at runtime.
+bool hasAppKitGlass() {
+	return objc_lookUpClass("NSGlassEffectView") != null;
+}
+
+/// Whether `view` responds to Objective-C selector `name` (guards macOS 26.1+ / 27+ runtime selectors cleanly).
+bool respondsTo(NSView view, string name) {
+	return NSView_respondsToSelector(view, sel_registerName(name));
+}
+
+/// Whether `kind` renders as an `NSGlassEffectView` on macOS 26+.
+bool isGlassView(ControlKind kind) {
+	return hasAppKitGlass() && (kind == ControlKind.Surface || kind == ControlKind.Toolbar || kind == ControlKind.Popover || kind == ControlKind.Dialog);
+}
+
+/// Creates and attaches the flipped `contentView` inside an `NSGlassEffectView` container, or returns `null` for non-glass views.
+NSView? makeGlassContent(ControlKind kind, NSView view) {
+	if (!isGlassView(kind)) {
+		return null;
+	}
+	NSView? content = makeFlippedView("BtrcUiFlippedView");
+	if (content != null) {
+		NSGlassEffectView_setContentView(view, content);
+	}
+	return content;
+}
+
+/// Applies `material` to an `NSGlassEffectView` using typed SDK 26+ `NSGlassEffectViewStyle` and runtime-guarded macOS 27 `effectIsInteractive`.
+void applyGlassMaterial(NSView view, MaterialKind material) {
+	NSGlassEffectView_setStyle(view, material == MaterialKind.HUD ? NSGlassEffectViewStyleClear() : NSGlassEffectViewStyleRegular());
+	// `effectIsInteractive` was introduced in macOS 27.0 (not in the macOS 26.4 SDK headers), so guard at runtime before KVC.
+	if (respondsTo(view, "setEffectIsInteractive:")) {
+		bool interactive = material == MaterialKind.Toolbar || material == MaterialKind.Overlay || material == MaterialKind.HUD;
+		NSView_setValue_forKey(view, NSNumber_numberWithBool(interactive), makeAppKitString("effectIsInteractive"));
+	}
+}
+
+/// Configures capsule Liquid Glass geometry and control sizing on an `NSSegmentedControl`.
+/// Leaves macOS 27's `role` at `NSSegmentedControlRoleAutomatic` because `NSSegmentedControlRoleTabs` loses selected-segment text contrast inside glass containers.
+void applyGlassSegments(NSView view, bool tabs, f64 wantedH) {
+	if (!hasAppKitGlass()) {
+		return;
+	}
+	NSSegmentedControl_setBorderShape(view, NSControlBorderShapeCapsule());
+	if (tabs) {
+		NSControl_setControlSize(view, NSControlSizeExtraLarge());
+	} else if (wantedH >= 27.0) {
+		NSControl_setControlSize(view, wantedH >= 34.0 ? NSControlSizeExtraLarge() : NSControlSizeLarge());
+	}
+}
+
+/// Configures capsule Liquid Glass border shape and control sizing on an `NSSearchField`.
+void applyGlassSearchField(NSView view, f64 wantedH) {
+	if (hasAppKitGlass()) {
+		// `NSTextField.borderShape` was introduced in macOS 26.1 (not in the macOS 26.4 SDK headers), so guard at runtime and pass 64-bit `NSInteger`.
+		if (respondsTo(view, "setBorderShape:")) {
+			NSView_setValue_forKey(view, NSNumber_numberWithInteger(NSControlBorderShapeCapsule()), makeAppKitString("borderShape"));
+		}
+		NSControl_setControlSize(view, wantedH >= 34.0 ? NSControlSizeExtraLarge() : wantedH >= 27.0 ? NSControlSizeLarge() : NSControlSizeRegular());
+	} else if (wantedH >= 27.0) {
+		NSControl_setControlSize(view, NSControlSizeLarge());
+	}
+}
+
+/// Keeps glass corner radii and `Corner.Full` pill radii clamped to live arranged dimensions.
+void syncArrangedCorners(ViewTree? tree, Handle<View> handle, ControlKind kind, NSView view, f64 width, f64 height) {
+	if (tree == null || !tree.isValid(handle)) {
+		return;
+	}
+	f64 rawRadius = tree.cornerRadiusOf(handle);
+	if (isGlassView(kind)) {
+		NSGlassEffectView_setCornerRadius(view, clampCornerRadius(rawRadius, width, height));
+	} else if (rawRadius >= FULL_CORNER * 0.5) {
+		CALayer? layer = NSView_layer(view);
+		if (layer != null) {
+			CALayer_setCornerRadius(layer, clampCornerRadius(rawRadius, width, height));
+		}
+	}
+}
+
+/// Whether any live peer in `peers` uses an `NSGlassEffectView` that requires `cacheDisplayInRect` capture.
+bool windowHasGlass(HandleMap<View, NodePeer> peers) {
+	if (!hasAppKitGlass()) {
+		return false;
+	}
+	for peer in peers.slots {
+		if (peer != null && isGlassView(peer.kind)) {
+			return true;
+		}
+	}
+	return false;
+}

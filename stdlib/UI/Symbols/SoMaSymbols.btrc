@@ -52,6 +52,8 @@ public class SoMaSymbols extends OwnSymbols {
 				return Symbol("M10 3a7 7 0 1 0 0 14a7 7 0 1 0 0-14ZM10 8.9v5", "M10 5.9a.8.8 0 1 1 0 1.6a.8.8 0 1 1 0-1.6Z");
 			case IconKind.ChevronRight:
 				return Symbol("M8 5.5l4.5 4.5L8 14.5");
+			case IconKind.ChevronLeft:
+				return Symbol("M12 5.5l-4.5 4.5L12 14.5");
 			case IconKind.ChevronDown:
 				return Symbol("M5.5 8l4.5 4.5L14.5 8");
 			case IconKind.ChevronUpDown:

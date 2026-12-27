@@ -8,8 +8,9 @@ import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.Inspection;
 import Library.UI.Items.ShownItem;
+import Library.UI.Layout.ViewLook;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{TextParts, ValueText, ViewTree};
+import Library.UI.Tree.{NodeStorage, TextParts, ValueText, ViewTree};
 import Library.UI.View.View;
 import Library.UI.WinUI.Classes;
 
@@ -64,11 +65,8 @@ class WinUIControls {
 		if ((changed & (PROP_BIT_FOREGROUND | PROP_BIT_BACKGROUND | PROP_BIT_DESTRUCTIVE)) != 0) {
 			self.dress(tree, node, peer);
 		}
-		if ((changed & PROP_BIT_CORNER_RADIUS) != 0 && (peer.kind == ControlKind.Button || isWinUIField(peer.kind))) {
-			Control? control = peer.core as Control?;
-			if (control != null) {
-				self.views.setCorners(control, tree.cornerRadiusOf(node));
-			}
+		if ((changed & (PROP_BIT_CORNER_RADIUS | PROP_BIT_TITLE | PROP_BIT_ICON)) != 0 && (peer.kind == ControlKind.Button || isWinUIField(peer.kind))) {
+			self.syncControlCorners(tree, node, peer);
 		}
 		if ((changed & (PROP_BIT_TITLE | PROP_BIT_ARIA_LABEL)) != 0 && peer.kind != ControlKind.Label && peer.kind != ControlKind.Disclosure) {
 			string name = spokenNameOf(peer.kind, tree.ariaLabelOf(node), tree.titleOf(node));
@@ -394,6 +392,20 @@ class WinUIControls {
 		return kind == ControlKind.Label ? Rect(rect.x, rect.y, rect.width + TEXT_ROOM, rect.height) : rect;
 	}
 
+	/// Applies clamped corner radius (and circular pill corners for icon-only buttons) to a WinUI `Control`.
+	private void syncControlCorners(ViewTree tree, Handle<View> node, WinUIPeer peer) {
+		Control? control = peer.core as Control?;
+		if (control == null) {
+			return;
+		}
+		f64 rawRadius = tree.cornerRadiusOf(node);
+		bool isIconOnly = peer.kind == ControlKind.Button && tree.titleOf(node).isEmpty && tree.iconOf(node) != IconKind.None;
+		f64 wanted = isIconOnly && rawRadius <= DEFAULT_CORNER_RADIUS ? FULL_CORNER : rawRadius;
+		if (isIconOnly || wanted > 0.0) {
+			self.views.setCorners(control, clampCornerRadius(wanted, peer.rect.width, peer.rect.height));
+		}
+	}
+
 	/// Fits the parts of a view that has another size now.
 	void fit(ViewTree tree, Handle<View> node, WinUIPeer peer) {
 		if (peer.kind == ControlKind.Label) {
@@ -402,6 +414,18 @@ class WinUIControls {
 			self.fitSegments(peer);
 		} else if (peer.kind == ControlKind.SearchField) {
 			self.fitSearch(peer);
+		}
+		f64 rawRadius = tree.cornerRadiusOf(node);
+		bool isIconOnly = peer.kind == ControlKind.Button && tree.titleOf(node).isEmpty && tree.iconOf(node) != IconKind.None;
+		if (rawRadius >= FULL_CORNER * 0.5 || isIconOnly) {
+			if (peer.kind == ControlKind.Button || isWinUIField(peer.kind)) {
+				self.syncControlCorners(tree, node, peer);
+			}
+			Border? box = peer.box;
+			if (box != null) {
+				BoxLook look = boxOf(tree, node, peer.kind, self.colors, peer.rect.size);
+				self.views.dress(box, packedColor(look.fill), packedColor(look.line), look.width, look.radius);
+			}
 		}
 	}
 

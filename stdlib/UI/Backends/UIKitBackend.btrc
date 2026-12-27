@@ -725,6 +725,7 @@ public class UIKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 			return;
 		}
 		self.placeView(handle, peer, known.parent, Rect(x, y, width, height));
+		syncArrangedUIKitCorners(self.live.tree, handle, peer.kind, peer.view, width, height);
 		self.placeLayers(handle, peer);
 		ScrollPeer? scroll = peer.scroll;
 		if (scroll != null) {

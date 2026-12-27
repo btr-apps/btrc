@@ -3,6 +3,7 @@
 import Library.Geometry.{Point, Rect};
 import Library.Image.{Color, Image, PixelFormat};
 import Library.UI.Backends.{Win32Constants, Win32Palette, Win32Text};
+import Library.UI.Layout.ViewLook;
 import Library.UI.Win32.RawDirect2D;
 import Library.UI.ThemeCatalog;
 import Library.UI.View.{Canvas, ImageFit};
@@ -239,7 +240,7 @@ class Win32Painter {
 		if (area.isEmpty || color.a == 0) {
 			return;
 		}
-		f64 round = Math.clamp(radius, 0.0, Math.min(area.width, area.height) * 0.5);
+		f64 round = clampCornerRadius(radius, area.width, area.height);
 		if (round > 0.0) {
 			ID2D1RenderTarget_FillRoundedRectangle(self.target, D2D1_ROUNDED_RECT(edgesOf(area), f32(round), f32(round)), self.of(color, opacity));
 		} else {
@@ -259,7 +260,7 @@ class Win32Painter {
 		// A line is a whole number of pixels wide, so its edges are sharp.
 		f64 wide = Math.max(1.0, Math.round(width * self.pixelsPerPoint)) / self.pixelsPerPoint;
 		Rect middle = Rect(area.x + wide * 0.5, area.y + wide * 0.5, area.width - wide, area.height - wide);
-		f64 round = Math.clamp(radius, 0.0, Math.min(area.width, area.height) * 0.5) - wide * 0.5;
+		f64 round = clampCornerRadius(radius, area.width, area.height) - wide * 0.5;
 		if (round > 0.0) {
 			ID2D1RenderTarget_DrawRoundedRectangle(self.target, D2D1_ROUNDED_RECT(edgesOf(middle), f32(round), f32(round)), self.of(color, opacity), f32(wide));
 		} else {

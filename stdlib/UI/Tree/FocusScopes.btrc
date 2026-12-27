@@ -48,6 +48,8 @@ class FocusScopes {
 	private Handle<View> clicked = Handle();
 	/// What had opened the popover that this press has closed.
 	Handle<View> closer = Handle();
+	/// Whether the most recent `closeBeside` dismissed a dialog via its dimmed backdrop (consuming the press).
+	bool closedDialog = false;
 	/// The switch or the button of a branch that is pressed beside a popover. It turns first, since it may show whether the popover is open.
 	private Handle<View> turning = Handle();
 
@@ -314,6 +316,7 @@ class FocusScopes {
 	/// Leaves the popovers in front that `pressed` isn't in, which is what a person presses, or none beside everything. A switch turns before that.
 	/// Returns whether it has left one.
 	bool closeBeside(ControlHost host, Handle<View> pressed) {
+		self.closedDialog = false;
 		Handle<View> taker = host.pressedBy(pressed);
 		self.clicked = Handle();
 		self.closer = taker == self.closer ? taker : Handle(); // a backend may tell of a press more than once
@@ -343,7 +346,8 @@ class FocusScopes {
 				continue; // the end of a text's change has taken it away
 			}
 			bool isDialog = host.tree.kindOf(scope.layer) == ControlKind.Dialog;
-			if (isDialog || host.tree.isSheet(scope.layer) || host.handlers[scope.layer].dismiss == null || FocusScopes.isIn(host.tree, pressed, scope.layer)) {
+			bool blocksBackdrop = isDialog && host.handlers[scope.layer].backdropCloses != true;
+			if (blocksBackdrop || host.tree.isSheet(scope.layer) || host.handlers[scope.layer].dismiss == null || FocusScopes.isIn(host.tree, pressed, scope.layer)) {
 				break;
 			}
 			ControlKind? kind = !taker.isNone && taker == scope.opener ? host.tree.kindOf(taker) : null;
@@ -358,6 +362,10 @@ class FocusScopes {
 			}
 			host.dismiss(scope.layer);
 			hasLeft = true;
+			if (isDialog) {
+				self.closedDialog = true;
+				break;
+			}
 		}
 		return hasLeft;
 	}

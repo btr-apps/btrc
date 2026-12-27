@@ -31,7 +31,11 @@ import Library.UI.View.View;
 import Library.UI.Virtual.LODRefinery;
 import Library.UI.Virtual.ViewportMode;
 
-Image shot(UISession ses) { FrameBuffer into = FrameBuffer(); ses.captureFrame(into); return into.copy(); }
+Image shot(UISession ses) {
+	FrameBuffer into = FrameBuffer();
+	ses.captureFrame(into);
+	return into.copy();
+}
 
 /// Mounts all 15+ real macOS AppKit controls, fires real BtrcUiActionTarget callbacks, pumps events, and captures live Retina RGBA8 frames.
 @test void liveMacosAppkitControlsActionsEventsAndCapture() {
@@ -166,35 +170,35 @@ Image shot(UISession ses) { FrameBuffer into = FrameBuffer(); ses.captureFrame(i
 				i64 segSel = -1;
 				string tfVal = "";
 				string sfVal = "";
-				ses.host.onClick(btn, (Handle<View> _h) => { btnClicks += 1; });
-				ses.host.onToggled(sw, (Handle<View> _h, bool on) => { swCalls += 1; swVal = on; });
-				ses.host.onSliderChanged(sld, (_h, v, _phase) => { sldVal = v; });
-				ses.host.onSelected(pk, (Handle<View> _h, i64 idx) => { pkSel = idx; });
-				ses.host.onSelected(seg, (Handle<View> _h, i64 idx) => { segSel = idx; });
-				ses.host.onTextChanged(tf, (Handle<View> _h, string txt) => { tfVal = txt; });
-				ses.host.onTextChanged(sf, (Handle<View> _h, string txt) => { sfVal = txt; });
+				ses.host.onClick(btn, (Handle<View> _h) => {
+					btnClicks += 1;
+				});
+				ses.host.onToggled(sw, (Handle<View> _h, bool on) => {
+					swCalls += 1;
+					swVal = on;
+				});
+				ses.host.onSliderChanged(sld, (_h, v, _phase) => {
+					sldVal = v;
+				});
+				ses.host.onSelected(pk, (Handle<View> _h, i64 idx) => {
+					pkSel = idx;
+				});
+				ses.host.onSelected(seg, (Handle<View> _h, i64 idx) => {
+					segSel = idx;
+				});
+				ses.host.onTextChanged(tf, (Handle<View> _h, string txt) => {
+					tfVal = txt;
+				});
+				ses.host.onTextChanged(sf, (Handle<View> _h, string txt) => {
+					sfVal = txt;
+				});
 
 				ses.sync();
 				i64 pumped = be.pumpEvents(16);
 
-				bool classesOk = be.shown.classOf(sf) == "NSSearchField"
-					&& be.shown.classOf(pk) == "NSPopUpButton"
-					&& be.shown.classOf(seg) == "NSSegmentedControl"
-					&& be.shown.classOf(prog) == "NSProgressIndicator"
-					&& be.shown.classOf(lvl) == "NSLevelIndicator"
-					&& be.shown.classOf(img) == "NSImageView"
-					&& be.shown.classOf(btn) == "NSButton"
-					&& be.shown.classOf(sw) == "NSSwitch"
-					&& be.shown.classOf(sld) == "NSSlider"
-					&& be.shown.classOf(vp) == "NSScrollView"
-					&& be.shown.isFlipped(root);
+				bool classesOk = be.shown.classOf(sf) == "NSSearchField" && be.shown.classOf(pk) == "NSPopUpButton" && be.shown.classOf(seg) == "NSSegmentedControl" && be.shown.classOf(prog) == "NSProgressIndicator" && be.shown.classOf(lvl) == "NSLevelIndicator" && be.shown.classOf(img) == "NSImageView" && be.shown.classOf(btn) == "NSButton" && be.shown.classOf(sw) == "NSSwitch" && be.shown.classOf(sld) == "NSSlider" && be.shown.classOf(vp) == "NSScrollView" && be.shown.isFlipped(root);
 
-				bool propsOk = be.shown.selectedIndexOf(pk) == 1
-					&& be.shown.selectedIndexOf(seg) == 1
-					&& Math.abs((be.shown.valueOf(prog) || 0.0) - 0.65) < 0.01
-					&& Math.abs((be.shown.valueOf(lvl) || 0.0) - 8.0) < 0.01
-					&& be.shown.hasImage(img)
-					&& be.shown.switchStateOf(sw) == true;
+				bool propsOk = be.shown.selectedIndexOf(pk) == 1 && be.shown.selectedIndexOf(seg) == 1 && Math.abs((be.shown.valueOf(prog) || 0.0) - 0.65) < 0.01 && Math.abs((be.shown.valueOf(lvl) || 0.0) - 8.0) < 0.01 && be.shown.hasImage(img) && be.shown.switchStateOf(sw) == true;
 
 				// Blocker #3: Duplicate Picker option titles never trigger NSRangeException.
 				Vector<string> dupOpts = ["Auto", "Auto", "Manual"];
@@ -215,11 +219,7 @@ Image shot(UISession ses) { FrameBuffer into = FrameBuffer(); ses.captureFrame(i
 				bool actSeg = be.shown.sendAction(seg);
 				bool actTf = be.shown.textOf(tf) == "hello" && be.typeText(tf, "hello you");
 				bool actSf = be.shown.textOf(sf) == "filter" && be.typeText(sf, "filters");
-				bool actionsOk = actBtn && actSw && actSld && actPk && actSeg && actTf && actSf
-					&& btnClicks == 1 && swCalls == 1 && swVal
-					&& Math.abs(sldVal - 42.0) < 0.01
-					&& pkSel == 1 && segSel == 1
-					&& tfVal == "hello you" && sfVal == "filters";
+				bool actionsOk = actBtn && actSw && actSld && actPk && actSeg && actTf && actSf && btnClicks == 1 && swCalls == 1 && swVal && Math.abs(sldVal - 42.0) < 0.01 && pkSel == 1 && segSel == 1 && tfVal == "hello you" && sfVal == "filters";
 
 				// Live IFrameCapture through UISession (backed by AppKitBackend.captureFrame).
 				Image cap = shot(ses);
@@ -246,8 +246,9 @@ Image shot(UISession ses) { FrameBuffer into = FrameBuffer(); ses.captureFrame(i
 
 				// Audit #13: UISession.dispatchEvent SetTheme, Resize, and SetScale forward cleanly to AppKitBackend in lockstep.
 				bool evLight = ses.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.Light));
-				// What has a material of the system also has its vibrant appearance.
-				bool sesLightOk = evLight && ses.themeMode == ThemeMode.Light && be.themeMode == ThemeMode.Light && be.shown.appearanceOf(root) == "NSAppearanceNameAqua" && be.shown.appearanceOf(surf) == "NSAppearanceNameVibrantLight";
+				// On macOS 26+ Liquid Glass (`NSGlassEffectView`), surfaces inherit Aqua; older `NSVisualEffectView` uses VibrantLight.
+				string expectedSurfLight = be.shown.classOf(surf) == "NSGlassEffectView" ? "NSAppearanceNameAqua" : "NSAppearanceNameVibrantLight";
+				bool sesLightOk = evLight && ses.themeMode == ThemeMode.Light && be.themeMode == ThemeMode.Light && be.shown.appearanceOf(root) == "NSAppearanceNameAqua" && be.shown.appearanceOf(surf) == expectedSurfLight;
 				bool evHc = ses.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.HighContrast));
 				string hcRootApp = be.shown.appearanceOf(root) || "";
 				string hcSurfApp = be.shown.appearanceOf(surf) || "";
@@ -295,10 +296,14 @@ class ClosedMenuBox {
 	string board = "com.btrc.ui.test.native.s2c";
 	bool wOk = Clipboard.writeTextNamed(board, "btrc-native-clip").error == "";
 	string? rVal = null;
-	Clipboard.readTextNamed(board, (text) => { rVal = text; });
+	Clipboard.readTextNamed(board, (text) => {
+		rVal = text;
+	});
 	Clipboard.clearNamed(board);
 	string? afterClear = "not read";
-	Clipboard.readTextNamed(board, (text) => { afterClear = text; });
+	Clipboard.readTextNamed(board, (text) => {
+		afterClear = text;
+	});
 	bool clipOk = wOk && rVal == "btrc-native-clip" && afterClear == null;
 
 	// Menu, with a line between two sections and a command that can't run, a second Menu, and MenuBar with a menu in a menu.
@@ -306,9 +311,15 @@ class ClosedMenuBox {
 	i64 newCount = 0;
 	i64 subCount = 0;
 	i64 disabledCount = 0;
-	Command newDoc = cmds.action("doc.new", "New", () => { newCount += 1; }, "Mod+N", "File", "new");
-	Command locked = cmds.action("doc.locked", "Locked", () => { disabledCount += 1; }, "", "File", "more", () => false);
-	Command exported = cmds.action("doc.export", "Export PNG", () => { subCount += 1; }, "Mod+Shift+E", "File/Export", "more");
+	Command newDoc = cmds.action("doc.new", "New", () => {
+		newCount += 1;
+	}, "Mod+N", "File", "new");
+	Command locked = cmds.action("doc.locked", "Locked", () => {
+		disabledCount += 1;
+	}, "", "File", "more", () => false);
+	Command exported = cmds.action("doc.export", "Export PNG", () => {
+		subCount += 1;
+	}, "Mod+Shift+E", "File/Export", "more");
 
 	bool menuOk = false;
 	bool trayOk = false;
@@ -330,16 +341,19 @@ class ClosedMenuBox {
 			Menu ctx = Menu("Ctx", [exported], cmds);
 			try {
 				bool ctxOk = ctx.itemCount == 1 && ctx.triggerItem("doc.export");
-				menuOk = fileMenu.itemCount == 4 && sepOk && trigMain && trigSub && !trigLocked && !trigUnknown && !trigSubParent
-					&& newCount == 2 && subCount == 3 && disabledCount == 0 && barOk && ctxOk;
+				menuOk = fileMenu.itemCount == 4 && sepOk && trigMain && trigSub && !trigLocked && !trigUnknown && !trigSubParent && newCount == 2 && subCount == 3 && disabledCount == 0 && barOk && ctxOk;
 			} finally {
 				ctx.close();
 			}
 
 			// Replace the child of File/Export while the old command can still run from the separate file menu.
 			bool shared = false;
-			cmds.action("doc.export", "Export PNG", () => { subCount += 1; });
-			cmds.action("doc.share", "Share PNG", () => { shared = true; }, menu = "File/Export");
+			cmds.action("doc.export", "Export PNG", () => {
+				subCount += 1;
+			});
+			cmds.action("doc.share", "Share PNG", () => {
+				shared = true;
+			}, menu = "File/Export");
 			bool replaced = !bar.triggerItem("doc.export") && bar.triggerItem("doc.share") && fileMenu.triggerItem("doc.export");
 			menuOk = menuOk && replaced && shared && bar.menuCount == 2 && subCount == 4;
 		} finally {
@@ -382,11 +396,27 @@ class ClosedMenuBox {
 	bool rejBadDir = false;
 	bool rejBadExt = false;
 	bool rejNoChoice = false;
-	try { FilePickerOptions("T", true, false, false, null, "../bad.png"); } catch (InvalidArgumentError _e) { rejBadName = true; }
-	try { FilePickerOptions("T", true, false, false, null, "", "/tmp/../etc"); } catch (InvalidArgumentError _e) { rejBadDir = true; }
+	try {
+		FilePickerOptions("T", true, false, false, null, "../bad.png");
+	} catch (InvalidArgumentError _e) {
+		rejBadName = true;
+	}
+	try {
+		FilePickerOptions("T", true, false, false, null, "", "/tmp/../etc");
+	} catch (InvalidArgumentError _e) {
+		rejBadDir = true;
+	}
 	Vector<string> badExts = ["*.png"];
-	try { FilePickerOptions("T", true, false, false, badExts); } catch (InvalidArgumentError _e) { rejBadExt = true; }
-	try { AppKitPanels.toOpen(FilePickerOptions("T", false, false)); } catch (InvalidArgumentError _e) { rejNoChoice = true; }
+	try {
+		FilePickerOptions("T", true, false, false, badExts);
+	} catch (InvalidArgumentError _e) {
+		rejBadExt = true;
+	}
+	try {
+		AppKitPanels.toOpen(FilePickerOptions("T", false, false));
+	} catch (InvalidArgumentError _e) {
+		rejNoChoice = true;
+	}
 	bool pickerOk = extNormalized && openRes.isRight && openRes.title == "Choose Photos" && saveRes.isRight && saveRes.fileName == "render.png" && rejBadName && rejBadDir && rejBadExt && rejNoChoice;
 
 	Console.print(f"{clipOk}:{menuOk}:{trayOk}:{pickerOk}");

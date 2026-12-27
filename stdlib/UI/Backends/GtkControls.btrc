@@ -191,18 +191,21 @@ string? signalOf(ControlKind kind) {
 	}
 }
 
-/// Shows `text` and `icon` in `button`.
+/// Shows `text` and `icon` in `button`. Icon-only buttons get GTK/libadwaita's circular styling.
 void showButton(GtkObject button, string text, IconKind icon) {
+	bool isIconOnly = icon != IconKind.None && text.isEmpty;
+	if (isIconOnly) {
+		gtk_widget_add_css_class(button, "circular");
+		gtk_button_set_icon_name(button, GtkIcons.nameOf(icon));
+		return;
+	}
+	gtk_widget_remove_css_class(button, "circular");
 	if (icon == IconKind.None) {
 		gtk_button_set_label(button, text);
 		GtkObject? label = gtk_button_get_child(button);
 		if (label != null) {
 			gtk_label_set_ellipsize(label, code(PANGO_ELLIPSIZE_END()));
 		}
-		return;
-	}
-	if (text.isEmpty) {
-		gtk_button_set_icon_name(button, GtkIcons.nameOf(icon));
 		return;
 	}
 	GtkObject row = need(gtk_box_new(code(GTK_ORIENTATION_HORIZONTAL()), 6), "gtk_box_new");
@@ -269,6 +272,11 @@ void syncControl(ViewTree tree, Handle<View> node, ControlKind kind, GtkObject w
 	} else if (kind == ControlKind.Button) {
 		if ((dirtyMask & (PROP_BIT_TITLE | PROP_BIT_ICON)) != 0) {
 			showButton(widget, tree.titleOf(node), tree.iconOf(node));
+		}
+		if ((dirtyMask & (PROP_BIT_ARIA_LABEL | PROP_BIT_TITLE | PROP_BIT_ICON)) != 0) {
+			bool isIconOnly = tree.iconOf(node) != IconKind.None && tree.titleOf(node).isEmpty;
+			string tip = isIconOnly ? tree.ariaLabelOf(node) : "";
+			gtk_widget_set_tooltip_text(widget, tip.isEmpty ? null : tip);
 		}
 	} else if (isGtkField(kind)) {
 		// What a person has typed is there already, and setting it again would move the cursor to the start.

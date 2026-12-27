@@ -593,8 +593,8 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		}
 	}
 
-	/// Cancels what a person is doing, as Escape does: a drag, or else the dialog or popover in front with the change of a text
-	/// in it, or the change of a field's text.
+	/// Cancels what a person is doing, as Escape does: a drag, a non-empty search query in a focused search field,
+	/// or else the dialog or popover in front with the change of a text in it, or the change of a field's text.
 	private bool cancel() {
 		if (self.pointing.cancel()) {
 			return true;
@@ -603,6 +603,12 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 			return self.question?.leave() == true;
 		}
 		self.host.focus.follow(self.host);
+		Handle<View> focused = self.host.focusedHandle;
+		if (self.host.tree.isValid(focused) && self.host.tree.kindOf(focused) == ControlKind.SearchField && !self.host.tree.textOf(focused).isEmpty) {
+			self.host.dispatchSetText(focused, "");
+			self.host.endTextEditing();
+			return true;
+		}
 		bool isInFront = self.host.focus.isInFront(self.host, self.host.editedNode);
 		// What a person has written in several lines isn't thrown away with one key.
 		Handle<View> field = self.host.editedNode;
@@ -761,6 +767,9 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 				return self.drops.dropOn(target, at, files, text, source, held);
 			case UISyntheticEvent.Click(target, held):
 				self.host.held = held;
+				if (!self.host.isInteractable(target)) {
+					return false;
+				}
 				self.closeBeside(target);
 				return self.pointing.click(target, false, self.gestures.opensWithOneClick);
 			case UISyntheticEvent.DoubleClick(target):
