@@ -154,3 +154,28 @@ class Pale extends DrawnTheme {
 	}
 	Expect.isTrue(!labels.isEmpty, "the pale captions weren't found");
 }
+
+/// Its buttons have a gray text and a quieter one that is a little darker, on white.
+class Faint extends DrawnTheme {
+	public Faint() {
+		super();
+	}
+
+	public override Look button(Part _part) {
+		return Look.on(Paint.flat(Color.white), Paint.flat(Color.hex(0x999999FF)), 4.0).withQuiet(Paint.flat(Color.hex(0x888888FF)));
+	}
+}
+
+@test void aPublishedPairHidesNothingElse() {
+	Legibility found = Legibility(Faint(), [Published(0x999999FF, 0xFFFFFFFF, 2.84, "the gray text"), Published(0x123456FF, 0xFFFFFFFF, 1.0, "a pair that no look has")]);
+	i64 count = 0;
+	for fault in found.faults {
+		if (fault.piece == Piece.Button && fault.part.mode != ThemeMode.HighContrast) {
+			Expect.equal(fault.color, Color.hex(0x888888FF));
+			count += 1;
+		}
+	}
+	Expect.equal(count, 1);
+	Expect.equal(found.unused.length, 1);
+	Expect.equal(found.unused[0].where, "a pair that no look has");
+}
