@@ -88,10 +88,10 @@ syntax cxx_address;
 	"QEvent::ParentChange == 21 && QEvent::UpdateRequest == 77 && QEvent::User == 1000",
 	"QMetaObject::InvokeMetaMethod == 0 && Qt::DirectConnection == 1",
 	"std::is_same_v<decltype(&QAccessible::queryAccessibleInterface), QAccessibleInterface *(*)(QObject *)>",
-	"QAccessible::AttributesInterface == 9 && int(QAccessible::Attribute::Custom) == 0 && sizeof(QAccessible::Attribute) == 4",
-	"std::is_same_v<decltype(&QFont::setFeature), void (QFont::*)(QFont::Tag, quint32)> && QFont::Tag(\"tnum\").value() == 0x746E756D",
-	"sizeof(QFont::Tag) == 4 && std::is_trivially_copyable_v<QFont::Tag> && QAccessible::Heading == 0x414",
-	"sizeof(QList<QAccessible::Attribute>) == 24 && sizeof(QVariant) == 32 && sizeof(QMetaType) == 8",
+	"#if QT_VERSION >= 0x060800; QAccessible::AttributesInterface == 9 && int(QAccessible::Attribute::Custom) == 0 && sizeof(QAccessible::Attribute) == 4",
+	"#if QT_VERSION >= 0x060700; std::is_same_v<decltype(&QFont::setFeature), void (QFont::*)(QFont::Tag, quint32)> && QFont::Tag(\"tnum\").value() == 0x746E756D",
+	"#if QT_VERSION >= 0x060700; sizeof(QFont::Tag) == 4 && std::is_trivially_copyable_v<QFont::Tag>", "QAccessible::Heading == 0x414",
+	"#if QT_VERSION >= 0x060800; sizeof(QList<QAccessible::Attribute>) == 24", "sizeof(QVariant) == 32 && sizeof(QMetaType) == 8",
 	"sizeof(QtPrivate::QMetaTypeInterface) == 112 && offsetof(QtPrivate::QMetaTypeInterface, name) == 24",
 	"offsetof(QtPrivate::QMetaTypeInterface, size) == 4 && offsetof(QtPrivate::QMetaTypeInterface, typeId) == 12",
 	"sizeof(QHashPrivate::Node<QString, QString>) == 48 && sizeof(QHashPrivate::Span<QHashPrivate::Node<QString, QString>>) == 144",
@@ -104,5 +104,6 @@ syntax cxx_facts;
 @syntax("QAccessible", "QFont", "QHash", "QVariant")
 syntax cxx_fact_headers;
 @syntax("QObject::qt_metacall 2", "QObject::event 5", "QObject::eventFilter 6", "QAccessibleInterface::role 15", "QAccessibleInterface::interface_cast 20",
-	"QAccessibleAttributesInterface::attributeKeys 2", "QAccessibleAttributesInterface::attributeValue 3")
+	"#if QT_VERSION >= 0x060800; QAccessibleAttributesInterface::attributeKeys 2",
+	"#if QT_VERSION >= 0x060800; QAccessibleAttributesInterface::attributeValue 3")
 syntax cxx_fact_places;

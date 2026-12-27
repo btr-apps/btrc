@@ -12,8 +12,8 @@ import Library.Scripting.{Bytecode, Canceller, Compiler, Error, Heap, Machine, N
 /// Lists, maps and functions of two engines that refer to each other are freed when one of the two is closed.
 ///
 /// A script and the host share the lists and maps that they give each other. One that the host made and has let go of belongs
-/// to the scripts from then on. If the host puts a value into a list of its own that this value leads to, the two keep each
-/// other after the engine has ended, like any objects of the host that refer to each other.
+/// to the scripts from then on. That goes on for as long as there is the engine. Values of its scripts that the host has longer
+/// keep what the host's lists and maps had in them when it ended, and changes of the host's own don't show there any more.
 public class ScriptEngine {
 	private ScriptMachine machine;
 

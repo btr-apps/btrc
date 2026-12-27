@@ -1,0 +1,169 @@
+//! What an expression of constants is worth: the types of its numbers (C11 6.4.4), how they become one type (6.3.1), and which
+//! have no value (6.5, 6.6). `long` has 64 bits, or 32 as on Windows.
+//! Written by hand.
+
+import BinderTests.Asked;
+import Library.Testing.{Expect, Test};
+
+/// Reads each expression as the text of a macro, and compares what it is worth. "none" stands for one that has no value.
+void expectWorth(Map<string, string> worth, Map<string, string> types = {}) {
+	Map<string, string> macros = {};
+	for text, value in worth {
+		macros[f"V{macros.length}"] = text;
+	}
+	Found found = Found.read("", macros, types = types);
+	i64 index = 0;
+	for text, value in worth {
+		Expect.equal(found.valueOf(f"V{index}"), value, text);
+		index += 1;
+	}
+}
+
+@test void anExpressionHasItsValue() {
+	expectWorth({
+		"(1 << 0) | (1 << 2)": "5", "(uint32_t)0x10 + 4": "20", "1UL << 0": "1", "-1 >> 1U": "-1", "0b1010": "10",
+		"0x100000000U | 1": f"{i64(0x100000001)}", "(int64_t)0x100000000 | 0x80000000U": f"{i64(0x180000000)}",
+	});
+}
+
+@test void aNumberWithoutASignStartsAgainAtZero() {
+	string most32 = f"{i64(0xFFFFFFFF)}";
+	string most64 = f"{u64(0xFFFFFFFFFFFFFFFF)}";
+	expectWorth({
+		"(uint32_t)-1": most32, "~0U": most32, "~(0U)": most32, "-1U": most32, "(const uint8_t)300": "44", "~(0ULL)": most64,
+		"(size_t)-1": most64, "~(size_t)0": most64, "((size_t)-1) >> 1": f"{i64(0x7FFFFFFFFFFFFFFF)}", "(0xFFFFFFFFU + 1)": "0",
+		"(~0xFFFFFFFFU)": "0", "(~(~0ULL))": "0", "(~0xFFFFFFFFULL)": f"{u64(0xFFFFFFFF00000000)}",
+	});
+}
+
+/// One in the decimal system never gets a type without a sign.
+@test void aHexadecimalNumberTakesTheFirstTypeThatHoldsIt() {
+	string most31 = f"{i64(0x7FFFFFFF)}";
+	expectWorth({
+		"~0xFFFFFFFF": "0", "~0x80000000": most31, "0xFFFFFFFF + 1": "0", "~0xFFFFFFFFFFFFFFFF": "0", "~020000000000": most31,
+		"~0b10000000000000000000000000000000": most31, "0x10000000000000000": "none", "9223372036854775808": "none",
+		"99999999999999999999 - 99999999999999999999": "none", "-9223372036854775808": "-9223372036854775808",
+	});
+}
+
+@test void aSignedTypeThatHoldsAllOfTheOtherWins() {
+	string both = f"{i64(0x180000000)}";
+	string next = f"{i64(0x100000000)}";
+	expectWorth({
+		"0x100000000 | 0x80000000": both, "(1LL << 32) | 0x80000000": both, "(1LL << 32) | 0xFFFFFFFFU": f"{i64(0x1FFFFFFFF)}",
+		"0xFFFFFFFF + 1LL": next, "0xFFFFFFFFU + 1LL": next, "0x100000000 + 1U": f"{i64(0x100000001)}", "-2LL + 1U": "-1",
+		"0xFFFFFFFF - 0x100000000": "-1", "1LL - 2U": "-1",
+	});
+}
+
+@test void aLongHasTheWidthOfTheSystem() {
+	string next = f"{i64(0x100000000)}";
+	expectWorth({"1UL << 32": next, "1L << 32": next, "0xFFFFFFFF + 1L": next, "~0x80000000L": "-2147483649"});
+	expectWorth({
+		"1UL << 32": "none", "1L << 32": "none", "0xFFFFFFFF + 1L": "0", "~0x80000000L": f"{i64(0x7FFFFFFF)}",
+	}, {"long": "i32", "unsigned long": "u32"});
+}
+
+/// A signed number that grows too large, a shift that C leaves open, and a name that nobody knows.
+@test void whatCLeavesOpenHasNoValue() {
+	expectWorth({
+		"1 << -1": "none", "1 << 31": "none", "(-1) << 1": "none", "0x7FFFFFFF + 1": "none", "1000000 * 1000000": "none",
+		"1LL << 63": "none", "0x7FFFFFFFFFFFFFFFLL + 1": "none", "(UNKNOWN_MACRO) + 1": "none", "(UNKNOWN_MACRO) - 5": "none",
+	});
+}
+
+/// A letter of a header is one byte with a sign, and several make one number. A digit is one of ASCII alone.
+@test void aLetterIsANumber() {
+	expectWorth({
+		"'A'": "65", "'\\033'": "27", "'lpcm'": f"{i64(0x6C70636D)}", "'\\xff'": "-1", "'\\200'": "-128", "'\\x0001'": "1",
+		"'\\x100'": "none", "'\\x80\\x00\\x00\\x00' | 0": "-2147483648", "'€'": "none", "1\u{0662} + 0\u{0667}": "none",
+	});
+}
+
+@test void aConstantOfAHeaderHasTheTypeThatItIsDeclaredWith() {
+	Found found = Found.read(linesOf([
+		"static const uint64_t kAll = ~0;", "static const uint32_t kMask = -1;", "static const uint8_t kByte = 300;",
+		"static const uint8_t kNegative = -1;", "static const bool kYes = 1;", "enum big : uint64_t {",
+		"  kHalf = kAll >> 1, kWide = kMask | 0ULL, kMore = kNegative + 0,", "  kMost32 = 0xFFFFFFFFU, kNext, kBoth = kNext | 1", "};",
+		"static const uint64_t kInverse = ~kNext;",
+	]));
+	Expect.equalItems(found.values(), [
+		f"kAll={u64(0xFFFFFFFFFFFFFFFF)}", f"kBoth={i64(0x100000001)}", "kByte=44", f"kHalf={i64(0x7FFFFFFFFFFFFFFF)}",
+		f"kInverse={u64(0xFFFFFFFEFFFFFFFF)}", f"kMask={i64(0xFFFFFFFF)}", "kMore=255", f"kMost32={i64(0xFFFFFFFF)}",
+		"kNegative=255", f"kNext={i64(0x100000000)}", f"kWide={i64(0xFFFFFFFF)}", "kYes=1",
+	]);
+}
+
+/// A plain enum has names of type `int`, unless one needs more. Then the others get the larger type once the enum is complete.
+@test void aNameOfAnEnumHasTheTypeThatHoldsAllOfThem() {
+	Found found = Found.read(linesOf([
+		"enum { A1 = 0x7FFFFFFF, B1 };", "static const uint64_t U1 = ~B1;", "enum { A2 = 0xFFFFFFFFU, B2, C2 = (~B2) >> 1 };",
+		"enum : uint64_t { D2 = (~B2) >> 1 };", "enum { A3 = 1U, B3 = (~A3) >> 1 };", "enum { A4 = 1ULL, B4 = ~A4 };",
+		"enum { A5 = 0xFFFFFFFFU, B5 = ~A5, C5 = ~B5 };", "enum { A6 = 0x7FFFFFFFU, B6, C6 = (~B6) >> 1 };",
+		"enum : uint64_t { A7 = 1, B7 = (~A7) >> 1 };", "enum : uint32_t { A8 = 1, B8 = ((~A8) >> 16) + 3 };",
+		"enum : uint64_t { A9 = 0xFFFFFFFFFFFFFFFFULL };",
+	]));
+	Map<string, string> worth = {
+		"U1": f"{i64(0x7FFFFFFF)}", "C2": f"{i64(0x7FFFFFFF7FFFFFFF)}", "D2": f"{i64(0x7FFFFFFF7FFFFFFF)}", "B3": "-1", "B4": "-2",
+		"C5": "-1", "C6": "-1073741825", "B7": f"{i64(0x7FFFFFFFFFFFFFFF)}", "B8": "65538", "A9": f"{u64(0xFFFFFFFFFFFFFFFF)}",
+	};
+	for name, value in worth {
+		Expect.equal(found.valueOf(name), value, name);
+	}
+}
+
+/// So has each enum that uses a name of it.
+@test void anEnumWithANameThatDoesNotFitHasNoValues() {
+	Found found = Found.read(linesOf([
+		"static const bool kTwo = 2;", "static const float kLarge = 16777217;", "enum floats { F1 = kTwo + 1, F2 = kLarge + 1 };",
+		"enum over { Big = 0xFFFFFFFFFFFFFFFFULL, Over, Derived = Over - 1 };", "enum most : uint64_t { Most = 0xFFFFFFFFFFFFFFFFULL };",
+		"enum over32 : uint32_t { Max32 = 0xFFFFFFFFU, Over32 };", "enum small : uint8_t { One = 1, Over8 = 256 };",
+		"enum next : uint8_t { Last = 255, Next };", "enum mixed { Negative = -1, Huge = 0xFFFFFFFFFFFFFFFFULL };",
+		"enum derived { D = Negative + 0 };", "enum partly { P1 = 1, P2 = 0xFFFFFFFFU, P3 = (sizeof(struct unknown) > 0 ? 2 : 3) };",
+		"enum after { After = (~P1) >> 16 };", "enum digits { Digits = 1\u{0662} };", "enum of_struct : struct T { Lost = 1 };",
+	]));
+	for name in ["floats", "over", "over32", "small", "next", "mixed", "derived", "after", "digits"] {
+		Expect.isTrue(found.hasFailed(name), name);
+	}
+	Expect.isFalse(found.hasFailed("most"));
+	Expect.equal(found.valueOf("Lost"), "none", "that is no C");
+}
+
+/// Windows and Apple have names such as DWORD and CFIndex, and a header's own type with such a name counts, not theirs.
+@test void aTypeOfTheHeaderCountsAndNotTheOneOfTheSystem() {
+	Map<string, string> system = {"DWORD": "u32", "WORD": "u16", "LONG": "i32", "CFIndex": "i64"};
+	Found found = Found.read(linesOf([
+		"typedef uint16_t DWORD;", "enum : uint64_t { FromDword = (DWORD)-1 };", "typedef uint64_t WORD;",
+		"static const WORD kWord = 0x10000;", "enum { FromWord = kWord };", "typedef enum : uint16_t { One = 1 } CFIndex;",
+		"enum : uint64_t { FromIndex = (CFIndex)-1 };", "typedef int *LONG;", "enum pointer : uint64_t { FromPointer = (LONG)-1 };",
+		"enum of_pointer : LONG { OfPointer = 1 };",
+	]), {"DWORD_MOST": "(DWORD)-1", "LONG_MOST": "(LONG)-1"}, types = system);
+	Map<string, string> worth = {
+		"FromDword": "65535", "FromWord": "65536", "FromIndex": "65535", "DWORD_MOST": "65535", "LONG_MOST": "none", "FromPointer": "none",
+	};
+	for name, value in worth {
+		Expect.equal(found.valueOf(name), value, name);
+	}
+	Expect.isTrue(found.hasFailed("pointer"));
+	Expect.isTrue(found.hasFailed("of_pointer"));
+}
+
+/// Each takes the value from the one before. The compiler has put the text of a macro where the header uses it.
+@test void constantsAndNamesOfEnumsUseEachOther() {
+	Found found = Found.read(linesOf([
+		"typedef uint8_t LONG;", "enum { Byte = (LONG)-1 };", "enum { Next = (Byte + 1) };", "static const int64_t kByte = (LONG)-1;",
+		"enum { Again = kByte };", "typedef uint16_t DWORD;", "enum : uint64_t { Word = (DWORD)-1 };",
+		"static const int64_t kWord = (DWORD)-1;",
+	]), {"BYTE_MOST": "(LONG)-1", "NEXT": "(Byte + 1)", "AGAIN": "kByte"}, types = {"LONG": "i32", "DWORD": "u32"});
+	Expect.equalItems(found.values(), [
+		"AGAIN=255", "Again=255", "BYTE_MOST=255", "Byte=255", "NEXT=256", "Next=256", "Word=65535", "kByte=255", "kWord=65535",
+	]);
+	Found lost = Found.read(linesOf([
+		"typedef int *LONG;", "enum pointer { P = (LONG)-1 };", "enum user { U = P };", "static const int64_t kBad = (LONG)-1;",
+		"enum later { A = kBad };", "enum text { T = \"hi\" };",
+	]), {"POINTER": "(LONG)-1"}, types = {"LONG": "i32"});
+	for name in ["pointer", "user", "later", "text"] {
+		Expect.isTrue(lost.hasFailed(name), name);
+	}
+	Expect.equalItems(lost.values(), ["kBad=kBad"], "a program reads that one when it runs");
+}

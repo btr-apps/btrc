@@ -1,0 +1,283 @@
+//! Moved from test_ui_contract.Contract.
+
+import Library.Commands.{Command, Commands, Parameter};
+import Library.Commands.{Command, Commands};
+import Library.Core.Collections.Handle;
+import Library.Core.Data.JSON;
+import Library.Core.Math;
+import Library.Core.Reactive.State;
+import Library.Core.Reactive.StateList;
+import Library.Core.Reactive.{Background, Filtered, Selection, StateList};
+import Library.Core.Reactive.{State, StateList};
+import Library.Geometry.Rect;
+import Library.Geometry.{Point, Rect};
+import Library.Image.Color;
+import Library.Testing.Test;
+import Library.UI.Backends.{DrawnUIBackend, UIBackend};
+import Library.UI.ControlCatalog;
+import Library.UI.Input.Keymap;
+import Library.UI.Inspection;
+import Library.UI.Layout.LayoutAlign;
+import Library.UI.Layout.{FormLook, LayoutAlign, TextMeasurer, ViewLook};
+import Library.UI.Services.{FallbackServices, Menu, UIServices};
+import Library.UI.Theme;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.Session;
+import Library.UI.Tree.{ControlHost, Session, ViewTree};
+import Library.UI.View.{UI, View, Window};
+import Library.UI.View.{UI, View};
+
+class Quiet implements IUIApplication {
+	public Vector<Told> backends = [];
+	public Function<void(Quiet)>? person = null;
+	private const bool? packed;
+	public IUIServices services { get; private set; } = FallbackServices();
+	public Quiet(bool? packed) { self.packed = packed; }
+	public bool isApple { get => false; }
+	public bool hasManyWindows { get => true; }
+	public bool? isPackedForManyWindows { get => self.packed; }
+	public bool keepsKeys(string shortcut) { return isOneOfKeys(shortcut, ["Ctrl+N", "Ctrl+Shift+N", "Ctrl+W"], false); }
+	public void run(Function<void()> open, Function<void()>? _another, Function<void()> end) {
+		try {
+			open();
+			Function<void(Quiet)>? person = self.person;
+			if (person != null) { person(self); }
+		} finally { end(); }
+	}
+	@noThrow public void askForWindow() {}
+	public OpenedWindow openWindow(string _title, f64 width, f64 height) {
+		Told made = Told();
+		self.backends.push(made);
+		return OpenedWindow(made, Size(width, height), 60.0, 1.0, ThemeMode.Dark);
+	}
+}
+
+class Told implements IUIBackend {
+	public Map<Handle<View>, u64> told = {};
+	@weak public UISession? session = null;
+	public Told() {}
+	public UIBackendKind backendKind { get => UIBackendKind.Drawn; }
+	public ITextMeasurer texts { get => DrawnTextMeasurer(); }
+	public void attachSession(UISession? session) { self.session = session; }
+	@noThrow public void askForFrame() {}
+	public void showWindow() {}
+	public void closeWindow() {}
+	public void createNativeNode(Handle<View> _handle, ControlKind _kind) {}
+	public void destroyNativeNode(Handle<View> _handle) {}
+	public void attachChild(Handle<View> _parent, Handle<View> _child) {}
+	public void detachChild(Handle<View> _parent, Handle<View> _child) {}
+	public void setMenu(Handle<View> _handle, @ui Function<Vector<Command>(Point?)>? _shown, Commands _commands) {}
+	public void updateProps(ViewTree _tree, Handle<View> handle, u64 dirtyMask) { self.told[handle] = dirtyMask; }
+	public void beginBatchArrange() {}
+	public void arrangeNode(Handle<View> _handle, f64 _x, f64 _y, f64 _width, f64 _height) {}
+	public void endBatchArrange() {}
+	public void shiftNode(Handle<View> _handle, f64 _x, f64 _y) {}
+	public void setThemeMode(ThemeMode _mode) {}
+	public Color colorOf(Ink ink) { return themeColor(ThemeMode.Dark, ink); }
+	public FormLook formLook { get => desktopFormLook(); }
+	public ViewLook viewLook { get => ViewLook(); }
+	public bool reducesMotion { get => false; }
+	public bool hasHighContrast { get => false; }
+	public void useTheme(Theme? _theme) {}
+	public void resizeSurface(f64 _width, f64 _height) {}
+	public void setBackingScale(f64 _scale) {}
+}
+
+struct Kept {
+	const MenuBar bar;
+	@noThrow Kept(@closes MenuBar bar) { self.bar = bar; }
+}
+
+@test void aCommandAsksInTheWindowThatIsUsed() {
+	Test.prints([
+		"after a click in the second: false true", "with a dialog: false false true", "active: true false",
+		"in the first: true false", "undo true 0, true 1", "after the second is closed: true",
+	]);
+	Quiet system = Quiet(null);
+	useApplication(system);
+	Vector<View> buttons = [];
+	Vector<View> shown = [];
+	Vector<Window> windows = [];
+	Vector<Kept> menus = [];
+	Commands? app = null;
+	system.person = (quiet) => {
+		UISession? first = quiet.backends[0].session;
+		UISession? second = quiet.backends[1].session;
+		Commands? commands = app;
+		if (first == null || second == null || commands == null) { return; }
+		MenuBar menu = menus[0].bar;
+		Function<string()> asked = () => f"{first.host.hasDialog} {second.host.hasDialog}";
+		// A press on a control of the second window, and then a command of the menu that asks first.
+		second.host.dispatchClick(buttons[1].handle);
+		menu.triggerItem("song.delete");
+		first.sync();
+		second.sync();
+		Console.print(f"after a click in the second: {asked()}");
+		// Its dialog blocks what belongs to the window, and not what belongs to the app.
+		Console.print(f"with a dialog: {menu.triggerItem("song.delete")} {menu.triggerItem("undo")} {menu.triggerItem("app.settings")}");
+		second.dispatchEvent(UISyntheticEvent.KeyPress("Escape"));
+		second.sync();
+		// The system gives the first window the keys.
+		second.setActive(false);
+		first.setActive(true);
+		first.sync();
+		second.sync();
+		Console.print(f"active: {first.tree.textOf(shown[0].handle)} {second.tree.textOf(shown[1].handle)}");
+		menu.triggerItem("song.delete");
+		first.sync();
+		Console.print(f"in the first: {asked()}");
+		first.dispatchEvent(UISyntheticEvent.KeyPress("Escape"));
+		first.sync();
+		Console.print(f"undo {menu.triggerItem("undo")} {commands.undoCount}, {menu.triggerItem("redo")} {commands.undoCount}");
+		// The second window is closed, and the commands stay with the first.
+		second.closeAtOnce();
+		menu.triggerItem("song.delete");
+		first.sync();
+		Console.print(f"after the second is closed: {first.host.hasDialog}");
+	};
+	UI.run((commands) => {
+		app = commands;
+		commands.action("song.play", "Play", () => { commands.record(() => {}, () => {}); });
+		commands.register(Command("song.delete", "Delete", menu = "Song", needsConfirmation = true), (_args) => JSONValue.Null);
+		commands.action("app.settings", "Settings", () => {}, menu = "Tools", ofApp = true);
+		menus.push(Kept(MenuBar(commands)));
+		for (i64 i = 0; i < 2; i += 1) {
+			Command? play = commands.find("song.play");
+			if (play != null) { buttons.push(UI.button(play)); }
+			Window window = UI.window(f"{i}", 300, 300);
+			windows.push(window);
+			shown.push(UI.label(f"{window.isActive}"));
+			windows[i].body(UI.column([buttons[i], shown[i]]));
+		}
+		return windows;
+	});
+	menus[0].bar.close();
+}
+
+struct Known {
+	const string name;
+	const @ui Function<string()> read;
+}
+
+/// Shows what has changed, and prints the labels that have another text now.
+void step(UISession session, Vector<Known> all, Vector<View> labels, Vector<string> before, string what) {
+	session.sync();
+	Vector<string> changed = [];
+	for (i64 i = 0; i < all.length; i += 1) {
+		string now = session.tree.textOf(labels[i].handle);
+		if (now != before[i]) { changed.push(f"{all[i].name} {now}"); }
+		before[i] = now;
+	}
+	Console.print(f"{what}: {string.join(changed, ", ")}");
+}
+
+Vector<Known> known(UISession session, Parameter volume, Background<i64> work, Selection selection, StateList<string> songs, Filtered<string> some) {
+	Commands commands = session.commands;
+	return [
+		Known("undoCount", () => f"{commands.undoCount}"), Known("redoCount", () => f"{commands.redoCount}"),
+		Known("undoLabel", () => commands.undoLabel || "none"), Known("redoLabel", () => commands.redoLabel || "none"),
+		Known("revision", () => f"{commands.revision}"), Known("journal", () => f"{commands.revision >= 0 ? commands.journal.length : 0}"),
+		Known("working", () => f"{commands.working.length}"), Known("commands", () => f"{commands.all().length}"),
+		Known("isEnabled", () => f"{commands.isEnabled("later")}"), Known("isPreviewed", () => f"{volume.isPreviewed}"),
+		Known("text", () => volume.text), Known("isRunning", () => f"{work.isRunning}"), Known("result", () => f"{work.value}"),
+		Known("error", () => work.error), Known("selection", () => f"{selection.length}"), Known("isSelected", () => f"{selection.has<string>(songs.keyAt(0))}"),
+		Known("list", () => f"{songs.length}"), Known("filtered", () => f"{some.length}"),
+		Known("refreshHz", () => f"{session.display.refreshHz}"), Known("scale", () => f"{session.display.scale}"),
+		Known("theme", () => themeModeWireName(session.themeMode))
+	];
+}
+
+@test void aLabelFollowsEveryValueThatItCanRead() {
+	Test.prints([
+		"at first: undoCount 0, redoCount 0, undoLabel none, redoLabel none, revision 0, journal 0, working 0, commands 2, isEnabled false, isPreviewed false, text 0.5, isRunning false, result 0, selection 0, isSelected false, list 2, filtered 1, refreshHz 60, scale 1, theme dark",
+		"a drag: isPreviewed true, text 0.75",
+		"its end: undoCount 1, undoLabel Volume, revision 1, journal 1, isPreviewed false",
+		"undone: undoCount 0, redoCount 1, undoLabel none, redoLabel Volume, revision 2, journal 2, text 0.5",
+		"redone: undoCount 1, redoCount 0, undoLabel Volume, redoLabel none, revision 3, journal 3, text 0.75",
+		"one more command: commands 3, isEnabled true", "work begins: working 1, isRunning true",
+		"work ends: revision 4, journal 4, working 0, isRunning false, result 7",
+		"one is selected, and one more there: selection 1, isSelected true, list 3, filtered 2",
+		"another display and theme: refreshHz 120, scale 2, theme light",
+	]);
+	UISession session = UISession.headless(400, 800, 60.0);
+	try {
+		Commands commands = session.commands;
+		Parameter volume = commands.number("volume", "Volume", 0.5);
+		Background<i64> work = Background(0);
+		commands.registerBackground(Command("count", "Count"), (_args) => work.run(() => 7));
+		Selection selection = Selection();
+		StateList<string> songs = StateList<string>(["one", "two"]);
+		Filtered<string> some = songs.filtered((song) => song.startsWith("t"));
+		Vector<Known> all = known(session, volume, work, selection, songs, some);
+		Vector<View> labels = [];
+		Vector<string> before = [];
+		for each in all {
+			labels.push(UI.label(each.read()));
+			before.push("");
+		}
+		UI.window("Values", 400, 800).body(UI.column(labels, gap = 0.0)).mount(session.host);
+		step(session, all, labels, before, "at first");
+		volume.preview(0.75);
+		step(session, all, labels, before, "a drag");
+		volume.commit();
+		step(session, all, labels, before, "its end");
+		commands.undo();
+		step(session, all, labels, before, "undone");
+		commands.redo();
+		step(session, all, labels, before, "redone");
+		commands.action("later", "Later", () => {});
+		step(session, all, labels, before, "one more command");
+		commands.execute("count");
+		step(session, all, labels, before, "work begins");
+		commands.waitForRuns();
+		step(session, all, labels, before, "work ends");
+		selection.add<string>(songs.keyAt(0));
+		songs.add("three");
+		step(session, all, labels, before, "one is selected, and one more there");
+		session.dispatchEvent(UISyntheticEvent.SetRefreshRate(120.0));
+		session.dispatchEvent(UISyntheticEvent.SetScale(2.0));
+		session.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.Light));
+		step(session, all, labels, before, "another display and theme");
+	} finally { session.close(); }
+}
+
+@test void aListAndAScrolledViewFillTheHeightOfARow() {
+	Test.prints(["Rect(0, 0, 100, 100)", "Rect(110, 0, 100, 100)", "Rect(220, 30, 100, 40)", "Rect(330, 70, 100, 30)"]);
+	StateList<string> songs = StateList<string>(["So What", "Blue in Green"]);
+	Vector<View> views = [UI.items<string>(songs, (song) => UI.label(song.value)), UI.scroll(UI.label("Notes")), UI.scroll(UI.label("Low")).height(40.0),
+		UI.scroll(UI.label("End")).height(30.0).align(LayoutAlign.End)];
+	UISession session = UISession.headless(430, 100, 60.0);
+	try {
+		UI.window("Music", 430, 100).body(UI.row(views, gap = 10.0)).mount(session.host);
+		session.sync();
+		for view in views { Console.print(f"{session.inspectNode(view.handle).frame}"); }
+	} finally { session.close(); }
+}
+
+@test void aSizeFollowsAStateAndMovesWhatStandsBehind() {
+	Test.prints([
+		"0 0 by 20, 5 10 by 30, 20 49 by 18", "0 200 by 20, 205 210 by 30, 420 49 by 18",
+		"0 50 by 40, 55 60 by 30, 120 49 by 18", "0 0 by 20, 5 10 by 30, 20 49 by 18",
+	]);
+	State<f64> width = State(0.0);
+	State<bool> isHigh = State(false);
+	View bar = UI.label("a text").width(width.value).height(isHigh.value ? 40.0 : 20.0);
+	View padded = UI.label("b").pad(4.0).size(width.value + 10.0, 30.0);
+	View behind = UI.label("behind");
+	UISession session = UISession.headless(600, 200, 120.0);
+	try {
+		UI.window("Sizes", 600, 200).body(UI.column([UI.row([bar, padded, behind], gap = 5.0)])).mount(session.host);
+		Vector<f64> widths = [0.0, 200.0, 50.0, 0.0];
+		for next in widths {
+			width.value = next;
+			isHigh.value = next == 50.0;
+			session.sync();
+			Vector<string> places = [];
+			for each in [bar, padded, behind] {
+				Rect at = session.host.layout.frame.rectOf(session.tree, each.handle) || Rect();
+				places.push(f"{Math.round(at.x)} {Math.round(at.width)} by {Math.round(at.height)}");
+			}
+			Console.print(string.join(places, ", "));
+		}
+	} finally { session.close(); }
+}
