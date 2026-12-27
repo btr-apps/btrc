@@ -1,7 +1,7 @@
 # Windows of Win32 that use themselves. A package of its own, since move.py writes the manifest of tests/packages/UI again.
 [package]
 name = "Win32Tests"
-stdlib = ["Library.Commands", "Library.Core", "Library.Interop.Windows", "Library.Testing", "Library.UI"]
+stdlib = ["Library.Commands", "Library.Core", "Library.Interop.Windows", "Library.Testing", "Library.Testing.UI", "Library.UI"]
 
 [dependencies]
 UILook = { path = "../../ui_look" }
