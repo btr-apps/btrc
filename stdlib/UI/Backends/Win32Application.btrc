@@ -31,7 +31,7 @@ struct Win32Place {
 public class Win32Application implements IUIApplication {
 	private const Vector<Win32Place> places = [];
 	/// The closed windows whose dialogs are still there.
-	private const Vector<Win32Backend> leaving = [];
+	private const Vector<Win32Place> leaving = [];
 	/// What the windows need of Windows, once the app runs.
 	private Win32Program? program = null;
 	/// A window that is never seen, while the app runs. Other threads post to it, which reaches this one also while Windows has a loop of
@@ -109,8 +109,8 @@ public class Win32Application implements IUIApplication {
 				place.backend.close();
 			}
 			self.places.clear();
-			for backend in self.leaving {
-				backend.close();
+			for place in self.leaving {
+				place.backend.close();
 			}
 			self.leaving.clear();
 			HWND? bell = self.bell;
@@ -349,12 +349,12 @@ public class Win32Application implements IUIApplication {
 			if (place.backend.window.isLeft) {
 				self.places.removeAt(i);
 				place.backend.session?.closeAtOnce();
-				self.leaving.push(place.backend);
+				self.leaving.push(place);
 			}
 		}
 		for (i64 i = self.leaving.length - 1; i >= 0; i -= 1) {
-			if (!self.leaving[i].isAsking) {
-				self.leaving.removeAt(i).close();
+			if (!self.leaving[i].backend.isAsking) {
+				self.leaving.removeAt(i).backend.close();
 			}
 		}
 	}
