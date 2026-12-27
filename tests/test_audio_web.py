@@ -319,7 +319,7 @@ class WebAudioThreadTests(SoundTest):
         chrome.wait_lines(1)
         self.assertEqual((chrome.lines, chrome.errors), (["heard"], []), chrome.told())
         # The browser's own microphone for tests beeps once a second in Chrome, and hums in Firefox.
-        self.assertGreater(chrome.ask("Math.max(...heard.map(Math.abs))"), 0.1)
+        self.assertGreater(chrome.ask("heard.reduce((most, each) => Math.max(most, Math.abs(each)), 0)"), 0.1)
         # The program tried again and again until the microphone was open, and the browser was asked once.
         self.assertEqual(chrome.ask("microphones.length"), 1)
 

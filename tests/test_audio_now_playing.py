@@ -434,7 +434,7 @@ class WebTests(PageTest):
         self.assertEqual(players(), [])
         chrome.click(*chrome.center("button"))
         until("the player", players)
-        until("the song", lambda: "xesam:title variant So What" in facts())
+        until("the song", lambda: "xesam:title variant So What" in facts() and "mpris:artUrl" in facts())
         told = facts()
         for each in ("xesam:artist variant array [ Miles Davis ]", "xesam:album variant Kind of Blue", "mpris:length variant int64 562000000",
                      "PlaybackStatus variant Playing", "CanGoNext variant boolean true", "CanGoPrevious variant boolean false", "mpris:artUrl"):

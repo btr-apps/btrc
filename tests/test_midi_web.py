@@ -48,9 +48,15 @@ APP = """import Library.Audio.MIDIMessage;
 import Library.Audio.MIDIDevices.{MIDIDevice, MIDIEngine, MIDIInput};
 import Library.Commands.{Command, Commands};
 import Library.Core.Concurrency.MainQueue;
-import Library.Core.Reactive.State;
+import Library.Core.Reactive.{State, StateList};
 import Library.Core.Time.Clock;
 import Library.UI.View.{UI, View, Window};
+
+string inputNames(IItems<MIDIDevice> items) {
+	Vector<string> names = [];
+	for each in items { names.push(each.name); }
+	return string.join(names, ", ");
+}
 
 void main() {
 	MIDIEngine midi = MIDIEngine();
@@ -62,11 +68,9 @@ void main() {
 			synth.send(MIDIMessage.noteOn(60, 1.0));
 			synth.send(MIDIMessage.noteOff(60).at(Clock.monotonicNanos() + 400000000));
 		});
-		Vector<string> names = [];
-		for each in midi.inputs { names.push(each.name); }
 		return [UI.window("MIDI", 400, 300).body(UI.column([
 			UI.button(play), UI.label(f"{keys.state} {keys.deviceName} {keys.failure}"), UI.label(f"played {played.value}"),
-			UI.label(string.join(names, ", ")),
+			UI.label(inputNames(midi.inputs)),
 		]))];
 	});
 }
