@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "engine" / "python"), str(ROOT / "tests")]
 
 from tests import web_chrome  # noqa: E402
-from tests.test_web_page import PageTest  # noqa: E402
+from tests.test_web_page import CANNOT_SUSPEND, PageTest  # noqa: E402
 
 SETTINGS = """import Library.Commands.{Command, Commands, Field, Parameter};
 import Library.UI.View.{UI, View, Window};
@@ -72,6 +72,7 @@ COUNTED = ROWS.replace("import Library.UI.Items", "import Library.Testing.Measur
 
 KINDS = """import Library.Commands.{Command, Commands};
 import Library.Core.Data.JSON;
+import Library.Core.Memory.Runtime;
 import Library.Core.Reactive.State;
 import Library.UI.Services.{Clipboard, FilePicker, PickedFile};
 import Library.UI.View.{UI, View, Window};
@@ -92,7 +93,11 @@ View all(Commands commands, Window window) {
 		});
 	});
 	Command ask = commands.action("ask", "Ask", () => { isOpen.value = true; });
-	Command yes = commands.action("yes", "Yes", () => { said.value = "yes"; isOpen.value = false; });
+	Command yes = commands.action("yes", "Yes", () => {
+		said.value = "yes";
+		isOpen.value = false;
+		Console.print(Runtime.canWait() ? "can wait" : "can't wait");
+	});
 	Command tab = commands.action("tab", "One More", () => { commands.execute("window.new"); });
 	Command never = commands.action("never", "Never", () => {}, isEnabled = () => false);
 	Command wipe = Command("wipe", "Wipe", shortcut = "Primary+N", destructive = true);
@@ -239,6 +244,103 @@ void main() {
 """
 
 
+# Jobs that take long, while the page shows pictures and hears of clicks.
+LONG_WORK = """import Library.Commands.Commands;
+import Library.Core.Concurrency.{JobQueue, MainQueue, MainReceivers, Mutex, Parallel, Thread};
+import Library.Core.Time.Clock;
+import Library.UI.View.{UI, Window};
+
+/// Says when a job has let go of all that it had.
+class Ends {
+	private const string line;
+	Ends(string name) { self.line = f"{name} ends"; }
+	~Ends() { Console.print(self.line); }
+}
+
+/// Works for about so many milliseconds, a fifth of one at a time.
+@send void work(i64 millis, bool isLoop) {
+	@send Function<void(i64)> piece = (_number) => {
+		i64 end = Clock.monotonicNanos() + 200000;
+		while (Clock.monotonicNanos() < end) {}
+	};
+	if (isLoop) {
+		Parallel.forRange(0, millis * 5, piece);
+		return;
+	}
+	for (i64 i = 0; i < millis * 5; i += 1) {
+		piece(i);
+		Thread.giveWay();
+	}
+}
+
+/// Hears what the jobs ask, also after `main` has returned, which it does in a page once the window is open.
+class Questions implements IKeptByProgram {
+	const MainQueue<string> queue;
+	Questions(Function<void(string)> take) { self.queue = MainQueue<string>(take); }
+}
+
+/// Works for so many milliseconds and never gives way.
+@send void workOn(i64 millis) {
+	i64 end = Clock.monotonicNanos() + millis * 1000000;
+	while (Clock.monotonicNanos() < end) {}
+}
+
+void main() {
+	JobGroup group = JobGroup(8, 2);
+	Mutex<string> answer = Mutex<string>("");
+	CondVar answered = CondVar();
+	JobQueue<string> stubborn = JobQueue<string>(group, 8, (string name, RunningJob running) => {
+		Ends owner = Ends(name);
+		Console.print(f"{name} begins");
+		workOn(300);
+		Console.print(f"{name} is done");
+		answer.lock().value = "yes";
+		answered.wakeAll();
+	});
+	Questions questions = Questions((question) => {
+		Console.print(f"main hears {question}");
+		stubborn.add("stubborn", JobPriority.Background);
+	});
+	MainThread.keep(questions);
+	const MainSender<string> toMain = questions.queue.sender;
+	JobQueue<string> askers = JobQueue<string>(group, 8, (string name, RunningJob running) => {
+		Ends owner = Ends(name);
+		Console.print(f"{name} begins");
+		toMain.send("a question");
+		MutexGuard<string> guard = answer.lock();
+		while (guard.value == "") { answered.wait(guard); }
+		guard.unlock();
+		work(500, false);
+		Console.print(f"{name} is done");
+	});
+	JobQueue<string> jobs = JobQueue<string>(group, 8, (string name, RunningJob running) => {
+		Ends owner = Ends(name);
+		Console.print(f"{name} begins");
+		work(name == "short" ? 1 : 1500, name == "loop");
+		if (name == "bad") { throw StateError("broken"); }
+		Console.print(f"{name} is done");
+	});
+	UI.run((commands) => {
+		return [UI.window("Work", 420, 300).body(UI.column([
+			UI.button(commands.action("long", "Long", () => { jobs.add("long", JobPriority.Background); })),
+			UI.button(commands.action("loop", "Loop", () => { jobs.add("loop", JobPriority.Background); })),
+			UI.button(commands.action("bad", "Bad", () => { jobs.add("bad", JobPriority.Background); })),
+			UI.button(commands.action("visible", "Visible", () => { jobs.add("visible", JobPriority.Visible); })),
+			UI.button(commands.action("short", "Short", () => { jobs.add("short", JobPriority.Critical); })),
+			UI.button(commands.action("ask", "Ask", () => { askers.add("asker", JobPriority.Visible); })),
+			UI.button(commands.action("unwanted", "Unwanted", () => { jobs.add("unwanted", JobPriority.Background, 0, 1); })),
+			UI.button(commands.action("stop", "Stop", () => { group.startGeneration(1); })),
+			UI.button(commands.action("count", "Count", () => { Console.print(f"done {group.doneCount}, failed {group.failedCount}, dropped {group.droppedCount}"); })),
+		]))];
+	});
+}
+"""
+
+# Notes how long the page shows no new picture.
+PICTURES = """window.pictures = []; { let last = 0; const next = (time) => { pictures.push(last ? time - last : 0); last = time; requestAnimationFrame(next); };
+    requestAnimationFrame(next); }"""
+
+
 # The controls that aren't as large as the browser makes them, or don't lie in the box of a section.
 OUTSIDE = """(() => { const boxes = [...document.querySelectorAll('#n0 .section')].map((each) => each.getBoundingClientRect());
     return [...document.querySelectorAll('#n0 :is(input, select, button)')].filter((each) => { const { left, top, right, bottom } = each.getBoundingClientRect();
@@ -307,10 +409,14 @@ class UIWebTest(WindowTest):
             self.assertIn(each, found)
         self.assertEqual(browser.ask("document.title"), "Sound")
         self.says(browser, "80")
-        ends = browser.ask("[document.querySelector('#n0 select'), document.querySelector('#n0 input.switch'), document.querySelector('#n0 button'), "
-                          "(() => { const range = document.createRange(); range.selectNodeContents([...document.querySelectorAll('#n0 .label')]"
-                          ".find((each) => each.textContent == '80%')); return range; })()].map((each) => Math.round(each.getBoundingClientRect().right))")
+        # The values end at one line, and a lone button begins where the labels do.
+        words = ("(() => { const range = document.createRange(); range.selectNodeContents([...document.querySelectorAll('#n0 .label')]"
+                 ".find((each) => each.textContent == '%s')); return range; })()")
+        ends = browser.ask(f"[document.querySelector('#n0 select'), document.querySelector('#n0 input.switch'), {words % '80%'}]"
+                          ".map((each) => Math.round(each.getBoundingClientRect().right))")
         self.assertEqual(len(set(ends)), 1, ends)
+        begins = browser.ask(f"[document.querySelector('#n0 button'), {words % 'Volume'}, {words % 'Start Muted'}].map((each) => Math.round(each.getBoundingClientRect().left))")
+        self.assertEqual(len(set(begins)), 1, begins)
         self.assertEqual(browser.ask("[...document.querySelectorAll('#n0 .section')].map((each) => getComputedStyle(each).outlineStyle)"),
                          ["solid", "solid", "none"])  # a button that is alone has no card
         switch, slider = "#n0 input.switch", "#n0 input[type=range]"
@@ -651,7 +757,7 @@ class UIWebTest(WindowTest):
         file.write_bytes(b"small")
         browser.with_chooser(lambda: self.press(browser, "Open File"), file)
         self.says(browser, "said: read Small.txt")
-        self.assertEqual(browser.lines, ["5 bytes"])
+        self.assertEqual(browser.lines, ["can't wait", "5 bytes"])  # what handles a click can never wait
         browser.with_chooser(lambda: self.press(browser, "Open File"), None)
         self.says(browser, "said: canceled")
         self.press(browser, "One More")
@@ -673,6 +779,60 @@ class UIWebTest(WindowTest):
         browser.wait(0.5)
         browser.key("h", "KeyH", 72, modifiers=2)
         self.says(browser, "said: hello")
+
+    def lines_with(self, browser: web_chrome.Browser, count: int) -> list[str]:
+        browser.wait_lines(count)
+        lines = list(browser.lines)
+        browser.lines.clear()
+        return lines
+
+    def test_a_page_shows_pictures_and_hears_of_clicks_while_a_long_job_runs(self):
+        """It has one thread, on which the job stops for each picture. A browser that can't suspend it runs it to its end first."""
+        program = self.program("Work", LONG_WORK, "Library.Commands", "Library.UI")
+        for can_suspend in (True, False):
+            with self.subTest(can_suspend=can_suspend):
+                browser = self.open(program, script=PICTURES + ("" if can_suspend else CANNOT_SUSPEND))
+                browser.wait_for("document.querySelectorAll('#n0 button').length > 0", 120)
+                for name in ("Long", "Loop"):
+                    browser.ask("pictures.length = 0")
+                    self.press(browser, name)
+                    self.assertEqual(self.lines_with(browser, 3), [f"{name.lower()} {what}" for what in ("begins", "is done", "ends")], browser.told())
+                    seen = browser.ask("pictures.length")
+                    print(f"{name}, {can_suspend}: {seen} pictures, the longest wait {browser.ask('Math.max(...pictures)'):.0f} ms", file=sys.stderr)
+                    if can_suspend:
+                        self.assertGreater(seen, 15)
+        self.assertEqual(browser.errors, [])
+
+    def test_a_job_that_waits_for_the_main_thread_goes_on_after_one_that_never_gives_way(self):
+        """It has kept its seat, so it still gives way itself. And the length of the other one doesn't keep later jobs from their turn."""
+        browser = self.open(self.program("Work", LONG_WORK, "Library.Commands", "Library.UI"), script=PICTURES)
+        browser.wait_for("document.querySelectorAll('#n0 button').length > 0", 120)
+        self.press(browser, "Ask")
+        self.assertEqual(self.lines_with(browser, 5), ["asker begins", "main hears a question", "stubborn begins", "stubborn is done", "stubborn ends"], browser.told())
+        browser.ask("pictures.length = 0")
+        self.assertEqual(self.lines_with(browser, 2), ["asker is done", "asker ends"], browser.told())
+        self.assertGreater(browser.ask("pictures.length"), 5)
+        self.press(browser, "Short")
+        self.assertEqual(self.lines_with(browser, 3), ["short begins", "short is done", "short ends"], browser.told())
+        self.assertEqual(browser.errors, [])
+
+    def test_urgent_jobs_begin_while_long_ones_wait_and_a_job_ends_in_the_middle(self):
+        browser = self.window("Work", LONG_WORK)
+        self.press(browser, "Long")
+        self.assertEqual(self.lines_with(browser, 1), ["long begins"])
+        self.press(browser, "Visible")
+        self.assertEqual(self.lines_with(browser, 1), ["visible begins"])
+        self.press(browser, "Short")
+        self.assertEqual(self.lines_with(browser, 7), ["short begins", "short is done", "short ends", "visible is done", "visible ends", "long is done", "long ends"])
+        self.press(browser, "Unwanted")
+        self.assertEqual(self.lines_with(browser, 1), ["unwanted begins"])
+        self.press(browser, "Stop")
+        self.assertEqual(self.lines_with(browser, 1), ["unwanted ends"])
+        self.press(browser, "Bad")
+        self.assertEqual(self.lines_with(browser, 2), ["bad begins", "bad ends"])
+        self.press(browser, "Count")
+        self.assertEqual(self.lines_with(browser, 1), ["done 4, failed 1, dropped 1"])
+        self.assertEqual(browser.errors, [])
 
 
 if __name__ == "__main__":

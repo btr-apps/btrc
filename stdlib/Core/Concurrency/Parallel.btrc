@@ -65,6 +65,9 @@ public class Parallel {
 	/// Runs `body` on every item of `items`, on the threads of the program's pool and on this one, and returns when all are
 	/// done. If items end with an error, the first of them ends the loop with it. The items before it are done then, and
 	/// some of those after it may be.
+	///
+	/// In a job that nobody wants any more the loop ends with a `CanceledError`, as `Thread.giveWay` does. Then any of the items can be left
+	/// out.
 	@blocking(spawn, threadWait) public static void forEach<T>(IIterable<T> items, @send Function<void(T)> body) {
 		ParallelItems<T> all = ParallelItems<T>(items, body);
 		if (all.count > 0) {
