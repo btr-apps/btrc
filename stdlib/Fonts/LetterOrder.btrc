@@ -47,7 +47,7 @@ void mirror(FontFace face, string text, LineSetting setting, Vector<PlacedGlyph>
 				until = isLeft(text, line[next]) || isNumber(text, line[next]) ? next : until;
 			}
 		} else if (isNumber(text, line[at])) {
-			while (until < last && line[until + 1].at == line[until].at + 1 && !isRight(text, line[until + 1])) {
+			while (until < last && line[until + 1].at == line[until].at + 1 && !isRight(text, line[until + 1]) && !isSpace(text, line[until + 1])) {
 				until += 1;
 			}
 			// A sign after a number, such as a period, isn't a part of it.
@@ -93,6 +93,12 @@ bool isLeft(string text, PlacedGlyph glyph) {
 
 bool isNumber(string text, PlacedGlyph glyph) {
 	return Unicode.isDigit(i32(codeOf(text, glyph)));
+}
+
+/// Whether `glyph` is a space, which only a line for a caret has among its letters.
+bool isSpace(string text, PlacedGlyph glyph) {
+	i64 code = codeOf(text, glyph);
+	return code == SPACE || code == NO_BREAK_SPACE || code == TAB;
 }
 
 i64 codeOf(string text, PlacedGlyph glyph) {

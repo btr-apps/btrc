@@ -1,0 +1,132 @@
+//! SystemPen on Windows: DirectWrite finds a font for each letter, joins the letters of a word where its script does that, and Direct2D draws them
+//! into memory, with the colors of an emoji.
+
+import Library.Fonts.System.DrawnText;
+import Library.Interop.Windows.WideString;
+import Library.UI.Win32.{RawDirect2D, RawDirectWrite, RawWin32};
+
+const GUID WRITE_FACTORY = GUID(0xb859ee5a, 0xd838, 0x4b5b, [0xa2, 0xe8, 0x1a, 0xdc, 0x7d, 0x93, 0xdb, 0x48]);
+const GUID DRAW_FACTORY = GUID(0x06152247, 0x6f50, 0x465a, [0x92, 0x45, 0x11, 0x8b, 0xfd, 0x3b, 0x60, 0x07]);
+const i32 DWRITE_FACTORY_TYPE_SHARED = 0;
+const i32 DWRITE_STYLE_NORMAL = 0;
+const i32 DWRITE_STRETCH_NORMAL = 5;
+const u32 D2D1_FACTORY_TYPE_SINGLE_THREADED = 0;
+const u32 D2D1_ALPHA_MODE_PREMULTIPLIED = 1;
+const u32 DXGI_FORMAT_B8G8R8A8_UNORM = 87;
+const u32 D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE = 2;
+const u32 D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT = 4;
+const string SYSTEM_FONT = "Segoe UI";
+const i32 USUAL_WEIGHT = 400;
+const i32 BOLD_WEIGHT = 600;
+/// A width and a height without a limit.
+const f32 ENDLESS = 1.0e6;
+const f32 PIXELS_AN_INCH = 96.0;
+/// How many units of UTF-16 there is room for at first, enough for nearly every word.
+const i64 FIRST_UNITS = 64;
+
+/// Draws texts in the system's font. Every thread can have one.
+public class SystemPen {
+	private const i32 weight;
+	private const IDWriteFactory factory;
+	private const D2DTarget target;
+	private const D2DBrush brush;
+	/// Memory for the largest picture, which GDI and Direct2D share, and what GDI had before it.
+	private const HDC context;
+	private const Win32Bitmap bitmap;
+	private const ForeignWriteView pixels;
+	private const Win32Object? before;
+	private MemoryRange<RECT> area = MemoryRange.allocate<RECT>(1);
+	private MemoryRange<DWRITE_LINE_METRICS> line = MemoryRange.allocate<DWRITE_LINE_METRICS>(1);
+	private MemoryRange<u16> units = MemoryRange.allocate<u16>(FIRST_UNITS);
+	private IDWriteTextFormat? format = null;
+	private f64 formatPixels = 0.0;
+
+	public SystemPen(bool isBold) {
+		self.weight = isBold ? BOLD_WEIGHT : USUAL_WEIGHT;
+		self.factory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, WRITE_FACTORY);
+		D2D1_RENDER_TARGET_PROPERTIES how = D2D1_RENDER_TARGET_PROPERTIES();
+		how.pixelFormat = D2D1_PIXEL_FORMAT(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED);
+		D2DTarget target = ID2D1Factory_CreateDCRenderTarget(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, DRAW_FACTORY), how);
+		ID2D1RenderTarget_SetDpi(target, PIXELS_AN_INCH, PIXELS_AN_INCH);
+		ID2D1RenderTarget_SetTextAntialiasMode(target, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+		self.target = target;
+		self.brush = ID2D1RenderTarget_CreateSolidColorBrush(target, D3DCOLORVALUE(0.0, 0.0, 0.0, 1.0));
+		BITMAPINFOHEADER head = BITMAPINFOHEADER();
+		head.biSize = u32(BITMAPINFOHEADER.byteSize());
+		head.biWidth = i32(MOST_TEXT_PIXELS);
+		// The first row is at the top.
+		head.biHeight = i32(-MOST_TEXT_PIXELS);
+		head.biPlanes = 1;
+		head.biBitCount = 32;
+		BITMAPINFO info = BITMAPINFO();
+		info.bmiHeader = head;
+		HDC context = CreateCompatibleDC(null);
+		var (bitmap, pixels) = CreateDIBSection(context, info, 0, 0);
+		self.context = context;
+		self.bitmap = bitmap;
+		self.pixels = pixels;
+		self.before = SelectObject(context, bitmap);
+	}
+
+	~SystemPen() {
+		try {
+			Win32Object? before = self.before;
+			if (before != null) {
+				putBack(self.context, before);
+			}
+			DeleteObject(self.bitmap);
+			DeleteDC(self.context);
+		} catch (IError ignored) {}
+	}
+
+	/// `text` in one line that is `pixels` high, or null if it can't be drawn.
+	public DrawnText? draw(string text, f64 pixels) {
+		if (self.units.length < text.length) {
+			self.units = MemoryRange.allocate<u16>(text.length * 2);
+		}
+		i64 count = writeWideText(text, self.units);
+		IDWriteTextLayout words = IDWriteFactory_CreateTextLayout(self.factory, self.units.sliceTo(count), self.formatOf(pixels), ENDLESS, ENDLESS);
+		try {
+			return self.drawWords(words, pixels);
+		} finally {
+			releaseLayout(words);
+		}
+	}
+
+	private IDWriteTextFormat formatOf(f64 pixels) {
+		IDWriteTextFormat? known = self.formatPixels == pixels ? self.format : null;
+		IDWriteTextFormat format = known || IDWriteFactory_CreateTextFormat(self.factory, utf8ToWideNullTerminated(SYSTEM_FONT), self.weight, DWRITE_STYLE_NORMAL, DWRITE_STRETCH_NORMAL, f32(pixels), utf8ToWideNullTerminated(""));
+		self.format = format;
+		self.formatPixels = pixels;
+		return format;
+	}
+
+	private DrawnText? drawWords(IDWriteTextLayout words, f64 pixels) {
+		f64 advance = f64(IDWriteTextLayout_GetMetrics(words).widthIncludingTrailingWhitespace);
+		IDWriteTextLayout_GetLineMetrics(words, self.line, 1);
+		f64 baseline = f64(self.line[0].baseline);
+		i64 around = i64(Math.ceil(pixels * AROUND_LETTERS));
+		i64 above = i64(Math.ceil(baseline)) + around;
+		i64 width = i64(Math.ceil(advance)) + 2 * around;
+		i64 height = above + i64(Math.ceil(f64(self.line[0].height) - baseline)) + around;
+		if (width > MOST_TEXT_PIXELS || height > MOST_TEXT_PIXELS) {
+			return null;
+		}
+		self.area[0] = RECT(0, 0, i32(width), i32(height));
+		bindMemory(self.target, self.context, self.area);
+		ID2D1RenderTarget_BeginDraw(self.target);
+		ID2D1RenderTarget_Clear(self.target, D3DCOLORVALUE(0.0, 0.0, 0.0, 0.0));
+		ID2D1RenderTarget_DrawTextLayout(self.target, D2D_POINT_2F(f32(around), f32(f64(above) - baseline)), words, self.brush, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+		i32 result = ID2D1RenderTarget_EndDraw(self.target);
+		if (result < 0) {
+			throw PlatformError("ID2D1RenderTarget.EndDraw", result);
+		}
+		GdiFlush();
+		MemoryRange<u8> bytes = MemoryRange.allocate<u8>(width * height * PIXEL_BYTES);
+		for (i64 row = 0; row < height; row += 1) {
+			self.pixels.asReadOnly().copyBytesRangeAt(row * MOST_TEXT_PIXELS * PIXEL_BYTES, bytes, row * width * PIXEL_BYTES, width * PIXEL_BYTES);
+		}
+		putRedFirst(bytes);
+		return cropped(bytes, width, height, around, above, advance);
+	}
+}

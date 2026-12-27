@@ -5,6 +5,7 @@ import Library.Fonts.HankenGrotesk.HankenGroteskFamily;
 import Library.Fonts.SourceSerif.SourceSerifFamily;
 import Library.Image.Color;
 import Library.UI.{IconCatalog, ThemeCatalog};
+import Library.UI.Symbols.SoMaSymbols;
 import Library.UI.Themes.{DrawnTheme, Glyph, Look, Move, Paint, Palette, Part, TextStyle};
 
 /// The steps of its one warm gray, and its few colors. A state takes the next step of the gray and lies over nothing. In the dark what is
@@ -86,6 +87,7 @@ public class SoMa extends DrawnTheme {
 
 	public SoMa() {
 		super();
+		self.symbols = SoMaSymbols();
 		self.menuPlace = MenuPlace.BelowEnd;
 		self.answersAtEnd = true;
 		self.answersRoom = 16.0;
@@ -383,7 +385,7 @@ public class SoMa extends DrawnTheme {
 	/// Outlines with thin lines. Only the two signs for playing and pausing are filled.
 	public override Glyph glyph(Piece piece, IconKind icon, Part part) {
 		if (piece == Piece.MenuItem && icon == IconKind.Check) {
-			return Glyph(icon, 20.0, stroke = 1.0, isAtEnd = true);
+			return Glyph(icon, 20.0, GlyphForm.Filled, 1.0, isAtEnd = true);
 		}
 		GlyphForm form = icon == IconKind.Play || icon == IconKind.Pause ? GlyphForm.Filled : GlyphForm.Outline;
 		return part.place == Place.Sidebar || part.scale == Scale.Small || piece == Piece.Picker || piece == Piece.SearchField ? Glyph(icon, 16.0, form, 1.25) : Glyph(icon, 20.0, form, 1.0);

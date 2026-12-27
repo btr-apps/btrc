@@ -4,6 +4,8 @@ import Library.UI.Painter.ChangedRows;
 
 /// How wide and high a layer of the texture is, in pixels.
 public const i64 PICTURE_SIDE = 256;
+/// More layers than this not every GPU has.
+const i64 MOST_LAYERS = 256;
 
 /// Where a picture is in the texture, in pixels.
 public struct PictureSpot {
@@ -18,19 +20,44 @@ public struct PictureSpot {
 /// some takes whole layers at the start and shares them out. A layer can also be drawn on the GPU, in `GPUPainter.pictures`. Then nobody
 /// writes it here, and only the software painter needs to have its pixels here too.
 public class PictureTexture {
-	public const i64 layers;
+	public i64 layers { get; private set; }
 	/// All layers, row by row. It's empty until the first picture is written.
 	MemoryRange<u8> texels = MemoryRange.allocate<u8>(0);
 	/// The rows of pixels that were written since a painter last copied them, with the layers below each other.
 	const ChangedRows changedRows;
 	private i64 taken = 0;
+	/// How many layers it can get.
+	private i64 most = MOST_LAYERS;
 
 	public PictureTexture(i64 layers) {
-		if (layers < 1 || layers > 256) {
+		if (layers < 1 || layers > MOST_LAYERS) {
 			throw InvalidArgumentError("a PictureTexture has 1 to 256 layers");
 		}
 		self.layers = layers;
 		self.changedRows = ChangedRows(layers * PICTURE_SIDE);
+	}
+
+	/// How many more layers it can get.
+	i64 free { get => self.most - self.layers; }
+
+	/// Gets `count` more layers. A painter follows with its next frame.
+	void grow(i64 count) {
+		i64 layers = self.layers + count;
+		if (self.texels.length > 0) {
+			MemoryRange<u8> texels = MemoryRange.allocate<u8>(layers * PICTURE_SIDE * PICTURE_SIDE * 4);
+			texels.subrange(0, self.texels.length).copyFrom(self.texels);
+			self.texels = texels;
+		}
+		self.changedRows.grow(layers * PICTURE_SIDE);
+		self.layers = layers;
+	}
+
+	/// Goes back to `layers` layers for good, because a GPU has no memory for more. What was in the others is gone.
+	public void shrink(i64 layers) {
+		self.layers = layers;
+		self.most = layers;
+		self.taken = Math.min(self.taken, layers);
+		self.changedRows.forgetFrom(layers * PICTURE_SIDE);
 	}
 
 	/// The first of `count` layers beside each other that nobody else gets.
@@ -60,7 +87,8 @@ public class PictureTexture {
 		}
 	}
 
-	f32x4 texelAt(i64 column, i64 row, i64 layer) {
+	/// The color of one pixel, multiplied by its alpha, with each part from 0 to 1.
+	public f32x4 texelAt(i64 column, i64 row, i64 layer) {
 		if (self.texels.length == 0) {
 			return f32x4(0.0);
 		}

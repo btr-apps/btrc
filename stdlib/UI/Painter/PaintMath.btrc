@@ -242,6 +242,9 @@ f32x4 paintLineOf(PaintLine line, u32 paint, f32x2 half, f32 scale, f32x2 pointe
 		return f32x4(pointer.x, pointer.y, per, -inner * per);
 	}
 	f32x2 along = line.along / max(length(line.along), 0.0001);
+	if (paint == PAINT_AROUND) {
+		return f32x4(along.x, along.y, 0.0, 0.0);
+	}
 	f32 size = 2.0 * dot(abs(along), half);
 	f32 start = size * line.startShare + line.startPoints * scale;
 	f32 reach = size * line.endShare + line.endPoints * scale - start;
@@ -251,6 +254,9 @@ f32x4 paintLineOf(PaintLine line, u32 paint, f32x2 half, f32 scale, f32x2 pointe
 
 /// The same line for a shape whose middle is `by` away from the one that the line was made for.
 f32x4 movedLine(f32x4 line, u32 paint, f32x2 by) {
+	if (paint == PAINT_AROUND) {
+		return f32x4(line.x, line.y, line.z - by.x, line.w - by.y);
+	}
 	return paint == PAINT_POINTER ? f32x4(line.x - by.x, line.y - by.y, line.z, line.w) : f32x4(line.x, line.y, line.z + dot(line.xy, by), 0.0);
 }
 
@@ -258,6 +264,11 @@ f32x4 movedLine(f32x4 line, u32 paint, f32x2 by) {
 f32 paintPlace(u32 paint, f32x4 line, f32x2 at) {
 	if (paint == PAINT_FLAT) {
 		return 0.0;
+	}
+	if (paint == PAINT_AROUND) {
+		f32x2 from = at - line.zw;
+		f32 turn = atan2(line.x * from.y - line.y * from.x, dot(from, line.xy)) / 6.2831855;
+		return turn < 0.0 ? turn + 1.0 : turn;
 	}
 	f32 place = paint == PAINT_POINTER ? length(at - line.xy) * line.z + line.w : dot(at, line.xy) + line.z;
 	place = clamp(place, 0.0, 1.0);
