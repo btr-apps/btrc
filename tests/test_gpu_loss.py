@@ -9,29 +9,13 @@ From the repository root:
     nix develop -c env PYTHONPATH=tests:engine/python python3 -B -m unittest tests.test_gpu_loss
 """
 
-import json
-import os
-import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-from gpu_expected import no_gpu
 from real_headers import REAL_WINDOWS
-from test_stdlib_gpu_vk_d3d12 import build_d3d12_program, find_cuda_driver, run_windows_program
-from test_stdlib_gpu_xplat import LANGUAGE, build, find_vulkan_loader, make_gpu_app
-
-KERNEL = """.version 7.0
-.target sm_60
-.address_size 64
-.visible .entry astray() {
-\t.reg .b64 %at;
-\tmov.b64 %at, 8;
-\tst.global.u32 [%at], 1;
-\tret;
-}
-"""
+from test_stdlib_gpu_vk_d3d12 import build_d3d12_program, run_windows_program
 
 HEAD = """import Library.Core.MemoryRange;
 import Library.GPU.{BACKENDCommandEncoder, Device, DeviceLoss, NativeDevice, PipelineDesc, Settings, ShaderModule};
@@ -95,24 +79,6 @@ void main() {
 }
 """
 
-CUDA_LOSE = """
-/// A kernel writes to an address that isn't there.
-void lose(GPUDevice dev) {
-	GPUBuffer kept = dev.createBuffer(4, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST); try {
-	ShaderModule astray = ShaderModule.fromEmbedded(ShaderFormat.CUDA, ShaderReflection("astray", GPUShaderStage.Compute), KERNEL.toBytes());
-	GPUComputePipeline pipe = dev.createComputePipeline(astray); try {
-		GPUCommandEncoder enc = dev.createCommandEncoder();
-		enc.beginComputePass();
-		enc.setComputePipeline(pipe.id);
-		enc.dispatch(1);
-		enc.endComputePass();
-		GPUCommandBuffer commands = enc.finish();
-		told("its own submission", () => { dev.queue.submit(commands); });
-		eachCall(dev, kept, commands);
-	} finally { pipe.close(); } } finally { kept.close(); }
-}
-"""
-
 WINDOWS_LOSE = """import LostOnWindows.DebugLayer;
 
 void lose(GPUDevice dev) {
@@ -143,31 +109,6 @@ def program(lose: str, opened: str, backend: str = "", other: str = "") -> str:
     imports = "".join(line for line in lines if line.startswith("import "))
     rest = "".join(line for line in lines if not line.startswith("import "))
     return imports + HEAD.replace("BACKEND", backend).replace("LOSE", rest).replace("OPEN", opened).replace("OTHER", other)
-
-
-@unittest.skipUnless(sys.platform.startswith("linux"), "needs CUDA")
-class LostDevice(unittest.TestCase):
-    def test_every_call_says_that_the_device_is_lost(self) -> None:
-        driver = find_cuda_driver()
-        if driver is None or find_vulkan_loader() is None:
-            no_gpu("cuda", "found no CUDA driver, or no Vulkan loader")
-        source = program(CUDA_LOSE.replace("KERNEL.", f"{json.dumps(KERNEL)}."), "GPUDevice.create(CUDABackend.open())", "Backend, CUDABackend, ",
-                         'told("Vulkan", () => again(createForBackend(GPUBackendKind.Vulkan)));')
-        with tempfile.TemporaryDirectory() as folder:
-            tmp = Path(folder)
-            made = build.build(make_gpu_app(tmp, "Lost", source), tmp / "store", jobs=4, language=LANGUAGE)
-            self.assertEqual(made.diagnostics, [])
-            ran = subprocess.run([str(made.executable)], capture_output=True, text=True, timeout=120,
-                                 env={**os.environ, "LD_LIBRARY_PATH": f"{driver}:{find_vulkan_loader()}"})
-        self.assertEqual((ran.returncode, ran.stderr), (0, ""), ran.stdout)
-        first, *lines = ran.stdout.splitlines()
-        if first.startswith("no device"):
-            no_gpu("cuda", first)
-        print(first, file=sys.stderr)
-        self.assertTrue(first.startswith("7 through "), first)
-        self.assertIn(lines[0], ("its own submission: no error", "its own submission: lost, 700"))
-        self.assertEqual(lines[1:], [*(f"{call}: lost, 700" for call in CALLS), "closed", "a new device: cuCtxCreate: an error of the library (code 700)",
-                                     *WORKS, "7 through the new device", "Vulkan: no error"])
 
 
 @unittest.skipUnless(REAL_WINDOWS, "needs Windows: Wine's RemoveDevice does nothing")

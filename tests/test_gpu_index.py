@@ -8,19 +8,13 @@ From the repository root:
     nix develop -c env PYTHONPATH=.:tests:engine/python python3 -B -m unittest tests.test_gpu_index
 """
 
-import os
 import struct
-import subprocess
-import sys
-import tempfile
 import unittest
-from pathlib import Path
 
 import gpu_devices
 from gpu_devices import Longer
 from gpu_expected import no_gpu
 from test_gpu_math import GpuCase
-from test_stdlib_gpu_xplat import LANGUAGE, build, cross_target_sdkroot, find_vulkan_loader, make_gpu_app
 
 KERNELS = """
 /// Every thread is outside of the first four buffers, on both sides and by up to 4 billion elements.
@@ -118,66 +112,6 @@ public void exchanged(ReadBuffer<u32> few, ReadBuffer<u32> many, ReadWriteBuffer
 }
 """
 
-REFUSED_SRC = """import Library.Core.GPU.GPUArguments;
-import Library.GPU.CommandEncoder;
-import Library.GPU.Device;
-import Library.GPU.NativeDevice;
-import Library.GPU.Settings;
-import Library.GPU.ShaderCalls;
-
-@gpu(compute)
-public void twice(ReadBuffer<f32x4> from, WriteBuffer<f32x4> to) {
-	u32 me = GPU.globalId().x;
-	to[me & 1] = from[me & 1] * 2.0;
-}
-
-void told(string what, Function<void()> run) {
-	try {
-		run();
-		Console.print(f"{what}: no error");
-	} catch (InvalidArgumentError e) {
-		Console.print(f"{what}: {e.message()}");
-	} catch (IndexError e) {
-		Console.print(f"{what}: {e.message()}");
-	}
-}
-
-void call(GPUDevice dev, ShaderCalls shaders, GPUBuffer from, i64 offset, GPUBuffer to) {
-	GPUCommandEncoder enc = dev.createCommandEncoder();
-	enc.beginComputePass();
-	shaders.dispatch(enc, GPU.call(twice, from.argument(offset), to.argument()), 64);
-	enc.endComputePass();
-	dev.queue.submit(enc.finish());
-}
-
-void refuse(GPUDevice dev) {
-	ShaderCalls shaders = ShaderCalls(dev);
-	GPUBuffer from = dev.createBuffer(256 + 8, BUFFER_USAGE_STORAGE); try {
-	GPUBuffer to = dev.createBuffer(32, BUFFER_USAGE_STORAGE); try {
-		told("a buffer of no bytes", () => dev.createBuffer(0, BUFFER_USAGE_STORAGE).close());
-		told("both elements", () => call(dev, shaders, from, 0, to));
-		told("half an element", () => call(dev, shaders, from, 256, to));
-		told("the end of a buffer", () => call(dev, shaders, to, 32, from));
-	} finally { to.close(); } } finally { from.close(); }
-}
-
-void main() {
-	GPUDevice software = GPUDevice.createSoftware(); try {
-		refuse(software);
-	} finally { software.close(); }
-	GPUDevice? own = null;
-	try {
-		own = openNativeDevice();
-	} catch (StateError e) {}
-	if (own != null) {
-		try {
-			refuse(own);
-		} finally { own.close(); }
-	}
-}
-"""
-REFUSED = ["a buffer of no bytes: ", "both elements: no error", "half an element: the shader declares 16 bytes for buffer 0, and it has 8", "the end of a buffer: "]
-
 
 class Outside(GpuCase):
     def outside(self, target: str, inside: list[bytes]) -> list[bytes]:
@@ -240,24 +174,6 @@ class Outside(GpuCase):
                 self.assertEqual(struct.unpack("<32f", made[1]), (*[0] * 16, *(float(n % 5 == 0) for n in range(16))))
                 self.assertEqual(struct.unpack("<6I", made[2]), (3, 4, 3, 6, 5, 7))
                 self.assertEqual(struct.unpack("<2I", made[3]), (0, 4))
-
-
-class Refused(unittest.TestCase):
-    def test_a_buffer_without_room_for_an_element(self) -> None:
-        with tempfile.TemporaryDirectory() as folder:
-            tmp = Path(folder)
-            with cross_target_sdkroot("macos" if sys.platform == "darwin" else "linux", tmp):
-                made = build.build(make_gpu_app(tmp, "Refused", REFUSED_SRC), tmp / "store", jobs=4, language=LANGUAGE)
-            self.assertEqual(made.diagnostics, [])
-            env = {**os.environ, "BTRC_GUI_BACKGROUND": "1"}
-            if (loader := find_vulkan_loader()) is not None:
-                env["LD_LIBRARY_PATH"] = str(loader)
-            ran = subprocess.run([str(made.executable)], capture_output=True, text=True, timeout=120, env=env)
-        self.assertEqual((ran.returncode, ran.stderr), (0, ""), ran.stdout)
-        lines = ran.stdout.splitlines()
-        self.assertIn(len(lines), (len(REFUSED), 2 * len(REFUSED)))
-        for line, start in zip(lines, REFUSED * 2):
-            self.assertTrue(line.startswith(start) and not (line.endswith("no error") and line != start), line)
 
 
 if __name__ == "__main__":

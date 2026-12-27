@@ -25,8 +25,8 @@
 "test_stdlib_metal.TestStdlibMetal.test_live_macos_metal_backend_btrc_compute_shader_buffers_and_textures" = { digest = "s2dc9ed9da6e653a", tests = ["GPU metalRunsKernelsCopiesPicturesAndRefusesWhatIsWrong", "GPU aComputeCallPassesBuffersNumbersAndStructs"] }
 "test_stdlib_metal.TestStdlibMetal.test_consecutive_compute_passes_do_not_leak_metal_bindings" = { digest = "sfb81cc50a774eb7", tests = ["GPU aPassDoesNotSeeWhatThePassBeforeItBound"] }
 "test_stdlib_metal.TestStdlibMetal.test_live_metal_simultaneous_buffer0_and_texture0_bind_slots" = { digest = "s294da7ca11d7c87", tests = ["GPU aBufferAndATextureCanBothHaveSlot0"] }
-"test_gpu_specialize.Specialized.test_the_cpu_uses_them" = { digest = "s69a7443da1f94e2", tests = ["GPU theProgramItselfSeesTheirFirstValues", "GPU theCPUUsesTheConstantsOfAPipeline"] }
-"test_gpu_specialize.Specialized.test_the_gpu_uses_them" = { digest = "s421a1c8a1851d85", tests = ["GPU theGPUUsesTheConstantsOfAPipeline"] }
+"test_gpu_specialize.Specialized.test_the_cpu_uses_them" = { digest = "s69a7443da1f94e2", tests = ["GPU theProgramItselfSeesTheirFirstValues", "GPU theCPUUsesTheConstantsOfAPipeline", "GPU aPipelineOfTheCPUKeepsAllBitsOfItsConstants"] }
+"test_gpu_specialize.Specialized.test_the_gpu_uses_them" = { digest = "s421a1c8a1851d85", tests = ["GPU theGPUUsesTheConstantsOfAPipeline", "GPU aPipelineOfTheGPUKeepsAllBitsOfItsConstants"] }
 "test_gpu_index.Refused.test_a_buffer_without_room_for_an_element" = { digest = "s213dd8f1fbd9a11", tests = ["GPU theSoftwareDeviceRefusesABufferWithoutRoomForAnElement", "GPU aGPURefusesABufferWithoutRoomForAnElement"] }
 "test_stdlib_gpu_allocator.ManyResources.test_vulkan" = { digest = "s382e52de6a7cec7", tests = ["GPU seventyThousandBuffersAndTexturesWorkAtOnce"] }
 "test_stdlib_gpu_allocator.ManyResources.test_direct3d_12" = { digest = "sf75a6473f36ad53", tests = ["GPU seventyThousandBuffersAndTexturesWorkAtOnce"] }

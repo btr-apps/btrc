@@ -5,7 +5,6 @@ GPU with exactly those buffers and bytes, so the values are laid out as the shad
 """
 
 import shutil
-import struct
 import subprocess
 import sys
 import tempfile
@@ -96,89 +95,10 @@ void main() {
 }
 """
 
-LOOK = "Look(f32x3(1.0, 2.0, 3.0), 2.0, f32x2(0.5, 0.25), 3)"
-TURN = "f32x4x4(f32x4(0.0, 1.0, 0.0, 0.0), f32x4(1.0, 0.0, 0.0, 0.0), f32x4(0.0, 0.0, 2.0, 0.0), f32x4(0.0, 0.0, 0.0, 1.0))"
-CALL = f"GPU.call(brighten, input, output, 1.5, {LOOK}, {TURN}, f32x3(4.0, 5.0, 6.0), u32x2(8, 4))"
-
 
 class GpuCalls(GpuCase):
     def host(self, what: str) -> Path:
         return self.package("Host", {"Kernels.btrc": KERNELS, "Main.btrc": HOST.replace("WHAT", what)})
-
-    def test_a_shader_can_call_a_struct_constructor(self):
-        source = """public struct Point {
-	public f32 x;
-	public Point(f32 x) { self.x = x; }
-}
-@gpu(compute) public void write(WriteBuffer<f32> out, f32 x) { out[0] = Point(x).x; }
-"""
-        path, = self.built(self.package("Shaders", {"Kernels.btrc": source}), "metal").outputs
-        self.assertIn("Shaders_qKernels_qwrite", Path(path).read_text())
-
-    def test_a_vertex_call_can_read_large_vertex_and_instance_inputs(self):
-        source = """public struct Point { public f32x4 place; public f32 size; }
-public struct Sprite { public f32x4 move; public f32 scale; }
-@gpu(vertex) public f32x4 moved(@vertexInput Point point, @vertexInput(instance) Sprite sprite) {
-	return point.place * (point.size * sprite.scale) + sprite.move;
-}
-void main() {}
-"""
-        self.built(self.package("Shaders", {"Main.btrc": source}))
-
-    def test_a_call_carries_what_the_shader_reads(self):
-        lines = iter(self.printed(self.host(f"show({CALL});")))
-        self.assertEqual(next(lines), "Host_qKernels_qbrighten 7 true")
-        self.assertEqual([next(lines), next(lines)], ["buffer 0 0 true false 16", "buffer 1 256 false true 16"])
-        numbers = [float(n) for n in range(32 * 4)]
-        given = [struct.pack("<128f", *numbers), bytes(32 * 16)]
-        for each in (gpu_devices.Value, gpu_devices.StructValue, *[gpu_devices.Value] * 3):
-            word, size, copied = next(lines).split()
-            self.assertEqual((word, copied), ("value", "true"))
-            given.append(each(int(next(lines)) for _ in range(int(size))))
-        self.assertEqual(list(lines), [])
-        self.assertEqual([len(each) for each in given[2:]], [4, 48, 64, 16, 8])
-        wanted = [value for x, y, z, _ in zip(*[iter(numbers)] * 4)
-                  for value in ((y + 4) * 3 + 0.5, (x * 2 + 5) * 3 + 0.25, (z * 6 + 6) * 3, 9.0)]
-        for target in ("metal", "ptx", "spirv"):
-            with self.subTest(target=target):
-                text = KERNELS if target != "ptx" else KERNELS[:KERNELS.index("@gpu(pixel)")]
-                path = self.built(self.package("Host", {"Kernels.btrc": text}), target).outputs[0]
-                self.validate(target, path)
-                made = gpu_devices.run(target, path, "Host_qKernels_qbrighten", given, 32)
-                if made is None:
-                    no_gpu(gpu_devices.KINDS[target], f"no device for {target} here")
-                self.assertEqual(list(struct.unpack("<128f", made[1])), wanted)
-
-    def test_textures_and_samplers_are_named_too(self):
-        lines = self.printed(self.host("show(GPU.call(shade, picture, smooth, 1.0));\n\t"
-                                       "show(GPU.call(clear, GPUArguments.buffer(stored, 256)));"))
-        self.assertEqual(lines, ["Host_qKernels_qshade 3 false", "texture 5", "sampler 6", "value 4 true", "0", "0", "128",
-                                 "63", "Host_qKernels_qclear 1 true", "buffer 1 256 true true 16"])
-
-    def test_a_wrong_argument_is_an_error_of_the_build(self):
-        wrong = {
-            "GPU.call(clear, picture)": "E0103: expected ReadWriteBuffer<f32x4>, found Texture2D<f32>",
-            "GPU.call(clear, GPUArguments.buffer<ReadWriteBuffer<f32>, Stored>(Handle<Stored>()))":
-                "E0103: expected ReadWriteBuffer<f32x4>, found ReadWriteBuffer<f32>",
-            "GPU.call(clear)": "E0103: 'clear' takes 1 argument, not 0",
-            "GPU.call(shade, picture, smooth, true)": "E0103: expected f32, found bool",
-            "GPU.call(shade, picture, smooth, 1.0, 2.0)": "E0103: 'shade' takes 3 arguments, not 4",
-            "GPU.call(show, output)": "E0103: expected GPUCall, found ReadWriteBuffer<f32x4>",
-            "GPU.call(same, 1)": "E0136: 'GPU.call' takes a function with effect 'gpuEntry', which 'same' doesn't have",
-            "clear(output)": "E0103: expected GPUCall, found void",
-        }
-        package = self.host("")
-        with (package / "Main.btrc").open("a") as file:
-            for n, what in enumerate(wrong):
-                file.write(f"\nvoid wrong{n}(ReadWriteBuffer<f32x4> output, Texture2D<f32> picture, Sampler smooth) {{ show({what}); }}\n")
-        found = build(package, self.store).diagnostics
-        self.assertEqual([each.partition(" error ")[2] for each in found], list(wrong.values()))
-
-    def test_a_shader_makes_no_call(self):
-        package = self.package("Host", {"Kernels.btrc": KERNELS + "\n@gpu(compute)\npublic void both(ReadWriteBuffer<f32x4> output) { "
-                                        "GPUCall call = GPU.call(clear, output); }\n"})
-        self.assertEqual(build(package, self.store, target="metal").diagnostics,
-                         ["Kernels.btrc:35:66: error E0136: 'GPU.call' has effect 'gpuEntry', forbidden here (gpuEntry)"])
 
     TELL = """
 void tell(GPUCall call, string target) {

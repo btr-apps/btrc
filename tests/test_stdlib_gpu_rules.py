@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import glob
 import json
-import os
 import shutil
 import subprocess
 import sys
@@ -16,15 +15,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from gpu_expected import is_expected, needs_gpu, no_gpu
+from gpu_expected import needs_gpu, no_gpu
 from gpu_rule_calls import CALLS_EXPECTED, CALLS_SRC, STARTS_EXPECTED, STRIDE_EXPECTED
 from gpu_rule_compute import COMPUTE_EXPECTED, COMPUTE_IMPORTS, COMPUTE_SRC
-from gpu_rule_scenes import HLSL, MSL, RULES_SRC, SOFTWARE_MAIN
+from gpu_rule_scenes import HLSL, MSL, RULES_SRC
 from gpu_rule_values import VALUES_EXPECTED, VALUES_SRC
-from test_stdlib_gpu_faults import find_lavapipe, vulkan_drivers
 from real_headers import REAL_WINDOWS
 from test_stdlib_gpu_vk_d3d12 import HLSL_KERNEL_SRC, build_d3d12_program, find_wine, find_zig_bin, run_windows_program
-from test_stdlib_gpu_xplat import LANGUAGE, build, cross_target_sdkroot, find_vulkan_loader, make_gpu_app, run_gpu_app
 
 PROGRAM = COMPUTE_IMPORTS + RULES_SRC + CALLS_SRC + VALUES_SRC + COMPUTE_SRC
 
@@ -175,61 +172,6 @@ def compile_hlsl(glslang: str, folder: Path) -> None:
                 raise AssertionError(told.stdout + told.stderr)
 
 
-# A shader asks for a way of computing with floats, and a device that lacks it is told so. Without the first mode NVIDIA's
-# driver takes `abs` for a number, and gives 2.
-FLOAT_MODES = {"SignedZeroInfNanPreserve": (4466, 4461), "DenormPreserve": (4464, 4459)}
-FLOAT_MODE_SHADER = """#version 450
-#extension GL_EXT_spirv_intrinsics : require
-spirv_execution_mode(extensions = ["SPV_KHR_float_controls"], capabilities = [%d], %d, 32);
-layout(local_size_x = 4) in;
-layout(std430, binding = 0) buffer Numbers { float a[]; };
-void main() { uint i = gl_GlobalInvocationID.x; a[i] = isnan(abs(a[i])) ? 1.0 : 2.0; }
-"""
-FLOAT_MODES_SRC = """import Library.Core.Bytes.Bytes;
-import Library.Core.Math;
-import Library.GPU.CommandEncoder;
-import Library.GPU.Device;
-import Library.GPU.NativeDevice;
-import Library.GPU.Settings;
-import Library.GPU.ShaderModule;
-import Library.System.Env;
-import Library.System.File;
-
-void run(GPUDevice dev, GPUBuffer numbers, string mode) {
-	MemoryRange<u8> code = File.readBytes(f"{Env.get("RULES_SPIRV") || "."}/{mode}.spv");
-	try {
-		GPUComputePipeline pipe = dev.createComputePipeline(ShaderModule.fromSPIRV("main", GPUShaderStage.Compute, code, 4)); try {
-			MemoryRange<u8> given = MemoryRange.allocate<u8>(16);
-			Bytes.writeF32LE(given, 0, f32(Math.nan()));
-			Bytes.writeF32LE(given, 4, -5.0);
-			numbers.writeBytes(0, given);
-			GPUCommandEncoder enc = dev.createCommandEncoder();
-			enc.beginComputePass();
-			enc.setComputePipeline(pipe.id);
-			enc.bindBuffer(0, numbers.id);
-			enc.dispatch(1);
-			enc.endComputePass();
-			dev.queue.submit(enc.finish());
-			MemoryRange<u8> made = numbers.readBytes(0, 8);
-			Console.print(f"{i32(Bytes.readF32LE(made, 0))} for NaN, {i32(Bytes.readF32LE(made, 4))} for -5");
-		} finally { pipe.close(); }
-	} catch (InvalidArgumentError e) {
-		Console.print(e.message());
-	}
-}
-
-void main() {
-	GPUDevice dev = createForBackend(GPUBackendKind.Vulkan); try {
-		GPUBuffer numbers = dev.createBuffer(16, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST); try {
-			run(dev, numbers, "SignedZeroInfNanPreserve");
-			run(dev, numbers, "DenormPreserve");
-			Console.print(f"keeps NaN: {dev.features.preservesNaN}");
-		} finally { numbers.close(); }
-	} finally { dev.close(); }
-}
-"""
-
-
 def eight(row: str) -> str:
     return "/".join([row] * 8)
 
@@ -313,25 +255,6 @@ D3D12_EXPECTED = [
 WINE_EXPECTED = [line.replace("0000803e07", "0000803e00") for line in D3D12_EXPECTED]
 
 
-# Opens a device in the background and uses it there, while the program goes on.
-BESIDE_SRC = """import Library.Core.Concurrency.Task;
-import Library.GPU.Device;
-
-i64 fill() {
-	GPUDevice dev = GPUDevice.createSoftware(); try {
-	GPUBuffer made = dev.createBuffer(4096, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST); try {
-		made.writeBytes(0, MemoryRange.allocate<u8>(4096));
-		return made.readBytes(0, 4096).length;
-	} finally { made.close(); } } finally { dev.close(); }
-}
-
-void main() {
-	Task<i64> opened = spawn(() => fill());
-	Console.print(f"{opened.join()} bytes on another thread");
-}
-"""
-
-
 class GpuRuleTests(unittest.TestCase):
     maxDiff = None
 
@@ -341,38 +264,6 @@ class GpuRuleTests(unittest.TestCase):
         print(device, file=sys.stderr)
         self.assertEqual(rest, expected, f"{device}\n{details}")
         return device
-
-    def test_software_device_keeps_the_rules(self):
-        self.check(run_gpu_app("RulesSoftware", PROGRAM + SOFTWARE_MAIN), [*EXPECTED, STRIDE_EXPECTED, STARTS_EXPECTED])
-
-    def test_a_device_opens_beside_the_first_frame(self):
-        self.assertEqual(run_gpu_app("Beside", BESIDE_SRC), ["4096 bytes on another thread"])
-
-    @unittest.skipUnless(sys.platform == "darwin", "needs macOS")
-    def test_metal_keeps_the_rules(self):
-        self.check(run_gpu_app("RulesMetal", "import Library.GPU.NativeDevice;\n" + PROGRAM + METAL_MAIN), [*EXPECTED, STRIDE_EXPECTED, STARTS_EXPECTED])
-
-    @unittest.skipUnless(sys.platform.startswith("linux"), "needs Linux with a Vulkan driver")
-    def test_vulkan_keeps_the_rules(self):
-        loader, glslang = find_vulkan_loader(), find_glslang()
-        if loader is None or glslang is None:
-            no_gpu("vulkan", "found no Vulkan loader or no glslang")
-        drivers = vulkan_drivers()
-        with tempfile.TemporaryDirectory() as td:
-            tmp = Path(td)
-            compile_hlsl(glslang, tmp)
-            app = make_gpu_app(tmp, "RulesVulkan", "import Library.GPU.NativeDevice;\nimport Library.System.Env;\nimport Library.System.File;\n" + PROGRAM + VULKAN_MAIN)
-            with cross_target_sdkroot("linux", tmp):
-                res = build.build(app, tmp / "store", jobs=4, language=LANGUAGE)
-            self.assertEqual(res.diagnostics, [])
-            for driver in drivers:
-                with self.subTest(driver=driver or "this computer's"):
-                    env = {**os.environ, "RULES_SPIRV": str(tmp), "LD_LIBRARY_PATH": str(loader), **({"VK_DRIVER_FILES": driver} if driver else {})}
-                    proc = subprocess.run([str(res.executable)], capture_output=True, text=True, timeout=300, env=env)
-                    needs_gpu(proc)
-                    device = self.check(proc.stdout.splitlines(), [*EXPECTED, STRIDE_EXPECTED, STARTS_EXPECTED, *DAMAGED_EXPECTED], proc.stderr)
-                    self.assertEqual((proc.stderr, proc.returncode), ("", 0))
-                    self.assertEqual("llvmpipe" in device, driver is not None, "another driver ran than the one asked for")
 
     @unittest.skipUnless(sys.platform == "win32" or sys.platform.startswith("linux"), "needs Windows, or Linux with Wine")
     def test_d3d12_keeps_the_rules(self):
@@ -386,32 +277,6 @@ class GpuRuleTests(unittest.TestCase):
         needs_gpu(proc)
         self.check(proc.stdout.splitlines(), D3D12_EXPECTED if REAL_WINDOWS else WINE_EXPECTED, proc.stderr)
         self.assertEqual(proc.returncode, 0, proc.stderr)
-
-    @unittest.skipUnless(sys.platform.startswith("linux"), "needs Linux with a Vulkan driver")
-    def test_vulkan_refuses_a_float_mode_that_the_device_lacks(self):
-        loader, glslang = find_vulkan_loader(), find_glslang()
-        if loader is None or glslang is None or find_lavapipe() is None:
-            no_gpu("lavapipe", "found no Vulkan loader, no glslang or no lavapipe")
-        with tempfile.TemporaryDirectory() as td:
-            tmp = Path(td)
-            for name, numbers in FLOAT_MODES.items():
-                (tmp / f"{name}.comp").write_text(FLOAT_MODE_SHADER % numbers)
-                subprocess.run([glslang, "-V", "-o", f"{name}.spv", f"{name}.comp"], cwd=tmp, check=True, capture_output=True)
-            app = make_gpu_app(tmp, "FloatModes", FLOAT_MODES_SRC)
-            with cross_target_sdkroot("linux", tmp):
-                res = build.build(app, tmp / "store", jobs=4, language=LANGUAGE)
-            self.assertEqual(res.diagnostics, [])
-            env = {**os.environ, "RULES_SPIRV": str(tmp), "LD_LIBRARY_PATH": str(loader)}
-            own, lavapipe = (subprocess.run([str(res.executable)], capture_output=True, text=True, timeout=300, env=env | driver)
-                             for driver in ({}, {"VK_DRIVER_FILES": find_lavapipe()}))
-        lines = [
-            "1 for NaN, 2 for -5",
-            "the shader 'main' needs shaderDenormPreserveFloat32, which this Vulkan device lacks",
-            "keeps NaN: true",
-        ]
-        self.assertEqual(lavapipe.stdout.splitlines(), lines, lavapipe.stderr)
-        if is_expected("vulkan") or "Vulkan found no GPU" not in own.stderr:  # another device may have the second mode
-            self.assertEqual(own.stdout.splitlines()[::2], lines[::2], own.stderr)
 
 
 if __name__ == "__main__":

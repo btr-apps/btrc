@@ -5,13 +5,11 @@ From the repository root:
 """
 
 import re
-import sys
 import unittest
 from pathlib import Path
 
 from test_gpu import build, verify_metal_live, verify_spirv
 from test_gpu_math import GpuCase
-from test_stdlib_gpu_xplat import make_gpu_app, run_shader_app
 
 KERNELS = """
 @specialize(0) public const u32 TAPS = 3;
@@ -35,45 +33,6 @@ f32 weight(u32 tap) {
 	output[GPU.globalId().x] = SIGNED ? sum : abs(sum);
 }
 """
-
-MAIN = """
-@NATIVE@import Library.GPU.{CommandEncoder, Device, Queue, ShaderCalls, ShaderModule, SoftwareBackend};
-import Library.Core.Bytes.Bytes;
-import Special.Kernels;
-
-void show(GPUDevice device, Vector<ShaderSpecConstant> constants) {
-	ShaderCalls shaders = ShaderCalls(device, constants);
-	GPUBuffer output = device.createBuffer(16, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC);
-	try {
-		GPUCommandEncoder encoder = device.createCommandEncoder();
-		encoder.beginComputePass();
-		shaders.dispatch(encoder, GPU.call(sums, output.argument()), 4);
-		encoder.endComputePass();
-		device.queue.submit(encoder.finish());
-		device.queue.waitIdle();
-		Console.print(f"{Bytes.readF32LE(output.readBytes(0, 16), 12)}");
-	} finally {
-		shaders.clear();
-		output.close();
-	}
-}
-
-void main() {
-	Console.print(f"{TAPS}");
-	GPUDevice device = @DEVICE@;
-	try {
-		show(device, []);
-		show(device, [ShaderSpecConstant.fromU32(0, 5), ShaderSpecConstant.fromF32(1, 1.0), ShaderSpecConstant.fromI32(2, -50),
-			ShaderSpecConstant.fromBool(3, true), ShaderSpecConstant.fromBool(200, false)]);
-		show(device, [ShaderSpecConstant.fromU32(0, 0)]);
-		show(device, []);
-	} finally {
-		device.close();
-	}
-}
-"""
-
-SEEN = ["3", "-1", "60", "-4", "-1"]
 
 WRONG = {
     "@specialize(300) const f32 GAIN = 0.5;": "E0105",
@@ -121,20 +80,6 @@ class Specialized(GpuCase):
     def test_a_target_without_them_says_so(self):
         found = build(self.package("Special", {"Kernels.btrc": KERNELS}), self.store, target="ptx").diagnostics
         self.assertEqual({each.partition(" error ")[2] for each in found}, {"E0143: target 'ptx' doesn't support '@specialize'"}, found)
-
-    def lines(self, native: bool) -> list[str]:
-        main = MAIN.replace("@DEVICE@", "openNativeDevice()" if native else "GPUDevice.createSoftware()").replace(
-            "@NATIVE@", "import Library.GPU.NativeDevice;\n" if native else "")
-        package = make_gpu_app(self.package("Folder", {}).parent, "Special", main)
-        (package / "Kernels.btrc").write_text(KERNELS)
-        return run_shader_app(self.built(package).executable, native)
-
-    def test_the_cpu_uses_them(self):
-        self.assertEqual(self.lines(False), SEEN)
-
-    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "needs a GPU of this system")
-    def test_the_gpu_uses_them(self):
-        self.assertEqual(self.lines(True), SEEN)
 
 
 if __name__ == "__main__":

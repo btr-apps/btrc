@@ -17,9 +17,9 @@ from pathlib import Path
 from unittest import mock
 
 import test_stdlib_gpu_xplat as gpu_apps
-from test_stdlib_gpu_faults import copy_gpu, find_lavapipe
+from test_stdlib_gpu_faults import copy_gpu
 from test_stdlib_gpu_rules import find_glslang
-from test_stdlib_gpu_xplat import LANGUAGE, build, cross_target_sdkroot, find_vulkan_loader, make_gpu_app
+from test_stdlib_gpu_xplat import LANGUAGE, build, cross_target_sdkroot, make_gpu_app
 
 SHADERS = {
     # `deep` gets its texture through two functions, and `heights` is read without a sampler.
@@ -139,88 +139,6 @@ FACTS = [
     "true, false, false", "true, true, false", "false, false, false",
 ]
 
-ERRORS_SRC = """import Library.Core.Bytes.Bytes;
-import Library.GPU.CommandEncoder;
-import Library.GPU.Device;
-import Library.GPU.Format;
-import Library.GPU.NativeDevice;
-import Library.GPU.PipelineDesc;
-import Library.GPU.RenderPassDesc;
-import Library.GPU.Settings;
-import Library.GPU.ShaderModule;
-import Library.System.Env;
-import Library.System.File;
-
-ShaderModule spirv(string name, GPUShaderStage stage = GPUShaderStage.Compute) {
-	return ShaderModule.fromSPIRV("main", stage, File.readBytes(f"{Env.get("SPIRV") || "."}/{name}.spv"));
-}
-
-void told(string what, Function<void()> run) {
-	try {
-		run();
-		Console.print(f"{what}: no error");
-	} catch (InvalidArgumentError e) {
-		Console.print(f"{what}: {e.message()}");
-	}
-}
-
-/// Runs the shader `name` with a texture of `format` and a sampler.
-void look(GPUDevice dev, string name, GPUFormat format, SamplerDesc how) {
-	GPUComputePipeline pipe = dev.createComputePipeline(spirv(name)); try {
-	GPUBuffer found = dev.createBuffer(16, BUFFER_USAGE_STORAGE); try {
-	GPUTexture from = dev.createTexture(4, 4, format, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_RENDER_TARGET); try {
-	GPUSampler sampler = dev.createSampler(how); try {
-	GPUSampler sharp = dev.createSampler(SamplerDesc(GPUFilterMode.Nearest, GPUFilterMode.Nearest, GPUFilterMode.Nearest)); try {
-		GPUCommandEncoder enc = dev.createCommandEncoder();
-		enc.beginComputePass();
-		enc.setComputePipeline(pipe.id);
-		enc.bindBuffer(0, found.id);
-		enc.bindTexture(0, from.id);
-		if (how.compareOp == null && name != "compare.comp") {
-			enc.bindSampler(0, sharp.id);
-			enc.dispatch(1);
-		}
-		// Only the sampler is new.
-		enc.bindSampler(0, sampler.id);
-		enc.dispatch(1);
-		enc.endComputePass();
-		dev.queue.submit(enc.finish());
-	} finally { sharp.close(); } } finally { sampler.close(); } } finally { from.close(); } } finally { found.close(); } } finally { pipe.close(); }
-}
-
-void main() {
-	GPUDevice dev = createForBackend(GPUBackendKind.Vulkan); try {
-	GPUDevice small = createForBackend(GPUBackendKind.Vulkan, GPULimits(maxComputeWorkgroupStorageBytes = 480)); try {
-		SamplerDesc smoothly = SamplerDesc();
-		SamplerDesc sharp = SamplerDesc(GPUFilterMode.Nearest, GPUFilterMode.Nearest, GPUFilterMode.Nearest);
-		SamplerDesc compared = SamplerDesc(compareOp = GPUCompareOp.Less);
-		told("shared", () => dev.createComputePipeline(spirv("share.comp")).close());
-		told("shared too much", () => small.createComputePipeline(spirv("share.comp")).close());
-		told("smooth colors", () => look(dev, "look.comp", GPUFormat.RGBA8Unorm, smoothly));
-		told("sharp counts", () => look(dev, "count.comp", GPUFormat.RGBA32Uint, sharp));
-		told("smooth counts", () => look(dev, "count.comp", GPUFormat.RGBA32Uint, smoothly));
-		told("compared colors", () => look(dev, "look.comp", GPUFormat.RGBA8Unorm, compared));
-		told("compared depths", () => look(dev, "compare.comp", GPUFormat.D32Float, compared));
-		told("depths without a comparison", () => look(dev, "compare.comp", GPUFormat.D32Float, sharp));
-		told("comparison with colors", () => look(dev, "compare.comp", GPUFormat.RGBA8Unorm, compared));
-		told("whole numbers between corners", () => {
-			dev.createRenderPipeline(RenderPipelineDesc(spirv("corner.vert", GPUShaderStage.Vertex), spirv("bent.frag", GPUShaderStage.Pixel))).close();
-		});
-	} finally { small.close(); } } finally { dev.close(); }
-}
-"""
-ERRORS = [
-    "shared: no error",
-    "shared too much: the threads of a workgroup share 488 bytes in this shader, and the device allows 480",
-    "smooth colors: no error",
-    "sharp counts: no error",
-    "smooth counts: this device can't filter rgba32uint, the format of texture 0 of the shader 'main': give its sampler 0 the filters GPUFilterMode.Nearest (command 7, dispatch)",
-    "compared colors: the shader's sampler 0 has a compareOp, and the shader reads plain texels with it (command 5, dispatch)",
-    "compared depths: no error",
-    "depths without a comparison: the shader compares with sampler 0, which has no compareOp (command 5, dispatch)",
-    "comparison with colors: the shader compares depths in its texture 0, and rgba8unorm isn't a depth format (command 5, dispatch)",
-    "whole numbers between corners: the pixel shader reads input 0 as whole numbers, which can't be interpolated: declare it flat",
-]
 CORNER = """#version 450
 layout(location = 0) out uint kind;
 layout(location = 1) out vec2 at;
@@ -273,16 +191,6 @@ class SpirvFacts(unittest.TestCase):
         with mock.patch.object(gpu_apps, "STDLIB_GPU", gpu):
             found = self.lines(self.program("Facts", FACTS_MAIN))
         self.assertEqual(sorted(found[:8]) + found[8:], FACTS, "each glslang numbers the bindings and inputs in its own order")
-
-    def test_the_errors_name_what_does_not_fit(self) -> None:
-        loader = find_vulkan_loader()
-        if loader is None:
-            self.skipTest("found no Vulkan loader")
-        program = self.program("Errors", ERRORS_SRC)
-        for driver in (None, find_lavapipe()):
-            with self.subTest(driver=driver or "this computer's"):
-                more = {"VK_DRIVER_FILES": driver} if driver else {}
-                self.assertEqual(self.lines(program, LD_LIBRARY_PATH=str(loader), **more), ERRORS)
 
 
 if __name__ == "__main__":

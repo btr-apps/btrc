@@ -10,7 +10,6 @@ From the repository root:
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import subprocess
@@ -23,7 +22,7 @@ from gpu_expected import needs_gpu, no_gpu
 from gpu_failing_driver import NO_BYTES_C, Changed, rebuild
 from test_gpu_math import GpuCase
 from test_stdlib_gpu_faults import vulkan_drivers
-from test_stdlib_gpu_vk_d3d12 import build_d3d12_program, find_cuda_driver, find_wine, find_zig_bin, run_windows_program
+from test_stdlib_gpu_vk_d3d12 import build_d3d12_program, find_wine, find_zig_bin, run_windows_program
 from test_stdlib_gpu_xplat import LANGUAGE, cross_target_sdkroot, find_vulkan_loader, make_gpu_app
 from test_stdlib_gpu_xplat import build as program_builder
 
@@ -338,64 +337,6 @@ EXPECTED = [*(f"{name}: 0 of 1024 are wrong" for name in (
     f"bytes that are read back: 0 of {256 * 5 + 9 * 26} are wrong",
     "whole numbers read as floats: the shader's texture 0 is rgba32uint, and the shader reads another kind of number"]
 
-CUDA = HEAD + """import Library.GPU.CUDABackend;
-
-@gpu(compute) void flat(Texture2D<f32> from, Sampler how, WriteBuffer<f32x4> to) {
-	to[GPU.globalId().x] = sampleLevel(from, how, f32x2(0.5, 0.5), 0.0);
-}
-
-void told(string what, Function<void()> run) {
-	try {
-		run();
-		Console.print(f"{what}: fine");
-	} catch (IError e) {
-		Console.print(f"{what}: {e.message()}");
-	}
-}
-
-const u32 USAGE = TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_DST;
-
-void use(GPUDevice dev, ShaderCalls shaders, GPUTexture from, GPUSampler how, GPUBuffer to, i32 times = 1) {
-	GPUCommandEncoder encoder = dev.createCommandEncoder();
-	encoder.beginComputePass();
-	for (i32 i = 0; i < times; i += 1) {
-		shaders.dispatch(encoder, GPU.call(flat, from.argument(), how.argument(), to.argument()), 64);
-	}
-	encoder.endComputePass();
-	dev.queue.submit(encoder.finish());
-}
-
-void main() {
-	GPUDevice dev = GPUDevice.create(CUDABackend.open()); try {
-	GPUBuffer to = dev.createBuffer(1024, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC); try {
-	GPUTexture good = dev.createTexture(8, 8, GPUFormat.RGBA8Unorm, USAGE); try {
-	GPUTexture layered = dev.createTexture(8, 8, GPUFormat.RGBA8Unorm, USAGE, arrayLayers = 2); try {
-	GPUTexture whole = dev.createTexture(8, 8, GPUFormat.RGBA32Uint, USAGE); try {
-	GPUSampler how = dev.createSampler(); try {
-		Console.print(f"on {dev.adapterInfo.name}, textures up to {dev.limits.maxTextureDimension2D}, {dev.limits.maxTextureDimension3D} and {dev.limits.maxTextureArrayLayers} layers");
-		ShaderCalls shaders = ShaderCalls(dev);
-		told("a picture", () => use(dev, shaders, good, how, to));
-		told("layers", () => use(dev, shaders, layered, how, to));
-		told("whole numbers", () => use(dev, shaders, whole, how, to));
-		told("a format it lacks", () => dev.createTexture(8, 8, GPUFormat.BGRA8Unorm, USAGE).close());
-		told("a texture to draw on", () => dev.createTexture(8, 8, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET).close());
-		told("two filters", () => dev.createSampler(SamplerDesc(minFilter = GPUFilterMode.Nearest)).close());
-		told("a compareOp", () => dev.createSampler(SamplerDesc(compareOp = GPUCompareOp.Less)).close());
-		told("PTX that is wrong", () => dev.createComputePipeline(ShaderModule.fromEmbedded(ShaderFormat.CUDA, ShaderReflection("wrong", GPUShaderStage.Compute), WRONG.toBytes())).close());
-		// Textures and samplers that are closed right after the work that uses them, and samplers that outlive it.
-		for (i32 i = 0; i < 300; i += 1) {
-			GPUTexture brief = dev.createTexture(256, 256, GPUFormat.RGBA8Unorm, USAGE); try {
-			GPUSampler alone = dev.createSampler(); try {
-				use(dev, shaders, brief, alone, to, 20);
-				use(dev, shaders, good, alone, to, 20);
-			} finally { alone.close(); } } finally { brief.close(); }
-		}
-		dev.queue.waitIdle();
-		use(dev, shaders, good, how, to);
-		Console.print(f"after 300 rounds: {Bytes.readU32LE(to.readBytes(0, 16), 0)}");
-	} finally { how.close(); } } finally { whole.close(); } } finally { layered.close(); } } finally { good.close(); } } finally { to.close(); } } finally { dev.close(); }
-}
-"""
 
 # Vulkan reads the image view or the sampler of a write, as its type says: 0 is a sampler, and 2 and 3 are images. This also
 # refuses a write that has both.
@@ -409,20 +350,9 @@ ONE_OBJECT = Changed("Library.GPU.RawVulkan", {"raw_vkUpdateDescriptorSets": """
 		}
 	}"""}, "#include <stdio.h>\n#include <stdlib.h>")
 
-WRONG = """.version 6.0
-.target sm_50
-.address_size 64
-.visible .entry wrong() {
-	mov.b32 %nowhere, 1;
-	ret;
-}
-"""
-
 
 class Textures(GpuCase):
     maxDiff = None
-    # The driver's words about a kernel can have several lines.
-    SAID = ("a ", "layers", "whole numbers", "two filters", "after")
 
     def built_here(self, tmp: Path, opened: str, source: str = PROGRAM) -> str:
         app = make_gpu_app(tmp, "Textures", source.replace("OPENED", opened))
@@ -445,12 +375,6 @@ class Textures(GpuCase):
 
     def run_here(self, executable: str, **more: str) -> subprocess.CompletedProcess:
         return subprocess.run([executable], capture_output=True, text=True, timeout=300, env={**os.environ, "BTRC_GUI_BACKGROUND": "1", **more})
-
-    @unittest.skipUnless(sys.platform == "darwin", "needs macOS")
-    def test_metal(self):
-        with tempfile.TemporaryDirectory() as folder:
-            self.check(self.run_here(self.built_here(Path(folder), "createForBackend(GPUBackendKind.Metal)")), "r32float", "rg32float", "rgba32float",
-                       "address 3, filter 0", "address 3, filter 1")
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "needs Linux with a Vulkan driver")
     def test_vulkan(self):
@@ -475,35 +399,6 @@ class Textures(GpuCase):
         with tempfile.TemporaryDirectory() as folder:
             tmp = Path(folder)
             self.check(run_windows_program(build_d3d12_program(tmp, "Textures", PROGRAM.replace("OPENED", "createForBackend(GPUBackendKind.D3D12)")), tmp))
-
-    @unittest.skipUnless(sys.platform.startswith("linux"), "needs Linux with an NVIDIA GPU")
-    def test_cuda(self):
-        driver = find_cuda_driver()
-        if driver is None:
-            no_gpu("cuda", "found no NVIDIA driver with CUDA")
-        with tempfile.TemporaryDirectory() as folder:
-            source = PROGRAM.replace("Library.GPU.{", "Library.GPU.CUDABackend;\nimport Library.GPU.{", 1)
-            self.check(self.run_here(self.built_here(Path(folder), "GPUDevice.create(CUDABackend.open())", source), LD_LIBRARY_PATH=str(driver)))
-
-    @unittest.skipUnless(sys.platform.startswith("linux"), "needs Linux with an NVIDIA GPU")
-    def test_cuda_says_what_is_wrong(self):
-        driver = find_cuda_driver()
-        if driver is None:
-            no_gpu("cuda", "found no NVIDIA driver with CUDA")
-        with tempfile.TemporaryDirectory() as folder:
-            found = self.lines(self.run_here(self.built_here(Path(folder), "", CUDA.replace("WRONG", json.dumps(WRONG))), LD_LIBRARY_PATH=str(driver)))
-        wrong = next(line for line in found if line.startswith("PTX that is wrong"))
-        self.assertRegex(wrong, r"^PTX that is wrong: CUDA can't compile wrong: .*line 5")
-        found = [re.sub(r" \(command \d+, \w+\)$", "", line) for line in found if re.match("|".join(self.SAID), line)]
-        self.assertEqual(found, [
-            "a picture: fine",
-            "layers: the shader reads texture 0 as one of another dimension",
-            "whole numbers: the shader's texture 0 is rgba32uint, and the shader reads another kind of number",
-            "a format it lacks: the texture needs bgra8unorm with the usage SAMPLED, which this device doesn't have",
-            "a texture to draw on: the texture needs rgba8unorm with the usage RENDER_TARGET, which this device doesn't have",
-            "two filters: this device has one filter for textures that are shown larger and smaller: give the sampler's minFilter and magFilter the same",
-            "a compareOp: this device has no samplers with a compareOp",
-            "after 300 rounds: 0"])
 
 
 if __name__ == "__main__":
