@@ -70,7 +70,9 @@ const u64 ON_ITS_SIDE = 1 << 3;
 class Turner {
 	private const TurnRefused refused = TurnRefused((error) => {
 		try {
-			Console.print(f"> the window doesn't turn: {textFromUIKit(NSError_localizedDescription(error))}");
+			if (error != null) {
+				Console.print(f"> the window doesn't turn: {textFromUIKit(NSError_localizedDescription(error))}");
+			}
 		} catch (IError ignored) {}
 	});
 
@@ -375,11 +377,14 @@ struct Finger {
 	bool keepsReaderAt(string words) {
 		UIView? bar = self.titleBar;
 		UIView? at = self.labelOf(words);
-		while (at != null && !UIView_accessibilityViewIsModal(at)) {
-			at = UIView_superview(at);
+		while (bar != null && at != null) {
+			UIView? around = UIView_superview(at);
+			if (UIView_accessibilityViewIsModal(at) && around != null && UIView_isDescendantOfView(bar, around) && !UIView_isDescendantOfView(bar, at)) {
+				return true;
+			}
+			at = around;
 		}
-		UIView? around = at == null ? null : UIView_superview(at);
-		return bar != null && at != null && around != null && UIView_isDescendantOfView(bar, around) && !UIView_isDescendantOfView(bar, at);
+		return false;
 	}
 
 	/// Where the room begins that the home indicator takes at the bottom of the window.

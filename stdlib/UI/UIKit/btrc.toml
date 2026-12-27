@@ -173,6 +173,7 @@ symbols = [
 	"UIScrollView.setContentOffset:animated:", "UIScrollView.contentOffset", "UIScrollView.setDelegate:",
 	"UIScrollView.setShowsVerticalScrollIndicator:", "UIScrollView.setShowsHorizontalScrollIndicator:",
 	"UIScrollView.setAlwaysBounceVertical:", "UIScrollView.setAlwaysBounceHorizontal:", "UIScrollView.setScrollEnabled:",
+	"UIScrollView.isTracking", "UIScrollView.isDragging", "UIScrollView.isDecelerating",
 	"UIScrollView.setContentInsetAdjustmentBehavior:", "UIScrollView.setKeyboardDismissMode:",
 	# What a person does.
 	"UIGestureRecognizer.setDelegate:", "UIGestureRecognizer.state", "UIGestureRecognizer.setState:",

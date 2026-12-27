@@ -97,10 +97,12 @@ class UIKitWindow {
 		}, () => {
 			@weak(self)?.tellChanged();
 		}, (_before) => {
-			UIKitWindowEvents? events = @weak(self).events;
+			UIKitWindow? live = @weak(self);
+			UIKitWindowEvents? events = live.events;
 			if (events != null) {
 				quietly(events.looksChanged);
 			}
+			live?.tellChanged();
 		}, () => true, (presses, event) => {
 			@weak(self)?.press(presses, event);
 		}, (row) => {
@@ -276,9 +278,6 @@ class UIKitWindow {
 
 	/// What the window shows: what the app has chosen, or else what the person has in the system.
 	ThemeMode theme { get => self.chosen || modeOf(self.traits); }
-
-	/// All that is seen of the window.
-	UIView whole { get => self.win; }
 
 	/// What decides which colors the system's own colors are now. More contrast is there in the light and in the dark appearance.
 	/// The controller has the new ones when it tells of a change, and the views in it get them later.

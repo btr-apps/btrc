@@ -4,7 +4,9 @@ import Library.Core.Collections.Handle;
 import Library.Geometry.{Point, Rect};
 import Library.UI.Backends.{UIKitControls, UIKitDrawing, UIKitForm};
 import Library.UI.ControlCatalog;
+import Library.UI.Layout.{EdgeRoom, LayoutFrame};
 import Library.UI.Services.Menu;
+import Library.UI.Tree.{ControlHost, ViewTree};
 import Library.UI.UIKit.RawUIKit;
 import Library.UI.View.View;
 import Library.UI.Virtual.{ScrollAxis, ViewportMode};
@@ -51,6 +53,8 @@ class ScrollPeer {
 	/// free by itself. `down` and `across` know nothing of either: at 0 the content begins below the bar.
 	Insets covered { get; private set; } = Insets();
 	private Insets added = Insets();
+	/// What UIKit left free at the edges of the scroll view when its place was last seen.
+	private Insets lastInset = Insets();
 
 	/// Calls `scrolled` whenever `view` shows another place, also when the program has set it. `status` says for VoiceOver what is seen
 	/// then, or null.
@@ -89,6 +93,9 @@ class ScrollPeer {
 		UIScrollView_setContentInsetAdjustmentBehavior(view, covered == Insets() ? INSETS_NEVER : INSETS_ALWAYS);
 		UIScrollView_setContentInset(view, room);
 		UIScrollView_setScrollIndicatorInsets(view, room);
+		if (!isMoved) {
+			self.lastInset = adjustedInsetOf(view);
+		}
 		return isMoved;
 	}
 
@@ -96,6 +103,63 @@ class ScrollPeer {
 	/// the content to a new place by itself, and no person has scrolled.
 	bool isCovered(Insets own) {
 		return isClose(self.covered.top, own.top + self.added.top) && isClose(self.covered.left, own.left + self.added.left);
+	}
+
+	Point contentOrigin(Rect rect) {
+		return Point(rect.x + self.covered.left - (self.across.shown - self.across.start), rect.y + self.covered.top - (self.down.shown - self.down.start));
+	}
+
+	/// Gives `view` the size of its scrollable content, and returns whether it changed.
+	bool resizeContent(UIView view, Size content, Rect seen) {
+		bool isWider = self.across.resize(content.width, Math.max(1.0, seen.width - self.covered.horizontal));
+		bool isLonger = self.down.resize(content.height, Math.max(1.0, seen.height - self.covered.vertical));
+		if (isWider || isLonger) {
+			UIScrollView_setContentSize(view, CGSize(self.across.length, self.down.length));
+			return true;
+		}
+		return false;
+	}
+
+	/// Moves `view` to where the axes say. If UIKit expands or shrinks a title bar and shifts the offset in response, sets it once more.
+	void setOffset(UIView view) {
+		CGPoint wanted = CGPoint(self.across.document - self.covered.left, self.down.document - self.covered.top);
+		self.lastInset = adjustedInsetOf(view);
+		UIScrollView_setContentOffset(view, wanted);
+		Insets after = adjustedInsetOf(view);
+		if (after.top != self.lastInset.top || after.left != self.lastInset.left) {
+			self.lastInset = after;
+			UIScrollView_setContentOffset(view, wanted);
+		} else {
+			self.lastInset = after;
+		}
+	}
+
+	/// Follows a scroll of UIKit in `view`. Returns whether UIKit had to be put back in range, and how far the content moved.
+	(bool, f64, f64) follow(UIView view) {
+		CGPoint at = UIScrollView_contentOffset(view);
+		Point now = Point(at.x + self.covered.left, at.y + self.covered.top);
+		f64 fromX = self.across.shown;
+		f64 fromY = self.down.shown;
+		f64 toX = self.across.follow(now.x);
+		f64 toY = self.down.follow(now.y);
+		return (self.across.document != now.x || self.down.document != now.y, toX - fromX, toY - fromY);
+	}
+
+	/// Updates the remembered insets of `view` and returns whether UIKit changed its leading or top inset since the last scroll or placement.
+	bool syncInset(UIView view) {
+		Insets now = adjustedInsetOf(view);
+		bool changed = now.top != self.lastInset.top || now.left != self.lastInset.left;
+		self.lastInset = now;
+		return changed;
+	}
+
+	void remove(Handle<View> child) {
+		for (i64 i = 0; i < self.children.length; i += 1) {
+			if (self.children[i] == child) {
+				self.children.removeAt(i);
+				return;
+			}
+		}
 	}
 
 	@noThrow void close() {
@@ -110,6 +174,15 @@ void allowScroll(UIView view, ViewportMode mode) {
 	UIScrollView_setScrollEnabled(view, isDown || isAcross);
 	UIScrollView_setAlwaysBounceVertical(view, isDown);
 	UIScrollView_setAlwaysBounceHorizontal(view, isAcross);
+}
+
+Insets adjustedInsetOf(UIView view) {
+	UIEdgeInsets room = UIScrollView_adjustedContentInset(view);
+	return Insets(room.left, room.top, room.right, room.bottom);
+}
+
+bool isUserScrolling(UIView view) {
+	return UIScrollView_isTracking(view) || UIScrollView_isDragging(view) || UIScrollView_isDecelerating(view);
 }
 
 /// What is missing at an edge that is `covered` so far, when UIKit leaves `own` free.
@@ -155,6 +228,27 @@ struct NodePeer {
 		return NodePeer(self.kind, self.view, self.inside, self.calls, self.scroll, self.canvas, self.picture, self.part, menu);
 	}
 
+	/// Keeps `view`'s frame in sync when `before` differs from `frame`. Returns whether it changed.
+	bool applyFrame(Rect? before, Rect frame) {
+		if (self.kind == ControlKind.Window || before == frame) {
+			return false;
+		}
+		UIView_setFrame(self.view, CGRect(CGPoint(frame.x, frame.y), CGSize(frame.width, frame.height)));
+		// While the display turns, a button keeps its title where it was, unless it's told to place it again.
+		if (self.kind == ControlKind.Button || self.kind == ControlKind.Picker) {
+			UIView_setNeedsLayout(self.view);
+		}
+		return true;
+	}
+
+	/// Gives the canvas and the picture of this view its size and the scale of the display.
+	void placeLayers(Size size, f64 scale) {
+		if (self.picture != null) {
+			self.picture?.place(size, scale);
+			self.canvas?.place(size, scale);
+		}
+	}
+
 	/// Takes the view out of its parent, and closes what it calls and its menu.
 	void end() {
 		self.menu.menu?.close();
@@ -189,13 +283,65 @@ struct NodePlace {
 	const Rect? frame;
 	/// How far from `rect` it's seen while it moves.
 	const Point shift;
+	/// What the view of a container spans in the window when a child reaches under a bar, or null when it is `rect`.
+	const Rect? box;
 
-	@noThrow NodePlace(Handle<View> parent, Rect? rect, Rect? frame = null, Point shift = Point()) {
+	@noThrow NodePlace(Handle<View> parent, Rect? rect, Rect? frame = null, Point shift = Point(), Rect? box = null) {
 		self.parent = parent;
 		self.rect = rect;
 		self.frame = frame;
 		self.shift = shift;
+		self.box = box;
 	}
+}
+
+/// The smallest rectangle that holds both `a` and `b`.
+Rect unionRect(Rect a, Rect b) {
+	f64 left = Math.min(a.x, b.x);
+	f64 top = Math.min(a.y, b.y);
+	return Rect(left, top, Math.max(a.right, b.right) - left, Math.max(a.bottom, b.bottom) - top);
+}
+
+/// The place that the views in `handle` reach under the bars, or null if none does.
+Rect? edgeSpanOf(ViewTree tree, LayoutFrame frame, Handle<View> handle) {
+	if (tree.coversWindow(handle) || tree.isSheet(handle) || !tree.isVisible(handle)) {
+		return null;
+	}
+	ControlKind kind = tree.kindOf(handle);
+	if (kind == ControlKind.Form || kind == ControlKind.Viewport) {
+		return coveredOf(tree, handle) != Insets() ? frame.rectOf(tree, handle) : null;
+	}
+	if (kind != ControlKind.Grid || tree.borderColorOf(handle) != null || tree.cornerRadiusOf(handle) > 0.0) {
+		return null;
+	}
+	Rect? span = null;
+	Handle<View> child = tree.firstChildOf(handle);
+	while (tree.isValid(child)) {
+		Rect? part = edgeSpanOf(tree, frame, child);
+		if (part != null && part.width > 0.0 && part.height > 0.0) {
+			span = span == null ? part : unionRect(span, part);
+		}
+		child = tree.nextSiblingOf(child);
+	}
+	return span;
+}
+
+/// The place in the window that the view of `handle` needs so no child reaching under a bar sticks out of it. In UIKit a view outside its
+/// superview gets neither safe-area insets nor touches.
+Rect viewBoxOf(ViewTree tree, LayoutFrame frame, Handle<View> handle, Rect rect) {
+	Rect? span = tree.kindOf(handle) == ControlKind.Grid ? edgeSpanOf(tree, frame, handle) : null;
+	return span != null ? unionRect(rect, span) : rect;
+}
+
+/// Matches `host`'s checked state before dispatching a toggle from a `UISwitch`.
+void syncSwitch(ControlHost host, Handle<View> handle, UIView view) {
+	bool isOn = UISwitch_isOn(view);
+	if (host.tree.isChecked(handle) == isOn) {
+		host.withQuiet(() => {
+			host.tree.setChecked(handle, !isOn);
+		});
+	}
+	host.dispatchToggle(handle);
 }
 
 /// Lets UIKit call `calls` for what a person does with a control of this `kind`.
