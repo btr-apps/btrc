@@ -73,8 +73,8 @@ class WebPage {
 		Element_setScrollTop(elementsOf(selectors)[0], place);
 	}
 
-	/// Presses the button whose text begins with `words`.
-	static void press(string words) {
+	/// Triggers a click on the button whose text begins with `words`, without waiting for the browser's turn.
+	@ui static void click(string words) {
 		for each in elementsOf("button") {
 			if (Element_innerText(each).trim().startsWith(words)) {
 				Element_click(each);
@@ -82,6 +82,12 @@ class WebPage {
 			}
 		}
 		throw StateError(f"the page has no button '{words}'");
+	}
+
+	/// Presses the button whose text begins with `words`, and lets the browser deliver the click to the page.
+	static void press(string words) {
+		WebPage.click(words);
+		Clock.sleepNanos(1);
 	}
 
 	/// Waits until `isSo` gives true, while the page goes on.

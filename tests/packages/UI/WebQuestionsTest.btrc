@@ -24,7 +24,7 @@ Window openedWindow() {
 	QuestionCheck check = QuestionCheck((question) => {
 		window.ask(question);
 	}, (label) => {
-		WebPage.press(label);
+		WebPage.click(label);
 	});
 	while (check.step()) {
 		Clock.sleepMillis(20);

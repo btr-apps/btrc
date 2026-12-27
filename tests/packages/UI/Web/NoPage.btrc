@@ -13,6 +13,7 @@ class WebPage {
 	@ui static Vector<string?> attributes(string _selectors, string _name) { throw TestNeedError(TestNeed.Page); }
 	@ui static (f64, f64) roomAndContent(string _selectors) { throw TestNeedError(TestNeed.Page); }
 	@ui static void scroll(string _selectors, f64 _place) { throw TestNeedError(TestNeed.Page); }
+	@ui static void click(string _words) { throw TestNeedError(TestNeed.Page); }
 	static void press(string _words) { throw TestNeedError(TestNeed.Page); }
 	static void waitUntil(string _what, Function<bool()> _isSo) { throw TestNeedError(TestNeed.Page); }
 }

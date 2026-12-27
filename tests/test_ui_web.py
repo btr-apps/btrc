@@ -169,12 +169,13 @@ void main() {
 }
 """
 
-SONGS = """import Library.Core.Reactive.State;
+SONGS = """import Library.Commands.Commands;
+import Library.Core.Reactive.State;
 import Library.UI.View.{UI, View};
 
 void main() {
 	Vector<View> songs = [];
-	for i in 0..60 {
+	for (i64 i = 0; i < 60; i += 1) {
 		songs.push(UI.label(f"Song {i}"));
 	}
 	State<string> title = State("All Songs");
@@ -470,7 +471,7 @@ class UIWebTest(WindowTest):
         self.assertEqual(browser.errors, [])
 
     def test_a_phone_shows_the_title_in_a_bar_that_gets_lower(self):
-        browser = self.window("All Songs", SONGS)
+        browser = self.window("Songs", SONGS)
         bar = "Math.round(document.querySelector('header.title').getBoundingClientRect().height)"
         self.assertEqual(browser.ask(bar), 0)
         browser.be_phone(390, 700, 2)
@@ -484,6 +485,9 @@ class UIWebTest(WindowTest):
         browser.wait_for(f"{first} < 0")
         self.shows(browser, bar, 44)
         self.shows(browser, "document.querySelector('.scroll').getBoundingClientRect().top", 0)
+        # Let the fling settle before scrolling back to the top, or Chrome's momentum overrides scrollTop.
+        browser.wait_for("(async () => { const list = document.querySelector('.scroll'), place = list.scrollTop; await new Promise((done) => setTimeout(done, 300)); "
+                         "return list.scrollTop === place; })()")
         browser.ask("document.querySelector('.scroll').scrollTop = 0")
         self.shows(browser, bar, tall)
         # A window without a title has no bar.
@@ -750,6 +754,9 @@ class UIWebTest(WindowTest):
         self.press(browser, "Erste")
         self.says(browser, "said: track 0")
         browser.be_phone(390, 700, 2)
+        browser.wait_for("(() => { const bar = document.querySelector('header.title').getBoundingClientRect(), "
+                         "button = document.querySelector('#n0 button').getBoundingClientRect(); "
+                         "return bar.height > 0 && button.top >= bar.bottom && button.height >= 40; })()")
         self.press(browser, "Fragen", "touch")
         self.shows(browser, asks, "Änderungen sichern?")
         self.assertEqual(browser.ask("[...document.querySelectorAll('.answers button')].sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top)"

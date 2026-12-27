@@ -25,7 +25,11 @@ Vector<string> rowsSeen() {
 	Vector<Rect> places = WebPage.places("[role=option]");
 	Vector<string> words = WebPage.texts("[role=option]");
 	Vector<string> shown = WebPage.styles("[role=option]", "visibility");
-	Rect list = WebPage.places(".scroll")[0];
+	Vector<Rect> lists = WebPage.places(".scroll");
+	if (lists.isEmpty) {
+		return [];
+	}
+	Rect list = lists[0];
 	Vector<i64> seen = [];
 	for (i64 i = 0; i < places.length; i += 1) {
 		if (shown[i] == "visible" && places[i].bottom > list.y + 1.0 && places[i].y < list.bottom - 1.0) {
@@ -64,6 +68,9 @@ Vector<string> rowsSeen() {
 	WebPage.scroll(".scroll", 1.0e9);
 	WebPage.waitUntil("the last row", () => rowsSeen().contains(f"Row {size - 1}"));
 	WebPage.scroll(".scroll", 0.0);
-	WebPage.waitUntil("the first row again", () => rowsSeen()[0] == "Row 0");
+	WebPage.waitUntil("the first row again", () => {
+		Vector<string> seen = rowsSeen();
+		return !seen.isEmpty && seen[0] == "Row 0";
+	});
 	Expect.lessThan(WebPage.count("main *"), few * 13 / 10);
 }
