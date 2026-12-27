@@ -10,7 +10,7 @@ module = "Library.UI.Qt"
 os = ["linux"]
 conventions = "qt"
 sdk-header = [
-	"QAccessibilityHints", "QAction", "QApplication", "QCheckBox", "QClipboard", "QComboBox", "QFileDialog", "QGraphicsOpacityEffect",
+	"QAccessibilityHints", "QAction", "QApplication", "QCheckBox", "QClipboard", "QComboBox", "QFileDialog", "QFontDatabase", "QGraphicsOpacityEffect",
 	"QLabel", "QLibraryInfo", "QLineEdit", "QLocale", "QMenu",
 	"QMenuBar", "QMouseEvent", "QPainter", "QPaintEvent", "QProgressBar", "QPushButton", "QScreen", "QScrollArea", "QScrollBar", "QSlider",
 	"QStyle", "QStyleHints", "QToolButton", "QTranslator", "QWindow",
@@ -75,6 +75,7 @@ symbols = [
 	"QColor.QColor(QRgb)", "QColor.setRgba", "QBrush.QBrush(QColor, Qt::BrushStyle)",
 	"QPen.QPen(QBrush, qreal, Qt::PenStyle, Qt::PenCapStyle, Qt::PenJoinStyle)",
 	"QFont.setFamily", "QFont.setPointSizeF", "QFont.pointSizeF", "QFont.setPixelSize", "QFont.pixelSize", "QFont.setWeight",
+	"QFontDatabase.hasFamily", "QFontDatabase.addApplicationFont",
 	"QFontMetrics.QFontMetrics(QFont)", "QFontMetrics.height", "QFontMetrics.leading", "QFontMetrics.fontDpi",
 	"QFontMetrics.horizontalAdvance(QString, int)", "QFontMetrics.boundingRect(QRect, int, QString, int, int *)",
 	"QFontMetrics.elidedText", "QFontMetricsF.QFontMetricsF(QFont)", "QFontMetricsF.horizontalAdvance(QString, int)",
