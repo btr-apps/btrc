@@ -1,0 +1,4 @@
+# A program for the debugger to pause in.
+[package]
+name = "Busy"
+stdlib = ["Library.Core"]

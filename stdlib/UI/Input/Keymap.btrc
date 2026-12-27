@@ -433,7 +433,8 @@ public class Keymap {
 	}
 
 	/// Does what `incoming` is for, and returns what that was. A command that can't run now leaves the key to who comes next.
-	/// With `hasDialog` the window has a dialog open, and no key runs a command of the window, undoes or redoes one.
+	/// With `hasDialog` the window has a dialog open, and no key runs a command of the window, undoes or redoes one. What is
+	/// typed into a field of the dialog can be taken back.
 	public KeyDispatchOutcome press(KeyChord incoming, Commands commands, bool isApple, bool hasDialog = false) {
 		if (incoming.matches(self.escChord, isApple)) {
 			return KeyDispatchOutcome.Cancel;
@@ -449,10 +450,10 @@ public class Keymap {
 			return KeyDispatchOutcome.Command;
 		}
 		if (incoming.matches(self.redoChord, isApple)) {
-			return !hasDialog && commands.redo() ? KeyDispatchOutcome.Redo : KeyDispatchOutcome.Unhandled;
+			return (!hasDialog || commands.isAboutTyping("redo")) && commands.stepFrom(true) ? KeyDispatchOutcome.Redo : KeyDispatchOutcome.Unhandled;
 		}
 		if (incoming.matches(self.undoChord, isApple)) {
-			return !hasDialog && commands.undo() ? KeyDispatchOutcome.Undo : KeyDispatchOutcome.Unhandled;
+			return (!hasDialog || commands.isAboutTyping("undo")) && commands.stepFrom(false) ? KeyDispatchOutcome.Undo : KeyDispatchOutcome.Unhandled;
 		}
 		if (incoming.matches(self.spaceChord, isApple) || incoming.matches(self.returnChord, isApple) || incoming.matches(self.enterChord, isApple)) {
 			return KeyDispatchOutcome.Activate;

@@ -1,0 +1,118 @@
+# Windows' media controls (`Windows.Media`), which `Library.Audio.NowPlaying` uses.
+#
+# declarations.toml is what `btrc-build bind` writes for these classes from Windows' own Windows.Media.winmd, Windows.Foundation.winmd and
+# Windows.Storage.winmd. The classes in btrc that it writes with them are for the thread with the windows, and here a job uses the objects
+# and Windows calls on a thread of its own. So the functions have a binding of their own.
+[package]
+name = "Library.Audio.NowPlaying.Windows"
+stdlib = ["Library.Core", "Library.Interop.WindowsRuntime"]
+
+[[native.libraries]]
+os = ["windows"]
+modules = ["Library.Audio.NowPlaying.Windows.RawFactory"]
+system = "api-ms-win-core-winrt-l1-1-0"
+
+[[native.libraries]]
+os = ["windows"]
+modules = ["Library.Audio.NowPlaying.Windows.RawFactory"]
+system = "shlwapi"
+
+[[native.libraries]]
+os = ["windows"]
+modules = ["Library.Audio.NowPlaying.Windows.RawFactory"]
+system = "shcore"
+
+[[native.bindings]]
+module = "Library.Audio.NowPlaying.Windows.RawFactory"
+os = ["windows"]
+sdk-header = ["windows.h", "inspectable.h", "activation.h", "roapi.h", "objidl.h", "shlwapi.h", "shcore.h"]
+symbols = [
+	"RoGetActivationFactory", "IActivationFactory_ActivateInstance", "CoIncrementMTAUsage", "SHCreateMemStream",
+	"CreateRandomAccessStreamOverStream", "BSOS_DEFAULT",
+]
+
+[native.bindings.resources]
+# "All the threads in the process that have been initialized as free-threaded reside in a single apartment. Therefore, there is no need to
+# marshal between threads" (Microsoft Learn, "Multithreaded Apartments"). Jobs make and use these objects in that apartment.
+IInspectable = { types = ["IInspectable", "IActivationFactory"], prefixes = ["IWinRT_"], send = true }
+HString.module = "Library.Interop.WindowsRuntime.RawText"
+# "You can call CoIncrementMTAUsage from one thread and CoDecrementMTAUsage from another" (Microsoft Learn, "CoDecrementMTAUsage function").
+COMMtaUsage = { types = ["CO_MTA_USAGE_COOKIE"], release = "CoDecrementMTAUsage", closes = false, send = true }
+
+[native.bindings.overrides]
+RoGetActivationFactory = { blocking = "io", parameters = { activatableClassId = "nullable", factory = "out_handle:IInspectable" } }
+IActivationFactory_ActivateInstance = { blocking = "io", parameters = { instance = "out" } }
+CoIncrementMTAUsage = { parameters = { arg0 = "out" } }
+SHCreateMemStream = { parameters = { pInit = "buffer:cbInit" } }
+CreateRandomAccessStreamOverStream = { parameters = { ppv = "out_handle:IInspectable" } }
+
+[[native.bindings]]
+module = "Library.Audio.NowPlaying.Windows.RawControls"
+os = ["windows"]
+declarations = ["declarations.toml"]
+symbols = [
+	"controlsOfPlayer", "commandManagerOfPlayer", "setCommandManagerEnabled", "displayOfControls", "setEnabled", "setPlayEnabled",
+	"setPauseEnabled", "setStopEnabled", "setNextEnabled", "setPreviousEnabled", "setPlaybackStatus", "addKeyHandler",
+	"removeKeyHandler", "addPlaceHandler", "removePlaceHandler", "updateTimeline", "setEndTime", "setMaxSeekTime", "setPosition",
+	"keyOfEvent", "placeOfEvent", "clearDisplay", "setDisplayType", "musicOfDisplay", "setThumbnail", "updateDisplay", "setTitle",
+	"setArtist", "setAlbumTitle", "pictureFromStream", "asPlayer2", "asPlayer3", "asCommandManager", "asControls", "asControls2",
+	"asTimeline", "asKeyEvent", "asPlaceEvent", "asDisplay", "asMusic", "asMusic2", "asPicture", "asPictures",
+]
+
+[native.bindings.resources]
+IInspectable.module = "Library.Audio.NowPlaying.Windows.RawFactory"
+HString.module = "Library.Interop.WindowsRuntime.RawText"
+
+[native.bindings.overrides]
+controlsOfPlayer.of = "IWinRT_Windows_Media_Playback_IMediaPlayer2_get_SystemMediaTransportControls"
+commandManagerOfPlayer.of = "IWinRT_Windows_Media_Playback_IMediaPlayer3_get_CommandManager"
+setCommandManagerEnabled.of = "IWinRT_Windows_Media_Playback_IMediaPlaybackCommandManager_put_IsEnabled"
+displayOfControls.of = "IWinRT_Windows_Media_ISystemMediaTransportControls_get_DisplayUpdater"
+setEnabled.of = "IWinRT_Windows_Media_ISystemMediaTransportControls_put_IsEnabled"
+setPlayEnabled.of = "IWinRT_Windows_Media_ISystemMediaTransportControls_put_IsPlayEnabled"
+setPauseEnabled.of = "IWinRT_Windows_Media_ISystemMediaTransportControls_put_IsPauseEnabled"
+setStopEnabled.of = "IWinRT_Windows_Media_ISystemMediaTransportControls_put_IsStopEnabled"
+setNextEnabled.of = "IWinRT_Windows_Media_ISystemMediaTransportControls_put_IsNextEnabled"
+setPreviousEnabled.of = "IWinRT_Windows_Media_ISystemMediaTransportControls_put_IsPreviousEnabled"
+setPlaybackStatus.of = "IWinRT_Windows_Media_ISystemMediaTransportControls_put_PlaybackStatus"
+addKeyHandler.of = "IWinRT_Windows_Media_ISystemMediaTransportControls_add_ButtonPressed"
+removeKeyHandler.of = "IWinRT_Windows_Media_ISystemMediaTransportControls_remove_ButtonPressed"
+addPlaceHandler.of = "IWinRT_Windows_Media_ISystemMediaTransportControls2_add_PlaybackPositionChangeRequested"
+removePlaceHandler.of = "IWinRT_Windows_Media_ISystemMediaTransportControls2_remove_PlaybackPositionChangeRequested"
+updateTimeline.of = "IWinRT_Windows_Media_ISystemMediaTransportControls2_UpdateTimelineProperties"
+setEndTime.of = "IWinRT_Windows_Media_ISystemMediaTransportControlsTimelineProperties_put_EndTime"
+setMaxSeekTime.of = "IWinRT_Windows_Media_ISystemMediaTransportControlsTimelineProperties_put_MaxSeekTime"
+setPosition.of = "IWinRT_Windows_Media_ISystemMediaTransportControlsTimelineProperties_put_Position"
+keyOfEvent.of = "IWinRT_Windows_Media_ISystemMediaTransportControlsButtonPressedEventArgs_get_Button"
+placeOfEvent.of = "IWinRT_Windows_Media_IPlaybackPositionChangeRequestedEventArgs_get_RequestedPlaybackPosition"
+clearDisplay.of = "IWinRT_Windows_Media_ISystemMediaTransportControlsDisplayUpdater_ClearAll"
+setDisplayType.of = "IWinRT_Windows_Media_ISystemMediaTransportControlsDisplayUpdater_put_Type"
+musicOfDisplay.of = "IWinRT_Windows_Media_ISystemMediaTransportControlsDisplayUpdater_get_MusicProperties"
+setThumbnail.of = "IWinRT_Windows_Media_ISystemMediaTransportControlsDisplayUpdater_put_Thumbnail"
+updateDisplay.of = "IWinRT_Windows_Media_ISystemMediaTransportControlsDisplayUpdater_Update"
+setTitle.of = "IWinRT_Windows_Media_IMusicDisplayProperties_put_Title"
+setArtist.of = "IWinRT_Windows_Media_IMusicDisplayProperties_put_Artist"
+setAlbumTitle.of = "IWinRT_Windows_Media_IMusicDisplayProperties2_put_AlbumTitle"
+pictureFromStream.of = "IWinRT_Windows_Storage_Streams_IRandomAccessStreamReferenceStatics_CreateFromStream"
+asPlayer2 = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Windows_Media_Playback_IMediaPlayer2", result = "out_handle:IInspectable" } }
+asPlayer3 = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Windows_Media_Playback_IMediaPlayer3", result = "out_handle:IInspectable" } }
+asCommandManager = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Windows_Media_Playback_IMediaPlaybackCommandManager", result = "out_handle:IInspectable" } }
+asControls = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Windows_Media_ISystemMediaTransportControls", result = "out_handle:IInspectable" } }
+asControls2 = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Windows_Media_ISystemMediaTransportControls2", result = "out_handle:IInspectable" } }
+asTimeline = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Windows_Media_ISystemMediaTransportControlsTimelineProperties", result = "out_handle:IInspectable" } }
+asKeyEvent = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Windows_Media_ISystemMediaTransportControlsButtonPressedEventArgs", result = "out_handle:IInspectable" } }
+asPlaceEvent = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Windows_Media_IPlaybackPositionChangeRequestedEventArgs", result = "out_handle:IInspectable" } }
+asDisplay = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Windows_Media_ISystemMediaTransportControlsDisplayUpdater", result = "out_handle:IInspectable" } }
+asMusic = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Windows_Media_IMusicDisplayProperties", result = "out_handle:IInspectable" } }
+asMusic2 = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Windows_Media_IMusicDisplayProperties2", result = "out_handle:IInspectable" } }
+asPicture = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Windows_Storage_Streams_IRandomAccessStreamReference", result = "out_handle:IInspectable" } }
+asPictures = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Windows_Storage_Streams_IRandomAccessStreamReferenceStatics", result = "out_handle:IInspectable" } }
+
+[[native.bindings.com-sinks]]
+name = "MediaKeySink"
+thread = "worker"
+handle-pattern = '^WinRT_ObjectObjectHandler\s*\*$'
+handle-c-type = "WinRT_ObjectObjectHandler *"
+# IAgileObject, for any thread may call it, and the handlers of ButtonPressed and of PlaybackPositionChangeRequested.
+iids = ["94ea2b94-e9cc-49e0-c0ff-ee64ca8f5b90", "0557e996-7b23-5bae-aa81-ea0d671143a4", "44e34f15-bdc0-50a7-ace4-39e91fb753f1"]
+methods = [{ name = "invoke", c-result = "HRESULT", result = "i32", closed-value = "0", params = [{ name = "value0", role = "handle", handle = "IInspectable", c-type = "void *" }, { name = "value1", role = "handle", handle = "IInspectable", c-type = "void *" }] }]

@@ -89,6 +89,7 @@ os = ["macos", "ios", "ipados", "linux", "android", "windows"]
 modules = [
 	"ChannelStream.btrc",
 	"ConnectRace.btrc",
+	"SocketWatch.btrc",
 	"TCP.btrc",
 	"UDP.btrc",
 	"DNS.btrc",

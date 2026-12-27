@@ -144,3 +144,7 @@ i64 itemOfAListByLength(Vector<i64> v) {
 	Vector<i64> w = [twice(0 - v.length), 2]; // 27: error E0142: argument isn't proven >= 0
 	return w[0];
 }
+
+i64 defaultValueOutsideRange(@range(min = 1) i64 a = 0) { // 54: error E0142: value isn't proven >= 1
+	return a;
+}

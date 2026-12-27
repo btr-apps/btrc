@@ -52,6 +52,8 @@ class AndroidNowPlaying implements IPlayingPlace {
 		} catch (IError neverComes) {}
 	}
 
+	public i64 repeatAfter { get => 0; }
+
 	public void show(TrackFacts track, TrackFacts? before, @exclusive MemoryRange<u8>? cover, MainSender<PlayingWish> wishes) {
 		if (self.keys == null) {
 			AndroidKeys keys = AndroidKeys(wishes);

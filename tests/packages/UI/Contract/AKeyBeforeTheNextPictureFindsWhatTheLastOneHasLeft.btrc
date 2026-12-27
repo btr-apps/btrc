@@ -161,9 +161,13 @@ void tryApp(bool? packed, bool hasMore, bool hasTwo = false) {
 /// A command whose keys the system keeps has none. The package and `UI.run` have to say the same of more windows.
 @test void keysThatTheSystemKeepsAndAnAppThatItsPackageKnows() {
 	Test.prints([
-		"window.new has ''", "tab.close has ''", "song.save has 'Primary+S'", "window.new has ''", "tab.close has ''",
-		"song.save has 'Primary+S'", "tab.close has ''", "song.save has 'Primary+S'", "two windows", "tab.close has ''",
-		"song.save has 'Primary+S'",
+		"window.new has ''", "tab.close has ''", "song.save has 'Primary+S'", "edit.cut has 'Primary+X'",
+		"edit.copy has 'Primary+C'", "edit.paste has 'Primary+V'", "edit.selectAll has 'Primary+A'", "window.new has ''",
+		"tab.close has ''", "song.save has 'Primary+S'", "edit.cut has 'Primary+X'", "edit.copy has 'Primary+C'",
+		"edit.paste has 'Primary+V'", "edit.selectAll has 'Primary+A'", "tab.close has ''", "song.save has 'Primary+S'",
+		"edit.cut has 'Primary+X'", "edit.copy has 'Primary+C'", "edit.paste has 'Primary+V'", "edit.selectAll has 'Primary+A'",
+		"two windows", "tab.close has ''", "song.save has 'Primary+S'", "edit.cut has 'Primary+X'", "edit.copy has 'Primary+C'",
+		"edit.paste has 'Primary+V'", "edit.selectAll has 'Primary+A'",
 		"btrc.toml says `many-windows = true` under [app], but the app has one window, and UI.run got no `newWindow`",
 		"the app can have more than one window, but btrc.toml doesn't say `many-windows = true` under [app]",
 		"the app can have more than one window, but btrc.toml doesn't say `many-windows = true` under [app]",

@@ -226,10 +226,76 @@ void main() {
 }
 """.replace("PROPS", " ".join(f'if ((told & {name}) == 0) {{ Console.print("{name} isn\'t told"); }}' for name in PROPERTIES))
 
+# What a backend hears of a field in a form, which is the only one that has its lines from its row.
+FIELDS = RENEWED[:RENEWED.index("void main()")].replace("import Library.UI.Tree.{ControlHost, Session, ViewTree};", "import Library.UI.Tree.{ControlHost, Session, TextParts, ViewTree};") + """
+string heard(Told backend, UISession session, View field) {
+	u64 told = backend.told[field.handle] || 0;
+	TextAlign? align = textAlignOf(session.tree, field.handle);
+	string place = align == null ? "the system's" : align == TextAlign.End ? "end" : "start";
+	backend.told.clear();
+	return f"{(told & PROP_BIT_TEXT_ALIGN) != 0 ? "told" : "not told"}: {place}";
+}
+
+void main() {
+	Told backend = Told();
+	UISession session = UISession.withBackend(backend, 480.0, 200.0, 60.0);
+	try {
+		State<string> text = State("Berlin");
+		View field = UI.textField(text, "City").labeled("City");
+		UI.window("Fields", 480.0, 200.0).body(UI.form([UI.section("Place", [field])])).mount(session.host);
+		Vector<f64> widths = [480.0, 130.0, 131.0, 480.0];
+		for width in widths {
+			session.dispatchEvent(UISyntheticEvent.Resize(width, 200.0));
+			session.sync();
+			Console.print(f"{width} {heard(backend, session, field)}");
+		}
+	} finally { session.close(); }
+}
+"""
+
 WINDOWS = WINDOWS.replace("TOLD", RENEWED[RENEWED.index("class Told"):RENEWED.index("void main()")])
+
+# A phone that can have more windows only while it's unfolded.
+FOLDED = WINDOWS[:WINDOWS.index("struct Kept")].replace(
+    "public bool hasManyWindows { get => true; }", "public bool isOpen = false;\n\tpublic bool hasManyWindows { get => self.isOpen; }") + """
+void main() {
+	Quiet system = Quiet(null);
+	useApplication(system);
+	Commands? app = null;
+	system.person = (quiet) => {
+		UISession? session = quiet.backends[0].session;
+		Commands? commands = app;
+		if (session == null || commands == null) { return; }
+		for isOpen in [false, true, true, false, true] {
+			quiet.isOpen = isOpen;
+			i64 before = commands.listRevision;
+			session.windowsMayHaveChanged();
+			Console.print(f"{isOpen}: {string.join(commands.all().map<string>((each) => f"{each.name} {each.shortcut}"), ", ")}, changed {commands.listRevision - before}");
+		}
+	};
+	UI.run((commands) => {
+		app = commands;
+		commands.action("song.save", "Save", () => {}, shortcut = "Primary+S", menu = "File");
+		return [UI.window("Songs", 300, 300).body(UI.label("songs"))];
+	}, newWindow = (_commands) => UI.window("More", 300, 300));
+}
+"""
 
 
 class Contract(test_stdlib_ui.UiProgram):
+    def test_new_window_comes_and_goes_with_what_the_system_can_do(self):
+        """It's always the first command, and nothing changes when the answer is the same."""
+        edit = "edit.cut Primary+X, edit.copy Primary+C, edit.paste Primary+V, edit.selectAll Primary+A"
+        less, more = f"song.save Primary+S, {edit}", f"window.new Primary+N, song.save Primary+S, {edit}"
+        lines = self._run_ui_prog(FOLDED)
+        self.assertEqual([each.rpartition(", changed ")[0] for each in lines], [
+            f"false: {less}", f"true: {more}", f"true: {more}", f"false: {less}", f"true: {more}"])
+        self.assertEqual([each.endswith(" 0") for each in lines], [True, False, True, False, False])
+
+    def test_a_backend_hears_where_the_text_of_a_field_in_a_form_lies(self):
+        """At its start, and whenever its row changes between beside and below, but not for each new width."""
+        self.assertEqual(self._run_ui_prog(FIELDS), ["480 told: end", "130 told: start", "131 not told: start", "480 told: end"])
+
     def test_a_view_that_is_made_again_gets_every_property(self):
         """The names come from the list of properties itself, so a new one is in the test at once. A label has its padding around it."""
         self.assertGreater(len(PROPERTIES), 28)

@@ -30,6 +30,7 @@ class Families implements ITextMeasurer {
 	@ui public f64 textScale { get => 1.0; }
 	@ui public Size sizeOfControl(ViewTree tree, Handle<View> control) { return desktopControlSize(tree, control, (text, font) => drawnAs(text, font)); }
 	@ui public TextExtent measure(Handle<View> _label, string text, TextFont font) { return drawnAs(text, font); }
+	@ui public f64? baselineOf(ViewTree _tree, Handle<View> _control, f64 _height) { return null; }
 	@ui public i64 countLines(Handle<View> _label, string text, TextFont font, f64 width) {
 		return countTextLines(text, i64(width / drawnAs("a", font).width + 0.001));
 	}

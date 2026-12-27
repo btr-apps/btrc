@@ -150,6 +150,7 @@ Image slopes(PixelFormat format) {
 }
 
 @test(timeoutMs = 60000) void tiffsAreWrittenWholeFromRows() {
+	Test.needs(TestNeed.Folders);
 	TestDir folder = TestDir.create();
 	try {
 		for format in [PixelFormat.RGBA8, PixelFormat.RGB8, PixelFormat.Gray8, PixelFormat.RGBA16, PixelFormat.RGBA16F, PixelFormat.RGBA32F, PixelFormat.R32F] {

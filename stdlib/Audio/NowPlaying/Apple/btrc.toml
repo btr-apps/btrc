@@ -8,11 +8,21 @@ os = ["macos", "ios", "ipados"]
 modules = ["Library.Audio.NowPlaying.Apple.RawMediaPlayer"]
 framework = "MediaPlayer"
 
+[[native.libraries]]
+os = ["macos"]
+modules = ["Library.Audio.NowPlaying.Apple.RawPicture"]
+framework = "AppKit"
+
+[[native.libraries]]
+os = ["ios", "ipados"]
+modules = ["Library.Audio.NowPlaying.Apple.RawPicture"]
+framework = "UIKit"
+
 [[native.bindings]]
 module = "Library.Audio.NowPlaying.Apple.RawMediaPlayer"
 os = ["macos", "ios", "ipados"]
 sdk-header = [
-	"CoreFoundation/CFBase.h", "Foundation/NSObject.h", "Foundation/NSString.h", "Foundation/NSValue.h", "Foundation/NSDictionary.h",
+	"CoreFoundation/CFBase.h", "CoreGraphics/CGGeometry.h", "Foundation/NSObject.h", "Foundation/NSString.h", "Foundation/NSValue.h", "Foundation/NSDictionary.h",
 	"MediaPlayer/MPMediaItem.h", "MediaPlayer/MPNowPlayingInfoCenter.h", "MediaPlayer/MPRemoteCommand.h",
 	"MediaPlayer/MPRemoteCommandEvent.h", "MediaPlayer/MPRemoteCommandCenter.h",
 ]
@@ -23,6 +33,7 @@ symbols = [
 	"MPNowPlayingPlaybackStatePlaying", "MPNowPlayingPlaybackStatePaused", "MPNowPlayingPlaybackStateStopped",
 	"MPNowPlayingInfoPropertyElapsedPlaybackTime", "MPNowPlayingInfoPropertyPlaybackRate", "MPNowPlayingInfoPropertyIsLiveStream",
 	"MPMediaItemPropertyTitle", "MPMediaItemPropertyArtist", "MPMediaItemPropertyAlbumTitle", "MPMediaItemPropertyPlaybackDuration",
+	"MPMediaItemPropertyArtwork", "MPMediaItemArtwork.alloc", "MPMediaItemArtwork.initWithBoundsSize:requestHandler:",
 	"MPRemoteCommandCenter.sharedCommandCenter", "MPRemoteCommandCenter.playCommand", "MPRemoteCommandCenter.pauseCommand",
 	"MPRemoteCommandCenter.togglePlayPauseCommand", "MPRemoteCommandCenter.stopCommand", "MPRemoteCommandCenter.nextTrackCommand",
 	"MPRemoteCommandCenter.previousTrackCommand", "MPRemoteCommandCenter.changePlaybackPositionCommand",
@@ -33,11 +44,12 @@ symbols = [
 [native.bindings.resources]
 MediaRef = { types = [
 	"id", "MPNowPlayingInfoCenter", "MPRemoteCommandCenter", "MPRemoteCommand", "MPChangePlaybackPositionCommand",
-	"MPRemoteCommandEvent", "MPChangePlaybackPositionCommandEvent",
+	"MPRemoteCommandEvent", "MPChangePlaybackPositionCommandEvent", "MPMediaItemArtwork",
 ], prefixes = ["NS", "UI"], retain = "CFRetain", release = "CFRelease", send = true }
 
 [native.bindings.overrides]
 "NSMutableDictionary.setObject:forKeyedSubscript:" = { parameters = { obj = "nullable_handle:MediaRef", key = "handle:MediaRef" } }
+"MPMediaItemArtwork.initWithBoundsSize:requestHandler:" = { parameters = { requestHandler = "callback_fn:CoverBlock" } }
 "MPRemoteCommand.addTargetWithHandler:" = { parameters = { handler = "callback_fn:MediaKeyBlock" } }
 "MPRemoteCommand.removeTarget:" = { parameters = { target = "nullable_handle:MediaRef" } }
 
@@ -50,3 +62,31 @@ c-result = "long"
 result = "i64"
 closed-value = "200"
 params = [{ name = "event", c-type = "id", role = "handle", handle = "MediaRef" }]
+
+# The system asks for a picture on any thread.
+[[native.bindings.callbacks]]
+name = "CoverBlock"
+thread = "worker"
+mode = "objcBlock"
+c-result = "id"
+result = "nullable_handle:MediaRef"
+params = [{ name = "size", c-type = "CGSize" }]
+
+# A picture is another class on a Mac than on a phone.
+[[native.bindings]]
+module = "Library.Audio.NowPlaying.Apple.RawPicture"
+os = ["macos"]
+sdk-header = ["CoreGraphics/CGGeometry.h", "Foundation/NSObject.h", "Foundation/NSData.h", "AppKit/NSImage.h"]
+symbols = ["NSData.dataWithBytes:length:", "NSImage.alloc", "NSImage.initWithData:", "NSImage.size"]
+
+[native.bindings.resources]
+MediaRef = { module = "Library.Audio.NowPlaying.Apple.RawMediaPlayer" }
+
+[[native.bindings]]
+module = "Library.Audio.NowPlaying.Apple.RawPicture"
+os = ["ios", "ipados"]
+sdk-header = ["CoreGraphics/CGGeometry.h", "Foundation/NSObject.h", "Foundation/NSData.h", "UIKit/UIImage.h"]
+symbols = ["NSData.dataWithBytes:length:", "UIImage.imageWithData:", "UIImage.size"]
+
+[native.bindings.resources]
+MediaRef = { module = "Library.Audio.NowPlaying.Apple.RawMediaPlayer" }

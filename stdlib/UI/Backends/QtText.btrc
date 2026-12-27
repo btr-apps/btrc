@@ -110,6 +110,11 @@ class QtTextMeasurer implements ITextMeasurer {
 		return TextExtent(Math.ceil(widest), lines.length, set.font.height, set.font.leading);
 	}
 
+	/// Not said yet, so the views of a row are in its middle.
+	@ui public f64? baselineOf(ViewTree _tree, Handle<View> _control, f64 _height) {
+		return null;
+	}
+
 	@ui public i64 countLines(Handle<View> label, string text, TextFont font, f64 width) {
 		QtSetText known = self.texts[label] || self.set(label, text, font);
 		if (known.width == width) {

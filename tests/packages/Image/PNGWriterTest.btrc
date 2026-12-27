@@ -4,7 +4,7 @@ import Library.Core.Bytes.ByteWriter;
 import Library.Core.Concurrency.{Atomic, Progress};
 import Library.Image.{Image, PixelFormat, PNGCodec};
 import Library.System.File;
-import Library.Testing.{Expect, TestRunner};
+import Library.Testing.{Expect, Test, TestRunner};
 import ImageTests.{MadeBytes, MadePNG};
 
 /// How many bytes a pixel has.
@@ -67,12 +67,14 @@ Vector<i64> written(i64 width, i64 height, PixelFormat format) {
 
 /// A row of 1,023 pixels has 1,024 bytes in the file, so a part has 1,024 rows, and 32 rows are the window of Deflate.
 @test(timeoutMs = 60000) void heightsAroundThoseOfTheParts() {
+	Test.needs(TestNeed.Folders);
 	for height in [i64(1), 31, 32, 33, 1023, 1024, 1025, 1055, 1056, 1057, 2047, 2048, 2049] {
 		Expect.equal(written(1023, height, PixelFormat.Gray8).length, (height + 1023) / 1024, f"parts of {height} rows");
 	}
 }
 
 @test(timeoutMs = 60000) void everyFormatAndRowsLongerThanTheWindow() {
+	Test.needs(TestNeed.Folders);
 	written(700, 800, PixelFormat.RGB8);
 	written(640, 900, PixelFormat.RGBA8);
 	written(300, 900, PixelFormat.RGBA16);

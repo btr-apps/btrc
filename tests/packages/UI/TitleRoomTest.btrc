@@ -1,0 +1,77 @@
+//! The content of a window begins below its title, and a dialog and a sheet lie over the title and keep off the bars of the system only.
+
+import Library.Commands.{Command, Commands};
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.State;
+import Library.Geometry.{Point, Rect};
+import Library.Image.Color;
+import Library.Testing.Test;
+import Library.UI.Backends.UIBackend;
+import Library.UI.ControlCatalog;
+import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
+import Library.UI.Theme;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.{Session, ViewTree};
+import Library.UI.View.{UI, View, Window};
+
+/// A phone backend whose popovers are sheets below 600 points.
+class Phone implements IUIBackend {
+	public Phone() {}
+	public UIBackendKind backendKind { get => UIBackendKind.Drawn; }
+	public ITextMeasurer texts { get => DrawnTextMeasurer(); }
+	public void attachSession(UISession? _session) {}
+	@noThrow public void askForFrame() {}
+	public void showWindow() {}
+	public void closeWindow() {}
+	public void createNativeNode(Handle<View> _handle, ControlKind _kind) {}
+	public void destroyNativeNode(Handle<View> _handle) {}
+	public void attachChild(Handle<View> _parent, Handle<View> _child) {}
+	public void detachChild(Handle<View> _parent, Handle<View> _child) {}
+	public void setMenu(Handle<View> _handle, @ui Function<Vector<Command>(Point?)>? _shown, Commands _commands) {}
+	public void updateProps(ViewTree _tree, Handle<View> _handle, u64 _dirtyMask) {}
+	public void beginBatchArrange() {}
+	public void arrangeNode(Handle<View> _handle, f64 _x, f64 _y, f64 _width, f64 _height) {}
+	public void endBatchArrange() {}
+	public void shiftNode(Handle<View> _handle, f64 _x, f64 _y) {}
+	public void setThemeMode(ThemeMode _mode) {}
+	public Color colorOf(Ink ink) { return themeColor(ThemeMode.Dark, ink); }
+	public FormLook formLook { get => desktopFormLook(); }
+	public ViewLook viewLook { get => ViewLook(sheetsBelow = 600.0); }
+	public bool reducesMotion { get => false; }
+	public bool hasHighContrast { get => false; }
+	public void useTheme(Theme? _theme) {}
+	public void resizeSurface(f64 _width, f64 _height) {}
+	public void setBackingScale(f64 _scale) {}
+}
+
+Rect placeIn(UISession session, Handle<View> node) {
+	return session.host.layout.frame.rectOf(session.tree, node) || Rect();
+}
+
+/// Where the content begins, where the middle of the dialog is, and where the sheet begins and ends.
+void tell(UISession session, View content, View question, View sheet) {
+	session.sync();
+	Rect dialog = placeIn(session, session.tree.firstChildOf(question.handle));
+	Rect low = placeIn(session, sheet.handle);
+	Console.print(f"content {placeIn(session, content.handle).y}, dialog {dialog.y + dialog.height / 2.0}, sheet {low.y} to {low.bottom}");
+}
+
+@test void onlyTheContentLeavesTheTitleFree() {
+	Test.prints(["content 102, dialog 360, sheet 50 to 670", "content 102, dialog 386, sheet 102 to 670", "content 0, dialog 350, sheet 0 to 700"]);
+	UISession session = UISession.withBackend(Phone(), 400.0, 700.0, 120.0);
+	try {
+		View content = UI.label("Songs");
+		View question = UI.dialog(UI.label("Export").width(200.0), State(true));
+		View sheet = UI.popover(UI.label("All songs").height(1000.0), State(true));
+		UI.window("Songs", 400, 700).body(UI.layers([content, question, sheet])).mount(session.host);
+		session.followWindow(Size(400.0, 700.0), null, null, Insets(0.0, 50.0, 0.0, 30.0), 52.0);
+		tell(session, content, question, sheet);
+		// The bars of the system take what the title had.
+		session.followWindow(Size(400.0, 700.0), null, null, Insets(0.0, 102.0, 0.0, 30.0));
+		tell(session, content, question, sheet);
+		session.followWindow(Size(400.0, 700.0), null, null);
+		tell(session, content, question, sheet);
+	} finally {
+		session.close();
+	}
+}

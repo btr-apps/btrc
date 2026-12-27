@@ -1,0 +1,48 @@
+//! CommandIndexes: the lists that follow the commands of a program, such as the keyboard shortcuts of a window.
+
+import Library.Commands.{Command, Commands, RegisteredCommand};
+
+struct IndexRef {
+	@weak ICommandIndex? index;
+}
+
+/// All of them. None is kept by this: it ends with its owner.
+class CommandIndexes {
+	private const Vector<IndexRef> all = [];
+
+	CommandIndexes() {}
+
+	/// Fills `index` now, and from now on when the commands change.
+	void keep(ICommandIndex index, Map<string, RegisteredCommand> registered) {
+		CommandIndexes.fill(index, registered);
+		for (i64 i = 0; i < self.all.length; i += 1) {
+			if (self.all[i].index == null) {
+				self.all[i] = IndexRef(index);
+				return;
+			}
+		}
+		self.all.push(IndexRef(index));
+	}
+
+	/// Brings them up to date: with `appended`, which is the last command now, or with all when that is null.
+	void show(Map<string, RegisteredCommand> registered, Command? appended) {
+		for entry in self.all {
+			ICommandIndex? index = entry.index;
+			if (index == null) {
+				continue;
+			}
+			if (appended != null) {
+				index.add(appended);
+			} else {
+				CommandIndexes.fill(index, registered);
+			}
+		}
+	}
+
+	private static void fill(ICommandIndex index, Map<string, RegisteredCommand> registered) {
+		index.clear();
+		for (i64 i = 0; i < registered.length; i += 1) {
+			index.add(registered.valueAt(i).command);
+		}
+	}
+}

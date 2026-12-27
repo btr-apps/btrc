@@ -3,7 +3,7 @@
 import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
 import Library.System.Env;
-import Library.UI.Backends.{AppKitControls, AppKitInput, AppKitLook, AppKitWake};
+import Library.UI.Backends.{AppKitControls, AppKitDrags, AppKitInput, AppKitLook, AppKitWake};
 import Library.UI.FrameBuffer;
 import Library.UI.RawAppKit;
 import Library.UI.ThemeCatalog;
@@ -56,6 +56,8 @@ public class AppKitWindow {
 	private bool bgMode;
 	private UIWindowEvents? events = null;
 	private UIAppearanceWatch? watch = null;
+	/// What is dragged over it, or out of it.
+	AppKitDrags? drags { get; private set; } = null;
 	public bool isClosed { get; private set; } = false;
 
 	private AppKitWindow(NSView window, @closes HostViewController controller, NSView rootView, bool backgroundMode) {
@@ -83,6 +85,7 @@ public class AppKitWindow {
 			if (w != null) {
 				NSAppearanceCustomization_setAppearance(w, appearanceFor(theme));
 				NSWindow_setTitle(w, makeAppKitString(title));
+				NSWindow_setAcceptsMouseMovedEvents(w, true);
 				NSWindow_orderOut(w, null);
 			}
 		} catch (IError err) {
@@ -155,12 +158,13 @@ public class AppKitWindow {
 
 	/// Calls `changed` when the window has another size, or its display another scale or rate, `scrolled` when one of the views of
 	/// `watchScrolls` has scrolled, `recolored` when macOS has another appearance or other colors, and `activated` when the window has got
-	/// the keys or lost them. Null ends that.
-	void follow(@ui Function<void()>? changed, @ui Function<void()>? scrolled = null, @ui Function<void()>? recolored = null, @ui Function<void(bool)>? activated = null) {
+	/// the keys or lost them. Null ends that. `drags` gets what a person drags over the window.
+	void follow(@ui Function<void()>? changed, @ui Function<void()>? scrolled = null, @ui Function<void()>? recolored = null, @ui Function<void(bool)>? activated = null, AppKitDrags? drags = null) {
 		UIWindowEvents? before = self.events;
 		self.events = null;
 		self.watch?.close();
 		self.watch = null;
+		self.drags = drags;
 		NSView? w = self.win;
 		if (before != null) {
 			try {
@@ -205,9 +209,12 @@ public class AppKitWindow {
 			if (activated != null) {
 				quietly(() => activated(false));
 			}
-		});
+		}, (drag) => drags != null ? drags.over(drag) : 0, (drag) => drags != null ? drags.over(drag) : 0, (u64 _drag) => {
+			drags?.leave();
+		}, (drag) => drags != null && drags.drop(drag));
 		self.events = events;
 		NSWindow_setDelegate(w, events);
+		AppKitDrags.register(w);
 		NSNotificationCenter_addObserver_selector_name_object(NSNotificationCenter_defaultCenter(), events, sel_registerName("onDisplaysSet:"), NSApplicationDidChangeScreenParametersNotification(), null);
 		NSNotificationCenter_addObserver_selector_name_object(NSNotificationCenter_defaultCenter(), events, sel_registerName("onLookSet:"), NSSystemColorsDidChangeNotification(), null);
 		NSNotificationCenter_addObserver_selector_name_object(NSNotificationCenter_defaultCenter(), events, sel_registerName("onLookSet:"), NSPreferredScrollerStyleDidChangeNotification(), null);
@@ -245,10 +252,21 @@ public class AppKitWindow {
 
 	/// Where `event` was, from the top left corner of the window's content.
 	Point pointOf(NSEvent event) {
+		return self.placeOf(NSEvent_locationInWindow(event));
+	}
+
+	/// `at` from the top left of the content, for a point that AppKit counts from the bottom left of the window.
+	Point placeOf(CGPoint at) {
 		NSView? root = self.rootView;
-		CGPoint at = NSEvent_locationInWindow(event);
 		CGPoint place = root != null ? NSView_convertPoint_fromView(root, at, null) : at;
 		return Point(place.x, place.y);
+	}
+
+	/// Whether the pointer was over the content of the window during `event`.
+	bool isOnContent(NSEvent event) {
+		Point at = self.pointOf(event);
+		Size size = self.contentSize;
+		return Rect(0.0, 0.0, size.width, size.height).contains(at);
 	}
 
 	/// The point of the window that is clicked now, or null when no click in the window is handled.
@@ -265,12 +283,19 @@ public class AppKitWindow {
 		}
 	}
 
-	/// The editor that AppKit puts into the field in which a person types, or null while there is no such field.
+	/// What takes the keys while a person types: the editor that AppKit puts into a field of one line, or the text view of a field of several.
+	/// Null while there is no such field.
 	NSView? editor {
 		get {
 			NSView? w = self.win;
 			NSView? shared = w != null ? NSWindow_fieldEditor_forObject(w, false, null) : null;
-			return shared != null && NSText_delegate(shared) != null ? shared : null;
+			if (shared != null && NSText_delegate(shared) != null) {
+				return shared;
+			}
+			// A field for a password has an editor of its own.
+			NSView? first = w != null ? NSWindow_firstResponder(w) : null;
+			ObjcClass? texts = objc_lookUpClass("NSText");
+			return first != null && texts != null && NSView_isKindOfClass(first, texts) ? first : null;
 		}
 	}
 

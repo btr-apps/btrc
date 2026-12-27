@@ -147,8 +147,8 @@ public class IndexError extends Error {
 public class OutOfMemory extends Error {
 	public i64 requested;
 
-	public OutOfMemory(i64 requested = 0) {
-		super("out of memory");
+	public OutOfMemory(i64 requested = 0, string text = "out of memory") {
+		super(text);
 		self.requested = requested;
 	}
 }

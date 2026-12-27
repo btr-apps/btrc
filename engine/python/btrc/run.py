@@ -75,8 +75,7 @@ class Run:
             self.target_name = joined(self.target.name, self.inputs.processor)
             choice = str(self.language.surfaces["host"].all("surface")[0].named["compilerChoice"])
             self.watched[choice] = stamp_of(choice)  # `cc` can be a program that runs what this link leads to
-            # What a patch is for has read the headers already.
-            self.flags = self.target.flags_for("live" if self.profile == "patch" else self.profile)
+            self.flags = self.target.chosen(self.profile)[0]
             if self.flags is None:
                 raise BuildError("E0004", f"target '{self.target.name}' has no profile '{self.profile}'")
             if self.inputs.processor and self.inputs.processor not in self.target.processors:
@@ -160,8 +159,7 @@ class Run:
         """What the profile changes in the C that a check writes: whether that says which line of the source it's from,
         and which templates it has instead of the usual ones."""
         target, lines = self.target, {self.profile or "default", "*"} & self.target.line_profiles
-        return (bool(target.line_template and lines),
-                f"profile_{self.profile}" if self.profile in target.profile_templates else "")
+        return bool(target.line_template and lines), target.chosen(self.profile)[1]
 
     # Before and after the queries
 

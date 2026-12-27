@@ -46,7 +46,7 @@ void takeCorner(ControlHost host, Handle<View> node, Corner? corner) {
 void takeAgain(ControlHost host) {
 	for (i64 slot = 0; slot < host.tree.slotCapacity; slot += 1) {
 		Handle<View> node = host.tree.storage.slotHandles[slot];
-		u32 parts = node.isNone ? 0 : host.tree.storage.flags[slot] & NODE_FLAG_LOOK;
+		u64 parts = node.isNone ? 0 : host.tree.storage.flags[slot] & NODE_FLAG_LOOK;
 		if (parts != 0) {
 			take(host, node, parts);
 		}
@@ -69,7 +69,7 @@ void showSheets(ControlHost host, f64 width) {
 }
 
 /// Gives `node` the parts of the look that `parts` names, and remembers them.
-void take(ControlHost host, Handle<View> node, u32 parts) {
+void take(ControlHost host, Handle<View> node, u64 parts) {
 	ViewLook look = host.look.viewNow;
 	i64? slot = host.tree.slotOf(node);
 	if (slot == null) {
@@ -83,14 +83,14 @@ void take(ControlHost host, Handle<View> node, u32 parts) {
 		Insets room = kind == ControlKind.Toolbar ? look.toolbarInsets : Insets.uniform(look.padding);
 		host.tree.setPadding(node, room.left, room.top, room.right, room.bottom);
 	}
-	u32 corner = parts & NODE_FLAG_LOOK_CORNER;
+	u64 corner = parts & NODE_FLAG_LOOK_CORNER;
 	if (corner != 0) {
 		host.tree.setCornerRadius(node, look.radiusOf(cornerOf(corner, kind, look)));
 	}
 	host.tree.storage.flags[slot] = host.tree.storage.flags[slot] | parts;
 }
 
-u32 cornerFlag(Corner? corner) {
+u64 cornerFlag(Corner? corner) {
 	if (corner == null) {
 		return NODE_FLAG_LOOK_CORNER;
 	}
@@ -106,7 +106,7 @@ u32 cornerFlag(Corner? corner) {
 	}
 }
 
-Corner cornerOf(u32 flag, ControlKind kind, ViewLook look) {
+Corner cornerOf(u64 flag, ControlKind kind, ViewLook look) {
 	switch (flag / NODE_FLAG_SMALL_CORNER) {
 		case 1:
 			return Corner.Small;
@@ -121,7 +121,7 @@ Corner cornerOf(u32 flag, ControlKind kind, ViewLook look) {
 	}
 }
 
-/// Lets `node` fill its row from top to bottom, or its column from side to side, unless the app has said how high or how wide it is.
+/// Lets `node` fill its row or column along each axis where the app hasn't said how wide or high it is.
 void fillAcross(ViewTree tree, Handle<View> node) {
 	i64? slot = tree.slotOf(node);
 	if (slot == null) {
@@ -129,6 +129,9 @@ void fillAcross(ViewTree tree, Handle<View> node) {
 	}
 	i64 parent = tree.storage.parentSlots[slot];
 	bool isInRow = parent >= 0 && (tree.storage.flags[parent] & NODE_FLAG_HORIZONTAL) != 0;
+	if ((isInRow ? tree.storage.prefW[slot] : tree.storage.prefH[slot]) <= 0.0) {
+		tree.setFlexGrow(node, 1.0);
+	}
 	if ((isInRow ? tree.storage.prefH[slot] : tree.storage.prefW[slot]) <= 0.0) {
 		tree.setAlignSelf(node, LayoutAlign.Stretch);
 	}

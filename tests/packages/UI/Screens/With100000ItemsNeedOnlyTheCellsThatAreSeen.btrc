@@ -12,7 +12,7 @@ import Library.Image.Image;
 import Library.Testing.Test;
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
-import Library.UI.Input.Drag;
+import Library.UI.Input.{Drag, Pointer};
 import Library.UI.Inspection;
 import Library.UI.Items.{Item, ItemLayout};
 import Library.UI.Layout.LayoutAlign;
@@ -105,9 +105,15 @@ struct Photo {
 		session.dispatchEvent(UISyntheticEvent.Scroll(grid.handle, 0.0, -1.0e9));
 		session.dispatchEvent(UISyntheticEvent.Click(host.hitTest(10.0, 5.0)));
 		say("clicked", 5.0);
-		commands.action("photo.remove", "Remove", () => { photos.remove(selection); });
-		commands.action("photo.add", "Add", () => { photos.insert(0, Photo("new", 5)); });
-		commands.action("photo.rate", "Rate", () => { photos.change(selection, (photo) => Photo(photo.name, 9)); });
+		commands.action("photo.remove", "Remove", () => {
+			photos.remove(selection);
+		});
+		commands.action("photo.add", "Add", () => {
+			photos.insert(0, Photo("new", 5));
+		});
+		commands.action("photo.rate", "Rate", () => {
+			photos.change(selection, (photo) => Photo(photo.name, 9));
+		});
 		commands.execute("photo.add");
 		say("one added before it", 5.0);
 		commands.undo();
@@ -154,7 +160,9 @@ string shown(UISession session) {
 			Console.print("exported");
 			return JSONValue.Null;
 		});
-		commands.action("song.play", "Play", () => { Console.print("played"); });
+		commands.action("song.play", "Play", () => {
+			Console.print("played");
+		});
 		UI.window("Song", 800, 600).body(UI.layers([UI.label("Song"), UI.commandPalette(commands, isOpen)])).mount(session.host);
 		Console.print(f"closed:{shown(session)}");
 		isOpen.value = true;
@@ -244,7 +252,9 @@ void state(UISession session, i64 cleared, string what) {
 		View second = UI.label("Second").height(400);
 		View list = UI.scroll(UI.column([first, second], gap = 0.0));
 		State<PanZoom> camera = State(PanZoom(10.0, 20.0, 2.0));
-		View plan = UI.canvas((canvas) => { canvas.fill(canvas.bounds, Ink.Accent); });
+		View plan = UI.canvas((canvas) => {
+			canvas.fill(canvas.bounds, Ink.Accent);
+		});
 		View map = UI.zoomable(plan, Size(400.0, 300.0), camera);
 		UI.window("Scrolling", 400, 300).body(UI.row([list, map], gap = 0.0, align = LayoutAlign.Stretch)).mount(session.host);
 		session.sync();
@@ -267,11 +277,13 @@ void state(UISession session, i64 cleared, string what) {
 	} finally {
 		session.close();
 	}
-	refused("no size", () => { UI.zoomable(UI.label("a"), Size(), State(PanZoom())); });
+	refused("no size", () => {
+		UI.zoomable(UI.label("a"), Size(), State(PanZoom()));
+	});
 }
 
 void drag(UISession session, DragPhase phase, f64 distance) {
-	session.host.dispatchDrag(session.tree.findByTag("list.divider"), Drag(phase, Point(242.0, 10.0), Point(242.0 + distance, 90.0)));
+	session.host.dispatchDrag(session.tree.findByTag("list.divider"), Drag(phase, Point(242.0, 10.0), Pointer(Point(242.0 + distance, 90.0))));
 	session.sync();
 }
 
@@ -319,10 +331,18 @@ void drag(UISession session, DragPhase phase, f64 distance) {
 	} finally {
 		session.close();
 	}
-	refused("no pane", () => { UI.split([]); });
-	refused("nothing fills the rest", () => { UI.split([UI.pane(UI.label("a"), PaneRole.Sidebar)]); });
-	refused("two directions", () => { UI.split([UI.pane(UI.label("a"))], Axis.Both); });
-	refused("size below min", () => { UI.pane(UI.label("a"), size = 10.0, min = 20.0); });
+	refused("no pane", () => {
+		UI.split([]);
+	});
+	refused("nothing fills the rest", () => {
+		UI.split([UI.pane(UI.label("a"), PaneRole.Sidebar)]);
+	});
+	refused("two directions", () => {
+		UI.split([UI.pane(UI.label("a"))], Axis.Both);
+	});
+	refused("size below min", () => {
+		UI.pane(UI.label("a"), size = 10.0, min = 20.0);
+	});
 }
 
 void tell(UISession session, string what, Parameter drums, Parameter voice, Flag muted) {
@@ -362,7 +382,9 @@ void tell(UISession session, string what, Parameter drums, Parameter voice, Flag
 		host.commitSlider(right.handle);
 		host.dispatchSlider(left.handle, 0.8, true);
 		tell(session, "the fingers leave after it", drums, voice, muted);
-		while (commands.undo()) { tell(session, "undone", drums, voice, muted); }
+		while (commands.undo()) {
+			tell(session, "undone", drums, voice, muted);
+		}
 		host.dispatchSlider(left.handle, 0.9, false);
 		host.dispatchSlider(right.handle, 0.9, false);
 		host.cancelSliderGesture(left.handle);
