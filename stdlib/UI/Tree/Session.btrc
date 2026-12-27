@@ -721,8 +721,8 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 
 	private bool handle(UISyntheticEvent ev) {
 		switch (ev) {
-			case UISyntheticEvent.DropOn(target, at, paths, text, source, held):
-				return self.drops.dropOn(target, at, paths, text, source, held);
+			case UISyntheticEvent.DropOn(target, at, files, text, source, held):
+				return self.drops.dropOn(target, at, files, text, source, held);
 			case UISyntheticEvent.Click(target, held):
 				self.host.held = held;
 				return self.host.dispatchClick(target);

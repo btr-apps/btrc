@@ -107,6 +107,8 @@ class Wire {
 	/// Uses a connection that is there.
 	static Wire over(@closes TCPStream tcp) {
 		OpenStream socket = OpenStream(tcp);
+		// Linux would otherwise keep a short piece after another one back for 40 ms.
+		socket.tcp.setNoDelay(true);
 		socket.tcp.setReadTimeout(PATIENCE_MS);
 		socket.tcp.setWriteTimeout(PATIENCE_MS);
 		return Wire(socket.tcp, socket);

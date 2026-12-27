@@ -1,0 +1,33 @@
+//! The order of what a program prints and of its errors, if both go to one place.
+//! Written by hand.
+
+import LanguageEndsTests.Endings;
+import Library.System.Process;
+import Library.Testing.{Expect, Test};
+
+/// The lines that this program writes when it ends as `ending` says, with its output and its errors in one pipe.
+Vector<string> linesOf(string ending) {
+	Test.needs(TestNeed.ChildProcesses);
+	Test.needs(TestNeed.POSIX);
+	Vector<string> both = ["-c", "exec \"$0\" 2>&1", Process.executablePath()];
+	ProcessOutput end = Process.run("/bin/sh", both, {ENDING: ending}, timeoutMs = 30000);
+	Expect.equal(end.exitCode, i32(1), ending);
+	return end.stdout.trim().split("\n");
+}
+
+@test void anErrorTextComesAfterWhatWasPrintedBefore() {
+	Expect.equalItems(linesOf("an error text between lines"), ["1", "zwei é", "fehler ü", "true", "unhandled error: the end"]);
+}
+
+@test void aFailedConditionComesAfterWhatWasPrintedBefore() {
+	Map<string, string> errors = {
+		"a precondition after a line": "precondition failed in halved: ",
+		"a column that a matrix hasn't got, after a line": "matrix column index out of bounds",
+	};
+	for ending, error in errors {
+		Vector<string> lines = linesOf(ending);
+		Expect.equal(lines.length, 2, ending);
+		Expect.equal(lines[0], "before", ending);
+		Expect.contains(lines[1], error, ending);
+	}
+}

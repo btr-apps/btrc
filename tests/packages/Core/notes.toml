@@ -6,6 +6,7 @@
 # These check a tool, the build or the emitted C, not the library.
 [stays]
 "test_core_text.TextForC.test_a_list_of_texts_with_a_nul_in_one_is_refused_and_released" = "it binds a C header of its own"
+"test_deflate_threads.DeflateThreads.test_the_thread_sanitizer_finds_nothing_while_threads_make_the_parts" = "runs both encoders with ThreadSanitizer"
 "test_filter_steps.FilterSteps.test_views_get_the_right_rows_after_every_step" = "it runs with a changed copy of Library.Core"
 "test_profiles.ProfilesAndLines.test_a_release_build_leaves_out_what_nothing_uses" = "it tests the profiles of the build"
 "test_profiles.ProfilesAndLines.test_cli_profile_flag_runs_program" = "it tests the profiles of the build"

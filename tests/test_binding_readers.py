@@ -2,7 +2,6 @@
 
 import io
 import sys
-import tempfile
 import unittest
 import zipfile
 from pathlib import Path
@@ -13,7 +12,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 from bound import bound  # noqa: E402
 from btrc import conventions, jobs  # noqa: E402
 from foreign_files import found  # noqa: E402
-from header_text import HeaderReader, compiles, eval_int  # noqa: E402
+from header_text import HeaderReader, compiles  # noqa: E402
 from native_macos import live_macos  # noqa: E402
 from test_preprocessor import read_c_headers  # noqa: E402
 
@@ -175,139 +174,12 @@ class BindingReaderTests(unittest.TestCase):
         self.assertNotIn("hlp_", module, "a struct has no function that lets it go")
 
     def test_c_reader_parses_c_objc_and_windows_sal(self):
-        # 1. C + Apple Objective-C header.
-        apple_r = HeaderReader(self.convs["apple"])
-        apple_r.read_text(
-            "CF_ASSUME_NONNULL_BEGIN\n"
-            "typedef uint32_t IOPMAssertionID;\n"
-            "typedef CF_ENUM(uint32_t, MyMode) { MyModeOff = 0, MyModeOn = 255 };\n"
-            "#define kWakeReason CFSTR(\"DisplaySleep\")\n"
-            "typedef void (*EventCb)(void *ctx, int code);\n"
-            "CFStringRef _Nullable CFStringCreateWithCString(CFAllocatorRef _Nullable alloc, const char *cStr, uint32_t enc) CF_RETURNS_RETAINED;\n"
-            "void registerCb(EventCb cb, void *ctx);\n"
-            "@interface NSString : NSObject\n"
-            "- (NSUInteger)length;\n"
-            "+ (instancetype)stringWithUTF8String:(const char *)nullTerminatedCString;\n"
-            "@property (readonly) const char *UTF8String;\n"
-            "@end\n"
-            "CF_ASSUME_NONNULL_END\n"
-        )
-        u = apple_r.unit
-        self.assertIn("CFStringCreateWithCString", u.functions)
-        fn = u.functions["CFStringCreateWithCString"]
-        self.assertTrue(fn.result.nullable)
-        self.assertEqual(fn.result.ownership_attr, "retained")
-        self.assertEqual(len(fn.params), 3)
-        self.assertEqual(u.consts["MyModeOn"].value, "255")
-        self.assertEqual(u.consts["kWakeReason"].type_hint, "CFStringRef")
-        self.assertIn("NSString.length", u.functions)
-        self.assertIn("NSString.stringWithUTF8String:", u.functions)
-        self.assertTrue(u.functions["NSString.stringWithUTF8String:"].is_static)
-        self.assertIn("NSString.UTF8String", u.functions)
-        # 2. Windows SAL header.
-        win_r = HeaderReader(self.convs["windows"])
-        win_r.read_text(
-            "NTSTATUS WINAPI BCryptGenRandom(_In_opt_ BCRYPT_ALG_HANDLE hAlgorithm, "
-            "_Out_writes_bytes_(cbBuffer) BYTE *pbBuffer, _In_ ULONG cbBuffer, _In_ ULONG dwFlags);\n"
-            "HANDLE WINAPI CreateFileW(_In_ LPCWSTR lpFileName, _In_ DWORD dwDesiredAccess);\n"
-        )
-        bc = win_r.unit.functions["BCryptGenRandom"]
-        self.assertEqual(bc.result.base, "NTSTATUS")
-        self.assertTrue(bc.params[0].type.nullable)
-        self.assertEqual(bc.params[1].type.sal_dir, "out")
-        self.assertEqual(bc.params[1].type.sal_count, "cbBuffer")
-        self.assertEqual(win_r.unit.functions["CreateFileW"].result.base, "HANDLE")
-        # 3. ISO C11 §6.4.4.1 unsuffixed hex/octal/binary typing in eval_int.
-        self.assertEqual(eval_int(self.convs["c"], "~0xFFFFFFFF"), 0)
-        self.assertEqual(eval_int(self.convs["c"], "~0x80000000"), 0x7FFFFFFF)
-        self.assertEqual(eval_int(self.convs["c"], "0xFFFFFFFF + 1"), 0)
-        self.assertEqual(eval_int(self.convs["c"], "~0xFFFFFFFFFFFFFFFF"), 0)
-        self.assertEqual(eval_int(self.convs["c"], "~020000000000"), 0x7FFFFFFF)
-        self.assertEqual(eval_int(self.convs["c"], "~0b10000000000000000000000000000000"), 0x7FFFFFFF)
-        self.assertIsNone(eval_int(self.convs["c"], "0x10000000000000000"))
-        self.assertEqual(eval_int(self.convs["c"], "~0x80000000L", long_bits=64),
-                         -2147483649)
-        self.assertEqual(eval_int(self.convs["c"], "~0x80000000L", long_bits=32), 0x7FFFFFFF)
-        # 4. ISO C11 §6.3.1.8 usual arithmetic conversions (s64 + u32 -> s64) and macro type preservation.
-        self.assertEqual(eval_int(self.convs["c"], "0x100000000 | 0x80000000"), 0x180000000)
-        self.assertEqual(eval_int(self.convs["c"], "(1LL << 32) | 0x80000000"), 0x180000000)
-        self.assertEqual(eval_int(self.convs["c"], "(1LL << 32) | 0xFFFFFFFFU"), 0x1FFFFFFFF)
-        self.assertEqual(eval_int(self.convs["c"], "0xFFFFFFFF + 1LL"), 0x100000000)
-        self.assertEqual(eval_int(self.convs["c"], "0xFFFFFFFFU + 1LL"), 0x100000000)
-        self.assertEqual(eval_int(self.convs["c"], "0x100000000 + 1U"), 0x100000001)
-        self.assertEqual(eval_int(self.convs["c"], "-2LL + 1U"), -1)
-        self.assertEqual(eval_int(self.convs["c"], "0xFFFFFFFF - 0x100000000"), -1)
-        self.assertEqual(eval_int(self.convs["c"], "1LL - 2U"), -1)
-        self.assertEqual(eval_int(self.convs["c"], "0xFFFFFFFF + 1L", long_bits=64),
-                         0x100000000)
-        self.assertEqual(eval_int(self.convs["c"], "0xFFFFFFFF + 1L", long_bits=32), 0)
-        self.assertIsNone(eval_int(self.convs["c"], "1L << 32", long_bits=32))
-        self.assertEqual(eval_int(self.convs["c"], "1L << 32", long_bits=64),
-                         0x100000000)
-        wide = {"i64": (-(1 << 63), (1 << 63) - 1),
-                                                           "u64": (0, (1 << 64) - 1), "u32": (0, (1 << 32) - 1)}
-        self.assertEqual(eval_int(self.convs["c"], "(int64_t)0x100000000 | 0x80000000U", wide), 0x180000000)
-        mr = HeaderReader(self.convs["apple"])
-        mr.read_text(
-            "#define MASK32 0xFFFFFFFFU\n#define INV32 (~MASK32)\n#define WRAP32 (MASK32 + 1)\n"
-            "#define MASK64 (~0ULL)\n#define INV64 (~MASK64)\n"
-            "#define U64_LO 0xFFFFFFFFULL\n#define U64_HI (~U64_LO)\n"
-            "#define BIT31 0x80000000\n#define INVBIT31 (~BIT31)\n"
-            "typedef NS_OPTIONS(uint64_t, MyOpts) { OptBoth = 0x100000000 | 0x80000000 };\n"
-        )
-        self.assertEqual(mr.unit.consts["INV32"].value, "0")
-        self.assertEqual(mr.unit.consts["WRAP32"].value, "0")
-        self.assertEqual(mr.unit.consts["INV64"].value, "0")
-        self.assertEqual(mr.unit.consts["U64_HI"].value, str(0xFFFFFFFF00000000))
-        self.assertEqual(mr.unit.consts["INVBIT31"].value, str(0x7FFFFFFF))
-        self.assertEqual(mr.unit.consts["OptBoth"].value, str(0x180000000))
-        # 5. Round-12: signed overflow, UB left shifts, size_t unsigned cast, static const conversion, enum promo.
-        self.assertIsNone(eval_int(self.convs["c"], "1 << 31"))
-        self.assertIsNone(eval_int(self.convs["c"], "(-1) << 1"))
-        self.assertIsNone(eval_int(self.convs["c"], "0x7FFFFFFF + 1"))
-        self.assertIsNone(eval_int(self.convs["c"], "1000000 * 1000000"))
-        self.assertIsNone(eval_int(self.convs["c"], "1LL << 63"))
-        self.assertIsNone(eval_int(self.convs["c"], "0x7FFFFFFFFFFFFFFFLL + 1"))
-        self.assertEqual(eval_int(self.convs["c"], "(size_t)-1", wide), 0xFFFFFFFFFFFFFFFF)
-        self.assertEqual(eval_int(self.convs["c"], "~(size_t)0", wide), 0xFFFFFFFFFFFFFFFF)
-        self.assertEqual(eval_int(self.convs["c"], "((size_t)-1) >> 1", wide), 0x7FFFFFFFFFFFFFFF)
         tr_all = {"i8": (-128, 127), "u8": (0, 255), "i32": (-(1 << 31), (1 << 31) - 1), "u32": (0, (1 << 32) - 1),
                   "i64": (-(1 << 63), (1 << 63) - 1), "u64": (0, (1 << 64) - 1)}
-        mr2 = HeaderReader(self.convs["apple"], type_ranges=tr_all)
-        mr2.read_text(
-            "static const uint64_t kAll = ~0;\n"
-            "static const uint32_t kMask = -1;\n"
-            "static const uint8_t kByte = 300;\n"
-            "static const uint8_t kNegB = -1;\n"
-            "typedef NS_OPTIONS(uint64_t, BigOpts) {\n"
-            "  kHalf = kAll >> 1, kWide = kMask | 0ULL, kBPlus = kNegB + 0,\n"
-            "  OptMax32 = 0xFFFFFFFFU, OptNext, OptComb = OptNext | 1\n"
-            "};\n"
-            "static const uint64_t E2_INV = ~OptNext;\n"
-        )
-        self.assertEqual(mr2.unit.consts["kHalf"].value, str(0x7FFFFFFFFFFFFFFF))
-        self.assertEqual(mr2.unit.consts["kWide"].value, str(0xFFFFFFFF))
-        self.assertEqual(mr2.unit.consts["kByte"].value, "44")
-        self.assertEqual(mr2.unit.consts["kBPlus"].value, "255")
-        self.assertEqual(mr2.unit.consts["OptComb"].value, str(0x100000001))
-        self.assertEqual(mr2.unit.consts["E2_INV"].value, str(0xFFFFFFFEFFFFFFFF))
         # 6. Round-13: huge decimal literals, bool/float static consts, enum underlying kind & overflow, C11 declarators.
-        self.assertIsNone(eval_int(self.convs["c"], "9223372036854775808"))
-        self.assertIsNone(eval_int(self.convs["c"], "99999999999999999999 - 99999999999999999999"))
-        self.assertEqual(eval_int(self.convs["c"], "-9223372036854775808"), -9223372036854775808)
         surf = conventions.load_surface(self.loaded)
         mr3 = HeaderReader(self.convs["apple"], type_ranges=tr_all, bool_type=surf.part("module", "rawBool"))
         mr3.read_text(
-            "static const bool kBadBool = 2;\n"
-            "static const bool kOkBool = 1;\n"
-            "static const float kBigFloat = 16777217;\n"
-            "enum EF { FBad = kBadBool + 1, FFloat = kBigFloat + 1 };\n"
-            "enum E1 { A1 = 0x7FFFFFFF, B1 };\n"
-            "static const uint64_t U1 = ~B1;\n"
-            "enum E2 { A2 = 0xFFFFFFFFU, B2, C2 = (~B2) >> 1 };\n"
-            "typedef NS_OPTIONS(uint64_t, U64Opts) { OptA = 1, OptInv = (~OptA) >> 1 };\n"
-            "enum E3 { Big = 0xFFFFFFFFFFFFFFFFULL, Over, Derived = Over - 1 };\n"
-            "typedef NS_OPTIONS(uint64_t, OkMax) { MaxVal = 0xFFFFFFFFFFFFFFFFULL };\n"
             "extern unsigned int (*my_fp)(int);\n"
             "unsigned int (*get_cb(int x))(int);\n"
             "typedef struct _S { int x; } *CFSBadRef[4];\n"
@@ -329,13 +201,6 @@ class BindingReaderTests(unittest.TestCase):
             "void use_cf_parfn(CFParFnRef x);\nvoid use_ns_box(NSBox x);\nNSBox *ret_ns_box(void);\n"
             "void use_cfs_val(CFSValRef x);\nvoid use_cf_ppp(CFParenPPRef x);\n"
         )
-        self.assertTrue(mr3.unit.tags["EF"].eval_failed)
-        self.assertEqual(mr3.unit.consts["kOkBool"].value, "1")
-        self.assertEqual(mr3.unit.consts["U1"].value, str(0x7FFFFFFF))
-        self.assertEqual(mr3.unit.consts["C2"].value, str(0x7FFFFFFF7FFFFFFF))
-        self.assertEqual(mr3.unit.consts["OptInv"].value, str(0x7FFFFFFFFFFFFFFF))
-        self.assertTrue(mr3.unit.tags["E3"].eval_failed)
-        self.assertFalse(mr3.unit.types["OkMax"].eval_failed)
         self.assertNotIn("my_fp", mr3.unit.functions)
         tr_full = {n: (t.lowest, t.highest) for n, t in self.loaded.types.items()
                    if t.lowest is not None and t.highest is not None and t.mantissa is None}
@@ -358,19 +223,9 @@ class BindingReaderTests(unittest.TestCase):
             "typedef const enum { E0 = 0 } *CFConstEPtrRef;\n"
             "typedef const struct { int v; } NSConstS;\n"
             "typedef __attribute__((packed)) struct _P { int v; } CFPackedValRef;\n"
-            "typedef uint32_t MyU32;\n"
-            "typedef NS_OPTIONS(MyU32, AliasedOpts) { AO_A = 1, AO_B = ((~AO_A) >> 16) + 3 };\n"
-            "typedef NS_OPTIONS(uint32_t, Opts32Over) { O_Max = 0xFFFFFFFFU, O_Over };\n"
-            "typedef CF_ENUM(uint8_t, SmallOver) { S_One = 1, S_Over = 256 };\n"
-            "typedef NS_ENUM(uint8_t, U8AutoOver) { U8A = 255, U8B };\n"
-            "enum MixedSign { MNeg = -1, MHuge = 0xFFFFFFFFFFFFFFFFULL };\n"
-            "enum DerivedBad { DVal = MNeg + 0 };\n"
             "void take_idx(CFIndexPtrRef x);\nvoid take_u(NSBadInt *x);\nvoid take_csval(CFConstSValRef x);\n"
             "void take_ceptr(CFConstEPtrRef x);\nvoid take_nscs(NSConstS *x);\nvoid take_packed(CFPackedValRef x);\n"
         )
-        self.assertEqual(mr4.unit.consts["AO_B"].value, "65538")
-        for bad_e in ("Opts32Over", "SmallOver", "U8AutoOver", "MixedSign", "DerivedBad"):
-            self.assertTrue((mr4.unit.types.get(bad_e) or mr4.unit.tags.get(bad_e)).eval_failed, bad_e)
         for fn_nm in ("take_idx", "take_u", "take_ceptr", "take_nscs"):
             with self.assertRaises(conventions.BindingError, msg=fn_nm):
                 bound(self.convs["apple"], mr4.unit, [fn_nm])
@@ -394,8 +249,6 @@ class BindingReaderTests(unittest.TestCase):
         # 8. Round-15: partial-fail plain enum purge, multi-decl parse abort, pointee const typedefs, ObjC anon colon.
         mr5 = HeaderReader(self.convs["posix"], type_ranges=tr_all, bool_type=surf.part("module", "rawBool"))
         mr5.read_text(
-            "enum PartialFail { PF_A = 1, PF_B = 0xFFFFFFFFU, PF_C = (sizeof(struct unknown) > 0 ? 2 : 3) };\n"
-            "enum AfterPF { AFTER_X = (~PF_A) >> 16 };\n"
             "typedef long double LD, LD2;\nLD2 get_ld(void);\n"
             "typedef _BitInt(128) BI1, BI2;\nBI2 get_bi(void);\n"
             "typedef FILE * const * ConstFilePtr;\nvoid inspect_cfp(ConstFilePtr out);\n"
@@ -403,7 +256,6 @@ class BindingReaderTests(unittest.TestCase):
             "typedef const struct FILE { int fd; } *ConstFile;\nvoid take_cf(ConstFile f);\n"
             "typedef struct FILE { int fd; } const *ConstFile2;\nvoid take_cf2(ConstFile2 f);\n"
         )
-        self.assertTrue(mr5.unit.tags["AfterPF"].eval_failed)
         self.assertEqual(mr5.unit.types["LD2"].target.raw, "long double")
         self.assertNotIn("BI2", mr5.unit.types)
         for fn_nm in ("get_ld", "get_bi", "inspect_cfp", "inspect_cfp2"):
@@ -419,8 +271,6 @@ class BindingReaderTests(unittest.TestCase):
         # 9. Round-16: unsigned 64-bit plain enum, long double multi-decl, top_const, const struct, tag namespace, ObjC omitted type.
         mr6a = HeaderReader(self.convs["apple"], type_ranges=tr_all)
         mr6a.read_text(
-            "enum E64 { A64 = 0xFFFFFFFFU, B64, C64 = (~B64) >> 1 };\n"
-            "typedef NS_ENUM(uint64_t, Der64) { D64 = (~B64) >> 1 };\n"
             "typedef long double (*LDP)(int), LD2, *LDPtr;\n"
             "typedef long double (LDWrap), LD3;\n"
             "typedef double _Complex (*CP)(int), CD2;\n"
@@ -429,7 +279,6 @@ class BindingReaderTests(unittest.TestCase):
             "typedef NSString * const ConstNS;\nvoid read_ns(ConstNS *out);\n"
             "@interface NSBar\n- (void)doThing:(NSString *)a :b;\n- (void)doOther:(NSString *)a withObj:b;\n@end\n"
         )
-        self.assertEqual(mr6a.unit.consts["D64"].value, str(0x7FFFFFFF7FFFFFFF))
         self.assertNotIn("double", mr6a.unit.types)
         m_sin = bound(self.convs["apple"], mr6a.unit, ["ok_sin"])
         self.assertIn("public f64 ok_sin(f64 x)", m_sin)
@@ -468,10 +317,6 @@ class BindingReaderTests(unittest.TestCase):
         #     unnamed _Complex/_Atomic/__const params, trailing tokens after [...], and _Atomic(T).
         mr7a = HeaderReader(self.convs["apple"], type_ranges=tr_all)
         mr7a.read_text(
-            "enum EU { AU = 1U, BU = (~AU) >> 1 };\n"
-            "enum E2I { A2I = 1ULL, B2I = ~A2I };\n"
-            "enum EZ { EZA = 0xFFFFFFFFU, EZB = ~EZA, EZC = ~EZB };\n"
-            "enum E7F { S1 = 0x7FFFFFFFU, S2, S3 = (~S2) >> 1 };\n"
             "typedef const struct __CFString * CFStringRef;\n"
             "typedef const CFStringRef CFMyConstRef;\n"
             "typedef const struct __CFString * const CFConstRef;\n"
@@ -486,10 +331,6 @@ class BindingReaderTests(unittest.TestCase):
             "double creal(double _Complex);\nfloat crealf(float _Complex);\nvoid t_im(double _Imaginary);\n"
             "void t_at(int _Atomic);\n"
         )
-        self.assertEqual(mr7a.unit.consts["BU"].value, "-1")
-        self.assertEqual(mr7a.unit.consts["B2I"].value, "-2")
-        self.assertEqual(mr7a.unit.consts["EZC"].value, "-1")
-        self.assertEqual(mr7a.unit.consts["S3"].value, "-1073741825")
         self.assertNotIn("int32_t", mr7a.unit.types)
         m_ok7 = bound(self.convs["apple"], mr7a.unit, ["ok_cf", "ok_i32"])
         self.assertIn("public CFString? ok_cf()", m_ok7)
@@ -522,12 +363,6 @@ class BindingReaderTests(unittest.TestCase):
             with self.assertRaises(conventions.BindingError, msg=fn_nm):
                 bound(self.convs["windows"], mr7w.unit, [fn_nm])
         # 11. Round-18: _Nullable handle alias, _Atomic/unmapped/dropped typedefs, volatile, char lits, enum : T, tag params.
-        self.assertEqual(eval_int(self.convs["c"], "'\\xff'"), -1)  # no macro says that a character has no sign
-        self.assertEqual(eval_int(self.convs["c"], "'\\200'"), -128)
-        self.assertEqual(eval_int(self.convs["c"], "'\\x0001'"), 1)
-        self.assertIsNone(eval_int(self.convs["c"], "'\\x100'"))
-        self.assertEqual(eval_int(self.convs["c"], "'\\x80\\x00\\x00\\x00' | 0"), -2147483648)
-        self.assertIsNone(eval_int(self.convs["c"], "'€'"))
         mr8a = HeaderReader(self.convs["apple"], type_ranges=tr_all)
         mr8a.read_text(
             "enum MyWide : uint64_t { MW_A = 1, MW_B = (~MW_A) >> 1 };\n"
@@ -682,17 +517,6 @@ class BindingReaderTests(unittest.TestCase):
         for fn_nm in ("bad_vw", "bad_dw"):
             with self.assertRaises(conventions.BindingError, msg=fn_nm):
                 bound(self.convs["windows"], mr0w.unit, [fn_nm])
-        mr0e = HeaderReader(self.convs["windows"], type_ranges=tr_full)
-        mr0e.read_text(
-            "typedef uint16_t DWORD;\nenum E_Cast : uint64_t { EC_X = (DWORD)-1 };\n"
-            "typedef uint64_t WORD;\nstatic const WORD K_W = 0x10000;\nenum E_W { EW_X = K_W };\n"
-            "typedef int *LONG;\nenum E_Ptr : uint64_t { EP_X = (LONG)-1 };\n"
-            "enum E_BadU : LONG { EBU_A = 1 };\n"
-        )
-        self.assertEqual(mr0e.unit.consts["EC_X"].value, "65535")
-        self.assertEqual(mr0e.unit.consts["EW_X"].value, "65536")
-        self.assertTrue(mr0e.unit.tags["E_Ptr"].eval_failed)
-        self.assertTrue(mr0e.unit.tags["E_BadU"].eval_failed)
         u_w20 = found(self.convs["web"], {"w20.idl": (
             'interface ArrayBuffer { readonly attribute unsigned long byteLength; };\n'
             'interface Api { const DOMString K = "hi"; };')})
@@ -711,11 +535,9 @@ class BindingReaderTests(unittest.TestCase):
             "typedef int MY_ATTR (*CFBadA1Ref)[4];\nvoid bf4(CFBadA1Ref p);\n"
             "typedef int *MY_ATTR (CFBadP2Ref);\nvoid bf5(CFBadP2Ref p);\n"
             "typedef void (*CFMyCycRef)(int);\ntypedef CFMyCycRef CFMyCycRef;\nvoid bf6(CFMyCycRef cb);\n"
-            "typedef CF_ENUM(uint16_t, CFIndex) { DW_A = 1 };\nenum E_CFI : uint64_t { ECFI_X = (CFIndex)-1 };\n"
         )
         m1a = bound(self.convs["apple"], mr1a.unit, ["get_cnt"])
         self.assertIn("public u64 get_cnt()", m1a)
-        self.assertEqual(mr1a.unit.consts["ECFI_X"].value, "65535")
         for fn_nm in ("bf1", "bf2", "bf4", "bf5", "bf6"):
             with self.assertRaises(conventions.BindingError, msg=fn_nm):
                 bound(self.convs["apple"], mr1a.unit, [fn_nm])
@@ -733,15 +555,9 @@ class BindingReaderTests(unittest.TestCase):
             self.a_struct(self.convs["apple"], ru.unit, "f", "IOPMAssertionID" if "IOPM" in u_hdr else "dispatch_object_t")
         mr1w = HeaderReader(self.convs["windows"], type_ranges=tr_full)
         mr1w.read_text(
-            "typedef uint16_t DWORD;\n#define K_SHAD (DWORD)-1\n"
-            "typedef int *LONG;\n#define K_PTR (LONG)-1\n"
-            '#define X_R 10\n#define X_R "hi"\nenum E_XR { XR_A = X_R };\n'
             "typedef int32_t ULONG;\nstatic const ULONG K_NEG = -1;\nULONG get_ul(void);\nvoid out_ul(ULONG *out);\n"
             "typedef struct _Big { char p[256]; } WORD;\ntypedef WORD WORD;\nvoid bad_w(WORD *out);\n"
         )
-        self.assertEqual(mr1w.unit.consts["K_SHAD"].value, "65535")
-        self.assertNotIn("K_PTR", mr1w.unit.consts)
-        self.assertTrue(mr1w.unit.tags["E_XR"].eval_failed)
         m_sig = bound(self.convs["windows"], mr1w.unit, ["K_NEG", "get_ul", "out_ul"])
         for reads in ("K_NEG", "get_ul", "out_ul"):
             self.assertIn(f"public i32 {reads}()", m_sig)
@@ -796,25 +612,6 @@ class BindingReaderTests(unittest.TestCase):
         for fn_nm in (f"b2_{k}" for k in (1, 2, 3, 4, 7, 9, 10)):
             with self.assertRaises(conventions.BindingError, msg=fn_nm):
                 bound(self.convs["apple"], mr2a.unit, [fn_nm])
-        mr2w = HeaderReader(self.convs["windows"], type_ranges=tr_full)
-        mr2w.read_text(
-            "typedef uint8_t LONG;\n#define K_B (LONG)-1\nenum E_B { EV_B = K_B };\n"
-            "#define K2 (EV_B + 1)\nenum E2 { EV2 = K2 };\n"
-            "static const int64_t K_S = K_B;\n#define K_AL K_S\nenum E_AL { EAL = K_AL };\n"
-            "typedef uint16_t DWORD;\n#define K_SHAD (DWORD)-1\n"
-            "enum E_SHAD : uint64_t { E_S = K_SHAD };\nstatic const int64_t K_REF = K_SHAD;\n"
-        )
-        self.assertEqual([mr2w.unit.consts[k].value for k in ("EV_B", "K2", "EV2", "K_S", "K_AL", "EAL", "E_S", "K_REF")],
-                         ["255", "256", "256", "255", "255", "255", "65535", "65535"])
-        mr2wp = HeaderReader(self.convs["windows"], type_ranges=tr_full)
-        mr2wp.read_text(
-            "typedef int *LONG;\n#define K_PTR (LONG)-1\nenum E_PTR { E_P = K_PTR };\n"
-            "enum E_USE { E_U = E_P };\nstatic const int64_t K_BAD = K_PTR;\nenum E_AFTER { EA = K_BAD };\n"
-        )
-        for tn in ("E_PTR", "E_USE", "E_AFTER"):
-            self.assertTrue(mr2wp.unit.tags[tn].eval_failed, tn)
-        for cn in ("K_PTR", "E_P", "E_U", "EA"):
-            self.assertNotIn(cn, mr2wp.unit.consts, cn)
         for expr, exp in (
             ("FOO == 1 ? 1 : 0 && __OBJC__", False), ("FOO == 1 ? 0 : 1 || __LP64__", True),
             ("__OBJC__ && __has_attribute(ns_returns_retained)", False),

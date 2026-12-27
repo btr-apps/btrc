@@ -170,13 +170,12 @@ public class Drops {
 	}
 
 	/// Drags what a driver names over `target` and drops it there, as a person does.
-	bool dropOn(Handle<View> target, Point at, Vector<string> paths, string text, Handle<View> source, HeldKeys held) {
+	bool dropOn(Handle<View> target, Point at, Vector<PickedFile> files, string text, Handle<View> source, HeldKeys held) {
 		Rect? place = self.host.isInteractable(target) ? self.host.layout.frame.rectOf(self.host.tree, target) : null;
 		Rect? from = self.host.isInteractable(source) ? self.host.layout.frame.rectOf(self.host.tree, source) : null;
 		if (place == null || !source.isNone && (from == null || self.begin(from.center) == null)) {
 			return false;
 		}
-		Vector<PickedFile> files = paths.map<PickedFile>((path) => factsOf(path).file());
 		Content content = files.isEmpty && !text.isEmpty ? Content.ofText(text) : Content.ofFiles(files);
 		Point spot = Point(place.x + at.x, place.y + at.y);
 		bool isTaken = self.over(spot, ContentOffer.of(content), held) != DropEffect.None && self.drop(spot, content, held);
