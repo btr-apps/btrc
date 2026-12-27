@@ -1,0 +1,176 @@
+//! Moved from test_ui_contract.Contract.
+
+import Library.Commands.{Command, Commands};
+import Library.Core.Collections.Handle;
+import Library.Core.Data.JSON;
+import Library.Core.Reactive.{State, StateList};
+import Library.Geometry.{Point, Rect};
+import Library.Image.Color;
+import Library.Testing.Test;
+import Library.UI.Backends.{DrawnUIBackend, UIBackend};
+import Library.UI.ControlCatalog;
+import Library.UI.Input.Keymap;
+import Library.UI.Inspection;
+import Library.UI.Layout.{FormLook, LayoutAlign, TextMeasurer, ViewLook};
+import Library.UI.Services.{FallbackServices, Menu, UIServices};
+import Library.UI.Theme;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.{ControlHost, Session, ViewTree};
+import Library.UI.View.{UI, View, Window};
+
+class Told implements IUIBackend {
+	public Map<Handle<View>, u64> told = {};
+	@weak public UISession? session = null;
+	public Told() {}
+	public UIBackendKind backendKind { get => UIBackendKind.Drawn; }
+	public ITextMeasurer texts { get => DrawnTextMeasurer(); }
+	public void attachSession(UISession? session) { self.session = session; }
+	@noThrow public void askForFrame() {}
+	public void showWindow() {}
+	public void closeWindow() {}
+	public void createNativeNode(Handle<View> _handle, ControlKind _kind) {}
+	public void destroyNativeNode(Handle<View> _handle) {}
+	public void attachChild(Handle<View> _parent, Handle<View> _child) {}
+	public void detachChild(Handle<View> _parent, Handle<View> _child) {}
+	public void setMenu(Handle<View> _handle, @ui Function<Vector<Command>(Point?)>? _shown, Commands _commands) {}
+	
+	/// The control that the system gives the keys to, and what each control shows.
+	public Handle<View> keys = Handle();
+	public Map<Handle<View>, f64> values = {};
+	public Map<Handle<View>, string> written = {};
+	public void updateProps(ViewTree tree, Handle<View> handle, u64 dirtyMask) {
+		if ((dirtyMask & PROP_BIT_FOCUSED) != 0 && tree.isFocused(handle)) { self.keys = handle; }
+		if ((dirtyMask & PROP_BIT_VALUE) != 0) { self.values[handle] = tree.valueOf(handle); }
+		if ((dirtyMask & PROP_BIT_TEXT) != 0) { self.written[handle] = tree.textOf(handle); }
+	}
+
+	public void beginBatchArrange() {}
+	public void arrangeNode(Handle<View> _handle, f64 _x, f64 _y, f64 _width, f64 _height) {}
+	public void endBatchArrange() {}
+	public void shiftNode(Handle<View> _handle, f64 _x, f64 _y) {}
+	public void setThemeMode(ThemeMode _mode) {}
+	public Color colorOf(Ink ink) { return themeColor(ThemeMode.Dark, ink); }
+	public FormLook formLook { get => desktopFormLook(); }
+	public ViewLook viewLook { get => ViewLook(); }
+	public bool reducesMotion { get => false; }
+	public bool hasHighContrast { get => false; }
+	public void useTheme(Theme? _theme) {}
+	public void resizeSurface(f64 _width, f64 _height) {}
+	public void setBackingScale(f64 _scale) {}
+}
+
+/// Presses keys as a system does it: the session gets each one first, and what it doesn't take goes to the control that has the keys.
+void press(Told backend, UISession session, Vector<string> keys) {
+	for key in keys {
+		Handle<View> at = backend.keys;
+		if (session.dispatchEvent(UISyntheticEvent.KeyPress(key))) { continue; }
+		switch (session.tree.kindOf(at)) {
+			case ControlKind.TextField:
+				backend.written[at] = (backend.written[at] || "") + key;
+				session.host.dispatchSetText(at, backend.written[at] || "");
+			case ControlKind.Slider:
+				backend.values[at] = (backend.values[at] || 0.0) + (key == "right" ? 0.125 : 0.0);
+				session.host.dispatchSlider(at, backend.values[at] || 0.0, true);
+			default:
+				Console.print(f"{key} is for nothing");
+		}
+		session.finishInput();
+	}
+}
+
+@test void aKeyBeforeTheNextPictureFindsWhatTheLastOneHasLeft() {
+	Test.prints([
+		"name a, city bc", "played 1", "volume 0.75", "after a command 0.375", "after a click 0.875",
+		"search d, city bc",
+	]);
+	Told backend = Told();
+	UISession session = UISession.withBackend(backend, 200.0, 400.0, 60.0);
+	try {
+		State<string> name = State("");
+		State<string> city = State("");
+		State<string> search = State("");
+		State<bool> isOpen = State(false);
+		State<f64> volume = State(0.5);
+		i64 plays = 0;
+		Command play = session.commands.action("play", "Play", () => { plays += 1; });
+		session.commands.action("mute", "Mute", () => { volume.value = 0.25; }, "Primary+M");
+		session.commands.action("find", "Find", () => { isOpen.value = true; }, "Primary+K");
+		View first = UI.textField(name, "Name");
+		View slider = UI.slider(volume);
+		View full = UI.label("Full");
+		View around = UI.layers([UI.column([first, UI.textField(city, "City"), UI.button(play), slider, full]), UI.dialog(UI.textField(search, "Search"), isOpen)]);
+		UI.window("Songs", 200.0, 400.0).body(around).mount(session.host);
+		// A click on a text leaves the focus where it is.
+		session.host.onClick(full.handle, (_node) => { volume.value = 0.75; });
+		session.sync();
+		session.host.setFocus(first.handle);
+		session.sync();
+		press(backend, session, ["a", "tab", "b", "c"]);
+		Console.print(f"name {name.value}, city {city.value}");
+		press(backend, session, ["tab", "space"]);
+		Console.print(f"played {plays}");
+		press(backend, session, ["tab", "right", "right"]);
+		Console.print(f"volume {volume.value}");
+		press(backend, session, ["Primary+M", "right"]);
+		Console.print(f"after a command {volume.value}");
+		session.dispatchEvent(UISyntheticEvent.Click(full.handle));
+		press(backend, session, ["right"]);
+		Console.print(f"after a click {volume.value}");
+		press(backend, session, ["Primary+K", "d"]);
+		Console.print(f"search {search.value}, city {city.value}");
+	} finally { session.close(); }
+}
+
+class Quiet implements IUIApplication {
+	private const bool? packed;
+	public IUIServices services { get; private set; } = FallbackServices();
+	public Quiet(bool? packed) { self.packed = packed; }
+	public bool isApple { get => false; }
+	public bool hasManyWindows { get => true; }
+	public bool? isPackedForManyWindows { get => self.packed; }
+	public bool keepsKeys(string shortcut) { return isOneOfKeys(shortcut, ["Ctrl+N", "Ctrl+Shift+N", "Ctrl+W"], false); }
+	public void run(Function<void()> open, Function<void()>? _another, Function<void()> end) {
+		try { open(); } finally { end(); }
+	}
+	@noThrow public void askForWindow() {}
+	public OpenedWindow openWindow(string _title, f64 width, f64 height) {
+		return OpenedWindow(DrawnUIBackend(i64(width), i64(height), ThemeMode.Dark, 1.0), Size(width, height), 60.0, 1.0, ThemeMode.Dark);
+	}
+}
+
+void tryApp(bool? packed, bool hasMore, bool hasTwo = false) {
+	useApplication(Quiet(packed));
+	Function<Window(Commands)>? more = null;
+	if (hasMore) { more = (_commands) => UI.window("More", 200, 100); }
+	try {
+		UI.run((commands) => {
+			commands.action("tab.close", "Close Tab", () => {}, shortcut = "Primary+W", menu = "File");
+			commands.action("song.save", "Save", () => {}, shortcut = "Primary+S", menu = "File");
+			Vector<Window> windows = [UI.window("Songs", 200, 100).body(UI.label("songs")).toolbar([UI.label(string.join(commands.all().map<string>((each) => {
+				Console.print(f"{each.name} has '{commands.keysOf(each)}'");
+				return each.name;
+			}), " "))])];
+			if (hasTwo) { windows.push(UI.window("Mixer", 200, 100)); }
+			return windows;
+		}, newWindow = more);
+	} catch (IError error) { Console.print(error.message()); }
+}
+
+@test void keysThatTheSystemKeepsAndAnAppThatItsPackageKnows() {
+	Test.prints([
+		"window.new has ''", "tab.close has ''", "song.save has 'Primary+S'", "window.new has ''", "tab.close has ''",
+		"song.save has 'Primary+S'", "tab.close has ''", "song.save has 'Primary+S'", "two windows", "tab.close has ''",
+		"song.save has 'Primary+S'",
+		"btrc.toml says `many-windows = true` under [app], but the app has one window, and UI.run got no `newWindow`",
+		"the app can have more than one window, but btrc.toml doesn't say `many-windows = true` under [app]",
+		"the app can have more than one window, but btrc.toml doesn't say `many-windows = true` under [app]",
+	]);
+	tryApp(null, true);
+	tryApp(true, true);
+	tryApp(false, false);
+	Console.print("two windows");
+	tryApp(true, false, true);
+	tryApp(true, false);
+	tryApp(false, true);
+	tryApp(false, false, true);
+}

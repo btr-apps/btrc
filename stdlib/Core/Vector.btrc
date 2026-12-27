@@ -306,17 +306,14 @@ public class Vector<T> implements IIterable<T> {
 	}
 
 	/// Appends every element from `items`, which can be this vector itself, to the end of this vector.
-	public void extend(IIterable<T> items) {
-		i64 add = items.length;
-		if (add <= 0) {
-			return;
-		}
+	public void extend(Vector<T> items) {
+		i64 add = items.storage.count;
 		if (add > I64_MAX - self.storage.count) {
 			throw OutOfMemory(add);
 		}
 		self.reserve(self.storage.count + add);
 		for (i64 i = 0; i < add; i += 1) {
-			self.push(items.get(i));
+			self.push(Memory.read(items.storage.start, i));
 		}
 	}
 
