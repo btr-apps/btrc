@@ -22,9 +22,6 @@ import Library.Commands.Command;
 import Library.Commands.Commands;
 import Library.UI.Services.{FallbackServices, UIServices};
 
-/// The two rows that stand first in the menu "Edit" of every app. An app that has a command of this name puts it in their place.
-const string UNDO = "undo";
-const string REDO = "redo";
 const string EDIT_MENU = "Edit";
 
 /// A row of a menu: a command, a line between two sections, or a menu with rows of its own.
@@ -111,11 +108,6 @@ Vector<MenuRow> rowsAt(string path, Vector<Command> commands) {
 	return rows;
 }
 
-/// What undoes or redoes the step called `step` in the menu bar, or null when the app has a command of that name.
-Command? historyRow(Commands commands, string name, string label, string shortcut, string? step) {
-	return commands.find(name) != null ? null : Command(name, step == null ? label : f"{label} {step}", shortcut = shortcut, menu = EDIT_MENU, section = UNDO);
-}
-
 /// All commands of a menu bar: those of the app, with Undo and Redo first in the menu "Edit". Without such a menu there is one after
 /// "File".
 Vector<Command> commandsOfBar(Commands commands) {
@@ -125,13 +117,11 @@ Vector<Command> commandsOfBar(Commands commands) {
 		string menu = all[i].menu.split("/")[0];
 		place = menu == EDIT_MENU ? i : place == 0 && menu == "File" ? i + 1 : place;
 	}
-	Command? redo = historyRow(commands, REDO, "Redo", "Primary+Shift+Z", commands.redoLabel);
-	if (redo != null) {
-		all.insert(place, redo);
-	}
-	Command? undo = historyRow(commands, UNDO, "Undo", "Primary+Z", commands.undoLabel);
-	if (undo != null) {
-		all.insert(place, undo);
+	// An app that has a command of this name puts it where it wants.
+	for step in [commands.redoCommand, commands.undoCommand] {
+		if (commands.find(step.name) == null) {
+			all.insert(place, step);
+		}
 	}
 	return all;
 }
@@ -202,9 +192,6 @@ public class Menu {
 		if (hasDialog != null && hasDialog()) {
 			return false;
 		}
-		if (command == null && self.isInBar) {
-			return name == UNDO ? self.commands.undoCount > 0 : name == REDO && self.commands.redoCount > 0;
-		}
 		return self.commands.isEnabled(name);
 	}
 
@@ -213,13 +200,7 @@ public class Menu {
 		if (!self.canRun(name)) {
 			return;
 		}
-		if (self.commands.find(name) != null) {
-			self.commands.press(name);
-		} else if (name == UNDO) {
-			self.commands.undo();
-		} else {
-			self.commands.redo();
-		}
+		self.commands.press(name);
 	}
 
 	/// Shows `shown` in place of the commands that are in the menu. When that fails, the menu keeps those.
@@ -252,7 +233,7 @@ public class Menu {
 		for row in rows {
 			Command? command = row.command;
 			if (command != null) {
-				entries.push(MenuEntry(command.name, command.label, self.commands.keysOf(command), isDestructive = command.destructive));
+				entries.push(MenuEntry(command.name, self.commands.labelOf(command.name, command.label), self.commands.keysOf(command), isDestructive = command.destructive));
 			} else if (row.title.isEmpty) {
 				entries.push(MenuEntry());
 			} else {
@@ -320,9 +301,8 @@ public class MenuBar {
 	private const Commands commands;
 	/// The `listRevision` of the commands that are shown, or -1 before the first time.
 	private i64 shownRevision = -1;
-	/// The steps that Undo and Redo name.
-	private string? shownUndo = null;
-	private string? shownRedo = null;
+	/// The `titles` of the commands that are shown.
+	private string shownTitles = "";
 	public bool isClosed { get; private set; } = false;
 
 	public MenuBar(Commands commands) {
@@ -337,19 +317,17 @@ public class MenuBar {
 
 	public i64 menuCount { get => self.root.itemCount; }
 
-	/// Shows the commands that were added, and no more those that were taken away. The bar does that by itself before a menu
+	/// Shows the commands that were added and no more those that were taken away, with their titles of now. The bar does that by itself before a menu
 	/// opens. In a binding, it does it as soon as the list of commands changes, so that a new menu is there before a click.
 	public void update() {
 		i64 revision = self.commands.listRevision;
-		string? undo = self.commands.undoLabel;
-		string? redo = self.commands.redoLabel;
-		if (self.isClosed || self.shownRevision == revision && self.shownUndo == undo && self.shownRedo == redo) {
+		string titles = self.commands.titles;
+		if (self.isClosed || self.shownRevision == revision && self.shownTitles == titles) {
 			return;
 		}
 		self.root.setRows(rowsAt("", commandsOfBar(self.commands)));
 		self.shownRevision = revision;
-		self.shownUndo = undo;
-		self.shownRedo = redo;
+		self.shownTitles = titles;
 	}
 
 	/// Makes this the menu bar of the app: `NSApplication.mainMenu` on macOS.

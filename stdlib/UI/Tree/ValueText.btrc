@@ -23,7 +23,7 @@ public bool isEndless(ViewTree tree, Handle<View> node) {
 /// Shows how much is done, or for null that nobody knows. What shows that can have another size than the bar.
 void showShare(ViewTree tree, Handle<View> node, f64? share) {
 	if (isEndless(tree, node) != (share == null)) {
-		tree.storage.forgetText(tree.requireSlot(node));
+		tree.storage.laidTexts[tree.requireSlot(node)] = LaidText();
 		setBits(tree, node, NODE_FLAG_ENDLESS, share == null ? NODE_FLAG_ENDLESS : 0, PROP_BIT_PROGRESS | PROP_BIT_LAYOUT);
 	}
 	tree.setProgress(node, Math.clamp(share || 0.0, 0.0, 1.0));

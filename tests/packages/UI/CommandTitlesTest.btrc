@@ -1,0 +1,134 @@
+//! Titles of commands that follow the state: "Play" that says "Pause" while the song plays, and "Undo Rename Layer" in a button.
+
+import Library.Commands.{Command, Commands, Field};
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.State;
+import Library.Geometry.Rect;
+import Library.Testing.Test;
+import Library.UI.Backends.DrawnUIBackend;
+import Library.UI.ControlCatalog;
+import Library.UI.Inspection;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.Session;
+import Library.UI.View.{UI, View};
+
+/// Counts the controls that it makes.
+class Counted extends DrawnUIBackend {
+	i64 made = 0;
+
+	Counted() {
+		super(600, 300, ThemeMode.Dark, 1.0);
+	}
+
+	public override void createNativeNode(Handle<View> handle, ControlKind kind) {
+		super.createNativeNode(handle, kind);
+		self.made += 1;
+	}
+}
+
+/// What the button says, and whether a person can press it.
+string shown(UISession session, View button) {
+	return f"{session.tree.titleOf(button.handle)}{session.tree.isEnabled(button.handle) ? "" : " (off)"}";
+}
+
+f64 widthOf(UISession session, View button) {
+	Rect place = session.host.layout.frame.rectOf(session.tree, button.handle) || Rect();
+	return place.width;
+}
+
+@test void aButtonFollowsTheTitleOfItsCommand() {
+	Test.prints(["Play", "Pause the Whole Song", "no new control, wider true", "Play", "as wide as before true", "label Play or Pause"]);
+	Counted backend = Counted();
+	UISession session = UISession.withBackend(backend, 600.0, 300.0, 60.0);
+	try {
+		State<bool> isPlaying = State(false);
+		Commands commands = session.commands;
+		Command play = commands.action("song.play", "Play or Pause", () => {
+			isPlaying.value = !isPlaying.value;
+		});
+		commands.setTitle("song.play", isPlaying.value ? "Pause the Whole Song" : "Play");
+		View button = UI.button(play);
+		UI.window("Song", 600, 300).body(UI.row([button, UI.label("Song")])).mount(session.host);
+		session.sync();
+		Console.print(shown(session, button));
+		f64 before = widthOf(session, button);
+		i64 made = backend.made;
+		session.dispatchEvent(UISyntheticEvent.Click(button.handle));
+		session.sync();
+		Console.print(shown(session, button));
+		Console.print(f"{backend.made == made ? "no new control" : "a new control"}, wider {widthOf(session, button) > before}");
+		commands.press("song.play");
+		session.sync();
+		Console.print(shown(session, button));
+		Console.print(f"as wide as before {widthOf(session, button) == before}");
+		Console.print(f"label {commands.find("song.play").label || "none"}");
+	} finally {
+		session.close();
+	}
+}
+
+void show(UISession session, View undo, View redo) {
+	session.sync();
+	Console.print(f"{shown(session, undo)}, {shown(session, redo)}");
+}
+
+@test void undoAndRedoNameTheirStepsInButtons() {
+	Test.prints(["Undo (off), Redo (off)", "Undo Show Grid, Redo (off)", "Undo Hide Grid, Redo (off)", "Undo Show Grid, Redo Hide Grid", "grid true", "Undo (off), Redo Show Grid", "steps 0"]);
+	UISession session = UISession.headless(600, 300, 60.0);
+	try {
+		Commands commands = session.commands;
+		Flag grid = commands.flag("view.grid", "Show Grid");
+		commands.setTitle("view.grid", grid.value ? "Hide Grid" : "Show Grid");
+		View undo = UI.button(commands.undoCommand);
+		View redo = UI.button(commands.redoCommand);
+		UI.window("Plan", 600, 300).body(UI.row([undo, redo])).mount(session.host);
+		show(session, undo, redo);
+		commands.press("view.grid");
+		show(session, undo, redo);
+		commands.press("view.grid");
+		show(session, undo, redo);
+		session.dispatchEvent(UISyntheticEvent.Click(undo.handle));
+		show(session, undo, redo);
+		Console.print(f"grid {grid.value}");
+		commands.press("undo");
+		show(session, undo, redo);
+		// Undo is no step itself.
+		Console.print(f"steps {commands.undoCount}");
+	} finally {
+		session.close();
+	}
+}
+
+@test void menusAndThePaletteShowTheTitleAndThePaletteFindsBoth() {
+	Test.prints(["Play", "Undo|Redo|Play", "Pause", "Undo|Redo|Pause", "pause finds Pause", "play finds Pause", "none for another: gone"]);
+	UISession session = UISession.headless(600, 500, 60.0);
+	try {
+		State<bool> isPlaying = State(false);
+		State<bool> isOpen = State(false);
+		Commands commands = session.commands;
+		Command play = commands.action("song.toggle", "Play or Pause", () => {
+			isPlaying.value = !isPlaying.value;
+		}, menu = "Song");
+		commands.action("song.close", "Close", () => {});
+		commands.setTitle("song.toggle", isPlaying.value ? "Pause" : "Play");
+		UI.window("Song", 600, 500).body(UI.layers([UI.label("Song"), UI.commandPalette(commands, isOpen)])).mount(session.host);
+		Console.print(commands.labelOf(play.name));
+		Console.print(commands.titles.replace("\n", "|"));
+		commands.press("song.toggle");
+		Console.print(commands.labelOf(play.name));
+		Console.print(commands.titles.replace("\n", "|"));
+		isOpen.value = true;
+		session.sync();
+		Handle<View> field = session.host.focusedHandle;
+		for typed in ["pause", "play"] {
+			session.dispatchEvent(UISyntheticEvent.TextInput(field, typed));
+			session.sync();
+			Vector<UIInspectNode> rows = session.inspectTree().filter((node) => node.kind == ControlKind.Label && (node.text == "Pause" || node.text == "Close"));
+			Console.print(f"{typed} finds {string.join(rows.map<string>((row) => row.text), ", ")}");
+		}
+		commands.unregister("song.toggle");
+		Console.print(f"none for another: {commands.labelOf("song.toggle", "gone")}");
+	} finally {
+		session.close();
+	}
+}

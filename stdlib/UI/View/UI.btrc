@@ -250,12 +250,14 @@ public class UI {
 		});
 	}
 
-	/// A button that presses `command` and has its label. It can be used while the command can run. The button of a destructive command
+	/// A button that presses `command` and has its label, or the title that `Commands.setTitle` gave it, which follows the state. It can be used while the command can run. The button of a destructive command
 	/// looks as the system shows such a button, which is red on most.
 	public static View button(Command command) {
 		return View(ControlKind.Button).with((host, node) => {
-			host.tree.setTitle(node, command.label);
 			host.tree.setDestructive(node, command.destructive);
+			host.bind(node, (live) => {
+				live.tree.setTitle(node, live.commands?.labelOf(command.name, command.label) || command.label);
+			});
 			host.bind(node, (live) => {
 				Commands? commands = live.commands;
 				live.tree.setEnabled(node, commands == null || commands.isEnabled(command.name));
@@ -503,11 +505,11 @@ public class UI {
 	/// on a command closes it and presses the command.
 	public static View commandPalette(Commands commands, State<bool> isOpen) {
 		State<string> typed = State("");
-		Computed<StateList<Command>> known = Computed(() => StateList<Command>(isOpen.value ? commands.all() : []));
-		Computed<Filtered<Command>> found = Computed(() => known.value.filteredBy(() => {
+		Computed<StateList<Command>> found = Computed(() => {
 			string wanted = typed.value.toLowerASCII();
-			return (command) => command.label.toLowerASCII().contains(wanted) || command.name.toLowerASCII().contains(wanted) || command.description.toLowerASCII().contains(wanted);
-		}));
+			// A command is found by what it's called now and by the label that it always has.
+			return StateList<Command>(isOpen.value ? commands.all().filter((command) => [commands.labelOf(command.name), command.label, command.name, command.description].any((text) => text.toLowerASCII().contains(wanted))) : []);
+		});
 		View field = UI.searchField(typed, "Type a command").with((host, node) => {
 			host.bind(node, (live) => {
 				if (isOpen.value) {
@@ -517,7 +519,7 @@ public class UI {
 			});
 		});
 		View list = UI.items<Command>(found.value, (command) => {
-			return UI.row([UI.label(command.value.label), UI.label(command.value.description).font(Font.Caption).color(Ink.TextSecondary).grow(), keysLabel(() => commands.keysOf(command.value))]).with((host, node) => {
+			return UI.row([UI.label(commands.labelOf(command.value.name, command.value.label)), UI.label(command.value.description).font(Font.Caption).color(Ink.TextSecondary).grow(), keysLabel(() => commands.keysOf(command.value))]).with((host, node) => {
 				host.onClick(node, (_node) => {
 					isOpen.value = false;
 					commands.press(command.value.name);
