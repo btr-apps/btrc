@@ -38,12 +38,12 @@ Window listed(Commands _commands) {
 	return UI.window("List", TILE_WIDTH, TILE_HEIGHT).body(UI.items<string>(songs, (song) => UI.label(song.value), selection = Selection()).labeled("Songs").grow());
 }
 
-/// Draws the window after `open` has opened something in it, into the tile `at` of `into`.
-void tile(Image into, i64 at, DrawnTheme theme, ThemeMode mode, @ui Function<Window(Commands)> window, @ui Function<void(DrawnBackend, UISession)> open) {
+/// Draws the window after `open` has opened something in it, into the tile `at` of `into`, with `scale` pixels for a point.
+void tile(Image into, i64 at, DrawnTheme theme, ThemeMode mode, @ui Function<Window(Commands)> window, @ui Function<void(DrawnBackend, UISession)> open, f64 scale = TILE_SCALE) {
 	Commands commands = Commands();
 	TextSetter letters = TextSetter();
-	DrawnBackend backend = DrawnBackend(theme, TILE_WIDTH, TILE_HEIGHT, TILE_SCALE, mode, letters = letters);
-	UISession session = UISession.withBackend(backend, TILE_WIDTH, TILE_HEIGHT, 120.0, backend, mode, TILE_SCALE, isApple = true, commands = commands);
+	DrawnBackend backend = DrawnBackend(theme, TILE_WIDTH, TILE_HEIGHT, scale, mode, letters = letters);
+	UISession session = UISession.withBackend(backend, TILE_WIDTH, TILE_HEIGHT, 120.0, backend, mode, scale, isApple = true, commands = commands);
 	try {
 		backend.attachSession(session);
 		window(commands).mount(session.host);
