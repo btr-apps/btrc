@@ -1,0 +1,216 @@
+//! Large uploads with `HTTPClient` to servers that answer before they have read everything, or never read it.
+
+import Library.Core.Bytes.Hex;
+import Library.Core.Concurrency.{Atomic, Task};
+import Library.Core.Time.Clock;
+import Library.Crypto.SHA256;
+import Library.Net.{HTTP, HTTPClient, HTTPFraming};
+import Library.System.{Env, TargetOS};
+import Library.Testing.{Expect, Test};
+import NetTests.{CertificatesOfTests, PlayedServer, Wire};
+
+/// More than the buffers of both ends together hold.
+const i64 MUCH = 50000000;
+const string TOO_LARGE = "HTTP/1.1 413 Content Too Large\r\nContent-Length: 3\r\n\r\nbig";
+
+/// A body in which every place has another byte than its neighbours, so that nothing can be lost, doubled or out of order unnoticed.
+@send MemoryRange<u8> bodyOf(i64 size) {
+	MemoryRange<u8> all = MemoryRange.allocate<u8>(size);
+	for (i64 i = 0; i < size; i += 1) {
+		all[i] = u8((i * 7 + i / 251) & 0xFF);
+	}
+	return all;
+}
+
+/// What came of one upload.
+class Upload {
+	/// The status and the text of the answer, or the error.
+	const string end;
+	const MemoryRange<u8> answer;
+	const i64 tookMs;
+
+	Upload(string end, MemoryRange<u8> answer, i64 tookMs) {
+		self.end = end;
+		self.answer = answer;
+		self.tookMs = tookMs;
+	}
+}
+
+/// Sends `size` bytes, with a header of `header` letters, to a server that does `serve`. The client gives up after `limitMs`.
+Upload posted(@send Function<void(PlayedCall)> serve, bool isSecure, i64 size = MUCH, i32 limitMs = 12000, i64 header = 0) {
+	PlayedServer server = PlayedServer((call, number) => {
+		serve(call);
+	}, isSecure ? "http/1.1" : null, 1);
+	HTTPClientConfig config = patient();
+	config.requestTimeoutMs = limitMs;
+	HTTPClient client = HTTPClient(config);
+	HTTPHeaders headers = HTTPHeaders();
+	headers.add("X-Long", "x".repeat(header));
+	MemoryRange<u8> body = bodyOf(size);
+	string end = "";
+	MemoryRange<u8> answer = MemoryRange.allocate<u8>(0);
+	i64 start = Clock.monotonicMillis();
+	try {
+		HTTPResponse got = client.post(server.origin + "/", body, headers);
+		answer = got.body;
+		end = f"{got.statusCode} {answer.length < 100 ? got.bodyText() : "long"}";
+	} catch (PlatformError e) {
+		end = PlatformError.kindLabel(e.kind);
+	} catch (IError e) {
+		end = e.message();
+	}
+	i64 tookMs = Clock.monotonicMillis() - start;
+	client.stop();
+	server.stop();
+	return Upload(end, answer, tookMs);
+}
+
+/// Waits until the client has gone, without reading what it sends.
+@send void waitUnread(i64 millis) {
+	Clock.sleepMillis(millis);
+}
+
+/// How much of the body of a request is there, once its head has been read.
+i64 lengthOf(Wire wire) {
+	string head = string.fromBytes(wire.until("\r\n\r\n")).toLowerASCII();
+	i64 start = head.indexOf("content-length: ") + "content-length: ".length;
+	return numberIn(head.sliceFrom(start).split("\r\n")[0]);
+}
+
+/// Windows throws away what has arrived once the server resets the connection, so only there can the answer get lost.
+void expectAnswerOrLoss(string end, string answer) {
+	Expect.containsItem(PlatformInfo.current().target == TargetOS.Windows ? [answer, "broken pipe", "connection reset"] : [answer], end);
+}
+
+@test(timeoutMs = 120000) void aRefusalEndsTheUpload() {
+	Test.needs(TestNeed.Sockets);
+	for isSecure in [false, true] {
+		Upload closed = posted((call) => {
+			Wire wire = call.wire();
+			lengthOf(wire);
+			wire.sendText(TOO_LARGE);
+		}, isSecure);
+		expectAnswerOrLoss(closed.end, "413 big");
+		Expect.lessThan(closed.tookMs, 3000);
+		Upload unread = posted((call) => {
+			Wire wire = call.wire();
+			lengthOf(wire);
+			wire.sendText(TOO_LARGE);
+			waitUnread(3000);
+		}, isSecure);
+		Expect.equal(unread.end, "413 big");
+		Expect.lessThan(unread.tookMs, 3000);
+		Atomic<i64> read = Atomic<i64>(0);
+		Upload goesOn = posted((call) => {
+			Wire wire = call.wire();
+			lengthOf(wire);
+			wire.sendText(TOO_LARGE);
+			try {
+				while (true) {
+					wire.take(1000);
+					read.add(1000);
+				}
+			} catch (EndOfWire gone) {}
+		}, isSecure);
+		Expect.equal(goesOn.end, "413 big");
+		Expect.lessThan(goesOn.tookMs, 3000);
+		Expect.lessThan(read.get(), MUCH - 1000, "the client sent everything although the server had refused it");
+	}
+}
+
+/// Nobody looks for an answer before the head is out, and this one is more than the server and the system take. So the write goes on until the
+/// server has closed the connection, and fails.
+@test(timeoutMs = 60000) void anAnswerIsReadAfterTheWriteHasFailed() {
+	Test.needs(TestNeed.Sockets);
+	for isSecure in [false, true] {
+		Upload upload = posted((call) => {
+			Wire wire = call.wire();
+			wire.take(1000);
+			wire.sendText("HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Length: 4\r\n\r\nlong");
+		}, isSecure, 10, header = MUCH / 3);
+		expectAnswerOrLoss(upload.end, "431 long");
+	}
+}
+
+@test(timeoutMs = 60000) void aServerThatGivesNoAnswerIsAnError() {
+	Test.needs(TestNeed.Sockets);
+	Test.needs(TestNeed.Alone);
+	for isSecure in [false, true] {
+		Upload silent = posted((call) => {
+			Wire wire = call.wire();
+			lengthOf(wire);
+			waitUnread(2500);
+		}, isSecure, limitMs = 1500);
+		Expect.equal(silent.end, "timed out");
+		Expect.greaterThan(silent.tookMs, 1499);
+		Expect.lessThan(silent.tookMs, 4000);
+		Upload gone = posted((call) => {
+			Wire wire = call.wire();
+			lengthOf(wire);
+		}, isSecure);
+		Expect.isFalse(gone.end.startsWith("2") || gone.end.startsWith("4"), gone.end);
+		Expect.notEqual(gone.end, "timed out");
+		Expect.lessThan(gone.tookMs, 5000);
+	}
+}
+
+/// Interim answers in pieces while the body arrives.
+@test(timeoutMs = 60000) void interimAnswersDontEndTheUpload() {
+	Test.needs(TestNeed.Sockets);
+	string wanted = Hex.encode(SHA256.hash(bodyOf(5000000)));
+	for isSecure in [false, true] {
+		Upload upload = posted((call) => {
+			Wire wire = call.wire();
+			string said = "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: </a>\r\n\r\n";
+			i64 length = lengthOf(wire);
+			SHA256 digest = SHA256();
+			for (i64 at = 0; at < length; at += 50000) {
+				digest.update(wire.take(50000));
+				if (at % 500000 == 0) {
+					i64 count = Math.min(7, said.length);
+					wire.sendText(said.slice(0, count));
+					said = said.sliceFrom(count);
+				}
+			}
+			wire.sendText(f"{said}HTTP/1.1 200 OK\r\nContent-Length: 64\r\n\r\n{Hex.encode(digest.finish())}");
+		}, isSecure, 5000000);
+		Expect.equal(upload.end, f"200 {wanted}");
+	}
+}
+
+/// The server answers at once, and with what it is still being sent.
+@test(timeoutMs = 60000) void anAnswerCanHaveWhatIsStillBeingSent() {
+	Test.needs(TestNeed.Sockets);
+	for isSecure in [false, true] {
+		Upload upload = posted((call) => {
+			Wire wire = call.wire();
+			i64 length = lengthOf(wire);
+			wire.sendText(f"HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n");
+			for (i64 at = 0; at < length; at += 60000) {
+				wire.send(wire.take(60000));
+			}
+		}, isSecure, 6000000);
+		Expect.equal(upload.end, "200 long");
+		Expect.isTrue(upload.answer == bodyOf(6000000), "the same bytes come back");
+	}
+}
+
+/// Pieces of one byte come faster than the client can read, but the limit on the length of a body is far away.
+@test(timeoutMs = 60000) void anAnswerThatNeverEndsRunsIntoTheLimit() {
+	Test.needs(TestNeed.Sockets);
+	Test.needs(TestNeed.Alone);
+	for isSecure in [false, true] {
+		Upload upload = posted((call) => {
+			Wire wire = call.wire();
+			wire.take(lengthOf(wire));
+			wire.sendText("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n");
+			MemoryRange<u8> dots = "1\r\n.\r\n".repeat(4096).toBytes();
+			while (true) {
+				wire.send(dots);
+			}
+		}, isSecure, 10, 3000);
+		Expect.equal(upload.end, "timed out");
+		Expect.greaterThan(upload.tookMs, 2999);
+		Expect.lessThan(upload.tookMs, 6000);
+	}
+}

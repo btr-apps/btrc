@@ -26,7 +26,9 @@ public class HTTPClientCertificate {
 
 	private static Vector<string> listOf(const MemoryRange<string> names) {
 		Vector<string> list = Vector<string>(names.length);
-		list.extend(names);
+		for name in names {
+			list.push(name);
+		}
 		return list;
 	}
 
