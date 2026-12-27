@@ -111,7 +111,7 @@ string includedOf(Vector<(string, string)> headers) {
 	i64 line = 1;
 	for each in headers {
 		var (name, text) = each;
-		all.append(f"# {line} \"btrc.toml\"\n# 1 \"/sdk/{name}\" 1\n{text}\n");
+		all.append(f"# {line} \"btrc.toml\"\n#include <{name}>\n# 1 \"/sdk/{name}\" 1\n{text}\n");
 		line += 1;
 		all.append(f"# {line} \"btrc.toml\" 2\n");
 	}
