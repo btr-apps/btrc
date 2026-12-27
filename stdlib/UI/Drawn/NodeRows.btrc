@@ -1,0 +1,120 @@
+//! NodeRows: which rows of the painter's tables each node of a window has.
+
+import Library.UI.Drawn.{DrawnNode, DrawnSurfaces, NodeLetters, PartRows, RowPool};
+
+/// How much a window can show at once. A window that wants more gets an error, and no picture that lacks something.
+const i64 MOST_INSTANCES = 65536;
+const i64 MOST_GROUPS = 256;
+
+/// The nodes of a window by their slots, each with a run of parts, a run of instances and its letters. A node that needs more gets a longer run,
+/// and what it gives back is there for the others.
+class NodeRows {
+	const Vector<DrawnNode> all = [];
+	/// The texts of the nodes that have had some.
+	const Vector<NodeLetters?> letters = [];
+	private const PartRows parts;
+	private const RowPool partPool = RowPool(MOST_PARTS);
+	/// The first row of these is a plain one that belongs to the painter.
+	private const RowPool groupPool = RowPool(MOST_GROUPS, reserved = 1 + 2 * MOST_SURFACES);
+	private const RowPool instancePool = RowPool(MOST_INSTANCES);
+
+	NodeRows(PartRows parts) {
+		self.parts = parts;
+	}
+
+	void resize(i64 length) {
+		self.all.resize(length, DrawnNode());
+		self.letters.resize(length, null);
+	}
+
+	/// Gives the node in `slot` room for `count` parts, of which `pieces` have a box. If it needs another run, all of them are new.
+	void fitParts(i64 slot, i64 pieces, i64 count) {
+		DrawnNode drawn = self.all[slot];
+		if (count > drawn.partRoom || count == 0) {
+			self.giveBack(slot);
+			drawn = self.all[slot];
+		}
+		if (count > drawn.partRoom) {
+			i64 room = RowPool.roomFor(count);
+			drawn.firstPart = self.partPool.take(room);
+			if (drawn.firstPart < 0) {
+				throw StateError(f"a window that we draw can't show more than {MOST_PARTS} parts at once");
+			}
+			drawn.partRoom = room;
+		}
+		for (i64 at = count; at < drawn.partCount; at += 1) {
+			self.parts.forgetPart(drawn.firstPart + at);
+		}
+		drawn.pieceCount = pieces;
+		drawn.partCount = count;
+		self.all[slot] = drawn;
+	}
+
+	/// Gives the node in `slot` room for `count` instances.
+	void fitInstances(i64 slot, i64 count) {
+		DrawnNode drawn = self.all[slot];
+		if (count <= drawn.instanceRoom) {
+			return;
+		}
+		if (drawn.instanceRoom > 0) {
+			self.instancePool.give(drawn.firstInstance, drawn.instanceRoom);
+		}
+		i64 room = RowPool.roomFor(count);
+		drawn.firstInstance = self.instancePool.take(room);
+		drawn.instanceRoom = drawn.firstInstance < 0 ? 0 : room;
+		if (drawn.firstInstance < 0) {
+			drawn.boxCount = 0;
+			drawn.letterCount = 0;
+			self.all[slot] = drawn;
+			throw StateError(f"a window that we draw can't show more than {MOST_INSTANCES} boxes, shadows and letters at once");
+		}
+		self.all[slot] = drawn;
+	}
+
+	/// The group of what the node in `slot` scrolls. It gets one if it has none.
+	i64 groupOf(i64 slot) {
+		DrawnNode drawn = self.all[slot];
+		if (drawn.group < 0) {
+			drawn.group = self.groupPool.take(1);
+			if (drawn.group < 0) {
+				throw StateError(f"a window that we draw can't show more than {MOST_GROUPS - 1 - 2 * MOST_SURFACES} views at once that scroll");
+			}
+			self.all[slot] = drawn;
+		}
+		return drawn.group;
+	}
+
+	/// Takes the group of the node in `slot` back, which scrolls nothing any more.
+	void giveGroup(i64 slot) {
+		DrawnNode drawn = self.all[slot];
+		if (drawn.group >= 0) {
+			self.groupPool.give(drawn.group, 1);
+			drawn.group = -1;
+			self.all[slot] = drawn;
+		}
+	}
+
+	/// Takes back all rows of the node in `slot`.
+	void giveBack(i64 slot) {
+		DrawnNode drawn = self.all[slot];
+		self.free(drawn);
+		self.letters[slot]?.clear();
+		self.all[slot] = drawn.emptied();
+	}
+
+	/// Takes back all rows of `drawn`.
+	void free(DrawnNode drawn) {
+		for (i64 at = 0; at < drawn.partCount; at += 1) {
+			self.parts.forgetPart(drawn.firstPart + at);
+		}
+		if (drawn.partRoom > 0) {
+			self.partPool.give(drawn.firstPart, drawn.partRoom);
+		}
+		if (drawn.instanceRoom > 0) {
+			self.instancePool.give(drawn.firstInstance, drawn.instanceRoom);
+		}
+		if (drawn.group >= 0) {
+			self.groupPool.give(drawn.group, 1);
+		}
+	}
+}

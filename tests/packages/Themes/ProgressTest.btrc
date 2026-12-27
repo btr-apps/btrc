@@ -2,7 +2,7 @@
 
 import Library.Core.Collections.Handle;
 import Library.Core.Reactive.State;
-import Library.Geometry.Rect;
+import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
 import Library.Testing.Expect;
 import Library.UI.{ControlCatalog, FrameBuffer, Person, ThemeCatalog};
@@ -28,6 +28,17 @@ class QuarterRing extends DrawnTheme {
 
 	public override Look busyProgress(Part part) {
 		return Look.bare(Paint.flat(Color.black)).bordered(Edge.arc(Paint.flat(Color(255, 0, 0, 255)), 4.0, 0.25));
+	}
+}
+
+/// The whole circle, which gets stronger on the way around.
+class FadingRing extends QuarterRing {
+	public FadingRing() {
+		super();
+	}
+
+	public override Look busyProgress(Part part) {
+		return Look.bare(Paint.flat(Color.black)).bordered(Edge.arc(Paint.around(Color(255, 0, 0, 0), Color(255, 0, 0, 255)), 4.0, 1.0));
 	}
 }
 
@@ -95,8 +106,9 @@ Rect placeOfBar(UISession session) {
 	Expect.equal(appearance.progressBeat, 1.0);
 }
 
-@test void aShareOfACircleBeginsAboveAndGoesClockwise() {
-	DrawnBackend backend = DrawnBackend(QuarterRing(), 80.0, 80.0, 1.0);
+/// A window of 80 by 80 points with the sign for waiting of `theme` in its middle.
+FrameBuffer pictureOf(DrawnTheme theme) {
+	DrawnBackend backend = DrawnBackend(theme, 80.0, 80.0, 1.0);
 	UISession session = UISession.withBackend(backend, 80.0, 80.0, 60.0, backend, ThemeMode.Light);
 	try {
 		backend.attachSession(session);
@@ -105,15 +117,32 @@ Rect placeOfBar(UISession session) {
 		backend.advance(0.0);
 		FrameBuffer frame = FrameBuffer();
 		backend.captureFrame(frame);
-		// The middle of the line is 18 points from the middle of the window, so it's 12.7 across and down in each quarter.
-		Expect.isTrue(isRed(frame, 52, 27), "above at the right");
-		Expect.isFalse(isRed(frame, 52, 52), "below at the right");
-		Expect.isFalse(isRed(frame, 27, 52), "below at the left");
-		Expect.isFalse(isRed(frame, 27, 27), "above at the left");
-		Expect.isFalse(isRed(frame, 40, 40), "in the middle");
+		return frame;
 	} finally {
 		session.close();
 	}
+}
+
+@test void aShareOfACircleBeginsAboveAndGoesClockwise() {
+	FrameBuffer frame = pictureOf(QuarterRing());
+	// The middle of the line is 18 points from the middle of the window, so it's 12.7 across and down in each quarter.
+	Expect.isTrue(isRed(frame, 52, 27), "above at the right");
+	Expect.isFalse(isRed(frame, 52, 52), "below at the right");
+	Expect.isFalse(isRed(frame, 27, 52), "below at the left");
+	Expect.isFalse(isRed(frame, 27, 27), "above at the left");
+	Expect.isFalse(isRed(frame, 40, 40), "in the middle");
+}
+
+@test void aGradientGoesAroundTheMiddle() {
+	FrameBuffer frame = pictureOf(FadingRing());
+	i64 before = 255;
+	// An eighth of the way around, and then a quarter further each time.
+	for each in [Point(52.0, 27.0), Point(52.0, 52.0), Point(27.0, 52.0), Point(27.0, 27.0)] {
+		i64 green = i64(frame.pixels()[(i64(each.y) * frame.width + i64(each.x)) * 4 + 1]);
+		Expect.isTrue(green < before - 20, f"{green} after {before}");
+		before = green;
+	}
+	Expect.isTrue(before < 60, "it's nearly red at the end");
 }
 
 bool isRed(FrameBuffer frame, i64 x, i64 y) {

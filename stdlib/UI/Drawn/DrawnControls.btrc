@@ -5,7 +5,7 @@ import Library.Fonts.GlyphOutline;
 import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
 import Library.UI.{ControlCatalog, ThemeCatalog};
-import Library.UI.Drawn.{Beats, ButtonGroup, ControlPieces, ControlState, ControlTexts, DrawnChoices, DrawnField, DrawnMenu, DrawnNode, DrawnPointer, DrawnSurfaces, DrawnThumbs, MovingWords, NodeLetters, PartRows, RoomMoves, RowPool};
+import Library.UI.Drawn.{Beats, ButtonGroup, ControlPieces, ControlState, ControlTexts, DrawnChoices, DrawnField, DrawnMenu, DrawnNode, DrawnPointer, DrawnSurfaces, DrawnThumbs, MovingWords, NodeLetters, NodeRows, PartRows, RoomMoves, RowPool};
 import Library.UI.Items.ShownItem;
 import Library.UI.Layout.LayoutFrame;
 import Library.UI.Painter.{DrawList, Instance, LookRow};
@@ -15,9 +15,7 @@ import Library.UI.Themes.Motion.{LookRows, PlaceRows};
 import Library.UI.Tree.{ControlHost, Siblings, TextParts, ViewTree};
 import Library.UI.View.View;
 
-/// How much a window can show at once. A window that wants more gets an error, and no picture that lacks something.
-const i64 MOST_INSTANCES = 65536;
-const i64 MOST_GROUPS = 256;
+/// How many outlines of their own a window can show at once.
 const i64 MOST_SHAPES = 64;
 
 /// The instances of a part that aren't shadows or content: its box, its second line and its two rings.
@@ -29,10 +27,7 @@ class DrawnControls {
 	const DrawList rows;
 	private Appearance appearance;
 	private const PartRows parts;
-	private const RowPool partPool = RowPool(MOST_PARTS);
-	/// The first row of these is a plain one that belongs to the painter.
-	private const RowPool groupPool = RowPool(MOST_GROUPS, reserved = 1 + 2 * MOST_SURFACES);
-	private const RowPool instancePool = RowPool(MOST_INSTANCES);
+	private const NodeRows own;
 	private const TextSetter setter;
 	private const DrawnSurfaces surfaces;
 	private const DrawnThumbs thumbs = DrawnThumbs();
@@ -42,14 +37,13 @@ class DrawnControls {
 	private DrawnMenu? menu = null;
 	private DrawnField? field = null;
 
-	/// By the slot of a node.
-	private Vector<DrawnNode> nodes = [];
+	/// By the slot of a node: what it has, which is the list in `own`, and where it's seen.
+	private const Vector<DrawnNode> nodes;
 	private Vector<Seen> seen = [];
 	/// The number of the last arrangement that had the node in it.
 	private Vector<i64> arrangedIn = [];
 	private i64 arrangement = 0;
-	/// The texts of the nodes that have had some.
-	private const Vector<NodeLetters?> letters = [];
+	private const Vector<NodeLetters?> letters;
 
 	/// The slots of the nodes that have changed since the last frame.
 	private const Vector<i64> changed = [];
@@ -74,14 +68,19 @@ class DrawnControls {
 		DrawnSurfaces surfaces = DrawnSurfaces(1);
 		self.rows = rows;
 		self.surfaces = surfaces;
-		self.parts = PartRows(rows, surfaces, appearance);
+		PartRows parts = PartRows(rows, surfaces, appearance);
+		NodeRows own = NodeRows(parts);
+		self.parts = parts;
+		self.own = own;
+		self.nodes = own.all;
+		self.letters = own.letters;
 	}
 
 	/// Takes another theme, or the same one for a person who has chosen something else. Everything is there at once.
 	void useAppearance(Appearance appearance) {
 		self.endSurfaces();
 		for (i64 slot = 0; slot < self.nodes.length; slot += 1) {
-			self.giveBack(slot);
+			self.own.giveBack(slot);
 		}
 		self.words.clear();
 		self.endless.clear();
@@ -112,11 +111,10 @@ class DrawnControls {
 		i64 slot = node.slot;
 		if (slot >= self.nodes.length) {
 			i64 length = RowPool.roomFor(slot + 1);
-			self.nodes.resize(length, DrawnNode());
+			self.own.resize(length);
 			self.seen.resize(length, Seen());
 			self.arrangedIn.resize(length, 0);
 			self.rooms.fit(length);
-			self.letters.resize(length, null);
 		}
 		self.end(node);
 		self.list(slot);
@@ -145,7 +143,7 @@ class DrawnControls {
 			surface.isEnded = surface.isEnded || drawn.number == 0;
 			self.letters[slot]?.clear();
 		} else {
-			self.giveBack(slot);
+			self.own.giveBack(slot);
 		}
 		DrawnNode empty = DrawnNode();
 		empty.isListed = drawn.isListed;
@@ -164,12 +162,7 @@ class DrawnControls {
 		self.field = field;
 		if (before != null) {
 			// Its text isn't cut off any more.
-			DrawnNode drawn = self.nodes[before.node.slot];
-			if (drawn.group >= 0) {
-				self.groupPool.give(drawn.group, 1);
-				drawn.group = -1;
-				self.nodes[before.node.slot] = drawn;
-			}
+			self.own.giveGroup(before.node.slot);
 			self.list(before.node.slot);
 		}
 		if (field != null) {
@@ -406,7 +399,7 @@ class DrawnControls {
 		i64 frame = pieces > 0 && hasFocusFrame(tree, node, self.appearance, given) ? pieces : -1;
 		pieces += frame < 0 ? 0 : 1;
 		if (pieces == 0 && !isLabel) {
-			self.fitParts(slot, 0, 0);
+			self.own.fitParts(slot, 0, 0);
 			return;
 		}
 		Rect place = self.nodes[slot].place;
@@ -443,7 +436,7 @@ class DrawnControls {
 		bool isField = controlHoldsText(tree.kindOf(node));
 		bool isQuiet = !isLabel && !texts.isEmpty && texts[texts.length - 1].isQuiet;
 		bool hasTextPart = isLabel || isField || isQuiet;
-		self.fitParts(slot, pieces, pieces + (change != null ? 3 : hasTextPart ? 1 : 0));
+		self.own.fitParts(slot, pieces, pieces + (change != null ? 3 : hasTextPart ? 1 : 0));
 		DrawnNode drawn = self.nodes[slot];
 		Move? room = self.rooms.sizing(slot);
 		for (i64 at = 0; at < pieces; at += 1) {
@@ -618,73 +611,6 @@ class DrawnControls {
 		return nearestPart(self.parts, drawn.firstPart + 1, Math.min(host.tree.optionsOf(node).length, drawn.pieceCount - 1), at.x - solved.x, reach);
 	}
 
-	/// Gives the node in `slot` room for `count` parts, of which `pieces` have a box. If it needs another run, all of them are new.
-	private void fitParts(i64 slot, i64 pieces, i64 count) {
-		DrawnNode drawn = self.nodes[slot];
-		if (count > drawn.partRoom || count == 0) {
-			self.giveBack(slot);
-			drawn = self.nodes[slot];
-		}
-		if (count > drawn.partRoom) {
-			i64 room = RowPool.roomFor(count);
-			drawn.firstPart = self.partPool.take(room);
-			if (drawn.firstPart < 0) {
-				throw StateError(f"a window that we draw can't show more than {MOST_PARTS} parts at once");
-			}
-			drawn.partRoom = room;
-		}
-		for (i64 at = count; at < drawn.partCount; at += 1) {
-			self.parts.forgetPart(drawn.firstPart + at);
-		}
-		drawn.pieceCount = pieces;
-		drawn.partCount = count;
-		self.nodes[slot] = drawn;
-	}
-
-	/// Gives the node in `slot` room for `count` instances.
-	private void fitInstances(i64 slot, i64 count) {
-		DrawnNode drawn = self.nodes[slot];
-		if (count > drawn.instanceRoom) {
-			if (drawn.instanceRoom > 0) {
-				self.instancePool.give(drawn.firstInstance, drawn.instanceRoom);
-			}
-			i64 room = RowPool.roomFor(count);
-			drawn.firstInstance = self.instancePool.take(room);
-			drawn.instanceRoom = drawn.firstInstance < 0 ? 0 : room;
-			if (drawn.firstInstance < 0) {
-				drawn.boxCount = 0;
-				drawn.letterCount = 0;
-				self.nodes[slot] = drawn;
-				throw StateError(f"a window that we draw can't show more than {MOST_INSTANCES} boxes, shadows and letters at once");
-			}
-		}
-		self.nodes[slot] = drawn;
-	}
-
-	/// Takes back all rows of the node in `slot`.
-	private void giveBack(i64 slot) {
-		DrawnNode drawn = self.nodes[slot];
-		self.free(drawn);
-		self.letters[slot]?.clear();
-		self.nodes[slot] = drawn.emptied();
-	}
-
-	/// Takes back all rows of `drawn`.
-	private void free(DrawnNode drawn) {
-		for (i64 at = 0; at < drawn.partCount; at += 1) {
-			self.parts.forgetPart(drawn.firstPart + at);
-		}
-		if (drawn.partRoom > 0) {
-			self.partPool.give(drawn.firstPart, drawn.partRoom);
-		}
-		if (drawn.instanceRoom > 0) {
-			self.instancePool.give(drawn.firstInstance, drawn.instanceRoom);
-		}
-		if (drawn.group >= 0) {
-			self.groupPool.give(drawn.group, 1);
-		}
-	}
-
 	/// Writes the instances of the node in `slot`, from below to above: for each part its shadows, its box, the shadows inside, its lines.
 	/// Its letters come after them, once it's known where in the window they are.
 	private void writeBoxes(i64 slot) {
@@ -695,7 +621,7 @@ class DrawnControls {
 			count += LINES_OF_PART + self.parts.shadowsOf[row] + self.parts.innerShadowsOf[row];
 		}
 		NodeLetters? letters = self.letters[slot];
-		self.fitInstances(slot, count + (letters == null ? 0 : letters.room));
+		self.own.fitInstances(slot, count + (letters == null ? 0 : letters.room));
 		drawn = self.nodes[slot];
 		drawn.boxCount = count;
 		drawn.letterCount = 0;
@@ -747,7 +673,7 @@ class DrawnControls {
 		for each in surface.nodes {
 			DrawnNode? ended = each.ended;
 			if (ended != null) {
-				self.free(ended);
+				self.own.free(ended);
 				continue;
 			}
 			DrawnNode drawn = self.nodes[each.slot];
@@ -974,16 +900,9 @@ class DrawnControls {
 
 	/// The group of what the node in `slot` scrolls, cut off at the edges of `cut` in the window and at those of the group `around`.
 	private i64 groupIn(i64 slot, Rect cut, i64 around) {
-		DrawnNode drawn = self.nodes[slot];
-		if (drawn.group < 0) {
-			drawn.group = self.groupPool.take(1);
-			if (drawn.group < 0) {
-				throw StateError(f"a window that we draw can't show more than {MOST_GROUPS - 1 - 2 * MOST_SURFACES} views at once that scroll");
-			}
-			self.nodes[slot] = drawn;
-		}
+		i64 group = self.own.groupOf(slot);
 		f32x4 own = f32x4(f32(cut.x), f32(cut.y), f32(cut.width), f32(cut.height));
-		self.rows.setGroup(drawn.group, DrawnGroup(clip = clipOfBoth(self.rows.groupAt(around).clip, own)));
-		return drawn.group;
+		self.rows.setGroup(group, DrawnGroup(clip = clipOfBoth(self.rows.groupAt(around).clip, own)));
+		return group;
 	}
 }
