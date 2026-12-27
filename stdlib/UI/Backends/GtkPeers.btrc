@@ -11,13 +11,16 @@ import Library.UI.MaterialCatalog;
 import Library.UI.Gtk.RawGtk;
 import Library.UI.Services.Menu;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{ControlHost, ValueText, ViewTree};
+import Library.UI.Tree.{ControlHost, TextParts, ValueText, ViewTree};
 import Library.UI.View.View;
 import Library.UI.Virtual.{ScrollAxis, ViewportMode};
 
 /// How long a document of a scroll view is at most. GTK draws what is in it with 32-bit numbers, which are exact to a
 /// sixteenth of a point up to here.
 const f64 LONGEST_DOCUMENT = 1000000.0;
+
+/// A heading in a window is one level below the window's title.
+const i32 HEADING_LEVEL = 2;
 
 /// The properties that its colors, its border and its font are made from.
 const u64 LOOK_BITS = PROP_BIT_BACKGROUND | PROP_BIT_FOREGROUND | PROP_BIT_FONT | PROP_BIT_CORNER_RADIUS | PROP_BIT_BORDER_WIDTH | PROP_BIT_BORDER_COLOR | PROP_BIT_DESTRUCTIVE;
@@ -138,7 +141,10 @@ class SidebarPeer {
 /// What of `font` the theme doesn't say, in points of the screen, or null.
 TextFont? ownFontOf(TextFont font, f64 textScale) {
 	string? family = font.family != null ? familiesOf(font.family) : null;
-	return font.role == null ? TextFont(font.size * textScale, font.weight, family) : family == null ? null : font.withFamily(family);
+	if (font.role != null) {
+		return family != null ? font.withFamily(family) : font.hasEqualDigits ? font : null;
+	}
+	return TextFont(font.size * textScale, font.weight, family, hasEqualDigits = font.hasEqualDigits);
 }
 
 /// What the backend keeps for a node as long as it exists.
@@ -184,7 +190,7 @@ class NodePeer {
 	private const Vector<KeptHandler> handlers = [];
 	/// The key of the item that a screen reader has been told of, if it shows one of a list.
 	u64? itemKey { get; private set; } = null;
-	/// Whether it has the role of a list or of a row.
+	/// Whether it has the role of a list, a row or a heading.
 	private bool hasRole = false;
 	/// Whether that item is in the selection.
 	bool isChosen { get; private set; } = false;
@@ -245,7 +251,7 @@ class NodePeer {
 		segments.chosen = tree.selectedIndexOf(node);
 	}
 
-	/// Says to a screen reader that it's a list, or a row of one. GTK takes that only from a widget that isn't in a window, so one that
+	/// Says to a screen reader that it's a list, a row of one, or a heading. GTK takes that only from a widget that isn't in a window, so one that
 	/// comes while the window is shown leaves its box for a moment.
 	private void giveRole(i64 role) {
 		self.hasRole = true;
@@ -421,16 +427,30 @@ class NodePeer {
 		self.role = swapClass(self.widget, self.role, name);
 	}
 
-	/// The row of a form is the edge of a picker, and of a button that has the row for itself, as in `AdwComboRow` and `AdwButtonRow`.
+	/// Says to a screen reader that a label is the heading of what follows it, below the title of the window.
+	void syncHeading(ViewTree tree, Handle<View> node, u64 dirtyMask) {
+		if ((dirtyMask & PROP_BIT_HEADING) != 0 && self.kind == ControlKind.Label && !self.hasRole && isHeading(tree, node)) {
+			self.giveRole(GTK_ACCESSIBLE_ROLE_HEADING());
+			gtk_accessible_say_number(self.widget, code(GTK_ACCESSIBLE_PROPERTY_LEVEL()), HEADING_LEVEL, -1);
+		}
+	}
+
+	/// The row of a form is the edge of its controls, as in `AdwComboRow` and `AdwButtonRow`: of a picker, of a field beside its label, and
+	/// of a button that has the row for itself. A slider's line reaches from edge to edge there.
 	void syncRow(ViewTree tree, Handle<View> node, u64 dirtyMask) {
 		bool isPicker = self.kind == ControlKind.Picker;
-		if (isPicker ? (dirtyMask & PROP_BIT_OPTIONS) == 0 : self.kind != ControlKind.Button || (dirtyMask & PROP_BIT_TITLE) == 0) {
+		bool isButton = self.kind == ControlKind.Button;
+		bool isSlider = self.kind == ControlKind.Slider;
+		// Each new node says whether it's enabled. A picker gets its parts with its options.
+		u64 told = isPicker ? PROP_BIT_OPTIONS : isButton ? PROP_BIT_TITLE : PROP_BIT_ENABLED;
+		if ((dirtyMask & told) == 0 || !isPicker && !isButton && !isSlider && self.kind != ControlKind.TextField) {
 			return;
 		}
 		Handle<View> row = tree.parentOf(node);
-		bool isInRow = !row.isNone && tree.kindOf(row) == ControlKind.Row && (isPicker || tree.titleOf(row).isEmpty);
-		self.setRole(isInRow ? "flat" : "");
-		if (isInRow && isPicker) {
+		bool isInRow = !row.isNone && tree.kindOf(row) == ControlKind.Row;
+		bool isFlat = isInRow && (isPicker || tree.titleOf(row).isEmpty == isButton);
+		self.setRole(isSlider ? (isInRow ? "btrc-at-edges" : "") : isFlat ? "flat" : "");
+		if (isFlat && isPicker) {
 			putChoiceAtEnd(self.widget);
 		}
 	}
@@ -558,6 +578,40 @@ Handle<View> openerIn(ViewTree tree, Handle<View> node) {
 		child = tree.nextSiblingOf(child);
 	}
 	return Handle();
+}
+
+/// Tells the session of `host` what a person did with the control of `node`, by what GTK shows in it now.
+void useControl(ControlHost host, Handle<View> node, NodePeer peer) {
+	ControlKind kind = peer.kind;
+	if (kind == ControlKind.Button) {
+		host.dispatchClick(node);
+	} else if (kind == ControlKind.Switch || kind == ControlKind.Disclosure) {
+		bool isOn = isOnNow(kind, peer.widget);
+		if (host.tree.isChecked(node) == isOn) {
+			host.withQuiet(() => {
+				host.tree.setChecked(node, !isOn);
+			});
+		}
+		host.dispatchToggle(node);
+	} else if (kind == ControlKind.Slider) {
+		host.dispatchSlider(node, gtk_range_get_value(peer.widget), false);
+	} else if (kind == ControlKind.Picker) {
+		u32 chosen = gtk_drop_down_get_selected(peer.widget);
+		if (chosen != NOTHING_CHOSEN) {
+			host.dispatchSelect(node, i64(chosen));
+		}
+	} else if (kind == ControlKind.SegmentedControl) {
+		SegmentPeer? segments = peer.segments;
+		i64 chosen = segments == null ? -1 : segments.chosen;
+		if (chosen >= 0 && chosen != host.tree.selectedIndexOf(node)) {
+			host.dispatchSelect(node, chosen);
+		}
+	} else if (isGtkField(kind)) {
+		string text = gtk_editable_get_text(peer.widget) || "";
+		if (text != host.tree.textOf(node)) {
+			host.dispatchSetText(node, text);
+		}
+	}
 }
 
 /// Tells a screen reader which items the widgets of `peers` show.

@@ -55,6 +55,7 @@ void writeAll(MainSender<string> questions, Atomic<i64> answered) {
 	WrittenField written = WrittenField(field);
 	written.say(LEAST);
 	click(field);
+	app.ask("");
 	for (i64 i = 0; i < 8; i += 1) {
 		PostMessageW(field, WRITE, 0x61 + u64(i), 1);
 		if (i < 7) {
@@ -104,7 +105,7 @@ class Letter {
 
 	void answer(string question) {
 		if (question == "the app writes a sentence") {
-			self.body.value = "It has more words than one line of the field has room for.\nAnd a second line.\n";
+			self.body.set("It has more words than one line of the field has room for.\nAnd a second line.\n");
 		} else if (question == "Control held") {
 			holdControl(true);
 		} else if (question == "Control let go") {

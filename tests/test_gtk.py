@@ -26,6 +26,7 @@ import Library.Core.Collections.Handle;
 import Library.Core.Reactive.State;
 import Library.Core.Time.Clock;
 import Library.Geometry.Rect;
+import Library.Testing.UI.ValueEnds;
 import Library.UI.Backends.{GtkBackend, GtkWindow};
 import Library.UI.FrameBuffer;
 import Library.UI.Services.{Clipboard, Menu};
@@ -66,28 +67,50 @@ FrameBuffer pictureOf(UISession session) {
 	return frame;
 }
 
+/// The rows of the form whose values are seen, and whether all values end at one edge.
+string endsOf(UISession session) {
+	f64 least = Math.inf();
+	f64 most = 0.0;
+	string rows = "";
+	for end in valueEndsOf(session) {
+		rows += f"{end.label}, ";
+		least = Math.min(least, end.room);
+		most = Math.max(most, end.room);
+	}
+	return rows + (most - least <= 2.0 ? "one edge" : f"from {least} to {most}");
+}
+
+/// The labels that a screen reader calls headings.
+string headingsOf(GtkBackend backend, UISession session) {
+	return string.join(session.inspectTree().filter((node) => backend.shown.speaksHeading(node.handle)).map<string>((node) => node.shownText), ", ");
+}
+
 /// Shows a form in `window`, and uses it as a person does.
 void use(GtkWindow window, GtkBackend backend) {
 	Commands commands = Commands();
 	State<i64> count = State(0);
 	Parameter volume = commands.number("sound.volume", "Volume", 0.5, unit = Unit.Percent);
+	Parameter gain = commands.number("sound.gain", "Gain", -6.0, -60.0, 0.0, Unit.Decibels);
 	Field<bool> muted = commands.flag("sound.muted", "Start Muted", false);
 	Command add = commands.action("count.add", "Add One", () => { count.value += 1; }, "Primary+J", "Count");
 	Command never = commands.action("count.never", "Not Now", () => { count.value += 100; }, "", "Count", isEnabled = () => false);
-	window.setContentSize(420.0, 360.0);
+	Field<string> name = commands.text("sound.name", "Name", "Studio");
+	Choice device = commands.choice("sound.device", "Output Device", ["Speakers", "Headphones"]);
+	window.setContentSize(420.0, 480.0);
 	backend.attachWindow(window);
 	var (_rate, scale) = window.display;
-	UISession session = UISession.withBackend(backend, 420.0, 360.0, 1.0, backend, ThemeMode.Light, scale || 1.0, isApple = false, commands = commands);
+	UISession session = UISession.withBackend(backend, 420.0, 480.0, 1.0, backend, ThemeMode.Light, scale || 1.0, isApple = false, commands = commands);
 	try {
 		MenuBar bar = MenuBar(commands);
 		try {
 			View slider = UI.slider(volume);
+			View level = UI.slider(gain);
 			View label = UI.label(f"Pressed {count.value} times").menu([add, never]);
 			View button = UI.button(add);
 			View toggle = UI.toggle(muted);
-			UI.window("Widgets", 420.0, 360.0).body(UI.form([
+			UI.window("Widgets", 420.0, 480.0).body(UI.form([
 				UI.section("Count", [label, button]),
-				UI.section("Sound", [slider.labeled("Volume"), toggle])
+				UI.section("Sound", [slider.labeled("Volume"), UI.picker(device), UI.textField(name), toggle])
 			])).mount(session.host);
 			session.sync();
 			backend.attachSession(session);
@@ -99,6 +122,7 @@ void use(GtkWindow window, GtkBackend backend) {
 			Console.print(f"the picture before it's shown is the one after that: {unseen.surface.bytes == pictureOf(session).surface.bytes}");
 			Console.print(f"a rate of its own: {session.displayRefreshHz > 1.0}");
 			Console.print(f"places: {places(backend, session)}");
+			Console.print(f"ends: {endsOf(session)}. Headings: {headingsOf(backend, session)}");
 			Console.print(f"spoken: {backend.shown.speaks(slider.handle, "Volume")}, a wrong name: {backend.shown.speaks(slider.handle, "Something")}");
 			backend.shown.click(toggle.handle);
 			backend.shown.click(button.handle);
@@ -146,6 +170,132 @@ void use(GtkWindow window, GtkBackend backend) {
 
 void main() {
 	GtkWindow window = GtkWindow("Widgets");
+	try {
+		GtkBackend backend = GtkBackend(ThemeMode.Light);
+		try {
+			use(window, backend);
+		} finally { backend.close(); }
+	} finally { window.close(); }
+}
+"""
+
+QUESTIONS = """import Library.Commands.{Command, Commands};
+import Library.Core.Data.JSON;
+import Library.Core.Reactive.State;
+import Library.Core.Time.Clock;
+import Library.Testing.UI.QuestionCheck;
+import Library.UI.Backends.{GtkBackend, GtkWindow};
+import Library.UI.FrameBuffer;
+import Library.UI.Inspection;
+import Library.UI.Question;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.Session;
+import Library.UI.View.{UI, View};
+
+void settle(GtkBackend backend) {
+	i64 end = Clock.monotonicNanos() + 700000000;
+	while (Clock.monotonicNanos() < end) {
+		backend.pumpEvents(64);
+		Clock.sleepMillis(2);
+	}
+}
+
+/// How often each command has run.
+class Runs {
+	i64 cleared = 0;
+	i64 restarted = 0;
+}
+
+/// What the window asks a moment later, and where the focus is.
+void tell(string what, GtkBackend backend, UISession session, Runs runs, View search) {
+	settle(backend);
+	Console.print(f"{what}: {string.join(backend.shown.questionTexts, " | ")}; asks {session.question != null}, cleared {runs.cleared}, restarted {runs.restarted}, focus {session.host.focusedHandle == search.handle}");
+}
+
+/// Presses each button of a question once.
+string eachAnswer(GtkBackend backend, UISession session) {
+	QuestionCheck check = QuestionCheck((question) => { session.ask(question); }, (label) => { backend.shown.answer(label); });
+	while (check.step()) { settle(backend); }
+	return check.said;
+}
+
+/// Asks in `window`, and answers as a person and a driver do.
+void use(GtkWindow window, GtkBackend backend) {
+	Runs runs = Runs();
+	Commands commands = Commands();
+	commands.register(Command("songs.clear", "Delete All_Songs", "This can't be undone.", destructive = true, needsConfirmation = true), (_args) => {
+		runs.cleared += 1;
+		return JSONValue.Null;
+	});
+	commands.register(Command("songs.restart", "Restart", needsConfirmation = true), (_args) => {
+		runs.restarted += 1;
+		if (runs.restarted > 0) { throw StateError("the server is gone"); }
+		return JSONValue.Null;
+	});
+	window.setContentSize(480.0, 320.0);
+	backend.attachWindow(window);
+	UISession session = UISession.withBackend(backend, 480.0, 320.0, 1.0, backend, ThemeMode.Light, 1.0, isApple = false, commands = commands);
+	try {
+		View search = UI.textField(State("jazz"));
+		UI.window("Songs", 480.0, 320.0).body(UI.column([UI.label("Songs"), search, UI.toggle(State(true))])).mount(session.host);
+		session.sync();
+		backend.attachSession(session);
+		backend.showWindow();
+		session.host.setFocus(search.handle);
+		settle(backend);
+		FrameBuffer before = FrameBuffer();
+		session.captureFrame(before);
+		commands.press("songs.clear");
+		tell("asked", backend, session, runs, search);
+		FrameBuffer picture = FrameBuffer();
+		session.captureFrame(picture);
+		i64 other = 0;
+		for (i64 y = 0; y < picture.height; y += 1) {
+			for (i64 x = 0; x < picture.width; x += 1) { other += picture.surface.pixelAt(x, y) != before.surface.pixelAt(x, y) ? 1 : 0; }
+		}
+		Console.print(f"in the picture: {other > picture.width * picture.height / 20}");
+		backend.shown.answer("Cancel");
+		tell("left", backend, session, runs, search);
+		commands.press("songs.clear");
+		settle(backend);
+		backend.shown.answer("Delete All__Songs");
+		tell("a click", backend, session, runs, search);
+		commands.press("songs.clear");
+		settle(backend);
+		session.dispatchEvent(UISyntheticEvent.Answer(1));
+		tell("the driver", backend, session, runs, search);
+		commands.press("songs.clear");
+		session.dispatchEvent(UISyntheticEvent.KeyPress("Escape"));
+		tell("a key at once", backend, session, runs, search);
+		commands.press("songs.clear");
+		settle(backend);
+		Console.print(f"Return destroys: {backend.shown.returnsTo == "Delete All__Songs"}");
+		backend.shown.answer("Delete All__Songs");
+		session.dispatchEvent(UISyntheticEvent.Answer(1));
+		tell("a click and the driver at once", backend, session, runs, search);
+		i64 german = -1;
+		session.ask(Question("Alles löschen?", "", [Answer("Löschen", AnswerRole.Destroys), Answer("Abbrechen", AnswerRole.Cancel)], (place) => { german = place; }));
+		settle(backend);
+		Console.print(f"Escape: {backend.shown.leaveQuestion()}");
+		tell("in German", backend, session, runs, search);
+		Console.print(f"the answer in German: {german}");
+		commands.press("songs.restart");
+		settle(backend);
+		Console.print(f"Return: {backend.shown.returnsTo}");
+		backend.shown.answer("Restart");
+		tell("what failed", backend, session, runs, search);
+		backend.shown.answer("OK");
+		tell("read", backend, session, runs, search);
+		Console.print(f"each answer: {eachAnswer(backend, session) == QuestionCheck.RIGHT}");
+		commands.press("songs.clear");
+		settle(backend);
+	} finally { session.close(); }
+	settle(backend);
+	Console.print(f"closed: '{string.join(backend.shown.questionTexts, " | ")}', cleared {runs.cleared}");
+}
+
+void main() {
+	GtkWindow window = GtkWindow("Songs");
 	try {
 		GtkBackend backend = GtkBackend(ThemeMode.Light);
 		try {
@@ -402,7 +552,7 @@ BUS = """<busconfig><type>session</type><listen>unix:path={path}</listen>
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "the backend of GTK is Linux's")
 class GtkTests(test_stdlib_ui.UiProgram):
-    packages = (*test_stdlib_ui.UI_DEPS, "Library.Testing")
+    packages = (*test_stdlib_ui.UI_DEPS, "Library.Testing", "Library.Testing.UI")
 
     @contextlib.contextmanager
     def display(self) -> Iterator[dict[str, str]]:
@@ -449,11 +599,24 @@ class GtkTests(test_stdlib_ui.UiProgram):
 
     def test_the_widgets_show_the_app_and_a_person_changes_it(self):
         self.assertEqual(self.lines(WIDGETS), [
-            "the picture before it's shown is the one after that: true", "a rate of its own: true", "places: true, wrong:", "spoken: true, a wrong name: false",
+            "the picture before it's shown is the one after that: true", "a rate of its own: true", "places: true, wrong:",
+            "ends: Volume, Output Device, Name, Start Muted, one edge. Headings: Count, Sound", "spoken: true, a wrong name: false",
             "muted true, count 1, shown 'Pressed 1 times'", "slider: 0 steps while it's held, 1 after, at 0.8", "undone: 0.5, shown 0.5, spoken as 50%: true",
             "menu bar: true, a row that can't run: false, menu of the label: true", "count 2", "clipboard: ½ of it",
             "larger texts: 1.5, places: true, wrong:", "a font of its own, places: true, wrong:",
             "the system's again, places: true, wrong:", "a picture has the change at once: true, and all of it: true", "left true"])
+
+    def test_a_question_is_the_dialog_of_libadwaita(self):
+        """An underline in the name of a command is no mnemonic. The question that is open when the window closes gets no answer."""
+        asks = "Delete All_Songs? | This can't be undone. | Cancel | Delete All_Songs"
+        self.assertEqual(self.lines(QUESTIONS), [
+            f"asked: {asks}; asks true, cleared 0, restarted 0, focus false", "in the picture: true",
+            "left: ; asks false, cleared 0, restarted 0, focus true", "a click: ; asks false, cleared 1, restarted 0, focus true",
+            "the driver: ; asks false, cleared 2, restarted 0, focus true", "a key at once: ; asks false, cleared 2, restarted 0, focus true",
+            "Return destroys: false", "a click and the driver at once: ; asks false, cleared 3, restarted 0, focus true",
+            "Escape: true", "in German: ; asks false, cleared 3, restarted 0, focus true", "the answer in German: 1", "Return: Restart",
+            "what failed: Restart didn't work | the server is gone | OK; asks true, cleared 3, restarted 1, focus false",
+            "read: ; asks false, cleared 3, restarted 1, focus true", "each answer: true", "closed: '', cleared 3"])
 
     def test_values_of_other_threads_arrive_whatever_is_open(self):
         self.assertEqual(self.lines(VALUES), [

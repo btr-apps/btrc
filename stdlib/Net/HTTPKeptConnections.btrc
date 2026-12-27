@@ -1,8 +1,8 @@
 //! HTTPKeptConnections: connections of an `HTTPClient` for HTTP/1.1 that wait for their next request.
 
-import Library.Core.Concurrency.Slot;
+import Library.Core.Concurrency.{Mutex, Slot};
 import Library.Core.Time.{Clock, Duration};
-import Library.Net.HTTPSocket;
+import Library.Net.HTTP1ClientConnection;
 
 /// How many connections wait at most, and how long. Many servers close theirs after a minute or less.
 const i64 HTTP_KEPT_CONNECTIONS = 64;
@@ -12,17 +12,17 @@ const i64 HTTP_KEPT_NANOS = 30 * NANOS_PER_SECOND;
 struct HTTPKeptPlace {
 	const string origin;
 	const i64 since;
-	const Slot<HTTPSocket> slot;
+	const Slot<HTTP1ClientConnection> slot;
 }
 
-class HTTPKeptConnections {
+/// The connections that wait, for one thread at a time.
+class HTTPKeptPlaces {
 	/// The one that has waited longest comes first.
 	private const Vector<HTTPKeptPlace> places = Vector<HTTPKeptPlace>();
 
-	HTTPKeptConnections() {}
+	HTTPKeptPlaces() {}
 
-	/// The connection to `origin` that was used last, or null if there is none.
-	@exclusive HTTPSocket? take(string origin) {
+	@exclusive HTTP1ClientConnection? take(string origin) {
 		self.dropOld();
 		for (i64 i = self.places.length - 1; i >= 0; i -= 1) {
 			HTTPKeptPlace place = self.places[i];
@@ -34,13 +34,12 @@ class HTTPKeptConnections {
 		return null;
 	}
 
-	/// Keeps a connection to `origin`, in place of the oldest one if there are too many.
-	void put(string origin, @exclusive HTTPSocket connection) {
+	void put(string origin, @exclusive HTTP1ClientConnection connection) {
 		self.dropOld();
 		if (self.places.length == HTTP_KEPT_CONNECTIONS) {
 			self.places.removeAt(0);
 		}
-		HTTPKeptPlace place = HTTPKeptPlace(origin, Clock.monotonicNanos(), Slot<HTTPSocket>());
+		HTTPKeptPlace place = HTTPKeptPlace(origin, Clock.monotonicNanos(), Slot<HTTP1ClientConnection>());
 		place.slot.put(connection);
 		self.places.push(place);
 	}
@@ -52,5 +51,26 @@ class HTTPKeptConnections {
 
 	void clear() {
 		self.places.clear();
+	}
+}
+
+/// Any thread can use it.
+class HTTPKeptConnections {
+	private const Mutex<HTTPKeptPlaces> places = Mutex<HTTPKeptPlaces>(HTTPKeptPlaces());
+
+	HTTPKeptConnections() {}
+
+	/// The connection to `origin` that was used last, or null if there is none.
+	@exclusive @send HTTP1ClientConnection? take(string origin) {
+		return self.places.lock().value.take(origin);
+	}
+
+	/// Keeps a connection to `origin`, in place of the oldest one if there are too many.
+	@send void put(string origin, @exclusive HTTP1ClientConnection connection) {
+		self.places.lock().value.put(origin, connection);
+	}
+
+	@send void clear() {
+		self.places.lock().value.clear();
 	}
 }

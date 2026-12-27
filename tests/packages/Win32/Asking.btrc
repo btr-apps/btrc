@@ -37,6 +37,20 @@ HWND? buttonIn(HWND parent, string label) {
 	return null;
 }
 
+/// The open dialog of this program with `title`, or null if none is shown now.
+HWND? openDialog(string title) {
+	HWND? each = FindWindowExW(null, null, utf8ToWideNullTerminated(DIALOG), utf8ToWideNullTerminated(title));
+	MemoryRange<u32> process = MemoryRange.allocate<u32>(1);
+	while (each != null) {
+		GetWindowThreadProcessId(each, process);
+		if (process[0] == GetCurrentProcessId()) {
+			return each;
+		}
+		each = FindWindowExW(null, each, utf8ToWideNullTerminated(DIALOG), utf8ToWideNullTerminated(title));
+	}
+	return null;
+}
+
 /// Waits for the dialog that has a button with `label`, and returns that. One that was answered can still be there.
 HWND dialogButton(string label) {
 	for (i64 i = 0; i < 1000; i += 1) {
@@ -73,7 +87,12 @@ class Asking {
 		self.check = QuestionCheck((question) => {
 			session.ask(question);
 		}, (label) => {
-			click(dialogButton(label));
+			HWND? dialog = openDialog("Songs");
+			HWND? button = dialog == null ? null : buttonIn(dialog, label);
+			if (button == null) {
+				throw StateError(f"no dialog with '{label}'");
+			}
+			click(button);
 		});
 		UI.window("Songs", 480.0, 320.0).body(UI.label("Songs")).mount(session.host);
 		session.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.Light));

@@ -4,10 +4,9 @@ import Library.Core.Collections.Handle;
 import Library.Geometry.Rect;
 import Library.Image.Color;
 import Library.Interop.Windows.WideString;
-import Library.UI.Backends.{Win32Areas, Win32Constants, Win32ControlLook, Win32Drawing, Win32Fields, Win32Look, Win32Palette, Win32Peers, Win32Program, Win32Text, Win32TextAreas};
+import Library.UI.Backends.{Win32Areas, Win32Constants, Win32ControlLook, Win32Drawing, Win32Fields, Win32Look, Win32Palette, Win32Peers, Win32Program, Win32Reader, Win32Text, Win32TextAreas};
 import Library.UI.ControlCatalog;
 import Library.UI.Input.TextPurpose;
-import Library.UI.Inspection;
 import Library.UI.Win32.{RawCommonControls, RawWin32};
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.{FieldParts, NodeMenu, ViewTree};
@@ -124,9 +123,8 @@ class Win32Controls {
 		if ((changed & PROP_BIT_FONT) != 0 || SendMessageW(control, WM_GETFONT, 0, 0) == 0) {
 			self.setFont(tree, node, kind, control, scale);
 		}
-		if ((changed & (PROP_BIT_TITLE | PROP_BIT_ARIA_LABEL)) != 0) {
-			string spoken = spokenNameOf(kind, tree.ariaLabelOf(node), tree.titleOf(node));
-			MemoryRange<u16> name = utf8ToWideNullTerminated((spoken.isEmpty ? tree.titleOf(node) : spoken).replace("\0", ""));
+		if ((changed & (PROP_BIT_TITLE | PROP_BIT_ARIA_LABEL | PROP_BIT_PLACEHOLDER)) != 0) {
+			MemoryRange<u16> name = utf8ToWideNullTerminated(readerNameOf(tree, node).replace("\0", ""));
 			if (kind == ControlKind.Button || kind == ControlKind.Switch) {
 				// Nobody sees the text of a control that is drawn here, but a screen reader says it.
 				SetWindowTextW(control, name);

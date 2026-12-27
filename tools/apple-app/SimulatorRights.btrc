@@ -1,0 +1,83 @@
+//! SimulatorRights: what an app may do in the simulator. On a device its signature says that, and in the simulator a section of its program.
+
+import AppleApp.{AppSignature, MachProgram};
+import Library.Core.Bytes.Bytes;
+import Library.Crypto.SHA256;
+
+/// The commands for a segment with its sections, and for the signature.
+const u32 SEGMENT = 0x19;
+const u32 SIGNATURE = 0x1D;
+/// Where a segment says how many sections it has, where they begin, and how much each takes.
+const i64 SECTION_COUNT = 64;
+const i64 SECTIONS = 72;
+const i64 SECTION_BYTES = 80;
+/// The section with what the app may do.
+const string RIGHTS_SECTION = "__entitlements";
+/// The list of the parts of a signature, and the part with the hashes of the program's pages. Its numbers begin with the highest byte.
+const u32 SIGNATURE_PARTS = 0xFADE0CC0;
+const u32 PAGE_HASHES = 0xFADE0C02;
+const u8 IS_SHA256 = 2;
+const i64 HASH_BYTES = 32;
+
+/// Gives the program `data` the name of the app `identifier`, in the section that every program of btrc has for it in the simulator. By that name
+/// the app has its own part of the Keychain. `path` is for errors.
+public void writeRights(MemoryRange<u8> data, string identifier, string path) {
+	Vector<i64> commands = commandsIn(data, path);
+	i64 section = sectionOfRights(data, commands);
+	if (section < 0) {
+		throw StateError(f"{path} has no place for what its app may do in the simulator: an older btrc-build has built it");
+	}
+	i64 size = Bytes.readI64LE(data, section + 40);
+	i64 start = i64(Bytes.readU32LE(data, section + 48));
+	const MemoryRange<u8> rights = f"<?xml version='1.0' encoding='UTF-8'?><plist version='1.0'><dict>{APP_RIGHT}<string>{identifier}</string></dict></plist>".toBytes();
+	if (rights.length > size) {
+		throw StateError(f"the identifier {identifier} is too long: an app's name for Apple's systems has at most 155 characters");
+	}
+	for (i64 i = 0; i < size; i += 1) {
+		data[start + i] = i < rights.length ? rights[i] : 0x20;
+	}
+	for command in commands {
+		if (Bytes.readU32LE(data, command) == SIGNATURE) {
+			signPages(data, i64(Bytes.readU32LE(data, command + 8)), start, size, path);
+		}
+	}
+}
+
+/// Where the program describes the section, or -1.
+i64 sectionOfRights(const MemoryRange<u8> data, Vector<i64> commands) {
+	for command in commands {
+		if (Bytes.readU32LE(data, command) != SEGMENT) {
+			continue;
+		}
+		for (i64 i = 0; i < i64(Bytes.readU32LE(data, command + SECTION_COUNT)); i += 1) {
+			i64 section = command + SECTIONS + i * SECTION_BYTES;
+			if (string.fromBytes(data.subrange(section, RIGHTS_SECTION.length)) == RIGHTS_SECTION) {
+				return section;
+			}
+		}
+	}
+	return -1;
+}
+
+/// Computes again the hashes of the pages with the `size` bytes at `start`, in the signature that the linker has put at `signature`. The system
+/// ends a program with a page that doesn't fit its hash.
+void signPages(MemoryRange<u8> data, i64 signature, i64 start, i64 size, string path) {
+	i64 count = Bytes.readU32BE(data, signature) == SIGNATURE_PARTS ? i64(Bytes.readU32BE(data, signature + 8)) : 0;
+	for (i64 i = 0; i < count; i += 1) {
+		i64 part = signature + i64(Bytes.readU32BE(data, signature + 16 + i * 8));
+		if (Bytes.readU32BE(data, part) != PAGE_HASHES) {
+			continue;
+		}
+		if (data[part + 37] != IS_SHA256) {
+			throw FormatError(f"{path} has a signature of an old kind, which this can't renew");
+		}
+		i64 hashes = part + i64(Bytes.readU32BE(data, part + 16));
+		i64 end = i64(Bytes.readU32BE(data, part + 32));
+		i64 page = i64(1) << i64(data[part + 39]);
+		for (i64 at = start / page; at * page < start + size; at += 1) {
+			SHA256 hash = SHA256();
+			hash.update(data.subrange(at * page, Math.min(page, end - at * page)));
+			data.copyRange(hashes + at * HASH_BYTES, hash.finish(), 0, HASH_BYTES);
+		}
+	}
+}
