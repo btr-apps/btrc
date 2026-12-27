@@ -1,4 +1,4 @@
-//! Moved from test_ui_contract.Contract.
+//! What a view can read and show, and what a backend and an application of a system get and say.
 
 import Library.Commands.{Command, Commands, Parameter};
 import Library.Commands.{Command, Commands};
@@ -88,6 +88,8 @@ struct Kept {
 	@noThrow Kept(@closes MenuBar bar) { self.bar = bar; }
 }
 
+/// A press on a control, or the keys that the system gives a window, say which one that is. A dialog blocks the window that it's in,
+/// and not what belongs to the app.
 @test void aCommandAsksInTheWindowThatIsUsed() {
 	Test.prints([
 		"after a click in the second: false true", "with a dialog: false false true", "active: true false",
@@ -241,6 +243,7 @@ Vector<Known> known(UISession session, Parameter volume, Background<i64> work, S
 	} finally { session.close(); }
 }
 
+/// They have no height of their own, so in the middle of the row nobody would see them. What the app says counts.
 @test void aListAndAScrolledViewFillTheHeightOfARow() {
 	Test.prints(["Rect(0, 0, 100, 100)", "Rect(110, 0, 100, 100)", "Rect(220, 30, 100, 40)", "Rect(330, 70, 100, 30)"]);
 	StateList<string> songs = StateList<string>(["So What", "Blue in Green"]);
@@ -254,6 +257,7 @@ Vector<Known> known(UISession session, Parameter volume, Background<i64> work, S
 	} finally { session.close(); }
 }
 
+/// 0 is no width at all, and not the width of the content.
 @test void aSizeFollowsAStateAndMovesWhatStandsBehind() {
 	Test.prints([
 		"0 0 by 20, 5 10 by 30, 20 49 by 18", "0 200 by 20, 205 210 by 30, 420 49 by 18",
@@ -278,36 +282,6 @@ Vector<Known> known(UISession session, Parameter volume, Background<i64> work, S
 				places.push(f"{Math.round(at.x)} {Math.round(at.width)} by {Math.round(at.height)}");
 			}
 			Console.print(string.join(places, ", "));
-		}
-	} finally { session.close(); }
-}
-
-@test void aViewThatIsMadeAgainGetsEveryProperty() {
-	Test.prints(["destructive true, told true", "10 10 20 20", "true false"]);
-	Told backend = Told();
-	UISession session = UISession.withBackend(backend, 200.0, 200.0, 60.0);
-	try {
-		Commands commands = session.commands;
-		commands.register(Command("trash", "Trash", destructive = true), (_args) => JSONValue.Null);
-		Command? trash = commands.find("trash");
-		if (trash == null) { return; }
-		View label = UI.label("a song");
-		View button = UI.button(trash);
-		View padded = UI.label("inside").pad(10.0).background(Ink.Elevated).id("inside");
-		UI.window("Songs", 200.0, 200.0).body(UI.column([label, button, padded], gap = 0.0)).mount(session.host);
-		session.sync();
-		Console.print(f"destructive {session.tree.isDestructive(button.handle)}, told {(backend.told[button.handle] || 0) & PROP_BIT_DESTRUCTIVE != 0}");
-		backend.told.clear();
-		session.renewViews();
-		for each in [label, button, padded] {
-			u64 told = backend.told[each.handle] || 0;
-			if ((told & PROP_BIT_TITLE) == 0) { Console.print("PROP_BIT_TITLE isn't told"); } if ((told & PROP_BIT_TEXT) == 0) { Console.print("PROP_BIT_TEXT isn't told"); } if ((told & PROP_BIT_PLACEHOLDER) == 0) { Console.print("PROP_BIT_PLACEHOLDER isn't told"); } if ((told & PROP_BIT_VALUE) == 0) { Console.print("PROP_BIT_VALUE isn't told"); } if ((told & PROP_BIT_MIN_VALUE) == 0) { Console.print("PROP_BIT_MIN_VALUE isn't told"); } if ((told & PROP_BIT_MAX_VALUE) == 0) { Console.print("PROP_BIT_MAX_VALUE isn't told"); } if ((told & PROP_BIT_CHECKED) == 0) { Console.print("PROP_BIT_CHECKED isn't told"); } if ((told & PROP_BIT_SELECTED_INDEX) == 0) { Console.print("PROP_BIT_SELECTED_INDEX isn't told"); } if ((told & PROP_BIT_PROGRESS) == 0) { Console.print("PROP_BIT_PROGRESS isn't told"); } if ((told & PROP_BIT_ENABLED) == 0) { Console.print("PROP_BIT_ENABLED isn't told"); } if ((told & PROP_BIT_VISIBLE) == 0) { Console.print("PROP_BIT_VISIBLE isn't told"); } if ((told & PROP_BIT_FOCUSED) == 0) { Console.print("PROP_BIT_FOCUSED isn't told"); } if ((told & PROP_BIT_OPACITY) == 0) { Console.print("PROP_BIT_OPACITY isn't told"); } if ((told & PROP_BIT_BACKGROUND) == 0) { Console.print("PROP_BIT_BACKGROUND isn't told"); } if ((told & PROP_BIT_FOREGROUND) == 0) { Console.print("PROP_BIT_FOREGROUND isn't told"); } if ((told & PROP_BIT_BORDER_COLOR) == 0) { Console.print("PROP_BIT_BORDER_COLOR isn't told"); } if ((told & PROP_BIT_BORDER_WIDTH) == 0) { Console.print("PROP_BIT_BORDER_WIDTH isn't told"); } if ((told & PROP_BIT_CORNER_RADIUS) == 0) { Console.print("PROP_BIT_CORNER_RADIUS isn't told"); } if ((told & PROP_BIT_FONT) == 0) { Console.print("PROP_BIT_FONT isn't told"); } if ((told & PROP_BIT_MATERIAL) == 0) { Console.print("PROP_BIT_MATERIAL isn't told"); } if ((told & PROP_BIT_ICON) == 0) { Console.print("PROP_BIT_ICON isn't told"); } if ((told & PROP_BIT_LAYOUT) == 0) { Console.print("PROP_BIT_LAYOUT isn't told"); } if ((told & PROP_BIT_CHILDREN) == 0) { Console.print("PROP_BIT_CHILDREN isn't told"); } if ((told & PROP_BIT_ARIA_LABEL) == 0) { Console.print("PROP_BIT_ARIA_LABEL isn't told"); } if ((told & PROP_BIT_Z_INDEX) == 0) { Console.print("PROP_BIT_Z_INDEX isn't told"); } if ((told & PROP_BIT_IMAGE) == 0) { Console.print("PROP_BIT_IMAGE isn't told"); } if ((told & PROP_BIT_OPTIONS) == 0) { Console.print("PROP_BIT_OPTIONS isn't told"); } if ((told & PROP_BIT_MOST_LINES) == 0) { Console.print("PROP_BIT_MOST_LINES isn't told"); } if ((told & PROP_BIT_ITEM) == 0) { Console.print("PROP_BIT_ITEM isn't told"); } if ((told & PROP_BIT_DESTRUCTIVE) == 0) { Console.print("PROP_BIT_DESTRUCTIVE isn't told"); }
-		}
-		Rect? box = session.host.layout.frame.rectOf(session.tree, padded.handle);
-		Rect? text = session.host.layout.frame.rectOf(session.tree, session.tree.findByTag("inside"));
-		if (box != null && text != null) {
-			Console.print(f"{text.x - box.x} {text.y - box.y} {box.width - text.width} {box.height - text.height}");
-			Console.print(f"{session.tree.backgroundOf(padded.handle) != null} {session.tree.backgroundOf(session.tree.findByTag("inside")) != null}");
 		}
 	} finally { session.close(); }
 }

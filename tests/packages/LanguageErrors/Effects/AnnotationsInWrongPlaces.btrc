@@ -1,0 +1,9 @@
+//! `@noThrow` and `@requires` are for functions. The parser's stage finds these mistakes, and then nothing else in their module is checked.
+
+@noThrow class Bad {} // 1: error E0122: '@noThrow' is for a function or property
+
+@requires(true) class Needing {} // 1: error E0122: '@requires' is for a function or constructor with a body
+
+abstract class WithoutABody {
+	@requires(true) public abstract void f(); // 2: error E0122: '@requires' is for a function or constructor with a body
+}

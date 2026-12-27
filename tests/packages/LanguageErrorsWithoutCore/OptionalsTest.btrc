@@ -1,0 +1,129 @@
+//! A `T?` is a T or no value.
+
+import Objects.Counters;
+
+class Node {
+	public i64 value = 0;
+	public Node? next = null;
+
+	public Node(i64 value) {
+		self.value = value;
+	}
+}
+
+i64 valueOf(Node? node) {
+	if (node == null) {
+		return -1;
+	}
+	return node.value;
+}
+
+void aFieldReadThroughAnOptionalIsAnOptional1() {
+	Node? second = Node(1).next;
+	second.value = 3; // 8: error E0108: '=' needs an expression that can be assigned to
+}
+
+void aFieldReadThroughAnOptionalIsAnOptional2() {
+	Node? second = Node(1).next;
+	Console.print(second.size || 0); // 23: error E0101: 'Node' has no member 'size'
+}
+
+Counter? find(bool some) {
+	if (some) {
+		return Counter(2);
+	}
+	return null;
+}
+
+void aMethodIsCalledOnANarrowedVariable1() {
+	Counter? counter = find(true);
+	counter.add(); // 2: error E0121: this may have no value: call the method with `?.`, or check it with `!= null` first
+}
+
+void aMethodIsCalledOnANarrowedVariable2() {
+	Counter? counter = find(true);
+	counter.reset(); // 10: error E0101: 'Counter' has no member 'reset'
+}
+
+i64? pick(bool some) {
+	if (some) {
+		return 5;
+	}
+	return null;
+}
+
+void aTestNarrowsAVariable1() {
+	i64? a = pick(true);
+	Console.print(a + 1); // 16: error E0119: this may have no value: check it with `!= null` first
+}
+
+void aTestNarrowsAVariable2() {
+	i64? a = pick(true);
+	i64 b = a; // 10: error E0119: this may have no value: check it with `!= null` first
+}
+
+void aTestNarrowsAVariable3() {
+	i64? a = pick(true);
+	if (a != null || a > 3) {} // 19: error E0119: this may have no value: check it with `!= null` first
+}
+
+void aTestNarrowsAVariable4() {
+	i64? a = pick(true);
+	if (a == null && a > 3) {} // 19: error E0119: this may have no value: check it with `!= null` first
+}
+
+void aTestNarrowsAVariable5() {
+	i64? a = pick(true);
+	i64 b = a != null ? 0 : a + 1; // 26: error E0119: this may have no value: check it with `!= null` first
+}
+
+void aTestNarrowsAVariable6() {
+	i64? a = pick(true);
+	if (a != null) {
+		Console.print(a);
+	}
+	Console.print(a); // 16: error E0119: this may have no value: check it with `!= null` first
+}
+
+void aVariableStaysNarrowedUntilItIsAssigned1() {
+	i64? a = 5;
+	a = pick(true);
+	Console.print(a); // 16: error E0119: this may have no value: check it with `!= null` first
+}
+
+void aVariableStaysNarrowedUntilItIsAssigned2() {
+	i64? a = 5;
+	a = null;
+	Console.print(a); // 16: error E0119: this may have no value: check it with `!= null` first
+}
+
+void aVariableStaysNarrowedUntilItIsAssigned3() {
+	i64? a = pick(true);
+	if (a != null) {
+		a = pick(true);
+		Console.print(a); // 17: error E0119: this may have no value: check it with `!= null` first
+	}
+}
+
+bool? maybe() {
+	return null;
+}
+
+void anOptionalOrAnotherValue1() {
+	bool? flag = maybe();
+	Console.print(flag || false); // 21: error E0121: `||` on a `bool?` is ambiguous: write `== true` to test it
+}
+
+void anOptionalOrAnotherValue2() {
+	i64? a = pick(true);
+	Console.print(a || true); // 18: error E0106: no '||' takes (i64?, bool)
+}
+
+void anOptionalOrAnotherValue3() {
+	i64 a = 2;
+	Console.print(a || 3); // 18: error E0106: no '||' takes (i64, a number)
+}
+
+void anOptionalOrAnotherValue4() {
+	Console.print(null || 3); // 16: error E0104: can't infer which type this is
+}

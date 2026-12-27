@@ -1,0 +1,27 @@
+//! A rule that a program declares forbids one kind of waiting.
+
+@effect(forbids = [@blocking(io)]) annotation @noFiles;
+
+@blocking(io) void read() {}
+
+void runUi(@ui Function<void()> callback) {
+	callback();
+}
+
+interface IVoice {
+	@noFiles void render();
+}
+
+@noFiles void reads() {
+	read(); // 2: error E0136: 'read' has effect 'blocks:io', forbidden here (blocks:io)
+}
+
+void given(@noFiles Function<void()> any) {
+	runUi(any); // 8: error E0103: expected @ui Function<void()>, found @noFiles Function<void()>
+}
+
+class Loud implements IVoice { // 7: error E0137: 'render' must keep effect restriction 'blocks:io' from 'IVoice'
+	public Loud() {}
+
+	public void render() {}
+}

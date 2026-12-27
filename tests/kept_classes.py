@@ -26,7 +26,8 @@ A test that skips itself while it runs always runs, since nothing else shows whe
 `RUNS_ALWAYS = "why"` in its class or file. `READS = ["docs"]` there names what this can't see: what a program reads that isn't named in
 its arguments or its source.
 
-A class that took more than LONG seconds is divided, so that its tests run side by side. One with a common start is after ALIKE.
+A class that took more than LONG seconds is divided, so that its tests run side by side. One with a common start is after ALIKE,
+unless a line `EACH_ALONE = True` in it says that its tests share nothing that took time.
 BTRC_FORGET=1 lists every test. The run that decides about a release uses it.
 """
 
@@ -58,6 +59,7 @@ LONG, ALIKE = 60, 600  # seconds. Tests with a common start often share a store 
 IGNORED = {"build", "__pycache__", ".git", ".suite", ".ruff_cache"}
 # The packages of tools/ that the engine itself runs. Those behind a command of btrc-build are in `TOOLS` of its cli.py.
 RUN_BY_ENGINE = ("binder", "declarations", "declaration-readers", "formatter", "packages", "shader-writer", "tool-requests")
+IN_STORE = re.compile(r"(?P<package>(?P<store>.*)/tools/\w{16,}/(?P<name>[\w-]+))(/build/|$)")  # a tool in the copy that a store has of tools/
 # Variables that say where something is kept, and not what a test finds.
 PLACES = {"BTRC_SHARED_STORE", "BTRC_TOOL_STORE", "BTRC_JOB_TIMES", "BTRC_KEPT_CLASSES", "BTRC_KEPT_ROOT", "BTRC_KEPT_STATE", "BTRC_FORGET"}
 WORLD = ("PATH", "SDKROOT", "DEVELOPER_DIR", "LANG", "LC_ALL", "DISPLAY", "WAYLAND_DISPLAY", "XDG_SESSION_TYPE", "LD_LIBRARY_PATH")
@@ -312,10 +314,9 @@ def read_by(path: str, parsed: set[str]) -> bool:
 
 def of_tool(program: str) -> set[str]:
     """The units of a tool that the engine has built: what that build has read."""
-    store, _, rest = program.partition("/tools/")
-    name = rest.split("/")[1]
-    engine = sys.modules.get("btrc.build")
-    known = engine and engine.build.__wrapped__(f"{store}/tools/{'/'.join(rest.split('/')[:2])}", store, profile="release", only_look=True)
+    found = IN_STORE.match(program)
+    name, engine = found["name"], sys.modules.get("btrc.build")
+    known = engine and engine.build.__wrapped__(found["package"], found["store"], profile="release", only_look=True)
     parsed = {step.name for step in known.steps if step.stage == "parse"} if known else set()
     found = set()
     for each in tool(name):
@@ -394,8 +395,8 @@ def of_python(words: list[str], cwd: str, manifests: list[list[str]], test: Path
 
 def in_store(path: str) -> bool:
     """Whether this is a tool in the copy that a store has of tools/."""
-    found = re.search(r"/tools/\w{16,}/([\w-]+)(/build/|$)", path)
-    return bool(found) and (ROOT / "tools" / found[1] / "btrc.toml").is_file()
+    found = IN_STORE.match(path)
+    return bool(found) and (ROOT / "tools" / found["name"] / "btrc.toml").is_file()
 
 
 def of_program(program: str, words: list[str], cwd: str, manifests: list[list[str]], names: list[str], test: Path) -> set[str]:
@@ -673,7 +674,7 @@ def show(times: str, only: list[str]) -> None:
         for each in [each for each, test in left.items() if len(left) < len(single) and decorated(test) is not None]:
             print(f"skipped {decorated(left.pop(each))!r}", file=sys.stderr)  # it would only say again why it doesn't run here
         whole = max(took.get(name, 0), sum(took.get(each, 0) for each in single))
-        if len(left) == len(single) and (len(single) == 1 or whole < (ALIKE if shared_start(tests[0]) else LONG)):
+        if len(left) == len(single) and (len(single) == 1 or whole < (ALIKE if shared_start(tests[0]) and not said(tests[0], "EACH_ALONE") else LONG)):
             lines.append((whole or 1e9, name, len(single)))
         elif left:
             lines += [(took.get(each, whole / len(single) or 1e9), each, 1) for each in left]

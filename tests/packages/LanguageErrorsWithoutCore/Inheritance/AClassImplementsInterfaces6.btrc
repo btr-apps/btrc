@@ -1,0 +1,30 @@
+//! Classes that extend others, methods that replace the parent's, abstract classes and interfaces.
+
+interface IShape {
+	f64 area();
+}
+
+abstract class Clip {
+	public i64 plays = 0;
+	public Clip(i64 plays) {
+		self.plays = plays;
+	}
+	public abstract f64 seconds();
+	public i64 twice() {
+		return self.plays * 2;
+	}
+	private i64 hidden() {
+		return 1;
+	}
+	public T same<T>(T value) {
+		return value;
+	}
+}
+
+class A {
+	public B() {} // 9: error E0101: the constructor of 'A' is named 'A'
+}
+
+void aClassImplementsInterfaces6() {
+	Console.print(true);
+}

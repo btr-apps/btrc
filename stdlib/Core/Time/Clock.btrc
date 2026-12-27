@@ -10,10 +10,11 @@ public class Clock {
 	/// Nanoseconds since 1970, or on the clock that nobody can set.
 	@noThrow @realtime @native static i64 read(bool since1970);
 
-	/// Sleeps for about `nanos`, which is more than 0, on a cell that nobody wakes. It can end early.
-	@noThrow private static void pause(i64 nanos) {
+	/// Sleeps for about `nanos`, which is more than 0, on a cell that nobody wakes. It can end early. Returns whether the caller could
+	/// wait.
+	@noThrow private static bool pause(i64 nanos) {
 		AtomicCell<i32> nobody = @cell(i32(0));
-		Thread.wait(nobody, 0, nanos);
+		return Thread.wait(nobody, 0, nanos) >= 0;
 	}
 
 	/// Nanoseconds on a clock that nobody can set. It stands still while the machine sleeps, as the times of sound and display do, but
@@ -42,19 +43,17 @@ public class Clock {
 		return Duration(Clock.read(true)).inMillis();
 	}
 
-	/// Lets the calling thread sleep for at least `nanos` nanoseconds. A page without threads can't wait: there it throws
-	/// `ErrorKind.Unsupported`.
+	/// Lets the calling thread sleep for at least `nanos` nanoseconds. Not everything can wait in a page: see `Runtime.canWait`.
 	public static void sleepNanos(i64 nanos) {
 		if (nanos <= 0) {
 			return;
 		}
-		if (!Thread.runBeside()) {
-			throw Thread.cantWait("Clock.sleep");
-		}
 		i64 end = Math.satAdd(Clock.monotonicNanos(), nanos);
 		i64 left = nanos;
 		while (left > 0) {
-			Clock.pause(left);
+			if (!Clock.pause(left)) {
+				throw Thread.cantWait("Clock.sleep");
+			}
 			left = end - Clock.monotonicNanos();
 		}
 	}

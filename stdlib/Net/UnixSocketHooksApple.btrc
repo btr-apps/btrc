@@ -25,3 +25,9 @@ void posixConfigureSocketNoSigpipe(i32 fd, bool allowPeerReset = false) {
 @send i64 posixWriteSocketNoSigpipe(i32 fd, const MemoryRange<u8> data) {
 	return write(fd, data);
 }
+
+/// The user of the program at the other end of `fd`, from when it connected or began to listen. The kernel has written that down.
+@send u32 posixPeerUser(i32 fd) {
+	var (user, _) = getpeereid(fd);
+	return user;
+}

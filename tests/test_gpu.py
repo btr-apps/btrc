@@ -10,6 +10,7 @@ From the repository root:
     nix develop -c env PYTHONPATH=tests:engine/python python3 -B -m unittest test_gpu
 """
 
+import base64
 import glob
 import hashlib
 import json
@@ -20,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
 
 from test_build import ROOT
@@ -260,15 +262,27 @@ def verify_dxil_live(data: bytes, bc: bytes) -> str:
     return p2.stdout.decode()
 
 
-def verify_dxil_files(paths) -> dict[str, dict]:
-    """Checks every container of a build: what each says, by its entry point's own name, with its LLVM text as `ir`."""
+def verify_dxil_files(paths, threads: tuple[int, int, int] = (64, 1, 1)) -> dict[str, dict]:
+    """Checks every container of a build, whose compute shaders have workgroups of `threads`: what each says, by its entry point's own
+    name, with its LLVM text as `ir`."""
     found = {}
     for path in map(Path, paths):
         raw, name = path.read_bytes(), path.stem.rpartition(".")[2]
-        found[name] = verify_dxil(raw)
+        found[name] = verify_dxil(raw, threads)
         assert found[name]["entry"].endswith(f"_q{name}"), "a file is named after its entry point"
         found[name]["ir"] = verify_dxil_live(raw, found[name]["bc"])
     return found
+
+# Two containers of Microsoft's own compiler (d3dcompiler_47.dll of Windows 11), packed by zlib. The last block of the first has room for
+# all of the padding, and that of the second hasn't.
+MICROSOFTS = (
+    "eNpziXBy7nX+/zzm/SZWV6vt72zfafgxMjAwcDAxMLACaRMgPgHEN4D4BRDnACWDXFzdehgQAKTeBsRgDXYGcRIZQGoMDUFiEkCsAMQaQKwCxDxQPTEgO4CYDaof"
+    "2SwQLi7NLWbwzUwuyi/OTytR0AjSVPDwCfZRCM5ITEktUnDOzy3IzAEyDA30DBlWr17tGezuxwE1A0T7o/GDPVwjaoB0ANBX8kA6i4OBcS4DAzPDA0GwmngGBiYh"
+    "BiaGDCANsn82AwMLI5J7NBkYOI0YBMBq2YDqmByACtHcvoyBgV0Iah4XVK0UlLYDKg0OcQyZwgCyFKEPF01PALITAC+0Lzk=",
+    "eNpziXBy5lfn4W8rE7osesXGpoPNzZqRgYGBh4mBgRVImwDxGSC+A8RvgLgAKBnk4uo2gQEBQOptQAzWYGcQJ50BpMbQECQmAcQKQKwBxCogc6F6YoCYA4jZoPqR"
+    "zQLhxJyc/NKi4tLcYgbfzOSi/OL8tBIFjSBNBQ+fYB+F4IzElNQiBef83ILMHCDD0EDPkGG1Z7C7HwfUHBDtj8YP9nCNqAHSAUCfyQPpLA4GxrkMDMwMDwTBauIZ"
+    "GJiEGJgYMoA0yA2zGRhYGJHcpMnAwGnEIABWywZUx+QAVIjm/mUMDOxCUPO4oGqloLQdUGlwiGPIFAaQpQh9uGh6ApCdANRALLU=",
+)
 
 
 def written(nodes: str) -> bytes:
@@ -477,7 +491,10 @@ class GpuTargets(unittest.TestCase):
             self.assertEqual(digest("rfc", msg), hashlib.md5(msg).digest())
         self.assertEqual(digest("framed", b"ABCD" * 8).hex(), "564576a696e03e8a0c488d732ecb769c")
         self.assertEqual(digest("framed", b"ABCD" * 15).hex(), "2badd77399c8b60aeba7ae45cc157342")
+        for container in map(zlib.decompress, map(base64.b64decode, MICROSOFTS)):
+            self.assertEqual(digest("framed", container[20:]), container[4:20])
         for damaged, words in (("(a (b)", "unclosed '('"), ("(a))", "unmatched ')'"),
+                               ("1) (macro one () 1) (macro one () 2", "the macro 'one' has two definitions"),
                                ('(a b) "', "unexpected token near ' \"'")):
             with self.assertRaises(tools.Refused) as refused:
                 written(damaged)

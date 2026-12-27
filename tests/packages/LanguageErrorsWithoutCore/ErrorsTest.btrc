@@ -1,0 +1,8 @@
+//! Errors: what throws them, what catches them, and what the compiler says about wrong programs.
+
+import Hello.Geometry;
+
+/// E0133: throw/try without prelude.
+void errorDiagnosticsAndCAbi() {
+	throw 1; // 2: error E0133: 'IError' is needed here, and no prelude of this package declares it: Library.Core does
+}

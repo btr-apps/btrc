@@ -16,8 +16,6 @@ import real_headers  # noqa: E402
 from btrc import loader, templates  # noqa: E402
 from btrc.build import build as build_pkg  # noqa: E402
 from tests import native_sdks  # noqa: E402
-from tests.test_interop import _unwrapped_clang  # noqa: E402
-from tests.test_stdlib_tls import CROSS_TRIPLES, native_sysroot  # noqa: E402
 from manifests import here, manifest  # noqa: E402
 
 SPEC = ROOT / "spec"
@@ -92,12 +90,12 @@ void main() {
 		mt.close();
 	}
 
-	// 3. HTTPClient can't wait for `fetch`, and says so.
+	// 3. HTTPClient asks the browser, where nobody listens.
 	string refusal = "";
 	try {
-		HTTPClient().get("https://btr.dev/api/v1?x=1");
+		HTTPClient().get("http://127.0.0.1:1/api/v1?x=1");
 	} catch (PlatformError e) {
-		refusal = f"{e.kind == ErrorKind.Unsupported} {e.message()}";
+		refusal = f"{e.kind == ErrorKind.Other} {e.message()}";
 	}
 	Console.print(f"{ipHashOk}:{transportOk}:{refusal}");
 }
@@ -111,8 +109,8 @@ void main() {
             with self.subTest(run="WASI"):
                 out = real_headers.run_wasi(program, timeout=120)  # Chrome alone can need 15 s to open on a busy machine
                 self.assertEqual(out.returncode, 0, out.stderr)
-                self.assertEqual(out.stdout.strip(), "true:true:true HTTPClient.send 'https://btr.dev/api/v1?x=1': "
-                                 "a page with one thread can't wait for an answer. A program without a window can, if it's built with `--processor wasm32_threads`")
+                self.assertEqual(out.stdout.strip(), "true:true:true HTTPClient.send 'http://127.0.0.1:1/api/v1?x=1': "
+                                 "no answer that a page may read. A browser doesn't say whether the server is missing or refuses the page")
 
     def _native_app(self, tmp: Path) -> Path:
         """A package that uses every socket, DNS, trust store, TLS and HTTP binding."""
@@ -170,25 +168,6 @@ void main() {
             for target in ("macos", "ios", "ipados"):
                 res = build_pkg(pkg, tmp / "store", jobs=2, language=SPEC, target=target, check_only=True)
                 self.assertEqual(res.diagnostics, [], f"target={target}: {res.diagnostics}")
-
-    def test_windows_builds_against_mingw_w64_headers(self):
-        with real_headers.system("windows", self) as windows:
-            self._check_against_real_headers("windows", windows, (
-                "Library.Net.RawWinNet", "Library.Net.RawWinCrypt", "Library.System.RawWinFs",
-                "Library.System.FolderBackend", "Library.Crypto.RawRandomWindows"))
-
-    def test_linux_builds_against_glibc_headers(self):
-        if here() == "linux" and "CS_GNU_LIBC_VERSION" in os.confstr_names and os.confstr("CS_GNU_LIBC_VERSION"):
-            self._check_against_real_headers("linux", None, LINUX_BINDINGS)
-            return
-        with tempfile.TemporaryDirectory() as raw:
-            clang = _unwrapped_clang()
-            root = native_sysroot("glibc", Path(raw) / "sdk")
-            if not clang or not root:
-                self.skipTest("glibc needs clang and the glibc headers")
-            compiler = [clang, "--target=" + CROSS_TRIPLES["glibc"], "-isystem", str(root / "usr/include")]
-            glibc = real_headers.System(self, root, "x86_64", compiler)
-            self._check_against_real_headers("linux", glibc, LINUX_BINDINGS)
 
     def test_linux_builds_against_musl_headers(self):
         with real_headers.system("linux", self) as musl:

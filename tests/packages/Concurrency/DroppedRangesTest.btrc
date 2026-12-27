@@ -1,0 +1,85 @@
+//! What a thread can drop: a range of numbers keeps no other list's objects, whatever ranges the program has.
+
+import Library.Core.Bytes.ByteQueue;
+import Library.Testing.Expect;
+import Library.Testing.Test;
+
+class DroppedCount {
+	public static i64 dropped = 0;
+}
+
+/// Its destructor changes what all threads share, so code for any thread can't drop one.
+class CountsItsEnd {
+	~CountsItsEnd() {
+		DroppedCount.dropped += 1;
+	}
+}
+
+/// Any thread can give it other memory, which drops the range that it had.
+class GrowingRoom {
+	private MemoryRange<u8> bytes = MemoryRange.allocate<u8>(4);
+
+	@send i64 grow() {
+		MemoryRange<u8> larger = MemoryRange.allocate<u32>(self.bytes.length).asBytes();
+		self.bytes = larger;
+		return self.bytes.length;
+	}
+}
+
+interface INamedPart {
+	string name();
+}
+
+class PlainPart implements INamedPart {
+	public string name() {
+		return "plain";
+	}
+}
+
+class CountedPart implements INamedPart {
+	private CountsItsEnd end = CountsItsEnd();
+
+	public string name() {
+		return "counted";
+	}
+}
+
+struct PartWith<T> {
+	private INamedPart part;
+	T value;
+
+	PartWith(INamedPart part, T value) {
+		self.part = part;
+		self.value = value;
+	}
+}
+
+/// Its parts are all plain ones: only a `PartWith<string>` was given another.
+class PartInAField {
+	private PartWith<i64> held = PartWith<i64>(PlainPart(), 1);
+
+	@send i64 replace(i64 value) {
+		self.held = PartWith<i64>(PlainPart(), value);
+		return self.held.value;
+	}
+}
+
+@test void aRangeOfNumbersKeepsNoObjects() {
+	Vector<CountsItsEnd> all = [CountsItsEnd(), CountsItsEnd()];
+	Expect.equal(all.memoryRange().length, 2);
+	Expect.equal(GrowingRoom().grow(), 16);
+}
+
+/// The queue makes room on any thread, and drops the range that it had.
+@test void aQueueOfBytesStandsBesideARangeOfObjects() {
+	Vector<CountsItsEnd> all = [CountsItsEnd()];
+	ByteQueue queue = ByteQueue();
+	Expect.isTrue(queue.room(64).length >= 64);
+	Expect.equal(all.memoryRange().length, 1);
+}
+
+@test void aStructKeepsWhatItWasGiven() {
+	PartWith<string> other = PartWith<string>(CountedPart(), "two");
+	Expect.equal(other.value, "two");
+	Expect.equal(PartInAField().replace(3), 3);
+}

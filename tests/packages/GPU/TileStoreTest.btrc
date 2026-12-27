@@ -1,0 +1,82 @@
+//! Tiles that workers make, and views that end while they do.
+
+import Library.Core.Concurrency.{Atomic, JobQueue, Thread};
+import Library.Core.Time.Clock;
+import Library.GPU.{CommandEncoder, Device, Format, Queue, Tile, TilePyramid, TileStore};
+import Library.Testing.{Expect, Test};
+
+/// A generation that starts while a worker makes a tile ends that. It isn't a failure, so the tile is asked for anew.
+@test void aTileThatNobodyNeedsEndsAndIsMadeLater() {
+	Test.prints(["true", "0", "2"]);
+	JobGroup jobs = JobGroup(1);
+	Atomic<i64> begun = Atomic<i64>(0);
+	TileKey key = TileKey(0, 1, 2, 0);
+	GPUDevice dev = GPUDevice.createSoftware();
+	try {
+		TileStore store = TileStore(dev, 16, 16, GPUFormat.RGBA8Unorm, 2, 7167, jobs);
+		try {
+			@send Function<void(TileKey, TileLODState, MemoryRange<u8>, i64)> maker = (TileKey _key, TileLODState _lod, MemoryRange<u8> into, i64 _rowPitch) => {
+				if (begun.get() == 0) {
+					jobs.startGeneration(0);
+				}
+				begun.add(1);
+				Thread.giveWay();
+				into.fillRange(7, 0, into.length);
+			};
+			for (i64 spin = 0; spin < 2000 && store.lodOf(key) != TileLODState.LowRes; spin += 1) {
+				store.beginView();
+				store.request(key, TileLODState.LowRes, maker, 100);
+				GPUCommandEncoder enc = dev.createCommandEncoder();
+				store.upload(enc);
+				dev.queue.submit(enc.finish());
+				if (!runNextJob()) {
+					Clock.sleepMillis(2);
+				}
+			}
+			Console.print(store.lodOf(key) == TileLODState.LowRes);
+			Console.print(store.failedCount);
+			Console.print(begun.get());
+		} finally {
+			store.close();
+		}
+	} finally {
+		dev.close();
+	}
+}
+
+/// A view that stands still asks for such a tile again by itself, though nothing else changes.
+@test void aPictureAtRestGetsATileThatWasGivenUp() {
+	JobGroup jobs = JobGroup(1);
+	Atomic<i64> begun = Atomic<i64>(0);
+	GPUDevice dev = GPUDevice.createSoftware();
+	try {
+		TileStore store = TileStore(dev, 16, 16, GPUFormat.RGBA8Unorm, 4, 1 << 20, jobs);
+		try {
+			TilePyramid picture = TilePyramid(store, 32, 32, (TileKey key, TileLODState _lod, MemoryRange<u8> into, i64 _rowPitch) => {
+				if (key.level == 0 && begun.add(1) == 0) {
+					jobs.startGeneration(0);
+					Thread.giveWay();
+				}
+				into.fillRange(7, 0, into.length);
+			});
+			try {
+				for (i64 frame = 0; frame < 2000 && !picture.isComplete; frame += 1) {
+					GPUCommandEncoder enc = dev.createCommandEncoder();
+					picture.show(enc, 0.0, 0.0, 16.0, 16.0, 1.0);
+					dev.queue.submit(enc.finish());
+					if (!runNextJob()) {
+						Clock.sleepMillis(2);
+					}
+				}
+				Expect.isTrue(picture.isComplete);
+				Expect.equal(store.failedCount, 0);
+			} finally {
+				picture.close();
+			}
+		} finally {
+			store.close();
+		}
+	} finally {
+		dev.close();
+	}
+}
