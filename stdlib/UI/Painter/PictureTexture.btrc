@@ -53,7 +53,7 @@ public class PictureTexture {
 	}
 
 	/// Goes back to `layers` layers for good, because a GPU has no memory for more. What was in the others is gone.
-	void shrink(i64 layers) {
+	public void shrink(i64 layers) {
 		self.layers = layers;
 		self.most = layers;
 		self.taken = Math.min(self.taken, layers);

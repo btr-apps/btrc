@@ -45,7 +45,7 @@ DrawnText? drawLine(CTLine line) {
 		return null;
 	}
 	if (box.size.width <= 0.0 || box.size.height <= 0.0) {
-		return DrawnText(advance = advance, pixels = MemoryRange.allocate<u8>(0));
+		return DrawnText(0, 0, 0, 0, advance, MemoryRange.allocate<u8>(0));
 	}
 	i64 left = i64(Math.floor(box.origin.x)) - AROUND;
 	i64 below = i64(Math.floor(box.origin.y)) - AROUND;

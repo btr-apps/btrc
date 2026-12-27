@@ -50,7 +50,7 @@ DrawnText cropped(const MemoryRange<u8> pixels, i64 width, i64 height, i64 left,
 		}
 	}
 	if (lastRow < 0) {
-		return DrawnText(advance = advance, pixels = MemoryRange.allocate<u8>(0));
+		return DrawnText(0, 0, 0, 0, advance, MemoryRange.allocate<u8>(0));
 	}
 	i64 across = lastColumn - firstColumn + 1;
 	i64 down = lastRow - firstRow + 1;

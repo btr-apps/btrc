@@ -209,14 +209,14 @@ public class GPUPainter {
 			self.list.pictures.shrink(self.pictureLayers);
 			return false;
 		}
-		GPUTexture made = larger;
+		i64 count = self.pictureLayers;
 		i32 side = i32(PICTURE_SIDE);
-		for (i64 layer = 0; layer < self.pictureLayers; layer += 1) {
-			encoder.copyTextureToTexture(TextureRegion(before.id, 0, 0, side, side, layer = i32(layer)), TextureRegion(made.id, 0, 0, side, side, layer = i32(layer)));
-		}
 		self.fewerPictures = before;
-		self.pictures = made;
+		self.pictures = larger;
 		self.pictureLayers = layers;
+		for (i64 layer = 0; layer < count; layer += 1) {
+			encoder.copyTextureToTexture(TextureRegion(before.id, 0, 0, side, side, layer = i32(layer)), TextureRegion(self.pictures.id, 0, 0, side, side, layer = i32(layer)));
+		}
 		return true;
 	}
 

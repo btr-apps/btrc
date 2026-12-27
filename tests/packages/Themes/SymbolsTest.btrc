@@ -14,7 +14,8 @@ const f32 BEYOND = 0.06;
 
 void checkAll(string name, SymbolSet set) {
 	GlyphSpace space = GlyphSpace();
-	for size in [12.0, 16.0, 20.0, 24.0] {
+	Vector<f64> sizes = [12.0, 16.0, 20.0, 24.0];
+	for size in sizes {
 		for isFilled in [false, true] {
 			IGlyphShapes shapes = set.shapesFor(SymbolForm(size, size, 1.5, isFilled));
 			for (i64 icon = 1; icon <= i64(LAST_ICON); icon += 1) {

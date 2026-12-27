@@ -1,5 +1,6 @@
 //! SystemLetters: the letters that no font of the app has, as pictures from the system.
 
+import Library.Core.Concurrency.AtomicSlot;
 import Library.Core.Reactive.{Background, State};
 import Library.Fonts.{FontFace, GlyphOutline, LetterPicture};
 import Library.Fonts.System.{DrawnText, SystemText};
@@ -111,10 +112,10 @@ public class SystemLetters implements IGlyphShapes, IGlyphPictures, ILetterSourc
 		if (self.asked.isEmpty || self.drawing != null) {
 			return;
 		}
-		const Vector<AskedLetter> asked = self.asked.clone();
+		AtomicSlot<Vector<AskedLetter>> handed = AtomicSlot<Vector<AskedLetter>>(self.asked.clone());
 		self.asked.truncate(0);
 		bool isBold = self.isBold;
-		Run drawing = Run.start<Vector<MadeLetter>>(() => drawLetters(asked, isBold), (made) => {
+		Run drawing = Run.start<Vector<MadeLetter>>(() => drawLetters(handed.take(), isBold), (made) => {
 			self.take(made);
 		});
 		self.drawing = drawing;
@@ -152,7 +153,7 @@ public class SystemLetters implements IGlyphShapes, IGlyphPictures, ILetterSourc
 	}
 }
 
-Vector<MadeLetter> drawLetters(const Vector<AskedLetter> asked, bool isBold) {
+Vector<MadeLetter> drawLetters(Vector<AskedLetter> asked, bool isBold) {
 	SystemPen pen = SystemPen(isBold);
 	return asked.map<MadeLetter>((each) => MadeLetter(each, pen.draw(each.text, each.pixels)));
 }
