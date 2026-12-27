@@ -196,7 +196,8 @@ class Limits(unittest.TestCase):
                 if "module" in entry:
                     systems.setdefault(entry["module"], set()).update(entry["os"])
             for file in path.parent.rglob("*.btrc"):
-                if next(folder for folder in file.parents if (folder / "btrc.toml").exists()) == path.parent:
+                # What a build or a check has left there isn't part of the library.
+                if "build" not in file.relative_to(STDLIB).parts and next(folder for folder in file.parents if (folder / "btrc.toml").exists()) == path.parent:
                     files[file] = ".".join((package["package"]["name"], *file.relative_to(path.parent).with_suffix("").parts))
         everywhere = set().union(*systems.values())
         imports = {file: [f"{path}.{name.strip()}".rstrip(".") for path, names in
