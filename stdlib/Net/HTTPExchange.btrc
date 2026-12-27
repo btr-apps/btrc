@@ -65,8 +65,11 @@ class HTTPExchange {
 	/// Sends `bytes` and takes in what the server says meanwhile. Returns whether all of them went out, which with `stopsEarly` they don't if
 	/// the server refuses the request.
 	private bool write(const MemoryRange<u8> bytes, i64? writeNs, bool stopsEarly) {
+		if (bytes.isEmpty) {
+			return true;
+		}
 		i64 sent = 0;
-		while (sent < bytes.length) {
+		while (true) {
 			var (count, all) = self.transport.writeUntilReadable(bytes.sliceFrom(sent), writeNs);
 			sent += count;
 			if (all) {

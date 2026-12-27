@@ -227,7 +227,7 @@ class HTTP2AnswerBody implements IHTTPAnswerBody {
 		i64 count = Math.min(most, bytes.length);
 		self.answer.noteRead(count);
 		self.untold += count;
-		if (self.untold >= H2_CLIENT_WINDOW / 2) {
+		if (self.untold >= H2_WINDOW / 2) {
 			self.untold = 0;
 			self.connection.look();
 		}

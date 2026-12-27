@@ -71,29 +71,39 @@ class HTTPGatheringSink implements IHTTPBodySink {
 	private const PlatformHTTPTransport transport;
 	private const HTTPCall call;
 	private const Slot<HTTPRequest> request = Slot<HTTPRequest>();
-	private const ByteQueue body = ByteQueue();
+	private const Slot<ByteQueue> body = Slot<ByteQueue>();
 
 	HTTPGatheringSink(PlatformHTTPTransport transport, HTTPCall call, @exclusive HTTPRequest request) {
 		self.transport = transport;
 		self.call = call;
 		self.request.put(request);
+		self.body.put(ByteQueue());
 	}
 
 	public MemoryRange<u8> room() {
-		return self.body.room(HTTP_GATHERED_BYTES).sliceTo(HTTP_GATHERED_BYTES);
+		ByteQueue? body = self.body.peek();
+		if (body == null) {
+			throw StateError("a request is sent once");
+		}
+		return body.room(HTTP_GATHERED_BYTES).sliceTo(HTTP_GATHERED_BYTES);
 	}
 
 	public bool send(i64 count) {
-		self.body.keep(count);
+		ByteQueue? body = self.body.peek();
+		if (body == null) {
+			throw StateError("a request is sent once");
+		}
+		body.keep(count);
 		return true;
 	}
 
 	@exclusive public HTTPAttempt finish() {
 		HTTPRequest? request = self.request.take();
-		if (request == null) {
+		ByteQueue? body = self.body.take();
+		if (request == null || body == null) {
 			throw StateError("a request is sent once");
 		}
-		request.body = self.body.takeAll();
+		request.body = body.takeAll();
 		request.isStreamed = false;
 		return self.transport.run(self.call, request);
 	}

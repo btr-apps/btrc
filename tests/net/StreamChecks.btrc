@@ -150,7 +150,7 @@ public void checkStreams(Report report, i64 megabytes) {
 	}));
 	report.check(f"client: {megabytes} MB read as they come over HTTP/2 and TLS", () => withLarge(length, (routes, path) => {
 		string certificate = File.readText(CERTIFICATE);
-		HTTPServer server = HTTPServer.start(ownAddress(false), routes, tls = TLSServerConfig.fromPEM(certificate, File.readText(KEY)));
+		HTTPServer server = HTTPServer.start(ownAddress(false), routes, tls = TLSServerConfig.fromPEMFiles(CERTIFICATE, KEY));
 		HTTPClientConfig config = HTTPClientConfig();
 		config.pinnedRootsDER = [X509Certificate.parsePEMBundle(certificate)[0].rawDER];
 		streams(server, HTTPClient(config), f"https://localhost:{server.address.port}", path, length);
