@@ -33,6 +33,7 @@ DOES_NOT_WAIT = """
     WSAStartup WSACleanup
     arc4random_buf BCryptGenRandom Crypto.getRandomValues
     proc_listallpids proc_pidinfo proc_pidfdinfo task_self_trap task_name_for_pid mach_port_deallocate task_info
+    mach_host_self host_page_size host_processor_info host_statistics64 vm_deallocate
     proc_signal_with_audittoken dlopen dlsym _NSGetExecutablePath
 
     RtlGetVersion GetFullPathNameW GetSystemDirectoryW GetTempPathW GetCurrentDirectoryW GetModuleFileNameW GetFileType SetFilePointerEx
@@ -43,7 +44,8 @@ DOES_NOT_WAIT = """
     CreateNamedPipeW CreateMutexW ReleaseMutex CredFree CreateEventW SetEvent ResetEvent CancelIoEx SetHandleInformation DuplicateHandle CloseHandle GetStdHandle
     InitializeProcThreadAttributeList UpdateProcThreadAttribute DeleteProcThreadAttributeList CreateJobObjectW
     SetInformationJobObject AssignProcessToJobObject IsProcessInJob TerminateJobObject TerminateProcess GetExitCodeProcess
-    CreateToolhelp32Snapshot Process32FirstW Process32NextW OpenProcess OpenProcessToken GetTokenInformation GetProcessId GetProcessMemoryInfo GetProcessTimes GetConsoleCP GetConsoleMode SetConsoleMode
+    CreateToolhelp32Snapshot Process32FirstW Process32NextW OpenProcess OpenProcessToken GetTokenInformation GetProcessId
+    GetProcessMemoryInfo GetProcessTimes GetSystemTimes GlobalMemoryStatusEx GetConsoleCP GetConsoleMode SetConsoleMode
     CreateFileMappingW MapViewOfFile
     CertCloseStore CertCreateCertificateContext CertAddEncodedCertificateToStore CertFreeCertificateContext CertFreeCertificateChain
     CertVerifyCertificateChainPolicy

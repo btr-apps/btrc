@@ -202,7 +202,6 @@ class KeyOrder<T> {
 			rank += 1;
 			self.order.insert(rank, self.takeFree());
 		}
-		return rank;
 	}
 
 	private static i64 blocksFor(i64 keys) {
