@@ -7,7 +7,7 @@ import Library.UI.Backends.{Win32Areas, Win32ControlLook, Win32Controls, Win32Dr
 import Library.UI.ControlCatalog;
 import Library.UI.Layout.LayoutFrame;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{ControlHost, NodeStorage, Session, ViewTree};
+import Library.UI.Tree.{ControlHost, NodeStorage, Session, ValueText, ViewTree};
 import Library.UI.View.View;
 import Library.UI.Win32.RawWin32;
 
@@ -47,6 +47,7 @@ class Win32Picture {
 			self.views.isMoved = false;
 			self.views.settle(host.tree, host.layout.frame);
 		}
+		self.look.isStill = host.motions.isReduced;
 		self.moveRing(host);
 		self.paint(host.tree, host.layout.frame, host.root);
 	}
@@ -82,7 +83,7 @@ class Win32Picture {
 		Handle<View> node = host.focusedHandle;
 		Win32Peer? peer = node.isNone ? null : self.views.peers[node];
 		bool isWhole = peer != null && (peer.kind == ControlKind.Viewport || peer.kind == ControlKind.Canvas);
-		if (peer != null && (isWin32Field(peer.kind) || !(!isWhole && self.isByKey || host.tree.showsFocus(node)))) {
+		if (peer != null && (controlIsTyped(peer.kind) || !(!isWhole && self.isByKey || host.tree.showsFocus(node)))) {
 			peer = null;
 		}
 		node = peer == null ? Handle() : node;
@@ -207,8 +208,25 @@ class Win32Picture {
 	/// it. Returns the field, or null if there is none.
 	private HWND? hideCaret() {
 		Win32Peer? peer = self.views.focusShown.isNone ? null : self.views.peers[self.views.focusShown];
-		HWND? field = peer != null && isWin32Field(peer.kind) ? peer.control : null;
+		HWND? field = peer != null && controlIsTyped(peer.kind) ? peer.control : null;
 		return field != null && HideCaret(field) != 0 ? field : null;
+	}
+
+	/// Draws the next step of the endless progress bar `node`, or ends its timer when nobody sees it any more. Under a dialog, or while it comes or
+	/// goes, it moves only with the pictures of the window.
+	void moveOn(ControlHost host, Handle<View> node, Win32Peer peer) {
+		HWND? control = peer.control;
+		if (control == null) {
+			return;
+		}
+		if (!peer.isShown || IsWindowVisible(control) == 0 || IsIconic(self.views.window.handle()) != 0) {
+			self.controls.setMoving(peer, false, self.frames.period);
+			return;
+		}
+		bool isFree = host.hitTest(peer.rect.x + peer.rect.width * 0.5, peer.rect.y + peer.rect.height * 0.5) == node;
+		if (isFree && self.shares[node.slot] == 1.0 && host.tree.isEnabled(node)) {
+			self.controls.paintEndless(self.look, control, peer.place, self.look.groundOf(host.tree, host.tree.parentOf(node)), self.views.scale);
+		}
 	}
 
 	/// Draws the control of `node` just where its window is.
@@ -219,10 +237,19 @@ class Win32Picture {
 		}
 		PixelPlace place = peer.place;
 		Rect rect = Rect(area.rect.x + f64(place.left) / self.views.scale, area.rect.y + f64(place.top) / self.views.scale, f64(place.width) / self.views.scale, f64(place.height) / self.views.scale);
-		if (isWin32Field(peer.kind)) {
+		if (controlIsTyped(peer.kind)) {
 			FieldPrint drawn = peer.fieldPrint || FieldPrint();
 			peer.fieldPrint = drawn;
-			drawn.draw(painter, control, rect, place, share * (tree.isEnabled(node) ? 1.0 : DISABLED_OPACITY));
+			f64 opacity = share * (tree.isEnabled(node) ? 1.0 : DISABLED_OPACITY);
+			drawn.draw(painter, control, rect, place, opacity);
+			if (peer.kind == ControlKind.TextArea) {
+				self.controls.areas.draw(painter, tree, node, peer, control, rect, opacity);
+			}
+			return;
+		}
+		if (peer.kind == ControlKind.ProgressIndicator) {
+			// `Win32Look` has drawn it. Windows moves it from here on, as long as it's seen.
+			self.controls.setMoving(peer, isEndless(tree, node) && !self.look.isStill, self.frames.period);
 			return;
 		}
 		bool isPressed = self.views.dragged == node || peer.kind != ControlKind.Slider && self.controls.isPressed(control, peer.kind);

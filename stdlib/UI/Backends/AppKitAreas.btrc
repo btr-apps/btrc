@@ -1,0 +1,170 @@
+//! AppKitAreas: a field of several lines, which is AppKit's own text view in a scroll view.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.Rect;
+import Library.UI.Backends.{AppKitControls, AppKitFields, AppKitLook};
+import Library.UI.ControlCatalog;
+import Library.UI.Inspection;
+import Library.UI.RawAppKit;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.{ControlHost, TextParts, ViewTree};
+import Library.UI.View.View;
+
+/// How wide the edge of AppKit's scroll view is, and what a text view leaves free beside its lines, which no call says.
+const f64 APPKIT_AREA_EDGE = 2.0;
+const f64 APPKIT_LINE_PADDING = 5.0;
+/// The room that we leave around the lines.
+const f64 AREA_DOWN = 4.0;
+
+/// The room between the edge of such a field and its text.
+Insets appKitAreaInsets() {
+	return Insets.symmetric(APPKIT_AREA_EDGE + APPKIT_LINE_PADDING, APPKIT_AREA_EDGE + AREA_DOWN);
+}
+
+/// How far below the top of such a field its first line stands.
+f64? areaBaselineOf(TextFont wanted) {
+	NSFont? font = appKitFontOf(wanted);
+	return font != null ? appKitAreaInsets().top + Math.round(NSFont_ascender(font)) : null;
+}
+
+/// The scroll view with a text view in it.
+NSView? makeAppKitArea() {
+	NSView? scroll = NSTextView_scrollableTextView();
+	NSView? text = scroll != null ? NSScrollView_documentView(scroll) : null;
+	if (scroll == null || text == null) {
+		return null;
+	}
+	NSScrollView_setBorderType(scroll, NSBezelBorder());
+	NSScrollView_setAutohidesScrollers(scroll, true);
+	NSText_setRichText(text, false);
+	NSTextView_setAllowsUndo(text, true);
+	NSTextView_setUsesFindBar(text, true);
+	NSTextView_setTextContainerInset(text, CGSize(0.0, AREA_DOWN));
+	return scroll;
+}
+
+/// One field of several lines.
+class AppKitArea {
+	const Handle<View> node;
+	/// What has the text, and gets the keys.
+	const NSView text;
+	/// The text that stands there while the field is empty. AppKit's text view has none of its own.
+	private const NSView hint;
+	private const UIAreaEvents events;
+
+	/// The text view in `scroll`. It calls `typed` after each key, and with true when the field has lost the keys.
+	AppKitArea(Handle<View> node, NSView scroll, @noThrow @ui Function<void(bool)> typed) {
+		NSView? text = NSScrollView_documentView(scroll);
+		NSView? hint = makeLabel();
+		if (text == null || hint == null) {
+			throw PlatformError("NSTextView.scrollableTextView", -1);
+		}
+		self.node = node;
+		self.text = text;
+		self.hint = hint;
+		UIAreaEvents events = UIAreaEvents((u64 _changed) => typed(false), (u64 _ended) => typed(true));
+		self.events = events;
+		NSTextField_setTextColor(hint, NSColor_placeholderTextColor());
+		NSView_addSubview(text, hint);
+		NSText_setDelegate(text, events);
+	}
+
+	/// What the field shows now.
+	string written { get => appKitText(NSText_string(self.text)); }
+
+	/// Whether an input method composes a character, which isn't typed yet.
+	bool isComposing { get => NSTextInputClient_hasMarkedText(self.text); }
+
+	/// Shows or hides the hint for what is in the field now, which can be a character that isn't typed yet.
+	void showHint() {
+		NSString? shown = NSText_string(self.text);
+		NSView_setHidden(self.hint, shown != null && NSString_length(shown) > 0);
+	}
+
+	/// Shows what the tree says for `dirty`.
+	void show(ViewTree tree, u64 dirty, AppKitColors colors) {
+		Handle<View> node = self.node;
+		if ((dirty & PROP_BIT_TEXT) != 0 && self.written != tree.textOf(node)) {
+			NSText_setString(self.text, makeAppKitString(tree.textOf(node)));
+			forgetTyped(self.text);
+		}
+		if ((dirty & PROP_BIT_ENABLED) != 0) {
+			NSText_setEditable(self.text, tree.isEnabled(node));
+		}
+		if ((dirty & (PROP_BIT_ARIA_LABEL | PROP_BIT_TITLE | PROP_BIT_PLACEHOLDER)) != 0) {
+			string spoken = spokenNameOf(ControlKind.TextArea, tree.ariaLabelOf(node), tree.titleOf(node));
+			string name = spoken.isEmpty ? tree.placeholderOf(node) : spoken;
+			NSAccessibility_setAccessibilityLabel(self.text, name.isEmpty ? null : makeAppKitString(name));
+		}
+		NSFont? font = (dirty & PROP_BIT_FONT) != 0 ? appKitFontOf(tree.fontOf(node)) : null;
+		if (font != null) {
+			NSText_setFont(self.text, font);
+			NSControl_setFont(self.hint, font);
+		}
+		TextAlign? align = (dirty & PROP_BIT_TEXT_ALIGN) != 0 ? textAlignOf(tree, node) : null;
+		if (align != null) {
+			NSText_setAlignment(self.text, appKitAlignment(self.text, align));
+		}
+		if ((dirty & (PROP_BIT_FOREGROUND | PROP_BIT_ENABLED)) != 0) {
+			NSText_setTextColor(self.text, tree.isEnabled(node) ? textColorOf(tree, node, colors) : NSColor_disabledControlTextColor());
+		}
+		if ((dirty & (PROP_BIT_PLACEHOLDER | PROP_BIT_FONT)) != 0) {
+			NSControl_setStringValue(self.hint, makeAppKitString(tree.placeholderOf(node)));
+			CGSize size = NSView_intrinsicContentSize(self.hint);
+			// A label leaves two points beside its text.
+			NSView_setFrame(self.hint, CGRect(CGPoint(APPKIT_LINE_PADDING - 2.0, AREA_DOWN), size));
+		}
+		if ((dirty & (PROP_BIT_TEXT | PROP_BIT_PLACEHOLDER)) != 0) {
+			self.showHint();
+		}
+	}
+
+	void end() {
+		try {
+			NSText_setDelegate(self.text, null);
+		} finally {
+			self.events.close();
+		}
+	}
+}
+
+/// The fields of several lines of one window. There are a few, so the one with a text view is found by looking at all of them.
+class AppKitAreas {
+	private const Vector<AppKitArea> all = [];
+
+	AppKitAreas() {}
+
+	void add(AppKitArea area) {
+		self.all.push(area);
+	}
+
+	AppKitArea? of(Handle<View> node) {
+		for area in self.all {
+			if (area.node == node) {
+				return area;
+			}
+		}
+		return null;
+	}
+
+	/// The node of the field whose text view is `editor`, or none.
+	Handle<View> nodeOf(NSView editor) {
+		for area in self.all {
+			if (NSView_isDescendantOf(editor, area.text)) {
+				return area.node;
+			}
+		}
+		return Handle();
+	}
+
+	/// Ends the field of `node`, if it's one.
+	void forget(Handle<View> node) {
+		for (i64 i = 0; i < self.all.length; i += 1) {
+			if (self.all[i].node == node) {
+				AppKitArea area = self.all.removeAt(i);
+				area.end();
+				return;
+			}
+		}
+	}
+}

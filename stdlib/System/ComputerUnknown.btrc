@@ -1,0 +1,11 @@
+//! iOS, iPadOS and a browser don't tell a program what others use.
+
+import Library.System.Computer;
+
+ProcessorTimes? platformProcessorTimes() {
+	return null;
+}
+
+i64? platformFreeMemory() {
+	return null;
+}

@@ -3,13 +3,22 @@
 import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
 import Library.Geometry.{Point, Rect};
-import Library.UI.Backends.{Win32Controls, Win32Menus, Win32Palette, Win32Peers, Win32Program, Win32Views, Win32Window};
+import Library.UI.Backends.{Win32Constants, Win32Controls, Win32Menus, Win32Palette, Win32Peers, Win32Program, Win32Views, Win32Window};
 import Library.UI.ControlCatalog;
 import Library.UI.Services.Menu;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.{Session, ViewTree};
 import Library.UI.View.View;
 import Library.UI.Win32.RawWin32;
+
+/// Takes a waiting press on `button` away. A press beside an open menu closes it and is one on what is there too, so the button would open its
+/// menu again.
+void dropPress(HWND button) {
+	MSG next = MSG();
+	if (PeekMessageW(next, WM_LBUTTONDOWN, WM_LBUTTONDOWN, 0) != 0 && next.hwnd?.rawAddress() == button.rawAddress()) {
+		PeekMessageW(next, WM_LBUTTONDOWN, WM_LBUTTONDOWN, PM_REMOVE);
+	}
+}
 
 class Win32WindowMenus {
 	private const Win32Views views;
@@ -117,19 +126,39 @@ class Win32WindowMenus {
 		if (menu == null) {
 			return false;
 		}
-		MemoryRange<POINT> at = MemoryRange.allocate<POINT>(1);
-		if (isKey) {
-			Rect rect = self.views.peers[node].rect || Rect();
-			at[0] = POINT(i32(rect.x * self.views.scale), i32(rect.bottom * self.views.scale));
-			ClientToScreen(self.views.window.handle(), at);
-		} else {
-			at[0] = POINT(i32(lowHalf(second)), i32(highHalf(second)));
+		RECT beside = self.pixelsOf(node);
+		if (!isKey) {
+			beside = RECT(lowHalf(second), highHalf(second), lowHalf(second), highHalf(second));
 		}
 		self.clicked = isKey ? null : place;
 		try {
-			self.program.menus.open(menu, self.views.window.handle(), at[0].x, at[0].y, self.colors, self.views.scale);
+			self.program.menus.open(menu, self.views.window.handle(), beside, self.colors, self.views.scale);
 		} finally {
 			self.clicked = null;
+		}
+		return true;
+	}
+
+	/// Where `node` is on the desktop.
+	private RECT pixelsOf(Handle<View> node) {
+		Rect rect = self.views.peers[node].rect || Rect();
+		f64 scale = self.views.scale;
+		MemoryRange<POINT> corner = MemoryRange.allocate<POINT>(1);
+		corner[0] = POINT(i32(rect.x * scale), i32(rect.y * scale));
+		ClientToScreen(self.views.window.handle(), corner);
+		return RECT(corner[0].x, corner[0].y, corner[0].x + i32(rect.width * scale), corner[0].y + i32(rect.height * scale));
+	}
+
+	/// Opens the menu of the button `node` right below it, or above it where there is no room. False when it has none, or nothing is in it.
+	bool openBelow(Handle<View> node) {
+		Win32Peer? peer = self.views.peers[node];
+		Win32MenuPeer? menu = peer.menu.menu.peer as Win32MenuPeer?;
+		if (peer == null || menu == null || !self.program.menus.open(menu, self.views.window.handle(), self.pixelsOf(node), self.colors, self.views.scale)) {
+			return false;
+		}
+		HWND? control = peer.control;
+		if (control != null) {
+			dropPress(control);
 		}
 		return true;
 	}

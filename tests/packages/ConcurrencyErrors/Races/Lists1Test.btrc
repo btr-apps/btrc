@@ -1,0 +1,530 @@
+//! Lists and items in two threads. In each of these one thread changes what another uses at the same time.
+
+import Library.Core.Concurrency.Task;
+
+class Item {
+	public i64 n = 0;
+	public Vector<i64> list = [1];
+	public Item? next = null;
+	public i64 size {
+		get => self.list.length;
+		set {
+			self.list.push(value);
+		}
+	}
+	public void step() {
+		self.n += 1;
+		self.list.push(self.n);
+	}
+	public i64 sum() {
+		return sum(self.list);
+	}
+}
+
+i64 sum(Vector<i64> v) {
+	i64 all = 0;
+	for (i64 k = 0; k < 3000; k += 1) {
+		for each in v {
+			all += each;
+		}
+	}
+	return all;
+}
+
+i64 look(Item b) {
+	return sum(b.list);
+}
+
+void grow(Vector<i64> v) {
+	for (i64 k = 0; k < 3000; k += 1) {
+		v.push(1);
+	}
+}
+
+class Box {
+	public Vector<i64> items = [1];
+	public Task<i64>? task = null;
+	public Item item = Item();
+}
+
+void aField() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Box x = Box();
+	x.items = v;
+	Task<i64> t = spawn(() => sum(v));
+	grow(x.items); // 2: error E0136: 'aField' reaches a write to an object via aField > grow > Vector.push: another thread uses 'v' until 't' is joined
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+void anElement() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Vector<Vector<i64>> all = [v];
+	Task<i64> t = spawn(() => sum(v));
+	grow(all[0]); // 2: error E0136: 'anElement' reaches a write to an object via anElement > grow > Vector.push: another thread uses 'v' until 't' is joined
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+Vector<i64> same(Vector<i64> v) {
+	return v;
+}
+
+void aReturnValue() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Task<i64> t = spawn(() => sum(v));
+	grow(same(v)); // 2: error E0136: 'aReturnValue' reaches a write to an object via aReturnValue > grow > Vector.push: another thread uses 'v' until 't' is joined
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+void aClosuresReturnValue() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Function<Vector<i64>()> get = () => v;
+	Task<i64> t = spawn(() => sum(v));
+	grow(get()); // 7: error E0136: call to '(' isn't allowed here: another thread uses 'v' until 't' is joined
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+void aMapsValue() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Map<string, Vector<i64>> m = {"a": v};
+	Task<i64> t = spawn(() => sum(v));
+	Vector<i64>? w = m["a"];
+	if (w != null) {
+		grow(w); // 3: error E0136: 'aMapsValue' reaches a write to an object via aMapsValue > grow > Vector.push: another thread uses 'v' until 't' is joined
+	}
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+enum Cell { None, Has(Vector<i64> v) }
+
+void anEnumsValue() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Cell c = Cell.Has(v);
+	Task<i64> t = spawn(() => sum(v));
+	switch (c) {
+		case Cell.Has(w):
+			grow(w); // 4: error E0136: 'anEnumsValue' reaches a write to an object via anEnumsValue > grow > Vector.push: another thread uses 'v' until 't' is joined
+		default:
+			{}
+	}
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+struct Slip {
+	public Vector<i64> v;
+}
+
+void aStructsField() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Slip s = Slip(v);
+	Task<i64> t = spawn(() => sum(v));
+	grow(s.v); // 2: error E0136: 'aStructsField' reaches a write to an object via aStructsField > grow > Vector.push: another thread uses 'v' until 't' is joined
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+class Hold<T> {
+	private T x;
+	public Hold(T x) {
+		self.x = x;
+	}
+	public T get() {
+		return self.x;
+	}
+}
+
+void aGenericHolder() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Hold<Vector<i64>> h = Hold<Vector<i64>>(v);
+	Task<i64> t = spawn(() => sum(v));
+	grow(h.get()); // 2: error E0136: 'aGenericHolder' reaches a write to an object via aGenericHolder > grow > Vector.push: another thread uses 'v' until 't' is joined
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+interface IStep {
+	void step();
+}
+
+class Stepper implements IStep {
+	public Item i;
+	public Stepper(Item i) {
+		self.i = i;
+	}
+	public void step() {
+		grow(self.i.list);
+	}
+}
+
+void behindAnInterface() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	IStep s = Stepper(b);
+	Task<i64> t = spawn(() => look(b));
+	s.step(); // 2: error E0136: 'behindAnInterface' reaches a write to an object via behindAnInterface > IStep.step > Stepper.step > grow > Vector.push: another thread uses 'b' until 't' is joined
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+void aWeakVariable() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	@weak Item? w = b;
+	Task<i64> t = spawn(() => look(b));
+	Item? c = w;
+	if (c != null) {
+		grow(c.list); // 3: error E0136: 'aWeakVariable' reaches a write to an object via aWeakVariable > grow > Vector.push: another thread uses 'b' until 't' is joined
+	}
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+class Weak {
+	@weak public Item? i = null;
+}
+
+void aWeakField() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Weak w = Weak();
+	w.i = b;
+	Task<i64> t = spawn(() => look(b));
+	Item? c = w.i;
+	if (c != null) {
+		grow(c.list); // 3: error E0136: 'aWeakField' reaches a write to an object via aWeakField > grow > Vector.push: another thread uses 'b' until 't' is joined
+	}
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+void aLoopsVariable() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Vector<Item> all = [b];
+	Task<i64> t = spawn(() => look(b));
+	for each in all {
+		grow(each.list); // 3: error E0136: 'aLoopsVariable' reaches a write to an object via aLoopsVariable > grow > Vector.push: another thread uses 'b' until 't' is joined
+	}
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+void anOptional() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Item? c = b;
+	Task<i64> t = spawn(() => look(b));
+	if (c != null) {
+		grow(c.list); // 3: error E0136: 'anOptional' reaches a write to an object via anOptional > grow > Vector.push: another thread uses 'b' until 't' is joined
+	}
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+/// ?..
+void aCallThatNeedsAValue() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Item? c = b;
+	Task<i64> t = spawn(() => look(b));
+	c?.step(); // 3: error E0136: 'aCallThatNeedsAValue' reaches a write to an object via aCallThatNeedsAValue > Item.step: another thread uses 'b' until 't' is joined
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+void aChoice() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Task<i64> t = spawn(() => look(b));
+	Item c = v.length > 5 ? Item() : b;
+	grow(c.list); // 2: error E0136: 'aChoice' reaches a write to an object via aChoice > grow > Vector.push: another thread uses 'b' until 't' is joined
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+/// ||.
+void theOtherOfTwo() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Item? none = null;
+	Task<i64> t = spawn(() => look(b));
+	Item c = none || b;
+	grow(c.list); // 2: error E0136: 'theOtherOfTwo' reaches a write to an object via theOtherOfTwo > grow > Vector.push: another thread uses 'b' until 't' is joined
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+class Keep {
+	private Item i;
+	public Keep(Item i) {
+		self.i = i;
+	}
+	public void go() {
+		grow(self.i.list);
+	}
+}
+
+void aNewObjectThatKeepsIt() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Keep k = Keep(b);
+	Task<i64> t = spawn(() => look(b));
+	k.go(); // 2: error E0136: 'aNewObjectThatKeepsIt' reaches a write to an object via aNewObjectThatKeepsIt > Keep.go > grow > Vector.push: another thread uses 'b' until 't' is joined
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+void aNewObjectThatKeepsItMadeAfterTheStart() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Task<i64> t = spawn(() => look(b));
+	Keep k = Keep(b);
+	k.go(); // 2: error E0136: 'aNewObjectThatKeepsItMadeAfterTheStart' reaches a write to an object via aNewObjectThatKeepsItMadeAfterTheStart > Keep.go > grow > Vector.push: another thread uses 'b' until 't' is joined
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+void throughTheObjectThatItWasTakenFrom() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Item c = Item();
+	b.next = c;
+	Task<i64> t = spawn(() => look(c));
+	Item? d = b.next;
+	if (d != null) {
+		grow(d.list); // 3: error E0136: 'throughTheObjectThatItWasTakenFrom' reaches a write to an object via throughTheObjectThatItWasTakenFrom > grow > Vector.push: another thread uses 'b' until 't' is joined
+	}
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+void deeperThanWhatTheThreadHas() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Item c = Item();
+	b.next = c;
+	Task<i64> t = spawn(() => {
+		Item? d = b.next;
+		return d != null ? look(d) : 0;
+	});
+	grow(c.list); // 2: error E0136: 'deeperThanWhatTheThreadHas' reaches a write to an object via deeperThanWhatTheThreadHas > grow > Vector.push: another thread uses 'b' until 't' is joined
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+void storedInItAfterTheStart() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Item c = Item();
+	Task<i64> t = spawn(() => {
+		i64 all = 0;
+		for (i64 k = 0; k < 9999; k += 1) {
+			Item? d = b.next;
+			all += d != null ? d.n : 0;
+		}
+		return all;
+	});
+	b.next = c; // 9: error E0136: a write to an object isn't allowed here: another thread uses 'b' until 't' is joined
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+interface IAny {
+	@send i64 get();
+}
+
+class Item2 implements IAny {
+	public Item i;
+	public Item2(Item i) {
+		self.i = i;
+	}
+	@send public i64 get() {
+		return 1;
+	}
+}
+
+IAny b2(Item i) {
+	return Item2(i);
+}
+
+void aCast() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	IAny a = b2(b);
+	Task<i64> t = spawn(() => look(b));
+	Item2? c = a as Item2?;
+	if (c != null) {
+		grow(c.i.list); // 3: error E0136: 'aCast' reaches a write to an object via aCast > grow > Vector.push: another thread uses 'b', which this could change too, until 't' is joined
+	}
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+class Keep2 {
+	private Item i;
+	public Keep2(Item i) {
+		self.i = i;
+	}
+	@send public i64 one() {
+		return 1;
+	}
+	public static void poke(Keep2 k) {
+		grow(k.i.list);
+	}
+}
+
+/// A static method of a type with @send methods.
+void aStaticMethodOfATypeWithSendMethods() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Keep2 k = Keep2(b);
+	Task<i64> t = spawn(() => look(b));
+	Keep2.poke(k); // 2: error E0136: 'aStaticMethodOfATypeWithSendMethods' reaches a write to an object via aStaticMethodOfATypeWithSendMethods > Keep2.poke > grow > Vector.push: another thread uses 'b' until 't' is joined
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+void twoThreadsACast() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Item2 two = Item2(b);
+	IAny a = two;
+	Task<i64> t = spawn(() => {
+		Item2? c = a as Item2?; // 16: error E0136: what this cast finds can be changed by other threads, so give the closure a 'Item2'
+		if (c != null) {
+			grow(c.i.list);
+		}
+		return 1;
+	});
+	grow(b.list);
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+void aSetter() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Task<i64> t = spawn(() => look(b));
+	for (i64 k = 0; k < 3000; k += 1) {
+		b.size = 3; // 10: error E0136: 'aSetter' reaches a write to an object via aSetter > Item.size > Vector.push: another thread uses 'b' until 't' is joined
+	}
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+class Ends {
+	private Item i;
+	public Ends(Item i) {
+		self.i = i;
+	}
+	~Ends() {
+		self.i.list = [1]; // 17: error E0136: 'Ends.~' forbids 'throws', reached 'throws' via Ends.~ > Vector.push
+	}
+}
+
+void aDestructorAtTheEndOfABlock() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Task<i64> t = spawn(() => look(b));
+	for (i64 k = 0; k < 3000; k += 1) {
+		Ends e = Ends(b); // 3: error E0136: 'aDestructorAtTheEndOfABlock' reaches a write to an object via aDestructorAtTheEndOfABlock > Ends > Ends.~: another thread uses 'b' until 't' is joined
+	}
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+void aDestructorOfANewObject() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Task<i64> t = spawn(() => look(b));
+	for (i64 k = 0; k < 3000; k += 1) {
+		Ends(b); // 3: error E0136: 'aDestructorOfANewObject' reaches a write to an object via aDestructorOfANewObject > Ends > Ends.~: another thread uses 'b' until 't' is joined
+	}
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+class Ends2 {
+	private Item i;
+	public Ends2(Item i) {
+		self.i = i;
+	}
+	~Ends2() {
+		grow(self.i.list); // 3: error E0136: 'Ends2.~' forbids 'throws', reached 'throws' via Ends2.~ > grow > Vector.push
+	}
+}
+
+void aDestructorTheObjectWasMadeBefore() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Ends2? e = Ends2(b);
+	Task<i64> t = spawn(() => look(b));
+	e = null; // 4: error E0136: 'aDestructorTheObjectWasMadeBefore' reaches a write to an object via aDestructorTheObjectWasMadeBefore > Ends2 > Ends2.~ > grow > Vector.push: another thread uses 'b' until 't' is joined
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+class Ends3 {
+	private Item i;
+	public Ends3(Item i) {
+		self.i = i;
+	}
+	~Ends3() {
+		grow(self.i.list); // 3: error E0136: 'Ends3.~' forbids 'throws', reached 'throws' via Ends3.~ > grow > Vector.push
+	}
+}
+
+void aDestructorOfAnObjectInAListThatIsCleared() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Vector<Ends3> all = [Ends3(b)];
+	Task<i64> t = spawn(() => look(b));
+	all.clear(); // 2: error E0136: 'aDestructorOfAnObjectInAListThatIsCleared' reaches a write to an object via aDestructorOfAnObjectInAListThatIsCleared > Vector.clear > Storage.shorten: another thread uses 'b' until 't' is joined
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+class Starts {
+	public Starts(Item i) {
+		i.list = [1];
+	}
+}
+
+void aConstructor() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Task<i64> t = spawn(() => look(b));
+	for (i64 k = 0; k < 3000; k += 1) {
+		Starts s = Starts(b); // 14: error E0136: 'aConstructor' reaches a write to an object via aConstructor > Starts.Starts: another thread uses 'b' until 't' is joined
+	}
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+void go(Item i, i64 k = 0) {
+	i.size = k;
+}
+
+void aDefaultArgument() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Task<i64> t = spawn(() => look(b));
+	for (i64 k = 0; k < 3000; k += 1) {
+		go(b); // 3: error E0136: 'aDefaultArgument' reaches a write to an object via aDefaultArgument > go > Item.size > Vector.push: another thread uses 'b' until 't' is joined
+	}
+	t.join();
+	Console.print(v.length + b.n);
+}

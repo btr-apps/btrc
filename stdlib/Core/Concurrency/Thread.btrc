@@ -1,7 +1,6 @@
 //! Thread: threads of the system, and the waits that everything else here sleeps in.
 
-import Library.Core.Concurrency.Atomic;
-import Library.Core.Concurrency.LongSleep;
+import Library.Core.Concurrency.{Atomic, LongSleep, Pool};
 import Library.Core.{Error, String};
 import Library.Core.Math;
 import Library.Core.Memory.{Memory, Storage};
@@ -15,12 +14,13 @@ public class Thread {
 	/// Runs `entry` on a new thread of the system, and returns whether there is one. Once the thread has let go of `entry`,
 	/// it sets `isOver`, a field of `owner`, from 0 to 1 and wakes all who wait for that. It uses nothing of the program after
 	/// that step. If `isOver` is 2 by then, it lets go of `owner` instead: see `Ending.leave`.
+	/// In a page with one thread `entry` runs before this returns, until it waits for the first time. It gets a stack of its own if
+	/// the browser can suspend it, and runs to its end otherwise.
 	@blocking(spawn) @allocates @native static bool start(@send Function<void()> entry, Ending owner, AtomicCell<i32> isOver);
 
 	/// Sleeps while `cell` is `expected`, until a wake-up comes or `nanos` nanoseconds have passed. It can also end early,
 	/// so the caller looks at `cell` again. Returns how much of `nanos` is left, and 0 if the time ran out. `I64_MAX` is no
-	/// limit. The result is below 0 where nothing can wait: in a page without threads. A caller that may throw throws
-	/// `cantWait` then.
+	/// limit. The result is below 0 where the caller can't wait: see `Runtime.canWait`. A caller that may throw throws `cantWait` then.
 	@blocking(threadWait) @native static i64 wait(AtomicCell<i32> cell, i32 expected, i64 nanos);
 
 	/// Wakes one thread that sleeps on `cell`, or all of them.
@@ -37,16 +37,70 @@ public class Thread {
 		return Memory.read(Memory.own<i64>(OWN_THREADS), 0) != 0;
 	}
 
-	/// The error of `what`, which would have to wait in a page without threads. There nobody could end the wait, and the page
-	/// would stand still meanwhile.
-	static PlatformError cantWait(string what) {
-		return PlatformError(what, kind = ErrorKind.Unsupported, detail = "this page has no threads, so nothing can wait in it");
+	/// Whether the caller can wait now, for whoever would do something else otherwise. Realtime code never can, so a `@realtime` function that
+	/// asks for others always gets false.
+	@inline @noThrow @realtime @send static bool canWait() {
+		return Memory.read(Memory.own<i64>(OWN_WAITS), 0) != 0;
 	}
 
-	/// A number that no other thread has while this one lives.
-	@inline @realtime @send static u64 current() {
-		return @addressInt(Memory.own<i64>(OWN_ALLOCATIONS));
+	/// Long work calls this after each of its pieces, such as a row of a picture. It costs about as much as a few additions, so the pieces can
+	/// be short.
+	///
+	/// A job of a `JobQueue` that nobody wants any more, because its lane has started a newer generation, ends here with a `CanceledError`.
+	/// So does the work of a `parallel for` in it, on all threads. That comes once for each job: what still runs in a `finally` or a
+	/// destructor then isn't stopped again. A job that is writing a file finishes that first: see `JobHold`.
+	///
+	/// In a page with one thread the job also stops here when the browser's next picture is due, and goes on after it, if the browser
+	/// can suspend it. Work outside a job goes on in any case.
+	///
+	/// ```btrc
+	/// import Library.Core.Concurrency.{JobQueue, Thread};
+	///
+	/// void main() {
+	/// 	JobGroup group = JobGroup();
+	/// 	JobQueue<i64> jobs = JobQueue<i64>(group, 4, (i64 rows, RunningJob job) => {
+	/// 		for (i64 row = 0; row < rows; row += 1) {
+	/// 			// This would work on a row.
+	/// 			group.startGeneration(0); // Nobody wants the job from here on.
+	/// 			Thread.giveWay();
+	/// 		}
+	/// 	});
+	/// 	jobs.add(1000000);
+	/// 	while (group.droppedCount == 0) { runNextJob(); }
+	/// 	Console.print(group.doneCount); // => 0
+	/// }
+	/// ```
+	@blocking(threadWait) @send public static void giveWay() {
+		i64 seat = Memory.read(Memory.own<i64>(OWN_SEAT), 0) - 1;
+		if (seat >= 0) {
+			Pool.ready().giveWay(seat);
+		}
 	}
+
+	/// The error of `what`, which would have to wait in a page with one thread, where it can't. `instead` is a sentence that says what
+	/// the program can do.
+	static PlatformError cantWait(string what, string instead = "") {
+		return PlatformError(what, kind = ErrorKind.Unsupported, detail = Thread.runBeside() ? "the thread of a page can't wait" : f"this page has one thread, and it can't wait here: see Runtime.canWait{instead}");
+	}
+
+	/// A number that no other thread has while this one lives, and no other job with a stack of its own.
+	@inline @realtime @send static u64 current() {
+		return @addressInt(Memory.own<i64>(OWN_SEAT));
+	}
+}
+
+/// Work for a thread that is there already.
+public interface IThreadWork {
+	/// Does the work. It lets go of all that the work needed before it says to anybody that the work is over.
+	@send void run();
+}
+
+/// A thread that the program hasn't started, and that does work for it: the one of a page, for a program that runs beside it.
+/// `ThreadBound` keeps a value there.
+public interface IWorkThread {
+	/// Takes `work`, and calls its `run` when all that came before it is over, or at once if this is called on that thread itself. It
+	/// returns whether it took the work, and waits for nothing.
+	@send bool give(IThreadWork work);
 }
 
 /// What `Ending.isOver` is once nobody waits for the thread any more, which goes on alone.
@@ -59,8 +113,9 @@ class Ending {
 	/// Room for the reference that the thread gets with `leave`. Its `count` stays 0, so it doesn't end with this object.
 	private Storage<Ending> forThread = Storage.withRoom<Ending>(1);
 
-	/// Runs `entry` on a new thread, and returns whether there is one.
+	/// Runs `entry` on a new thread, and returns whether there is one. Once that has ended, this can start the next one.
 	@blocking(spawn) @allocates @send bool start(@send Function<void()> entry) {
+		Memory.atomicStore(self.isOver, 0, i32(MemoryOrder.Relaxed));
 		bool isStarted = Thread.start(entry, self, self.isOver);
 		if (!isStarted) {
 			Memory.atomicStore(self.isOver, 1, i32(MemoryOrder.Relaxed));
@@ -89,14 +144,32 @@ class Ending {
 		Memory.atomicStore(self.thread, Thread.current(), i32(MemoryOrder.Relaxed));
 	}
 
-	/// Waits until the thread has ended, or until `nanos` have passed. Returns whether it has ended.
-	@blocking(threadWait) @send bool wait(i64 nanos) {
+	/// Says that the work has ended, on a thread that goes on after it. The end of a new thread does the same in the runtime. The caller
+	/// keeps this object meanwhile.
+	@noThrow @send void endHere() {
+		if (Memory.atomicCompareExchange(self.isOver, 0, 1, i32(MemoryOrder.SequentiallyConsistent))) {
+			Thread.wake(self.isOver, true);
+			return;
+		}
+		Ending given = Memory.take(self.forThread.start, 0);
+		Memory.atomicFetchAdd(Memory.read(Memory.own<AtomicCell<i64>>(OWN_TASKS), ALONE), i64(-1), i32(MemoryOrder.SequentiallyConsistent));
+	}
+
+	/// Whether the thread has ended by now.
+	@noThrow @realtime @send bool hasEnded { get => Memory.atomicLoad(self.isOver, i32(MemoryOrder.Acquire)) != 0; }
+
+	/// Waits until the thread has ended, or until `nanos` have passed. Returns whether it has ended. An error names `caller`, the function
+	/// that the program has called.
+	@blocking(threadWait) @send bool wait(i64 nanos, string caller) {
 		LongSleep sleep = LongSleep(nanos);
 		while (Memory.atomicLoad(self.isOver, i32(MemoryOrder.Acquire)) == 0) {
 			if (sleep.left <= 0 || Memory.atomicLoad(self.thread, i32(MemoryOrder.Relaxed)) == Thread.current()) {
 				return false;
 			}
 			sleep.goesOn(Thread.wait(self.isOver, 0, sleep.part()));
+			if (sleep.left < 0) {
+				throw Thread.cantWait(caller, ". A MainQueue brings what the task has made");
+			}
 		}
 		return true;
 	}

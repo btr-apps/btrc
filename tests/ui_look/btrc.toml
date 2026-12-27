@@ -1,4 +1,4 @@
 # The look window and the checks of its pictures, which the tests of Qt and of WinUI share.
 [package]
 name = "UILook"
-stdlib = ["Library.Core", "Library.Commands", "Library.Geometry", "Library.Image", "Library.System", "Library.UI"]
+stdlib = ["Library.Core", "Library.Commands", "Library.Geometry", "Library.Image", "Library.System", "Library.Testing.UI", "Library.UI"]

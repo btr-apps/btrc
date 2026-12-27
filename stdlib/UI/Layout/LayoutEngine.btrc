@@ -13,8 +13,8 @@ import Library.Core.Collections.Handle;
 import Library.Geometry.{Point, Rect};
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
-import Library.UI.Layout.{EdgeRoom, GridTrack, LayoutAlign, LayoutFrame, NodeRules, TextMeasurer};
-import Library.UI.Tree.{NodeStorage, TextParts, ViewTree};
+import Library.UI.Layout.{Baselines, EdgeRoom, GridTrack, LayoutAlign, LayoutFrame, NodeRules, TextMeasurer};
+import Library.UI.Tree.{AreaParts, NodeStorage, TextParts, ViewTree};
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
 
@@ -45,13 +45,14 @@ struct GridCell {
 
 /// How far from the start something lies when `free` is left over.
 @inline @ui f64 alignedOffset(LayoutAlign align, f64 free) {
-	return align == LayoutAlign.Center ? Math.max(0.0, free * 0.5) : align == LayoutAlign.End ? Math.max(0.0, free) : 0.0;
+	return align == LayoutAlign.Center || align == LayoutAlign.Baseline ? Math.max(0.0, free * 0.5) : align == LayoutAlign.End ? Math.max(0.0, free) : 0.0;
 }
 
 /// 6-pass non-recursive unified Z-layered `Grid` layout solver with zero steady-state heap allocations.
 public class LayoutEngine {
 	public const LayoutFrame frame;
 	private const ITextMeasurer texts;
+	private const Baselines baselines;
 	/// How much of the room at the top of the window its title takes. A sheet can go over it.
 	f64 titleRoom = 0.0;
 	/// What the places in `frame` were solved for. Nothing can have moved while all of it is the same.
@@ -76,6 +77,8 @@ public class LayoutEngine {
 		}
 	}
 
+	/// The room around the text in a field of several lines, from the look of the system.
+	Insets areaInsets = Insets();
 	/// How much larger the person has the texts than usual, or 0 before the backend was asked.
 	private f64 textScale = 0.0;
 
@@ -83,6 +86,7 @@ public class LayoutEngine {
 	public LayoutEngine(i64 initialCapacity = 128, ITextMeasurer texts = DrawnTextMeasurer()) {
 		self.frame = LayoutFrame(initialCapacity);
 		self.texts = texts;
+		self.baselines = Baselines(texts);
 	}
 
 	/// `width` within the limits of the node in slot `s`.
@@ -122,7 +126,7 @@ public class LayoutEngine {
 		if (known.isKnown) {
 			return known;
 		}
-		TextExtent whole = self.texts.measure(st.slotHandles[s], NodeStorage.shownText(st, s), st.fontOf(s));
+		TextExtent whole = self.texts.measure(st.slotHandles[s], measuredText(st, s), st.fontOf(s));
 		LaidText laid = LaidText(true, whole, 0.0, 0, whole.lines);
 		st.laidTexts[s] = laid;
 		return laid;
@@ -177,7 +181,7 @@ public class LayoutEngine {
 		bool isOther = false;
 		for (i64 i = 0; i < count; i += 1) {
 			i64 s = fr.topoSlots[i];
-			u32 flags = st.flags[s];
+			u64 flags = st.flags[s];
 			if ((flags & NODE_FLAG_STACKS) == 0 || (flags & NODE_FLAG_HORIZONTAL) == 0) {
 				continue;
 			}
@@ -196,11 +200,11 @@ public class LayoutEngine {
 		bool isAny = false;
 		for (i64 i = 0; i < count; i += 1) {
 			i64 s = self.frame.topoSlots[i];
-			u32 flags = st.flags[s];
+			u64 flags = st.flags[s];
 			if ((flags & NODE_FLAG_LEAVES_BARS) == 0) {
 				continue;
 			}
-			u32 bars = 0;
+			u64 bars = 0;
 			if (self.roomOfBar > 0.0) {
 				switch (st.viewportModes[s]) {
 					case ViewportMode.ScrollY:
@@ -226,11 +230,11 @@ public class LayoutEngine {
 		bool isOther = false;
 		for (i64 i = 0; i < count; i += 1) {
 			i64 s = self.frame.topoSlots[i];
-			u32 bars = st.flags[s] & NODE_FLAG_BARS;
+			u64 bars = st.flags[s] & NODE_FLAG_BARS;
 			if ((st.flags[s] & NODE_FLAG_LEAVES_BARS) == 0 || bars == 0) {
 				continue;
 			}
-			u32 needed = bars & self.neededBars(st, s);
+			u64 needed = bars & self.neededBars(st, s);
 			if (needed != bars) {
 				st.flags[s] = st.flags[s] & (~NODE_FLAG_BARS) | needed;
 				isOther = true;
@@ -241,7 +245,7 @@ public class LayoutEngine {
 
 	/// The bars of the scroll view in slot `s` that have something to scroll. In one that scrolls both ways, the bar for one way takes
 	/// room from the other.
-	@ui private u32 neededBars(NodeStorage st, i64 s) {
+	@ui private u64 neededBars(NodeStorage st, i64 s) {
 		i64 ch = st.firstChildren[s];
 		if (ch < 0 || !hasPlace(st, ch)) {
 			return 0;
@@ -280,8 +284,11 @@ public class LayoutEngine {
 		return Size(laid.whole.width, laid.whole.heightOf(most > 0 ? Math.min(most, laid.lines) : laid.lines));
 	}
 
-	/// How high the label in slot `s` is with `lines` lines of its text.
+	/// How high the label or the field in slot `s` is with `lines` lines of its text.
 	@inline @ui private f64 labelHeight(NodeStorage st, i64 s, LaidText laid, i64 lines) {
+		if (st.kinds[s] == ControlKind.TextArea) {
+			return self.wholePixels(laid.whole.heightOf(areaLinesOf(st, s, lines)) + self.areaInsets.vertical);
+		}
 		i64 most = st.mostLines[s];
 		return self.wholePixels(laid.whole.heightOf(most > 0 ? Math.min(most, lines) : lines));
 	}
@@ -302,19 +309,20 @@ public class LayoutEngine {
 			f64 x = fr.relX[s] + (i > 0 && p >= 0 ? fr.currX[p] : 0.0);
 			f64 left = snapToBackingScale(x, scale);
 			fr.currX[s] = left;
-			if (st.kinds[s] != ControlKind.Label || st.prefH[s] > 0.0 || fillsBox(st, s)) {
+			bool isArea = st.kinds[s] == ControlKind.TextArea;
+			if (st.kinds[s] != ControlKind.Label && !isArea || st.prefH[s] > 0.0 || fillsBox(st, s)) {
 				continue;
 			}
 			LaidText laid = self.laidText(st, s);
 			// As wide as the label is on the screen, in whole pixels.
-			f64 width = snapToBackingScale(x + fr.currW[s], scale) - left;
+			f64 width = snapToBackingScale(x + fr.currW[s], scale) - left - (isArea ? self.areaInsets.horizontal : 0.0);
 			i64 lines = laid.whole.lines;
 			f64 broken = laid.width;
 			i64 brokenLines = laid.broken;
 			if (width > 0.0 && width < laid.whole.width - COLUMN_EPS) {
 				if (width != broken) {
 					broken = width;
-					brokenLines = self.texts.countLines(st.slotHandles[s], NodeStorage.shownText(st, s), st.fontOf(s), width);
+					brokenLines = self.texts.countLines(st.slotHandles[s], measuredText(st, s), st.fontOf(s), width);
 				}
 				lines = brokenLines;
 			}
@@ -329,6 +337,12 @@ public class LayoutEngine {
 	/// Asks the backend again how large the person has the texts.
 	void forgetTextScale() {
 		self.textScale = 0.0;
+		self.baselines.forget();
+	}
+
+	/// How far below the top of `node` its text stands, on the line of its row. Null for one without a text, and when the backend hasn't said it.
+	public f64? baselineOf(ViewTree tree, Handle<View> node) {
+		return self.baselines.placeOf(tree, self.frame, node);
 	}
 
 	/// How large the backend says that the control in slot `s` likes to be. The answer is kept, so that a frame asks nobody.
@@ -366,6 +380,10 @@ public class LayoutEngine {
 					least = mw > 0.0 ? mw : 0.0;
 					mw = mw > 0.0 ? mw : self.wholePixels(laid.whole.width);
 					mh = mh > 0.0 ? mh : self.labelHeight(st, s, laid, laid.lines);
+				case ControlKind.TextArea:
+					LaidText typed = self.laidText(st, s);
+					mw = mw > 0.0 ? mw : AREA_WIDTH;
+					mh = mh > 0.0 ? mh : self.labelHeight(st, s, typed, typed.lines);
 				case ControlKind.Image, ControlKind.Canvas, ControlKind.WebView:
 					mw = mw > 0.0 ? mw : UNKNOWN_SIZE.width;
 					mh = mh > 0.0 ? mh : UNKNOWN_SIZE.height;
@@ -463,6 +481,10 @@ public class LayoutEngine {
 			contentW = horiz ? (sumW + totalGap) : maxW;
 			least = horiz ? (leastSum + totalGap) : least;
 			contentH = horiz ? maxH : (sumH + totalGap);
+			if (horiz && st.alignments[s] == LayoutAlign.Baseline) {
+				var (above, below) = self.baselines.around(tree, st, fr, s, Math.inf());
+				contentH = Math.max(contentH, above + below);
+			}
 		}
 		f64 pw = st.prefW[s];
 		f64 ph = st.prefH[s];
@@ -670,7 +692,7 @@ public class LayoutEngine {
 		}
 	}
 
-	@ui private void layoutFlexStack(NodeStorage st, i64 s) {
+	@ui private void layoutFlexStack(ViewTree tree, NodeStorage st, i64 s) {
 		LayoutFrame fr = self.frame;
 		f64 left = st.padL[s];
 		f64 top = st.padT[s];
@@ -693,7 +715,7 @@ public class LayoutEngine {
 		i64 visKids = 0;
 		i64 ch = st.firstChildren[s];
 		while (ch >= 0) {
-			if (hasPlace(st, ch) && (st.flags[ch] & NODE_FLAG_EXPLICIT_POS) == 0 && !(st.gridCol[ch] == 0 && st.gridRow[ch] == 0)) {
+			if (isInLine(st, ch)) {
 				f64 fl = isStacked ? 0.0 : st.flexGrows[ch];
 				if (fl > 0.0) {
 					totalFlex += fl;
@@ -713,6 +735,12 @@ public class LayoutEngine {
 		// A row with less room than its views want makes the ones with texts narrower.
 		bool isTight = horiz && fixedMain + totalGap > innerW;
 		f64 share = isTight ? fr.shareOf(fixedKids, innerW - totalGap - leastMain) : 0.0;
+		// The line on which the texts of a row stand.
+		f64 line = -1.0;
+		if (horiz && align == LayoutAlign.Baseline) {
+			var (above, below) = self.baselines.around(tree, st, fr, s, innerH);
+			line = above + Math.max(0.0, (innerH - above - below) * 0.5);
+		}
 
 		ch = st.firstChildren[s];
 		while (ch >= 0) {
@@ -741,6 +769,8 @@ public class LayoutEngine {
 					f64 w = self.limitedWidth(st, ch, horiz ? mainSz : crossSz);
 					f64 h = self.limitedHeight(st, ch, horiz ? crossSz : mainSz);
 					f64 crossOff = alignedOffset(childAlign, crossAvail - (horiz ? h : w));
+					f64 text = line >= 0.0 && childAlign == LayoutAlign.Baseline ? self.baselines.of(tree, st, ch, h) : -1.0;
+					crossOff = text >= 0.0 ? line - text : crossOff;
 					f64 down = isUpward ? 2.0 * top + innerH - cursor - h : cursor;
 					fr.place(ch, horiz ? cursor : left + crossOff, horiz ? top + crossOff : down, w, h);
 					cursor += (horiz ? w : h) + gap;
@@ -781,6 +811,7 @@ public class LayoutEngine {
 		}
 		self.solvedTree = null;
 		self.solvedScale = backingScale;
+		self.baselines.showAt(backingScale);
 		i64 dirty = self.solveAll(tree, rootSlot, viewportWidth, viewportHeight, backingScale);
 		self.solvedTree = tree;
 		self.solvedChanges = changes;
@@ -815,7 +846,7 @@ public class LayoutEngine {
 				if (cfg != null) {
 					self.layoutUnifiedGrid(st, s, cfg);
 				} else {
-					self.layoutFlexStack(st, s);
+					self.layoutFlexStack(tree, st, s);
 				}
 			}
 		}

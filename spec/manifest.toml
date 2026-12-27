@@ -17,6 +17,7 @@ c-name = ['[A-Za-z_][A-Za-z0-9_]*(?: +[A-Za-z_][A-Za-z0-9_]*)*', "the name of a 
 file = ['[A-Za-z0-9_][A-Za-z0-9_+.-]*', "the name of a file: the system decides in which folders it looks"]
 library = ['[A-Za-z0-9_][A-Za-z0-9_+.-]*', "the name of a library"]
 path = ['(?:[\w+@][\w+@. -]*/)*[\w+@][\w+@. -]*', "a path inside the package"]
+library-file = ['(?:(?:[\w+@]|\{processor\})(?:[\w+@. -]|\{processor\})*/)*[\w+@][\w+@. -]*', "a path inside the package"]
 brought = ['(?:[\w+@][\w+@. -]*/)*[\w+@][\w+@. -]*/?', "a file or a folder inside the package"]
 input = ['[^\x00-\x1f]+', "a path from the package's folder"]
 conventions-input = ['[^\x00-\x1f]+', "a path from the package's folder"]
@@ -36,10 +37,13 @@ input = ['\.|(?:\./)?[\w+@][\w+@. -]*(?:/[\w+@][\w+@. -]*)*/?', "a path that sta
 conventions-input = ['(?!)', "allowed in a package from a repository"]
 
 # What the package is. `stdlib` has the packages that come with btrc and that this one uses. A program that uses this
-# package has the names of a `prelude` without an import, and a `native` one can declare what the target supplies.
+# package has the names of a `prelude` without an import, and a `native` one can declare what the target supplies. `files` are the files and
+# folders that a program brings with it if it has a module of this package, such as a font with its licence. The program finds them in a
+# folder with the name of the package, as in `App.file("Library.Fonts.Figtree/Figtree.ttf")`.
 [package]
 "name!" = "{package}"
 stdlib = ["{package}"]
+files = ["{brought}"]
 prelude = false
 native = false
 
@@ -107,7 +111,9 @@ file = "{path}"
 # - system, framework: the system has it, and the program is linked with it.
 # - pkg-config: the same, and pkg-config says where it and its headers are.
 # - file: a static or a shared library in the package. A shared one is copied beside the program and has to have the name
-#   that it gives itself, on macOS with @rpath/ before it.
+#   that it gives itself, on macOS with @rpath/ before it. For a system whose libraries are for one processor each, a folder in
+#   the path can have {processor} in its name, as in `libs/{processor}/libtune.so`. That is `x86_64` or `aarch64`, as after
+#   `--processor`, and without that the one that the C compiler makes programs for.
 # - sources: C that is compiled with the program. It can include the .h files of its package, with `include-dirs` and
 #   `defines` as the compiler's -I and -D.
 [[native.libraries]]
@@ -117,7 +123,7 @@ load = ["{file}"]
 system = "{library}"
 framework = "{name}"
 pkg-config = "{library}"
-file = "{path}"
+file = "{library-file}"
 sources = ["{path}"]
 include-dirs = ["{path}"]
 
@@ -226,8 +232,16 @@ handle-c-type = "{text}"
 # other thread can use an object that the closure changes (E0148).
 # A parameter can be a number, or a structure of numbers that C gives by its value: { name = "size", c-type = "CGSize" }.
 # Then a method for Objective-C says its `encoding`. A result can be such a structure too, but not from COM.
+#
+# With `given = true` it's the other way round: the system gives the program a block, which the program calls once, as with the
+# `completionHandler` of a delegate's method. Then the class has no constructor for the program, but a method `call`, and it keeps
+# the block until its object ends. A second `call` is a StateError that the system doesn't see. A delegate's method gets it as
+# { name = "done", role = "handle", handle = "<its name>", c-type = "id" }. `params` are what the program gives, numbers and
+# objects, and any of these objects can be null. What a Java Runnable or an object of COM is given for is a method of theirs that
+# the binding names like any other, so they need no such entry.
 [[native.bindings.callbacks]]
 "name!" = "{name}"
+given = false
 sig-type = "{text}"
 mode = "c|objcBlock"
 c-result = "{text}"

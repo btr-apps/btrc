@@ -1,15 +1,16 @@
 //! ItemsView: shows the items that are seen, in slots that are used again and again.
 
+import Library.Commands.{Commands, Content};
 import Library.Core.Collections.{FlatIntMap, Handle};
 import Library.Core.Reactive.{Bindings, Filtered, Selection, State, StateList, ViewPlace};
 import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
 import Library.UI.ControlCatalog;
 import Library.UI.Input.{HeldKeys, Keymap};
-import Library.UI.Items.{Item, ItemGlides, ItemLayout, ScrollPosition, ShownItem};
-import Library.UI.Layout.ViewLook;
+import Library.UI.Items.{Item, ItemGap, ItemGlides, ItemLayout, ItemLead, ScrollPosition, ShownItem};
+import Library.UI.Layout.{EdgeRoom, ViewLook};
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{ControlHost, LookParts, ViewportScroll};
+import Library.UI.Tree.{ControlHost, LookParts, NodeHandlers, ViewportScroll};
 import Library.UI.View.View;
 import Library.UI.Virtual.{ViewportMode, VirtualIndex};
 
@@ -66,6 +67,7 @@ class ItemsView<T> {
 	State<Insets> covered = State(Insets());
 	State<f64> scrolled = State(0.0);
 	private ScrollPosition? position;
+	private const ItemGap dropLine = ItemGap();
 	/// How the items were placed the last time, how far they could be scrolled, and whether it followed the end then.
 	private ItemPlaces? places = null;
 	private f64 endBefore = 0.0;
@@ -122,6 +124,22 @@ class ItemsView<T> {
 		self.followsEnd = followsEnd;
 		self.position = position;
 		self.askedMargin = margin;
+	}
+
+	/// Shows where something goes that is dragged to `at` in the window, and returns before which item that is. Null takes the line away.
+	i64 gapAt(ControlHost host, Point? at) {
+		ItemPlaces? places = self.places;
+		Rect? view = host.layout.frame.rectOf(host.tree, self.node);
+		if (at == null || places == null || view == null) {
+			self.dropLine.hide(host);
+			return -1;
+		}
+		Insets covered = coveredOf(host.tree, self.node);
+		f64 x = at.x - view.x - covered.left;
+		f64 y = at.y - view.y - covered.top;
+		i64 index = places.gapAt((places.isSideways ? x : y) + self.from, places.isSideways ? y : x);
+		self.dropLine.show(host, self.node, places, index, self.from, self.outside + self.inside);
+		return index;
 	}
 
 	/// Shows the items from `place` on, where a person has scrolled to.
@@ -795,6 +813,9 @@ class ItemsView<T> {
 			self.selectAll(selection, self.items());
 			return true;
 		}
+		if (held == HeldKeys(alt = true) && pressed.move != MoveKey.None) {
+			return self.carry(host, pressed.move, selection, places);
+		}
 		i64 now = self.leadIn(selection, items);
 		if (held.ctrl || held.alt || held.meta) {
 			return false;
@@ -829,6 +850,51 @@ class ItemsView<T> {
 		self.select(selection, reached, held.shift, false);
 		self.reveal(reached);
 		return true;
+	}
+
+	/// Moves the selected items one step with Option or Alt and an arrow, by the command that a drag of them in the list runs. Returns whether
+	/// there is one.
+	private bool carry(ControlHost host, MoveKey key, Selection selection, ItemPlaces places) {
+		Commands? commands = host.commands;
+		bool isAcross = places.columns > 1 || places.isSideways;
+		bool isBack = key == MoveKey.Up && !places.isSideways || key == MoveKey.Left && isAcross;
+		bool isOn = key == MoveKey.Down && !places.isSideways || key == MoveKey.Right && isAcross;
+		NodeHandlers? own = host.handlers[self.node];
+		if (commands == null || own == null || own.takers.isEmpty || selection.isEmpty || !isBack && !isOn) {
+			return false;
+		}
+		Content content = Content.ofItems<T>(selection);
+		string command = own.commandFor(ContentOffer.of(content), commands, true);
+		if (command.isEmpty) {
+			return false;
+		}
+		IItems<T> items = self.items();
+		i64 first = items.length;
+		i64 last = -1;
+		for (i64 i = 0; i < selection.length; i += 1) {
+			i64 place = items.placeOf(Handle<T>(selection.keyAt(i)));
+			first = place >= 0 ? Math.min(first, place) : first;
+			last = Math.max(last, place);
+		}
+		i64 step = key == MoveKey.Up || key == MoveKey.Down ? places.columns : 1;
+		i64 index = isBack ? Math.max(0, first - step) : Math.min(items.length, last + 1 + step);
+		bool isAtEnd = last < 0 || (isBack ? first == 0 : last == items.length - 1);
+		if (!isAtEnd && commands.give(command, content, ContentPlace(index))) {
+			self.reveal(self.lead);
+		}
+		return true;
+	}
+
+	/// The item that the keys act on. With `shows` the list scrolls to it if it isn't in view.
+	ItemLead leadNow(bool shows) {
+		Selection? selection = self.selection;
+		IItems<T> items = self.items();
+		i64 now = selection != null ? self.leadIn(selection, items) : -1;
+		i64 slot = now >= 0 ? self.slotOf[now] || -1 : -1;
+		if (shows && now >= 0 && slot < 0) {
+			self.reveal(items.keyAt(now));
+		}
+		return ItemLead(slot >= 0 ? self.slots[slot].view.handle : Handle(), selection.isEmpty == false, selection != null ? endOf<T>(selection, items) : items.length);
 	}
 
 	/// Whether a person sees the item at this place, or has it right below the view.

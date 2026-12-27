@@ -1,0 +1,49 @@
+//! Classes with type parameters.
+
+import Library.Testing.Test;
+
+class Box<T> {
+	public T value;
+	private i32 reads = 0;
+
+	public Box(T value) {
+		self.value = value;
+	}
+
+	public ~Box() {
+		Console.print(1000 + self.reads);
+	}
+
+	public T get() {
+		self.reads += 1;
+		return self.value;
+	}
+
+	public void set(T value) {
+		self.value = value;
+	}
+
+	public Box<T> copy() {
+		return Box(self.value);
+	}
+
+	public bool readAsOften(Box<T> other) {
+		return self.reads == other.reads;
+	}
+
+	public static Box<T> of(T value) {
+		return Box(value);
+	}
+}
+
+@test void aGenericClassIsATypeForEachTypeItIsUsedWith() {
+	Test.prints(["5", "7", "true", "1.5", "1000", "1001", "1002"]);
+	Box<i64> whole = Box(5);
+	Console.print(whole.get());
+	whole.set(7);
+	Console.print(whole.get());
+	Box<bool> flag = Box(true);
+	Console.print(flag.get());
+	Box<f64> half = Box(1.5);
+	Console.print(half.value);
+}

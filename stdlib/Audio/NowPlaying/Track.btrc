@@ -8,7 +8,7 @@ public struct Track {
 	public const string title;
 	public const string artist;
 	public const string album;
-	/// Its picture, as the bytes of a JPEG or PNG file. macOS and iOS don't show it yet.
+	/// Its picture, as the bytes of a JPEG or PNG file.
 	public const MemoryRange<u8>? cover;
 
 	public Track(IPlayback playback, string title, string artist = "", string album = "", const MemoryRange<u8>? cover = null) {

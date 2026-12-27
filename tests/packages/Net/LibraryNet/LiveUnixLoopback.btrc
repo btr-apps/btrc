@@ -31,7 +31,7 @@ bool unixSendBlockingRoundTrip(UnixStream cli, UnixStream srv) {
 }
 
 @test void liveUnixLoopback() {
-	Test.needs(TestNeed.POSIX);
+	Test.needs(TestNeed.Sockets);
 	Test.prints(["true"]);
 	string sockPath = "btrc_net_unix.sock";
 	UnixListener uListener = UnixListener.bind(sockPath);

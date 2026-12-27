@@ -76,6 +76,11 @@ class DriverPeer {
 		self.stream.close();
 	}
 
+	/// Throws unless the client runs as the app's user: it can do all in the app that this user can.
+	@send void requireSameUser() {
+		self.stream.requireSameUser();
+	}
+
 	/// Gives every message to `messages` until the client ends or sends what is no line.
 	@send private void read(MainSender<DriverMessage> messages, i64 maxLineBytes) {
 		DriverAnswers answers = self.answers;
@@ -158,6 +163,7 @@ class DriverDoor {
 					isOpen = false;
 				} else {
 					DriverPeer peer = DriverPeer(stream);
+					peer.requireSameUser();
 					open.push(peer.answers);
 					spawn(() => {
 						peer.serve(sender, maxLineBytes);

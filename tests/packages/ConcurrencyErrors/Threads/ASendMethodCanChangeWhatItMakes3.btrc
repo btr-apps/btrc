@@ -1,0 +1,162 @@
+//! What a closure on another thread may do: use what it makes, and change nothing that another thread can change.
+
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Concurrency.Task;
+
+class Item {
+	public i64 n = 0;
+	public Item? last = null;
+	public void next(Item item) {
+		self.last = item;
+	}
+	public void bump() {
+		self.n += 1;
+	}
+}
+
+class Maker {
+	public Vector<i64> all = [];
+	public Vector<Item> items = [];
+	@send public i64 count(i64 n) {
+		Vector<i64> own = Vector<i64>();
+		for (i64 i = 0; i < n; i += 1) {
+			own.push(i);
+		}
+		Item item = Item();
+		item.bump();
+		Vector<Item> mine = [item];
+		mine[0].bump();
+		item.next(self.items[0]); // 3: error E0136: 'Maker.count' forbids 'sharedMut', reached a write to an object via Maker.count > Item.next
+		return own.length * 10 + mine[0].n;
+	}
+}
+
+void aSendMethodCanChangeWhatItMakes3() {
+	Maker maker = Maker();
+	Console.print(spawn(() => maker.count(3)).join());
+}
+
+class Cache {
+	private const MemoryRange<u8> data;
+	@send public Cache(const MemoryRange<u8> bytes) {
+		self.data = bytes; // 13: error E0148: this keeps memory from 'bytes' that the caller can still use: mark the parameter with '@exclusive' or copy it
+	}
+}
+
+void aSendMethodMustTakeOverTheMemoryItKeeps3() {}
+
+class Settings {
+	Atomic<i64> level = Atomic<i64>(0);
+	i64 plain = 0;
+	@send public i64 gain { get => self.level.get(); }
+	@send public void add(i64 by) {
+		self.level.add(by);
+	}
+	public void reset() {
+		self.plain = 0;
+		self.level.set(0);
+	}
+	public i64 read() {
+		return self.plain;
+	}
+}
+
+class Holder {
+	public Settings settings = Settings();
+}
+
+class Stream {
+	Vector<VoidTask> tasks = [];
+	public void start(Settings settings, Holder holder) {
+		self.tasks.push(spawn(() => { // 13: error E0136: another thread still uses 'holder' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+			holder.settings.add(1);
+		}));
+	}
+}
+
+void aThreadCanOutliveTheCodeThatGaveItWhatAnyThreadCanCall2() {}
+
+i64 sum(Vector<i64> v) {
+	i64 all = 0;
+	for each in v {
+		all += each;
+	}
+	return all;
+}
+
+class Box {
+	public Vector<i64> items = [1];
+	public i64 n = 0;
+	public Task<i64>? task = null;
+}
+
+void keep(Vector<i64> v, Box b) {
+	b.task = spawn(() => sum(v)); // 9: error E0136: another thread still uses 'v' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+}
+
+void aThreadDoesntOutliveTheCodeThatMadeWhatItUses2() {}
+
+Vector<Task<i64>> list(Vector<i64> v) {
+	Vector<Task<i64>> all = [];
+	all.push(spawn(() => sum(v))); // 2: error E0136: another thread still uses 'v' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+	return all;
+}
+
+void aThreadDoesntOutliveTheCodeThatMadeWhatItUses3() {}
+
+class Shared {
+	public static i64 total = 0;
+	public static const i64 LIMIT = 3;
+	public Shared() {}
+	public void add() {
+		Shared.total += 1;
+	}
+}
+
+void work() {
+	Shared.total += 1;
+}
+
+i64 total() {
+	return Shared.total;
+}
+
+void run(Function<void()> given) {
+	given();
+}
+
+void threadsCannotShareAStaticFieldThatChanges5() {
+	var a = spawn(() => {
+		run(work); // 7: error E0136: closure in 'threadsCannotShareAStaticFieldThatChanges5' forbids 'sharedMut', reached 'sharedMut' via threadsCannotShareAStaticFieldThatChanges5 > work
+	});
+	a.join();
+}
+
+void threadsCannotShareAStaticFieldThatChanges6() {
+	var a = spawn(() => {
+		run(() => { // 7: error E0136: closure in 'threadsCannotShareAStaticFieldThatChanges6' forbids 'sharedMut', reached 'sharedMut' via threadsCannotShareAStaticFieldThatChanges6 > work
+			work();
+		});
+	});
+	a.join();
+}
+
+void threadsCannotShareAStaticFieldThatChanges7() {
+	var a = spawn(() => {
+		run(() => { // 7: error E0136: closure in 'threadsCannotShareAStaticFieldThatChanges7' forbids 'sharedMut', reached 'sharedMut' via threadsCannotShareAStaticFieldThatChanges7
+			Shared.total += 1;
+		});
+	});
+	a.join();
+}
+
+void both(Vector<i64> v, Vector<i64> w, Box b) {
+	Task<i64> t = spawn(() => sum(v));
+	try {
+		b.items = w; // 11: error E0136: a write to an object isn't allowed here: another thread uses 'v', which this could change too, until 't' is joined
+	} finally {
+		t.join();
+	}
+}
+
+void twoObjectsThatCodeIsGivenCanBeTheSame2() {}

@@ -1,0 +1,12 @@
+//! `@mut` on a method and `@inline` on a constructor are for structs.
+
+class C {
+	i64 x = 0;
+	@mut void f() { // 12: error E0122: '@mut' is only for value types, not 'C'
+		self.x = 1;
+	}
+}
+
+class InlineConstructor {
+	@inline public InlineConstructor() {} // 17: error E0122: '@inline' is only for value type constructors, not 'InlineConstructor'
+}

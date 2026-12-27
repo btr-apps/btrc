@@ -1,0 +1,35 @@
+//! Functions with `@lazy` parameters, for the programs beside this one.
+
+public class Label {
+	Function<string()> text;
+	public Label(@lazy Function<string()> text) {
+		self.text = text;
+	}
+	public void draw() {
+		Console.print(self.text());
+	}
+}
+
+public class Photo {
+	public string? place = null;
+	public Photo() {}
+}
+
+public interface IShown<T> {
+	T get();
+}
+
+public class Box<T> {
+	public const T value;
+	public Box(T value) {
+		self.value = value;
+	}
+}
+
+public i64 number() {
+	return 4;
+}
+
+public void show<T>(@lazy Function<IShown<T>()> items, Function<string(Box<T>)> cell) {
+	Console.print(cell(Box<T>(items().get())));
+}

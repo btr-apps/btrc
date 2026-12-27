@@ -4,7 +4,6 @@
 import Library.Core.Bytes.{Bits, Bytes};
 import Library.Core.Bytes.ByteWriter;
 import Library.Core.Error;
-import Library.Core.IIterable;
 import Library.Core.Math;
 import Library.Core.MemoryRange;
 import Library.Core.String;
@@ -196,7 +195,7 @@ public class UTF8 {
 	}
 
 	/// Encodes a sequence of Unicode scalar values into a UTF-8 `string`.
-	public static string fromCodePoints(IIterable<i32> codePoints) {
+	public static string fromCodePoints(Vector<i32> codePoints) {
 		StringBuilder sb = StringBuilder(codePoints.length);
 		for cp in codePoints {
 			sb.appendChar(cp);
@@ -279,6 +278,32 @@ public class UTF8 {
 		}
 		into[written] = 0;
 		return written;
+	}
+
+	/// How many units `writeUTF16` writes before the 0, for a function that also takes the length. It allocates nothing.
+	/// ```btrc
+	/// import Library.Core.Text.UTF8;
+	///
+	/// void main() {
+	/// 	Console.print(UTF8.utf16Length("a😀")); // => 3
+	/// }
+	/// ```
+	public static i64 utf16Length(string text) {
+		i64 units = 0;
+		i64 at = 0;
+		while (at < text.length) {
+			if (text.byteAt(at) < 0x80) {
+				at += 1;
+			} else if (UTF8.isHalf(text, at)) {
+				at += 3;
+			} else {
+				var (char, step) = UTF8.decodeNextString(text, at);
+				at += Math.max(1, step);
+				units += char < 0x10000 ? 0 : 1;
+			}
+			units += 1;
+		}
+		return units;
 	}
 
 	/// Whether the three bytes of half a surrogate pair are at `at`.

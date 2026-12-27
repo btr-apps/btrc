@@ -42,6 +42,8 @@ public const u32 SHADER_STAGE_ALL = 7;
 
 /// Maximum simultaneous MRT color attachments supported across backends.
 const i32 MAX_COLOR_ATTACHMENTS = 8;
+/// The bytes of one sample in as many, each in the widest format.
+const i64 MAX_COLOR_ATTACHMENT_BYTES = 128;
 
 /// Maximum vertex buffer slots isolated from uniform/storage bind slots.
 const i32 MAX_VERTEX_BUFFER_SLOTS = 8;

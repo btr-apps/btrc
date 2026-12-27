@@ -1,0 +1,20 @@
+//! What a closure on another thread may do: use what it makes, and change nothing that another thread can change.
+
+import ConcurrencyErrors.Threads.AnOverrideKeepsTheRestrictionsOfItsCallers.Base;
+import ConcurrencyErrors.Threads.AnOverrideKeepsTheRestrictionsOfItsCallers.Loud;
+
+@realtime i64 tick(Base base) {
+	return base.size(); // 9: error E0136: 'tick' forbids 'allocates', reached 'allocates' via tick > Base.size > Loud.size // 9: error E0136: 'tick' forbids 'blocks', reached 'blocks:threadWait' via tick > Base.size > Loud.size > Clock.waitMillis > Clock.pause
+}
+
+@ui i64 draw(Base base) {
+	return base.size(); // 9: error E0136: 'draw' forbids 'blocks', reached 'blocks:threadWait' via draw > Base.size > Loud.size > Clock.waitMillis > Clock.pause: let another thread do it, with 'Background<T>.run' of Library.Core, which returns at once
+}
+
+void anOverrideKeepsTheRestrictionsOfItsCallers() {
+	Console.print(tick(Loud()) + draw(Loud()));
+	Console.print(spawn(() => {
+		Base mine = Loud();
+		return mine.size(); // 10: error E0136: closure in 'anOverrideKeepsTheRestrictionsOfItsCallers' forbids 'sharedMut', reached 'sharedMut' via anOverrideKeepsTheRestrictionsOfItsCallers > Base.size > Loud.size
+	}).join());
+}

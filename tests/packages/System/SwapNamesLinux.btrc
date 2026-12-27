@@ -1,0 +1,11 @@
+//! Swaps two names in one step, so that neither is ever missing for others.
+
+import SystemTests.RawExchange;
+
+/// `RENAME_EXCHANGE`.
+const u32 EXCHANGES = 2;
+
+/// Does nothing if one of the names is missing.
+void swapNames(string one, string other) {
+	exchangeNames(i32(SYS_renameat2()), i32(AT_FDCWD()), one, i32(AT_FDCWD()), other, EXCHANGES);
+}

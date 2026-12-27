@@ -1,12 +1,53 @@
 //! NodeMenu: what the menu of a view shows, in the same way for every backend.
 
-import Library.Commands.Command;
+import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
-import Library.Geometry.Point;
-import Library.UI.Tree.ControlHost;
+import Library.Geometry.{Point, Rect};
+import Library.UI.Backends.UIBackend;
+import Library.UI.ControlCatalog;
+import Library.UI.Services.Menu;
+import Library.UI.Tree.{ControlHost, NodeStorage, TextParts, ViewTree};
 import Library.UI.View.View;
 
+/// Whether a press on the button `node` opens its menu. The backend shows the sign that its system has for that, such as a small arrow.
+public bool opensMenu(ViewTree tree, Handle<View> node) {
+	return (tree.storage.flags[tree.requireSlot(node)] & NODE_FLAG_OPENS_MENU) != 0;
+}
+
+/// Lets a press on `node` open its menu.
+void setOpensMenu(ViewTree tree, Handle<View> node) {
+	setBits(tree, node, NODE_FLAG_OPENS_MENU, NODE_FLAG_OPENS_MENU, PROP_BIT_OPENS_MENU);
+}
+
 class NodeMenu {
+	/// Opens the menu of `node` below it. False when it has none, or when the backend can't open one.
+	static bool open(ControlHost host, Handle<View> node) {
+		return host.isInteractable(node) && (host.backend as IUIMenuButtons?)?.openMenuOf(node) == true;
+	}
+
+	/// Does what a person does who opens the menu of `node`, or of the view around it that has one, and chooses `row`: the name of a command,
+	/// or `"sort=By Date"` for an option of one. False when no such row can be chosen now.
+	static bool choose(ControlHost host, Handle<View> node, string row) {
+		Handle<View> owner = node;
+		while (host.tree.isValid(owner) && host.handlers[owner].menu == null) {
+			owner = host.tree.parentOf(owner);
+		}
+		@ui Function<Vector<Command>()>? shown = host.tree.isValid(owner) ? host.handlers[owner].menu : null;
+		Commands? commands = host.commands;
+		if (shown == null || commands == null) {
+			return false;
+		}
+		Rect? place = host.layout.frame.rectOf(host.tree, node);
+		Point? at = place != null ? Point(place.x + place.width * 0.5, place.y + place.height * 0.5) : null;
+		var (name, option) = partsOfRow(commands, row);
+		for command in NodeMenu.commandsAt(host, owner, at, shown) {
+			if (command.name == name && (option.isEmpty || command.options.contains(option))) {
+				return commands.press(name, option);
+			}
+		}
+		return false;
+	}
+
 	/// What a menu on `node` shows when it opens now for a click at the point `at` of the window, or without one. The items around
 	/// the view that was clicked are selected before `shown` is asked, so its commands act on them. So one menu serves a whole list.
 	static Vector<Command> commandsAt(ControlHost host, Handle<View> node, Point? at, @ui Function<Vector<Command>()> shown) {

@@ -1,0 +1,7 @@
+# A font that the app brings, in a window of Qt 6.
+[package]
+name = "QtFonts"
+stdlib = ["Library.Core", "Library.UI"]
+
+[dependencies]
+UILook = { path = "../ui_look" }

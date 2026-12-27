@@ -11,7 +11,7 @@ import Library.Image.Color;
 import Library.Testing.Test;
 import Library.UI.Backends.UIBackend;
 import Library.UI.ControlCatalog;
-import Library.UI.Input.Drag;
+import Library.UI.Input.{Drag, Pointer};
 import Library.UI.Items.{Item, ItemLayout};
 import Library.UI.Layout.GridTrack;
 import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
@@ -41,8 +41,12 @@ class Watched<T : object> implements IWatched {
 
 void tell(string what, Vector<IWatched> all) {
 	string left = "";
-	for each in all { left += each.left; }
-	if (!left.isEmpty) { Console.print(f"{what}:{left}"); }
+	for each in all {
+		left += each.left;
+	}
+	if (!left.isEmpty) {
+		Console.print(f"{what}:{left}");
+	}
 }
 
 /// Makes something in a window, shows it, and ends the window, with `close` or without.
@@ -103,7 +107,9 @@ class Quiet implements IUIBackend {
 	public void endBatchArrange() {}
 	public void shiftNode(Handle<View> _handle, f64 _x, f64 _y) {}
 	public void setThemeMode(ThemeMode _mode) {}
-	public Color colorOf(Ink ink) { return themeColor(ThemeMode.Dark, ink); }
+	public Color colorOf(Ink ink) {
+		return themeColor(ThemeMode.Dark, ink);
+	}
 	public FormLook formLook { get => desktopFormLook(); }
 	public ViewLook viewLook { get => ViewLook(); }
 	public bool reducesMotion { get => false; }
@@ -126,12 +132,16 @@ void useSession(Vector<IWatched> all) {
 		Commands commands = session.commands;
 		Handle<View> root = host.createNode(ControlKind.Window, "root");
 		host.root = root;
-		commands.action("window.size", "Size", () => { host.tree.setPreferredSize(root, 100.0, 100.0); }, shortcut = "Mod+S");
+		commands.action("window.size", "Size", () => {
+			host.tree.setPreferredSize(root, 100.0, 100.0);
+		}, shortcut = "Mod+S");
 		State<f64> width = State<f64>(100.0);
 		host.bind(root, (shown) => shown.tree.setPreferredSize(root, width.value, 100.0));
 		State<bool> isSeen = State(true);
 		UI.label("it moves").visible(isSeen.value).animate().mount(host, root);
-		host.onClick(root, (_node) => { commands.execute("window.size"); });
+		host.onClick(root, (_node) => {
+			commands.execute("window.size");
+		});
 		commands.register(Command("window.reset", "Reset", needsConfirmation = true), (_args) => JSONValue.Null);
 		View reset = UI.button(commands.all()[1]);
 		reset.mount(host, root);
@@ -208,7 +218,9 @@ void useSession(Vector<IWatched> all) {
 		Commands commands = Commands();
 		StateList<string> list = commands.list<string>(["a", "b"]);
 		Parameter volume = commands.number("a.volume", "Volume", 0.5);
-		commands.action("a.add", "Add", () => { list.add("c"); });
+		commands.action("a.add", "Add", () => {
+			list.add("c");
+		});
 		commands.execute("a.add");
 		commands.undo();
 		View view = UI.column([UI.slider(volume), UI.items<string>(list, (item) => UI.label(item.value), ItemLayout.Strip(40.0))]);
@@ -256,7 +268,7 @@ void useSession(Vector<IWatched> all) {
 		State<Curve> tones = State(Curve.through([(0.0, 0.0), (1.0, 1.0)]));
 		View curve = UI.curveEditor(tones);
 		curve.mount(host, root);
-		host.dispatchDrag(curve.handle, Drag(DragPhase.End, Point(10.0, 10.0), Point(20.0, 20.0)));
+		host.dispatchDrag(curve.handle, Drag(DragPhase.End, Point(10.0, 10.0), Pointer(Point(20.0, 20.0))));
 		all.push(Watched<View>("curve", curve));
 		all.push(Watched<State<Curve>>("tones", tones));
 	});

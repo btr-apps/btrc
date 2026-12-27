@@ -1,0 +1,19 @@
+//! Tasks, `parallel for` and atomics: what they give, and what the compiler refuses.
+
+interface IVoice {
+	@realtime i64 next(i64 x);
+}
+
+class Doubler implements IVoice {
+	i64 last = 0;
+	@realtime public i64 next(i64 x) {
+		self.last = x;
+		return x * 2;
+	}
+}
+
+void spawnCallsAnInterfaceMethodThatIsOnlyDsp() {
+	IVoice voice = Doubler();
+	var task = spawn(() => voice.next(21)); // 25: error E0136: closure in 'spawnCallsAnInterfaceMethodThatIsOnlyDsp' forbids 'sharedMut', reached a write to an object via spawnCallsAnInterfaceMethodThatIsOnlyDsp > IVoice.next > Doubler.next: another thread can use 'voice' too, so leave that to an Atomic, or to @send code
+	Console.print(task.join());
+}

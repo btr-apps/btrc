@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import unittest
 
-from test_stdlib_game import _run_game_prog
+from game_program import _run_game_prog
 
 SIZE = 64
 

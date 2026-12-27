@@ -6,14 +6,14 @@ import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
 import Library.Core.Math.Curve;
 import Library.Core.Reactive.{Outline, Selection, State, StateList};
-import Library.Geometry.Rect;
+import Library.Geometry.{Point, Rect};
 import Library.Image.{Color, Image};
 import Library.Testing.Test;
 import Library.UI.BitmapFont;
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.IconCatalog;
-import Library.UI.Input.Drag;
+import Library.UI.Input.{Drag, Pointer};
 import Library.UI.Inspection;
 import Library.UI.Items.{Item, ItemLayout};
 import Library.UI.MaterialCatalog;
@@ -30,7 +30,11 @@ import Library.UI.View.View;
 import Library.UI.Virtual.LODRefinery;
 import Library.UI.Virtual.ViewportMode;
 
-Image shot(UISession ses) { FrameBuffer into = FrameBuffer(); ses.captureFrame(into); return into.copy(); }
+Image shot(UISession ses) {
+	FrameBuffer into = FrameBuffer();
+	ses.captureFrame(into);
+	return into.copy();
+}
 
 /// DrawnUIBackend blits Images with exact color, rounded-corner clipping, and zero dark alpha fringe.
 @test void gpuSdfImageBlittingAndPremultipliedBilinear() {
@@ -277,30 +281,32 @@ Image shot(UISession ses) { FrameBuffer into = FrameBuffer(); ses.captureFrame(i
 				previewCalls += 1;
 			}
 		});
-		ses.dispatchEvent(UISyntheticEvent.PointerDown(20.0, 20.0, 1000000));
-		ses.dispatchEvent(UISyntheticEvent.PointerMove(70.0, 20.0, 2000000));
-		ses.dispatchEvent(UISyntheticEvent.PointerUp(70.0, 20.0, 3000000));
+		ses.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(Point(20.0, 20.0), 1000000)));
+		ses.dispatchEvent(UISyntheticEvent.PointerMove(Pointer(Point(70.0, 20.0), 2000000)));
+		ses.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(Point(70.0, 20.0), 3000000)));
 		bool dragOk = previewCalls == 1 && commitCalls == 1 && Math.abs(committedVal - 70.0) < 0.1;
 
 		// Round-2 #1: Slider click/double-click without drag clears sliderActive so later Escape does not revert; disabled PointerDown does not capture.
-		ses.dispatchEvent(UISyntheticEvent.PointerDown(20.0, 20.0, 4000000));
-		ses.dispatchEvent(UISyntheticEvent.PointerUp(20.0, 20.0, 4100000));
-		ses.dispatchEvent(UISyntheticEvent.PointerDown(20.0, 20.0, 4200000));
-		ses.dispatchEvent(UISyntheticEvent.PointerUp(20.0, 20.0, 4300000));
+		ses.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(Point(20.0, 20.0), 4000000)));
+		ses.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(Point(20.0, 20.0), 4100000)));
+		ses.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(Point(20.0, 20.0), 4200000)));
+		ses.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(Point(20.0, 20.0), 4300000)));
 		ses.tree.setValue(dragSld, 42.0);
 		ses.dispatchEvent(UISyntheticEvent.KeyPress("Escape"));
 		bool noStaleEsc = Math.abs(ses.tree.valueOf(dragSld) - 42.0) < 0.01;
 		ses.tree.setEnabled(dragSld, false);
-		bool disDown = ses.dispatchEvent(UISyntheticEvent.PointerDown(20.0, 20.0, 5000000));
+		bool disDown = ses.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(Point(20.0, 20.0), 5000000)));
 		bool disGateOk = !disDown && ses.host.capturedHandle.isNone && !ses.gestures.isActive;
 		ses.tree.setEnabled(dragSld, true);
 
 		i64 ptrDbl = 0;
-		ses.host.onDoubleClick(dblBtn, (Handle<View> _h) => { ptrDbl += 1; });
-		ses.dispatchEvent(UISyntheticEvent.PointerDown(30.0, 60.0, 10000000));
-		ses.dispatchEvent(UISyntheticEvent.PointerUp(30.0, 60.0, 11000000));
-		ses.dispatchEvent(UISyntheticEvent.PointerDown(30.0, 60.0, 12000000));
-		ses.dispatchEvent(UISyntheticEvent.PointerUp(30.0, 60.0, 13000000));
+		ses.host.onDoubleClick(dblBtn, (Handle<View> _h) => {
+			ptrDbl += 1;
+		});
+		ses.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(Point(30.0, 60.0), 10000000)));
+		ses.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(Point(30.0, 60.0), 11000000)));
+		ses.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(Point(30.0, 60.0), 12000000)));
+		ses.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(Point(30.0, 60.0), 13000000)));
 		bool ptrDblOk = ptrDbl == 1;
 
 		bool sc1 = ses.dispatchEvent(UISyntheticEvent.Scroll(scrollVp, 50.0, 500.0));
@@ -332,8 +338,12 @@ Image shot(UISession ses) { FrameBuffer into = FrameBuffer(); ses.captureFrame(i
 
 		i64 dblCount = 0;
 		f64 scrollSum = 0.0;
-		ses.host.onDoubleClick(spot, (Handle<View> _h) => { dblCount += 1; });
-		ses.host.onScroll(spot, (Handle<View> _h, f64 dx, f64 dy) => { scrollSum += dx + dy; });
+		ses.host.onDoubleClick(spot, (Handle<View> _h) => {
+			dblCount += 1;
+		});
+		ses.host.onScroll(spot, (Handle<View> _h, f64 dx, f64 dy) => {
+			scrollSum += dx + dy;
+		});
 		ses.host.dispatchDoubleClick(spot);
 		ses.host.dispatchScroll(spot, 3.0, -7.0);
 		ses.host.destroySubtree(spot);

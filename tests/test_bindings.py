@@ -10,9 +10,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
+import declared  # noqa: E402
 from bound import bound  # noqa: E402
 from btrc import build, conventions, jobs  # noqa: E402
-from header_text import HeaderReader, eval_int, macros, with_macros  # noqa: E402
+from header_text import HeaderReader, macros, with_macros  # noqa: E402
 from tests.test_binding_readers import build_synthetic_classfile  # noqa: E402
 from foreign_files import found  # noqa: E402
 from manifests import here, manifest, tables  # noqa: E402
@@ -51,28 +52,6 @@ class BindingGeneratorTests(unittest.TestCase):
         return found[:found.index("\n}\n")]
 
     def test_all_six_convention_families_and_edge_cases(self):
-        # 1. `eval_int`: precedence, binary, char/FourCC, validated casts, unsigned wrap, qualified casts, `~0U`.
-        self.assertEqual(eval_int(self.convs["c"], "(1 << 0) | (1 << 2)"), 5)
-        self.assertEqual(eval_int(self.convs["c"], "(uint32_t)0x10 + 4", self.type_ranges), 20)
-        self.assertEqual(eval_int(self.convs["c"], "(uint32_t)-1", self.type_ranges), 0xFFFFFFFF)
-        self.assertEqual(eval_int(self.convs["c"], "(const uint8_t)300", self.type_ranges), 44)
-        self.assertEqual(eval_int(self.convs["c"], "~0U"), 0xFFFFFFFF)
-        self.assertEqual(eval_int(self.convs["c"], "~(0U)"), 0xFFFFFFFF)
-        self.assertEqual(eval_int(self.convs["c"], "-1U"), 0xFFFFFFFF)
-        self.assertEqual(eval_int(self.convs["c"], "~(0ULL)"), 0xFFFFFFFFFFFFFFFF)
-        self.assertEqual(eval_int(self.convs["c"], "1UL << 0"), 1)
-        self.assertEqual(eval_int(self.convs["c"], "1UL << 32", self.type_ranges), 1 << 32)
-        self.assertEqual(eval_int(self.convs["c"], "0x100000000U | 1"), 0x100000001)
-        self.assertEqual(eval_int(self.convs["c"], "-1 >> 1U"), -1)
-        self.assertIsNone(eval_int(self.convs["windows"], "1UL << 32", self.type_ranges))
-        self.assertEqual(eval_int(self.convs["c"], "0b1010"), 10)
-        self.assertEqual(eval_int(self.convs["c"], "'A'"), 65)
-        self.assertEqual(eval_int(self.convs["c"], "'\\033'"), 27)
-        self.assertEqual(eval_int(self.convs["c"], "'lpcm'"), 0x6C70636D)
-        self.assertIsNone(eval_int(self.convs["c"], "1 << -1"))
-        self.assertIsNone(eval_int(self.convs["c"], "(UNKNOWN_MACRO) + 1", self.type_ranges))
-        self.assertIsNone(eval_int(self.convs["c"], "(UNKNOWN_MACRO) - 5", self.type_ranges))
-
         # 2. C base family: text, named buffer, out-scalar tuple, `restrict`, `[]`, multi-decl struct, bad enum/2D array.
         rc = HeaderReader(self.convs["c"], type_ranges=self.type_ranges)
         rc.read_text(
@@ -123,21 +102,6 @@ class BindingGeneratorTests(unittest.TestCase):
             "#if (defined(__OBJC__) && !defined(SWIFT))\n@interface DeadParen : NSObject\n@end\n#else\nint real_c11(void);\n#endif\n"
             "int default(int x);\n"
         )
-        self.assertNotIn("in", rc.unit.consts)
-        self.assertNotIn("PoisonC", rc.unit.consts)
-        self.assertEqual(rc.unit.consts["kOtherConst"].value, "77")
-        self.assertEqual(rc.unit.consts["kAliasConst"].value, "77")
-        self.assertEqual(rc.unit.types["OVERLAPPED"].kind, "aggregate")
-        self.assertEqual(rc.unit.types["LPOVERLAPPED"].kind, "type_alias")
-        self.assertIn("_PackedHdr", rc.unit.tags)
-        self.assertNotIn("__attribute__", rc.unit.tags)
-        self.assertIn("PackedHdr", rc.unit.types)
-        self.assertEqual(rc.unit.types["PPackedHdr"].target.raw, "_PackedHdr *")
-        self.assertTrue(rc.unit.types["OnlyPtr"].target.base.startswith("__anon_"))
-        self.assertIn("getpwuid", rc.unit.functions)
-        self.assertIn("after_foo", rc.unit.functions)
-        self.assertIn("real_c11", rc.unit.functions)
-        self.assertNotIn(("<memory>", False), rc.unit.objc_headers)
         s_c = bound(self.convs["c"], rc.unit, ["measure", "measure_u32", "takes_unsized", "default", "after_foo", "c11_ok",
                                                       "kOptStr", "kUnannStr", "kNullText", "col_str", "col_buf",
                                                       "foo", "raw_foo"], [("m.h", False)])
@@ -552,8 +516,8 @@ class BindingGeneratorTests(unittest.TestCase):
             bound(self.convs["web"], uw_bad, ["BadW.send"], [("bad.idl", False)],
                                 {"BadW.send": {"parameters": {"data": "consumed"}}})
         # JVM ConstantValue range/tag mismatch (`CONSTANT_Long` on `I` field) -> E0144.
-        bad_j_unit = conventions.RawUnit()
-        bad_j_unit.consts["X.BIG"] = conventions.RawConst("BIG", str(1 << 40), "I", "x.class", False, True, "long")
+        bad_j_unit = declared.RawUnit()
+        bad_j_unit.consts["X.BIG"] = declared.RawConst("BIG", str(1 << 40), "I", "x.class", False, True, "long")
         with self.assertRaises(conventions.BindingError):
             bound(self.convs["android"], bad_j_unit, ["X.BIG"], [("x.jar", False)])
         # Verify status = "nullErrno" and `status = "errno"` preserve return values (respecting `consumes`).

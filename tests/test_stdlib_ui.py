@@ -17,13 +17,14 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 import tool_commands  # noqa: E402
 from btrc.build import build  # noqa: E402
-from tests import real_headers  # noqa: E402
+from tests import native_sdks, real_headers  # noqa: E402
 from native_macos import live_macos  # noqa: E402
 from manifests import manifest  # noqa: E402
 
@@ -175,8 +176,7 @@ void main() {
 """, target="macos", env_extra={"BTRC_GUI_BACKGROUND": "1"})
         self.assertEqual(lines, ["true:true:true:true"])
 
-    def test_docs_samples_and_cross_target_c11(self):
-        """Runs all stdlib/UI doc samples and checks ISO C11 `-pedantic-errors` + cross-targets."""
+    def test_docs_samples(self):
         deps = [
             ("Library.Core", ROOT / "stdlib" / "Core"),
             ("Library.Commands", ROOT / "stdlib" / "Commands"),
@@ -189,13 +189,10 @@ void main() {
         # A sample that opens a window or a dialog of the system is only shown.
         results = [item for item in results if item["mode"] != "ignore"]
         self.assertGreaterEqual(len(results), 2)
-        for item in results:
-            self.assertEqual(item["mode"], "run", f"expected runnable doc sample: {item}")
-            self.assertTrue(item["ok"], f"{item['file']}:{item['line']}: {item['message']}")
+        tool_commands.check_samples(self, results, {"UI"})
 
+    def test_a_program_is_strict_c11_and_checks_on_other_systems(self):
         src = """import Library.UI.Backends.DrawnUIBackend;
-import Library.UI.Backends.NativeDispatch;
-import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.MaterialCatalog;
 import Library.UI.ThemeCatalog;
@@ -206,30 +203,32 @@ import Library.UI.View.UI;
 import Library.UI.Virtual.VirtualIndex;
 
 void main() {
-	UIBackendKind bk = selectUIBackend("linux", false, true, false);
 	UISession ses = UISession.headless(160, 120, 240.0, ThemeMode.Light);
 	try {
 		UI.window("App", 160, 120).body(UI.split([UI.pane(UI.label("List"), PaneRole.Sidebar), UI.pane(UI.label("Stage"))])).mount(ses.host);
 		ses.sync();
 		VirtualIndex idx = VirtualIndex.variable(1000, 24.0);
-		Console.print(f"{uiBackendLabel(bk)}:{displayRefreshPeriodMs(240.0)}:{verifyContrast(ThemeMode.Dark)}:{iconSfSymbol(IconKind.Play)}:{materialBlurPx(MaterialKind.HUD)}:{idx.itemCount}");
+		Console.print(f"{verifyContrast(ThemeMode.Dark)}:{iconSfSymbol(IconKind.Play)}:{materialBlurPx(MaterialKind.HUD)}:{idx.itemCount}");
 	} finally {
 		ses.close();
 	}
 }
 """
         lines = self._run_ui_prog(src, target="c")
-        self.assertEqual(lines, ["Qt 6:4.166666666666667:true:play.fill:24:1000"])
+        self.assertEqual(lines, ["true:play.fill:24:1000"])
         targets = ["windows", "web"]
         if sys.platform.startswith("linux"):
             targets.extend(["linux", "android"])
         for tgt in targets:
-            with self.subTest(target=tgt), real_headers.for_target(tgt, self):
-                td, res = self._build_ui_prog(src, target=tgt, check_only=True)
-                try:
-                    self.assertEqual(res.diagnostics, [], f"target={tgt}: {res.diagnostics}")
-                finally:
-                    td.cleanup()
+            with self.subTest(target=tgt), tempfile.TemporaryDirectory(prefix="btrc-ui-sdk-") as sdk_dir:
+                headers = (mock.patch.dict(os.environ, {"SDKROOT": str(native_sdks.android_app(self, Path(sdk_dir)).root)})
+                           if tgt == "android" else real_headers.for_target(tgt, self))
+                with headers:
+                    td, res = self._build_ui_prog(src, target=tgt, check_only=True)
+                    try:
+                        self.assertEqual(res.diagnostics, [], f"target={tgt}: {res.diagnostics}")
+                    finally:
+                        td.cleanup()
         self.assertFalse((UI_STDLIB / "build").exists(), "stdlib/UI left build/ behind")
 
 

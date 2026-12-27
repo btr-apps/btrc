@@ -199,8 +199,7 @@ public class HTTPRoutes {
 	/// such as `https://example.org`, and `*` allows all. A client that isn't a browser names no site and is let in.
 	public void webSocket(string path, @send Function<WebSocketListener(HTTPRequest, WebSocketSender)> handler, Vector<string>? origins = null) {
 		const Vector<string> allowed = (origins || Vector<string>()).clone();
-		@send Function<bool(string)> allows = (origin) => allowed.contains("*") || allowed.contains(origin);
-		self.add(HTTPMethod.Get, path, HTTPRouteWork.Socket(handler, allows));
+		self.add(HTTPMethod.Get, path, HTTPRouteWork.Socket(handler, (origin) => allowed.contains("*") || allowed.contains(origin)));
 	}
 }
 

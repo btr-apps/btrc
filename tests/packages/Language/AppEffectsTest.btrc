@@ -1,0 +1,33 @@
+//! Effects and effect rules that a program declares. The rules are in one package, and the program that uses them in another.
+
+import Library.Testing.Test;
+import Neighbor.Rules;
+
+void report() {
+	sendPacket();
+}
+
+void run(@audioSafe Function<void()> callback) {
+	callback();
+}
+
+i64 half(i64 value) {
+	return value / 2;
+}
+
+@(audioSafe, noThrow) i64 mix(i64 left, i64 right) {
+	return half(left) + half(right);
+}
+
+class Sine implements IVoice {
+	public Sine() {}
+
+	@audioSafe public void render() {}
+}
+
+@test void aProgramThatKeepsItsRulesBuilds() {
+	Test.prints(["15"]);
+	Sine sine = Sine();
+	run(() => sine.render());
+	Console.print(mix(10, 20));
+}

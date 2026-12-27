@@ -1,4 +1,7 @@
 //! LayoutAlign: where a view lies in a place that is larger than the view.
 
-/// Cross-axis alignment inside container layouts.
-public enum LayoutAlign : u8 { Start = 0, Center = 1, End = 2, Stretch = 3 }
+/// Where the views of a row lie from top to bottom, or those of a column from side to side.
+///
+/// With `Baseline` the texts of a row stand on one line, whatever the controls around them are. What has no text, or more than one line of it, is in
+/// the middle, and so is everything in a column.
+public enum LayoutAlign : u8 { Start = 0, Center = 1, End = 2, Stretch = 3, Baseline = 4 }

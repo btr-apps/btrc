@@ -1,0 +1,360 @@
+//! The limits that the library promises: one deadline each for a whole write, for connecting, for a handshake and for closing. The other side of
+//! each connection is played here, and doesn't do its part.
+
+import Library.Core.Bytes.Hex;
+import Library.Core.Concurrency.{Atomic, Task};
+import Library.Core.Time.Clock;
+import Library.Crypto.Ed25519Keys;
+import Library.Net.{ChannelStream, SocketAddr, TCP, TLS, TLSConfig, TLSKeySchedule, Transport};
+import Library.System.{Env, TargetOS};
+import Library.Testing.{Expect, Test};
+import NetTests.{CertificatesOfTests, PlayedServer, Resources, Wire};
+
+/// What a program gets that sets no limit: ten seconds for connecting and for a handshake, and two for closing.
+const i64 DEFAULT_MS = 10000;
+const i64 DEFAULT_CLOSE_MS = 2000;
+
+/// Expects that something ended about `limitMs` after `startMs`. The computer can be busy, so it may end later, but never earlier.
+void expectInTime(i64 startMs, i64 limitMs, i64 lateMs = 4500) {
+	i64 took = Clock.monotonicMillis() - startMs;
+	Expect.greaterThan(took, limitMs * 9 / 10 - 1, "ms");
+	Expect.lessThan(took, limitMs + lateMs, "ms");
+}
+
+/// Expects that `step` times out after about `limitMs`.
+void expectTimeout(i64 limitMs, Function<void()> step) {
+	i64 start = Clock.monotonicMillis();
+	try {
+		step();
+	} catch (PlatformError late) {
+		Expect.isTrue(late.kind == ErrorKind.TimedOut, late.message());
+		expectInTime(start, limitMs);
+		return;
+	} catch (TLSError late) {
+		Expect.contains(late.message(), "timed out");
+		expectInTime(start, limitMs);
+		return;
+	}
+	Expect.fail("nothing ended it");
+}
+
+/// A server that shakes hands if it has a `protocol`, and then takes this many bytes, or none, every tenth of a second until `isOver`.
+PlayedServer idling(Atomic<bool> isOver, i64 takes = 0, string? protocol = null) {
+	return PlayedServer((call, number) => {
+		Wire wire = call.wire();
+		while (!isOver.get()) {
+			if (takes > 0) {
+				wire.drop(takes);
+			}
+			Clock.sleepMillis(100);
+		}
+	}, protocol, 1);
+}
+
+SocketAddr addressOf(PlayedServer server) {
+	return here(u16(numberIn(server.origin.split(":")[2])));
+}
+
+TLSConfig trusting() {
+	TLSConfig config = TLSConfig.withPinnedRootPEM("localhost", certificateFile([ROOT_EC]));
+	config.handshakeTimeoutMs = PATIENCE_MS;
+	return config;
+}
+
+/// Writes 16 MiB at a time until no more fits, and expects one limit of half a second for each time. Windows takes the first of them into its
+/// buffers whole.
+void writeTooMuch(ITransport stream) {
+	MemoryRange<u8> much = MemoryRange.allocate<u8>(16777216);
+	for (i64 i = 0; i < 64; i += 1) {
+		i64 start = Clock.monotonicMillis();
+		try {
+			stream.writeAll(much);
+		} catch (PlatformError late) {
+			Expect.isTrue(late.kind == ErrorKind.TimedOut, late.message());
+			expectInTime(start, 500);
+			return;
+		}
+	}
+	Expect.fail("a gigabyte was written to somebody who doesn't read it");
+}
+
+/// Writes to a server that takes this many bytes, or none, every tenth of a second, over TCP and over TLS.
+void expectOneDeadline(i64 takes) {
+	Atomic<bool> isOver = Atomic<bool>(false);
+	PlayedServer plain = idling(isOver, takes);
+	OpenStream open = OpenStream(TCPStream.connect(addressOf(plain), PATIENCE_MS));
+	open.tcp.setWriteTimeout(500);
+	writeTooMuch(open.tcp);
+	isOver.set(true);
+	open.close();
+	plain.stop();
+	isOver.set(false);
+	PlayedServer secure = idling(isOver, takes, "http/1.1");
+	TLSConfig config = trusting();
+	config.writeTimeoutMs = 500;
+	Wire tls = Wire.secured(addressOf(secure), config);
+	writeTooMuch(tls.stream);
+	// Part of a record may be out, so nothing can follow it.
+	Expect.throws(() => {
+		tls.stream.writeAll("more".toBytes());
+	});
+	isOver.set(true);
+	tls.close();
+	secure.stop();
+}
+
+@test(timeoutMs = 60000) void aWriteToAPeerThatNeverReadsHasOneDeadline() {
+	Test.needs(TestNeed.Sockets);
+	expectOneDeadline(0);
+}
+
+/// It takes 32 KiB every tenth of a second, so that every single send makes progress and 16 MiB would take most of a minute.
+@test(timeoutMs = 60000) void aWriteToASlowPeerHasOneDeadline() {
+	Test.needs(TestNeed.Sockets);
+	expectOneDeadline(32768);
+}
+
+/// Fills the queue of a listener that accepts nobody, so that the system leaves the next connection waiting.
+Vector<OpenStream> filled(SocketAddr address) {
+	Vector<OpenStream> waiting = [];
+	try {
+		while (waiting.length < 600) {
+			// The queue has room for one at least. If that takes long, the computer is busy, and the queue isn't full yet.
+			waiting.push(OpenStream(TCPStream.connect(address, waiting.isEmpty ? PATIENCE_MS : 300)));
+		}
+	} catch (PlatformError full) {}
+	return waiting;
+}
+
+@test(timeoutMs = 60000) void connectingHasADeadline() {
+	Test.needs(TestNeed.Sockets);
+	ListenerOfTests listener = ListenerOfTests(backlog = 1);
+	Vector<OpenStream> waiting = filled(listener.address);
+	expectTimeout(300, () => {
+		TCPStream.connect(listener.address, 300).close();
+	});
+	Expect.isFalse(waiting.isEmpty);
+}
+
+/// macOS itself ends such a connection attempt before ten seconds are over.
+@test(timeoutMs = 60000) void connectingHasADeadlineOfItsOwn() {
+	Test.needs(TestNeed.Linux);
+	ListenerOfTests listener = ListenerOfTests(backlog = 1);
+	Vector<OpenStream> waiting = filled(listener.address);
+	expectTimeout(DEFAULT_MS, () => {
+		TCPStream.connect(listener.address).close();
+	});
+	Expect.isFalse(waiting.isEmpty);
+}
+
+Ed25519SigningKey keyOf(u8 number) {
+	MemoryRange<u8> seed = MemoryRange.allocate<u8>(32);
+	seed.fill(number);
+	return Ed25519SigningKey.fromSeed(seed);
+}
+
+TrustedKeys trusted(u8 number) {
+	TrustedKeys keys = TrustedKeys();
+	keys.add("peer", keyOf(number).publicKey());
+	return keys;
+}
+
+/// Expects that both sides of TLS and the client of a channel give up a handshake after `limitMs`, or after the usual time if that is null, with a
+/// server that sends these bytes every tenth of a second, or nothing. A channel takes no TLS record for its own, so it isn't asked if they are one.
+void expectHandshakesToEnd(i32? limitMs, bool hasChannel, string sends = "") {
+	Atomic<bool> isOver = Atomic<bool>(false);
+	PlayedServer server = PlayedServer((call, number) => {
+		Wire wire = call.wire();
+		while (!isOver.get()) {
+			wire.send(Hex.decode(sends));
+			Clock.sleepMillis(100);
+		}
+	}, null, 3);
+	SocketAddr address = addressOf(server);
+	i64 wanted = limitMs == null ? DEFAULT_MS : i64(limitMs);
+	TLSConfig asking = TLSConfig("localhost");
+	TLSServerConfig serving = TLSServerConfig(serverIdentity());
+	if (limitMs != null) {
+		asking.handshakeTimeoutMs = limitMs;
+		serving.handshakeTimeoutMs = limitMs;
+	}
+	expectTimeout(wanted, () => {
+		TLSStream.connect(address, asking).close();
+	});
+	expectTimeout(wanted, () => {
+		TLSStream.serverOverTransport(TCPStream.connect(address), serving).close();
+	});
+	if (hasChannel) {
+		Ed25519SigningKey own = keyOf(1);
+		TrustedKeys others = trusted(1);
+		expectTimeout(wanted, () => {
+			TCPStream tcp = TCPStream.connect(address);
+			(limitMs == null ? ChannelStream.client(tcp, own, others) : ChannelStream.client(tcp, own, others, limitMs)).close();
+		});
+	}
+	isOver.set(true);
+	server.stop();
+}
+
+@test(timeoutMs = 90000) void aHandshakeWithASilentPeerEnds() {
+	Test.needs(TestNeed.Sockets);
+	expectHandshakesToEnd(300, true);
+	expectHandshakesToEnd(null, true);
+}
+
+/// The peer announces a record of 16 KiB and sends a few bytes of it every tenth of a second, so that every single read makes progress.
+@test(timeoutMs = 90000) void aHandshakeWithAPeerThatDripsEnds() {
+	Test.needs(TestNeed.Sockets);
+	// Each connection gets the head of a record first. What follows is part of that record, so these five bytes can come again.
+	expectHandshakesToEnd(300, false, "1603034000");
+	expectHandshakesToEnd(null, false, "1603034000");
+}
+
+/// Turned on, it leaves no room in the connection's buffer before the next write, whose time counts from `startMs`.
+class Stuffing {
+	bool on = false;
+	i64 startMs = 0;
+
+	Stuffing() {}
+}
+
+/// A TCP connection whose buffer can be filled behind the back of the stream above it.
+class StuffedTransport implements ITransport {
+	@closes private const TCPStream tcp;
+	private const Stuffing stuffing;
+
+	StuffedTransport(@closes TCPStream tcp, Stuffing stuffing) {
+		self.tcp = tcp;
+		self.stuffing = stuffing;
+	}
+
+	/// How many nanoseconds that took.
+	private i64 stuff() {
+		if (!self.stuffing.on) {
+			return 0;
+		}
+		self.stuffing.on = false;
+		i64 start = Clock.monotonicNanos();
+		// As much as fits, until not even a byte does. The network of an emulated phone goes on taking what is there for a while.
+		while (self.fits(16777216) || self.fits(1)) {}
+		self.stuffing.startMs = Clock.monotonicMillis();
+		return Clock.monotonicNanos() - start;
+	}
+
+	private bool fits(i64 size) {
+		try {
+			self.tcp.writeAllBefore(MemoryRange.allocate<u8>(size), Clock.monotonicNanos() + 300000000);
+			return true;
+		} catch (PlatformError full) {
+			return false;
+		}
+	}
+
+	public i64 read(MemoryRange<u8> buffer) {
+		return self.tcp.read(buffer);
+	}
+
+	public i64? readDeadline() {
+		return self.tcp.readDeadline();
+	}
+
+	public i64 readBefore(MemoryRange<u8> buffer, i64? deadlineNs) {
+		return self.tcp.readBefore(buffer, deadlineNs);
+	}
+
+	public i64 write(const MemoryRange<u8> data) {
+		self.stuff();
+		return self.tcp.write(data);
+	}
+
+	public void writeAll(const MemoryRange<u8> data) {
+		self.stuff();
+		self.tcp.writeAll(data);
+	}
+
+	public i64? writeDeadline() {
+		return self.tcp.writeDeadline();
+	}
+
+	public void writeAllBefore(const MemoryRange<u8> data, i64? deadlineNs) {
+		i64 tookNs = self.stuff();
+		self.tcp.writeAllBefore(data, deadlineNs == null ? null : deadlineNs + tookNs);
+	}
+
+	public i64? readNow(MemoryRange<u8> buffer) {
+		return self.readBefore(buffer, null);
+	}
+
+	public (i64, bool) writeNow(const MemoryRange<u8> data) {
+		return self.writeUntilReadable(data, null);
+	}
+
+	public (i64, bool) writeUntilReadable(const MemoryRange<u8> data, i64? deadlineNs) {
+		self.writeAllBefore(data, deadlineNs);
+		return (data.length, true);
+	}
+
+	@realtime public bool isClosed { get => self.tcp.isClosed; }
+
+	@closes @noThrow public void close() {
+		self.tcp.close();
+	}
+}
+
+/// After four and a half seconds macOS finds room for a few more bytes, so there a stream that waited for ever would end then.
+void expectClosedInTime(Stuffing stuffing, i32? limitMs) {
+	expectInTime(stuffing.startMs, limitMs == null ? DEFAULT_CLOSE_MS : i64(limitMs), PlatformInfo.current().target == TargetOS.MacOS ? 2400 : 4500);
+}
+
+@test(timeoutMs = 60000) void closingTlsDoesntWaitForAPeerThatStoppedReading() {
+	Test.needs(TestNeed.Sockets);
+	for limit in [i32(300), null] {
+		Atomic<bool> isOver = Atomic<bool>(false);
+		PlayedServer server = idling(isOver, protocol = "http/1.1");
+		TLSConfig config = trusting();
+		if (limit != null) {
+			config.closeTimeoutMs = limit;
+		}
+		Stuffing stuffing = Stuffing();
+		TLSStream tls = TLSStream.clientOverTransport(StuffedTransport(TCPStream.connect(addressOf(server), PATIENCE_MS), stuffing), config);
+		stuffing.on = true;
+		tls.close();
+		Expect.isFalse(stuffing.on, "closing has written something");
+		expectClosedInTime(stuffing, limit);
+		isOver.set(true);
+		server.stop();
+	}
+}
+
+@test(timeoutMs = 60000) void closingAChannelDoesntWaitForAPeerThatStoppedReading() {
+	Test.needs(TestNeed.Sockets);
+	for limit in [i32(300), null] {
+		Atomic<bool> isOver = Atomic<bool>(false);
+		ListenerOfTests listener = ListenerOfTests();
+		VoidTask other = spawn(() => {
+			Ed25519SigningKey own = keyOf(2);
+			TrustedKeys others = trusted(1);
+			ChannelStream channel = ChannelStream.server(listener.accept(), own, others, PATIENCE_MS);
+			try {
+				while (!isOver.get()) {
+					Clock.sleepMillis(20);
+				}
+			} finally {
+				channel.close();
+			}
+		});
+		Stuffing stuffing = Stuffing();
+		Ed25519SigningKey own = keyOf(1);
+		TrustedKeys others = trusted(2);
+		ChannelStream channel = ChannelStream.client(StuffedTransport(TCPStream.connect(listener.address, PATIENCE_MS), stuffing), own, others, PATIENCE_MS);
+		if (limit != null) {
+			channel.setCloseTimeout(limit);
+		}
+		stuffing.on = true;
+		channel.close();
+		Expect.isFalse(stuffing.on, "closing has written something");
+		expectClosedInTime(stuffing, limit);
+		isOver.set(true);
+		other.join();
+	}
+}

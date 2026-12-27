@@ -2,8 +2,9 @@
 
 import Library.Core.Reactive.Background;
 import Library.Interop.Android.RawAndroidApp;
+import Library.System.PickedFile;
 import Library.UI.Android.RawAndroid;
-import Library.UI.Services.{AndroidFiles, AndroidMenuPeer, FilePicker, PickedFile, UIServices};
+import Library.UI.Services.{AndroidFiles, AndroidMenuPeer, FilePicker, UIServices};
 
 /// `Activity.RESULT_OK`.
 const i32 IS_ANSWERED = -1;
@@ -172,6 +173,9 @@ class AndroidServices implements IUIServices {
 			});
 		});
 	}
+
+	/// The dialog stays until the person closes it, and its answer doesn't count any more.
+	public void closeAsk() {}
 
 	public void reopen(string kept, @ui Function<void(Vector<PickedFile>)> answer) {
 		Uri? address = Uri_parse(kept);

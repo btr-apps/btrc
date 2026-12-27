@@ -1,0 +1,137 @@
+//! Facts: what a manifest says of the fields and parameters with a name, and which of it was needed. A `*` in a name stands for any
+//! letters, and one in what is said of it for the same letters.
+
+import Binder.{Matching, Rows, Rules, Words};
+import Library.Core.Text.Regex;
+
+/// One thing that is said, of the names of one struct or function or of all.
+class Saying {
+	const string key;
+	const string said;
+	const string owner;
+	private const string names;
+	private Regex? compiled = null;
+
+	Saying(string key, string said) {
+		string last = lastPart(key, ".");
+		self.key = key;
+		self.said = said;
+		self.owner = last.length == key.length ? "" : key.slice(0, key.length - last.length - 1);
+		self.names = last;
+	}
+
+	/// What the first `*` stands for in `name`, or null if this isn't said of the name.
+	string? starIn(string name) {
+		if (!self.names.contains("*")) {
+			return self.names == name ? "" : null;
+		}
+		Regex pattern = self.compiled || Regex.compile("^" + string.join(self.names.split("*").map((string each) => patternOf(each)), "(.*)") + "$");
+		self.compiled = pattern;
+		RegexMatch? found = pattern.find(name, 0);
+		return found == null ? null : found.group(1) || "";
+	}
+
+	/// Those with a whole name come first, and among them those of one owner.
+	i64 rank { get => (self.key.contains("*") ? 2 : 0) + (self.key.contains(".") ? 0 : 1); }
+}
+
+class Facts {
+	/// What arrays of objects have in them.
+	const Set<string> elements;
+	/// All that the manifest names.
+	const Set<string> named = Set<string>();
+	const Vector<Saying> sayings = [];
+	private const Set<string> unused = Set<string>();
+
+	Facts(Map<string, string> said, Vector<string> elements, Vector<string> symbols) {
+		self.elements = setFrom(elements);
+		for each in elements {
+			self.named.add(each);
+		}
+		for each in symbols {
+			self.named.add(each);
+		}
+		for key, value in said {
+			Saying saying = Saying(key, value);
+			self.named.add(saying.owner);
+			self.sayings.push(saying);
+			self.unused.add(key);
+		}
+		self.sayings.sortByKey((Saying each) => each.rank);
+	}
+
+	/// Whether a field can point to any struct.
+	bool isOpen() {
+		for each in self.sayings {
+			if (each.said == "any") {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/// What is said of a field or a parameter, and which of the `others` beside it has the count.
+	(string, string) of(string owner, string name, Vector<string> others) {
+		for each in self.sayings {
+			string? star = each.owner.isEmpty || each.owner == owner ? each.starIn(name) : null;
+			if (star == null) {
+				continue;
+			}
+			string kind = partBefore(each.said, ":");
+			string count = partAfter(each.said, ":");
+			string wanted = count.replace("*", star).toLowerASCII();
+			string found = "";
+			for other in others {
+				if (found.isEmpty && other.toLowerASCII() == wanted) {
+					found = other;
+				}
+			}
+			if (kind != "handle" && !count.isEmpty && found.isEmpty) {
+				refuse(!each.owner.isEmpty, () => f"'{each.key}' names '{count}', which '{owner}' doesn't have");
+				continue;
+			}
+			self.unused.remove(each.key);
+			return kind == "handle" ? (each.said, "") : (kind, found);
+		}
+		return ("", "");
+	}
+
+	/// What the names of a function's parameters say, in the words that a manifest has for one function. `given` is what it says of this one.
+	Map<string, string> ofParameters(CFunction function, Map<string, string> given, Matcher matcher) {
+		Map<string, string> made = {};
+		if (self.sayings.isEmpty) {
+			return made;
+		}
+		Map<string, TypeName> types = {};
+		for each in function.parameters {
+			if (!each.name.isEmpty) {
+				types[each.name] = each.type;
+			}
+		}
+		string leftOut = matcher.language.templates.part("host", "leftOut");
+		for name, declared in types {
+			var (kind, count) = self.of(function.name, name, types.keys());
+			string before = given[name] || "";
+			if (kind == leftOut && before.isEmpty) {
+				made[name] = leftOut;
+				continue;
+			}
+			TypeName? length = count.isEmpty ? null : types[count];
+			TypeName type = matcher.resolve(declared);
+			if (length == null || !before.isEmpty && before != "nullable" || type.pointers != 1 || matcher.lengthType(Parameter(count, length)).isEmpty) {
+				continue;
+			}
+			if (matcher.classOf(type) != null || before.isEmpty && matcher.severalOf(type) != null) {
+				made[name] = f"{before.isEmpty ? "" : "nullable_"}buffer:{count}";
+			}
+		}
+		return made;
+	}
+
+	/// What a manifest says of a name that no field or parameter of the module has is out of date.
+	void check() {
+		Vector<string> names = self.unused.toVector();
+		names.sort();
+		refuse(!names.isEmpty, () => f"no field or parameter is named '{names[0]}'");
+	}
+}

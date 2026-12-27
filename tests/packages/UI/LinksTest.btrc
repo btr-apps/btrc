@@ -1,0 +1,98 @@
+//! Links: what they open, what they refuse, and what a person hears when the system can't open one.
+
+import Library.Core.Reactive.State;
+import Library.Geometry.Rect;
+import Library.System.Env;
+import Library.Testing.Test;
+import Library.UI.Backends.{DrawnUIBackend, UIBackend};
+import Library.UI.Inspection;
+import Library.UI.Question;
+import Library.UI.Services.{FallbackServices, Links, UIServices};
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.Session;
+import Library.UI.View.{UI, View};
+
+/// A system that says what it was to open.
+class Browser extends FallbackServices implements ILinkOpener {
+	string error = "";
+
+	Browser() {
+		super();
+	}
+
+	public void openLink(string address, @ui Function<void(string)> answer) {
+		Console.print(f"open {address}");
+		answer(self.error);
+	}
+}
+
+class BrowserDesk implements IUIApplication {
+	const Browser browser = Browser();
+
+	BrowserDesk() {}
+
+	public IUIServices services { get => self.browser; }
+	public bool isApple { get => false; }
+	public bool hasManyWindows { get => false; }
+	public bool? isPackedForManyWindows { get => null; }
+
+	public bool keepsKeys(string _shortcut) {
+		return false;
+	}
+
+	public void run(Function<void()> open, Function<void()>? _another, Function<void()> end) {
+		open();
+		end();
+	}
+
+	@noThrow public void askForWindow() {}
+
+	public OpenedWindow openWindow(string _title, f64 width, f64 height) {
+		return OpenedWindow(DrawnUIBackend(i64(width), i64(height), ThemeMode.Dark, 1.0), Size(width, height), 60.0, 1.0, ThemeMode.Dark);
+	}
+}
+
+@test void aLinkOpensItsAddressAndSaysWhenItCannot() {
+	Test.prints([
+		"link 'How syncing works' https://example.com/sync", "open https://example.com/sync", "no question",
+		"open https://example.com/sync", "Open Link didn't work: no browser",
+	]);
+	BrowserDesk desk = BrowserDesk();
+	useApplication(desk);
+	Env.unset("BTRC_GUI_BACKGROUND");
+	View link = UI.link("How syncing works", "https://example.com/sync");
+	UISession session = UISession.headless(400, 300, 60.0);
+	try {
+		UI.window("Help", 400, 300).body(link).mount(session.host);
+		session.sync();
+		UIInspectNode? shown = session.inspectNode(link.handle);
+		Console.print(f"{shown.role || ""} '{shown.title || ""}' {shown.address || ""}");
+		for error in ["", "no browser"] {
+			desk.browser.error = error;
+			session.dispatchEvent(UISyntheticEvent.Click(link.handle));
+			session.sync();
+			Question? asked = session.question;
+			Console.print(asked != null ? f"{asked.title}: {asked.text}" : "no question");
+		}
+	} finally {
+		session.close();
+	}
+}
+
+@test void aLinkOpensOnlyPagesMailAndPhones() {
+	Test.prints([
+		"open MAILTO:help@example.com", "open tel:+41446681800",
+		"a link begins with https://, http://, mailto: or tel:, and not 'file:///etc/passwd'",
+		"a link begins with https://, http://, mailto: or tel:, and not 'https://'",
+		"the link 'https://example.com/a b' has a space or a control character in it",
+	]);
+	useApplication(BrowserDesk());
+	Env.unset("BTRC_GUI_BACKGROUND");
+	for address in ["MAILTO:help@example.com", "tel:+41446681800", "file:///etc/passwd", "https://", "https://example.com/a b"] {
+		try {
+			Links.open(address);
+		} catch (IError error) {
+			Console.print(error.message());
+		}
+	}
+}

@@ -80,7 +80,7 @@ ctx = "inData.inputProcRefCon"
 [[native.bindings]]
 module = "Library.Audio.Devices.Apple.RawAppleMicrophone"
 os = ["macos", "ios", "ipados"]
-sdk-header = ["CoreFoundation/CFBase.h", "Foundation/NSObject.h", "Foundation/NSString.h", "Foundation/NSBundle.h", "AVFAudio/AVAudioApplication.h"]
+sdk-header = ["objc/objc.h", "CoreFoundation/CFBase.h", "Foundation/NSObject.h", "Foundation/NSString.h", "Foundation/NSBundle.h", "AVFAudio/AVAudioApplication.h"]
 symbols = [
 	"AVAudioApplication.sharedInstance",
 	"AVAudioApplication.recordPermission",

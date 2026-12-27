@@ -1,0 +1,37 @@
+//! CommandRun: a command that was started, and what is thrown for one that needs a person's word.
+
+import Library.Commands.Command;
+import Library.Core.Data.JSON;
+import Library.Core.Reactive.Background;
+
+/// Thrown for a command that somebody has to agree to, when nobody has. Ask, and run it again with `confirmed = true`.
+public class ConfirmationError extends Error {
+	public const Command command;
+
+	public ConfirmationError(Command command) {
+		super(f"'{command.name}' needs a confirmation");
+		self.command = command;
+	}
+}
+
+/// A command that was started. It has ended when the command is done, with its error if it failed.
+public class CommandRun extends Run {
+	/// What the command answers. It's Null until the command is done.
+	public JSONValue answer { get; private set; } = JSONValue.Null;
+
+	CommandRun() {
+		super();
+	}
+
+	void give(JSONValue answer) {
+		self.answer = answer;
+	}
+
+	/// The run of a command that is done, and answers `answer`.
+	static CommandRun done(JSONValue answer) {
+		CommandRun run = CommandRun();
+		run.give(answer);
+		run.end();
+		return run;
+	}
+}

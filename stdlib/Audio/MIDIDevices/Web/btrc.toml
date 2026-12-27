@@ -1,0 +1,39 @@
+# The part of a browser that `Library.Audio.MIDIDevices` uses.
+[package]
+name = "Library.Audio.MIDIDevices.Web"
+stdlib = ["Library.Core"]
+
+# Generated bindings of the WebIDL in tables/.
+
+[[native.bindings]]
+module = "Library.Audio.MIDIDevices.Web.RawWebMIDI"
+os = ["web"]
+conventions = "web"
+idl = ["tables/web_midi.webidl"]
+symbols = [
+	"Array.from", "JSON.parse", "MIDINews.data", "MIDINews.timeStamp", "MIDIPort.clear", "MIDIPort.close", "MIDIPort.id",
+	"MIDIPort.manufacturer", "MIDIPort.name", "MIDIPort.open", "MIDIPort.send", "MIDIPort.state", "Page.globalThis", "Page.navigator",
+	"PageClass.prototype", "PageNavigator.requestMIDIAccess", "PortList.at", "PortMap.get", "PortMap.values", "Reflect.get", "Reflect.has",
+	"Result.inputs", "Result.name", "Result.outputs",
+]
+
+[[native.bindings.callbacks]]
+name = "OnMIDIEvent"
+thread = "worker"
+mode = "c"
+params = [{ name = "event", role = "handle", handle = "MIDINews", c-type = "unsigned long" }, { name = "context", role = "context", c-type = "void *" }]
+calls = [
+	{ name = "hearPort", symbol = "MIDIPort.addEventListener", fn = "callback", ctx = "callbackContext" },
+	{ name = "hearPorts", symbol = "Result.addEventListener", fn = "callback", ctx = "callbackContext" },
+]
+
+# What comes of a promise.
+[[native.bindings.callbacks]]
+name = "OnMIDIResult"
+thread = "worker"
+mode = "c"
+params = [{ name = "value", role = "handle", handle = "Result", c-type = "unsigned long" }, { name = "context", role = "context", c-type = "void *" }]
+calls = [
+	{ name = "hearError", symbol = "Promised.catch", fn = "failed", ctx = "failedContext" },
+	{ name = "hearResult", symbol = "Promised.then", fn = "done", ctx = "doneContext" },
+]

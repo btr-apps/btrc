@@ -1,0 +1,7 @@
+# The question of a window as the message box of Qt 6.
+[package]
+name = "QtAsking"
+stdlib = ["Library.Core", "Library.UI"]
+
+[dependencies]
+UILook = { path = "../ui_look" }

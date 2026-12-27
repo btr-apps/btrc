@@ -1,0 +1,251 @@
+//! Addresses, name lookup and datagrams against the system's own sockets, and what tasks do with connections away from the thread that started
+//! them.
+
+import Library.Core.Bytes.Hex;
+import Library.Core.Concurrency.Task;
+import Library.Core.Time.Clock;
+import Library.Crypto.Ed25519Keys;
+import Library.Net.{ChannelStream, DNS, HTTP, HTTPClient, SocketAddr, TCP, TLS, TLSConfig, TLSServer, UDP, UnixSocket};
+import Library.System.{Env, File, TargetOS};
+import Library.Testing.{Expect, Test};
+import NetTests.{CertificatesOfTests, DeadlinesTest, PlayedServer, Resources, Wire};
+
+@test void anAddressKeepsTheNumberOfItsInterface() {
+	for text in ["[fe80::1%3]:80", "[::1]:443", "127.0.0.1:0"] {
+		Expect.equal(SocketAddr.tryParse(text)?.toString() || "refused", text);
+	}
+	for text in ["[fe80::1%]:80", "[fe80::1%x]:80", "[fe80::1%4294967296]:80", "[::1%1%2]:80", "[%1]:80"] {
+		Expect.isNull(SocketAddr.tryParse(text), text);
+	}
+	Expect.isFalse(SocketAddr.parse("[fe80::1%3]:80") == SocketAddr.parse("[fe80::1%4]:80"));
+	Expect.isFalse(SocketAddr.parse("[fe80::1%3]:80").hashCode() == SocketAddr.parse("[fe80::1%4]:80").hashCode());
+}
+
+/// A link-local address of this computer with the number of its interface, or null if it has none. On Linux a line of this file has the address
+/// in hex, then the number of the interface, the length of the prefix and the scope, where 20 is link-local, all in hex.
+string? linkLocal() {
+	if (PlatformInfo.current().target == TargetOS.MacOS) {
+		return "fe80::1%1";
+	}
+	for line in File.readText("/proc/net/if_inet6").split("\n") {
+		Vector<string> words = line.split(" ").filter((word) => !word.isEmpty);
+		if (words.length > 3 && words[3] == "20") {
+			Vector<string> groups = [];
+			for (i64 at = 0; at < 32; at += 4) {
+				groups.push(words[0].slice(at, at + 4));
+			}
+			return f"{string.join(groups, ":")}%{i64(Hex.decode(words[1])[0])}";
+		}
+	}
+	return null;
+}
+
+/// Such an address exists once for each interface, so it leads nowhere without the number. A computer without one has nothing to check, and some
+/// Macs at times accept no such connection from any program, or say that it's there and never give it to the listener.
+@test(timeoutMs = 60000) void aLinkLocalAddressLeadsToItsInterface() {
+	Test.needs(TestNeed.POSIX);
+	string? address = linkLocal();
+	if (address == null) {
+		return;
+	}
+	ListenerOfTests listener = ListenerOfTests(SocketAddr.parse(f"[{address}]:0"));
+	SocketAddr bound = listener.address;
+	Expect.isTrue(bound == SocketAddr.parse(bound.toString()));
+	try {
+		OpenStream client = OpenStream(TCPStream.connect(bound));
+		OpenStream server = OpenStream(listener.accept());
+		client.tcp.writeText("scoped");
+		Expect.equal(string.fromBytes(server.tcp.readExact(6)), "scoped");
+		Expect.isTrue(client.tcp.peerAddr() == bound && server.tcp.localAddr() == bound);
+	} catch (PlatformError late) {
+		Expect.isTrue(PlatformInfo.current().target == TargetOS.MacOS && late.kind == ErrorKind.TimedOut, late.message());
+	} catch (StateError nobody) {
+		Expect.isTrue(PlatformInfo.current().target == TargetOS.MacOS && nobody.message() == "nobody came", nobody.message());
+	}
+}
+
+/// A line and a frame that are there already, and longer than one read of the stream.
+@test void aLimitOfZeroTakesWhatIsThere() {
+	Test.needs(TestNeed.POSIX);
+	FolderOfTests folder = FolderOfTests("btrc_s");
+	string path = folder.path("s");
+	UnixListener listener = UnixListener.bind(path);
+	try {
+		UnixStream near = UnixStream.connect(path);
+		try {
+			UnixStream? far = listener.accept();
+			if (far == null) {
+				throw StateError("nobody came");
+			}
+			try {
+				near.sendLine("x".repeat(6000));
+				Expect.equal((far.recvLine(65536, 0) || "").length, 6000);
+				near.sendFrame(MemoryRange.allocate<u8>(6000));
+				Expect.equal((far.recvFrame(65536, 0) || MemoryRange.allocate<u8>(0)).length, 6000);
+			} finally {
+				far.close();
+			}
+		} finally {
+			near.close();
+		}
+	} finally {
+		listener.close();
+	}
+}
+
+@test(timeoutMs = 60000) void anUnknownNameGivesTheCodeOfTheSystem() {
+	Test.needs(TestNeed.Sockets);
+	try {
+		TCPStream.connectHost("no-such-name.invalid", 80, PATIENCE_MS).close();
+		Expect.fail("RFC 6761, 6.4: no name ends with .invalid");
+	} catch (PlatformError unknown) {
+		// The second is what a computer without a network says.
+		Expect.isTrue(unknown.kind == ErrorKind.NotFound || PlatformError.kindLabel(unknown.kind) == "system error", unknown.message());
+		Expect.notEqual(unknown.code, 0);
+		Expect.equal(unknown.operation, "getaddrinfo");
+	}
+}
+
+@test void aDatagramHasItsTextAndItsSender() {
+	SocketAddr sender = here(443);
+	UDPDatagram datagram = UDPDatagram("hi".toBytes(), sender);
+	Expect.equal(datagram.bodyText(), "hi");
+	Expect.isTrue(datagram.sender == sender);
+}
+
+@test void aDatagramSaysWhenItWasCut() {
+	Test.needs(TestNeed.Sockets);
+	UDPSocket receiver = UDPSocket.bind(here());
+	try {
+		UDPSocket sender = UDPSocket.bind(here());
+		try {
+			for each in [("30313233343536373839", "0123", true), ("30313233", "0123", false), ("ff21", "\u{fffd}!", false)] {
+				var (sent, text, isCut) = each;
+				sender.sendTo(Hex.decode(sent), receiver.localAddr());
+				UDPDatagram got = receiver.recvFrom(4);
+				Expect.equal(got.bodyText(), text);
+				Expect.equal(got.truncated, isCut);
+				Expect.isTrue(got.sender == sender.localAddr());
+			}
+		} finally {
+			sender.close();
+		}
+	} finally {
+		receiver.close();
+	}
+}
+
+/// Each of these calls waits, so a program with a window makes them from a task.
+@test(timeoutMs = 30000) void aTaskCanWaitForConnectionsAndNames() {
+	Test.needs(TestNeed.Sockets);
+	PlayedServer echo = PlayedServer((call, number) => {
+		Wire wire = call.wire();
+		wire.send(wire.take(8));
+	});
+	SocketAddr address = addressOf(echo);
+	Task<string> echoed = spawn(() => {
+		TCPStream tcp = TCPStream.connect(address);
+		try {
+			tcp.setReadTimeout(PATIENCE_MS);
+			tcp.writeText("over tcp");
+			return string.fromBytes(tcp.readExact(8));
+		} finally {
+			tcp.close();
+		}
+	});
+	Task<i64> datagram = spawn(() => {
+		UDPSocket udp = UDPSocket.bind(here());
+		try {
+			udp.sendTextTo("over udp", udp.localAddr());
+			return udp.recvFrom().data.length;
+		} finally {
+			udp.close();
+		}
+	});
+	Task<bool> found = spawn(() => DNS.resolveAddrs("localhost").length > 0);
+	Task<i64> signed = spawn(() => Ed25519SigningKey.generate().sign("x".toBytes()).length);
+	Expect.equal(echoed.join(), "over tcp");
+	Expect.equal(datagram.join(), 8);
+	Expect.isTrue(found.join());
+	Expect.equal(signed.join(), 64);
+	echo.stop();
+	PlayedServer server = PlayedServer((call, number) => {
+		Wire wire = call.wire();
+		wire.request();
+		wire.send(answerWith("over http"));
+	});
+	string url = server.origin;
+	Task<string> body = spawn(() => HTTPClient().get(url).bodyText());
+	Expect.equal(body.join(), "over http");
+	server.stop();
+}
+
+@test(timeoutMs = 30000) void aTaskCanHaveOneSideOfAChannel() {
+	Test.needs(TestNeed.Sockets);
+	ListenerOfTests listener = ListenerOfTests();
+	SocketAddr address = listener.address;
+	Task<string> client = spawn(() => {
+		Ed25519SigningKey own = keyOf(1);
+		TrustedKeys others = trusted(2);
+		ChannelStream channel = ChannelStream.client(TCPStream.connect(address), own, others, PATIENCE_MS);
+		try {
+			channel.send("over a channel".toBytes());
+			return string.fromBytes(channel.receive() || MemoryRange.allocate<u8>(0));
+		} finally {
+			channel.close();
+		}
+	});
+	Ed25519SigningKey own = keyOf(2);
+	TrustedKeys others = trusted(1);
+	ChannelStream channel = ChannelStream.server(listener.accept(), own, others, PATIENCE_MS);
+	try {
+		channel.send(channel.receive() || MemoryRange.allocate<u8>(0));
+		Expect.equal(client.join(), "over a channel");
+	} finally {
+		channel.close();
+	}
+}
+
+/// The connection of the next client, which hasn't shaken hands yet.
+TLSPendingConnection nextOf(TLSServerOfTests door) {
+	TLSPendingConnection? found = door.server.accept();
+	if (found == null) {
+		throw StateError("nobody came");
+	}
+	return found;
+}
+
+/// The first client connects and says nothing, and the second one is served all the same.
+@test(timeoutMs = 30000) void aSilentClientDoesntKeepAServerFromTheNext() {
+	Test.needs(TestNeed.Sockets);
+	TLSServerOfTests door = TLSServerOfTests(TLSServerConfig(serverIdentity()));
+	SocketAddr address = door.address;
+	Wire silent = Wire.to(address);
+	TLSPendingConnection first = nextOf(door);
+	try {
+		Task<string> answer = spawn(() => {
+			TLSStream tls = TLSStream.connect(address, trusting());
+			try {
+				tls.writeText("hello");
+				return string.fromBytes(tls.readExact(5));
+			} finally {
+				tls.close();
+			}
+		});
+		TLSPendingConnection second = nextOf(door);
+		try {
+			TLSStream tls = second.handshake();
+			try {
+				tls.writeText(string.fromBytes(tls.readExact(5)).toUpperASCII());
+				Expect.equal(answer.join(), "HELLO");
+			} finally {
+				tls.close();
+			}
+		} finally {
+			second.close();
+		}
+	} finally {
+		first.close();
+	}
+	silent.close();
+}
