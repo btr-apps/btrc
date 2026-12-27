@@ -74,9 +74,9 @@ DrawnText? drawLine(string text, CTLine line, f64 scale) {
 
 /// `text` as Core Text sets it in `font`.
 CTLine lineOf(string text, CTFont font) {
-	CFString? characters = CFStringCreateWithBytes(null, UTF8.encodeUTF16LE(text), kCFStringEncodingUTF16LE(), false);
+	CFString characters = charactersOf(text);
 	CFAttributedString? whole = CFAttributedStringCreateMutable(null, 0);
-	if (characters == null || whole == null) {
+	if (whole == null) {
 		throw PlatformError("CFAttributedStringCreateMutable", -1);
 	}
 	CFAttributedStringReplaceString(whole, CFRange(0, 0), characters);
@@ -86,4 +86,13 @@ CTLine lineOf(string text, CTFont font) {
 		throw PlatformError("CTLineCreateWithAttributedString", -1);
 	}
 	return line;
+}
+
+/// `text` for a function of Apple.
+CFString charactersOf(string text) {
+	CFString? characters = CFStringCreateWithBytes(null, UTF8.encodeUTF16LE(text), kCFStringEncodingUTF16LE(), false);
+	if (characters == null) {
+		throw PlatformError("CFStringCreateWithBytes", -1);
+	}
+	return characters;
 }
