@@ -75,6 +75,7 @@ public class FontFile {
 	/// What can be set in it, or nothing.
 	public Vector<FontAxis> axes { get => self.settings.axes.clone(); }
 
+	private const MemoryRange<u8> bytes;
 	const FontTables tables;
 	public const f32 unit;
 	const FontAxes settings;
@@ -88,6 +89,7 @@ public class FontFile {
 
 	/// Reads `bytes`, which has to stay as it is.
 	public FontFile(const MemoryRange<u8> bytes) {
+		self.bytes = bytes;
 		FontTables tables = FontTables(bytes);
 		FontPart head = tables.need("head");
 		i64 units = head.u16At(18);
@@ -130,9 +132,10 @@ public class FontFile {
 	}
 
 	/// The numbers of the font with its axes at `settings`, each a name such as `wght` and a number, for a `FontFace`. An axis that isn't there stays
-	/// as it is.
+	/// as it is. Any thread can call this. It reads its own copy of the file, which goes when it returns.
 	@send public FaceNumbers numbersAt(Vector<(string, f64)> settings) {
-		return FaceNumbers(self, self.settings.placesOf(settings));
+		FontFile own = FontFile(self.bytes.clone());
+		return FaceNumbers(own, own.settings.placesOf(settings.clone()));
 	}
 }
 
