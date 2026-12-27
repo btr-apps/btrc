@@ -19,6 +19,8 @@
 "test_stdlib_system_net.TestLibraryNet.test_live_tcp_udp_loopback_and_dns" = { digest = "bd3473d2b11e4d34", tests = ["Net liveTcpUdpLoopbackAndDns"] }
 "test_stdlib_system_net.TestLibraryNet.test_live_unix_loopback" = { digest = "f8529783a15adf24", tests = ["Net liveUnixLoopback"] }
 "test_stdlib_system_net.TestLibraryNet.test_url_mime_http_status_and_codec" = { digest = "06ba9742a4670da5", tests = ["Net urlMimeHttpStatusAndCodec"] }
+"test_json_rpc.JSONRPC.test_messages_in_a_stream" = { digest = "se9f456862892b31", tests = ["Net aLongMessageWithAHeader", "Net bothFormsInOneStream", "Net messagesThatAreRefused", "Net streamsThatEndInAMessage", "Net aNotificationHasNoNumber"] }
+"test_net_client_connections.TestClientConnections.test_the_compiler_refuses_what_would_change_a_request_that_is_sent" = { digest = "sf41e2931e8d6a34", tests = ["NetErrors nobodyChangesABodyThatIsSent", "NetErrors nobodyReadsABodyThatIsSent", "NetErrors nobodyKeepsAPartOfABodyThatIsSent", "NetErrors nobodyChangesHeadersThatAreSent", "NetErrors nobodySendsHeadersTwice", "NetErrors nobodySendsHeadersThatAnotherHas", "NetErrors copiesCanBeSentAgain"] }
 
 [left]
 "test_net_limits.TestWriteDeadline.test_tcp_write_to_a_peer_that_never_reads" = "tcpWriteToAPeerThatNeverReads: line 1 that it prints is \"send: connection reset by peer (code 104) after 241 ms\", not \"timed out in time\""

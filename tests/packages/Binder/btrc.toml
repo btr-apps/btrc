@@ -1,0 +1,7 @@
+# Tests of the reader of C headers. A binding's own words come from spec/conventions. These tests give the few that they need.
+[package]
+name = "BinderTests"
+stdlib = ["Library.Core", "Library.Testing"]
+
+[dependencies]
+Binder = { path = "../../../tools/binder" }

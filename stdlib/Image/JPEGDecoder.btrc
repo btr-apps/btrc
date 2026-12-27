@@ -545,9 +545,8 @@ class JPEGDecoder {
 		JPEGScan scan = self.startScan(frame);
 		scan.canEndEarly = true;
 		self.openScan = scan;
-		scan.readInto(blocks);
 		while (scan.nextRow < scan.rows) {
-			scan.readRow(scan.nextRow);
+			scan.readRow(blocks, scan.nextRow);
 		}
 		self.segments.pos = JPEGBitReader.nextSegment(self.bytes, scan.reader.window.pos);
 		self.note(scan, progress);

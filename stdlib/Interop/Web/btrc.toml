@@ -53,7 +53,7 @@ idl = ["tables/web_request.webidl"]
 symbols = [
 	"XMLHttpRequest.constructor", "XMLHttpRequest.open", "XMLHttpRequest.setRequestHeader", "XMLHttpRequest.setTimeout",
 	"XMLHttpRequest.setResponseType", "XMLHttpRequest.send", "XMLHttpRequest.status", "XMLHttpRequest.statusText", "XMLHttpRequest.response",
-	"XMLHttpRequest.getAllResponseHeaders", "XMLHttpRequest.abort",
+	"XMLHttpRequest.getAllResponseHeaders", "XMLHttpRequest.abort", "XMLHttpRequest.valueOf", "WaitingRequest.open", "WaitingRequest.send",
 ]
 
 [[native.bindings.callbacks]]
@@ -63,9 +63,12 @@ mode = "c"
 params = [{ name = "context", role = "context", c-type = "void *" }]
 calls = [{ name = "listenLoaded", symbol = "XMLHttpRequest.addEventListener", fn = "callback", ctx = "callbackContext" }]
 
-# It waits only for a request that `open` made so. `waitForAnswer` says that it waits.
+# A browser waits in `send` if the request was opened so. `XMLHttpRequest.open` has no word for that here, and `WaitingRequest.open` counts as
+# waiting itself, so only a function that is `@blocking` can open a request whose `send` waits.
 [native.bindings.overrides]
 "XMLHttpRequest.send".blocking = ""
+"WaitingRequest.open".blocking = "io"
+"WaitingRequest.send".blocking = "io"
 
 # What WASI's C library has for files. A page has none of them, but the page of a test gives a program the ones of its folder.
 # `btrc-build bind` writes the declarations from the headers.

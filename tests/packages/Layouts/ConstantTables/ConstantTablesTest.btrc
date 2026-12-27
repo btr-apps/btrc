@@ -1,0 +1,65 @@
+//! Constants with arrays and with texts, of another module and of a class.
+
+import LayoutsTests.ConstantTables.Tables;
+import Library.Testing.Test;
+
+i32 at(i64 i) {
+	return ZIGZAG[i];
+}
+
+@realtime i32 masked(i32 scan) {
+	return ZIGZAG[scan & 3];
+}
+
+@realtime i32 byByte(u8 scan) {
+	return ZIGZAG[scan & 5];
+}
+
+@test void aConstantArrayHasItsElements() {
+	Test.prints(["8 16 9 6 6", "65 0.25 true true", "true 6 2 3 6 -3", "36", "index 6 out of range for length 6", "index -1 out of range for length 6"]);
+	Console.print(f"{at(2)} {masked(-1)} {byByte(6)} {LENGTH} {ZIGZAG.length}");
+	Console.print(f"{GLYPHS[1].code} {GLYPHS[0].width} {GLYPHS[0].suit == Suit.SPADES} {SUITS[1] == Suit.HEARTS}");
+	Console.print(f"{FLAGS[0]} {TABLE[1][2]} {TABLE.length} {TABLE[0].length} {SAME[0]} {SAME[1]}");
+	i32 total = 0;
+	for each in ZIGZAG {
+		total += each;
+	}
+	Console.print(f"{total}");
+	for outside in [i64(6), -1] {
+		try {
+			Console.print(f"{at(outside)}");
+		} catch (Error error) {
+			Console.print(error.message());
+		}
+	}
+}
+
+const string[2] WORDS = ["x", NAME];
+
+class Table {
+	public static const string TITLE = "title";
+	public static const Row[2] ROWS = [ONE, Row(Table.TITLE, 2)];
+	public static const Row LAST = Row("last", 9);
+	public static string shared = "shared";
+}
+
+string find(i32 code) {
+	for each in ROWS {
+		if (each.code == code) {
+			return each.name;
+		}
+	}
+	return "none";
+}
+
+/// A text that the program has written out is data, so a constant can have it, and a copy of it can change.
+@test void aConstantHasTexts() {
+	Test.prints(["kick kick b kick none x kick one", "title one title last shared", "changedkick a b! b 3"]);
+	Console.print(f"{NAME} {COPY} {ROWS[1].name} {find(3)} {find(4)} {WORDS[0]} {WORDS[1]} {ONE.name}");
+	Console.print(f"{Table.TITLE} {Table.ROWS[0].name} {Table.ROWS[1].name} {Table.LAST.name} {Table.shared}");
+	Row mine = ROWS[0];
+	mine.name = "changed" + NAME;
+	Row[3] all = ROWS;
+	all[1].name += "!";
+	Console.print(f"{mine.name} {ROWS[0].name} {all[1].name} {ROWS[1].name} {ROWS.length}");
+}

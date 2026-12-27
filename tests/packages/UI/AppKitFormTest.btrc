@@ -1,0 +1,111 @@
+//! A settings window as macOS shows it: groups, lines and the system's colors, in both appearances.
+
+import Library.Commands.{Command, Commands, Field, Parameter};
+import Library.Core.Collections.Handle;
+import Library.Geometry.Rect;
+import Library.Image.{Color, Image, PNGCodec};
+import Library.System.{Env, File};
+import Library.Testing.{Expect, Test};
+import Library.UI.Backends.{AppKitBackend, AppKitWindow};
+import Library.UI.FrameBuffer;
+import Library.UI.Inspection;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.Session;
+import Library.UI.View.{UI, View, Window};
+
+class Sound {
+	public const Choice device;
+	public const Parameter volume;
+	public const Flag muted;
+	public const Text name;
+	public const Command reset;
+
+	public Sound(Commands commands, Vector<string> devices) {
+		Parameter volume = commands.number("sound.volume", "Volume", 0.8, unit = Unit.Percent);
+		Flag muted = commands.flag("sound.muted", "Start Muted", true);
+		self.device = commands.choice("sound.device", "Output Device", devices);
+		self.volume = volume;
+		self.muted = muted;
+		self.name = commands.text("sound.name", "Name", "Studio");
+		self.reset = commands.action("sound.reset", "Reset Sound", () => {
+			volume.reset();
+			muted.reset();
+		}, shortcut = "Primary+R", menu = "Sound");
+	}
+}
+
+View sliderWithValue(Parameter value) {
+	return UI.row([UI.slider(value).grow(), UI.label(value.text).width(40.0)]).labeled(value.label);
+}
+
+/// Compares two colors to one step, since Core Graphics rounds in another place.
+void isLike(Color seen, Color expected, string where) {
+	bool isIt = Math.abs(i64(seen.r) - i64(expected.r)) <= 1 && Math.abs(i64(seen.g) - i64(expected.g)) <= 1 && Math.abs(i64(seen.b) - i64(expected.b)) <= 1;
+	Expect.isTrue(isIt, f"{where} is {seen}, not {expected}");
+}
+
+Rect placeOf(UISession session, Handle<View> node) {
+	return session.host.layout.frame.rectOf(session.tree, node) || Rect();
+}
+
+/// Compares the colors of the groups, of the window around them and of the lines between their rows. With a folder in FORM_PICTURES it
+/// also saves the picture there, for a person to look at.
+void look(UISession session, AppKitBackend backend, View device, View volume, string appearance) {
+	session.sync();
+	backend.pumpEvents();
+	FrameBuffer frame = FrameBuffer();
+	session.captureFrame(frame);
+	Image seen = frame.copy();
+	string? folder = Env.get("FORM_PICTURES");
+	if (folder != null) {
+		File.writeBytes(f"{folder}/settings-{appearance}.png", PNGCodec.encode(seen));
+	}
+	f64 scale = f64(seen.width) / 480.0;
+	Rect first = placeOf(session, session.tree.parentOf(device.handle));
+	Rect next = placeOf(session, session.tree.parentOf(volume.handle));
+	@ui Function<Color(f64, f64)> at = (x, y) => seen.colorAt(i64(x * scale), i64(y * scale));
+	Color window = backend.colorOf(Ink.Canvas);
+	Color group = backend.colorOf(Ink.Elevated);
+	Color inGroup = at(first.x + 4.0, first.center.y);
+	Color line = at(next.x + 60.0, next.y - 0.5);
+	isLike(at(4.0, 4.0), window, f"{appearance}: the window");
+	isLike(inGroup, group, f"{appearance}: the group");
+	Expect.isTrue(inGroup != window, f"{appearance}: the group has the window's color, {window}");
+	isLike(at(first.x + 1.0, first.y + 1.0), window, f"{appearance}: the group's round corner");
+	Expect.isTrue(line != inGroup, f"{appearance}: there is no line between two rows, {line}");
+	isLike(at(next.x + 4.0, next.y - 0.5), group, f"{appearance}: what is before the line");
+	isLike(at(first.x + 60.0, first.y + 0.5), group, f"{appearance}: what is above the first row");
+}
+
+@test void aFormLooksAsInTheSettingsOfMacos() {
+	Test.needs(TestNeed.Window);
+	Commands commands = Commands();
+	Sound sound = Sound(commands, ["Speakers", "Headphones", "Studio Monitors"]);
+	View device = UI.picker(sound.device);
+	View volume = sliderWithValue(sound.volume);
+	View muted = UI.toggle(sound.muted);
+	View name = UI.textField(sound.name, "Name");
+	Window settings = UI.window("Sound", 480.0, 400.0).body(UI.form([
+		UI.section("Output", [device, volume]),
+		UI.section("Input", [name, muted]),
+		UI.button(sound.reset)
+	]));
+	AppKitWindow window = AppKitWindow.create("Sound", ThemeMode.Light);
+	try {
+		window.setContentSize(480.0, 400.0);
+		window.show();
+		AppKitBackend backend = AppKitBackend(ThemeMode.Light);
+		try {
+			backend.attachWindow(window);
+			UISession session = UISession.withBackend(backend, 480.0, 400.0, 60.0, backend, ThemeMode.Light, 2.0, isApple = true, commands = commands);
+			try {
+				settings.mount(session.host);
+				session.sync();
+				backend.attachSession(session);
+				look(session, backend, device, volume, "light");
+				session.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.Dark));
+				look(session, backend, device, volume, "dark");
+			} finally { session.close(); }
+		} finally { backend.close(); }
+	} finally { window.close(); }
+}

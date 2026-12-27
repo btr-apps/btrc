@@ -578,7 +578,9 @@ class RetryingServer implements ITransport {
 	}
 
 	public i64 write(const MemoryRange<u8> data) {
-		self.received.extend(data);
+		for byte in data {
+			self.received.push(byte);
+		}
 		return data.length;
 	}
 
@@ -962,14 +964,14 @@ void main() {
             for tgt in (*apple, "web"):
                 for label, pkg_dir in (("Crypto", crypto_copy), ("Net", net_copy)):
                     with real_headers.for_target(tgt, self):
-                        res = build(pkg_dir, td / f"s_{label}_{tgt}", target=tgt, jobs=4, check_only=True)
+                        res = build(pkg_dir, td / "store", target=tgt, jobs=4, check_only=True)
                     self.assertEqual(res.diagnostics, [], f"{label} target={tgt}: {res.diagnostics}")
             win_sdk = native_sysroot("windows", td / "win_sdk")
             if win_sdk is None:
                 self.skipTest("no MinGW-w64 headers in the Nix store")
             with mock.patch.dict(os.environ, {"SDKROOT": str(win_sdk)}):
                 for label, pkg_dir in (("Crypto", crypto_copy), ("Net", net_copy)):
-                    res = build(pkg_dir, td / f"s_{label}_windows", target="windows", jobs=4, check_only=True)
+                    res = build(pkg_dir, td / "store", target="windows", jobs=4, check_only=True)
                     self.assertEqual(res.diagnostics, [], f"{label} target=windows: {res.diagnostics}")
             for pkg_name in ("Crypto", "Net"):
                 self.assertFalse((ROOT / "stdlib" / pkg_name / "build").exists(), f"stdlib/{pkg_name}/build left behind")

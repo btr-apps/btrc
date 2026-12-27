@@ -1,0 +1,7 @@
+//! Fixed arrays, `T[N]`: values of one type, one after the other, whose number is part of the type.
+
+void other() { i32[4] made = [0; 5]; } // 30: error E0103: 5 elements given, 4 needed
+
+void text() { i32[4] made = ["s"; 4]; } // 29: error E0103: expected i32[4], found string[4]
+
+void oneValueForEachElement() {}

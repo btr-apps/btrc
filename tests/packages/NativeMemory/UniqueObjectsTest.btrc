@@ -1,0 +1,99 @@
+//! `@isUnique` on a field: whoever reads the field while other code can ask is counted.
+
+import Library.Testing.Test;
+
+class Page {
+	public i64 number = 0;
+	public Page() {}
+	public bool isFreeIn(Fixed<Page> kept) {
+		bool free = kept.isUnused;
+		self.number += 1;
+		return free;
+	}
+	public bool isFreeAt(Changing kept) {
+		bool free = kept.isUnused();
+		self.number += 1;
+		return free;
+	}
+}
+
+/// A field that never changes.
+class Fixed<T : object> {
+	public const T value;
+	public Fixed(T value) {
+		self.value = value;
+	}
+	public bool isUnused { get => @isUnique(self.value); }
+	public T give() {
+		return self.value;
+	}
+}
+
+/// A field that can change.
+class Changing {
+	public Page page = Page();
+	public Changing() {}
+	public bool isUnused() {
+		return @isUnique(self.page);
+	}
+	public Page give() {
+		return self.page;
+	}
+	public bool isFreeHere() {
+		Page mine = self.page;
+		bool free = @isUnique(self.page);
+		mine.number += 1;
+		return free;
+	}
+}
+
+bool isFree(Page page, Fixed<Page> kept) {
+	bool free = kept.isUnused;
+	page.number += 1;
+	return free;
+}
+
+bool isFreeAt(Page page, Changing kept) {
+	bool free = kept.isUnused();
+	page.number += 1;
+	return free;
+}
+
+bool isFreeLater(Page page, Changing kept) {
+	return isFreeAt(kept.page, kept) || page.number < 0;
+}
+
+@test void whoeverReadsTheFieldWhileOtherCodeCanAskCounts() {
+	Test.prints(["variable false", "argument false", "result false", "object false", "loop false", "after 4 true true"]);
+	Fixed<Page> kept = Fixed(Page());
+	Page page = kept.value;
+	bool free = kept.isUnused;
+	page.number += 1;
+	Console.print(f"variable {free}");
+	page = Page();
+	Console.print(f"argument {isFree(kept.value, kept)}");
+	Console.print(f"result {isFree(kept.give(), kept)}");
+	Console.print(f"object {kept.value.isFreeIn(kept)}");
+	Fixed<Vector<Page>> pages = Fixed([Page()]);
+	for each in pages.value {
+		free = pages.isUnused;
+		each.number += 1;
+	}
+	Console.print(f"loop {free}");
+	Console.print(f"after {kept.value.number} {kept.isUnused} {pages.isUnused}");
+}
+
+@test void aFieldThatCanChangeCountsItsReadersToo() {
+	Test.prints(["variable false", "argument false false", "result false", "object false", "here false", "after 6 true"]);
+	Changing kept = Changing();
+	Page page = kept.page;
+	bool free = kept.isUnused();
+	page.number += 1;
+	Console.print(f"variable {free}");
+	page = Page();
+	Console.print(f"argument {isFreeAt(kept.page, kept)} {isFreeLater(Page(), kept)}");
+	Console.print(f"result {isFreeAt(kept.give(), kept)}");
+	Console.print(f"object {kept.page.isFreeAt(kept)}");
+	Console.print(f"here {kept.isFreeHere()}");
+	Console.print(f"after {kept.page.number} {kept.isUnused()}");
+}

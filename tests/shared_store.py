@@ -29,6 +29,7 @@ from btrc.build import build
 ALL = ["Core", "Core:debug", "GPU", "UI", "Net", "Game", "Scripting", "Audio", "Crypto", "System", "Testing", "Hardware",
        "Commands", "Geometry", "Core::windows", "Core::web", "Core::android", "GPU::windows"]
 BESIDE = 5  # how many packages are built at once
+KEEP = 3  # days, since a store that stays from one run of the suite to the next gets all of Core anew after each change of the engine
 
 
 def made(store: Path, each: str, jobs: int) -> tuple[str, list[str]]:
@@ -43,7 +44,7 @@ def made(store: Path, each: str, jobs: int) -> tuple[str, list[str]]:
             if target == "windows":  # GPU's bindings read its headers
                 sdk = native_sdks.windows(unittest.TestCase())
                 os.environ.update(SDKROOT=str(sdk.root), BTRC_CC=native_sdks._script(Path(folder, "cc"), sdk.compiler))
-            result = build(Path(folder, name), store, jobs=jobs, profile=profile, target=target)
+            result = build(Path(folder, name), store, jobs=jobs, keep_days=KEEP, profile=profile, target=target)
         except unittest.SkipTest as missing:
             return f"{each}: {missing}", [str(missing)]
         finally:
