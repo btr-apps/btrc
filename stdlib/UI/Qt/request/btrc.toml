@@ -12,7 +12,7 @@ conventions = "qt"
 sdk-header = [
 	"QAccessibilityHints", "QAction", "QApplication", "QCheckBox", "QClipboard", "QComboBox", "QDial", "QFileDialog", "QFontDatabase", "QGraphicsOpacityEffect",
 	"QLabel", "QLibraryInfo", "QLineEdit", "QLocale", "QMenu",
-	"QMenuBar", "QMouseEvent", "QPainter", "QPaintEvent", "QPlainTextEdit", "QProgressBar", "QPushButton", "QScreen", "QScrollArea", "QScrollBar", "QSlider",
+	"QMenuBar", "QMessageBox", "QMouseEvent", "QPainter", "QPaintEvent", "QPlainTextEdit", "QProgressBar", "QPushButton", "QScreen", "QScrollArea", "QScrollBar", "QSlider",
 	"QStyle", "QStyleHints", "QTextDocument", "QToolButton", "QTranslator", "QWindow",
 ]
 declarations = ["made/btrc.toml"]
@@ -84,6 +84,6 @@ symbols = [
 	"QFontMetrics.QFontMetrics(QFont)", "QFontMetrics.height", "QFontMetrics.leading", "QFontMetrics.fontDpi",
 	"QFontMetrics.horizontalAdvance(QString, int)", "QFontMetrics.boundingRect(QRect, int, QString, int, int *)",
 	"QFontMetrics.elidedText", "QFontMetricsF.QFontMetricsF(QFont)", "QFontMetricsF.horizontalAdvance(QString, int)",
-	"QIcon.QIcon()", "QIcon.QIcon(QPixmap)", "QPixmap.fromImage(QImage, Qt::ImageConversionFlags)", "QIcon.isNull", "QIcon.fromTheme(QString)", "QIcon.paint(QPainter *, QRect, Qt::Alignment, Mode, State)",
+	"QIcon.QIcon()", "QIcon.QIcon(QPixmap) as makeQIconWithPixmap", "QPixmap.fromImage(QImage, Qt::ImageConversionFlags)", "QIcon.isNull", "QIcon.fromTheme(QString)", "QIcon.paint(QPainter *, QRect, Qt::Alignment, Mode, State)",
 	"QVariant.QVariant(QString)", "QRect", "QRectF", "QSize", "QPoint", "QPointF",
 ]

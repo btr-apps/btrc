@@ -4,7 +4,7 @@ import Library.Core.Concurrency.MainQueue;
 import Library.Interop.Qt.Qt;
 import Library.System.Env;
 import Library.UI.Backends.{QtBackend, QtKeys, QtLook, QtMenus, QtWindow, QtWords, UIBackend};
-import Library.UI.Qt.{Classes, Raw};
+import Library.UI.Qt.Classes;
 import Library.UI.Services.{QtServices, UIServices};
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.{Session, Values};
@@ -37,6 +37,7 @@ public class QtApplication implements IUIApplication {
 	private const Vector<QtPlace> places = [];
 	private const QtServices given = QtServices();
 	private Qt? qt = null;
+	private QtSupport support = QtSupport(false, false, false, false);
 	private Function<void()>? another = null;
 	/// How many windows the app has asked for, which the loop opens next.
 	private i64 wanted = 0;
@@ -59,19 +60,21 @@ public class QtApplication implements IUIApplication {
 			throw StateError("this session has no display for a window");
 		}
 		Qt qt = startQt(OLDEST_QT);
+		QtSupport support = QtSupport.read();
 		QApplication application = makeQApplication(qt);
 		QTranslator words = speakForPerson(qt);
 		QGuiApplication.setQuitOnLastWindowClosed(qt, false);
 		self.qt = qt;
+		self.support = support;
 		self.another = another;
 		self.given.begin(qt, (menu) => {
 			@weak(self)?.showBar(menu);
 		});
 		Vector<QtConnection> heard = [];
-		QAccessibilityHints? wishes = wishesOf(qt);
+		QAccessibilityHints? wishes = wishesOf(qt, support);
 		if (wishes != null) {
 			heard.push(wishes.onContrastPreferenceChanged((_wish) => self.takeWish()));
-			if (RawLibrary.has(RawFunction.QAccessibilityHints_motionPreference)) {
+			if (support.hasMotionPreference) {
 				heard.push(wishes.onMotionPreferenceChanged((_wish) => self.takeWish()));
 			}
 		}
@@ -182,8 +185,8 @@ public class QtApplication implements IUIApplication {
 		if (qt == null) {
 			throw StateError("a window opens while the app runs");
 		}
-		ThemeMode theme = desktopTheme(qt);
-		QtPlace place = QtPlace(QtBackend(qt, title, width, height, theme));
+		ThemeMode theme = desktopTheme(qt, self.support);
+		QtPlace place = QtPlace(QtBackend(qt, self.support, title, width, height, theme));
 		self.places.push(place);
 		place.backend.window.onLeft = () => {
 			@weak(self)?.wake();

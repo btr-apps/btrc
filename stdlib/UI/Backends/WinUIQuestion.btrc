@@ -1,6 +1,5 @@
 //! WinUIQuestion: the question of a window as WinUI's own `ContentDialog`.
 
-import Library.Core.Concurrency.MainQueue;
 import Library.Interop.WindowsRuntime.RuntimeObject;
 import Library.UI.Backends.WinUIBackend;
 import Library.UI.Question;
@@ -39,8 +38,6 @@ class WinUIQuestion {
 	private Question? asked = null;
 	/// Shows the question that came while the last dialog went away.
 	private @ui Function<void()>? next = null;
-	/// Answers in a turn of its own, when WinUI is done with the dialog.
-	private MainQueue<i64>? answers = null;
 	/// The window that is asked.
 	@weak WinUIBackend? backend = null;
 
@@ -104,14 +101,10 @@ class WinUIQuestion {
 
 	/// WinUI's dialog is gone. Within its event it doesn't open another one yet, so the answer comes in the next turn.
 	private void end(i64? place) {
-		MainQueue<i64> answers = self.answers || MainQueue<i64>((chosen) => {
-			@weak(self)?.answer(chosen);
-		});
-		self.answers = answers;
-		answers.sender.send(place || -1);
+		self.backend?.postQuestionAnswer(place || -1);
 	}
 
-	private void answer(i64 place) {
+	void answer(i64 place) {
 		self.open = null;
 		self.handlers = RuntimeHandlers();
 		@ui Function<void()>? next = self.next;

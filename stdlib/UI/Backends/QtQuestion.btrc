@@ -7,11 +7,6 @@ import Library.UI.Qt.Classes;
 import Library.UI.Question;
 import Library.UI.Tree.Values;
 
-/// What `QMessageBox` sorts its buttons by, so that they stand as the desktop has them.
-const i32 ACCEPT_ROLE = 0;
-const i32 REJECT_ROLE = 1;
-const i32 DESTRUCTIVE_ROLE = 2;
-
 /// `text` for a label of Qt that shows a text with tags as HTML, so that it's seen as it's written.
 string asWritten(string text) {
 	if (!text.contains("<") && !text.contains("&")) {
@@ -37,7 +32,7 @@ class QtQuestion {
 		box.setInformativeText(asWritten(question.text));
 		Vector<QPushButton?> buttons = [];
 		for answer in question.answers {
-			i32 role = answer.role == AnswerRole.Cancel ? REJECT_ROLE : answer.role == AnswerRole.Destroys ? DESTRUCTIVE_ROLE : ACCEPT_ROLE;
+			QMessageBoxButtonRole role = answer.role == AnswerRole.Cancel ? QMessageBoxButtonRole.RejectRole : answer.role == AnswerRole.Destroys ? QMessageBoxButtonRole.DestructiveRole : QMessageBoxButtonRole.AcceptRole;
 			buttons.push(box.addButton(withoutMarks(answer.label), role));
 		}
 		i64? usual = question.usualPlace;

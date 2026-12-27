@@ -26,7 +26,7 @@ void requireAreas(ControlHost host) {
 }
 
 /// How many lines the field in slot `s` shows of a text with `lines` lines.
-@inline @realtime i64 areaLinesOf(NodeStorage st, i64 s, i64 lines) {
+@inline @ui i64 areaLinesOf(NodeStorage st, i64 s, i64 lines) {
 	return Math.clamp(lines, i64(st.minVals[s]), i64(st.maxVals[s]));
 }
 

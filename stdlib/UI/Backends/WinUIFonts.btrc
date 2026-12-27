@@ -4,7 +4,6 @@
 import Library.Interop.Windows.WideString;
 import Library.System.{Path, Process};
 import Library.UI.Backends.{Win32Constants, Win32Fonts, Win32Text};
-import Library.UI.Services.AppFonts;
 import Library.UI.Win32.RawDirectWrite;
 
 /// What WinUI finds a family with a weight by.
@@ -29,7 +28,7 @@ class WinUIFonts {
 				return each.source;
 			}
 		}
-		string? path = self.fonts.isBrought(family) ? fileWith(family, weight) : null;
+		string? path = self.fonts.isBrought(family) ? fileWith(self.fonts.broughtPaths, family, weight) : null;
 		string source = path == null ? family : f"ms-appx:///{Path.relativeTo(path, Path.parent(Process.executablePath())).replace("\\", "/")}#{family}";
 		self.known.push(FontSource(family, weight, source));
 		return source;
@@ -37,10 +36,10 @@ class WinUIFonts {
 }
 
 /// The app's file that has `family` in the weight that is nearest to `weight`. WinUI takes one file for a font, and a family can have several.
-string? fileWith(string family, i32 weight) {
+string? fileWith(Vector<string> paths, string family, i32 weight) {
 	string? nearest = null;
 	i32 least = 0;
-	for path in appFontPaths() {
+	for path in paths {
 		FontCollection? fonts = collectionOf([path]);
 		if (fonts != null && hasFamily(fonts, family)) {
 			i32 off = Math.abs(nearestWeight(fonts, family, weight) - weight);

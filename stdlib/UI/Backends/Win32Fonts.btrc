@@ -9,17 +9,20 @@ const GUID IID_IDWriteFactory5 = GUID(0x958db99a, 0xbe2a, 0x4f09, [0xaf, 0x7d, 0
 
 /// The fonts that the app brings. Their files are read the first time that somebody asks for a family which Windows hasn't got.
 class BroughtFonts {
+	const Vector<string> paths;
 	private bool areRead = false;
 	/// Null until then, and when the app brings none.
 	private FontCollection? fonts = null;
 
-	BroughtFonts() {}
+	BroughtFonts() {
+		self.paths = appFontPaths();
+	}
 
 	/// All of them, when one is of `family`.
 	FontCollection? having(string family) {
 		if (!self.areRead) {
 			self.areRead = true;
-			self.fonts = collectionOf(appFontPaths());
+			self.fonts = collectionOf(self.paths);
 		}
 		FontCollection? fonts = self.fonts;
 		return fonts != null && hasFamily(fonts, family) ? fonts : null;

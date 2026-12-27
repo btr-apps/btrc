@@ -35,6 +35,7 @@ const f64 NANOS_IN_A_SECOND = 1000000000.0;
 public class QtBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 	const QtWindow window;
 	private const Qt qt;
+	private const QtSupport support;
 	private const QtColors colors;
 	private const QtFonts fonts;
 	private const QtTextMeasurer labelTexts;
@@ -61,13 +62,14 @@ public class QtBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 	public bool isClosed { get; private set; } = false;
 
 	/// Opens a window whose content is `width` by `height` points large.
-	QtBackend(Qt qt, string title, f64 width, f64 height, ThemeMode theme) {
-		QtColors colors = QtColors(qt, theme);
+	QtBackend(Qt qt, QtSupport support, string title, f64 width, f64 height, ThemeMode theme) {
+		QtColors colors = QtColors(qt, theme, support);
 		QtFonts fonts = QtFonts(qt);
 		QtTextMeasurer texts = QtTextMeasurer(fonts);
 		QtWindow window = QtWindow(qt, title, width, height);
 		self.window = window;
 		self.qt = qt;
+		self.support = support;
 		self.colors = colors;
 		self.fonts = fonts;
 		self.labelTexts = texts;
@@ -174,7 +176,7 @@ public class QtBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		if (session == null) {
 			return;
 		}
-		ThemeMode theme = desktopTheme(self.qt);
+		ThemeMode theme = desktopTheme(self.qt, self.support);
 		if (theme != self.desktop) {
 			self.desktop = theme;
 			self.answer((live) => {
@@ -373,8 +375,8 @@ public class QtBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 	public ViewLook viewLook { get => breezeViewLook(self.barRoom); }
 
 	/// Plasma's switch for animations is the time that they take, which is 0 without them.
-	public bool reducesMotion { get => animationsAreOff(self.qt, self.window.whole); }
-	public bool hasHighContrast { get => desktopTheme(self.qt) == ThemeMode.HighContrast; }
+	public bool reducesMotion { get => animationsAreOff(self.qt, self.window.whole, self.support); }
+	public bool hasHighContrast { get => desktopTheme(self.qt, self.support) == ThemeMode.HighContrast; }
 
 	public Color colorOf(Ink ink) {
 		return self.colors.of(ink);
@@ -389,8 +391,8 @@ public class QtBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 
 	public void setThemeMode(ThemeMode mode) {
 		self.ensureOpen();
-		if (askForColors(self.qt, mode)) {
-			self.desktop = desktopTheme(self.qt);
+		if (askForColors(self.qt, mode, self.support)) {
+			self.desktop = desktopTheme(self.qt, self.support);
 		}
 		self.colors.change(mode);
 		self.dressWindow();

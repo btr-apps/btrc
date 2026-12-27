@@ -111,7 +111,7 @@ symbols = [
 types = [
 	"GObject", "GtkWidget", "GtkWindow", "GtkNative", "GtkRoot", "GtkBox", "GtkLayoutManager", "GtkScrolledWindow", "GtkAdjustment", "GtkLabel",
 	"GtkButton", "GtkToggleButton", "GtkEntry", "GtkSearchEntry", "GtkEditable", "GtkScale", "GtkRange", "GtkSwitch", "GtkExpander", "GtkStringList",
-	"GtkDropDown", "GtkProgressBar", "GtkLevelBar", "GtkImage", "GtkPicture", "GtkHeaderBar", "GtkPopover", "GtkPopoverMenu",
+	"GtkDropDown", "GtkProgressBar", "GtkLevelBar", "GtkImage", "GtkIconTheme", "GtkPicture", "GtkHeaderBar", "GtkPopover", "GtkPopoverMenu",
 	"GtkMenuButton", "GtkCssProvider", "GtkStyleProvider", "GtkEventController", "GtkAccessible", "GtkFileDialog", "GtkFileFilter",
 	"GtkSettings", "GtkSnapshot", "GtkATContext", "GdkDisplay", "GdkMonitor", "GdkSurface", "GdkFrameClock", "GdkClipboard", "GdkContentProvider",
 	"GdkPaintable", "GdkTexture", "GskRenderer", "PangoLayout", "GListModel", "GListStore", "GFile", "GMenu", "GMenuModel",

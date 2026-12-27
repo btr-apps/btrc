@@ -165,6 +165,11 @@ helper tryAlloc;
 @include("windows.h")
 helper nap;
 
+// Declarations for Windows may carry SAL annotations such as `_Out_` and `_In_opt_`, which `<sal.h>` defines.
+@emit("", types = "{text}")
+@include("sal.h", "stdbool.h", "stddef.h", "stdint.h", "time.h")
+irreducible externDeclaration;
+
 // Windows looks in its own folders and in the program's, and not in the folder that the program is started from.
 @emit("btrc__open_library__",
 	helpers = "static inline void *btrc__open_library__(const char *file__) {{\n\treturn (void *)LoadLibraryExA(file__, NULL, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);\n}}")

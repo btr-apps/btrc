@@ -93,6 +93,30 @@ public enum ControlKind : u8 { Window = 0, Viewport = 1, Grid = 2, Surface = 3, 
 /// up to the edges. A window of a desktop system has its title in its frame, whatever this says.
 public enum TitleBar : u8 { Large = 0, Small = 1, None = 2 }
 
+/// Human-readable name of `backend`.
+@noThrow public string uiBackendLabel(UIBackendKind backend) {
+	switch (backend) {
+		case UIBackendKind.AppKit:
+			return "AppKit";
+		case UIBackendKind.UIKit:
+			return "UIKit";
+		case UIBackendKind.WinUI3:
+			return "WinUI 3";
+		case UIBackendKind.Win32:
+			return "Win32";
+		case UIBackendKind.Gtk4Adw:
+			return "GTK 4 / libadwaita";
+		case UIBackendKind.Qt6:
+			return "Qt 6";
+		case UIBackendKind.AndroidView:
+			return "Android View";
+		case UIBackendKind.WebDom:
+			return "Web DOM";
+		case UIBackendKind.Drawn:
+			return "GPU SDF";
+	}
+}
+
 /// Canonical ARIA/accessibility role name for `kind`.
 @noThrow public string controlRole(ControlKind kind) {
 	switch (kind) {

@@ -3,6 +3,7 @@
 //! Windows keeps the thread that shows one until a person has answered. So each has a thread of its own, and the windows of the app go on,
 //! also when two of them ask at once.
 
+import Library.Core.Reactive.Background;
 import Library.Interop.Windows.WideString;
 import Library.UI.Backends.{Win32Constants, Win32Program};
 import Library.UI.Question;
@@ -60,15 +61,20 @@ class Win32Question {
 	bool isShown { get => self.shown != null; }
 	/// The dialog, once Windows has told of it.
 	HWND? dialog { get; private set; } = null;
+	/// Whether Windows has task dialogs in this process.
+	private const bool hasDialog;
+	/// Starts the thread of each dialog without waiting on the thread of the windows.
+	private const Background<i32> starter = Background<i32>(0);
 
 	Win32Question(HWND owner) {
 		self.owner = owner;
+		self.hasDialog = RawTaskDialogLibrary.isLoaded();
 	}
 
 	/// Shows `question` soon, and returns true at once. Return always presses a button of a task dialog, so it can't show one in which all of
 	/// them destroy something.
 	bool show(Question question) {
-		if (!RawTaskDialogLibrary.isLoaded() || question.usualPlace == null && cancelOf(question) == null) {
+		if (!self.hasDialog || question.usualPlace == null && cancelOf(question) == null) {
 			return false;
 		}
 		if (self.shown != null) {
@@ -98,20 +104,23 @@ class Win32Question {
 		string labels = string.join(order.map<string>((place) => question.answers[place].label.replace("\0", "").replace("&", "&&")), "\0");
 		AskedDialog asked = AskedDialog(name = windowText(self.owner), title = question.title, text = question.text, labels = labels, hasCancel = cancel != null, isRisky = question.usualPlace == null, canLeave = question.cancelPlace != null);
 		HWND owner = self.owner;
-		spawn(() => {
-			i32 button = 0;
-			i32 error = 0;
-			try {
-				button = asked.ask(owner);
-			} catch (PlatformError failed) {
-				error = i32(failed.code);
-			}
-			try {
-				PostMessageW(owner, WM_APP_ANSWER, u64(button), i64(error));
-			} catch (PlatformError ignored) {
-				// The window was closed meanwhile.
-			}
-		}).detach();
+		self.starter.run(() => {
+			spawn(() => {
+				i32 button = 0;
+				i32 error = 0;
+				try {
+					button = asked.ask(owner);
+				} catch (PlatformError failed) {
+					error = i32(failed.code);
+				}
+				try {
+					PostMessageW(owner, WM_APP_ANSWER, u64(button), i64(error));
+				} catch (PlatformError ignored) {
+					// The window was closed meanwhile.
+				}
+			}).detach();
+			return 0;
+		});
 	}
 
 	/// Windows says that the dialog with the number `number` is there.

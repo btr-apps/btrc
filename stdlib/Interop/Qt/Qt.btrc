@@ -146,11 +146,17 @@ public class Qt {
 	private const u64 spot;
 	/// The bytes of a text while Qt copies it. So a new text takes no new memory.
 	private MemoryRange<u8> given = MemoryRange.allocate<u8>(256);
+	/// The Qt version loaded for this process.
+	public const string version;
+	/// Whether this Qt supports font feature tags (`QFont::setFeature`, Qt 6.7+).
+	public const bool hasEqualDigits;
 	/// What `QApplication.make` wants as the arguments of the program: only its name, for the rest of its life.
 	public const u64 argumentCount;
 	public const u64 arguments;
 
-	private Qt() {
+	private Qt(string version) {
+		self.version = version;
+		self.hasEqualDigits = equalDigitsLoaded();
 		QtMemory memory = QtMemory();
 		QtLives lives = QtLives(memory);
 		u64 count = newBytes(8);
@@ -177,6 +183,11 @@ public class Qt {
 		return RawLibrary.isLoaded() && isAsNew(qVersion() || "", bound);
 	}
 
+	/// Whether this loaded Qt is at least version `bound`, without re-checking library load state.
+	public bool isAtLeast(string bound) {
+		return isAsNew(self.version, bound);
+	}
+
 	/// Gets ready for classes that were made with the version `bound` of Qt. It's an error if this computer has an older one.
 	public static Qt start(string bound) {
 		if (!RawLibrary.isLoaded()) {
@@ -186,7 +197,7 @@ public class Qt {
 		if (!isAsNew(here, bound)) {
 			throw StateError(f"this program was made with Qt {bound} and can't use Qt {here}, which this computer has");
 		}
-		Qt made = Qt();
+		Qt made = Qt(here);
 		made.receive();
 		return made;
 	}

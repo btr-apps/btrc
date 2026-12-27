@@ -251,9 +251,17 @@ public class ControlHost {
 		self.editedNode = self.editedNode == handle ? Handle() : self.editedNode;
 	}
 
-	/// Destroys `subtreeRoot` and all descendants, their bindings and their backend peers. When the
-	/// backend fails, the nodes and the other peers are gone all the same, and the first error is thrown at the end.
+	/// Destroys `subtreeRoot` and all descendants, updating focus afterwards.
 	public void destroySubtree(Handle<View> subtreeRoot) {
+		try {
+			self.removeSubtree(subtreeRoot);
+		} finally {
+			self.focus.follow(self);
+		}
+	}
+
+	/// Destroys `subtreeRoot` and all descendants without updating focus, for teardown.
+	void removeSubtree(Handle<View> subtreeRoot) {
 		Handle<View> oldParent = self.tree.parentOf(subtreeRoot);
 		if (!oldParent.isNone || self.rootNode == subtreeRoot) {
 			self.rebuilds.remember(self.tree, oldParent, subtreeRoot);
@@ -282,7 +290,6 @@ public class ControlHost {
 			self.sliders.end(h);
 			self.rootNode = self.rootNode == h ? Handle() : self.rootNode;
 		}
-		self.focus.follow(self);
 		if (failed != null) {
 			throw failed;
 		}
@@ -326,13 +333,9 @@ public class ControlHost {
 		}
 		NodeStorage st = self.tree.storage;
 		i64 cur = slotOpt;
-		i64? rootSlot = null;
-		if (!self.rootNode.isNone) {
-			i64? rs = self.tree.slotOf(self.rootNode);
-			if (rs == null) {
-				return false;
-			}
-			rootSlot = rs;
+		i64? rootSlot = self.rootNode.isNone ? null : self.tree.slotOf(self.rootNode);
+		if (!self.rootNode.isNone && rootSlot == null) {
+			return false;
 		}
 		while (cur >= 0) {
 			if ((st.flags[cur] & (NODE_FLAG_VISIBLE | NODE_FLAG_LEAVING)) != NODE_FLAG_VISIBLE) {

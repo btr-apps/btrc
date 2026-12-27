@@ -1,6 +1,5 @@
 //! RuntimeTexts: the texts of a list for the Windows Runtime, and texts that a function of it gave.
 
-import Library.Core.Text.UTF8;
 import Library.Interop.Windows.WideString;
 import Library.Interop.WindowsRuntime.{RawLentText, RawText, RuntimeObject};
 
@@ -37,7 +36,11 @@ public class RuntimeTexts implements IRuntimeItems {
 /// A text for one call of a function of the Windows Runtime, as the number that the function takes. It makes no object, and `endText` has to
 /// end it.
 public u64 madeText(string text) {
-	return text == "" ? 0 : WindowsCreateString(text, u32(UTF8.utf16Length(text)));
+	if (text == "") {
+		return 0;
+	}
+	MemoryRange<u16> wide = utf8ToWideNullTerminated(text);
+	return WindowsCreateString(wide, u32(wide.length - 1));
 }
 
 /// Ends a text that `madeText` made, once the function has it.
@@ -74,9 +77,5 @@ public MemoryRange<u16> givenUnits(u64 address) {
 /// Gives `use` a text of these units for one call of a function, as the number that the function takes.
 public void withUnits(const MemoryRange<u16> units, Function<void(u64)> use) {
 	HString? text = units.isEmpty ? null : WindowsCreateString(units);
-	try {
-		use(text == null ? 0 : text.rawAddress());
-	} finally {
-		text?.close();
-	}
+	use(text == null ? 0 : text.rawAddress());
 }

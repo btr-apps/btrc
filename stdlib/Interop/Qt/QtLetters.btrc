@@ -8,9 +8,14 @@ const u32 EQUAL_DIGITS = 0x746E756D;
 const i64 ROLE_SLOT = 15;
 const u64 HEADING = 0x414;
 
+/// Whether this Qt library provides `QFont::setFeature`.
+bool equalDigitsLoaded() {
+	return RawFontsLibrary.isLoaded();
+}
+
 /// Has the font of C++ at `font` show all digits equally wide. A Qt before 6.7 can't, and shows them as the font has them.
 public void useEqualDigits(QtValue font) {
-	if (RawFontsLibrary.isLoaded()) {
+	if (font.qt.hasEqualDigits) {
 		QFont_setFeature(font.address, EQUAL_DIGITS, 1);
 		font.qt.settle();
 	}

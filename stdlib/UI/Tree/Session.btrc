@@ -877,7 +877,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		try {
 			Handle<View> rootH = self.host.root;
 			if (self.host.tree.isValid(rootH)) {
-				self.host.destroySubtree(rootH);
+				self.host.removeSubtree(rootH);
 			}
 		} catch (IError ignored) {}
 		try {

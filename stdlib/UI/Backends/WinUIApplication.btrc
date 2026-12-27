@@ -204,6 +204,9 @@ public class WinUIApplication implements IUIApplication {
 				case WM_APP_LEFT:
 					self.closeLeft();
 					return 0;
+				case WM_APP_ANSWERED:
+					self.answerQuestion(first, second);
+					return 0;
 				case WM_APP_ASK:
 					self.given.takeWork();
 					return 0;
@@ -269,6 +272,15 @@ public class WinUIApplication implements IUIApplication {
 		for place in self.places {
 			if (place.number == number) {
 				place.backend.showFrame();
+				return;
+			}
+		}
+	}
+
+	private void answerQuestion(u64 number, i64 place) {
+		for item in self.places {
+			if (item.number == number) {
+				item.backend.takeQuestionAnswer(place);
 				return;
 			}
 		}

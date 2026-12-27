@@ -27,6 +27,8 @@ import Library.UI.WinUI.Classes;
 
 const u64 BOX_BITS = PROP_BIT_BACKGROUND | PROP_BIT_BORDER_COLOR | PROP_BIT_BORDER_WIDTH | PROP_BIT_CORNER_RADIUS | PROP_BIT_MATERIAL | PROP_BIT_CHILDREN | PROP_BIT_TITLE;
 const u64 PICTURE_BITS = PROP_BIT_IMAGE | PROP_BIT_ICON | PROP_BIT_FOREGROUND | PROP_BIT_BACKGROUND;
+/// Posted to the hidden bell window so a dialog's answer runs on the next turn of the UI loop.
+const u32 WM_APP_ANSWERED = 0x8014;
 
 /// The views of one window of WinUI.
 public class WinUIBackend implements IUIBackend, IUIQuestions, IUIMenuButtons, IUITextEditing, IUITypedSteps, IFrameCapture {
@@ -47,6 +49,8 @@ public class WinUIBackend implements IUIBackend, IUIQuestions, IUIMenuButtons, I
 	private const WinUIPictures pictures;
 	private const WinUIInput input = WinUIInput();
 	private const Win32Frames frames;
+	private const HWND bell;
+	private const u64 number;
 	/// Who gets what a person does in the window.
 	@weak UISession? session = null;
 	ViewTree? tree { get; private set; } = null;
@@ -90,6 +94,8 @@ public class WinUIBackend implements IUIBackend, IUIQuestions, IUIMenuButtons, I
 		self.scrolling = WinUIScrolling(peers);
 		self.pictures = WinUIPictures(views, program, texts, colors);
 		self.scale = window.scale;
+		self.bell = bell;
+		self.number = number;
 		self.frames = Win32Frames(bell, number, window.refreshRate || RATE_WITHOUT_DISPLAY);
 		self.showTheme(theme);
 		window.onChanged = (isResized) => @weak(self)?.takeChange(isResized);
@@ -951,6 +957,16 @@ public class WinUIBackend implements IUIBackend, IUIQuestions, IUIMenuButtons, I
 
 	@noThrow public void closeQuestion() {
 		self.question.close();
+	}
+
+	/// Posts `place` to the hidden window so the dialog's answer runs after WinUI finishes closing it.
+	void postQuestionAnswer(i64 place) {
+		PostMessageW(self.bell, WM_APP_ANSWERED, self.number, place);
+	}
+
+	/// Delivers the posted answer of a closed dialog.
+	void takeQuestionAnswer(i64 place) {
+		self.question.answer(place);
 	}
 
 	/// Gives the keys to the control that the session has them for, once nothing is over it any more.

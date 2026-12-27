@@ -11,19 +11,21 @@ class GtkIcons {
 	/// Whether GTK knows the folder with the catalog's drawings.
 	private static bool hasDrawings = false;
 
+	/// Writes the fallback catalog drawings once and registers their folder on the display's icon theme.
+	static void prepare() {
+		if (!GtkIcons.hasDrawings) {
+			GtkIcons.hasDrawings = true;
+			GtkObject theme = need(gtk_icon_theme_get_for_display(Gtk.display()), "gtk_icon_theme_get_for_display");
+			gtk_icon_theme_add_search_path(theme, GtkIcons.drawAll());
+		}
+	}
+
 	/// The name that GTK shows `icon` by, in the drawing of one color that GNOME's apps use.
 	static string nameOf(IconKind icon) {
 		string name = iconFreedesktop(icon);
 		string symbol = name.endsWith("-symbolic") ? name : f"{name}-symbolic";
 		GtkObject theme = need(gtk_icon_theme_get_for_display(Gtk.display()), "gtk_icon_theme_get_for_display");
-		if (gtk_icon_theme_has_icon(theme, symbol) != 0) {
-			return symbol;
-		}
-		if (!GtkIcons.hasDrawings) {
-			GtkIcons.hasDrawings = true;
-			gtk_icon_theme_add_search_path(theme, GtkIcons.drawAll());
-		}
-		return GtkIcons.drawnName(icon);
+		return gtk_icon_theme_has_icon(theme, symbol) != 0 ? symbol : GtkIcons.drawnName(icon);
 	}
 
 	/// Other than any theme's names, so that a file here is never taken in place of a theme's.

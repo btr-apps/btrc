@@ -261,6 +261,9 @@ class SystemFonts {
 		return !hasFamily(self.known, family) && self.brought.having(family) != null;
 	}
 
+	/// The font files that the app brings.
+	Vector<string> broughtPaths { get => self.brought.paths; }
+
 	SystemFont symbolsOf(f64 size) {
 		for font in self.symbolFonts {
 			if (font.size == size) {
@@ -552,10 +555,12 @@ class ControlFonts {
 	}
 
 	/// Lets go of the fonts. No control may still have one.
-	void clear() {
+	@noThrow void clear() {
 		for known in self.made {
 			deleteFont(known.font);
 		}
-		self.made.clear();
+		try {
+			self.made.clear();
+		} catch (IError ignored) {}
 	}
 }

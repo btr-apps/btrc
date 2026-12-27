@@ -217,14 +217,15 @@ class Limits(unittest.TestCase):
                     systems.setdefault(entry["module"], set()).update(entry.get("os", everywhere))
             for file in path.parent.rglob("*.btrc"):
                 # What a build or a check has left there isn't part of the library.
-                if "build" not in file.relative_to(STDLIB).parts and next(folder for folder in file.parents if (folder / "btrc.toml").exists()) == path.parent:
+                if "build" not in file.relative_to(path.parent).parts and next(folder for folder in file.parents if (folder / "btrc.toml").exists()) == path.parent:
                     files[file] = ".".join((package["package"]["name"], *file.relative_to(path.parent).with_suffix("").parts))
         imports = {file: [f"{path}.{name.strip()}".rstrip(".") for path, names in
                           re.findall(r"^import ([\w.]+?)(?:\.\{([^}]*)\})?;", file.read_text(), re.MULTILINE) for name in names.split(",")]
                    for file in files}
         own = {file for file in files if STDLIB not in file.parents
                or next(folder for folder in file.parents if (folder / "btrc.toml").exists()) == STDLIB / "UI"}
-        systems |= {name: listed.get(file, everywhere) for file, name in files.items()}
+        for file, name in files.items():
+            systems.setdefault(name, set()).update(listed.get(file, everywhere))
         for _ in range(5):  # a module below, such as the classes of WinUI, needs no list: it is where all that it imports is
             systems |= {files[file]: systems[files[file]].intersection(*(systems.get(name, everywhere) for name in imports[file]))
                         for file in files.keys() - own}
