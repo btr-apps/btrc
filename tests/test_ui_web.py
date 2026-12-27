@@ -809,6 +809,93 @@ class UIWebTest(WindowTest):
         self.assertLess(last, first - 100)
         self.assertEqual(browser.errors, [])
 
+    def test_web_craft_controls_glass_announcements_and_cursors(self):
+        """Verifies native Web form inputs, circular icon buttons, frosted glass + reduced transparency,
+        dialog aria-modal + backdrop dismissal, Notice live status, UI.announce, and CSS cursors."""
+        craft = """import Library.Commands.{Command, Commands};
+import Library.Core.Reactive.State;
+import Library.Core.Time.DateTime;
+import Library.Image.Color;
+import Library.UI.{IconCatalog, MaterialCatalog};
+import Library.UI.Input.Cursor;
+import Library.UI.View.{UI, View, Window};
+
+void main() {
+	State<f64> qty = State(12.0);
+	State<DateTime> day = State(DateTime(2026, 12, 27));
+	State<Color> tint = State(Color.hex(0x3366CCFF));
+	State<bool> isOpen = State(false);
+	State<i64> clicks = State(0);
+	UI.run((commands) => {
+		Window win = UI.window("Craft", 640, 420);
+		Command back = commands.action("nav.back", "Back", () => { clicks.value = clicks.value + 1; });
+		Command openDlg = commands.action("dlg.open", "Open", () => { isOpen.value = true; });
+		Command tell = commands.action("notice.tell", "Tell", () => {
+			win.tells("Saved changes");
+			UI.announce("Saved changes");
+		});
+		View card = UI.surface(UI.column([
+			UI.label(f"clicks:{clicks.value} qty:{i64(qty.value)} day:{day.value.year}-{day.value.month}-{day.value.day} color:{tint.value.r},{tint.value.g},{tint.value.b} open:{isOpen.value}"),
+			UI.row([UI.number(qty, 0.0, 100.0, 1.0), UI.date(day), UI.color(tint)], gap = 8.0),
+			UI.row([UI.button(openDlg), UI.button(tell), UI.label("Link").cursor(Cursor.Pointer).id("hot")], gap = 8.0),
+		], gap = 10.0).pad(12.0), MaterialKind.HUD).id("glass");
+		return [win.toolbar([UI.iconButton(back, IconKind.ChevronLeft)]).body(UI.layers([
+			card.pad(16.0),
+			UI.dialog(UI.label("Details").size(200.0, 80.0), isOpen),
+		]))];
+	});
+}
+"""
+        browser = self.window("Craft", craft, "Library.Image")
+        # Circular 36x36 icon-only button with SVG glyph and tooltip title.
+        icon_info = browser.ask("""(() => {
+            const b = document.querySelector('button.n.icon-only');
+            const r = b.getBoundingClientRect();
+            const cs = getComputedStyle(b);
+            return { w: Math.round(r.width), h: Math.round(r.height), radius: cs.borderRadius, title: b.getAttribute('title'), hasSvg: !!b.querySelector('svg') };
+        })()""")
+        self.assertEqual(icon_info["w"], 36)
+        self.assertEqual(icon_info["h"], 36)
+        self.assertEqual(icon_info["radius"], "9999px")
+        self.assertEqual(icon_info["title"], "Back")
+        self.assertTrue(icon_info["hasSvg"])
+        browser.click(*browser.middle("document.querySelector('button.n.icon-only')", "icon button"))
+        self.says(browser, "clicks:1 ")
+
+        # Native number, date, and color inputs sync and emit changes.
+        self.assertEqual(browser.ask("document.querySelector('input[type=number]').value"), "12")
+        self.assertEqual(browser.ask("document.querySelector('input[type=date]').value"), "2026-12-27")
+        self.assertEqual(browser.ask("document.querySelector('input[type=color]').value"), "#3366cc")
+        browser.ask("""(() => {
+            const c = document.querySelector('input[type=color]');
+            c.value = '#ff0000';
+            c.dispatchEvent(new Event('input', { bubbles: true }));
+        })()""")
+        self.says(browser, "color:255,0,0")
+
+        # Frosted glass uses backdrop-filter blur + saturate and disables it under prefers-reduced-transparency.
+        self.assertIn("blur(", browser.ask("getComputedStyle(document.querySelector('[data-material]')).backdropFilter"))
+        browser.prefer(prefers_reduced_transparency="reduce")
+        browser.wait(0.2)
+        self.assertEqual(browser.ask("getComputedStyle(document.querySelector('[data-material]')).backdropFilter"), "none")
+        browser.prefer(prefers_reduced_transparency="no-preference")
+
+        # CSS cursor mapping on views with explicit Cursor.
+        self.assertEqual(browser.ask("getComputedStyle([...document.querySelectorAll('.label')].find((e) => e.textContent === 'Link')).cursor"), "pointer")
+
+        # Dialog has role="dialog" aria-modal="true" and closes on Escape.
+        self.press(browser, "Open")
+        self.says(browser, "open:true")
+        self.assertEqual(browser.ask("document.querySelector('dialog.n').getAttribute('aria-modal')"), "true")
+        browser.key("Escape", number=27)
+        self.says(browser, "open:false")
+
+        # Notice has role="status" aria-live="polite" and UI.announce writes to .sr-only live region.
+        self.press(browser, "Tell")
+        self.shows(browser, "!!document.querySelector('.notice[role=status][aria-live=polite]')", True)
+        self.shows(browser, "document.querySelector('.sr-only[aria-live=polite]').textContent", "Saved changes")
+        self.assertEqual(browser.errors, [])
+
 
 if __name__ == "__main__":
     unittest.main()

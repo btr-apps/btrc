@@ -95,7 +95,7 @@ Piece pieceAt(ViewTree tree, Handle<View> node, i64 at, Piece? given = null) {
 		case ControlKind.Dialog:
 			return Piece.Dialog;
 		case ControlKind.Notice:
-			return Piece.Popover;
+			return Piece.Message;
 		case ControlKind.Button, ControlKind.Disclosure:
 			return Piece.Button;
 		case ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField, ControlKind.TextArea, ControlKind.NumberField, ControlKind.DateField:
@@ -187,6 +187,13 @@ Rect placeWhileEndless(Piece piece, Size size, Appearance appearance, Part part)
 	return Rect((size.width - wide) / 2.0, (size.height - room.height) / 2.0, wide, room.height);
 }
 
+/// Where the color swatch sits inside a `ColorField` of `size`, capped so tall themes still leave room for hex text.
+Rect colorSwatchRect(Size size) {
+	f64 swatch = Math.min(20.0, Math.max(12.0, size.height - 8.0));
+	f64 pad = Math.min(8.0, Math.max(4.0, (size.height - swatch) / 2.0));
+	return Rect(pad, (size.height - swatch) / 2.0, swatch, swatch);
+}
+
 /// The same for a person who reads from the left.
 Rect placeFromStart(ViewTree tree, Handle<View> node, i64 at, Size size, Appearance appearance, Part part) {
 	f64 middle = size.height / 2.0;
@@ -209,8 +216,7 @@ Rect placeFromStart(ViewTree tree, Handle<View> node, i64 at, Size size, Appeara
 			if (at == 0) {
 				return Rect(0.0, 0.0, size.width, size.height);
 			}
-			f64 swatch = Math.max(8.0, size.height - 8.0);
-			return Rect(4.0, (size.height - swatch) / 2.0, swatch, swatch);
+			return colorSwatchRect(size);
 		case ControlKind.RangeSlider:
 			f64 high = appearance.room(Piece.SliderTrack, part).height;
 			Room thumb = appearance.room(Piece.SliderThumb, part);

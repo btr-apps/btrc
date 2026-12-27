@@ -707,7 +707,7 @@ public class Cupertino extends DrawnTheme {
 	}
 
 	private Corners controlCorner(Part part) {
-		bool isCapsule = part.isTouched || part.height >= 28.0;
+		bool isCapsule = part.isTouched || part.hasOnlyIcon || part.height >= 28.0;
 		return Corners.all(isCapsule ? part.height / 2.0 : part.scale == Scale.Small ? 5.0 : 6.0, 1.0);
 	}
 

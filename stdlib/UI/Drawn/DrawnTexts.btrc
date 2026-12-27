@@ -45,6 +45,7 @@ class DrawnTexts implements ITextMeasurer {
 		part.isTouched = self.isTouched;
 		part.role = tree.isDestructive(control) ? Role.Danger : Role.Plain;
 		part.isBusy = showsWork(tree, control);
+		part.hasOnlyIcon = tree.kindOf(control) == ControlKind.Button && tree.iconOf(control) != IconKind.None && tree.titleOf(control).isEmpty && tree.textOf(control).isEmpty;
 		return part;
 	}
 
@@ -69,7 +70,11 @@ class DrawnTexts implements ITextMeasurer {
 			case ControlKind.NumberField:
 				return Size(140.0, self.appearance.room(Piece.Field, part).height);
 			case ControlKind.ColorField:
-				return Size(96.0, self.appearance.room(Piece.Field, part).height);
+				Room field = self.appearance.room(Piece.Field, part);
+				Rect swatch = colorSwatchRect(Size(120.0, field.height));
+				string sample = tree.textOf(control);
+				f64 words = self.extentOf(sample.length >= 7 ? sample : "#FFFFFF", Piece.Field, font, part).width;
+				return Size(Math.max(108.0, Math.ceil(swatch.x + swatch.width + 8.0 + words + Math.max(field.padding, swatch.x))), field.height);
 			case ControlKind.SearchField:
 				Room field = self.appearance.room(Piece.SearchField, part);
 				return Size(FIELD_WIDTH + self.appearance.glyph(Piece.SearchField, IconKind.Search, part).size + field.gap, field.height);

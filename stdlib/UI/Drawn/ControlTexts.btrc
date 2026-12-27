@@ -109,8 +109,9 @@ Vector<ControlText> textsOf(ViewTree tree, Handle<View> node, Appearance appeara
 			TextAlign align = textAlignOf(tree, node, isBoxed(appearance, field, part)) || TextAlign.Start;
 			return [ControlText(typed.isEmpty ? tree.placeholderOf(node) : typed, inside, styleOf(appearance, field, font, part, scale), align, 0, typed.isEmpty)];
 		case ControlKind.ColorField:
-			f64 swatch = Math.max(8.0, size.height - 8.0);
-			Rect area = fromStart(Rect(swatch + 10.0, 0.0, Math.max(0.0, size.width - swatch - 14.0), size.height), size.width, part);
+			Rect swatch = colorSwatchRect(size);
+			f64 start = swatch.x + swatch.width + 8.0;
+			Rect area = fromStart(Rect(start, 0.0, Math.max(0.0, size.width - start - swatch.x), size.height), size.width, part);
 			return [ControlText(tree.textOf(node), area, styleOf(appearance, Piece.Field, font, part, scale))];
 		case ControlKind.Picker:
 			i64 chosen = tree.selectedIndexOf(node);

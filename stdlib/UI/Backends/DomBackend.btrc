@@ -10,6 +10,7 @@ import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
 import Library.UI.Backends.{DomControls, DomDrawing, DomFrames, DomInput, DomItems, DomJobs, DomLook, DomPeers, DomQuestion, DomStyle, DomText, DomTitle, DomWindow, UIBackend};
 import Library.UI.ControlCatalog;
+import Library.UI.Input.Cursor;
 import Library.UI.Inspection;
 import Library.UI.Items.ShownItem;
 import Library.UI.Layout.{EdgeRoom, FormLook, TextMeasurer, ViewLook};
@@ -25,7 +26,7 @@ const f64 SAME_PLACE = 0.01;
 /// A place that the browser has rounded to its pixels is less than this away from the one that it got.
 const f64 ROUNDED = 1.0;
 
-class DomBackend implements IUIBackend, IUIQuestions {
+class DomBackend implements IUIBackend, IUIQuestions, IUIAnnouncements, IUICursors {
 	private HandleMap<View, DomPeer> peers = HandleMap<View, DomPeer>();
 	const DomWindow window;
 	private const DomLook look;
@@ -121,8 +122,16 @@ class DomBackend implements IUIBackend, IUIQuestions {
 	public ITextMeasurer texts { get => self.measurer; }
 	public FormLook formLook { get => self.look.form; }
 	public ViewLook viewLook { get => self.look.view; }
-	public Person person { get => Person(moreContrast = themeOfPage() == ThemeMode.HighContrast, lessMotion = self.look.isStill, textSize = self.look.textScale); }
+	public Person person { get => Person(moreContrast = themeOfPage() == ThemeMode.HighContrast, lessMotion = self.look.isStill, lessTransparency = self.look.isOpaque, textSize = self.look.textScale); }
 	Element root { get => self.window.root; }
+
+	public void announce(string text, AnnouncementPriority priority = AnnouncementPriority.Polite) {
+		self.window.announce(text, priority);
+	}
+
+	public void setCursor(Cursor cursor) {
+		self.window.setCursor(cursor);
+	}
 
 	public Color colorOf(Ink ink) {
 		return self.look.colorOf(ink);
@@ -584,7 +593,7 @@ class DomBackend implements IUIBackend, IUIQuestions {
 		if (!peer.isCover && host.tree.coversWindow(node)) {
 			self.makeCover(node, peer);
 		}
-		if (host.handlers[node].drag != null) {
+		if (host.handlers[node].drag != null && peer.scroll == null) {
 			Element_setAttribute(peer.element, "data-touch", "none");
 		} else if (host.handlers[node].pinch != null) {
 			Element_setAttribute(peer.element, "data-touch", "pan");
@@ -863,34 +872,11 @@ class DomBackend implements IUIBackend, IUIQuestions {
 		}
 	}
 
-	/// Gives the host what a person has chosen in a switch, a picker or a segmented control. What the app doesn't take is put back.
-	void takeChoice(ControlHost host, Handle<View> node, ControlKind kind, Element target) {
+	/// Gives the host what a person has chosen in a switch, a picker, a segmented control, or a color field.
+	void takeChoice(ControlHost host, Handle<View> node, ControlKind _kind, Element target) {
 		DomPeer? peer = self.peers[node];
-		if (peer == null) {
-			return;
-		}
-		if (kind == ControlKind.Switch) {
-			bool isOn = HTMLInputElement_checked(target);
-			if (host.tree.isChecked(node) == isOn) {
-				host.withQuiet(() => {
-					host.tree.setChecked(node, !isOn);
-				});
-			}
-			host.dispatchToggle(node);
-			if (host.tree.isValid(node)) {
-				syncDomControl(host.tree, node, peer, PROP_BIT_CHECKED);
-			}
-			return;
-		}
-		if (kind != ControlKind.Picker && kind != ControlKind.SegmentedControl) {
-			return;
-		}
-		i64 chosen = kind == ControlKind.Picker ? i64(HTMLSelectElement_selectedIndex(target)) : HTMLInputElement_value(target).parseI64() || -1;
-		if (chosen >= 0) {
-			host.dispatchSelect(node, chosen);
-		}
-		if (host.tree.isValid(node)) {
-			syncDomControl(host.tree, node, peer, PROP_BIT_SELECTED_INDEX);
+		if (peer != null) {
+			takeDomChoice(host, node, peer, target);
 		}
 	}
 

@@ -159,22 +159,23 @@ public class SoMa extends DrawnTheme {
 
 	public override Look button(Part part) {
 		bool isActive = part.isHovered || part.isPressed || part.isOpen || part.isOn || part.isTarget;
+		f64 corner = part.hasOnlyIcon ? part.height / 2.0 : 8.0;
 		if (part.place == Place.Picture && (part.role == Role.Plain || part.role == Role.Quiet)) {
 			// Nobody knows what is below it there, so it has a ground at rest too.
-			return self.pressed(self.plate(part, isActive ? HOVER : RAISED, TEXT, 8.0).bordered(self.line(part, STRONG_LINE)), part);
+			return self.pressed(self.plate(part, isActive ? HOVER : RAISED, TEXT, corner).bordered(self.line(part, STRONG_LINE)), part);
 		}
 		Look look = Look();
 		switch (part.role) {
 			case Role.Main:
-				look = self.plate(part, TEXT, ON_PRIMARY, 8.0);
+				look = self.plate(part, TEXT, ON_PRIMARY, corner);
 			case Role.Danger:
-				look = Look.on(Paint.flat(part.color(DANGER_FILL)), Paint.flat(Color.white), 8.0);
+				look = Look.on(Paint.flat(part.color(DANGER_FILL)), Paint.flat(Color.white), corner);
 			case Role.Send:
-				look = Look.on(Paint.flat(part.color(!part.hasOnlyIcon ? CLAY_FOR_WORDS : isActive ? CLAY : CLAY_FILL)), Paint.flat(Color.white), 8.0);
+				look = Look.on(Paint.flat(part.color(!part.hasOnlyIcon ? CLAY_FOR_WORDS : isActive ? CLAY : CLAY_FILL)), Paint.flat(Color.white), corner);
 			case Role.Plain:
-				look = isActive ? self.plate(part, TRACK, TEXT, 8.0) : Look.bare(self.ink(part, TEXT)).round(Corners.all(8.0)).bordered(self.line(part, STRONG_LINE));
+				look = isActive ? self.plate(part, TRACK, TEXT, corner) : Look.bare(self.ink(part, TEXT)).round(Corners.all(corner)).bordered(self.line(part, STRONG_LINE));
 			case Role.Quiet:
-				look = isActive ? self.plate(part, SELECTED, TEXT, 8.0) : Look.bare(self.ink(part, SECONDARY)).round(Corners.all(8.0));
+				look = isActive ? self.plate(part, SELECTED, TEXT, corner) : Look.bare(self.ink(part, SECONDARY)).round(Corners.all(corner));
 		}
 		return self.pressed(look, part);
 	}

@@ -8,12 +8,13 @@ import Library.Geometry.Rect;
 import Library.Image.Color;
 import Library.UI.Backends.DomLook;
 import Library.UI.ControlCatalog;
+import Library.UI.Input.Cursor;
 import Library.UI.Inspection;
 import Library.UI.Layout.ViewLook;
 import Library.UI.MaterialCatalog;
 import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{TextParts, ViewTree};
+import Library.UI.Tree.{NodeExtras, TextParts, ViewTree};
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
 
@@ -91,7 +92,7 @@ string sharpOf(Ink ink) {
 /// picker. Safari has the ones of the system, so nearly all stay as they are there, and so do all of them where a person has forced the colors.
 string boxRules() {
 	string alone = f"{BUTTON_SECTION}>.row>button.n";
-	string box = ":is(button.n:not(.disclosure),select.n,input.n:is([type=text],[type=search]))";
+	string box = ":is(button.n:not(.disclosure),select.n,textarea.n,input.n:is([type=text],[type=search],[type=password],[type=number],[type=date]))";
 	string pressed = ":is(button.n:not(.disclosure),select.n)";
 	return string.join([
 		"@supports not (font:-apple-system-body){@media (forced-colors:none){",
@@ -102,7 +103,9 @@ string boxRules() {
 		// The shade lies over the background, which can also be one of the app.
 		f"@media (hover:hover)\{{pressed}:enabled:hover\{box-shadow:inset 0 0 0 100vmax color-mix(in srgb,var(--ink3) 5%,transparent)\}\}",
 		f"{pressed}:enabled:active\{box-shadow:inset 0 0 0 100vmax color-mix(in srgb,var(--ink3) 12%,transparent)\}",
-		"input.n:is([type=text],[type=search]){padding:0 8px}",
+		"input.n:is([type=text],[type=search],[type=password],[type=number],[type=date]){padding:0 8px}",
+		"textarea.n{padding:6px 8px;resize:none;line-height:1.35}",
+		"input.n[type=color]{padding:2px;border:1px solid var(--line);border-radius:6px;background:var(--ink2);cursor:pointer}",
 		// The two halves of an arrow in the color of the text. `appearance: base-select` could draw one too, but with that an arrow key opens
 		// the menu and no longer changes the value.
 		"select.n{appearance:none;-webkit-appearance:none;padding:0 26px 0 8px;background-repeat:no-repeat;background-size:5px 5px;background-position:right 14px center,right 9px center;",
@@ -154,10 +157,21 @@ string domSheet() {
 		".label.lines{display:-webkit-box;-webkit-box-orient:vertical;white-space:pre-wrap;overflow-wrap:anywhere}",
 		// The layout has given a button its room, so the padding has to be less than that of the ruler. Safari's own is more, and cut the text.
 		"button.n{padding:0 6px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;touch-action:manipulation}",
-		"button.n.icon-only{padding:0;border-radius:9999px;display:inline-flex;align-items:center;justify-content:center}",
 		"button.n svg{width:1.2em;height:1.2em;vertical-align:-.25em}",
 		"button.n.both svg{margin-inline-end:.4em}",
 		boxRules(),
+		"button.n.icon-only{padding:0;border-radius:9999px;display:inline-flex;align-items:center;justify-content:center;transition:background-color .12s,border-color .12s}",
+		"@media (forced-colors:none){button.n.icon-only{border:1px solid var(--ink7);background-color:color-mix(in srgb,var(--ink3) 5%,var(--ink1));color:var(--ink3)}}",
+		"@media (forced-colors:none) and (hover:hover){button.n.icon-only:enabled:hover{background-color:color-mix(in srgb,var(--ink3) 11%,var(--ink1))}}",
+		"@media (forced-colors:none){button.n.icon-only:enabled:active{background-color:color-mix(in srgb,var(--ink3) 18%,var(--ink1))}}",
+		"button.n.icon-only:focus-visible{outline:2px solid var(--ink5);outline-offset:2px}",
+		"button.n.icon-only svg{width:16px;height:16px;vertical-align:middle}",
+		".n[data-invalid]{border-color:var(--ink8)!important;outline:1.5px solid var(--ink8);outline-offset:-1.5px}",
+		".toolbar{border-bottom:1px solid var(--ink7);overflow:hidden}",
+		".notice{border-radius:12px;border:1px solid var(--ink7);background:color-mix(in srgb,var(--ink1) 92%,transparent);-webkit-backdrop-filter:blur(18px) saturate(180%);backdrop-filter:blur(18px) saturate(180%);box-shadow:0 8px 28px #0004;transition:opacity .18s,translate .18s}",
+		".sr-only{position:fixed;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0}",
+		cursorRules(),
+		"@media (prefers-reduced-transparency:reduce){.n[data-material],.notice{-webkit-backdrop-filter:none!important;backdrop-filter:none!important;background-color:var(--ink1)!important}}",
 		"button.n.danger:enabled{color:var(--ink8)}",
 		"button.disclosure{padding:0;border:0;background:none;color:var(--ink4);overflow:visible}",
 		".disclosure::before{content:'';display:block;width:.4em;height:.4em;margin:auto;border:solid;border-width:1.5px 1.5px 0 0;rotate:45deg;transition:rotate .15s}",
@@ -195,7 +209,7 @@ string domSheet() {
 		// Safari has a switch of its own since 17.4, and no older one can show this page.
 		"@supports not (font:-apple-system-body){input.switch,.ruler input.switch{width:40px;height:22px}input.switch{appearance:none;-webkit-appearance:none;max-width:40px;border-radius:11px;background:color-mix(in srgb,currentColor 25%,transparent);transition:background .15s}input.switch::before{content:'';position:absolute;left:2px;top:2px;width:18px;height:18px;border-radius:9px;background:#fff;box-shadow:0 1px 2px #0005;transition:translate .15s}input.switch:checked{background:var(--ink5)}input.switch:checked::before{translate:18px}input.switch:disabled{opacity:.5}}",
 		"@media (forced-colors:active){input.switch,.segments label{border:1px solid ButtonText}input.switch::before{left:1px;top:1px;background:ButtonText}input.switch:checked,.segments label:has(:checked){background:Highlight;forced-color-adjust:none;color:HighlightText}}",
-		"@media (prefers-reduced-motion:reduce){input.switch,input.switch::before,.n.sheet,.disclosure::before{transition:none}}",
+		"@media (prefers-reduced-motion:reduce){input.switch,input.switch::before,.n.sheet,.disclosure::before,.notice,button.n.icon-only{transition:none}}",
 		".menu{position:fixed;inset:auto;margin:0;padding:4px;border:1px solid color-mix(in srgb,CanvasText 20%,transparent);border-radius:8px;background:var(--ink1);color:var(--ink3);box-shadow:0 8px 28px #0005;max-height:90vh;overflow:auto}",
 		".menu button{display:flex;width:100%;gap:6px;border:0;border-radius:4px;padding:4px 10px;background:none;color:inherit;font:inherit;text-align:start}",
 		".menu button:is(:hover,:focus):enabled{background:var(--mark);color:var(--markText);outline:none}",
@@ -212,15 +226,18 @@ string domSheet() {
 		".ruler .n{width:max-content;height:auto}",
 		".ruler button.n.disclosure{min-width:0;min-height:0;padding:0;width:auto;height:1.5rem}",
 		".ruler button.n{min-width:4rem;padding-inline:.875rem}",
-		".ruler :is(button.n,select.n,input[type=text],input[type=search],.segments){min-height:1.75rem}",
-		".ruler :is(input[type=text],input[type=search]){width:11.25rem}",
+		".ruler button.n.icon-only{min-width:36px;width:36px;height:36px;min-height:36px;padding:0}",
+		".ruler :is(button.n,select.n,input[type=text],input[type=search],input[type=password],input[type=number],input[type=date],input[type=color],.segments){min-height:1.75rem}",
+		".ruler :is(input[type=text],input[type=search],input[type=password],textarea.n){width:11.25rem}",
+		".ruler :is(input[type=number],input[type=date]){width:8.75rem}",
+		".ruler input[type=color]{width:4rem}",
 		".ruler :is(input[type=range],progress,meter){width:8.75rem}",
-		"@media (pointer:coarse){.ruler :is(button.n,select.n,input.n:not([type=checkbox]),.segments){min-height:2.75rem}}",
+		"@media (pointer:coarse){.ruler :is(button.n,select.n,input.n:not([type=checkbox]),.segments){min-height:2.75rem}.ruler button.n.icon-only{min-width:44px;width:44px;height:44px;min-height:44px}}",
 	], "");
 }
 
 /// What `styleOf` depends on.
-const u64 STYLE_BITS = PROP_BIT_BACKGROUND | PROP_BIT_FOREGROUND | PROP_BIT_BORDER_COLOR | PROP_BIT_BORDER_WIDTH | PROP_BIT_CORNER_RADIUS | PROP_BIT_FONT | PROP_BIT_MATERIAL | PROP_BIT_TEXT_ALIGN | PROP_BIT_Z_INDEX;
+const u64 STYLE_BITS = PROP_BIT_BACKGROUND | PROP_BIT_FOREGROUND | PROP_BIT_BORDER_COLOR | PROP_BIT_BORDER_WIDTH | PROP_BIT_CORNER_RADIUS | PROP_BIT_CURSOR | PROP_BIT_FONT | PROP_BIT_MATERIAL | PROP_BIT_TEXT_ALIGN | PROP_BIT_Z_INDEX;
 
 /// `color` as a style writes it, such as `#1A1E26D8`.
 string cssColor(Color color) {
@@ -301,10 +318,17 @@ string styleOf(ViewTree tree, Handle<View> node, ControlKind kind, ThemeMode the
 	Color? border = tree.borderColorOf(node);
 	f64 width = tree.borderWidthOf(node);
 	if (material != MaterialKind.None) {
-		style.append(f"-webkit-backdrop-filter:blur({materialBlurPx(material)}px) saturate(1.6);backdrop-filter:blur({materialBlurPx(material)}px) saturate(1.6);");
-		if (behind == null) {
-			f64 share = f64(materialTint(theme, material).a) / 2.55;
-			style.append(f"background:color-mix(in srgb,{cssInk(Ink.Elevated)} {share}%,transparent);");
+		if (look.isOpaque) {
+			if (behind == null) {
+				style.append(f"background-color:{cssInk(Ink.Elevated)};");
+			}
+		} else {
+			i64 blur = Math.max(18, materialBlurPx(material));
+			style.append(f"-webkit-backdrop-filter:blur({blur}px) saturate(180%);backdrop-filter:blur({blur}px) saturate(180%);");
+			if (behind == null) {
+				f64 share = f64(materialTint(theme, material).a) / 2.55;
+				style.append(f"background:color-mix(in srgb,{cssInk(Ink.Elevated)} {share}%,transparent);");
+			}
 		}
 		if (border == null) {
 			style.append(f"outline:1px solid {cssInk(Ink.Border)};outline-offset:-1px;");
@@ -323,10 +347,26 @@ string styleOf(ViewTree tree, Handle<View> node, ControlKind kind, ThemeMode the
 	if (radius > 0.0 && (material != MaterialKind.None || behind != null || border != null || kind == ControlKind.Image || kind == ControlKind.Canvas)) {
 		style.append(tree.isSheet(node) ? f"border-radius:{radius}px {radius}px 0 0;" : f"border-radius:{radius}px;");
 	}
+	Cursor? hoverCursor = cursorOf(tree, node);
+	if (hoverCursor != null) {
+		string name = cursorName(hoverCursor);
+		if (name != "default" && name != "custom") {
+			style.append(f"cursor:{name};");
+		}
+	}
 	return style.toString();
 }
 
 /// How far the lines of a text of `size` pixels are apart, which is a whole number of pixels.
 @inline @realtime f64 lineHeightOf(f64 size) {
 	return Math.ceil(size * 1.3);
+}
+
+/// CSS cursor rules mapped from `main[data-cursor=...]` for `IUICursors`.
+string cursorRules() {
+	StringBuilder rules = StringBuilder();
+	for name in ["pointer", "text", "crosshair", "move", "grab", "grabbing", "ew-resize", "ns-resize", "nwse-resize", "nesw-resize", "not-allowed", "wait"] {
+		rules.append(f"main[data-cursor='{name}']\{cursor:{name}\}");
+	}
+	return rules.toString();
 }

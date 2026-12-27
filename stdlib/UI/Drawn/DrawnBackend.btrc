@@ -9,7 +9,7 @@ import Library.Image.{Color, Image};
 import Library.UI.{ControlCatalog, FrameBuffer, Inspection, Person, Theme, ThemeCatalog};
 import Library.UI.Backends.{DrawnWindow, UIBackend};
 import Library.UI.Drawn.{ControlState, DrawnControls, DrawnField, DrawnKeys, DrawnMenu, DrawnObjects, DrawnScreen, DrawnScreens, DrawnScroll, DrawnTexts, DrawnThumbs, DrawnTyping};
-import Library.UI.Input.{HeldKeys, Keymap, Pointer, TextSpan};
+import Library.UI.Input.{Cursor, HeldKeys, Keymap, Pointer, TextSpan};
 import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
 import Library.UI.Painter.SoftwarePainter;
 import Library.UI.Services.Clipboard;
@@ -40,7 +40,7 @@ struct NodeCommands {
 /// the session. A test does the same with `session.dispatchEvent` or with `pointerDown`, `pointerMove`, `pointerUp`, `menuAsked`, `keyDown` and
 /// `scroll`, and calls `advance` for each frame. A key that isn't for anything becomes a text, as the keyboard and the input methods of the system
 /// make it, and that goes to `typed`, or to `compose` as long as the input method isn't done.
-public class DrawnBackend implements IUIBackend, IUIDrawnControls, IUIDrawnContent, IUITextEditing, IUITypedSteps, IUIMenuButtons, IFrameCapture {
+public class DrawnBackend implements IUIBackend, IUIDrawnControls, IUIDrawnContent, IUITextEditing, IUITypedSteps, IUIMenuButtons, IFrameCapture, IUICursors, IUIAnnouncements {
 	private DrawnTheme theme;
 	private ThemeMode mode;
 	private Appearance appearance;
@@ -90,6 +90,10 @@ public class DrawnBackend implements IUIBackend, IUIDrawnControls, IUIDrawnConte
 	private const DrawnTyping typing;
 	/// Called when the window needs a frame.
 	public @noThrow @ui Function<void()>? onFrameAsked = null;
+	/// Active pointer cursor requested by the session.
+	public Cursor activeCursor { get; private set; } = Cursor.Default;
+	/// Live announcements sent through this backend.
+	public const Vector<string> announcements = [];
 
 	/// An app gives all its windows the same `letters`, since those keep the fonts. A window of a real system also names the backend of that
 	/// `system`: without it, a person who wants more contrast gets the theme's colors for that, and not their own.
@@ -144,6 +148,18 @@ public class DrawnBackend implements IUIBackend, IUIDrawnControls, IUIDrawnConte
 
 	public Color colorOf(Ink ink) {
 		return self.theme.colorOf(ink, self.mode) || themeColor(self.mode, ink);
+	}
+
+	public void setCursor(Cursor cursor) {
+		self.activeCursor = cursor;
+		(self.system as IUICursors?)?.setCursor(cursor);
+	}
+
+	public void announce(string text, AnnouncementPriority priority = AnnouncementPriority.Polite) {
+		if (!text.isEmpty) {
+			self.announcements.push(text);
+		}
+		(self.system as IUIAnnouncements?)?.announce(text, priority);
 	}
 
 	/// Another `DrawnTheme` takes the place of this one. A plain `Theme` can't draw a control, so it changes nothing here.

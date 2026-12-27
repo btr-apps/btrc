@@ -455,7 +455,7 @@ class DrawnControls {
 			state.around = menu.around;
 		}
 		state = menu != null && inMenu != null ? menu.placed(state, node) : state;
-		OwnLook own = menu != null && menu.isAroundGroups(node) ? OwnLook(isUnpainted = true) : isPictureControl(tree.kindOf(node)) && !hasBox(tree, node, given) ? OwnLook(isUnpainted = true) : ownLookOf(tree, node, given != null);
+		OwnLook own = menu != null && menu.isAroundGroups(node) ? OwnLook(isUnpainted = true) : isPictureControl(tree.kindOf(node)) && !hasBox(tree, node, given) ? OwnLook(isUnpainted = true) : ownLookOf(tree, node, given != null, size);
 		DrawnChoices? choices = isSegmented ? DrawnChoices(tree, node, self.appearance, self.setter, state, size, self.touch) : null;
 		Vector<ControlText> texts = choices != null ? choices.texts : menu != null && inMenu == Piece.MenuItem ? menu.textsOf(menu.rowOf(node), self.appearance, state, size) : textsOf(tree, node, self.appearance, isLabel ? pieceUnder(tree, node) : Piece.Window, state, size);
 		if (field != null) {
@@ -493,7 +493,7 @@ class DrawnControls {
 				place = self.placeInGroup(host, node, size, part);
 			}
 			self.parts.showPlace(drawn.firstPart + at, place, piece, part, isField && at > 0 && at != frame ? null : room);
-			OwnLook partOwn = at == 0 && piece != Piece.TabMark ? own : (tree.kindOf(node) == ControlKind.ColorField && at == 1 ? OwnLook(ground = swatchColorOf(tree, node), isPlain = true) : OwnLook());
+			OwnLook partOwn = at == 0 && piece != Piece.TabMark ? own : (tree.kindOf(node) == ControlKind.ColorField && at == 1 ? OwnLook(ground = swatchColorOf(tree, node), border = self.appearance.theme.colorOf(Ink.Border, host.themeMode) || themeColor(host.themeMode, Ink.Border), borderWidth = 1.0, corner = 4.0, isPlain = true) : OwnLook());
 			if (piece == Piece.ProgressFill && tree.kindOf(node) == ControlKind.LevelIndicator && tree.foregroundOf(node) == null) {
 				var (warnMark, critMark) = levelMarksOf(tree, node);
 				f64 share = shareOf(tree, node);
