@@ -1,0 +1,75 @@
+//! What the software device refuses because some GPU can't do it, and how a test asks for it by name.
+
+import Library.GPU.{Backend, Device, Features, Format, PipelineDesc, RenderPassDesc, Settings, SoftwareBackend};
+import Library.Testing.Expect;
+
+const u32 SAMPLED = TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_DST;
+
+void makes(GPUDevice dev, GPUTextureDesc desc) {
+	dev.createTextureWithDesc(desc).close();
+}
+
+GPUTextureDesc square(GPUFormat format, u32 usage = SAMPLED, i32 sampleCount = 1) {
+	return GPUTextureDesc(4, 4, format, usage, sampleCount = sampleCount);
+}
+
+SamplerDesc border() {
+	return SamplerDesc(addressU = GPUAddressMode.ClampToBorder);
+}
+
+@test void theSoftwareDeviceRefusesWhatSomeGpuCannotDo() {
+	GPUDevice dev = GPUDevice.createSoftware();
+	try {
+		Expect.throws(() => makes(dev, square(GPUFormat.R16Unorm)), "r16unorm");
+		Expect.throws(() => makes(dev, square(GPUFormat.D32FloatStencil8)), "depth32float-stencil8");
+		Expect.throws(() => makes(dev, square(GPUFormat.R8Unorm, SAMPLED | TEXTURE_USAGE_STORAGE)), "r8unorm");
+		Expect.throws(() => makes(dev, square(GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, 8)), "8 samples");
+		Expect.throws(() => makes(dev, square(GPUFormat.R32Uint, TEXTURE_USAGE_RENDER_TARGET, 4)), "4 samples");
+		Expect.throws(() => makes(dev, GPUTextureDesc(8193, 1, GPUFormat.RGBA8Unorm, SAMPLED)));
+		Expect.throws(() => dev.createSampler(border()).close());
+		Expect.isFalse(dev.formatSupport(GPUFormat.RGBA32Float).canFilter);
+		Expect.isFalse(dev.formatSupport(GPUFormat.D32Float).canFilter);
+		// What every GPU can do.
+		makes(dev, square(GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, 4));
+		makes(dev, square(GPUFormat.RGBA16Float, SAMPLED | TEXTURE_USAGE_STORAGE));
+		makes(dev, square(GPUFormat.D32Float, SAMPLED | TEXTURE_USAGE_RENDER_TARGET));
+		makes(dev, GPUTextureDesc(8192, 1, GPUFormat.RGBA8Unorm, SAMPLED));
+	} finally {
+		dev.close();
+	}
+}
+
+@test void aTestNamesWhatItsSoftwareDeviceCanDoBeside() {
+	GPUFeatures borders = GPUFeatures(borderColors = true);
+	GPUDevice dev = GPUDevice.createSoftware(GPULimits(maxTextureDimension2D = 16384), borders, [GPUFormat.R16Unorm, GPUFormat.R32Float]);
+	try {
+		makes(dev, square(GPUFormat.R16Unorm));
+		makes(dev, GPUTextureDesc(16384, 1, GPUFormat.RGBA8Unorm, SAMPLED));
+		dev.createSampler(border()).close();
+		Expect.isTrue(dev.formatSupport(GPUFormat.R32Float).canFilter);
+		// What it didn't name stays an error.
+		Expect.throws(() => makes(dev, square(GPUFormat.RGBA16Unorm)), "rgba16unorm");
+		Expect.isFalse(dev.features.stencilReferencePerFace);
+	} finally {
+		dev.close();
+	}
+}
+
+@test void aDeviceOfASoftwareBackendCanDoEverything() {
+	GPUDevice dev = GPUDevice.create(SoftwareBackend());
+	try {
+		makes(dev, square(GPUFormat.RGBA16Unorm));
+		makes(dev, square(GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, 8));
+		dev.createSampler(border()).close();
+		Expect.isTrue(dev.features.multisampledArrays);
+		// Its limits are its own, and not the numbers that every GPU has.
+		GPULimits every = GPULimits();
+		Expect.greaterThan(dev.limits.maxStorageBuffersPerStage, every.maxStorageBuffersPerStage);
+		Expect.greaterThan(dev.limits.maxStorageTexturesPerStage, every.maxStorageTexturesPerStage);
+		Expect.greaterThan(dev.limits.maxColorAttachmentBytesPerSample, every.maxColorAttachmentBytesPerSample);
+		Expect.greaterThan(dev.limits.maxStorageBufferBindingBytes, every.maxStorageBufferBindingBytes);
+		Expect.isTrue(dev.formatSupport(GPUFormat.D32Float).canFilter);
+	} finally {
+		dev.close();
+	}
+}

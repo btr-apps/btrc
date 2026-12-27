@@ -1,0 +1,93 @@
+//! UnixPeerWindows: who has a socket file on Windows, and who is at the other end of it.
+
+import Library.Core.Bytes.Bytes;
+import Library.Interop.Windows.{WidePath, WideString};
+import Library.Net.NetSocketBackend;
+import Library.Net.RawWinNet;
+import Library.Net.RawWinRights;
+import Library.Net.RawWinUnix;
+import Library.Net.SocketDeadline;
+
+/// The largest answer about a user or an owner has fewer bytes: the longest identifier has 68, and a record of at most 20 comes before it.
+const i64 WIN_IDENTITY_BYTES = 256;
+/// `TOKEN_USER` and `TOKEN_OWNER` begin with where the identifier is, and Windows puts it right behind the record.
+const i64 WIN_TOKEN_USER_BYTES = 16;
+const i64 WIN_TOKEN_OWNER_BYTES = 8;
+/// A security descriptor in one piece begins with a record whose second half says where the parts are, the owner first.
+const i64 WIN_DESCRIPTOR_OWNER_AT = 4;
+/// An identifier: a version, how many numbers it has, six bytes for who gave it, and its numbers of four bytes.
+const i64 WIN_SID_HEAD_BYTES = 8;
+const u8 WIN_SID_VERSION = 1;
+
+/// The owner, the administrators and the system may do everything with the file, and nobody else anything.
+const string WIN_SOCKET_FILE_RIGHTS = "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;OW)";
+
+PlatformError winUnknownUser() {
+	return PlatformError("GetTokenInformation", kind = ErrorKind.Other, detail = "Windows didn't say who the user is");
+}
+
+/// The identifier of a user or a group that begins at `start` in `bytes`. Throws if there is none.
+const MemoryRange<u8> winIdentityAt(const MemoryRange<u8> bytes, i64 start) {
+	if (start > 0 && start + WIN_SID_HEAD_BYTES <= bytes.length && bytes[start] == WIN_SID_VERSION) {
+		i64 length = WIN_SID_HEAD_BYTES + 4 * i64(bytes[start + 1]);
+		if (start + length <= bytes.length) {
+			return bytes.subrange(start, length);
+		}
+	}
+	throw winUnknownUser();
+}
+
+/// Who the process `pid` runs as. With `asOwner`, whom the files that it makes belong to: for one with the rights of an administrator that
+/// can be the group of the administrators. Throws if there is no such process, or if this program may not ask it.
+const MemoryRange<u8> winIdentityOf(u32 pid, bool asOwner = false) {
+	WinPeerHandle process = OpenProcess(u32(PROCESS_QUERY_LIMITED_INFORMATION()), 0, pid);
+	WinPeerHandle? token = OpenProcessToken(process, u32(TOKEN_QUERY()));
+	if (token == null) {
+		throw winUnknownUser();
+	}
+	MemoryRange<u8> answer = MemoryRange.allocate<u8>(WIN_IDENTITY_BYTES);
+	u32 length = GetTokenInformation(token, i32(asOwner ? TokenOwner() : TokenUser()), answer);
+	return winIdentityAt(answer.sliceTo(i64(length)), asOwner ? WIN_TOKEN_OWNER_BYTES : WIN_TOKEN_USER_BYTES);
+}
+
+/// Opens a socket file itself for `access` to its rights. Without `FILE_FLAG_OPEN_REPARSE_POINT`, Windows would look for a driver that can read it.
+WinPeerHandle openSocketFile(string path, i64 access) {
+	i64 sharing = FILE_SHARE_READ() | FILE_SHARE_WRITE() | FILE_SHARE_DELETE();
+	return CreateFileW(widePath(path), u32(access), u32(sharing), u32(OPEN_EXISTING()), u32(FILE_FLAG_OPEN_REPARSE_POINT()), null);
+}
+
+/// Lets only this program's user, the administrators and the system connect to a socket file, whatever the folder around it allows. That is
+/// what a socket file on the other systems does.
+void restrictSocketFile(string path) {
+	WinPeerHandle file = openSocketFile(path, READ_CONTROL() | WRITE_DAC());
+	WinSocketRights? rights = ConvertStringSecurityDescriptorToSecurityDescriptorW(utf8ToWideNullTerminated(WIN_SOCKET_FILE_RIGHTS), u32(SDDL_REVISION_1()), null);
+	if (rights == null) {
+		throw PlatformError("ConvertStringSecurityDescriptorToSecurityDescriptorW", path = path, kind = ErrorKind.Other, detail = "Windows gave no rights for the socket file");
+	}
+	SetKernelObjectSecurity(file, u32(DACL_SECURITY_INFORMATION() | PROTECTED_DACL_SECURITY_INFORMATION()), rights);
+}
+
+/// Whether a socket file belongs to this program's user, so that nobody else can have put it there.
+bool isOwnSocketFile(string path) {
+	MemoryRange<u8> answer = MemoryRange.allocate<u8>(WIN_IDENTITY_BYTES);
+	GetKernelObjectSecurity(openSocketFile(path, READ_CONTROL()), u32(OWNER_SECURITY_INFORMATION()), answer);
+	const MemoryRange<u8> owner = winIdentityAt(answer, i64(Bytes.readU32LE(answer, WIN_DESCRIPTOR_OWNER_AT)));
+	return owner == winIdentityOf(GetCurrentProcessId()) || owner == winIdentityOf(GetCurrentProcessId(), true);
+}
+
+/// Whether the process at the other end of `sock` runs as this program's user. Throws if this program may not ask it, which Windows allows
+/// only for the programs of the same user, or if it has ended already: by then the number can belong to another one.
+bool isOwnPeer(WinSocket sock) {
+	MemoryRange<u32> pid = MemoryRange.allocate<u32>(1);
+	WSAIoctl(sock.raw(), u32(SIO_AF_UNIX_GETPEERPID()), 0, pid.asBytes());
+	if (pid[0] == 0) {
+		throw PlatformError("WSAIoctl", kind = ErrorKind.Other, detail = "Windows didn't say which process is at the other end");
+	}
+	bool isOwn = winIdentityOf(pid[0]) == winIdentityOf(GetCurrentProcessId());
+	// A process that is still connected now had the number all the time.
+	i64 happened = i64(sock.waitFor(MemoryRange.allocate<WSAPOLLFD>(1), i16(POLLOUT()), SocketDeadline.after(0)));
+	if ((happened & (POLLHUP() | POLLERR() | POLLNVAL())) != 0) {
+		throw PlatformError("WSAIoctl", kind = ErrorKind.BrokenPipe, detail = "the other end has gone, so nobody can say any more who it was");
+	}
+	return isOwn;
+}
