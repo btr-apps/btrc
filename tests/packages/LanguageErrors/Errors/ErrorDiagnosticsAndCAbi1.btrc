@@ -1,0 +1,38 @@
+//! Errors: what throws them, what catches them, and what the compiler says about wrong programs.
+
+/// E0138: empty try, duplicate catch, shadowed catch.
+void errorDiagnosticsAndCAbi1() {
+	try { // 2: error E0138: 'try' needs at least one handler or cleanup block
+		Console.print(i64(1));
+	}
+}
+
+void errorDiagnosticsAndCAbi2() {
+	try {} catch (Error a) {} catch (Error b) {} // 28: error E0138: duplicate handler for 'Error'
+}
+
+void errorDiagnosticsAndCAbi3() {
+	try {} catch (IError a) {} catch (ArithmeticError b) {} // 29: error E0138: handler for 'ArithmeticError' is already covered by 'IError'
+}
+
+/// E0103: non-IError throw or catch.
+void errorDiagnosticsAndCAbi4() {
+	throw 42; // 8: error E0103: expected IError, found a number
+}
+
+void errorDiagnosticsAndCAbi5() {
+	try {} catch (i64 e) {} // 16: error E0103: expected IError, found i64
+}
+
+i64 f() { // 5: error E0109: 'f' returns i64, but it can reach its end without returning
+	try {
+		return 1;
+	} catch (IError e) {
+		Console.print(e.message());
+	}
+}
+
+/// E0109: missing return when catch falls through.
+void errorDiagnosticsAndCAbi6() {
+	Console.print(f());
+}

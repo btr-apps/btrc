@@ -1,6 +1,7 @@
 //! MainPosts: what other threads have for the main thread, for all queues of the program. `MainQueue` uses it.
 
-import Library.Core.Concurrency.{Atomic, BlockingQueue, Mutex};
+import Library.Core.Concurrency.{Atomic, BlockingQueue, Mutex, Thread};
+import Library.Core.Memory.Memory;
 
 /// A sender wakes the event loop while it holds the lock. The callback must return without waiting.
 class MainWake {
@@ -24,15 +25,26 @@ class MainPosts {
 	/// How many values were sent since the main thread last looked. The first of them wakes it, and that is enough.
 	private Atomic<i64> sent = Atomic<i64>(0);
 	private Mutex<MainWake> wake = Mutex<MainWake>(MainWake());
+	/// Counts what the main thread of a page with one thread would do next: values and jobs.
+	private AtomicCell<i32> news = @cell(i32(0));
 
 	MainPosts() {}
 
 	/// Says that the queue `number` has one more value.
 	@send void post(i64 number) {
 		self.numbers.push(number);
+		if (!Thread.runBeside()) {
+			self.ring();
+		}
 		if (self.sent.add(1) == 0) {
 			self.wake.lock().value.ring();
 		}
+	}
+
+	/// Ends a `wait` in a page with one thread, where the main thread has to do the jobs too.
+	@noThrow @realtime @send void ring() {
+		Memory.atomicFetchAdd(self.news, 1, i32(MemoryOrder.Relaxed));
+		Thread.wake(self.news, true);
 	}
 
 	/// Rings at once if values wait already, since those have rung for nobody.
@@ -54,9 +66,14 @@ class MainPosts {
 		return self.numbers.length;
 	}
 
-	/// Waits until a value comes, but not longer than `nanos`.
+	/// Waits until a value comes, but not longer than `nanos`. In a page with one thread a job that can be done ends it too, and there it
+	/// doesn't wait where the caller can't.
 	@send void wait(i64 nanos) {
-		self.numbers.waitForItem(nanos);
+		if (Thread.runBeside()) {
+			self.numbers.waitForItem(nanos);
+		} else if (self.numbers.length == 0) {
+			Thread.wait(self.news, Memory.atomicLoad(self.news, i32(MemoryOrder.Relaxed)), nanos);
+		}
 	}
 
 	/// The number of the queue whose value came first, or null if none waits.

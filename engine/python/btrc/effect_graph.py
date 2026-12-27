@@ -7,7 +7,7 @@ from collections.abc import Callable, Iterable
 from functools import cache
 
 from . import sharing
-from .restrictions import CLASS, CLOSED, FACTS, HAS, KEPT, OWN, SELF, STATIC, VALUE, WRITE
+from .restrictions import CLASS, CLOSED, FACTS, HAS, ITSELF, KEPT, OWN, SELF, STATIC, VALUE, WRITE
 from .restrictions import CALLED_BY_C, advice, covers, ends_later, matching_forbid, plain
 
 
@@ -26,42 +26,49 @@ def forward(path: str, made: dict):
 
 LEFT = ("", "what was left#", 0)  # the release of any object that waits for a place where objects end
 UNDER = 8  # in place of what a call has: from a method or a type to one that replaces, extends or implements it
+SAME = 64  # the same, for a method that a call of it can run
 
 
 def graph(modules: list[tuple[str, str, dict]]):
     """Each function, closure and release of the program with its summary, every call, and what finds one by a call."""
     nodes: dict[tuple, dict] = {VALUE: {}}
     rows: list[tuple] = []  # each node, with something that it calls
-    pairs: list[tuple] = []
+    pairs: list[tuple] = []  # each type and method, with one that it can be
+    ways: list[tuple] = []  # the same for what a call or a release runs
     for _, mod, summary in modules:
         for lbl, n, ctypes, info in summary["items"]:
             for label, i, one in ((lbl, n, info), *info.get("nodes", ())):
                 key = (mod, label, i, *ctypes)
                 nodes[key] = one
                 rows += [(key, row) for row in one.get("calls", ())]
-            pairs += info.get("under", ())
+            pairs += [*info.get("under", ()), *info.get("kinds", ())]
+            ways += [*info.get("under", ()), *info.get("held", ())]
 
     def known(row: list) -> tuple[tuple, bool, bool, int, int | tuple]:
         """The node that a call reaches, whether what it throws is caught, whether the code that calls it made all that
-        it gets, whether that code closes what it gives, and the class of the object that has the method, if that isn't
-        the method's own class: SELF for the object of the code itself. A generic declaration's own node stands for an
-        instance that the program has no code of, which only a generic declaration that nothing uses can call."""
+        it gets, whether that code closes what it gives, and what is known of the objects that it gets: UNDER or SAME,
+        or each place there with the object's class or the place where the code itself has it. A generic declaration's
+        own node stands for an instance that the program has no code of, which only a generic declaration that nothing
+        uses can call."""
         key = plainly(row, 1)
         if key not in nodes and key[1].endswith("'"):  # a function that is made a closure
             nodes[key] = {}
             rows.append((key, [key[0], key[1][:-1], key[2], False, 0, *key[3:]]))
         elif key not in nodes and "#" in key[1]:  # a method itself, or the instances of a class without one
             nodes[key] = {}
-            rows.append((key, [key[0], key[1].replace("#", ""), key[2], SELF, 0, *key[3:]] if "." in key[1]
+            rows.append((key, [key[0], key[1].replace("#", ""), key[2], SAME, 0, *key[3:]] if "." in key[1]
                          else [*key[:3], False, 0]))
         elif key not in nodes and key[3:] and key[:3] in nodes:
             own = nodes[key[:3]]  # but for what it does with a value of a type parameter's type, which nobody knows
             nodes[key] = {**own, "vcalls": [each for each in own.get("vcalls", ()) if each[0].endswith("'")]}
-            rows.extend((key, [*each[:5], *(each[5:] or key[3:])]) for each in own.get("calls", ()))
+            rows.extend((key, [*each[:5], *(plainly(each, 1)[3:] or key[3:]), *signs(each)])
+                        for each in own.get("calls", ()))
         return key if key in nodes else key[:3], bool(row[3] & 1), bool(row[3] & OWN), row[3] & CLOSED, (
-            row[3] & (SELF | UNDER) or len(row) > 5 and row[-1][0] == CLASS and next(sharing.keys([row[-1][1:]])))
+            row[3] & (UNDER | SAME) or (*[(ITSELF, ITSELF)] * bool(row[3] & SELF), *(
+                (int(place), int(what) if what.isdigit() else next(sharing.keys([what])))
+                for _, place, what in (each.split(CLASS, 2) for each in signs(row)))))
 
-    rows += [(known(base)[0], [*end[:3], UNDER, *end[4:]]) for base, end in pairs]
+    rows += [(known(base)[0], [*end[:3], UNDER, *end[4:]]) for base, end in ways]
     return nodes, rows, pairs, known
 
 
@@ -69,7 +76,8 @@ def called_modules(summary: dict) -> set[str]:
     """The modules of all that the code of a module calls."""
     return {row[0] for *_, info in summary["items"] for calls in (
         info.get("calls", ()), *(one.get("calls", ()) for *_, one in info.get("nodes", ())),
-        *(calls for _, calls, *_ in info.get("inner", ())), *info.get("under", ())) for row in calls}
+        *(calls for _, calls, *_ in info.get("inner", ())), *(
+            pair for name in ("under", "kinds", "held") for pair in info.get(name, ()))) for row in calls}
 
 
 def run(nodes: dict[tuple, dict], rows: list[tuple], known: Callable) -> None:
@@ -168,10 +176,15 @@ def keeps(modules: list[tuple[str, str, dict]], asked: Iterable[str], language) 
         found.get(each, 0) & mask if mask else each[:3] in others for each in calls))
 
 
+def signs(row: list) -> list[str]:
+    """What the row of a call says of the objects that it gives, after its type arguments."""
+    return [each for each in row[5:] if each[0] == CLASS] if len(row) > 5 and row[-1][0] == CLASS else []
+
+
 def plainly(row: list, token: int = 0) -> tuple:
     """The key of a type or a function, as it is, from a row of a summary, which can have a `token` before the types."""
     types = row[4 + token:]
-    return (*row[:3], *(types[:-1] if types and types[-1][0] == CLASS else types))
+    return *row[:3], *([each for each in types if each[0] != CLASS] if types and types[-1][0] == CLASS else types)
 
 
 def owners(key: tuple) -> list[tuple]:
@@ -196,8 +209,8 @@ def verify(modules: list[tuple[str, str, dict]], language) -> list[tuple[str, st
     a function (SENT) the same goes for every method that it calls and that others can call too: what the
     function writes itself is its author's word.
 
-    Where a method calls one of its own object that a class replaces, the search goes on with that class, and reaches
-    only code whose object can be of it.
+    Where a method calls one that a class replaces, of its own object or of one that it's given, the search goes on
+    with that class, and reaches only code whose object can be of it, or that gives such an object.
 
     In code of an effect with @endsLater (LATER) no object ends. What such a function lets go of counts for the code
     that calls it, and for code that calls any function value of the kind, all such values together (VALUE)."""
@@ -299,15 +312,23 @@ def verify(modules: list[tuple[str, str, dict]], language) -> list[tuple[str, st
         kin = {*sharing.reached([type], below), *sharing.reached([type], above)}
         return kin | {(*each[:3], None) for each in kin}
 
-    def fits(type: tuple | None, key: tuple, has: int | tuple) -> bool:
-        """Whether the object that some code has for a call can be one of a class, if the way on needs one."""
-        return not type or not has or has == UNDER or not family(type).isdisjoint(
-            [has, has[:3]] if has != SELF else owners(key) if key[3:] else [(*owners(key)[0], None)])
+    def back(needs: tuple | None, key: tuple, has: int | tuple, to: tuple | None = None) -> tuple | None | bool:
+        """What the way on from some code needs, if a call in it needs an object of a class at a place: the place where
+        the code has it, with that class, or None for any object, or False if the object can't be of the class."""
+        if isinstance(has, int):
+            return needs if has == SAME else None if ends(key) else needs or (ITSELF, owners(to)[-1])
+        place, type = needs or (None, None)
+        if (what := dict(has).get(place)) is None:
+            return None
+        its = [what, what[:3]] if isinstance(what, tuple) else [] if what != ITSELF else owners(key) if (
+            key[3:]) else [(*owners(key)[0], None)]
+        return False if its and family(type).isdisjoint(its) else None if isinstance(what, tuple) else (what, type)
 
     @cache
     def search(forbid: str, changed: bool = False) -> dict[tuple, dict[tuple | None, tuple]]:
-        """Every node that reaches one that breaks a restriction, with what is known there. For each class that its
-        object has to be of for that, or None for any: the place in the search, and the next node on the way."""
+        """Every node that reaches one that breaks a restriction, with what is known there. For each class that an
+        object has to be of for that, with the object's place, or None for any: the place in the search, and the next
+        node on the way."""
         states = (PLAIN, OWNED, GIVEN, SENT) if forbid in shared else (OWNED,) if forbid in FACTS else (PLAIN, LATER)
         if forbid in entry and OWNED not in states:
             states += (OWNED,)
@@ -318,15 +339,15 @@ def verify(modules: list[tuple[str, str, dict]], language) -> list[tuple[str, st
             if forbid in entry and at[1] is OWNED:
                 previous = (*previous, *references(at[0]))
             for key, caught, made, closed, has in previous if forbid[0] != WRITE or at[0][1][-1] != "#" else ():
-                if not fits(at[2], key, has) or closed and forbid == KEPT and broken(*at[:2], forbid):
+                needs = back(at[2], key, has, at[0])
+                if needs is False or closed and forbid == KEPT and broken(*at[:2], forbid):
                     continue  # C doesn't have it any more when the code returns
-                type = at[2] or owners(at[0])[-1] if has == UNDER and not ends(key) else at[2] if has == SELF else None
                 for state in states:
-                    if ({None, type}.isdisjoint(ahead.get((key, state), ())) and after(
+                    if ({None, needs}.isdisjoint(ahead.get((key, state), ())) and after(
                             state, at[0], made, forbid) == at[1] and (state is OWNED or "'" not in key[1])
                             and not (caught and forbid == err_eff)):
-                        ahead.setdefault((key, state), {})[type] = len(todo), at
-                        todo.append((key, state, type))
+                        ahead.setdefault((key, state), {})[needs] = len(todo), at
+                        todo.append((key, state, needs))
         return ahead
 
     def writes(key: tuple) -> bool:
@@ -367,9 +388,9 @@ def verify(modules: list[tuple[str, str, dict]], language) -> list[tuple[str, st
         for what, own, given, (path, lbl, n), who, me, calls in starts:
             if own != forbid or not holds(what):
                 continue
-            ways = [(place, token, (*at, type)) for key, caught, made, _, has, token in calls
+            ways = [(place, token, (*at, needs)) for key, caught, made, _, has, token in calls
                     if not (caught and forbid == err_eff) and (at := (key, after(given, key, made, forbid))) in ahead
-                    for type, (place, _) in ahead[at].items() if fits(type, me, has)]
+                    for needs, (place, _) in ahead[at].items() if back(needs, me, has) is not False]
             if not ways:
                 continue
             _, token, at = min(ways)

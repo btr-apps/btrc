@@ -1,0 +1,5 @@
+# Programs that the compiler refuses. A comment beside each mistake has its error. Of parts of the language that only a package with `native = true` can use.
+[package]
+name = "LanguageNativeErrors"
+native = true
+stdlib = ["Library.Core"]

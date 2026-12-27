@@ -1,0 +1,7 @@
+//! Functions with type parameters.
+
+import LanguageErrorsWithoutCore.Generics.ArgumentsOfTwoTypesGiveTheTypeParameterTheWiderOne.Geometry;
+
+void argumentsOfTwoTypesGiveTheTypeParameterTheWiderOne() {
+	Console.print(true);
+}

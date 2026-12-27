@@ -6,6 +6,7 @@ import Library.Core.Math.Random;
 import Library.Core.Text.UTF8;
 import Library.Crypto.Legacy;
 import Library.Net.{IPAddr, SocketAddr, TCP, TLS, TLSConfig, Transport};
+import NetTests.MessagesInMemory;
 
 /// How long one step waits for the other side, which may share a busy computer.
 const i32 PATIENCE_MS = 20000;
@@ -277,24 +278,6 @@ i64 numberIn(string digits) {
 /// This computer's own address for `port`, or for any free port.
 SocketAddr here(u16 port = 0) {
 	return SocketAddr.v4(IPv4Addr.localhost(), port);
-}
-
-MemoryRange<u8> joined(Vector<const MemoryRange<u8>> parts) {
-	ByteWriter out = ByteWriter();
-	for part in parts {
-		out.writeBytes(part);
-	}
-	return out.take();
-}
-
-/// Bytes without a pattern, and the same ones for the same `seed`.
-MemoryRange<u8> anyBytes(i64 count, u64 seed = 1) {
-	Random random = Random(seed);
-	MemoryRange<u8> made = MemoryRange.allocate<u8>(count);
-	for (i64 at = 0; at < count; at += 1) {
-		made[at] = u8(random.nextU32() & 0xFF);
-	}
-	return made;
 }
 
 /// The head of a request to `localhost`.

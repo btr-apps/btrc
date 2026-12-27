@@ -1,4 +1,4 @@
-//! Moved from test_ui_text.Text.
+//! Labels break their text at words, to the width that their parent gives them, and the painter breaks it where the layout did.
 
 import Library.Commands.{Commands, Parameter};
 import Library.Core.Collections.Handle;
@@ -67,6 +67,7 @@ Vector<FrameBuffer> shown(bool hasMenu, Vector<string> changes, Vector<f64> widt
 	Console.print(f"{narrow.length} pictures, {inked} with text");
 }
 
+/// A command's number with its unit, another one as the number that it is, and one from 0 to 1 as the system does.
 @test void aSliderSaysItsValueAsAPersonReadsIt() {
 	Test.prints(["[-6 dB][12][]", "[12 dB][20][]"]);
 	Commands commands = Commands();
