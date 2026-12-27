@@ -10,7 +10,7 @@ import Library.UI.Backends.{Win32Drawing, Win32Look, Win32Palette, Win32Text};
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.ViewTree;
+import Library.UI.Tree.{NodeMenu, ViewTree};
 import Library.UI.View.View;
 
 /// What a person does with a control now.
@@ -104,16 +104,20 @@ class Win32ControlLook {
 		TextFont font = tree.fontOf(node);
 		SetText? sign = icon == IconKind.None ? null : self.texts.setPart(node, 0, self.fonts.iconSign(icon), self.fonts.symbolsOf(self.fonts.of(font).size + 2.0));
 		f64 before = sign == null ? 0.0 : sign.naturalWidth + (title.isEmpty ? 0.0 : ICON_GAP);
+		f64 after = opensMenu(tree, node) ? ICON_GAP + CHEVRON : 0.0;
 		SetText? text = title.isEmpty ? null : self.texts.setText(node, title, font);
-		f64 room = Math.max(1.0, area.width - before - 2.0 * CONTROL_RADIUS);
+		f64 room = Math.max(1.0, area.width - before - after - 2.0 * CONTROL_RADIUS);
 		f64 wide = text == null ? 0.0 : Math.min(room, text.naturalWidth);
-		f64 x = area.x + Math.max(CONTROL_RADIUS, (area.width - before - wide) * 0.5);
+		f64 x = area.x + Math.max(CONTROL_RADIUS, (area.width - before - wide - after) * 0.5);
 		if (sign != null) {
 			painter.text(sign, Point(x, area.y + (area.height - sign.font.lineHeight) * 0.5), ink, shown);
 		}
 		if (text != null) {
 			text.fit(room, text.font.lineHeight, 1);
 			painter.text(text, Point(x + before, area.y + (area.height - text.font.lineHeight) * 0.5), ink, shown);
+		}
+		if (after > 0.0) {
+			painter.text(self.arrow, Point(x + before + wide + ICON_GAP, area.y + (area.height - self.arrow.font.lineHeight) * 0.5), ink, shown);
 		}
 	}
 

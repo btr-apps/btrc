@@ -8,7 +8,7 @@ import Library.Net.HTTP2ServerSession;
 import Library.Net.HTTPAnswer;
 import Library.Net.HTTPBodyDecoder;
 import Library.Net.HTTPDate;
-import Library.Net.HTTPFiles;
+import Library.Net.HTTPBody;
 import Library.Net.HTTPReader;
 import Library.Net.HTTPServerExchange;
 import Library.Net.HTTPService;

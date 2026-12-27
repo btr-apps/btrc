@@ -1,0 +1,197 @@
+//! WinUIFields: the fields of WinUI in which a person types: those of one line, those of several, and the ones for a password.
+//!
+//! A password goes to WinUI and comes from it in the units of UTF-16, and in no string. What WinUI itself keeps of it, nobody can wipe.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Text.SecretText;
+import Library.Geometry.Rect;
+import Library.Interop.WindowsRuntime.RuntimeTexts;
+import Library.UI.Backends.{UIBackend, WinUIControls, WinUIPeers};
+import Library.UI.ControlCatalog;
+import Library.UI.Input.TextPurpose;
+import Library.UI.Tree.{ControlHost, FieldParts, ViewTree};
+import Library.UI.View.View;
+import Library.UI.WinUI.{Classes, Raw};
+
+/// The room that WinUI leaves between the line around a field and its text, and how wide that line is.
+const f64 TEXT_LEFT = 10.0;
+const f64 TEXT_TOP = 5.0;
+const f64 TEXT_RIGHT = 6.0;
+const f64 TEXT_BOTTOM = 6.0;
+const f64 TEXT_LINE = 1.0;
+
+/// The room between the edge of a field of several lines and its text.
+Insets winUIAreaInsets() {
+	return Insets(TEXT_LEFT + TEXT_LINE, TEXT_TOP + TEXT_LINE, TEXT_RIGHT + TEXT_LINE, TEXT_BOTTOM + TEXT_LINE);
+}
+
+/// `text` with the line ends that an app has. WinUI has its own.
+string linesOfApp(string text) {
+	return text.contains("\r") ? text.replace("\r\n", "\n").replace("\r", "\n") : text;
+}
+
+/// What WinUI calls a purpose. A code or the name of a file is no text for which it has a name.
+InputScopeNameValue scopeOf(TextPurpose purpose) {
+	switch (purpose) {
+		case TextPurpose.Name:
+			return InputScopeNameValue.PersonalFullName;
+		case TextPurpose.Username:
+			return InputScopeNameValue.EmailNameOrAddress;
+		case TextPurpose.Email:
+			return InputScopeNameValue.EmailSmtpAddress;
+		case TextPurpose.Phone:
+			return InputScopeNameValue.TelephoneNumber;
+		case TextPurpose.URL:
+			return InputScopeNameValue.Url;
+		case TextPurpose.Number:
+			return InputScopeNameValue.Number;
+		case TextPurpose.Digits, TextPurpose.OneTimeCode:
+			return InputScopeNameValue.Digits;
+		default:
+			return InputScopeNameValue.Default;
+	}
+}
+
+class WinUIFields {
+	private const InputScopeStatics scopes = InputScopeStatics();
+	private const InputScopeNameStatics names = InputScopeNameStatics();
+
+	WinUIFields() {}
+
+	/// Shows what has changed of the field `node`.
+	void update(ViewTree tree, Handle<View> node, WinUIPeer peer, u64 changed) {
+		TextBox? field = peer.core as TextBox?;
+		PasswordBox? hidden = peer.core as PasswordBox?;
+		if ((changed & PROP_BIT_TEXT) != 0) {
+			if (field != null) {
+				showText(field, tree.textOf(node));
+			}
+			if (hidden != null) {
+				showSecretIn(tree, node, hidden);
+			}
+		}
+		if ((changed & PROP_BIT_PLACEHOLDER) != 0) {
+			if (field != null) {
+				field.placeholderText = tree.placeholderOf(node);
+			}
+			if (hidden != null) {
+				hidden.placeholderText = tree.placeholderOf(node);
+			}
+		}
+		if (field == null) {
+			return;
+		}
+		if ((changed & PROP_BIT_TEXT_ALIGN) != 0) {
+			field.textAlignment = alignmentOf(tree, node);
+		}
+		if ((changed & PROP_BIT_PURPOSE) != 0) {
+			self.setPurpose(field, purposeOf(tree, node));
+		}
+	}
+
+	/// Tells WinUI what is typed into `field`, by which it chooses the keys on the screen and whether it corrects the text.
+	private void setPurpose(TextBox field, TextPurpose purpose) {
+		if (purpose == TextPurpose.Plain && field.inputScope == null) {
+			return;
+		}
+		InputScope scope = self.scopes.make();
+		InputScopeName name = self.names.make();
+		name.nameValue = scopeOf(purpose);
+		scope.names?.append(name);
+		field.inputScope = scope;
+		field.isSpellCheckEnabled = purpose == TextPurpose.Plain || purpose == TextPurpose.Name;
+	}
+}
+
+/// Writes `text` into `field`. What a person has typed is there already, and setting it again would move the cursor. What WinUI could take back
+/// was about another text.
+void showText(TextBox field, string text) {
+	string wanted = linesOfApp(text.replace("\0", ""));
+	if (linesOfApp(field.text) != wanted) {
+		field.text = wanted;
+		field.clearUndoRedoHistory();
+	}
+}
+
+/// Writes the password of `node` into `field`, if that has another one.
+void showSecretIn(ViewTree tree, Handle<View> node, PasswordBox field) {
+	SecretText? secret = secretOf(tree, node);
+	if (secret == null) {
+		return;
+	}
+	MemoryRange<u16> shown = unitsIn(field);
+	MemoryRange<u16> wanted = unitsOf(secret);
+	if (shown != wanted) {
+		withUnits(wanted, (text) => {
+			IWinRT_Microsoft_UI_Xaml_Controls_IPasswordBox_put_Password(asMicrosoft_UI_Xaml_Controls_IPasswordBox(field.object), text);
+		});
+	}
+	shown.wipe();
+	wanted.wipe();
+}
+
+/// The password in `field`. The caller wipes it.
+MemoryRange<u16> unitsIn(PasswordBox field) {
+	return givenUnits(IWinRT_Microsoft_UI_Xaml_Controls_IPasswordBox_get_Password(asMicrosoft_UI_Xaml_Controls_IPasswordBox(field.object)));
+}
+
+/// Gives the app what a person has typed into the field of `peer`.
+void takeTyped(ControlHost host, Handle<View> node, WinUIPeer peer) {
+	TextBox? field = peer.core as TextBox?;
+	PasswordBox? hidden = peer.core as PasswordBox?;
+	if (field != null) {
+		string text = linesOfApp(field.text);
+		if (text != linesOfApp(host.tree.textOf(node).replace("\0", ""))) {
+			host.dispatchSetText(node, text);
+		}
+	}
+	if (hidden != null) {
+		MemoryRange<u16> units = unitsIn(hidden);
+		typeSecretUnits(host, node, units);
+		units.wipe();
+	}
+}
+
+/// Does `edit` in the field of `peer`, as its keys do. False when it has none, and for what WinUI doesn't let out of a password.
+bool editIn(WinUIPeer? peer, TextEdit edit) {
+	TextBox? field = peer.core as TextBox?;
+	PasswordBox? hidden = peer.core as PasswordBox?;
+	switch (edit) {
+		case TextEdit.Cut:
+			field?.cutSelectionToClipboard();
+			return field != null;
+		case TextEdit.Copy:
+			field?.copySelectionToClipboard();
+			return field != null;
+		case TextEdit.Paste:
+			field?.pasteFromClipboard();
+			hidden?.pasteFromClipboard();
+			return field != null || hidden != null;
+		case TextEdit.SelectAll:
+			field?.selectAll();
+			hidden?.selectAll();
+			return field != null || hidden != null;
+	}
+}
+
+/// Whether WinUI can take back what was typed into the field of `peer`, or for `isRedo` write it again.
+bool hasStepIn(WinUIPeer? peer, bool isRedo) {
+	TextBox? field = peer.core as TextBox?;
+	return field != null && (isRedo ? field.canRedo : field.canUndo);
+}
+
+/// Has WinUI forget what was typed into the field of `peer`, since all of it is one step of the app now.
+void forgetSteps(WinUIPeer? peer) {
+	TextBox? field = peer.core as TextBox?;
+	field?.clearUndoRedoHistory();
+}
+
+/// Has WinUI take that back, or for `isRedo` write it again. The caller tells the host of the text that is there then.
+void stepIn(WinUIPeer peer, bool isRedo) {
+	TextBox? field = peer.core as TextBox?;
+	if (isRedo) {
+		field?.redo();
+	} else {
+		field?.undo();
+	}
+}

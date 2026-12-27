@@ -1,0 +1,53 @@
+//! Main: the window "Own font" with WinUI. DirectWrite says how wide its labels are, and WinUI draws them. In the font of Windows, or in another weight
+//! of the app's, a text would be wider or narrower than its label, so WinUI is asked how wide each is.
+
+import Library.Core.Text.ConsoleOutput;
+import Library.System.Path;
+import Library.UI.Backends.{WinUI, WinUIApplication, WinUIBackend};
+import UILook.OwnFont;
+
+/// DirectWrite's widths and those of WinUI differ by less than a point.
+const f64 NEAR = 1.0;
+
+/// The ways to name a file with a font that somebody has written of. Which of them WinUI takes in an app without a package is printed.
+Vector<string> formsOf(string file) {
+	return ["ms-appx:///Files/boxes.ttf", f"file:///{file.replace("\\", "/")}", file, "Files/boxes.ttf", "/Files/boxes.ttf"];
+}
+
+f64 tenths(f64 width) {
+	return Math.round(width * 10.0) / 10.0;
+}
+
+i32 main() {
+	ConsoleOutput.useThread();
+	if (!useWinUI()) {
+		Console.print("this machine has no WinUI");
+		return 2;
+	}
+	string file = Path.join(bringFont(), "boxes.ttf");
+	Vector<string> drawn = [];
+	Vector<string> forms = [];
+	OwnFont window = OwnFont((backend, labels) => {
+		WinUIBackend? own = backend as WinUIBackend?;
+		if (own != null) {
+			for label in labels {
+				var (measured, wanted) = own.textWidths(label.handle) || (0.0, 0.0);
+				string verdict = Math.abs(measured - wanted) < NEAR ? "" : " WRONG";
+				drawn.push(f"measured {tenths(measured)}, drawn {tenths(wanted)}{verdict}");
+			}
+			for form in formsOf(file) {
+				// The label in the middle has the widest letters, and the regular weight.
+				var (measured, wanted) = own.textWidths(labels[1].handle, f"{form}#{FAMILY}") || (0.0, 0.0);
+				forms.push(f"WinUI {Math.abs(measured - wanted) < NEAR ? "takes" : "doesn't take"} {form}: {tenths(wanted)}");
+			}
+		}
+	});
+	WinUIApplication system = WinUIApplication();
+	system.run(() => window.open(system), null, () => {
+		window.close();
+	});
+	bool isRight = window.result == OwnFont.RIGHT && drawn.length == 3 && drawn.filter((line) => line.endsWith("WRONG")).isEmpty;
+	Console.print(f"{window.result}\n{string.join(drawn, "\n")}\n{string.join(forms, "\n")}");
+	Console.print(isRight ? "the app's font is seen" : "the app's font isn't seen");
+	return isRight ? 0 : 1;
+}

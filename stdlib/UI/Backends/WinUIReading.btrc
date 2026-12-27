@@ -13,10 +13,19 @@ i32 spokenNumber(i64 number) {
 	return i32(Math.min(number, 0x7FFFFFFF));
 }
 
+/// An item that gets another name, and what has changed in it.
+struct ChangedItem {
+	const Handle<View> item;
+	const Handle<View> part;
+}
+
 class WinUIReading {
 	private const HandleMap<View, WinUIPeer> peers;
 	private const WinUIViews views;
 	private const WinUIControls controls;
+	private const Vector<ChangedItem> renamed = [];
+	/// The texts of the item that gets its name now.
+	private const Vector<string> said = [];
 
 	WinUIReading(HandleMap<View, WinUIPeer> peers, WinUIViews views, WinUIControls controls) {
 		self.peers = peers;
@@ -57,7 +66,10 @@ class WinUIReading {
 		i64? level = item.level;
 		self.views.setItem(spoken, spokenNumber((item.index || -1) + 1), spokenNumber(item.count || 0), level == null ? 0 : spokenNumber(level + 1));
 		spoken.isSelected = item.isSelected == true;
-		self.name(backend.tree, node, peer);
+		ViewTree? tree = backend.tree;
+		if (tree != null) {
+			self.rename(backend, tree, node, peer);
+		}
 		WinUIPeer? list = self.peers[peer.parent];
 		while (list != null && list.scroll == null) {
 			list = self.peers[list.parent];
@@ -81,22 +93,54 @@ class WinUIReading {
 		}
 	}
 
-	/// Names the item that `node` is or is in by the texts in it, which is what a person reads there, and its arrow with them.
-	void name(ViewTree? tree, Handle<View> node, WinUIPeer peer) {
+	/// Has the item that `node` is or is in named once more before the next picture, when all of its texts are the new ones.
+	void rename(WinUIBackend backend, ViewTree tree, Handle<View> node, WinUIPeer peer) {
 		Handle<View> around = node;
 		WinUIPeer? each = peer;
 		while (each != null && each.item == null) {
 			around = each.parent;
 			each = self.peers[around];
 		}
-		ItemContainer? item = each.item;
-		if (tree != null && item != null && tree.isValid(around)) {
-			string label = tree.ariaLabelOf(around).trim();
-			self.views.setName(item, label.isEmpty ? string.join(textsIn(tree, around, []), ", ") : label);
+		if (each == null) {
+			self.nameArrow(tree, node);
+		} else if (!each.isRenamed) {
+			each.isRenamed = true;
+			self.renamed.push(ChangedItem(around, node));
+			backend.askForFrame();
 		}
-		Handle<View> opener = tree == null ? Handle() : openerOf(tree, node);
+	}
+
+	/// Names the items whose texts have changed by the texts in them, which is what a person reads there, and their arrows with them.
+	void nameChanged(ViewTree tree) {
+		while (true) {
+			ChangedItem? changed = self.renamed.pop();
+			if (changed == null) {
+				return;
+			}
+			WinUIPeer? peer = self.peers[changed.item];
+			ItemContainer? item = peer.item;
+			if (peer == null || item == null || !tree.isValid(changed.item)) {
+				continue;
+			}
+			peer.isRenamed = false;
+			string name = tree.ariaLabelOf(changed.item).trim();
+			if (name.isEmpty) {
+				self.said.clear();
+				name = string.join(textsIn(tree, changed.item, self.said), ", ");
+			}
+			if (name != peer.itemName) {
+				peer.itemName = name;
+				self.views.setName(item, name);
+			}
+			self.nameArrow(tree, changed.part);
+		}
+	}
+
+	/// Names the arrow of the row that `node` is or is in.
+	private void nameArrow(ViewTree tree, Handle<View> node) {
+		Handle<View> opener = tree.isValid(node) ? openerOf(tree, node) : Handle();
 		WinUIPeer? arrow = self.peers[opener];
-		if (tree != null && arrow != null) {
+		if (arrow != null) {
 			self.controls.nameOpener(tree, opener, arrow);
 		}
 	}

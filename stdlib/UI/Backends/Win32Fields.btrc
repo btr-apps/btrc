@@ -1,0 +1,89 @@
+//! Win32Fields: the text of Windows' fields, also of those for a password, and what each one is for.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Text.SecretText;
+import Library.Interop.Windows.WideString;
+import Library.UI.Backends.{Win32Program, Win32TextAreas};
+import Library.UI.ControlCatalog;
+import Library.UI.Input.TextPurpose;
+import Library.UI.Tree.{ControlHost, FieldParts, ViewTree};
+import Library.UI.View.View;
+import Library.UI.Win32.{RawInputScope, RawWin32};
+
+/// Gives the app what a person has typed into `field`.
+void takeText(ControlHost host, Handle<View> node, HWND field) {
+	if (host.tree.kindOf(node) == ControlKind.PasswordField) {
+		MemoryRange<u16> units = unitsIn(field);
+		typeSecretUnits(host, node, units.sliceTo(units.length - 1));
+		units.wipe();
+		return;
+	}
+	string text = appLines(windowText(field));
+	if (text != host.tree.textOf(node)) {
+		host.dispatchSetText(node, text);
+	}
+}
+
+/// Writes `text` into `field`. What a person has typed is there already, and setting it again would move the cursor.
+void showText(HWND field, string text) {
+	if (appLines(windowText(field)) != appLines(text)) {
+		SetWindowTextW(field, utf8ToWideNullTerminated(windowsLines(text)));
+	}
+}
+
+/// Writes the password of `node` into `field`, if that has another one.
+void showSecretIn(ViewTree tree, Handle<View> node, HWND field) {
+	SecretText? secret = secretOf(tree, node);
+	if (secret == null) {
+		return;
+	}
+	MemoryRange<u16> shown = unitsIn(field);
+	MemoryRange<u16> units = unitsOf(secret);
+	MemoryRange<u16> wanted = MemoryRange.allocate<u16>(units.length + 1);
+	wanted.copyRange(0, units, 0, units.length);
+	if (shown != wanted) {
+		SetWindowTextW(field, wanted);
+	}
+	shown.wipe();
+	units.wipe();
+	wanted.wipe();
+}
+
+/// The text of `field` in UTF-16 with a 0 after it, for a password. The caller wipes it.
+MemoryRange<u16> unitsIn(HWND field) {
+	MemoryRange<u16> units = MemoryRange.allocate<u16>(i64(GetWindowTextLengthW(field)) + 1);
+	i32 length = GetWindowTextW(field, units);
+	return units.sliceTo(i64(Math.max(0, length)) + 1);
+}
+
+/// Tells Windows what is typed into `field`, by which it chooses the keys on the screen and what it learns and corrects.
+void setPurposeOf(HWND field, TextPurpose purpose) {
+	SetInputScope(field, scopeOf(purpose));
+}
+
+/// The number of `inputscope.h` for `purpose`.
+i32 scopeOf(TextPurpose purpose) {
+	switch (purpose) {
+		case TextPurpose.Plain:
+			return 0;
+		case TextPurpose.Name:
+			return 7;
+		case TextPurpose.Username:
+			return 6;
+		case TextPurpose.Email:
+			return 5;
+		case TextPurpose.Phone:
+			return 32;
+		case TextPurpose.URL:
+			return 1;
+		case TextPurpose.Number:
+			return 29;
+		case TextPurpose.Digits, TextPurpose.OneTimeCode:
+			return 28;
+		case TextPurpose.Password, TextPurpose.NewPassword:
+			return 31;
+		default:
+			// A text that Windows learns nothing from.
+			return 61;
+	}
+}

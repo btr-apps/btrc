@@ -13,7 +13,8 @@ const i64 H2_LARGEST_WINDOW = 2147483647;
 /// How many bytes this side lets the other one send before it hears that they were used, for the connection and for each stream. Data never
 /// waits in memory for a window, so a large one costs nothing.
 const i64 H2_WINDOW = 1048576;
-/// The same for a client, which keeps all of an answer in memory. The larger window is for servers that are fast and far away.
+/// The same for a client: of its connection, and the most that a stream's window grows to. What a reader hasn't taken yet waits in memory, so
+/// a stream begins with `H2_WINDOW`, and only a server that's fast and far away gets more.
 const i64 H2_CLIENT_WINDOW = 16777216;
 /// What a client sends before its first frame.
 const string H2_PREFACE = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
@@ -106,31 +107,52 @@ struct HTTP2Allowance {
 
 /// What this side still lets the other one send, for a stream or for the connection.
 struct HTTP2Window {
-	private const i64 size;
+	private i64 size;
+	private const i64 most;
 	private i64 left;
 	private i64 used = 0;
+	/// Whether the other side has had to wait since this one last gave something back.
+	private bool ranOut = false;
 
-	/// A window that has already told the other side about its `size`.
-	HTTP2Window(i64 size) {
+	/// A window that has already told the other side about its `size`. It grows up to `most`, or never without that.
+	HTTP2Window(i64 size, i64? most = null) {
 		self.size = size;
+		self.most = most || size;
 		self.left = size;
 	}
 
 	/// Notes that `count` bytes came. Returns whether they were allowed.
 	@mut bool take(i64 count) {
+		self.free(count);
+		return self.hold(count);
+	}
+
+	/// The same for bytes that wait in memory. `free` says when they don't any more, and only then others may come in their place.
+	@mut bool hold(i64 count) {
 		self.left -= count;
-		self.used += count;
+		self.ranOut = self.ranOut || self.left < H2_FRAME_BYTES;
 		return self.left >= 0;
 	}
 
+	@mut void free(i64 count) {
+		self.used += count;
+	}
+
 	/// How many bytes the other side may send again, once it's worth a frame, or else 0.
+	///
+	/// A window doubles if the other side had to wait although almost nothing waits here: then the way between them is longer than the window
+	/// lasts. With a slow reader it stays as it is, since more would only fill the memory.
 	@mut i64 giveBack() {
 		if (self.used < self.size / 2) {
 			return 0;
 		}
-		i64 count = self.used;
+		i64 waiting = self.size - self.left - self.used;
+		i64 more = self.ranOut && waiting < self.size / 4 ? Math.min(self.size, self.most - self.size) : 0;
+		i64 count = self.used + more;
+		self.size += more;
 		self.left += count;
 		self.used = 0;
+		self.ranOut = false;
 		return count;
 	}
 }

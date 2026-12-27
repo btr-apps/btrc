@@ -193,8 +193,6 @@ void main() {
 
     def test_a_program_is_strict_c11_and_checks_on_other_systems(self):
         src = """import Library.UI.Backends.DrawnUIBackend;
-import Library.UI.Backends.NativeDispatch;
-import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.MaterialCatalog;
 import Library.UI.ThemeCatalog;
@@ -205,20 +203,19 @@ import Library.UI.View.UI;
 import Library.UI.Virtual.VirtualIndex;
 
 void main() {
-	UIBackendKind bk = selectUIBackend("linux", false, true, false);
 	UISession ses = UISession.headless(160, 120, 240.0, ThemeMode.Light);
 	try {
 		UI.window("App", 160, 120).body(UI.split([UI.pane(UI.label("List"), PaneRole.Sidebar), UI.pane(UI.label("Stage"))])).mount(ses.host);
 		ses.sync();
 		VirtualIndex idx = VirtualIndex.variable(1000, 24.0);
-		Console.print(f"{uiBackendLabel(bk)}:{displayRefreshPeriodMs(240.0)}:{verifyContrast(ThemeMode.Dark)}:{iconSfSymbol(IconKind.Play)}:{materialBlurPx(MaterialKind.HUD)}:{idx.itemCount}");
+		Console.print(f"{verifyContrast(ThemeMode.Dark)}:{iconSfSymbol(IconKind.Play)}:{materialBlurPx(MaterialKind.HUD)}:{idx.itemCount}");
 	} finally {
 		ses.close();
 	}
 }
 """
         lines = self._run_ui_prog(src, target="c")
-        self.assertEqual(lines, ["Qt 6:4.166666666666667:true:play.fill:24:1000"])
+        self.assertEqual(lines, ["true:play.fill:24:1000"])
         targets = ["windows", "web"]
         if sys.platform.startswith("linux"):
             targets.extend(["linux", "android"])

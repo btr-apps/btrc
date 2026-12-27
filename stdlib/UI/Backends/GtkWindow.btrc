@@ -15,12 +15,23 @@ const f64 LARGE_CONTENT = 2000.0;
 /// How often GTK places what has changed for one picture at most: a new size of one widget can change what another one needs.
 const i64 PLACING_TURNS = 5;
 
+/// The one widget that is right in `window`, and has `widget` in it.
+GtkObject outermost(GtkObject widget, GtkObject window) {
+	GtkObject found = widget;
+	GtkObject? around = gtk_widget_get_parent(widget);
+	while (around != null && around.rawAddress() != window.rawAddress()) {
+		found = around;
+		around = gtk_widget_get_parent(found);
+	}
+	return found;
+}
+
 /// A window of GTK. Whoever makes it closes it.
 public class GtkWindow {
 	const GtkObject widget;
 	/// Everything that the layout places is in here, below the header bar.
 	const PlacedBox root;
-	/// All that the window shows. The window itself cuts its round corners out of it.
+	/// All that the window shows, also a dialog of libadwaita. The window itself cuts its round corners out of it.
 	const GtkObject inside;
 	/// What lies over it with the header bar, or null where libadwaita is missing.
 	const WindowCover? cover;
@@ -65,7 +76,7 @@ public class GtkWindow {
 			gtk_overlay_set_child(over, bars);
 			adw_window_set_content(widget, over);
 			self.cover = WindowCover(over, header);
-			self.inside = over;
+			self.inside = outermost(over, widget);
 		} else {
 			gtk_header_bar_pack_end(header, button);
 			gtk_window_set_titlebar(widget, header);

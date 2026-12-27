@@ -1,11 +1,12 @@
 """Objects of Qt 6: who ends one, what a call says after Qt has ended it, and where an error in a lambda or an override comes out. It runs
 without a display, on Qt's own platform for that. Windows of Qt in an X server of the test's own, which no display shows: the settings window
 with a list of 100,000 rows, the look window, one that follows what a person wishes for all apps, and one of which AT-SPI says what a screen
-reader gets. And what an app has of Qt and of WinUI that chooses neither: nothing.
+reader gets. The same windows with a Qt that is older. And what an app has of Qt and of WinUI that chooses neither: nothing.
 
 From the repository root on Linux, in a shell in which programs find Qt 6 (`libQt6Widgets.so.6`) and its platforms (`QT_PLUGIN_PATH`),
 with `Xvfb`, `dbus-daemon` and `dbus-send` for the windows:
     env PYTHONPATH=.:tests:engine/python python3 -B -m unittest tests/test_qt.py
+With the headers of Qt in CPATH, and in BTRC_OLD_QT the folder of a Qt 6.4 with its `include`, it also compares what both say.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ import struct
 import subprocess
 import sys
 import time
+import tomllib
 import unittest
 import zlib
 from collections.abc import Callable, Iterator
@@ -149,9 +151,10 @@ void errors(Qt qt) {
 }
 
 i32 main() {
-	if (!Qt.isThere()) {
+	if (!hasQt()) {
 		return NO_QT;
 	}
+	Console.print(f"new enough for 6.0, 6.999 and 7.0: {Qt.isNewEnough("6.0.0")} {Qt.isNewEnough("6.999.0")} {Qt.isNewEnough("7.0.0")}");
 	Qt qt = startQt();
 	QApplication application = makeQApplication(qt);
 	QGuiApplication.setQuitOnLastWindowClosed(qt, false);
@@ -168,6 +171,7 @@ i32 main() {
 }
 """.replace("NO_QT", str(NO_QT))
 PRINTED = """\
+new enough for 6.0, 6.999 and 7.0: true false false
 one reference is left: false
 one alone has ended
 the parent is still there
@@ -182,6 +186,19 @@ without the lambda: nothing, checked: false
 a broken widget draws itself
 grab throws: a broken widget can't draw
 the end
+"""
+# What the backend calls only where Qt has it, by the names in the raw modules.
+NEWER = ("QStyleHints_colorScheme", "QStyleHints_setColorScheme", "QStyleHints_accessibility", "QAccessibilityHints_contrastPreference",
+         "QAccessibilityHints_motionPreference", "QFont_setFeature")
+OLDER = """import Library.Interop.Qt.Qt;
+import Library.UI.Backends.Qt;
+import Library.UI.Qt.{Classes, Raw};
+
+i32 main() {
+	Console.print(f"6.4 {Qt.isNewEnough("6.4")}, 6.5 {Qt.isNewEnough("6.5")}, all of it {hasQt()}, enough for the backend {useQt()}");
+	Console.print(f"colorScheme {RawLibrary.has(RawFunction.QStyleHints_colorScheme)}, setColorScheme {RawLibrary.has(RawFunction.QStyleHints_setColorScheme)}, accessibility {RawLibrary.has(RawFunction.QStyleHints_accessibility)}");
+	return 0;
+}
 """
 PLAIN = """import Library.UI.View.UI;
 
@@ -271,6 +288,74 @@ def made(root: str, name: str, code: str, packages: list[str], target: str = "",
     return build.build(folder, Path(root, "store"), jobs=4, **({"target": target} if target else {}), check_only=check_only)
 
 
+def older_qt(folder: Path) -> str:
+    """The value of LD_LIBRARY_PATH for a Qt that says it's 6.4.2 and lacks what came later, or "" if programs here find no Qt by that variable.
+    It's a copy of the one that they find, with another number and other names for these functions."""
+    known = os.environ.get("LD_LIBRARY_PATH", "")
+    at = next((Path(each) for each in known.split(":") if each and Path(each, "libQt6Gui.so.6").exists()), None)
+    if at is None:
+        return ""
+    root, symbols = Path(__file__).parents[1], {}
+    for package in ("UI/Qt", "Interop/Qt"):
+        for binding in tomllib.loads((root / "stdlib" / package / "btrc.toml").read_text())["native"]["bindings"]:
+            symbols |= {name: row["of"].encode() for name, row in binding.get("overrides", {}).items() if "of" in row}
+    folder.mkdir()
+    core, gui = ((at / f"libQt6{each}.so.6").read_bytes() for each in ("Core", "Gui"))
+    core, count = re.subn(rb"\0(6\.\d+\.\d+)\0", lambda found: b"\0" + b"6.4.2".ljust(len(found[1]), b"\0") + b"\0", core)
+    assert count == 1, f"the version is {count} times in Qt"
+    for name in NEWER:
+        symbol = symbols[name]
+        assert gui.count(symbol) >= 1, f"Qt has no {name}"
+        # Two letters that differ, but not in the hash by which the system looks for a name: 33 times the first and the second.
+        gui = gui.replace(symbol, symbol[:-2] + bytes([symbol[-2] + 1, symbol[-1] - 33]))
+    (folder / "libQt6Core.so.6").write_bytes(core)
+    (folder / "libQt6Gui.so.6").write_bytes(gui)
+    return f"{folder}:{known}"
+
+
+class Headers(unittest.TestCase):
+    """The package `Library.UI.Qt` is made from the headers of a new Qt, and a program with it also runs with an older one. So all that it relies on,
+    such as the size of an object and the place of a function in a table, has to be the same in both."""
+
+    def _made(self, root: Path, name: str, headers: str) -> dict[str, list[str]]:
+        """The lines of each file that `btrc-build bind` writes for what both versions have."""
+        request = Path(__file__).parents[1] / "stdlib" / "UI" / "Qt" / "request"
+        (root / name).mkdir()
+        wanted = re.sub(r'"QStyleHints\.(colorScheme|setColorScheme|accessibility)",?|"QAccessibilityHints[^"]*",?', "", (request / "btrc.toml").read_text())
+        (root / name / "btrc.toml").write_text(wanted)
+        command = [sys.executable, "-B", "-m", "btrc", "bind", str(root / name), "--store", str(root / "store")]
+        done = subprocess.run(command, capture_output=True, text=True, timeout=1700, env={**os.environ, "CPATH": headers})
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        files = {each.name: each.read_text() for each in (root / name / "made").iterdir()}
+        return {name: [line for line in text.split("\n") if not re.match(r"\s*///|//!|# |const string BOUND_VERSION", line)] for name, text in files.items()}
+
+    @unittest.skipUnless(os.environ.get("BTRC_OLD_QT") and os.environ.get("CPATH"), "BTRC_OLD_QT names no older Qt, or CPATH no headers of a new one")
+    def test_an_old_and_a_new_qt_say_the_same(self) -> None:
+        include = Path(os.environ["BTRC_OLD_QT"], "include")
+        with TemporaryDirectory(prefix="btrc-qt-", ignore_cleanup_errors=True) as root:
+            old = self._made(Path(root), "old", ":".join(map(str, [include, *(include / f"Qt{each}" for each in ("Core", "Gui", "Widgets"))])))
+            new = self._made(Path(root), "new", os.environ["CPATH"])
+        values: dict[str, list[set[str]]] = {}
+        for made in (old, new):
+            kept = []
+            for line in made["Classes.btrc"]:
+                found = re.fullmatch(r"public enum (\w+) : i32 \{ (.*) \}", line)
+                if found:
+                    values.setdefault(found[1], []).append(set(found[2].split(", ")))
+                else:
+                    kept.append(line)
+            made["Classes.btrc"] = kept
+        self.assertEqual(old, new)
+        # An enum gets more values, and none of the old ones another number. What the backend uses of the new ones is known here.
+        lost = {name: old_values - new_values for name, (old_values, new_values) in values.items() if old_values - new_values}
+        self.assertEqual(lost, {})
+        later = {f"{name}.{value.split(' ')[0]}" for name, (old_values, new_values) in values.items() for value in new_values - old_values}
+        sources = [path for part in ("UI/Backends", "UI/Services") for path in (Path(__file__).parents[1] / "stdlib" / part).glob("Qt*.btrc")]
+        used = set(re.findall(r"\bQ\w+\.\w+", "\n".join(path.read_text() for path in sources)))
+        # `accentRole` asks for the version before it takes the first. An older Qt never sends the second.
+        self.assertEqual(sorted(later & used), ["QEventType.DevicePixelRatioChange", "QPaletteColorRole.Accent"])
+
+
 class Objects(unittest.TestCase):
     @unittest.skipUnless(sys.platform.startswith("linux"), "Library.UI has Qt on Linux")
     def test_who_ends_an_object(self) -> None:
@@ -327,7 +412,7 @@ class Windows(unittest.TestCase):
     def _built(self, name: str, root: Path) -> str:
         """The program in tests/`name`, from a copy of its folder."""
         for each in (name, "ui_look"):
-            shutil.copytree(Path(__file__).parent / each, root / each, ignore=shutil.ignore_patterns("build"))
+            shutil.copytree(Path(__file__).parent / each, root / each, ignore=shutil.ignore_patterns("build"), dirs_exist_ok=True)
         result = build.build(root / name, root / "store", jobs=4)
         self.assertEqual(result.diagnostics, [], "\n".join(map(str, result.diagnostics)))
         return str(result.executable)
@@ -348,6 +433,31 @@ class Windows(unittest.TestCase):
         """An app's theme, light, dark and high contrast, the motion of views and the mark of the keys."""
         with self._display() as (root, environment):
             done = self._run("qt_look", root, environment)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_an_older_qt(self) -> None:
+        """The same windows with a Qt that lacks what came after 6.4."""
+        with self._display() as (root, environment):
+            path = older_qt(root / "older")
+            if not path:
+                self.skipTest("LD_LIBRARY_PATH names no folder with Qt 6")
+            environment["LD_LIBRARY_PATH"] = path
+            result = made(str(root), "OlderQt", OLDER, ["Library.Core", "Library.Interop.Qt", "Library.UI", "Library.UI.Qt"])
+            self.assertEqual(result.diagnostics, [], "\n".join(map(str, result.diagnostics)))
+            said = subprocess.run([result.executable], capture_output=True, text=True, timeout=60, env=environment)
+            self.assertEqual(said.stdout.splitlines(), [
+                "6.4 true, 6.5 false, all of it false, enough for the backend true",
+                "colorScheme false, setColorScheme false, accessibility false",
+            ], said.stderr)
+            for name in "qt_settings", "qt_look":
+                with self.subTest(name=name):
+                    done = self._run(name, root, environment)
+                    self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_a_font_that_the_app_brings(self) -> None:
+        """Every letter of the font is equally wide, and its bold ones are narrower."""
+        with self._display() as (root, environment):
+            done = self._run("qt_fonts", root, environment)
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
     def test_what_a_person_wishes_for_all_apps(self) -> None:
@@ -380,6 +490,34 @@ class Windows(unittest.TestCase):
             until(lambda: replied(address, *slider, attributes) == ["valuetext", "-3 dB"], "the other text")
             self.assertEqual(replied(address, *button, attributes), [], "a button has no text for a value")
             self.assertIsNone(app.poll())
+
+    def test_the_answers_to_a_question(self) -> None:
+        """A driver presses the buttons of three message boxes. The program itself answers one before Qt has shown it and one that is seen, and
+        closes its window while it asks the last."""
+        with self._display() as (root, environment), contextlib.ExitStack() as running:
+            address, program = self._bus(root, running), self._built("qt_asking", root)
+            environment |= {"AT_SPI_BUS_ADDRESS": address, "QT_LINUX_ACCESSIBILITY_ALWAYS_ON": "1"}
+            app = subprocess.Popen([program], env=environment, cwd=root / "qt_asking", stdout=subprocess.PIPE, text=True)
+            running.callback(app.wait)
+            running.callback(app.terminate)
+            for button in "Don't Save", "Cancel", "Save":
+                until(lambda: app.poll() is not None or {f"push button {button}", f"label press {button}"} <= set(spoken(address)), f"'{button}'")
+                if app.poll() == NO_QT:
+                    self.skipTest("programs find no Qt 6 here")
+                self.assertIsNone(app.poll(), "the program has ended")
+                things = spoken(address)
+                self.assertLessEqual({"label Save the changes?", "label They're lost if you don't."}, set(things))
+                replied(address, *things[f"push button {button}"], "org.a11y.atspi.Action.DoAction", "int32:0")
+            printed = app.communicate(timeout=60)[0]
+            self.assertEqual(printed.splitlines(), [
+                "Don't Save 0, Cancel 1, Save 2",
+                "the focus is back: true",
+                "answered before it was shown: 1, the focus stays where the answer has put it: true",
+                "in the picture: true",
+                "answered by the program: 1, the focus stays where the answer has put it: true",
+                "no answer when the window closed: true",
+            ])
+            self.assertEqual(app.returncode, 0)
 
 
 class Unchosen(unittest.TestCase):

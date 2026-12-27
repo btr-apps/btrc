@@ -44,8 +44,8 @@ void sendsLarge(HTTPServer server, HTTPClient client, string url, i64 length) {
 	server.stop(LIMIT_MS);
 }
 
-/// Runs `work` with the routes for large bodies. The file that they send has `length` bytes.
-void withLarge(i64 length, Function<void(HTTPRoutes)> work) {
+/// Runs `work` with the routes for large bodies, and the path of the large one of the two files that they send. That has `length` bytes.
+void withLarge(i64 length, Function<void(HTTPRoutes, string)> work) {
 	string folder = Directory.makeTempDir("net_large_");
 	try {
 		File file = File.create(Path.join(folder, "large"));
@@ -58,6 +58,7 @@ void withLarge(i64 length, Function<void(HTTPRoutes)> work) {
 		} finally {
 			file.close();
 		}
+		File.writeText(Path.join(folder, "small"), "small");
 		HTTPRoutes routes = HTTPRoutes();
 		routes.files("/files", folder);
 		routes.upload(HTTPMethod.Post, "/look", (request) => {
@@ -68,7 +69,12 @@ void withLarge(i64 length, Function<void(HTTPRoutes)> work) {
 				count += bytes.length;
 			}, () => HTTPResponse.withText(200, f"{count} {same}"));
 		});
-		work(routes);
+		routes.upload(HTTPMethod.Post, "/moved", (request) => HTTPUpload((bytes) => {}, () => {
+			HTTPResponse response = HTTPResponse(307);
+			response.headers.add("Location", "/look");
+			return response;
+		}));
+		work(routes, Path.join(folder, "large"));
 	} finally {
 		Directory.removeAll(folder);
 	}
@@ -135,13 +141,13 @@ void serverBreaks() {
 }
 
 public void checkLoad(Report report, i64 megabytes) {
-	report.check(f"server: {megabytes} MB each way over HTTP/1.1", () => withLarge(megabytes * MEGABYTE, (routes) => {
+	report.check(f"server: {megabytes} MB each way over HTTP/1.1", () => withLarge(megabytes * MEGABYTE, (routes, path) => {
 		HTTPServer server = HTTPServer.start(ownAddress(false), routes);
 		HTTPClientConfig config = HTTPClientConfig();
 		config.maxBodyBytes = megabytes * MEGABYTE;
 		sendsLarge(server, HTTPClient(config), f"http://{server.address}", megabytes * MEGABYTE);
 	}));
-	report.check(f"server: {megabytes} MB each way over HTTP/2 and TLS", () => withLarge(megabytes * MEGABYTE, (routes) => {
+	report.check(f"server: {megabytes} MB each way over HTTP/2 and TLS", () => withLarge(megabytes * MEGABYTE, (routes, path) => {
 		string certificate = File.readText(CERTIFICATE);
 		HTTPServer server = HTTPServer.start(ownAddress(false), routes, tls = TLSServerConfig.fromPEMFiles(CERTIFICATE, KEY));
 		HTTPClientConfig config = HTTPClientConfig();
