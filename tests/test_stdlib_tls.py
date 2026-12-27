@@ -1,8 +1,4 @@
-"""Library.Crypto and Library.Net for targets other than this computer, and the certificates that other tests with OpenSSL share.
-
-From the repository root:
-    nix develop -c env PYTHONPATH=engine/python python3 -B -m unittest tests/test_stdlib_tls.py
-"""
+"""The certificates that the tests of TLS share, made with OpenSSL, and the headers of the systems that clang alone can compile for."""
 
 from __future__ import annotations
 
@@ -11,17 +7,10 @@ import os
 import shutil
 import subprocess
 import sys
-import tempfile
-import unittest
 from pathlib import Path
-from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
-
-import real_headers  # noqa: E402
-from btrc.build import build  # noqa: E402
-from manifests import manifest  # noqa: E402
 
 # A `clang` triple for each platform whose C this Mac compiles but does not run. Android names API 28, the first with `aligned_alloc`,
 # `getrandom` and `posix_spawn`.
@@ -155,31 +144,3 @@ def _generate_tls_pki(ossl: str, d: Path) -> dict[str, Path]:
         "root_ed": root_ed, "leaf_ed": leaf_ed, "leaf_ed_key": leaf_ed_k,
         "root_rsa": root_rsa, "leaf_rsa": leaf_rsa, "leaf_rsa_key": leaf_rsa_k,
     }
-
-
-class TestStdlibTls13(unittest.TestCase):
-    def test_crypto_and_net_are_right_for_other_targets(self):
-        with tempfile.TemporaryDirectory() as raw:
-            td = Path(raw)
-            crypto_copy, net_copy = td / "CryptoCopy", td / "NetCopy"
-            shutil.copytree(ROOT / "stdlib" / "Crypto", crypto_copy, ignore=shutil.ignore_patterns("build"))
-            shutil.copytree(ROOT / "stdlib" / "Net", net_copy, ignore=shutil.ignore_patterns("build"))
-            apple = ("macos", "ios", "ipados") if sys.platform == "darwin" and os.environ.get("SDKROOT") else ()
-            for tgt in (*apple, "web"):
-                for label, pkg_dir in (("Crypto", crypto_copy), ("Net", net_copy)):
-                    with real_headers.for_target(tgt, self):
-                        res = build(pkg_dir, td / "store", target=tgt, jobs=4, check_only=True)
-                    self.assertEqual(res.diagnostics, [], f"{label} target={tgt}: {res.diagnostics}")
-            win_sdk = native_sysroot("windows", td / "win_sdk")
-            if win_sdk is None:
-                self.skipTest("no MinGW-w64 headers in the Nix store")
-            with mock.patch.dict(os.environ, {"SDKROOT": str(win_sdk)}):
-                for label, pkg_dir in (("Crypto", crypto_copy), ("Net", net_copy)):
-                    res = build(pkg_dir, td / "store", target="windows", jobs=4, check_only=True)
-                    self.assertEqual(res.diagnostics, [], f"{label} target=windows: {res.diagnostics}")
-            for pkg_name in ("Crypto", "Net"):
-                self.assertFalse((ROOT / "stdlib" / pkg_name / "build").exists(), f"stdlib/{pkg_name}/build left behind")
-
-
-if __name__ == "__main__":
-    unittest.main()

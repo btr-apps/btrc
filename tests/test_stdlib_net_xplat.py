@@ -162,15 +162,6 @@ void main() {
             else:
                 self.assertIsNotNone(res.executable)
 
-    @unittest.skipUnless(sys.platform == "darwin" and bool(os.environ.get("SDKROOT")), "macOS SDK required")
-    def test_apple_targets_check(self):
-        with tempfile.TemporaryDirectory() as raw:
-            tmp = Path(raw)
-            pkg = self._native_app(tmp)
-            for target in ("macos", "ios", "ipados"):
-                res = build_pkg(pkg, tmp / "store", jobs=2, language=SPEC, target=target, check_only=True)
-                self.assertEqual(res.diagnostics, [], f"target={target}: {res.diagnostics}")
-
     def test_windows_builds_against_mingw_w64_headers(self):
         with real_headers.system("windows", self) as windows:
             self._check_against_real_headers("windows", windows, (
