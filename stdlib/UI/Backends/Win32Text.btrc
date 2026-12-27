@@ -2,6 +2,7 @@
 //!
 //! DirectWrite sets a text once, when it changes. The label draws the same text, so it breaks where it was measured to break.
 
+import Library.Core.Bytes.ASCII;
 import Library.Core.Collections.{Handle, HandleMap};
 import Library.Interop.Windows.WideString;
 import Library.UI.Backends.{Win32Constants, Win32TextLayout};
@@ -115,6 +116,23 @@ i32 weightOf(FontWeight weight) {
 	}
 }
 
+string characterOf(i32 code) {
+	StringBuilder made = StringBuilder();
+	made.appendChar(code);
+	return made.toString();
+}
+
+/// The number of the character for `icon` in the font of Windows for symbols.
+i32 codeOfIcon(IconKind icon) {
+	string digits = iconFluentGlyph(icon);
+	i32 code = 0;
+	for (i64 i = 0; i < digits.length; i += 1) {
+		i32 digit = i32(ASCII.toLowerByte(digits.byteAt(i)));
+		code = code * 16 + (digit >= 'a' ? digit - 'a' + 10 : digit - '0');
+	}
+	return code;
+}
+
 /// The fonts of the program. Its texts have a few kinds, so a font is found by looking at all of them.
 class SystemFonts {
 	const IDWriteFactory factory;
@@ -124,6 +142,8 @@ class SystemFonts {
 	private const string symbols;
 	private const Vector<KnownFont> fonts = [];
 	private const Vector<SystemFont> symbolFonts = [];
+	/// The signs that something has shown, by their numbers. A picture that draws one again makes no new text for it.
+	private const Map<i32, string> characters = {};
 	/// Where a text is written in UTF-16 before DirectWrite reads it. It grows to the longest one.
 	private MemoryRange<u16> units = MemoryRange.allocate<u16>(FIRST_UNITS);
 	/// How much larger the person wants the texts than usual.
@@ -150,6 +170,22 @@ class SystemFonts {
 		}
 		i64 length = writeWideText(text, self.units);
 		return TextLayout.of(self.factory, self.units.sliceTo(length), font.format);
+	}
+
+	/// The text with the character `code`, which is made once.
+	string signOf(i32 code) {
+		string? known = self.characters[code];
+		if (known != null) {
+			return known;
+		}
+		string character = characterOf(code);
+		self.characters[code] = character;
+		return character;
+	}
+
+	/// The text with the character of `icon`, which is made once.
+	string iconSign(IconKind icon) {
+		return self.signOf(codeOfIcon(icon));
 	}
 
 	/// The person wants the texts `scale` times as large as usual. What was set before keeps its font.
@@ -364,6 +400,11 @@ class Win32TextMeasurer implements ITextMeasurer {
 	@ui public TextExtent measure(Handle<View> label, string text, TextFont font) {
 		SetText set = self.setText(label, text, font);
 		return TextExtent(set.naturalWidth, set.linesIn(f64(ENDLESS)), set.font.lineHeight);
+	}
+
+	/// Not said yet, so the views of a row are in its middle.
+	@ui public f64? baselineOf(ViewTree _tree, Handle<View> _control, f64 _height) {
+		return null;
 	}
 
 	@ui public i64 countLines(Handle<View> label, string text, TextFont font, f64 width) {

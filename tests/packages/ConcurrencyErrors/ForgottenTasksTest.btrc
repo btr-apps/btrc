@@ -1,0 +1,208 @@
+//! A task that nothing joins goes on. So it can only have what no other code changes, now or after the function that started it.
+
+import Library.Core.Concurrency.{Atomic, BlockingQueue, Task};
+
+i64 sum(Vector<i64> v) {
+	i64 all = 0;
+	for each in v {
+		all += each;
+	}
+	return all;
+}
+
+void check(i64 n) {
+	if (n > 3) {
+		throw StateError("no");
+	}
+}
+
+void withoutAVariable(Vector<i64> v) {
+	spawn(() => sum(v)); // 2: error E0136: another thread still uses 'v' when this function has ended, and other code could change it then: join the task on every way out of the function, as a 'finally' does, or leave what it does with that to @send code
+}
+
+void inAVariableThatNothingReads(Vector<i64> v) { // 1: error E0136: another thread still uses 'v' when this function has ended, and other code could change it then: join the task on every way out of the function, as a 'finally' does, or leave what it does with that to @send code
+	Task<i64> t = spawn(() => sum(v));
+}
+
+void anErrorBeforeTheJoin(Vector<i64> v, i64 n) {
+	Task<i64> t = spawn(() => sum(v));
+	check(n); // 2: error E0136: another thread still uses 'v' when this function has ended, and other code could change it then: join the task on every way out of the function, as a 'finally' does, or leave what it does with that to @send code
+	t.join();
+}
+
+void aReturnBeforeTheJoin(Vector<i64> v, i64 n) {
+	Task<i64> t = spawn(() => sum(v));
+	if (n > 2) {
+		return; // 3: error E0136: another thread still uses 'v' when this function has ended, and other code could change it then: join the task on every way out of the function, as a 'finally' does, or leave what it does with that to @send code
+	}
+	t.join();
+}
+
+void inAList(Vector<i64> v) {
+	Vector<Task<i64>> all = [spawn(() => sum(v))]; // 26: error E0136: another thread still uses 'v' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code, in the body of '['
+	for t in all {
+		t.join();
+	}
+}
+
+class Page {
+	public i64 n = 0;
+	public Page() {}
+}
+
+i64 count(Vector<Page> v) {
+	return v.length;
+}
+
+/// The copy of the list has the same pages.
+void aCopyOfAListOfObjects(Vector<Page> all) {
+	Vector<Page> v = all.clone();
+	spawn(() => count(v)); // 2: error E0136: another thread still uses 'v' when this function has ended, and other code could change it then: join the task on every way out of the function, as a 'finally' does, or leave what it does with that to @send code
+}
+
+void aChangeAfterIt() {
+	Vector<i64> v = [1];
+	spawn(() => sum(v));
+	v.push(2); // 2: error E0136: 'aChangeAfterIt' reaches a write to an object via aChangeAfterIt > Vector.push: another thread uses 'v', and no variable has its task
+}
+
+void aChangeAfterItsVariable() {
+	Vector<i64> v = [1];
+	{
+		Task<i64> t = spawn(() => sum(v));
+	}
+	v.push(2); // 2: error E0136: 'aChangeAfterItsVariable' reaches a write to an object via aChangeAfterItsVariable > Vector.push: another thread uses 'v', and no variable has its task
+}
+
+void anotherTaskInItsVariable() {
+	Vector<i64> v = [1];
+	Task<i64> t = spawn(() => sum(v));
+	t = spawn(() => 1);
+	t.join();
+	v.push(2); // 2: error E0136: 'anotherTaskInItsVariable' reaches a write to an object via anotherTaskInItsVariable > Vector.push: another thread uses 'v', and no variable has its task
+}
+
+void aChangeInTheNextRound() {
+	Vector<i64> v = [1];
+	for (i64 i = 0; i < 3; i += 1) {
+		v.push(2); // 3: error E0136: 'aChangeInTheNextRound' reaches a write to an object via aChangeInTheNextRound > Vector.push: another thread uses 'v', and no variable has its task
+		spawn(() => sum(v));
+	}
+}
+
+void aRoundThatDoesNotJoin() {
+	Vector<i64> v = [1];
+	for (i64 i = 0; i < 3; i += 1) {
+		Task<i64> t = spawn(() => sum(v));
+		if (i == 1) {
+			continue;
+		}
+		t.join();
+	}
+	v.push(2); // 2: error E0136: 'aRoundThatDoesNotJoin' reaches a write to an object via aRoundThatDoesNotJoin > Vector.push: another thread uses 'v', and no variable has its task
+}
+
+void aChangeInACatch(i64 n) {
+	Vector<i64> v = [1];
+	try {
+		Task<i64> t = spawn(() => sum(v));
+		check(n);
+		t.join();
+	} catch (IError e) {
+		v.push(2); // 3: error E0136: 'aChangeInACatch' reaches a write to an object via aChangeInACatch > Vector.push: another thread uses 'v', and no variable has its task
+	}
+}
+
+// Each method of a peer says that any thread can call it, but its page is still the code's that made the peer.
+
+class Sheet {
+	public i64 number = 0;
+	public void change() {
+		self.number += 1;
+	}
+}
+
+class Peer {
+	private const Sheet page;
+	public const Atomic<i64> calls = Atomic<i64>(0);
+	public Peer(Sheet page) {
+		self.page = page;
+	}
+	@send public i64 read() {
+		self.calls.add(1);
+		return self.page.number;
+	}
+}
+
+Peer peerOf(Sheet page) {
+	return Peer(page);
+}
+
+void aChangeOfWhatAPeerHas() {
+	Sheet page = Sheet();
+	Peer peer = Peer(page);
+	Task<i64> t = spawn(() => peer.read());
+	try {
+		page.change(); // 3: error E0136: 'aChangeOfWhatAPeerHas' reaches a write to an object via aChangeOfWhatAPeerHas > Sheet.change: another thread uses 'page' until 't' is joined
+	} finally {
+		t.join();
+	}
+}
+
+void aQueueForWhatAPeerHas() {
+	Sheet page = Sheet();
+	Peer peer = Peer(page);
+	Task<i64> t = spawn(() => peer.read());
+	try {
+		BlockingQueue<Sheet>().push(page); // 31: error E0148: this can't be handed over to 'push': another thread uses 'page' until 't' is joined
+	} finally {
+		t.join();
+	}
+}
+
+void aChangeOfWhatAFunctionGaveAPeer() {
+	Sheet page = Sheet();
+	Peer peer = peerOf(page);
+	Task<i64> t = spawn(() => peer.read());
+	try {
+		page.change(); // 3: error E0136: 'aChangeOfWhatAFunctionGaveAPeer' reaches a write to an object via aChangeOfWhatAFunctionGaveAPeer > Sheet.change: another thread uses 'page' until 't' is joined
+	} finally {
+		t.join();
+	}
+}
+
+void aQueueForWhatAFunctionGaveAPeer() {
+	Sheet page = Sheet();
+	Peer peer = peerOf(page);
+	Task<i64> t = spawn(() => peer.read());
+	try {
+		BlockingQueue<Sheet>().push(page); // 31: error E0148: this can't be handed over to 'push': another thread uses 'page' until 't' is joined
+	} finally {
+		t.join();
+	}
+}
+
+/// The thread can have it last, and then it runs the destructor.
+class EndingPeer {
+	private const Sheet page;
+	public const Atomic<i64> calls = Atomic<i64>(0);
+	public EndingPeer(Sheet page) {
+		self.page = page;
+	}
+	~EndingPeer() {
+		self.page.change();
+	}
+	@send public i64 read() {
+		self.calls.add(1);
+		return 0;
+	}
+}
+
+void aChangeWhileADestructorCanRun() {
+	Sheet page = Sheet();
+	EndingPeer peer = EndingPeer(page);
+	spawn(() => {
+		peer.read();
+	});
+	page.change(); // 2: error E0136: 'aChangeWhileADestructorCanRun' reaches a write to an object via aChangeWhileADestructorCanRun > Sheet.change: another thread uses 'page', and no variable has its task
+}

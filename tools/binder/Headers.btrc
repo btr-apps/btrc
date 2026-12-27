@@ -1,0 +1,242 @@
+//! Headers: what the headers of a binding declare, from the text that a C compiler makes of them.
+
+import Binder.{Convention, Names, Reader, Rows, Rules, Source, Templates, Types, Words};
+import Library.Core.Data.{JSON, JSONNode};
+
+/// One text of the headers, and what was read in it.
+Reader readText(Names names, JSONNode said, Source source, bool isC = false) {
+	Convention convention = Convention(names, said, source.macros);
+	Reader reader = Reader(convention, source, said["stated"].booleanOr(false));
+	for each in isC ? source.included : [] {
+		if (each.by == null) {
+			reader.named.add(each.path);
+		}
+	}
+	reader.read(said["header"].text);
+	return reader;
+}
+
+Source sourceOf(Names names, JSONNode said, MemoryRange<u8> text) {
+	Set<string> regions = Set<string>();
+	for role in ["assume_nonnull_begin", "assume_nonnull_end"] {
+		for word in wordsOf(said["syntax"], role) {
+			regions.add(word);
+		}
+	}
+	return Source(names, text, regions, said["header"].text);
+}
+
+/// The answer while it is made.
+class Answer {
+	private const Map<string, JSONValue> head = {};
+
+	void texts(string name, Vector<string> texts) {
+		self.head[name] = JSONValue.Array(texts.map((string text) => JSONValue.Text(text)));
+	}
+
+	void set(string name, JSONValue value) {
+		self.head[name] = value;
+	}
+
+	MemoryRange<u8> toBytes() {
+		return JSON.stringify(JSONValue.Object(self.head)).toBytes();
+	}
+}
+
+/// The text of the headers as C, and the one as Objective-C if there is one, with what they declare once `readHeaders` has read them. The
+/// answer has the headers from the start, because btrc has to know them after a refusal too: another text of one can end it.
+class HeadersRead {
+	const Answer answer = Answer();
+	const JSONNode said;
+	const Names names;
+	const Vector<Source> sources;
+	/// Null if lines include headers with words of Objective-C, which a text for C can't have.
+	Reader? plain = null;
+	/// What only the Objective-C headers have: functions that can't be called from another file, types and tags, and classes and protocols.
+	Vector<string> hidden = [];
+	Vector<string> foreignTypes = [];
+	Vector<string> classes = [];
+
+	HeadersRead(JSONNode said, Vector<MemoryRange<u8>> texts) {
+		Names names = Names();
+		for role in said["syntax"].fields { // so these words have the lowest numbers, and a set of them is small
+			for word in role.value.items {
+				names.of(word.text);
+			}
+		}
+		self.said = said;
+		self.names = names;
+		self.sources = texts.map((MemoryRange<u8> text) => sourceOf(names, said, text));
+		self.answer.set("included", JSONValue.Array(self.sources.map((Source each) => includedIn(each))));
+	}
+
+	Source source { get => self.sources[0]; }
+}
+
+/// Adds what only the Objective-C headers declare. The C file includes none of these, so a declaration there has no path.
+void merge(HeadersRead read, Declarations found, Reader full) {
+	Vector<string> hidden = read.hidden;
+	// A declaration in the C file can't make a definition visible that only its own file has. A known number can still be inlined.
+	for name in full.local {
+		if (found.functions.has(name)) {
+			continue;
+		}
+		if (full.found.functions.remove(name) != null) {
+			hidden.push(name);
+		}
+		Constant? value = full.found.constants[name];
+		if (value != null) {
+			value.isVariable = false;
+		}
+	}
+	for name, each in full.found.functions {
+		if (!found.functions.has(name)) {
+			CFunction made = each.copy();
+			made.path = null;
+			found.functions[name] = made;
+		}
+	}
+	addConstants(found.constants, full.found.constants);
+	addConstants(found.sized, full.found.sized);
+	Vector<string> added = read.foreignTypes;
+	addTypes(found.types, full.found.types, added);
+	addTypes(found.tags, full.found.tags, added);
+	Map<string, Vector<i64>>? stated = found.statements;
+	Map<string, Vector<i64>>? more = full.found.statements;
+	if (stated != null && more != null) {
+		for name, each in more {
+			if (!stated.has(name)) {
+				stated[name] = each;
+			}
+		}
+	}
+	found.parents = full.found.parents;
+	read.classes = full.classes.toVector();
+}
+
+void addConstants(Map<string, Constant> here, Map<string, Constant> there) {
+	for name, each in there {
+		if (!here.has(name)) {
+			here[name] = each.named(each.name, each.header, null);
+		}
+	}
+}
+
+void addTypes(Map<string, CType> here, Map<string, CType> there, Vector<string> added) {
+	for name, each in there {
+		if (!here.has(name)) {
+			here[name] = each;
+			added.push(name);
+		}
+	}
+}
+
+/// The headers of a text, each after the one that includes it.
+JSONValue includedIn(Source source) {
+	Vector<JSONValue> all = [];
+	for each in source.included {
+		string? by = each.by;
+		all.push(JSONValue.Array([by == null ? JSONValue.Null : JSONValue.Text(by), JSONValue.Text(each.path)]));
+	}
+	return JSONValue.Array(all);
+}
+
+/// Whether the headers declare all of these names. A method of a class isn't declared by itself.
+bool hasAll(Declarations found, Vector<string> names) {
+	for name in names {
+		if (!found.functions.has(name) && !found.types.has(name) && !found.tags.has(name) && !found.constants.has(name) && !found.sized.has(name)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/// Reads the declarations, if the text is enough for that: it can have lines of Objective-C, and one that the compiler has found an error
+/// in is `broken`.
+void readHeaders(HeadersRead read) {
+	const JSONNode said = read.said;
+	const Names names = read.names;
+	const Source source = read.source;
+	if (said["divided"].boolean) {
+		Vector<i64> lines = source.linesWith(Convention(names, said, source.macros).tokens(["objc_interface", "objc_protocol", "objc_class_fwd"]));
+		if (!lines.isEmpty) {
+			read.answer.set("lines", JSONValue.Array(lines.map((i64 line) => JSONValue.Int(line))));
+			return;
+		}
+	}
+	if (said["broken"].booleanOr(false)) {
+		return;
+	}
+	Reader plain = readText(names, said, source, true);
+	Vector<string> wanted = listOf(said["wanted"]);
+	if (read.sources.length > 1) {
+		merge(read, plain.found, readText(names, said, read.sources[1]));
+		Vector<string> hidden = read.hidden.filter((string name) => wanted.contains(name));
+		hidden.sort();
+		refuse(!hidden.isEmpty, () => f"'{hidden[0]}' is local to an Objective-C header");
+	} else if (said["divided"].boolean && (!itemsOf(said["others"]).isEmpty || !hasAll(plain.found, wanted))) {
+		read.answer.set("more", JSONValue.Bool(true));
+		return;
+	}
+	read.plain = plain;
+}
+
+/// The answer to a request for what the headers declare: its JSON, and then a part for each kind of declaration.
+public Vector<MemoryRange<u8>> declarations(JSONNode said, Vector<MemoryRange<u8>> texts) {
+	HeadersRead read = HeadersRead(said, texts);
+	readHeaders(read);
+	const Answer answer = read.answer;
+	const Reader? plain = read.plain;
+	if (plain == null) {
+		return [answer.toBytes()];
+	}
+	if (texts.length > 1) {
+		Map<string, JSONValue> parents = {};
+		for name, each in plain.found.parents {
+			parents[name] = JSONValue.Array(each.map((string parent) => JSONValue.Text(parent)));
+		}
+		answer.set("extends", JSONValue.Object(parents));
+		answer.texts("hidden", read.hidden);
+		answer.texts("objc_types", read.foreignTypes);
+		answer.texts("classes", read.classes);
+	}
+	answer.texts("macros", read.source.macros.keys());
+	answer.texts("held", plain.convention.held.toVector());
+	Declarations found = plain.found;
+	RowWriter functions = RowWriter();
+	for name, each in found.functions {
+		functions.begin(name);
+		each.write(functions);
+		functions.end();
+	}
+	Vector<MemoryRange<u8>> parts = [answer.toBytes(), functions.toString().toBytes()];
+	for types in [found.types, found.tags] {
+		RowWriter rows = RowWriter();
+		for name, each in types {
+			rows.begin(name);
+			each.write(rows);
+			rows.end();
+		}
+		parts.push(rows.toString().toBytes());
+	}
+	for constants in [found.constants, found.sized] {
+		RowWriter rows = RowWriter();
+		for name, each in constants {
+			rows.begin(name);
+			each.write(rows);
+			rows.end();
+		}
+		parts.push(rows.toString().toBytes());
+	}
+	Map<string, Vector<i64>>? stated = found.statements;
+	if (stated != null) {
+		RowWriter rows = RowWriter();
+		for name, each in stated {
+			rows.begin(name);
+			rows.texts(each.map((i64 token) => plain.convention.names[token]));
+			rows.end();
+		}
+		parts.push(rows.toString().toBytes());
+	}
+	return parts;
+}

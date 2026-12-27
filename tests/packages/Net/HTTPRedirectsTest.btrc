@@ -1,0 +1,193 @@
+//! Where `HTTPClient` follows a server, what it takes along, and how long all of that may take.
+
+import Library.Core.Concurrency.Mutex;
+import Library.Core.Time.Clock;
+import Library.Net.{HTTP, HTTPClient, HTTPFraming};
+import Library.Testing.{Expect, Test};
+import NetTests.{PlayedServer, Resources, Wire};
+
+/// A request that came: its method, its target and its body, and the names of its headers.
+class Came {
+	const string line;
+	const Vector<string> names;
+
+	/// From a line as `answering` writes it.
+	Came(string noted) {
+		Vector<string> parts = noted.split("|");
+		self.line = parts[0];
+		self.names = parts[1].split(",");
+	}
+
+	bool hasAll(Vector<string> wanted) {
+		return wanted.filter((name) => !self.names.contains(name)).isEmpty;
+	}
+
+	bool hasAny(Vector<string> unwanted) {
+		return !unwanted.filter((name) => self.names.contains(name)).isEmpty;
+	}
+}
+
+/// What only the server that a request was meant for should get.
+Vector<string> secrets() {
+	return ["authorization", "cookie", "referer"];
+}
+
+/// Answers with what `answerTo` gives for the target of a request, where "|" stands for the end of a line, and ends each connection. It notes each
+/// request in `came`.
+PlayedServer answering(@send Function<string(string)> answerTo, Mutex<Vector<string>> came, string? protocol = null) {
+	return PlayedServer((call, number) => {
+		Wire wire = call.wire();
+		WireRequest asked = wire.request();
+		came.lock().value.push(f"{asked.method} {asked.target} {string.fromBytes(asked.body)}|{string.join(asked.headers.keys(), ",")}");
+		wire.sendText(answerTo(asked.target).replace("|", "\r\n"));
+		wire.close();
+	}, protocol);
+}
+
+/// Headers that say something about their request, and one that doesn't.
+HTTPHeaders manyHeaders() {
+	HTTPHeaders headers = HTTPHeaders();
+	for name in ["Authorization", "Cookie", "Referer", "Content-Type", "Content-Language", "X-Kept"] {
+		headers.set(name, "1");
+	}
+	return headers;
+}
+
+HTTPClientConfig threeRedirects() {
+	HTTPClientConfig config = patient();
+	config.maxRedirects = 3;
+	return config;
+}
+
+Came last(Mutex<Vector<string>> came) {
+	return Came(came.lock().value.last() || "|");
+}
+
+/// Expects that a request isn't followed because the user hasn't allowed that.
+void expectDenied(Function<HTTPResponse()> send) {
+	try {
+		send();
+	} catch (PlatformError refused) {
+		Expect.isTrue(refused.kind == ErrorKind.PermissionDenied, refused.message());
+		return;
+	}
+	Expect.fail("the client followed the redirect");
+}
+
+@test(timeoutMs = 60000) void aRedirectToTheSameServerKeepsTheHeaders() {
+	Test.needs(TestNeed.Sockets);
+	Mutex<Vector<string>> came = Mutex<Vector<string>>([]);
+	PlayedServer server = answering((target) => {
+		switch (target) {
+			case "/303":
+				return "HTTP/1.1 303 See Other|Location: /end||";
+			case "/302":
+				return "HTTP/1.1 302 Found|Location: end||";
+			case "/307":
+				return "HTTP/1.1 307 Temporary Redirect|Location: /end||";
+			case "/loop":
+				return "HTTP/1.1 301 Moved Permanently|Location: /loop||";
+			default:
+				return "HTTP/1.1 200 OK||done";
+		}
+	}, came);
+	HTTPClient client = HTTPClient(threeRedirects());
+	for each in [("/303", "GET /end "), ("/302", "GET /end "), ("/307", "POST /end body")] {
+		var (path, line) = each;
+		Expect.equal(shown(client.post(server.origin + path, "body".toBytes(), manyHeaders())), "200 done", path);
+		Came end = last(came);
+		Expect.equal(end.line, line);
+		Expect.isTrue(end.hasAll(secrets()) && end.names.contains("x-kept"), path);
+		// What says something about the body goes with it.
+		Expect.isTrue(line.startsWith("POST") ? end.hasAll(["content-type", "content-language"]) : !end.hasAny(["content-type", "content-language"]), path);
+	}
+	came.lock().value.clear();
+	Expect.throws(() => {
+		client.get(server.origin + "/loop");
+	}, "exceeded maximum HTTP redirect limit (3)");
+	Expect.equal(came.lock().value.length, 4);
+	client.stop();
+	server.stop();
+}
+
+@test(timeoutMs = 60000) void aRedirectToAnotherServerTakesNoSecretsAlong() {
+	Test.needs(TestNeed.Sockets);
+	Mutex<Vector<string>> atFirst = Mutex<Vector<string>>([]);
+	Mutex<Vector<string>> atSecond = Mutex<Vector<string>>([]);
+	PlayedServer second = answering((target) => "HTTP/1.1 200 OK||done", atSecond);
+	string end = f"Moved|Location: {second.origin}/end||";
+	PlayedServer first = answering((target) => f"HTTP/1.1 {target.sliceFrom(1)} {end}", atFirst);
+	HTTPClient client = HTTPClient(threeRedirects());
+	for path in ["/307", "/308"] {
+		expectDenied(() => client.post(first.origin + path, "body".toBytes(), manyHeaders()));
+	}
+	Expect.equal(atSecond.lock().value.length, 0);
+	Expect.equal(shown(client.post(first.origin + "/302", "body".toBytes(), manyHeaders())), "200 done");
+	Expect.equal(last(atSecond).line, "GET /end ");
+	Expect.equal(shown(client.get(first.origin + "/307", manyHeaders())), "200 done");
+	Expect.equal(last(atSecond).line, "GET /end ");
+	HTTPClientConfig resends = threeRedirects();
+	resends.resendBodyToOtherOrigin = true;
+	HTTPClient other = HTTPClient(resends);
+	Expect.equal(shown(other.post(first.origin + "/307", "body".toBytes(), manyHeaders())), "200 done");
+	Expect.equal(last(atSecond).line, "POST /end body");
+	for line in noted(atSecond) {
+		Came each = Came(line);
+		Expect.isTrue(each.names.contains("x-kept"), each.line);
+		Expect.isFalse(each.hasAny(secrets()), each.line);
+	}
+	Expect.equal(atSecond.lock().value.length, 3);
+	client.stop();
+	other.stop();
+	first.stop();
+	second.stop();
+}
+
+@test(timeoutMs = 60000) void aRedirectOutOfHttpsIsRefused() {
+	Test.needs(TestNeed.Sockets);
+	Mutex<Vector<string>> atSecure = Mutex<Vector<string>>([]);
+	Mutex<Vector<string>> atPlain = Mutex<Vector<string>>([]);
+	PlayedServer plain = answering((target) => "HTTP/1.1 200 OK||done", atPlain);
+	string away = f"HTTP/1.1 302 Found|Location: {plain.origin}/end||";
+	PlayedServer secure = answering((target) => away, atSecure, "http/1.1");
+	HTTPClient client = HTTPClient(threeRedirects());
+	expectDenied(() => client.get(secure.origin + "/"));
+	Expect.equal(atPlain.lock().value.length, 0);
+	HTTPClientConfig insecure = threeRedirects();
+	insecure.followInsecureRedirects = true;
+	HTTPClient other = HTTPClient(insecure);
+	Expect.equal(shown(other.get(secure.origin + "/")), "200 done");
+	client.stop();
+	other.stop();
+	secure.stop();
+	plain.stop();
+}
+
+/// Each byte comes in time for itself, but the whole answer would take six seconds.
+@test(timeoutMs = 60000) void oneLimitHoldsForTheWholeRequest() {
+	Test.needs(TestNeed.Sockets);
+	PlayedServer server = PlayedServer((call, number) => {
+		Wire wire = call.wire();
+		wire.request();
+		wire.sendText("HTTP/1.1 200 OK\r\n\r\n");
+		for (i64 i = 0; i < 60; i += 1) {
+			wire.sendText(".");
+			Clock.sleepMillis(100);
+		}
+	});
+	HTTPClientConfig config = HTTPClientConfig();
+	config.requestTimeoutMs = 700;
+	HTTPClient client = HTTPClient(config);
+	i64 start = Clock.monotonicMillis();
+	try {
+		client.get(server.origin + "/");
+		Expect.fail("the client waited for the whole answer");
+	} catch (PlatformError late) {
+		Expect.isTrue(late.kind == ErrorKind.TimedOut, late.message());
+	}
+	i64 took = Clock.monotonicMillis() - start;
+	Expect.greaterThan(took, 600);
+	Expect.lessThan(took, 3000);
+	client.stop();
+	server.stop();
+}

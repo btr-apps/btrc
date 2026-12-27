@@ -41,7 +41,8 @@ class Groups:
                  alone: Iterable[Local] = (), gives: bool = False, suppose: Iterable[Core | str] = ()):
         self.types, self.language, self.tasks = checker.types, checker.language, Tasks(checker)
         self.send = self.language.spell_forbids(self.language.box_effects)
-        self.shares = cache(lambda type: shares(type) or self.tasks.has(type))
+        self.shares = cache(lambda type: shares(type) or self.tasks.has(type) or type and (
+            self.language.present(type) in self.suppose))
         self.hides = cache(lambda type: any(map(shares, releases.kept(self.types, type))))
         self.unsafe = lambda type: unsafe(type) or self.language.present(type) in self.suppose
         self.groups: dict[Local, set[Local]] = {}
@@ -55,6 +56,7 @@ class Groups:
         self.later: dict[tuple[Core, str, str], Word] = {}  # the calls with what a thread uses, and an error
         self.starts = self.passes = False  # whether the code has a closure for another thread, or hands something over
         self.fresh: dict[Core, Local] = {}  # what each call gives with @exclusive
+        self.new: set[Core] = set()  # those of these calls whose value nothing else leads to, whatever they were given
         self.lent: set[Local] = set()  # those of them that belong to a guard
         self.handed: dict[Core, set[Local]] = {}  # what each call takes with it, and all that leads there
         self.leads: dict[Core, set[Local]] = {}  # by node, what its other operands lead to
@@ -243,6 +245,7 @@ class Groups:
                 reached = {self.give(node, function)}.union(
                     reached if exclusive.has_shared(self.types, node, self.shares) else (),
                     *(self.shown.get(each, ()) for each in self.group(reached)))
+                self.new |= {node} if self.group(reached) <= self.own else set()
         if node.type is not None and self.sent(node):
             if node.feature.callable in ("statements", "bound"):
                 reached -= self.vouched(node) - self.alone(node)
@@ -265,8 +268,12 @@ class Groups:
     def keeps(self, type: str, reached: set[Local]) -> bool:
         """Whether a value that any thread can use may have in it what it was given, and its methods read what other
         code can change."""
-        return self.starts and not reached <= {*self.ending.values()} and self.hides(type) and self.supposed(
-            self.language.present(type))
+        return (self.starts or self.passes) and not reached <= {*self.ending.values()} and (
+            self.hides(type) and self.supposed(self.language.present(type)))
+
+    def given(self, value: Core | Local) -> bool:
+        """Whether other code than this can have what a value leads to."""
+        return value not in self.new and (value in self.at_risk or value in self.statics)
 
     def runs(self, type: str) -> bool:
         """Whether the end of a value of a type can run code of the program's, which can change what the value was given

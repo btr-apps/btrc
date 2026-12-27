@@ -47,6 +47,10 @@ const i64 CHUNK_PREVIOUS = 2;
 /// The units of the shared state. The first ones lead to the chunks: those at `n` have a row of 2 to the power of `n`
 /// free spans, and none of twice as many.
 const i64 LENGTHS = 6;
+/// The numbers of the first two: the fewest free spans that the system had to keep since the last look, and when that
+/// was, in nanoseconds: see `giveUnneeded`.
+const i64 FEWEST_KEPT = 0;
+const i64 LAST_LOOK = 1;
 /// The heaps whose threads have ended, and how many heaps there are.
 const i64 ENDED_HEAPS = 6;
 /// Room for new heaps, and for how many.
@@ -74,9 +78,20 @@ const u64 MOST_SHARED = 1 << (SPAN_BITS - 1);
 /// How many free spans the system has to keep in any case. Above it, half as many as are in use are the most. Between
 /// blocks of many lengths about a third stays free, and giving that back each time costs a call and the pages again.
 /// That costs more than anything else here. So the heap keeps more once it needs memory again that it gave back, and
-/// one span less for each 64 that are given.
+/// one span less for each 64 that are given. When fewer are in use later, each row that is given takes one along that
+/// was kept in its chunk until then.
+///
+/// All this is for a program that works. A thread that has waited for a second in a function of Core gives its own
+/// spans back, and within three seconds the free ones follow, so a program at rest has no more than its blocks: see
+/// Library.Core.Concurrency.LongSleep. While its threads wait in functions of C, it keeps 4 MB of free spans, and each
+/// thread 4 empty ones of 64 KB. If others have freed the thread's blocks, it also keeps the 16 spans that it filled
+/// last and one for each size of block, and half as many free ones stay for them: of 128 MB that 16 threads freed for
+/// each other 33 MB. And if the program needed its peak twice, nearly all of it stays, until 64 times as much was
+/// given.
 const u64 KEEP_SPANS = 64;
 const u64 FORGET = 64;
+/// How many nanoseconds are at least between two looks.
+const u64 LOOK_EVERY = 1000000000;
 
 /// How many chunks of one list are tried, for a row before a longer one is cut, or for one with nothing in use.
 const i64 TRIES = 8;
@@ -215,6 +230,7 @@ const i64 TRIES = 8;
 	setNumber(chunk, CHUNK_PREVIOUS, zero & ~spans);
 	addToState(SPANS_IN_USE, Bits.popcount64(spans));
 	addToState(SPANS_KEPT, -Bits.popcount64(spans & ~zero));
+	noticeFewest();
 	i64 gone = i64(numberAt(heapState(), SPANS_GONE));
 	i64 again = Bits.popcount64(spans & zero);
 	if (gone > 0 && again > 0) {
@@ -312,26 +328,50 @@ const i64 TRIES = 8;
 	setNumber(heapState(), SPANS_LEARNED, learned > given / FORGET ? learned - given / FORGET : 0);
 }
 
-/// Gives `count` spans in a row back, for any thread to use, or to the system if it has to keep many already.
-@noThrow void giveSpans(Address<HeapUnit> header, i64 count) {
+/// Takes a row of spans out of a chunk that are free and still have their memory, for whoever has the lock. Returns a
+/// bit for each of them, or 0 if there are none.
+@noThrow u64 takeKept(Address<HeapUnit> chunk) {
+	u64 kept = numberAt(chunk, CHUNK_NEXT) & ~numberAt(chunk, CHUNK_PREVIOUS);
+	if (!PAGES_ARE_ZERO || kept == 0) {
+		return 0;
+	}
+	// Adding its lowest bit to a number clears the lowest row of set bits.
+	u64 row = kept & ~(kept + (u64(1) << u64(Bits.ctz64(kept))));
+	useSpans(chunk, row);
+	return row;
+}
+
+/// Gives the memory of a row of spans back to the system. Returns the bits of those that read as zero from now on.
+@noThrow u64 discardSpans(Address<HeapUnit> chunk, u64 row) {
+	if (row == 0) {
+		return 0;
+	}
+	Address<HeapUnit> start = unitAt(chunk, Bits.ctz64(row) * SPAN_UNITS);
+	return discardPages(start, i64(u64(Bits.popcount64(row)) << SPAN_BITS)) ? row : 0;
+}
+
+/// Gives `count` spans in a row back, for any thread to use, or to the system if it has to keep many already. If nobody
+/// needs them, the system gets them in any case.
+@noThrow void giveSpans(Address<HeapUnit> header, i64 count, bool isNeeded = true) {
 	Address<HeapUnit> chunk = chunkOf(header);
 	u64 given = bitsFor(spanOf(header), count);
 	setLink(header, OWNER, null);
 	setNumber(header, PREVIOUS, KIND_FREE);
 	takeLock(CHUNKS_LOCK);
 	forgetSpans(count);
-	if (keepsTooMuch(count)) {
+	bool isTooMuch = keepsTooMuch(count);
+	if (isTooMuch || !isNeeded) {
+		u64 kept = isTooMuch ? takeKept(chunk) : 0;
 		leaveLock(CHUNKS_LOCK);
-		bool isZero = discardPages(startOf(header), i64(u64(count) << SPAN_BITS));
+		u64 zero = discardSpans(chunk, given) | discardSpans(chunk, kept);
 		takeLock(CHUNKS_LOCK);
-		if (isZero) {
-			setNumber(chunk, CHUNK_PREVIOUS, numberAt(chunk, CHUNK_PREVIOUS) | given);
-			addToState(SPANS_KEPT, -count);
-			addToState(SPANS_GONE, count);
-		}
+		given |= kept;
+		setNumber(chunk, CHUNK_PREVIOUS, numberAt(chunk, CHUNK_PREVIOUS) | zero);
+		addToState(SPANS_KEPT, -Bits.popcount64(zero));
+		addToState(SPANS_GONE, Bits.popcount64(zero));
 	}
-	addToState(SPANS_KEPT, count);
-	addToState(SPANS_IN_USE, -count);
+	addToState(SPANS_KEPT, Bits.popcount64(given));
+	addToState(SPANS_IN_USE, -Bits.popcount64(given));
 	relistChunk(chunk, numberAt(chunk, CHUNK_NEXT) | given);
 	if (isWhollyFree(chunk)) {
 		addToState(FREE_CHUNKS, 1);
@@ -341,6 +381,61 @@ const i64 TRIES = 8;
 	if (surplus != null) {
 		releasePages(surplus, i64(CHUNK_BYTES));
 	}
+}
+
+@inline @noThrow void noticeFewest() {
+	u64 kept = numberAt(heapState(), SPANS_KEPT);
+	if (kept < numberAt(heapState(), FEWEST_KEPT)) {
+		setNumber(heapState(), FEWEST_KEPT, kept);
+	}
+}
+
+/// Gives the memory of as many free spans back as nobody has needed since the last look, however much the program
+/// needed before. A thread that has nothing to do calls it with the time. It does nothing within a second of the last
+/// look, so threads that go to sleep one after the other don't take anything from those that work.
+@noThrow void giveUnneeded(u64 now) {
+	Address<HeapUnit>? rows = null;
+	takeLock(CHUNKS_LOCK);
+	if (now - numberAt(heapState(), LAST_LOOK) >= LOOK_EVERY) {
+		noticeFewest();
+		rows = takeUnneeded(i64(numberAt(heapState(), FEWEST_KEPT)));
+		setNumber(heapState(), LAST_LOOK, now);
+		setNumber(heapState(), FEWEST_KEPT, numberAt(heapState(), SPANS_KEPT));
+	}
+	leaveLock(CHUNKS_LOCK);
+	while (rows != null) {
+		Address<HeapUnit>? next = linkAt(rows, NEXT);
+		giveSpans(rows, i64(numberAt(rows, OWNER) >> SPAN_BITS), isNeeded = false);
+		rows = next;
+	}
+}
+
+/// Takes rows with `count` spans or a few more out of their chunks, for whoever has the lock. All of them are free and
+/// still have their memory. Returns a list of them, and forgets that the program needed them again and again.
+@noThrow Address<HeapUnit>? takeUnneeded(i64 count) {
+	Address<HeapUnit>? rows = null;
+	i64 left = count;
+	// A chunk that loses a row goes to a list before this one, or stays in it.
+	for (i64 length = 0; length < LENGTHS && left > 0; length += 1) {
+		Address<HeapUnit>? chunk = linkAt(heapState(), length);
+		while (chunk != null && left > 0) {
+			Address<HeapUnit>? next = linkAt(chunk, CHUNK_NEXT);
+			u64 row = takeKept(chunk);
+			while (row != 0) {
+				Address<HeapUnit> header = unitAt(chunk, Bits.ctz64(row) * HEADER_UNITS);
+				setNumber(header, OWNER, u64(Bits.popcount64(row)) << SPAN_BITS);
+				setLink(header, NEXT, rows);
+				rows = header;
+				left -= Bits.popcount64(row);
+				row = left > 0 ? takeKept(chunk) : 0;
+			}
+			chunk = next;
+		}
+	}
+	u64 learned = numberAt(heapState(), SPANS_LEARNED);
+	u64 unneeded = u64(count);
+	setNumber(heapState(), SPANS_LEARNED, learned > unneeded ? learned - unneeded : 0);
+	return rows;
 }
 
 /// Takes a chunk with nothing in use away from the heap if it keeps too much, for whoever has the lock. A chunk without

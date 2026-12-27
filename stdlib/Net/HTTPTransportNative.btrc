@@ -15,6 +15,7 @@ import Library.Net.HTTPExchange;
 import Library.Net.HTTPFraming;
 import Library.Net.HTTPKeptConnections;
 import Library.Net.SocketDeadline;
+import Library.Net.SocketWatch;
 import Library.Net.TCP;
 import Library.Net.TLS;
 import Library.Net.TLSConfig;
@@ -260,9 +261,8 @@ class PlatformHTTPTransport {
 	@exclusive @send private HTTPSocket connect(bool isSecure, string host, u16 port, bool showsIdentity, bool offersHTTP2, i64? deadlineNs) {
 		HTTPClientRules rules = self.rules;
 		TCPStream tcp = TCPStream.connectHostBefore(host, port, SocketDeadline.earlier(deadlineNs, SocketDeadline.after(rules.connectTimeoutMs)));
-		i64 handle = -1;
+		SocketWatch watch = tcp.watch();
 		try {
-			handle = tcp.handle;
 			tcp.setReadTimeout(rules.readTimeoutMs);
 			tcp.setWriteTimeout(rules.writeTimeoutMs);
 			tcp.setNoDelay(true);
@@ -271,9 +271,9 @@ class PlatformHTTPTransport {
 			throw e;
 		}
 		if (!isSecure) {
-			return HTTPSocket(tcp, null, handle);
+			return HTTPSocket(tcp, null, watch);
 		}
-		return HTTPSocket(null, TLSStream.clientOverTCP(tcp, self.termsFor(showsIdentity, offersHTTP2), host, deadlineNs), handle);
+		return HTTPSocket(null, TLSStream.clientOverTCP(tcp, self.termsFor(showsIdentity, offersHTTP2), host, deadlineNs), watch);
 	}
 
 	@send private TLSClientTerms termsFor(bool showsIdentity, bool offersHTTP2) {

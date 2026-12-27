@@ -1,7 +1,7 @@
 """Binding manifest loader, cached `"bind"` job, and Salsa queries.
 
-Parses `btrc.toml` (`[[native.bindings]]`), resolves headers/jars/idls and
-recursive `#include`s, and runs readers + classifier + `bind_emit.emit_module` in parallel workers.
+Parses `btrc.toml` (`[[native.bindings]]`) and resolves headers/jars/idls. tools/binder reads them in parallel workers,
+and writes the module.
 """
 
 import json
@@ -11,18 +11,12 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 
-from . import (bind_cb, bind_checks, bind_emit, bind_headers, bind_load, bind_structs, bind_views, conventions, jobs,
-               reader, tools)
-from .bind_classify import Classifier
-from .bind_com import c_name
-from .bind_emit import emit_module  # noqa: F401
-from .bind_shared import dedup_link_flags, finalize_flags
-from .bind_resources import name_errors
-from .conventions import BindingError, RawUnit
+from . import bind_headers, conventions, jobs, manifest, reader, tools
+from .conventions import BindingError
 from .scheduler import Again, Job
 from .store import digest, key
 
-READERS = "declaration-readers", "header-reader", "tool-requests"  # the tools that read declarations, and what they use
+READERS = "declaration-readers", "binder", "tool-requests"  # the tools that a binding needs, and what they use
 EXTRAS = ("resources", "errors", "error-text", "infallible", "handle-arrays", "callbacks", "delegates",
           "com-sinks", "fields", "tables", "thread")
 
@@ -144,6 +138,8 @@ def resolve_inputs(root: str, entry: dict, loaded, target: str = "") -> tuple[
                 wrong.append(f"sdk-jar '{name}' escapes SDKROOT")
             else:
                 files += [(name, True, path) for path in locate(name, f"cannot locate sdk-jar '{name}'", sdk)]
+                files += [(name, True, path) for each in conv.syntax.get("java_versions", ()) for path in locate(
+                    each, f"there's no {each} beside '{name}', and it says what an older system hasn't", real.parent)]
     return files, convs, absent, [f"{entry['module']}: {why}" for why in wrong], other if other != target else ""
 
 
@@ -160,10 +156,11 @@ def sdk_note(target: str, other: str) -> str:
             else f" (SDKROOT isn't set, and needs the SDK of {target})")
 
 
-def read_c(job: dict, conv: conventions.Convention, type_ranges: dict, bool_type: str,
-           seen: tuple[dict, dict], statements: dict | None) -> tuple[conventions.Convention, RawUnit]:
-    """Reads the headers of a job as the C compiler for its target does. Without that one, another compiler reads the
-    target's SDK. If only the SDK of another system is there, a header can have nothing from one."""
+def read_c(job: dict, conv: conventions.Convention, surf: conventions.Surface, seen: tuple[dict, dict],
+           **asked) -> tuple[dict, list[bytes]]:
+    """Reads the headers of a job as the C compiler for its target does, and gives the answer about them. Without that
+    one, another compiler reads the target's SDK. If only the SDK of another system is there, a header can have nothing
+    from one."""
     target, other = job["target"], job["other"]
     wanted = {*job["symbols"], *(each["name"] for each in job["extras"].get("delegates", ()))}  # no C header has one
     named = set(re.findall(r"\w+", json.dumps([job["extras"], job["overrides"]])))
@@ -179,11 +176,10 @@ def read_c(job: dict, conv: conventions.Convention, type_ranges: dict, bool_type
         folders += bind_headers.sdk_flags(compiler, job["cc"], not other)
     try:
         made = bind_headers.read_files(
-            replace(compiler, command=(*job["cc"], *flags, *folders)), job["files"], wanted, named, sources,
-            type_ranges, bool_type, statements)
+            replace(compiler, command=(*job["cc"], *flags, *folders)), surf, job["files"], wanted, named, sources,
+            **asked)
         for source in sources if job.get("inside") else ():
             stays_inside(source, job["inside"])
-        return made
     except BindingError as err:
         said = str(err)
         if isinstance(err, conventions.MissingHeader) and said.startswith(bind_headers.MANIFEST):
@@ -193,6 +189,11 @@ def read_c(job: dict, conv: conventions.Convention, type_ranges: dict, bool_type
     finally:
         for source in sources:
             note_files(source, [Path(each).resolve() for each in own], [name for name, *_ in job["files"]], seen)
+    if why := made[0].get("refused"):
+        error = BindingError(why)
+        error.at = made[0].get("at", ())
+        raise error
+    return made
 
 
 def stays_inside(source: bind_headers.Source, root: str) -> None:
@@ -230,82 +231,71 @@ def request_of(conv: conventions.Convention, names: list[str], module="") -> dic
             "threads": conv.rules_of("thread"), "module": module}
 
 
-def read_foreign(conv: conventions.Convention, names: list[str], paths: list[str]) -> RawUnit:
-    """The declarations in such files. No package that a tool is built from has a binding of one."""
-    wanted = json.dumps(request_of(conv, names)).encode()
-    return RawUnit(*map(bind_headers.Rows, bind_headers.ask(conv, "declaration-readers", wanted, *(
-        part for path in paths for part in (os.fsencode(path), Path(path).read_bytes())))))
+def read_foreign(conv: conventions.Convention, names: list[str], paths: list[str]) -> list[bytes]:
+    """The declarations in files that aren't C headers, a part for each kind. No package that a tool is built from has a
+    binding of one."""
+    return bind_headers.ask(conv, "declaration-readers", json.dumps(request_of(conv, names)).encode(), *(
+        part for path in paths for part in (os.fsencode(path), Path(path).read_bytes())))
 
 
-def read_unit(job: dict, loaded, surf: conventions.Surface, seen: tuple[dict, dict] = ({}, {}),
-              statements: dict | None = None) -> tuple[conventions.Convention, conventions.RawUnit]:
-    """Reads the foreign declarations of a job as a build does. `seen` gets the digest of each header, and the places
-    without one. `statements` gets the tokens of each name's declaration."""
+def convention_of(job: dict, loaded) -> conventions.Convention:
+    """The convention of a job, as it is for its system."""
     all_convs = conventions.load_conventions(loaded, [(rel, Path(real)) for rel, real in job.get("conv_files", ())])
-    conv = replace(all_convs[job["conventions"]], store=job["store"])
-    if conv.reader != "c":
-        paths = [real for _, _, real in job["files"]]
-        overrides = [f"-{owner}.{method['selector']}" for each in job.get("extras", {}).get("delegates", ())
+    return replace(all_convs[job["conventions"]], store=job["store"]).on_system(job["target"], [*job["flags"], *(
+        text for row in loaded.targets[job["target"]].target.all("predefined") for text in row.texts())])
+
+
+def module_of(job: dict, loaded, surf: conventions.Surface, seen: tuple[dict, dict]) -> dict:
+    """The module of a binding: its text, and what the linker and other bindings need. `seen` gets the digest of each
+    header, and the places without one."""
+    conv = convention_of(job, loaded)
+    binding = {**{each: job[each] for each in ("module", "symbols", "overrides")}, "entry": job["extras"],
+               "load": job.get("load", []), "headers": [each[:2] for each in job["files"]], "language": surf.said}
+    if conv.reader == "c":
+        own = [name for *_, real in job["files"] if real for name in bind_headers.rows(real).items()]
+        binding["declared"] = [row for name, row in own if name not in conv.syntax["c_library"]]
+        said, [text] = read_c(job, conv, surf, seen, binding=binding)
+    else:
+        overrides = [f"-{owner}.{method['selector']}" for each in job["extras"].get("delegates", ())
                      for owner in (*each.get("protocols", ()), *filter(None, [each.get("super")]))
                      for method in each.get("methods", ())]
-        return conv, read_foreign(conv, [*job["symbols"], *overrides], paths) if paths else RawUnit()
-    conv, unit = read_c(job, conv, surf.ranges, surf.part("module", "rawBool"), seen, statements)
-    unit.declared = [row for *_, real in job["files"] if real for name, row in bind_headers.rows(real).items()
-                     if name not in conv.syntax["c_library"]]
-    return conv, unit
+        paths = [real for _, _, real in job["files"]]
+        said, text = written(conv, surf, binding, read_foreign(conv, [*job["symbols"], *overrides], paths))
+    return {"link_flags": said["link_flags"], "classes": said["classes"], "source": text.decode()}
+
+
+def written(conv: conventions.Convention, surf: conventions.Surface, binding: dict,
+            parts: list[bytes]) -> tuple[dict, bytes]:
+    """The module over declarations that another reader has found."""
+    said, text = bind_headers.ask(conv, "binder", bind_headers.request(conv, surf, binding=binding), *parts)
+    return json.loads(said), text
+
+
+def request_of(conv: conventions.Convention, names: list[str], module="") -> dict:
+    """What a tool has to know to read files that aren't C headers: the functions and constants with these names are
+    wanted, and the types that they need, or the files of a package with this name."""
+    return {"reader": conv.reader, "syntax": conv.syntax, "types": [*conv.type_maps], "names": names,
+            "threads": conv.rules_of("thread"), "module": module}
 
 
 def run_bind_job(job: dict) -> bytes:
     """Cached `"bind"` job: reads foreign declarations, classifies, emits safe `.btrc`. It also names
     the headers that it read, each with its digest, and the places where it looked for one."""
-    loaded, read, absent, conv = jobs.language(job), {}, {}, None
+    if os.environ.get("BTRC_TOOL"):  # no tool can write what the binder itself reads and writes with
+        for own in [Path(real).with_suffix(".binding") for *_, real in job["files"] if real]:
+            if own.is_file():
+                return json.dumps({"diagnostics": [], "link_flags": [], "classes": {}, "source": own.read_text(),
+                                   "files": {}, "absent": []}).encode()
+    loaded, read, absent = jobs.language(job), {}, {}
     surf = conventions.load_surface(loaded)
     try:
-        conv, unit = read_unit(job, loaded, surf, (read, absent))
-        extras_cfg, more, tables = job.get("extras", {}), [], job.get("extras", {}).get("tables", ())
-        symbols = dict.fromkeys([*job["symbols"], *(name for table in tables for name in table["functions"]),
-                                 *extras_cfg.get("error-text", ())])
-        facts = bind_structs.Facts(extras_cfg.get("fields", {}), [each["handle"] for each in extras_cfg.get(
-            "handle-arrays", ())], symbols)
-        while True:  # the structs of the header, once the first classifier has said which types are known without them
-            extras_cfg = {**extras_cfg, "structs": more}
-            aug_conv = bind_cb.prepare_convention(conv, extras_cfg, surf, unit)
-            clf = Classifier(job["module"], aug_conv, surf, unit, job.get("overrides", {}),
-                             extras_cfg.get("callbacks", ()), facts, extras_cfg.get("thread", ""))
-            if more or conv.reader != "c":
-                break
-            more, symbols = bind_structs.read(clf, list(symbols))
-            if not more:
-                break
-        structs = bind_structs.write(clf, more, bind_views.ViewWriter)
-        classified = clf.classify_all(list(symbols), [(name, is_sdk) for name, is_sdk, _ in job["files"]])
-        extra_blocks = bind_cb.emit_extras(surf, aug_conv, extras_cfg, classified, unit)
-        name_errors(surf, classified.functions, extras_cfg.get("error-text", []))
-        extra_blocks += structs
-        facts.check()
-        finalize_flags(classified, aug_conv)
-        bind_load.arrange(classified, job.get("load", ()), tables, job["symbols"])
-        classes = {}
-        if conv.reader == "c":  # only bindings of C headers have C types, and `resources` that name another's class
-            classes = {h.name: class_facts(clf, h, extras_cfg.get("resources", {}).get(h.name, {}))
-                       for h in classified.handles.values()}
-            extra_blocks += bind_checks.emit_checks(surf, aug_conv, classified, unit, more)
-        made = {"diagnostics": [], "link_flags": classified.link_flags, "classes": classes,
-                "source": bind_emit.emit_module(surf, aug_conv, classified, unit, extra_blocks)}
+        made = {"diagnostics": [], **module_of(job, loaded, surf, (read, absent))}
     # An OSError isn't among them: the store would give it back after the disk is all right again.
     except (BindingError, reader.LanguageError, ValueError, IndexError, KeyError) as err:
         name = f"{job['module']}: " if isinstance(err, BindingError) else ""
-        made = {"diagnostics": stated([f"{name}{err}"])}
+        made = {"diagnostics": stated([f"{name}{err}"]), "at": err.at if isinstance(err, BindingError) else ()}
     return json.dumps({**made, "files": {str(path): each for path, each in read.items()},
                        "absent": [str(path) for path in absent]}).encode()
-
-
-def class_facts(clf: Classifier, h: conventions.HandleSpec, spec: dict) -> dict:
-    """What two bindings that share a class have to agree on, and what each C type is that the class holds."""
-    return {"raw type": h.raw_type, "ownership": h.ownership, "retain": h.retain, "release": h.release,
-            "memory": h.memory, "closes": h.closes or bool(h.closer), "send": h.send, **{
-                f"C type {each}": c_name(clf, conventions.RawTypeRef(each, each))
-                for each in spec.get("types", [h.name]) if each in clf.unit.types}}
 
 
 def disagreements(name: str, own: tuple[str, dict], other: tuple[str, dict | None]) -> list[str]:
@@ -379,6 +369,12 @@ def bind_entry(run, root: str, _, host: str, entry_json: str):
             if entry["resources"][name].get("module") == module:
                 res["diagnostics"] += stated(disagreements(name, (mod_name, res["classes"][name]),
                                                            (module, made["classes"].get(name))))
+    if res.get("at"):
+        file, [found] = os.path.join(root, manifest.MANIFEST), (yield [("manifest", root)])
+        own = next(n for n, each in enumerate(found["data"]["native"]["bindings"])
+                   if each["module"] == mod_name and host in each.get("os", [host]))
+        at = run.display(file), manifest.line_of(run.read(file), ("native", "bindings", own, *res["at"])), 1
+        res["diagnostics"] = [[*at, *each[3:]] for each in res["diagnostics"]]
     if res["diagnostics"]:
         return {"diagnostics": res["diagnostics"], "deps": paths, "absent": absent}
     btrc_path, src_bytes = str(out_dir / f"{mod_name}.{run.language.name}"), res["source"].encode("utf-8")
@@ -444,10 +440,22 @@ def bindings(run, root: str):
             "diagnostics": found["diagnostics"] + stated(wrong)}
 
 
+def flags_once(flag_lists) -> list[str]:
+    """Each linker flag once, with the value after it, such as in `-framework Foo`."""
+    found = {}
+    for flags in flag_lists:
+        at = 0
+        while at < len(flags):
+            size = 1 + (at + 1 < len(flags) and not flags[at + 1].startswith("-"))
+            found[(*flags[at:at + size],)] = None
+            at += size
+    return [part for each in found for part in each]
+
+
 def link_flags(run):
     """What the bindings of the built package need of the linker, and then those that the program uses of others."""
     *bound, reach = yield [*(("bindings", root) for root in run.roots), ("reachable",)]
     (*others, own), reach = zip(run.roots, bound), {*reach}
     made = yield [("bind entry", root, *each) for root, one in (own, *others)
                   for path, each in one["entries"].items() if root == run.package or path in reach]
-    return dedup_link_flags(each.get("link_flags", ()) for each in made)
+    return flags_once(each.get("link_flags", ()) for each in made)

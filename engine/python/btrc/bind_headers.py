@@ -1,5 +1,5 @@
 """What the C and Objective-C headers of a binding declare. The C compiler that builds the program preprocesses them,
-and tools/header-reader reads the text that it gives."""
+and tools/binder reads the text that it gives."""
 
 import json
 import os
@@ -7,16 +7,12 @@ import re
 import subprocess
 import tempfile
 import tomllib
-from dataclasses import replace
 from pathlib import Path
 
 from . import tools
-from .bind_shared import check_bind, check_lit
-from .conventions import (BindingError, Convention, MissingHeader, RawConst, RawFunc, RawParam, RawType, RawTypeRef,
-                          RawUnit)
+from .conventions import BindingError, Convention, MissingHeader, Surface
 from .toolchain import answered
 
-FOUND = {"RawConst": RawConst, "RawFunc": RawFunc, "RawParam": RawParam, "RawType": RawType, "RawTypeRef": RawTypeRef}
 MANIFEST = "btrc.toml"  # the name of the lines that include the headers
 VALUES = "btrc values"  # and of the lines after them, one for each macro that is asked for
 ASKED = re.compile(rb'__has_include(?:_next)?\s*\(\s*[<"]([^>"\n]+)[>"]')
@@ -28,38 +24,19 @@ FOLDER = re.compile(r"^ (/.*?)( \(framework directory\))?$", re.MULTILINE)
 FORBIDDEN_DECL = re.compile(r"^[ \t]*#[ \t]*(?:include|include_next|import|embed|line)\b", re.MULTILINE)
 
 
-def declared(each: dict):
-    """One object of a tool's answer, which says of which kind it is."""
-    return FOUND.get(each.pop("is", ""), dict)(**each)
+def check_lit(val: str, what: str, forbid: str = "") -> str:
+    """`val`, which has nothing that would end the literal that it goes into."""
+    if any(ch in '"\\\n\r' + forbid or ord(ch) < 32 for ch in val):
+        raise BindingError(f"unsafe character in emitted {what}")
+    return val
 
 
 def ask(conv: Convention, name: str, *parts: bytes) -> list[bytes]:
-    """The answer of a tool that reads declarations."""
+    """The answer of a tool that a binding needs."""
     try:
         return tools.ask(conv.store, name, *parts)
     except tools.Refused as error:
         raise BindingError(": ".join(error.args)) from None
-
-
-class Rows(dict):
-    """The declarations of one kind by their names, each as the tool wrote it until something asks for it."""
-
-    def __init__(self, text: bytes):
-        super().__init__(line.split("\t", 1) for line in text.decode().split("\n")[:-1])
-
-    def __getitem__(self, name: str):
-        if type(row := super().__getitem__(name)) is str:
-            row = self[name] = json.loads(row, object_hook=declared)
-        return row
-
-    def get(self, name: str, other=None):
-        return self[name] if name in self else other
-
-    def values(self) -> list:
-        return [self[name] for name in self]
-
-    def items(self) -> list[tuple]:
-        return [(name, self[name]) for name in self]
 
 
 def sdk_folders(conv: Convention, role: str) -> list[Path]:
@@ -154,29 +131,20 @@ class Source:
         self.folders = [(Path(path), bool(framework)) for path, framework in FOLDER.findall(said.partition(SEARCH)[2])]
 
 
-def request(conv: Convention, ranges: dict[str, tuple[int, int]], bool_type: str, **more) -> bytes:
-    """What the tool has to know of a convention."""
+def request(conv: Convention, surf: Surface, **more) -> bytes:
+    """What the tool has to know of a convention, and what it's asked."""
     return json.dumps({
-        "syntax": conv.syntax, "types": conv.type_maps, "modes": conv.rules_of("mode"), "flag": bool_type,
-        "texts": conv.rules_of("const_macro"), "ranges": {
-            name: [low < 0, (high - low).bit_length()] for name, (low, high) in ranges.items()}, **more}).encode()
+        "name": conv.name, "reader": conv.reader, "syntax": conv.syntax, "types": conv.type_maps, "rules": conv.rules,
+        "handles": conv.handles, "system": conv.system, "modes": conv.rules_of("mode"), "ranges": {
+            name: [low < 0, (high - low).bit_length()] for name, (low, high) in surf.ranges.items()},
+        "texts": conv.rules_of("const_macro"), "flag": surf.part("module", "rawBool"), **more}).encode()
 
 
-def types_of(names: list[str], conv: Convention) -> list[RawTypeRef]:
-    """The types of C that a manifest writes."""
-    [found] = ask(conv, "header-reader", request(conv, {}, "", names=names))
-    found = found.decode().split("\n")
-    for name, row in zip(names, found):
-        check_bind(not row, f"'{name}' isn't the name of a C type")
-    return [json.loads(row, object_hook=declared) for row in found[:-1]]
-
-
-def read_files(conv: Convention, files: list[tuple[str, bool, str]], wanted: set[str], named: set[str],
-               seen: list[Source], ranges: dict, bool_type: str,
-               statements: dict | None = None) -> tuple[Convention, RawUnit]:
-    """Reads the headers of a binding as its C file includes them. If one isn't C, or doesn't have what is `wanted`, all
-    are read as Objective-C too. `named` are macros that a value may be. `seen` gets the sources that were read, and
-    `statements` the tokens of each name's declaration, with `struct x` for a tag."""
+def read_files(conv: Convention, surf: Surface, files: list[tuple[str, bool, str]], wanted: set[str], named: set[str],
+               seen: list[Source], **asked) -> tuple[dict, list[bytes]]:
+    """What tools/binder answers about the headers of a binding, as its C file includes them: the module that is
+    `asked` for, or what they declare. If one isn't C, or doesn't have what is `wanted`, all are read as Objective-C
+    too. `named` are macros that a value may be. `seen` gets the sources that were read."""
     names, stands_here = [name for name in wanted | named if name.isidentifier()], any(path for *_, path in files)
     is_c = stands_here or not conv.syntax.get("objc_interface")  # what `btrc-build bind` wrote is C
 
@@ -184,44 +152,26 @@ def read_files(conv: Convention, files: list[tuple[str, bool, str]], wanted: set
         seen.append(Source(conv, includes(conv, left), names, language))
         return seen[-1]
 
-    def read(*sources: Source) -> tuple[dict, list]:
-        # The tool itself uses functions of C, and it can't read their declarations before it's built.
-        if stands_here and os.environ.get("BTRC_TOOL") and (known := Path(files[0][2]).with_suffix(".rows")).is_file():
-            macros = dict(re.findall(r"(?m)^#define (\w+) ?(.*)", sources[0].text.decode()))
-            held = [f"{name}={body}" for name, body in macros.items()]
-            return {"included": [[]], "macros": macros, "held": held}, [known.read_bytes()]
-        found, *kinds = ask(conv, "header-reader", asked, *(each.text for each in sources))
-        found = json.loads(found)
-        for each, included in zip(sources, found["included"]):
+    def read(*sources: Source) -> tuple[dict, list[bytes]]:
+        said, *parts = ask(conv, "binder", request(
+            conv, surf, header="", divided=not is_c, stands=stands_here, wanted=sorted(wanted),
+            others=[each[:2] for each in others], broken=any(each.error for each in sources), **asked),
+            *(each.text for each in sources))
+        said = json.loads(said)
+        for each, included in zip(sources, said["included"]):
             real = {path: Path(path).resolve() for pair in included for path in pair if path}
             each.included = [(real.get(by), os.path.normpath(path)) for by, path in included]
             each.files = [*dict.fromkeys(real[path] for _, path in included)]
-        return found, kinds
+        return said, parts
 
-    asked = request(conv, ranges, bool_type, header="", stated=statements is not None, divided=not is_c)
     left, others, text = list(files), [], source(files)
     while lines := (found := read(text))[0].get("lines") or ([] if is_c or not text.error else range(1, len(left) + 1)):
         others += [each for line, each in enumerate(left, 1) if line in lines]
         left = [each for line, each in enumerate(left, 1) if line not in lines]
         text = source(left)
-    if not text.error and not is_c and (others or wanted.difference(*map(Rows, found[1]))):
+    if found[0].get("more"):
         found = read(text, full := source(files, "objective-c"))
         text = full if full.error else text
     if text.error:
         raise (MissingHeader if MISSING.search(text.error) else BindingError)(text.error)
-    said, kinds = found
-    unit = RawUnit(*map(Rows, kinds[:5]), macros=frozenset(said["macros"]))
-    if hidden := wanted.intersection(said.get("hidden", ())):
-        raise BindingError(f"'{min(hidden)}' is local to an Objective-C header")
-    unit.c_included_paths = {path for _, path in said["included"][0]} | ({None} if stands_here else set())
-    unit.extends, unit.classes, unit.objc_types = (
-        said.get("extends", {}), {*said.get("classes", ())}, {*said.get("objc_types", ())})
-    unit.objc_headers = {(name, is_sdk) for name, is_sdk, _ in others}
-    unit.functions |= {name: fn for name in wanted if "." in name and (fn := unit.message(name)) is not None}
-    if statements is not None:
-        statements.update(*(Rows(each).items() for each in kinds[5:]))
-    # A type with one of the compiler's macros in `when` is `then` there.
-    types = {name: {**each, "to": each["then"]} if each.get("when") in said["held"] else each
-             for name, each in conv.type_maps.items()}
-    has = {**conv.syntax, "predefined": tuple(said["macros"])}  # what the compiler really has
-    return replace(conv, syntax=has, type_maps=types), unit
+    return found

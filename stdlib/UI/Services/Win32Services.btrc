@@ -3,9 +3,10 @@
 import Library.Core.Reactive.Background;
 import Library.Core.Text.UTF8;
 import Library.Interop.Windows.WideString;
+import Library.System.PickedFile;
 import Library.UI.Backends.{Win32Constants, Win32Menus, Win32Palette, Win32Program, Win32Window};
 import Library.UI.Win32.{RawClipboard, RawWin32};
-import Library.UI.Services.{FilePicker, PickedFile, UIServices, Win32FileDialog, Win32Tray};
+import Library.UI.Services.{ChosenPaths, FilePicker, UIServices, Win32FileDialog, Win32Tray};
 
 const u32 CF_UNICODETEXT = 13;
 const u32 GMEM_MOVEABLE = 0x0002;
@@ -136,15 +137,37 @@ class Win32Services implements IUIServices {
 
 	// The dialogs for files.
 
+	/// The window of the app that was used last, which a dialog belongs to, or null while it shows none. Windows knows an active window only
+	/// while the person is in the app, and not when a command over MCP asks. But it has all windows in the order in which they were used.
+	private HWND? front() {
+		HWND? each = GetActiveWindow();
+		HWND? bell = self.bell;
+		if (each != null || bell == null) {
+			return each;
+		}
+		u32 ours = threadOf(bell);
+		// Windows says that this one is the program's as well, which has it from whoever started it.
+		u64 console = GetConsoleWindow()?.rawAddress() || 0;
+		each = FindWindowExW(null, null, null, null);
+		while (each != null) {
+			u64 number = each.rawAddress();
+			if (threadOf(each) == ours && IsWindowVisible(each) != 0 && number != console && ownerOf(number) == number) {
+				return each;
+			}
+			each = FindWindowExW(null, each, null, null);
+		}
+		return null;
+	}
+
 	public void askOpen(FilePickerOptions options, @ui Function<void(Vector<PickedFile>)> answer) {
-		self.later(() => answerPaths(askForPaths(options, GetActiveWindow()), false, answer));
+		self.later(() => answerPaths(askForPaths(options, self.front()), false, answer));
 	}
 
 	public void askSave(FilePickerOptions options, @ui Function<Run(PickedFile)> write, @ui Function<void(PickedFile?, string)> answer) {
 		self.later(() => {
 			string? path = null;
 			try {
-				path = askForPlace(options, GetActiveWindow());
+				path = askForPlace(options, self.front());
 			} catch (IError error) {
 				answer(null, error.message());
 				return;
@@ -152,6 +175,9 @@ class Win32Services implements IUIServices {
 			saveAtPath(path, write, answer);
 		});
 	}
+
+	/// The dialog stays until the person closes it, and its answer doesn't count any more.
+	public void closeAsk() {}
 
 	public void reopen(string kept, @ui Function<void(Vector<PickedFile>)> answer) {
 		answerPaths([kept], true, answer);

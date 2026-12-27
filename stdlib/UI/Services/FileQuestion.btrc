@@ -1,0 +1,181 @@
+//! FileQuestion: the question for files that waits for its answer, from a person in the system's dialog or from a program.
+
+import Library.Core.Concurrency.{MainQueue, MainReceivers};
+import Library.Core.Reactive.Background;
+import Library.System.{Env, Path, PickedFile};
+import Library.UI.Services.{FilePicker, UIServices};
+
+/// The question for files that an app has asked and that nobody has answered yet. There is one at most: the next one takes its place, and then
+/// it ends as if the person had canceled it.
+///
+/// A program that drives the app answers it with `answer`, as the tool `pick` does. With `BTRC_GUI_BACKGROUND=1` no dialog opens, since that would
+/// come in front of what a person does, and only a program answers.
+public class FileQuestion implements IKeptByProgram {
+	public const FilePickerOptions options;
+	/// Whether it asks where to save a file. Otherwise it asks what to open.
+	public const bool isSave;
+	/// Writes the file, for a question where to save one.
+	private const @ui Function<Run(PickedFile)>? write;
+	private @ui Function<void(Vector<PickedFile>, string)>? answered;
+	private bool hasDialog = false;
+
+	private FileQuestion(FilePickerOptions options, @ui Function<Run(PickedFile)>? write, @ui Function<void(Vector<PickedFile>, string)> answered) {
+		self.options = options;
+		self.isSave = write != null;
+		self.write = write;
+		self.answered = answered;
+	}
+
+	/// The question that waits now, or null.
+	public static FileQuestion? waiting() {
+		return MainThread.kept((thing) => (thing as FileQuestion?) != null) as FileQuestion?;
+	}
+
+	/// Asks what to open. `answered` gets nothing when it's canceled.
+	static void askOpen(FilePickerOptions options, @ui Function<void(Vector<PickedFile>)> answered) {
+		FileQuestion question = FileQuestion(options, null, (files, _error) => {
+			answered(files);
+		});
+		question.ask((services) => {
+			services.askOpen(options, (files) => {
+				question.give(files, "");
+			});
+		});
+	}
+
+	/// Asks where to save. `answered` gets the file when it's written, or an error, or null and "" when it's canceled.
+	static void askSave(FilePickerOptions options, @ui Function<Run(PickedFile)> write, @ui Function<void(PickedFile?, string)> answered) {
+		FileQuestion question = FileQuestion(options, write, (files, error) => {
+			answered(files.isEmpty ? null : files[0], error);
+		});
+		question.ask((services) => {
+			services.askSave(options, write, (file, error) => {
+				Vector<PickedFile> files = [];
+				if (file != null) {
+					files.push(file);
+				}
+				question.give(files, error);
+			});
+		});
+	}
+
+	private void ask(@ui Function<void(IUIServices)> show) {
+		FileQuestion.waiting()?.cancel();
+		MainThread.keep(self);
+		if (Env.getBool("BTRC_GUI_BACKGROUND", false)) {
+			return;
+		}
+		self.hasDialog = true;
+		try {
+			show(servicesOfProgram());
+		} catch (IError error) {
+			self.answered = null;
+			MainThread.letGo(self);
+			throw error;
+		}
+	}
+
+	/// Whether nobody has answered yet.
+	public bool isOpen { get => self.answered != null; }
+
+	/// Ends the question with what the dialog of the system says. After an answer of a program that is nothing.
+	private void give(Vector<PickedFile> files, string error) {
+		@ui Function<void(Vector<PickedFile>, string)>? answered = self.answered;
+		if (answered == null) {
+			return;
+		}
+		self.answered = null;
+		MainThread.letGo(self);
+		answered(files, error);
+	}
+
+	/// Ends the question for a program, and takes the dialog off the screen first.
+	private void end(Vector<PickedFile> files, string error) {
+		if (self.isOpen && self.hasDialog) {
+			self.hasDialog = false;
+			@ui Function<void(Vector<PickedFile>, string)>? answered = self.answered;
+			// Some systems say that a dialog was canceled when it closes.
+			self.answered = null;
+			try {
+				servicesOfProgram().closeAsk();
+			} finally {
+				self.answered = answered;
+			}
+		}
+		self.give(files, error);
+	}
+
+	/// Ends the question as a person does who chooses nothing.
+	public void cancel() {
+		self.end([], "");
+	}
+
+	/// Answers as a person does who chooses what is at `paths`, or who cancels, for none. Each is a whole path from the root of the disk. A job
+	/// looks at them first, and a file is written before the `Run` ends.
+	///
+	/// What the question doesn't take is an error of the `Run`, and then the question goes on waiting.
+	public Run answer(Vector<string> paths) {
+		if (paths.isEmpty) {
+			self.cancel();
+			Run done = Run();
+			done.end("");
+			return done;
+		}
+		if (paths.length > 1 && (self.isSave || !self.options.allowsMultipleSelection)) {
+			throw InvalidArgumentError("the question is for one file");
+		}
+		for path in paths {
+			if (!Path.isAbsolute(path)) {
+				throw InvalidArgumentError(f"'{path}' isn't a whole path from the root of the disk");
+			}
+		}
+		return self.isSave ? self.saveAt(paths[0]) : lookAt(paths, (all) => {
+			for facts in all {
+				self.check(facts);
+			}
+			self.end(all.map<PickedFile>((facts) => facts.file()), "");
+		});
+	}
+
+	/// Refuses what a person couldn't choose in the dialog.
+	private void check(PathFacts facts) {
+		if (!facts.isThere) {
+			throw InvalidArgumentError(f"there is nothing at '{facts.path}'");
+		}
+		if (facts.isFolder ? !self.options.canChooseDirectories : !self.options.canChooseFiles) {
+			throw InvalidArgumentError(f"'{facts.path}' is a {facts.isFolder ? "folder" : "file"}, and the question is for {facts.isFolder ? "files" : "folders"}");
+		}
+		if (!facts.isFolder) {
+			self.checkEnding(facts.path);
+		}
+	}
+
+	private void checkEnding(string path) {
+		Vector<string> endings = self.options.allowedExtensions;
+		if (!endings.isEmpty && endings.filter((each) => each.toLowerASCII() == endingOf(path)).isEmpty) {
+			throw InvalidArgumentError(f"'{path}' doesn't end with {string.join(endings, " or ")}");
+		}
+	}
+
+	private Run saveAt(string path) {
+		@ui Function<Run(PickedFile)>? write = self.write;
+		self.checkEnding(path);
+		if (write == null || !self.isOpen) {
+			throw StateError("the question was answered already");
+		}
+		PickedFile file = PickedFile(Path.fileName(path), PathContent(path), path = path);
+		Run run = Run();
+		Run writing = write(file);
+		run.follow(writing);
+		writing.whenDone((ended) => {
+			if (ended.error != "") {
+				run.end(ended.error, ended.isCanceled);
+				return;
+			}
+			run.end(run.use(() => {
+				self.end([file], "");
+			}));
+		});
+		return run;
+	}
+}

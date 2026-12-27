@@ -336,6 +336,15 @@ class SessionHold extends CoreAudioHold {
 	}
 }
 
+/// Whether the app's Info.plist has `audio` among its background modes, which it has with `background-sound = true` in its btrc.toml.
+@send bool playsInBackground() {
+	AppleRef? bundle = NSBundle_mainBundle();
+	AppleRef? key = NSString_stringWithUTF8String("UIBackgroundModes");
+	AppleRef? audio = NSString_stringWithUTF8String("audio");
+	AppleRef? modes = bundle == null || key == null ? null : NSBundle_objectForInfoDictionaryKey(bundle, key);
+	return modes != null && audio != null && NSArray_containsObject(modes, audio);
+}
+
 /// Passes on what iOS says about the session.
 @send void hearSession(AudioSystemNews news, SessionResets resets, string name, AppleNumbers numbers) {
 	switch (name) {
@@ -346,8 +355,10 @@ class SessionHold extends CoreAudioHold {
 			}
 			news.tell(AudioSystemEvent.Interrupted);
 			u64 reason = numbers.of("AVAudioSessionInterruptionReasonKey");
-			// Nothing has the sound in these two cases, so iOS says nothing about an end.
-			if (reason == u64(AVAudioSessionInterruptionReasonAppWasSuspended()) || reason == u64(AVAudioSessionInterruptionReasonRouteDisconnected())) {
+			// Nothing has the sound in these two cases, so iOS says nothing about an end. It says the first when a person comes back to the app.
+			if (reason == u64(AVAudioSessionInterruptionReasonAppWasSuspended())) {
+				news.tell(AudioSystemEvent.Resumed(true));
+			} else if (reason == u64(AVAudioSessionInterruptionReasonRouteDisconnected())) {
 				news.tell(AudioSystemEvent.Resumed(false));
 			}
 		case "AVAudioSessionRouteChangeNotification":
@@ -358,6 +369,10 @@ class SessionHold extends CoreAudioHold {
 		case "AVAudioSessionMediaServicesWereResetNotification":
 			resets.note();
 			news.tell(AudioSystemEvent.Devices);
+		case "UIApplicationDidEnterBackgroundNotification":
+			if (!playsInBackground()) {
+				news.tell(AudioSystemEvent.PutAway);
+			}
 		default:
 			news.tell(AudioSystemEvent.Returned);
 	}
@@ -377,7 +392,7 @@ class CoreAudioPlatformDevices {
 		SessionResets resets = SessionResets();
 		self.news = news;
 		self.resets = resets;
-		self.notifications = AppleNotifications(["AVAudioSessionInterruptionNotification", "AVAudioSessionRouteChangeNotification", "AVAudioSessionMediaServicesWereResetNotification", "UIApplicationDidBecomeActiveNotification"], (name, numbers) => {
+		self.notifications = AppleNotifications(["AVAudioSessionInterruptionNotification", "AVAudioSessionRouteChangeNotification", "AVAudioSessionMediaServicesWereResetNotification", "UIApplicationDidEnterBackgroundNotification", "UIApplicationDidBecomeActiveNotification"], (name, numbers) => {
 			hearSession(news, resets, name, numbers);
 		});
 		if (records) {

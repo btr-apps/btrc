@@ -1,0 +1,127 @@
+//! DBusListeners: the signals of other programs that this one listens to, and which of them a message is.
+
+import Library.Core.Concurrency.Mutex;
+import Library.System.DBus.{DBusMessage, DBusValue};
+
+/// What a signal is and who sent it.
+struct DBusNews {
+	const string sender;
+	const string path;
+	const string interfaceName;
+	const string signal;
+	/// The first value, if it's a text.
+	const string? first;
+
+	DBusNews(DBusMessage message) {
+		self.sender = message.sender;
+		self.path = message.path;
+		self.interfaceName = message.interfaceName;
+		self.signal = message.member;
+		self.first = message.body.length == 0 ? null : message.body[0].asText();
+	}
+
+	/// Whether it says that a name belongs to another connection now.
+	bool isOfOwners { get => self.sender == BUS && self.signal == "NameOwnerChanged"; }
+}
+
+/// A signal of another program, and what to do with it.
+struct DBusListener {
+	const i64 number;
+	/// The name of the program. Its signals have the name of its connection as their sender instead, which the bus tells.
+	const string sender;
+	const string path;
+	const string interfaceName;
+	const string signal;
+	const string types;
+	/// What the first value has to be, or null.
+	const string? first;
+	const @send Function<void(DBusValue)> heard;
+	const @send Function<void(IError)>? failed;
+
+	/// What the bus is asked to pass on.
+	string rule {
+		get {
+			string start = f"type='signal',sender='{self.sender}',path='{self.path}',interface='{self.interfaceName}',member='{self.signal}'";
+			string? first = self.first;
+			return first == null ? start : f"{start},arg0={quoted(first)}";
+		}
+	}
+
+	/// The same for the news that another connection has the name of the program now, or none.
+	string ownerRule { get => f"type='signal',sender='{BUS}',path='{BUS_PATH}',interface='{BUS}',member='NameOwnerChanged',arg0='{self.sender}'"; }
+
+	/// Whether it's this signal, whoever sent it.
+	bool isFor(DBusNews news) {
+		return news.signal == self.signal && news.interfaceName == self.interfaceName && news.path == self.path && (self.first == null || news.first == self.first);
+	}
+
+	/// Hands the values on, and tells what goes wrong.
+	@noThrow void hear(DBusMessage message) {
+		try {
+			if (message.types != self.types) {
+				throw FormatError(f"the signal '{self.signal}' of '{self.sender}' has values of the types '{message.types}' and not '{self.types}'");
+			}
+			self.heard(message.body);
+		} catch (IError error) {
+			@send Function<void(IError)>? failed = self.failed;
+			if (failed != null) {
+				try {
+					failed(error);
+				} catch (IError ignored) {}
+			}
+		}
+	}
+}
+
+/// A text for a rule. Between two `'` every letter counts as itself, and a `'` is written outside of them.
+string quoted(string text) {
+	return f"'{text.replace("'", "'\\''")}'";
+}
+
+/// What a connection listens to, and which connection has the name of each program.
+class DBusListeners {
+	const Vector<DBusListener> all = [];
+	/// The connection that has the name of a listener's program, by the listener's number, or "" if none has. There is no entry before the bus has told.
+	const Map<i64, string> owners = Map<i64, string>();
+
+	DBusListeners() {}
+
+	/// The bus has answered whose the name is. News that came before this answer are newer, or say the same.
+	void know(i64 number, string owner) {
+		if (self.owners[number] == null) {
+			self.owners[number] = owner;
+		}
+	}
+
+	/// The name of a program belongs to another connection now, or to none if `owner` is empty.
+	void rename(string program, string owner) {
+		for each in self.all {
+			if (each.sender == program) {
+				self.owners[each.number] = owner;
+			}
+		}
+	}
+
+	/// Those that a signal is for. Every program can send every signal to every other one, so the sender has to be the right one too.
+	@exclusive Vector<DBusListener> forNews(DBusNews news) {
+		Vector<DBusListener> found = [];
+		for each in self.all {
+			if (self.owners[each.number] == news.sender && each.isFor(news)) {
+				found.push(each);
+			}
+		}
+		return found;
+	}
+
+	DBusListener? remove(i64 number) {
+		self.owners.remove(number);
+		for (i64 i = 0; i < self.all.length; i += 1) {
+			if (self.all[i].number == number) {
+				DBusListener removed = self.all[i];
+				self.all.removeAt(i);
+				return removed;
+			}
+		}
+		return null;
+	}
+}

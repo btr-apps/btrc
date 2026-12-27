@@ -31,7 +31,8 @@ const u32 AFD_LOCAL_CLOSE = 0x0020;
 const u32 AFD_ACCEPT = 0x0080;
 
 /// How the question of a place stands. In front of these bits is the use of the place that asks: the one that waits for its turn if there
-/// are two. First, what the owner waits for, beside the end of the other side.
+/// are two. Only the thread that has the turn at the place reads and writes this. First, what the owner waits for, beside the end of the
+/// other side.
 const i64 ASK_WANTS_READ = 1;
 const i64 ASK_WANTS_ROOM = 2;
 const i64 ASK_WANTS = ASK_WANTS_READ | ASK_WANTS_ROOM;
@@ -41,7 +42,7 @@ const i64 ASK_HAS_READ = ASK_WANTS_READ << ASK_SHIFT;
 const i64 ASK_HAS_ROOM = ASK_WANTS_ROOM << ASK_SHIFT;
 /// The driver has the question.
 const i64 ASK_IS_ASKED = 16;
-/// The place waits for more than that, or has its next handle. The question was taken back, and the poller's thread asks anew once it's answered.
+/// The place waits for more than that, or has its next handle. The question was taken back, and the next one follows once it's answered.
 const i64 ASK_IS_OLD = 32;
 /// The other side has ended already, so only a broken connection is of interest, and the connection is broken, so nothing is.
 const i64 ASK_WAS_ENDED = 64;
@@ -56,8 +57,6 @@ const i32 STATUS_CANCELLED = -1073741536;
 const i32 STATUS_OBJECT_TYPE_MISMATCH = -1073741788;
 const i32 WIN_WAIT_TIMEOUT = 258;
 const u32 WIN_NO_LIMIT = 0xFFFFFFFF;
-/// How long the end of a poller waits for one more answer before it looks again.
-const u32 AFD_LAST_WAIT_MS = 100;
 
 /// The system's side of a `Poller`.
 class PlatformPoller {
@@ -65,6 +64,8 @@ class PlatformPoller {
 	/// The driver's handles, one for each `AFD_PLACES` places.
 	private const Vector<WinHandle> drivers;
 	private const Atomic<bool> isRung = Atomic<bool>(false);
+	/// Whether the poller ends, so that nothing is asked any more.
+	private const Atomic<bool> isEnding = Atomic<bool>(false);
 	/// For each place, the socket that it watches, or -1. The core of the poller sets that before it asks here for anything.
 	private const AtomicArray<i64> handles;
 	/// For each place, how its question stands, and the memory that the system writes to until it has answered.
@@ -116,7 +117,7 @@ class PlatformPoller {
 	/// Takes the question back. Its answer still comes, and then the place can ask about its next handle.
 	@noThrow @send void remove(i64 handle, u32 place) {
 		try {
-			if ((self.asked.get(i64(place), MemoryOrder.SequentiallyConsistent) & ASK_IS_ASKED) != 0) {
+			if ((self.asked.get(i64(place)) & ASK_IS_ASKED) != 0) {
 				self.takeBack(i64(place));
 			}
 		} catch (IError noSuchPlace) {}
@@ -133,36 +134,26 @@ class PlatformPoller {
 	}
 
 	/// Asks for `wants` about the handle that a place has now, and for what it waits for already, which goes on until it's told. If the driver
-	/// has another question of the place, the poller's thread asks when the answer to that has come. One that covers all of it stays as it is.
+	/// has another question of the place, this one follows when the answer to that has come. One that covers all of it stays as it is.
 	@send private void ask(i64 place, u32 use, i64 wants) {
-		while (true) {
-			i64 had = self.asked.get(place, MemoryOrder.SequentiallyConsistent);
-			bool isSame = u32(had >> 32) == use;
-			i64 next = (i64(use) << 32) | (isSame ? had & (ASK_WANTS | ASK_WAS_ENDED | ASK_WAS_BROKEN) : 0) | wants;
-			if ((had & ASK_IS_ASKED) == 0) {
-				if (self.asked.trySet(place, had, PlatformPoller.renewed(next), MemoryOrder.SequentiallyConsistent)) {
-					var (_, status) = self.start(place);
-					if (status == STATUS_OBJECT_TYPE_MISMATCH) {
-						throw PlatformError("Poller", kind = ErrorKind.Unsupported, detail = "on Windows only sockets can be watched");
-					}
-					if (status < 0) {
-						throw PlatformError("NtDeviceIoControlFile", i32(RtlNtStatusToDosError(status)));
-					}
-					return;
-				}
-				continue;
-			}
-			bool isOld = (had & ASK_IS_OLD) != 0;
+		i64 had = self.asked.get(place);
+		bool isSame = u32(had >> 32) == use;
+		i64 next = (i64(use) << 32) | (isSame ? had & (ASK_WANTS | ASK_WAS_ENDED | ASK_WAS_BROKEN) : 0) | wants;
+		if ((had & ASK_IS_ASKED) != 0) {
 			bool covers = isSame && (((next & ASK_WANTS) << ASK_SHIFT) & ~had) == 0;
-			next |= had & (ASK_IS_ASKED | ASK_IS_OLD | ASK_HAS_READ | ASK_HAS_ROOM) | (covers ? 0 : ASK_IS_OLD);
-			if (self.asked.trySet(place, had, next, MemoryOrder.SequentiallyConsistent)) {
-				if (!covers && !isOld) {
-					self.takeBack(place);
-				}
-				return;
+			self.asked.set(place, next | had & (ASK_IS_ASKED | ASK_IS_OLD | ASK_HAS_READ | ASK_HAS_ROOM) | (covers ? 0 : ASK_IS_OLD));
+			if (!covers && (had & ASK_IS_OLD) == 0) {
+				self.takeBack(place);
 			}
+			return;
 		}
-		throw StateError("a question ends only when it is asked");
+		i32 status = self.start(place, next);
+		if (status == STATUS_OBJECT_TYPE_MISMATCH) {
+			throw PlatformError("Poller", kind = ErrorKind.Unsupported, detail = "on Windows only sockets can be watched");
+		}
+		if (status < 0) {
+			throw PlatformError("NtDeviceIoControlFile", i32(RtlNtStatusToDosError(status)));
+		}
 	}
 
 	/// The events for a question that stands like this.
@@ -175,33 +166,22 @@ class PlatformPoller {
 		return events | ((had & ASK_HAS_ROOM) != 0 ? AFD_SEND : 0);
 	}
 
-	/// Gives the question of a place to the driver, whose answer then comes through the port, also if it's there at once. Returns a status less
-	/// than 0 if the driver doesn't take it. The place has no question then, and it was for the use that this returns.
-	///
-	/// The place can get another handle meanwhile, or wait for more. Whoever does that writes it down and takes the question back; this asks and
-	/// then looks at what is written. So one of the two takes it back in any case.
-	@send private (u32, i32) start(i64 place) {
-		while (true) {
-			i64 handle = self.handles.get(place, MemoryOrder.SequentiallyConsistent);
-			const MemoryRange<u8> own = self.memoryOf(place);
-			AFD_POLL_INFO wanted = AFD_POLL_INFO(I64_MAX, 1, 0, u64(handle), PlatformPoller.eventsOf(self.asked.get(place, MemoryOrder.SequentiallyConsistent)), 0);
-			i32 status = NtDeviceIoControlFile(self.driverOf(place), u64(place) + 1, own.sliceTo(ASK_RECORD * 8), AFD_POLL, wanted, u32(AFD_POLL_INFO.byteSize()), own.sliceFrom(ASK_RECORD * 8), u32(AFD_POLL_INFO.byteSize()));
-			i64 had = self.asked.get(place, MemoryOrder.SequentiallyConsistent);
-			if (status >= 0) {
-				if ((had & ASK_IS_OLD) != 0 || self.handles.get(place, MemoryOrder.SequentiallyConsistent) != handle) {
-					self.takeBack(place);
-				}
-				return (0, status);
-			}
-			while (!self.asked.trySet(place, had, (had & ASK_IS_OLD) != 0 ? PlatformPoller.renewed(had) : PlatformPoller.unasked(had), MemoryOrder.SequentiallyConsistent)) {
-				had = self.asked.get(place, MemoryOrder.SequentiallyConsistent);
-			}
-			// Otherwise somebody counts on the answer to ask about something else, and none comes.
-			if ((had & ASK_IS_OLD) == 0) {
-				return (u32(had >> 32), status);
-			}
+	/// Gives a place the question for all that it wants now, where `had` is how the last one stands. The answer comes through the port, also if
+	/// it's there at once. Returns a status less than 0 if the driver doesn't take it. Then the place has no question.
+	@send private i32 start(i64 place, i64 had) {
+		if (self.isEnding.get()) {
+			self.asked.set(place, PlatformPoller.unasked(had));
+			return 0;
 		}
-		throw StateError("a question ends only when it is asked");
+		i64 asked = PlatformPoller.renewed(had);
+		self.asked.set(place, asked);
+		const MemoryRange<u8> own = self.memoryOf(place);
+		AFD_POLL_INFO wanted = AFD_POLL_INFO(I64_MAX, 1, 0, u64(self.handles.get(place)), PlatformPoller.eventsOf(asked), 0);
+		i32 status = NtDeviceIoControlFile(self.driverOf(place), u64(place) + 1, own.sliceTo(ASK_RECORD * 8), AFD_POLL, wanted, u32(AFD_POLL_INFO.byteSize()), own.sliceFrom(ASK_RECORD * 8), u32(AFD_POLL_INFO.byteSize()));
+		if (status < 0) {
+			self.asked.set(place, PlatformPoller.unasked(asked));
+		}
+		return status;
 	}
 
 	@inline @send private const MemoryRange<u8> memoryOf(i64 place) {
@@ -258,88 +238,63 @@ class PlatformPoller {
 				woken = true;
 				continue;
 			}
-			i64 place = i64(raw[i].Context) - 1;
-			var (use, heard) = self.answered(place, i32(raw[i].Status & 0xFFFFFFFF));
-			if (heard != 0) {
-				into[kept] = PollEvent(u32(place), use, heard);
-				kept += 1;
-			}
+			into[kept] = PollEvent(u32(raw[i].Context - 1), 0, POLL_ANSWERED);
+			kept += 1;
 		}
 		return (kept, woken);
 	}
 
-	/// Notes that the question of a place was answered. Returns what is to be told, and for which use of the place.
+	/// Reads the answer to the question of a place, for the thread that has the turn there. Returns what is to be told. `wantsRead` says whether
+	/// the place is called when there is something to read, or only notes that.
 	///
-	/// If that has the place called, what its owner says then is asked next. Otherwise this asks again at once: for the next handle of the
+	/// If the answer has the place called, what its owner says then is asked next. Otherwise this asks again at once: for the next handle of the
 	/// place, for what it waits for by now, for the end if it doesn't want to read, and if Windows took the question back because the thread
 	/// that asked is gone.
-	@send private (u32, i64) answered(i64 place, i32 status) {
+	@send i64 answered(i64 place, bool wantsRead) {
+		i32 status = i32(self.memory[place * ASK_WORDS] & 0xFFFFFFFF);
 		u32 events = status == 0 ? u32(self.memory[place * ASK_WORDS + ASK_EVENTS] & 0xFFFFFFFF) : 0;
-		while (true) {
-			i64 had = self.asked.get(place, MemoryOrder.SequentiallyConsistent);
-			u32 use = u32(had >> 32);
-			i64 heard = 0;
-			i64 next = PlatformPoller.renewed(had);
-			if (self.handles.get(place, MemoryOrder.SequentiallyConsistent) < 0) {
-				next = PlatformPoller.unasked(had);
-			} else if ((had & ASK_IS_OLD) == 0 && status != STATUS_CANCELLED) {
-				bool isBroken = status < 0 || (events & (AFD_ABORT | AFD_LOCAL_CLOSE)) != 0;
-				bool hasEnded = isBroken || (events & AFD_DISCONNECT) != 0;
-				heard = hasEnded ? POLL_END : 0;
-				heard |= (events & (AFD_RECEIVE | AFD_ACCEPT)) != 0 ? POLL_READ : 0;
-				heard |= (events & AFD_SEND) != 0 && (had & ASK_WANTS_ROOM) != 0 ? POLL_WRITE : 0;
-				bool isCalled = hasEnded || (heard & POLL_WRITE) != 0 || ((heard & POLL_READ) != 0 && (had & ASK_WANTS_READ) != 0);
-				i64 told = hasEnded ? ASK_WANTS : ((heard & POLL_READ) != 0 ? ASK_WANTS_READ : 0) | ((heard & POLL_WRITE) != 0 ? ASK_WANTS_ROOM : 0);
-				next = isCalled ? PlatformPoller.unasked(had) & ~told : next;
-				next |= (hasEnded ? ASK_WAS_ENDED : 0) | (isBroken ? ASK_WAS_BROKEN : 0);
-			}
-			if (!self.asked.trySet(place, had, next, MemoryOrder.SequentiallyConsistent)) {
-				continue;
-			}
-			if ((next & ASK_IS_ASKED) != 0) {
-				var (refused, how) = self.start(place);
-				if (how < 0) {
-					return (refused, POLL_END);
-				}
-			}
-			return (use, heard);
+		i64 had = self.asked.get(place);
+		if (self.handles.get(place) < 0) {
+			self.asked.set(place, PlatformPoller.unasked(had));
+			return 0;
 		}
-		throw StateError("a question ends only when it is answered");
+		i64 heard = 0;
+		i64 next = had;
+		bool isCalled = false;
+		if ((had & ASK_IS_OLD) == 0 && status != STATUS_CANCELLED) {
+			bool isBroken = status < 0 || (events & (AFD_ABORT | AFD_LOCAL_CLOSE)) != 0;
+			bool hasEnded = isBroken || (events & AFD_DISCONNECT) != 0;
+			heard = hasEnded ? POLL_END : 0;
+			heard |= (events & (AFD_RECEIVE | AFD_ACCEPT)) != 0 ? POLL_READ : 0;
+			heard |= (events & AFD_SEND) != 0 && (had & ASK_WANTS_ROOM) != 0 ? POLL_WRITE : 0;
+			isCalled = hasEnded || (heard & POLL_WRITE) != 0 || ((heard & POLL_READ) != 0 && wantsRead);
+			i64 told = hasEnded ? ASK_WANTS : ((heard & POLL_READ) != 0 ? ASK_WANTS_READ : 0) | ((heard & POLL_WRITE) != 0 ? ASK_WANTS_ROOM : 0);
+			next = had & ~told | (hasEnded ? ASK_WAS_ENDED : 0) | (isBroken ? ASK_WAS_BROKEN : 0);
+		}
+		if (isCalled) {
+			self.asked.set(place, PlatformPoller.unasked(next));
+			return heard;
+		}
+		return self.start(place, next) < 0 ? POLL_END : heard;
 	}
 
-	/// Takes all questions back and waits for their answers, because the system writes to the memory of this until then.
+	/// Takes back the question of a place, for the thread that has the turn there, and has no place ask again. Returns whether the answer is
+	/// still to come.
+	@send bool endQuestion(i64 place) {
+		self.isEnding.set(true);
+		if ((self.asked.get(place) & ASK_IS_ASKED) == 0) {
+			return false;
+		}
+		self.takeBack(place);
+		return true;
+	}
+
+	/// All questions have their answers by now, because the system writes those to the memory of this.
 	@closes @noThrow @send void close() {
 		if (!self.port.isClosed) {
-			try {
-				self.endQuestions();
-			} catch (IError ignored) {}
 			closeDrivers(self.drivers);
 		}
 		self.port.close();
-	}
-
-	@send private void endQuestions() {
-		MemoryRange<PORT_ENTRY> raw = PlatformPoller.room(POLL_EVENTS);
-		while (self.hasQuestions()) {
-			for driver in self.drivers {
-				CancelIoEx(driver, null);
-			}
-			i64 count = self.take(raw, AFD_LAST_WAIT_MS);
-			for (i64 i = 0; i < count; i += 1) {
-				if (raw[i].Context != 0) {
-					self.asked.set(i64(raw[i].Context) - 1, 0);
-				}
-			}
-		}
-	}
-
-	@send private bool hasQuestions() {
-		for (i64 i = 0; i < self.asked.length; i += 1) {
-			if ((self.asked.get(i) & ASK_IS_ASKED) != 0) {
-				return true;
-			}
-		}
-		return false;
 	}
 }
 

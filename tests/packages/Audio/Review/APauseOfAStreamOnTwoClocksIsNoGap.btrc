@@ -1,0 +1,114 @@
+//! `Library.Audio.Devices` above the systems' audio libraries: streams on devices in memory, and on this machine's own.
+
+import Library.Audio.DSP.IStereoSource;
+import Library.Audio.DSP.Resampler;
+import Library.Audio.Devices.AudioBlock;
+import Library.Audio.Devices.AudioDevice;
+import Library.Audio.Devices.AudioDeviceHost;
+import Library.Audio.Devices.AudioStream;
+import Library.Audio.Devices.DeviceBackend;
+import Library.Audio.Devices.VirtualAudioBackend;
+import Library.Audio.Devices.{AudioRing, StereoOutput};
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Time.Clock;
+import Library.Testing.Test;
+
+class Ones implements IAudioCallback {
+	/// The last sample that came in.
+	private const Atomic<f32> heard;
+
+	public Ones(Atomic<f32> heard) { self.heard = heard; }
+
+	@dsp public void process(AudioBlock block) {
+		for output in block.outputs { output.tryFillRange(1.0, 0, block.frames); }
+		for samples in block.inputs {
+			i64 last = block.frames - 1;
+			if (last >= 0 && last < samples.length) {
+				self.heard.set(samples[last]);
+			}
+		}
+	}
+}
+
+/// The largest step between two samples that a device played.
+f32 largestStep(Vector<f32> samples) {
+	f32 largest = 0.0;
+	f32 before = 0.0;
+	for sample in samples {
+		largest = Math.max(largest, f32(Math.abs(f64(sample - before))));
+		before = sample;
+	}
+	return largest;
+}
+
+/// Speakers and a microphone on clocks of their own.
+VirtualAudioBackend twoClocks() {
+	VirtualAudioBackend backend = VirtualAudioBackend.simple(48000.0, 128, 0, 2);
+	backend.plugIn(VirtualAudioBackend.device("mic", 48000.0, 128, 1, 0, true), 1.0001);
+	backend.setSound("mic", (channel, seconds) => f32(0.25));
+	return backend;
+}
+
+@test void aPauseOfAStreamOnTwoClocksIsNoGap() {
+	Test.prints(["10 0"]);
+	VirtualAudioBackend backend = twoClocks();
+	AudioDeviceHost host = AudioDeviceHost.withBackend(backend);
+	Atomic<f32> last = Atomic<f32>(0.0);
+	AudioStream stream = host.open(AudioStreamConfig(AudioEndpoint(), AudioEndpoint()), Ones(last));
+	try {
+		i64 heard = 0;
+		for (i64 i = 0; i < 10; i += 1) {
+			stream.start();
+			backend.run(0.2);
+			heard += Math.abs(f64(last.get()) - 0.25) < 0.001 ? 1 : 0;
+			stream.stop();
+			backend.run(0.5);
+		}
+		Console.print(f"{heard} {stream.xrunCount}");
+	} finally {
+		stream.close();
+	}
+}
+
+@test void aStreamSaysWhyItCannotMove() {
+	Test.prints([
+		"[]",
+		"true true the audio device 'Virtual headphones' has 2 output channels, and channel 6 was asked for (the first is 0)",
+		"the audio stream has no device, and AudioDeviceHost.update looks for one: the audio device 'Virtual headphones' has 2 output channels, and channel 6 was asked for (the first is 0)",
+		"true true []",
+	]);
+	VirtualAudioBackend backend = VirtualAudioBackend.simple(48000.0, 128, 0, 8);
+	backend.plugIn(VirtualAudioBackend.device("headphones", 48000.0, 128, 0, 2));
+	AudioDeviceHost host = AudioDeviceHost.withBackend(backend);
+	AudioStream stream = host.open(AudioStreamConfig(AudioEndpoint(channels = [6, 7])), Ones(Atomic<f32>(0.0)));
+	try {
+		Console.print(f"[{stream.failure}]");
+		backend.setDefault("headphones", false);
+		Console.print(f"{host.update()} {stream.state == AudioStreamState.Failed} {stream.failure}");
+		try { stream.start(); } catch (StateError e) { Console.print(e.message()); }
+		backend.setDefault("virtual", false);
+		Console.print(f"{host.update()} {stream.state == AudioStreamState.Stopped} [{stream.failure}]");
+	} finally {
+		stream.close();
+	}
+}
+
+@test void theOutputFadesWhenOnlyTheInputGoes() {
+	Test.prints(["true other mic true true"]);
+	VirtualAudioBackend backend = twoClocks();
+	AudioDeviceHost host = AudioDeviceHost.withBackend(backend);
+	Atomic<f32> last = Atomic<f32>(0.0);
+	AudioStream stream = host.open(AudioStreamConfig(AudioEndpoint(), AudioEndpoint()), Ones(last));
+	try {
+		stream.start();
+		backend.run(0.2);
+		backend.unplug("mic");
+		backend.plugIn(VirtualAudioBackend.device("other mic", 48000.0, 128, 1, 0, true));
+		bool changed = host.update();
+		backend.run(0.2);
+		AudioDevice? input = stream.input;
+		Console.print(f"{changed} {input == null ? "none" : input.id} {stream.state == AudioStreamState.Running} {largestStep(backend.played("virtual", 0)) <= 0.0051}");
+	} finally {
+		stream.close();
+	}
+}

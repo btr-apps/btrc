@@ -1,4 +1,4 @@
-//! Moved from test_gpu_mixed.Mixed.
+//! A package with host code and kernels, built for a GPU: only what the kernels use is for that target.
 
 import GPUTests.Mixed.TheHostProgramRuns.Shared;
 import Library.Core.Collections.Handle;

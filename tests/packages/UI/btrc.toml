@@ -2,3 +2,12 @@
 [package]
 name = "UITests"
 stdlib = ["Library.Commands", "Library.Core", "Library.Geometry", "Library.Image", "Library.System", "Library.Testing", "Library.Testing.UI", "Library.UI"]
+
+[[platform.modules]]
+os = ["macos"]
+modules = [
+	"AppKitBarsTest.btrc", "AppKitControlsTest.btrc", "AppKitDisplayTest.btrc", "AppKitFieldsTest.btrc", "AppKitFormTest.btrc",
+	"AppKitPaintingTest.btrc",
+	"Scrolling/AScrollInARealWindowAllocatesNothingButTheTextOfNewRows.btrc",
+	"Text/ALabelOfAppkitIsAsWideAsItsLongestLine.btrc", "Text/LabelsAreAsHighAsTheirLines.btrc",
+]

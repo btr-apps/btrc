@@ -1,0 +1,105 @@
+# The tests in Python that btrc tests have taken the place of, each with a digest of what it was then, and the literal ones that
+# stay, with the reason. move.py writes this file.
+
+[moved]
+"test_static_fields.FirstUse.test_a_field_changes_if_no_other_thread_reaches_it" = { digest = "sc33cee2ad5d2296", tests = ["Layouts aFieldChangesIfNoOtherThreadReachesIt", "LayoutsErrors aFieldChangesIfNoOtherThreadReachesIt1", "LayoutsErrors aFieldChangesIfNoOtherThreadReachesIt2"] }
+"test_static_fields.FirstUse.test_a_field_is_made_once_when_something_reads_it" = { digest = "f02eaea24ce36390", tests = ["Layouts aFieldIsMadeOnceWhenSomethingReadsIt"] }
+"test_static_fields.FirstUse.test_a_private_constructor_makes_the_value_of_a_class_with_an_interface" = { digest = "eeba283b13d23f89", tests = ["Layouts aPrivateConstructorMakesTheValueOfAClassWithAnInterface"] }
+"test_static_fields.FirstUse.test_a_value_that_cannot_be_made_is_tried_again" = { digest = "52e0b5e6296fd341", tests = ["Layouts aValueThatCannotBeMadeIsTriedAgain"] }
+"test_static_fields.FirstUse.test_threads_that_come_at_once_get_one_value" = { digest = "fb0b1fab0d08937b", tests = ["Layouts threadsThatComeAtOnceGetOneValue"] }
+"test_structs.Structs.test_a_part_of_an_element_with_references_can_be_written" = { digest = "44440e4bbfbbe5cc", tests = ["Layouts aPartOfAnElementWithReferencesCanBeWritten"] }
+"test_structs.Structs.test_migration_box_layout_order_dsp_bounds_and_plain_data_enum" = { digest = "s3b7542a8cef0cb4", tests = ["Layouts migrationBoxLayoutOrderDspBoundsAndPlainDataEnum1", "Layouts migrationBoxLayoutOrderDspBoundsAndPlainDataEnum2", "Layouts migrationBoxLayoutOrderDspBoundsAndPlainDataEnum3", "LayoutsErrors migrationBoxLayoutOrderDspBoundsAndPlainDataEnum1", "LayoutsErrors migrationBoxLayoutOrderDspBoundsAndPlainDataEnum2", "LayoutsErrors migrationBoxLayoutOrderDspBoundsAndPlainDataEnum3", "LayoutsErrors migrationBoxLayoutOrderDspBoundsAndPlainDataEnum4"] }
+"test_structs.Structs.test_mut_methods_properties_operators_statics_and_closures" = { digest = "sbd85274a26444ea", tests = ["Layouts mutMethodsPropertiesOperatorsStaticsAndClosures", "LayoutsErrors mutMethodsPropertiesOperatorsStaticsAndClosures1", "LayoutsErrors mutMethodsPropertiesOperatorsStaticsAndClosures2", "LayoutsErrors mutMethodsPropertiesOperatorsStaticsAndClosures3", "LayoutsErrors mutMethodsPropertiesOperatorsStaticsAndClosures4", "LayoutsErrors mutMethodsPropertiesOperatorsStaticsAndClosures5", "LayoutsErrors mutMethodsPropertiesOperatorsStaticsAndClosures6", "LayoutsErrors mutMethodsPropertiesOperatorsStaticsAndClosures7"] }
+"test_structs.Structs.test_pod_and_rc_structs_lifecycle_and_copy_semantics" = { digest = "s4b3cf9d95ad6d16", tests = ["Layouts podAndRcStructsLifecycleAndCopySemantics", "LayoutsErrors podAndRcStructsLifecycleAndCopySemantics1", "LayoutsErrors podAndRcStructsLifecycleAndCopySemantics2"] }
+"test_array_elements.Elements.test_a_changed_element_leaves_what_is_known_about_other_lists" = { digest = "b45f9917cf90e3c0", tests = ["Layouts aChangedElementLeavesWhatIsKnownAboutOtherLists1", "Layouts aChangedElementLeavesWhatIsKnownAboutOtherLists2"] }
+"test_array_elements.Elements.test_a_destructor_can_run_while_an_element_changes" = { digest = "615d261a4ceb0b9b", tests = ["Layouts aDestructorCanRunWhileAnElementChanges1", "Layouts aDestructorCanRunWhileAnElementChanges2", "Layouts aDestructorCanRunWhileAnElementChanges3", "Layouts aDestructorCanRunWhileAnElementChanges4", "Layouts aDestructorCanRunWhileAnElementChanges5"] }
+"test_array_elements.Elements.test_a_method_changes_the_list_that_its_struct_is_in" = { digest = "0844929471c6d653", tests = ["Layouts aMethodChangesTheListThatItsStructIsIn"] }
+"test_array_elements.Elements.test_a_method_that_calls_nothing_changes_its_own_structure" = { digest = "5baed3d3535bedbd", tests = ["Layouts aMethodThatCallsNothingChangesItsOwnStructure"] }
+"test_array_elements.Elements.test_a_shorter_vector_is_checked_again" = { digest = "0ea93d7b832d6315", tests = ["Layouts aShorterVectorIsCheckedAgain"] }
+"test_array_elements.Elements.test_a_struct_in_a_fixed_array_is_changed_in_place" = { digest = "2a00ce65071e5b86", tests = ["Layouts aStructInAFixedArrayIsChangedInPlace"] }
+"test_array_elements.Elements.test_a_struct_in_a_vector_is_changed_in_place" = { digest = "68adba28a9a3e43a", tests = ["Layouts aStructInAVectorIsChangedInPlace"] }
+"test_array_elements.Elements.test_a_write_arrives_in_the_array_that_the_program_names" = { digest = "e8b9b4bce7402703", tests = ["Layouts aWriteArrivesInTheArrayThatTheProgramNames1", "Layouts aWriteArrivesInTheArrayThatTheProgramNames2"] }
+"test_array_elements.Elements.test_an_index_is_read_before_the_value" = { digest = "6b1d6644c03889d1", tests = ["Layouts anIndexIsReadBeforeTheValue"] }
+"test_array_elements.Elements.test_an_operand_that_changes_the_index_of_another" = { digest = "7d90bcec37e4e07e", tests = ["Layouts anOperandThatChangesTheIndexOfAnother"] }
+"test_array_elements.Elements.test_counted_parts_of_an_element_are_released" = { digest = "770d17dc394c7f0d", tests = ["Layouts countedPartsOfAnElementAreReleased"] }
+"test_array_elements.Elements.test_the_index_is_checked_once" = { digest = "se04374571a023b1", tests = ["Layouts theIndexIsCheckedOnce", "LayoutsErrors theIndexIsCheckedOnce"] }
+"test_array_elements.Elements.test_the_list_keeps_its_length_while_a_method_changes_an_element" = { digest = "00153d440eb40365", tests = ["Layouts theListKeepsItsLengthWhileAMethodChangesAnElement"] }
+"test_array_elements.Elements.test_the_object_of_a_changed_element_lasts_until_the_change_is_done" = { digest = "4434dbc54c6c1dde", tests = ["Layouts theObjectOfAChangedElementLastsUntilTheChangeIsDone1", "Layouts theObjectOfAChangedElementLastsUntilTheChangeIsDone2"] }
+"test_array_elements.Elements.test_two_lists_exchange_their_values" = { digest = "fa0f61721e90430c", tests = ["Layouts twoListsExchangeTheirValues"] }
+"test_array_elements.Elements.test_what_a_place_is_found_with_runs_in_the_order_that_it_is_written_in" = { digest = "6133dd57bdf4bd57", tests = ["Layouts whatAPlaceIsFoundWithRunsInTheOrderThatItIsWrittenIn"] }
+"test_array_elements.Elements.test_what_the_change_needs_is_evaluated_before_the_element_is_read" = { digest = "795cb2a62bc6c562", tests = ["Layouts whatTheChangeNeedsIsEvaluatedBeforeTheElementIsRead"] }
+"test_array_elements.Elements.test_what_was_checked_for_null_is_still_checked" = { digest = "002a91018e7ae47d", tests = ["Layouts whatWasCheckedForNullIsStillChecked"] }
+"test_array_elements.Loops.test_a_loop_that_copies_a_large_array_is_an_error" = { digest = "se6a635beb3d1620", tests = ["Layouts aLoopThatCopiesALargeArrayIsAnError", "LayoutsErrors aLoopThatCopiesALargeArrayIsAnError"] }
+"test_array_elements.Shifts.test_the_upper_bits_of_a_number_are_an_index_in_range" = { digest = "454038172deac9d3", tests = ["Layouts theUpperBitsOfANumberAreAnIndexInRange"] }
+"test_layouts.Records.test_a_record_is_read_and_written_with_nothing_between_its_fields" = { digest = "0578bddf7a800050", tests = ["Layouts aRecordIsReadAndWrittenWithNothingBetweenItsFields"] }
+"test_layouts.Records.test_realtime_code_reads_and_writes_a_record" = { digest = "40ff747b1667f056", tests = ["Layouts realtimeCodeReadsAndWritesARecord"] }
+"test_layouts.Records.test_the_words_of_a_layout_are_free_names" = { digest = "bed0a6ffb864c76e", tests = ["Layouts theWordsOfALayoutAreFreeNames"] }
+"test_layouts.Sizes.test_a_large_array_in_an_object_a_constant_and_a_type" = { digest = "2f8975ad178f504b", tests = ["Layouts aLargeArrayInAnObjectAConstantAndAType"] }
+"test_layouts.Sizes.test_how_much_an_enum_and_an_empty_struct_take" = { digest = "s9bf748cb69f0af9", tests = ["Layouts howMuchAnEnumAndAnEmptyStructTake", "LayoutsErrors howMuchAnEnumAndAnEmptyStructTake"] }
+"test_layouts.Sizes.test_only_a_call_of_a_derived_operator_passes_the_large_struct" = { digest = "s371e8f42b535433", tests = ["Layouts onlyACallOfADerivedOperatorPassesTheLargeStruct", "LayoutsErrors onlyACallOfADerivedOperatorPassesTheLargeStruct"] }
+"test_layouts.Addresses.test_a_field_with_the_address_of_a_value_that_nothing_else_names" = { digest = "9a649cecd00b67d0", tests = ["Layouts aFieldWithTheAddressOfAValueThatNothingElseNames"] }
+"test_layouts.Elements.test_every_way_to_write_an_element_at_an_index_that_is_not_proven" = { digest = "3be1b77c641e4855", tests = ["Layouts everyWayToWriteAnElementAtAnIndexThatIsNotProven"] }
+"test_layouts.Offsets.test_offset_of_a_field" = { digest = "s1ecf1d8f8f33d70", tests = ["Layouts offsetOfAField", "LayoutsErrors offsetOfAField"] }
+"test_layouts.Passing.test_a_field_that_the_call_changes_is_copied" = { digest = "225ca2a0d41b75df", tests = ["Layouts aFieldThatTheCallChangesIsCopied"] }
+"test_layouts.Passing.test_a_variable_that_never_changes_is_another_name" = { digest = "385651966b557b93", tests = ["Layouts aVariableThatNeverChangesIsAnotherName"] }
+"test_layouts.Passing.test_a_variable_that_the_call_changes_is_copied" = { digest = "c55580efd2881948", tests = ["Layouts aVariableThatTheCallChangesIsCopied"] }
+"test_layouts.Passing.test_members_that_generated_code_calls" = { digest = "7da4c95060a38c58", tests = ["Layouts membersThatGeneratedCodeCalls"] }
+"test_layouts.Meanwhile.test_a_lambda_changes_it" = { digest = "3b9b51d22c2206c9", tests = ["Layouts aLambdaChangesIt"] }
+"test_layouts.Meanwhile.test_a_method_that_the_called_one_calls_changes_it" = { digest = "adf766decac9933b", tests = ["Layouts aMethodThatTheCalledOneCallsChangesIt"] }
+"test_layouts.Meanwhile.test_a_range_over_it_changes_it" = { digest = "3321a058d210e23f", tests = ["Layouts aRangeOverItChangesIt"] }
+"test_layouts.Meanwhile.test_another_variable_has_the_same_object" = { digest = "4ee0638a78f710ad", tests = ["Layouts anotherVariableHasTheSameObject"] }
+"test_layouts.Meanwhile.test_one_element_is_changed" = { digest = "e8f2535ff644090f", tests = ["Layouts oneElementIsChanged"] }
+"test_layouts.Meanwhile.test_the_field_is_replaced_whole" = { digest = "5f367f778c47d2b8", tests = ["Layouts theFieldIsReplacedWhole"] }
+"test_array_elements.Elements.test_a_task_cannot_change_an_element_that_another_thread_has" = { digest = "s8787116018ce344", tests = ["LayoutsErrors aTaskCannotChangeAnElementThatAnotherThreadHas1", "LayoutsErrors aTaskCannotChangeAnElementThatAnotherThreadHas2", "LayoutsErrors aTaskCannotChangeAnElementThatAnotherThreadHas3", "LayoutsErrors aTaskCannotChangeAnElementThatAnotherThreadHas4", "LayoutsErrors aTaskCannotChangeAnElementThatAnotherThreadHas5"] }
+"test_array_elements.Elements.test_one_value_of_a_large_element_is_read_in_place" = { digest = "sd6efb457925adc8", tests = ["Layouts oneValueOfALargeElementIsReadInPlace"] }
+"test_array_elements.Loops.test_a_loop_has_the_elements_that_the_array_had_when_it_began" = { digest = "s39a2125b0cd8e1c", tests = ["Layouts aLoopHasTheElementsThatTheArrayHadWhenItBegan"] }
+"test_fixed_arrays.Arrays.test_a_constant_with_one_value_for_each_element" = { digest = "s35de2b878bd89a0", tests = ["Layouts aConstantWithOneValueForEachElement", "LayoutsErrors aConstantWithOneValueForEachElement"] }
+"test_fixed_arrays.Arrays.test_a_generic_function_and_class_take_any_length" = { digest = "86590fce70b53e27", tests = ["Layouts aGenericFunctionAndClassTakeAnyLength"] }
+"test_fixed_arrays.Arrays.test_a_large_array_of_equal_elements_is_made_in_its_place" = { digest = "s56b7587c74c2494", tests = ["Layouts aLargeArrayOfEqualElementsIsMadeInItsPlace"] }
+"test_fixed_arrays.Arrays.test_a_loop_over_a_constant_copies_nothing" = { digest = "sf09bd98040febcc", tests = ["Layouts aLoopOverAConstantCopiesNothing"] }
+"test_fixed_arrays.Arrays.test_a_loop_up_to_a_length_needs_no_check" = { digest = "s46febd43cdc4842", tests = ["Layouts aLoopUpToALengthNeedsNoCheck", "LayoutsErrors aLoopUpToALengthNeedsNoCheck"] }
+"test_fixed_arrays.Arrays.test_an_array_is_a_value" = { digest = "3a09117f1664c11b", tests = ["Layouts anArrayIsAValue"] }
+"test_fixed_arrays.Arrays.test_an_array_that_replaces_objects_ends_them_after_it_is_made" = { digest = "f25c10a7965ae7b1", tests = ["Layouts anArrayThatReplacesObjectsEndsThemAfterItIsMade"] }
+"test_fixed_arrays.Arrays.test_counted_elements_are_kept_and_released" = { digest = "ce7d4f18857e582f", tests = ["Layouts countedElementsAreKeptAndReleased"] }
+"test_fixed_arrays.Arrays.test_one_value_for_each_element" = { digest = "s9f36aa24e822352", tests = ["Layouts oneValueForEachElement", "LayoutsErrors oneValueForEachElement"] }
+"test_fixed_arrays.Arrays.test_static_arrays_of_a_type" = { digest = "s34c743771258d14", tests = ["Layouts staticArraysOfAType", "LayoutsErrors staticArraysOfAType"] }
+"test_fixed_arrays.Arrays.test_two_elements_in_one_expression_are_each_checked" = { digest = "e656ff42a241a5fd", tests = ["Layouts twoElementsInOneExpressionAreEachChecked"] }
+"test_fixed_arrays.Lengths.test_a_length_is_worked_out" = { digest = "53e1ade8856fd72d", tests = ["Layouts aLengthIsWorkedOut", "LayoutsErrors aLengthIsWorkedOut"] }
+"test_fixed_arrays.Lengths.test_an_index_and_a_length_from_the_same_constants" = { digest = "313b7d670a8318ab", tests = ["Layouts anIndexAndALengthFromTheSameConstants"] }
+"test_fixed_arrays.Lengths.test_the_length_of_a_list" = { digest = "sb725235c34516d7", tests = ["Layouts theLengthOfAList", "LayoutsErrors theLengthOfAList"] }
+"test_fixed_arrays.Checks.test_a_changed_element_is_checked_once" = { digest = "s161b78af46af9dd", tests = ["Layouts aChangedElementIsCheckedOnce"] }
+"test_fixed_arrays.Checks.test_a_check_in_a_condition_says_nothing_about_what_follows_a_loop" = { digest = "s93907dcca75598c", tests = ["Layouts aCheckInAConditionSaysNothingAboutWhatFollowsALoop", "LayoutsErrors aCheckInAConditionSaysNothingAboutWhatFollowsALoop"] }
+"test_fixed_arrays.Checks.test_an_index_that_never_runs_is_no_error" = { digest = "b75be1ec33254c2b", tests = ["Layouts anIndexThatNeverRunsIsNoError"] }
+"test_fixed_arrays.Ranges.test_a_range_keeps_what_has_the_array" = { digest = "91be5c5d84f48f81", tests = ["Layouts aRangeKeepsWhatHasTheArray"] }
+"test_fixed_arrays.Ranges.test_a_range_over_an_array_copies_nothing" = { digest = "56c25b1d7a35d877", tests = ["Layouts aRangeOverAnArrayCopiesNothing"] }
+"test_layouts.Passing.test_every_kind_of_call" = { digest = "s395bf5a76843a1a", tests = ["Layouts everyKindOfCall"] }
+"test_layouts.Meanwhile.test_nothing_changes_the_field" = { digest = "s6ee964e13482a49", tests = ["Layouts nothingChangesTheField"] }
+"test_vector_lanes.Lanes.test_floats_and_matrices" = { digest = "sd9eab5b2666aae9", tests = ["Layouts floatsAndMatrices"] }
+"test_vector_lanes.Lanes.test_whole_numbers_wrap_in_each_lane" = { digest = "s96f95e40ed3c5ef", tests = ["Layouts wholeNumbersWrapInEachLane"] }
+"test_array_elements.Elements.test_what_is_no_change_of_an_element" = { digest = "sd4bc72293a43c83", tests = ["LayoutsErrors whatIsNoChangeOfAnElement"] }
+"test_array_elements.Shifts.test_a_shift_that_keeps_too_many_bits_proves_nothing" = { digest = "scddffa239ffd8a5", tests = ["LayoutsErrors aShiftThatKeepsTooManyBitsProvesNothing"] }
+"test_fixed_arrays.Arrays.test_a_loop_over_numbers_with_no_type_is_refused" = { digest = "s652f2e75b66e8dd", tests = ["LayoutsErrors aLoopOverNumbersWithNoTypeIsRefused"] }
+"test_fixed_arrays.Arrays.test_a_program_with_a_mistake_is_told_what_is_wrong" = { digest = "sd369307e62d198b", tests = ["LayoutsErrors aProgramWithAMistakeIsToldWhatIsWrong"] }
+"test_fixed_arrays.Lengths.test_what_is_no_length" = { digest = "s003b837c9a01f31", tests = ["LayoutsErrors whatIsNoLength"] }
+"test_fixed_arrays.Texts.test_a_static_text_keeps_its_value" = { digest = "se57c6f6a53a72e4", tests = ["LayoutsErrors aStaticTextKeepsItsValue"] }
+"test_fixed_arrays.Texts.test_what_is_no_text_of_the_program" = { digest = "s9b3bf1cf3d76db1", tests = ["LayoutsErrors whatIsNoTextOfTheProgram"] }
+"test_fixed_arrays.Ranges.test_an_array_that_can_have_no_range" = { digest = "s46fbdc2f5013f27", tests = ["LayoutsErrors anArrayThatCanHaveNoRange"] }
+"test_layouts.Records.test_a_field_without_a_layout_is_an_error" = { digest = "sa0af9f481db2936", tests = ["LayoutsErrors aFieldWithoutALayoutIsAnError1", "LayoutsErrors aFieldWithoutALayoutIsAnError2", "LayoutsErrors aFieldWithoutALayoutIsAnError3", "LayoutsErrors aFieldWithoutALayoutIsAnError4"] }
+"test_layouts.Records.test_only_a_struct_with_a_layout_is_read_from_bytes" = { digest = "sf692b24d5f3c558", tests = ["LayoutsErrors onlyAStructWithALayoutIsReadFromBytes1", "LayoutsErrors onlyAStructWithALayoutIsReadFromBytes2"] }
+"test_layouts.Sizes.test_an_array_too_large_for_the_stack_or_for_any_place" = { digest = "s5c4279963438a5b", tests = ["LayoutsErrors anArrayTooLargeForTheStackOrForAnyPlace1", "LayoutsErrors anArrayTooLargeForTheStackOrForAnyPlace2"] }
+"test_fixed_arrays.Arrays.test_a_constant_array_is_read_only_data_defined_once" = { digest = "scd9a432c96fbcb8", tests = ["Layouts aConstantArrayHasItsElements"] }
+"test_fixed_arrays.Texts.test_a_constant_has_texts" = { digest = "sa65fd2a1c8fcef2", tests = ["Layouts aConstantHasTexts"] }
+"test_vectors.Vectors.test_dsp_and_gpu_effect_and_stage_checks" = { digest = "sb5085d25ab87056", tests = ["Layouts dspCodeRunsOnTheProcessor", "LayoutsErrors readsAnIdInDspCode", "LayoutsErrors waitsInAPixelFunction", "LayoutsErrors discardsAPixelInAComputeFunction", "LayoutsErrors writesToAReadBuffer", "LayoutsErrors noClassIsAShader"] }
+"test_vectors.Vectors.test_single_rounding_half_casts_compound_broadcast_and_matrix_oob" = { digest = "sbfffd7a8fcb3e64", tests = ["Layouts aNumberOf16BitsIsRoundedOnce", "Layouts aNumberChangesEveryLaneOfAVector", "Layouts anAtomicCanHaveANumberOf16Bits", "ProgramEnds aColumnThatAMatrixHasNotGotEndsTheProgram"] }
+"test_vectors.Vectors.test_main_cannot_read_a_compute_invocation_id" = { digest = "s9fc04afd4e779e6", tests = ["LayoutsErrors mainAndShadersTest"] }
+"test_vectors.Vectors.test_main_cannot_read_a_compute_id_through_a_callback" = { digest = "s7d890b8af0a369a", tests = ["LayoutsErrors mainAndShadersTest"] }
+"test_vectors.Vectors.test_a_shader_can_call_a_helper_that_main_cannot" = { digest = "s3c49d6880e4d418", tests = ["Layouts aShaderCanCallAHelperThatMainCannot", "LayoutsErrors mainAndShadersTest"] }
+
+[left]
+"test_structs.Structs.test_generics_empty_cycles_optionals_containers_and_interfaces" = "no main without arguments"
+"test_static_fields.FirstUse.test_constants_that_need_themselves_are_an_error" = "constantsThatNeedThemselvesAreAnError2: no comment names 8: error E0112: there's no module 'Arrays2.Main'"
+"test_array_elements.Elements.test_a_language_file_that_names_no_shorthand" = "second language: a file with a mistake"
+"test_array_elements.Kept.test_native_code_runs_a_closure_that_it_kept" = "header: C keeps the address of an element"
+"test_array_elements.Constants.test_a_new_value_checks_the_functions_that_prove_something_with_it" = "cache: a constant of another module changes"
+"test_fixed_arrays.Arrays.test_a_struct_with_arrays_has_the_same_layout_in_c_and_on_a_gpu" = "compiler: the layout of a shader's structs"
+"test_fixed_arrays.Arrays.test_a_table_keeps_its_lines" = "profile: a release build"

@@ -1,0 +1,108 @@
+//! AndroidNowPlaying: what plays, for Android's media controls, the lock screen, a watch and a car, and the media keys, through a media session.
+
+import Library.Audio.NowPlaying.Android.RawMediaSession;
+import Library.Audio.NowPlaying.{AndroidSoundKeeper, BackgroundPlace, NowPlayingSystem};
+import Library.Core.Concurrency.MainQueue;
+import Library.Interop.Android.{AndroidApp, RawAndroidApp};
+
+const f64 MILLIS = 1000.0;
+
+/// The keys, which call the app as long as this exists.
+class AndroidKeys {
+	const AndroidMediaKeys calls;
+
+	AndroidKeys(MainSender<PlayingWish> wishes) {
+		self.calls = AndroidMediaKeys(
+			() => { pass(wishes, PlayingWish.Play); }, () => { pass(wishes, PlayingWish.Pause); }, () => { pass(wishes, PlayingWish.Stop); },
+			() => { pass(wishes, PlayingWish.Next); }, () => { pass(wishes, PlayingWish.Previous); },
+			(millis) => { pass(wishes, PlayingWish.GoTo(f64(millis) / MILLIS)); });
+	}
+
+	~AndroidKeys() {
+		self.calls.close();
+	}
+}
+
+/// The place of an app's tracks on Android.
+class AndroidNowPlaying implements IPlayingPlace {
+	private const Context context;
+	private const MediaSession session;
+	/// The service that lets the app play on when a person puts it away, or null for an app that is silent then.
+	private const string? service;
+	private Bitmap? picture = null;
+	private AndroidKeys? keys = null;
+
+	AndroidNowPlaying() {
+		Context? context = AndroidApp.context();
+		if (context == null) {
+			throw StateError("Android shows what plays for an app, and this program isn't one");
+		}
+		self.context = context;
+		self.service = AndroidApp.soundService();
+		self.session = MediaSession_new(context, "btrc");
+	}
+
+	~AndroidNowPlaying() {
+		try {
+			if (self.service != null) {
+				AndroidSoundKeeper.hide(self.context);
+			}
+			MediaSession_setCallback(self.session, null, null);
+			MediaSession_release(self.session);
+		} catch (IError neverComes) {}
+	}
+
+	public i64 repeatAfter { get => 0; }
+
+	public void show(TrackFacts track, TrackFacts? before, @exclusive MemoryRange<u8>? cover, MainSender<PlayingWish> wishes) {
+		if (self.keys == null) {
+			AndroidKeys keys = AndroidKeys(wishes);
+			Looper? looper = Looper_getMainLooper();
+			MediaSession_setCallback(self.session, keys.calls, looper == null ? null : Handler_new(looper));
+			self.keys = keys;
+		}
+		if (before == null || before.number != track.number) {
+			self.showTrack(track, cover);
+		}
+		i64 actions = ACTION_PLAY() | ACTION_PAUSE() | ACTION_PLAY_PAUSE() | ACTION_STOP();
+		if (track.canGoNext) {
+			actions |= ACTION_SKIP_TO_NEXT();
+		}
+		if (track.canGoBack) {
+			actions |= ACTION_SKIP_TO_PREVIOUS();
+		}
+		if (track.duration > 0.0) {
+			actions |= ACTION_SEEK_TO();
+		}
+		PlaybackStateBuilder state = PlaybackState_Builder_new();
+		PlaybackState_Builder_setActions(state, actions);
+		PlaybackState_Builder_setState(state, track.isPlaying ? STATE_PLAYING() : STATE_PAUSED(), i64(track.now * MILLIS), track.isPlaying ? 1.0 : 0.0);
+		MediaSession_setPlaybackState(self.session, PlaybackState_Builder_build(state));
+		if (before == null) {
+			MediaSession_setActive(self.session, true);
+		}
+		string? service = self.service;
+		if (service != null) {
+			try {
+				AndroidSoundKeeper.show(self.context, service, notificationOf(self.context, service, self.session, track, self.picture), track.isPlaying, wishes);
+			} catch (IError refused) {
+				// Android starts no service for an app that nobody has used for a while. The keys work all the same.
+				wishes.send(PlayingWish.Failed(refused.message()));
+			}
+		}
+	}
+
+	private void showTrack(TrackFacts track, const MemoryRange<u8>? cover) {
+		MediaMetadataBuilder about = MediaMetadata_Builder_new();
+		MediaMetadata_Builder_putString(about, METADATA_KEY_TITLE(), track.title);
+		MediaMetadata_Builder_putString(about, METADATA_KEY_ARTIST(), track.artist);
+		MediaMetadata_Builder_putString(about, METADATA_KEY_ALBUM(), track.album);
+		MediaMetadata_Builder_putLong(about, METADATA_KEY_DURATION(), track.duration > 0.0 ? i64(track.duration * MILLIS) : -1);
+		Bitmap? picture = cover == null || cover.isEmpty ? null : BitmapFactory_decodeByteArray(cover, 0, i32(cover.length));
+		if (picture != null) {
+			MediaMetadata_Builder_putBitmap(about, METADATA_KEY_ART(), picture);
+		}
+		self.picture = picture;
+		MediaSession_setMetadata(self.session, MediaMetadata_Builder_build(about));
+	}
+}

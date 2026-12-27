@@ -1,0 +1,35 @@
+//! What the tests of limits share: an engine's answer as text, and permissions for functions of the host.
+
+import Library.Scripting.{Engine, Error, Permissions, Value};
+import Library.Testing.Expect;
+
+/// The value of `source` as text, or which error stopped it.
+string attempt(ScriptEngine engine, string source) {
+	try {
+		return engine.eval(source).toString();
+	} catch (ScriptCancelledError error) {
+		return f"cancelled: {error.text}";
+	} catch (ScriptBudgetError error) {
+		return f"limit: {error.text}";
+	} catch (ScriptSandboxError error) {
+		return f"denied: {error.text}";
+	} catch (ScriptRuntimeError error) {
+		return f"error: {error.text}";
+	}
+}
+
+/// The permissions that every script has, and every function of the host in `granted`.
+ScriptPermissions granting(Vector<string> granted) {
+	ScriptPermissions permissions = ScriptPermissions();
+	for name in granted {
+		permissions.grant(name);
+	}
+	return permissions;
+}
+
+/// Runs `body` on a thread of its own, as an app does with a long script. Its errors are those of the test.
+void onAWorker(@send Function<void()> body) {
+	spawn(() => {
+		body();
+	}).join();
+}

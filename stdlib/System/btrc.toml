@@ -2,7 +2,7 @@
 [package]
 name = "Library.System"
 native = true
-stdlib = ["Library.Core", "Library.Interop.Posix", "Library.Interop.Apple", "Library.Interop.Windows", "Library.Interop.Web"]
+stdlib = ["Library.Core", "Library.Interop.Posix", "Library.Interop.Android", "Library.Interop.Apple", "Library.Interop.Windows", "Library.Interop.Web"]
 
 # One file per system for each module that differs between them.
 [platform]
@@ -33,6 +33,9 @@ modules = [
 	{ module = "Library.System.TerminalBackend", os = ["macos", "ios", "ipados", "linux", "android"], file = "TerminalPosix.btrc" },
 	{ module = "Library.System.TerminalBackend", os = ["windows"], file = "TerminalWindows.btrc" },
 	{ module = "Library.System.TerminalBackend", os = ["web"], file = "TerminalWeb.btrc" },
+	{ module = "Library.System.HiddenInputBackend", os = ["macos", "ios", "ipados", "linux", "android"], file = "HiddenInputPosix.btrc" },
+	{ module = "Library.System.HiddenInputBackend", os = ["windows"], file = "HiddenInputWindows.btrc" },
+	{ module = "Library.System.HiddenInputBackend", os = ["web"], file = "HiddenInputWeb.btrc" },
 	{ module = "Library.System.MappedFileBackend", os = ["macos", "ios", "ipados", "linux", "android"], file = "MappedFilePosix.btrc" },
 	{ module = "Library.System.MappedFileBackend", os = ["windows"], file = "MappedFileWindows.btrc" },
 	{ module = "Library.System.MappedFileBackend", os = ["web"], file = "MappedFileWeb.btrc" },
@@ -59,8 +62,10 @@ modules = [
 	{ module = "Library.System.ExecutablePathBackend", os = ["linux", "android"], file = "ExecutablePathLinux.btrc" },
 	{ module = "Library.System.ExecutablePathBackend", os = ["windows"], file = "ExecutablePathWindows.btrc" },
 	{ module = "Library.System.ExecutablePathBackend", os = ["web"], file = "ExecutablePathWeb.btrc" },
-	{ module = "Library.System.ProgramEndCall", os = ["macos", "ios", "ipados", "linux", "android", "windows"], file = "ProgramEndNative.btrc" },
-	{ module = "Library.System.ProgramEndCall", os = ["web"], file = "ProgramEndWeb.btrc" },
+	{ module = "Library.System.ComputerBackend", os = ["macos"], file = "ComputerMac.btrc" },
+	{ module = "Library.System.ComputerBackend", os = ["linux", "android"], file = "ComputerLinux.btrc" },
+	{ module = "Library.System.ComputerBackend", os = ["windows"], file = "ComputerWindows.btrc" },
+	{ module = "Library.System.ComputerBackend", os = ["ios", "ipados", "web"], file = "ComputerUnknown.btrc" },
 	{ module = "Library.System.PowerBackend", os = ["macos"], file = "PowerMac.btrc" },
 	{ module = "Library.System.PowerBackend", os = ["ios", "ipados"], file = "PowerAppleMobile.btrc" },
 	{ module = "Library.System.PowerBackend", os = ["linux", "android"], file = "PowerLinux.btrc" },
@@ -133,10 +138,42 @@ status = "none"
 arg2 = "handle:mach_task_basic_info_data_t"
 arg3 = "inout"
 
+# The work of the whole computer. A name of the computer is counted, so it's given back.
+[[native.bindings]]
+module = "Library.System.RawMachHost"
+os = ["macos"]
+sdk-header = ["mach/mach.h", "mach/mach_traps.h", "mach/mach_host.h", "mach/processor_info.h", "mach/vm_statistics.h", "mach/vm_map.h"]
+symbols = [
+	"mach_host_self", "task_self_trap", "mach_port_deallocate", "host_page_size", "host_processor_info", "vm_deallocate", "host_statistics64",
+	"PROCESSOR_CPU_LOAD_INFO", "CPU_STATE_MAX", "CPU_STATE_IDLE", "HOST_VM_INFO64",
+]
+
+[native.bindings.overrides]
+mach_port_deallocate.status = "none"
+vm_deallocate.status = "none"
+host_page_size.parameters = { arg1 = "out" }
+host_processor_info.parameters = { arg2 = "out", arg3 = "out_view:ForeignReadView", arg4 = "out" }
+host_statistics64.parameters = { arg2 = "handle:vm_statistics64_data_t", arg3 = "inout" }
+
 # C calls it when the program ends, on the thread that ends it.
 [[native.bindings]]
 module = "Library.System.RawProgramEnd"
 os = ["macos", "ios", "ipados", "linux", "android", "windows"]
+sdk-header = ["stdlib.h"]
+
+[[native.bindings.callbacks]]
+name = "EndingFunction"
+thread = "worker"
+contextless = true
+c-result = "void"
+params = []
+calls = [{ name = "callAtExit", symbol = "atexit", fn = "arg0" }]
+
+# The same of WASI's C library.
+[[native.bindings]]
+module = "Library.System.RawProgramEnd"
+os = ["web"]
+conventions = "posix"
 sdk-header = ["stdlib.h"]
 
 [[native.bindings.callbacks]]
@@ -182,6 +219,21 @@ symbols = ["setAction", "sigignore", "EVFILT_SIGNAL", "readProcess", "CTL_KERN",
 [native.bindings.overrides]
 setAction = { of = "sigaction", parameters = { arg1 = "nullable_handle:sigaction", arg2 = "nullable_handle:sigaction" } }
 readProcess = { of = "sysctl", parameters = { arg0 = "raw_buffer", arg2 = "handle:kinfo_proc", arg3 = "inout", arg4 = "null" } }
+
+# How a terminal shows what is typed, and what it does with keys such as Ctrl-C.
+[[native.bindings]]
+module = "Library.System.RawTermios"
+os = ["macos", "ios", "ipados", "linux", "android"]
+conventions = "posix"
+sdk-header = ["termios.h"]
+symbols = ["tcgetattr", "tcsetattr", "ECHO", "ECHONL", "ISIG", "TCSANOW", "TCSAFLUSH", "VINTR", "VSUSP", "VQUIT", "VEOL", "VEOL2"]
+
+[native.bindings.fields]
+"termios.c_cc" = "memory"
+
+[native.bindings.overrides]
+tcgetattr.parameters = { arg1 = "handle:termios" }
+tcsetattr.parameters = { arg2 = "handle:termios" }
 
 [[native.bindings]]
 module = "Library.System.RawPosixMetrics"
@@ -546,7 +598,7 @@ symbols = [
 	"GetSecurityDescriptorControl", "SE_DACL_PROTECTED", "SE_FILE_OBJECT", "DACL_SECURITY_INFORMATION",
 	"CreateSymbolicLinkW", "GetFinalPathNameByHandleW", "GetCurrentDirectoryW", "SetCurrentDirectoryW",
 	"GetFileInformationByHandleEx", "FileAttributeTagInfo", "FileFullDirectoryInfo", "GetFileAttributesExW", "GetFileExInfoStandard", "GetDiskFreeSpaceExW",
-	"DeviceIoControl", "FSCTL_GET_REPARSE_POINT", "MAXIMUM_REPARSE_DATA_BUFFER_SIZE", "ERROR_NOT_A_REPARSE_POINT",
+	"DeviceIoControl", "FSCTL_GET_REPARSE_POINT", "MAXIMUM_REPARSE_DATA_BUFFER_SIZE", "ERROR_NOT_A_REPARSE_POINT", "ERROR_CANT_ACCESS_FILE",
 	"IO_REPARSE_TAG_SYMLINK", "IO_REPARSE_TAG_MOUNT_POINT",
 	"SetFileInformationByHandle", "FileRenameInfoEx", "FILE_RENAME_FLAG_REPLACE_IF_EXISTS", "FILE_RENAME_FLAG_POSIX_SEMANTICS",
 	"FileDispositionInfo", "FileDispositionInfoEx", "FILE_DISPOSITION_FLAG_DELETE",
@@ -838,6 +890,16 @@ result = "i32"
 params = [{ name = "event", c-type = "DWORD", type = "u32" }]
 calls = [{ name = "takeConsoleEvents", symbol = "SetConsoleCtrlHandler", fn = "arg0" }]
 
+# Another one, since a callback without a context has one closure at a time, and a listener can be open while a password is typed.
+[[native.bindings.callbacks]]
+name = "HiddenConsoleHandler"
+thread = "worker"
+contextless = true
+c-result = "BOOL"
+result = "i32"
+params = [{ name = "event", c-type = "DWORD", type = "u32" }]
+calls = [{ name = "watchHiddenConsole", symbol = "SetConsoleCtrlHandler", fn = "arg0" }]
+
 [[native.bindings]]
 module = "Library.System.RawWinMapping"
 os = ["windows"]
@@ -872,10 +934,10 @@ module = "Library.System.RawWinPseudo"
 os = ["windows"]
 sdk-header = ["windows.h", "processthreadsapi.h", "psapi.h"]
 symbols = [
-	"GetCurrentProcess", "GetProcessMemoryInfo", "GetProcessTimes",
+	"GetCurrentProcess", "GetProcessMemoryInfo", "GetProcessTimes", "GetSystemTimes", "GlobalMemoryStatusEx",
 	"GetStdHandle", "GetFileType", "GetConsoleMode", "SetConsoleMode", "ReadConsoleW", "WriteConsoleW", "ReadFile", "WriteFile",
 	"STD_INPUT_HANDLE", "STD_OUTPUT_HANDLE", "STD_ERROR_HANDLE", "FILE_TYPE_CHAR",
-	"ENABLE_PROCESSED_OUTPUT", "ENABLE_VIRTUAL_TERMINAL_PROCESSING",
+	"ENABLE_PROCESSED_OUTPUT", "ENABLE_VIRTUAL_TERMINAL_PROCESSING", "ENABLE_ECHO_INPUT", "ENABLE_LINE_INPUT", "ENABLE_PROCESSED_INPUT",
 ]
 
 [native.bindings.resources]
@@ -884,6 +946,7 @@ WinReadConsoleControl = { types = ["PCONSOLE_READCONSOLE_CONTROL"], ownership = 
 
 [native.bindings.fields]
 "PROCESS_MEMORY_COUNTERS.cb" = "size"
+"MEMORYSTATUSEX.dwLength" = "size"
 
 [native.bindings.overrides.GetProcessMemoryInfo.parameters]
 arg1 = "handle:PROCESS_MEMORY_COUNTERS"
@@ -892,6 +955,12 @@ arg1 = "out"
 arg2 = "out"
 arg3 = "out"
 arg4 = "out"
+[native.bindings.overrides.GetSystemTimes.parameters]
+arg0 = "out"
+arg1 = "out"
+arg2 = "out"
+[native.bindings.overrides.GlobalMemoryStatusEx.parameters]
+arg0 = "handle:MEMORYSTATUSEX"
 [native.bindings.overrides.GetCurrentProcess]
 status = "none"
 [native.bindings.overrides.GetStdHandle]

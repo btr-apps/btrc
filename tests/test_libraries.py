@@ -284,18 +284,20 @@ class Stdlib(unittest.TestCase):
     else when it runs, if it's there."""
 
     HAS = {"pthread", "dl", "m", "log", "objc"}
+    ANDROID = {"aaudio"}
     WINDOWS = set(("m kernel32 ws2_32 winhttp bcrypt crypt32 ole32 shell32 user32 gdi32 dwmapi d3d12 dxgi iphlpapi "
-                   "psapi hid setupapi winusb avrt uuid").split())
+                   "psapi hid setupapi winusb avrt uuid winmm uxtheme d2d1 dwrite advapi32 uiautomationcore oleaut32 "
+                   "api-ms-win-core-winrt-l1-1-0 api-ms-win-core-winrt-string-l1-1-0").split())
 
     def holds(self, target: str, flags: list[str], source: Path | None = None) -> None:
         for before, flag in zip(["", *flags], flags):
             with self.subTest(target=target, source=source, flag=flag):
                 if before == "-framework":
-                    self.assertTrue(not MAC or Path("/System/Library/Frameworks", f"{flag}.framework").exists())
+                    self.assertTrue(not MAC or target in ("ios", "ipados") or Path("/System/Library/Frameworks", f"{flag}.framework").exists())
                 elif flag.startswith("-l"):
-                    self.assertIn(flag[2:], self.WINDOWS if target == "windows" else self.HAS)
+                    self.assertIn(flag[2:], self.WINDOWS if target == "windows" else self.HAS | self.ANDROID if target == "android" else self.HAS)
                 else:
-                    self.assertRegex(flag, "^-(framework|shared|rdynamic|municode|s|Wl,.*)$")
+                    self.assertRegex(flag, "^-(framework|shared|rdynamic|municode|s|Wl,.*|m(macosx|iphoneos)-version-min=.*)$")
 
     def test_it_links_only_what_the_system_has(self):
         language = loader.load(ROOT / "spec")
@@ -313,11 +315,10 @@ class Stdlib(unittest.TestCase):
             for library in data.get("native", {}).get("libraries", ()):
                 with self.subTest(str(path)):
                     for target, entry in [(None, library), *library.get("on", {}).items()]:
-                        self.assertLessEqual(entry.keys(), {"modules", "os", "on", "load", "system"})
-                        if "system" in entry:
-                            systems = [target] if target else library.get("os", [])
-                            self.assertEqual(systems, ["android"])
-                            self.assertEqual(entry["system"], "aaudio")
+                        self.assertLessEqual(entry.keys(), {"modules", "os", "on", "load", "system", "framework"})
+                        for system in [target] if target else library.get("os", []):
+                            named = [f"-l{entry['system']}"] if "system" in entry else ["-framework", entry["framework"]] if "framework" in entry else []
+                            self.holds(system, named, path)
 
 
 if __name__ == "__main__":

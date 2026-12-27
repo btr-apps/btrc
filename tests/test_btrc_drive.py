@@ -42,11 +42,13 @@ DEFAULT_UI_TEST_DEPS = (
 
 
 def _socket_dir():
-    # Both the driver and its mock peers need room for a socket name within sun_path.
-    # The suite's TMPDIR can already be longer than that.
-    cache = Path.home() / ".cache" / "btrc"
-    cache.mkdir(parents=True, exist_ok=True)
-    return tempfile.TemporaryDirectory(prefix="bd_", dir=cache)
+    # Both the driver and its mock peers need room for a socket name within sun_path, and TMPDIR can already be longer than that. A program on
+    # another device gets only what is in TMPDIR, which is short then.
+    folder = Path(tempfile.gettempdir())
+    if len(str(folder)) > 40:
+        folder = Path.home() / ".cache" / "btrc"
+        folder.mkdir(parents=True, exist_ok=True)
+    return tempfile.TemporaryDirectory(prefix="bd_", dir=folder)
 
 
 def _frame_mcp(payload: dict) -> bytes:
@@ -73,51 +75,7 @@ def _parse_framed_mcp(raw: bytes) -> list[dict]:
     return msgs
 
 
-class TestBtrcDriveAndTestingUI(unittest.TestCase):
-    _tmp: tempfile.TemporaryDirectory[str]
-    _store: Path
-    _counter: int = 0
-
-    @classmethod
-    def setUpClass(cls):
-        cls._tmp = tempfile.TemporaryDirectory()
-        cls._store = Path(cls._tmp.name) / "store"
-        cls._counter = 0
-
-    @classmethod
-    def tearDownClass(cls):
-        cls._tmp.cleanup()
-
-    def _pkg(self, code: str, deps: tuple[str, ...] = DEFAULT_UI_TEST_DEPS) -> Path:
-        type(self)._counter += 1
-        pkg = Path(self._tmp.name) / f"DriveCase_{type(self)._counter}"
-        pkg.mkdir(parents=True, exist_ok=True)
-        self.addCleanup(shutil.rmtree, pkg)  # a build with the whole UI has hundreds of megabytes
-        (pkg / "btrc.toml").write_text(manifest(pkg.name, *deps))
-        (pkg / "Main.btrc").write_text(code)
-        return pkg
-
-    def _run(self, code: str, args: list[str] = (), env_extra: dict[str, str] | None = None) -> list[str]:
-        pkg = self._pkg(code)
-        res = build(pkg, self._store, jobs=4)
-        if res.diagnostics:
-            raise AssertionError("\n".join(res.diagnostics))
-        env = {**os.environ, "BTRC_GUI_BACKGROUND": "1", **(env_extra or {})}
-        proc = subprocess.run([res.executable, *args], capture_output=True, text=True, timeout=30, env=env)
-        if proc.returncode != 0:
-            raise AssertionError(f"exit={proc.returncode}\nstdout={proc.stdout}\nstderr={proc.stderr}")
-        return proc.stdout.splitlines()
-
-    def _expect_diag(self, code_id: str, code: str, deps: tuple[str, ...] = DEFAULT_UI_TEST_DEPS) -> None:
-        pkg = self._pkg(code, deps=deps)
-        res = build(pkg, self._store, jobs=2, check_only=True)
-        self.assertTrue(
-            any(f"error {code_id}:" in d for d in res.diagnostics),
-            f"expected error {code_id}, got: {res.diagnostics}",
-        )
-
-    def test_ui_monkey_auto_qa_harness_dev_overlays_and_security(self):
-        lines = self._run("""import Library.Core.Data.JSON;
+MONKEY = """import Library.Core.Data.JSON;
 import Library.Core.Collections.Handle;
 import Library.Core.Reactive.State;
 import Library.Image.{Color, Image};
@@ -201,7 +159,7 @@ i64 goalLinesWith(UISession session, string text) {
 	return found;
 }
 
-void main() {
+public void monkey() {
 	// 1. ResizeSweep + Playback at live 144Hz, then UIMonkey determinism on identical fresh sessions
 	UISession bench = buildSampleSession(144.0);
 	try {
@@ -356,62 +314,37 @@ void main() {
 		ses.close();
 	}
 }
-""")
-        self.assertEqual(lines, ["true"] * 3)
+"""
 
-        # Static @closes E0141 leak verification on UIDriver
-        self._expect_diag("E0141", """import Library.Testing.UI.UIDriver;
-import Library.UI.Tree.Session;
-void main() {
-	UISession s = UISession.headless(64, 64, 120.0);
-	try {
-		UIDriver d = UIDriver.bind("/tmp/b_lk.sock", s);
-		Console.print(d.isClosed);
-	} finally {
-		s.close();
-	}
-}
-""")
-
-    def test_driver_commands_can_report_stalls_without_owning_the_watchdog(self):
-        request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "telemetry"}}
-        with _socket_dir() as folder:
-            lines = self._run("""import Library.Core.Concurrency.MainQueue;
+STALLS = """import Library.Core.Concurrency.MainQueue;
 import Library.System.Symbols;
 import Library.Testing.UI.UIDriver;
 import Library.Testing.UIWatchdog;
 import Library.UI.Tree.Session;
 
-i32 main(Vector<string> args) {
+/// `socket` is the driver's file, and `request` what it's asked.
+public void stalls(string socket, string request) {
 	UISession session = UISession.headless(64, 64, 120.0);
 	try {
 		UIWatchdog dog = UIWatchdog(10, 100000);
 		try {
-			UIDriver driver = UIDriver.bind(args[1], session, watchdog = dog);
+			UIDriver driver = UIDriver.bind(socket, session, watchdog = dog);
 			try {
 				dog.beatAt(1000000, 7, instructionAddress = 0x5000);
 				dog.beatAt(21000000, 8);
 				dog.symbolResolver = SymbolResolver.fromSymbols([SymbolEntry("paint", 0x5000, 64, true)]);
 				string answer = "";
-				driver.answer(args[2], (reply) => { answer = reply; });
+				driver.answer(request, (reply) => { answer = reply; });
 				while (answer == "") { MainThread.waitForValues(1000000000); }
 				Console.print(answer);
 			} finally { driver.close(); }
 			Console.print(dog.isClosed);
 		} finally { dog.close(); }
 	} finally { session.close(); }
-	return 0;
 }
-""", args=[str(Path(folder) / "w.sock"), json.dumps(request)])
-        report = json.loads(lines[0])["result"]["structuredContent"]["watchdog"]
-        self.assertEqual(report["stall_count"], 1)
-        self.assertEqual(report["events"][0]["frame"], 7)
-        self.assertEqual(report["events"][0]["symbol"], "paint")
-        self.assertEqual(lines[1], "false")
+"""
 
-    def test_driver_answers_mcp_and_cross_target_web_c11(self):
-        with _socket_dir() as folder:
-            lines = self._run("""import Library.Geometry.Rect;
+ANSWERS = """import Library.Geometry.Rect;
 import Library.Commands.{Command, Commands, MCPServer};
 import Library.Core.Collections.Handle;
 import Library.Core.Concurrency.{MainQueue, Task};
@@ -420,7 +353,7 @@ import Library.Net.UnixSocket;
 import Library.Testing.Expect;
 import Library.Testing.TestRunner;
 import Library.Testing.UI.UIDriver;
-import Library.UI.{ControlCatalog, FrameBuffer, Inspection, ThemeCatalog};
+import Library.UI.{ControlCatalog, FrameBuffer, Inspection, Question, ThemeCatalog};
 import Library.UI.View.View;
 
 class RPC2DriverTarget implements IUIDriverTarget {
@@ -449,6 +382,7 @@ class RPC2DriverTarget implements IUIDriverTarget {
 		];
 	}
 	public UIInspectNode? inspectNode(Handle<View> handle) { return null; }
+	public Question? question { get => null; }
 	public bool dispatchEvent(UISyntheticEvent evt) {
 		switch (evt) {
 			case UISyntheticEvent.TextInput(t, _): self.lastTargetHandle = t; return true;
@@ -519,7 +453,7 @@ bool testRoundTrip(string path) {
 	return res != null && JSON.asBool(Expect.notNull(JSON.asObject(res["structuredContent"]))["pong"]) == true;
 }
 
-void main() {
+public void answers() {
 	RPC2DriverTarget target = RPC2DriverTarget();
 	TestDir td = TestDir.create("rpc_");
 	try {
@@ -566,11 +500,9 @@ void main() {
 		} finally { drv.close(); }
 	} finally { td.close(); }
 }
-""", env_extra={"TMPDIR": folder})
-        self.assertEqual(lines, ["true"])
+"""
 
-        # Only the host has the background flag in its environment.
-        sample = """import Library.Testing.Expect;
+SAMPLE = """import Library.Testing.Expect;
 import Library.Core.Collections.Handle;
 import Library.Testing.UI.AutoQAHarness;
 import Library.Testing.UI.UIDriver;
@@ -579,7 +511,7 @@ import Library.UI.ThemeCatalog;
 import Library.UI.Tree.Session;
 import Library.UI.View.View;
 
-void main() {
+public void sample() {
 	UISession ses = UISession.headless(160, 120, 120.0, ThemeMode.Light);
 	try {
 		Handle<View> w = ses.host.createNode(ControlKind.Window, "w");
@@ -597,51 +529,8 @@ void main() {
 	}
 }
 """
-        self.assertEqual(self._run(sample), ["true", "testing-ui-cross-ok"])
-        folder = Path(self._tmp.name)
-        cross_pkg = self._pkg(sample)
-        with self.subTest(target="web"), real_headers.system("web", self) as web:
-            res_web = build(cross_pkg, folder / "store_web_ui", target="web", jobs=2)
-            self.assertEqual(res_web.diagnostics, [], f"target=web failed: {res_web.diagnostics}")
-            program = web.link(res_web.outputs, folder, "testing-ui.wasm")
-            with self.subTest(run="WASI"):
-                result = real_headers.run_wasi(program, timeout=20)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(result.stdout.splitlines(), ["false", "testing-ui-cross-ok"])
 
-    def test_live_e2e_btrc_drive_binary_cli_roi_filmstrip_run_and_mcp(self):
-        # 1. Build pure-btrc `tools/btrc-drive` binary from an isolated copy so repo tree stays build/-free
-        drive_copy = Path(self._tmp.name) / "btrc_drive_copy"
-        if drive_copy.exists():
-            shutil.rmtree(drive_copy)
-        shutil.copytree(BTRC_DRIVE_PKG, drive_copy, ignore=shutil.ignore_patterns("build"))
-        drive_res = build(drive_copy, self._store, jobs=4)
-        self.assertEqual(drive_res.diagnostics, [], f"btrc-drive build failed: {drive_res.diagnostics}")
-        drive_bin = drive_res.executable
-
-        # Verify Library.Commands.CommandLine help, subcommand help, and strict rejections before socket connect
-        help_res = subprocess.run([drive_bin, "--help"], capture_output=True, text=True, timeout=15)
-        self.assertEqual(help_res.returncode, 0, help_res.stderr)
-        self.assertIn("btrc-drive", help_res.stdout)
-        self.assertIn("filmstrip", help_res.stdout)
-        self.assertIn("events", help_res.stdout)
-        self.assertIn("run", help_res.stdout)
-        subcommand = subprocess.run([drive_bin, "diff", "--help"], capture_output=True, text=True, timeout=15)
-        self.assertEqual(subcommand.returncode, 0, subcommand.stderr)
-        self.assertIn("--min-changed", subcommand.stdout)
-        for bad_args in (
-            ["--sock", "/nonexistent/unused.sock", "no_such_cmd"],
-            ["diff", "a.png", "b.png", "--min-changed"],
-            ["diff", "a.png", "b.png", "--min-changed", "-1"],
-            ["diff", "a.png", "b.png", "--roi", "1,2,3"],
-            ["filmstrip", "out.png", "a.png", "--cols"],
-            ["filmstrip", "out.png", "--bogus", "a.png"],
-        ):
-            r = subprocess.run([drive_bin, *bad_args], capture_output=True, text=True, timeout=15)
-            self.assertEqual(r.returncode, 2, f"expected rc=2 for {bad_args}: {r.stdout}")
-
-        # 2. Build a real new Library.UI app hosting UIDriver over Library.Net.UnixSocket
-        app_pkg = self._pkg("""import Library.Commands.{Command, Commands, Parameter};
+APP = """import Library.Commands.{Command, Commands, Parameter};
 import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
 import Library.Image.Color;
@@ -662,7 +551,8 @@ class AppState {
 	public AppState() {}
 }
 
-i32 main(Vector<string> args) {
+/// An app that shows a few controls and does what its driver says until that quits.
+public void app() {
 	UISession ses = UISession.headless(480, 320, 120.0, ThemeMode.Dark);
 	try {
 		AppState st = AppState();
@@ -730,22 +620,150 @@ i32 main(Vector<string> args) {
 			.addGoal(GoalSpec("zero_rebuilds", "Zero Rebuilds", "perf", "view_rebuilds", GoalComparator.Equal, 0.0, "count", "audit", "e2e", 1));
 
 		AutoQAHarness.serveIfDriverSockSet(ses, tel, null, goals);
-		return 0;
 	} finally {
 		ses.close();
 	}
 }
-""")
-        app_res = build(app_pkg, self._store, jobs=4)
-        self.assertEqual(app_res.diagnostics, [], f"sample app build failed: {app_res.diagnostics}")
+"""
 
-        # 3. Launch sample UI app with BTRC_GUI_BACKGROUND=1 over AF_UNIX and exercise every CLI/CUJ/MCP surface
+# All of them are one program, because each program with the whole UI takes minutes to build. Without an argument it's the app.
+MAIN = """import DriveCases.{Answers, App, Monkey, Sample, Stalls};
+
+void main(Vector<string> args) {
+	switch (args.length > 1 ? args[1] : "app") {
+		case "monkey": monkey();
+		case "stalls": stalls(args[2], args[3]);
+		case "answers": answers();
+		case "sample": sample();
+		default: app();
+	}
+}
+"""
+WEB_MAIN = """import DriveCases.Sample;
+
+void main() {
+	sample();
+}
+"""
+
+
+class TestBtrcDriveAndTestingUI(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.folder = Path(tmp.name)
+        cls.store = cls.folder / "store"
+        cls.app = cls._built(cls._pkg(MAIN, Answers=ANSWERS, App=APP, Monkey=MONKEY, Sample=SAMPLE, Stalls=STALLS))
+        # A copy, so that no build is left behind in the repo.
+        cls.drive = cls._built(shutil.copytree(BTRC_DRIVE_PKG, cls.folder / "drive", ignore=shutil.ignore_patterns("build")))
+
+    @classmethod
+    def _built(cls, package: Path) -> str:
+        """The program of a package."""
+        made = build(package, cls.store, jobs=4)
+        if made.diagnostics:
+            raise AssertionError("\n".join(made.diagnostics))
+        return made.executable
+
+    @classmethod
+    def _pkg(cls, main: str, deps: tuple[str, ...] = DEFAULT_UI_TEST_DEPS, **modules: str) -> Path:
+        package = Path(tempfile.mkdtemp(dir=cls.folder))
+        (package / "btrc.toml").write_text(manifest("DriveCases", *deps))
+        for name, code in {"Main": main, **modules}.items():
+            (package / f"{name}.btrc").write_text(code)
+        return package
+
+    def _run(self, case: str, *args: str, env: dict[str, str] | None = None) -> list[str]:
+        """The lines that a case prints, which has to end well."""
+        done = subprocess.run([self.app, case, *args], capture_output=True, text=True, timeout=30,
+                              env={**os.environ, "BTRC_GUI_BACKGROUND": "1", **(env or {})})
+        self.assertEqual(done.returncode, 0, f"stdout={done.stdout}\nstderr={done.stderr}")
+        return done.stdout.splitlines()
+
+    def _expect_diag(self, code_id: str, code: str, deps: tuple[str, ...] = DEFAULT_UI_TEST_DEPS) -> None:
+        pkg = self._pkg(code, deps=deps)
+        res = build(pkg, self.store, jobs=2, check_only=True)
+        self.assertTrue(
+            any(f"error {code_id}:" in d for d in res.diagnostics),
+            f"expected error {code_id}, got: {res.diagnostics}",
+        )
+
+    def test_ui_monkey_auto_qa_harness_dev_overlays_and_security(self):
+        lines = self._run("monkey")
+        self.assertEqual(lines, ["true"] * 3)
+
+        # Static @closes E0141 leak verification on UIDriver
+        self._expect_diag("E0141", """import Library.Testing.UI.UIDriver;
+import Library.UI.Tree.Session;
+void main() {
+	UISession s = UISession.headless(64, 64, 120.0);
+	try {
+		UIDriver d = UIDriver.bind("/tmp/b_lk.sock", s);
+		Console.print(d.isClosed);
+	} finally {
+		s.close();
+	}
+}
+""")
+
+    def test_driver_commands_can_report_stalls_without_owning_the_watchdog(self):
+        request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "telemetry"}}
+        with _socket_dir() as folder:
+            lines = self._run("stalls", str(Path(folder) / "w.sock"), json.dumps(request))
+        report = json.loads(lines[0])["result"]["structuredContent"]["watchdog"]
+        self.assertEqual(report["stall_count"], 1)
+        self.assertEqual(report["events"][0]["frame"], 7)
+        self.assertEqual(report["events"][0]["symbol"], "paint")
+        self.assertEqual(lines[1], "false")
+
+    def test_driver_answers_mcp_and_cross_target_web_c11(self):
+        with _socket_dir() as folder:
+            lines = self._run("answers", env={"TMPDIR": folder})
+        self.assertEqual(lines, ["true"])
+
+        self.assertEqual(self._run("sample"), ["true", "testing-ui-cross-ok"])
+        cross_pkg = self._pkg(WEB_MAIN, Sample=SAMPLE)
+        with self.subTest(target="web"), real_headers.system("web", self) as web:
+            res_web = build(cross_pkg, self.folder / "store_web_ui", target="web", jobs=2)
+            self.assertEqual(res_web.diagnostics, [], f"target=web failed: {res_web.diagnostics}")
+            program = web.link(res_web.outputs, self.folder, "testing-ui.wasm")
+            with self.subTest(run="WASI"):
+                result = real_headers.run_wasi(program, timeout=20)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.splitlines(), ["false", "testing-ui-cross-ok"])  # only this computer has the background flag in its environment
+
+    def test_live_e2e_btrc_drive_binary_cli_roi_filmstrip_run_and_mcp(self):
+        drive_bin = self.drive
+
+        # Library.Commands.CommandLine help, subcommand help, and strict rejections before socket connect
+        help_res = subprocess.run([drive_bin, "--help"], capture_output=True, text=True, timeout=15)
+        self.assertEqual(help_res.returncode, 0, help_res.stderr)
+        self.assertIn("btrc-drive", help_res.stdout)
+        self.assertIn("filmstrip", help_res.stdout)
+        self.assertIn("events", help_res.stdout)
+        self.assertIn("run", help_res.stdout)
+        subcommand = subprocess.run([drive_bin, "diff", "--help"], capture_output=True, text=True, timeout=15)
+        self.assertEqual(subcommand.returncode, 0, subcommand.stderr)
+        self.assertIn("--min-changed", subcommand.stdout)
+        for bad_args in (
+            ["--sock", "/nonexistent/unused.sock", "no_such_cmd"],
+            ["diff", "a.png", "b.png", "--min-changed"],
+            ["diff", "a.png", "b.png", "--min-changed", "-1"],
+            ["diff", "a.png", "b.png", "--roi", "1,2,3"],
+            ["filmstrip", "out.png", "a.png", "--cols"],
+            ["filmstrip", "out.png", "--bogus", "a.png"],
+        ):
+            r = subprocess.run([drive_bin, *bad_args], capture_output=True, text=True, timeout=15)
+            self.assertEqual(r.returncode, 2, f"expected rc=2 for {bad_args}: {r.stdout}")
+
+        # Launch sample UI app with BTRC_GUI_BACKGROUND=1 over AF_UNIX and exercise every CLI/CUJ/MCP surface
         with _socket_dir() as td_raw:
             td = Path(td_raw)
             sock, before_png, after_png, undone_png = td / "ui.sock", td / "before.png", td / "after.png", td / "undone.png"
             crop_png, strip_png, cuj_strip_png, cuj_json = td / "crop.png", td / "strip.png", td / "cuj_strip.png", td / "journey.json"
             bg_env = {**os.environ, "BTRC_GUI_BACKGROUND": "1", "TMPDIR": td_raw}
-            proc = subprocess.Popen([app_res.executable], env={**bg_env, "BTRC_DRIVER_SOCK": str(sock)}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            proc = subprocess.Popen([self.app], env={**bg_env, "BTRC_DRIVER_SOCK": str(sock)}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
             def drive(*cli_args: str, expect_rc: int = 0) -> subprocess.CompletedProcess[str]:
                 res = subprocess.run([drive_bin, "--sock", str(sock), "--timeout", "5000", *cli_args], capture_output=True, text=True, timeout=20, env=bg_env)
@@ -912,18 +930,18 @@ i32 main(Vector<string> args) {
                     try: proc.wait(timeout=5)
                     except subprocess.TimeoutExpired: proc.kill(); proc.wait(timeout=5)
 
-            # 4. Managed `btrc-drive run --cuj <script.json> <appBin>` launch, stale --sock rejection & clean teardown
+            # Managed `btrc-drive run --cuj <script.json> <appBin>` launch, stale --sock rejection & clean teardown
             stale_sock = td / "stale.sock"
             stale_sock.write_text("stale")
-            too_long = subprocess.run([drive_bin, "--sock", "/tmp/" + "s" * 200, "run", app_res.executable], capture_output=True, text=True, timeout=15, env=bg_env)
+            too_long = subprocess.run([drive_bin, "--sock", "/tmp/" + "s" * 200, "run", self.app], capture_output=True, text=True, timeout=15, env=bg_env)
             self.assertNotEqual(too_long.returncode, 0)
             self.assertIn("a Unix socket has at most 103 bytes, and this one has 205: /tmp/sss", too_long.stdout + too_long.stderr)
-            stale_res = subprocess.run([drive_bin, "--sock", str(stale_sock), "run", app_res.executable], capture_output=True, text=True, timeout=15, env=bg_env)
+            stale_res = subprocess.run([drive_bin, "--sock", str(stale_sock), "run", self.app], capture_output=True, text=True, timeout=15, env=bg_env)
             self.assertEqual(stale_res.returncode, 1)
             self.assertIn("already exists", stale_res.stderr)
             run_cuj = td / "managed_run.json"
             run_cuj.write_text(json.dumps({"name": "managed", "steps": [{"op": "ping"}, {"op": "audit"}]}))
-            run_out = subprocess.run([drive_bin, "--timeout", "5000", "run", "--cuj", str(run_cuj), app_res.executable], capture_output=True, text=True, timeout=25, env=bg_env)
+            run_out = subprocess.run([drive_bin, "--timeout", "5000", "run", "--cuj", str(run_cuj), self.app], capture_output=True, text=True, timeout=25, env=bg_env)
             self.assertEqual(run_out.returncode, 0, f"run failed:\nstdout={run_out.stdout}\nstderr={run_out.stderr}")
             run_json = json.loads(run_out.stdout)
             self.assertTrue(run_json["passed"] and run_json["steps"] == 2)

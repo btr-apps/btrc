@@ -8,6 +8,14 @@
 //! session and holds a pipe that such a child writes to. These are the ones that a run ends too when its time is up. One that makes a
 //! session of its own means to go on, as a daemon does, and is left alone.
 //!
+//! Others start processes in the same group too, a script or a build tool for example, and none of those may be ended. Most of them have
+//! a parent that runs and doesn't belong to the program. The number of a pipe alone says little, because macOS gives it to the next pipe
+//! once this one is closed. So the pipe's reading end has to be closed as well: only the program had it.
+//!
+//! So the guard leaves a process running that has lost its parent and has closed the pipes that it got: nothing shows any more whose it
+//! was. And it can end a process of others in one case: a child without pipes was just starting when the program ended, and an orphan of
+//! others started in the same group in these milliseconds.
+//!
 //! macOS shows a sandboxed app no list of the processes. There the guard ends only those that the program has told of.
 
 import Library.Core.Bytes.ByteReader;
@@ -31,10 +39,12 @@ const i64 GUARD_NEWS_ROOM = 128;
 
 /// A child that the program has told of, or another process that ends with the program too.
 class GuardedChild {
-	/// When the program was about to start it. Only matters without `facts`.
+	/// When the program was about to start it. Only matters before `Runs`.
 	const i64 began;
 	const Vector<i64> pipes = [];
-	/// What the system says of it, or `null` as long as the program hasn't told its number.
+	/// Whether the program already told its process id. Once it has, this child wasn't caught mid-spawn.
+	bool hasStarted = false;
+	/// What the system says of it, or `null` as long as the program hasn't told its number or it already ended.
 	ProcessFacts? facts = null;
 
 	GuardedChild(i64 began) {
@@ -71,16 +81,21 @@ class GuardProgram {
 			}
 			self.children[news.child] = child;
 		} else if (news.step == i32(GuardStep.Runs)) {
-			// While it's the program's child, the number can't be that of another process.
-			ProcessFacts? facts = readProcessFacts(i32(news.number));
 			GuardedChild? child = self.children[news.child];
-			if (child != null && facts != null && facts.parent == self.program) {
-				child.facts = facts;
+			if (child != null) {
+				child.hasStarted = true;
+				// While it's the program's child, the number can't be that of another process. If the program already ended
+				// before the guard read this record, the start time that the program recorded still identifies the child.
+				ProcessFacts? facts = readProcessFacts(i32(news.number));
+				if (facts != null && (facts.parent == self.program || (news.first != 0 && facts.started == news.first))) {
+					child.facts = facts;
+				}
 			}
 		} else if (news.step == i32(GuardStep.Other)) {
 			ProcessFacts? facts = readProcessFacts(i32(news.number));
 			if (facts != null && facts.started == news.first) {
 				GuardedChild other = GuardedChild(0);
+				other.hasStarted = true;
 				other.facts = facts;
 				self.children[news.child] = other;
 			}
@@ -89,18 +104,26 @@ class GuardProgram {
 		}
 	}
 
-	/// Whether `one`, which has lost its parent if that is `adopter`, belongs to a child. `ended` is when the program did.
+	/// Whether `adopter`, which gets the processes that lose their parent, can't have started one in the program's session itself. In a
+	/// container it can: there the first program is often the script that started this one.
+	private bool isOutside(i32 adopter) {
+		// macOS says nothing of process 1, because it belongs to another user.
+		ProcessFacts? facts = readProcessFacts(adopter);
+		return facts == null || facts.session != self.session;
+	}
+
+	/// Whether `one` belongs to a child, or is one. `ended` is when the program did.
 	private bool isOwn(ProcessFacts one, i32 adopter, i64 ended) {
-		bool isBeside = one.group == self.group && one.session == self.session;
+		bool mayBeLeft = one.parent == adopter && one.group == self.group && one.session == self.session;
 		for (i64 i = 0; i < self.children.length; i += 1) {
 			GuardedChild child = self.children.valueAt(i);
 			ProcessFacts? facts = child.facts;
-			if (facts != null) {
-				if (facts == one || (isBeside && !child.pipes.isEmpty && one.isLaterThan(facts) && holdsPipe(one.pid, child.pipes) == true)) {
-					return true;
-				}
-			} else if (isBeside && one.parent == adopter && one.started >= child.began && one.started <= ended) {
-				// The program ended while this child started.
+			if (facts != null && facts == one) {
+				return true;
+			}
+			// Without `hasStarted` the program ended while this child started, and `one` can be that child itself.
+			bool isLater = facts != null ? one.isLaterThan(facts) : one.started >= child.began && one.started <= ended;
+			if (mayBeLeft && isLater && (child.pipes.isEmpty ? !child.hasStarted && self.isOutside(adopter) : holdsPipe(one.pid, child.pipes, isReaderGone = true) == true)) {
 				return true;
 			}
 		}
@@ -188,23 +211,43 @@ class GuardProgram {
 	}
 
 	/// Looks again until none is left or `millis` are over. Returns whether one is.
+	///
+	/// One look isn't enough to say that: a process that loses its parent while the guard looks belongs to nobody in this look.
 	private bool endThem(i64 ended, i64 millis, bool byForce) {
 		i64 deadline = Clock.monotonicNanos() + millis * NANOS_PER_MILLI;
 		i64 pause = 1;
-		while (self.look(ended, byForce)) {
-			if (Clock.monotonicNanos() >= deadline) {
+		i64 without = 0;
+		while (without < 2) {
+			bool isLeft = self.look(ended, byForce);
+			without = isLeft ? 0 : without + 1;
+			if (isLeft && Clock.monotonicNanos() >= deadline) {
 				return true;
 			}
-			Clock.sleepMillis(pause);
-			pause = Math.min(pause * 2, GUARD_PAUSE_MILLIS);
+			if (without < 2) {
+				Clock.sleepMillis(pause);
+				pause = Math.min(pause * 2, GUARD_PAUSE_MILLIS);
+			}
 		}
 		return false;
+	}
+
+	/// Waits until the program has really ended. The guard hears of it when the system closes what the program has open, and a moment later
+	/// all of that is closed and the program's children have lost their parent.
+	private void waitForEnd() {
+		i64 deadline = Clock.monotonicNanos() + CHILD_GRACE_MILLIS * NANOS_PER_MILLI;
+		while (getppid() == self.program && Clock.monotonicNanos() < deadline) {
+			Clock.sleepMillis(1);
+		}
 	}
 
 	/// Ends what the program has left: it asks each process first, and ends those by force that still run after two seconds.
 	void end() {
 		i64 ended = processClock();
-		if (!self.children.isEmpty && self.endThem(ended, CHILD_GRACE_MILLIS, false)) {
+		if (self.children.isEmpty) {
+			return;
+		}
+		self.waitForEnd();
+		if (self.endThem(ended, CHILD_GRACE_MILLIS, false)) {
 			self.endThem(ended, GUARD_FORCE_MILLIS, true);
 		}
 	}

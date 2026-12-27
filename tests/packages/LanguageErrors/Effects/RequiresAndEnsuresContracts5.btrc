@@ -1,0 +1,7 @@
+//! Checked effects, how overrides pass them on, and conditions before and after a call.
+
+interface IB { @requires(true) void f(); } // 16: error E0001: expected a signature, found '@requires'
+
+void requiresAndEnsuresContracts5() {
+	Console.print(i64(1));
+}

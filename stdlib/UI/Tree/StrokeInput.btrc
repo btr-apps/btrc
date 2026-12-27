@@ -1,0 +1,92 @@
+//! StrokeInput: the stroke that a person draws now. Its points wait for the next frame, so a view draws once for each picture, with all of them.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.Point;
+import Library.UI.Input.{Drag, Pointer, Stroke};
+import Library.UI.Tree.{ControlHost, PointerTakers};
+import Library.UI.View.View;
+
+/// How many points wait at most. More than that are given to the view before the frame, so none is lost and nothing grows.
+const i64 MOST_POINTS = 256;
+
+class StrokeInput {
+	private const ControlHost host;
+	private const Vector<Pointer> points = Vector<Pointer>(MOST_POINTS);
+	private Handle<View> node = Handle();
+	/// Where the view began when it was pressed. It stays, so a view that the stroke moves doesn't bend it.
+	private Point corner = Point();
+	private bool isFirst = true;
+
+	StrokeInput(ControlHost host) {
+		self.host = host;
+	}
+
+	bool isActive { get => !self.node.isNone; }
+	bool hasPoints { get => !self.points.isEmpty; }
+
+	/// Begins a stroke when `node` takes one, and returns whether it does.
+	bool begin(Handle<View> node, Pointer pointer) {
+		if (self.host.handlers[node].stroke == null) {
+			return false;
+		}
+		self.node = node;
+		self.corner = cornerOf(self.host, node);
+		self.isFirst = true;
+		self.points.clear();
+		self.add(pointer);
+		return true;
+	}
+
+	void add(Pointer pointer) {
+		if (self.points.length == MOST_POINTS) {
+			self.tell();
+		}
+		if (self.isActive) {
+			self.points.push(pointer.from(self.corner));
+		}
+	}
+
+	/// Gives the view the points that wait, for a frame.
+	void tell() {
+		if (self.hasPoints) {
+			self.give(DragPhase.Move);
+		}
+	}
+
+	/// Ends the stroke where the pointer was lifted.
+	void end(Pointer pointer) {
+		Pointer last = self.hasPoints ? self.points[self.points.length - 1] : Pointer(Point(-1.0, -1.0));
+		Pointer lifted = pointer.from(self.corner);
+		if (lifted.at != last.at) {
+			self.add(pointer);
+		}
+		self.give(DragPhase.End);
+	}
+
+	/// Takes the stroke back, and returns whether there was one.
+	bool cancel() {
+		if (!self.isActive) {
+			return false;
+		}
+		self.points.clear();
+		self.give(DragPhase.Cancel);
+		return true;
+	}
+
+	private void give(DragPhase phase) {
+		Handle<View> node = self.node;
+		@ui Function<void(Stroke)>? draw = self.host.tree.isValid(node) ? self.host.handlers[node].stroke : null;
+		bool isFirst = self.isFirst;
+		self.isFirst = false;
+		if (phase != DragPhase.Move || draw == null) {
+			self.node = Handle();
+		}
+		try {
+			if (draw != null) {
+				draw(Stroke(phase, isFirst, self.points));
+			}
+		} finally {
+			self.points.clear();
+		}
+	}
+}

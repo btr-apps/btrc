@@ -1,0 +1,31 @@
+//! Value `struct`s, `@align(N)`, `@derives`, `MemoryRange`/lock-free rings, interface devirtualization, Salsa invalidation, and by-value
+//! C/ObjC struct FFI.
+
+import Library.Testing.Test;
+
+struct V { public i64 x = 0; }
+
+@dsp void updateOne(Vector<V> vs, i64 idx) {
+	if (idx >= 0 && idx < vs.length) {
+		V v = vs[idx];
+		v.x = v.x + 1;
+		vs[idx] = v;
+	}
+}
+
+@dsp void updateAll(Vector<V> vs) {
+	for (i64 i = 0; i < vs.length; i += 1) {
+		V v = vs[i];
+		v.x = v.x + 10;
+		vs[i] = v;
+	}
+}
+
+/// Urgent Migration Bug #2: local value-struct field writes keep unrelated `Vector.length` bounds in `@dsp`.
+@test void migrationBoxLayoutOrderDspBoundsAndPlainDataEnum2() {
+	Test.prints(["11,13"]);
+	Vector<V> vs = [V(1), V(2)];
+	updateOne(vs, 1);
+	updateAll(vs);
+	Console.print(f"{vs[0].x},{vs[1].x}");
+}

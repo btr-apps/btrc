@@ -4,13 +4,31 @@
 //! Windows makes the inside one and gets the address of the outer one, which has the functions of the program. Whoever asks for
 //! an interface asks the outer one. What that doesn't have the inside one answers, and then the objects that the program added.
 
-import Library.Interop.WindowsRuntime.{Raw, RuntimeObject};
+import Library.Interop.WindowsRuntime.{Raw, RawText, RuntimeObject};
 
 const string UNKNOWN_NUMBER = "00000000-0000-0000-c000-000000000046";
 const i32 E_NOTIMPL = -2147467263;
 const i32 E_NOINTERFACE = -2147467262;
 /// What the last method of a COM sink says when it gives the object that the sink is around: see `com-sinks` in the manifest.
 const i32 IS_AROUND = 1;
+
+/// Writes an object for C to `result`, as one that C ends. The number is the one of the interface that C expects.
+@noThrow public i32 giveObject(RuntimeObject? object, string number, u64 result) {
+	try {
+		return object == null ? E_NOINTERFACE : askInto(object.object, guidOf(number), result);
+	} catch (IError error) {
+		return statusOf(error);
+	}
+}
+
+/// Writes a text for C to `result`, as one that C ends.
+@noThrow public i32 giveText(string text, u64 result) {
+	try {
+		return WindowsDuplicateString(textFor(text), result);
+	} catch (IError error) {
+		return statusOf(error);
+	}
+}
 
 /// What an outer object answers with. The packages that `btrc-build bind` makes give it to the functions of the outer object.
 public class RuntimeOuter {
@@ -52,6 +70,16 @@ public class RuntimeOuter {
 			return statusOf(error);
 		}
 		return E_NOINTERFACE;
+	}
+
+	/// Has the object inside do what the program doesn't. `call` gives the status of that.
+	@noThrow public i32 passOn(@ui Function<i32(IInspectable)> call) {
+		IInspectable? inside = self.inside;
+		try {
+			return inside == null ? E_NOTIMPL : call(inside);
+		} catch (IError error) {
+			return statusOf(error);
+		}
 	}
 
 	/// The name of the class, which is the one of the object inside.

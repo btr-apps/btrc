@@ -1,4 +1,4 @@
-//! Moved from test_arc_weak.KeptLambdas.
+//! A lambda that is kept for good by an object that it keeps is an error where one assignment shows it.
 
 import Library.Testing.Test;
 

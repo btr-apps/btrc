@@ -1,0 +1,9 @@
+//! A field has a type that is there, and a destructor has the name of its class.
+
+class HasNoSuchType {
+	public Missing step; // 9: error E0102: unknown type 'Missing'
+}
+
+class Counter {
+	public ~Other() {} // 10: error E0102: unknown type 'Other'
+}

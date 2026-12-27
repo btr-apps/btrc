@@ -37,6 +37,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -48,6 +49,9 @@ from pathlib import Path
 from typing import BinaryIO, NamedTuple
 
 ROOT = Path(__file__).resolve().parents[2]
+# HOME/store has what was built for the devices. Any program of this user may build into it at any time and needs no lock: `made` below
+# does, and so does `btrc.build.build` or `btrc.cli build --store`. Nobody deletes a file there but `Store.sweep` of btrc itself, which a
+# runner on the Mac calls when its tests have added too much. What a build has used in the last half hour stays.
 HOME = Path(os.environ.get("BTRC_DEVICES_HOME") or Path.home() / ".cache/btrc/devices")
 DEVICES = {  # the module of each device
     "iphone": "iphone", "iphone27": "iphone", "ipad": "iphone", "safari": "safari", "android": "android", "android-10": "android", "chrome": "chrome",
@@ -95,6 +99,7 @@ class Device:
     """What each kind of device answers. Only `run` has no answer here."""
 
     target, processor = "", ""
+    cc = "cc"  # what the script with its compiler is called, in the device's folder
     shares_files = False  # whether these are the files of this computer
     says_no_to: Iterable[str] = ()  # the words of `[app.asks]` that the device can refuse for a person
     lacks: dict[str, str] = {}  # what the system refuses to every program of ours, by the name of a TestNeed, and why
@@ -116,7 +121,7 @@ class Device:
         """The program of a package, built for the device."""
         self.home.mkdir(parents=True, exist_ok=True)
         command, headers = self.compiler()
-        return made(package, self.name, self.target, self.processor, profile, BTRC_CC=script(self.home / "cc", command), SDKROOT=str(headers or ""),
+        return made(package, self.name, self.target, self.processor, profile, BTRC_CC=script(self.home / self.cc, command), SDKROOT=str(headers or ""),
                     ZIG_GLOBAL_CACHE_DIR=str(HOME / "zig"), ZIG_LOCAL_CACHE_DIR=str(HOME / "zig"))
 
     def running(self) -> bool:
@@ -255,6 +260,34 @@ def alone(path: Path):
         with preparing():
             fcntl.flock(file, fcntl.LOCK_EX)
         yield
+
+
+def end_all_of(folder: str | Path) -> None:
+    """Ends each process of this user that has a path in `folder` as a word of its command line. The runner itself has made that folder. A program
+    on the simulator, or one that has left its group, isn't a child of anything that the runner knows."""
+    folder = Path(folder)
+    if not folder.is_absolute() or len(folder.parts) < 3 or folder.stat().st_uid != os.getuid() or Path.home().is_relative_to(folder):
+        raise ValueError(f"{folder} isn't a folder of tests")
+    inside = (f"{folder}/", f"{folder.resolve()}/")
+    end_each(lambda words: any(word.startswith(inside) for word in words))
+
+
+def end_each(fits: Callable[[list[str]], bool]) -> None:
+    """Ends each process of this user whose command line fits, but this one."""
+    told = subprocess.run(["ps", "-U", str(os.getuid()), "-ww", "-o", "pid=,args="], capture_output=True, text=True, check=True).stdout
+    for pid, *words in map(str.split, told.splitlines()):
+        if int(pid) != os.getpid() and fits(words):
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.kill(int(pid), signal.SIGKILL)
+
+
+def taken(lock) -> bool:
+    """Takes a lock if nobody has it. It's free again when the file is closed."""
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    return True
 
 
 def started(here: Device) -> bool:

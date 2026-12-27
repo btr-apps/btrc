@@ -2,11 +2,12 @@
 # any other program would find there.
 [package]
 name = "AndroidUI"
-stdlib = ["Library.Core", "Library.Commands", "Library.Interop.Android", "Library.UI"]
+stdlib = ["Library.Core", "Library.Commands", "Library.Interop.Android", "Library.System", "Library.UI"]
 
 [app]
 name = "UI test"
 identifier = "btrc.uitest"
+files = ["files"]
 
 [[native.bindings]]
 module = "AndroidUI.RawFinger"
@@ -42,3 +43,7 @@ SeenView = { types = [
 	"Landroid/view/View;", "Landroid/view/ViewParent;", "Landroid/view/ViewGroup;", "Landroid/widget/TextView;", "Landroid/widget/AbsSpinner;",
 	"Landroid/widget/ProgressBar;", "Landroid/widget/ScrollView;", "Ljava/lang/Object;",
 ] }
+
+# Newer than the oldest Android: who calls it asks for the version first.
+[native.bindings.overrides]
+"android/view/accessibility/AccessibilityNodeInfo.getStateDescription" = { newer = true }

@@ -399,6 +399,39 @@ static int64_t after(void *(*thread)(void *), unsigned count, int more) {
 }
 static inline int64_t after_waiting(void) { return after(make_and_wait, 4, 0); }
 static inline int64_t after_large(void) { return after(make_free_and_wait, 64, 20000); }
+/* After 16 threads that allocate, free what the next one has allocated, allocate a little again and wait. */
+static void *small_of[16];
+static void *larger_of[16];
+static pthread_barrier_t all_made;
+static inline void begin_passing(void) { (void)pthread_barrier_init(&all_made, NULL, 16); }
+static inline void pass_blocks(int64_t own) {
+	small_of[own] = fill(4, 200);
+	larger_of[own] = fill(4, 1000);
+	(void)pthread_barrier_wait(&all_made);
+	empty(small_of[(own + 1) % 16]);
+	empty(larger_of[(own + 1) % 16]);
+	for (int each = 0; each < 10; each++) { free(take(200)); }
+}
+static void *pass_and_wait(void *number) {
+	pass_blocks((int64_t)(uintptr_t)number);
+	(void)pthread_barrier_wait(&made_all);
+	(void)pthread_barrier_wait(&may_end);
+	return NULL;
+}
+static inline int64_t after_passing(void) {
+	if (getenv("PASSING") == NULL) { return -1; }
+	pthread_t threads[16];
+	begin_passing();
+	(void)pthread_barrier_init(&made_all, NULL, 17);
+	(void)pthread_barrier_init(&may_end, NULL, 17);
+	int64_t before = held();
+	for (size_t each = 0; each < 16; each++) { (void)pthread_create(&threads[each], NULL, pass_and_wait, (void *)(uintptr_t)each); }
+	(void)pthread_barrier_wait(&made_all);
+	int64_t left = held() - before;
+	(void)pthread_barrier_wait(&may_end);
+	for (size_t each = 0; each < 16; each++) { (void)pthread_join(threads[each], NULL); }
+	return left;
+}
 /* Whether a process that may have 300 MB gets blocks of each size after it has had all of its memory in those of the one before. */
 static inline int64_t fills_again(void) {
 	(void)fflush(stdout);
@@ -463,12 +496,53 @@ void say(string what, i64 held) {
 }
 
 void main() {
+	// In a process of its own: a heap keeps more once its program needs memory again that it gave back.
+	i64 passed = after_passing();
+	if (passed >= 0) {
+		say("blocks that others freed", passed);
+		return;
+	}
 	i64 ends = after_ends();
 	Console.print(ends < 1024 ? "threads leave nothing" : f"2,000 threads leave {ends} KB");
 	say("own blocks", after_own());
 	say("blocks of threads that wait", after_waiting());
 	say("large blocks that they freed", after_large());
 	Console.print(fills_again() == 1 ? "all memory again" : "no memory");
+}
+"""
+
+# The same with tasks that wait in a function of Core. All that nobody needs goes back then, also the second time, when the heap
+# has learned that the program needs it again.
+RESTING = """import Library.Core.Concurrency.{Mutex, Task};
+import Library.Core.Time.Clock;
+import Resting.Raw;
+
+void main() {
+	i64 before = held();
+	begin_passing();
+	for (i64 round = 0; round < 2; round += 1) {
+		Mutex<bool> isOver = Mutex<bool>(false);
+		CondVar changed = CondVar();
+		Vector<VoidTask> tasks = [];
+		for (i64 number = 0; number < 16; number += 1) {
+			i64 own = number;
+			tasks.push(spawn(() => {
+				pass_blocks(own);
+				MutexGuard<bool> guard = isOver.lock();
+				while (!guard.value) {
+					changed.wait(guard);
+				}
+			}));
+		}
+		Clock.sleepMillis(6000);
+		i64 left = held() - before;
+		Console.print(left < 8192 ? "tasks at rest: little" : f"tasks at rest: {left} KB");
+		isOver.lock().value = true;
+		changed.wakeAll();
+		for task in tasks {
+			task.join();
+		}
+	}
 }
 """
 
@@ -536,14 +610,24 @@ class Heap(unittest.TestCase):
         (self.folder / "Keeping" / "raw.h").write_text(KEPT)
         declared = manifest("Keeping", "Library.Core", native=True) + (
             '\n[[native.bindings]]\nmodule = "Keeping.Raw"\nconventions = "posix"\nheader = ["raw.h"]\n'
-            'symbols = ["after_ends", "after_own", "after_waiting", "after_large", "fills_again"]\n')
+            'symbols = ["after_ends", "after_own", "after_waiting", "after_large", "after_passing", "fills_again"]\n')
         program = self.program("Keeping", KEEPING, declared, "release")
-        for more in ({}, {"NO_KEYS": "1"}):
+        for more in ({}, {"NO_KEYS": "1"}, {"PASSING": "1"}):
             with self.subTest(more):
                 done = subprocess.run([program], capture_output=True, text=True, timeout=600, env={**os.environ, **more})
-                self.assertEqual(["threads leave nothing", "own blocks: little", "blocks of threads that wait: little",
-                                  "large blocks that they freed: little", "all memory again"],
+                self.assertEqual(["blocks that others freed: little"] if "PASSING" in more else [
+                    "threads leave nothing", "own blocks: little", "blocks of threads that wait: little",
+                    "large blocks that they freed: little", "all memory again"],
                                  done.stdout.splitlines(), done.stderr[-2000:])
+
+    def test_a_program_at_rest_keeps_little(self):
+        (self.folder / "Resting").mkdir()
+        (self.folder / "Resting" / "raw.h").write_text(KEPT)
+        declared = manifest("Resting", "Library.Core", native=True) + (
+            '\n[[native.bindings]]\nmodule = "Resting.Raw"\nconventions = "posix"\nheader = ["raw.h"]\n'
+            'symbols = ["held", "begin_passing", "pass_blocks"]\n')
+        done = subprocess.run([self.program("Resting", RESTING, declared, "release")], capture_output=True, text=True, timeout=600)
+        self.assertEqual(["tasks at rest: little"] * 2, done.stdout.splitlines(), done.stderr[-2000:])
 
     def test_main_returns_while_threads_allocate_and_end(self):
         """With the report of a debug build too, which looks at the objects while the threads go on."""

@@ -1,0 +1,61 @@
+//! How a program ends when a condition doesn't hold or nobody catches an error: its exit code, and all that it writes.
+
+import LanguageEndsTests.Endings;
+import Library.System.Process;
+import Library.Testing.{Expect, Test};
+
+/// Starts this program again, which then ends as `ending` says. It has to give 1.
+ProcessOutput ended(string ending) {
+	ProcessOutput end = Process.run(Process.executablePath(), [], {ENDING: ending}, timeoutMs = 30000);
+	Expect.equal(end.exitCode, i32(1), f"{ending}: {end.stderr}");
+	return end;
+}
+
+void ends(string ending, string error, string output = "") {
+	ProcessOutput end = ended(ending);
+	Expect.equal(end.stderr.trim(), error, ending);
+	Expect.equal(end.stdout.trim(), output, ending);
+}
+
+@test void aConditionThatDoesNotHoldEndsTheProgramAndSaysWhere() {
+	Test.needs(TestNeed.ChildProcesses);
+	ends("a precondition", "precondition failed in positive: x > 0 (LanguageEndsTests.Endings, line 7)");
+	ends("a postcondition", "postcondition failed in large: result > 10 (LanguageEndsTests.Endings, line 11)");
+}
+
+/// Else `super(10 / n)` would divide by zero first.
+@test void aConstructorsPreconditionIsTestedBeforeItsParentsConstructorRuns() {
+	Test.needs(TestNeed.ChildProcesses);
+	ends("a constructor's precondition", "precondition failed in Sub.Sub: n > 0 (LanguageEndsTests.Endings, line 23)");
+}
+
+@test void aWrongSizeFromTheCallerEndsTheProgram() {
+	Test.needs(TestNeed.ChildProcesses);
+	Map<string, string> conditions = {"RangeMaximum": "length >= 0", "Deque": "capacity >= 0", "RingWindow": "capacity > 0"};
+	for name, condition in conditions {
+		ProcessOutput end = ended(f"the size of a {name}");
+		Expect.contains(end.stderr, f"precondition failed in {name}.{name}: {condition} (");
+		Expect.equal(end.stdout, "", name);
+	}
+}
+
+@test void anErrorThatNobodyCatchesIsPrintedAndTheProgramGivesOne() {
+	Test.needs(TestNeed.ChildProcesses);
+	ends("an error", "unhandled error: kaboom");
+}
+
+@test void anErrorThatIsCaughtInAFinallyLeavesTheOuterOneAsItWas() {
+	Test.needs(TestNeed.ChildProcesses);
+	ends("an error with another one in its finally", "unhandled error: custom-boom", "inner-handled");
+}
+
+/// Only the method that replaces another one shows that the fields need each other, so it's found when the program runs. One thread can say it, or both.
+@test void threadsWhoseFieldsNeedEachOtherDoNotWaitForEver() {
+	Test.needs(TestNeed.ChildProcesses);
+	ProcessOutput end = ended("fields that need each other");
+	Expect.equal(end.stdout, "");
+	Vector<string> said = end.stderr.trim().split("\n");
+	for line in said {
+		Expect.equal(line.trim(), "the static field 'all' needs its own value to be made");
+	}
+}

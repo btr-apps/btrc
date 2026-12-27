@@ -1,0 +1,139 @@
+//! What a list of 100,000 rows allocates while it scrolls: nothing for a picture, and nothing for a new row. The backend does nothing, so
+//! what counts is the library's own: the cells, their bindings, the texts and the layout. A backend has to keep that for its own part.
+
+import Library.Commands.{Command, Commands};
+import Library.Core.Collections.Handle;
+import Library.Core.Data.JSON;
+import Library.Core.Math;
+import Library.Core.Reactive.Selection;
+import Library.Core.Reactive.{State, StateList};
+import Library.Geometry.{Point, Rect};
+import Library.Image.Color;
+import Library.Testing.Measure;
+import Library.Testing.Test;
+import Library.UI.Backends.{DrawnUIBackend, UIBackend};
+import Library.UI.ControlCatalog;
+import Library.UI.Input.Keymap;
+import Library.UI.Inspection;
+import Library.UI.Items.{Item, ItemLayout};
+import Library.UI.Layout.{FormLook, LayoutAlign, TextMeasurer, ViewLook};
+import Library.UI.Services.{FallbackServices, Menu, UIServices};
+import Library.UI.Theme;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.{ControlHost, Session, ViewTree};
+import Library.UI.View.{UI, View, Window};
+
+class Told implements IUIBackend {
+	public Map<Handle<View>, u64> told = {};
+	@weak public UISession? session = null;
+	public Map<Handle<View>, Point> shifts = {};
+	public Map<Handle<View>, Size> sizes = {};
+	public i64 shiftCount = 0;
+	public i64 written = 0;
+	public i64 asked = 0;
+	public bool isCalm = false;
+	public Told() {}
+	public UIBackendKind backendKind { get => UIBackendKind.Drawn; }
+	public ITextMeasurer texts { get => DrawnTextMeasurer(); }
+	public void attachSession(UISession? session) { self.session = session; }
+	@noThrow public void askForFrame() { self.asked += 1; }
+	public void showWindow() {}
+	public void closeWindow() {}
+	public void createNativeNode(Handle<View> _handle, ControlKind _kind) {}
+	public void destroyNativeNode(Handle<View> _handle) {}
+	public void attachChild(Handle<View> _parent, Handle<View> _child) {}
+	public void detachChild(Handle<View> _parent, Handle<View> _child) {}
+	public void setMenu(Handle<View> _handle, @ui Function<Vector<Command>(Point?)>? _shown, Commands _commands) {}
+	public void updateProps(ViewTree _tree, Handle<View> handle, u64 dirtyMask) { self.written += (dirtyMask & PROP_BIT_TEXT) != 0 ? 1 : 0; }
+	public void beginBatchArrange() {}
+	public void arrangeNode(Handle<View> handle, f64 _x, f64 _y, f64 width, f64 height) { self.sizes[handle] = Size(width, height); }
+	public void endBatchArrange() {}
+	public void shiftNode(Handle<View> handle, f64 x, f64 y) {
+		self.shifts[handle] = Point(x, y);
+		self.shiftCount += 1;
+	}
+	public void setThemeMode(ThemeMode _mode) {}
+	public Color colorOf(Ink ink) { return themeColor(ThemeMode.Dark, ink); }
+	public FormLook formLook { get => desktopFormLook(); }
+	public ViewLook viewLook { get => ViewLook(); }
+	public bool reducesMotion { get => self.isCalm; }
+	public bool hasHighContrast { get => false; }
+	public void useTheme(Theme? _theme) {}
+	public void resizeSurface(f64 _width, f64 _height) {}
+	public void setBackingScale(f64 _scale) {}
+}
+
+const f64 FRAME = 1.0 / 120.0;
+
+/// Goes on until nothing moves, and returns in how many frames.
+i64 rest(UISession session, Told backend) {
+	i64 frames = 0;
+	i64 before = -1;
+	while (backend.asked != before && frames < 1000) {
+		before = backend.asked;
+		session.frame(FRAME, () => {});
+		frames += 1;
+	}
+	return frames;
+}
+
+struct Song {
+	string title;
+	string artist;
+	i64 seconds;
+}
+
+View line(Item<Song> song) {
+	return UI.row([UI.label(song.value.title), UI.label(song.value.artist), UI.spacer(), UI.label(f"{song.value.seconds / 60}:{song.value.seconds % 60}")]);
+}
+
+/// How far the list goes in a frame of each kind: with the wheel, in a fling that ends slowly, and with the bar.
+f64 stepOf(i64 way, i64 frame) {
+	return way == 0 ? 40.0 : way == 1 ? 300.0 * Math.pow(0.97, f64(frame)) : 15000.0;
+}
+
+void scroll(string name, i64 labels, @ui Function<View()> make) {
+	Told backend = Told();
+	UISession session = UISession.withBackend(backend, 400.0, 600.0, 60.0);
+	try {
+		View list = make();
+		UI.window("Songs", 400, 600).body(list).mount(session.host);
+		session.sync();
+		Vector<string> found = [];
+		for (i64 way = 0; way < 3; way += 1) {
+			// The first ones make the room.
+			for (i64 i = 0; i < 50; i += 1) { session.dispatchEvent(UISyntheticEvent.Scroll(list.handle, 0.0, stepOf(way, 0))); session.frame(FRAME, () => {}); }
+			backend.written = 0;
+			i64 before = Measure.allocations();
+			for (i64 i = 0; i < 100; i += 1) { session.dispatchEvent(UISyntheticEvent.Scroll(list.handle, 0.0, stepOf(way, i))); session.frame(FRAME, () => {}); }
+			i64 made = Measure.allocations() - before;
+			// The wheel shows more than one new row in a frame, and the bar a whole page.
+			bool isScrolled = backend.written / labels > (way == 2 ? 1000 : 100);
+			found.push(f"{way == 0 ? "wheel" : way == 1 ? "fling" : "bar"} {made} {isScrolled}");
+		}
+		Console.print(f"{name}: {string.join(found, ", ")}");
+	} finally { session.close(); }
+}
+
+@test void aNewRowAllocatesNothing() {
+	Test.prints([
+		"a label: wheel 0 true, fling 0 true, bar 0 true", "with a selection: wheel 0 true, fling 0 true, bar 0 true",
+		"three labels, one written: wheel 0 true, fling 0 true, bar 0 true",
+		"fitted rows: wheel 0 true, fling 0 true, bar 0 true",
+		"the system's rows: wheel 0 true, fling 0 true, bar 0 true",
+	]);
+	Vector<string> names = [];
+	Vector<Song> songs = [];
+	for (i64 i = 0; i < 100000; i += 1) {
+		names.push(f"Song {i}");
+		songs.push(Song(f"Song {i}", f"Artist {i % 100}", 100 + i % 300));
+	}
+	StateList<string> titles = StateList<string>(names);
+	StateList<Song> all = StateList<Song>(songs);
+	Selection chosen = Selection();
+	scroll("a label", 1, () => UI.items<string>(titles, (song) => UI.label(song.value), ItemLayout.Rows(24.0)));
+	scroll("with a selection", 1, () => UI.items<string>(titles, (song) => UI.label(song.value), ItemLayout.Rows(24.0), selection = chosen));
+	scroll("three labels, one written", 3, () => UI.items<Song>(all, (song) => line(song), ItemLayout.Rows(24.0)));
+	scroll("fitted rows", 1, () => UI.items<string>(titles, (song) => UI.label(song.value), ItemLayout.FittedRows(24.0)));
+	scroll("the system's rows", 3, () => UI.items<Song>(all, (song) => line(song)));
+}

@@ -1,0 +1,67 @@
+//! `Library.Audio.Devices` above the systems' audio libraries: streams on devices in memory, and on this machine's own.
+
+import Library.Audio.DSP.IStereoSource;
+import Library.Audio.DSP.Resampler;
+import Library.Audio.Devices.AudioBlock;
+import Library.Audio.Devices.AudioDevice;
+import Library.Audio.Devices.AudioDeviceHost;
+import Library.Audio.Devices.AudioStream;
+import Library.Audio.Devices.DeviceBackend;
+import Library.Audio.Devices.VirtualAudioBackend;
+import Library.Audio.Devices.{AudioRing, StereoOutput};
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Time.Clock;
+import Library.Testing.Test;
+
+f64 noise(Vector<f32> samples, i64 from, i64 to, f64 step) {
+	f64 cosines = 0.0;
+	f64 sines = 0.0;
+	f64 weight = 0.0;
+	f64 span = f64(to - from);
+	for (i64 i = from; i < to; i += 1) {
+		f64 w = 0.5 - 0.5 * Math.cos(Math.tau() * f64(i - from) / span);
+		cosines += w * f64(samples[i]) * Math.cos(step * f64(i));
+		sines += w * f64(samples[i]) * Math.sin(step * f64(i));
+		weight += w;
+	}
+	cosines *= 2.0 / weight;
+	sines *= 2.0 / weight;
+	f64 rest = 0.0;
+	for (i64 i = from; i < to; i += 1) {
+		f64 w = 0.5 - 0.5 * Math.cos(Math.tau() * f64(i - from) / span);
+		f64 left = f64(samples[i]) - cosines * Math.cos(step * f64(i)) - sines * Math.sin(step * f64(i));
+		rest += w * left * left;
+	}
+	return 10.0 * Math.log10(rest / weight / ((cosines * cosines + sines * sines) / 2.0));
+}
+
+@test void theResamplerIsAsQuietAndAsQuickAsItSays() {
+	Test.prints([
+		"48000 -103.34073728367294 0.5000094", "48000 -96.56684404550809 0.500003", "48000 -121.44282986660473 0.5",
+		"44100 -99.2102891756389 0.5000106", "44100 -98.01268051832196 0.4999673",
+		"44100 -128.41570729365873 0.49999684", "16 18", "48 54",
+	]);
+	Vector<f64> rates = [44100.0, 48000.0];
+	Vector<f64> tones = [1000.0, 15000.0, 20000.0];
+	for from in rates {
+		f64 to = from == 44100.0 ? 48000.0 : 44100.0;
+		for hertz in tones {
+			ResamplerQuality quality = hertz < 20000.0 ? ResamplerQuality.Live : ResamplerQuality.Mix;
+			MemoryRange<f32> tone = MemoryRange.allocate<f32>(i64(from));
+			for (i64 i = 0; i < tone.length; i += 1) {
+				tone[i] = f32(0.5 * Math.sin(Math.tau() * hertz * f64(i) / from));
+			}
+			MemoryRange<f32> converted = Resampler.convert(tone, from, to, quality);
+			Vector<f32> samples = [];
+			f32 loudest = 0.0;
+			for (i64 i = 0; i < converted.length; i += 1) {
+				samples.push(converted[i]);
+				loudest = i > 2000 && i < converted.length - 2000 ? Math.max(loudest, converted[i]) : loudest;
+			}
+			Console.print(f"{converted.length} {noise(samples, 2000, samples.length - 2000, Math.tau() * hertz / to)} {loudest}");
+		}
+	}
+	for quality in [ResamplerQuality.Live, ResamplerQuality.Mix] {
+		Console.print(f"{Resampler(44100.0, 48000.0, 1, quality).latencyFrames} {Resampler(48000.0, 44100.0, 1, quality).latencyFrames}");
+	}
+}

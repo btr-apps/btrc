@@ -1,0 +1,237 @@
+//! WebMIDI: what a browser has of MIDI for a page. All of it is on the page's thread.
+
+import Library.Audio.{MIDIMessage, MIDITranslator};
+import Library.Audio.MIDIDevices.{MIDIBackend, MIDIDevice};
+import Library.Audio.MIDIDevices.Web.RawWebMIDI;
+import Library.Core.Concurrency.{Atomic, Mutex, ThreadBound};
+import Library.Core.Data.JSON;
+
+/// What the state of a port that is plugged in is.
+const string PORT_IS_THERE = "connected";
+
+/// How the port of Linux begins that gives back what programs send to it. A browser passes this name on, and nothing else says what the port
+/// is.
+const string LINUX_LOOP = "Midi Through";
+
+/// The port with this id among those of one direction.
+MIDIPort portWith(PortMap ports, MIDIDevice device) {
+	MIDIPort? port = PortMap_get(ports, device.id);
+	if (port == null || MIDIPort_state(port) != PORT_IS_THERE) {
+		throw StateError(f"'{device.name}' isn't plugged in any more");
+	}
+	return port;
+}
+
+/// What the browser calls with a port's messages. It has only the port's number, and finds the port through the place of all of them.
+OnMIDIEvent messagesFor(BoundPlace<WebMIDI> place, i64 number) {
+	return OnMIDIEvent((event) => {
+		try {
+			MutexGuard<WebMIDI>? midi = place.tryLock();
+			if (midi != null && event != null) {
+				midi.value.pass(number, event);
+			}
+		} catch (IError ignored) {}
+	});
+}
+
+/// What the browser calls with its answer to the question for its MIDI, or with why there is none.
+OnMIDIResult answersFor(BoundPlace<WebMIDI> place, bool isError) {
+	return OnMIDIResult((value) => {
+		try {
+			MutexGuard<WebMIDI>? midi = place.tryLock();
+			if (midi != null) {
+				midi.value.noteAnswer(value, isError);
+			}
+		} catch (IError ignored) {}
+	});
+}
+
+/// A port that plays into the program.
+class WebMIDISource {
+	private const MIDIPort port;
+	private const MIDISource source;
+	/// Between the bytes of MIDI 1.0 and messages.
+	private const MIDITranslator cable = MIDITranslator();
+	private const OnMIDIEvent played;
+
+	WebMIDISource(MIDIPort port, MIDISource source, BoundPlace<WebMIDI> place, i64 number) {
+		self.port = port;
+		self.source = source;
+		self.played = messagesFor(place, number);
+		hearPort(self.played, port, "midimessage", false);
+		MIDIPort_open(port);
+	}
+
+	/// The browser says when a message came on the clock that `Clock.monotonicNanos` reads in a page.
+	void pass(MIDINews event) {
+		i64 time = i64(MIDINews_timeStamp(event) * 1000000.0);
+		for byte in MIDINews_data(event).toBytes() {
+			MIDIMessage? message = self.cable.read(byte);
+			if (message != null) {
+				self.source.play(message, time);
+			}
+		}
+	}
+
+	~WebMIDISource() {
+		self.played.close();
+		try {
+			MIDIPort_close(self.port);
+		} catch (IError gone) {}
+	}
+}
+
+/// What the jobs know of the browser's MIDI without asking the page's thread.
+class WebMIDIFacts {
+	/// Whether the browser can take back what it hasn't sent yet. Only then it gets messages before their time.
+	const Atomic<bool> canTakeBack = Atomic<bool>(false);
+
+	WebMIDIFacts() {}
+}
+
+/// The browser's `MIDIAccess` and the ports that the program has open, each with a number.
+class WebMIDI {
+	private const WebMIDIFacts facts;
+	private const BoundPlace<WebMIDI> place;
+	private IMIDIChanges? changes = null;
+	private OnMIDIResult? failed = null;
+	private OnMIDIResult? done = null;
+	private Result? access = null;
+	/// Why the browser has given no access, or "".
+	private string refusal = "";
+	private OnMIDIEvent? changed = null;
+	private Map<i64, WebMIDISource> sources = {};
+	private Map<i64, MIDIPort> targets = {};
+	private i64 lastNumber = 0;
+
+	/// `place` is where this is.
+	WebMIDI(WebMIDIFacts facts, BoundPlace<WebMIDI> place) {
+		self.facts = facts;
+		self.place = place;
+	}
+
+	/// Asks the browser for its MIDI, which asks the person, and tells `changes` when the answer is there and whenever a device comes or goes.
+	void begin(IMIDIChanges changes) {
+		PageNavigator navigator = Page_navigator();
+		if (!Reflect_has(Page_globalThis(), "MIDIOutput")) {
+			throw MIDIUnsupportedError("this browser has no MIDI, or gives it only to a page from a safe address, such as one with https");
+		}
+		self.facts.canTakeBack.set(Reflect_has(PageClass_prototype(Reflect_get(Page_globalThis(), "MIDIOutput")), "clear"));
+		OnMIDIEvent changed = OnMIDIEvent((_event) => {
+			changes.tell();
+		});
+		self.changed = changed;
+		self.changes = changes;
+		OnMIDIResult failed = answersFor(self.place, true);
+		self.failed = failed;
+		OnMIDIResult done = answersFor(self.place, false);
+		self.done = done;
+		PageOptions wanted = JSON_parse(JSON.stringify(JSONValue.Object({"sysex": JSONValue.Bool(false)})));
+		hearResult(done, hearError(failed, PageNavigator_requestMIDIAccess(navigator, wanted)));
+	}
+
+	/// The browser has given its `MIDIAccess`, or an error with a name, such as "NotAllowedError". It calls once more after an error, with
+	/// nothing.
+	void noteAnswer(Result? value, bool isError) {
+		if (isError) {
+			string? name = value == null ? null : Result_name(value);
+			self.refusal = name || "Error";
+		} else if (self.refusal == "") {
+			self.access = value;
+			OnMIDIEvent? changed = self.changed;
+			if (value != null && changed != null) {
+				hearPorts(changed, value, "statechange", false);
+			}
+		}
+		self.changes?.tell();
+	}
+
+	/// A port has a message.
+	void pass(i64 number, MIDINews event) {
+		self.sources[number]?.pass(event);
+	}
+
+	/// Every device there is now. It's empty until the person has answered.
+	@exclusive Vector<MIDIDevice> devices() {
+		if (self.refusal != "") {
+			throw MIDIUnsupportedError(self.refusal == "NotAllowedError" || self.refusal == "SecurityError" ? "this page may not use MIDI devices" : f"the browser can't reach the MIDI devices: {self.refusal}");
+		}
+		Vector<MIDIDevice> all = [];
+		Result? access = self.access;
+		if (access != null) {
+			addPorts(all, Result_inputs(access), true);
+			addPorts(all, Result_outputs(access), false);
+		}
+		return all;
+	}
+
+	private Result needed() {
+		Result? access = self.access;
+		if (access == null) {
+			throw StateError("the browser hasn't given its MIDI devices yet");
+		}
+		return access;
+	}
+
+	/// Lets `source` have what a device plays. Returns the number of the open port.
+	i64 openInput(MIDIDevice device, MIDISource source) {
+		self.lastNumber += 1;
+		self.sources[self.lastNumber] = WebMIDISource(portWith(Result_inputs(self.needed()), device), source, self.place, self.lastNumber);
+		return self.lastNumber;
+	}
+
+	i64 openOutput(MIDIDevice device) {
+		MIDIPort port = portWith(Result_outputs(self.needed()), device);
+		MIDIPort_open(port);
+		self.lastNumber += 1;
+		self.targets[self.lastNumber] = port;
+		return self.lastNumber;
+	}
+
+	/// Sends a message, at once if its time is 0 or over.
+	void send(i64 number, MIDIMessage message) {
+		MIDIPort? port = self.targets[number];
+		MemoryRange<u8> bytes = MemoryRange.allocate<u8>(MAX_MIDI_BYTES);
+		i64 count = writeMIDIBytes(message, bytes);
+		if (port != null && count > 0) {
+			MIDIPort_send(port, bytes.subrange(0, count), f64(message.time) / 1000000.0);
+		}
+	}
+
+	void cancel(i64 number) {
+		MIDIPort? port = self.targets[number];
+		if (port != null && self.facts.canTakeBack.get()) {
+			MIDIPort_clear(port);
+		}
+	}
+
+	void close(i64 number) {
+		self.sources.remove(number);
+		MIDIPort? port = self.targets[number];
+		self.targets.remove(number);
+		if (port != null) {
+			MIDIPort_close(port);
+		}
+	}
+
+	~WebMIDI() {
+		self.changed?.close();
+		self.failed?.close();
+		self.done?.close();
+	}
+}
+
+/// Adds the ports of one direction that are plugged in. The browser knows a device again by its id, and gives each site other ones.
+void addPorts(Vector<MIDIDevice> all, PortMap ports, bool isInput) {
+	PortList list = Array_from(PortMap_values(ports));
+	for (i32 at = 0; true; at += 1) {
+		MIDIPort? port = PortList_at(list, at);
+		if (port == null) {
+			return;
+		}
+		if (MIDIPort_state(port) == PORT_IS_THERE) {
+			string name = MIDIPort_name(port) || "";
+			all.push(MIDIDevice(MIDIPort_id(port), name == "" ? "MIDI" : name, isInput, name.startsWith(LINUX_LOOP) ? MIDIDeviceKind.Loop : MIDIDeviceKind.Hardware, MIDIPort_manufacturer(port) || ""));
+		}
+	}
+}

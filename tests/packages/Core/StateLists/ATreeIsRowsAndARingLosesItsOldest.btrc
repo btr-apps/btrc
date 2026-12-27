@@ -1,4 +1,4 @@
-//! Moved from test_state_list.StateLists.
+//! StateList, Selection and Filtered: keys that stay with their items, what is followed, and undo.
 
 import Library.Commands.Commands;
 import Library.Core.Collections.Handle;
@@ -42,8 +42,7 @@ void show(string what, Outline<Folder> tree) {
 		"odd: 2, 3", "odd: 1, 3, the second at -1",
 	]);
 	// 7 and 8 are in each other, the second 1 has the number of another, and -1 is no number.
-	StateList<Folder> folders = StateList<Folder>([Folder(1, -1, "a"), Folder(5, 2, "a2x"), Folder(2, 1, "a2"), Folder(3, -1, "b"), Folder(4, 1, "a4"), Folder(6, 99, "c"),
-		Folder(7, 8, "seven"), Folder(8, 7, "eight"), Folder(1, 2, "again"), Folder(-1, -1, "none")]);
+	StateList<Folder> folders = StateList<Folder>([Folder(1, -1, "a"), Folder(5, 2, "a2x"), Folder(2, 1, "a2"), Folder(3, -1, "b"), Folder(4, 1, "a4"), Folder(6, 99, "c"), Folder(7, 8, "seven"), Folder(8, 7, "eight"), Folder(1, 2, "again"), Folder(-1, -1, "none")]);
 	Selection opened = Selection();
 	Outline<Folder> tree = folders.outline((folder) => folder.number, (folder) => folder.above, opened);
 	show("closed", tree);
@@ -118,25 +117,35 @@ void compare(string what, StateList<string> list, Vector<string> expected, Map<s
 			}
 			next = now.clone();
 			next.extend(added);
-			commands.transaction("add", () => { list.addAll(added); });
+			commands.transaction("add", () => {
+				list.addAll(added);
+			});
 			for (i64 i = now.length; i < next.length; i += 1) {
 				keys[next[i]] = list.keyAt(i);
 			}
 		} else if (kind == 2) {
-			made += 1;
-			string one = f"item {made}";
-			next = now.slice(0, at);
-			next.push(one);
-			next.extend(now.sliceFrom(at));
-			commands.transaction("insert", () => { keys[one] = list.insert(at, one); });
+			next = now.clone();
+			commands.transaction("insert", () => {
+				for (i64 i = random.nextRange(1, 7); i > 0; i -= 1) {
+					made += 1;
+					string one = f"item {made}";
+					i64 place = random.nextRange(0, next.length + 1);
+					next.insert(place, one);
+					keys[one] = list.insert(place, one);
+				}
+			});
 		} else if (kind == 3) {
 			next = without(now, chosen);
-			commands.transaction("remove", () => { list.remove(some); });
+			commands.transaction("remove", () => {
+				list.remove(some);
+			});
 		} else {
 			next = without(now.slice(0, at), chosen);
 			next.extend(chosen);
 			next.extend(without(now.sliceFrom(at), chosen));
-			commands.transaction("move", () => { list.move(some, at); });
+			commands.transaction("move", () => {
+				list.move(some, at);
+			});
 		}
 		steps.push(next);
 		compare(f"round {round}", list, next, keys);
@@ -156,10 +165,14 @@ void compare(string what, StateList<string> list, Vector<string> expected, Map<s
 
 	// A long list, whose keys lie in blocks: many keys at one place, at both ends and anywhere, and then almost all of them go.
 	Vector<string> plain = [];
-	for (i64 i = 0; i < 2500; i += 1) { plain.push(f"row {i}"); }
+	for (i64 i = 0; i < 2500; i += 1) {
+		plain.push(f"row {i}");
+	}
 	StateList<string> rows = StateList<string>(plain);
 	keys.clear();
-	for (i64 i = 0; i < plain.length; i += 1) { keys[plain[i]] = rows.keyAt(i); }
+	for (i64 i = 0; i < plain.length; i += 1) {
+		keys[plain[i]] = rows.keyAt(i);
+	}
 	for (i64 round = 0; round < 6000; round += 1) {
 		i64 kind = random.nextRange(0, round < 3000 ? 6 : 12);
 		if (kind < 5) {
@@ -193,7 +206,9 @@ void compare(string what, StateList<string> list, Vector<string> expected, Map<s
 		i64 at = random.nextRange(0, plain.length);
 		rows.removeItem(rows.keyAt(at));
 		plain.removeAt(at);
-		if (plain.length % 500 == 3) { compare(f"{plain.length} rows are left", rows, plain, keys); }
+		if (plain.length % 500 == 3) {
+			compare(f"{plain.length} rows are left", rows, plain, keys);
+		}
 	}
 	rows.setAll([]);
 	Console.print(f"{most > 2500} {rows.length} {rows.placeOf(keys["row 1"] || Handle<string>())}");

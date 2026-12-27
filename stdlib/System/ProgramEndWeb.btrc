@@ -1,4 +1,0 @@
-//! ProgramEndCall: a browser ends a page without a word to the program.
-
-/// Does nothing: nothing tells a program that its page is closed.
-@send void callAtProgramEnd() {}

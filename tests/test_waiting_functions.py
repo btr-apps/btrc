@@ -16,23 +16,24 @@ import unittest
 from functools import cache
 from pathlib import Path
 
-from btrc import bind_waits, conventions, loader
+from btrc import conventions, loader
 
 ROOT = Path(__file__).resolve().parents[1]
 
 # What gives something back, asks the kernel for a number that it has, or works in the process's own memory.
 DOES_NOT_WAIT = """
-    close closedir lseek dup dup2 pipe pipe2 fcntl mmap munmap fdopendir getcwd isatty getpid getppid getuid geteuid getgid getsid setsid
+    close closedir lseek dup dup2 pipe pipe2 fcntl mmap munmap fdopendir getcwd isatty tcgetattr getpid getppid getuid geteuid getgid getsid setsid
     gethostname sysconf getenv setenv unsetenv environ clock_gettime clock_gettime_nsec_np mach_timebase_info kill eventfd
     epoll_create1 epoll_ctl kqueue prctl syscall uname android_get_device_api_level __system_property_get __android_log_write
     sigemptyset sigfillset sigaddset sigdelset sigismember sigpending pthread_sigmask sigaction sigignore sysctl memmove __errno _exit
     posix_spawn_file_actions_init posix_spawn_file_actions_destroy posix_spawn_file_actions_adddup2 posix_spawn_file_actions_addopen
     posix_spawn_file_actions_addclose posix_spawn_file_actions_addchdir_np posix_spawn_file_actions_addinherit_np
     posix_spawnattr_init posix_spawnattr_destroy posix_spawnattr_setflags posix_spawnattr_setsigdefault posix_spawnattr_setsigmask
-    socket bind listen shutdown setsockopt getsockopt getsockname getpeername freeaddrinfo gai_strerror ioctlsocket closesocket
+    socket bind listen shutdown setsockopt getsockopt getsockname getpeername getpeereid freeaddrinfo gai_strerror ioctlsocket closesocket
     WSAStartup WSACleanup
     arc4random_buf BCryptGenRandom Crypto.getRandomValues
     proc_listallpids proc_pidinfo proc_pidfdinfo task_self_trap task_name_for_pid mach_port_deallocate task_info
+    mach_host_self host_page_size host_processor_info host_statistics64 vm_deallocate
     proc_signal_with_audittoken dlopen dlsym _NSGetExecutablePath
 
     RtlGetVersion GetFullPathNameW GetSystemDirectoryW GetTempPathW GetCurrentDirectoryW GetModuleFileNameW GetFileType SetFilePointerEx
@@ -40,10 +41,11 @@ DOES_NOT_WAIT = """
     GetSystemPowerStatus GetSystemInfo GetComputerNameW GetEnvironmentVariableW SetEnvironmentVariableW GetEnvironmentStringsW
     GetCurrentProcess GetCurrentProcessId GetCurrentThreadId QueryPerformanceCounter QueryPerformanceFrequency
     CreateIoCompletionPort PostQueuedCompletionStatus
-    CreateNamedPipeW CreateEventW SetEvent ResetEvent CancelIoEx SetHandleInformation DuplicateHandle CloseHandle GetStdHandle
+    CreateNamedPipeW CreateMutexW ReleaseMutex CredFree CreateEventW SetEvent ResetEvent CancelIoEx SetHandleInformation DuplicateHandle CloseHandle GetStdHandle
     InitializeProcThreadAttributeList UpdateProcThreadAttribute DeleteProcThreadAttributeList CreateJobObjectW
     SetInformationJobObject AssignProcessToJobObject IsProcessInJob TerminateJobObject TerminateProcess GetExitCodeProcess
-    CreateToolhelp32Snapshot Process32FirstW Process32NextW OpenProcess GetProcessId GetProcessMemoryInfo GetProcessTimes GetConsoleCP GetConsoleMode SetConsoleMode
+    CreateToolhelp32Snapshot Process32FirstW Process32NextW OpenProcess OpenProcessToken GetTokenInformation GetProcessId
+    GetProcessMemoryInfo GetProcessTimes GetSystemTimes GlobalMemoryStatusEx GetConsoleCP GetConsoleMode SetConsoleMode
     CreateFileMappingW MapViewOfFile
     CertCloseStore CertCreateCertificateContext CertAddEncodedCertificateToStore CertFreeCertificateContext CertFreeCertificateChain
     CertVerifyCertificateChainPolicy
@@ -58,6 +60,9 @@ DOES_NOT_WAIT = """
     _ZN11QMetaObject7connectEPK7QObjectiS2_iiPi _ZN11QMetaObject10disconnectEPK7QObjectiS2_i _ZN11QMetaObject10ConnectionD1Ev
     _ZNK11QMetaObject13indexOfSignalEPKc _ZNK11QMetaObject9classNameEv _ZN16QCoreApplication4exitEi
     _ZN16QCoreApplication9postEventEP7QObjectP6QEventi QtSlot_metaObject_call QtSlot_ownEnd_call QtSlot_ownEvent_call
+    QtSlot_ownCast_call _ZN11QAccessible24queryAccessibleInterfaceEP7QObject _ZN8QVariantC1E9QMetaTypePKv
+
+    android/security/keystore/KeyGenParameterSpec$Builder.setBlockModes
 
     Performance.now Date.now Navigator.hardwareConcurrency Navigator.userAgent Navigator.language XMLHttpRequest.open
     Navigator.battery BatteryManager.charging BatteryManager.level BatteryManager.chargingTime BatteryManager.dischargingTime
@@ -71,6 +76,7 @@ NOT_HERE = {
     "MsgWaitForMultipleObjectsEx": "the event loop itself, which sleeps there until there's something to do",
     "SendMessageW": "for a window of its own thread it's a call",
     "OpenClipboard": "fails at once while another program has the clipboard",
+    "XMLHttpRequest.send": "waits only for a request that was opened to wait, and only `WaitingRequest.open` does that here, which is blocking",
 }
 
 # The packages of system functions, where each one has to be in a list, and the words that a waiting function of a framework has.
@@ -80,12 +86,12 @@ SOUNDS_LIKE_WAITING = re.compile(r"wait|sync|modal|sleep|join|(?<!text)block|ope
 SOUNDS_ONLY = """
     vkCreateDescriptorPool snd_pcm_nonblock pw_proxy_sync cuMemcpyAsync cuMemcpy3DAsync cuMemsetD8Async vkGetPhysicalDeviceSurfacePresentModesKHR
     MTLCommandBuffer.presentDrawable: CAMetalLayer.setDisplaySyncEnabled: CAMetalLayer.setAllowsNextDrawableTimeout:
-    NSSavePanel.beginSheetModalForWindow:completionHandler:
+    NSSavePanel.beginSheetModalForWindow:completionHandler: NSAlert.beginSheetModalForWindow:completionHandler: NSImage.addRepresentation:
     NSOpenPanel.openPanel NSOpenPanel.URLs NSOpenPanel.allowsMultipleSelection NSOpenPanel.canChooseDirectories
     NSOpenPanel.canChooseFiles NSOpenPanel.setAllowsMultipleSelection: NSOpenPanel.setCanChooseDirectories:
     NSOpenPanel.setCanChooseFiles: MTLLibrary.newFunctionWithName: MTLLibrary.newFunctionWithName:constantValues:error:
     NSNotificationCenter.addObserverForName:object:queue:usingBlock:
-    NSApplication.sendEvent: NSSearchField.setSendsSearchStringImmediately: NSGraphicsContext.flushGraphics CGContextFlush pw_stream_connect NSAutoreleasePool.drain
+    NSApplication.sendEvent: NSSearchField.setSendsSearchStringImmediately: NSWindow.setAcceptsMouseMovedEvents: NSGraphicsContext.flushGraphics CGContextFlush pw_stream_connect NSAutoreleasePool.drain
     IDXGISwapChain3_GetFrameLatencyWaitableObject HTMLDialogElement.open HTMLDialogElement.showModal HTMLInputElement.setAccept
     GdiFlush IFileOpenDialog_GetResults ShutdownBlockReasonCreate ShutdownBlockReasonDestroy
     UIApplication.openSessions UIDocumentPickerViewController.initForOpeningContentTypes:asCopy: UIGestureRecognizer.setDelaysTouchesEnded:
@@ -101,11 +107,14 @@ SOUNDS_ONLY = """
     android/view/ViewGroup.setTouchscreenBlocksFocus android/graphics/Paint$Join.valueOf android/graphics/Paint.setStrokeJoin
     android/content/res/TypedArray.getDrawable android/widget/Switch.setThumbDrawable android/widget/Switch.setTrackDrawable
     android/widget/TextView.getTextCursorDrawable android/widget/ImageView.setImageDrawable
+    android/media/midi/MidiSender.connect android/media/midi/MidiSender.disconnect
     Microsoft.UI.Xaml.Controls.ComboBox.IsDropDownOpen IWinRT_Microsoft_UI_Xaml_Controls_IComboBox_get_IsDropDownOpen
-    IWinRT_Microsoft_UI_Xaml_Controls_IComboBox_put_IsDropDownOpen
+    IWinRT_Microsoft_UI_Xaml_Controls_IComboBox_put_IsDropDownOpen IWinRT_Inside_Microsoft_UI_Xaml_IUIElementOverrides_OnDisconnectVisualChildren
     QDialog.open QtSlot_QDialog_open_call QEvent.setAccepted QtSlot_QEvent_setAccepted_call QLibraryInfo.path
     QFileDialog.setAcceptMode _ZN11QFileDialog13setAcceptModeENS_10AcceptModeE _ZN12QLibraryInfo4pathENS_11LibraryPathE
     _ZN4QPenC2ERK6QBrushdN2Qt8PenStyleENS3_11PenCapStyleENS3_12PenJoinStyleE
+    AudioWorkletNode.connect AudioWorkletNode.disconnect MediaStreamAudioSourceNode.connect MediaStreamAudioSourceNode.disconnect
+    MIDIPort.open MIDIPort.send IWinRT_Windows_Media_ISystemMediaTransportControls_put_IsStopEnabled
 """.split()
 
 KNOWN = {*DOES_NOT_WAIT.split(), *SOUNDS_ONLY, *NOT_HERE, "QPen.QPen(QBrush, qreal, Qt::PenStyle, Qt::PenCapStyle, Qt::PenJoinStyle)"}
@@ -117,10 +126,11 @@ def manifests() -> list[Path]:
 
 def functions(binding: dict):
     """Each function's name in the header and the overrides for its name in the manifest."""
-    types = {"addrinfo", "sockaddr_in", "timespec", "epoll_event", "posix_spawn_file_actions_t", "posix_spawnattr_t", "QtWords3"}
+    types = {"addrinfo", "sockaddr_in", "timespec", "epoll_event", "posix_spawn_file_actions_t", "posix_spawnattr_t", "QtWords3",
+             "QtWords4"}
     constant = re.compile(r"[A-Z][A-Z0-9_]*|k[A-Z]\w+|[A-Z]+_[A-Z0-9_]+|(_SC|SYS)_\w+"
                           r"|(e|AudioCategory_|AVAudio\w+(Option|Permission|Reason))[A-Z]\w+"
-                          r"|(File|JobObject)\w+Info(rmation|Ex)?|GetFileExInfoStandard")
+                          r"|(File|JobObject)\w+Info(rmation|Ex)?|GetFileExInfoStandard|Token(User|Owner)")
     for name in binding.get("symbols", ()):
         override = binding.get("overrides", {}).get(name, {})
         symbol = override.get("of", name)
@@ -138,12 +148,23 @@ def spec() -> tuple[dict, conventions.Surface]:
     return conventions.load_conventions(language), conventions.load_surface(language)
 
 
+def waiting(convention: conventions.Convention, kinds: str) -> dict[str, str]:
+    """The functions that the convention marks, each with the kind of its work. A name goes with each of the rule's `endings` too."""
+    words = lambda rule, key: [word.strip() for word in rule.get(key, "").split(",") if word.strip()]
+    found = {}
+    for rule in reversed(convention.rules_of("blocking")):
+        if rule.get("to") not in kinds.split(","):
+            raise AssertionError(f"rule '{rule['_id']}' needs one of these as `to`: {kinds}")
+        found |= {name + end: rule["to"] for name in words(rule, "symbols") for end in ("", *words(rule, "endings"))}
+    return found
+
+
 def each_function():
     """Each bound function, what its convention says and what the manifest says."""
     known, surface = spec()
     own = dict(each.strip().split(":") for each in surface.part("host", "conventions").split(","))
     kinds = surface.part("host", "blockingKinds")
-    marks = {name: bind_waits.waiting(convention, kinds) for name, convention in known.items()}
+    marks = {name: waiting(convention, kinds) for name, convention in known.items()}
     for path in manifests():
         package = path.relative_to(ROOT / "stdlib").parts[0]
         for binding in bindings(path):

@@ -1,17 +1,64 @@
-//! The files that an app brings, on Android.
+//! The files that an app brings, on Android. They are in the app's package below `assets/Files`, and Android reads them from there.
 
 import Library.Core.Bytes.ByteStream;
+import Library.Core.Reactive.Background;
+import Library.Interop.Android.{AndroidApp, RawAndroidApp};
+import Library.System.Path;
 
-PlatformError notYet(string operation, string name) {
-	return PlatformError(operation, path = name, kind = ErrorKind.Unsupported, detail = "btrc does not read the files in the package of an Android app yet");
+/// The folder in the package with the files that the app brings.
+const string BESIDE = "Files";
+/// How many bytes come from Java at a time.
+const i64 PIECE = 65536;
+
+/// Where Android has the app's files. `operation` and `name` are for an error.
+AssetManager assetsFor(string operation, string name) {
+	Context? context = AndroidApp.context();
+	AssetManager? assets = context == null ? null : Context_getAssets(context);
+	if (assets == null) {
+		throw PlatformError(operation, path = name, kind = ErrorKind.Unsupported, detail = "on Android only an app has files, and it can read them from the start of `UI.run` on");
+	}
+	return assets;
 }
 
+AssetStream openAsset(string operation, string name) {
+	return AssetManager_open(assetsFor(operation, name), f"{BESIDE}/{name}");
+}
+
+/// Android says of a file that isn't there only that it can't open it, and a file in the package can always be opened.
 bool hasAppFile(string name) {
-	throw notYet("App.file", name);
+	AssetManager assets = assetsFor("App.file", name);
+	if (!Path.isSafeRelative(name)) {
+		return false;
+	}
+	try {
+		AssetManager_open(assets, f"{BESIDE}/{name}").close();
+		return true;
+	} catch (PlatformError missing) {
+		return false;
+	}
 }
 
+/// The names of all files that the app brings, in the order of the alphabet.
 Vector<string> appFileNames() {
-	return [];
+	Vector<string> names = [];
+	addNames(assetsFor("App.file", ""), "", names);
+	names.sort();
+	return names;
+}
+
+/// Adds the files in `folder`, which is "" for the outermost one. Android lists nothing for a file, and a package has no empty folder.
+void addNames(AssetManager assets, string folder, Vector<string> names) {
+	StringArray? inside = AssetManager_list(assets, folder.isEmpty ? BESIDE : f"{BESIDE}/{folder}");
+	if (inside == null || inside.length == 0) {
+		if (!folder.isEmpty) {
+			names.push(folder);
+		}
+		return;
+	}
+	for (i64 i = 0; i < inside.length; i += 1) {
+		string name = inside.get(i);
+		addNames(assets, folder.isEmpty ? name : f"{folder}/{name}", names);
+	}
 }
 
 string? appFilePath(string name) {
@@ -19,9 +66,64 @@ string? appFilePath(string name) {
 }
 
 IByteStream openAppFile(string name) {
-	throw notYet("AppFile.openRead", name);
+	return AppFileStream(name, openAsset("AppFile.openRead", name));
 }
 
 MemoryRange<u8> readAppFile(string name) {
-	throw notYet("AppFile.readBytes", name);
+	AppFileStream stream = AppFileStream(name, openAsset("AppFile.readBytes", name));
+	try {
+		return stream.readAll();
+	} finally {
+		stream.close();
+	}
+}
+
+/// Has a job `read` the file, and gives `use` the bytes.
+Run loadAppFile(string _name, @send Function<MemoryRange<u8>()> read, @ui Function<void(MemoryRange<u8>)> use) {
+	return Run.start<MemoryRange<u8>>(read, use);
+}
+
+/// A file in the package, read in pieces.
+class AppFileStream extends ByteStream {
+	private const string name;
+	private const AssetStream stream;
+	/// Java writes what it reads into this.
+	private const ByteArray piece = ByteArray.make(PIECE);
+	private bool isOver = false;
+
+	AppFileStream(string name, AssetStream stream) {
+		self.name = name;
+		self.stream = stream;
+	}
+
+	/// Reads up to `buffer.length` bytes and returns how many, or 0 at the end.
+	public override i64 read(MemoryRange<u8> buffer) {
+		if (self.isOver) {
+			throw StateError(f"the file {self.name} of the app is closed");
+		}
+		if (buffer.length == 0) {
+			return 0;
+		}
+		// Java says -1 at the end.
+		i64 count = i64(InputStream_read(self.stream, self.piece, 0, i32(Math.min(buffer.length, PIECE))));
+		if (count <= 0) {
+			return 0;
+		}
+		self.piece.read(buffer.subrange(0, count));
+		return count;
+	}
+
+	/// Throws, because an app can't change what it brings.
+	public override i64 write(const MemoryRange<u8> data) {
+		throw PlatformError("AppFile.openRead", path = self.name, kind = ErrorKind.Unsupported, detail = "a file that the app brings can only be read");
+	}
+
+	@realtime public bool isClosed { get => self.isOver; }
+
+	@closes @noThrow public void close() {
+		if (!self.isOver) {
+			self.isOver = true;
+			self.stream.close();
+		}
+	}
 }

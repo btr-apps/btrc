@@ -41,7 +41,8 @@ public class ProgramEnd {
 	/// status, as a failed check does. The last work that was given is done first. It runs on the thread that ends the program,
 	/// while the other threads go on, and what `main` had is gone by then.
 	///
-	/// Nothing runs it when the program crashes or another one kills it. So iOS and Android end an app, and a browser a page.
+	/// Nothing runs it when the program crashes or another one kills it. So iOS and Android end an app, and a browser a page. A program
+	/// in a page without threads ends only so.
 	/// Keep the work short, since the user has closed the program and may start it again at once.
 	@blocking(threadWait) @send public static void call(@exclusive IProgramEndWork work) {
 		MutexGuard<EndingWork> guard = ProgramEnd.all.lock();

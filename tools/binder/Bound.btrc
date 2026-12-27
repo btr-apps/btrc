@@ -1,0 +1,328 @@
+//! Bound: what the binder has decided of a module, its classes and its functions, from which it writes the module's text.
+
+import Binder.Words;
+
+/// What a class of the module is made from: its name, or the C type and the pattern that it fits.
+struct Origin {
+	const string type;
+	const string tag;
+	const string pattern;
+
+	Origin(string type = "", string tag = "", string pattern = "") {
+		self.type = type;
+		self.tag = tag;
+		self.pattern = pattern;
+	}
+
+	bool isSame(Origin other) {
+		return self.type == other.type && self.tag == other.tag && self.pattern == other.pattern;
+	}
+}
+
+/// The class of a handle: an object of the system or of a library, or memory of C.
+class HandleClass {
+	const string name;
+	/// `unique`, `rc`, `borrowed` or `allocated`.
+	const string ownership;
+	const string rawType;
+	const string cType;
+	bool hasOwnType = false;
+	string retain = "";
+	string release = "";
+	/// Whether the program has to close it on every path, and what closes the object itself before `release` gives it back.
+	bool closes = false;
+	string closer = "";
+	/// What takes away the owner that an object gets when a closure gives it to C.
+	string lends = "";
+	bool isNullable = false;
+	/// Whether an object that comes back through a pointer has to be retained.
+	bool retainsOut = false;
+	/// The type that C has for it as a parameter, if that is another one.
+	string abiType = "";
+	/// `readOnly` or `readWrite` if it stands for memory.
+	string memory = "";
+	bool isSynthetic = false;
+	bool isShared = false;
+	/// Whether it is the view of a struct, which realtime code can have.
+	bool isLent = false;
+	bool isPointer = true;
+	/// The other binding that has the class.
+	string module = "";
+	/// What the class of an array has besides, its interface and its methods, and the class of the elements if they are objects.
+	Vector<string> holds = [];
+	string element = "";
+	Origin origin = Origin();
+
+	HandleClass(string name, string ownership, string rawType, string cType) {
+		self.name = name;
+		self.ownership = ownership;
+		self.rawType = rawType;
+		self.cType = cType;
+	}
+
+	/// The same class, for an object that has to be retained when it comes back through a pointer, or needn't.
+	HandleClass retaining(bool isOut) {
+		if (isOut == self.retainsOut) {
+			return self;
+		}
+		HandleClass made = HandleClass(self.name, self.ownership, self.rawType, self.cType);
+		made.hasOwnType = self.hasOwnType;
+		made.retain = self.retain;
+		made.release = self.release;
+		made.closes = self.closes;
+		made.closer = self.closer;
+		made.lends = self.lends;
+		made.isNullable = self.isNullable;
+		made.retainsOut = isOut;
+		made.abiType = self.abiType;
+		made.memory = self.memory;
+		made.isSynthetic = self.isSynthetic;
+		made.isShared = self.isShared;
+		made.isLent = self.isLent;
+		made.isPointer = self.isPointer;
+		made.module = self.module;
+		made.holds = self.holds;
+		made.element = self.element;
+		made.origin = self.origin;
+		return made;
+	}
+
+	bool isCounted { get => self.ownership == "rc" && !self.retain.isEmpty; }
+
+	/// Whether its class wants to know how long the memory is, or who closes the object.
+	bool takesLength { get => !self.memory.isEmpty || self.isLent || !self.closer.isEmpty; }
+}
+
+/// A parameter as the wrapper has it, and as C has it.
+class BoundParameter {
+	string name;
+	const string role;
+	string type;
+	const string rawType;
+	string cType;
+	bool isNullable = false;
+	string ownership = "";
+	string handle = "";
+	string element = "";
+	i64 count = 0;
+	/// What is asked of its value, or how C gets it.
+	string check = "";
+	/// Its place among those of C, and that of its length.
+	i64 place = -1;
+	i64 lengthPlace = -1;
+	string lengthType = "";
+	string lengthCType = "";
+
+	BoundParameter(string name, string role, string type, string rawType, string cType) {
+		self.name = name;
+		self.role = role;
+		self.type = type;
+		self.rawType = rawType;
+		self.cType = cType;
+	}
+
+	/// Whether the function gives it back.
+	bool isResult { get => ["out_scalar", "inout_scalar", "out_handle", "out_view", "out_array", "inout_buffer"].contains(self.role); }
+}
+
+/// What a function gives back, as the wrapper has it.
+struct BoundResult {
+	/// `unit`, `scalar`, `handle`, `text`, `view` or `copy`.
+	const string role;
+	const string type;
+	const bool isNullable;
+	const string ownership;
+	const string handle;
+	/// Its type as btrc and C have it before the wrapper takes it.
+	const string raw;
+
+	BoundResult(string role, string type, string raw, bool isNullable = false, string ownership = "", string handle = "") {
+		self.role = role;
+		self.type = type;
+		self.raw = raw;
+		self.isNullable = isNullable;
+		self.ownership = ownership;
+		self.handle = handle;
+	}
+}
+
+class BoundFunction {
+	const string name;
+	/// Its name in the manifest, by which the headers have it too.
+	const string key;
+	/// `c_fn`, `objc_msg`, `jvm_fn` or `idl_fn`.
+	const string kind;
+	string owner = "";
+	bool isStatic = false;
+	string signature = "";
+	string cResult = "";
+	BoundResult result = BoundResult("unit", "", "");
+	/// How it says that it failed.
+	Map<string, string> status = {};
+	Vector<BoundParameter> parameters = [];
+	string thread = "";
+	string waits = "";
+	string header = "";
+	/// Its name in the module, and what its wrapper gives back.
+	string safeName = "";
+	string wholeResult = "";
+	bool isRealtime = false;
+	/// How long the memory of the result is: a name from the manifest, and then the text that gives it.
+	string length = "";
+	/// Where an object has it, as `@externMethodFn` says it.
+	Map<string, string> method = {};
+	/// The class that has it as a method and calls it through a pointer.
+	string table = "";
+	/// The system that it needs, if a program can run on an older one.
+	string newer = "";
+	/// The callbacks that C has kept and calls in this function.
+	Vector<string> runs = [];
+
+	BoundFunction(string name, string key, string kind) {
+		self.name = name;
+		self.key = key;
+		self.kind = kind;
+	}
+
+	string rawResult { get => self.result.raw; }
+
+	string role { get => self.result.role; }
+
+	string type { get => self.result.type; }
+
+	bool isNullable { get => self.result.isNullable; }
+
+	string ownership { get => self.result.ownership; }
+
+	string handle { get => self.result.handle; }
+
+	bool isMessage { get => self.kind == "objc_msg"; }
+
+	bool isMethod { get => self.method.length > 0; }
+
+	/// Whether the linker or a library finds it by its name.
+	bool isNamed { get => self.kind == "c_fn" && !self.isMethod; }
+
+	string rawName { get => self.table.isEmpty ? f"raw_{self.safeName}" : f"raw_{self.table}_{self.safeName}"; }
+
+	string check { get => self.status["check"] || ""; }
+
+	/// The function as a method of the class `table`.
+	BoundFunction inTable(string table) {
+		BoundFunction made = BoundFunction(self.name, self.key, self.kind);
+		made.owner = self.owner;
+		made.isStatic = self.isStatic;
+		made.signature = self.signature;
+		made.cResult = self.cResult;
+		made.result = self.result;
+		made.status = self.status;
+		made.parameters = self.parameters;
+		made.thread = self.thread;
+		made.waits = self.waits;
+		made.header = self.header;
+		made.safeName = self.safeName;
+		made.wholeResult = self.wholeResult;
+		made.isRealtime = self.isRealtime;
+		made.length = self.length;
+		made.method = self.method;
+		made.table = table;
+		made.newer = self.newer;
+		made.runs = self.runs;
+		return made;
+	}
+
+	/// Whether a check takes its result, so that the wrapper doesn't give it back.
+	bool consumesResult(bool hasResults) {
+		string mode = self.status["consumes"] || "";
+		return mode.startsWith("t") || hasResults && mode == "withOuts";
+	}
+}
+
+/// A constant or a variable, which a function without parameters reads.
+class BoundConstant {
+	const string name;
+	const string symbol;
+	/// `scalar`, `cstr`, `handle` and so on.
+	const string kind;
+	const string type;
+	const string handle;
+	const bool isNullable;
+	const string value;
+
+	BoundConstant(string name, string symbol, string kind, string type, string handle = "", bool isNullable = false, string value = "") {
+		self.name = name;
+		self.symbol = symbol;
+		self.kind = kind;
+		self.type = type;
+		self.handle = handle;
+		self.isNullable = isNullable;
+		self.value = value;
+	}
+}
+
+/// A class whose methods are functions that the library finds for one object.
+class BoundTable {
+	const string name;
+	const string owner;
+	const string lookup;
+	const Vector<BoundFunction> functions;
+
+	BoundTable(string name, string owner, string lookup, Vector<BoundFunction> functions) {
+		self.name = name;
+		self.owner = owner;
+		self.lookup = lookup;
+		self.functions = functions;
+	}
+}
+
+/// An enum of the headers with its values.
+class BoundEnum {
+	const string name;
+	const string type;
+	const Vector<(string, string)> values;
+
+	BoundEnum(string name, string type, Vector<(string, string)> values) {
+		self.name = name;
+		self.type = type;
+		self.values = values;
+	}
+}
+
+/// A header of the binding, and whether it is one of the system's.
+struct HeaderName {
+	const string name;
+	const bool isSystem;
+
+	HeaderName(string name, bool isSystem) {
+		self.name = name;
+		self.isSystem = isSystem;
+	}
+}
+
+/// All that a binding's module has.
+class BoundModule {
+	const string name;
+	const string reader;
+	Vector<HeaderName> headers = [];
+	Map<string, HandleClass> handles = {};
+	Vector<BoundFunction> functions = [];
+	Vector<BoundConstant> constants = [];
+	Vector<BoundEnum> enums = [];
+	/// The files that the library of the functions can have.
+	Vector<string> files = [];
+	Vector<BoundTable> tables = [];
+	Vector<string> linkFlags = [];
+	Set<string> views = Set<string>();
+	/// Each function that can wait, with the kind of its work.
+	Map<string, string> waits = {};
+	/// The text of its other classes and closures, and the modules that these need.
+	Vector<string> blocks = [];
+	const Set<string> imports = Set<string>();
+	/// The names that the module has already.
+	const Set<string> taken = Set<string>();
+
+	BoundModule(string name, string reader) {
+		self.name = name;
+		self.reader = reader;
+	}
+}

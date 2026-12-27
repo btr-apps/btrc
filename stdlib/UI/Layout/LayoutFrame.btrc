@@ -30,6 +30,11 @@ public class LayoutFrame {
 	MemoryRange<f64> currH;
 	MemoryRange<f64> relX;
 	MemoryRange<f64> relY;
+	/// How much of a view that scrolls lies under a bar of the system at its start and at its end, as the backend knows it.
+	MemoryRange<f64> prevBefore;
+	MemoryRange<f64> prevAfter;
+	/// Whether a node can reach under such a bar, since nothing around it scrolls or lies over the window.
+	MemoryRange<bool> canReach;
 	/// The size that a node would like to have.
 	MemoryRange<f64> measW;
 	MemoryRange<f64> measH;
@@ -69,6 +74,9 @@ public class LayoutFrame {
 		self.currH = MemoryRange.allocate<f64>(c);
 		self.relX = MemoryRange.allocate<f64>(c);
 		self.relY = MemoryRange.allocate<f64>(c);
+		self.prevBefore = MemoryRange.allocate<f64>(c);
+		self.prevAfter = MemoryRange.allocate<f64>(c);
+		self.canReach = MemoryRange.allocate<bool>(c);
 		self.measW = MemoryRange.allocate<f64>(c);
 		self.measH = MemoryRange.allocate<f64>(c);
 		self.leastW = MemoryRange.allocate<f64>(c);
@@ -108,6 +116,8 @@ public class LayoutFrame {
 		larger.currY.copyRange(0, self.currY, 0, kept);
 		larger.currW.copyRange(0, self.currW, 0, kept);
 		larger.currH.copyRange(0, self.currH, 0, kept);
+		larger.prevBefore.copyRange(0, self.prevBefore, 0, kept);
+		larger.prevAfter.copyRange(0, self.prevAfter, 0, kept);
 		self.prevHandles = larger.prevHandles;
 		self.prevParentSlots = larger.prevParentSlots;
 		self.prevX = larger.prevX;
@@ -122,6 +132,9 @@ public class LayoutFrame {
 		self.currH = larger.currH;
 		self.relX = larger.relX;
 		self.relY = larger.relY;
+		self.prevBefore = larger.prevBefore;
+		self.prevAfter = larger.prevAfter;
+		self.canReach = larger.canReach;
 		self.measW = larger.measW;
 		self.measH = larger.measH;
 		self.leastW = larger.leastW;

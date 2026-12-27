@@ -1,0 +1,50 @@
+# The tests in Python that btrc tests have taken the place of, each with a digest of what it was then, and the literal ones that
+# stay, with the reason. move.py writes this file.
+
+[moved]
+"test_scripting_memory.ScriptMemory.test_a_limit_stops_the_search_and_leaves_everything_as_it_was" = { digest = "fbf29435e756093b", tests = ["Scripting aLimitStopsTheSearchAndLeavesEverythingAsItWas"] }
+"test_scripting_memory.ScriptMemory.test_a_search_leaves_the_variables_of_functions_that_are_in_use" = { digest = "91200a8ac0a6c4a8", tests = ["Scripting aSearchLeavesTheVariablesOfFunctionsThatAreInUse"] }
+"test_scripting_memory.ScriptMemory.test_a_search_that_costs_more_than_a_call_may_use_goes_on_in_the_next_one" = { digest = "0e441e405b23a0cc", tests = ["Scripting aSearchThatCostsMoreThanACallMayUseGoesOnInTheNextOne"] }
+"test_scripting_memory.ScriptMemory.test_a_text_for_another_engine_stays_while_the_next_one_comes" = { digest = "24045c330b897fa1", tests = ["Scripting aTextForAnotherEngineStaysWhileTheNextOneComes"] }
+"test_scripting_memory.ScriptMemory.test_closing_an_engine_frees_what_the_host_has_let_go" = { digest = "5be9cb4a2b35b863", tests = ["Scripting closingAnEngineFreesWhatTheHostHasLetGo"] }
+"test_scripting_memory.ScriptMemory.test_what_the_host_still_has_stays_as_it_is" = { digest = "6188713a83fe5408", tests = ["Scripting whatTheHostStillHasStaysAsItIs"] }
+"test_scripting_values.ScriptValues.test_a_branch_with_another_number_of_operands_is_refused" = { digest = "4719ea30bacc026e", tests = ["Scripting aBranchWithAnotherNumberOfOperandsIsRefused"] }
+"test_scripting_values.ScriptValues.test_a_list_of_the_host_goes_with_the_scripts_that_have_it" = { digest = "1b657333af3b6e22", tests = ["Scripting aListOfTheHostGoesWithTheScriptsThatHaveIt"] }
+"test_scripting_values.ScriptValues.test_a_script_that_returns_near_its_instruction_limit" = { digest = "8b92dac27b6f9cb6", tests = ["Scripting aScriptThatReturnsNearItsInstructionLimit"] }
+"test_scripting_values.ScriptValues.test_the_budget_ends_at_the_same_instruction_every_time" = { digest = "939d0b964f95dcad", tests = ["Scripting theBudgetEndsAtTheSameInstructionEveryTime"] }
+"test_scripting_values.ScriptValues.test_values_of_two_engines_that_refer_to_each_other_are_freed" = { digest = "6440267315ab86a8", tests = ["Scripting valuesOfTwoEnginesThatReferToEachOtherAreFreed"] }
+"test_scripting_limits.ScriptLimits.test_a_host_function_can_call_the_script" = { digest = "31cda645cd1a2694", tests = ["Scripting aHostFunctionCanCallTheScript"] }
+"test_scripting_limits.ScriptLimits.test_a_host_function_needs_its_permission" = { digest = "e761d1421a2cffe6", tests = ["Scripting aHostFunctionNeedsItsPermission"] }
+"test_scripting_limits.ScriptLimits.test_compiling_counts_like_running" = { digest = "012600aab5124b08", tests = ["Scripting compilingCountsLikeRunning"] }
+"test_scripting_limits.ScriptLimits.test_time_and_cancelling_hold_inside_one_builtin_call" = { digest = "e74fb89e4eaeb565", tests = ["Scripting timeAndCancellingHoldInsideOneBuiltinCall"] }
+"test_scripting_limits.ScriptLimits.test_too_many_variables_in_a_function_are_an_error_of_the_compiler" = { digest = "4a1a6b4afdce1847", tests = ["Scripting tooManyVariablesInAFunctionAreAnErrorOfTheCompiler"] }
+"test_scripting_work.ScriptWork.test_the_time_limit_holds_while_a_builtin_looks_for_what_is_not_there" = { digest = "fb65f1dc0fddab46", tests = ["Scripting theTimeLimitHoldsWhileABuiltinLooksForWhatIsNotThere"] }
+"test_scripting_language.ScriptLanguage.test_a_chain_of_branches_is_not_nested" = { digest = "2d255a76c9e2c758", tests = ["Scripting aChainOfBranchesIsNotNested"] }
+"test_scripting_language.ScriptLanguage.test_a_function_keeps_to_the_globals_of_the_engine_that_made_it" = { digest = "4331b43df5636a1a", tests = ["Scripting aFunctionKeepsToTheGlobalsOfTheEngineThatMadeIt"] }
+"test_scripting_language.ScriptLanguage.test_each_iteration_of_a_loop_has_its_own_variables" = { digest = "c920a872975a94e7", tests = ["Scripting eachIterationOfALoopHasItsOwnVariables"] }
+"test_scripting_language.ScriptLanguage.test_functions_of_one_iteration_share_its_variables" = { digest = "7281026ab659cd7c", tests = ["Scripting functionsOfOneIterationShareItsVariables"] }
+"test_scripting_random.RandomScripts.test_every_instruction_limit_stops_right_after_it" = { digest = "268030a677dbce86", tests = ["Scripting everyInstructionLimitStopsRightAfterIt"] }
+"test_stdlib_scripting_structs.TestStdlibScripting.test_adversarial_sandbox_recursion_cycles_bytecode_and_numerics" = { digest = "ffd557c6544d2183", tests = ["Scripting adversarialSandboxRecursionCyclesBytecodeAndNumerics"] }
+"test_stdlib_scripting_structs.TestStdlibScripting.test_language_semantics_closures_collections_try_catch_and_host_callbacks" = { digest = "3aea3e26dc16f5dc", tests = ["Scripting languageSemanticsClosuresCollectionsTryCatchAndHostCallbacks"] }
+"test_stdlib_scripting_structs.TestStdlibScripting.test_strict_sandbox_uncatchable_budgets_depth_memory_and_permissions" = { digest = "7ac4d15ef01e9efe", tests = ["Scripting strictSandboxUncatchableBudgetsDepthMemoryAndPermissions"] }
+"test_stdlib_scripting_structs.TestStdlibRound2Structs.test_script_value_splitmix_exact_int_float_and_bounded_cyclic_map_hash" = { digest = "8f8f47155e457d0c", tests = ["Scripting scriptValueSplitmixExactIntFloatAndBoundedCyclicMapHash"] }
+"test_codes.TestCodes.test_every_keyword_of_the_scripting_language_is_read_as_one" = { digest = "sc13b0cb69924a02", tests = ["Scripting aKeywordIsNoName"] }
+"test_scripting_limits.ScriptLimits.test_an_integer_that_is_too_large_is_an_error" = { digest = "s4755d1d2aa6bb41", tests = ["Scripting anIntegerThatIsTooLargeIsAnError", "Scripting theLargestAndTheLeastIntegerAreFine"] }
+"test_scripting_limits.ScriptLimits.test_the_memory_limit_is_for_what_is_in_use" = { digest = "s356385d886f00e9", tests = ["Scripting whatACallHasUsedIsGivenBack", "Scripting whatStaysInUseHasItsLimit", "Scripting aPieceOfATextCountsAsAllOfIt", "Scripting aScriptThatStoppedAtTheLimitGoesOn", "Scripting whatTheHostGives", "Scripting aListThatHoldsItselfIsFreed"] }
+"test_scripting_memory.ScriptMemory.test_a_script_gives_the_same_while_a_search_is_under_way" = { digest = "s005d89a52aff07a", tests = ["Scripting aScriptGivesTheSameWhileASearchIsUnderWay"] }
+"test_scripting_memory.ScriptMemory.test_a_script_gives_the_same_with_any_limit_or_stops_at_it" = { digest = "sf432970152aa1fd", tests = ["Scripting aScriptGivesTheSameWithAnyLimitOrStopsAtIt"] }
+"test_scripting_memory.ScriptMemory.test_the_search_takes_time_in_proportion_to_what_the_script_allocates" = { digest = "se739ba2ecddade3", tests = ["Scripting theSearchTakesTimeInProportionToWhatTheScriptAllocates"] }
+"test_scripting_memory.ScriptMemory.test_values_that_only_refer_to_each_other_are_freed" = { digest = "s78ab2747494f4dd", tests = ["Scripting valuesThatOnlyReferToEachOtherAreFreed"] }
+"test_scripting_random.RandomScripts.test_scripts_stop_where_they_should" = { digest = "s35ac1ee3c503af7", tests = ["Scripting scriptsStopWhereTheyShould"] }
+"test_scripting_values.ScriptValues.test_a_script_value_can_change_once_its_reader_has_joined" = { digest = "sf12e54507aeb71c", tests = ["Scripting aValueCanChangeOnceItsReaderHasJoined", "ScriptingErrors aValueThatAThreadReads", "ScriptingErrors aListThatAThreadReads", "ScriptingErrors aMapThatAThreadReads"] }
+"test_scripting_values.ScriptValues.test_the_host_lets_go_of_a_list_at_any_time" = { digest = "s5107b5c72cea204", tests = ["Scripting theHostLetsGoOfAListThatTheScriptReads", "Scripting aSearchFreesAListInAListOfTheHost", "Scripting aListLastsLongerThanItsEngine"] }
+"test_scripting_work.ScriptErrorLines.test_the_error_of_a_limit_has_the_line_of_the_script" = { digest = "s7ee47007e16aead", tests = ["Scripting theErrorOfALimitHasTheLineOfTheScript"] }
+"test_scripting_work.ScriptWork.test_a_step_that_goes_through_a_list_or_a_script_counts_its_length" = { digest = "sa3f0a85b9aa0558", tests = ["Scripting aStepThatGoesThroughAListOrAScriptCountsItsLength"] }
+"test_scripting_work.ScriptWork.test_a_step_that_goes_through_a_text_counts_its_length" = { digest = "s21e826ef7fda064", tests = ["Scripting aStepThatGoesThroughATextCountsItsLength"] }
+"test_scripting_work.ScriptWork.test_the_compiler_counts_the_length_of_the_names_it_compares" = { digest = "se0dc697167fd76c", tests = ["Scripting theCompilerCountsTheLengthOfTheNamesItCompares"] }
+"test_scripting_work.ScriptWork.test_the_compiler_counts_tokens_that_make_no_instruction" = { digest = "s9a767ae5dba7d88", tests = ["Scripting theCompilerCountsTokensThatMakeNoInstruction"] }
+"test_scripting_work.ScriptWork.test_the_length_of_a_name_costs_nothing_when_the_script_runs" = { digest = "s795961780c077c8", tests = ["Scripting theLengthOfANameCostsNothingWhenTheScriptRuns"] }
+"test_text_bytes.SystemText.test_a_script_error_shows_the_whole_character" = { digest = "sd36c0a8c1a3428e", tests = ["Scripting anErrorShowsTheWholeCharacter"] }
+"test_scripting_memory.ScriptMemory.test_a_clock_may_change_a_list_or_call_the_engine_during_a_search" = { digest = "s5526483086759b1", tests = ["Scripting aClockMayChangeAListOrCallTheEngineDuringASearch"] }
+
+[left]

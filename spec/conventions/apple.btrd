@@ -57,8 +57,6 @@ syntax returns_not_retained;
 syntax consumed;
 @syntax("ns_consumes_self")
 syntax consumes_self;
-@syntax("availability")
-syntax availability;
 @syntax("__kindof", "__strong", "__weak", "__unsafe_unretained", "__autoreleasing")
 syntax bare_ignored;
 
@@ -234,7 +232,7 @@ rule apple_waits_for_core_audio;
 rule apple_waits_for_dispatch;
 @map(kind = "blocking", to = "threadWait", symbols = "os_unfair_lock_lock,os_sync_wait_on_address,os_sync_wait_on_address_with_deadline,os_sync_wait_on_address_with_timeout,pthread_cond_timedwait_relative_np,CFRunLoopRun,CFRunLoopRunInMode,NSRunLoop.run,NSRunLoop.runMode:beforeDate:,NSRunLoop.runUntilDate:,NSLocking.lock,NSLock.lockBeforeDate:,NSRecursiveLock.lockBeforeDate:,NSConditionLock.lockWhenCondition:,NSConditionLock.lockBeforeDate:,NSConditionLock.lockWhenCondition:beforeDate:,NSCondition.wait,NSCondition.waitUntilDate:,NSThread.sleepForTimeInterval:,NSThread.sleepUntilDate:,NSTask.waitUntilExit,NSOperation.waitUntilFinished,NSOperationQueue.waitUntilAllOperationsAreFinished,NSOperationQueue.addOperations:waitUntilFinished:")
 rule apple_waits_for_locks;
-@map(kind = "blocking", to = "spawn", symbols = "NSTask.launchAndReturnError:,NSTask.launchedTaskWithExecutableURL:arguments:error:terminationHandler:,NSThread.start,NSThread.detachNewThreadWithBlock:,NSThread.detachNewThreadSelector:toTarget:withObject:,AuthorizationExecuteWithPrivileges")
+@map(kind = "blocking", to = "spawn", symbols = "NSTask.launchAndReturnError:,NSTask.launchedTaskWithExecutableURL:arguments:error:terminationHandler:,NSThread.start,NSThread.detachNewThreadWithBlock:,NSThread.detachNewThreadSelector:toTarget:withObject:,AuthorizationExecuteWithPrivileges,NSWorkspace.openURL:")
 rule apple_starts_processes;
 @map(kind = "blocking", to = "io", symbols = "MTLCreateSystemDefaultDevice,MTLCopyAllDevices,MTLDevice.newDefaultLibrary,MTLDevice.newDefaultLibraryWithBundle:error:,MTLDevice.newLibraryWithURL:error:,MTLDevice.newLibraryWithFile:error:,MTLDevice.newLibraryWithData:error:")
 rule apple_io_metal;

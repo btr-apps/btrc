@@ -1,0 +1,5 @@
+//! Far: a module that this package has only for Windows.
+
+public i64 far(i64 x) {
+	return x;
+}

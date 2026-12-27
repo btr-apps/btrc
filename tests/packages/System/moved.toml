@@ -1,0 +1,128 @@
+# The tests in Python that btrc tests have taken the place of, each with a digest of what it was then, and the literal ones that
+# stay, with the reason. move.py writes this file.
+
+[moved]
+"test_hardware_layouts.GamepadLayoutTests.test_linux_events_after_a_drop_wait_for_a_resync" = { digest = "8ac2ce06630c59d4", tests = ["System linuxEventsAfterADropWaitForAResync"] }
+"test_hardware_layouts.GamepadLayoutTests.test_linux_events_read_with_the_ranges_of_the_device" = { digest = "4387f353e89c4b0e", tests = ["System linuxEventsReadWithTheRangesOfTheDevice"] }
+"test_hardware_layouts.GamepadLayoutTests.test_linux_hat_axis_is_the_d_pad" = { digest = "22664e928a2012a7", tests = ["System linuxHatAxisIsTheDPad"] }
+"test_hardware_layouts.GamepadLayoutTests.test_linux_playstation_and_switch_pads_send_face_buttons_by_position" = { digest = "518994e39e4ff364", tests = ["System linuxPlaystationAndSwitchPadsSendFaceButtonsByPosition"] }
+"test_hardware_layouts.HardwareProviderTests.test_a_bluetooth_name_that_is_not_utf8_reads_with_replacement_characters" = { digest = "6dd97cddae129ca2", tests = ["System aBluetoothNameThatIsNotUtf8ReadsWithReplacementCharacters"] }
+"test_hardware_layouts.HardwareProviderTests.test_a_system_without_devices_throws_instead_of_listing_none" = { digest = "072ba6b46a67a6b1", tests = ["System aSystemWithoutDevicesThrowsInsteadOfListingNone"] }
+"test_hardware_layouts.HardwareProviderTests.test_top_level_usage_says_what_a_hid_device_is" = { digest = "4dcf35df01fe9d06", tests = ["System topLevelUsageSaysWhatAHidDeviceIs"] }
+"test_stdlib_hardware.TestLibraryHardware.test_gamepad_tables_unified_backend_keys_deadzone_rumble_and_provider" = { digest = "950e788ddea4eee7", tests = ["System gamepadTablesUnifiedBackendKeysDeadzoneRumbleAndProvider"] }
+"test_stdlib_hardware.TestLibraryHardware.test_hid_report_descriptor_parser_and_transport_device" = { digest = "d38c91e47554cbdc", tests = ["System hidReportDescriptorParserAndTransportDevice"] }
+"test_stdlib_hardware.TestLibraryHardware.test_usb_descriptors_and_ble_adv_tlv_over_transports" = { digest = "95a13b09e613a7ca", tests = ["System usbDescriptorsAndBleAdvTlvOverTransports"] }
+"test_stdlib_platform_erg.TestPlatformErgonomicsAndBlake2s.test_app_dirs_cross_platform_live_and_traversal_rejection" = { digest = "1b10288f81a92664", tests = ["System appDirsCrossPlatformLiveAndTraversalRejection"] }
+"test_stdlib_platform_erg.TestPlatformErgonomicsAndBlake2s.test_blake2s_rfc7693_vectors_keyed_streaming_and_errors" = { digest = "5e44a11784663f32", tests = ["System blake2sRfc7693VectorsKeyedStreamingAndErrors"] }
+"test_stdlib_platform_erg.TestPlatformErgonomicsAndBlake2s.test_job_queue_drop_blocking_queue_dual_path_and_power_state" = { digest = "cb9196255d4e0b94", tests = ["System jobQueueDropBlockingQueueDualPathAndPowerState"] }
+"test_stdlib_system_win_oracle.TestLibrarySystemWindowsRealSdkAndFormat.test_win_process_format_and_path_root_live_host" = { digest = "965fd021baf3db9d", tests = ["System winProcessFormatAndPathRootLiveHost"] }
+"test_console_thread.Printing.test_a_line_costs_no_allocation" = { digest = "s803f3498eaa0e82", tests = ["System aLineCostsNoAllocation"] }
+"test_console_thread.Printing.test_every_line_is_there_before_the_program_says_why_it_stops" = { digest = "sde49be5d21d24a4", tests = ["System everyLineIsThereBeforeTheProgramSaysWhyItStops", "System everyLineIsThereBeforeAnErrorThatNobodyCatches"] }
+"test_console_thread.Printing.test_lines_of_several_threads_stay_whole" = { digest = "sdc9f76e729fcffa", tests = ["System linesOfSeveralThreadsStayWhole"] }
+"test_core_text.TextForC.test_a_file_is_not_deleted_by_a_name_with_a_nul" = { digest = "sb5f9dde9715bb4f", tests = ["System aFileIsNotDeletedByANameWithANul"] }
+"test_hardware_codes.HardwareCodeTests.test_android" = { digest = "s9dd1f74c09f4001", tests = ["System android"] }
+"test_hardware_codes.HardwareCodeTests.test_evdev" = { digest = "s18ffb877b10f5ec", tests = ["System evdev"] }
+"test_hardware_codes.HardwareCodeTests.test_hid_usages" = { digest = "s887d748ad175a2f", tests = ["System hidUsages"] }
+"test_hardware_codes.HardwareCodeTests.test_usb_classes" = { digest = "sc44642067907b76", tests = ["System usbClasses"] }
+"test_hardware_codes.HardwareCodeTests.test_xinput" = { digest = "s2730fa7062e349b", tests = ["System xinput"] }
+"test_hardware_layouts.HardwareProviderTests.test_a_usb_device_with_a_broken_descriptor_does_not_hide_the_others" = { digest = "sd0d25a71959e320", tests = ["System aUsbDeviceWithABrokenDescriptorDoesNotHideTheOthers"] }
+"test_stdlib_hardware.TestLibraryHardware.test_closes_obligations_enforced_e0141_hardware_resources" = { digest = "s414a008504a1da8", tests = ["SystemErrors aDeviceForInput", "SystemErrors aDeviceOnUSB", "SystemErrors aDeviceOnBluetooth"] }
+"test_stdlib_platform_erg.TestPlatformErgonomicsAndBlake2s.test_mapped_file_normal_empty_errors_and_closes_e0141" = { digest = "sbe2da84ae9106af", tests = ["System piecesOfAFileWithSeveralPages", "System aFileWithoutBytes", "System whatCannotBeMapped", "SystemErrors aMappedFile"] }
+"test_stdlib_platform_erg.TestPlatformErgonomicsAndBlake2s.test_process_find_executable_and_executable_path" = { digest = "s53e49a17a688615", tests = ["System whereAProgramIsFound", "System theProgramKnowsItsOwnPath"] }
+"test_stdlib_platform_erg.TestPlatformErgonomicsAndBlake2s.test_system_file_ergonomics_uid_atomic_mode_and_open_read_write" = { digest = "s045e5179184d370", tests = ["System aFileBelongsToTheUserAndHasTheModeThatWasAskedFor", "System aFileIsChangedInPlace"] }
+"test_stdlib_scripting_structs.TestStdlibRound2Structs.test_hardware_media_system_packed_layouts_and_realtime_codecs" = { digest = "s6b365cb17439bab", tests = ["System sizesInMemory", "System whenTwoValuesAreTheSame", "System aHeaderInAPacket"] }
+"test_stdlib_system_net.TestLibrarySystem.test_binary_symbols_elf64_macho64_pecoff_and_self_exe" = { digest = "s0fc836af54dca22", tests = ["System symbolsOfAProgramForLinux", "System symbolsOfAProgramForMacOS", "System symbolsOfAProgramForWindows", "System anAddressIsNamedByTheSymbolAroundIt", "System aBrokenProgramHasNoSymbols", "System aSymbolKeepsItsBytes", "System thisProgramHasItsMain"] }
+"test_stdlib_system_net.TestLibrarySystem.test_process_terminal_and_power" = { digest = "s8e77f2d28fe636a", tests = ["System wordsOfAShellAndBack", "System aChildHasTheEnvironmentOfItsParent", "System bothOutputsOfAProgram", "System aChildThatIsToldToEnd", "System whatATerminalIsTold", "System theStateOfTheBattery"] }
+"test_system_codes.TestSystemCodes.test_a_signal_has_the_number_that_the_headers_give_it" = { digest = "s3ed75b6d2d7b1d9", tests = ["System aSignalHasTheNumberThatTheHeadersGiveIt"] }
+"test_system_codes.TestSystemCodes.test_an_errno_has_the_number_that_the_headers_give_it" = { digest = "s25d96e971f693d8", tests = ["System anErrnoHasTheNumberThatTheHeadersGiveIt", "System theSystemsOwnErrorsAreThoseOfItsTable"] }
+"test_system_codes.TestSystemCodes.test_an_errno_of_wasi_has_the_number_that_its_headers_give_it" = { digest = "s83ec8954869bc88", tests = ["System anErrnoOfWasiHasTheNumberThatItsHeadersGiveIt"] }
+"test_system_codes.TestSystemCodes.test_an_error_of_apple_has_its_name" = { digest = "s2c2379ea9831a3b", tests = ["System anErrorOfAppleHasItsName"] }
+"test_system_files.TestSystemFiles.test_a_backslash_is_part_of_a_name" = { digest = "sf1429918e094cf2", tests = ["System aBackslashIsPartOfAName"] }
+"test_system_files.TestSystemFiles.test_a_copy_keeps_the_mark_of_the_internet" = { digest = "s5e0fcc0bd652b53", tests = ["System aCopyKeepsTheMarkOfTheInternet"] }
+"test_system_files.TestSystemFiles.test_a_copy_that_fails_keeps_the_old_file" = { digest = "s47a08c377ae9799", tests = ["System aCopyThatFailsKeepsTheOldFile"] }
+"test_system_files.TestSystemFiles.test_a_file_larger_than_memory_is_an_error" = { digest = "sf0a2e7b45f2061c", tests = ["System aFileLargerThanMemoryIsAnError"] }
+"test_system_files.TestSystemFiles.test_a_file_that_may_not_be_written_is_not_replaced" = { digest = "s1cd53d3c11204cf", tests = ["System aFileThatMayNotBeWrittenIsNotReplaced"] }
+"test_system_files.TestSystemFiles.test_a_time_before_1970" = { digest = "s02556f5a89d9f9e", tests = ["System aTimeBefore1970"] }
+"test_system_files.TestSystemFiles.test_atomic_write_keeps_the_mode" = { digest = "se654bf9fbf07091", tests = ["System atomicWriteKeepsTheMode"] }
+"test_system_files.TestSystemFiles.test_atomic_write_that_fails_leaves_nothing_behind" = { digest = "s2112002695c9ce1", tests = ["System atomicWriteThatFailsLeavesNothingBehind"] }
+"test_system_files.TestSystemFiles.test_atomic_write_to_the_longest_name" = { digest = "s52310e384572b3c", tests = ["System atomicWriteToTheLongestName"] }
+"test_system_files.TestSystemFiles.test_atomic_write_uses_the_umask_for_a_new_file_and_a_given_mode_as_it_is" = { digest = "scf5738ed982d0a1", tests = ["System atomicWriteUsesTheUmaskForANewFileAndAGivenModeAsItIs"] }
+"test_system_files.TestSystemFiles.test_atomic_write_writes_through_links" = { digest = "s02ffc4234056d48", tests = ["System atomicWriteWritesThroughLinks"] }
+"test_system_files.TestSystemFiles.test_copy_keeps_the_mode" = { digest = "sa585c06443b24cb", tests = ["System copyKeepsTheMode"] }
+"test_system_files.TestSystemFiles.test_copy_onto_itself_keeps_the_file" = { digest = "s0c05dd9ba9bb5f4", tests = ["System copyOntoItselfKeepsTheFile"] }
+"test_system_files.TestSystemFiles.test_copy_over_a_file_keeps_that_files_mode" = { digest = "s21174e210cdd16e", tests = ["System copyOverAFileKeepsThatFilesMode"] }
+"test_system_files.TestSystemFiles.test_copy_to_a_device_leaves_the_device" = { digest = "sd09185046de2d08", tests = ["System copyToADeviceLeavesTheDevice"] }
+"test_system_files.TestSystemFiles.test_copy_writes_through_a_link" = { digest = "sb1680510baa5eee", tests = ["System copyWritesThroughALink"] }
+"test_system_files.TestSystemFiles.test_create_all_reads_the_path_as_the_system_does" = { digest = "sab19f10bc2c1389", tests = ["System createAllReadsThePathAsTheSystemDoes"] }
+"test_system_files.TestSystemFiles.test_free_bytes" = { digest = "s0ca817ecf03609c", tests = ["System freeBytes"] }
+"test_system_files.TestSystemFiles.test_info_has_nanoseconds_and_the_identity" = { digest = "se4e8b2c84c0bc31", tests = ["System infoHasNanosecondsAndTheIdentity"] }
+"test_system_files.TestSystemFiles.test_join_stays_in_the_folder_for_a_name_with_a_backslash" = { digest = "sd93f84a1c0f42f2", tests = ["System joinStaysInTheFolderForANameWithABackslash"] }
+"test_system_files.TestSystemFiles.test_more_than_two_gigabytes_at_once" = { digest = "s6b6f80ce5c0aaec", tests = ["System moreThanTwoGigabytesAtOnce"] }
+"test_system_files.TestSystemFiles.test_names_of_one_file_have_one_identity" = { digest = "s5cc1333b139a3cf", tests = ["System namesOfOneFileHaveOneIdentity"] }
+"test_system_files.TestSystemFiles.test_read_a_file_that_grows_and_shrinks_meanwhile" = { digest = "s4932d5dfc558302", tests = ["System readAFileThatGrowsAndShrinksMeanwhile"] }
+"test_system_files.TestSystemFiles.test_read_files_of_every_size" = { digest = "s0cd49be651b2581", tests = ["System readFilesOfEverySize"] }
+"test_system_files.TestSystemFiles.test_read_what_tells_no_size" = { digest = "s3a0d8b003b6281c", tests = ["System readWhatTellsNoSize"] }
+"test_system_files.TestSystemFiles.test_reading_takes_the_memory_of_the_file_once" = { digest = "s4f1423e87b764aa", tests = ["System readingTakesTheMemoryOfTheFileOnce"] }
+"test_system_files.TestSystemFiles.test_remove_all_does_not_follow_a_folder_that_is_swapped_for_a_link" = { digest = "sd4586b35ed61726", tests = ["System removeAllDoesNotFollowAFolderThatIsSwappedForALink"] }
+"test_system_files.TestSystemFiles.test_remove_all_of_a_deep_tree" = { digest = "sc8e132cdfdea665", tests = ["System removeAllOfADeepTree"] }
+"test_system_files.TestSystemFiles.test_remove_all_of_a_link_removes_the_link" = { digest = "s505cdc1ada1fe42", tests = ["System removeAllOfALinkRemovesTheLink"] }
+"test_system_files.TestSystemFiles.test_remove_all_refuses_a_path_that_names_no_entry" = { digest = "s723593f173b2298", tests = ["System removeAllRefusesAPathThatNamesNoEntry"] }
+"test_system_files.TestSystemFiles.test_remove_all_removes_links_and_not_what_they_name" = { digest = "s82ee9ad62fc7787", tests = ["System removeAllRemovesLinksAndNotWhatTheyName"] }
+"test_system_files.TestSystemFiles.test_remove_all_says_what_it_may_not_remove" = { digest = "sb37d5c4748bd847", tests = ["System removeAllSaysWhatItMayNotRemove"] }
+"test_system_files.TestSystemFiles.test_remove_all_stays_in_its_folder_for_any_name" = { digest = "s0719af43a5114da", tests = ["System removeAllStaysInItsFolderForAnyName"] }
+"test_system_files.TestSystemFiles.test_seek_in_front_of_the_file" = { digest = "s65146309c12de76", tests = ["System seekInFrontOfTheFile"] }
+"test_system_files.TestSystemFiles.test_the_real_path" = { digest = "saa81e947f3dac84", tests = ["System theRealPath"] }
+"test_system_files.TestSystemFiles.test_the_temporary_folder_is_read_as_the_system_reads_it" = { digest = "sf2f0086bcd36aaf", tests = ["System theTemporaryFolderIsReadAsTheSystemReadsIt"] }
+"test_system_files.TestSystemFiles.test_walk" = { digest = "s4b68bbfd1729e71", tests = ["System walk"] }
+"test_system_files.TestSystemFiles.test_walk_says_which_folder_it_may_not_enter" = { digest = "sb376b3bbd76f19b", tests = ["System walkSaysWhichFolderItMayNotEnter"] }
+"test_system_process.TestSystemProcess.test_a_character_that_arrives_in_parts_is_read_whole" = { digest = "s61769d9aa1d48cb", tests = ["System aCharacterThatArrivesInPartsIsReadWhole"] }
+"test_system_process.TestSystemProcess.test_a_child_can_open_its_input_by_name" = { digest = "s135f4bfde9bcd27", tests = ["System aChildCanOpenItsInputByName"] }
+"test_system_process.TestSystemProcess.test_a_child_does_not_wait_for_a_neighbour" = { digest = "s03f9ca152144e5c", tests = ["System aChildDoesNotWaitForANeighbour"] }
+"test_system_process.TestSystemProcess.test_a_child_gets_every_byte_of_a_variable" = { digest = "s97aa1249e5fd242", tests = ["System aChildGetsEveryByteOfAVariable"] }
+"test_system_process.TestSystemProcess.test_a_child_gets_no_descriptor_above_the_limit" = { digest = "s24d6b6dec476885", tests = ["System aChildGetsNoDescriptorAboveTheLimit"] }
+"test_system_process.TestSystemProcess.test_a_child_gets_no_other_descriptor" = { digest = "sec874594da8bf1e", tests = ["System aChildGetsNoOtherDescriptor"] }
+"test_system_process.TestSystemProcess.test_a_child_reads_from_the_terminal" = { digest = "s25def4407f32995", tests = ["System aChildReadsFromTheTerminal"] }
+"test_system_process.TestSystemProcess.test_a_child_reads_nothing_unless_it_is_given_something" = { digest = "s53862b2ea28d1ba", tests = ["System aChildReadsNothingUnlessItIsGivenSomething"] }
+"test_system_process.TestSystemProcess.test_a_child_that_ends_just_when_its_time_is_up" = { digest = "s5e084bf547097bf", tests = ["System aChildThatEndsJustWhenItsTimeIsUp"] }
+"test_system_process.TestSystemProcess.test_a_child_that_has_ended_keeps_its_number_until_the_deadline" = { digest = "s55deed6a415f414", tests = ["System aChildThatHasEndedKeepsItsNumberUntilTheDeadline"] }
+"test_system_process.TestSystemProcess.test_a_child_writes_after_what_was_printed_before_it" = { digest = "s3eec16b094163c3", tests = ["System aChildWritesAfterWhatWasPrintedBeforeIt"] }
+"test_system_process.TestSystemProcess.test_a_clock_read_and_a_question_about_a_file_allocate_nothing" = { digest = "s3fc26b644462cf3", tests = ["System aClockReadAndAQuestionAboutAFileAllocateNothing"] }
+"test_system_process.TestSystemProcess.test_a_deadline_does_not_wait_for_a_neighbour_that_cannot_be_read" = { digest = "sd89762f26207df6", tests = ["System aDeadlineDoesNotWaitForANeighbourThatCannotBeRead"] }
+"test_system_process.TestSystemProcess.test_a_deadline_ends_a_process_that_has_lost_its_parent" = { digest = "s4f7848af5ca6926", tests = ["System aDeadlineEndsAProcessThatHasLostItsParent"] }
+"test_system_process.TestSystemProcess.test_a_deadline_ends_a_program_whose_first_thread_has_ended" = { digest = "s29170e66b264864", tests = ["System aDeadlineEndsAProgramWhoseFirstThreadHasEnded"] }
+"test_system_process.TestSystemProcess.test_a_deadline_ends_a_run_whose_child_it_may_not_end" = { digest = "sfe8e3e88182e410", tests = ["System aDeadlineEndsARunWhoseChildItMayNotEnd"] }
+"test_system_process.TestSystemProcess.test_a_deadline_ends_only_its_own_run" = { digest = "s90c2d4a3fa8fb4f", tests = ["System aDeadlineEndsOnlyItsOwnRun"] }
+"test_system_process.TestSystemProcess.test_a_deadline_ends_processes_that_keep_handing_over" = { digest = "sf0bc84a850505a4", tests = ["System aDeadlineEndsProcessesThatKeepHandingOver"] }
+"test_system_process.TestSystemProcess.test_a_deadline_ends_what_the_child_started" = { digest = "s22e62b6e7d1796f", tests = ["System aDeadlineEndsWhatTheChildStarted"] }
+"test_system_process.TestSystemProcess.test_a_deadline_ends_what_this_program_has_adopted" = { digest = "sb92d8940f7247a3", tests = ["System aDeadlineEndsWhatThisProgramHasAdopted", "System aDeadlineEndsWhatProcess1HasAdopted"] }
+"test_system_process.TestSystemProcess.test_a_deadline_leaves_a_child_alone_that_is_not_its_own_program_yet" = { digest = "s65a5c08b62edeec", tests = ["System aDeadlineLeavesAChildAloneThatIsNotItsOwnProgramYet"] }
+"test_system_process.TestSystemProcess.test_a_deadline_leaves_others_that_hold_the_output_alone" = { digest = "sd1277a7dd792900", tests = ["System aDeadlineLeavesOthersThatHoldTheOutputAlone"] }
+"test_system_process.TestSystemProcess.test_a_file_that_is_too_large_to_map_says_so" = { digest = "s063892a912c9622", tests = ["System aFileThatIsTooLargeToMapSaysSo"] }
+"test_system_process.TestSystemProcess.test_a_folder_is_not_a_file" = { digest = "sc774809ea07c88d", tests = ["System aFolderIsNotAFile"] }
+"test_system_process.TestSystemProcess.test_a_folder_that_cannot_be_read_to_its_end_is_an_error" = { digest = "s1f2e2a216edf2eb", tests = ["System aFolderThatCannotBeReadToItsEndIsAnError"] }
+"test_system_process.TestSystemProcess.test_a_folder_that_may_be_written_but_not_read_takes_a_copy" = { digest = "sdb355d0069570bc", tests = ["System aFolderThatMayBeWrittenButNotReadTakesACopy"] }
+"test_system_process.TestSystemProcess.test_a_limit_after_the_child_has_ended" = { digest = "s580ed1ab633c575", tests = ["System aLimitAfterTheChildHasEnded"] }
+"test_system_process.TestSystemProcess.test_a_long_sleep_is_one_call" = { digest = "s6908ebd3eda2c7a", tests = ["System aLongSleepIsOneCall"] }
+"test_system_process.TestSystemProcess.test_a_name_with_two_dots_can_lead_out_through_a_link" = { digest = "se3c95dd622c55d7", tests = ["System aNameWithTwoDotsCanLeadOutThroughALink"] }
+"test_system_process.TestSystemProcess.test_a_process_of_another_program_can_be_ended" = { digest = "sf9249c2a93a6a62", tests = ["System aProcessOfAnotherProgramCanBeEnded"] }
+"test_system_process.TestSystemProcess.test_a_program_that_ignores_its_children_gets_no_wrong_code" = { digest = "s916ba6f43ed93f1", tests = ["System aProgramThatIgnoresItsChildrenGetsNoWrongCode"] }
+"test_system_process.TestSystemProcess.test_a_program_that_this_user_may_not_run_is_passed_over" = { digest = "sae48f2ca89133b1", tests = ["System aProgramThatThisUserMayNotRunIsPassedOver"] }
+"test_system_process.TestSystemProcess.test_a_program_with_no_free_descriptor_cannot_start_a_child" = { digest = "sc8a28da01ce8cf8", tests = ["System aProgramWithNoFreeDescriptorCannotStartAChild"] }
+"test_system_process.TestSystemProcess.test_a_run_on_a_linux_without_process_descriptors" = { digest = "s420fc30761a8698", tests = ["System aRunOnALinuxWithoutProcessDescriptors"] }
+"test_system_process.TestSystemProcess.test_a_running_program_can_be_replaced" = { digest = "sde3a4cab5fd2930", tests = ["System aRunningProgramCanBeReplaced"] }
+"test_system_process.TestSystemProcess.test_a_sample_allocates_little" = { digest = "se2f70ffda949f74", tests = ["System aSampleAllocatesLittle"] }
+"test_system_process.TestSystemProcess.test_a_script_that_does_not_name_its_program" = { digest = "s5e993a039583431", tests = ["System aScriptThatDoesNotNameItsProgram"] }
+"test_system_process.TestSystemProcess.test_a_short_read_returns_whole_characters" = { digest = "s9832d4c3970ada3", tests = ["System aShortReadReturnsWholeCharacters"] }
+"test_system_process.TestSystemProcess.test_a_signal_does_not_shorten_a_sleep" = { digest = "s4610f2508bec836", tests = ["System aSignalDoesNotShortenASleep"] }
+"test_system_process.TestSystemProcess.test_console_and_stdio_keep_their_order" = { digest = "s4017f74bc472b6c", tests = ["System consoleAndStdioKeepTheirOrder"] }
+"test_system_process.TestSystemProcess.test_control_c_ends_the_child_too" = { digest = "s166e74b8f2292a3", tests = ["System controlCEndsTheChildToo"] }
+"test_system_process.TestSystemProcess.test_memory_that_was_given_back_no_longer_counts" = { digest = "s7c4e0b6d3e18a60", tests = ["System memoryThatWasGivenBackNoLongerCounts"] }
+"test_system_process.TestSystemProcess.test_more_output_than_the_limit_is_an_error" = { digest = "s50b8ce7ca9603c8", tests = ["System moreOutputThanTheLimitIsAnError"] }
+"test_system_process.TestSystemProcess.test_names_that_mean_something_else_on_windows_are_not_safe" = { digest = "se0ae4e3834629f1", tests = ["System namesThatMeanSomethingElseOnWindowsAreNotSafe"] }
+"test_system_process.TestSystemProcess.test_programs_are_found_without_the_variable_path" = { digest = "s23a31f9a3cdf28f", tests = ["System programsAreFoundWithoutTheVariablePath"] }
+"test_system_process.TestSystemProcess.test_the_clock_stands_still_while_the_machine_sleeps" = { digest = "s4557a5ae5185db3", tests = ["System theClockStandsStillWhileTheComputerSleeps"] }
+"test_system_process.TestSystemProcess.test_the_peak_of_memory_is_of_this_program" = { digest = "se49673df7912caa", tests = ["System thePeakOfMemoryIsOfThisProgram"] }
+"test_system_process.TestSystemProcess.test_the_status_of_a_child_that_writes_much" = { digest = "s89f94bf5b2e3913", tests = ["System theStatusOfAChildThatWritesMuch"] }
+"test_text_bytes.SystemText.test_a_name_keeps_the_bytes_that_the_system_gave" = { digest = "sedfb3b1e37dc7ab", tests = ["System namesThatAreNotUTF8", "System aVariableThatIsNotUTF8", "System aChildGetsAVariableThatIsNotUTF8"] }
+
+[left]

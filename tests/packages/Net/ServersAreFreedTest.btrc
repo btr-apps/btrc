@@ -1,0 +1,98 @@
+//! What a route's function keeps of its clients doesn't hold on to the server after it has stopped.
+
+import Library.Core.Concurrency.{AtomicSlot, BlockingQueue, Task};
+import Library.Core.Time.Duration;
+import Library.Net.{Broadcast, HTTP, HTTPAnswer, HTTPClient, HTTPRoutes, HTTPServer, SocketAddr, WebSocket};
+import Library.Testing.{Expect, Test};
+
+/// How long one step may take. The computer can be busy with other tests.
+const i64 LIMIT_NANOS = 60 * NANOS_PER_SECOND;
+
+/// Something that a route uses, which says when it's freed.
+class Used {
+	const string name;
+	private const BlockingQueue<string> freed;
+
+	Used(string name, BlockingQueue<string> freed) {
+		self.name = name;
+		self.freed = freed;
+	}
+
+	@send ~Used() {
+		try {
+			self.freed.push(self.name);
+		} catch (IError ignored) {}
+	}
+}
+
+/// Stops a server while a web socket is in a room that its route has.
+void stopWithAFullRoom(BlockingQueue<string> freed) {
+	Broadcast room = Broadcast();
+	Used used = Used("the room's", freed);
+	HTTPRoutes routes = HTTPRoutes();
+	routes.webSocket("/chat", (request, socket) => {
+		room.add(socket);
+		socket.send(used.name);
+		return WebSocketListener((message) => {
+			room.send(message.text);
+		});
+	});
+	HTTPServer server = HTTPServer.start(SocketAddr.parse("127.0.0.1:0"), routes);
+	BlockingQueue<string> heard = BlockingQueue<string>();
+	HTTPClient client = HTTPClient();
+	client.webSocket(f"ws://{server.address}/chat", (socket) => WebSocketListener((message) => {
+		heard.push(message.text);
+	}));
+	Expect.equal(heard.popWithin(LIMIT_NANOS), used.name);
+	server.stop(0);
+	client.stop();
+	Expect.equal(room.length, 1);
+}
+
+/// Stops a server while its route still has the answer that a client waits for.
+void stopBeforeTheAnswer(BlockingQueue<string> freed) {
+	AtomicSlot<HTTPAnswer> kept = AtomicSlot<HTTPAnswer>();
+	BlockingQueue<string> asked = BlockingQueue<string>();
+	Used used = Used("the answer's", freed);
+	HTTPRoutes routes = HTTPRoutes();
+	routes.later(HTTPMethod.Get, "/report", (request, answer) => {
+		kept.tryPut(answer);
+		asked.push(used.name);
+	});
+	HTTPServer server = HTTPServer.start(SocketAddr.parse("127.0.0.1:0"), routes);
+	string url = f"http://{server.address}/report";
+	VoidTask asking = spawn(() => {
+		try {
+			HTTPClient().get(url);
+		} catch (IError ended) {}
+	});
+	Expect.equal(asked.popWithin(LIMIT_NANOS), used.name);
+	server.stop(0);
+	asking.join();
+	Expect.isFalse(kept.isEmpty);
+}
+
+@test void aRoomThatStillHasAClientDoesNotKeepTheServer() {
+	Test.needs(TestNeed.Sockets);
+	BlockingQueue<string> freed = BlockingQueue<string>();
+	stopWithAFullRoom(freed);
+	Expect.equal(freed.popWithin(LIMIT_NANOS), "the room's");
+}
+
+@test void anAnswerThatNobodyGaveDoesNotKeepTheServer() {
+	Test.needs(TestNeed.Sockets);
+	BlockingQueue<string> freed = BlockingQueue<string>();
+	stopBeforeTheAnswer(freed);
+	Expect.equal(freed.popWithin(LIMIT_NANOS), "the answer's");
+}
+
+@test(timeoutMs = 60000) void aServerThatStopsAtOnceClosesItsSocket() {
+	Test.needs(TestNeed.Sockets);
+	for (i64 round = 0; round < 100; round += 1) {
+		HTTPServer server = HTTPServer.start(SocketAddr.parse("127.0.0.1:0"), HTTPRoutes());
+		server.stop(0);
+		// Nobody else may listen there as long as the socket is open.
+		HTTPServer next = HTTPServer.start(server.address, HTTPRoutes());
+		next.stop(0);
+	}
+}

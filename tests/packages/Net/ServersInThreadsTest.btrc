@@ -1,0 +1,179 @@
+//! A server in a field of an object, as most programs have it, whose clients are taken on other threads.
+
+import Library.Core.Bytes.ByteStream;
+import Library.Core.Concurrency.Task;
+import Library.Core.Text.UTF8;
+import Library.Crypto.X509Identity;
+import Library.Net.{HTTP, HTTPClient, HTTPRoutes, HTTPServer, SocketAddr, TCP, TLS, TLSConfig, TLSServer, UnixSocket};
+import Library.Testing.{Expect, Test};
+
+/// How long one step may take. The computer can be busy with other tests.
+const i32 LIMIT_MS = 60000;
+const i64 WORD_BYTES = 5;
+
+/// A certificate for "localhost" that signs itself, made for these tests alone.
+string certificate() {
+	return "-----BEGIN CERTIFICATE-----\n" + "MIIBlDCCATugAwIBAgIUQhYZMB376aFVnkxsRsUDw7DAf5AwCgYIKoZIzj0EAwIw\n" + "FDESMBAGA1UEAwwJbG9jYWxob3N0MCAXDTI2MTIyNjIyNDUyN1oYDzIxMjYxMjAy\n" + "MjI0NTI3WjAUMRIwEAYDVQQDDAlsb2NhbGhvc3QwWTATBgcqhkjOPQIBBggqhkjO\n" + "PQMBBwNCAASLPyvhqfFI/ZrMG8i3Bp9y1jql0IXYuXF1jEZt1+T2OVdDOGEoJjgZ\n" + "xBiI3lIjFPnXawYO8iGHw4FkrPTJccW1o2kwZzAdBgNVHQ4EFgQUJz6mRU3IvmCp\n" + "o+1v7d2bqK/rE4YwHwYDVR0jBBgwFoAUJz6mRU3IvmCpo+1v7d2bqK/rE4YwDwYD\n" + "VR0TAQH/BAUwAwEB/zAUBgNVHREEDTALgglsb2NhbGhvc3QwCgYIKoZIzj0EAwID\n" + "RwAwRAIgfDf8J5WA6QGIjHY/Q+bCxAlD7YbMY3YTt15YyCN9REwCIGU8J7QEUWtb\n" + "B+t+brFfGyjlA2vwHsdosykero+nW9iW\n" + "-----END CERTIFICATE-----\n";
+}
+
+/// Its private key.
+string key() {
+	return "-----BEGIN PRIVATE KEY-----\n" + "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgV1EvsHVHvKbSfU9x\n" + "/FvuFwRWJ6EgpaqvzkbVlZmoGY2hRANCAASLPyvhqfFI/ZrMG8i3Bp9y1jql0IXY\n" + "uXF1jEZt1+T2OVdDOGEoJjgZxBiI3lIjFPnXawYO8iGHw4FkrPTJccW1\n" + "-----END PRIVATE KEY-----\n";
+}
+
+/// Has a TLS server for as long as it lives.
+class SecureHolder {
+	const TLSServer server;
+
+	SecureHolder() {
+		self.server = TLSServer.bind(SocketAddr.parse("127.0.0.1:0"), TLSServerConfig(X509Identity.fromPEM(certificate(), key().toBytes())));
+	}
+
+	@send ~SecureHolder() {
+		self.server.close();
+	}
+
+	/// The word that the next client says.
+	@send string hearNext() {
+		TLSStream? client = self.server.acceptAndHandshake();
+		if (client == null) {
+			return "stopped";
+		}
+		try {
+			return wordFrom(client);
+		} finally {
+			client.close();
+		}
+	}
+
+	/// The same, with the handshake as a step of its own.
+	@send string hearNextInSteps() {
+		TLSPendingConnection? pending = self.server.accept(LIMIT_MS);
+		if (pending == null) {
+			return "nobody came";
+		}
+		try {
+			TLSStream client = pending.handshake();
+			try {
+				return wordFrom(client);
+			} finally {
+				client.close();
+			}
+		} finally {
+			pending.close();
+		}
+	}
+
+	/// Closes the next client's connection. Returns whether one came.
+	@send bool refuseNext() {
+		TLSPendingConnection? pending = self.server.accept(LIMIT_MS);
+		if (pending == null) {
+			return false;
+		}
+		pending.close();
+		return true;
+	}
+}
+
+/// The same for listeners without TLS.
+class PlainHolder {
+	const TCPListener tcp;
+	const UnixListener unix;
+
+	PlainHolder(string path) {
+		self.tcp = TCPListener.bind(SocketAddr.parse("127.0.0.1:0"));
+		self.unix = UnixListener.bind(path);
+	}
+
+	@send ~PlainHolder() {
+		self.tcp.close();
+		self.unix.close();
+	}
+}
+
+/// A web server that starts with the object.
+class WebHolder {
+	const HTTPServer server;
+
+	WebHolder() {
+		HTTPRoutes routes = HTTPRoutes();
+		routes.get("/health", (request) => HTTPResponse.withText(200, "well"));
+		self.server = HTTPServer.start(SocketAddr.parse("127.0.0.1:0"), routes);
+	}
+
+	@send string address() {
+		return self.server.address.toString();
+	}
+}
+
+string wordFrom(ByteStream client) {
+	return UTF8.decodeLossy(client.readExact(WORD_BYTES));
+}
+
+/// Connects to `server` and says `word`.
+void tell(TLSServer server, string word) {
+	TLSStream client = TLSStream.connect(server.localAddr(), TLSConfig.withPinnedRootPEM("localhost", certificate()));
+	try {
+		client.writeAll(word.toBytes());
+	} finally {
+		client.close();
+	}
+}
+
+@test void aTLSServerInAFieldTakesItsClientsOnOtherThreads() {
+	Test.needs(TestNeed.Sockets);
+	SecureHolder holder = SecureHolder();
+	Task<string> first = spawn(() => holder.hearNext());
+	tell(holder.server, "hello");
+	Expect.equal(first.join(), "hello");
+	Task<string> second = spawn(() => holder.hearNextInSteps());
+	tell(holder.server, "again");
+	Expect.equal(second.join(), "again");
+	VoidTask last = spawn(() => {
+		holder.server.acceptAndHandshake()?.close();
+	});
+	holder.server.stop();
+	last.join();
+}
+
+/// A server that refuses a client doesn't have to shake hands with it first.
+@test void aConnectionIsClosedBeforeItsHandshake() {
+	Test.needs(TestNeed.Sockets);
+	SecureHolder holder = SecureHolder();
+	Task<bool> refusing = spawn(() => holder.refuseNext());
+	TCPStream client = TCPStream.connect(holder.server.localAddr());
+	try {
+		client.setReadTimeout(LIMIT_MS);
+		Expect.equal(client.read(MemoryRange.allocate<u8>(1)), 0);
+	} finally {
+		client.close();
+	}
+	Expect.isTrue(refusing.join());
+}
+
+@test void listenersInFieldsTakeTheirClientsOnOtherThreads() {
+	Test.needs(TestNeed.Sockets);
+	PlainHolder holder = PlainHolder("holder.socket");
+	VoidTask tcp = spawn(() => {
+		holder.tcp.accept()?.close();
+	});
+	VoidTask unix = spawn(() => {
+		holder.unix.accept()?.close();
+	});
+	holder.tcp.stop();
+	holder.unix.stop();
+	tcp.join();
+	unix.join();
+}
+
+@test void aWebServerInAFieldIsStoppedByAnotherThread() {
+	Test.needs(TestNeed.Sockets);
+	WebHolder holder = WebHolder();
+	VoidTask waiting = spawn(() => holder.server.wait());
+	Task<string> address = spawn(() => holder.address());
+	HTTPClient client = HTTPClient();
+	Expect.equal(client.get("http://" + address.join() + "/health").bodyText(), "well");
+	VoidTask stopping = spawn(() => holder.server.stop(LIMIT_MS));
+	stopping.join();
+	waiting.join();
+}

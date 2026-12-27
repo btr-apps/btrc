@@ -1,0 +1,541 @@
+//! Rows: the declarations that the reader finds, as the binder gets them. The names in the text are those of the dataclasses
+//! `RawUnit`, `RawFunc` and so on in conventions.py. What is there as those have it by default is left out.
+
+import Library.Core.Data.JSON;
+
+/// Writes one declaration as an object that says of which kind it is.
+class RowWriter {
+	private const StringBuilder all = StringBuilder();
+
+	void open(string kind) {
+		self.all.append("{\"is\":\"");
+		self.all.append(kind);
+		self.all.appendByte('"');
+	}
+
+	void close() {
+		self.all.appendByte('}');
+	}
+
+	private void key(string name) {
+		self.all.append(",\"");
+		self.all.append(name);
+		self.all.append("\":");
+	}
+
+	void always(string name, string value) {
+		self.key(name);
+		appendQuoted(self.all, value);
+	}
+
+	void text(string name, string value) {
+		if (!value.isEmpty) {
+			self.always(name, value);
+		}
+	}
+
+	void flag(string name, bool value) {
+		if (value) {
+			self.key(name);
+			self.all.append("true");
+		}
+	}
+
+	void maybe(string name, bool? value) {
+		if (value != null) {
+			self.key(name);
+			self.all.append(value ? "true" : "false");
+		}
+	}
+
+	void number(string name, i64? value) {
+		if (value != null) {
+			self.key(name);
+			self.all.appendNumber(value);
+		}
+	}
+
+	void numbers(string name, Vector<i64> values) {
+		if (!values.isEmpty) {
+			self.key(name);
+			for (i64 i = 0; i < values.length; i += 1) {
+				self.all.appendByte(i == 0 ? '[' : ',');
+				self.all.appendNumber(values[i]);
+			}
+			self.all.appendByte(']');
+		}
+	}
+
+	void type(string name, TypeName? value) {
+		if (value != null) {
+			self.key(name);
+			value.write(self);
+		}
+	}
+
+	void function(string name, CFunction? value) {
+		if (value != null) {
+			self.key(name);
+			value.write(self);
+		}
+	}
+
+	void fields(string name, Vector<Parameter> values) {
+		if (!values.isEmpty) {
+			self.key(name);
+			for (i64 i = 0; i < values.length; i += 1) {
+				self.all.appendByte(i == 0 ? '[' : ',');
+				values[i].write(self);
+			}
+			self.all.appendByte(']');
+		}
+	}
+
+	/// The names of an enum, each with its value.
+	void variants(string name, Vector<Variant> values) {
+		if (!values.isEmpty) {
+			self.key(name);
+			for (i64 i = 0; i < values.length; i += 1) {
+				self.all.append(i == 0 ? "[[" : ",[");
+				appendQuoted(self.all, values[i].name);
+				self.all.appendByte(',');
+				self.all.append(values[i].value);
+				self.all.appendByte(']');
+			}
+			self.all.appendByte(']');
+		}
+	}
+
+	void texts(Vector<string> values) {
+		for (i64 i = 0; i < values.length; i += 1) {
+			self.all.appendByte(i == 0 ? '[' : ',');
+			appendQuoted(self.all, values[i]);
+		}
+		self.all.appendByte(']');
+	}
+
+	/// A line of the answer: a name, a tab, and its declaration.
+	void begin(string name) {
+		self.all.append(name);
+		self.all.appendByte('\t');
+	}
+
+	void end() {
+		self.all.appendByte('\n');
+	}
+
+	string toString() {
+		return self.all.toString();
+	}
+}
+
+void appendQuoted(StringBuilder all, string text) {
+	for (i64 at = 0; at < text.length; at += 1) {
+		u8 letter = text.byteAt(at);
+		if (letter < ' ' || letter == '"' || letter == '\\') {
+			all.append(JSON.stringify(JSONValue.Text(text)));
+			return;
+		}
+	}
+	all.appendByte('"');
+	all.append(text);
+	all.appendByte('"');
+}
+
+/// Starts the tag that a struct or an enum without one gets.
+const string ANONYMOUS = "__anon_";
+
+/// A type as the header writes it.
+class TypeName {
+	string raw = "";
+	string base = "";
+	i64 pointers = 0;
+	bool isConst = false;
+	bool? nullable = null;
+	/// The length of an array, or 0 if only the C compiler knows it.
+	i64? arrayLength = null;
+	CFunction? function = null;
+	string direction = "";
+	string count = "";
+	string owner = "";
+	bool isInNonNull = false;
+	bool isInBytes = false;
+	bool? innerNull = null;
+	/// `struct`, `union` or `enum` for the name of one.
+	string tag = "";
+	bool isTopConst = false;
+	bool isMiddleConst = false;
+	/// The length of each dimension of an array.
+	Vector<i64> dimensions = [];
+	/// A promise of WebIDL, and the type of the elements of a sequence. The types of C are neither.
+	bool isPromise = false;
+	string element = "";
+
+	TypeName(string raw, string base) {
+		self.raw = raw;
+		self.base = base;
+	}
+
+	TypeName copy() {
+		TypeName made = TypeName(self.raw, self.base);
+		made.pointers = self.pointers;
+		made.isConst = self.isConst;
+		made.nullable = self.nullable;
+		made.arrayLength = self.arrayLength;
+		made.function = self.function;
+		made.direction = self.direction;
+		made.count = self.count;
+		made.owner = self.owner;
+		made.isInNonNull = self.isInNonNull;
+		made.isInBytes = self.isInBytes;
+		made.innerNull = self.innerNull;
+		made.tag = self.tag;
+		made.isTopConst = self.isTopConst;
+		made.isMiddleConst = self.isMiddleConst;
+		made.dimensions = self.dimensions;
+		made.isPromise = self.isPromise;
+		made.element = self.element;
+		return made;
+	}
+
+	/// Whether it can be null: the header says so, or it says nothing about it.
+	bool canBeNull { get => self.nullable == null ? !self.isInNonNull : self.nullable == true; }
+
+	/// The type as C writes it, with the word of its tag, before which `const` goes.
+	string inC(string word) {
+		return withTag(self.raw, self.tag, word);
+	}
+
+	/// The type of a parameter or a result as the header has it. `raw` leaves out the `const` of a value, whose type can be an array.
+	string declared(string word) {
+		bool isValue = self.isConst && self.pointers == 0 && self.dimensions.isEmpty;
+		return withTag(isValue ? f"{word} {self.raw}" : self.raw, self.tag, word);
+	}
+
+	/// The type with what an earlier declaration of the same thing says of ownership and null: a later one needn't repeat it.
+	TypeName after(TypeName before) {
+		TypeName made = self.copy();
+		made.owner = self.owner == "" ? before.owner : self.owner;
+		made.nullable = self.nullable == null ? before.nullable : self.nullable;
+		made.innerNull = self.innerNull == null ? before.innerNull : self.innerNull;
+		made.isInNonNull = self.isInNonNull || before.isInNonNull;
+		return made;
+	}
+
+	void write(RowWriter row) {
+		row.open("RawTypeRef");
+		row.always("raw", self.raw);
+		row.always("base", self.base);
+		row.number("pointers", self.pointers == 0 ? null : self.pointers);
+		row.flag("is_const", self.isConst);
+		row.maybe("nullable", self.nullable);
+		row.number("array_len", self.arrayLength);
+		row.function("fn_ptr", self.function);
+		row.text("sal_dir", self.direction);
+		row.text("sal_count", self.count);
+		row.text("ownership_attr", self.owner);
+		row.flag("in_nonnull_region", self.isInNonNull);
+		row.flag("sal_bytes", self.isInBytes);
+		row.maybe("inner_null", self.innerNull);
+		row.text("c_tag", self.tag);
+		row.flag("top_const", self.isTopConst);
+		row.flag("mid_const", self.isMiddleConst);
+		row.numbers("dims", self.dimensions);
+		row.close();
+	}
+}
+
+string withTag(string raw, string tag, string word) {
+	if (tag.isEmpty) {
+		return raw;
+	}
+	bool isConst = !word.isEmpty && raw.startsWith(word + " ");
+	return isConst ? f"{word} {tag} {raw.sliceFrom(word.length + 1)}" : f"{tag} {raw}";
+}
+
+/// A parameter of a function, or a field of a struct.
+class Parameter {
+	const string name;
+	const TypeName type;
+	/// The width of a bit field, or -1 if only the C compiler knows it.
+	const i64? bits;
+	/// Whether a caller of WebIDL can leave it out.
+	const bool isOptional;
+
+	Parameter(string name, TypeName type, i64? bits = null, bool isOptional = false) {
+		self.name = name;
+		self.type = type;
+		self.bits = bits;
+		self.isOptional = isOptional;
+	}
+
+	void write(RowWriter row) {
+		row.open("RawParam");
+		row.always("name", self.name);
+		row.type("type", self.type);
+		row.number("bits", self.bits);
+		row.close();
+	}
+}
+
+/// A function of C, or a method of Objective-C.
+class CFunction {
+	string name;
+	TypeName result;
+	Vector<Parameter> parameters;
+	bool isVariadic;
+	/// `c_fn`, `objc_msg`, `jvm_fn` or `idl_fn`.
+	string kind = "c_fn";
+	string owner = "";
+	bool isStatic = false;
+	string availability = "";
+	string? header = null;
+	string? path = null;
+	Vector<i64> neverNull = [];
+	/// Its name in the library, where a macro gives it another one.
+	string symbol = "";
+	/// `instancetype`: its result is of the class that gets the message.
+	bool returnsOwn = false;
+	bool consumesSelf = false;
+	/// What a class file says of a method's types, or the place of a COM method.
+	string signature = "";
+	string thread = "";
+	/// Where an object has it, as `@externMethodFn` says it.
+	Map<string, string> method = {};
+
+	CFunction(string name, TypeName result, Vector<Parameter> parameters, bool isVariadic) {
+		self.name = name;
+		self.result = result;
+		self.parameters = parameters;
+		self.isVariadic = isVariadic;
+	}
+
+	CFunction copy() {
+		CFunction made = CFunction(self.name, self.result, self.parameters, self.isVariadic);
+		made.kind = self.kind;
+		made.owner = self.owner;
+		made.isStatic = self.isStatic;
+		made.availability = self.availability;
+		made.header = self.header;
+		made.path = self.path;
+		made.neverNull = self.neverNull;
+		made.symbol = self.symbol;
+		made.returnsOwn = self.returnsOwn;
+		made.consumesSelf = self.consumesSelf;
+		made.signature = self.signature;
+		made.thread = self.thread;
+		made.method = self.method;
+		return made;
+	}
+
+	bool isMessage { get => self.kind == "objc_msg"; }
+
+	/// The function with what each of its declarations says of ownership and null.
+	CFunction after(CFunction? before) {
+		if (before == null || before.parameters.length != self.parameters.length) {
+			return self;
+		}
+		CFunction made = self.copy();
+		made.result = self.result.after(before.result);
+		made.availability = self.availability == "" ? before.availability : self.availability;
+		Vector<Parameter> parameters = [];
+		for (i64 i = 0; i < self.parameters.length; i += 1) {
+			Parameter each = self.parameters[i];
+			parameters.push(Parameter(each.name, each.type.after(before.parameters[i].type), each.bits));
+		}
+		made.parameters = parameters;
+		Vector<i64> neverNull = before.neverNull.clone();
+		for each in self.neverNull {
+			if (!neverNull.contains(each)) {
+				neverNull.push(each);
+			}
+		}
+		neverNull.sort();
+		made.neverNull = neverNull;
+		return made;
+	}
+
+	void write(RowWriter row) {
+		row.open("RawFunc");
+		row.always("name", self.name);
+		row.type("result", self.result);
+		row.fields("params", self.parameters);
+		row.flag("variadic", self.isVariadic);
+		row.text("kind", self.isMessage ? self.kind : "");
+		row.text("owner", self.owner);
+		row.flag("is_static", self.isStatic);
+		row.text("availability", self.availability);
+		row.text("header", self.header || "");
+		row.text("header_path", self.path || "");
+		row.numbers("never_null", self.neverNull);
+		row.text("symbol", self.symbol);
+		row.flag("returns_own", self.returnsOwn);
+		row.flag("consumes_self", self.consumesSelf);
+		row.close();
+	}
+}
+
+/// A macro, a value of an enum, or a variable.
+class Constant {
+	string name;
+	string value = "";
+	string type = "";
+	string? header = null;
+	string? path = null;
+	bool? nullable = null;
+	bool isMacro = false;
+	string tag = "";
+	bool isInNonNull = false;
+	bool isVariable = false;
+	string availability = "";
+
+	Constant(string name, string? header, string? path) {
+		self.name = name;
+		self.header = header;
+		self.path = path;
+	}
+
+	/// The same value under the name of a macro.
+	Constant named(string name, string? header, string? path) {
+		Constant made = Constant(name, header, path);
+		made.value = self.value;
+		made.type = self.type;
+		made.nullable = self.nullable;
+		made.isMacro = self.isMacro;
+		made.tag = self.tag;
+		made.isInNonNull = self.isInNonNull;
+		made.isVariable = self.isVariable;
+		made.availability = self.availability;
+		return made;
+	}
+
+	void write(RowWriter row) {
+		row.open("RawConst");
+		row.always("name", self.name);
+		row.always("value", self.value);
+		row.text("type_hint", self.type);
+		row.text("header", self.header || "");
+		row.maybe("nullable", self.nullable);
+		row.flag("is_macro", self.isMacro);
+		row.text("c_tag", self.tag);
+		row.flag("in_nonnull", self.isInNonNull);
+		row.text("header_path", self.path || "");
+		row.flag("is_variable", self.isVariable);
+		row.text("availability", self.availability);
+		row.close();
+	}
+}
+
+/// A name of an enum, and its value in digits.
+struct Variant {
+	const string name;
+	const string value;
+
+	Variant(string name, string value) {
+		self.name = name;
+		self.value = value;
+	}
+}
+
+/// What a type is: another name of one, a type of functions, a struct, a union, a union that stands for a pointer, or an enum.
+/// A contract is a class or an interface of Java or of the web.
+enum CTypeKind { Alias, Signature, Struct, Union, PointerUnion, Enum, Contract }
+
+class CType {
+	string name;
+	CTypeKind kind;
+	TypeName? target = null;
+	Vector<Parameter> fields = [];
+	Vector<Variant> variants = [];
+	/// The type that an enum is declared with.
+	string underlying = "";
+	/// Whether a value of an enum isn't known.
+	bool hasFailed = false;
+	string? header;
+	string tag = "";
+	i64 pack = 0;
+	/// Whether a class of Java or of the Windows Runtime can be closed.
+	bool isCloseable = false;
+
+	CType(string name, CTypeKind kind, string? header) {
+		self.name = name;
+		self.kind = kind;
+		self.header = header;
+	}
+
+	/// Whether it is a struct or a union.
+	bool isStruct { get => self.kind == CTypeKind.Struct || self.kind == CTypeKind.Union || self.kind == CTypeKind.PointerUnion; }
+
+	/// Whether it has fields, and each one is a pointer, but none a function.
+	bool hasOnlyPointers {
+		get {
+			for field in self.fields {
+				if (field.type.pointers == 0 || field.type.function != null) {
+					return false;
+				}
+			}
+			return !self.fields.isEmpty;
+		}
+	}
+
+	CType named(string name) {
+		CType made = CType(name, self.kind, self.header);
+		made.target = self.target;
+		made.fields = self.fields;
+		made.variants = self.variants;
+		made.underlying = self.underlying;
+		made.hasFailed = self.hasFailed;
+		made.tag = self.tag;
+		made.pack = self.pack;
+		made.isCloseable = self.isCloseable;
+		return made;
+	}
+
+	private string kindName() {
+		switch (self.kind) {
+			case CTypeKind.Alias:
+				return "type_alias";
+			case CTypeKind.Signature:
+				return "callable_sig";
+			case CTypeKind.Struct:
+				return "aggregate";
+			case CTypeKind.Union:
+				return "union_agg";
+			case CTypeKind.PointerUnion:
+				return "ptr_union";
+			case CTypeKind.Enum:
+				return "choice_set";
+			case CTypeKind.Contract:
+				return "contract";
+		}
+	}
+
+	void write(RowWriter row) {
+		row.open("RawType");
+		row.always("name", self.name);
+		row.always("kind", self.kindName());
+		row.type("target", self.target);
+		row.fields("fields", self.fields);
+		row.variants("variants", self.variants);
+		row.text("underlying", self.underlying);
+		row.flag("eval_failed", self.hasFailed);
+		row.text("header", self.header || "");
+		row.text("c_tag", self.tag);
+		row.number("pack", self.pack == 0 ? null : self.pack);
+		row.close();
+	}
+}
+
+/// Every declaration that was found, by its name.
+class Declarations {
+	Map<string, CFunction> functions = Map<string, CFunction>();
+	Map<string, CType> types = Map<string, CType>();
+	Map<string, CType> tags = Map<string, CType>();
+	Map<string, Constant> constants = Map<string, Constant>();
+	/// The macros whose value only the C compiler knows.
+	Map<string, Constant> sized = Map<string, Constant>();
+	/// A class's protocols, and its superclass at the end.
+	Map<string, Vector<string>> parents = Map<string, Vector<string>>();
+	/// The tokens of each name's declaration, `struct x` for a tag, if they are asked for.
+	Map<string, Vector<i64>>? statements = null;
+}

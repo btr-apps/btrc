@@ -17,6 +17,15 @@ class PlatformPoller {
 		return 0;
 	}
 
+	/// Only Windows has answers to read.
+	@send i64 answered(i64 place, bool wantsRead) {
+		return 0;
+	}
+
+	@send bool endQuestion(i64 place) {
+		return false;
+	}
+
 	@noThrow @send void remove(i64 handle, u32 place) {}
 
 	@send void wake() {}

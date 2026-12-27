@@ -3,8 +3,7 @@
 import Library.Geometry.Point;
 import Library.Image.Color;
 import Library.Interop.Windows.WideString;
-import Library.System.Process;
-import Library.UI.Backends.{Win32Capture, Win32Constants, Win32Drawing, Win32Look, Win32Palette, Win32Program, Win32Text, Win32Window};
+import Library.UI.Backends.{Win32AppIcon, Win32Capture, Win32Constants, Win32Drawing, Win32Palette, Win32Program, Win32Text, Win32Window};
 import Library.UI.IconCatalog;
 import Library.UI.Win32.{RawShell, RawWin32};
 import Library.UI.Services.UIServices;
@@ -15,7 +14,6 @@ const u32 NIM_DELETE = 2;
 const u32 NIF_MESSAGE = 0x01;
 const u32 NIF_ICON = 0x02;
 const u32 NIF_TIP = 0x04;
-const i32 SM_CXSMICON = 49;
 /// Where the library of the shell has the picture of a program.
 const u32 PROGRAM_PICTURE = 2;
 const i64 TIP_UNITS = 127;
@@ -142,7 +140,7 @@ class Win32Tray implements ITrayPeer {
 Win32Icon? trayIconOf(Win32Program program, string name, f64 scale) {
 	IconKind kind = kindOfSymbol(name);
 	if (kind == IconKind.None) {
-		return iconIn(utf8ToWideNullTerminated(Process.executablePath()), 0) || iconIn(utf8ToWideNullTerminated("shell32.dll"), PROGRAM_PICTURE);
+		return appIconOf(SM_CXSMICON, u32(PIXELS_AN_INCH * scale)) || iconIn(utf8ToWideNullTerminated("shell32.dll"), PROGRAM_PICTURE);
 	}
 	i32 side = GetSystemMetricsForDpi(SM_CXSMICON, u32(PIXELS_AN_INCH * scale));
 	// Drawn white on black, so how light a pixel is says how much of the sign covers it.
@@ -152,7 +150,7 @@ Win32Icon? trayIconOf(Win32Program program, string name, f64 scale) {
 		Win32ControlCanvas canvas = Win32ControlCanvas(program.drawing);
 		Win32Painter painter = canvas.begin(sheet.context.rawAddress(), side, side, 1.0);
 		painter.clear(Color(0, 0, 0, 255));
-		painter.text(SetText(program.fonts, symbolOf(kind), program.fonts.symbolsOf(f64(side))), Point(0.0, 0.0), Color(255, 255, 255, 255));
+		painter.text(SetText(program.fonts, program.fonts.iconSign(kind), program.fonts.symbolsOf(f64(side))), Point(0.0, 0.0), Color(255, 255, 255, 255));
 		canvas.end();
 		sheet.coverWith(program.choices.isTaskbarLight ? Color(0, 0, 0, 255) : Color(255, 255, 255, 255));
 		ICONINFO parts = ICONINFO();
@@ -167,7 +165,7 @@ Win32Icon? trayIconOf(Win32Program program, string name, f64 scale) {
 }
 
 IconKind kindOfSymbol(string name) {
-	for (i64 i = 1; i <= i64(IconKind.Inspector); i += 1) {
+	for (i64 i = 1; i <= i64(LAST_ICON); i += 1) {
 		IconKind kind = IconKind(u8(i));
 		if (iconNames(kind).sfSymbol == name) {
 			return kind;

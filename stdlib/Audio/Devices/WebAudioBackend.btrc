@@ -1,0 +1,82 @@
+//! WebAudioBackend: sound in a page of a browser, through Web Audio.
+//!
+//! A browser gives sound to the page's own thread alone, and what it calls for each block has to be a script on its audio thread. Which of
+//! two ways a program gets depends on the processor that it's built for:
+//!
+//! - A program with threads (`wasm32_threads`) runs beside the page. The browser's audio thread calls the program itself for each block of
+//!   128 frames, in the memory that all its threads share. Nothing waits in between, and a busy page or a busy program makes no gap.
+//! - A program with one thread (`wasm32`) runs on the page's thread, as every app with a window does. It makes its blocks there, and a
+//!   queue on the browser's audio thread has the next ones, so a page that is busy for longer than the queue lasts has a gap.
+//!
+//! In both, the sound waits until a person has clicked or pressed a key in the page, because a browser lets it play only then.
+
+import Library.Audio.Devices.{AudioDevice, AudioSystemEvents, DeviceBackend, WebAudioStream, WebSound};
+import Library.Core.Concurrency.{Atomic, ThreadBound};
+import Library.Interop.Web.PageThread;
+
+/// Any thread can have it. Everything of the browser's happens on the page's thread, which the others wait for.
+class WebAudioBackend implements IAudioDeviceBackend, IAudioSystemEvents, IMicrophoneAccess {
+	public const AudioBackendKind kind = AudioBackendKind.WebAudio;
+	private const AudioSystemNews news;
+	private const WebAccess access;
+	private const ThreadBound<WebSound> sound;
+	/// Whether this page can have sound.
+	private const Atomic<bool> isThere = Atomic<bool>(false);
+
+	public WebAudioBackend() {
+		AudioSystemNews news = AudioSystemNews();
+		WebAccess access = WebAccess();
+		self.news = news;
+		self.access = access;
+		BoundPlace<WebSound> place = BoundPlace<WebSound>();
+		self.sound = ThreadBound<WebSound>(PageThread(), () => WebSound(news, access, place), place);
+	}
+
+	public string name { get => "Web Audio"; }
+
+	public Vector<AudioDevice> devices() {
+		return self.sound.ask<Vector<AudioDevice>>((sound) => sound.value.devices());
+	}
+
+	public i64 deviceVersion() {
+		if (!self.isThere.get()) {
+			self.isThere.set(self.sound.ask<bool>((sound) => {
+				sound.value.require();
+				return true;
+			}));
+		}
+		return self.news.changeCount;
+	}
+
+	public void listen(@send Function<void(AudioSystemEvent)> told) {
+		self.news.listen(told);
+	}
+
+	public bool isListening { get => true; }
+
+	/// The browser brings a microphone to the rate and the clock of the context, so there is only this way.
+	public bool runsTogether(DeviceRequest request) {
+		return true;
+	}
+
+	public DeviceStream open(DeviceRequest request) {
+		if (request.exclusive) {
+			throw AudioUnsupportedError("a browser shares every audio device with other programs");
+		}
+		AudioDevice? output = request.output;
+		AudioDevice? input = request.input;
+		WebRequest wanted = WebRequest(output == null ? null : output.id, output == null ? 0 : output.outputs.count, input == null ? null : input.id, input == null ? "" : input.name, input == null ? 0 : input.inputs.count, request.sampleRate, request.bufferFrames, request.purpose);
+		WebLink link = WebLink();
+		return WebAudioStream(self.sound, link, self.sound.ask<WebOpened>((sound) => sound.value.open(wanted, link)));
+	}
+
+	public MicrophoneAccess microphoneAccess { get => self.access.get(); }
+
+	/// The browser asks when a page wants a microphone, so this opens one and lets it go. From then on the devices have names.
+	public void askForMicrophone(@realtime @send Function<void(MicrophoneAccess)> answered) {
+		self.sound.ask<bool>((sound) => {
+			sound.value.askForMicrophone(answered);
+			return true;
+		});
+	}
+}

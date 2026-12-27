@@ -1,17 +1,31 @@
-//! Moved from test_loop_ends.LoopEnds.
+//! Loops in code with `@realtime` or `@dsp` end: by a number that each round moves to a limit, or by `@proven("why")`.
 
 import Library.Testing.Test;
 
 @realtime i64 counts(i64 limit) {
 	i64 sum = 0;
-	for (i64 i = 0; i < limit; i += 1) { sum += i; }
-	for (i64 i = limit; i > 0; i -= 1) { sum += i; }
-	for (i32 i = 0; i <= 10; i += 4) { sum += 1; }
+	for (i64 i = 0; i < limit; i += 1) {
+		sum += i;
+	}
+	for (i64 i = limit; i > 0; i -= 1) {
+		sum += i;
+	}
+	for (i32 i = 0; i <= 10; i += 4) {
+		sum += 1;
+	}
 	i64 low = 0;
 	i64 high = limit;
 	while (low < high) {
-		if ((low & 1) == 0) { low += 1; continue; }
-		if (low > 5) { low += 2; } else { high -= 1; low += 1; }
+		if ((low & 1) == 0) {
+			low += 1;
+			continue;
+		}
+		if (low > 5) {
+			low += 2;
+		} else {
+			high -= 1;
+			low += 1;
+		}
 	}
 	return sum + low;
 }
@@ -22,7 +36,9 @@ import Library.Testing.Test;
 	i64 rounds = 0;
 	while (done < frames) {
 		i64 n = Math.min(frames - done, size);
-		if (n <= 0) { return -1; }
+		if (n <= 0) {
+			return -1;
+		}
 		done += n;
 		rounds += 1;
 	}
@@ -33,22 +49,31 @@ import Library.Testing.Test;
 @realtime i64 stepped(i64 frames, @range(min = 1) i64 step) {
 	i64 rounds = 0;
 	i64 at = 0;
-	do { at += step; rounds += 1; } while (at < frames);
+	do {
+		at += step;
+		rounds += 1;
+	} while (at < frames);
 	return rounds;
 }
 
 @realtime i64 bytes(u64 value) {
 	i64 count = 0;
-	for (u64 rest = value; rest != 0; rest >>= 8) { count += 1; }
+	for (u64 rest = value; rest != 0; rest >>= 8) {
+		count += 1;
+	}
 	return count;
 }
 
 @realtime i64 listed(Vector<i64> list) {
 	i64 sum = 0;
-	for each in list { sum += each; }
+	for each in list {
+		sum += each;
+	}
 	i64 at = 0;
 	while (at < list.length) {
-		while (at >= 0 && at < list.length && list[at] < 0) { at += 1; }
+		while (at >= 0 && at < list.length && list[at] < 0) {
+			at += 1;
+		}
 		at += 1;
 	}
 	return sum + at;
@@ -58,21 +83,53 @@ struct Meter {
 	public i64 sum = 0;
 	i64 count = 4;
 
-	@mut @realtime public void run() { for (i64 i = 0; i < self.count; i += 1) { self.sum += i; } }
+	@mut @realtime public void run() {
+		for (i64 i = 0; i < self.count; i += 1) {
+			self.sum += i;
+		}
+	}
+
+	@mut @realtime public void add(i64 by = 1) {
+		self.sum += by;
+	}
+}
+
+/// The loop leaves out what its call of a method that changes the meter has a default for.
+@realtime i64 added(i64 rounds) {
+	Meter meter = Meter();
+	for (i64 i = 0; i < rounds; i += 1) {
+		meter.add();
+	}
+	return meter.sum;
 }
 
 @realtime i64 tries() {
 	i64 count = 0;
-	@proven("the third round leaves it") while (true) { count += 1; if (count == 3) { break; } }
-	@proven("the ninth round leaves it") for (i64 i = 0; true; i += 1) { if (i == 9) { break; } }
+	@proven("the third round leaves it") while (true) {
+		count += 1;
+		if (count == 3) {
+			break;
+		}
+	}
+	@proven("the ninth round leaves it") for (i64 i = 0; true; i += 1) {
+		if (i == 9) {
+			break;
+		}
+	}
 	return count;
 }
 
 // Code without the rule can wait for as long as it wants.
-i64 waits(i64 value) { i64 left = value; while (left != 0) { left -= 1; } return left; }
+i64 waits(i64 value) {
+	i64 left = value;
+	while (left != 0) {
+		left -= 1;
+	}
+	return left;
+}
 
 @test void aLoopWhoseNumberMovesToALimitEnds() {
-	Test.prints(["110", "4", "4", "3", "5", "6", "3", "0"]);
+	Test.prints(["110", "4", "4", "3", "5", "6", "7", "3", "0"]);
 	Console.print(counts(10));
 	Console.print(blocks(100, 32));
 	Console.print(stepped(10, 3));
@@ -81,6 +138,7 @@ i64 waits(i64 value) { i64 left = value; while (left != 0) { left -= 1; } return
 	var meter = Meter();
 	meter.run();
 	Console.print(meter.sum);
+	Console.print(added(7));
 	Console.print(tries());
 	Console.print(waits(3));
 }

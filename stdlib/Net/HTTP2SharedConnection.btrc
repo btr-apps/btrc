@@ -94,7 +94,6 @@ class HTTP2SharedConnection {
 		if (!self.isOpen()) {
 			self.returnOrders();
 		}
-		self.place.call();
 	}
 
 	/// Sends `request`, and waits for the head of the answer. A server that sends nothing of its body for `readTimeoutMs` has given up.
@@ -103,6 +102,7 @@ class HTTP2SharedConnection {
 		HTTP2Order order = HTTP2Order(HTTP2Sending(request));
 		HTTP2Answer answer = order.answer;
 		self.push(order);
+		self.place.callHere();
 		return self.awaitAnswer(call, answer, method, call.deadlineNs, readTimeoutMs);
 	}
 
@@ -113,6 +113,7 @@ class HTTP2SharedConnection {
 		HTTP2Order order = HTTP2Order(HTTP2Sending(request));
 		HTTP2Answer answer = order.answer;
 		self.push(order);
+		self.place.call();
 		return HTTP2BodySink(self, answer, call, method, length, readTimeoutMs);
 	}
 

@@ -4,6 +4,7 @@ import Library.Core.Concurrency.Atomic;
 import Library.Core.Error;
 import Library.Core.Math;
 import Library.Core.Memory.Memory;
+import Library.Core.Concurrency.LongSleep;
 import Library.Core.Concurrency.Thread;
 
 const i32 FREE = 0;
@@ -106,14 +107,15 @@ public class Mutex<T> {
 		return left;
 	}
 
-	/// A thread that had to wait can't know whether others still do, so it leaves the mutex marked as awaited.
+	/// A thread that had to wait can't know whether others still do, so it leaves the mutex marked as awaited. The one of a page can't
+	/// sleep, and goes round until another thread has unlocked the mutex.
 	@noThrow @blocking(threadWait) @send private i64 wait(i64 nanos) {
 		i64 left = nanos;
 		while (!self.change(FREE, AWAITED)) {
 			if (self.change(HELD, AWAITED) || Memory.atomicLoad(self.state, i32(MemoryOrder.Relaxed)) == AWAITED) {
 				i64 rest = Thread.wait(self.state, AWAITED, left > 0 ? left : I64_MAX);
-				Mutex.sleepUntilUnlocked<T>(rest >= 0);
-				left = left > 0 ? rest : left;
+				Mutex.sleepUntilUnlocked<T>(rest >= 0 || Thread.runBeside());
+				left = left > 0 && rest >= 0 ? rest : left;
 			}
 		}
 		return left;
@@ -222,15 +224,17 @@ public class CondVar {
 
 	/// Unlocks the guard's mutex, sleeps until a wake-up comes or `nanos` nanoseconds have passed, and locks the mutex
 	/// again. Returns how much of `nanos` is left when the mutex is locked, and 0 if the time ran out. A number of 0 or less
-	/// means that no time is left, so the wait ends at once. Without `nanos` there is no limit. A page without threads can't
-	/// wait: there it throws `ErrorKind.Unsupported`.
+	/// means that no time is left, so the wait ends at once. Without `nanos` there is no limit. Not everything
+	/// can wait in a page: see `Runtime.canWait`.
 	@blocking(threadWait) @send public i64 wait<T>(MutexGuard<T> guard, i64? nanos = null) {
 		guard.check();
 		Mutex<T> mutex = guard.mutex;
 		Memory.atomicFetchAdd(self.waiting, 1, i32(MemoryOrder.Relaxed));
 		i32 seen = Memory.atomicLoad(self.wakes, i32(MemoryOrder.Relaxed));
 		mutex.release();
-		i64 left = mutex.acquire(Thread.wait(self.wakes, seen, nanos || I64_MAX));
+		LongSleep sleep = LongSleep(nanos || I64_MAX);
+		while (sleep.goesOn(Thread.wait(self.wakes, seen, sleep.part()))) {}
+		i64 left = mutex.acquire(sleep.left);
 		Memory.atomicFetchAdd(self.waiting, -1, i32(MemoryOrder.Relaxed));
 		if (left < 0) {
 			throw Thread.cantWait("CondVar.wait");

@@ -20,7 +20,7 @@ import gpu_devices
 from gpu_devices import Longer
 from gpu_expected import no_gpu
 from test_gpu_math import GpuCase
-from test_stdlib_gpu_xplat import LANGUAGE, build, cross_target_sdkroot, find_vulkan_loader, make_gpu_app
+from test_stdlib_gpu_xplat import LANGUAGE, build, cross_target_sdkroot, find_vulkan_loader, gpu_app_store, make_gpu_app
 
 KERNELS = """
 /// Every thread is outside of the first four buffers, on both sides and by up to 4 billion elements.
@@ -247,7 +247,7 @@ class Refused(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             tmp = Path(folder)
             with cross_target_sdkroot("macos" if sys.platform == "darwin" else "linux", tmp):
-                made = build.build(make_gpu_app(tmp, "Refused", REFUSED_SRC), tmp / "store", jobs=4, language=LANGUAGE)
+                made = build.build(make_gpu_app(tmp, "Refused", REFUSED_SRC), gpu_app_store(), jobs=4, language=LANGUAGE)
             self.assertEqual(made.diagnostics, [])
             env = {**os.environ, "BTRC_GUI_BACKGROUND": "1"}
             if (loader := find_vulkan_loader()) is not None:

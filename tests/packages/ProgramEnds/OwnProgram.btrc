@@ -1,0 +1,54 @@
+//! OwnProgram: a second process of a test's own program, for what shows only when a program ends.
+
+import Library.System.{Env, Process};
+import Library.Testing.Expect;
+
+/// The variable that says to the second process which part of its test it is.
+const string PART = "BTRC_TEST_PART";
+
+/// Starts the program of these tests again with the one test that asks for it. There the test does what it's about in place of asking:
+///
+/// ```btrc
+/// @test void aRingIsInTheReport() {
+/// 	Test.needs(TestNeed.ChildProcesses);
+/// 	if (OwnProgram.part() != null) {
+/// 		makeARing();
+/// 		return;
+/// 	}
+/// 	OwnProgram.ends([], ["1 x Node.next -> Node"], 1);
+/// }
+/// ```
+public class OwnProgram {
+	/// The part of the test that this process is, or null in the one that the runner has started.
+	public static string? part() {
+		return Env.get(PART);
+	}
+
+	/// Runs one part of the calling test to its end, and the program with it. `report` is what the end does with objects that are left.
+	public static ProcessOutput run(string part = "whole", string report = "fail", SourceLocation at = @sourceLocation()) {
+		return Process.run(Process.executablePath(), ["--records", f"{at.module.split(".")[1]}.{at.function}"], {PART: part, "BTRC_REPORT": report}, timeoutMs = 60000);
+	}
+
+	/// The lines that the part itself has printed, without what the program says to a runner.
+	public static Vector<string> linesOf(ProcessOutput ended) {
+		return ended.stdout.split("\n").filter((line) => !line.isEmpty && !line.startsWith("\u{1e}"));
+	}
+
+	/// Checks what a part prints, what the program writes to its error output, without the spaces around each line, and its exit code.
+	public static void ends(Vector<string> printed, Vector<string> errors, i32 exitCode, string part = "whole", SourceLocation at = @sourceLocation()) {
+		ProcessOutput ended = OwnProgram.run(part, at = at);
+		Expect.isFalse(ended.stdout.contains("\"ended\":\"failed\""), ended.stdout, at);
+		Expect.equalItems(OwnProgram.linesOf(ended), printed, at = at);
+		Expect.equalItems(ended.stderr.split("\n").map((line) => line.trim()).filter((line) => !line.isEmpty), errors, at = at);
+		Expect.equal(ended.exitCode, exitCode, at = at);
+		Expect.equal(ended.signal, i32(0), at = at);
+	}
+
+	/// Checks which objects a part leaves that keep each other: for each kind of ring one line that names it and one that says what ends
+	/// it. Without any, the program ends like every other.
+	public static void leaves(Vector<string> rings, Vector<string> printed = [], string part = "whole", SourceLocation at = @sourceLocation()) {
+		Vector<string> errors = rings.isEmpty ? [] : ["btrc: these objects are never freed, because they keep each other:"];
+		errors.extend(rings);
+		OwnProgram.ends(printed, errors, rings.isEmpty ? 0 : 1, part, at);
+	}
+}

@@ -93,6 +93,7 @@ import Library.Net.HTTPServerConnection;
 import Library.Net.HTTPService;
 import Library.Net.IPAddr;
 import Library.Net.SocketAddr;
+import Library.Net.SocketWatch;
 import Library.Net.TCP;
 import Library.Net.TLSConfig;
 import Library.Net.TLSTerms;
@@ -128,9 +129,13 @@ class HTTPListener {
 		return tcp.localAddr();
 	}
 
-	i64 handle() {
+	/// With it the poller hears when a client waits.
+	SocketWatch watch() {
 		TCPListener? tcp = self.tcp;
-		return tcp == null ? -1 : tcp.handle;
+		if (tcp == null) {
+			throw StateError("the server doesn't listen any more");
+		}
+		return tcp.watch;
 	}
 
 	/// The next client that waits, or null if none does or if the system had an error.
@@ -193,7 +198,6 @@ class HTTPServerCore extends HTTPConnectionTable {
 			return PollInterest.Nothing;
 		}
 		if (self.isStopping.get()) {
-			place.unwatch();
 			listener.close();
 			return PollInterest.Nothing;
 		}
@@ -220,6 +224,11 @@ class HTTPServerCore extends HTTPConnectionTable {
 
 	@exclusive @send override HTTPConnection make(PollPlace place) {
 		return HTTPServerConnection(HTTPService(self.limits, self.bodies, self.answersTo, self.find, self.allowed, self.onError, self.isStopping, self.tls), place);
+	}
+
+	/// Closes the listener if no thread of the pool has done so. The poller has ended, so nobody else has it.
+	@send void endListener() {
+		self.listener.tryTake()?.close();
 	}
 
 	/// Goes on accepting, which stops while all places are taken.
@@ -269,14 +278,14 @@ public class HTTPServer {
 	private const CondVar ended = CondVar();
 	private const HTTPServerTLS tls;
 
-	private HTTPServer(HTTPService service, HTTPServerCore core, HTTPServerTLS tls, SocketAddr bound, i64 handle) {
+	private HTTPServer(HTTPService service, HTTPServerCore core, HTTPServerTLS tls, SocketAddr bound, SocketWatch listening) {
 		self.tls = tls;
 		self.service = service;
 		self.core = core;
 		self.bound = bound;
 		Poller poller = Poller(service.limits.maxConnections + 1, (place, ready) => core.goOn(place, ready));
 		self.poller = poller;
-		poller.place(HTTP_LISTENER_PLACE).watch(handle);
+		listening.start(poller.place(HTTP_LISTENER_PLACE));
 	}
 
 	public ~HTTPServer() {
@@ -312,12 +321,12 @@ public class HTTPServer {
 		HTTPService service = HTTPService(limits, Atomic<i64>(0), (host) => hosts.has(host), (method, target) => table.find(method, target), (target) => table.allowed(target), onError, Atomic<bool>(false), () => security.now());
 		HTTPListener listener = HTTPListener(TCPListener.bind(address, HTTP_BACKLOG));
 		SocketAddr bound = listener.address();
-		i64 handle = listener.handle();
-		return HTTPServer(service, HTTPServerCore(service, listener), security, bound, handle);
+		SocketWatch listening = listener.watch();
+		return HTTPServer(service, HTTPServerCore(service, listener), security, bound, listening);
 	}
 
 	/// The address that the server listens on.
-	public SocketAddr address { get => self.bound; }
+	@send public SocketAddr address { get => self.bound; }
 
 	/// Shows the certificate of `config` to all clients that connect from now on, for example a new one before the old one runs out. The others
 	/// go on as they are. The server keeps the names that it answers to.
@@ -339,6 +348,7 @@ public class HTTPServer {
 			return;
 		}
 		self.core.stop(self.poller, graceMillis);
+		self.core.endListener();
 		self.over.lock().value = true;
 		self.ended.wakeAll();
 	}

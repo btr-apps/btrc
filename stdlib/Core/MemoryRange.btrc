@@ -23,7 +23,7 @@ public struct MemoryRange<T> implements IIterable<T>, IHashable {
 	}
 
 	/// Allocates a new zero-initialized range of `count` plain value elements.
-	@when(T : plain) public static MemoryRange<T> allocate(i64 count) {
+	@when(T : plain) @exclusive public static MemoryRange<T> allocate(i64 count) {
 		Storage<T> storage = Storage.zeroed<T>(count);
 		return MemoryRange<T>(storage, storage.start, count);
 	}
@@ -65,6 +65,25 @@ public struct MemoryRange<T> implements IIterable<T>, IHashable {
 			return;
 		}
 		@storeElement(self.rangeAddr, index, value);
+	}
+
+	/// The `N` elements from `index` on: `u8[16] left = row.getArray<16>(at);`. The place is checked once for all of them. A loop over
+	/// local arrays of a fixed length is what a C compiler makes vector instructions of, since nothing else can point to them.
+	@when(T : bitwise) @inline @send public T[N] getArray<N : Number>(i64 index) {
+		i64 count = @sizeOf<T[N]>() / @sizeOf<T>();
+		if (index < 0 || index > self.length - count) {
+			return throwOutside<T[N]>(index < 0 ? index : Math.max(index, self.length), self.length);
+		}
+		return @loadElement(@reinterpretAddress<T[N]>(Memory.offset(self.rangeAddr, index)), 0);
+	}
+
+	/// Writes `values` from `index` on: `out.setArray(at, sums);`. If one of them has no place, none is written.
+	@when(T : bitwise) @inline @send @writes public void setArray<N : Number>(i64 index, T[N] values) {
+		if (index < 0 || index > self.length - values.length) {
+			throwOutside<T>(index < 0 ? index : Math.max(index, self.length), self.length);
+			return;
+		}
+		@storeElement(@reinterpretAddress<T[N]>(Memory.offset(self.rangeAddr, index)), 0, values);
 	}
 
 	/// Where the element at `index` is, for a change to a part of it: `bodies[0].x = 5`.

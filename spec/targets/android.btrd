@@ -11,7 +11,7 @@
 @flags("-O2", "-fPIC", "-fvisibility=hidden", "-ffunction-sections", "-fdata-sections", "-DBTRC_APP", profile = app)
 @flags("-shared", "-Wl,-soname,libmain.so", "-Wl,-z,max-page-size=16384", "-Wl,--gc-sections", stage = link, profile = app)
 @predefined("_LP64", "__AARCH64EL__", "__AARCH64_CMODEL_SMALL__", "__ANDROID_API__=__ANDROID_MIN_SDK_VERSION__",
-	"__ANDROID_MIN_SDK_VERSION__=28", "__ANDROID__", "__ARM_64BIT_STATE", "__ARM_ACLE=202420",
+	"__ANDROID_MIN_SDK_VERSION__=29", "__ANDROID__", "__ARM_64BIT_STATE", "__ARM_ACLE=202420",
 	"__ARM_ACLE_VERSION(year,quarter,patch)=(100 * (year) + 10 * (quarter) + (patch))", "__ARM_ALIGN_MAX_STACK_PWR=4",
 	"__ARM_ARCH=8", "__ARM_ARCH_ISA_A64", "__ARM_ARCH_PROFILE='A'", "__ARM_FEATURE_CLZ",
 	"__ARM_FEATURE_DIRECTED_ROUNDING", "__ARM_FEATURE_DIV", "__ARM_FEATURE_FMA", "__ARM_FEATURE_IDIV",
@@ -61,7 +61,7 @@
 	"__WINT_TYPE__=unsigned int", "__WINT_UNSIGNED__", "__WINT_WIDTH__=32", "__aarch64__",
 	"__clang_wide_literal_encoding__=\"UTF-32\"", "__linux", "__linux__", "__unix", "__unix__",
 	processor = "aarch64")
-@predefined("_LP64", "__ANDROID_API__=__ANDROID_MIN_SDK_VERSION__", "__ANDROID_MIN_SDK_VERSION__=28", "__ANDROID__",
+@predefined("_LP64", "__ANDROID_API__=__ANDROID_MIN_SDK_VERSION__", "__ANDROID_MIN_SDK_VERSION__=29", "__ANDROID__",
 	"__BIGGEST_ALIGNMENT__=16", "__BITINT_MAXWIDTH__=8388608", "__CRC32__", "__ELF__", "__FLOAT128__",
 	"__FLT16_DECIMAL_DIG__=5", "__FLT16_DENORM_MIN__=5.9604644775390625e-8F16", "__FLT16_DIG__=3",
 	"__FLT16_EPSILON__=9.765625e-4F16", "__FLT16_HAS_DENORM__", "__FLT16_HAS_INFINITY__", "__FLT16_HAS_QUIET_NAN__",
@@ -107,8 +107,8 @@
 	"__code_model_small__", "__k8", "__k8__", "__linux", "__linux__", "__seg_fs=__attribute__((address_space(257)))",
 	"__seg_gs=__attribute__((address_space(256)))", "__tune_k8__", "__unix", "__unix__", "__x86_64", "__x86_64__",
 	processor = "x86_64")
-@probe("#if !defined(__ANDROID__)\n#error not Android\n#elif __ANDROID_API__ < 28\n#error the compiler is for a system that is older than API level 28\n#endif\nint main(void) {\n\treturn 0;\n}\n",
-	compiler = "The NDK has a compiler that does: SDKROOT=\"$ANDROID_HOME\" BTRC_CC=\"$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/{system}-x86_64/bin/{processor}-linux-android28-clang\"",
+@probe("#if !defined(__ANDROID__)\n#error not Android\n#elif __ANDROID_API__ < 29\n#error the compiler is for a system that is older than Android 10, API level 29\n#endif\nint main(void) {\n\treturn 0;\n}\n",
+	compiler = "The NDK has a compiler that does: SDKROOT=\"$ANDROID_HOME\" BTRC_CC=\"$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/{system}-x86_64/bin/{processor}-linux-android29-clang\"",
 	processor = "#ifndef __{processor}__\n#error not {processor}\n#endif\n")
 target android;
 
@@ -145,7 +145,7 @@ helper entryStart;
 helper writeLine;
 
 @emit("btrc__contract__",
-	helpers = "static _Noreturn void btrc__contract__(const char *kind__) {{\n\t{helper.endLines}();\n\tfputs(kind__, stderr);\n\tfputc('\\n', stderr);\n#if defined(BTRC_APP)\n\t__android_log_assert(NULL, \"btrc\", \"%s\", kind__);\n#else\n\texit(1);\n#endif\n}}")
+	helpers = "static _Noreturn void btrc__contract__(const char *kind__) {{\n\t{helper.endLines}();\n\tfputs(kind__, stderr);\n\tfputc('\\n', stderr);\n#if defined(BTRC_APP)\n\t__android_log_assert(NULL, \"btrc\", \"%s\", kind__);\n#else\n\tif ({helper.rtDepth} != 0) {{\n\t\t(void)fflush(stderr);\n\t\t_Exit(1);\n\t}}\n\texit(1);\n#endif\n}}")
 @include("android/log.h", "stdio.h", "stdlib.h")
 helper contract;
 

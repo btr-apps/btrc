@@ -1,0 +1,126 @@
+//! Memory: how long the memory is that C hands out, for the views and handles that read and write it, and for copies of it.
+
+import Binder.{Bound, Language, Rules, Words};
+
+/// A C type of a result that is memory, and the view that shows it, if that isn't a copy.
+struct MemoryResult {
+	const string cType;
+	const string view;
+
+	MemoryResult(string cType, string view) {
+		self.cType = cType;
+		self.view = view;
+	}
+}
+
+class Memory {
+	private const Language language;
+	private const Rules rules;
+
+	Memory(Language language, Rules rules) {
+		self.language = language;
+		self.rules = rules;
+	}
+
+	/// The arguments that give `length` to a view or handle of what the pointer `cType` points to. The length counts the structs of a
+	/// struct's `view`, and otherwise numbers or pointers if the pointer is to those, and bytes if it is to anything else.
+	string arguments(string length, string cType, string view = "") {
+		string made = self.language.callback("viewLength", {"length": length});
+		if (!view.isEmpty && !self.language.views.has(view)) {
+			return made;
+		}
+		string word = self.rules.constWord;
+		Row known = self.rules.type(baseOf(cType, word));
+		bool isNumber = known.has("to") && known["to"] != self.language.empty && known["value"].isEmpty;
+		if (isNumber || Pointing(cType, word).stars > 1) {
+			made += self.language.callback("viewSize", {"c_type": withoutStar(cType)});
+		}
+		return made;
+	}
+
+	private bool isMemory(string role, string name, Map<string, HandleClass> handles) {
+		if (role == "view") {
+			return !name.isEmpty;
+		}
+		HandleClass? handle = role == "handle" ? handles[name] : null;
+		return handle != null && (handle.isLent || !handle.memory.isEmpty);
+	}
+
+	private string viewOf(string role, string name, Map<string, HandleClass> handles) {
+		HandleClass? handle = handles[name];
+		return role == "view" || handle != null && handle.isLent ? name : "";
+	}
+
+	/// Each result of a function that is memory.
+	private Vector<MemoryResult> resultsOf(BoundFunction function, Map<string, HandleClass> handles) {
+		Vector<MemoryResult> found = [];
+		if (function.role == "copy") {
+			found.push(MemoryResult(function.cResult, ""));
+		} else if (self.isMemory(function.role, function.handle, handles)) {
+			found.push(MemoryResult(function.cResult, self.viewOf(function.role, function.handle, handles)));
+		}
+		for each in function.parameters {
+			string role = withoutStart(each.role, "out_");
+			if (role != each.role && self.isMemory(role, each.handle, handles)) {
+				found.push(MemoryResult(withoutStar(each.cType), self.viewOf(role, each.handle, handles)));
+			}
+		}
+		return found;
+	}
+
+	/// The value of the integer parameter that has the length, or nothing if no parameter has.
+	private string valueOf(BoundFunction function) {
+		for each in function.parameters {
+			if (each.name == function.length && ["scalar", "out_scalar", "inout_scalar"].contains(each.role) && self.language.isWhole(each.type)) {
+				return each.role == "scalar" ? each.name : f"{each.name}_out";
+			}
+		}
+		return "";
+	}
+
+	/// Turns the `length` that a manifest gives each function, a parameter or a function, into arguments or a value.
+	void resolve(Vector<BoundFunction> functions, Map<string, HandleClass> handles) {
+		Map<string, BoundFunction> known = {};
+		for each in functions {
+			for name in [each.name, each.key, each.safeName] {
+				known[name] = each;
+			}
+		}
+		for function in functions {
+			if (function.length.isEmpty) {
+				refuse(function.role == "copy", () => f"'{function.name}' copies its result, so it needs a 'length'");
+				continue;
+			}
+			string what = f"length '{function.length}' of '{function.name}'";
+			Vector<MemoryResult> memory = self.resultsOf(function, handles);
+			refuse(memory.length != 1, () => f"{what} needs one result that is memory, and there are {memory.length}");
+			string value = self.valueOf(function);
+			if (value.isEmpty) {
+				value = self.callOf(function, known[function.length], what);
+			}
+			function.length = function.role == "copy" ? value : self.arguments(value, memory[0].cType, memory[0].view);
+		}
+	}
+
+	/// The call of another function of the module that says how long the result of this one is.
+	private string callOf(BoundFunction function, BoundFunction? other, string what) {
+		Vector<BoundParameter> asked = askedOf(function);
+		bool isSame = other != null && typesOf(askedOf(other)) == typesOf(asked);
+		if (other == null || !isSame) {
+			refuse(true, () => f"{what} is no integer parameter, and no bound function with the same parameters");
+			return "";
+		}
+		refuse(!self.language.isWhole(other.wholeResult) || other.status.length > 0, () => f"{what} is a function whose result is checked or is no integer");
+		refuse(function.isRealtime && !other.isRealtime, () => f"{what} needs 'realtime = true' too");
+		string arguments = string.join(asked.map((BoundParameter each) => each.name), ", ");
+		return self.language.templates.fill("wrapper", "callExpr", {"name": other.safeName, "args": arguments});
+	}
+}
+
+Vector<BoundParameter> askedOf(BoundFunction function) {
+	return function.parameters.filter((BoundParameter each) => !["out_scalar", "out_handle", "out_view", "out_array", "callback_fn"].contains(each.role));
+}
+
+string typesOf(Vector<BoundParameter> parameters) {
+	return string.join(parameters.map((BoundParameter each) => each.type), "|");
+}

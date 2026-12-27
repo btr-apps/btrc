@@ -111,24 +111,25 @@ class IdeWorkspace(Uses):
     def dependencies(self) -> dict:
         """The package's name, and the folder of each package that it depends on."""
         table = self.query(("table",))
-        return {"name": table["packages"][-1],
-                "uses": {table["packages"][number]: self.prog.roots[number] for number in table["uses"][-1]}}
+        return {"name": table["packages"][self.package],
+                "uses": {table["packages"][root]: root for root in table["uses"][self.package]}}
 
     def query(self, node: tuple):
-        for _ in range(4):
+        for turn in range(4):
             try:
                 return self.prog.engine.run(node)
             except Again as changed:  # somebody has written this file since it was hashed
                 self.set_buffer(str(changed), None)
-            except Damaged:
-                os.unlink(self.prog.state)
+            except Damaged:  # or a build beside this one has put the graph in another file, which its new state names
+                if turn:
+                    os.unlink(self.prog.state)
                 del self.prog
         return self.prog.engine.run(node)
 
     def can_change(self, path: str) -> bool:
         """Whether a file is the user's own: of this package or one in another folder, not the stdlib's or fetched."""
         table = self.query(("table",))
-        root = self.prog.roots[table["owner"][path]]
+        root = table["owner"][path]
         return path not in table["generated"] and (root == self.package or not (
             self.prog.fetched(root) or root.startswith(os.path.join(ROOT, "stdlib", ""))))
 

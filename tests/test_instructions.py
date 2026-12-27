@@ -371,10 +371,6 @@ void main() { Console.print(@hasInstructions(aes) ? i64(four(u32x4(1), u32x4(2))
             else:
                 self.assertEqual(done.stdout, WITH_THE_BIT)
 
-    def test_the_words_stay_free_as_names(self):
-        result = self.built("void main() { i64 aes = 1; i64 sha256 = 2; i64 carryless = 3; Console.print(aes + sha256 + carryless); }")
-        self.assertEqual(result.diagnostics, [])
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,76 @@
+//! Track: what plays now, as an app says it and as a system shows it.
+
+import Library.Audio.Playback;
+
+/// What plays: a song, a film or a station, and what a person knows it by.
+public struct Track {
+	public const IPlayback playback;
+	public const string title;
+	public const string artist;
+	public const string album;
+	/// Its picture, as the bytes of a JPEG or PNG file.
+	public const MemoryRange<u8>? cover;
+
+	public Track(IPlayback playback, string title, string artist = "", string album = "", const MemoryRange<u8>? cover = null) {
+		self.playback = playback;
+		self.title = title;
+		self.artist = artist;
+		self.album = album;
+		self.cover = cover;
+	}
+}
+
+/// What a system shows of a track, and which of its buttons do something.
+public struct ShownTrack {
+	public const string title;
+	public const string artist;
+	public const string album;
+	public const MemoryRange<u8>? cover;
+	public const bool isPlaying;
+	/// The place in seconds at the time `at` of `Clock.monotonicNanos()`. It goes on by itself while the track plays.
+	public const f64 seconds;
+	public const i64 at;
+	/// How often it has gone somewhere else, so that a system knows when to believe `seconds` rather than its own clock.
+	public const i64 jumps;
+	/// 0.0 for a track without an end.
+	public const f64 duration;
+	public const bool canGoNext;
+	public const bool canGoBack;
+
+	public ShownTrack(Track track, f64 seconds, i64 at, bool canGoNext, bool canGoBack) {
+		self.title = track.title;
+		self.artist = track.artist;
+		self.album = track.album;
+		self.cover = track.cover;
+		self.isPlaying = track.playback.isPlaying;
+		self.seconds = seconds;
+		self.at = at;
+		self.jumps = track.playback.jumps;
+		self.duration = track.playback.duration;
+		self.canGoNext = canGoNext;
+		self.canGoBack = canGoBack;
+	}
+
+	/// Whether both are the same song, station or film, and not just at another place in it.
+	public bool isSameAs(ShownTrack other) {
+		return self.title == other.title && self.artist == other.artist && self.album == other.album && self.duration == other.duration && sameBytes(self.cover, other.cover);
+	}
+
+	/// The place in seconds at the time `now` of `Clock.monotonicNanos()`.
+	public f64 secondsAt(i64 now) {
+		return placeAt(self.seconds, self.isPlaying, self.at, self.duration, now);
+	}
+}
+
+/// Where a track is at `now` that was at `seconds` at the time `at`. It doesn't go past its end.
+@send f64 placeAt(f64 seconds, bool isPlaying, i64 at, f64 duration, i64 now) {
+	f64 place = seconds + (isPlaying ? f64(now - at) / 1000000000.0 : 0.0);
+	return duration > 0.0 ? Math.clamp(place, 0.0, duration) : Math.max(place, 0.0);
+}
+
+bool sameBytes(const MemoryRange<u8>? one, const MemoryRange<u8>? other) {
+	if (one == null || other == null) {
+		return one == null && other == null;
+	}
+	return one == other;
+}

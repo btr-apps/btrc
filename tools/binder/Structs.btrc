@@ -1,0 +1,546 @@
+//! Structs: the structs of the headers that a module needs. One of numbers, flags, arrays of them and such structs is a struct of btrc with
+//! the same fields, if C and btrc put them at the same places. Any other, and every union, is a class that has the C memory, with a
+//! property for each field. One that C lends, which a function gives or a callback gets by its address, has a view instead. What a header
+//! can't say, such as which field counts what a pointer goes to, stands in `[native.bindings.fields]` of the manifest.
+
+import Binder.{Bound, Calls, Facts, Handles, Language, Matching, Methods, Overrides, Resources, Rows, Rules, Types, Unit, Values, Words};
+import ToolRequests.Requests;
+
+/// The size of a type, and what its address is a multiple of in btrc and in C.
+struct Layout {
+	const i64 size;
+	const i64 alignment;
+	const i64 inC;
+
+	Layout(i64 size, i64 alignment, i64 inC) {
+		self.size = size;
+		self.alignment = alignment;
+		self.inC = inC;
+	}
+}
+
+/// The next multiple of `step` from `at` on.
+i64 multipleFrom(i64 at, i64 step) {
+	return (at + step - 1) / step * step;
+}
+
+/// How many elements an array with these dimensions has, and 1 for what is no array.
+i64 elementsOf(Vector<i64> dimensions) {
+	i64 count = 1;
+	for each in dimensions {
+		count *= each;
+	}
+	return count;
+}
+
+/// A field of a struct as a value of btrc has it.
+class StructField {
+	const string name;
+	const string given;
+	const string type;
+	const Vector<i64> dimensions;
+
+	StructField(string name, string given, string type, Vector<i64> dimensions) {
+		self.name = name;
+		self.given = given;
+		self.type = type;
+		self.dimensions = dimensions;
+	}
+}
+
+/// A struct that the module has as a class, or as a view if C lends it.
+class StructClass {
+	const string name;
+	const string cType;
+	const bool isLent;
+	/// Whether btrc can't write into all of them.
+	const bool isReadOnly;
+
+	StructClass(string name, string cType, bool isLent = false, bool isReadOnly = false) {
+		self.name = name;
+		self.cType = cType;
+		self.isLent = isLent;
+		self.isReadOnly = isReadOnly;
+	}
+}
+
+class Structs {
+	const Matcher matcher;
+	const Facts facts;
+	private const Methods methods;
+	private const Calls calls;
+	private const Overrides overrides;
+	private const Types types;
+	private const Language language;
+	private const Rules rules;
+	private const Unit unit;
+	/// Those that are values, each after those that it has as fields, and what was looked at and is none.
+	const Map<string, ValueStruct> values = {};
+	private const Set<string> seen = Set<string>();
+	private const Map<string, Layout> layouts = {};
+	/// The others by their names in C, each with its name in btrc.
+	const Map<string, string> classes = {};
+	/// Those that C lends, and whether btrc can write into all of them.
+	private const Map<string, bool> lent = {};
+	/// What the manifest names as the object behind a pointer is a class, also if it has only numbers.
+	private const Set<string> objects = Set<string>();
+	private const Map<string, string> renamed = {};
+	/// A name for each tag that has one, the tag's own if that's a typedef too.
+	private const Map<string, string> typedefs = {};
+
+	Structs(Matcher matcher, Methods methods, Calls calls, Overrides overrides, Facts facts) {
+		self.matcher = matcher;
+		self.facts = facts;
+		self.methods = methods;
+		self.calls = calls;
+		self.overrides = overrides;
+		self.types = matcher.types;
+		self.language = matcher.language;
+		self.rules = matcher.rules;
+		self.unit = matcher.unit;
+		for name, said in matcher.language.layouts {
+			Whole size = wholeIn(said[0]) || Whole(0);
+			Whole alignment = wholeIn(said[1]) || Whole(1);
+			self.layouts[name] = Layout(i64(size.size), i64(alignment.size), i64(alignment.size));
+		}
+		for each in facts.elements.toVector() {
+			self.objects.add(each);
+		}
+		Vector<string> roles = facts.sayings.map((Saying each) => each.said);
+		for name in overrides.names() {
+			Override? said = overrides[name];
+			if (said == null) {
+				continue;
+			}
+			roles.extend(said.parameters.values());
+			if (said.has("of") && !self.unit.functions.has(said["of"])) {
+				self.renamed[said["of"]] = name;
+			}
+		}
+		for role in roles {
+			if (role.startsWith("handle:") || role.startsWith("nullable_handle:")) {
+				self.objects.add(partAfter(role, ":"));
+			}
+		}
+		self.nameTags();
+	}
+
+	private void nameTags() {
+		for name in self.unit.types.names() {
+			CType? each = self.unit.types[name];
+			if (each == null) {
+				continue;
+			}
+			TypeName? to = each.target;
+			bool isTag = to != null && !to.tag.isEmpty && to.pointers == 0 && to.arrayLength == null && to.function == null;
+			string tag = isAny(each) ? each.tag : isTag && to != null ? to.base : "";
+			if (!tag.isEmpty && (name == tag || !self.typedefs.has(tag))) {
+				self.typedefs[tag] = name;
+			}
+		}
+		Vector<string> named = self.facts.named.unionWith(self.objects).toVector().filter((string name) => self.unit.types.has(name));
+		named.sort();
+		for name in named { // the manifest's name comes first
+			TypeName type = self.leaf(TypeName(name, name));
+			string tag = type.pointers == 0 ? self.tagOf(type) : "";
+			if (!tag.isEmpty) {
+				self.typedefs[tag] = name;
+			}
+		}
+	}
+
+	/// The tag of a struct, or the name of one that has no tag, or nothing for any other type.
+	private string tagOf(TypeName type) {
+		CType? known = self.types.known(type.base, type.tag);
+		if (known == null || !isAny(known)) {
+			return "";
+		}
+		return !type.tag.isEmpty || known.tag.isEmpty ? type.base : known.tag;
+	}
+
+	TypeName leaf(TypeName type) {
+		return self.types.resolve(type, isExact = true);
+	}
+
+	/// The name in btrc: the one in C, or the one that the manifest gives with `of`.
+	string nameOf(string cType) {
+		string name = lastPart(cType, " ");
+		return safeName(self.renamed[name] || name, self.matcher.reserved);
+	}
+
+	/// What a convention or the manifest says of a type, or of the type that a pointer goes to.
+	private Row knownOf(TypeName type) {
+		return self.rules.type(withTag(type.base, type.tag, ""));
+	}
+
+	private bool isKnown(TypeName type) {
+		return self.rules.types.has(withTag(type.base, type.tag, ""));
+	}
+
+	/// The one name that a module has a struct under, or nothing for any other type.
+	string nameInC(TypeName type) {
+		CType? known = self.types.known(type.base, type.tag);
+		if (known == null || !isAny(known) || known.fields.isEmpty || type.base.startsWith(ANONYMOUS)) {
+			return "";
+		}
+		return self.typedefs[self.tagOf(type)] || withTag(type.base, type.tag, "");
+	}
+
+	/// The struct as a value, or null for any other type.
+	ValueStruct? valueOf(TypeName type) {
+		string cType = self.nameInC(type);
+		if (!cType.isEmpty && self.seen.add(cType)) {
+			CType? known = self.types.known(type.base, type.tag);
+			ValueStruct? made = known == null ? null : self.makeValue(known, cType);
+			if (made != null) {
+				self.values[cType] = made;
+			}
+		}
+		return self.values[cType];
+	}
+
+	private ValueStruct? makeValue(CType known, string cType) {
+		Vector<Parameter> kept = known.fields;
+		if (known.kind == CTypeKind.Union) { // a value only if the manifest says which member is all of it
+			Vector<string> names = kept.map((Parameter each) => each.name).filter((string each) => !each.isEmpty);
+			var (_, member) = self.facts.of("", lastPart(cType, " "), names);
+			kept = kept.filter((Parameter each) => !each.name.isEmpty && each.name == member);
+			if (kept.isEmpty) {
+				return null;
+			}
+		}
+		if (!self.saidOf("memory", cType, kept).isEmpty) {
+			return null;
+		}
+		Vector<StructField> fields = [];
+		bool isWhole = true;
+		for each in kept {
+			StructField? field = self.fieldOf(each);
+			if (field == null) {
+				isWhole = false;
+			} else {
+				fields.push(field);
+			}
+		}
+		string name = self.nameOf(cType);
+		if (!isWhole || self.objects.has(name) || !self.isAsInC(name, fields, known.pack)) {
+			return null;
+		}
+		ValueStruct made = ValueStruct(name, cType);
+		for each in fields {
+			if (!each.name.isEmpty) {
+				made.fields.push(ValueField(each.name, each.given, each.type, each.dimensions.map((i64 length) => f"{length}")));
+			}
+		}
+		return made;
+	}
+
+	/// Whether a struct has the same size in btrc and in C, and each field at the same place. `pack` is the limit that the header has for the
+	/// alignment of its fields, or 0.
+	private bool isAsInC(string name, Vector<StructField> fields, i64 pack) {
+		i64 end = 0;
+		i64 most = 1;
+		i64 mostInC = 1;
+		for each in fields {
+			Layout layout = self.layouts[each.type] || Layout(0, 1, 1);
+			if (each.name.isEmpty) { // a zero-width bit field may force the next member to another boundary
+				if (end % layout.inC != 0) {
+					return false;
+				}
+				continue;
+			}
+			i64 inC = pack > 0 && pack < layout.inC ? pack : layout.inC;
+			i64 start = multipleFrom(end, layout.alignment);
+			if (start != multipleFrom(end, inC)) {
+				return false;
+			}
+			end = start + layout.size * elementsOf(each.dimensions);
+			most = most > layout.alignment ? most : layout.alignment;
+			mostInC = mostInC > inC ? mostInC : inC;
+		}
+		i64 size = multipleFrom(end, most);
+		self.layouts[name] = Layout(size, most, mostInC);
+		return end > 0 && size == multipleFrom(end, mostInC);
+	}
+
+	/// Makes a struct for a program, with all that its fields need: a value, or a class.
+	private void make(TypeName type) {
+		string cType = self.valueOf(type) == null ? self.nameInC(type) : "";
+		if (!cType.isEmpty && !self.classes.has(cType)) {
+			self.classes[cType] = self.nameOf(cType);
+			for each in self.fieldsToFollow(type, cType, "memory") {
+				self.reach(each.type);
+			}
+		}
+	}
+
+	/// The fields whose types the module needs, apart from those that are said to be plain memory.
+	private Vector<Parameter> fieldsToFollow(TypeName type, string cType, string skipped) {
+		Vector<Parameter> fields = self.types.fieldsOf(type);
+		Set<string> ignored = self.saidOf(skipped, cType, fields);
+		return fields.filter((Parameter each) => !ignored.has(each.name));
+	}
+
+	/// The names of the fields of a struct of which the manifest says this.
+	private Set<string> saidOf(string what, string cType, Vector<Parameter> fields) {
+		Vector<string> names = fields.map((Parameter each) => each.name).filter((string each) => !each.isEmpty);
+		string owner = lastPart(cType, " ");
+		Set<string> found = Set<string>();
+		for name in names {
+			var (kind, _) = self.facts.of(owner, name, names);
+			if (kind == what) {
+				found.add(name);
+			}
+		}
+		return found;
+	}
+
+	/// The field as a value of btrc has it, or null if btrc has no such type.
+	StructField? fieldOf(Parameter field) {
+		TypeName type = self.leaf(field.type);
+		Row known = self.knownOf(type);
+		if (field.name.isEmpty && field.bits == 0 && self.language.isWhole(known["to"])) {
+			return StructField("", "", known["to"], []);
+		}
+		if (field.name.isEmpty || field.bits != null || type.pointers > 0 || type.function != null || type.dimensions.contains(0)) {
+			return null;
+		}
+		string made = type.dimensions.isEmpty || known["element"].isEmpty ? known["to"] : known["element"];
+		if (made.isEmpty) {
+			made = self.matcher.enumOf(type);
+		}
+		if (made.isEmpty) {
+			ValueStruct? inner = self.valueOf(type);
+			made = inner == null ? "" : inner.name;
+		}
+		if (made.isEmpty || made == self.language.empty) {
+			return null;
+		}
+		return StructField(field.name, safeName(field.name, self.matcher.reserved), made, type.dimensions);
+	}
+
+	/// The type of a field that says how many there are of something, how large a struct is, or what it is.
+	string wholeOf(Parameter field) {
+		StructField? made = self.fieldOf(field);
+		if (made == null || !made.dimensions.isEmpty || !self.language.isWhole(made.type)) {
+			throw Refusal([f"'{field.name}' is said to be a whole number, and it's none"]);
+		}
+		return made.type;
+	}
+
+	/// Whether a class can hold what a type is.
+	private bool hasClass(TypeName type) {
+		return self.matcher.isHandle(type.raw, type.tag);
+	}
+
+	/// Makes the struct that a type is or points to, unless the module has that type in another way.
+	private void reach(TypeName declared, string said = "") {
+		TypeName type = self.leaf(declared);
+		bool isLent = type.pointers > 0 && self.lent.has(self.nameInC(type));
+		if (type.arrayLength != null && !said.isEmpty || isLent) {
+			return; // what the manifest says of an array, or a view, takes the place of the struct
+		}
+		bool isLeft = isLeftToC(said) && type.pointers < 2 && type.function == null;
+		if (isLeft && !self.isKnown(type) && !self.hasClass(type) && !self.hasClass(declared)) {
+			self.make(type);
+		}
+	}
+
+	/// Notes the struct behind a pointer that C gives, and the structs that it leads to in turn.
+	private void lend(TypeName declared, i64 stars = 1) {
+		TypeName type = self.leaf(declared);
+		string cType = type.pointers == stars && type.function == null ? self.nameInC(type) : "";
+		if (cType.isEmpty || self.hasClass(declared)) {
+			return;
+		}
+		for each in [type, declared] {
+			if (self.hasClass(pointerTo(each.base, each.tag))) {
+				return;
+			}
+		}
+		bool isKnown = self.lent.has(cType);
+		self.lent[cType] = self.lent[cType] != false && !type.isConst;
+		if (isKnown) {
+			return;
+		}
+		for each in self.fieldsToFollow(type, cType, "bytes") {
+			TypeName inner = self.leaf(each.type);
+			if (inner.pointers > 0 || self.fieldOf(each) == null) {
+				self.lend(each.type, inner.pointers > 0 ? i64(1) : i64(0));
+			}
+		}
+	}
+
+	/// Makes the struct that a symbol of the manifest names, if it is one, or if it's a type that is C's own.
+	private bool isNamed(string symbol, bool isOpaque = true) {
+		CType? tag = self.unit.types.has(symbol) ? null : self.unit.tags[symbol];
+		string word = tag == null ? "" : self.rules.word(tag.kind == CTypeKind.Union ? "union_kw" : "struct_kw");
+		TypeName type = self.leaf(tagged(symbol, word));
+		string cType = type.pointers > 0 ? "" : self.nameInC(type);
+		if (cType.isEmpty) {
+			CType? known = self.unit.types[symbol];
+			if (known == null || known.kind != CTypeKind.Alias || !isOpaque) {
+				return false;
+			}
+			self.classes[symbol] = self.nameOf(symbol); // C's own business: memory of its size
+			return true;
+		}
+		refuse(lastPart(cType, " ") != symbol, () => f"'{symbol}' is another name of '{cType}', and that is the one to use");
+		self.make(type);
+		return true;
+	}
+
+	private void lendOf(CFunction function, Map<string, string> said) {
+		string ending = self.language.templates.part("struct_view", "name");
+		self.lend(function.result);
+		for each in function.parameters {
+			string role = said[each.name] || "";
+			string name = partAfter(role, "handle:");
+			string of = name.endsWith(ending) ? name.slice(0, name.length - ending.length) : name;
+			if (partBefore(role, "handle:") == "out") {
+				self.lend(each.type, 2);
+			} else if (name != of && self.unit.types.has(of)) { // a view that the manifest names
+				self.lend(pointerTo(of));
+			}
+		}
+	}
+
+	/// Finds the structs that these symbols name and that their functions take or give. The result is the other symbols, without those
+	/// that the module has in another way.
+	Vector<string> read(Vector<string> symbols) {
+		Vector<string> others = [];
+		Vector<CFunction> functions = [];
+		Vector<Map<string, string>> roles = [];
+		for name in symbols {
+			Override? said = self.overrides[name];
+			string of = said != null && said.has("of") ? said["of"] : name;
+			CFunction? function = self.methods.find(of, true) || self.unit.functions[of];
+			if (function == null && self.isNamed(of)) {
+				continue;
+			}
+			others.push(name);
+			if (function == null && !self.unit.constants.has(of)) {
+				function = self.methods.find(of);
+			}
+			if (function != null) {
+				CFunction made = function.copy();
+				Map<string, string> given = {};
+				made.parameters = [];
+				for (i64 at = 0; at < function.parameters.length; at += 1) {
+					const Parameter each = function.parameters[at];
+					string own = each.name.isEmpty ? f"arg{at}" : each.name;
+					made.parameters.push(Parameter(own, each.type, each.bits, each.isOptional));
+					string? role = said == null ? null : said.parameters[own] || said.parameters[f"arg{at}"];
+					given[own] = role || "";
+				}
+				for each, role in self.facts.ofParameters(made, given, self.matcher) {
+					given[each] = role;
+				}
+				functions.push(made);
+				roles.push(given);
+			}
+		}
+		for callback in self.calls.callbacks {
+			CFunction? function = self.types.functionNamed(callback.said["sig-type"].textOr(""));
+			if (function != null) {
+				Vector<TypeName> all = [function.result];
+				all.extend(function.parameters.map((Parameter each) => each.type));
+				for each in all { // a structure comes by its address or by its value
+					if (self.leaf(each).pointers > 0) {
+						self.lend(each);
+					} else {
+						self.reach(each);
+					}
+				}
+			}
+		}
+		for (i64 at = 0; at < functions.length; at += 1) {
+			self.lendOf(functions[at], roles[at]);
+		}
+		for (i64 at = 0; at < functions.length; at += 1) {
+			self.reach(functions[at].result);
+			for each in functions[at].parameters {
+				self.reach(each.type, roles[at][each.name] || "");
+			}
+		}
+		Set<string> named = setFrom(self.objects.toVector());
+		for of, name in self.renamed {
+			if (self.objects.has(name)) {
+				named.add(of);
+			}
+		}
+		Vector<string> sorted = named.toVector();
+		sorted.sort();
+		for name in sorted {
+			if (!self.hasClass(pointerTo(name))) { // a COM interface is a struct in C too
+				self.isNamed(name, !self.facts.elements.has(name));
+			}
+		}
+		return others;
+	}
+
+	/// The views of those that C lends, and then the classes.
+	Vector<StructClass> all() {
+		Vector<StructClass> made = [];
+		string ending = self.language.templates.part("struct_view", "name");
+		for cType, isWritten in self.lent {
+			made.push(StructClass(self.nameOf(cType) + ending, cType, true, !isWritten));
+		}
+		for cType, name in self.classes {
+			made.push(StructClass(name, cType));
+		}
+		return made;
+	}
+}
+
+/// Whether a type is a struct or a union that has a memory of its own.
+bool isAny(CType type) {
+	return type.kind == CTypeKind.Struct || type.kind == CTypeKind.Union;
+}
+
+/// Whether this is what a manifest may say of a parameter whose struct comes from the header.
+bool isLeftToC(string said) {
+	string role = withoutStart(said, "nullable_");
+	return said.isEmpty || said == "nullable" || said == "out" || role == "raw_buffer" || role.startsWith("buffer:") && isNameText(partAfter(role, ":"));
+}
+
+/// The rules for the classes of these structs, one for each name that C has for one.
+Vector<HandleRule> rulesOf(Vector<StructClass> structs, Language language, Rules rules, Unit unit) {
+	Vector<HandleRule> made = [];
+	string yes = language.templates.part("wrapper", "trueBool");
+	for each in structs {
+		var (word, tag) = tagOf(each.cType, rules);
+		Map<string, string> said = {
+			"name": each.name, "ownership": each.isLent ? "borrowed" : "allocated", "rawType": language.pointer, "cType": f"{each.cType} *",
+			"noAggregate": language.templates.part("wrapper", "zeroBool"), "unify": yes, "_synthetic": yes,
+		};
+		if (each.isLent) {
+			said["nullable"] = yes;
+			said["_lent"] = yes;
+		}
+		Row row = Row(said);
+		Vector<string> names = [tag];
+		if (word == "*") {
+			StructNames all = namesOfStruct(tag, rules, unit);
+			names = all.names;
+			if (all.hasTag) {
+				string own = pointerPattern(string.join(names.map((string name) => patternOf(name)), "|"), rules.constWord);
+				made.push(HandleRule(row.with({"pattern": own, "keyword": word})));
+				made.push(HandleRule(row.with({"pattern": pointerPattern(patternOf(all.tag), rules.constWord), "keyword": all.word})));
+				continue;
+			}
+		}
+		string pattern = pointerPattern(string.join(names.map((string name) => patternOf(name)), "|"), rules.constWord);
+		made.push(HandleRule(row.with({"pattern": pattern, "keyword": word})));
+	}
+	return made;
+}
+
+/// What the module's declarations can name of these structs.
+Vector<HandleClass> classesOf(Vector<StructClass> structs, Language language) {
+	return structs.map((StructClass each) => {
+		HandleClass made = HandleClass(each.name, each.isLent ? "borrowed" : "allocated", language.pointer, f"{each.cType} *");
+		made.isLent = each.isLent;
+		return made;
+	});
+}

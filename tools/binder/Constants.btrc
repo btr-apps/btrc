@@ -1,0 +1,125 @@
+//! Constants: the numbers, texts and objects that a header names, each bound as a function that reads it, and its enums.
+
+import Binder.{Bound, Language, Matching, Overrides, Rows, Rules, Words};
+
+/// A whole number as C writes one of any type. A type of 64 bits holds it, and the lowest has no literal in C.
+string numberInC(Whole value, Language language) {
+	return value.isNegative ? language.module("cNegative", {"value": f"{value.size - 1}"}) : language.module("cPositive", {"value": value.toString()});
+}
+
+class Constants {
+	private const Matcher matcher;
+	private const Language language;
+	private const Rules rules;
+	private const Overrides overrides;
+
+	Constants(Matcher matcher, Overrides overrides) {
+		self.matcher = matcher;
+		self.language = matcher.language;
+		self.rules = matcher.rules;
+		self.overrides = overrides;
+	}
+
+	/// A macro, a value of an enum or a variable. One that is `isInline` comes from a header that C can't include, so its value is written.
+	BoundConstant classify(Constant given, string key, string name, bool isInline) {
+		string symbol = isInline ? "" : given.name;
+		if (given.type == "<int_lit>") {
+			var (number, value) = self.wholeOf(given.value, key);
+			return BoundConstant(name, symbol, "scalar", number, value = value);
+		}
+		TypeName declared = tagged(given.type, self.rules.isC ? given.tag : "");
+		declared.nullable = given.nullable;
+		declared.isInNonNull = given.isInNonNull;
+		TypeName type = self.matcher.resolve(declared);
+		Override? said = self.overrides[key];
+		if (said != null && said.isOnly("result") && said["result"] == "str_array") {
+			self.overrides.use([key]);
+			TypeName list = TypeName(given.type, baseOf(given.type, self.rules.constWord));
+			list.pointers = countOf(given.type, '*');
+			return BoundConstant(name, given.name, "str_array", self.matcher.memoryResult("str_array", list, key).type);
+		}
+		if (given.type == "<cstr>" || self.matcher.hasRule("text", type, "out") || self.matcher.hasRule("text", type, "inp")) {
+			refuse(isInline, () => f"constant '{key}' from non-C11 header cannot be inlined");
+			bool isNullable = !given.isMacro && type.canBeNull;
+			return BoundConstant(name, given.name, "cstr", self.matcher.optional(self.matcher.text, isNullable), isNullable = isNullable, value = given.value);
+		}
+		HandleClass? handle = self.matcher.classOf(type);
+		if (handle != null) {
+			bool isUnion = handle.ownership == "allocated" || self.matcher.isPointerUnion(type);
+			refuse(isInline || isUnion, () => f"{isInline ? "" : "union "}handle constant '{key}' is not bindable");
+			refuse(!handle.release.isEmpty && !handle.isCounted, () => f"global constant '{key}' cannot wrap releasing handle '{handle.name}' without retain");
+			bool isNullable = !given.isMacro && (type.nullable == true || handle.rawType == self.language.pointer && type.canBeNull);
+			return BoundConstant(name, given.name, "handle", self.matcher.optional(handle.name, isNullable), handle.name, isNullable, given.value);
+		}
+		Row known = type.tag.isEmpty ? self.rules.type(type.raw) : Row();
+		if (!known["to"].isEmpty && known["value"].isEmpty && known["to"] != self.language.empty) {
+			string value = !self.rules.isC || isInline ? self.literalOf(given, key, known["to"]) : "";
+			return BoundConstant(name, symbol, "scalar", known["to"], value = value);
+		}
+		refuse(true, () => f"cannot classify constant '{key}' (type '{given.type}')");
+		return BoundConstant(name, symbol, "scalar", "");
+	}
+
+	/// The type of an integer macro, for which C has none, and its number: a signed one, or an unsigned one for what only that holds.
+	private (string, string) wholeOf(string text, string key) {
+		Whole? number = wholeIn(text);
+		string signed = self.language.module("rawI64");
+		string unsigned = self.language.module("rawU64");
+		refuse(number == null, () => f"constant '{key}' has non-literal value '{text}'");
+		for each in [signed, unsigned] {
+			Range? range = self.language.ranges[each];
+			if (number != null && range != null && number.isIn(range)) {
+				return (each, number.toString());
+			}
+		}
+		refuse(true, () => f"constant '{key}' value '{text}' does not fit in '{signed}' or '{unsigned}'");
+		return ("", "");
+	}
+
+	/// The number or flag of a constant that no C file can read, as btrc writes it.
+	private string literalOf(Constant given, string key, string type) {
+		Whole? number = wholeIn(given.value);
+		string no = self.language.templates.part("wrapper", "zeroBool");
+		string yes = self.language.templates.part("wrapper", "trueBool");
+		if (type == self.language.flag) {
+			bool isFlag = given.value == no || given.value == yes;
+			bool isBit = number != null && !number.isNegative && !number.isTooLarge && number.size <= 1 && given.tag != "long";
+			refuse(!isFlag && !isBit, () => f"constant '{key}' has invalid flag literal '{given.value}'");
+			return isFlag ? given.value : number != null && number.size == 1 ? yes : no;
+		}
+		refuse(number == null, () => f"non-C constant '{key}' has non-literal value '{given.value}'");
+		Range? range = self.language.ranges[type];
+		refuse(range == null, () => f"non-C constant '{key}' cannot use scalar type '{type}'");
+		if (number == null || range == null) {
+			return "";
+		}
+		bool isWide = !range.high.isBelow(Whole(u64(1) << 62));
+		bool isOther = given.tag == "int" && isWide || given.tag == "long" && !isWide;
+		refuse(!number.isIn(range) || isOther, () => f"constant '{key}' value '{given.value}' mismatches type '{type}'");
+		return number.toString();
+	}
+
+	/// An enum of the headers as one of btrc: the type of its numbers, and its names, each with its value: one at least, and none twice.
+	BoundEnum enumOf(CType known, string key, string name) {
+		refuse(known.hasFailed, () => f"choice type '{key}' has unevaluable variant expr");
+		refuse(known.variants.isEmpty, () => f"choice type '{key}' has no variants");
+		string number = self.language.module("rawI32");
+		if (!known.underlying.isEmpty) {
+			TypeName type = self.matcher.resolve(TypeName(known.underlying, known.underlying));
+			number = type.tag.isEmpty ? self.rules.type(type.raw)["to"] : "";
+			refuse(!self.language.isWhole(number), () => f"choice type '{key}' has unsupported underlying type '{known.underlying}'");
+		}
+		Range? range = self.language.ranges[number];
+		Set<string> used = Set<string>();
+		Set<string> seen = Set<string>();
+		Vector<(string, string)> values = [];
+		for (i64 at = 0; at < known.variants.length; at += 1) {
+			Variant each = known.variants[at];
+			Whole value = wholeIn(each.value) || Whole(0);
+			refuse(!seen.add(each.value), () => f"choice type '{key}' has duplicate variant value {each.value} on '{each.name}'");
+			refuse(range != null && !value.isIn(range), () => f"choice type '{key}' variant '{each.name}' value {each.value} does not fit in '{number}'");
+			values.push((valueName(each.name, at, used, self.matcher.reserved), each.value));
+		}
+		return BoundEnum(name, number, values);
+	}
+}

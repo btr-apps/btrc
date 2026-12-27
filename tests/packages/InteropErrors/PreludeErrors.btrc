@@ -1,0 +1,7 @@
+//! What a program gets of a package that it uses without an import.
+//! Written by hand.
+
+/// Only the modules at the top of a package are there without an import. This one is in a folder of Library.Core.
+string aModuleInAFolderNeedsAnImport() {
+	return JSON.stringify(null); // 9: error E0101: unknown name 'JSON'
+}

@@ -4,7 +4,7 @@
 
 import Library.Interop.Windows.WideString;
 import Library.System.{Directory, File, Path};
-import Library.UI.Backends.{Win32Constants, Win32Drawing, Win32Menus, Win32Palette, Win32Text};
+import Library.UI.Backends.{Win32AppIcon, Win32Constants, Win32Drawing, Win32Menus, Win32Palette, Win32Text};
 import Library.UI.Services.Win32FileDialog;
 import Library.UI.Win32.{RawCommonControls, RawDirect2D, RawShell, RawWin32, RawWin32Events};
 
@@ -85,6 +85,8 @@ class Win32Program {
 	const Win32Menus menus;
 	/// What the person has chosen for all apps when it was asked last.
 	Win32Choices choices { get; private set; }
+	/// The app's icon at each scale that a window has had.
+	private const Vector<Win32AppIcon> icons = [];
 	/// The first error of a handler. Windows can't take one, so the event loop throws it.
 	private IError? failed = null;
 
@@ -174,6 +176,18 @@ class Win32Program {
 			self.keep(error);
 			return 0;
 		}
+	}
+
+	/// The app's icon for a display with `inch` pixels an inch.
+	Win32AppIcon iconAt(u32 inch) {
+		for known in self.icons {
+			if (known.inch == inch) {
+				return known;
+			}
+		}
+		Win32AppIcon made = Win32AppIcon(inch);
+		self.icons.push(made);
+		return made;
 	}
 
 	/// Gives a new owner of windows its number. `forget` ends it.

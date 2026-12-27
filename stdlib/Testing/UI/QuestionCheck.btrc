@@ -1,0 +1,50 @@
+//! QuestionCheck: whether each answer to the question of a window gives its own number, on any backend.
+//!
+//! The test of a backend says how it presses a button of the system, calls `step()` until that is false, and then `said` is
+//! `QuestionCheck.RIGHT`. An answer of the driver doesn't show that, since it never gets to the button.
+
+import Library.UI.Question;
+
+/// Asks a question with three answers three times, and gives another answer each time.
+public class QuestionCheck {
+	/// What `said` is in the end.
+	public static const string RIGHT = "Don't Save 0, Cancel 1, Save 2";
+
+	private const @ui Function<void(Question)> ask;
+	private const @ui Function<void(string)> press;
+	private const Vector<Answer> answers = [Answer("Don't Save", AnswerRole.Destroys), Answer("Cancel", AnswerRole.Cancel), Answer("Save")];
+	private const Vector<string> given = [];
+	private i64 pressed = 0;
+	private bool isAsked = false;
+
+	/// `ask` shows the question, as `ask` of a session or a window does. `press` presses the button with this label as a person does.
+	public QuestionCheck(@ui Function<void(Question)> ask, @ui Function<void(string)> press) {
+		self.ask = ask;
+		self.press = press;
+	}
+
+	/// Asks, or presses the next button of what it has asked. False when there's nothing left to do. The system gets the time that it needs
+	/// to show or close a question between two steps, and after the last one.
+	public bool step() {
+		if (!self.isAsked && self.pressed == self.answers.length) {
+			return false;
+		}
+		self.isAsked = !self.isAsked;
+		if (self.isAsked) {
+			self.ask(Question("Save the changes?", "They're lost if you don't.", self.answers, (place) => {
+				@weak(self)?.take(place);
+			}));
+		} else {
+			self.pressed += 1;
+			self.press(self.answers[self.pressed - 1].label);
+		}
+		return true;
+	}
+
+	private void take(i64 place) {
+		self.given.push(f"{self.answers[self.pressed - 1].label} {place}");
+	}
+
+	/// The buttons in the order in which they were pressed, each with the number that it gave.
+	public string said { get => string.join(self.given, ", "); }
+}

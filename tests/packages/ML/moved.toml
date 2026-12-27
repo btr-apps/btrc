@@ -1,0 +1,35 @@
+# The tests in Python that btrc tests have taken the place of, each with a digest of what it was then, and the literal ones that
+# stay, with the reason. move.py writes this file.
+
+[moved]
+"test_ml_formats.GgufFiles.test_an_unknown_type_refuses_only_its_own_tensor" = { digest = "e45336082b60488f", tests = ["ML anUnknownTypeRefusesOnlyItsOwnTensor"] }
+"test_ml_formats.GgufFiles.test_no_choice_of_names_makes_a_header_slow_to_read" = { digest = "c13c3eff15477fa3", tests = ["ML noChoiceOfNamesMakesAHeaderSlowToRead"] }
+"test_ml_formats.GgufFiles.test_quantized_rows_are_loaded_from_a_mapped_file" = { digest = "b4f25c78da29f9fd", tests = ["ML quantizedRowsAreLoadedFromAMappedFile"] }
+"test_ml_formats.GgufFiles.test_shapes_and_values_of_a_file_built_by_hand" = { digest = "6dc01f98f0981279", tests = ["ML shapesAndValuesOfAFileBuiltByHand"] }
+"test_ml_formats.SafetensorsFiles.test_a_name_that_is_there_twice_is_refused" = { digest = "fe3f1c875f5f7262", tests = ["ML aNameThatIsThereTwiceIsRefused"] }
+"test_ml_formats.SafetensorsFiles.test_bytes_that_belong_to_no_tensor_are_refused" = { digest = "e014147bb0390877", tests = ["ML bytesThatBelongToNoTensorAreRefused"] }
+"test_ml_formats.SafetensorsFiles.test_types_and_shapes_that_a_tensor_cannot_hold_refuse_only_themselves" = { digest = "26731d2328bfbfc6", tests = ["ML typesAndShapesThatATensorCannotHoldRefuseOnlyThemselves"] }
+"test_ml_tensors.Tensors.test_products_of_matrices_are_the_sums_of_the_plain_loop" = { digest = "380213e29ffb1e24", tests = ["ML productsOfMatricesAreTheSumsOfThePlainLoop"] }
+"test_ml_tensors.Tensors.test_the_kernels_give_the_numbers_of_a_tensor" = { digest = "042d410d0c9bfc5b", tests = ["ML theKernelsGiveTheNumbersOfATensor"] }
+"test_ml_tensors.Tensors.test_the_layout_of_the_largest_tensors_of_published_models" = { digest = "61d46742453c8564", tests = ["ML theLayoutOfTheLargestTensorsOfPublishedModels"] }
+"test_ml_tensors.Tensors.test_what_is_not_a_number_stays_visible" = { digest = "5ced4ea89dd6e990", tests = ["ML whatIsNotANumberStaysVisible"] }
+"test_stdlib_ml.TestStdlibML.test_autograd_tied_weights_ilayer_mha_and_identity_optimizers" = { digest = "ad3c4a821b6de7ec", tests = ["ML autogradTiedWeightsIlayerMhaAndIdentityOptimizers"] }
+"test_stdlib_ml.TestStdlibML.test_safetensors_and_gguf_codecs_and_malformed_rejections" = { digest = "4cebe7ba3204ecf2", tests = ["ML safetensorsAndGgufCodecsAndMalformedRejections"] }
+"test_stdlib_ml.TestStdlibML.test_tensor_ops_norms_rope_and_quantization" = { digest = "a7d4d788856fc749", tests = ["ML tensorOpsNormsRopeAndQuantization"] }
+"test_codes.TestCodes.test_every_value_comes_back" = { digest = "s5360c2975c0f60a", tests = ["ML everyTypeOfNumbersComesBackFromBothFormats", "ML everyTypeOfMetadataComesBack", "Testing everyPhaseComesBackAndHasItsName"] }
+"test_ml_formats.GgufFiles.test_the_encoder_writes_the_bytes_that_the_format_asks_for" = { digest = "sfbc162a5b94c827", tests = ["ML theEncoderWritesTheBytesThatTheFormatAsksFor"] }
+"test_ml_formats.GgufFiles.test_the_sizes_of_a_large_model_are_read_from_a_mapped_file" = { digest = "sbcaf1f9b5bab25f", tests = ["ML theSizesOfALargeModelAreReadFromAMappedFile"] }
+"test_ml_formats.GgufFiles.test_malformed_headers_are_refused_with_the_reason" = { digest = "s6f4e56fc19793e1", tests = ["ML malformedHeadersAreRefusedWithTheReason"] }
+"test_ml_formats.GgufFiles.test_arrays_stay_as_they_are_in_the_file" = { digest = "s72055ae73bd78d9", tests = ["ML arraysStayAsTheyAreInTheFile"] }
+"test_ml_formats.GgufFiles.test_a_header_of_very_many_values_is_refused" = { digest = "s2050d0a6809fa3e", tests = ["ML aHeaderOfVeryManyValuesIsRefused"] }
+"test_ml_tensors.Tensors.test_blocks_have_the_bytes_that_ggml_writes" = { digest = "sc63c6b196b9dc0e", tests = ["ML blocksHaveTheBytesThatGgmlWrites"] }
+"test_model_files.SafetensorsRules.test_the_size_of_every_type_is_checked_against_the_shape" = { digest = "s65c9ffac2946bd7", tests = ["ML theSizeOfEveryTypeIsCheckedAgainstTheShape"] }
+"test_model_files.SafetensorsRules.test_what_the_format_forbids_is_refused" = { digest = "sc91af28153976c7", tests = ["ML whatTheSafetensorsFormatForbidsIsRefused"] }
+"test_model_files.SafetensorsRules.test_a_header_of_very_many_tensors" = { digest = "s37cf906ebba3f17", tests = ["ML aHeaderOfVeryManyTensorsTakesNoLongerThanGoingOverItsBytesTakes"] }
+"test_model_files.GgufRules.test_the_size_of_every_type_is_checked_against_the_shape" = { digest = "s6ed568cfcf23b24", tests = ["ML theSizeOfEveryBlockIsCheckedAgainstTheShape"] }
+"test_model_files.GgufRules.test_what_the_format_forbids_is_refused" = { digest = "s07c64278604d9ef", tests = ["ML whatTheGgufFormatForbidsIsRefused"] }
+"test_model_files.GgufRules.test_the_last_tensor_needs_no_padding" = { digest = "s46655edaf09965d", tests = ["ML theLastTensorNeedsNoPadding"] }
+"test_model_files.GgufRules.test_a_header_of_very_many_tensors_and_keys" = { digest = "scf48195b73fbff7", tests = ["ML aHeaderOfVeryManyTensorsAndKeysTakesNoLongerThanGoingOverItsBytesTakes"] }
+"test_model_files.GgufRules.test_the_numbers_of_an_array_cannot_be_changed" = { digest = "sca7e6fe2cdb3e6a", tests = ["MLErrors theNumbersOfAnArrayCannotBeChanged"] }
+
+[left]

@@ -1,4 +1,4 @@
-//! Moved from test_rings.Rings.
+//! The rings between threads: each has its ends, and one thread at a time can use an end.
 
 import Library.Core.Concurrency.{MPSCRing, Parallel, SPSCRing, Task};
 import Library.Testing.Test;
@@ -20,6 +20,7 @@ import Library.Testing.Test;
 }
 
 @test void everyItemComesOnceAndInOrder() {
+	Test.needs(TestNeed.Threads);
 	Test.prints(["true", "true", "0", "true", "true"]);
 	
             SPSCRing<i64> ring = SPSCRing<i64>(8);

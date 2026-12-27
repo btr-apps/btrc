@@ -7,7 +7,8 @@ import Library.Core.Memory.Storage;
 const i32 OWN_ALLOCATIONS = 0;
 /// How many threads the machine can run at once, an `i64`.
 const i32 OWN_PROCESSORS = 1;
-/// The seat of the calling thread in the pool, plus one, an `i64`. It is 0 for a thread that has none.
+/// The seat of the calling thread in the pool, plus one, an `i64`. It is 0 for a thread that has none. In a page with one thread, each
+/// job on a stack of its own has one too.
 const i32 OWN_SEAT = 2;
 /// The pool of the program, an object, and 8 bytes further a cell of `i32`: whether there is a pool.
 const i32 OWN_POOL = 3;
@@ -31,6 +32,11 @@ const i32 OWN_THREADS = 9;
 /// The function that waits until the pool's threads have nothing of the program any more, a `PoolRest`, or 0 without a pool. When
 /// `main` has returned, the report of a debug build calls it, and then looks for objects that are never freed.
 const i32 OWN_REST = 13;
+/// How many patches live reload has brought into the program, a cell of `i64`. It's -1 in a program that doesn't run under live reload.
+const i32 OWN_PATCHES = 14;
+/// An `i64`: 1 if the calling thread can wait now, otherwise 0. It's always 1 except in a page with one thread. `Runtime.canWait`
+/// says when it's 1 there. It's 0 too while an error is on its way, and in realtime code.
+const i32 OWN_WAITS = 15;
 
 /// The program has no such function, and each line is written at once.
 const i32 LINES_AT_ONCE = 1;

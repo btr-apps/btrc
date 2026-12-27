@@ -1,0 +1,3 @@
+public i64 work(i64 x) {
+	return x + 1;
+}

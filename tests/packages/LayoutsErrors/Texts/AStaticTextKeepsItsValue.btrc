@@ -1,0 +1,21 @@
+//! A text that the program has written out is data, so a constant can have it.
+
+struct Row { public string name = ""; public i32 code = 0; }
+
+class Table {
+	public static string title = "a";
+	public static Row row = Row("b", 2);
+	public static Row[2] rows = [Row("c", 3), Row("d", 4)];
+	public static i64 count = 1;
+}
+
+void a() { Table.count = 2; }
+
+void b() { Table.title = "x"; } // 17: error E0108: 'title' is one value for all threads, so it can't be assigned: give an object a field for it, and that object to the code that uses it
+
+void c() { Table.row.code = 2; } // 17: error E0108: 'row' is one value for all threads, so it can't be assigned: give an object a field for it, and that object to the code that uses it
+
+void d() { Table.rows[1].name = "2"; } // 17: error E0108: 'rows' is one value for all threads, so it can't be assigned: give an object a field for it, and that object to the code that uses it
+
+/// Another thread could be reading the text while an assignment ends it.
+void aStaticTextKeepsItsValue() {}

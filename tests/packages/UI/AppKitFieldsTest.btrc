@@ -1,0 +1,50 @@
+//! The fields of AppKit, in a real window.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.State;
+import Library.Core.Text.SecretText;
+import Library.Testing.Test;
+import Library.UI.Backends.{AppKitBackend, AppKitWindow};
+import Library.UI.Inspection;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.{ControlHost, FieldParts, Session};
+import Library.UI.View.{UI, View};
+
+/// A window makes its first picture before the backend hears of its session. The field has the app's password in it then, and not the word
+/// that others see, which would become a part of the password with the next key.
+@test void aFieldBeginsWithTheAppsPassword() {
+	Test.needs(TestNeed.Window);
+	Test.prints(["3 letters, seen as (secret)", "3 letters, the app has 3 bytes", "4 letters", "0 letters, seen as ''"]);
+	AppKitWindow window = AppKitWindow.create("Account", ThemeMode.Light);
+	try {
+		window.setContentSize(300.0, 200.0);
+		window.show();
+		AppKitBackend backend = AppKitBackend(ThemeMode.Light);
+		try {
+			backend.attachWindow(window);
+			UISession session = UISession.withBackend(backend, 300.0, 200.0, 60.0, backend, ThemeMode.Light, window.backingScaleFactor, 128, true);
+			try {
+				State<SecretText> password = State(SecretText("abc".toBytes()));
+				View field = UI.passwordField(password, "Password");
+				UI.window("Account", 300, 200).body(field).mount(session.host);
+				session.sync();
+				Console.print(f"{backend.shown.textLengthOf(field.handle) || -1} letters, seen as {session.inspectNode(field.handle).text || "none"}");
+				backend.attachSession(session);
+				session.sync();
+				Console.print(f"{backend.shown.textLengthOf(field.handle) || -1} letters, the app has {password.value.bytes.length} bytes");
+				password.value = SecretText("abcd".toBytes());
+				session.sync();
+				Console.print(f"{backend.shown.textLengthOf(field.handle) || -1} letters");
+				password.value = SecretText("".toBytes());
+				session.sync();
+				Console.print(f"{backend.shown.textLengthOf(field.handle) || -1} letters, seen as '{backend.shown.textOf(field.handle) || "none"}'");
+			} finally {
+				session.close();
+			}
+		} finally {
+			backend.close();
+		}
+	} finally {
+		window.close();
+	}
+}

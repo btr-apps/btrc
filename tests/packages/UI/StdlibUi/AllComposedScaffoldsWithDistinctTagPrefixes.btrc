@@ -1,4 +1,4 @@
-//! Moved from test_stdlib_ui.TestStdlibUi.
+//! End-to-end tests for Mount-Once Reactive Retained `Library.UI` (Wave S2A).
 
 import Library.Commands.{Command, Commands, Field, Parameter};
 import Library.Commands.{Command, Commands};
@@ -64,6 +64,8 @@ void drag(UISession session, View view, (f64, f64) from, (f64, f64) to) {
 	}
 }
 
+/// A screen of all that `UI` puts together from other views: two cards made by one function of the app, columns, a form,
+/// a bar, a popover, a dialog and a curve. A person uses each.
 @test void allComposedScaffoldsWithDistinctTagPrefixes() {
 	Test.prints(["true:true:true:true:true"]);
 	UISession session = UISession.headless(1200, 800, 120.0, ThemeMode.Light, initialCapacity = 256);
@@ -161,6 +163,7 @@ void drag(UISession session, View view, (f64, f64) from, (f64, f64) to) {
 	}
 }
 
+/// Check control roles, tints, contrast, spacing, corners and refresh rates.
 @test void catalogsThemeWcagAndHardwareAgnosticism() {
 	Test.prints(["true:true:true:true:true"]);
 	bool rolesOk = controlIsContainer(ControlKind.Grid) && controlIsContainer(ControlKind.Viewport) && !controlIsContainer(ControlKind.Button) && controlIsInteractive(ControlKind.Switch) && controlIsFocusable(ControlKind.TextField) && controlRole(ControlKind.Dialog) == "alertdialog";
@@ -181,6 +184,7 @@ void drag(UISession session, View view, (f64, f64) from, (f64, f64) to) {
 
 Image shot(UISession ses) { FrameBuffer into = FrameBuffer(); ses.captureFrame(into); return into.copy(); }
 
+/// Tests DrawnUIBackend's frames at 1x & 2x backingScale, Light vs Dark tints, undo pixel restore, and UIInspectNode.parentHandle.
 @test void gpuSdfRgbaFrameScalingAndInspectionContract() {
 	Test.prints(["true:true:true:true:true"]);
 	UISession ses = UISession.headless(240, 160, 144.0, ThemeMode.Dark, 1.0, 32, true);
@@ -257,6 +261,7 @@ void scrollTo(UISession session, View list, i64 row, f64 rowHeight) {
 	session.sync();
 }
 
+/// Verifies `UI.items` over 1,000,000 rows (viewport-relative coords), `PanZoom` and physical-pixel LODRefinery.
 @test void items1mRowsCamera2dAndPhysicalLodRefinery() {
 	Test.prints(["true:true:true"]);
 	UISession session = UISession.headless(640, 480, 120.0, ThemeMode.Dark, 2.0);
@@ -348,6 +353,7 @@ i64 seen(ControlHost host, View list, i64 first, i64 end) {
 	return found;
 }
 
+/// A scroll makes no new cell. The cell that a person types in, or holds with the pointer, keeps its item meanwhile.
 @test void itemsUseTheirCellsAgainAndKeepTheOneInUse() {
 	Test.prints([
 		"at first: 10 of 10", "far away: 10 of 10, in use 2, others 0", "without the focus: 10 of 10, in use 1",
@@ -398,6 +404,8 @@ bool changedOnce(ControlHost host) {
 	return host.bindings.runChanged() == 1 && !host.isQuiet;
 }
 
+/// Tests unified Z-layered Grid (splits, responsive 12-col breakpoints, HUD invariance, zero rebuilds, snapping), and bindings that show
+/// states and end with their nodes.
 @test void unifiedZLayeredGridAndMountOnceReactiveBindings() {
 	Test.prints(["true:true:true:true"]);
 	DrawnUIBackend be = DrawnUIBackend(1200, 600, ThemeMode.Dark, 2.0);

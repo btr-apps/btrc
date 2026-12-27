@@ -1,0 +1,429 @@
+//! What a closure on another thread may do: use what it makes, and change nothing that another thread can change.
+
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Concurrency.Task;
+
+class Item {
+	public i64 n = 0;
+	public Vector<i64> list = [];
+	public Item? next = null;
+	public Spot spot = Spot();
+	public void step() {
+		self.n += 1;
+		self.list.push(self.n);
+	}
+}
+
+struct Spot {
+	public i64 x = 0;
+	@mut public void move() {
+		self.x += 1;
+	}
+}
+
+struct Slip {
+	public Item item;
+	public i64 n = 0;
+}
+
+class Pair {
+	public Item one;
+	public Item two;
+	public Pair(Item one, Item two) {
+		self.one = one;
+		self.two = two;
+	}
+}
+
+class Shelf {
+	public Item first = Item();
+	Item last = Item();
+	i64 count = 0;
+	@send public void put(Item item) {
+		self.last = item;
+		self.count += 1;
+	}
+	@send public Item take() {
+		return self.last;
+	}
+	@send public (Item, i64) both() {
+		return (self.last, self.count);
+	}
+	@send public string text() {
+		return f"{self.count} items";
+	}
+}
+
+void aSpawnedClosureCantChangeWhatItWasGivenInAnyWayItGetsThere1() {
+	Shelf shelf = Shelf();
+	spawn(() => {
+		Item item = Item();
+		shelf.put(item);
+		item.n = 4; // 10: error E0136: a write to an object isn't allowed here: another thread can use 'shelf' too, so leave that to an Atomic, or to @send code
+	}).join();
+	Console.print(shelf.text());
+}
+
+void aSpawnedClosureCantChangeWhatItWasGivenInAnyWayItGetsThere2() {
+	Shelf shelf = Shelf();
+	spawn(() => {
+		Item item = Item();
+		Item other = item;
+		shelf.put(item);
+		other.step(); // 3: error E0136: closure in 'aSpawnedClosureCantChangeWhatItWasGivenInAnyWayItGetsThere2' forbids 'sharedMut', reached a write to an object via aSpawnedClosureCantChangeWhatItWasGivenInAnyWayItGetsThere2 > Item.step: another thread can use 'shelf' too, so leave that to an Atomic, or to @send code
+	}).join();
+	Console.print(shelf.text());
+}
+
+void aSpawnedClosureCantChangeWhatItWasGivenInAnyWayItGetsThere3() {
+	Shelf shelf = Shelf();
+	spawn(() => {
+		Item item = Item();
+		Vector<Item> list = [item];
+		shelf.put(item);
+		list[0].n = 4; // 13: error E0136: a write to an object isn't allowed here: another thread can use 'shelf' too, so leave that to an Atomic, or to @send code
+	}).join();
+	Console.print(shelf.text());
+}
+
+void aSpawnedClosureCantChangeWhatItWasGivenInAnyWayItGetsThere4() {
+	Shelf shelf = Shelf();
+	spawn(() => {
+		Item item = Item();
+		for (i64 k = 0; k < 3; k += 1) {
+			item.n = k; // 11: error E0136: a write to an object isn't allowed here: another thread can use 'shelf' too, so leave that to an Atomic, or to @send code
+			shelf.put(item);
+		}
+	}).join();
+	Console.print(shelf.text());
+}
+
+void aSpawnedClosureCantChangeWhatItWasGivenInAnyWayItGetsThere5() {
+	Shelf shelf = Shelf();
+	spawn(() => {
+		Item item = shelf.take();
+		item.n = 4; // 10: error E0136: a write to an object isn't allowed here: another thread can use 'shelf' too, so leave that to an Atomic, or to @send code
+	}).join();
+	Console.print(shelf.text());
+}
+
+void aSpawnedClosureCantChangeWhatItWasGivenInAnyWayItGetsThere6() {
+	Shelf shelf = Shelf();
+	spawn(() => {
+		Pair pair = Pair(Item(), shelf.first);
+		pair.two.n = 4; // 14: error E0136: a write to an object isn't allowed here: another thread can use 'shelf' too, so leave that to an Atomic, or to @send code
+	}).join();
+	Console.print(shelf.text());
+}
+
+void aSpawnedClosureCantChangeWhatItWasGivenInAnyWayItGetsThere7() {
+	Shelf shelf = Shelf();
+	spawn(() => {
+		Pair pair = Pair(Item(), Item());
+		pair.two = shelf.first; // 12: error E0136: a write to an object isn't allowed here: another thread can use 'shelf' too, so leave that to an Atomic, or to @send code
+		pair.two.step();
+	}).join();
+	Console.print(shelf.text());
+}
+
+void aSpawnedClosureCantChangeWhatItWasGivenInAnyWayItGetsThere8() {
+	Shelf shelf = Shelf();
+	spawn(() => {
+		Item item = Item();
+		item.next = shelf.first; // 13: error E0136: a write to an object isn't allowed here: another thread can use 'shelf' too, so leave that to an Atomic, or to @send code
+		Item? next = item.next;
+		if (next != null) {
+			next.n = 4;
+		}
+	}).join();
+	Console.print(shelf.text());
+}
+
+void aSpawnedClosureCantChangeWhatItWasGivenInAnyWayItGetsThere9() {
+	Shelf shelf = Shelf();
+	spawn(() => {
+		Function<void()> change = () => {
+			shelf.first.n = 4;
+		};
+		change(); // 3: error E0136: call to '(' isn't allowed here: another thread can use 'shelf' too, so leave that to an Atomic, or to @send code
+	}).join();
+	Console.print(shelf.text());
+}
+
+void aSpawnedClosureCantChangeWhatItWasGivenInAnyWayItGetsThere10() {
+	Shelf shelf = Shelf();
+	spawn(() => {
+		var (item, _) = shelf.both();
+		item.n = 4; // 10: error E0136: a write to an object isn't allowed here: another thread can use 'shelf' too, so leave that to an Atomic, or to @send code
+	}).join();
+	Console.print(shelf.text());
+}
+
+void aSpawnedClosureCantChangeWhatItWasGivenInAnyWayItGetsThere11() {
+	Shelf shelf = Shelf();
+	spawn(() => {
+		Slip slip = Slip(shelf.first);
+		slip.item.n = 4; // 15: error E0136: a write to an object isn't allowed here: another thread can use 'shelf' too, so leave that to an Atomic, or to @send code
+	}).join();
+	Console.print(shelf.text());
+}
+
+void aSpawnedClosureCantChangeWhatItWasGivenInAnyWayItGetsThere12() {
+	Shelf shelf = Shelf();
+	spawn(() => {
+		Item item = shelf.text() == "" ? Item() : shelf.first;
+		item.n = 4; // 10: error E0136: a write to an object isn't allowed here: another thread can use 'shelf' too, so leave that to an Atomic, or to @send code
+	}).join();
+	Console.print(shelf.text());
+}
+
+void aSpawnedClosureCantChangeWhatItWasGivenInAnyWayItGetsThere13() {
+	Shelf shelf = Shelf();
+	spawn(() => {
+		for item in [shelf.first] {
+			item.n = 4; // 11: error E0136: a write to an object isn't allowed here: another thread can use 'shelf' too, so leave that to an Atomic, or to @send code
+		}
+	}).join();
+	Console.print(shelf.text());
+}
+
+void aSpawnedClosureCantChangeWhatItWasGivenInAnyWayItGetsThere14() {
+	Shelf shelf = Shelf();
+	spawn(() => {
+		Item item = Item();
+		item = shelf.first;
+		item.step(); // 3: error E0136: closure in 'aSpawnedClosureCantChangeWhatItWasGivenInAnyWayItGetsThere14' forbids 'sharedMut', reached a write to an object via aSpawnedClosureCantChangeWhatItWasGivenInAnyWayItGetsThere14 > Item.step: another thread can use 'shelf' too, so leave that to an Atomic, or to @send code
+	}).join();
+	Console.print(shelf.text());
+}
+
+void aSpawnedClosureCantChangeWhatItWasGivenInAnyWayItGetsThere15() {
+	Shelf shelf = Shelf();
+	spawn(() => {
+		Item item = Item();
+		spawn(() => {
+			item.step(); // 4: error E0136: closure in 'aSpawnedClosureCantChangeWhatItWasGivenInAnyWayItGetsThere15' forbids 'sharedMut', reached a write to an object via aSpawnedClosureCantChangeWhatItWasGivenInAnyWayItGetsThere15 > Item.step: another thread can use 'item' too, so leave that to an Atomic, or to @send code
+		}).join();
+	}).join();
+	Console.print(shelf.text());
+}
+
+void aSpawnedClosureCantChangeWhatItWasGivenInAnyWayItGetsThere16() {
+	Shelf shelf = Shelf();
+	spawn(() => {
+		Function<Item()> get = () => shelf.first;
+		get().n = 4; // 11: error E0136: a write to an object isn't allowed here: another thread can use 'shelf' too, so leave that to an Atomic, or to @send code
+	}).join();
+	Console.print(shelf.text());
+}
+
+void aSpawnedClosureCantChangeWhatItWasGivenInAnyWayItGetsThere17() {
+	Shelf shelf = Shelf();
+	spawn(() => {
+		Function<void(Item)> change = (Item each) => {
+			each.n = 4;
+		};
+		change(shelf.first); // 3: error E0136: call to '(' isn't allowed here: another thread can use 'shelf' too, so leave that to an Atomic, or to @send code
+	}).join();
+	Console.print(shelf.text());
+}
+
+void aSpawnedClosureCantChangeWhatItWasGivenInAnyWayItGetsThere18() {
+	Shelf shelf = Shelf();
+	spawn(() => {
+		Function<Item()> get = () => shelf.first;
+		Item item = get(); // 15: error E0136: call to '(' isn't allowed here: another thread can use 'shelf' too, so leave that to an Atomic, or to @send code
+		item.n = 4;
+	}).join();
+	Console.print(shelf.text());
+}
+
+void aSpawnedClosureCantChangeWhatItWasGivenInAnyWayItGetsThere19() {
+	Shelf shelf = Shelf();
+	spawn(() => {
+		Item item = Item();
+		Function<void()> change = () => {
+			item.step();
+		};
+		shelf.put(item);
+		change(); // 3: error E0136: call to '(' isn't allowed here: another thread can use 'shelf' too, so leave that to an Atomic, or to @send code
+	}).join();
+	Console.print(shelf.text());
+}
+
+void aSpawnedClosureCantChangeWhatItWasGivenInAnyWayItGetsThere20() {
+	Shelf shelf = Shelf();
+	spawn(() => {
+		Item item = Item();
+		try {
+			shelf.put(item);
+		} finally {
+			item.n = 4; // 11: error E0136: a write to an object isn't allowed here: another thread can use 'shelf' too, so leave that to an Atomic, or to @send code
+		}
+	}).join();
+	Console.print(shelf.text());
+}
+
+void aSpawnedClosureCantChangeWhatItWasGivenInAnyWayItGetsThere21() {
+	Shelf shelf = Shelf();
+	spawn(() => {
+		shelf.first.spot.x = 4; // 22: error E0136: a write to an object isn't allowed here: another thread can use 'shelf' too, so leave that to an Atomic, or to @send code
+	}).join();
+	Console.print(shelf.text());
+}
+
+void aSpawnedClosureCantChangeWhatItWasGivenInAnyWayItGetsThere22() {
+	Shelf shelf = Shelf();
+	spawn(() => {
+		shelf.first.spot.move(); // 19: error E0136: a write to an object isn't allowed here: another thread can use 'shelf' too, so leave that to an Atomic, or to @send code
+	}).join();
+	Console.print(shelf.text());
+}
+
+void aSpawnedClosureCantChangeWhatItWasGivenInAnyWayItGetsThere23() {
+	Shelf shelf = Shelf();
+	spawn(() => {
+		Item item = shelf.first;
+		item.spot.x += 1; // 15: error E0136: a write to an object isn't allowed here: another thread can use 'shelf' too, so leave that to an Atomic, or to @send code
+	}).join();
+	Console.print(shelf.text());
+}
+
+void aSpawnedClosureCantChangeWhatItWasGivenInAnyWayItGetsThere24() {
+	Shelf shelf = Shelf();
+	spawn(() => {
+		Item item = Item();
+		if (shelf.text() == "") {
+			shelf.put(item);
+		} else {
+			item.n = 3; // 11: error E0136: a write to an object isn't allowed here: another thread can use 'shelf' too, so leave that to an Atomic, or to @send code
+		}
+		item.n = 4;
+	}).join();
+	Console.print(shelf.text());
+}
+
+i64 sum(Vector<i64> v) {
+	i64 all = 0;
+	for each in v {
+		all += each;
+	}
+	return all;
+}
+
+class Box {
+	public Vector<i64> items = [1];
+	public i64 n = 0;
+	public Task<i64>? task = null;
+}
+
+class Pool {
+	public Atomic<i64> n = Atomic<i64>(0);
+	@send void runBest() {
+		self.n.add(1);
+	}
+}
+
+class Queue {
+	Pool pool;
+	public Vector<i64> asked;
+	public @send Function<void()>? job;
+	Queue(i64 count) {
+		Pool requests = Pool();
+		Vector<i64> keys = [count];
+		self.pool = requests;
+		self.asked = keys;
+		self.job = () => {
+			requests.runBest();
+		};
+	}
+	i64 run() {
+		self.asked.push(1);
+		@send Function<void()>? job = self.job;
+		if (job != null) {
+			job();
+		}
+		return self.pool.n.get();
+	}
+}
+
+class Jobs {
+	Vector<VoidTask> all = [];
+	void keep(VoidTask task) {
+		self.all.push(task);
+	}
+}
+
+void start(Jobs jobs, @send Function<void()> work) {
+	jobs.keep(spawn(() => work()));
+}
+
+void later(Jobs jobs, Queue queue) {
+	start(jobs, queue.job || () => {
+		sum([1]);
+	});
+}
+
+void anObjectCanKeepAClosureForAnotherThread1() {
+	Jobs jobs = Jobs();
+	Vector<i64> v = [1];
+	Queue queue = Queue(1);
+	queue.asked = v;
+	queue.job = () => {
+		sum(v);
+	};
+	later(jobs, queue);
+	v.push(1); // 2: error E0136: 'anObjectCanKeepAClosureForAnotherThread1' reaches a write to an object via anObjectCanKeepAClosureForAnotherThread1 > Vector.push: another thread uses 'jobs', and no variable has its task
+}
+
+void anObjectCanKeepAClosureForAnotherThread2() {
+	Jobs jobs = Jobs();
+	Vector<i64> v = [1];
+	Queue queue = Queue(1);
+	queue.job = () => {
+		sum(v);
+	};
+	later(jobs, queue);
+	v.push(1); // 2: error E0136: 'anObjectCanKeepAClosureForAnotherThread2' reaches a write to an object via anObjectCanKeepAClosureForAnotherThread2 > Vector.push: another thread uses 'v', and no variable has its task
+}
+
+void anObjectCanKeepAClosureForAnotherThread3() {
+	Jobs jobs = Jobs();
+	Vector<i64> v = [1];
+	Queue queue = Queue(1);
+	@send Function<void()>? f = () => {
+		sum(v);
+	};
+	start(jobs, f || () => {
+		sum([1]);
+	});
+	v.push(1); // 2: error E0136: 'anObjectCanKeepAClosureForAnotherThread3' reaches a write to an object via anObjectCanKeepAClosureForAnotherThread3 > Vector.push: another thread uses 'v', and no variable has its task
+}
+
+void anObjectCanKeepAClosureForAnotherThread4() {
+	Jobs jobs = Jobs();
+	Vector<i64> v = [1];
+	Queue queue = Queue(1);
+	start(jobs, v.length > 0 ? () => {
+		sum(v);
+	} : () => {
+		sum([1]);
+	});
+	v.push(1); // 2: error E0136: 'anObjectCanKeepAClosureForAnotherThread4' reaches a write to an object via anObjectCanKeepAClosureForAnotherThread4 > Vector.push: another thread uses 'v', and no variable has its task
+}
+
+void anObjectCanKeepAClosureForAnotherThread5() {
+	Jobs jobs = Jobs();
+	Vector<i64> v = [1];
+	Queue queue = Queue(1);
+	@send Function<void()>? f = () => {
+		sum(v);
+	};
+	@send Function<void()>? g = f;
+	VoidTask? t = null;
+	if (g != null) {
+		t = spawn(g);
+	}
+	v.push(1); // 2: error E0136: 'anObjectCanKeepAClosureForAnotherThread5' reaches a write to an object via anObjectCanKeepAClosureForAnotherThread5 > Vector.push: another thread uses 'v' until 't' is joined
+	t?.join();
+}

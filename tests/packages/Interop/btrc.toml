@@ -1,0 +1,354 @@
+# Tests of programs that use libraries of the system through bindings. `os` limits a binding to the systems that have its headers, and
+# `platform.modules` limits the tests that use it.
+[package]
+name = "InteropTests"
+stdlib = [
+	"Library.Core", "Library.Interop.Apple", "Library.Interop.Posix", "Library.Interop.Web", "Library.Interop.Windows",
+	"Library.System", "Library.Testing",
+]
+
+[[native.bindings]]
+module = "InteropTests.Unix"
+os = ["macos", "linux"]
+conventions = "posix"
+sdk-header = ["dirent.h", "math.h", "stdio.h", "sys/mman.h", "unistd.h"]
+symbols = [
+	"getpid", "dup", "pipe", "read", "write", "close", "dup2", "fopen", "fileno", "opendir", "dirfd", "readdir", "sysconf", "mmap",
+	"PROT_READ", "MAP_PRIVATE", "MAP_ANONYMOUS", "_SC_OPEN_MAX", "_SC_TRACE", "usleep", "lgamma", "signgam",
+]
+
+[native.bindings.overrides]
+opendir.status = "nullErrno"
+readdir.status = "endErrno"
+sysconf.status = "endErrno"
+usleep.blocking = ""
+
+[native.bindings.overrides.mmap]
+status = "invalidErrno"
+result = "view:ForeignReadView"
+length = "arg1"
+parameters = { arg0 = "nullable_raw_buffer" }
+
+# A class whose objects end with their owner. A `DirectoryStream` has to be closed.
+[[native.bindings]]
+module = "InteropTests.UnixFolders"
+os = ["macos", "linux"]
+conventions = "c"
+sdk-header = ["dirent.h"]
+symbols = ["openFolder", "closedir"]
+
+[native.bindings.overrides]
+openFolder.of = "opendir"
+
+[native.bindings.resources]
+Folder = { types = ["DIR"], release = "closedir" }
+
+[[native.bindings]]
+module = "InteropTests.Linux"
+os = ["linux"]
+conventions = "posix"
+sdk-header = ["fcntl.h", "stdlib.h", "unistd.h"]
+symbols = ["environ", "getenv", "O_PATH"]
+
+[native.bindings.overrides]
+environ.result = "str_array"
+getenv = { result = "text", status = "none" }
+
+[[native.bindings]]
+module = "InteropTests.LinuxDevices"
+os = ["linux"]
+conventions = "c"
+sdk-header = ["linux/ioctl.h", "linux/usbdevice_fs.h", "linux/hidraw.h", "linux/input.h"]
+symbols = ["USBDEVFS_BULK", "HIDIOCGRDESC", "AxisRange"]
+
+[native.bindings.overrides]
+AxisRange.of = "input_absinfo"
+
+[[native.bindings]]
+module = "InteropTests.CFOnly"
+os = ["macos"]
+conventions = "apple"
+sdk-header = ["CoreFoundation/CFString.h"]
+symbols = ["CFStringCreateWithCString", "CFStringGetLength", "kCFStringEncodingUTF8"]
+
+[[native.bindings]]
+module = "InteropTests.PowerProvider"
+os = ["macos"]
+conventions = "apple"
+sdk-header = ["stdint.h", "IOKit/pwr_mgt/IOPMLib.h", "IOKit/ps/IOPowerSources.h", "IOKit/IOKitLib.h"]
+symbols = [
+	"IOPMAssertionCreateWithName", "IOPSCopyPowerSourcesInfo", "IOServiceGetMatchingService",
+	"kIOPMAssertPreventUserIdleDisplaySleep", "kIOPMAssertionLevelOn",
+]
+
+[native.bindings.overrides.IOServiceGetMatchingService]
+parameters = { matching = "consumed" }
+
+[[native.bindings]]
+module = "InteropTests.ObjCBridge"
+os = ["macos"]
+conventions = "apple"
+sdk-header = ["Foundation/NSString.h", "Foundation/NSFileManager.h", "Foundation/NSError.h", "Foundation/NSURL.h"]
+symbols = [
+	"NSString.stringWithUTF8String:", "NSString.stringWithCharacters:length:", "NSString.length", "NSString.isEqualToString:",
+	"NSString.stringByAppendingString:", "NSString.characterAtIndex:", "NSString.UTF8String", "NSString.defaultCStringEncoding",
+	"NSFileManager.defaultManager", "NSFileManager.currentDirectoryPath", "NSError.domain", "NSError.code", "NSURL.URLWithString:",
+	"NSURL.absoluteString", "NSOrderedAscending", "NSDirectoryEnumerationOptions",
+]
+
+[[native.bindings]]
+module = "InteropTests.DispatchAndSec"
+os = ["macos"]
+conventions = "apple"
+sdk-header = ["dispatch/dispatch.h", "Security/SecCertificate.h"]
+symbols = [
+	"dispatch_queue_create", "dispatch_time", "dispatch_suspend", "dispatch_resume", "DISPATCH_TIME_FOREVER",
+	"SecCertificateCopySerialNumberData",
+]
+
+[[native.bindings]]
+module = "InteropTests.Kernel"
+os = ["macos"]
+conventions = "apple"
+sdk-header = ["mach/mach.h"]
+symbols = ["thread_switch", "SWITCH_OPTION_NONE", "KERN_INVALID_ARGUMENT"]
+
+[[native.bindings]]
+module = "InteropTests.Metal"
+os = ["macos"]
+conventions = "apple"
+sdk-header = ["objc/runtime.h", "Metal/MTLRenderPass.h", "Metal/MTLTexture.h"]
+symbols = [
+	"MTLRenderPassDescriptor.renderPassDescriptor", "MTLRenderPassDescriptor.colorAttachments",
+	"MTLTextureDescriptor.texture2DDescriptorWithPixelFormat:width:height:mipmapped:",
+	"MTLRenderPassColorAttachmentDescriptorArray.objectAtIndexedSubscript:", "MTLRenderPassColorAttachmentDescriptor.clearColor",
+	"MTLRenderPassColorAttachmentDescriptor.setClearColor:", "MTLTextureDescriptor.pixelFormat", "MTLPixelFormatRGBA8Unorm",
+	"MTLTexture.getBytes:bytesPerRow:fromRegion:mipmapLevel:",
+]
+
+[native.bindings.overrides."MTLTexture.getBytes:bytesPerRow:fromRegion:mipmapLevel:"]
+parameters = { pixelBytes = "raw_buffer" }
+
+[[native.bindings]]
+module = "InteropTests.MetalDevice"
+os = ["macos"]
+sdk-header = ["objc/runtime.h", "Foundation/NSString.h", "Metal/MTLDevice.h", "Metal/MTLCommandBuffer.h"]
+symbols = ["MTLCreateSystemDefaultDevice", "MTLDevice.hasUnifiedMemory", "MTLCommandBufferErrorDomain", "NSString.length"]
+
+[native.bindings.resources]
+MTLObject = { types = ["id"], prefixes = ["MTL"] }
+
+[[native.bindings]]
+module = "InteropTests.Lists"
+os = ["macos"]
+sdk-header = ["objc/runtime.h", "CoreFoundation/CFBase.h", "Foundation/NSString.h", "Foundation/NSError.h"]
+symbols = ["NSString.stringWithUTF8String:", "NSString.stringWithContentsOfFile:encoding:error:", "CFCopyDescription"]
+
+[native.bindings.resources]
+Any = { types = ["CFTypeRef", "id"], prefixes = ["CF", "NS"] }
+
+# Methods, each named by the class that gets the message.
+[[native.bindings]]
+module = "InteropTests.Kit"
+os = ["macos"]
+sdk-header = ["objc/runtime.h", "Foundation/Foundation.h", "AppKit/NSMenuItem.h"]
+symbols = [
+	"NSMutableArray.new", "NSMutableArray.addObject:", "NSMutableArray.count", "NSMutableArray.isEqual:",
+	"NSMenuItem.separatorItem", "NSMenuItem.isSeparatorItem", "NSMenuItem.new", "NSMenuItem.target", "NSMenuItem.setTarget:",
+	"+NSThread.isMainThread", "-NSThread.isMainThread", "NSThread.currentThread",
+	"NSString.stringWithUTF8String:", "NSString.length", "NSArray.arrayWithObject:", "NSArray.objectAtIndex:",
+	"NSBlockOperation.blockOperationWithBlock:", "NSBlockOperation.start", "NSBlockOperation.isFinished",
+]
+
+[native.bindings.resources]
+Text = { types = ["NSString"] }
+Any = { types = ["id"], prefixes = ["NS"] }
+
+[native.bindings.overrides]
+"NSArray.arrayWithObject:" = { parameters = { anObject = "handle:Text" } }
+"NSArray.objectAtIndex:" = { result = "nullable_handle:Text" }
+"NSMenuItem.setTarget:" = { parameters = { target = "nullable_handle:Clicked" } }
+"NSBlockOperation.blockOperationWithBlock:" = { parameters = { block = "callback_fn:Work" } }
+
+[[native.bindings.delegates]]
+name = "Clicked"
+objc-name = "BtrcTestClicked"
+super = "NSObject"
+thread = "ui"
+methods = [
+	{ name = "onClick", selector = "onClick:", c-result = "void", result = "void", params = [
+		{ name = "sender", c-type = "uintptr_t", type = "u64" },
+	] },
+]
+
+[[native.bindings.callbacks]]
+name = "Work"
+mode = "objcBlock"
+thread = "caller"
+c-result = "void"
+
+# Classes of the program with a superclass of the system.
+[[native.bindings]]
+module = "InteropTests.Operations"
+os = ["macos"]
+sdk-header = ["objc/runtime.h", "Foundation/Foundation.h", "AppKit/NSMenuItem.h"]
+symbols = [
+	"NSOperation.start", "NSOperation.isFinished", "NSOperation.addDependency:", "NSOperation.dependencies", "NSArray.count",
+]
+
+[native.bindings.resources]
+Any = { types = ["id"] }
+Work = { types = ["NSOperation"] }
+
+[[native.bindings.delegates]]
+name = "Job"
+thread = "ui"
+objc-name = "BtrcTestJob"
+super = "NSOperation"
+methods = [{ name = "onRun", selector = "main" }]
+
+# A block operation is an operation too, and has no class of its own here.
+[[native.bindings.delegates]]
+name = "BlockJob"
+thread = "ui"
+objc-name = "BtrcTestBlockJob"
+super = "NSBlockOperation"
+methods = [{ name = "onRun", selector = "main" }]
+
+# Methods and a block of the program that give objects.
+[[native.bindings]]
+module = "InteropTests.Givers"
+os = ["macos"]
+sdk-header = ["objc/runtime.h", "Foundation/Foundation.h", "AppKit/NSMenuItem.h"]
+symbols = [
+	"NSObject.new", "NSObject.retainCount", "NSObject.autoContentAccessingProxy", "NSObject.copy", "NSAutoreleasePool.new",
+	"NSAutoreleasePool.drain", "NSExpression.expressionForBlock:arguments:", "NSExpression.expressionValueWithObject:context:",
+]
+
+[native.bindings.resources]
+Text = { types = ["NSString"] }
+Any = { types = ["id"], prefixes = ["NS"] }
+Thing = { types = ["NSObject"] }
+Pool = { types = ["NSAutoreleasePool"], ownership = "borrowed" }
+
+[native.bindings.overrides]
+"NSObject.autoContentAccessingProxy" = { result = "nullable_handle:Thing" }
+"NSObject.copy" = { result = "nullable_handle:Thing" }
+"NSExpression.expressionValueWithObject:context:" = { result = "nullable_handle:Thing" }
+"NSExpression.expressionForBlock:arguments:" = { parameters = { block = "callback_fn:Work" } }
+
+[[native.bindings.callbacks]]
+name = "Work"
+mode = "objcBlock"
+thread = "ui"
+c-result = "id"
+result = "handle:Thing"
+params = [
+	{ name = "a", c-type = "id", role = "handle", handle = "Any" },
+	{ name = "b", c-type = "id", role = "handle", handle = "Any" },
+	{ name = "c", c-type = "id", role = "handle", handle = "Any" },
+]
+
+[[native.bindings.delegates]]
+name = "Giver"
+objc-name = "BtrcTestGiver"
+thread = "ui"
+methods = [
+	{ name = "onCopy", selector = "copyWithZone:", result = "handle:Thing", params = [
+		{ name = "zone", c-type = "uintptr_t", type = "u64" },
+	] },
+	{ name = "onProxy", selector = "autoContentAccessingProxy", result = "nullable_handle:Thing" },
+]
+
+# A block that the system gives a block of the program.
+[[native.bindings]]
+module = "InteropTests.GivenBlocks"
+os = ["macos"]
+sdk-header = ["objc/runtime.h", "Foundation/Foundation.h"]
+symbols = [
+	"NSItemProvider.new", "NSItemProvider.registerDataRepresentationForTypeIdentifier:visibility:loadHandler:",
+	"NSItemProvider.loadDataRepresentationForTypeIdentifier:completionHandler:", "NSItemProviderRepresentationVisibilityAll",
+	"NSData.dataWithBytes:length:", "NSData.length", "NSString.stringWithUTF8String:",
+]
+
+[native.bindings.resources]
+Any = { types = ["id"], prefixes = ["NS"], send = true }
+
+[native.bindings.overrides]
+"NSItemProvider.registerDataRepresentationForTypeIdentifier:visibility:loadHandler:" = { parameters = { loadHandler = "callback_fn:Load" } }
+"NSItemProvider.loadDataRepresentationForTypeIdentifier:completionHandler:" = { parameters = { completionHandler = "callback_fn:Loaded" } }
+
+[[native.bindings.callbacks]]
+name = "Answer"
+given = true
+mode = "objcBlock"
+thread = "worker"
+params = [
+	{ name = "data", c-type = "id", role = "handle", handle = "Any" },
+	{ name = "error", c-type = "id", role = "handle", handle = "Any" },
+]
+
+[[native.bindings.callbacks]]
+name = "Load"
+mode = "objcBlock"
+thread = "worker"
+c-result = "id"
+result = "nullable_handle:Any"
+params = [{ name = "answer", c-type = "id", role = "handle", handle = "Answer" }]
+
+[[native.bindings.callbacks]]
+name = "Loaded"
+mode = "objcBlock"
+thread = "worker"
+c-result = "void"
+params = [
+	{ name = "data", c-type = "id", role = "handle", handle = "Any" },
+	{ name = "error", c-type = "id", role = "handle", handle = "Any" },
+]
+
+# An object of the program that gets objects from the parser of XML, which keeps them no longer than the call.
+[[native.bindings]]
+module = "InteropTests.Parsing"
+os = ["macos"]
+sdk-header = ["objc/runtime.h", "Foundation/Foundation.h"]
+symbols = [
+	"NSAutoreleasePool.new", "NSAutoreleasePool.drain", "NSData.dataWithBytes:length:", "NSDictionary.count", "NSXMLParser.alloc",
+	"NSXMLParser.initWithData:", "NSXMLParser.setDelegate:", "NSXMLParser.parse",
+]
+
+[native.bindings.resources]
+Any = { types = ["id"], prefixes = ["NS"] }
+Pool = { types = ["NSAutoreleasePool"], ownership = "borrowed" }
+
+[native.bindings.overrides]
+"NSXMLParser.setDelegate:" = { parameters = { delegate = "nullable_handle:Elements" } }
+
+[[native.bindings.delegates]]
+name = "Elements"
+objc-name = "BtrcTestElements"
+super = "NSObject"
+thread = "ui"
+methods = [
+	{ name = "onElement", selector = "parser:didStartElement:namespaceURI:qualifiedName:attributes:", c-result = "void", result = "void", params = [
+		{ name = "parser", c-type = "uintptr_t", type = "u64" },
+		{ name = "element", c-type = "id", role = "handle", handle = "Any" },
+		{ name = "space", c-type = "id", role = "handle", handle = "Any" },
+		{ name = "qualified", c-type = "id", role = "handle", handle = "Any" },
+		{ name = "attributes", c-type = "id", role = "handle", handle = "Any" },
+	] },
+]
+
+[[platform.modules]]
+os = ["macos", "linux"]
+modules = ["PosixTest.btrc", "UnixTest.btrc"]
+
+[[platform.modules]]
+os = ["linux"]
+modules = ["LinuxTest.btrc"]
+
+[[platform.modules]]
+os = ["macos"]
+modules = [
+	"AppleLibraryTest.btrc", "AppleTest.btrc", "AppleTextTest.btrc", "MetalDeviceTest.btrc", "MetalTest.btrc", "ObjectiveCClassTest.btrc",
+	"ObjectiveCGivenTest.btrc", "ObjectiveCGiverTest.btrc", "ObjectiveCLentTest.btrc", "ObjectiveCTest.btrc",
+]

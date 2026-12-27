@@ -1,0 +1,59 @@
+//! A constant can be of every type whose values a program can store. A static field that isn't a constant can call something, since it is made at its first use.
+
+import Library.Testing.Test;
+
+const f16[2] HALVES = [1, 2.5];
+const bf16[3] BRAINS = [1, -2.5, 0.1];
+const f16 LOW = -0.1;
+const i32?[3] SOME = [1, null, 3];
+const i32? NONE = null;
+enum Side { Left, Right }
+
+struct Row {
+	public string name = "z";
+	public Side? side = null;
+}
+
+const Row? FIRST = Row("x");
+const Row?[2] ROWS = [null, Row("y", Side.Right)];
+const Side?[2] SIDES = [Side.Right, null];
+const (i32, f32)[2] PAIRS = [(1, 2.5), (3, 4.5)];
+const (string, i32) NAMED = ("kick", 4);
+const (string, i32)[2] ALL = [NAMED, ("snare", 5)];
+const string?[3] TEXTS = ["a", null, "c"];
+
+class Holder {
+	public static const f16[2] HALVES = [1, 2];
+	public static const (i32, i32?) PAIR = (7, 8);
+	public static const string? NAME = "n";
+	public static f16 gain = f16(0.5);
+	public static i32? chosen = or0(null) + 9;
+}
+
+i32 or0(i32? value) {
+	if (value == null) {
+		return 0;
+	}
+	return value;
+}
+
+@test void everyKindOfValueCanBeStored() {
+	Test.prints(["2.5 -2.5 2 true 2", "1 0 3 0", "1 2.5", "3 4.5", "kick 4", "snare 5", "c true", "Row(name = \"x\", side = null) null Row(name = \"y\", side = Side.Right) Side.Right null n", "7 8 0.5 9"]);
+	Console.print(f"{HALVES[1]} {BRAINS[1]} {f32(HALVES[0]) + f32(BRAINS[0])} {LOW == -0.1} {Holder.HALVES[1]}");
+	Console.print(f"{or0(SOME[0])} {or0(SOME[1])} {or0(SOME[2])} {or0(NONE)}");
+	for each in PAIRS {
+		var (n, x) = each;
+		Console.print(f"{n} {x}");
+	}
+	for each in ALL {
+		var (text, n) = each;
+		Console.print(f"{text} {n}");
+	}
+	string? last = TEXTS[2];
+	if (last != null) {
+		Console.print(f"{last} {TEXTS[1] == null}");
+	}
+	var (seven, eight) = Holder.PAIR;
+	Console.print(f"{FIRST} {ROWS[0]} {ROWS[1]} {SIDES[0]} {SIDES[1]} {Holder.NAME}");
+	Console.print(f"{seven} {or0(eight)} {Holder.gain} {or0(Holder.chosen)}");
+}

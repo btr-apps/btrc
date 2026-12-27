@@ -1,0 +1,248 @@
+//! TIFFs of every kind, made by MadeTIFF, and those that `TIFFCodec` and `TIFFWriter` write.
+
+import Library.Core.Bytes.{Bits, ByteWriter};
+import Library.Image.{Color, ColorSpace, Image, PixelFormat, PNGCodec, TIFFCodec, TIFFCompression, TIFFWriter};
+import Library.System.{File, Process};
+import Library.Testing.{Expect, Test, TestRunner};
+import ImageTests.{MadeBytes, MadeProfile, MadeTIFF};
+
+/// Decodes a file, whose bytes may be `most` away from the wanted ones.
+void reads(string name, MemoryRange<u8> file, PixelFormat format, MemoryRange<u8> wanted, i64 most = 0) {
+	Image image = TIFFCodec.decode(file);
+	Expect.equal(image.format.name, format.name, name);
+	Expect.equal(image.bytes.length, wanted.length, name);
+	i64 worst = 0;
+	for (i64 i = 0; i < wanted.length; i += 1) {
+		worst = Math.max(worst, Math.abs(i64(image.bytes[i]) - i64(wanted[i])));
+	}
+	Expect.lessOrEqual(worst, most, name);
+}
+
+/// The values as bytes, each changed by `change`.
+MemoryRange<u8> asBytes(Vector<f64> values, Function<f64(f64)> change) {
+	return made((out) => {
+		for value in values {
+			out.writeU8(u8(i64(change(value))));
+		}
+	});
+}
+
+/// Three values of each pixel, and then `alpha`.
+Vector<f64> withAlpha(Vector<f64> values, f64 alpha) {
+	Vector<f64> out = [];
+	for (i64 i = 0; i < values.length; i += 1) {
+		out.push(values[i]);
+		if (i % 3 == 2) {
+			out.push(alpha);
+		}
+	}
+	return out;
+}
+
+MemoryRange<u8> numbers16(Vector<f64> values) {
+	return made((out) => {
+		for value in values {
+			out.writeU16LE(u16(i64(value)));
+		}
+	});
+}
+
+MemoryRange<u8> floats32(Vector<f64> values) {
+	return made((out) => {
+		for value in values {
+			out.writeF32LE(f32(value));
+		}
+	});
+}
+
+@test(timeoutMs = 30000) void everyKindOfTiffIsRead() {
+	Noise random = Noise(11);
+	i64 width = 21;
+	i64 height = 13;
+	Function<Vector<f64>(i64, i64)> noise = (samples, top) => valuesOf(width, height, samples, (_x, _y, _c) => f64(random.below(top + 1)));
+	Function<Vector<f64>(i64)> fractions = (samples) => valuesOf(width, height, samples, (_x, _y, _c) => f64(random.below(12289) - 4096) / 1024.0);
+	Vector<f64> bit = noise(1, 1);
+	reads("one bit, 0 is white", tiff(width, height, bit, 1, 0, TIFFLayout(rows = 4)), PixelFormat.Gray8, asBytes(bit, (v) => 255.0 - 255.0 * v));
+	Vector<f64> four = noise(1, 15);
+	reads("four bits", tiff(width, height, four, 4, 1, TIFFLayout(compression = TIFF_PACK_BITS)), PixelFormat.Gray8, asBytes(four, (v) => 17.0 * v));
+	Vector<i64> shades = [];
+	for (i64 i = 0; i < 48; i += 1) {
+		shades.push(random.below(65536));
+	}
+	reads("a palette", tiff(width, height, four, 4, 3, TIFFLayout(colorMap = shades)), PixelFormat.RGB8, made((out) => {
+		for v in four {
+			for (i64 c = 0; c < 3; c += 1) {
+				out.writeU8(u8(i64(Math.round(f64(shades[c * 16 + i64(v)]) / 257.0))));
+			}
+		}
+	}), 1);
+	Vector<f64> rgb = noise(3, 255);
+	MemoryRange<u8> rgb8 = asBytes(rgb, (v) => v);
+	reads("RGB", tiff(width, height, rgb, 8, 2), PixelFormat.RGB8, rgb8);
+	reads("RGB, LZW", tiff(width, height, rgb, 8, 2, TIFFLayout(compression = TIFF_LZW, predictor = 2, rows = 5)), PixelFormat.RGB8, rgb8);
+	reads("RGB, one plane after the other", tiff(width, height, rgb, 8, 2, TIFFLayout(compression = TIFF_PACK_BITS, isPlanar = true, rows = 3)), PixelFormat.RGB8, rgb8);
+	reads("RGB, tiles", tiff(width, height, rgb, 8, 2, TIFFLayout(compression = TIFF_DEFLATE, predictor = 2, tileWidth = 16, tileHeight = 16)), PixelFormat.RGB8, rgb8);
+	// Enough for the table of LZW to begin again.
+	Vector<f64> smooth = valuesOf(200, 90, 3, (x, y, c) => f64((x * (c == 0 ? 1 : c == 1 ? 2 : 5) + y * 3) % 251));
+	reads("RGB, a longer LZW", tiff(200, 90, smooth, 8, 2, TIFFLayout(compression = TIFF_LZW)), PixelFormat.RGB8, asBytes(smooth, (v) => v));
+	Vector<f64> deep = noise(3, 65535);
+	MemoryRange<u8> rgba16 = numbers16(withAlpha(deep, 65535.0));
+	reads("16 bits, the high byte first", tiff(width, height, deep, 16, 2, TIFFLayout(isBig = true, compression = TIFF_LZW, predictor = 2)), PixelFormat.RGBA16, rgba16);
+	reads("16 bits, the low byte first", tiff(width, height, deep, 16, 2, TIFFLayout(compression = TIFF_DEFLATE, predictor = 2, isPlanar = true)), PixelFormat.RGBA16, rgba16);
+	Vector<f64> clear = noise(4, 65535);
+	reads("16 bits with alpha", tiff(width, height, clear, 16, 2, TIFFLayout(isBig = true, extra = 2)), PixelFormat.RGBA16, numbers16(clear));
+	Vector<f64> thick = noise(4, 255);
+	for (i64 i = 0; i < thick.length; i += 1) {
+		thick[i] = Math.min(thick[i], thick[i / 4 * 4 + 3]);
+	}
+	reads("colors times alpha", tiff(width, height, thick, 8, 2, TIFFLayout(extra = 1)), PixelFormat.RGBA8, made((out) => {
+		for (i64 i = 0; i < thick.length; i += 1) {
+			f64 alpha = thick[i / 4 * 4 + 3];
+			out.writeU8(u8(i64(i % 4 == 3 || alpha == 0.0 ? thick[i] : Math.round(255.0 * thick[i] / alpha))));
+		}
+	}), 1);
+	Vector<f64> light = fractions(3);
+	MemoryRange<u8> rgba32 = floats32(withAlpha(light, 1.0));
+	reads("numbers of 32 bits with a fraction", tiff(width, height, light, 32, 2, TIFFLayout(isReal = true, isBig = true, rows = 2)), PixelFormat.RGBA32F, rgba32);
+	reads("the same in tiles", tiff(width, height, light, 32, 2, TIFFLayout(isReal = true, compression = TIFF_DEFLATE, predictor = 3, tileWidth = 16, tileHeight = 16)), PixelFormat.RGBA32F, rgba32);
+	reads("numbers of 16 bits with a fraction", tiff(width, height, light, 16, 2, TIFFLayout(isReal = true, compression = TIFF_LZW, predictor = 3)), PixelFormat.RGBA16F, made((out) => {
+		for v in withAlpha(light, 1.0) {
+			out.writeU16LE(Bits.f32ToF16Bits(f32(v)));
+		}
+	}));
+	Vector<f64> one = fractions(1);
+	reads("gray with a fraction", tiff(width, height, one, 32, 1, TIFFLayout(isReal = true)), PixelFormat.R32F, floats32(one));
+}
+
+@test void whatATiffDoesNotSayOrBtrcDoesNotRead() {
+	Vector<f64> values = valuesOf(2, 2, 3, (_x, _y, c) => f64(c + 1));
+	MemoryRange<u8> plain = tiff(2, 2, values, 8, 2);
+	MemoryRange<u8> wide = tiff(2, 2, values, 8, 2, TIFFLayout(profile = icc("Display P3", displayP3Primaries(), srgbCurve())));
+	Expect.equal(Expect.notNull(TIFFCodec.decode(wide).colorSpace).name, "Display P3");
+	Expect.equal(Expect.notNull(TIFFCodec.readInfo(wide).colorSpace).name, "Display P3");
+	Image image = TIFFCodec.decode(plain);
+	Expect.isNull(image.colorSpace);
+	Expect.isNull(TIFFCodec.readInfo(plain).colorSpace);
+	for each in [image, TIFFCodec.decode(wide)] {
+		Color color = each.colorAt(0, 0);
+		Expect.equalItems([color.r, color.g, color.b, color.a], [1, 2, 3, 255]);
+	}
+	Expect.throws(() => {
+		image.toColorSpace(ColorSpace.SRGB);
+	}, "the image's colors aren't known, so they can't be converted");
+	Expect.throws(() => {
+		TIFFCodec.decode(tiff(2, 2, valuesOf(2, 2, 4, (_x, _y, c) => f64(c + 1)), 8, 5));
+	}, "TIFF: only gray, RGB and palette images are supported, not color type 5");
+	Expect.throws(() => {
+		TIFFCodec.decode(replaced(plain, 4, 8, le32([plain.length + 9])));
+	}, "TIFF: directory offset out of bounds");
+}
+
+/// A picture with other colors in each pixel, and more alpha from left to right.
+Image slopes(PixelFormat format) {
+	Image image = Image.allocate(300, 211, format, ColorSpace.DisplayP3);
+	for (i64 y = 0; y < 211; y += 1) {
+		for (i64 x = 0; x < 300; x += 1) {
+			image.setPixelAt(x, y, f32x4(f32((x * 7 + y) % 256) / 255.0, f32((y * 5) % 256) / 255.0, f32((x + y) % 256) / 255.0, f32(x) / 299.0));
+		}
+	}
+	return image;
+}
+
+@test(timeoutMs = 60000) void tiffsAreWrittenWholeFromRows() {
+	Test.needs(TestNeed.Folders);
+	TestDir folder = TestDir.create();
+	try {
+		for format in [PixelFormat.RGBA8, PixelFormat.RGB8, PixelFormat.Gray8, PixelFormat.RGBA16, PixelFormat.RGBA16F, PixelFormat.RGBA32F, PixelFormat.R32F] {
+			Image image = slopes(format);
+			for compression in [TIFFCompression.None, TIFFCompression.Deflate] {
+				string what = f"{format.name}, {compression == TIFFCompression.None ? "as it is" : "Deflate"}";
+				MemoryRange<u8> whole = TIFFCodec.encode(image, compression);
+				Image again = TIFFCodec.decode(whole);
+				Expect.isTrue(again.bytes == image.bytes && again.format == format, what);
+				// Gray has no primaries, and Display P3 has sRGB's curve: as gray, they are the same.
+				Expect.equal(Expect.notNull(again.colorSpace).name, format.channels == 1 ? "sRGB" : "Display P3", what);
+				TIFFWriter writer = TIFFWriter(300, 211, compression);
+				File file = File.create(folder.path("rows.tif"));
+				try {
+					for (i64 y = 0; y < 211; y += 50) {
+						file.writeAll(writer.write(image.crop(0, y, 300, Math.min(50, 211 - y))));
+					}
+					file.writeAll(writer.finish());
+					file.seek(0);
+					file.writeAll(writer.header);
+				} finally {
+					file.close();
+				}
+				Expect.isTrue(folder.readBytes("rows.tif") == whole, f"{what}, from rows");
+			}
+		}
+	} finally {
+		folder.close();
+	}
+}
+
+/// How far two pictures are apart in steps of 8 bits, where alpha isn't low: a file whose colors are multiplied with it has few of them there.
+i64 distance(Image a, Image b) {
+	Image first = a.toFormat(PixelFormat.RGBA16);
+	Image second = b.toFormat(PixelFormat.RGBA16);
+	i64 worst = 0;
+	for (i64 y = 0; y < second.height; y += 1) {
+		for (i64 x = 200; x < second.width; x += 1) {
+			f32x4 p = first.pixelAt(x, y);
+			f32x4 q = second.pixelAt(x, y);
+			for v in [p.r - q.r, p.g - q.g, p.b - q.b, p.a - q.a] {
+				worst = Math.max(worst, i64(Math.round(Math.abs(f64(v)) * 255.0)));
+			}
+		}
+	}
+	return worst;
+}
+
+/// Converts a file with the image tool of macOS.
+void sips(string source, Vector<string> options, string target) {
+	Vector<string> words = ["-s", "format"];
+	words.extend(options);
+	words.extend([source, "--out", target]);
+	ProcessOutput result = Process.run("/usr/bin/sips", words);
+	Expect.equal(result.exitCode, 0, result.stderr);
+}
+
+@test(timeoutMs = 60000) void macOSReadsTheTiffsThatBtrcWrites() {
+	Test.needs(TestNeed.MacOS);
+	TestDir folder = TestDir.create();
+	try {
+		for format in [PixelFormat.RGBA8, PixelFormat.RGB8, PixelFormat.Gray8, PixelFormat.RGBA16] {
+			Image image = slopes(format);
+			for compression in [TIFFCompression.None, TIFFCompression.Deflate] {
+				folder.writeBytes("one.tif", TIFFCodec.encode(image, compression));
+				sips(folder.path("one.tif"), ["png"], folder.path("one.png"));
+				Image shown = PNGCodec.decode(folder.readBytes("one.png"));
+				Expect.equal(Expect.notNull(shown.colorSpace).name, format == PixelFormat.Gray8 ? "sRGB" : "Display P3", format.name);
+				Expect.equal(distance(shown, image), 0, format.name);
+			}
+		}
+	} finally {
+		folder.close();
+	}
+}
+
+@test(timeoutMs = 60000) void theTiffsThatMacOSWritesAreRead() {
+	Test.needs(TestNeed.MacOS);
+	TestDir folder = TestDir.create();
+	try {
+		for format in [PixelFormat.RGB8, PixelFormat.RGBA16] {
+			Image image = slopes(format);
+			folder.writeBytes("one.png", PNGCodec.encode(image));
+			for compression in ["lzw", "packbits", "default"] {
+				string what = f"{format.name}, {compression}";
+				sips(folder.path("one.png"), ["tiff", "-s", "formatOptions", compression], folder.path("one.tiff"));
+				Image read = TIFFCodec.decode(folder.readBytes("one.tiff"));
+				Expect.equal(Expect.notNull(read.colorSpace).name, "Display P3", what);
+				Expect.equal(distance(read, image), 0, what);
+			}
+		}
+	} finally {
+		folder.close();
+	}
+}

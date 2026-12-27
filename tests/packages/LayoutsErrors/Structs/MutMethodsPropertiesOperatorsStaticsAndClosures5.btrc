@@ -1,0 +1,8 @@
+//! Value `struct`s, `@align(N)`, `@derives`, `MemoryRange`/lock-free rings, interface devirtualization, Salsa invalidation, and by-value
+//! C/ObjC struct FFI.
+
+struct S { i64 x; @mut void inc() { self.x += 1; } }
+
+void mutMethodsPropertiesOperatorsStaticsAndClosures5() {
+	S s = S(1); var f = s.inc; // 24: error E0139: 'S.inc' mutates its receiver and can't be used as a function value
+}

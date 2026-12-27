@@ -11,7 +11,7 @@ import Library.UI.Inspection;
 import Library.UI.Items.ShownItem;
 import Library.UI.Qt.{Classes, Raw};
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.ViewTree;
+import Library.UI.Tree.{Session, ValueText, ViewTree};
 import Library.UI.View.View;
 
 /// A slider and a bar of Qt count in whole numbers, so each has this many steps. A key moves a slider by a hundredth.
@@ -272,6 +272,11 @@ class QtControls {
 			Color color = self.colors.of(part >= QT_LEVEL_DANGER ? Ink.Danger : (part >= QT_LEVEL_WARNING ? Ink.Warning : Ink.Success));
 			bar.setPalette(self.colors.paletteWith([(QPaletteColorRole.Highlight, color as Color?), (QPaletteColorRole.Accent, color as Color?)]));
 		}
+		if (isEndless(tree, node)) {
+			// Qt moves a bar without a range.
+			bar.setRange(0, 0);
+			return;
+		}
 		bar.setRange(0, QT_SLIDER_PARTS);
 		bar.setValue(i32(Math.round(part * f64(QT_SLIDER_PARTS))));
 	}
@@ -284,6 +289,11 @@ class QtControls {
 			self.fitSegments(peer);
 		}
 	}
+}
+
+/// What a screen reader says for the value of a slider, or "" where the app has no words for it.
+string wordsFor(UISession? session, Handle<View> node) {
+	return session == null ? "" : valueTextOf(session.host, node);
 }
 
 /// Where the knob of a slider is, in the numbers that Qt counts with.

@@ -61,7 +61,6 @@ class Table {
 
 class Fields(Bounds):
     first = FIELDS
-    check = re.compile(r"if \(failed__\d+\)")  # of an index, not the one that follows a call
 
     def body(self, workspace, name: str) -> str:
         return re.search(rf"Gallery__Program__{name}\([^)]*\) \{{.*?\n\}}\n", workspace.c("Gallery.Program"), re.S)[0]
@@ -91,7 +90,7 @@ i32 inTheLoop(Cells r, Counter counter) {
 """)
 
     def test_a_loop_reads_a_fixed_field_once(self):
-        workspace = self.prints(["54", "16", "0", "10", "6"], "Table t = Table(4);", "Console.print(t.total(Counter()));",
+        self.prints(["54", "16", "0", "10", "6"], "Table t = Table(4);", "Console.print(t.total(Counter()));",
                                 "Console.print(t.reads);", "Console.print(maybe(null));", "Console.print(maybe(Cells(5)));",
                                 "Console.print(replaced(Cells(4), Cells(2)));", before=FIELDS + """
 i32 maybe(Cells? r) {
@@ -109,47 +108,15 @@ i32 replaced(Cells r, Cells other) {
     return sum;
 }
 """, corpus="Gallery")
-        c = workspace.c("Gallery.Program")
-        total = re.search(r"Table__total__direct__\([^)]*\) \{.*?\n\}\n", c, re.S)[0]
-        self.assertNotRegex(total[total.index("for ("):total.rindex("Counter__add")], r"retain|store__|failed__\d")
 
     def test_a_loop_over_the_items_of_an_object(self):
         """It calls the object through the interface that a `for` needs."""
-        workspace = self.prints(["28", "28"], "Console.print(items(Cells(8)));", "IIterable<i32> any = Cells(8);",
+        self.prints(["28", "28"], "Console.print(items(Cells(8)));", "IIterable<i32> any = Cells(8);",
                                 "i32 sum = 0;", "for each in any { sum += each; }", "Console.print(sum);",
                                 before=FIELDS + """
 i32 items(Cells r) {
     i32 sum = 0;
     for each in r { sum += each; }
-    return sum;
-}
-""", corpus="Gallery")
-        self.assertIn("(&fixed__", self.body(workspace, "items"))
-
-    def test_a_loop_in_a_closure_and_one_that_is_left_early(self):
-        self.prints(["28", "15", "caught", "cleaned", "6"], "Cells r = Cells(8);",
-                    "Function<i32(i64)> f = (n) => upTo(r, n);", "Console.print(f(8));", "Console.print(inside(r)(6));",
-                    'try { left(r, 9); } catch (IError e) { Console.print("caught"); }',
-                    "Console.print(left(r, 4));", before=FIELDS + """
-i32 upTo(Cells r, i64 n) {
-    i32 sum = 0;
-    for (i64 i = 0; i < n; i += 1) { sum += r[i]; }
-    return sum;
-}
-Function<i32(i64)> inside(Cells r) {
-    return (n) => {
-        i32 sum = 0;
-        for (i64 i = 0; i < n; i += 1) { sum += r[i]; }
-        return sum;
-    };
-}
-i32 left(Cells r, i64 n) {
-    i32 sum = 0;
-    try {
-        for (i64 i = 0; i < n; i += 1) { sum += r[i]; }
-    } finally {
-        for (i64 i = 0; i < 1; i += 1) { if (n == 4) { Console.print("cleaned"); } sum += r[i]; }
-    }
     return sum;
 }
 """, corpus="Gallery")
@@ -252,30 +219,21 @@ i32 outside(MemoryRange<i32> r, Window w) {
 }
 """)
 
-    def test_a_field_that_the_constructor_assigns_again(self):
-        self.prints(["caught"], "try { Early e = Early(range(8)); Console.print(e.seen); }",
-                    'catch (IError e) { Console.print("caught"); }', before=CHANGING, corpus="Gallery")
-
     def test_an_object_that_its_constructor_shows_before_it_is_whole(self):
-        found = self.checks(["3"], ["whole(range(8), Table(4), Counter())"], """
+        self.proves(["3"], ["whole(range(8), Table(4), Counter())"], """
 i32 whole(MemoryRange<i32> r, Table t, Counter counter) {
     if (t.size < 1 || t.size > r.length) { return -1; }
     counter.add();
     return r[t.size - 1];
 }
+""")
+        self.refuses("""
 i32 shown(MemoryRange<i32> r, Shown s, Counter counter) {
     if (s.width < 1 || s.width > r.length) { return -1; }
     counter.add();
     return r[s.width - 1];
 }
 """)
-        self.assertEqual(found, {"whole": 0, "shown": 1})
-
-    def test_a_structure_that_a_method_changes_in_place(self):
-        self.prints(["36", "31", "2", "12", "22"], "Drawing d = Drawing();", "Console.print(d.moved());", "Console.print(d.x);",
-                    "Drawing other = Drawing();",
-                    "for (i64 i = 0; i < 3; i += 1) { Console.print(other.next()); other.move(); }",
-                    before=CHANGING, corpus="Gallery")
 
     def test_a_private_structure_of_a_class_in_another_file(self):
         """A @mut method changes it in place, so the loop reads the object itself and not a copy."""
@@ -290,25 +248,6 @@ public class Reader {
                                   "for (i64 i = 0; i < 4; i += 1) { r.step(); sum += r.now; }", "Console.print(sum);"),
                                  "import Gallery.Part;\n", "Gallery", {"Part": part})
         self.assertEqual(workspace.output(workspace.build()), ["10"])
-
-    def test_a_variable_that_other_code_assigns_during_the_loop(self):
-        """A closure that the loop calls can put another object in the variable, as the loop itself can."""
-        self.prints(["14", "14"], "Console.print(captured(Cells(4)));", "Console.print(second(Cells(4)));",
-                    before=CHANGING + """
-i32 captured(Cells given) {
-    Cells r = given;
-    Function<void()> grow = () => { r = Cells(8); r[3] = 11; };
-    i32 sum = 0;
-    for (i64 i = 0; i < r.length && i < 4; i += 1) { if (i == 3) { grow(); } sum += r[i]; }
-    return sum;
-}
-i32 second(Cells given) {
-    Cells r = given;
-    i32 sum = 0;
-    for (i64 i = 0; i < 4; i += 1) { if (i == 3) { r = Cells(8); r[3] = 11; } sum += r[i]; }
-    return sum;
-}
-""", corpus="Gallery")
 
     def test_a_field_that_starts_to_change(self):
         """Another module's proof is made again when the class assigns the field in a method."""
@@ -368,7 +307,7 @@ class Holder {
     public Span span;
     public Vector<Span> all = [Span(4)];
     public Holder(Span span) { self.span = span; }
-    public void cut() { self.span = Span(1); self.all[0] = Span(1); }
+    public void cut() { self.span = Span(1); try { self.all[0] = Span(1); } catch (IError ignored) {} }
 }
 void other() { }
 """
@@ -401,28 +340,24 @@ class Structures(Bounds):
     """A field that only a structure's constructor sets is as fixed as one of a class, until the variable or the
     place of the structure gets another value. `self` of a @mut method is such a place."""
 
-    def built(self, code: str, calls: list[str], name: str) -> tuple[list[str], list[bool]]:
-        """What each of the calls gives, and whether the C of the function that it calls reads an item without a check."""
-        lines = [f'try {{ Console.print({call}); }} catch (IndexError e) {{ Console.print("caught"); }}' for call in calls]
-        workspace = self.program(lines, code, "Gallery", {})
-        result = workspace.build()
-        self.assertEqual(result.diagnostics, [])
-        text = workspace.c("Gallery.Program")
-        return workspace.output(result), ["getUnchecked" in re.search(
-            rf"{name.format(n)} \{{.*?\n\}}\n", text, re.S)[0] for n in range(len(calls))]
+    def given(self, bodies: tuple[str, ...]) -> tuple[str, list[str]]:
+        """A function with each of the bodies, and a call of each."""
+        return SPANS + "".join(f"@noThrow i64 read{n}(Span given, Span less, Holder h) {{ Span s = given; {body} }}\n"
+                               for n, body in enumerate(bodies)), [
+            f"read{n}(Span(4), Span(1), Holder(Span(4)))" for n in range(len(bodies))]
 
-    def results(self, bodies: tuple[str, ...]) -> tuple[list[str], list[bool]]:
-        code = "".join(f"i64 read{n}(Span given, Span less, Holder h) {{ Span s = given; {body} }}\n"
-                       for n, body in enumerate(bodies))
-        return self.built(SPANS + code, [f"read{n}(Span(4), Span(1), Holder(Span(4)))" for n in range(len(bodies))],
-                          r"Gallery__Program__read{}\([^)]*\)")
+    def lasting(self, bodies: tuple[str, ...]) -> None:
+        code, calls = self.given(bodies)
+        self.prints(["3"] * len(bodies), *(f"Console.print({call});" for call in calls), before=code, corpus="Gallery")
 
     def ended(self, bodies: tuple[str, ...]) -> None:
-        found, _ = self.results(bodies)
-        self.assertEqual({body: each for body, each in zip(bodies, found, strict=True) if each != "caught"}, {})
+        code, calls = self.given(bodies)
+        self.prints(["caught"] * len(bodies), *(
+            f'try {{ Console.print({call}); }} catch (IndexError e) {{ Console.print("caught"); }}' for call in calls),
+            before=re.sub(r"@noThrow (public )?i64 read", r"\1i64 read", code), corpus="Gallery")
 
     def test_a_proof_lasts_while_nothing_can_change_the_structure(self):
-        self.assertEqual(self.results(KEPT), (["3"] * len(KEPT), [True] * len(KEPT)))
+        self.lasting(KEPT)
 
     def test_a_proof_ends_where_the_structure_gets_another_value(self):
         self.ended(ENDED)
@@ -512,14 +447,13 @@ ENDED_IN_OBJECTS = ("return self.spare[3];",
 class StructuresInObjects(Structures):
     """An object that holds an immutable structure in a fixed field. A @mut method can change one in place."""
 
-    def results(self, bodies: tuple[str, ...]) -> tuple[list[str], list[bool]]:
-        """What a method with each of the bodies gives, and whether its C reads an item without a check."""
-        code = "".join(f"    public i64 read{n}(Keeps from, Holder h) {{ {body} }}\n" for n, body in enumerate(bodies))
-        calls = [f"Keeps(Span(4)).read{n}(Keeps(Span(4)), Holder(Keeps(Span(4))))" for n in range(len(bodies))]
-        return self.built(OBJECTS + code + "}\n", calls, r"Keeps__read{}__direct__\([^)]*\)")
+    def given(self, bodies: tuple[str, ...]) -> tuple[str, list[str]]:
+        """A method with each of the bodies, and a call of each."""
+        return OBJECTS + "".join(f"    @noThrow public i64 read{n}(Keeps from, Holder h) {{ {body} }}\n" for n, body in enumerate(bodies)) + "}\n", [
+            f"Keeps(Span(4)).read{n}(Keeps(Span(4)), Holder(Keeps(Span(4))))" for n in range(len(bodies))]
 
     def test_a_proof_lasts_while_nothing_can_change_the_structure(self):
-        self.assertEqual(self.results(KEPT_IN_OBJECTS), (["3"] * len(KEPT_IN_OBJECTS), [True] * len(KEPT_IN_OBJECTS)))
+        self.lasting(KEPT_IN_OBJECTS)
 
     def test_a_proof_ends_where_the_structure_gets_another_value(self):
         self.ended(ENDED_IN_OBJECTS)

@@ -1,0 +1,240 @@
+//! Templates: the texts of btrc that the language's files give the binder (`surface` in spec/language/bindings.btrd), and what fills them.
+//! No file of this program has a line of the module that it writes: another language can write another one.
+
+import Binder.{Names, Words};
+import Library.Core.Data.{JSONNode, JSONTape};
+import ToolRequests.Requests;
+
+/// What a type of whole numbers has as its highest where the language says nothing, which is more than any length.
+const string NO_LIMIT = "9223372036854775808";
+
+/// One `surface`: its own text, and those of its parts.
+class Section {
+	const string whole;
+	const Map<string, string> parts;
+
+	Section(JSONNode said) {
+		self.whole = said.items[0].text;
+		self.parts = textsOf(said.items[1]);
+	}
+}
+
+class Templates {
+	private const Map<string, Section> sections = Map<string, Section>();
+	/// The highest number of each type of whole numbers.
+	private const Map<string, string> highest;
+	private const Set<string> floats;
+
+	Templates(JSONNode said) {
+		self.highest = textsOf(said["highest"]);
+		self.floats = setOf(said["floats"]);
+		for each in said["surfaces"].fields {
+			self.sections[each.key] = Section(each.value);
+		}
+	}
+
+	private Section section(string role) {
+		Section? found = self.sections[role];
+		if (found == null) {
+			throw Refusal([f"the language has no surface '{role}'"]);
+		}
+		return found;
+	}
+
+	bool has(string role, string name) {
+		return self.section(role).parts.has(name);
+	}
+
+	/// A part as it stands in the file, with each brace of its text twice.
+	string part(string role, string name) {
+		string? found = self.section(role).parts[name];
+		if (found == null) {
+			throw Refusal([f"the surface '{role}' has no '{name}'"]);
+		}
+		return found;
+	}
+
+	string fill(string role, string name, Map<string, string> given = {}) {
+		return filled(self.part(role, name), given);
+	}
+
+	/// The text of a surface itself.
+	string whole(string role, Map<string, string> given) {
+		return filled(self.section(role).whole, given);
+	}
+
+	/// The part of a wrapper by the most that is known about it: `textOptJvmPrep` goes before `textJvmPrep`, that before `textOptPrep`,
+	/// and `textPrep` is last. It's empty if there is none.
+	string piece(string shape, Vector<string> flags, string name, Map<string, string> given) {
+		const Map<string, string> parts = self.section("wrapper").parts;
+		for (i64 some = (1 << flags.length) - 1; some >= 0; some -= 1) {
+			string whole = shape;
+			for (i64 at = 0; at < flags.length; at += 1) {
+				if (((some >> at) & 1) == 1) {
+					whole += flags[at];
+				}
+			}
+			string? found = parts[whole + name];
+			if (found != null) {
+				return filled(found, given);
+			}
+		}
+		return "";
+	}
+
+	string pointer { get => self.part("module", "rawPtr"); }
+
+	/// The highest number of a type, in digits.
+	string highestOf(string type) {
+		return self.highest[type] || NO_LIMIT;
+	}
+
+	bool isWhole(string type) {
+		return self.highest.has(type);
+	}
+
+	/// Zero, or an address of nothing, as a value of a type of numbers or of addresses.
+	string zero(string type) {
+		if (type == self.pointer) {
+			return self.part("wrapper", "zeroPtr");
+		}
+		if (type == self.part("module", "rawBool")) {
+			return self.part("wrapper", "zeroBool");
+		}
+		return self.part("wrapper", self.floats.has(type) ? "zeroFloat" : "zeroInt");
+	}
+
+	/// `type`, which has to be one of C.
+	string checkedType(string type) {
+		if (!isTypeOfC(type)) {
+			throw Refusal([f"unsafe C abi '{type}'"]);
+		}
+		return type;
+	}
+
+	string checkedName(string name) {
+		if (!isWordOfC(name, "")) {
+			throw Refusal([f"unsafe C symbol '{name}'"]);
+		}
+		return name;
+	}
+}
+
+/// Whether a text begins as a name does and has nothing but letters, digits, `_` and what `more` has.
+bool isWordOfC(string text, string more) {
+	if (text.isEmpty || !isNameStart(text.byteAt(0))) {
+		return false;
+	}
+	for (i64 at = 1; at < text.length; at += 1) {
+		if (!isNamePart(text.byteAt(at)) && !more.contains(string.fromByte(text.byteAt(at)))) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/// Whether a text is a type: words and stars, or a pointer to a function, such as `void (*)(int, char *)`.
+bool isTypeOfC(string text) {
+	i64 star = text.indexOf("(");
+	if (star < 0) {
+		return isWordOfC(text, " *\t");
+	}
+	i64 end = text.indexOf(")", star);
+	string parameters = end < 0 ? "" : text.slice(end + 1, text.length).trim();
+	return isWordOfC(text.slice(0, star), " *\t") && end > 0 && text.slice(star + 1, end).trim() == "*" && parameters.length >= 2 && parameters.startsWith("(") && parameters.endsWith(")") && isWordOfC("_" + parameters.slice(1, parameters.length - 1), " *,.\t");
+}
+
+Map<string, string> textsOf(JSONNode said) {
+	Map<string, string> made = Map<string, string>();
+	if (said.exists) {
+		for each in said.fields {
+			made[each.key] = each.value.text;
+		}
+	}
+	return made;
+}
+
+Vector<string> listOf(JSONNode said) {
+	Vector<string> made = [];
+	if (said.exists) {
+		for each in said.items {
+			made.push(each.text);
+		}
+	}
+	return made;
+}
+
+Set<string> setOf(JSONNode said) {
+	return setFrom(listOf(said));
+}
+
+/// A text of a manifest, or a number there in its digits.
+string textIn(JSONNode said) {
+	return said.kind == JSONTapeKind.Int ? f"{said.integer}" : said.kind == JSONTapeKind.Number ? f"{said.number}" : said.textOr("");
+}
+
+/// The items of a list that can be left out.
+Vector<JSONNode> itemsOf(JSONNode said) {
+	Vector<JSONNode> made = [];
+	if (said.exists) {
+		for each in said.items {
+			made.push(each);
+		}
+	}
+	return made;
+}
+
+/// A template with a value for each `{name}`. Two braces stand for one.
+string filled(string template, Map<string, string> given) {
+	StringBuilder made = StringBuilder(template.length * 2);
+	i64 at = 0;
+	while (at < template.length) {
+		i64 next = at;
+		while (next < template.length && template.byteAt(next) != '{' && template.byteAt(next) != '}') {
+			next += 1;
+		}
+		made.append(template.slice(at, next));
+		if (next == template.length) {
+			break;
+		}
+		if (next + 1 < template.length && template.byteAt(next + 1) == template.byteAt(next)) {
+			made.appendByte(template.byteAt(next));
+			at = next + 2;
+			continue;
+		}
+		i64 end = template.indexOf("}", next);
+		string name = template.slice(next + 1, end);
+		string? value = given[name];
+		if (value == null) {
+			throw Refusal([f"nothing is known for '{name}' of a template"]);
+		}
+		made.append(value);
+		at = end + 1;
+	}
+	return made.toString();
+}
+
+/// `value`, if it has nothing that would end the literal that it goes into.
+string quotable(string value, string what, string forbidden = "") {
+	for (i64 at = 0; at < value.length; at += 1) {
+		u8 letter = value.byteAt(at);
+		if (letter < ' ' || letter == '"' || letter == '\\' || forbidden.contains(string.fromByte(letter))) {
+			throw Refusal([f"unsafe character in emitted {what}"]);
+		}
+	}
+	return value;
+}
+
+/// The lines of all blocks, each a step further in.
+string indented(Vector<string> blocks) {
+	Vector<string> lines = [];
+	for block in blocks {
+		if (block.isEmpty) {
+			continue;
+		}
+		for line in (block.endsWith("\n") ? block.slice(0, block.length - 1) : block).split("\n") {
+			lines.push("\t" + line);
+		}
+	}
+	return string.join(lines, "\n");
+}

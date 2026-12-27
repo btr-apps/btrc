@@ -2,7 +2,8 @@ r"""Windows 11 in a virtual machine that somebody else started: this only uses i
 guest has, in the folder beside its key and the number of its port. Without the variable it's the guest in ~/.cache/btrc/work/win-live.
 
 A program of ours stays on the guest's desktop, `agent`, and starts the others: it gets a program with its folder through one TCP port,
-passes on what the program reads and writes, and sends back what it has changed in the folder. When the runner is ended, so is the program.
+passes on what the program reads and writes, and sends back what it has changed in the folder. Each program comes once, with a first start
+that ends before the program does anything, since Windows looks at a new one for up to a minute and a half. When the runner is ended, so is the program.
 Another agent says what a program has in its memory and on which ports it listens. The program and this computer reach each other's TCP ports
 through ssh, as the guest has no other network.
 """
@@ -29,12 +30,12 @@ from pathlib import Path
 
 from tests import real_headers
 
-from . import ROOT, Device, Streams, Unsettled, preparing
+from . import ROOT, Device, Streams, Unsettled, alone, preparing, taken
 
 LIVE = Path(os.environ.get("BTRC_WINDOWS_LIVE") or Path.home() / ".cache/btrc/work/win-live/bin/windows-live.sh")
 GUEST = LIVE.parents[1]
 BUSY = 300  # seconds that the guest may take for an answer
-BESIDE = 4  # as many programs run there at the same time. A test can need two, a server and its client. The next agent only answers questions
+BESIDE = 3  # as many programs run there at the same time. A test can need two, a server and its client. The next agent only answers questions
 OUTPUT, ERRORS, LAST = 0, 1, 2  # what a part of an agent's answer is
 
 
@@ -48,7 +49,8 @@ def words(*more: str) -> list:
 
 def ssh(command: str, *before: str, input: Path = Path(os.devnull)) -> str:
     """Runs a command of PowerShell in the guest, or with `before` what ssh itself does with these options."""
-    shared = ("-oControlMaster=auto", f"-oControlPath={GUEST / 'way'}", "-oControlPersist=60")
+    # The ways to ports last as long as this connection, also while the only program that uses one waits or does nothing for a long time.
+    shared = ("-oControlMaster=auto", f"-oControlPath={GUEST / 'ways'}", "-oControlPersist=14400", "-oServerAliveInterval=30")
     with input.open("rb") as source:
         done = subprocess.run([*words(*shared, *before), *[command][:len(command)]], stdin=source, capture_output=True, timeout=BUSY)
     if done.returncode:
@@ -136,17 +138,29 @@ class Guest(Device):
     @contextlib.contextmanager
     def reaching(self, ports: set[tuple[str, int]]):
         """Inside of `with`, these TCP ports of 127.0.0.1 in the guest lead to the same ones of this computer."""
-        ways = [f"127.0.0.1:{port}:127.0.0.1:{port}" for kind, port in sorted(ports) if kind == "tcp"]
-        if ways:
-            ssh("exit 0")  # the connection that they become a part of
-        for way in ways:
-            ssh("", "-O", "forward", "-R", way)
-        try:
+        with contextlib.ExitStack() as opened:
+            for kind, port in sorted(ports):
+                if kind == "tcp":
+                    opened.enter_context(self.way(port))
             yield
-        finally:
-            for way in ways:
-                with contextlib.suppress(RuntimeError):
-                    ssh("", "-O", "cancel", "-R", way)
+
+    @contextlib.contextmanager
+    def way(self, port: int):
+        """Of the programs that use the same port at the same time, as a server and its client do, the first opens the way and the last closes it."""
+        way, changing = f"127.0.0.1:{port}:127.0.0.1:{port}", self.home / "ways" / f"{port}-changes"
+        changing.parent.mkdir(parents=True, exist_ok=True)
+        with changing.with_name(f"{port}-users").open("w") as users:
+            with alone(changing):
+                if taken(users):
+                    ssh("exit 0")  # the connection that it becomes a part of
+                    ssh("", "-O", "forward", "-R", way)
+                fcntl.flock(users, fcntl.LOCK_SH)
+            try:
+                yield
+            finally:
+                with alone(changing), contextlib.suppress(RuntimeError):
+                    if taken(users):
+                        ssh("", "-O", "cancel", "-R", way)
 
     def run(self, program: Path, arguments: list[str], timeout: float, room: Path, streams: Streams, variables: dict[str, str],
             place: str = ".", there: str = "") -> int:
@@ -162,12 +176,11 @@ class Guest(Device):
             if file.is_dir() or file.is_file():  # and not a link that leads nowhere
                 files.append({"name": name, "size": -1 if file.is_dir() else file.stat().st_size})
                 data += [] if file.is_dir() else [file.read_bytes()]
-        files.append({"name": f"{program.stem}.exe", "size": len(own := program.read_bytes())})
-        asked = json.dumps({"folder": there, "program": f"{there}/{program.stem}.exe", "arguments": arguments, "variables": variables, "place": place,
-                            "millis": int(timeout * 1000), "files": files}).encode()
-        with self.agent() as port, socket.create_connection(("127.0.0.1", port), 60) as way, way.makefile("rb") as back:
-            way.settimeout(timeout + BUSY)
-            way.sendall(b"".join([struct.pack("<q", len(asked)), asked, *data, own]))
+        with self.agent() as port, self.asked(port, {
+            "folder": there, "program": f"{there}/{program.stem}.exe", "kept": self.kept(port, program.read_bytes()), "arguments": arguments,
+            "variables": variables, "place": place, "millis": int(timeout * 1000), "files": files,
+        }, timeout) as (way, back):
+            way.sendall(b"".join(data))
             threading.Thread(target=feed, args=[streams.input, way], daemon=True).start()
             while (part := received(back))[0] != LAST:
                 streams.write(posix(part[1], there, program.stem), errors=part[0] == ERRORS)
@@ -188,14 +201,30 @@ class Guest(Device):
                     file.write_bytes(back.read(each["size"]))
         return said["exit"] & 0xFF
 
+    @staticmethod
+    @contextlib.contextmanager
+    def asked(port: int, what: dict, timeout: float = 0):
+        """A connection to an agent, for its answer to `what`."""
+        with socket.create_connection(("127.0.0.1", port), 60) as way, way.makefile("rb") as back:
+            way.settimeout(timeout + BUSY)
+            way.sendall(struct.pack("<q", len(asked := json.dumps(what).encode())) + asked)
+            yield way, back
+
+    def kept(self, port: int, program: bytes) -> str:
+        """Where the guest has this program, ready to start. It comes there once: Windows looks at each new file with a program for up to a
+        minute and a half before it lets it start, and that isn't the time of the test."""
+        at = f"C:/n/programs/{(digest := hashlib.sha256(program).hexdigest())}.exe"
+        with alone(self.home / f"program-{digest[0]}"), preparing(), self.asked(port, {"keep": at, "size": len(program)}) as (way, back):
+            while (part := received(back))[0] != LAST:
+                way.sendall(program)
+        if part[1] != b"here":
+            raise RuntimeError(f"the guest didn't take a program: {part[1].decode()}")
+        return at
 
     def ask(self, what: str, of: str) -> bytes:
         """`what` is about the program that runs in the folder whose name begins with `of`."""
         port = json.loads(self.state(BESIDE).read_text())["port"]
-        asked = json.dumps({"what": what, "in": "C:/n", "of": of}).encode()
-        with socket.create_connection(("127.0.0.1", port), 60) as way, way.makefile("rb") as back:
-            way.settimeout(BUSY)
-            way.sendall(struct.pack("<q", len(asked)) + asked)
+        with self.asked(port, {"what": what, "in": "C:/n", "of": of}) as (_, back):
             return received(back)[1]
 
     def memory(self, number: int) -> bytes:
@@ -244,15 +273,6 @@ def feed(source: int | io.IOBase, way: socket.socket) -> None:
         while data := os.read(source if isinstance(source, int) else source.fileno(), 1 << 16) if source != subprocess.DEVNULL else b"":
             way.sendall(struct.pack("<q", len(data)) + data)
         way.sendall(struct.pack("<q", 0))
-
-
-def taken(lock) -> bool:
-    """Takes a lock if nobody has it. It's free again when the file is closed."""
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        return False
-    return True
 
 
 def source() -> str:

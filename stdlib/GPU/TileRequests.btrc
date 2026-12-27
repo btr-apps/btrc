@@ -15,8 +15,8 @@ const i64 SHOWN_TILES = 1000000;
 const i64 COMING_TILES = 2000000;
 
 /// What a request is doing. The frame's thread fills in a free one and queues it, a worker runs it, and the frame's thread
-/// takes the result and frees it.
-enum TileRequestState : i32 { Free = 0, Queued = 1, Running = 2, Ready = 3, Failed = 4 }
+/// takes the result and frees it. A canceled one has no pixels, because nobody wanted the tile any more. It can be asked for again.
+enum TileRequestState : i32 { Free = 0, Queued = 1, Running = 2, Ready = 3, Failed = 4, Canceled = 5 }
 
 /// A tile that was asked for. All but `state` and `score` belongs to one thread at a time: to the worker that made the
 /// state `Running` until it sets the next one, and otherwise to the frame's thread.
@@ -44,6 +44,8 @@ class TileRequest {
 			}
 			// In this order the processor also sends on what it holds back of the pixels, before the frame's thread submits.
 			self.state.set(i32(TileRequestState.Ready), MemoryOrder.SequentiallyConsistent);
+		} catch (CanceledError unwanted) {
+			self.state.set(i32(TileRequestState.Canceled), MemoryOrder.SequentiallyConsistent);
 		} catch (IError e) {
 			self.error = e;
 			self.state.set(i32(TileRequestState.Failed), MemoryOrder.SequentiallyConsistent);

@@ -1,0 +1,355 @@
+//! DBusValue: the values in the messages of D-Bus, and the letters that stand for their types.
+
+/// How deep arrays can be in each other, and how deep structs can.
+const i64 DEEPEST = 32;
+const i64 LONGEST_SIGNATURE = 255;
+/// The type of an array of bytes.
+const string BYTES = "ay";
+
+/// A value in a message, which is of one of D-Bus's types. It stays as it was made, so all threads can use it.
+///
+/// ```btrc
+/// import Library.System.DBus.DBusValue;
+///
+/// void main() {
+/// 	DBusValue track = DBusValue.map({
+/// 		"xesam:title": DBusValue.text("So What"),
+/// 		"xesam:artist": DBusValue.texts(["Miles Davis"]),
+/// 		"mpris:length": DBusValue.i64(562000000),
+/// 	});
+/// 	Console.print(track.type); // => a{sv}
+/// 	Console.print(track.find("mpris:length")?.asInteger() || 0); // => 562000000
+/// }
+/// ```
+public class DBusValue {
+	/// Its type, as the D-Bus specification writes it.
+	public const string type;
+	/// The value of a type that has one letter: a whole number or a `b` in `bits`, a `d` in `fraction`, and `s`, `o` and `g` in `letters`. An array of
+	/// bytes has them there too, since a string of any bytes never changes.
+	const i64 bits;
+	const f64 fraction;
+	const string letters;
+	/// The items of an array, the fields of a struct, the key and the value of an entry, or what is in a variant.
+	private const Vector<DBusValue> parts;
+
+	DBusValue(string type, i64 whole = 0, f64 real = 0.0, string words = "", @exclusive Vector<DBusValue> parts = []) {
+		self.type = type;
+		self.bits = whole;
+		self.fraction = real;
+		self.letters = words;
+		self.parts = parts;
+	}
+
+	public static DBusValue flag(bool value) {
+		return DBusValue("b", whole = value ? 1 : 0);
+	}
+
+	public static DBusValue u8(u8 value) {
+		return DBusValue("y", whole = i64(value));
+	}
+
+	public static DBusValue i16(i16 value) {
+		return DBusValue("n", whole = i64(value));
+	}
+
+	public static DBusValue u16(u16 value) {
+		return DBusValue("q", whole = i64(value));
+	}
+
+	public static DBusValue i32(i32 value) {
+		return DBusValue("i", whole = i64(value));
+	}
+
+	public static DBusValue u32(u32 value) {
+		return DBusValue("u", whole = i64(value));
+	}
+
+	public static DBusValue i64(i64 value) {
+		return DBusValue("x", whole = value);
+	}
+
+	/// An unsigned number of 64 bits. One past `I64_MAX` can be passed on, but `asInteger` gives null for it.
+	public static DBusValue u64(u64 value) {
+		return DBusValue("t", whole = i64(value));
+	}
+
+	public static DBusValue f64(f64 value) {
+		return DBusValue("d", real = value);
+	}
+
+	/// A text. One with a NUL byte in it is an `InvalidArgumentError`.
+	public static DBusValue text(string value) {
+		for (i64 i = 0; i < value.length; i += 1) {
+			if (value.byteAt(i) == 0) {
+				throw InvalidArgumentError("a text for D-Bus can't have a NUL byte in it");
+			}
+		}
+		return DBusValue("s", words = value);
+	}
+
+	/// The path of an object, such as `/org/mpris/MediaPlayer2`.
+	public static DBusValue path(string value) {
+		if (!isPath(value)) {
+			throw InvalidArgumentError(f"'{value}' can't be the path of an object of D-Bus");
+		}
+		return DBusValue("o", words = value);
+	}
+
+	/// The types of some values, each as its letters.
+	public static DBusValue types(string value) {
+		checkTypes(value);
+		return DBusValue("g", words = value);
+	}
+
+	/// Items of one type, which an empty array can't tell by itself.
+	@send public static DBusValue array(string of, @exclusive Vector<DBusValue> items) {
+		for each in items {
+			if (each.type != of) {
+				throw InvalidArgumentError(f"an array of '{of}' can't have an item of type '{each.type}'");
+			}
+		}
+		if (of == "y") {
+			MemoryRange<u8> bytes = MemoryRange.allocate<u8>(items.length);
+			for (i64 i = 0; i < items.length; i += 1) {
+				bytes[i] = u8(items[i].bits & 0xFF);
+			}
+			return DBusValue.bytes(bytes);
+		}
+		return DBusValue("a" + of, parts = items);
+	}
+
+	/// An array of bytes (`ay`), of which this keeps a copy.
+	public static DBusValue bytes(const MemoryRange<u8> value) {
+		return DBusValue(BYTES, words = string.fromSystemBytes(value));
+	}
+
+	public static DBusValue texts(Vector<string> values) {
+		Vector<DBusValue> items = [];
+		for each in values {
+			items.push(DBusValue.text(each));
+		}
+		return DBusValue("as", parts = items);
+	}
+
+	/// Values of any type under their names (`a{sv}`), the form in which D-Bus's interfaces take what can be left out.
+	@send public static DBusValue map(@exclusive Map<string, DBusValue> values) {
+		Vector<DBusValue> entries = [];
+		for name, value in values {
+			entries.push(DBusValue.entry(DBusValue.text(name), DBusValue.variant(value)));
+		}
+		return DBusValue("a{sv}", parts = entries);
+	}
+
+	/// An item of an array that is a map.
+	@send public static DBusValue entry(DBusValue key, DBusValue value) {
+		return entryOf(key, value);
+	}
+
+	/// Several values one after the other. Those that a method takes or gives are one such row too.
+	@send public static DBusValue row(@exclusive Vector<DBusValue> fields = []) {
+		StringBuilder types = StringBuilder();
+		for each in fields {
+			types.append(each.type);
+		}
+		return DBusValue(f"({types.toString()})", parts = fields);
+	}
+
+	/// A value whose type is said in the message, where a value of any type can stand.
+	@send public static DBusValue variant(DBusValue value) {
+		return variantOf(value);
+	}
+
+	/// Whether a `b` is true, or null for a value of another type.
+	@send public bool? asFlag() {
+		return self.type == "b" ? self.bits != 0 : null;
+	}
+
+	/// A whole number of any size, or null for a value of another type.
+	@send public i64? asInteger() {
+		switch (self.type.byteAt(0)) {
+			case 'y', 'n', 'q', 'i', 'u', 'x':
+				return self.bits;
+			case 't':
+				return self.bits < 0 ? null : self.bits;
+			default:
+				return null;
+		}
+	}
+
+	/// A number, with or without a fraction, or null for a value of another type.
+	@send public f64? asNumber() {
+		i64? integer = self.asInteger();
+		return self.type == "d" ? self.fraction : integer != null ? f64(integer) : null;
+	}
+
+	/// The text of an `s`, an `o` or a `g`, or null for a value of another type.
+	@send public string? asText() {
+		switch (self.type.byteAt(0)) {
+			case 's', 'o', 'g':
+				return self.letters;
+			default:
+				return null;
+		}
+	}
+
+	/// A copy of the items of an array of bytes, or null for a value of another type.
+	@send @exclusive public MemoryRange<u8>? asBytes() {
+		return self.type == BYTES ? self.letters.toBytes() : null;
+	}
+
+	/// What is in a variant, or this value if it's none.
+	@send public DBusValue inside() {
+		return self.type == "v" ? self.parts[0].inside() : self;
+	}
+
+	/// How many items an array has, or how many values a row.
+	@send @range(min = 0) public i64 length { get => self.type == BYTES ? self.letters.length : self.parts.length; }
+
+	/// An item of an array, or a value of a row.
+	@send public DBusValue operator [](i64 index) {
+		return self.type == BYTES ? DBusValue.u8(self.letters.byteAt(index)) : self.parts[index];
+	}
+
+	/// What a map has under this name, without the variant around it, or null.
+	@send public DBusValue? find(string name) {
+		if (self.type.startsWith("a{s")) {
+			for each in self.parts {
+				if (each.parts[0].letters == name) {
+					return each.parts[1].inside();
+				}
+			}
+		}
+		return null;
+	}
+}
+
+// Outside the class, where a value can't be changed, so that it can stand in several others.
+DBusValue variantOf(DBusValue value) {
+	return DBusValue("v", parts = [value]);
+}
+
+DBusValue entryOf(DBusValue key, DBusValue value) {
+	return DBusValue(f"\{{key.type}{value.type}\}", parts = [key, value]);
+}
+
+/// Where the type that begins at `at` ends. What isn't a type is a `FormatError`.
+i64 endOfType(string types, i64 at, i64 arrays = 0, i64 structs = 0) {
+	if (at >= types.length || arrays > DEEPEST || structs > DEEPEST) {
+		throw notTypes(types);
+	}
+	u8 letter = types.byteAt(at);
+	if (isBasic(letter) || letter == 'v') {
+		return at + 1;
+	}
+	if (letter == 'a') {
+		if (at + 1 < types.length && types.byteAt(at + 1) == '{') {
+			if (at + 2 >= types.length || !isBasic(types.byteAt(at + 2))) {
+				throw notTypes(types);
+			}
+			i64 end = endOfType(types, at + 3, arrays + 1, structs);
+			if (end >= types.length || types.byteAt(end) != '}') {
+				throw notTypes(types);
+			}
+			return end + 1;
+		}
+		return endOfType(types, at + 1, arrays + 1, structs);
+	}
+	if (letter == '(') {
+		i64 end = endOfType(types, at + 1, arrays, structs + 1);
+		while (end < types.length && types.byteAt(end) != ')') {
+			end = endOfType(types, end, arrays, structs + 1);
+		}
+		if (end >= types.length) {
+			throw notTypes(types);
+		}
+		return end + 1;
+	}
+	throw notTypes(types);
+}
+
+/// Checks that `types` is a row of types. Otherwise it's a `FormatError`.
+void checkTypes(string types) {
+	if (types.length > LONGEST_SIGNATURE) {
+		throw notTypes(types);
+	}
+	i64 at = 0;
+	while (at < types.length) {
+		at = endOfType(types, at);
+	}
+}
+
+FormatError notTypes(string types) {
+	return FormatError(f"'{types}' aren't types of D-Bus");
+}
+
+/// Whether a letter is the type of one number or one text.
+@inline @realtime bool isBasic(u8 letter) {
+	switch (letter) {
+		case 'y', 'b', 'n', 'q', 'i', 'u', 'x', 't', 'd', 's', 'o', 'g':
+			return true;
+		default:
+			return false;
+	}
+}
+
+/// A value of a type begins at a multiple of this many bytes.
+@inline @realtime i64 alignmentOf(u8 letter) {
+	switch (letter) {
+		case 'n', 'q':
+			return 2;
+		case 'b', 'i', 'u', 's', 'o', 'a':
+			return 4;
+		case 'x', 't', 'd', '(', '{':
+			return 8;
+		default:
+			return 1;
+	}
+}
+
+@inline @realtime bool isNameByte(u8 letter, bool isFirst) {
+	return letter >= 'a' && letter <= 'z' || letter >= 'A' && letter <= 'Z' || letter == '_' || !isFirst && letter >= '0' && letter <= '9';
+}
+
+/// Whether `path` can be the path of an object: `/`, or names with a `/` before each.
+bool isPath(string path) {
+	if (path == "/") {
+		return true;
+	}
+	if (!path.startsWith("/") || path.endsWith("/")) {
+		return false;
+	}
+	for (i64 i = 1; i < path.length; i += 1) {
+		u8 letter = path.byteAt(i);
+		if (!isNameByte(letter, false) && (letter != '/' || path.byteAt(i - 1) == '/')) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/// Whether `name` can be the name of an interface or an error: at least two names with a `.` between them.
+bool isInterfaceName(string name) {
+	Vector<string> parts = name.split(".");
+	if (parts.length < 2 || name.length > LONGEST_SIGNATURE) {
+		return false;
+	}
+	for each in parts {
+		if (!isMemberName(each)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/// Whether `name` can be the name of a method, a property or a signal.
+bool isMemberName(string name) {
+	if (name.isEmpty || name.length > LONGEST_SIGNATURE) {
+		return false;
+	}
+	for (i64 i = 0; i < name.length; i += 1) {
+		if (!isNameByte(name.byteAt(i), i == 0)) {
+			return false;
+		}
+	}
+	return true;
+}
