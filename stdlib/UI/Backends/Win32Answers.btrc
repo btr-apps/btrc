@@ -159,6 +159,10 @@ class Win32Answers {
 			self.views.markControl(node);
 			self.frames.ask();
 		}
+		i64? taken = peer.kind == ControlKind.TextArea ? self.answerBar(session, node, peer, control, message, first, second) : null;
+		if (taken != null) {
+			return taken;
+		}
 		switch (message) {
 			case WM_NCHITTEST:
 				// What is behind a progress bar takes the presses on it.
@@ -254,6 +258,17 @@ class Win32Answers {
 			default:
 				return null;
 		}
+	}
+
+	/// Handles a message for the bar of a field of several lines. Null for one that the text needs.
+	private i64? answerBar(UISession session, Handle<View> node, Win32Peer peer, HWND control, u32 message, u64 first, i64 second) {
+		bool wasOver = self.controls.areas.isOver(node);
+		i64? taken = self.controls.areas.answer(session.host.tree, node, peer, control, message, first, second);
+		if (self.controls.areas.isOver(node) != wasOver) {
+			self.views.markControl(node);
+			self.frames.ask();
+		}
+		return taken;
 	}
 
 	/// Lets Windows handle a message, and then has a control drawn again that may look another way now.
@@ -389,6 +404,11 @@ class Win32Answers {
 		Win32Peer? peer = self.views.peers[self.views.nodeOfWindow(window)];
 		if (peer != null && self.views.isListOpen(peer)) {
 			return false;
+		}
+		HWND? control = peer.control;
+		bool isPlain = !isAcross && (turn & (MK_SHIFT | MK_CONTROL)) == 0 && !self.input.scroll.isMoving;
+		if (peer != null && control != null && peer.kind == ControlKind.TextArea && isPlain && self.controls.areas.wheel(session.host.tree, self.views.nodeOfWindow(window), peer, control, highHalf(i64(turn)), choices.wheelDown)) {
+			return true;
 		}
 		self.input.wheel(session, self.views.pointAt(lowHalf(at), highHalf(at)), highHalf(i64(turn)), turn & 0xFFFF, isAcross, choices);
 		if (self.input.scroll.isMoving) {

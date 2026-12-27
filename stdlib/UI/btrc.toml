@@ -707,6 +707,7 @@ modules = [
 	"Backends/Win32Scroll.btrc",
 	"Backends/Win32Taskbar.btrc",
 	"Backends/Win32Text.btrc",
+	"Backends/Win32TextAreas.btrc",
 	"Backends/Win32TextLayout.btrc",
 	"Backends/Win32Told.btrc",
 	"Backends/Win32Touch.btrc",

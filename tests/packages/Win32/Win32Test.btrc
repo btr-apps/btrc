@@ -1,7 +1,7 @@
 //! Windows of Win32 that use themselves, on a display of Windows.
 
 import Library.Testing.{Expect, Test};
-import Win32Tests.{Asking, Look, Pointing, Settings};
+import Win32Tests.{Asking, Look, Pointing, Settings, Writing};
 
 @test(timeoutMs = 300000) void aSettingsWindowIsUsed() {
 	Test.needs(TestNeed.Windows);
@@ -37,7 +37,7 @@ import Win32Tests.{Asking, Look, Pointing, Settings};
 	Test.prints([
 		"over the view: over 34 24 with 0, a password of 3",
 		"two clicks: pressed at 34 24, click 1, pressed at 34 24, click 2, a password of 3",
-		"a button at the side: nothing, a password of 3",
+		"a button at the side: the side button at 34 24, let go, a password of 3",
 		"a notch of the wheel: turned 0 -60, a password of 3",
 		"a notch with Shift: turned -60 0, a password of 3",
 		"the second button opens a menu: true",
@@ -50,6 +50,32 @@ import Win32Tests.{Asking, Look, Pointing, Settings};
 		"returned"
 	]);
 	usePointer();
+}
+
+@test(timeoutMs = 300000) void severalLinesAreWritten() {
+	Test.needs(TestNeed.Windows);
+	Test.needs(TestNeed.Window);
+	Test.prints([
+		"2 rows for 1 lines, 0 above",
+		"eight letters: a|b|c|d|e|f|g|h",
+		"6 rows for 8 lines, 2 above",
+		"6 rows for 8 lines, 0 above",
+		"a press at the end of the bar: a|b|c|d|e|f|g|h",
+		"6 rows for 8 lines, 2 above",
+		"the app writes a sentence: It has more words than one line of the field has room for.|And a second line.|",
+		"4 rows for 4 lines, 0 above",
+		"Control held: It has more words than one line of the field has room for.|And a second line.|",
+		"sent 78 bytes",
+		"Return with it: It has more words than one line of the field has room for.|And a second line.|",
+		"Control let go: It has more words than one line of the field has room for.|And a second line.|",
+		"all taken away: ",
+		"2 rows for 1 lines, 0 above",
+		"Tab: ",
+		"now Send",
+		"ends",
+		"returned"
+	]);
+	useWriting();
 }
 
 @test(timeoutMs = 300000) void aWindowAsks() {

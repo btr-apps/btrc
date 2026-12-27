@@ -9,7 +9,7 @@ import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
 import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
-import Library.UI.Backends.{UIBackend, Win32Answers, Win32Areas, Win32Capture, Win32Constants, Win32Controls, Win32Drawing, Win32FieldPrint, Win32Frames, Win32Input, Win32Look, Win32Menus, Win32Palette, Win32Peers, Win32Picture, Win32Program, Win32Question, Win32Reading, Win32Scroll, Win32Text, Win32Views, Win32Window, Win32WindowMenus};
+import Library.UI.Backends.{UIBackend, Win32Answers, Win32Areas, Win32Capture, Win32Constants, Win32Controls, Win32Drawing, Win32FieldPrint, Win32Frames, Win32Input, Win32Look, Win32Menus, Win32Palette, Win32Peers, Win32Picture, Win32Program, Win32Question, Win32Reading, Win32Scroll, Win32Text, Win32TextAreas, Win32Views, Win32Window, Win32WindowMenus};
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.Inspection;
@@ -32,6 +32,7 @@ public class Win32Backend implements IUIBackend, IUIQuestions, IUIMenuButtons, I
 	private const Win32Program program;
 	private const Win32Palette colors;
 	private const Win32TextMeasurer labelTexts;
+	private const AreaLines areaLines;
 	private const Win32Look look;
 	private const Win32Controls controls;
 	private const Win32Input input;
@@ -66,9 +67,11 @@ public class Win32Backend implements IUIBackend, IUIQuestions, IUIMenuButtons, I
 		self.colors = colors;
 		Win32TextMeasurer texts = Win32TextMeasurer(program.fonts);
 		self.labelTexts = texts;
+		AreaLines lines = AreaLines(window.handle(), scaleOf(window.handle()));
+		self.areaLines = lines;
 		Win32Look look = Win32Look(texts, program.fonts, colors);
 		self.look = look;
-		Win32Controls controls = Win32Controls(program, texts, colors);
+		Win32Controls controls = Win32Controls(program, texts, colors, lines);
 		self.controls = controls;
 		Win32Input input = Win32Input();
 		self.input = input;
@@ -272,21 +275,9 @@ public class Win32Backend implements IUIBackend, IUIQuestions, IUIMenuButtons, I
 		if (session != null) {
 			session.gestures.doubleClickNanos = i64(GetDoubleClickTime()) * 1000000;
 			session.host.focus.reachesAll = true;
-			self.showSecrets(session.host);
 		}
 		self.views.markAll();
 		self.followWindow(false);
-	}
-
-	/// Gives the password fields what the app has for them. The tree has no secrets, so they had none before there was a session.
-	private void showSecrets(ControlHost host) {
-		for node in self.views.windows {
-			Win32Peer? peer = self.views.peers[node];
-			HWND? control = peer.control;
-			if (peer != null && control != null && peer.kind == ControlKind.PasswordField) {
-				self.controls.update(host.tree, host, node, peer.kind, control, PROP_BIT_TEXT, self.views.scale);
-			}
-		}
 	}
 
 	/// Tells the session of the window's display, and of its size if Windows has changed that.
@@ -421,7 +412,7 @@ public class Win32Backend implements IUIBackend, IUIQuestions, IUIMenuButtons, I
 	public ViewLook viewLook {
 		get {
 			f64 line = self.program.fonts.of(TextFont.of(Font.Body)).lineHeight;
-			return ViewLook(gap = 8.0, padding = 16.0, toolbarInsets = Insets.symmetric(12.0, 6.0), smallCorner = 4.0, mediumCorner = 8.0, largeCorner = 8.0, surfaceCorner = Corner.Medium, sheetCorner = Corner.Medium, rowHeight = Math.max(40.0, Math.ceil(line) + 16.0), dimming = 0.3, rowMargin = 16.0, selectionMargin = 4.0, questionFont = Font.Title);
+			return ViewLook(gap = 8.0, padding = 16.0, toolbarInsets = Insets.symmetric(12.0, 6.0), smallCorner = 4.0, mediumCorner = 8.0, largeCorner = 8.0, surfaceCorner = Corner.Medium, sheetCorner = Corner.Medium, rowHeight = Math.max(40.0, Math.ceil(line) + 16.0), dimming = 0.3, rowMargin = 16.0, selectionMargin = 4.0, questionFont = Font.Title, areaInsets = win32AreaInsets());
 		}
 	}
 
@@ -461,6 +452,9 @@ public class Win32Backend implements IUIBackend, IUIQuestions, IUIMenuButtons, I
 		Handle<View> before = self.views.peers.handleAt(handle.slot);
 		if (!before.isNone) {
 			self.destroyNativeNode(before);
+		}
+		if (kind == ControlKind.TextArea) {
+			self.labelTexts.areas[handle] = self.areaLines;
 		}
 		self.views.create(handle, kind);
 	}
@@ -511,7 +505,7 @@ public class Win32Backend implements IUIBackend, IUIQuestions, IUIMenuButtons, I
 		around.mark(peer.rect);
 		HWND? control = peer.control;
 		if (control != null) {
-			self.controls.update(tree, session.host, handle, peer.kind, control, dirtyMask, self.views.scale);
+			self.controls.update(tree, handle, peer.kind, control, dirtyMask, self.views.scale);
 			ValidateRect(control);
 			peer.fieldPrint?.renew();
 			if ((dirtyMask & (PROP_BIT_FONT | PROP_BIT_OPTIONS)) != 0) {
@@ -629,6 +623,7 @@ public class Win32Backend implements IUIBackend, IUIQuestions, IUIMenuButtons, I
 			throw InvalidArgumentError(f"Win32Backend backingScale must be in (0, {UI_MAX_BACKING_SCALE}]");
 		}
 		UISession? session = self.live;
+		self.areaLines.scale = scale;
 		self.views.setScale(scale, session == null ? null : session.host.tree);
 	}
 
@@ -647,6 +642,7 @@ public class Win32Backend implements IUIBackend, IUIQuestions, IUIMenuButtons, I
 		// Windows ends the controls and the popovers with their window.
 		self.window.close();
 		self.controls.close();
+		self.areaLines.close();
 	}
 
 	~Win32Backend() {

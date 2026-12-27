@@ -10,9 +10,12 @@ import Win32Tests.Raw;
 const u32 PRESS_KEY = 0x0100;
 const u32 RELEASE_KEY = 0x0101;
 const u32 SYSTEM_COMMAND = 0x0112;
+const u32 WRITE = 0x0102;
 const u32 MOVE_POINTER = 0x0200;
 const u32 PRESS_BUTTON = 0x0201;
 const u32 RELEASE_BUTTON = 0x0202;
+const u32 TURN_WHEEL = 0x020A;
+const u32 RELEASE_SIDE = 0x020C;
 const u32 CLOSE = 0x0010;
 const u32 END_MENU = 0x001F;
 const u64 TAB = 0x09;
@@ -140,10 +143,10 @@ bool waitFor(HWND top, u32 loop, bool isThere) {
 	return false;
 }
 
-/// Whether a key or a press still waits for this thread. What another thread sends can come before those that it has posted earlier.
+/// Whether a key, a press or a turn of the wheel still waits for this thread. What another thread sends can come before those that it has posted earlier.
 bool hasInput() {
 	MSG next = MSG();
-	return PeekMessageW(next, PRESS_KEY, RELEASE_KEY, 0) != 0 || PeekMessageW(next, MOVE_POINTER, RELEASE_BUTTON, 0) != 0;
+	return PeekMessageW(next, PRESS_KEY, WRITE, 0) != 0 || PeekMessageW(next, MOVE_POINTER, RELEASE_SIDE, 0) != 0;
 }
 
 /// Asks the app on its own thread, and goes on when it has answered.

@@ -240,7 +240,11 @@ class Win32Picture {
 		if (controlIsTyped(peer.kind)) {
 			FieldPrint drawn = peer.fieldPrint || FieldPrint();
 			peer.fieldPrint = drawn;
-			drawn.draw(painter, control, rect, place, share * (tree.isEnabled(node) ? 1.0 : DISABLED_OPACITY));
+			f64 opacity = share * (tree.isEnabled(node) ? 1.0 : DISABLED_OPACITY);
+			drawn.draw(painter, control, rect, place, opacity);
+			if (peer.kind == ControlKind.TextArea) {
+				self.controls.areas.draw(painter, tree, node, peer, control, rect, opacity);
+			}
 			return;
 		}
 		if (peer.kind == ControlKind.ProgressIndicator) {

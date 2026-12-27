@@ -3,10 +3,10 @@
 import Library.Core.Collections.Handle;
 import Library.Core.Text.SecretText;
 import Library.Interop.Windows.WideString;
-import Library.UI.Backends.Win32Program;
+import Library.UI.Backends.{Win32Program, Win32TextAreas};
 import Library.UI.ControlCatalog;
 import Library.UI.Input.TextPurpose;
-import Library.UI.Tree.{ControlHost, FieldParts};
+import Library.UI.Tree.{ControlHost, FieldParts, ViewTree};
 import Library.UI.View.View;
 import Library.UI.Win32.{RawInputScope, RawWin32};
 
@@ -18,7 +18,7 @@ void takeText(ControlHost host, Handle<View> node, HWND field) {
 		units.wipe();
 		return;
 	}
-	string text = windowText(field);
+	string text = appLines(windowText(field));
 	if (text != host.tree.textOf(node)) {
 		host.dispatchSetText(node, text);
 	}
@@ -26,14 +26,14 @@ void takeText(ControlHost host, Handle<View> node, HWND field) {
 
 /// Writes `text` into `field`. What a person has typed is there already, and setting it again would move the cursor.
 void showText(HWND field, string text) {
-	if (windowText(field) != text) {
-		SetWindowTextW(field, utf8ToWideNullTerminated(text.replace("\0", "")));
+	if (appLines(windowText(field)) != appLines(text)) {
+		SetWindowTextW(field, utf8ToWideNullTerminated(windowsLines(text)));
 	}
 }
 
 /// Writes the password of `node` into `field`, if that has another one.
-void showSecretIn(ControlHost host, Handle<View> node, HWND field) {
-	SecretText? secret = secretOf(host, node);
+void showSecretIn(ViewTree tree, Handle<View> node, HWND field) {
+	SecretText? secret = secretOf(tree, node);
 	if (secret == null) {
 		return;
 	}

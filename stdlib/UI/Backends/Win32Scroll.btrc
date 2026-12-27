@@ -53,6 +53,11 @@ ScrollBar? barOf(ViewTree tree, Handle<View> node, Rect view, bool isAcross) {
 	f64 zoom = tree.viewportZoomOf(node);
 	f64 content = (isAcross ? tree.viewportContentWidthOf(node) : tree.viewportContentHeightOf(node)) * zoom;
 	f64 at = (isAcross ? tree.viewportScrollXOf(node) : tree.viewportScrollYOf(node)) * zoom;
+	return barFor(view, isAcross, content, at);
+}
+
+/// The bar of something as large as `view` that shows a part of its `content` from `at` on, or null when that is all.
+ScrollBar? barFor(Rect view, bool isAcross, f64 content, f64 at) {
 	f64 seen = isAcross ? view.width : view.height;
 	if (!(content > seen + 1.0) || seen <= LEAST_THUMB) {
 		return null;
@@ -238,10 +243,15 @@ class Win32Scroll {
 
 	private void drawBar(Win32Painter painter, ScrollBar? bar, Handle<View> node, Color ink) {
 		if (bar != null) {
-			f64 width = node == self.hovered && bar.isAcross == self.isAcross ? BAR_WIDE : BAR_WIDTH;
-			painter.fill(bar.thumbRect(width), width * 0.5, ink, 0.7);
+			drawBar(painter, bar, node == self.hovered && bar.isAcross == self.isAcross, ink, 1.0);
 		}
 	}
+}
+
+/// Draws `bar`, which is wider under the pointer.
+void drawBar(Win32Painter painter, ScrollBar bar, bool isWide, Color ink, f64 opacity) {
+	f64 width = isWide ? BAR_WIDE : BAR_WIDTH;
+	painter.fill(bar.thumbRect(width), width * 0.5, ink, 0.7 * opacity);
 }
 
 /// The first scroll view in `node`, or none.
