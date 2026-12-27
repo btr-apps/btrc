@@ -113,10 +113,9 @@ class ClosesFlow:
         destroys = self.checker.object is not None and not body_node.feature.declares  # not a program's start
         self.ends = destroys or bool(own.get("closes"))
         env.update({self.checker.object: STORED} if destroys else {})
-        for each in flow_analysis.every([value for parameter, value in zip(
-                body_node.feature.parameters, body_node.values) if not parameter.has("body")]):
-            if each.feature.inherits:  # the parent's constructor, before the fields have their initial values
-                self.expr(each, env, False)
+        for each in filter(lambda each: each.feature.inherits, flow_analysis.every([value for parameter, value in zip(
+                body_node.feature.parameters, body_node.values) if not parameter.has("body")])):
+            self.expr(each, env, False)  # the parent's constructor, before the fields have their initial values
         for name, loc in self.fields.items():
             field = own.get("constructor") and self.checker.types[type].fields.get(name)
             empty = field and (field[2] or self.info(loc.type)[1])
