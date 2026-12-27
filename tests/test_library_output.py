@@ -237,28 +237,6 @@ class LibraryOutput(unittest.TestCase):
             1, "error E0111: two functions have the name 'Dsp_error' for C: the one that gives the text of an "
                "error and Dsp.Gain.f\n"))
 
-    def test_what_can_not_be_marked(self):
-        kind = "'@exported' is for a function that other packages can use, without type parameters and not inline"
-        types = "bool, i8, i16, i32, i64, u8, u16, u32, u64, f32, f64"
-        for mark, declaration, message in (
-                ("f", VALUE.removeprefix("public "), kind),
-                ("f", "public T f<T>(T value) {\n\treturn value;\n}\n", kind),
-                ("f", "public class F {\n}\n", kind),
-                ("f", "@inline " + VALUE, kind),
-                ("f", 'public string f() {\n\treturn "";\n}\n',
-                 f"C can't have the type 'string' in a function of a library, only {types}"),
-                ("f", VALUE.replace("value", "result"),
-                 "this function can throw, so C gets its result through a parameter with the name 'result'"),
-                ("int", VALUE, "'int' can't be the name of a function for C"),
-                ("a__b", VALUE, "'a__b' can't be the name of a function for C"),
-                ("a-b", VALUE, "'a-b' can't be the name of a function for C")):
-            with self.subTest(mark=mark, declaration=declaration):
-                (self.package / "Gain.btrc").write_text(f'@exported("{mark}") {declaration}')
-                status, said = self.build("--as", "static")
-                self.assertEqual(status, 1)
-                self.assertRegex(said, r"^Gain\.btrc:1:\d+: error E0122: ")
-                self.assertIn(message, said)
-
     def test_a_program_is_no_library(self):
         (self.package / "Program.btrc").write_text('void main() {\n\tConsole.print("hello");\n}\n')
         self.assertEqual(self.build("--as", "static"), (

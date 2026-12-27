@@ -1,0 +1,540 @@
+//! Objects with `@send` methods in two threads. In each of these one thread changes what another uses at the same time.
+
+import Library.Core.Concurrency.Task;
+
+class Counter {
+	public i64 n = 0;
+	public string name = "a";
+	public Counter? next = null;
+	public Vector<i64> list = [1];
+	public void add() {
+		self.n += 1;
+	}
+}
+
+class Slot<T> {
+	private T held;
+	public Slot(T held) {
+		self.held = held;
+	}
+	@send public T get() {
+		return self.held;
+	}
+	@send public void set(T held) {
+		self.held = held;
+	}
+}
+
+void aListOfLists() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	Vector<Vector<i64>> all = [[1], [2]];
+	spawn(() => {
+		all[0].push(3); // 9: error E0136: closure in 'aListOfLists' forbids 'sharedMut', reached a write to an object via aListOfLists > Vector.push: another thread can use 'all' too, so leave that to an Atomic, or to @send code
+	}).join();
+	Console.print(counter.n + list.length);
+}
+
+void aListOfListsElement() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	Vector<Vector<i64>> all = [[1], [2]];
+	spawn(() => {
+		all[0][0] = 3; // 13: error E0136: closure in 'aListOfListsElement' forbids 'sharedMut', reached a write to an object via aListOfListsElement > Vector.operator []= > Memory.replace: another thread can use 'all' too, so leave that to an Atomic, or to @send code
+	}).join();
+	Console.print(counter.n + list.length);
+}
+
+void aMapOfLists() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	Map<string, Vector<i64>> all = {"a": [1]};
+	spawn(() => {
+		Vector<i64>? x = all["a"];
+		if (x != null) {
+			x.push(1); // 4: error E0136: closure in 'aMapOfLists' forbids 'sharedMut', reached a write to an object via aMapOfLists > Vector.push: another thread can use 'all' too, so leave that to an Atomic, or to @send code
+		}
+	}).join();
+	Console.print(counter.n + list.length);
+}
+
+struct Slip {
+	public Counter c;
+}
+
+void structWithAReference() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	Slip s = Slip(counter);
+	spawn(() => {
+		s.c.add(); // 6: error E0136: closure in 'structWithAReference' forbids 'sharedMut', reached a write to an object via structWithAReference > Counter.add: another thread can use 's' too, so leave that to an Atomic, or to @send code
+	}).join();
+	Console.print(counter.n + list.length);
+}
+
+void structWithAReferenceField() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	Slip s = Slip(counter);
+	spawn(() => {
+		s.c.n = 3; // 9: error E0136: a write to an object isn't allowed here: another thread can use 's' too, so leave that to an Atomic, or to @send code
+	}).join();
+	Console.print(counter.n + list.length);
+}
+
+struct Slip2 {
+	public Counter c;
+	public void poke() {
+		self.c.add();
+	}
+}
+
+void structMethodThatChangesTheObject() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	Slip2 s = Slip2(counter);
+	spawn(() => {
+		s.poke(); // 3: error E0136: closure in 'structMethodThatChangesTheObject' forbids 'sharedMut', reached a write to an object via structMethodThatChangesTheObject > Slip2.poke > Counter.add: another thread can use 's' too, so leave that to an Atomic, or to @send code
+	}).join();
+	Console.print(counter.n + list.length);
+}
+
+enum Cell { None, Has(Counter c) }
+
+void enumWithAReference() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	Cell c = Cell.Has(counter);
+	spawn(() => {
+		switch (c) {
+			case Cell.Has(x):
+				x.add(); // 5: error E0136: closure in 'enumWithAReference' forbids 'sharedMut', reached a write to an object via enumWithAReference > Counter.add: another thread can use 'c' too, so leave that to an Atomic, or to @send code
+			default:
+		}
+	}).join();
+	Console.print(counter.n + list.length);
+}
+
+void optional() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	Counter? c = counter;
+	spawn(() => {
+		if (c != null) {
+			c.add(); // 4: error E0136: closure in 'optional' forbids 'sharedMut', reached a write to an object via optional > Counter.add: another thread can use 'c' too, so leave that to an Atomic, or to @send code
+		}
+	}).join();
+	Console.print(counter.n + list.length);
+}
+
+void optionalCall() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	Counter? c = counter;
+	spawn(() => {
+		c?.add(); // 4: error E0136: closure in 'optionalCall' forbids 'sharedMut', reached a write to an object via optionalCall > Counter.add: another thread can use 'c' too, so leave that to an Atomic, or to @send code
+	}).join();
+	Console.print(counter.n + list.length);
+}
+
+void weakCapture() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	@weak Counter? w = counter;
+	spawn(() => {
+		Counter? c = w;
+		if (c != null) {
+			c.add(); // 4: error E0136: closure in 'weakCapture' forbids 'sharedMut', reached a write to an object via weakCapture > Counter.add: another thread can use 'w' too, so leave that to an Atomic, or to @send code
+		}
+	}).join();
+	Console.print(counter.n + list.length);
+}
+
+class App {
+	public i64 n = 0;
+	public void go() {
+		spawn(() => {
+			self.n += 1; // 11: error E0136: a write to an object isn't allowed here: another thread can use 'self' too, so leave that to an Atomic, or to @send code
+		}).join();
+	}
+}
+
+void selfInAMethod() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	App a = App();
+	a.go();
+	Console.print(counter.n + list.length);
+}
+
+class App2 {
+	i64 n = 0;
+	private void up() {
+		self.n += 1;
+	}
+	public void go() {
+		spawn(() => {
+			self.up(); // 4: error E0136: closure in 'App2.go' forbids 'sharedMut', reached a write to an object via App2.go > App2.up: another thread can use 'self' too, so leave that to an Atomic, or to @send code
+		}).join();
+	}
+}
+
+void selfInAMethodPrivateHelper() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	App2 a = App2();
+	a.go();
+	Console.print(counter.n + list.length);
+}
+
+class App3 {
+	private i64 n = 0;
+	@send public void go() {
+		spawn(() => {
+			self.n += 1; // 11: error E0136: a write to an object isn't allowed here: another thread can use 'self' too, so leave that to an Atomic, or to @send code
+		}).join();
+	}
+}
+
+/// Self with only private fields and @send methods.
+void selfWithOnlyPrivateFieldsAndSendMethods() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	App3 a = App3();
+	a.go();
+	Console.print(counter.n + list.length);
+}
+
+class Box<T> {
+	public T x;
+	public Box(T x) {
+		self.x = x;
+	}
+}
+
+void genericClass() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	Box<i64> b = Box<i64>(1);
+	spawn(() => {
+		b.x = 3; // 7: error E0136: a write to an object isn't allowed here: another thread can use 'b' too, so leave that to an Atomic, or to @send code
+	}).join();
+	Console.print(counter.n + list.length);
+}
+
+void nestedSpawn() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	spawn(() => {
+		spawn(() => {
+			counter.add(); // 4: error E0136: closure in 'nestedSpawn' forbids 'sharedMut', reached a write to an object via nestedSpawn > Counter.add: another thread can use 'counter' too, so leave that to an Atomic, or to @send code
+		}).join();
+	}).join();
+	Console.print(counter.n + list.length);
+}
+
+Function<void()> maker(Counter c) {
+	return () => {
+		c.add();
+	};
+}
+
+void aClosureReturnedByAFunction() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	spawn(maker(counter)).join(); // 2: error E0106: no 'spawn' takes (Function<void()>)
+	Console.print(counter.n + list.length);
+}
+
+@send Function<void()> maker2(Counter c) {
+	return () => { // 2: error E0136: another thread still uses 'c' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+		c.add();
+	};
+}
+
+/// A @send closure returned by a function.
+void aSendClosureReturnedByAFunction() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	spawn(maker2(counter)).join();
+	Console.print(counter.n + list.length);
+}
+
+class Num {
+	public i64 n = 0;
+	public Num operator +(Num o) {
+		self.n += 1;
+		return self;
+	}
+}
+
+void operatorOnAGivenObject() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	Num a = Num();
+	spawn(() => {
+		Num b = a + a; // 13: error E0136: closure in 'operatorOnAGivenObject' forbids 'sharedMut', reached a write to an object via operatorOnAGivenObject > Num.operator +: another thread can use 'a' too, so leave that to an Atomic, or to @send code
+	}).join();
+	Console.print(counter.n + list.length);
+}
+
+void sortOfAGivenList() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	spawn(() => {
+		list.sort(); // 3: error E0136: closure in 'sortOfAGivenList' forbids 'sharedMut', reached unguaranteed call via sortOfAGivenList > Vector.sort > Vector.sortBy > (: another thread can use 'list' too, so leave that to an Atomic, or to @send code
+	}).join();
+	Console.print(counter.n + list.length);
+}
+
+void aTaskThatAnotherHas() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	Task<Counter> t = spawn(() => Counter());
+	spawn(() => {
+		t.join().add(); // 11: error E0136: closure in 'aTaskThatAnotherHas' forbids 'sharedMut', reached a write to an object via aTaskThatAnotherHas > Counter.add: another thread can use 't' too, so leave that to an Atomic, or to @send code
+	}).join();
+	Console.print(counter.n + list.length);
+}
+
+void memoryRangeElement() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	MemoryRange<u8> b = MemoryRange.allocate<u8>(8);
+	VoidTask t = spawn(() => {
+		b[0] = 1;
+	});
+	b[0] = 2; // 2: error E0136: this can't be used here: another thread uses 'b' until 't' is joined, and it writes to it
+	t.join();
+	Console.print(counter.n + list.length);
+}
+
+/// MemoryRange.fillRange.
+void memoryRangeFillRange() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	MemoryRange<u8> b = MemoryRange.allocate<u8>(8);
+	VoidTask t = spawn(() => {
+		b.fillRange(1, 0, 8);
+	});
+	b[0] = 2; // 2: error E0136: this can't be used here: another thread uses 'b' until 't' is joined, and it writes to it
+	t.join();
+	Console.print(counter.n + list.length);
+}
+
+void memoryRangeOfAListReadWhileMainPushes() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	Vector<Counter> v = [Counter()];
+	VoidTask t = spawn(() => {
+		i64 s = 0;
+		for (i64 i = 0; i < 20000; i += 1) {
+			s += v.memoryRange().get(0).n;
+		}
+	});
+	for (i64 i = 0; i < 20000; i += 1) {
+		v[0] = Counter();
+		v.push(Counter()); // 3: error E0136: 'memoryRangeOfAListReadWhileMainPushes' reaches a write to an object via memoryRangeOfAListReadWhileMainPushes > Vector.push: another thread uses 'v' until 't' is joined
+		if (v.length > 50) {
+			v.clear();
+			v.push(Counter());
+		}
+	}
+	t.join();
+	Console.print(counter.n + list.length);
+}
+
+void aFieldIsReadWhileMainReplacesIt() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	counter.next = Counter();
+	VoidTask t = spawn(() => {
+		i64 s = 0;
+		for (i64 i = 0; i < 50000; i += 1) {
+			Counter? c = counter.next;
+			if (c != null) {
+				s += c.n;
+			}
+		}
+	});
+	for (i64 i = 0; i < 50000; i += 1) {
+		counter.next = Counter(); // 16: error E0136: a write to an object isn't allowed here: another thread uses 'counter' until 't' is joined
+	}
+	t.join();
+	Console.print(counter.n + list.length);
+}
+
+void aTextFieldIsReadWhileMainReplacesIt() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	VoidTask t = spawn(() => {
+		i64 s = 0;
+		for (i64 i = 0; i < 50000; i += 1) {
+			s += counter.name.length;
+		}
+	});
+	for (i64 i = 0; i < 50000; i += 1) {
+		counter.name = f"{i} and a longer text than fits"; // 16: error E0136: a write to an object isn't allowed here: another thread uses 'counter' until 't' is joined
+	}
+	t.join();
+	Console.print(counter.n + list.length);
+}
+
+void aNumberFieldIsReadWhileMainWritesIt() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	VoidTask t = spawn(() => {
+		i64 s = 0;
+		for (i64 i = 0; i < 5000; i += 1) {
+			s += counter.n;
+		}
+	});
+	for (i64 i = 0; i < 5000; i += 1) {
+		counter.n += 1; // 13: error E0136: a write to an object isn't allowed here: another thread uses 'counter' until 't' is joined
+	}
+	t.join();
+	Console.print(counter.n + list.length);
+}
+
+void anObjectIsGivenAwayAndThenRead() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	Slot<Counter?> slot = Slot<Counter?>(null);
+	VoidTask t = spawn(() => {
+		Counter mine = Counter();
+		slot.set(mine);
+		i64 s = 0;
+		for (i64 i = 0; i < 50000; i += 1) {
+			Counter? c = mine.next;
+			if (c != null) {
+				s += c.n;
+			}
+		}
+	});
+	Counter? got = null;
+	while (got == null) {
+		got = slot.get();
+	}
+	if (got != null) {
+		for (i64 i = 0; i < 50000; i += 1) {
+			got.next = Counter(); // 13: error E0136: a write to an object isn't allowed here: another thread uses 'slot' until 't' is joined
+		}
+	}
+	t.join();
+	Console.print(counter.n + list.length);
+}
+
+void spawnResultEscapesMainChangesTheCapturesObject() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	list.push(1);
+	VoidTask t = spawn(() => {
+		i64 k = counter.list[0];
+	});
+	counter.list = [2]; // 15: error E0136: a write to an object isn't allowed here: another thread uses 'counter' until 't' is joined
+	t.join();
+	Console.print(counter.n + list.length);
+}
+
+class Bag {
+	Function<void()>? f = null;
+	@send public void keep(Function<void()> f) {
+		self.f = f;
+	}
+	public void run() {
+		Function<void()>? f = self.f;
+		if (f != null) {
+			f();
+		}
+	}
+}
+
+/// Closure given to a @send method is kept.
+void closureGivenToASendMethodIsKept() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	Bag bag = Bag();
+	spawn(() => {
+		Counter mine = Counter();
+		bag.keep(() => {
+			mine.add();
+		});
+		mine.n = 3; // 10: error E0136: a write to an object isn't allowed here: another thread can use 'bag' too, so leave that to an Atomic, or to @send code
+	}).join();
+	bag.run();
+	Console.print(counter.n + list.length);
+}
+
+void parallelForChangesTheItems() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	Vector<Counter> all = [Counter(), Counter()];
+	parallel for c in all {
+		c.add(); // 3: error E0136: closure in 'parallelForChangesTheItems' forbids 'sharedMut', reached a write to an object via parallelForChangesTheItems > Counter.add: another thread can use 'c' too, so leave that to an Atomic, or to @send code
+	}
+	Console.print(counter.n + list.length);
+}
+
+void parallelForChangesACapture() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	Vector<i64> all = [1, 2, 3];
+	parallel for c in all {
+		counter.n += c; // 13: error E0136: a write to an object isn't allowed here: another thread can use 'counter' too, so leave that to an Atomic, or to @send code
+	}
+	Console.print(counter.n + list.length);
+}
+
+class Ends {
+	Counter c;
+	public Ends(Counter c) {
+		self.c = c;
+	}
+	~Ends() {
+		self.c.n += 1;
+	}
+}
+
+void aDestructorThatWritesToAGivenObject() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	spawn(() => {
+		Ends e = Ends(counter); // 3: error E0136: closure in 'aDestructorThatWritesToAGivenObject' forbids 'sharedMut', reached a write to an object via aDestructorThatWritesToAGivenObject > Ends > Ends.~: another thread can use 'counter' too, so leave that to an Atomic, or to @send code
+	}).join();
+	Console.print(counter.n + list.length);
+}
+
+class S {
+	public static i64 t = 0;
+}
+
+class Ends2 {
+	public Ends2() {}
+	~Ends2() {
+		S.t += 1;
+	}
+}
+
+void aDestructorThatWritesToAStaticObject() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	spawn(() => {
+		Ends2 e = Ends2(); // 3: error E0136: closure in 'aDestructorThatWritesToAStaticObject' forbids 'sharedMut', reached 'sharedMut' via aDestructorThatWritesToAStaticObject > Ends2 > Ends2.~: this can drop the last reference to a 'Ends2', so hand it to code without this restriction and drop it there
+	}).join();
+	Console.print(counter.n + list.length);
+}
+
+class Ends3 {
+	public Ends3(Counter c) {
+		c.n += 1;
+	}
+}
+
+void aConstructorThatWritesToAGivenObject() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	spawn(() => {
+		Ends3 e = Ends3(counter); // 13: error E0136: closure in 'aConstructorThatWritesToAGivenObject' forbids 'sharedMut', reached a write to an object via aConstructorThatWritesToAGivenObject > Ends3.Ends3: another thread can use 'counter' too, so leave that to an Atomic, or to @send code
+	}).join();
+	Console.print(counter.n + list.length);
+}

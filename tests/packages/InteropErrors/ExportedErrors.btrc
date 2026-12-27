@@ -1,0 +1,21 @@
+//! `@exported` marks a function that C can call, by a name that C can have.
+//! Written by hand.
+
+@exported("plain") public i64 aFunctionThatCCanCall(i64 value) {
+	return value;
+}
+
+@exported("inside") i64 onlyThisPackageHasIt(i64 value) { // error E0122: '@exported' is for a function that other packages can use, without type parameters and not inline
+	return value;
+}
+
+@exported("generic") public T itHasATypeParameter<T>(T value) { // error E0122: '@exported' is for a function that other packages can use, without type parameters and not inline
+	return value;
+}
+
+@exported("Holder") public class NoClassIsAFunction { // error E0122: '@exported' is for a function that other packages can use, without type parameters and not inline
+}
+
+@exported("inlined") @inline public i64 itHasNoCodeOfItsOwn(i64 value) { // error E0122: '@exported' is for a function that other packages can use, without type parameters and not inline
+	return value;
+}

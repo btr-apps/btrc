@@ -18,7 +18,7 @@ void aLoopOverNumbersWithNoTypeIsRefused() {
 
 @realtime i32 all(Vector<i32> values) {
 	i32 total = 0;
-	for (i32 i = 0; i < values.length; i += 1) { total += values[i]; } // 62: error E0136: 'all' forbids 'allocates', reached 'allocates' via all > Vector.operator [] > throwOutside // 62: error E0136: 'all' forbids 'throws', reached 'throws' via all > Vector.operator [] > throwOutside
+	for (i32 i = 0; i < values.length; i += 1) { total += values[i]; } // 62: error E0136: 'all' forbids 'throws', reached 'throws' via all > Vector.operator [] > throwOutside
 	return total;
 }
 

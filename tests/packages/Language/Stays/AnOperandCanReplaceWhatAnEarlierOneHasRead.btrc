@@ -1,0 +1,158 @@
+//! An object that a call uses lasts until the call has ended, whatever other code does to its owner. A destructor makes its object's number negative, so a use after the end shows.
+
+import Library.Testing.Test;
+
+class Item {
+	public i64 n;
+	public Item(i64 n) {
+		self.n = n;
+	}
+	~Item() {
+		self.n = -self.n;
+	}
+	public i64 plus(i64 more) {
+		return self.n + more;
+	}
+}
+
+struct Two {
+	public Item one;
+	public i64 two;
+	public Two(Item one, i64 two) {
+		self.one = one;
+		self.two = two;
+	}
+	@mut public i64 swap(Item other) {
+		self.one = other;
+		return 0;
+	}
+}
+
+i64 of(Two two, i64 more) {
+	return two.one.n * 10 + two.two + more;
+}
+
+i64 both(Two two, Item item, i64 more) {
+	return two.one.n * 100 + item.n * 10 + more;
+}
+
+class Table {
+	public Vector<string> names = ["a" + "1", "b" + "2"];
+	public MemoryRange<i64> cells = MemoryRange.allocate<i64>(4);
+	public Vector<Item> items;
+	public Two two = Two(Item(1), 2);
+	public Item item = Item(5);
+	public Function<void()>? hook = null;
+	public Table() {
+		self.items = [Item(3), Item(4)];
+		self.cells[0] = 7;
+		self.cells[1] = 8;
+	}
+	i64 still(i64 at) {
+		if (at < 0) {
+			throw StateError("below");
+		}
+		return at;
+	}
+	i64 grows(i64 at) {
+		self.names = ["c" + "3", "d" + "4"];
+		self.cells = MemoryRange.allocate<i64>(4);
+		self.cells[1] = 9;
+		self.items = [Item(30), Item(40)];
+		return at;
+	}
+	i64 swaps(i64 at) {
+		self.two.swap(Item(6));
+		self.item = Item(7);
+		return at;
+	}
+	i64 calls(i64 at) {
+		Function<void()>? hook = self.hook;
+		if (hook != null) {
+			hook();
+		}
+		return at;
+	}
+	public string stillName(i64 at) {
+		return self.names[self.still(at)];
+	}
+	public i64 stillCell(i64 at) {
+		return self.cells[self.still(at)];
+	}
+	public i64 stillItem(i64 at) {
+		return self.items[self.still(at)].n;
+	}
+	public string grownName(i64 at) {
+		return self.names[self.grows(at)];
+	}
+	public i64 grownCell(i64 at) {
+		return self.cells[self.grows(at)];
+	}
+	public i64 grownItem(i64 at) {
+		return self.items[self.grows(at)].n;
+	}
+	public string calledName(i64 at) {
+		return self.names[self.calls(at)];
+	}
+	public i64 calledItem(i64 at) {
+		return self.items[self.calls(at)].n;
+	}
+	public i64 stillTwo(i64 at) {
+		return of(self.two, self.still(at));
+	}
+	public i64 swappedTwo(i64 at) {
+		return of(self.two, self.swaps(at));
+	}
+	public i64 swappedBoth(i64 at) {
+		return both(self.two, self.item, self.swaps(at));
+	}
+	public i64 stillBoth(i64 at) {
+		return both(self.two, self.item, self.still(at));
+	}
+	public i64 local(i64 at) {
+		Two two = Two(Item(8), 0);
+		return of(two, two.swap(Item(9))) + two.one.n;
+	}
+	public i64 localTwo(i64 at) {
+		Two two = Two(Item(8), 0);
+		return two.one.plus(two.swap(Item(9))) + two.one.n;
+	}
+	public bool compared() {
+		return self.names[0] == self.grownName(0);
+	}
+}
+
+@test void anOperandCanReplaceWhatAnEarlierOneHasRead() {
+	Test.prints([
+		"still a1 8 4 13 151", "below", "below", "grown b2 d4", "cell 9 9", "item 4 40", "called d4 f6 60",
+		"called 4 60", "two 13 63", "both 671 671", "local 89 17", "compared true",
+	]);
+	Table table = Table();
+	Console.print(f"still {table.stillName(0)} {table.stillCell(1)} {table.stillItem(1)} {table.stillTwo(1)} {table.stillBoth(1)}");
+	try {
+		Console.print(f"{table.stillName(-1)}");
+	} catch (StateError error) {
+		Console.print("below");
+	}
+	try {
+		Console.print(f"{table.stillItem(-1)}");
+	} catch (StateError error) {
+		Console.print("below");
+	}
+	Console.print(f"grown {table.grownName(1)} {table.names[1]}");
+	Console.print(f"cell {table.grownCell(1)} {table.cells[1]}");
+	table.items = [Item(3), Item(4)];
+	Console.print(f"item {table.grownItem(1)} {table.items[1].n}");
+	table.hook = () => {
+		table.names = ["e" + "5", "f" + "6"];
+		table.items = [Item(50), Item(60)];
+	};
+	Console.print(f"called {table.calledName(1)} {table.names[1]} {table.calledItem(1)}");
+	table.items = [Item(3), Item(4)];
+	Console.print(f"called {table.calledItem(1)} {table.items[1].n}");
+	table.hook = null;
+	Console.print(f"two {table.swappedTwo(1)} {table.stillTwo(1)}");
+	Console.print(f"both {table.swappedBoth(1)} {table.stillBoth(1)}");
+	Console.print(f"local {table.local(1)} {table.localTwo(1)}");
+	Console.print(f"compared {table.compared()}");
+}

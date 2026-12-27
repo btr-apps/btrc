@@ -71,13 +71,13 @@ GPUFormatSupport promisedFormatSupport(GPUFormat format) {
 string usageFlags(u32 usages) {
 	Vector<u32> flags = [TEXTURE_USAGE_COPY_SRC, TEXTURE_USAGE_COPY_DST, TEXTURE_USAGE_SAMPLED, TEXTURE_USAGE_STORAGE, TEXTURE_USAGE_RENDER_TARGET];
 	Vector<string> names = ["COPY_SRC", "COPY_DST", "SAMPLED", "STORAGE", "RENDER_TARGET"];
-	string all = "";
+	Vector<string> found = [];
 	for (i64 i = 0; i < flags.length; i += 1) {
 		if ((usages & flags[i]) != 0) {
-			all += (all.isEmpty ? "TEXTURE_USAGE_" : " or TEXTURE_USAGE_") + names[i];
+			found.push(f"TEXTURE_USAGE_{names[i]}");
 		}
 	}
-	return all;
+	return string.join(found, " or ");
 }
 
 /// The name of one of the `TEXTURE_USAGE_` flags in `usages`, for an error.

@@ -1,0 +1,52 @@
+//! Nothing can throw in a shader, so an index or a divisor has to be proven where it's written, also in a function that a shader calls.
+//! `host` is right, because only the CPU uses it.
+
+u32 host(u32 a, u32 b) {
+	return a / b;
+}
+
+u32 part(u32 a, u32 b) {
+	return a / b; // 13: error E0136: this divisor isn't proven not to be zero: compare it with 0
+}
+
+T rest<T : unsigned>(T a, T b) {
+	return a % b; // 13: error E0136: this divisor isn't proven not to be zero: compare it with 0
+}
+
+u32 pick(u32[4] all, u32 i) {
+	return all[i]; // 13: error E0136: this index isn't proven to be in range: compare it with the length
+}
+
+@gpu(compute) void helped(ReadBuffer<u32> given, ReadWriteBuffer<u32> output) {
+	output[0] = part(given[0], given[1]) + rest(given[0], given[1]) + pick([1, 2, 3, 4], given[2]);
+}
+
+@gpu(compute) void divided(ReadBuffer<u32> given, ReadWriteBuffer<u32> output) {
+	i32 least = i32(given[0]);
+	least = least / i32(given[1]); // 18: error E0136: this divisor isn't proven not to be zero: compare it with 0
+}
+
+@gpu(compute) void again(ReadBuffer<u32> given, ReadWriteBuffer<u32> output) {
+	output[0] = given[0];
+	output[0] %= given[1]; // 20: error E0136: this divisor isn't proven not to be zero: compare it with 0
+}
+
+@gpu(compute) void picked(ReadBuffer<u32> given, ReadWriteBuffer<u32> output) {
+	u32[4] all = [1, 2, 3, 4];
+	output[0] = all[given[0]]; // 17: error E0136: this index isn't proven to be in range, and its check has effect 'throws', forbidden here (throws): compare it with the length
+}
+
+@gpu(compute) void proven(ReadBuffer<u32> given, ReadWriteBuffer<u32> output) {
+	u32 by = given[0];
+	i32 least = i32(given[1]);
+	if (by == 0 || least == 0) {
+		return;
+	}
+	u32[4] all = [1, 2, 3, 4];
+	output[0] = all[given[2] % 4] / by + u32(i32(by) / least + i32(by) % 3);
+}
+
+/// A program has the shaders of the functions that it calls.
+Vector<GPUCall> calls(ReadBuffer<u32> given, ReadWriteBuffer<u32> output) {
+	return [GPU.call(helped, given, output), GPU.call(divided, given, output), GPU.call(again, given, output), GPU.call(picked, given, output), GPU.call(proven, given, output)];
+}

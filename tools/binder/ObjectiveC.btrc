@@ -188,7 +188,7 @@ class ClassReader {
 
 	private CFunction method(string owner, string selector, TypeName result, Vector<Parameter> parameters, Said said, bool isStatic) {
 		CFunction made = CFunction(selector, result, parameters, false);
-		made.isMessage = true;
+		made.kind = "objc_msg";
 		made.owner = owner;
 		made.header = self.grammar.place.header;
 		made.path = self.grammar.place.path;

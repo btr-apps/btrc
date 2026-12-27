@@ -1,0 +1,16 @@
+//! Tasks, `parallel for` and atomics: what they give, and what the compiler refuses.
+
+class Holder<T> {
+	public T value;
+	public Holder(T value) {
+		self.value = value;
+	}
+	@when(T : integer) public T doubled() {
+		return self.value + self.value;
+	}
+}
+
+void constrainedGenericMethodsAndMisuse4() {
+	var h = Holder<string>("hi");
+	h.doubled(); // 4: error E0103: 'doubled' requires an integer, not string
+}

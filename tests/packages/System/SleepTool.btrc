@@ -1,0 +1,19 @@
+//! A sleep of the tool that signals interrupt.
+
+import Library.Core.Time.Clock;
+import Library.System.Terminal;
+import SystemTests.RawTool;
+
+/// Sleeps while signals call a function of this program, and says whether it slept for all of `nanos`.
+void sleepThrough(i64 nanos) {
+	SignalHandler handler = SignalHandler((number) => {});
+	try {
+		handleSignal(handler, i32(SIGUSR1()), null);
+		Stdio.writeStdout("asleep\n");
+		i64 start = Clock.monotonicNanos();
+		Clock.sleepNanos(nanos);
+		Console.print(Clock.monotonicNanos() - start >= nanos);
+	} finally {
+		handler.close();
+	}
+}

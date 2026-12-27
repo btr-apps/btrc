@@ -1,0 +1,18 @@
+//! What a class implements that another package calls keeps the restrictions of its callers there.
+
+import Bases.IAsked;
+import Bases.User;
+import Library.Core.Concurrency.Task;
+
+class Answer implements IAsked {
+	static i64 calls = 0;
+	public Answer() {}
+	public i64 ask() {
+		Answer.calls += 1;
+		return 2;
+	}
+}
+
+void anImplementationKeepsTheRestrictionsOfItsCallersInAnotherPackage() {
+	Console.print(spawn(() => asked(Answer())).join()); // 28: error E0136: closure in 'anImplementationKeepsTheRestrictionsOfItsCallersInAnotherPackage' forbids 'sharedMut', reached 'sharedMut' via anImplementationKeepsTheRestrictionsOfItsCallersInAnotherPackage > asked > IAsked.ask > Answer.ask
+}

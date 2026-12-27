@@ -1,7 +1,6 @@
 # What a person says about the tests of this package that were written by hand, by the names of their Python forms.
 
 [written]
-"test_stdlib_core_extra.TestStdlibCoreExtra.test_a_watcher_hears_of_the_next_write_whatever_was_written_before" = ["Core aWatcherHearsOfTheNextWriteWhateverWasWrittenBefore"]
 
 # These check a tool, the build or the emitted C, not the library.
 [stays]

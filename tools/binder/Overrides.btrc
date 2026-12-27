@@ -1,0 +1,75 @@
+//! Overrides: what a manifest says of a binding's functions where their headers don't.
+
+import Binder.{Templates, Words};
+import Library.Core.Data.{JSON, JSONNode};
+
+/// What it says of one function.
+class Override {
+	private const JSONNode said;
+	/// What each parameter is, by its name in the header or its place, as `arg0`.
+	const Map<string, string> parameters;
+
+	Override(JSONNode said) {
+		self.said = said;
+		self.parameters = textsOf(said["parameters"]);
+	}
+
+	bool has(string key) {
+		return self.said[key].exists;
+	}
+
+	string operator [](string key) {
+		return self.said[key].textOr("");
+	}
+
+	bool says(string key) {
+		return self.said[key].booleanOr(false);
+	}
+
+	Vector<string> list(string key) {
+		return listOf(self.said[key]);
+	}
+
+	/// Whether this is all that it says.
+	bool isOnly(string key) {
+		return self.said.fields.length == 1 && self.has(key);
+	}
+}
+
+class Overrides {
+	private const Map<string, Override> all = {};
+	private const Set<string> used = Set<string>();
+
+	Overrides(JSONNode said) {
+		for each in said.fields {
+			self.all[each.key] = Override(each.value);
+		}
+	}
+
+	Vector<string> names() {
+		return self.all.keys();
+	}
+
+	Override? operator [](string name) {
+		return self.all[name];
+	}
+
+	/// What the manifest says under the first of these names that it has.
+	Override use(Vector<string> names) {
+		for name in names {
+			Override? found = self.all[name];
+			if (found != null) {
+				self.used.add(name);
+				return found;
+			}
+		}
+		return Override(JSON.read("{}"));
+	}
+
+	/// An error if there is one that no function has asked for.
+	void checkUsed() {
+		Vector<string> names = self.all.keys().filter((string name) => !self.used.has(name));
+		names.sort();
+		refuse(!names.isEmpty, () => f"override references unknown or non-function symbol '{names[0]}'");
+	}
+}
