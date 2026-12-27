@@ -1,0 +1,19 @@
+//! Small integer helpers.
+
+/// The square of a number. Overflow wraps.
+public i32 square(i32 x) {
+	return x * x;
+}
+
+/// 1 + 4 + 9 + ... + n * n.
+public i32 sumOfSquares(i32 n) {
+	i32 total = 0;
+	for (i32 i = 1; i <= n; i += 1) {
+		total += square(i);
+	}
+	return total;
+}
+
+public T same<T : shape>(T a) { // 19: error E0102: unknown category 'shape'
+	return a;
+}

@@ -34,6 +34,26 @@ def write_docs(paths: Iterable[str | Path], out: str | Path) -> list[Path]:
     return sorted(Path(out).iterdir())
 
 
+# Modules with a sample that is compiled and never run (```btrc compile-only), each with the reason.
+ONLY_COMPILED = {
+    "System/Secrets/Secrets.btrc": "it would write into a person's real store of secrets",
+    "UI/Services/PickedFile.btrc": "it opens a dialog of the system, which needs an app that runs",
+}
+
+
+def check_samples(test: unittest.TestCase, results: list[dict], modules: set[str]) -> None:
+    """Each sample of the library's packages has run without a fault, but for those of ONLY_COMPILED. A name there that no longer has such a
+    sample fails too. `modules` has the first parts of the paths that the results are of."""
+    compiled = set()
+    for item in results:
+        module = str(Path(item["file"]).resolve().relative_to(ROOT / "stdlib"))
+        with test.subTest(module=module, line=item["line"]):
+            mode = "compile-only" if module in ONLY_COMPILED and item["mode"] == "compile-only" else "run"
+            test.assertEqual((item["mode"], item["message"]), (mode, ""))
+            compiled |= {module} if mode == "compile-only" else set()
+    test.assertEqual({each for each in ONLY_COMPILED if each.partition("/")[0] in modules} - compiled, set(), "ONLY_COMPILED names these for nothing")
+
+
 def run_samples(paths: Iterable[str | Path], deps: Iterable[tuple[str, str | Path]] = (), language: str | Path = "") -> list[dict]:
     """What came of each sample in `paths`. `deps` are the packages that the samples can use."""
     named = [f"--dep={name}={folder}" for name, folder in deps]

@@ -1,0 +1,29 @@
+//! Effects and effect rules that a program declares. The rules are in one package, and the program that uses them in another.
+
+import Neighbor.Rules;
+
+void report() {
+	sendPacket();
+}
+
+void run(@audioSafe Function<void()> callback) {
+	callback();
+}
+
+void closures() {
+	run(() => report()); // error E0136: closure in 'closures' forbids 'network', reached 'network' via closures > report
+}
+
+void aFunctionTypeHasARule2() {}
+
+@audioSafe void mix() {
+	report(); // error E0136: 'mix' forbids 'network', reached 'network' via mix > report
+}
+
+void aRuleIsCheckedThroughEveryCall2() {}
+
+annotation @calm;
+
+annotation @calm; // 13: error E0111: '@calm' is already declared in LanguageErrors.AppEffects.AFunctionTypeHasARule2
+
+void anAnnotationIsDeclaredOnce() {}

@@ -3,23 +3,23 @@
 //! A program asks `GPUDevice.features` before it relies on one of these. The device refuses what it lacks with an
 //! `InvalidArgumentError` when the pipeline, the texture or the command buffer is checked, before a driver sees it.
 
-/// What a device can do beyond what every device can.
+/// What a device can do beyond what every device can. The values here are what every GPU can do that btrc draws with.
 public struct GPUFeatures {
-	/// Render passes, render pipelines and swapchains. A device without them only computes.
+	/// Render passes, render pipelines and swapchains. A device without them only computes: that's `CUDABackend`.
 	public bool graphics = true;
-	/// A sampler whose `magFilter` is another one than its `minFilter`.
+	/// A sampler whose `magFilter` is another one than its `minFilter`. Every device that draws has this and the next one.
 	public bool magFilter = true;
 	/// A sampler with a `compareOp`.
 	public bool comparisonSamplers = true;
 	/// A sampler with `GPUAddressMode.ClampToBorder`. Apple has it from the A14 and M1 on.
-	public bool borderColors = true;
+	public bool borderColors = false;
 	/// `setStencilReference` with another value for the back than for the front.
-	public bool stencilReferencePerFace = true;
+	public bool stencilReferencePerFace = false;
 	/// A `D2Array` texture with several samples. A device without it draws each layer from a `D2` texture with several samples.
 	/// Apple's table names only the drawing to such a texture, from the A14 and M1 on, and Metal devices follow that.
-	public bool multisampledArrays = true;
+	public bool multisampledArrays = false;
 	/// One that a shader samples.
-	public bool sampledMultisampledArrays = true;
+	public bool sampledMultisampledArrays = false;
 	/// Values for a shader's `@specialize` constants when the pipeline is made.
 	public bool specializationConstants = true;
 	/// A limit for the depth bias, other than 0.
@@ -27,14 +27,17 @@ public struct GPUFeatures {
 	/// Color targets of one pipeline that blend differently, or write other channels.
 	public bool independentBlend = true;
 	/// A vertex shader that writes to a storage buffer or a storage texture.
-	public bool vertexStorageWrites = true;
+	public bool vertexStorageWrites = false;
 	/// A pixel shader that writes to a storage buffer or a storage texture.
 	public bool pixelStorageWrites = true;
 	/// `f32` in a shader that keeps NaN, infinities and the sign of 0. A device without it refuses the shaders that btrc
 	/// compiles, because it would compute other numbers than the program does.
 	public bool preservesNaN = true;
 	/// How many instances can share one element of a vertex buffer: the largest `stepRate`.
-	public i32 maxStepRate = 0x7FFFFFFF;
+	public i32 maxStepRate = 1;
 
-	@inline @noThrow GPUFeatures() {}
+	/// All of them, which the software device can do.
+	@noThrow static GPUFeatures all() {
+		return GPUFeatures(borderColors = true, stencilReferencePerFace = true, multisampledArrays = true, sampledMultisampledArrays = true, vertexStorageWrites = true, maxStepRate = I32_MAX);
+	}
 }
