@@ -44,7 +44,7 @@ class WebQueue extends WebContextUser {
 	private const PageClass samples;
 	/// What the queue gets: a number and then the samples of one or more blocks.
 	private MemoryRange<f32> message;
-	private const OnPageEvent asked;
+	private const WebEvents asked;
 	private AudioWorkletNode? node = null;
 	private MessagePort? port = null;
 	private MediaStreamAudioSourceNode? source = null;
@@ -53,7 +53,7 @@ class WebQueue extends WebContextUser {
 	/// Who makes the sound. The queue plays what it has when nobody does, and then rests.
 	private const WebLink link;
 
-	WebQueue(WebContext context, DeviceFormat format, WebLink link, bool isPatient, WebPatience patience, WebMicrophone? microphone) {
+	WebQueue(WebContext context, DeviceFormat format, WebLink link, bool isPatient, WebPatience patience, WebMicrophone? microphone, WebListeners listeners) {
 		self.context = context;
 		self.format = format;
 		self.link = link;
@@ -63,12 +63,10 @@ class WebQueue extends WebContextUser {
 		self.samples = Reflect_get(Page_globalThis(), "Float32Array");
 		i64 longest = i64(LONGEST_QUEUE_SECONDS * format.sampleRate) + format.maxFrames;
 		self.message = MemoryRange.allocate<f32>(1 + longest * Math.max(format.outputChannels, 1));
-		self.asked = OnPageEvent((event) => {
-			try {
-				if (event != null) {
-					@weak(self)?.answer(PageNews_data(event).toBytes());
-				}
-			} catch (IError ignored) {}
+		self.asked = WebEvents(listeners, (event) => {
+			if (event != null) {
+				@weak(self)?.answer(PageNews_data(event).toBytes());
+			}
 		});
 		context.whenReady(self);
 	}
@@ -93,7 +91,7 @@ class WebQueue extends WebContextUser {
 		MessagePort port = AudioWorkletNode_port(node);
 		self.node = node;
 		self.port = port;
-		hearPort(self.asked, port, "message", false);
+		hearPort(self.asked.callback, port, "message", false);
 		MessagePort_start(port);
 		// A browser calls only what leads to a speaker. The output of a stream that only records is silent.
 		AudioWorkletNode_connect(node, AudioContext_destination(self.context.context));
@@ -200,7 +198,6 @@ class WebQueue extends WebContextUser {
 	}
 
 	@send ~WebQueue() {
-		self.asked.close();
 		try {
 			MessagePort? port = self.port;
 			if (port != null) {

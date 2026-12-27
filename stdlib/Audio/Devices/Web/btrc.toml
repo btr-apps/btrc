@@ -25,9 +25,11 @@ symbols = [
 	"UserActivation.hasBeenActive",
 ]
 
+# The browser calls these two on the page's thread, which is another one than most of the program's. So their closures get no object of the
+# sound's, but only the number of one: see `WebListeners`.
 [[native.bindings.callbacks]]
 name = "OnPageEvent"
-thread = "caller"
+thread = "worker"
 mode = "c"
 params = [{ name = "event", role = "handle", handle = "PageNews", c-type = "unsigned long" }, { name = "context", role = "context", c-type = "void *" }]
 calls = [
@@ -59,7 +61,7 @@ calls = [
 # What comes of a promise.
 [[native.bindings.callbacks]]
 name = "OnPageResult"
-thread = "caller"
+thread = "worker"
 mode = "c"
 params = [{ name = "value", role = "handle", handle = "Result", c-type = "unsigned long" }, { name = "context", role = "context", c-type = "void *" }]
 calls = [

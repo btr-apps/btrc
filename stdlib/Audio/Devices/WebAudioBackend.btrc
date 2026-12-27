@@ -28,7 +28,8 @@ class WebAudioBackend implements IAudioDeviceBackend, IAudioSystemEvents, IMicro
 		WebAccess access = WebAccess();
 		self.news = news;
 		self.access = access;
-		self.sound = ThreadBound<WebSound>(PageThread(), () => WebSound(news, access));
+		BoundPlace<WebSound> place = BoundPlace<WebSound>();
+		self.sound = ThreadBound<WebSound>(PageThread(), () => WebSound(news, access, place), place);
 	}
 
 	public string name { get => "Web Audio"; }

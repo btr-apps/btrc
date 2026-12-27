@@ -1,17 +1,56 @@
 //! ThreadBound: a value that one thread uses alone, for a program whose other threads have work for it.
 
-import Library.Core.Concurrency.{Mutex, Task, Thread};
+import Library.Core.Concurrency.{Atomic, Mutex, Task, Thread};
 import Library.Core.{Error, IError, SourceLocation};
 import Library.Core.Memory.Storage;
 
-/// The place of the value. Only the value's thread calls these functions, for one work after the other, so the mutex is always free.
-class BoundPlace<T> {
+/// Where a `ThreadBound` keeps its value. The value's thread calls all of this, for one work after the other, so the mutex is free but for
+/// what a work itself calls.
+///
+/// A value can have this too, for the callbacks that a system calls later on the value's thread. Such a callback must not have the value
+/// itself, since for all the compiler knows another thread could have it by then:
+///
+/// ```btrc
+/// import Library.Core.Concurrency.{Mutex, Thread, ThreadBound};
+///
+/// /// A thread that does each work at once.
+/// class Here implements IWorkThread {
+/// 	public Here() {}
+///
+/// 	@send public bool give(IThreadWork work) {
+/// 		work.run();
+/// 		return true;
+/// 	}
+/// }
+///
+/// void main() {
+/// 	BoundPlace<Vector<i64>> place = BoundPlace<Vector<i64>>();
+/// 	ThreadBound<Vector<i64>> numbers = ThreadBound<Vector<i64>>(Here(), () => [1, 2], place);
+/// 	@send Function<void()> callback = () => {
+/// 		MutexGuard<Vector<i64>>? guard = place.tryLock();
+/// 		if (guard != null) {
+/// 			guard.value.push(3);
+/// 		}
+/// 	};
+/// 	callback();
+/// 	Console.print(numbers.ask<i64>((guard) => guard.value.length)); // => 3
+/// }
+/// ```
+public class BoundPlace<T> {
 	private Mutex<T>? value = null;
 	private IError? error = null;
+	/// The value's thread, once there is a value.
+	private const Atomic<u64> owner = Atomic<u64>(0);
 
-	BoundPlace() {}
+	public BoundPlace() {}
+
+	/// The value, or null while a work has it, before it's made, after its end, and on every other thread.
+	@send public MutexGuard<T>? tryLock() {
+		return self.owner.get() == Thread.current() ? self.value?.tryLock() : null;
+	}
 
 	@send void fill(@send Function<T()> make) {
+		self.owner.set(Thread.current());
 		try {
 			self.value = Mutex<T>(make());
 		} catch (IError thrown) {
@@ -128,9 +167,8 @@ public class ThreadBound<T> {
 	private const IWorkThread thread;
 	private const BoundPlace<T> place;
 
-	/// Has `make` called on `thread`. If that fails, every work fails with its error.
-	public ThreadBound(IWorkThread thread, @send Function<T()> make) {
-		BoundPlace<T> place = BoundPlace<T>();
+	/// Has `make` called on `thread`. If that fails, every work fails with its error. A `place` is only needed by a value with callbacks.
+	public ThreadBound(IWorkThread thread, @send Function<T()> make, BoundPlace<T> place = BoundPlace<T>()) {
 		self.thread = thread;
 		self.place = place;
 		if (!thread.give(BoundStart<T>(place, make))) {

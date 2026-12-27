@@ -94,6 +94,25 @@ class ThreadBoundTests(Programs):
             thread.join();
             show(() => numbers.ask<i64>((guard) => guard.value.all.length));""", before=WORKER)
 
+    def test_a_callback_finds_the_value_in_its_place_and_only_on_its_thread(self):
+        self.prints(["false", "true", "false", "false 3", "false"], """
+            Atomic<bool> hasEnded = Atomic<bool>(false);
+            BoundPlace<Numbers> place = BoundPlace<Numbers>();
+            @send Function<bool()> callback = () => {
+                MutexGuard<Numbers>? guard = place.tryLock();
+                if (guard == null) { return false; }
+                guard.value.all.push(1);
+                return true;
+            };
+            Console.print(callback());
+            {
+                ThreadBound<Numbers> numbers = ThreadBound<Numbers>(Here(), () => { Numbers made = Numbers(hasEnded); made.all.push(2); return made; }, place);
+                Console.print(callback());
+                Console.print(spawn(() => callback()).join());
+                Console.print(numbers.ask<string>((guard) => { bool inside = callback(); guard.value.all.push(3); return f"{inside} {guard.value.all.length}"; }));
+            }
+            Console.print(callback());""", before=WORKER)
+
     def test_the_thread_sanitizer_finds_nothing(self):
         workspace = self.workspace("Gallery")
         with thread_sanitizer(self, workspace.root):

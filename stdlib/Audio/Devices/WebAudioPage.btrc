@@ -2,40 +2,149 @@
 //!
 //! Everything here runs on the page's thread, one after the other. A program with threads keeps it there with a `ThreadBound`.
 
-import Library.Audio.Devices.AudioSystemEvents;
+import Library.Audio.Devices.{AudioSystemEvents, WebSound};
 import Library.Audio.Devices.Web.RawWebAudio;
+import Library.Core.Concurrency.{Mutex, ThreadBound};
 
-/// A promise of the browser, for whoever keeps this. It keeps nothing itself, so what comes after it has ended is lost.
+/// Who listens to the browser. The browser gets only a number for each one, and comes back through the place of the page's sound, as every
+/// other work with that does.
+class WebListeners {
+	private const BoundPlace<WebSound> sound;
+	private Vector<WebListener> all = [];
+	/// The number of the one that is added next.
+	i64 next { get; private set; } = 1;
+
+	WebListeners(BoundPlace<WebSound> sound) {
+		self.sound = sound;
+	}
+
+	/// Adds one, which stays for as long as somebody else has it.
+	void add(WebEvents? events, WebAnswer? answer) {
+		self.all.removeWhere((each) => each.isGone);
+		self.all.push(WebListener(self.next, events, answer));
+		self.next += 1;
+	}
+
+	private WebListener? find(i64 number) {
+		for each in self.all {
+			if (each.number == number) {
+				return each;
+			}
+		}
+		return null;
+	}
+
+	void hearEvent(i64 number, PageNews? event) {
+		WebEvents? events = self.find(number)?.eventsNow();
+		if (events != null) {
+			events.hear(event);
+		}
+	}
+
+	void hearResult(i64 number, Result? value, bool isError) {
+		WebAnswer? answer = self.find(number)?.answerNow();
+		if (answer != null) {
+			answer.hear(value, isError);
+		}
+	}
+
+	/// What the browser calls for an event.
+	OnPageEvent eventsFor(i64 number) {
+		BoundPlace<WebSound> place = self.sound;
+		return OnPageEvent((event) => {
+			try {
+				MutexGuard<WebSound>? sound = place.tryLock();
+				if (sound != null) {
+					sound.value.listeners.hearEvent(number, event);
+				}
+			} catch (IError ignored) {}
+		});
+	}
+
+	/// What the browser calls with what a promise has brought, or with why it has brought nothing.
+	OnPageResult resultsFor(i64 number, bool isError) {
+		BoundPlace<WebSound> place = self.sound;
+		return OnPageResult((value) => {
+			try {
+				MutexGuard<WebSound>? sound = place.tryLock();
+				if (sound != null) {
+					sound.value.listeners.hearResult(number, value, isError);
+				}
+			} catch (IError ignored) {}
+		});
+	}
+}
+
+/// One of them, as long as somebody else has it.
+class WebListener {
+	const i64 number;
+	@weak private WebEvents? events;
+	@weak private WebAnswer? answer;
+
+	WebListener(i64 number, WebEvents? events, WebAnswer? answer) {
+		self.number = number;
+		self.events = events;
+		self.answer = answer;
+	}
+
+	bool isGone { get => self.events == null && self.answer == null; }
+
+	WebEvents? eventsNow() {
+		return self.events;
+	}
+
+	WebAnswer? answerNow() {
+		return self.answer;
+	}
+}
+
+/// Events of the browser, for whoever keeps this. It keeps nothing itself, so what comes after it has ended is lost.
+class WebEvents {
+	const OnPageEvent callback;
+	private const Function<void(PageNews?)> take;
+
+	WebEvents(WebListeners listeners, Function<void(PageNews?)> take) {
+		self.take = take;
+		self.callback = listeners.eventsFor(listeners.next);
+		listeners.add(self, null);
+	}
+
+	void hear(PageNews? event) {
+		self.take(event);
+	}
+
+	~WebEvents() {
+		self.callback.close();
+	}
+}
+
+/// A promise of the browser, for whoever keeps this, in the same way.
 class WebAnswer {
 	private const OnPageResult failed;
 	private const OnPageResult done;
+	private const Function<void(Result?, string)> take;
 	private string error = "";
 	/// Whether the promise has brought something.
 	bool isOver { get; private set; } = false;
 
 	/// Gives `take` the result, or null and the name of the error, such as "NotAllowedError".
-	WebAnswer(Promised promised, Function<void(Result?, string)> take) {
-		self.failed = OnPageResult((reason) => {
-			try {
-				string? name = reason == null ? null : Result_name(reason);
-				@weak(self)?.fail(name || "Error");
-			} catch (IError ignored) {}
-		});
-		// This one is called in any case, since the first gives nothing on.
-		self.done = OnPageResult((value) => {
-			try {
-				WebAnswer? live = @weak(self);
-				if (live != null) {
-					live.isOver = true;
-					take(live.error == "" ? value : null, live.error);
-				}
-			} catch (IError ignored) {}
-		});
+	WebAnswer(WebListeners listeners, Promised promised, Function<void(Result?, string)> take) {
+		self.take = take;
+		self.failed = listeners.resultsFor(listeners.next, true);
+		self.done = listeners.resultsFor(listeners.next, false);
+		listeners.add(null, self);
 		hearResult(self.done, hearError(self.failed, promised));
 	}
 
-	private void fail(string name) {
-		self.error = name;
+	/// The browser calls for an error first, and then in any case for the end, with nothing if there was one.
+	void hear(Result? value, bool isError) {
+		if (isError) {
+			string? name = value == null ? null : Result_name(value);
+			self.error = name || "Error";
+			return;
+		}
+		self.isOver = true;
+		self.take(self.error == "" ? value : null, self.error);
 	}
 
 	~WebAnswer() {
@@ -54,12 +163,14 @@ interface IWebSound {
 /// while an iPhone has a call, all sound waits.
 class WebPermit {
 	private const AudioSystemNews news;
+	private const WebListeners listeners;
 	@weak private IWebSound? sound = null;
-	private OnPageEvent? pressed = null;
+	private WebEvents? pressed = null;
 	bool isWaiting { get; private set; } = false;
 
-	WebPermit(AudioSystemNews news) {
+	WebPermit(AudioSystemNews news, WebListeners listeners) {
 		self.news = news;
+		self.listeners = listeners;
 	}
 
 	/// Asks for `sound` again after a press, as long as somebody else has it.
@@ -80,14 +191,12 @@ class WebPermit {
 		}
 		self.isWaiting = true;
 		if (self.pressed == null) {
-			OnPageEvent pressed = OnPageEvent((_event) => {
-				try {
-					@weak(self)?.askAgain();
-				} catch (IError ignored) {}
+			WebEvents pressed = WebEvents(self.listeners, (_event) => {
+				@weak(self)?.askAgain();
 			});
 			self.pressed = pressed;
 			for type in ["pointerup", "touchend", "keydown"] {
-				hearPage(pressed, Page_globalThis(), type, true);
+				hearPage(pressed.callback, Page_globalThis(), type, true);
 			}
 		}
 		self.news.tell(AudioSystemEvent.Interrupted);
