@@ -241,6 +241,19 @@ struct NodePeer {
 		return true;
 	}
 
+	/// Shows the image or drawing of this view without implicit Core Animation transitions.
+	void showPicture(ViewTree tree, Handle<View> handle, Size size, f64 scale) {
+		CATransaction_begin();
+		CATransaction_setDisableActions(true);
+		try {
+			self.picture?.show(tree.imageOf(handle), tree.imageFitOf(handle));
+			self.canvas?.show(tree.drawingOf(handle), scale);
+			self.placeLayers(size, scale);
+		} finally {
+			CATransaction_commit();
+		}
+	}
+
 	/// Gives the canvas and the picture of this view its size and the scale of the display.
 	void placeLayers(Size size, f64 scale) {
 		if (self.picture != null) {
@@ -342,6 +355,25 @@ void syncSwitch(ControlHost host, Handle<View> handle, UIView view) {
 		});
 	}
 	host.dispatchToggle(handle);
+}
+
+void selectSegment(ControlHost host, Handle<View> handle, UIView view) {
+	i64 selected = UISegmentedControl_selectedSegmentIndex(view);
+	if (selected >= 0) {
+		host.dispatchSelect(handle, selected);
+	}
+}
+
+void chooseMenuOption(ControlHost host, Handle<View> handle, UIMenuElement entry) {
+	i64? number = textOf(UIAction_identifier(entry)).parseI64();
+	if (number != null) {
+		host.dispatchSelect(handle, number);
+	}
+}
+
+string? accessibilityLabelOf(UIView? view) {
+	NSString? spoken = view != null ? UIView_accessibilityLabel(view) : null;
+	return spoken != null ? textOf(spoken) : null;
 }
 
 /// Lets UIKit call `calls` for what a person does with a control of this `kind`.

@@ -14,8 +14,9 @@ import Library.UI.UIKit.RawUIKit;
 
 /// `UIViewLayoutRegionAdaptivityAxisVertical`: what the system has in a corner of the window makes room above the content.
 const u64 BELOW_CORNERS = 2;
-/// `UIUserInterfaceActiveAppearanceInactive`.
+/// `UIUserInterfaceActiveAppearanceInactive` and `UISceneActivationStateForegroundActive`.
 const i64 LOOKS_INACTIVE = 0;
+const i64 SCENE_ACTIVE = 0;
 
 /// Calls `changed` from UIKit, which can't take an error.
 @noThrow void quietly(@ui Function<void()> changed) {
@@ -192,7 +193,12 @@ class UIKitWindow {
 	bool isWaiting { get => self.isLeft || self.scene == null; }
 
 	/// Whether the keys of a keyboard go to this window, of all that are on the display.
-	bool isActive { get => !self.isWaiting && UITraitCollection_activeAppearance(UIView_traitCollection(self.root)) != LOOKS_INACTIVE; }
+	bool isActive {
+		get {
+			UIWindowScene? scene = self.scene;
+			return !self.isLeft && scene != null && UIScene_activationState(scene) == SCENE_ACTIVE && UITraitCollection_activeAppearance(self.traits) != LOOKS_INACTIVE;
+		}
+	}
 
 	/// Takes note that the system has taken the scene away, from an app in the background or because a person has closed it.
 	void leaveScene() {
@@ -288,7 +294,18 @@ class UIKitWindow {
 	/// The controller has the new ones when it tells of a change, and the views in it get them later.
 	UITraitCollection traits { get => UIViewController_traitCollection(self.host); }
 
-	bool isDark { get => UITraitCollection_userInterfaceStyle(self.traits) == STYLE_DARK; }
+	/// The traits of the window itself, updated synchronously after `setTheme` so colors resolve in the new appearance at once.
+	UITraitCollection colorTraits { get => UIView_traitCollection(self.win); }
+
+	/// Whether the person has turned on more contrast in the system, regardless of any mode the app itself has asked for.
+	bool personWantsMoreContrast {
+		get {
+			UIWindowScene? scene = self.scene;
+			return modeOf(scene != null ? UIWindowScene_traitCollection(scene) : self.traits) == ThemeMode.HighContrast;
+		}
+	}
+
+	bool isDark { get => UITraitCollection_userInterfaceStyle(self.colorTraits) == STYLE_DARK; }
 
 	/// Shows the window in `theme`, and follows the system from now on if that's what it has.
 	void setTheme(ThemeMode theme) {
@@ -298,6 +315,8 @@ class UIKitWindow {
 		UIWindowScene? scene = self.scene;
 		self.chosen = scene != null && theme == modeOf(UIWindowScene_traitCollection(scene)) ? null : theme;
 		UIView_setOverrideUserInterfaceStyle(self.win, self.chosen == null ? STYLE_OF_SYSTEM : theme == ThemeMode.Light ? STYLE_LIGHT : STYLE_DARK);
+		UIMutableTraits_setAccessibilityContrast(UIView_traitOverrides(self.win), self.chosen == null ? CONTRAST_UNSPECIFIED : theme == ThemeMode.HighContrast ? CONTRAST_HIGH : CONTRAST_NORMAL);
+		UIView_updateTraitsIfNeeded(self.win);
 	}
 
 	/// Paints the ground, and gives the controls in the window the accent of the app, or the system's.
@@ -333,7 +352,7 @@ class UIKitWindow {
 	}
 
 	/// Goes on with closing the window once it has come to the front.
-	private void closeInFront() {
+	void closeInFront() {
 		if (self.closesInFront && self.isActive) {
 			self.askToClose();
 		}

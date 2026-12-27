@@ -35,7 +35,7 @@ struct AppKitPlace {
 	}
 }
 
-class AppKitApplication implements IUIApplication {
+public class AppKitApplication implements IUIApplication {
 	private Vector<AppKitPlace> places = [];
 	private Function<void()>? another = null;
 	private Function<void()>? end = null;
@@ -50,6 +50,8 @@ class AppKitApplication implements IUIApplication {
 	/// How many windows the app has asked for, which the loop opens next.
 	private i64 wanted = 0;
 	public IUIServices services { get; private set; } = AppKitServices();
+
+	public AppKitApplication() {}
 
 	public bool isApple { get => true; }
 	public bool hasManyWindows { get => true; }

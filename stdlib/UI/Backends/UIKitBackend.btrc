@@ -63,6 +63,9 @@ public class UIKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 	private f64? scaleOverride = null;
 	/// Whether a scroll view gets its place from here now.
 	private bool isMovingContent = false;
+	/// Whether `updateProps` is running, so UIKit callbacks wait for the next frame instead of re-entering reconcile.
+	private bool isUpdating = false;
+	private bool needsWindow = false;
 	private i64 batches = 0;
 	public bool isClosed { get; private set; } = false;
 
@@ -71,7 +74,7 @@ public class UIKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		ThemeMode theme = window.theme;
 		self.window = window;
 		self.themeMode = theme;
-		InkColors inks = InkColors(theme, window.traits);
+		InkColors inks = InkColors(theme, window.colorTraits);
 		self.inks = inks;
 		UIKitTextMeasurer measurer = UIKitTextMeasurer();
 		self.measurer = measurer;
@@ -109,8 +112,8 @@ public class UIKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 
 	public FormLook formLook { get => self.forms.look; }
 	public ViewLook viewLook { get => self.forms.viewLook(self.window.isDark); }
-	/// The traits say which contrast the person has chosen, whichever mode the app has asked for.
-	public Person person { get => Person(moreContrast = modeOf(self.window.traits) == ThemeMode.HighContrast, lessMotion = UIAccessibilityIsReduceMotionEnabled(), direction = systemDirection(), textSize = self.measurer.textScale); }
+	/// The scene's traits say which contrast the person has chosen, whichever mode the app has asked for.
+	public Person person { get => Person(moreContrast = self.window.personWantsMoreContrast, lessMotion = UIAccessibilityIsReduceMotionEnabled(), direction = systemDirection(), textSize = self.measurer.textScale); }
 
 	private void ensureOpen() {
 		if (self.isClosed) {
@@ -160,7 +163,7 @@ public class UIKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		UISession? session = self.live;
 		self.isFrameWanted = false;
 		if (session != null) {
-			if (self.window.ownRoom != self.ownRoom) {
+			if (self.needsWindow || self.window.ownRoom != self.ownRoom) {
 				self.followWindow();
 			}
 			self.restSliders(session);
@@ -184,7 +187,7 @@ public class UIKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 	}
 
 	/// Tells the session when the system gives the window the keys, and when it takes them away.
-	private void followKeys() {
+	void followKeys() {
 		bool isActive = self.window.isActive;
 		if (isActive != self.isActive) {
 			self.isActive = isActive;
@@ -199,6 +202,12 @@ public class UIKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		if (session == null || size.isEmpty) {
 			return;
 		}
+		if (self.isUpdating) {
+			self.needsWindow = true;
+			self.askForFrame();
+			return;
+		}
+		self.needsWindow = false;
 		var (rate, scale) = self.window.display;
 		if (rate != null) {
 			self.frames?.setRate(rate);
@@ -249,14 +258,12 @@ public class UIKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		self.paintOwn();
 	}
 
-	/// Draws again what isn't a view of UIKit, and what has the theme's colors. The system's colors in a view follow the window.
+	/// Draws again what isn't a view of UIKit, and what depends on the window's mode or theme.
 	private void showColors() {
-		self.inks.setMode(self.themeMode, self.window.traits);
+		self.inks.setMode(self.themeMode, self.window.colorTraits);
 		self.redrawCanvases();
 		self.keys.show(self.live);
-		if (self.inks.isThemed) {
-			self.paintOwn();
-		}
+		self.paintOwn();
 	}
 
 	/// Paints all that the app gives no color.
@@ -522,6 +529,15 @@ public class UIKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		if (peer == null) {
 			return;
 		}
+		self.isUpdating = true;
+		try {
+			self.applyProps(tree, handle, peer, dirtyMask);
+		} finally {
+			self.isUpdating = false;
+		}
+	}
+
+	private void applyProps(ViewTree tree, Handle<View> handle, NodePeer peer, u64 dirtyMask) {
 		ButtonPlace place = isUsedControl(peer.kind) ? self.buttonPlaceOf(handle) : ButtonPlace.Alone;
 		showProps(tree, handle, peer.kind, peer.view, self.look, place, peer.calls.chosen, dirtyMask);
 		if (peer.kind == ControlKind.Window && (dirtyMask & PROP_BIT_TITLE) != 0) {
@@ -538,15 +554,7 @@ public class UIKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 			self.items.follow(self.places[handle].parent || Handle(), handle);
 		}
 		if (peer.picture != null && (dirtyMask & PROP_BIT_IMAGE) != 0) {
-			CATransaction_begin();
-			CATransaction_setDisableActions(true);
-			try {
-				peer.picture?.show(tree.imageOf(handle), tree.imageFitOf(handle));
-				peer.canvas?.show(tree.drawingOf(handle), self.scale);
-				peer.placeLayers(self.rectOf(handle).size || Size(), self.scale);
-			} finally {
-				CATransaction_commit();
-			}
+			peer.showPicture(tree, handle, self.rectOf(handle).size || Size(), self.scale);
 		}
 		if ((dirtyMask & PROP_BIT_LAYOUT) != 0) {
 			showLeaving(tree.isLeaving(handle), peer.kind, peer.view);
@@ -888,10 +896,7 @@ public class UIKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 					}
 					self.askForFrame();
 				case ControlKind.SegmentedControl:
-					i64 selected = UISegmentedControl_selectedSegmentIndex(view);
-					if (selected >= 0) {
-						host.dispatchSelect(handle, selected);
-					}
+					selectSegment(host, handle, view);
 				default:
 					self.fields.takeText(host, handle, view);
 			}
@@ -903,16 +908,12 @@ public class UIKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 	/// Selects the option of the picker `handle` whose entry a person has tapped.
 	@noThrow private void choose(Handle<View> handle, UIMenuElement? entry) {
 		UISession? session = self.live;
-		if (session == null || entry == null || !session.host.tree.isValid(handle)) {
-			return;
-		}
-		try {
-			i64? number = textOf(UIAction_identifier(entry)).parseI64();
-			if (number != null) {
-				session.host.dispatchSelect(handle, number);
+		if (session != null && entry != null && session.host.tree.isValid(handle)) {
+			try {
+				chooseMenuOption(session.host, handle, entry);
+			} catch (IError error) {
+				session.report(error);
 			}
-		} catch (IError error) {
-			session.report(error);
 		}
 	}
 
@@ -956,9 +957,7 @@ public class UIKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 
 	/// What VoiceOver says for the view of `handle`, or null when it has nothing to say.
 	public string? nativeAccessibilityLabelOf(Handle<View> handle) {
-		UIView? view = self.viewOf(handle);
-		NSString? spoken = view != null ? UIView_accessibilityLabel(view) : null;
-		return spoken != null ? textOf(spoken) : null;
+		return accessibilityLabelOf(self.viewOf(handle));
 	}
 
 	@closes @noThrow public void close() {

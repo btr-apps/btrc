@@ -76,9 +76,10 @@ symbols = [
 	# The app, its scenes and its windows.
 	"UIApplicationMain", "UIApplication.sharedApplication", "UIApplication.keyWindow", "UIApplication.userInterfaceLayoutDirection",
 	"UISceneWillConnectNotification", "UISceneDidDisconnectNotification",
+	"UISceneDidActivateNotification", "UISceneWillDeactivateNotification",
 	"UIApplicationWillTerminateNotification", "UIApplication.supportsMultipleScenes",
 	"UIApplication.requestSceneSessionActivation:userActivity:options:errorHandler:", "UIContentSizeCategoryDidChangeNotification", "UIKeyboardWillChangeFrameNotification", "UIKeyboardFrameEndUserInfoKey",
-	"UIScene.setTitle:", "UIWindowScene.screen",
+	"UIScene.setTitle:", "UIScene.activationState", "UIWindowScene.screen",
 	"UIScreen.maximumFramesPerSecond", "UIScreen.nativeScale", "UIScreen.coordinateSpace",
 	"UIWindow.alloc", "UIWindow.new", "UIWindow.initWithWindowScene:", "UIWindow.setRootViewController:", "UIWindow.rootViewController",
 	"UIWindow.makeKeyAndVisible", "UICoordinateSpace.convertRect:fromCoordinateSpace:", "UIWindow.windowScene", "UIWindow.setWindowScene:",
@@ -102,7 +103,7 @@ symbols = [
 	"UIView.new", "UIView.setFrame:", "UIView.frame", "UIView.bounds", "UIView.addSubview:", "UIView.removeFromSuperview",
 	"UIView.inheritedAnimationDuration", "UIView.setHidden:", "UIView.isHidden", "UIView.bringSubviewToFront:", "UIView.setAlpha:", "UIView.layer", "UIView.setBackgroundColor:", "UIView.setClipsToBounds:",
 	"UIView.setUserInteractionEnabled:", "UIView.safeAreaInsets", "UIView.setOverrideUserInterfaceStyle:",
-	"UIView.overrideUserInterfaceStyle", "UIView.sizeThatFits:", "UIView.layoutIfNeeded", "UIView.setNeedsLayout", "UIView.setContentMode:",
+	"UIView.overrideUserInterfaceStyle", "UIView.traitOverrides", "UIView.updateTraitsIfNeeded", "UIMutableTraits.setAccessibilityContrast:", "UIView.sizeThatFits:", "UIView.layoutIfNeeded", "UIView.setNeedsLayout", "UIView.setContentMode:",
 	"UIView.setAutoresizingMask:", "UIView.addGestureRecognizer:", "UIView.superview", "UIView.convertRect:fromView:", "UIView.window",
 	"UIView.drawViewHierarchyInRect:afterScreenUpdates:", "UIGraphicsPushContext", "UIGraphicsPopContext", "UIView.isDescendantOfView:", "UIView.setTintColor:", "UIView.traitCollection", "UIView.intrinsicContentSize",
 	"UIView.setAccessibilityLabel:", "UIView.accessibilityLabel", "UIView.setAccessibilityValue:", "UIView.setIsAccessibilityElement:", "UIView.isAccessibilityElement",
@@ -154,7 +155,7 @@ symbols = [
 	"UIColor.colorWithRed:green:blue:alpha:", "UIColor.clearColor", "UIColor.systemBackgroundColor", "UIColor.labelColor",
 	"UIColor.systemOrangeColor", "UIColor.secondaryLabelColor", "UIColor.systemGroupedBackgroundColor", "UIColor.systemBlueColor", "UIColor.systemRedColor",
 	"UIColor.secondarySystemBackgroundColor", "UIColor.tertiarySystemBackgroundColor", "UIColor.secondarySystemGroupedBackgroundColor",
-	"UIColor.separatorColor", "UIColor.tintColor", "UIColor.whiteColor", "UIColor.systemGreenColor", "UIColor.systemGray4Color",
+	"UIColor.secondarySystemFillColor", "UIColor.separatorColor", "UIColor.tintColor", "UIColor.whiteColor", "UIColor.systemGreenColor", "UIColor.systemGray4Color",
 	"UIColor.resolvedColorWithTraitCollection:", "UIColor.getRed:green:blue:alpha:",
 	"UITraitCollection.traitCollectionWithUserInterfaceStyle:", "UITraitCollection.traitCollectionWithPreferredContentSizeCategory:",
 	"UITraitCollection.preferredContentSizeCategory", "UIContentSizeCategoryIsAccessibilityCategory", "UIContentSizeCategoryLarge",
@@ -254,6 +255,7 @@ UITouch = { types = ["UITouch"] }
 UIPress = { types = ["UIPress"] }
 UIWindowScene = { types = ["UIWindowScene", "UIScene"] }
 UISceneSession = { types = ["UISceneSession"] }
+UITraitOverrides = { types = ["UITraitOverrides", "UIMutableTraits"] }
 UIViewLayoutRegion = { types = ["UIViewLayoutRegion"] }
 UISheetPresentationControllerDetent = { types = ["UISheetPresentationControllerDetent"] }
 CADisplayLink = { types = ["CADisplayLink"] }
@@ -365,6 +367,7 @@ CTLineGetTypographicBounds = { parameters = { ascent = "out", descent = "out", l
 "UIViewController.dismissViewControllerAnimated:completion:" = { parameters = { completion = "callback_fn:UIKitDone" } }
 # Null gives the color of the system again, as its header says with `null_resettable`.
 "UIView.setTintColor:" = { parameters = { tintColor = "nullable_handle:UIColor" } }
+"UIView.traitOverrides" = { result = "handle:UITraitOverrides" }
 "UIPresentationController.setDelegate:" = { parameters = { delegate = "nullable_handle:UIKitSheetEvents" } }
 "UIView.setAccessibilityElementsBlock:" = { parameters = { accessibilityElementsBlock = "callback_fn:UIKitElementsAsked" } }
 "UIView.setAccessibilityValueBlock:" = { parameters = { accessibilityValueBlock = "callback_fn:UIKitValueAsked" } }
@@ -395,6 +398,9 @@ methods = [
 		{ name = "note", c-type = "id", role = "handle", handle = "NSNotification" },
 	] },
 	{ name = "onLost", selector = "onLost:", c-result = "void", result = "void", encoding = "v@:@", params = [
+		{ name = "note", c-type = "id", role = "handle", handle = "NSNotification" },
+	] },
+	{ name = "onSceneActive", selector = "onSceneActive:", c-result = "void", result = "void", encoding = "v@:@", params = [
 		{ name = "note", c-type = "id", role = "handle", handle = "NSNotification" },
 	] },
 	{ name = "onTextSize", selector = "onTextSize:", c-result = "void", result = "void", encoding = "v@:@", params = [

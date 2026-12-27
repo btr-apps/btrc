@@ -1,11 +1,13 @@
 //! Main: the look window with UIKit's controls.
 
-import Library.UI.Backends.UIKitApplication;
+import Library.Core.Concurrency.MainQueue;
+import Library.UI.Backends.PlatformApplication;
 import Library.UI.ThemeCatalog;
 import UIKitLook.Ending;
 import UILook.Look;
 
 void main() {
+	MainThread.startThreads();
 	LookWindow made = LookWindow();
 	// All of these are UIKit's own colors.
 	made.systems = [Ink.Accent, Ink.TextPrimary, Ink.TextSecondary, Ink.Danger, Ink.Warning, Ink.Success];
@@ -16,7 +18,9 @@ void main() {
 		}
 	};
 	made.over = () => {
-		exit(@weak(made)?.finish() == true ? 0 : 1);
+		@weak(made)?.finishInBackground((ok) => {
+			exit(ok ? 0 : 1);
+		});
 	};
 	UIKitApplication system = UIKitApplication();
 	system.run(() => made.open(system), null, () => {

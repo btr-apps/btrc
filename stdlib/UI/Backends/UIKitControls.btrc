@@ -154,9 +154,9 @@ CGSize sizeOfSwitch() {
 /// itself.
 Size sizeOfView(ControlKind kind, UIView view, bool isInRow) {
 	CGSize own = kind == ControlKind.Switch ? UIView_sizeThatFits(view, CGSize(0.0, 0.0)) : UIView_intrinsicContentSize(view);
-	// UIKit gives these a height that a person knows them by.
+	// UIKit gives these a height that a person knows them by. A slider's Liquid Glass thumb and shadow need the full finger height.
 	bool isLow = kind == ControlKind.ProgressIndicator || kind == ControlKind.LevelIndicator || kind == ControlKind.SegmentedControl;
-	f64 height = isInRow || isLow ? Math.max(1.0, own.height) : Math.max(FINGER, own.height);
+	f64 height = (isInRow && kind != ControlKind.Slider) || isLow ? Math.max(1.0, own.height) : Math.max(FINGER, own.height);
 	switch (kind) {
 		case ControlKind.Slider, ControlKind.ProgressIndicator, ControlKind.LevelIndicator:
 			return Size(LONG_CONTROL, height);
@@ -314,8 +314,9 @@ void showButton(ViewTree tree, Handle<View> handle, ControlKind kind, UIView vie
 	} else if (isInRow && isPicker) {
 		UIButtonConfiguration_setBaseForegroundColor(look, looks.inks.shown(Ink.TextSecondary));
 	} else if (fill == null && tree.isDestructive(handle)) {
-		// The role alone changes nothing outside of a menu.
-		UIButtonConfiguration_setBaseForegroundColor(look, looks.inks.shown(Ink.Danger));
+		// The role alone changes nothing outside of a menu, and systemRed drops below 3:1 on the gray pill.
+		UIColor danger = place == ButtonPlace.Alone ? uiColorOf(looks.inks.readable(looks.inks.colorOf(Ink.Danger), looks.inks.buttonGround)) : looks.inks.shown(Ink.Danger);
+		UIButtonConfiguration_setBaseForegroundColor(look, danger);
 	}
 	UIButton_setConfiguration(view, look);
 	UIControl_setContentHorizontalAlignment(view, !isInRow ? ALIGN_CENTER : isPicker ? ALIGN_TRAILING : ALIGN_LEADING);

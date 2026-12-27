@@ -8,8 +8,13 @@ import Library.UI.UIKit.RawUIKit;
 const i64 STYLE_OF_SYSTEM = 0;
 const i64 STYLE_LIGHT = 1;
 const i64 STYLE_DARK = 2;
+const i64 CONTRAST_UNSPECIFIED = -1;
+const i64 CONTRAST_NORMAL = 0;
 const i64 CONTRAST_HIGH = 1;
 const f64 RGBA_CHANNEL_MAX = 255.0;
+const f64 BUTTON_CONTRAST_AA = 4.8;
+const f64 BUTTON_CONTRAST_AAA = 7.3;
+const i32 READABLE_STEPS = 32;
 
 UIColor uiColorOf(Color color) {
 	return UIColor_colorWithRed_green_blue_alpha(f64(color.r) / RGBA_CHANNEL_MAX, f64(color.g) / RGBA_CHANNEL_MAX, f64(color.b) / RGBA_CHANNEL_MAX, f64(color.a) / RGBA_CHANNEL_MAX);
@@ -87,9 +92,9 @@ class InkColors {
 
 	bool isThemed { get => self.theme != null; }
 
-	/// The color that the app's theme has for `ink`, or null.
+	/// The color that the app's theme has for `ink`, or null. In high contrast the app's own colors are set aside.
 	Color? ownOf(Ink ink) {
-		return self.theme?.colorOf(ink, self.mode);
+		return self.mode == ThemeMode.HighContrast ? null : self.theme?.colorOf(ink, self.mode);
 	}
 
 	/// What a view gets that shows `ink`: the theme's color as it is now, or the system's, which follows the window by itself.
@@ -109,17 +114,43 @@ class InkColors {
 		return self.theme?.fontOf(usual) || usual;
 	}
 
+	private Color resolveSystem(UIColor system) {
+		UITraitCollection traits = self.mode == ThemeMode.HighContrast ? self.traits : UITraitCollection_traitCollectionWithUserInterfaceStyle(self.mode == ThemeMode.Light ? STYLE_LIGHT : STYLE_DARK);
+		var (_isKnown, red, green, blue, alpha) = UIColor_getRed_green_blue_alpha(UIColor_resolvedColorWithTraitCollection(system, traits));
+		return Color(channelOf(red), channelOf(green), channelOf(blue), channelOf(alpha));
+	}
+
 	Color colorOf(Ink ink) {
 		Color? own = self.ownOf(ink);
 		if (own != null) {
 			return own;
 		}
 		// The tint of a window is in its traits, and can still be the one that the app's theme had.
-		UIColor system = ink == Ink.Accent ? UIColor_systemBlueColor() : colorForInk(ink);
-		// The window gets the traits of another mode later than this.
-		UITraitCollection traits = self.mode == ThemeMode.HighContrast ? self.traits : UITraitCollection_traitCollectionWithUserInterfaceStyle(self.mode == ThemeMode.Light ? STYLE_LIGHT : STYLE_DARK);
-		var (_isKnown, red, green, blue, alpha) = UIColor_getRed_green_blue_alpha(UIColor_resolvedColorWithTraitCollection(system, traits));
-		return Color(channelOf(red), channelOf(green), channelOf(blue), channelOf(alpha));
+		return self.resolveSystem(ink == Ink.Accent ? UIColor_systemBlueColor() : colorForInk(ink));
+	}
+
+	/// What is behind the title of a standalone gray button: UIKit's secondary fill over the window's ground.
+	Color buttonGround {
+		get {
+			return self.resolveSystem(UIColor_secondarySystemFillColor()).over(self.colorOf(Ink.Canvas));
+		}
+	}
+
+	/// `color`, or the nearest color toward black or white that reaches readable contrast on `ground`.
+	Color readable(Color color, Color ground) {
+		f64 least = self.mode == ThemeMode.HighContrast ? BUTTON_CONTRAST_AAA : BUTTON_CONTRAST_AA;
+		Color shown = color.over(ground);
+		if (shown.contrast(ground) >= least) {
+			return color;
+		}
+		Color end = Color.black.contrast(ground) > Color.white.contrast(ground) ? Color.black : Color.white;
+		for (i32 step = 1; step <= READABLE_STEPS; step += 1) {
+			Color tried = end.withAlpha(u8(step * 255 / READABLE_STEPS)).over(shown);
+			if (tried.contrast(ground) >= least) {
+				return tried;
+			}
+		}
+		return end;
 	}
 
 	/// The color for Core Graphics. Each is made when it's first used.
