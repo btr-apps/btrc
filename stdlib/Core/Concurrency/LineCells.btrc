@@ -19,7 +19,7 @@ struct LineCells {
 	}
 
 	/// Storage for `count` cells of 0.
-	static Storage<AtomicCell<i64>> room(i64 count) {
+	@exclusive static Storage<AtomicCell<i64>> room(i64 count) {
 		return Storage.zeroed<AtomicCell<i64>>(LineCells.words(count));
 	}
 
