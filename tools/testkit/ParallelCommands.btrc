@@ -1,0 +1,35 @@
+//! ParallelCommands: runs batches of identical CLI commands concurrently against shared input.
+
+import Library.Core.Time.Clock;
+import Library.System.{Path, ShellWords};
+import Testkit.{Check, OwnedProcess};
+
+/// Launches concurrent child processes and verifies that every invocation exits 0.
+public class ParallelCommands {
+	/// Runs `count` invocations of `executable` with `arguments`, reading `inputFile`, at most `concurrency` at a time.
+	public static void run(string executable, Vector<string> arguments, string inputFile, string directory, i64 count, i64 concurrency = 4, Vector<string> environment = []) {
+		StringBuilder command = StringBuilder();
+		command.append(f"exec {ShellWords.quote(executable)}");
+		for argument in arguments {
+			command.append(f" {ShellWords.quote(argument)}");
+		}
+		command.append(f" <{ShellWords.quote(inputFile)}");
+		string cmd = command.toString();
+		for (i64 start = 0; start < count; start += concurrency) {
+			Vector<OwnedProcess> processes = [];
+			try {
+				for (i64 index = start; index < count && index < start + concurrency; index += 1) {
+					processes.push(OwnedProcess("sh", ["-c", cmd], Path.join(directory, f"parallel-{index}.log"), environment = environment));
+				}
+				i64 deadline = Clock.monotonicNanos() + 20000000000;
+				for process in processes {
+					Check.that(process.wait(deadline) == 0, "concurrent command succeeds");
+				}
+			} finally {
+				for process in processes {
+					process.close();
+				}
+			}
+		}
+	}
+}

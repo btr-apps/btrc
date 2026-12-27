@@ -1,0 +1,50 @@
+//! TestDirectory: scoped temporary fixture directory that cleans itself up on close or destruction.
+
+import Library.Core.Data.JSON;
+import Library.Core.IError;
+import Library.System.{Directory, File, Path};
+
+/// Private temporary directory for test fixtures and artifacts.
+public class TestDirectory {
+	private string root;
+	private bool closed = false;
+
+	/// Creates a new temporary directory whose name begins with `prefix`.
+	public TestDirectory(string prefix) {
+		self.root = Directory.makeTempDir(prefix);
+	}
+
+	~TestDirectory() {
+		try {
+			self.close();
+		} catch (IError ignored) {}
+	}
+
+	/// Resolves `relative` inside this temporary directory (or returns the root when empty).
+	public string path(string relative = "") {
+		return relative.isEmpty ? self.root : Path.join(self.root, relative);
+	}
+
+	/// Writes UTF-8 `text` to `relative`, creating any missing parent directories.
+	public void write(string relative, string text) {
+		string full = self.path(relative);
+		Directory.createAll(Path.parent(full));
+		File.writeText(full, text);
+	}
+
+	/// Serializes `value` as JSON and writes it to `relative`.
+	public void json(string relative, JSONValue value) {
+		self.write(relative, JSON.stringify(value));
+	}
+
+	/// Removes the temporary directory and everything inside it. Safe to call more than once.
+	public void close() {
+		if (self.closed) {
+			return;
+		}
+		self.closed = true;
+		if (File.exists(self.root)) {
+			Directory.removeAll(self.root);
+		}
+	}
+}

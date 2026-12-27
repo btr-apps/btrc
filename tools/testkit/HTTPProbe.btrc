@@ -1,0 +1,77 @@
+//! HTTPProbe: self-signed fixture HTTP probe backed by `curl` for NixOS service tests.
+
+import Library.Core.Data.JSON;
+import Library.System.{File, Process};
+import Testkit.{Check, TestDirectory};
+
+/// Captured HTTP response status, body, and case-insensitive response headers.
+public class HTTPObservation {
+	public const i32 status;
+	public const string body;
+	private Map<string, string> headers = {};
+
+	/// Builds an observation from status code, raw body text, and raw response header text.
+	public HTTPObservation(i32 status, string body, string headers) {
+		self.status = status;
+		self.body = body;
+		for line in headers.split("\n") {
+			i64 colon = line.indexOf(":", 0);
+			if (colon > 0) {
+				self.headers[line.slice(0, colon).trim().toLowerASCII()] = line.sliceFrom(colon + 1).trim();
+			}
+		}
+	}
+
+	/// Parses the response body as JSON.
+	public JSONValue json() {
+		return JSON.parse(self.body);
+	}
+
+	/// Returns the value of response header `name` (case-insensitive), or `""` when absent.
+	public string header(string name) {
+		return self.headers[name.toLowerASCII()] || "";
+	}
+}
+
+/// Sends HTTP/HTTPS fixture requests against local or VM test endpoints.
+public class HTTPProbe {
+	// These requests deliberately inspect self-signed fixture services.
+	// Certificate trust and pinning are tested by the installed login client.
+	public static HTTPObservation fixture(string url, JSONValue? payload = null, Vector<string> headers = [], string basic = "") {
+		TestDirectory directory = TestDirectory("http-observation");
+		try {
+			Vector<string> arguments = [
+				"--silent", "--show-error", "--insecure", "--max-time", "5", "--max-filesize", "1048576",
+				"--output", directory.path("body"), "--dump-header", directory.path("headers"),
+				"--write-out", "%{http_code}", "--url", url,
+			];
+			for header in headers {
+				arguments.push("--header");
+				arguments.push(header);
+			}
+			if (payload != null) {
+				directory.json("request", payload);
+				arguments.push("--header");
+				arguments.push("Content-Type: application/json");
+				arguments.push("--data-binary");
+				arguments.push(f"@{directory.path("request")}");
+			}
+			string config = "";
+			if (!basic.isEmpty) {
+				Check.that(!basic.contains("\n") && !basic.contains("\r"), "single-line Basic credentials");
+				string escaped = basic.replace("\\", "\\\\").replace("\"", "\\\"");
+				config = f"user = \"{escaped}\"\n";
+				arguments.push("--config");
+				arguments.push("-");
+			}
+			ProcessOutput result = Process.run("curl", arguments, stdinData = config.toBytes(), timeoutMs = 7000);
+			i64? parsed = result.isSuccess ? result.stdout.trim().parseI64() : null;
+			i32 status = parsed != null ? i32(parsed) : 0;
+			string body = File.exists(directory.path("body")) ? File.readText(directory.path("body")) : "";
+			string rawHeaders = File.exists(directory.path("headers")) ? File.readText(directory.path("headers")) : "";
+			return HTTPObservation(status, body, rawHeaders);
+		} finally {
+			directory.close();
+		}
+	}
+}

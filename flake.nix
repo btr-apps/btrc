@@ -39,9 +39,23 @@
       # What the tests read besides: the limits they enforce, and the rules whose paths they check.
       checked = lib.fileset.toSource {
         root = ./.;
-        fileset = lib.fileset.unions [ ./engine ./spec ./stdlib ./tests ./tools ./limits.toml ./AGENTS.md ];
+        fileset = lib.fileset.unions [ ./engine ./spec ./stdlib ./tests ./tools ./nix ./flake.nix ./limits.toml ./AGENTS.md ];
+      };
+      buildPackageWith = { pkgs, btrc-build ? self.packages.${pkgs.stdenv.hostPlatform.system}.btrc-build }:
+        import ./nix/lib/build-package.nix { inherit pkgs btrc-build; };
+      withTestkit = pkgs: import ./nix/lib/with-testkit.nix { inherit pkgs; };
+      buildPackage = pkgs: buildPackageWith { inherit pkgs; };
+      vmTest = pkgs: import ./nix/lib/vm-test.nix {
+        inherit pkgs;
+        buildPackage = buildPackage pkgs;
+        withTestkit = withTestkit pkgs;
       };
     in {
+      lib = {
+        testkit = ./tools/testkit;
+        inherit withTestkit buildPackage buildPackageWith vmTest;
+      };
+
       packages = each (pkgs: rec {
         # The engine with its bytecode compiled ahead, checked by hash rather than by the store's
         # fixed timestamps, so starting it never compiles Python. The tools in btrc are built here, from nothing
@@ -63,24 +77,50 @@
           done
           # What a check of the standard library finds, so that a program's first check does only its own work.
           PYTHONPATH=$out/engine/python python3 -B -S -c \
-            'import sys; from btrc import installed; sys.exit("\n".join(installed.make(*sys.argv[1:])))' \
+            'import sys; from btrc import installed; sys.exit("\n".join(installed.make(*sys.argv[1:])) or 0)' \
             $TMPDIR/store $out/built/store
         '';
-        # `btrcpy build <package>` and `btrcpy run <package>`, with the C compiler on its path. The
-        # wrapper is a small compiled program rather than a shell script, which would cost more to
-        # start than a build that changes nothing.
+        # `btrcpy build <package>` and `btrcpy run <package>`, with the C compiler appended to PATH
+        # so an ambient stdenv.cc wins inside Nix derivations while standalone runs still find cc.
         btrcpy = pkgs.runCommand "btrcpy" { nativeBuildInputs = [ pkgs.makeBinaryWrapper ]; } ''
           makeBinaryWrapper ${pkgs.python314}/bin/python3 $out/bin/btrcpy \
-            --prefix PATH : ${lib.makeBinPath [ (installedCC pkgs) ]} ${wrapSdkRoot pkgs} \
+            --suffix PATH : ${lib.makeBinPath [ (installedCC pkgs) ]} ${wrapSdkRoot pkgs} \
             --set PYTHONPATH ${engine}/engine/python \
             --add-flags "-B -S -m btrc"
         '';
         btrc-build = pkgs.runCommand "btrc-build" { nativeBuildInputs = [ pkgs.makeBinaryWrapper ]; } ''
           makeBinaryWrapper ${pkgs.python314}/bin/python3 $out/bin/btrc-build \
-            --prefix PATH : ${lib.makeBinPath [ (installedCC pkgs) ]} ${wrapSdkRoot pkgs} \
+            --suffix PATH : ${lib.makeBinPath [ (installedCC pkgs) ]} ${wrapSdkRoot pkgs} \
             --set PYTHONPATH ${engine}/engine/python \
             --add-flags "-B -S -m btrc.cli"
         '';
+        btrc-format = pkgs.runCommand "btrc-format" { nativeBuildInputs = [ pkgs.makeBinaryWrapper ]; } ''
+          makeBinaryWrapper ${btrc-build}/bin/btrc-build $out/bin/btrc-format \
+            --add-flags "fmt"
+        '';
+        btrc-lsp = pkgs.runCommand "btrc-lsp" { nativeBuildInputs = [ pkgs.makeBinaryWrapper ]; } ''
+          makeBinaryWrapper ${btrc-build}/bin/btrc-build $out/bin/btrc-lsp \
+            --add-flags "lsp"
+        '';
+        btrc-editor = pkgs.runCommand "btrc-editor" { nativeBuildInputs = [ pkgs.makeBinaryWrapper ]; } ''
+          makeBinaryWrapper ${engine}/built/btrc-editor $out/bin/btrc-editor \
+            --set-default BTRC_ENGINE '["${btrc-build}/bin/btrc-build"]'
+        '';
+        btrcdoc = pkgs.runCommand "btrcdoc" { nativeBuildInputs = [ pkgs.makeBinaryWrapper ]; } ''
+          makeBinaryWrapper ${btrc-build}/bin/btrc-build $out/bin/btrcdoc \
+            --add-flags "docs"
+        '';
+        btrc-test = pkgs.runCommand "btrc-test" { nativeBuildInputs = [ pkgs.makeBinaryWrapper ]; } ''
+          makeBinaryWrapper ${btrc-build}/bin/btrc-build $out/bin/btrc-test \
+            --add-flags "test"
+        '';
+        btrc-dev = pkgs.runCommand "btrc-dev" { nativeBuildInputs = [ pkgs.makeBinaryWrapper ]; } ''
+          makeBinaryWrapper ${btrc-build}/bin/btrc-build $out/bin/btrc-dev
+        '';
+        btrc = pkgs.symlinkJoin {
+          name = "btrc";
+          paths = [ btrcpy btrc-build btrc-format btrc-lsp btrc-editor btrcdoc btrc-test btrc-dev ];
+        };
         default = btrcpy;
       });
 

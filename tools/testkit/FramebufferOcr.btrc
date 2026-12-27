@@ -1,0 +1,116 @@
+//! FramebufferOcr: pure-BTRC PPM writer, dark/accent OCR preprocessing, and two-pass `tesseract` reader.
+//!
+//! Raw RGB captures work well for dark-on-light frames, while dark-mode native windows with saturated
+//! accent buttons defeat Tesseract's global Otsu binarization. When the raw pass misses the expected
+//! text, `FramebufferOcr` synthesizes a 2x upscaled inverted min-channel grayscale image
+//! (`255 - min(R, G, B)`) where light text on any dark or saturated surface becomes crisp dark ink.
+
+import Library.Image.{Color, Image, PixelFormat};
+import Library.System.{File, Process};
+import Testkit.Check;
+
+/// Two-pass framebuffer OCR helper supporting both light-mode and dark/accent UI.
+public class FramebufferOcr {
+	/// Saves `image` as a binary RGB PPM (`P6`) file at `path`.
+	public static void savePpm(Image image, string path) {
+		string header = f"P6\n{image.width} {image.height}\n255\n";
+		i64 rgbBytes = image.width * image.height * 3;
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(header.length + rgbBytes);
+		header.copyIntoRange(out, 0);
+		i64 dst = header.length;
+		if (image.format == PixelFormat.RGBA8) {
+			MemoryRange<u8> src = image.bytes;
+			i64 total = image.width * image.height * 4;
+			for (i64 i = 0; i < total; i += 4) {
+				out[dst] = src[i];
+				out[dst + 1] = src[i + 1];
+				out[dst + 2] = src[i + 2];
+				dst += 3;
+			}
+		} else {
+			for (i64 y = 0; y < image.height; y += 1) {
+				for (i64 x = 0; x < image.width; x += 1) {
+					Color px = image.colorAt(x, y);
+					out[dst] = px.r;
+					out[dst + 1] = px.g;
+					out[dst + 2] = px.b;
+					dst += 3;
+				}
+			}
+		}
+		File.writeBytes(path, out);
+	}
+
+	/// Builds a 2x upscaled `255 - min(R, G, B)` grayscale image for dark/accent OCR.
+	public static Image prepareDarkText(Image source) {
+		i64 w = source.width;
+		i64 h = source.height;
+		Image inverted = Image.allocate(w, h, PixelFormat.RGBA8);
+		MemoryRange<u8> dst = inverted.bytes;
+		if (source.format == PixelFormat.RGBA8) {
+			MemoryRange<u8> src = source.bytes;
+			i64 total = w * h * 4;
+			for (i64 i = 0; i < total; i += 4) {
+				u8 r = src[i];
+				u8 g = src[i + 1];
+				u8 b = src[i + 2];
+				u8 m = r < g ? r : g;
+				if (b < m) {
+					m = b;
+				}
+				u8 v = u8(255) - m;
+				dst[i] = v;
+				dst[i + 1] = v;
+				dst[i + 2] = v;
+				dst[i + 3] = 255;
+			}
+		} else {
+			for (i64 y = 0; y < h; y += 1) {
+				for (i64 x = 0; x < w; x += 1) {
+					Color px = source.colorAt(x, y);
+					u8 m = px.r < px.g ? px.r : px.g;
+					if (px.b < m) {
+						m = px.b;
+					}
+					u8 v = u8(255) - m;
+					inverted.setColorAt(x, y, Color(v, v, v, 255));
+				}
+			}
+		}
+		return inverted.resized(w * 2, h * 2);
+	}
+
+	/// Temporary PPM path used for the fallback inverted-min-channel OCR pass.
+	public static string darkPassPath(string path) {
+		return f"{path}.ocr-dark.ppm";
+	}
+
+	/// Runs `ocrBin` on the raw captured PPM at `path`, falling back to a 2x inverted-min-channel pass when `expected` is absent.
+	public static string readText(Image frame, string path, string expected, string ocrBin = "tesseract") {
+		string observed = Check.exited(Process.run(ocrBin, [path, "stdout"], timeoutMs = 10000), command = ocrBin).stdout;
+		if (observed.contains(expected)) {
+			return observed;
+		}
+		Image prepared = FramebufferOcr.prepareDarkText(frame);
+		string darkPath = FramebufferOcr.darkPassPath(path);
+		FramebufferOcr.savePpm(prepared, darkPath);
+		string darkObserved = "";
+		try {
+			darkObserved = Check.exited(Process.run(ocrBin, [darkPath, "stdout"], timeoutMs = 10000), command = ocrBin).stdout;
+		} finally {
+			if (File.exists(darkPath)) {
+				File.remove(darkPath);
+			}
+		}
+		if (darkObserved.contains(expected)) {
+			return darkObserved;
+		}
+		if (observed.trim().isEmpty) {
+			return darkObserved;
+		}
+		if (darkObserved.trim().isEmpty) {
+			return observed;
+		}
+		return f"{observed}\n--- dark-ocr ---\n{darkObserved}";
+	}
+}

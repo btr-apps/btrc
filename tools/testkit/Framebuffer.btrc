@@ -1,0 +1,312 @@
+//! Framebuffer: captures a guest console over RFB (RFC 6143) on QEMU's local VNC Unix socket.
+//!
+//! Asks for raw 32-bit pixels in R, G, B, X byte order and the DesktopSize pseudo-encoding, so each
+//! frame copies cleanly into an `Image` with `PixelFormat.RGBA8`.
+
+import Library.Core.IError;
+import Library.Core.Text.UTF8;
+import Library.Core.Time.Clock;
+import Library.Image.{Image, PixelFormat};
+import Library.Net.UnixSocket;
+import Testkit.{Check, FramebufferOcr};
+
+const i64 RFB_MESSAGE_NANOS = 5000000000;
+
+/// One RFB session over a local Unix stream socket.
+public class RfbSession {
+	private UnixStream socket;
+	public i64 width = 0;
+	public i64 height = 0;
+	public MemoryRange<u8> pixels = MemoryRange.allocate<u8>(0);
+
+	/// Connects to the RFB server at Unix socket `path` and completes the handshake.
+	public RfbSession(string path) {
+		self.socket = UnixStream.connect(path);
+		MemoryRange<u8> version = self.read(12);
+		if (UTF8.decodeLossy(version.sliceTo(8)) != "RFB 003.") {
+			throw StateError("Guest framebuffer is not an RFB server");
+		}
+		i64 minor = i64(version[8] - '0') * 100 + i64(version[9] - '0') * 10 + i64(version[10] - '0');
+		if (minor >= 8) {
+			self.write("RFB 003.008\n".toBytes());
+		} else if (minor == 7) {
+			self.write("RFB 003.007\n".toBytes());
+		} else {
+			self.write("RFB 003.003\n".toBytes());
+		}
+		self.negotiateSecurity(minor);
+		MemoryRange<u8> shared = MemoryRange.allocate<u8>(1);
+		shared[0] = 1;
+		self.write(shared);
+		MemoryRange<u8> init = self.read(24);
+		self.resize(RfbSession.u16(init, 0), RfbSession.u16(init, 2));
+		self.skip(RfbSession.u32(init, 20));
+		self.write(RfbSession.pixelFormat());
+		self.write(RfbSession.encodings());
+	}
+
+	~RfbSession() {
+		self.close();
+	}
+
+	private void negotiateSecurity(i64 minor) {
+		if (minor < 7) {
+			i64 chosen = RfbSession.u32(self.read(4), 0);
+			if (chosen == 0) {
+				self.refuse();
+			}
+			if (chosen != 1) {
+				throw StateError("Guest framebuffer requires authentication");
+			}
+			return;
+		}
+		i64 count = i64(self.read(1)[0]);
+		if (count == 0) {
+			self.refuse();
+		}
+		MemoryRange<u8> offered = self.read(count);
+		bool none = false;
+		for (i64 index = 0; index < count; index += 1) {
+			if (offered[index] == 1) {
+				none = true;
+			}
+		}
+		if (!none) {
+			throw StateError("Guest framebuffer requires authentication");
+		}
+		MemoryRange<u8> choice = MemoryRange.allocate<u8>(1);
+		choice[0] = 1;
+		self.write(choice);
+		if (minor >= 8 && RfbSession.u32(self.read(4), 0) != 0) {
+			self.refuse();
+		}
+	}
+
+	/// Reads the server's failure reason and throws it.
+	private void refuse() {
+		i64 length = RfbSession.u32(self.read(4), 0);
+		if (length < 0 || length > 4096) {
+			throw StateError("Guest framebuffer refused the connection");
+		}
+		string reason = UTF8.decodeLossy(self.read(length));
+		throw StateError(f"Guest framebuffer refused the connection: {reason}");
+	}
+
+	/// SetPixelFormat: 32 bpp, depth 24, little endian, true colour, R/G/B shifts 0/8/16.
+	private static MemoryRange<u8> pixelFormat() {
+		u8[20] raw = [0, 0, 0, 0, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 0, 8, 16, 0, 0, 0];
+		MemoryRange<u8> message = MemoryRange.allocate<u8>(20);
+		for (i64 i = 0; i < 20; i += 1) {
+			message[i] = raw[i];
+		}
+		return message;
+	}
+
+	/// SetEncodings: Raw (0) and DesktopSize (-223).
+	private static MemoryRange<u8> encodings() {
+		u8[12] raw = [2, 0, 0, 2, 0, 0, 0, 0, 255, 255, 255, 33];
+		MemoryRange<u8> message = MemoryRange.allocate<u8>(12);
+		for (i64 i = 0; i < 12; i += 1) {
+			message[i] = raw[i];
+		}
+		return message;
+	}
+
+	/// Asks for a full, non-incremental update of the whole frame.
+	public void request() {
+		MemoryRange<u8> message = MemoryRange.allocate<u8>(10);
+		message[0] = 3;
+		message[1] = 0;
+		message[2] = 0;
+		message[3] = 0;
+		message[4] = 0;
+		message[5] = 0;
+		message[6] = u8((self.width >> 8) & 255);
+		message[7] = u8(self.width & 255);
+		message[8] = u8((self.height >> 8) & 255);
+		message[9] = u8(self.height & 255);
+		self.write(message);
+	}
+
+	/// Handles one server message if one starts within `milliseconds`.
+	/// Returns 0 when none arrived, 1 for a non-frame message, 2 for a framebuffer update.
+	public i32 step(i32 milliseconds) {
+		if (!self.socket.pollReadable(milliseconds)) {
+			return 0;
+		}
+		MemoryRange<u8> first = self.read(1);
+		i64 kind = i64(first[0]);
+		if (kind == 0) {
+			self.update();
+			return 2;
+		}
+		if (kind == 1) {
+			MemoryRange<u8> header = self.read(5);
+			self.skip(RfbSession.u16(header, 3) * 6);
+		} else if (kind == 3) {
+			self.skip(RfbSession.u32(self.read(7), 3));
+		} else if (kind != 2) {
+			throw StateError(f"Guest framebuffer sent unknown message {kind}");
+		}
+		return 1;
+	}
+
+	/// FramebufferUpdate: raw rectangles and DesktopSize changes.
+	private void update() {
+		i64 rectangles = RfbSession.u16(self.read(3), 1);
+		for (i64 index = 0; index < rectangles; index += 1) {
+			MemoryRange<u8> header = self.read(12);
+			i64 x = RfbSession.u16(header, 0);
+			i64 y = RfbSession.u16(header, 2);
+			i64 w = RfbSession.u16(header, 4);
+			i64 h = RfbSession.u16(header, 6);
+			bool desktopSize = header[8] == 255 && header[9] == 255 && header[10] == 255 && header[11] == 33;
+			bool raw = header[8] == 0 && header[9] == 0 && header[10] == 0 && header[11] == 0;
+			if (desktopSize) {
+				self.resize(w, h);
+			} else if (raw) {
+				if (x + w > self.width || y + h > self.height) {
+					throw StateError("Guest framebuffer rectangle is outside the frame");
+				}
+				for (i64 row = 0; row < h; row += 1) {
+					MemoryRange<u8> line = self.read(w * 4);
+					self.pixels.copyRange(((y + row) * self.width + x) * 4, line, 0, w * 4);
+				}
+			} else {
+				throw StateError("Guest framebuffer sent an encoding the client did not ask for");
+			}
+		}
+	}
+
+	private void resize(i64 width, i64 height) {
+		if (width <= 0 || height <= 0 || width > 8192 || height > 8192 || width * height > 16777216) {
+			throw StateError("Guest framebuffer size is out of range");
+		}
+		self.width = width;
+		self.height = height;
+		self.pixels = MemoryRange.allocate<u8>(width * height * 4);
+	}
+
+	/// Returns a fresh packed RGBA copy of the frame with every pixel opaque.
+	public MemoryRange<u8> rgba() {
+		MemoryRange<u8> frame = MemoryRange.allocate<u8>(self.pixels.length);
+		frame.copyFrom(self.pixels);
+		for (i64 index = 3; index < frame.length; index += 4) {
+			frame[index] = 255;
+		}
+		return frame;
+	}
+
+	/// Closes the underlying RFB socket.
+	public void close() {
+		self.socket.close();
+	}
+
+	private MemoryRange<u8> read(i64 length) {
+		if (length == 0) {
+			return MemoryRange.allocate<u8>(0);
+		}
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(length);
+		i64 deadline = Clock.monotonicNanos() + RFB_MESSAGE_NANOS;
+		i64 got = 0;
+		while (got < length) {
+			i64 n = self.socket.readBefore(out.sliceFrom(got), deadline);
+			if (n <= 0) {
+				throw StateError("Guest framebuffer connection closed");
+			}
+			got += n;
+		}
+		return out;
+	}
+
+	private void skip(i64 length) {
+		if (length < 0 || length > 16777216) {
+			throw StateError("Guest framebuffer message is too long");
+		}
+		i64 left = length;
+		while (left > 0) {
+			i64 part = left < 65536 ? left : 65536;
+			self.read(part);
+			left -= part;
+		}
+	}
+
+	private void write(const MemoryRange<u8> message) {
+		self.socket.writeAll(message);
+	}
+
+	private static i64 u16(const MemoryRange<u8> data, i64 offset) {
+		return (i64(data[offset]) << 8) | i64(data[offset + 1]);
+	}
+
+	private static i64 u32(const MemoryRange<u8> data, i64 offset) {
+		if (data[offset] > 127) {
+			return -1;
+		}
+		return (i64(data[offset]) << 24) | (i64(data[offset + 1]) << 16) | (i64(data[offset + 2]) << 8) | i64(data[offset + 3]);
+	}
+}
+
+/// Captures screenshots and asserts visible console text via OCR over a guest VNC Unix socket.
+public class Framebuffer {
+	private RfbSession session;
+
+	/// Connects to a guest VNC Unix socket at `socket`.
+	public Framebuffer(string socket) {
+		self.session = RfbSession(socket);
+	}
+
+	~Framebuffer() {
+		try {
+			self.close();
+		} catch (IError ignored) {}
+	}
+
+	/// Drains queued updates, requests a fresh full frame, and returns it as an RGBA `Image`.
+	public Image capture() {
+		i64 drainDeadline = Clock.monotonicNanos() + 5000000000;
+		while (true) {
+			Check.that(Clock.monotonicNanos() < drainDeadline, "drain queued framebuffer updates");
+			if (self.session.step(20) == 0) {
+				break;
+			}
+		}
+		self.session.request();
+		i64 deadline = Clock.monotonicNanos() + 10000000000;
+		while (true) {
+			Check.that(Clock.monotonicNanos() < deadline, "framebuffer update deadline");
+			if (self.session.step(100) == 2) {
+				break;
+			}
+		}
+		return Image(self.session.width, self.session.height, PixelFormat.RGBA8, self.session.rgba());
+	}
+
+	/// Captures the current frame and saves it as a PPM image at `path`.
+	public Image save(string path) {
+		Image frame = self.capture();
+		FramebufferOcr.savePpm(frame, path);
+		return frame;
+	}
+
+	/// Polls screenshots until OCR observes `text`, or throws after `timeoutSeconds`.
+	public void waitForText(string text, string path, i64 timeoutSeconds = 30) {
+		i64 deadline = Clock.monotonicNanos() + timeoutSeconds * 1000000000;
+		string observed = "";
+		while (Clock.monotonicNanos() < deadline) {
+			Image frame = self.save(path);
+			observed = FramebufferOcr.readText(frame, path, text);
+			if (observed.contains(text)) {
+				Console.print(f"Verified actual console frame {path}: {text}");
+				return;
+			}
+			Clock.sleepMillis(1000);
+		}
+		throw StateError(f"Missing framebuffer text {text}: {observed}");
+	}
+
+	/// Closes the underlying RFB session.
+	public void close() {
+		self.session.close();
+	}
+}

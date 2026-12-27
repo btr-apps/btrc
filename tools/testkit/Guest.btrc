@@ -1,0 +1,375 @@
+//! Guest: lifecycle, QMP control, backdoor shell execution, and evidence capture for one QEMU VM.
+
+import Library.Core.Bytes.{Base64, ByteQueue};
+import Library.Core.Data.{JSON, JSONNode};
+import Library.Core.IError;
+import Library.Core.Text.{Regex, UTF8};
+import Library.Core.Time.Clock;
+import Library.System.{Directory, File, Path, Process, ShellWords};
+import Testkit.{Channel, Check, Keyboard, OwnedProcess};
+
+/// Exit code and decoded output from one command run inside a guest VM.
+public class GuestResult {
+	public const i32 code;
+	public const string output;
+
+	public GuestResult(i32 code, string output) {
+		self.code = code;
+		self.output = output;
+	}
+}
+
+/// Controls a single NixOS QEMU virtual machine in a `Lab`.
+public class Guest {
+	public const string name;
+	private string executable;
+	private string directory;
+	private string shared;
+	private Vector<string> environment;
+	private bool headless;
+	private OwnedProcess? process = null;
+	private Channel? shell = null;
+	private Channel? monitor = null;
+	private bool connected = false;
+	private i64 sequence = 0;
+	/// Default `waitUntil` patience in seconds when a call does not specify a timeout.
+	public i64 patience = 90;
+
+	public Guest(string name, string executable, string directory, string shared, Vector<string> environment, bool headless = true) {
+		Vector<string> envCopy = [];
+		for entry in environment {
+			envCopy.push(entry);
+		}
+		self.name = name;
+		self.executable = executable;
+		self.directory = directory;
+		self.shared = shared;
+		self.environment = envCopy;
+		self.headless = headless;
+		Directory.createAll(directory);
+		Directory.createAll(shared);
+	}
+
+	~Guest() {
+		self.close();
+	}
+
+	/// Reads the guest's captured serial console log.
+	public string console() {
+		string logPath = Path.join(self.directory, "console.log");
+		return File.exists(logPath) ? File.readText(logPath) : "";
+	}
+
+	/// Resolves a relative path inside the guest's state directory.
+	public string statePath(string relative) {
+		return self.path(relative);
+	}
+
+	/// Copies console, channel, and wire logs into `destination` when non-empty.
+	public void saveEvidence(string destination) {
+		if (destination.isEmpty) {
+			return;
+		}
+		Directory.createAll(destination);
+		for fileName in ["console.log", "shell.log", "monitor.log", "shell.log.wire", "monitor.log.wire"] {
+			string source = self.path(fileName);
+			if (File.exists(source)) {
+				File.writeText(Path.join(destination, f"{self.name}-{fileName}"), File.readText(source));
+			}
+		}
+	}
+
+	private string path(string relative) {
+		return Path.join(self.directory, relative);
+	}
+
+	private OwnedProcess runningProcess() {
+		OwnedProcess? process = self.process;
+		if (process == null) {
+			throw StateError("VM has not started");
+		}
+		return process;
+	}
+
+	private void writeShell(string text, i64 deadlineNanos) {
+		Channel? shell = self.shell;
+		if (shell == null) {
+			throw StateError("Guest shell is not connected");
+		}
+		shell.write(text, deadlineNanos);
+	}
+
+	private string readShellLine(i64 deadlineNanos) {
+		Channel? shell = self.shell;
+		if (shell == null) {
+			throw StateError("Guest shell is not connected");
+		}
+		return shell.line(deadlineNanos);
+	}
+
+	/// Starts the VM if not already running and completes the QMP capability handshake.
+	public void start() {
+		OwnedProcess? existing = self.process;
+		if (existing != null && existing.running()) {
+			return;
+		}
+		self.close();
+		Check.exited(Process.run("rm", ["-f", "--", self.path("shell.sock"), self.path("qmp.sock")]), command = "rm");
+		self.shell = Channel(f"UNIX-LISTEN:{self.path("shell.sock")}", self.path("shell.log"));
+		i64 deadline = Clock.monotonicNanos() + 10000000000;
+		while (!File.exists(self.path("shell.sock"))) {
+			Check.that(Clock.monotonicNanos() < deadline, "create guest shell socket");
+			Clock.sleepMillis(10);
+		}
+		Vector<string> environment = [];
+		for entry in self.environment {
+			environment.push(entry);
+		}
+		environment.push(f"TMPDIR={self.directory}");
+		environment.push(f"SHARED_DIR={self.shared}");
+		environment.push("USE_TMPDIR=1");
+		Vector<string> arguments = [
+			"-qmp", f"unix:{self.path("qmp.sock")},server=on,wait=off",
+			"-chardev", f"socket,id=shell,path={self.path("shell.sock")}",
+			"-device", "virtio-serial", "-device", "virtconsole,chardev=shell",
+			"-device", "virtio-rng-pci", "-serial", "stdio", "-no-reboot",
+		];
+		if (self.headless) {
+			arguments.push("-nographic");
+			arguments.push("-monitor");
+			arguments.push("none");
+		}
+		self.process = OwnedProcess(self.executable, arguments, self.path("console.log"), self.directory, environment);
+		// Start script prepares guest disk and store image before QEMU opens QMP.
+		deadline = Clock.monotonicNanos() + 300000000000;
+		while (!File.exists(self.path("qmp.sock"))) {
+			Check.that(self.runningProcess().running() && Clock.monotonicNanos() < deadline, f"start {self.name}: {self.console()}");
+			Clock.sleepMillis(20);
+		}
+		Channel monitor = Channel(f"UNIX-CONNECT:{self.path("qmp.sock")}", self.path("monitor.log"));
+		self.monitor = monitor;
+		JSONNode greeting = JSON.read(monitor.line(deadline));
+		Check.that(greeting["QMP"].exists, "QMP greeting");
+		self.qmp("qmp_capabilities", JSONValue.Object({}));
+		Console.print(f"Started {self.name}");
+	}
+
+	/// Sends a QMP command and returns its `"return"` JSON payload.
+	public JSONValue qmp(string command, JSONValue arguments) {
+		try {
+			return self.qmpRequest(command, arguments);
+		} catch (IError error) {
+			throw StateError(f"{self.name}: QMP {command}: {error.message()}\n{self.console()}");
+		}
+	}
+
+	private JSONValue qmpRequest(string command, JSONValue arguments) {
+		Channel? monitor = self.monitor;
+		if (monitor == null) {
+			throw StateError("VM monitor is not connected");
+		}
+		self.sequence += 1;
+		JSONValue request = JSONValue.Object({
+			"execute": JSONValue.Text(command),
+			"arguments": arguments,
+			"id": JSONValue.Int(self.sequence),
+		});
+		i64 deadline = Clock.monotonicNanos() + 30000000000;
+		monitor.write(f"{JSON.stringify(request)}\n", deadline);
+		while (true) {
+			JSONNode reply = JSON.read(monitor.line(deadline));
+			if (!reply["id"].exists || reply["id"].integer != self.sequence) {
+				continue;
+			}
+			if (reply["error"].exists) {
+				throw StateError(f"QMP {command}: {JSON.stringify(reply["error"].value)}");
+			}
+			return reply["return"].value;
+		}
+	}
+
+	/// Runs a human QEMU monitor command via QMP and returns its text output.
+	public string monitorCommand(string command) {
+		JSONValue result = self.qmp("human-monitor-command", JSONValue.Object({"command-line": JSONValue.Text(command)}));
+		return JSON.asString(result) || "";
+	}
+
+	/// Ensures the guest is started and its backdoor root shell is connected.
+	public void connect(i64 timeoutSeconds = 180) {
+		self.start();
+		if (self.connected) {
+			return;
+		}
+		i64 deadline = Clock.monotonicNanos() + timeoutSeconds * 1000000000;
+		try {
+			while (!self.readShellLine(deadline).contains("Spawning backdoor root shell")) {}
+		} catch (IError error) {
+			throw StateError(f"{self.name}: guest shell unavailable: {error.message()}\n{self.console()}");
+		}
+		self.connected = true;
+	}
+
+	/// Executes `command` inside the guest over the framed backdoor shell.
+	public GuestResult execute(string command, i64 timeoutSeconds = 90) {
+		try {
+			return self.executeFramed(command, timeoutSeconds);
+		} catch (IError error) {
+			throw StateError(f"{self.name}: executing {command}: {error.message()}\n{self.console()}");
+		}
+	}
+
+	private GuestResult executeFramed(string command, i64 timeoutSeconds) {
+		self.connect();
+		self.sequence += 1;
+		string begin = f"BTRC-BEGIN-{self.sequence}";
+		string marker = f"BTRC-COMMAND-{self.sequence}:";
+		string inner = ShellWords.quote(f"set -euo pipefail; {command}");
+		string pipeStatus = "$" + "{PIPESTATUS[0]}";
+		string script = f"printf '{begin}\\n'; timeout {timeoutSeconds} bash -c {inner} </dev/null 2>&1 | base64 -w4096; btrc_status=\"{pipeStatus}\"; printf '\\n{marker}%s\\n' \"$btrc_status\"\n";
+		i64 deadline = Clock.monotonicNanos() + (timeoutSeconds + 5) * 1000000000;
+		self.writeShell(script, deadline);
+		while (self.readShellLine(deadline) != begin) {}
+		ByteQueue encoded = ByteQueue(4096);
+		Regex digits = Regex.compile("^[0-9]+$");
+		while (true) {
+			string line = self.readShellLine(deadline);
+			if (!line.startsWith(marker)) {
+				Check.that(line.length <= 4096 && encoded.length + line.length <= 33554432, "bounded guest output frame");
+				encoded.push(line.toBytes());
+				continue;
+			}
+			string statusText = line.sliceFrom(marker.length).trim();
+			Check.that(digits.isMatch(statusText), "valid guest exit status");
+			i64? code = statusText.parseI64();
+			Check.that(code != null, "parsed guest exit status");
+			MemoryRange<u8> decoded = Base64.decode(UTF8.decodeLossy(encoded.takeAll()));
+			return GuestResult(i32(code || 1), UTF8.decodeLossy(decoded));
+		}
+	}
+
+	/// Executes `command`, asserts exit code 0, and returns its combined output.
+	public string succeed(string command, i64 timeoutSeconds = 90) {
+		GuestResult result = self.execute(command, timeoutSeconds);
+		Check.that(result.code == 0, f"{self.name}: {command}\n{result.output}");
+		return result.output;
+	}
+
+	/// Executes `command`, asserts a non-zero non-timeout exit code, and returns its combined output.
+	public string fail(string command, i64 timeoutSeconds = 90) {
+		GuestResult result = self.execute(command, timeoutSeconds);
+		Check.that(result.code != 0 && result.code != 124, f"{self.name}: expected failure, exit {result.code}: {command}\n{result.output}");
+		return result.output;
+	}
+
+	/// Polls `command` until it exits 0 or `timeoutSeconds` (default `self.patience`) elapses.
+	public string waitUntil(string command, i64 timeoutSeconds = 0) {
+		i64 waitSeconds = timeoutSeconds > 0 ? timeoutSeconds : self.patience;
+		i64 deadline = Clock.monotonicNanos() + waitSeconds * 1000000000;
+		string output = "";
+		while (Clock.monotonicNanos() < deadline) {
+			GuestResult result = self.execute(command, 10);
+			if (result.code == 0) {
+				return result.output;
+			}
+			output = result.output;
+			Clock.sleepMillis(250);
+		}
+		throw StateError(f"{self.name}: timed out waiting for {command}\n{output}");
+	}
+
+	/// Waits until systemd unit `unit` is active.
+	public void waitForUnit(string unit, i64 timeoutSeconds = 90) {
+		self.waitUntil(f"systemctl is-active --quiet {ShellWords.quote(unit)}", timeoutSeconds);
+	}
+
+	/// Waits until the serial console matches regular expression `pattern`.
+	public void waitForConsole(string pattern, i64 timeoutSeconds = 180) {
+		self.start();
+		Regex matcher = Regex.compile(pattern);
+		i64 deadline = Clock.monotonicNanos() + timeoutSeconds * 1000000000;
+		while (!matcher.isMatch(self.console())) {
+			Check.that(self.runningProcess().running() && Clock.monotonicNanos() < deadline, f"{self.name}: missing console pattern {pattern}\n{self.console()}");
+			Clock.sleepMillis(100);
+		}
+	}
+
+	/// Sends one QEMU `sendkey` chord to the guest.
+	public void sendKey(string key) {
+		self.monitorCommand(f"sendkey {key}");
+		Clock.sleepMillis(150);
+	}
+
+	/// Types each ASCII character of `text` via QEMU `sendkey`.
+	public void sendChars(string text) {
+		for (i64 index = 0; index < text.length; index += 1) {
+			self.sendKey(Keyboard.chord(text.slice(index, index + 1)));
+		}
+	}
+
+	/// Requests an asynchronous guest reboot (follow with `waitForShutdown`).
+	public void reboot() {
+		self.connect();
+		self.writeShell("systemctl reboot --no-block </dev/null\n", Clock.monotonicNanos() + 10000000000);
+	}
+
+	/// Simulates a sudden power loss by sending `SIGKILL` to the guest's QEMU process by PID.
+	public void crash() {
+		string script = "for child in $(cat /proc/\"$1\"/task/*/children 2>/dev/null); do case \"$(cat /proc/\"$child\"/comm)\" in qemu-system*) kill -KILL \"$child\"; emulator=1;; esac; done; test -n \"$emulator\" || kill -KILL \"$1\"";
+		Check.exited(Process.run("sh", ["-c", script, "crash-fixture", f"{self.runningProcess().pid()}"]), command = "crash-fixture");
+		self.waitForShutdown();
+	}
+
+	/// Transitions an initrd guest into the real root and reconnects the backdoor shell.
+	public void switchRoot() {
+		self.waitForUnit("initrd.target");
+		self.writeShell("systemctl isolate --no-block initrd-switch-root.target >/dev/null 2>&1\n", Clock.monotonicNanos() + 10000000000);
+		self.connected = false;
+		self.connect();
+	}
+
+	/// Cleanly powers off the guest and waits for QEMU to exit.
+	public void shutdown() {
+		self.connect();
+		self.writeShell("systemctl poweroff\n", Clock.monotonicNanos() + 10000000000);
+		self.waitForShutdown();
+	}
+
+	/// Waits until `path` exists inside the guest.
+	public void waitForFile(string path, i64 timeoutSeconds = 90) {
+		self.waitUntil(f"test -e {ShellWords.quote(path)}", timeoutSeconds);
+	}
+
+	/// Saves a QMP screendump to `path`.
+	public void screenshot(string path) {
+		self.qmp("screendump", JSONValue.Object({"filename": JSONValue.Text(path)}));
+	}
+
+	/// Waits for the guest VM process to exit and closes channels.
+	public void waitForShutdown(i64 timeoutSeconds = 180) {
+		try {
+			OwnedProcess? process = self.process;
+			if (process != null) {
+				process.wait(Clock.monotonicNanos() + timeoutSeconds * 1000000000);
+			}
+		} catch (IError error) {
+			throw StateError(f"{self.name}: shutdown failed: {error.message()}\n{self.console()}");
+		}
+		self.close();
+	}
+
+	/// Closes the guest process and QMP/shell channels. Safe to call more than once.
+	@noThrow public void close() {
+		OwnedProcess? process = self.process;
+		if (process != null) {
+			self.process = null;
+			try {
+				process.close();
+			} catch (IError ignored) {}
+		}
+		self.shell?.close();
+		self.shell = null;
+		self.monitor?.close();
+		self.monitor = null;
+		self.connected = false;
+	}
+}

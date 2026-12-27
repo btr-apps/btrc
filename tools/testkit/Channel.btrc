@@ -1,0 +1,181 @@
+//! Channel: line- and chunk-oriented bidirectional pipe channel with bounded deadlines and wire transcripts.
+
+import Library.Core.Concurrency.{BlockingQueue, Task};
+import Library.Core.IError;
+import Library.Core.Text.UTF8;
+import Library.Core.Time.Clock;
+import Library.System.{ChildPipe, File, Process, ShellWords};
+
+const i64 CHANNEL_MAX_BYTES = 33554432;
+const i64 CHANNEL_READ_CHUNK = 4096;
+
+/// Reads chunks from a child's stdout pipe into a blocking queue until EOF or error.
+void pumpChildOutput(ChildPipe pipe, BlockingQueue<MemoryRange<u8>> queue) {
+	try {
+		MemoryRange<u8> scratch = MemoryRange.allocate<u8>(CHANNEL_READ_CHUNK);
+		while (true) {
+			i64 got = pipe.read(scratch);
+			if (got <= 0) {
+				break;
+			}
+			MemoryRange<u8> copy = MemoryRange.allocate<u8>(got);
+			copy.copyFrom(scratch.sliceTo(got));
+			if (!queue.push(copy)) {
+				break;
+			}
+		}
+	} catch (IError ignored) {} finally {
+		queue.close();
+	}
+}
+
+/// Bidirectional stream over a child process (such as `socat` or `vde_switch`) with deadline-bounded reads and `.wire` transcripts.
+public class Channel {
+	private const ChildProcess process;
+	private BlockingQueue<MemoryRange<u8>> incoming;
+	private string pending = "";
+	private const File? transcript;
+	private i64 recorded = 0;
+
+	/// Connects a `socat` channel to `address`, logging stderr to `log` and raw traffic to `<log>.wire`.
+	/// Internal callers may override `program`, `args`, `env`, and `recordWire` via `Channel.spawn`.
+	public Channel(string address, string log, string? program = null, Vector<string>? args = null, Map<string, string>? env = null, bool recordWire = true) {
+		string execProgram = program || "socat";
+		Vector<string> execArgs = args || ["-", address];
+		Vector<string> full = [execProgram];
+		for arg in execArgs {
+			full.push(arg);
+		}
+		string script = f"exec {ShellWords.join(full)} 2>{ShellWords.quote(log)}";
+		BlockingQueue<MemoryRange<u8>> queue = BlockingQueue<MemoryRange<u8>>();
+		ChildProcess? child = Process.spawn("sh", ["-c", script], env = env, pipes = true);
+		try {
+			File? wire = recordWire ? File.openWrite(f"{log}.wire") : null;
+			try {
+				ChildPipe outPipe = child.output;
+				spawn(() => {
+					pumpChildOutput(outPipe, queue);
+				}).detach();
+				ChildProcess ownedChild = child;
+				File? ownedWire = wire;
+				child = null;
+				wire = null;
+				self.process = ownedChild;
+				self.incoming = queue;
+				self.transcript = ownedWire;
+			} finally {
+				wire?.close();
+			}
+		} finally {
+			if (child != null) {
+				queue.close();
+				try {
+					if (child.tryWait() == null) {
+						child.stop();
+					}
+				} catch (IError ignored) {}
+				child.close();
+			}
+		}
+	}
+
+	/// Spawns `program` with `args`, redirecting stderr to `log`, and returns a `Channel` bound to its stdin/stdout pipes.
+	public static Channel spawn(string program, Vector<string> args, string log, Map<string, string>? env = null, bool recordWire = false) {
+		return Channel("", log, program = program, args = args, env = env, recordWire = recordWire);
+	}
+
+	~Channel() {
+		self.close();
+	}
+
+	private void record(const MemoryRange<u8> bytes) {
+		File? wire = self.transcript;
+		if (wire == null || wire.isClosed || self.recorded + bytes.length > CHANNEL_MAX_BYTES) {
+			return;
+		}
+		wire.writeAll(bytes);
+		self.recorded += bytes.length;
+	}
+
+	/// Writes UTF-8 `text` to the channel before `deadlineNanos` (`Clock.monotonicNanos()`).
+	public void write(string text, i64 deadlineNanos) {
+		if (Clock.monotonicNanos() > deadlineNanos) {
+			throw StateError("VM channel write timed out");
+		}
+		if (self.process.isClosed) {
+			throw StateError("VM channel is closed");
+		}
+		MemoryRange<u8> bytes = text.toBytes();
+		self.record(bytes);
+		self.process.input.writeAll(bytes);
+	}
+
+	/// Reads the next raw chunk before `deadlineNanos`, returning `null` at EOF or throwing on timeout.
+	public MemoryRange<u8>? readChunk(i64 deadlineNanos) {
+		i64 left = deadlineNanos - Clock.monotonicNanos();
+		if (left <= 0) {
+			MemoryRange<u8>? ready = self.incoming.tryPop();
+			if (ready != null) {
+				self.record(ready);
+				return ready;
+			}
+			if (self.incoming.isClosed) {
+				return null;
+			}
+			throw StateError("VM channel read timed out");
+		}
+		MemoryRange<u8>? chunk = self.incoming.popWithin(left);
+		if (chunk != null) {
+			self.record(chunk);
+			return chunk;
+		}
+		if (self.incoming.isClosed) {
+			return null;
+		}
+		throw StateError("VM channel read timed out");
+	}
+
+	/// Reads one `\n`-terminated line (without the trailing newline) before `deadlineNanos`.
+	public string line(i64 deadlineNanos) {
+		while (true) {
+			i64 newline = self.pending.indexOf("\n", 0);
+			if (newline >= 0) {
+				string out = self.pending.slice(0, newline);
+				self.pending = self.pending.sliceFrom(newline + 1);
+				return out;
+			}
+			MemoryRange<u8>? bytes = self.readChunk(deadlineNanos);
+			if (bytes == null) {
+				throw StateError("VM channel closed before completing its reply");
+			}
+			self.pending = self.pending + UTF8.decodeLossy(bytes);
+			if (self.pending.length > CHANNEL_MAX_BYTES) {
+				throw StateError("VM channel exceeded 32 MiB frame limit");
+			}
+		}
+	}
+
+	/// Waits for the underlying child process to exit before `deadlineNanos`, returning its exit code or `null` on timeout.
+	public i32? waitExit(i64 deadlineNanos) {
+		if (self.process.isClosed) {
+			return 0;
+		}
+		i64 leftNs = deadlineNanos - Clock.monotonicNanos();
+		i64 waitMs = leftNs > 0 ? (leftNs + 999999) / 1000000 : 0;
+		return self.process.waitFor(waitMs);
+	}
+
+	/// Stops the child process and closes the wire transcript. Safe to call more than once.
+	@noThrow public void close() {
+		self.incoming.close();
+		if (!self.process.isClosed) {
+			try {
+				if (self.process.tryWait() == null) {
+					self.process.stop();
+				}
+			} catch (IError ignored) {}
+			self.process.close();
+		}
+		self.transcript?.close();
+	}
+}

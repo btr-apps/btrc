@@ -1,0 +1,28 @@
+//! Check: failing-fast test assertions for CLI, process, and NixOS VM scenarios.
+
+import Library.System.Process;
+
+/// Test assertions that throw a descriptive `StateError` on failure.
+public class Check {
+	/// Throws if `condition` is false.
+	public static void that(bool condition, string description) {
+		if (!condition) {
+			throw StateError(f"FAIL: {description}");
+		}
+	}
+
+	/// Throws if `actual` does not equal `expected`.
+	public static void equal(string actual, string expected, string description) {
+		if (actual != expected) {
+			throw StateError(f"FAIL: {description}\nexpected: {expected}\nactual: {actual}");
+		}
+	}
+
+	/// Throws unless `result` exited normally with code `expected`.
+	public static ProcessOutput exited(ProcessOutput result, i32 expected = 0, string command = "command") {
+		if (result.exitCode != expected || result.signal != 0) {
+			throw StateError(f"FAIL: {command}: exit {result.exitCode} (signal {result.signal}), expected {expected}\n{result.stdout}\n{result.stderr}");
+		}
+		return result;
+	}
+}

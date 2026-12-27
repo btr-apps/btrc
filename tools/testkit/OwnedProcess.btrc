@@ -1,0 +1,99 @@
+//! OwnedProcess: scoped child process whose stdout and stderr go to a log file and that ends with its scope.
+
+import Library.Core.IError;
+import Library.Core.Time.Clock;
+import Library.System.{Process, ShellWords};
+
+/// Parses `"KEY=VALUE"` entries into an environment overlay map.
+Map<string, string>? parseEnvPairs(Vector<string> entries) {
+	if (entries.isEmpty) {
+		return null;
+	}
+	Map<string, string> env = {};
+	for entry in entries {
+		i64 sep = entry.indexOf("=");
+		if (sep > 0) {
+			env[entry.slice(0, sep)] = entry.sliceFrom(sep + 1);
+		}
+	}
+	return env;
+}
+
+/// A child process that stops when closed or destroyed.
+public class OwnedProcess {
+	private ChildProcess? process = null;
+	private i32? exitStatus = null;
+
+	/// Starts `executable` with `arguments`, writing stdout and stderr to `log`.
+	public OwnedProcess(string executable, Vector<string> arguments, string log, string directory = "", Vector<string> environment = []) {
+		StringBuilder script = StringBuilder();
+		if (!directory.isEmpty) {
+			script.append(f"cd -- {ShellWords.quote(directory)} || exit 125\n");
+		}
+		script.append(f"exec {ShellWords.quote(executable)}");
+		for argument in arguments {
+			script.append(f" {ShellWords.quote(argument)}");
+		}
+		script.append(f" >{ShellWords.quote(log)} 2>&1");
+		self.process = Process.spawn("sh", ["-c", script.toString()], env = parseEnvPairs(environment));
+	}
+
+	~OwnedProcess() {
+		try {
+			self.close();
+		} catch (IError ignored) {}
+	}
+
+	/// Process ID of the child, or `-1` after it has been closed.
+	public i32 pid() {
+		ChildProcess? process = self.process;
+		return process == null ? -1 : process.pid;
+	}
+
+	/// Whether the child is still running.
+	public bool running() {
+		ChildProcess? process = self.process;
+		if (process == null || self.exitStatus != null) {
+			return false;
+		}
+		i32? code = process.tryWait();
+		if (code != null) {
+			self.exitStatus = code;
+			return false;
+		}
+		return true;
+	}
+
+	/// Waits until the child exits before `deadlineNanos` (`Clock.monotonicNanos()`), returning its exit code.
+	public i32 wait(i64 deadlineNanos) {
+		i32? cached = self.exitStatus;
+		if (cached != null) {
+			return cached;
+		}
+		ChildProcess? process = self.process;
+		if (process == null) {
+			throw StateError("Child was not started");
+		}
+		i64 leftNs = deadlineNanos - Clock.monotonicNanos();
+		i64 waitMs = leftNs > 0 ? (leftNs + 999999) / 1000000 : 0;
+		i32? code = process.waitFor(waitMs);
+		if (code == null) {
+			throw StateError("Child did not exit before deadline");
+		}
+		self.exitStatus = code;
+		return code;
+	}
+
+	/// Stops and reaps the child process. Safe to call more than once.
+	public void close() {
+		ChildProcess? process = self.process;
+		if (process == null) {
+			return;
+		}
+		self.process = null;
+		if (self.exitStatus == null && process.tryWait() == null) {
+			process.stop();
+		}
+		process.close();
+	}
+}

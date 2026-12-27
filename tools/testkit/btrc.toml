@@ -1,0 +1,4 @@
+# Testkit: process, HTTP, terminal, framebuffer, and NixOS VM scenario helpers for BTRC tests.
+[package]
+name = "Testkit"
+stdlib = ["Library.Core", "Library.Crypto", "Library.Image", "Library.Net", "Library.System"]

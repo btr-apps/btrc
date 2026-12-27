@@ -1,0 +1,32 @@
+//! Keyboard: maps single ASCII characters to QEMU monitor `sendkey` chords.
+
+/// Translates ASCII characters into QEMU `sendkey` names.
+public class Keyboard {
+	/// Returns the QEMU `sendkey` chord for one ASCII character.
+	public static string chord(string character) {
+		if (character.length != 1) {
+			throw InvalidArgumentError("Expected one ASCII keyboard character");
+		}
+		string lower = character.toLowerASCII();
+		if ("abcdefghijklmnopqrstuvwxyz".contains(lower)) {
+			return character == lower ? lower : f"shift-{lower}";
+		}
+		if ("0123456789".contains(character)) {
+			return character;
+		}
+		Map<string, string> keys = {
+			"\n": "ret", "\t": "tab", " ": "spc", "-": "minus", "_": "shift-minus", "=": "equal", "+": "shift-equal",
+			"[": "bracket_left", "{": "shift-bracket_left", "]": "bracket_right", "}": "shift-bracket_right",
+			";": "semicolon", ":": "shift-semicolon", "'": "apostrophe", "\"": "shift-apostrophe",
+			",": "comma", "<": "shift-comma", ".": "dot", ">": "shift-dot", "/": "slash", "?": "shift-slash",
+			"\\": "backslash", "|": "shift-backslash", "`": "grave_accent", "~": "shift-grave_accent",
+			"!": "shift-1", "@": "shift-2", "#": "shift-3", "$": "shift-4", "%": "shift-5",
+			"^": "shift-6", "&": "shift-7", "*": "shift-8", "(": "shift-9", ")": "shift-0",
+		};
+		string? mapped = keys[character];
+		if (mapped == null) {
+			throw InvalidArgumentError(f"Unsupported keyboard character: {character}");
+		}
+		return mapped;
+	}
+}

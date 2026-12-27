@@ -1,0 +1,114 @@
+//! Lab: orchestrates a multi-node NixOS VM test lab, virtual VLAN switches, and evidence artifacts.
+
+import Library.Core.Data.{JSON, JSONNode};
+import Library.Core.IError;
+import Library.Core.Text.UTF8;
+import Library.Core.Time.Clock;
+import Library.System.{Directory, Env, File, Path};
+import Testkit.{Channel, Guest};
+
+/// Manages VDE virtual networks and `Guest` VMs declared by a NixOS VM lab descriptor JSON file.
+public class Lab {
+	private Map<string, Guest> guests = {};
+	private Vector<Channel> networks = [];
+	private string workspace;
+	private string artifacts;
+	private JSONValue settingsValue;
+	private bool closed = false;
+
+	/// Initializes virtual switches and guests from the JSON descriptor file at `descriptor`.
+	public Lab(string descriptor) {
+		string workspace = Directory.makeTempDir("btrc-vm");
+		self.workspace = workspace;
+		self.artifacts = Env.getOr("out", "");
+		JSONNode cfg = JSON.read(File.readText(descriptor));
+		self.settingsValue = cfg["settings"].exists ? cfg["settings"].value : JSONValue.Object({});
+		Vector<string> environment = [];
+		try {
+			for vlan in cfg["vlans"].items {
+				i64 id = vlan.integer;
+				string socket = Path.join(workspace, f"vde{id}.ctl");
+				Channel network = Channel.spawn("vde_switch", ["--sock", socket, "--dirmode", "0700", "--hub"], Path.join(workspace, f"vde{id}.log"));
+				self.networks.push(network);
+				i64 deadline = Clock.monotonicNanos() + 10000000000;
+				network.write("showinfo\n", deadline);
+				string response = "";
+				while (!response.contains("1000 Success")) {
+					MemoryRange<u8>? bytes = network.readChunk(deadline);
+					if (bytes == null) {
+						throw StateError("Test network exited during startup");
+					}
+					response = response + UTF8.decodeLossy(bytes);
+				}
+				environment.push(f"QEMU_VDE_SOCKET_{id}={socket}");
+			}
+			string shared = Path.join(workspace, "shared");
+			for entry in cfg["vms"].fields {
+				string name = entry.key;
+				JSONNode vm = entry.value;
+				self.guests[name] = Guest(name, vm["start_script"].text, Path.join(workspace, name), shared, environment, vm["headless"].boolean);
+			}
+		} catch (IError error) {
+			self.close();
+			throw error;
+		}
+	}
+
+	~Lab() {
+		try {
+			self.close();
+		} catch (IError ignored) {}
+	}
+
+	/// Looks up a guest by node name, applying `settings.patienceSeconds` when configured.
+	public Guest guest(string name) {
+		Guest? guest = self.guests[name];
+		if (guest == null) {
+			throw StateError(f"Unknown guest: {name}");
+		}
+		JSONNode settings = JSON.view(self.settingsValue);
+		if (settings["patienceSeconds"].exists) {
+			guest.patience = settings["patienceSeconds"].integer;
+		}
+		return guest;
+	}
+
+	/// Starts every guest in the lab.
+	public void startAll() {
+		for name, guest in self.guests {
+			guest.start();
+		}
+	}
+
+	/// Resolves an output artifact path under `$out`.
+	public string artifact(string name) {
+		return Path.join(self.artifacts, name);
+	}
+
+	/// Returns the `settings` JSON value passed to `lib.vmTest`.
+	public JSONValue settings() {
+		return self.settingsValue;
+	}
+
+	/// Stops all guests, saves VM evidence logs into `$out`, shuts down virtual switches, and cleans up the workspace.
+	public void close() {
+		if (self.closed) {
+			return;
+		}
+		self.closed = true;
+		for name, guest in self.guests {
+			guest.close();
+			try {
+				guest.saveEvidence(self.artifacts);
+			} catch (IError ignored) {}
+		}
+		for network in self.networks {
+			network.close();
+		}
+		try {
+			if (File.exists(self.workspace)) {
+				Directory.removeAll(self.workspace);
+			}
+		} catch (IError ignored) {}
+	}
+}

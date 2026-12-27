@@ -1,0 +1,53 @@
+//! CommandLog: JSON-lines log of recorded command invocations for stubbed CLI binaries.
+
+import Library.Core.Data.JSON;
+import Library.System.File;
+import Testkit.Check;
+
+/// Appends and reads newline-delimited JSON arrays representing command-line argument vectors.
+public class CommandLog {
+	/// Encodes `arguments` as a `JSONValue.Array` of strings.
+	public static JSONValue arguments(Vector<string> arguments) {
+		Vector<JSONValue> items = [];
+		for argument in arguments {
+			items.push(JSONValue.Text(argument));
+		}
+		return JSONValue.Array(items);
+	}
+
+	/// Appends one serialized argument vector line to `path`.
+	public static void append(string path, Vector<string> arguments) {
+		File file = File.openAppend(path);
+		try {
+			file.writeAll(f"{JSON.stringify(CommandLog.arguments(arguments))}\n".toBytes());
+		} finally {
+			file.close();
+		}
+	}
+
+	/// Reads all non-empty JSON array records from `path`.
+	public static Vector<JSONValue> read(string path) {
+		Vector<JSONValue> commands = [];
+		for line in File.readText(path).split("\n") {
+			if (line.isEmpty) {
+				continue;
+			}
+			JSONValue command = JSON.parse(line);
+			Check.that(JSON.asArray(command) != null, "valid command record");
+			commands.push(command);
+		}
+		return commands;
+	}
+
+	/// Filters `commands` to those whose first element equals `name`.
+	public static Vector<JSONValue> named(Vector<JSONValue> commands, string name) {
+		Vector<JSONValue> matches = [];
+		for command in commands {
+			Vector<JSONValue>? items = JSON.asArray(command);
+			if (items != null && !items.isEmpty && JSON.asString(items[0]) == name) {
+				matches.push(command);
+			}
+		}
+		return matches;
+	}
+}

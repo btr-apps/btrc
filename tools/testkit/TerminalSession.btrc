@@ -1,0 +1,133 @@
+//! TerminalSession: interactive PTY session helper for testing CLI prompts and hidden password inputs.
+
+import Library.Core.IError;
+import Library.Core.Text.UTF8;
+import Library.Core.Time.Clock;
+import Library.System.{Directory, Env, File, Path, Process, ShellWords};
+import Testkit.{Channel, Check};
+
+/// Drives an interactive terminal program over a real PTY without any raw C bindings.
+public class TerminalSession {
+	private Channel channel;
+	private string workspace;
+	private string ptyLink;
+	private string statusFile;
+	private string pending = "";
+	private bool closed = false;
+
+	/// Resolves `executable` on `PATH` (or checks a path containing `/`), returning `""` if not found.
+	public static string resolveExecutable(string executable) {
+		return Process.findExecutable(executable) || "";
+	}
+
+	/// Starts `executable` with `arguments` inside a new PTY session.
+	public TerminalSession(string executable, Vector<string> arguments) {
+		string path = TerminalSession.resolveExecutable(executable);
+		Check.that(!path.isEmpty, f"resolve terminal program {executable}");
+		string workspace = Directory.makeTempDir("btrc-pty");
+		string ptyLink = Path.join(workspace, "tty");
+		string statusFile = Path.join(workspace, "status");
+		string runner = Path.join(workspace, "run");
+		Vector<string> full = [path];
+		for argument in arguments {
+			full.push(argument);
+		}
+		File.writeText(runner, f"{ShellWords.join(full)}\nprintf '%s' \"$?\" > {ShellWords.quote(statusFile)}\n");
+		string ptyAddress = f"EXEC:sh {runner},pty,link={ptyLink},setsid,ctty,stderr";
+		Map<string, string> env = {
+			"PATH": Env.getOr("PATH", ""),
+			"TERM": "xterm",
+			"HOME": Env.getOr("HOME", "/root"),
+		};
+		self.workspace = workspace;
+		self.ptyLink = ptyLink;
+		self.statusFile = statusFile;
+		self.channel = Channel.spawn("socat", ["-,raw,echo=0", ptyAddress], Path.join(workspace, "socat.log"), env = env);
+	}
+
+	~TerminalSession() {
+		try {
+			self.close();
+		} catch (IError ignored) {}
+	}
+
+	/// Waits until `text` appears in the terminal output (up to `timeoutSeconds`), advancing past it.
+	public void expect(string text, i64 timeoutSeconds = 20) {
+		i64 deadline = Clock.monotonicNanos() + timeoutSeconds * 1000000000;
+		while (true) {
+			i64 found = self.pending.indexOf(text, 0);
+			if (found >= 0) {
+				self.pending = self.pending.sliceFrom(found + text.length);
+				return;
+			}
+			Check.that(Clock.monotonicNanos() < deadline, f"terminal prompt timed out: {text}\n{self.pending}");
+			MemoryRange<u8>? bytes = self.channel.readChunk(deadline);
+			if (bytes == null) {
+				throw StateError(f"Terminal closed before prompt: {text}\n{self.pending}");
+			}
+			self.pending = self.pending + UTF8.decodeLossy(bytes);
+			Check.that(self.pending.length <= 131072, "bounded terminal transcript");
+		}
+	}
+
+	/// Writes `text` followed by a newline to the PTY.
+	public void line(string text) {
+		self.channel.write(f"{text}\n", Clock.monotonicNanos() + 5000000000);
+	}
+
+	/// Checks whether the slave PTY currently has terminal echo disabled (`-echo`).
+	private bool echoDisabled() {
+		string flag = PlatformInfo.current().os == "macos" ? "-f" : "-F";
+		if (!File.exists(self.ptyLink)) {
+			return false;
+		}
+		ProcessOutput out = Process.run("stty", [flag, self.ptyLink, "-a"], timeoutMs = 5000);
+		if (!out.isSuccess) {
+			return false;
+		}
+		for token in out.stdout.replace("\n", " ").replace(";", " ").split(" ") {
+			if (token == "-echo") {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/// Asserts that terminal echo is disabled on the PTY and then submits `text`.
+	public void password(string text) {
+		Check.that(self.echoDisabled(), "password prompt disables terminal echo");
+		self.line(text);
+	}
+
+	/// Waits for the terminal program to exit and verifies its exit status matches `success`.
+	public void finish(bool success = true, i64 timeoutSeconds = 20) {
+		i64 deadline = Clock.monotonicNanos() + timeoutSeconds * 1000000000;
+		i32? wrapperCode = self.channel.waitExit(deadline);
+		Check.that(wrapperCode != null, "terminal process exited before deadline");
+		i32 status = wrapperCode || -1;
+		if (File.exists(self.statusFile)) {
+			i64? recorded = File.readText(self.statusFile).trim().parseI64();
+			if (recorded != null) {
+				status = i32(recorded);
+			}
+		}
+		Check.that(status >= 0 && (status == 0) == success, f"terminal exit status {status}");
+	}
+
+	/// Terminates the terminal session immediately.
+	public void kill() {
+		self.close();
+	}
+
+	/// Closes the PTY channel and cleans up its temporary workspace. Safe to call more than once.
+	public void close() {
+		if (self.closed) {
+			return;
+		}
+		self.closed = true;
+		self.channel.close();
+		if (File.exists(self.workspace)) {
+			Directory.removeAll(self.workspace);
+		}
+	}
+}
