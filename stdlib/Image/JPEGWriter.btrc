@@ -1,6 +1,7 @@
 //! JPEGWriter: writes a baseline (`SOF0`) JPEG from rows that arrive a few at a time.
 
 import Library.Core.Bytes.{BitStream, Bytes, ByteWriter};
+import Library.Core.Concurrency.Thread;
 import Library.Image.{Color, ColorProfile, ColorSpace, Exif, Image, ImageHeaders, JPEGBandWriter, JPEGBlockWriter, JPEGCosines, JPEGMarkers, JPEGTables, PixelFormat};
 
 const u8 JPEG_SAMP_1X1 = 0x11;
@@ -250,6 +251,7 @@ public class JPEGWriter {
 				band.write(self.bits);
 				self.putScan(self.bits.take());
 			}
+			Thread.giveWay();
 		}
 	}
 

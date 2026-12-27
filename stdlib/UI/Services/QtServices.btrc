@@ -4,9 +4,10 @@
 
 import Library.Core.Reactive.Background;
 import Library.Interop.Qt.Qt;
+import Library.System.PickedFile;
 import Library.UI.Backends.QtMenus;
 import Library.UI.Qt.{Classes, Raw};
-import Library.UI.Services.{FilePicker, PickedFile, UIServices};
+import Library.UI.Services.{ChosenPaths, FilePicker, UIServices};
 
 /// The clipboard that a middle click pastes.
 const string SELECTION_BOARD = "primary";
@@ -115,6 +116,9 @@ class QtServices implements IUIServices {
 		dialog.onRejected(() => answer(null, ""));
 		dialog.open();
 	}
+
+	/// The dialog stays until the person closes it, and its answer doesn't count any more.
+	public void closeAsk() {}
 
 	public void reopen(string kept, @ui Function<void(Vector<PickedFile>)> answer) {
 		answerPaths([kept], true, answer);

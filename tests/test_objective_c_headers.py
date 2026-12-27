@@ -8,6 +8,7 @@ import unittest.mock
 from pathlib import Path
 
 import native_sdks
+from declared import read
 from native_macos import live_macos
 from test_bindings_tags import Bindings
 
@@ -68,7 +69,7 @@ class InsideClasses(Bindings):
             self.assertEqual([each.name for each in unit.tags["PageSize"].fields], ["wide", "high"])
             self.assertLessEqual({"page_count", "page_twice", "after"}, {*unit.functions})
             for name in ("first", "second", "third", "fourth"):
-                self.assertIsNotNone(unit.message(f"-Page.{name}"), name)
+                self.assertFalse(unit.functions[f"Page.{name}"].is_static, name)
 
 
 class AgainstClang(unittest.TestCase):
@@ -84,7 +85,7 @@ class AgainstClang(unittest.TestCase):
                        "native": sdk is None, "language": str(ROOT / "spec"), "identity": "", "store": store, "extras": {},
                        "cc": [environment.get("BTRC_CC", "cc")], "files": [(header, True, "")], "symbols": [], "overrides": {},
                        "quote_dirs": [], "search_dirs": [], "other": ""}
-                unit = bind_gen.read_unit(job, language, conventions.load_surface(language))[1]
+                unit = read(*bind_gen.read_c(job, bind_gen.convention_of(job, language), conventions.load_surface(language), ({}, {})))
                 missing = {f"{kind} {name}" for kind, names in declared(job["cc"], header).items() for name in names
                            if not (any(name in getattr(unit, table) for table in KINDS[kind]) or name.startswith(NO_VALUE))}
         self.assertEqual(sorted(missing), [])

@@ -20,7 +20,9 @@ import real_headers  # noqa: E402
 import shared_tools  # noqa: E402, F401
 from test_interop_safety import ONE, Interop  # noqa: E402
 
+import declared  # noqa: E402
 from btrc import bind_gen, bind_headers, conventions, loader, tools  # noqa: E402
+from declared import RawUnit  # noqa: E402
 
 OWN = ROOT / "tools" / "tool-requests"
 SYMBOLS = {"posix": ["read", "write"], "windows": ["_read", "_write", "_setmode"]}  # by the name of the file
@@ -33,11 +35,10 @@ class FinishedModules(unittest.TestCase):
         cls.posix, cls.windows = (replace(conventions.load_conventions(cls.language)[name], store=os.environ["BTRC_TOOL_STORE"])
                                   for name in ("posix", "windows"))
 
-    def read(self, files: list[tuple[str, bool, str]], names: set[str], convention=None) -> conventions.RawUnit:
-        return bind_headers.read_files(convention or self.posix, files, names, set(), [], conventions.load_surface(self.language).ranges,
-                                       "bool")[1]
+    def read(self, files: list[tuple[str, bool, str]], names: set[str], convention=None) -> RawUnit:
+        return declared.read(*bind_headers.read_files(convention or self.posix, conventions.load_surface(self.language), files, names, set(), []))
 
-    def shapes(self, unit: conventions.RawUnit, names: list[str]) -> dict[str, list[str]]:
+    def shapes(self, unit: RawUnit, names: list[str]) -> dict[str, list[str]]:
         """The types of some functions: the names of parameters are up to each system."""
         return {name: [unit.functions[name].result.raw, *(each.type.raw for each in unit.functions[name].params)] for name in names}
 

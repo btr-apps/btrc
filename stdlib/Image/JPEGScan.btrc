@@ -2,6 +2,7 @@
 //! annexes F and G).
 
 import Library.Core.Bytes.Bits;
+import Library.Core.Concurrency.Thread;
 import Library.Image.{JPEGFrame, JPEGMarkers, JPEGReader, JPEGTables};
 
 const i32 JPEG_MAX_DC_SIZE = 11;
@@ -169,6 +170,9 @@ class JPEGScan {
 			if (n % perPlace == 0) {
 				places[n / perPlace] = at;
 			}
+			if ((n & 63) == 0) {
+				Thread.giveWay();
+			}
 		}
 		self.rowStep = step;
 		self.places = places;
@@ -236,6 +240,7 @@ class JPEGScan {
 		if (self.nextRow == self.rows && self.resumeAt < self.rows * self.columns && self.reader.hasIntervalsLeft()) {
 			self.noteDamage(self.reader.restarts, "JPEG: a scan has more data than the image");
 		}
+		Thread.giveWay();
 	}
 
 	/// Reads the MCUs of the row `row` from `column` on.

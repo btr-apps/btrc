@@ -5,6 +5,7 @@ import Library.Core.Collections.Handle;
 import Library.Core.Reactive.State;
 import Library.Geometry.{PanZoom, Point, Rect};
 import Library.UI.ControlCatalog;
+import Library.UI.Input.Pinch;
 import Library.UI.Tree.{ControlHost, ViewportScroll};
 import Library.UI.Layout.LayoutAlign;
 import Library.UI.View.Axis;
@@ -46,16 +47,17 @@ class ScrolledContent {
 		}
 	}
 
-	/// Makes what is at the point `at` of the window `factor` times as large. That point stays where it is, unless the view
+	/// Makes what is between two fingers larger or smaller, and moves it with them. Otherwise that point stays where it is, unless the view
 	/// would show something outside of the content.
-	void zoom(ControlHost host, Point at, f64 factor) {
+	void zoom(ControlHost host, Pinch pinch) {
 		State<PanZoom>? camera = self.camera;
 		Rect? shown = host.layout.shownOf(host.tree, self.view);
 		if (camera == null || shown == null) {
 			return;
 		}
 		PanZoom now = camera.peek();
-		now.zoomAt(factor, Point(at.x - shown.x, at.y - shown.y));
+		now.zoomAt(pinch.factor, Point(pinch.at.x - shown.x, pinch.at.y - shown.y));
+		now.moveTo(now.x - pinch.moved.x / now.zoom, now.y - pinch.moved.y / now.zoom);
 		now.clampTo(self.full, Size(shown.width, shown.height));
 		camera.value = now;
 	}
@@ -132,10 +134,10 @@ View scrollView(View content, Axis axis, State<PanZoom>? camera = null, Size ful
 			host.tree.setViewportCamera(node, now.x, now.y, now.zoom);
 			scrolled.place(host);
 		}).with((host, node) => {
-			host.onPinched(node, (_node, at, factor) => {
+			host.onPinched(node, (pinch) => {
 				ControlHost? live = @weak(host);
 				if (live != null) {
-					scrolled.zoom(live, at, factor);
+					scrolled.zoom(live, pinch);
 				}
 			});
 		});

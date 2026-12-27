@@ -224,7 +224,8 @@ class DebugServer {
 			if (found["success"].boolean) {
 				self.answer(request, JSONValue.Object(Map<string, JSONValue>()));
 			} else {
-				self.refuse(request, found["message"].textOr("the debugger can't start the program"));
+				JSONNode why = found["body"]["error"]["format"]; // the whole reason, where `message` is at most a word for programs
+				self.refuse(request, why.exists ? why.text : found["message"].textOr("the debugger can't start the program"));
 			}
 		}
 	}

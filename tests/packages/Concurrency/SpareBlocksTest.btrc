@@ -1,0 +1,52 @@
+//! A list whose blocks threads read copies those that change, into spare blocks that it has already.
+
+import Library.Core.Concurrency.{Atomic, MainQueue};
+import Library.Core.Memory.Runtime;
+import Library.Core.Reactive.{Bindings, Filtered, State, StateList, ViewPlace};
+import Library.Core.Time.Clock;
+import Library.Testing.Expect;
+
+/// A table has 16 spare blocks. When 40 change at once, it makes the others the first time only.
+@test(timeoutMs = 60000) void changesWhileThreadsReadTakeNoMemory() {
+	Atomic<bool> goOn = Atomic<bool>(true);
+	State<i64> version = State(0);
+	StateList<i64> list = StateList<i64>();
+	for (i64 i = 0; i < 40 * 512; i += 1) {
+		list.add(i);
+	}
+	Filtered<i64> shown = list.filteredBy(() => {
+		i64 now = version.value;
+		return (each) => {
+			i64 until = Clock.monotonicNanos() + 2000000;
+			while (each == 0 && Clock.monotonicNanos() < until) {}
+			while (each > 4095 && !goOn.get()) {}
+			return now >= 0;
+		};
+	});
+	Bindings view = Bindings();
+	ViewPlace place = ViewPlace(0, 40);
+	view.add(() => {
+		i64 _rows = shown.soFar(place).length;
+	});
+	// How many blocks change while threads have all of them. The first few times make the room that the list's own records need.
+	Vector<i64> turns = [8, 8, 8, 16, 40, 40, 40];
+	Vector<i64> made = [];
+	for blocks in turns {
+		for (i64 wait = 0; wait < 2000 && shown.isRunning; wait += 1) {
+			MainThread.waitForValues(10000000);
+			view.runChanged();
+		}
+		goOn.set(false);
+		version.value += 1;
+		view.runChanged();
+		i64 before = Runtime.allocationCount();
+		for (i64 i = 0; i < blocks; i += 1) {
+			list.changeItem(list.keyAt(i * 512 + 7), (each) => -1);
+		}
+		made.push(Runtime.allocationCount() - before);
+		goOn.set(true);
+	}
+	Expect.greaterThan(made[4], 0);
+	made[4] = 0;
+	Expect.equalItems(made, [0, 0, 0, 0, 0, 0, 0]);
+}

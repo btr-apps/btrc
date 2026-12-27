@@ -18,10 +18,12 @@ from functools import cache
 from pathlib import Path
 
 import real_headers
+from bound import language
 import shared_tools  # noqa: F401
 
 from btrc import bind_headers, loader, tools
-from btrc.conventions import BindingError, Convention, RawUnit
+from btrc.conventions import BindingError, Convention, load_surface
+from declared import RawUnit, Rows
 
 MACROS = {
     "API_AVAILABLE(...)": "__attribute__((availability(macos,introduced=10.15)))",
@@ -99,9 +101,11 @@ def ask(convention: Convention, request: bytes, *texts: bytes) -> list[bytes]:
 
 def answered(convention: Convention, ranges: dict, bool_type: str, header: str, text: bytes) -> RawUnit:
     """What the tool finds in the output of a compiler."""
-    said, *kinds = ask(convention, bind_headers.request(convention, ranges, bool_type, header=header, stated=False, divided=False), text)
+    request = json.loads(bind_headers.request(convention, load_surface(language()), header=header, stated=False, divided=False))
+    request |= {"flag": bool_type, "ranges": {name: [low < 0, (high - low).bit_length()] for name, (low, high) in ranges.items()}}
+    said, *kinds = ask(convention, json.dumps(request).encode(), text)
     said = json.loads(said)
-    unit = RawUnit(*map(bind_headers.Rows, kinds), macros=frozenset(said["macros"]))
+    unit = RawUnit(*map(Rows, kinds), macros=frozenset(said["macros"]), parts=(text,))
     unit.c_included_paths = {None, *(path for _, path in said["included"][0])}
     return unit
 

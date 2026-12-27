@@ -1,0 +1,39 @@
+//! `@closes` is once on a method, on a parameter, or on a field of an object that has something to close it. The parser's stage finds
+//! these mistakes, and then nothing else in their module is checked.
+
+import Library.System.File;
+
+class OfAType {
+	@closes public static void f() {} // 2: error E0122: '@closes' is for a function or a field of an object, or a parameter
+}
+
+class Made {
+	@closes public Made() {} // 2: error E0122: '@closes' is for a function or a field of an object, or a parameter
+}
+
+class Ended {
+	@closes ~Ended() {} // 2: error E0122: '@closes' is for a function or a field of an object, or a parameter
+}
+
+class Twice {
+	@closes @closes public void f() {} // 10: error E0122: '@closes' is already on this declaration
+}
+
+struct Pair {
+	@closes File file; // 2: error E0122: '@closes' is for a function or a field of an object, or a parameter
+}
+
+class Number { // 7: error E0141: 'Number' has nothing that closes 'x'
+	@closes public i64 x = 0;
+}
+
+class Half { // 7: error E0141: 'Half' has nothing that closes 'file'
+	@closes private File file = File.openWrite("c");
+}
+
+class Stage { // 7: error E0141: 'Stage' has nothing that closes 'file'
+	@closes private File file;
+	Stage(@closes File file) {
+		self.file = file;
+	}
+}

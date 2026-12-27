@@ -1,0 +1,43 @@
+//! An error in a `@lazy` argument is at the argument.
+
+import LanguageErrors.LazyParameters.Labels;
+
+void aNumber() {
+	Label(4).draw(); // 8: error E0103: expected string, found a number
+}
+
+void aCallThatGivesANumber() {
+	Label(number()).draw(); // 8: error E0103: expected string, found i64
+}
+
+void aTextThatCanBeAbsent(Photo photo) {
+	Label(photo.place).draw(); // 13: error E0103: expected string, found string?
+}
+
+void noValue() {
+	Label(null).draw(); // 8: error E0103: expected string, found an optional
+}
+
+void aFunctionThatGivesANumber() {
+	Label(number).draw(); // 8: error E0103: expected Function<string()>, found Function<i64()>
+}
+
+void aClosureWithAParameter() {
+	Label((i64 n) => "a").draw(); // 8: error E0103: expected Function<string()>, found a closure
+}
+
+void anObjectOfAnotherType() {
+	show(Box<i64>(7), (each) => f"{each.value}"); // 7: error E0103: expected IShown<T>, found Box<i64>
+}
+
+i64 risky() {
+	throw StateError("no");
+}
+
+i64 quiet(@lazy @noThrow Function<i64()> read) {
+	return read();
+}
+
+void whatAnArgumentDoesCountsAgainstTheType() {
+	i64 n = quiet(risky()); // 16: error E0136: closure in 'whatAnArgumentDoesCountsAgainstTheType' forbids 'throws', reached 'throws' via whatAnArgumentDoesCountsAgainstTheType > risky
+}

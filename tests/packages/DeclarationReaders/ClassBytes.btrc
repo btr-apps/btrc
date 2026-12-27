@@ -1,0 +1,123 @@
+//! ClassBytes: writes a class file, whose form is in chapter 4 of the specification of the JVM.
+
+import Library.Core.Bytes.ByteWriter;
+
+/// The class PowerManager with three constants and one method. Each part can be changed into one that no compiler writes.
+class ClassBytes {
+	string owner = "android/os/PowerManager";
+	string field = "PARTIAL_WAKE_LOCK";
+	string descriptor = "(ILjava/lang/String;)Landroid/os/PowerManager$WakeLock;";
+	string greeting = "hi\n\"ok\" café";
+	/// The kind of entry that the first constant has its value from: "number", "text" or "class".
+	string value = "number";
+	/// Whether the first parameter has its name from an entry that is a number.
+	bool hasNumberForName = false;
+	private const ByteWriter pool = ByteWriter();
+	private i64 entries = 0;
+
+	/// Adds an entry with a text, and returns its number.
+	private u16 text(string text) {
+		const MemoryRange<u8> bytes = text.toBytes();
+		self.pool.writeU8(1);
+		self.pool.writeU16BE(u16(bytes.length));
+		self.pool.writeBytes(bytes);
+		return self.added();
+	}
+
+	/// Adds a class or a text that is a value, which both name an entry with a text.
+	private u16 named(u8 tag, string name) {
+		u16 at = self.text(name);
+		self.pool.writeU8(tag);
+		self.pool.writeU16BE(at);
+		return self.added();
+	}
+
+	private u16 number(i32 value) {
+		self.pool.writeU8(3);
+		self.pool.writeI32BE(value);
+		return self.added();
+	}
+
+	private u16 added() {
+		self.entries += 1;
+		return u16(self.entries);
+	}
+
+	/// An attribute with a name, its length, and what it has.
+	private void attribute(ByteWriter all, string name, ByteWriter body) {
+		all.writeU16BE(self.text(name));
+		all.writeU32BE(u32(body.length));
+		all.writeBytes(body.toMemoryRange());
+	}
+
+	private void constant(ByteWriter all, string name, string type, u16 value) {
+		all.writeU16BE(0x0019); // public, static and final
+		all.writeU16BE(self.text(name));
+		all.writeU16BE(self.text(type));
+		all.writeU16BE(1);
+		ByteWriter body = ByteWriter();
+		body.writeU16BE(value);
+		self.attribute(all, "ConstantValue", body);
+	}
+
+	/// An annotation without values.
+	private void annotation(ByteWriter all, string name) {
+		all.writeU16BE(self.text(f"Landroidx/annotation/{name};"));
+		all.writeU16BE(0);
+	}
+
+	private void method(ByteWriter all) {
+		all.writeU16BE(0x0001); // public
+		all.writeU16BE(self.text("newWakeLock"));
+		all.writeU16BE(self.text(self.descriptor));
+		all.writeU16BE(3);
+		ByteWriter names = ByteWriter();
+		names.writeU8(2);
+		names.writeU16BE(self.hasNumberForName ? self.number(1) : self.text("levelAndFlags"));
+		names.writeU16BE(0);
+		names.writeU16BE(self.text("tag"));
+		names.writeU16BE(0);
+		self.attribute(all, "MethodParameters", names);
+		ByteWriter ofMethod = ByteWriter();
+		ofMethod.writeU16BE(3);
+		self.annotation(ofMethod, "UiThread");
+		ofMethod.writeU16BE(self.text("Landroidx/annotation/RequiresApi;"));
+		ofMethod.writeU16BE(1);
+		ofMethod.writeU16BE(self.text("api"));
+		ofMethod.writeU8('I');
+		ofMethod.writeU16BE(self.number(29));
+		self.annotation(ofMethod, "Nullable");
+		self.attribute(all, "RuntimeVisibleAnnotations", ofMethod);
+		ByteWriter ofParameters = ByteWriter();
+		ofParameters.writeU8(2);
+		ofParameters.writeU16BE(0);
+		ofParameters.writeU16BE(1);
+		self.annotation(ofParameters, "NonNull");
+		self.attribute(all, "RuntimeVisibleParameterAnnotations", ofParameters);
+	}
+
+	MemoryRange<u8> made() {
+		u16 owner = self.named(7, self.owner);
+		u16 above = self.named(7, "java/lang/Object");
+		u16 closeable = self.named(7, "java/lang/AutoCloseable");
+		ByteWriter members = ByteWriter();
+		members.writeU16BE(3);
+		self.constant(members, self.field, "I", self.value == "number" ? self.number(1) : self.value == "text" ? self.named(8, "one") : owner);
+		self.constant(members, "FLAG_ON", "Z", self.number(1));
+		self.constant(members, "GREET", "Ljava/lang/String;", self.named(8, self.greeting));
+		members.writeU16BE(1);
+		self.method(members);
+		members.writeU16BE(0);
+		ByteWriter all = ByteWriter();
+		all.writeU32BE(0xCAFEBABE);
+		all.writeU16BE(0);
+		all.writeU16BE(55);
+		all.writeU16BE(u16(self.entries + 1));
+		all.writeBytes(self.pool.toMemoryRange());
+		for each in [u16(0x0021), owner, above, 1, closeable] {
+			all.writeU16BE(each);
+		}
+		all.writeBytes(members.toMemoryRange());
+		return all.toMemoryRange();
+	}
+}

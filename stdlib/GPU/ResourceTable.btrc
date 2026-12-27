@@ -261,7 +261,7 @@ enum SlotKind { Buffer, Texture, Sampler }
 /// reads and changes one.
 public class GPUResourceTable {
 	/// A backend clears what its device lacks.
-	GPUFeatures features = GPUFeatures();
+	GPUFeatures features = GPUFeatures.all();
 	/// The last ticket that a submission got.
 	i64 submittedTicket = 0;
 	const HandleAllocator<GPUBuffer> bufferIds = HandleAllocator<GPUBuffer>();

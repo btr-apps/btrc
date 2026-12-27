@@ -2,7 +2,8 @@
 //! test and for MCP, but nobody sees it.
 
 import Library.Core.Reactive.Background;
-import Library.UI.Services.{FilePicker, PickedFile, UIServices};
+import Library.System.PickedFile;
+import Library.UI.Services.{FilePicker, UIServices};
 
 const string NO_FILE_DIALOG = "there is no file dialog for this system yet";
 const string NO_CLIPBOARD = "there is no clipboard for this system yet";
@@ -103,6 +104,8 @@ public class FallbackServices implements IUIServices {
 	public void askSave(FilePickerOptions _options, @ui Function<Run(PickedFile)> _write, @ui Function<void(PickedFile?, string)> _answer) {
 		throw PlatformError(NO_FILE_DIALOG, -1);
 	}
+
+	public void closeAsk() {}
 
 	public void reopen(string _kept, @ui Function<void(Vector<PickedFile>)> _answer) {
 		throw PlatformError(NO_FILE_DIALOG, -1);

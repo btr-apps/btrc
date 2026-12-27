@@ -84,9 +84,8 @@ class DocsTests(unittest.TestCase):
             return tool_commands.run_samples(files, deps=[(name, packages[name]) for name in sorted({package, *needs})])
 
         with ThreadPoolExecutor(4) as pool:
-            for item in chain.from_iterable(pool.map(ran, samples)):
-                with self.subTest(file=Path(item["file"]).name, line=item["line"]):
-                    self.assertEqual((item["mode"], item["message"]), ("run", ""))
+            results = [*chain.from_iterable(pool.map(ran, samples))]
+        tool_commands.check_samples(self, results, {each.name for each in lib.iterdir()} - {"UI"})
 
 
 if __name__ == "__main__":

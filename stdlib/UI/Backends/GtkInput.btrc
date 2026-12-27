@@ -7,7 +7,7 @@ import Library.Core.Collections.Handle;
 import Library.Core.Time.Clock;
 import Library.Geometry.Point;
 import Library.UI.Backends.{GtkBackend, GtkKeys, GtkLibrary, GtkSignals, GtkWindow};
-import Library.UI.Input.{HeldKeys, Keymap};
+import Library.UI.Input.{HeldKeys, Keymap, Pointer};
 import Library.UI.Inspection;
 import Library.UI.Gtk.RawGtk;
 import Library.UI.Tree.{ControlHost, Session};
@@ -98,14 +98,14 @@ class GtkInput {
 				return;
 			}
 			bool isTheirs = !self.isContent(at) || backend.isControl(session.host.hitTest(at.x, at.y));
-			self.hasPress = !isTheirs && session.dispatchEvent(UISyntheticEvent.PointerDown(at.x, at.y, time, held));
+			self.hasPress = !isTheirs && session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(at, time, held)));
 		} else if (kind == code(GDK_MOTION_NOTIFY())) {
-			session.dispatchEvent(UISyntheticEvent.PointerMove(at.x, at.y, time, held));
+			session.dispatchEvent(UISyntheticEvent.PointerMove(Pointer(at, time, held)));
 		} else if (gdk_button_event_get_button(event) == LEFT_BUTTON) {
 			backend.endSlides();
 			if (self.hasPress) {
 				self.hasPress = false;
-				session.dispatchEvent(UISyntheticEvent.PointerUp(at.x, at.y, time, held));
+				session.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(at, time, held)));
 			}
 		}
 	}
@@ -136,15 +136,15 @@ class GtkInput {
 		}
 		if (kind == code(GDK_TOUCH_BEGIN())) {
 			if (!self.isTouched && self.isContent(at) && !backend.isControl(session.host.hitTest(at.x, at.y))) {
-				self.isTouched = session.dispatchEvent(UISyntheticEvent.PointerDown(at.x, at.y, time, held));
+				self.isTouched = session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(at, time, held, PointerKind.Finger)));
 			}
 		} else if (!self.isTouched) {
 			return;
 		} else if (kind == code(GDK_TOUCH_UPDATE())) {
-			session.dispatchEvent(UISyntheticEvent.PointerMove(at.x, at.y, time, held));
+			session.dispatchEvent(UISyntheticEvent.PointerMove(Pointer(at, time, held, PointerKind.Finger)));
 		} else {
 			self.isTouched = false;
-			session.dispatchEvent(kind == code(GDK_TOUCH_END()) ? UISyntheticEvent.PointerUp(at.x, at.y, time, held) : UISyntheticEvent.PointerCancel(time));
+			session.dispatchEvent(kind == code(GDK_TOUCH_END()) ? UISyntheticEvent.PointerUp(Pointer(at, time, held, PointerKind.Finger)) : UISyntheticEvent.PointerCancel(Pointer(time = time, kind = PointerKind.Finger)));
 		}
 	}
 
@@ -153,7 +153,7 @@ class GtkInput {
 		UISession? session = self.backend.session;
 		if (self.isTouched && session != null && !session.isClosed) {
 			self.isTouched = false;
-			session.dispatchEvent(UISyntheticEvent.PointerCancel(Clock.monotonicNanos()));
+			session.dispatchEvent(UISyntheticEvent.PointerCancel(Pointer(time = Clock.monotonicNanos(), kind = PointerKind.Finger)));
 		}
 	}
 

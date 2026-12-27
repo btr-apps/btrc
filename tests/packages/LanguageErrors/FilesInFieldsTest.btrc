@@ -1,0 +1,77 @@
+//! A class that has a file in a field closes it: once, on every way, and nobody else does.
+
+import Library.System.File;
+
+class Log {
+	@closes private File file;
+
+	Log(@closes File file) {
+		self.file = file;
+	}
+
+	void add(string text) {
+		self.file.writeAll(text.toBytes());
+	}
+
+	@closes @noThrow void close() {
+		self.file.close();
+	}
+
+	@closes void leaves() {} // 10: error E0141: 'self.file' must be closed before leaving this function
+
+	@closes void fails() {
+		self.add(""); // 3: error E0141: 'self.file' may not be closed if an error occurs
+		self.file.close();
+	}
+
+	@closes void twice() {
+		self.file.close();
+		self.close(); // 3: error E0141: 'self.file' was already closed
+	}
+
+	void replaces() {
+		self.file = File.openWrite("c"); // 13: error E0141: 'self.file' must be closed before being overwritten
+	}
+
+	void stops() { // 2: error E0141: 'self.file' is closed before leaving this function: only a function with '@closes' can leave it so
+		self.file.close();
+	}
+
+	void reopens() {
+		self.file.close();
+		self.file = File.openWrite("c"); // 15: error E0141: 'self.file' is closed if an error occurs: only a function with '@closes' can leave it so
+	}
+
+	File gives() {
+		File now = self.file;
+		return now; // 10: error E0141: 'self.file' belongs to its object, which has to close it: no other code can close, keep or replace it
+	}
+
+	void lends() {
+		Function<void()> end = () => self.file.close(); // 36: error E0141: 'file' belongs to its object, which has to close it: no other code can close, keep or replace it
+		end();
+	}
+
+	void other(Log log) {
+		log.file.close(); // 6: error E0141: 'file' belongs to its object, which has to close it: no other code can close, keep or replace it
+	}
+
+	void takes(File file) {
+		self.file.close();
+		self.file = file; // 13: error E0141: 'file' is borrowed: mark parameter 'file' with '@closes'
+	}
+}
+
+class Two extends Log { // 7: error E0141: 'Two' needs its own 'close', since it has a field to close
+	@closes private File more;
+
+	Two(@closes File file, @closes File more) {
+		super(file);
+		self.more = more;
+	}
+
+	@closes void end() {
+		self.more.close();
+		super.close();
+	}
+}

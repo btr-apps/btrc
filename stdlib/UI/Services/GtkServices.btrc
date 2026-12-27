@@ -6,9 +6,10 @@
 import Library.Core.Concurrency.{MainQueue, MainReceivers};
 import Library.Core.Reactive.Background;
 import Library.Geometry.Rect;
+import Library.System.PickedFile;
 import Library.UI.Backends.{GtkKeys, GtkLibrary, GtkProgram, GtkSignals};
 import Library.UI.Gtk.RawGtk;
-import Library.UI.Services.{FilePicker, PickedFile, UIServices};
+import Library.UI.Services.{ChosenPaths, FilePicker, UIServices};
 import Library.UI.Tree.Values;
 
 /// The most bytes of a text or a path that is read.
@@ -366,6 +367,9 @@ class GtkServices implements IUIServices {
 			saveAtPath(pathOf(gtk_file_dialog_save_finish(dialog, result)), write, answer);
 		}).callback, dialog, activeWindow());
 	}
+
+	/// The dialog stays until the person closes it, and its answer doesn't count any more.
+	public void closeAsk() {}
 
 	/// Gives `answer` the file that `PickedFile.keep` gave this text for, or none if the app can't open it.
 	public void reopen(string kept, @ui Function<void(Vector<PickedFile>)> answer) {

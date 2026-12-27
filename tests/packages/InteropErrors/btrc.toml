@@ -5,12 +5,35 @@ stdlib = ["Library.Core", "Library.Interop.Apple", "Library.Interop.Posix"]
 
 [[native.bindings]]
 module = "InteropErrors.Unix"
+os = ["macos", "ios", "ipados", "linux", "android"]
 conventions = "posix"
-sdk-header = ["dirent.h", "unistd.h"]
-symbols = ["getpid", "opendir", "usleep"]
+sdk-header = ["dirent.h", "stdio.h", "unistd.h"]
+symbols = ["fclose", "getpid", "opendir", "tmpfile", "usleep"]
 
 [native.bindings.overrides]
+fclose.blocking = "threadWait"
 getpid.blocking = "io"
+
+# Functions of the program that C calls: on a thread that can't wait, on one of its own, on the window's, and while the program calls it.
+[[native.bindings.callbacks]]
+name = "RealtimeCall"
+realtime = true
+params = [{ name = "data", c-type = "void *", role = "context" }]
+
+[[native.bindings.callbacks]]
+name = "WorkerCall"
+thread = "worker"
+params = [{ name = "data", c-type = "void *", role = "context" }]
+
+[[native.bindings.callbacks]]
+name = "WindowCall"
+thread = "ui"
+params = [{ name = "data", c-type = "void *", role = "context" }]
+
+[[native.bindings.callbacks]]
+name = "CallerCall"
+thread = "caller"
+params = [{ name = "data", c-type = "void *", role = "context" }]
 
 [[native.bindings]]
 module = "InteropErrors.Locks"
@@ -24,4 +47,4 @@ modules = ["AppleErrors.btrc"]
 
 [[platform.modules]]
 os = ["macos", "ios", "ipados", "linux", "android"]
-modules = ["PosixErrors.btrc"]
+modules = ["PosixErrors.btrc", "ThreadErrors.btrc", "UnixErrors.btrc"]

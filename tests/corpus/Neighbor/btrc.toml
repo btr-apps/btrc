@@ -1,0 +1,4 @@
+# What programs of the tests take from another package.
+[package]
+name = "Neighbor"
+stdlib = ["Library.Core"]

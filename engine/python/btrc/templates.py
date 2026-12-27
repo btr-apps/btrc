@@ -242,6 +242,12 @@ class Target:
             return None
         return self.flags_of("compile", profile)
 
+    def chosen(self, profile: str) -> tuple[list[str] | None, str]:
+        """The compiler's flags for a profile, and the name of the templates that are only for it. A patch has the files
+        of the program that it's for, whose build has made most of them already."""
+        profile = "live" if profile == "patch" else profile
+        return self.flags_for(profile), f"profile_{profile}" if profile in self.profile_templates else ""
+
     def flags_of(self, stage: str, profile: str = "", processor: str = "") -> list[str]:
         """What `@flags` says for one stage, for one profile or for the default one, and for a processor."""
         return [flag for each in ("*", profile or "default", processor) for flag in self.stages.get((stage, each), ())]

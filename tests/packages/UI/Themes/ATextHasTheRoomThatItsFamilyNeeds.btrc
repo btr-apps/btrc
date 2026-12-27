@@ -1,4 +1,5 @@
-//! Moved from test_ui_theme.Themes.
+//! The look of an app that has one of its own: its colors in each mode, its corners and its fonts, from the first picture on and after a
+//! change, and an error for a text that can't be read.
 
 import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
@@ -29,6 +30,7 @@ class Families implements ITextMeasurer {
 	@ui public f64 textScale { get => 1.0; }
 	@ui public Size sizeOfControl(ViewTree tree, Handle<View> control) { return desktopControlSize(tree, control, (text, font) => drawnAs(text, font)); }
 	@ui public TextExtent measure(Handle<View> _label, string text, TextFont font) { return drawnAs(text, font); }
+	@ui public f64? baselineOf(ViewTree _tree, Handle<View> _control, f64 _height) { return null; }
 	@ui public i64 countLines(Handle<View> _label, string text, TextFont font, f64 width) {
 		return countTextLines(text, i64(width / drawnAs("a", font).width + 0.001));
 	}
@@ -76,6 +78,7 @@ string roomFor(UISession session, Handle<View> node, bool isBroken) {
 	return f"{fits} {place.width} x {place.height}";
 }
 
+/// The layout measures each text in the font that the theme gives it, before and after another theme, also in the rows of a list.
 @test void aTextHasTheRoomThatItsFamilyNeeds() {
 	Test.prints([
 		"the system's: title true 191 x 38, text true 500 x 36, button true 105 x 28, rows true 468 x 18, true 468 x 36, below each other true",
@@ -120,6 +123,8 @@ string shown(UISession session, View link, View still, View glass, View title) {
 	return f"{tree.foregroundOf(link.handle) || Color.transparent} for {tree.foregroundInkOf(link.handle)}, {tree.foregroundInkOf(still.handle)}, corner {tree.cornerRadiusOf(glass.handle)}, {said(tree.fontOf(title.handle))}, {said(tree.fontOf(link.handle))}";
 }
 
+/// What the theme gives comes without an `Ink`, so a backend shows just that color. For more contrast it has none, and then it's the
+/// system's again.
 @test void whatTheViewsOfAnAppWithAThemeHave() {
 	Test.prints([
 		"dark: #FF9D5C for null, Ink.TextSecondary, corner 14, Didot 34 FontWeight.Bold for null, Avenir Next 13 FontWeight.Regular for Font.Body, Avenir Next 20 FontWeight.Regular for null",

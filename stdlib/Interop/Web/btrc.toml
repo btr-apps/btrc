@@ -1,6 +1,7 @@
 # What a page tells about its browser, and what it stores there.
 [package]
 name = "Library.Interop.Web"
+native = true
 stdlib = ["Library.Core"]
 
 # Generated bindings of the WebIDL in tables/.
@@ -29,6 +30,21 @@ symbols = [
 "WebStorage.localStorage".blocking = "io"
 "WebStorage.sessionStorage".blocking = "io"
 
+# What the page has more for a program with threads: see `pageMore` in spec/targets/web.btrd.
+[[native.bindings]]
+module = "Library.Interop.Web.RawPage"
+os = ["web"]
+conventions = "web"
+idl = ["tables/web_page.webidl"]
+symbols = ["ProgramPage.wake", "ProgramPage.place", "ProgramPage.drop"]
+
+# The one function that the page calls on its thread. The program has it for as long as it runs.
+[[native.bindings.callbacks]]
+name = "OnPageWork"
+thread = "worker"
+params = [{ name = "context", c-type = "void *", role = "context" }]
+calls = [{ name = "handToPage", symbol = "ProgramPage.take", fn = "work", ctx = "workContext" }]
+
 [[native.bindings]]
 module = "Library.Interop.Web.RawRequest"
 os = ["web"]
@@ -39,6 +55,13 @@ symbols = [
 	"XMLHttpRequest.setResponseType", "XMLHttpRequest.send", "XMLHttpRequest.status", "XMLHttpRequest.statusText", "XMLHttpRequest.response",
 	"XMLHttpRequest.getAllResponseHeaders", "XMLHttpRequest.abort", "XMLHttpRequest.valueOf", "WaitingRequest.open", "WaitingRequest.send",
 ]
+
+[[native.bindings.callbacks]]
+name = "OnAnswer"
+thread = "caller"
+mode = "c"
+params = [{ name = "context", role = "context", c-type = "void *" }]
+calls = [{ name = "listenAnswer", symbol = "XMLHttpRequest.addEventListener", fn = "callback", ctx = "callbackContext" }]
 
 [[native.bindings.callbacks]]
 name = "OnLoaded"
@@ -79,4 +102,4 @@ fstat = { parameters = { arg1 = "out" } }
 
 [[platform.modules]]
 os = ["web"]
-modules = ["WebRequest.btrc", "WebSystem.btrc"]
+modules = ["PageThread.btrc", "ScopePlace.btrc", "WebRequest.btrc", "WebSystem.btrc"]

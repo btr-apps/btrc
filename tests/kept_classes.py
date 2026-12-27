@@ -59,8 +59,10 @@ LONG, ALIKE = 60, 600  # seconds. Tests with a common start often share a store 
 IGNORED = {"build", "__pycache__", ".git", ".suite", ".ruff_cache"}
 # The packages of tools/ that the engine itself runs. Those behind a command of btrc-build are in `TOOLS` of its cli.py.
 RUN_BY_ENGINE = ("binder", "declarations", "declaration-readers", "formatter", "packages", "shader-writer", "tool-requests")
+IN_STORE = re.compile(r"(?P<package>(?P<store>.*)/tools/\w{16,}/(?P<name>[\w-]+))(/build/|$)")  # a tool in the copy that a store has of tools/
 # Variables that say where something is kept, and not what a test finds.
-PLACES = {"BTRC_SHARED_STORE", "BTRC_TOOL_STORE", "BTRC_JOB_TIMES", "BTRC_KEPT_CLASSES", "BTRC_KEPT_ROOT", "BTRC_KEPT_STATE", "BTRC_FORGET"}
+PLACES = {"BTRC_SHARED_STORE", "BTRC_TOOL_STORE", "BTRC_JOB_TIMES", "BTRC_KEPT_CLASSES", "BTRC_KEPT_ROOT", "BTRC_KEPT_STATE", "BTRC_FORGET",
+          "BTRC_DEVICES_HOME", "BTRC_DEVICES_PORT", "BTRC_SUITE_PHONES", "BTRC_SUITE_MEMORY"}
 WORLD = ("PATH", "SDKROOT", "DEVELOPER_DIR", "LANG", "LC_ALL", "DISPLAY", "WAYLAND_DISPLAY", "XDG_SESSION_TYPE", "LD_LIBRARY_PATH")
 
 
@@ -68,7 +70,7 @@ def hidden(path: str) -> bool:
     """Whether a place outside of the repository is no need: what tests write, and what the system makes up."""
     ours = [os.environ[each] for each in PLACES if each in os.environ and each != "BTRC_KEPT_ROOT"]
     return path.startswith(("/dev/", "/proc/", "/sys/", tempfile.gettempdir(), os.path.realpath(tempfile.gettempdir()), str(KEPT),
-                            os.path.expanduser("~/.cache/btrc/store/"), *(each for each in ours if os.path.isabs(each))))
+                            os.path.expanduser("~/.cache/btrc/store/"), os.path.expanduser("~/.cache/btrc/devices/"), *(each for each in ours if os.path.isabs(each))))
 
 
 # What a class reads: lines of JSON in one file, from its process and from those that it forks.
@@ -313,10 +315,9 @@ def read_by(path: str, parsed: set[str]) -> bool:
 
 def of_tool(program: str) -> set[str]:
     """The units of a tool that the engine has built: what that build has read."""
-    store, _, rest = program.partition("/tools/")
-    name = rest.split("/")[1]
-    engine = sys.modules.get("btrc.build")
-    known = engine and engine.build.__wrapped__(f"{store}/tools/{'/'.join(rest.split('/')[:2])}", store, profile="release", only_look=True)
+    found = IN_STORE.match(program)
+    name, engine = found["name"], sys.modules.get("btrc.build")
+    known = engine and engine.build.__wrapped__(found["package"], found["store"], profile="release", only_look=True)
     parsed = {step.name for step in known.steps if step.stage == "parse"} if known else set()
     found = set()
     for each in tool(name):
@@ -395,8 +396,8 @@ def of_python(words: list[str], cwd: str, manifests: list[list[str]], test: Path
 
 def in_store(path: str) -> bool:
     """Whether this is a tool in the copy that a store has of tools/."""
-    found = re.search(r"/tools/\w{16,}/([\w-]+)(/build/|$)", path)
-    return bool(found) and (ROOT / "tools" / found[1] / "btrc.toml").is_file()
+    found = IN_STORE.match(path)
+    return bool(found) and (ROOT / "tools" / found["name"] / "btrc.toml").is_file()
 
 
 def of_program(program: str, words: list[str], cwd: str, manifests: list[list[str]], names: list[str], test: Path) -> set[str]:

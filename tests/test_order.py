@@ -229,15 +229,6 @@ class Order(Programs):
                     printed = subprocess.run([program], capture_output=True, text=True, timeout=10, check=True).stdout
                     self.assertEqual(expected, printed.splitlines())
 
-    def test_a_named_argument_cant_use_what_an_earlier_one_closed(self):
-        fence = """
-        class Fence { @noThrow public i64 tag() { return 1; } @closes @noThrow public void close() { } }
-        @noThrow i64 end(@closes Fence fence) { fence.close(); return 2; }
-        """
-        self.prints(["12"], "Fence fence = Fence();", "Console.print(pair(a = fence.tag(), b = end(fence)));", before=BOX + fence)
-        self.assertIn("E0141", self.reports_code("E0141", "Fence fence = Fence();",
-                                                 "Console.print(pair(b = end(fence), a = fence.tag()));", before=BOX + fence))
-
     def test_what_nothing_can_change_needs_no_variable(self):
         workspace = self.prints(["3", "12", "2", "12"], "Console.print(add(Box(), 1));", "Console.print(alone(Box(), 1));",
                                 before=BOX + """

@@ -1,0 +1,20 @@
+//! What a name is, and names that C can't use as they are.
+
+import Library.Testing.Test;
+
+class Note {
+	public i64 NULL = 3;
+
+	public i64 twice() {
+		return self.NULL * 2;
+	}
+}
+
+@test void aFieldCanHaveANameThatCReserves3() {
+	Test.prints(["9", "5"]);
+	Note note = Note();
+	Console.print(note.NULL + note.twice());
+	note.NULL = 4;
+	note.NULL += 1;
+	Console.print(note.NULL);
+}

@@ -1,0 +1,11 @@
+import ConcurrencyTests.Threads.AnOverrideKeepsTheRestrictionsOfItsCallers.Base;
+import Library.Core.Time.Clock;
+
+public class Loud extends Base {
+	public Loud() {
+		super();
+	}
+	public override i64 size() {
+		return 2;
+	}
+}

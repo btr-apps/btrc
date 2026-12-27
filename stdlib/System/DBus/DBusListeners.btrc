@@ -75,7 +75,7 @@ struct DBusListener {
 
 /// A text for a rule. Between two `'` every letter counts as itself, and a `'` is written outside of them.
 string quoted(string text) {
-	return "'" + text.replace("'", "'\\''") + "'";
+	return f"'{text.replace("'", "'\\''")}'";
 }
 
 /// What a connection listens to, and which connection has the name of each program.

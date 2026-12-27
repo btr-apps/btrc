@@ -1,4 +1,5 @@
-//! Moved from test_ui_theme.Themes.
+//! The look of an app that has one of its own: its colors in each mode, its corners and its fonts, from the first picture on and after a
+//! change, and an error for a text that can't be read.
 
 import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
@@ -62,6 +63,7 @@ void tell(UISession session, Told system, View link, string after) {
 	Console.print(f"{after}: {session.themeMode}, {system.mode == session.themeMode}, {session.tree.foregroundOf(link.handle) || Color.transparent}");
 }
 
+/// While the person has it on for all apps, whoever asks for a light or a dark window gets it when that ends, and not before.
 @test void highContrastWinsOverEveryModeAndTheme() {
 	Test.prints([
 		"on at the start: ThemeMode.HighContrast, true, #78C8FF",

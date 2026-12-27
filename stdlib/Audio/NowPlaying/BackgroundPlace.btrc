@@ -2,7 +2,7 @@
 
 import Library.Audio.NowPlaying.{NowPlayingSystem, Track};
 import Library.Core.Collections.Handle;
-import Library.Core.Concurrency.{AtomicSlot, JobQueue, JobTable, MainQueue};
+import Library.Core.Concurrency.{AtomicSlot, JobQueue, JobTable, MainQueue, Timer};
 import Library.Core.Time.Clock;
 
 /// What a system is told of a track, without anything that the main thread can still change.
@@ -49,12 +49,17 @@ struct TrackFacts {
 interface IPlayingPlace {
 	/// Shows `track`. `before` is what the call before showed, or null, and `cover` is there with each new track that has one.
 	void show(TrackFacts track, TrackFacts? before, @exclusive MemoryRange<u8>? cover, MainSender<PlayingWish> wishes);
+
+	/// After how many nanoseconds the system wants to hear the place of a track that plays again, or 0 if it goes on by itself.
+	i64 repeatAfter { get; }
 }
 
 /// What a job does.
 enum PlaceRequest {
-	/// The first job that shows a track takes its picture out of `cover`.
-	Show(TrackFacts track, AtomicSlot<MemoryRange<u8>> cover, MainSender<PlayingWish> wishes),
+	/// The first job that shows a track takes its picture out of `cover`. `queue` is where the place asks to say it again.
+	Show(TrackFacts track, AtomicSlot<MemoryRange<u8>> cover, MainSender<PlayingWish> wishes, UnstartedJobQueue<PlaceRequest> queue),
+	/// Says once more where the track is that plays.
+	Repeat,
 	/// Lets go of the place, and with that of all that it shows. The queue lives until then, which the app may have dropped.
 	End(UnstartedJobQueue<PlaceRequest> queue),
 }
@@ -64,6 +69,8 @@ class OpenPlace {
 	static JobTable<OpenPlace> all = JobTable<OpenPlace>();
 	private const IPlayingPlace place;
 	private TrackFacts? told = null;
+	private MainSender<PlayingWish>? wishes = null;
+	private Timer? timer = null;
 
 	@send OpenPlace(@exclusive IPlayingPlace place) {
 		self.place = place;
@@ -71,19 +78,29 @@ class OpenPlace {
 
 	/// Does what the main thread asks. `open` makes the place, for the first track.
 	@send static void answer(i64 number, @send Function<IPlayingPlace()> open, @exclusive PlaceRequest request) {
-		OpenPlace? now = OpenPlace.all.tryTake(number);
 		switch (request) {
-			case PlaceRequest.Show(track, cover, wishes):
+			case PlaceRequest.Show(track, cover, wishes, queue):
 				try {
-					OpenPlace place = now || OpenPlace(open());
+					OpenPlace place = OpenPlace.all.tryTake(number) || OpenPlace(open());
 					place.show(track, cover.tryTake(), wishes);
+					place.repeatLater(queue);
 					OpenPlace.all.put(number, place);
 				} catch (IError error) {
 					// The next track, or the next change of this one, tries it again with a new place.
 					wishes.send(PlayingWish.Failed(error.message()));
 				}
+			case PlaceRequest.Repeat:
+				OpenPlace.sayAgain(number);
 			case PlaceRequest.End(queue):
-				break;
+				OpenPlace.all.tryTake(number); // Nobody else has it, so this ends it.
+		}
+	}
+
+	@send private static void sayAgain(i64 number) {
+		OpenPlace? place = OpenPlace.all.tryTake(number);
+		if (place != null) {
+			place.repeat();
+			OpenPlace.all.put(number, place);
 		}
 	}
 
@@ -94,6 +111,33 @@ class OpenPlace {
 		}
 		self.place.show(track, before, cover, wishes);
 		self.told = track;
+		self.wishes = wishes;
+	}
+
+	/// Sets the time for the next `repeat`, if the system needs one.
+	private void repeatLater(UnstartedJobQueue<PlaceRequest> queue) {
+		TrackFacts? told = self.told;
+		i64 pause = self.place.repeatAfter;
+		if (pause == 0 || told == null || !told.isPlaying || told.duration == 0.0) {
+			self.timer?.clear();
+			return;
+		}
+		Timer timer = self.timer || Timer(() => {
+			queue.add(PlaceRequest.Repeat);
+		});
+		self.timer = timer;
+		timer.setAfter(pause);
+	}
+
+	private void repeat() {
+		TrackFacts? told = self.told;
+		MainSender<PlayingWish>? wishes = self.wishes;
+		if (told != null && wishes != null) {
+			try {
+				self.place.show(told, told, null, wishes);
+				self.timer?.setAfter(self.place.repeatAfter);
+			} catch (IError gone) {} // The next change says what is wrong.
+		}
 	}
 }
 
@@ -126,7 +170,7 @@ class BackgroundPlace implements INowPlayingSystem {
 			}
 		}
 		self.last = track;
-		self.ask(PlaceRequest.Show(TrackFacts(track, self.number), self.cover, wishes));
+		self.ask(PlaceRequest.Show(TrackFacts(track, self.number), self.cover, wishes, self.jobs));
 	}
 
 	@noThrow public void hide() {
