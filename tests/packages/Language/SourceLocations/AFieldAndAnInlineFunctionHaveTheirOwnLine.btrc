@@ -41,7 +41,7 @@ class Place {
 }
 
 @test void aFieldAndAnInlineFunctionHaveTheirOwnLine() {
-	Test.prints(["2"]);
+	Test.prints(["4"]);
 	Console.print(f"{Place().made.line - inside()}");
 }
 
@@ -50,7 +50,7 @@ string outer<T : number>(T value) {
 }
 
 @test void theFunctionIsTheOneThatHasTheCall() {
-	Test.prints(["main", "main", "Place.where", "outer"]);
+	Test.prints(["theFunctionIsTheOneThatHasTheCall", "theFunctionIsTheOneThatHasTheCall", "Place.where", "outer"]);
 	Console.print(function());
 	Function<string()> later = () => function();
 	Console.print(later());
