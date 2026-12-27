@@ -3,7 +3,6 @@
 //! Windows keeps the thread that shows one until a person has answered. So each has a thread of its own, and the windows of the app go on,
 //! also when two of them ask at once.
 
-import Library.Core.Reactive.Background;
 import Library.Interop.Windows.WideString;
 import Library.UI.Backends.{Win32Constants, Win32Program};
 import Library.UI.Question;
@@ -51,9 +50,12 @@ struct AskedDialog {
 /// The question that a window has now.
 class Win32Question {
 	private const HWND owner;
+	private const HWND bell;
 	/// The one whose dialog there is, and the one that waits until that is gone.
 	private Question? shown = null;
 	private Question? next = null;
+	/// A dialog waiting for the main loop to spawn its worker thread.
+	private AskedDialog? pending = null;
 	/// The places of the answers in the order of the buttons.
 	private Vector<i64> order = [];
 	/// A button that the dialog has for sure.
@@ -63,11 +65,10 @@ class Win32Question {
 	HWND? dialog { get; private set; } = null;
 	/// Whether Windows has task dialogs in this process.
 	private const bool hasDialog;
-	/// Starts the thread of each dialog without waiting on the thread of the windows.
-	private const Background<i32> starter = Background<i32>(0);
 
-	Win32Question(HWND owner) {
+	Win32Question(HWND owner, HWND bell) {
 		self.owner = owner;
+		self.bell = bell;
 		self.hasDialog = RawTaskDialogLibrary.isLoaded();
 	}
 
@@ -103,24 +104,32 @@ class Win32Question {
 		// A single `&` in a label would underline the letter after it.
 		string labels = string.join(order.map<string>((place) => question.answers[place].label.replace("\0", "").replace("&", "&&")), "\0");
 		AskedDialog asked = AskedDialog(name = windowText(self.owner), title = question.title, text = question.text, labels = labels, hasCancel = cancel != null, isRisky = question.usualPlace == null, canLeave = question.cancelPlace != null);
+		self.pending = asked;
+		PostMessageW(self.bell, WM_APP_DIALOG, 0, 0);
+	}
+
+	/// Spawns the thread for a queued dialog, called from the application's message window outside `@ui`.
+	void startPending() {
+		AskedDialog? asked = self.pending;
+		if (asked == null) {
+			return;
+		}
+		self.pending = null;
 		HWND owner = self.owner;
-		self.starter.run(() => {
-			spawn(() => {
-				i32 button = 0;
-				i32 error = 0;
-				try {
-					button = asked.ask(owner);
-				} catch (PlatformError failed) {
-					error = i32(failed.code);
-				}
-				try {
-					PostMessageW(owner, WM_APP_ANSWER, u64(button), i64(error));
-				} catch (PlatformError ignored) {
-					// The window was closed meanwhile.
-				}
-			}).detach();
-			return 0;
-		});
+		spawn(() => {
+			i32 button = 0;
+			i32 error = 0;
+			try {
+				button = asked.ask(owner);
+			} catch (PlatformError failed) {
+				error = i32(failed.code);
+			}
+			try {
+				PostMessageW(owner, WM_APP_ANSWER, u64(button), i64(error));
+			} catch (PlatformError ignored) {
+				// The window was closed meanwhile.
+			}
+		}).detach();
 	}
 
 	/// Windows says that the dialog with the number `number` is there.
@@ -143,6 +152,11 @@ class Win32Question {
 	/// Takes the dialog away without an answer. One that isn't there yet goes as soon as it is.
 	@noThrow void close() {
 		self.next = null;
+		if (self.pending != null) {
+			self.pending = null;
+			self.shown = null;
+			return;
+		}
 		self.press();
 	}
 

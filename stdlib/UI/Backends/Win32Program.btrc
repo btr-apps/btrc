@@ -5,7 +5,7 @@
 import Library.Interop.Windows.{WidePath, WideString};
 import Library.UI.Backends.{Win32AppIcon, Win32Constants, Win32Drawing, Win32Menus, Win32Palette, Win32Text};
 import Library.UI.Services.Win32FileDialog;
-import Library.UI.Win32.{RawCommonControls, RawDirect2D, RawShell, RawWin32, RawWin32Events};
+import Library.UI.Win32.{RawCommonControls, RawDirect2D, RawInputScope, RawShell, RawWin32, RawWin32Events};
 
 /// The class of all windows that this program draws itself.
 const string WINDOW_CLASS = "btrc";
@@ -84,6 +84,8 @@ class Win32Program {
 	const SystemFonts fonts;
 	const ID2D1Factory drawing;
 	const Win32Menus menus;
+	/// Whether `msctf.dll` is loaded so fields can report their `TextPurpose` via `SetInputScope`.
+	const bool hasInputScope;
 	/// What the person has chosen for all apps when it was asked last.
 	Win32Choices choices { get; private set; }
 	/// The app's icon at each scale that a window has had.
@@ -105,6 +107,7 @@ class Win32Program {
 		if (!RawCommonControlsLibrary.isLoaded()) {
 			throw PlatformError("comctl32.dll", -1);
 		}
+		self.hasInputScope = RawInputScopeLibrary.isLoaded();
 		SetProcessDpiAwarenessContext(PER_MONITOR_AWARE);
 		INITCOMMONCONTROLSEX controls = INITCOMMONCONTROLSEX();
 		controls.dwICC = ALL_CONTROLS;

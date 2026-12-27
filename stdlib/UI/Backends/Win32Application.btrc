@@ -168,6 +168,11 @@ public class Win32Application implements IUIApplication {
 				case WM_APP_ASK:
 					self.given.takeWork();
 					return 0;
+				case WM_APP_DIALOG:
+					for place in self.places {
+						place.backend.startQuestion();
+					}
+					return 0;
 				case WM_APP_TRAY:
 					self.given.takeTray(u32(first), u32(second & 0xFFFFFFFF));
 					return 0;
