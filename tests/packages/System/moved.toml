@@ -123,6 +123,6 @@
 "test_system_process.TestSystemProcess.test_the_clock_stands_still_while_the_machine_sleeps" = { digest = "s4557a5ae5185db3", tests = ["System theClockStandsStillWhileTheComputerSleeps"] }
 "test_system_process.TestSystemProcess.test_the_peak_of_memory_is_of_this_program" = { digest = "se49673df7912caa", tests = ["System thePeakOfMemoryIsOfThisProgram"] }
 "test_system_process.TestSystemProcess.test_the_status_of_a_child_that_writes_much" = { digest = "s89f94bf5b2e3913", tests = ["System theStatusOfAChildThatWritesMuch"] }
-"test_text_bytes.SystemText.test_a_name_keeps_the_bytes_that_the_system_gave" = { digest = "sedfb3b1e37dc7ab", tests = ["System namesThatAreNotUTF8", "System aVariableThatIsNotUTF8"] }
+"test_text_bytes.SystemText.test_a_name_keeps_the_bytes_that_the_system_gave" = { digest = "sedfb3b1e37dc7ab", tests = ["System namesThatAreNotUTF8", "System aVariableThatIsNotUTF8", "System aChildGetsAVariableThatIsNotUTF8"] }
 
 [left]
