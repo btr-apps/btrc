@@ -21,16 +21,18 @@ const f64 SAME_WIDTH = 0.5;
 const f64 SIZE = 20.0;
 
 /// The family of the font, and how wide its letters are, in thousandths of its size.
-const string FAMILY = "Boxes of btrc";
+public const string FAMILY = "Boxes of btrc";
 const u16 WIDE = 900;
 const u16 WIDE_IN_BOLD = 500;
 
-/// Puts the font among the files that this program brings, a file for each weight. An app does that with `files` in its btrc.toml.
-public void bringFont() {
+/// Puts the font among the files that this program brings, a file for each weight, and gives the folder with them. An app does that with `files` in
+/// its btrc.toml. The file of the regular weight is `boxes.ttf`.
+public string bringFont() {
 	string folder = Path.join(Path.parent(Process.executablePath()), "Files");
 	Directory.createAll(folder);
 	File.writeBytes(Path.join(folder, "boxes.ttf"), madeFont(FAMILY, false, WIDE));
 	File.writeBytes(Path.join(folder, "boxes-bold.ttf"), madeFont(FAMILY, true, WIDE_IN_BOLD));
+	return folder;
 }
 
 public class OwnFont {

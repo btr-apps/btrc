@@ -255,6 +255,17 @@ class WinUIViews {
 		}
 	}
 
+	/// How wide `text` would be in the font that WinUI finds by `source`, for a test. It takes its own when it finds none.
+	f64 widthIn(TextBlock text, string source) {
+		FontFamily? own = text.fontFamily;
+		text.fontFamily = self.familyAt(source);
+		try {
+			return self.drawnWidth(text);
+		} finally {
+			text.fontFamily = own;
+		}
+	}
+
 	/// Each text that `view` draws, with the size of its font, for a test.
 	Vector<(string, f64)> drawnTexts(UIElement view) {
 		Vector<TextBlock> found = [];
@@ -335,7 +346,10 @@ class WinUIViews {
 
 	/// A font by its name. WinUI makes one from a text only for a program that extends the class, or for the reader of XAML.
 	private FontFamily? familyOf(string family, i32 weight) {
-		string name = self.fonts.sourceOf(family, weight);
+		return self.familyAt(self.fonts.sourceOf(family, weight));
+	}
+
+	private FontFamily? familyAt(string name) {
 		FontFamily? known = self.families[name];
 		if (known != null) {
 			return known;
