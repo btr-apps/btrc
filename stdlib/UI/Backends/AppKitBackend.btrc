@@ -356,7 +356,11 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 			frame = Rect(whole.origin.x, whole.origin.y, whole.size.width, whole.size.height);
 		}
 		if (self.places[handle].frame != frame) {
-			self.applyFrame(view, frame.x, frame.y, frame.width, frame.height);
+			ControlHost? host = self.eventHost;
+			NodePeer? peer = self.peers[handle];
+			if (peer == null || !isGlassView(peer.kind) || host == null || !host.tree.isValid(handle) || host.tree.isVisible(handle)) {
+				self.applyFrame(view, frame.x, frame.y, frame.width, frame.height);
+			}
 		}
 		self.places[handle] = NodePlace(parent, rect, frame, shift);
 	}
@@ -843,7 +847,7 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 			// The ring took the place of a border.
 			shownBits |= tree.showsFocus(handle) ? 0 : PROP_BIT_BORDER_COLOR;
 		}
-		syncControlVisualProps(tree, handle, kind, v, shownBits, self.colors);
+		syncControlVisualProps(tree, handle, kind, v, shownBits, self.colors, peer.content, self.places[handle].frame);
 		if (kind == ControlKind.TextArea) {
 			self.areas.of(handle)?.show(tree, dirtyMask, self.colors);
 		}

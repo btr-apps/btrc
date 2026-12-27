@@ -592,7 +592,9 @@ class JobSlots<T> implements IJobSource {
 		// Before `dropAll` looks at the slots: `add` says why.
 		if (Memory.atomicCompareExchange(self.state, QUEUE_OPEN, QUEUE_CLOSING, i32(MemoryOrder.SequentiallyConsistent))) {
 			self.dropAll();
-			Pool.ready().leave(self.place);
+			if (Pool.ready().closePlace(self.place)) {
+				self.end();
+			}
 		}
 	}
 

@@ -4,6 +4,7 @@
 import Library.Core.Collections.Handle;
 import Library.Core.Text.UTF8;
 import Library.System.Env;
+import Library.Geometry.Rect;
 import Library.Image.{Color, Image};
 import Library.UI.Backends.{AppKitAreas, AppKitFields, AppKitLook};
 import Library.UI.ControlCatalog;
@@ -26,7 +27,7 @@ const f64 FULL_CORNER_SENTINEL = 1000.0;
 const u64 APPKIT_PROGRESS_STYLE_BAR = 0;
 const u64 APPKIT_IMAGE_SCALE_AXES = 1;
 const u64 APPKIT_IMAGE_POS_ONLY = 1;
-const u64 APPKIT_IMAGE_POS_LEADING = 7;
+const u64 APPKIT_IMAGE_POS_LEFT = 2;
 const u64 APPKIT_IMAGE_POS_TRAILING = 8;
 /// How far below its button a menu opens.
 const f64 MENU_GAP = 4.0;
@@ -384,12 +385,25 @@ NSColor? textColorOf(ViewTree tree, Handle<View> node, AppKitColors colors) {
 }
 
 /// Applies dirty visual, value, selection, icon, layer, and image properties onto native AppKit view `v`.
-void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind, NSView v, u64 dirtyMask, AppKitColors colors) {
+void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind, NSView v, u64 dirtyMask, AppKitColors colors, NSView? content = null, Rect? knownFrame = null) {
 	if ((dirtyMask & PROP_BIT_VISIBLE) != 0) {
-		NSView_setHidden(v, !tree.isVisible(handle));
+		bool hidden = !tree.isVisible(handle);
+		NSView_setHidden(v, hidden);
+		if (content != null) {
+			NSView_setHidden(content, hidden);
+		}
+		if (isGlassView(kind)) {
+			NSView_setAlphaValue(v, hidden ? 0.0 : tree.opacityOf(handle));
+			if (hidden) {
+				NSView_setFrame(v, CGRect(CGPoint(0.0, 0.0), CGSize(0.0, 0.0)));
+			} else if (knownFrame != null) {
+				NSView_setFrame(v, CGRect(CGPoint(knownFrame.x, knownFrame.y), CGSize(knownFrame.width, knownFrame.height)));
+			}
+		}
 	}
 	if ((dirtyMask & PROP_BIT_OPACITY) != 0) {
-		NSView_setAlphaValue(v, tree.opacityOf(handle));
+		bool hidden = isGlassView(kind) && !tree.isVisible(handle);
+		NSView_setAlphaValue(v, hidden ? 0.0 : tree.opacityOf(handle));
 	}
 	if ((dirtyMask & PROP_BIT_ENABLED) != 0 && isAppKitControlKind(kind)) {
 		NSControl_setEnabled(v, tree.isEnabled(handle));
@@ -493,9 +507,6 @@ void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind
 				NSSegmentedControl_setBorderShape(v, NSControlBorderShapeCapsule());
 				if (tabs) {
 					NSControl_setControlSize(v, NSControlSizeExtraLarge());
-					if (respondsTo(v, "setRole:")) {
-						NSView_setValue_forKey(v, NSNumber_numberWithInt(i32(APPKIT_SEGMENT_ROLE_TABS)), makeAppKitString("role"));
-					}
 				} else if (wantedH >= 27.0) {
 					NSControl_setControlSize(v, wantedH >= 34.0 ? NSControlSizeExtraLarge() : NSControlSizeLarge());
 				}
@@ -608,7 +619,7 @@ void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind
 			if (kind == ControlKind.Button) {
 				bool isIconOnly = tree.titleOf(handle).isEmpty && !opensMenu(tree, handle);
 				NSButton_setImage(v, sym);
-				NSButton_setImagePosition(v, tree.titleOf(handle).isEmpty ? APPKIT_IMAGE_POS_ONLY : APPKIT_IMAGE_POS_LEADING);
+				NSButton_setImagePosition(v, tree.titleOf(handle).isEmpty ? APPKIT_IMAGE_POS_ONLY : APPKIT_IMAGE_POS_LEFT);
 				if (isIconOnly) {
 					NSButton_setBezelStyle(v, NSBezelStyleCircular());
 					NSControl_setControlSize(v, NSControlSizeLarge());
