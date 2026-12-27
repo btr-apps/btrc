@@ -1,17 +1,23 @@
 """Whom `Library.Net` trusts on Windows: its verifier for TLS with chains made here, and an HTTPS exchange of its own client and server.
 
 The program is built with the headers of MinGW-w64 and runs in Wine, or on Windows 11 if a `wine` that stands for it is first on PATH.
-Nothing changes the roots of the machine: the verifier gets a chain engine whose only root is in memory.
+The verifier gets a chain engine whose only root is in memory. One test writes a root into the store of the machine, and takes it out again:
+it does so in Wine, whose machine is a folder of the test, and on Windows 11 only if BTRC_WINDOWS_THROWAWAY says that nobody uses the guest afterwards.
 
     nix develop -c env PYTHONPATH=.:tests:engine/python python3 -B -m unittest tests.test_net_trust_windows
 """
 
 from __future__ import annotations
 
+import base64
+import contextlib
+import hashlib
 import os
 import shutil
+import struct
 import subprocess
 import unittest
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from unittest import mock
 
@@ -192,6 +198,35 @@ class TestTrustOnWindows(LimitsTestCase):
             sources = result.outputs or sorted(map(str, (package / "build" / f"windows-{processor}").rglob("*.c")))
             return sdk.link([*sources, "-lcrypt32", "-lws2_32"], folder, "trust.exe")
 
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        cls.built: Path | None = None
+
+    def runs(self, folder: Path) -> Callable[..., str]:
+        """What runs a command in Wine in this folder, which gets the program `trust.exe`, and gives its output. A skip if there is no Wine."""
+        if self.built is None:
+            made = self.tmp / "built"
+            made.mkdir()
+            type(self).built = self.program(made, "x86_64")
+        shutil.copy(self.built, folder / "trust.exe")
+        wine = real_headers.wine()
+        if wine is None:
+            real_headers.not_tested(f"{self.id()}: built, but there is no Wine to run it")
+            self.skipTest("no Wine")
+        real_headers.not_tested(f"{self.id()}: {'' if real_headers.REAL_WINDOWS else 'real Windows, and '}Windows on Arm")
+        home = folder / "wine"
+        home.mkdir()
+        environment = {"PATH": os.environ.get("PATH", ""), "LANG": "C.UTF-8", "HOME": str(home), "XDG_RUNTIME_DIR": str(home), "WINEPREFIX": str(home / "prefix"),
+                       "WINEDEBUG": "-all", "WINEDLLOVERRIDES": "winemenubuilder.exe=d;mscoree=d;mshtml=d"}
+        self.addCleanup(subprocess.run, [Path(wine).with_name("wineserver"), "-k"], env=environment, timeout=60, check=False)
+
+        def run(*command: str | Path) -> str:
+            done = subprocess.run([wine, *command], cwd=folder, env=environment, capture_output=True, encoding="utf-8", errors="replace", timeout=WINE_SECONDS, check=False)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            return done.stdout.replace("\r", "")
+        return run
+
     def test_windows_policy_the_chain_and_our_own_check_have_to_agree(self) -> None:
         folder = self.tmp / "windows"
         made = Certificates(folder)
@@ -255,20 +290,8 @@ class TestTrustOnWindows(LimitsTestCase):
             for name, bits in {"unknown_root": 10000, "machines_roots": 10000, "issuer_not_sent": 10000, "issuer_is_no_ca": 400, "name_outside_of_ca": 4000}.items():
                 cases[name] = (*cases[name][:3], f"{bits} 0")
         (folder / "cases.txt").write_text("".join(f"{name} {' '.join(map(str, words))}\n" for name, (words, *_) in cases.items()))
-        program = self.program(folder, "x86_64")
-        wine = real_headers.wine()
-        if wine is None:
-            real_headers.not_tested(f"{self.id()}: built, but there is no Wine to run it")
-            return
-        real_headers.not_tested(f"{self.id()}: {'' if real_headers.REAL_WINDOWS else 'real Windows, and '}Windows on Arm")
-        home = self.tmp / "wine"
-        home.mkdir()
-        environment = {"PATH": os.environ.get("PATH", ""), "LANG": "C.UTF-8", "HOME": str(home), "XDG_RUNTIME_DIR": str(home), "WINEPREFIX": str(home / "prefix"),
-                       "WINEDEBUG": "-all", "WINEDLLOVERRIDES": "winemenubuilder.exe=d;mscoree=d;mshtml=d"}
-        self.addCleanup(subprocess.run, [Path(wine).with_name("wineserver"), "-k"], env=environment, timeout=60, check=False)
-        done = subprocess.run([wine, program], cwd=folder, env=environment, capture_output=True, encoding="utf-8", errors="replace", timeout=WINE_SECONDS, check=False)
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        said = dict(line.split("|", 1) for line in done.stdout.replace("\r", "").splitlines())
+        program = self.runs(folder)
+        said = dict(line.split("|", 1) for line in program(folder / "trust.exe").splitlines())
         for name, (_, status, words, windows) in cases.items():
             with self.subTest(name):
                 verdict, _, asked = said.pop(name).partition("|")
@@ -281,6 +304,56 @@ class TestTrustOnWindows(LimitsTestCase):
             "exchange": served,
             "exchange with an address": served if real_headers.REAL_WINDOWS else f"{number('HostnameMismatch')}, refused",
             "exchange with the machine's roots": f"{number('UntrustedRoot')}, refused"})
+
+    def test_a_root_in_the_store_of_the_machine(self) -> None:
+        """Somebody who runs the machine adds a root to it, and later a certificate that they don't trust any more: the next program goes by it."""
+        if real_headers.REAL_WINDOWS and not os.environ.get("BTRC_WINDOWS_THROWAWAY"):
+            real_headers.not_tested(f"{self.id()}: a root in the store of Windows 11, which needs a guest that nobody uses afterwards")
+            self.skipTest("this machine is used by others")
+        folder = self.tmp / "machine"
+        made = Certificates(folder)
+        for name, issuer, extensions in (("root", "root", CA), ("ca", "root", CA), ("leaf", "ca", LEAF), ("other_root", "other_root", CA), ("other", "other_root", LEAF)):
+            made.make(name, issuer, extensions)
+        shutil.copy(made.chain("leaf", "ca"), folder / "server.chain")
+        made.chain("other")
+        cases = {"ours": "- leaf-ca.chain localhost 0 server", "wrong_name": "- leaf-ca.chain other.test 0 server", "expired": "- leaf-ca.chain localhost 400 server",
+                 "other": "- other.chain localhost 0 server"}
+        (folder / "cases.txt").write_text("".join(f"{name} {words}\n" for name, words in cases.items()))
+        run = self.runs(folder)
+
+        def verdicts() -> dict[str, str]:
+            said = dict(line.split("|", 1) for line in run(folder / "trust.exe").splitlines())
+            return {name: STATUS[int(said[name].split(" ")[0])] for name in cases} | {"exchange": said["exchange with the machine's roots"]}
+
+        unknown, refused = "UntrustedRoot", f"{STATUS.index('UntrustedRoot')}, refused"
+        # Our own check of the name and the time comes before Windows is asked.
+        nobody = {"ours": unknown, "wrong_name": "HostnameMismatch", "expired": "Expired", "other": unknown, "exchange": refused}
+        self.assertEqual(verdicts(), nobody)
+        everybody = nobody | {"ours": "Valid", "exchange": "GET /hello HTTP/1.1, served"}
+        with self.kept(run, folder, "Root", "root"):
+            self.assertEqual(verdicts(), everybody)
+            with self.kept(run, folder, "Disallowed", "ca"):
+                # Wine doesn't look into the store of the certificates that nobody may trust.
+                self.assertEqual(verdicts(), nobody if real_headers.REAL_WINDOWS else everybody)
+        self.assertEqual(verdicts(), nobody)
+
+    @contextlib.contextmanager
+    def kept(self, run: Callable[..., str], folder: Path, store: str, name: str) -> Iterator[None]:
+        """The certificate is in this store of the machine for as long as the block runs."""
+        der = base64.b64decode("".join(line for line in (folder / f"{name}.pem").read_text().splitlines() if "-----" not in line))
+        print_of_it = hashlib.sha1(der).hexdigest().upper()  # the name that Windows gives it
+        if real_headers.REAL_WINDOWS:
+            run("certutil", "-f", "-addstore", store, f"{name}.pem")
+        else:  # Wine has no certutil. The value is a list of properties, of which number 32 is the certificate.
+            key = f"HKLM\\SOFTWARE\\Microsoft\\SystemCertificates\\{store}\\Certificates\\{print_of_it}"
+            run("reg", "add", key, "/v", "Blob", "/t", "REG_BINARY", "/d", (struct.pack("<III", 32, 1, len(der)) + der).hex(), "/f")
+        try:
+            yield
+        finally:
+            if real_headers.REAL_WINDOWS:
+                run("certutil", "-delstore", store, print_of_it)
+            else:
+                run("reg", "delete", key, "/f")
 
 
 if __name__ == "__main__":

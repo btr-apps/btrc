@@ -298,7 +298,7 @@ void showFocusRing(NSView view, bool isShown) {
 const f64 FOCUS_RING_WIDTH = 3.0;
 
 /// Applies dirty visual, value, selection, icon, layer, and image properties onto native AppKit view `v`.
-void syncControlVisualProps(ControlHost? host, ViewTree tree, Handle<View> handle, ControlKind kind, NSView v, u64 dirtyMask, AppKitColors colors) {
+void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind, NSView v, u64 dirtyMask, AppKitColors colors) {
 	if ((dirtyMask & PROP_BIT_VISIBLE) != 0) {
 		NSView_setHidden(v, !tree.isVisible(handle));
 	}
@@ -332,7 +332,7 @@ void syncControlVisualProps(ControlHost? host, ViewTree tree, Handle<View> handl
 	if ((dirtyMask & PROP_BIT_TEXT) != 0 && kind == ControlKind.Label) {
 		NSControl_setStringValue(v, makeAppKitString(tree.textOf(handle)));
 	} else if ((dirtyMask & PROP_BIT_TEXT) != 0 && controlIsTyped(kind)) {
-		showText(host, handle, v, tree.textOf(handle));
+		showText(tree, handle, v);
 	}
 	if ((dirtyMask & PROP_BIT_PURPOSE) != 0 && controlIsTyped(kind)) {
 		showPurpose(v, purposeOf(tree, handle));

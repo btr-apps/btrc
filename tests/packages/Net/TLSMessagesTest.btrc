@@ -1,0 +1,307 @@
+//! What a TLS client and server make of the first messages, when they retry, and how two of the library's own sides agree.
+
+import Library.Core.Bytes.Hex;
+import Library.Core.Concurrency.Task;
+import Library.Crypto.{ChaCha20, X509Certificate, X509Identity};
+import Library.Net.{SocketAddr, TCP, TLS, TLSConfig, TLSKeySchedule, TLSServer, TLSWireTable, Transport, TrustStore};
+import Library.Testing.{Expect, Test};
+import NetTests.{CertificatesOfTests, PlayedTLS, PlayedTLSClient, PlayedTLSServer, Resources, TLSProtocolTest, Wire};
+
+/// The alert with which a client ends that hears these records, whatever it said itself, and what it wrote.
+(string, string) heard(Vector<string> records) {
+	ConnectedMemory ends = ConnectedMemory();
+	for record in records {
+		ends.far.writeAll(Hex.decode(record));
+	}
+	string outcome = "no error";
+	try {
+		TLSStream.clientOverTransport(ends.near, TLSConfig("localhost")).close();
+	} catch (TLSError error) {
+		outcome = nameOf(error);
+	}
+	MemoryRange<u8> wire = MemoryRange.allocate<u8>(8192);
+	return (outcome, Hex.encode(wire.sliceTo(ends.far.read(wire))));
+}
+
+/// A record with a ServerHello for a client without a session id.
+string helloRecord(string randomHex, string extensionsHex) {
+	MemoryRange<u8> hello = joined([Hex.decode("0303"), Hex.decode(randomHex), Hex.decode("00130100"), counted(2, Hex.decode(extensionsHex))]);
+	return Hex.encode(joined([Hex.decode("160303"), counted(2, message(SERVER_HELLO, hello))]));
+}
+
+/// The last eight bytes with which a server that knows TLS 1.3 says that it was made to speak TLS 1.2 (RFC 8446, 4.1.3).
+const string DOWNGRADED = "000000000000000000000000000000000000000000000000444f574e47524401";
+const string VERSION = "002b00020304";
+
+@test void aClientRefusesADowngrade() {
+	var (outcome, wire) = heard([helloRecord(DOWNGRADED, VERSION)]);
+	Expect.equal(outcome, "illegal_parameter");
+	Expect.contains(wire, "1503030002022f");
+	// A ChangeCipherSpec before the ServerHello is dropped (RFC 8446, 5), and the client goes on to the ServerHello.
+	var (behindASpec, _) = heard(["140303000101", helloRecord(DOWNGRADED, VERSION)]);
+	Expect.equal(behindASpec, "illegal_parameter");
+}
+
+@test void aClientRefusesOddAlertsAndExtensions() {
+	for each in [(["15030300020328"], "illegal_parameter"), (["1503030002015a".repeat(6)], "unexpected_message"), ([helloRecord("07" + "00".repeat(31), VERSION + "12340000")], "unsupported_extension")] {
+		var (records, wanted) = each;
+		var (outcome, _) = heard(records);
+		Expect.equal(outcome, wanted);
+	}
+}
+
+/// What `work` gives with one side's cipher for `secret`.
+MemoryRange<u8> with(MemoryRange<u8> secret, Function<MemoryRange<u8>(TLSRecordCipher)> work) {
+	TLSRecordCipher cipher = TLSRecordCipher(TLSCipherSuite.ChaCha20Poly1305Sha256, secret);
+	try {
+		return work(cipher);
+	} finally {
+		cipher.close();
+	}
+}
+
+/// RFC 8446, 5.4: a full record of data with as many zeros as fit behind it. The record is opened here by the ciphers alone.
+@test void aRecordCanBePaddedToTheLimit() {
+	MemoryRange<u8> secret = Hex.decode("42" + "00".repeat(31));
+	MemoryRange<u8> text = anyBytes(16384);
+	MemoryRange<u8> buffer = MemoryRange.allocate<u8>(5 + 16640);
+	buffer.copyRange(5, text, 0, text.length);
+	const MemoryRange<u8> record = with(secret, (sender) => sender.seal(TLSContentType.ApplicationData, buffer, text.length, 239).clone());
+	Expect.equal(Hex.encode(record.sliceTo(5)), "1703034100");
+	Expect.equal(record.length, 5 + 16640);
+	var (kind, content) = TrafficKey(secret).open(record.sliceTo(5), record.sliceFrom(5));
+	Expect.isTrue(kind == APPLICATION_DATA && content == text);
+	with(secret, (receiver) => {
+		var (ownKind, ownContent) = receiver.open(record.clone());
+		Expect.isTrue(ownKind == APPLICATION_DATA && ownContent == text);
+		return nothing();
+	});
+}
+
+/// A server that answers the first ClientHello with one HelloRetryRequest and keeps what it hears.
+class RetryingServer implements IPlayedSide {
+	private const TLSPeer peer;
+	private const string extensions;
+	const Vector<MemoryRange<u8>> heard = [];
+
+	RetryingServer(ITransport wire, string extensions) {
+		self.peer = TLSPeer(wire, true);
+		self.extensions = extensions;
+	}
+
+	public void turn() {
+		MemoryRange<u8> hello = self.peer.nextMessage();
+		self.heard.push(hello);
+		if (self.heard.length > 1) {
+			throw EndOfWire("the server has what it wanted");
+		}
+		self.peer.sendRecord(HANDSHAKE, message(SERVER_HELLO, joined([Hex.decode("0303"), sha256Of("HelloRetryRequest".toBytes()), counted(1, HeardHello(hello).sessionId), Hex.decode("130100"), counted(2, Hex.decode(self.extensions))])));
+	}
+
+	/// An extension of the hello with this number, in hex, or "none".
+	string extension(i64 number, u16 kind) {
+		const MemoryRange<u8>? found = HeardHello(self.heard[number]).extensions.find(kind);
+		return found == null ? "none" : Hex.encode(found);
+	}
+}
+
+/// What a client does with a HelloRetryRequest that has these extensions.
+string retried(string extensions) {
+	ConnectedMemory ends = ConnectedMemory();
+	RetryingServer server = RetryingServer(ends.far, extensions);
+	string outcome = "";
+	try {
+		TLSStream.clientOverTransport(Turns(ends.near, server), TLSConfig("localhost")).close();
+	} catch (TLSError error) {
+		outcome = nameOf(error);
+	} catch (EndOfWire over) {}
+	if (server.heard.length < 2) {
+		return outcome;
+	}
+	bool isSame = server.extension(0, 51) == server.extension(1, 51);
+	return f"cookie {server.extension(1, 44)}, {isSame ? "the same share" : "another share"} for {server.extension(1, 51).slice(4, 8)}";
+}
+
+/// RFC 8446, 4.1.4: a HelloRetryRequest that would change nothing is an error, and so is one for a group whose share was there.
+@test void aClientFollowsOnlyARetryThatChangesSomething() {
+	string cookie = "002c000b0009c00c1ec00c1ec00c1e";
+	Expect.equal(retried(f"{VERSION}00330002001d"), "illegal_parameter");
+	Expect.equal(retried(f"{VERSION}00330002001d{cookie}"), "illegal_parameter");
+	Expect.equal(retried(VERSION), "illegal_parameter");
+	Expect.equal(retried(f"{VERSION}{cookie}"), "cookie 0009c00c1ec00c1ec00c1e, the same share for 001d");
+	Expect.equal(retried(f"{VERSION}003300020017"), "cookie none, another share for 0017");
+}
+
+/// RFC 8446, 4.2.8: a server that lacks the share names the group that it wants.
+@test void aServerNamesTheGroupThatItWants() {
+	ConnectedMemory ends = ConnectedMemory();
+	PlayedTLSClient client = PlayedTLSClient(ends.far, "none");
+	client.turn();
+	try {
+		TLSStream.serverOverTransport(ends.near, speaking([TLSNamedGroup.Secp384r1])).close();
+	} catch (IError over) {}
+	MemoryRange<u8> request = client.nextMessage();
+	Extensions says = Extensions.read(request, 39 + i64(request[38]) + 3);
+	Expect.equal(Hex.encode(says.find(51) || nothing()), "0018");
+	Expect.isTrue(says.find(44) != null, "no cookie");
+}
+
+/// One connection between two of the library's own sides: the server does `serve`, while a thread has a client, which gets the address, connects
+/// and asks.
+void between(TLSServerConfig config, SocketAddr address, Function<void(TLSStream)> serve, @send Function<void(SocketAddr)> ask) {
+	TLSServerOfTests door = TLSServerOfTests(config, address);
+	SocketAddr place = door.address;
+	VoidTask asking = spawn(() => ask(place));
+	TLSStream? stream = door.server.acceptAndHandshake();
+	if (stream == null) {
+		throw StateError("no client");
+	}
+	try {
+		serve(stream);
+	} finally {
+		stream.close();
+	}
+	asking.join();
+}
+
+X509Identity identityOf(string certificate, string key, string kind = "PRIVATE KEY") {
+	return X509Identity.fromPEM(certificateFile([certificate]), pemBlock(kind, key).toBytes());
+}
+
+@test(timeoutMs = 30000) void bothSidesShowCertificatesAndExportTheSameKey() {
+	Test.needs(TestNeed.Sockets);
+	TLSServerConfig serving = TLSServerConfig(serverIdentity());
+	serving.cipherSuites = [TLSCipherSuite.Aes128GcmSha256];
+	serving.supportedGroups = [TLSNamedGroup.X25519];
+	serving.alpnProtocols = ["http/1.1", "h2"];
+	serving.clientTrustStore = TrustStore.fromPEM(certificateFile([ROOT_EC]));
+	serving.requireClientCert = true;
+	between(serving, here(), (stream) => {
+		Expect.equal(string.fromBytes(stream.readExact(14)), "ping-before-ku");
+		stream.writeAll(stream.exportKeyingMaterial("EXPORTER-btrc", "loopback".toBytes(), 32));
+		stream.writeAll(stream.readExact(49152));
+		Expect.equal(stream.peerCertificate.subjectCommonName || "", "btrc-client");
+		Expect.equal(stream.alpnProtocol, "http/1.1");
+		Expect.greaterThan(stream.keyUpdates, 1);
+	}, (address) => {
+		TLSConfig asking = pinned();
+		asking.identity = clientIdentity();
+		asking.cipherSuites = [TLSCipherSuite.Aes128GcmSha256];
+		asking.supportedGroups = [TLSNamedGroup.X25519];
+		asking.alpnProtocols = ["h2", "http/1.1"];
+		TLSStream stream = TLSStream.connect(address, asking);
+		try {
+			stream.writeText("ping-before-ku");
+			Expect.isTrue(stream.readExact(32) == stream.exportKeyingMaterial("EXPORTER-btrc", "loopback".toBytes(), 32));
+			stream.requestKeyUpdate(true);
+			MemoryRange<u8> much = anyBytes(49152);
+			stream.writeAll(much);
+			Expect.isTrue(stream.readExact(49152) == much);
+			Expect.equal(stream.alpnProtocol, "http/1.1");
+			Expect.greaterThan(stream.keyUpdates, 1);
+		} finally {
+			stream.close();
+		}
+	});
+}
+
+/// Each server lacks the share that the client sends first.
+@test(timeoutMs = 30000) void bothSidesAgreeOnAGroupAfterARetry() {
+	Test.needs(TestNeed.Sockets);
+	TLSServerConfig wide = TLSServerConfig(identityOf(LEAF_P384, LEAF_P384_KEY, "EC PRIVATE KEY"));
+	wide.cipherSuites = [TLSCipherSuite.Aes256GcmSha384];
+	wide.supportedGroups = [TLSNamedGroup.Secp384r1];
+	between(wide, SocketAddr.parse("[::1]:0"), (stream) => {
+		stream.writeText(f"p384v6:{string.fromBytes(stream.readExact(13))}");
+		Expect.isTrue(stream.namedGroup == TLSNamedGroup.Secp384r1 && stream.cipherSuite == TLSCipherSuite.Aes256GcmSha384 && stream.usedHelloRetryRequest);
+	}, (address) => {
+		TLSConfig asking = TLSConfig.withPinnedRootPEM("", certificateFile([ROOT_P384]));
+		asking.cipherSuites = [TLSCipherSuite.Aes256GcmSha384];
+		asking.supportedGroups = [TLSNamedGroup.X25519, TLSNamedGroup.Secp384r1];
+		TLSStream stream = TLSStream.connectHost("::1", address.port, asking);
+		try {
+			Expect.equal(asking.serverName, "", "the program's own configuration stays as it was");
+			stream.writeText("hello-p384-v6");
+			Expect.equal(string.fromBytes(stream.readAll()), "p384v6:hello-p384-v6");
+			Expect.isTrue(stream.namedGroup == TLSNamedGroup.Secp384r1 && stream.usedHelloRetryRequest);
+		} finally {
+			stream.close();
+		}
+	});
+	TLSServerConfig small = TLSServerConfig(otherServerIdentity());
+	small.cipherSuites = [TLSCipherSuite.ChaCha20Poly1305Sha256];
+	small.supportedGroups = [TLSNamedGroup.Secp256r1];
+	between(small, here(), (stream) => {
+		stream.writeText(f"rsa:{string.fromBytes(stream.readExact(13))}");
+		Expect.isTrue(stream.namedGroup == TLSNamedGroup.Secp256r1 && stream.cipherSuite == TLSCipherSuite.ChaCha20Poly1305Sha256 && stream.usedHelloRetryRequest);
+	}, (address) => {
+		TLSConfig asking = TLSConfig.withPinnedRootPEM("127.0.0.1", certificateFile([ROOT_RSA]));
+		asking.cipherSuites = [TLSCipherSuite.ChaCha20Poly1305Sha256];
+		asking.supportedGroups = [TLSNamedGroup.X25519, TLSNamedGroup.Secp256r1];
+		TLSStream stream = TLSStream.connect(address, asking);
+		try {
+			stream.writeText("chacha-rsa-ok");
+			Expect.equal(string.fromBytes(stream.readAll()), "rsa:chacha-rsa-ok");
+			Expect.isTrue(stream.cipherSuite == TLSCipherSuite.ChaCha20Poly1305Sha256 && stream.usedHelloRetryRequest);
+		} finally {
+			stream.close();
+		}
+	});
+}
+
+/// The client has X25519 as its first choice and knows the hybrid group, too, which is the only one that the server takes.
+@test(timeoutMs = 30000) void bothSidesAgreeOnTheHybridGroupAfterARetry() {
+	Test.needs(TestNeed.Sockets);
+	TLSServerConfig config = TLSServerConfig(serverIdentity());
+	config.supportedGroups = [TLSNamedGroup.X25519MLKEM768];
+	between(config, here(), (stream) => {
+		stream.writeText(f"pq:{string.fromBytes(stream.readExact(7))}");
+		Expect.isTrue(stream.namedGroup == TLSNamedGroup.X25519MLKEM768 && stream.usedHelloRetryRequest);
+	}, (address) => {
+		TLSStream stream = TLSStream.connect(address, pinned());
+		try {
+			stream.writeText("hrr-pqc");
+			Expect.equal(string.fromBytes(stream.readAll()), "pq:hrr-pqc");
+			Expect.isTrue(stream.namedGroup == TLSNamedGroup.X25519MLKEM768 && stream.usedHelloRetryRequest);
+		} finally {
+			stream.close();
+		}
+	});
+}
+
+@test(timeoutMs = 30000) void bothSidesHearThatNoProtocolFits() {
+	Test.needs(TestNeed.Sockets);
+	TLSServerConfig config = TLSServerConfig(serverIdentity());
+	config.alpnProtocols = ["only-h2"];
+	TLSServerOfTests door = TLSServerOfTests(config);
+	SocketAddr address = door.address;
+	Task<string> client = spawn(() => {
+		TLSConfig config = pinned();
+		config.alpnProtocols = ["http/1.1"];
+		try {
+			TLSStream.connect(address, config).close();
+			return "no error";
+		} catch (TLSError error) {
+			return nameOf(error);
+		}
+	});
+	try {
+		door.server.acceptAndHandshake()?.close();
+		Expect.fail("they agreed");
+	} catch (TLSError error) {
+		Expect.equal(nameOf(error), "no_application_protocol");
+	}
+	Expect.equal(client.join(), "told no_application_protocol");
+}
+
+@test void aReadHasItsLimit() {
+	Test.needs(TestNeed.Sockets);
+	ConnectedStreams ends = ConnectedStreams();
+	ends.near.setReadTimeout(120);
+	try {
+		ends.near.read(MemoryRange.allocate<u8>(16));
+		Expect.fail("nobody has written");
+	} catch (PlatformError late) {
+		Expect.isTrue(late.kind == ErrorKind.TimedOut, late.message());
+	}
+}
