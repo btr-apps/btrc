@@ -129,6 +129,7 @@ public class CxxPackage {
 			self.slots.isEmpty ? "" : f"[native.bindings.resources]\nQtSlot = \{ types = [{string.join(self.slots.map<string>((each) => f"\"{each}\""), ", ")}], ownership = \"borrowed\", nullable = true \}\n",
 			f"[native.bindings.overrides]\n{string.join(self.overrides, "\n")}\n",
 			string.join(self.callbacks, "\n"),
+			f"[[platform.modules]]\n{systems}\nmodules = [\"Classes.btrc\"]\n",
 		], "\n");
 	}
 
