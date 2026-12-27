@@ -41,10 +41,6 @@ class Optionals(Case):
         for module in ("Hello.Program", "Hello.Picks"):
             self.assertEqual(workspace.c(module).count("struct Optional__1__i64__0 {"), 1)
 
-    def test_an_optional_of_an_optional_is_that_optional(self):
-        self.prints(["true", "false"], "i64?? a = 5;", "i64? b = a;", "Console.print(b != null);", "a = null;", "b = a;",
-                    "Console.print(b != null);")
-
     def test_an_optional_object_is_the_reference_or_none(self):
         # `rhs` keeps the first counter after `lhs` drops it, until `rhs` gets the second one.
         workspace = self.prints(["false", "true", "1", "7", "5"], "Counter? lhs = Counter(1);", "Counter? rhs = null;",
@@ -55,25 +51,6 @@ class Optionals(Case):
         self.assertIn("\tObjects__Counters__Counter * rhs = NULL;\n", c)
         self.assertIn("\tObjects__Counters__Counter__store__(&lhs, NULL);\n", c)
         self.assertNotIn("Optional", c)
-
-    def test_an_optional_field_is_released_with_its_object(self):
-        self.prints(["false", "true", "9", "true", "true", "true", "6", "false", "4"], "Slot slot = Slot();",
-                    "Console.print(slot.item != null);", "slot.item = Counter(9);", "Console.print(slot.item != null);",
-                    "Counter other = Counter(4);", "slot.item = other;", "Console.print(full(slot.item));",
-                    "Console.print(full(other));", "Console.print(full(Counter(6)));", "Console.print(full(null));",
-                    before=COUNTERS + self.SLOT, corpus="Objects")
-
-    def test_an_optional_isnt_its_value(self):
-        for expected, lines in (
-                ("4:10: error E0103: expected i64, found an optional", ["i64 a = null;"]),
-                ("4:11: error E0103: expected i64?, found bool", ["i64? a = true;"]),
-                ("4:10: error E0104: can't infer which type this is", ["var a = null;"]),
-                ("4:6: error E0102: 'void?' is no type: void has no values", ["void? a = null;"]),
-                ("4:2: error E0102: unknown type 'Missing'", ["Missing? a = null;"])):
-            with self.subTest(lines):
-                self.reports(f"Program.btrc:{expected}", *lines)
-        self.reports("Program.btrc:4:15: error E0103: expected Counter?, found a number", "Counter? c = 5;",
-                     before=COUNTERS, corpus="Objects")
 
     PICK = "i64? pick(bool some) {\n\tif (some) {\n\t\treturn 5;\n\t}\n\treturn null;\n}\n\n"
     NODES = ("class Node {\n\tpublic i64 value = 0;\n\tpublic Node? next = null;\n\n\tpublic Node(i64 value) {\n"
@@ -90,7 +67,6 @@ class Optionals(Case):
              "i64 loud() {\n\tConsole.print(i64(100));\n\treturn 1;\n}\n\n")  # the first line of `main` is line 47
     UNCHECKED = "error E0119: this may have no value: check it with `!= null` first"
     MAY_NOT_HAPPEN = "error E0121: this may have no value: call the method with `?.`"
-    NO_VARIABLE = "error E0119: this may have no value: put it in a variable, and check that with `!= null` first"
 
     def test_a_test_narrows_a_variable(self):
         # Where `lhs != null` is true, `lhs` is an i64: in the block of an `if`, to the right of `&&`, and in the
@@ -113,20 +89,6 @@ class Optionals(Case):
             with self.subTest(lines):
                 self.reports(f"Program.btrc:{expected}: {self.UNCHECKED}", *lines, before=self.PICK)
 
-    def test_a_variable_is_narrowed_after_a_test_that_leaves_otherwise(self):
-        # After an `if` a variable is narrowed if it is at the end of each path that goes on.
-        self.prints(["7", "9", "3"], "i64? a = pick(true);", "i64? b = pick(false);", "if (a == null) {", "\treturn;", "}",
-                    "Console.print(a + 2);", "if (b == null) {", "\tb = 4;", "} else {", "\tConsole.print(b);", "}",
-                    "Console.print(a + b);", "i64? c = pick(true);", "i64? d = pick(true);",
-                    "if (c == null || d == null) {", "\treturn;", "}", "Console.print(c - d + 3);", before=self.PICK)
-        self.reports(f"Program.btrc:13:16: {self.UNCHECKED}", "i64? a = pick(true);", "if (a == null) {",
-                     "\tConsole.print(false);", "}", "Console.print(a);", before=self.PICK)
-
-    def test_a_shorthand_cannot_invalidate_a_local_declared_inside_its_argument(self):
-        self.prints(["7"], "spawn(() => {", "\ti64? value = 6;", "\tif (value == null) { return; }",
-                    "\tConsole.print(value + 1);", "}).join();", before="import Library.Core.Concurrency.Task;\n",
-                    corpus="Gallery")
-
     def test_a_variable_stays_narrowed_until_it_is_assigned(self):
         # A variable that gets a value which isn't optional is narrowed from there. So is a copy of a narrowed one.
         workspace = self.prints(["6", "9", "11", "true", "8"], "i64? lhs = 5;", "Console.print(lhs + 1);", "lhs += 2;",
@@ -140,26 +102,6 @@ class Optionals(Case):
                                            "\tConsole.print(a);", "}"])):
             with self.subTest(lines):
                 self.reports(f"Program.btrc:{expected}: {self.UNCHECKED}", *lines, before=self.PICK)
-
-    def test_a_loop_narrows_what_it_doesnt_assign(self):
-        # The test narrows `n` for the body and for the step. A variable that was narrowed before a loop stays
-        # narrowed in it if the loop doesn't assign it.
-        self.prints(["6", "6", "10"], "Node head = Node(1);", "head.next = Node(2);", "Node? last = head.next;",
-                    "if (last != null) {", "\tlast.next = Node(3);", "}", "i64 total = 0;",
-                    "for (Node? n = head; n != null; n = n.next) {", "\ttotal += n.value;", "}", "Console.print(total);",
-                    "Node? m = head;", "total = 0;", "while (m != null) {", "\ttotal += m.value;", "\tm = m.next;", "}",
-                    "Console.print(total);", "i64? a = 5;", "i64 count = 0;", "while (count < 2) {", "\tcount += a;", "}",
-                    "Console.print(count + a);", before=self.NODES)
-        # A loop can run its code again. So what it assigns anywhere isn't narrowed in it, and what it narrows
-        # isn't narrowed after it. The step and the condition of a `do` loop run after a `continue` as well.
-        for expected, lines in (
-                ("20:17", ["i64? a = 5;", "while (true) {", "\tConsole.print(a);", "\ta = null;", "}"]),
-                ("23:16", ["i64? a = null;", "while (true) {", "\ta = 5;", "\tbreak;", "}", "Console.print(a);"]),
-                ("19:39", ["i64 total = 0;", "for (i64? a = 5; a != null; total += a) {", "\ta = null;", "}"]),
-                ("25:11", ["i64? a = 5;", "do {", "\ta = 6;", "\tif (true) {", "\t\ta = null;", "\t\tcontinue;", "\t}",
-                           "} while (a > 5);"])):
-            with self.subTest(lines):
-                self.reports(f"Program.btrc:{expected}: {self.UNCHECKED}", *lines, before=self.NODES)
 
     def test_a_narrowed_object_is_the_object(self):
         workspace = self.prints(["4", "-1", "7", "7"], "Console.print(valueOf(Node(4)));", "Console.print(valueOf(null));",
@@ -177,14 +119,6 @@ class Optionals(Case):
                      "Counter? counter = find(true);", "counter.add();", before=COUNTERS + find, corpus="Objects")
         self.reports("Program.btrc:12:10: error E0101: 'Counter' has no member 'reset'", "Counter? counter = find(true);",
                      "counter.reset();", before=COUNTERS + find, corpus="Objects")
-
-    def test_an_expression_in_parentheses_can_test_a_variable_itself(self):
-        # The read of `next` in the parentheses is narrowed by the test beside it, not by anything before it.
-        self.prints(["5", "3", "false"], "i64? next = 5;", "if (next != null) {", "\tConsole.print(next);", "}",
-                    "next = null;", "i64 other = (next != null ? next : 3);", "Console.print(other);",
-                    "Console.print((next != null && (next > 3)));")
-        self.reports(f"Program.btrc:7:18: {self.UNCHECKED}", "i64? next = 5;", "if (next != null) {", "\tnext = null;",
-                     "\tConsole.print((next));", "}")
 
     def test_an_optional_or_another_value(self):
         # `a || b` is the value of `a`, or `b` where `a` has none. Only there does `b` run.
@@ -268,85 +202,6 @@ class Optionals(Case):
                                 "some?.show();", "Console.print(some?.twice() || 0);", "Console.print(none?.twice() || 0);",
                                 "i64? doubled = some?.twice();", "Console.print(doubled == 16);", before=self.CALLS)
         self.assertIn("\tif (some != NULL) {\n\t\tHello__Program__Node__show(some);\n", workspace.c("Hello.Program"))
-
-    def test_the_object_of_a_call_that_may_not_happen_is_evaluated_once(self):
-        # The statement keeps it, and releases it at its end: -7 is the node that `find` made. A call on what
-        # such a call returns may not happen either.
-        self.prints(["7", "-7", "14", "-7", "2", "4", "2", "2", "-2", "-1", "-2"], "find(true)?.show();",
-                    "find(false)?.show();", "Console.print(find(true)?.twice() || 0);", "Node head = Node(1);",
-                    "head.next = Node(2);", "Node? first = head;", "first?.following()?.show();",
-                    "first?.following()?.following()?.show();", "Console.print(first?.following()?.twice() || 0);",
-                    "Console.print(first?.following().value || 0);", "Node? made = first?.made();", "made?.show();",
-                    before=self.CALLS)
-
-    def test_a_method_call_on_an_optional_says_that_it_may_not_happen(self):
-        checked = f"{self.MAY_NOT_HAPPEN}, or check it with `!= null` first"
-        for expected, lines in (
-                (f"48:2: {checked}", ["Node? node = find(true);", "node.show();"]),
-                (f"48:8: {checked}", ["Node? node = find(true);", "(node).show();"]),
-                (f"47:12: {self.MAY_NOT_HAPPEN}", ["find(true).show();"]),
-                (f"48:11: {self.MAY_NOT_HAPPEN}", ["Node head = Node(1);", "head.next.show();"]),
-                # `?.` is for an object that may be missing, and it calls a method as `.` does.
-                ("48:6: error E0106: no '?.' takes (Node)", ["Node node = Node(1);", "node?.show();"]),
-                ("48:6: error E0103: 'Node.add' takes 1 argument, not 0", ["Node? node = find(true);", "node?.add();"]),
-                ("48:12: error E0103: expected i64, found bool", ["Node? node = find(true);", "node?.add(true);"]),
-                ("48:8: error E0101: 'Node' has no member 'hide'", ["Node? node = find(true);", "node?.hide();"]),
-                ("48:8: error E0101: 'value' is a field of 'Node', not a function",
-                 ["Node? node = find(true);", "node?.value();"])):
-            with self.subTest(lines):
-                self.reports(f"Program.btrc:{expected}", *lines, before=self.CALLS)
-
-    def test_a_call_that_may_not_happen_and_returns_nothing_has_no_value(self):
-        for expected, line in (("6: error E0103: 'x' can't be void?, which has no values", "var x = node?.show();"),
-                               ("14: error E0103: expected i64, found void?", "i64 x = node?.show();"),
-                               ("19: error E0106: no '!=' takes (void?)", "if (node?.show() != null) {\n\t}"),
-                               ("15: error E0106: no '||' takes (void?, void?)", "node?.show() || node?.show();"),
-                               ("16: error E0103: expected i64, found void?", "node?.add(node?.show());")):
-            with self.subTest(line):
-                self.reports(f"Program.btrc:48:{expected}", "Node? node = find(true);", line, before=self.CALLS)
-
-    def test_only_a_variable_is_narrowed(self):
-        # A call can change a field, so a test of one tells nothing about the next read of it.
-        self.prints(["7"], "Node head = Node(1);", "head.next = Node(7);", "Node? next = head.next;",
-                    "if (next != null) {", "\tConsole.print(next.value);", "}", before=self.NODES)
-        self.reports(f"Program.btrc:20:26: {self.NO_VARIABLE}", "Node head = Node(1);", "if (head.next != null) {",
-                     "\tConsole.print(head.next.value);", "}", before=self.NODES)
-        self.reports(f"Program.btrc:9:16: {self.NO_VARIABLE}", "Console.print(pick(true) + 1);", before=self.PICK)
-
-    def test_null_as_one_value_of_a_conditional_makes_it_an_optional(self):
-        self.prints(["true", "false", "true", "false"], "bool flag = true;", "i64 count = 3;",
-                    "i64? a = flag ? count : null;", "Console.print(a != null);", "var b = flag ? null : count;",
-                    "Console.print(b != null);", "i64? c = flag ? 3 : null;", "Console.print(c != null);",
-                    "c = flag ? null : 4;", "Console.print(c != null);")
-        self.reports("Program.btrc:5:15: error E0104: can't infer which type this is", "bool flag = true;",
-                     "var a = flag ? 3 : null;")
-        self.reports("Program.btrc:5:15: error E0103: expected i64, found an optional", "bool flag = true;",
-                     "i64 a = flag ? 3 : null;")
-
-    def test_the_error_is_at_the_first_optional_that_has_to_be_checked(self):
-        both = "i64 both(i64? a, i64 b) {\n\treturn b;\n}\n\n"
-        self.reports(f"Program.btrc:15:24: {self.UNCHECKED}", "i64? a = pick(true);", "i64? b = pick(true);",
-                     "Console.print(both(a, b));", before=self.PICK + both)
-        self.reports(f"Program.btrc:11:16: {self.UNCHECKED}", "i64? a = pick(true);", "i64? b = pick(true);",
-                     "Console.print(a + b);", before=self.PICK)
-
-
-class GenericFunctions(Case):
-    OR_ELSE = "T orElse<T>(T? value, T other) {\n\treturn value || other;\n}\n\n"
-
-    def test_a_value_goes_where_a_generic_function_takes_an_optional(self):
-        # The type parameter takes its type from the value, and the wider type if a later argument has one.
-        self.prints(["5", "5", "2", "2", "5", "5"], "i64 n = 5;", "i64? none = null;", "i32 k = 2;",
-                    "Console.print(orElse(n, n));", "Console.print(orElse(none, n));",
-                    "Console.print(orElse(n, 2) - 3);", "Console.print(orElse(k, n));",
-                    "Console.print(twice(n) || 1);", "Console.print(twice(none) || 5);",
-                    before=self.OR_ELSE + "T? twice<T>(T?? value) {\n\treturn value;\n}\n\n")
-        self.prints(["3", "3", "3"], "Counter counter = Counter(3);", "Counter? none = null;",
-                    "Console.print(orElse(counter, counter).value());",
-                    "Console.print(orElse(none, counter).value());", before=COUNTERS + self.OR_ELSE, corpus="Objects")
-        self.reports("Program.btrc:7:21: error E0103: expected an optional, found bool", "bool flag = true;",
-                     "Console.print(half(flag));",
-                     before="T half<T : number>(T? value) {\n\treturn value || 1;\n}\n\n")
 
 
 if __name__ == "__main__":

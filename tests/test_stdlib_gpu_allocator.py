@@ -15,7 +15,7 @@ from pathlib import Path
 
 from gpu_expected import needs_gpu, no_gpu
 from test_stdlib_gpu_vk_d3d12 import build_d3d12_program, find_wine, find_zig_bin, run_windows_program
-from test_stdlib_gpu_xplat import LANGUAGE, build, cross_target_sdkroot, find_vulkan_loader, make_gpu_app, run_gpu_app
+from test_stdlib_gpu_xplat import LANGUAGE, build, cross_target_sdkroot, find_vulkan_loader, gpu_app_store, make_gpu_app, run_gpu_app
 
 # A device with `room` bytes, which notes every block that is open.
 BLOCKS_SRC = """import Library.Core.Math.Random;
@@ -354,7 +354,7 @@ class ManyResources(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             tmp = Path(folder)
             with cross_target_sdkroot("linux", tmp):
-                made = build.build(make_gpu_app(tmp, "Many", MANY_SRC), tmp / "store", jobs=4, language=LANGUAGE)
+                made = build.build(make_gpu_app(tmp, "Many", MANY_SRC), gpu_app_store(), jobs=4, language=LANGUAGE)
             self.assertEqual(made.diagnostics, [])
             self.check(subprocess.run([str(made.executable)], capture_output=True, text=True, timeout=300, env={**os.environ, "LD_LIBRARY_PATH": str(loader)}))
 

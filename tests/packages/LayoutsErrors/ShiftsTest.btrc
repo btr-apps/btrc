@@ -1,0 +1,15 @@
+//! Changes to a part of an element of a fixed array or a Vector, where the element is stored.
+
+const i32[8] T = [1, 2, 3, 4, 5, 6, 7, 8];
+
+@realtime i32 a(u32 bits) { return T[bits >> 28]; } // 37: error E0136: this index isn't proven to be in range, and its check has effect 'throws', forbidden here (throws): compare it with the length
+
+@realtime i32 b(i32 bits) { return T[bits >> 29]; } // 37: error E0136: this index isn't proven to be in range, and its check has effect 'throws', forbidden here (throws): compare it with the length
+
+@realtime i32 c(u32 bits) { return T[bits >> 32]; } // 37: error E0136: this index isn't proven to be in range, and its check has effect 'throws', forbidden here (throws): compare it with the length
+
+@realtime i32 d(u32 bits, u32 by) { return T[bits >> by]; } // 45: error E0136: this index isn't proven to be in range, and its check has effect 'throws', forbidden here (throws): compare it with the length
+
+@realtime i32 e(i32 bits) { return T[bits >> -3]; } // 37: error E0136: this index isn't proven to be in range, and its check has effect 'throws', forbidden here (throws): compare it with the length
+
+void aShiftThatKeepsTooManyBitsProvesNothing() { }

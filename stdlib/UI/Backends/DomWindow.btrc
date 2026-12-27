@@ -1,7 +1,7 @@
 //! DomWindow: the page of a browser as the window of an app.
 
 import Library.Geometry.Rect;
-import Library.UI.Backends.{DomControls, DomLook, DomStyle, DomTitle};
+import Library.UI.Backends.{DomControls, DomLook, DomQuestion, DomStyle, DomTitle};
 import Library.UI.ControlCatalog;
 import Library.UI.RawDom;
 import Library.UI.ThemeCatalog;
@@ -25,7 +25,7 @@ class DomWindow {
 	DomWindow() {
 		Element page = Window_document();
 		Element sheet = makeElement("style");
-		Node_setTextContent(sheet, f"{domSheet()}{TITLE_RULES}");
+		Node_setTextContent(sheet, f"{domSheet()}{TITLE_RULES}{questionRules()}");
 		Node_appendChild(Document_head(page), sheet);
 		self.root = makeControl(ControlKind.Window);
 		self.edges = makeElement("div");

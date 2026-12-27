@@ -1,0 +1,67 @@
+//! A cache whose keys can't be hashed at some call.
+
+import Library.Core.Collections.WeightedCache;
+import Library.Testing.Expect;
+
+/// Which call of `hashCode` throws, counted from 1.
+class Hash {
+	public static i64 calls = 0;
+	public static i64 throwsAt = 0;
+}
+
+class Key implements IHashable {
+	public i64 id;
+	public Key(i64 id) {
+		self.id = id;
+	}
+	public u64 hashCode() {
+		Hash.calls += 1;
+		if (Hash.calls == Hash.throwsAt) {
+			throw StateError("no hash");
+		}
+		return u64(self.id);
+	}
+	public bool operator ==(Key other) {
+		return self.id == other.id;
+	}
+}
+
+class Value {
+	public static i64 live = 0;
+	public Value() {
+		Value.live += 1;
+	}
+	~Value() {
+		Value.live -= 1;
+	}
+}
+
+@test void everyEvictedEntryIsHeardOfWhenAHashThrows() {
+	i64 thrown = 0;
+	for (i64 weight = 1; weight <= 5; weight += 1) {
+		for (i64 at = 1; at < 10; at += 1) {
+			i64 heard = 0;
+			i64 before = Value.live;
+			WeightedCache<Key, Value> cache = WeightedCache<Key, Value>(5, (Key _key, Value _value) => {
+				heard += 1;
+			});
+			for (i64 id = 0; id < 5; id += 1) {
+				cache.put(Key(id), Value());
+			}
+			Hash.calls = 0;
+			Hash.throwsAt = at;
+			try {
+				cache.put(Key(9), Value(), weight);
+			} catch (StateError error) {
+				thrown += 1;
+			}
+			Hash.throwsAt = 0;
+			string about = f"weight {weight}, the hash throws at call {at}";
+			Expect.equal(heard, cache.evictions, about);
+			Expect.equal(Value.live - before, cache.length, about);
+			cache.clear();
+			Expect.equal(Value.live, before, about);
+		}
+	}
+	Expect.greaterThan(thrown, 5);
+}

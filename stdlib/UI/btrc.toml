@@ -102,7 +102,8 @@ os = ["web"]
 modules = [
 	"Backends/DomBackend.btrc", "Backends/DomControls.btrc", "Backends/DomDrawing.btrc", "Backends/DomFrames.btrc",
 	"Backends/DomInput.btrc", "Backends/DomItems.btrc", "Backends/DomJobs.btrc", "Backends/DomKeys.btrc", "Backends/DomLook.btrc",
-	"Backends/DomPeers.btrc", "Backends/DomStyle.btrc", "Backends/DomText.btrc", "Backends/DomTitle.btrc", "Backends/DomWindow.btrc",
+	"Backends/DomPeers.btrc", "Backends/DomQuestion.btrc", "Backends/DomStyle.btrc", "Backends/DomText.btrc",
+	"Backends/DomTitle.btrc", "Backends/DomWindow.btrc",
 	"Services/WebFiles.btrc", "Services/WebMenu.btrc", "Services/WebPromise.btrc", "Services/WebServices.btrc",
 ]
 
@@ -647,6 +648,7 @@ modules = [
 	"Backends/WinUIPeers.btrc",
 	"Backends/WinUIPictures.btrc",
 	"Backends/WinUIReading.btrc",
+	"Backends/WinUISliders.btrc",
 	"Backends/WinUIViews.btrc",
 	"Backends/WinUIWindow.btrc",
 ]
@@ -694,7 +696,7 @@ symbols = [
 	"Event.target", "Event.timeStamp", "Event.type", "EventTarget.constructor", "EventTarget.dispatchEvent", "FileList.item",
 	"FileList.length", "HTMLAnchorElement.setDownload", "HTMLAnchorElement.setHref", "HTMLCanvasElement.getContext",
 	"HTMLCanvasElement.setHeight", "HTMLCanvasElement.setWidth", "HTMLCanvasElement.width", "HTMLDialogElement.close",
-	"HTMLDialogElement.showModal", "HTMLElement.blur", "HTMLElement.click", "HTMLElement.focus", "HTMLElement.hidePopover",
+	"HTMLDialogElement.open", "HTMLDialogElement.showModal", "HTMLElement.blur", "HTMLElement.click", "HTMLElement.focus", "HTMLElement.hidePopover",
 	"HTMLElement.offsetHeight", "HTMLElement.offsetWidth", "HTMLElement.setStyle", "HTMLElement.setTabIndex",
 	"HTMLElement.showPopover", "HTMLInputElement.checked", "HTMLInputElement.files", "HTMLInputElement.setAccept",
 	"HTMLInputElement.setChecked", "HTMLInputElement.setDisabled", "HTMLInputElement.setMax", "HTMLInputElement.setMin",
@@ -703,7 +705,7 @@ symbols = [
 	"HTMLLabelElement.setHtmlFor", "HTMLMeterElement.setHigh", "HTMLMeterElement.setMax", "HTMLMeterElement.setMin",
 	"HTMLMeterElement.setValue", "HTMLNumberedElement.setAttribute", "HTMLNumberedElement.style", "HTMLProgressElement.setMax", "HTMLProgressElement.setValue",
 	"HTMLSelectElement.selectedIndex", "HTMLSelectElement.setSelectedIndex", "ImageData.constructor", "JSON.parse",
-	"KeyboardEvent.code", "KeyboardEvent.key", "MediaQueryList.matches", "MessageChannel.constructor", "MessageChannel.port1",
+	"KeyboardEvent.code", "KeyboardEvent.key", "KeyboardEvent.repeat", "MediaQueryList.matches", "MessageChannel.constructor", "MessageChannel.port1",
 	"MessageChannel.port2", "MessagePort.postMessage", "MessagePort.start", "Navigator.clipboard", "Navigator.platform",
 	"Navigator.userAgent", "Node.appendChild", "Node.cloneNode", "Node.insertBefore", "Node.replaceChild",
 	"Node.setTextContent", "PointerEvent.altKey", "PointerEvent.button", "PointerEvent.clientX", "PointerEvent.clientY",

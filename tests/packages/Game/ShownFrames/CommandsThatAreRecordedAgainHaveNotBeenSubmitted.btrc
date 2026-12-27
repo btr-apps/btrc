@@ -1,4 +1,4 @@
-//! Moved from test_game_frames.ShownFrames.
+//! What frames hold, and that it is free again: frames of `SceneRenderer.renderFrame` that fail, and frames shown in a window.
 
 import Library.Core.Collections.Handle;
 import Library.Core.Math;

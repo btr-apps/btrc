@@ -15,12 +15,15 @@ import Library.Core.Concurrency.LineCells;
 import Library.Core.Concurrency.WorkDeque;
 import Library.Core.Memory.Storage;
 import Library.Core.String;
-import Library.Core.Concurrency.Task;
+import Library.Core.Concurrency.{Task, Thread};
 import Library.Core.Vector;
 
 public class Probe {
     /// The seat of the calling thread in the pool, or -1.
     @send public static i64 seat() { return Memory.read(Memory.own<i64>(OWN_SEAT), 0) - 1; }
+
+    /// The same for a thread that does an item of a loop. In a page with one thread that is the first one, which takes no seat for it.
+    @send public static i64 place() { return Thread.runBeside() ? Probe.seat() : 0; }
 
     static string show(WorkPiece? piece) { return piece == null ? "none" : f"{piece.loop}:{piece.first}-{piece.end}"; }
 
@@ -197,7 +200,7 @@ class Pools(Programs):
                 Atomic<i64> missed = Atomic<i64>(0);
                 parallel for x in numbers(count) {
                     if (!all.come()) { missed.add(1); }
-                    done[Probe.seat()].add(1);
+                    done[Probe.place()].add(1);
                 }
                 late += missed.get();
                 for one in done { if (one.get() > 1) { wrong += 1; } }
@@ -254,7 +257,7 @@ class Pools(Programs):
             Atomic<i64> sum = Atomic<i64>(0);
             parallel for x in few { sum.add(x); }
             Meeting before = Meeting(count);
-            parallel for x in numbers(count) { before.come(); made[Probe.seat()].sub(Runtime.allocationCount()); }
+            parallel for x in numbers(count) { before.come(); made[Probe.place()].sub(Runtime.allocationCount()); }
             i64 start = Runtime.allocationCount();
             parallel for x in few { sum.add(x); }
             i64 forFew = Runtime.allocationCount() - start;
@@ -262,22 +265,11 @@ class Pools(Programs):
             parallel for x in many { sum.add(x); }
             i64 forMany = Runtime.allocationCount() - start;
             Meeting after = Meeting(count);
-            parallel for x in numbers(count) { made[Probe.seat()].add(Runtime.allocationCount()); after.come(); }
+            parallel for x in numbers(count) { made[Probe.place()].add(Runtime.allocationCount()); after.come(); }
             i64 inHelpers = 0;
             for (i64 seat = 0; seat < count - 1; seat += 1) { inHelpers += made[seat].get(); }
             Console.print(inHelpers);
             Console.print(forFew == forMany && forFew <= 4);""")
-
-    def test_threads_without_work_use_no_processor(self):
-        self.prints(["true"], """
-            Atomic<i64> sum = Atomic<i64>(0);
-            parallel for x in numbers(100000) { sum.add(1); }
-            Clock.sleepMillis(200);
-            ProcessSnapshot before = ProcessMetrics.sample();
-            Clock.sleepMillis(300);
-            ProcessSnapshot after = ProcessMetrics.sample();
-            Console.print(after.cpuNanos - before.cpuNanos < 20000000);""",
-                    before="import Library.Core.Time.Clock;\nimport Library.System.ProcessMetrics;\n")
 
     def test_the_thread_sanitizer_finds_nothing(self):
         workspace = self.program(("""

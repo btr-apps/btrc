@@ -1,0 +1,91 @@
+//! Library.Interop.Posix on the files, pipes and variables of this computer.
+//! Written by hand.
+
+import Library.Interop.Posix.FileDescriptor;
+import Library.Interop.Posix.{FileSystem, Raw, RawStat};
+import Library.System.{Directory, Path};
+import Library.Testing.{Expect, Test};
+
+/// Whether the mode of a file says that it's of this kind.
+bool isKind(stat file, i64 kind) {
+	return (u32(file.st_mode) & u32(S_IFMT())) == u32(kind);
+}
+
+/// The code of the system's error, or 0 if there was none.
+i32 errorOf(Function<void()> call) {
+	try {
+		call();
+	} catch (PlatformError error) {
+		return error.code;
+	}
+	return 0;
+}
+
+@test void aFileAndALinkToItAreWrittenReadAndListed() {
+	Test.needs(TestNeed.Folders);
+	string root = Directory.makeTempDir();
+	try {
+		string folder = Path.join(root, "sub");
+		string path = Path.join(folder, "data.txt");
+		string link = Path.join(folder, "link.txt");
+		mkdir(folder, 0o755);
+		FileDescriptor file = FileDescriptor(open(path, i32(O_CREAT() | O_RDWR() | O_TRUNC()), 0o644));
+		try {
+			file.writeAll("hello-posix".toNullTerminatedBytes().subrange(0, 11));
+			file.sync();
+			file.seek(0, 0);
+			MemoryRange<u8> bytes = MemoryRange.allocate<u8>(16);
+			i64 count = file.readBytes(bytes.subrange(0, 11));
+			Expect.equal(string.fromBytes(bytes, count), "hello-posix");
+			stat written = fstat(file.raw());
+			Expect.equal(written.st_size, 11);
+			Expect.isTrue(isKind(written, S_IFREG()));
+		} finally {
+			file.close();
+		}
+		symlink(path, link);
+		Expect.isTrue(isKind(lstat(link), S_IFLNK()));
+		Expect.equal(readLink(link), path);
+		Vector<FolderItem> items = readFolder(fdopendir(open(folder, i32(O_RDONLY()), 0)));
+		Expect.equal(items.length, 2);
+		unlink(link);
+		unlink(path);
+		rmdir(folder);
+		Expect.isFalse(Directory.list(root).length > 0);
+	} finally {
+		Directory.removeAll(root);
+	}
+}
+
+@test void aPipeGivesWhatWasWrittenToIt() {
+	PipePair pair = PipePair.create();
+	try {
+		pair.writer.writeAll("hello".toNullTerminatedBytes().subrange(0, 5));
+		MemoryRange<u8> bytes = MemoryRange.allocate<u8>(8);
+		i64 count = pair.reader.readBytes(bytes.subrange(0, 5));
+		Expect.equal(string.fromBytes(bytes, count), "hello");
+	} finally {
+		pair.close();
+	}
+}
+
+@test void aVariableOfTheEnvironmentIsThereUntilItIsUnset() {
+	setenv("BTRC_INTEROP_TEST", "ok42", 1);
+	Expect.equal(getenv("BTRC_INTEROP_TEST") || "missing", "ok42");
+	unsetenv("BTRC_INTEROP_TEST");
+	Expect.isTrue(getenv("BTRC_INTEROP_TEST") == null);
+}
+
+@test void anErrorOfTheSystemHasItsCode() {
+	Expect.equal(errorOf(() => {
+		statPath("/nonexistent/btrc_missing_path");
+	}), 2, "ENOENT");
+	Expect.greaterThan(errorOf(() => {
+		waitpid(-99999, 0);
+	}), 0);
+}
+
+@test void aProgramHasANumberAndAFolder() {
+	Expect.greaterThan(getpid(), 0);
+	Expect.isTrue(currentDirectory().length > 0);
+}

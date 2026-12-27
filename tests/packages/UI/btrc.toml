@@ -32,3 +32,11 @@ thread = "ui"
 mode = "c"
 params = [{ name = "time", c-type = "double", type = "f64" }, { name = "context", role = "context", c-type = "void *" }]
 calls = [{ name = "requestFrame", symbol = "Window.requestAnimationFrame", fn = "callback", ctx = "callbackContext" }]
+
+[[platform.modules]]
+os = ["macos"]
+modules = [
+	"AppKitBarsTest.btrc", "AppKitControlsTest.btrc", "AppKitDisplayTest.btrc", "AppKitFormTest.btrc", "AppKitPaintingTest.btrc",
+	"Scrolling/AScrollInARealWindowAllocatesNothingButTheTextOfNewRows.btrc",
+	"Text/ALabelOfAppkitIsAsWideAsItsLongestLine.btrc", "Text/LabelsAreAsHighAsTheirLines.btrc",
+]

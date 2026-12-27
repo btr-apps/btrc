@@ -1,0 +1,112 @@
+//! The ways from one thread to another that have no lock: SPSCRing, MPSCRing and AtomicSlot.
+
+import Library.Core.Concurrency.Task;
+import Library.Core.Concurrency.{AtomicSlot, MPSCRing, SPSCRing};
+import Library.Testing.{Expect, Test};
+
+@test void aRingForOneWriter() {
+	SPSCRing<i64> ring = SPSCRing<i64>(4);
+	SPSCWriter<i64> writer = ring.takeWriter();
+	SPSCReader<i64> reader = ring.takeReader();
+	for (i64 i = 1; i <= 4; i += 1) {
+		Expect.isTrue(writer.tryPush(i * 10));
+	}
+	Expect.isFalse(writer.tryPush(50));
+	for (i64 i = 1; i <= 4; i += 1) {
+		Expect.isTrue(reader.tryPop() == i * 10);
+	}
+	Expect.isTrue(reader.tryPop() == null);
+	Expect.isTrue(reader.isEmpty);
+}
+
+@test void aRingForManyWriters() {
+	MPSCRing<i64> ring = MPSCRing<i64>(4);
+	MPSCReader<i64> reader = ring.takeReader();
+	for (i64 i = 1; i <= 4; i += 1) {
+		Expect.isTrue(ring.tryPush(i));
+	}
+	Expect.isFalse(ring.tryPush(5));
+	for (i64 i = 1; i <= 4; i += 1) {
+		Expect.isTrue(reader.tryPop() == i);
+	}
+	Expect.isTrue(reader.isEmpty);
+}
+
+/// Pushes the numbers from `first` to `last`, and waits for room.
+Task<i64> pushing(MPSCRing<i64> ring, i64 first, i64 last) {
+	return spawn(() => {
+		i64 sent = 0;
+		for (i64 i = first; i <= last; i += 1) {
+			while (!ring.tryPush(i)) {}
+			sent += i;
+		}
+		return sent;
+	});
+}
+
+@test void twoThreadsWriteIntoOneRing() {
+	Test.needs(TestNeed.Threads);
+	MPSCRing<i64> ring = MPSCRing<i64>(64);
+	MPSCReader<i64> reader = ring.takeReader();
+	Task<i64> one = pushing(ring, 1, 100);
+	Task<i64> other = pushing(ring, 101, 200);
+	Vector<bool> seen = [];
+	seen.resize(201, false);
+	i64 count = 0;
+	i64 last = 0;
+	i64 lastOfOther = 100;
+	while (count < 200) {
+		i64? got = reader.tryPop();
+		if (got != null) {
+			Expect.isFalse(seen[got]);
+			seen[got] = true;
+			count += 1;
+			// What one thread pushes stays in its order.
+			if (got <= 100) {
+				Expect.equal(got, last + 1);
+				last = got;
+			} else {
+				Expect.equal(got, lastOfOther + 1);
+				lastOfOther = got;
+			}
+		}
+	}
+	Expect.equal(one.join() + other.join(), 20100);
+	Expect.isTrue(reader.isEmpty);
+}
+
+@test void aSlotHasRoomForOne() {
+	AtomicSlot<i64> slot = AtomicSlot<i64>();
+	Expect.isTrue(slot.isEmpty);
+	Expect.isTrue(slot.tryTake() == null);
+	Expect.isTrue(slot.tryPut(300));
+	Expect.isFalse(slot.tryPut(400));
+	Expect.isFalse(slot.isEmpty);
+	Expect.isTrue(slot.tryTake() == 300);
+	Expect.isTrue(slot.isEmpty);
+	Expect.isTrue(slot.tryTake() == null);
+	Expect.isTrue(slot.tryPut(400));
+}
+
+/// Each number comes through once and in its order, whoever is faster.
+@test void aSlotBetweenTwoThreads() {
+	Test.needs(TestNeed.Threads);
+	AtomicSlot<i64> way = AtomicSlot<i64>();
+	Task<bool> taker = spawn(() => {
+		i64 expected = 1;
+		while (expected <= 2000) {
+			i64? got = way.tryTake();
+			if (got != null) {
+				if (got != expected) {
+					return false;
+				}
+				expected += 1;
+			}
+		}
+		return true;
+	});
+	for (i64 i = 1; i <= 2000; i += 1) {
+		while (!way.tryPut(i)) {}
+	}
+	Expect.isTrue(taker.join());
+}

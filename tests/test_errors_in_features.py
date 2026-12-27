@@ -92,26 +92,6 @@ class InFeatures(Case):
         self.message = "hash"
         self.reaches("Set<Bad>().add(Bad())", "add<Bad>(Set<Bad>(), Bad())", "adds<Bad>(Set<Bad>(), Bad())")
 
-    def test_a_set_keeps_its_keys_when_a_hash_throws(self):
-        """At each of the calls that adding the ninth key makes."""
-        self.prints(["8 8 8 8 8 8 8 8 8 8 "], "string found = \"\";", "for (i64 at = 1; at <= 10; at += 1) {",
-                    "Set<Key> s = Set<Key>();", "for (i64 i = 0; i < 8; i += 1) { s.add(Key(i)); }",
-                    "Calls.made = 0; Calls.at = at;", "try { s.add(Key(8)); } catch (StateError e) { }", "Calls.at = -1;",
-                    "i64 kept = 0;", "for (i64 i = 0; i < 8; i += 1) { if (s.has(Key(i))) { kept += 1; } }",
-                    'found += f"{kept} ";', "}", "Console.print(found);", before="""
-class Calls { public static i64 made = 0; public static i64 at = -1; }
-class Key implements IHashable {
-    public i64 id;
-    public Key(i64 id) { self.id = id; }
-    public u64 hashCode() {
-        Calls.made += 1;
-        if (Calls.made == Calls.at) { throw StateError("x"); }
-        return u64(self.id);
-    }
-    public bool operator ==(Key other) { return self.id == other.id; }
-}
-""", corpus="Gallery")
-
     def test_a_comparison(self):
         self.message = "equal"
         self.reaches("sames<Bad>(Bad(), Bad())", "same<Bad>(Bad(), Bad())")

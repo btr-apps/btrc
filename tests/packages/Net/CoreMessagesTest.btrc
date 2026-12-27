@@ -1,0 +1,105 @@
+//! The messages of JSON-RPC, and how they are found in a stream.
+
+import Library.Core.Data.{JSON, JSONNode, JSONRPC};
+import Library.Net.{RPCReader, Transport};
+import Library.Testing.Expect;
+
+/// Answers `ping`, and has nothing else.
+string? answer(string message) {
+	try {
+		RPCRequest request = RPCRequest.parse(message);
+		JSONValue? id = request.id;
+		if (id == null) {
+			return null;
+		}
+		if (request.method == "ping") {
+			return JSONRPC.result(id, JSONValue.Object(request.parameters));
+		}
+		return JSONRPC.error(id, RPCError.UnknownMethod, "no such method", JSONValue.Int(5));
+	} catch (RPCFailure failure) {
+		return JSONRPC.error(failure.id || JSONValue.Null, failure.number, "refused");
+	}
+}
+
+/// How many messages a stream with these bytes has, and what is sent for them. The bytes come in pieces of seven.
+(i64, string) talk(string text) {
+	MemoryTransport stream = MemoryTransport.create();
+	try {
+		stream.injectIncoming(text.toBytes());
+		stream.setMaxReadChunk(7);
+		i64 count = RPCReader.serve(stream, answer);
+		return (count, string.fromBytes(stream.drainOutgoing()));
+	} finally {
+		stream.close();
+	}
+}
+
+/// JSON with its keys in order, so that two values can be compared.
+string sorted(string text) {
+	return JSON.stringify(JSON.parse(text), sortKeys = true);
+}
+
+/// The content of a message with a header, whose length has to be that of the content, and what comes after it.
+(string, string) framed(string text) {
+	i64 end = text.indexOf("\r\n\r\n");
+	string head = text.slice(0, end);
+	Expect.isTrue(head.startsWith("Content-Length: "), head);
+	i64 length = head.sliceFrom("Content-Length: ".length).parseI64() || -1;
+	return (text.slice(end + 4, end + 4 + length), text.sliceFrom(end + 4 + length));
+}
+
+@test void aLongMessageWithAHeader() {
+	string long = "ü".repeat(40000);
+	string ping = "{\"id\":1,\"method\":\"ping\",\"params\":{\"é\":\"" + long + "\"}}";
+	var (count, sent) = talk(f"Content-Length: {ping.length}\r\nContent-Type: x\r\n\r\n{ping}\r\n");
+	Expect.equal(count, 1);
+	var (content, rest) = framed(sent);
+	Expect.equal(rest, "");
+	Expect.isTrue(sorted(content) == sorted("{\"jsonrpc\": \"2.0\", \"id\": 1, \"result\": {\"é\": \"" + long + "\"}}"));
+}
+
+/// An answer has the form of its question: a line, or a header and the content.
+@test void bothFormsInOneStream() {
+	var (count, sent) = talk("\n{\"id\":\"a\",\"method\":\"ping\",\"params\":null}\r\ncontent-length:25\n\n{\"id\":3,\"method\":\"none\"} []");
+	Expect.equal(count, 3);
+	i64 line = sent.indexOf("\n");
+	Expect.equal(sorted(sent.slice(0, line)), sorted("{\"jsonrpc\": \"2.0\", \"id\": \"a\", \"result\": {}}"));
+	var (second, third) = framed(sent.sliceFrom(line + 1));
+	Expect.equal(sorted(second), sorted("{\"jsonrpc\": \"2.0\", \"id\": 3, \"error\": {\"code\": -32601, \"message\": \"no such method\", \"data\": 5}}"));
+	Expect.equal(JSON.read(third)["error"]["code"].integer, -32600);
+}
+
+@test void messagesThatAreRefused() {
+	var (count, sent) = talk("{\"method\":\"note\"}\n{broken}\n{\"id\":4}\n{\"id\":5,\"jsonrpc\":\"1.0\",\"method\":\"ping\"}\n{\"id\":6,\"method\":\"ping\",\"params\":[]}\n");
+	Expect.equal(count, 5);
+	Vector<string> found = [];
+	for each in sent.trimEnd().split("\n") {
+		JSONNode reply = JSON.read(each);
+		found.push(f"{JSON.stringify(reply["id"].value)} {reply["error"]["code"].integer}");
+	}
+	Expect.equalItems(found, ["null -32700", "4 -32600", "5 -32600", "6 -32602"]);
+}
+
+@test void streamsThatEndInAMessage() {
+	for each in [
+		("Content-Length: 5\n\n{}", "the stream ended after 2 of the 5 bytes of a message"),
+		("Content-Length: -5\n\n{}", "the length of a message can't be '-5'"),
+		("Content-Length: +2\n\n{}", "the length of a message can't be '+2'"),
+		("X\n\n{}", "a line of a message's header has no ':'"),
+		("X: 1\n\n{}", "a message has no Content-Length header"),
+		("Content-Length: 1\nContent-Length: 1\n\n{", "a message has two Content-Length headers"),
+		("Content-Length: 5", "the stream ended in the header of a message"),
+	] {
+		var (text, why) = each;
+		Expect.equal(Expect.throws(() => {
+			talk(text);
+		}), why);
+	}
+	var (count, sent) = talk("");
+	Expect.equal(count, 0);
+	Expect.equal(sent, "");
+}
+
+@test void aNotificationHasNoNumber() {
+	Expect.equal(sorted(JSONRPC.notification("ready", {"now": JSONValue.Bool(true)})), sorted("{\"jsonrpc\": \"2.0\", \"method\": \"ready\", \"params\": {\"now\": true}}"));
+}

@@ -1,0 +1,3 @@
+//! An import has no name that other code can use.
+
+public import Shapes.Boxes; // 1: error E0122: 'public' is for a declaration with a name, which other code can use

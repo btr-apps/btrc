@@ -1,0 +1,149 @@
+//! ZIP archives, read and written here as APPNOTE.TXT of PKWARE describes them.
+
+import CoreTests.Compressed.PlainStreams;
+import Library.Core.Bytes.{ByteWriter, Bytes, CRC32, Hex};
+import Library.Core.Compression.{CompressionError, Zip};
+import Library.Testing.Expect;
+
+/// The end of the central directory, which claims to have `count` entries in `size` bytes from `offset` on.
+void writeEnd(ByteWriter out, i64 count, i64 size, i64 offset) {
+	out.writeU32LE(0x06054B50);
+	out.writeU32LE(0);
+	out.writeU16LE(u16(count));
+	out.writeU16LE(u16(count));
+	out.writeU32LE(u32(size));
+	out.writeU32LE(u32(offset));
+	out.writeU16LE(0);
+}
+
+/// The part that both headers of a file share: the version, the flags, no compression, the time, the checksum, the sizes and the length of the name.
+void writeFacts(ByteWriter out, const MemoryRange<u8> name, const MemoryRange<u8> content) {
+	for each in [u16(20), 0, 0, 0, 0x21] {
+		out.writeU16LE(each);
+	}
+	out.writeU32LE(CRC32.compute(content));
+	out.writeU32LE(u32(content.length));
+	out.writeU32LE(u32(content.length));
+	out.writeU16LE(u16(name.length));
+	out.writeU16LE(0);
+}
+
+/// An archive with one stored file, as Info-ZIP writes it: the name has the bytes that the system gives, and no flag says what they are.
+MemoryRange<u8> archiveOf(const MemoryRange<u8> name, string text, i64 claimed = 1) {
+	MemoryRange<u8> content = text.toBytes();
+	ByteWriter out = ByteWriter();
+	out.writeU32LE(0x04034B50);
+	writeFacts(out, name, content);
+	out.writeBytes(name);
+	out.writeBytes(content);
+	i64 directory = out.length;
+	out.writeU32LE(0x02014B50);
+	out.writeU16LE(0x0314);
+	writeFacts(out, name, content);
+	out.writeU16LE(0);
+	out.writeU16LE(0);
+	out.writeU16LE(0);
+	out.writeU32LE(0);
+	out.writeU32LE(0);
+	out.writeBytes(name);
+	writeEnd(out, claimed, out.length - directory, directory);
+	return out.take();
+}
+
+/// Each file of an archive as `name=content`, in the order of the central directory. A name that no flag calls UTF-8 is in hexadecimal digits.
+Vector<string> filesOf(const MemoryRange<u8> archive) {
+	i64 end = archive.length - 22;
+	Expect.equal(Bytes.readU32LE(archive, end), 0x06054B50);
+	i64 at = i64(Bytes.readU32LE(archive, end + 16));
+	Vector<string> files = [];
+	for (i64 left = i64(Bytes.readU16LE(archive, end + 10)); left > 0; left -= 1) {
+		Expect.equal(Bytes.readU32LE(archive, at), 0x02014B50);
+		bool isUTF8 = (Bytes.readU16LE(archive, at + 8) & 0x0800) != 0;
+		u16 method = Bytes.readU16LE(archive, at + 10);
+		i64 size = i64(Bytes.readU32LE(archive, at + 20));
+		i64 nameLength = i64(Bytes.readU16LE(archive, at + 28));
+		i64 header = i64(Bytes.readU32LE(archive, at + 42));
+		MemoryRange<u8> name = archive.subrange(at + 46, nameLength).clone();
+		// The header before the content has the same name, and the same flag for it.
+		Expect.equal(Bytes.readU32LE(archive, header), 0x04034B50);
+		Expect.equal((Bytes.readU16LE(archive, header + 6) & 0x0800) != 0, isUTF8);
+		Expect.isTrue(archive.subrange(header + 30, i64(Bytes.readU16LE(archive, header + 26))) == name);
+		i64 start = header + 30 + nameLength + i64(Bytes.readU16LE(archive, header + 28));
+		MemoryRange<u8> stored = archive.subrange(start, size).clone();
+		MemoryRange<u8> content = method == 0 ? stored : PlainFormats.raw(stored);
+		Expect.equal(PlainFormats.crc(content), Bytes.readU32LE(archive, at + 16));
+		Expect.equal(i64(Bytes.readU32LE(archive, at + 24)), content.length);
+		files.push(f"{isUTF8 ? string.fromBytes(name) : Hex.encode(name)}={Hex.encode(content)}");
+		at += 46 + nameLength + i64(Bytes.readU16LE(archive, at + 30)) + i64(Bytes.readU16LE(archive, at + 32));
+	}
+	Expect.equal(at, end);
+	return files;
+}
+
+/// Bit 11 of the flags says that a name is UTF-8. One that isn't keeps its bytes without the flag.
+@test void otherProgramsReadTheNames() {
+	ZipWriter writer = ZipWriter();
+	string half = "half" + "é".slice(0, 1);
+	for name in ["plain.txt", "é/中.txt", "😀", half] {
+		writer.addText(name, name);
+	}
+	Expect.equalItems(filesOf(writer.finish()), [
+		f"plain.txt={Hex.encode("plain.txt".toBytes())}", f"é/中.txt={Hex.encode("é/中.txt".toBytes())}", f"😀={Hex.encode("😀".toBytes())}", "68616c66c3=68616c66c3",
+	]);
+}
+
+@test void namesOfOtherProgramsKeepTheirBytes() {
+	Vector<ZipEntry> entries = ZipReader.open(archiveOf(Hex.decode("61ff62"), "1")).entries();
+	Expect.equalItems(entries.map((each) => Hex.encode(each.name.toBytes())), ["61ff62"]);
+}
+
+@test void aCountOfEntriesThatTheDirectoryHasNoRoomFor() {
+	string tooShort = "the ZIP directory is too short for its entries";
+	Expect.equal(ZipReader.open(archiveOf("a".toBytes(), "")).length, 1);
+	Expect.equal(Expect.throws(() => {
+		ZipReader.open(archiveOf("a".toBytes(), "", claimed = 2));
+	}), tooShort);
+	ByteWriter nothing = ByteWriter();
+	writeEnd(nothing, 65534, 0, 0);
+	Expect.equal(Expect.throws(() => {
+		ZipReader.open(nothing.take());
+	}), tooShort);
+}
+
+@test void storedAndCompressedFiles() {
+	string long = "a row of the same words, ".repeat(100);
+	ZipWriter writer = ZipWriter();
+	writer.addText("hello.txt", "Hello from btrc ZipWriter!", false);
+	writer.addEntry("blob.bin", long.toBytes(), true);
+	MemoryRange<u8> archive = writer.finish();
+	Expect.isTrue(archive.length < long.length);
+	Expect.equalItems(filesOf(archive), [f"hello.txt={Hex.encode("Hello from btrc ZipWriter!".toBytes())}", f"blob.bin={Hex.encode(long.toBytes())}"]);
+	ZipReader reader = ZipReader.open(archive);
+	Expect.equal(reader.length, 2);
+	Expect.equal(reader.readText("hello.txt"), "Hello from btrc ZipWriter!");
+	Expect.isTrue(reader.readEntry("blob.bin") == long.toBytes());
+}
+
+/// An archive must not write outside of the folder that it is unpacked into, and its end must agree with the rest.
+@test void archivesThatAreRefused() {
+	MemoryRange<u8> outside = archiveOf("../../etc/passwd".toBytes(), "evil");
+	MemoryRange<u8> absolute = archiveOf("/etc/passwd".toBytes(), "evil");
+	MemoryRange<u8> good = archiveOf("good.txt".toBytes(), "evil");
+	i64 end = good.length - 22;
+	// The central directory claims more bytes than there are.
+	MemoryRange<u8> tooLong = good.clone();
+	Bytes.writeU32LE(tooLong, end + 12, 9999);
+	// 0xFFFF entries mean that the archive has the form ZIP64, and this one hasn't.
+	MemoryRange<u8> large = good.clone();
+	Bytes.writeU16LE(large, end + 10, 0xFFFF);
+	Expect.equal(ZipReader.open(good).readText("good.txt"), "evil");
+	for archive in [outside, absolute, tooLong, large] {
+		bool isRefused = false;
+		try {
+			ZipReader.open(archive);
+		} catch (CompressionError error) {
+			isRefused = true;
+		}
+		Expect.isTrue(isRefused);
+	}
+}

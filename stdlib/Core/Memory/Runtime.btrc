@@ -44,7 +44,7 @@ public class Runtime {
 	/// throws `ErrorKind.Unsupported`.
 	/// Ask this in ordinary code: inside a `@realtime` function the answer there is no, whoever has called it.
 	///
-	/// The page goes on during such a wait. So what follows it sees what the handlers of events have changed meanwhile, as after
+	/// The page and the jobs of each `JobQueue` go on during such a wait. So what follows it sees what the handlers of events have changed meanwhile, as after
 	/// `MainThread.waitForValues`.
 	///
 	/// Each program with a window has one thread on the web, so it asks a server and reads files in a background job. A program without

@@ -185,6 +185,35 @@ void main() {
 }
 """
 
+ASKS = """import Library.Commands.Command;
+import Library.Core.Data.JSON;
+import Library.Core.Reactive.State;
+import Library.UI.Question;
+import Library.UI.View.{UI, Window};
+
+void main() {
+	State<string> said = State("nothing");
+	State<string> name = State("Song");
+	UI.run((commands) => {
+		Window window = UI.window("Lied", 420, 300);
+		Command keep = Command("keep", "Fragen", shortcut = "Primary+J");
+		commands.register(keep, (_args) => {
+			window.ask(Question("Änderungen sichern?", "Sonst gehen sie verloren.",
+				[Answer("Nicht sichern", AnswerRole.Destroys), Answer("Abbrechen", AnswerRole.Cancel), Answer("Sichern")], (place) => { said.value = f"answer {place}"; }));
+			return JSONValue.Null;
+		});
+		Command wipe = Command("wipe", "Alles leeren", "Alle Spuren gehen verloren.", destructive = true, needsConfirmation = true);
+		commands.register(wipe, (_args) => { said.value = "wiped"; return JSONValue.Null; });
+		Command must = commands.action("must", "Welche", () => {
+			window.ask(Question("Welche Spur?", "", [Answer("Erste"), Answer("Zweite")], (place) => { said.value = f"track {place}"; }));
+		});
+		return [window.body(UI.column([
+			UI.label(f"said: {said.value}"), UI.textField(name, "Name"), UI.row([UI.button(keep), UI.button(wipe), UI.button(must)]),
+		]).pad(12.0))];
+	});
+}
+"""
+
 READ = """import Library.Commands.{Command, Commands, Field, Parameter};
 import Library.Core.Data.JSON;
 import Library.Core.Reactive.{Outline, Selection, State, StateList};
@@ -687,6 +716,48 @@ class UIWebTest(WindowTest):
         browser.lines.clear()
         return lines
 
+    def test_a_question_and_the_keys_that_answer_it(self):
+        """tests/packages/UI/WebQuestionsTest.btrc presses its buttons."""
+        browser = self.window("Lied", ASKS)
+        asks = "document.querySelector('dialog.question:modal h2')?.textContent ?? ''"
+        self.press(browser, "Fragen")
+        self.shows(browser, asks, "Änderungen sichern?")
+        self.assertIn(("alertdialog", "Änderungen sichern?"), self.read_out(browser))
+        browser.key("Enter", "Enter", 13, "\r")
+        self.says(browser, "said: answer 2")
+        self.shows(browser, asks, "")
+        # A field has the keys again after a question that a key has asked.
+        browser.click(*browser.middle("document.querySelector('#n0 input')", "the field"))
+        browser.key("j", "KeyJ", 74, modifiers=2)
+        self.shows(browser, asks, "Änderungen sichern?")
+        browser.key("Escape", number=27)
+        self.says(browser, "said: answer 1")
+        self.shows(browser, "document.activeElement === document.querySelector('#n0 input')", True)
+        # Return destroys nothing, and neither does the key that is still down from before.
+        self.press(browser, "Alles leeren")
+        self.shows(browser, asks, "Alles leeren?")
+        self.assertFalse(browser.ask("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true }))"))
+        self.shows(browser, asks, "Alles leeren?")
+        browser.key("Enter", "Enter", 13, "\r")
+        self.shows(browser, asks, "")
+        self.says(browser, "said: answer 1")
+        # A question that nobody can leave stays, also after the second Escape, with which Chrome closes any other dialog.
+        self.press(browser, "Welche")
+        for _ in range(3):
+            browser.key("Escape", number=27)
+            browser.wait(0.2)
+        self.shows(browser, asks, "Welche Spur?")
+        self.press(browser, "Erste")
+        self.says(browser, "said: track 0")
+        browser.be_phone(390, 700, 2)
+        self.press(browser, "Fragen", "touch")
+        self.shows(browser, asks, "Änderungen sichern?")
+        self.assertEqual(browser.ask("[...document.querySelectorAll('.answers button')].sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top)"
+                                    ".map((each) => each.textContent)"), ["Sichern", "Abbrechen", "Nicht sichern"])
+        self.press(browser, "Nicht sichern", "touch")
+        self.says(browser, "said: answer 0")
+        self.assertEqual(browser.errors, [])
+
     def test_a_browser_that_cannot_suspend_a_job_runs_it_to_its_end_first(self):
         browser = self.window("Work", WORK, script=PICTURES + CANNOT_SUSPEND)
         browser.ask("pictures.length = 0")
@@ -696,6 +767,7 @@ class UIWebTest(WindowTest):
         self.press(browser, "Work")
         self.assertEqual(self.lines_with(browser, 2), ["the job begins", "the job is done"], browser.told())
         self.assertEqual(browser.errors, [])
+
     def test_a_person_who_wants_less_motion_sees_the_end_at_once(self):
         browser = self.window("Work", WORK)
         browser.prefer(prefers_reduced_motion="reduce")

@@ -1,8 +1,10 @@
 //! WebAssembly (Web/WASI) target overlay extending `c`: single-threaded ISO C11 helpers with
 //! zero `<pthread.h>`, `<unistd.h>`, or `<dlfcn.h>` dependencies and `.wasm` output suffix.
+//!
+//! A program uses the instructions for 16 bytes at a time, so a page needs Chrome 91, Firefox 89, Safari 16.4 or a later one.
 
 @extends(c)
-@flags("-std=c11", "-pedantic-errors", "-Werror=return-type", "-Werror=uninitialized",
+@flags("-std=c11", "-msimd128", "-pedantic-errors", "-Werror=return-type", "-Werror=uninitialized",
 	"-Werror=format", "-Werror=sign-compare", "-Werror=shift-count-overflow", "-Werror=shift-count-negative",
 	"-Werror=strict-prototypes", "-ffp-contract=off",
 	"-Wno-gnu-statement-expression-from-macro-expansion", replace)  // `lseek` is such a macro in WASI's headers
@@ -50,8 +52,8 @@
 	"__clang_wide_literal_encoding__=\"UTF-32\"", "__wasi__", "__wasm", "__wasm32", "__wasm__")
 // A build for `wasm32_threads` has threads. It needs a C compiler for WebAssembly with atomics, and a page that the browser isolates,
 // because no other one gets memory that several threads use.
-@predefined("__wasm32__", processor = "wasm32")
-@predefined("__wasm32__", "__wasm_atomics__", "__wasm_bulk_memory__", processor = "wasm32_threads")
+@predefined("__wasm32__", "__wasm_simd128__", processor = "wasm32")
+@predefined("__wasm32__", "__wasm_atomics__", "__wasm_bulk_memory__", "__wasm_simd128__", processor = "wasm32_threads")
 @probe("#if !defined(__wasm__)\n#error not WebAssembly\n#endif\nint main(void) {\n\treturn 0;\n}\n", extension = "wasm",
 	compiler = "Zig has a compiler that does: BTRC_CC=\"zig cc -target wasm32-wasi-musl\"",
 	processor = "#define wasm32 0\n#define wasm32_threads 1\n#if {processor} != defined(__wasm_atomics__)\n#error not {processor}\n#endif\n")
@@ -276,11 +278,12 @@ helper webPageSystem;
 // A page with one thread can put a job away in the middle and go on with it after its picture, with JavaScript Promise Integration, if
 // the browser has it. `startJob` comes back when the job has ended or waits. `goOnJob` lets one go on once the program has returned:
 // it stands in line with what the browser tells, and while it runs, that waits as it always does.
+// A wait of less than a microsecond only lets the page have its turn. It ends with a message, since the shortest timer takes 4 ms.
 // Three things belong to a job that waits: its place on its own stack, the numbers of the objects that it got and nothing holds yet,
 // and that the program runs. `runs` tells one job from the next one with the same stack. `main` is the first job. It has the program's own
 // stack, and while it waits the events run on what is left of that. A job that fails while its caller waits for it
 // stops the caller too, and says itself what it was.
-@emit("__asm__(\".ascii \\\"const parked = new Map(), runs = new Map(), canSuspend = typeof WebAssembly.Suspending === 'function'; let rest = 0, ownStart = 0; const first = {{}}; \\\"\");\n__asm__(\".ascii \\\"const stop = () => {{ going = null; exports.__stack_pointer.value = rest; leave(); queueMicrotask(() => {{ if (!isInside && waiting.length) enter(...waiting.shift()); }}); }}; \\\"\");\n__asm__(\".ascii \\\"const startJob = (index, job, top) => {{ const at = exports.__stack_pointer.value, outer = ownStart, own = {{}}; runs.set(job, own); exports.__stack_pointer.value = top; ownStart = freshLength; WebAssembly.promising(table.get(index))(job).then(() => {{ if (going === own) stop(); }}, fail); exports.__stack_pointer.value = at; ownStart = outer; look(); if (words[job / 4] !== 0 && !parked.has(job)) throw broken; }}; \\\"\");\n__asm__(\".ascii \\\"const suspendJob = canSuspend ? new WebAssembly.Suspending((job, limit) => {{ const own = runs.get(job) || first, at = exports.__stack_pointer.value, kept = fresh.slice(ownStart, freshLength).filter((each) => objects[each] !== null); freshLength = ownStart; for (const each of kept) counts[each]++; const wait = new Promise((go) => parked.set(job, {{ timer: limit < 0 ? 0 : setTimeout(goOnJob, Math.min(limit, 2147483647), job), go: () => {{ going = own; ownStart = 0; exports.__stack_pointer.value = at; for (const each of kept) {{ counts[each]--; fresh[freshLength++] = each; }} go(); }} }})); if (own === first) rest = at; if (going === own) stop(); return wait; }}) : () => {{}}; \\\"\");\n__asm__(\".ascii \\\"const goOnJob = (job) => {{ const own = parked.get(job); if (own === undefined) return; parked.delete(job); clearTimeout(own.timer); enter(own.go); }}; \\\"\");")
+@emit("__asm__(\".ascii \\\"const parked = new Map(), runs = new Map(), canSuspend = typeof WebAssembly.Suspending === 'function'; let rest = 0, ownStart = 0; const first = {{}}; \\\"\");\n__asm__(\".ascii \\\"const stop = () => {{ going = null; exports.__stack_pointer.value = rest; leave(); queueMicrotask(() => {{ if (!isInside && waiting.length) enter(...waiting.shift()); }}); }}; \\\"\");\n__asm__(\".ascii \\\"const startJob = (index, job, top) => {{ const at = exports.__stack_pointer.value, outer = ownStart, own = {{}}; runs.set(job, own); exports.__stack_pointer.value = top; ownStart = freshLength; WebAssembly.promising(table.get(index))(job).then(() => {{ if (going === own) stop(); }}, fail); exports.__stack_pointer.value = at; ownStart = outer; look(); if (words[job / 4] !== 0 && !parked.has(job)) throw broken; }}; \\\"\");\n__asm__(\".ascii \\\"const suspendJob = canSuspend ? new WebAssembly.Suspending((job, limit) => {{ const own = runs.get(job) || first, at = exports.__stack_pointer.value, kept = fresh.slice(ownStart, freshLength).filter((each) => objects[each] !== null); freshLength = ownStart; for (const each of kept) counts[each]++; const wait = new Promise((go) => parked.set(job, {{ timer: limit < 0 ? 0 : limit < 0.001 ? soon.port2.postMessage(job) : setTimeout(goOnJob, Math.min(limit, 2147483647), job), go: () => {{ going = own; ownStart = 0; exports.__stack_pointer.value = at; for (const each of kept) {{ counts[each]--; fresh[freshLength++] = each; }} go(); }} }})); if (own === first) rest = at; if (going === own) stop(); return wait; }}) : () => {{}}; \\\"\");\n__asm__(\".ascii \\\"const goOnJob = (job) => {{ const own = parked.get(job); if (own === undefined) return; parked.delete(job); clearTimeout(own.timer); enter(own.go); }}, soon = new MessageChannel(); soon.port1.onmessage = ({{ data }}) => goOnJob(data); \\\"\");")
 helper webPageJobs;
 
 // The program starts as soon as the browser has compiled it, which it does while the file still arrives.

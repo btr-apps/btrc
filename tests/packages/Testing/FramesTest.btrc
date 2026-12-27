@@ -1,0 +1,185 @@
+//! The time that a frame may take, what frames took, and a thread that sees when the main thread stands still.
+
+import Library.Core.Data.JSON;
+import Library.Core.Time.Clock;
+import Library.Core.Time.Duration;
+import Library.System.Env;
+import Library.System.File;
+import Library.System.Symbols;
+import Library.Testing.Expect;
+import Library.Testing.FrameBudget;
+import Library.Testing.QATables;
+import Library.Testing.TestRunner;
+import Library.Testing.UITelemetry;
+import Library.Testing.UIWatchdog;
+
+/// The refresh rate comes from the display, so any that is possible has a budget: 1,000,000,000 / Hz, rounded.
+@test void aFrameLastsOnePeriodOfItsDisplay() {
+	Expect.equal(qaPhaseName(QAPhase.Reconcile), "reconcile");
+	Expect.equal(FrameBudget.nanosForHz(59.94), 16683350);
+	Expect.equal(FrameBudget.nanosForHz(90.0), 11111111);
+	Expect.equal(FrameBudget.nanosForHz(144.0), 6944444);
+	Expect.equal(FrameBudget.nanosForHz(240.0), 4166667);
+	Expect.equal(FrameBudget.nanosForHz(360.0), 2777778);
+	Expect.equal(FrameBudget.nanosForHz(480.0), 2083333);
+	Expect.equal(FrameBudget.nanosForHz(540.0), 1851852);
+	Expect.equal(FrameBudget.hitchThresholdNanos(120.0, 1.5), 12500000);
+	Expect.throws(() => {
+		FrameBudget.nanosForHz(0.0);
+	});
+	Expect.throws(() => {
+		FrameBudget.nanosForHz(-60.0);
+	});
+	Expect.throws(() => {
+		FrameBudget.nanosForHz(Math.nan());
+	});
+	Expect.throws(() => {
+		FrameBudget.nanosForHz(Math.inf());
+	});
+	Expect.throws(() => {
+		FrameBudget.nanosForHz(1000000001.0);
+	});
+	Expect.throws(() => {
+		FrameBudget.hitchThresholdNanos(120.0, 0.5);
+	});
+	Expect.throws(() => {
+		UITelemetry(0.0);
+	});
+	Expect.throws(() => {
+		UITelemetry(1000000001.0);
+	});
+}
+
+/// The last 2,048 frames count, and one that is too long or allocates breaks the budget.
+@test void aRingOfFrames() {
+	UITelemetry tel = UITelemetry(90.0);
+	Expect.equal(tel.capacity, 2048);
+	Expect.near(tel.displayRefreshHz, 90.0, 1e-6);
+	for (i64 i = 0; i < 2100; i += 1) {
+		i64 ns = ((i % 100) + 1) * 100000;
+		tel.recordFrame(ns / 6, ns / 6, ns / 6, ns / 6, ns / 6, ns - (ns / 6) * 5, 0, ns);
+	}
+	TelemetryStats st = tel.summarize();
+	Expect.equal(st.sampleCount, 2048);
+	Expect.equal(st.totalFrames, 2100);
+	Expect.equal(st.hitchCount, 0);
+	Expect.isTrue(st.withinBudget);
+	Expect.isTrue(st.p50Ns > 0 && st.p95Ns >= st.p50Ns && st.p99Ns >= st.p95Ns && st.maxNs >= st.p99Ns);
+
+	// Push one hitch frame with allocDelta > 0 -> withinBudget flips false
+	tel.recordFrame(1000000, 1000000, 1000000, 20000000, 1000000, 1000000, 3);
+	Expect.equal(Expect.notNull(Expect.notNull(tel.latest).allocDelta), 3);
+	Expect.equal(tel[0].frameIndex, 53);
+	Expect.equal(Expect.notNull(tel[tel.length - 1].allocDelta), 3);
+	Expect.throws(() => {
+		tel.recordFrame(1, 1, 1, 1, 1, 1, 0, -5);
+	});
+	TelemetryStats st2 = tel.summarize();
+	Expect.equal(st2.hitchCount, 1);
+	Expect.equal(Expect.notNull(st2.maxAllocDelta), 3);
+	Expect.isFalse(st2.withinBudget);
+	Expect.isTrue(JSON.asObject(tel.toJSONValue(false)) != null);
+
+	// Large-duration overflow-safe mean & Math.satAdd alloc saturation
+	UITelemetry bigTel = UITelemetry.forRefreshHz(240.0, 1.5);
+	i64 hugeNs = I64_MAX - 10;
+	bigTel.recordFrame(0, 0, 0, 0, 0, 0, I64_MAX - 1, hugeNs);
+	bigTel.recordFrame(0, 0, 0, 0, 0, 0, 10, hugeNs);
+	bigTel.recordFrame(0, 0, 0, 0, 0, 0, 10, hugeNs);
+	TelemetryStats bigSt = bigTel.summarize();
+	Expect.equal(bigSt.meanNs, hugeNs);
+	Expect.equal(Expect.notNull(bigSt.totalAllocDelta), I64_MAX);
+}
+
+@test void framesGoToTheFileOfTheEnvironment() {
+	UITelemetry tel = UITelemetry(90.0);
+	tel.recordFrame(1000000, 1000000, 1000000, 1000000, 1000000, 1000000, 0);
+	TestDir td = TestDir.create("tel_");
+	try {
+		string outPath = td.path("telemetry.json");
+		Env.set("BTRC_TELEMETRY_OUT", outPath);
+		string? wrote = tel.exportToEnvPathIfSet(false);
+		Expect.equal(Expect.notNull(wrote), outPath);
+		JSONValue parsed = JSON.parse(File.readText(outPath));
+		Expect.isTrue(JSON.asObject(parsed) != null);
+		Env.unset("BTRC_TELEMETRY_OUT");
+	} finally {
+		td.close();
+	}
+}
+
+@test void aStandstillIsSeenWithThePlaceInTheProgram() {
+	SymbolResolver known = SymbolResolver.fromSymbols([SymbolEntry("exported_fn", 0x401000, 64, true), SymbolEntry("layout_pass", 0x402000, 128, true)]);
+	UIWatchdog wd = UIWatchdog(25, 5, known);
+	try {
+		wd.beat(42, QAPhase.Layout, 0x401010);
+		Clock.sleepMillis(75);
+		wd.pause();
+		Expect.greaterOrEqual(wd.stallCount, 1);
+		Expect.greaterOrEqual(wd.maxStallNanos, 25000000);
+		Vector<StallEvent> evs = wd.stallEvents();
+		Expect.greaterOrEqual(evs.length, 1);
+		StallEvent first = evs[0];
+		Expect.equal(first.frameIndex, 42);
+		Expect.equal(first.phase, QAPhase.Layout);
+		Expect.equal(first.symbolName, "exported_fn+0x10");
+		Expect.isTrue(JSON.asObject(wd.toJSONValue()) != null);
+		Expect.isTrue(JSON.asObject(wd.toJSONValue()) != null);
+	} finally {
+		wd.close();
+	}
+}
+
+/// The last 256 standstills are kept, the closest function names a place, and closing doesn't wait for the next look.
+@test void aWatchdogWithManyStandstills() {
+	UIWatchdog hzWd = UIWatchdog.forRefreshHz(120.0, 2.0);
+	try {
+		Expect.equal(hzWd.stallThresholdNanos, 17000000);
+		Expect.greaterOrEqual(hzWd.pollIntervalMs, 1);
+	} finally {
+		hzWd.close();
+	}
+	SymbolResolver sr = SymbolResolver.fromSymbols([
+		SymbolEntry("alias_lbl", 0x5000, 0, true),
+		SymbolEntry("outer_fn", 0x5000, 64, true),
+		SymbolEntry("inner_fn", 0x5010, 16, true),
+	]);
+	Expect.equal(sr.length, 3);
+	Expect.equal(Expect.notNull(sr.resolve(0x5000)), "outer_fn");
+	Expect.equal(Expect.notNull(sr.resolve(0x5018)), "inner_fn+0x8");
+	Expect.equal(Expect.notNull(sr.resolve(0x5030)), "outer_fn+0x30");
+	i64 tCloseStart = Clock.monotonicNanos();
+	UIWatchdog wrapWd = UIWatchdog(10, 500, sr);
+	try {
+		for (i64 i = 0; i < 270; i += 1) {
+			i64 baseNs = i * 100000000;
+			wrapWd.beatAt(baseNs, i, QAPhase.Paint, 0x5030);
+			Expect.isTrue(wrapWd.pollOnce(baseNs + 20000000));
+		}
+		wrapWd.pause();
+		Vector<StallEvent> wrapped = wrapWd.stallEvents();
+		Expect.equal(wrapWd.stallCount, 270);
+		Expect.equal(wrapped.length, 256);
+		Expect.equal(wrapped[0].frameIndex, 14);
+		Expect.equal(wrapped[255].frameIndex, 269);
+		Expect.equal(wrapped[255].symbolName, "outer_fn+0x30");
+		Expect.isTrue(wrapWd.symbolResolver != null);
+		wrapWd.symbolResolver = null;
+		Expect.isNull(wrapWd.symbolResolver);
+		Expect.equal(wrapWd.stallEvents()[255].symbolName, "");
+		wrapWd.symbolResolver = sr;
+		Expect.equal(wrapWd.stallEvents()[255].symbolName, "outer_fn+0x30");
+	} finally {
+		wrapWd.close();
+	}
+	Expect.lessThan(Clock.monotonicNanos() - tCloseStart, 350000000);
+	i64 overMs = I64_MAX / NANOS_PER_MILLI + 1;
+	Expect.throws(() => {
+		UIWatchdog _o1 = UIWatchdog(overMs, 5);
+		_o1.close();
+	});
+	Expect.throws(() => {
+		UIWatchdog _o2 = UIWatchdog(25, overMs);
+		_o2.close();
+	});
+}

@@ -1,7 +1,7 @@
 //! HTTPAnswer: what a server says after its handler has returned: an answer that comes later, and streams of events.
 
 import Library.Core.Bytes.ByteQueue;
-import Library.Core.Concurrency.{Atomic, AtomicSlot, BlockingQueue};
+import Library.Core.Concurrency.{Atomic, AtomicSlot, BlockingQueue, Mutex};
 import Library.Net.HTTP;
 import Library.System.Poller;
 
@@ -26,6 +26,28 @@ struct HTTPMessage {
 	}
 }
 
+/// Calls the connection that an app's object belongs to, for as long as it's there.
+///
+/// A place of the poller leads to the server and so to all its routes. The app may keep such an object for longer than the client stays, and in
+/// something that a route uses, as a `Broadcast` is. If the object still led to the server then, neither of the two would ever be freed.
+class HTTPCaller {
+	private const Mutex<PollPlace?> place;
+
+	HTTPCaller(PollPlace place) {
+		self.place = Mutex<PollPlace?>(place);
+	}
+
+	@send void call() {
+		PollPlace? place = self.place.lock().value;
+		place?.call();
+	}
+
+	/// Forgets the connection, which is over.
+	@send void leave() {
+		self.place.lock().value = null;
+	}
+}
+
 /// What threads of the program have for one client, until its connection takes it.
 class HTTPOutbox {
 	private const BlockingQueue<HTTPMessage> messages = BlockingQueue<HTTPMessage>();
@@ -35,10 +57,10 @@ class HTTPOutbox {
 	/// was given up.
 	private const Atomic<bool> closed = Atomic<bool>(false);
 	private const Atomic<bool> full = Atomic<bool>(false);
-	private const PollPlace place;
+	private const HTTPCaller connection;
 
 	HTTPOutbox(PollPlace place) {
-		self.place = place;
+		self.connection = HTTPCaller(place);
 	}
 
 	@noThrow @realtime @send bool isClosed { get => self.closed.get(); }
@@ -61,7 +83,7 @@ class HTTPOutbox {
 			self.full.set(true);
 			self.closed.set(true);
 		}
-		self.place.call();
+		self.connection.call();
 		return fits;
 	}
 
@@ -77,8 +99,14 @@ class HTTPOutbox {
 	/// Takes nothing more. What waits still goes out.
 	@send void close() {
 		if (self.closed.trySet(false, true)) {
-			self.place.call();
+			self.connection.call();
 		}
+	}
+
+	/// Takes nothing more, because the client has gone.
+	@send void leave() {
+		self.closed.set(true);
+		self.connection.leave();
 	}
 }
 
@@ -137,10 +165,10 @@ class HTTPAnswerSlot {
 	const Atomic<bool> isOver = Atomic<bool>(false);
 	/// Whether the app has let go of its side without an answer.
 	const Atomic<bool> isAbandoned = Atomic<bool>(false);
-	private const PollPlace place;
+	private const HTTPCaller connection;
 
 	HTTPAnswerSlot(PollPlace place) {
-		self.place = place;
+		self.connection = HTTPCaller(place);
 	}
 
 	@send bool give(@exclusive HTTPResponse response) {
@@ -148,15 +176,21 @@ class HTTPAnswerSlot {
 			return false;
 		}
 		self.response.tryPut(response);
-		self.place.call();
+		self.connection.call();
 		return true;
 	}
 
 	@send void abandon() {
 		if (self.isOver.trySet(false, true)) {
 			self.isAbandoned.set(true);
-			self.place.call();
+			self.connection.call();
 		}
+	}
+
+	/// Takes no answer any more, because nobody waits for one.
+	@send void leave() {
+		self.isOver.set(true);
+		self.connection.leave();
 	}
 }
 

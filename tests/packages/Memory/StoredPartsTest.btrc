@@ -1,4 +1,4 @@
-//! Moved from test_stored_parts.StoredParts.
+//! A change to a part of a structure where it is stored: in the memory of a MemoryRange, and in a mutex.
 
 import Library.Core.Concurrency.Mutex;
 import Library.Testing.Test;
@@ -25,6 +25,7 @@ class World {
     public Point copy() { return self.all[0]; }
 }
 
+/// The method can replace the range in its field: the element that it changes stays until it ends.
 @test void anElementOfARange() {
 	Test.prints(["0 3.5 1", "ended", "14", "1", "index 3", "0 1 2"]);
 	MemoryRange<Point> all = MemoryRange.allocate<Point>(3);
@@ -43,6 +44,7 @@ class World {
 
 @noThrow void start(MemoryRange<Point> all) { for (i64 i = 0; i < all.length; i += 1) { all[i].x = f64(i); } }
 
+/// It can't throw, so it is an error if the index is checked.
 @test void anElementWhoseIndexIsProven() {
 	Test.prints(["2"]);
 	MemoryRange<Point> all = MemoryRange.allocate<Point>(3);
