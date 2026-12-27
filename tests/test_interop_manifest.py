@@ -13,7 +13,7 @@ import declared
 from header_text import objc_compiler
 from native_macos import live_macos
 import manifests
-from test_interop_safety import BINDING, BOX, BOX_RULES, LATE, ROOT, TICK, Interop
+from test_interop_safety import BINDING, BOX, BOX_RULES, LATE, ONE, ROOT, TICK, Interop
 
 from btrc import bind_gen, conventions, loader
 
@@ -42,12 +42,13 @@ def read_text(header: str, symbols: list[str], rules: str = "c", target: str = "
         return read([("all.h", False, "")], symbols, target, rules, folder)
 
 
-def module_for(header: str, symbols: list[str], rules: str = "c", target: str = "linux", compiler: tuple[str, ...] = ("cc",)) -> str:
-    """The module that the binder writes for one header."""
+def module_for(header: str, symbols: list[str], rules: str = "c", target: str = "linux", compiler: tuple[str, ...] = ("cc",),
+               **more) -> str:
+    """The module that the binder writes for one header. `more` is what the job has besides."""
     language = loader.load(ROOT / "spec")
     with tempfile.TemporaryDirectory(prefix="btrc-bind-") as folder:
         (Path(folder) / "all.h").write_text(header)
-        job = job_for([("all.h", False, "")], symbols, target, rules, folder, compiler)
+        job = {**job_for([("all.h", False, "")], symbols, target, rules, folder, compiler), **more}
         return bind_gen.module_of(job, language, conventions.load_surface(language), ({}, {}))["source"]
 
 
@@ -415,6 +416,40 @@ class StructsOfObjectiveC(Interop):
             ["Song.play:with:"], "apple", "macos", objc_compiler())
         self.assertIn('@externRecordCopy("note_t", "note_t", " char pitch; double length;", ", 2");\n', module)
         self.assertIn('@externTagCopy("struct chord", "struct_chord", " double length;", "");\n', module)
+
+
+class TypesOfC(Interop):
+    """The C file of a module has to know each type of C that the manifest names."""
+
+    KEYS = ("typedef enum Status : long Status;\nenum Status : long { Fine };\n"
+            "@interface Key\n- (void)take:(Status (^)(Key *key))handler;\n@end\n")
+
+    def test_a_type_that_no_header_declares(self):
+        for type_, place in (("count_t", 10), ("int32_t", 0)):
+            result = self.package(
+                'symbols = ["one"]\n[[native.bindings.callbacks]]\nname = "Tick"\nc-result = "int32_t"\n'
+                f'params = [{{ name = "ctx", c-type = "void *", role = "context" }}, {{ name = "n", c-type = "{type_}", type = "i32" }}]\n',
+                ONE + "#include <stdint.h>\n", "void main() {}\n", check_only=True)
+            self.assertEqual([f"btrc.toml:{place}:1: error E0144: App.Raw: no header of the binding declares the type '{type_}'"]
+                             if place else [], result.diagnostics)
+
+    def taken(self, result: str, param: str) -> str:
+        return module_for(
+            self.KEYS, ["Key.take:"], "apple", "macos", objc_compiler(),
+            overrides={"Key.take:": {"parameters": {"handler": "callback_fn:Taken"}}},
+            extras={"resources": {"KeyRef": {"types": ["id", "Key"], "ownership": "borrowed"}}, "callbacks": [{
+                "name": "Taken", "mode": "objcBlock", "thread": "ui", "c-result": result, "result": "i64",
+                "params": [{"name": "key", "c-type": param, "role": "handle", "handle": "KeyRef"}]}]})
+
+    def test_a_type_that_only_objective_c_declares(self):
+        for result, param, at, wrong, right in (
+                ("Status", "id", ["c-result"], "Status", "long"), ("long", "Key *", ["params", 0, "c-type"], "Key *", "id")):
+            with self.subTest(wrong), self.assertRaises(conventions.BindingError) as caught:
+                self.taken(result, param)
+            self.assertEqual(str(caught.exception), f"'{wrong}' is declared in Objective-C, and the binding's C file has no such type: "
+                                                    f"write '{right}'")
+            self.assertEqual(["callbacks", 0, *at], caught.exception.at)
+        self.assertIn("class Taken", self.taken("long", "id"))
 
 
 class MethodsOfObjectiveC(Interop):
