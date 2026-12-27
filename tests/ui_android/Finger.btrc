@@ -119,7 +119,10 @@ struct Finger {
 			MotionEvent_PointerCoords_setAxisValue(place, DOWNWARDS, f32(y));
 			places.push(place);
 		}
-		MotionEvent? touch = MotionEvent_obtain_1(since, SystemClock_uptimeMillis(), action, 2, I32Array.of([0, 1]), FingerPlaces.of(places), 0, 1.0, 1.0, 0, 0, TOUCHSCREEN, 0);
+		I32Array ids = I32Array.make(2);
+		Vector<i32> numbers = [0, 1];
+		ids.write(numbers.memoryRange());
+		MotionEvent? touch = MotionEvent_obtain_1(since, SystemClock_uptimeMillis(), action, 2, ids, FingerPlaces.of(places), 0, 1.0, 1.0, 0, 0, TOUCHSCREEN, 0);
 		Activity_dispatchTouchEvent(self.activity, there(touch, "touch with two fingers"));
 	}
 

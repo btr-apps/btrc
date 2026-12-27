@@ -14,7 +14,7 @@ import Library.Core.Math.Curve;
 import Library.Core.Memory.Runtime;
 import Library.Core.Reactive.{Background, Outline, Selection, State, StateList};
 import Library.Core.Time.Clock;
-import Library.Geometry.{PanZoom, Point};
+import Library.Geometry.{PanZoom, Point, Rect};
 import Library.Interop.Android.{AndroidApp, RawAndroidApp};
 import Library.System.{App, PickedFile};
 import Library.Testing.UI.QuestionCheck;
