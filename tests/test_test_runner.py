@@ -146,7 +146,9 @@ class TestRunner(unittest.TestCase):
         cls.package("Right", {"Main.btrc": MAIN, "Some.btrc": TESTS}, "Library.Core", "Library.Testing", "Library.System")
         (cls.folder / "Right" / "data").mkdir()
         (cls.folder / "Right" / "data" / "word.txt").write_text("hello")
-        cls.package("Wrong", {"Some.btrc": WRONG}, "Library.Core")
+        cls.package("Wrong", {"Some.btrc": WRONG, "Page.btrc": "void ofAPage() { half(1, 2); } // error E0103: only the check for a page has this"}, "Library.Core")
+        with (cls.folder / "Wrong" / "btrc.toml").open("a") as text:
+            text.write('\n[[platform.modules]]\nos = ["web"]\nmodules = ["Page.btrc"]\n')
         cls.code, cls.lines = cls.run_tests(".")
 
     @classmethod
@@ -227,7 +229,7 @@ class TestRunner(unittest.TestCase):
 
     def test_a_need_that_is_met_nowhere_is_listed_and_does_not_count_as_passed(self):
         self.assertTrue(any(line.startswith("ran nowhere, ") and "Some.needsTwoSystems" in line for line in self.lines), self.lines)
-        self.assertRegex(self.lines[-1], r"^10 passed, 7 failed, 1 ran nowhere, in ")
+        self.assertRegex(self.lines[-1], r"^11 passed, 8 failed, 1 ran nowhere, in ")
         code, lines = self.run_tests("Right", "needsTwoSystems")
         self.assertEqual((code, lines[-1].split(", in ")[0]), (3, "0 passed, 0 failed, 1 ran nowhere"))
         code, lines = self.run_tests("Right", "needsAScreen", "--without", "Window")
