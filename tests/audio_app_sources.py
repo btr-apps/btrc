@@ -1,12 +1,5 @@
 """Three small apps with sound, as an app would write them: a play button for a file, a synth with a knob and a list of
-devices, and a guitar amplifier that records. Each runs in a window without a screen and plays into devices that only the test has.
-
-From the repository root:
-    nix develop -c env PYTHONPATH=.:tests:engine/python python3 -B -m unittest tests.test_audio_apps
-"""
-
-import unittest
-
+devices, and a guitar amplifier that records. tests/packages/AudioApps runs them, and test_audio_app_systems checks them for each system."""
 
 APP = """import Library.Audio.{AudioReader, SampleFormat, WAVCodec};
 import Library.Audio.Devices.{AudioFileBytes, AudioPlayer, AudioPurpose, AudioRecorder, AudioValue, SoundTape};
@@ -162,7 +155,3 @@ View guitarView(Commands commands, AudioEngine audio, string folder) {
 	]);
 }
 """
-
-
-if __name__ == "__main__":
-    unittest.main()
