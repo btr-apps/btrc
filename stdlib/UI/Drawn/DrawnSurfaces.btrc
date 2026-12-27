@@ -17,7 +17,7 @@ struct SurfaceNode {
 /// The group of a view on a surface that scrolls, and what is seen of it while the surface rests.
 struct ScrolledGroup {
 	const i64 group;
-	const f32x4 clip;
+	const DrawnGroup seen;
 }
 
 /// `clip` as it's seen in `group`.
@@ -72,9 +72,7 @@ class DrawnSurface {
 		rows.setGroup(self.group, DrawnGroup());
 		rows.setGroup(self.content, DrawnGroup());
 		for each in self.scrolled {
-			DrawnGroup group = DrawnGroup();
-			group.clip = each.clip;
-			rows.setGroup(each.group, group);
+			rows.setGroup(each.group, each.seen);
 		}
 	}
 
@@ -98,7 +96,8 @@ class DrawnSurface {
 		rows.setGroup(self.content, group);
 		for each in self.scrolled {
 			DrawnGroup inner = group;
-			inner.clip = clipOfBoth(group.clip, clipIn(group, each.clip));
+			inner.offset = group.offset + each.seen.offset * group.scale;
+			inner.clip = clipOfBoth(group.clip, clipIn(group, each.seen.clip));
 			inner.clipCorners = f32x4(0.0);
 			rows.setGroup(each.group, inner);
 		}

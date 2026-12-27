@@ -8,7 +8,7 @@ import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
 import Library.UI.{ControlCatalog, FrameBuffer, Inspection, Person, Theme, ThemeCatalog};
 import Library.UI.Backends.{DrawnWindow, UIBackend};
-import Library.UI.Drawn.{ControlState, DrawnControls, DrawnField, DrawnKeys, DrawnMenu, DrawnScreen, DrawnTexts, DrawnThumbs, DrawnTyping};
+import Library.UI.Drawn.{ControlState, DrawnControls, DrawnField, DrawnKeys, DrawnMenu, DrawnScreen, DrawnScroll, DrawnTexts, DrawnThumbs, DrawnTyping};
 import Library.UI.Input.{HeldKeys, Keymap, Pointer, TextSpan};
 import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
 import Library.UI.Painter.SoftwarePainter;
@@ -408,8 +408,8 @@ public class DrawnBackend implements IUIBackend, IUIDrawnControls, IUIDrawnConte
 					return session.giveToViews(event);
 				}
 				return self.pointerMove(pointer);
-			case UISyntheticEvent.Wheel(pointer, x, y):
-				return session.giveToViews(event) || self.scroll(pointer.at, x, y);
+			case UISyntheticEvent.Wheel(pointer, x, y, phase):
+				return session.giveToViews(event) || self.turnWheel(pointer, x, y, phase);
 			default:
 				return session.giveToViews(event);
 		}
@@ -618,9 +618,19 @@ public class DrawnBackend implements IUIBackend, IUIDrawnControls, IUIDrawnConte
 
 	/// Hears that the person scrolls at `at`, by so many points of the content, and returns whether something has moved.
 	public bool scroll(Point at, f64 deltaX, f64 deltaY) {
-		self.point(at);
+		return self.turnWheel(Pointer(at), deltaX, deltaY, ScrollPhase.Steps);
+	}
+
+	private bool turnWheel(Pointer pointer, f64 x, f64 y, ScrollPhase phase) {
+		self.point(pointer.at);
 		UISession? session = self.session;
-		return session != null && session.giveToViews(UISyntheticEvent.Scroll(session.host.hitTest(at.x, at.y), deltaX, deltaY));
+		if (session == null) {
+			return false;
+		}
+		if (phase == ScrollPhase.Rests) {
+			self.controls.showThumb(self.controls.scroll.restingOn(session, pointer));
+		}
+		return self.controls.scroll.scroll(session, pointer, x, y, phase);
 	}
 
 	private bool isOnMenu(ControlHost host, DrawnMenu menu, Point at) {

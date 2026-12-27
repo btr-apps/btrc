@@ -1,0 +1,108 @@
+//! A content that two fingers pull past its end gives way, and springs back as in the windows of macOS.
+
+import Library.Geometry.Point;
+import Library.Image.Color;
+import Library.Testing.Expect;
+import Library.UI.{FrameBuffer, Inspection, ThemeCatalog};
+import Library.UI.Drawn.DrawnBackend;
+import Library.UI.Input.Pointer;
+import Library.UI.Themes.SoMa;
+import Library.UI.Tree.Session;
+import Library.UI.View.{UI, View};
+
+const f64 SIDE = 200.0;
+/// The time between two movements of the fingers, in nanoseconds.
+const i64 STEP = 8000000;
+
+/// A window with a red block of 100 points, and a long way to scroll below it.
+class LongPage {
+	const DrawnBackend backend;
+	const UISession session;
+	private i64 time = STEP;
+
+	LongPage() {
+		DrawnBackend backend = DrawnBackend(SoMa(), SIDE, SIDE, 1.0);
+		self.backend = backend;
+		UISession session = UISession.withBackend(backend, SIDE, SIDE, 120.0, backend, ThemeMode.Light);
+		self.session = session;
+		backend.attachSession(session);
+		UI.window("Page", SIDE, SIDE).body(UI.scroll(UI.column([UI.spacer().height(100.0).background(Ink.Danger), UI.spacer().height(800.0)], gap = 0.0))).mount(session.host);
+		session.sync();
+		backend.advance(0.0);
+	}
+
+	void move(ScrollPhase phase, f64 y) {
+		self.session.dispatchEvent(UISyntheticEvent.Wheel(Pointer(Point(100.0, 100.0), time = self.time), 0.0, y, phase));
+		self.time += STEP;
+	}
+
+	/// The rows of the picture in which the block begins and ends, `seconds` later.
+	(i64, i64) blockAfter(f64 seconds) {
+		self.backend.advance(seconds);
+		Color block = self.backend.colorOf(Ink.Danger);
+		FrameBuffer frame = FrameBuffer();
+		self.backend.captureFrame(frame);
+		i64 first = -1;
+		i64 last = -1;
+		for (i64 row = 0; row < frame.height; row += 1) {
+			i64 at = (row * frame.width + 60) * 4;
+			if (frame.pixels()[at] == block.r && frame.pixels()[at + 1] == block.g && frame.pixels()[at + 2] == block.b) {
+				first = first < 0 ? row : first;
+				last = row;
+			}
+		}
+		return (first, last);
+	}
+}
+
+@test void aContentGivesWayByATwentiethAndSpringsBack() {
+	LongPage page = LongPage();
+	try {
+		page.move(ScrollPhase.Begins, -100.0);
+		page.move(ScrollPhase.Moves, -900.0);
+		var (pulled, _end) = page.blockAfter(0.0);
+		Expect.equal(pulled, 50, "it follows the fingers by a twentieth");
+		page.move(ScrollPhase.Ends, 0.0);
+		var (after, _afterEnd) = page.blockAfter(0.05);
+		Expect.equal(after, 27, "AppKit has 53.5 percent left after 50 milliseconds");
+		var (rested, _restedEnd) = page.blockAfter(0.5);
+		Expect.equal(rested, 0);
+		Expect.isFalse(page.backend.advance(1.0), "nothing moves any more");
+	} finally {
+		page.session.close();
+	}
+}
+
+@test void fingersThatComeBackFirstGiveBackWhatTheyHavePulled() {
+	LongPage page = LongPage();
+	try {
+		page.move(ScrollPhase.Begins, -400.0);
+		page.move(ScrollPhase.Moves, 200.0);
+		var (first, _end) = page.blockAfter(0.0);
+		Expect.equal(first, 10);
+		page.move(ScrollPhase.Moves, 230.0);
+		var (scrolled, end) = page.blockAfter(0.0);
+		Expect.equal(scrolled, 0);
+		Expect.equal(end, 69, "the last 30 points scroll");
+	} finally {
+		page.session.close();
+	}
+}
+
+@test void aGlideGoesPastTheEndAndComesBack() {
+	LongPage page = LongPage();
+	try {
+		page.move(ScrollPhase.Begins, 60.0);
+		page.move(ScrollPhase.Ends, 0.0);
+		page.move(ScrollPhase.Glides, -40.0);
+		page.move(ScrollPhase.Glides, -40.0);
+		// 40 points in 8 milliseconds are 5000 a second.
+		var (farthest, _end) = page.blockAfter(0.08);
+		Expect.equal(farthest, 46, "AppKit's curve has 45.6 points then");
+		page.move(ScrollPhase.Glides, -30.0);
+		var (rested, _restedEnd) = page.blockAfter(0.6);
+		Expect.equal(rested, 0, "the rest of the glide is for nothing");
+	} finally {
+		page.session.close();
+	}
+}
