@@ -8,6 +8,7 @@ from __future__ import annotations
 import unittest
 
 import test_stdlib_ui
+import test_ui_motion
 
 GLIDES = test_ui_motion.BACKEND.replace(
     "import Library.UI.Motion.Spring;", "import Library.Core.Reactive.Selection;\nimport Library.UI.Items.ItemLayout;\nimport Library.UI.Motion.Spring;") + """
