@@ -1,0 +1,244 @@
+//! `HTTPServer` over TLS 1.3: the names and the web sockets that it takes, a certificate that changes while it runs, and clients that don't speak
+//! TLS or show a certificate of their own. The client here is the library's own TLS with bytes that these tests write. That OpenSSL understands
+//! the server, too, is what tests/test_net_https_server.py and tests/test_stdlib_tls_interop.py check.
+
+import Library.Core.Bytes.Hex;
+import Library.Core.Concurrency.{Atomic, Task};
+import Library.Core.Time.Clock;
+import Library.Crypto.{SHA256, X509Chain, X509Identity};
+import Library.Net.{HTTP, HTTPClientCertificate, HTTPRoutes, HTTPServer, HTTPService, SocketAddr, TCP, TLS, TLSConfig, TLSKeySchedule, TrustStore, WebSocket};
+import Library.Testing.{Expect, Test};
+import NetTests.{CertificatesOfTests, HTTP2Wire, Wire};
+
+/// A server that waits 1.5 s for the head of a request.
+HTTPServer secureServer(TLSServerConfig? config = null) {
+	HTTPRoutes routes = HTTPRoutes();
+	routes.always("/health", HTTPResponse.withText(200, "fine"));
+	routes.webSocket("/chat", (request, socket) => WebSocketListener((message) => {
+		socket.send(message.text);
+	}));
+	routes.get("/who", (request) => {
+		HTTPClientCertificate? shown = request.certificate;
+		if (shown == null) {
+			return HTTPResponse.withText(200, "nobody");
+		}
+		string names = f"{shown.dnsNames().length} {string.join(shown.mailAddresses(), ",")} {string.join(shown.uris(), ",")}";
+		return HTTPResponse.withText(200, f"{shown.commonName} {names} {shown.fingerprint}");
+	});
+	HTTPServerLimits limits = HTTPServerLimits();
+	limits.headerTimeoutMs = 1500;
+	return HTTPServer.start(here(), routes, limits = limits, tls = config || TLSServerConfig(serverIdentity()));
+}
+
+/// Connects over TLS as a client that trusts `root` and offers `protocol`, if it isn't empty.
+Wire securely(SocketAddr address, string protocol = "", string root = ROOT_EC, string name = "localhost", bool hasCertificate = false) {
+	TLSConfig config = TLSConfig.withPinnedRootPEM(name, certificateFile([root]));
+	config.alpnProtocols = protocol.isEmpty ? Vector<string>() : [protocol];
+	config.connectTimeoutMs = PATIENCE_MS;
+	config.handshakeTimeoutMs = PATIENCE_MS;
+	config.readTimeoutMs = PATIENCE_MS;
+	config.writeTimeoutMs = PATIENCE_MS;
+	if (hasCertificate) {
+		config.identity = clientIdentity();
+	}
+	return Wire.secured(address, config);
+}
+
+@test(timeoutMs = 60000) void aServerAnswersForTheNamesOfItsCertificateOnly() {
+	Test.needs(TestNeed.Sockets);
+	HTTPServer server = secureServer();
+	for each in [("localhost", i64(200)), ("a.btrc.test", 200), ("A.BTRC.test:443", 200), ("a.b.btrc.test", 421), ("btrc.test", 421), (".btrc.test", 421), ("evil.example", 421)] {
+		var (name, status) = each;
+		Wire wire = securely(server.address, name = "a.btrc.test");
+		wire.sendText(requestHead("/health").replace("localhost", name));
+		Expect.equal(wire.answer().status, status, name);
+		wire.close();
+	}
+	server.stop();
+}
+
+@test(timeoutMs = 60000) void aWebSocketGoesOverTls() {
+	Test.needs(TestNeed.Sockets);
+	HTTPServer server = secureServer();
+	Wire wire = securely(server.address, "http/1.1");
+	wire.send(request("/chat", headers = [("Upgrade", "websocket"), ("Connection", "Upgrade"), ("Sec-WebSocket-Version", "13"), ("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ=="), ("Origin", "https://localhost")]));
+	Expect.equal(wire.answer().status, 101);
+	for text in ["hello", "x".repeat(40000)] {
+		wire.send(webSocketFrame(1, text.toBytes()));
+		Expect.isTrue(wire.take(text.length < 126 ? 2 : 4)[0] == 0x81);
+		Expect.isTrue(string.fromBytes(wire.take(text.length)) == text, f"{text.length} letters come back");
+	}
+	wire.close();
+	server.stop();
+}
+
+/// What a client gets for "/health" over one connection.
+string health(Wire wire) {
+	wire.send(request("/health"));
+	return wire.answer().text;
+}
+
+@test(timeoutMs = 60000) void aNewCertificateIsForNewConnections() {
+	Test.needs(TestNeed.Sockets);
+	HTTPServer server = secureServer();
+	Wire old = securely(server.address);
+	Expect.equal(health(old), "fine");
+	server.useTLS(TLSServerConfig(otherServerIdentity()));
+	try {
+		securely(server.address);
+		Expect.fail("the server shows its old certificate");
+	} catch (TLSCertificateError refused) {
+		Expect.isTrue(refused.verifyStatus == X509VerifyStatus.UntrustedRoot, refused.message());
+	}
+	Wire newer = securely(server.address, root = ROOT_RSA);
+	Expect.equal(health(newer), "fine");
+	Expect.equal(health(old), "fine");
+	old.close();
+	newer.close();
+	server.stop();
+}
+
+/// How many of `count` clients get their answer over HTTP/2, sixteen at once.
+i64 answered(SocketAddr address, i64 count, string root) {
+	Atomic<i64> left = Atomic<i64>(count);
+	Atomic<i64> good = Atomic<i64>(0);
+	Vector<VoidTask> tasks = [];
+	for (i64 i = 0; i < 16; i += 1) {
+		tasks.push(spawn(() => {
+			while (left.add(-1) > 0) {
+				HTTP2Wire peer = HTTP2Wire.to(securely(address, "h2", root));
+				peer.send([gets(1, "/health")]);
+				good.add(peer.answer(1).text == "fine" ? 1 : 0);
+				peer.close();
+			}
+		}));
+	}
+	for task in tasks {
+		task.join();
+	}
+	return good.get();
+}
+
+@test(timeoutMs = 90000) void manyClientsAtOnceGetTheirAnswers() {
+	Test.needs(TestNeed.Sockets);
+	HTTPServer server = secureServer();
+	Expect.equal(answered(server.address, 100, ROOT_EC), 100);
+	server.useTLS(TLSServerConfig(otherServerIdentity()));
+	Expect.equal(answered(server.address, 100, ROOT_RSA), 100);
+	server.stop();
+}
+
+/// The server ends each connection for its mistake while the client closes it, and the next one takes its place.
+@test(timeoutMs = 90000) void aPlaceOfOneClientIsFreeForTheNext() {
+	Test.needs(TestNeed.Sockets);
+	HTTPServer server = secureServer();
+	for (i64 i = 0; i < 300; i += 1) {
+		HTTP2Wire peer = HTTP2Wire.to(securely(server.address, "h2"));
+		peer.send([gets(1, "/health")]);
+		Expect.equal(peer.answer(1).text, "fine");
+		peer.send([frame(SETTINGS, 0, 1)]);
+		peer.close();
+	}
+	server.stop();
+}
+
+@test(timeoutMs = 60000) void clientsThatSpeakNoTlsAreSentAway() {
+	Test.needs(TestNeed.Sockets);
+	Test.needs(TestNeed.Alone);
+	HTTPServer server = secureServer();
+	i64 start = Clock.monotonicMillis();
+	Wire silent = Wire.to(server.address);
+	Wire plain = Wire.to(server.address);
+	Wire half = Wire.to(server.address);
+	plain.send(request("/health"));
+	half.send(Hex.decode("160301020001"));
+	// 0x15 is a TLS alert.
+	Expect.isTrue(plain.take(1)[0] == 0x15);
+	for wire in [silent, half] {
+		try {
+			if (wire.more()) {
+				Expect.isTrue(wire.take(1)[0] == 0x15);
+			}
+		} catch (PlatformError reset) {}
+	}
+	i64 took = Clock.monotonicMillis() - start;
+	Expect.greaterThan(took, 1400);
+	Expect.lessThan(took, 3000);
+	Wire right = securely(server.address);
+	Expect.equal(health(right), "fine");
+	for wire in [silent, plain, half, right] {
+		wire.close();
+	}
+	server.stop();
+}
+
+/// Settings of a server that asks its clients for certificates of the root `ROOT_EC`.
+TLSServerConfig asking(bool isNeeded) {
+	TLSServerConfig config = TLSServerConfig(serverIdentity());
+	config.clientTrustStore = TrustStore.fromPEM(certificateFile([ROOT_EC]));
+	config.requireClientCert = isNeeded;
+	return config;
+}
+
+/// Expects that a client with this certificate, or without one, gets no answer. A client hears of it with its first answer, since its side of the
+/// handshake is over before the server has looked.
+void expectNoAnswer(SocketAddr address, X509Identity? identity) {
+	TLSConfig config = TLSConfig.withPinnedRootPEM("localhost", certificateFile([ROOT_EC]));
+	config.identity = identity;
+	config.readTimeoutMs = PATIENCE_MS;
+	Expect.throws(() => {
+		Wire wire = Wire.secured(address, config);
+		try {
+			health(wire);
+		} finally {
+			wire.close();
+		}
+	});
+}
+
+@test(timeoutMs = 120000) void aThousandClientsShowTheirCertificates() {
+	Test.needs(TestNeed.Sockets);
+	HTTPServer server = secureServer(asking(true));
+	SocketAddr address = server.address;
+	Atomic<i64> left = Atomic<i64>(1000);
+	Atomic<i64> good = Atomic<i64>(0);
+	Vector<VoidTask> tasks = [];
+	for (i64 i = 0; i < 16; i += 1) {
+		tasks.push(spawn(() => {
+			while (left.add(-1) > 0) {
+				Wire wire = securely(address, hasCertificate = true);
+				good.add(health(wire) == "fine" ? 1 : 0);
+				wire.close();
+			}
+		}));
+	}
+	for task in tasks {
+		task.join();
+	}
+	Expect.equal(good.get(), 1000);
+	expectNoAnswer(address, null);
+	expectNoAnswer(address, otherServerIdentity());
+	server.stop();
+}
+
+@test(timeoutMs = 60000) void aRequestSaysWhoseCertificateItCameWith() {
+	Test.needs(TestNeed.Sockets);
+	HTTPServer server = secureServer(asking(false));
+	string ada = f"btrc-client 0 ada@example.org spiffe://example.org/ada {Hex.encode(SHA256.hash(certificateBytes(CLIENT_EC)))}";
+	// The same places, one client after the other.
+	for isShown in [true, false, true] {
+		Wire wire = securely(server.address, hasCertificate = isShown);
+		for (i64 i = 0; i < 2; i += 1) {
+			wire.send(request("/who"));
+			Expect.equal(wire.answer().text, isShown ? ada : "nobody");
+		}
+		wire.close();
+	}
+	HTTP2Wire peer = HTTP2Wire.to(securely(server.address, "h2", hasCertificate = true));
+	peer.send([gets(1, "/who")]);
+	Expect.equal(peer.answer(1).text, ada);
+	peer.close();
+	// One that another root has signed is refused, not left out.
+	expectNoAnswer(server.address, otherServerIdentity());
+	server.stop();
+}

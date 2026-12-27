@@ -1,0 +1,244 @@
+//! Asks the reader what a header declares, as the compiler does: a request in JSON, the header's text as a C compiler has expanded it,
+//! and an answer with a row for each name.
+
+import Binder.Headers;
+import Library.Core.Data.{JSON, JSONNode};
+import Library.Testing.Expect;
+
+/// The name that the header of a test has.
+const string HEADER = "own.h";
+
+/// A text with these lines.
+string linesOf(Vector<string> all) {
+	return string.join(all, "\n") + "\n";
+}
+
+/// The words of C, by what each is in a declaration.
+Map<string, Vector<string>> wordsOfC() {
+	return {
+		"type_decl": ["typedef"], "struct_kw": ["struct"], "union_kw": ["union"], "enum_kw": ["enum"], "const_tok": ["const"],
+		"const_kw": ["__const"], "void_tok": ["void"], "varargs": ["..."], "ulong_type": ["unsigned long"], "size_op": ["sizeof"],
+		"qualifiers": ["const", "volatile", "restrict", "signed", "unsigned", "long", "short", "register"],
+		"ptr_drop_qual": ["restrict", "register"],
+		"c_type_kw": ["void", "_Bool", "char", "short", "int", "long", "float", "double", "signed", "unsigned"],
+		"storage": ["extern", "inline", "_Noreturn"], "file_local": ["static"], "attribute_list": ["__attribute__", "__attribute"],
+		"ignored": ["_Alignas", "__declspec"], "bare_ignored": ["__extension__", "__stdcall"], "atomic_kw": ["_Atomic"],
+		"typeof_kw": ["__typeof__", "typeof"], "transparent_union_attr": ["__transparent_union__", "transparent_union"],
+		"nullable": ["_Nullable", "__nullable"], "nonnull": ["_Nonnull", "__nonnull"],
+		"never_null": ["nonnull", "__nonnull__"], "wide_int": ["long long", "unsigned long long"],
+		"enum_types": ["int", "unsigned int", "long long", "unsigned long long"], "availability": ["availability", "__availability__"],
+	};
+}
+
+/// Those of Objective-C too, with the names that Apple's headers give an enum.
+Map<string, Vector<string>> wordsOfObjectiveC() {
+	Map<string, Vector<string>> words = wordsOfC();
+	Map<string, Vector<string>> more = {
+		"objc_interface": ["@interface"], "objc_protocol": ["@protocol"], "objc_end": ["@end"], "objc_property": ["@property"],
+		"objc_class_fwd": ["@class"], "objc_readonly": ["readonly"], "objc_getter": ["getter"], "objc_setter": ["setter"],
+		"objc_direction": ["in", "out", "inout", "oneway"], "objc_nullable": ["nullable", "null_unspecified"],
+		"objc_nonnull": ["nonnull"], "objc_instancetype": ["instancetype"], "objc_id": ["id", "Class"], "objc_class_prop": ["class"],
+		"bare_ignored": ["__extension__", "__strong", "__weak", "__autoreleasing"], "consumed": ["cf_consumed", "ns_consumed"],
+		"returns_retained": ["cf_returns_retained", "ns_returns_retained"],
+		"returns_not_retained": ["cf_returns_not_retained", "ns_returns_not_retained"],
+		"block_op": ["^"], "cf_enum": ["CF_ENUM"], "assume_nonnull_begin": ["#pragma clang assume_nonnull begin"],
+		"assume_nonnull_end": ["#pragma clang assume_nonnull end"],
+	};
+	for role, each in more {
+		words[role] = each;
+	}
+	return words;
+}
+
+/// Those of Windows, which says in front of a parameter what goes in and out.
+Map<string, Vector<string>> wordsOfWindows() {
+	Map<string, Vector<string>> words = wordsOfC();
+	Map<string, Vector<string>> more = {
+		"sal_in": ["_In_", "_In_opt_"], "sal_opt": ["_In_opt_", "_Out_writes_opt_"], "sal_out": ["_Out_", "_Out_opt_"],
+		"sal_in_reads": ["_In_reads_", "_In_reads_bytes_"], "sal_out_writes": ["_Out_writes_", "_Out_writes_bytes_"],
+		"sal_bytes": ["_In_reads_bytes_", "_Out_writes_bytes_"],
+	};
+	for role, each in more {
+		words[role] = each;
+	}
+	return words;
+}
+
+JSONValue texts(Vector<string> all) {
+	return JSONValue.Array(all.map((each) => JSONValue.Text(each)));
+}
+
+/// The types of a 64-bit Unix, and how wide the whole numbers of btrc are. `own` has the types that a system has besides, or has otherwise.
+Map<string, JSONValue> requestWith(Map<string, Vector<string>> words, bool isStated, Map<string, string> own) {
+	Map<string, JSONValue> syntax = {};
+	for role, each in words {
+		syntax[role] = texts(each);
+	}
+	Map<string, string> known = {
+		"void": "void", "_Bool": "bool", "char": "i8", "signed char": "i8", "unsigned char": "u8", "short": "i16",
+		"unsigned short": "u16", "int": "i32", "unsigned int": "u32", "unsigned": "u32", "long": "i64", "unsigned long": "u64",
+		"long long": "i64", "unsigned long long": "u64", "float": "f32", "double": "f64",
+		"bool": "bool", "int8_t": "i8", "uint8_t": "u8", "int16_t": "i16", "uint16_t": "u16", "int32_t": "i32", "uint32_t": "u32",
+		"int64_t": "i64", "uint64_t": "u64",
+	};
+	for name, to in own {
+		known[name] = to;
+	}
+	Map<string, JSONValue> types = {};
+	for name, to in known {
+		types[name] = JSONValue.Object({"to": JSONValue.Text(to)});
+	}
+	types["size_t"] = JSONValue.Object({"to": JSONValue.Text("i64"), "check": JSONValue.Text("nonNegative")});
+	JSONValue text = JSONValue.Object({
+		"macro": JSONValue.Text("__builtin___CFStringMakeConstantString"), "type": JSONValue.Text("CFStringRef"),
+	});
+	Map<string, JSONValue> ranges = {};
+	for bits in [i64(8), 16, 32, 64] {
+		ranges[f"i{bits}"] = JSONValue.Array([JSONValue.Bool(true), JSONValue.Int(bits)]);
+		ranges[f"u{bits}"] = JSONValue.Array([JSONValue.Bool(false), JSONValue.Int(bits)]);
+	}
+	return {
+		"syntax": JSONValue.Object(syntax), "types": JSONValue.Object(types), "ranges": JSONValue.Object(ranges),
+		"modes": JSONValue.Array([]), "texts": JSONValue.Array([text]), "flag": JSONValue.Text("bool"), "header": JSONValue.Text(HEADER),
+		"stated": JSONValue.Bool(isStated), "divided": JSONValue.Bool(false),
+	};
+}
+
+/// The rows of one kind of declaration, by the names.
+Map<string, JSONNode> rowsIn(MemoryRange<u8> part) {
+	Map<string, JSONNode> rows = {};
+	for line in string.fromBytes(part).split("\n") {
+		i64 end = line.indexOf("\t");
+		if (end >= 0) {
+			rows[line.slice(0, end)] = JSON.read(line.sliceFrom(end + 1));
+		}
+	}
+	return rows;
+}
+
+/// What the reader found in one header.
+class Found {
+	const Map<string, JSONNode> functions;
+	const Map<string, JSONNode> types;
+	const Map<string, JSONNode> tags;
+	const Map<string, JSONNode> constants;
+	/// The macros whose value only the C compiler knows.
+	const Map<string, JSONNode> sized;
+	/// The tokens of each name's declaration, if they were asked for.
+	const Map<string, JSONNode> statements;
+
+	private Found(Vector<MemoryRange<u8>> answer) {
+		self.functions = rowsIn(answer[1]);
+		self.types = rowsIn(answer[2]);
+		self.tags = rowsIn(answer[3]);
+		self.constants = rowsIn(answer[4]);
+		self.sized = rowsIn(answer[5]);
+		self.statements = answer.length > 6 ? rowsIn(answer[6]) : {};
+	}
+
+	/// `macros` has the tokens that the compiler makes of a macro after the last line, by the name of the macro.
+	static Found read(string text, Map<string, string> macros = {}, Map<string, Vector<string>>? words = null, bool isStated = false, Map<string, string> types = {}) {
+		StringBuilder all = StringBuilder();
+		for name, tokens in macros {
+			all.append(f"#define {name} {tokens}\n");
+		}
+		all.append(text);
+		all.append("\n# 1 \"btrc values\"\n");
+		for name, tokens in macros {
+			all.append(f"\"btrc values:{name}\" {tokens}\n");
+		}
+		string request = JSON.stringify(JSONValue.Object(requestWith(words || wordsOfC(), isStated, types)));
+		return Found(declarations(JSON.read(request), [all.toString().toBytes()]));
+	}
+
+	static Found readObjectiveC(string text, Map<string, string> macros = {}) {
+		return Found.read(text, macros, wordsOfObjectiveC());
+	}
+
+	/// The names of the constants with their values, as `NAME=1`, in the order of the alphabet.
+	Vector<string> values() {
+		Vector<string> all = [];
+		for name, each in self.constants {
+			all.push(f"{name}={each["value"].text}");
+		}
+		all.sort();
+		return all;
+	}
+
+	/// What a constant is worth, or "none".
+	string valueOf(string name) {
+		JSONNode? found = self.constants[name];
+		return found == null || !found["value"].exists ? "none" : found["value"].text;
+	}
+
+	/// Whether the reader knows no value for one of the names of an enum. Then it knows none for all that use it.
+	bool hasFailed(string name) {
+		JSONNode? found = self.tags[name];
+		return Expect.notNull(found == null ? self.types[name] : found, name)["eval_failed"].exists;
+	}
+
+	JSONNode function(string name) {
+		return Expect.notNull(self.functions[name], f"the function '{name}'");
+	}
+
+	/// A function as `result (name: type, name: type)`, with the types as `shownType` has them, or "none".
+	string shown(string name) {
+		JSONNode? found = self.functions[name];
+		if (found == null) {
+			return "none";
+		}
+		Vector<string> all = [];
+		if (found["params"].exists) {
+			for each in found["params"].items {
+				all.push(f"{each["name"].text}: {shownType(each["type"])}");
+			}
+		}
+		return f"{shownType(found["result"])} ({string.join(all, ", ")})";
+	}
+
+	JSONNode type(string name) {
+		return Expect.notNull(self.types[name], f"the type '{name}'");
+	}
+
+	/// The words of the type that another one stands for.
+	string targetOf(string name) {
+		return self.type(name)["target"]["raw"].text;
+	}
+
+	/// The fields of a struct, each with its type, its dimensions and its bits, as `keys: const char * [2] {2}`.
+	Vector<string> fieldsOf(string tag) {
+		Vector<string> all = [];
+		for field in Expect.notNull(self.tags[tag], tag)["fields"].items {
+			JSONNode type = field["type"];
+			string dimensions = type["dims"].exists ? f" {numbersIn(type["dims"])}" : "";
+			string bits = field["bits"].exists ? f" : {field["bits"].integer}" : "";
+			all.push(f"{field["name"].text}: {type["raw"].text}{dimensions}{bits}");
+		}
+		return all;
+	}
+}
+
+/// A type as `NSString**`, and then what the header says of it: whether it can be null, on the outside and on the inside, and who
+/// owns the object.
+string shownType(JSONNode type) {
+	string all = type["fn_ptr"].exists ? "function" : type["base"].text + "*".repeat(type["pointers"].exists ? type["pointers"].integer : 0);
+	JSONNode inner = type["inner_null"];
+	for word in [nullOf(type), !inner.exists ? "" : inner.boolean ? "inner null" : "inner never", type["ownership_attr"].textOr("")] {
+		all += word == "" ? "" : " " + word;
+	}
+	return all;
+}
+
+string numbersIn(JSONNode list) {
+	Vector<string> all = [];
+	for each in list.items {
+		all.push(f"{each.integer}");
+	}
+	return "{" + string.join(all, ", ") + "}";
+}
+
+/// What a row says of null: "null", "never", or "" if the header says nothing.
+string nullOf(JSONNode type) {
+	JSONNode said = type["nullable"];
+	return !said.exists ? "" : said.boolean ? "null" : "never";
+}
