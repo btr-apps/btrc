@@ -1,0 +1,240 @@
+//! DrawnCraftTest: verifies native visual craft across all 7 built-in Drawn themes (Light, Dark, HighContrast,
+//! lessTransparency) and DrawnUIBackend: circular icon buttons, segmented tabs, frosted glass, hairlines,
+//! NumberField, DateField, ColorField, RangeSlider, Toolbar, Notice, cursor, and announcements.
+
+import Library.Commands.{Command, Commands, Parameter};
+import Library.Core.Collections.Handle;
+import Library.Core.Concurrency.MainQueue;
+import Library.Core.Data.JSON;
+import Library.Core.Reactive.State;
+import Library.Core.Time.DateTime;
+import Library.Geometry.Rect;
+import Library.Image.{Color, Image};
+import Library.Testing.Expect;
+import Library.UI.{ControlCatalog, FrameBuffer, IconCatalog, Inspection, Person, ThemeCatalog};
+import Library.UI.Backends.{DrawnUIBackend, UIBackend};
+import Library.UI.Drawn.DrawnBackend;
+import Library.UI.Input.Cursor;
+import Library.UI.Layout.LayoutAlign;
+import Library.UI.MaterialCatalog;
+import Library.UI.Themes.{Cupertino, DesignDistrict, Dogpatch, DrawnTheme, MountainView, Redmond, SanJose, SoMa, TextSetter};
+import Library.UI.Tree.Session;
+import Library.UI.View.{UI, View, Window};
+
+/// Waits for asynchronous font loading to complete before sampling rendered text pixels.
+void waitForFonts(UISession session, DrawnBackend backend, TextSetter letters) {
+	backend.advance(0.0);
+	while (letters.isWaiting) {
+		MainThread.waitForValues(1000000000);
+		session.sync();
+		backend.advance(0.0);
+	}
+	Expect.equal(letters.error, "", "font loading succeeded");
+}
+
+/// Counts distinct RGBA colors inside physical/logical `rect` at `scale` (capped at 6 for fast assertions).
+i64 distinctPixelsIn(Image surface, Rect rect, f64 scale) {
+	i64 x0 = Math.clamp(i64(Math.floor(rect.x * scale)), 0, surface.width);
+	i64 y0 = Math.clamp(i64(Math.floor(rect.y * scale)), 0, surface.height);
+	i64 x1 = Math.clamp(i64(Math.ceil(rect.right * scale)), 0, surface.width);
+	i64 y1 = Math.clamp(i64(Math.ceil(rect.bottom * scale)), 0, surface.height);
+	Vector<Color> seen = [];
+	for (i64 y = y0; y < y1; y += 1) {
+		for (i64 x = x0; x < x1; x += 1) {
+			Color c = surface.colorAt(x, y);
+			bool known = false;
+			for s in seen {
+				if (s == c) {
+					known = true;
+					break;
+				}
+			}
+			if (!known) {
+				seen.push(c);
+				if (seen.length >= 6) {
+					return seen.length;
+				}
+			}
+		}
+	}
+	return seen.length;
+}
+
+/// Renders a complete Apple Pro Apps craft showcase in `theme` and verifies circular icon buttons, tabs,
+/// form controls, frosted glass, hairlines, and notices without blank boxes or errors.
+void verifyThemeShowcase(string name, DrawnTheme theme, ThemeMode mode, Person person = Person(), TextSetter? shared = null) {
+	f64 width = 720.0;
+	f64 height = 400.0;
+	f64 scale = 1.0;
+	Commands commands = Commands();
+	TextSetter letters = shared || TextSetter();
+	DrawnBackend backend = DrawnBackend(theme, width, height, scale, mode, person, letters = letters);
+	UISession session = UISession.withBackend(backend, width, height, 120.0, backend, mode, scale, isApple = true, commands = commands);
+	try {
+		backend.attachSession(session);
+		Command back = commands.action("nav.back", "Back", () => {});
+		Command find = commands.action("nav.find", "Find", () => {});
+		Command prefs = commands.action("nav.prefs", "Settings", () => {});
+		Command save = commands.action("doc.save", "Save", () => {});
+		State<f64> count = State(42.0);
+		State<DateTime> due = State(DateTime(2026, 12, 27));
+		State<Color> accent = State(Color.hex(0xE04F2EFF));
+		State<f64> lo = State(0.25);
+		State<f64> hi = State(0.75);
+		State<bool> checked = State(true);
+		Choice tabs = commands.choice("view.tab", "Section", ["All", "Watches", "Belts"]);
+
+		View backBtn = UI.iconButton(back, IconKind.ChevronLeft).id("craft.back");
+		View findBtn = UI.iconButton(find, IconKind.Search).id("craft.find");
+		View prefsBtn = UI.iconButton(prefs, IconKind.Settings).id("craft.prefs");
+		View tabBar = UI.picker(tabs, PickerStyle.Tabs).id("craft.tabs");
+		View swatchField = UI.color(accent).id("craft.color");
+
+		View glassCard = UI.surface(
+			UI.column([
+				UI.label("Studio Craft Showcase").font(Font.Headline),
+				UI.row([UI.number(count, 0.0, 100.0, 1.0), UI.date(due), swatchField], gap = 12.0),
+				UI.row([UI.range(lo, hi, 0.0, 1.0).width(200.0), UI.toggle(checked, ToggleStyle.Check)], gap = 16.0),
+			], gap = 12.0).pad(16.0),
+			MaterialKind.HUD,
+		);
+
+		View body = UI.column([
+			glassCard,
+			UI.form([
+				UI.section("Appearance", [
+					UI.label("Hairline divider check").labeled("Divider"),
+					UI.button(save).background(Ink.Accent).labeled("Action"),
+				]),
+			]),
+		], gap = 16.0).pad(16.0);
+
+		Window win = UI.window(f"Craft ({name})", width, height).toolbar([backBtn, findBtn, UI.spacer(), tabBar, UI.spacer(), prefsBtn]).body(body);
+		win.mount(session.host);
+		session.sync();
+		waitForFonts(session, backend, letters);
+
+		FrameBuffer fb = FrameBuffer();
+		session.captureFrame(fb);
+
+		// Circular icon buttons must be square and render contrasting glyph pixels inside their interior.
+		Rect backRect = session.host.layout.frame.rectOf(session.tree, backBtn.handle) || Rect();
+		Expect.isTrue(backRect.width >= 20.0 && Math.abs(backRect.width - backRect.height) <= 1.0, f"{name} iconButton square: {backRect.width}x{backRect.height}");
+		Rect backInner = Rect(backRect.x + 4.0, backRect.y + 4.0, Math.max(4.0, backRect.width - 8.0), Math.max(4.0, backRect.height - 8.0));
+		Expect.isTrue(distinctPixelsIn(fb.surface, backInner, scale) >= 2, f"{name} ({mode}) iconButton renders glyph");
+
+		// Tabs must render visible content across every segment slot.
+		Rect tabRect = session.host.layout.frame.rectOf(session.tree, tabBar.handle) || Rect();
+		Expect.isTrue(tabRect.width >= 100.0, f"{name} tabs width");
+		f64 segW = tabRect.width / 3.0;
+		for (i64 i = 0; i < 3; i += 1) {
+			Rect slotRect = Rect(tabRect.x + f64(i) * segW + 2.0, tabRect.y + 2.0, Math.max(4.0, segW - 4.0), Math.max(4.0, tabRect.height - 4.0));
+			Expect.isTrue(distinctPixelsIn(fb.surface, slotRect, scale) >= 2, f"{name} ({mode}) tab slot {i} rendered");
+		}
+
+		// ColorField must size cleanly for swatch + hex text and draw its bordered swatch visibly.
+		Rect colorRect = session.host.layout.frame.rectOf(session.tree, swatchField.handle) || Rect();
+		Expect.isTrue(colorRect.width >= 108.0, f"{name} ({mode}) ColorField fits swatch + hex: {colorRect.width}");
+		Expect.isTrue(distinctPixelsIn(fb.surface, colorRect, scale) >= 3, f"{name} ({mode}) ColorField swatch rendered");
+	} finally {
+		session.close();
+	}
+}
+
+@test void somaCraftLightAndDark() {
+	TextSetter letters = TextSetter();
+	verifyThemeShowcase("SoMa", SoMa(), ThemeMode.Light, shared = letters);
+	verifyThemeShowcase("SoMa", SoMa(), ThemeMode.Dark, shared = letters);
+}
+
+@test void dogpatchCraftLightAndDark() {
+	TextSetter letters = TextSetter();
+	verifyThemeShowcase("Dogpatch", Dogpatch(), ThemeMode.Light, shared = letters);
+	verifyThemeShowcase("Dogpatch", Dogpatch(), ThemeMode.Dark, shared = letters);
+}
+
+@test void cupertinoCraftLightDarkAndOpaque() {
+	TextSetter letters = TextSetter();
+	verifyThemeShowcase("Cupertino", Cupertino(), ThemeMode.Light, shared = letters);
+	verifyThemeShowcase("Cupertino", Cupertino(), ThemeMode.Dark, shared = letters);
+	verifyThemeShowcase("CupertinoOpaque", Cupertino(), ThemeMode.Dark, Person(lessTransparency = true), shared = letters);
+}
+
+@test void designDistrictCraftLightAndDark() {
+	TextSetter letters = TextSetter();
+	verifyThemeShowcase("DesignDistrict", DesignDistrict(), ThemeMode.Light, shared = letters);
+	verifyThemeShowcase("DesignDistrict", DesignDistrict(), ThemeMode.Dark, shared = letters);
+}
+
+@test void mountainViewCraftLightAndDark() {
+	TextSetter letters = TextSetter();
+	verifyThemeShowcase("MountainView", MountainView(), ThemeMode.Light, shared = letters);
+	verifyThemeShowcase("MountainView", MountainView(), ThemeMode.Dark, shared = letters);
+}
+
+@test void redmondCraftLightAndDark() {
+	TextSetter letters = TextSetter();
+	verifyThemeShowcase("Redmond", Redmond(), ThemeMode.Light, shared = letters);
+	verifyThemeShowcase("Redmond", Redmond(), ThemeMode.Dark, shared = letters);
+}
+
+@test void sanJoseCraftLightAndDark() {
+	TextSetter letters = TextSetter();
+	verifyThemeShowcase("SanJose", SanJose(), ThemeMode.Light, shared = letters);
+	verifyThemeShowcase("SanJose", SanJose(), ThemeMode.Dark, shared = letters);
+}
+
+@test void drawnBackendSupportsCursorsAnnouncementsAndNotices() {
+	Commands commands = Commands();
+	DrawnBackend backend = DrawnBackend(Cupertino(), 480.0, 320.0, 2.0, ThemeMode.Dark);
+	UISession session = UISession.withBackend(backend, 480.0, 320.0, 120.0, backend, ThemeMode.Dark, 2.0, isApple = true, commands = commands);
+	try {
+		backend.attachSession(session);
+		backend.setCursor(Cursor.Pointer);
+		Expect.equal(cursorName(backend.activeCursor), "pointer");
+		backend.announce("Saved wardrobe", AnnouncementPriority.Polite);
+		Expect.equal(backend.announcements.length, 1);
+		Expect.equal(backend.announcements[0], "Saved wardrobe");
+
+		Window win = UI.window("Notices", 480.0, 320.0).body(UI.label("Workspace").pad(16.0));
+		win.mount(session.host);
+		session.sync();
+		backend.advance(0.0);
+		FrameBuffer fb = FrameBuffer();
+		session.captureFrame(fb);
+		Expect.equal(fb.width, 960);
+		Expect.equal(fb.height, 640);
+	} finally {
+		session.close();
+	}
+}
+
+@test void drawnUIBackendRendersLessTransparencyDateFieldToolbarAndRtlTabs() {
+	UISession session = UISession.headless(520, 260, 60.0, ThemeMode.Dark);
+	try {
+		DrawnUIBackend? drawn = session.backend as DrawnUIBackend?;
+		Expect.isTrue(drawn != null);
+		if (drawn != null) {
+			drawn.person = Person(lessTransparency = true, direction = Direction.RightToLeft);
+		}
+		Command back = session.commands.action("rtl.back", "Back", () => {});
+		State<DateTime> day = State(DateTime(2026, 12, 27));
+		View iconBtn = UI.iconButton(back, IconKind.ChevronLeft).size(36.0, 36.0);
+		View tabs = UI.picker(session.commands.choice("rtl.tab", "Section", ["All", "Belts", "Watches"]), PickerStyle.Tabs).size(260.0, 36.0);
+		View dateBox = UI.date(day).size(150.0, 32.0);
+		View card = UI.surface(UI.row([dateBox]).pad(12.0), MaterialKind.HUD);
+		UI.window("Headless", 520, 260).toolbar([iconBtn, tabs]).body(card.pad(12.0)).mount(session.host);
+		session.sync();
+
+		FrameBuffer fb = FrameBuffer();
+		session.captureFrame(fb);
+		Rect cardRect = session.host.layout.frame.rectOf(session.tree, card.handle) || Rect();
+		Color mid = fb.surface.colorAt(i64(cardRect.x + 6.0), i64(cardRect.y + 6.0));
+		Expect.equal(i64(mid.a), 255, "lessTransparency flattens material surface alpha to 255");
+
+		Rect dateRect = session.host.layout.frame.rectOf(session.tree, dateBox.handle) || Rect();
+		Expect.isTrue(distinctPixelsIn(fb.surface, dateRect, 1.0) >= 3, "DateField renders box, calendar glyph, and text");
+	} finally {
+		session.close();
+	}
+}

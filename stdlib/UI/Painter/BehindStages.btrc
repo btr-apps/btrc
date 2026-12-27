@@ -116,11 +116,22 @@ f32x3 throughGlass(Texture2D<f32> sharp, Texture2D<f32> odd, Texture2D<f32> even
 	if (shown <= 0.0) {
 		return f32x4(0.0);
 	}
-	f32x4 shaped = shapesAt(shapes, fill, pixel);
-	if ((fill.kinds.x & 255) != FILLS_MATERIAL) {
+	f32 own = 0.0;
+	f32 caster = 0.0;
+	u32 shape = shapeOf(fill);
+	u32 kind = fill.kinds.x & 255;
+	if (shape != 0) {
+		ShapeSample ownAt = shapeSample(shape, turnedBack(pixel - fill.box.xy, fill.turn.xy), fill.box.zw);
+		own = evalShape(ownAt, shapes[ownAt.first / 4], shapes[ownAt.second / 4]);
+		if (kind == FILLS_SHADOW || kind == FILLS_INNER_SHADOW || kind == FILLS_PICTURE) {
+			ShapeSample castAt = shapeSample(shape, turnedBack(pixel - fill.line.xy, fill.turn.xy), fill.line.zw);
+			caster = evalShape(castAt, shapes[castAt.first / 4], shapes[castAt.second / 4]);
+		}
+	}
+	if (kind != FILLS_MATERIAL) {
 		f32x4 below = sharpBehind(sharp, smooth, pixel, frame);
-		f32 inked = (fill.kinds.x & 255) == FILLS_GLYPH ? inkOfLetter(letters, fill, pixel) : f32(0.0);
-		return blended(blendOf(fill), colorOf(fill, pixel, shaped.x, shaped.y, inked), below);
+		f32 inked = kind == FILLS_GLYPH ? inkOfLetter(letters, fill, pixel) : f32(0.0);
+		return blended(blendOf(fill), colorOf(fill, pixel, own, caster, inked), below);
 	}
 	DrawnPart part = parts[fill.kinds.x >> 16];
 	u32 row = part.look;
@@ -129,7 +140,7 @@ f32x3 throughGlass(Texture2D<f32> sharp, Texture2D<f32> odd, Texture2D<f32> even
 	MaterialLook look = MaterialLook(looks[row].blur, looks[row].saturation, looks[row].bend, looks[row].light, looks[row].noise, hasOther ? looks[row].melts : f32(0.0), groups[part.group].scale * frame.pixelsPerPoint * looks[row].size);
 	if (glassRow == 0) {
 		f32x3 seen = plainMaterial(softBehind(sharp, odd, even, smooth, pixel, look.blur * look.scale, frame), look.saturation);
-		return dithered(onMaterial(fill, pixel, shaped.x, coveredAt(fill, turnedBack(pixel - fill.box.xy, fill.turn.xy), shaped.x), grained(seen, pixel, look.noise)) * shown, pixel);
+		return dithered(onMaterial(fill, pixel, own, coveredAt(fill, turnedBack(pixel - fill.box.xy, fill.turn.xy), own), grained(seen, pixel, look.noise)) * shown, pixel);
 	}
 	PartPlace other = PartPlace(f32x2(0.0), f32x2(0.0), f32x2(1.0, 0.0), 1.0, 0.0);
 	f32x4 otherCorners = f32x4(0.0);

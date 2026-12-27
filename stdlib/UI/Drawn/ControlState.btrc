@@ -1,10 +1,12 @@
 //! ControlState: what a theme may know about a control now, read from the tree and from what a person does.
 
 import Library.Core.Collections.Handle;
+import Library.Geometry.Rect;
 import Library.Image.Color;
 import Library.UI.{ControlCatalog, IconCatalog, MaterialCatalog, ThemeCatalog};
 import Library.UI.Drawn.{ButtonGroup, ControlPieces};
 import Library.UI.Items.ShownItem;
+import Library.UI.Layout.ViewLook;
 import Library.UI.Person;
 import Library.UI.Themes.{Appearance, DrawnTheme, Look, Paint, Part};
 import Library.UI.Tree.{ControlHost, FormParts, Siblings, TextParts, ValueText, ViewTree};
@@ -192,14 +194,16 @@ Part choiceOf(Part control, ViewTree tree, Handle<View> node, i64 at, Touch touc
 
 /// What an app has asked for by itself for `node`. The colors that it takes from the theme by their use aren't its own: the theme says how a
 /// control looks that has them.
-OwnLook ownLookOf(ViewTree tree, Handle<View> node, bool isItem) {
+OwnLook ownLookOf(ViewTree tree, Handle<View> node, bool isItem, Size size = Size()) {
 	bool isControl = controlIsInteractive(tree.kindOf(node)) || isItem;
 	bool isLayer = tree.coversWindow(node);
 	Color? ground = isLayer || isControl && tree.backgroundInkOf(node) != null ? null : tree.backgroundOf(node);
 	Color? text = tree.foregroundInkOf(node) != null && isControl ? null : tree.foregroundOf(node);
 	ControlKind kind = tree.kindOf(node);
 	bool isPlain = !isControl && !isLayer && tree.materialOf(node) == MaterialKind.None && isPlainBox(tree, node) && kind != ControlKind.Window && kind != ControlKind.Section;
-	return OwnLook(ground, text, tree.borderColorOf(node), tree.borderWidthOf(node), isPlain ? tree.cornerRadiusOf(node) : null, isPlain);
+	f64 rawCorner = tree.cornerRadiusOf(node);
+	f64? corner = isPlain || rawCorner >= FULL_CORNER * 0.5 ? clampCornerRadius(rawCorner, size.width, size.height) : null;
+	return OwnLook(ground, text, tree.borderColorOf(node), tree.borderWidthOf(node), corner, isPlain);
 }
 
 /// Where `node` stands: in the nearest view around it that a theme has another look for.

@@ -1,8 +1,9 @@
 //! DomWindow: the page of a browser as the window of an app.
 
 import Library.Geometry.Rect;
-import Library.UI.Backends.{DomControls, DomLook, DomQuestion, DomStyle, DomTitle};
+import Library.UI.Backends.{DomControls, DomLook, DomQuestion, DomStyle, DomTitle, UIBackend};
 import Library.UI.ControlCatalog;
+import Library.UI.Input.Cursor;
 import Library.UI.RawDom;
 import Library.UI.ThemeCatalog;
 
@@ -16,6 +17,9 @@ class DomWindow {
 	const Element root;
 	const DomTitle title = DomTitle();
 	private const Element edges;
+	private const Element politeLive;
+	private const Element assertiveLive;
+	private string cursorShown = "";
 	private OnEvent? changed = null;
 	private Vector<MediaQueryList> themes = [];
 	private MediaQueryList? scaleQuery = null;
@@ -28,11 +32,42 @@ class DomWindow {
 		Node_setTextContent(sheet, f"{domSheet()}{TITLE_RULES}{questionRules()}");
 		Node_appendChild(Document_head(page), sheet);
 		self.root = makeControl(ControlKind.Window);
-		self.edges = makeElement("div");
-		Element_setClassName(self.edges, "edges");
-		Node_appendChild(Document_body(page), self.edges);
-		for query in [DARK_QUERY, FORCED_QUERY, CONTRAST_QUERY, TOUCH_QUERY, MOTION_QUERY] {
+		Element edges = makeElement("div");
+		Element_setClassName(edges, "edges");
+		Element politeLive = makeLiveRegion("polite");
+		Element assertiveLive = makeLiveRegion("assertive");
+		self.edges = edges;
+		self.politeLive = politeLive;
+		self.assertiveLive = assertiveLive;
+		Element body = Document_body(page);
+		Node_appendChild(body, edges);
+		Node_appendChild(body, politeLive);
+		Node_appendChild(body, assertiveLive);
+		for query in [DARK_QUERY, FORCED_QUERY, CONTRAST_QUERY, TOUCH_QUERY, MOTION_QUERY, TRANSPARENCY_QUERY] {
 			self.themes.push(Window_matchMedia(query));
+		}
+	}
+
+	/// Speaks `text` through an ARIA live region without moving focus.
+	void announce(string text, AnnouncementPriority priority) {
+		Element region = priority == AnnouncementPriority.Assertive ? self.assertiveLive : self.politeLive;
+		Node_setTextContent(region, "");
+		if (!text.isEmpty) {
+			Node_setTextContent(region, text);
+		}
+	}
+
+	/// Updates the CSS cursor applied to the window root.
+	void setCursor(Cursor cursor) {
+		string name = cursorName(cursor);
+		if (name == self.cursorShown) {
+			return;
+		}
+		self.cursorShown = name;
+		if (name == "default" || name == "custom") {
+			Element_removeAttribute(self.root, "data-cursor");
+		} else {
+			Element_setAttribute(self.root, "data-cursor", name);
 		}
 	}
 
@@ -136,9 +171,18 @@ class DomWindow {
 			Element_remove(self.root);
 			self.title.close();
 			Element_remove(self.edges);
+			Element_remove(self.politeLive);
+			Element_remove(self.assertiveLive);
 		} catch (IError ignored) {}
 		changed.close();
 	}
+}
+
+Element makeLiveRegion(string politeness) {
+	Element region = makeBox("div", "sr-only", politeness == "assertive" ? "alert" : "status");
+	Element_setAttribute(region, "aria-live", politeness);
+	Element_setAttribute(region, "aria-atomic", "true");
+	return region;
 }
 
 /// The theme that a person has chosen for the pages that they read.

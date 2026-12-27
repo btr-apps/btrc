@@ -89,32 +89,44 @@ f32x2 cornerOf(Fill fill, f32 more, u32 vertex) {
 /// needs the color below (`paintBehind`).
 @gpu(pixel) f32x4 paintPixel(Fill fill, ReadBuffer<f32x4> shapes, Texture2DArray<f32> letters, Texture2DArray<f32> pictures) {
 	f32x2 pixel = fill.position.xy;
-	f32x4 shaped = shapesAt(shapes, fill, pixel);
-	if ((fill.kinds.x & 255) == FILLS_PICTURE) {
-		return pictureColor(fill, pixel, shaped.y, texelBetween(pictures, fill, glyphPlace(fill, pixel)));
+	f32 own = 0.0;
+	f32 caster = 0.0;
+	u32 shape = shapeOf(fill);
+	u32 kind = fill.kinds.x & 255;
+	if (shape != 0) {
+		ShapeSample ownAt = shapeSample(shape, turnedBack(pixel - fill.box.xy, fill.turn.xy), fill.box.zw);
+		own = evalShape(ownAt, shapes[ownAt.first / 4], shapes[ownAt.second / 4]);
+		if (kind == FILLS_SHADOW || kind == FILLS_INNER_SHADOW || kind == FILLS_PICTURE) {
+			ShapeSample castAt = shapeSample(shape, turnedBack(pixel - fill.line.xy, fill.turn.xy), fill.line.zw);
+			caster = evalShape(castAt, shapes[castAt.first / 4], shapes[castAt.second / 4]);
+		}
 	}
-	f32 inked = (fill.kinds.x & 255) == FILLS_GLYPH ? inkOfLetter(letters, fill, pixel) : f32(0.0);
-	f32x4 color = colorOf(fill, pixel, shaped.x, shaped.y, inked);
+	if (kind == FILLS_PICTURE) {
+		return pictureColor(fill, pixel, caster, texelBetween(pictures, fill, glyphPlace(fill, pixel)));
+	}
+	f32 inked = kind == FILLS_GLYPH ? inkOfLetter(letters, fill, pixel) : f32(0.0);
+	f32x4 color = colorOf(fill, pixel, own, caster, inked);
 	return blendOf(fill) == BLEND_ADD ? f32x4(color.x, color.y, color.z, 0.0) : color;
 }
 
-/// How far `pixel` is from the outline of a fill, if it has one from the table, and for a shadow how far from what casts it.
-f32x4 shapesAt(ReadBuffer<f32x4> shapes, Fill fill, f32x2 pixel) {
-	u32 shape = shapeOf(fill);
-	if (shape == 0) {
-		return f32x4(0.0);
-	}
-	u32 kind = fill.kinds.x & 255;
-	f32 own = shapeAt(shapes, shape, turnedBack(pixel - fill.box.xy, fill.turn.xy), fill.box.zw);
-	f32 caster = kind == FILLS_SHADOW || kind == FILLS_INNER_SHADOW || kind == FILLS_PICTURE ? shapeAt(shapes, shape, turnedBack(pixel - fill.line.xy, fill.turn.xy), fill.line.zw) : f32(0.0);
-	return f32x4(own, caster, 0.0, 0.0);
+/// Where to read two adjacent shape radii in `shapes` so entry points index storage buffers directly (required by WGSL).
+struct ShapeSample {
+	f32x2 at;
+	f32 radius;
+	u32 first;
+	u32 second;
+	f32 share;
 }
 
-f32 shapeAt(ReadBuffer<f32x4> shapes, u32 shape, f32x2 at, f32x2 half) {
+ShapeSample shapeSample(u32 shape, f32x2 at, f32x2 half) {
 	f32x2 place = directionOf(at);
 	u32 first = shape * 360 + u32(place.x);
 	u32 second = u32(place.x) + 1 < 360 ? first + 1 : shape * 360;
-	return shapeDistance(at, min(half.x, half.y), partOf(shapes[first / 4], first % 4), partOf(shapes[second / 4], second % 4), place.y);
+	return ShapeSample(at, min(half.x, half.y), first, second, place.y);
+}
+
+f32 evalShape(ShapeSample sample, f32x4 firstQuad, f32x4 secondQuad) {
+	return shapeDistance(sample.at, sample.radius, partOf(firstQuad, sample.first % 4), partOf(secondQuad, sample.second % 4), sample.share);
 }
 
 /// How much of a letter covers a pixel. A blurred one is a sum over 81 places around it.

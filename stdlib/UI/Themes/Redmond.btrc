@@ -229,7 +229,7 @@ public class Redmond extends DrawnTheme {
 			look.over = look.ground;
 			look.ground = self.paint(part, OPENED);
 		}
-		return look;
+		return part.hasOnlyIcon ? look.round(Corners.all(part.height / 2.0)) : look;
 	}
 
 	public override Look picker(Part part) {

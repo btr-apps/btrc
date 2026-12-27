@@ -13,7 +13,7 @@ import Library.UI.Input.{HeldKeys, Keymap, Pointer};
 import Library.UI.Inspection;
 import Library.UI.RawDom;
 import Library.UI.Services.WebMenu;
-import Library.UI.Tree.{ControlHost, Session, ViewTree};
+import Library.UI.Tree.{ControlHost, FormParts, Session, ViewTree};
 import Library.UI.View.View;
 
 /// How much a step of a wheel zooms while Control is held, which is how browsers tell of two fingers on a trackpad.
@@ -339,6 +339,10 @@ class DomInput {
 			if (!isEnd && (!self.isComposing || self.marksEachWord)) {
 				live.takeText(session.host, node);
 				session.finishInput();
+			} else if (isEnd && (kind == ControlKind.NumberField || kind == ControlKind.DateField)) {
+				live.takeText(session.host, node);
+				session.host.endTextEditing();
+				session.finishInput();
 			}
 		} else if (kind == ControlKind.Slider) {
 			session.host.dispatchSlider(node, HTMLInputElement_valueAsNumber(target), isEnd);
@@ -346,6 +350,16 @@ class DomInput {
 				live.tellValue(node);
 				session.finishInput();
 			}
+		} else if (kind == ControlKind.RangeSlider) {
+			f64 val = HTMLInputElement_valueAsNumber(target);
+			dispatchRange(session.host, node, val, Math.max(val, highValueOf(session.host.tree, node)), isEnd);
+			if (isEnd) {
+				live.tellValue(node);
+				session.finishInput();
+			}
+		} else if (kind == ControlKind.ColorField) {
+			live.takeChoice(session.host, node, kind, target);
+			session.finishInput();
 		} else if (isEnd) {
 			live.takeChoice(session.host, node, kind, target);
 			session.finishInput();
@@ -370,8 +384,9 @@ class DomInput {
 		if (name == "tab" && isPlain && !held.alt) {
 			return;
 		}
-		if (isDomField(live.kindOf(session.host.focusedHandle) || ControlKind.Window)) {
-			bool isTyped = isPlain && name != "escape" && name != "return";
+		ControlKind focusedKind = live.kindOf(session.host.focusedHandle) || ControlKind.Window;
+		if (isDomField(focusedKind)) {
+			bool isTyped = isPlain && name != "escape" && (name != "return" || focusedKind == ControlKind.TextArea);
 			bool isEditing = held.isPrimary(session.isAppleShortcuts) && !held.alt && (name == "a" || name == "c" || name == "v" || name == "x" || name == "z" || name == "y");
 			if (isTyped || isEditing) {
 				return;
