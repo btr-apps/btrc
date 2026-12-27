@@ -1,0 +1,9 @@
+//! Plain enums, those with a size, and those whose values have data.
+
+enum Color : u8 { Red, Green }
+
+Color made() {
+	return Color("a"); // 9: error E0106: no 'Color' takes (string)
+}
+
+void aNumberAsAnEnumValue2() {}

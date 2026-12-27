@@ -1,0 +1,442 @@
+//! Types: what the types of the headers stand for, through all the names that they have there, and which number each is in btrc.
+
+import Binder.{Language, Names, Rows, Rules, Unit, Words};
+import ToolRequests.Requests;
+
+/// The declarations that a name leads to, one after the other.
+struct Chain {
+	const Vector<CType> types;
+	/// Whether a name stands for itself in the end.
+	const bool isEndless;
+
+	Chain(Vector<CType> types, bool isEndless) {
+		self.types = types;
+		self.isEndless = isEndless;
+	}
+}
+
+class Types {
+	const Language language;
+	const Rules rules;
+	const Unit unit;
+	/// Reads a type as a manifest writes it, or gives null if it is none.
+	Function<TypeName?(string)> read = (string text) => null;
+	private const Vector<string> keywordRoles = ["c_type_kw", "qualifiers"];
+	private const Vector<string> otherRoles = ["const_tok", "const_kw", "ptr_drop_qual"];
+
+	Types(Language language, Rules rules, Unit unit) {
+		self.language = language;
+		self.rules = rules;
+		self.unit = unit;
+	}
+
+	CType? known(string name, string tag) {
+		return tag.isEmpty ? self.unit.types[name] : self.unit.tags[name];
+	}
+
+	/// The declaration of a name or a tag, and while it is a typedef, that of the type that it stands for.
+	Chain chain(string name, string tag) {
+		Vector<CType> found = [];
+		Set<string> seen = Set<string>();
+		string next = name;
+		string of = tag;
+		while (true) {
+			CType? known = self.known(next, of);
+			if (known == null) {
+				return Chain(found, false);
+			}
+			if (of.isEmpty && !seen.add(next)) {
+				return Chain(found, true);
+			}
+			found.push(known);
+			TypeName? target = known.target;
+			if (!of.isEmpty || known.kind != CTypeKind.Alias || target == null) {
+				return Chain(found, false);
+			}
+			next = target.base;
+			of = target.tag;
+		}
+	}
+
+	/// Whether the type that a typedef names is `const` itself, and what the header says of null.
+	private (bool, bool?) sayingsOf(string name) {
+		bool isConst = false;
+		bool hasConst = false;
+		bool? nullable = null;
+		for each in self.chain(name, "").types {
+			TypeName? target = each.target;
+			if (each.kind != CTypeKind.Alias || target == null) {
+				continue;
+			}
+			if (!hasConst && (target.pointers > 0 || target.isConst || !target.tag.isEmpty)) {
+				hasConst = true;
+				isConst = target.pointers > 0 ? target.isTopConst : target.isConst && target.tag.isEmpty;
+			}
+			nullable = nullable == null ? target.nullable : nullable;
+		}
+		return (isConst, nullable);
+	}
+
+	/// Whether a type has a keyword of C, or a token that is no name.
+	private bool hasKeyword(string type) {
+		for word in wordsIn(type) {
+			if (!isNameStart(word.byteAt(0)) || self.rules.isWord(word, self.keywordRoles) && (self.rules.isWord(word, ["c_type_kw"]) || !self.rules.isWord(word, self.otherRoles))) {
+				return true;
+			}
+			for (i64 at = 1; at < word.length; at += 1) {
+				if (!isNamePart(word.byteAt(at))) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	/// Whether a number of the type `got` can be passed where the conventions have another one.
+	private bool isLike(Row expected, string got) {
+		string wanted = expected["to"];
+		Range? range = self.language.ranges[got];
+		if (got == wanted || range == null) {
+			return got == wanted;
+		}
+		if (wanted == self.language.flag) {
+			return range.width == 255;
+		}
+		Range? other = self.language.ranges[wanted];
+		if (other == null) {
+			return false;
+		}
+		if (expected["compat"] == "sameSign") {
+			return range.isSigned == other.isSigned;
+		}
+		return expected["check"] == "nonNegative" && range.width == other.width;
+	}
+
+	/// Whether a header declares a type of the conventions as something else than the number that they have for it.
+	private bool isOther(string name, bool isExact) {
+		Row known = self.rules.type(name);
+		if (!known["value"].isEmpty) {
+			return false;
+		}
+		bool isC = self.rules.isC;
+		Chain chain = self.chain(name, "");
+		for each in chain.types {
+			TypeName? target = each.target;
+			if (each.kind != CTypeKind.Alias || target == null) {
+				return isC && each.kind != CTypeKind.Alias;
+			}
+			Row? number = self.rules.types[target.base];
+			bool isNoNumber = target.pointers > 0 || target.arrayLength != null || target.function != null || !target.tag.isEmpty;
+			if (isC && isNoNumber || number == null && (target.base.isEmpty || self.hasKeyword(target.base))) {
+				return true;
+			}
+			if (number != null && isC && known.has("to") && (isExact ? number["to"] != known["to"] : !self.isLike(known, number["to"]))) {
+				return true;
+			}
+		}
+		return chain.isEndless;
+	}
+
+	/// The type that `type` stands for, through all typedefs up to one that `isHandle` or the conventions know. `isHandle` gets a type and the
+	/// word of its tag. Without it only numbers are known. A header can have another number for a type than the conventions, where both
+	/// are passed in the same way, but not if it has to be `isExact`.
+	TypeName resolve(TypeName type, Function<bool(string, string)>? isHandle = null, bool isExact = false) {
+		Set<string> seen = Set<string>();
+		string word = self.rules.constWord;
+		TypeName now = type;
+		while (now.tag.isEmpty && !seen.has(now.base)) {
+			CType? known = self.unit.types[now.base];
+			if (known == null) {
+				break;
+			}
+			Row? number = self.rules.types[now.raw] || self.rules.types[now.base];
+			if (self.rules.isC && known.kind != CTypeKind.Alias && number != null && number["value"].isEmpty) {
+				return TypeName("<unbindable>", "<unbindable>");
+			}
+			bool isFound = number != null && !self.isOther(now.base, isExact);
+			if (!isFound && isHandle != null) {
+				isFound = now.pointers >= 2 && isHandle(f"{now.base} {"*".repeat(now.pointers - 1)}", now.tag) || isHandle(now.raw, now.tag) || isHandle(now.base, now.tag);
+			}
+			if (isFound) {
+				var (isTopConst, nullable) = self.sayingsOf(now.base);
+				TypeName made = now.copy();
+				bool isConst = (now.pointers > 0 || now.arrayLength != null) && !now.isConst && isTopConst;
+				if (isConst && !word.isEmpty && now.pointers > 0) {
+					made.raw = f"{word} {now.raw}";
+				}
+				made.isConst = now.isConst || isConst;
+				made.nullable = now.nullable != null || now.pointers > 0 ? now.nullable : nullable;
+				made.innerNull = now.innerNull != null || now.pointers == 0 ? now.innerNull : nullable;
+				return made;
+			}
+			TypeName? target = known.target;
+			if (known.kind != CTypeKind.Alias || target == null) {
+				break;
+			}
+			seen.add(now.base);
+			now = self.unfolded(now, target);
+		}
+		return now;
+	}
+
+	/// The type at the end of all typedefs, also of those that the conventions know.
+	TypeName follow(TypeName type) {
+		Set<string> seen = Set<string>();
+		TypeName now = type;
+		while (now.tag.isEmpty && seen.add(now.base)) {
+			CType? known = self.unit.types[now.base];
+			TypeName? target = known == null ? null : known.target;
+			if (known == null || known.kind != CTypeKind.Alias || target == null) {
+				break;
+			}
+			now = self.unfolded(now, target);
+		}
+		return now;
+	}
+
+	/// A type of C that a manifest names.
+	TypeName spelled(string text) {
+		const Function<TypeName?(string)> read = self.read;
+		TypeName? found = read(text);
+		if (found == null) {
+			throw Refusal([f"'{text}' isn't the name of a C type"]);
+		}
+		return found;
+	}
+
+	/// The type `now`, whose name stands for `target`.
+	private TypeName unfolded(TypeName now, TypeName target) {
+		string word = self.rules.constWord;
+		i64 pointers = now.pointers + target.pointers;
+		bool isMiddleConst = now.pointers == 1 && target.pointers == 1 && (now.isConst || target.isTopConst);
+		bool isConst = target.isConst || isMiddleConst || now.pointers > 0 && target.isTopConst || now.isConst && (now.pointers > 0 || target.pointers == 0);
+		TypeName made = now.copy();
+		made.base = target.base;
+		made.pointers = pointers;
+		made.isConst = isConst;
+		made.isTopConst = now.pointers > 0 ? now.isTopConst : now.isTopConst || target.isTopConst;
+		made.arrayLength = now.arrayLength != null && target.arrayLength != null ? 0 : now.arrayLength != null ? now.arrayLength : target.arrayLength;
+		if (!target.element.isEmpty && target.base.isEmpty) {
+			made.raw = target.raw;
+		} else if (isMiddleConst && !word.isEmpty) {
+			made.raw = f"{target.isConst ? f"{word} " : ""}{target.base} * {word} *";
+		} else {
+			string stars = pointers > 0 ? f" {"*".repeat(pointers)}" : "";
+			made.raw = f"{!word.isEmpty && isConst && pointers > 0 ? f"{word} " : ""}{target.base}{stars}";
+			i64? length = made.arrayLength;
+			made.raw = length == null ? made.raw : f"{made.raw} [{length}]";
+		}
+		if (now.innerNull == null) {
+			made.innerNull = now.pointers > 0 && target.nullable != null ? target.nullable : target.innerNull;
+		}
+		made.nullable = now.nullable != null ? now.nullable : target.nullable;
+		made.function = now.function || target.function;
+		made.isPromise = now.isPromise || target.isPromise;
+		made.element = now.element.isEmpty ? target.element : now.element;
+		made.isInNonNull = now.isInNonNull || target.isInNonNull;
+		made.isInBytes = now.isInBytes || target.isInBytes;
+		made.tag = now.tag.isEmpty ? target.tag : now.tag;
+		Vector<i64> dimensions = now.dimensions.clone();
+		dimensions.extend(target.dimensions);
+		made.dimensions = dimensions;
+		made.isMiddleConst = now.isMiddleConst || target.isMiddleConst || isMiddleConst;
+		return made;
+	}
+
+	/// The C type of an enum: the one that it's declared with, or the first that has all of its values.
+	string typeOfEnum(CType known) {
+		if (!known.underlying.isEmpty) {
+			return known.underlying;
+		}
+		bool isNegative = false;
+		bool isWide = false;
+		bool isUnsigned = false;
+		bool isWideUnsigned = false;
+		Whole low = Whole(u64(1) << 31, true);
+		Vector<Whole> values = valuesOf(known);
+		for each in values {
+			isNegative = isNegative || each.isNegative;
+			isUnsigned = isUnsigned || !each.isBelow(Whole(u64(1) << 31));
+			isWideUnsigned = isWideUnsigned || !each.isBelow(Whole(u64(1) << 63));
+		}
+		for each in values {
+			isWide = isWide || each.isBelow(low) || !each.isBelow(Whole(u64(1) << (isNegative ? u64(31) : u64(32))));
+		}
+		i64 at = (isWide ? 2 : 0) + (!isNegative && (isWide ? isWideUnsigned : isUnsigned) ? 1 : 0);
+		return self.rules.words("enum_types")[at];
+	}
+
+	/// The integer that an enum of C is declared with, or that holds its values, and nothing for any other type.
+	string numberOfEnum(TypeName type) {
+		if (type.pointers != 0 || !self.rules.isC || !type.tag.isEmpty && type.tag != self.rules.word("enum_kw")) {
+			return "";
+		}
+		CType? known = self.known(type.base, type.tag);
+		if (known == null || known.kind != CTypeKind.Enum || known.hasFailed || known.variants.isEmpty) {
+			return "";
+		}
+		string under = self.typeOfEnum(known);
+		return self.rules.type(self.resolve(TypeName(under, under), isExact = true).raw)["to"];
+	}
+
+	/// An enum by the name of a typedef, or by its tag.
+	CType? enumOf(string name) {
+		CType? known = self.unit.types[name];
+		if (known != null && known.kind == CTypeKind.Enum) {
+			return known;
+		}
+		CType? tag = self.unit.tags[name];
+		return tag != null && tag.kind == CTypeKind.Enum ? tag : null;
+	}
+
+	/// Whether a type is a pointer to a function, or names one.
+	bool isCallback(TypeName type) {
+		if (type.function != null) {
+			return true;
+		}
+		CType? known = type.tag.isEmpty ? self.unit.types[type.base] : null;
+		return known != null && known.kind == CTypeKind.Signature;
+	}
+
+	/// The function that a type points to, itself or through a typedef.
+	CFunction? functionOf(TypeName type) {
+		CFunction? own = type.function;
+		CType? known = type.tag.isEmpty ? self.unit.types[type.base] : null;
+		TypeName? target = known == null ? null : known.target;
+		return own != null || known == null || known.kind != CTypeKind.Signature || target == null ? own : target.function;
+	}
+
+	/// Whether it is a block, which counts as an object. A block can have a name, as a function can.
+	bool isBlock(TypeName type) {
+		CType? known = type.tag.isEmpty ? self.unit.types[type.base] : null;
+		TypeName? target = known == null ? null : known.target;
+		return partAfter(target == null ? type.raw : target.raw, "(").trimStart().startsWith("^");
+	}
+
+	/// The function type of a typedef, or of a field, as in `pw_stream_events.process`.
+	CFunction? functionNamed(string name) {
+		Vector<string> parts = name.split(".");
+		string field = parts[parts.length - 1];
+		string owner = parts.length == 1 ? "" : name.slice(0, name.length - field.length - 1);
+		TypeName type = TypeName(owner, owner);
+		type.tag = self.unit.types.has(owner) ? "" : owner;
+		for each in self.fieldsOf(type) {
+			if (each.name == field) {
+				return self.functionOf(each.type);
+			}
+		}
+		return self.functionOf(TypeName("", name));
+	}
+
+	/// The fields of a struct that a program can name: those of a member without a name are the struct's own.
+	Vector<Parameter> fieldsOf(TypeName type) {
+		Vector<Parameter> found = [];
+		CType? known = self.known(type.base, type.tag);
+		if (known != null) {
+			for each in known.fields {
+				if (!each.name.isEmpty || each.bits != null) {
+					found.push(each);
+				} else {
+					found.extend(self.fieldsOf(each.type));
+				}
+			}
+		}
+		return found;
+	}
+
+	/// Whether a type is a union that C passes as the pointer that it has.
+	bool isPointerUnion(string base, string tag) {
+		Chain chain = self.chain(base, tag);
+		for each in chain.types {
+			TypeName? target = each.target;
+			if (each.kind == CTypeKind.PointerUnion || target == null || target.pointers > 0) {
+				return each.kind == CTypeKind.PointerUnion;
+			}
+		}
+		return false;
+	}
+
+	/// Whether the C type `raw` is one that a class can't hold: an enum, a function, an array, a number of another type, or a struct itself
+	/// where the class has a pointer. A typedef counts as the type that it means.
+	bool isNoHandle(string raw, string tag, Row rule) {
+		i64 stars = countOf(raw, '*');
+		bool hasStar = raw.trim().endsWith("*");
+		string rawType = rule.has("rawType") ? rule["rawType"] : self.language.pointer;
+		bool isC = self.rules.isC;
+		bool isPointer = rawType == self.language.pointer;
+		bool isNumber = isC && !isPointer;
+		bool isUnionFine = !rule["abiType"].isEmpty || rule.has("_synthetic");
+		bool refusesStructs = rule.says("noAggregate") || isNumber;
+		string base = withoutConst(withoutStars(raw), self.rules.constWord);
+		if (self.isEnumOrUnion(tag) || !tag.isEmpty && (rule.says("noTag") || refusesStructs || isPointer && stars == 0)) {
+			return true;
+		}
+		if (isNumber && stars > 0 || tag.isEmpty && self.rules.types.has(base) || isC && self.hasKeyword(base)) {
+			return true;
+		}
+		Chain chain = self.chain(base, tag);
+		for each in chain.types {
+			bool isStructHere = refusesStructs || isPointer && stars == 0;
+			if (each.kind == CTypeKind.Enum || each.kind == CTypeKind.Signature || each.kind == CTypeKind.Union) {
+				return true;
+			}
+			if (each.kind == CTypeKind.PointerUnion && !(isPointer && isUnionFine) || each.kind == CTypeKind.Struct && isStructHere) {
+				return true;
+			}
+			TypeName? target = each.target;
+			if (each.kind != CTypeKind.Alias || target == null) {
+				return false;
+			}
+			stars += target.pointers;
+			isStructHere = refusesStructs || isPointer && stars == 0;
+			if (target.base.isEmpty || target.function != null || target.arrayLength != null || !target.element.isEmpty || target.isPromise) {
+				return true;
+			}
+			if (hasStar && (target.pointers > 0 || target.isConst) || isNumber && stars > 0 || isPointer && stars >= 2) {
+				return true;
+			}
+			if (self.isEnumOrUnion(target.tag) || !target.tag.isEmpty && isStructHere) {
+				return true;
+			}
+			if (!isC && !self.rules.isJava && (target.nullable == true || !isNameText(target.base))) {
+				return true;
+			}
+			Row? number = target.tag.isEmpty ? self.rules.types[target.base] : null;
+			if (number == null) {
+				if (isC && self.hasKeyword(target.base)) {
+					return true;
+				}
+			} else if (isPointer ? hasStar || stars == 0 || number["to"] != self.language.empty : !isC || stars > 0 || number["to"] != rawType) {
+				return true;
+			}
+		}
+		return chain.isEndless;
+	}
+
+	/// What a call passes to a parameter of this type: for a transparent union, what its first member takes.
+	TypeName argument(TypeName type, Function<bool(string, string)> isHandle) {
+		if (!type.tag.isEmpty || type.pointers > 0 || isHandle(type.raw, "")) {
+			return type;
+		}
+		CType? known = self.unit.types[type.base];
+		return known != null && known.kind == CTypeKind.PointerUnion && !known.fields.isEmpty ? known.fields[0].type : type;
+	}
+
+	private bool isEnumOrUnion(string tag) {
+		return !tag.isEmpty && (tag == self.rules.word("enum_kw") || tag == self.rules.word("union_kw"));
+	}
+}
+
+/// A type without the `const` before it, and with one space between its words.
+string withoutConst(string type, string word) {
+	string text = string.join(wordsIn(type), " ");
+	return word.isEmpty ? text : withoutStart(text, word + " ").trim();
+}
+
+Vector<Whole> valuesOf(CType known) {
+	Vector<Whole> found = [];
+	for each in known.variants {
+		found.push(wholeIn(each.value) || Whole(0));
+	}
+	return found;
+}

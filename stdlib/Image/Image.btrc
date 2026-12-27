@@ -1,6 +1,7 @@
 //! Image: a picture in memory, read from a file or made here, its pixels one by one or row by row, and copies of it in other
 //! formats, colors and directions.
 
+import Library.Core.Concurrency.Thread;
 import Library.Core.Memory.Runtime;
 import Library.Image.{Color, ColorConversion, ColorProfile, ColorSpace, JPEGCodec, PixelFormat, PNGCodec, QOICodec, Resize, TIFFCodec};
 
@@ -578,6 +579,7 @@ public class Image {
 			for (i64 y = band.from; y < band.end; y += 1) {
 				self.readRow(y, row);
 				out.writeRow(y, row);
+				Thread.giveWay();
 			}
 		}
 		return out;
@@ -604,6 +606,7 @@ public class Image {
 				self.readRow(y, row);
 				conversion.convert(row);
 				target.writeRow(y, row);
+				Thread.giveWay();
 			}
 		}
 		target.madeFrom(self, self.completeRows);
@@ -639,6 +642,7 @@ public class Image {
 		i64 stride = out.strideBytes;
 		for (i64 row = 0; row < height; row += 1) {
 			out.bytes.copyRange(row * stride, self.bytes, self.placeOf(x, y + row), stride);
+			Thread.giveWay();
 		}
 		return out;
 	}
@@ -708,6 +712,7 @@ public class Image {
 					}
 				}
 			}
+			Thread.giveWay();
 		}
 	}
 

@@ -1,0 +1,5 @@
+# Tests of what only a package that says `native = true` can use, as Library.Core does.
+[package]
+name = "NativeTests"
+native = true
+stdlib = ["Library.Core", "Library.Testing"]

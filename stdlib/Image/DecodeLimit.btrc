@@ -5,8 +5,7 @@ import Library.Image.{Image, PixelFormat};
 /// An image, or what decoding it takes besides it, has more bytes than are allowed. The message says which of the two.
 class DecodeLimitError extends OutOfMemory {
 	DecodeLimitError(string message, i64 needed) {
-		super(needed);
-		self.text = message;
+		super(needed, message);
 	}
 }
 

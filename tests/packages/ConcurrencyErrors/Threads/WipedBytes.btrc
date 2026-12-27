@@ -1,6 +1,6 @@
 //! Objects whose destructor wipes the bytes in their field, where something else can have the same bytes. A thread that lets go of the
-//! last one of them would wipe what other code reads, so no thread can keep one after the function that started it. `touch` isn't
-//! `@send`: such a type is asked about in each function that gets an object of it.
+//! last one of them would wipe what other code reads, so no thread can keep one after the function that started it. That the
+//! destructor is `@send` changes nothing about that.
 
 import Library.Core.Concurrency.Task;
 
@@ -48,15 +48,13 @@ class SameBytesTwice {
 		self.part = made;
 	}
 
-	~SameBytesTwice() {
+	@send ~SameBytesTwice() {
 		self.bytes.wipe();
 	}
 
 	@send i64 first() {
 		return i64(self.bytes[0]);
 	}
-
-	void touch() {}
 
 	MemoryRange<u8> shown() {
 		return self.part;
@@ -78,15 +76,13 @@ class PartInAnotherField {
 		self.part = made.sliceFrom(1);
 	}
 
-	~PartInAnotherField() {
+	@send ~PartInAnotherField() {
 		self.bytes.wipe();
 	}
 
 	@send i64 first() {
 		return i64(self.bytes[0]);
 	}
-
-	void touch() {}
 
 	MemoryRange<u8> shown() {
 		return self.part;
@@ -108,15 +104,13 @@ class WipesAPart {
 		self.bytes = made.sliceFrom(1);
 	}
 
-	~WipesAPart() {
+	@send ~WipesAPart() {
 		self.bytes.wipe();
 	}
 
 	@send i64 first() {
 		return i64(self.bytes[0]);
 	}
-
-	void touch() {}
 
 	MemoryRange<u8> shown() {
 		return self.part;
@@ -138,15 +132,13 @@ class PartFromAFunction {
 		self.part = partOf(made);
 	}
 
-	~PartFromAFunction() {
+	@send ~PartFromAFunction() {
 		self.bytes.wipe();
 	}
 
 	@send i64 first() {
 		return i64(self.bytes[0]);
 	}
-
-	void touch() {}
 
 	MemoryRange<u8> shown() {
 		return self.part;
@@ -167,15 +159,13 @@ class SharesAfterwards {
 		board.bytes = made;
 	}
 
-	~SharesAfterwards() {
+	@send ~SharesAfterwards() {
 		self.bytes.wipe();
 	}
 
 	@send i64 first() {
 		return i64(self.bytes[0]);
 	}
-
-	void touch() {}
 }
 
 Task<i64> laterSharesAfterwards(SharesAfterwards it) {
@@ -192,15 +182,13 @@ class SharesBefore {
 		self.bytes = made;
 	}
 
-	~SharesBefore() {
+	@send ~SharesBefore() {
 		self.bytes.wipe();
 	}
 
 	@send i64 first() {
 		return i64(self.bytes[0]);
 	}
-
-	void touch() {}
 }
 
 Task<i64> laterSharesBefore(SharesBefore it) {
@@ -215,15 +203,13 @@ class WipesWhatItGot {
 		self.bytes = bytes;
 	}
 
-	~WipesWhatItGot() {
+	@send ~WipesWhatItGot() {
 		self.bytes.wipe();
 	}
 
 	@send i64 first() {
 		return i64(self.bytes[0]);
 	}
-
-	void touch() {}
 }
 
 Task<i64> laterWipesWhatItGot(WipesWhatItGot it) {
@@ -239,15 +225,13 @@ class WipesAPartOfWhatItGot {
 		self.bytes = rest.sliceTo(3);
 	}
 
-	~WipesAPartOfWhatItGot() {
+	@send ~WipesAPartOfWhatItGot() {
 		self.bytes.wipe();
 	}
 
 	@send i64 first() {
 		return i64(self.bytes[0]);
 	}
-
-	void touch() {}
 }
 
 Task<i64> laterWipesAPartOfWhatItGot(WipesAPartOfWhatItGot it) {
@@ -260,15 +244,13 @@ class GivesAReader {
 
 	GivesAReader() {}
 
-	~GivesAReader() {
+	@send ~GivesAReader() {
 		self.bytes.wipe();
 	}
 
 	@send i64 first() {
 		return i64(self.bytes[0]);
 	}
-
-	void touch() {}
 
 	ByteReader reader() {
 		return ByteReader(self.bytes);
@@ -288,15 +270,13 @@ class StoresAReader {
 		board.reader = reader;
 	}
 
-	~StoresAReader() {
+	@send ~StoresAReader() {
 		self.bytes.wipe();
 	}
 
 	@send i64 first() {
 		return i64(self.bytes[0]);
 	}
-
-	void touch() {}
 }
 
 Task<i64> laterStoresAReader(StoresAReader it) {
@@ -309,15 +289,13 @@ class GivesAClosure {
 
 	GivesAClosure() {}
 
-	~GivesAClosure() {
+	@send ~GivesAClosure() {
 		self.bytes.wipe();
 	}
 
 	@send i64 first() {
 		return i64(self.bytes[0]);
 	}
-
-	void touch() {}
 
 	Function<i64()> reader() {
 		MemoryRange<u8> bytes = self.bytes;
@@ -335,15 +313,13 @@ class GivesAClosureWithABody {
 
 	GivesAClosureWithABody() {}
 
-	~GivesAClosureWithABody() {
+	@send ~GivesAClosureWithABody() {
 		self.bytes.wipe();
 	}
 
 	@send i64 first() {
 		return i64(self.bytes[0]);
 	}
-
-	void touch() {}
 
 	Function<i64()> reader() {
 		MemoryRange<u8> bytes = self.bytes;
@@ -364,15 +340,13 @@ class StoresAClosure {
 
 	StoresAClosure() {}
 
-	~StoresAClosure() {
+	@send ~StoresAClosure() {
 		self.bytes.wipe();
 	}
 
 	@send i64 first() {
 		return i64(self.bytes[0]);
 	}
-
-	void touch() {}
 
 	void show(ByteBoard board) {
 		MemoryRange<u8> bytes = self.bytes;
@@ -390,19 +364,36 @@ class ReadOutside {
 
 	ReadOutside() {}
 
-	~ReadOutside() {
+	@send ~ReadOutside() {
 		self.bytes.wipe();
 	}
 
 	@send i64 first() {
 		return i64(self.bytes[0]);
 	}
-
-	void touch() {}
 }
 
 Task<i64> laterReadOutside(ReadOutside it) {
 	return spawn(() => it.first()); // 2: error E0136: another thread still uses 'it' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+}
+
+/// Gives its bytes out only to read, but they are wiped while other code can still read them.
+class ShowsToRead {
+	private MemoryRange<u8> bytes = MemoryRange.allocate<u8>(8);
+
+	ShowsToRead() {}
+
+	@send ~ShowsToRead() {
+		self.bytes.wipe();
+	}
+
+	@send const MemoryRange<u8> all() {
+		return self.bytes;
+	}
+}
+
+Task<i64> laterShowsToRead(ShowsToRead it) {
+	return spawn(() => i64(it.all()[0])); // 2: error E0136: another thread still uses 'it' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
 }
 
 /// A method reads the bytes of another object.
@@ -411,15 +402,13 @@ class ReadsAnother {
 
 	ReadsAnother() {}
 
-	~ReadsAnother() {
+	@send ~ReadsAnother() {
 		self.bytes.wipe();
 	}
 
 	@send i64 first() {
 		return i64(self.bytes[0]);
 	}
-
-	void touch() {}
 
 	i64 both(ReadsAnother other) {
 		MemoryRange<u8> shown = other.bytes;
@@ -437,15 +426,13 @@ class BytesOfAStaticObject {
 
 	BytesOfAStaticObject() {}
 
-	~BytesOfAStaticObject() {
+	@send ~BytesOfAStaticObject() {
 		self.bytes.wipe();
 	}
 
 	@send i64 first() {
 		return i64(self.bytes[0]);
 	}
-
-	void touch() {}
 }
 
 Task<i64> laterBytesOfAStaticObject(BytesOfAStaticObject it) {
@@ -458,15 +445,13 @@ class BytesThroughAFunction {
 
 	BytesThroughAFunction() {}
 
-	~BytesThroughAFunction() {
+	@send ~BytesThroughAFunction() {
 		self.bytes.wipe();
 	}
 
 	@send i64 first() {
 		return i64(self.bytes[0]);
 	}
-
-	void touch() {}
 }
 
 Task<i64> laterBytesThroughAFunction(BytesThroughAFunction it) {
@@ -489,6 +474,7 @@ void wipedBytes(ByteBoard board, MemoryRange<u8> bytes) {
 	laterSharesBefore(SharesBefore(board)).join();
 	laterWipesWhatItGot(WipesWhatItGot(bytes)).join();
 	laterWipesAPartOfWhatItGot(WipesAPartOfWhatItGot(bytes)).join();
+	laterShowsToRead(ShowsToRead()).join();
 	laterGivesAReader(GivesAReader()).join();
 	laterStoresAReader(StoresAReader(board)).join();
 	laterGivesAClosure(GivesAClosure()).join();

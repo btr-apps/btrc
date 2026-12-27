@@ -1,0 +1,43 @@
+//! A function can't change a struct that a property gives, or one that it borrows from its caller.
+
+public struct Rect {
+	public f64 width = 1.0;
+	@mut public void scale(f64 k) {
+		self.width = self.width * k;
+	}
+}
+
+public class Holder {
+	Rect _r = Rect(2.0);
+	public Rect rectProp {
+		get {
+			return self._r;
+		}
+		set {
+			self._r = value;
+		}
+	}
+	public Rect readonlyProp {
+		get {
+			return self._r;
+		}
+	}
+}
+
+void ofAProperty() {
+	Holder h = Holder();
+	h.rectProp.scale(2.0); // 3: error E0108: 'Holder' gives a copy here: change a variable, and store that
+}
+
+void ofAPropertyThatIsOnlyRead() {
+	Holder h = Holder();
+	h.readonlyProp.scale(2.0); // 3: error E0108: 'Holder' gives a copy here: change a variable, and store that
+}
+
+void aFieldOfAParameter(Rect r) {
+	r.width = 9.0; // 2: error E0108: 'r' borrows its value from the caller, so it can't be assigned; copy it into a variable first
+}
+
+void aParameter(Rect r) {
+	r.scale(2.0); // 4: error E0108: 'r' borrows its value from the caller, so it can't be mutated; copy it into a variable first
+}

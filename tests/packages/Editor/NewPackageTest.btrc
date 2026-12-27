@@ -1,0 +1,64 @@
+//! The app that `btrc-build new` writes: it's right as it is, and so is its test.
+
+import EngineClient.EngineClient;
+import EditorTests.Patience;
+import Library.System.{Directory, File, Path, Process};
+import Library.Testing.{Expect, Test};
+
+/// Runs `btrc-build` with these words in a folder.
+ProcessOutput builder(string folder, Vector<string> words) {
+	Vector<string> command = builderCommand(words);
+	return Process.run(command[0], command.sliceFrom(1), cwd = folder);
+}
+
+/// Gives `work` an empty folder.
+void inFolder(Function<void(string)> work) {
+	string folder = File.realPath(Directory.makeTempDir("btrc-new-"));
+	try {
+		work(folder);
+	} finally {
+		Directory.removeAll(folder);
+	}
+}
+
+@test(timeoutMs = 7200000) void anAppAndItsTest() {
+	Test.needs(TestNeed.Compiler);
+	inFolder((folder) => {
+		ProcessOutput made = builder(folder, ["new", "MyApp"]);
+		Expect.equal(made.stderr, "");
+		Expect.equal(made.exitCode, 0);
+		Vector<string> written = Directory.walk(folder).filter((each) => each.isFile).map((each) => Path.relativeTo(each.path, folder));
+		Vector<string> said = made.stdout.trim().split("\n");
+		Expect.equal(said.pop() || "", "Now run `btrc-build live MyApp`, and `btrc-build test MyApp/tests` for its test.");
+		said.sort();
+		written.sort();
+		Expect.equalItems(said, written);
+		for each in written {
+			Expect.isFalse(File.readText(Path.join(folder, each)).contains("NAME"), each);
+		}
+		Expect.equal(builder(folder, ["fmt", "MyApp", "--check"]).exitCode, 0);
+		ProcessOutput checked = builder(folder, ["check", "MyApp"]);
+		Expect.equal(checked.stderr, "");
+		Expect.equal(checked.exitCode, 0);
+		ProcessOutput tested = builder(folder, ["test", "MyApp/tests", "--all"]);
+		Expect.equal(tested.exitCode, 0, tested.stdout);
+		Expect.contains(tested.stdout, "1 passed, 0 failed");
+	});
+}
+
+@test(timeoutMs = 7200000) void aNameThatNoPackageCanHaveAndAFolderThatIsThere() {
+	Test.needs(TestNeed.Compiler);
+	inFolder((folder) => {
+		for name in ["my-app", "myApp", "2048"] {
+			ProcessOutput refused = builder(folder, ["new", name]);
+			Expect.equal(refused.exitCode, 2);
+			Expect.equal(refused.stdout, "");
+			Expect.contains(refused.stderr, f"'{name}' can't be the name of a package");
+		}
+		Directory.create(Path.join(folder, "Mine"));
+		ProcessOutput refused = builder(folder, ["new", "Mine"]);
+		Expect.equal(refused.exitCode, 1);
+		Expect.contains(refused.stderr, "Mine is there already");
+		Expect.equalItems(Directory.walk(folder).map((each) => each.name), ["Mine"]);
+	});
+}

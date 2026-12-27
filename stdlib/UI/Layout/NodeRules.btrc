@@ -1,0 +1,52 @@
+//! NodeRules: what the flags and the sizes of a node say about its place, for the layout.
+
+import Library.UI.ControlCatalog;
+import Library.UI.Layout.LayoutAlign;
+import Library.UI.Tree.NodeStorage;
+
+/// Whether a node with these `flags` has its label above its control now, or its buttons above each other.
+@inline @ui bool isStackedRow(u64 flags) {
+	return (flags & NODE_FLAG_STACKS) != 0 && ((flags & NODE_FLAG_HORIZONTAL) == 0 || (flags & NODE_FLAG_STACKED) != 0);
+}
+
+/// Whether the row at `s` is one of a form, with a label and a control. The other rows that can stack have only buttons.
+@inline @ui bool isFormRow(NodeStorage st, i64 s) {
+	return st.kinds[s] == ControlKind.Row;
+}
+
+/// Whether the node at `s` is a sheet at the lower edge of the window, which takes no room from the views around it.
+@inline @ui bool isSheet(NodeStorage st, i64 s) {
+	return st.hasSheets && st.kinds[s] == ControlKind.Popover;
+}
+
+/// Whether its parent gives the node at `s` a place. One that only fades stays where it was in its parent.
+@inline @ui bool hasPlace(NodeStorage st, i64 s) {
+	return (st.flags[s] & (NODE_FLAG_VISIBLE | NODE_FLAG_LEAVING | NODE_FLAG_OVER_WINDOW)) == NODE_FLAG_VISIBLE && !isSheet(st, s);
+}
+
+/// Whether the node at `s` is a layer as large as the window, which takes no room from the views around it either.
+@inline @ui bool isOverWindow(NodeStorage st, i64 s) {
+	return (st.flags[s] & NODE_FLAG_OVER_WINDOW) != 0;
+}
+
+/// Whether the node at `s` has a place of its own in its parent. It keeps that while it fades, also when its parent is scrolled.
+@inline @ui bool isPutThere(NodeStorage st, i64 s) {
+	return (st.flags[s] & (NODE_FLAG_VISIBLE | NODE_FLAG_EXPLICIT_POS)) == (NODE_FLAG_VISIBLE | NODE_FLAG_EXPLICIT_POS) && !isSheet(st, s);
+}
+
+/// Whether the node at `s` stands in the line of its row or its column, and not at a place of its own or over the others.
+@inline @ui bool isInLine(NodeStorage st, i64 s) {
+	return hasPlace(st, s) && (st.flags[s] & NODE_FLAG_EXPLICIT_POS) == 0 && !(st.gridCol[s] == 0 && st.gridRow[s] == 0);
+}
+
+/// Whether the label in slot `s` is all that stands in a box whose size is given, as the text of a row that can be pressed does. It's as large as
+/// that box, whatever its text needs.
+@inline @ui bool fillsBox(NodeStorage st, i64 s) {
+	i64 p = st.parentSlots[s];
+	if (p < 0 || st.kinds[s] != ControlKind.Label || st.prefW[p] <= 0.0 || st.prefH[p] <= 0.0 || st.flexGrows[s] <= 0.0 || st.firstChildren[p] != s || st.nextSiblings[s] >= 0) {
+		return false;
+	}
+	bool isStretched = st.alignments[p] == LayoutAlign.Stretch && (st.flags[s] & NODE_FLAG_HAS_ALIGN_SELF) == 0;
+	bool isLimited = st.minW[s] > 0.0 || st.minH[s] > 0.0 || st.maxW[s] < DEFAULT_MAX_EXTENT || st.maxH[s] < DEFAULT_MAX_EXTENT;
+	return isStretched && !isLimited && st.prefW[s] <= 0.0 && st.prefH[s] <= 0.0 && (st.flags[p] & NODE_FLAG_HORIZONTAL) != 0 && st.gridConfigs[p] == null && st.kinds[p] != ControlKind.Viewport;
+}

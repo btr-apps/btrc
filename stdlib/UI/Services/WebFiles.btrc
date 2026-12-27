@@ -2,9 +2,10 @@
 
 import Library.Core.Concurrency.{BlockingQueue, MainQueue, MainReceivers};
 import Library.Core.Reactive.Background;
+import Library.System.PickedFile;
 import Library.UI.Backends.DomControls;
 import Library.UI.RawDom;
-import Library.UI.Services.{FilePicker, PickedFile, WebPromise};
+import Library.UI.Services.{FilePicker, WebPromise};
 
 /// How many bytes of a file are in the program's memory at once.
 const f64 PART_OF_FILE = 1048576.0;

@@ -1,0 +1,16 @@
+//! Tuples, and variables that take one apart.
+
+import Library.Testing.Test;
+
+(i64, bool) pair() {
+	return (9, true);
+}
+
+@test void plainTuplesEmitNoRcHelpers() {
+	Test.prints(["9", "true"]);
+	var p = pair();
+	var q = p;
+	var (a, b) = q;
+	Console.print(a);
+	Console.print(b);
+}

@@ -1,0 +1,52 @@
+//! Kit: what real files have beside plain classes.
+
+/// How loud something is.
+public class Meter {
+	/// The highest level of all meters.
+	public static i64 most = 9;
+
+	/// The level now.
+	public i64 level { get; set; } = 0;
+
+	/// Whether it's as loud as any meter has been.
+	public bool isLoudest { get => self.level == Meter.most; }
+
+	/// How far two are apart.
+	public Meter operator -(Meter other) {
+		return self.at(self.level - other.level);
+	}
+
+	/// The other way round.
+	public Meter operator -() {
+		return self.at(-self.level);
+	}
+
+	Meter at(i64 level) {
+		Meter made = Meter();
+		made.level = level;
+		return made;
+	}
+}
+
+/// Two of a kind.
+public class Pair<T> {
+	public T left;
+	public T right;
+
+	public Pair(T left, T right) {
+		self.left = left;
+		self.right = right;
+	}
+
+	/// One of the two.
+	public T side(bool isLeft) {
+		return isLeft ? self.left : self.right;
+	}
+}
+
+/// How something is played.
+public enum Stroke {
+	/// Hardly touched.
+	Soft,
+	Hard,
+}

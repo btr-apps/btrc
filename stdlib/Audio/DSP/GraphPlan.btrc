@@ -65,15 +65,13 @@ class StereoSamples {
 	private const MemoryRange<f32> left;
 	private const MemoryRange<f32> right;
 	/// How many samples both sides have.
-	private const i64 count;
+	const i64 length;
 
 	StereoSamples(@exclusive const MemoryRange<f32> left, @exclusive const MemoryRange<f32> right) {
-		self.count = Math.min(left.length, right.length);
+		self.length = Math.min(left.length, right.length);
 		self.left = left;
 		self.right = right;
 	}
-
-	@inline @dsp @send i64 length { get => self.count; }
 
 	/// A sample of one side, and 0 before the first one and after the last.
 	@inline @dsp @send f32 leftAt(i64 index) {

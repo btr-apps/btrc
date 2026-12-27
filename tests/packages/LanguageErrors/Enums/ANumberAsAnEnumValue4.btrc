@@ -1,0 +1,9 @@
+//! Plain enums, those with a size, and those whose values have data.
+
+enum Color : u8 { Red, Green }
+
+bool made(u8 v) {
+	return @hasVariant(Color, v); // 9: error E0123: only a package with `native = true` can use '@hasVariant'
+}
+
+void aNumberAsAnEnumValue4() {}

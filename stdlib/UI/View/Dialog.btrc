@@ -70,7 +70,7 @@ View answerFor(Question question, i64 place) {
 	Ink background = destroys ? Ink.Danger : (standsOut ? Ink.Accent : Ink.Elevated);
 	return answerButton(answer.label, background, standsOut ? Ink.AccentForeground : Ink.TextPrimary, () => {
 		question.answer(place);
-	});
+	}).enabled(question.canAnswer(place));
 }
 
 /// Asks `question` in a dialog over all that the window has, and returns the node of the dialog.
@@ -83,6 +83,10 @@ Handle<View> showDialog(ControlHost host, Question question) {
 	if (!question.text.isEmpty) {
 		parts.push(UI.label(question.text).color(Ink.TextSecondary));
 	}
+	View? fields = question.fields;
+	if (fields != null) {
+		parts.push(fields);
+	}
 	Vector<View> buttons = [];
 	for (i64 place = 0; place < question.answers.length; place += 1) {
 		buttons.push(answerFor(question, place));
@@ -93,7 +97,9 @@ Handle<View> showDialog(ControlHost host, Question question) {
 	}).with((_host, node) => {
 		host.tree.setZIndex(node, QUESTION_LEVEL);
 	}).mount(host, host.root);
-	// Return gives the answer that does no harm.
-	host.setFocus(buttons[question.usualPlace || question.cancelPlace || 0].handle);
+	// Return gives the answer that does no harm. The first of the fields gets the focus by itself, as in every dialog.
+	if (fields == null) {
+		host.setFocus(buttons[question.usualPlace || question.cancelPlace || 0].handle);
+	}
 	return dialog;
 }

@@ -2,6 +2,7 @@
 
 import Library.Core.Bytes.{BitStream, Bytes};
 import Library.Core.Compression.{CompressionError, Inflater};
+import Library.Core.Concurrency.Thread;
 import Library.Image.{DecodedRows, TIFFCompression};
 
 const i64 LZW_CLEAR = 256;
@@ -98,6 +99,7 @@ class TIFFUnpacker {
 			} else {
 				self.addWords(out, start);
 			}
+			Thread.giveWay();
 		}
 		return rows;
 	}
@@ -158,6 +160,7 @@ class TIFFUnpacker {
 				} else {
 					stream.read(self.unused);
 				}
+				Thread.giveWay();
 			}
 			self.isAtEnd = stream.isFinished;
 		} catch (CompressionError error) {
@@ -211,8 +214,13 @@ class TIFFUnpacker {
 		i64 lastStart = 0;
 		i64 lastLength = 0;
 		i64 done = 0;
+		i64 nextYield = 4096;
 		BitReader bits = BitReader(data);
 		while (done < most) {
+			if (done >= nextYield) {
+				Thread.giveWay();
+				nextYield = done + 4096;
+			}
 			if (bits.bitsRemaining < width) {
 				return done;
 			}
@@ -264,7 +272,12 @@ class TIFFUnpacker {
 		self.isAtEnd = true;
 		i64 pos = 0;
 		i64 done = 0;
+		i64 nextYield = 4096;
 		while (pos < data.length) {
+			if (done >= nextYield) {
+				Thread.giveWay();
+				nextYield = done + 4096;
+			}
 			if (done >= most) {
 				self.isAtEnd = false;
 				return done;

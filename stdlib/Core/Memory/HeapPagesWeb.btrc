@@ -12,8 +12,8 @@ const i64 SPAN_UNITS = 1024;
 const i64 SPANS = 16;
 /// A bit for each span that a chunk can give away. The first one describes the others.
 const u64 ALL_SPANS = 0xFFFE;
-/// How many units the heap of a thread has: 142, and one for each 256 bytes of the largest block that shares a span.
-const i64 HEAP_UNITS = 176;
+/// How many units the heap of a thread has: 222, and one for each 256 bytes of the largest block that shares a span.
+const i64 HEAP_UNITS = 256;
 /// The memory of a large block is a multiple of a chunk.
 const u64 LARGE_BITS = CHUNK_BITS;
 

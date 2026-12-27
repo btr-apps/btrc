@@ -11,7 +11,7 @@ import Library.UI.IconCatalog;
 import Library.UI.Layout.GridTrack;
 import Library.UI.MaterialCatalog;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.NodeStorage;
+import Library.UI.Tree.{NodeStorage, TextParts};
 import Library.UI.Layout.LayoutAlign;
 import Library.UI.View.Canvas;
 import Library.UI.View.ImageFit;
@@ -110,7 +110,7 @@ public class ViewTree {
 		return self.storage.slotHandles[slot];
 	}
 
-	private i64 requireSlot(Handle<View> handle) {
+	i64 requireSlot(Handle<View> handle) {
 		i64 slot = self.slotAt(handle);
 		if (slot < 0) {
 			throw InvalidArgumentError("stale or invalid ViewTree node handle");
@@ -140,8 +140,8 @@ public class ViewTree {
 	@inline @ui void markDirtySlot(i64 slot, u64 mask) {
 		self.storage.dirtyMasks[slot] = self.storage.dirtyMasks[slot] | mask;
 		self.layoutChanges += (mask & PROP_BIT_LAYOUT) != 0 ? 1 : 0;
-		if ((mask & SIZING_BITS) != 0 && ((mask & SIZING_BITS) != PROP_BIT_TEXT || !controlIsTyped(self.storage.kinds[slot]))) {
-			self.storage.laidTexts[slot] = LaidText();
+		if ((mask & SIZING_BITS) != 0 && ((mask & SIZING_BITS) != PROP_BIT_TEXT || !controlIsTyped(self.storage.kinds[slot]) || self.storage.kinds[slot] == ControlKind.TextArea)) {
+			self.storage.forgetText(slot);
 		}
 		if (self.storage.inDirty[slot] == 0) {
 			self.storage.inDirty[slot] = 1;
@@ -202,7 +202,7 @@ public class ViewTree {
 		// Nothing fails from here on, so an error loses no slot.
 		self.storage.resetSlot(slot, handle, kind, tag);
 		self.nodeCount += 1;
-		self.markDirtySlot(slot, PROP_BIT_LAYOUT | PROP_BIT_VISIBLE | PROP_BIT_ENABLED | (self.storage.theme != null ? PROP_BIT_FONT | PROP_BIT_FOREGROUND : u64(0)));
+		self.markDirtySlot(slot, PROP_BIT_LAYOUT | PROP_BIT_VISIBLE | PROP_BIT_ENABLED | (isAligned(kind) ? PROP_BIT_TEXT_ALIGN : u64(0)) | (self.storage.theme != null ? PROP_BIT_FONT | PROP_BIT_FOREGROUND : u64(0)));
 		return handle;
 	}
 
@@ -562,7 +562,7 @@ public class ViewTree {
 		}
 	}
 
-	private void setColorProp(Handle<View> handle, MemoryRange<Color> arr, Color color, u32 flagBit, u64 dirtyBit) {
+	private void setColorProp(Handle<View> handle, MemoryRange<Color> arr, Color color, u64 flagBit, u64 dirtyBit) {
 		i64 s = self.requireSlot(handle);
 		arr[s] = color;
 		self.storage.flags[s] = self.storage.flags[s] | flagBit;
@@ -627,9 +627,9 @@ public class ViewTree {
 		}
 	}
 
-	private void setFlagBit(i64 slot, u32 flagBit, bool on, u64 dirtyBit) {
-		u32 cur = self.storage.flags[slot];
-		u32 next = on ? (cur | flagBit) : (cur & (~flagBit));
+	private void setFlagBit(i64 slot, u64 flagBit, bool on, u64 dirtyBit) {
+		u64 cur = self.storage.flags[slot];
+		u64 next = on ? (cur | flagBit) : (cur & (~flagBit));
 		if (next != cur) {
 			self.storage.flags[slot] = next;
 			self.markDirtySlot(slot, dirtyBit);

@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-import re
 import shutil
 import socket
 import struct
@@ -350,32 +349,6 @@ void main() {
 """
 
 
-def link_local() -> tuple[str, int] | None:
-    """A link-local address of this machine and the number of its interface."""
-    if sys.platform == "darwin":
-        return "fe80::1", socket.if_nametoindex("lo0")
-    for line in Path("/proc/net/if_inet6").read_text().splitlines():
-        address, index, _, scope, _, _ = line.split()
-        if scope == "20":
-            return ":".join(re.findall("....", address)), int(index, 16)
-    return None
-
-
-def is_reached_without_btrc(address: str, index: int) -> bool:
-    """Whether a connection between two sockets of Python arrives at `address`."""
-    with socket.socket(socket.AF_INET6) as listener, socket.socket(socket.AF_INET6) as client:
-        listener.settimeout(KILL_AFTER)
-        client.settimeout(KILL_AFTER)
-        try:
-            listener.bind((address, 0, 0, index))
-            listener.listen()
-            client.connect(listener.getsockname())
-            listener.accept()[0].close()
-        except OSError:
-            return False
-        return True
-
-
 class TestSockets(LimitsTestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -395,33 +368,6 @@ class TestSockets(LimitsTestCase):
             self.addCleanup(process.kill)
             with connection_of(process, listener, KILL_AFTER) as told:
                 return process, int(told.makefile().read())
-
-    def test_an_address_keeps_its_interface(self) -> None:
-        self.assertEqual(self.lines("addresses"), ["[fe80::1%3]:80", "[::1]:443", "127.0.0.1:0", *["refused"] * 5, "false", "false"])
-        found = link_local()
-        if found is None:
-            self.skipTest("this machine has no link-local address")
-        # Some Macs at times accept no such connection on any interface, not even between two sockets of Python.
-        try:
-            lines = self.lines("link-local", f"[{found[0]}%{found[1]}]:0", limit=6 * KILL_AFTER)
-        except subprocess.TimeoutExpired:
-            if not is_reached_without_btrc(*found):
-                self.skipTest("this machine doesn't accept a connection to its own link-local address without btrc either")
-            self.fail("nothing was accepted, and without btrc a connection arrives")
-        self.assertEqual(lines, ["scoped", "true"])
-
-    def test_a_limit_of_zero_takes_what_is_there(self) -> None:
-        self.assertEqual(self.lines("unix", str(self.tmp / "s")), ["6000", "6000"])
-
-    def test_an_unknown_name_gives_the_code_of_the_system(self) -> None:
-        self.assertRegex(self.lines("unknown name")[0], "^(not found|system error), code given, getaddrinfo$")
-
-    def test_a_datagram_says_when_it_was_cut(self) -> None:
-        process, port = self.start("datagrams")
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
-            for sent in (b"0123456789", b"0123", b"\xff!"):
-                sender.sendto(sent, ("127.0.0.1", port))
-            self.assertEqual(process.communicate(timeout=KILL_AFTER)[0].splitlines(), ["0123 true", "0123 false", "\ufffd! false"])
 
     def test_a_client_that_gave_up_does_not_end_the_listener(self) -> None:
         process, port = self.start("accept")

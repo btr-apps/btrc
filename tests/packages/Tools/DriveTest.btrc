@@ -1,0 +1,138 @@
+//! btrc-drive's steps reach an app over its socket. The app is a second process of this program, so both sides are on the same system, also
+//! where a device gives a program's files back only at the end.
+
+import BtrcDrive.{CUJRunner, Client};
+import Library.Commands.{Command, Commands};
+import Library.Core.Collections.Handle;
+import Library.Core.Data.JSON;
+import Library.Core.Time.{Duration, Stopwatch};
+import Library.System.{Env, Path, Process};
+import Library.Testing.{Expect, Test, TestRunner};
+import Library.Testing.UI.UIDriver;
+import Library.UI.ControlCatalog;
+import Library.UI.Tree.{ControlHost, Session, ViewTree};
+import Library.UI.View.View;
+
+/// How long the app may take for its start or an answer. The computer can be busy with other tests.
+const i32 ANSWER_MS = 60000;
+/// The variable that has the second process be the app, and says where its socket is.
+const string APP_SOCKET = "BTRC_TEST_APP_SOCKET";
+
+Handle<View> button(UISession session, Handle<View> parent, string tag) {
+	Handle<View> made = session.host.createNode(ControlKind.Button, tag);
+	session.tree.setTitle(made, "Play");
+	session.tree.setPreferredSize(made, 80.0, 32.0);
+	session.host.appendChild(parent, made);
+	return made;
+}
+
+/// A player without a window: a button that plays and pauses, one that can't be used, and a command that tells what it does.
+void addPlayer(UISession session) {
+	ControlHost host = session.host;
+	Handle<View> root = host.createNode(ControlKind.Window, "window");
+	session.tree.setPreferredSize(root, 640.0, 400.0);
+	Handle<View> play = button(session, root, "play");
+	session.tree.setEnabled(button(session, root, "stop"), false);
+	bool playing = false;
+	host.onClick(play, (Handle<View> clicked) => {
+		playing = !playing;
+		host.tree.setTitle(clicked, playing ? "Pause" : "Play");
+	});
+	session.commands.register(Command("player.view", description = "What the player shows"), (args) => JSONValue.Object({"playing": JSONValue.Bool(playing)}));
+	session.sync();
+}
+
+/// Is the app until a client tells it to quit.
+void beTheApp(string socket) {
+	UISession session = UISession.headless(640, 400, 120.0);
+	try {
+		addPlayer(session);
+		UIDriver driver = UIDriver.bind(socket, session);
+		try {
+			driver.serveLoop();
+		} finally {
+			driver.close();
+		}
+	} finally {
+		session.close();
+	}
+}
+
+/// A client of the app, as soon as that listens at `socket`.
+DriverClient reached(ChildProcess app, string socket) {
+	Deadline end = Deadline.after(Duration.fromMillis(ANSWER_MS));
+	while (true) {
+		try {
+			return DriverClient.connect(socket, ANSWER_MS);
+		} catch (PlatformError notYet) {
+			if (end.isExpired || app.waitFor(10) != null) {
+				throw notYet;
+			}
+		}
+	}
+}
+
+/// Does each step, and tells whether it passed or why it didn't.
+Vector<string> journey(DriverClient client, Vector<string> steps) {
+	return steps.map((step) => {
+		try {
+			var (answer, passed) = CUJRunner.executeStep(client, JSON.asObject(JSON.parse(step)) || Map<string, JSONValue>());
+			Map<string, JSONValue> told = JSON.asObject(answer) || Map<string, JSONValue>();
+			return passed ? "passed" : JSON.asString(told["assertion_error"]) || "no reason given";
+		} catch (IError refused) {
+			return f"refused: {refused.message()}";
+		}
+	});
+}
+
+void drive(ChildProcess app, string socket) {
+	DriverClient client = reached(app, socket);
+	try {
+		Expect.equalItems(journey(client, [
+			"{\"op\": \"ping\"}",
+			"{\"op\": \"query\", \"id\": \"player.view\", \"expect\": {\"playing\": false}}",
+			"{\"op\": \"click\", \"tag\": \"play\"}",
+			"{\"op\": \"expect\", \"tag\": \"play\", \"expect\": {\"title\": \"Pause\"}}",
+			"{\"op\": \"command\", \"id\": \"player.view\"}",
+			"{\"op\": \"click\", \"tag\": \"stop\"}",
+			"{\"op\": \"inspect\", \"tag\": \"record\"}",
+			"{\"op\": \"undo\"}",
+		]), ["passed", "passed", "passed", "passed", "passed", "the app took nothing", "the app has no such node", "there was nothing to undo"]);
+	} finally {
+		client.close();
+	}
+	// The next client finds the app as the first has left it.
+	DriverClient next = DriverClient.connect(socket, ANSWER_MS);
+	try {
+		Expect.equalItems(journey(next, ["{\"op\": \"query\", \"id\": \"player.view\", \"expect\": {\"playing\": true}}", "{\"op\": \"quit\"}"]), ["passed", "passed"]);
+	} finally {
+		next.close();
+	}
+	Expect.equal(app.waitFor(ANSWER_MS), i32(0));
+}
+
+@test(timeoutMs = 180000) void theStepsOfAJourneyReachAnAppOverItsSocket() {
+	Test.needs(TestNeed.Sockets);
+	Test.needs(TestNeed.ChildProcesses);
+	string? own = Env.get(APP_SOCKET);
+	if (own != null) {
+		beTheApp(own);
+		return;
+	}
+	TestDir folder = TestDir.create();
+	try {
+		string socket = Path.join(folder.root, "a.sock");
+		ChildProcess app = Process.spawn(Process.executablePath(), ["DriveTest.theStepsOfAJourneyReachAnAppOverItsSocket"], {APP_SOCKET: socket});
+		try {
+			try {
+				drive(app, socket);
+			} finally {
+				app.stop();
+			}
+		} finally {
+			app.close();
+		}
+	} finally {
+		folder.close();
+	}
+}

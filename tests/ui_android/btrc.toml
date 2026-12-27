@@ -2,11 +2,12 @@
 # any other program would find there.
 [package]
 name = "AndroidUI"
-stdlib = ["Library.Core", "Library.Commands", "Library.Interop.Android", "Library.UI"]
+stdlib = ["Library.Core", "Library.Commands", "Library.Interop.Android", "Library.System", "Library.UI"]
 
 [app]
 name = "UI test"
 identifier = "btrc.uitest"
+files = ["files"]
 
 [[native.bindings]]
 module = "AndroidUI.RawFinger"

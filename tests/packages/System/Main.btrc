@@ -1,7 +1,16 @@
-//! The program of these tests.
+//! The program of these tests, which is also the tool that some of them start.
 
 import Library.Testing.TestProgram;
+import SystemTests.PrintingTest;
+import SystemTests.ProcessTool;
+import SystemTests.Room;
 
 i32 main(Vector<string> args) {
+	if (args.length > 1 && args[1] == AS_TOOL) {
+		return runAsTool(args.sliceFrom(2));
+	}
+	if (args.length > 1 && args[1] == PRINTS_AND_THROWS) {
+		printAndThrow();
+	}
 	return TestProgram.run(@tests(), args);
 }

@@ -1,9 +1,0 @@
-//! PlatformNowPlaying where nothing is shown yet, which `NowPlaying.failure` says.
-
-import Library.Audio.NowPlaying.{BackgroundPlace, NowPlayingSystem};
-
-INowPlayingSystem platformNowPlaying() {
-	return BackgroundPlace(() => {
-		throw StateError("Library.Audio.NowPlaying can't show this system yet what plays");
-	});
-}

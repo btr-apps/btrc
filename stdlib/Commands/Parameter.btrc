@@ -68,8 +68,10 @@ public class Choice extends Field<i64> {
 	/// What a person picks from. A call of the command gives one of these texts.
 	public const Vector<string> options;
 
-	public Choice(Commands commands, string name, string label, Vector<string> options, i64 initial = 0, @ui Function<i64()>? read = null, @ui Function<void(i64)>? write = null) {
-		super(commands, Command(name, label, parameters = [CommandParameter("value", description = f"One of {string.join(options, ", ")}")]), initial, read, write);
+	public Choice(Commands commands, string name, string label, Vector<string> options, i64 initial = 0, @ui Function<i64()>? read = null, @ui Function<void(i64)>? write = null, string menu = "", string section = "", @ui Function<bool()>? isEnabled = null) {
+		super(commands, Command(name, label, menu = menu, section = section, parameters = [
+			CommandParameter("value", description = f"One of {string.join(options, ", ")}", options = options, label = label),
+		]), initial, read, write, isEnabled);
 		self.options = options;
 		if (options.isEmpty || initial < 0 || initial >= options.length) {
 			throw InvalidArgumentError(f"the choice '{name}' starts with an option that it doesn't have");
@@ -87,12 +89,7 @@ public class Choice extends Field<i64> {
 	}
 
 	override i64 fromArguments(CommandArguments args) {
-		string wanted = args.text("value");
-		i64 found = self.options.indexOf(wanted);
-		if (found < 0) {
-			throw InvalidArgumentError(f"'{self.name}' has no option '{wanted}': it is one of {string.join(self.options, ", ")}");
-		}
-		return found;
+		return self.options.indexOf(args.text("value"));
 	}
 
 	override JSONValue toJSON(i64 value) {

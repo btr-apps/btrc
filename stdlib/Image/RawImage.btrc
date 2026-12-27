@@ -1,6 +1,6 @@
 //! RawImage: data-driven Bayer Malvar-He-Cutler and X-Trans CFA sensor demosaicing.
 
-import Library.Core.Concurrency.Parallel;
+import Library.Core.Concurrency.{Parallel, Thread};
 import Library.Image.{CFAPattern, ColorSpace, Image, PixelFormat};
 
 /// Data-driven sensor calibration profile mapping normalized camera RGB into CIE `XYZ_D65`.
@@ -181,6 +181,7 @@ public struct RawImage {
 				}
 				light[at] = Math.max((f32(self.samples[row * self.width + at]) - black) * scale, 0.0) * gain;
 			}
+			Thread.giveWay();
 		}
 	}
 
@@ -207,6 +208,7 @@ public struct RawImage {
 				row[x] = f32x4(Math.max(color.x, 0.0), Math.max(color.y, 0.0), Math.max(color.z, 0.0), 1.0);
 			}
 			out.writeRow(y, row);
+			Thread.giveWay();
 		}
 	}
 }

@@ -20,7 +20,7 @@ from pathlib import Path
 from gpu_expected import no_gpu
 from real_headers import REAL_WINDOWS
 from test_stdlib_gpu_vk_d3d12 import build_d3d12_program, find_cuda_driver, run_windows_program
-from test_stdlib_gpu_xplat import LANGUAGE, build, find_vulkan_loader, make_gpu_app
+from test_stdlib_gpu_xplat import LANGUAGE, build, find_vulkan_loader, gpu_app_store, make_gpu_app
 
 KERNEL = """.version 7.0
 .target sm_60
@@ -155,7 +155,7 @@ class LostDevice(unittest.TestCase):
                          'told("Vulkan", () => again(createForBackend(GPUBackendKind.Vulkan)));')
         with tempfile.TemporaryDirectory() as folder:
             tmp = Path(folder)
-            made = build.build(make_gpu_app(tmp, "Lost", source), tmp / "store", jobs=4, language=LANGUAGE)
+            made = build.build(make_gpu_app(tmp, "Lost", source), gpu_app_store(), jobs=4, language=LANGUAGE)
             self.assertEqual(made.diagnostics, [])
             ran = subprocess.run([str(made.executable)], capture_output=True, text=True, timeout=120,
                                  env={**os.environ, "LD_LIBRARY_PATH": f"{driver}:{find_vulkan_loader()}"})

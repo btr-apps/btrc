@@ -2,10 +2,11 @@
 
 import Library.Core.Reactive.Background;
 import Library.Interop.Posix.FileDescriptor;
-import Library.System.{Directory, File, Path};
+import Library.System.{Directory, File, Path, PickedFile};
 import Library.UI.Android.RawAndroid;
-import Library.UI.Services.PickedFile;
 
+/// How many bytes of a file are copied at once.
+const i64 PART_BYTES = 1048576;
 /// `Intent.FLAG_GRANT_READ_URI_PERMISSION` and `FLAG_GRANT_WRITE_URI_PERMISSION`.
 const i32 MAY_READ = 1;
 const i32 MAY_WRITE = 2;

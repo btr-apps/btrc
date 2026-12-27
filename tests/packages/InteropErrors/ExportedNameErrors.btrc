@@ -1,0 +1,22 @@
+//! A function for C has only types and names that C has, once each.
+//! Written by hand.
+
+@exported("text") public string cHasNoTextOfOurs() { // error E0122: C can't have the type 'string' in a function of a library, only bool, i8, i16, i32, i64, u8, u16, u32, u64, f32, f64
+	return "";
+}
+
+@exported("taken") public i64 theResultHasThatName(i64 result) { // error E0122: this function can throw, so C gets its result through a parameter with the name 'result'
+	return result;
+}
+
+@exported("int") public i64 aWordOfC(i64 value) { // error E0122: 'int' can't be the name of a function for C
+	return value;
+}
+
+@exported("a__b") public i64 aNameWithTwoUnderscores(i64 value) { // error E0122: 'a__b' can't be the name of a function for C
+	return value;
+}
+
+@exported("a-b") public i64 aNameWithAHyphen(i64 value) { // error E0122: 'a-b' can't be the name of a function for C
+	return value;
+}

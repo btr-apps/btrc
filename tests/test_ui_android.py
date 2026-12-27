@@ -100,6 +100,14 @@ class OnAndroid:
             # An arrow is a hundredth, and a page is a tenth.
             "slider: 62", "button: pressed at 51", "button: pressed at 52"], done.output)
 
+    def test_the_app_reads_the_files_that_it_brings(self):
+        done = run_on(self.name, self.apk, ["brought"], timeout=120)
+        has = "the app brings no such file. It has files/empty.txt, files/inner/two.txt, files/one.txt"
+        self.assertEqual(sorted(line[2:] for line in done.output.splitlines() if line.startswith("> ")), sorted([
+            "files/one.txt: 8 bytes 'one file'", "files/empty.txt: 0 bytes ''", "files/inner/two.txt: 18 bytes 'a file in a folder'",
+            f"App.file 'files/none.txt': {has}", f"App.file 'files/inner': {has}", "in pieces: one| fi|le",
+        ]), done.output)
+
     def test_it_ends_without_an_error(self):
         self.assertEqual(self.done.exit, 0, self.done.output)
 
