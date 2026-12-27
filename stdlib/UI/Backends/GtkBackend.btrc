@@ -13,6 +13,7 @@ import Library.UI.Backends.{GtkCapture, GtkControls, GtkDrawing, GtkFrames, GtkI
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.IconCatalog;
+import Library.UI.Input.Cursor;
 import Library.UI.Inspection;
 import Library.UI.Layout.{EdgeRoom, FormLook, TextMeasurer, ViewLook};
 import Library.UI.MaterialCatalog;
@@ -20,7 +21,7 @@ import Library.UI.Gtk.RawGtk;
 import Library.UI.Question;
 import Library.UI.Services.{GtkServices, Menu};
 import Library.UI.{Person, Theme, ThemeCatalog};
-import Library.UI.Tree.{ControlHost, Session, ViewTree};
+import Library.UI.Tree.{ControlHost, FormParts, Session, ViewTree};
 import Library.UI.View.View;
 
 /// Closer places in a content are the same one.
@@ -29,7 +30,7 @@ const i64 DEFAULT_PUMP_EVENT_LIMIT = 64;
 const i64 NANOS_IN_A_MILLISECOND = 1000000;
 
 /// Shows the nodes of a session as GTK's widgets, in the `GtkWindow` that is attached.
-public class GtkBackend implements IUIBackend, IUIQuestions, IFrameCapture {
+public class GtkBackend implements IUIBackend, IUIQuestions, IUIMenuButtons, IUIWindowProperties, IUIAnnouncements, IUICursors, IUITextEditing, IFrameCapture {
 	private HandleMap<View, NodePeer> peers = HandleMap<View, NodePeer>();
 	private HandleMap<View, NodePlace> places = HandleMap<View, NodePlace>();
 	/// The node of each widget, by the widget's address.
@@ -98,7 +99,7 @@ public class GtkBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 	public ViewLook viewLook { get => roomLook(self.labelTexts.lineHeight, self.labelTexts.textScale, self.looks.dimming, GtkLooks.barRoom()); }
 	public FormLook formLook { get => pageLook(); }
 
-	public Person person { get => Person(moreContrast = GtkLooks.systemTheme() == ThemeMode.HighContrast, lessMotion = GtkLooks.reducesMotion(), textSize = self.labelTexts.textScale); }
+	public Person person { get => Person(moreContrast = GtkLooks.systemTheme() == ThemeMode.HighContrast, lessMotion = GtkLooks.reducesMotion(), lessTransparency = GtkLooks.reducesTransparency(), boldText = GtkLooks.prefersBoldText(), direction = GtkLooks.textDirection(), textSize = self.labelTexts.textScale); }
 
 	/// Reads and uses the widgets, for a test.
 	public GtkReader shown { get => GtkReader(self); }
@@ -148,6 +149,7 @@ public class GtkBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		if (self.isFrameWanted) {
 			self.frames?.ask();
 		}
+		window.setSolid(self.looks.isStrong || GtkLooks.reducesTransparency());
 		self.followWindow(false);
 	}
 
@@ -320,36 +322,9 @@ public class GtkBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 
 	/// Tells the session where GTK has scrolled its scroll views since the last time.
 	private void followScrolls() {
-		for (i64 i = 0; i < self.scrollers.length; i += 1) {
-			ControlHost? host = self.eventHost;
-			if (host == null) {
-				return;
-			}
-			Handle<View> node = self.scrollers[i];
-			ScrollPeer? scroll = self.scrollOf(node);
-			if (scroll == null || !host.tree.isValid(node)) {
-				continue;
-			}
-			f64 x = gtk_adjustment_get_value(scroll.acrossPlace);
-			f64 y = gtk_adjustment_get_value(scroll.downPlace);
-			if (x == scroll.across.document && y == scroll.down.document) {
-				continue;
-			}
-			f64 fromX = scroll.across.shown;
-			f64 fromY = scroll.down.shown;
-			f64 startX = scroll.across.start;
-			f64 startY = scroll.down.start;
-			f64 toX = scroll.across.follow(x);
-			f64 toY = scroll.down.follow(y);
-			if (scroll.across.start != startX || scroll.down.start != startY) {
-				self.moveDocument(node, scroll);
-			}
-			if (toX != fromX || toY != fromY) {
-				f64 zoom = host.tree.viewportZoomOf(node);
-				host.tree.setViewportCamera(node, toX / zoom, toY / zoom, zoom);
-				host.dispatchScroll(node, toX - fromX, toY - fromY);
-			}
-		}
+		followGtkScrolls(self.scrollers, self.peers, self.eventHost, (node, scroll) => {
+			self.moveDocument(node, scroll);
+		});
 	}
 
 	/// Scrolls the document to where its axes say it is, and keeps what is in it at its place in the window.
@@ -368,18 +343,6 @@ public class GtkBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		}
 	}
 
-	/// The point of the window at which the places of the children of `parent` begin, for the child `node`.
-	private Point originIn(Handle<View> parent, Handle<View> node) {
-		Rect rect = self.rectOf(parent) || Rect();
-		NodePeer? peer = self.peers[parent];
-		ScrollPeer? scroll = peer.scroll;
-		if (scroll != null) {
-			return Point(rect.x - (scroll.across.shown - scroll.across.start), rect.y - (scroll.down.shown - scroll.down.start));
-		}
-		SidebarPeer? sidebar = peer.sidebar;
-		return Point(sidebar == null || sidebar.sidebar == node ? rect.x : rect.x + sidebar.shownWidth, rect.y);
-	}
-
 	/// Puts the widget of `node` where the layout has it, in the box around it.
 	private void placeAgain(Handle<View> node) {
 		NodePeer? peer = self.peers[node];
@@ -389,7 +352,7 @@ public class GtkBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 			return;
 		}
 		GtkSheet? sheet = peer.sheet;
-		Point origin = sheet != null ? Point(rect.x, rect.y) : peer.isLifted ? Point() : self.originIn(place.parent, node);
+		Point origin = sheet != null ? Point(rect.x, rect.y) : peer.isLifted ? Point() : peerOriginIn(self.peers, self.places, place.parent, node);
 		Rect frame = Rect(rect.x - origin.x, rect.y - origin.y, rect.width, rect.height);
 		PlacedChild? child = place.child;
 		if (child != null) {
@@ -435,7 +398,7 @@ public class GtkBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 	bool isTyping {
 		get {
 			NodePeer? peer = self.peers[self.focusedNode()];
-			return peer != null && isGtkField(peer.kind);
+			return peer != null && (isGtkField(peer.kind) || peer.kind == ControlKind.DateField);
 		}
 	}
 
@@ -478,9 +441,78 @@ public class GtkBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 	}
 
 	/// Opens the menu of `node` below it, as the key for menus does.
-	bool openMenuOf(Handle<View> node) {
+	public bool openMenuOf(Handle<View> node) {
 		Rect? rect = self.rectOf(node);
 		return rect != null && self.peers[node].menu != null && self.openMenu(node, rect, null);
+	}
+
+	public bool isFullScreen {
+		get {
+			GtkWindow? window = self.window;
+			return window != null && window.isFullScreen;
+		}
+	}
+
+	public void setMinSize(Size minSize) {
+		self.ensureOpen();
+		self.window?.setMinSize(minSize);
+	}
+
+	public void setFullScreen(bool isFullScreen) {
+		self.ensureOpen();
+		self.window?.setFullScreen(isFullScreen);
+	}
+
+	public void setAbove(bool isAbove) {
+		self.ensureOpen();
+		self.window?.setAbove(isAbove);
+	}
+
+	public void setQuiet(bool isQuiet) {
+		self.ensureOpen();
+		self.window?.setQuiet(isQuiet);
+	}
+
+	public void setPrivate(bool isPrivate) {
+		self.ensureOpen();
+		self.window?.setPrivate(isPrivate);
+	}
+
+	public void setRepresentedFile(string path, bool isEdited) {
+		self.ensureOpen();
+		self.window?.setRepresentedFile(path, isEdited);
+	}
+
+	public void minimize() {
+		self.ensureOpen();
+		self.window?.minimize();
+	}
+
+	public void announce(string text, AnnouncementPriority priority = AnnouncementPriority.Polite) {
+		self.ensureOpen();
+		self.window?.announce(text, priority);
+	}
+
+	public void setCursor(Cursor cursor) {
+		self.ensureOpen();
+		GtkWindow? window = self.window;
+		if (window != null && !window.isClosed) {
+			applyGtkCursor(window.root.widget, cursor);
+		}
+	}
+
+	public bool isInText {
+		get {
+			GtkWindow? window = self.window;
+			GtkObject? focused = window == null || window.isClosed ? null : gtk_window_get_focus(window.widget);
+			return focused != null && gtk_widget_get_css_name(focused) == "label";
+		}
+	}
+
+	public bool editText(TextEdit edit) {
+		GtkWindow? window = self.window;
+		GtkObject? focused = window == null || window.isClosed ? null : gtk_window_get_focus(window.widget);
+		return focused != null && (self.isTyping || self.isInText) && gtkEditWidget(focused, edit);
 	}
 
 	private bool openMenu(Handle<View> node, Rect at, Point? clicked) {
@@ -499,6 +531,7 @@ public class GtkBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		self.ensureOpen();
 		self.themeMode = theme;
 		self.looks.setTheme(theme);
+		self.window?.setSolid(self.looks.isStrong || GtkLooks.reducesTransparency());
 		self.drawAgain();
 	}
 
@@ -561,10 +594,6 @@ public class GtkBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		}
 	}
 
-	private ScrollPeer? scrollOf(Handle<View> handle) {
-		return self.peers[handle].scroll;
-	}
-
 	private Rect? rectOf(Handle<View> handle) {
 		return self.places[handle].rect;
 	}
@@ -591,16 +620,8 @@ public class GtkBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		}
 	}
 
-	/// Does what a person does with `widget`, a control of the node `handle`, when it sends `signal`.
-	private void hearUse(NodePeer peer, Handle<View> handle, GtkObject widget, string signal) {
-		peer.hear(widget, signal, () => {
-			@weak(self)?.use(handle);
-		});
-	}
-
 	public void createNativeNode(Handle<View> handle, ControlKind kind) {
 		self.ensureOpen();
-		// A widget that is still in the slot belongs to a node that ended.
 		Handle<View> before = self.peers.handleAt(handle.slot);
 		if (!before.isNone) {
 			self.destroyNativeNode(before);
@@ -621,19 +642,18 @@ public class GtkBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		if (kind == ControlKind.Label || !controlIsContainer(kind)) {
 			self.labelTexts.add(handle, peer.widget);
 		}
-		if (!isGtkControl(kind)) {
-			return;
-		}
-		string? signal = peer.segments != null ? peer.segments.signal : signalOf(kind);
-		if (signal != null) {
-			self.hearUse(peer, handle, peer.widget, signal);
-		}
-		if (isGtkField(kind)) {
-			GtkObject leaving = need(gtk_event_controller_focus_new(), "gtk_event_controller_focus_new");
-			peer.hear(leaving, "leave", () => {
-				@weak(self)?.leaveField(handle);
+		if (isGtkControl(kind)) {
+			peer.wireControl(handle, self.nodes, () => @weak(self)?.use(handle), () => @weak(self)?.leaveField(handle), (text, commit) => {
+				GtkBackend? own = @weak(self);
+				if (own != null && own.syncing == 0) {
+					useGtkDate(own.eventHost, handle, text, commit);
+				}
+			}, (lo, hi) => {
+				GtkBackend? own = @weak(self);
+				if (own != null && own.syncing == 0) {
+					useGtkRange(own.eventHost, handle, lo, hi);
+				}
 			});
-			gtk_widget_add_controller(peer.widget, leaving);
 		}
 	}
 
@@ -662,7 +682,7 @@ public class GtkBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 			return;
 		}
 		self.scrollers.removeWhere((node) => node == handle);
-		self.nodes.remove(peer.widget.rawAddress());
+		forgetPeerAddresses(peer, self.nodes);
 		peer.end(self.looks);
 		PlacedChild? child = place.child;
 		if (child != null) {
@@ -746,15 +766,16 @@ public class GtkBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		SidebarPeer? known = above.sidebar;
 		if (known != null) {
 			if (known.sidebar == node && known.setWidth(rect.width)) {
-				self.placeChildren(parent);
+				for child in peerChildrenOf(self.peers, self.nodes, parent) {
+					self.placeAgain(child);
+				}
 			}
 			return;
 		}
-		bool isSide = rect.x == around.x && rect.y == around.y && rect.height == around.height && rect.width < around.width;
-		if (!isSide) {
+		if (rect.x != around.x || rect.y != around.y || rect.height != around.height || rect.width >= around.width) {
 			return;
 		}
-		Vector<Handle<View>> children = self.childrenOf(parent);
+		Vector<Handle<View>> children = peerChildrenOf(self.peers, self.nodes, parent);
 		SidebarPeer made = SidebarPeer(node, box, self.placing);
 		above.sidebar = made;
 		made.setWidth(rect.width);
@@ -764,43 +785,10 @@ public class GtkBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		self.placeAgain(parent);
 	}
 
-	/// The nodes in `parent`, with what is in front last. The boxes know them before the backend has a session.
-	private Vector<Handle<View>> childrenOf(Handle<View> parent) {
-		Vector<Handle<View>> children = [];
-		NodePeer? peer = self.peers[parent];
-		SidebarPeer? sidebar = peer.sidebar;
-		for box in [sidebar == null ? peer.box : sidebar.side, sidebar.rest] {
-			for widget in box.widgets || Vector<GtkObject>() {
-				Handle<View>? child = self.nodes[widget.rawAddress()];
-				if (child != null) {
-					children.push(child);
-				}
-			}
-		}
-		return children;
-	}
-
-	private void placeChildren(Handle<View> parent) {
-		for child in self.childrenOf(parent) {
-			self.placeAgain(child);
-		}
-	}
-
-	/// Shows a content of the size `content` from `at` on in the scroll view `handle`, all in points. Where GTK has scrolled there
-	/// itself, it isn't told, so it goes on with the momentum of the fingers.
 	private void showContent(Handle<View> handle, ScrollPeer scroll, Size content, Point at) {
-		ControlHost? host = self.eventHost;
-		Rect seen = (host == null ? self.rectOf(handle) : host.layout.shownOf(host.tree, handle)) || Rect();
-		bool isWider = scroll.across.resize(content.width, Math.max(1.0, seen.width));
-		bool isLonger = scroll.down.resize(content.height, Math.max(1.0, seen.height));
-		if (isWider || isLonger) {
-			scroll.document.setLeast(Size(scroll.across.content > seen.width ? scroll.across.length : 0.0, scroll.down.content > seen.height ? scroll.down.length : 0.0));
-		} else if (Math.abs(at.x - scroll.across.shown) < SAME_PLACE && Math.abs(at.y - scroll.down.shown) < SAME_PLACE) {
-			return;
-		}
-		scroll.across.show(at.x);
-		scroll.down.show(at.y);
-		self.moveDocument(handle, scroll);
+		showGtkContent(handle, scroll, self.eventHost, self.rectOf(handle), content, at, SAME_PLACE, (node, peerScroll) => {
+			self.moveDocument(node, peerScroll);
+		});
 	}
 
 	/// Gives the keys to the widget of `handle` when it has got the focus, and to the window when it has lost it. What a list or a canvas
@@ -856,7 +844,11 @@ public class GtkBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		if ((dirtyMask & nameBits(kind)) != 0 && kind != ControlKind.Window) {
 			speak(peer.widget, readerNameOf(tree, handle, kind));
 		}
-		syncControl(tree, handle, kind, peer.widget, dirtyMask);
+		if (kind == ControlKind.Switch && (dirtyMask & PROP_BIT_TOGGLE_STYLE) != 0 && peer.switchToggleStyle(toggleStyleOf(tree, handle) == ToggleStyle.Check, handle, self.nodes, self.labelTexts, () => @weak(self)?.use(handle))) {
+			Handle<View> parent = self.places[handle].parent || Handle();
+			self.putInto(self.peers[parent].inner, parent, handle);
+		}
+		syncControl(tree, handle, kind, peer.widget, dirtyMask, peer.isCheckButton);
 		peer.syncHeading(tree, handle, dirtyMask);
 		if (kind == ControlKind.Label && (dirtyMask & (PROP_BIT_MOST_LINES | PROP_BIT_TEXT | PROP_BIT_FONT)) != 0) {
 			peer.mostLines = tree.mostLinesOf(handle);
@@ -867,9 +859,11 @@ public class GtkBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		}
 		peer.syncLook(tree, handle, dirtyMask, self.looks);
 		peer.syncRow(tree, handle, dirtyMask);
+		peer.syncExtras(tree, handle, self.eventHost, dirtyMask);
 		if ((dirtyMask & PROP_BIT_MATERIAL) != 0 && controlIsContainer(kind) && kind != ControlKind.Window && kind != ControlKind.Viewport) {
 			self.syncSheet(handle, peer, tree.isSheet(handle));
-			peer.setMaterial(peer.sheet != null ? "" : materialClass(kind, tree.materialOf(handle)));
+			MaterialKind mat = tree.materialOf(handle);
+			peer.setMaterial(peer.sheet != null ? "" : materialClass(kind, mat), mat);
 		}
 		GtkDrawing? drawing = peer.drawing;
 		if (drawing != null && (dirtyMask & (PROP_BIT_IMAGE | PROP_BIT_ICON)) != 0) {
@@ -887,18 +881,10 @@ public class GtkBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 				self.putInto(null, self.places[handle].parent || Handle(), handle);
 			}
 			peer.setLeaving(tree.isLeaving(handle));
-			self.syncScroll(tree, handle, peer);
+			syncGtkScroll(tree, handle, peer, self.eventHost, self.rectOf(handle), SAME_PLACE, (node, peerScroll) => {
+				self.moveDocument(node, peerScroll);
+			});
 		}
-	}
-
-	private void syncScroll(ViewTree tree, Handle<View> handle, NodePeer peer) {
-		ScrollPeer? scroll = peer.scroll;
-		if (scroll == null) {
-			return;
-		}
-		showBars(peer.widget, tree, handle);
-		f64 zoom = tree.viewportZoomOf(handle);
-		self.showContent(handle, scroll, contentSizeOf(tree, handle), Point(tree.viewportScrollXOf(handle) * zoom, tree.viewportScrollYOf(handle) * zoom));
 	}
 
 	private void showNode(Handle<View> handle, NodePeer peer, bool isShown) {
@@ -907,7 +893,9 @@ public class GtkBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		if (sidebar != null && sidebar.sidebar == handle) {
 			// The sidebar slides in and out.
 			sidebar.show(isShown);
-			self.placeChildren(parent);
+			for child in peerChildrenOf(self.peers, self.nodes, parent) {
+				self.placeAgain(child);
+			}
 			return;
 		}
 		peer.show(isShown);

@@ -1,8 +1,63 @@
 //! GtkSheet: what lies over a whole window with its header bar: libadwaita's sheet, and the shade of a dialog.
 
+import Library.Core.Collections.Handle;
 import Library.Geometry.Rect;
 import Library.UI.Backends.{GtkLibrary, GtkPlacing, GtkSignals};
 import Library.UI.Gtk.RawGtk;
+import Library.UI.View.View;
+
+/// A sidebar beside the rest of its parent, as `AdwOverlaySplitView` shows it.
+class SidebarPeer {
+	const GtkObject widget;
+	/// Where the split is in the parent's own box, and the boxes on both sides of its edge.
+	const PlacedChild place;
+	const PlacedBox side;
+	const PlacedBox rest;
+	const Handle<View> sidebar;
+	private f64 width = 0.0;
+	private bool isShown = true;
+
+	SidebarPeer(Handle<View> sidebar, PlacedBox parent, PlacingCalls calls) {
+		self.sidebar = sidebar;
+		PlacedBox side = PlacedBox(calls);
+		PlacedBox rest = PlacedBox(calls);
+		GtkObject split = need(adw_overlay_split_view_new(), "adw_overlay_split_view_new");
+		adw_overlay_split_view_set_sidebar_width_unit(split, code(ADW_LENGTH_UNIT_PX()));
+		adw_overlay_split_view_set_sidebar(split, side.widget);
+		adw_overlay_split_view_set_content(split, rest.widget);
+		self.side = side;
+		self.rest = rest;
+		self.widget = split;
+		self.place = parent.add(split);
+	}
+
+	/// How much of the parent it takes now.
+	f64 shownWidth { get => self.isShown ? self.width : 0.0; }
+
+	/// Slides the sidebar in or out.
+	void show(bool isShown) {
+		self.isShown = isShown;
+		adw_overlay_split_view_set_show_sidebar(self.widget, isShown ? 1 : 0);
+	}
+
+	/// Makes the sidebar `width` wide, as the layout has it. False if it is already.
+	bool setWidth(f64 width) {
+		if (width == self.width) {
+			return false;
+		}
+		self.width = width;
+		// GTK wants the least never above the most.
+		adw_overlay_split_view_set_min_sidebar_width(self.widget, 0.0);
+		adw_overlay_split_view_set_max_sidebar_width(self.widget, width);
+		adw_overlay_split_view_set_min_sidebar_width(self.widget, width);
+		return true;
+	}
+
+	@noThrow void end() {
+		self.side.end();
+		self.rest.end();
+	}
+}
 
 /// The room over the content and the header bar of a window, which only a window of libadwaita has.
 struct WindowCover {

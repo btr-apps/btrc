@@ -120,9 +120,9 @@ class QtMenuPeer implements IMenuPeer {
 		}
 		var (canRun, isOn) = self.stateOf(name);
 		row.setEnabled(canRun);
-		if (isOn) {
+		if (entry.isCheckable || isOn) {
 			row.setCheckable(true);
-			row.setChecked(true);
+			row.setChecked(isOn);
 		}
 		@ui Function<void(string)> onInvoke = self.onInvoke;
 		row.onTriggered((bool _isChecked) => onInvoke(name));

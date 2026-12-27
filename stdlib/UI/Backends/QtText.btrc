@@ -6,6 +6,7 @@ import Library.Geometry.Rect;
 import Library.Interop.Qt.Qt;
 import Library.UI.Backends.QtLook;
 import Library.UI.ControlCatalog;
+import Library.UI.IconCatalog;
 import Library.UI.Layout.TextMeasurer;
 import Library.UI.Qt.{Classes, Raw};
 import Library.UI.ThemeCatalog;
@@ -63,8 +64,17 @@ class QtTextMeasurer implements ITextMeasurer {
 		QSize natural = widget.sizeHint();
 		Size size = Size(f64(natural.wd), f64(natural.ht));
 		switch (kind) {
-			case ControlKind.TextField, ControlKind.SearchField:
+			case ControlKind.TextField, ControlKind.SearchField, ControlKind.NumberField, ControlKind.DateField:
 				return Size(Math.max(QT_FIELD_WIDTH, size.width), size.height);
+			case ControlKind.ColorField:
+				return Size(Math.max(96.0, size.width), Math.max(30.0, size.height));
+			case ControlKind.Button:
+				if (tree.iconOf(control) != IconKind.None && tree.titleOf(control).isEmpty) {
+					return Size(Math.max(36.0, size.width), Math.max(36.0, size.height));
+				}
+				return size;
+			case ControlKind.RangeSlider:
+				return Size(Math.max(QT_BAR_WIDTH, size.width), Math.max(24.0, size.height));
 			case ControlKind.Slider, ControlKind.ProgressIndicator, ControlKind.LevelIndicator:
 				return Size(Math.max(QT_BAR_WIDTH, size.width), size.height);
 			case ControlKind.SegmentedControl:

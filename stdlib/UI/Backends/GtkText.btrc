@@ -160,9 +160,11 @@ class GtkTextMeasurer implements ITextMeasurer {
 			gtk_widget_set_visible(widget, 0);
 		}
 		switch (tree.kindOf(control)) {
-			case ControlKind.TextField, ControlKind.SearchField:
+			case ControlKind.TextField, ControlKind.SearchField, ControlKind.NumberField, ControlKind.DateField:
 				return Size(Math.max(FIELD_WIDTH, natural.width), natural.height);
-			case ControlKind.Slider, ControlKind.ProgressIndicator, ControlKind.LevelIndicator:
+			case ControlKind.ColorField:
+				return Size(Math.max(48.0, natural.width), Math.max(34.0, natural.height));
+			case ControlKind.Slider, ControlKind.RangeSlider, ControlKind.ProgressIndicator, ControlKind.LevelIndicator:
 				return Size(Math.max(BAR_WIDTH, natural.width), natural.height);
 			case ControlKind.Picker:
 				return Size(natural.width + self.roomForOptions(tree, control, widget), natural.height);

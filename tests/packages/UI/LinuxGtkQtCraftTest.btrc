@@ -1,0 +1,173 @@
+//! Linux GTK 4 / libadwaita and Qt 6 / KDE Breeze craft and parity contract tests.
+
+import Library.Commands.Command;
+import Library.Core.Reactive.State;
+import Library.Geometry.Point;
+import Library.Image.{Color, Image};
+import Library.Testing.Expect;
+import Library.UI.Backends.{GtkBackend, GtkControls, GtkKeys, GtkLooks, QtBackend, QtControls, QtKeys, QtPeers, UIBackend};
+import Library.UI.ControlCatalog;
+import Library.UI.IconCatalog;
+import Library.UI.Input.Cursor;
+import Library.UI.Inspection;
+import Library.UI.MaterialCatalog;
+import Library.UI.Services.UIServices;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.{NodeExtras, Session};
+import Library.UI.View.{UI, View};
+
+bool acceptsGtkContracts(GtkBackend? backend) {
+	IUIBackend? b = backend;
+	IUIQuestions? q = backend;
+	IUIMenuButtons? m = backend;
+	IUIWindowProperties? w = backend;
+	IUIAnnouncements? a = backend;
+	IUICursors? c = backend;
+	IUITextEditing? t = backend;
+	return b == null && q == null && m == null && w == null && a == null && c == null && t == null;
+}
+
+bool acceptsQtContracts(QtBackend? backend) {
+	IUIBackend? b = backend;
+	IUIQuestions? q = backend;
+	IUIMenuButtons? m = backend;
+	IUIWindowProperties? w = backend;
+	IUIAnnouncements? a = backend;
+	IUICursors? c = backend;
+	IUITextEditing? t = backend;
+	IUITypedSteps? s = backend;
+	return b == null && q == null && m == null && w == null && a == null && c == null && t == null && s == null;
+}
+
+@test void linuxBackendsImplementSection9cInterfaces() {
+	Expect.isTrue(acceptsGtkContracts(null));
+	Expect.isTrue(acceptsQtContracts(null));
+}
+
+@test void gtkFormattingCursorsMaterialsAndShortcuts() {
+	// ISO date and spinbutton decimal formatting.
+	Expect.equal(gtkIsoDate(2026, 3, 7), "2026-03-07");
+	Expect.equal(gtkIsoDate(2026, 12, 27), "2026-12-27");
+	Expect.equal(i64(gtkDigitsForStep(1.0)), 0);
+	Expect.equal(i64(gtkDigitsForStep(0.5)), 1);
+	Expect.equal(i64(gtkDigitsForStep(0.25)), 2);
+	Expect.equal(i64(gtkDigitsForStep(0.125)), 3);
+
+	// XCursor / CSS cursor mapping.
+	Expect.equal(gtkCursorName(Cursor.Default), "default");
+	Expect.equal(gtkCursorName(Cursor.Pointer), "pointer");
+	Expect.equal(gtkCursorName(Cursor.Text), "text");
+	Expect.equal(gtkCursorName(Cursor.ResizeSideways), "ew-resize");
+	Expect.equal(gtkCursorName(Cursor.ResizeUpDown), "ns-resize");
+	Expect.equal(gtkCursorName(Cursor.NotAllowed), "not-allowed");
+	Expect.equal(gtkCursorName(Cursor.Custom(Image.allocate(2, 2), Point(1.0, 1.0))), "");
+
+	// Libadwaita material classes for translucent surfaces.
+	Expect.equal(materialClass(ControlKind.Toolbar, MaterialKind.None), "btrc-toolbar");
+	Expect.equal(materialClass(ControlKind.Surface, MaterialKind.Sidebar), "btrc-sidebar");
+	Expect.equal(materialClass(ControlKind.Surface, MaterialKind.HUD), "btrc-osd");
+	Expect.equal(materialClass(ControlKind.Surface, MaterialKind.Overlay), "btrc-osd");
+	Expect.equal(materialClass(ControlKind.Popover, MaterialKind.None), "btrc-popover");
+	Expect.equal(materialClass(ControlKind.Dialog, MaterialKind.None), "btrc-sheet");
+
+	// GNOME shortcuts & mnemonics.
+	Expect.equal(gtkShortcut("Primary+Q"), "<Control>q");
+	Expect.equal(gtkShortcut("Primary+W"), "<Control>w");
+	Expect.equal(gtkShortcut("Primary+F"), "<Control>f");
+	Expect.equal(gtkShortcut("F11"), "F11");
+	Expect.equal(gtkShortcut("Shift+F6"), "<Shift>F6");
+	Expect.isFalse(desktopKeeps("Primary+Q"));
+	Expect.isFalse(desktopKeeps("F11"));
+	Expect.isFalse(desktopKeeps("F6"));
+	Expect.isTrue(desktopKeeps("Alt+F4"));
+	Expect.equal(mnemonicLabel("Save", "S", "_"), "_Save");
+	Expect.equal(mnemonicLabel("Save_As", "A", "_"), "Save___As");
+}
+
+@test void qtFormattingShortcutsMnemonicsAndControls() {
+	// Spinbox decimal precision & hex swatch formatting.
+	Expect.equal(i64(qtDecimalsForStep(1.0)), 0);
+	Expect.equal(i64(qtDecimalsForStep(0.5)), 1);
+	Expect.equal(i64(qtDecimalsForStep(0.05)), 2);
+	Expect.equal(qtHexColor(Color(0x3D, 0xAE, 0xE9, 0xFF)), "#3DAEE9");
+	Expect.equal(qtHexColor(Color(0xDA, 0x44, 0x53, 0x80)), "#DA445380");
+
+	// Qt button mnemonic escaping and KDE shortcut formatting.
+	Expect.equal(withoutMarks("Save & Exit"), "Save && Exit");
+	Expect.equal(withoutMarks("Apply"), "Apply");
+	Expect.equal(mnemonicLabel("Save", "S", "&"), "&Save");
+	Expect.equal(qtShortcut("Primary+Q"), "Ctrl+Q");
+	Expect.equal(qtShortcut("Primary+W"), "Ctrl+W");
+	Expect.equal(qtShortcut("Primary+F"), "Ctrl+F");
+	Expect.equal(qtShortcut("F11"), "F11");
+	Expect.equal(qtShortcut("Shift+F6"), "Shift+F6");
+	Expect.isFalse(plasmaKeeps("Primary+Q"));
+	Expect.isFalse(plasmaKeeps("F11"));
+	Expect.isFalse(plasmaKeeps("F6"));
+	Expect.isTrue(plasmaKeeps("Alt+F4"));
+	Expect.isTrue(plasmaKeeps("Alt+F3"));
+}
+
+@test void linuxZeroBoilerplateSceneWiresCraftControlsLandmarksAndAnnouncements() {
+	UISession session = UISession.headless(640, 480, 60.0);
+	try {
+		bool ranSave = false;
+		bool ranDelete = false;
+		bool ranInspect = false;
+		Command saveCmd = session.commands.action("doc.save", "Save", () => {
+			ranSave = true;
+		}, shortcut = "Primary+S");
+		Command deleteCmd = session.commands.action("doc.delete", "Delete", () => {
+			ranDelete = true;
+		}, destructive = true);
+		Command inspectCmd = session.commands.action("doc.inspect", "Inspect", () => {
+			ranInspect = true;
+		});
+
+		State<f64> count = State<f64>(42.0);
+		State<Color> tint = State<Color>(Color(0x3D, 0xAE, 0xE9, 255));
+		State<bool> tipOpen = State<bool>(true);
+		State<bool> checked = State<bool>(true);
+
+		View body = UI.column([
+			UI.form([
+				UI.section("Appearance", [
+					UI.number(count, 0.0, 100.0, step = 0.5).labeled("Copies").cursor(Cursor.Text).id("copies"),
+					UI.color(tint).labeled("Tint").id("tint"),
+					UI.toggle(checked).labeled("Enabled").id("enabled"),
+				]),
+			]).region("Settings"),
+			UI.label("Hint anchor").teaches("Click here to inspect", tipOpen).id("anchor"),
+		]);
+
+		UI.window("Craft", 640.0, 480.0).toolbar([
+			UI.iconButton(inspectCmd, IconKind.Info).id("info-btn"),
+			UI.button(saveCmd).background(Ink.Accent).color(Ink.AccentForeground).id("save-btn"),
+			UI.button(deleteCmd).id("del-btn"),
+		]).body(body).mount(session.host);
+		session.sync();
+
+		var infoNode = session.host.tree.findByTag("info-btn");
+		var copiesNode = session.host.tree.findByTag("copies");
+		var tintNode = session.host.tree.findByTag("tint");
+		Expect.isTrue(!infoNode.isNone);
+		Expect.isTrue(!copiesNode.isNone);
+		Expect.isTrue(!tintNode.isNone);
+
+		// Automatic tooltip on icon-only button & cursor on numeric field.
+		var inspectedInfo = session.host.inspectNode(infoNode);
+		Expect.isTrue(inspectedInfo != null && inspectedInfo.hint.contains("Inspect"));
+		Expect.isTrue(cursorEquals(effectiveCursorOf(session.host.tree, copiesNode), Cursor.Text));
+
+		// F6 landmark cycling & Escape dismissing open teaching popover cleanly.
+		session.dispatchEvent(UISyntheticEvent.KeyPress("F6"));
+		session.dispatchEvent(UISyntheticEvent.KeyPress("Escape"));
+		Expect.isFalse(tipOpen.value);
+
+		// Screen-reader announcements run cleanly.
+		session.announce("Saved settings");
+		Expect.isFalse(ranSave || ranDelete || ranInspect);
+	} finally {
+		session.close();
+	}
+}

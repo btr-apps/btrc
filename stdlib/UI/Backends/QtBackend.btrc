@@ -12,6 +12,7 @@ import Library.Interop.Qt.{Qt, QtSpeech};
 import Library.UI.Backends.{QtControls, QtInput, QtKeys, QtLook, QtMenus, QtPeers, QtPictures, QtQuestion, QtText, QtWindow, UIBackend};
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
+import Library.UI.Input.Cursor;
 import Library.UI.Inspection;
 import Library.UI.Items.ShownItem;
 import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
@@ -19,10 +20,10 @@ import Library.UI.Qt.{Classes, Raw};
 import Library.UI.Question;
 import Library.UI.Services.Menu;
 import Library.UI.{Person, Theme, ThemeCatalog};
-import Library.UI.Tree.{Session, ViewTree};
+import Library.UI.Tree.{FormParts, Session, ViewTree};
 import Library.UI.View.View;
 
-const u64 QT_BOX_BITS = PROP_BIT_BACKGROUND | PROP_BIT_BORDER_COLOR | PROP_BIT_BORDER_WIDTH | PROP_BIT_CORNER_RADIUS | PROP_BIT_MATERIAL;
+const u64 QT_BOX_BITS = PROP_BIT_BACKGROUND | PROP_BIT_BORDER_COLOR | PROP_BIT_BORDER_WIDTH | PROP_BIT_CORNER_RADIUS | PROP_BIT_MATERIAL | PROP_BIT_ANCHOR | PROP_BIT_NOTICE;
 const u64 QT_PICTURE_BITS = PROP_BIT_IMAGE | PROP_BIT_ICON | PROP_BIT_FOREGROUND | PROP_BIT_ENABLED;
 /// How much is left of what is disabled, for a view that isn't a control.
 const f64 QT_DISABLED_OPACITY = 0.5;
@@ -31,7 +32,7 @@ const f64 RING_WIDTH = 2.0;
 const f64 NANOS_IN_A_SECOND = 1000000000.0;
 
 /// The views of one window of Qt.
-public class QtBackend implements IUIBackend, IUIQuestions, IFrameCapture {
+public class QtBackend implements IUIBackend, IUIQuestions, IUIMenuButtons, IUIWindowProperties, IUIAnnouncements, IUICursors, IUITextEditing, IUITypedSteps, IFrameCapture {
 	const QtWindow window;
 	private const Qt qt;
 	private const QtSupport support;
@@ -244,6 +245,60 @@ public class QtBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		});
 	}
 
+	private void takeNumber(Handle<View> node, f64 value) {
+		self.answer((session) => {
+			ViewTree tree = session.host.tree;
+			if (tree.isValid(node) && Math.abs(value - tree.valueOf(node)) > 1.0e-9) {
+				session.host.dispatchSetText(node, f"{value}");
+			}
+		});
+	}
+
+	private void takeDate(Handle<View> node, QDate date) {
+		self.answer((session) => {
+			ViewTree tree = session.host.tree;
+			if (tree.isValid(node)) {
+				string iso = qtIsoDate(date);
+				if (iso != tree.textOf(node)) {
+					session.host.dispatchSetText(node, iso);
+					session.host.endTextEditing();
+				}
+			}
+		});
+	}
+
+	private void openColorPicker(Handle<View> node) {
+		QtPeer? peer = self.peers[node];
+		ViewTree? tree = self.tree;
+		if (peer == null || tree == null || !tree.isValid(node)) {
+			return;
+		}
+		qtOpenColorDialog(self.qt, self.window.whole, peer, swatchColorOf(tree, node), (picked) => {
+			@weak(self)?.answer((session) => {
+				dispatchColor(session.host, node, picked);
+			});
+		});
+	}
+
+	private void takeRange(Handle<View> node, QtRangePeer range, bool isLow, bool commit) {
+		self.answer((session) => {
+			ViewTree tree = session.host.tree;
+			if (!tree.isValid(node)) {
+				return;
+			}
+			i32 loPart = range.low.value();
+			i32 hiPart = range.high.value();
+			if (isLow && loPart > hiPart) {
+				hiPart = loPart;
+				range.high.setValue(hiPart);
+			} else if (!isLow && hiPart < loPart) {
+				loPart = hiPart;
+				range.low.setValue(loPart);
+			}
+			dispatchRange(session.host, node, valueAtPart(tree, node, loPart), valueAtPart(tree, node, hiPart), commit);
+		});
+	}
+
 	/// Whether a control of Qt takes the presses on `node`.
 	bool isControl(Handle<View> node) {
 		QtPeer? peer = self.peers[node];
@@ -283,9 +338,57 @@ public class QtBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 	}
 
 	/// Opens the menu of `node` below it, as a key does.
-	bool openMenuOf(Handle<View> node) {
+	public bool openMenuOf(Handle<View> node) {
 		Rect rect = self.peers[node].rect || Rect();
 		return self.openMenu(node, null, Point(rect.x, rect.bottom));
+	}
+
+	public bool isFullScreen { get => self.window.isFullScreen; }
+	public void setMinSize(Size minSize) {
+		self.ensureOpen();
+		self.window.setMinSize(minSize);
+	}
+	public void setFullScreen(bool isFullScreen) {
+		self.ensureOpen();
+		self.window.setFullScreen(isFullScreen);
+	}
+	public void setAbove(bool isAbove) {
+		self.ensureOpen();
+		self.window.setAbove(isAbove);
+	}
+	public void setQuiet(bool isQuiet) {
+		self.ensureOpen();
+		self.window.setQuiet(isQuiet);
+	}
+	public void setPrivate(bool isPrivate) {
+		self.ensureOpen();
+		self.window.setPrivate(isPrivate);
+	}
+	public void setRepresentedFile(string path, bool isEdited) {
+		self.ensureOpen();
+		self.window.setRepresentedFile(path, isEdited);
+	}
+	public void minimize() {
+		self.ensureOpen();
+		self.window.minimize();
+	}
+	public void announce(string text, AnnouncementPriority priority = AnnouncementPriority.Polite) {
+		self.ensureOpen();
+		self.window.announce(text, priority);
+	}
+	public void setCursor(Cursor cursor) {
+		self.ensureOpen();
+		self.window.setCursor(qtCursorOf(self.qt, cursor));
+	}
+	public bool isInText { get => false; }
+	public bool editText(TextEdit edit) {
+		return qtEditText(self.peers[self.focusShown], edit);
+	}
+	public bool hasTypedStep(bool isRedo) {
+		return qtHasTypedStep(self.peers[self.focusShown], isRedo);
+	}
+	public bool takeTypedStep(bool isRedo) {
+		return qtTakeTypedStep(self.peers[self.focusShown], isRedo);
 	}
 
 	/// Where a menu was asked for that opens now, or null for one that a key opens.
@@ -373,8 +476,8 @@ public class QtBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 	public FormLook formLook { get => breezeFormLook(); }
 	public ViewLook viewLook { get => breezeViewLook(self.barRoom); }
 
-	/// Plasma's switch for animations is the time that they take, which is 0 without them.
-	public Person person { get => Person(moreContrast = desktopTheme(self.qt, self.support) == ThemeMode.HighContrast, lessMotion = animationsAreOff(self.qt, self.window.whole, self.support), textSize = self.labelTexts.textScale); }
+	/// Plasma's switch for animations, high contrast, single-click activation, reduced transparency, and text direction.
+	public Person person { get => Person(moreContrast = desktopTheme(self.qt, self.support) == ThemeMode.HighContrast, lessMotion = animationsAreOff(self.qt, self.window.whole, self.support), lessTransparency = reducesTransparencyQt(self.qt, self.support), opensWithOneTap = QGuiApplication.styleHints(self.qt)?.singleClickActivation() == true, direction = qtDirection(self.qt), textSize = self.labelTexts.textScale); }
 
 	public Color colorOf(Ink ink) {
 		return self.colors.of(ink);
@@ -412,7 +515,7 @@ public class QtBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 			Handle<View> node = self.peers.handleAt(slot);
 			QtPeer? peer = node.isNone ? null : self.peers[node];
 			if (peer != null && tree.isValid(node)) {
-				self.controls.update(tree, node, peer, PROP_BIT_FOREGROUND | PROP_BIT_VALUE);
+				self.controls.update(tree, node, peer, PROP_BIT_FOREGROUND | PROP_BIT_VALUE, self.live.host);
 				self.dress(tree, node, peer);
 			}
 		}
@@ -461,65 +564,11 @@ public class QtBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 
 	/// Has a control tell what a person does with it, and a scroll view how far it's scrolled.
 	private void watch(Handle<View> node, QtPeer peer) {
-		QtScroll? scroll = peer.scroll;
-		if (scroll != null) {
-			scroll.barAcross.onValueChanged((i32 _value) => {
-				@weak(self)?.followScroll(node);
-			});
-			scroll.barDown.onValueChanged((i32 _value) => {
-				@weak(self)?.followScroll(node);
-			});
-		}
-		if (!isQtControl(peer.kind)) {
-			return;
-		}
-		self.nodes[peer.core.address] = node;
-		peer.core.installEventFilter(self.filter);
-		QPushButton? button = peer.core as QPushButton?;
-		button?.onClicked((bool _isOn) => {
-			@weak(self)?.answer((session) => {
-				session.host.dispatchClick(node);
-			});
-		});
-		QToolButton? arrow = peer.core as QToolButton?;
-		arrow?.onClicked((bool _isOn) => {
-			@weak(self)?.answer((session) => {
-				session.host.dispatchToggle(node);
-			});
-		});
-		QCheckBox? box = peer.core as QCheckBox?;
-		if (box != null) {
-			box.onToggled((bool _isOn) => {
-				QCheckBox? changed = @weak(box);
-				if (changed != null) {
-					@weak(self)?.takeToggle(node, changed);
-				}
-			});
-		}
-		(peer.core as QComboBox?)?.onActivated((i32 index) => {
-			@weak(self)?.takeChoice(node, i64(index));
-		});
-		(peer.core as QLineEdit?)?.onTextChanged((string text) => {
-			@weak(self)?.takeText(node, text);
-		});
-		QSlider? slider = peer.core as QSlider?;
-		if (slider != null) {
-			slider.setRange(0, QT_SLIDER_PARTS);
-			slider.setSingleStep(QT_SLIDER_PARTS / 100);
-			slider.setPageStep(QT_SLIDER_PARTS / 10);
-			peer.spoken = QtSpokenValue.of(slider, () => wordsFor(@weak(self).live, node));
-			slider.onValueChanged((i32 part) => {
-				QSlider? moved = @weak(slider);
-				if (moved != null) {
-					@weak(self)?.takeSlider(node, moved, part);
-				}
-			});
-			slider.onSliderReleased(() => {
-				@weak(self)?.answer((session) => {
-					session.host.commitSlider(node);
-				});
-			});
-		}
+		qtWatchPeer(node, peer, self.nodes, self.filter, () => @weak(self)?.followScroll(node), () => @weak(self)?.answer((session) => {
+			session.host.dispatchClick(node);
+		}), () => @weak(self)?.openColorPicker(node), () => @weak(self)?.answer((session) => {
+			session.host.dispatchToggle(node);
+		}), (changed) => @weak(self)?.takeToggle(node, changed), (index) => @weak(self)?.takeChoice(node, index), (text) => @weak(self)?.takeText(node, text), (val) => @weak(self)?.takeNumber(node, val), (date) => @weak(self)?.takeDate(node, date), (moved, part) => @weak(self)?.takeSlider(node, moved, part), () => @weak(self)?.answer((session) => session.host.commitSlider(node)), () => wordsFor(@weak(self).live, node), (r, isLow, commit) => @weak(self)?.takeRange(node, r, isLow, commit));
 	}
 
 	public void destroyNativeNode(Handle<View> handle) {
@@ -531,7 +580,13 @@ public class QtBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		self.takeOut(handle, peer);
 		if (isQtControl(peer.kind)) {
 			self.nodes.remove(peer.core.address);
+			QtRangePeer? range = peer.range;
+			if (range != null) {
+				self.nodes.remove(range.low.address);
+				self.nodes.remove(range.high.address);
+			}
 		}
+		peer.closeExtras();
 		self.peers.remove(handle);
 		self.labelTexts.forget(handle);
 		self.focusShown = self.focusShown == handle ? Handle() : self.focusShown;
@@ -606,29 +661,8 @@ public class QtBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		}
 	}
 
-	/// Puts the views in `above` over each other in their order. Those that came first are below, unless the app says otherwise.
 	private void setOrder(QtPeer above) {
-		bool isPlain = true;
-		for child in above.children {
-			isPlain = isPlain && (self.peers[child].order || 0) == 0 && self.peers[child].isLayer != true;
-		}
-		if (isPlain) {
-			return;
-		}
-		Vector<QtPeer> inOrder = [];
-		for child in above.children {
-			QtPeer? peer = self.peers[child];
-			if (peer != null) {
-				i64 place = inOrder.length;
-				while (place > 0 && (inOrder[place - 1].order > peer.order || inOrder[place - 1].isLayer && !peer.isLayer)) {
-					place -= 1;
-				}
-				inOrder.insert(place, peer);
-			}
-		}
-		for peer in inOrder {
-			peer.view.raise();
-		}
+		orderQtChildren(self.peers, above);
 	}
 
 	public void setMenu(Handle<View> handle, @ui Function<Vector<Command>(Point?)>? shown, Commands commands) {
@@ -687,7 +721,7 @@ public class QtBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 				self.setOrder(above);
 			}
 		}
-		self.controls.update(tree, handle, peer, dirtyMask);
+		self.controls.update(tree, handle, peer, dirtyMask, self.live.host);
 		Handle<View> opener = peer.kind == ControlKind.Label && (dirtyMask & (PROP_BIT_TEXT | PROP_BIT_TITLE)) != 0 ? openerOf(tree, handle) : Handle();
 		QtPeer? arrow = self.peers[opener];
 		if (arrow != null) {
@@ -710,7 +744,7 @@ public class QtBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		if (!peer.isDrawn) {
 			return;
 		}
-		QtBoxLook look = qtBoxOf(tree, node, peer.kind, self.colors);
+		QtBoxLook look = qtBoxOf(tree, node, peer.kind, self.colors, reducesTransparencyQt(self.qt, self.support));
 		bool isPicture = peer.isPicture;
 		if (!look.isSeen && !isPicture) {
 			peer.draw(null);
@@ -805,6 +839,10 @@ public class QtBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 			return;
 		}
 		peer.rect = Rect(x, y, width, height);
+		if (peer.kind == ControlKind.Row) {
+			QtPeer? parentPeer = self.peers[peer.parent];
+			peer.dividerLine?.setVisible(parentPeer != null && y > parentPeer.rect.y + 0.5);
+		}
 		if (peer.kind != ControlKind.Window) {
 			self.placeAgain(handle, peer);
 		}
@@ -879,27 +917,9 @@ public class QtBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 
 	/// Shows a content of the size `content` from `at` on in a scroll view.
 	private void showContent(QtPeer peer, QtScroll scroll, Size content, Point at) {
-		Size shown = scroll.shownIn(Size(peer.rect.width, peer.rect.height));
-		bool isWider = scroll.across.resize(content.width, shown.width);
-		bool isLonger = scroll.down.resize(content.height, shown.height);
-		bool wasMoving = scroll.isMoving;
-		scroll.isMoving = true;
-		try {
-			if (isWider || isLonger) {
-				scroll.document.resize(QSize(i32(Math.ceil(scroll.across.length)), i32(Math.ceil(scroll.down.length))));
-			} else if (Math.round(at.x) == Math.round(scroll.across.shown) && Math.round(at.y) == Math.round(scroll.down.shown)) {
-				return;
-			}
-			f64 startX = scroll.across.start;
-			f64 startY = scroll.down.start;
-			scroll.barAcross.setValue(i32(Math.round(scroll.across.show(at.x))));
-			scroll.barDown.setValue(i32(Math.round(scroll.down.show(at.y))));
-			if (startX != scroll.across.start || startY != scroll.down.start) {
-				self.placeChildren(peer);
-			}
-		} finally {
-			scroll.isMoving = wasMoving;
-		}
+		qtShowScrollContent(peer, scroll, content, at, (owner) => {
+			self.placeChildren(owner);
+		});
 	}
 
 	/// Puts what is in a scroll view at its place again, after the document has begun to show another part of a long content.
@@ -925,31 +945,9 @@ public class QtBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 			return;
 		}
 		self.answer((session) => {
-			ViewTree tree = session.host.tree;
-			if (!tree.isValid(node)) {
-				return;
-			}
-			f64 fromX = scroll.across.shown;
-			f64 fromY = scroll.down.shown;
-			f64 startX = scroll.across.start;
-			f64 startY = scroll.down.start;
-			f64 toX = scroll.across.follow(f64(scroll.barAcross.value()));
-			f64 toY = scroll.down.follow(f64(scroll.barDown.value()));
-			if (startX != scroll.across.start || startY != scroll.down.start) {
-				scroll.isMoving = true;
-				try {
-					scroll.barAcross.setValue(i32(Math.round(scroll.across.document)));
-					scroll.barDown.setValue(i32(Math.round(scroll.down.document)));
-					self.placeChildren(peer);
-				} finally {
-					scroll.isMoving = false;
-				}
-			}
-			if (toX != fromX || toY != fromY) {
-				f64 zoom = tree.viewportZoomOf(node);
-				tree.setViewportCamera(node, toX / zoom, toY / zoom, zoom);
-				session.host.dispatchScroll(node, toX - fromX, toY - fromY);
-			}
+			qtFollowScroll(node, peer, scroll, session, (owner) => {
+				self.placeChildren(owner);
+			});
 		});
 	}
 
@@ -973,6 +971,7 @@ public class QtBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		try {
 			self.qt.whenReady(self.window.handle, null);
 			for peer in self.peers.slots {
+				peer?.closeExtras();
 				peer.menu.menu?.close();
 			}
 			self.peers.clear();

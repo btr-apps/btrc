@@ -1,17 +1,144 @@
 //! QtPeers: what the Qt backend keeps for each node: its widget, and where that is.
 
-import Library.Core.Collections.Handle;
+import Library.Core.Collections.{Handle, HandleMap};
+import Library.Core.Error;
+import Library.Core.Time.DateTime;
 import Library.Geometry.{Point, Rect};
+import Library.Image.Color;
 import Library.Interop.Qt.{Qt, QtSpeech};
+import Library.UI.Backends.{QtControls, QtLook, QtPictures, UIBackend};
 import Library.UI.ControlCatalog;
-import Library.UI.Qt.Classes;
+import Library.UI.IconCatalog;
+import Library.UI.Qt.{Classes, Raw};
 import Library.UI.Services.Menu;
-import Library.UI.Tree.ViewTree;
+import Library.UI.Tree.{Session, ViewTree};
 import Library.UI.View.View;
 import Library.UI.Virtual.{ScrollAxis, ViewportMode};
 
 /// How long the content of a scroll view of Qt is at most. A widget can have 16,777,215 points.
 const f64 LONGEST_DOCUMENT = 8000000.0;
+/// Julian day number of Unix epoch 1970-01-01 (`QDate.jd`).
+const i64 QT_UNIX_EPOCH_JD = 2440588;
+const string HEX_DIGITS = "0123456789ABCDEF";
+
+/// Formats `date` as ISO `YYYY-MM-DD`.
+string qtIsoDate(QDate date) {
+	var (y, m, d) = DateTime.civilFromDays(date.jd - QT_UNIX_EPOCH_JD);
+	string ys = y < 10 ? f"000{y}" : y < 100 ? f"00{y}" : y < 1000 ? f"0{y}" : f"{y}";
+	string ms = m < 10 ? f"0{m}" : f"{m}";
+	string ds = d < 10 ? f"0{d}" : f"{d}";
+	return f"{ys}-{ms}-{ds}";
+}
+
+/// Decimal places to display on a `QDoubleSpinBox` for `step`.
+public i32 qtDecimalsForStep(f64 step) {
+	if (!Math.isFinite(step) || step <= 0.0 || step >= 1.0) {
+		return 0;
+	}
+	f64 scaled = step;
+	i32 digits = 0;
+	while (digits < 4 && Math.abs(scaled - Math.round(scaled)) > 1.0e-6) {
+		scaled *= 10.0;
+		digits += 1;
+	}
+	return digits;
+}
+
+string qtHexByte(u8 v) {
+	i64 hi = i64(v >> 4);
+	i64 lo = i64(v & 0x0F);
+	return f"{HEX_DIGITS.slice(hi, hi + 1)}{HEX_DIGITS.slice(lo, lo + 1)}";
+}
+
+/// Formats `color` as `#RRGGBB` (or `#RRGGBBAA` when semi-transparent).
+public string qtHexColor(Color color) {
+	return color.a < 255 ? f"#{qtHexByte(color.r)}{qtHexByte(color.g)}{qtHexByte(color.b)}{qtHexByte(color.a)}" : f"#{qtHexByte(color.r)}{qtHexByte(color.g)}{qtHexByte(color.b)}";
+}
+
+/// Renders a crisp rounded color swatch `QIcon` for `ControlKind.ColorField`.
+QIcon qtSwatchIcon(Qt qt, QtColors colors, Color fill, Color border, f64 scale) {
+	i64 side = Math.max(16, i64(Math.ceil(16.0 * scale)));
+	QImage img = makeQImage(qt, i32(side), i32(side), QImageFormat.Format_ARGB32);
+	img.fill(0);
+	QPainter painter = makeQPainter(qt, img);
+	try {
+		f64 w = f64(side);
+		f64 penW = Math.max(1.0, scale);
+		f64 half = penW * 0.5;
+		painter.setRenderHint(QPainterRenderHint.Antialiasing, true);
+		painter.setPen(makeQPen(qt, colors.brushOf(border), penW, QtPenStyle.SolidLine, QtPenCapStyle.SquareCap, QtPenJoinStyle.MiterJoin));
+		painter.setBrush(colors.brushOf(fill));
+		painter.drawRoundedRect(QRectF(half, half, w - penW, w - penW), 3.0 * scale, 3.0 * scale, QtSizeMode.AbsoluteSize);
+	} finally {
+		painter.close();
+	}
+	return makeQIconWithPixmap(qt, QPixmap.fromImage(qt, img, 0));
+}
+
+/// Renders a circular Breeze icon button `QIcon` with optional circular surface fill and hairline ring.
+QIcon qtCircularIcon(Qt qt, QtColors colors, QtPictures pictures, IconKind icon, Color fg, Color? fill, Color? ring, f64 scale) {
+	i64 side = Math.max(32, i64(Math.ceil(32.0 * scale)));
+	i64 glyph = Math.max(16, i64(Math.ceil(18.0 * scale)));
+	QImage img = makeQImage(qt, i32(side), i32(side), QImageFormat.Format_ARGB32);
+	img.fill(0);
+	QPainter painter = makeQPainter(qt, img);
+	try {
+		f64 w = f64(side);
+		f64 radius = w * 0.5;
+		painter.setRenderHint(QPainterRenderHint.Antialiasing, true);
+		if (fill != null || ring != null) {
+			f64 penW = ring != null ? Math.max(1.0, scale) : 0.0;
+			f64 half = penW * 0.5;
+			if (ring != null) {
+				painter.setPen(makeQPen(qt, colors.brushOf(ring), penW, QtPenStyle.SolidLine, QtPenCapStyle.RoundCap, QtPenJoinStyle.RoundJoin));
+			} else {
+				painter.setPenStyle(QtPenStyle.NoPen);
+			}
+			if (fill != null) {
+				painter.setBrush(colors.brushOf(fill));
+			} else {
+				painter.setBrushStyle(QtBrushStyle.NoBrush);
+			}
+			painter.drawRoundedRect(QRectF(half, half, w - penW, w - penW), radius - half, radius - half, QtSizeMode.AbsoluteSize);
+		}
+		i64 pad = (side - glyph) / 2;
+		pictures.iconOf(icon, fg, glyph).paint(painter, qRectOf(pad, pad, glyph, glyph), i32(QtAlignmentFlag.AlignCenter), QIconMode.Normal, QIconState.Off);
+	} finally {
+		painter.close();
+	}
+	return makeQIconWithPixmap(qt, QPixmap.fromImage(qt, img, 0));
+}
+
+/// Dual-endpoint horizontal slider peer for `ControlKind.RangeSlider`.
+class QtRangePeer {
+	const QtBox box;
+	const QSlider low;
+	const QSlider high;
+
+	QtRangePeer(Qt qt) {
+		QtBox box = QtBox(qt);
+		QSlider low = makeQSlider(qt, QtOrientation.Horizontal, box);
+		QSlider high = makeQSlider(qt, QtOrientation.Horizontal, box);
+		for slider in [low, high] {
+			slider.setRange(0, QT_SLIDER_PARTS);
+			slider.setSingleStep(QT_SLIDER_PARTS / 100);
+			slider.setPageStep(QT_SLIDER_PARTS / 10);
+			slider.setVisible(true);
+		}
+		self.box = box;
+		self.low = low;
+		self.high = high;
+	}
+
+	void fit(f64 width, f64 height) {
+		i64 w = i64(Math.max(0.0, width));
+		i64 h = i64(Math.max(0.0, height));
+		i64 gap = w > 12 ? 4 : 0;
+		i64 half = Math.max(0, (w - gap) / 2);
+		self.low.setGeometry(qRectOf(0, 0, half, h));
+		self.high.setGeometry(qRectOf(half + gap, 0, Math.max(0, w - half - gap), h));
+	}
+}
 
 /// A widget that the program draws, or one that only holds others.
 class QtBox extends QWidget {
@@ -115,6 +242,13 @@ class QtPeer {
 	/// Where the widgets of other nodes in it are. A control has none.
 	const QWidget? inside;
 	const QtScroll? scroll;
+	const QtRangePeer? range;
+	const QToolBar? toolbarBar;
+	const QLabel? dividerLine;
+	/// Active color picker dialog for `ControlKind.ColorField`, if open.
+	QColorDialog? colorDialog = null;
+	/// Whether this button is rendered as a circular icon-only Breeze button.
+	bool isCircularIcon = false;
 	/// The buttons of a segmented control.
 	const Vector<QPushButton> segments = [];
 	/// What a click with the right button opens.
@@ -139,20 +273,23 @@ class QtPeer {
 	/// Where Qt has it, in the widget around it.
 	Rect frame = Rect(0.0, 0.0, -1.0, -1.0);
 
-	QtPeer(Handle<View> node, ControlKind kind, QWidget core, QWidget view, QWidget? inside = null, QtScroll? scroll = null) {
+	QtPeer(Handle<View> node, ControlKind kind, QWidget core, QWidget view, QWidget? inside = null, QtScroll? scroll = null, QtRangePeer? range = null, QToolBar? toolbarBar = null, QLabel? dividerLine = null) {
 		self.node = node;
 		self.kind = kind;
 		self.core = core;
 		self.view = view;
 		self.inside = inside;
 		self.scroll = scroll;
+		self.range = range;
+		self.toolbarBar = toolbarBar;
+		self.dividerLine = dividerLine;
 	}
 
 	/// Whether it's the dark layer behind a dialog, which is as large as the window.
 	bool coversWindow = false;
 
 	/// Whether it's over all other views of the window, and not cut off by those around it.
-	bool isLayer { get => self.coversWindow || self.kind == ControlKind.Popover || self.kind == ControlKind.Dialog; }
+	bool isLayer { get => self.coversWindow || self.kind == ControlKind.Popover || self.kind == ControlKind.Dialog || self.kind == ControlKind.Notice; }
 
 	/// Whether the program draws its widget, or what is behind its text. A control of Qt draws itself.
 	bool isDrawn { get => (self.view as QtBox?) != null || (self.view as QtLabel?) != null; }
@@ -198,16 +335,27 @@ class QtPeer {
 
 	/// Whether it has a picture or shapes of its own.
 	bool isPicture { get => self.kind == ControlKind.Image || self.kind == ControlKind.Canvas || self.kind == ControlKind.Stage || self.kind == ControlKind.Video; }
+
+	@noThrow void closeExtras() {
+		QColorDialog? dlg = self.colorDialog;
+		self.colorDialog = null;
+		if (dlg != null) {
+			try {
+				dlg.setVisible(false);
+				dlg.end();
+			} catch (IError ignored) {}
+		}
+	}
 }
 
 @realtime bool isQtField(ControlKind kind) {
-	return kind == ControlKind.TextField || kind == ControlKind.SearchField;
+	return kind == ControlKind.TextField || kind == ControlKind.SearchField || kind == ControlKind.NumberField || kind == ControlKind.DateField;
 }
 
 /// Whether Qt has a control for `kind` that a person uses.
 @realtime bool isQtControl(ControlKind kind) {
 	switch (kind) {
-		case ControlKind.Button, ControlKind.Switch, ControlKind.TextField, ControlKind.SearchField, ControlKind.Slider, ControlKind.Picker, ControlKind.SegmentedControl, ControlKind.Disclosure:
+		case ControlKind.Button, ControlKind.Switch, ControlKind.TextField, ControlKind.SearchField, ControlKind.NumberField, ControlKind.DateField, ControlKind.ColorField, ControlKind.Slider, ControlKind.RangeSlider, ControlKind.Picker, ControlKind.SegmentedControl, ControlKind.Disclosure:
 			return true;
 		default:
 			return false;
@@ -218,6 +366,16 @@ QtPeer controlPeer(Handle<View> node, ControlKind kind, QWidget made) {
 	return QtPeer(node, kind, made, made);
 }
 
+QLabel makeHairline(Qt qt, QWidget parent, bool visible) {
+	QLabel line = makeQLabel(qt, parent);
+	line.setFrameShape(QFrameShape.HLine);
+	line.setFrameShadow(QFrameShadow.Plain);
+	line.setLineWidth(1);
+	line.setAttribute(QtWidgetAttribute.WA_TransparentForMouseEvents, true);
+	line.setVisible(visible);
+	return line;
+}
+
 /// Makes the widget for a node.
 QtPeer peerFor(Qt qt, Handle<View> node, ControlKind kind) {
 	switch (kind) {
@@ -226,14 +384,27 @@ QtPeer peerFor(Qt qt, Handle<View> node, ControlKind kind) {
 			label.setTextFormat(QtTextFormat.PlainText);
 			label.setAlignment(i32(QtAlignmentFlag.AlignLeft) | i32(QtAlignmentFlag.AlignTop));
 			return controlPeer(node, kind, label);
-		case ControlKind.Button:
+		case ControlKind.Button, ControlKind.ColorField:
 			return controlPeer(node, kind, makeQPushButton(qt));
 		case ControlKind.Switch:
 			return controlPeer(node, kind, makeQCheckBox(qt));
-		case ControlKind.TextField, ControlKind.SearchField, ControlKind.NumberField, ControlKind.DateField, ControlKind.ColorField:
+		case ControlKind.TextField, ControlKind.SearchField:
 			return controlPeer(node, kind, makeQLineEdit(qt));
-		case ControlKind.Slider, ControlKind.RangeSlider:
+		case ControlKind.NumberField:
+			QDoubleSpinBox spin = makeQDoubleSpinBox(qt);
+			spin.setRange(-1.0e12, 1.0e12);
+			spin.setSingleStep(1.0);
+			spin.setDecimals(0);
+			return controlPeer(node, kind, spin);
+		case ControlKind.DateField:
+			QDateEdit edit = makeQDateEdit(qt);
+			edit.setCalendarPopup(true);
+			return controlPeer(node, kind, edit);
+		case ControlKind.Slider:
 			return controlPeer(node, kind, makeQSlider(qt, QtOrientation.Horizontal));
+		case ControlKind.RangeSlider:
+			QtRangePeer range = QtRangePeer(qt);
+			return QtPeer(node, kind, range.box, range.box, null, null, range);
 		case ControlKind.Picker:
 			QComboBox picker = makeQComboBox(qt);
 			// Qt would keep the width of the options that it had when it was shown first.
@@ -250,6 +421,17 @@ QtPeer peerFor(Qt qt, Handle<View> node, ControlKind kind) {
 			return controlPeer(node, kind, bar);
 		case ControlKind.Viewport:
 			return viewportPeer(qt, node);
+		case ControlKind.Toolbar:
+			QtBox box = QtBox(qt);
+			QToolBar bar = makeQToolBar(qt, box);
+			bar.setMovable(false);
+			bar.setFloatable(false);
+			bar.setAttribute(QtWidgetAttribute.WA_TransparentForMouseEvents, true);
+			bar.setVisible(true);
+			return QtPeer(node, kind, box, box, box, null, null, bar, makeHairline(qt, box, true));
+		case ControlKind.Row:
+			QtBox box = QtBox(qt);
+			return QtPeer(node, kind, box, box, box, null, null, null, makeHairline(qt, box, false));
 		default:
 			QtBox box = QtBox(qt);
 			return QtPeer(node, kind, box, box, box);
@@ -272,4 +454,223 @@ QtPeer viewportPeer(Qt qt, Handle<View> node) {
 		throw StateError("a scroll view of Qt has no scroll bars");
 	}
 	return QtPeer(node, ControlKind.Viewport, area, view, document, QtScroll(area, document, across, down));
+}
+
+/// Puts the views in `above` over each other in their order. Those that came first are below, unless the app says otherwise.
+void orderQtChildren(HandleMap<View, QtPeer> peers, QtPeer above) {
+	bool isPlain = true;
+	for child in above.children {
+		isPlain = isPlain && (peers[child].order || 0) == 0 && peers[child].isLayer != true;
+	}
+	if (isPlain) {
+		return;
+	}
+	Vector<QtPeer> inOrder = [];
+	for child in above.children {
+		QtPeer? peer = peers[child];
+		if (peer != null) {
+			i64 place = inOrder.length;
+			while (place > 0 && (inOrder[place - 1].order > peer.order || inOrder[place - 1].isLayer && !peer.isLayer)) {
+				place -= 1;
+			}
+			inOrder.insert(place, peer);
+		}
+	}
+	for peer in inOrder {
+		peer.view.raise();
+	}
+}
+
+/// Dispatches clipboard/selection edits on a focused Qt line edit.
+bool qtEditText(QtPeer? peer, TextEdit edit) {
+	QLineEdit? field = peer.core as QLineEdit?;
+	if (field == null) {
+		return false;
+	}
+	switch (edit) {
+		case TextEdit.Cut:
+			field.cut();
+		case TextEdit.Copy:
+			field.copy();
+		case TextEdit.Paste:
+			field.paste();
+		case TextEdit.SelectAll:
+			field.selectAll();
+	}
+	return true;
+}
+
+/// Whether the focused Qt line edit has an undo or redo step available.
+bool qtHasTypedStep(QtPeer? peer, bool isRedo) {
+	QLineEdit? field = peer.core as QLineEdit?;
+	return field != null && (isRedo ? field.isRedoAvailable() : field.isUndoAvailable());
+}
+
+/// Runs undo or redo on the focused Qt line edit.
+bool qtTakeTypedStep(QtPeer? peer, bool isRedo) {
+	QLineEdit? field = peer.core as QLineEdit?;
+	if (field == null || !(isRedo ? field.isRedoAvailable() : field.isUndoAvailable())) {
+		return false;
+	}
+	if (isRedo) {
+		field.redo();
+	} else {
+		field.undo();
+	}
+	return true;
+}
+
+/// Shows a content of the size `content` from `at` on in a Qt scroll view.
+void qtShowScrollContent(QtPeer peer, QtScroll scroll, Size content, Point at, @ui Function<void(QtPeer)> placeKids) {
+	Size shown = scroll.shownIn(Size(peer.rect.width, peer.rect.height));
+	bool isWider = scroll.across.resize(content.width, shown.width);
+	bool isLonger = scroll.down.resize(content.height, shown.height);
+	bool wasMoving = scroll.isMoving;
+	scroll.isMoving = true;
+	try {
+		if (isWider || isLonger) {
+			scroll.document.resize(QSize(i32(Math.ceil(scroll.across.length)), i32(Math.ceil(scroll.down.length))));
+		} else if (Math.round(at.x) == Math.round(scroll.across.shown) && Math.round(at.y) == Math.round(scroll.down.shown)) {
+			return;
+		}
+		f64 startX = scroll.across.start;
+		f64 startY = scroll.down.start;
+		scroll.barAcross.setValue(i32(Math.round(scroll.across.show(at.x))));
+		scroll.barDown.setValue(i32(Math.round(scroll.down.show(at.y))));
+		if (startX != scroll.across.start || startY != scroll.down.start) {
+			placeKids(peer);
+		}
+	} finally {
+		scroll.isMoving = wasMoving;
+	}
+}
+
+/// Tells `session` where a person has scrolled a Qt scroll view, keeping long-document rebasing synced.
+void qtFollowScroll(Handle<View> node, QtPeer peer, QtScroll scroll, UISession session, @ui Function<void(QtPeer)> placeKids) {
+	ViewTree tree = session.host.tree;
+	if (!tree.isValid(node)) {
+		return;
+	}
+	f64 fromX = scroll.across.shown;
+	f64 fromY = scroll.down.shown;
+	f64 startX = scroll.across.start;
+	f64 startY = scroll.down.start;
+	f64 toX = scroll.across.follow(f64(scroll.barAcross.value()));
+	f64 toY = scroll.down.follow(f64(scroll.barDown.value()));
+	if (startX != scroll.across.start || startY != scroll.down.start) {
+		scroll.isMoving = true;
+		try {
+			scroll.barAcross.setValue(i32(Math.round(scroll.across.document)));
+			scroll.barDown.setValue(i32(Math.round(scroll.down.document)));
+			placeKids(peer);
+		} finally {
+			scroll.isMoving = false;
+		}
+	}
+	if (toX != fromX || toY != fromY) {
+		f64 zoom = tree.viewportZoomOf(node);
+		tree.setViewportCamera(node, toX / zoom, toY / zoom, zoom);
+		session.host.dispatchScroll(node, toX - fromX, toY - fromY);
+	}
+}
+
+/// Opens a native `QColorDialog` for a `ColorField` peer and delivers the chosen color to `onPicked`.
+void qtOpenColorDialog(Qt qt, QWidget parent, QtPeer peer, Color initialColor, @ui Function<void(Color)> onPicked) {
+	peer.closeExtras();
+	QColorDialog dlg = makeQColorDialog(qt, parent);
+	dlg.setOption(QColorDialogColorDialogOption.ShowAlphaChannel, true);
+	QColor initial = makeQColor(qt, argbOf(initialColor));
+	initial.setRgba(argbOf(initialColor));
+	dlg.setCurrentColor(initial);
+	dlg.onColorSelected((QColor chosen) => {
+		onPicked(Color(u8(Math.clamp(chosen.red(), 0, 255)), u8(Math.clamp(chosen.green(), 0, 255)), u8(Math.clamp(chosen.blue(), 0, 255)), u8(Math.clamp(chosen.alpha(), 0, 255))));
+	});
+	peer.colorDialog = dlg;
+	dlg.open();
+}
+
+/// Wires Qt widget signals on `peer` (`Scroll`, `Button`, `ColorField`, `Disclosure`, `Switch`, `Picker`, `TextField`, `NumberField`, `DateField`, `Slider`, `RangeSlider`).
+void qtWatchPeer(Handle<View> node, QtPeer peer, Map<u64, Handle<View>> nodes, QObject filter, @ui Function<void()> onScroll, @ui Function<void()> onClick, @ui Function<void()> onColorOpen, @ui Function<void()> onArrow, @ui Function<void(QCheckBox)> onToggle, @ui Function<void(i64)> onChoice, @ui Function<void(string)> onText, @ui Function<void(f64)> onNumber, @ui Function<void(QDate)> onDate, @ui Function<void(QSlider, i32)> onSlider, @ui Function<void()> onSliderCommit, @ui Function<string()> onWords, @ui Function<void(QtRangePeer, bool, bool)> onRange) {
+	QtScroll? scroll = peer.scroll;
+	if (scroll != null) {
+		scroll.barAcross.onValueChanged((i32 _value) => onScroll());
+		scroll.barDown.onValueChanged((i32 _value) => onScroll());
+	}
+	if (!isQtControl(peer.kind)) {
+		return;
+	}
+	nodes[peer.core.address] = node;
+	peer.core.installEventFilter(filter);
+	QPushButton? button = peer.core as QPushButton?;
+	if (button != null) {
+		bool isColor = peer.kind == ControlKind.ColorField;
+		button.onClicked((bool _isOn) => {
+			if (isColor) {
+				onColorOpen();
+			} else {
+				onClick();
+			}
+		});
+	}
+	(peer.core as QToolButton?)?.onClicked((bool _isOn) => onArrow());
+	QCheckBox? box = peer.core as QCheckBox?;
+	if (box != null) {
+		box.onToggled((bool _isOn) => {
+			QCheckBox? changed = @weak(box);
+			if (changed != null) {
+				onToggle(changed);
+			}
+		});
+	}
+	(peer.core as QComboBox?)?.onActivated((i32 index) => onChoice(i64(index)));
+	(peer.core as QLineEdit?)?.onTextChanged((string text) => onText(text));
+	(peer.core as QDoubleSpinBox?)?.onValueChanged((f64 val) => onNumber(val));
+	(peer.core as QDateEdit?)?.onDateChanged((QDate date) => onDate(date));
+	QSlider? slider = peer.core as QSlider?;
+	if (slider != null) {
+		slider.setRange(0, QT_SLIDER_PARTS);
+		slider.setSingleStep(QT_SLIDER_PARTS / 100);
+		slider.setPageStep(QT_SLIDER_PARTS / 10);
+		try {
+			peer.spoken = QtSpokenValue.of(slider, onWords);
+		} catch (PlatformError ignored) {}
+		slider.onValueChanged((i32 part) => {
+			QSlider? moved = @weak(slider);
+			if (moved != null) {
+				onSlider(moved, part);
+			}
+		});
+		slider.onSliderReleased(onSliderCommit);
+	}
+	QtRangePeer? range = peer.range;
+	if (range != null) {
+		nodes[range.low.address] = node;
+		nodes[range.high.address] = node;
+		range.low.installEventFilter(filter);
+		range.high.installEventFilter(filter);
+		range.low.onValueChanged((i32 _part) => {
+			QtRangePeer? r = @weak(range);
+			if (r != null) {
+				onRange(r, true, !r.low.isSliderDown());
+			}
+		});
+		range.low.onSliderReleased(() => {
+			QtRangePeer? r = @weak(range);
+			if (r != null) {
+				onRange(r, true, true);
+			}
+		});
+		range.high.onValueChanged((i32 _part) => {
+			QtRangePeer? r = @weak(range);
+			if (r != null) {
+				onRange(r, false, !r.high.isSliderDown());
+			}
+		});
+		range.high.onSliderReleased(() => {
+			QtRangePeer? r = @weak(range);
+			if (r != null) {
+				onRange(r, false, true);
+			}
+		});
+	}
 }

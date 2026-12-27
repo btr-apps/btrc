@@ -13,7 +13,7 @@ module = "Library.UI.Qt.Raw"
 os = ["linux"]
 declarations = ["declarations.toml"]
 thread = "ui"
-symbols = ["QApplication_exec", "QApplication_activePopupWidget", "QApplication_activeWindow", "new_makeQApplication", "QGuiApplication_clipboard", "QGuiApplication_font", "endOfQFont", "QGuiApplication_palette", "endOfQPalette", "QGuiApplication_setQuitOnLastWindowClosed", "QGuiApplication_styleHints", "QCoreApplication_quit", "QCoreApplication_installTranslator", "QCoreApplication_translate", "QObject_installEventFilter", "QObject_eventFilter", "QObject_eventFilter_own", "new_makeQObject", "QWidget_paintEvent", "QWidget_paintEvent_own", "QWidget_putInto", "QWidget_show", "QWidget_setVisible", "QWidget_isVisibleTo", "QWidget_setEnabled", "QWidget_resize", "QWidget_setGeometry", "QWidget_frameGeometry", "QWidget_sizeHint", "QWidget_heightForWidth", "QWidget_update", "QWidget_raise", "QWidget_lower", "QWidget_activateWindow", "QWidget_setWindowTitle", "QWidget_setAttribute", "QWidget_setFocusPolicy", "QWidget_setFocus", "QWidget_hasFocus", "QWidget_winId", "QWidget_windowHandle", "QWidget_screen", "QWidget_grab", "endOfQPixmap", "QWidget_mapToGlobal", "QWidget_childAt", "QWidget_setAutoFillBackground", "QWidget_setFont", "QWidget_setPalette", "QWidget_setAccessibleName", "QWidget_setGraphicsEffect", "QWidget_style", "QWidget_addAction", "QWidget_setInputMethodHints", "new_makeQWidget", "QTranslator_load", "new_makeQTranslator", "QLocale_system", "endOfQLocale", "QLibraryInfo_path", "QClipboard_text", "QClipboard_setText", "QClipboard_clear", "QFont_setFamily", "QFont_setPointSizeF", "QFont_pointSizeF", "QFont_setPixelSize", "QFont_pixelSize", "QFont_setWeight", "QPalette_brush", "copyOfQBrush", "endOfQBrush", "QPalette_setBrush", "new_makeQPalette", "QStyleHints_mouseDoubleClickInterval", "QStyleHints_singleClickActivation", "QStyleHints_colorScheme", "QStyleHints_setColorScheme", "QStyleHints_accessibility", "QAccessibilityHints_contrastPreference", "QAccessibilityHints_motionPreference", "QStyle_styleHint", "QStyle_pixelMetric", "QEvent_setAccepted", "QSize", "QRect", "QWindow_geometry", "QWindow_devicePixelRatio", "QWindow_requestUpdate", "QScreen_refreshRate", "QPixmap_toImage", "endOfQImage", "QPixmap_fromImage", "QPoint", "QGraphicsEffect_setEnabled", "QAction_setEnabled", "QAction_setCheckable", "QAction_setChecked", "QPointerEvent_point", "copyOfQEventPoint", "endOfQEventPoint", "QEventPoint_position", "QPointF", "QLabel_setText", "QLabel_setTextFormat", "QLabel_setAlignment", "QLabel_setWordWrap", "new_makeQLabel", "QFrame_setFrameShape", "QAbstractButton_setText", "QAbstractButton_setIcon", "QAbstractButton_setCheckable", "QAbstractButton_setChecked", "QAbstractButton_isChecked", "QAbstractButton_setAutoExclusive", "QIcon_isNull", "QIcon_fromTheme", "endOfQIcon", "QIcon_paint", "new_makeQIcon", "new_makeQIconWithPixmap", "QPushButton_setMenu", "new_makeQPushButton", "QMenu_popup", "QMenu_addSeparator", "QMenu_addMenu", "QMenu_clear", "new_makeQMenu", "new_makeQCheckBox", "QToolButton_setAutoRaise", "QToolButton_setArrowType", "new_makeQToolButton", "QLineEdit_text", "QLineEdit_setText", "QLineEdit_setPlaceholderText", "QLineEdit_selectAll", "QLineEdit_setAlignment", "QLineEdit_setEchoMode", "QLineEdit_insert", "QLineEdit_cut", "QLineEdit_copy", "QLineEdit_paste", "QLineEdit_undo", "QLineEdit_redo", "QLineEdit_isUndoAvailable", "QLineEdit_isRedoAvailable", "new_makeQLineEdit", "QPlainTextEdit_insertPlainText", "QPlainTextEdit_setPlainText", "QPlainTextEdit_setPlaceholderText", "QPlainTextEdit_cut", "QPlainTextEdit_copy", "QPlainTextEdit_paste", "QPlainTextEdit_undo", "QPlainTextEdit_redo", "QPlainTextEdit_selectAll", "QPlainTextEdit_setTabChangesFocus", "QPlainTextEdit_document", "new_makeQPlainTextEdit", "QAbstractScrollArea_viewport", "QAbstractScrollArea_horizontalScrollBar", "QAbstractScrollArea_verticalScrollBar", "QAbstractScrollArea_setHorizontalScrollBarPolicy", "QAbstractScrollArea_setVerticalScrollBarPolicy", "QTextDocument_toPlainText", "QTextDocument_isUndoAvailable", "QTextDocument_isRedoAvailable", "QTextDocument_setDocumentMargin", "QAbstractSlider_setRange", "QAbstractSlider_setValue", "QAbstractSlider_value", "QAbstractSlider_setSingleStep", "QAbstractSlider_setPageStep", "QAbstractSlider_isSliderDown", "new_makeQSlider", "new_makeQDial", "QComboBox_clear", "QComboBox_insertItem", "QComboBox_setCurrentIndex", "QComboBox_count", "QComboBox_setSizeAdjustPolicy", "new_makeQComboBox", "new_makeQVariant", "endOfQVariant", "QProgressBar_setTextVisible", "QProgressBar_setRange", "QProgressBar_setValue", "new_makeQProgressBar", "QScrollArea_setWidget", "new_makeQScrollArea", "QGraphicsOpacityEffect_setOpacity", "new_makeQGraphicsOpacityEffect", "QMenuBar_addMenu", "new_makeQMenuBar", "QFileDialog_setAcceptMode", "QFileDialog_setFileMode", "QFileDialog_setNameFilter", "QFileDialog_setDefaultSuffix", "QFileDialog_selectFile", "new_makeQFileDialog", "QDialog_open", "QMessageBox_setText", "QMessageBox_setInformativeText", "QMessageBox_addButton", "QMessageBox_setDefaultButton", "QMessageBox_setEscapeButton", "new_makeQMessageBox", "QPainter_save", "QPainter_restore", "QPainter_translate", "QPainter_rotate", "QPainter_setRenderHint", "QPainter_setClipRect", "QPainter_setFont", "QPainter_setPen", "QPainter_setPenStyle", "QPainter_setBrush", "QPainter_setBrushStyle", "QPainter_fillRect", "QPainter_drawRoundedRect", "QPainter_drawImage", "QPainter_drawText", "new_makeQPainter", "endOfQPainter", "QRectF", "new_makeQPen", "endOfQPen", "new_makeQBrush", "QImage_bits", "QImage_width", "QImage_height", "QImage_bytesPerLine", "QImage_fill", "QImage_pixel", "QImage_convertTo", "new_makeQImage", "QColor_setRgba", "new_makeQColor", "QFontDatabase_hasFamily", "QFontDatabase_addApplicationFont", "QFontMetrics_height", "QFontMetrics_leading", "QFontMetrics_fontDpi", "QFontMetrics_horizontalAdvance", "QFontMetrics_boundingRect", "QFontMetrics_elidedText", "new_makeQFontMetrics", "endOfQFontMetrics", "QFontMetricsF_horizontalAdvance", "new_makeQFontMetricsF", "endOfQFontMetricsF"]
+symbols = ["QApplication_exec", "QApplication_activePopupWidget", "QApplication_activeWindow", "new_makeQApplication", "QGuiApplication_clipboard", "QGuiApplication_font", "endOfQFont", "QGuiApplication_palette", "endOfQPalette", "QGuiApplication_setQuitOnLastWindowClosed", "QGuiApplication_layoutDirection", "QGuiApplication_styleHints", "QCoreApplication_quit", "QCoreApplication_installTranslator", "QCoreApplication_translate", "QObject_installEventFilter", "QObject_eventFilter", "QObject_eventFilter_own", "new_makeQObject", "QWidget_paintEvent", "QWidget_paintEvent_own", "QWidget_putInto", "QWidget_show", "QWidget_setVisible", "QWidget_isVisibleTo", "QWidget_setEnabled", "QWidget_resize", "QWidget_setGeometry", "QWidget_frameGeometry", "QWidget_sizeHint", "QWidget_heightForWidth", "QWidget_update", "QWidget_raise", "QWidget_lower", "QWidget_activateWindow", "QWidget_setWindowTitle", "QWidget_setAttribute", "QWidget_setFocusPolicy", "QWidget_setFocus", "QWidget_hasFocus", "QWidget_winId", "QWidget_windowHandle", "QWidget_screen", "QWidget_grab", "endOfQPixmap", "QWidget_mapToGlobal", "QWidget_childAt", "QWidget_setAutoFillBackground", "QWidget_setFont", "QWidget_setPalette", "QWidget_setAccessibleName", "QWidget_setAccessibleDescription", "QWidget_setToolTip", "QWidget_setCursor", "QWidget_unsetCursor", "QWidget_setMinimumSize", "QWidget_showFullScreen", "QWidget_showNormal", "QWidget_showMinimized", "QWidget_isFullScreen", "QWidget_setWindowFlag", "QWidget_setGraphicsEffect", "QWidget_style", "QWidget_addAction", "QWidget_setInputMethodHints", "new_makeQWidget", "QTranslator_load", "new_makeQTranslator", "QLocale_system", "endOfQLocale", "QLibraryInfo_path", "QClipboard_text", "QClipboard_setText", "QClipboard_clear", "QFont_setFamily", "QFont_setPointSizeF", "QFont_pointSizeF", "QFont_setPixelSize", "QFont_pixelSize", "QFont_setWeight", "QPalette_brush", "copyOfQBrush", "endOfQBrush", "QPalette_setBrush", "new_makeQPalette", "QStyleHints_mouseDoubleClickInterval", "QStyleHints_singleClickActivation", "QStyleHints_colorScheme", "QStyleHints_setColorScheme", "QStyleHints_accessibility", "QAccessibilityHints_contrastPreference", "QAccessibilityHints_motionPreference", "QStyle_styleHint", "QStyle_pixelMetric", "QEvent_setAccepted", "QSize", "QRect", "QWindow_geometry", "QWindow_devicePixelRatio", "QWindow_requestUpdate", "QScreen_refreshRate", "QPixmap_toImage", "endOfQImage", "QPixmap_fromImage", "QPoint", "new_makeQCursor", "endOfQCursor", "new_makeQCursorWithPixmap", "QGraphicsEffect_setEnabled", "QAction_setEnabled", "QAction_setCheckable", "QAction_setChecked", "QPointerEvent_point", "copyOfQEventPoint", "endOfQEventPoint", "QEventPoint_position", "QPointF", "QLabel_setText", "QLabel_setTextFormat", "QLabel_setAlignment", "QLabel_setWordWrap", "QLabel_setTextInteractionFlags", "new_makeQLabel", "QFrame_setFrameShape", "QFrame_setFrameShadow", "QFrame_setLineWidth", "QFrame_setMidLineWidth", "QAbstractButton_setText", "QAbstractButton_setIcon", "QAbstractButton_setIconSize", "QAbstractButton_setCheckable", "QAbstractButton_setChecked", "QAbstractButton_isChecked", "QAbstractButton_setAutoExclusive", "QIcon_isNull", "QIcon_fromTheme", "endOfQIcon", "QIcon_paint", "new_makeQIcon", "new_makeQIconWithPixmap", "QPushButton_setMenu", "QPushButton_setFlat", "QPushButton_setDefault", "new_makeQPushButton", "QMenu_popup", "QMenu_addSeparator", "QMenu_addMenu", "QMenu_clear", "new_makeQMenu", "QCheckBox_setTristate", "QCheckBox_setCheckState", "QCheckBox_checkState", "new_makeQCheckBox", "QToolButton_setAutoRaise", "QToolButton_setArrowType", "QToolButton_setToolButtonStyle", "new_makeQToolButton", "QToolBar_setMovable", "QToolBar_setFloatable", "new_makeQToolBar", "QDoubleSpinBox_setRange", "QDoubleSpinBox_setSingleStep", "QDoubleSpinBox_setDecimals", "QDoubleSpinBox_setValue", "QDoubleSpinBox_value", "new_makeQDoubleSpinBox", "QDate", "new_makeQDateEdit", "QDateTimeEdit_setCalendarPopup", "QDateTimeEdit_setDate", "QDateTimeEdit_date", "QColorDialog_setCurrentColor", "QColorDialog_setOption", "new_makeQColorDialog", "QDialog_open", "QColor_setRgba", "QColor_red", "QColor_green", "QColor_blue", "QColor_alpha", "QColor_rgba", "new_makeQColor", "QLineEdit_text", "QLineEdit_setText", "QLineEdit_setPlaceholderText", "QLineEdit_selectAll", "QLineEdit_setAlignment", "QLineEdit_setEchoMode", "QLineEdit_insert", "QLineEdit_cut", "QLineEdit_copy", "QLineEdit_paste", "QLineEdit_undo", "QLineEdit_redo", "QLineEdit_isUndoAvailable", "QLineEdit_isRedoAvailable", "new_makeQLineEdit", "QPlainTextEdit_insertPlainText", "QPlainTextEdit_setPlainText", "QPlainTextEdit_setPlaceholderText", "QPlainTextEdit_cut", "QPlainTextEdit_copy", "QPlainTextEdit_paste", "QPlainTextEdit_undo", "QPlainTextEdit_redo", "QPlainTextEdit_selectAll", "QPlainTextEdit_setTabChangesFocus", "QPlainTextEdit_document", "new_makeQPlainTextEdit", "QAbstractScrollArea_viewport", "QAbstractScrollArea_horizontalScrollBar", "QAbstractScrollArea_verticalScrollBar", "QAbstractScrollArea_setHorizontalScrollBarPolicy", "QAbstractScrollArea_setVerticalScrollBarPolicy", "QTextDocument_toPlainText", "QTextDocument_isUndoAvailable", "QTextDocument_isRedoAvailable", "QTextDocument_setDocumentMargin", "QAbstractSlider_setRange", "QAbstractSlider_setValue", "QAbstractSlider_value", "QAbstractSlider_setSingleStep", "QAbstractSlider_setPageStep", "QAbstractSlider_isSliderDown", "new_makeQSlider", "new_makeQDial", "QComboBox_clear", "QComboBox_insertItem", "QComboBox_setCurrentIndex", "QComboBox_count", "QComboBox_setSizeAdjustPolicy", "new_makeQComboBox", "new_makeQVariant", "endOfQVariant", "QProgressBar_setTextVisible", "QProgressBar_setRange", "QProgressBar_setValue", "new_makeQProgressBar", "QScrollArea_setWidget", "new_makeQScrollArea", "QGraphicsOpacityEffect_setOpacity", "new_makeQGraphicsOpacityEffect", "QMenuBar_addMenu", "new_makeQMenuBar", "QFileDialog_setAcceptMode", "QFileDialog_setFileMode", "QFileDialog_setNameFilter", "QFileDialog_setDefaultSuffix", "QFileDialog_selectFile", "new_makeQFileDialog", "QMessageBox_setText", "QMessageBox_setInformativeText", "QMessageBox_addButton", "QMessageBox_setDefaultButton", "QMessageBox_setEscapeButton", "new_makeQMessageBox", "QPainter_save", "QPainter_restore", "QPainter_translate", "QPainter_rotate", "QPainter_setRenderHint", "QPainter_setClipRect", "QPainter_setFont", "QPainter_setPen", "QPainter_setPenStyle", "QPainter_setBrush", "QPainter_setBrushStyle", "QPainter_fillRect", "QPainter_drawRoundedRect", "QPainter_drawImage", "QPainter_drawText", "new_makeQPainter", "endOfQPainter", "QRectF", "new_makeQPen", "endOfQPen", "new_makeQBrush", "QImage_bits", "QImage_width", "QImage_height", "QImage_bytesPerLine", "QImage_fill", "QImage_pixel", "QImage_convertTo", "new_makeQImage", "QFontDatabase_hasFamily", "QFontDatabase_addApplicationFont", "QFontMetrics_height", "QFontMetrics_leading", "QFontMetrics_fontDpi", "QFontMetrics_horizontalAdvance", "QFontMetrics_boundingRect", "QFontMetrics_elidedText", "new_makeQFontMetrics", "endOfQFontMetrics", "QFontMetricsF_horizontalAdvance", "new_makeQFontMetricsF", "endOfQFontMetricsF"]
 
 [native.bindings.resources]
 QtSlot = { types = ["QtSlot_QObject_eventFilter", "QtSlot_QObject_eventFilter_own", "QtSlot_QWidget_paintEvent", "QtSlot_QWidget_paintEvent_own", "QtSlot_QWidget_setVisible", "QtSlot_QWidget_sizeHint", "QtSlot_QWidget_heightForWidth", "QtSlot_QStyle_styleHint", "QtSlot_QStyle_pixelMetric", "QtSlot_QEvent_setAccepted", "QtSlot_QDialog_open"], ownership = "borrowed", nullable = true }
@@ -29,6 +29,7 @@ endOfQFont = { of = "_ZN5QFontD1Ev" }
 QGuiApplication_palette = { of = "_ZN15QGuiApplication7paletteEv" }
 endOfQPalette = { of = "_ZN8QPaletteD1Ev" }
 QGuiApplication_setQuitOnLastWindowClosed = { of = "_ZN15QGuiApplication25setQuitOnLastWindowClosedEb" }
+QGuiApplication_layoutDirection = { of = "_ZN15QGuiApplication15layoutDirectionEv" }
 QGuiApplication_styleHints = { of = "_ZN15QGuiApplication10styleHintsEv" }
 QCoreApplication_quit = { of = "_ZN16QCoreApplication4quitEv" }
 QCoreApplication_installTranslator = { of = "_ZN16QCoreApplication17installTranslatorEP11QTranslator" }
@@ -69,6 +70,16 @@ QWidget_setAutoFillBackground = { of = "_ZN7QWidget21setAutoFillBackgroundEb" }
 QWidget_setFont = { of = "_ZN7QWidget7setFontERK5QFont" }
 QWidget_setPalette = { of = "_ZN7QWidget10setPaletteERK8QPalette" }
 QWidget_setAccessibleName = { of = "_ZN7QWidget17setAccessibleNameERK7QString" }
+QWidget_setAccessibleDescription = { of = "_ZN7QWidget24setAccessibleDescriptionERK7QString" }
+QWidget_setToolTip = { of = "_ZN7QWidget10setToolTipERK7QString" }
+QWidget_setCursor = { of = "_ZN7QWidget9setCursorERK7QCursor" }
+QWidget_unsetCursor = { of = "_ZN7QWidget11unsetCursorEv" }
+QWidget_setMinimumSize = { of = "_ZN7QWidget14setMinimumSizeEii" }
+QWidget_showFullScreen = { of = "_ZN7QWidget14showFullScreenEv" }
+QWidget_showNormal = { of = "_ZN7QWidget10showNormalEv" }
+QWidget_showMinimized = { of = "_ZN7QWidget13showMinimizedEv" }
+QWidget_isFullScreen = { of = "_ZNK7QWidget12isFullScreenEv" }
+QWidget_setWindowFlag = { of = "_ZN7QWidget13setWindowFlagEN2Qt10WindowTypeEb" }
 QWidget_setGraphicsEffect = { of = "_ZN7QWidget17setGraphicsEffectEP15QGraphicsEffect" }
 QWidget_style = { of = "_ZNK7QWidget5styleEv" }
 QWidget_addAction = { of = "_ZN7QWidget9addActionERK7QString" }
@@ -110,6 +121,9 @@ QScreen_refreshRate = { of = "_ZNK7QScreen11refreshRateEv" }
 QPixmap_toImage = { of = "_ZNK7QPixmap7toImageEv" }
 endOfQImage = { of = "_ZN6QImageD1Ev" }
 QPixmap_fromImage = { of = "_ZN7QPixmap9fromImageERK6QImage6QFlagsIN2Qt19ImageConversionFlagEE" }
+new_makeQCursor = { of = "_ZN7QCursorC2EN2Qt11CursorShapeE" }
+endOfQCursor = { of = "_ZN7QCursorD1Ev" }
+new_makeQCursorWithPixmap = { of = "_ZN7QCursorC2ERK7QPixmapii" }
 QGraphicsEffect_setEnabled = { of = "_ZN15QGraphicsEffect10setEnabledEb" }
 QAction_setEnabled = { of = "_ZN7QAction10setEnabledEb" }
 QAction_setCheckable = { of = "_ZN7QAction12setCheckableEb" }
@@ -122,10 +136,15 @@ QLabel_setText = { of = "_ZN6QLabel7setTextERK7QString" }
 QLabel_setTextFormat = { of = "_ZN6QLabel13setTextFormatEN2Qt10TextFormatE" }
 QLabel_setAlignment = { of = "_ZN6QLabel12setAlignmentE6QFlagsIN2Qt13AlignmentFlagEE" }
 QLabel_setWordWrap = { of = "_ZN6QLabel11setWordWrapEb" }
+QLabel_setTextInteractionFlags = { of = "_ZN6QLabel23setTextInteractionFlagsE6QFlagsIN2Qt19TextInteractionFlagEE" }
 new_makeQLabel = { of = "_ZN6QLabelC2EP7QWidget6QFlagsIN2Qt10WindowTypeEE" }
 QFrame_setFrameShape = { of = "_ZN6QFrame13setFrameShapeENS_5ShapeE" }
+QFrame_setFrameShadow = { of = "_ZN6QFrame14setFrameShadowENS_6ShadowE" }
+QFrame_setLineWidth = { of = "_ZN6QFrame12setLineWidthEi" }
+QFrame_setMidLineWidth = { of = "_ZN6QFrame15setMidLineWidthEi" }
 QAbstractButton_setText = { of = "_ZN15QAbstractButton7setTextERK7QString" }
 QAbstractButton_setIcon = { of = "_ZN15QAbstractButton7setIconERK5QIcon" }
+QAbstractButton_setIconSize = { of = "_ZN15QAbstractButton11setIconSizeERK5QSize" }
 QAbstractButton_setCheckable = { of = "_ZN15QAbstractButton12setCheckableEb" }
 QAbstractButton_setChecked = { of = "_ZN15QAbstractButton10setCheckedEb" }
 QAbstractButton_isChecked = { of = "_ZNK15QAbstractButton9isCheckedEv" }
@@ -137,16 +156,46 @@ QIcon_paint = { of = "_ZNK5QIcon5paintEP8QPainterRK5QRect6QFlagsIN2Qt13Alignment
 new_makeQIcon = { of = "_ZN5QIconC2Ev" }
 new_makeQIconWithPixmap = { of = "_ZN5QIconC2ERK7QPixmap" }
 QPushButton_setMenu = { of = "_ZN11QPushButton7setMenuEP5QMenu" }
+QPushButton_setFlat = { of = "_ZN11QPushButton7setFlatEb" }
+QPushButton_setDefault = { of = "_ZN11QPushButton10setDefaultEb" }
 new_makeQPushButton = { of = "_ZN11QPushButtonC2EP7QWidget" }
 QMenu_popup = { of = "_ZN5QMenu5popupERK6QPointP7QAction" }
 QMenu_addSeparator = { of = "_ZN5QMenu12addSeparatorEv" }
 QMenu_addMenu = { of = "_ZN5QMenu7addMenuERK7QString" }
 QMenu_clear = { of = "_ZN5QMenu5clearEv" }
 new_makeQMenu = { of = "_ZN5QMenuC2EP7QWidget" }
+QCheckBox_setTristate = { of = "_ZN9QCheckBox11setTristateEb" }
+QCheckBox_setCheckState = { of = "_ZN9QCheckBox13setCheckStateEN2Qt10CheckStateE" }
+QCheckBox_checkState = { of = "_ZNK9QCheckBox10checkStateEv" }
 new_makeQCheckBox = { of = "_ZN9QCheckBoxC2EP7QWidget" }
 QToolButton_setAutoRaise = { of = "_ZN11QToolButton12setAutoRaiseEb" }
 QToolButton_setArrowType = { of = "_ZN11QToolButton12setArrowTypeEN2Qt9ArrowTypeE" }
+QToolButton_setToolButtonStyle = { of = "_ZN11QToolButton18setToolButtonStyleEN2Qt15ToolButtonStyleE" }
 new_makeQToolButton = { of = "_ZN11QToolButtonC2EP7QWidget" }
+QToolBar_setMovable = { of = "_ZN8QToolBar10setMovableEb" }
+QToolBar_setFloatable = { of = "_ZN8QToolBar12setFloatableEb" }
+new_makeQToolBar = { of = "_ZN8QToolBarC2EP7QWidget" }
+QDoubleSpinBox_setRange = { of = "_ZN14QDoubleSpinBox8setRangeEdd" }
+QDoubleSpinBox_setSingleStep = { of = "_ZN14QDoubleSpinBox13setSingleStepEd" }
+QDoubleSpinBox_setDecimals = { of = "_ZN14QDoubleSpinBox11setDecimalsEi" }
+QDoubleSpinBox_setValue = { of = "_ZN14QDoubleSpinBox8setValueEd" }
+QDoubleSpinBox_value = { of = "_ZNK14QDoubleSpinBox5valueEv" }
+new_makeQDoubleSpinBox = { of = "_ZN14QDoubleSpinBoxC2EP7QWidget" }
+new_makeQDateEdit = { of = "_ZN9QDateEditC2EP7QWidget" }
+QDateTimeEdit_setCalendarPopup = { of = "_ZN13QDateTimeEdit16setCalendarPopupEb" }
+QDateTimeEdit_setDate = { of = "_ZN13QDateTimeEdit7setDateE5QDate" }
+QDateTimeEdit_date = { of = "_ZNK13QDateTimeEdit4dateEv" }
+QColorDialog_setCurrentColor = { of = "_ZN12QColorDialog15setCurrentColorERK6QColor" }
+QColorDialog_setOption = { of = "_ZN12QColorDialog9setOptionENS_17ColorDialogOptionEb" }
+new_makeQColorDialog = { of = "_ZN12QColorDialogC2EP7QWidget" }
+QDialog_open = { of = "QtSlot_QDialog_open_call", parameters = { self = "as:u64" } }
+QColor_setRgba = { of = "_ZN6QColor7setRgbaEj" }
+QColor_red = { of = "_ZNK6QColor3redEv" }
+QColor_green = { of = "_ZNK6QColor5greenEv" }
+QColor_blue = { of = "_ZNK6QColor4blueEv" }
+QColor_alpha = { of = "_ZNK6QColor5alphaEv" }
+QColor_rgba = { of = "_ZNK6QColor4rgbaEv" }
+new_makeQColor = { of = "_ZN6QColorC2Ej" }
 QLineEdit_text = { of = "_ZNK9QLineEdit4textEv" }
 QLineEdit_setText = { of = "_ZN9QLineEdit7setTextERK7QString" }
 QLineEdit_setPlaceholderText = { of = "_ZN9QLineEdit18setPlaceholderTextERK7QString" }
@@ -215,7 +264,6 @@ QFileDialog_setNameFilter = { of = "_ZN11QFileDialog13setNameFilterERK7QString" 
 QFileDialog_setDefaultSuffix = { of = "_ZN11QFileDialog16setDefaultSuffixERK7QString" }
 QFileDialog_selectFile = { of = "_ZN11QFileDialog10selectFileERK7QString" }
 new_makeQFileDialog = { of = "_ZN11QFileDialogC2EP7QWidgetRK7QStringS4_S4_" }
-QDialog_open = { of = "QtSlot_QDialog_open_call", parameters = { self = "as:u64" } }
 QMessageBox_setText = { of = "_ZN11QMessageBox7setTextERK7QString" }
 QMessageBox_setInformativeText = { of = "_ZN11QMessageBox18setInformativeTextERK7QString" }
 QMessageBox_addButton = { of = "_ZN11QMessageBox9addButtonERK7QStringNS_10ButtonRoleE" }
@@ -250,8 +298,6 @@ QImage_fill = { of = "_ZN6QImage4fillEj" }
 QImage_pixel = { of = "_ZNK6QImage5pixelEii" }
 QImage_convertTo = { of = "_ZN6QImage9convertToENS_6FormatE6QFlagsIN2Qt19ImageConversionFlagEE" }
 new_makeQImage = { of = "_ZN6QImageC2EiiNS_6FormatE" }
-QColor_setRgba = { of = "_ZN6QColor7setRgbaEj" }
-new_makeQColor = { of = "_ZN6QColorC2Ej" }
 QFontDatabase_hasFamily = { of = "_ZN13QFontDatabase9hasFamilyERK7QString" }
 QFontDatabase_addApplicationFont = { of = "_ZN13QFontDatabase18addApplicationFontERK7QString" }
 QFontMetrics_height = { of = "_ZNK12QFontMetrics6heightEv" }
@@ -279,7 +325,3 @@ contextless = true
 sig-type = "QtCode"
 closed-value = "0"
 calls = [{ symbol = "_ZN7QString11fromRawDataEPK5QCharx", fn = "address", name = "addressOfQWidgetPaintEventCall" }]
-
-[[platform.modules]]
-os = ["linux"]
-modules = ["Classes.btrc"]

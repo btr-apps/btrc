@@ -1,18 +1,18 @@
 //! GtkPeers: what `GtkBackend` keeps for each node.
 
 import Library.Core.Collections.{Handle, HandleMap};
-import Library.Geometry.Rect;
+import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
 import Library.UI.Backends.{GtkControls, GtkDrawing, GtkIcons, GtkLibrary, GtkLooks, GtkPlacing, GtkSheet, GtkSignals, GtkText};
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.Items.ShownItem;
-import Library.UI.Layout.ViewLook;
+import Library.UI.Layout.{EdgeRoom, ViewLook};
 import Library.UI.MaterialCatalog;
 import Library.UI.Gtk.RawGtk;
-import Library.UI.Services.Menu;
+import Library.UI.Services.{Links, Menu};
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{ControlHost, TextParts, ValueText, ViewTree};
+import Library.UI.Tree.{ControlHost, FormParts, Hints, NodeExtras, TextParts, ValueText, ViewTree};
 import Library.UI.View.View;
 import Library.UI.Virtual.{ScrollAxis, ViewportMode};
 
@@ -86,59 +86,6 @@ void setPlace(GtkObject place, ScrollAxis axis) {
 	}
 }
 
-/// A sidebar beside the rest of its parent, as `AdwOverlaySplitView` shows it.
-class SidebarPeer {
-	const GtkObject widget;
-	/// Where the split is in the parent's own box, and the boxes on both sides of its edge.
-	const PlacedChild place;
-	const PlacedBox side;
-	const PlacedBox rest;
-	const Handle<View> sidebar;
-	private f64 width = 0.0;
-	private bool isShown = true;
-
-	SidebarPeer(Handle<View> sidebar, PlacedBox parent, PlacingCalls calls) {
-		self.sidebar = sidebar;
-		PlacedBox side = PlacedBox(calls);
-		PlacedBox rest = PlacedBox(calls);
-		GtkObject split = need(adw_overlay_split_view_new(), "adw_overlay_split_view_new");
-		adw_overlay_split_view_set_sidebar_width_unit(split, code(ADW_LENGTH_UNIT_PX()));
-		adw_overlay_split_view_set_sidebar(split, side.widget);
-		adw_overlay_split_view_set_content(split, rest.widget);
-		self.side = side;
-		self.rest = rest;
-		self.widget = split;
-		self.place = parent.add(split);
-	}
-
-	/// How much of the parent it takes now.
-	f64 shownWidth { get => self.isShown ? self.width : 0.0; }
-
-	/// Slides the sidebar in or out.
-	void show(bool isShown) {
-		self.isShown = isShown;
-		adw_overlay_split_view_set_show_sidebar(self.widget, isShown ? 1 : 0);
-	}
-
-	/// Makes the sidebar `width` wide, as the layout has it. False if it is already.
-	bool setWidth(f64 width) {
-		if (width == self.width) {
-			return false;
-		}
-		self.width = width;
-		// GTK wants the least never above the most.
-		adw_overlay_split_view_set_min_sidebar_width(self.widget, 0.0);
-		adw_overlay_split_view_set_max_sidebar_width(self.widget, width);
-		adw_overlay_split_view_set_min_sidebar_width(self.widget, width);
-		return true;
-	}
-
-	@noThrow void end() {
-		self.side.end();
-		self.rest.end();
-	}
-}
-
 /// What of `font` the theme doesn't say, in points of the screen, or null.
 TextFont? ownFontOf(TextFont font, f64 textScale) {
 	string? family = font.family != null ? familiesOf(font.family) : null;
@@ -151,13 +98,17 @@ TextFont? ownFontOf(TextFont font, f64 textScale) {
 /// What the backend keeps for a node as long as it exists.
 class NodePeer {
 	const ControlKind kind;
-	const GtkObject widget;
+	GtkObject widget;
 	/// The box of a node that has children, and where they are in a scroll view.
 	const PlacedBox? box;
 	const ScrollPeer? scroll;
 	/// What a canvas or an image shows.
 	const GtkDrawing? drawing;
 	const SegmentPeer? segments;
+	const DatePeer? date;
+	const RangePeer? range;
+	/// Whether a `ControlKind.Switch` peer is currently rendered as a `GtkCheckButton` (`ToggleStyle.Check`).
+	bool isCheckButton = false;
 	/// The widget of an icon in an image, once there is one.
 	PlacedChild? icon = null;
 	/// The sidebar among its children, once there is one.
@@ -179,13 +130,16 @@ class NodePeer {
 	/// The style sheet of a node with colors of its own, once it has had any.
 	private OwnLook? ownLook = null;
 	private string material = "";
+	private string materialExtra = "";
 	/// The classes that say what its text is for, and in which color of the theme.
 	private string font = "";
 	private string ink = "";
+	private bool isDim = false;
 	/// The font of the app's own that a control has.
 	private TextFont? ownFont = null;
 	private string role = "";
 	private string action = "";
+	private string noticeStyle = "";
 	private string mark = "";
 	/// What GTK calls when a person uses the control.
 	private const Vector<KeptHandler> handlers = [];
@@ -196,7 +150,7 @@ class NodePeer {
 	/// Whether that item is in the selection.
 	bool isChosen { get; private set; } = false;
 
-	private NodePeer(ControlKind kind, GtkObject widget, PlacedBox? box, ScrollPeer? scroll, GtkDrawing? drawing, SegmentPeer? segments) {
+	private NodePeer(ControlKind kind, GtkObject widget, PlacedBox? box, ScrollPeer? scroll, GtkDrawing? drawing, SegmentPeer? segments, DatePeer? date = null, RangePeer? range = null) {
 		self.kind = kind;
 		self.widget = widget;
 		// GTK takes a role only as long as nobody has asked for it.
@@ -208,12 +162,18 @@ class NodePeer {
 		self.scroll = scroll;
 		self.drawing = drawing;
 		self.segments = segments;
+		self.date = date;
+		self.range = range;
 	}
 
 	/// Finds out whether it has to leave a parent that would cut it off. True if that is new.
 	bool lift(ViewTree tree, Handle<View> node) {
-		if (self.isLifted || self.kind != ControlKind.Popover && self.kind != ControlKind.Dialog && !tree.coversWindow(node)) {
+		if (self.isLifted || self.kind != ControlKind.Popover && self.kind != ControlKind.Dialog && self.kind != ControlKind.Notice && !tree.coversWindow(node)) {
 			return false;
+		}
+		if (self.kind == ControlKind.Notice || self.kind == ControlKind.Popover && anchorOf(tree, node) != null) {
+			self.isLifted = true;
+			return true;
 		}
 		Handle<View> around = tree.parentOf(node);
 		while (!around.isNone && tree.kindOf(around) != ControlKind.Viewport && !tree.coversWindow(around)) {
@@ -342,12 +302,22 @@ class NodePeer {
 			SegmentPeer segments = SegmentPeer();
 			return NodePeer(kind, segments.widget, null, null, null, segments);
 		}
+		if (kind == ControlKind.DateField) {
+			DatePeer date = DatePeer();
+			return NodePeer(kind, date.widget, null, null, null, null, date = date);
+		}
+		if (kind == ControlKind.RangeSlider) {
+			RangePeer range = RangePeer();
+			return NodePeer(kind, range.widget, null, null, null, null, range = range);
+		}
 		if (controlIsContainer(kind) || kind == ControlKind.WebView) {
 			PlacedBox box = kind == ControlKind.Window && root != null ? root : PlacedBox(calls);
 			if (kind == ControlKind.Section) {
 				// What libadwaita makes its boxed lists from. The class `boxed-list` itself is only for a `GtkListBox`, which would place
 				// its rows itself.
 				gtk_widget_add_css_class(box.widget, "card");
+			} else if (kind == ControlKind.Toolbar) {
+				gtk_widget_add_css_class(box.widget, "toolbar");
 			}
 			return NodePeer(kind, box.widget, box, null, null, null);
 		}
@@ -405,8 +375,10 @@ class NodePeer {
 	/// Whether it looks like a sidebar of the system.
 	bool isSidebar { get => self.kind == ControlKind.Surface && self.material == materialClass(ControlKind.Surface, MaterialKind.Sidebar); }
 
-	void setMaterial(string name) {
+	void setMaterial(string name, MaterialKind mat = MaterialKind.None) {
 		self.material = swapClass(self.widget, self.material, name);
+		string extra = name.isEmpty ? "" : mat == MaterialKind.Sidebar ? "navigation-sidebar" : mat == MaterialKind.HUD || mat == MaterialKind.Overlay ? "osd" : "";
+		self.materialExtra = swapClass(self.widget, self.materialExtra, extra);
 	}
 
 	/// Shows a text in the font of the class `name`, or in one of the app's `own`.
@@ -437,19 +409,21 @@ class NodePeer {
 	}
 
 	/// The row of a form is the edge of its controls, as in `AdwComboRow` and `AdwButtonRow`: of a picker, of a field beside its label, and
-	/// of a button that has the row for itself. A slider's line reaches from edge to edge there.
+	/// of a button that has the row for itself. A slider's line reaches from edge to edge there. Buttons inside a `Toolbar` stay `.flat`.
 	void syncRow(ViewTree tree, Handle<View> node, u64 dirtyMask) {
 		bool isPicker = self.kind == ControlKind.Picker;
 		bool isButton = self.kind == ControlKind.Button;
 		bool isSlider = self.kind == ControlKind.Slider;
 		// Each new node says whether it's enabled. A picker gets its parts with its options.
-		u64 told = isPicker ? PROP_BIT_OPTIONS : isButton ? PROP_BIT_TITLE : PROP_BIT_ENABLED;
+		u64 told = isPicker ? PROP_BIT_OPTIONS : isButton ? PROP_BIT_TITLE | PROP_BIT_BACKGROUND | PROP_BIT_DESTRUCTIVE : PROP_BIT_ENABLED;
 		if ((dirtyMask & told) == 0 || !isPicker && !isButton && !isSlider && self.kind != ControlKind.TextField) {
 			return;
 		}
-		Handle<View> row = tree.parentOf(node);
-		bool isInRow = !row.isNone && tree.kindOf(row) == ControlKind.Row;
-		bool isFlat = isInRow && (isPicker || tree.titleOf(row).isEmpty == isButton);
+		Handle<View> parent = tree.parentOf(node);
+		bool isInRow = !parent.isNone && tree.kindOf(parent) == ControlKind.Row;
+		Handle<View> grand = !parent.isNone && tree.kindOf(parent) == ControlKind.Grid ? tree.parentOf(parent) : Handle();
+		bool isInToolbar = isButton && (!parent.isNone && tree.kindOf(parent) == ControlKind.Toolbar || !grand.isNone && tree.kindOf(grand) == ControlKind.Toolbar) && self.action.isEmpty && tree.backgroundOf(node) == null;
+		bool isFlat = isInToolbar || isInRow && (isPicker || tree.titleOf(parent).isEmpty == isButton);
 		self.setRole(isSlider ? (isInRow ? "btrc-at-edges" : "") : isFlat ? "flat" : "");
 		if (isFlat && isPicker) {
 			putChoiceAtEnd(self.widget);
@@ -461,9 +435,142 @@ class NodePeer {
 		self.mark = swapClass(self.widget, self.mark, isMarked && (self.kind == ControlKind.Viewport || self.kind == ControlKind.Canvas) ? "btrc-focus" : "");
 	}
 
-	/// Whether it shows that it destroys something, as the theme does.
-	void setDestructive(bool isDestructive) {
-		self.action = swapClass(self.widget, self.action, isDestructive ? "destructive-action" : "");
+	/// Sets the libadwaita action class (`"suggested-action"`, `"destructive-action"`, or `""`).
+	void setActionStyle(string style) {
+		self.action = swapClass(self.widget, self.action, style);
+	}
+
+	/// Synchronizes tooltips, cursors, validation errors, landmarks, links, notices, teaching tips, and composite Date/Range peers.
+	void syncExtras(ViewTree tree, Handle<View> node, ControlHost? host, u64 dirtyMask) {
+		self.date?.sync(tree, node, dirtyMask);
+		self.range?.sync(tree, node, dirtyMask);
+		if ((dirtyMask & (PROP_BIT_HINT | PROP_BIT_ARIA_LABEL | PROP_BIT_TITLE | PROP_BIT_ICON)) != 0 && self.kind != ControlKind.Window) {
+			string explicit = hintOf(tree, node);
+			string tip = !explicit.isEmpty ? explicit : host != null ? effectiveHintOf(host, node) : (self.kind == ControlKind.Button && tree.iconOf(node) != IconKind.None && tree.titleOf(node).isEmpty ? tree.ariaLabelOf(node) : "");
+			gtk_widget_set_tooltip_text(self.widget, tip.isEmpty ? null : tip);
+		}
+		if ((dirtyMask & PROP_BIT_CURSOR) != 0) {
+			applyGtkCursor(self.widget, cursorOf(tree, node));
+		}
+		if ((dirtyMask & PROP_BIT_WRONG) != 0) {
+			string err = wrongOf(tree, node);
+			GtkObject target = self.date != null ? self.date.entry : self.widget;
+			if (err.isEmpty) {
+				gtk_widget_remove_css_class(target, "error");
+				gtk_accessible_say_state(target, code(GTK_ACCESSIBLE_STATE_INVALID()), code(GTK_ACCESSIBLE_INVALID_FALSE()), -1);
+				gtk_accessible_reset_property(target, code(GTK_ACCESSIBLE_PROPERTY_DESCRIPTION()));
+			} else {
+				gtk_widget_add_css_class(target, "error");
+				gtk_accessible_say_state(target, code(GTK_ACCESSIBLE_STATE_INVALID()), code(GTK_ACCESSIBLE_INVALID_TRUE()), -1);
+				gtk_accessible_say_text(target, code(GTK_ACCESSIBLE_PROPERTY_DESCRIPTION()), err, -1);
+			}
+		}
+		if ((dirtyMask & PROP_BIT_REGION) != 0) {
+			string reg = regionOf(tree, node);
+			if (!reg.isEmpty) {
+				if (!self.hasRole && roleOf(self.kind) == null) {
+					self.giveRole(GTK_ACCESSIBLE_ROLE_REGION());
+				}
+				speak(self.widget, reg);
+			}
+		}
+		if ((dirtyMask & PROP_BIT_LINK) != 0 && self.kind == ControlKind.Button && !addressOf(tree, node).isEmpty && !self.hasRole) {
+			self.giveRole(GTK_ACCESSIBLE_ROLE_LINK());
+		}
+		if ((dirtyMask & PROP_BIT_ANCHOR) != 0 && self.kind == ControlKind.Popover) {
+			bool teach = anchorOf(tree, node).isTeaching == true;
+			if (teach) {
+				gtk_widget_add_css_class(self.widget, "btrc-teaching");
+			} else {
+				gtk_widget_remove_css_class(self.widget, "btrc-teaching");
+			}
+		}
+		if ((dirtyMask & PROP_BIT_NOTICE) != 0 && self.kind == ControlKind.Notice) {
+			NoticeInfo? info = noticeOf(tree, node);
+			bool isBanner = info != null && info.kind == NoticeKind.Banner;
+			self.noticeStyle = swapClass(self.widget, self.noticeStyle, isBanner ? "btrc-notice-banner" : "btrc-notice-toast");
+			if (isBanner && !self.hasRole) {
+				self.giveRole(GTK_ACCESSIBLE_ROLE_ALERT());
+			}
+		}
+	}
+
+	/// Wires GTK signals for `handle` on single-widget and composite (`DatePeer`, `RangePeer`) controls.
+	void wireControl(Handle<View> handle, Map<u64, Handle<View>> nodes, @ui Function<void()> onUse, @ui Function<void()> onLeave, @ui Function<void(string, bool)> onDate, @ui Function<void(f64, f64)> onRange) {
+		DatePeer? date = self.date;
+		if (date != null) {
+			nodes[date.entry.rawAddress()] = handle;
+			nodes[date.button.rawAddress()] = handle;
+			self.hear(date.entry, "changed", () => {
+				onDate(gtk_editable_get_text(date.entry) || "", false);
+			});
+			self.hear(date.button, "clicked", () => {
+				gtk_popover_popup(date.popover);
+			});
+			self.hear(date.calendar, "day-selected", () => {
+				if (date.isSyncing) {
+					return;
+				}
+				string iso = date.selectedIso();
+				gtk_popover_popdown(date.popover);
+				if (!iso.isEmpty) {
+					gtk_editable_set_text(date.entry, iso);
+					onDate(iso, true);
+				}
+			});
+			GtkObject leaving = need(gtk_event_controller_focus_new(), "gtk_event_controller_focus_new");
+			self.hear(leaving, "leave", onLeave);
+			gtk_widget_add_controller(date.entry, leaving);
+			return;
+		}
+		RangePeer? range = self.range;
+		if (range != null) {
+			nodes[range.low.rawAddress()] = handle;
+			nodes[range.high.rawAddress()] = handle;
+			self.hear(range.low, "value-changed", () => {
+				f64 lo = gtk_range_get_value(range.low);
+				f64 hi = Math.max(lo, gtk_range_get_value(range.high));
+				if (hi != gtk_range_get_value(range.high)) {
+					gtk_range_set_value(range.high, hi);
+				}
+				onRange(lo, hi);
+			});
+			self.hear(range.high, "value-changed", () => {
+				f64 hi = gtk_range_get_value(range.high);
+				f64 lo = Math.min(hi, gtk_range_get_value(range.low));
+				if (lo != gtk_range_get_value(range.low)) {
+					gtk_range_set_value(range.low, lo);
+				}
+				onRange(lo, hi);
+			});
+			return;
+		}
+		string? signal = self.segments != null ? self.segments.signal : signalOf(self.kind);
+		if (signal != null) {
+			self.hear(self.widget, signal, onUse);
+		}
+		if (isGtkField(self.kind)) {
+			GtkObject leaving = need(gtk_event_controller_focus_new(), "gtk_event_controller_focus_new");
+			self.hear(leaving, "leave", onLeave);
+			gtk_widget_add_controller(self.widget, leaving);
+		}
+	}
+
+	/// Switches a `ControlKind.Switch` peer between `GtkSwitch` and `GtkCheckButton` (`ToggleStyle.Check`).
+	bool switchToggleStyle(bool wantCheck, Handle<View> handle, Map<u64, Handle<View>> nodes, GtkTextMeasurer labelTexts, @ui Function<void()> onUse) {
+		if (self.kind != ControlKind.Switch || wantCheck == self.isCheckButton) {
+			return false;
+		}
+		self.hearNothing();
+		nodes.remove(self.widget.rawAddress());
+		GtkObject made = wantCheck ? atOwnHeight(need(gtk_check_button_new(), "gtk_check_button_new")) : makeControl(ControlKind.Switch);
+		gtk_widget_add_css_class(made, "btrc");
+		self.widget = made;
+		self.isCheckButton = wantCheck;
+		nodes[made.rawAddress()] = handle;
+		labelTexts.add(handle, made);
+		self.hear(made, wantCheck ? "toggled" : "notify::active", onUse);
+		return true;
 	}
 
 	/// Shows the node or hides it. The window is shown by itself.
@@ -499,9 +606,22 @@ class NodePeer {
 		if (isLabel) {
 			// A label has a color and a font of its own with its text, so that a color that changes all the time needs no style sheet.
 			self.setInk(inkClass(textInk));
+			bool dim = textInk == Ink.TextSecondary;
+			if (dim != self.isDim) {
+				self.isDim = dim;
+				if (dim) {
+					gtk_widget_add_css_class(self.widget, "dim-label");
+				} else {
+					gtk_widget_remove_css_class(self.widget, "dim-label");
+				}
+			}
 			gtk_label_set_attributes(self.widget, labelLooks(font, textInk == null ? textColor : null, looks.textScale));
 		}
-		string background = cssColorOf(tree.backgroundOf(node), tree.backgroundInkOf(node), false, isStrong);
+		Ink? bgInk = tree.backgroundInkOf(node);
+		bool isButton = self.kind == ControlKind.Button;
+		bool isSuggested = isButton && bgInk == Ink.Accent && !tree.isDestructive(node);
+		bool isDestructiveBtn = isButton && tree.isDestructive(node) && (bgInk == Ink.Danger || tree.backgroundOf(node) == null && textColor == null && textInk == null);
+		string background = isSuggested || isDestructiveBtn && bgInk == Ink.Danger ? "" : cssColorOf(tree.backgroundOf(node), bgInk, false, isStrong);
 		Color? border = tree.borderColorOf(node);
 		// Only what the app draws has the app's corners. All else keeps the theme's.
 		f64 rawRadius = background.isEmpty && border == null ? 0.0 : tree.cornerRadiusOf(node);
@@ -511,7 +631,8 @@ class NodePeer {
 		// A container shows no text, and what is in it would inherit its font, but only hear with the next picture that it's another one.
 		bool hasText = !isLabel && !controlIsContainer(self.kind);
 		TextFont? own = hasText ? ownFontOf(font, looks.textScale) : null;
-		Look look = Look(background, isLabel ? "" : cssColorOf(textColor, textInk, true, isStrong), border, tree.borderWidthOf(node), radius, own);
+		string fgCss = isLabel || isSuggested && textInk == Ink.AccentForeground || isDestructiveBtn && textInk == Ink.AccentForeground ? "" : cssColorOf(textColor, textInk, true, isStrong);
+		Look look = Look(background, fgCss, border, tree.borderWidthOf(node), radius, own);
 		self.setLook(looks, looks.take(look));
 		if (look.hasOwnColor && self.ownLook == null) {
 			self.ownLook = OwnLook(self.widget);
@@ -520,7 +641,7 @@ class NodePeer {
 		if (isLabel || hasText) {
 			self.setFont(fontClass(font), own);
 		}
-		self.setDestructive(self.kind == ControlKind.Button && tree.isDestructive(node) && background.isEmpty && textColor == null && textInk == null);
+		self.setActionStyle(isDestructiveBtn ? "destructive-action" : isSuggested ? "suggested-action" : "");
 	}
 
 	/// Re-clamps `Corner.Full` pill radii once GTK arranges `node` to `(width, height)`.
@@ -549,6 +670,7 @@ class NodePeer {
 	/// Closes what GTK calls for the node, and its menu.
 	void end(GtkLooks looks) {
 		self.hearNothing();
+		self.date?.end();
 		self.menu.menu?.close();
 		self.menu = null;
 		self.sidebar?.end();
@@ -597,7 +719,7 @@ void useControl(ControlHost host, Handle<View> node, NodePeer peer) {
 	if (kind == ControlKind.Button) {
 		host.dispatchClick(node);
 	} else if (kind == ControlKind.Switch || kind == ControlKind.Disclosure) {
-		bool isOn = isOnNow(kind, peer.widget);
+		bool isOn = isOnNow(kind, peer.widget, peer.isCheckButton);
 		if (host.tree.isChecked(node) == isOn) {
 			host.withQuiet(() => {
 				host.tree.setChecked(node, !isOn);
@@ -606,6 +728,16 @@ void useControl(ControlHost host, Handle<View> node, NodePeer peer) {
 		host.dispatchToggle(node);
 	} else if (kind == ControlKind.Slider) {
 		host.dispatchSlider(node, gtk_range_get_value(peer.widget), false);
+	} else if (kind == ControlKind.NumberField) {
+		f64 val = gtk_spin_button_get_value(peer.widget);
+		if (Math.abs(val - host.tree.valueOf(node)) > 1.0e-9) {
+			host.dispatchSetText(node, f"{val}");
+		}
+	} else if (kind == ControlKind.ColorField) {
+		Color? chosen = gtkColorFromButton(peer.widget);
+		if (chosen != null) {
+			dispatchColor(host, node, chosen);
+		}
 	} else if (kind == ControlKind.Picker) {
 		u32 chosen = gtk_drop_down_get_selected(peer.widget);
 		if (chosen != NOTHING_CHOSEN) {
@@ -629,5 +761,126 @@ void useControl(ControlHost host, Handle<View> node, NodePeer peer) {
 void syncItems(HandleMap<View, NodePeer> peers, ControlHost host) {
 	for (i64 slot = 0; slot < peers.slotCount; slot += 1) {
 		peers.valueAt(slot)?.syncItem(peers, host, peers.handleAt(slot), PROP_BIT_ITEM | PROP_BIT_VALUE);
+	}
+}
+
+/// Removes all widget addresses owned by `peer` from `nodes`.
+void forgetPeerAddresses(NodePeer peer, Map<u64, Handle<View>> nodes) {
+	nodes.remove(peer.widget.rawAddress());
+	DatePeer? date = peer.date;
+	if (date != null) {
+		nodes.remove(date.entry.rawAddress());
+		nodes.remove(date.button.rawAddress());
+	}
+	RangePeer? range = peer.range;
+	if (range != null) {
+		nodes.remove(range.low.rawAddress());
+		nodes.remove(range.high.rawAddress());
+	}
+}
+
+/// The nodes in `parent`, with what is in front last. The boxes know them before the backend has a session.
+Vector<Handle<View>> peerChildrenOf(HandleMap<View, NodePeer> peers, Map<u64, Handle<View>> nodes, Handle<View> parent) {
+	Vector<Handle<View>> children = [];
+	NodePeer? peer = peers[parent];
+	SidebarPeer? sidebar = peer.sidebar;
+	for box in [sidebar == null ? peer.box : sidebar.side, sidebar.rest] {
+		for widget in box.widgets || Vector<GtkObject>() {
+			Handle<View>? child = nodes[widget.rawAddress()];
+			if (child != null) {
+				children.push(child);
+			}
+		}
+	}
+	return children;
+}
+
+/// The point of the window at which the places of the children of `parent` begin, for the child `node`.
+Point peerOriginIn(HandleMap<View, NodePeer> peers, HandleMap<View, NodePlace> places, Handle<View> parent, Handle<View> node) {
+	Rect rect = places[parent].rect || Rect();
+	NodePeer? peer = peers[parent];
+	ScrollPeer? scroll = peer.scroll;
+	if (scroll != null) {
+		return Point(rect.x - (scroll.across.shown - scroll.across.start), rect.y - (scroll.down.shown - scroll.down.start));
+	}
+	SidebarPeer? sidebar = peer.sidebar;
+	return Point(sidebar == null || sidebar.sidebar == node ? rect.x : rect.x + sidebar.shownWidth, rect.y);
+}
+
+/// Shows a content of the size `content` from `at` on in `scroll`, all in points.
+void showGtkContent(Handle<View> handle, ScrollPeer scroll, ControlHost? host, Rect? placed, Size content, Point at, f64 samePlace, @ui Function<void(Handle<View>, ScrollPeer)> moveDoc) {
+	Rect seen = (host == null ? placed : host.layout.shownOf(host.tree, handle)) || Rect();
+	bool isWider = scroll.across.resize(content.width, Math.max(1.0, seen.width));
+	bool isLonger = scroll.down.resize(content.height, Math.max(1.0, seen.height));
+	if (isWider || isLonger) {
+		scroll.document.setLeast(Size(scroll.across.content > seen.width ? scroll.across.length : 0.0, scroll.down.content > seen.height ? scroll.down.length : 0.0));
+	} else if (Math.abs(at.x - scroll.across.shown) < samePlace && Math.abs(at.y - scroll.down.shown) < samePlace) {
+		return;
+	}
+	scroll.across.show(at.x);
+	scroll.down.show(at.y);
+	moveDoc(handle, scroll);
+}
+
+/// Synchronizes `scroll` bars and content camera from `tree`.
+void syncGtkScroll(ViewTree tree, Handle<View> handle, NodePeer peer, ControlHost? host, Rect? placed, f64 samePlace, @ui Function<void(Handle<View>, ScrollPeer)> moveDoc) {
+	ScrollPeer? scroll = peer.scroll;
+	if (scroll == null) {
+		return;
+	}
+	showBars(peer.widget, tree, handle);
+	f64 zoom = tree.viewportZoomOf(handle);
+	showGtkContent(handle, scroll, host, placed, contentSizeOf(tree, handle), Point(tree.viewportScrollXOf(handle) * zoom, tree.viewportScrollYOf(handle) * zoom), samePlace, moveDoc);
+}
+
+/// Dispatches a `DateField` text edit or calendar selection to `host`.
+void useGtkDate(ControlHost? host, Handle<View> handle, string text, bool commit) {
+	if (host == null || !host.tree.isValid(handle)) {
+		return;
+	}
+	if (text != host.tree.textOf(handle)) {
+		host.dispatchSetText(handle, text);
+	}
+	if (commit) {
+		host.endTextEditing();
+	}
+}
+
+/// Dispatches a `RangeSlider` update to `host`.
+void useGtkRange(ControlHost? host, Handle<View> handle, f64 low, f64 high) {
+	if (host != null && host.tree.isValid(handle)) {
+		dispatchRange(host, handle, low, high, true);
+	}
+}
+
+void followGtkScrolls(Vector<Handle<View>> scrollers, HandleMap<View, NodePeer> peers, ControlHost? host, @ui Function<void(Handle<View>, ScrollPeer)> moveDoc) {
+	for (i64 i = 0; i < scrollers.length; i += 1) {
+		if (host == null) {
+			return;
+		}
+		Handle<View> node = scrollers[i];
+		ScrollPeer? scroll = peers[node].scroll;
+		if (scroll == null || !host.tree.isValid(node)) {
+			continue;
+		}
+		f64 x = gtk_adjustment_get_value(scroll.acrossPlace);
+		f64 y = gtk_adjustment_get_value(scroll.downPlace);
+		if (x == scroll.across.document && y == scroll.down.document) {
+			continue;
+		}
+		f64 fromX = scroll.across.shown;
+		f64 fromY = scroll.down.shown;
+		f64 startX = scroll.across.start;
+		f64 startY = scroll.down.start;
+		f64 toX = scroll.across.follow(x);
+		f64 toY = scroll.down.follow(y);
+		if (scroll.across.start != startX || scroll.down.start != startY) {
+			moveDoc(node, scroll);
+		}
+		if (toX != fromX || toY != fromY) {
+			f64 zoom = host.tree.viewportZoomOf(node);
+			host.tree.setViewportCamera(node, toX / zoom, toY / zoom, zoom);
+			host.dispatchScroll(node, toX - fromX, toY - fromY);
+		}
 	}
 }

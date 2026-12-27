@@ -43,6 +43,8 @@ class QtInput {
 	private const Qt qt;
 	/// Whether the session has the press that is going on.
 	private bool hasPress = false;
+	/// Last hovered content point sent to the session so duplicate moves stay quiet.
+	private Point? lastHover = null;
 
 	QtInput(Qt qt) {
 		self.qt = qt;
@@ -59,13 +61,28 @@ class QtInput {
 			case QEventType.MouseButtonPress, QEventType.MouseButtonDblClick:
 				return self.press(backend, session, QMouseEvent(self.at(event)), kind == QEventType.MouseButtonDblClick);
 			case QEventType.MouseMove:
-				if (!self.hasPress) {
-					return false;
-				}
 				QMouseEvent moved = QMouseEvent(self.at(event));
 				Point at = self.placeOf(backend, moved);
+				if (!self.hasPress) {
+					if (at.y < 0.0) {
+						if (self.lastHover != null) {
+							self.lastHover = null;
+							session.dispatchEvent(UISyntheticEvent.Hover(null));
+						}
+					} else if (self.lastHover != at) {
+						self.lastHover = at;
+						session.dispatchEvent(UISyntheticEvent.Hover(Pointer(at, timeOf(moved), heldKeysIn(moved.modifiers()))));
+					}
+					return false;
+				}
 				session.dispatchEvent(UISyntheticEvent.PointerMove(Pointer(at, timeOf(moved), heldKeysIn(moved.modifiers()))));
 				return true;
+			case QEventType.Leave:
+				if (self.lastHover != null) {
+					self.lastHover = null;
+					session.dispatchEvent(UISyntheticEvent.Hover(null));
+				}
+				return false;
 			case QEventType.MouseButtonRelease:
 				QMouseEvent released = QMouseEvent(self.at(event));
 				if (!self.hasPress || released.button() != QtMouseButton.LeftButton) {
@@ -155,7 +172,8 @@ class QtInput {
 		}
 		bool isReturn = name == "return" || name == "enter";
 		bool isPlain = pressed.ctrl == pressed.alt && !pressed.meta;
-		bool isTyped = isPlain && !isReturn && name != "escape" && name != "tab";
+		bool isNav = name == "backspace" || name == "delete" || name == "left" || name == "right" || name == "home" || name == "end";
+		bool isTyped = isPlain && (pressed.isCharacter || isNav);
 		bool isEdit = pressed.ctrl && !pressed.alt && !pressed.meta && (name == "x" || name == "c" || name == "v" || name == "a");
 		if (isTyped || isEdit) {
 			return false;

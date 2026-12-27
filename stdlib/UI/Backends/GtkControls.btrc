@@ -1,15 +1,20 @@
 //! GtkControls: makes GTK's widget for each kind of node, and gives it the properties of the node.
 
 import Library.Core.Collections.Handle;
-import Library.UI.Backends.{GtkIcons, GtkLibrary};
+import Library.Core.Time.DateTime;
+import Library.Image.Color;
+import Library.UI.Backends.{GtkDrawing, GtkIcons, GtkLibrary, GtkLooks, GtkSignals, UIBackend};
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
+import Library.UI.Input.Cursor;
 import Library.UI.Inspection;
 import Library.UI.Items.ShownItem;
+import Library.UI.Layout.ViewLook;
 import Library.UI.Gtk.RawGtk;
+import Library.UI.Services.Links;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{CanvasParts, TextParts, ViewTree};
-import Library.UI.View.View;
+import Library.UI.Tree.{CanvasParts, FormParts, NodeExtras, TextParts, ValueText, ViewTree};
+import Library.UI.View.{FormControls, View};
 
 const f64 LEVEL_WARNING_RATIO = 0.75;
 const f64 LEVEL_CRITICAL_RATIO = 0.9;
@@ -24,17 +29,203 @@ const f64 SLIDER_STEP = 0.01;
 
 /// Whether GTK handles the presses on a control of this `kind`.
 @inline @realtime bool isGtkControl(ControlKind kind) {
-	return kind == ControlKind.Button || kind == ControlKind.Disclosure || kind == ControlKind.Switch || kind == ControlKind.Slider || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl || isGtkField(kind);
+	return kind == ControlKind.Button || kind == ControlKind.Disclosure || kind == ControlKind.Switch || kind == ControlKind.Slider || kind == ControlKind.RangeSlider || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl || kind == ControlKind.ColorField || kind == ControlKind.DateField || isGtkField(kind);
 }
 
-/// Whether a person types text into a control of this `kind`.
+/// Whether a person types text into a control whose root widget is a `GtkEditable`.
 @inline @realtime bool isGtkField(ControlKind kind) {
-	return kind == ControlKind.TextField || kind == ControlKind.SearchField;
+	return kind == ControlKind.TextField || kind == ControlKind.SearchField || kind == ControlKind.NumberField;
 }
 
-/// Whether GTK's switch, or its button that opens a row, is on.
-bool isOnNow(ControlKind kind, GtkObject widget) {
-	return (kind == ControlKind.Switch ? gtk_switch_get_active(widget) : gtk_expander_get_expanded(widget)) != 0;
+/// Whether GTK's switch, check button, or disclosure is on.
+bool isOnNow(ControlKind kind, GtkObject widget, bool isCheckButton = false) {
+	if (kind == ControlKind.Switch) {
+		return (isCheckButton ? gtk_check_button_get_active(widget) : gtk_switch_get_active(widget)) != 0;
+	}
+	return gtk_expander_get_expanded(widget) != 0;
+}
+
+/// Formats `(year, month, day)` as ISO `YYYY-MM-DD`, which `parseDateText` accepts in every locale.
+public string gtkIsoDate(i64 year, i64 month, i64 day) {
+	string y = year < 10 ? f"000{year}" : year < 100 ? f"00{year}" : year < 1000 ? f"0{year}" : f"{year}";
+	string m = month < 10 ? f"0{month}" : f"{month}";
+	string d = day < 10 ? f"0{day}" : f"{day}";
+	return f"{y}-{m}-{d}";
+}
+
+/// Decimal places to display on a `GtkSpinButton` for `step`.
+public u32 gtkDigitsForStep(f64 step) {
+	if (!Math.isFinite(step) || step <= 0.0 || step >= 1.0) {
+		return 0;
+	}
+	f64 scaled = step;
+	u32 digits = 0;
+	while (digits < 4 && Math.abs(scaled - Math.round(scaled)) > 1.0e-6) {
+		scaled *= 10.0;
+		digits += 1;
+	}
+	return digits;
+}
+
+/// Linked entry + calendar popover button (`GtkCalendar` inside `GtkPopover`) for `ControlKind.DateField`.
+class DatePeer {
+	const GtkObject widget;
+	const GtkObject entry;
+	const GtkObject button;
+	const GtkObject popover;
+	const GtkObject calendar;
+	bool isSyncing = false;
+
+	DatePeer() {
+		GtkObject box = need(gtk_box_new(code(GTK_ORIENTATION_HORIZONTAL()), 0), "gtk_box_new");
+		gtk_widget_add_css_class(box, "linked");
+		GtkObject entry = need(gtk_entry_new(), "gtk_entry_new");
+		gtk_widget_set_hexpand(entry, 1);
+		GtkObject button = need(gtk_button_new(), "gtk_button_new");
+		gtk_button_set_icon_name(button, "x-office-calendar-symbolic");
+		gtk_widget_set_tooltip_text(button, "Choose Date");
+		GtkObject popover = need(gtk_popover_new(), "gtk_popover_new");
+		gtk_popover_set_autohide(popover, 1);
+		GtkObject calendar = need(gtk_calendar_new(), "gtk_calendar_new");
+		gtk_popover_set_child(popover, calendar);
+		gtk_widget_set_parent(popover, button);
+		gtk_box_append(box, entry);
+		gtk_box_append(box, button);
+		self.widget = box;
+		self.entry = entry;
+		self.button = button;
+		self.popover = popover;
+		self.calendar = calendar;
+	}
+
+	string selectedIso() {
+		GtkDateTime? dt = gtk_calendar_get_date(self.calendar);
+		if (dt == null) {
+			return "";
+		}
+		return gtkIsoDate(i64(g_date_time_get_year(dt)), i64(g_date_time_get_month(dt)), i64(g_date_time_get_day_of_month(dt)));
+	}
+
+	void sync(ViewTree tree, Handle<View> node, u64 dirtyMask) {
+		self.isSyncing = true;
+		try {
+			if ((dirtyMask & PROP_BIT_TEXT) != 0 && (gtk_editable_get_text(self.entry) || "") != tree.textOf(node)) {
+				gtk_editable_set_text(self.entry, tree.textOf(node));
+				gtk_editable_set_position(self.entry, -1);
+			}
+			if ((dirtyMask & PROP_BIT_PLACEHOLDER) != 0) {
+				gtk_entry_set_placeholder_text(self.entry, tree.placeholderOf(node));
+			}
+			if ((dirtyMask & (PROP_BIT_TEXT | PROP_BIT_VALUE)) != 0 && Gtk.hasCalendarSet()) {
+				DateTime? parsed = parseDateText(tree.textOf(node));
+				var (y, m, d) = parsed != null ? (parsed.year, parsed.month, parsed.day) : DateTime.civilFromDays(i64(Math.round(tree.valueOf(node))));
+				gtk_calendar_set_year(self.calendar, i32(y));
+				gtk_calendar_set_month(self.calendar, i32(Math.clamp(m - 1, 0, 11)));
+				gtk_calendar_set_day(self.calendar, i32(Math.clamp(d, 1, 31)));
+			}
+		} finally {
+			self.isSyncing = false;
+		}
+	}
+
+	@noThrow void end() {
+		try {
+			gtk_popover_popdown(self.popover);
+			gtk_widget_unparent(self.popover);
+		} catch (IError ignored) {}
+	}
+}
+
+/// Dual-endpoint horizontal scale container for `ControlKind.RangeSlider`.
+class RangePeer {
+	const GtkObject widget;
+	const GtkObject low;
+	const GtkObject high;
+
+	RangePeer() {
+		GtkObject box = need(gtk_box_new(code(GTK_ORIENTATION_HORIZONTAL()), 4), "gtk_box_new");
+		gtk_widget_add_css_class(box, "btrc-range");
+		GtkObject low = need(gtk_scale_new_with_range(code(GTK_ORIENTATION_HORIZONTAL()), 0.0, 1.0, SLIDER_STEP), "gtk_scale_new_with_range");
+		GtkObject high = need(gtk_scale_new_with_range(code(GTK_ORIENTATION_HORIZONTAL()), 0.0, 1.0, SLIDER_STEP), "gtk_scale_new_with_range");
+		gtk_scale_set_draw_value(low, 0);
+		gtk_scale_set_draw_value(high, 0);
+		gtk_range_set_round_digits(low, NO_ROUNDING);
+		gtk_range_set_round_digits(high, NO_ROUNDING);
+		gtk_widget_set_hexpand(low, 1);
+		gtk_widget_set_hexpand(high, 1);
+		gtk_box_append(box, low);
+		gtk_box_append(box, high);
+		self.widget = box;
+		self.low = low;
+		self.high = high;
+	}
+
+	void sync(ViewTree tree, Handle<View> node, u64 dirtyMask) {
+		f64 minV = tree.minValueOf(node);
+		f64 maxV = tree.maxValueOf(node);
+		if ((dirtyMask & (PROP_BIT_MIN_VALUE | PROP_BIT_MAX_VALUE)) != 0 && maxV > minV) {
+			gtk_range_set_range(self.low, minV, maxV);
+			gtk_range_set_range(self.high, minV, maxV);
+		}
+		if ((dirtyMask & (PROP_BIT_VALUE | PROP_BIT_RANGE_HIGH | PROP_BIT_MIN_VALUE | PROP_BIT_MAX_VALUE)) != 0) {
+			gtk_range_set_value(self.low, tree.valueOf(node));
+			gtk_range_set_value(self.high, highValueOf(tree, node));
+		}
+	}
+}
+
+/// Reads the current `Color` from a `GtkColorDialogButton`, or null if unavailable.
+Color? gtkColorFromButton(GtkObject button) {
+	GtkValue value = propertyOf(button, "rgba");
+	try {
+		ForeignReadView rgba = g_value_get_boxed(value);
+		if (rgba.rawAddress() == 0) {
+			return null;
+		}
+		return Color(channelOf(rgba.readF32At(0)), channelOf(rgba.readF32At(4)), channelOf(rgba.readF32At(8)), channelOf(rgba.readF32At(12)));
+	} finally {
+		g_value_unset(value);
+	}
+}
+
+/// Maps `cursor` to its CSS / XCursor name for `gtk_widget_set_cursor_from_name`, or `""` for a custom picture cursor.
+public string gtkCursorName(Cursor cursor) {
+	switch (cursor) {
+		case Cursor.Custom(_image, _hotspot):
+			return "";
+		default:
+			return cursorName(cursor);
+	}
+}
+
+/// Applies `cursor` to `widget` (named XCursor or custom image cursor), or resets to default for null.
+void applyGtkCursor(GtkObject widget, Cursor? cursor) {
+	if (cursor == null) {
+		gtk_widget_set_cursor(widget, null);
+		return;
+	}
+	switch (cursor) {
+		case Cursor.Custom(image, hotspot):
+			GtkObject? made = gdk_cursor_new_from_texture(textureOf(image), i32(Math.round(hotspot.x)), i32(Math.round(hotspot.y)), null);
+			gtk_widget_set_cursor(widget, made);
+		default:
+			gtk_widget_set_cursor_from_name(widget, gtkCursorName(cursor));
+	}
+}
+
+/// Dispatches a standard clipboard/selection action to a focused GTK editable or selectable label.
+bool gtkEditWidget(GtkObject widget, TextEdit edit) {
+	switch (edit) {
+		case TextEdit.Cut:
+			g_signal_send(widget, "cut-clipboard");
+		case TextEdit.Copy:
+			g_signal_send(widget, "copy-clipboard");
+		case TextEdit.Paste:
+			g_signal_send(widget, "paste-clipboard");
+		case TextEdit.SelectAll:
+			g_signal_send(widget, "select-all");
+	}
+	return true;
 }
 
 /// Several choices beside each other: libadwaita's `AdwToggleGroup`, or GTK's own buttons, of which one stays down.
@@ -131,11 +322,17 @@ GtkObject makeControl(ControlKind kind) {
 			return makeLabel();
 		case ControlKind.Button:
 			return need(gtk_button_new(), "gtk_button_new");
-		case ControlKind.TextField, ControlKind.NumberField, ControlKind.DateField, ControlKind.ColorField:
+		case ControlKind.TextField:
 			return need(gtk_entry_new(), "gtk_entry_new");
+		case ControlKind.NumberField:
+			return need(gtk_spin_button_new_with_range(-1.0e12, 1.0e12, 1.0), "gtk_spin_button_new_with_range");
+		case ControlKind.ColorField:
+			GtkObject dialog = need(gtk_color_dialog_new(), "gtk_color_dialog_new");
+			gtk_color_dialog_set_with_alpha(dialog, 1);
+			return need(gtk_color_dialog_button_new(dialog), "gtk_color_dialog_button_new");
 		case ControlKind.SearchField:
 			return need(gtk_search_entry_new(), "gtk_search_entry_new");
-		case ControlKind.Slider, ControlKind.RangeSlider:
+		case ControlKind.Slider:
 			GtkObject slider = need(gtk_scale_new_with_range(code(GTK_ORIENTATION_HORIZONTAL()), 0.0, 1.0, SLIDER_STEP), "gtk_scale_new_with_range");
 			gtk_scale_set_draw_value(slider, 0);
 			gtk_range_set_round_digits(slider, NO_ROUNDING);
@@ -186,6 +383,10 @@ string? signalOf(ControlKind kind) {
 			return "changed";
 		case ControlKind.SearchField:
 			return "changed";
+		case ControlKind.NumberField:
+			return "value-changed";
+		case ControlKind.ColorField:
+			return "notify::rgba";
 		default:
 			return null;
 	}
@@ -261,7 +462,7 @@ void alignText(GtkObject widget, bool isLabel, TextAlign align) {
 }
 
 /// Gives the properties in `dirtyMask` to `widget`, which is the one control of a node.
-void syncControl(ViewTree tree, Handle<View> node, ControlKind kind, GtkObject widget, u64 dirtyMask) {
+void syncControl(ViewTree tree, Handle<View> node, ControlKind kind, GtkObject widget, u64 dirtyMask, bool isCheckButton = false) {
 	if ((dirtyMask & PROP_BIT_TEXT_ALIGN) != 0 && (kind == ControlKind.Label || isGtkField(kind))) {
 		alignText(widget, kind == ControlKind.Label, textAlignOf(tree, node) || TextAlign.Start);
 	}
@@ -269,14 +470,44 @@ void syncControl(ViewTree tree, Handle<View> node, ControlKind kind, GtkObject w
 		if ((dirtyMask & PROP_BIT_TEXT) != 0) {
 			gtk_label_set_text(widget, tree.textOf(node));
 		}
+		if ((dirtyMask & PROP_BIT_SELECTABLE) != 0) {
+			gtk_label_set_selectable(widget, isSelectable(tree, node) ? 1 : 0);
+		}
 	} else if (kind == ControlKind.Button) {
 		if ((dirtyMask & (PROP_BIT_TITLE | PROP_BIT_ICON)) != 0) {
 			showButton(widget, tree.titleOf(node), tree.iconOf(node));
 		}
-		if ((dirtyMask & (PROP_BIT_ARIA_LABEL | PROP_BIT_TITLE | PROP_BIT_ICON)) != 0) {
+		if ((dirtyMask & (PROP_BIT_CORNER_RADIUS | PROP_BIT_TITLE | PROP_BIT_ICON)) != 0) {
 			bool isIconOnly = tree.iconOf(node) != IconKind.None && tree.titleOf(node).isEmpty;
-			string tip = isIconOnly ? tree.ariaLabelOf(node) : "";
-			gtk_widget_set_tooltip_text(widget, tip.isEmpty ? null : tip);
+			if (!isIconOnly && tree.cornerRadiusOf(node) >= FULL_CORNER * 0.5) {
+				gtk_widget_add_css_class(widget, "pill");
+			} else {
+				gtk_widget_remove_css_class(widget, "pill");
+			}
+		}
+		if ((dirtyMask & PROP_BIT_LINK) != 0) {
+			if (!addressOf(tree, node).isEmpty) {
+				gtk_widget_add_css_class(widget, "flat");
+				gtk_widget_add_css_class(widget, "link");
+			} else {
+				gtk_widget_remove_css_class(widget, "link");
+			}
+		}
+	} else if (kind == ControlKind.NumberField) {
+		if ((dirtyMask & (PROP_BIT_MIN_VALUE | PROP_BIT_MAX_VALUE)) != 0 && tree.maxValueOf(node) > tree.minValueOf(node)) {
+			gtk_spin_button_set_range(widget, tree.minValueOf(node), tree.maxValueOf(node));
+		}
+		if ((dirtyMask & PROP_BIT_STEP) != 0) {
+			f64 step = stepOf(tree, node);
+			gtk_spin_button_set_increments(widget, step, step * 10.0);
+			gtk_spin_button_set_digits(widget, gtkDigitsForStep(step));
+		}
+		if ((dirtyMask & (PROP_BIT_VALUE | PROP_BIT_MIN_VALUE | PROP_BIT_MAX_VALUE)) != 0 && Math.abs(gtk_spin_button_get_value(widget) - tree.valueOf(node)) > 1.0e-9) {
+			gtk_spin_button_set_value(widget, tree.valueOf(node));
+		}
+	} else if (kind == ControlKind.ColorField) {
+		if ((dirtyMask & (PROP_BIT_VALUE | PROP_BIT_BACKGROUND)) != 0) {
+			gtk_color_dialog_button_set_rgba(widget, rgbaOf(swatchColorOf(tree, node)));
 		}
 	} else if (isGtkField(kind)) {
 		// What a person has typed is there already, and setting it again would move the cursor to the start.
@@ -304,7 +535,14 @@ void syncControl(ViewTree tree, Handle<View> node, ControlKind kind, GtkObject w
 			gtk_range_set_value(widget, tree.valueOf(node));
 		}
 	} else if (kind == ControlKind.Switch) {
-		if ((dirtyMask & PROP_BIT_CHECKED) != 0) {
+		if (isCheckButton) {
+			if ((dirtyMask & PROP_BIT_CHECKED) != 0) {
+				gtk_check_button_set_active(widget, tree.isChecked(node) ? 1 : 0);
+			}
+			if ((dirtyMask & PROP_BIT_MIXED) != 0) {
+				gtk_check_button_set_inconsistent(widget, isMixed(tree, node) ? 1 : 0);
+			}
+		} else if ((dirtyMask & PROP_BIT_CHECKED) != 0) {
 			gtk_switch_set_active(widget, tree.isChecked(node) ? 1 : 0);
 		}
 	} else if (kind == ControlKind.Disclosure) {
@@ -322,7 +560,11 @@ void syncControl(ViewTree tree, Handle<View> node, ControlKind kind, GtkObject w
 		}
 	} else if (kind == ControlKind.ProgressIndicator) {
 		if ((dirtyMask & PROP_BIT_PROGRESS) != 0) {
-			gtk_progress_bar_set_fraction(widget, tree.progressOf(node));
+			if (isEndless(tree, node)) {
+				gtk_progress_bar_pulse(widget);
+			} else {
+				gtk_progress_bar_set_fraction(widget, tree.progressOf(node));
+			}
 		}
 	} else if (kind == ControlKind.LevelIndicator) {
 		if ((dirtyMask & (PROP_BIT_MIN_VALUE | PROP_BIT_MAX_VALUE | PROP_BIT_VALUE | PROP_BIT_PROGRESS)) != 0) {
@@ -347,6 +589,10 @@ i64? roleOf(ControlKind kind) {
 			return GTK_ACCESSIBLE_ROLE_GROUP();
 		case ControlKind.Toolbar:
 			return GTK_ACCESSIBLE_ROLE_TOOLBAR();
+		case ControlKind.Places:
+			return GTK_ACCESSIBLE_ROLE_NAVIGATION();
+		case ControlKind.Notice:
+			return GTK_ACCESSIBLE_ROLE_STATUS();
 		case ControlKind.Dialog:
 			return GTK_ACCESSIBLE_ROLE_DIALOG();
 		case ControlKind.Image, ControlKind.Canvas, ControlKind.Stage, ControlKind.Video:
