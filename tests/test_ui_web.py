@@ -74,7 +74,8 @@ KINDS = """import Library.Commands.{Command, Commands};
 import Library.Core.Data.JSON;
 import Library.Core.Memory.Runtime;
 import Library.Core.Reactive.State;
-import Library.UI.Services.{Clipboard, FilePicker, PickedFile};
+import Library.System.PickedFile;
+import Library.UI.Services.{Clipboard, FilePicker};
 import Library.UI.View.{UI, View, Window};
 
 View all(Commands commands, Window window) {

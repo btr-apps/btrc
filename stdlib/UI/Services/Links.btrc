@@ -1,0 +1,73 @@
+//! Links: opens an address outside of the app, and the views that do that.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.Background;
+import Library.System.Env;
+import Library.UI.ControlCatalog;
+import Library.UI.Services.UIServices;
+import Library.UI.Tree.{NodeStorage, ViewTree};
+import Library.UI.View.View;
+
+/// Opens addresses in the person's browser, their mail program or their phone.
+///
+/// `UI.link` is the view for it. A command can open one too, and shows an error as any other command does:
+///
+/// ```btrc
+/// import Library.Commands.{Command, Commands};
+/// import Library.UI.Services.Links;
+///
+/// void addHelp(Commands commands) {
+/// 	commands.registerBackground(Command("help", "Help", menu = "Help"), (_args) => Links.open("https://example.com/help"));
+/// }
+/// ```
+public class Links {
+	/// Opens `address`, which begins with `https://`, `http://`, `mailto:` or `tel:`. The `Run` ends when the system has it, which doesn't say that
+	/// the page is there. A browser only lets an app do this while it handles a click or a key. With `BTRC_GUI_BACKGROUND=1` nothing opens, so that
+	/// a test doesn't leave pages in the browser of the person at the screen.
+	public static Run open(string address) {
+		string checked = checkedAddress(address);
+		Run run = Run();
+		if (Env.getBool("BTRC_GUI_BACKGROUND", false)) {
+			run.end("");
+			return run;
+		}
+		ILinkOpener? opener = servicesOfProgram() as ILinkOpener?;
+		if (opener == null) {
+			run.end("links can't be opened on this system yet");
+			return run;
+		}
+		opener.openLink(checked, (error) => {
+			run.end(error);
+		});
+		return run;
+	}
+}
+
+/// `address`, or an error when it isn't one that a link may open.
+string checkedAddress(string address) {
+	bool isKnown = false;
+	for scheme in ["https://", "http://", "mailto:", "tel:"] {
+		isKnown = isKnown || address.length > scheme.length && address.slice(0, scheme.length).toLowerASCII() == scheme;
+	}
+	if (!isKnown) {
+		throw InvalidArgumentError(f"a link begins with https://, http://, mailto: or tel:, and not '{address}'");
+	}
+	for byte in address.toBytes() {
+		if (byte <= 32 || byte == 127) {
+			throw InvalidArgumentError(f"the link '{address}' has a space or a control character in it");
+		}
+	}
+	return address;
+}
+
+/// The address that the button `node` opens, or empty for all other views. The library opens it when the button is pressed, so a backend only shows
+/// such a button as a link of its system. `PROP_BIT_LINK` says so before the first picture.
+public string addressOf(ViewTree tree, Handle<View> node) {
+	return tree.storage.addresses[tree.requireSlot(node)] || "";
+}
+
+void setAddress(ViewTree tree, Handle<View> node, string address) {
+	i64 slot = tree.requireSlot(node);
+	tree.storage.addresses[slot] = checkedAddress(address);
+	tree.markDirtySlot(slot, PROP_BIT_LINK);
+}

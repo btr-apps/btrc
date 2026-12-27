@@ -25,7 +25,7 @@
 @flags("-O0", "-g", "-DBTRC_REPORT", "-fdebug-prefix-map={directory}=.", profile = debug, lines)
 @flags("-O2", profile = release)
 @flags("-ffunction-sections", "-fdata-sections", profile = release)  // so the linker can drop what nothing uses
-@flags("-O0", "-g", "-fPIC", "-fdebug-prefix-map={directory}=.", profile = live, lines)
+@flags("-O0", "-g", "-fPIC", "-DBTRC_LIVE", "-fdebug-prefix-map={directory}=.", profile = live, lines)
 @flags("-lm", stage = link)
 @flags("-O2", "-fPIC", "-ffunction-sections", "-fdata-sections", "-DBTRC_EXPORT=", profile = static)
 @flags("-O2", "-fPIC", "-fvisibility=hidden", "-DBTRC_EXPORT=__attribute__((visibility(\"default\")))", profile = shared)
@@ -38,7 +38,7 @@
 @flags("-fvisibility=hidden", stage = source, profile = shared)
 @flags("{path}", stage = beside)
 @flags("-rdynamic", stage = link, profile = live)
-@flags("-O0", "-g", "-fPIC", "-shared", "-DBTRC_PATCH", profile = patch, lines)
+@flags("-O0", "-g", "-fPIC", "-shared", "-DBTRC_LIVE", "-DBTRC_PATCH", profile = patch, lines)
 @reserved("auto", "break", "case", "char", "const", "continue", "default", "do", "double", "else", "enum", "extern",
 	"float", "for", "goto", "if", "inline", "int", "long", "register", "restrict", "return", "short", "signed",
 	"sizeof", "static", "struct", "switch", "typedef", "union", "unsigned", "void", "volatile", "while", "main",
@@ -245,7 +245,7 @@ helper abstract;
 @when(R, void)
 @emit("{result} {name}({parameters:, |void}) {{\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
 	apart = "static __attribute__((noinline)) {result} {name}__apart__({parameters:, |void});\n\n{result} {name}({parameters:, |void}) {{\n\t{before:\n}\n\t{name}__apart__({parameters.name:, });\n\t{after:\n}\n}}\n\nstatic __attribute__((noinline)) {result} {name}__apart__({parameters:, |void}) {{\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
-	profile_live = "static {result} {name}__v0__({parameters:, |void});\n{result} {name}({parameters:, |void}) {{\n\t{helper.liveAt} at__ = {{ \"{name}\", (btrc__live_fn__){name}__v0__, NULL }};\n\t((__typeof__(&{name}__v0__))atomic_load_explicit(&at__.function__, memory_order_acquire))({parameters.name:, });\n}}\nstatic {result} {name}__v0__({parameters:, |void}) {{\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
+	profile_live = "static {result} {name}__v0__({parameters:, |void});\n{helper.liveAt} {name}__at__ = {{ \"{name}__at__\", (btrc__live_fn__){name}__v0__, NULL }};\n\n{result} {name}({parameters:, |void}) {{\n\t((__typeof__(&{name}__v0__))atomic_load_explicit(&{name}__at__.function__, memory_order_acquire))({parameters.name:, });\n}}\nstatic {result} {name}__v0__({parameters:, |void}) {{\n\t{helper.ran}({name});\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
 	declarations = "{result} {name}({parameters:, |void});\n#define {name}__fails__ {check}{parameters.defaultDeclarations+:\n}",
 	defaults = "{parameters.defaults:\n\n}",
 	inlinePrototype = "void {enclosing}({parameters.plain:, |void});",
@@ -260,7 +260,7 @@ irreducible function;
 
 @emit("{result} {name}({parameters:, |void}) {{\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
 	apart = "static __attribute__((noinline)) {result} {name}__apart__({parameters:, |void});\n\n{result} {name}({parameters:, |void}) {{\n\t{before:\n}\n\t{result} result__ = {name}__apart__({parameters.name:, });\n\t{after:\n}\n\treturn result__;\n}}\n\nstatic __attribute__((noinline)) {result} {name}__apart__({parameters:, |void}) {{\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
-	profile_live = "static {result} {name}__v0__({parameters:, |void});\n{result} {name}({parameters:, |void}) {{\n\t{helper.liveAt} at__ = {{ \"{name}\", (btrc__live_fn__){name}__v0__, NULL }};\n\treturn ((__typeof__(&{name}__v0__))atomic_load_explicit(&at__.function__, memory_order_acquire))({parameters.name:, });\n}}\nstatic {result} {name}__v0__({parameters:, |void}) {{\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
+	profile_live = "static {result} {name}__v0__({parameters:, |void});\n{helper.liveAt} {name}__at__ = {{ \"{name}__at__\", (btrc__live_fn__){name}__v0__, NULL }};\n\n{result} {name}({parameters:, |void}) {{\n\treturn ((__typeof__(&{name}__v0__))atomic_load_explicit(&{name}__at__.function__, memory_order_acquire))({parameters.name:, });\n}}\nstatic {result} {name}__v0__({parameters:, |void}) {{\n\t{helper.ran}({name});\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
 	declarations = "{result} {name}({parameters:, |void});\n#define {name}__fails__ {check}{parameters.defaultDeclarations+:\n}",
 	defaults = "{parameters.defaults:\n\n}",
 	inlinePrototype = "{result} {enclosing}({parameters.plain:, |void});",

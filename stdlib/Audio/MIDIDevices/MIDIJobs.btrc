@@ -288,6 +288,12 @@ class MIDIJobs {
 		try {
 			self.known = backend.devices();
 			self.tellDevices();
+		} catch (MIDIUnsupportedError none) { // Such as when the person has said no to the browser's question.
+			self.isUnsupported = true;
+			self.failure = none.message();
+			self.backend = null;
+			self.known = [];
+			self.tellDevices();
 		} catch (IError notNow) {
 			self.hasFailed = true;
 		}

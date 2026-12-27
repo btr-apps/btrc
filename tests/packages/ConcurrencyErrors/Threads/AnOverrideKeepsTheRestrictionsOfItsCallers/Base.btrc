@@ -1,0 +1,6 @@
+public class Base {
+	public Base() {}
+	public i64 size() {
+		return 1;
+	}
+}

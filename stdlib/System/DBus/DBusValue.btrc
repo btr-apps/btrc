@@ -22,20 +22,21 @@ const string BYTES = "ay";
 /// }
 /// ```
 public class DBusValue {
-	private const string ownType;
-	/// The value of a type that has one letter: a whole number or a `b` in `whole`, a `d` in `real`, and `s`, `o` and `g` in `words`. An array of
+	/// Its type, as the D-Bus specification writes it.
+	public const string type;
+	/// The value of a type that has one letter: a whole number or a `b` in `bits`, a `d` in `fraction`, and `s`, `o` and `g` in `letters`. An array of
 	/// bytes has them there too, since a string of any bytes never changes.
-	private const i64 whole;
-	private const f64 real;
-	private const string words;
+	const i64 bits;
+	const f64 fraction;
+	const string letters;
 	/// The items of an array, the fields of a struct, the key and the value of an entry, or what is in a variant.
 	private const Vector<DBusValue> parts;
 
 	DBusValue(string type, i64 whole = 0, f64 real = 0.0, string words = "", @exclusive Vector<DBusValue> parts = []) {
-		self.ownType = type;
-		self.whole = whole;
-		self.real = real;
-		self.words = words;
+		self.type = type;
+		self.bits = whole;
+		self.fraction = real;
+		self.letters = words;
 		self.parts = parts;
 	}
 
@@ -110,7 +111,7 @@ public class DBusValue {
 		if (of == "y") {
 			MemoryRange<u8> bytes = MemoryRange.allocate<u8>(items.length);
 			for (i64 i = 0; i < items.length; i += 1) {
-				bytes[i] = u8(items[i].whole & 0xFF);
+				bytes[i] = u8(items[i].bits & 0xFF);
 			}
 			return DBusValue.bytes(bytes);
 		}
@@ -158,21 +159,18 @@ public class DBusValue {
 		return variantOf(value);
 	}
 
-	/// Its type, as the D-Bus specification writes it.
-	@send public string type { get => self.ownType; }
-
 	/// Whether a `b` is true, or null for a value of another type.
 	@send public bool? asFlag() {
-		return self.ownType == "b" ? self.whole != 0 : null;
+		return self.type == "b" ? self.bits != 0 : null;
 	}
 
 	/// A whole number of any size, or null for a value of another type.
 	@send public i64? asInteger() {
-		switch (self.ownType.byteAt(0)) {
+		switch (self.type.byteAt(0)) {
 			case 'y', 'n', 'q', 'i', 'u', 'x':
-				return self.whole;
+				return self.bits;
 			case 't':
-				return self.whole < 0 ? null : self.whole;
+				return self.bits < 0 ? null : self.bits;
 			default:
 				return null;
 		}
@@ -181,14 +179,14 @@ public class DBusValue {
 	/// A number, with or without a fraction, or null for a value of another type.
 	@send public f64? asNumber() {
 		i64? integer = self.asInteger();
-		return self.ownType == "d" ? self.real : integer != null ? f64(integer) : null;
+		return self.type == "d" ? self.fraction : integer != null ? f64(integer) : null;
 	}
 
 	/// The text of an `s`, an `o` or a `g`, or null for a value of another type.
 	@send public string? asText() {
-		switch (self.ownType.byteAt(0)) {
+		switch (self.type.byteAt(0)) {
 			case 's', 'o', 'g':
-				return self.words;
+				return self.letters;
 			default:
 				return null;
 		}
@@ -196,38 +194,33 @@ public class DBusValue {
 
 	/// A copy of the items of an array of bytes, or null for a value of another type.
 	@send @exclusive public MemoryRange<u8>? asBytes() {
-		return self.ownType == BYTES ? self.words.toBytes() : null;
+		return self.type == BYTES ? self.letters.toBytes() : null;
 	}
 
 	/// What is in a variant, or this value if it's none.
 	@send public DBusValue inside() {
-		return self.ownType == "v" ? self.parts[0].inside() : self;
+		return self.type == "v" ? self.parts[0].inside() : self;
 	}
 
 	/// How many items an array has, or how many values a row.
-	@send @range(min = 0) public i64 length { get => self.ownType == BYTES ? self.words.length : self.parts.length; }
+	@send @range(min = 0) public i64 length { get => self.type == BYTES ? self.letters.length : self.parts.length; }
 
 	/// An item of an array, or a value of a row.
 	@send public DBusValue operator [](i64 index) {
-		return self.ownType == BYTES ? DBusValue.u8(self.words.byteAt(index)) : self.parts[index];
+		return self.type == BYTES ? DBusValue.u8(self.letters.byteAt(index)) : self.parts[index];
 	}
 
 	/// What a map has under this name, without the variant around it, or null.
 	@send public DBusValue? find(string name) {
-		if (self.ownType.startsWith("a{s")) {
+		if (self.type.startsWith("a{s")) {
 			for each in self.parts {
-				if (each.parts[0].words == name) {
+				if (each.parts[0].letters == name) {
 					return each.parts[1].inside();
 				}
 			}
 		}
 		return null;
 	}
-
-	/// The bits of a whole number, for the bytes of a message.
-	@send i64 bits { get => self.whole; }
-	@send f64 fraction { get => self.real; }
-	@send string letters { get => self.words; }
 }
 
 // Outside the class, where a value can't be changed, so that it can stand in several others.
@@ -236,7 +229,7 @@ DBusValue variantOf(DBusValue value) {
 }
 
 DBusValue entryOf(DBusValue key, DBusValue value) {
-	return DBusValue("{" + key.type + value.type + "}", parts = [key, value]);
+	return DBusValue(f"\{{key.type}{value.type}\}", parts = [key, value]);
 }
 
 /// Where the type that begins at `at` ends. What isn't a type is a `FormatError`.

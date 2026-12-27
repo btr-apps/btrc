@@ -1,0 +1,13 @@
+//! Page: what both windows show.
+
+import Library.UI.View.{UI, View};
+
+/// Says what the window called `name` shows, when it shows it.
+string shown(string name, string text) {
+	Console.print(f"{name} shows {text}");
+	return text;
+}
+
+public View page(string name) {
+	return UI.column([UI.label(shown(name, "one"))]);
+}

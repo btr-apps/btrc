@@ -5,20 +5,41 @@
 
 import Library.Core.Collections.Handle;
 import Library.Geometry.Point;
-import Library.UI.Backends.{AppKitBackend, AppKitKeys, AppKitWindow};
-import Library.UI.Input.{HeldKeys, Keymap};
+import Library.UI.Backends.{AppKitBackend, AppKitControls, AppKitDrags, AppKitFields, AppKitKeys, AppKitWindow};
+import Library.UI.Input.{Drag, GestureRecognizer, HeldKeys, Keymap, Pointer};
+import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
 import Library.UI.RawAppKit;
-import Library.UI.Services.AppKitMenuBar;
-import Library.UI.Tree.{ControlHost, Session};
+import Library.UI.Tree.{ControlHost, Session, TextParts};
 import Library.UI.View.View;
 
 const u64 APPKIT_MOUSE_DOWN = 1;
 const u64 APPKIT_MOUSE_UP = 2;
 const u64 APPKIT_RIGHT_MOUSE_DOWN = 3;
+const u64 APPKIT_RIGHT_MOUSE_UP = 4;
+const u64 APPKIT_MOUSE_MOVED = 5;
 const u64 APPKIT_MOUSE_DRAGGED = 6;
+const u64 APPKIT_RIGHT_MOUSE_DRAGGED = 7;
+const u64 APPKIT_MOUSE_EXITED = 9;
 const u64 APPKIT_KEY_DOWN = 10;
+const u64 APPKIT_ROTATE = 18;
+const u64 APPKIT_SCROLL_WHEEL = 22;
+const u64 APPKIT_TABLET_PROXIMITY = 24;
+const u64 APPKIT_OTHER_MOUSE_DOWN = 25;
+const u64 APPKIT_OTHER_MOUSE_UP = 26;
+const u64 APPKIT_OTHER_MOUSE_DRAGGED = 27;
 const u64 APPKIT_MAGNIFY = 30;
+/// The bits of `NSEvent.phase` for fingers that are lifted, and for a gesture that the system has taken.
+const u64 APPKIT_PHASE_ENDED = 8;
+const u64 APPKIT_PHASE_CANCELED = 16;
+/// What `NSEvent.subtype` says of a mouse event that a pen has made.
+const i64 APPKIT_TABLET_POINT = 1;
+/// What `NSEvent.pointingDeviceType` calls the end of a pen that rubs out.
+const u64 APPKIT_ERASER = 3;
+/// How far AppKit's scroll views go for one line of a wheel without finer steps.
+const f64 WHEEL_LINE = 10.0;
+/// How far a pen leans when AppKit says 1.
+const f64 FULL_TILT = 90.0;
 const f64 NANOS_IN_A_SECOND = 1.0e9;
 
 /// Whether the event that AppKit handles now is one of a pointer that is still pressed, so that a slider goes on.
@@ -29,11 +50,36 @@ bool isPointerPressed() {
 	return kind == APPKIT_MOUSE_DOWN || kind == APPKIT_MOUSE_DRAGGED;
 }
 
+/// When `event` happened, on the clock of `Clock.monotonicNanos`.
+i64 nanosOf(NSEvent event) {
+	return i64(NSEvent_timestamp(event) * NANOS_IN_A_SECOND);
+}
+
+/// The button that a mouse event is about.
+MouseButton buttonOf(NSEvent event) {
+	switch (NSEvent_buttonNumber(event)) {
+		case 0:
+			return MouseButton.Primary;
+		case 1:
+			return MouseButton.Secondary;
+		case 3:
+			return MouseButton.Back;
+		case 4:
+			return MouseButton.Forward;
+		default:
+			return MouseButton.Middle;
+	}
+}
+
 class AppKitInput {
 	/// Whether the session has the press that is going on.
 	private bool hasPress = false;
+	/// Where the button of the pointer went down, until something is dragged out of the view there, or null.
+	private Point? pressed = null;
 	/// Whether AppKit handles a Return that the session has handled already.
 	bool isAfterReturn { get; private set; } = false;
+	/// Whether the pen that was brought to the tablet last is the end that rubs out.
+	private bool isEraser = false;
 
 	/// Handles `event`, which AppKit gets too unless a key was for the session.
 	void handle(AppKitBackend backend, UISession? session, NSApplication app, NSEvent event) {
@@ -51,9 +97,18 @@ class AppKitInput {
 		bool wasPressed = self.hasPress;
 		if (kind == APPKIT_MOUSE_DOWN || kind == APPKIT_MOUSE_DRAGGED || kind == APPKIT_MOUSE_UP) {
 			self.pointer(backend, session, window, event, kind);
-		} else if (kind == APPKIT_MAGNIFY) {
+		} else if (kind == APPKIT_MAGNIFY || kind == APPKIT_ROTATE) {
 			Point at = window.pointOf(event);
-			session.dispatchEvent(UISyntheticEvent.Pinch(at.x, at.y, 1.0 + NSEvent_magnification(event)));
+			// AppKit turns to the left, in degrees.
+			f64 turn = kind == APPKIT_ROTATE ? -f64(NSEvent_rotation(event)) * Math.pi() / 180.0 : 0.0;
+			f64 factor = kind == APPKIT_MAGNIFY ? 1.0 + NSEvent_magnification(event) : 1.0;
+			session.dispatchEvent(UISyntheticEvent.Pinch(at.x, at.y, factor, turn));
+			u64 phase = NSEvent_phase(event);
+			if ((phase & (APPKIT_PHASE_ENDED | APPKIT_PHASE_CANCELED)) != 0) {
+				session.dispatchEvent(UISyntheticEvent.Pinch(at.x, at.y, 1.0, phase = (phase & APPKIT_PHASE_ENDED) != 0 ? DragPhase.End : DragPhase.Cancel));
+			}
+		} else if (self.isUsed(session, window, event, kind)) {
+			return;
 		}
 		NSApplication_sendEvent(app, event);
 		bool isTheirs = !wasPressed && !self.hasPress && (kind == APPKIT_MOUSE_DOWN || kind == APPKIT_MOUSE_UP || kind == APPKIT_RIGHT_MOUSE_DOWN);
@@ -66,25 +121,85 @@ class AppKitInput {
 		}
 	}
 
-	private void pointer(AppKitBackend backend, UISession session, AppKitWindow window, NSEvent event, u64 kind) {
-		Point at = window.pointOf(event);
-		HeldKeys held = heldIn(event);
-		session.host.held = held;
-		i64 time = i64(NSEvent_timestamp(event) * NANOS_IN_A_SECOND);
-		if (kind == APPKIT_MOUSE_DOWN) {
-			bool isTheirs = !window.takesClicks || backend.isControl(session.host.hitTest(at.x, at.y));
-			self.hasPress = !isTheirs && session.dispatchEvent(UISyntheticEvent.PointerDown(at.x, at.y, time, held));
-		} else if (self.hasPress && kind == APPKIT_MOUSE_DRAGGED) {
-			session.dispatchEvent(UISyntheticEvent.PointerMove(at.x, at.y, time, held));
-		} else if (self.hasPress) {
-			self.hasPress = false;
-			session.dispatchEvent(UISyntheticEvent.PointerUp(at.x, at.y, time, held));
+	/// Gives the session what only a view of the app uses: the pointer that isn't pressed, the wheel, and the other buttons. Returns whether one
+	/// has used it, so AppKit doesn't get it any more.
+	private bool isUsed(UISession session, AppKitWindow window, NSEvent event, u64 kind) {
+		switch (kind) {
+			case APPKIT_MOUSE_MOVED:
+				session.dispatchEvent(UISyntheticEvent.Hover(window.isOnContent(event) ? self.pointerOf(window, event, false) : null));
+				return false;
+			case APPKIT_MOUSE_EXITED:
+				if (!window.isOnContent(event)) {
+					session.dispatchEvent(UISyntheticEvent.Hover(null));
+				}
+				return false;
+			case APPKIT_SCROLL_WHEEL:
+				f64 step = NSEvent_hasPreciseScrollingDeltas(event) ? 1.0 : WHEEL_LINE;
+				Pointer at = Pointer(window.pointOf(event), nanosOf(event), heldIn(event));
+				return session.dispatchEvent(UISyntheticEvent.Wheel(at, (0.0 - NSEvent_scrollingDeltaX(event)) * step, (0.0 - NSEvent_scrollingDeltaY(event)) * step));
+			case APPKIT_TABLET_PROXIMITY:
+				self.isEraser = NSEvent_pointingDeviceType(event) == APPKIT_ERASER;
+				return false;
+			case APPKIT_RIGHT_MOUSE_DOWN, APPKIT_OTHER_MOUSE_DOWN:
+				return session.dispatchEvent(UISyntheticEvent.PointerDown(self.pointerOf(window, event, true)));
+			case APPKIT_RIGHT_MOUSE_DRAGGED, APPKIT_OTHER_MOUSE_DRAGGED:
+				return session.dispatchEvent(UISyntheticEvent.PointerMove(self.pointerOf(window, event, false)));
+			case APPKIT_RIGHT_MOUSE_UP, APPKIT_OTHER_MOUSE_UP:
+				return session.dispatchEvent(UISyntheticEvent.PointerUp(self.pointerOf(window, event, true)));
+			default:
+				return false;
 		}
 	}
 
+	/// All that AppKit says of the pointer with a mouse event. It counts the clicks only when a button goes down or up.
+	private Pointer pointerOf(AppKitWindow window, NSEvent event, bool isClick) {
+		bool isPen = i64(NSEvent_subtype(event)) == APPKIT_TABLET_POINT;
+		CGPoint tilt = isPen ? NSEvent_tilt(event) : CGPoint(0.0, 0.0);
+		return Pointer(
+			window.pointOf(event), nanosOf(event), heldIn(event), isPen ? PointerKind.Pen : PointerKind.Mouse, buttonOf(event),
+			isClick ? i64(NSEvent_clickCount(event)) : 0, f64(NSEvent_pressure(event)), Point(tilt.x * FULL_TILT, (0.0 - tilt.y) * FULL_TILT), isPen && self.isEraser,
+		);
+	}
+
+	private void pointer(AppKitBackend backend, UISession session, AppKitWindow window, NSEvent event, u64 kind) {
+		Pointer pointer = self.pointerOf(window, event, kind != APPKIT_MOUSE_DRAGGED);
+		Point at = pointer.at;
+		session.host.held = pointer.held;
+		if (kind == APPKIT_MOUSE_DOWN) {
+			Handle<View> hit = session.host.hitTest(at.x, at.y);
+			bool isTheirs = !window.takesClicks || backend.isControl(hit) || !hit.isNone && isSelectable(session.tree, hit);
+			self.hasPress = !isTheirs && session.dispatchEvent(UISyntheticEvent.PointerDown(pointer));
+			self.pressed = isTheirs ? null : at;
+		} else if (kind == APPKIT_MOUSE_DRAGGED && self.dragsOut(session, window, event, at)) {
+			if (self.hasPress) {
+				self.hasPress = false;
+				session.dispatchEvent(UISyntheticEvent.PointerCancel(pointer));
+			}
+		} else if (self.hasPress && kind == APPKIT_MOUSE_DRAGGED) {
+			session.dispatchEvent(UISyntheticEvent.PointerMove(pointer));
+		} else if (self.hasPress) {
+			self.hasPress = false;
+			session.dispatchEvent(UISyntheticEvent.PointerUp(pointer));
+		}
+	}
+
+	/// Once the pointer is far enough from where it was pressed, begins to drag what the view there gives. Returns whether that has begun now.
+	private bool dragsOut(UISession session, AppKitWindow window, NSEvent event, Point at) {
+		Point? pressed = self.pressed;
+		if (pressed == null || Math.max(Math.abs(at.x - pressed.x), Math.abs(at.y - pressed.y)) < DEFAULT_DRAG_THRESHOLD_PX) {
+			return false;
+		}
+		self.pressed = null;
+		AppKitDrags? drags = window.drags;
+		return drags != null && drags.begin(session, window, event, pressed);
+	}
+
 	/// Cuts, copies, pastes or selects in the field that `editor` edits, for a shortcut that every Mac app has. An app needs no
-	/// menu for them.
-	private static bool edit(NSView editor, string key) {
+	/// menu for them. The text of a label can only be copied.
+	static bool edit(NSView editor, string key) {
+		if ((key == "x" || key == "v") && !NSText_isEditable(editor)) {
+			return false;
+		}
 		switch (key) {
 			case "x":
 				NSText_cut(editor, null);
@@ -103,6 +218,42 @@ class AppKitInput {
 		}
 	}
 
+	/// Does what the control `view` of the node `node` is for, when a person has used it.
+	void use(AppKitBackend backend, ControlHost host, Handle<View> node, ControlKind kind, NSView view) {
+		switch (kind) {
+			case ControlKind.Button:
+				host.dispatchClick(node);
+			case ControlKind.Switch, ControlKind.Disclosure:
+				bool isOn = (kind == ControlKind.Switch ? NSSwitch_state(view) : NSButton_state(view)) != 0;
+				if (host.tree.isChecked(node) == isOn) {
+					host.withQuiet(() => {
+						host.tree.setChecked(node, !isOn);
+					});
+				}
+				host.dispatchToggle(node);
+			case ControlKind.Slider:
+				bool isEnd = !isPointerPressed();
+				host.dispatchSlider(node, NSControl_doubleValue(view), isEnd);
+				backend.showNow();
+				if (isEnd) {
+					tellSliderValue(host, node, view);
+				}
+			case ControlKind.Picker, ControlKind.SegmentedControl:
+				i64 place = kind == ControlKind.Picker ? NSPopUpButton_indexOfSelectedItem(view) : NSSegmentedControl_selectedSegment(view);
+				if (place >= 0) {
+					host.dispatchSelect(node, place);
+				}
+			case ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField:
+				// A search field also sends its action when its text is cleared.
+				takeText(host, node, view);
+				if (kind == ControlKind.TextField && !self.isAfterReturn) {
+					host.endTextEditing();
+				}
+			default:
+				return;
+		}
+	}
+
 	/// Gives a key to the field in which a person types, then to the menu bar, which has the shortcuts of its commands, then
 	/// to the session, and then to AppKit. While an input method composes a character, it gets each key.
 	private void key(AppKitBackend backend, UISession session, AppKitWindow window, NSApplication app, NSEvent event) {
@@ -111,14 +262,15 @@ class AppKitInput {
 		NSView? editor = window.editor;
 		HeldKeys held = heldIn(event);
 		bool isPlain = !held.meta && !held.ctrl;
+		bool isEditable = editor != null && NSText_isEditable(editor);
 		string name = pressed != null ? pressed.key : "";
 		bool isReturn = name == "return" || name == "enter";
-		bool isTyped = editor != null && (NSTextInputClient_hasMarkedText(editor) || isPlain && name != "escape" && name != "tab" && !isReturn);
+		bool isTyped = editor != null && isEditable && (NSTextInputClient_hasMarkedText(editor) || isPlain && name != "escape" && name != "tab" && (!isReturn || !NSText_isFieldEditor(editor)));
 		if (pressed != null && !isTyped) {
 			if (editor != null && held == HeldKeys(meta = true) && AppKitInput.edit(editor, name)) {
 				return;
 			}
-			if (editor != null && name == "z" && held == HeldKeys(shift = held.shift, meta = true) && undoTyped(editor, held.shift)) {
+			if (editor != null && name == "z" && held == HeldKeys(shift = held.shift, meta = true) && backend.takeTypedStep(held.shift)) {
 				return;
 			}
 			NSMenu? menu = held.meta ? NSApplication_mainMenu(app) : null;
@@ -149,10 +301,13 @@ class AppKitInput {
 	/// Gives the focus to the field that AppKit has begun to edit, such as after a click into it.
 	private static void followFocus(AppKitBackend backend, ControlHost host, AppKitWindow window) {
 		NSView? editor = window.editor;
-		NSView? field = editor != null ? NSText_delegate(editor) : null;
-		Handle<View> node = field != null ? backend.nodeOf(field) : Handle();
+		Handle<View> node = editor != null ? backend.nodeOfEditor(editor) : Handle();
 		if (!node.isNone && node != host.focusedHandle && host.tree.isValid(node)) {
-			if (host.setFocus(node)) {
+			if (isSelectable(host.tree, node)) {
+				// The keys are in the text that a person copies now, and AppKit has ended the field from before.
+				backend.focusShown = Handle();
+				host.setFocus(Handle());
+			} else if (host.setFocus(node)) {
 				backend.focusShown = node;
 			}
 		}

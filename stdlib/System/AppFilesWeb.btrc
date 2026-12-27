@@ -73,8 +73,7 @@ string addressOf(string place) {
 /// Gets `place`, a path from the folder with the program. `range` is what to ask for of it, or "" for everything.
 WebAnswer ask(string operation, string name, string place, string range = "") {
 	if (!Runtime.canWait()) {
-		throw PlatformError(operation, path = name, kind = ErrorKind.Unsupported,
-			detail = "this page has one thread, and it can't wait for the network here: see Runtime.canWait. `AppFile.load` reads a file without that");
+		throw PlatformError(operation, path = name, kind = ErrorKind.Unsupported, detail = "this page has one thread, and it can't wait for the network here: see Runtime.canWait. `AppFile.load` reads a file without that");
 	}
 	Vector<(string, string)> headers = [];
 	if (!range.isEmpty) {
@@ -90,8 +89,7 @@ WebAnswer checked(string operation, string name, string address, WebAnswer? answ
 		throw PlatformError(operation, path = name, detail = f"no answer from {address}");
 	}
 	if (answer.status != WHOLE && answer.status != PART) {
-		throw PlatformError(operation, path = name, kind = answer.status == NOT_FOUND ? ErrorKind.NotFound : ErrorKind.Other,
-			detail = f"the server answered {answer.status} for {address}. It has to give out the whole folder that `btrc-build bundle` makes");
+		throw PlatformError(operation, path = name, kind = answer.status == NOT_FOUND ? ErrorKind.NotFound : ErrorKind.Other, detail = f"the server answered {answer.status} for {address}. It has to give out the whole folder that `btrc-build bundle` makes");
 	}
 	return answer;
 }

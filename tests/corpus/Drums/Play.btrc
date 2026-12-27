@@ -1,0 +1,14 @@
+//! Play: uses all of a kit.
+
+import Drums.Kit;
+
+public class Cymbal extends Meter {}
+
+public bool play(Vector<Meter> others) {
+	Pair<Meter> pair = Pair<Meter>(Meter(), others[0]);
+	pair.side(true).level = Meter.most - 4;
+	Stroke stroke = pair.left.isLoudest ? Stroke.Hard : Stroke.Soft;
+	Meter apart = pair.left - -pair.right;
+	Console.print(f"{apart.level} {Meter.most}");
+	return stroke == Stroke.Soft;
+}

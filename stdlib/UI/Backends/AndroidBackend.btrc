@@ -15,7 +15,7 @@ import Library.UI.FrameBuffer;
 import Library.UI.Input.Keymap;
 import Library.UI.Inspection;
 import Library.UI.Items.ShownItem;
-import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
+import Library.UI.Layout.{EdgeRoom, FormLook, TextMeasurer, ViewLook};
 import Library.UI.{Theme, ThemeCatalog};
 import Library.UI.Tree.{ControlHost, Session, ViewTree};
 import Library.UI.View.View;
@@ -504,7 +504,7 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 			bool isBoth = mode == ViewportMode.PanZoom2D;
 			scroll.setDirections(self.look.context, isBoth || mode == ViewportMode.ScrollY, isBoth || mode == ViewportMode.ScrollX);
 			f64 zoom = tree.viewportZoomOf(handle);
-			Size content = Size(tree.viewportContentWidthOf(handle) * zoom, tree.viewportContentHeightOf(handle) * zoom);
+			Size content = contentSizeOf(tree, handle);
 			self.showContent(handle, scroll, content, Point(tree.viewportScrollXOf(handle) * zoom, tree.viewportScrollYOf(handle) * zoom));
 		}
 	}

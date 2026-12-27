@@ -5,14 +5,16 @@ import Library.Core.Memory.Runtime;
 import Library.UI.ControlCatalog;
 import Library.UI.MaterialCatalog;
 import Library.UI.Question;
-import Library.UI.Tree.{ControlHost, Display, LookParts, Session};
+import Library.UI.Tree.{ControlHost, Display, LookParts, Session, TextParts};
 import Library.UI.Layout.LayoutAlign;
 import Library.UI.View.View;
 
 /// A window. `UI.window` makes one, and it opens when the app runs.
 public class Window {
-	/// What the title bar says.
-	public const string title;
+	/// What the title bar says now.
+	public string title { get => self.titled(); }
+	private const @ui Function<string()> titled;
+	private const TitleBar titleBar;
 	/// The size that the window opens with, in points.
 	public const f64 width;
 	public const f64 height;
@@ -24,11 +26,12 @@ public class Window {
 	/// The session that shows it, if `UI.run` has opened it.
 	@weak UISession? session = null;
 
-	Window(string title, f64 width, f64 height) {
+	Window(@ui Function<string()> title, f64 width, f64 height, TitleBar titleBar) {
 		if (!(width >= 1.0 && height >= 1.0)) {
 			throw InvalidArgumentError(f"a window can't be {width} by {height} points large");
 		}
-		self.title = title;
+		self.titled = title;
+		self.titleBar = titleBar;
 		self.width = width;
 		self.height = height;
 	}
@@ -98,9 +101,12 @@ public class Window {
 		if (content != null) {
 			parts.push(content.grow());
 		}
+		TitleBar bar = self.titleBar;
 		View root = View(ControlKind.Window, parts).with((live, node) => {
-			live.tree.setTitle(node, self.title);
+			setTitleBar(live.tree, node, bar);
 			live.tree.setAlign(node, LayoutAlign.Stretch);
+		}).bind<string>(self.titled, (live, node, now) => {
+			live.tree.setTitle(node, now);
 		});
 		Handle<View> made = root.mount(host, Handle());
 		self.mounted = root;

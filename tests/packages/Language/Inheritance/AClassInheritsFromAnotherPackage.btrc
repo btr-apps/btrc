@@ -1,0 +1,63 @@
+//! Classes that extend others, methods that replace the parent's, abstract classes and interfaces.
+
+import Library.Testing.Test;
+import Neighbor.Solids;
+import Shapes.Boxes;
+
+class Prism extends Solid {
+	public i64 side;
+
+	public Prism(i64 side) {
+		super(5);
+		self.side = side;
+	}
+
+	public override i64 base() {
+		return self.side * self.side;
+	}
+}
+
+class Tall extends Box {
+	public i64 height = 2;
+
+	public Tall() {
+		super(3);
+	}
+}
+
+@test void aClassInheritsFromAnotherPackage() {
+	Test.prints(["40", "25", "18"]);
+	Prism prism = Prism(2);
+	Console.print(twice(prism));
+	Solid solid = prism;
+	Console.print(solid.volume() + solid.height);
+	Tall tall = Tall();
+	Console.print(area(tall) * tall.height);
+}
+
+class Ledger {
+	public i64 total = 3;
+}
+
+class Holds<T> {
+	public T? one = null;
+}
+
+public class Book extends Ledger {}
+
+class Shelf {
+	public Ledger one = Ledger();
+}
+
+public i64 read() {
+	return Shelf().one.total;
+}
+
+Ledger open() {
+	return Shelf().one;
+}
+
+@test void whatIsPublicHasPublicTypes() {
+	Test.prints(["3"]);
+	Console.print(open().total);
+}

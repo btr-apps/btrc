@@ -1,4 +1,7 @@
-//! Question: what a window asks a person before it goes on: whether a command may destroy something, or only to have read why one failed.
+//! Question: what a window asks a person before it goes on: whether a command may destroy something, what a command has to know, or only to
+//! have read why one failed.
+
+import Library.UI.View.View;
 
 /// What an answer is for. The system shows each kind in its own way, and puts it where it has such answers.
 public enum AnswerRole {
@@ -41,6 +44,9 @@ public class Question {
 	public const string text;
 	/// The one that a person most likely wants is the last.
 	public const Vector<Answer> answers;
+	/// What a person fills in before they answer, such as a form. The system's own questions have no room for that, so a dialog of the library asks.
+	public const View? fields;
+	private const @ui Function<bool()>? isFilled;
 	private @ui Function<void(i64)>? chosen;
 	/// Takes the question off the window, before `chosen` runs.
 	@ui Function<void()>? ended = null;
@@ -48,8 +54,15 @@ public class Question {
 	/// `chosen` failed, since nothing may go on then.
 	@ui Function<void(AnswerRole?)>? after = null;
 
-	/// `chosen` gets the place of the answer in `answers`.
-	public Question(string title, string text, Vector<Answer> answers, @ui Function<void(i64)> chosen) {
+	/// `chosen` gets the place of the answer in `answers`. With `fields`, only the answer that cancels can be given while `isFilled` is false.
+	///
+	/// ```btrc ignore
+	/// State<string> name = State("New Folder");
+	/// session.ask(Question("Name of the folder?", "", [Answer("Cancel", AnswerRole.Cancel), Answer("Create")], (place) => {
+	/// 	if (place == 1) { create(name.value); }
+	/// }, UI.textField(name), () => !name.value.isEmpty));
+	/// ```
+	public Question(string title, string text, Vector<Answer> answers, @ui Function<void(i64)> chosen, View? fields = null, @ui Function<bool()>? isFilled = null) {
 		if (answers.isEmpty) {
 			throw InvalidArgumentError("a question needs an answer");
 		}
@@ -57,6 +70,14 @@ public class Question {
 		self.text = text;
 		self.answers = answers;
 		self.chosen = chosen;
+		self.fields = fields;
+		self.isFilled = isFilled;
+	}
+
+	/// Whether the answer at `place` can be given now. A binding that reads this follows what is filled in.
+	public bool canAnswer(i64 place) {
+		@ui Function<bool()>? isFilled = self.isFilled;
+		return isFilled == null || self.answers[place].role == AnswerRole.Cancel || isFilled();
 	}
 
 	/// Whether it still waits for its answer.
@@ -82,10 +103,10 @@ public class Question {
 		}
 	}
 
-	/// Gives the answer at `place`. False when the question has ended, or has no such answer.
+	/// Gives the answer at `place`. False when the question has ended, or has no such answer now.
 	public bool answer(i64 place) {
 		@ui Function<void(i64)>? chosen = self.chosen;
-		if (chosen == null || place < 0 || place >= self.answers.length) {
+		if (chosen == null || place < 0 || place >= self.answers.length || !self.canAnswer(place)) {
 			return false;
 		}
 		@ui Function<void(AnswerRole?)>? after = self.after;

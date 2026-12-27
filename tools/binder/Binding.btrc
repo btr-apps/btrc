@@ -1,0 +1,315 @@
+//! Binding: one request for the module of a binding. It has all that the binding's manifest says, its convention and the language, and the
+//! declarations of its files.
+
+import Binder.{Bound, Calls, Checks, Classifier, Closures, Convention, Facts, Grammar, Handles, Headers, Language, Matching, Methods, ModuleText};
+import Binder.{Names, Overrides, Reader, Resources, Rows, Rules, Source, Structs, StructText, Templates, Types, Unit, Values, Words};
+import Library.Core.Data.{JSON, JSONNode};
+import ToolRequests.Requests;
+
+/// What decides on a module while the same structs count as known.
+class Round {
+	const BoundModule module;
+	const Rules rules;
+	const Handles handles;
+	const Matcher matcher;
+	const Methods methods;
+	const Calls calls;
+	const Overrides overrides;
+
+	Round(JSONNode said, Unit unit, Language language, Set<string> held, Vector<StructClass> structs, Vector<ValueStruct> values) {
+		const JSONNode binding = said["binding"];
+		Rules rules = Rules(said);
+		if (rules.isC) {
+			rules.know(unit.macros.toVector(), held);
+		}
+		BoundModule module = BoundModule(binding["module"].text, rules.reader);
+		Types types = Types(language, rules, unit);
+		types.read = (string text) => Grammar(Convention(Names(), said, Map<string, Macro>())).typeIn(text);
+		Handles handles = Handles(types, module);
+		Resources(handles, types).prepare(binding["entry"], rulesOf(structs, language, rules, unit), values);
+		Matcher matcher = Matcher(types, handles, module);
+		Methods methods = Methods(matcher);
+		self.module = module;
+		self.rules = rules;
+		self.handles = handles;
+		self.matcher = matcher;
+		self.methods = methods;
+		self.calls = Calls(matcher, methods, binding["entry"]["callbacks"]);
+		self.overrides = Overrides(binding["overrides"]);
+	}
+
+	Structs structs(Facts facts) {
+		return Structs(self.matcher, self.methods, self.calls, self.overrides, facts);
+	}
+}
+
+class Binding {
+	private const JSONNode said;
+	private const JSONNode binding;
+	private const JSONNode entry;
+	private const Unit unit;
+	private const Language language;
+	/// The rows of the convention that count because of a macro of the compiler.
+	private const Set<string> held;
+
+	/// `said` is the request, and `unit` what the files declare.
+	Binding(JSONNode said, Unit unit, Set<string> held = Set<string>()) {
+		self.said = said;
+		self.binding = said["binding"];
+		self.entry = said["binding"]["entry"];
+		self.unit = unit;
+		self.language = Language(said["binding"]["language"], Templates(said["binding"]["language"]));
+		self.held = held;
+	}
+
+	private Round round(Vector<StructClass> structs, Vector<ValueStruct> values) {
+		return Round(self.said, self.unit, self.language, self.held, structs, values);
+	}
+
+	/// The text of the module. `head` gets what the linker and other bindings need.
+	MemoryRange<u8> write(Answer head) {
+		const JSONNode entry = self.entry;
+		Vector<string> own = listOf(self.binding["symbols"]);
+		Vector<string> texts = listOf(entry["error-text"]);
+		Set<string> all = setFrom(own);
+		for table in itemsOf(entry["tables"]) {
+			for each in listOf(table["functions"]) {
+				all.add(each);
+			}
+		}
+		for each in texts {
+			all.add(each);
+		}
+		Vector<string> symbols = all.toVector();
+		Facts facts = Facts(textsOf(entry["fields"]), itemsOf(entry["handle-arrays"]).map((JSONNode each) => each["handle"].text), symbols);
+		Vector<StructClass> structs = [];
+		Vector<ValueStruct> values = [];
+		Round round = self.round(structs, values);
+		if (round.rules.isC) { // the structs of the headers, once it's known which types are something without them
+			Structs found = round.structs(facts);
+			symbols = found.read(symbols);
+			structs = found.all();
+			values = found.values.values();
+			if (!structs.isEmpty || !values.isEmpty) {
+				round = self.round(structs, values);
+			}
+		}
+		const BoundModule module = round.module;
+		for each in self.binding["headers"].items {
+			module.headers.push(HeaderName(each.items[0].text, each.items[1].boolean));
+		}
+		Vector<string> blocks = [];
+		if (!structs.isEmpty || !values.isEmpty) {
+			Set<string> owners = setFrom(values.map((ValueStruct each) => lastPart(each.cType, " ")));
+			blocks = textsOfStructs(structs, round.structs(facts), round.calls, round.overrides, owners);
+		}
+		Classifier(round.matcher, round.methods, round.calls, round.overrides, facts, entry["thread"].textOr("")).classify(symbols);
+		Closures(round.handles, round.matcher).write(entry, classesOf(structs, self.language), values);
+		nameErrors(module.functions, texts, self.language);
+		module.blocks.extend(blocks);
+		facts.check();
+		module.linkFlags = flagsOf(module, round.rules);
+		self.arrange(module, setFrom(own));
+		Map<string, JSONValue> classes = {};
+		if (round.rules.isC) { // only bindings of C headers have C types, and `resources` that name another's class
+			for name, handle in module.handles {
+				classes[handle.name] = self.factsOf(handle, round.methods);
+			}
+			Vector<string> names = values.map((ValueStruct each) => each.cType);
+			names.extend(structs.map((StructClass each) => each.cType));
+			module.blocks.extend(Checks(round.matcher).text(names, [entry, self.binding["overrides"]]));
+		}
+		head.texts("link_flags", module.linkFlags);
+		head.set("classes", JSONValue.Object(classes));
+		return ModuleWriter(module, self.language, round.rules, self.unit).text().toBytes();
+	}
+
+	/// What two bindings that share a class have to agree on, and what each C type is that the class holds.
+	private JSONValue factsOf(HandleClass handle, Methods methods) {
+		Map<string, JSONValue> made = {
+			"raw type": JSONValue.Text(handle.rawType), "ownership": JSONValue.Text(handle.ownership), "retain": JSONValue.Text(handle.retain),
+			"release": JSONValue.Text(handle.release), "memory": JSONValue.Text(handle.memory),
+			"closes": JSONValue.Bool(handle.closes || !handle.closer.isEmpty), "send": JSONValue.Bool(handle.isShared),
+		};
+		JSONNode spec = self.entry["resources"][handle.name];
+		for each in spec["types"].exists ? listOf(spec["types"]) : [handle.name] {
+			if (self.unit.types.has(each)) {
+				made[f"C type {each}"] = JSONValue.Text(methods.nameOf(TypeName(each, each)));
+			}
+		}
+		return JSONValue.Object(made);
+	}
+
+	/// Gives each table its functions. The module keeps those that `symbols` has too.
+	private void arrange(BoundModule module, Set<string> symbols) {
+		module.files = listOf(self.binding["load"]);
+		bool isLoaded = !module.files.isEmpty;
+		if (isLoaded) {
+			module.linkFlags = [];
+			for each in module.constants {
+				Constant? constant = self.unit.constants[each.symbol];
+				refuse(constant != null && constant.value == each.symbol, () => f"'{each.name}' is a variable, and a program can open only the functions of a library");
+			}
+		}
+		Map<string, BoundFunction> known = {};
+		for each in module.functions {
+			known[each.key] = each;
+		}
+		Set<string> moved = Set<string>();
+		for table in itemsOf(self.entry["tables"]) {
+			Vector<BoundFunction> functions = [];
+			for name in listOf(table["functions"]) {
+				BoundFunction? found = known[name];
+				if (found == null || moved.has(name)) {
+					throw Refusal([f"'{name}' is no function of its own for the table '{table["name"].text}'"]);
+				}
+				if (!symbols.has(name)) {
+					moved.add(name);
+				}
+				functions.push(found.inTable(table["name"].text));
+			}
+			module.tables.push(BoundTable(table["name"].text, table["owner"].text, table["lookup"].text, functions));
+		}
+		module.functions = module.functions.filter((BoundFunction each) => !moved.has(each.key));
+		for each in module.functions {
+			bool isMissing = !each.newer.isEmpty && each.kind == "c_fn" && !isLoaded;
+			refuse(isMissing, () => f"'{each.name}' needs {each.newer}, so its library has to be one with `load`");
+		}
+	}
+}
+
+/// The linker flags that the convention has for a module's headers, each once. The value of a flag stays with it, as in `-framework Foo`.
+Vector<string> flagsOf(BoundModule module, Rules rules) {
+	Vector<string> made = [];
+	Set<string> seen = Set<string>();
+	for header in module.headers {
+		for rule in rules.of("link_flags") {
+			Vector<string> flags = header.name.startsWith(rule["prefix"]) ? rule.list("flags") : [];
+			for (i64 at = 0; at < flags.length; at += 1) {
+				Vector<string> pair = [flags[at]];
+				if (at + 1 < flags.length && !flags[at + 1].startsWith("-")) {
+					at += 1;
+					pair.push(flags[at]);
+				}
+				if (seen.add(string.join(pair, " "))) {
+					made.extend(pair);
+				}
+			}
+		}
+	}
+	return made;
+}
+
+/// What the headers of a binding declare, as the binder asks for it.
+Unit unitOf(HeadersRead read, Reader plain, JSONNode said) {
+	Unit unit = Unit(plain.found);
+	for each in read.source.included {
+		unit.included.add(each.path);
+	}
+	unit.macros = setFrom(read.source.macros.keys());
+	unit.hasOwn = said["stands"].booleanOr(false);
+	unit.declared = listOf(said["binding"]["declared"]);
+	unit.foreignTypes = setFrom(read.foreignTypes);
+	unit.classes = setFrom(read.classes);
+	for each in itemsOf(said["others"]) {
+		string name = each.items[0].text;
+		unit.objectiveC.add(each.items[1].boolean ? f"<{name}>" : name);
+	}
+	for name in listOf(said["wanted"]) {
+		CFunction? method = name.contains(".") ? unit.message(name) : null;
+		if (method != null) {
+			unit.functions[name] = method;
+		}
+	}
+	return unit;
+}
+
+/// The answer to a request for a module: what the linker and other bindings need, and its text. For headers it can also be the lines that
+/// include Objective-C, that the text as Objective-C is needed too, or why the binding is refused.
+public Vector<MemoryRange<u8>> moduleOf(JSONNode said, Vector<MemoryRange<u8>> parts) {
+	if (said["reader"].text != "c") {
+		Answer head = Answer();
+		MemoryRange<u8> text = Binding(said, Unit(Declarations(), parts)).write(head);
+		return [head.toBytes(), text];
+	}
+	HeadersRead read = HeadersRead(said, parts);
+	Vector<MemoryRange<u8>> texts = [];
+	try {
+		readHeaders(read);
+		const Reader? plain = read.plain;
+		if (plain != null) {
+			texts.push(Binding(said, unitOf(read, plain, said), plain.convention.held).write(read.answer));
+		}
+	} catch (Misstated error) {
+		read.answer.set("refused", JSONValue.Text(error.message()));
+		read.answer.set("at", JSONValue.Array(error.at));
+	} catch (Error error) {
+		read.answer.set("refused", JSONValue.Text(error.message()));
+	}
+	texts.insert(0, read.answer.toBytes());
+	return texts;
+}
+
+/// The answer to a request of `btrc-build bind`: what the headers have of a binding, for the file with its declarations. `bound` has the
+/// entry in btrc.toml for all systems, and then the one with what the system adds.
+Vector<MemoryRange<u8>> declaredOf(JSONNode said, Vector<MemoryRange<u8>> texts) {
+	HeadersRead read = HeadersRead(said, texts);
+	readHeaders(read);
+	const Reader? plain = read.plain;
+	if (plain == null) {
+		return [read.answer.toBytes()];
+	}
+	const Declarations found = plain.found;
+	const Names names = plain.convention.names;
+	Answer all = Answer();
+	all.texts("types", found.types.keys());
+	all.texts("sized", found.sized.keys());
+	Map<string, JSONValue> functions = {};
+	for name, each in found.functions {
+		functions[name] = JSONValue.Text(each.symbol);
+	}
+	all.set("functions", JSONValue.Object(functions));
+	Map<string, JSONValue> constants = {};
+	for name, each in found.constants {
+		constants[name] = JSONValue.Text(each.value);
+	}
+	all.set("constants", JSONValue.Object(constants));
+	Map<string, JSONValue> stated = {};
+	Map<string, Vector<i64>>? statements = found.statements;
+	if (statements != null) {
+		for name, tokens in statements {
+			stated[name] = JSONValue.Array(tokens.map((i64 token) => JSONValue.Text(names[token])));
+		}
+	}
+	all.set("stated", JSONValue.Object(stated));
+	Map<string, JSONValue> own = {};
+	for owner, each in tagsOf(Unit(found), Facts(textsOf(said["bound"].items[0]["fields"]), [], [])) {
+		own[owner] = JSONValue.Text(each.name);
+	}
+	all.set("own", JSONValue.Object(own));
+	Vector<JSONValue> methods = [];
+	for entry in said["bound"].items {
+		methods.push(JSONValue.Array(methodsOf(entry)));
+	}
+	all.set("methods", JSONValue.Array(methods));
+	return [read.answer.toBytes(), all.toBytes()];
+}
+
+/// The types of a binding whose functions are in the object, each with the pattern of their names.
+Vector<JSONValue> methodsOf(JSONNode entry) {
+	Vector<JSONValue> made = [];
+	if (!entry["resources"].exists) {
+		return made;
+	}
+	for each in entry["resources"].fields {
+		string functions = each.value["methods"]["functions"].textOr("");
+		if (functions.isEmpty) {
+			continue;
+		}
+		for type in each.value["types"].exists ? listOf(each.value["types"]) : [each.key] {
+			string name = lastPart(type.replace("*", " ").trimEnd(), " ");
+			made.push(JSONValue.Array([JSONValue.Text(name), JSONValue.Text(functions.replace("{type}", name))]));
+		}
+	}
+	return made;
+}

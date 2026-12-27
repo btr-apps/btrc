@@ -1,0 +1,47 @@
+//! CommandFiles: a command that gets its files by their paths, as the command line and MCP give them.
+
+import Library.Commands.{Command, CommandRun, Commands, Content, RegisteredCommand, StartedCommands};
+import Library.Core.Reactive.Background;
+import Library.System.{Path, PickedFile};
+
+/// Runs a command that takes files with those at `paths`, after a job has looked at them.
+CommandRun startWithFiles(Commands commands, RegisteredCommand found, Vector<string> paths, ContentPlace place, bool confirmed) {
+	Command command = found.command;
+	for path in paths {
+		if (!Path.isAbsolute(path)) {
+			throw InvalidArgumentError(f"'{path}' isn't a whole path from the root of the disk");
+		}
+	}
+	if (command.needsConfirmation && !confirmed) {
+		throw ConfirmationError(command);
+	}
+	CommandRun run = CommandRun();
+	StartedCommands all = commands.started;
+	StartedCommand waiting = all.add(command, found.label, "");
+	Run looking = lookAt(paths, (files) => {
+		Commands? live = @weak(commands);
+		for facts in files {
+			if (!facts.isThere) {
+				throw InvalidArgumentError(f"there is nothing at '{facts.path}'");
+			}
+		}
+		Content? part = found.types?.partOf(Content.ofFiles(files.map<PickedFile>((facts) => facts.file())));
+		if (live == null || part == null) {
+			throw InvalidArgumentError(f"'{command.name}' takes no files of this kind");
+		}
+		CommandRun begun = live.startGiven(command.name, linesOf(part, place), confirmed, part, place);
+		run.follow(begun);
+		begun.whenDone((ended) => {
+			run.give(begun.answer);
+			run.end(ended.error, ended.isCanceled);
+		});
+	});
+	run.follow(looking);
+	looking.whenDone((ended) => {
+		@weak(all)?.remove(waiting);
+		if (ended.error != "") {
+			run.end(ended.error, ended.isCanceled);
+		}
+	});
+	return run;
+}

@@ -75,8 +75,7 @@ class Run:
             self.target_name = joined(self.target.name, self.inputs.processor)
             choice = str(self.language.surfaces["host"].all("surface")[0].named["compilerChoice"])
             self.watched[choice] = stamp_of(choice)  # `cc` can be a program that runs what this link leads to
-            # What a patch is for has read the headers already.
-            self.flags = self.target.flags_for("live" if self.profile == "patch" else self.profile)
+            self.flags = self.target.chosen(self.profile)[0]
             if self.flags is None:
                 raise BuildError("E0004", f"target '{self.target.name}' has no profile '{self.profile}'")
             if self.inputs.processor and self.inputs.processor not in self.target.processors:
@@ -160,8 +159,7 @@ class Run:
         """What the profile changes in the C that a check writes: whether that says which line of the source it's from,
         and which templates it has instead of the usual ones."""
         target, lines = self.target, {self.profile or "default", "*"} & self.target.line_profiles
-        return (bool(target.line_template and lines),
-                f"profile_{self.profile}" if self.profile in target.profile_templates else "")
+        return bool(target.line_template and lines), target.chosen(self.profile)[1]
 
     # Before and after the queries
 
@@ -408,7 +406,7 @@ class Run:
     def link(self, name: str, objects: list[dict], compiler: str):
         """Links `build/bin/<target>/<name>`, or a library in `build/lib`, and says which files go beside it. What is
         linked for a debugger can say where its objects are, as on macOS, so another folder's isn't the same."""
-        flags, more, said = yield [("link flags",), ("linked",), ("manifest", self.roots[-1])]
+        flags, more = yield [("link flags",), ("linked",)]
         archive = self.target.flags_of("archive", self.profile)
         objects = [*objects, *more["objects"]]
         [tools] = yield Peek([("toolchain",)])
@@ -427,8 +425,7 @@ class Run:
         kind, folder = "lib" if library else "bin", joined(self.target_name, self.profile)
         location = os.path.join(self.output, kind, folder, file)
         self.write(location, output, executable=True)
-        if not library:
-            bring(said["data"].get("app", {}).get("files", ()), self.roots[-1], os.path.dirname(location))
+        bring(more["brought"], os.path.dirname(location))
         return location, more["beside"]
 
 

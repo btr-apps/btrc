@@ -4,7 +4,7 @@ import AppFacts.AppFacts;
 import Library.Core.Bytes.{ASCII, ByteWriter};
 import Library.Core.Compression.Gzip;
 import Library.System.{File, Path};
-import LinuxApp.{LinuxProgram, Tar};
+import LinuxApp.{LinuxFolder, LinuxProgram, Tar};
 
 /// What a window of btrc needs. The number is that of `GTK_LEAST_MINOR` in Library.UI. Debian has such a GTK since 13, and Ubuntu since 24.04.
 const string GTK = "libgtk-4.so.1";
@@ -139,7 +139,7 @@ public Vector<string> writeDebianPackage(AppFacts app, string made, string out) 
 void addPart(ByteWriter archive, string name, const MemoryRange<u8> data) {
 	MemoryRange<u8> head = " ".repeat(60).toBytes();
 	put(head, 0, name);
-	put(head, 16, DATE);
+	put(head, 16, f"{DATE}");
 	put(head, 28, "0");
 	put(head, 34, "0");
 	put(head, 40, "100644");

@@ -29,7 +29,9 @@ class Told implements IUIBackend {
 	public Told() {}
 	public UIBackendKind backendKind { get => UIBackendKind.Drawn; }
 	public ITextMeasurer texts { get => DrawnTextMeasurer(); }
-	public void attachSession(UISession? session) { self.session = session; }
+	public void attachSession(UISession? session) {
+		self.session = session;
+	}
 	@noThrow public void askForFrame() {}
 	public void showWindow() {}
 	public void closeWindow() {}
@@ -38,18 +40,26 @@ class Told implements IUIBackend {
 	public void attachChild(Handle<View> _parent, Handle<View> _child) {}
 	public void detachChild(Handle<View> _parent, Handle<View> _child) {}
 	public void setMenu(Handle<View> _handle, @ui Function<Vector<Command>(Point?)>? _shown, Commands _commands) {}
-	public void updateProps(ViewTree _tree, Handle<View> handle, u64 dirtyMask) { self.told[handle] = dirtyMask; }
+	public void updateProps(ViewTree _tree, Handle<View> handle, u64 dirtyMask) {
+		self.told[handle] = dirtyMask;
+	}
 	public void beginBatchArrange() {}
 	public void arrangeNode(Handle<View> _handle, f64 _x, f64 _y, f64 _width, f64 _height) {}
 	public void endBatchArrange() {}
 	public void shiftNode(Handle<View> _handle, f64 _x, f64 _y) {}
 	public void setThemeMode(ThemeMode _mode) {}
-	public Color colorOf(Ink ink) { return themeColor(ThemeMode.Dark, ink); }
+	public Color colorOf(Ink ink) {
+		return themeColor(ThemeMode.Dark, ink);
+	}
 	public FormLook formLook { get => desktopFormLook(); }
 	public ViewLook viewLook { get; private set; } = phone(16.0);
-	public void lookWider() { self.viewLook = phone(20.0); }
+	public void lookWider() {
+		self.viewLook = phone(20.0);
+	}
 	/// The color of a selected row keeps off the sides of its list, as on a Mac.
-	public void keepOffSides() { self.viewLook = phone(16.0, 10.0); }
+	public void keepOffSides() {
+		self.viewLook = phone(16.0, 10.0);
+	}
 	public bool reducesMotion { get => false; }
 	public bool hasHighContrast { get => false; }
 	public void useTheme(Theme? _theme) {}
@@ -85,7 +95,9 @@ void showCorners() {
 		isPlaying.value = true;
 		session.sync();
 		Console.print(f"a button with {before}, then {tree.iconOf(play.handle)}, {tree.titleOf(play.handle)}");
-	} finally { session.close(); }
+	} finally {
+		session.close();
+	}
 }
 
 /// Such a row has the system's small corner where its color keeps off the sides.
@@ -98,7 +110,9 @@ void showRowInside() {
 		UI.window("Row", 400.0, 600.0).body(chosen).mount(session.host);
 		session.sync();
 		Console.print(f"a row inside {session.tree.cornerRadiusOf(session.tree.firstChildOf(chosen.handle))}");
-	} finally { session.close(); }
+	} finally {
+		session.close();
+	}
 }
 
 /// Room, corners and the height of a row come from the system where the app gives none, and follow it. A popover is a sheet in a
@@ -141,7 +155,9 @@ void showRowInside() {
 		Console.print(placesOf(session, tool, padded, own, sheet));
 		session.host.dismiss(sheet.handle);
 		Console.print(f"open {isOpen.value}");
-	} finally { session.close(); }
+	} finally {
+		session.close();
+	}
 	showCorners();
 	showRowInside();
 }

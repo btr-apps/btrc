@@ -1,0 +1,58 @@
+//! What a closure on another thread may do: use what it makes, and change nothing that another thread can change.
+
+import Library.Testing.Test;
+
+interface ICounts {
+	void add();
+}
+
+class Counter implements ICounts {
+	i64 n = 0;
+	public void add() {
+		self.n += 1;
+	}
+	public i64 value { get => self.n; }
+}
+
+class Slot<T> {
+	private T held;
+	public Slot(T held) {
+		self.held = held;
+	}
+	@send public T get() {
+		return self.held;
+	}
+	@send public void set(T held) {
+		self.held = held;
+	}
+}
+
+class Holder {
+	public Counter counter;
+	public Holder(Counter counter) {
+		self.counter = counter;
+	}
+}
+
+@send i64 store(Slot<Counter> slot, Counter counter) {
+	slot.set(counter);
+	return 1;
+}
+
+i64 touch(Slot<Counter> slot) {
+	slot.get().add();
+	return 2;
+}
+
+i64 both(i64 a, i64 b) {
+	return a * 10 + b;
+}
+
+@test void whatAClosureChangesCountsInTheOrderThatItRunsIn() {
+	Test.prints(["12"]);
+	Counter given = Counter();
+	Console.print(spawn(() => {
+		Slot<Counter> own = Slot<Counter>(Counter());
+		return both(b = touch(own), a = store(own, given));
+	}).join());
+}

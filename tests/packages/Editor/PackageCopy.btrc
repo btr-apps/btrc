@@ -1,0 +1,65 @@
+//! PackageCopy: a package that a test edits.
+
+import Library.System.{Directory, File, Path};
+import Library.Testing.Expect;
+
+const string CORPUS = "../../corpus";
+
+/// A package in a new folder, which `close` removes.
+public class PackageCopy {
+	private const string home;
+	public const string folder;
+
+	/// Makes a copy of the package `from` of tests/corpus, in a folder with the name `name`, or a new package with these modules, which
+	/// uses Core and System unless `btrc.toml` is among them.
+	public PackageCopy(string name, string from = "", Map<string, string>? modules = null) {
+		string home = File.realPath(Directory.makeTempDir("btrc-editor-"));
+		self.home = home;
+		self.folder = Path.join(home, name);
+		Directory.create(self.folder);
+		if (modules != null) {
+			self.write("btrc.toml", f"[package]\nname = \"{name}\"\nstdlib = [\"Library.Core\", \"Library.System\"]\n");
+			for module, text in modules {
+				self.write(module, text);
+			}
+			return;
+		}
+		for each in Directory.list(Path.join(CORPUS, from)) {
+			if (each.isFile) {
+				File.copy(each.path, Path.join(self.folder, each.name));
+			}
+		}
+	}
+
+	/// The path of a module, or of another file with its ending.
+	public string path(string name) {
+		return Path.join(self.folder, name.contains(".") ? name : f"{name}.btrc");
+	}
+
+	public string read(string name) {
+		return File.readText(self.path(name));
+	}
+
+	/// The file has the new text at once: a program that looks at it meanwhile never finds it empty.
+	public void write(string name, string text) {
+		File.atomicWriteText(self.path(name), text);
+	}
+
+	/// Replaces the one place in a file that has the text `old`.
+	public void edit(string name, string old, string new) {
+		string text = self.read(name);
+		Expect.equal(text.split(old).length, 2, f"'{old}' in {name}");
+		self.write(name, text.replace(old, new));
+	}
+
+	/// The number of the first line, from 1, that has this text.
+	public i64 lineOf(string name, string text) {
+		i64 at = self.read(name).indexOf(text);
+		Expect.isTrue(at >= 0, f"{name} has '{text}'");
+		return self.read(name).slice(0, at).split("\n").length;
+	}
+
+	@closes public void close() {
+		Directory.removeAll(self.home);
+	}
+}

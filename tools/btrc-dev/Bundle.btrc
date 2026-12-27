@@ -11,8 +11,10 @@ import WindowsApp.WindowsFolder;
 
 /// The name under which a page asks for its program.
 const string PAGE_PROGRAM = "program.wasm";
-/// The section of a program for the web that has its page, and what a WebAssembly file begins with.
+/// The section of a program for the web that has its page, the one with what the parts of the program add to that, and what a WebAssembly
+/// file begins with.
 const string PAGE_SECTION = "btrc.page";
+const string MORE_SECTION = "btrc.page.more";
 const i64 WASM_HEADER = 8;
 /// Where a package says how much memory a page may give its program: `memory-megabytes = 512` under `[web]` in the manifest.
 /// Only a program with threads needs it, because the memory that they share gets its largest size at the start.
@@ -61,21 +63,60 @@ class WasmReader {
 	}
 }
 
+/// Before each piece that a part of the program adds to the page: the text that it belongs behind, and then the piece.
+const string AFTER_MARK = "/*after*/";
+const string ADD_MARK = "/*add*/";
+
+/// A piece of a page's script, and where in the plain page it belongs.
+struct PagePiece {
+	i64 place;
+	string text;
+}
+
+/// The page with the pieces in `more`. Their places are those in the plain page, so a piece may repeat a text that another one belongs to.
+string withMore(string page, string more) {
+	Vector<PagePiece> pieces = [];
+	for each in more.split(AFTER_MARK) {
+		i64 border = each.indexOf(ADD_MARK);
+		if (border < 0) {
+			continue;
+		}
+		string before = each.slice(0, border);
+		i64 found = page.indexOf(before);
+		if (found < 0 || page.indexOf(before, found + 1) >= 0) {
+			throw StateError(f"the page of this program has to have the text '{before}' once");
+		}
+		pieces.push(PagePiece(found + before.length, each.slice(border + ADD_MARK.length, each.length)));
+	}
+	pieces.sortByKey((each) => each.place);
+	StringBuilder whole = StringBuilder();
+	i64 done = 0;
+	for each in pieces {
+		whole.append(page.slice(done, each.place));
+		whole.append(each.text);
+		done = each.place;
+	}
+	whole.append(page.slice(done, page.length));
+	return whole.toString();
+}
+
 /// The page that a program for the web brings with it, or "" for another program.
 string pageOf(MemoryRange<u8> program) {
 	WasmReader reader = WasmReader(program);
 	StringBuilder page = StringBuilder();
+	StringBuilder more = StringBuilder();
 	while (!reader.isAtEnd) {
 		u8 kind = reader.nextByte();
 		i64 length = reader.nextNumber();
 		i64 end = reader.place + length;
 		// A section of kind 0 has a name.
-		if (kind == 0 && reader.nextText(reader.nextNumber()) == PAGE_SECTION) {
-			page.append(reader.nextText(end - reader.place));
+		string name = kind == 0 ? reader.nextText(reader.nextNumber()) : "";
+		if (name == PAGE_SECTION || name == MORE_SECTION) {
+			(name == PAGE_SECTION ? page : more).append(reader.nextText(end - reader.place));
 		}
 		reader.place = end;
 	}
-	return page.toString();
+	return withMore(page.toString(), more.toString());
 }
 
 /// The page with what the manifest in the folder `package` says for it.
@@ -162,7 +203,7 @@ public string writeBundle(JSONNode built, string package, string profile, string
 	string target = built["target"].text;
 	if (!built["executable"].isNull) {
 		string program = built["executable"].text;
-		app = AppFacts(package);
+		app = AppFacts(package, program);
 		packed = packApp(app, program, sources, target, out, signer);
 		sources.insert(0, program);
 	}

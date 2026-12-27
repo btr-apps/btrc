@@ -36,10 +36,13 @@ input = ['\.|(?:\./)?[\w+@][\w+@. -]*(?:/[\w+@][\w+@. -]*)*/?', "a path that sta
 conventions-input = ['(?!)', "allowed in a package from a repository"]
 
 # What the package is. `stdlib` has the packages that come with btrc and that this one uses. A program that uses this
-# package has the names of a `prelude` without an import, and a `native` one can declare what the target supplies.
+# package has the names of a `prelude` without an import, and a `native` one can declare what the target supplies. `files` are the files and
+# folders that a program brings with it if it has a module of this package, such as a font with its licence. The program finds them in a
+# folder with the name of the package, as in `App.file("Library.Fonts.Figtree/Figtree.ttf")`.
 [package]
 "name!" = "{package}"
 stdlib = ["{package}"]
+files = ["{brought}"]
 prelude = false
 native = false
 
@@ -226,8 +229,16 @@ handle-c-type = "{text}"
 # other thread can use an object that the closure changes (E0148).
 # A parameter can be a number, or a structure of numbers that C gives by its value: { name = "size", c-type = "CGSize" }.
 # Then a method for Objective-C says its `encoding`. A result can be such a structure too, but not from COM.
+#
+# With `given = true` it's the other way round: the system gives the program a block, which the program calls once, as with the
+# `completionHandler` of a delegate's method. Then the class has no constructor for the program, but a method `call`, and it keeps
+# the block until its object ends. A second `call` is a StateError that the system doesn't see. A delegate's method gets it as
+# { name = "done", role = "handle", handle = "<its name>", c-type = "id" }. `params` are what the program gives, numbers and
+# objects, and any of these objects can be null. What a Java Runnable or an object of COM is given for is a method of theirs that
+# the binding names like any other, so they need no such entry.
 [[native.bindings.callbacks]]
 "name!" = "{name}"
+given = false
 sig-type = "{text}"
 mode = "c|objcBlock"
 c-result = "{text}"

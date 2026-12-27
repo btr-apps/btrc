@@ -1,0 +1,58 @@
+//! An object closes the file in its field, and can take another one in its place once it has closed the first.
+
+import Library.System.File;
+import Library.Testing.{Expect, Test, TestRunner};
+
+class Log {
+	@closes private File file;
+
+	Log(@closes File file) {
+		self.file = file;
+	}
+
+	void add(string text) {
+		self.file.writeAll(text.toBytes());
+	}
+
+	void start(string path) {
+		File next = File.openWrite(path);
+		self.file.close();
+		self.file = next;
+	}
+
+	@closes @noThrow void close() {
+		self.file.close();
+	}
+
+	@closes void finish(string text) {
+		try {
+			self.add(text);
+		} finally {
+			self.close();
+		}
+	}
+}
+
+void writes(string first, string second) {
+	Log log = Log(File.openWrite(first));
+	try {
+		log.add("one");
+		log.start(second);
+		log.add("two");
+	} finally {
+		log.close();
+	}
+	Expect.equal(File.readText(first), "one");
+	Expect.equal(File.readText(second), "two");
+	Log(File.openWrite(first)).finish("three");
+	Expect.equal(File.readText(first), "three");
+}
+
+@test void anObjectClosesTheFileInItsField() {
+	TestDir folder = TestDir.create();
+	try {
+		writes(folder.path("a.txt"), folder.path("b.txt"));
+	} finally {
+		folder.close();
+	}
+}

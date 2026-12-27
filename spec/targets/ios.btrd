@@ -81,10 +81,11 @@ target ios;
 @include("stdint.h", "stdlib.h")
 helper random;
 
-@emit("static __attribute__((used, section(\"__DATA,btrc_live\"))) {helper.livePlace}")
-helper liveAt;
 @emit("extern {helper.livePlace} btrc__live_first__[] __asm__(\"section$start$__DATA$btrc_live\");\nextern {helper.livePlace} btrc__live_end__[] __asm__(\"section$end$__DATA$btrc_live\");")
 helper liveBounds;
+@emit("__attribute__((used, section(\"__DATA,btrc_live\"))) {helper.livePlace}",
+	helpers = "#if defined(BTRC_PATCH)\n{helper.liveBounds}\n{helper.liveJoin}\n#endif")
+helper liveAt;
 
 // What the devices of this system read: a `@gpu` function that the program calls is compiled for it too.
 @emit("static const _Alignas(16) unsigned char metal__[] = {{ {compiled.metal:, } }};\nstatic const btrc__gpu_shader__ shaders__[] = {{ {{ \"metal\", metal__, sizeof metal__ }}, {{ NULL, NULL, 0U }} }};")

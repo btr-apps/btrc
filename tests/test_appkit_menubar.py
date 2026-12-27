@@ -312,8 +312,8 @@ class AppKitMenuBar(unittest.TestCase):
     @live_session
     def test_a_command_of_the_app_stands_in_place_of_the_row_of_the_system(self):
         [edit] = [line for line in self.lines("own") if line.startswith("Edit: ")]
-        self.assertEqual(edit.replace("x ", "").partition(", -, AutoFill")[0], "Edit: Undo (Cmd+Z), Redo (Shift+Cmd+Z), -, Copy Song (Cmd+C), -, "
-                                                 "Cut (Cmd+X), Paste (Cmd+V), Select All (Cmd+A)")
+        self.assertEqual(edit.replace("x ", "").partition(", -, AutoFill")[0], "Edit: Undo (Cmd+Z), Redo (Shift+Cmd+Z), -, Cut (Cmd+X), Paste (Cmd+V), "
+                                                 "Select All (Cmd+A), -, Copy Song (Cmd+C)")
 
     @live_session
     def test_quit_waits_for_an_open_question(self):

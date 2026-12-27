@@ -80,13 +80,27 @@ public class Thread {
 	/// The error of `what`, which would have to wait in a page with one thread, where it can't. `instead` is a sentence that says what
 	/// the program can do.
 	static PlatformError cantWait(string what, string instead = "") {
-		return PlatformError(what, kind = ErrorKind.Unsupported, detail = f"this page has one thread, and it can't wait here: see Runtime.canWait{instead}");
+		return PlatformError(what, kind = ErrorKind.Unsupported, detail = Thread.runBeside() ? "the thread of a page can't wait" : f"this page has one thread, and it can't wait here: see Runtime.canWait{instead}");
 	}
 
 	/// A number that no other thread has while this one lives, and no other job with a stack of its own.
 	@inline @realtime @send static u64 current() {
 		return @addressInt(Memory.own<i64>(OWN_SEAT));
 	}
+}
+
+/// Work for a thread that is there already.
+public interface IThreadWork {
+	/// Does the work. It lets go of all that the work needed before it says to anybody that the work is over.
+	@send void run();
+}
+
+/// A thread that the program hasn't started, and that does work for it: the one of a page, for a program that runs beside it.
+/// `ThreadBound` keeps a value there.
+public interface IWorkThread {
+	/// Takes `work`, and calls its `run` when all that came before it is over, or at once if this is called on that thread itself. It
+	/// returns whether it took the work, and waits for nothing.
+	@send bool give(IThreadWork work);
 }
 
 /// What `Ending.isOver` is once nobody waits for the thread any more, which goes on alone.
@@ -128,6 +142,17 @@ class Ending {
 	/// Says that the calling thread is the one that this is about.
 	@send void begin() {
 		Memory.atomicStore(self.thread, Thread.current(), i32(MemoryOrder.Relaxed));
+	}
+
+	/// Says that the work has ended, on a thread that goes on after it. The end of a new thread does the same in the runtime. The caller
+	/// keeps this object meanwhile.
+	@noThrow @send void endHere() {
+		if (Memory.atomicCompareExchange(self.isOver, 0, 1, i32(MemoryOrder.SequentiallyConsistent))) {
+			Thread.wake(self.isOver, true);
+			return;
+		}
+		Ending given = Memory.take(self.forThread.start, 0);
+		Memory.atomicFetchAdd(Memory.read(Memory.own<AtomicCell<i64>>(OWN_TASKS), ALONE), i64(-1), i32(MemoryOrder.SequentiallyConsistent));
 	}
 
 	/// Whether the thread has ended by now.

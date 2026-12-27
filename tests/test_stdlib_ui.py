@@ -17,13 +17,14 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 import tool_commands  # noqa: E402
 from btrc.build import build  # noqa: E402
-from tests import real_headers  # noqa: E402
+from tests import native_sdks, real_headers  # noqa: E402
 from native_macos import live_macos  # noqa: E402
 from manifests import manifest  # noqa: E402
 
@@ -222,12 +223,15 @@ void main() {
         if sys.platform.startswith("linux"):
             targets.extend(["linux", "android"])
         for tgt in targets:
-            with self.subTest(target=tgt), real_headers.for_target(tgt, self):
-                td, res = self._build_ui_prog(src, target=tgt, check_only=True)
-                try:
-                    self.assertEqual(res.diagnostics, [], f"target={tgt}: {res.diagnostics}")
-                finally:
-                    td.cleanup()
+            with self.subTest(target=tgt), tempfile.TemporaryDirectory(prefix="btrc-ui-sdk-") as sdk_dir:
+                headers = (mock.patch.dict(os.environ, {"SDKROOT": str(native_sdks.android_app(self, Path(sdk_dir)).root)})
+                           if tgt == "android" else real_headers.for_target(tgt, self))
+                with headers:
+                    td, res = self._build_ui_prog(src, target=tgt, check_only=True)
+                    try:
+                        self.assertEqual(res.diagnostics, [], f"target={tgt}: {res.diagnostics}")
+                    finally:
+                        td.cleanup()
         self.assertFalse((UI_STDLIB / "build").exists(), "stdlib/UI left build/ behind")
 
 

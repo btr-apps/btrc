@@ -429,6 +429,64 @@ def printed(program: str | Path) -> str:
     return subprocess.run([program], capture_output=True, text=True, check=True, timeout=60).stdout
 
 
+READER = """\
+import Figtree.Figtree;
+import Library.System.App;
+
+void main() {
+	Console.print(figtree());
+	Console.print(App.file("Own.otf").readText());
+	try {
+		App.file("Unused/none.ttf").readBytes();
+	} catch (PlatformError error) {
+		Console.print(error.message());
+	}
+}
+"""
+FIGTREE = """\
+import Library.System.App;
+
+public string figtree() {
+	return App.file("Figtree/fonts/Figtree.ttf").readText();
+}
+"""
+
+
+class PackageFilesTests(unittest.TestCase):
+    """A package that an app uses brings files too, such as a font with its licence."""
+
+    def test_an_app_has_the_files_of_the_packages_that_it_has_modules_of(self):
+        with tempfile.TemporaryDirectory() as folder:
+            room = Path(folder)
+            for name, files, source in (("Figtree", ["OFL.txt", "fonts/"], FIGTREE), ("Unused", ["other.ttf"], "public i64 unused() {\n\treturn 1;\n}\n")):
+                (room / name / "fonts").mkdir(parents=True)
+                (room / name / "btrc.toml").write_text(f'[package]\nname = "{name}"\nstdlib = ["Library.Core", "Library.System"]\nfiles = {json.dumps(files)}\n')
+                (room / name / f"{name}.btrc").write_text(source)
+            (room / "Figtree/OFL.txt").write_text("a licence")
+            (room / "Figtree/fonts/Figtree.ttf").write_text("a font of a package")
+            (room / "Unused/other.ttf").write_text("a font that nobody uses")
+            (app := room / "songs").mkdir()
+            (app / "btrc.toml").write_text('[package]\nname = "Songs"\nstdlib = ["Library.Core", "Library.System"]\n\n[app]\nname = "Songs"\nfiles = ["Own.otf"]\n\n'
+                                           '[dependencies]\nFigtree = { path = "../Figtree" }\nUnused = { path = "../Unused" }\n')
+            (app / "Own.otf").write_text("a font of the app")
+            (app / "Main.btrc").write_text(READER)
+            names = {"Figtree/OFL.txt": "a licence", "Figtree/fonts/Figtree.ttf": "a font of a package", "Own.otf": "a font of the app"}
+            said = f"a font of a package\na font of the app\nApp.file 'Unused/none.ttf': the app brings no such file. It has {', '.join(names)}\n"
+            made = build(app, room / "store", jobs=2)
+            self.assertFalse(made.diagnostics, made.diagnostics)
+            self.assertEqual(printed(made.executable), said)
+            self.assertEqual(cli.main(["bundle", str(app), "--store", str(room / "store"), "--identity", "-", "--out", str(room / "out")]), 0)
+            brought = room / "out/Songs.app/Contents/Resources/Files"
+            if sys.platform != "darwin":
+                with tarfile.open(room / "out/Songs.tar.gz") as archive:
+                    archive.extractall(room / "unpacked", filter="data")
+                brought = room / "unpacked/Songs/share/Songs"
+            self.assertEqual({each.relative_to(brought).as_posix(): each.read_text() for each in brought.rglob("*") if each.is_file()}, names)
+            # A package that the app no longer has a module of brings nothing any more.
+            (app / "Main.btrc").write_text(READER.replace("import Figtree.Figtree;\n", "").replace("figtree()", '"none"'))
+            self.assertIn("It has Own.otf\n", printed(build(app, room / "store", jobs=2).executable))
+
+
 @unittest.skipUnless(sys.platform == "darwin", "makes an app from a program for macOS")
 class AppleAppTests(unittest.TestCase):
     def test_a_bundle_has_the_finished_app_with_its_icon_and_files(self):

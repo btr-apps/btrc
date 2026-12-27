@@ -28,7 +28,6 @@
 
 # Tests that have moved and whose Python form stays for now, since a system's run needs it. The reason names the system.
 [kept]
-"test_stdlib_platform_erg.TestPlatformErgonomicsAndBlake2s.test_app_dirs_cross_platform_live_and_traversal_rejection" = "windows, chrome: the moved one fails there, as it looks at HOME"
 
 # Tests written by hand in place of one that reads the library's sources, which a moved one can't.
 [written]

@@ -1,0 +1,59 @@
+//! `@sourceLocation()`: a place in a program, and as a default value the place of the call.
+
+import Library.Testing.Test;
+
+i64 line(SourceLocation at = @sourceLocation()) {
+	return at.line;
+}
+
+i64 named(i64 first = 1, SourceLocation at = @sourceLocation()) {
+	return at.line * 10 + first;
+}
+
+i64 shared<T>(T value, SourceLocation at = @sourceLocation()) {
+	return at.line;
+}
+
+string function(SourceLocation at = @sourceLocation()) {
+	return at.function;
+}
+
+@inline i64 quick(SourceLocation at = @sourceLocation()) {
+	return at.line;
+}
+
+@inline i64 inside() {
+	return @sourceLocation().line;
+}
+
+class Place {
+	public SourceLocation made = @sourceLocation();
+	public Place() {}
+	public i64 method(SourceLocation at = @sourceLocation()) {
+		return at.line;
+	}
+	public string where() {
+		return function();
+	}
+	public static i64 own(SourceLocation at = @sourceLocation()) {
+		return at.line;
+	}
+}
+
+@test void aFieldAndAnInlineFunctionHaveTheirOwnLine() {
+	Test.prints(["4"]);
+	Console.print(f"{Place().made.line - inside()}");
+}
+
+string outer<T : number>(T value) {
+	return function();
+}
+
+@test void theFunctionIsTheOneThatHasTheCall() {
+	Test.prints(["theFunctionIsTheOneThatHasTheCall", "theFunctionIsTheOneThatHasTheCall", "Place.where", "outer"]);
+	Console.print(function());
+	Function<string()> later = () => function();
+	Console.print(later());
+	Console.print(Place().where());
+	Console.print(outer(line()));
+}

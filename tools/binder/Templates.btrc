@@ -1,8 +1,8 @@
 //! Templates: the texts of btrc that the language's files give the binder (`surface` in spec/language/bindings.btrd), and what fills them.
 //! No file of this program has a line of the module that it writes: another language can write another one.
 
-import Binder.Names;
-import Library.Core.Data.JSONNode;
+import Binder.{Names, Words};
+import Library.Core.Data.{JSONNode, JSONTape};
 import ToolRequests.Requests;
 
 /// What a type of whole numbers has as its highest where the language says nothing, which is more than any length.
@@ -146,24 +146,40 @@ bool isTypeOfC(string text) {
 
 Map<string, string> textsOf(JSONNode said) {
 	Map<string, string> made = Map<string, string>();
-	for each in said.fields {
-		made[each.key] = each.value.text;
+	if (said.exists) {
+		for each in said.fields {
+			made[each.key] = each.value.text;
+		}
 	}
 	return made;
 }
 
 Vector<string> listOf(JSONNode said) {
 	Vector<string> made = [];
-	for each in said.items {
-		made.push(each.text);
+	if (said.exists) {
+		for each in said.items {
+			made.push(each.text);
+		}
 	}
 	return made;
 }
 
 Set<string> setOf(JSONNode said) {
-	Set<string> made = Set<string>();
-	for each in said.items {
-		made.add(each.text);
+	return setFrom(listOf(said));
+}
+
+/// A text of a manifest, or a number there in its digits.
+string textIn(JSONNode said) {
+	return said.kind == JSONTapeKind.Int ? f"{said.integer}" : said.kind == JSONTapeKind.Number ? f"{said.number}" : said.textOr("");
+}
+
+/// The items of a list that can be left out.
+Vector<JSONNode> itemsOf(JSONNode said) {
+	Vector<JSONNode> made = [];
+	if (said.exists) {
+		for each in said.items {
+			made.push(each);
+		}
 	}
 	return made;
 }

@@ -2,17 +2,18 @@
 
 import Library.Core.Collections.Handle;
 import Library.Geometry.Rect;
-import Library.UI.Layout.LayoutFrame;
+import Library.UI.Layout.{EdgeRoom, LayoutFrame};
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.View;
 
 /// How often a frame is solved at most, when views change others because of their new size.
 const i64 MOST_LAYOUT_PASSES = 4;
 
-/// The handler of one node, and the size that it knows.
+/// The handler of one node, and the size that it knows, which is without what the bars of the system cover.
 class SizeHandler {
 	@ui Function<void(Handle<View>, Size)> handler;
 	Size known = Size(-1.0, -1.0);
+	Insets covered = Insets();
 
 	SizeHandler(@ui Function<void(Handle<View>, Size)> handler) {
 		self.handler = handler;
@@ -70,13 +71,19 @@ class SizeHandlers {
 		for (i64 i = 0; i < self.changed.length; i += 1) {
 			Handle<View> node = self.changed[i];
 			SizeHandler? each = self.byNode[node];
-			Rect? place = tree.isValid(node) ? frame.rectOf(tree, node) : null;
-			if (each == null || place == null || each.known.width == place.width && each.known.height == place.height) {
+			i64? slot = tree.slotOf(node);
+			if (each == null || slot == null || frame.rectOf(tree, node) == null) {
 				continue;
 			}
-			each.known = place.size;
+			Insets covered = coveredAt(tree.storage, slot);
+			Size size = Size(frame.currW[slot] - covered.horizontal, frame.currH[slot] - covered.vertical);
+			if (each.known == size && each.covered == covered) {
+				continue;
+			}
+			each.known = size;
+			each.covered = covered;
 			told = true;
-			each.handler(node, place.size);
+			each.handler(node, size);
 		}
 		return told;
 	}

@@ -89,9 +89,13 @@ class LiveRun:
             os.killpg(self.process.pid, signal.SIGKILL)
         self.process.wait()
 
-    def events(self) -> list[dict]:
+    def said(self) -> list[dict]:
         lines = self.log.read_text().split("\n")[:-1] if self.log.exists() else []  # the last one can be half written
         return [json.loads(line) for line in lines]
+
+    def events(self) -> list[dict]:
+        """All but the notes on functions that haven't run yet: how many of those come depends on the time that the machine takes."""
+        return [each for each in self.said() if each["event"] != "waits"]
 
     def names(self) -> list[str]:
         return [each["event"] for each in self.events()]

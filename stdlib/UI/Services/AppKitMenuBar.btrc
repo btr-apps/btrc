@@ -4,6 +4,8 @@ import Library.UI.Backends.{AppKitControls, AppKitKeys, AppKitWindow};
 import Library.UI.RawAppKit;
 import Library.UI.Services.Menu;
 
+const string UNDO = "undo";
+const string REDO = "redo";
 const string FILE_MENU = "File";
 const string WINDOW_MENU = "Window";
 const string HELP_MENU = "Help";

@@ -6,6 +6,7 @@ import Library.Net.HTTPSocket;
 import Library.Net.HTTPWire;
 import Library.Net.IPAddr;
 import Library.Net.SocketAddr;
+import Library.Net.SocketWatch;
 import Library.Net.TCP;
 import Library.Net.TLS;
 import Library.Net.Transport;
@@ -45,15 +46,14 @@ class HTTPArrival {
 	/// The one that a server has accepted as `tcp`.
 	@exclusive static HTTPArrival accepted(@exclusive @closes TCPStream tcp) {
 		SocketAddr? peer = null;
-		i64 handle = -1;
+		SocketWatch watch = tcp.watch();
 		try {
-			handle = tcp.handle;
 			tcp.setNoDelay(true);
 			peer = tcp.peerAddr();
 		} catch (IError gone) {
 			// The first read tells that.
 		}
-		return HTTPArrival(HTTPSocket(tcp, null, handle), peer, null);
+		return HTTPArrival(HTTPSocket(tcp, null, watch), peer, null);
 	}
 
 	/// The one that a client has made, where `session` goes on after `unread`, the bytes that have come already.
@@ -103,8 +103,7 @@ abstract class HTTPConnection {
 	private const i64? minBytesPerSecond;
 	private HTTPConnectionStep step = HTTPConnectionStep.Free;
 	private HTTPSocket? socket = null;
-	/// The socket's number and what it reads and writes with, over TLS or not.
-	private i64 handle = -1;
+	/// What the socket reads and writes with, over TLS or not.
 	private ITransport? stream = null;
 	private TLSStream? tls = null;
 	/// What the connections of one client are counted by.
@@ -148,7 +147,6 @@ abstract class HTTPConnection {
 		self.socket = socket;
 		self.stream = socket.stream;
 		self.tls = socket.tls;
-		self.handle = socket.handle;
 		self.clientKey = clientKey;
 		self.isStopping = false;
 		self.hasHangUp = false;
@@ -160,7 +158,7 @@ abstract class HTTPConnection {
 		if (!shakesHands) {
 			self.startSession(now);
 		}
-		self.place.watch(self.handle);
+		socket.watch.start(self.place);
 	}
 
 	private void startSession(i64 now) {
@@ -365,12 +363,10 @@ abstract class HTTPConnection {
 			self.session?.onEnd();
 		} catch (IError ignored) {}
 		self.session = null;
-		self.place.unwatch();
 		self.socket?.close(false);
 		self.stream = null;
 		self.tls = null;
 		self.socket = null;
-		self.handle = -1;
 		try {
 			self.place.callAt(null);
 			self.wire.startOver();

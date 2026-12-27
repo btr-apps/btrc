@@ -65,7 +65,6 @@ T same<T>(T value) {
 }
 
 /// Every rule that looks into a value passes over what isn't known, since the file itself says what is wrong.
-/// Every rule that looks into a value passes over what isn't known, since the file itself says what is wrong.
 void aTypeInAFileWithASyntaxErrorBringsNoOtherError() {
 	Table table = Table(Row(1, null, []));
 	Row? row = same(find(table, "a"));
