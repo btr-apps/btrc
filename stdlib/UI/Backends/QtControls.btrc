@@ -296,6 +296,11 @@ class QtControls {
 			Color color = self.colors.of(part >= QT_LEVEL_DANGER ? Ink.Danger : (part >= QT_LEVEL_WARNING ? Ink.Warning : Ink.Success));
 			bar.setPalette(self.colors.paletteWith([(QPaletteColorRole.Highlight, color as Color?), (QPaletteColorRole.Accent, color as Color?)]));
 		}
+		if (isEndless(tree, node)) {
+			// Qt moves a bar without a range.
+			bar.setRange(0, 0);
+			return;
+		}
 		bar.setRange(0, QT_SLIDER_PARTS);
 		bar.setValue(i32(Math.round(part * f64(QT_SLIDER_PARTS))));
 	}

@@ -1,0 +1,74 @@
+# Windows of Win32 that use themselves. A package of its own, since move.py writes the manifest of tests/packages/UI again.
+[package]
+name = "Win32Tests"
+stdlib = ["Library.Commands", "Library.Core", "Library.Interop.Windows", "Library.Testing", "Library.Testing.UI", "Library.UI"]
+
+[dependencies]
+UILook = { path = "../../ui_look" }
+
+[[platform.modules]]
+module = "Win32Tests.Settings"
+os = ["windows"]
+file = "Settings.btrc"
+
+[[platform.modules]]
+module = "Win32Tests.Settings"
+os = ["macos", "ios", "ipados", "linux", "android", "web"]
+file = "NoSettings.btrc"
+
+[[platform.modules]]
+module = "Win32Tests.Asking"
+os = ["windows"]
+file = "Asking.btrc"
+
+[[platform.modules]]
+module = "Win32Tests.Asking"
+os = ["macos", "ios", "ipados", "linux", "android", "web"]
+file = "NoAsking.btrc"
+
+[[platform.modules]]
+module = "Win32Tests.Look"
+os = ["windows"]
+file = "Look.btrc"
+
+[[platform.modules]]
+module = "Win32Tests.Look"
+os = ["macos", "ios", "ipados", "linux", "android", "web"]
+file = "NoLook.btrc"
+
+[[platform.modules]]
+module = "Win32Tests.Pointing"
+os = ["windows"]
+file = "Pointing.btrc"
+
+[[platform.modules]]
+module = "Win32Tests.Pointing"
+os = ["macos", "ios", "ipados", "linux", "android", "web"]
+file = "NoPointing.btrc"
+
+[[native.bindings]]
+module = "Win32Tests.Raw"
+os = ["windows"]
+sdk-header = ["windows.h", "winuser.h"]
+symbols = [
+	"FindWindowExW", "PostMessageW", "GetClientRect", "GetWindowRect", "IsWindow", "GetGUIThreadInfo", "GetCurrentProcessId", "GetWindowThreadProcessId",
+	"GetWindowTextLengthW", "GetWindowTextW", "GetClassNameW", "GetWindowLongPtrW", "PeekMessageW", "RECT", "GUITHREADINFO", "MSG",
+]
+
+[native.bindings.resources]
+HWND = { ownership = "borrowed", nullable = false, send = true }
+
+[native.bindings.fields]
+cbSize = "size"
+
+[native.bindings.overrides]
+PeekMessageW = { status = "none", blocking = "", parameters = { arg0 = "handle:MSG", arg1 = "null" } }
+FindWindowExW = { status = "none", result = "nullable_handle:HWND", parameters = { arg0 = "nullable", arg1 = "nullable", arg2 = "nullable_wide_text", arg3 = "nullable_wide_text" } }
+GetClientRect = { parameters = { arg1 = "out" } }
+GetWindowRect = { parameters = { arg1 = "out" } }
+IsWindow = { status = "none", parameters = { arg0 = "nullable" } }
+GetGUIThreadInfo = { parameters = { arg1 = "handle:GUITHREADINFO" } }
+GetWindowThreadProcessId = { status = "none", parameters = { arg1 = "raw_buffer" } }
+GetWindowTextLengthW = { status = "none" }
+GetWindowTextW = { status = "none", parameters = { arg1 = "buffer:arg2" } }
+GetClassNameW = { status = "none", parameters = { arg1 = "buffer:arg2" } }

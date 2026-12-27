@@ -43,6 +43,9 @@ const u32 WM_VSCROLL = 0x0115;
 const u32 WM_MEASUREITEM = 0x002C;
 const u32 WM_DRAWITEM = 0x002B;
 const u32 WM_INITMENUPOPUP = 0x0117;
+const u32 WM_GESTURE = 0x0119;
+const u32 WM_GESTURENOTIFY = 0x011A;
+const u32 WM_ENTERIDLE = 0x0121;
 const u32 WM_UPDATEUISTATE = 0x0128;
 const u32 WM_CTLCOLOREDIT = 0x0133;
 const u32 WM_PRINTCLIENT = 0x0318;
@@ -52,7 +55,12 @@ const u32 WM_CTLCOLORSTATIC = 0x0138;
 const u32 WM_MOUSEMOVE = 0x0200;
 const u32 WM_LBUTTONDOWN = 0x0201;
 const u32 WM_LBUTTONUP = 0x0202;
+const u32 WM_RBUTTONDOWN = 0x0204;
 const u32 WM_RBUTTONUP = 0x0205;
+const u32 WM_MBUTTONDOWN = 0x0207;
+const u32 WM_MBUTTONUP = 0x0208;
+const u32 WM_XBUTTONDOWN = 0x020B;
+const u32 WM_XBUTTONUP = 0x020C;
 const u32 WM_LBUTTONDBLCLK = 0x0203;
 const u32 WM_MOUSEWHEEL = 0x020A;
 const u32 WM_MOUSEHWHEEL = 0x020E;
@@ -60,6 +68,8 @@ const u32 WM_CAPTURECHANGED = 0x0215;
 const u32 WM_POINTERUPDATE = 0x0245;
 const u32 WM_POINTERDOWN = 0x0246;
 const u32 WM_POINTERUP = 0x0247;
+const u32 WM_POINTERLEAVE = 0x024A;
+const u32 WM_POINTERACTIVATE = 0x024B;
 const u32 WM_POINTERCAPTURECHANGED = 0x024C;
 const u32 WM_MOUSELEAVE = 0x02A3;
 const u32 WM_DPICHANGED = 0x02E0;
@@ -75,6 +85,14 @@ const u32 WM_APP_ASK = 0x8003;
 const u32 WM_APP_TRAY = 0x8004;
 /// Asks for one more window of the app.
 const u32 WM_APP_WINDOW = 0x8005;
+/// The dialog with the question of a window is gone: the button that was pressed, and Windows' error, if it had one.
+const u32 WM_APP_ANSWER = 0x8006;
+
+// commctrl.h: task dialogs.
+/// Presses the button with this number.
+const u32 TDM_CLICK_BUTTON = 0x0466;
+/// What `WM_ENTERIDLE` says of a dialog and not of a menu.
+const u64 MSGF_DIALOGBOX = 0;
 
 // winuser.h: styles of windows.
 const u32 WS_OVERLAPPEDWINDOW = 0x00CF0000;
@@ -93,6 +111,9 @@ const u32 WS_EX_TOOLWINDOW = 0x00000080;
 const u32 WS_EX_CONTROLPARENT = 0x00010000;
 const u32 BS_AUTOCHECKBOX = 0x0003;
 const u32 CS_DBLCLKS = 0x0008;
+const u32 ES_CENTER = 0x0001;
+const u32 ES_RIGHT = 0x0002;
+const u32 ES_PASSWORD = 0x0020;
 const u32 ES_AUTOHSCROLL = 0x0080;
 const u32 CBS_DROPDOWNLIST = 0x0003;
 
@@ -117,10 +138,12 @@ const i32 GWL_STYLE = -16;
 const i32 GWLP_ID = -12;
 const i32 GWLP_HWNDPARENT = -8;
 const u32 GA_ROOT = 2;
+/// The window that was opened over another one and takes input now.
+const u32 GW_ENABLEDPOPUP = 6;
 const i64 MA_NOACTIVATE = 3;
 const u64 SIZE_MINIMIZED = 1;
 const u32 PM_REMOVE = 0x0001;
-const u32 QS_ALLINPUT = 0x04FF;
+const u32 QS_ALLINPUT = 0x1CFF;
 const u32 MWMO_INPUTAVAILABLE = 0x0004;
 const u32 RDW_INVALIDATE = 0x0001;
 const u32 RDW_ALLCHILDREN = 0x0080;
@@ -191,6 +214,8 @@ const u64 TB_ENDTRACK = 8;
 const u32 PBM_SETPOS = 0x0402;
 const u32 PBM_SETRANGE32 = 0x0406;
 const u32 PBM_GETPOS = 0x0408;
+const u32 PBS_MARQUEE = 0x0008;
+const u32 PBM_SETMARQUEE = 0x040A;
 
 // winuser.h: scroll bars.
 const i32 SB_HORZ = 0;
@@ -223,7 +248,31 @@ const i32 VK_RWIN = 0x5C;
 const u64 VK_PROCESSKEY = 0xE5;
 const u32 MAPVK_VK_TO_CHAR = 2;
 const u32 PT_TOUCH = 2;
+const u32 PT_PEN = 3;
+const u32 POINTER_FLAG_INRANGE = 0x0002;
 const u32 POINTER_FLAG_INCONTACT = 0x0004;
+const u32 POINTER_FLAG_CANCELED = 0x8000;
+const u32 PEN_FLAG_BARREL = 0x0001;
+const u32 PEN_FLAG_INVERTED = 0x0002;
+const u32 PEN_FLAG_ERASER = 0x0004;
+const u32 PEN_MASK_PRESSURE = 0x0001;
+/// What `GetMessageExtraInfo` says of a message of the mouse that Windows has made from a pen or a finger, and the bit for a finger.
+const u64 MADE_FROM_POINTER = 0xFF515700;
+const u64 MADE_FROM_FINGER = 0x0080;
+const u32 GMMP_USE_DISPLAY_POINTS = 1;
+const i32 SM_CXDOUBLECLK = 36;
+const i32 SM_CYDOUBLECLK = 37;
+const u32 GID_END = 2;
+const u32 GID_ZOOM = 3;
+const u32 GID_PAN = 4;
+const u32 GID_ROTATE = 5;
+const u32 GF_BEGIN = 0x0001;
+const u32 GC_ALLGESTURES = 0x0001;
+const u32 GC_PAN = 0x0001;
+const u32 GC_PAN_WITH_SINGLE_FINGER_VERTICALLY = 0x0002;
+const u32 GC_PAN_WITH_SINGLE_FINGER_HORIZONTALLY = 0x0004;
+const u32 GC_PAN_WITH_GUTTER = 0x0008;
+const u32 GC_PAN_WITH_INERTIA = 0x0010;
 const u32 TME_LEAVE = 0x0002;
 
 // dwmapi.h.
@@ -241,6 +290,7 @@ const u32 DWMSBT_MAINWINDOW = 2;
 const u32 SRCCOPY = 0x00CC0020;
 const u32 CLEARTYPE_QUALITY = 5;
 const u32 DEFAULT_CHARSET = 1;
+const u32 FR_PRIVATE = 0x10;
 const i32 FW_NORMAL = 400;
 
 /// How many pixels an inch has on a display that isn't scaled. There a point is a pixel.
@@ -270,7 +320,16 @@ const i32 UIA_IS_ENABLED = 30010;
 const i32 UIA_AUTOMATION_ID = 30011;
 const i32 UIA_IS_CONTROL = 30016;
 const i32 UIA_IS_CONTENT = 30017;
+const i32 UIA_IS_PASSWORD = 30019;
 const i32 UIA_IS_OFFSCREEN = 30022;
+const i32 UIA_ARIA_STATES = 30102;
+/// The properties of a control whose changes a reader is told.
+const i32 UIA_VALUE_TEXT = 30045;
+const i32 UIA_RANGE_VALUE = 30047;
+const i32 UIA_OPEN_STATE = 30070;
+const i32 UIA_TOGGLE_STATE = 30086;
+const i32 UIA_HEADING = 30173;
+const i32 UIA_FIRST_HEADING = 80051;
 const i32 UIA_EXPAND = 10005;
 const i32 UIA_SELECTION_ITEM = 10010;
 const i32 UIA_PLACE_IN_SET = 30152;
@@ -288,12 +347,17 @@ const u32 WTNCA_NODRAWICON = 2;
 const u32 WTNCA_NOSYSMENU = 4;
 const u32 WM_TIMER = 0x0113;
 const u32 WM_CUT = 0x0300;
+const u32 WM_COPY = 0x0301;
 const u32 WM_PASTE = 0x0302;
 const u32 WM_CLEAR = 0x0303;
 const u32 WM_UNDO = 0x0304;
 const u32 EM_UNDO = 0x00C7;
 const u32 WM_IME_COMPOSITION = 0x010F;
 const u64 MK_LBUTTON = 0x0001;
+/// The five buttons of a mouse together.
+const u64 MK_BUTTONS = 0x0073;
+const u64 MK_SHIFT = 0x0004;
+const u64 MK_CONTROL = 0x0008;
 const u32 WS_EX_LAYERED = 0x00080000;
 const u32 LWA_ALPHA = 2;
 const i64 HTTRANSPARENT = -1;

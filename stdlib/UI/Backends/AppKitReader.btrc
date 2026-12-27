@@ -5,6 +5,7 @@ import Library.Geometry.Rect;
 import Library.UI.Backends.{AppKitBackend, AppKitControls, AppKitDrawing, AppKitPeers};
 import Library.UI.ControlCatalog;
 import Library.UI.RawAppKit;
+import Library.UI.Tree.FieldParts;
 import Library.UI.View.View;
 
 Rect frameOfView(NSView view) {
@@ -58,11 +59,16 @@ public struct AppKitReader {
 		return v != null ? (NSSwitch_state(v) != 0) : null;
 	}
 
-	/// The text that AppKit shows in a label or a field, or null for another view.
+	/// The text that AppKit shows in a label or a field, or null for another view. Of a password it says only that there is one.
 	public string? textOf(Handle<View> handle) {
 		self.backend.ensureOpen();
 		NodePeer? peer = self.backend.peers[handle];
-		return peer != null && (peer.kind == ControlKind.Label || isAppKitField(peer.kind)) ? appKitText(NSControl_stringValue(peer.view)) : null;
+		if (peer == null || peer.kind != ControlKind.Label && !controlIsTyped(peer.kind)) {
+			return null;
+		}
+		NSString? text = NSControl_stringValue(peer.view);
+		bool isHidden = peer.kind == ControlKind.PasswordField && text != null && NSString_length(text) > 0;
+		return isHidden ? HIDDEN_TEXT : appKitText(text);
 	}
 
 	/// Reads the live selected index of a native `Picker` (`NSPopUpButton`) or `SegmentedControl`, or `null`.

@@ -16,6 +16,8 @@ const f64 WHEEL_NOTCH = 120.0;
 const f64 WHEEL_LINE = 20.0;
 /// How long it takes until about two thirds of a notch are scrolled, in seconds.
 const f64 WHEEL_EASE = 0.045;
+/// The same for a content that a finger has thrown.
+const f64 THROW_EASE = 0.325;
 /// Less than this is no scroll any more, in points.
 const f64 LEAST_SCROLL = 0.5;
 /// How far an arrow key scrolls, how much of a page stays when a key scrolls by one, and the room around what a key has brought into view.
@@ -67,6 +69,8 @@ class Win32Scroll {
 	private Handle<View> target = Handle();
 	private f64 restX = 0.0;
 	private f64 restY = 0.0;
+	/// How long about two thirds of that take, in seconds.
+	private f64 ease = WHEEL_EASE;
 	/// The scroll view whose bar is under the pointer or dragged.
 	Handle<View> hovered { get; private set; } = Handle();
 	private bool isAcross = false;
@@ -87,7 +91,7 @@ class Win32Scroll {
 			session.dispatchEvent(UISyntheticEvent.Scroll(target, x, y));
 			return;
 		}
-		if (target != self.target && self.scrollerOf(session.host, target) != self.scrollerOf(session.host, self.target)) {
+		if (self.ease != WHEEL_EASE || target != self.target && self.scrollerOf(session.host, target) != self.scrollerOf(session.host, self.target)) {
 			self.stop();
 		}
 		self.target = target;
@@ -135,20 +139,30 @@ class Win32Scroll {
 		return true;
 	}
 
-	private void begin(Handle<View> view, f64 x, f64 y) {
+	private void begin(Handle<View> view, f64 x, f64 y, f64 ease = WHEEL_EASE) {
 		self.target = view;
 		self.restX = x;
 		self.restY = y;
+		self.ease = ease;
+	}
+
+	/// Lets the content of `view` go on that a finger has thrown with `speed`, in points a second, until it's slow.
+	void glide(UISession session, Handle<View> view, Point speed) {
+		if (!session.host.motions.isReduced) {
+			self.begin(view, speed.x * THROW_EASE, speed.y * THROW_EASE, THROW_EASE);
+			session.askForFrame();
+		}
 	}
 
 	void stop() {
 		self.restX = 0.0;
 		self.restY = 0.0;
+		self.ease = WHEEL_EASE;
 	}
 
 	/// Scrolls the part of a notch that a picture after `seconds` shows.
 	void moveOn(UISession session, f64 seconds) {
-		f64 part = session.host.motions.isReduced ? 1.0 : 1.0 - Math.exp(-seconds / WHEEL_EASE);
+		f64 part = session.host.motions.isReduced ? 1.0 : 1.0 - Math.exp(-seconds / self.ease);
 		f64 x = Math.abs(self.restX) < LEAST_SCROLL ? self.restX : self.restX * part;
 		f64 y = Math.abs(self.restY) < LEAST_SCROLL ? self.restY : self.restY * part;
 		self.restX -= x;

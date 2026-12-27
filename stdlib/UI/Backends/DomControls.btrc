@@ -6,7 +6,7 @@ import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.Inspection;
 import Library.UI.RawDom;
-import Library.UI.Tree.ViewTree;
+import Library.UI.Tree.{ValueText, ViewTree};
 import Library.UI.View.View;
 
 /// Where a meter changes its color, as a part of its length.
@@ -86,6 +86,8 @@ Element makeControl(ControlKind kind) {
 			return makeInput("text", "n");
 		case ControlKind.SearchField:
 			return makeInput("search", "n");
+		case ControlKind.PasswordField:
+			return makeInput("password", "n");
 		case ControlKind.Slider:
 			Element slider = makeInput("range", "n");
 			HTMLInputElement_setStep(slider, "any");
@@ -264,7 +266,12 @@ void showValue(ViewTree tree, Handle<View> node, ControlKind kind, Element eleme
 		}
 		HTMLInputElement_setValue(element, f"{tree.valueOf(node)}");
 	} else if (kind == ControlKind.ProgressIndicator) {
-		HTMLProgressElement_setValue(element, tree.progressOf(node));
+		if (isEndless(tree, node)) {
+			// The browser moves one without a value.
+			Element_removeAttribute(element, "value");
+		} else {
+			HTMLProgressElement_setValue(element, tree.progressOf(node));
+		}
 	} else if (kind == ControlKind.LevelIndicator) {
 		if (isRange) {
 			HTMLMeterElement_setMin(element, low);

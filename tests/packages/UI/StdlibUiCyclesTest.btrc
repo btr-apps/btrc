@@ -15,7 +15,7 @@ import Library.Testing.Test;
 import Library.UI.Backends.DrawnUIBackend;
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
-import Library.UI.Input.Drag;
+import Library.UI.Input.{Drag, Pointer};
 import Library.UI.Items.{Item, ItemLayout};
 import Library.UI.Layout.GridTrack;
 import Library.UI.ThemeCatalog;
@@ -139,7 +139,7 @@ WeakRef<ControlHost> mountAllSixWidgetsAndDrop(Commands cmds) {
 	Handle<View> curve = UI.curveEditor(tones).size(200.0, 200.0).mount(host, root);
 	host.syncFrame(640.0, 1600.0);
 	Rect plot = host.layout.frame.rectOf(host.tree, curve) || Rect();
-	host.dispatchDrag(curve, Drag(DragPhase.End, plot.center, Point(plot.centerX, plot.y + 60.0)));
+	host.dispatchDrag(curve, Drag(DragPhase.End, plot.center, Pointer(Point(plot.centerX, plot.y + 60.0))));
 	i64 pointsMade = tones.value.length;
 	host.dispatchDoubleClick(curve);
 

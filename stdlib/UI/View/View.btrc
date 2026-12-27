@@ -1,16 +1,20 @@
 //! View: one node of a screen. An app builds its views once, with the functions of `UI`, and mounts them. After that only
 //! what read a state that has changed is read again.
 
-import Library.Commands.Command;
+import Library.Commands.{Command, Content};
 import Library.Core.Collections.Handle;
+import Library.Core.Reactive.State;
 import Library.Core.Text.TextBuffer;
+import Library.Geometry.Point;
 import Library.Image.Color;
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
+import Library.UI.Input.{Drag, Drop, HeldKeys, Keymap, Pinch, Pointer, Stroke};
 import Library.UI.Motion.Spring;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{ControlHost, LookParts, TextParts, ViewRenewal, ViewTree};
+import Library.UI.Tree.{ControlHost, HeldPresses, LookParts, NodeStorage, PointerTakers, TextParts, ViewRenewal, ViewTree};
 import Library.UI.Layout.LayoutAlign;
+import Library.UI.View.{Axis, PointerSteps, UI};
 
 /// The width or height of a view that has to have none. Every display rounds it to 0.
 const f64 NO_LENGTH = 1e-6;
@@ -280,6 +284,221 @@ public class View {
 	public View menu(@lazy @ui Function<Vector<Command>()> shown) {
 		return self.onSurface((host, node) => {
 			host.setMenu(node, shown);
+		});
+	}
+
+	/// Runs `command`, which `Commands.receive` has added, with what a person drops here, as far as it takes that. `command`
+	/// says what it takes: files from another app, a text, or items of a view of this app that gives them with `gives`.
+	///
+	/// While something is dragged over the view it shows that it takes it, and in a list a line shows between which items it goes. A view in
+	/// another one goes first. Items that are dragged in the view itself move, and what comes from elsewhere is copied. While the person holds
+	/// Option on Apple systems and Ctrl elsewhere, items of the view are copied too.
+	///
+	/// Paste runs the same command, in a list with a selection for the place after the last selected item. The view needn't have the focus for that if
+	/// it's the only one in the window that takes what is on the clipboard.
+	///
+	/// With `DropSource.Here` the items of a list can only change their order: those of another list aren't taken.
+	///
+	/// ```btrc ignore
+	/// Command move = commands.receive("songs.move", "Move Songs", [ContentType.items<Song>()], (given) => {
+	/// 	songs.move(given.items<Song>(), given.index || songs.length);
+	/// });
+	/// UI.items<Song>(songs, (song) => Row(song).gives(() => Content.ofItems<Song>(chosen)), selection = chosen).takes(move, DropSource.Here);
+	/// ```
+	public View takes(Command command, DropSource from = DropSource.Anywhere) {
+		return self.onSurface((host, node) => {
+			host.handlersFor(node).takers.push(DropTaker(command.name, from));
+		});
+	}
+
+	/// Lets a person drag something out of the view: items for a view that takes them, a file and a text for other apps, or all of that in one.
+	/// `what` is asked when a drag begins, and a file is only made where it's dropped. On a cell of `UI.items` the item is selected first, so
+	/// `what` can give all that are selected.
+	///
+	/// Copy asks the same, for the view with the focus or the selected item of a list. Cut does it too where the items can move, that is where the
+	/// list also `takes` them.
+	///
+	/// ```btrc ignore
+	/// Photo(photo).gives(() => Content.ofItem(photo.key).withFile(photo.name + ".png", (file) => file.write(photo.png())));
+	/// ```
+	public View gives(@ui Function<Content()> what) {
+		return self.givesAt((_at) => what());
+	}
+
+	/// The same for a view that shows many things, such as a canvas: `what` gets the place from the top left of the view, and gives null
+	/// where nothing can be dragged.
+	public View givesAt(@ui Function<Content?(Point)> what) {
+		return self.onSurface((host, node) => {
+			host.handlersFor(node).given = what;
+			setBits(host.tree, node, NODE_FLAG_GIVES, NODE_FLAG_GIVES, PROP_BIT_GIVES);
+		});
+	}
+
+	/// Calls `begins` as soon as a finger, a pen or the primary button of a mouse presses the view, and `ends` when that is lifted, wherever it is
+	/// by then: for the key of a piano, or for what goes on while it's held. A button that does something once is `UI.button`.
+	///
+	/// Each finger counts for itself, so many views can be pressed at once, and one by many fingers. For each `begins` there is one `ends`, also
+	/// when the view goes away meanwhile, or the system takes the finger. The pointer's place counts from the top left of the view.
+	///
+	/// ```btrc ignore
+	/// key.press((pointer) => { synth.on(note, pointer.pressure); }, () => { synth.off(note); })
+	/// ```
+	public View press(@ui Function<void(Pointer)> begins, @ui Function<void()>? ends = null) {
+		return self.onSurface((host, node) => {
+			host.handlersFor(node).press = PressTaker(begins, ends);
+		});
+	}
+
+	/// Changes `value` while a person drags the view. `next` gets the value from before the drag and how far that is, and returns the new one.
+	///
+	/// For a field of a document, the whole drag is one undo step. Escape, or a call that comes in, takes it back. The places in the drag count
+	/// from where the top left of the view was when the drag began.
+	///
+	/// `along` says in which direction the view is dragged. In the other one a finger scrolls the list that the view is in.
+	///
+	/// ```btrc ignore
+	/// knob.drag<f64>(track.pan, (pan, drag) => Math.clamp(pan - drag.y / 200.0, -1.0, 1.0), along = Axis.Vertical)
+	/// ```
+	public View drag<T>(IValue<T> value, @ui Function<T(T, Drag)> next, Axis along = Axis.Both) {
+		T before = value.peek();
+		bool isMoving = false;
+		return self.dragged((drag) => {
+			before = isMoving ? before : value.peek();
+			isMoving = drag.phase == DragPhase.Move;
+			UI.edit<T>(value, drag.phase == DragPhase.Cancel ? before : next(before, drag), drag.phase);
+		}, along = along);
+	}
+
+	/// Calls `moved` for each movement of a drag of the view, and once more when it ends or is cancelled: for a drag that changes more than one
+	/// value, or that only shows something, such as a frame that selects.
+	///
+	/// With a `step`, a command without arguments, all that the drag changes in the document is one undo step with its name, and Escape takes it back.
+	public View dragged(@ui Function<void(Drag)> moved, Command? step = null, Axis along = Axis.Both) {
+		return self.onSurface((host, node) => {
+			host.handlersFor(node).along = along;
+			PointerSteps<Drag> steps = PointerSteps<Drag>(step, moved, Drag(DragPhase.Cancel, Point(), Pointer()));
+			Point corner = Point();
+			bool isMoving = false;
+			host.onDragged(node, (_node, drag) => {
+				ControlHost? live = @weak(host);
+				if (live == null) {
+					return;
+				}
+				corner = isMoving ? corner : cornerOf(live, node);
+				isMoving = drag.phase == DragPhase.Move;
+				steps.go(live, drag.phase, Drag(drag.phase, Point(drag.start.x - corner.x, drag.start.y - corner.y), drag.pointer.from(corner)));
+			});
+		});
+	}
+
+	/// Lets a person draw on the view with a pen, a finger or a mouse. `draw` gets, once for each picture, all points since the picture before,
+	/// with the pressure and the tilt of a pen. The first point is where the view was pressed, so a tap makes a dot.
+	///
+	/// With a `step`, a command without arguments, the whole stroke is one undo step with its name, and Escape takes it back.
+	///
+	/// ```btrc ignore
+	/// UI.canvas(paint).stroke((stroke) => {
+	/// 	for point in stroke.points { mask.add(point.at, point.pressure * brush.value); }
+	/// }, step = addMask)
+	/// ```
+	public View stroke(@ui Function<void(Stroke)> draw, Command? step = null) {
+		return self.onSurface((host, node) => {
+			PointerSteps<Stroke> steps = PointerSteps<Stroke>(step, draw, Stroke(DragPhase.Cancel, false, []));
+			host.handlersFor(node).stroke = (stroke) => {
+				ControlHost? live = @weak(host);
+				if (live != null) {
+					steps.go(live, stroke.phase, stroke);
+				}
+			};
+		});
+	}
+
+	/// Calls `over` with the pointer while it's over the view and isn't pressed, and with null when it has left. Its place counts from the top
+	/// left of the view. A finger is never over a view, so nothing may only be reached this way.
+	public View hover(@ui Function<void(Pointer?)> over) {
+		return self.onSurface((host, node) => {
+			host.onHovered(node, (pointer) => {
+				ControlHost? live = @weak(host);
+				over(pointer != null && live != null ? pointer.from(cornerOf(live, node)) : null);
+			});
+		});
+	}
+
+	/// Uses a wheel over the view, or two fingers on a touchpad, for something else than scrolling. `turned` gets the pointer, from the top left
+	/// of the view, and by how many points the view would scroll to the right and down.
+	public View wheel(@ui Function<void(Pointer, f64, f64)> turned) {
+		return self.onSurface((host, node) => {
+			host.onWheel(node, (pointer, x, y) => {
+				ControlHost? live = @weak(host);
+				if (live != null) {
+					turned(pointer.from(cornerOf(live, node)), x, y);
+				}
+			});
+		});
+	}
+
+	/// Changes `value` with two fingers on the view, on the screen or on a touchpad: `next` gets the value as it is now and what the fingers have
+	/// done since the last call, and returns the new one. For a field of a document, all of it is one undo step.
+	///
+	/// ```btrc ignore
+	/// photo.transform<Crop>(crop, (now, two) => now.scaledBy(two.factor).turnedBy(two.turn).movedBy(two.moved))
+	/// ```
+	public View transform<T>(IValue<T> value, @ui Function<T(T, Pinch)> next) {
+		T before = value.peek();
+		bool isMoving = false;
+		return self.onSurface((host, node) => {
+			host.onPinched(node, (pinch) => {
+				ControlHost? live = @weak(host);
+				if (live == null) {
+					return;
+				}
+				T now = value.peek();
+				before = isMoving ? before : now;
+				isMoving = pinch.phase == DragPhase.Move;
+				Point corner = cornerOf(live, node);
+				Pinch inside = Pinch(Point(pinch.at.x - corner.x, pinch.at.y - corner.y), pinch.factor, pinch.turn, pinch.moved, pinch.phase);
+				UI.edit<T>(value, pinch.phase == DragPhase.Move ? next(now, inside) : pinch.phase == DragPhase.Cancel ? before : now, pinch.phase);
+			});
+		});
+	}
+
+	/// Runs `command` when a person presses Return in this field, unless it's disabled. The key of a phone's keyboard says "Go" then.
+	public View submits(Command command) {
+		return self.with((host, node) => {
+			host.handlersFor(node).submit = () => {
+				@weak(host).commands?.press(command.name);
+			};
+			host.tree.markDirtySlot(host.tree.requireSlot(node), PROP_BIT_PURPOSE);
+		});
+	}
+
+	/// Lets a person select in `list`, which is a view of `UI.items` with a selection, while they type in this field: with the arrow keys up and
+	/// down and the page keys. Return does what a double click on the selected item does.
+	///
+	/// ```btrc
+	/// import Library.Core.Reactive.{Filtered, Selection, State};
+	/// import Library.UI.Items.ItemLayout;
+	/// import Library.UI.View.{UI, View};
+	///
+	/// View finder(State<string> typed, Filtered<string> found, Selection chosen) {
+	/// 	View list = UI.items<string>(found, (name) => UI.label(name.value), ItemLayout.SystemRows, chosen);
+	/// 	return UI.column([UI.searchField(typed, "Find").picksFrom(list), list]);
+	/// }
+	/// ```
+	public View picksFrom(View list) {
+		return self.with((host, node) => {
+			host.onKey(node, (pressed) => {
+				bool isForList = pressed.move == MoveKey.Up || pressed.move == MoveKey.Down || pressed.move == MoveKey.PageUp || pressed.move == MoveKey.PageDown;
+				ControlHost? live = @weak(host);
+				return live != null && isForList && pressed.held(live.isApple) == HeldKeys() && live.giveKey(list.handle, pressed);
+			});
+			host.handlersFor(node).submit = () => {
+				KeyChord? pressed = KeyChord.parse("Return");
+				if (pressed != null) {
+					@weak(host)?.giveKey(list.handle, pressed);
+				}
+			};
+			host.tree.markDirtySlot(host.tree.requireSlot(node), PROP_BIT_PURPOSE);
 		});
 	}
 

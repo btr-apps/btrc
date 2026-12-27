@@ -15,7 +15,9 @@ DIALOGS = HEAD + """
 import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
+import Library.Geometry.Point;
 import Library.UI.ControlCatalog;
+import Library.UI.Input.Pointer;
 
 /// The tag of the node with the focus, or the title of a button without one.
 string focus(UISession session) {
@@ -76,7 +78,7 @@ void main() {
 		session.host.setFocus(session.tree.findByTag("write"));
 		keys(session, "Return");
 		state(session, "its own button does", saved, exported, exporting.value, name.value);
-		Console.print(f"behind it: focus {session.host.setFocus(session.tree.findByTag("title"))}, click {session.dispatchEvent(UISyntheticEvent.Click(session.tree.findByTag("save")))}, press {session.dispatchEvent(UISyntheticEvent.PointerDown(20.0, 20.0, 1))}");
+		Console.print(f"behind it: focus {session.host.setFocus(session.tree.findByTag("title"))}, click {session.dispatchEvent(UISyntheticEvent.Click(session.tree.findByTag("save")))}, press {session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(Point(20.0, 20.0), 1)))}");
 
 		showing.value = true;
 		state(session, "a popover in it", saved, exported, exporting.value, name.value);

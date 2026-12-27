@@ -1,7 +1,9 @@
 //! CommandArguments: the values that a command was given, read by name.
 
 import Library.Commands.Command;
+import Library.Commands.CommandRun;
 import Library.Commands.Commands;
+import Library.Commands.Content;
 import Library.Core.Data.JSON;
 import Library.Core.Text.SecretText;
 
@@ -15,12 +17,17 @@ public struct CommandArguments {
 	@weak private const Commands? owner;
 	/// Gets the answer, if the command works in the background.
 	private const CommandRun? run;
+	/// What was dropped, pasted or chosen, and where it goes, for a command that `Commands.receive` has added.
+	public const Content? content;
+	public const ContentPlace place;
 
-	public CommandArguments(Map<string, JSONValue>? values = null, Commands? commands = null, CommandRun? run = null, Map<string, SecretText>? secrets = null) {
+	public CommandArguments(Map<string, JSONValue>? values = null, Commands? commands = null, CommandRun? run = null, Map<string, SecretText>? secrets = null, Content? content = null, ContentPlace place = ContentPlace()) {
 		self.values = values || Map<string, JSONValue>();
 		self.secrets = secrets || Map<string, SecretText>();
 		self.owner = commands;
 		self.run = run;
+		self.content = content;
+		self.place = place;
 	}
 
 	/// Says what a command answers that works in the background. The function that gets the result calls it. Any other command
@@ -49,7 +56,7 @@ public struct CommandArguments {
 	/// The values for `command`: each is one of its parameters and of the right kind, and all that it needs are there. Null
 	/// counts as not given. A secret can be in `given` too, as what comes as JSON has it there, but not in what this returns. With
 	/// `asksLater` a secret can be missing.
-	static CommandArguments check(Command command, Map<string, JSONValue>? given, Commands? commands = null, CommandRun? run = null, Map<string, SecretText>? secrets = null, bool asksLater = false) {
+	static CommandArguments check(Command command, Map<string, JSONValue>? given, Commands? commands = null, CommandRun? run = null, Map<string, SecretText>? secrets = null, bool asksLater = false, Content? content = null, ContentPlace place = ContentPlace()) {
 		Map<string, JSONValue> values = Map<string, JSONValue>();
 		Map<string, SecretText> hidden = Map<string, SecretText>();
 		if (secrets != null) {
@@ -74,6 +81,10 @@ public struct CommandArguments {
 				if (!parameter.accepts(value)) {
 					throw InvalidArgumentError(f"'{name}' must be of type {CommandParameter.schemaType(parameter.kind)}");
 				}
+				string wanted = parameter.options.isEmpty ? "" : JSON.asString(value) || "";
+				if (!parameter.options.isEmpty && !parameter.options.contains(wanted)) {
+					throw InvalidArgumentError(f"'{command.name}' has no option '{wanted}': it is one of {string.join(parameter.options, ", ")}");
+				}
 				if (parameter.kind == ParameterKind.Secret) {
 					hidden[name] = CommandArguments.hide(value);
 				} else {
@@ -92,7 +103,7 @@ public struct CommandArguments {
 				throw InvalidArgumentError(f"'{command.name}' needs '{parameter.name}'");
 			}
 		}
-		return CommandArguments(values, commands, run, hidden);
+		return CommandArguments(values, commands, run, hidden, content, place);
 	}
 
 	/// The text of `value` as a secret.

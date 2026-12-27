@@ -1,0 +1,38 @@
+//! ChosenPaths: what a dialog has given, on a system whose dialogs give paths.
+
+import Library.Core.Reactive.Background;
+import Library.System.PickedFile;
+
+/// Gives `answer` the files at `paths`. With `isThere`, only those that exist.
+void answerPaths(Vector<string> paths, bool isThere, @ui Function<void(Vector<PickedFile>)> answer) {
+	lookAt(paths, (found) => {
+		Vector<PickedFile> files = [];
+		for facts in found {
+			if (facts.isThere || !isThere) {
+				files.push(facts.file());
+			}
+		}
+		answer(files);
+	});
+}
+
+/// Lets `write` write the file at `path`, and then gives it to `answer`, for a system that has asked for the place already. For null,
+/// the person has chosen none.
+void saveAtPath(string? path, @ui Function<Run(PickedFile)> write, @ui Function<void(PickedFile?, string)> answer) {
+	if (path == null) {
+		answer(null, "");
+		return;
+	}
+	answerPaths([path], false, (files) => {
+		write(files[0]).whenDone((run) => {
+			if (run.error != "") {
+				answer(null, run.error);
+			} else {
+				// Now it's there, and has another size.
+				answerPaths([path], false, (saved) => {
+					answer(saved[0], "");
+				});
+			}
+		});
+	});
+}

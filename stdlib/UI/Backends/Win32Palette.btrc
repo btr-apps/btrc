@@ -133,6 +133,12 @@ class Win32Palette {
 
 	bool isDark { get => self.theme != ThemeMode.Light; }
 
+	/// Whether the person has high contrast on for all apps. Windows then draws neither round corners nor a line around a window without a title bar.
+	bool isForAllApps { get => self.choices.theme == ThemeMode.HighContrast; }
+
+	/// The color of the title bar, or null where Windows chooses it. It has no high contrast for one app alone.
+	Color? titleGround { get => self.theme == ThemeMode.HighContrast && !self.isForAllApps ? self.of(Ink.Canvas) : self.ownOf(Ink.Canvas); }
+
 	void setTheme(ThemeMode theme) {
 		self.theme = theme;
 		self.fill();

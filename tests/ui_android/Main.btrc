@@ -9,9 +9,10 @@ import Library.Core.Memory.Runtime;
 import Library.Core.Reactive.{Outline, Selection, State, StateList};
 import Library.Core.Time.Clock;
 import Library.Interop.Android.{AndroidApp, RawAndroidApp};
+import Library.System.PickedFile;
 import Library.UI.Items.ItemLayout;
 import Library.UI.Motion.Spring;
-import Library.UI.Services.{FilePicker, PickedFile};
+import Library.UI.Services.FilePicker;
 import Library.UI.ThemeCatalog;
 import Library.UI.View.{UI, View, Window};
 

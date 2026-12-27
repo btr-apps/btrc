@@ -9,11 +9,12 @@ import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
 import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
-import Library.UI.Backends.{UIBackend, Win32Answers, Win32Areas, Win32Capture, Win32Constants, Win32Controls, Win32Drawing, Win32FieldPrint, Win32Frames, Win32Input, Win32Look, Win32Menus, Win32Palette, Win32Peers, Win32Picture, Win32Program, Win32Reading, Win32Scroll, Win32Text, Win32Views, Win32Window, Win32WindowMenus};
+import Library.UI.Backends.{UIBackend, Win32Answers, Win32Areas, Win32Capture, Win32Constants, Win32Controls, Win32Drawing, Win32FieldPrint, Win32Frames, Win32Input, Win32Look, Win32Menus, Win32Palette, Win32Peers, Win32Picture, Win32Program, Win32Question, Win32Reading, Win32Scroll, Win32Text, Win32Views, Win32Window, Win32WindowMenus};
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.Inspection;
 import Library.UI.Layout.{FormLook, LayoutAlign, TextMeasurer, ViewLook};
+import Library.UI.Question;
 import Library.UI.Services.Menu;
 import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
@@ -25,7 +26,7 @@ import Library.UI.Win32.RawWin32;
 const f64 RATE_WITHOUT_DISPLAY = 1.0;
 
 /// The views of one window of Windows.
-public class Win32Backend implements IUIBackend, IFrameCapture {
+public class Win32Backend implements IUIBackend, IUIQuestions, IUIMenuButtons, IUITextEditing, IFrameCapture {
 	/// The window that it fills, which it closes at the end.
 	const Win32Window window;
 	private const Win32Program program;
@@ -40,6 +41,10 @@ public class Win32Backend implements IUIBackend, IFrameCapture {
 	private const Win32WindowMenus menus;
 	private const Win32Answers answers;
 	private const Win32Reading reading;
+	private const Win32Question asking;
+	/// Whether the title bar and the menu bar still have the colors of the theme before. They change right after the picture of the content,
+	/// so that a person sees both at once.
+	private bool isFrameOld = false;
 	/// Who gets what a person does in the window.
 	@weak UISession? session = null;
 	public ThemeMode themeMode { get => self.colors.theme; }
@@ -75,6 +80,7 @@ public class Win32Backend implements IUIBackend, IFrameCapture {
 		self.menus = menus;
 		self.answers = Win32Answers(views, picture, controls, colors, frames, menus, input);
 		self.reading = Win32Reading(views);
+		self.asking = Win32Question(window.handle());
 		views.owner = program.follow((window, message, first, second, place) => @weak(self)?.handlePart(window, message, first, second, place));
 		window.follower = (window, message, first, second, place) => @weak(self)?.handle(window, message, first, second);
 	}
@@ -100,6 +106,14 @@ public class Win32Backend implements IUIBackend, IFrameCapture {
 		if (message == WM_MEASUREITEM || message == WM_DRAWITEM) {
 			// The bar is measured before the window has its content.
 			return self.isClosed ? null : self.program.menus.answer(message, second);
+		}
+		// These two also come when the session has closed while the window asked.
+		if (message == WM_ENTERIDLE && first == MSGF_DIALOGBOX) {
+			self.asking.meet(u64(second));
+			return null;
+		}
+		if (message == WM_APP_ANSWER) {
+			return self.takeAnswer(session, i32(first), i32(second));
 		}
 		if (session == null) {
 			return null;
@@ -216,10 +230,10 @@ public class Win32Backend implements IUIBackend, IFrameCapture {
 		return session != null && self.answers.takePress(session, window, at);
 	}
 
-	/// Takes a turn of the wheel at the place `x`, `y` of the desktop. False if Windows' own control needs it, such as an open list.
-	bool takeWheel(u64 window, i32 x, i32 y, i32 turn, bool isAcross) {
+	/// Takes a turn of the wheel at the place `at` of the desktop. False if Windows' own control needs it, such as an open list.
+	bool takeWheel(u64 window, u64 turn, i64 at, bool isAcross) {
 		UISession? session = self.live;
-		return session != null && self.answers.takeWheel(session, window, x, y, turn, isAcross, self.program.choices);
+		return session != null && self.answers.takeWheel(session, window, turn, at, isAcross, self.program.choices);
 	}
 
 	/// The person has chosen something else for all apps than `before`.
@@ -258,9 +272,21 @@ public class Win32Backend implements IUIBackend, IFrameCapture {
 		if (session != null) {
 			session.gestures.doubleClickNanos = i64(GetDoubleClickTime()) * 1000000;
 			session.host.focus.reachesAll = true;
+			self.showSecrets(session.host);
 		}
 		self.views.markAll();
 		self.followWindow(false);
+	}
+
+	/// Gives the password fields what the app has for them. The tree has no secrets, so they had none before there was a session.
+	private void showSecrets(ControlHost host) {
+		for node in self.views.windows {
+			Win32Peer? peer = self.views.peers[node];
+			HWND? control = peer.control;
+			if (peer != null && control != null && peer.kind == ControlKind.PasswordField) {
+				self.controls.update(host.tree, host, node, peer.kind, control, PROP_BIT_TEXT, self.views.scale);
+			}
+		}
 	}
 
 	/// Tells the session of the window's display, and of its size if Windows has changed that.
@@ -328,6 +354,7 @@ public class Win32Backend implements IUIBackend, IFrameCapture {
 		self.lastFrame = now;
 		session.showFrame(now);
 		self.picture.show(session);
+		self.paintFrame();
 		if (self.input.scroll.isMoving) {
 			self.frames.ask();
 		}
@@ -339,7 +366,29 @@ public class Win32Backend implements IUIBackend, IFrameCapture {
 			// The first picture has to get the graphics card, which takes a while. The window would be empty until then.
 			self.picture.show(session);
 		}
+		self.paintFrame();
 		self.window.show();
+	}
+
+	/// A task dialog is light over a dark window too, and doesn't know a high contrast that only this app has. The library's own fits there.
+	public bool showQuestion(Question question) {
+		return !self.isClosed && (self.colors.theme == ThemeMode.Light || self.colors.isForAllApps) && self.asking.show(question);
+	}
+
+	@noThrow public void closeQuestion() {
+		self.asking.close();
+	}
+
+	/// Whether there is still a dialog, whose thread would never end if its window went first.
+	bool isAsking { get => self.asking.isShown; }
+
+	private i64 takeAnswer(UISession? session, i32 button, i32 error) {
+		try {
+			self.asking.end(button, error);
+		} catch (IError failed) {
+			session?.report(failed);
+		}
+		return 0;
 	}
 
 	public void closeWindow() {
@@ -354,6 +403,10 @@ public class Win32Backend implements IUIBackend, IFrameCapture {
 			self.picture.show(session);
 		}
 		captureAreas(self.views.areas, self.views.scale, into);
+		HWND? dialog = self.asking.dialog;
+		if (dialog != null && IsWindowVisible(dialog) != 0) {
+			captureDialog(dialog, self.window.handle(), into);
+		}
 	}
 
 	@inline @realtime public UIBackendKind backendKind { get => UIBackendKind.Win32; }
@@ -377,6 +430,29 @@ public class Win32Backend implements IUIBackend, IFrameCapture {
 
 	/// As in the settings of Windows 11, where each row is a card.
 	public FormLook formLook { get => FormLook(Insets.symmetric(24.0, 16.0), 48.0, Insets.symmetric(CARD_INSET, 6.0), mostWidth = 1000.0, headingGap = 6.0, headingInset = 1.0, rowGap = 4.0, buttonAlign = LayoutAlign.Start); }
+
+	public bool openMenuOf(Handle<View> handle) {
+		return !self.isClosed && self.menus.openBelow(handle);
+	}
+
+	public bool editText(TextEdit edit) {
+		Win32Peer? peer = self.isClosed ? null : self.views.peers[self.views.focusShown];
+		HWND? field = peer != null && controlIsTyped(peer.kind) ? peer.control : null;
+		if (field == null) {
+			return false;
+		}
+		switch (edit) {
+			case TextEdit.Cut:
+				SendMessageW(field, WM_CUT, 0, 0);
+			case TextEdit.Copy:
+				SendMessageW(field, WM_COPY, 0, 0);
+			case TextEdit.Paste:
+				SendMessageW(field, WM_PASTE, 0, 0);
+			case TextEdit.SelectAll:
+				SendMessageW(field, EM_SETSEL, 0, -1);
+		}
+		return true;
+	}
 
 	// The nodes.
 
@@ -435,7 +511,7 @@ public class Win32Backend implements IUIBackend, IFrameCapture {
 		around.mark(peer.rect);
 		HWND? control = peer.control;
 		if (control != null) {
-			self.controls.update(tree, handle, peer.kind, control, dirtyMask, self.views.scale);
+			self.controls.update(tree, session.host, handle, peer.kind, control, dirtyMask, self.views.scale);
 			ValidateRect(control);
 			peer.fieldPrint?.renew();
 			if ((dirtyMask & (PROP_BIT_FONT | PROP_BIT_OPTIONS)) != 0) {
@@ -506,24 +582,30 @@ public class Win32Backend implements IUIBackend, IFrameCapture {
 	public void setThemeMode(ThemeMode theme) {
 		self.ensureOpen();
 		self.colors.setTheme(theme);
-		self.window.setThemeMode(theme);
 		self.views.dress();
-		self.paintFrame();
-		self.views.markAll();
-		self.frames.ask();
+		self.renewLook();
 	}
 
 	/// Draws all in the colors of the app's theme from now on. The title bar and the menu bar go along with the ground of the window.
 	public void useTheme(Theme? theme) {
 		self.ensureOpen();
 		self.colors.use(theme);
-		self.paintFrame();
+		self.renewLook();
+	}
+
+	private void renewLook() {
+		self.isFrameOld = true;
 		self.views.markAll();
 		self.frames.ask();
 	}
 
 	private void paintFrame() {
-		Color? ground = self.colors.ownOf(Ink.Canvas);
+		if (!self.isFrameOld) {
+			return;
+		}
+		self.isFrameOld = false;
+		self.window.setThemeMode(self.colors.theme);
+		Color? ground = self.colors.titleGround;
 		self.window.paintTitle(ground == null ? DWMWA_COLOR_DEFAULT : gdiColor(ground), ground == null ? DWMWA_COLOR_DEFAULT : gdiColor(self.colors.of(Ink.TextPrimary)));
 		self.menus.renewBar();
 	}

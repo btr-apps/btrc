@@ -3,8 +3,9 @@
 //! It answers later, and gives the clipboard and files only to a page that a person has just clicked or pressed a key in.
 
 import Library.Core.Reactive.Background;
+import Library.System.PickedFile;
 import Library.UI.RawDom;
-import Library.UI.Services.{FilePicker, PickedFile, UIServices, WebFiles, WebMenu, WebPromise};
+import Library.UI.Services.{FilePicker, UIServices, WebFiles, WebMenu, WebPromise};
 
 const string NO_NAMED_CLIPBOARD = "a browser has only one clipboard";
 const string NO_CLIPBOARD = "a browser gives the clipboard only to a page from a safe address, such as one with https";
@@ -51,6 +52,9 @@ class WebServices implements IUIServices {
 			answer(run.error == "" ? file : null, run.error);
 		});
 	}
+
+	/// The dialog stays until the person closes it, and its answer doesn't count any more.
+	public void closeAsk() {}
 
 	/// A page can't open a file again without asking.
 	public void reopen(string _kept, @ui Function<void(Vector<PickedFile>)> answer) {
