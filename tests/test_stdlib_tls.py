@@ -578,7 +578,9 @@ class RetryingServer implements ITransport {
 	}
 
 	public i64 write(const MemoryRange<u8> data) {
-		self.received.extend(data);
+		for byte in data {
+			self.received.push(byte);
+		}
 		return data.length;
 	}
 
