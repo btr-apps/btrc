@@ -23,6 +23,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 from btrc.build import build  # noqa: E402
 from native_macos import live_metal  # noqa: E402
 from manifests import manifest  # noqa: E402
+from test_stdlib_gpu_xplat import gpu_app_store  # noqa: E402
 
 
 def _build_prog(code: str):
@@ -32,7 +33,7 @@ def _build_prog(code: str):
     pkg.mkdir()
     (pkg / "btrc.toml").write_text(manifest("GpuRenderApp", "Library.Core", "Library.Geometry", "Library.System", "Library.GPU"))
     (pkg / "Main.btrc").write_text(code)
-    return td, build(pkg, root / "store", jobs=4)
+    return td, build(pkg, gpu_app_store(), jobs=4)
 
 
 def _run_prog(code: str) -> list[str]:

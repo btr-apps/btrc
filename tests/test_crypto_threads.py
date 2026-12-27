@@ -15,9 +15,11 @@ from test_crypto_rsa import number, private
 from test_stdlib_crypto_scripting import _SharedStoreTestCase
 
 THREADS, FEWER = 16, 4  # with the primes of the RSA key, and without them, which takes four times as long
-KEY = rsa_key()
 
-PROGRAM = f"""import Library.Core.Bytes.Hex;
+
+def program(rounds: int) -> str:
+    key = rsa_key()
+    return f"""import Library.Core.Bytes.Hex;
 import Library.Core.Concurrency.{{Atomic, JobQueue, Task}};
 import Library.Core.Time.{{Clock, Duration}};
 import Library.Crypto.{{ASN1, BigInt, Ed25519, KeyPair, NISTCurve, RSA, SystemRandom, X509Key}};
@@ -36,7 +38,7 @@ struct PublicKeys {{
 /// How many signatures of a message are right.
 @send i64 signAll(string text, PublicKeys known, X509PrivateKey rsa, X509PrivateKey p256, X509PrivateKey p384, X509PrivateKey ed25519) {{
 	const MemoryRange<u8> message = text.toBytes();
-	RSAPublicKey modulus = RSAPublicKey.fromHex("{KEY.n:x}", "{E:x}");
+	RSAPublicKey modulus = RSAPublicKey.fromHex("{key.n:x}", "{E:x}");
 	i64 right = oneIf(RSA.verifyPSS(modulus, message, rsa.sign(X509SignatureAlgorithm.RsaPssSha256, message)));
 	right += oneIf(RSA.verifyPKCS1v15(modulus, message, rsa.sign(X509SignatureAlgorithm.RsaPkcs1Sha256, message)));
 	const MemoryRange<u8> short = ASN1.decodeECDSASignature(p256.sign(X509SignatureAlgorithm.EcdsaSha256, message), 32);
@@ -49,7 +51,7 @@ struct PublicKeys {{
 
 /// Threads that wait for `mayStart`. Only they have the keys when this has returned, so the last one to end loses them.
 Vector<Task<i64>> start(Atomic<bool> mayStart, bool withPrimes) {{
-	RSAPrivateKey key = withPrimes ? RSAPrivateKey.fromCRT({', '.join(map(number, (KEY.n, E, *KEY[1:])))}) : {private(KEY)};
+	RSAPrivateKey key = withPrimes ? RSAPrivateKey.fromCRT({', '.join(map(number, (key.n, E, *key[1:])))}) : {private(key)};
 	KeyPair onP256 = NISTCurve.p256().generateKeyPair();
 	KeyPair onP384 = NISTCurve.p384().generateKeyPair();
 	KeyPair onEd25519 = Ed25519.generateKeyPair();
@@ -110,12 +112,14 @@ void main() {{
 	jobs.close();
 	Console.print(f"{{right.get()}} {{group.failedCount}}");
 }}
+
+const i64 ROUNDS = {rounds};
 """
 
 
 class TestSharedKeys(_SharedStoreTestCase):
     def signed(self, rounds: int) -> None:
-        lines = self._run(["Library.Core", "Library.Crypto"], PROGRAM + f"\nconst i64 ROUNDS = {rounds};\n")
+        lines = self._run(["Library.Core", "Library.Crypto"], program(rounds))
         self.assertEqual(lines, [f"{THREADS * rounds * 5}", f"{FEWER * rounds * 5}", f"{THREADS} 0"])
 
     def test_the_thread_sanitizer_finds_nothing(self) -> None:
