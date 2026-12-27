@@ -1,5 +1,6 @@
 """What a call says of the objects that it gives as an interface: the class of each, or the caller's own parameter that
-has it. effect_graph.py leaves out the methods of all other classes for that."""
+has it, also by way of a variable that never has another one, like the one that a loop has its items in. effect_graph.py
+leaves out the methods of all other classes for that."""
 
 from collections.abc import Iterator
 
@@ -16,10 +17,15 @@ class Passed:
     def __init__(self, checker, declaration: Core, takes: list[Local]):
         self.types, self.language = checker.types, checker.language
         self.places = {each: at for at, each in enumerate(takes) if self.is_open(each.type)}
-        if self.places:  # those that have the same object everywhere in the function's own code
-            for each in {*reassigned(declaration), *(each.source or each for node in every(declaration) for each in (
-                    node.closure or {}).get("captures", ()))}:
-                self.places.pop(each, None)
+        nodes = every(declaration)
+        new = [(node.values[to], node.values[value]) for node in nodes for to, value in node.feature.assigns if (
+            value is not None and isinstance(node.values[to], Local) and self.is_open(node.values[to].type))]
+        if self.places or new:  # those that have the same object everywhere in the function's own code
+            others = {*reassigned(declaration), *(each.source or each for node in nodes for each in (
+                node.closure or {}).get("captures", ()))}
+            self.places = {each: at for each, at in self.places.items() if each not in others}
+            for local, value in new:
+                self.places.update({} if local in others or (what := self.what(value)) == "" else {local: what})
 
     def is_open(self, name: str) -> bool:
         """Whether a value of a type is an object, or `null`, of a class that the type doesn't say."""
@@ -38,9 +44,13 @@ class Passed:
         if node.feature.callable not in ("reference", "bound"):
             for at, each in enumerate(releases.gets(node)):
                 if self.is_open(each.type):
-                    value = releases.itself(self.language, each)
-                    has[at] = self.places.get(variable(value), self.known(value))
+                    has[at] = self.what(each)
         return (f"{CLASS}{at}{CLASS}{what}" for at, what in has.items() if what != "")
+
+    def what(self, value: Core) -> int | str:
+        """The place of the parameter that a value is, or its class, or "" if nobody can say."""
+        value = releases.itself(self.language, value)
+        return self.places.get(variable(value), self.known(value))
 
     def known(self, value: Core) -> str:
         """The class of the object that a value is, or one that it extends, or "" if its type doesn't say that."""

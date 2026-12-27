@@ -56,6 +56,13 @@ i64 last(ISource source, ISource other) {
 	return found.next();
 }
 
+/// Has the object in another variable, and nothing else ever.
+i64 renamed(ISource source) {
+	ISource found = source;
+	ISource same = found;
+	return same.next();
+}
+
 @realtime i64 ofPrinted(Printed source) {
 	return twice(source); // 9: error E0136: 'ofPrinted' forbids 'allocates', reached 'allocates' via ofPrinted > twice > ISource.next > Printed.next > ConsoleOutput.writeLine
 }
@@ -78,6 +85,10 @@ i64 last(ISource source, ISource other) {
 
 @realtime i64 ofOther(Constant one, Printed other) {
 	return last(one, other); // 9: error E0136: 'ofOther' forbids 'allocates', reached 'allocates' via ofOther > last > ISource.next > Printed.next > ConsoleOutput.writeLine
+}
+
+@realtime i64 ofRenamed(Constant one, Printed other) {
+	return renamed(one) + renamed(other); // 24: error E0136: 'ofRenamed' forbids 'allocates', reached 'allocates' via ofRenamed > renamed > ISource.next > Printed.next > ConsoleOutput.writeLine
 }
 
 @realtime i64 ofChosen(Constant one, Printed other, bool isFirst) {

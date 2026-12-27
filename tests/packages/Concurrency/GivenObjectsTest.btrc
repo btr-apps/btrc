@@ -52,6 +52,20 @@ i64 firstOf(ISource first, ISource? second) {
 	return firstOf(one, other);
 }
 
+/// The loop has the list in a variable of its own.
+i64 lengths(IIterable<string> names) {
+	i64 all = 0;
+	for name in names {
+		all += name.length;
+	}
+	return all;
+}
+
+i64 lengthsOfConstants() {
+	IIterable<string> names = ["Lake", "River"];
+	return lengths(names) + names.length;
+}
+
 i64 countOf(Vector<string> more) {
 	Vector<string> names = ["Sea"];
 	names.extend(more);
@@ -69,6 +83,13 @@ i64 countOf(Vector<string> more) {
 	Task<i64> task = spawn(() => countOf(["Lake", "River"]));
 	Expect.equal(task.join(), 3);
 	Expect.equal(shown.length, 1);
+}
+
+@test void aThreadHasAVectorInAVariableOfTheInterface() {
+	StateList<string> shown = StateList<string>(["Hill"]);
+	Task<i64> task = spawn(() => lengthsOfConstants());
+	Expect.equal(task.join(), 11);
+	Expect.equal(lengths(shown), 4);
 }
 
 @test void aThreadReadsAVectorInParallelInAProgramThatHasAStateList() {
