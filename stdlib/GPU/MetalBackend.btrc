@@ -433,12 +433,9 @@ public class MetalBackend implements IGPUBackend {
 			open.batch.begin();
 			GPUCounts filling = zeros == null ? GPUCounts() : open.encode(zeros);
 			GPUCounts counts = open.encode(cmdBuf);
-			MTLObject? drawable = null;
-			if (frame != null) {
-				MetalSwapchainState? chain = self.objects.swapchains[frame.textureId];
-				drawable = chain?.takeDrawable(frame);
-			}
-			if (open.batch.commit(fenceTicket, drawable)) {
+			MetalSwapchainState? chain = frame != null ? self.objects.swapchains[frame.textureId] : null;
+			MTLObject? drawable = frame != null ? chain?.takeDrawable(frame) : null;
+			if (open.batch.commit(fenceTicket, drawable, chain.isWithWindow == true)) {
 				self.cmdBuffersCount += 1;
 			}
 			self.executed += counts;

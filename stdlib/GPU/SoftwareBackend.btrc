@@ -87,6 +87,8 @@ public class SoftwareSwapchain implements IGPUSwapchain {
 		self.ring.presented(frame, submittedFence, nowNs);
 	}
 
+	public void showWithWindow(bool _isOn) {}
+
 	public void cancel(SwapchainFrame frame) {
 		self.ring.cancel(frame);
 	}
