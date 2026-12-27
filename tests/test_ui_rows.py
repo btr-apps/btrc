@@ -147,30 +147,30 @@ void main() {
 
 
 class Rows(test_stdlib_ui.UiProgram):
-    pass
+    packages = (*test_stdlib_ui.UI_DEPS, "Library.Testing")
 
     def test_the_rows_of_a_list_with_a_spring_go_to_their_places(self):
         """Each line has where a person sees these rows in the first frame after a change, on the way, and at the end. The first frame shows
         them where they were, so nothing jumps, and a frame on the way allocates nothing."""
         self.assertEqual(self._run_ui_prog(GLIDES), [
-            "at first: 0 180 | 0 180 | 0 180",
-            "one goes: 20 40 60 180 240 | 20 40 faded 52 172 232 | 20 - 40 160 220",
-            "one comes: 0 20 clear 20 160 | 0 20 faded 28 168 | 0 20 40 180",
-            "and goes: 0 20 40 180 | 0 20 faded 32 172 | 0 - 20 160",
-            "one moves down: 20 40 80 100 | 44 32 72 100 | 80 20 60 100",
-            "one moves out: 80 100 120 | 129 faded 92 112 | - 80 100",
-            "and back in: 0 -20 clear 20 | 8 -12 faded 28 | 20 0 40",
+            "at first: 16,0 16,180 | 16,0 16,180 | 16,0 16,180",
+            "one goes: 16,20 16,40 16,60 16,180 16,240 | 16,20 16,40 faded 16,52 16,172 16,232 | 16,20 - 16,40 16,160 16,220",
+            "one comes: 16,0 16,20 clear 16,20 16,160 | 16,0 16,20 faded 16,28 16,168 | 16,0 16,20 16,40 16,180",
+            "and goes: 16,0 16,20 16,40 16,180 | 16,0 16,20 faded 16,32 16,172 | 16,0 - 16,20 16,160",
+            "one moves down: 16,20 16,40 16,80 16,100 | 16,44 16,32 16,72 16,100 | 16,80 16,20 16,60 16,100",
+            "one moves out: 16,80 16,100 16,120 | 16,129 faded 16,92 16,112 | - 16,80 16,100",
+            "and back in: 16,0 16,-20 clear 16,20 | 16,8 16,-12 faded 16,28 | 16,20 16,0 16,40",
             "on the way: true, false",
             "allocations in 20 frames of it: 0",
-            "at rest: -3 faded 16 faded 36 | -1 faded 19 faded 39 | 0 20 40",
-            "scrolled by 10 from 80: 70 90 | 62 82 | 50 70",
-            "other songs: - 0 20 | - 0 20 | - 0 20",
-            "nothing left: 0 20 | 0 faded 20 faded | - -",
-            "and new ones: 0 clear 20 clear | 0 faded 20 faded | 0 20",
-            "less motion: 0 20 | 0 20 | 0 20",
-            "fitted rows, from 54: 0 18 36 54 | 0 18 faded 29 47 | 0 - 18 36",
+            "at rest: 16,-3 faded 16,16 faded 16,36 | 16,-1 faded 16,19 faded 16,39 | 16,0 16,20 16,40",
+            "scrolled by 10 from 16,80: 16,70 16,90 | 16,62 16,82 | 16,50 16,70",
+            "other songs: - 16,0 16,20 | - 16,0 16,20 | - 16,0 16,20",
+            "nothing left: 16,0 16,20 | 16,0 faded 16,20 faded | - -",
+            "and new ones: 16,0 clear 16,20 clear | 16,0 faded 16,20 faded | 16,0 16,20",
+            "less motion: 16,0 16,20 | 16,0 16,20 | 16,0 16,20",
+            "fitted rows, from 16,54: 16,0 16,18 16,36 16,54 | 16,0 16,18 faded 16,29 16,47 | 16,0 - 16,18 16,36",
             "a grid: 0 50,0 50 50,150 200 50,200 | 0 faded 30,0 20,30 30,150 20,180 30,200 | - 0 50,0 150 50,150 200",
-            "without a spring: 20 - 40 | 20 - 40 | 20 - 40"])
+            "without a spring: 16,20 - 16,40 | 16,20 - 16,40 | 16,20 - 16,40"])
 
 
 if __name__ == "__main__":

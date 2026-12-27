@@ -16,7 +16,6 @@ import Library.Commands.Command;
 import Library.Core.Collections.Handle;
 import Library.Core.Reactive.{Selection, State, StateList};
 import Library.Geometry.Rect;
-import Library.Testing.Measure;
 import Library.UI.Input.HeldKeys;
 import Library.UI.Inspection;
 import Library.UI.Items.{ItemLayout, ScrollPosition, ShownItem};
