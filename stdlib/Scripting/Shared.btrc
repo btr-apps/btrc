@@ -205,6 +205,12 @@ abstract class HostContents extends SharedContents {
 	/// Puts a value in the place of another one, which isn't known to the engine as anything then.
 	abstract void replace(i64 at, ScriptValue value);
 
+	/// Puts a value into an empty list or map.
+	abstract void fill(ScriptValue value);
+
+	/// Takes all values out.
+	abstract void clear();
+
 	/// Lets go of the list or map, which then ends if nothing else has it.
 	abstract void letGo();
 
@@ -323,6 +329,14 @@ class ListContents extends HostContents {
 		self.items[at] = value;
 	}
 
+	override void fill(ScriptValue value) {
+		self.items.push(value);
+	}
+
+	override void clear() {
+		self.items.clear();
+	}
+
 	override void letGo() {
 		Vector<ScriptValue>? last = self.kept;
 		self.kept = null;
@@ -430,6 +444,14 @@ class MapContents extends HostContents {
 
 	override void replace(i64 at, ScriptValue value) {
 		self.entries[self.entries.keyAt(at)] = value;
+	}
+
+	override void fill(ScriptValue value) {
+		self.entries[""] = value;
+	}
+
+	override void clear() {
+		self.entries.clear();
 	}
 
 	override void letGo() {

@@ -293,7 +293,6 @@ i32 waitPosixPid(i32 pid) {
 			passInterrupted(e);
 		}
 	}
-	return 0;
 }
 
 /// Reads one output stream of a child.
