@@ -2,6 +2,7 @@
 
 import Library.Core.Collections.Handle;
 import Library.Core.Concurrency.JobQueue;
+import Library.Core.Time.Clock;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.Format;
@@ -15,7 +16,7 @@ import Library.GPU.ShaderModule;
 import Library.GPU.Tile;
 import Library.GPU.TileStore;
 import Library.GPU.UploadRing;
-import Library.Testing.Test;
+import Library.Testing.{Expect, Test};
 
 /// A kernel that runs for some hundredths of a second, in Metal's language, which only Apple's systems compile.
 string spinning() {
@@ -61,7 +62,6 @@ string spinning() {
 @test void aFrameThatTheGpuFinishesLateIsLate() {
 	Test.needs(TestNeed.GPU);
 	Test.needs(TestNeed.MacOS);
-	Test.prints(["late: true, longer than a period: true"]);
 	GPUDevice dev = openNativeDevice();
 	try {
 		GPUComputePipeline pipe = dev.createComputePipeline(ShaderModule.fromMSL("spin", GPUShaderStage.Compute, spinning(), 64), "spin");
@@ -71,6 +71,7 @@ string spinning() {
 				IGPUSwapchain chain = dev.createSwapchain(SwapchainDesc(16, 16));
 				try {
 					chain.frameStream.displayRateHz = 120.0;
+					i64 waited = 0;
 					for (i32 i = 0; i < 2; i += 1) {
 						SwapchainFrame? frame = chain.acquireNextDrawable(dev.queue.completedFence);
 						if (frame == null) {
@@ -84,10 +85,17 @@ string spinning() {
 							enc.dispatch(4);
 							enc.endComputePass();
 						}
-						dev.queue.waitFor(dev.queue.submitAndPresent(enc.finish(), chain, frame));
+						i64 submitted = dev.queue.submitAndPresent(enc.finish(), chain, frame);
+						i64 before = Clock.monotonicNanos();
+						dev.queue.waitFor(submitted);
+						if (i == 0) {
+							waited = Clock.monotonicNanos() - before;
+						}
 					}
 					FrameTiming slow = chain.frameStream[0];
-					Console.print(f"late: {slow.overBudget}, longer than a period: {slow.frameDurationNs > 8333333}");
+					string clocks = f"it took {slow.frameDurationNs} ns, and this thread waited {waited} ns";
+					Expect.isTrue(slow.overBudget, clocks);
+					Expect.greaterThan(slow.frameDurationNs, 8333333, clocks);
 				} finally {
 					chain.close();
 				}

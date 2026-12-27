@@ -2,7 +2,7 @@
 
 import GPUTests.Devices;
 import Library.Core.Bytes.Bytes;
-import Library.GPU.{CommandEncoder, Device, Queue, Settings, ShaderCalls, ShaderModule};
+import Library.GPU.{CommandEncoder, Device, Format, Queue, RenderPassDesc, Settings, ShaderCalls, ShaderModule};
 import Library.Testing.{Expect, Test};
 
 @specialize(0) public const u32 TAPS = 3;
@@ -24,6 +24,23 @@ f32 weight(u32 tap) {
 		sum *= 2.0;
 	}
 	output[GPU.globalId().x] = SIGNED ? sum : abs(sum);
+}
+
+/// All bits of each constant.
+@gpu(compute, workgroup = [4, 1, 1]) void kept(WriteBuffer<u32> whole, WriteBuffer<f32> fraction) {
+	u32 i = GPU.globalId().x;
+	whole[i] = i == 0 ? TAPS : (i == 1 ? u32(SHIFT) : (i == 2 ? u32(DOUBLED ? 1 : 0) : u32(SIGNED ? 1 : 0)));
+	fraction[i] = GAIN;
+}
+
+/// A triangle over everything, or over nothing without `SIGNED`.
+@gpu(vertex) f32x4 corner() {
+	u32 i = GPU.vertexIndex();
+	return SIGNED ? f32x4(i == 1 ? 3.0 : -1.0, i == 2 ? 3.0 : -1.0, 0.0, 1.0) : f32x4(-3.0, -3.0, 0.0, 1.0);
+}
+
+@gpu(pixel) f32x4 shade() {
+	return f32x4(GAIN * 0.4, f32(TAPS) * 0.2, DOUBLED ? 1.0 : 0.0, 1.0);
 }
 
 /// What `sums` writes with these constants.
@@ -59,6 +76,57 @@ void usesThem(GPUDevice device) {
 	Expect.equal(sumWith(device, []), f32(-1.0), f"the constants of one call are not those of the next on {name}");
 }
 
+/// Shaders of all three stages have every bit of the constants, and draw `color`.
+void keepsAllBits(GPUDevice device, u32 taps, u32 gain, u32 shift, bool doubled, bool signed, Vector<u8> color) {
+	Vector<ShaderSpecConstant> constants = [
+		ShaderSpecConstant(0, ShaderSpecKind.Uint32, taps), ShaderSpecConstant(1, ShaderSpecKind.Float32, gain), ShaderSpecConstant(2, ShaderSpecKind.Int32, shift),
+		ShaderSpecConstant.fromBool(3, doubled), ShaderSpecConstant.fromBool(200, signed),
+	];
+	ShaderCalls shaders = ShaderCalls(device, constants);
+	GPUBuffer whole = device.createBuffer(16, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC);
+	try {
+		GPUBuffer fraction = device.createBuffer(16, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC);
+		try {
+			GPUTexture drawn = device.createTexture(4, 4, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC);
+			try {
+				GPUCommandEncoder encoder = device.createCommandEncoder();
+				encoder.beginComputePass();
+				shaders.dispatch(encoder, GPU.call(kept, whole.argument(), fraction.argument()), 4);
+				encoder.endComputePass();
+				encoder.beginRenderPass(ColorAttachmentDesc(drawn.id));
+				shaders.draw(encoder, GPU.call(corner), GPU.call(shade), 3);
+				encoder.endRenderPass();
+				device.queue.submit(encoder.finish());
+				device.queue.waitIdle();
+				const MemoryRange<u8> found = whole.readBytes(0, 16);
+				const MemoryRange<u8> seen = drawn.readMipBytes(0, 0);
+				string name = f"{taps} {gain} {shift} {doubled} {signed} on {device.adapterInfo.name}";
+				Expect.equal(Bytes.readU32LE(found, 0), taps, name);
+				Expect.equal(Bytes.readU32LE(fraction.readBytes(0, 16), 0), gain, name);
+				Expect.equal(Bytes.readU32LE(found, 4), shift, name);
+				Expect.equal(Bytes.readU32LE(found, 8), u32(doubled ? 1 : 0), name);
+				Expect.equal(Bytes.readU32LE(found, 12), u32(signed ? 1 : 0), name);
+				Expect.equalItems([seen[0], seen[1], seen[2]], color, name);
+			} finally {
+				drawn.close();
+			}
+		} finally {
+			fraction.close();
+		}
+	} finally {
+		whole.close();
+		shaders.clear();
+	}
+}
+
+/// The largest and smallest numbers, -0 and infinity. The colors are 0.4 of the gain, 0.2 of the taps, and 1 if doubled.
+void keepsEveryBit(GPUDevice device) {
+	keepsAllBits(device, 5, 0x3F800000, 0x80000000, true, true, [102, 255, 255]);
+	keepsAllBits(device, 0x80000000, 0x80000000, 0x7FFFFFFF, false, false, [0, 0, 0]);
+	keepsAllBits(device, 0xFFFFFFFF, 0x7F7FFFFF, 0xFFFF0000, true, false, [0, 0, 0]);
+	keepsAllBits(device, 0, 0x7F800000, 0x0000FFFF, false, true, [255, 0, 0]);
+}
+
 @test void theProgramItselfSeesTheirFirstValues() {
 	Expect.equal(TAPS, u32(3));
 }
@@ -70,4 +138,13 @@ void usesThem(GPUDevice device) {
 @test void theGPUUsesTheConstantsOfAPipeline() {
 	Test.needs(TestNeed.GPU);
 	onOwnGPU(usesThem);
+}
+
+@test void aPipelineOfTheCPUKeepsAllBitsOfItsConstants() {
+	onSoftware(keepsEveryBit);
+}
+
+@test void aPipelineOfTheGPUKeepsAllBitsOfItsConstants() {
+	Test.needs(TestNeed.GPU);
+	onOwnGPU(keepsEveryBit);
 }
