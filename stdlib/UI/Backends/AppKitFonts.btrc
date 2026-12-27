@@ -16,7 +16,7 @@ class BroughtFonts {
 		BroughtFonts.areTold = true;
 		bool isNew = false;
 		for path in appFontPaths() {
-			NSURL? place = NSURL_fileURLWithPath(makeAppKitString(path));
+			NSURL? place = NSURL_fileURLWithPath_isDirectory(makeAppKitString(path), false);
 			// One that macOS can't read is as if it weren't there, and the text has the system's font.
 			isNew = place != null && CTFontManagerRegisterFontsForURL(place, kCTFontManagerScopeProcess(), null) || isNew;
 		}
