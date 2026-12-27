@@ -49,9 +49,11 @@ string shown(ScriptValue row, Vector<string> path) {
 	Expect.equal(shown(left, ["first", "third", "first", "n"]), "10");
 }
 
+/// With something in it and empty.
 @test void aListThatIsInAListOfTheHostTwiceIsStillOneInACopy() {
-	Vector<ScriptValue> inner = [];
-	Vector<ScriptValue> outer = [ScriptValue.ofList(inner), ScriptValue.ofList(inner)];
+	Vector<ScriptValue> full = [ScriptValue.ofInt(5)];
+	Vector<ScriptValue> empty = [];
+	Vector<ScriptValue> outer = [ScriptValue.ofList(full), ScriptValue.ofList(full), ScriptValue.ofList(empty), ScriptValue.ofList(empty)];
 	ScriptValue? kept = null;
 	if (true) {
 		ScriptEngine engine = ScriptEngine();
@@ -59,11 +61,14 @@ string shown(ScriptValue row, Vector<string> path) {
 		kept = engine.eval("let kept = {outer: outer}; push(outer, kept); kept");
 	}
 	Vector<ScriptValue> copy = ((kept || ScriptValue.ofNull()).asMap()["outer"] || ScriptValue.ofNull()).asList();
-	Expect.equal(copy.length, 3);
+	Expect.equal(copy.length, 5);
 	copy[0].asList().push(ScriptValue.ofInt(7));
-	Expect.equal(copy[1].asList().length, 1);
+	copy[2].asList().push(ScriptValue.ofInt(8));
+	Expect.equal(copy[1].toString(), "[5, 7]");
+	Expect.equal(copy[3].toString(), "[8]");
 	// The host's own lists are as the host has left them.
-	Expect.equal(inner.length, 0);
-	inner.push(ScriptValue.ofInt(1));
-	Expect.equal(outer[1].asList().length, 1);
+	Expect.equal(outer[1].toString(), "[5]");
+	Expect.equal(outer[3].toString(), "[]");
+	empty.push(ScriptValue.ofInt(1));
+	Expect.equal(outer[2].toString(), "[1]");
 }

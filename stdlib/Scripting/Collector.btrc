@@ -311,16 +311,29 @@ class ScriptCollector {
 		}
 		Vector<ScriptValue> firsts = [];
 		Vector<ScriptValue> copies = [];
+		Vector<HostContents> empty = [];
+		bool isWhole = false;
 		try {
 			for (i64 i = 0; i < hosts.length; i += 1) {
+				if (hosts[i].length(heap) == 0) {
+					// The mark tells other entries of the same list where its copy is, and an empty one has no first value to put it in.
+					empty.push(hosts[i]);
+					hosts[i].fill(ScriptValue.referring(ScriptData.Int(i), mark));
+				}
 				self.copy(hosts, i, mark, firsts, copies);
 			}
+			isWhole = true;
 		} catch (OutOfMemory error) {
 			// It's tried again after the next collection.
-			self.putBack(hosts, firsts);
-			return;
+		}
+		for host in empty {
+			host.clear();
+			host.copied = 0;
 		}
 		self.putBack(hosts, firsts);
+		if (!isWhole) {
+			return;
+		}
 		for (i64 i = 0; i < hosts.length; i += 1) {
 			if (hosts[i].same == i) {
 				self.takeIn(hosts[i]);
@@ -400,7 +413,7 @@ class ScriptCollector {
 		}
 		try {
 			heap.takeBackMap(slot, LAYOUT_EMPTY, 0, 0);
-			for (i64 i = 0; i < map.keys.length; i += 1) {
+			for (i64 i = 0; i < host.copied; i += 1) {
 				heap.write(slot, map.keys[i], heap.values[host.copy + i], false);
 			}
 		} catch (OutOfMemory error) {
