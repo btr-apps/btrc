@@ -38,6 +38,7 @@ irreducible feature. The compiler's phases read those files and know no language
     jobs.py            the two jobs that run those phases: parse one file, check one declaration
     meta.py            what spec/schema.btrd declares, which every annotation is checked against
     stages.py          the build's queries for those jobs
+    modules.py         and those for the names of modules: what a package and its files can import
     descriptions.py    and what `check` gets besides the code: the shape of a type, and the declaration itself
     constant_rules.py  and those for constants: which are numbers, and which are stored as data
     program.py         the build's queries for the program: the instances of generic functions it uses,
@@ -54,6 +55,7 @@ The build, which knows no language either:
     scheduler.py       runs jobs on this thread and on workers it starts when they pay off
     workers.py         those workers: copies of the process, or new ones
     store.py           the content-addressed cache, shared by every package and branch
+    installed.py       the graph of a check of the standard library, which a package's first check begins with
     toolchain.py       runs the C compiler and linker directly, once a probe shows that gives the same bytes
     packages.py        the packages that a package uses, from folders, the stdlib and git repositories, which
                        tools/packages asks
