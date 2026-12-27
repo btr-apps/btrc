@@ -320,10 +320,15 @@ def output(made: dict, program: str, arguments: list[str], driver: str | None) -
     return ran.stdout.splitlines()
 
 
-def counts(tree: Path, folder: Path, options: argparse.Namespace) -> dict[str, list[dict[str, float]]]:
+def counted(tree: Path, folder: Path, jobs: int) -> dict:
+    """The benchmark program with one beside it that counts."""
+    made = built(tree, folder, "", jobs)
+    return made | {"counting": counting(made, jobs)}
+
+
+def counts(made: dict, options: argparse.Namespace) -> dict[str, list[dict[str, float]]]:
     """For each loop, what each frame counted for one call. The device's name stands under the key ''."""
-    made = built(tree, folder, "", options.jobs)
-    program, names = counting(made, options.jobs)
+    program, names = made["counting"]
     device, *lines = output(made, program, [str(options.calls), str(options.textures), "3", str(len(names)), *options.loops], options.driver)
     found: dict[str, list[dict[str, float]]] = defaultdict(list)
     found[""] = [{device: 1}]
@@ -355,7 +360,7 @@ def main() -> None:
     with tempfile.TemporaryDirectory(prefix="btrc-gpu-bench-") as directory:
         if options.count:
             for number, tree in enumerate(trees):
-                found = counts(tree, Path(directory) / str(number), options)
+                found = counts(counted(tree, Path(directory) / str(number), options.jobs), options)
                 print(f"{tree.name} on {next(iter(found.pop('')[0]))}, {options.calls} calls a frame, counted for each call")
                 for loop, frames in found.items():
                     if not any(frame["retain"] for frame in frames):

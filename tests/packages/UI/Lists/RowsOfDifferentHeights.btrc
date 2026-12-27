@@ -1,0 +1,400 @@
+//! Moved from test_ui_lists.Lists.
+
+import Library.Commands.Command;
+import Library.Core.Collections.Handle;
+import Library.Core.Concurrency.MainQueue;
+import Library.Core.Reactive.Filtered;
+import Library.Core.Reactive.{Selection, State, StateList};
+import Library.Core.Time.Clock;
+import Library.Geometry.Rect;
+import Library.Testing.Measure;
+import Library.Testing.Test;
+import Library.UI.Input.HeldKeys;
+import Library.UI.Inspection;
+import Library.UI.Items.{ItemLayout, ScrollPosition, ShownItem};
+import Library.UI.Tree.Session;
+import Library.UI.View.{UI, View};
+
+/// The numbers of the selected items, up to eight of them, and how many there are.
+string selected(StateList<string> list, Selection selection) {
+	string all = "";
+	i64 told = 0;
+	for (i64 i = 0; i < list.length && told < 8; i += 1) {
+		if (selection.has<string>(list.keyAt(i))) {
+			all += f" {i}";
+			told += 1;
+		}
+	}
+	return f"{selection.length}:{all}";
+}
+
+/// The text in a row.
+string textIn(UISession session, Handle<View> row) { return string.join(textsIn(session.tree, row, []), " "); }
+
+StateList<string> named(i64 count) {
+	StateList<string> list = StateList<string>();
+	for (i64 i = 0; i < count; i += 1) { list.add(f"Song {i}"); }
+	return list;
+}
+
+/// The message number `i`, which has one to six lines.
+string messageOf(i64 i) {
+	string text = f"Message {i}";
+	for (i64 line = 0; line < i * 7 % 6; line += 1) { text += f"\nline {line}"; }
+	return text;
+}
+
+/// How high labels with one to six lines are in a column.
+Vector<f64> heightsInColumn() {
+	UISession session = UISession.headless(300, 900, 120.0);
+	try {
+		Vector<View> labels = [];
+		for (i64 i = 0; i < 6; i += 1) {
+			string text = messageOf(i);
+			labels.push(UI.label(text));
+		}
+		UI.window("Labels", 300, 900).body(UI.column(labels)).mount(session.host);
+		session.sync();
+		Vector<f64> heights = [];
+		heights.resize(6, 0.0);
+		for (i64 i = 0; i < 6; i += 1) {
+			heights[i * 7 % 6] = session.inspectNode(labels[i].handle).frame.height || 0.0;
+		}
+		return heights;
+	} finally { session.close(); }
+}
+
+/// Whether the rows that are seen lie right under each other, each as high as its lines, and what the first one is. In a column
+/// an edge can be rounded the other way, so a height can be one more or less there.
+string look(UISession session, View list, Vector<f64> heights) {
+	Vector<UIInspectNode> rows = [];
+	for node in session.inspectTree() {
+		if (node.parentHandle == list.handle) { rows.push(node); }
+	}
+	rows.sortBy((some, other) => some.frame.y < other.frame.y ? -1 : 1);
+	bool isRight = !rows.isEmpty && rows[0].frame.y <= 0.0;
+	f64 end = rows.isEmpty ? 0.0 : rows[0].frame.y;
+	string first = "";
+	for row in rows {
+		Vector<string> lines = textIn(session, row.handle).split("\n");
+		f64 height = heights[lines.length - 1];
+		isRight = isRight && Math.abs(row.frame.y - end) < 0.001 && Math.abs(row.frame.height - height) <= 1.0;
+		end += row.frame.height;
+		if (first.isEmpty && end > 0.0) { first = f"{lines[0]} at {i64(row.frame.y)}"; }
+	}
+	return f"{isRight && end >= 300.0}, {first}";
+}
+
+@test void rowsOfDifferentHeights() {
+	Test.prints([
+		"1000: true, Message 0 at 0", "down: true, true, Message 113 at -38", "far: true, Message 496 at -30",
+		"others come and go: true", "up: true", "there and back: true, 0 allocations", "start: true, Message 5000 at 0",
+		"100000: true, Message 0 at 0", "down: true, true, Message 113 at -38", "far: true, Message 496 at -30",
+		"others come and go: true", "up: true", "there and back: true, 0 allocations", "start: true, Message 5000 at 0",
+	]);
+	Vector<f64> heights = heightsInColumn();
+	for count in [i64(1000), 100000] {
+		UISession session = UISession.headless(300, 300, 120.0);
+		try {
+			StateList<string> list = StateList<string>();
+			for (i64 i = 0; i < count; i += 1) { list.add(messageOf(i)); }
+			ScrollPosition position = ScrollPosition();
+			View messages = UI.items<string>(list, (message) => UI.label(message.value), ItemLayout.FittedRows(40.0), position = position);
+			UI.window("Chat", 300, 300).body(messages).mount(session.host);
+			session.sync();
+			Console.print(f"{count}: {look(session, messages, heights)}");
+			bool isRight = true;
+			for (i64 i = 0; i < 200; i += 1) {
+				session.dispatchEvent(UISyntheticEvent.Scroll(messages.handle, 0.0, 35.0));
+				session.sync();
+				isRight = isRight && look(session, messages, heights).startsWith("true");
+			}
+			Console.print(f"down: {isRight}, {look(session, messages, heights)}");
+			position.scrollTo(list.keyAt(500));
+			session.sync();
+			Console.print(f"far: {look(session, messages, heights)}");
+			// Rows above that are measured now, come and go move nothing.
+			session.dispatchEvent(UISyntheticEvent.Scroll(messages.handle, 0.0, 3.0));
+			session.sync();
+			string seen = look(session, messages, heights);
+			list.insert(0, messageOf(5000));
+			list.insert(400, messageOf(5001));
+			session.sync();
+			list.removeItem(list.keyAt(3));
+			session.sync();
+			Console.print(f"others come and go: {look(session, messages, heights) == seen}");
+			for (i64 i = 0; i < 100; i += 1) {
+				session.dispatchEvent(UISyntheticEvent.Scroll(messages.handle, 0.0, -35.0));
+				session.sync();
+				isRight = isRight && look(session, messages, heights).startsWith("true");
+			}
+			Console.print(f"up: {isRight}");
+			// The list keeps the heights that it has measured, so a jump there and back ends where it started.
+			i64 allocated = 0;
+			string places = "";
+			for (i64 i = 0; i < 12; i += 1) {
+				i64 before = Measure.allocations();
+				session.dispatchEvent(UISyntheticEvent.Scroll(messages.handle, 0.0, i % 2 == 0 ? 4000.0 : -4000.0));
+				session.sync();
+				allocated = Measure.allocations() - before;
+				if (i == 7) { places = look(session, messages, heights); }
+			}
+			Console.print(f"there and back: {look(session, messages, heights) == places}, {allocated} allocations");
+			position.scrollTo(list.keyAt(0));
+			session.sync();
+			Console.print(f"start: {look(session, messages, heights)}");
+		} finally { session.close(); }
+	}
+}
+
+/// The song in this row.
+string songIn(UISession session, Handle<View> row) {
+	for node in session.inspectTree() {
+		if (node.parentHandle == row && node.text.startsWith("Song")) { return node.text; }
+	}
+	return "none";
+}
+
+/// The row at the top of the view, and where it is.
+string topRow(UISession session, View list) {
+	Handle<View> first = Handle();
+	f64 top = 1000000.0;
+	for node in session.inspectTree() {
+		if (node.parentHandle == list.handle && node.visible && node.frame.bottom > 0.0 && node.frame.y < top) {
+			top = node.frame.y;
+			first = node.handle;
+		}
+	}
+	return first.isNone ? "none" : f"{songIn(session, first)} at {i64(top)}";
+}
+
+/// The scroll bar: how far the view is scrolled, and how long the content is.
+string barOf(UISession session, View list) {
+	return f"{i64(session.tree.viewportScrollYOf(list.handle))} of {i64(session.tree.viewportContentHeightOf(list.handle))}";
+}
+
+/// The song in the row whose button has the focus.
+string focusOf(UISession session) {
+	Handle<View> focused = session.host.focusedHandle;
+	return focused.isNone ? "none" : songIn(session, session.tree.parentOf(focused));
+}
+
+/// Runs a filter to its end, and prints what the bar, the first row and the focus were in its frames.
+void watch(UISession session, View list, Filtered<string> some, State<string> end, string wanted) {
+	string focused = focusOf(session);
+	Set<string> bars = Set<string>();
+	Set<string> firsts = Set<string>();
+	string before = barOf(session, list);
+	bool isStill = true;
+	bool isFocused = true;
+	i64 frames = 0;
+	end.value = wanted;
+	session.sync();
+	while (some.isRunning) {
+		bars.add(barOf(session, list));
+		isStill = isStill && barOf(session, list) == before;
+		string first = topRow(session, list);
+		if (first != "none") { firsts.add(first); }
+		isFocused = isFocused && focusOf(session) == focused;
+		frames += 1;
+		MainThread.waitForValues(10000000);
+		session.sync();
+	}
+	isFocused = isFocused && focusOf(session) == focused;
+	Console.print(f"'{wanted}' ran on {frames > 0}: {bars.length} bar, as before {isStill}; {firsts.length} first row; then {barOf(session, list)}, {topRow(session, list)}; {focused} has the focus {isFocused}");
+}
+
+/// Whether each row that is seen begins where the one above it ends.
+bool isTight(UISession session, View list) {
+	Vector<Rect> frames = [];
+	for node in session.inspectTree() {
+		if (node.parentHandle == list.handle && node.visible) { frames.push(node.frame); }
+	}
+	frames.sortBy((one, other) => i64(one.y * 100.0) - i64(other.y * 100.0));
+	bool isRight = frames.length > 0;
+	for (i64 i = 1; i < frames.length; i += 1) {
+		isRight = isRight && Math.abs(frames[i - 1].y + frames[i - 1].height - frames[i].y) < 0.01;
+	}
+	return isRight;
+}
+
+/// Rows of one and of two lines, while filters come and go.
+void fitted(bool onThreads) {
+	StateList<string> list = StateList<string>();
+	for (i64 i = 0; i < 200000; i += 1) { list.add(i % 3 == 0 ? f"Song {i}\nby two people {i}" : f"Song {i}"); }
+	State<string> end = State("");
+	Filtered<string> some = onThreads ? list.filteredBy(() => {
+		string wanted = end.value;
+		return (song) => song.endsWith(wanted);
+	}) : list.filtered((song) => song.endsWith(end.value));
+	UISession session = UISession.headless(200, 200, 120.0);
+	try {
+		View rows = UI.items<string>(some, (song) => UI.row([UI.label(song.value)]), ItemLayout.FittedRows(20.0));
+		UI.window("Songs", 200, 200).body(rows).mount(session.host);
+		i64 _all = some.length;
+		session.sync();
+		session.dispatchEvent(UISyntheticEvent.Scroll(rows.handle, 0.0, 100007.0 * 20.0));
+		session.sync();
+		// Up to a row that all of the filters keep, and that begins above the view.
+		for (i64 i = 0; i < 20 && !topRow(session, rows).startsWith("Song 100002"); i += 1) {
+			session.dispatchEvent(UISyntheticEvent.Scroll(rows.handle, 0.0, -10.0));
+			session.sync();
+		}
+		string first = topRow(session, rows);
+		bool isRight = !first.endsWith(" at 0");
+		for wanted in ["02", "2", "", "02", ""] {
+			end.value = wanted;
+			session.sync();
+			for (i64 frame = 0; frame == 0 || some.isRunning; frame += 1) {
+				isRight = isRight && isTight(session, rows) && topRow(session, rows) == first;
+				MainThread.waitForValues(10000000);
+				session.sync();
+			}
+			isRight = isRight && isTight(session, rows) && topRow(session, rows) == first;
+		}
+		Console.print(f"rows of different heights: {first.replace("\n", ", ").split(" at ")[0]}, stays and has no gaps {isRight}");
+	} finally { session.close(); }
+}
+
+/// The first row that is seen goes, and the next one that fits is found long after some above it.
+void waiting(ItemLayout layout) {
+	StateList<string> list = StateList<string>();
+	for (i64 i = 0; i < 4000; i += 1) { list.add(i >= 1980 && i < 2000 || i >= 3980 ? f"Song {i}!" : f"Song {i}"); }
+	State<string> end = State("");
+	Filtered<string> some = list.filteredBy(() => {
+		string wanted = end.value;
+		return (song) => {
+			i64 until = Clock.monotonicNanos() + (song.startsWith("Song 2") || song.startsWith("Song 3") ? 20000 : 0);
+			while (wanted != "" && Clock.monotonicNanos() < until) {}
+			return song.endsWith(wanted);
+		};
+	});
+	UISession session = UISession.headless(200, 200, 120.0);
+	try {
+		View rows = UI.items<string>(some, (song) => UI.row([UI.label(song.value)]), layout);
+		UI.window("Songs", 200, 200).body(rows).mount(session.host);
+		i64 _all = some.length;
+		session.sync();
+		session.dispatchEvent(UISyntheticEvent.Scroll(rows.handle, 0.0, 2100.0 * 20.0));
+		session.sync();
+		end.value = "!";
+		session.sync();
+		bool isStill = true;
+		while (some.isRunning) {
+			string seen = topRow(session, rows);
+			isStill = isStill && (seen == "none" || seen == "Song 3980! at 0");
+			MainThread.waitForValues(10000000);
+			session.sync();
+		}
+		Console.print(f"the next row is far below: {topRow(session, rows)}, and no other was there before {isStill}");
+	} finally { session.close(); }
+}
+
+/// A new filter comes while the view is at the end, and in the same frame a person scrolls to the start or to the middle. One step of the
+/// filter takes longer than a frame, so the rows there are still those of the last filter when the view gets there.
+void jumping(ItemLayout layout, f64 distance) {
+	StateList<string> list = named(4000);
+	State<string> end = State("");
+	Filtered<string> some = list.filtered((song) => {
+		i64 until = Clock.monotonicNanos() + (end.value == "" ? 0 : 5000);
+		while (Clock.monotonicNanos() < until) {}
+		return song.endsWith(end.value);
+	});
+	UISession session = UISession.headless(200, 200, 120.0);
+	try {
+		View rows = UI.items<string>(some, (song) => UI.row([UI.label(song.value)]), layout);
+		UI.window("Songs", 200, 200).body(rows).mount(session.host);
+		i64 _all = some.length;
+		session.sync();
+		bool isRight = true;
+		for digit in ["3", "8", "5"] {
+			session.dispatchEvent(UISyntheticEvent.Scroll(rows.handle, 0.0, 100000.0));
+			end.value = digit;
+			session.dispatchEvent(UISyntheticEvent.Scroll(rows.handle, 0.0, distance));
+			for (i64 frame = 0; frame == 0 || some.isRunning; frame += 1) {
+				for node in session.inspectTree() {
+					if (node.parentHandle == rows.handle && node.visible && node.frame.bottom > 0.0 && node.frame.y < 200.0) {
+						isRight = isRight && songIn(session, node.handle).endsWith(digit);
+					}
+				}
+				MainThread.waitForValues(10000000);
+				session.sync();
+			}
+		}
+		Console.print(f"a jump with a new filter: only its rows {isRight}, and in the end {topRow(session, rows)}");
+	} finally { session.close(); }
+}
+
+@test void theBarWhileAFilterRuns() {
+	Test.prints([
+		"rows of different heights: Song 100002, by two people 100002, stays and has no gaps true",
+		"rows of different heights: Song 100002, by two people 100002, stays and has no gaps true",
+		"a jump with a new filter: only its rows true, and in the end Song 5 at 0",
+		"a jump with a new filter: only its rows true, and in the end Song 5 at 0",
+		"a jump with a new filter: only its rows true, and in the end Song 5 at 0",
+		"the next row is far below: Song 3980! at 0, and no other was there before true",
+		"the next row is far below: Song 3980! at 0, and no other was there before true",
+		"'07' ran on true: 1 bar, as before true; 1 first row; then 19980 of 39980, Song 100007 at 0; Song 100007 has the focus true",
+		"'' ran on true: 1 bar, as before true; 1 first row; then 2000140 of 4000000, Song 100007 at 0; Song 100007 has the focus true",
+		"'7' ran on true: 1 bar, as before true; 1 first row; then 200000 of 400000, Song 100007 at 0; Song 100007 has the focus true",
+		"'' ran on true: 1 bar, as before true; 1 first row; then 2000140 of 4000000, Song 100007 at 0; Song 100007 has the focus true",
+		"'0007' ran on true: 1 bar, as before true; 1 first row; then 180 of 380, Song 100007 at 0; Song 100007 has the focus true",
+		"'' ran on true: 1 bar, as before false; 1 first row; then 2000140 of 4000000, Song 100007 at 0; Song 100007 has the focus true",
+		"from 2000140 of 4000000, Song 100007 at 0 to 2000180 of 4000000, Song 100027 at 0, runs true",
+		"'07' ran on true: 1 bar, as before true; 1 first row; then 19980 of 39980, Song 100007 at 0; Song 100007 has the focus true",
+		"'' ran on true: 1 bar, as before true; 1 first row; then 2000140 of 4000000, Song 100007 at 0; Song 100007 has the focus true",
+		"'7' ran on true: 1 bar, as before true; 1 first row; then 200000 of 400000, Song 100007 at 0; Song 100007 has the focus true",
+		"'' ran on true: 1 bar, as before true; 1 first row; then 2000140 of 4000000, Song 100007 at 0; Song 100007 has the focus true",
+		"'0007' ran on true: 1 bar, as before true; 1 first row; then 180 of 380, Song 100007 at 0; Song 100007 has the focus true",
+		"'' ran on true: 1 bar, as before false; 1 first row; then 2000140 of 4000000, Song 100007 at 0; Song 100007 has the focus true",
+		"from 2000140 of 4000000, Song 100007 at 0 to 2000180 of 4000000, Song 100027 at 0, runs true",
+	]);
+	fitted(false);
+	fitted(true);
+	jumping(ItemLayout.Rows(20.0), -100000.0);
+	jumping(ItemLayout.Rows(20.0), -30000.0);
+	jumping(ItemLayout.FittedRows(20.0), -100000.0);
+	waiting(ItemLayout.Rows(20.0));
+	waiting(ItemLayout.FittedRows(20.0));
+	for onThreads in [false, true] {
+		StateList<string> list = named(200000);
+		State<string> end = State("");
+		Filtered<string> some = onThreads ? list.filteredBy(() => {
+			string wanted = end.value;
+			return (song) => song.endsWith(wanted);
+		}) : list.filtered((song) => song.endsWith(end.value));
+		UISession session = UISession.headless(200, 200, 120.0);
+		try {
+			View rows = UI.items<string>(some, (song) => UI.row([UI.label(song.value), UI.textField(State("a note"))]), ItemLayout.Rows(20.0));
+			UI.window("Songs", 200, 200).body(rows).mount(session.host);
+			i64 _all = some.length;
+			session.sync();
+			session.dispatchEvent(UISyntheticEvent.Scroll(rows.handle, 0.0, 100007.0 * 20.0));
+			session.sync();
+			for node in session.inspectTree() {
+				if (node.text == "a note" && songIn(session, node.parentHandle) == "Song 100007") { session.host.setFocus(node.handle); }
+			}
+			// One row in a hundred, and the first one stays. Then all come back.
+			watch(session, rows, some, end, "07");
+			watch(session, rows, some, end, "");
+			// The first four rows go, and the next one moves up.
+			session.dispatchEvent(UISyntheticEvent.Scroll(rows.handle, 0.0, -80.0));
+			session.sync();
+			watch(session, rows, some, end, "7");
+			watch(session, rows, some, end, "");
+			// The first row goes, and the next one that fits is far below. The focus is on a row that a person has scrolled away from, and
+			// which of the two is found first depends on the threads. All come back when the bar is at its end, so it gets longer.
+			session.dispatchEvent(UISyntheticEvent.Scroll(rows.handle, 0.0, 5000.0));
+			session.sync();
+			watch(session, rows, some, end, "0007");
+			watch(session, rows, some, end, "");
+			// A person who scrolls meanwhile moves the bar as far as the rows.
+			end.value = "7";
+			session.sync();
+			string before = f"{barOf(session, rows)}, {topRow(session, rows)}";
+			session.dispatchEvent(UISyntheticEvent.Scroll(rows.handle, 0.0, 40.0));
+			session.sync();
+			Console.print(f"from {before} to {barOf(session, rows)}, {topRow(session, rows)}, runs {some.isRunning}");
+		} finally { session.close(); }
+	}
+}
