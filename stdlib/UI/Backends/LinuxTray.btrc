@@ -1,0 +1,577 @@
+//! LinuxTray: native Linux D-Bus system tray (`org.kde.StatusNotifierItem` + `com.canonical.dbusmenu`)
+//! built over `Library.System.DBus` with zero native C shims, shared by both GTK and Qt backends.
+
+import Library.Core.Concurrency.{Atomic, BlockingQueue, JobQueue, MainQueue, Task};
+import Library.Image.Image;
+import Library.System.{File, Process};
+import Library.System.DBus.{DBusConnection, DBusInterface, DBusValue};
+import Library.UI.Backends.{LinuxTrayProtocol, QtMenus};
+import Library.UI.Services.{FallbackServices, GtkServices, UIServices};
+
+const i32 WATCHER_PROBE_MS = 1500;
+const i32 WATCHER_REGISTER_MS = 2000;
+const i64 MAX_MENU_DEPTH = 16;
+const i64 TRAY_QUEUE_CAPACITY = 256;
+const i64 WORKER_POLL_NANOS = 100000000;
+
+/// Serial suffix extracted from a D-Bus unique connection name (`":1.54"` -> `"54"`).
+string connectionSerial(string uniqueName) {
+	Vector<string> parts = uniqueName.split(".");
+	return parts.length > 1 && !parts[parts.length - 1].isEmpty ? parts[parts.length - 1] : "1";
+}
+
+/// Checks whether `org.kde.StatusNotifierWatcher` currently has an owner on `bus` without triggering activation.
+bool hasStatusNotifierWatcher(DBusConnection bus) {
+	try {
+		DBusValue answer = bus.call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner", [DBusValue.text(SNI_WATCHER)], answers = "b", timeoutMs = WATCHER_PROBE_MS);
+		return answer[0].asFlag() == true;
+	} catch (IError ignored) {
+		return false;
+	}
+}
+
+/// Native Linux D-Bus tray item exporting `org.kde.StatusNotifierItem` at `/StatusNotifierItem`
+/// and `com.canonical.dbusmenu` at `/MenuBar`.
+public class LinuxTray implements ITrayPeer, ITrayDetailsPeer {
+	public const string busName;
+	const TrayShared shared;
+	private const MainQueue<TrayUIEvent> uiQueue;
+	private JobQueue<TrayBusOp>? ops = null;
+	private const Atomic<bool> alive = Atomic<bool>(true);
+	private const Atomic<i64> latestIconGen = Atomic<i64>(0);
+	private const Atomic<i64> latestAttentionGen = Atomic<i64>(0);
+	private const @ui Function<void(bool)>? onKeepChange;
+	private string currentTitle;
+	private string currentTooltip;
+	private bool hasSymbol;
+	private bool hasImage = false;
+	private bool hasPath = false;
+	private IMenuPeer? rootMenu = null;
+	private Vector<IMenuPeer> menuPeers = [];
+	private @ui Function<void()>? activateCallback = null;
+	private bool keepsApp = false;
+	private bool isClosed = false;
+
+	/// Connects to the session D-Bus and registers with `org.kde.StatusNotifierWatcher`.
+	/// Returns `null` cleanly when no session bus or watcher is running (e.g. headless CI or plain GNOME).
+	public static LinuxTray? tryCreate(string title, string tooltip, string symbol, @ui Function<void(bool)>? onKeepChange = null) {
+		DBusConnection? bus = null;
+		try {
+			bus = DBusConnection.session();
+		} catch (IError ignored) {
+			return null;
+		}
+		if (bus == null || !hasStatusNotifierWatcher(bus)) {
+			return null;
+		}
+		return LinuxTray.openOnBus(bus, title, tooltip, symbol, true, onKeepChange);
+	}
+
+	/// Creates a `LinuxTray` on an already-connected `DBusConnection` (used by `tryCreate` and D-Bus integration tests).
+	/// Returns `null` if registration is requested and fails cleanly.
+	public static LinuxTray? openOnBus(DBusConnection bus, string title, string tooltip, string symbol, bool register = true, @ui Function<void(bool)>? onKeepChange = null) {
+		string busName = f"org.kde.StatusNotifierItem-{Process.pid()}-{connectionSerial(bus.ownName)}";
+		LinuxTray tray = LinuxTray(busName, defaultTrayAppId(), title, tooltip, symbol, onKeepChange);
+		i64 watcherListener = 0;
+		try {
+			bus.serve(SNI_PATH, [tray.shared.statusNotifierInterface()]);
+			bus.serve(MENU_PATH, [tray.shared.dbusMenuInterface()]);
+			bus.requestName(busName);
+			MainSender<TrayUIEvent> uiSender = tray.uiQueue.sender;
+			watcherListener = bus.listen(
+				"org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameOwnerChanged",
+				types = "sss", first = SNI_WATCHER,
+				heard = (values) => {
+					string newOwner = values[2].asText() || "";
+					if (!newOwner.isEmpty) {
+						uiSender.send(TrayUIEvent.WatcherRestarted);
+					}
+				},
+			);
+			if (register) {
+				bus.call(SNI_WATCHER, SNI_WATCHER_PATH, SNI_WATCHER, "RegisterStatusNotifierItem", [DBusValue.text(busName)], answers = "", timeoutMs = WATCHER_REGISTER_MS);
+			}
+			// Keep `DBusConnection` strictly off `JobQueue` / `LinuxTray` fields so `@ui` destructors never inherit `DBusConnection.~`'s blocking join.
+			BlockingQueue<TrayBusOp> workerOps = BlockingQueue<TrayBusOp>();
+			TrayShared shared = tray.shared;
+			Atomic<bool> alive = tray.alive;
+			Atomic<i64> iconGen = tray.latestIconGen;
+			Atomic<i64> attentionGen = tray.latestAttentionGen;
+			i64 listener = watcherListener;
+			VoidTask worker = spawn(() => {
+				runTrayWorker(bus, listener, busName, shared, alive, iconGen, attentionGen, workerOps);
+			});
+			worker.detach();
+			JobQueue<TrayBusOp> ops = JobQueue<TrayBusOp>(JobGroup(limit = 1), TRAY_QUEUE_CAPACITY, (TrayBusOp op, RunningJob _job) => {
+				workerOps.push(cloneTrayOp(op));
+			});
+			tray.ops = ops;
+			if (symbol.contains("/")) {
+				i64 gen = iconGen.add(1) + 1;
+				ops.add(TrayBusOp.SetSymbol(symbol, gen));
+			}
+			return tray;
+		} catch (IError ignored) {
+			if (watcherListener != 0) {
+				try {
+					bus.stopListening(watcherListener);
+				} catch (IError _e) {}
+			}
+			try {
+				bus.stopServing(MENU_PATH);
+				bus.stopServing(SNI_PATH);
+			} catch (IError _e) {}
+			tray.close();
+			return null;
+		}
+	}
+
+	private LinuxTray(string busName, string appId, string title, string tooltip, string symbol, @ui Function<void(bool)>? onKeepChange) {
+		self.busName = busName;
+		self.currentTitle = title;
+		self.currentTooltip = tooltip;
+		self.hasSymbol = !symbol.isEmpty;
+		self.onKeepChange = onKeepChange;
+		MainQueue<TrayUIEvent> queue = MainQueue<TrayUIEvent>((event) => {
+			@weak(self)?.handleUIEvent(event);
+		});
+		self.uiQueue = queue;
+		self.shared = TrayShared(appId, title, tooltip, symbol, queue.sender);
+	}
+
+	private void ensureOpen() {
+		if (self.isClosed) {
+			throw StateError("TrayItem is closed");
+		}
+	}
+
+	public string title { get => self.isClosed ? "" : self.currentTitle; }
+	public string tooltip { get => self.isClosed ? "" : self.currentTooltip; }
+	public bool hasIcon { get => !self.isClosed && (self.hasSymbol || self.hasImage || self.hasPath); }
+	public bool hasMenu { get => !self.isClosed && self.rootMenu != null; }
+
+	public void setTitle(string title) {
+		self.ensureOpen();
+		if (self.currentTitle == title) {
+			return;
+		}
+		self.currentTitle = title;
+		self.ops?.add(TrayBusOp.SetTitle(title));
+	}
+
+	public void setTooltip(string tooltip) {
+		self.ensureOpen();
+		if (self.currentTooltip == tooltip) {
+			return;
+		}
+		self.currentTooltip = tooltip;
+		self.ops?.add(TrayBusOp.SetTooltip(tooltip));
+	}
+
+	public void setSymbol(string name) {
+		self.ensureOpen();
+		self.hasSymbol = !name.isEmpty;
+		i64 gen = name.contains("/") ? self.latestIconGen.add(1) + 1 : self.latestIconGen.get();
+		self.ops?.add(TrayBusOp.SetSymbol(name, gen));
+	}
+
+	public void setIcon(Image? image) {
+		self.ensureOpen();
+		self.hasImage = image != null;
+		TrayPixmapRaw raw = encodeTrayPixmapRaw(image);
+		i64 gen = self.latestIconGen.add(1) + 1;
+		self.ops?.add(TrayBusOp.SetIconPixmap(raw.width, raw.height, raw.argb, gen));
+	}
+
+	public void setIconPath(string path) {
+		self.ensureOpen();
+		self.hasPath = !path.isEmpty;
+		i64 gen = self.latestIconGen.add(1) + 1;
+		self.ops?.add(TrayBusOp.SetIconPath(path, gen));
+	}
+
+	public void setAttention(bool attention) {
+		self.ensureOpen();
+		self.ops?.add(TrayBusOp.SetAttention(attention));
+	}
+
+	public void setAttentionIconPath(string path) {
+		self.ensureOpen();
+		i64 gen = self.latestAttentionGen.add(1) + 1;
+		self.ops?.add(TrayBusOp.SetAttentionIconPath(path, gen));
+	}
+
+	public void onActivate(@ui Function<void()>? callback) {
+		self.ensureOpen();
+		self.activateCallback = callback;
+		self.ops?.add(TrayBusOp.SetHasActivate(callback != null));
+	}
+
+	public void setKeepsRunning(bool keepsRunning) {
+		self.ensureOpen();
+		if (self.keepsApp == keepsRunning) {
+			return;
+		}
+		self.keepsApp = keepsRunning;
+		@ui Function<void(bool)>? cb = self.onKeepChange;
+		if (cb != null) {
+			cb(keepsRunning);
+		}
+	}
+
+	public void setMenu(IMenuPeer? menu) {
+		self.ensureOpen();
+		self.unwatchMenus();
+		self.rootMenu = menu;
+		self.syncMenu();
+	}
+
+	public void refreshMenu() {
+		self.ensureOpen();
+		self.prepareMenus();
+		self.syncMenu();
+	}
+
+	private void unwatchMenus() {
+		for peer in self.menuPeers {
+			watchPeer(peer, null);
+		}
+		self.menuPeers.clear();
+	}
+
+	private void prepareMenus() {
+		IMenuPeer? root = self.rootMenu;
+		if (root == null) {
+			return;
+		}
+		preparePeer(root);
+		for peer in self.menuPeers {
+			if (peer !== root) {
+				preparePeer(peer);
+			}
+		}
+	}
+
+	/// Rebuilds the dbusmenu row snapshot from the current `IMenuPeer` hierarchy without blocking the UI thread.
+	void syncMenu() {
+		if (self.isClosed) {
+			return;
+		}
+		self.unwatchMenus();
+		Vector<TrayMenuRow> rows = [];
+		IMenuPeer? root = self.rootMenu;
+		if (root != null) {
+			self.collectMenu(root, 0, rows, 0);
+		}
+		self.ops?.add(TrayBusOp.SetMenuRows(rows));
+	}
+
+	private void collectMenu(IMenuPeer peer, i32 parentId, Vector<TrayMenuRow> rows, i64 depth) {
+		if (depth >= MAX_MENU_DEPTH) {
+			return;
+		}
+		i64 menuIndex = self.menuPeers.length;
+		self.menuPeers.push(peer);
+		watchPeer(peer, () => {
+			@weak(self)?.syncMenu();
+		});
+		Vector<MenuEntry> entries = entriesOfPeer(peer);
+		for entry in entries {
+			i32 rowId = i32(rows.length + 1);
+			if (entry.isLine) {
+				rows.push(TrayMenuRow(rowId, parentId, TrayRowKind.Separator, menuIndex = menuIndex));
+			} else if (entry.submenu != null) {
+				rows.push(TrayMenuRow(rowId, parentId, TrayRowKind.Submenu, label = entry.label, enabled = true, menuIndex = menuIndex));
+				self.collectMenu(entry.submenu, rowId, rows, depth + 1);
+			} else {
+				var (canRun, isOn) = stateOfPeer(peer, entry.name);
+				rows.push(TrayMenuRow(rowId, parentId, TrayRowKind.Action, command = entry.name, label = entry.label, shortcut = entry.shortcut, enabled = canRun, isCheckable = entry.isCheckable || isOn, isRadio = entry.isRadio, checked = isOn, isDestructive = entry.isDestructive, menuIndex = menuIndex));
+			}
+		}
+	}
+
+	/// Handles D-Bus click, activate, `AboutToShow`, and watcher-restart notifications safely on the UI thread.
+	private void handleUIEvent(TrayUIEvent event) {
+		if (self.isClosed) {
+			return;
+		}
+		switch (event) {
+			case TrayUIEvent.Activate:
+				@ui Function<void()>? cb = self.activateCallback;
+				if (cb != null) {
+					cb();
+				}
+			case TrayUIEvent.Click(menuIndex, command):
+				if (menuIndex >= 0 && menuIndex < self.menuPeers.length) {
+					IMenuPeer peer = self.menuPeers[menuIndex];
+					if (peer.choose(command)) {
+						self.syncMenu();
+					}
+				}
+			case TrayUIEvent.AboutToShow(_menuId):
+				self.prepareMenus();
+				self.syncMenu();
+			case TrayUIEvent.WatcherRestarted:
+				self.ops?.add(TrayBusOp.ReRegister);
+		}
+	}
+
+	/// Unregisters from D-Bus asynchronously, releases all menu watchers, and never blocks or throws on the UI thread.
+	@noThrow public void close() {
+		if (self.isClosed) {
+			return;
+		}
+		self.isClosed = true;
+		self.alive.set(false, MemoryOrder.Release);
+		bool wasKeeping = self.keepsApp;
+		self.keepsApp = false;
+		self.activateCallback = null;
+		self.rootMenu = null;
+		try {
+			self.unwatchMenus();
+		} catch (IError ignored) {}
+		self.uiQueue.close();
+		if (wasKeeping) {
+			try {
+				@ui Function<void(bool)>? cb = self.onKeepChange;
+				if (cb != null) {
+					cb(false);
+				}
+			} catch (IError ignored) {}
+		}
+		self.ops?.add(TrayBusOp.Close);
+	}
+
+	~LinuxTray() {
+		self.close();
+	}
+}
+
+/// Produces an exclusively owned copy of `op` to hand over into `BlockingQueue<TrayBusOp>.push`.
+@send @exclusive TrayBusOp cloneTrayOp(TrayBusOp op) {
+	switch (op) {
+		case TrayBusOp.SetTitle(title):
+			return TrayBusOp.SetTitle(title);
+		case TrayBusOp.SetTooltip(tooltip):
+			return TrayBusOp.SetTooltip(tooltip);
+		case TrayBusOp.SetSymbol(symbol, gen):
+			return TrayBusOp.SetSymbol(symbol, gen);
+		case TrayBusOp.SetIconPixmap(width, height, argb, gen):
+			MemoryRange<u8> copy = MemoryRange.allocate<u8>(argb.length);
+			if (argb.length > 0) {
+				copy.copyFrom(argb);
+			}
+			return TrayBusOp.SetIconPixmap(width, height, copy, gen);
+		case TrayBusOp.SetIconPath(path, gen):
+			return TrayBusOp.SetIconPath(path, gen);
+		case TrayBusOp.SetAttention(attention):
+			return TrayBusOp.SetAttention(attention);
+		case TrayBusOp.SetAttentionIconPath(path, gen):
+			return TrayBusOp.SetAttentionIconPath(path, gen);
+		case TrayBusOp.SetHasActivate(hasActivate):
+			return TrayBusOp.SetHasActivate(hasActivate);
+		case TrayBusOp.SetMenuRows(rows):
+			Vector<TrayMenuRow> copied = [];
+			for row in rows {
+				copied.push(row);
+			}
+			return TrayBusOp.SetMenuRows(copied);
+		case TrayBusOp.ReRegister:
+			return TrayBusOp.ReRegister;
+		case TrayBusOp.Close:
+			return TrayBusOp.Close;
+	}
+}
+
+/// Owns the tray's `DBusConnection` on a dedicated background thread so UI destructors never block on `DBusConnection.~`.
+@send void runTrayWorker(DBusConnection bus, i64 watcherListener, string busName, TrayShared shared, Atomic<bool> alive, Atomic<i64> latestIconGen, Atomic<i64> latestAttentionGen, BlockingQueue<TrayBusOp> ops) {
+	try {
+		bool closing = false;
+		while (!closing) {
+			TrayBusOp? next = ops.popWithin(WORKER_POLL_NANOS);
+			if (next == null) {
+				if (!alive.get(MemoryOrder.Acquire) || ops.isClosed || !bus.isConnected) {
+					break;
+				}
+				continue;
+			}
+			closing = applyTrayOp(bus, busName, shared, latestIconGen, latestAttentionGen, next);
+		}
+	} finally {
+		if (watcherListener != 0) {
+			try {
+				bus.stopListening(watcherListener);
+			} catch (IError ignored) {}
+		}
+		try {
+			bus.stopServing(MENU_PATH);
+			bus.stopServing(SNI_PATH);
+		} catch (IError ignored) {}
+	}
+}
+
+/// Applies one queued D-Bus operation on the worker thread. Returns true when `TrayBusOp.Close` is received.
+@send bool applyTrayOp(DBusConnection bus, string busName, TrayShared shared, Atomic<i64> latestIconGen, Atomic<i64> latestAttentionGen, TrayBusOp op) {
+	switch (op) {
+		case TrayBusOp.Close:
+			return true;
+		case TrayBusOp.SetTitle(title):
+			if (shared.state.lock().value.applyTitle(title)) {
+				emitQuiet(bus, SNI_PATH, SNI_IFACE, "NewTitle");
+				emitQuiet(bus, SNI_PATH, SNI_IFACE, "NewToolTip");
+			}
+		case TrayBusOp.SetTooltip(tooltip):
+			if (shared.state.lock().value.applyTooltip(tooltip)) {
+				emitQuiet(bus, SNI_PATH, SNI_IFACE, "NewToolTip");
+			}
+		case TrayBusOp.SetSymbol(symbol, gen):
+			shared.state.lock().value.applySymbol(symbol);
+			emitQuiet(bus, SNI_PATH, SNI_IFACE, "NewIcon");
+			emitQuiet(bus, SNI_PATH, SNI_IFACE, "NewToolTip");
+			if (symbol.contains("/")) {
+				loadTrayIconFile(bus, shared, symbol, false, gen, latestIconGen);
+			}
+		case TrayBusOp.SetIconPixmap(width, height, argb, gen):
+			if (latestIconGen.get() == gen) {
+				shared.state.lock().value.applyIconPixmap(pixmapDBusValue(width, height, argb));
+				emitQuiet(bus, SNI_PATH, SNI_IFACE, "NewIcon");
+				emitQuiet(bus, SNI_PATH, SNI_IFACE, "NewToolTip");
+			}
+		case TrayBusOp.SetIconPath(path, gen):
+			shared.state.lock().value.applyIconPath(path);
+			emitQuiet(bus, SNI_PATH, SNI_IFACE, "NewIcon");
+			emitQuiet(bus, SNI_PATH, SNI_IFACE, "NewToolTip");
+			if (!path.isEmpty) {
+				loadTrayIconFile(bus, shared, path, false, gen, latestIconGen);
+			}
+		case TrayBusOp.SetAttention(attention):
+			string? status = shared.state.lock().value.applyAttention(attention);
+			if (status != null) {
+				emitQuiet(bus, SNI_PATH, SNI_IFACE, "NewStatus", [DBusValue.text(status)]);
+			}
+		case TrayBusOp.SetAttentionIconPath(path, gen):
+			shared.state.lock().value.applyAttentionIconPath(path);
+			emitQuiet(bus, SNI_PATH, SNI_IFACE, "NewAttentionIcon");
+			if (!path.isEmpty) {
+				loadTrayIconFile(bus, shared, path, true, gen, latestAttentionGen);
+			}
+		case TrayBusOp.SetHasActivate(hasActivate):
+			shared.state.lock().value.hasActivate = hasActivate;
+		case TrayBusOp.SetMenuRows(rows):
+			TrayMenuDiff diff = shared.setRows(rows);
+			switch (diff) {
+				case TrayMenuDiff.None:
+					break;
+				case TrayMenuDiff.PropertiesChanged(updated):
+					emitQuiet(bus, MENU_PATH, MENU_IFACE, "ItemsPropertiesUpdated", [updated, DBusValue.array("(ias)", [])]);
+				case TrayMenuDiff.LayoutChanged(revision):
+					emitQuiet(bus, MENU_PATH, MENU_IFACE, "LayoutUpdated", [DBusValue.u32(revision), DBusValue.i32(0)]);
+			}
+		case TrayBusOp.ReRegister:
+			try {
+				bus.call(SNI_WATCHER, SNI_WATCHER_PATH, SNI_WATCHER, "RegisterStatusNotifierItem", [DBusValue.text(busName)], answers = "", timeoutMs = WATCHER_REGISTER_MS);
+			} catch (IError ignored) {}
+	}
+	return false;
+}
+
+@send void emitQuiet(DBusConnection bus, string path, string iface, string member, @exclusive Vector<DBusValue> values = []) {
+	if (!bus.isConnected) {
+		return;
+	}
+	try {
+		bus.emit(path, iface, member, values);
+	} catch (IError ignored) {}
+}
+
+/// Decodes a raster icon file (PNG/JPEG/QOI/TIFF) off the UI thread into an SNI `IconPixmap`, dropping stale loads by generation.
+@send void loadTrayIconFile(DBusConnection bus, TrayShared shared, string path, bool isAttention, i64 generation, Atomic<i64> latestGen) {
+	if (latestGen.get() != generation) {
+		return;
+	}
+	try {
+		if (!File.exists(path)) {
+			return;
+		}
+		MemoryRange<u8> raw = File.readBytes(path);
+		if (latestGen.get() != generation) {
+			return;
+		}
+		Image decoded = Image.decode(raw).upright();
+		DBusValue pixmap = encodeTrayPixmap(decoded);
+		if (pixmap.length == 0 || latestGen.get() != generation) {
+			return;
+		}
+		if (isAttention) {
+			shared.state.lock().value.attentionPixmap = pixmap;
+			emitQuiet(bus, SNI_PATH, SNI_IFACE, "NewAttentionIcon");
+		} else {
+			shared.state.lock().value.iconPixmap = pixmap;
+			emitQuiet(bus, SNI_PATH, SNI_IFACE, "NewIcon");
+			emitQuiet(bus, SNI_PATH, SNI_IFACE, "NewToolTip");
+		}
+	} catch (IError ignored) {}
+}
+
+/// Reads the current `MenuEntry` rows of a Linux menu peer (`GtkMenu`, `QtMenuPeer`, or `HiddenMenu`).
+Vector<MenuEntry> entriesOfPeer(IMenuPeer peer) {
+	GtkMenu? gtk = peer as GtkMenu?;
+	if (gtk != null) {
+		return gtk.shown;
+	}
+	QtMenuPeer? qt = peer as QtMenuPeer?;
+	if (qt != null) {
+		return qt.shown;
+	}
+	HiddenMenu? hidden = peer as HiddenMenu?;
+	return hidden != null ? hidden.shown : [];
+}
+
+/// Reads `(canRun, isOn)` for a command row of a Linux menu peer.
+(bool, bool) stateOfPeer(IMenuPeer peer, string name) {
+	GtkMenu? gtk = peer as GtkMenu?;
+	if (gtk != null) {
+		return gtk.stateOf(name);
+	}
+	QtMenuPeer? qt = peer as QtMenuPeer?;
+	if (qt != null) {
+		return qt.state(name);
+	}
+	return (true, false);
+}
+
+/// Triggers `beforeOpening` refresh callbacks on a Linux menu peer.
+void preparePeer(IMenuPeer peer) {
+	GtkMenu? gtk = peer as GtkMenu?;
+	if (gtk != null) {
+		gtk.prepare();
+		return;
+	}
+	QtMenuPeer? qt = peer as QtMenuPeer?;
+	if (qt != null) {
+		qt.prepare();
+		return;
+	}
+	HiddenMenu? hidden = peer as HiddenMenu?;
+	if (hidden != null) {
+		hidden.prepare();
+	}
+}
+
+/// Attaches or clears a change watcher on a Linux menu peer so dynamic `setCommands` emits `LayoutUpdated`.
+void watchPeer(IMenuPeer peer, @ui Function<void()>? onChange) {
+	GtkMenu? gtk = peer as GtkMenu?;
+	if (gtk != null) {
+		gtk.watch(onChange);
+		return;
+	}
+	QtMenuPeer? qt = peer as QtMenuPeer?;
+	if (qt != null) {
+		qt.watch(onChange);
+		return;
+	}
+	HiddenMenu? hidden = peer as HiddenMenu?;
+	if (hidden != null) {
+		hidden.watch(onChange);
+	}
+}

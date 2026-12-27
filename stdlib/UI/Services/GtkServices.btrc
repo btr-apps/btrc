@@ -7,7 +7,7 @@ import Library.Core.Concurrency.{MainQueue, MainReceivers};
 import Library.Core.Reactive.Background;
 import Library.Geometry.Rect;
 import Library.System.PickedFile;
-import Library.UI.Backends.{GtkKeys, GtkLibrary, GtkProgram, GtkSignals};
+import Library.UI.Backends.{GtkKeys, GtkLibrary, GtkProgram, GtkSignals, LinuxTray};
 import Library.UI.Gtk.RawGtk;
 import Library.UI.Services.{ChosenPaths, FilePicker, UIServices};
 import Library.UI.Tree.Values;
@@ -151,6 +151,7 @@ class GtkMenu implements IMenuPeer {
 	private @ui Function<void(string)>? onInvoke;
 	private @ui Function<(bool, bool)(string)>? states;
 	private @ui Function<void()>? update = null;
+	private @ui Function<void()>? watcher = null;
 	Vector<MenuEntry> shown { get; private set; } = [];
 	/// What GTK showed the last time. It stays until the menu opens again, since GTK runs an action after its menu has closed.
 	private ShownMenu? last = null;
@@ -172,9 +173,24 @@ class GtkMenu implements IMenuPeer {
 		self.update = update;
 	}
 
+	void watch(@ui Function<void()>? onChange) {
+		self.watcher = onChange;
+	}
+
+	void prepare() {
+		@ui Function<void()>? update = self.update;
+		if (update != null) {
+			update();
+		}
+	}
+
 	/// The rows come into GTK's menu when it opens.
 	public void show(Vector<MenuEntry> entries) {
 		self.shown = entries;
+		@ui Function<void()>? watcher = self.watcher;
+		if (watcher != null) {
+			watcher();
+		}
 	}
 
 	/// Whether the command `name` can be chosen now, and whether it's on.
@@ -246,6 +262,7 @@ class GtkMenu implements IMenuPeer {
 		self.onInvoke = null;
 		self.states = null;
 		self.update = null;
+		self.watcher = null;
 		self.last?.end();
 		self.last = null;
 	}
@@ -299,7 +316,20 @@ Vector<string> pathsOf(GtkObject? files) {
 
 /// What an app gets from GTK besides its windows.
 class GtkServices implements IUIServices {
+	private i64 keptTrays = 0;
+
 	GtkServices() {}
+
+	bool keepsRunning { get => self.keptTrays > 0; }
+
+	private void setTrayKeeps(bool keeps) {
+		self.keptTrays = Math.max(0, self.keptTrays + (keeps ? 1 : -1));
+		if (Gtk.isOpen()) {
+			try {
+				Gtk.wake();
+			} catch (IError ignored) {}
+		}
+	}
 
 	/// Gives `answer` the text of the clipboard, or null and why it couldn't be read. The program that has the text sends it, so the
 	/// answer comes later.
@@ -380,8 +410,10 @@ class GtkServices implements IUIServices {
 		return GtkMenu(title, onInvoke, stateOf);
 	}
 
-	/// GNOME has no place for an icon, and other desktops speak D-Bus for it.
-	public ITrayPeer? newTray(string _title, string _tooltip, string _symbol) {
-		return null;
+	/// Creates a Linux D-Bus StatusNotifierItem + dbusmenu tray item, or returns `null` when no watcher is present.
+	public ITrayPeer? newTray(string title, string tooltip, string symbol) {
+		return LinuxTray.tryCreate(title, tooltip, symbol, (keeps) => {
+			@weak(self)?.setTrayKeeps(keeps);
+		});
 	}
 }

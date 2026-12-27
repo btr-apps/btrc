@@ -1,0 +1,813 @@
+//! LinuxTrayProtocol: org.kde.StatusNotifierItem and com.canonical.dbusmenu protocol model,
+//! ARGB32 IconPixmap encoding, freedesktop icon resolution, and D-Bus interface builders.
+
+import Library.Core.Concurrency.{MainQueue, Mutex};
+import Library.Image.{Color, Image};
+import Library.System.{File, Path, Process};
+import Library.System.DBus.{DBusInterface, DBusValue};
+import Library.UI.IconCatalog;
+
+/// Standard D-Bus paths, interfaces, and watcher name for StatusNotifierItem + dbusmenu.
+public const string SNI_PATH = "/StatusNotifierItem";
+public const string SNI_IFACE = "org.kde.StatusNotifierItem";
+public const string SNI_WATCHER = "org.kde.StatusNotifierWatcher";
+public const string SNI_WATCHER_PATH = "/StatusNotifierWatcher";
+public const string MENU_PATH = "/MenuBar";
+public const string MENU_IFACE = "com.canonical.dbusmenu";
+const string DEFAULT_TRAY_ICON = "application-x-executable";
+/// Longest icon edge sent over IconPixmap; panels scale down to 16-32 px.
+const i64 TRAY_ICON_LIMIT = 128;
+
+/// Kind of one row in the flattened dbusmenu tree.
+public enum TrayRowKind : u8 { Action = 0, Separator = 1, Submenu = 2 }
+
+/// One immutable row in the served `com.canonical.dbusmenu` layout (1-based `id`; `0` is root).
+public struct TrayMenuRow {
+	public const i32 id;
+	public const i32 parentId;
+	public const TrayRowKind kind;
+	public const string command;
+	public const string label;
+	public const string shortcut;
+	public const bool enabled;
+	public const bool isCheckable;
+	public const bool isRadio;
+	public const bool checked;
+	public const bool isDestructive;
+	public const i64 menuIndex;
+
+	public TrayMenuRow(i32 id, i32 parentId, TrayRowKind kind, string command = "", string label = "", string shortcut = "", bool enabled = true, bool isCheckable = false, bool isRadio = false, bool checked = false, bool isDestructive = false, i64 menuIndex = 0) {
+		self.id = id;
+		self.parentId = parentId;
+		self.kind = kind;
+		self.command = command;
+		self.label = label;
+		self.shortcut = shortcut;
+		self.enabled = enabled;
+		self.isCheckable = isCheckable;
+		self.isRadio = isRadio;
+		self.checked = checked;
+		self.isDestructive = isDestructive;
+		self.menuIndex = menuIndex;
+	}
+}
+
+/// UI-thread events forwarded from the D-Bus reader thread via `MainQueue`.
+public enum TrayUIEvent {
+	Activate,
+	Click(i64 menuIndex, string command),
+	AboutToShow(i32 menuId),
+	WatcherRestarted,
+}
+
+/// Background D-Bus worker operations executed in FIFO order via `JobQueue` -> `BlockingQueue`.
+enum TrayBusOp {
+	SetTitle(string title),
+	SetTooltip(string tooltip),
+	SetSymbol(string symbol, i64 generation),
+	SetIconPixmap(i32 width, i32 height, MemoryRange<u8> argb, i64 generation),
+	SetIconPath(string path, i64 generation),
+	SetAttention(bool attention),
+	SetAttentionIconPath(string path, i64 generation),
+	SetHasActivate(bool hasActivate),
+	SetMenuRows(Vector<TrayMenuRow> rows),
+	ReRegister,
+	Close,
+}
+
+/// Encoded ARGB32 tray icon dimensions and network-byte-order pixel buffer.
+struct TrayPixmapRaw {
+	i32 width;
+	i32 height;
+	MemoryRange<u8> argb;
+
+	TrayPixmapRaw(i32 width, i32 height, MemoryRange<u8> argb) {
+		self.width = width;
+		self.height = height;
+		self.argb = argb;
+	}
+}
+
+/// Result of diffing the previous and next menu row snapshots.
+public enum TrayMenuDiff {
+	None,
+	PropertiesChanged(DBusValue updated),
+	LayoutChanged(u32 revision),
+}
+
+/// Action target returned when a reachable menu row is clicked over D-Bus.
+struct TrayClickTarget {
+	const bool exists;
+	const bool clickable;
+	const i64 menuIndex;
+	const string command;
+
+	TrayClickTarget(bool exists, bool clickable = false, i64 menuIndex = 0, string command = "") {
+		self.exists = exists;
+		self.clickable = clickable;
+		self.menuIndex = menuIndex;
+		self.command = command;
+	}
+}
+
+/// Sanitizes `text` for D-Bus wire strings by removing embedded NUL bytes.
+@send DBusValue safeDBusText(string text) {
+	return DBusValue.text(text.replace("\0", ""));
+}
+
+/// Escapes underscores for dbusmenu labels (single `_` marks an access key; `__` renders `_`).
+@send public string escapeMenuLabel(string label) {
+	return label.replace("_", "__");
+}
+
+/// Unescapes a dbusmenu label back to plain text.
+@send public string unescapeMenuLabel(string label) {
+	return label.replace("__", "_");
+}
+
+/// Converts a btrc shortcut string (e.g. `"Primary+Shift+S"`) into dbusmenu `aas` chord tokens.
+@send public Vector<string> dbusMenuShortcutTokens(string shortcut) {
+	if (shortcut.isEmpty) {
+		return [];
+	}
+	Vector<string> tokens = [];
+	for raw in shortcut.split("+") {
+		string part = raw.trim();
+		if (part.isEmpty) {
+			continue;
+		}
+		if (part == "Primary" || part == "Ctrl" || part == "Control") {
+			tokens.push("Control");
+		} else if (part == "Shift" || part == "Alt" || part == "Super") {
+			tokens.push(part);
+		} else if (part == "Meta" || part == "Cmd" || part == "Command") {
+			tokens.push("Super");
+		} else if (part.length == 1 && part.byteAt(0) >= 'A' && part.byteAt(0) <= 'Z') {
+			tokens.push(part.toLowerASCII());
+		} else {
+			tokens.push(part);
+		}
+	}
+	return tokens;
+}
+
+/// Maps an SF Symbol name from `IconCatalog` to its Freedesktop icon name, or passes through a
+/// Freedesktop icon theme name / resolved file path. Returns `DEFAULT_TRAY_ICON` if empty.
+@send public string resolveLinuxIconName(string nameOrPath, bool hasPixmap = false) {
+	string trimmed = nameOrPath.trim();
+	if (trimmed.isEmpty) {
+		return hasPixmap ? "" : DEFAULT_TRAY_ICON;
+	}
+	for (i64 i = 1; i <= i64(LAST_ICON); i += 1) {
+		IconKind kind = IconKind(u8(i));
+		if (iconNames(kind).sfSymbol == trimmed) {
+			return iconNames(kind).freedesktop;
+		}
+	}
+	if (trimmed.contains("/")) {
+		try {
+			if (File.exists(trimmed)) {
+				return File.realPath(trimmed);
+			}
+		} catch (IError ignored) {}
+		return hasPixmap ? "" : DEFAULT_TRAY_ICON;
+	}
+	return trimmed;
+}
+
+/// Stable StatusNotifierItem `Id` derived from the process executable name.
+public string defaultTrayAppId() {
+	try {
+		string name = Path.fileName(Process.executablePath());
+		if (!name.isEmpty) {
+			return name;
+		}
+	} catch (IError ignored) {}
+	return "application";
+}
+
+/// Encodes `image` into raw ARGB32 dimensions and bytes (downscaled so neither side exceeds `TRAY_ICON_LIMIT`).
+@send TrayPixmapRaw encodeTrayPixmapRaw(Image? image) {
+	if (image == null || image.width <= 0 || image.height <= 0) {
+		return TrayPixmapRaw(0, 0, MemoryRange.allocate<u8>(0));
+	}
+	Image src = image;
+	i64 longest = src.width > src.height ? src.width : src.height;
+	i64 factor = (longest + TRAY_ICON_LIMIT - 1) / TRAY_ICON_LIMIT;
+	i64 width = (src.width + factor - 1) / factor;
+	i64 height = (src.height + factor - 1) / factor;
+	MemoryRange<u8> argb = MemoryRange.allocate<u8>(width * height * 4);
+	i64 out = 0;
+	for (i64 y = 0; y < height; y += 1) {
+		for (i64 x = 0; x < width; x += 1) {
+			i64 alphaSum = 0;
+			i64 redSum = 0;
+			i64 greenSum = 0;
+			i64 blueSum = 0;
+			i64 count = 0;
+			for (i64 v = y * factor; v < (y + 1) * factor && v < src.height; v += 1) {
+				for (i64 u = x * factor; u < (x + 1) * factor && u < src.width; u += 1) {
+					Color c = src.colorAt(u, v);
+					i64 a = i64(c.a);
+					redSum += i64(c.r) * a;
+					greenSum += i64(c.g) * a;
+					blueSum += i64(c.b) * a;
+					alphaSum += a;
+					count += 1;
+				}
+			}
+			argb[out] = u8(count > 0 ? alphaSum / count : 0);
+			argb[out + 1] = u8(alphaSum > 0 ? redSum / alphaSum : 0);
+			argb[out + 2] = u8(alphaSum > 0 ? greenSum / alphaSum : 0);
+			argb[out + 3] = u8(alphaSum > 0 ? blueSum / alphaSum : 0);
+			out += 4;
+		}
+	}
+	return TrayPixmapRaw(i32(width), i32(height), argb);
+}
+
+/// Wraps raw ARGB32 icon bytes into an SNI `IconPixmap` `a(iiay)` D-Bus value.
+@send DBusValue pixmapDBusValue(i32 width, i32 height, MemoryRange<u8> argb) {
+	if (width <= 0 || height <= 0 || argb.length == 0) {
+		return DBusValue.array("(iiay)", []);
+	}
+	DBusValue entry = DBusValue.row([DBusValue.i32(width), DBusValue.i32(height), DBusValue.bytes(argb)]);
+	return DBusValue.array("(iiay)", [entry]);
+}
+
+/// Encodes `image` as an SNI `IconPixmap` `a(iiay)` value (ARGB32 network byte order, straight alpha,
+/// alpha-weighted box downscaled so neither side exceeds `TRAY_ICON_LIMIT`).
+@send public DBusValue encodeTrayPixmap(Image? image) {
+	TrayPixmapRaw raw = encodeTrayPixmapRaw(image);
+	return pixmapDBusValue(raw.width, raw.height, raw.argb);
+}
+
+/// Mutable state snapshot shared between the D-Bus reader thread and background worker under a `Mutex`.
+class TraySnapshot {
+	string id;
+	string title;
+	string tooltip;
+	string symbol;
+	string iconPath = "";
+	string resolvedIconName;
+	DBusValue iconPixmap = DBusValue.array("(iiay)", []);
+	bool attention = false;
+	string attentionIconPath = "";
+	string resolvedAttentionIcon = "";
+	DBusValue attentionPixmap = DBusValue.array("(iiay)", []);
+	bool hasActivate = false;
+	u32 revision = 1;
+	Vector<TrayMenuRow> rows = [];
+	Vector<TrayMenuRow> staging = [];
+
+	TraySnapshot(string id, string title, string tooltip, string symbol) {
+		self.id = id.isEmpty ? "application" : id;
+		self.title = title;
+		self.tooltip = tooltip;
+		self.symbol = symbol;
+		self.resolvedIconName = resolveLinuxIconName(symbol, false);
+	}
+
+	string shownTitle() {
+		return self.title.isEmpty ? self.id : self.title;
+	}
+
+	string status() {
+		return self.attention ? "NeedsAttention" : "Active";
+	}
+
+	string activeAttentionIconName() {
+		return self.resolvedAttentionIcon.isEmpty && self.attentionPixmap.length == 0 ? self.resolvedIconName : self.resolvedAttentionIcon;
+	}
+
+	DBusValue activeAttentionPixmap() {
+		return self.attentionPixmap.length > 0 ? self.attentionPixmap : self.iconPixmap;
+	}
+
+	bool applyTitle(string title) {
+		if (self.title == title) {
+			return false;
+		}
+		self.title = title;
+		return true;
+	}
+
+	bool applyTooltip(string tooltip) {
+		if (self.tooltip == tooltip) {
+			return false;
+		}
+		self.tooltip = tooltip;
+		return true;
+	}
+
+	void applySymbol(string symbol) {
+		self.symbol = symbol;
+		if (self.iconPath.isEmpty) {
+			self.resolvedIconName = resolveLinuxIconName(symbol, self.iconPixmap.length > 0);
+		}
+	}
+
+	void applyIconPixmap(DBusValue pixmap) {
+		self.iconPixmap = pixmap;
+		string source = !self.iconPath.isEmpty ? self.iconPath : self.symbol;
+		self.resolvedIconName = resolveLinuxIconName(source, pixmap.length > 0);
+	}
+
+	void applyIconPath(string path) {
+		self.iconPath = path;
+		self.iconPixmap = DBusValue.array("(iiay)", []);
+		string source = !path.isEmpty ? path : self.symbol;
+		self.resolvedIconName = resolveLinuxIconName(source, false);
+	}
+
+	string? applyAttention(bool attention) {
+		if (self.attention == attention) {
+			return null;
+		}
+		self.attention = attention;
+		return self.status();
+	}
+
+	void applyAttentionIconPath(string path) {
+		self.attentionIconPath = path;
+		self.attentionPixmap = DBusValue.array("(iiay)", []);
+		self.resolvedAttentionIcon = path.isEmpty ? "" : resolveLinuxIconName(path, false);
+	}
+
+	DBusValue itemProperty(string name) {
+		switch (name) {
+			case "Category":
+				return DBusValue.text("ApplicationStatus");
+			case "Id":
+				return safeDBusText(self.id);
+			case "Title":
+				return safeDBusText(self.shownTitle());
+			case "Status":
+				return DBusValue.text(self.status());
+			case "WindowId":
+				return DBusValue.u32(0);
+			case "IconName":
+				return safeDBusText(self.resolvedIconName);
+			case "IconPixmap":
+				return self.iconPixmap;
+			case "OverlayIconName", "AttentionMovieName", "IconThemePath":
+				return DBusValue.text("");
+			case "OverlayIconPixmap":
+				return DBusValue.array("(iiay)", []);
+			case "AttentionIconName":
+				return safeDBusText(self.activeAttentionIconName());
+			case "AttentionIconPixmap":
+				return self.activeAttentionPixmap();
+			case "ToolTip":
+				return DBusValue.row([
+					safeDBusText(self.resolvedIconName),
+					DBusValue.array("(iiay)", []),
+					safeDBusText(self.shownTitle()),
+					safeDBusText(self.tooltip),
+				]);
+			case "ItemIsMenu":
+				return DBusValue.flag(!self.hasActivate);
+			case "Menu":
+				return DBusValue.path(MENU_PATH);
+			default:
+				throw DBusError("org.freedesktop.DBus.Error.UnknownProperty", f"Unknown StatusNotifierItem property '{name}'");
+		}
+	}
+
+	void clearStaging() {
+		self.staging = [];
+	}
+
+	void pushStaging(TrayMenuRow row) {
+		self.staging.push(row);
+	}
+
+	TrayMenuDiff commitStaging() {
+		Vector<TrayMenuRow> owned = self.staging;
+		self.staging = [];
+		if (sameRowStructure(self.rows, owned)) {
+			Vector<DBusValue> updated = [];
+			for (i64 i = 0; i < owned.length; i += 1) {
+				TrayMenuRow oldRow = self.rows[i];
+				TrayMenuRow newRow = owned[i];
+				if (oldRow.label != newRow.label || oldRow.enabled != newRow.enabled || oldRow.checked != newRow.checked || oldRow.shortcut != newRow.shortcut) {
+					updated.push(DBusValue.row([DBusValue.i32(newRow.id), rowPropertiesMap(newRow, "")]));
+				}
+			}
+			self.rows = owned;
+			if (updated.isEmpty) {
+				return TrayMenuDiff.None;
+			}
+			return TrayMenuDiff.PropertiesChanged(DBusValue.array("(ia{sv})", updated));
+		}
+		self.rows = owned;
+		self.revision += 1;
+		return TrayMenuDiff.LayoutChanged(self.revision);
+	}
+
+	DBusValue getLayout(i32 parentId, i32 depth, string propFilter) {
+		if (parentId < 0 || i64(parentId) > self.rows.length) {
+			throw DBusError("com.canonical.dbusmenu.Error.InvalidMenuItem", f"Unknown menu node {parentId}");
+		}
+		DBusValue tree = buildLayoutNode(self.rows, parentId, depth, propFilter);
+		return DBusValue.row([DBusValue.u32(self.revision), tree]);
+	}
+
+	DBusValue getGroupProperties(string encodedIds, string propFilter) {
+		Vector<DBusValue> result = [];
+		if (encodedIds.isEmpty) {
+			for row in self.rows {
+				result.push(DBusValue.row([DBusValue.i32(row.id), rowPropertiesMap(row, propFilter)]));
+			}
+		} else {
+			for part in encodedIds.split(",") {
+				i32 id = parseNonNegativeI32(part);
+				if (id < 0 || i64(id) > self.rows.length) {
+					continue;
+				}
+				DBusValue props = id == 0 ? rootPropertiesMap(propFilter) : rowPropertiesMap(self.rows[i64(id) - 1], propFilter);
+				result.push(DBusValue.row([DBusValue.i32(id), props]));
+			}
+		}
+		return DBusValue.array("(ia{sv})", result);
+	}
+
+	DBusValue getProperty(i32 id, string name) {
+		if (id < 0 || i64(id) > self.rows.length) {
+			throw DBusError("com.canonical.dbusmenu.Error.InvalidMenuItem", f"Unknown menu node {id}");
+		}
+		string propFilter = f"\n{name}\n";
+		DBusValue props = id == 0 ? rootPropertiesMap(propFilter) : rowPropertiesMap(self.rows[i64(id) - 1], propFilter);
+		DBusValue? found = props.find(name);
+		if (found == null) {
+			throw DBusError("org.freedesktop.DBus.Error.UnknownProperty", f"Unknown menu property '{name}' on node {id}");
+		}
+		return found;
+	}
+
+	TrayClickTarget clickTarget(i32 id, string eventId) {
+		if (id < 0 || i64(id) > self.rows.length) {
+			return TrayClickTarget(false);
+		}
+		if (eventId == "clicked" && isRowReachable(self.rows, id)) {
+			TrayMenuRow row = self.rows[i64(id) - 1];
+			return TrayClickTarget(true, true, row.menuIndex, row.command);
+		}
+		return TrayClickTarget(true);
+	}
+}
+
+/// Thread-safe protocol handler for one Linux tray item (`org.kde.StatusNotifierItem` + `com.canonical.dbusmenu`).
+public class TrayShared {
+	const Mutex<TraySnapshot> state;
+	private const MainSender<TrayUIEvent> uiEvents;
+
+	public TrayShared(string id, string title, string tooltip, string symbol, MainSender<TrayUIEvent> uiEvents) {
+		self.state = Mutex<TraySnapshot>(TraySnapshot(id, title, tooltip, symbol));
+		self.uiEvents = uiEvents;
+	}
+
+	/// Builds the `org.kde.StatusNotifierItem` D-Bus interface backed by this shared state.
+	@send public DBusInterface statusNotifierInterface() {
+		return DBusInterface(SNI_IFACE, methods = [
+			DBusMethod("Activate", takes = "ii", gives = "", run = (_args) => {
+				if (self.state.lock().value.hasActivate) {
+					self.uiEvents.send(TrayUIEvent.Activate);
+				}
+				return DBusValue.row();
+			}),
+			DBusMethod("SecondaryActivate", takes = "ii", gives = "", run = (_args) => DBusValue.row()),
+			DBusMethod("ContextMenu", takes = "ii", gives = "", run = (_args) => DBusValue.row()),
+			DBusMethod("Scroll", takes = "is", gives = "", run = (_args) => DBusValue.row()),
+		], properties = [
+			DBusProperty("Category", "s", () => self.itemProperty("Category")),
+			DBusProperty("Id", "s", () => self.itemProperty("Id")),
+			DBusProperty("Title", "s", () => self.itemProperty("Title")),
+			DBusProperty("Status", "s", () => self.itemProperty("Status")),
+			DBusProperty("WindowId", "u", () => self.itemProperty("WindowId")),
+			DBusProperty("IconName", "s", () => self.itemProperty("IconName")),
+			DBusProperty("IconPixmap", "a(iiay)", () => self.itemProperty("IconPixmap")),
+			DBusProperty("OverlayIconName", "s", () => self.itemProperty("OverlayIconName")),
+			DBusProperty("OverlayIconPixmap", "a(iiay)", () => self.itemProperty("OverlayIconPixmap")),
+			DBusProperty("AttentionIconName", "s", () => self.itemProperty("AttentionIconName")),
+			DBusProperty("AttentionIconPixmap", "a(iiay)", () => self.itemProperty("AttentionIconPixmap")),
+			DBusProperty("AttentionMovieName", "s", () => self.itemProperty("AttentionMovieName")),
+			DBusProperty("IconThemePath", "s", () => self.itemProperty("IconThemePath")),
+			DBusProperty("ToolTip", "(sa(iiay)ss)", () => self.itemProperty("ToolTip")),
+			DBusProperty("ItemIsMenu", "b", () => self.itemProperty("ItemIsMenu")),
+			DBusProperty("Menu", "o", () => self.itemProperty("Menu")),
+		], signals = [
+			DBusSignal("NewTitle", ""),
+			DBusSignal("NewIcon", ""),
+			DBusSignal("NewAttentionIcon", ""),
+			DBusSignal("NewOverlayIcon", ""),
+			DBusSignal("NewToolTip", ""),
+			DBusSignal("NewStatus", "s"),
+		]);
+	}
+
+	/// Builds the `com.canonical.dbusmenu` D-Bus interface backed by this shared state.
+	@send public DBusInterface dbusMenuInterface() {
+		return DBusInterface(MENU_IFACE, methods = [
+			DBusMethod("GetLayout", takes = "iias", gives = "u(ia{sv}av)", run = (args) => {
+				i32 parentId = i32(args[0].asInteger() || 0);
+				i32 depth = i32(args[1].asInteger() || -1);
+				Vector<string> propNames = readTexts(args[2]);
+				return self.getLayout(parentId, depth, propNames);
+			}),
+			DBusMethod("GetGroupProperties", takes = "aias", gives = "a(ia{sv})", run = (args) => {
+				Vector<i32> ids = readI32s(args[0]);
+				Vector<string> propNames = readTexts(args[1]);
+				return DBusValue.row([self.getGroupProperties(ids, propNames)]);
+			}),
+			DBusMethod("GetProperty", takes = "is", gives = "v", run = (args) => {
+				i32 id = i32(args[0].asInteger() || -1);
+				string name = args[1].asText() || "";
+				return DBusValue.row([DBusValue.variant(self.getProperty(id, name))]);
+			}),
+			DBusMethod("Event", takes = "isvu", gives = "", run = (args) => {
+				i32 id = i32(args[0].asInteger() || -1);
+				string eventId = args[1].asText() || "";
+				self.handleEvent(id, eventId);
+				return DBusValue.row();
+			}),
+			DBusMethod("EventGroup", takes = "a(isvu)", gives = "ai", run = (args) => DBusValue.row([self.handleEventGroup(args[0])])),
+			DBusMethod("AboutToShow", takes = "i", gives = "b", run = (args) => {
+				i32 id = i32(args[0].asInteger() || 0);
+				return DBusValue.row([DBusValue.flag(self.handleAboutToShow(id))]);
+			}),
+			DBusMethod("AboutToShowGroup", takes = "ai", gives = "aiai", run = (args) => self.handleAboutToShowGroup(args[0])),
+		], properties = [
+			DBusProperty("Version", "u", () => DBusValue.u32(3)),
+			DBusProperty("Status", "s", () => DBusValue.text("normal")),
+			DBusProperty("TextDirection", "s", () => DBusValue.text("ltr")),
+			DBusProperty("IconThemePath", "as", () => DBusValue.texts([])),
+		], signals = [
+			DBusSignal("LayoutUpdated", "ui"),
+			DBusSignal("ItemsPropertiesUpdated", "a(ia{sv})a(ias)"),
+			DBusSignal("ItemActivationRequested", "iu"),
+		]);
+	}
+
+	/// Reads a single `org.kde.StatusNotifierItem` property value.
+	@send public DBusValue itemProperty(string name) {
+		return self.state.lock().value.itemProperty(name);
+	}
+
+	/// Replaces the served menu rows and computes whether nothing changed, only item properties
+	/// changed in place (`ItemsPropertiesUpdated`), or the structure changed (`LayoutUpdated`).
+	@send public TrayMenuDiff setRows(Vector<TrayMenuRow> nextRows) {
+		MutexGuard<TraySnapshot> guard = self.state.lock();
+		guard.value.clearStaging();
+		for row in nextRows {
+			guard.value.pushStaging(row);
+		}
+		return guard.value.commitStaging();
+	}
+
+	/// Answers `com.canonical.dbusmenu.GetLayout(parentId, recursionDepth, propertyNames)`.
+	@send public DBusValue getLayout(i32 parentId, i32 depth, Vector<string> propertyNames = []) {
+		return self.state.lock().value.getLayout(parentId, depth, encodePropFilter(propertyNames));
+	}
+
+	/// Answers `com.canonical.dbusmenu.GetGroupProperties(ids, propertyNames)`.
+	@send public DBusValue getGroupProperties(Vector<i32> ids, Vector<string> propertyNames = []) {
+		return self.state.lock().value.getGroupProperties(encodeI32List(ids), encodePropFilter(propertyNames));
+	}
+
+	/// Answers `com.canonical.dbusmenu.GetProperty(id, name)` (returns unwrapped value; caller wraps in variant).
+	@send public DBusValue getProperty(i32 id, string name) {
+		return self.state.lock().value.getProperty(id, name);
+	}
+
+	/// Handles `com.canonical.dbusmenu.Event(id, eventId, data, timestamp)`.
+	@send public void handleEvent(i32 id, string eventId) {
+		if (!self.recordOneEvent(id, eventId)) {
+			throw DBusError("com.canonical.dbusmenu.Error.InvalidMenuItem", f"Unknown menu node {id}");
+		}
+	}
+
+	/// Handles `com.canonical.dbusmenu.EventGroup(a(isvu))` and returns `ai` of unknown IDs.
+	@send public DBusValue handleEventGroup(DBusValue events) {
+		Vector<DBusValue> errors = [];
+		for (i64 i = 0; i < events.length; i += 1) {
+			DBusValue ev = events[i];
+			i32 id = i32(ev[0].asInteger() || -1);
+			string eventId = ev[1].asText() || "";
+			if (!self.recordOneEvent(id, eventId)) {
+				errors.push(DBusValue.i32(id));
+			}
+		}
+		return DBusValue.array("i", errors);
+	}
+
+	/// Handles `com.canonical.dbusmenu.AboutToShow(id)` without blocking the host; triggers async UI refresh.
+	@send public bool handleAboutToShow(i32 id) {
+		bool valid = id >= 0 && i64(id) <= self.state.lock().value.rows.length;
+		if (!valid) {
+			throw DBusError("com.canonical.dbusmenu.Error.InvalidMenuItem", f"Unknown menu node {id}");
+		}
+		self.uiEvents.send(TrayUIEvent.AboutToShow(id));
+		return false;
+	}
+
+	/// Handles `com.canonical.dbusmenu.AboutToShowGroup(ai)` returning `(updatesNeeded = [], idErrors)`.
+	@send public DBusValue handleAboutToShowGroup(DBusValue ids) {
+		i64 count = self.state.lock().value.rows.length;
+		Vector<DBusValue> errors = [];
+		bool notified = false;
+		for (i64 i = 0; i < ids.length; i += 1) {
+			i32 id = i32(ids[i].asInteger() || -1);
+			if (id < 0 || i64(id) > count) {
+				errors.push(DBusValue.i32(id));
+			} else if (!notified) {
+				notified = true;
+				self.uiEvents.send(TrayUIEvent.AboutToShow(id));
+			}
+		}
+		return DBusValue.row([DBusValue.array("i", []), DBusValue.array("i", errors)]);
+	}
+
+	@send private bool recordOneEvent(i32 id, string eventId) {
+		TrayClickTarget target = self.state.lock().value.clickTarget(id, eventId);
+		if (!target.exists) {
+			return false;
+		}
+		if (target.clickable) {
+			self.uiEvents.send(TrayUIEvent.Click(target.menuIndex, target.command));
+			return true;
+		}
+		if (eventId == "opened") {
+			self.uiEvents.send(TrayUIEvent.AboutToShow(id));
+		}
+		return true;
+	}
+}
+
+/// Whether two menu row lists have identical structure (same ids, parents, kinds, and toggle modes).
+@send bool sameRowStructure(Vector<TrayMenuRow> a, Vector<TrayMenuRow> b) {
+	if (a.length != b.length) {
+		return false;
+	}
+	for (i64 i = 0; i < a.length; i += 1) {
+		if (a[i].id != b[i].id || a[i].parentId != b[i].parentId || a[i].kind != b[i].kind || a[i].command != b[i].command || a[i].isCheckable != b[i].isCheckable || a[i].isRadio != b[i].isRadio) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/// Whether `id` is an enabled action row whose ancestor submenus are all enabled.
+@send bool isRowReachable(Vector<TrayMenuRow> rows, i32 id) {
+	if (id < 1 || i64(id) > rows.length) {
+		return false;
+	}
+	TrayMenuRow row = rows[i64(id) - 1];
+	if (row.kind != TrayRowKind.Action || !row.enabled) {
+		return false;
+	}
+	i32 parent = row.parentId;
+	i64 hops = 0;
+	while (parent > 0 && i64(parent) <= rows.length && hops < 32) {
+		TrayMenuRow above = rows[i64(parent) - 1];
+		if (!above.enabled) {
+			return false;
+		}
+		parent = above.parentId;
+		hops += 1;
+	}
+	return true;
+}
+
+@send string encodePropFilter(Vector<string> names) {
+	if (names.isEmpty) {
+		return "";
+	}
+	StringBuilder out = StringBuilder();
+	out.append("\n");
+	for name in names {
+		out.append(name);
+		out.append("\n");
+	}
+	return out.toString();
+}
+
+@send string encodeI32List(Vector<i32> ids) {
+	if (ids.isEmpty) {
+		return "";
+	}
+	StringBuilder out = StringBuilder();
+	for (i64 i = 0; i < ids.length; i += 1) {
+		if (i > 0) {
+			out.append(",");
+		}
+		out.append(f"{ids[i]}");
+	}
+	return out.toString();
+}
+
+@send i32 parseNonNegativeI32(string text) {
+	if (text.isEmpty) {
+		return -1;
+	}
+	i64 value = 0;
+	for (i64 i = 0; i < text.length; i += 1) {
+		u8 b = text.byteAt(i);
+		if (b < '0' || b > '9') {
+			return -1;
+		}
+		value = value * 10 + i64(b - '0');
+		if (value > 2147483647) {
+			return -1;
+		}
+	}
+	return i32(value);
+}
+
+@send bool wantsProp(string filter, string name) {
+	return filter.isEmpty || filter.contains(f"\n{name}\n");
+}
+
+@send DBusValue rootPropertiesMap(string filter) {
+	Map<string, DBusValue> props = Map<string, DBusValue>();
+	if (wantsProp(filter, "children-display")) {
+		props["children-display"] = DBusValue.text("submenu");
+	}
+	return DBusValue.map(props);
+}
+
+@send DBusValue rowPropertiesMap(TrayMenuRow row, string filter) {
+	Map<string, DBusValue> props = Map<string, DBusValue>();
+	if (row.kind == TrayRowKind.Separator) {
+		if (wantsProp(filter, "type")) {
+			props["type"] = DBusValue.text("separator");
+		}
+		if (wantsProp(filter, "visible")) {
+			props["visible"] = DBusValue.flag(true);
+		}
+		return DBusValue.map(props);
+	}
+	if (wantsProp(filter, "label")) {
+		props["label"] = safeDBusText(escapeMenuLabel(row.label));
+	}
+	if (wantsProp(filter, "enabled")) {
+		props["enabled"] = DBusValue.flag(row.enabled);
+	}
+	if (wantsProp(filter, "visible")) {
+		props["visible"] = DBusValue.flag(true);
+	}
+	if (row.kind == TrayRowKind.Submenu && wantsProp(filter, "children-display")) {
+		props["children-display"] = DBusValue.text("submenu");
+	}
+	if (row.kind == TrayRowKind.Action && row.isCheckable) {
+		if (wantsProp(filter, "toggle-type")) {
+			props["toggle-type"] = DBusValue.text(row.isRadio ? "radio" : "checkmark");
+		}
+		if (wantsProp(filter, "toggle-state")) {
+			props["toggle-state"] = DBusValue.i32(row.checked ? 1 : 0);
+		}
+	}
+	if (row.kind == TrayRowKind.Action && !row.shortcut.isEmpty && wantsProp(filter, "shortcut")) {
+		Vector<string> tokens = dbusMenuShortcutTokens(row.shortcut);
+		if (!tokens.isEmpty) {
+			props["shortcut"] = DBusValue.array("as", [DBusValue.texts(tokens)]);
+		}
+	}
+	return DBusValue.map(props);
+}
+
+@send DBusValue buildLayoutNode(Vector<TrayMenuRow> rows, i32 id, i32 depth, string filter) {
+	DBusValue props = id == 0 ? rootPropertiesMap(filter) : rowPropertiesMap(rows[i64(id) - 1], filter);
+	Vector<DBusValue> children = [];
+	if (depth != 0) {
+		i32 nextDepth = depth < 0 ? -1 : depth - 1;
+		for row in rows {
+			if (row.parentId == id) {
+				children.push(DBusValue.variant(buildLayoutNode(rows, row.id, nextDepth, filter)));
+			}
+		}
+	}
+	return DBusValue.row([DBusValue.i32(id), props, DBusValue.array("v", children)]);
+}
+
+@send Vector<string> readTexts(DBusValue array) {
+	Vector<string> out = [];
+	for (i64 i = 0; i < array.length; i += 1) {
+		string? text = array[i].asText();
+		if (text != null) {
+			out.push(text);
+		}
+	}
+	return out;
+}
+
+@send Vector<i32> readI32s(DBusValue array) {
+	Vector<i32> out = [];
+	for (i64 i = 0; i < array.length; i += 1) {
+		i64? value = array[i].asInteger();
+		if (value != null) {
+			out.push(i32(value));
+		}
+	}
+	return out;
+}

@@ -13,6 +13,7 @@ class QtMenuPeer implements IMenuPeer {
 	private const @ui Function<(bool, bool)(string)> stateOf;
 	private const @ui Function<void(QtMenuPeer)> install;
 	private @ui Function<void()>? update = null;
+	private @ui Function<void()>? watcher = null;
 	private Vector<MenuEntry> entries = [];
 	private bool isClosed = false;
 
@@ -25,6 +26,15 @@ class QtMenuPeer implements IMenuPeer {
 
 	public string title { get => self.name; }
 	public i64 rowCount { get => self.entries.length; }
+	Vector<MenuEntry> shown { get => self.entries; }
+
+	(bool, bool) state(string name) {
+		return self.stateOf(name);
+	}
+
+	void watch(@ui Function<void()>? onChange) {
+		self.watcher = onChange;
+	}
 
 	public bool isLineAt(i64 index) {
 		return index >= 0 && index < self.entries.length && self.entries[index].isLine;
@@ -36,6 +46,10 @@ class QtMenuPeer implements IMenuPeer {
 
 	public void show(Vector<MenuEntry> entries) {
 		self.entries = entries;
+		@ui Function<void()>? watcher = self.watcher;
+		if (watcher != null) {
+			watcher();
+		}
 	}
 
 	public bool choose(string name) {
@@ -60,7 +74,7 @@ class QtMenuPeer implements IMenuPeer {
 	}
 
 	/// Gets the rows of now.
-	private void prepare() {
+	void prepare() {
 		@ui Function<void()>? update = self.update;
 		if (update != null) {
 			update();
@@ -141,5 +155,6 @@ class QtMenuPeer implements IMenuPeer {
 	@noThrow public void close() {
 		self.isClosed = true;
 		self.update = null;
+		self.watcher = null;
 	}
 }

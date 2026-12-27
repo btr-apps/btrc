@@ -5,7 +5,7 @@
 import Library.Core.Reactive.Background;
 import Library.Interop.Qt.Qt;
 import Library.System.PickedFile;
-import Library.UI.Backends.QtMenus;
+import Library.UI.Backends.{LinuxTray, QtMenus};
 import Library.UI.Qt.{Classes, Raw};
 import Library.UI.Services.{ChosenPaths, FilePicker, UIServices};
 
@@ -16,6 +16,8 @@ const string QT_NOT_OPEN = "Qt's clipboard and dialogs work while the app has a 
 class QtServices implements IUIServices {
 	private Qt? qt = null;
 	private @ui Function<void(QtMenuPeer)>? showBar = null;
+	private @ui Function<void()>? wakeApp = null;
+	private i64 keptTrays = 0;
 	/// The menu bar that the app asked for before it ran.
 	private QtMenuPeer? early = null;
 	/// The dialogs that are open, and those that have closed since the last question.
@@ -24,9 +26,10 @@ class QtServices implements IUIServices {
 	QtServices() {}
 
 	/// Lets them use `qt`, until `end`. `showBar` puts a menu bar into the windows.
-	void begin(Qt qt, @ui Function<void(QtMenuPeer)> showBar) {
+	void begin(Qt qt, @ui Function<void(QtMenuPeer)> showBar, @ui Function<void()>? wakeApp = null) {
 		self.qt = qt;
 		self.showBar = showBar;
+		self.wakeApp = wakeApp;
 		QtMenuPeer? early = self.early;
 		self.early = null;
 		if (early != null) {
@@ -34,9 +37,20 @@ class QtServices implements IUIServices {
 		}
 	}
 
+	bool keepsRunning { get => self.keptTrays > 0; }
+
+	private void setTrayKeeps(bool keeps) {
+		self.keptTrays = Math.max(0, self.keptTrays + (keeps ? 1 : -1));
+		@ui Function<void()>? wake = self.wakeApp;
+		if (wake != null) {
+			wake();
+		}
+	}
+
 	void end() {
 		self.dialogs.clear();
 		self.showBar = null;
+		self.wakeApp = null;
 		self.qt = null;
 	}
 
@@ -139,7 +153,9 @@ class QtServices implements IUIServices {
 		}
 	}
 
-	public ITrayPeer? newTray(string _title, string _tooltip, string _symbol) {
-		return null;
+	public ITrayPeer? newTray(string title, string tooltip, string symbol) {
+		return LinuxTray.tryCreate(title, tooltip, symbol, (keeps) => {
+			@weak(self)?.setTrayKeeps(keeps);
+		});
 	}
 }

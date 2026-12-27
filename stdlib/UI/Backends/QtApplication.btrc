@@ -69,6 +69,8 @@ public class QtApplication implements IUIApplication {
 		self.another = another;
 		self.given.begin(qt, (menu) => {
 			@weak(self)?.showBar(menu);
+		}, () => {
+			@weak(self)?.wake();
 		});
 		Vector<QtConnection> heard = [];
 		QAccessibilityHints? wishes = wishesOf(qt, support);
@@ -83,7 +85,7 @@ public class QtApplication implements IUIApplication {
 		MainThread.wakeWith(() => waker.wake());
 		try {
 			open();
-			if (!self.places.isEmpty) {
+			if (!self.places.isEmpty || self.given.keepsRunning) {
 				QApplication.exec(qt);
 			}
 		} finally {
@@ -153,7 +155,7 @@ public class QtApplication implements IUIApplication {
 			}
 		}
 		Qt? qt = self.qt;
-		if (self.places.isEmpty && self.wanted == 0 && qt != null) {
+		if (self.places.isEmpty && self.wanted == 0 && !self.given.keepsRunning && qt != null) {
 			QCoreApplication.quit(qt);
 		}
 	}

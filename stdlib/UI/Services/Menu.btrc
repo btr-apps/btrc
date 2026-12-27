@@ -281,7 +281,8 @@ public class Menu {
 			Command? command = row.command;
 			if (command != null) {
 				bool isOption = !row.option.isEmpty;
-				entries.push(MenuEntry(row.name, isOption ? row.option : self.commands.menuLabelOf(command), isOption ? "" : self.commands.keysOf(command), isDestructive = command.destructive));
+				bool isCheckable = isOption || self.commands.isOn(command.name, row.option) != null;
+				entries.push(MenuEntry(row.name, isOption ? row.option : self.commands.menuLabelOf(command), isOption ? "" : self.commands.keysOf(command), isDestructive = command.destructive, isCheckable = isCheckable, isRadio = isOption));
 			} else if (row.title.isEmpty) {
 				entries.push(MenuEntry());
 			} else {

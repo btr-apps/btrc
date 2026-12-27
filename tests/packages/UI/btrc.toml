@@ -1,7 +1,7 @@
 # Tests. Most were moved from Python by move.py.
 [package]
 name = "UITests"
-stdlib = ["Library.Commands", "Library.Core", "Library.Geometry", "Library.Image", "Library.System", "Library.Testing", "Library.Testing.UI", "Library.UI"]
+stdlib = ["Library.Commands", "Library.Core", "Library.Geometry", "Library.Image", "Library.System", "Library.System.DBus", "Library.Testing", "Library.Testing.UI", "Library.UI"]
 
 # What the tests see of the page in which they run.
 [[platform.modules]]
@@ -41,3 +41,7 @@ modules = [
 	"Scrolling/AScrollInARealWindowAllocatesNothingButTheTextOfNewRows.btrc",
 	"Text/ALabelOfAppkitIsAsWideAsItsLongestLine.btrc", "Text/LabelsAreAsHighAsTheirLines.btrc",
 ]
+
+[[platform.modules]]
+os = ["linux"]
+modules = ["LinuxTrayProtocolTest.btrc"]
