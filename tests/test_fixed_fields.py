@@ -307,7 +307,7 @@ class Holder {
     public Span span;
     public Vector<Span> all = [Span(4)];
     public Holder(Span span) { self.span = span; }
-    public void cut() { self.span = Span(1); if (self.all.length > 0) { self.all[0] = Span(1); } }
+    public void cut() { self.span = Span(1); try { self.all[0] = Span(1); } catch (IError ignored) {} }
 }
 void other() { }
 """

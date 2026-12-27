@@ -405,7 +405,7 @@ class Soundness(Programs):
                 self.assertEqual((1, failed), (ran.returncode, ran.stderr.strip()))
 
     def test_a_contract_that_moves_names_its_new_line(self):
-        workspace = self.program(("Console.print(half(-1));",), """
+        workspace = self.program(("Console.print(Box<i64>(1).at(3));",), """
         class Box<T> {
             public i64 n;
             @requires(n > 0 && (n < 10 ||
@@ -414,10 +414,9 @@ class Soundness(Programs):
             @ensures(result != 3)
             public i64 at(i64 k) { return k; }
         }
-        @inline @requires(n > 0) i64 half(i64 n) { return n / 2; }
         """, "Gallery", {})
-        self.assertEqual([], workspace.build().diagnostics)
-        workspace.edit("Program.btrc", "half(-1)", "Box<i64>(0).n")
+        self.assertIn("line 7)", self.ends(workspace.build()))
+        workspace.edit("Program.btrc", "Box<i64>(1).at(3)", "Box<i64>(0).n")
         self.assertIn('Box.Box: n > 0 && (n < 10 || n == "a\\"b".length) (Gallery.Program, line 4)', self.ends(workspace.build()))
         workspace.edit("Program.btrc", "\n", "\n\n\n")
         workspace.edit("Program.btrc", "Box<i64>(0).n", "Box<i64>(2).at(3)")
