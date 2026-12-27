@@ -5,15 +5,17 @@ import Library.Interop.Posix.Raw;
 import Library.System.{Env, TargetOS};
 import Library.Testing.{Expect, Test};
 
-/// The clock that stops with the computer: CLOCK_UPTIME_RAW, 8 on macOS, and CLOCK_MONOTONIC, 1 on Linux.
+/// The clock that stops with the computer: CLOCK_UPTIME_RAW, 8 on Apple's systems, and CLOCK_MONOTONIC, 1 on Linux and Android.
 i64 clockOfTheSystem() {
-	var (_, now) = clock_gettime(PlatformInfo.current().target == TargetOS.MacOS ? 8 : 1);
+	bool isLinux = [TargetOS.Linux, TargetOS.Android].contains(PlatformInfo.current().target);
+	var (_, now) = clock_gettime(isLinux ? 1 : 8);
 	return i64(now.tv_sec) * NANOS_PER_SECOND + i64(now.tv_nsec);
 }
 
 @test void theClockStandsStillWhileTheComputerSleeps() {
 	Test.needs(TestNeed.POSIX);
 	i64 before = clockOfTheSystem();
+	Expect.greaterThan(before, 0, "this system hasn't got that clock");
 	i64 shown = Clock.monotonicNanos();
 	Expect.greaterOrEqual(shown, before);
 	Expect.lessOrEqual(shown, clockOfTheSystem());
