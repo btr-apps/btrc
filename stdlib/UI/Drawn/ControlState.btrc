@@ -7,7 +7,7 @@ import Library.UI.Drawn.{ButtonGroup, ControlPieces};
 import Library.UI.Items.ShownItem;
 import Library.UI.Person;
 import Library.UI.Themes.{Appearance, DrawnTheme, Look, Paint, Part};
-import Library.UI.Tree.{ControlHost, Siblings, TextParts, ValueText, ViewTree};
+import Library.UI.Tree.{ControlHost, FormParts, Siblings, TextParts, ValueText, ViewTree};
 import Library.UI.View.View;
 
 /// What an app has asked for by itself for one view, which goes before the theme.
@@ -84,6 +84,8 @@ Part stateOf(ControlHost host, Handle<View> node, DrawnTheme theme, Person perso
 	part.isFocused = tree.showsFocus(node) || tree.isFocused(node) && controlIsTyped(tree.kindOf(node));
 	part.isFocusFromKeys = tree.showsFocus(node);
 	part.isOn = tree.isChecked(node);
+	part.isMixed = isMixed(tree, node);
+	part.isWrong = !wrongOf(tree, node).isEmpty;
 	part.value = shareOf(tree, node);
 	part.isScrolled = tree.kindOf(node) == ControlKind.Toolbar && isContentScrolled(tree, node);
 	part.isBusy = showsWork(tree, node);

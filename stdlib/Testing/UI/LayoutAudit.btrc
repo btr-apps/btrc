@@ -33,7 +33,7 @@ const i64 AUDIT_HANDLE_MAP_MIN_CAP = 16;
 
 @inline @realtime bool isTextBearingKind(ControlKind kind) {
 	switch (kind) {
-		case ControlKind.Label, ControlKind.Button, ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField, ControlKind.TextArea, ControlKind.Picker, ControlKind.SegmentedControl, ControlKind.Switch:
+		case ControlKind.Label, ControlKind.Button, ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField, ControlKind.TextArea, ControlKind.NumberField, ControlKind.DateField, ControlKind.ColorField, ControlKind.Picker, ControlKind.SegmentedControl, ControlKind.Switch:
 			return true;
 		default:
 			return false;
@@ -148,7 +148,7 @@ public class LayoutAudit {
 			return labelled;
 		}
 		bool isField = controlIsTyped(node.kind);
-		bool needsOne = isField || node.kind == ControlKind.Slider || node.kind == ControlKind.Switch || node.kind == ControlKind.Picker;
+		bool needsOne = isField || node.kind == ControlKind.Slider || node.kind == ControlKind.RangeSlider || node.kind == ControlKind.Switch || node.kind == ControlKind.Picker || node.kind == ControlKind.ColorField;
 		return !needsOne || isField && !node.placeholder.trim().isEmpty;
 	}
 

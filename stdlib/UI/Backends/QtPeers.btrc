@@ -230,9 +230,9 @@ QtPeer peerFor(Qt qt, Handle<View> node, ControlKind kind) {
 			return controlPeer(node, kind, makeQPushButton(qt));
 		case ControlKind.Switch:
 			return controlPeer(node, kind, makeQCheckBox(qt));
-		case ControlKind.TextField, ControlKind.SearchField:
+		case ControlKind.TextField, ControlKind.SearchField, ControlKind.NumberField, ControlKind.DateField, ControlKind.ColorField:
 			return controlPeer(node, kind, makeQLineEdit(qt));
-		case ControlKind.Slider:
+		case ControlKind.Slider, ControlKind.RangeSlider:
 			return controlPeer(node, kind, makeQSlider(qt, QtOrientation.Horizontal));
 		case ControlKind.Picker:
 			QComboBox picker = makeQComboBox(qt);

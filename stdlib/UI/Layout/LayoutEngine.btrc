@@ -13,12 +13,12 @@ import Library.Core.Collections.Handle;
 import Library.Geometry.{Point, Rect};
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
-import Library.UI.Layout.{Baselines, EdgeRoom, GridTrack, LayoutAlign, LayoutFrame, NodeRules, TextMeasurer};
+import Library.UI.Layout.{Baselines, EdgeRoom, GridTrack, LayoutAlign, LayoutFrame, LayoutRTL, NodeRules, TextMeasurer};
+import Library.UI.Person;
 import Library.UI.Tree.{AreaParts, NodeStorage, TextParts, ViewTree};
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
 
-const f64 LAYOUT_EPS = 0.001;
 /// By how much a content has to be longer than its scroll view before there is something to scroll.
 const f64 HALF_POINT = 0.5;
 
@@ -29,25 +29,6 @@ const f64 LONG_CONTROL_LEAST = 0.5;
 /// How large a picture or what an app draws is, if the app doesn't say it.
 const Size UNKNOWN_SIZE = Size(80.0, 28.0);
 
-/// The cell of one child of a grid, and how many cells in a row are taken by the children without one of their own.
-struct GridCell {
-	const i64 col;
-	const i64 row;
-	const i64 colSpan;
-	const i64 rowSpan;
-	const i64 taken;
-}
-
-/// Whether two places are further apart than what can't be seen.
-@inline @ui bool differs(f64 now, f64 before) {
-	return Math.abs(now - before) > LAYOUT_EPS;
-}
-
-/// How far from the start something lies when `free` is left over.
-@inline @ui f64 alignedOffset(LayoutAlign align, f64 free) {
-	return align == LayoutAlign.Center || align == LayoutAlign.Baseline ? Math.max(0.0, free * 0.5) : align == LayoutAlign.End ? Math.max(0.0, free) : 0.0;
-}
-
 /// 6-pass non-recursive unified Z-layered `Grid` layout solver with zero steady-state heap allocations.
 public class LayoutEngine {
 	public const LayoutFrame frame;
@@ -55,6 +36,8 @@ public class LayoutEngine {
 	private const Baselines baselines;
 	/// How much of the room at the top of the window its title takes. A sheet can go over it.
 	f64 titleRoom = 0.0;
+	/// Active reading direction for layout mirroring (`Direction.LeftToRight` or `Direction.RightToLeft`).
+	public Direction direction = Direction.LeftToRight;
 	/// What the places in `frame` were solved for. Nothing can have moved while all of it is the same.
 	private ViewTree? solvedTree = null;
 	private i64 solvedChanges = 0;
@@ -62,6 +45,7 @@ public class LayoutEngine {
 	private f64 solvedWidth = 0.0;
 	private f64 solvedHeight = 0.0;
 	private f64 solvedScale = 0.0;
+	private Direction solvedDirection = Direction.LeftToRight;
 
 	/// How much room a scroll bar takes beside what it scrolls: `ViewLook.barRoom`.
 	private f64 roomOfBar = 0.0;
@@ -575,9 +559,10 @@ public class LayoutEngine {
 
 	@ui private void layoutUnifiedGrid(NodeStorage st, i64 s, GridTrackConfig cfg) {
 		LayoutFrame fr = self.frame;
-		f64 left = st.padL[s];
+		bool isRTL = isSlotRTL(st, s, self.direction == Direction.RightToLeft);
+		var (left, right) = horizontalPads(st, s, isRTL);
 		f64 top = st.padT[s];
-		f64 innerW = Math.max(0.0, fr.currW[s] - left - st.padR[s]);
+		f64 innerW = Math.max(0.0, fr.currW[s] - left - right);
 		f64 innerH = Math.max(0.0, fr.currH[s] - top - st.padB[s]);
 		f64 baseGap = st.gaps[s];
 		f64 cGap = cfg.colGap > 0.0 ? cfg.colGap : baseGap;
@@ -678,14 +663,16 @@ public class LayoutEngine {
 					i64 c1 = Math.clamp(c0 + cell.colSpan - 1, c0, numCols - 1);
 					i64 r0 = Math.clamp(cell.row, 0, numRows - 1);
 					i64 r1 = Math.clamp(r0 + cell.rowSpan - 1, r0, numRows - 1);
-					f64 cellW = Math.max(0.0, (fr.colOff[c1] + fr.colSz[c1]) - fr.colOff[c0]);
+					f64 colStart = fr.colOff[c0];
+					f64 colEnd = fr.colOff[c1] + fr.colSz[c1];
+					f64 cellW = Math.max(0.0, colEnd - colStart);
 					f64 cellH = Math.max(0.0, (fr.rowOff[r1] + fr.rowSz[r1]) - fr.rowOff[r0]);
 					LayoutAlign childAlign = self.alignOf(st, ch, align);
 					// One that grows takes all of its cell up to its limit, and lies in the rest as it's aligned.
 					bool fills = childAlign == LayoutAlign.Stretch || st.flexGrows[ch] > 0.0;
 					f64 w = self.limitedWidth(st, ch, fills ? cellW : Math.min(wantedW, cellW));
 					f64 h = self.limitedHeight(st, ch, fills ? cellH : Math.min(wantedH, cellH));
-					fr.place(ch, left + fr.colOff[c0] + alignedOffset(childAlign, cellW - w), top + fr.rowOff[r0] + alignedOffset(childAlign, cellH - h), w, h);
+					fr.place(ch, placedGridX(left, innerW, colStart, colEnd, w, childAlign, isRTL), top + fr.rowOff[r0] + alignedOffset(childAlign, cellH - h), w, h);
 				}
 			}
 			ch = st.nextSiblings[ch];
@@ -694,9 +681,10 @@ public class LayoutEngine {
 
 	@ui private void layoutFlexStack(ViewTree tree, NodeStorage st, i64 s) {
 		LayoutFrame fr = self.frame;
-		f64 left = st.padL[s];
+		bool isRTL = isSlotRTL(st, s, self.direction == Direction.RightToLeft);
+		var (left, right) = horizontalPads(st, s, isRTL);
 		f64 top = st.padT[s];
-		f64 innerW = Math.max(0.0, fr.currW[s] - left - st.padR[s]);
+		f64 innerW = Math.max(0.0, fr.currW[s] - left - right);
 		f64 innerH = Math.max(0.0, fr.currH[s] - top - st.padB[s]);
 		bool isStacked = isStackedRow(st.flags[s]);
 		// A label stands above its control, but the last button above the others.
@@ -705,7 +693,9 @@ public class LayoutEngine {
 		bool horiz = (st.flags[s] & NODE_FLAG_HORIZONTAL) != 0 && !isStacked;
 		LayoutAlign align = st.alignments[s];
 		ViewportMode scrolled = st.viewportModes[s];
-		innerW = Math.max(0.0, innerW - ((st.flags[s] & NODE_FLAG_BAR_DOWN) != 0 ? self.roomOfBar : 0.0));
+		f64 barShift = (st.flags[s] & NODE_FLAG_BAR_DOWN) != 0 ? self.roomOfBar : 0.0;
+		left += isRTL ? barShift : 0.0;
+		innerW = Math.max(0.0, innerW - barShift);
 		innerH = Math.max(0.0, innerH - ((st.flags[s] & NODE_FLAG_BAR_ACROSS) != 0 ? self.roomOfBar : 0.0));
 
 		f64 fixedMain = 0.0;
@@ -768,11 +758,11 @@ public class LayoutEngine {
 					f64 crossSz = childAlign == LayoutAlign.Stretch ? crossAvail : Math.min(horiz ? wantedH : wantedW, crossAvail);
 					f64 w = self.limitedWidth(st, ch, horiz ? mainSz : crossSz);
 					f64 h = self.limitedHeight(st, ch, horiz ? crossSz : mainSz);
-					f64 crossOff = alignedOffset(childAlign, crossAvail - (horiz ? h : w));
+					f64 crossOff = horiz ? alignedOffset(childAlign, crossAvail - h) : alignedOffsetX(childAlign, crossAvail - w, isRTL);
 					f64 text = line >= 0.0 && childAlign == LayoutAlign.Baseline ? self.baselines.of(tree, st, ch, h) : -1.0;
 					crossOff = text >= 0.0 ? line - text : crossOff;
 					f64 down = isUpward ? 2.0 * top + innerH - cursor - h : cursor;
-					fr.place(ch, horiz ? cursor : left + crossOff, horiz ? top + crossOff : down, w, h);
+					fr.place(ch, horiz ? placedRowX(left, innerW, cursor, w, isRTL) : left + crossOff, horiz ? top + crossOff : down, w, h);
 					cursor += (horiz ? w : h) + gap;
 				}
 			}
@@ -805,7 +795,7 @@ public class LayoutEngine {
 		}
 		i64 changes = tree.layoutChanges;
 		bool isSameTree = self.solvedTree === tree && self.solvedChanges == changes && self.solvedRoot == rootHandle;
-		if (isSameTree && self.solvedWidth == viewportWidth && self.solvedHeight == viewportHeight && self.solvedScale == backingScale && !self.frame.hasInvalid) {
+		if (isSameTree && self.solvedWidth == viewportWidth && self.solvedHeight == viewportHeight && self.solvedScale == backingScale && self.solvedDirection == self.direction && !self.frame.hasInvalid) {
 			self.frame.keepPlaces();
 			return 0;
 		}
@@ -818,6 +808,7 @@ public class LayoutEngine {
 		self.solvedRoot = rootHandle;
 		self.solvedWidth = viewportWidth;
 		self.solvedHeight = viewportHeight;
+		self.solvedDirection = self.direction;
 		return dirty;
 	}
 

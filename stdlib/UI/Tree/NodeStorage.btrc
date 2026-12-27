@@ -64,6 +64,18 @@ const u64 NODE_FLAG_BUSY = 2147483648;
 const u64 NODE_FLAG_ROUND = 8589934592;
 const u64 NODE_FLAG_ENDLESS = 17179869184;
 const u64 NODE_FLAG_SELECTABLE = 34359738368;
+/// Keeps a subtree in left-to-right order even when the person reads right-to-left (for example media transport or waveforms).
+const u64 NODE_FLAG_KEEP_LTR = u64(1) << 36;
+/// Indicates `padL` and `padR` are physical left/right rather than logical start/end.
+const u64 NODE_FLAG_PHYSICAL_PAD = u64(1) << 37;
+/// Keeps an image's colors unchanged when the system's inverted-colors setting is active.
+const u64 NODE_FLAG_KEEPS_COLORS = u64(1) << 38;
+/// Renders a `Switch` as a check box (`ToggleStyle.Check`).
+const u64 NODE_FLAG_TOGGLE_CHECK = u64(1) << 39;
+/// Renders a toggle in its indeterminate mixed state.
+const u64 NODE_FLAG_MIXED = u64(1) << 40;
+/// Renders a `SegmentedControl` as an inline vertical choice list (`PickerStyle.List`).
+const u64 NODE_FLAG_PICKER_LIST = u64(1) << 41;
 const u64 NODE_FLAG_LOOK = NODE_FLAG_LOOK_GAP | NODE_FLAG_LOOK_PADDING | NODE_FLAG_LOOK_CORNER;
 
 const i64 MAX_NODE_STORAGE_CAP = 1048576;
@@ -74,7 +86,7 @@ const f64 DEFAULT_CORNER_RADIUS = 6.0;
 /// something hasn't, since it can fill the window.
 @inline @noThrow bool isRound(ControlKind kind) {
 	switch (kind) {
-		case ControlKind.Surface, ControlKind.Popover, ControlKind.Dialog, ControlKind.Button, ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField, ControlKind.TextArea, ControlKind.Picker, ControlKind.SegmentedControl:
+		case ControlKind.Surface, ControlKind.Popover, ControlKind.Dialog, ControlKind.Button, ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField, ControlKind.TextArea, ControlKind.NumberField, ControlKind.DateField, ControlKind.ColorField, ControlKind.Picker, ControlKind.SegmentedControl:
 			return true;
 		default:
 			return false;
@@ -245,6 +257,17 @@ class NodeStorage {
 	Vector<Vector<string>?> optionLists;
 	/// The icons of the options, and whether they are tabs, for the few nodes that have one of them.
 	Map<i64, OptionLook> optionLooks = Map<i64, OptionLook>();
+	/// Inline validation error messages set by `View.wrong`.
+	Map<i64, string> wrongMessages = Map<i64, string>();
+	/// Upper normalized thumb value for `RangeSlider` nodes.
+	Map<i64, f64> highValues = Map<i64, f64>();
+	/// Numeric step increment for `NumberField` nodes.
+	Map<i64, f64> steps = Map<i64, f64>();
+	/// Swatch color for `ColorField` nodes.
+	Map<i64, Color> swatchColors = Map<i64, Color>();
+	/// Active autocomplete suggestions and highlighted index for text fields.
+	Map<i64, Vector<string>> suggestions = Map<i64, Vector<string>>();
+	Map<i64, i64> suggestionIndices = Map<i64, i64>();
 	/// The bindings of each node, the newest first.
 	Vector<NodeBinding?> bindings;
 
@@ -537,6 +560,12 @@ class NodeStorage {
 		self.optionLooks.remove(s);
 		self.secrets.remove(s);
 		self.addresses.remove(s);
+		self.wrongMessages.remove(s);
+		self.highValues.remove(s);
+		self.steps.remove(s);
+		self.swatchColors.remove(s);
+		self.suggestions.remove(s);
+		self.suggestionIndices.remove(s);
 		self.optionLists[s] = null;
 	}
 
@@ -688,6 +717,12 @@ class NodeStorage {
 		self.optionLooks.remove(s);
 		self.secrets.remove(s);
 		self.addresses.remove(s);
+		self.wrongMessages.remove(s);
+		self.highValues.remove(s);
+		self.steps.remove(s);
+		self.swatchColors.remove(s);
+		self.suggestions.remove(s);
+		self.suggestionIndices.remove(s);
 		self.optionLists[s] = null;
 	}
 }

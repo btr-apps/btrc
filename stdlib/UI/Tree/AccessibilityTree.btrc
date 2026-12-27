@@ -10,7 +10,7 @@ import Library.Geometry.{Point, Rect};
 import Library.UI.Backends.{DrawnWindow, UIBackend};
 import Library.UI.{ControlCatalog, Inspection};
 import Library.UI.Items.ShownItem;
-import Library.UI.Tree.{ControlHost, FieldParts, NodeHandlers, NodeMenu, OptionParts, Session, TextParts, ValueText, ViewTree};
+import Library.UI.Tree.{ControlHost, FieldParts, FormParts, NodeHandlers, NodeMenu, OptionParts, Session, TextParts, ValueText, ViewTree};
 import Library.UI.View.View;
 
 /// How far a reader moves a slider with one step, as a part of the way from its least to its greatest value.
@@ -20,7 +20,7 @@ const f64 KEPT_OF_PAGE = 0.1;
 
 /// What a part of a window is for a screen reader. A system has a role or a type of its own for each.
 public enum AccessibleRole : u8 {
-	Group, Text, Heading, Image, Button, MenuButton, Disclosure, Switch, TextField, SearchField, PasswordField, Slider, Picker,
+	Group, Text, Heading, Image, Button, MenuButton, Disclosure, Switch, Checkbox, TextField, SearchField, PasswordField, NumberField, ColorField, Slider, Picker,
 	/// A control that shows all its choices, and one of them.
 	RadioGroup, RadioButton,
 	/// The same for the parts of a window.
@@ -235,14 +235,18 @@ public class AccessibilityTree {
 			case ControlKind.Disclosure:
 				return AccessibleRole.Disclosure;
 			case ControlKind.Switch:
-				return AccessibleRole.Switch;
-			case ControlKind.TextField, ControlKind.TextArea:
+				return toggleStyleOf(tree, part.node) == ToggleStyle.Check ? AccessibleRole.Checkbox : AccessibleRole.Switch;
+			case ControlKind.TextField, ControlKind.TextArea, ControlKind.DateField:
 				return AccessibleRole.TextField;
+			case ControlKind.NumberField:
+				return AccessibleRole.NumberField;
+			case ControlKind.ColorField:
+				return AccessibleRole.ColorField;
 			case ControlKind.SearchField:
 				return AccessibleRole.SearchField;
 			case ControlKind.PasswordField:
 				return AccessibleRole.PasswordField;
-			case ControlKind.Slider:
+			case ControlKind.Slider, ControlKind.RangeSlider:
 				return AccessibleRole.Slider;
 			case ControlKind.Picker:
 				return AccessibleRole.Picker;
@@ -289,14 +293,14 @@ public class AccessibilityTree {
 		}
 		ViewTree tree = self.host.tree;
 		switch (tree.kindOf(part.node)) {
-			case ControlKind.TextField, ControlKind.SearchField, ControlKind.TextArea:
+			case ControlKind.TextField, ControlKind.SearchField, ControlKind.TextArea, ControlKind.NumberField, ControlKind.DateField, ControlKind.ColorField:
 				return tree.textOf(part.node);
 			case ControlKind.PasswordField:
 				SecretText? secret = secretOf(tree, part.node);
 				return secret == null ? "" : "\u{2022}".repeat(charactersIn(secret.bytes));
 			case ControlKind.Picker, ControlKind.SegmentedControl:
 				return tree.chosenOptionOf(part.node);
-			case ControlKind.Slider:
+			case ControlKind.Slider, ControlKind.RangeSlider:
 				return spokenValueOf(self.host, part.node);
 			default:
 				return valueTextOf(self.host, part.node);
@@ -315,13 +319,28 @@ public class AccessibilityTree {
 		}
 		ViewTree tree = self.host.tree;
 		switch (tree.kindOf(part.node)) {
-			case ControlKind.Slider:
+			case ControlKind.Slider, ControlKind.NumberField, ControlKind.RangeSlider:
 				return AccessibleRange(tree.valueOf(part.node), tree.minValueOf(part.node), tree.maxValueOf(part.node));
 			case ControlKind.ProgressIndicator, ControlKind.LevelIndicator:
 				return isEndless(tree, part.node) ? null : AccessibleRange(tree.progressOf(part.node), 0.0, 1.0);
 			default:
 				return null;
 		}
+	}
+
+	/// Inline validation error message for `part`, or `""` when valid.
+	public string errorOf(AccessiblePart part) {
+		return part.choice < 0 && self.has(part) ? wrongOf(self.host.tree, part.node) : "";
+	}
+
+	/// Whether `part` currently holds an invalid value (`View.wrong` message is non-empty).
+	public bool isInvalid(AccessiblePart part) {
+		return !self.errorOf(part).isEmpty;
+	}
+
+	/// Whether a toggle `part` is in the indeterminate mixed state.
+	public bool isMixedPart(AccessiblePart part) {
+		return part.choice < 0 && self.has(part) && self.host.tree.kindOf(part.node) == ControlKind.Switch && isMixed(self.host.tree, part.node);
 	}
 
 	/// Whether `part` is switched on, chosen or selected, or null for one that can't be.
@@ -454,6 +473,11 @@ public class AccessibilityTree {
 		if (kind == ControlKind.Viewport) {
 			f64 page = self.placeOf(part).height * (1.0 - KEPT_OF_PAGE) * f64(direction);
 			return self.session.dispatchEvent(UISyntheticEvent.Scroll(part.node, 0.0, page));
+		}
+		if (kind == ControlKind.NumberField || kind == ControlKind.DateField) {
+			bool stepped = stepControl(self.host, part.node, direction);
+			self.session.finishInput();
+			return stepped;
 		}
 		return kind == ControlKind.Slider && range != null && self.setNumber(part, range.value + f64(direction) * READER_STEP * (range.greatest - range.least));
 	}

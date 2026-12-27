@@ -4,6 +4,7 @@ import Library.Commands.{Command, Commands, Content};
 import Library.Core.Collections.Handle;
 import Library.Core.Text.SecretText;
 import Library.Geometry.Point;
+import Library.Image.Color;
 import Library.UI.Input.{Drag, Drop, Keymap, Pinch, Pointer, Stroke};
 import Library.UI.Items.{ItemLead, ShownItem};
 import Library.UI.Tree.{ControlHost, HeldPresses, PointerTakers};
@@ -27,6 +28,16 @@ class NodeHandlers {
 	/// What a press does before it's a click or a drag, one for each button.
 	Vector<PressTaker>? presses = null;
 	@ui Function<void(Handle<View>, f64, DragPhase)>? slider = null;
+	/// Updates both endpoints of a `RangeSlider`.
+	@ui Function<void(Handle<View>, f64, f64, DragPhase)>? range = null;
+	/// Steps a `NumberField` or `DateField` by `delta` steps (positive or negative).
+	@ui Function<void(Handle<View>, i64)>? step = null;
+	/// Picks a color on a `ColorField`.
+	@ui Function<void(Handle<View>, Color)>? color = null;
+	/// Computes autocomplete suggestions for a text field's current input.
+	@ui Function<Vector<string>(string)>? suggests = null;
+	/// Accepts an autocomplete suggestion chosen by click or keyboard.
+	@ui Function<void(Handle<View>, string)>? pickSuggestion = null;
 	@ui Function<void(Handle<View>, bool)>? toggle = null;
 	@ui Function<void(Handle<View>, i64)>? select = null;
 	@ui Function<void(ControlHost, Handle<View>)>? placeOnScroll = null;

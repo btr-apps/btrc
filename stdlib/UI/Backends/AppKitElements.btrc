@@ -26,10 +26,12 @@ string appKitRole(AccessibleRole role) {
 			return "AXMenuButton";
 		case AccessibleRole.Disclosure:
 			return "AXDisclosureTriangle";
-		case AccessibleRole.Switch:
+		case AccessibleRole.Switch, AccessibleRole.Checkbox:
 			return "AXCheckBox";
-		case AccessibleRole.TextField, AccessibleRole.SearchField, AccessibleRole.PasswordField:
+		case AccessibleRole.TextField, AccessibleRole.SearchField, AccessibleRole.PasswordField, AccessibleRole.NumberField:
 			return "AXTextField";
+		case AccessibleRole.ColorField:
+			return "AXColorWell";
 		case AccessibleRole.Slider:
 			return "AXSlider";
 		case AccessibleRole.Picker:

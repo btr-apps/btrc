@@ -84,15 +84,34 @@ public const u64 PROP_BIT_ROUND = u64(1) << 37;
 public const u64 PROP_BIT_SELECTABLE = u64(1) << 38;
 /// Whether a button is a link, whose address `addressOf` gives.
 public const u64 PROP_BIT_LINK = u64(1) << 39;
+/// Whether an image keeps its own colors when the person turns on inverted colors.
+public const u64 PROP_BIT_KEEPS_COLORS = u64(1) << 40;
+/// Validation error message attached to a field with `View.wrong`.
+public const u64 PROP_BIT_WRONG = u64(1) << 41;
+/// Whether a toggle renders as a switch or a check box.
+public const u64 PROP_BIT_TOGGLE_STYLE = u64(1) << 42;
+/// Whether a toggle is in the indeterminate mixed state for a multi-selection.
+public const u64 PROP_BIT_MIXED = u64(1) << 43;
+/// Whether a picker shows an inline vertical list of choices.
+public const u64 PROP_BIT_PICKER_STYLE = u64(1) << 44;
+/// Upper thumb value of a `RangeSlider`.
+public const u64 PROP_BIT_RANGE_HIGH = u64(1) << 45;
+/// Autocomplete suggestion list of a text field.
+public const u64 PROP_BIT_SUGGESTIONS = u64(1) << 46;
+/// Step increment of a `NumberField`.
+public const u64 PROP_BIT_STEP = u64(1) << 47;
 /// Every property of a node, also one that this list gets later: all that a backend shows of a view that it makes once more.
 public const u64 ALL_PROPS = ~u64(0);
 
 /// What the size of a control depends on that isn't the size the app gives it.
-const u64 SIZING_BITS = PROP_BIT_TEXT | PROP_BIT_TITLE | PROP_BIT_FONT | PROP_BIT_OPTIONS | PROP_BIT_ICON;
+const u64 SIZING_BITS = PROP_BIT_TEXT | PROP_BIT_TITLE | PROP_BIT_FONT | PROP_BIT_OPTIONS | PROP_BIT_ICON | PROP_BIT_TOGGLE_STYLE | PROP_BIT_PICKER_STYLE;
+
+/// Whether a toggle acts immediately as a switch or applies with form confirmation as a check box.
+public enum ToggleStyle : u8 { Switch = 0, Check = 1 }
 
 /// Irreducible retained UI tree controls (containers and leaves). `Form`, `Section` and `Row` are the parts of `UI.form`, as `FormLook`
 /// says. A `TextArea` is a field of several lines. A `Disclosure` is the small button that opens and closes what is in a row of a tree, and `isChecked` says whether that's open.
-public enum ControlKind : u8 { Window = 0, Viewport = 1, Grid = 2, Surface = 3, Toolbar = 4, Popover = 5, Dialog = 6, Label = 7, Button = 8, TextField = 9, SearchField = 10, Slider = 11, Switch = 12, Picker = 13, SegmentedControl = 14, ProgressIndicator = 15, LevelIndicator = 16, Image = 17, Canvas = 18, WebView = 19, Form = 20, Section = 21, Row = 22, Disclosure = 23, PasswordField = 24, TextArea = 25 }
+public enum ControlKind : u8 { Window = 0, Viewport = 1, Grid = 2, Surface = 3, Toolbar = 4, Popover = 5, Dialog = 6, Label = 7, Button = 8, TextField = 9, SearchField = 10, Slider = 11, Switch = 12, Picker = 13, SegmentedControl = 14, ProgressIndicator = 15, LevelIndicator = 16, Image = 17, Canvas = 18, WebView = 19, Form = 20, Section = 21, Row = 22, Disclosure = 23, PasswordField = 24, TextArea = 25, NumberField = 26, DateField = 27, ColorField = 28, RangeSlider = 29 }
 
 /// How a phone shows the title of a window, in the bar that the system has for it at the top. `Large` is a large title that shrinks into the
 /// bar when a person scrolls, and `Small` is always in the bar. With `None` there's no bar, for a game, a player or a picture that goes
@@ -144,11 +163,15 @@ public enum TitleBar : u8 { Large = 0, Small = 1, None = 2 }
 			return "text";
 		case ControlKind.Button, ControlKind.Disclosure:
 			return "button";
-		case ControlKind.TextField, ControlKind.PasswordField, ControlKind.TextArea:
+		case ControlKind.TextField, ControlKind.PasswordField, ControlKind.TextArea, ControlKind.DateField:
 			return "textbox";
+		case ControlKind.NumberField:
+			return "spinbutton";
+		case ControlKind.ColorField:
+			return "colorwell";
 		case ControlKind.SearchField:
 			return "searchbox";
-		case ControlKind.Slider:
+		case ControlKind.Slider, ControlKind.RangeSlider:
 			return "slider";
 		case ControlKind.Switch:
 			return "switch";
@@ -186,7 +209,7 @@ struct ControlTraits {
 			return ControlTraits(false, false, true);
 		case ControlKind.Viewport:
 			return ControlTraits(true, true, true);
-		case ControlKind.Button, ControlKind.TextArea, ControlKind.TextField, ControlKind.SearchField, ControlKind.Slider, ControlKind.Switch, ControlKind.Picker, ControlKind.SegmentedControl, ControlKind.Canvas, ControlKind.WebView, ControlKind.Disclosure, ControlKind.PasswordField:
+		case ControlKind.Button, ControlKind.TextArea, ControlKind.TextField, ControlKind.SearchField, ControlKind.Slider, ControlKind.Switch, ControlKind.Picker, ControlKind.SegmentedControl, ControlKind.Canvas, ControlKind.WebView, ControlKind.Disclosure, ControlKind.PasswordField, ControlKind.NumberField, ControlKind.DateField, ControlKind.ColorField, ControlKind.RangeSlider:
 			return ControlTraits(true, true, false);
 		case ControlKind.Label, ControlKind.ProgressIndicator, ControlKind.LevelIndicator, ControlKind.Image:
 			return ControlTraits(false, false, false);
@@ -195,12 +218,12 @@ struct ControlTraits {
 
 /// Whether a person types the text of `kind`, so that its size doesn't follow the text.
 @inline @realtime public bool controlIsTyped(ControlKind kind) {
-	return kind == ControlKind.TextField || kind == ControlKind.SearchField || kind == ControlKind.PasswordField || kind == ControlKind.TextArea;
+	return kind == ControlKind.TextField || kind == ControlKind.SearchField || kind == ControlKind.PasswordField || kind == ControlKind.TextArea || kind == ControlKind.NumberField || kind == ControlKind.DateField;
 }
 
 /// Whether `kind` shows a text or a value as text.
 @inline @realtime bool controlHasText(ControlKind kind) {
-	return controlIsTyped(kind) || kind == ControlKind.Label || kind == ControlKind.Button || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl;
+	return controlIsTyped(kind) || kind == ControlKind.Label || kind == ControlKind.Button || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl || kind == ControlKind.ColorField;
 }
 
 /// Whether `kind` can receive keyboard focus in tab traversal.
@@ -273,5 +296,13 @@ struct ControlTraits {
 			return "PasswordField";
 		case ControlKind.TextArea:
 			return "TextArea";
+		case ControlKind.NumberField:
+			return "NumberField";
+		case ControlKind.DateField:
+			return "DateField";
+		case ControlKind.ColorField:
+			return "ColorField";
+		case ControlKind.RangeSlider:
+			return "RangeSlider";
 	}
 }

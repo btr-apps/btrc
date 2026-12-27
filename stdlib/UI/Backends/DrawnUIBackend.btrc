@@ -19,6 +19,7 @@ import Library.UI.{Person, Theme, ThemeCatalog};
 import Library.UI.Services.Links;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.FieldParts;
+import Library.UI.Tree.FormParts;
 import Library.UI.Tree.NodeStorage;
 import Library.UI.Tree.HitTest;
 import Library.UI.Tree.Session;
@@ -204,8 +205,10 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 		Color? customFg = tree.foregroundOf(handle);
 		Color? customBdr = tree.borderColorOf(handle);
 		Color fgColor = customFg || ink;
-		Color borderColor = tree.isFocused(handle) ? acc : (customBdr || bdr);
-		f64 borderW = tree.isFocused(handle) ? 2.0 : tree.borderWidthOf(handle);
+		bool isInvalid = !wrongOf(tree, handle).isEmpty;
+		Color borderColor = isInvalid ? self.colorOf(Ink.Danger) : (tree.isFocused(handle) ? acc : (customBdr || bdr));
+		f64 borderW = isInvalid || tree.isFocused(handle) ? 2.0 : tree.borderWidthOf(handle);
+		bool isRTL = self.person.direction == Direction.RightToLeft;
 		f64 rad = tree.cornerRadiusOf(handle);
 		f64 inset = textInsetOf(kind);
 		MaterialKind mat = tree.materialOf(handle);
@@ -230,21 +233,36 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 			}
 			painter.text(lbl, x + inset, y + Math.max(2.0, (h - f64(BITMAP_FONT_HEIGHT)) * 0.5), w - 2.0 * inset, btnInk, op);
 		} else if (kind == ControlKind.Disclosure) {
-			painter.text(tree.isChecked(handle) ? "v" : ">", x + Math.max(0.0, (w - f64(BITMAP_FONT_WIDTH)) * 0.5), y + Math.max(0.0, (h - f64(BITMAP_FONT_HEIGHT)) * 0.5), w, customFg || self.colorOf(Ink.TextSecondary), op);
+			string arrow = tree.isChecked(handle) ? "v" : (isRTL ? "<" : ">");
+			painter.text(arrow, x + Math.max(0.0, (w - f64(BITMAP_FONT_WIDTH)) * 0.5), y + Math.max(0.0, (h - f64(BITMAP_FONT_HEIGHT)) * 0.5), w, customFg || self.colorOf(Ink.TextSecondary), op);
 		} else if (kind == ControlKind.Switch) {
 			bool on = tree.isChecked(handle);
-			Color track = on ? acc : elev;
+			bool mixed = isMixed(tree, handle);
+			if (toggleStyleOf(tree, handle) == ToggleStyle.Check) {
+				f64 side = Math.min(w, h);
+				f64 bx = isRTL ? (x + w - side) : x;
+				f64 by = y + (h - side) * 0.5;
+				Color boxBg = on || mixed ? acc : elev;
+				painter.box(Rect(bx, by, side, side), 4.0, boxBg, on || mixed ? acc : borderColor, 1.5, op);
+				if (mixed) {
+					painter.box(Rect(bx + 5.0, by + side * 0.5 - 1.0, Math.max(2.0, side - 10.0), 2.0), 1.0, accInk, accInk, 0.0, op);
+				} else if (on) {
+					painter.text("v", bx + Math.max(0.0, (side - f64(BITMAP_FONT_WIDTH)) * 0.5), by + Math.max(0.0, (side - f64(BITMAP_FONT_HEIGHT)) * 0.5), side, accInk, op);
+				}
+				return;
+			}
+			Color track = on || mixed ? acc : elev;
 			painter.box(Rect(x, y, w, h), h * 0.5, track, borderColor, 1.0, op);
 			f64 knobSz = Math.max(4.0, h - 6.0);
-			f64 knobX = on ? (x + w - knobSz - 3.0) : (x + 3.0);
+			f64 knobX = mixed ? (x + (w - knobSz) * 0.5) : ((on != isRTL) ? (x + w - knobSz - 3.0) : (x + 3.0));
 			painter.box(Rect(knobX, y + 3.0, knobSz, knobSz), knobSz * 0.5, accInk, borderColor, 0.0, op);
-		} else if (kind == ControlKind.Slider) {
+		} else if (kind == ControlKind.Slider || kind == ControlKind.RangeSlider) {
 			f64 lo = tree.minValueOf(handle);
 			f64 hi = tree.maxValueOf(handle);
 			f64 span = hi - lo;
 			f64 delta = tree.valueOf(handle) - lo;
 			f64 norm = (Math.isFinite(span) && span > 0.0 && Math.isFinite(delta)) ? Math.clamp(delta / span, 0.0, 1.0) : 0.0;
-			if (isKnob(tree, handle)) {
+			if (kind == ControlKind.Slider && isKnob(tree, handle)) {
 				f64 radius = Math.max(0.0, Math.min(w, h) * 0.5 - 1.0);
 				Point center = Point(x + w * 0.5, y + h * 0.5);
 				painter.box(Rect(center.x - radius, center.y - radius, 2.0 * radius, 2.0 * radius), radius, elev, borderColor, 1.0, op);
@@ -255,16 +273,34 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 				return;
 			}
 			f64 trackY = y + h * 0.5 - 3.0;
-			painter.box(Rect(x + 4.0, trackY, Math.max(0.0, w - 8.0), 6.0), 3.0, elev, borderColor, 1.0, op);
-			painter.box(Rect(x + 4.0, trackY, Math.max(0.0, (w - 8.0) * norm), 6.0), 3.0, acc, acc, 0.0, op);
-			f64 thumbX = x + 4.0 + Math.max(0.0, (w - 16.0) * norm);
+			f64 trackW = Math.max(0.0, w - 8.0);
+			painter.box(Rect(x + 4.0, trackY, trackW, 6.0), 3.0, elev, borderColor, 1.0, op);
+			if (kind == ControlKind.RangeSlider) {
+				f64 hiVal = highValueOf(tree, handle) - lo;
+				f64 normHi = (Math.isFinite(span) && span > 0.0 && Math.isFinite(hiVal)) ? Math.clamp(hiVal / span, norm, 1.0) : norm;
+				f64 a = isRTL ? 1.0 - normHi : norm;
+				f64 b = isRTL ? 1.0 - norm : normHi;
+				painter.box(Rect(x + 4.0 + trackW * a, trackY, Math.max(0.0, trackW * (b - a)), 6.0), 3.0, acc, acc, 0.0, op);
+				f64 t1 = x + 4.0 + Math.max(0.0, (w - 16.0) * a);
+				f64 t2 = x + 4.0 + Math.max(0.0, (w - 16.0) * b);
+				painter.box(Rect(t1, y + h * 0.5 - 6.0, 12.0, 12.0), 6.0, accInk, acc, 1.5, op);
+				painter.box(Rect(t2, y + h * 0.5 - 6.0, 12.0, 12.0), 6.0, accInk, acc, 1.5, op);
+				return;
+			}
+			f64 fillW = trackW * norm;
+			f64 fillX = isRTL ? (x + 4.0 + trackW - fillW) : (x + 4.0);
+			painter.box(Rect(fillX, trackY, Math.max(0.0, fillW), 6.0), 3.0, acc, acc, 0.0, op);
+			f64 thumbPos = isRTL ? 1.0 - norm : norm;
+			f64 thumbX = x + 4.0 + Math.max(0.0, (w - 16.0) * thumbPos);
 			painter.box(Rect(thumbX, y + h * 0.5 - 6.0, 12.0, 12.0), 6.0, accInk, acc, 1.5, op);
 		} else if (kind == ControlKind.ProgressIndicator) {
 			f64 frac = Math.clamp(tree.progressOf(handle), 0.0, 1.0);
 			painter.box(Rect(x, y, w, h), h * 0.5, elev, borderColor, 1.0, op);
 			// A piece in the middle says that something goes on. A theme moves it.
 			bool isGoingOn = isEndless(tree, handle);
-			painter.box(Rect(isGoingOn ? x + w * 0.35 : x, y, w * (isGoingOn ? 0.3 : frac), h), h * 0.5, acc, acc, 0.0, op);
+			f64 fillW = w * (isGoingOn ? 0.3 : frac);
+			f64 fillX = isGoingOn ? x + w * 0.35 : (isRTL ? x + w - fillW : x);
+			painter.box(Rect(fillX, y, fillW, h), h * 0.5, acc, acc, 0.0, op);
 		} else if (kind == ControlKind.LevelIndicator) {
 			f64 lo = tree.minValueOf(handle);
 			f64 hi = tree.maxValueOf(handle);
@@ -275,7 +311,43 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 				frac = Math.clamp((val - lo) / span, 0.0, 1.0);
 			}
 			painter.box(Rect(x, y, w, h), h * 0.5, elev, borderColor, 1.0, op);
-			painter.box(Rect(x, y, w * frac, h), h * 0.5, acc, acc, 0.0, op);
+			f64 fillW = w * frac;
+			painter.box(Rect(isRTL ? x + w - fillW : x, y, fillW, h), h * 0.5, acc, acc, 0.0, op);
+		} else if (kind == ControlKind.ColorField) {
+			painter.box(Rect(x, y, w, h), rad, customBg || elev, borderColor, Math.max(1.0, borderW), op);
+			f64 swatch = Math.max(8.0, h - 8.0);
+			f64 sx = isRTL ? (x + w - swatch - 4.0) : (x + 4.0);
+			painter.box(Rect(sx, y + 4.0, swatch, swatch), 3.0, swatchColorOf(tree, handle), borderColor, 1.0, op);
+			f64 tx = isRTL ? x + 6.0 : sx + swatch + 6.0;
+			painter.text(tree.textOf(handle), tx, y + Math.max(2.0, (h - f64(BITMAP_FONT_HEIGHT)) * 0.5), Math.max(0.0, w - swatch - 14.0), fgColor, op);
+		} else if (kind == ControlKind.NumberField) {
+			painter.box(Rect(x, y, w, h), rad, customBg || elev, borderColor, Math.max(1.0, borderW), op);
+			f64 stepW = w > 52.0 ? 22.0 : 0.0;
+			if (stepW > 0.0) {
+				f64 minusX = isRTL ? x + stepW : x + w - 2.0 * stepW;
+				f64 plusX = isRTL ? x : x + w - stepW;
+				painter.box(Rect(minusX, y + 2.0, stepW - 2.0, Math.max(4.0, h - 4.0)), 3.0, surf, borderColor, 1.0, op);
+				painter.box(Rect(plusX, y + 2.0, stepW - 2.0, Math.max(4.0, h - 4.0)), 3.0, surf, borderColor, 1.0, op);
+				painter.text("-", minusX + 6.0, y + Math.max(2.0, (h - f64(BITMAP_FONT_HEIGHT)) * 0.5), stepW, fgColor, op);
+				painter.text("+", plusX + 6.0, y + Math.max(2.0, (h - f64(BITMAP_FONT_HEIGHT)) * 0.5), stepW, fgColor, op);
+			}
+			f64 textX = isRTL ? x + 2.0 * stepW + inset : x + inset;
+			painter.text(tree.textOf(handle), textX, y + Math.max(2.0, (h - f64(BITMAP_FONT_HEIGHT)) * 0.5), Math.max(0.0, w - 2.0 * stepW - 2.0 * inset), fgColor, op);
+		} else if (kind == ControlKind.SegmentedControl && isChoiceList(tree, handle)) {
+			Vector<string> options = tree.optionsOf(handle);
+			i64 chosen = tree.selectedIndexOf(handle);
+			f64 rowH = options.isEmpty ? h : h / f64(options.length);
+			for (i64 i = 0; i < options.length; i += 1) {
+				f64 ry = y + f64(i) * rowH;
+				f64 radioX = isRTL ? (x + w - 18.0) : (x + 4.0);
+				f64 radioY = ry + (rowH - 14.0) * 0.5;
+				painter.box(Rect(radioX, radioY, 14.0, 14.0), 7.0, elev, i == chosen ? acc : borderColor, 1.5, op);
+				if (i == chosen) {
+					painter.box(Rect(radioX + 4.0, radioY + 4.0, 6.0, 6.0), 3.0, acc, acc, 0.0, op);
+				}
+				f64 tx = isRTL ? x + 4.0 : x + 24.0;
+				painter.text(options[i], tx, ry + Math.max(2.0, (rowH - f64(BITMAP_FONT_HEIGHT)) * 0.5), Math.max(0.0, w - 28.0), fgColor, op);
+			}
 		} else if (kind == ControlKind.TextArea) {
 			painter.box(Rect(x, y, w, h), rad, customBg || elev, borderColor, Math.max(1.0, borderW), op);
 			string text = measuredText(tree.storage, tree.requireSlot(handle));

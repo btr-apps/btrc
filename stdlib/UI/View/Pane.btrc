@@ -6,6 +6,7 @@ import Library.UI.ControlCatalog;
 import Library.UI.Input.Drag;
 import Library.UI.Layout.GridTrack;
 import Library.UI.MaterialCatalog;
+import Library.UI.Person;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Layout.LayoutAlign;
@@ -113,7 +114,9 @@ View divider(Pane pane, Pane filling, View fillingView, bool across, bool isAfte
 			live.motions.moveAtOnce();
 			f64 distance = across ? drag.x : drag.y;
 			f64 spare = Math.max(0.0, shownSize(live, fillingView, across) - filling.least);
-			pane.drag(isAfter ? -distance : distance, drag.phase, pane.shown.peek() + spare);
+			bool isFlipped = across && live.look.person.direction == Direction.RightToLeft;
+			bool neg = isAfter != isFlipped;
+			pane.drag(neg ? -distance : distance, drag.phase, pane.shown.peek() + spare);
 		});
 	}).visible(() => pane.hasLine.value).id(pane.view.tag.isEmpty ? "" : f"{pane.view.tag}.divider");
 }

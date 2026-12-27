@@ -5,7 +5,8 @@ import Library.Core.Math;
 import Library.Geometry.{Point, Rect};
 import Library.UI.ControlCatalog;
 import Library.UI.Input.{Drag, GestureRecognizer, Pinch, Pointer};
-import Library.UI.Tree.{ControlHost, FocusScopes, HeldPresses, NodeHandlers, PointerTakers, StrokeInput, ValueText, ViewTree};
+import Library.UI.Person;
+import Library.UI.Tree.{ControlHost, FocusScopes, FormParts, HeldPresses, NodeHandlers, PointerTakers, StrokeInput, ValueText, ViewTree};
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
 
@@ -34,6 +35,10 @@ class PointerInput {
 	/// The views that hear of a press at once, one for each finger and each button.
 	private const HeldPresses presses;
 	const StrokeInput strokes;
+	/// Whether a `RangeSlider` drag is moving the upper thumb instead of the lower thumb.
+	private bool dragsHighThumb = false;
+	private f64 rangeBeforeLow = 0.0;
+	private f64 rangeBeforeHigh = 1.0;
 
 	PointerInput(ControlHost host) {
 		self.host = host;
@@ -93,10 +98,30 @@ class PointerInput {
 			f64 low = host.tree.minValueOf(hit);
 			f64 high = host.tree.maxValueOf(hit);
 			Rect? solved = host.layout.frame.rectOf(host.tree, hit);
-			f64 sweep = solved != null && solved.width > 0.0 && !isKnob(host.tree, hit) ? solved.width : DEFAULT_DRAG_SWEEP_PX;
+			bool knob = isKnob(host.tree, hit);
+			f64 sweep = solved != null && solved.width > 0.0 && !knob ? solved.width : DEFAULT_DRAG_SWEEP_PX;
 			f64 perPixel = high > low ? (high - low) / sweep : DEFAULT_VALUE_PER_PIXEL;
-			self.gestures.pointerDown(hit, x, y, host.tree.valueOf(hit), low, high, perPixel);
+			bool reverseX = !knob && host.look.person.direction == Direction.RightToLeft;
+			self.gestures.pointerDown(hit, x, y, host.tree.valueOf(hit), low, high, perPixel, reverseX);
 			return host.beginSliderGesture(hit);
+		}
+		if (host.tree.kindOf(hit) == ControlKind.RangeSlider) {
+			f64 lo = host.tree.minValueOf(hit);
+			f64 hi = host.tree.maxValueOf(hit);
+			f64 curLow = host.tree.valueOf(hit);
+			f64 curHigh = highValueOf(host.tree, hit);
+			Rect? solved = host.layout.frame.rectOf(host.tree, hit);
+			f64 sweep = solved != null && solved.width > 0.0 ? solved.width : DEFAULT_DRAG_SWEEP_PX;
+			f64 perPixel = hi > lo ? (hi - lo) / sweep : DEFAULT_VALUE_PER_PIXEL;
+			bool isRTL = host.look.person.direction == Direction.RightToLeft;
+			f64 frac = solved != null && solved.width > 0.0 ? Math.clamp((x - solved.x) / solved.width, 0.0, 1.0) : 0.5;
+			f64 normAt = isRTL ? 1.0 - frac : frac;
+			f64 posAt = lo + normAt * (hi - lo);
+			self.dragsHighThumb = Math.abs(posAt - curHigh) < Math.abs(posAt - curLow);
+			self.rangeBeforeLow = curLow;
+			self.rangeBeforeHigh = curHigh;
+			self.gestures.pointerDown(hit, x, y, self.dragsHighThumb ? curHigh : curLow, lo, hi, perPixel, isRTL);
+			return true;
 		}
 		self.gestures.pointerDown(hit, x, y);
 		if (!self.draggedNode.isNone) {
@@ -227,6 +252,12 @@ class PointerInput {
 		if (self.host.tree.kindOf(active) == ControlKind.Slider) {
 			return self.host.dispatchSlider(active, self.gestures.previewValue, false);
 		}
+		if (self.host.tree.kindOf(active) == ControlKind.RangeSlider) {
+			f64 next = self.gestures.previewValue;
+			f64 lo = self.dragsHighThumb ? self.host.tree.valueOf(active) : Math.min(next, highValueOf(self.host.tree, active));
+			f64 hi = self.dragsHighThumb ? Math.max(next, self.host.tree.valueOf(active)) : highValueOf(self.host.tree, active);
+			return dispatchRange(self.host, active, lo, hi, false);
+		}
 		if (self.strokes.isActive) {
 			return true;
 		}
@@ -240,6 +271,26 @@ class PointerInput {
 
 	/// Drags `target` from one point to another, for a driver, and ends the drag for `isWhole`.
 	bool dragFrom(Handle<View> target, Point from, Point to, bool isFine, bool isWhole) {
+		if (self.host.tree.kindOf(target) == ControlKind.RangeSlider) {
+			f64 lo = self.host.tree.minValueOf(target);
+			f64 hi = self.host.tree.maxValueOf(target);
+			f64 curLow = self.host.tree.valueOf(target);
+			f64 curHigh = highValueOf(self.host.tree, target);
+			bool isRTL = self.host.look.person.direction == Direction.RightToLeft;
+			Rect? solved = self.host.layout.frame.rectOf(self.host.tree, target);
+			f64 sweep = solved != null && solved.width > 0.0 ? solved.width : DEFAULT_DRAG_SWEEP_PX;
+			f64 perPixel = hi > lo ? (hi - lo) / sweep : DEFAULT_VALUE_PER_PIXEL;
+			f64 frac = solved != null && solved.width > 0.0 ? Math.clamp((from.x - solved.x) / solved.width, 0.0, 1.0) : 0.5;
+			f64 posAt = lo + (isRTL ? 1.0 - frac : frac) * (hi - lo);
+			bool highThumb = Math.abs(posAt - curHigh) < Math.abs(posAt - curLow);
+			self.gestures.pointerDown(target, from.x, from.y, highThumb ? curHigh : curLow, lo, hi, perPixel, isRTL);
+			self.gestures.pointerMove(to.x, to.y, isFine);
+			if (isWhole) {
+				self.gestures.pointerUp(to.x, to.y, 3);
+			}
+			f64 next = self.gestures.previewValue;
+			return dispatchRange(self.host, target, highThumb ? curLow : Math.min(next, curHigh), highThumb ? Math.max(next, curLow) : curHigh, isWhole);
+		}
 		if (!self.host.isSlider(target)) {
 			self.draggedNode = self.host.isInteractable(target) ? takerFrom(self.host, target, PointerUse.Drag) : Handle();
 			self.dragStart = from;
@@ -258,8 +309,10 @@ class PointerInput {
 		}
 		f64 low = self.host.tree.minValueOf(target);
 		f64 high = self.host.tree.maxValueOf(target);
+		bool knob = isKnob(self.host.tree, target);
+		bool reverseX = !knob && self.host.look.person.direction == Direction.RightToLeft;
 		f64 perPixel = high > low ? (high - low) / DEFAULT_DRAG_SWEEP_PX : DEFAULT_VALUE_PER_PIXEL;
-		self.gestures.pointerDown(target, from.x, from.y, self.host.tree.valueOf(target), low, high, perPixel);
+		self.gestures.pointerDown(target, from.x, from.y, self.host.tree.valueOf(target), low, high, perPixel, reverseX);
 		self.gestures.pointerMove(to.x, to.y, isFine);
 		if (isWhole) {
 			self.gestures.pointerUp(to.x, to.y, 3);
@@ -286,6 +339,10 @@ class PointerInput {
 		bool drawn = self.strokes.cancel();
 		Handle<View> held = self.host.capturedHandle;
 		self.host.capturedHandle = Handle();
+		if (self.host.tree.isValid(held) && self.host.tree.kindOf(held) == ControlKind.RangeSlider && moved) {
+			dispatchRange(self.host, held, self.rangeBeforeLow, self.rangeBeforeHigh, true);
+			return true;
+		}
 		return self.host.cancelSliderGesture(held) || dragged || drawn || pressed;
 	}
 
@@ -331,6 +388,38 @@ class PointerInput {
 			}
 			host.endSliderGesture(pressed);
 			return ended == GestureActionKind.DoubleClick && host.dispatchDoubleClick(pressed) || host.isInteractable(pressed);
+		}
+		if (host.tree.kindOf(pressed) == ControlKind.RangeSlider) {
+			if (ended == GestureActionKind.DragCommit) {
+				f64 next = self.gestures.previewValue;
+				f64 lo = self.dragsHighThumb ? host.tree.valueOf(pressed) : Math.min(next, highValueOf(host.tree, pressed));
+				f64 hi = self.dragsHighThumb ? Math.max(next, host.tree.valueOf(pressed)) : highValueOf(host.tree, pressed);
+				return dispatchRange(host, pressed, lo, hi, true);
+			}
+			return host.isInteractable(pressed);
+		}
+		if (host.tree.kindOf(pressed) == ControlKind.NumberField && ended == GestureActionKind.Click) {
+			Rect? solved = host.layout.frame.rectOf(host.tree, pressed);
+			if (solved != null && solved.width > 48.0) {
+				bool isRTL = host.look.person.direction == Direction.RightToLeft;
+				f64 stepW = 22.0;
+				f64 localX = x - solved.x;
+				if (!isRTL) {
+					if (localX >= solved.width - stepW) {
+						return stepControl(host, pressed, 1);
+					}
+					if (localX >= solved.width - 2.0 * stepW) {
+						return stepControl(host, pressed, -1);
+					}
+				} else {
+					if (localX < stepW) {
+						return stepControl(host, pressed, 1);
+					}
+					if (localX < 2.0 * stepW) {
+						return stepControl(host, pressed, -1);
+					}
+				}
+			}
 		}
 		if (ended == GestureActionKind.DragCommit && !self.draggedNode.isNone) {
 			return self.drag(DragPhase.End, pointer);

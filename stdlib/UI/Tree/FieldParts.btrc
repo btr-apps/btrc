@@ -38,13 +38,29 @@ void requireHiding(ControlHost host) {
 	}
 }
 
-/// Runs what Return is for in the field `node`, and returns whether there is something.
+/// Runs what Return is for in the field `node` (or its enclosing `Form`), and returns whether there is something.
 bool submitFrom(ControlHost host, Handle<View> node) {
-	@ui Function<void()>? submit = host.isInteractable(node) ? host.handlers[node].submit : null;
+	if (!host.isInteractable(node)) {
+		return false;
+	}
+	@ui Function<void()>? submit = host.handlers[node].submit;
 	if (submit != null) {
 		submit();
+		return true;
 	}
-	return submit != null;
+	Handle<View> at = host.tree.parentOf(node);
+	while (!at.isNone && host.tree.isValid(at)) {
+		if (host.tree.kindOf(at) == ControlKind.Form) {
+			@ui Function<void()>? formSubmit = host.handlers[at].submit;
+			if (formSubmit != null) {
+				formSubmit();
+				return true;
+			}
+			return false;
+		}
+		at = host.tree.parentOf(at);
+	}
+	return false;
 }
 
 /// Types `text` into the field `node`, for a driver.

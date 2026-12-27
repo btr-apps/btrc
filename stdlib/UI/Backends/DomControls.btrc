@@ -92,7 +92,13 @@ Element makeControl(ControlKind kind) {
 			return makeInput("password", "n");
 		case ControlKind.TextArea:
 			return makeBox("textarea", "n");
-		case ControlKind.Slider:
+		case ControlKind.NumberField:
+			return makeInput("number", "n");
+		case ControlKind.DateField:
+			return makeInput("date", "n");
+		case ControlKind.ColorField:
+			return makeInput("color", "n");
+		case ControlKind.Slider, ControlKind.RangeSlider:
 			Element slider = makeInput("range", "n");
 			HTMLInputElement_setStep(slider, "any");
 			return slider;

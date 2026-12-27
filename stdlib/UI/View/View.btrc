@@ -12,7 +12,7 @@ import Library.UI.IconCatalog;
 import Library.UI.Input.{Drag, Drop, HeldKeys, Keymap, Pinch, Pointer, Stroke};
 import Library.UI.Motion.Spring;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{ControlHost, HeldPresses, LookParts, NodeHandlers, NodeStorage, PointerTakers, TextParts, ViewRenewal, ViewTree};
+import Library.UI.Tree.{ControlHost, FormParts, HeldPresses, LookParts, NodeHandlers, NodeStorage, PointerTakers, TextParts, ViewRenewal, ViewTree};
 import Library.UI.Layout.LayoutAlign;
 import Library.UI.View.{Axis, PointerSteps, UI};
 
@@ -42,6 +42,8 @@ public class View {
 	bool isSection = false;
 	/// Whether the view is shown, if the app has said so. A form hides the view's whole row with it.
 	@ui Function<bool()>? shownWhen = null;
+	/// Inline validation error message for this view, if set by `View.wrong`.
+	@ui Function<string(TextBuffer)>? wrongWhen = null;
 	/// The size that the app has given.
 	private @ui Function<f64()>? givenWidth = null;
 	private @ui Function<f64()>? givenHeight = null;
@@ -212,6 +214,44 @@ public class View {
 		}
 		return self.with((host, node) => {
 			leaveRoom(host, node, points);
+		});
+	}
+
+	/// Leaves `points` of room along one `edge`. `Edge.Start` and `Edge.End` flip automatically in right-to-left languages;
+	/// `Edge.Left` and `Edge.Right` stay physical.
+	public View padEdge(Edge edge, f64 points) {
+		return self.with((host, node) => {
+			setEdgePadding(host.tree, node, edge, points);
+		});
+	}
+
+	/// Leaves logical `start`, `top`, `end`, and `bottom` room inside the view's edges (`start` and `end` flip in RTL).
+	public View padEdges(f64 start = 0.0, f64 top = 0.0, f64 end = 0.0, f64 bottom = 0.0) {
+		return self.with((host, node) => {
+			setLogicalPadding(host.tree, node, start, top, end, bottom);
+		});
+	}
+
+	/// Keeps an image's original colors when the person turns on inverted colors (Smart Invert / Invert Colors).
+	public View keepsColors(bool keep = true) {
+		return self.with((host, node) => {
+			setKeepsColors(host.tree, node, keep);
+		});
+	}
+
+	/// Keeps this view and its children laid out left-to-right even in right-to-left languages (for media transport bars or waveforms).
+	public View keepsDirection(bool keep = true) {
+		return self.withAll((host, node) => {
+			setKeepsDirection(host.tree, node, keep);
+		});
+	}
+
+	/// Shows an inline validation error `message` beside the field and exposes the invalid state to screen readers.
+	/// Passing an empty string clears the error.
+	public View wrong(@lazy @ui Function<string(TextBuffer)> message) {
+		self.wrongWhen = message;
+		return self.bindText(message, (host, node, now) => {
+			setWrong(host.tree, node, now);
 		});
 	}
 

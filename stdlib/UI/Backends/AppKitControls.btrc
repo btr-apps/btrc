@@ -272,9 +272,11 @@ NSView? makeNativeControlView(ControlKind kind, NSView? windowRoot) {
 			return triangle;
 		case ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField:
 			return makeAppKitField(kind);
+		case ControlKind.NumberField, ControlKind.DateField, ControlKind.ColorField:
+			return makeAppKitField(ControlKind.TextField);
 		case ControlKind.TextArea:
 			return makeAppKitArea();
-		case ControlKind.Slider:
+		case ControlKind.Slider, ControlKind.RangeSlider:
 			return NSSlider_sliderWithValue_minValue_maxValue_target_action(0.0, 0.0, 1.0, null, null);
 		case ControlKind.Switch:
 			return NSSwitch_new();

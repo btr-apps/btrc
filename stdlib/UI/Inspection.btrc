@@ -10,6 +10,7 @@ import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.Input.{Drag, HeldKeys, Pointer};
 import Library.UI.Layout.{TextLines, TextMeasurer};
+import Library.UI.Person;
 import Library.UI.Question;
 import Library.UI.ThemeCatalog;
 import Library.UI.View.View;
@@ -72,9 +73,21 @@ public class UIInspectNode {
 	public const bool isEndless;
 	/// What a link opens, or empty for all other views.
 	public const string address;
+	/// Inline validation error message set with `View.wrong`, or empty.
+	public const string wrong;
+	/// Whether an image keeps its colors when inverted colors are active.
+	public const bool keepsColors;
+	/// Whether a toggle is in the indeterminate mixed state.
+	public const bool mixed;
+	/// Visual style of a toggle (`Switch` or `Check`).
+	public const ToggleStyle toggleStyle;
+	/// Whether a picker shows an inline vertical choice list.
+	public const bool isChoiceList;
+	/// Upper endpoint of a `RangeSlider` (0.0 for other controls).
+	public const f64 highValue;
 	private const Size? measured;
 
-	public UIInspectNode(Handle<View> handle, Handle<View> parentHandle, string tag, ControlKind kind, string role, string title, string text, f64 value, bool checked, bool enabled, bool visible, bool focused, Rect frame, i64 childCount, f64 fontSize = 13.0, Color? foreground = null, Color? background = null, i64 zIndex = 0, string ariaLabel = "", string placeholder = "", string choice = "", Size? textSize = null, string valueText = "", bool opensMenu = false, bool isTabs = false, bool isEndless = false, string address = "") {
+	public UIInspectNode(Handle<View> handle, Handle<View> parentHandle, string tag, ControlKind kind, string role, string title, string text, f64 value, bool checked, bool enabled, bool visible, bool focused, Rect frame, i64 childCount, f64 fontSize = 13.0, Color? foreground = null, Color? background = null, i64 zIndex = 0, string ariaLabel = "", string placeholder = "", string choice = "", Size? textSize = null, string valueText = "", bool opensMenu = false, bool isTabs = false, bool isEndless = false, string address = "", string wrong = "", bool keepsColors = false, bool mixed = false, ToggleStyle toggleStyle = ToggleStyle.Switch, bool isChoiceList = false, f64 highValue = 0.0) {
 		self.handle = handle;
 		self.parentHandle = parentHandle;
 		self.tag = tag;
@@ -101,6 +114,12 @@ public class UIInspectNode {
 		self.opensMenu = opensMenu;
 		self.isEndless = isEndless;
 		self.address = address;
+		self.wrong = wrong;
+		self.keepsColors = keepsColors;
+		self.mixed = mixed;
+		self.toggleStyle = toggleStyle;
+		self.isChoiceList = isChoiceList;
+		self.highValue = Math.isFinite(highValue) ? highValue : 0.0;
 		self.measured = textSize;
 	}
 
@@ -175,6 +194,24 @@ public class UIInspectNode {
 		if (!self.address.isEmpty) {
 			obj["address"] = JSONValue.Text(self.address);
 		}
+		if (!self.wrong.isEmpty) {
+			obj["wrong"] = JSONValue.Text(self.wrong);
+		}
+		if (self.keepsColors) {
+			obj["keepsColors"] = JSONValue.Bool(true);
+		}
+		if (self.mixed) {
+			obj["mixed"] = JSONValue.Bool(true);
+		}
+		if (self.toggleStyle == ToggleStyle.Check) {
+			obj["toggleStyle"] = JSONValue.Text("check");
+		}
+		if (self.isChoiceList) {
+			obj["isChoiceList"] = JSONValue.Bool(true);
+		}
+		if (self.kind == ControlKind.RangeSlider) {
+			obj["highValue"] = JSONValue.Number(self.highValue);
+		}
 		return JSONValue.Object(obj);
 	}
 }
@@ -192,7 +229,7 @@ public enum ScrollPhase : u8 {
 	Ends = 4,
 	/// The content goes on by itself, and becomes slower.
 	Glides = 5,
-	GlideEnds = 6
+	GlideEnds = 6,
 }
 
 /// Synthetic in-process UI events delivered directly through `IUIDriverTarget` (zero global HID injection).
@@ -245,6 +282,8 @@ public enum UISyntheticEvent {
 	Choose(Handle<View> target, string row),
 	/// Switch appearance theme mode (`Light`, `Dark`, or `HighContrast`).
 	SetTheme(ThemeMode mode),
+	/// Switch reading direction (`LeftToRight` or `RightToLeft`).
+	SetDirection(Direction direction),
 	/// Update display backing scale factor.
 	SetScale(f64 backingScale),
 	/// The window is on a display that shows `hertz` pictures a second.

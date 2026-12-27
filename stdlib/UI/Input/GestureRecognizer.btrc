@@ -40,6 +40,7 @@ public class GestureRecognizer {
 	private f64 valMin = 0.0;
 	private f64 valMax = 1.0;
 	private f64 valScale = 1.0;
+	private bool reverseX = false;
 	private Handle<View> lastClickTarget = Handle();
 	private i64 lastClickNs = -1;
 	private f64 lastClickX = 0.0;
@@ -62,7 +63,7 @@ public class GestureRecognizer {
 	@inline @realtime public bool isActive { get => self.phase != GesturePhase.Idle; }
 
 	/// Begins a press on `target` at `(x, y)`. A drag from there changes `initialValue` by `valuePerPixel` for each point.
-	@realtime public void pointerDown(Handle<View> target, f64 x, f64 y, f64 initialValue = 0.0, f64 minValue = 0.0, f64 maxValue = 1.0, f64 valuePerPixel = 0.005) {
+	@realtime public void pointerDown(Handle<View> target, f64 x, f64 y, f64 initialValue = 0.0, f64 minValue = 0.0, f64 maxValue = 1.0, f64 valuePerPixel = 0.005, bool reverseX = false) {
 		if (!Math.isFinite(x) || !Math.isFinite(y)) {
 			return;
 		}
@@ -77,6 +78,7 @@ public class GestureRecognizer {
 		self.initialValue = Math.isFinite(initialValue) ? Math.clamp(initialValue, self.valMin, self.valMax) : self.valMin;
 		self.previewValue = self.initialValue;
 		self.valScale = Math.isFinite(valuePerPixel) ? valuePerPixel : 0.005;
+		self.reverseX = reverseX;
 	}
 
 	/// Moves the pointer to `(x, y)`. With `optionFine` the value changes by `optionFineScale` of what it would.
@@ -98,7 +100,7 @@ public class GestureRecognizer {
 			rawDy = y - self.downY;
 		}
 		f64 mul = optionFine ? self.fineScale : 1.0;
-		f64 dx = rawDx * mul;
+		f64 dx = (self.reverseX ? -rawDx : rawDx) * mul;
 		f64 dy = rawDy * mul;
 		f64 primaryDelta = Math.abs(dx) >= Math.abs(dy) ? dx : (-dy);
 		f64 nextV = self.previewValue + primaryDelta * self.valScale;

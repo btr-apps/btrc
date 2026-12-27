@@ -222,13 +222,13 @@ WinUIPeer peerFor(WinUIViews views, ControlKind kind) {
 			return WinUIPeer(kind, views.opener());
 		case ControlKind.Switch:
 			return WinUIPeer(kind, views.toggle());
-		case ControlKind.TextField, ControlKind.SearchField:
+		case ControlKind.TextField, ControlKind.SearchField, ControlKind.NumberField, ControlKind.DateField, ControlKind.ColorField:
 			return WinUIPeer(kind, views.field());
 		case ControlKind.PasswordField:
 			return WinUIPeer(kind, views.hiddenField());
 		case ControlKind.TextArea:
 			return WinUIPeer(kind, views.area());
-		case ControlKind.Slider:
+		case ControlKind.Slider, ControlKind.RangeSlider:
 			SpokenSlider slider = views.slider();
 			WinUIPeer made = WinUIPeer(kind, slider.slider);
 			made.spoken = slider;

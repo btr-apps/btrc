@@ -6,9 +6,10 @@ import Library.Commands.Parameter;
 import Library.Core.Math.Curve;
 import Library.Core.Math.ParameterRange;
 import Library.Core.Reactive.{Outline, Selection, State, StateList};
-import Library.Core.Text.{SecretText, TextBuffer};
+import Library.Core.Text.{LocaleFormat, SecretText, TextBuffer};
+import Library.Core.Time.DateTime;
 import Library.Geometry.{PanZoom, Rect};
-import Library.Image.Image;
+import Library.Image.{Color, Image};
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.Input.{Drag, Keymap, TextPurpose};
@@ -18,13 +19,14 @@ import Library.UI.MaterialCatalog;
 import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
 import Library.UI.Services.{Links, UIServices};
-import Library.UI.Tree.{AreaParts, ControlHost, FieldParts, LookParts, NodeMenu, OptionParts, RunningApp, ValueText};
+import Library.UI.Tree.{AreaParts, ControlHost, FieldParts, FormParts, LookParts, NodeMenu, OptionParts, RunningApp, ValueText};
 import Library.UI.View.Axis;
 import Library.UI.View.Canvas;
 import Library.UI.View.CommandPalette;
 import Library.UI.View.CurveEditor;
 import Library.UI.View.Dialog;
 import Library.UI.View.Form;
+import Library.UI.View.FormControls;
 import Library.UI.View.ImageFit;
 import Library.UI.View.Pane;
 import Library.UI.View.Picture;
@@ -41,6 +43,8 @@ public enum PickerStyle : u8 {
 	Segments = 1,
 	/// The parts of a window beside each other. The chosen one is what the window shows.
 	Tabs = 2,
+	/// All options visible inline as vertical radio buttons or checked rows.
+	List = 3,
 }
 
 /// How a slider looks.
@@ -210,12 +214,13 @@ public class UI {
 
 	/// The settings of something: each of `children` on a row of its own, with its label. The system decides how that looks, such as
 	/// rounded groups on an iPhone, and where a label stands. A child without a label takes the whole row.
+	/// Optional `done` and `cancel` add platform-ordered action buttons with Return/Escape shortcuts (Return never runs a destructive command).
 	///
 	/// ```btrc ignore
 	/// UI.form([UI.section("Sound", [UI.slider(volume), UI.toggle(isMuted)]), UI.section("Account", [UI.button(signOut)])])
 	/// ```
-	public static View form(Vector<View> children) {
-		return formOf(children);
+	public static View form(Vector<View> children, Command? done = null, Command? cancel = null) {
+		return formOf(children, done, cancel);
 	}
 
 	/// A part of a form with a heading.
@@ -345,10 +350,40 @@ public class UI {
 			host.tree.setValue(node, now);
 		});
 		if (parameter != null) {
-			return slider.labeled(parameter.label).valueText(() => parameter.text);
+			return slider.labeled(parameter.label).with((host, node) => {
+				host.handlersFor(node).valueText = () => parameter.textFor(@weak(host).look.person.locale || "");
+			});
 		}
 		// The system says how far it is along its track in percent, which is right for a number from 0 to 1.
-		return min == 0.0 && max == 1.0 ? slider : slider.valueText(() => textIn(Unit.None, value.peek()));
+		return min == 0.0 && max == 1.0 ? slider : slider.with((host, node) => {
+			host.handlersFor(node).valueText = () => textIn(Unit.None, value.peek(), @weak(host).look.person.locale || "");
+		});
+	}
+
+	/// A typed numeric input with unit display, +/- step buttons, arrow-key stepping, and wheel stepping.
+	/// A `Parameter` brings its range, step, unit, and label.
+	public static View number(IValue<f64> value, f64 min = -1000000000000.0, f64 max = 1000000000000.0, f64 step = 0.0, Unit unit = Unit.None) {
+		return numberView(value, min, max, step, unit);
+	}
+
+	/// A calendar date field displaying and parsing dates in the person's locale, with arrow/wheel stepping.
+	public static View date(IValue<DateTime> value, DateStyle style = DateStyle.Short) {
+		return dateView(value, style);
+	}
+
+	/// A color well displaying a color swatch and hex value, editable by picker or hex text input.
+	public static View color(IValue<Color> value) {
+		return colorView(value);
+	}
+
+	/// A dual-thumb range slider binding `from` and `to` while maintaining `from <= to`.
+	public static View range(IValue<f64> from, IValue<f64> to, f64 min = 0.0, f64 max = 1.0) {
+		return rangeView(from, to, min, max);
+	}
+
+	/// A collapsible section with a disclosure triangle header showing `content` while `isOpen` is true.
+	public static View disclosure(string title, View content, State<bool> isOpen) {
+		return disclosureView(title, content, isOpen);
 	}
 
 	/// Shows a step of an edit in `value`. For a document's field, the whole edit is one undo step, and none if it ends with the value that
@@ -378,13 +413,15 @@ public class UI {
 	/// or until the focus leaves, is one undo step, and Escape takes it back.
 	///
 	/// With a `purpose`, a phone shows the keyboard for that, and the system fills in what it knows, such as an email address.
-	public static View textField(IValue<string> value, string placeholder = "", TextPurpose purpose = TextPurpose.Plain) {
+	/// With `suggests`, autocomplete suggestions appear as the person types and can be chosen with arrows and Return.
+	public static View textField(IValue<string> value, string placeholder = "", TextPurpose purpose = TextPurpose.Plain, @ui Function<Vector<string>(string)>? suggests = null) {
 		if (purpose == TextPurpose.Password || purpose == TextPurpose.NewPassword) {
 			throw InvalidArgumentError("a password goes into UI.passwordField, which keeps it out of every string");
 		}
-		return UI.typed(ControlKind.TextField, value, placeholder).with((host, node) => {
+		View field = UI.typed(ControlKind.TextField, value, placeholder).with((host, node) => {
 			setPurpose(host.tree, node, purpose);
 		});
+		return suggests != null ? attachSuggestions(field, value, suggests) : field;
 	}
 
 	/// A field for a text of several lines, such as a note. It shows `lines` lines, grows with its text up to `most`, and scrolls from there on.
@@ -467,15 +504,23 @@ public class UI {
 		return field != null ? typed.labeled(field.label) : typed;
 	}
 
-	/// A switch for `value`. A document's flag brings its label, and turning it is one undo step.
-	public static View toggle(IValue<bool> value) {
+	/// A switch or check box for `value`. A document's flag brings its label, and turning it is one undo step.
+	/// Use `ToggleStyle.Check` when the setting takes effect on form confirmation; `mixed` shows the indeterminate third state.
+	public static View toggle(IValue<bool> value, ToggleStyle style = ToggleStyle.Switch, @lazy @ui Function<bool()> mixed = () => false) {
 		Field<bool>? field = value as Field<bool>?;
 		View toggle = View(ControlKind.Switch).with((host, node) => {
+			setToggleStyle(host.tree, node, style);
 			host.onToggled(node, (_node, isOn) => {
+				ControlHost? live = @weak(host);
+				if (live != null && live.tree.isValid(node)) {
+					setMixed(live.tree, node, false);
+				}
 				UI.edit<bool>(value, isOn, DragPhase.End);
 			});
 		}).bind<bool>(() => value.value, (host, node, now) => {
 			host.tree.setChecked(node, now);
+		}).bind<bool>(mixed, (host, node, now) => {
+			setMixed(host.tree, node, now);
 		});
 		return field != null ? toggle.labeled(field.label) : toggle;
 	}
@@ -507,6 +552,7 @@ public class UI {
 		View picker = View(kind).with((host, node) => {
 			host.tree.setOptions(node, value.options);
 			setOptionLook(host.tree, node, icons, style == PickerStyle.Tabs);
+			setChoiceList(host.tree, node, style == PickerStyle.List);
 			host.onSelected(node, (_node, index) => {
 				UI.edit<i64>(value, index, DragPhase.End);
 			});

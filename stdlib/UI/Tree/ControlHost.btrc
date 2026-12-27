@@ -93,6 +93,7 @@ public class ControlHost {
 		self.look = SystemLook(backend, theme);
 		self.layout.barRoom = self.look.viewNow.barRoom;
 		self.layout.areaInsets = self.look.viewNow.areaInsets;
+		self.layout.direction = self.look.person.direction;
 		self.motions.isReduced = self.look.person.lessMotion;
 	}
 
@@ -130,6 +131,7 @@ public class ControlHost {
 		self.look.readAgain();
 		self.layout.barRoom = self.look.viewNow.barRoom;
 		self.layout.areaInsets = self.look.viewNow.areaInsets;
+		self.layout.direction = self.look.person.direction;
 	}
 
 	@inline @realtime public bool isQuiet { get => self.quietDepth > 0; }
