@@ -246,11 +246,7 @@ class ScriptCollector {
 			}
 		} catch (OutOfMemory error) {
 			// Another collection tries it again.
-			for (i64 i = 0; i < firsts.length; i += 1) {
-				if (tried[i].copied > 0 && tried[i].same == i) {
-					tried[i].replace(0, firsts[i]);
-				}
-			}
+			self.putBack(tried, firsts);
 			heap.marking = self.last;
 			return passed;
 		}
@@ -283,6 +279,80 @@ class ScriptCollector {
 		restored.clear();
 		heap.marking = self.last;
 		return passed;
+	}
+
+	/// Gives an engine that has ended copies of all lists and maps of the host that its values lead to, and lets go of the host's own.
+	/// Such a list can have a value of the engine in it. The two would keep each other then, because nothing says when the host lets go
+	/// of its list.
+	void separate() {
+		ScriptMachine? machine = self.heap.machine;
+		if (self.isFreeing || machine == null) {
+			return;
+		}
+		self.isFreeing = true;
+		try {
+			self.stop();
+			self.copyHosts(HostReference(machine, Slot.ofNull()));
+		} finally {
+			self.isFreeing = false;
+		}
+	}
+
+	private void copyHosts(HostReference mark) {
+		ScriptHeap heap = self.heap;
+		// Nothing counts as found by this number yet.
+		self.last = self.last == I32_MAX ? 1 : self.last + 1;
+		Vector<HostContents> hosts = [];
+		for (i64 i = 0; i < heap.shared.all.length; i += 1) {
+			HostContents? host = heap.shared.all[i] as HostContents?;
+			if (host != null) {
+				self.addTried(hosts, host);
+			}
+		}
+		Vector<ScriptValue> firsts = [];
+		Vector<ScriptValue> copies = [];
+		Vector<HostContents> empty = [];
+		bool isWhole = false;
+		try {
+			for (i64 i = 0; i < hosts.length; i += 1) {
+				if (hosts[i].length(heap) == 0) {
+					// The mark tells other entries of the same list where its copy is, and an empty one has no first value to put it in.
+					empty.push(hosts[i]);
+					hosts[i].fill(ScriptValue.referring(ScriptData.Int(i), mark));
+				}
+				self.copy(hosts, i, mark, firsts, copies);
+			}
+			isWhole = true;
+		} catch (OutOfMemory error) {
+			// It's tried again after the next collection.
+		}
+		for host in empty {
+			host.clear();
+			host.copied = 0;
+		}
+		self.putBack(hosts, firsts);
+		if (!isWhole) {
+			return;
+		}
+		for (i64 i = 0; i < hosts.length; i += 1) {
+			if (hosts[i].same == i) {
+				self.takeIn(hosts[i]);
+			}
+		}
+		for (i64 i = 0; i < hosts.length; i += 1) {
+			if (hosts[i].same != i) {
+				self.standFor(hosts[i], hosts[hosts[i].same].slot);
+			}
+		}
+	}
+
+	/// Puts the first values of lists and maps back where `copy` has put its mark.
+	private void putBack(Vector<HostContents> tried, Vector<ScriptValue> firsts) {
+		for (i64 i = 0; i < firsts.length; i += 1) {
+			if (tried[i].copied > 0 && tried[i].same == i) {
+				tried[i].replace(0, firsts[i]);
+			}
+		}
 	}
 
 	/// Adds contents to those that `takeOver` tries, if the host made the list or map and nothing has found it.
@@ -343,7 +413,7 @@ class ScriptCollector {
 		}
 		try {
 			heap.takeBackMap(slot, LAYOUT_EMPTY, 0, 0);
-			for (i64 i = 0; i < map.keys.length; i += 1) {
+			for (i64 i = 0; i < host.copied; i += 1) {
 				heap.write(slot, map.keys[i], heap.values[host.copy + i], false);
 			}
 		} catch (OutOfMemory error) {
