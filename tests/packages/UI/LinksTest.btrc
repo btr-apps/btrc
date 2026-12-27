@@ -1,10 +1,12 @@
 //! Links: what they open, what they refuse, and what a person hears when the system can't open one.
 
 import Library.Core.Reactive.State;
+import Library.Geometry.Rect;
 import Library.System.Env;
 import Library.Testing.Test;
 import Library.UI.Backends.{DrawnUIBackend, UIBackend};
 import Library.UI.Inspection;
+import Library.UI.Question;
 import Library.UI.Services.{FallbackServices, Links, UIServices};
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.Session;
@@ -70,7 +72,7 @@ class BrowserDesk implements IUIApplication {
 			session.dispatchEvent(UISyntheticEvent.Click(link.handle));
 			session.sync();
 			Question? asked = session.question;
-			Console.print(asked != null ? f"{asked.title}: {asked.message}" : "no question");
+			Console.print(asked != null ? f"{asked.title}: {asked.text}" : "no question");
 		}
 	} finally {
 		session.close();

@@ -9,7 +9,7 @@ import Library.Image.Image;
 import Library.Testing.Test;
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
-import Library.UI.Input.Drag;
+import Library.UI.Input.{Drag, Pointer};
 import Library.UI.Inspection;
 import Library.UI.Layout.LayoutAlign;
 import Library.UI.Layout.TextMeasurer;
@@ -103,7 +103,7 @@ void state(UISession session, string what, i64 saved, i64 exported, bool isExpor
 		session.host.setFocus(session.tree.findByTag("write"));
 		keys(session, "Return");
 		state(session, "its own button does", saved, exported, exporting.value, name.value);
-		Console.print(f"behind it: focus {session.host.setFocus(session.tree.findByTag("title"))}, click {session.dispatchEvent(UISyntheticEvent.Click(session.tree.findByTag("save")))}, press {session.dispatchEvent(UISyntheticEvent.PointerDown(20.0, 20.0, 1))}");
+		Console.print(f"behind it: focus {session.host.setFocus(session.tree.findByTag("title"))}, click {session.dispatchEvent(UISyntheticEvent.Click(session.tree.findByTag("save")))}, press {session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(Point(20.0, 20.0), 1)))}");
 
 		showing.value = true;
 		state(session, "a popover in it", saved, exported, exporting.value, name.value);

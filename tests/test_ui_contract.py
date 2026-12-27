@@ -285,7 +285,8 @@ void main() {
 class Contract(test_stdlib_ui.UiProgram):
     def test_new_window_comes_and_goes_with_what_the_system_can_do(self):
         """It's always the first command, and nothing changes when the answer is the same."""
-        less, more = "song.save Primary+S", "window.new Primary+N, song.save Primary+S"
+        edit = "edit.cut Primary+X, edit.copy Primary+C, edit.paste Primary+V, edit.selectAll Primary+A"
+        less, more = f"song.save Primary+S, {edit}", f"window.new Primary+N, song.save Primary+S, {edit}"
         lines = self._run_ui_prog(FOLDED)
         self.assertEqual([each.rpartition(", changed ")[0] for each in lines], [
             f"false: {less}", f"true: {more}", f"true: {more}", f"false: {less}", f"true: {more}"])
