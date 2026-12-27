@@ -28,6 +28,8 @@ const i64 PLACE_PARAMETERS = 4;
 /// The commands that every app has. An app that registers one of such a name has its own in place of it.
 const string UNDO = "undo";
 const string REDO = "redo";
+/// The step that they name while they're about a text.
+const string TYPING = "Typing";
 
 /// An index built in registration order, such as the keyboard shortcuts of a window.
 public interface ICommandIndex {
@@ -82,6 +84,10 @@ public class Commands implements IUndoLog {
 	public const CommandDialogs dialogs = CommandDialogs();
 	/// Whether the system, or the browser that shows the app, keeps these keys for itself, such as Primary+N. The UI sets it.
 	public @ui Function<bool(string)>? isKept = null;
+	/// Whether the field in which a person types has something typed to take back, or for true something to write again. The UI sets it.
+	public @ui Function<bool(bool)>? hasTypedStep = null;
+	/// Takes that back, or for true writes it again. False when there is nothing. The UI sets it.
+	public @ui Function<bool(bool)>? takeTypedStep = null;
 	/// Tells the window that a command, or undo, has kept the open previews, so that the drags behind them have ended. The UI sets it.
 	public @ui Function<void()>? previewsKept = null;
 	private const CommandHistory history;
@@ -96,6 +102,8 @@ public class Commands implements IUndoLog {
 	private const State<i64> previewChanges = State(0);
 	/// The commands of the open transaction, or null when the open run is none.
 	private Vector<LoggedCommand>? logged = null;
+	/// Whether Undo, 1, and Redo, 2, were about a text when somebody asked last.
+	private i64 typed = 0;
 	private bool running = false;
 	private bool undoing = false;
 	/// How many commands are running inside the one that opened the run.
@@ -282,7 +290,7 @@ public class Commands implements IUndoLog {
 	/// All titles that follow a state, Undo and Redo first, so that a menu that keeps its rows knows when to make them again.
 	public string titles {
 		get {
-			string all = f"{stepTitle("Undo", self.undoLabel)}\n{stepTitle("Redo", self.redoLabel)}";
+			string all = f"{self.labelOf(UNDO)}\n{self.labelOf(REDO)}";
 			for each in self.registered.value.values() {
 				if (each.title != null) {
 					all = f"{all}\n{each.label}";
@@ -393,7 +401,30 @@ public class Commands implements IUndoLog {
 		bool undoes = name == UNDO;
 		string label = undoes ? "Undo" : "Redo";
 		Command command = Command(name, label, shortcut = undoes ? "Primary+Z" : "Primary+Shift+Z", menu = "Edit", section = UNDO);
-		return RegisteredCommand(command, (_args) => JSONValue.Bool(undoes ? self.undo() : self.redo()), null, () => (undoes ? self.undoCount : self.redoCount) > 0, null, null, () => stepTitle(label, undoes ? self.undoLabel : self.redoLabel), true);
+		return RegisteredCommand(command, (_args) => JSONValue.Bool(self.stepFrom(!undoes)), null, () => (undoes ? self.undoCount : self.redoCount) > 0 || self.isAboutTyping(name), null, null, () => stepTitle(label, self.isAboutTyping(name) ? TYPING : undoes ? self.undoLabel : self.redoLabel), true);
+	}
+
+	/// Whether `name` is Undo or Redo, and is about what a person has just typed into a field now. While a dialog is open, it's only about that.
+	public bool isAboutTyping(string name) {
+		i64 _followed = self.changes.value;
+		@ui Function<bool(bool)>? hasTypedStep = self.hasTypedStep;
+		return hasTypedStep != null && (name == UNDO || name == REDO) && hasTypedStep(name == REDO);
+	}
+
+	/// What a person means with the key for Undo, or for `isRedo` with that for Redo: what they have typed into the field that they're in, and
+	/// when there is no more of that, the last step. Returns whether there was something.
+	public bool stepFrom(bool isRedo) {
+		@ui Function<bool(bool)>? takeTypedStep = self.takeTypedStep;
+		return takeTypedStep != null && takeTypedStep(isRedo) || (isRedo ? self.redo() : self.undo());
+	}
+
+	/// Tells the buttons of Undo and Redo to ask again whether they're about a text. The UI calls it after what a person types.
+	public void followTyping() {
+		i64 now = (self.isAboutTyping(UNDO) ? 1 : 0) + (self.isAboutTyping(REDO) ? 2 : 0);
+		if (now != self.typed) {
+			self.typed = now;
+			self.changes.value += 1;
+		}
 	}
 
 	/// Runs a command and returns what it answers. Its arguments are checked first. Inside another command, it's a part of that

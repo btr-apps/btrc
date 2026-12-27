@@ -320,6 +320,16 @@ public interface IUIBackend {
 	void setBackingScale(f64 scale);
 }
 
+/// A backend that can take back what a person has typed into its fields, bit by bit, as the fields of most systems do. Undo and Redo ask it before
+/// the app, from a key, a menu and a button, as long as the change of the text goes on. When it has ended, all of it is one step of the app.
+public interface IUITypedSteps {
+	/// Whether the field that has the keyboard has something typed to take back, or for `isRedo` to write again.
+	bool hasTypedStep(bool isRedo);
+
+	/// Takes it back, or for `isRedo` writes it again, and tells the host of the new text as after a key. False when there is none.
+	bool takeTypedStep(bool isRedo);
+}
+
 /// A backend whose system has a question of its own, such as a sheet with an `NSAlert` on macOS and a `UIAlertController` on iOS. The
 /// session asks it whenever a window has a question and the app has no theme. For all other questions, and for a backend without this,
 /// the library shows a dialog of its own.
