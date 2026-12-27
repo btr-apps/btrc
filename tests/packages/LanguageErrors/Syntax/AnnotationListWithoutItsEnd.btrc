@@ -1,0 +1,3 @@
+//! A list of annotations ends with a parenthesis.
+
+@(range(min = 0) void f() {} // 18: error E0001: expected ',' or ')', found 'void'

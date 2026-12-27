@@ -1,0 +1,9 @@
+//! Effects and effect rules that a program declares. The rules are in one package, and the program that uses them in another.
+
+import LanguageErrors.AppEffects.AnErrorNamesARuleThatItsModuleDoesntImport.Runner;
+
+void pass(@ui Function<void()> any) {
+	run(any); // 6: error E0103: expected @audioSafe @noThrow Function<void()>, found @ui Function<void()>
+}
+
+void anErrorNamesARuleThatItsModuleDoesntImport() {}

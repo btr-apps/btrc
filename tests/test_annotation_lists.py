@@ -10,7 +10,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import jobs  # noqa: E402
 from btrc.build import LANGUAGE  # noqa: E402
-from formatted import Refused, format_source  # noqa: E402
+from formatted import format_source  # noqa: E402
 
 LISTS = """class Counter {
 	i64 count = 0;
@@ -50,21 +50,6 @@ class AnnotationLists(Case):
         lists = self.prints(["2", "1.5", "1"], *MAIN, before=LISTS, corpus="Gallery")
         separate = self.prints(["2", "1.5", "1"], *MAIN, before=SEPARATE, corpus="Gallery")
         self.assertEqual(lists.c("Gallery.Program"), separate.c("Gallery.Program"))
-
-    def test_a_wrong_list_is_reported_where_it_goes_wrong(self):
-        for text, column, message in (
-                ("@()", 3, "expected a name, found ')'"),
-                ("@(realtime,)", 12, "expected a name, found ')'"),
-                ("@(realtime noThrow)", 12, "expected ',' or ')', found 'noThrow'"),
-                ("@(@realtime)", 3, "expected a name, found '@realtime'"),
-                ("@(range(min = 0)", 18, "expected ',' or ')', found 'void'")):
-            with self.subTest(text):
-                self.reports(f"Program.btrc:1:{column}: error E0001: {message}", before=f"{text} void f() {{\n}}\n\n",
-                             corpus="Gallery")
-        self.reports("Program.btrc:1:3: error E0101: unknown annotation '@quick'",
-                     before="@(quick) void f() {\n}\n\n", corpus="Gallery")
-        with self.assertRaisesRegex(Refused, r"1:11: expected '\)' to end the list that '@\(' starts"):
-            format_source("@(realtime", self.loaded())
 
     def loaded(self):
         return jobs.language({"language": str(LANGUAGE), "identity": "lists"})

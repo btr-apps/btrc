@@ -1,0 +1,17 @@
+//! Annotations of structs in wrong places or with wrong values. The parser's stage finds these.
+
+abstract struct Abstract {} // 1: error E0122: 'abstract' can't go on 'Abstract'
+
+@align(0) struct AlignedToZero { // 1: error E0122: alignment must be a power of two from 1 to 4096, not 0
+	i64 x;
+}
+
+@align(3) struct AlignedToThree { // 1: error E0122: alignment must be a power of two from 1 to 4096, not 3
+	i64 x;
+}
+
+@align(8192) struct AlignedTooFar { // 1: error E0122: alignment must be a power of two from 1 to 4096, not 8192
+	i64 x;
+}
+
+@align(16) class AlignedClass {} // 1: error E0122: '@align' is for a value type declaration
