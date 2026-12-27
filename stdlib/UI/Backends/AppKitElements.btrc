@@ -1,0 +1,442 @@
+//! AppKitElements: what VoiceOver finds in a window whose controls btrc draws.
+//!
+//! AppKit has an object for each part of the window that somebody has asked for, and asks it for all else when it needs it. An `AccessibilityTree`
+//! has the answers. While nobody asks, there are no objects, and nothing is told.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.{Point, Rect};
+import Library.UI.Backends.{AppKitControls, AppKitDrawnView, DrawnWindow};
+import Library.UI.Input.TextSpan;
+import Library.UI.Items.ShownItem;
+import Library.UI.RawAppKit;
+import Library.UI.Tree.{AccessibilityTree, Session};
+
+/// What AppKit calls the role of a part.
+string appKitRole(AccessibleRole role) {
+	switch (role) {
+		case AccessibleRole.Text:
+			return "AXStaticText";
+		case AccessibleRole.Heading:
+			return "AXHeading";
+		case AccessibleRole.Image:
+			return "AXImage";
+		case AccessibleRole.Button:
+			return "AXButton";
+		case AccessibleRole.MenuButton:
+			return "AXMenuButton";
+		case AccessibleRole.Disclosure:
+			return "AXDisclosureTriangle";
+		case AccessibleRole.Switch:
+			return "AXCheckBox";
+		case AccessibleRole.TextField, AccessibleRole.SearchField, AccessibleRole.PasswordField:
+			return "AXTextField";
+		case AccessibleRole.Slider:
+			return "AXSlider";
+		case AccessibleRole.Picker:
+			return "AXPopUpButton";
+		case AccessibleRole.RadioGroup:
+			return "AXRadioGroup";
+		case AccessibleRole.RadioButton, AccessibleRole.Tab:
+			return "AXRadioButton";
+		case AccessibleRole.TabList:
+			return "AXTabGroup";
+		case AccessibleRole.Progress:
+			return "AXProgressIndicator";
+		case AccessibleRole.Level:
+			return "AXLevelIndicator";
+		case AccessibleRole.ScrollArea:
+			return "AXScrollArea";
+		case AccessibleRole.List:
+			return "AXTable";
+		case AccessibleRole.Tree:
+			return "AXOutline";
+		case AccessibleRole.Item:
+			return "AXRow";
+		case AccessibleRole.Toolbar:
+			return "AXToolbar";
+		case AccessibleRole.WebPage:
+			return "AXWebArea";
+		case AccessibleRole.Group, AccessibleRole.Popover, AccessibleRole.Dialog:
+			return "AXGroup";
+	}
+}
+
+/// The kind of that role, which is empty for most.
+string appKitSubrole(AccessibleRole role) {
+	switch (role) {
+		case AccessibleRole.Switch:
+			return "AXSwitch";
+		case AccessibleRole.SearchField:
+			return "AXSearchField";
+		case AccessibleRole.PasswordField:
+			return "AXSecureTextField";
+		case AccessibleRole.Tab:
+			return "AXTabButton";
+		case AccessibleRole.Dialog:
+			return "AXApplicationDialog";
+		default:
+			return "";
+	}
+}
+
+class AppKitElements {
+	const AccessibilityTree tree;
+	@weak private AppKitDrawnView? view;
+	private const UISession session;
+	private const Vector<AppKitElement> known = [];
+	/// What was told last: how often the window was arranged, and what the part with the keys was set to.
+	private i64 arranged = 0;
+	private string value = "";
+	private bool? isOn = null;
+	private TextSpan? selected = null;
+
+	AppKitElements(AppKitDrawnView view, UISession session) {
+		self.view = view;
+		self.session = session;
+		self.tree = AccessibilityTree(session);
+	}
+
+	/// The object for `part`. It's the same one for as long as the part is there, since VoiceOver knows its place by it.
+	private NSView? elementOf(AccessiblePart part) {
+		for each in self.known {
+			if (each.part == part) {
+				return each.handle;
+			}
+		}
+		for (i64 at = self.known.length - 1; at >= 0; at -= 1) {
+			if (!self.tree.has(self.known[at].part)) {
+				self.known[at].end();
+				self.known.swapRemove(at);
+			}
+		}
+		AppKitElement made = AppKitElement(self, part);
+		self.known.push(made);
+		return made.handle;
+	}
+
+	/// The objects for the parts in `around`, or for null in the window.
+	@noThrow NSArray? partsIn(AccessiblePart? around) {
+		try {
+			Vector<AccessiblePart> parts = self.tree.partsIn(around);
+			NSArray list = NSMutableArray_arrayWithCapacity(u64(parts.length));
+			u64 at = 0;
+			for part in parts {
+				NSView? element = self.elementOf(part);
+				if (element != null) {
+					NSMutableArray_setObject_atIndexedSubscript(list, element, at);
+					at += 1;
+				}
+			}
+			return list;
+		} catch (IError ignored) {
+			return null;
+		}
+	}
+
+	/// The object at the point `at` of the screen, or the view for a place where nothing is.
+	@noThrow NSView? partAt(CGPoint at) {
+		try {
+			AppKitDrawnView? view = self.view;
+			AccessiblePart? part = view == null ? null : self.tree.partAt(view.inWindow(at));
+			return part != null ? self.elementOf(part) : view.handle;
+		} catch (IError ignored) {
+			return null;
+		}
+	}
+
+	@noThrow NSView? focused {
+		get {
+			try {
+				AccessiblePart? part = self.tree.focused;
+				return part != null ? self.elementOf(part) : self.view.handle;
+			} catch (IError ignored) {
+				return null;
+			}
+		}
+	}
+
+	@noThrow NSView? around(AccessiblePart part) {
+		try {
+			AccessiblePart? parent = self.tree.parentOf(part);
+			return parent != null ? self.elementOf(parent) : self.view.handle;
+		} catch (IError ignored) {
+			return null;
+		}
+	}
+
+	/// Where `part` is on the screen.
+	CGRect placeOf(AccessiblePart part) {
+		return self.view?.onScreen(self.tree.placeOf(part)) || CGRect();
+	}
+
+	/// The text of `part` with what is selected in it, if it's the field with the keys. Another one has its caret at the end.
+	FieldText fieldTextOf(AccessiblePart part) {
+		FieldText? typed = self.isFocused(part) ? self.view.typedField : null;
+		string text = self.tree.valueOf(part);
+		return typed != null && typed.text.length == text.length ? typed : FieldText(text, TextSpan(text.length, text.length), TextSpan(0, 0));
+	}
+
+	/// Where `range` of the text of `part` is on the screen: only the field with the keys knows it, and else it's the whole part.
+	CGRect placeOfText(AccessiblePart part, NSRange range) {
+		return self.isFocused(part) ? self.view?.placeOfRange(range) || CGRect() : self.placeOf(part);
+	}
+
+	void select(AccessiblePart part, NSRange range) {
+		if (self.isFocused(part) || self.tree.focus(part)) {
+			self.view?.select(range);
+		}
+	}
+
+	bool isFocused(AccessiblePart part) {
+		return self.tree.focused == part;
+	}
+
+	/// Tells VoiceOver what is new since the last frame: that something has moved, that another part has the keys, or that it's set to something else.
+	@noThrow void tell(bool hasOtherFocus) {
+		try {
+			i64 arranged = self.session.host.batchArrangeTransactions;
+			NSView? view = self.view.handle;
+			if (arranged != self.arranged && view != null) {
+				self.arranged = arranged;
+				NSAccessibilityPostNotification(view, NSAccessibilityLayoutChangedNotification());
+			}
+			AccessiblePart? part = self.tree.focused;
+			if (part == null) {
+				return;
+			}
+			string value = self.tree.valueOf(part);
+			bool? isOn = self.tree.isOn(part);
+			TextSpan? selected = self.view.typedField.selected;
+			NSView? element = value != self.value || isOn != self.isOn || selected != self.selected || hasOtherFocus ? self.elementOf(part) : null;
+			if (element == null) {
+				return;
+			}
+			if (hasOtherFocus) {
+				NSAccessibilityPostNotification(element, NSAccessibilityFocusedUIElementChangedNotification());
+			} else if (value != self.value || isOn != self.isOn) {
+				NSAccessibilityPostNotification(element, NSAccessibilityValueChangedNotification());
+			}
+			if (selected != self.selected && selected != null) {
+				NSAccessibilityPostNotification(element, NSAccessibilitySelectedTextChangedNotification());
+			}
+			self.value = value;
+			self.isOn = isOn;
+			self.selected = selected;
+		} catch (IError ignored) {}
+	}
+
+	@noThrow void end() {
+		for each in self.known {
+			each.end();
+		}
+		self.known.clear();
+	}
+}
+
+/// One part of the window as AppKit has it.
+class AppKitElement {
+	const AccessiblePart part;
+	@weak private AppKitElements? all;
+	private UIDrawnElement? element = null;
+
+	AppKitElement(AppKitElements all, AccessiblePart part) {
+		self.all = all;
+		self.part = part;
+		self.element = UIDrawnElement(
+			() => {
+				AppKitElement? own = @weak(self);
+				return own != null ? own.all?.around(own.part) : null;
+			},
+			() => {
+				AppKitElement? own = @weak(self);
+				return own != null ? own.all?.partsIn(own.part) : null;
+			},
+			() => @weak(self)?.place() || CGRect(),
+			(method) => {
+				AppKitElement? own = @weak(self);
+				return own != null && own.allows(method);
+			},
+			() => @weak(self)?.words((all, part) => appKitRole(all.tree.roleOf(part))),
+			() => @weak(self)?.words((all, part) => appKitSubrole(all.tree.roleOf(part))),
+			() => @weak(self)?.words((all, part) => all.tree.roleOf(part) == AccessibleRole.Text ? "" : all.tree.nameOf(part)),
+			() => @weak(self)?.value(),
+			() => @weak(self)?.words((all, part) => all.tree.rangeOf(part) != null || all.tree.isOn(part) != null ? all.tree.valueOf(part) : ""),
+			() => @weak(self)?.words((all, part) => all.tree.placeholderOf(part)),
+			() => @weak(self)?.number((range) => range.least),
+			() => @weak(self)?.number((range) => range.greatest),
+			() => @weak(self)?.is((all, part) => all.tree.isEnabled(part)) == true,
+			() => @weak(self)?.is((all, part) => all.tree.isOn(part) == true) == true,
+			() => @weak(self)?.is((all, part) => all.isFocused(part)) == true,
+			() => @weak(self)?.is((all, part) => all.tree.isOpen(part) == true) == true,
+			() => @weak(self)?.count((all, part) => all.tree.itemOf(part).index || 0) || 0,
+			() => @weak(self)?.count((all, part) => all.tree.itemOf(part).level || 0) || 0,
+			() => @weak(self)?.count((all, part) => all.tree.itemCountOf(part)) || 0,
+			(isFocused) => {
+				@weak(self)?.is((all, part) => isFocused && all.tree.focus(part));
+			},
+			(isOpen) => {
+				@weak(self)?.is((all, part) => all.tree.setOpen(part, isOpen));
+			},
+			(value) => {
+				@weak(self)?.is((all, part) => all.tree.setText(part, typedText(value)));
+			},
+			() => @weak(self)?.is((all, part) => all.tree.press(part)) == true,
+			() => @weak(self)?.is((all, part) => all.tree.step(part, 1)) == true,
+			() => @weak(self)?.is((all, part) => all.tree.step(part, -1)) == true,
+			() => @weak(self)?.is((all, part) => all.tree.openMenu(part)) == true,
+			() => @weak(self)?.count((all, part) => unitsBefore(all.tree.valueOf(part), I64_MAX)) || 0,
+			() => @weak(self)?.words((all, part) => {
+				FieldText field = all.fieldTextOf(part);
+				return field.text.slice(field.selected.start, field.selected.end);
+			}),
+			() => @weak(self)?.selected() || NSRange(NOT_FOUND, 0),
+			(range) => {
+				@weak(self)?.is((all, part) => {
+					all.select(part, range);
+					return true;
+				});
+			},
+			(range) => @weak(self)?.words((all, part) => {
+				string text = all.tree.valueOf(part);
+				TextSpan? span = spanOf(text, range);
+				return span == null ? "" : text.slice(span.start, span.end);
+			}),
+			(range) => @weak(self)?.placeOfText(range) || CGRect(),
+		);
+	}
+
+	NSView? handle { get => self.element; }
+
+	/// What `read` says of the part, or null if that's empty.
+	@noThrow private NSString? words(@ui Function<string(AppKitElements, AccessiblePart)> read) {
+		try {
+			AppKitElements? all = self.all;
+			return all == null ? null : shownText(read(all, self.part));
+		} catch (IError ignored) {
+			return null;
+		}
+	}
+
+	@noThrow private bool is(@ui Function<bool(AppKitElements, AccessiblePart)> read) {
+		try {
+			AppKitElements? all = self.all;
+			return all != null && read(all, self.part);
+		} catch (IError ignored) {
+			return false;
+		}
+	}
+
+	@noThrow private i64 count(@ui Function<i64(AppKitElements, AccessiblePart)> read) {
+		try {
+			AppKitElements? all = self.all;
+			return all == null ? 0 : read(all, self.part);
+		} catch (IError ignored) {
+			return 0;
+		}
+	}
+
+	@noThrow private NSNumber? number(@ui Function<f64(AccessibleRange)> read) {
+		try {
+			AccessibleRange? range = self.all.tree?.rangeOf(self.part);
+			return range == null ? null : NSNumber_numberWithDouble(read(range));
+		} catch (IError ignored) {
+			return null;
+		}
+	}
+
+	/// What the part is set to: a number for a slider and for what is on or off, and a text for the others. A text that is only shown is its own value.
+	@noThrow private NSString? value() {
+		try {
+			AppKitElements? all = self.all;
+			if (all == null) {
+				return null;
+			}
+			AccessibleRange? range = all.tree.rangeOf(self.part);
+			AccessibleRole role = all.tree.roleOf(self.part);
+			bool? isOn = role == AccessibleRole.Item ? null : all.tree.isOn(self.part);
+			if (range != null || isOn != null) {
+				return NSNumber_copy(NSNumber_numberWithDouble(range != null ? range.value : isOn == true ? 1.0 : 0.0));
+			}
+			return shownText(role == AccessibleRole.Text ? all.tree.nameOf(self.part) : all.tree.valueOf(self.part));
+		} catch (IError ignored) {
+			return null;
+		}
+	}
+
+	@noThrow private CGRect? place() {
+		try {
+			return self.all?.placeOf(self.part);
+		} catch (IError ignored) {
+			return null;
+		}
+	}
+
+	@noThrow private CGRect? placeOfText(NSRange range) {
+		try {
+			return self.all?.placeOfText(self.part, range);
+		} catch (IError ignored) {
+			return null;
+		}
+	}
+
+	@noThrow private NSRange? selected() {
+		try {
+			AppKitElements? all = self.all;
+			if (all == null) {
+				return null;
+			}
+			FieldText field = all.fieldTextOf(self.part);
+			return rangeOf(field.text, field.selected);
+		} catch (IError ignored) {
+			return null;
+		}
+	}
+
+	/// Whether the part has what AppKit asks with `method`. The class has all methods, and without this VoiceOver would offer to press a text.
+	@noThrow private bool allows(ObjcSel? method) {
+		return self.is((all, part) => {
+			AccessibilityTree tree = all.tree;
+			AccessibleRole role = tree.roleOf(part);
+			bool isField = role == AccessibleRole.TextField || role == AccessibleRole.SearchField || role == AccessibleRole.PasswordField;
+			switch (method == null ? "" : appKitText(NSStringFromSelector(method))) {
+				case "accessibilityPerformPress":
+					return tree.canPress(part);
+				case "accessibilityPerformIncrement", "accessibilityPerformDecrement":
+					return role == AccessibleRole.Slider || role == AccessibleRole.ScrollArea || role == AccessibleRole.List || role == AccessibleRole.Tree;
+				case "accessibilityPerformShowMenu":
+					return tree.hasMenu(part);
+				case "accessibilityMinValue", "accessibilityMaxValue":
+					return tree.rangeOf(part) != null;
+				case "isAccessibilitySelected":
+					return role == AccessibleRole.Item && tree.isOn(part) != null;
+				case "isAccessibilityDisclosed", "setAccessibilityDisclosed:":
+					return tree.isOpen(part) != null;
+				case "accessibilityDisclosureLevel":
+					return tree.itemOf(part).level != null;
+				case "accessibilityIndex":
+					return role == AccessibleRole.Item;
+				case "accessibilityRowCount":
+					return role == AccessibleRole.List || role == AccessibleRole.Tree;
+				case "setAccessibilityFocused:":
+					return tree.canFocus(part);
+				case "setAccessibilityValue:", "setAccessibilitySelectedTextRange:":
+					return isField && tree.isEnabled(part);
+				case "accessibilityPlaceholderValue", "accessibilityNumberOfCharacters", "accessibilitySelectedText", "accessibilitySelectedTextRange", "accessibilityStringForRange:", "accessibilityFrameForRange:":
+					return isField;
+				default:
+					return true;
+			}
+		});
+	}
+
+	/// Lets go of the object. VoiceOver may still have it, and gets no answer from it any more.
+	@noThrow void end() {
+		UIDrawnElement? element = self.element;
+		self.element = null;
+		element?.close();
+	}
+
+	~AppKitElement() {
+		self.end();
+	}
+}
