@@ -406,6 +406,8 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 		return true;
 	}
 
+	public bool isInText { get => isOnlyRead(self.hostWindow.editor); }
+
 	public bool hasTypedStep(bool isRedo) {
 		return typedStepsOf(self.hostWindow.editor, isRedo) != null;
 	}

@@ -10,7 +10,7 @@ import Library.UI.Input.{Drag, GestureRecognizer, HeldKeys, Keymap, Pointer};
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
 import Library.UI.RawAppKit;
-import Library.UI.Tree.{ControlHost, Session};
+import Library.UI.Tree.{ControlHost, Session, TextParts};
 import Library.UI.View.View;
 
 const u64 APPKIT_MOUSE_DOWN = 1;
@@ -166,7 +166,8 @@ class AppKitInput {
 		Point at = pointer.at;
 		session.host.held = pointer.held;
 		if (kind == APPKIT_MOUSE_DOWN) {
-			bool isTheirs = !window.takesClicks || backend.isControl(session.host.hitTest(at.x, at.y));
+			Handle<View> hit = session.host.hitTest(at.x, at.y);
+			bool isTheirs = !window.takesClicks || backend.isControl(hit) || !hit.isNone && isSelectable(session.tree, hit);
 			self.hasPress = !isTheirs && session.dispatchEvent(UISyntheticEvent.PointerDown(pointer));
 			self.pressed = isTheirs ? null : at;
 		} else if (kind == APPKIT_MOUSE_DRAGGED && self.dragsOut(session, window, event, at)) {
@@ -194,8 +195,11 @@ class AppKitInput {
 	}
 
 	/// Cuts, copies, pastes or selects in the field that `editor` edits, for a shortcut that every Mac app has. An app needs no
-	/// menu for them.
+	/// menu for them. The text of a label can only be copied.
 	static bool edit(NSView editor, string key) {
+		if ((key == "x" || key == "v") && !NSText_isEditable(editor)) {
+			return false;
+		}
 		switch (key) {
 			case "x":
 				NSText_cut(editor, null);
@@ -258,9 +262,10 @@ class AppKitInput {
 		NSView? editor = window.editor;
 		HeldKeys held = heldIn(event);
 		bool isPlain = !held.meta && !held.ctrl;
+		bool isEditable = editor != null && NSText_isEditable(editor);
 		string name = pressed != null ? pressed.key : "";
 		bool isReturn = name == "return" || name == "enter";
-		bool isTyped = editor != null && (NSTextInputClient_hasMarkedText(editor) || isPlain && name != "escape" && name != "tab" && (!isReturn || !NSText_isFieldEditor(editor)));
+		bool isTyped = editor != null && isEditable && (NSTextInputClient_hasMarkedText(editor) || isPlain && name != "escape" && name != "tab" && (!isReturn || !NSText_isFieldEditor(editor)));
 		if (pressed != null && !isTyped) {
 			if (editor != null && held == HeldKeys(meta = true) && AppKitInput.edit(editor, name)) {
 				return;
@@ -295,7 +300,11 @@ class AppKitInput {
 		NSView? editor = window.editor;
 		Handle<View> node = editor != null ? backend.nodeOfEditor(editor) : Handle();
 		if (!node.isNone && node != host.focusedHandle && host.tree.isValid(node)) {
-			if (host.setFocus(node)) {
+			if (isSelectable(host.tree, node)) {
+				// The keys are in the text that a person copies now, and AppKit has ended the field from before.
+				backend.focusShown = Handle();
+				host.setFocus(Handle());
+			} else if (host.setFocus(node)) {
 				backend.focusShown = node;
 			}
 		}

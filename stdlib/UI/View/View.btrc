@@ -558,6 +558,14 @@ public class View {
 		});
 	}
 
+	/// Lets a person select the text of a label and copy it, as for an error, an address or a number: `UI.label(error.value).selectable()`. A press
+	/// on the text is for that then, so a row that a person chooses with a click shouldn't have such a text.
+	public View selectable() {
+		return self.with((host, node) => {
+			setSelectable(host.tree, node);
+		});
+	}
+
 	/// Shows at most `most` lines of a label's text, and three dots where there is more of it. Without this a label breaks at
 	/// words into as many lines as its width needs. With less height than that, it shows the lines that fit.
 	public View lines(@range(min = 1) i64 most) {

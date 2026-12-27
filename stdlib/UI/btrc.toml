@@ -238,7 +238,7 @@ symbols = [
 	"NSTextField.labelWithString:", "NSTextField.textFieldWithString:", "NSTextField.setPlaceholderString:", "NSTextField.setTextColor:",
 	"NSSearchField.new", "NSSearchField.setSendsSearchStringImmediately:", "NSSecureTextField.new", "NSTextContent.setContentType:",
 	"NSTextContentTypeUsername", "NSTextContentTypePassword", "NSTextContentTypeOneTimeCode", "NSText.isFieldEditor", "NSText.string", "NSText.setString:", "NSText.setFont:", "NSText.setTextColor:", "NSText.setAlignment:",
-	"NSText.setEditable:", "NSText.setRichText:", "NSText.setDelegate:", "NSTextView.scrollableTextView", "NSTextView.setAllowsUndo:", "NSTextView.setUsesFindBar:",
+	"NSText.setEditable:", "NSText.isEditable", "NSTextField.setSelectable:", "NSText.setRichText:", "NSText.setDelegate:", "NSTextView.scrollableTextView", "NSTextView.setAllowsUndo:", "NSTextView.setUsesFindBar:",
 	"NSTextView.setTextContainerInset:", "NSView.isDescendantOf:", "NSScrollView.documentView", "NSScrollView.setBorderType:", "NSBezelBorder", "NSResponder.undoManager",
 	"NSUndoManager.removeAllActions", "NSUndoManager.canUndo", "NSUndoManager.canRedo", "NSUndoManager.undo", "NSUndoManager.redo", "NSColor.placeholderTextColor", "NSColor.disabledControlTextColor", "NSFont.ascender", "NSView.isKindOfClass:", "NSWindow.firstResponder",
 	"NSSlider.sliderWithValue:minValue:maxValue:target:action:", "NSSlider.setMinValue:", "NSSlider.setMaxValue:", "NSSlider.setTrackFillColor:",

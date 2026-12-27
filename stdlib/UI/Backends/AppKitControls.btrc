@@ -471,6 +471,9 @@ void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind
 	if ((dirtyMask & PROP_BIT_HEADING) != 0 && kind == ControlKind.Label) {
 		NSAccessibility_setAccessibilityRole(v, isHeading(tree, handle) ? makeAppKitString("AXHeading") : NSAccessibilityStaticTextRole());
 	}
+	if ((dirtyMask & PROP_BIT_SELECTABLE) != 0 && kind == ControlKind.Label) {
+		NSTextField_setSelectable(v, isSelectable(tree, handle));
+	}
 	if ((dirtyMask & PROP_BIT_DESTRUCTIVE) != 0 && kind == ControlKind.Button) {
 		NSButton_setHasDestructiveAction(v, tree.isDestructive(handle));
 	}

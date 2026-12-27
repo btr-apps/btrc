@@ -72,6 +72,11 @@ void forgetTyped(NSView field) {
 	}
 }
 
+/// Whether `editor` is in the text of a label, which a person can select and copy.
+bool isOnlyRead(NSView? editor) {
+	return editor != null && !NSText_isEditable(editor);
+}
+
 /// What AppKit keeps of the typing in `editor`, if there is something to take back, or for `isRedo` to write again.
 NSUndoManager? typedStepsOf(NSView? editor, bool isRedo) {
 	NSUndoManager? steps = editor != null ? NSResponder_undoManager(editor) : null;

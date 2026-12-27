@@ -14,7 +14,7 @@ import Library.UI.Inspection;
 import Library.UI.Layout.{LayoutEngine, LayoutFrame};
 import Library.UI.Motion.Motions;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{FocusScopes, HitTest, InspectedNode, LookParts, NodeHandlers, NodeMenu, NodeStorage, SizeHandlers, SliderDrags, SystemLook, ViewRebuilds, ViewRenewal, ViewTree};
+import Library.UI.Tree.{FocusScopes, HitTest, InspectedNode, LookParts, NodeHandlers, NodeMenu, NodeStorage, PointerTakers, SizeHandlers, SliderDrags, SystemLook, ViewRebuilds, ViewRenewal, ViewTree};
 import Library.UI.View.View;
 
 /// Shared host coordinating `ViewTree`, `LayoutEngine`, and any `IUIBackend` without view rebuilds.
@@ -694,12 +694,10 @@ public class ControlHost {
 		i64 slot = self.tree.slotOf(target) || -1;
 		while (slot >= 0) {
 			Handle<View> node = self.tree.handleAtSlot(slot);
-			ControlKind kind = self.tree.kindOf(node);
 			if (self.handlers[node]?.forClick(isDouble) != null) {
 				return node;
 			}
-			bool isWindow = kind == ControlKind.Window || kind == ControlKind.Popover || kind == ControlKind.Dialog;
-			slot = isWindow || controlIsInteractive(kind) && !controlIsContainer(kind) ? -1 : self.tree.storage.parentSlots[slot];
+			slot = keepsPresses(self.tree, node) ? -1 : self.tree.storage.parentSlots[slot];
 		}
 		return Handle();
 	}
