@@ -153,7 +153,7 @@ sdk-header = [
 	"CoreGraphics/CGGeometry.h", "CoreGraphics/CGColorSpace.h", "CoreGraphics/CGColor.h",
 	"CoreGraphics/CGDataProvider.h", "CoreGraphics/CGImage.h", "CoreGraphics/CGContext.h", "CoreGraphics/CGBitmapContext.h",
 	"Foundation/NSObjCRuntime.h", "Foundation/NSScriptClassDescription.h", "Foundation/NSString.h", "Foundation/NSURL.h",
-	"Foundation/NSArray.h", "Foundation/NSData.h", "Foundation/NSDate.h", "Foundation/NSDictionary.h", "Foundation/NSValue.h",
+	"Foundation/NSArray.h", "Foundation/NSData.h", "Foundation/NSDate.h", "Foundation/NSDictionary.h", "Foundation/NSValue.h", "Foundation/NSKeyValueCoding.h",
 	"Foundation/NSNull.h", "Foundation/NSNotification.h", "Foundation/NSAttributedString.h", "CoreText/CTLine.h", "CoreText/CTFontDescriptor.h", "CoreText/CTFontManager.h", "CoreText/SFNTLayoutTypes.h", "CoreText/CTStringAttributes.h", "CoreText/CTTypesetter.h",
 	"Foundation/NSGeometry.h",
 	"AppKit/NSGraphics.h", "AppKit/NSAppearance.h", "AppKit/NSApplication.h",
@@ -164,7 +164,7 @@ sdk-header = [
 	"AppKit/NSProgressIndicator.h", "AppKit/NSLevelIndicator.h",
 	"AppKit/NSImageRep.h", "AppKit/NSImage.h",
 	"AppKit/NSImageView.h", "AppKit/NSFont.h", "AppKit/NSFontManager.h", "AppKit/NSFontDescriptor.h", "AppKit/NSColorSpace.h",
-	"AppKit/NSColor.h", "AppKit/NSVisualEffectView.h", "AppKit/NSClipView.h",
+	"AppKit/NSColor.h", "AppKit/NSVisualEffectView.h", "AppKit/NSGlassEffectView.h", "AppKit/NSClipView.h",
 	"AppKit/NSScrollView.h", "AppKit/NSScroller.h", "AppKit/NSScreen.h", "QuartzCore/CALayer.h", "QuartzCore/CATransaction.h",
 	"AppKit/NSPasteboard.h", "AppKit/NSMenu.h", "AppKit/NSMenuItem.h", "AppKit/NSSavePanel.h", "AppKit/NSOpenPanel.h", "AppKit/NSAlert.h",
 	"AppKit/NSStatusBar.h", "AppKit/NSStatusBarButton.h", "AppKit/NSStatusItem.h",
@@ -227,7 +227,9 @@ symbols = [
 	"NSControl.setDoubleValue:", "NSControl.doubleValue", "NSControl.setFont:",
 	"NSControl.setTarget:", "NSControl.setAction:", "NSControl.performClick:", "NSControl.sendAction:to:",
 	"NSButton.buttonWithTitle:target:action:", "NSButton.setTitle:", "NSButton.setHasDestructiveAction:", "NSButton.title",
-	"NSButton.setButtonType:", "NSButtonTypeOnOff", "NSButton.setBezelStyle:", "NSBezelStyleDisclosure", "NSButton.state", "NSButton.setState:",
+	"NSButton.setButtonType:", "NSButtonTypeOnOff", "NSButton.setBezelStyle:",
+	"NSBezelStyleDisclosure", "NSBezelStyleCircular", "NSControlBorderShapeCapsule",
+	"NSButton.state", "NSButton.setState:",
 	"NSButton.setImage:", "NSButton.image", "NSButton.setImagePosition:",
 	"NSTextField.labelWithString:", "NSTextField.textFieldWithString:", "NSTextField.setPlaceholderString:", "NSTextField.setTextColor:",
 	"NSSearchField.new", "NSSearchField.setSendsSearchStringImmediately:", "NSSecureTextField.new", "NSTextContent.setContentType:",
@@ -241,6 +243,7 @@ symbols = [
 	"NSPopUpButton.indexOfSelectedItem", "NSPopUpButton.numberOfItems",
 	"NSSegmentedControl.new", "NSSegmentedControl.setSegmentCount:", "NSSegmentedControl.segmentCount", "NSSegmentedControl.setLabel:forSegment:",
 	"NSSegmentedControl.setSelectedSegment:", "NSSegmentedControl.selectedSegment", "NSSegmentedControl.setSelectedSegmentBezelColor:",
+	"NSSegmentedControl.setBorderShape:", "NSSegmentedControl.setImage:forSegment:",
 	"NSProgressIndicator.new", "NSProgressIndicator.setMinValue:", "NSProgressIndicator.setMaxValue:", "NSProgressIndicator.setDoubleValue:",
 	"NSProgressIndicator.isIndeterminate", "NSProgressIndicator.startAnimation:", "NSProgressIndicator.stopAnimation:",
 	"NSSlider.setSliderType:", "NSSliderTypeCircular", "NSSliderTypeLinear",
@@ -268,10 +271,12 @@ symbols = [
 	"NSTrackingMouseEnteredAndExited", "NSTrackingActiveInKeyWindow", "NSTrackingInVisibleRect", "NSView.addTrackingArea:",
 	"NSView.removeTrackingArea:", "NSValue.valueWithNonretainedObject:",
 	"NSVisualEffectView.setMaterial:", "NSVisualEffectView.setBlendingMode:", "NSVisualEffectView.setState:",
+	"NSGlassEffectView.new", "NSGlassEffectView.setContentView:", "NSGlassEffectView.setCornerRadius:",
+	"NSGlassEffectView.setStyle:", "NSView.respondsToSelector:", "NSView.setValue:forKey:",
 	"NSClipView.scrollToPoint:", "NSScrollView.new", "NSScrollView.setDocumentView:", "NSScrollView.contentView",
 	"NSScrollView.documentVisibleRect", "NSScrollView.reflectScrolledClipView:",
 	"NSScrollView.setHasVerticalScroller:", "NSScrollView.setHasHorizontalScroller:", "NSScrollView.setAutohidesScrollers:",
-	"NSScrollView.setDrawsBackground:", "NSScroller.preferredScrollerStyle", "NSScrollerStyleLegacy", "NSControlSizeRegular",
+	"NSScrollView.setDrawsBackground:", "NSScroller.preferredScrollerStyle", "NSScrollerStyleLegacy", "NSControlSizeRegular", "NSControlSizeLarge", "NSControlSizeExtraLarge",
 	"NSScroller.scrollerWidthForControlSize:scrollerStyle:", "NSPreferredScrollerStyleDidChangeNotification",
 	"NSScreen.mainScreen", "NSScreen.backingScaleFactor", "NSScreen.minimumRefreshInterval", "NSWindow.screen", "NSWindow.setDelegate:",
 	"NSNotificationCenter.defaultCenter", "NSNotificationCenter.addObserver:selector:name:object:",
@@ -336,7 +341,7 @@ CFRunLoopObserver = { types = ["CFRunLoopObserverRef"], retain = "CFRetain", rel
 NSView = { types = [
 	"NSResponder", "NSWindow", "NSView", "NSClipView", "NSButton", "NSStatusBarButton", "NSTextField", "NSSearchField", "NSSecureTextField",
 	"NSSlider", "NSSwitch", "NSPopUpButton", "NSSegmentedControl", "NSProgressIndicator", "NSLevelIndicator", "NSImageView",
-	"NSVisualEffectView", "NSControl", "NSScrollView", "NSAppearanceCustomization", "NSAccessibility",
+	"NSVisualEffectView", "NSGlassEffectView", "NSControl", "NSScrollView", "NSAppearanceCustomization", "NSAccessibility",
 	"NSText", "NSTextView", "NSTextInputClient", "NSStandardKeyBindingResponding", "NSTextContent", "NSAccessibilityElement",
 ] }
 NSTextInputContext = { types = ["NSTextInputContext"] }
@@ -417,6 +422,13 @@ CTLineGetTypographicBounds = { parameters = { ascent = "out", descent = "out", l
 "NSText.delegate" = { result = "nullable_handle:NSView" }
 "NSWindow.fieldEditor:forObject:" = { parameters = { object = "nullable_handle:NSView" } }
 "NSStandardKeyBindingResponding.insertText:" = { parameters = { insertString = "handle:NSString" } }
+# `newer` functions came in macOS 26 Liquid Glass and are checked at runtime first.
+"NSView.setValue:forKey:" = { parameters = { value = "nullable_handle:NSNumber" } }
+"NSGlassEffectView.new" = { newer = true }
+"NSGlassEffectView.setContentView:" = { newer = true }
+"NSGlassEffectView.setCornerRadius:" = { newer = true }
+"NSGlassEffectView.setStyle:" = { newer = true }
+"NSSegmentedControl.setBorderShape:" = { newer = true }
 
 [[native.bindings.delegates]]
 name = "HostViewController"

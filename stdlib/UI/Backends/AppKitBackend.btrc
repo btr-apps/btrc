@@ -627,10 +627,17 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 		if (!isInteractiveAppKitControl(kind)) {
 			CanvasPeer? canvas = kind == ControlKind.Canvas ? CanvasPeer.of(made, self.colors) : null;
 			PictureLayer? picture = kind == ControlKind.Canvas || kind == ControlKind.Image ? PictureLayer(made) : null;
+			NSView? glassContent = null;
+			if (isGlassView(kind)) {
+				glassContent = makeFlippedView("BtrcUiFlippedView");
+				if (glassContent != null) {
+					NSGlassEffectView_setContentView(made, glassContent);
+				}
+			}
 			try {
 				FormPart? part = FormPart.of(made, kind);
 				part?.show(self.colors);
-				self.peers[handle] = NodePeer(kind, made, null, scroll, canvas, picture, null, part);
+				self.peers[handle] = NodePeer(kind, made, null, scroll, canvas, picture, null, part, glassContent);
 				if (kind == ControlKind.TextArea) {
 					self.areas.add(AppKitArea(handle, made, (isEnd) => @weak(self)?.tellTyping(handle, isEnd)));
 				}
@@ -770,7 +777,7 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 				self.peers[child] = below.withPart(part);
 			}
 		}
-		NSView_addSubview(scroll != null ? scroll.document : above.view, below.view);
+		NSView_addSubview(scroll != null ? scroll.document : above.content != null ? above.content : above.view, below.view);
 	}
 
 	public void detachChild(Handle<View> parent, Handle<View> child) {
@@ -889,6 +896,18 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 			return;
 		}
 		self.placeView(handle, peer.view, known.parent, Rect(x, y, width, height));
+		ControlHost? host = self.eventHost;
+		if (host != null && host.tree.isValid(handle)) {
+			f64 rawRadius = host.tree.cornerRadiusOf(handle);
+			if (isGlassView(peer.kind)) {
+				NSGlassEffectView_setCornerRadius(peer.view, clampedCorner(rawRadius, width, height));
+			} else if (rawRadius >= FULL_CORNER_SENTINEL) {
+				CALayer? layer = NSView_layer(peer.view);
+				if (layer != null) {
+					CALayer_setCornerRadius(layer, clampedCorner(rawRadius, width, height));
+				}
+			}
+		}
 		peer.part?.place(Size(width, height), self.rows.rowInsets.left);
 		PictureLayer? picture = peer.picture;
 		if (picture != null) {
@@ -897,7 +916,6 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 		}
 		ScrollPeer? scroll = peer.scroll;
 		if (scroll != null) {
-			ControlHost? host = self.eventHost;
 			if (host != null && host.tree.isValid(handle)) {
 				// The layout can have given the view another bar.
 				scroll.showBars(peer.view, host.tree, handle);

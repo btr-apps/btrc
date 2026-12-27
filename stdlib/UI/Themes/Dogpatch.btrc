@@ -512,7 +512,7 @@ public class Dogpatch extends DrawnTheme {
 		if (piece == Piece.Picker) {
 			return Glyph(IconKind.ChevronUpDown, 16.0, GlyphForm.Outline, 1.2);
 		}
-		bool isSmall = part.scale == Scale.Small || piece == Piece.SearchField || icon == IconKind.ChevronRight || icon == IconKind.ChevronDown;
+		bool isSmall = part.scale == Scale.Small || piece == Piece.SearchField || icon == IconKind.ChevronLeft || icon == IconKind.ChevronRight || icon == IconKind.ChevronDown;
 		return isSmall ? Glyph(icon, 16.0, GlyphForm.Outline, 1.2) : Glyph(icon, 20.0, GlyphForm.Outline, 1.33);
 	}
 

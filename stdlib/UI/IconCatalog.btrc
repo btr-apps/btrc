@@ -2,10 +2,10 @@
 
 /// Canonical cross-platform studio and system icons. `Library` is all the music that a person has, and `Playlist` a list of songs. `ChevronUpDown` says that one of
 /// several things is chosen here, on the control of a picker.
-public enum IconKind : u8 { None = 0, Play = 1, Pause = 2, Stop = 3, Record = 4, Undo = 5, Redo = 6, Search = 7, Settings = 8, Folder = 9, File = 10, Save = 11, Export = 12, Add = 13, Remove = 14, Trash = 15, Close = 16, Check = 17, Warning = 18, Error = 19, Info = 20, ChevronRight = 21, ChevronDown = 22, Sidebar = 23, Inspector = 24, Library = 25, Album = 26, Playlist = 27, ChevronUpDown = 28 }
+public enum IconKind : u8 { None = 0, Play = 1, Pause = 2, Stop = 3, Record = 4, Undo = 5, Redo = 6, Search = 7, Settings = 8, Folder = 9, File = 10, Save = 11, Export = 12, Add = 13, Remove = 14, Trash = 15, Close = 16, Check = 17, Warning = 18, Error = 19, Info = 20, ChevronRight = 21, ChevronDown = 22, Sidebar = 23, Inspector = 24, Library = 25, Album = 26, Playlist = 27, ChevronUpDown = 28, ChevronLeft = 29 }
 
 /// The last of them, for a loop over all.
-public const IconKind LAST_ICON = IconKind.ChevronUpDown;
+public const IconKind LAST_ICON = IconKind.ChevronLeft;
 
 struct IconNames {
 	string sfSymbol;
@@ -77,6 +77,8 @@ struct IconNames {
 		case IconKind.ChevronUpDown:
 			// Windows and Linux have no name for both arrows, so there it's the one that points down.
 			return IconNames("chevron.up.chevron.down", "E70D", "go-down", "unfold_more", "M5 6L8 3L11 6M5 10L8 13L11 10");
+		case IconKind.ChevronLeft:
+			return IconNames("chevron.left", "E76B", "go-previous", "chevron_left", "M10 3L5 8L10 13");
 	}
 }
 
