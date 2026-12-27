@@ -5,6 +5,7 @@ import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
 import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
+import Library.System.PickedFile;
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.Input.{HeldKeys, Pointer};
@@ -171,8 +172,8 @@ public enum UISyntheticEvent {
 	PointerUp(Pointer pointer),
 	/// The system takes the press away before it has ended, such as for a scroll or a call. Nothing is clicked, and a drag goes back.
 	PointerCancel(Pointer pointer = Pointer()),
-	/// Drops something on `target`, `at` from its top left: the files at `paths`, `text`, or what `source` gives.
-	DropOn(Handle<View> target, Point at, Vector<string> paths, string text = "", Handle<View> source = Handle(), HeldKeys held = HeldKeys()),
+	/// Drops something on `target`, `at` from its top left: `files`, `text`, or what `source` gives.
+	DropOn(Handle<View> target, Point at, Vector<PickedFile> files, string text = "", Handle<View> source = Handle(), HeldKeys held = HeldKeys()),
 	/// A mouse or a pen moves over the window and isn't pressed, or it has left the window, for null.
 	Hover(Pointer? pointer),
 	/// A wheel turns, or two fingers move on a touchpad, for a scroll by `(x, y)` as in `Scroll`. A backend sends it before it scrolls, and for

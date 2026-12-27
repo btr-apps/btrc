@@ -12,6 +12,7 @@ import Library.Geometry.Point;
 import Library.Image.{Image, PixelFormat, PNGCodec};
 import Library.System.File;
 import Library.System.Path;
+import Library.System.PickedFile;
 import Library.System.ProcessMetrics;
 import Library.Testing.Goals;
 import Library.Testing.Measure;
@@ -336,7 +337,7 @@ class DriverTools {
 		for each in self.target.inspectTree() {
 			if (each.handle == node) {
 				Point at = Point(args.has("x") ? args.number("x") : 0.5 * each.frame.width, args.has("y") ? args.number("y") : 0.5 * each.frame.height);
-				return self.sendTo(node, UISyntheticEvent.DropOn(node, at, paths, text, source, DriverTools.keysIn(args)));
+				return self.sendTo(node, UISyntheticEvent.DropOn(node, at, paths.map<PickedFile>((path) => factsOf(path).file()), text, source, DriverTools.keysIn(args)));
 			}
 		}
 		throw InvalidArgumentError("the app doesn't show that node");
