@@ -1,4 +1,4 @@
-//! Moved from test_struct_equality.StructEquality.
+//! `==` of structs that don't define one, and of optionals: every field takes part, and a key of a map is found by the same fields.
 
 import Library.Core.MemoryRange;
 

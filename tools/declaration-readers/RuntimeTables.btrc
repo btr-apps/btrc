@@ -10,7 +10,14 @@ import Library.Core.Bytes.{Bytes, Hex};
 const string HOLDER = "IInspectable";
 /// What the C type of every interface begins with, by which Library.Interop.WindowsRuntime knows its objects.
 const string PREFIX = "IWinRT_";
+/// What comes after that for the interfaces of an object with one of the program around it.
+const string INSIDE = "Inside_";
 
+/// How a function that C calls takes an address where C has a text, or wants a result, and the view of one where it wants a number.
+const string PLACE = "uintptr_t u64";
+const string VIEW = "ForeignWriteView";
+/// E_NOINTERFACE, the status of a function without an answer.
+const string NO_INTERFACE = "-2147467262";
 const string ADDRESS = "\{ name = \"count\", c-type = \"uintptr_t\", type = \"u64\" \}, ";
 
 /// One interface, with the functions that something uses.
@@ -18,6 +25,8 @@ class InterfaceTable {
 	const RuntimeType type;
 	const Vector<RuntimeMethod> methods;
 	Set<string> used = Set<string>();
+	/// The ones that an object of the program calls for the object inside it, with the addresses that it got itself.
+	Set<string> passed = Set<string>();
 
 	InterfaceTable(RuntimeType type, Vector<RuntimeMethod> methods) {
 		self.type = type;
@@ -38,13 +47,28 @@ public class HandlerShape {
 	}
 }
 
-/// The object of a program around one of a class, with one interface whose functions are the program's.
+/// A function of an object of the program, which C calls.
+class OuterFunction {
+	const RuntimeMethod method;
+	/// What it takes, as `HandlerShape` has it, and after that where each result goes: its address, or a view for a number.
+	const Vector<string> takes;
+	/// The function that has the object inside do the same, or "" if there is none.
+	const string inside;
+
+	OuterFunction(RuntimeMethod method, Vector<string> takes, string inside) {
+		self.method = method;
+		self.takes = takes;
+		self.inside = inside;
+	}
+}
+
+/// An object of the program with one interface, whose functions are the program's. It can be around an object of a class.
 class OuterShape {
 	const string name;
 	const string id;
-	const Vector<HandlerShape> functions;
+	const Vector<OuterFunction> functions;
 
-	OuterShape(string name, string id, Vector<HandlerShape> functions) {
+	OuterShape(string name, string id, Vector<OuterFunction> functions) {
 		self.name = name;
 		self.id = id;
 		self.functions = functions;
@@ -184,41 +208,67 @@ public class RuntimeTables {
 		return shape;
 	}
 
-	/// Adds the class for the objects of a program around one of a class, and gives what each of its functions takes. All functions
-	/// of the interface are the program's.
-	public Vector<HandlerShape> outer(string name, RuntimeType type) {
-		Vector<HandlerShape> functions = [];
-		for each in self.methods(type) {
-			if (each.result.kind != TypeKind.Nothing || each.hasArray) {
-				throw FormatError(f"{type.name}.{each.name} gives something back or takes an array, which no function of a program can do here");
+	/// Adds the class for objects of the program with an interface, and gives its functions. The ones that aren't among `own` are those of
+	/// the object inside, if `hasInside`.
+	Vector<OuterFunction> outer(string name, RuntimeType type, Set<string> own, bool hasInside) {
+		InterfaceTable table = self.tableOf(type);
+		Vector<OuterFunction> functions = [];
+		for each in table.methods {
+			if (each.hasArray) {
+				throw FormatError(f"{type.name}.{each.name} takes or gives an array, which no function of a program can do here");
 			}
-			functions.push(self.shapeOf(each));
+			self.note(each);
+			Vector<string> takes = each.parameters.map((RuntimeParameter one) => one.isOut ? PLACE : self.takenAs(one.type));
+			if (each.result.kind != TypeKind.Nothing) {
+				bool isNumber = !each.result.isObject && each.result.kind != TypeKind.Text;
+				takes.push(own.has(each.name) && isNumber ? f"{self.inC(each.result)}* {VIEW}" : PLACE);
+			}
+			functions.push(OuterFunction(each, takes, hasInside ? self.passedOn(type, each) : ""));
 		}
 		self.outers[name] = OuterShape(name, dashed(self.types.idOf(type, self.wanted)), functions);
 		return functions;
 	}
 
+	/// The name of the function that has another object do what somebody asked of one of the program. It gives the status.
+	string passedOn(RuntimeType owner, RuntimeMethod method) {
+		self.tableOf(owner).passed.add(method.name);
+		return f"{PREFIX}{INSIDE}{owner.word}_{method.name}";
+	}
+
+	/// The same function in the table of its interface, which gets each text and the place of each result as an address.
+	string passingSlot(string word, RuntimeMethod method) {
+		Vector<string> takes = [f"{word} *self"];
+		for each in method.parameters {
+			string kind = each.isOut ? PLACE : self.takenAs(each.type);
+			takes.push(kind == HOLDER ? f"_In_opt_ {self.inC(each.type)} value{takes.length - 1}" : f"{kind.split(" ")[0]} value{takes.length - 1}");
+		}
+		if (method.result.kind != TypeKind.Nothing) {
+			takes.push(f"uintptr_t value{takes.length - 1}");
+		}
+		return f"HRESULT (*{method.name})({string.join(takes, ", ")})";
+	}
+
 	/// What a function that C calls takes.
 	HandlerShape shapeOf(RuntimeMethod method) {
-		Vector<string> takes = [];
+		Vector<string> takes = method.parameters.map((RuntimeParameter each) => self.takenAs(each.type));
 		string name = "";
-		for each in method.parameters {
-			RuntimeType given = each.type;
-			if (given.isObject) {
-				takes.push(HOLDER);
-				name += "Object";
-			} else {
-				string c = self.inC(given);
-				string kind = self.numberOf(given);
-				takes.push(f"{c} {kind}");
-				name += kind.slice(0, 1).toUpperASCII() + kind.sliceFrom(1);
-			}
+		for (i64 i = 0; i < takes.length; i += 1) {
+			string kind = takes[i] == HOLDER ? "object" : method.parameters[i].type.kind == TypeKind.Text ? "text" : takes[i].split(" ")[1];
+			name += kind.slice(0, 1).toUpperASCII() + kind.sliceFrom(1);
 		}
 		return HandlerShape((name == "" ? "Plain" : name) + "Handler", takes);
 	}
 
-	/// The type of btrc for a number, and for a choice the one of its number.
+	/// How a function that C calls takes a value: `HOLDER` for an object, the address of a text, and otherwise the C type and the type in btrc.
+	string takenAs(RuntimeType type) {
+		return type.isObject ? HOLDER : type.kind == TypeKind.Text ? PLACE : f"{self.inC(type)} {self.numberOf(type)}";
+	}
+
+	/// The type of btrc for a number, for a choice the one of its number, and for a record its name.
 	string numberOf(RuntimeType type) {
+		if (type.kind == TypeKind.Record && self.wanted.said(type.name, 3) == "") {
+			return self.inC(type);
+		}
 		return type.kind == TypeKind.Choice ? self.numberOf(self.types.find(type.name).fields()[0].type) : self.wanted.said(type.name, 3);
 	}
 
@@ -250,6 +300,10 @@ public class RuntimeTables {
 			}
 			if (table.type.kind != TypeKind.Delegate && !table.used.isEmpty) {
 				rows.push(row(word, self.tableIn(PREFIX + word, slots, 0)));
+			}
+			if (!table.passed.isEmpty) {
+				string name = f"{PREFIX}{INSIDE}{word}";
+				rows.push(row(INSIDE + word, self.tableIn(name, table.methods.map((RuntimeMethod each) => self.passingSlot(name, each)), 0)));
 			}
 		}
 		return string.join(rows, "\n") + "\n";
@@ -298,12 +352,15 @@ public class RuntimeTables {
 	public string manifest(string module, string file, string holderModule) {
 		Vector<string> names = [];
 		for word, table in self.tables {
-			if (table.type.kind == TypeKind.Delegate || table.used.isEmpty) {
+			if (table.type.kind == TypeKind.Delegate) {
 				continue;
 			}
 			for method in table.methods {
 				if (table.used.has(method.name)) {
 					names.push(f"\"{PREFIX}{word}_{method.name}\"");
+				}
+				if (table.passed.has(method.name)) {
+					names.push(f"\"{PREFIX}{INSIDE}{word}_{method.name}\"");
 				}
 			}
 		}
@@ -321,6 +378,11 @@ public class RuntimeTables {
 		for name, id in self.asked {
 			rows.push(f"{name} = \{ of = \"{PREFIX}Object_QueryInterface\", parameters = \{ id = \"constant:{id}\", result = \"out_handle:{HOLDER}\" \} \}");
 		}
+		for word, table in self.tables {
+			for name in table.passed {
+				rows.push(f"{PREFIX}{INSIDE}{word}_{name} = \{ status = \"none\" \}");
+			}
+		}
 		for name in self.outers.keys() {
 			rows.push(f"objectOf{name} = \{ of = \"WinRT_{name}_QueryInterface\", parameters = \{ id = \"constant:IID_Object\", result = \"out_handle:{HOLDER}\" \} \}");
 		}
@@ -334,7 +396,7 @@ public class RuntimeTables {
 			Vector<string> ids = self.wanted.words("runtime_handler_ids").toVector();
 			ids.extend(shape.ids.toVector());
 			rows.extend(sinkOf(shape.name, ids));
-			rows.push(f"methods = [{methodOf("invoke", shape)}]");
+			rows.push(f"methods = [{methodOf("invoke", shape.takes, "0")}]");
 		}
 		for each in self.outers.values() {
 			Vector<string> ids = self.wanted.words("runtime_outer_ids").toVector();
@@ -342,7 +404,8 @@ public class RuntimeTables {
 			rows.extend(sinkOf(each.name, ids));
 			rows.extend(["methods = [", "\t" + addressesIn("getIids", ADDRESS), "\t" + addressesIn("getName", ""), "\t" + addressesIn("getTrust", "")]);
 			for (i64 i = 0; i < each.functions.length; i += 1) {
-				rows.push(f"\t{methodOf(f"function{i}", each.functions[i])},");
+				OuterFunction function = each.functions[i];
+				rows.push(f"\t{methodOf(f"function{i}", function.takes, function.method.result.kind == TypeKind.Nothing ? "0" : NO_INTERFACE)},");
 			}
 			rows.extend(["\t" + addressesIn("ask", "\{ name = \"id\", role = \"view\", view = \"ForeignReadView\", c-type = \"const void *\" \}, "), "]"]);
 		}
@@ -355,21 +418,27 @@ Vector<string> sinkOf(string name, Vector<string> ids) {
 	return ["", "[[native.bindings.com-sinks]]", f"name = \"{name}\"", "thread = \"ui\"", f"handle-pattern = '^WinRT_{name}\\s*\\*$'", f"handle-c-type = \"WinRT_{name} *\"", f"iids = [{string.join(ids.map((string each) => f"\"{each}\""), ", ")}]"];
 }
 
-/// A method of such a class that calls a function of the program.
-string methodOf(string name, HandlerShape shape) {
-	Vector<string> takes = [];
-	for each in shape.takes {
+/// A method of such a class that calls a function of the program. `closed` is its status once the class's object is closed.
+string methodOf(string name, Vector<string> takes, string closed) {
+	Vector<string> said = [];
+	for each in takes {
 		Vector<string> words = each.split(" ");
-		i64 at = takes.length;
-		takes.push(each == HOLDER ? f"\{ name = \"value{at}\", role = \"handle\", handle = \"{HOLDER}\", c-type = \"void *\" \}" : f"\{ name = \"value{at}\", c-type = \"{words[0]}\", type = \"{words[1]}\" \}");
+		string first = f"\{ name = \"value{said.length}\"";
+		if (each == HOLDER) {
+			said.push(f"{first}, role = \"handle\", handle = \"{HOLDER}\", c-type = \"void *\" \}");
+		} else if (words[1] == VIEW) {
+			said.push(f"{first}, role = \"view\", view = \"{VIEW}\", c-type = \"{words[0].replace("*", " *")}\" \}");
+		} else {
+			said.push(f"{first}, c-type = \"{words[0]}\", type = \"{words[1]}\" \}");
+		}
 	}
-	return f"\{ name = \"{name}\", c-result = \"HRESULT\", result = \"i32\", closed-value = \"0\", params = [{string.join(takes, ", ")}] \}";
+	return f"\{ name = \"{name}\", c-result = \"HRESULT\", result = \"i32\", closed-value = \"{closed}\", params = [{string.join(said, ", ")}] \}";
 }
 
 /// A method of such a class that gets the address for its result, after what is in `first`. Once the class's object is closed it
 /// says that there is no such interface.
 string addressesIn(string name, string first) {
-	return f"\{ name = \"{name}\", c-result = \"HRESULT\", result = \"i32\", closed-value = \"-2147467262\", params = [{first}\{ name = \"result\", c-type = \"uintptr_t\", type = \"u64\" \}] \},";
+	return f"\{ name = \"{name}\", c-result = \"HRESULT\", result = \"i32\", closed-value = \"{NO_INTERFACE}\", params = [{first}\{ name = \"result\", c-type = \"uintptr_t\", type = \"u64\" \}] \},";
 }
 
 /// A line of the file with the declarations.

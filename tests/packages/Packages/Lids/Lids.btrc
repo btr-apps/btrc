@@ -1,0 +1,36 @@
+//! Lids. Without `public` or `private`, a declaration or a member is for the package Lids.
+
+class Crate {
+	public i64 side = 1;
+}
+
+/// A lid.
+public class Lid {
+	i64 weight = 2;
+	private i64 secret = 3;
+	public i64 size = 4;
+
+	Lid(i64 weight) {
+		self.weight = weight;
+	}
+
+	public static Lid light() {
+		return Lid(1);
+	}
+
+	i64 heavy() {
+		return self.weight * 2;
+	}
+
+	public i64 total() {
+		return self.weight + self.secret;
+	}
+}
+
+const i64 DEPTH = 5;
+public const i64 WIDTH = 6;
+
+/// What a lid weighs, with its crate.
+public i64 weigh(Lid lid) {
+	return lid.weight + lid.heavy() + DEPTH + Crate().side;
+}

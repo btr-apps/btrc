@@ -1,8 +1,33 @@
-//! ValueText: how a person reads the value of a control, for a screen reader.
+//! ValueText: how a person reads the value of a control, for a screen reader, and how a slider and a progress bar show theirs.
 
 import Library.Core.Collections.Handle;
-import Library.UI.Tree.{ControlHost, NodeHandlers};
+import Library.UI.ControlCatalog;
+import Library.UI.Tree.{ControlHost, NodeHandlers, NodeStorage, TextParts, ViewTree};
 import Library.UI.View.View;
+
+/// Whether the slider `node` is a round knob. `PROP_BIT_ROUND` says when to look, right after the node is made.
+public bool isKnob(ViewTree tree, Handle<View> node) {
+	return (tree.storage.flags[tree.requireSlot(node)] & NODE_FLAG_ROUND) != 0;
+}
+
+void setKnob(ViewTree tree, Handle<View> node) {
+	setBits(tree, node, NODE_FLAG_ROUND, NODE_FLAG_ROUND, PROP_BIT_ROUND | PROP_BIT_LAYOUT);
+}
+
+/// Whether the progress bar `node` shows that something goes on of which nobody knows how long it takes. `progressOf` is 0 then, and
+/// `PROP_BIT_PROGRESS` says when either changes.
+public bool isEndless(ViewTree tree, Handle<View> node) {
+	return (tree.storage.flags[tree.requireSlot(node)] & NODE_FLAG_ENDLESS) != 0;
+}
+
+/// Shows how much is done, or for null that nobody knows. What shows that can have another size than the bar.
+void showShare(ViewTree tree, Handle<View> node, f64? share) {
+	if (isEndless(tree, node) != (share == null)) {
+		tree.storage.forgetText(tree.requireSlot(node));
+		setBits(tree, node, NODE_FLAG_ENDLESS, share == null ? NODE_FLAG_ENDLESS : 0, PROP_BIT_PROGRESS | PROP_BIT_LAYOUT);
+	}
+	tree.setProgress(node, Math.clamp(share || 0.0, 0.0, 1.0));
+}
 
 /// The value of a slider or another control as a person reads it, such as "-6 dB", or empty when the system's own words for it are right,
 /// such as "50%". It's worked out when somebody asks. `PROP_BIT_VALUE` says when there is another one.
@@ -10,4 +35,12 @@ public string valueTextOf(ControlHost host, Handle<View> node) {
 	NodeHandlers? own = host.handlers[node];
 	@ui Function<string()>? text = own.valueText;
 	return text != null ? text() : "";
+}
+
+/// The same for a system whose own words for a slider are its number between 0 and 1: then it's the part of the way in percent.
+public string spokenValueOf(ControlHost host, Handle<View> node) {
+	string said = valueTextOf(host, node);
+	f64 least = host.tree.minValueOf(node);
+	f64 whole = host.tree.maxValueOf(node) - least;
+	return said != "" || whole <= 0.0 ? said : f"{i64(Math.round(100.0 * (host.tree.valueOf(node) - least) / whole))}%";
 }

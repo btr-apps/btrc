@@ -1,10 +1,10 @@
-//! Dialog: what lies over the content of a window: a popover, a dialog, the question before a command, and why one failed.
+//! Dialog: what lies over the content of a window: a popover, a dialog, and a question where the system has none of its own.
 
-import Library.Commands.Command;
 import Library.Core.Collections.Handle;
 import Library.Image.Color;
 import Library.UI.ControlCatalog;
 import Library.UI.MaterialCatalog;
+import Library.UI.Question;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.{ControlHost, LookParts, ViewRenewal};
 import Library.UI.Layout.LayoutAlign;
@@ -62,48 +62,44 @@ View answers(Vector<View> buttons) {
 	});
 }
 
-/// Asks in a dialog over the window whether `command` should run, and returns the dialog's node. The button with the command's
-/// label calls `run`. Both buttons take the dialog away.
-Handle<View> askBefore(ControlHost host, Command command, @ui Function<void()> run) {
-	Handle<View> question = Handle();
-	@ui Function<void()> leave = () => {
-		@weak(host)?.destroySubtree(question);
-	};
-	View no = answerButton("Cancel", Ink.Elevated, Ink.TextPrimary, leave);
-	View yes = answerButton(command.label, command.destructive ? Ink.Danger : Ink.Accent, Ink.AccentForeground, () => {
-		@weak(host)?.destroySubtree(question);
-		run();
-	});
-	question = overWindow(host, f"{command.label}?", command.description, [no, yes], leave);
-	// Return gives the answer that does no harm.
-	host.setFocus(command.destructive ? no.handle : yes.handle);
-	return question;
+/// The button for the answer at `place`. The last one stands out, as the one that a person most likely wants.
+View answerFor(Question question, i64 place) {
+	Answer answer = question.answers[place];
+	bool destroys = answer.role == AnswerRole.Destroys;
+	bool standsOut = destroys || answer.role == AnswerRole.Usual && place == question.answers.length - 1;
+	Ink background = destroys ? Ink.Danger : (standsOut ? Ink.Accent : Ink.Elevated);
+	return answerButton(answer.label, background, standsOut ? Ink.AccentForeground : Ink.TextPrimary, () => {
+		question.answer(place);
+	}).enabled(question.canAnswer(place));
 }
 
-/// Tells in a dialog over the window why `command` failed, and returns the dialog's node. Its button takes the dialog away.
-Handle<View> tellFailure(ControlHost host, Command command, string error) {
-	Handle<View> dialog = Handle();
-	@ui Function<void()> leave = () => {
-		@weak(host)?.destroySubtree(dialog);
-	};
-	View close = answerButton("OK", Ink.Accent, Ink.AccentForeground, leave);
-	dialog = overWindow(host, f"{command.label} didn't work", error, [close], leave);
-	host.setFocus(close.handle);
-	return dialog;
-}
-
-/// Shows a dialog with a title, a text and buttons over all that the window has.
-Handle<View> overWindow(ControlHost host, string title, string text, Vector<View> buttons, @ui Function<void()> leave) {
-	Vector<View> parts = [UI.label(title).with((_live, node) => {
+/// Asks `question` in a dialog over all that the window has, and returns the node of the dialog.
+Handle<View> showDialog(ControlHost host, Question question) {
+	Vector<View> parts = [UI.label(question.title).with((_live, node) => {
 		host.bind(node, (live) => {
 			live.tree.setFont(node, TextFont.of(live.look.view.questionFont));
 		});
 	})];
-	if (!text.isEmpty) {
-		parts.push(UI.label(text).color(Ink.TextSecondary));
+	if (!question.text.isEmpty) {
+		parts.push(UI.label(question.text).color(Ink.TextSecondary));
+	}
+	View? fields = question.fields;
+	if (fields != null) {
+		parts.push(fields);
+	}
+	Vector<View> buttons = [];
+	for (i64 place = 0; place < question.answers.length; place += 1) {
+		buttons.push(answerFor(question, place));
 	}
 	parts.push(answers(buttons));
-	return dialogView(UI.column(parts).width(QUESTION_WIDTH), leave).with((_host, node) => {
+	Handle<View> dialog = dialogView(UI.column(parts).width(QUESTION_WIDTH), () => {
+		question.leave();
+	}).with((_host, node) => {
 		host.tree.setZIndex(node, QUESTION_LEVEL);
 	}).mount(host, host.root);
+	// Return gives the answer that does no harm. The first of the fields gets the focus by itself, as in every dialog.
+	if (fields == null) {
+		host.setFocus(buttons[question.usualPlace || question.cancelPlace || 0].handle);
+	}
+	return dialog;
 }

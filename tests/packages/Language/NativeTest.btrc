@@ -1,4 +1,5 @@
-//! Moved from test_native.Native.
+//! Functions that the target supplies: a package that says `@native` declares one with no code, and the target's file has the code that a
+//! call of it becomes.
 
 import Library.Testing.Test;
 

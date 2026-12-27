@@ -1,0 +1,91 @@
+//! `Library.Audio.Devices` above the systems' audio libraries: streams on devices in memory, and on this machine's own.
+
+import Library.Audio.DSP.IStereoSource;
+import Library.Audio.DSP.Resampler;
+import Library.Audio.Devices.AudioBlock;
+import Library.Audio.Devices.AudioDevice;
+import Library.Audio.Devices.AudioDeviceHost;
+import Library.Audio.Devices.AudioStream;
+import Library.Audio.Devices.DeviceBackend;
+import Library.Audio.Devices.VirtualAudioBackend;
+import Library.Audio.Devices.{AudioRing, StereoOutput};
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Time.Clock;
+import Library.Testing.Test;
+
+/// What main reads of the blocks that `Through` got.
+class Notes {
+	private const Atomic<f64> least = Atomic<f64>(1000.0);
+	private const Atomic<f64> most = Atomic<f64>(0.0);
+	private const Atomic<i64> longestBlock = Atomic<i64>(0);
+	private const Atomic<i64> count = Atomic<i64>(0);
+	private const f64 settled;
+
+	/// The delay counts for sound that is heard `settledAt` seconds after the clock began, or later.
+	public Notes(f64 settledAt = 0.0) { self.settled = settledAt; }
+
+	@dsp @send public f64 leastDelay { get => self.least.get(); }
+	@dsp @send public f64 mostDelay { get => self.most.get(); }
+	@dsp @send public f64 settledAt { get => self.settled; }
+	@dsp @send public i64 longest { get => self.longestBlock.get(); }
+	@dsp @send public i64 blocks { get => self.count.get(); }
+
+	@dsp @send void addBlock(i64 frames) {
+		self.count.add(1);
+		if (frames > self.longest) { self.longestBlock.set(frames); }
+	}
+
+	@dsp @send void addDelay(f64 millis) {
+		if (millis < self.leastDelay) { self.least.set(millis); }
+		if (millis > self.mostDelay) { self.most.set(millis); }
+	}
+}
+
+class Through implements IAudioCallback {
+	private const Notes notes;
+
+	public Through(Notes notes) { self.notes = notes; }
+
+	@dsp public void process(AudioBlock block) {
+		Vector<MemoryRange<f32>> outputs = block.outputs;
+		Vector<MemoryRange<f32>> inputs = block.inputs;
+		i64 frames = block.frames;
+		for (i64 c = 0; c < outputs.length && c < inputs.length; c += 1) {
+			outputs[c].tryCopyRange(0, inputs[c], 0, frames);
+		}
+		self.notes.addBlock(frames);
+		if (block.inputTime != 0 && block.outputTime > i64(self.notes.settledAt * 1000000000.0)) {
+			self.notes.addDelay(f64(block.outputTime - block.inputTime) / 1000000.0);
+		}
+	}
+}
+
+@test void anInputThatGoesIsAnXrunAndSilenceNotAStop() {
+	Test.prints(["500 0 1 true true", "true", "true 500 1"]);
+	VirtualAudioBackend backend = VirtualAudioBackend();
+	backend.plugIn(VirtualAudioBackend.device("out", 48000.0, 128, 0, 1, true));
+	backend.plugIn(VirtualAudioBackend.device("in", 44100.0, 128, 1, 0, true), 1.0001);
+	backend.setSound("in", (channel, seconds) => 0.5);
+	AudioDeviceHost host = AudioDeviceHost.withBackend(backend);
+	Notes through = Notes();
+	AudioStream stream = host.open(AudioStreamConfig(output = AudioEndpoint("out"), input = AudioEndpoint("in")), Through(through));
+	try {
+		stream.start();
+		backend.run(1.0);
+		f32 before = backend.played("out", 0)[47000];
+		backend.unplug("in");
+		i64 blocks = through.blocks;
+		backend.run(1.0);
+		Vector<f32> heard = backend.played("out", 0);
+		Console.print(f"{Math.round(f64(before) * 1000.0)} {heard[heard.length - 1]} {stream.xrunCount} {through.blocks > blocks + 300} {stream.state == AudioStreamState.Failed}");
+		host.update();
+		Console.print(stream.state == AudioStreamState.Failed);
+		backend.plugIn(VirtualAudioBackend.device("in", 44100.0, 128, 1, 0, true), 1.0001);
+		host.update();
+		backend.run(1.0);
+		heard = backend.played("out", 0);
+		Console.print(f"{stream.state == AudioStreamState.Running} {Math.round(f64(heard[heard.length - 1]) * 1000.0)} {stream.xrunCount}");
+	} finally {
+		stream.close();
+	}
+}

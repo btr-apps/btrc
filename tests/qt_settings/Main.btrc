@@ -6,12 +6,12 @@ import Library.Core.Concurrency.{MainQueue, Task};
 import Library.Core.Reactive.{Selection, State, StateList};
 import Library.Core.Text.ConsoleOutput;
 import Library.Core.Time.{Clock, Duration};
-import Library.Geometry.Rect;
+import Library.Geometry.{Point, Rect};
 import Library.Image.{Image, PNGCodec};
 import Library.System.File;
 import Library.Testing.Measure;
 import Library.UI.Backends.{Qt, QtApplication, QtBackend, UIBackend};
-import Library.UI.Input.HeldKeys;
+import Library.UI.Input.{HeldKeys, Pointer};
 import Library.UI.Inspection;
 import Library.UI.Items.ItemLayout;
 import Library.UI.Layout.LayoutAlign;
@@ -311,8 +311,8 @@ class Lists {
 				seen.places();
 				seen.expect(isShown(session, "Song 1") && isShown(session, "Field 1"), "the list doesn't begin with its first row");
 				seen.ends(self.fields[0], "the first field");
-				session.dispatchEvent(UISyntheticEvent.PointerDown(x, y, Clock.monotonicNanos(), HeldKeys()));
-				session.dispatchEvent(UISyntheticEvent.PointerUp(x, y, Clock.monotonicNanos(), HeldKeys()));
+				session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(Point(x, y), Clock.monotonicNanos(), HeldKeys())));
+				session.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(Point(x, y), Clock.monotonicNanos(), HeldKeys())));
 				tell(seen);
 			case 1:
 				Checks seen = self.shown.shoot(session, "list-chosen");

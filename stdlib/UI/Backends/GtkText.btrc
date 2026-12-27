@@ -209,6 +209,11 @@ class GtkTextMeasurer implements ITextMeasurer {
 		return TextExtent(Math.ceil(width), made.lines, first, made.lineHeight - first);
 	}
 
+	/// Not said yet, so the views of a row are in its middle.
+	@ui public f64? baselineOf(ViewTree _tree, Handle<View> _control, f64 _height) {
+		return null;
+	}
+
 	@ui public i64 countLines(Handle<View> label, string text, TextFont _font, f64 width) {
 		SetLabel known = self.texts[label] || self.set(label, text);
 		if (known.width == width) {

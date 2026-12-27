@@ -1,0 +1,392 @@
+//! WinMMBackend: the MIDI devices of Windows, through the functions that every version has (`mmeapi.h`).
+//!
+//! Windows calls one function of the program for what all devices play. It neither says when a device comes or goes, nor sends anything
+//! later than at once, so the list is looked at every second, and the engine's timer keeps the time.
+
+import Library.Audio.{MIDIMessage, MIDITranslator};
+import Library.Audio.MIDIDevices.{MIDIBackend, MIDIDevice};
+import Library.Audio.MIDIDevices.Windows.{RawMIDI, RawMIDINames};
+import Library.Core.Concurrency.{JobQueue, JobTable, Mutex};
+import Library.Core.Text.UTF8;
+import Library.Core.Time.Clock;
+
+/// How long until the next look at the list, in nanoseconds. The list of an unchanged system takes microseconds.
+const i64 LOOK_PAUSE = 1000000000;
+
+/// How many buffers a device has for system exclusive messages, and how many bytes each. A longer message comes in parts.
+const i64 EXCLUSIVE_BUFFERS = 8;
+const i64 EXCLUSIVE_BYTES = 4096;
+
+/// How long a synthesizer may take for a system exclusive message, in nanoseconds for each byte. A cable takes 320000.
+const i64 BYTE_TIME = 1000000;
+const i64 LEAST_WAIT = 1000000000;
+
+/// The size of a header, as Windows wants it with each.
+u32 headerSize() {
+	return u32(MIDIHDR.byteSize());
+}
+
+/// The buffers that a device fills with system exclusive messages. One thread at a time uses them.
+class ExclusiveBuffers {
+	private const MIDIInDevice device;
+	/// Between the bytes of MIDI 1.0 and messages. The function that Windows calls has its own, because both can run at once.
+	private const MIDITranslator cable = MIDITranslator();
+	private Vector<MIDIHDR> headers = [];
+	private Vector<MemoryRange<u8>> memory = [];
+	/// The buffer that Windows fills next. It takes them in the order in which it got them.
+	private i64 next = 0;
+	private bool isOpen = true;
+
+	ExclusiveBuffers(MIDIInDevice device) {
+		self.device = device;
+	}
+
+	void begin() {
+		for (i64 i = 0; i < EXCLUSIVE_BUFFERS; i += 1) {
+			MemoryRange<u8> bytes = MemoryRange.allocate<u8>(EXCLUSIVE_BYTES);
+			MIDIHDR header = MIDIHDR();
+			header.lpData = bytes;
+			midiInPrepareHeader(self.device, header, headerSize());
+			self.memory.push(bytes);
+			self.headers.push(header);
+			midiInAddBuffer(self.device, header, headerSize());
+		}
+	}
+
+	/// Passes on what is in the full buffers, and gives them to Windows again.
+	@send void collect(MIDISource source) {
+		while (self.isOpen && self.next < self.headers.length && (self.headers[self.next].dwFlags & u32(MHDR_DONE())) != 0) {
+			MIDIHDR header = self.headers[self.next];
+			i64 count = Math.min(i64(header.dwBytesRecorded), EXCLUSIVE_BYTES);
+			i64 now = Clock.monotonicNanos();
+			for (i64 i = 0; i < count; i += 1) {
+				MIDIMessage? message = self.cable.read(self.memory[self.next][i]);
+				if (message != null) {
+					source.play(message, now);
+				}
+			}
+			header.dwBytesRecorded = 0;
+			midiInAddBuffer(self.device, header, headerSize());
+			self.next = (self.next + 1) % EXCLUSIVE_BUFFERS;
+		}
+	}
+
+	/// Gets the buffers back from Windows.
+	void end() {
+		self.isOpen = false;
+		try {
+			midiInReset(self.device);
+			for header in self.headers {
+				midiInUnprepareHeader(self.device, header, headerSize());
+			}
+		} catch (PlatformError isGone) {} // Windows has let go of the buffers of a device that was pulled out.
+	}
+}
+
+/// A device that is open, for the function that Windows calls.
+class WinMMSource {
+	const u64 number;
+	const MIDISource source;
+	/// Between the bytes of MIDI 1.0 and messages. Only that function uses it.
+	const MIDITranslator cable = MIDITranslator();
+	/// Asks for a job that takes the system exclusive messages, because Windows doesn't let its function give the buffers back.
+	const UnstartedJobQueue<i64> collecting;
+
+	WinMMSource(u64 number, MIDISource source, UnstartedJobQueue<i64> collecting) {
+		self.number = number;
+		self.source = source;
+		self.collecting = collecting;
+	}
+}
+
+/// The devices of the program that play.
+class WinMMSources {
+	private static Mutex<Vector<WinMMSource>> all = Mutex<Vector<WinMMSource>>([]);
+
+	private WinMMSources() {}
+
+	@send static void add(@exclusive WinMMSource source) {
+		WinMMSources.all.lock().value.push(source);
+	}
+
+	/// After this returned, nothing comes from the device any more.
+	@noThrow @send static void remove(u64 number) {
+		try {
+			MutexGuard<Vector<WinMMSource>> guard = WinMMSources.all.lock();
+			guard.value.removeWhere((each) => each.number == number);
+		} catch (IError neverComes) {}
+	}
+
+	/// What Windows says, on a thread of its own.
+	@noThrow @send static void hear(u64 number, u32 kind, u64 one) {
+		try {
+			i64 now = Clock.monotonicNanos();
+			MutexGuard<Vector<WinMMSource>> guard = WinMMSources.all.lock();
+			for each in guard.value {
+				if (each.number != number) {
+					continue;
+				}
+				if (kind == u32(MIM_DATA())) {
+					MIDIMessage? message = each.cable.message(u32(one & 0xFF), u32(one >> 8 & 0x7F), u32(one >> 16 & 0x7F));
+					if (message != null) {
+						each.source.play(message, now);
+					}
+				} else if (kind == u32(MIM_LONGDATA())) {
+					each.collecting.add(0);
+				}
+			}
+		} catch (IError neverComes) {}
+	}
+}
+
+/// The function that Windows calls. The program has one, and keeps it.
+class WinMMFunction {
+	private static Mutex<Vector<WinMMFunction>> made = Mutex<Vector<WinMMFunction>>([]);
+	@closes private const MIDIInCallback callback = MIDIInCallback((device, kind, number, one, two) => {
+		WinMMSources.hear(number, kind, one);
+	});
+
+	private WinMMFunction() {}
+
+	~WinMMFunction() {
+		self.callback.close();
+	}
+
+	@exclusive @send static MIDIInDevice open(u32 place, u64 number) {
+		MutexGuard<Vector<WinMMFunction>> guard = WinMMFunction.made.lock();
+		if (guard.value.isEmpty) {
+			guard.value.push(WinMMFunction());
+		}
+		MIDIInDevice? device = midiInOpen(guard.value[0].callback, place, number, u32(CALLBACK_FUNCTION()));
+		if (device == null) {
+			throw StateError("Windows has opened no MIDI device, and doesn't say why");
+		}
+		return device;
+	}
+}
+
+/// A device that plays.
+class WinMMInput extends MIDIConnection {
+	private const u64 number;
+	private const MIDIInDevice device;
+	private const Mutex<ExclusiveBuffers> buffers;
+
+	WinMMInput(u32 place, MIDISource source) {
+		super();
+		u64 number = u64(newJobNumber());
+		self.number = number;
+		MIDIInDevice device = WinMMFunction.open(place, number);
+		self.device = device;
+		Mutex<ExclusiveBuffers> buffers = Mutex<ExclusiveBuffers>(ExclusiveBuffers(device));
+		self.buffers = buffers;
+		UnstartedJobQueue<i64> jobs = UnstartedJobQueue<i64>(JobGroup(1), EXCLUSIVE_BUFFERS, (i64 none, RunningJob job) => {
+			buffers.lock().value.collect(source);
+		});
+		WinMMSources.add(WinMMSource(number, source, jobs));
+		buffers.lock().value.begin();
+		midiInStart(device);
+	}
+
+	@closes @noThrow @send public override void close() {
+		WinMMSources.remove(self.number);
+		try {
+			self.buffers.lock().value.end();
+			midiInClose(self.device);
+		} catch (IError isGone) {}
+	}
+}
+
+/// A device that listens.
+class WinMMOutput extends MIDIConnection {
+	private const MIDIOutDevice device;
+	private MemoryRange<u8> bytes = MemoryRange.allocate<u8>(MAX_MIDI_BYTES);
+	private const Mutex<SystemExclusiveReader> exclusive = Mutex<SystemExclusiveReader>(SystemExclusiveReader());
+
+	WinMMOutput(u32 place) {
+		super();
+		MIDIOutDevice? device = midiOutOpen(place, 0, 0, u32(CALLBACK_NULL()));
+		if (device == null) {
+			throw StateError("Windows has opened no MIDI device, and doesn't say why");
+		}
+		self.device = device;
+	}
+
+	@send public override void send(MIDIMessage message) {
+		if (message.kind == MIDIKind.SystemExclusive) {
+			Vector<u8>? whole = self.exclusive.lock().value.read(message);
+			if (whole != null) {
+				self.sendExclusive(whole);
+			}
+			return;
+		}
+		i64 count = writeMIDIBytes(message, self.bytes);
+		i64 at = 0;
+		while (at < count) {
+			i64 length = Math.min(i64(1 + dataBytesOf(self.bytes[at])), count - at);
+			u32 packed = 0;
+			for (i64 i = 0; i < length; i += 1) {
+				packed |= u32(self.bytes[at + i]) << u32(8 * i);
+			}
+			midiOutShortMsg(self.device, packed);
+			at += length;
+		}
+	}
+
+	/// Sends a system exclusive message as a whole, which some drivers need, and waits until the device has it.
+	private void sendExclusive(Vector<u8> inner) {
+		MemoryRange<u8> bytes = MemoryRange.allocate<u8>(inner.length + 2);
+		bytes[0] = 0xF0;
+		for (i64 i = 0; i < inner.length; i += 1) {
+			bytes[i + 1] = inner[i];
+		}
+		bytes[inner.length + 1] = 0xF7;
+		MIDIHDR header = MIDIHDR();
+		header.lpData = bytes;
+		midiOutPrepareHeader(self.device, header, headerSize());
+		midiOutLongMsg(self.device, header, headerSize());
+		i64 end = Clock.monotonicNanos() + LEAST_WAIT + bytes.length * BYTE_TIME;
+		while ((header.dwFlags & u32(MHDR_DONE())) == 0) {
+			if (Clock.monotonicNanos() > end) {
+				midiOutReset(self.device); // It gives the buffer back at once.
+			}
+			Clock.sleepMillis(1);
+		}
+		midiOutUnprepareHeader(self.device, header, headerSize());
+	}
+
+	@closes @noThrow @send public override void close() {
+		try {
+			midiOutClose(self.device);
+		} catch (IError isGone) {}
+	}
+}
+
+/// The path by which Windows knows a device, which stays the same as long as it's plugged into the same socket, or "".
+string pathOf(u32 place, bool isInput) {
+	try {
+		i64 bytes = 0;
+		LocalMemory size = LocalAlloc(u32(LMEM_FIXED()), 4);
+		try {
+			ask(place, isInput, u32(DRV_QUERYDEVICEINTERFACESIZE()), size.rawAddress(), 0);
+			bytes = i64(size.readU32At(0));
+		} finally {
+			size.close();
+		}
+		LocalMemory path = LocalAlloc(u32(LMEM_FIXED()), bytes);
+		try {
+			ask(place, isInput, u32(DRV_QUERYDEVICEINTERFACE()), path.rawAddress(), u64(bytes));
+			return UTF8.decodeUTF16UnitsNullTerminated(path.readWideStringAt(0, bytes / 2));
+		} finally {
+			path.close();
+		}
+	} catch (PlatformError none) {
+		return ""; // Such as the synthesizer that comes with Windows.
+	}
+}
+
+void ask(u32 place, bool isInput, u32 question, u64 one, u64 two) {
+	if (isInput) {
+		midiInMessage(u64(place), question, one, two);
+	} else {
+		midiOutMessage(u64(place), question, one, two);
+	}
+}
+
+/// A device with its place in Windows' list, which changes with whatever else is plugged in.
+struct WinMMDevice {
+	const MIDIDevice device;
+	const u32 place;
+
+	WinMMDevice(MIDIDevice device, u32 place) {
+		self.device = device;
+		self.place = place;
+	}
+}
+
+string nameIn(u16[32] units) {
+	MemoryRange<u16> name = MemoryRange.allocate<u16>(33);
+	name.fill(0);
+	for (i64 i = 0; i < 32; i += 1) {
+		name[i] = units[i];
+	}
+	return UTF8.decodeUTF16UnitsNullTerminated(name);
+}
+
+/// Every device of one direction.
+Vector<WinMMDevice> winMMDevices(bool isInput) {
+	Vector<WinMMDevice> all = [];
+	i64 count = i64(isInput ? midiInGetNumDevs() : midiOutGetNumDevs());
+	for (i64 i = 0; i < count; i += 1) {
+		string name = "";
+		bool isProgram = false;
+		try {
+			if (isInput) {
+				MemoryRange<MIDIINCAPSW> found = MemoryRange.allocate<MIDIINCAPSW>(1);
+				midiInGetDevCapsW(u64(i), found, u32(MIDIINCAPSW.byteSize()));
+				name = nameIn(found[0].szPname);
+			} else {
+				MemoryRange<MIDIOUTCAPSW> found = MemoryRange.allocate<MIDIOUTCAPSW>(1);
+				midiOutGetDevCapsW(u64(i), found, u32(MIDIOUTCAPSW.byteSize()));
+				name = nameIn(found[0].szPname);
+				isProgram = found[0].wTechnology != u16(MOD_MIDIPORT());
+			}
+		} catch (PlatformError gone) {
+			continue; // It was pulled out while this ran.
+		}
+		string path = pathOf(u32(i), isInput);
+		all.push(WinMMDevice(MIDIDevice(path == "" ? name : path, name, isInput, isProgram ? MIDIDeviceKind.Program : MIDIDeviceKind.Hardware), u32(i)));
+	}
+	return all;
+}
+
+u32 placeOf(MIDIDevice device) {
+	for each in winMMDevices(device.isInput) {
+		if (each.device.id == device.id) {
+			return each.place;
+		}
+	}
+	throw StateError(f"'{device.name}' isn't plugged in any more");
+}
+
+/// Why a device couldn't be opened, in words that a user can do something with.
+IError reasonOf(PlatformError error) {
+	if (error.code == i32(MMSYSERR_ALLOCATED())) {
+		return StateError("another program has the device for itself");
+	}
+	return error;
+}
+
+/// The devices of Windows.
+class WinMMBackend implements IMIDIBackend {
+	WinMMBackend() {}
+
+	@exclusive public Vector<MIDIDevice> devices() {
+		Vector<MIDIDevice> all = winMMDevices(true).map((each) => each.device);
+		for each in winMMDevices(false) {
+			all.push(each.device);
+		}
+		return all;
+	}
+
+	public void listen(IMIDIChanges changes) {}
+
+	public i64? lookPause { get => LOOK_PAUSE; }
+
+	public bool keepsTime { get => false; }
+
+	@exclusive public MIDIConnection openInput(MIDIDevice device, MIDISource source) {
+		try {
+			return WinMMInput(placeOf(device), source);
+		} catch (PlatformError error) {
+			throw reasonOf(error);
+		}
+	}
+
+	@exclusive public MIDIConnection openOutput(MIDIDevice device) {
+		try {
+			return WinMMOutput(placeOf(device));
+		} catch (PlatformError error) {
+			throw reasonOf(error);
+		}
+	}
+}

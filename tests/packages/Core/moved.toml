@@ -1,0 +1,177 @@
+# The tests in Python that btrc tests have taken the place of, each with a digest of what it was then, and the literal ones that
+# stay, with the reason. move.py writes this file.
+
+[moved]
+"test_collections.Collections.test_a_list_in_a_call_takes_the_type_of_its_items_from_an_interface" = { digest = "s6022c368c3717f3", tests = ["Core aListInACallTakesTheTypeOfItsItemsFromAnInterface"] }
+"test_collections.Collections.test_for_in_iterates_vectors_custom_iterables_and_generics" = { digest = "sad1eacff808be90", tests = ["Core forInIteratesVectorsCustomIterablesAndGenerics"] }
+"test_collections.Collections.test_for_in_releases_objects_on_continue_break_and_return" = { digest = "sdd22f2bfc9819b0", tests = ["Core forInReleasesObjectsOnContinueBreakAndReturn"] }
+"test_collections.Collections.test_map_literal_and_map_loop_errors_are_reported" = { digest = "s54be37f13d825cc", tests = ["Core mapLiteralAndMapLoopErrorsAreReported", "CoreErrors mapLiteralAndMapLoopErrorsAreReported1", "CoreErrors mapLiteralAndMapLoopErrorsAreReported2", "CoreErrors mapLiteralAndMapLoopErrorsAreReported3", "CoreErrors mapLiteralAndMapLoopErrorsAreReported4", "CoreErrors mapLiteralAndMapLoopErrorsAreReported5", "CoreErrors mapLiteralAndMapLoopErrorsAreReported6", "CoreErrors mapLiteralAndMapLoopErrorsAreReported7", "CoreErrors mapLiteralAndMapLoopErrorsAreReported8", "CoreErrors mapLiteralAndMapLoopErrorsAreReported9", "CoreErrorsWithoutCore mapLiteralAndMapLoopErrorsAreReported1", "CoreErrorsWithoutCore mapLiteralAndMapLoopErrorsAreReported2"] }
+"test_collections.Collections.test_map_literals_and_for_in_map_work_with_inference_and_objects" = { digest = "s1fdff6f186726a2", tests = ["Core mapLiteralsAndForInMapWorkWithInferenceAndObjects"] }
+"test_collections.Collections.test_vector_literals_build_vectors_and_infer_types" = { digest = "7a25ec1a34ebfdc3", tests = ["Core vectorLiteralsBuildVectorsAndInferTypes"] }
+"test_collections.Collections.test_vector_literals_stay_expressions_under_short_circuit_and_release_objects" = { digest = "sbc2dc2c36c21337", tests = ["Core vectorLiteralsStayExpressionsUnderShortCircuitAndReleaseObjects"] }
+"test_commands.Commands.test_a_click_a_menu_and_a_shortcut" = { digest = "s52c0241b7eb2978", tests = ["Core aClickAMenuAndAShortcut"] }
+"test_commands.Commands.test_an_edit_that_ends_where_it_began_is_no_step" = { digest = "s63988cc031a6b27", tests = ["Core anEditThatEndsWhereItBeganIsNoStep"] }
+"test_commands.Commands.test_arguments" = { digest = "sc721a2935611bff", tests = ["Core arguments"] }
+"test_commands.Commands.test_command_line" = { digest = "s5aca31b78c37978", tests = ["Core commandLine"] }
+"test_commands.Commands.test_commands_end_with_the_last_that_uses_them" = { digest = "s8b7df11711c1bed", tests = ["Core commandsEndWithTheLastThatUsesThem"] }
+"test_commands.Commands.test_commands_that_work_in_the_background" = { digest = "s59502f61ee279e0", tests = ["Core commandsThatWorkInTheBackground"] }
+"test_commands.Commands.test_previews" = { digest = "s54e4ebf3cc68486", tests = ["Core previews"] }
+"test_commands.Commands.test_running_and_undo" = { digest = "s66bb71897486eec", tests = ["Core runningAndUndo"] }
+"test_commands.Commands.test_steps_that_fail" = { digest = "se2d438f7462ff95", tests = ["Core stepsThatFail"] }
+"test_commands.Commands.test_transactions_and_commands_in_commands" = { digest = "s98f2a473ade8fd1", tests = ["Core transactionsAndCommandsInCommands"] }
+"test_core_containers.WhatADestructorSees.test_a_handle_map_whose_table_uses_a_slot_again" = { digest = "b68125cfbb789117", tests = ["Core aHandleMapWhoseTableUsesASlotAgain"] }
+"test_core_containers.WhatADestructorSees.test_a_handle_that_is_not_in_use" = { digest = "114bd629ebaaacf4", tests = ["Core aHandleThatIsNotInUse"] }
+"test_core_containers.WhatADestructorSees.test_a_list_that_others_are_added_to_moves_seldom" = { digest = "4bfbca968fa0bce7", tests = ["Core aListThatOthersAreAddedToMovesSeldom"] }
+"test_core_containers.WhatADestructorSees.test_a_vector_that_is_replaced_or_dropped" = { digest = "aad5c745416da3db", tests = ["Core aVectorThatIsReplacedOrDropped"] }
+"test_core_containers.WhatADestructorSees.test_deque" = { digest = "516d00ad6180f486", tests = ["Core dequeTest"] }
+"test_core_containers.WhatADestructorSees.test_handle_map" = { digest = "0b3a6e18f104e04d", tests = ["Core handleMap"] }
+"test_core_containers.WhatADestructorSees.test_handle_table" = { digest = "1aeb1e3fdef1f1c8", tests = ["Core handleTable"] }
+"test_core_containers.WhatADestructorSees.test_heap" = { digest = "bb82c72b2cd6f23a", tests = ["Core heapTest"] }
+"test_core_containers.WhatADestructorSees.test_interval_index" = { digest = "61136700662a4946", tests = ["Core intervalIndex"] }
+"test_core_containers.WhatADestructorSees.test_map" = { digest = "5358eb1acb84e4e7", tests = ["Core mapTest"] }
+"test_core_containers.WhatADestructorSees.test_ring_window" = { digest = "fd32a6d12def2166", tests = ["Core ringWindow"] }
+"test_core_containers.WhatADestructorSees.test_slot_pool" = { digest = "b0d74a0f6259bb8d", tests = ["Core slotPool"] }
+"test_core_containers.WhatADestructorSees.test_vector" = { digest = "a5039088c7574cfd", tests = ["Core vector"] }
+"test_core_containers.WhatADestructorSees.test_weighted_cache" = { digest = "80ed1420fda7824d", tests = ["Core weightedCache"] }
+"test_core_containers.WhatADestructorSees.test_what_was_pushed_to_a_window" = { digest = "23aa1a38bf7a33ca", tests = ["Core whatWasPushedToAWindow"] }
+"test_core_containers.WhatADestructorChanges.test_adding_to_a_deque_that_is_cleared" = { digest = "6b28c8da2bf55ccc", tests = ["Core addingToADequeThatIsCleared"] }
+"test_core_containers.WhatADestructorChanges.test_adding_to_a_handle_map_that_is_cleared" = { digest = "a2977046313b110a", tests = ["Core addingToAHandleMapThatIsCleared"] }
+"test_core_containers.WhatADestructorChanges.test_adding_to_a_handle_table_that_is_cleared" = { digest = "41ef76b3e6344005", tests = ["Core addingToAHandleTableThatIsCleared"] }
+"test_core_containers.WhatADestructorChanges.test_adding_to_a_map_that_is_cleared" = { digest = "ba4c3ee01ebfa842", tests = ["Core addingToAMapThatIsCleared"] }
+"test_core_containers.WhatADestructorChanges.test_changing_a_vector_that_is_cleared" = { digest = "1031ada986bef4da", tests = ["Core changingAVectorThatIsCleared"] }
+"test_core_containers.WhatADestructorChanges.test_every_entry_that_a_weighted_cache_evicts_gets_its_call" = { digest = "ce271b906acfe05f", tests = ["Core everyEntryThatAWeightedCacheEvictsGetsItsCall"] }
+"test_core_containers.WhatADestructorChanges.test_pushing_to_a_ring_window_that_evicts_or_is_cleared" = { digest = "d30183ca56821f7f", tests = ["Core pushingToARingWindowThatEvictsOrIsCleared"] }
+"test_core_containers.WhatADestructorChanges.test_pushing_to_a_vector_that_is_cleared_or_shortened" = { digest = "49bcbcee7cf82878", tests = ["Core pushingToAVectorThatIsClearedOrShortened1", "Core pushingToAVectorThatIsClearedOrShortened2"] }
+"test_core_containers.WhatADestructorChanges.test_using_a_slot_pool_that_evicts_or_releases" = { digest = "11920093750e5be0", tests = ["Core usingASlotPoolThatEvictsOrReleases"] }
+"test_core_containers.WhatADestructorChanges.test_using_a_weighted_cache_that_replaces_or_evicts" = { digest = "1f1cb945001e1b75", tests = ["Core usingAWeightedCacheThatReplacesOrEvicts"] }
+"test_core_containers.GivenUp.test_a_destructor_that_changes_the_vector_which_gave_the_value_up" = { digest = "7c1b9b19e745ea24", tests = ["Core aDestructorThatChangesTheVectorWhichGaveTheValueUp1", "Core aDestructorThatChangesTheVectorWhichGaveTheValueUp2", "Core aDestructorThatChangesTheVectorWhichGaveTheValueUp3"] }
+"test_core_curves.TestCurves.test_bezier_is_css_cubic_bezier" = { digest = "402a35c4c92204b0", tests = ["Core bezierIsCssCubicBezier"] }
+"test_core_curves.TestCurves.test_even_curves_and_edits" = { digest = "eed71bafe8d940fa", tests = ["Core evenCurvesAndEdits"] }
+"test_core_curves.TestCurves.test_parameter_ranges" = { digest = "c55741385b644c68", tests = ["Core parameterRanges"] }
+"test_core_curves.TestCurves.test_shapes_and_blocks_of_any_size_and_direction" = { digest = "f82d565c4c2b48ef", tests = ["Core shapesAndBlocksOfAnySizeAndDirection"] }
+"test_core_curves.TestCurves.test_smooth_curve_never_leaves_the_values_beside_it" = { digest = "7518db3329e4113b", tests = ["Core smoothCurveNeverLeavesTheValuesBesideIt"] }
+"test_core_maps.KeysInOrder.test_a_key_whose_own_code_changes_the_map" = { digest = "b9f3424f4749408b", tests = ["Core aKeyWhoseOwnCodeChangesTheMap"] }
+"test_core_maps.KeysInOrder.test_a_loop_whose_body_changes_the_map" = { digest = "95beab2d343df0b2", tests = ["Core aLoopWhoseBodyChangesTheMap"] }
+"test_core_maps.KeysInOrder.test_a_map_that_a_destructor_changes_while_it_grows_or_gives_up_a_value" = { digest = "4bc3351c7c60932a", tests = ["Core aMapThatADestructorChangesWhileItGrowsOrGivesUpAValue1", "Core aMapThatADestructorChangesWhileItGrowsOrGivesUpAValue2", "Core aMapThatADestructorChangesWhileItGrowsOrGivesUpAValue3", "Core aMapThatADestructorChangesWhileItGrowsOrGivesUpAValue4", "Core aMapThatADestructorChangesWhileItGrowsOrGivesUpAValue5"] }
+"test_core_maps.KeysInOrder.test_a_million_random_operations_match_a_simple_model" = { digest = "75be7a954dcfcc55", tests = ["Core aMillionRandomOperationsMatchASimpleModel"] }
+"test_core_maps.KeysInOrder.test_every_value_ends_once_in_a_map_with_gaps" = { digest = "5e9d561af0c7e4bc", tests = ["Core everyValueEndsOnceInAMapWithGaps"] }
+"test_core_maps.KeysInOrder.test_growing_and_removing_keep_the_order_in_which_keys_were_added" = { digest = "38717677a0fec38d", tests = ["Core growingAndRemovingKeepTheOrderInWhichKeysWereAdded"] }
+"test_core_maps.KeysInOrder.test_keys_that_are_chosen_to_want_the_same_slot" = { digest = "874a67204e7de852", tests = ["Core keysThatAreChosenToWantTheSameSlot"] }
+"test_core_maps.KeysInOrder.test_what_a_map_and_a_set_allocate" = { digest = "6dde923cce9986c9", tests = ["Core whatAMapAndASetAllocate"] }
+"test_core_maps.TheProgramInside.test_a_cache_matches_a_simple_model" = { digest = "e3182eb3c15345b8", tests = ["Core aCacheMatchesASimpleModel"] }
+"test_core_maps.TheProgramInside.test_a_cache_that_is_used_from_inside_stays_within_its_weight" = { digest = "798a68986761a37d", tests = ["Core aCacheThatIsUsedFromInsideStaysWithinItsWeight"] }
+"test_core_maps.TheProgramInside.test_a_hash_that_throws_loses_no_key" = { digest = "67d170a438f004f1", tests = ["Core aHashThatThrowsLosesNoKey"] }
+"test_core_maps.TheProgramInside.test_a_key_that_adds_another_at_every_comparison" = { digest = "db337d7fdf81d885", tests = ["Core aKeyThatAddsAnotherAtEveryComparison"] }
+"test_core_maps.TheProgramInside.test_a_key_that_replaces_a_value_whose_destructor_clears_the_map" = { digest = "46c5bc074d79c5e4", tests = ["Core aKeyThatReplacesAValueWhoseDestructorClearsTheMap"] }
+"test_core_maps.TheProgramInside.test_a_key_whose_hash_changes_gets_lost_and_nothing_else" = { digest = "ffa2bf744add5efd", tests = ["Core aKeyWhoseHashChangesGetsLostAndNothingElse"] }
+"test_core_maps.TheProgramInside.test_a_search_compares_a_key_only_when_the_hash_is_the_same" = { digest = "934a18f8d250bd6a", tests = ["Core aSearchComparesAKeyOnlyWhenTheHashIsTheSame"] }
+"test_core_maps.TheProgramInside.test_containers_that_each_destructor_of_a_list_changes" = { digest = "2593e62011b1afbc", tests = ["Core containersThatEachDestructorOfAListChanges"] }
+"test_core_maps.TheProgramInside.test_entries_that_are_added_while_clear_ends_the_others" = { digest = "b270298f8fbd7ade", tests = ["Core entriesThatAreAddedWhileClearEndsTheOthers"] }
+"test_core_text.TextForC.test_text_goes_whole_to_an_interface_that_takes_its_length" = { digest = "9489c9f38d77c78e", tests = ["Core textGoesWholeToAnInterfaceThatTakesItsLength"] }
+"test_core_text.TextForC.test_text_with_a_nul_is_refused_where_c_would_cut_it" = { digest = "6181367ae8210f15", tests = ["Core textWithANulIsRefusedWhereCWouldCutIt"] }
+"test_core_text.Compressed.test_every_member_of_a_joined_gzip_file_comes_out" = { digest = "5180af5e4a146fe5", tests = ["Core everyMemberOfAJoinedGzipFileComesOut"] }
+"test_core_text.RegularExpressions.test_groups_and_replacements" = { digest = "291f3b1b975ee4e0", tests = ["Core groupsAndReplacements"] }
+"test_core_text.Searches.test_a_search_finds_what_comparing_at_each_place_finds" = { digest = "226b4faaed97ff1b", tests = ["Core aSearchFindsWhatComparingAtEachPlaceFinds"] }
+"test_core_text.Ranges.test_the_error_names_both_numbers" = { digest = "d2d78d5e62e48ad5", tests = ["Core theErrorNamesBothNumbers"] }
+"test_core_text.Ranges.test_the_error_of_a_copied_text_names_its_length" = { digest = "7f7efc026eeb856b", tests = ["Core theErrorOfACopiedTextNamesItsLength"] }
+"test_security_core.TestCoreRuntimeAndCPURunSecurity.test_cpurun_stage_uaf_overflow_and_parallel_range_overflow" = { digest = "f3aaa4274e49e35f", tests = ["Core cpurunStageUafOverflowAndParallelRangeOverflow"] }
+"test_state_list.StateLists.test_a_tree_is_rows_and_a_ring_loses_its_oldest" = { digest = "b2e13967edf77fe6", tests = ["Core aTreeIsRowsAndARingLosesItsOldest"] }
+"test_state_list.StateLists.test_items_keep_their_keys_and_changes_are_undone" = { digest = "1fccff27f2ef3a1e", tests = ["Core itemsKeepTheirKeysAndChangesAreUndone"] }
+"test_state_list.StateLists.test_random_changes_agree_with_a_plain_list" = { digest = "5218eb3009754b5d", tests = ["Core randomChangesAgreeWithAPlainList"] }
+"test_stdlib_core.TestStdlibCorePrelude.test_audit1_compression_polish" = { digest = "15d343a87fee9798", tests = ["Core audit1CompressionPolish"] }
+"test_stdlib_core.TestStdlibCorePrelude.test_audit1_reactive" = { digest = "b4473078fad12f63", tests = ["Core audit1Reactive"] }
+"test_stdlib_core.TestStdlibCorePrelude.test_map_o1_hash_ihashable_and_set" = { digest = "c747f8ecab8a87c0", tests = ["Core mapO1HashIhashableAndSet"] }
+"test_stdlib_core.TestStdlibCorePrelude.test_memory_range_as_bytes_reinterpret_and_pin" = { digest = "b077fca3085fed19", tests = ["Core memoryRangeAsBytesReinterpretAndPin"] }
+"test_stdlib_core.TestStdlibCorePrelude.test_phase_s0_prelude_limits_math_and_ergonomics" = { digest = "f5e032befa7fb28f", tests = ["Core phaseS0PreludeLimitsMathAndErgonomics"] }
+"test_stdlib_core.TestStdlibCorePrelude.test_pure_btrc_ieee754_math" = { digest = "67ca44ba9d3e521f", tests = ["Core pureBtrcIeee754Math"] }
+"test_stdlib_core.TestStdlibCorePrelude.test_step19_weakref_json_opt_and_24bit_codecs" = { digest = "655915b568179e21", tests = ["Core step19WeakrefJsonOptAnd24bitCodecs"] }
+"test_stdlib_core.TestStdlibCorePrelude.test_string_and_builder_rich_ops" = { digest = "e74124ee87d40b21", tests = ["Core stringAndBuilderRichOps"] }
+"test_stdlib_core.TestStdlibCorePrelude.test_vector_mutations_and_stable_sort" = { digest = "40cad832d66d76b9", tests = ["Core vectorMutationsAndStableSort"] }
+"test_stdlib_core_extra.TestStdlibCoreExtra.test_collections_all_and_weighted_cache_zero_cycles" = { digest = "ff24b9dad97ad976", tests = ["Core collectionsAllAndWeightedCacheZeroCycles"] }
+"test_stdlib_core_extra.TestStdlibCoreExtra.test_pools_all" = { digest = "89d30e76541acab1", tests = ["Core poolsAll"] }
+"test_stdlib_core_extra.TestStdlibCoreExtra.test_reactive_diamond_weak_cycle" = { digest = "b468ea4f51334897", tests = ["Core reactiveDiamondWeakCycle"] }
+"test_stdlib_core_extra.TestStdlibCoreExtra.test_text_utf8_unicode_plurals_glob_and_regex_redos" = { digest = "78620aed43712576", tests = ["Core textUtf8UnicodePluralsGlobAndRegexRedos"] }
+"test_strings.Strings.test_a_character_by_its_number" = { digest = "1a290222a93b2069", tests = ["Core aCharacterByItsNumber", "CoreErrors aCharacterByItsNumber1", "CoreErrors aCharacterByItsNumber2", "CoreErrors aCharacterByItsNumber3", "CoreErrors aCharacterByItsNumber4", "CoreErrors aCharacterByItsNumber5", "CoreErrors aCharacterByItsNumber6", "CoreErrors aCharacterByItsNumber7", "CoreErrors aCharacterByItsNumber8", "CoreErrors aCharacterByItsNumber9"] }
+"test_strings.Strings.test_a_programs_own_type_does_not_change_what_a_literal_means" = { digest = "ec480121974ad60b", tests = ["Core aProgramsOwnTypeDoesNotChangeWhatALiteralMeans"] }
+"test_strings.Strings.test_f_string_errors_are_reported" = { digest = "168f4b002714c603", tests = ["Core fStringErrorsAreReported", "CoreErrors fStringErrorsAreReported1", "CoreErrors fStringErrorsAreReported2", "CoreErrors fStringErrorsAreReported3", "CoreErrors fStringErrorsAreReported4", "CoreErrorsWithoutCore fStringErrorsAreReported"] }
+"test_strings.Strings.test_strings_work_in_functions_fields_optionals_and_vectors" = { digest = "541b4406360ec73b", tests = ["Core stringsWorkInFunctionsFieldsOptionalsAndVectors"] }
+"test_text_buffer.TextBuffers.test_a_lambda_in_the_text_has_its_own_f_strings" = { digest = "4d049fcaefc89349", tests = ["Core aLambdaInTheTextHasItsOwnFStrings"] }
+"test_text_buffer.TextBuffers.test_a_text_that_changes_allocates_nothing" = { digest = "e6cdc5d41bdd161f", tests = ["Core aTextThatChangesAllocatesNothing"] }
+"test_text_buffer.TextBuffers.test_a_text_that_grows_gets_new_memory_and_an_empty_one_is_empty" = { digest = "905f682b2dd97aed", tests = ["Core aTextThatGrowsGetsNewMemoryAndAnEmptyOneIsEmpty"] }
+"test_text_buffer.TextBuffers.test_a_text_that_somebody_keeps_stays_as_it_was" = { digest = "1d2cda0d472715bd", tests = ["Core aTextThatSomebodyKeepsStaysAsItWas"] }
+"test_text_buffer.TextBuffers.test_after_an_error_the_next_text_is_right" = { digest = "07d397f22b99a0e7", tests = ["Core afterAnErrorTheNextTextIsRight"] }
+"test_text_buffer.TextBuffers.test_only_the_first_f_string_uses_the_memory" = { digest = "b5cf10ad2cd63abf", tests = ["Core onlyTheFirstFStringUsesTheMemory"] }
+"test_text_buffer.TextBuffers.test_the_buffer_can_be_named_and_written_to_directly" = { digest = "5dc338c3db8e09b7", tests = ["Core theBufferCanBeNamedAndWrittenToDirectly"] }
+"test_unicode.CodePoints.test_a_case_can_have_another_length" = { digest = "dfc0f01231c434bb", tests = ["Core aCaseCanHaveAnotherLength"] }
+"test_unicode.CodePoints.test_a_sigma_at_the_end_of_a_word" = { digest = "2d6fb9bbca092a27", tests = ["Core aSigmaAtTheEndOfAWord"] }
+"test_unicode.CodePoints.test_characters_that_are_the_same_as_others" = { digest = "356ca19a22e0fa7b", tests = ["Core charactersThatAreTheSameAsOthers"] }
+"test_unicode.CodePoints.test_every_composed_character_is_put_together_again" = { digest = "11708528aa008285", tests = ["Core everyComposedCharacterIsPutTogetherAgain"] }
+"test_unicode.CodePoints.test_no_code_point_changes_by_accident" = { digest = "36df56762ca6896e", tests = ["Core noCodePointChangesByAccident"] }
+"test_unicode.CodePoints.test_which_code_points_stay_together" = { digest = "ec7846849f3e4acd", tests = ["Core whichCodePointsStayTogether"] }
+"test_value_text.ValueText.test_a_function_has_no_text" = { digest = "92a51a7788f389d6", tests = ["Core aFunctionHasNoText", "CoreErrors aFunctionHasNoText1", "CoreErrors aFunctionHasNoText2"] }
+"test_value_text.ValueText.test_a_missing_value_is_null" = { digest = "c239c85800a71cb6", tests = ["Core aMissingValueIsNull"] }
+"test_value_text.ValueText.test_a_struct_shows_its_public_fields" = { digest = "67188491563b7ba7", tests = ["Core aStructShowsItsPublicFields"] }
+"test_value_text.ValueText.test_an_enum_shows_its_case_and_a_class_its_name" = { digest = "7917c6c9e11cf97f", tests = ["Core anEnumShowsItsCaseAndAClassItsName"] }
+"test_value_text.ValueText.test_an_enum_shows_the_values_of_its_case" = { digest = "0f72f1cb15c0b21e", tests = ["Core anEnumShowsTheValuesOfItsCase"] }
+"test_value_text.ValueText.test_collections_and_tuples_show_what_is_in_them" = { digest = "d4247edfa5d9b775", tests = ["Core collectionsAndTuplesShowWhatIsInThem"] }
+"test_value_text.ValueText.test_it_can_go_into_memory_that_is_there" = { digest = "478502aa6dabc8e5", tests = ["Core itCanGoIntoMemoryThatIsThere"] }
+"test_value_text.ValueText.test_text_is_in_quotes_only_inside_another_value" = { digest = "5e8e20218ef10d1f", tests = ["Core textIsInQuotesOnlyInsideAnotherValue"] }
+"test_value_text.ValueText.test_what_is_shown_has_a_limit" = { digest = "a64342a7fb11d9f9", tests = ["Core whatIsShownHasALimit"] }
+"test_vectors.Vectors.test_f16_and_bf16_arithmetic_conversions_and_formatting" = { digest = "a0421764b6145042", tests = ["Core f16AndBf16ArithmeticConversionsAndFormatting", "CoreErrorsWithoutCore f16AndBf16ArithmeticConversionsAndFormatting1", "CoreErrorsWithoutCore f16AndBf16ArithmeticConversionsAndFormatting2", "CoreErrorsWithoutCore f16AndBf16ArithmeticConversionsAndFormatting3"] }
+"test_vectors.Vectors.test_gpu_entry_validation_and_buffer_restrictions" = { digest = "d3a5eff271f634c6", tests = ["Core gpuEntryValidationAndBufferRestrictions", "CoreErrorsWithoutCore gpuEntryValidationAndBufferRestrictions1", "CoreErrorsWithoutCore gpuEntryValidationAndBufferRestrictions2", "CoreErrorsWithoutCore gpuEntryValidationAndBufferRestrictions3", "CoreErrorsWithoutCore gpuEntryValidationAndBufferRestrictions4", "CoreErrorsWithoutCore gpuEntryValidationAndBufferRestrictions5", "CoreErrorsWithoutCore gpuEntryValidationAndBufferRestrictions6", "CoreErrorsWithoutCore gpuEntryValidationAndBufferRestrictions7", "CoreErrorsWithoutCore gpuEntryValidationAndBufferRestrictions8", "CoreErrorsWithoutCore gpuEntryValidationAndBufferRestrictions9", "CoreErrorsWithoutCore gpuEntryValidationAndBufferRestrictions10", "CoreErrorsWithoutCore gpuEntryValidationAndBufferRestrictions11", "CoreErrorsWithoutCore gpuEntryValidationAndBufferRestrictions12", "CoreErrorsWithoutCore gpuEntryValidationAndBufferRestrictions13", "CoreErrorsWithoutCore gpuEntryValidationAndBufferRestrictions14", "CoreErrorsWithoutCore gpuEntryValidationAndBufferRestrictions15", "CoreErrorsWithoutCore gpuEntryValidationAndBufferRestrictions16", "CoreErrorsWithoutCore gpuEntryValidationAndBufferRestrictions17"] }
+"test_vectors.Vectors.test_main_can_prepare_a_call_with_an_instance_input" = { digest = "cf8c05fa3436b3ef", tests = ["Core mainCanPrepareACallWithAnInstanceInput"] }
+"test_vectors.Vectors.test_matrices_multiply_transpose_and_columns" = { digest = "3212bf9c461fe571", tests = ["Core matricesMultiplyTransposeAndColumns"] }
+"test_vectors.Vectors.test_vectors_splats_broadcast_swizzles_and_single_eval" = { digest = "f3cb5919b3387660", tests = ["Core vectorsSplatsBroadcastSwizzlesAndSingleEval1", "Core vectorsSplatsBroadcastSwizzlesAndSingleEval2"] }
+"test_collections.Collections.test_for_in_errors_and_narrowing_are_reported" = { digest = "s6a6485d811ff335", tests = ["CoreErrors forInErrorsAndNarrowingAreReported1", "CoreErrors forInErrorsAndNarrowingAreReported2", "CoreErrors forInErrorsAndNarrowingAreReported3", "CoreErrorsWithoutCore forInErrorsAndNarrowingAreReported"] }
+"test_collections.Collections.test_vector_literal_errors_are_reported" = { digest = "s275457369289d1c", tests = ["CoreErrors vectorLiteralErrorsAreReported1", "CoreErrors vectorLiteralErrorsAreReported2", "CoreErrors vectorLiteralErrorsAreReported3", "CoreErrors vectorLiteralErrorsAreReported4", "CoreErrors vectorLiteralErrorsAreReported5", "CoreErrorsWithoutCore vectorLiteralErrorsAreReported"] }
+"test_strings.Strings.test_string_errors_are_reported" = { digest = "21a7e86d59b42aba", tests = ["CoreErrors stringErrorsAreReported1", "CoreErrors stringErrorsAreReported2", "CoreErrors stringErrorsAreReported3", "CoreErrorsWithoutCore stringErrorsAreReported"] }
+"test_text_buffer.TextBuffers.test_only_a_package_with_native_code_asks_whether_an_object_is_unique" = { digest = "a4bf345805c3f693", tests = ["CoreErrors onlyAPackageWithNativeCodeAsksWhetherAnObjectIsUnique"] }
+"test_vectors.Vectors.test_vector_swizzle_arity_and_assignability_errors" = { digest = "63fc397c5b12951d", tests = ["CoreErrorsWithoutCore vectorSwizzleArityAndAssignabilityErrors1", "CoreErrorsWithoutCore vectorSwizzleArityAndAssignabilityErrors2", "CoreErrorsWithoutCore vectorSwizzleArityAndAssignabilityErrors3", "CoreErrorsWithoutCore vectorSwizzleArityAndAssignabilityErrors4", "CoreErrorsWithoutCore vectorSwizzleArityAndAssignabilityErrors5", "CoreErrorsWithoutCore vectorSwizzleArityAndAssignabilityErrors6", "CoreErrorsWithoutCore vectorSwizzleArityAndAssignabilityErrors7"] }
+"test_collections.Collections.test_a_loop_over_anything_that_gives_pairs" = { digest = "s6e6d73b26bdeb9f", tests = ["Core aListThatMakesItsPairs", "Core aLoopHasPairsOfItsOwn", "Core objectsInPairsEndWithTheirList", "CoreErrors aListOfThreesGivesNoPairs"] }
+"test_commands.Commands.test_a_command_line_asks_for_a_secret" = { digest = "sfdf966cc744dc56", tests = ["Core aCommandLineAsksForASecret"] }
+"test_commands.Commands.test_a_confirmation_is_for_the_same_arguments" = { digest = "sf45fa152517fa40", tests = ["Core aConfirmationIsForTheSameArguments"] }
+"test_commands.Commands.test_a_confirmation_is_for_the_same_secret" = { digest = "sc6660bdf482abad", tests = ["Core aConfirmationIsForTheSameSecret"] }
+"test_commands.Commands.test_a_secret_stays_out_of_the_journal_and_of_errors" = { digest = "sb69a45c64c0c04c", tests = ["Core aSecretStaysOutOfTheJournalAndOfErrors"] }
+"test_commands.Commands.test_command_lines_that_are_wrong" = { digest = "s896310ae6f3416f", tests = ["Core commandLinesThatAreWrong"] }
+"test_commands.Commands.test_help" = { digest = "sf83bd57f74f5593", tests = ["Core helpAndVersion", "Core aCommandThatIsMeantWhenNoneIsNamed"] }
+"test_commands.Commands.test_mcp" = { digest = "sd3099b55f45072f", tests = ["Core aServerNamesItselfAndItsTools", "Core callsHaveResultsAndRevisions", "Core messagesThatAreWrong"] }
+"test_core_maps.TheProgramInside.test_a_destructor_that_changes_the_container_where_a_call_makes_its_operand" = { digest = "se708fa6677a7d42", tests = ["Core aDestructorThatChangesTheContainerWhereACallMakesItsOperand"] }
+"test_core_maps.TheProgramInside.test_every_evicted_entry_is_heard_of_when_a_hash_throws" = { digest = "s7129ba38d7f7b48", tests = ["Core everyEvictedEntryIsHeardOfWhenAHashThrows"] }
+"test_core_operations.CoreOperations.test_bytes" = { digest = "s64413e23833ef4e", tests = ["Core bytesDoWhatLoopsDo"] }
+"test_core_operations.CoreOperations.test_bytes_that_wait_are_one_range" = { digest = "sdc2443b25e9d58d", tests = ["Core bytesThatWaitAreOneRange"] }
+"test_core_operations.CoreOperations.test_lists" = { digest = "sce72834b501c11b", tests = ["Core listsDoWhatLoopsDo"] }
+"test_core_operations.CoreOperations.test_numbers" = { digest = "s1432ebeaa5771c7", tests = ["Core finiteAndAlignedNumbers"] }
+"test_core_operations.CoreOperations.test_queues_and_slots" = { digest = "s7fd24e03379042b", tests = ["Core queuesAndSlots"] }
+"test_core_text.BrotliStreams.test_damaged_streams" = { digest = "sf7ae6c862847b9d", tests = ["Core damagedStreams"] }
+"test_core_text.BrotliStreams.test_every_transform_of_a_word" = { digest = "s8fd322fa8d96d5b", tests = ["Core everyTransformOfAWord"] }
+"test_core_text.BrotliStreams.test_every_word_of_the_dictionary" = { digest = "sc1cdb2cbfd95962", tests = ["Core everyWordOfTheDictionary"] }
+"test_core_text.BrotliStreams.test_streams_of_another_encoder" = { digest = "s543b4dc6fc4ae12", tests = ["Core streamsOfAnotherEncoder"] }
+"test_core_text.Characters.test_split_by_nothing_gives_whole_characters" = { digest = "s51fd64a3e8713e9", tests = ["Core splitByNothingGivesWholeCharacters"] }
+"test_core_text.Data.test_a_mistake_in_json_has_its_place" = { digest = "se3937351d704726", tests = ["Core aMistakeInJsonHasItsPlace"] }
+"test_core_text.Data.test_a_mistake_in_toml_has_its_place" = { digest = "sd231e1d1fed2d31", tests = ["Core aMistakeInTomlHasItsPlace"] }
+"test_core_text.Data.test_json_is_read_by_its_keys" = { digest = "s0a1c8fae26b5b08", tests = ["Core jsonIsReadByItsKeys"] }
+"test_core_text.Data.test_toml_dates_and_times" = { digest = "s8df1b28435131ce", tests = ["Core tomlDatesAndTimes"] }
+"test_core_text.DeflateCodes.test_only_the_codes_that_zlib_takes" = { digest = "see0e8f6d75781a8", tests = ["Core onlyTheCodesThatZlibTakes"] }
+"test_core_text.RegularExpressions.test_a_glob_of_open_classes_takes_as_long_as_it_is" = { digest = "sba9351a59e056a1", tests = ["Core aGlobOfOpenClassesTakesAsLongAsItIs"] }
+"test_core_text.RegularExpressions.test_a_pattern_of_open_classes_takes_as_long_as_it_is" = { digest = "s985b039a873d400", tests = ["Core aPatternOfOpenClassesTakesAsLongAsItIs"] }
+"test_core_text.RegularExpressions.test_a_search_that_is_kept_allocates_nothing" = { digest = "sad1921e32466f09", tests = ["Core aSearchThatIsKeptAllocatesNothing", "Core whatASearchHasBetweenItsMatches", "Core onePatternServesSeveralThreads", "Core whereMatchesStart"] }
+"test_core_text.RegularExpressions.test_the_longest_first_match_and_its_groups_are_those_of_an_exact_search" = { digest = "sad5ddf9d5d122f0", tests = ["Core theLongestFirstMatchAndItsGroupsAreThoseOfAnExactSearch"] }
+"test_core_text.RegularExpressions.test_what_a_pattern_means_or_an_error" = { digest = "s61a462cc4ac9570", tests = ["Core whatAPatternMeans", "Core patternsThatAreRefused"] }
+"test_core_text.Searches.test_a_search_takes_as_long_as_the_texts" = { digest = "s25f0bc961d96eae", tests = ["Core aSearchTakesAsLongAsTheTexts"] }
+"test_core_text.ZipNames.test_a_count_of_entries_that_the_directory_has_no_room_for" = { digest = "s8ccfc83cc1f9eb0", tests = ["Core aCountOfEntriesThatTheDirectoryHasNoRoomFor"] }
+"test_core_text.ZipNames.test_other_programs_read_the_names" = { digest = "s2d59fa788878e25", tests = ["Core otherProgramsReadTheNames", "Core namesOfOtherProgramsKeepTheirBytes"] }
+"test_main_queue.MainQueues.test_only_the_main_thread_has_the_queues" = { digest = "sb6eafd52195c2f3", tests = ["CoreErrors aQueueOfItsOwn", "CoreErrors anObjectToKeep", "CoreErrors anObjectToLetGo", "CoreErrors whatIsKept", "CoreErrors allThatWaits", "CoreErrors waitingForMore", "CoreErrors watchingWrites", "CoreErrors aStateOfItsOwn"] }
+"test_stdlib_core.TestStdlibCorePrelude.test_round1_soundness_aliasing_overflow_sort_map_and_ieee754" = { digest = "saa58884809230fd", tests = ["Core lengthsThatOverflow", "Core aListCannotChangeWhileItIsSorted", "Core anErrorWhileAListIsSortedLosesNoItem", "Core aMapLetsGoOfWhatIsRemoved", "Core nanIsOneKey", "Core twoThreadsViewOneList", "Core functionsAtTheEndsOfTheirRange", "Bytes aWriteIsSeenThroughAViewOfAnotherType", "CoreErrors aRangeOfBytesIsNoRangeOfBools", "CoreErrors theBytesOfBoolsCannotBeWritten"] }
+"test_stdlib_core_extra.TestStdlibCoreExtra.test_a_watcher_hears_of_the_next_write_whatever_was_written_before" = { digest = "se96b224c5e42140", tests = ["Core aWatcherHearsOfTheNextWriteWhateverWasWrittenBefore"] }
+"test_stdlib_core_extra.TestStdlibCoreExtra.test_audit_regressions_and_negative_cases" = { digest = "sd6e1b8d238ce77f", tests = ["Core aWrongChecksumIsAnError", "Core prefixCodesOfBrotli", "Core foldersInAGlob", "Core patternsWithoutAMeaningOrAnEnd", "Core textOfOtherWidths", "Core aPoolOfBuffersTakesEachBackOnce"] }
+"test_stdlib_core_extra.TestStdlibCoreExtra.test_bytes_bits_bitstream_hashes_base64_and_math_python_cross_check" = { digest = "se73809def6a50c6", tests = ["Core bytesInBothOrders", "Core bitsOfAWord", "Core fieldsOfAFewBits", "Core base64AndHexadecimalDigits", "Core hashesOfText", "Core randomNumbersComeFromTheirSeed", "Core numbersOf128Bits", "Bytes thePublishedChecksums"] }
+"test_stdlib_core_extra.TestStdlibCoreExtra.test_compression_python_zlib_gzip_zipfile_interop_and_brotli" = { digest = "sb5d61b75d48854c", tests = ["Core streamsOfZlib", "Core otherProgramsReadWhatThisOneCompresses", "Core brotliReadsWhatItWrote", "Core noMoreThanTheLimitComesOut", "Core storedAndCompressedFiles", "Core archivesThatAreRefused"] }
+"test_stdlib_core_extra.TestStdlibCoreExtra.test_json_python_parity_toml_and_time_pre1970" = { digest = "s6dac01d5960e597", tests = ["Core jsonIsWrittenAsPythonWritesIt", "Core jsonThatIsRefused", "Core aTapeIsSearchedByItsFieldsAndItems", "Core tomlInAllItsForms", "Core tomlThatIsRefused", "Core datesBeforeAndAfter1970", "Core timeOnAClockThatATestMoves"] }
+"test_text_bytes.TextFromBytes.test_only_utf_8_becomes_a_string" = { digest = "s95ce1833f97bc83", tests = ["Core piecesOfTextWithBrokenOnesBetween", "Core oneByteAndAPartOfTheBytes"] }
+"test_unicode.CodePoints.test_the_edges_of_every_property" = { digest = "sfd2240089f6cd5a", tests = ["Core theEdgesOfEveryProperty"] }
+
+[left]
+"test_vectors.Vectors.test_a_shader_can_call_a_helper_that_main_cannot" = "an error about main"
+"test_vectors.Vectors.test_dsp_and_gpu_effect_and_stage_checks" = "an error about main"
+"test_vectors.Vectors.test_main_cannot_read_a_compute_id_through_a_callback" = "an error about main"
+"test_vectors.Vectors.test_main_cannot_read_a_compute_invocation_id" = "an error about main"

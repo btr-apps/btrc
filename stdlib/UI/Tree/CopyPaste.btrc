@@ -1,0 +1,253 @@
+//! CopyPaste: Cut, Copy, Paste and Select All, for the menu "Edit", the keys, the palette and a driver.
+//!
+//! In a field they're about its text, and the system does them. Elsewhere Copy takes what the view with the focus `gives`, and Paste runs the
+//! command that a view `takes`, as a drop there does. So an app that says these two things has a clipboard.
+
+import Library.Commands.{Command, Commands, Content};
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.Background;
+import Library.Geometry.{Point, Rect};
+import Library.UI.Backends.UIBackend;
+import Library.UI.ControlCatalog;
+import Library.UI.Input.Keymap;
+import Library.UI.Items.ItemLead;
+import Library.UI.Services.{Clipboard, Menu};
+import Library.UI.Tree.{ControlHost, FocusScopes, NodeHandlers, RunningApp, Session, ViewTree};
+import Library.UI.View.View;
+
+/// What a window copies and pastes, as `session.copyPaste`.
+public class CopyPaste {
+	private const ControlHost host;
+	@weak UISession? session = null;
+	/// The view that takes what is pasted, and the command that it runs then.
+	private Handle<View> taker = Handle();
+	private string command = "";
+
+	CopyPaste(ControlHost host) {
+		self.host = host;
+	}
+
+	/// Whether a person types in a field now, so that all this is about its text.
+	private bool isInField {
+		get {
+			Handle<View> focused = self.host.focusedHandle;
+			return self.host.tree.isValid(focused) && controlIsTyped(self.host.tree.kindOf(focused));
+		}
+	}
+
+	/// Whether the command called `name`, one of the four, has something to do now.
+	bool can(string name) {
+		if (self.isInField) {
+			return self.fields != null;
+		}
+		switch (name) {
+			case PASTE:
+				ContentOffer offer = offerOfClipboard();
+				Copied? kept = Copied.last();
+				return self.find(offer, kept != null && kept.offer === offer ? kept.source : Handle());
+			case CUT:
+				Content? content = self.given(false);
+				return content != null && self.canMove(content);
+			case COPY:
+				return self.canGive;
+			default:
+				return self.host.handlers[self.host.focusedHandle].lead != null;
+		}
+	}
+
+	/// Does the command called `name`, and returns what the rest of it does later.
+	Run start(string name) {
+		TextEdit edit = name == CUT ? TextEdit.Cut : name == COPY ? TextEdit.Copy : name == PASTE ? TextEdit.Paste : TextEdit.SelectAll;
+		if (self.isInField) {
+			self.fields?.editText(edit);
+			return ended();
+		}
+		switch (edit) {
+			case TextEdit.Paste:
+				return Clipboard.read((content) => {
+					if (content != null) {
+						@weak(self)?.paste(content);
+					}
+				});
+			case TextEdit.SelectAll:
+				KeyChord? all = KeyChord.parse("Primary+A");
+				if (all != null) {
+					self.host.dispatchKey(all);
+				}
+				return ended();
+			default:
+				Content? content = self.given(true);
+				if (content == null) {
+					return ended();
+				}
+				return Copied(content, self.host.focusedHandle, edit == TextEdit.Cut && self.canMove(content)).write();
+		}
+	}
+
+	/// Runs the command of the view that takes `content` where the focus is, and returns whether there is one. In a list it goes after the
+	/// selected items. A backend calls it when the system itself gives what is pasted, as a browser does with its event.
+	public bool paste(Content content) {
+		UISession? session = self.session;
+		if (session == null || session.isClosed) {
+			return false;
+		}
+		session.useCommands();
+		Copied? kept = Copied.last();
+		Copied? own = kept != null && kept.content === content ? kept : null;
+		if (!self.find(ContentOffer.of(content), own != null ? own.source : Handle())) {
+			return false;
+		}
+		ItemLead? lead = self.leadOf(self.taker, false);
+		bool isMoved = false;
+		if (own != null && own.isCut) {
+			isMoved = FocusScopes.isIn(self.host.tree, own.source, self.taker);
+			own.isCut = false;
+		}
+		bool isTaken = session.commands.give(self.command, content, ContentPlace(lead.next, isCopy = !isMoved));
+		session.finishInput();
+		return isTaken;
+	}
+
+	/// What the system does in a field, or null where it only does that by its own keys.
+	private IUITextEditing? fields { get => self.session.backend as IUITextEditing?; }
+
+	/// What the keys act on in the list `node`, or null if it isn't a list with a selection.
+	private ItemLead? leadOf(Handle<View> node, bool shows) {
+		@ui Function<ItemLead(bool)>? ask = self.host.handlers[node].lead;
+		return ask != null ? ask(shows) : null;
+	}
+
+	/// Whether there is something to copy. A cell that isn't in view counts as one that gives something, until somebody asks it.
+	private bool canGive {
+		get {
+			ItemLead? lead = self.leadOf(self.host.focusedHandle, false);
+			return lead != null && lead.isAny && lead.cell.isNone || !self.source(false).isNone;
+		}
+	}
+
+	/// The view that gives what is copied: in a list the cell of the selected item or a view in it, and elsewhere the view with the focus or one
+	/// around it.
+	private Handle<View> source(bool shows) {
+		Handle<View> focused = self.host.focusedHandle;
+		ItemLead? lead = self.leadOf(focused, shows);
+		if (lead != null && lead.isAny) {
+			if (lead.cell.isNone && shows) {
+				// The list has scrolled to the item, and has its cell once it's laid out.
+				self.session?.finishInput();
+				lead = self.leadOf(focused, false);
+			}
+			return lead != null ? self.giverIn(lead.cell) : Handle();
+		}
+		Handle<View> node = lead == null ? focused : Handle();
+		while (self.host.tree.isValid(node) && self.host.handlers[node].given == null) {
+			node = self.host.tree.parentOf(node);
+		}
+		return node;
+	}
+
+	/// The first view that gives something, of `node` and all that is in it.
+	private Handle<View> giverIn(Handle<View> node) {
+		if (!self.host.tree.isValid(node) || self.host.handlers[node].given != null) {
+			return node;
+		}
+		Handle<View> child = self.host.tree.firstChildOf(node);
+		while (!child.isNone) {
+			Handle<View> found = self.giverIn(child);
+			if (!found.isNone) {
+				return found;
+			}
+			child = self.host.tree.nextSiblingOf(child);
+		}
+		return Handle();
+	}
+
+	/// What there is to copy, or null. A view that shows many things gives what was pressed last in it.
+	private Content? given(bool shows) {
+		Handle<View> node = self.source(shows);
+		@ui Function<Content?(Point)>? give = self.host.isInteractable(node) ? self.host.handlers[node].given : null;
+		if (give == null) {
+			return null;
+		}
+		Rect place = self.host.layout.frame.rectOf(self.host.tree, node) || Rect();
+		Point pressed = self.session.pointing.pressedAt || place.center;
+		Point at = place.contains(pressed) ? pressed : place.center;
+		return give(Point(at.x - place.x, at.y - place.y));
+	}
+
+	/// Whether the view that gives `content` also takes it, so that its items can move there. Only then they can be cut.
+	private bool canMove(Content content) {
+		return content.hasAnyItems && !self.around(self.host.focusedHandle, ContentOffer.of(content), self.host.focusedHandle).isNone;
+	}
+
+	/// Finds the view that takes `offer` when it's pasted now: the one with the focus or one around it, or else the only one in the window that
+	/// does, or whose command all of them have. `source` is the view that it comes out of, or none.
+	private bool find(ContentOffer offer, Handle<View> source) {
+		self.taker = self.around(self.host.focusedHandle, offer, source);
+		if (!self.taker.isNone) {
+			return true;
+		}
+		string found = "";
+		for (i64 slot = 0; slot < self.host.handlers.slotCount; slot += 1) {
+			Handle<View> node = self.host.handlers.handleAt(slot);
+			string command = self.commandOf(node, offer, source);
+			if (command.isEmpty || command == found) {
+				continue;
+			}
+			if (!found.isEmpty) {
+				self.taker = Handle();
+				return false;
+			}
+			found = command;
+			self.taker = node;
+		}
+		self.command = found;
+		return !found.isEmpty;
+	}
+
+	/// `node` or the nearest view around it that takes `offer`, or none. `self.command` is its command then.
+	private Handle<View> around(Handle<View> node, ContentOffer offer, Handle<View> source) {
+		Handle<View> outer = node;
+		while (self.host.tree.isValid(outer)) {
+			self.command = self.commandOf(outer, offer, source);
+			if (!self.command.isEmpty) {
+				return outer;
+			}
+			outer = self.host.tree.parentOf(outer);
+		}
+		return Handle();
+	}
+
+	/// The command with which `node` takes `offer`, or "". `source` is the view that it comes out of, or none.
+	private string commandOf(Handle<View> node, ContentOffer offer, Handle<View> source) {
+		NodeHandlers? handlers = self.host.handlers[node];
+		Commands? commands = self.host.commands;
+		if (handlers == null || commands == null || handlers.takers.isEmpty || !self.host.isInteractable(node)) {
+			return "";
+		}
+		return handlers.commandFor(offer, commands, FocusScopes.isIn(self.host.tree, source, node));
+	}
+}
+
+/// A `Run` that has nothing more to do.
+Run ended() {
+	Run run = Run();
+	run.end();
+	return run;
+}
+
+/// Adds the four commands to those of an app, for the window that `current` gives. The app keeps its own ones of these names, and its own
+/// commands with these keys.
+void addCopyPaste(Commands commands, @ui Function<CopyPaste?()> current) {
+	@ui Function<void(string, string, string)> add = (name, label, shortcut) => {
+		if (commands.find(name) != null) {
+			return;
+		}
+		// A field in a dialog has them too, so they aren't of a window alone.
+		Command command = Command(name, label, shortcut = freeShortcut(commands, [shortcut]), menu = EDIT_MENU, section = CLIPBOARD_SECTION, ofApp = true);
+		commands.registerBackground(command, (_args) => current()?.start(name) || ended(), () => current()?.can(name) == true);
+	};
+	add(CUT, "Cut", "Primary+X");
+	add(COPY, "Copy", "Primary+C");
+	add(PASTE, "Paste", "Primary+V");
+	add(SELECT_ALL, "Select All", "Primary+A");
+}

@@ -1,0 +1,27 @@
+# The tests in Python that btrc tests have taken the place of, each with a digest of what it was then, and the literal ones that
+# stay, with the reason. move.py writes this file.
+
+[moved]
+"test_corpus_ported.TestCorpusPorted.test_algorithms_quicksort_tree_and_hash_table" = { digest = "f98865774489fed5", tests = ["Net algorithmsQuicksortTreeAndHashTable"] }
+"test_corpus_ported.TestCorpusPorted.test_classes_inheritance_generics_and_functions" = { digest = "89997dfdce8abe29", tests = ["Net classesInheritanceGenericsAndFunctions"] }
+"test_corpus_ported.TestCorpusPorted.test_core_sin_eating_helpers" = { digest = "d5ae177a268b113f", tests = ["Net coreSinEatingHelpers"] }
+"test_corpus_ported.TestCorpusPorted.test_json_tape_queries_and_a_toml_tree" = { digest = "c7ac1fbfca978468", tests = ["Net jsonTapeQueriesAndATomlTree"] }
+"test_corpus_ported.TestCorpusPorted.test_memory_arc_cycles_weak_and_exceptions" = { digest = "a69e46cee671e10f", tests = ["Net memoryArcCyclesWeakAndExceptions"] }
+"test_corpus_ported.TestCorpusPorted.test_stdlib_cross_package_all_five" = { digest = "be5d63fa54804fc3", tests = ["Net stdlibCrossPackageAllFive"] }
+"test_corpus_ported.TestCorpusPorted.test_step16_round2_safety_regressions" = { digest = "0e99f3a2d114c2f8", tests = ["Net step16Round2SafetyRegressions"] }
+"test_net_codes.TestNetCodes.test_every_alert_of_the_rfc_has_a_name" = { digest = "fe5d68b4364f60c5", tests = ["Net everyAlertOfTheRfcHasAName"] }
+"test_security_net.TestNetSecurityHardening.test_net_security_hardening_url_dns_rpc_http_and_channel" = { digest = "e0e3182b8b3037ad", tests = ["Net netSecurityHardeningUrlDnsRpcHttpAndChannel"] }
+"test_stdlib_net_xplat.TestStdlibNetCrossPlatform.test_live_posix_getaddrinfo_so_error_ipv6_udp_and_http_limits" = { digest = "c2c240b7af202b9f", tests = ["Net livePosixGetaddrinfoSoErrorIpv6UdpAndHttpLimits"] }
+"test_stdlib_system_net.TestLibrarySystem.test_file_and_directory_lifecycle" = { digest = "3adf6622bd2cc0ec", tests = ["Net fileAndDirectoryLifecycle"] }
+"test_stdlib_system_net.TestLibrarySystem.test_sync_jobs_and_process_metrics" = { digest = "1551c8ab18040aeb", tests = ["Net syncJobsAndProcessMetrics"] }
+"test_stdlib_system_net.TestLibrarySystem.test_tables_error_path_and_env_clock" = { digest = "7b74afff49f3c31a", tests = ["Net tablesErrorPathAndEnvClock"] }
+"test_stdlib_system_net.TestLibraryNet.test_http_round1_smuggling_and_ctl_hardening" = { digest = "a6becccdc8f5e96d", tests = ["Net httpRound1SmugglingAndCtlHardening"] }
+"test_stdlib_system_net.TestLibraryNet.test_live_tcp_udp_loopback_and_dns" = { digest = "bd3473d2b11e4d34", tests = ["Net liveTcpUdpLoopbackAndDns"] }
+"test_stdlib_system_net.TestLibraryNet.test_live_unix_loopback" = { digest = "f8529783a15adf24", tests = ["Net liveUnixLoopback"] }
+"test_stdlib_system_net.TestLibraryNet.test_url_mime_http_status_and_codec" = { digest = "06ba9742a4670da5", tests = ["Net urlMimeHttpStatusAndCodec"] }
+"test_json_rpc.JSONRPC.test_messages_in_a_stream" = { digest = "se9f456862892b31", tests = ["Net aLongMessageWithAHeader", "Net bothFormsInOneStream", "Net messagesThatAreRefused", "Net streamsThatEndInAMessage", "Net aNotificationHasNoNumber"] }
+"test_net_client_connections.TestClientConnections.test_the_compiler_refuses_what_would_change_a_request_that_is_sent" = { digest = "sf41e2931e8d6a34", tests = ["NetErrors nobodyChangesABodyThatIsSent", "NetErrors nobodyReadsABodyThatIsSent", "NetErrors nobodyKeepsAPartOfABodyThatIsSent", "NetErrors nobodyChangesHeadersThatAreSent", "NetErrors nobodySendsHeadersTwice", "NetErrors nobodySendsHeadersThatAnotherHas", "NetErrors copiesCanBeSentAgain"] }
+
+[left]
+"test_net_limits.TestWriteDeadline.test_tcp_write_to_a_peer_that_never_reads" = "tcpWriteToAPeerThatNeverReads: line 1 that it prints is \"send: connection reset by peer (code 104) after 241 ms\", not \"timed out in time\""
+"test_net_limits.TestWriteDeadline.test_tcp_write_to_a_slow_peer_has_one_deadline" = "tcpWriteToASlowPeerHasOneDeadline: line 1 that it prints is \"send: connection reset by peer (code 104) after 242 ms\", not \"timed out in time\""

@@ -1,0 +1,4 @@
+# Lids, for the tests of what another package can use.
+[package]
+name = "Lids"
+stdlib = ["Library.Core"]

@@ -3,6 +3,7 @@
 import Library.Core.Data.JSON;
 import Library.Core.Math.Random;
 import Library.Core.Time.Clock;
+import Library.Geometry.Point;
 import Library.Image.Color;
 import Library.Testing.Measure;
 import Library.Testing.QASuite;
@@ -11,7 +12,9 @@ import Library.Testing.UITelemetry;
 import Library.Testing.UIWatchdog;
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
+import Library.UI.Question;
 import Library.UI.FrameBuffer;
+import Library.UI.Input.Pointer;
 
 const f64 MONKEY_FALLBACK_VIEWPORT_W = 640.0;
 const f64 MONKEY_FALLBACK_VIEWPORT_H = 400.0;
@@ -237,7 +240,7 @@ public class UIMonkey {
 				}
 				if (nd.visible && nd.enabled && controlIsInteractive(nd.kind)) {
 					interactive.push(nd);
-					if (nd.kind == ControlKind.TextField || nd.kind == ControlKind.SearchField) {
+					if (controlIsTyped(nd.kind)) {
 						textFields.push(nd);
 					}
 				}
@@ -247,7 +250,12 @@ public class UIMonkey {
 			string label = "";
 			bool resizes = false;
 			Vector<UISyntheticEvent> events = Vector<UISyntheticEvent>(3); // made before anything is measured
-			if (op == 0 && !interactive.isEmpty) {
+			Question? asked = target.question;
+			if (op == 0 && asked != null) {
+				i64 place = rng.nextRange(0, asked.answers.length);
+				events.push(UISyntheticEvent.Answer(place));
+				label = f"answer:{asked.answers[place].label}";
+			} else if (op == 0 && !interactive.isEmpty) {
 				UIInspectNode pick = interactive[rng.nextRange(0, interactive.length)];
 				string nm = !pick.tag.isEmpty ? pick.tag : controlKindName(pick.kind);
 				if (pick.kind == ControlKind.Switch) {
@@ -269,9 +277,9 @@ public class UIMonkey {
 				f64 x1 = f64(rng.nextRange(0, wSpan));
 				f64 y1 = f64(rng.nextRange(0, hSpan));
 				i64 ts0 = Clock.monotonicNanos();
-				events.push(UISyntheticEvent.PointerDown(x0, y0, ts0));
-				events.push(UISyntheticEvent.PointerMove((x0 + x1) * 0.5, (y0 + y1) * 0.5, ts0 + 1));
-				events.push(UISyntheticEvent.PointerUp(x1, y1, ts0 + 2));
+				events.push(UISyntheticEvent.PointerDown(Pointer(Point(x0, y0), ts0)));
+				events.push(UISyntheticEvent.PointerMove(Pointer(Point((x0 + x1) * 0.5, (y0 + y1) * 0.5), ts0 + 1)));
+				events.push(UISyntheticEvent.PointerUp(Pointer(Point(x1, y1), ts0 + 2)));
 				label = f"drag:{i64(x0)},{i64(y0)}->{i64(x1)},{i64(y1)}";
 			} else if (op == 2) {
 				string chord = chords[rng.nextRange(0, chords.length)];

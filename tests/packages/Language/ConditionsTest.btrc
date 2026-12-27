@@ -1,4 +1,4 @@
-//! Moved from test_conditions.Conditions.
+//! When the objects end that only the condition of an `if`, or the value of a `switch`, needs.
 
 import Library.Core.Concurrency.Mutex;
 import Library.Testing.Test;

@@ -1,0 +1,15 @@
+//! How types lie in memory and in files: structs with a `@layout`, offsets of fields, and how large a value can be.
+
+import Library.Testing.Test;
+
+struct Cell { public u8 kind; public f32[3] w; public u32 tag; public Pair<u8, i64> pair; }
+
+struct Pair<A, B> { public A left; public B right; }
+
+i64 right<A, B>(A a, B b) { return @offsetOf<Pair<A, B>>(right); }
+
+@test void offsetOfAField() {
+	Test.prints(["0 4 16 24", "4 8"]);
+	Console.print(f"{@offsetOf<Cell>(kind)} {@offsetOf<Cell>(w)} {@offsetOf<Cell>(tag)} {@offsetOf<Cell>(pair)}");
+	Console.print(f"{@offsetOf<Pair<u8, i32>>(right)} {right(u8(1), i64(2))}");
+}

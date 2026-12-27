@@ -18,6 +18,7 @@ from pathlib import Path
 from unittest import mock
 
 from btrc import build
+from shared_tools import thread_sanitizer
 from test_build import run_program
 from tests import devices, native_sdks, real_headers
 
@@ -27,7 +28,10 @@ ONLY_WINE = ("FAILED a program with a long path: CreateProcessW", "FAILED proces
              "FAILED replacing a file while others read it: SetFileInformationByHandle",
              "FAILED half a surrogate pair in the name of a new file",
              "FAILED a replaced file keeps its attributes: AS, A",
-             "FAILED run in a folder that a child can't start in: no error", "FAILED spawn in a folder that a child can't start in: no error")
+             "FAILED run in a folder that a child can't start in: no error", "FAILED spawn in a folder that a child can't start in: no error",
+             # Windows tells of the end of a connection at once. Wine's server looks for it with a read that takes nothing out (`sock_poll_event` in
+             # server/sock.c), and finds it only when everything that came before has been read.
+             "FAILED a socket: the end", "FAILED a place that leaves something unread hears of the end every time")
 # Wine starts every process with the help of others, so nothing tells how much time the program itself used. This only ends a run that hangs.
 WINE_SECONDS = 900
 
@@ -75,6 +79,23 @@ class TestSystemChecks(unittest.TestCase):
 
     def test_on_this_machine(self):
         self.passes(self.build().executable)
+
+    def test_the_thread_sanitizer_finds_nothing_in_the_poller(self):
+        (self.dir / "SystemChecks" / "Main.btrc").write_text("""import SystemChecks.{Checks, HandleChecks, PollerChecks};
+
+i32 main() {
+	Checks check = Checks();
+	checkPoller(check);
+	checkHandles(check);
+	Console.print(f"{check.passed} passed, {check.failed} failed");
+	return check.failed == 0 ? 0 : 1;
+}
+""")
+        with thread_sanitizer(self, self.dir):
+            executable = self.build().executable
+        done = run_program(executable, cwd=self.dir, seconds=600)
+        self.assertEqual(done.stderr, "")
+        self.check(done, least=20)
 
     def test_on_linux_with_musl(self):
         programs = self.programs("linux", "checks")

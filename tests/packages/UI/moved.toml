@@ -1,0 +1,77 @@
+# The tests in Python that btrc tests have taken the place of, each with a digest of what it was then, and the literal ones that
+# stay, with the reason. move.py writes this file.
+
+[moved]
+"test_background.BackgroundWork.test_a_window_that_closes_says_which_commands_failed_or_were_not_done" = { digest = "7e4895424eabfd62", tests = ["UI aWindowThatClosesSaysWhichCommandsFailedOrWereNotDone"] }
+"test_destructors_inside.DestructorsInside.test_a_backend_that_fails_or_calls_back" = { digest = "352940844d21689c", tests = ["UI aBackendThatFailsOrCallsBack"] }
+"test_destructors_inside.DestructorsInside.test_a_layout_that_grows" = { digest = "3ccfbf20055873cf", tests = ["UI aLayoutThatGrows"] }
+"test_destructors_inside.DestructorsInside.test_a_refinery_that_gets_a_payload_while_it_makes_one" = { digest = "0aa4e7957b5c1200", tests = ["UI aRefineryThatGetsAPayloadWhileItMakesOne"] }
+"test_destructors_inside.DestructorsInside.test_a_subtree_whose_bindings_use_the_tree_when_they_end" = { digest = "c8b61006da24630d", tests = ["UI aSubtreeWhoseBindingsUseTheTreeWhenTheyEnd"] }
+"test_destructors_inside.DestructorsInside.test_a_transaction_that_ends" = { digest = "3671f2f10b209231", tests = ["UI aTransactionThatEnds"] }
+"test_layout_audit.Pictures.test_image_diff" = { digest = "faffbacba4a64783", tests = ["UI imageDiff"] }
+"test_layout_audit.Layouts.test_layout_audit_parent_handle_z_layers_text_overflow_and_wcag" = { digest = "9b1be2abe1857f5f", tests = ["UI layoutAuditParentHandleZLayersTextOverflowAndWcag"] }
+"test_stdlib_ui.TestStdlibUi.test_all_composed_scaffolds_with_distinct_tag_prefixes" = { digest = "3e4e4bb5abf6d3db", tests = ["UI allComposedScaffoldsWithDistinctTagPrefixes"] }
+"test_stdlib_ui.TestStdlibUi.test_catalogs_theme_wcag_and_hardware_agnosticism" = { digest = "908e1c030bd5834a", tests = ["UI catalogsThemeWcagAndHardwareAgnosticism"] }
+"test_stdlib_ui.TestStdlibUi.test_gesture_keymap_and_command_dispatcher" = { digest = "6501c5a2fe927e10", tests = ["UI gestureKeymapAndCommandDispatcher"] }
+"test_stdlib_ui.TestStdlibUi.test_gpu_sdf_rgba_frame_scaling_and_inspection_contract" = { digest = "1eaa70648f2152b8", tests = ["UI gpuSdfRgbaFrameScalingAndInspectionContract"] }
+"test_stdlib_ui.TestStdlibUi.test_items_1m_rows_camera2d_and_physical_lod_refinery" = { digest = "875278719d88ae01", tests = ["UI items1mRowsCamera2dAndPhysicalLodRefinery"] }
+"test_stdlib_ui.TestStdlibUi.test_items_use_their_cells_again_and_keep_the_one_in_use" = { digest = "f5bb234834dab6b9", tests = ["UI itemsUseTheirCellsAgainAndKeepTheOneInUse"] }
+"test_stdlib_ui.TestStdlibUi.test_unified_z_layered_grid_and_mount_once_reactive_bindings" = { digest = "d273a57d59906108", tests = ["UI unifiedZLayeredGridAndMountOnceReactiveBindings"] }
+"test_ui_handlers.Handlers.test_a_click_changes_states_and_begins_work" = { digest = "ace8077ceb22356e", tests = ["UI aClickChangesStatesAndBeginsWork"] }
+"test_ui_handlers.Handlers.test_a_command_of_a_program_without_a_window_may_wait" = { digest = "8290b9a3f449154c", tests = ["UI aCommandOfAProgramWithoutAWindowMayWait"] }
+"test_ui_items.Items.test_a_menu_selects_the_item_under_it_first" = { digest = "de2b441558100d3f", tests = ["UI aMenuSelectsTheItemUnderItFirst"] }
+"test_ui_items.Items.test_a_screen_reader_hears_which_row_it_is_of_how_many" = { digest = "3bdf9b85db599001", tests = ["UI aScreenReaderHearsWhichRowItIsOfHowMany"] }
+"test_ui_items.Items.test_all_rows_are_equally_high_on_every_display" = { digest = "ceeca9c5144c3384", tests = ["UI allRowsAreEquallyHighOnEveryDisplay"] }
+"test_ui_items.Items.test_an_item_that_ends_gives_the_view_others" = { digest = "973347561c05d125", tests = ["UI anItemThatEndsGivesTheViewOthers"] }
+"test_ui_items.Items.test_items_of_different_heights_are_found" = { digest = "303acdc478e92e09", tests = ["UI itemsOfDifferentHeightsAreFound"] }
+"test_ui_items.Items.test_items_that_change_while_they_are_shown" = { digest = "654a897b85dc0eec", tests = ["UI itemsThatChangeWhileTheyAreShown"] }
+"test_ui_painting.Painting.test_random_shapes_keep_their_pixels" = { digest = "7a5881c31be7ab7d", tests = ["UI randomShapesKeepTheirPixels"] }
+"test_ui_screens.Screens.test_100000_items_need_only_the_cells_that_are_seen" = { digest = "b72f899d6d3c683f", tests = ["UI with100000ItemsNeedOnlyTheCellsThatAreSeen"] }
+"test_ui_screens.Screens.test_a_command_is_found_by_a_part_of_its_name" = { digest = "f6629f0c40fcfc6e", tests = ["UI aCommandIsFoundByAPartOfItsName"] }
+"test_ui_screens.Screens.test_a_command_that_needs_a_confirmation_asks_first" = { digest = "6ae313b85271b8cb", tests = ["UI aCommandThatNeedsAConfirmationAsksFirst"] }
+"test_ui_screens.Screens.test_a_control_changes_a_state_and_shows_it" = { digest = "f4dffe44cdc1c1b0", tests = ["UI aControlChangesAStateAndShowsIt"] }
+"test_ui_screens.Screens.test_a_layer_over_a_stage_never_moves_it" = { digest = "557b0bd9538247e8", tests = ["UI aLayerOverAStageNeverMovesIt"] }
+"test_ui_screens.Screens.test_a_picture_and_a_canvas_follow_their_view" = { digest = "bfdd8644879d64d1", tests = ["UI aPictureAndACanvasFollowTheirView"] }
+"test_ui_screens.Screens.test_a_pointer_drags_a_divider_and_escape_takes_it_back" = { digest = "3082a02145cc6ea7", tests = ["UI aPointerDragsADividerAndEscapeTakesItBack"] }
+"test_ui_screens.Screens.test_an_edit_of_a_document_is_one_undo_step" = { digest = "c4706f4b27f29b16", tests = ["UI anEditOfADocumentIsOneUndoStep"] }
+"test_ui_screens.Screens.test_content_moves_as_far_as_it_goes" = { digest = "bca5c699b4f91884", tests = ["UI contentMovesAsFarAsItGoes"] }
+"test_ui_screens.Screens.test_panes_open_close_and_follow_their_divider" = { digest = "42cdaae7812c4051", tests = ["UI panesOpenCloseAndFollowTheirDivider"] }
+"test_ui_screens.Screens.test_two_fingers_drag_two_sliders" = { digest = "8c478f2f55c0152f", tests = ["UI twoFingersDragTwoSliders"] }
+"test_ui_scrolling.Scrolling.test_a_frame_solves_the_layout_only_after_something_could_have_moved" = { digest = "ad2242bd72d5b0f3", tests = ["UI aFrameSolvesTheLayoutOnlyAfterSomethingCouldHaveMoved"] }
+"test_ui_scrolling.Scrolling.test_a_log_follows_its_end_only_while_the_reader_is_there" = { digest = "23632aa6ab391d9a", tests = ["UI aLogFollowsItsEndOnlyWhileTheReaderIsThere"] }
+"test_ui_scrolling.Scrolling.test_a_node_has_no_rect_before_it_is_laid_out" = { digest = "36e6defe68c67dc3", tests = ["UI aNodeHasNoRectBeforeItIsLaidOut"] }
+"test_ui_scrolling.Scrolling.test_a_press_beside_a_list_goes_to_what_a_person_sees_there" = { digest = "4bd6084872e45639", tests = ["UI aPressBesideAListGoesToWhatAPersonSeesThere"] }
+"test_ui_scrolling.Scrolling.test_a_quiet_scroll_moves_the_content_without_calling_the_app" = { digest = "6b47cc99e45e0752", tests = ["UI aQuietScrollMovesTheContentWithoutCallingTheApp"] }
+"test_ui_scrolling.Scrolling.test_a_resize_error_belongs_to_the_frame_that_ran_the_handler" = { digest = "e2afd373dabd7940", tests = ["UI aResizeErrorBelongsToTheFrameThatRanTheHandler"] }
+"test_ui_scrolling.Scrolling.test_a_scroll_goes_on_to_the_nearest_container_that_can_move" = { digest = "416cb979061a20aa", tests = ["UI aScrollGoesOnToTheNearestContainerThatCanMove"] }
+"test_ui_scrolling.Scrolling.test_a_scroll_moves_the_content_as_far_as_the_finger_at_every_zoom" = { digest = "59903bd045a2d1eb", tests = ["UI aScrollMovesTheContentAsFarAsTheFingerAtEveryZoom"] }
+"test_ui_widgets.Widgets.test_an_error_while_a_widget_is_made_leaves_no_nodes" = { digest = "65192a2afafc7d83", tests = ["UI anErrorWhileAWidgetIsMadeLeavesNoNodes"] }
+"test_background.BackgroundWork.test_a_loop_gives_its_values_out_in_order" = { digest = "63f53dfe35267a70", tests = ["UI aLoopGivesItsValuesOutInOrder"] }
+"test_background.BackgroundWork.test_a_window_shows_a_result_at_the_start_of_a_frame" = { digest = "a92ae4680e2f6d17", tests = ["UI aWindowShowsAResultAtTheStartOfAFrame"] }
+"test_background.BackgroundWork.test_results_come_back_in_order_and_newer_work_replaces_older" = { digest = "9ca0be3d4c3ff0e3", tests = ["UI resultsComeBackInOrderAndNewerWorkReplacesOlder"] }
+"test_background.BackgroundWork.test_work_says_how_much_is_done_until_it_is_canceled" = { digest = "def0c45a35f9ffc8", tests = ["UI workSaysHowMuchIsDoneUntilItIsCanceled"] }
+"test_stdlib_ui_cycles.TestStdlibUiCycles.test_rect_helpers_sparse_images_and_ui_value_equality" = { digest = "65ce7737c0d4c939", tests = ["UI rectHelpersSparseImagesAndUiValueEquality"] }
+"test_stdlib_ui_cycles.TestStdlibUiCycles.test_widget_cycles_viewtree_dtor_treeview_scroll_and_grid_caps" = { digest = "792cb5e612cfd43d", tests = ["UI widgetCyclesViewtreeDtorTreeviewScrollAndGridCaps"] }
+"test_stdlib_ui_native.TestStdlibUiNative.test_gpu_sdf_image_blitting_and_premultiplied_bilinear" = { digest = "685bd0da4a2dbea8", tests = ["UI gpuSdfImageBlittingAndPremultipliedBilinear"] }
+"test_stdlib_ui_native.TestStdlibUiNative.test_live_macos_appkit_controls_actions_events_and_capture" = { digest = "687cab6c6f9a19e6", tests = ["UI liveMacosAppkitControlsActionsEventsAndCapture"] }
+"test_stdlib_ui_native.TestStdlibUiNative.test_live_macos_os_services" = { digest = "7cb18944ae1d4e16", tests = ["UI liveMacosOsServices"] }
+"test_stdlib_ui_native.TestStdlibUiNative.test_widgets_image_binding_picker_zoom_and_local_lod" = { digest = "05a9693770d7be04", tests = ["UI widgetsImageBindingPickerZoomAndLocalLod"] }
+"test_ui_display.Display.test_a_window_moves_between_displays" = { digest = "1f1e7db82990790c", tests = ["UI aWindowMovesBetweenDisplays"] }
+"test_ui_display.Display.test_a_window_of_appkit_tells_its_session" = { digest = "97a0ff4bc4f5c2bb", tests = ["UI aWindowOfAppkitTellsItsSession"] }
+"test_ui_display.Display.test_bindings_follow_the_rate_and_the_scale" = { digest = "a21fc2a1d7364771", tests = ["UI bindingsFollowTheRateAndTheScale"] }
+"test_ui_form.Form.test_a_key_makes_no_object" = { digest = "063031ab97bd8524", tests = ["UI aKeyMakesNoObject"] }
+"test_ui_form.Form.test_a_label_is_also_the_name_for_a_screen_reader" = { digest = "4daaea6a1e3a3c17", tests = ["UI aLabelIsAlsoTheNameForAScreenReader"] }
+"test_ui_form.Form.test_a_row_stacks_before_a_word_breaks_and_a_high_form_scrolls" = { digest = "49724c35a7b22fbf", tests = ["UI aRowStacksBeforeAWordBreaksAndAHighFormScrolls"] }
+"test_ui_form.Form.test_tab_stops_only_where_keys_do_something" = { digest = "337a3730c3552f60", tests = ["UI tabStopsOnlyWhereKeysDoSomething"] }
+"test_ui_form.Form.test_what_ends_as_it_was_is_no_step" = { digest = "00e9a12781072d09", tests = ["UI whatEndsAsItWasIsNoStep"] }
+"test_ui_form.Form.test_what_has_the_focus_is_in_view" = { digest = "076ab6771e0a8262", tests = ["UI whatHasTheFocusIsInView"] }
+"test_ui_run.Run.test_a_person_opens_one_more_window" = { digest = "bf2d48cba7d32812", tests = ["UI aPersonOpensOneMoreWindow"] }
+"test_ui_scrolling.Scrolling.test_a_row_that_changes_the_rows_ends_with_the_newer_text" = { digest = "e47ccdd92f674144", tests = ["UI aRowThatChangesTheRowsEndsWithTheNewerText"] }
+"test_ui_scrolling.Scrolling.test_a_scroll_in_a_real_window_allocates_nothing_but_the_text_of_new_rows" = { digest = "542308a5655e8af8", tests = ["UI aScrollInARealWindowAllocatesNothingButTheTextOfNewRows"] }
+"test_background.BackgroundWork.test_a_program_says_that_its_work_never_ran" = { digest = "s52e03d9c5c5cd32", tests = ["UI aProgramSaysThatItsWorkNeverRan", "UI aProgramThatWaitsForItsWorkSaysNothing"] }
+"test_ui_display.Display.test_the_bars_of_appkit_that_take_room" = { digest = "s49adb02ac5dc7b9", tests = ["UI barsThatAreAlwaysShownTakeRoom", "UI barsThatAreShownWhileItScrollsTakeNone"] }
+"test_ui_form.Form.test_a_form_looks_as_in_the_settings_of_macos" = { digest = "sd05695043aed038", tests = ["UI aFormLooksAsInTheSettingsOfMacos"] }
+"test_ui_run.Run.test_an_app_shows_a_picture_for_each_refresh_and_rests" = { digest = "s1925cd5ed7ae008", tests = ["UI anAppShowsAPictureForEachRefreshAndRests"] }
+"test_ui_widgets.Widgets.test_nothing_is_left_of_a_window_that_has_ended" = { digest = "scad20f0d6f507c5", tests = ["UI nothingIsLeftOfAWindowThatHasEnded"] }
+
+[left]

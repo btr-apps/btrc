@@ -129,6 +129,7 @@ class Counted implements ITextMeasurer {
 	@ui public f64 textScale { get => 1.0; }
 	@ui public Size sizeOfControl(ViewTree tree, Handle<View> control) { return self.drawn.sizeOfControl(tree, control); }
 	@ui public TextExtent measure(Handle<View> label, string text, TextFont font) { self.measured += 1; return self.drawn.measure(label, text, font); }
+	@ui public f64? baselineOf(ViewTree tree, Handle<View> control, f64 height) { return self.drawn.baselineOf(tree, control, height); }
 	@ui public i64 countLines(Handle<View> label, string text, TextFont font, f64 width) { self.counted += 1; return self.drawn.countLines(label, text, font, width); }
 }
 

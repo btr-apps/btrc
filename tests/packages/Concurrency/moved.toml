@@ -1,0 +1,65 @@
+# The tests in Python that btrc tests have taken the place of, each with a digest of what it was then, and the literal ones that
+# stay, with the reason. move.py writes this file.
+
+[moved]
+"test_threads.Threads.test_a_closure_with_an_atomic_can_change_the_objects_that_it_makes" = { digest = "1fd12498ad785bd4", tests = ["Concurrency aClosureWithAnAtomicCanChangeTheObjectsThatItMakes"] }
+"test_threads.Threads.test_a_number_changes_under_a_lock_for_one_statement" = { digest = "5282a1b875f73d30", tests = ["Concurrency aNumberChangesUnderALockForOneStatement"] }
+"test_threads.Threads.test_a_spawned_closure_can_change_what_it_makes_beside_what_it_was_given" = { digest = "39ce9a18276d552b", tests = ["Concurrency aSpawnedClosureCanChangeWhatItMakesBesideWhatItWasGiven"] }
+"test_threads.Threads.test_a_task_can_use_the_objects_that_it_makes" = { digest = "e19602d5918d916d", tests = ["Concurrency aTaskCanUseTheObjectsThatItMakes"] }
+"test_threads.Threads.test_code_can_change_what_a_thread_used_once_its_task_is_joined" = { digest = "e826adb0920a6fa4", tests = ["Concurrency codeCanChangeWhatAThreadUsedOnceItsTaskIsJoined"] }
+"test_threads.Threads.test_each_call_of_a_parallel_loop_gets_a_part_of_its_own" = { digest = "cd48151cb3af5a2e", tests = ["Concurrency eachCallOfAParallelLoopGetsAPartOfItsOwn"] }
+"test_threads.Threads.test_the_program_says_what_a_dropped_task_did" = { digest = "8f570b752f658f1c", tests = ["Concurrency theProgramSaysWhatADroppedTaskDid"] }
+"test_threads.Threads.test_threads_can_count_with_the_same_static_cell" = { digest = "97552b73dac79bc3", tests = ["Concurrency threadsCanCountWithTheSameStaticCell"] }
+"test_concurrency.Concurrency.test_atomic_operations_and_contention" = { digest = "211cb560a7d72a1b", tests = ["Concurrency atomicOperationsAndContention"] }
+"test_concurrency.Concurrency.test_concurrent_task_join_and_lockfree_weak_load_in_realtime" = { digest = "63e9018db224b8c7", tests = ["Concurrency concurrentTaskJoinAndLockfreeWeakLoadInRealtime"] }
+"test_concurrency.Concurrency.test_parallel_for_contextual_names_and_weak_rc_stress" = { digest = "2628ae6a651a7977", tests = ["Concurrency parallelForContextualNamesAndWeakRcStress"] }
+"test_concurrency.Concurrency.test_task_and_parallel_error_propagation" = { digest = "6e1e8c346ee8bfb0", tests = ["Concurrency taskAndParallelErrorPropagation"] }
+"test_jobs.Jobs.test_a_cancelled_job_frees_its_room_and_its_object" = { digest = "b7cc9124e54189fd", tests = ["Concurrency aCancelledJobFreesItsRoomAndItsObject"] }
+"test_jobs.Jobs.test_a_moved_job_belongs_to_the_lanes_generation_of_now" = { digest = "0c4aa1e2e9c7da39", tests = ["Concurrency aMovedJobBelongsToTheLanesGenerationOfNow"] }
+"test_jobs.Jobs.test_closing_ends_the_jobs_that_run" = { digest = "f8df70090c889ad2", tests = ["Concurrency closingEndsTheJobsThatRun"] }
+"test_jobs.Jobs.test_each_job_runs_or_is_cancelled_once" = { digest = "4fc341d642f6bf7b", tests = ["Concurrency eachJobRunsOrIsCancelledOnce"] }
+"test_jobs.Jobs.test_jobs_and_ranges_allocate_nothing" = { digest = "b6212496f07d5560", tests = ["Concurrency jobsAndRangesAllocateNothing"] }
+"test_jobs.Jobs.test_moved_and_cancelled_jobs_run_in_the_order_of_a_model" = { digest = "da01dbe6f58f01c1", tests = ["Concurrency movedAndCancelledJobsRunInTheOrderOfAModel"] }
+"test_jobs.Jobs.test_no_job_stays_in_a_queue_that_closes_while_it_comes" = { digest = "e0ca88c807bcd9d5", tests = ["Concurrency noJobStaysInAQueueThatClosesWhileItComes"] }
+"test_jobs.Jobs.test_places_of_queues_are_used_again" = { digest = "191bb614b21ef0f2", tests = ["Concurrency placesOfQueuesAreUsedAgain"] }
+"test_mutex.Mutexes.test_a_guard_gives_nothing_once_it_has_unlocked_or_on_another_thread" = { digest = "5ec9b405ae3fa290", tests = ["Concurrency aGuardGivesNothingOnceItHasUnlockedOrOnAnotherThread"] }
+"test_mutex.Mutexes.test_a_guard_unlocks_at_the_end_of_its_block_however_that_ends" = { digest = "b323275b0bdb74fd", tests = ["Concurrency aGuardUnlocksAtTheEndOfItsBlockHoweverThatEnds"] }
+"test_mutex.Mutexes.test_a_lock_allocates_only_its_guard" = { digest = "29d051b64fd319ef", tests = ["Concurrency aLockAllocatesOnlyItsGuard"] }
+"test_mutex.Mutexes.test_a_queue_can_keep_a_mutex_of_a_list" = { digest = "2ff1835000af9e68", tests = ["Concurrency aQueueCanKeepAMutexOfAList"] }
+"test_mutex.Mutexes.test_threads_take_turns" = { digest = "f29d218e7891fde5", tests = ["Concurrency threadsTakeTurns"] }
+"test_mutex.Waits.test_a_task_can_let_go_of_itself" = { digest = "b1b8cec8015f010e", tests = ["Concurrency aTaskCanLetGoOfItself"] }
+"test_mutex.Waits.test_a_thread_that_waits_uses_no_processor" = { digest = "f86ff08ed62e1e22", tests = ["Concurrency aThreadThatWaitsUsesNoProcessor"] }
+"test_mutex.Waits.test_a_wait_ends_at_its_limit_or_with_the_time_that_is_left" = { digest = "9a24ba85e0a07b62", tests = ["Concurrency aWaitEndsAtItsLimitOrWithTheTimeThatIsLeft"] }
+"test_mutex.Waits.test_no_wait_ends_before_its_limit" = { digest = "f0e9b139bcd81df4", tests = ["Concurrency noWaitEndsBeforeItsLimit"] }
+"test_mutex.Waits.test_no_wake_up_is_lost" = { digest = "75a9cc499f9f4bde", tests = ["Concurrency noWakeUpIsLost"] }
+"test_mutex.Waits.test_the_time_that_is_left_is_what_is_left_once_the_mutex_is_locked_again" = { digest = "812c652ba0485d07", tests = ["Concurrency theTimeThatIsLeftIsWhatIsLeftOnceTheMutexIsLockedAgain"] }
+"test_rings.Rings.test_an_end_is_given_once" = { digest = "9fbd6ca4a0ace8d7", tests = ["Concurrency anEndIsGivenOnce"] }
+"test_rings.Rings.test_every_item_comes_once_and_in_order" = { digest = "34fdd49134301140", tests = ["Concurrency everyItemComesOnceAndInOrder"] }
+"test_effects.Effects.test_a_generic_function_that_nothing_uses_can_use_a_list_or_a_set" = { digest = "386106debc2a0351", tests = ["Concurrency aGenericFunctionThatNothingUsesCanUseAListOrASet"] }
+"test_effects.Effects.test_an_object_read_from_a_structure_keeps_its_type" = { digest = "17d1049dcceb0d79", tests = ["Concurrency anObjectReadFromAStructureKeepsItsType1", "Concurrency anObjectReadFromAStructureKeepsItsType2", "Concurrency anObjectReadFromAStructureKeepsItsType3", "Concurrency anObjectReadFromAStructureKeepsItsType4", "Concurrency anObjectReadFromAStructureKeepsItsType5", "Concurrency anObjectReadFromAStructureKeepsItsType6"] }
+"test_effects.Effects.test_direct_and_transitive_effect_violations" = { digest = "54e79328d71f5c6b", tests = ["Concurrency directAndTransitiveEffectViolations1", "Concurrency directAndTransitiveEffectViolations2", "Concurrency directAndTransitiveEffectViolations3", "ConcurrencyErrors directAndTransitiveEffectViolations1", "ConcurrencyErrors directAndTransitiveEffectViolations2", "ConcurrencyErrors directAndTransitiveEffectViolations3", "ConcurrencyErrors directAndTransitiveEffectViolations4", "ConcurrencyErrors directAndTransitiveEffectViolations5", "ConcurrencyErrors directAndTransitiveEffectViolations6", "ConcurrencyErrors directAndTransitiveEffectViolations7", "ConcurrencyErrors directAndTransitiveEffectViolations8", "ConcurrencyErrors directAndTransitiveEffectViolations9", "ConcurrencyErrors directAndTransitiveEffectViolations10", "ConcurrencyErrors directAndTransitiveEffectViolations11", "ConcurrencyErrors directAndTransitiveEffectViolations12", "ConcurrencyErrors directAndTransitiveEffectViolations13", "ConcurrencyErrors directAndTransitiveEffectViolations14", "ConcurrencyErrors directAndTransitiveEffectViolations15", "ConcurrencyErrors directAndTransitiveEffectViolations16", "ConcurrencyErrors directAndTransitiveEffectViolations17", "ConcurrencyErrors directAndTransitiveEffectViolations18"] }
+"test_effects.Effects.test_override_and_interface_effect_subtyping" = { digest = "8a933257a48d7ba4", tests = ["Concurrency overrideAndInterfaceEffectSubtyping", "ConcurrencyErrors overrideAndInterfaceEffectSubtyping1", "ConcurrencyErrors overrideAndInterfaceEffectSubtyping2", "ConcurrencyErrors overrideAndInterfaceEffectSubtyping3", "ConcurrencyErrors overrideAndInterfaceEffectSubtyping4", "ConcurrencyErrors overrideAndInterfaceEffectSubtyping5"] }
+"test_effects.Effects.test_valid_effects_and_contextual_words" = { digest = "5c9c57ca586b0a85", tests = ["Concurrency validEffectsAndContextualWords"] }
+"test_app_effects.AppEffects.test_the_words_are_still_names" = { digest = "220689d29a50f099", tests = ["Concurrency theWordsAreStillNames"] }
+"test_realtime_release.RealtimeRelease.test_a_call_through_a_table_or_a_value_ends_nothing" = { digest = "99bcfddd6636df84", tests = ["Concurrency aCallThroughATableOrAValueEndsNothing"] }
+"test_realtime_release.RealtimeRelease.test_a_function_that_realtime_code_is_given_ends_nothing" = { digest = "ad37f56838698f3a", tests = ["Concurrency aFunctionThatRealtimeCodeIsGivenEndsNothing"] }
+"test_realtime_release.RealtimeRelease.test_a_function_with_data_independent_timing_gives_one_too" = { digest = "bbfa1f6dbc4977f0", tests = ["Concurrency aFunctionWithDataIndependentTimingGivesOneToo"] }
+"test_realtime_release.RealtimeRelease.test_an_inline_function_ends_what_it_overwrites_at_once" = { digest = "29a5fff0bbdad869", tests = ["Concurrency anInlineFunctionEndsWhatItOverwritesAtOnce"] }
+"test_realtime_release.RealtimeRelease.test_an_operator_or_a_proven_call_of_a_known_object_ends_nothing" = { digest = "8526b16c1554324d", tests = ["Concurrency anOperatorOrAProvenCallOfAKnownObjectEndsNothing"] }
+"test_realtime_release.RealtimeRelease.test_realtime_code_leaves_it_to_ordinary_code" = { digest = "8e6d42f7d1245227", tests = ["Concurrency realtimeCodeLeavesItToOrdinaryCode"] }
+
+[left]
+"test_app_effects.AppEffects.test_a_changed_rule_checks_again_what_uses_it" = "changes another package"
+"test_app_effects.AppEffects.test_a_function_type_has_a_rule" = "changes another package"
+"test_app_effects.AppEffects.test_a_program_that_keeps_its_rules_builds" = "changes another package"
+"test_app_effects.AppEffects.test_a_rule_forbids_one_kind_of_blocking" = "changes another package"
+"test_app_effects.AppEffects.test_a_rule_forbids_the_languages_own_effects" = "changes another package"
+"test_app_effects.AppEffects.test_a_rule_is_checked_through_every_call" = "changes another package"
+"test_app_effects.AppEffects.test_a_rule_lists_effects_and_not_rules" = "changes another package"
+"test_app_effects.AppEffects.test_an_annotation_and_a_function_can_have_one_name" = "changes another package"
+"test_app_effects.AppEffects.test_an_annotation_is_declared_once" = "changes another package"
+"test_app_effects.AppEffects.test_an_annotation_that_no_module_in_sight_declares" = "changes another package"
+"test_app_effects.AppEffects.test_an_error_names_a_rule_that_its_module_doesnt_import" = "changes another package"
+"test_app_effects.AppEffects.test_an_implementation_keeps_the_rule_of_its_interface" = "changes another package"
+"test_threads.Threads.test_a_guard_protects_what_a_thread_keeps" = "aGuardProtectsWhatAThreadKeeps: it writes to its error output: the program ended while tasks that nothing had joined still ran: 1, started in aGuardProtectsWhatAThreadKeeps"
+"test_concurrency.Concurrency.test_spawn_value_and_void_tasks" = "spawnValueAndVoidTasks: it writes to its error output: the program ended while tasks that nothing had joined still ran: 2, started in spawnValueAndVoidTasks"

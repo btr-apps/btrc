@@ -5,21 +5,22 @@ import Library.Commands.Field;
 import Library.Commands.Parameter;
 import Library.Core.Math.Curve;
 import Library.Core.Math.ParameterRange;
-import Library.Core.Reactive.{Filtered, Outline, Selection, State, StateList};
-import Library.Core.Text.TextBuffer;
+import Library.Core.Reactive.{Outline, Selection, State, StateList};
+import Library.Core.Text.{SecretText, TextBuffer};
 import Library.Geometry.{PanZoom, Rect};
 import Library.Image.Image;
 import Library.UI.ControlCatalog;
-import Library.UI.Input.{Drag, Keymap};
+import Library.UI.Input.{Drag, Keymap, TextPurpose};
 import Library.UI.Items.{Item, ItemLayout, ItemsView, ScrollPosition, ShownItem};
 import Library.UI.Layout.{EdgeRoom, GridTrack, LayoutAlign, ViewLook};
 import Library.UI.MaterialCatalog;
 import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
 import Library.UI.Services.UIServices;
-import Library.UI.Tree.{ControlHost, LookParts, RunningApp};
+import Library.UI.Tree.{ControlHost, FieldParts, LookParts, NodeMenu, RunningApp, ValueText};
 import Library.UI.View.Axis;
 import Library.UI.View.Canvas;
+import Library.UI.View.CommandPalette;
 import Library.UI.View.CurveEditor;
 import Library.UI.View.Dialog;
 import Library.UI.View.Form;
@@ -39,6 +40,14 @@ public enum PickerStyle : u8 {
 	Segments = 1,
 }
 
+/// How a slider looks.
+public enum SliderStyle : u8 {
+	/// A line with a thumb on it.
+	Line = 0,
+	/// A round knob, for a value that has a small place, such as the pan of a track. A system without one shows a short line.
+	Round = 1,
+}
+
 /// How far each level of a tree is moved in.
 const f64 BRANCH_STEP = 24.0;
 
@@ -50,10 +59,6 @@ View keysLabel(@ui Function<string()> keys) {
 		});
 	});
 }
-
-/// The size of the command palette. Where it's a sheet, it's as wide as the window.
-const f64 PALETTE_WIDTH = 460.0;
-const f64 PALETTE_HEIGHT = 320.0;
 
 /// Builds views. What may change is written as it is read, such as `UI.label(photo.value.name)`. It is read again when a
 /// state in it has changed.
@@ -134,8 +139,9 @@ public class UI {
 		});
 	}
 
-	/// Places `children` beside each other, from the start of the line to its end.
-	public static View row(Vector<View> children, f64? gap = null, LayoutAlign align = LayoutAlign.Center) {
+	/// Places `children` beside each other, from the start of the line to its end. Their texts stand on one line, and what has no text is in the
+	/// middle.
+	public static View row(Vector<View> children, f64? gap = null, LayoutAlign align = LayoutAlign.Baseline) {
 		return UI.stack(children, true, gap, align);
 	}
 
@@ -259,14 +265,42 @@ public class UI {
 		});
 	}
 
+	/// A button that opens a menu with `shown` right below it, and looks as the system shows such a button. `shown` is read each time before the
+	/// menu opens. A choice that is alone in it has its options as rows, with a mark at the one that is chosen.
+	///
+	/// ```btrc
+	/// import Library.Commands.{Command, Parameter};
+	/// import Library.UI.View.{UI, View};
+	///
+	/// View bar(Choice sort, Command duplicate, Command export) {
+	/// 	return UI.row([UI.menuButton(sort.text, [sort.command]), UI.menuButton("More", [duplicate, export])]);
+	/// }
+	/// ```
+	public static View menuButton(@lazy @ui Function<string()> title, @lazy @ui Function<Vector<Command>()> shown) {
+		return View(ControlKind.Button).bind<string>(title, (host, node, now) => {
+			host.tree.setTitle(node, now);
+		}).with((host, node) => {
+			host.setMenu(node, shown, true);
+			host.onClick(node, (_node) => {
+				ControlHost? live = @weak(host);
+				if (live != null) {
+					NodeMenu.open(live, node);
+				}
+			});
+		});
+	}
+
 	/// A slider for `value`. A parameter brings its range and its label, a drag of it is one undo step, and a double click takes
 	/// it back to the value that it starts with. For another value, `min` and `max` are the ends.
-	public static View slider(IValue<f64> value, f64 min = 0.0, f64 max = 1.0) {
+	public static View slider(IValue<f64> value, f64 min = 0.0, f64 max = 1.0, SliderStyle style = SliderStyle.Line) {
 		Parameter? parameter = value as Parameter?;
 		ParameterRange range = parameter != null ? parameter.range : ParameterRange(min, max, min);
 		// The control goes from 0 to 1, so that every taper works on every system.
 		View slider = View(ControlKind.Slider).with((host, node) => {
 			host.tree.setRange(node, 0.0, 1.0);
+			if (style == SliderStyle.Round) {
+				setKnob(host.tree, node);
+			}
 			host.onSliderChanged(node, (_node, position, phase) => {
 				UI.edit<f64>(value, range.valueAt(position), phase);
 			});
@@ -310,8 +344,48 @@ public class UI {
 
 	/// A field for one line of text. `value` follows what is typed. For a document's text, all that is typed until Return,
 	/// or until the focus leaves, is one undo step, and Escape takes it back.
-	public static View textField(IValue<string> value, string placeholder = "") {
-		return UI.typed(ControlKind.TextField, value, placeholder);
+	///
+	/// With a `purpose`, a phone shows the keyboard for that, and the system fills in what it knows, such as an email address.
+	public static View textField(IValue<string> value, string placeholder = "", TextPurpose purpose = TextPurpose.Plain) {
+		if (purpose == TextPurpose.Password || purpose == TextPurpose.NewPassword) {
+			throw InvalidArgumentError("a password goes into UI.passwordField, which keeps it out of every string");
+		}
+		return UI.typed(ControlKind.TextField, value, placeholder).with((host, node) => {
+			setPurpose(host.tree, node, purpose);
+		});
+	}
+
+	/// A field for a password, which shows dots. The system fills in one that it keeps, and with `isNew` it suggests one.
+	///
+	/// What is typed is in no string and no step of undo, and is wiped once nobody has it any more. An inspection, a screen reader and the
+	/// clipboard get none of it. A command takes it as a secret.
+	///
+	/// ```btrc
+	/// import Library.Commands.{Command, Commands};
+	/// import Library.Core.Reactive.State;
+	/// import Library.Core.Text.SecretText;
+	/// import Library.UI.Input.TextPurpose;
+	/// import Library.UI.View.{UI, View};
+	///
+	/// View signIn(State<string> name, State<SecretText> password, Command enter) {
+	/// 	return UI.form([
+	/// 		UI.textField(name, "Email", TextPurpose.Username),
+	/// 		UI.passwordField(password, "Password").submits(enter),
+	/// 		UI.button(enter),
+	/// 	]);
+	/// }
+	/// ```
+	public static View passwordField(State<SecretText> value, string placeholder = "", bool isNew = false) {
+		return View(ControlKind.PasswordField).with((host, node) => {
+			host.tree.setPlaceholder(node, placeholder);
+			requireHiding(host);
+			setPurpose(host.tree, node, isNew ? TextPurpose.NewPassword : TextPurpose.Password);
+			host.handlersFor(node).typed = (text) => {
+				value.value = text;
+			};
+		}).bind<SecretText>(() => value.value, (host, node, now) => {
+			showSecret(host, node, now);
+		});
 	}
 
 	/// A field for what a person looks for, with the system's sign for a search.
@@ -348,10 +422,20 @@ public class UI {
 		return field != null ? toggle.labeled(field.label) : toggle;
 	}
 
-	/// How much of something is done, from 0 to 1.
-	public static View progress(@lazy @ui Function<f64()> share) {
-		return View(ControlKind.ProgressIndicator).bind<f64>(share, (host, node, now) => {
-			host.tree.setProgress(node, Math.clamp(now, 0.0, 1.0));
+	/// How much of something is done, from 0 to 1. Null says that something goes on and nobody knows how long it takes: the same bar moves then in the
+	/// system's way until there is a share, and a screen reader says that it's busy.
+	///
+	/// ```btrc
+	/// import Library.Core.Reactive.State;
+	/// import Library.UI.View.{UI, View};
+	///
+	/// View download(State<i64> read, State<i64?> whole) {
+	/// 	return UI.progress(whole.value != null ? f64(read.value) / f64(whole.value || 1) : null);
+	/// }
+	/// ```
+	public static View progress(@lazy @ui Function<f64?()> share) {
+		return View(ControlKind.ProgressIndicator).bind<f64?>(share, (host, node, now) => {
+			showShare(host.tree, node, now);
 		});
 	}
 
@@ -378,6 +462,9 @@ public class UI {
 
 	/// Places `panes` beside each other, or with `Axis.Vertical` from top to bottom, with dividers that can be dragged. The
 	/// last pane without a role fills what the others leave.
+	///
+	/// In a narrow window the others get smaller, down to their `min`. Then the inspectors close, and after them the sidebars, until there's room
+	/// again. A pane that is opened there takes the place of the filling one, as on a phone, until `open` is false again.
 	public static View split(Vector<Pane> panes, Axis axis = Axis.Horizontal) {
 		return splitView(panes, axis);
 	}
@@ -421,7 +508,12 @@ public class UI {
 		return View(ControlKind.Viewport).fill().with((host, node) => {
 			shown.node = node;
 			host.handlersFor(node).isList = true;
+			host.handlersFor(node).gapAt = (at) => {
+				ControlHost? live = @weak(host);
+				return live != null ? shown.gapAt(live, at) : -1;
+			};
 			if (selection != null) {
+				host.handlersFor(node).lead = (shows) => shown.leadNow(shows);
 				host.onKey(node, (pressed) => {
 					ControlHost? live = @weak(host);
 					return live != null && shown.press(live, pressed);
@@ -479,31 +571,10 @@ public class UI {
 	}
 
 	/// All that the program can do, found by a part of its name. It's shown while `isOpen` is true, over what is there. A click
-	/// on a command closes it and presses the command.
+	/// on a command closes it and presses the command. So does Return for the selected one, which is the best match until an arrow key selects
+	/// another, and the person goes on typing meanwhile.
 	public static View commandPalette(Commands commands, State<bool> isOpen) {
-		State<string> typed = State("");
-		Computed<StateList<Command>> known = Computed(() => StateList<Command>(isOpen.value ? commands.all() : []));
-		Computed<Filtered<Command>> found = Computed(() => known.value.filteredBy(() => {
-			string wanted = typed.value.toLowerASCII();
-			return (command) => command.label.toLowerASCII().contains(wanted) || command.name.toLowerASCII().contains(wanted) || command.description.toLowerASCII().contains(wanted);
-		}));
-		View field = UI.searchField(typed, "Type a command").with((host, node) => {
-			host.bind(node, (live) => {
-				if (isOpen.value) {
-					typed.value = "";
-					live.setFocus(node);
-				}
-			});
-		});
-		View list = UI.items<Command>(found.value, (command) => {
-			return UI.row([UI.label(command.value.label), UI.label(command.value.description).font(Font.Caption).color(Ink.TextSecondary).grow(), keysLabel(() => commands.keysOf(command.value))]).with((host, node) => {
-				host.onClick(node, (_node) => {
-					isOpen.value = false;
-					commands.press(command.value.name);
-				});
-			}).enabled(commands.isEnabled(command.value.name));
-		}, ItemLayout.SystemRows).labeled("Commands").grow();
-		return UI.popover(UI.column([field, list]), isOpen).size(PALETTE_WIDTH, PALETTE_HEIGHT);
+		return paletteView(commands, isOpen);
 	}
 
 	/// A row of a tree in `UI.items`: `content`, moved in by how deep the node is, after a button that opens and closes it.
@@ -541,6 +612,7 @@ public class UI {
 				markItem(live, row);
 			});
 			host.handlersFor(row).branch = () => (tree.depthAt(node.index), tree.hasChildren(node.key) ? tree.isOpen(node.key) : null);
+			host.handlersFor(row).open = () => { tree.toggle(node.key); };
 		});
 	}
 

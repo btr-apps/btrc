@@ -1,0 +1,9 @@
+//! A change to a part of an element: a field of it, or a call of its @mut method.
+
+struct Slot { public i64 id; @mut public void add() { self.id += 1; } }
+
+class Box { public Slot[1] slots = [Slot(1)]; }
+
+void aTaskCannotChangeAnElementThatAnotherThreadHas5() {
+	Vector<Slot> all = [Slot(1)]; Box box = Box(); spawn(() => { box.slots[0].add(); }).join(); Console.print(all[0].id + box.slots[0].id); // 75: error E0136: a write to an object isn't allowed here: another thread can use 'box' too, so leave that to an Atomic, or to @send code
+}
