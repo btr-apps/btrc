@@ -385,6 +385,17 @@ struct Finger {
 		return "offers nothing";
 	}
 
+	/// Width and height of the reachable control spoken as `name`, in pixels.
+	(i32, i32) sizeOfControl(string name, i32 by = BY_NAME) {
+		SeenView view = self.reach(name, by);
+		return (View_getWidth(view), View_getHeight(view));
+	}
+
+	/// Whether any visible view shows `words`.
+	bool hasText(string words) {
+		return !self.views(words, BY_TEXT).isEmpty;
+	}
+
 	/// What TalkBack knows of the row that is the label `view` or has it: which one it is, and of how many.
 	string spokenPlaceOf(SeenView view) {
 		i32 row = -1;

@@ -2,6 +2,7 @@
 
 import Library.Core.Collections.Handle;
 import Library.Core.Text.UTF8;
+import Library.Core.Time.DateTime;
 import Library.Geometry.Rect;
 import Library.Image.{Color, Image};
 import Library.UI.Backends.{UIKitColors, UIKitFonts};
@@ -11,7 +12,7 @@ import Library.UI.Inspection;
 import Library.UI.Layout.ViewLook;
 import Library.UI.MaterialCatalog;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{NodeStorage, ViewTree};
+import Library.UI.Tree.{FormParts, NodeExtras, NodeStorage, OptionParts, ViewTree};
 import Library.UI.UIKit.RawUIKit;
 import Library.UI.View.View;
 
@@ -34,6 +35,14 @@ const i64 STATUS_EXPANDED = 1;
 const i64 STATUS_COLLAPSED = 2;
 const i64 FIELD_PLAIN = 0;
 const i64 FIELD_ROUNDED = 3;
+const i64 CORNER_CAPSULE = 4;
+const i64 KEYBOARD_NUMBERS_AND_PUNCTUATION = 2;
+const i64 VIEW_MODE_ALWAYS = 3;
+const i64 DATE_MODE_DATE = 1;
+const i64 DATE_STYLE_COMPACT = 2;
+const f64 SECONDS_PER_DAY = 86400.0;
+const f64 NOON_SECONDS = 43200.0;
+const f64 STEPPER_RANGE = 1000000.0;
 const i64 ALIGN_CENTER = 0;
 const i64 ALIGN_LEADING = 4;
 const i64 ALIGN_TRAILING = 5;
@@ -101,17 +110,17 @@ CGImage? cgImageOf(Image image) {
 
 /// Whether UIKit has a class for a control of this `kind` that a person can use.
 @inline @realtime bool isUsedControl(ControlKind kind) {
-	return kind == ControlKind.Button || kind == ControlKind.Disclosure || kind == ControlKind.Switch || kind == ControlKind.Slider || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl || isTextControl(kind);
+	return kind == ControlKind.Button || kind == ControlKind.Disclosure || kind == ControlKind.Switch || kind == ControlKind.Slider || kind == ControlKind.RangeSlider || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl || kind == ControlKind.DateField || kind == ControlKind.ColorField || isTextControl(kind);
 }
 
 /// Whether a person types text into a control of this `kind`.
 @inline @realtime bool isTextControl(ControlKind kind) {
-	return kind == ControlKind.TextField || kind == ControlKind.SearchField;
+	return kind == ControlKind.TextField || kind == ControlKind.SearchField || kind == ControlKind.NumberField;
 }
 
 /// Whether a node of this `kind` lies on a material.
 @inline @realtime bool isOnMaterial(ControlKind kind) {
-	return kind == ControlKind.Surface || kind == ControlKind.Toolbar || kind == ControlKind.Popover || kind == ControlKind.Dialog;
+	return kind == ControlKind.Surface || kind == ControlKind.Toolbar || kind == ControlKind.Popover || kind == ControlKind.Dialog || kind == ControlKind.Notice;
 }
 
 /// Whether the system has Liquid Glass, which came with iOS 26.
@@ -119,9 +128,14 @@ bool hasGlass() {
 	return objc_lookUpClass("UIGlassEffect") != null;
 }
 
-/// How UIKit draws `material`, or null for none.
-UIVisualEffect? effectOf(MaterialKind material) {
-	if (material == MaterialKind.None) {
+/// Whether translucent glass and blur materials should fall back to opaque surfaces.
+bool isOpaqueMaterial(InkColors inks) {
+	return UIAccessibilityIsReduceTransparencyEnabled() || inks.isHighContrast;
+}
+
+/// How UIKit draws `material`, or null for none or opaque fallback.
+UIVisualEffect? effectOf(MaterialKind material, bool isOpaque = false) {
+	if (material == MaterialKind.None || isOpaque) {
 		return null;
 	}
 	if (hasGlass()) {
@@ -145,6 +159,33 @@ UIVisualEffect? effectOf(MaterialKind material) {
 	}
 }
 
+/// Applies Liquid Glass or blur, or an opaque high-contrast surface with a hairline border when reduced transparency or more contrast is active.
+void showMaterialSurface(ViewTree tree, Handle<View> handle, ControlKind kind, UIView view, UIKitLook look, f64 scale) {
+	MaterialKind material = tree.materialOf(handle);
+	bool isOpaque = isOpaqueMaterial(look.inks);
+	UIVisualEffectView_setEffect(view, effectOf(material, isOpaque));
+	if (kind == ControlKind.Notice) {
+		UIView_setClipsToBounds(view, true);
+	}
+	if (tree.backgroundOf(handle) != null) {
+		return;
+	}
+	if (isOpaque && material != MaterialKind.None) {
+		Ink ground = material == MaterialKind.Toolbar ? Ink.Canvas : material == MaterialKind.Sidebar || material == MaterialKind.Popover ? Ink.Surface : Ink.Elevated;
+		UIView_setBackgroundColor(view, look.inks.shown(ground));
+		if (tree.borderColorOf(handle) == null) {
+			CALayer layer = UIView_layer(view);
+			CALayer_setBorderColor(layer, look.inks.of(Ink.Border));
+			CALayer_setBorderWidth(layer, 1.0 / Math.max(1.0, scale));
+		}
+	} else {
+		UIView_setBackgroundColor(view, UIColor_clearColor());
+		if (tree.borderColorOf(handle) == null) {
+			CALayer_setBorderWidth(UIView_layer(view), 0.0);
+		}
+	}
+}
+
 /// How large a switch is with its whole shape. Its intrinsic size is two points narrower than what it draws.
 CGSize sizeOfSwitch() {
 	UIView? shown = UISwitch_new();
@@ -152,20 +193,24 @@ CGSize sizeOfSwitch() {
 }
 
 /// How large the view of a control likes to be. In a row of a form the row gives it the room for a finger, and elsewhere it has that
-/// itself.
-Size sizeOfView(ControlKind kind, UIView view, bool isInRow) {
+/// itself. Icon-only buttons and `PickerStyle.Tabs` always meet the 44pt minimum touch target.
+Size sizeOfView(ViewTree tree, Handle<View> handle, ControlKind kind, UIView view, bool isInRow) {
 	CGSize own = kind == ControlKind.Switch ? UIView_sizeThatFits(view, CGSize(0.0, 0.0)) : UIView_intrinsicContentSize(view);
+	bool isTabStrip = kind == ControlKind.SegmentedControl && tree.isValid(handle) && isTabs(tree, handle);
+	bool isIconOnly = kind == ControlKind.Button && tree.isValid(handle) && tree.titleOf(handle).isEmpty && tree.iconOf(handle) != IconKind.None;
 	// UIKit gives these a height that a person knows them by. A slider's Liquid Glass thumb and shadow need the full finger height.
-	bool isLow = kind == ControlKind.ProgressIndicator || kind == ControlKind.LevelIndicator || kind == ControlKind.SegmentedControl;
-	f64 height = (isInRow && kind != ControlKind.Slider) || isLow ? Math.max(1.0, own.height) : Math.max(FINGER, own.height);
+	bool isLow = kind == ControlKind.ProgressIndicator || kind == ControlKind.LevelIndicator || (kind == ControlKind.SegmentedControl && !isTabStrip);
+	f64 height = (isInRow && kind != ControlKind.Slider && kind != ControlKind.RangeSlider && !isIconOnly && !isTabStrip) || isLow ? Math.max(1.0, own.height) : Math.max(FINGER, own.height);
 	switch (kind) {
-		case ControlKind.Slider, ControlKind.ProgressIndicator, ControlKind.LevelIndicator:
+		case ControlKind.Slider, ControlKind.RangeSlider, ControlKind.ProgressIndicator, ControlKind.LevelIndicator:
 			return Size(LONG_CONTROL, height);
-		case ControlKind.TextField, ControlKind.SearchField:
+		case ControlKind.TextField, ControlKind.SearchField, ControlKind.NumberField:
 			// Its intrinsic width is that of what a person has typed.
 			return Size(LONG_FIELD, height);
+		case ControlKind.DateField, ControlKind.ColorField:
+			return Size(Math.max(FINGER, own.width), Math.max(FINGER, own.height));
 		default:
-			return Size(isInRow ? own.width : Math.max(FINGER, own.width), height);
+			return Size(isInRow && !isIconOnly ? own.width : Math.max(FINGER, own.width), height);
 	}
 }
 
@@ -197,10 +242,24 @@ UIView? makeField(bool isSearch, SystemFont first) {
 	return field;
 }
 
+/// Makes a centered relative stepper attached to the right side of a `NumberField`.
+UIView? makeNumberStepper() {
+	UIView? stepper = UIStepper_new();
+	if (stepper != null) {
+		UIStepper_setMinimumValue(stepper, -STEPPER_RANGE);
+		UIStepper_setMaximumValue(stepper, STEPPER_RANGE);
+		UIStepper_setStepValue(stepper, 1.0);
+		UIStepper_setValue(stepper, 0.0);
+		UIStepper_setWraps(stepper, false);
+		UIStepper_setContinuous(stepper, false);
+	}
+	return stepper;
+}
+
 /// The view of UIKit for a node of this `kind`, or null if UIKit makes none. A text has the size `first` until the node says another.
 UIView? makeControl(ControlKind kind, SystemFont first) {
 	switch (kind) {
-		case ControlKind.Window, ControlKind.Grid, ControlKind.Canvas, ControlKind.Stage, ControlKind.Video, ControlKind.WebView, ControlKind.Form, ControlKind.Section, ControlKind.Row, ControlKind.Pages, ControlKind.Places, ControlKind.Notice:
+		case ControlKind.Window, ControlKind.Grid, ControlKind.Canvas, ControlKind.Stage, ControlKind.Video, ControlKind.WebView, ControlKind.Form, ControlKind.Section, ControlKind.Row, ControlKind.Pages, ControlKind.Places:
 			return UIView_new();
 		case ControlKind.Viewport:
 			UIView? view = UIScrollView_new();
@@ -209,7 +268,7 @@ UIView? makeControl(ControlKind kind, SystemFont first) {
 				UIScrollView_setKeyboardDismissMode(view, KEYBOARD_FOLLOWS_FINGER);
 			}
 			return view;
-		case ControlKind.Surface, ControlKind.Toolbar, ControlKind.Popover, ControlKind.Dialog:
+		case ControlKind.Surface, ControlKind.Toolbar, ControlKind.Popover, ControlKind.Dialog, ControlKind.Notice:
 			return UIVisualEffectView_new();
 		case ControlKind.Label:
 			UIView? label = UILabel_new();
@@ -223,8 +282,28 @@ UIView? makeControl(ControlKind kind, SystemFont first) {
 			return label;
 		case ControlKind.Button, ControlKind.Disclosure:
 			return UIButton_buttonWithType(BUTTON_CUSTOM);
-		case ControlKind.TextField, ControlKind.NumberField, ControlKind.DateField, ControlKind.ColorField:
+		case ControlKind.TextField:
 			return makeField(false, first);
+		case ControlKind.NumberField:
+			UIView? field = makeField(false, first);
+			if (field != null) {
+				UITextInputTraits_setKeyboardType(field, KEYBOARD_NUMBERS_AND_PUNCTUATION);
+			}
+			return field;
+		case ControlKind.DateField:
+			UIView? picker = UIDatePicker_new();
+			if (picker != null) {
+				UIDatePicker_setDatePickerMode(picker, DATE_MODE_DATE);
+				UIDatePicker_setPreferredDatePickerStyle(picker, DATE_STYLE_COMPACT);
+				UIDatePicker_setTimeZone(picker, NSTimeZone_timeZoneForSecondsFromGMT(0));
+			}
+			return picker;
+		case ControlKind.ColorField:
+			UIView? well = UIColorWell_new();
+			if (well != null) {
+				UIColorWell_setSupportsAlpha(well, true);
+			}
+			return well;
 		case ControlKind.SearchField:
 			return makeField(true, first);
 		case ControlKind.PasswordField, ControlKind.TextArea:
@@ -272,12 +351,12 @@ string shownTitle(ViewTree tree, Handle<View> handle, ControlKind kind) {
 	return !first.isEmpty ? first : isPicker ? tree.titleOf(handle) : tree.textOf(handle);
 }
 
-UIButtonConfiguration buttonLook(ButtonPlace place) {
+UIButtonConfiguration buttonLook(ButtonPlace place, bool isOpaque) {
 	switch (place) {
 		case ButtonPlace.Alone:
 			return UIButtonConfiguration_grayButtonConfiguration();
 		case ButtonPlace.InBar:
-			return hasGlass() ? UIButtonConfiguration_glassButtonConfiguration() : UIButtonConfiguration_plainButtonConfiguration();
+			return hasGlass() && !isOpaque ? UIButtonConfiguration_glassButtonConfiguration() : (isOpaque ? UIButtonConfiguration_grayButtonConfiguration() : UIButtonConfiguration_plainButtonConfiguration());
 		case ButtonPlace.InRow:
 			return UIButtonConfiguration_plainButtonConfiguration();
 	}
@@ -288,12 +367,16 @@ UIButtonConfiguration buttonLook(ButtonPlace place) {
 void showButton(ViewTree tree, Handle<View> handle, ControlKind kind, UIView view, UIKitLook looks, ButtonPlace place) {
 	bool isPicker = kind == ControlKind.Picker;
 	bool isInRow = place == ButtonPlace.InRow;
+	bool isOpaque = isOpaqueMaterial(looks.inks);
 	string title = shownTitle(tree, handle, kind);
 	Color? fill = isInRow ? null : tree.backgroundOf(handle);
 	bool isIconOnly = !isPicker && title.isEmpty && tree.iconOf(handle) != IconKind.None;
 	// A color of the app goes before the one that iOS gives such a button.
 	UIButton_setRole(view, tree.isDestructive(handle) ? ROLE_DESTRUCTIVE : ROLE_NORMAL);
-	UIButtonConfiguration look = fill != null ? UIButtonConfiguration_filledButtonConfiguration() : (isIconOnly && !isInRow && hasGlass() ? UIButtonConfiguration_glassButtonConfiguration() : buttonLook(place));
+	UIButtonConfiguration look = fill != null ? UIButtonConfiguration_filledButtonConfiguration() : (isIconOnly && !isInRow && hasGlass() && !isOpaque ? UIButtonConfiguration_glassButtonConfiguration() : buttonLook(place, isOpaque));
+	if (isIconOnly && !isInRow || tree.cornerRadiusOf(handle) >= FULL_CORNER * 0.5) {
+		UIButtonConfiguration_setCornerStyle(look, CORNER_CAPSULE);
+	}
 	if (fill != null) {
 		UIButtonConfiguration_setBaseBackgroundColor(look, shownColor(tree.backgroundInkOf(handle), fill));
 	}
@@ -380,12 +463,53 @@ void showSegments(ViewTree tree, Handle<View> handle, UIView view, u64 dirty) {
 		UISegmentedControl_removeAllSegments(view);
 		Vector<string> options = tree.optionsOf(handle);
 		for (i64 i = 0; i < options.length; i += 1) {
+			IconKind icon = optionIconOf(tree, handle, i);
+			if (options[i].isEmpty && icon != IconKind.None) {
+				UIImage? symbol = UIImage_systemImageNamed(makeNSString(iconSfSymbol(icon)));
+				if (symbol != null) {
+					UISegmentedControl_insertSegmentWithImage_atIndex_animated(view, symbol, u64(i), false);
+					continue;
+				}
+			}
 			UISegmentedControl_insertSegmentWithTitle_atIndex_animated(view, makeNSString(options[i]), u64(i), false);
+		}
+		if (isTabs(tree, handle)) {
+			UIView_setAccessibilityTraits(view, UIAccessibilityTraitTabBar());
 		}
 	}
 	i64 selected = tree.selectedIndexOf(handle);
 	if (selected != UISegmentedControl_selectedSegmentIndex(view) && selected < i64(UISegmentedControl_numberOfSegments(view))) {
 		UISegmentedControl_setSelectedSegmentIndex(view, selected);
+	}
+}
+
+/// Syncs a `UIDatePicker` to the civil epoch day stored in `tree.valueOf(handle)`.
+void showDateField(ViewTree tree, Handle<View> handle, UIView view) {
+	i64 targetDays = i64(Math.round(tree.valueOf(handle)));
+	f64 currentSecs = NSDate_timeIntervalSince1970(UIDatePicker_date(view));
+	i64 currentDays = i64(Math.floor(currentSecs / SECONDS_PER_DAY));
+	if (currentDays != targetDays) {
+		UIDatePicker_setDate_animated(view, NSDate_dateWithTimeIntervalSince1970(f64(targetDays) * SECONDS_PER_DAY + NOON_SECONDS), false);
+	}
+}
+
+/// Syncs a `UIColorWell` to `swatchColorOf(tree, handle)` and its accessible title.
+void showColorField(ViewTree tree, Handle<View> handle, UIView view, u64 dirty) {
+	if ((dirty & (PROP_BIT_TITLE | PROP_BIT_ARIA_LABEL)) != 0) {
+		string spoken = spokenNameOf(ControlKind.ColorField, tree.ariaLabelOf(handle), tree.titleOf(handle));
+		UIColorWell_setTitle(view, spoken.isEmpty ? null : makeNSString(spoken));
+	}
+	if ((dirty & (PROP_BIT_VALUE | PROP_BIT_BACKGROUND)) != 0) {
+		Color want = swatchColorOf(tree, handle);
+		UIColor? now = UIColorWell_selectedColor(view);
+		bool same = false;
+		if (now != null) {
+			var (ok, r, g, b, a) = UIColor_getRed_green_blue_alpha(now);
+			same = ok && channelOf(r) == want.r && channelOf(g) == want.g && channelOf(b) == want.b && channelOf(a) == want.a;
+		}
+		if (!same) {
+			UIColorWell_setSelectedColor(view, uiColorOf(want));
+		}
 	}
 }
 
@@ -443,7 +567,7 @@ struct UIKitLook {
 }
 
 /// Shows what `dirty` names of the node `handle` in its view. A button stands at `place`.
-void showProps(ViewTree tree, Handle<View> handle, ControlKind kind, UIView view, UIKitLook look, ButtonPlace place, UIKitMenuChoice? chosen, u64 dirty) {
+void showProps(ViewTree tree, Handle<View> handle, ControlKind kind, UIView view, UIKitLook look, ButtonPlace place, UIKitMenuChoice? chosen, u64 dirty, f64 scale = 1.0, UIView? aux = null) {
 	if ((dirty & PROP_BIT_VISIBLE) != 0) {
 		UIView_setHidden(view, !tree.isVisible(handle));
 	}
@@ -451,7 +575,14 @@ void showProps(ViewTree tree, Handle<View> handle, ControlKind kind, UIView view
 		UIView_setAlpha(view, tree.opacityOf(handle));
 	}
 	if ((dirty & PROP_BIT_ENABLED) != 0 && isUsedControl(kind)) {
-		UIControl_setEnabled(view, tree.isEnabled(handle));
+		bool isEnabled = tree.isEnabled(handle);
+		UIControl_setEnabled(view, isEnabled);
+		if (aux != null && kind == ControlKind.NumberField) {
+			UIControl_setEnabled(aux, isEnabled);
+		}
+	}
+	if ((dirty & PROP_BIT_KEEPS_COLORS) != 0) {
+		UIView_setAccessibilityIgnoresInvertColors(view, keepsColorsOf(tree, handle));
 	}
 	if ((dirty & (PROP_BIT_ARIA_LABEL | PROP_BIT_TITLE)) != 0) {
 		string spoken = spokenNameOf(kind, tree.ariaLabelOf(handle), tree.titleOf(handle));
@@ -462,13 +593,25 @@ void showProps(ViewTree tree, Handle<View> handle, ControlKind kind, UIView view
 		}
 	}
 	switch (kind) {
-		case ControlKind.Label, ControlKind.TextField, ControlKind.SearchField:
-			if (kind == ControlKind.TextField && place == ButtonPlace.InRow) {
+		case ControlKind.Label, ControlKind.TextField, ControlKind.SearchField, ControlKind.NumberField:
+			if ((kind == ControlKind.TextField || kind == ControlKind.NumberField) && place == ButtonPlace.InRow) {
 				UITextField_setBorderStyle(view, FIELD_PLAIN);
 			}
 			showText(tree, handle, kind, view, look, dirty);
+			if ((dirty & PROP_BIT_WRONG) != 0 && kind != ControlKind.Label) {
+				bool hasWrong = !wrongOf(tree, handle).isEmpty;
+				CALayer layer = UIView_layer(view);
+				CALayer_setBorderColor(layer, hasWrong ? look.inks.of(Ink.Danger) : null);
+				CALayer_setBorderWidth(layer, hasWrong ? 1.5 : 0.0);
+			}
+		case ControlKind.DateField:
+			if ((dirty & (PROP_BIT_VALUE | PROP_BIT_TEXT)) != 0) {
+				showDateField(tree, handle, view);
+			}
+		case ControlKind.ColorField:
+			showColorField(tree, handle, view, dirty);
 		case ControlKind.Button:
-			if ((dirty & (PROP_BIT_TITLE | PROP_BIT_ICON | PROP_BIT_FONT | PROP_BIT_FOREGROUND | PROP_BIT_BACKGROUND | PROP_BIT_DESTRUCTIVE)) != 0) {
+			if ((dirty & (PROP_BIT_TITLE | PROP_BIT_ICON | PROP_BIT_FONT | PROP_BIT_FOREGROUND | PROP_BIT_BACKGROUND | PROP_BIT_DESTRUCTIVE | PROP_BIT_CORNER_RADIUS)) != 0) {
 				showButton(tree, handle, kind, view, look, place);
 			}
 		case ControlKind.Disclosure:
@@ -487,7 +630,7 @@ void showProps(ViewTree tree, Handle<View> handle, ControlKind kind, UIView view
 			if ((dirty & PROP_BIT_CHECKED) != 0 && UISwitch_isOn(view) != tree.isChecked(handle)) {
 				UISwitch_setOn_animated(view, tree.isChecked(handle), true);
 			}
-		case ControlKind.Slider:
+		case ControlKind.Slider, ControlKind.RangeSlider:
 			if ((dirty & (PROP_BIT_MIN_VALUE | PROP_BIT_MAX_VALUE)) != 0) {
 				UISlider_setMinimumValue(view, f32(tree.minValueOf(handle)));
 				UISlider_setMaximumValue(view, f32(tree.maxValueOf(handle)));
@@ -514,15 +657,15 @@ void showProps(ViewTree tree, Handle<View> handle, ControlKind kind, UIView view
 				IconKind icon = tree.imageOf(handle) == null ? tree.iconOf(handle) : IconKind.None;
 				UIImageView_setImage(view, icon == IconKind.None ? null : UIImage_systemImageNamed(makeNSString(iconSfSymbol(icon))));
 			}
-		case ControlKind.Surface, ControlKind.Toolbar, ControlKind.Popover, ControlKind.Dialog:
-			if ((dirty & PROP_BIT_MATERIAL) != 0) {
-				UIVisualEffectView_setEffect(view, effectOf(tree.materialOf(handle)));
+		case ControlKind.Surface, ControlKind.Toolbar, ControlKind.Popover, ControlKind.Dialog, ControlKind.Notice:
+			if ((dirty & (PROP_BIT_MATERIAL | PROP_BIT_BACKGROUND | PROP_BIT_BORDER_COLOR | PROP_BIT_NOTICE)) != 0) {
+				showMaterialSurface(tree, handle, kind, view, look, scale);
 			}
-		case ControlKind.Window, ControlKind.Viewport, ControlKind.Grid, ControlKind.Canvas, ControlKind.Stage, ControlKind.Video, ControlKind.WebView, ControlKind.Form, ControlKind.Section, ControlKind.Row, ControlKind.PasswordField, ControlKind.TextArea, ControlKind.Pages, ControlKind.Places, ControlKind.Notice, ControlKind.NumberField, ControlKind.DateField, ControlKind.ColorField, ControlKind.RangeSlider:
+		case ControlKind.Window, ControlKind.Viewport, ControlKind.Grid, ControlKind.Canvas, ControlKind.Stage, ControlKind.Video, ControlKind.WebView, ControlKind.Form, ControlKind.Section, ControlKind.Row, ControlKind.PasswordField, ControlKind.TextArea, ControlKind.Pages, ControlKind.Places:
 			break;
 	}
-	// A button has the shape that UIKit gives it, and its color is in its configuration.
-	bool isButton = kind == ControlKind.Button || kind == ControlKind.Picker || kind == ControlKind.Disclosure;
+	// A button, date picker, or color well keeps UIKit's native shape and color configuration.
+	bool isButton = kind == ControlKind.Button || kind == ControlKind.Picker || kind == ControlKind.Disclosure || kind == ControlKind.DateField || kind == ControlKind.ColorField;
 	if (!isButton && (dirty & (PROP_BIT_BACKGROUND | PROP_BIT_CORNER_RADIUS | PROP_BIT_BORDER_WIDTH | PROP_BIT_BORDER_COLOR)) != 0) {
 		showBox(tree, handle, view);
 	}

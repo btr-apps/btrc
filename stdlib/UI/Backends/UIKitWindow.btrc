@@ -27,6 +27,9 @@ const i64 SCENE_ACTIVE = 0;
 	}
 }
 
+/// `UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight`.
+const u64 FILL_PARENT = 18;
+
 /// What a window tells whoever fills it.
 class UIKitWindowEvents {
 	/// Its size, its display or what covers it may be others.
@@ -35,11 +38,14 @@ class UIKitWindowEvents {
 	const @ui Function<void()> looksChanged;
 	/// A key was pressed that no field took. Returns whether it was for something.
 	const @ui Function<bool(KeyChord)> keyPressed;
+	/// Whether a text field currently holds the keyboard, so bare arrow keys remain with the field.
+	const @ui @noThrow Function<bool()> isTyping;
 
-	UIKitWindowEvents(@ui Function<void()> changed, @ui Function<void()> looksChanged, @ui Function<bool(KeyChord)> keyPressed) {
+	UIKitWindowEvents(@ui Function<void()> changed, @ui Function<void()> looksChanged, @ui Function<bool(KeyChord)> keyPressed, @ui @noThrow Function<bool()> isTyping = () => false) {
 		self.changed = changed;
 		self.looksChanged = looksChanged;
 		self.keyPressed = keyPressed;
+		self.isTyping = isTyping;
 	}
 }
 
@@ -54,15 +60,22 @@ ThemeMode modeOf(UITraitCollection traits) {
 class UIKitWindow {
 	private const UIView win;
 	const UIKitHost host;
-	/// Tab and Shift+Tab, as UIKit asks for them.
-	private const NSArray tabKeys;
+	/// Hardware keyboard commands while typing (Tab, Escape, Cmd+W/Cmd+,/Cmd+F) and while idle (plus arrow keys).
+	private const NSArray typingKeys;
+	private const NSArray idleKeys;
 	const UIKitTitleBar titleBar;
 	/// The view that holds all others. It's as large as the window, and goes on under the bar with the title.
 	const UIView root;
+	/// The container view where children attach (`root`, or the secure canvas subview while `isPrivate` is active).
+	UIView contentRoot { get => self.privacyCanvas || self.root; }
 	/// The window with all that UIKit shows over the content.
 	UIView whole { get => self.win; }
 	UIKitWindowEvents? events = null;
 	private string title;
+	private Size minSize = Size();
+	private bool isPrivateNow = false;
+	private UIView? privacyGuard = null;
+	private UIView? privacyCanvas = null;
 	/// What the system keeps of the scene that the window has, or had.
 	private UISceneSession? kept = null;
 	/// The system's name for that scene, or "" before the first one.
@@ -94,7 +107,8 @@ class UIKitWindow {
 		self.win = scene != null ? UIWindow_initWithWindowScene(made, scene) : made;
 		self.root = root;
 		UIView_setBackgroundColor(root, UIColor_systemBackgroundColor());
-		self.tabKeys = tabCommands();
+		self.typingKeys = hardwareCommands(false);
+		self.idleKeys = hardwareCommands(true);
 		UIKitHost host = UIKitHost(() => {
 			@weak(self)?.tellChanged();
 		}, () => {
@@ -119,10 +133,24 @@ class UIKitWindow {
 			tellMenuBar(row, (bar, asked) => {
 				bar.validate(asked);
 			});
-		}, () => @weak(self).tabKeys, (command) => {
+		}, () => {
+			UIKitWindow? live = @weak(self);
+			if (live == null) {
+				return null;
+			}
+			try {
+				if (UIViewController_presentedViewController(live.host) != null) {
+					return null;
+				}
+			} catch (IError ignored) {}
+			UIKitWindowEvents? ev = live.events;
+			return ev != null && ev.isTyping() ? live.typingKeys : live.idleKeys;
+		}, (command) => {
 			quietly(() => {
-				bool isBack = command != null && (UIKeyCommand_modifierFlags(command) & UIKIT_SHIFT) != 0;
-				@weak(self)?.takeKey(KeyChord(KeyName.of("tab"), shift = isBack));
+				KeyChord? chord = command != null ? chordOfCommand(command) : null;
+				if (chord != null) {
+					@weak(self)?.takeKey(chord);
+				}
 			});
 		});
 		self.host = host;
@@ -177,6 +205,61 @@ class UIKitWindow {
 		UIScene_setTitle(scene, makeNSString(self.title));
 		self.kept = UIScene_session(scene);
 		self.sceneName = nameOfScene(scene);
+		self.applyMinSize(scene);
+	}
+
+	/// Updates the minimum window size on iPadOS scenes that support `sizeRestrictions`.
+	void setMinSize(Size minSize) {
+		self.minSize = minSize;
+		UIWindowScene? scene = self.scene;
+		if (scene != null) {
+			self.applyMinSize(scene);
+		}
+	}
+
+	private void applyMinSize(UIWindowScene scene) {
+		if (self.minSize.width <= 0.0 && self.minSize.height <= 0.0) {
+			return;
+		}
+		UISceneSizeRestrictions? restrictions = UIWindowScene_sizeRestrictions(scene);
+		if (restrictions != null) {
+			UISceneSizeRestrictions_setMinimumSize(restrictions, CGSize(Math.max(1.0, self.minSize.width), Math.max(1.0, self.minSize.height)));
+		}
+	}
+
+	/// Protects or unprotects the window's content from system screenshots and screen recordings via a secure `UITextField` canvas layer.
+	void setPrivate(bool isPrivate) {
+		if (isPrivate == self.isPrivateNow) {
+			return;
+		}
+		self.isPrivateNow = isPrivate;
+		if (isPrivate) {
+			UIView? guard = UITextField_new();
+			if (guard == null) {
+				return;
+			}
+			UITextInputTraits_setSecureTextEntry(guard, true);
+			UIView? canvas = NSArray_lastObject(UIView_subviews(guard));
+			if (canvas == null) {
+				return;
+			}
+			UIView_removeFromSuperview(canvas);
+			UIView_setUserInteractionEnabled(canvas, true);
+			UIView_setFrame(canvas, UIView_bounds(self.root));
+			UIView_setAutoresizingMask(canvas, FILL_PARENT);
+			moveSubviews(self.root, canvas);
+			UIView_addSubview(self.root, canvas);
+			self.privacyGuard = guard;
+			self.privacyCanvas = canvas;
+		} else {
+			UIView? canvas = self.privacyCanvas;
+			if (canvas != null) {
+				moveSubviews(canvas, self.root);
+				UIView_removeFromSuperview(canvas);
+			}
+			self.privacyGuard = null;
+			self.privacyCanvas = null;
+		}
 	}
 
 	/// Shows another title, or another bar for it. An iPad also shows the title where it lists the windows of an app.
@@ -392,13 +475,43 @@ class UIKitWindow {
 	}
 }
 
-/// Tab and Shift+Tab as commands that go before what iPadOS does with them, also while a field has the keys.
-NSArray tabCommands() {
-	NSArray commands = NSMutableArray_arrayWithCapacity(2);
+/// Moves all direct subviews of `from` into `to` while preserving z-order.
+void moveSubviews(UIView from, UIView to) {
+	Vector<UIView> moved = [];
+	while (true) {
+		UIView? child = NSArray_lastObject(UIView_subviews(from));
+		if (child == null) {
+			break;
+		}
+		UIView_removeFromSuperview(child);
+		moved.push(child);
+	}
+	for (i64 i = moved.length - 1; i >= 0; i -= 1) {
+		UIView_addSubview(to, moved[i]);
+	}
+}
+
+void addHardwareCommand(NSArray commands, NSString input, i64 modifiers) {
+	UIMenuElement command = UIKeyCommand_keyCommandWithInput_modifierFlags_action(input, modifiers, sel_registerName("onTab:"));
+	UIKeyCommand_setWantsPriorityOverSystemBehavior(command, true);
+	NSMutableArray_addObject(commands, command);
+}
+
+/// Hardware keyboard commands taken before UIKit system focus/chrome (`Tab`, `Shift+Tab`, `Escape`, `Cmd+W`, `Cmd+,`, `Cmd+F`, and arrows when not typing).
+NSArray hardwareCommands(bool includeArrows) {
+	NSArray commands = NSMutableArray_arrayWithCapacity(includeArrows ? 14 : 6);
 	for held in [0, UIKIT_SHIFT] {
-		UIMenuElement command = UIKeyCommand_keyCommandWithInput_modifierFlags_action(makeNSString("\t"), held, sel_registerName("onTab:"));
-		UIKeyCommand_setWantsPriorityOverSystemBehavior(command, true);
-		NSMutableArray_addObject(commands, command);
+		addHardwareCommand(commands, makeNSString("\t"), held);
+	}
+	addHardwareCommand(commands, UIKeyInputEscape(), 0);
+	addHardwareCommand(commands, makeNSString("w"), UIKIT_COMMAND);
+	addHardwareCommand(commands, makeNSString(","), UIKIT_COMMAND);
+	addHardwareCommand(commands, makeNSString("f"), UIKIT_COMMAND);
+	if (includeArrows) {
+		for arrow in [UIKeyInputUpArrow(), UIKeyInputDownArrow(), UIKeyInputLeftArrow(), UIKeyInputRightArrow()] {
+			addHardwareCommand(commands, arrow, 0);
+			addHardwareCommand(commands, arrow, UIKIT_SHIFT);
+		}
 	}
 	return commands;
 }

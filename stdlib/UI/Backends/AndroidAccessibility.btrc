@@ -97,7 +97,7 @@ void describe(Context context, ControlHost host, Handle<View> handle, ControlKin
 		AccessibilityNodeInfo_setCheckable(spoken, false);
 		AccessibilityNodeInfo_setContentDescription(spoken, openerNameOf(tree, handle, nameOfOpener(context, false), nameOfOpener(context, true)));
 		showOpen(spoken, tree.isChecked(handle));
-	} else if (kind == ControlKind.Slider) {
+	} else if (kind == ControlKind.Slider || kind == ControlKind.RangeSlider) {
 		string value = valueTextOf(host, handle);
 		if (!value.isEmpty && android_get_device_api_level() >= HAS_STATE_TEXTS) {
 			AccessibilityNodeInfo_setStateDescription(spoken, value);

@@ -163,6 +163,13 @@ class OnAndroid:
             f"App.file 'files/none.txt': {has}", f"App.file 'files/inner': {has}", "in pieces: one| fi|le",
         ]), done.output)
 
+    def test_mobile_craft_controls_and_ergonomics(self):
+        done = run_on(self.name, self.apk, ["craft"], timeout=120)
+        self.assertEqual((re.findall(r"^> (.*)", done.output, re.MULTILINE), done.exit), ([
+            "sizes: icon true, tabs true, fields true",
+            "actions: pinged 1, tab 1, notice true",
+        ], 0), done.output)
+
     def test_it_ends_without_an_error(self):
         self.assertEqual(self.done.exit, 0, self.done.output)
 

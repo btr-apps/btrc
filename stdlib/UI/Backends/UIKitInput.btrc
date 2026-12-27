@@ -5,10 +5,11 @@
 
 import Library.Core.Collections.Handle;
 import Library.Geometry.Point;
-import Library.UI.Backends.{UIKitBackend, UIKitControls, UIKitFrames, UIKitKeys};
+import Library.UI.Backends.{UIKitBackend, UIKitControls, UIKitFonts, UIKitFrames, UIKitKeys};
 import Library.UI.ControlCatalog;
 import Library.UI.Input.{HeldKeys, Pointer};
 import Library.UI.Inspection;
+import Library.UI.Person;
 import Library.UI.Tree.{ControlHost, PointerTakers, Session};
 import Library.UI.UIKit.RawUIKit;
 import Library.UI.View.View;
@@ -18,6 +19,10 @@ const i64 GESTURE_CHANGED = 2;
 const i64 GESTURE_ENDED = 3;
 const i64 GESTURE_CANCELLED = 4;
 const i64 GESTURE_FAILED = 5;
+const u64 EDGE_LEFT = 2;
+const u64 EDGE_RIGHT = 8;
+const f64 BACK_COMMIT_PROGRESS = 0.35;
+const f64 BACK_COMMIT_VELOCITY = 400.0;
 /// A finger that moves farther than this doesn't tap.
 const f64 TAP_ROOM = 10.0;
 
@@ -40,13 +45,17 @@ class UIKitInput {
 	private const UIKitTouchFilter pinchFilter;
 	private const UIKitActionTarget pinched;
 	private const UIGestureRecognizer pinch;
+	private UIKitActionTarget? backTarget = null;
+	private UIGestureRecognizer? edgeBack = null;
+	private bool isBackActive = false;
+	private bool isBackRtl = false;
 	private FingerPhase phase = FingerPhase.Away;
 	private Point start = Point();
 	private bool isClosed = false;
 
 	/// Follows the touches on `root`, the view of a whole window or of a sheet. `corner` says where its upper left corner is in the window, as
 	/// the session knows it.
-	UIKitInput(UIKitBackend backend, UIView root, @ui Function<Point()> corner) {
+	UIKitInput(UIKitBackend backend, UIView root, @ui Function<Point()> corner, bool tracksBack = true) {
 		self.backend = backend;
 		self.root = root;
 		self.corner = corner;
@@ -79,6 +88,27 @@ class UIKitInput {
 		UIGestureRecognizer_setDelegate(pinch, self.pinchFilter);
 		UIGestureRecognizer_addTarget_action(pinch, self.pinched, sel_registerName("onUiAction:"));
 		UIView_addGestureRecognizer(root, pinch);
+		if (tracksBack) {
+			UIGestureRecognizer? edge = UIScreenEdgePanGestureRecognizer_new();
+			if (edge != null) {
+				bool isRtl = systemDirection() == Direction.RightToLeft;
+				self.isBackRtl = isRtl;
+				UIScreenEdgePanGestureRecognizer_setEdges(edge, isRtl ? EDGE_RIGHT : EDGE_LEFT);
+				UIKitActionTarget backTarget = UIKitActionTarget((_sender) => {
+					@weak(self)?.stepBack();
+				}, (_sender) => {});
+				try {
+					UIGestureRecognizer_setCancelsTouchesInView(edge, false);
+					UIGestureRecognizer_addTarget_action(edge, backTarget, sel_registerName("onUiAction:"));
+					UIView_addGestureRecognizer(root, edge);
+					self.backTarget = backTarget;
+					self.edgeBack = edge;
+				} catch (IError error) {
+					backTarget.close();
+					throw error;
+				}
+			}
+		}
 	}
 
 	private Point inWindow(CGPoint place) {
@@ -219,6 +249,39 @@ class UIKitInput {
 		}
 	}
 
+	/// Tracks the interactive screen-edge Back swipe gesture and delivers `UISyntheticEvent.Back` phases.
+	@noThrow private void stepBack() {
+		UISession? session = self.backend.session;
+		UIGestureRecognizer? edge = self.edgeBack;
+		if (session == null || edge == null || session.isClosed || self.isClosed) {
+			return;
+		}
+		try {
+			i64 state = UIGestureRecognizer_state(edge);
+			CGPoint travel = UIPanGestureRecognizer_translationInView(edge, self.root);
+			CGPoint speed = UIPanGestureRecognizer_velocityInView(edge, self.root);
+			f64 width = Math.max(1.0, UIView_bounds(self.root).size.width);
+			f64 dx = self.isBackRtl ? -travel.x : travel.x;
+			f64 vx = self.isBackRtl ? -speed.x : speed.x;
+			f64 progress = Math.clamp(dx / Math.max(1.0, width * 0.5), 0.0, 1.0);
+			if (state == GESTURE_BEGAN) {
+				self.isBackActive = session.dispatchEvent(UISyntheticEvent.Back(BackPhase.Begin, 0.0));
+			} else if (state == GESTURE_CHANGED && self.isBackActive) {
+				session.dispatchEvent(UISyntheticEvent.Back(BackPhase.Move, progress));
+			} else if (state == GESTURE_ENDED && self.isBackActive) {
+				self.isBackActive = false;
+				bool commits = progress >= BACK_COMMIT_PROGRESS || vx >= BACK_COMMIT_VELOCITY;
+				session.dispatchEvent(UISyntheticEvent.Back(commits ? BackPhase.End : BackPhase.Cancel, commits ? 1.0 : 0.0));
+			} else if ((state == GESTURE_CANCELLED || state == GESTURE_FAILED) && self.isBackActive) {
+				self.isBackActive = false;
+				session.dispatchEvent(UISyntheticEvent.Back(BackPhase.Cancel, 0.0));
+			}
+		} catch (IError error) {
+			self.isBackActive = false;
+			session.report(error);
+		}
+	}
+
 	@closes @noThrow void close() {
 		if (self.isClosed) {
 			return;
@@ -229,11 +292,18 @@ class UIKitInput {
 			UIGestureRecognizer_setDelegate(self.pinch, null);
 			UIGestureRecognizer_setEnabled(self.touches, false);
 			UIGestureRecognizer_setEnabled(self.pinch, false);
+			UIGestureRecognizer? edge = self.edgeBack;
+			if (edge != null) {
+				UIGestureRecognizer_setEnabled(edge, false);
+			}
 		} catch (IError ignored) {}
 		self.touches.close();
 		self.filter.close();
 		self.pinchFilter.close();
 		self.pinched.close();
+		self.backTarget?.close();
+		self.backTarget = null;
+		self.edgeBack = null;
 	}
 
 	~UIKitInput() {

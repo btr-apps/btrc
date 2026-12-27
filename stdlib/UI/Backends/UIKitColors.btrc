@@ -92,6 +92,8 @@ class InkColors {
 
 	bool isThemed { get => self.theme != null; }
 
+	bool isHighContrast { get => self.mode == ThemeMode.HighContrast; }
+
 	/// The color that the app's theme has for `ink`, or null. In high contrast the app's own colors are set aside.
 	Color? ownOf(Ink ink) {
 		return self.mode == ThemeMode.HighContrast ? null : self.theme?.colorOf(ink, self.mode);

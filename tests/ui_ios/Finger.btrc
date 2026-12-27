@@ -420,6 +420,33 @@ struct Finger {
 		return self.topOf(label) + UIView_bounds(label).size.height / 2.0;
 	}
 
+	/// Whether any visible view in the window is an instance of `className`.
+	bool hasClass(string className) {
+		for view in self.views {
+			if (class_getName(object_getClass(view)) == className) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/// Width and height of the reachable control spoken as `spoken`, in points.
+	(f64, f64) sizeOfControl(string spoken) {
+		CGRect bounds = UIView_bounds(self.reach(spoken));
+		return (bounds.size.width, bounds.size.height);
+	}
+
+	/// Width and height of the first visible view of `className`, in points.
+	(f64, f64) sizeOfClass(string className) {
+		for view in self.views {
+			if (class_getName(object_getClass(view)) == className) {
+				CGRect bounds = UIView_bounds(view);
+				return (bounds.size.width, bounds.size.height);
+			}
+		}
+		throw StateError(f"there's no '{className}'");
+	}
+
 	/// How wide the window is.
 	f64 width { get => UIView_bounds(self.window).size.width; }
 

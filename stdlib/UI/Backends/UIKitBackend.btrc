@@ -22,7 +22,7 @@ import Library.UI.View.View;
 /// Closer places in a content are the same one.
 const f64 SAME_PLACE = 0.01;
 
-public class UIKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
+public class UIKitBackend implements IUIBackend, IUIQuestions, IFrameCapture, IUIWindowProperties, IUIAnnouncements {
 	private HandleMap<View, NodePeer> peers = HandleMap<View, NodePeer>();
 	private HandleMap<View, NodePlace> places = HandleMap<View, NodePlace>();
 	const UIKitWindow window;
@@ -38,6 +38,7 @@ public class UIKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 	/// Whether the session waits for a frame.
 	private bool isFrameWanted = false;
 	private const UIKitSliders sliders = UIKitSliders();
+	private const UIKitHaptics haptics = UIKitHaptics();
 	private Handle<View> windowNode = Handle();
 	public ThemeMode themeMode { get; private set; }
 	/// The colors that the app's theme or the system has now, and the fonts.
@@ -95,8 +96,11 @@ public class UIKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 			UIKitBackend? backend = @weak(self);
 			backend?.followTheme();
 			backend?.followKeys();
-		}, (key) => @weak(self)?.pressKey(key) == true);
-		self.input = UIKitInput(self, window.root, () => Point());
+		}, (key) => @weak(self)?.pressKey(key) == true, () => {
+			UIKitBackend? live = @weak(self);
+			return live != null && live.fields.isTyping;
+		});
+		self.input = UIKitInput(self, window.root, () => Point(), true);
 		self.menus = UIKitMenus(window.root, (at) => @weak(self)?.menuAt(at));
 		self.frames = UIKitFrames((seenAt) => {
 			@weak(self)?.showFrame(seenAt);
@@ -112,8 +116,25 @@ public class UIKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 
 	public FormLook formLook { get => self.forms.look; }
 	public ViewLook viewLook { get => self.forms.viewLook(self.window.isDark); }
-	/// The scene's traits say which contrast the person has chosen, whichever mode the app has asked for.
-	public Person person { get => Person(moreContrast = self.window.personWantsMoreContrast, lessMotion = UIAccessibilityIsReduceMotionEnabled(), direction = systemDirection(), textSize = self.measurer.textScale); }
+	/// All system accessibility, contrast, motion, transparency, text size, and locale preferences.
+	public Person person { get => systemPerson(self.window.personWantsMoreContrast, self.measurer.textScale); }
+	public bool isFullScreen { get => !UIApplication_supportsMultipleScenes(UIApplication_sharedApplication()); }
+	public void setMinSize(Size minSize) {
+		self.window.setMinSize(minSize);
+	}
+	public void setFullScreen(bool _isFullScreen) {}
+	public void setAbove(bool _isAbove) {}
+	public void setQuiet(bool _isQuiet) {}
+	public void setPrivate(bool isPrivate) {
+		self.window.setPrivate(isPrivate);
+	}
+	public void setRepresentedFile(string _path, bool _isEdited) {}
+	public void minimize() {}
+	public void announce(string text, AnnouncementPriority _priority = AnnouncementPriority.Polite) {
+		if (!self.isClosed && !text.isEmpty) {
+			UIAccessibilityPostAnnouncement(UIAccessibilityAnnouncementNotification(), makeNSString(text));
+		}
+	}
 
 	private void ensureOpen() {
 		if (self.isClosed) {
@@ -133,12 +154,13 @@ public class UIKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 
 	public void attachSession(UISession? session) {
 		self.ensureOpen();
+		UISession? prev = self.session;
 		self.session = session;
 		self.items.session = session;
 		self.fields.session = session;
-		if (session != null) {
-			session.gestures.opensWithOneClick = true;
-		}
+		wireUIKitSession(prev, session, (kind) => {
+			@weak(self).haptics?.play(kind);
+		});
 		self.followWindow();
 	}
 
@@ -269,22 +291,27 @@ public class UIKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 	/// Paints all that the app gives no color.
 	private void paintOwn() {
 		self.window.paint(self.inks);
-		ViewTree? tree = self.session.host.tree;
-		for (i64 slot = 0; slot < self.peers.slotCount; slot += 1) {
-			NodePeer? peer = self.peers.valueAt(slot);
-			if (peer != null) {
-				paintPart(peer.kind, peer.view, peer.part, self.inks);
-				Handle<View> handle = self.peers.handleAt(slot);
-				if (tree != null && tree.isValid(handle)) {
-					showProps(tree, handle, peer.kind, peer.view, self.look, isUsedControl(peer.kind) ? self.buttonPlaceOf(handle) : ButtonPlace.Alone, null, PROP_BIT_FOREGROUND);
-				}
-			}
-		}
+		paintAllPeers(self.peers, self.places, self.session.host.tree, self.look, self.inks, self.scale);
 	}
 
 	/// Follows the person, who wants more or less motion now.
 	void followMotion() {
 		self.live?.followPerson();
+	}
+
+	/// Follows system accessibility changes (Reduce Transparency, Bold Text, Differentiate Without Color, On/Off Labels, Invert Colors).
+	void followAccessibility() {
+		bool boldChanged = self.measurer.fonts.boldText != UIAccessibilityIsBoldTextEnabled();
+		if (boldChanged) {
+			self.measurer.forgetAll();
+			self.forms.forget();
+		}
+		self.showColors();
+		if (boldChanged) {
+			self.live?.measureAgain();
+		} else {
+			self.live?.followPerson();
+		}
 	}
 
 	/// Shows all texts and controls in the size that the person has chosen for text now.
@@ -345,18 +372,12 @@ public class UIKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		}
 		var (_rate, own) = self.window.display;
 		self.scaleOverride = own != null && own == scale ? null : scale;
-		for (i64 slot = 0; slot < self.peers.slotCount; slot += 1) {
-			Handle<View> node = self.peers.handleAt(slot);
-			NodePeer? peer = node.isNone ? null : self.peers[node];
-			if (peer != null) {
-				peer.placeLayers(self.rectOf(node).size || Size(), self.scale);
-			}
-		}
+		rescaleAllLayers(self.peers, self.places, self.scale);
 	}
 
 	// The views of the nodes.
 
-	private UIView? viewOf(Handle<View> handle) {
+	UIView? viewOf(Handle<View> handle) {
 		NodePeer? peer = self.peers[handle];
 		return peer != null ? peer.view : null;
 	}
@@ -379,7 +400,8 @@ public class UIKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 			throw PlatformError("UIKit made no view", -1);
 		}
 		UIView inside = isOnMaterial(kind) ? UIVisualEffectView_contentView(view) : view;
-		ControlCalls? calls = isUsedControl(kind) ? self.callsOf(handle, kind) : null;
+		UIView? aux = kind == ControlKind.NumberField ? makeNumberStepper() : null;
+		ControlCalls? calls = isUsedControl(kind) ? self.callsOf(handle, kind, aux) : null;
 		ScrollPeer? scroll = null;
 		CanvasPeer? canvas = null;
 		try {
@@ -396,12 +418,12 @@ public class UIKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 			}
 			PictureLayer? picture = kind == ControlKind.Canvas || kind == ControlKind.Image ? PictureLayer(view) : null;
 			if (calls != null) {
-				listen(view, kind, calls);
+				listen(view, kind, calls, aux);
 			}
 			self.places[handle] = NodePlace(Handle(), null);
 			UIView? part = self.forms.decorate(kind, view);
 			paintPart(kind, view, part, self.inks);
-			self.peers[handle] = NodePeer(kind, view, inside, calls, scroll, canvas, picture, part);
+			self.peers[handle] = NodePeer(kind, view, inside, calls, scroll, canvas, picture, part, aux);
 		} catch (IError error) {
 			calls?.close();
 			scroll?.close();
@@ -412,7 +434,7 @@ public class UIKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 	}
 
 	/// What the control of `handle` calls when a person uses it.
-	private ControlCalls callsOf(Handle<View> handle, ControlKind kind) {
+	private ControlCalls callsOf(Handle<View> handle, ControlKind kind, UIView? aux) {
 		return ControlCalls(UIKitActionTarget((_sender) => {
 			@weak(self)?.use(handle, false);
 		}, (_sender) => {
@@ -426,14 +448,16 @@ public class UIKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 			@weak(self).fields?.followFocus(handle, false);
 		}, (_field, _start, _length, typed) => @weak(self).fields?.takesTab(typed) != true) : null, kind == ControlKind.Picker ? UIKitMenuChoice((entry) => {
 			@weak(self)?.choose(handle, entry);
-		}) : null, kind == ControlKind.Slider ? UIKitValueAsked(() => {
+		}) : null, kind == ControlKind.Slider || kind == ControlKind.RangeSlider ? UIKitValueAsked(() => {
 			try {
 				string text = @weak(self)?.wordsFor(handle) || "";
 				return text.isEmpty ? null : makeNSString(text);
 			} catch (IError ignored) {
 				return null;
 			}
-		}) : null);
+		}) : null, aux != null ? UIKitActionTarget((_sender) => {
+			@weak(self)?.stepNumber(handle, aux);
+		}, (_sender) => {}) : null);
 	}
 
 	/// What the app says for the value of `handle`, or "" when the words of the system are right.
@@ -475,7 +499,7 @@ public class UIKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		if (self.dialogs?.holds(child) == true) {
 			self.dialogs?.take(child, view);
 		} else if (!self.sheets.holds(child)) {
-			UIView_addSubview(above.inside, view);
+			UIView_addSubview(parent == self.windowNode ? self.window.contentRoot : above.inside, view);
 		}
 	}
 
@@ -496,31 +520,18 @@ public class UIKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		return self.peers[handle];
 	}
 
-	/// The next node of this `kind` around `handle`, or none.
 	private Handle<View> around(Handle<View> handle, ControlKind kind) {
-		Handle<View> node = handle;
-		while (!node.isNone) {
-			NodePeer? peer = self.peers[node];
-			if (peer != null && peer.kind == kind) {
-				return node;
-			}
-			NodePlace? place = self.places[node];
-			node = place != null ? place.parent : Handle();
-		}
-		return node;
+		return aroundKind(self.peers, self.places, handle, kind);
 	}
 
 	private ButtonPlace buttonPlaceOf(Handle<View> handle) {
-		if (!self.around(handle, ControlKind.Row).isNone) {
-			return ButtonPlace.InRow;
-		}
-		return self.around(handle, ControlKind.Toolbar).isNone ? ButtonPlace.Alone : ButtonPlace.InBar;
+		return buttonPlaceFor(self.peers, self.places, handle);
 	}
 
 	/// How large the view of the control `handle` likes to be.
-	private Size sizeOf(ViewTree _tree, Handle<View> handle) {
+	private Size sizeOf(ViewTree tree, Handle<View> handle) {
 		NodePeer? peer = self.peers[handle];
-		return peer == null ? Size(FINGER, FINGER) : sizeOfView(peer.kind, peer.view, !self.around(handle, ControlKind.Row).isNone);
+		return peer == null ? Size(FINGER, FINGER) : sizeOfView(tree, handle, peer.kind, peer.view, !self.around(handle, ControlKind.Row).isNone);
 	}
 
 	public void updateProps(ViewTree tree, Handle<View> handle, u64 dirtyMask) {
@@ -539,7 +550,7 @@ public class UIKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 
 	private void applyProps(ViewTree tree, Handle<View> handle, NodePeer peer, u64 dirtyMask) {
 		ButtonPlace place = isUsedControl(peer.kind) ? self.buttonPlaceOf(handle) : ButtonPlace.Alone;
-		showProps(tree, handle, peer.kind, peer.view, self.look, place, peer.calls.chosen, dirtyMask);
+		showProps(tree, handle, peer.kind, peer.view, self.look, place, peer.calls.chosen, dirtyMask, self.scale, peer.aux);
 		if (peer.kind == ControlKind.Window && (dirtyMask & PROP_BIT_TITLE) != 0) {
 			self.window.showTitle(tree.titleOf(handle), titleBarOf(tree, handle));
 		}
@@ -565,7 +576,7 @@ public class UIKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 				self.placeAgain(handle);
 			}
 		}
-		if (peer.kind == ControlKind.Popover && (dirtyMask & (PROP_BIT_VISIBLE | PROP_BIT_OPACITY | PROP_BIT_MATERIAL | PROP_BIT_CORNER_RADIUS | PROP_BIT_LAYOUT)) != 0) {
+		if (peer.kind == ControlKind.Popover && (dirtyMask & (PROP_BIT_VISIBLE | PROP_BIT_OPACITY | PROP_BIT_MATERIAL | PROP_BIT_CORNER_RADIUS | PROP_BIT_LAYOUT | PROP_BIT_ANCHOR)) != 0) {
 			self.sheets.follow(tree, handle, peer.view);
 		}
 		if ((dirtyMask & PROP_BIT_FOCUSED) != 0) {
@@ -574,6 +585,10 @@ public class UIKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		ScrollPeer? scroll = peer.scroll;
 		if (scroll != null && (dirtyMask & PROP_BIT_LAYOUT) != 0) {
 			allowScroll(peer.view, tree.viewportModeOf(handle));
+			syncListRefresh(self.live, tree, handle, peer, scroll, () => {
+				UIKitBackend? live = @weak(self);
+				triggerListRefresh(live != null ? live.live : null, handle);
+			});
 			f64 zoom = tree.viewportZoomOf(handle);
 			self.cover(handle, peer, scroll);
 			Size content = Size(tree.viewportContentWidthOf(handle) * zoom, tree.viewportContentHeightOf(handle) * zoom);
@@ -676,7 +691,7 @@ public class UIKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		Point shift = before.shift || Point();
 		Rect room = self.sheets.holds(handle) ? Rect(0.0, 0.0, rect.width, rect.height) : Rect(whole.x - origin.x + shift.x, whole.y - origin.y + shift.y, whole.width, whole.height);
 		Rect frame = peer.kind == ControlKind.Label ? self.measurer.placeOf(handle, room) : placeInRoom(peer.kind, peer.view, room);
-		self.sheets.resize(handle, rect.height);
+		self.sheets.resize(handle, rect.width, rect.height);
 		// UIKit gives the window's own view its frame.
 		if (peer.applyFrame(before.frame, frame)) {
 			self.items.resize(handle);
@@ -717,11 +732,11 @@ public class UIKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 	void takeBack(ViewTree tree, Handle<View> handle) {
 		NodePeer? peer = self.peers[handle];
 		NodePlace? place = self.places[handle];
-		UIView? around = self.peers[place.parent || Handle()].inside;
+		UIView? around = place.parent == self.windowNode ? self.window.contentRoot : self.peers[place.parent || Handle()].inside;
 		if (peer != null && place != null && around != null) {
 			UIView_addSubview(around, peer.view);
 			self.places[handle] = NodePlace(place.parent, place.rect);
-			showProps(tree, handle, peer.kind, peer.view, self.look, ButtonPlace.Alone, null, PROP_BIT_VISIBLE | PROP_BIT_MATERIAL | PROP_BIT_CORNER_RADIUS);
+			showProps(tree, handle, peer.kind, peer.view, self.look, ButtonPlace.Alone, null, PROP_BIT_VISIBLE | PROP_BIT_MATERIAL | PROP_BIT_CORNER_RADIUS, self.scale, peer.aux);
 			self.placeAgain(handle);
 		}
 	}
@@ -730,7 +745,6 @@ public class UIKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		self.ensureOpen();
 		self.batches += 1;
 		CATransaction_begin();
-		// While the display turns, UIKit moves the views to their new places. Otherwise they are there at once.
 		CATransaction_setDisableActions(UIView_inheritedAnimationDuration() <= 0.0);
 	}
 
@@ -880,29 +894,22 @@ public class UIKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 			return;
 		}
 		try {
-			ControlHost host = session.host;
-			UIView view = peer.view;
-			switch (peer.kind) {
-				case ControlKind.Button:
-					host.dispatchClick(handle);
-				case ControlKind.Disclosure:
-					host.dispatchToggle(handle);
-				case ControlKind.Switch:
-					syncSwitch(host, handle, view);
-				case ControlKind.Slider:
-					if (!isTouch) {
-						self.sliders.move(host, handle, view);
-					} else if (UIControl_isTracking(view)) {
-						self.sliders.begin(host, handle);
-					}
-					self.askForFrame();
-				case ControlKind.SegmentedControl:
-					selectSegment(host, handle, view);
-				default:
-					self.fields.takeText(host, handle, view);
+			if (dispatchControlUse(session.host, self.fields, self.sliders, handle, peer, isTouch)) {
+				self.askForFrame();
 			}
 		} catch (IError error) {
 			session.report(error);
+		}
+	}
+
+	@noThrow private void stepNumber(Handle<View> handle, UIView stepper) {
+		UISession? session = self.live;
+		if (session != null && session.host.tree.isValid(handle)) {
+			try {
+				syncNumberStepper(session.host, handle, stepper);
+			} catch (IError error) {
+				session.report(error);
+			}
 		}
 	}
 
@@ -921,8 +928,6 @@ public class UIKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 	@noThrow void giveKeys() {
 		self.fields.giveKeys(self.sheets);
 	}
-
-	/// Tells the app that a person has pulled down the sheet of the popover `node`.
 	@noThrow void dismiss(Handle<View> node) {
 		UISession? session = self.live;
 		if (session != null && session.host.tree.isValid(node)) {
@@ -943,20 +948,14 @@ public class UIKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 	@noThrow public void closeQuestion() {
 		self.askForFrame();
 	}
-
-	/// Draws the window as it is now, with what the system draws itself, and what lies over it.
 	public void captureFrame(FrameBuffer into) {
 		self.ensureOpen();
 		captureView(self.window.whole, self.window.contentSize, self.scale, into);
 	}
-
-	/// The name of the class of UIKit that shows `handle`, or null if it has no view.
 	public string? nativeControlClassOf(Handle<View> handle) {
 		UIView? view = self.viewOf(handle);
 		return view != null ? class_getName(object_getClass(view)) : null;
 	}
-
-	/// What VoiceOver says for the view of `handle`, or null when it has nothing to say.
 	public string? nativeAccessibilityLabelOf(Handle<View> handle) {
 		return accessibilityLabelOf(self.viewOf(handle));
 	}
@@ -966,6 +965,10 @@ public class UIKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 			return;
 		}
 		self.isClosed = true;
+		Commands? cmds = self.session.commands;
+		if (cmds != null) {
+			cmds.onFeel = null;
+		}
 		self.session = null;
 		self.frames?.close();
 		self.frames = null;
@@ -976,20 +979,10 @@ public class UIKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		self.dialogs?.close();
 		self.dialogs = null;
 		self.sheets.close();
-		for peer in self.peers.slots {
-			try {
-				peer?.end();
-			} catch (IError ignored) {}
-		}
-		try {
-			while (self.batches > 0) {
-				self.batches -= 1;
-				CATransaction_commit();
-			}
-			self.peers.clear();
-			self.places.clear();
-			self.window.events = null;
-		} catch (IError ignored) {}
+		i64 openBatches = self.batches;
+		self.batches = 0;
+		closeAllPeers(self.peers, self.places, openBatches);
+		self.window.events = null;
 	}
 
 	~UIKitBackend() {

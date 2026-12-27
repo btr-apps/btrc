@@ -71,7 +71,7 @@ class AndroidPlaces {
 			return;
 		}
 		self.all[handle] = NodePlace(known.parent, known.rect, known.frame, by);
-		if (!self.sheets.has(handle)) {
+		if (!self.sheets.holds(handle)) {
 			View_setTranslationX(peer.view, f32(by.x * density));
 			View_setTranslationY(peer.view, f32(by.y * density));
 		}

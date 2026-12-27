@@ -18,24 +18,26 @@ symbols = [
 	"android/app/Activity.startActivityForResult(Landroid/content/Intent;I)V", "android/app/Activity.startActivity(Landroid/content/Intent;)V", "android/app/Activity.getIntent", "android/app/Activity.getComponentName",
 	"android/view/Window.getContext", "android/view/Window.getDecorView", "android/view/Window.setStatusBarColor", "android/view/Window.setNavigationBarColor",
 	"android/view/Window.setNavigationBarContrastEnforced", "android/view/Window.FEATURE_NO_TITLE",
+	"android/view/Window.addFlags", "android/view/Window.clearFlags",
 	"android/view/WindowInsets.getSystemWindowInsetLeft", "android/view/WindowInsets.getSystemWindowInsetTop",
 	"android/view/WindowInsets.getSystemWindowInsetRight", "android/view/WindowInsets.getSystemWindowInsetBottom", "android/view/WindowInsets.getDisplayCutout",
 	"android/view/DisplayCutout.getSafeInsetLeft", "android/view/DisplayCutout.getSafeInsetTop", "android/view/DisplayCutout.getSafeInsetRight", "android/view/DisplayCutout.getSafeInsetBottom",
 	"android/window/OnBackInvokedDispatcher.registerOnBackInvokedCallback", "android/window/OnBackInvokedDispatcher.unregisterOnBackInvokedCallback",
+	"android/window/BackEvent.getProgress",
 	# The look: the theme, its colors and text sizes, and the person's settings.
 	"android/view/ContextThemeWrapper.new(Landroid/content/Context;I)V", "android/content/Context.getResources", "android/content/Context.getSystemService(Ljava/lang/String;)Ljava/lang/Object;",
 	"android/content/Context.obtainStyledAttributes([I)Landroid/content/res/TypedArray;", "android/content/Context.obtainStyledAttributes(I[I)Landroid/content/res/TypedArray;", "android/content/Context.obtainStyledAttributes(Landroid/util/AttributeSet;[III)Landroid/content/res/TypedArray;",
 	"android/content/res/TypedArray.getFloat", "android/content/Context.getString(I)Ljava/lang/String;", "android/animation/ValueAnimator.areAnimatorsEnabled",
 	"android/content/Context.getColor", "android/content/Context.getContentResolver", "android/content/Context.checkUriPermission(Landroid/net/Uri;III)I",
 	"android/content/res/TypedArray.getColor", "android/content/res/TypedArray.getDimension", "android/content/res/TypedArray.getInt", "android/content/res/TypedArray.getBoolean", "android/content/res/TypedArray.getDrawable",
-	"android/content/res/TypedArray.recycle", "android/content/res/Resources.getDisplayMetrics", "android/content/res/Resources.getConfiguration", "android/content/res/Configuration.getLayoutDirection", "android/view/View.setLayoutDirection",
+	"android/content/res/TypedArray.recycle", "android/content/res/Resources.getDisplayMetrics", "android/content/res/Resources.getConfiguration", "android/content/res/Configuration.getLayoutDirection", "android/content/res/Configuration.getLocales", "android/os/LocaleList.size", "android/os/LocaleList.get", "java/util/Locale.toLanguageTag", "android/provider/Settings$Secure.getInt(Landroid/content/ContentResolver;Ljava/lang/String;I)I", "android/view/View.setLayoutDirection",
 	"android/content/Context.getMainExecutor", "android/app/UiModeManager.getContrast", "android/app/UiModeManager.addContrastChangeListener", "android/app/UiModeManager.removeContrastChangeListener",
 	"android/view/accessibility/AccessibilityManager.isHighContrastTextEnabled", "android/view/accessibility/AccessibilityManager.addHighContrastTextStateChangeListener", "android/view/accessibility/AccessibilityManager.removeHighContrastTextStateChangeListener",
 	"android/content/res/Resources.getIdentifier", "android/util/TypedValue.applyDimension", "android/content/res/ColorStateList.valueOf",
 	"android/content/res/TypedArray.getResourceId", "android/R$attr.isLightTheme", "android/R$style.Theme_DeviceDefault_DayNight",
 	"android/view/ViewConfiguration.get", "android/view/ViewConfiguration.getScaledTouchSlop", "android/view/ViewConfiguration.getLongPressTimeout", "android/view/ViewConfiguration.getDoubleTapTimeout",
 	# The display and its frames, and the main thread's loop.
-	"android/app/Activity.getWindowManager", "android/view/WindowManager.getDefaultDisplay", "android/view/Display.getRefreshRate", "android/view/Display.getWidth", "android/view/Display.getHeight", "android/view/Display.getState", "android/hardware/display/DisplayManager.registerDisplayListener(Landroid/hardware/display/DisplayManager$DisplayListener;Landroid/os/Handler;)V",
+	"android/app/Activity.getWindowManager", "android/view/WindowManager.getDefaultDisplay", "android/view/WindowManager.isCrossWindowBlurEnabled", "android/view/Display.getRefreshRate", "android/view/Display.getWidth", "android/view/Display.getHeight", "android/view/Display.getState", "android/hardware/display/DisplayManager.registerDisplayListener(Landroid/hardware/display/DisplayManager$DisplayListener;Landroid/os/Handler;)V",
 	"android/hardware/display/DisplayManager.unregisterDisplayListener", "android/view/Choreographer.getInstance", "android/view/Choreographer.postFrameCallback",
 	"android/view/Choreographer.removeFrameCallback", "android/os/Looper.getMainLooper", "android/os/Handler.new(Landroid/os/Looper;Landroid/os/Handler$Callback;)V", "android/os/Handler.sendEmptyMessage",
 	"android/os/Handler.sendEmptyMessageDelayed", "android/os/Handler.removeMessages(I)V",
@@ -49,7 +51,7 @@ symbols = [
 	"android/view/View.setFocusable(Z)V", "android/view/View.setFocusableInTouchMode", "android/view/View.requestFocus()Z", "android/view/View.clearFocus", "android/view/View.isFocused", "android/view/View.hasFocus",
 	"android/view/View.setDefaultFocusHighlightEnabled", "android/view/View.setSaveFromParentEnabled", "android/view/View.setSaveEnabled",
 	"android/view/View.setContentDescription", "android/view/View.getContentDescription", "android/view/View.setImportantForAccessibility", "android/view/View.getImportantForAccessibility", "android/view/View.setAccessibilityHeading", "android/view/View.setAccessibilityTraversalBefore", "android/view/View.setAccessibilityDelegate", "android/view/View.setAccessibilityPaneTitle", "android/view/View.setStateDescription",
-	"android/view/View.sendAccessibilityEvent", "android/view/View.setTooltipText", "android/view/View.setLayoutDirection", "android/view/View.setTextAlignment",
+	"android/view/View.sendAccessibilityEvent", "android/view/View.announceForAccessibility", "android/view/View.setAccessibilityLiveRegion", "android/view/View.setTooltipText", "android/view/View.setLayoutDirection", "android/view/View.setTextAlignment",
 	"android/view/View.getViewTreeObserver", "android/view/ViewTreeObserver.addOnPreDrawListener", "android/view/ViewTreeObserver.removeOnPreDrawListener",
 	"android/view/View.setOnClickListener", "android/view/View.setOnTouchListener", "android/view/View.setOnFocusChangeListener", "android/view/View.setOnApplyWindowInsetsListener", "android/view/View.setOnScrollChangeListener",
 	"android/view/View.addOnLayoutChangeListener", "android/view/View.removeOnLayoutChangeListener", "android/view/View.addOnUnhandledKeyEventListener", "android/view/View.removeOnUnhandledKeyEventListener",
@@ -106,6 +108,10 @@ symbols = [
 	"android/app/AlertDialog$Builder.setNeutralButton(Ljava/lang/CharSequence;Landroid/content/DialogInterface$OnClickListener;)Landroid/app/AlertDialog$Builder;",
 	"android/app/AlertDialog$Builder.setCancelable", "android/app/AlertDialog$Builder.setOnCancelListener", "android/app/AlertDialog$Builder.create",
 	"android/app/AlertDialog.getButton(I)Landroid/widget/Button;", "android/app/Dialog.show", "android/app/Dialog.dismiss", "android/app/Dialog.getWindow",
+	"android/app/DatePickerDialog.new(Landroid/content/Context;Landroid/app/DatePickerDialog$OnDateSetListener;III)V",
+	"android/widget/PopupWindow.new(Landroid/view/View;IIZ)V", "android/widget/PopupWindow.setFocusable", "android/widget/PopupWindow.setOutsideTouchable",
+	"android/widget/PopupWindow.setElevation", "android/widget/PopupWindow.showAtLocation", "android/widget/PopupWindow.update(IIII)V",
+	"android/widget/PopupWindow.dismiss", "android/widget/PopupWindow.isShowing", "android/widget/PopupWindow.setOnDismissListener",
 	"android/view/View.setFocusedByDefault", "android/view/View.getLocationOnScreen", "android/graphics/Canvas.drawColor(I)V",
 	# The clipboard and files.
 	"android/content/ClipboardManager.getPrimaryClip", "android/content/ClipboardManager.setPrimaryClip", "android/content/ClipboardManager.clearPrimaryClip", "android/content/ClipData.newPlainText", "android/content/ClipData.getItemCount", "android/content/ClipData.getItemAt", "android/content/ClipData$Item.coerceToText", "android/content/ClipData$Item.getUri",
@@ -147,7 +153,11 @@ AndroidCanvas = { types = ["Landroid/graphics/Canvas;"] }
 SystemWindow = { types = ["Landroid/view/Window;"] }
 ArrayAdapter = { types = ["Landroid/widget/ArrayAdapter;", "Landroid/widget/SpinnerAdapter;"] }
 AndroidMenu = { types = ["Landroid/view/Menu;", "Landroid/view/SubMenu;", "Landroid/view/ContextMenu;"] }
-AndroidDialog = { types = ["Landroid/app/Dialog;", "Landroid/app/AlertDialog;"] }
+AndroidDialog = { types = ["Landroid/app/Dialog;", "Landroid/app/AlertDialog;", "Landroid/app/DatePickerDialog;"] }
+PopupWindow = { types = ["Landroid/widget/PopupWindow;"] }
+LocaleList = { types = ["Landroid/os/LocaleList;"] }
+JavaLocale = { types = ["Ljava/util/Locale;"] }
+BackEvent = { types = ["Landroid/window/BackEvent;"] }
 AlertBuilder = { types = ["Landroid/app/AlertDialog$Builder;"] }
 Handler = { types = ["Landroid/os/Handler;"], send = true }
 # Jobs read and write the files that a person has chosen.
@@ -166,6 +176,10 @@ Executor = { types = ["Ljava/util/concurrent/Executor;"] }
 # `newer` functions are there since a later Android than the oldest one that programs run on, and who calls one asks for the version first.
 [native.bindings.overrides]
 "android/app/Activity.getOnBackInvokedDispatcher" = { newer = true }
+"android/window/BackEvent.getProgress" = { newer = true }
+"android/view/WindowManager.isCrossWindowBlurEnabled" = { newer = true }
+"android/widget/PopupWindow.setOnDismissListener" = { parameters = { arg0 = "nullable_handle:AndroidPopupDismiss" } }
+"android/app/DatePickerDialog.new(Landroid/content/Context;Landroid/app/DatePickerDialog$OnDateSetListener;III)V" = { parameters = { arg1 = "nullable_handle:AndroidDatePicked" } }
 "android/app/UiModeManager.addContrastChangeListener" = { newer = true }
 "android/app/UiModeManager.getContrast" = { newer = true }
 "android/app/UiModeManager.removeContrastChangeListener" = { newer = true }
@@ -341,9 +355,28 @@ methods = [
 [[native.bindings.delegates]]
 name = "AndroidBack"
 thread = "ui"
-protocols = ["android/window/OnBackInvokedCallback"]
+protocols = ["android/window/OnBackAnimationCallback", "android/window/OnBackInvokedCallback"]
 methods = [
+	{ name = "started", selector = "onBackStarted" },
+	{ name = "progressed", selector = "onBackProgressed" },
 	{ name = "invoked", selector = "onBackInvoked" },
+	{ name = "cancelled", selector = "onBackCancelled" },
+]
+
+[[native.bindings.delegates]]
+name = "AndroidPopupDismiss"
+thread = "ui"
+protocols = ["android/widget/PopupWindow$OnDismissListener"]
+methods = [
+	{ name = "dismissed", selector = "onDismiss" },
+]
+
+[[native.bindings.delegates]]
+name = "AndroidDatePicked"
+thread = "ui"
+protocols = ["android/app/DatePickerDialog$OnDateSetListener"]
+methods = [
+	{ name = "picked", selector = "onDateSet" },
 ]
 
 [[native.bindings.delegates]]

@@ -7,6 +7,10 @@
 import Library.Commands.{Command, Commands, Field, Parameter};
 import Library.Core.Memory.Runtime;
 import Library.Core.Reactive.{Background, Selection, State, StateList};
+import Library.Core.Time.DateTime;
+import Library.Image.Color;
+import Library.UI.ControlCatalog;
+import Library.UI.IconCatalog;
 import Library.UI.Items.ItemLayout;
 import Library.UI.View.{UI, View, Window};
 import PhoneApp.{Asking, Finger, FormPicture, RawFinger, TextColors};
@@ -93,6 +97,7 @@ void main() {
 	bool hasPicture = words.contains("form");
 	bool hasBar = words.contains("bar");
 	bool hasColors = words.contains("contrast");
+	bool hasCraft = words.contains("craft");
 	/// The element that VoiceOver stands on.
 	UIView? stood = null;
 	Turner turner = Turner();
@@ -325,6 +330,42 @@ void main() {
 		if (hasBar) {
 			View songs = UI.items<string>(rows, (row) => UI.label(row.value), ItemLayout.Rows(ROW_HEIGHT), Selection());
 			return [UI.window("Songs", 390.0, 800.0).body(UI.layers([songs, UI.dialog(UI.label("Remove all songs?"), asks)]))];
+		}
+		if (hasCraft) {
+			State<f64> tempo = State(120.0);
+			State<DateTime> release = State(DateTime.fromUnixSeconds(1704067200));
+			State<Color> tint = State(Color.hex(0x2563EBFF));
+			Choice tabs = commands.choice("craft.tabs", "Tabs", ["Library", "Settings"]);
+			State<i64> pinged = State(0);
+			Command ping = commands.action("craft.ping", "Ping", () => {
+				pinged.value += 1;
+			}, feels = HapticKind.Select);
+			Window craft = UI.window("Craft", 390.0, 800.0).isPrivate(true).body(UI.column([
+				UI.form([
+					UI.number(tempo, min = 40.0, max = 240.0, step = 5.0).labeled("Tempo"),
+					UI.date(release).labeled("Release"),
+					UI.color(tint).labeled("Accent"),
+				]),
+				UI.picker(tabs, PickerStyle.Tabs, [IconKind.Info, IconKind.Settings]),
+				UI.row([UI.iconButton(ping, IconKind.Info)]),
+			]).pad());
+			steps = Steps([
+				() => {},
+				() => {
+					Finger finger = Finger();
+					var (bw, bh) = finger.sizeOfControl("Ping");
+					var (_tw, th) = finger.sizeOfClass("UISegmentedControl");
+					Console.print(f"> native: date {finger.hasClass("UIDatePicker")}, color {finger.hasClass("UIColorWell")}, stepper {finger.hasClass("UIStepper")}, icon {bw >= 44.0 && bh >= 44.0}, tabs {th >= 44.0}");
+					finger.press("Ping");
+					UI.announce("Craft ready");
+					craft.tells("Saved track");
+				},
+				() => {
+					Finger finger = Finger();
+					Console.print(f"> actions: pinged {pinged.value}, glass {finger.hasClass("UIVisualEffectView")}, notice {finger.textsWith("Saved").length > 0}");
+				},
+			]);
+			return [craft];
 		}
 		Window phone = UI.window("Phone", 390.0, 800.0).body(UI.column(parts));
 		if (hasColors) {

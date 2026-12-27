@@ -1,5 +1,6 @@
 //! UIKitFonts: the system's fonts in the size that the person has chosen for text.
 
+import Library.Core.Text.Locale;
 import Library.UI.Backends.UIKitControls;
 import Library.UI.{Person, ThemeCatalog};
 import Library.UI.UIKit.RawUIKit;
@@ -40,6 +41,43 @@ Direction systemDirection() {
 	return UIApplication_userInterfaceLayoutDirection(UIApplication_sharedApplication()) != 0 ? Direction.RightToLeft : Direction.LeftToRight;
 }
 
+/// The active system locale normalized as a BCP-47 tag (such as `en-US` or `de-CH`).
+string systemLocale() {
+	return Locale.normalizeTag(textOf(NSLocale_localeIdentifier(NSLocale_currentLocale())));
+}
+
+/// All accessibility and reading preferences currently active in UIKit.
+Person systemPerson(bool moreContrast, f64 textScale) {
+	return Person(
+		moreContrast = moreContrast,
+		lessMotion = UIAccessibilityIsReduceMotionEnabled(),
+		lessTransparency = UIAccessibilityIsReduceTransparencyEnabled(),
+		boldText = UIAccessibilityIsBoldTextEnabled(),
+		shapesBesideColors = UIAccessibilityShouldDifferentiateWithoutColor(),
+		marksOnSwitches = UIAccessibilityIsOnOffSwitchLabelsEnabled(),
+		invertedColors = UIAccessibilityIsInvertColorsEnabled(),
+		opensWithOneTap = true,
+		direction = systemDirection(),
+		locale = systemLocale(),
+		textSize = textScale,
+	);
+}
+
+/// Steps up custom font weights when the person enables iOS Bold Text.
+FontWeight effectiveWeight(FontWeight weight, bool boldText) {
+	if (!boldText) {
+		return weight;
+	}
+	switch (weight) {
+		case FontWeight.Regular:
+			return FontWeight.Medium;
+		case FontWeight.Medium:
+			return FontWeight.Semibold;
+		case FontWeight.Semibold, FontWeight.Bold:
+			return FontWeight.Bold;
+	}
+}
+
 /// How much larger than usual the person has the usual text.
 f64 textScaleNow() {
 	NSString body = UIFontTextStyleBody();
@@ -68,11 +106,10 @@ class SystemFont {
 	const f64 lineHeight;
 	const f64 leading;
 
-	SystemFont(TextFont asked, f64 textScale) {
+	SystemFont(TextFont asked, f64 textScale, bool boldText) {
 		Font? role = asked.role;
-		UIFont system = role != null ? UIFont_preferredFontForTextStyle(styleFor(role)) : UIFont_systemFontOfSize_weight(asked.size * textScale, weightFor(asked.weight));
-		// iOS has only the headline stronger than the usual text.
-		FontWeight weight = role == null ? asked.weight : role == Font.Headline ? FontWeight.Semibold : FontWeight.Regular;
+		FontWeight weight = effectiveWeight(role == null ? asked.weight : role == Font.Headline ? FontWeight.Semibold : FontWeight.Regular, boldText);
+		UIFont system = role != null ? UIFont_preferredFontForTextStyle(styleFor(role)) : UIFont_systemFontOfSize_weight(asked.size * textScale, weightFor(weight));
 		string? family = asked.family;
 		UIFont font = family != null ? inFamily(family, weight, UIFont_pointSize(system)) || system : system;
 		self.asked = asked;
@@ -90,6 +127,7 @@ class SystemFont {
 class SystemFonts {
 	private Vector<SystemFont> made = [];
 	f64 textScale { get; private set; } = textScaleNow();
+	bool boldText { get; private set; } = UIAccessibilityIsBoldTextEnabled();
 
 	SystemFont of(TextFont asked) {
 		for font in self.made {
@@ -97,15 +135,16 @@ class SystemFonts {
 				return font;
 			}
 		}
-		SystemFont font = SystemFont(asked, self.textScale);
+		SystemFont font = SystemFont(asked, self.textScale, self.boldText);
 		self.made.push(font);
 		return font;
 	}
 
-	/// Makes all of them again when they are needed, after a person has chosen another size of text.
+	/// Makes all of them again when they are needed, after a person has chosen another size or weight of text.
 	void forget() {
 		self.made.clear();
 		self.textScale = textScaleNow();
+		self.boldText = UIAccessibilityIsBoldTextEnabled();
 	}
 }
 

@@ -140,7 +140,7 @@ class AndroidTextMeasurer implements ITextMeasurer {
 	private HandleMap<View, MeasuredText> texts = HandleMap<View, MeasuredText>();
 	private const TextWidths widths = TextWidths();
 	/// How large the view of a control likes to be.
-	@ui Function<Size(Handle<View>)>? sizeOfView = null;
+	@ui Function<Size(ViewTree, Handle<View>)>? sizeOfView = null;
 
 	AndroidTextMeasurer(AndroidLook look) {
 		self.look = look;
@@ -180,9 +180,9 @@ class AndroidTextMeasurer implements ITextMeasurer {
 		return made.linesIn(Math.round(width * self.look.density));
 	}
 
-	@ui public Size sizeOfControl(ViewTree _tree, Handle<View> control) {
-		@ui Function<Size(Handle<View>)>? sizeOfView = self.sizeOfView;
-		return sizeOfView != null ? sizeOfView(control) : Size();
+	@ui public Size sizeOfControl(ViewTree tree, Handle<View> control) {
+		@ui Function<Size(ViewTree, Handle<View>)>? sizeOfView = self.sizeOfView;
+		return sizeOfView != null ? sizeOfView(tree, control) : Size();
 	}
 
 	/// The text of `label` or its font is another one now.

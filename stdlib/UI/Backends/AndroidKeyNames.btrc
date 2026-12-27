@@ -1,9 +1,13 @@
 //! AndroidKeyNames: how Android tells of the keys of a keyboard, and how a `KeyChord` does.
 
+import Library.Core.Collections.{Handle, HandleMap};
 import Library.Interop.Android.RawNDK;
 import Library.UI.Android.RawAndroid;
-import Library.UI.Backends.AndroidWindow;
+import Library.UI.Backends.{AndroidInput, AndroidPeers, AndroidSliders, AndroidWindow};
 import Library.UI.Input.{HeldKeys, Keymap};
+import Library.UI.Inspection;
+import Library.UI.Tree.Session;
+import Library.UI.View.View;
 
 /// `KeyEvent.META_..._ON`.
 const i32 META_SHIFT = 0x1;
@@ -84,4 +88,30 @@ KeyChord? chordOf(KeyEvent pressed) {
 	}
 	HeldKeys held = heldIn(state);
 	return KeyChord(name.isEmpty ? KeyName.ofCharacter(written) : KeyName.of(name), false, held.ctrl, held.alt, held.shift, held.meta);
+}
+
+/// Dispatches an unhandled Android `KeyEvent` to `session`, handling hardware Back (API < 34), `Alt+Left`, `Escape`, `F6`, `Ctrl+W`, and slider paging.
+bool handleAndroidKey(UISession session, HandleMap<View, NodePeer> peers, AndroidSliders sliders, KeyEvent event) {
+	if (KeyEvent_getAction(event) != TOUCH_DOWN) {
+		return false;
+	}
+	i32 code = KeyEvent_getKeyCode(event);
+	if (code == KEY_BACK && android_get_device_api_level() < HAS_BACK_GESTURE) {
+		if (session.dispatchEvent(UISyntheticEvent.Back(BackPhase.End, 1.0))) {
+			return true;
+		}
+	}
+	KeyChord? pressed = chordOf(event);
+	if (pressed == null) {
+		return false;
+	}
+	bool isAltLeft = pressed.alt && !pressed.ctrl && !pressed.meta && pressed.move == MoveKey.Left;
+	return session.pressKey(pressed) || isAltLeft && session.dispatchEvent(UISyntheticEvent.Back(BackPhase.End, 1.0)) || sliders.page(session.host, peers[session.host.focusedHandle], pressed);
+}
+
+/// Dispatches predictive Back phases to `session`, falling back to Escape if unconsumed on `BackPhase.End`.
+void handleAndroidBack(UISession session, BackPhase phase, f64 progress) {
+	if (!session.dispatchEvent(UISyntheticEvent.Back(phase, progress)) && phase == BackPhase.End) {
+		session.pressKey(KeyChord(KeyName.of("escape")));
+	}
 }
