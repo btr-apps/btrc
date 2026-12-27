@@ -1,0 +1,35 @@
+//! `@inline` on functions, methods, operators and properties.
+
+import LanguageTests.Inline.InlineFunctionsMethodsOperatorsAndPropertiesEmitStaticInline.Math2;
+import Library.Testing.Test;
+
+@test void inlineFunctionsMethodsOperatorsAndPropertiesEmitStaticInline() {
+	Test.prints([
+		"25", "8", "27", "9", "10", "53", "55", "10", "53", "42", "2", "8", "12", "15", "-11", "-10", "21", "120",
+		"true",
+	]);
+	Console.print(square(5));
+	Console.print(cube());
+	Console.print(cube(3));
+	Console.print(larger(i64(4), i64(9)));
+	Gauge g = Gauge(10);
+	Console.print(g.size);
+	Console.print(g.at(2));
+	Console.print(g[4]);
+	IRead r = g;
+	Console.print(r.size);
+	Console.print(r.at(2));
+	Console.print(Gauge.addOne(41));
+	Vector<i64> xs = [7, 8];
+	Console.print(xs.length);
+	Console.print(xs[1]);
+	FastOp fo = FastOp();
+	fo.rw = 10;
+	fo.bump(2);
+	BaseOp bo = fo;
+	Console.print(bo.v);
+	Console.print(bo.step(3));
+	Console.print(useLocal(10));
+	Console.print(fact(5));
+	Console.print(isEven(4));
+}

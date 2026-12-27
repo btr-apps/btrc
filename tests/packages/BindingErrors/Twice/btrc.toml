@@ -1,0 +1,11 @@
+# A mistake that ends the check before it looks at any other binding.
+[package]
+name = "TwiceErrors"
+stdlib = ["Library.Core"]
+
+[[native.bindings]]
+module = "TwiceErrors.Twice"
+conventions = "posix"
+sdk-header = ["unistd.h"]
+symbols = ["getpid"]
+on.windows.symbols = ["getpid"] # error E0144: 'TwiceErrors.Twice' has 'getpid' in 'symbols' and again in 'on.windows'

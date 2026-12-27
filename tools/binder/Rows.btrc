@@ -142,6 +142,9 @@ void appendQuoted(StringBuilder all, string text) {
 	all.appendByte('"');
 }
 
+/// Starts the tag that a struct or an enum without one gets.
+const string ANONYMOUS = "__anon_";
+
 /// A type as the header writes it.
 class TypeName {
 	string raw = "";
@@ -164,6 +167,9 @@ class TypeName {
 	bool isMiddleConst = false;
 	/// The length of each dimension of an array.
 	Vector<i64> dimensions = [];
+	/// A promise of WebIDL, and the type of the elements of a sequence. The types of C are neither.
+	bool isPromise = false;
+	string element = "";
 
 	TypeName(string raw, string base) {
 		self.raw = raw;
@@ -187,7 +193,23 @@ class TypeName {
 		made.isTopConst = self.isTopConst;
 		made.isMiddleConst = self.isMiddleConst;
 		made.dimensions = self.dimensions;
+		made.isPromise = self.isPromise;
+		made.element = self.element;
 		return made;
+	}
+
+	/// Whether it can be null: the header says so, or it says nothing about it.
+	bool canBeNull { get => self.nullable == null ? !self.isInNonNull : self.nullable == true; }
+
+	/// The type as C writes it, with the word of its tag, before which `const` goes.
+	string inC(string word) {
+		return withTag(self.raw, self.tag, word);
+	}
+
+	/// The type of a parameter or a result as the header has it. `raw` leaves out the `const` of a value, whose type can be an array.
+	string declared(string word) {
+		bool isValue = self.isConst && self.pointers == 0 && self.dimensions.isEmpty;
+		return withTag(isValue ? f"{word} {self.raw}" : self.raw, self.tag, word);
 	}
 
 	/// The type with what an earlier declaration of the same thing says of ownership and null: a later one needn't repeat it.
@@ -223,17 +245,28 @@ class TypeName {
 	}
 }
 
+string withTag(string raw, string tag, string word) {
+	if (tag.isEmpty) {
+		return raw;
+	}
+	bool isConst = !word.isEmpty && raw.startsWith(word + " ");
+	return isConst ? f"{word} {tag} {raw.sliceFrom(word.length + 1)}" : f"{tag} {raw}";
+}
+
 /// A parameter of a function, or a field of a struct.
 class Parameter {
 	const string name;
 	const TypeName type;
 	/// The width of a bit field, or -1 if only the C compiler knows it.
 	const i64? bits;
+	/// Whether a caller of WebIDL can leave it out.
+	const bool isOptional;
 
-	Parameter(string name, TypeName type, i64? bits = null) {
+	Parameter(string name, TypeName type, i64? bits = null, bool isOptional = false) {
 		self.name = name;
 		self.type = type;
 		self.bits = bits;
+		self.isOptional = isOptional;
 	}
 
 	void write(RowWriter row) {
@@ -251,7 +284,8 @@ class CFunction {
 	TypeName result;
 	Vector<Parameter> parameters;
 	bool isVariadic;
-	bool isMessage = false;
+	/// `c_fn`, `objc_msg`, `jvm_fn` or `idl_fn`.
+	string kind = "c_fn";
 	string owner = "";
 	bool isStatic = false;
 	string availability = "";
@@ -263,6 +297,11 @@ class CFunction {
 	/// `instancetype`: its result is of the class that gets the message.
 	bool returnsOwn = false;
 	bool consumesSelf = false;
+	/// What a class file says of a method's types, or the place of a COM method.
+	string signature = "";
+	string thread = "";
+	/// Where an object has it, as `@externMethodFn` says it.
+	Map<string, string> method = {};
 
 	CFunction(string name, TypeName result, Vector<Parameter> parameters, bool isVariadic) {
 		self.name = name;
@@ -273,7 +312,7 @@ class CFunction {
 
 	CFunction copy() {
 		CFunction made = CFunction(self.name, self.result, self.parameters, self.isVariadic);
-		made.isMessage = self.isMessage;
+		made.kind = self.kind;
 		made.owner = self.owner;
 		made.isStatic = self.isStatic;
 		made.availability = self.availability;
@@ -283,8 +322,13 @@ class CFunction {
 		made.symbol = self.symbol;
 		made.returnsOwn = self.returnsOwn;
 		made.consumesSelf = self.consumesSelf;
+		made.signature = self.signature;
+		made.thread = self.thread;
+		made.method = self.method;
 		return made;
 	}
+
+	bool isMessage { get => self.kind == "objc_msg"; }
 
 	/// The function with what each of its declarations says of ownership and null.
 	CFunction after(CFunction? before) {
@@ -317,7 +361,7 @@ class CFunction {
 		row.type("result", self.result);
 		row.fields("params", self.parameters);
 		row.flag("variadic", self.isVariadic);
-		row.text("kind", self.isMessage ? "objc_msg" : "");
+		row.text("kind", self.isMessage ? self.kind : "");
 		row.text("owner", self.owner);
 		row.flag("is_static", self.isStatic);
 		row.text("availability", self.availability);
@@ -394,7 +438,8 @@ struct Variant {
 }
 
 /// What a type is: another name of one, a type of functions, a struct, a union, a union that stands for a pointer, or an enum.
-enum CTypeKind { Alias, Signature, Struct, Union, PointerUnion, Enum }
+/// A contract is a class or an interface of Java or of the web.
+enum CTypeKind { Alias, Signature, Struct, Union, PointerUnion, Enum, Contract }
 
 class CType {
 	string name;
@@ -409,12 +454,17 @@ class CType {
 	string? header;
 	string tag = "";
 	i64 pack = 0;
+	/// Whether a class of Java or of the Windows Runtime can be closed.
+	bool isCloseable = false;
 
 	CType(string name, CTypeKind kind, string? header) {
 		self.name = name;
 		self.kind = kind;
 		self.header = header;
 	}
+
+	/// Whether it is a struct or a union.
+	bool isStruct { get => self.kind == CTypeKind.Struct || self.kind == CTypeKind.Union || self.kind == CTypeKind.PointerUnion; }
 
 	/// Whether it has fields, and each one is a pointer, but none a function.
 	bool hasOnlyPointers {
@@ -437,6 +487,7 @@ class CType {
 		made.hasFailed = self.hasFailed;
 		made.tag = self.tag;
 		made.pack = self.pack;
+		made.isCloseable = self.isCloseable;
 		return made;
 	}
 
@@ -454,6 +505,8 @@ class CType {
 				return "ptr_union";
 			case CTypeKind.Enum:
 				return "choice_set";
+			case CTypeKind.Contract:
+				return "contract";
 		}
 	}
 

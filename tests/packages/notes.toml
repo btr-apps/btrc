@@ -27,7 +27,6 @@
 
 # Tests that have moved and whose Python form stays for now, since a system's run needs it. The reason names the system.
 [kept]
-"test_stdlib_platform_erg.TestPlatformErgonomicsAndBlake2s.test_app_dirs_cross_platform_live_and_traversal_rejection" = "windows, chrome: the moved one fails there, as it looks at HOME"
 
 # Tests written by hand in place of one that reads the library's sources, which a moved one can't.
 [written]
@@ -45,9 +44,7 @@
 "test_stdlib_audio_hw_xplat.CrossPlatformAudioHardwareTests.test_windows_builds_and_its_c_is_strict_c11" = { on = ["windows"], runs = ["Audio theDefaultOutputOfTheSystemOpensStartsAndCloses", "System theSystemListsItsHidDevicesOrSaysWhyNot", "System theSystemListsItsUsbDevicesOrSaysWhyNot"] }
 "test_stdlib_net_xplat.TestStdlibNetCrossPlatform.test_android_builds_against_ndk_r29_headers" = { on = ["android"], runs = ["Net aClientReadsFromAServerOfThisComputer", "Net liveTcpUdpLoopbackAndDns", "Net theSystemHasRootsOrJudgesAChainItself"] }
 "test_stdlib_net_xplat.TestStdlibNetCrossPlatform.test_apple_targets_check" = { on = ["macos", "iphone", "ipad"], runs = ["Net aClientReadsFromAServerOfThisComputer", "Net liveTcpUdpLoopbackAndDns", "Net theSystemHasRootsOrJudgesAChainItself"] }
-"test_stdlib_net_xplat.TestStdlibNetCrossPlatform.test_linux_builds_against_glibc_headers" = { on = ["linux"], runs = ["Net aClientReadsFromAServerOfThisComputer", "Net liveTcpUdpLoopbackAndDns", "Net theSystemHasRootsOrJudgesAChainItself"] }
 "test_stdlib_net_xplat.TestStdlibNetCrossPlatform.test_linux_builds_against_musl_headers" = { on = ["linux-arm64"], runs = ["Net aClientReadsFromAServerOfThisComputer", "Net liveTcpUdpLoopbackAndDns", "Net theSystemHasRootsOrJudgesAChainItself"] }
-"test_stdlib_net_xplat.TestStdlibNetCrossPlatform.test_windows_builds_against_mingw_w64_headers" = { on = ["windows"], runs = ["Net aClientReadsFromAServerOfThisComputer", "Net liveTcpUdpLoopbackAndDns", "Net theSystemHasRootsOrJudgesAChainItself"] }
 
 # A test that checks more than its programs isn't moved, unless this says why the moved one checks as much of btrc.
 [seen]

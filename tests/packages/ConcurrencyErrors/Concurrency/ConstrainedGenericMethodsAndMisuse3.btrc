@@ -1,0 +1,8 @@
+//! Tasks, `parallel for` and atomics: what they give, and what the compiler refuses.
+
+import Library.Core.Concurrency.Atomic;
+
+void constrainedGenericMethodsAndMisuse3() {
+	var a = Atomic<bool>(false);
+	var fn = a.add; // 13: error E0103: 'add' requires an integer, not bool
+}

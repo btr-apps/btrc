@@ -1,0 +1,88 @@
+//! Type arguments that a call writes out.
+
+import Library.Testing.Test;
+
+class Plain<T> {
+	public T value;
+
+	public Plain(T value) {
+		self.value = value;
+	}
+}
+
+class Pair<A, B> {
+	public A first;
+	public B second;
+
+	public Pair(A first, B second) {
+		self.first = first;
+		self.second = second;
+	}
+
+	public Pair<B, A> swapped() {
+		return Pair(self.second, self.first);
+	}
+}
+
+T first<T>(T a, T b) {
+	return a;
+}
+
+/// A number has no type by itself, so here only the call says which type each of these is of.
+@test void aCallCanWriteOutItsTypeArguments1() {
+	Test.prints(["5", "6", "true", "true", "3", "1.5", "3"]);
+	var box = Plain<i64>(5);
+	Console.print(box.value);
+	var two = Plain<Plain<i64>>(Plain<i64>(6));
+	Console.print(two.value.value);
+	var none = Plain<i64?>(null);
+	Console.print(none.value == null);
+	var pair = Pair<i64, bool>(5, true);
+	Console.print(pair.swapped().first);
+	i64 n = 3;
+	Console.print(first<i64>(n, 4));
+	Console.print(first<f64>(1, 2) + 0.5);
+	i32 small = 3;
+	Console.print(first<i64>(small, n));
+}
+
+class Box<T> {
+	public T value;
+	private i32 reads = 0;
+
+	public Box(T value) {
+		self.value = value;
+	}
+
+	public ~Box() {
+		Console.print(1000 + self.reads);
+	}
+
+	public T get() {
+		self.reads += 1;
+		return self.value;
+	}
+
+	public void set(T value) {
+		self.value = value;
+	}
+
+	public Box<T> copy() {
+		return Box(self.value);
+	}
+
+	public bool readAsOften(Box<T> other) {
+		return self.reads == other.reads;
+	}
+
+	public static Box<T> of(T value) {
+		return Box(value);
+	}
+}
+
+/// A static function of a generic class takes the class's.
+@test void aCallCanWriteOutItsTypeArguments2() {
+	Test.prints(["5", "1001"]);
+	var box = Box.of<i64>(5);
+	Console.print(box.get());
+}

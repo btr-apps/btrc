@@ -1,0 +1,8 @@
+//! Tasks, `parallel for` and atomics: what they give, and what the compiler refuses.
+
+import Library.Core.Concurrency.AtomicArray;
+
+void anAtomicArrayHasAnAtomicAtEachPlace() {
+	var gains = AtomicArray<f64>(1, 0.0);
+	gains.add(0, 1.0); // 8: error E0103: 'add' requires an integer, not f64
+}

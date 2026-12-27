@@ -1,16 +1,18 @@
 //! Libraries: functions of a library that the program opens when it runs, and classes whose methods are functions that the library
 //! finds for one object.
 
-import Binder.{Bound, Results, Templates};
+import Binder.{Bound, Results, Rows, Templates, Unit};
 import ToolRequests.Requests;
 
 class Library {
 	private const Templates texts;
-	private const Map<string, ForeignFunction> functions;
+	private const Unit unit;
+	private const string constWord;
 
-	Library(Templates texts, Map<string, ForeignFunction> functions) {
+	Library(Templates texts, Unit unit, string constWord) {
 		self.texts = texts;
-		self.functions = functions;
+		self.unit = unit;
+		self.constWord = constWord;
 	}
 
 	private string fill(string name, Map<string, string> given) {
@@ -19,7 +21,7 @@ class Library {
 
 	/// What the library calls a function. A macro of its header can give it another name.
 	string symbol(string name) {
-		ForeignFunction? known = self.functions[name];
+		CFunction? known = self.unit.functions[name];
 		return known == null || known.symbol.isEmpty ? name : known.symbol;
 	}
 
@@ -109,8 +111,8 @@ class Library {
 		if (owner == null) {
 			throw Refusal([f"table '{table.name}': no function of the module takes or gives a '{table.owner}'"]);
 		}
-		ForeignFunction? look = self.functions[table.lookup];
-		if (look == null || look.declared.length != 2) {
+		CFunction? look = self.unit.functions[table.lookup];
+		if (look == null || look.parameters.length != 2) {
 			throw Refusal([f"table '{table.name}': '{table.lookup}' has to be a function that takes an object and the name of a function"]);
 		}
 		Map<string, string> tests = Map<string, string>();
@@ -131,8 +133,8 @@ class Library {
 		given["owner"] = owner.name;
 		given["raw_type"] = owner.rawType;
 		given["lookup"] = table.lookup;
-		given["owner_type"] = look.declared[0];
-		given["name_type"] = look.declared[1];
+		given["owner_type"] = look.parameters[0].type.declared(self.constWord);
+		given["name_type"] = look.parameters[1].type.declared(self.constWord);
 		given["fields"] = string.join(fields, "\n");
 		given["finds"] = string.join(finds, "\n");
 		given["check"] = check;

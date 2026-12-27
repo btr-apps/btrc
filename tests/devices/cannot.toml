@@ -6,37 +6,6 @@
 
 [[cannot]]
 why = "iOS lets no app start another program"
-on = ["iphone"]
-tests = [
-	"tests.test_stdlib_system_net.TestLibrarySystem.test_process_terminal_and_power",
-	"tests.test_system_process.TestSystemProcess.test_a_child_can_open_its_input_by_name",
-	"tests.test_system_process.TestSystemProcess.test_a_child_does_not_wait_for_a_neighbour",
-	"tests.test_system_process.TestSystemProcess.test_a_child_gets_every_byte_of_a_variable",
-	"tests.test_system_process.TestSystemProcess.test_a_child_reads_from_the_terminal",
-	"tests.test_system_process.TestSystemProcess.test_a_child_reads_nothing_unless_it_is_given_something",
-	"tests.test_system_process.TestSystemProcess.test_a_child_that_ends_just_when_its_time_is_up",
-	"tests.test_system_process.TestSystemProcess.test_a_child_that_has_ended_keeps_its_number_until_the_deadline",
-	"tests.test_system_process.TestSystemProcess.test_a_deadline_ends_a_process_that_has_lost_its_parent",
-	"tests.test_system_process.TestSystemProcess.test_a_deadline_ends_only_its_own_run",
-	"tests.test_system_process.TestSystemProcess.test_a_deadline_ends_processes_that_keep_handing_over",
-	"tests.test_system_process.TestSystemProcess.test_a_deadline_ends_what_the_child_started",
-	"tests.test_system_process.TestSystemProcess.test_a_limit_after_the_child_has_ended",
-	"tests.test_system_process.TestSystemProcess.test_a_program_that_this_user_may_not_run_is_passed_over",
-	"tests.test_system_process.TestSystemProcess.test_a_deadline_leaves_others_that_hold_the_output_alone",
-	"tests.test_system_process.TestSystemProcess.test_more_output_than_the_limit_is_an_error",
-	"tests.test_system_process.TestSystemProcess.test_programs_are_found_without_the_variable_path",
-]
-
-[[cannot]]
-why = "iOS lets no app start another program"
-on = ["iphone"]
-run = false
-tests = [
-	"tests.test_system_process.TestSystemProcess.test_control_c_ends_the_child_too",
-]
-
-[[cannot]]
-why = "iOS lets no app start another program"
 on = ["iphone", "iphone27", "ipad"]
 run = false
 tests = [
@@ -73,27 +42,6 @@ tests = [
 	"tests.test_program_end.TestProgramEnd.test_a_program_that_does_not_use_process_has_no_guard_in_it",
 	"tests.test_program_end.TestProgramEnd.test_a_program_that_is_asked_to_end_finishes_first",
 	"tests.test_program_end.TestProgramEnd.test_a_second_ctrl_c_ends_a_program_that_still_works",
-]
-
-[[cannot]]
-why = "looks at this computer: its signal reaches the command that starts the program, and not the program"
-on = ["iphone", "android", "android-10", "linux-arm64", "linux-arm64-glibc"]
-tests = [
-	"tests.test_system_process.TestSystemProcess.test_a_signal_does_not_shorten_a_sleep",
-]
-
-[[cannot]]
-why = "simctl passes on only variables that are UTF-8; the names of files with other bytes don't exist on APFS either"
-on = ["iphone"]
-tests = [
-	"tests.test_text_bytes.SystemText.test_a_name_keeps_the_bytes_that_the_system_gave",
-]
-
-[[cannot]]
-why = "iOS has no shell, which the test looks for with `findExecutable`"
-on = ["iphone"]
-tests = [
-	"tests.test_stdlib_platform_erg.TestPlatformErgonomicsAndBlake2s.test_process_find_executable_and_executable_path",
 ]
 
 [[cannot]]
@@ -136,8 +84,7 @@ why = "looks at this computer: at the C of a build for it, or at its C compiler"
 on = ["iphone", "android", "android-10", "windows", "linux-arm64", "linux-arm64-glibc", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
 	"tests.test_counts.Counts.test_what_a_round_counts",
-	"tests.test_crypto_stack_arm.TestNothingIsLeftBehindOnARM.test_no_secret_stays_in_memory_that_was_given_back",
-	"tests.test_crypto_stack_arm.TestNothingIsLeftBehindOnARM.test_no_secret_stays_on_the_stack_or_in_a_register",
+	"tests.test_crypto_stack_arm.TestNothingIsLeftBehindOnARM",
 ]
 
 [[cannot]]
@@ -166,49 +113,6 @@ why = "looks at this computer: at the C of a build for it, or at its C compiler"
 on = ["iphone", "android", "android-10", "windows", "linux-arm64", "linux-arm64-glibc", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
 	"tests.test_audio_threads.AudioThreadsTest.test_the_reader_gives_a_plan_back_with_its_only_reference",
-]
-
-[[cannot]]
-why = "Android lets no app start a program that the app itself has written"
-on = ["android", "android-10"]
-tests = [
-	"tests.test_system_process.TestSystemProcess.test_a_program_that_this_user_may_not_run_is_passed_over",
-	"tests.test_system_process.TestSystemProcess.test_a_script_that_does_not_name_its_program",
-]
-
-[[cannot]]
-why = "looks at this computer: at a process that it started there"
-on = ["android", "android-10", "windows"]
-tests = [
-	"tests.test_system_process.TestSystemProcess.test_a_process_of_another_program_can_be_ended",
-]
-
-[[cannot]]
-why = "Android lets no app make a hard link"
-on = ["android", "android-10"]
-tests = [
-	"tests.test_system_files.TestSystemFiles.test_names_of_one_file_have_one_identity",
-]
-
-[[cannot]]
-why = "looks at this computer: at a file that it prepared there. tests/system/FileChecks.btrc and FileLimitChecks.btrc look on the phone"
-on = ["android", "android-10"]
-tests = [
-	"tests.test_system_files.TestSystemFiles.test_a_file_larger_than_memory_is_an_error",
-	"tests.test_system_files.TestSystemFiles.test_a_time_before_1970",
-	"tests.test_system_files.TestSystemFiles.test_free_bytes",
-	"tests.test_system_files.TestSystemFiles.test_info_has_nanoseconds_and_the_identity",
-	"tests.test_system_files.TestSystemFiles.test_remove_all_does_not_follow_a_folder_that_is_swapped_for_a_link",
-	"tests.test_system_files.TestSystemFiles.test_remove_all_says_what_it_may_not_remove",
-	"tests.test_system_files.TestSystemFiles.test_walk_says_which_folder_it_may_not_enter",
-]
-
-[[cannot]]
-why = "looks at this computer: at its /proc, or at the number of its user"
-on = ["android", "android-10"]
-tests = [
-	"tests.test_stdlib_platform_erg.TestPlatformErgonomicsAndBlake2s.test_system_file_ergonomics_uid_atomic_mode_and_open_read_write",
-	"tests.test_system_files.TestSystemFiles.test_read_what_tells_no_size",
 ]
 
 [[cannot]]
@@ -301,76 +205,10 @@ tests = [
 ]
 
 [[cannot]]
-why = "looks at this computer: at a terminal of it"
-on = ["android", "android-10"]
-tests = [
-	"tests.test_system_process.TestSystemProcess.test_a_child_reads_from_the_terminal",
-	"tests.test_system_process.TestSystemProcess.test_control_c_ends_the_child_too",
-]
-
-[[cannot]]
-why = "looks at this computer: starts its Python or a copy of its `sleep`"
-on = ["android", "android-10"]
-tests = [
-	"tests.test_system_process.TestSystemProcess.test_a_deadline_does_not_wait_for_a_neighbour_that_cannot_be_read",
-	"tests.test_system_process.TestSystemProcess.test_a_deadline_ends_a_program_whose_first_thread_has_ended",
-	"tests.test_system_process.TestSystemProcess.test_a_deadline_leaves_others_that_hold_the_output_alone",
-]
-
-[[cannot]]
 why = "looks at this computer: at the driver's socket while the program runs, and the guest gives files back at the end"
 on = ["windows"]
 tests = [
 	"tests.test_btrc_drive.TestBtrcDriveAndTestingUI.test_live_e2e_btrc_drive_binary_cli_roi_filmstrip_run_and_mcp",
-]
-
-[[cannot]]
-why = "looks at this computer: at a file while the program runs, and a phone gives files back at the end"
-on = ["android", "android-10"]
-tests = [
-	"tests.test_system_process.TestSystemProcess.test_a_deadline_ends_processes_that_keep_handing_over",
-]
-
-[[cannot]]
-why = "looks at this computer: at a folder that it may not read, so that it isn't copied to the phone"
-on = ["android", "android-10"]
-tests = [
-	"tests.test_system_process.TestSystemProcess.test_a_folder_that_may_be_written_but_not_read_takes_a_copy",
-]
-
-[[cannot]]
-why = "no file there can be longer than what a program can address"
-on = ["android", "android-10"]
-tests = [
-	"tests.test_system_process.TestSystemProcess.test_a_file_that_is_too_large_to_map_says_so",
-]
-
-[[cannot]]
-why = "looks at this computer: with `strace` at the command that starts the program"
-on = ["android", "android-10", "linux-arm64", "linux-arm64-glibc"]
-tests = [
-	"tests.test_system_process.TestSystemProcess.test_a_folder_that_cannot_be_read_to_its_end_is_an_error",
-	"tests.test_system_process.TestSystemProcess.test_a_long_sleep_is_one_call",
-	"tests.test_system_process.TestSystemProcess.test_a_run_on_a_linux_without_process_descriptors",
-]
-
-[[cannot]]
-why = "qemu-user tells a program about itself what it doesn't tell about the program's copies: the session, the program's file and the command line in /proc"
-on = ["linux-arm64", "linux-arm64-glibc"]
-tests = [
-	"tests.test_system_process.TestSystemProcess.test_a_child_that_ends_just_when_its_time_is_up",
-	"tests.test_system_process.TestSystemProcess.test_a_deadline_ends_a_process_that_has_lost_its_parent",
-	"tests.test_system_process.TestSystemProcess.test_a_deadline_ends_a_program_whose_first_thread_has_ended",
-	"tests.test_system_process.TestSystemProcess.test_a_deadline_ends_processes_that_keep_handing_over",
-	"tests.test_system_process.TestSystemProcess.test_a_deadline_ends_what_this_program_has_adopted",
-	"tests.test_system_process.TestSystemProcess.test_a_limit_after_the_child_has_ended",
-]
-
-[[cannot]]
-why = "looks at this computer: what it says of signals holds for the command that starts the program, and not for the program"
-on = ["android", "android-10", "linux-arm64", "linux-arm64-glibc"]
-tests = [
-	"tests.test_system_process.TestSystemProcess.test_a_program_that_ignores_its_children_gets_no_wrong_code",
 ]
 
 [[cannot]]
@@ -382,14 +220,6 @@ tests = [
 	"tests.test_strings.Strings.test_a_text_that_is_too_long_for_quotes_in_c",
 	"tests.test_strings.Strings.test_f_strings_format_text_numbers_bools_and_formattable_objects",
 	"tests.test_strings.Strings.test_string_literals_print_escape_and_measure_utf8_bytes",
-]
-
-[[cannot]]
-why = "looks at this computer: at the numbers that its C headers give errors and signals. A page has WASI's for errors, and no signals"
-on = ["chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
-tests = [
-	"tests.test_system_codes.TestSystemCodes.test_a_signal_has_the_number_that_the_headers_give_it",
-	"tests.test_system_codes.TestSystemCodes.test_an_errno_has_the_number_that_the_headers_give_it",
 ]
 
 [[cannot]]
@@ -419,57 +249,10 @@ tests = [
 ]
 
 [[cannot]]
-why = "a page has no folders, and its files have no links, owners, modes or times"
-on = ["chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
-tests = [
-	"tests.test_stdlib_platform_erg.TestPlatformErgonomicsAndBlake2s.test_mapped_file_normal_empty_errors_and_closes_e0141",
-	"tests.test_stdlib_platform_erg.TestPlatformErgonomicsAndBlake2s.test_system_file_ergonomics_uid_atomic_mode_and_open_read_write",
-	"tests.test_system_files.TestSystemFiles.test_a_copy_that_fails_keeps_the_old_file",
-	"tests.test_system_files.TestSystemFiles.test_a_file_that_may_not_be_written_is_not_replaced",
-	"tests.test_system_files.TestSystemFiles.test_a_time_before_1970",
-	"tests.test_system_files.TestSystemFiles.test_atomic_write_keeps_the_mode",
-	"tests.test_system_files.TestSystemFiles.test_atomic_write_that_fails_leaves_nothing_behind",
-	"tests.test_system_files.TestSystemFiles.test_atomic_write_to_the_longest_name",
-	"tests.test_system_files.TestSystemFiles.test_atomic_write_uses_the_umask_for_a_new_file_and_a_given_mode_as_it_is",
-	"tests.test_system_files.TestSystemFiles.test_atomic_write_writes_through_links",
-	"tests.test_system_files.TestSystemFiles.test_copy_keeps_the_mode",
-	"tests.test_system_files.TestSystemFiles.test_copy_onto_itself_keeps_the_file",
-	"tests.test_system_files.TestSystemFiles.test_copy_over_a_file_keeps_that_files_mode",
-	"tests.test_system_files.TestSystemFiles.test_copy_to_a_device_leaves_the_device",
-	"tests.test_system_files.TestSystemFiles.test_copy_writes_through_a_link",
-	"tests.test_system_files.TestSystemFiles.test_create_all_reads_the_path_as_the_system_does",
-	"tests.test_system_files.TestSystemFiles.test_free_bytes",
-	"tests.test_system_files.TestSystemFiles.test_info_has_nanoseconds_and_the_identity",
-	"tests.test_system_files.TestSystemFiles.test_names_of_one_file_have_one_identity",
-	"tests.test_system_files.TestSystemFiles.test_read_what_tells_no_size",
-	"tests.test_system_files.TestSystemFiles.test_reading_takes_the_memory_of_the_file_once",
-	"tests.test_system_files.TestSystemFiles.test_remove_all_of_a_deep_tree",
-	"tests.test_system_files.TestSystemFiles.test_remove_all_of_a_link_removes_the_link",
-	"tests.test_system_files.TestSystemFiles.test_remove_all_refuses_a_path_that_names_no_entry",
-	"tests.test_system_files.TestSystemFiles.test_remove_all_removes_links_and_not_what_they_name",
-	"tests.test_system_files.TestSystemFiles.test_remove_all_says_what_it_may_not_remove",
-	"tests.test_system_files.TestSystemFiles.test_remove_all_stays_in_its_folder_for_any_name",
-	"tests.test_system_files.TestSystemFiles.test_the_real_path",
-	"tests.test_system_files.TestSystemFiles.test_the_temporary_folder_is_read_as_the_system_reads_it",
-	"tests.test_system_files.TestSystemFiles.test_walk",
-	"tests.test_system_files.TestSystemFiles.test_walk_says_which_folder_it_may_not_enter",
-	"tests.test_text_bytes.SystemText.test_a_name_keeps_the_bytes_that_the_system_gave",
-]
-
-[[cannot]]
 why = "a page has no processes, `Env` has no variables there, and there is no POSIX"
 on = ["chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
 	"setUpClass (tests.test_system_process.TestSystemProcess)",
-	"tests.test_stdlib_platform_erg.TestPlatformErgonomicsAndBlake2s.test_process_find_executable_and_executable_path",
-	"tests.test_stdlib_system_net.TestLibrarySystem.test_process_terminal_and_power",
-]
-
-[[cannot]]
-why = "a page doesn't give a program the file that it was made from"
-on = ["chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
-tests = [
-	"tests.test_stdlib_system_net.TestLibrarySystem.test_binary_symbols_elf64_macho64_pecoff_and_self_exe",
 ]
 
 [[cannot]]
@@ -483,8 +266,24 @@ tests = [
 why = "looks at this computer: at the memory and the registers of the process that it starts here with ptrace"
 on = ["windows", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
-	"tests.test_crypto_stack.TestNothingIsLeftBehind.test_no_secret_stays_in_memory_that_was_given_back",
-	"tests.test_crypto_stack.TestNothingIsLeftBehind.test_no_secret_stays_on_the_stack_or_in_a_register",
+	"tests.test_crypto_stack.TestNothingIsLeftBehind",
+]
+
+[[cannot]]
+why = "this page has no threads, and the test has loops that go on until another thread ends them"
+on = ["chrome-one-thread"]
+run = false
+tests = [
+	"tests.test_pool.Pools.test_every_piece_is_taken_once_and_whole",
+	"tests.test_pool.Pools.test_the_thread_sanitizer_finds_nothing",
+]
+
+[[cannot]]
+why = "this page has no threads, and the test's program waits in a loop for what another thread does, so it would never end"
+on = ["chrome-one-thread"]
+run = false
+tests = [
+	"tests.test_jobs.Jobs.test_the_thread_sanitizer_finds_nothing_while_queues_close",
 ]
 
 [[cannot]]
@@ -492,20 +291,6 @@ why = "btrc has no WebGPU backend yet, so a page has only the software device"
 on = ["chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
 	"tests.test_stdlib_cpu_stages.CpuStages.test_the_gpu_draws_the_same",
-]
-
-[[cannot]]
-why = "looks at this computer: at its clock"
-on = ["android", "android-10"]
-tests = [
-	"tests.test_system_process.TestSystemProcess.test_the_clock_stands_still_while_the_machine_sleeps",
-]
-
-[[cannot]]
-why = "a name there is text in UTF-16 and not bytes"
-on = ["windows"]
-tests = [
-	"tests.test_text_bytes.SystemText.test_a_name_keeps_the_bytes_that_the_system_gave",
 ]
 
 [[cannot]]
@@ -532,10 +317,7 @@ tests = [
 	"tests.test_apple_text.AppleText.test_a_control_shows_any_text",
 	"tests.test_stdlib_ui.TestStdlibUi.test_macos_live_appkit_backend",
 	"tests.test_stdlib_ui.TestStdlibUi.test_what_has_to_be_closed_is_not_left_open",
-	"tests.test_ui_canvas.Painting.test_appkit_shows_the_same",
-	"tests.test_ui_text.Text.test_a_label_of_appkit_is_as_wide_as_its_longest_line",
 	"tests.test_ui_text.Text.test_appkit_breaks_where_the_layout_does",
-	"tests.test_ui_text.Text.test_voiceover_hears_what_a_slider_says",
 ]
 
 [[cannot]]
@@ -563,48 +345,6 @@ tests = [
 ]
 
 [[cannot]]
-why = "the test compares with the numbers of the computer that builds, and Windows has others. tests/system has those of Windows"
-on = ["windows"]
-tests = [
-	"tests.test_system_codes.TestSystemCodes.test_an_errno_has_the_number_that_the_headers_give_it",
-	"tests.test_system_codes.TestSystemCodes.test_a_signal_has_the_number_that_the_headers_give_it",
-]
-
-[[cannot]]
-why = "the test's program has C code that handles signals as Unix does. tests/system starts and ends programs on Windows"
-on = ["windows"]
-tests = [
-	"tests.test_system_process.TestSystemProcess",
-]
-
-[[cannot]]
-why = "prepares files on this computer as Unix has them: with modes, links, devices, times and names that Windows doesn't have or that don't go with a copy. tests/system has those of Windows"
-on = ["windows"]
-tests = [
-	"tests.test_system_files.TestSystemFiles.test_a_backslash_is_part_of_a_name",
-	"tests.test_system_files.TestSystemFiles.test_a_file_larger_than_memory_is_an_error",
-	"tests.test_system_files.TestSystemFiles.test_a_file_that_may_not_be_written_is_not_replaced",
-	"tests.test_system_files.TestSystemFiles.test_a_time_before_1970",
-	"tests.test_system_files.TestSystemFiles.test_atomic_write_uses_the_umask_for_a_new_file_and_a_given_mode_as_it_is",
-	"tests.test_system_files.TestSystemFiles.test_copy_keeps_the_mode",
-	"tests.test_system_files.TestSystemFiles.test_copy_to_a_device_leaves_the_device",
-	"tests.test_system_files.TestSystemFiles.test_create_all_reads_the_path_as_the_system_does",
-	"tests.test_system_files.TestSystemFiles.test_free_bytes",
-	"tests.test_system_files.TestSystemFiles.test_info_has_nanoseconds_and_the_identity",
-	"tests.test_system_files.TestSystemFiles.test_join_stays_in_the_folder_for_a_name_with_a_backslash",
-	"tests.test_system_files.TestSystemFiles.test_names_of_one_file_have_one_identity",
-	"tests.test_system_files.TestSystemFiles.test_read_what_tells_no_size",
-	"tests.test_system_files.TestSystemFiles.test_remove_all_does_not_follow_a_folder_that_is_swapped_for_a_link",
-	"tests.test_system_files.TestSystemFiles.test_remove_all_removes_links_and_not_what_they_name",
-	"tests.test_system_files.TestSystemFiles.test_remove_all_says_what_it_may_not_remove",
-	"tests.test_system_files.TestSystemFiles.test_remove_all_stays_in_its_folder_for_any_name",
-	"tests.test_system_files.TestSystemFiles.test_the_real_path",
-	"tests.test_system_files.TestSystemFiles.test_the_temporary_folder_is_read_as_the_system_reads_it",
-	"tests.test_system_files.TestSystemFiles.test_walk",
-	"tests.test_system_files.TestSystemFiles.test_walk_says_which_folder_it_may_not_enter",
-]
-
-[[cannot]]
 why = "looks at this computer: at the program's process by its number here"
 on = ["windows"]
 tests = [
@@ -619,22 +359,6 @@ tests = [
 ]
 
 [[cannot]]
-why = "Windows has no `sh`, no modes of files and no numbers of users, which the test looks for. tests/system has what Windows does"
-on = ["windows"]
-tests = [
-	"tests.test_stdlib_platform_erg.TestPlatformErgonomicsAndBlake2s.test_process_find_executable_and_executable_path",
-	"tests.test_stdlib_platform_erg.TestPlatformErgonomicsAndBlake2s.test_system_file_ergonomics_uid_atomic_mode_and_open_read_write",
-	"tests.test_stdlib_system_net.TestLibrarySystem.test_process_terminal_and_power",
-]
-
-[[cannot]]
-why = "tests what reads USB devices on Linux"
-on = ["windows", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
-tests = [
-	"tests.test_hardware_layouts.HardwareProviderTests.test_a_usb_device_with_a_broken_descriptor_does_not_hide_the_others",
-]
-
-[[cannot]]
 why = "iOS and iPadOS let no app open HID devices"
 on = ["iphone", "iphone27", "ipad"]
 tests = [
@@ -642,29 +366,8 @@ tests = [
 ]
 
 [[cannot]]
-why = "`simctl spawn` passes on a program's output and its errors separately, and loses their order"
-on = ["iphone"]
-tests = [
-	"tests.test_console_thread.Printing.test_lines_of_several_threads_stay_whole",
-]
-
-[[cannot]]
 why = "an app has one window on an iPhone"
 on = ["iphone", "iphone27"]
 tests = [
 	"tests.test_main_values.MainValues.test_values_arrive_after_the_first_window_has_closed",
-]
-
-[[cannot]]
-why = "qemu gives a child of `vfork` memory of its own, so glibc never hears that a program couldn't be started"
-on = ["linux-arm64-glibc"]
-tests = [
-	"tests.test_system_process.TestSystemProcess.test_a_script_that_does_not_name_its_program",
-]
-
-[[cannot]]
-why = "a program for Windows has no names of functions in it: they are in a .pdb beside it, and the test looks for its own `main`"
-on = ["windows"]
-tests = [
-	"tests.test_stdlib_system_net.TestLibrarySystem.test_binary_symbols_elf64_macho64_pecoff_and_self_exe",
 ]

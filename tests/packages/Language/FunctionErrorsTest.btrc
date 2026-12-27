@@ -1,0 +1,13 @@
+//! Wrong uses of functions as values.
+
+import Library.Testing.Test;
+
+/// Immutable outer narrowed optional stays narrowed safely!
+@test void controlFlowNarrowingTypeAndNativeErrors() {
+	Test.prints(["2"]);
+	string? s = "hi";
+	if (s != null) {
+		var f = () => s.length;
+		Console.print(f());
+	}
+}

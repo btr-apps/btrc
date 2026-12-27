@@ -1,0 +1,25 @@
+//! What a name is, and names that C can't use as they are.
+
+import Library.Testing.Test;
+
+class Note {
+	public i64 pitch = 3;
+}
+
+class Pair {
+	public Note int;
+	public Note? NULL = null;
+
+	public Pair(Note first) {
+		self.int = first;
+	}
+}
+
+/// A field that is an object is retained and released under the same name.
+@test void aFieldCanHaveANameThatCReserves5() {
+	Test.prints(["3", "true"]);
+	Pair pair = Pair(Note());
+	Console.print(pair.int.pitch);
+	pair.NULL = pair.int;
+	Console.print(pair.NULL != null);
+}

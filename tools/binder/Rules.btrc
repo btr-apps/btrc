@@ -1,0 +1,256 @@
+//! Rules: what a convention and a manifest say of the declarations of a system: which words its headers have, which types of theirs are
+//! numbers, which are handles, and what else holds for a function by its name or its types.
+
+import Binder.{Templates, Words};
+import Library.Core.Data.JSONNode;
+import Library.Core.Text.Regex;
+
+/// The fields of one rule, which are texts. One that isn't there is empty.
+class Row {
+	private const Map<string, string> said;
+
+	Row(Map<string, string> said = {}) {
+		self.said = said;
+	}
+
+	string operator [](string key) {
+		return self.said[key] || "";
+	}
+
+	bool has(string key) {
+		return self.said.has(key);
+	}
+
+	/// Whether a field is there and is `true`.
+	bool says(string key) {
+		return self[key].startsWith("t");
+	}
+
+	Vector<string> list(string key) {
+		return listIn(self[key]);
+	}
+
+	/// All fields, in a map of its own.
+	Map<string, string> all() {
+		Map<string, string> made = {};
+		for key, value in self.said {
+			made[key] = value;
+		}
+		return made;
+	}
+
+	/// The row with other fields besides, or in place of its own.
+	Row with(Map<string, string> more) {
+		Map<string, string> made = self.all();
+		for key, value in more {
+			made[key] = value;
+		}
+		return Row(made);
+	}
+}
+
+/// A class of btrc for the types of C whose names fit a pattern.
+class HandleRule {
+	const Row said;
+	const string pattern;
+	/// What a type has to begin with besides.
+	const string start;
+	private Regex? compiled = null;
+
+	HandleRule(Row said, string start = "") {
+		self.said = said;
+		self.pattern = said["pattern"];
+		self.start = start;
+	}
+
+	bool fits(string type) {
+		if (!type.startsWith(self.start) || self.pattern.isEmpty) {
+			return false;
+		}
+		Regex pattern = self.compiled || Regex.compile(f"^(?:{self.pattern})");
+		self.compiled = pattern;
+		return pattern.isMatch(type);
+	}
+}
+
+/// The oldest version of the system that a program runs on, and where a header says from which version on something is there.
+class SystemVersions {
+	const string name;
+	const string least;
+	private const Regex since;
+
+	SystemVersions(Row said) {
+		self.name = said["name"];
+		self.least = said["least"];
+		self.since = Regex.compile(said["since"]);
+	}
+
+	/// The version that a declaration needs, if a program can run on an older one.
+	string newer(string availability) {
+		string found = "";
+		for each in self.since.findAll(availability) {
+			string version = each.group(1) || "";
+			found = found.isEmpty || isOlder(found, version) ? version : found;
+		}
+		return !found.isEmpty && isOlder(self.least, found) ? f"{self.name} {found}" : "";
+	}
+}
+
+/// A pattern that only this text fits.
+string patternOf(string text) {
+	StringBuilder made = StringBuilder();
+	for (i64 at = 0; at < text.length; at += 1) {
+		u8 letter = text.byteAt(at);
+		if (".^$*+?()[]{}|\\".contains(string.fromByte(letter))) {
+			made.appendByte('\\');
+		}
+		made.appendByte(letter);
+	}
+	return made.toString();
+}
+
+Vector<i64> numbersIn(string version) {
+	Vector<i64> found = [];
+	bool isAfterDigit = false;
+	for (i64 at = 0; at < version.length; at += 1) {
+		u8 letter = version.byteAt(at);
+		if (isDigit(letter)) {
+			i64 before = isAfterDigit ? found.pop() || 0 : 0;
+			found.push(before > 1_000_000_000_000 ? before : before * 10 + i64(letter - '0'));
+		}
+		isAfterDigit = isDigit(letter);
+	}
+	return found;
+}
+
+bool isOlder(string version, string other) {
+	Vector<i64> left = numbersIn(version);
+	Vector<i64> right = numbersIn(other);
+	for (i64 at = 0; at < left.length && at < right.length; at += 1) {
+		if (left[at] != right[at]) {
+			return left[at] < right[at];
+		}
+	}
+	return left.length < right.length;
+}
+
+class Rules {
+	const string name;
+	/// Which reader the declarations come from: `c`, `java`, `idl`, `winmd` or `cxx`.
+	const string reader;
+	private const Map<string, Vector<string>> syntax = {};
+	/// The types of C that are numbers or values in btrc, by their names in C.
+	Map<string, Row> types = {};
+	Vector<HandleRule> handles = [];
+	private const Map<string, Vector<Row>> rules = {};
+	const SystemVersions? system;
+	const string constWord;
+
+	Rules(JSONNode said) {
+		self.name = said["name"].text;
+		self.reader = said["reader"].text;
+		Vector<string> words = listOf(said["syntax"]["const_tok"]);
+		self.constWord = words.isEmpty ? "" : words[0];
+		self.system = said["system"]["name"].textOr("").isEmpty ? null : SystemVersions(Row(textsOf(said["system"])));
+		for each in said["syntax"].fields {
+			self.syntax[each.key] = listOf(each.value);
+		}
+		for each in said["types"].fields {
+			self.types[each.key] = Row(textsOf(each.value));
+		}
+		for each in said["handles"].items {
+			self.handles.push(HandleRule(Row(textsOf(each))));
+		}
+		for each in said["rules"].items {
+			Row row = Row(textsOf(each));
+			Vector<Row> of = self.rules[row["kind"]] || [];
+			of.push(row);
+			self.rules[row["kind"]] = of;
+		}
+	}
+
+	/// Takes the macros that the compiler really has. The types of the `held` rows are then the ones in `then`.
+	void know(Vector<string> macros, Set<string> held) {
+		self.syntax["predefined"] = macros;
+		for name, type in self.types {
+			if (held.has(type["when"])) {
+				self.types[name] = type.with({"to": type["then"]});
+			}
+		}
+	}
+
+	bool isC { get => self.reader == "c"; }
+
+	bool isJava { get => self.reader == "java"; }
+
+	Vector<Row> of(string kind) {
+		return self.rules[kind] || [];
+	}
+
+	/// Adds rules that count before those of the same kinds that are there.
+	void putFirst(Vector<Row> rows) {
+		Map<string, Vector<Row>> first = {};
+		for each in rows {
+			Vector<Row> of = first[each["kind"]] || [];
+			of.push(each);
+			first[each["kind"]] = of;
+		}
+		for kind, of in first {
+			of.extend(self.of(kind));
+			self.rules[kind] = of;
+		}
+	}
+
+	/// All words of a kind of rule's field.
+	Set<string> wordsOf(string kind, string key, bool isLower = false) {
+		Set<string> found = Set<string>();
+		for rule in self.of(kind) {
+			for word in rule.list(key) {
+				found.add(isLower ? word.toLowerASCII() : word);
+			}
+		}
+		return found;
+	}
+
+	Vector<string> words(string role) {
+		return self.syntax[role] || [];
+	}
+
+	/// The first word of a role, or nothing.
+	string word(string role) {
+		Vector<string> words = self.words(role);
+		return words.isEmpty ? "" : words[0];
+	}
+
+	bool isWord(string word, Vector<string> roles) {
+		for role in roles {
+			if (self.words(role).contains(word)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	Row type(string name) {
+		return self.types[name] || Row();
+	}
+
+	/// The type of a buffer's elements in btrc for this type of C, or nothing if a number can't have that type.
+	string elementOf(string base) {
+		Row known = self.type(base);
+		return known["value"].isEmpty ? known["element"].isEmpty ? known["to"] : known["element"] : "";
+	}
+
+	/// The version of the system that a declaration needs, if a program can run on an older one.
+	string newer(string availability) {
+		SystemVersions? system = self.system;
+		return system == null || availability.isEmpty ? "" : system.newer(availability);
+	}
+
+	/// An error if a program can run on a system that hasn't this one yet.
+	void refuseNewer(string name, string availability, string remedy = "") {
+		string needs = self.newer(availability);
+		SystemVersions? system = self.system;
+		refuse(!needs.isEmpty, () => f"'{name}' needs {needs}, and a program can run on a system from {system == null ? "" : system.least} on{remedy}");
+	}
+}

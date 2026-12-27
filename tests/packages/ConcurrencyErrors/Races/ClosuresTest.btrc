@@ -1,0 +1,278 @@
+//! Closures in two threads. In each of these one thread changes what another uses at the same time.
+
+import Library.Core.Concurrency.Task;
+
+class Box {
+	public string s = "a";
+	public Vector<i64> v = [1];
+	public Box? next = null;
+}
+
+@send i64 look(Box b) {
+	i64 n = 0;
+	for (i64 i = 0; i < 100000; i += 1) {
+		string s = b.s;
+		n += s.length;
+	}
+	return n;
+}
+
+class Hold {
+	public Box box = Box();
+	public @send Function<i64()> work;
+	public Hold() {
+		Box b = Box();
+		self.work = () => look(b); // 13: error E0136: another thread still uses 'b' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+		self.box = b;
+	}
+}
+
+void anObjectThatMakesAClosureForWhatItHasItself() {
+	Hold h = Hold();
+	Task<i64> t = spawn(h.work);
+	Box b = h.box;
+	for (i64 i = 0; i < 100000; i += 1) {
+		b.s = f"a new text {i} that is long enough for the heap";
+	}
+	t.join();
+	Console.print("end");
+}
+
+class Hold2 {
+	public Box box = Box();
+	public @send Function<i64()> work = () => 1;
+	public void set() {
+		Box b = Box();
+		self.work = () => look(b); // 13: error E0136: another thread still uses 'b' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+		self.box = b;
+	}
+}
+
+void theSameByAMethod() {
+	Hold2 h = Hold2();
+	h.set();
+	Task<i64> t = spawn(h.work);
+	Box b = h.box;
+	for (i64 i = 0; i < 100000; i += 1) {
+		b.s = f"a new text {i} that is long enough for the heap";
+	}
+	t.join();
+	Console.print("end");
+}
+
+class Hold3 {
+	public Box box;
+	public @send Function<i64()> work;
+	public Hold3(Box b, @send Function<i64()> f) {
+		self.box = b;
+		self.work = f;
+	}
+}
+
+Hold3 make() {
+	Box b = Box();
+	return Hold3(b, () => look(b)); // 9: error E0136: another thread still uses 'b' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+}
+
+void aFunctionThatMakesBoth() {
+	Hold3 h = make();
+	Task<i64> t = spawn(h.work);
+	Box b = h.box;
+	for (i64 i = 0; i < 100000; i += 1) {
+		b.s = f"a new text {i} that is long enough for the heap";
+	}
+	t.join();
+	Console.print("end");
+}
+
+(Box, Vector<@send Function<i64()>>) make2() {
+	Box b = Box();
+	Vector<@send Function<i64()>> all = [];
+	all.push(() => look(b)); // 2: error E0136: another thread still uses 'b' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+	return (b, all);
+}
+
+void aListOfThemFromAFunction() {
+	var (b, all) = make2();
+	Task<i64> t = spawn(all[0]);
+	for (i64 i = 0; i < 100000; i += 1) {
+		b.s = f"a new text {i} that is long enough for the heap";
+	}
+	t.join();
+	Console.print("end");
+}
+
+class Hold4 {
+	public @send Function<i64()> work = () => 1;
+}
+
+void setInAnObjectHere() {
+	Hold4 h = Hold4();
+	Box b = Box();
+	h.work = () => look(b);
+	Task<i64> t = spawn(h.work);
+	for (i64 i = 0; i < 100000; i += 1) {
+		b.s = f"a new text {i} that is long enough for the heap"; // 7: error E0136: a write to an object isn't allowed here: another thread uses 'b', and no variable has its task
+	}
+	t.join();
+	Console.print("end");
+}
+
+class Hold5 {
+	public @send Function<i64()> work = () => 1;
+}
+
+void setInAnObjectHereJoinedThenChanged() {
+	Hold5 h = Hold5();
+	Box b = Box();
+	h.work = () => look(b);
+	spawn(h.work).join();
+	for (i64 i = 0; i < 100000; i += 1) {
+		b.s = f"a new text {i} that is long enough for the heap"; // 7: error E0136: a write to an object isn't allowed here: another thread uses 'b', and no variable has its task
+	}
+	Console.print("end");
+}
+
+struct Hold6 {
+	public @send Function<i64()> work;
+}
+
+void inAStruct() {
+	Hold6 h = Hold6(() => 1);
+	Box b = Box();
+	h.work = () => look(b);
+	Task<i64> t = spawn(h.work);
+	for (i64 i = 0; i < 100000; i += 1) {
+		b.s = f"a new text {i} that is long enough for the heap"; // 7: error E0136: a write to an object isn't allowed here: another thread uses 'b', and no variable has its task
+	}
+	t.join();
+	Console.print("end");
+}
+
+struct Hold7 {
+	public Box box;
+	public @send Function<i64()> work;
+}
+
+Hold7 make3() {
+	Box b = Box();
+	return Hold7(b, () => look(b)); // 9: error E0136: another thread still uses 'b' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+}
+
+void aStructWithBothFromAFunction() {
+	Hold7 h = make3();
+	Task<i64> t = spawn(h.work);
+	Box b = h.box;
+	for (i64 i = 0; i < 100000; i += 1) {
+		b.s = f"a new text {i} that is long enough for the heap";
+	}
+	t.join();
+	Console.print("end");
+}
+
+void anOptionalVariable() {
+	@send Function<i64()>? f = null;
+	Box b = Box();
+	f = () => look(b);
+	if (f != null) {
+		Task<i64> t = spawn(f);
+		for (i64 i = 0; i < 100000; i += 1) {
+			b.s = f"a new text {i} that is long enough for the heap"; // 8: error E0136: a write to an object isn't allowed here: another thread uses 'b' until 't' is joined
+		}
+		t.join();
+	}
+	Console.print("end");
+}
+
+(Box, @send Function<i64()>) make4() {
+	Box b = Box();
+	@send Function<i64()> f = () => look(b);
+	return (b, f); // 9: error E0136: another thread still uses 'b' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+}
+
+void aTupleWithBothFromAFunction() {
+	var (b, f) = make4();
+	Task<i64> t = spawn(f);
+	for (i64 i = 0; i < 100000; i += 1) {
+		b.s = f"a new text {i} that is long enough for the heap";
+	}
+	t.join();
+	Console.print("end");
+}
+
+VoidTask go(@send Function<void()> f) {
+	return spawn(f);
+}
+
+/// A parameter: the caller changes it.
+void aParameterTheCallerChangesIt() {
+	Box b = Box();
+	VoidTask t = go(() => {
+		i64 n = look(b);
+	});
+	for (i64 i = 0; i < 100000; i += 1) {
+		b.s = f"a new text {i} that is long enough for the heap"; // 7: error E0136: a write to an object isn't allowed here: another thread uses 'b' until 't' is joined
+	}
+	t.join();
+	Console.print("end");
+}
+
+class Hold8 {
+	Vector<VoidTask> all = [];
+	public void go(@send Function<void()> f) {
+		self.all.push(spawn(f));
+	}
+}
+
+void aParameterThatIsKeptInAnObject() {
+	Box b = Box();
+	Hold8 h = Hold8();
+	h.go(() => {
+		i64 n = look(b);
+	});
+	for (i64 i = 0; i < 100000; i += 1) {
+		b.s = f"a new text {i} that is long enough for the heap"; // 7: error E0136: a write to an object isn't allowed here: another thread uses 'b', and no variable has its task
+	}
+	Console.print("end");
+}
+
+class Hold9 {
+	Vector<VoidTask> all = [];
+	public void go(@send Function<void()> f) {
+		self.all.push(spawn(f));
+	}
+}
+
+void put(Hold9 h, Box b) {
+	h.go(() => { // 2: error E0136: another thread still uses 'b' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+		i64 n = look(b);
+	});
+}
+
+void aParameterThatIsKeptTheCallerWasGivenTheObject() {
+	Box b = Box();
+	Hold9 h = Hold9();
+	put(h, b);
+	for (i64 i = 0; i < 100000; i += 1) {
+		b.s = f"a new text {i} that is long enough for the heap";
+	}
+	Console.print("end");
+}
+
+class Hold10 {
+	public Box box = Box();
+	@send public i64 read() {
+		return look(self.box);
+	}
+}
+
+void aMethodOfAnObjectAsAClosure() {
+	Hold10 h = Hold10();
+	Task<i64> t = spawn(h.read);
+	Box b = h.box;
+	for (i64 i = 0; i < 100000; i += 1) {
+		b.s = f"a new text {i} that is long enough for the heap"; // 7: error E0136: a write to an object isn't allowed here: another thread uses 'h' until 't' is joined
+	}
+	t.join();
+	Console.print("end");
+}

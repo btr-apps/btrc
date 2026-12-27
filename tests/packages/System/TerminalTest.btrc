@@ -1,0 +1,85 @@
+//! Children of a program that has a terminal. Only POSIX has terminals like that.
+
+import Library.Interop.Posix.Raw;
+import Library.System.{Process, Signal};
+import Library.Testing.{Expect, Test};
+import SystemTests.RawTool;
+import SystemTests.Room;
+import SystemTests.RunningTool;
+
+/// The tool as the first program of a new terminal, and our end of that terminal.
+///
+/// macOS lets no program end whose last words nobody has read, unless its terminal is gone. So our end closes first.
+class ToolInTerminal {
+	private const i32 ours;
+	@closes private const ChildProcess child;
+
+	ToolInTerminal(Vector<string> words) {
+		i32 ours = posix_openpt(i32(O_RDWR()));
+		self.ours = ours;
+		grantpt(ours);
+		unlockpt(ours);
+		Vector<string> command = toolCommand([f"--in-terminal={ptsname(ours)}"]);
+		command.extend(words);
+		// A program that keeps running has a session of its own, so the terminal that it opens becomes that of the session.
+		self.child = Process.spawn(command[0], command.sliceFrom(1), keepsRunning = true);
+	}
+
+	~ToolInTerminal() {
+		try {
+			self.child.kill(Signal.SIGKILL);
+		} catch (IError ended) {}
+		try {
+			close(self.ours);
+		} catch (IError closed) {}
+		self.child.close();
+	}
+
+	i32 pid { get => self.child.pid; }
+
+	void type(string text) {
+		write(self.ours, text.toBytes());
+	}
+
+	/// Reads what the terminal shows, the typed text included, until `want` was there so many times.
+	void readUntil(string want, i64 times = 1) {
+		StringBuilder shown = StringBuilder();
+		MemoryRange<u8> part = MemoryRange.allocate<u8>(1000);
+		while (shown.toString().split(want).length <= times) {
+			i64 count = 0;
+			try {
+				count = i64(read(self.ours, part));
+			} catch (PlatformError ended) {
+				// Linux says so when the program has ended.
+			}
+			Expect.greaterThan(count, 0, f"it ended without '{want}' in '{shown.toString()}'");
+			shown.append(string.fromBytes(part, count));
+		}
+	}
+}
+
+@test(timeoutMs = 30000) void aChildReadsFromTheTerminal() {
+	Test.needs(TestNeed.POSIX);
+	Test.needs(TestNeed.ChildProcesses);
+	Room room = Room();
+	ToolInTerminal shares = ToolInTerminal(["share"]);
+	shares.type("typed\n\u{4}");
+	shares.readUntil("typed", times = 2);
+	ToolInTerminal asks = ToolInTerminal(["shell", "read word < /dev/tty; echo $word again"]);
+	asks.type("secret\n");
+	asks.readUntil("secret again");
+}
+
+@test(timeoutMs = 60000) void controlCEndsTheChildToo() {
+	Test.needs(TestNeed.POSIX);
+	Test.needs(TestNeed.ChildProcesses);
+	Room room = Room();
+	Leftovers left = Leftovers();
+	ToolInTerminal tool = ToolInTerminal(["shell", "echo $$ > number; exec sleep 60", "60000"]);
+	i32 child = left.add(numberIn("number"));
+	tool.type("\u{3}");
+	// On macOS the end of a terminal's first program waits until its last output is read, and holds up its child for as long.
+	tool.readUntil("^C");
+	Expect.isFalse(isRunning(tool.pid));
+	Expect.isFalse(isRunning(child));
+}

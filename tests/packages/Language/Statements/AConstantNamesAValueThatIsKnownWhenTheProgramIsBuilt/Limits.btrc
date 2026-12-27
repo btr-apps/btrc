@@ -1,0 +1,6 @@
+public const i64 MAX_TRACKS = 128;
+const i32 HIDDEN = 3;
+public const i64 DOUBLE = MAX_TRACKS * 2 + HIDDEN;
+public const f64 HALF = 0.5;
+public const bool ON = true;
+public const u8 LETTER = 'a';

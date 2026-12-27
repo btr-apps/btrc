@@ -1,0 +1,205 @@
+//! Lists and items in two threads. In each of these one thread changes what another uses at the same time.
+
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Concurrency.Task;
+
+class Item {
+	public i64 n = 0;
+	public Vector<i64> list = [1];
+	public Item? next = null;
+	public i64 size {
+		get => self.list.length;
+		set {
+			self.list.push(value);
+		}
+	}
+	public void step() {
+		self.n += 1;
+		self.list.push(self.n);
+	}
+	public i64 sum() {
+		return sum(self.list);
+	}
+}
+
+i64 sum(Vector<i64> v) {
+	i64 all = 0;
+	for (i64 k = 0; k < 3000; k += 1) {
+		for each in v {
+			all += each;
+		}
+	}
+	return all;
+}
+
+i64 look(Item b) {
+	return sum(b.list);
+}
+
+void grow(Vector<i64> v) {
+	for (i64 k = 0; k < 3000; k += 1) {
+		v.push(1);
+	}
+}
+
+class Box {
+	public Vector<i64> items = [1];
+	public Task<i64>? task = null;
+	public Item item = Item();
+}
+
+class Set {
+	public Vector<i64> plain = [1];
+	public Item item = Item();
+	Atomic<i64> level = Atomic<i64>(0);
+	@send public i64 gain { get => self.level.get(); }
+	@send public Vector<i64> all() {
+		return self.plain;
+	}
+	@send public Item one { get => self.item; }
+	@send public MemoryRange<i64> range() {
+		return self.plain.memoryRange();
+	}
+	@send public Function<void()> doer() {
+		return () => {
+			self.plain.push(1);
+		};
+	}
+	@send public Iterator2 walk() {
+		return Iterator2(self.plain);
+	}
+	@send public void each(@send Function<void(Item)> f) {
+		f(self.item);
+	}
+	@send public Set me() {
+		return self;
+	}
+	public void more() {
+		self.plain.push(1);
+	}
+	@send public i64 length { get => self.plain.length; }
+	public Vector<VoidTask> tasks = [];
+}
+
+class Iterator2 {
+	public Vector<i64> v;
+	public Iterator2(Vector<i64> v) {
+		self.v = v;
+	}
+}
+
+void anObjectWithAListOfItThatAMethodHandsOut() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Set s = Set();
+	s.tasks.push(spawn(() => { // 9: error E0136: 'anObjectWithAListOfItThatAMethodHandsOut' reaches a write to an object via anObjectWithAListOfItThatAMethodHandsOut > Vector.push: another thread uses 's', and no variable has its task
+		for (i64 i = 0; i < 20000; i += 1) {
+			Iterator2 w = s.walk();
+			i64 n = w.v.length;
+			Vector<i64> z = w.v;
+			for each in z {
+				n += each;
+			}
+		}
+	}));
+	for (i64 i = 0; i < 20000; i += 1) {
+		s.more();
+	}
+	Console.print(v.length + b.n);
+}
+
+void aCallbackThatGetsAnObjectOfItRead() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Set s = Set();
+	s.tasks.push(spawn(() => {
+		for (i64 i = 0; i < 20000; i += 1) {
+			s.each((Item x) => {
+				Vector<i64> w = x.list;
+				i64 n = w.length;
+			});
+		}
+	}));
+	for (i64 i = 0; i < 20000; i += 1) {
+		s.item.list = [i]; // 15: error E0136: a write to an object isn't allowed here: another thread uses 's', and no variable has its task
+	}
+	Console.print(v.length + b.n);
+}
+
+void aMethodThatHandsOutItselfThenAField() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Set s = Set();
+	s.tasks.push(spawn(() => { // 9: error E0136: 'aMethodThatHandsOutItselfThenAField' reaches a write to an object via aMethodThatHandsOutItselfThenAField > Vector.push: another thread uses 's', and no variable has its task
+		for (i64 i = 0; i < 20000; i += 1) {
+			i64 n = s.me().plain.length;
+		}
+	}));
+	for (i64 i = 0; i < 20000; i += 1) {
+		s.more();
+	}
+	Console.print(v.length + b.n);
+}
+
+void aMethodThatHandsOutItselfThenAMethod() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Set s = Set();
+	s.tasks.push(spawn(() => { // 9: error E0136: 'aMethodThatHandsOutItselfThenAMethod' reaches a write to an object via aMethodThatHandsOutItselfThenAMethod > Vector.push: another thread uses 's', and no variable has its task
+		for (i64 i = 0; i < 20000; i += 1) {
+			i64 n = s.me().gain;
+		}
+	}));
+	for (i64 i = 0; i < 20000; i += 1) {
+		s.more();
+	}
+	Console.print(v.length + b.n);
+}
+
+/// A @send getter that reads a field without a lock.
+void aSendGetterThatReadsAFieldWithoutALock() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Set s = Set();
+	s.tasks.push(spawn(() => { // 9: error E0136: 'aSendGetterThatReadsAFieldWithoutALock' reaches a write to an object via aSendGetterThatReadsAFieldWithoutALock > Vector.push: another thread uses 's', and no variable has its task
+		for (i64 i = 0; i < 20000; i += 1) {
+			i64 n = s.length;
+		}
+	}));
+	for (i64 i = 0; i < 20000; i += 1) {
+		s.more();
+	}
+	Console.print(v.length + b.n);
+}
+
+void aFieldAfterAMethod() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Set s = Set();
+	s.tasks.push(spawn(() => { // 9: error E0136: 'aFieldAfterAMethod' reaches a write to an object via aFieldAfterAMethod > Vector.push: another thread uses 's', and no variable has its task
+		for (i64 i = 0; i < 20000; i += 1) {
+			i64 n = s.gain + s.plain.length;
+		}
+	}));
+	for (i64 i = 0; i < 20000; i += 1) {
+		s.more();
+	}
+	Console.print(v.length + b.n);
+}
+
+/// A bound method, 3.
+void aBoundMethod3() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Set s = Set();
+	s.tasks.push(spawn(() => { // 9: error E0136: 'aBoundMethod3' reaches a write to an object via aBoundMethod3 > Vector.push: another thread uses 's', and no variable has its task
+		for (i64 i = 0; i < 20000; i += 1) {
+			@send Function<Vector<i64>()> f = s.all;
+			i64 n = f().length;
+		}
+	}));
+	for (i64 i = 0; i < 20000; i += 1) {
+		s.more();
+	}
+	Console.print(v.length + b.n);
+}

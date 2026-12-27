@@ -1,0 +1,140 @@
+//! A lambda that keeps the object which stores it is no error if something clears the field: then the object ends.
+
+import Library.Testing.Test;
+
+class Button {
+	public Function<void()>? onClick = null;
+	public Button() {}
+	public void click() {
+		Function<void()>? run = self.onClick;
+		if (run != null) {
+			run();
+		}
+	}
+	~Button() {
+		Console.print("button ends");
+	}
+}
+
+class ClearedByItself {
+	public i64 clicks = 0;
+	public Button button = Button();
+	public void count() {
+		self.clicks += 1;
+		Console.print(self.clicks);
+	}
+	~ClearedByItself() {
+		Console.print("view ends");
+	}
+	public void more() {
+		self.button.onClick = () => {
+			self.count();
+			self.button.onClick = null;
+		};
+		self.button.click();
+	}
+}
+
+@test void aLambdaCanClearTheFieldItIsIn() {
+	Test.prints(["1", "view ends", "button ends"]);
+	ClearedByItself().more();
+}
+
+class ClearedAtTheEnd {
+	public i64 clicks = 0;
+	public Button button = Button();
+	public void count() {
+		self.clicks += 1;
+		Console.print(self.clicks);
+	}
+	~ClearedAtTheEnd() {
+		Console.print("view ends");
+	}
+	public void more() {
+		try {
+			self.button.onClick = () => self.count();
+			self.button.click();
+		} finally {
+			self.button.onClick = null;
+		}
+	}
+}
+
+@test void theFunctionThatSetsTheFieldCanClearIt() {
+	Test.prints(["1", "view ends", "button ends"]);
+	ClearedAtTheEnd().more();
+}
+
+class ClearedWithItsButton {
+	public i64 clicks = 0;
+	public Button button = Button();
+	public void count() {
+		self.clicks += 1;
+		Console.print(self.clicks);
+	}
+	~ClearedWithItsButton() {
+		Console.print("view ends");
+	}
+	public void more() {
+		self.button.onClick = () => self.count();
+		self.button.click();
+		self.button = Button();
+	}
+}
+
+@test void theObjectWithTheFieldCanBeReplaced() {
+	Test.prints(["1", "button ends", "view ends", "button ends"]);
+	ClearedWithItsButton().more();
+}
+
+class ClearedByAMethod {
+	public i64 clicks = 0;
+	public Button button = Button();
+	public void count() {
+		self.clicks += 1;
+		Console.print(self.clicks);
+	}
+	~ClearedByAMethod() {
+		Console.print("view ends");
+	}
+	void close() {
+		self.button.onClick = null;
+	}
+	public void more() {
+		self.button.onClick = () => self.count();
+		self.button.click();
+		self.close();
+	}
+}
+
+@test void anotherMethodCanClearTheField() {
+	Test.prints(["1", "view ends", "button ends"]);
+	ClearedByAMethod().more();
+}
+
+class KeptInOneOfTwoWays {
+	public i64 clicks = 0;
+	public Button button = Button();
+	public Button? extra = null;
+	public void count() {
+		self.clicks += 1;
+		Console.print(self.clicks);
+	}
+	~KeptInOneOfTwoWays() {
+		Console.print("view ends");
+	}
+	public void more() {
+		Button made = Button();
+		if (self.clicks == 0) {
+			self.extra = made;
+		} else {
+			made.onClick = () => self.count();
+		}
+		self.count();
+	}
+}
+
+@test void aButtonThatIsKeptHasNoLambdaAndOneThatHasItIsNotKept() {
+	Test.prints(["1", "view ends", "button ends", "button ends"]);
+	KeptInOneOfTwoWays().more();
+}
