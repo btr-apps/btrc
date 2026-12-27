@@ -431,6 +431,8 @@ public class Win32Backend implements IUIBackend, IUIQuestions, IUIMenuButtons, I
 		return !self.isClosed && self.menus.openBelow(handle);
 	}
 
+	public bool isInText { get => false; }
+
 	public bool editText(TextEdit edit) {
 		Win32Peer? peer = self.isClosed ? null : self.views.peers[self.views.focusShown];
 		HWND? field = peer != null && controlIsTyped(peer.kind) ? peer.control : null;
