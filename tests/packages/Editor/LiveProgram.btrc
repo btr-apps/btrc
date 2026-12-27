@@ -1,53 +1,11 @@
 //! LiveProgram: a program that runs under `btrc-build live` while a test edits its package.
 
 import EngineClient.EngineClient;
-import EditorTests.{PackageCopy, Patience};
-import Library.Core.Concurrency.{BlockingQueue, Task};
+import EditorTests.{PackageCopy, Patience, Written};
 import Library.Core.Data.{JSON, JSONNode};
 import Library.Core.Time.Clock;
 import Library.System.{ChildPipe, File, Path, Process};
 import Library.Testing.Expect;
-
-const i64 READ_BYTES = 4096;
-
-/// What a command writes to one of its outputs, as it comes.
-class Written {
-	private const BlockingQueue<string> parts = BlockingQueue<string>();
-	private StringBuilder text = StringBuilder();
-
-	Written(ChildPipe pipe) {
-		BlockingQueue<string> parts = self.parts;
-		spawn(() => {
-			try {
-				MemoryRange<u8> room = MemoryRange.allocate<u8>(READ_BYTES);
-				i64 count = pipe.read(room);
-				while (count > 0) {
-					parts.push(string.fromBytes(room, count));
-					count = pipe.read(room);
-				}
-			} catch (IError ended) {} // the test has closed the pipe
-			parts.close();
-		}).detach();
-	}
-
-	/// All that has come so far.
-	string now() {
-		string? part = self.parts.tryPop();
-		while (part != null) {
-			self.text.append(part);
-			part = self.parts.tryPop();
-		}
-		return self.text.toString();
-	}
-
-	/// All of it, when the command has ended.
-	string whole() {
-		while (!self.parts.isClosed) {
-			Clock.sleepMillis(1);
-		}
-		return self.now();
-	}
-}
 
 /// `btrc-build live` on a package, until the program ends or `stop`.
 public class LiveProgram {

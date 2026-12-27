@@ -71,8 +71,9 @@ Vector<string> colorsOf(Editor editor, string name, string line) {
 		Expect.equal(called["activeParameter"].integer, 0);
 		Expect.isTrue(editor.answer("textDocument/signatureHelp", editor.at("Main", "Track first")).isNull);
 		Expect.equalItems(colorsOf(editor, "Main", "\ti64 sum = sign == \"𝄞é\" ? first.sum(1) : 0;"), [
-			"1+3 type", "5+3 variable", "11+4 variable", "26+5 variable", "32+3 function",
+			"5+3 variable", "11+4 variable", "27+5 variable", "33+3 function",
 		]);
+		Expect.equalItems(colorsOf(editor, "Main", "\tstring sign = \"𝄞é\";"), ["1+6 type", "8+4 variable"]);
 
 		Expect.equal(editor.refused("textDocument/none", {})["code"].integer, -32601);
 		Expect.isTrue(editor.answer("shutdown", {}).isNull);
