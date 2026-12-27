@@ -1,0 +1,225 @@
+//! QtSpeech: what a screen reader says for the value of a control whose program has words of its own for it, such as "-6 dB".
+//!
+//! Qt gives a reader only the number of a control. Beside that a control can have attributes, and a reader takes the one with the name
+//! `valuetext` for its value, as on a web page. Qt asks its own object for the reader, the interface, for an object with attributes. So
+//! the interface gets a table in which that function is the program's, and what it gives is an object that stands in `block`, with a
+//! table of its own. All of that is memory that the program has written: `cxx_facts` in spec/conventions/qt.btrd has the places.
+
+import Library.Interop.Qt.{Qt, QtMemory, QtObject, QtTables, RawSpeech};
+
+/// `QAccessible::AttributesInterface`, and how many functions of an interface get a new table: all of its own, and the first of the
+/// tables that follow it in memory.
+const i32 ATTRIBUTES = 9;
+const i64 INTERFACE_SLOTS = 32;
+const i64 CAST_SLOT = 20;
+
+/// Where the parts of a block are. The object of the attributes stands at its beginning.
+const u64 KEY = 8; // the only number in the list of keys, which is 0
+const u64 TABLE_OF_WORDS = 16; // the hash table, `QHashPrivate::Data`
+const u64 SPAN = 56; // its 128 places, of which one is taken
+const u64 NODE = 200; // the name and the text
+const u64 HASH = 248; // the `QHash` itself: only the address of its table
+const u64 ANSWER = 256; // the `QVariant` that has it
+const u64 BLOCK = 288;
+
+const i64 PLACES = 128;
+const u64 QT_TEXT = 24;
+/// The size of `QMetaTypeInterface`, and what it says: it may be moved as it is, and, once there is an answer, that nobody can copy it.
+const u64 TYPE = 112;
+const u32 MOVES = 0x4;
+const u32 NEEDS_COPY = 0x4000;
+
+/// The words for the value of one control, for as long as somebody keeps this.
+public class QtSpokenValue {
+	private const Qt qt;
+	private const u64 reader;
+	const u64 block;
+	private const @ui Function<string()> text;
+	private const u64 name;
+	/// The last text that a reader got, or 0.
+	private u64 said = 0;
+
+	private QtSpokenValue(Qt qt, u64 reader, @ui Function<string()> text) {
+		u64 name = qt.newText("valuetext");
+		self.qt = qt;
+		self.reader = reader;
+		self.text = text;
+		self.name = name;
+		self.block = newBlock(qt, name);
+	}
+
+	/// Has a reader get what `text` gives for the value of `control`. Without a text it gets Qt's number. Null if this Qt can't do it.
+	public static QtSpokenValue? of(QtObject control, @ui Function<string()> text) {
+		Qt qt = control.qt;
+		u64 reader = qt.speech.isThere ? QAccessible_of(control.address) : 0;
+		if (reader == 0) {
+			return null;
+		}
+		QtSpokenValue made = QtSpokenValue(qt, reader, text);
+		qt.speech.begin(qt, reader, made.block, () => @weak(made)?.say() == true);
+		return made;
+	}
+
+	/// Puts what the program says now into the block. False if that is nothing.
+	bool say() {
+		string now = self.text();
+		if (now == "") {
+			return false;
+		}
+		u64 before = self.said;
+		self.said = self.qt.newText(now);
+		self.qt.copyBytes(self.said, self.block + NODE + QT_TEXT, i64(QT_TEXT));
+		if (before != 0) {
+			self.qt.endText(before);
+		}
+		return true;
+	}
+
+	~QtSpokenValue() {
+		try {
+			self.qt.speech.end(self.reader, self.block);
+			if (self.said != 0) {
+				self.qt.endText(self.said);
+			}
+			self.qt.endText(self.name);
+			self.qt.free(self.block);
+		} catch (IError ignored) {}
+	}
+}
+
+/// The controls with words, for the functions that Qt calls.
+class QtSpeech {
+	/// Whether this computer has what the words need. The question opens it, which may take a while, so it comes with the start of Qt.
+	const bool isThere = RawSpeechLibrary.isLoaded();
+	/// The blocks, by the addresses of the interfaces.
+	private const Map<u64, u64> blocks = {};
+	/// What puts the text of now into a block, by its address, and says whether there is one.
+	private const Map<u64, @ui Function<bool()>> values = {};
+	/// The table of the objects with attributes, and what Qt knows of the type of their answer.
+	private u64 table = 0;
+	private u64 type = 0;
+
+	void begin(Qt qt, u64 reader, u64 block, @ui Function<bool()> say) {
+		QtMemory memory = qt.memory;
+		if (self.table == 0) {
+			self.table = self.newTable(qt);
+			self.type = newType(qt);
+		}
+		memory.write(block, self.table);
+		// Qt copies the hash into the answer only while its type says that nothing has to be done for that.
+		memory.space(self.type + 8, 4).writeU32At(0, MOVES);
+		QVariant_make(block + ANSWER, self.type, block + HASH);
+		memory.space(self.type + 8, 4).writeU32At(0, MOVES | NEEDS_COPY);
+		self.blocks[reader] = block;
+		self.values[block] = say;
+		qt.tables.replace(reader, f"the interface {memory.word(reader)}", INTERFACE_SLOTS, [(CAST_SLOT, self.castCode(qt))]);
+	}
+
+	void end(u64 reader, u64 block) {
+		self.values.remove(block);
+		if (self.blocks[reader] == block) {
+			self.blocks.remove(reader);
+		}
+	}
+
+	/// Whether the control has a text now, which is then in its block.
+	private bool isSaid(Qt qt, u64 block) {
+		try {
+			@ui Function<bool()>? say = self.values[block];
+			return say != null && say();
+		} catch (IError error) {
+			qt.fail(error);
+		}
+		return false;
+	}
+
+	/// The function that gives a reader the object with the attributes, or what Qt itself has for another question.
+	private u64 castCode(Qt qt) {
+		return qt.codeOf("an interface", () => {
+			QtCodeOf<QtCastCall> code = QtCodeOf<QtCastCall>(QtCastCall((u64 at, u64 kind, u64 _second, u64 _third, u64 _fourth, u64 _fifth) => {
+				try {
+					u64? block = numberIn(kind) == ATTRIBUTES ? qt.speech.blocks[at] : null;
+					return block || ownCast(at, numberIn(kind));
+				} catch (IError ignored) {}
+				return 0;
+			}));
+			u64 address = addressOfQtCastCall(code.call, 0).w1;
+			QtKeptCode kept = code;
+			return (kept, address);
+		});
+	}
+
+	private u64 newTable(Qt qt) {
+		u64 made = qt.space(32);
+		u64 keys = qt.codeOf("the keys", () => {
+			QtCodeOf<QtKeysCall> code = QtCodeOf<QtKeysCall>(QtKeysCall((u64 at) => QtWords3(0, at + KEY, qt.speech.isSaid(qt, at) ? 1 : 0)));
+			u64 address = addressOfQtKeysCall(code.call, 0, 0);
+			QtKeptCode kept = code;
+			return (kept, address);
+		});
+		u64 answer = qt.codeOf("the answer", () => {
+			QtCodeOf<QtAnswerCall> code = QtCodeOf<QtAnswerCall>(QtAnswerCall((u64 at, i32 key) => {
+				if (key != 0 || !qt.speech.isSaid(qt, at)) {
+					return QtWords4(0, 0, 0, 0);
+				}
+				QtMemory memory = qt.memory;
+				return QtWords4(memory.word(at + ANSWER), memory.word(at + ANSWER + 8), memory.word(at + ANSWER + 16), memory.word(at + ANSWER + 24));
+			}));
+			u64 address = addressOfQtAnswerCall(code.call, 0).w1;
+			QtKeptCode kept = code;
+			return (kept, address);
+		});
+		// Nothing in Qt ends an object with attributes, which belongs to the one that gave it.
+		qt.memory.write(made, 0);
+		qt.memory.write(made + 8, 0);
+		qt.memory.write(made + 16, keys);
+		qt.memory.write(made + 24, answer);
+		return made;
+	}
+}
+
+/// A block with a hash table that has one place taken, for the text with the name at `name`. Its count of owners is -1, with which nobody
+/// ends it.
+u64 newBlock(Qt qt, u64 name) {
+	QtMemory memory = qt.memory;
+	u64 block = qt.space(i64(BLOCK));
+	for (u64 i = 0; i < BLOCK; i += 8) {
+		memory.write(block + i, 0);
+	}
+	u64 words = block + TABLE_OF_WORDS;
+	memory.space(words, 4).writeI32At(0, -1);
+	memory.write(words + 8, 1);
+	memory.write(words + 16, u64(PLACES));
+	memory.write(words + 32, block + SPAN);
+	var places = memory.space(block + SPAN, PLACES);
+	for (i64 i = 1; i < PLACES; i += 1) {
+		places.writeByteAt(i, 0xFF);
+	}
+	memory.write(block + SPAN + u64(PLACES), block + NODE);
+	memory.space(block + SPAN + u64(PLACES) + 8, 2).writeByteAt(0, 1);
+	qt.copyBytes(name, block + NODE, i64(QT_TEXT));
+	memory.write(block + HASH, words);
+	return block;
+}
+
+/// What Qt has to know of `QHash<QString, QString>`. It finds types by their names, so this one is the same as its own.
+u64 newType(Qt qt) {
+	QtMemory memory = qt.memory;
+	string name = "QHash<QString,QString>";
+	u64 made = qt.space(i64(TYPE));
+	for (u64 i = 0; i < TYPE; i += 8) {
+		memory.write(made + i, 0);
+	}
+	u64 words = qt.space(name.length + 1);
+	var letters = memory.space(words, name.length + 1);
+	for (i64 i = 0; i < name.length; i += 1) {
+		letters.writeByteAt(i, name.byteAt(i));
+	}
+	letters.writeByteAt(name.length, 0);
+	var facts = memory.space(made, 8);
+	facts.writeU16At(0, 1);
+	facts.writeU16At(2, 8);
+	facts.writeU32At(4, 8);
+	memory.write(made + 24, words);
+	return made;
+}

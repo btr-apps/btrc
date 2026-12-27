@@ -1,4 +1,6 @@
-//! Moved from test_arc_shared.SharedObjects.
+//! Objects that other threads can reach, and what realtime code lets go of last. That waits until the realtime code is over or, if other
+//! threads could reach the object, until `main`'s thread ends an object that has a destructor, sleeps, or ends a call from C, and has no
+//! mutex locked.
 
 import Library.Core.Concurrency.Atomic;
 import Library.Core.Concurrency.Mutex;
@@ -65,6 +67,7 @@ class Kid extends Base {
 
 /// An object that isn't marked as shared would end on the other thread, at once, and count its references wrongly.
 @test void anObjectThatItsParentSharedBeforeItsFieldsHadValues() {
+	Test.needs(TestNeed.Threads);
 	Test.prints(["0", "5"]);
 	Mutex<Box> box = Mutex<Box>(Box());
 	Atomic<bool> filled = Atomic<bool>(false);

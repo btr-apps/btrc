@@ -1,0 +1,24 @@
+# The tests in Python that btrc tests have taken the place of, each with a digest of what it was then, and the literal ones that
+# stay, with the reason. move.py writes this file.
+
+[moved]
+"test_bindings_headers.Headers.test_parameters_that_are_never_null_say_nothing_about_the_result" = { digest = "s36be0d38144b47a", tests = ["Binder parametersThatAreNeverNullSayNothingAboutTheResult", "Interop aFunctionWhoseParameterIsNeverNullCanGiveNull"] }
+"test_bindings_headers.Headers.test_constants_built_by_function_like_macros" = { digest = "s6eeb312d46aa806", tests = ["Binder aConstantIsWorkedOutFromTheCallsOfItsMacro", "Interop aConstantCanHaveTheSizeOfAStructureInIt"] }
+"test_bindings_headers.Headers.test_macros_that_stand_for_nothing" = { digest = "s31a5f9f6751f277", tests = ["Binder aTypeStandsForAnother", "Binder aListOfTextsIsAPointerToThem"] }
+"test_bindings_headers.Headers.test_other_spellings_of_signed" = { digest = "s97edb2ebbdcae4f", tests = ["Interop aNumberThatLinuxCallsSignedCanBeNegative"] }
+"test_bindings_headers.Headers.test_class_with_a_protocol" = { digest = "s533127e92f9ddc5", tests = ["Binder aClassWithAProtocolIsAClass"] }
+"test_bindings_headers.Headers.test_a_macro_call_with_no_semicolon" = { digest = "sdc8abfc758847e7", tests = ["Binder aCallThatDeclaresNothingEndsNoOtherDeclaration"] }
+"test_bindings_headers.Headers.test_macro_calls_expand_as_c_expands_them" = { digest = "sd44bb35e8c15fde", tests = ["Binder aMacroThatIsNoNumberIsNoConstant", "Binder aConstantHasThousandsOfTerms", "Binder aConstantHasSixtyFourParentheses", "Binder theSizeOfAWholeNumberIsKnown"] }
+"test_bindings_headers.Headers.test_macro_calls_that_declare" = { digest = "s948b817dd89d4c4", tests = ["Binder aCallThatDeclaresNothingEndsNoOtherDeclaration", "Binder aHandleOfWindowsIsAType"] }
+"test_bindings_headers.Headers.test_an_enum_constant_is_not_the_macro_with_parameters_that_has_its_name" = { digest = "sc3c63e852827476", tests = ["Binder aNameOfAnEnumIsNotTheMacroWithParametersThatHasItsName"] }
+"test_interop_safety.WhatTheCompilerSees.test_an_enum_that_has_a_type_and_no_name" = { digest = "sd98ae9d8a8511ed", tests = ["Binder anEnumCanHaveATypeAndNoName"] }
+"test_interop_values.Constants.test_an_operand_that_c_skips_has_no_say" = { digest = "sc32055abcea9f8e", tests = ["Binder anOperandThatCSkipsHasNoSay"] }
+"test_interop_manifest.Records.test_the_length_of_each_dimension" = { digest = "sbf5ed86bd838448", tests = ["Binder aFieldHasTheLengthOfEachDimension"] }
+"test_interop_manifest.Records.test_bit_fields_and_several_names_in_one_declaration" = { digest = "s8de8f5fdf8f54c1", tests = ["Binder oneDeclarationHasFieldsOfBitsAndSeveralNames"] }
+"test_interop_manifest.Records.test_words_of_objective_c_are_names_in_c" = { digest = "sa4e26b90addbf67", tests = ["Binder wordsOfObjectiveCAreNamesInC"] }
+"test_interop_manifest.MethodWords.test_they_are_no_part_of_the_type" = { digest = "se298181b9ff62f6", tests = ["Binder theWordsOfAMethodAreNoPartOfItsType"] }
+"test_interop_manifest.Statements.test_each_name_has_the_tokens_of_its_declaration" = { digest = "s99cbbad8fcf6754", tests = ["Binder eachNameHasTheTokensOfItsDeclaration"] }
+"test_interop_values.Constants.test_constants_that_compare_and_choose" = { digest = "sc36607a5181aa0c", tests = ["Binder aComparisonAndAChoiceHaveValues"] }
+"test_bindings_c_decl.BindingCDeclAndPerfTests.test_macro_invalidation_downstream_replay_and_scalar_to_unknown_purge" = { digest = "sdb1793f19691b22", tests = ["Binder aConstantWithoutAValueGivesNoneToOthers", "Binder constantsAndNamesOfEnumsUseEachOther"] }
+
+[left]

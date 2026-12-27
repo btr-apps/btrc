@@ -401,7 +401,14 @@ FileInfo platformFileInfo(string path) {
 	}
 	u32 attrs = attr.dwFileAttributes;
 	if ((attrs & u32(FILE_ATTRIBUTE_REPARSE_POINT())) != 0) {
-		return winInfoByHandle(winAskFollowing(path), path);
+		try {
+			return winInfoByHandle(winAskFollowing(path), path);
+		} catch (PlatformError e) {
+			// Windows can't open a socket file, which leads nowhere either: what it said about it before is all there is.
+			if (e.code != i32(ERROR_CANT_ACCESS_FILE())) {
+				throw e;
+			}
+		}
 	}
 	return winInfoFromAttrs(attrs, false, attr.nFileSizeLow, attr.nFileSizeHigh, attr.ftLastWriteTime, path);
 }

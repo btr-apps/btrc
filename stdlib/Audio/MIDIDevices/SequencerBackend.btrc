@@ -1,0 +1,497 @@
+//! SequencerBackend: the MIDI devices of Linux and other programs, through the kernel's sequencer (`/dev/snd/seq`).
+//!
+//! The kernel stamps each event with the time at which it came, sends one at the time that it has, and says when a device or a program comes
+//! or goes. All of that goes through one file, which one thread reads.
+
+import Library.Audio.MIDIMessage;
+import Library.Audio.MIDIDevices.{MIDIBackend, MIDIDevice, SequencerEvents};
+import Library.Audio.MIDIDevices.Linux.RawSequencer;
+import Library.Core.Bytes.Bytes;
+import Library.Core.Concurrency.{Mutex, Task};
+import Library.Core.Text.UTF8;
+import Library.Core.Time.Clock;
+import Library.Interop.Posix.FileDescriptor;
+import Library.System.{File, Path, Process};
+
+const string SEQUENCER = "/dev/snd/seq";
+
+/// The most events that the kernel keeps for a program, in each direction (SNDRV_SEQ_MAX_CLIENT_EVENTS in seq_clientmgr.h).
+const i32 KERNEL_ROOM = 2000;
+
+/// Room for the events that are read at once. A part of a system exclusive message has to fit in it with its event.
+const i64 READ_ROOM = 1 << 20;
+
+/// Events go straight to their destination, without a queue (SNDRV_SEQ_QUEUE_DIRECT).
+const u8 NO_QUEUE = 253;
+/// Every port that listens to the one that sends (SNDRV_SEQ_ADDRESS_SUBSCRIBERS and SNDRV_SEQ_ADDRESS_UNKNOWN).
+const u8 ALL_LISTENERS = 254;
+const u8 UNKNOWN_PORT = 253;
+
+/// How long a name can be, with the 0 at its end.
+const i64 NAME_ROOM = 64;
+
+string textIn(u8[64] name) {
+	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(NAME_ROOM);
+	i64 length = 0;
+	while (length < NAME_ROOM && name[length] != 0) {
+		bytes[length] = name[length];
+		length += 1;
+	}
+	return UTF8.decodeLossy(bytes.sliceTo(length));
+}
+
+/// What the events of a port are found by when they are taken back.
+u8 tagOf(i32 port) {
+	return u8(port & 0x7F);
+}
+
+u8[64] nameFor(string text) {
+	u8[64] name = [0; 64];
+	MemoryRange<u8> bytes = text.toBytes();
+	for (i64 i = 0; i < Math.min(bytes.length, NAME_ROOM - 1); i += 1) {
+		name[i] = bytes[i];
+	}
+	return name;
+}
+
+/// An open device or program that plays.
+class SequencerSource {
+	const i32 port;
+	const EventReader reader;
+
+	SequencerSource(i32 port, EventReader reader) {
+		self.port = port;
+		self.reader = reader;
+	}
+}
+
+/// The program's place in the sequencer: a client with a number, a queue whose clock stamps the events, and a port that hears what changes.
+/// Several threads use it.
+class Sequencer {
+	private const FileDescriptor file;
+	/// The program's number, by which others know it.
+	const i32 client;
+	private const i32 ownQueue;
+	private const i32 newsPort;
+	private const bool ownPackets;
+	private const Mutex<Vector<SequencerSource>> sources = Mutex<Vector<SequencerSource>>([]);
+
+	/// Throws when the kernel has no sequencer, or this user may not use it.
+	Sequencer() {
+		FileDescriptor file = FileDescriptor(open(SEQUENCER, i32(O_RDWR() | O_CLOEXEC())));
+		self.file = file;
+		i32 raw = file.raw();
+		var (_, client) = sequencerNumber(raw, u32(SNDRV_SEQ_IOCTL_CLIENT_ID()));
+		self.client = client;
+		self.ownPackets = introduce(raw, client);
+		snd_seq_queue_info queue = snd_seq_queue_info();
+		queue.owner = client;
+		queue.name = nameFor("time");
+		sequencerQueue(raw, u32(SNDRV_SEQ_IOCTL_CREATE_QUEUE()), queue);
+		self.ownQueue = queue.queue;
+		self.newsPort = makePort(raw, client, "news", u32(SNDRV_SEQ_PORT_CAP_WRITE()));
+		snd_seq_port_subscribe news = snd_seq_port_subscribe();
+		news.sender = snd_seq_addr(u8(SNDRV_SEQ_CLIENT_SYSTEM()), u8(SNDRV_SEQ_PORT_SYSTEM_ANNOUNCE()));
+		news.dest = snd_seq_addr(u8(client), u8(self.newsPort));
+		subscribe(raw, news);
+		// The clock of the queue starts to run.
+		MemoryRange<u8> event = MemoryRange.allocate<u8>(EVENT_BYTES);
+		event[0] = EVENT_START;
+		event[EVENT_QUEUE] = NO_QUEUE;
+		event[EVENT_DESTINATION] = u8(SNDRV_SEQ_CLIENT_SYSTEM());
+		event[EVENT_DESTINATION + 1] = u8(SNDRV_SEQ_PORT_SYSTEM_TIMER());
+		event[EVENT_DATA] = u8(self.ownQueue);
+		file.writeBytes(event);
+	}
+
+	/// The number of the open file, for the calls below.
+	@send i32 raw() {
+		return self.file.raw();
+	}
+
+	/// How far the clock of the queue is ahead of the monotonic clock, in nanoseconds. It's asked each time, because the two clocks don't
+	/// have to run equally fast.
+	@send i64 lead() {
+		MemoryRange<snd_seq_queue_status> status = MemoryRange.allocate<snd_seq_queue_status>(1);
+		status[0].queue = self.ownQueue;
+		i64 before = Clock.monotonicNanos();
+		sequencerQueueStatus(self.file.raw(), u32(SNDRV_SEQ_IOCTL_GET_QUEUE_STATUS()), status);
+		i64 after = Clock.monotonicNanos();
+		return i64(status[0].time.tv_sec) * 1000000000 + i64(status[0].time.tv_nsec) - (before + (after - before) / 2);
+	}
+
+	/// Opens a port for what one device plays.
+	@send i32 listen(snd_seq_addr sender, MIDISource source) {
+		i32 port = makePort(self.file.raw(), self.client, "in", u32(SNDRV_SEQ_PORT_CAP_WRITE()));
+		self.sources.lock().value.push(SequencerSource(port, EventReader(source)));
+		snd_seq_port_subscribe wish = snd_seq_port_subscribe();
+		wish.sender = sender;
+		wish.dest = snd_seq_addr(u8(self.client), u8(port));
+		wish.queue = u8(self.ownQueue);
+		wish.flags = u32(SNDRV_SEQ_PORT_SUBS_TIMESTAMP() | SNDRV_SEQ_PORT_SUBS_TIME_REAL());
+		try {
+			subscribe(self.file.raw(), wish);
+		} catch (IError refused) {
+			self.leave(port);
+			throw refused;
+		}
+		return port;
+	}
+
+	/// Opens a port that sends to one device.
+	@send i32 connect(snd_seq_addr destination) {
+		i32 port = makePort(self.file.raw(), self.client, "out", u32(SNDRV_SEQ_PORT_CAP_READ()));
+		snd_seq_port_subscribe wish = snd_seq_port_subscribe();
+		wish.sender = snd_seq_addr(u8(self.client), u8(port));
+		wish.dest = destination;
+		try {
+			subscribe(self.file.raw(), wish);
+		} catch (IError refused) {
+			self.leave(port);
+			throw refused;
+		}
+		return port;
+	}
+
+	/// Closes a port. Nothing comes from it after this returned.
+	@noThrow @send void leave(i32 port) {
+		try {
+			snd_seq_port_info info = snd_seq_port_info();
+			info.addr = snd_seq_addr(u8(self.client), u8(port));
+			sequencerPort(self.file.raw(), u32(SNDRV_SEQ_IOCTL_DELETE_PORT()), info);
+		} catch (IError isGone) {}
+		try {
+			MutexGuard<Vector<SequencerSource>> guard = self.sources.lock();
+			guard.value.removeWhere((each) => each.port == port);
+		} catch (IError neverComes) {}
+	}
+
+	/// Gives a message to the kernel, to send it from `port` when the queue's clock says `stamp`. It waits while the kernel has no room for
+	/// more.
+	@send void send(MIDIMessage message, i32 port, i64 stamp) {
+		MemoryRange<u8> header = MemoryRange.allocate<u8>(EVENT_DATA);
+		header.fill(0);
+		header[EVENT_FLAGS] = HAS_REAL_TIME;
+		header[EVENT_TAG] = tagOf(port);
+		header[EVENT_QUEUE] = u8(self.ownQueue);
+		Bytes.writeU32LE(header, EVENT_SECONDS, u32(stamp / 1000000000));
+		Bytes.writeU32LE(header, EVENT_NANOSECONDS, u32(stamp % 1000000000));
+		header[EVENT_SOURCE + 1] = u8(port);
+		header[EVENT_DESTINATION] = ALL_LISTENERS;
+		header[EVENT_DESTINATION + 1] = UNKNOWN_PORT;
+		MemoryRange<u8> events = MemoryRange.allocate<u8>(MOST_EVENT_BYTES);
+		i64 length = writeEvents(message, self.ownPackets, header, events);
+		if (length > 0) {
+			self.file.writeBytes(events.sliceTo(length));
+		}
+	}
+
+	/// Takes back what `port` has sent and the kernel still has.
+	@send void takeBack(i32 port) {
+		snd_seq_remove_events wish = snd_seq_remove_events();
+		wish.remove_mode = u32(SNDRV_SEQ_REMOVE_OUTPUT() | SNDRV_SEQ_REMOVE_TAG_MATCH());
+		wish.tag = i8(tagOf(port));
+		sequencerRemoval(self.file.raw(), u32(SNDRV_SEQ_IOCTL_REMOVE_EVENTS()), wish);
+	}
+
+	/// Reads what comes until `end`, on a thread of its own, and tells `changes` when something came or went.
+	@send void read(IMIDIChanges changes) {
+		i64 size = self.ownPackets ? PACKET_EVENT_BYTES : EVENT_BYTES;
+		MemoryRange<u8> buffer = MemoryRange.allocate<u8>(READ_ROOM);
+		bool isRunning = true;
+		while (isRunning) {
+			i64 length = 0;
+			try {
+				length = self.file.readBytes(buffer);
+			} catch (PlatformError error) {
+				if (error.code != i32(ENOSPC())) {
+					return;
+				}
+				self.loseAll();
+			}
+			i64 lead = self.lead();
+			i64 at = 0;
+			while (at + size <= length) {
+				KernelEvent event = KernelEvent(buffer, at);
+				i64 more = event.more;
+				at += size;
+				if (at + more > length) {
+					break;
+				}
+				if (event.port == self.newsPort && !event.hasPacket) {
+					isRunning = event.kind != EVENT_END || event.sender != self.client;
+					// Its own ports are no news.
+					if (event.kind >= EVENT_FIRST_NEWS && event.kind <= EVENT_LAST_NEWS && i32(event.first & 0xFF) != self.client) {
+						changes.tell();
+					}
+				} else {
+					self.pass(event, event.stamp - lead);
+					if (event.kind == EVENT_EXCLUSIVE && !event.hasPacket) {
+						for (i64 i = at; i < at + more; i += 1) {
+							self.passByte(event.port, buffer[i], event.stamp - lead);
+						}
+					}
+				}
+				at += (more + size - 1) / size * size; // The kernel fills up the last event.
+			}
+		}
+	}
+
+	@send private void pass(KernelEvent event, i64 time) {
+		MutexGuard<Vector<SequencerSource>> guard = self.sources.lock();
+		for each in guard.value {
+			if (each.port == event.port) {
+				each.reader.read(event, time);
+			}
+		}
+	}
+
+	@send private void passByte(i32 port, u8 byte, i64 time) {
+		MutexGuard<Vector<SequencerSource>> guard = self.sources.lock();
+		for each in guard.value {
+			if (each.port == port) {
+				each.reader.readByte(byte, time);
+			}
+		}
+	}
+
+	/// The kernel had no room for all events since the last read, and has thrown away what it had.
+	@send private void loseAll() {
+		MutexGuard<Vector<SequencerSource>> guard = self.sources.lock();
+		for each in guard.value {
+			each.reader.lose();
+		}
+	}
+
+	/// Has `read` return.
+	@noThrow @send void end() {
+		try {
+			MemoryRange<u8> event = MemoryRange.allocate<u8>(EVENT_BYTES);
+			event[0] = EVENT_END;
+			event[EVENT_QUEUE] = NO_QUEUE;
+			event[EVENT_SOURCE + 1] = u8(self.newsPort);
+			event[EVENT_DESTINATION] = u8(self.client);
+			event[EVENT_DESTINATION + 1] = u8(self.newsPort);
+			self.file.writeBytes(event);
+		} catch (IError neverComes) {}
+	}
+}
+
+/// Tells the kernel who this program is, and returns whether it gives out packets of MIDI 2.0.
+bool introduce(i32 file, i32 client) {
+	MemoryRange<snd_seq_client_info> info = MemoryRange.allocate<snd_seq_client_info>(1);
+	info[0].client = client;
+	sequencerClient(file, u32(SNDRV_SEQ_IOCTL_GET_CLIENT_INFO()), info);
+	info[0].name = nameFor(Path.fileName(Process.executablePath()));
+	info[0].midi_version = u32(SNDRV_SEQ_CLIENT_UMP_MIDI_2_0());
+	try {
+		sequencerClient(file, u32(SNDRV_SEQ_IOCTL_SET_CLIENT_INFO()), info);
+	} catch (PlatformError noPackets) {
+		info[0].midi_version = 0;
+		sequencerClient(file, u32(SNDRV_SEQ_IOCTL_SET_CLIENT_INFO()), info);
+	}
+	// A kernel that doesn't know the field leaves it at 0.
+	sequencerClient(file, u32(SNDRV_SEQ_IOCTL_GET_CLIENT_INFO()), info);
+	MemoryRange<snd_seq_client_pool> room = MemoryRange.allocate<snd_seq_client_pool>(1);
+	room[0].client = client;
+	room[0].input_pool = KERNEL_ROOM;
+	room[0].output_pool = KERNEL_ROOM;
+	room[0].output_room = 1;
+	sequencerPool(file, u32(SNDRV_SEQ_IOCTL_SET_CLIENT_POOL()), room);
+	return info[0].midi_version == u32(SNDRV_SEQ_CLIENT_UMP_MIDI_2_0());
+}
+
+/// Makes a port of the program that others don't see in their lists, and returns its number.
+i32 makePort(i32 file, i32 client, string name, u32 direction) {
+	snd_seq_port_info port = snd_seq_port_info();
+	port.addr = snd_seq_addr(u8(client), 0);
+	port.name = nameFor(name);
+	port.capability = direction | u32(SNDRV_SEQ_PORT_CAP_NO_EXPORT());
+	port.type = u32(SNDRV_SEQ_PORT_TYPE_MIDI_GENERIC() | SNDRV_SEQ_PORT_TYPE_APPLICATION());
+	port.midi_channels = 16;
+	sequencerPort(file, u32(SNDRV_SEQ_IOCTL_CREATE_PORT()), port);
+	return i32(port.addr.port);
+}
+
+void subscribe(i32 file, snd_seq_port_subscribe wish) {
+	MemoryRange<snd_seq_port_subscribe> wishes = MemoryRange.allocate<snd_seq_port_subscribe>(1);
+	wishes[0] = wish;
+	try {
+		sequencerSubscription(file, u32(SNDRV_SEQ_IOCTL_SUBSCRIBE_PORT()), wishes);
+	} catch (PlatformError error) {
+		if (error.code == i32(EBUSY())) {
+			throw StateError("another program has the device for itself");
+		}
+		throw error;
+	}
+}
+
+/// A device with its place in the sequencer, which can be another one each time that it's plugged in.
+struct SequencerDevice {
+	const MIDIDevice device;
+	const snd_seq_addr address;
+
+	SequencerDevice(MIDIDevice device, snd_seq_addr address) {
+		self.device = device;
+		self.address = address;
+	}
+}
+
+/// Every device and program there is, in both directions.
+Vector<SequencerDevice> sequencerDevices(Sequencer sequencer) {
+	Vector<SequencerDevice> all = [];
+	MemoryRange<snd_seq_client_info> client = MemoryRange.allocate<snd_seq_client_info>(1);
+	client[0].client = -1;
+	while (hasNext(() => sequencerClient(sequencer.raw(), u32(SNDRV_SEQ_IOCTL_QUERY_NEXT_CLIENT()), client))) {
+		snd_seq_client_info found = client[0];
+		if (found.client == i32(SNDRV_SEQ_CLIENT_SYSTEM()) || found.client == sequencer.client) {
+			continue;
+		}
+		snd_seq_port_info port = snd_seq_port_info();
+		port.addr = snd_seq_addr(u8(found.client), 255); // The one before the first.
+		while (hasNext(() => sequencerPort(sequencer.raw(), u32(SNDRV_SEQ_IOCTL_QUERY_NEXT_PORT()), port))) {
+			addPort(all, found, port);
+		}
+	}
+	return all;
+}
+
+snd_seq_addr addressOf(Sequencer sequencer, MIDIDevice device) {
+	for each in sequencerDevices(sequencer) {
+		if (each.device.id == device.id && each.device.isInput == device.isInput) {
+			return each.address;
+		}
+	}
+	throw StateError(f"'{device.name}' isn't plugged in any more");
+}
+
+/// Whether the kernel had another one. It says "no such entry" behind the last.
+bool hasNext(Function<i32()> next) {
+	try {
+		next();
+		return true;
+	} catch (PlatformError error) {
+		if (error.code != i32(ENOENT())) {
+			throw error;
+		}
+		return false;
+	}
+}
+
+void addPort(Vector<SequencerDevice> into, snd_seq_client_info client, snd_seq_port_info port) {
+	// A device with MIDI 2.0 also has a port with all of its others in one, and shows the ones that it doesn't use now.
+	if ((port.capability & u32(SNDRV_SEQ_PORT_CAP_NO_EXPORT() | SNDRV_SEQ_PORT_CAP_INACTIVE() | SNDRV_SEQ_PORT_CAP_UMP_ENDPOINT())) != 0) {
+		return;
+	}
+	string portName = textIn(port.name);
+	string clientName = textIn(client.name);
+	bool isOfKernel = client.type == i32(KERNEL_CLIENT());
+	MIDIDeviceKind kind = !isOfKernel ? MIDIDeviceKind.Program : (port.type & u32(SNDRV_SEQ_PORT_TYPE_HARDWARE())) != 0 ? MIDIDeviceKind.Hardware : MIDIDeviceKind.Loop;
+	string name = client.num_ports == 1 ? clientName : portName.startsWith(clientName) ? portName : f"{clientName} {portName}";
+	string id = isOfKernel && client.card >= 0 ? f"{cardId(client.card)}:{(client.client - 16) % 4}:{port.addr.port}" : f"{clientName}:{portName}";
+	u32 plays = u32(SNDRV_SEQ_PORT_CAP_READ() | SNDRV_SEQ_PORT_CAP_SUBS_READ());
+	u32 listens = u32(SNDRV_SEQ_PORT_CAP_WRITE() | SNDRV_SEQ_PORT_CAP_SUBS_WRITE());
+	if ((port.capability & plays) == plays) {
+		into.push(SequencerDevice(MIDIDevice(id, name, true, kind), port.addr));
+	}
+	if ((port.capability & listens) == listens) {
+		into.push(SequencerDevice(MIDIDevice(id, name, false, kind), port.addr));
+	}
+}
+
+/// The name that a sound card has as long as it's plugged in, and gets again the next time. Its number depends on what else is there.
+string cardId(i32 card) {
+	try {
+		return File.readText(f"/proc/asound/card{card}/id").trim();
+	} catch (IError unknown) {
+		return f"card {card}";
+	}
+}
+
+/// A device or program that plays.
+class SequencerInput extends MIDIConnection {
+	private const Sequencer sequencer;
+	private const i32 port;
+
+	SequencerInput(Sequencer sequencer, snd_seq_addr address, MIDISource source) {
+		super();
+		self.sequencer = sequencer;
+		self.port = sequencer.listen(address, source);
+	}
+
+	@closes @noThrow @send public override void close() {
+		self.sequencer.leave(self.port);
+	}
+}
+
+/// A device or program that listens.
+class SequencerOutput extends MIDIConnection {
+	private const Sequencer sequencer;
+	private const i32 port;
+	/// The time of the last message, for the app and for the kernel.
+	private i64 lastTime = 0;
+	private i64 lastStamp = 0;
+
+	SequencerOutput(Sequencer sequencer, snd_seq_addr address) {
+		super();
+		self.sequencer = sequencer;
+		self.port = sequencer.connect(address);
+	}
+
+	@send public override void send(MIDIMessage message) {
+		i64 stamp = message.time == 0 ? 0 : Math.max(message.time + self.sequencer.lead(), 0);
+		if (message.time >= self.lastTime) {
+			// Two messages for the same time have to stay in their order, though the clocks were compared once for each.
+			stamp = Math.max(stamp, self.lastStamp);
+			self.lastTime = message.time;
+			self.lastStamp = stamp;
+		}
+		self.sequencer.send(message, self.port, stamp);
+	}
+
+	@send public override void cancel() {
+		self.sequencer.takeBack(self.port);
+	}
+
+	@closes @noThrow @send public override void close() {
+		self.sequencer.leave(self.port);
+	}
+}
+
+/// The kernel's sequencer.
+class SequencerBackend implements IMIDIBackend {
+	private const Sequencer sequencer = Sequencer();
+	private VoidTask? thread = null;
+
+	SequencerBackend() {}
+
+	@send ~SequencerBackend() {
+		self.sequencer.end();
+		try {
+			self.thread?.join();
+		} catch (IError neverComes) {}
+	}
+
+	@exclusive public Vector<MIDIDevice> devices() {
+		return sequencerDevices(self.sequencer).map((each) => each.device);
+	}
+
+	public void listen(IMIDIChanges changes) {
+		Sequencer sequencer = self.sequencer;
+		self.thread = spawn(() => {
+			sequencer.read(changes);
+		});
+	}
+
+	public i64? lookPause { get => null; }
+
+	public bool keepsTime { get => true; }
+
+	@exclusive public MIDIConnection openInput(MIDIDevice device, MIDISource source) {
+		return SequencerInput(self.sequencer, addressOf(self.sequencer, device), source);
+	}
+
+	@exclusive public MIDIConnection openOutput(MIDIDevice device) {
+		return SequencerOutput(self.sequencer, addressOf(self.sequencer, device));
+	}
+}

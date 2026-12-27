@@ -48,7 +48,7 @@ string familiesOf(string own) {
 /// The looks of a label's text in a font and a color of the app's own, or null when the theme says both.
 GtkTextLooks? labelLooks(TextFont font, Color? color, f64 textScale) {
 	string? family = font.family;
-	if (font.role != null && family == null && color == null) {
+	if (font.role != null && family == null && color == null && !font.hasEqualDigits) {
 		return null;
 	}
 	GtkTextLooks? looks = pango_attr_list_new();
@@ -61,6 +61,9 @@ GtkTextLooks? labelLooks(TextFont font, Color? color, f64 textScale) {
 	}
 	if (family != null) {
 		addLook(looks, pango_attr_family_new(familiesOf(family)));
+	}
+	if (font.hasEqualDigits) {
+		addLook(looks, pango_attr_font_features_new("tnum=1"));
 	}
 	if (color != null) {
 		// Pango has 16 bits for each channel.
@@ -207,6 +210,11 @@ class GtkTextMeasurer implements ITextMeasurer {
 		// GTK gives a label whole points. The first line gets them, and the next ones begin where Pango puts them.
 		f64 first = Math.ceil(made.lineHeight);
 		return TextExtent(Math.ceil(width), made.lines, first, made.lineHeight - first);
+	}
+
+	/// Not said yet, so the views of a row are in its middle.
+	@ui public f64? baselineOf(ViewTree _tree, Handle<View> _control, f64 _height) {
+		return null;
 	}
 
 	@ui public i64 countLines(Handle<View> label, string text, TextFont _font, f64 width) {

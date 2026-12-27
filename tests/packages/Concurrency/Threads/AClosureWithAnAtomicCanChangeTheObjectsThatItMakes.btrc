@@ -1,4 +1,4 @@
-//! Moved from test_threads.Threads.
+//! What a closure on another thread may do: use what it makes, and change nothing that another thread can change.
 
 import Library.Core.Collections.Handle;
 import Library.Core.Concurrency.Atomic;
@@ -10,10 +10,14 @@ import Library.Core.StringBuilder;
 import Library.Core.Vector;
 import Library.Testing.Test;
 
- class Work {
+class Work {
 	i64 n = 0;
-	public void step() { self.n += 1; }
-	public i64 total() { return self.n; }
+	public void step() {
+		self.n += 1;
+	}
+	public i64 total() {
+		return self.n;
+	}
 }
 
 @test void aClosureWithAnAtomicCanChangeTheObjectsThatItMakes() {
@@ -34,37 +38,67 @@ import Library.Testing.Test;
 	Console.print(sum.get());
 }
 
+/// `+=` locks once, holds the lock for the read and the write, and lets it go at the end of the statement.
 @test void aNumberChangesUnderALockForOneStatement() {
 	Test.prints(["40010"]);
 	Mutex<i64> total = Mutex<i64>(1);
 	total.lock().value *= 10;
-	Parallel.forRange(0, 40000, (i64 i) => { total.lock().value += 1; });
+	Parallel.forRange(0, 40000, (i64 i) => {
+		total.lock().value += 1;
+	});
 	Console.print(total.lock().value);
 }
 
-        class Item {
-            public i64 n = 0;
-            public Vector<i64> list = [];
-            public Item? next = null;
-            public Spot spot = Spot();
-            public void step() { self.n += 1; self.list.push(self.n); }
-        }
+class Item {
+	public i64 n = 0;
+	public Vector<i64> list = [];
+	public Item? next = null;
+	public Spot spot = Spot();
+	public void step() {
+		self.n += 1;
+		self.list.push(self.n);
+	}
+}
 
-        struct Spot { public i64 x = 0; @mut public void move() { self.x += 1; } }
+struct Spot {
+	public i64 x = 0;
+	@mut public void move() {
+		self.x += 1;
+	}
+}
 
-        struct Slip { public Item item; public i64 n = 0; }
+struct Slip {
+	public Item item;
+	public i64 n = 0;
+}
 
-        class Pair { public Item one; public Item two; public Pair(Item one, Item two) { self.one = one; self.two = two; } }
+class Pair {
+	public Item one;
+	public Item two;
+	public Pair(Item one, Item two) {
+		self.one = one;
+		self.two = two;
+	}
+}
 
-        class Shelf {
-            public Item first = Item();
-            Item last = Item();
-            i64 count = 0;
-            @send public void put(Item item) { self.last = item; self.count += 1; }
-            @send public Item take() { return self.last; }
-            @send public (Item, i64) both() { return (self.last, self.count); }
-            @send public string text() { return f"{self.count} items"; }
-        }
+class Shelf {
+	public Item first = Item();
+	Item last = Item();
+	i64 count = 0;
+	@send public void put(Item item) {
+		self.last = item;
+		self.count += 1;
+	}
+	@send public Item take() {
+		return self.last;
+	}
+	@send public (Item, i64) both() {
+		return (self.last, self.count);
+	}
+	@send public string text() {
+		return f"{self.count} items";
+	}
+}
 
 @test void aSpawnedClosureCanChangeWhatItMakesBesideWhatItWasGiven() {
 	Test.prints(["3 items", "12", "8 7 1"]);
@@ -88,63 +122,110 @@ import Library.Testing.Test;
 	Console.print(f"{last.n} {last.list[0]} {last.list.length}");
 }
 
-Vector<i64> all() { return [1, 3, 2]; }
+Vector<i64> all() {
+	return [1, 3, 2];
+}
 
-interface ICounts { void add(); }
+interface ICounts {
+	void add();
+}
 
 class Counter implements ICounts {
-    i64 n = 0;
-    public void add() { self.n += 1; }
-    public i64 value { get => self.n; }
+	i64 n = 0;
+	public void add() {
+		self.n += 1;
+	}
+	public i64 value { get => self.n; }
 }
 
 class Slot<T> {
-    private T held;
-    public Slot(T held) { self.held = held; }
-    @send public T get() { return self.held; }
-    @send public void set(T held) { self.held = held; }
+	private T held;
+	public Slot(T held) {
+		self.held = held;
+	}
+	@send public T get() {
+		return self.held;
+	}
+	@send public void set(T held) {
+		self.held = held;
+	}
 }
 
-class Holder { public Counter counter; public Holder(Counter counter) { self.counter = counter; } }
+class Holder {
+	public Counter counter;
+	public Holder(Counter counter) {
+		self.counter = counter;
+	}
+}
 
 @test void aTaskCanUseTheObjectsThatItMakes() {
 	Test.prints(["text", "6", "2", "9", "12", "3", "2"]);
 	string name = "  text ";
-	VoidTask pushed = spawn(() => { Vector<u8> v = Vector<u8>(); v.push(1); });
+	VoidTask pushed = spawn(() => {
+		Vector<u8> v = Vector<u8>();
+		v.push(1);
+	});
 	pushed.join();
 	Console.print(spawn(() => name.trim()).join());
-	
-                    Task<i64> made = spawn(() => {
-                        Map<string, i64> m = Map<string, i64>();
-                        m["a"] = 3;
-                        StringBuilder b = StringBuilder();
-                        b.append("abc");
-                        return (m["a"] || 0) + b.toString().length;
-                    });
+
+	Task<i64> made = spawn(() => {
+		Map<string, i64> m = Map<string, i64>();
+		m["a"] = 3;
+		StringBuilder b = StringBuilder();
+		b.append("abc");
+		return (m["a"] || 0) + b.toString().length;
+	});
 	Console.print(made.join());
-	Task<i64> counted = spawn(() => { Counter c = Counter(); c.add(); c.add(); return c.value; });
+	Task<i64> counted = spawn(() => {
+		Counter c = Counter();
+		c.add();
+		c.add();
+		return c.value;
+	});
 	Console.print(counted.join());
-	Console.print(spawn(() => { Function<i64()> nine = () => 9; return nine(); }).join());
+	Console.print(spawn(() => {
+		Function<i64()> nine = () => 9;
+		return nine();
+	}).join());
 	Console.print(spawn(() => all().map((i64 n) => n * 2).reduce(0, (i64 a, i64 b) => a + b)).join());
-	Console.print(spawn(() => { Vector<i64> v = all(); v.sortBy((i64 a, i64 b) => b - a); return v[0]; }).join());
+	Console.print(spawn(() => {
+		Vector<i64> v = all();
+		v.sortBy((i64 a, i64 b) => b - a);
+		return v[0];
+	}).join());
 	Slot<string> slot = Slot<string>("a");
-	Console.print(spawn(() => { Vector<string> v = [slot.get()]; v.push(slot.get()); return v.length; }).join());
+	Console.print(spawn(() => {
+		Vector<string> v = [slot.get()];
+		v.push(slot.get());
+		return v.length;
+	}).join());
 }
 
 @test void eachCallOfAParallelLoopGetsAPartOfItsOwn() {
 	Test.prints(["0 998001 1100401", "1"]);
 	MemoryRange<i64> squares = MemoryRange.allocate<i64>(1050);
 	Parallel.forParts(squares, 100, (i64 first, MemoryRange<i64> part) => {
-	    for (i64 i = 0; i < part.length; i += 1) { part[i] = (first + i) * (first + i); }
+		for (i64 i = 0; i < part.length; i += 1) {
+			part[i] = (first + i) * (first + i);
+		}
 	});
 	Console.print(f"{squares[0]} {squares[999]} {squares[1049]}");
-	Parallel.forParts(squares.sliceTo(0), 5, (i64 first, MemoryRange<i64> part) => { part.fill(1); });
+	Parallel.forParts(squares.sliceTo(0), 5, (i64 first, MemoryRange<i64> part) => {
+		part.fill(1);
+	});
 	Console.print(squares[1]);
 }
 
-        i64 tables() { HandleAllocator<i64> table = HandleAllocator<i64>(4); table.allocate(); return table.length; }
+i64 tables() {
+	HandleAllocator<i64> table = HandleAllocator<i64>(4);
+	table.allocate();
+	return table.length;
+}
 
-        i64 numbers() { HandleAllocator<i64> table = HandleAllocator<i64>(4); return table.allocate().table; }
+i64 numbers() {
+	HandleAllocator<i64> table = HandleAllocator<i64>(4);
+	return table.allocate().table;
+}
 
 @test void threadsCanCountWithTheSameStaticCell() {
 	Test.prints(["1", "true"]);

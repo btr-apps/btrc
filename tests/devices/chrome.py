@@ -64,11 +64,12 @@ class Browser(Web):
         os.environ.setdefault("BTRC_CHROME_HOME", str(HOME))
         made_up = ["--use-fake-device-for-media-stream"] if {"microphone", "camera"} & self.asks.keys() else []
         gpu = () if GPUS[self.name] is VULKAN and sys.platform == "darwin" else GPUS[self.name]  # Metal needs no words
-        with (Page(program, arguments, room, memory=4 << 30) as page,
+        with (Page(program, arguments, room, variables, memory=4 << 30) as page,
               web_chrome.Chrome(1000, 700, 1.0, timeout + 60, "--enable-unsafe-webgpu", *gpu, *made_up) as chrome):
             for word in self.asks.keys() & PERMISSIONS.keys():
                 chrome.send("Browser.setPermission", permission={"name": PERMISSIONS[word]}, origin="/".join(page.url.split("/")[:3]),
                             setting="denied" if word in self.refuses else "granted")
+            chrome.take_keys()
             chrome.open(page.url)
             return page.result(timeout, streams, chrome.told)
 

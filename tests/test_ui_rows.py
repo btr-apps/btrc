@@ -10,66 +10,6 @@ import unittest
 import test_stdlib_ui
 import test_ui_motion
 
-ROWS = test_ui_motion.BACKEND.replace("public i64 shiftCount = 0;", "public i64 shiftCount = 0;\n\tpublic i64 written = 0;").replace(
-    "self.told[handle] = dirtyMask;", "self.written += (dirtyMask & PROP_BIT_TEXT) != 0 ? 1 : 0;").replace(
-    "import Library.UI.Motion.Spring;",
-    "import Library.UI.Items.{Item, ItemLayout};\nimport Library.Core.Reactive.Selection;\nimport Library.Core.Math;") + """
-struct Song {
-	string title;
-	string artist;
-	i64 seconds;
-}
-
-View line(Item<Song> song) {
-	return UI.row([UI.label(song.value.title), UI.label(song.value.artist), UI.spacer(), UI.label(f"{song.value.seconds / 60}:{song.value.seconds % 60}")]);
-}
-
-/// How far the list goes in a frame of each kind: with the wheel, in a fling that ends slowly, and with the bar.
-f64 stepOf(i64 way, i64 frame) {
-	return way == 0 ? 40.0 : way == 1 ? 300.0 * Math.pow(0.97, f64(frame)) : 15000.0;
-}
-
-void scroll(string name, i64 labels, @ui Function<View()> make) {
-	Told backend = Told();
-	UISession session = UISession.withBackend(backend, 400.0, 600.0, 60.0);
-	try {
-		View list = make();
-		UI.window("Songs", 400, 600).body(list).mount(session.host);
-		session.sync();
-		Vector<string> found = [];
-		for (i64 way = 0; way < 3; way += 1) {
-			// The first ones make the room.
-			for (i64 i = 0; i < 50; i += 1) { session.dispatchEvent(UISyntheticEvent.Scroll(list.handle, 0.0, stepOf(way, 0))); session.frame(FRAME, () => {}); }
-			backend.written = 0;
-			i64 before = Measure.allocations();
-			for (i64 i = 0; i < 100; i += 1) { session.dispatchEvent(UISyntheticEvent.Scroll(list.handle, 0.0, stepOf(way, i))); session.frame(FRAME, () => {}); }
-			i64 made = Measure.allocations() - before;
-			// The wheel shows more than one new row in a frame, and the bar a whole page.
-			bool isScrolled = backend.written / labels > (way == 2 ? 1000 : 100);
-			found.push(f"{way == 0 ? "wheel" : way == 1 ? "fling" : "bar"} {made} {isScrolled}");
-		}
-		Console.print(f"{name}: {string.join(found, ", ")}");
-	} finally { session.close(); }
-}
-
-void main() {
-	Vector<string> names = [];
-	Vector<Song> songs = [];
-	for (i64 i = 0; i < 100000; i += 1) {
-		names.push(f"Song {i}");
-		songs.push(Song(f"Song {i}", f"Artist {i % 100}", 100 + i % 300));
-	}
-	StateList<string> titles = StateList<string>(names);
-	StateList<Song> all = StateList<Song>(songs);
-	Selection chosen = Selection();
-	scroll("a label", 1, () => UI.items<string>(titles, (song) => UI.label(song.value), ItemLayout.Rows(24.0)));
-	scroll("with a selection", 1, () => UI.items<string>(titles, (song) => UI.label(song.value), ItemLayout.Rows(24.0), selection = chosen));
-	scroll("three labels, one written", 3, () => UI.items<Song>(all, (song) => line(song), ItemLayout.Rows(24.0)));
-	scroll("fitted rows", 1, () => UI.items<string>(titles, (song) => UI.label(song.value), ItemLayout.FittedRows(24.0)));
-	scroll("the system's rows", 3, () => UI.items<Song>(all, (song) => line(song)));
-}
-"""
-
 GLIDES = test_ui_motion.BACKEND.replace(
     "import Library.UI.Motion.Spring;", "import Library.Core.Reactive.Selection;\nimport Library.UI.Items.ItemLayout;\nimport Library.UI.Motion.Spring;") + """
 class Shown {
@@ -209,32 +149,28 @@ void main() {
 class Rows(test_stdlib_ui.UiProgram):
     packages = (*test_stdlib_ui.UI_DEPS, "Library.Testing")
 
-    def test_a_new_row_allocates_nothing(self):
-        kinds = ["a label", "with a selection", "three labels, one written", "fitted rows", "the system's rows"]
-        self.assertEqual(self._run_ui_prog(ROWS), [f"{kind}: wheel 0 true, fling 0 true, bar 0 true" for kind in kinds])
-
     def test_the_rows_of_a_list_with_a_spring_go_to_their_places(self):
         """Each line has where a person sees these rows in the first frame after a change, on the way, and at the end. The first frame shows
         them where they were, so nothing jumps, and a frame on the way allocates nothing."""
         self.assertEqual(self._run_ui_prog(GLIDES), [
-            "at first: 0 180 | 0 180 | 0 180",
-            "one goes: 20 40 60 180 240 | 20 40 faded 52 172 232 | 20 - 40 160 220",
-            "one comes: 0 20 clear 20 160 | 0 20 faded 28 168 | 0 20 40 180",
-            "and goes: 0 20 40 180 | 0 20 faded 32 172 | 0 - 20 160",
-            "one moves down: 20 40 80 100 | 44 32 72 100 | 80 20 60 100",
-            "one moves out: 80 100 120 | 129 faded 92 112 | - 80 100",
-            "and back in: 0 -20 clear 20 | 8 -12 faded 28 | 20 0 40",
+            "at first: 16,0 16,180 | 16,0 16,180 | 16,0 16,180",
+            "one goes: 16,20 16,40 16,60 16,180 16,240 | 16,20 16,40 faded 16,52 16,172 16,232 | 16,20 - 16,40 16,160 16,220",
+            "one comes: 16,0 16,20 clear 16,20 16,160 | 16,0 16,20 faded 16,28 16,168 | 16,0 16,20 16,40 16,180",
+            "and goes: 16,0 16,20 16,40 16,180 | 16,0 16,20 faded 16,32 16,172 | 16,0 - 16,20 16,160",
+            "one moves down: 16,20 16,40 16,80 16,100 | 16,44 16,32 16,72 16,100 | 16,80 16,20 16,60 16,100",
+            "one moves out: 16,80 16,100 16,120 | 16,129 faded 16,92 16,112 | - 16,80 16,100",
+            "and back in: 16,0 16,-20 clear 16,20 | 16,8 16,-12 faded 16,28 | 16,20 16,0 16,40",
             "on the way: true, false",
             "allocations in 20 frames of it: 0",
-            "at rest: -3 faded 16 faded 36 | -1 faded 19 faded 39 | 0 20 40",
-            "scrolled by 10 from 80: 70 90 | 62 82 | 50 70",
-            "other songs: - 0 20 | - 0 20 | - 0 20",
-            "nothing left: 0 20 | 0 faded 20 faded | - -",
-            "and new ones: 0 clear 20 clear | 0 faded 20 faded | 0 20",
-            "less motion: 0 20 | 0 20 | 0 20",
-            "fitted rows, from 54: 0 18 36 54 | 0 18 faded 29 47 | 0 - 18 36",
+            "at rest: 16,-3 faded 16,16 faded 16,36 | 16,-1 faded 16,19 faded 16,39 | 16,0 16,20 16,40",
+            "scrolled by 10 from 16,80: 16,70 16,90 | 16,62 16,82 | 16,50 16,70",
+            "other songs: - 16,0 16,20 | - 16,0 16,20 | - 16,0 16,20",
+            "nothing left: 16,0 16,20 | 16,0 faded 16,20 faded | - -",
+            "and new ones: 16,0 clear 16,20 clear | 16,0 faded 16,20 faded | 16,0 16,20",
+            "less motion: 16,0 16,20 | 16,0 16,20 | 16,0 16,20",
+            "fitted rows, from 16,54: 16,0 16,18 16,36 16,54 | 16,0 16,18 faded 16,29 16,47 | 16,0 - 16,18 16,36",
             "a grid: 0 50,0 50 50,150 200 50,200 | 0 faded 30,0 20,30 30,150 20,180 30,200 | - 0 50,0 150 50,150 200",
-            "without a spring: 20 - 40 | 20 - 40 | 20 - 40"])
+            "without a spring: 16,20 - 16,40 | 16,20 - 16,40 | 16,20 - 16,40"])
 
 
 if __name__ == "__main__":

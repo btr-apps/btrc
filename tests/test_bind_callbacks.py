@@ -15,7 +15,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
-from btrc import bind_classify, bind_emit, build, conventions, loader  # noqa: E402
+from bound import bound, made  # noqa: E402
+from btrc import build, conventions, loader  # noqa: E402
 from header_text import HeaderReader, with_macros  # noqa: E402
 from native_macos import live_macos  # noqa: E402
 from manifests import here, manifest, tables  # noqa: E402
@@ -478,7 +479,6 @@ class BindCallbackTests(unittest.TestCase):
         """Verifies opt-in `wide_text` (`LPCWSTR` -> `const MemoryRange<u16>` + NUL check) and `wsa`/`invalidWin`/`nullWin`."""
         lang = loader.load(LANGUAGE)
         convs = conventions.load_conventions(lang)
-        surf = conventions.load_surface(lang)
         tr = {n: (t.lowest, t.highest) for n, t in lang.types.items()
               if t.lowest is not None and t.highest is not None and t.mantissa is None}
         rw = HeaderReader(convs["windows"], type_ranges=tr)
@@ -500,10 +500,9 @@ class BindCallbackTests(unittest.TestCase):
             "WinHttpOpen": {"status": "nullWin", "parameters": {"agent": "nullable_wide_text"}},
             "send": {"status": "wsa"},
         }
-        clf = bind_classify.Classifier("Win.Test", convs["windows"], surf, rw.unit, ovs)
-        mod = clf.classify_all(["CreateFileW", "WinHttpOpen", "socket", "send"], [("winsock2.h", True), ("winhttp.h", True)])
-        conventions.finalize_flags(mod, convs["windows"])
-        src = bind_emit.emit_module(surf, convs["windows"], mod, rw.unit)
+        mod = made(convs["windows"], rw.unit, ["CreateFileW", "WinHttpOpen", "socket", "send"],
+                   [("winsock2.h", True), ("winhttp.h", True)], ovs)
+        src = mod["source"]
         self.assertIn("public WinHandle CreateFileW(const MemoryRange<u16> lpFileName, u32 dwDesiredAccess)", src)
         self.assertIn("lpFileName[lpFileName.length - 1] != 0", src)
         self.assertIn("@externIsInvalidHandle(raw_res)", src)
@@ -513,7 +512,7 @@ class BindCallbackTests(unittest.TestCase):
         self.assertIn("raw_res == 18446744073709551615", src)
         self.assertIn("@externWsaError", src)
         self.assertIn("public i32 send(Socket s, const MemoryRange<u8> buf, i32 flags)", src)
-        self.assertEqual(mod.link_flags, ["-lws2_32", "-lwinhttp"])
+        self.assertEqual(mod["link_flags"], ["-lws2_32", "-lwinhttp"])
 
     def test_callback_hardening_and_lock_sensitivity(self):
         """Covers Judge B security/ABI hardening: injection rejections, lock digest sensitivity,
@@ -637,7 +636,7 @@ class BindCallbackTests(unittest.TestCase):
             ]
             for idx, bt in enumerate(bad_tomls):
                 bp = _make_pkg(tmp, f"Bad{idx}", {"box.h": hdr, "btrc.toml": bt, "Main.btrc": "void main() {}\n"})
-                rb = build.build(bp, tmp / f"store_b{idx}", language=LANGUAGE)
+                rb = build.build(bp, tmp / "store", language=LANGUAGE)  # the one store has Core already
                 self.assertTrue(any("E0144" in d for d in rb.diagnostics), (idx, rb.diagnostics))
 
             # 3. A closed callback gives closed-value.
@@ -648,7 +647,7 @@ class BindCallbackTests(unittest.TestCase):
                     'params = [{ name = "c", c-type = "void *", role = "context" }]\n'
                 )
                 lp = _make_pkg(tmp, f"Lock_{tag}", {"box.h": hdr, "btrc.toml": t, "Main.btrc": "import LockSens.Raw;\nvoid main() {}\n"})
-                rl = build.build(lp, tmp / f"store_l_{tag}", language=LANGUAGE)
+                rl = build.build(lp, tmp / "store", language=LANGUAGE)
                 self.assertEqual(rl.diagnostics, [], rl.diagnostics)
                 return (lp / "build" / "bindings" / here() / "LockSens.Raw.btrc").read_text()
             self.assertNotEqual(_module_of("base", "0"), _module_of("closed", "-1"))
@@ -656,7 +655,6 @@ class BindCallbackTests(unittest.TestCase):
         # 4. mid_const alias: preserves `char * const *` / `const char * const *` AND blocks read-only `const my_file_t *` out_handle (M9).
         lang = loader.load(LANGUAGE)
         convs = conventions.load_conventions(lang)
-        surf = conventions.load_surface(lang)
         tr = {n: (t.lowest, t.highest) for n, t in lang.types.items()
               if t.lowest is not None and t.highest is not None and t.mantissa is None}
         rp = HeaderReader(convs["posix"], type_ranges=tr)
@@ -669,12 +667,11 @@ class BindCallbackTests(unittest.TestCase):
             "int takes_carr(const cpchar_t *arr);\n"
             "void bad_out(const my_file_t *out);\n"
         )
-        clf = bind_classify.Classifier("Posix.MidConst", convs["posix"], surf, rp.unit, {})
-        mod = clf.classify_all(["takes_arr", "takes_carr"], [("mid.h", False)])
-        self.assertEqual(mod.functions[0].params[0].role, "str_array")
-        self.assertEqual(mod.functions[1].params[0].role, "str_array")
+        src = bound(convs["posix"], rp.unit, ["takes_arr", "takes_carr"])
+        self.assertIn("public i32 takes_arr(Vector<string> arr)", src)
+        self.assertIn("public i32 takes_carr(Vector<string> arr)", src)
         with self.assertRaises(conventions.BindingError):
-            clf.classify_func(rp.unit.functions["bad_out"], "bad_out")
+            bound(convs["posix"], rp.unit, ["bad_out"])
 
     def test_concurrent_self_close_and_drain_live_pthreads(self):
         """Live multi-threaded pthread proof for Judge B B1 + M1:
@@ -794,7 +791,6 @@ class BindCallbackTests(unittest.TestCase):
         """Verifies ObjC @property setter synthesis, unify handles, and enum returns."""
         lang = loader.load(LANGUAGE)
         convs = conventions.load_conventions(lang)
-        surf = conventions.load_surface(lang)
         tr = {n: (t.lowest, t.highest) for n, t in lang.types.items()
               if t.lowest is not None and t.highest is not None and t.mantissa is None}
         objc_hdr = (
@@ -822,19 +818,13 @@ class BindCallbackTests(unittest.TestCase):
              *apple_c.handles], apple_c.rules)
         r1 = HeaderReader(unified, type_ranges=tr)
         r1.read_text(objc_hdr, "ui.h")
-        self.assertIn("NSView.setAlphaValue:", r1.unit.functions)
-        self.assertIn("NSView.applyLevel:", r1.unit.functions)
-        self.assertNotIn("NSView.setBackingScale:", r1.unit.functions)
-        clf = bind_classify.Classifier("Ui.Raw", unified, surf, r1.unit, {})
-        mod = clf.classify_all(["NSView.alphaValue", "NSView.setAlphaValue:", "NSView.applyLevel:",
-                                "NSView.activationPolicy", "NSView.addSubview:", "NSButton.makeButton"],
-                               [("ui.h", False)])
-        by_name = {f.safe_name: f for f in mod.functions}
-        self.assertEqual(by_name["NSView_activationPolicy"].ret_type, "i64")
-        self.assertEqual(by_name["NSView_setAlphaValue"].params[1].btrc_type, "f64")
-        self.assertEqual(by_name["NSView_applyLevel"].params[1].btrc_type, "i64")
-        self.assertEqual(by_name["NSButton_makeButton"].ret_type, "NSView?")
-        self.assertEqual(by_name["NSView_addSubview"].params[1].btrc_type, "NSView")
+        src = bound(unified, r1.unit, ["NSView.alphaValue", "NSView.setAlphaValue:", "NSView.applyLevel:",
+                                       "NSView.activationPolicy", "NSView.addSubview:", "NSButton.makeButton"])
+        for function in ("f64 NSView_alphaValue(NSView target)", "void NSView_setAlphaValue(NSView target, f64 alphaValue)",
+                         "void NSView_applyLevel(NSView target, i64 level)", "i64 NSView_activationPolicy(NSView target)",
+                         "void NSView_addSubview(NSView target, NSView subview)", "NSView? NSButton_makeButton()"):
+            self.assertIn(f"public {function} {{", src)
+
     def test_send_soundness_for_structs_and_handles(self):
         """A handle that is closed or consumed must stay non-@send (E0136), and a C struct may go to another thread."""
         hdr = (
@@ -863,7 +853,7 @@ class BindCallbackTests(unittest.TestCase):
                 # Keep generated module name matching package name.
                 tables(pkg, toml_s.replace("SendApp.Raw", f"SendApp_{label}.Raw"))
                 (pkg / "Main.btrc").write_text(main_src.replace("SendApp.Raw", f"SendApp_{label}.Raw"))
-                res = build.build(pkg, tmp / f"store_{label}", jobs=2, language=LANGUAGE, check_only=True)
+                res = build.build(pkg, tmp / "store", jobs=2, language=LANGUAGE, check_only=True)
                 if expect_e0136:
                     self.assertTrue(any("E0136" in d for d in res.diagnostics), f"{label}: {res.diagnostics}")
                 else:

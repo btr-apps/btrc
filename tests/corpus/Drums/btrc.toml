@@ -1,0 +1,9 @@
+# A package for the sessions of the language server.
+[package]
+name = "Drums"
+stdlib = ["Library.Core"]
+
+[[platform.modules]]
+module = "Drums.Far"
+os = ["windows"]
+file = "FarWindows.btrc"

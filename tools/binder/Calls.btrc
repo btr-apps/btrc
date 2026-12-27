@@ -1,0 +1,304 @@
+//! Calls: the callbacks that a manifest declares, and the functions of C that take one.
+
+import Binder.{Bound, Constants, Language, Matching, Methods, Rows, Rules, Templates, Types, Unit, Words};
+import Library.Core.Data.{JSONNode, JSONTape};
+import Library.Core.Text.Regex;
+
+/// An entry of a callback's `calls`: the function that takes it, and in which of its parameters.
+class Call {
+	const string symbol;
+	/// Its name in the module.
+	const string name;
+	/// The parameter with the function, or a field of a struct there, as `param.field`, and the same for the callback's own value.
+	const string function;
+	const string context;
+	const string cType;
+	const Vector<string> nullable;
+	/// The other fields of the struct.
+	const Map<string, JSONNode> values = {};
+	const bool hasValues;
+	/// Whether it only names a function in which C calls what it has kept.
+	const bool isRun;
+
+	Call(JSONNode said) {
+		self.symbol = said["symbol"].text;
+		self.name = said["name"].textOr(said["symbol"].text);
+		self.function = said["fn"].textOr("");
+		self.context = said["ctx"].textOr("");
+		self.cType = said["fn-c-type"].textOr("");
+		self.nullable = listOf(said["nullable"]);
+		self.hasValues = said["values"].exists;
+		self.isRun = said.fields.length == 1;
+		if (said["values"].exists) {
+			for each in said["values"].fields {
+				self.values[each.key] = each.value;
+			}
+		}
+	}
+}
+
+/// A callback as the manifest declares it.
+class Callback {
+	const string name;
+	const string mode;
+	const JSONNode said;
+	const Vector<Call> calls = [];
+
+	Callback(JSONNode said) {
+		self.name = said["name"].text;
+		self.mode = said["mode"].textOr("c");
+		self.said = said;
+		if (said["calls"].exists) {
+			for each in said["calls"].items {
+				self.calls.push(Call(each));
+			}
+		}
+	}
+
+	/// Whether C passes it back its context, which says which callback it calls.
+	bool takesContext { get => self.mode == "c" && !self.said["contextless"].booleanOr(false); }
+}
+
+class Calls {
+	private const Matcher matcher;
+	private const Methods methods;
+	private const Language language;
+	private const Rules rules;
+	private const Unit unit;
+	const Vector<Callback> callbacks = [];
+
+	Calls(Matcher matcher, Methods methods, JSONNode callbacks) {
+		self.matcher = matcher;
+		self.methods = methods;
+		self.language = matcher.language;
+		self.rules = matcher.rules;
+		self.unit = matcher.unit;
+		if (callbacks.exists) {
+			for each in callbacks.items {
+				self.callbacks.push(Callback(each));
+			}
+		}
+	}
+
+	private Callback? callback(string name) {
+		for each in self.callbacks {
+			if (each.name == name) {
+				return each;
+			}
+		}
+		return null;
+	}
+
+	bool takesContext(string name) {
+		Callback? found = self.callback(name);
+		return found != null && found.takesContext;
+	}
+
+	/// Whether a declared callback has its context in a parameter of this C type.
+	bool hasContext(string name, string cType) {
+		Callback? found = self.callback(name);
+		if (found != null && found.said["params"].exists) {
+			for each in found.said["params"].items {
+				if (each["role"].textOr("") == "context" && each["c-type"].textOr("") == cType) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	/// Whether an object of the C type `name` is one of `type` too.
+	bool standsFor(string name, TypeName type) {
+		return self.methods.standsFor(name, type);
+	}
+
+	/// The class that the manifest names for a `void *` or an `id` of C, or that the type has anyway. `of` says in an error what it is for.
+	HandleClass? named(string role, TypeName type, string key, string of) {
+		string name = partAfter(role, "handle:");
+		if (name.isEmpty) {
+			return null;
+		}
+		bool isAny = type.raw == self.rules.word("objc_id");
+		if (!isAny && self.rules.isJava) { // whose class files don't say all superclasses
+			isAny = type.raw.startsWith("L") || type.raw.startsWith("[");
+		} else if (!isAny) {
+			isAny = self.matcher.starsOfVoid(type) == 1 && !type.isConst || self.standsFor(name, type);
+		}
+		HandleClass? found = isAny ? self.matcher.handles.ofRole(name) : self.matcher.classOf(type);
+		bool isWrong = found == null || found.name != name || found.rawType != self.language.pointer || found.ownership == "allocated" && !of.isEmpty;
+		refuse(isWrong, () => f"{of}override '{role}' is incompatible with '{key}'");
+		return found;
+	}
+
+	/// Refuses a callback for `what`, the function of a header, unless both have the same C types.
+	private void checkTypes(string what, CFunction function, Callback callback) {
+		refuse(function.isVariadic, () => f"{what} takes any number of arguments, which no callback does");
+		CFunction? known = self.matcher.types.functionNamed(callback.said["sig-type"].textOr(""));
+		string gives = self.methods.nameOf(function.result);
+		string takes = self.namesOf(function.parameters);
+		string result = "";
+		string parameters = "";
+		if (known != null) {
+			result = self.methods.nameOf(known.result);
+			parameters = self.namesOf(known.parameters);
+		} else {
+			string said = callback.said["c-result"].textOr("");
+			result = self.methods.nameOf(self.matcher.types.spelled(said.isEmpty ? self.language.empty : said));
+			Vector<Parameter> own = [];
+			if (callback.said["params"].exists) {
+				for each in callback.said["params"].items {
+					own.push(Parameter("", self.matcher.types.spelled(each["c-type"].textOr(""))));
+				}
+			}
+			parameters = self.namesOf(own);
+		}
+		refuse(gives != result, () => f"{what} gives {gives}, not {result}");
+		refuse(takes != parameters, () => f"{what} takes ({takes}), not ({parameters})");
+	}
+
+	private string namesOf(Vector<Parameter> parameters) {
+		return string.join(parameters.map((Parameter each) => self.methods.nameOf(each.type)), ", ");
+	}
+
+	/// The btrc for the address of a constant C struct with the callback in one field. The binder writes the struct, so it lasts as long as
+	/// the program, and no program puts another callback in it. If the struct has the callback's own value too, it's made for the one call,
+	/// and C copies it.
+	private string structWith(Callback callback, Call call, TypeName points, string parameter) {
+		string param = partBefore(call.function, ".");
+		string field = partAfter(call.function, ".");
+		string own = partAfter(call.context, ".");
+		string empty = self.language.templates.part("host", "leftOut");
+		TypeName type = call.cType.isEmpty ? points : self.matcher.resolve(self.matcher.types.spelled(call.cType));
+		string record = tagged(type.base, type.tag).inC("");
+		Map<string, TypeName> fields = self.methods.fieldsOf(type);
+		refuse(fields.length == 0, () => f"'{call.function}' of '{call.symbol}' is in no structure '{record}' that the headers show");
+		refuse(points.pointers != 1 || !points.isConst, () => f"C can write to '{param}' of '{call.symbol}'");
+		Vector<string> named = [field, own];
+		named.extend(call.values.keys());
+		for each in named {
+			refuse(!each.isEmpty && !fields.has(each), () => f"'{record}' has no field '{each}'");
+		}
+		TypeName? room = own.isEmpty ? null : fields[own];
+		string pointer = self.methods.nameOf(self.matcher.types.spelled(self.language.callback("cVoidPtr")));
+		bool isTaken = call.values.has(own) || room != null && self.methods.nameOf(room) != pointer;
+		refuse(isTaken, () => f"'{own}' of '{record}' has no room for the callback's own value");
+		TypeName? given = fields[field];
+		CFunction? function = given == null ? null : self.matcher.types.functionOf(given);
+		if (given == null || function == null || given.arrayLength != null || given.function == null && given.pointers > 0) {
+			refuse(true, () => f"'{field}' of '{record}' is no function");
+			return "";
+		}
+		self.checkTypes(f"'{field}' of '{record}'", function, callback);
+		Vector<string> silent = [];
+		Vector<string> unnamed = [];
+		for name, each in fields { // what no rule can read has a "(", and may be a function
+			if (name != field && (self.matcher.types.functionOf(each) != null || each.base.contains("("))) {
+				silent.push(name);
+				JSONNode? value = call.values[name];
+				if (value == null || textIn(value) != empty) {
+					unnamed.push(f"{name} = \"{empty}\"");
+				}
+			}
+		}
+		refuse(!unnamed.isEmpty, () => f"nothing sets the other functions of '{record}', which C may call: 'values' has to say {string.join(unnamed, ", ")}");
+		string rest = "";
+		for name, value in call.values {
+			TypeName? type = fields[name];
+			if (type == null || silent.contains(name)) {
+				continue;
+			}
+			Range? range = self.language.ranges[self.rules.type(type.raw)["to"]];
+			refuse(range == null, () => f"'{name}' of '{record}' is no number");
+			string said = textIn(value);
+			Constant? known = self.unit.constants[said];
+			Whole? number = wholeIn(value.kind == JSONTapeKind.Int ? said : known == null ? "" : known.value);
+			refuse(number == null, () => f"'{said}' is no whole number that the headers define");
+			if (number != null && range != null) {
+				refuse(!number.isIn(range), () => f"{said} doesn't fit in '{name}' of '{record}'");
+				rest += f", .{name} = {numberInC(number, self.language)}";
+			}
+		}
+		return self.language.callback(own.isEmpty ? "constStructArg" : "structArg", {
+			"c_type": record, "field": field, "rest": rest, "name": call.name, "callback": callback.name, "own": own, "param": parameter,
+		});
+	}
+
+	/// What a function takes the declared callback `name` in: a pointer to a function, a block or a struct. What a manifest says of a
+	/// parameter has no `call` to say where the context goes, so there it's a block, which has its own.
+	BoundParameter parameter(string name, Parameter given, TypeName type, Call? call, string callback, string key) {
+		Callback? found = self.callback(callback);
+		if (found == null || call == null && found.mode == "c") {
+			refuse(true, () => f"'{name}' of '{key}' takes a callback that the binding declares with mode = \"objcBlock\", not '{callback}'");
+			return BoundParameter(name, "callback_fn", callback, "", "");
+		}
+		string cType = given.type.raw;
+		CFunction? function = self.matcher.types.functionOf(given.type);
+		if (function != null) {
+			self.checkTypes(f"'{name}' of '{key}'", function, found);
+			if (given.type.function != null) { // no typedef names it
+				string word = self.rules.constWord;
+				string takes = string.join(function.parameters.map((Parameter each) => each.type.declared(word)), ", ");
+				cType = f"{function.result.declared(word)} (*)({takes.isEmpty ? self.language.empty : takes})";
+			}
+		}
+		if (call != null && !call.cType.isEmpty) {
+			cType = call.cType;
+		}
+		cType = string.join(wordsIn(cType), " ");
+		string raw = self.language.pointer;
+		string inC = self.language.callback("cVoidPtr");
+		string argument = "";
+		if (call != null && call.function.contains(".")) {
+			inC = self.matcher.inC(type);
+			argument = self.structWith(found, call, type, name);
+		} else if (found.mode == "c") {
+			refuse(!isFunctionPointer(cType), () => f"callback call '{key}' has unsafe fn C type '{cType}'");
+			raw = self.language.callback("foreignFn");
+			inC = cType;
+		}
+		BoundParameter made = BoundParameter(name, "callback_fn", callback, raw, inC);
+		made.handle = callback;
+		made.check = argument;
+		return made;
+	}
+
+	/// An error for a function of C that a manifest names and that no header of the C file has.
+	void checkHelper(string symbol, string owner) {
+		for each in symbol.split(".") {
+			refuse(!isNameText(each), () => f"{owner} has invalid C helper '{symbol}'");
+		}
+		CFunction? function = self.unit.functions[symbol];
+		bool isThere = function != null && (function.kind == "idl_fn" || self.unit.isIncluded(function.path));
+		refuse(!isThere, () => f"{owner} helper '{symbol}' is not declared in any C11-included header");
+	}
+
+	/// What the parameters of the function in an entry of a callback's `calls` are: its `fn` and `ctx` take that callback.
+	Map<string, string> rolesOf(Callback callback, Call call, Set<string> used) {
+		string param = partBefore(call.function, ".");
+		string field = partAfter(call.function, ".");
+		string owner = partBefore(call.context, ".");
+		string own = partAfter(call.context, ".");
+		string what = f"callback '{callback.name}' call '{call.symbol}'";
+		refuse(!callback.takesContext && !call.context.isEmpty, () => f"callback '{callback.name}' has no context, so its call cannot specify 'ctx'");
+		refuse(!own.isEmpty && (owner != param || field.isEmpty), () => f"{what}: 'ctx' is no field of the structure that has 'fn'");
+		refuse(param.isEmpty || call.context.isEmpty && callback.takesContext, () => f"{what} names no 'fn' or 'ctx'");
+		refuse(field.isEmpty && call.hasValues, () => f"{what}: 'values' are for the other fields of a structure that 'fn' names");
+		self.checkHelper(call.symbol, f"callback '{callback.name}' call");
+		bool isWrong = !isNameText(call.name) || self.matcher.reserved.has(call.name) || used.has(call.name);
+		refuse(isWrong, () => f"invalid or colliding callback call name '{call.name}'");
+		Map<string, string> made = {};
+		for each in call.nullable {
+			made[each] = "nullable";
+		}
+		made[param] = f"callback_fn:{callback.name}";
+		if (!call.context.isEmpty && own.isEmpty) {
+			made[call.context] = f"callback_ctx:{callback.name}";
+		}
+		return made;
+	}
+}
+
+/// Whether a text is a pointer to a function in C: the name of one, or its type written out.
+bool isFunctionPointer(string text) {
+	return isNameText(text) || Regex.compile("^[A-Za-z_][A-Za-z0-9_ *]*\\( *\\* *\\) *\\([A-Za-z0-9_ *,.]*\\)$").isMatch(text);
+}

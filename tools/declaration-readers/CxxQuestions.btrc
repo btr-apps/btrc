@@ -386,7 +386,8 @@ public class CxxQuestions {
 
 	/// The file for the compiler. The lines that include the headers stand before it.
 	public string text() {
-		Vector<string> lines = ["#line 1 \"the questions of btrc-build\""];
+		Vector<string> lines = self.wanted.words("cxx_fact_headers").toVector().map<string>((string each) => f"#include <{each}>");
+		lines.push("#line 1 \"the questions of btrc-build\"");
 		for line in PRELUDE {
 			lines.push(line);
 		}
@@ -414,8 +415,29 @@ public class CxxQuestions {
 			lines.push(line);
 		}
 		for fact in self.wanted.words("cxx_facts") {
-			lines.push(f"static_assert({fact}, \"Library.Interop.Qt relies on this\");");
+			addFact(lines, fact, (text) => f"static_assert({text}, \"Library.Interop.Qt relies on this\");");
+		}
+		Vector<string> places = self.wanted.words("cxx_fact_places").toVector();
+		for (i64 i = 0; i < places.length; i += 1) {
+			addFact(lines, places[i], (text) => f"KEEP extern auto const btrcP{i} = &{text.split(" ")[0]};");
 		}
 		return f"{string.join(lines, "\n")}\n";
 	}
+}
+
+/// Adds a question about a fact of the convention. One that not each version of the library has begins with the condition for it, such as
+/// `#if QT_VERSION >= 0x060700; sizeof(QFont::Tag) == 4`.
+void addFact(Vector<string> lines, string fact, Function<string(string)> question) {
+	var (condition, text) = factIn(fact);
+	if (condition == "") {
+		lines.push(question(text));
+	} else {
+		lines.extend([condition, question(text), "#endif"]);
+	}
+}
+
+/// The condition of a fact, or "", and the fact itself.
+(string, string) factIn(string fact) {
+	i64 end = fact.startsWith("#if ") ? fact.indexOf("; ") : -1;
+	return end < 0 ? ("", fact) : (fact.slice(0, end), fact.sliceFrom(end + 2));
 }

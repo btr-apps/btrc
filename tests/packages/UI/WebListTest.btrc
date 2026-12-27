@@ -1,0 +1,76 @@
+//! A long list in a page, which has elements only for the rows that are seen.
+
+import Library.Core.Reactive.{Selection, StateList};
+import Library.Geometry.Rect;
+import Library.Testing.{Expect, Test};
+import Library.UI.Items.{Item, ItemLayout};
+import Library.UI.View.{UI, View};
+import UITests.WebPage;
+
+View numberedRow(Item<i64> item) {
+	return UI.row([UI.label(f"Row {item.value}").grow(), UI.label(f"{item.value * 7919 % 100003}").width(80)]);
+}
+
+Vector<i64> numbersBelow(i64 count) {
+	Vector<i64> numbers = [];
+	numbers.reserve(count);
+	for (i64 i = 0; i < count; i += 1) {
+		numbers.push(i);
+	}
+	return numbers;
+}
+
+/// The words of the rows that can be seen, from the top down.
+Vector<string> rowsSeen() {
+	Vector<Rect> places = WebPage.places("[role=option]");
+	Vector<string> words = WebPage.texts("[role=option]");
+	Vector<string> shown = WebPage.styles("[role=option]", "visibility");
+	Vector<Rect> lists = WebPage.places(".scroll");
+	if (lists.isEmpty) {
+		return [];
+	}
+	Rect list = lists[0];
+	Vector<i64> seen = [];
+	for (i64 i = 0; i < places.length; i += 1) {
+		if (shown[i] == "visible" && places[i].bottom > list.y + 1.0 && places[i].y < list.bottom - 1.0) {
+			seen.push(i);
+		}
+	}
+	seen.sortByKey<f64>((at) => places[at].y);
+	return seen.map((at) => words[at].split("\n")[0]);
+}
+
+@test void aListHasElementsOnlyForTheRowsThatShow() {
+	Test.needs(TestNeed.Page);
+	StateList<i64> rows = StateList<i64>(numbersBelow(100));
+	Selection chosen = Selection();
+	UI.run((_commands) => [UI.window("Rows", 400, 600).body(UI.column([
+		UI.label(f"{rows.length} rows"), UI.items(rows, numberedRow, ItemLayout.Rows(24), chosen),
+	]))]);
+	WebPage.waitUntil("the first row", () => rowsSeen().contains("Row 0"));
+	i64 few = WebPage.count("main *");
+	i64 size = 100;
+	for (i64 more = 0; more < 4; more += 1) {
+		size *= 10;
+		rows.setAll(numbersBelow(size));
+		WebPage.waitUntil(f"{size} rows", () => WebPage.attributes("[role=option]", "aria-setsize").contains(f"{size}"));
+		Expect.equal(rowsSeen()[0], "Row 0");
+		i64 now = WebPage.count("main *");
+		Expect.lessThan(now, few * 13 / 10, f"{size} rows");
+	}
+	// The rows end 8 points before the scroll bar, what they show 8 points before that, and nothing of the list lies below the bar.
+	Rect list = WebPage.places(".scroll")[0];
+	Rect row = WebPage.places("[role=option]")[0];
+	var (room, content) = WebPage.roomAndContent(".scroll");
+	Expect.near(row.right - list.x - room, -8.0, 0.01);
+	Expect.near(WebPage.places("[role=option] label")[0].x - list.x, 16.0, 0.01);
+	Expect.equal(content, room);
+	WebPage.scroll(".scroll", 1.0e9);
+	WebPage.waitUntil("the last row", () => rowsSeen().contains(f"Row {size - 1}"));
+	WebPage.scroll(".scroll", 0.0);
+	WebPage.waitUntil("the first row again", () => {
+		Vector<string> seen = rowsSeen();
+		return !seen.isEmpty && seen[0] == "Row 0";
+	});
+	Expect.lessThan(WebPage.count("main *"), few * 13 / 10);
+}

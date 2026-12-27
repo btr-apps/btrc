@@ -1,4 +1,4 @@
-//! Moved from test_scripting_values.ScriptValues.
+//! Values that the host, a script and another engine share: who keeps them, and what frees them.
 
 import Library.Core.Memory.WeakRef;
 import Library.Core.Time.{Duration, ManualClock, Stopwatch};

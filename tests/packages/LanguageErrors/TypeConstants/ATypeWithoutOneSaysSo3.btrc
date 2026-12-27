@@ -1,0 +1,7 @@
+//! What a type knows about itself: `T.size`, `T.name`, `T.zero`, `T.min` and `T.max`.
+
+i64 f(i32 a) {
+	return a.size; // 11: error E0101: 'i32' has no member 'size'
+}
+
+void aTypeWithoutOneSaysSo3() {}

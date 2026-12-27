@@ -1,6 +1,7 @@
 //! Win32Look: draws the views that aren't controls of Windows: boxes, texts, icons, pictures and canvases.
 
 import Library.Core.Collections.{Handle, HandleMap};
+import Library.Core.Time.Clock;
 import Library.Geometry.{Point, Rect};
 import Library.Image.{Color, Image};
 import Library.UI.Backends.{Win32Drawing, Win32Palette, Win32Peers, Win32Text};
@@ -9,13 +10,17 @@ import Library.UI.IconCatalog;
 import Library.UI.Inspection;
 import Library.UI.MaterialCatalog;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.ViewTree;
+import Library.UI.Tree.{TextParts, ValueText, ViewTree};
 import Library.UI.View.{Canvas, ImageFit, View};
 
 /// How far the ring around the view with the keys reaches beyond it.
 const f64 RING_REACH = 3.0;
 /// How much of its colors a view keeps that is switched off.
 const f64 DISABLED_OPACITY = 0.4;
+
+/// How much of an endless progress bar moves, and how long it takes from one end to the other, in nanoseconds.
+const f64 ENDLESS_PART = 0.4;
+const i64 ENDLESS_NANOS = 1800000000;
 
 /// Draws nodes, and keeps their pictures and the content of their canvases for the next drawing.
 class Win32Look {
@@ -25,6 +30,8 @@ class Win32Look {
 	private const HandleMap<View, DrawnPicture> pictures = HandleMap<View, DrawnPicture>();
 	private const HandleMap<View, CanvasContent> canvases = HandleMap<View, CanvasContent>();
 	private const HandleMap<View, SetText> icons = HandleMap<View, SetText>();
+	/// Whether the person wants less motion.
+	bool isStill = false;
 
 	Win32Look(Win32TextMeasurer texts, SystemFonts fonts, Win32Palette colors) {
 		self.colors = colors;
@@ -44,9 +51,12 @@ class Win32Look {
 		f64 opacity = share * (tree.isEnabled(node) ? 1.0 : DISABLED_OPACITY);
 		if (kind == ControlKind.Window || kind == ControlKind.Popover || kind == ControlKind.Dialog) {
 			// Its window has this color already.
+			if (kind != ControlKind.Window && self.colors.isForAllApps) {
+				painter.outline(area, 0.0, 1.0, self.colors.of(Ink.Border), share);
+			}
 			return;
 		}
-		if (isWin32Field(kind)) {
+		if (controlIsTyped(kind)) {
 			self.drawField(painter, tree, node, kind, area, opacity);
 			return;
 		}
@@ -153,6 +163,10 @@ class Win32Look {
 	}
 
 	private void drawLevel(Win32Painter painter, ViewTree tree, Handle<View> node, ControlKind kind, Rect area, f64 opacity) {
+		if (kind == ControlKind.ProgressIndicator && isEndless(tree, node)) {
+			self.drawEndless(painter, area, self.isStill, opacity);
+			return;
+		}
 		f64 part = Math.clamp(tree.progressOf(node), 0.0, 1.0);
 		Ink ink = Ink.Accent;
 		if (kind == ControlKind.LevelIndicator) {
@@ -170,6 +184,23 @@ class Win32Look {
 		painter.fill(Rect(track.x, track.y, track.width * part, high), high * 0.5, self.colors.of(ink), opacity);
 	}
 
+	/// Draws a progress bar of which nobody knows how long it takes: a part of it moves across, or stands in the middle for a person who wants less
+	/// motion. Where that part is, the clock says, so that a picture of the window and one that Windows' timer asks for agree.
+	void drawEndless(Win32Painter painter, Rect area, bool isStill, f64 opacity) {
+		f64 high = Math.min(area.height, LEVEL_HEIGHT);
+		Rect track = Rect(area.x, area.y + (area.height - high) * 0.5, area.width, high);
+		f64 way = f64(Clock.monotonicNanos() % ENDLESS_NANOS) / f64(ENDLESS_NANOS);
+		// It gets faster and slower again.
+		f64 part = isStill ? 0.5 : way * way * (3.0 - 2.0 * way);
+		f64 start = track.x + track.width * ((1.0 + ENDLESS_PART) * part - ENDLESS_PART);
+		f64 left = Math.max(track.x, start);
+		f64 right = Math.min(track.right, start + track.width * ENDLESS_PART);
+		painter.fill(track, high * 0.5, self.colors.of(Ink.Border), opacity);
+		if (right > left) {
+			painter.fill(Rect(left, track.y, right - left, high), high * 0.5, self.colors.of(Ink.Accent), opacity);
+		}
+	}
+
 	private void drawLabel(Win32Painter painter, ViewTree tree, Handle<View> node, Rect area, f64 opacity) {
 		string text = tree.textOf(node);
 		text = text.isEmpty ? tree.titleOf(node) : text;
@@ -178,6 +209,7 @@ class Win32Look {
 		}
 		f64 inset = textInsetOf(ControlKind.Label);
 		SetText set = self.texts.setText(node, text, tree.fontOf(node));
+		set.setAlign(textAlignOf(tree, node) || TextAlign.Start);
 		set.fit(area.width - 2.0 * inset, area.height, tree.mostLinesOf(node));
 		painter.text(set, Point(area.x + inset, area.y), tree.foregroundOf(node) || self.colors.of(Ink.TextPrimary), opacity);
 	}

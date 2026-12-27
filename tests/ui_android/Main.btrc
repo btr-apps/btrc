@@ -1,17 +1,19 @@
 //! The app that tests/test_ui_android.py uses. The first argument says what it does: "controls" uses settings above a list with as many
-//! rows as the second one says, "count" scrolls such a list and counts what that asks for, "files" has buttons that save and open a file, "touches" has a
-//! button that fades and a sheet, and "contract" breaks a contract in its window.
+//! rows as the second one says, "count" scrolls such a list and counts what that asks for, "files" has buttons that save and open a file, "brought" reads the
+//! files that the app brings, "touches" has a button that fades and a sheet, "keys" has two fields and gets keys that come at once, and "contract" breaks a contract in its window.
 
 import AndroidUI.{Finger, RawFinger};
 import Library.Commands.{Command, Commands, Field, Parameter};
+import Library.Core.Bytes.ByteStream;
 import Library.Core.Concurrency.{MainQueue, MainReceivers, Task};
 import Library.Core.Memory.Runtime;
-import Library.Core.Reactive.{Outline, Selection, State, StateList};
+import Library.Core.Reactive.{Background, Outline, Selection, State, StateList};
 import Library.Core.Time.Clock;
 import Library.Interop.Android.{AndroidApp, RawAndroidApp};
+import Library.System.{App, PickedFile};
 import Library.UI.Items.ItemLayout;
 import Library.UI.Motion.Spring;
-import Library.UI.Services.{FilePicker, PickedFile};
+import Library.UI.Services.FilePicker;
 import Library.UI.ThemeCatalog;
 import Library.UI.View.{UI, View, Window};
 
@@ -285,6 +287,36 @@ Window texts() {
 	return UI.window("Texts", 390.0, 800.0).body(UI.scroll(UI.column(labels, 4.0)));
 }
 
+/// Two fields, a slider and a button. A letter, Tab and another letter come before the next picture, and each field has its own then. After
+/// that keys move the slider, press the button, and go from there to the slider with an arrow, as Android does it.
+Window keys(Commands commands) {
+	State<string> first = State("one");
+	State<string> second = State("two");
+	State<f64> share = State(50.0);
+	Command press = commands.action("keys.press", "Press", () => {
+		Console.print(f"> button: pressed at {share.peek()}");
+	});
+	MainThread.keep(Steps([(activity) => {
+		Finger(activity).pressKeys("one", [KEYCODE_A(), KEYCODE_TAB(), KEYCODE_B()]);
+	}, (_activity) => {
+		Console.print(f"> keys: '{first.peek()}' and '{second.peek()}'");
+	}, (activity) => {
+		Finger(activity).sendKeys("twob", [KEYCODE_TAB(), KEYCODE_DPAD_RIGHT(), KEYCODE_PAGE_UP(), KEYCODE_DPAD_RIGHT()]);
+	}, (activity) => {
+		Console.print(f"> slider: {share.peek()}");
+		Finger(activity).sendKeys("twob", [KEYCODE_PAGE_DOWN(), KEYCODE_DPAD_LEFT(), KEYCODE_TAB(), KEYCODE_ENTER()]);
+	}, (activity) => {
+		// Android goes up from the button, and Tab goes back to it.
+		Finger(activity).sendKeys("twob", [KEYCODE_DPAD_UP(), KEYCODE_DPAD_RIGHT(), KEYCODE_TAB(), KEYCODE_ENTER()]);
+	}, (_activity) => {}]));
+	return UI.window("Keys", 390.0, 800.0).body(UI.column([
+		UI.textField(first),
+		UI.textField(second),
+		UI.slider(share, 0.0, 100.0),
+		UI.button(press),
+	], 8.0));
+}
+
 /// Does `work` on the main thread again and again, for some seconds, while Android goes on with its frames.
 class Ticks implements IKeptByProgram {
 	private const MainQueue<bool> times;
@@ -389,6 +421,46 @@ Window touches(Commands commands) {
 	]));
 }
 
+/// Reads files that the app brings and one that it doesn't, all in the background, and the first one also in pieces.
+Window brought() {
+	Vector<string> names = ["files/one.txt", "files/empty.txt", "files/inner/two.txt", "files/none.txt", "files/inner"];
+	Vector<Run> runs = [];
+	for name in names {
+		runs.push(App.file(name).load((bytes) => {
+			Console.print(f"> {name}: {bytes.length} bytes '{string.fromBytes(bytes)}'");
+		}));
+	}
+	string first = names[0];
+	runs.push(Run.start<string>(() => {
+		IByteStream stream = App.file(first).openRead();
+		try {
+			MemoryRange<u8> three = MemoryRange.allocate<u8>(3);
+			Vector<string> parts = [];
+			for (i64 count = stream.read(three); count > 0; count = stream.read(three)) {
+				parts.push(string.fromBytes(three.subrange(0, count)));
+			}
+			return string.join(parts, "|");
+		} finally {
+			stream.close();
+		}
+	}, (joined) => {
+		Console.print(f"> in pieces: {joined}");
+	}));
+	MainThread.keep(Steps([(_activity) => {
+		for run in runs {
+			if (!run.isDone) {
+				throw HiddenError("a file isn't loaded yet");
+			}
+		}
+		for run in runs {
+			if (!run.error.isEmpty) {
+				Console.print(f"> {run.error}");
+			}
+		}
+	}]));
+	return UI.window("Brought", 390.0, 800.0).body(UI.label("Files of the app"));
+}
+
 /// Two buttons, for a person who uses the system's list of files.
 Window files(Commands commands) {
 	State<string> said = State("nothing yet");
@@ -426,6 +498,9 @@ void main() {
 		if (part == "files") {
 			return [files(commands)];
 		}
+		if (part == "brought") {
+			return [brought()];
+		}
 		if (part == "contract") {
 			MainThread.keep(Steps([(_activity) => {
 				Console.print(f"> {halfOf(f64(words.length) - 9.0)}");
@@ -434,6 +509,9 @@ void main() {
 		}
 		if (part == "touches") {
 			return [touches(commands)];
+		}
+		if (part == "keys") {
+			return [keys(commands)];
 		}
 		if (part == "texts") {
 			return [texts()];

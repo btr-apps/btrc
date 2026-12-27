@@ -1,0 +1,17 @@
+# Tests of numbers: their text, and Math, against exact arithmetic on whole numbers of any size.
+[package]
+name = "NumbersTests"
+stdlib = ["Library.Core", "Library.Crypto", "Library.Testing"]
+
+[platform]
+modules = [{ module = "NumbersTests.LocaleTest", os = ["macos", "ios", "ipados", "linux", "android"], file = "LocaleTest.btrc" }]
+
+[[native.bindings]]
+module = "NumbersTests.RawLocale"
+os = ["macos", "ios", "ipados", "linux", "android"]
+conventions = "posix"
+sdk-header = ["locale.h"]
+symbols = ["setlocale", "LC_ALL"]
+
+[native.bindings.overrides]
+setlocale = { result = "text" }

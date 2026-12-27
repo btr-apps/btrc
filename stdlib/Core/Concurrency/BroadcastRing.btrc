@@ -1,0 +1,140 @@
+//! BroadcastRing: a ring from any number of threads to any number of readers, each of which gets everything. None of them ever waits.
+
+import Library.Core.Bytes.Bits;
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Concurrency.LineCells;
+import Library.Core.Error;
+import Library.Core.Math;
+import Library.Core.Memory.Memory;
+import Library.Core.Memory.Storage;
+
+/// The most items that a ring can have room for: `2^20`.
+const i64 BROADCAST_MAX_CAPACITY = 1048576;
+
+/// A place has a number that says what is in it, and the four numbers of the item.
+const i64 PLACE_WORDS = 5;
+
+/// The cell that says how many items were put in.
+const i64 PUT = 0;
+
+/// A ring of items of four numbers each, such as what the keyboards of a computer play. Any thread can put items in, and every reader
+/// gets all of them in the same order. None of them waits, locks or allocates.
+///
+/// The ring doesn't know its readers. A new item takes the place of the oldest one, whether or not everybody has read that. A
+/// reader that was away for too long goes on with newer ones, and `missCount` says how many it has missed.
+///
+/// ```btrc
+/// import Library.Core.Concurrency.BroadcastRing;
+///
+/// void main() {
+/// 	BroadcastRing ring = BroadcastRing(64);
+/// 	BroadcastReader one = ring.newReader();
+/// 	BroadcastReader two = ring.newReader();
+/// 	ring.tryPush(i64x4(1, 2, 3, 4));
+/// 	Vec4<i64>? first = one.tryPop();
+/// 	Vec4<i64>? second = two.tryPop();
+/// 	Console.print(first != null && second != null && first.w == second.w); // => true
+/// }
+/// ```
+public class BroadcastRing {
+	/// For the item with the number `n`, its place has `2 * n + 2` before the item's own numbers, and one less while a thread writes them.
+	private Storage<AtomicCell<i64>> words;
+	private Storage<AtomicCell<i64>> cells = LineCells.room(1);
+	/// How many items the ring has room for.
+	public const i64 capacity;
+
+	/// A ring with room for at least `minCapacity` items: the next power of two.
+	public BroadcastRing(i64 minCapacity) {
+		if (minCapacity <= 0 || minCapacity > BROADCAST_MAX_CAPACITY) {
+			throw InvalidArgumentError("BroadcastRing capacity must be in [1, 2^20]");
+		}
+		i64 room = Math.max(2, i64(Bits.nextPow2(u64(minCapacity))));
+		Storage<AtomicCell<i64>> words = Storage.zeroed<AtomicCell<i64>>(room * PLACE_WORDS);
+		for (i64 place = 0; place < room; place += 1) {
+			// As if the round before this one had been written.
+			Memory.atomicStore(Memory.read(words.start, place * PLACE_WORDS), 2 * (place - room) + 2, i32(MemoryOrder.Relaxed));
+		}
+		self.capacity = room;
+		self.words = words;
+	}
+
+	/// Puts an item in. It returns false, and the item is lost, only if another thread has been stopped in the middle of putting one in while
+	/// a whole round of others came.
+	@dsp @send public bool tryPush(Vec4<i64> item) {
+		LineCells cells = LineCells(self.cells.start);
+		i64 number = cells.get(PUT, MemoryOrder.Relaxed);
+		@proven("some thread always gets ahead") while (true) {
+			i64 place = (number & (self.capacity - 1)) * PLACE_WORDS;
+			i64 before = 2 * (number - self.capacity) + 2;
+			i64 state = Memory.atomicLoad(Memory.read(self.words.start, place), i32(MemoryOrder.Acquire));
+			if (state < before) {
+				return false;
+			}
+			if (state == before && cells.trySet(PUT, number, number + 1, MemoryOrder.AcquireRelease)) {
+				i32 release = i32(MemoryOrder.Release);
+				Memory.atomicStore(Memory.read(self.words.start, place), 2 * number + 1, release);
+				// Whoever reads one of these also sees the number above.
+				Memory.atomicStore(Memory.read(self.words.start, place + 1), item.x, release);
+				Memory.atomicStore(Memory.read(self.words.start, place + 2), item.y, release);
+				Memory.atomicStore(Memory.read(self.words.start, place + 3), item.z, release);
+				Memory.atomicStore(Memory.read(self.words.start, place + 4), item.w, release);
+				Memory.atomicStore(Memory.read(self.words.start, place), 2 * number + 2, release);
+				return true;
+			}
+			number = cells.get(PUT, MemoryOrder.Relaxed);
+		}
+		return false;
+	}
+
+	/// A reader of what is put in from now on. It belongs to one thread at a time.
+	@exclusive @send public BroadcastReader newReader() {
+		return BroadcastReader(self.words, self.cells, self.capacity, LineCells(self.cells.start).get(PUT, MemoryOrder.Acquire));
+	}
+}
+
+/// One of the readers of a `BroadcastRing`.
+public class BroadcastReader {
+	private Storage<AtomicCell<i64>> words;
+	private Storage<AtomicCell<i64>> cells;
+	private const i64 capacity;
+	/// The place in the row of all items of the one that comes next. The ring's first one was item 0.
+	@realtime public i64 position { get; private set; }
+	/// How many items this reader has missed so far, because it was away for too long.
+	@realtime public i64 missCount { get; private set; } = 0;
+
+	BroadcastReader(Storage<AtomicCell<i64>> words, Storage<AtomicCell<i64>> cells, i64 capacity, i64 position) {
+		self.words = words;
+		self.cells = cells;
+		self.capacity = capacity;
+		self.position = position;
+	}
+
+	/// The oldest item that this reader hasn't had, or null if there is none, or if another thread is still putting it in.
+	@dsp public Vec4<i64>? tryPop() {
+		// A thread that puts items in would have to be a whole ring faster to make this go round again.
+		for (i64 tries = 0; tries < 4; tries += 1) {
+			i64 place = (self.position & (self.capacity - 1)) * PLACE_WORDS;
+			i64 wanted = 2 * self.position + 2;
+			i64 state = self.word(place);
+			if (state < wanted) {
+				return null;
+			}
+			if (state == wanted) {
+				Vec4<i64> item = i64x4(self.word(place + 1), self.word(place + 2), self.word(place + 3), self.word(place + 4));
+				if (self.word(place) == wanted) {
+					self.position += 1;
+					return item;
+				}
+			}
+			// The places were used again. What came last is worth more than what is about to be overwritten as well.
+			i64 next = LineCells(self.cells.start).get(PUT, MemoryOrder.Acquire) - self.capacity / 2;
+			self.missCount += next - self.position;
+			self.position = next;
+		}
+		return null;
+	}
+
+	@inline @dsp private i64 word(i64 at) {
+		return Memory.atomicLoad(Memory.read(self.words.start, at), i32(MemoryOrder.Acquire));
+	}
+}

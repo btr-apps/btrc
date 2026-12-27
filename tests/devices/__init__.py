@@ -37,6 +37,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -54,7 +55,7 @@ ROOT = Path(__file__).resolve().parents[2]
 HOME = Path(os.environ.get("BTRC_DEVICES_HOME") or Path.home() / ".cache/btrc/devices")
 DEVICES = {  # the module of each device
     "iphone": "iphone", "iphone27": "iphone", "ipad": "iphone", "safari": "safari", "android": "android", "android-10": "android", "chrome": "chrome",
-    "chrome-swiftshader": "chrome", "chrome-one-thread": "chrome", "linux-arm64": "linux", "linux-arm64-glibc": "linux", "windows": "windows"}
+    "chrome-swiftshader": "chrome", "chrome-one-thread": "chrome", "firefox": "firefox", "firefox-one-thread": "firefox", "linux-arm64": "linux", "linux-arm64-glibc": "linux", "windows": "windows"}
 SIGNAL = re.compile(rb"(?m)^(Child process terminated with signal \d+: .*|Aborted|Segmentation fault|Killed|Terminated|Bus error|"
                     rb"Illegal instruction|Floating point exception)( \(core dumped\))? *\n\Z")
 BUILD = """import json, os, sys
@@ -259,6 +260,34 @@ def alone(path: Path):
         with preparing():
             fcntl.flock(file, fcntl.LOCK_EX)
         yield
+
+
+def end_all_of(folder: str | Path) -> None:
+    """Ends each process of this user that has a path in `folder` as a word of its command line. The runner itself has made that folder. A program
+    on the simulator, or one that has left its group, isn't a child of anything that the runner knows."""
+    folder = Path(folder)
+    if not folder.is_absolute() or len(folder.parts) < 3 or folder.stat().st_uid != os.getuid() or Path.home().is_relative_to(folder):
+        raise ValueError(f"{folder} isn't a folder of tests")
+    inside = (f"{folder}/", f"{folder.resolve()}/")
+    end_each(lambda words: any(word.startswith(inside) for word in words))
+
+
+def end_each(fits: Callable[[list[str]], bool]) -> None:
+    """Ends each process of this user whose command line fits, but this one."""
+    told = subprocess.run(["ps", "-U", str(os.getuid()), "-ww", "-o", "pid=,args="], capture_output=True, text=True, check=True).stdout
+    for pid, *words in map(str.split, told.splitlines()):
+        if int(pid) != os.getpid() and fits(words):
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.kill(int(pid), signal.SIGKILL)
+
+
+def taken(lock) -> bool:
+    """Takes a lock if nobody has it. It's free again when the file is closed."""
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    return True
 
 
 def started(here: Device) -> bool:

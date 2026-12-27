@@ -13,7 +13,7 @@ i32 main(Vector<string> args) {
 		CommandParameter("identity", description = "The name of the certificate in the keychain that signs the app", fallback = JSONValue.Text("")),
 		CommandParameter("provisioning", description = "Apple's file that lets devices run the app", fallback = JSONValue.Text("")),
 	]), (given) => {
-		string missing = writeApp(AppFacts(given.text("package")), given.text("program"), [], given.text("out"), Signer(given.text("identity"), given.text("provisioning")));
+		string missing = writeApp(AppFacts(given.text("package"), given.text("program")), given.text("program"), [], given.text("out"), Signer(given.text("identity"), given.text("provisioning")));
 		if (!missing.isEmpty) {
 			Console.printError(missing);
 		}

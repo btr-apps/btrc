@@ -494,9 +494,16 @@ public class Inflater {
 		if (from < 0 || from > out.length - count || to > out.length - count) {
 			throw IndexError(from, out.length);
 		}
-		for (i64 i = 0; i < count; i += 1) {
+		// Bytes that repeat after `distance` do so after its multiples as well, and one of those is a word or more.
+		i64 period = distance;
+		while (period > 0 && period < INFLATE_WORD_BYTES) {
+			period *= 2;
+		}
+		i64 first = Math.min(count, period - distance);
+		for (i64 i = 0; i < first; i += 1) {
 			out[to + i] = out[from + i];
 		}
+		Inflater.copy(out, to + first, end, out, from, count - first);
 		return stop;
 	}
 
@@ -608,6 +615,16 @@ public class Inflater {
 			}
 			if (distance > history + to) {
 				throw CompressionError("Deflate backreference distance exceeds output buffer");
+			}
+			// Most copies are short, of bytes that are in `out`, and have room for whole words. What these write after the copy is written again.
+			if (distance >= INFLATE_WORD_BYTES && distance <= to - begin && length + INFLATE_WORD_BYTES <= end - to) {
+				i64 stop = to + length;
+				while (to < stop) {
+					Bytes.writeU64LE(out, to, Bytes.readU64LE(out, to - distance));
+					to += INFLATE_WORD_BYTES;
+				}
+				to = stop;
+				continue;
 			}
 			self.copyLeft = length;
 			self.copyDistance = distance;

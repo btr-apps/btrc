@@ -1,11 +1,10 @@
 //! What a page asks a server for. The browser sends the request itself, and the thread waits for the answer or hears of it.
 
-import Library.Core.Concurrency.{MainQueue, MainReceivers};
+import Library.Core.Concurrency.{Atomic, MainQueue, MainReceivers, Mutex};
 import Library.Core.Memory.Runtime;
 import Library.Interop.Web.RawRequest;
 
-/// What helps, too. A program with threads runs beside the page and can't show a window there.
-const string CANNOT_WAIT = "a page with one thread can't wait for an answer. A program without a window can, if it's built with `--processor wasm32_threads`";
+const string CANNOT_WAIT = "this page has one thread, and it can't wait for an answer here: see Runtime.canWait";
 
 /// What a server answered.
 public class WebAnswer {
@@ -26,26 +25,28 @@ public class WebAnswer {
 /// Sends a request, and waits for the answer: for at most `timeoutMs`, or as long as the browser does if that is 0. Returns null if there is
 /// no answer that the page may read. A browser doesn't say why.
 ///
-/// A page with one thread has only its own, which may not wait. There it throws `ErrorKind.Unsupported` for `operation` and `path`.
-@blocking(io) public WebAnswer? waitForAnswer(string operation, string path, string method, string address, Vector<(string, string)> headers, MemoryRange<u8>? body = null, u32 timeoutMs = 0) {
-	if (!Runtime.hasThreads()) {
+/// In a page with one thread the browser goes on with the page meanwhile. Where the caller can't wait it asks nothing, and throws
+/// `ErrorKind.Unsupported` for `operation` and `path`: see `Runtime.canWait`.
+@blocking(io, threadWait) public WebAnswer? waitForAnswer(string operation, string path, string method, string address, Vector<(string, string)> headers, MemoryRange<u8>? body = null, u32 timeoutMs = 0) {
+	if (!Runtime.canWait()) {
 		throw PlatformError(operation, path = path, kind = ErrorKind.Unsupported, detail = CANNOT_WAIT);
 	}
-	XMLHttpRequest request = requestOf(method, address, headers, timeoutMs, false);
-	XMLHttpRequest_send(request, body || MemoryRange.allocate<u8>(0));
-	return answerOf(request);
-}
-
-XMLHttpRequest requestOf(string method, string address, Vector<(string, string)> headers, u32 timeoutMs, bool comesLater) {
 	XMLHttpRequest request = XMLHttpRequest_constructor();
-	XMLHttpRequest_open(request, method, address, comesLater);
+	WaitingRequest waiting = XMLHttpRequest_valueOf(request);
+	WaitingRequest_open(waiting, method, address, !Runtime.hasThreads());
 	XMLHttpRequest_setResponseType(request, "arraybuffer");
 	XMLHttpRequest_setTimeout(request, timeoutMs);
 	for header in headers {
 		var (name, value) = header;
 		XMLHttpRequest_setRequestHeader(request, name, value);
 	}
-	return request;
+	MemoryRange<u8> sent = body || MemoryRange.allocate<u8>(0);
+	if (Runtime.hasThreads()) {
+		WaitingRequest_send(waiting, sent);
+	} else {
+		sendAndSuspend(request, sent);
+	}
+	return answerOf(request);
 }
 
 /// What came of a request that has ended, or null if there is no answer that the page may read.
@@ -57,6 +58,28 @@ WebAnswer? answerOf(XMLHttpRequest request) {
 	return WebAnswer(status, XMLHttpRequest_statusText(request), XMLHttpRequest_getAllResponseHeaders(request), XMLHttpRequest_response(request).toBytes());
 }
 
+/// Sends `request` and lets the page go on until it has ended, in whatever way.
+void sendAndSuspend(XMLHttpRequest request, MemoryRange<u8> body) {
+	Atomic<bool> isOver = Atomic<bool>(false);
+	CondVar changed = CondVar();
+	OnAnswer ended = OnAnswer(() => {
+		isOver.set(true);
+		changed.wakeAll();
+	});
+	try {
+		listenAnswer(ended, request, "loadend", false);
+		XMLHttpRequest_send(request, body);
+		// With one thread nothing can come between the look and the wait, so the mutex is only there because `wait` takes one.
+		Mutex<bool> page = Mutex<bool>(true);
+		MutexGuard<bool> guard = page.lock();
+		while (!isOver.get()) {
+			changed.wait(guard);
+		}
+	} finally {
+		ended.close();
+	}
+}
+
 /// A request whose answer comes later, which the program keeps until then.
 public class WebQuestion implements IKeptByProgram {
 	private const XMLHttpRequest request;
@@ -64,7 +87,9 @@ public class WebQuestion implements IKeptByProgram {
 
 	/// Sends a request, and calls `heard` with the answer, or with null if there is none that the page may read. The page goes on meanwhile.
 	public WebQuestion(string method, string address, @ui Function<void(WebAnswer?)> heard) {
-		XMLHttpRequest request = requestOf(method, address, [], 0, true);
+		XMLHttpRequest request = XMLHttpRequest_constructor();
+		XMLHttpRequest_open(request, method, address);
+		XMLHttpRequest_setResponseType(request, "arraybuffer");
 		self.request = request;
 		self.over = OnLoaded(() => {
 			try {

@@ -1,0 +1,21 @@
+//! Main: the window "Own font" with Qt, which measures and draws its labels itself.
+
+import Library.Core.Text.ConsoleOutput;
+import Library.UI.Backends.{Qt, QtApplication};
+import UILook.OwnFont;
+
+i32 main() {
+	ConsoleOutput.useThread();
+	if (!useQt()) {
+		Console.print("this computer has no Qt 6");
+		return 77;
+	}
+	bringFont();
+	OwnFont window = OwnFont((_backend, _labels) => {});
+	QtApplication system = QtApplication();
+	system.run(() => window.open(system), null, () => {
+		window.close();
+	});
+	Console.print(window.result);
+	return window.result == OwnFont.RIGHT ? 0 : 1;
+}

@@ -1,4 +1,4 @@
-//! Moved from test_stdlib_system_net.TestLibraryNet.
+//! End-to-end build and live execution tests for `Library.System` and `Library.Net`.
 
 import Library.Core.Concurrency.Task;
 import Library.Core.Errors.ErrorCodes;
@@ -31,7 +31,7 @@ bool unixSendBlockingRoundTrip(UnixStream cli, UnixStream srv) {
 }
 
 @test void liveUnixLoopback() {
-	Test.needs(TestNeed.POSIX);
+	Test.needs(TestNeed.Sockets);
 	Test.prints(["true"]);
 	string sockPath = "btrc_net_unix.sock";
 	UnixListener uListener = UnixListener.bind(sockPath);

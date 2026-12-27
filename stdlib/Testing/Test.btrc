@@ -1,6 +1,7 @@
 //! Test: what a test says about itself in its first lines, such as what it needs from the computer.
 
 import Library.Core.Data.JSON;
+import Library.Core.Memory.Runtime;
 import Library.System.{Env, TargetOS};
 
 /// What a test can need that not every computer has.
@@ -19,8 +20,13 @@ public enum TestNeed : u8 {
 	IPhone,
 	Android,
 	Browser,
+	/// A page of a browser with its document, in which a window opens. A page whose program has threads has none for it.
+	Page,
 	/// Programs that it starts, which iOS and browsers refuse.
 	ChildProcesses,
+	/// Threads beside its own, because it waits in a loop for what another one does, or sleeps while it has a mutex locked. A page whose
+	/// program has one thread hasn't got them.
+	Threads,
 	/// Folders, and files with links, owners, modes and times, which a page in a browser hasn't got.
 	Folders,
 	/// Files with two names, which Android refuses.
@@ -29,6 +35,11 @@ public enum TestNeed : u8 {
 	Sockets,
 	/// The functions of POSIX, which Windows and browsers haven't got.
 	POSIX,
+	/// `btrc-build`, for a test of the compiler's own commands. They aren't in the test's program, so it runs each time. A phone, a guest
+	/// or a page hasn't got it: there the test does nothing, and is listed with what it needs.
+	Compiler,
+	/// LLDB, and on a Mac the permission to use it without a password.
+	Debugger,
 }
 
 /// The name of `need` alone, such as `GPU`.
@@ -49,7 +60,7 @@ public class TestNeedError extends Error {
 }
 
 /// Whether this system meets `need`, or null if that isn't a matter of the system.
-@noThrow bool? systemHas(TestNeed need) {
+bool? systemHas(TestNeed need) {
 	TargetOS system = PlatformInfo.current().target;
 	switch (need) {
 		case TestNeed.Linux:
@@ -64,15 +75,21 @@ public class TestNeedError extends Error {
 			return system == TargetOS.Android;
 		case TestNeed.Browser:
 			return system == TargetOS.Web;
+		case TestNeed.Page:
+			return system == TargetOS.Web && !Runtime.hasThreads();
 		case TestNeed.ChildProcesses:
 			return system != TargetOS.Web && system != TargetOS.IOS && system != TargetOS.IPadOS;
+		case TestNeed.Threads:
+			return Runtime.hasThreads();
 		case TestNeed.Folders, TestNeed.Sockets:
 			return system != TargetOS.Web;
 		case TestNeed.POSIX:
 			return system != TargetOS.Web && system != TargetOS.Windows;
 		case TestNeed.HardLinks:
 			return system != TargetOS.Web && system != TargetOS.Android;
-		case TestNeed.GPU, TestNeed.Window, TestNeed.Network, TestNeed.Alone:
+		case TestNeed.Compiler:
+			return Env.has("BTRC_ENGINE") ? null : false;
+		case TestNeed.GPU, TestNeed.Window, TestNeed.Network, TestNeed.Alone, TestNeed.Debugger:
 			return null;
 	}
 }

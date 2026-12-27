@@ -1,0 +1,129 @@
+//! What a binding gets of a class of the JVM, from a class file or an archive of them.
+//! Written by hand.
+
+import DeclarationReaderTests.{Asked, ClassBytes};
+import DeclarationReaders.Declarations;
+import Library.Core.Compression.Zip;
+import Library.Core.Data.JSONNode;
+import Library.Testing.{Expect, Test};
+
+const string OWNER = "PowerManager";
+
+Found readPowerManager(const MemoryRange<u8> data, string file = "PowerManager.class", string versions = "") {
+	return readClasses(file, data, [f"{OWNER}.PARTIAL_WAKE_LOCK", f"{OWNER}.FLAG_ON", f"{OWNER}.GREET", f"{OWNER}.newWakeLock"], versions);
+}
+
+@test void anArchiveHasClassesWithConstantsAndMethods() {
+	ZipWriter archive = ZipWriter();
+	archive.addEntry("android/os/PowerManager.class", ClassBytes().made());
+	archive.addText("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\n");
+	Found found = readPowerManager(archive.finish(), "android.jar");
+	Expect.isTrue(rowOf(found.types, OWNER)["closeable"].boolean, "it's an AutoCloseable");
+	Expect.equal(rowOf(found.constants, f"{OWNER}.PARTIAL_WAKE_LOCK")["value"].text, "1");
+	Expect.equal(rowOf(found.constants, f"{OWNER}.FLAG_ON")["type_hint"].text, "Z");
+	Expect.equal(rowOf(found.constants, f"{OWNER}.GREET")["value"].text, "\"hi\\n\\\"ok\\\" café\"");
+	JSONNode method = rowOf(found.functions, f"{OWNER}.newWakeLock");
+	Vector<string> parameters = [];
+	for each in method["params"].items {
+		parameters.push(f"{each["name"].text}: {each["type"]["raw"].text}");
+	}
+	Expect.equalItems(parameters, ["levelAndFlags: I", "tag: Ljava/lang/String;"]);
+	Expect.isTrue(method["result"]["nullable"].boolean);
+	Expect.isFalse(method["params"].items[1]["type"]["nullable"].boolean);
+	Expect.equal(method["thread"].text, "ui");
+	Expect.equal(method["availability"].text, "api 29");
+}
+
+@test void aClassFileThatNoCompilerWritesIsRefused() {
+	ClassBytes name = ClassBytes();
+	name.hasNumberForName = true;
+	Expect.throws(() => {
+		readPowerManager(name.made());
+	}, "is no text");
+	ClassBytes constant = ClassBytes();
+	constant.value = "class";
+	Expect.throws(() => {
+		readPowerManager(constant.made());
+	}, "a value that is no constant");
+	ClassBytes text = ClassBytes();
+	text.value = "text";
+	Expect.throws(() => {
+		readPowerManager(text.made());
+	}, "its value is a text");
+	MemoryRange<u8> whole = ClassBytes().made();
+	for length in [i64(8), 100, whole.length - 3] {
+		Expect.throws(() => {
+			readPowerManager(whole.sliceTo(length));
+		}, "ends too early", f"{length} bytes");
+	}
+}
+
+/// A name gets into the binding's text, so it can't have a character that ends a text or a line there.
+@test void aNameOrATypeThatIsNoneIsRefused() {
+	for descriptor in ["()V\") void pwn(); //", "(I", "I", "(Lbad name;)V", "(Q)V", "(Lcom/example/Foo\n;)V"] {
+		ClassBytes file = ClassBytes();
+		file.descriptor = descriptor;
+		string said = Expect.throws(() => {
+			readPowerManager(file.made());
+		}, "", descriptor);
+		Expect.isTrue(said.contains("describes no method") || said.contains("is no type"), f"{descriptor}: {said}");
+	}
+	ClassBytes owner = ClassBytes();
+	owner.owner = "com/example/Foo\n";
+	Expect.throws(() => {
+		readPowerManager(owner.made());
+	}, "can't be the name of a class");
+	ClassBytes field = ClassBytes();
+	field.field = "FOO\n";
+	Expect.throws(() => {
+		readPowerManager(field.made());
+	}, "can't be the name of a field");
+}
+
+@test void aTextWithACharacterThatNoLiteralHasIsNotThere() {
+	ClassBytes file = ClassBytes();
+	file.greeting = "bad\u{7}bell";
+	Found found = readPowerManager(file.made());
+	Expect.isFalse(found.constants.has(f"{OWNER}.GREET"));
+	Expect.isTrue(found.constants.has(f"{OWNER}.FLAG_ON"));
+}
+
+/// The entries that no program can name aren't opened. These aren't even class files.
+@test void anArchiveHasOnlyTheClassesThatAProgramCanName() {
+	ZipWriter archive = ZipWriter();
+	for name in ["META-INF/versions/9/module-info", "android/app/package-info", "module-info", "META-INF/PowerManager"] {
+		archive.addText(f"{name}.class", "no class");
+	}
+	for owner in ["z/PowerManager", "a/PowerManager"] {
+		ClassBytes file = ClassBytes();
+		file.owner = owner;
+		file.greeting = owner;
+		archive.addEntry(f"{owner}.class", file.made());
+	}
+	const MemoryRange<u8> made = archive.finish();
+	Found found = readPowerManager(made, "android.jar");
+	Expect.equal(rowOf(found.constants, f"{OWNER}.GREET")["value"].text, "\"a/PowerManager\"", "the first of two in the order of their names");
+	Expect.equal(rowOf(found.functions, f"{OWNER}.newWakeLock")["owner"].text, "a/PowerManager");
+	found = readClasses("android.jar", made, ["z/PowerManager.newWakeLock"]);
+	Expect.equal(rowOf(found.functions, "z/PowerManager.newWakeLock")["owner"].text, "z/PowerManager");
+}
+
+/// A member is there since the latest of three versions: its own, its class's, and that of the interface it comes from.
+@test void theFileOfVersionsSaysSinceWhenAMemberIsThere() {
+	const string METHOD = "newWakeLock(ILjava/lang/String;)Landroid/os/PowerManager$WakeLock;";
+	string beside = "<class name=\"android/os/Later\" since=\"5\">\n<method name=\"METHOD\"/>\n</class>\n".replace("METHOD", METHOD);
+	for inside, version in {
+		f"<method name=\"{METHOD}\" since=\"97\"/>": "api 97",
+		f"<method name=\"{METHOD}\"/>": "api 31",
+		"<implements name=\"android/os/Later\" since=\"98\"/>": "api 98",
+		"<implements name=\"android/os/Later\"/>": "api 31",
+		"<method name=\"other()V\" since=\"99\"/>": "api 31",
+	} {
+		string text = f"<api version=\"3\">\n<class name=\"android/os/PowerManager\" since=\"31\">\n{inside}\n</class>\n{beside}</api>\n";
+		Found found = readPowerManager(ClassBytes().made(), versions = text);
+		Expect.equal(rowOf(found.functions, f"{OWNER}.newWakeLock")["availability"].text, version, inside);
+	}
+	string older = "<api version=\"3\">\n<class name=\"android/os/PowerManager\" since=\"1\">\n</class>\n</api>\n";
+	Found found = readPowerManager(ClassBytes().made(), versions = older);
+	Expect.equal(rowOf(found.functions, f"{OWNER}.newWakeLock")["availability"].text, "api 29", "its annotation counts too");
+}

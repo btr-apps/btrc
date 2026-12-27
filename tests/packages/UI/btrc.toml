@@ -2,3 +2,42 @@
 [package]
 name = "UITests"
 stdlib = ["Library.Commands", "Library.Core", "Library.Geometry", "Library.Image", "Library.System", "Library.Testing", "Library.Testing.UI", "Library.UI"]
+
+# What the tests see of the page in which they run.
+[[platform.modules]]
+module = "UITests.WebPage"
+os = ["web"]
+file = "Web/Page.btrc"
+
+[[platform.modules]]
+module = "UITests.WebPage"
+os = ["linux", "macos", "ios", "ipados", "windows", "android"]
+file = "Web/NoPage.btrc"
+
+[[native.bindings]]
+module = "UITests.RawPage"
+os = ["web"]
+conventions = "web"
+idl = ["Web/page.webidl"]
+symbols = [
+	"CSSStyleDeclaration.getPropertyValue", "DOMRect.height", "DOMRect.width", "DOMRect.x", "DOMRect.y", "Document.createRange",
+	"Document.querySelectorAll", "Element.click", "Element.clientWidth", "Element.getAttribute", "Element.getBoundingClientRect",
+	"Element.innerText", "Element.scrollWidth", "Element.setScrollTop", "NodeList.item", "NodeList.length", "Range.getBoundingClientRect",
+	"Range.selectNodeContents", "Window.document", "Window.getComputedStyle", "Window.innerHeight", "Window.innerWidth",
+]
+
+[[native.bindings.callbacks]]
+name = "OnFrame"
+thread = "ui"
+mode = "c"
+params = [{ name = "time", c-type = "double", type = "f64" }, { name = "context", role = "context", c-type = "void *" }]
+calls = [{ name = "requestFrame", symbol = "Window.requestAnimationFrame", fn = "callback", ctx = "callbackContext" }]
+
+[[platform.modules]]
+os = ["macos"]
+modules = [
+	"AppKitBarsTest.btrc", "AppKitControlsTest.btrc", "AppKitDisplayTest.btrc", "AppKitFieldsTest.btrc", "AppKitFormTest.btrc",
+	"AppKitPaintingTest.btrc",
+	"Scrolling/AScrollInARealWindowAllocatesNothingButTheTextOfNewRows.btrc",
+	"Text/ALabelOfAppkitIsAsWideAsItsLongestLine.btrc", "Text/LabelsAreAsHighAsTheirLines.btrc",
+]

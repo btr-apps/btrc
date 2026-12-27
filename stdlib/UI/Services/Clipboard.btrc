@@ -1,13 +1,19 @@
-//! Clipboard: the text that a person copies in one app and pastes in another.
+//! Clipboard: what a person copies in one app, or in one view, and pastes in another.
 
+import Library.Commands.Content;
+import Library.Core.Collections.Handle;
+import Library.Core.Concurrency.{MainQueue, MainReceivers};
 import Library.Core.Reactive.Background;
 import Library.UI.Services.UIServices;
+import Library.UI.View.View;
 
 /// The clipboard of the system.
 ///
 /// Nothing here answers at once: an iPhone and a browser may ask the person first, and Wayland asks the app that has the text. So
 /// each call returns a `Run`, which ends when it's done. A command can return that `Run` as its own, and then what a paste changes
 /// is a part of the command, also for its undo.
+///
+/// An app seldom needs it. A view that `gives` something and one that `takes` a command have Cut, Copy and Paste already.
 ///
 /// The functions with a name use a clipboard of that name, which other apps don't see. Only macOS has these.
 ///
@@ -23,30 +29,145 @@ import Library.UI.Services.UIServices;
 public class Clipboard {
 	/// Gives the text of the clipboard to `take`, or null if it has none. On some systems that is before this returns.
 	public static Run readText(@ui Function<void(string?)> take) {
-		return read(null, take);
+		return readTextOf(null, take);
 	}
 
 	/// Puts `text` in place of what is on the clipboard. A browser only lets an app do that while it handles a click or a key.
 	public static Run writeText(string text) {
-		return write(text, null);
+		return writeTextOf(text, null);
 	}
 
 	/// Leaves nothing on the clipboard.
 	public static Run clear() {
-		return write(null, null);
+		return writeTextOf(null, null);
 	}
 
 	public static Run readTextNamed(string name, @ui Function<void(string?)> take) {
-		return read(checkedName(name), take);
+		return readTextOf(checkedName(name), take);
 	}
 
 	public static Run writeTextNamed(string name, string text) {
-		return write(text, checkedName(name));
+		return writeTextOf(text, checkedName(name));
 	}
 
 	public static Run clearNamed(string name) {
-		return write(null, checkedName(name));
+		return writeTextOf(null, checkedName(name));
 	}
+
+	/// Gives `take` what is on the clipboard in all its forms: files, a text, and items if this app has copied them. Null when there is nothing
+	/// that an app can use.
+	public static Run read(@ui Function<void(Content?)> take) {
+		Copied? own = Copied.now();
+		if (own != null) {
+			Run known = Run();
+			known.end(known.use(() => {
+				take(own.content);
+			}));
+			return known;
+		}
+		IContentClipboard? board = servicesOfProgram() as IContentClipboard?;
+		if (board == null) {
+			return readTextOf(null, (text) => {
+				take(Copied.ofText(text));
+			});
+		}
+		Run run = Run();
+		board.readContent((content, error) => {
+			run.end(error != "" ? error : run.use(() => {
+				take(content);
+			}));
+		});
+		return run;
+	}
+
+	/// Puts `content` on the clipboard: its text and its files for other apps, and all of it for this one.
+	public static Run write(Content content) {
+		return Copied(content).write();
+	}
+}
+
+/// What this app has put on the clipboard, until something else is there. No clipboard of a system has the items of an app, so they stay here.
+class Copied implements IKeptByProgram {
+	const Content content;
+	/// All that is known of it.
+	const ContentOffer offer;
+	/// The view that it comes out of, or none.
+	const Handle<View> source;
+	/// Whether it leaves its place when it's pasted there. That happens once, and what is pasted after that is a copy.
+	bool isCut;
+	/// Its text on the clipboard.
+	private const string text;
+	private i64 changes = 0;
+
+	Copied(Content content, Handle<View> source = Handle(), bool isCut = false) {
+		self.content = content;
+		self.offer = ContentOffer.of(content);
+		self.source = source;
+		self.isCut = isCut;
+		self.text = content.text;
+	}
+
+	/// The last that this app has put on the clipboard. Something else can be there since.
+	static Copied? last() {
+		return MainThread.kept((thing) => (thing as Copied?) != null) as Copied?;
+	}
+
+	/// What this app has put on the clipboard, if the system says that it's still there. Otherwise null.
+	static Copied? now() {
+		Copied? own = Copied.last();
+		IContentClipboard? board = own != null ? servicesOfProgram() as IContentClipboard? : null;
+		if (own == null || board == null) {
+			return null;
+		}
+		if (board.clipboardChanges != own.changes) {
+			MainThread.letGo(own);
+			return null;
+		}
+		return own;
+	}
+
+	/// `text` as a content, or null for none. On a system whose clipboard has only texts for us, a text that this app has copied stands for all
+	/// that it came with.
+	static Content? ofText(string? text) {
+		Copied? own = Copied.last();
+		if (own != null && own.text == (text || "")) {
+			return own.content;
+		}
+		return text != null && !text.isEmpty ? Content.ofText(text) : null;
+	}
+
+	/// Puts it on the clipboard, in place of what is there.
+	Run write() {
+		Copied? before = Copied.last();
+		if (before != null) {
+			MainThread.letGo(before);
+		}
+		IContentClipboard? board = servicesOfProgram() as IContentClipboard?;
+		if (board == null) {
+			Run written = writeTextOf(self.text.isEmpty ? null : self.text, null);
+			MainThread.keep(self);
+			return written;
+		}
+		Run run = Run();
+		board.writeContent(self.content, (error) => {
+			if (error == "") {
+				self.changes = board.clipboardChanges;
+				MainThread.keep(self);
+			}
+			run.end(error);
+		});
+		return run;
+	}
+}
+
+/// What is on the clipboard, as far as that is known before it's read.
+ContentOffer offerOfClipboard() {
+	IContentClipboard? board = servicesOfProgram() as IContentClipboard?;
+	Copied? own = board != null ? Copied.now() : Copied.last();
+	if (own != null) {
+		return own.offer;
+	}
+	return board != null ? board.clipboardOffer : ContentOffer(hasText = true);
 }
 
 string checkedName(string name) {
@@ -56,7 +177,7 @@ string checkedName(string name) {
 	return name;
 }
 
-Run read(string? name, @ui Function<void(string?)> take) {
+Run readTextOf(string? name, @ui Function<void(string?)> take) {
 	Run run = Run();
 	servicesOfProgram().readClipboard(name, (text, error) => {
 		run.end(error != "" ? error : run.use(() => {
@@ -66,7 +187,7 @@ Run read(string? name, @ui Function<void(string?)> take) {
 	return run;
 }
 
-Run write(string? text, string? name) {
+Run writeTextOf(string? text, string? name) {
 	Run run = Run();
 	servicesOfProgram().writeClipboard(text, name, (error) => {
 		run.end(error);

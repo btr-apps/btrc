@@ -1,0 +1,649 @@
+//! DBusConnection: a program's place on the bus of a Linux desktop. It offers objects to other programs there, and calls theirs.
+//!
+//! It can't pass on open files yet, or use an address that isn't the path of a socket.
+
+import Library.Core.Concurrency.{Atomic, BlockingQueue, Mutex, Task};
+import Library.Net.{UnixSocket, URL};
+import Library.System.{Env, Process};
+import Library.System.DBus.{DBusInterface, DBusListeners, DBusMessage, DBusValue};
+
+const string PROPERTIES = "org.freedesktop.DBus.Properties";
+const string INTROSPECTABLE = "org.freedesktop.DBus.Introspectable";
+const string PEER = "org.freedesktop.DBus.Peer";
+
+/// Wants the name now or not at all (DBUS_NAME_FLAG_DO_NOT_QUEUE).
+const u32 NOT_LATER = 4;
+/// The bus has given the name, or the program had it already (DBUS_REQUEST_NAME_REPLY_PRIMARY_OWNER and ..._ALREADY_OWNER).
+const i64 NAME_IS_OURS = 1;
+const i64 NAME_WAS_OURS = 4;
+
+const i32 GREETING_MS = 5000;
+/// How long a call waits, as in the other libraries for D-Bus.
+const i32 USUAL_WAIT_MS = 25000;
+const i64 NANOS_PER_MS = 1000000;
+
+/// An object of this program that others can reach.
+class DBusObject {
+	const string path;
+	Vector<DBusInterface> interfaces;
+
+	DBusObject(string path, Vector<DBusInterface> interfaces) {
+		self.path = path;
+		self.interfaces = interfaces;
+	}
+}
+
+/// The calls that wait for their answers, by their numbers.
+class DBusWaiting {
+	const Map<u32, BlockingQueue<DBusMessage>> calls = Map<u32, BlockingQueue<DBusMessage>>();
+	/// Why no more answers come, or null while they do.
+	string? ending = null;
+
+	DBusWaiting() {}
+}
+
+/// The socket and what all threads of a connection share.
+class DBusLink {
+	@closes private const UnixStream stream;
+	private const Atomic<u32> lastNumber = Atomic<u32>(0);
+	/// Held while a message is written, so that it arrives in one piece.
+	private const Mutex<bool> writing = Mutex<bool>(false);
+	private const Mutex<DBusWaiting> waiting = Mutex<DBusWaiting>(DBusWaiting());
+	private const Mutex<Vector<DBusObject>> objects = Mutex<Vector<DBusObject>>([]);
+	private const Atomic<i64> lastListener = Atomic<i64>(0);
+	private const Mutex<DBusListeners> listeners = Mutex<DBusListeners>(DBusListeners());
+
+	DBusLink(@closes UnixStream stream) {
+		self.stream = stream;
+	}
+
+	~DBusLink() {
+		self.stream.close();
+	}
+
+	@send private u32 newNumber() {
+		u32 number = self.lastNumber.add(1) + 1;
+		return number == 0 ? self.newNumber() : number; // No message has the number 0.
+	}
+
+	@send private void send(DBusMessage message, u32 number) {
+		MemoryRange<u8> bytes = message.bytes(number);
+		MutexGuard<bool> guard = self.writing.lock();
+		self.stream.writeAll(bytes);
+		guard.unlock();
+	}
+
+	@send DBusValue call(@exclusive DBusMessage message, string answers, i32 timeoutMs) {
+		u32 number = self.newNumber();
+		BlockingQueue<DBusMessage> answer = BlockingQueue<DBusMessage>(1);
+		self.expect(number, answer);
+		DBusMessage? came = null;
+		try {
+			self.send(message, number);
+			came = answer.popWithin(i64(timeoutMs) * NANOS_PER_MS);
+		} finally {
+			self.waiting.lock().value.calls.remove(number);
+		}
+		if (came == null) {
+			string? ending = self.waiting.lock().value.ending;
+			throw StateError(ending || f"'{message.destination}' didn't answer '{message.member}' within {timeoutMs} ms");
+		}
+		if (came.kind == DBusMessageKind.Failure) {
+			throw DBusError(came.errorName, came.body.length == 0 ? came.errorName : came.body[0].asText() || came.errorName);
+		}
+		if (came.types != answers) {
+			throw FormatError(f"'{message.member}' of '{message.destination}' answered with values of the types '{came.types}' and not '{answers}'");
+		}
+		return came.body;
+	}
+
+	@send private void expect(u32 number, BlockingQueue<DBusMessage> answer) {
+		MutexGuard<DBusWaiting> guard = self.waiting.lock();
+		string? ending = guard.value.ending;
+		if (ending != null) {
+			throw StateError(ending);
+		}
+		guard.value.calls[number] = answer;
+	}
+
+	@send bool isOver { get => self.waiting.lock().value.ending != null; }
+
+	/// Reads what comes until the connection ends.
+	@send void run() {
+		string ending = "the connection to D-Bus has ended";
+		try {
+			while (true) {
+				DBusMessage? message = self.receive();
+				if (message == null) {
+					break;
+				}
+				if (message.kind == DBusMessageKind.Call) {
+					self.answer(message);
+				} else if (message.kind == DBusMessageKind.Signal) {
+					self.hear(message);
+				} else {
+					self.pass(message);
+				}
+			}
+		} catch (IError error) {
+			ending = f"{ending}: {error.message()}";
+		}
+		MutexGuard<DBusWaiting> guard = self.waiting.lock();
+		guard.value.ending = ending;
+		for number, answer in guard.value.calls {
+			answer.close();
+		}
+	}
+
+	/// Has `run` return, and every call that still waits.
+	@noThrow @send void end() {
+		self.stream.disconnect();
+	}
+
+	@send @exclusive private DBusMessage? receive() {
+		MemoryRange<u8> start = MemoryRange.allocate<u8>(FIXED_BYTES);
+		if (!self.fill(start)) {
+			return null;
+		}
+		MemoryRange<u8> bytes = MemoryRange.allocate<u8>(DBusMessage.lengthOf(start));
+		bytes.copyFrom(start);
+		if (!self.fill(bytes.sliceFrom(FIXED_BYTES))) {
+			throw FormatError("it ended in the middle of a message");
+		}
+		return DBusMessage.from(bytes);
+	}
+
+	/// Reads until `bytes` is full. False if the connection has ended before the first of them.
+	@send private bool fill(MemoryRange<u8> bytes) {
+		i64 done = 0;
+		while (done < bytes.length) {
+			i64 count = self.stream.read(bytes.sliceFrom(done));
+			if (count == 0) {
+				if (done > 0) {
+					throw FormatError("it ended in the middle of a message");
+				}
+				return false;
+			}
+			done += count;
+		}
+		return true;
+	}
+
+	/// Calls the functions that listen to a signal, one after the other.
+	@send private void hear(@exclusive DBusMessage message) {
+		DBusNews news = DBusNews(message);
+		if (news.isOfOwners && message.types == "sss") {
+			self.listeners.lock().value.rename(message.body[0].letters, message.body[2].letters);
+		}
+		Vector<DBusListener> found = self.listeners.lock().value.forNews(news);
+		for each in found {
+			each.hear(message);
+		}
+	}
+
+	@send i64 newListenerNumber() {
+		return self.lastListener.add(1) + 1;
+	}
+
+	/// Has the bus pass on the signals of a listener from now on.
+	@send void listen(DBusListener listener) {
+		self.listeners.lock().value.all.push(listener);
+		try {
+			self.call(callOf(BUS, BUS_PATH, BUS, "AddMatch", DBusValue.row([DBusValue.text(listener.ownerRule)])), "", USUAL_WAIT_MS);
+			self.know(listener);
+			self.call(callOf(BUS, BUS_PATH, BUS, "AddMatch", DBusValue.row([DBusValue.text(listener.rule)])), "", USUAL_WAIT_MS);
+		} catch (IError error) {
+			self.stopListening(listener.number);
+			throw error;
+		}
+	}
+
+	/// Asks which connection has the name of the listener's program. A program that doesn't run yet is no error.
+	@send private void know(DBusListener listener) {
+		string owner = "";
+		try {
+			owner = self.call(callOf(BUS, BUS_PATH, BUS, "GetNameOwner", DBusValue.row([DBusValue.text(listener.sender)])), "s", USUAL_WAIT_MS)[0].letters;
+		} catch (DBusError error) {
+			if (error.name != "org.freedesktop.DBus.Error.NameHasNoOwner") {
+				throw error;
+			}
+		}
+		self.listeners.lock().value.know(listener.number, owner);
+	}
+
+	/// The bus needn't answer this, so it doesn't wait. A rule that the bus doesn't have is no harm.
+	@send void stopListening(i64 number) {
+		DBusListener? removed = self.listeners.lock().value.remove(number);
+		if (removed == null || self.isOver) {
+			return;
+		}
+		for each in [removed.rule, removed.ownerRule] {
+			DBusMessage message = callOf(BUS, BUS_PATH, BUS, "RemoveMatch", DBusValue.row([DBusValue.text(each)]));
+			message.wantsNoAnswer = true;
+			self.send(message, self.newNumber());
+		}
+	}
+
+	/// Gives an answer to the call that waits for it.
+	@send private void pass(@exclusive DBusMessage message) {
+		BlockingQueue<DBusMessage>? answer = self.waiting.lock().value.calls[message.answers];
+		answer?.tryPush(message);
+	}
+
+	@send private void answer(@exclusive DBusMessage call) {
+		DBusMessage answer = DBusMessage(DBusMessageKind.Answer);
+		try {
+			answer.body = self.perform(call);
+		} catch (DBusError error) {
+			answer = failure(error.name, error.message());
+		} catch (IError error) {
+			answer = failure("org.freedesktop.DBus.Error.Failed", error.message());
+		}
+		if (!call.wantsNoAnswer) {
+			answer.answers = call.serial;
+			answer.destination = call.sender;
+			self.send(answer, self.newNumber());
+		}
+	}
+
+	@send private DBusValue perform(DBusMessage call) {
+		if (call.interfaceName == PROPERTIES) {
+			return self.performProperties(call);
+		}
+		if (call.interfaceName == PEER && call.member == "Ping") {
+			return DBusValue.row();
+		}
+		if (call.interfaceName == INTROSPECTABLE && call.member == "Introspect") {
+			return DBusValue.row([DBusValue.text(self.describe(call.path))]);
+		}
+		DBusMethod? method = self.method(call);
+		if (method == null) {
+			throw unknownMethod(call);
+		}
+		expectTypes(call, method.takes);
+		DBusValue given = method.run(call.body);
+		if (given.type != f"({method.gives})") {
+			throw StateError(f"'{call.member}' gave values of the types '{given.type}' and not '({method.gives})'");
+		}
+		return given;
+	}
+
+	/// The method that a call is for. It may leave out the name of the interface.
+	@send private DBusMethod? method(DBusMessage call) {
+		for each in self.interfaces(call.path) {
+			DBusMethod? method = call.interfaceName.isEmpty || each.name == call.interfaceName ? each.method(call.member) : null;
+			if (method != null) {
+				return method;
+			}
+		}
+		return null;
+	}
+
+	@send private DBusValue performProperties(DBusMessage call) {
+		switch (call.member) {
+			case "Get":
+				expectTypes(call, "ss");
+				return DBusValue.row([self.property(call.path, call.body[0].letters, call.body[1].letters).read()]);
+			case "Set":
+				expectTypes(call, "ssv");
+				DBusProperty property = self.property(call.path, call.body[0].letters, call.body[1].letters);
+				@send Function<void(DBusValue)>? set = property.set;
+				if (set == null) {
+					throw DBusError("org.freedesktop.DBus.Error.PropertyReadOnly", f"'{property.name}' can't be set");
+				}
+				DBusValue value = call.body[2].inside();
+				if (value.type != property.type) {
+					throw DBusError("org.freedesktop.DBus.Error.InvalidArgs", f"'{property.name}' has the type '{property.type}'");
+				}
+				set(value);
+				return DBusValue.row();
+			case "GetAll":
+				expectTypes(call, "s");
+				string name = call.body[0].letters;
+				return DBusValue.row([self.values(call.path, name, self.find(call.path, name).propertyNames())]);
+			default:
+				throw unknownMethod(call);
+		}
+	}
+
+	/// What the object at `path` offers. It's empty if there is none.
+	@send @exclusive private Vector<DBusInterface> interfaces(string path) {
+		Vector<DBusInterface> all = [];
+		MutexGuard<Vector<DBusObject>> guard = self.objects.lock();
+		for each in guard.value {
+			if (each.path == path) {
+				for one in each.interfaces {
+					all.push(one);
+				}
+			}
+		}
+		return all;
+	}
+
+	@send private DBusInterface find(string path, string name) {
+		for each in self.interfaces(path) {
+			if (each.name == name) {
+				return each;
+			}
+		}
+		throw DBusError("org.freedesktop.DBus.Error.UnknownInterface", f"there is no '{name}' at '{path}'");
+	}
+
+	@send private DBusProperty property(string path, string interfaceName, string name) {
+		DBusProperty? property = self.find(path, interfaceName).property(name);
+		if (property == null) {
+			throw DBusError("org.freedesktop.DBus.Error.UnknownProperty", f"'{interfaceName}' has no property '{name}'");
+		}
+		return property;
+	}
+
+	/// The values that these properties have now, as a map (`a{sv}`).
+	@send @exclusive private DBusValue values(string path, string interfaceName, Vector<string> names) {
+		Vector<DBusValue> entries = [];
+		for each in names {
+			entries.push(DBusValue.entry(DBusValue.text(each), self.property(path, interfaceName, each).read()));
+		}
+		return DBusValue.array("{sv}", entries);
+	}
+
+	/// The description of the object at `path`, and of the way to those behind it.
+	@send private string describe(string path) {
+		StringBuilder xml = StringBuilder();
+		xml.append("<!DOCTYPE node PUBLIC \"-//freedesktop//DTD D-BUS Object Introspection 1.0//EN\" \"http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd\">\n<node>\n");
+		Vector<DBusInterface> interfaces = self.interfaces(path);
+		for each in interfaces {
+			xml.append(each.describe());
+		}
+		if (!interfaces.isEmpty) {
+			xml.append(STANDARD_INTERFACES);
+		}
+		Vector<string> children = [];
+		string inFront = path == "/" ? path : path + "/";
+		MutexGuard<Vector<DBusObject>> guard = self.objects.lock();
+		for each in guard.value {
+			if (each.path != path && each.path.startsWith(inFront)) {
+				string child = each.path.sliceFrom(inFront.length).split("/")[0];
+				if (!children.contains(child)) {
+					children.push(child);
+				}
+			}
+		}
+		for each in children {
+			xml.append(f" <node name=\"{each}\"/>\n");
+		}
+		xml.append("</node>\n");
+		return xml.toString();
+	}
+
+	@send void serve(string path, @exclusive Vector<DBusInterface> interfaces) {
+		if (!isPath(path)) {
+			throw InvalidArgumentError(f"'{path}' can't be the path of an object of D-Bus");
+		}
+		MutexGuard<Vector<DBusObject>> guard = self.objects.lock();
+		removeObject(guard.value, path);
+		guard.value.push(DBusObject(path, interfaces));
+	}
+
+	@send void stopServing(string path) {
+		removeObject(self.objects.lock().value, path);
+	}
+
+	@send void emit(string path, string interfaceName, string name, DBusValue values) {
+		DBusSignal? signal = self.find(path, interfaceName).signal(name);
+		if (signal == null) {
+			throw InvalidArgumentError(f"'{interfaceName}' has no signal '{name}'");
+		}
+		if (values.type != f"({signal.types})") {
+			throw InvalidArgumentError(f"'{name}' has values of the types '({signal.types})' and not '{values.type}'");
+		}
+		self.tell(path, interfaceName, name, values);
+	}
+
+	@send void tellChanged(string path, string interfaceName, @exclusive Vector<string> names) {
+		DBusValue values = self.values(path, interfaceName, names);
+		self.tell(path, PROPERTIES, "PropertiesChanged", DBusValue.row([DBusValue.text(interfaceName), values, DBusValue.texts([])]));
+	}
+
+	@send private void tell(string path, string interfaceName, string name, DBusValue values) {
+		DBusMessage message = DBusMessage(DBusMessageKind.Signal, values);
+		message.path = path;
+		message.interfaceName = interfaceName;
+		message.member = name;
+		self.send(message, self.newNumber());
+	}
+}
+
+/// What the connection itself answers for every object.
+const string STANDARD_INTERFACES = " <interface name=\"org.freedesktop.DBus.Properties\">\n  <method name=\"Get\">\n   <arg type=\"s\" direction=\"in\"/>\n   <arg type=\"s\" direction=\"in\"/>\n   <arg type=\"v\" direction=\"out\"/>\n  </method>\n  <method name=\"Set\">\n   <arg type=\"s\" direction=\"in\"/>\n   <arg type=\"s\" direction=\"in\"/>\n   <arg type=\"v\" direction=\"in\"/>\n  </method>\n  <method name=\"GetAll\">\n   <arg type=\"s\" direction=\"in\"/>\n   <arg type=\"a{sv}\" direction=\"out\"/>\n  </method>\n  <signal name=\"PropertiesChanged\">\n   <arg type=\"s\"/>\n   <arg type=\"a{sv}\"/>\n   <arg type=\"as\"/>\n  </signal>\n </interface>\n <interface name=\"org.freedesktop.DBus.Introspectable\">\n  <method name=\"Introspect\">\n   <arg type=\"s\" direction=\"out\"/>\n  </method>\n </interface>\n <interface name=\"org.freedesktop.DBus.Peer\">\n  <method name=\"Ping\"/>\n </interface>\n";
+
+void removeObject(Vector<DBusObject> objects, string path) {
+	for (i64 i = objects.length - 1; i >= 0; i -= 1) {
+		if (objects[i].path == path) {
+			objects.removeAt(i);
+		}
+	}
+}
+
+DBusMessage failure(string name, string message) {
+	DBusMessage made = DBusMessage(DBusMessageKind.Failure, DBusValue.row([DBusValue.text(message.replace("\0", ""))]));
+	made.errorName = name;
+	return made;
+}
+
+DBusError unknownMethod(DBusMessage call) {
+	return DBusError("org.freedesktop.DBus.Error.UnknownMethod", f"there is no method '{call.member}' of '{call.interfaceName}' at '{call.path}'");
+}
+
+void expectTypes(DBusMessage call, string types) {
+	if (call.types != types) {
+		throw DBusError("org.freedesktop.DBus.Error.InvalidArgs", f"'{call.member}' takes values of the types '{types}' and not '{call.types}'");
+	}
+}
+
+/// Whether `name` can be the name of a program or a connection on the bus: names with `.` between them, or `:` and numbers.
+bool isBusName(string name) {
+	string rest = name.startsWith(":") ? name.sliceFrom(1) : name;
+	Vector<string> parts = rest.split(".");
+	for each in parts {
+		if (each.isEmpty || !isMemberName("a" + each.replace("-", "_")) || !name.startsWith(":") && each.byteAt(0) >= '0' && each.byteAt(0) <= '9') {
+			return false;
+		}
+	}
+	return parts.length > 1 && name.length <= LONGEST_SIGNATURE;
+}
+
+/// The path of the socket in an address of D-Bus, or null if it has none. An address can name several ways, with a `;` between them.
+string? socketPath(string address) {
+	for way in address.split(";") {
+		if (way.startsWith("unix:")) {
+			for pair in way.sliceFrom("unix:".length).split(",") {
+				if (pair.startsWith("path=")) {
+					return URL.percentDecode(pair.sliceFrom("path=".length));
+				}
+			}
+		}
+	}
+	return null;
+}
+
+/// A program's connection to a bus. Several threads can use it at once.
+///
+/// ```btrc
+/// import Library.System.DBus.{DBusConnection, DBusInterface, DBusValue};
+///
+/// /// Whether the desktop is dark, as its portal says.
+/// bool isDark(DBusConnection bus) {
+/// 	DBusValue answer = bus.call(
+/// 		"org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", "org.freedesktop.portal.Settings", "ReadOne",
+/// 		[DBusValue.text("org.freedesktop.appearance"), DBusValue.text("color-scheme")], answers = "v",
+/// 	);
+/// 	return answer[0].inside().asInteger() == 1;
+/// }
+///
+/// /// Offers a method that other programs can call.
+/// void offer(DBusConnection bus) {
+/// 	bus.serve("/org/example/Greeter", [DBusInterface("org.example.Greeter", methods = [
+/// 		DBusMethod("Greet", takes = "s", gives = "s", run = (given) => DBusValue.row([DBusValue.text(f"Hello, {given[0].asText() || "you"}")])),
+/// 	])]);
+/// 	bus.requestName("org.example.Greeter");
+/// }
+/// ```
+///
+/// All of its calls can wait for other programs, so a program with a window makes them in the background. It ends when nothing has it any more.
+public class DBusConnection {
+	private const DBusLink link;
+	private const VoidTask reading;
+	/// The name that the bus has given this connection, such as `:1.42`.
+	public const string ownName;
+
+	/// Says hello on a stream to a bus.
+	DBusConnection(DBusLink link) {
+		self.link = link;
+		self.reading = spawn(() => link.run());
+		DBusMessage hello = callOf(BUS, BUS_PATH, BUS, "Hello", DBusValue.row());
+		try {
+			self.ownName = link.call(hello, "s", GREETING_MS)[0].asText() || "";
+		} catch (IError refused) {
+			link.end();
+			throw refused;
+		}
+	}
+
+	/// Waits until a method that another program has called is done.
+	~DBusConnection() {
+		self.link.end();
+		try {
+			self.reading.join();
+		} catch (IError neverComes) {}
+	}
+
+	/// Connects to the bus of the desktop session. Without one it throws a `StateError`.
+	@blocking(io) public static DBusConnection session() {
+		string? address = Env.get("DBUS_SESSION_BUS_ADDRESS");
+		string? runtime = Env.get("XDG_RUNTIME_DIR");
+		if (address != null && !address.isEmpty) {
+			return DBusConnection.to(address);
+		}
+		if (runtime != null && !runtime.isEmpty) {
+			return DBusConnection.over(f"{runtime}/bus");
+		}
+		throw StateError("there is no session with a D-Bus here");
+	}
+
+	/// Connects to the bus at an address in the form of the D-Bus specification, such as `unix:path=/run/user/1000/bus`.
+	@blocking(io) public static DBusConnection to(string address) {
+		string? path = socketPath(address);
+		if (path == null) {
+			throw StateError(f"the address of the D-Bus, '{address}', names no socket with a path");
+		}
+		return DBusConnection.over(path);
+	}
+
+	private static DBusConnection over(string path) {
+		UnixStream stream = UnixStream.connect(path);
+		try {
+			StringBuilder user = StringBuilder();
+			for each in f"{Process.effectiveUid()}".toBytes() {
+				user.append(f"3{each - '0'}"); // The digits of the number, each as the two digits of its byte.
+			}
+			stream.writeText(f"\0AUTH EXTERNAL {user.toString()}\r\n");
+			string answer = stream.recvLine(timeoutMs = GREETING_MS) || "nothing";
+			if (!answer.startsWith("OK")) {
+				throw StateError(f"the D-Bus at '{path}' doesn't let this program in: {answer}");
+			}
+			stream.writeText("BEGIN\r\n");
+		} catch (IError error) {
+			stream.close();
+			throw error;
+		}
+		return DBusConnection(DBusLink(stream));
+	}
+
+	/// Whether the bus is still there.
+	@send public bool isConnected { get => !self.link.isOver; }
+
+	/// Asks for a name under which others find this program. If another program has it, that is a `StateError`.
+	@send public void requestName(string name) {
+		DBusMessage message = callOf(BUS, BUS_PATH, BUS, "RequestName", DBusValue.row([DBusValue.text(name), DBusValue.u32(NOT_LATER)]));
+		i64 given = self.link.call(message, "u", USUAL_WAIT_MS)[0].asInteger() || 0;
+		if (given != NAME_IS_OURS && given != NAME_WAS_OURS) {
+			throw StateError(f"another program has the name '{name}' on the D-Bus");
+		}
+	}
+
+	/// Calls a method of another program's object, and returns the row of what it answers, whose types have to be `answers`. An error that it answers is a
+	/// `DBusError`. A function that this connection calls can't use this, since the answer would come on the same thread.
+	@send public DBusValue call(string destination, string path, string interfaceName, string method, @exclusive Vector<DBusValue> values = [], string answers = "", i32 timeoutMs = USUAL_WAIT_MS) {
+		return self.link.call(callOf(destination, path, interfaceName, method, DBusValue.row(values)), answers, timeoutMs);
+	}
+
+	/// Offers an object at `path`. One that was there before goes.
+	@send public void serve(string path, @exclusive Vector<DBusInterface> interfaces) {
+		self.link.serve(path, interfaces);
+	}
+
+	/// Takes the object at `path` away.
+	@send public void stopServing(string path) {
+		self.link.stopServing(path);
+	}
+
+	/// Has `heard` called with the row of values of each `signal` of another program's object, and returns a number for `stopListening`. The program
+	/// needn't run yet. The values have to have the types `types`. With `first`, only signals count whose first value is this text, and the bus
+	/// doesn't wake this program for the others.
+	///
+	/// The connection calls `heard` on its own thread, one signal after the other, so `heard` passes on what takes time or what belongs to the main
+	/// thread, and doesn't call this connection. `failed` hears of an error in `heard` and of values of other types, which are lost without it.
+	///
+	/// Something can change before the first signal, so read it after this and not before:
+	///
+	/// ```btrc
+	/// import Library.Core.Concurrency.MainQueue;
+	/// import Library.System.DBus.{DBusConnection, DBusValue};
+	///
+	/// /// Tells `isDark` whenever the desktop turns dark or light.
+	/// i64 follow(DBusConnection bus, MainSender<bool> isDark) {
+	/// 	return bus.listen(
+	/// 		"org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", "org.freedesktop.portal.Settings", "SettingChanged",
+	/// 		types = "ssv", first = "org.freedesktop.appearance",
+	/// 		heard = (values) => {
+	/// 			if (values[1].asText() == "color-scheme") {
+	/// 				isDark.send(values[2].inside().asInteger() == 1);
+	/// 			}
+	/// 		},
+	/// 	);
+	/// }
+	/// ```
+	@send public i64 listen(string sender, string path, string interfaceName, string signal, string types, @send Function<void(DBusValue)> heard, string? first = null, @send Function<void(IError)>? failed = null) {
+		checkTypes(types);
+		if (!isBusName(sender) || !isPath(path) || !isInterfaceName(interfaceName) || !isMemberName(signal)) {
+			throw InvalidArgumentError(f"D-Bus can have no signal '{signal}' of '{interfaceName}' at '{path}' of '{sender}'");
+		}
+		DBusListener listener = DBusListener(self.link.newListenerNumber(), sender, path, interfaceName, signal, types, first, heard, failed);
+		self.link.listen(listener);
+		return listener.number;
+	}
+
+	/// Ends what `listen` has begun. A call of its function that runs now still ends by itself.
+	@send public void stopListening(i64 number) {
+		self.link.stopListening(number);
+	}
+
+	/// Tells everybody who listens a signal of an object that this connection offers.
+	@send public void emit(string path, string interfaceName, string signal, @exclusive Vector<DBusValue> values = []) {
+		self.link.emit(path, interfaceName, signal, DBusValue.row(values));
+	}
+
+	/// Tells everybody who listens the values that these properties have now.
+	@send public void tellChanged(string path, string interfaceName, @exclusive Vector<string> properties) {
+		self.link.tellChanged(path, interfaceName, properties);
+	}
+}
+
+DBusMessage callOf(string destination, string path, string interfaceName, string method, DBusValue values) {
+	DBusMessage message = DBusMessage(DBusMessageKind.Call, values);
+	message.destination = destination;
+	message.path = path;
+	message.interfaceName = interfaceName;
+	message.member = method;
+	return message;
+}

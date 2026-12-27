@@ -8,7 +8,7 @@ objects, and code_generator.py leaves out what an object that owns nothing doesn
 from collections.abc import Callable, Iterable, Iterator, Sequence
 
 from . import layout
-from .flow_analysis import every, operands, variable
+from .flow_analysis import every, marked, operands, variable
 from .inference import Core
 from .loader import TYPE, VALUE, Type
 from .reader import PLACE, Feature
@@ -157,7 +157,7 @@ def gets(node: Core) -> list[Core]:
     """The arguments of a call, or what an operator or a setter gets."""
     for parameter, value in zip(node.feature.parameters, node.values):
         if parameter.takes == "Arguments" or parameter.kind == node.feature.variadic:
-            return value
+            return value or []
     count = len(called(node).get("parameters", ()))
     return [value for _, value in operands(node)][-count:] if count else []
 
@@ -198,7 +198,23 @@ def objects(types: Types, name: str) -> list[str]:
     type = types[name]
     if type.heap:
         return [] if isinstance(type, TypeParameter) else [name]
-    return [one for each in inside(type) if counted(types, each) for one in objects(types, each)]
+    return [one for each in inside(types, type) if counted(types, each) for one in objects(types, each)]
+
+
+def ending(types: Types, name: str) -> list[str]:
+    """The types of what ends with a value of a type: its objects. A struct counts itself for those that it has as an
+    interface, because holds() finds which classes it was given."""
+    type = types[name]
+    if type.heap:
+        return objects(types, name)
+    found = [one for each in inside(types, type) if counted(types, each) for one in ending(types, each)]
+    alone = isinstance(type, UserType) and not type.shape.get("variants")
+    return [name if alone and is_abstract(types[one]) else one for one in found]
+
+
+def is_abstract(type: Type) -> bool:
+    """Whether an object of a type is always of another one: an interface or an abstract class."""
+    return isinstance(type, UserType) and type.heap and bool(type.shape["abstract"])
 
 
 def written(checker, node: Core, *kinds: str) -> set[str]:
@@ -217,14 +233,15 @@ def let_go(checker, node: Core) -> list[str]:
     if node.feature.assigns or node.feature.declares:
         return []
     return [one for each in sorted(written(checker, node, "drop", "store"))
-            for one in objects(checker.types, node.resolve("$" * bool(called(node)) + each)[1])]
+            for one in ending(checker.types, node.resolve("$" * bool(called(node)) + each)[1])]
 
 
-def taken(node: Core) -> list[str]:
-    """The types of what a closure takes with it: its captures, or the object of a bound method."""
+def taken(node: Core, kept: bool = False) -> list[str]:
+    """The types of what a closure takes with it: its captures, or the object of a bound method. With `kept` only of
+    what it keeps alive, so without what is @weak."""
     return [each.type for each in ((node.closure or {}).get("captures", ()) if node.feature.callable == "statements"
                                    else node.values if node.feature.callable == "bound" else ())
-            if isinstance(each, (Core, Local))]
+            if isinstance(each, (Core, Local)) and not (kept and isinstance(each, Local) and each.weak)]
 
 
 def flows(types: Types, node: Core) -> list[tuple[str, str]]:
@@ -239,16 +256,61 @@ def flows(types: Types, node: Core) -> list[tuple[str, str]]:
             for each in objects(types, name) if each not in wanted]
 
 
+def holds(checker, nodes: Iterable[Core], given: Iterable[Local]) -> Iterator[tuple[str, str]]:
+    """The same for the types of ending(). A struct has what it is given, which isn't in the interface that it's given
+    as, and an interface has what the code reads of a struct as one. What a struct's constructor is `given` counts as
+    the struct's, because whoever calls it says what that is."""
+    types, put = checker.types, set()  # what goes into a struct and nowhere else
+    makes = checker.table.owner if checker.table.own.get("constructor") else None
+
+    def ends(value: Core | Local) -> list[str]:
+        none = isinstance(value, Core) and not value.values  # `null` has no object
+        return [] if none or not counted(types, value.type) else ending(types, value.type)
+
+    def source(value: Core | Local) -> list[str]:
+        """The structs that something can have been read of."""
+        if makes and not types[makes].heap and (value if isinstance(value, Local) else variable(value)) in given:
+            return [makes]
+        of = field(value)[0] if isinstance(value, Core) else None
+        found = [each for each in ends(of) if not types[each].heap] if of is not None else []
+        return [of.type] if of is not None and of.type in found else found
+
+    for node in nodes:  # what has a node comes before it
+        for to, value in into(types, node, checker.owner):
+            while isinstance(value, Core) and value.values and isinstance(value.values[0], Core) and (
+                    checker.language.converts(value.feature)):
+                put.add(value)
+                value = value.values[0]
+            put.add(value)
+            yield from ((to, each) for each in source(value) or ends(value))
+        wanted = [to for to in ends(node) if node not in put or not is_abstract(types[to])]
+        yield from ((to, each) for each in source(node) for to in wanted if is_abstract(types[to]))
+        has = [each.type for each in node.values if isinstance(each, Core)] if node.feature.cast else taken(node, True)
+        yield from ((to, each) for to in wanted for name in has if counted(types, name)
+                    for each in ending(types, name) if each not in wanted)
+
+
+def into(types: Types, node: Core, owner: str | None) -> Iterator[tuple[str, Core | Local]]:
+    """Each struct with an interface in it that a node puts a value in, with the value: what its constructor gets, or
+    what one of its fields is set to."""
+    puts = [(node.type, each) for each in gets(node)] if called(node).get("constructor") else []
+    puts += [(each.type, node.values[value]) for place, value in node.feature.assigns if value is not None
+             for each in every(node.values[place])]
+    if "Field" in node.feature.declares and isinstance(first := marked(node, "retains"), Core):
+        puts.append((owner, first))
+    return ((to, value) for to, value in puts if counted(types, to) and not types[to].heap and to in ending(types, to))
+
+
 def unset(types: Types, place: Core) -> str | None:
     """The field that a place is, if the field has no value until a constructor sets it."""
     name, declared, _ = field_of(types, place)
     return name if declared and declared[2] else None
 
 
-def lasts(checker, declaration: Core) -> tuple[dict[Core, list], list[Core], list[tuple[str, str]]]:
+def lasts(checker, declaration: Core, shares) -> tuple[dict[Core, list], list[Core], list[tuple[str, str]]]:
     """What can lose its last reference at each node, by the node's id: a call, whose result does, or
     the name of a type, of which any object can. And the calls whose results the declaration returns,
-    and what flows() finds in it.
+    and each type of an error with the one that a handler catches for it.
 
     A variable ends only what it got from a call, since whoever owns anything else still does, and
     nothing where every return after it returns it. What a call is given counts as kept by it."""
@@ -272,9 +334,11 @@ def lasts(checker, declaration: Core) -> tuple[dict[Core, list], list[Core], lis
     results += [call for local in {each for _, names in returned for each in names} for call in got.get(local, ())]
     found: dict[Core, list] = {}
     fields: set[str | None] = {None}  # those that a constructor has set for the first time
+    places = {node.values[place] for node in nodes for place, _ in node.feature.assigns}
     for index, node in enumerate(nodes):
         feature, ends = node.feature, let_go(checker, node)
-        moved += flows(types, node)
+        if node not in places and is_weak_expr(types, node) and not shares(checker, node.type):
+            ends += objects(types, node.type)
         for parameter, value in zip(feature.parameters, node.values):
             if isinstance(value, Local):
                 if catches := [each.subtype for each in feature.parameters if each.subtype is not None]:
@@ -288,7 +352,7 @@ def lasts(checker, declaration: Core) -> tuple[dict[Core, list], list[Core], lis
                     ends += got.get(local, ())
                 elif counted(types, value.type) and not is_weak_expr(types, value):
                     field = unset(types, value) if setting else None
-                    ends += objects(types, value.type) if field in fields else []
+                    ends += ending(types, value.type) if field in fields else []
                     fields.add(field)
             elif parameter.takes == "value" and isinstance(value, Core) and counted(types, value.type) and not (
                     parameter.has("retains") or parameter.has("result") or source(types, node) is not node):
@@ -341,7 +405,7 @@ def methods(types: Types, node: Core) -> list[tuple[Type, dict]]:
         if own or types[name].heap or types[name].abstract and types[name].reference_counted:
             found += own or [(types[wanted], one) for each in types[wanted].functions.values() for one in each]
         else:
-            todo += [each for each in inside(types[name]) if each not in todo]
+            todo += [each for each in inside(types, types[name]) if each not in todo]
     return found
 
 
@@ -387,7 +451,7 @@ def owned(types: Types, owner: str | None) -> Iterator[tuple[str, bool]]:
             if counted(types, name):
                 yield name, hidden
             elif memory and name in types:
-                yield from ((one, False) for one in inside(types[name]) if counted(types, one))
+                yield from ((one, False) for one in inside(types, types[name]) if counted(types, one))
 
 
 def kept(types: Types, name: str) -> list[str]:
@@ -399,9 +463,10 @@ def kept(types: Types, name: str) -> list[str]:
     return todo
 
 
-def inside(type: Type) -> list[str]:
-    """The types of the values that a value of a type has in it."""
-    return value_parts(type) if isinstance(type, UserType) else arguments(type)
+def inside(types: Types, type: Type) -> list[str]:
+    """The types of the values that a value of a type has in it. One that nobody has declared, or in a file with a
+    syntax error, is left out: the declaration that names it, or that file, reports it."""
+    return [each for each in value_parts(type) if each in types] if isinstance(type, UserType) else arguments(type)
 
 
 def flat(types: Iterable) -> Iterator[str]:
@@ -456,7 +521,7 @@ def quiet(types: Types, name: str, exact: bool = False, seen: frozenset[str] = f
     if name in seen or type is None or not type.reference_counted:
         return type is not None
     if not type.heap:
-        return not type.abstract and all(quiet(types, each, False, seen | {name}) for each in inside(type))
+        return not type.abstract and all(quiet(types, each, False, seen | {name}) for each in inside(types, type))
     return bool(isinstance(type, UserType) and type.shape.get("native") and not type.shape["abstract"]
                 and (exact or all(each["access"] != "public" for each in type.shape["constructors"]))
                 and all(quiet(types, *each, seen | {name}) for each in owned(types, name)))

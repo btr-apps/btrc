@@ -153,7 +153,7 @@ class Header {
 				Statement statement = each.begins(self.enums) ? self.smaller(each, every, used, rows) : each;
 				string name = self.nameOf(each.names);
 				string ahead = self.ahead(statement, each.names, known);
-				bool isInHeader = self.functions[name].exists && statement.indexOf("{") >= 0;
+				bool isInHeader = self.functions[name].exists && statement.tokens.indexOf("{") >= 0;
 				string end = statement.tokens[0].startsWith("_Pragma") ? " _Pragma(\"pack(pop)\")" : "";
 				made[name] = isInHeader ? "" : f"{ahead}{statement.text(each.names)};{end}";
 			}
@@ -244,7 +244,7 @@ class Header {
 			string method = name.sliceFrom(type.length + 1);
 			for rule in methods.items {
 				Statement? table = self.stated[rule.items[1].text];
-				if (rule.items[0].text == type && table != null && table.indexOf(method) >= 0) {
+				if (rule.items[0].text == type && table != null && table.tokens.indexOf(method) >= 0) {
 					addNames(made, type);
 					addWords(made, rule.items[1]);
 				}
@@ -323,14 +323,14 @@ class Header {
 		for name in names {
 			known.add(name);
 		}
-		string made = "";
-		i64 start = statement.indexOf("(");
+		StringBuilder made = StringBuilder();
+		i64 start = statement.tokens.indexOf("(");
 		for name in start < 0 ? Vector<string>() : statement.named(self.tags, start) {
 			if (name.contains(" ") && !self.enums.has(name.split(" ")[0]) && known.add(name)) {
-				made += f"{name}; ";
+				made.append(f"{name}; ");
 			}
 		}
-		return made;
+		return made.toString();
 	}
 
 	private string macro(string name, string value) {

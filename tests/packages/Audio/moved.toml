@@ -2,9 +2,10 @@
 # stay, with the reason. move.py writes this file.
 
 [moved]
-"test_audio_destructors.DestructorsInside.test_an_edit_of_a_bus_mixer" = { digest = "08983a9dbd414422", tests = ["Audio anEditOfABusMixer"] }
-"test_audio_destructors.DestructorsInside.test_an_edit_of_a_signal_graph" = { digest = "8ebcb91d88407f3d", tests = ["Audio anEditOfASignalGraph"] }
-"test_audio_destructors.DestructorsInside.test_an_edit_of_an_effect_chain" = { digest = "06f3994dfcdeb656", tests = ["Audio anEditOfAnEffectChain"] }
+"test_audio_destructors.DestructorsInside.test_a_plan_that_is_published_while_another_one_is" = { digest = "b536db8a99ddd2ee", tests = ["Audio aPlanThatIsPublishedWhileAnotherOneIs"] }
+"test_audio_destructors.DestructorsInside.test_an_edit_of_a_bus_mixer" = { digest = "9459ec1364508109", tests = ["Audio anEditOfABusMixer"] }
+"test_audio_destructors.DestructorsInside.test_an_edit_of_a_signal_graph" = { digest = "fa85b8f78bdf19e4", tests = ["Audio anEditOfASignalGraph"] }
+"test_audio_destructors.DestructorsInside.test_an_edit_of_an_effect_chain" = { digest = "a114e6daeb73cf18", tests = ["Audio anEditOfAnEffectChain"] }
 "test_audio_devices.OneDeviceTests.test_a_mono_output_gets_the_mean_of_a_stereo_source" = { digest = "s278dd94ece9c57d", tests = ["Audio aMonoOutputGetsTheMeanOfAStereoSource"] }
 "test_audio_devices.OneDeviceTests.test_a_stream_uses_the_channels_it_chose_in_their_order" = { digest = "s2c020f233153882", tests = ["Audio aStreamUsesTheChannelsItChoseInTheirOrder"] }
 "test_audio_devices.OneDeviceTests.test_eight_channels_in_and_out_in_one_callback_reach_it_unchanged" = { digest = "s6e4adc5973e2ae7", tests = ["Audio eightChannelsInAndOutInOneCallbackReachItUnchanged"] }
@@ -48,7 +49,7 @@
 "test_audio_players.PlayerTest.test_an_audio_thread_cannot_edit_a_graph" = { digest = "s6a839edbf0643e6", tests = ["AudioErrors anAudioThreadCannotEditAGraph"] }
 "test_audio_players.PlayerTest.test_the_error_for_a_graph_in_place_of_its_player_names_the_method_that_gives_one" = { digest = "sacebf21fe253140", tests = ["AudioErrors theErrorForAGraphInPlaceOfItsPlayerNamesTheMethodThatGivesOne1", "AudioErrors theErrorForAGraphInPlaceOfItsPlayerNamesTheMethodThatGivesOne2", "AudioErrors theErrorForAGraphInPlaceOfItsPlayerNamesTheMethodThatGivesOne3", "AudioErrors theErrorForAGraphInPlaceOfItsPlayerNamesTheMethodThatGivesOne4"] }
 "test_audio_players.PlayerTest.test_two_threads_cannot_have_one_player" = { digest = "s797e5bd5d64a501", tests = ["AudioErrors twoThreadsCannotHaveOnePlayer1", "AudioErrors twoThreadsCannotHaveOnePlayer2", "AudioErrors twoThreadsCannotHaveOnePlayer3"] }
+"test_stdlib_scripting_structs.TestStdlibRound2Structs.test_audio_dsp_slab_parity_and_packed_layouts" = { digest = "s3bfd4cd63de386d", tests = ["Audio filtersAndVoicesInWholeCacheLines", "Audio aReverbByBlocksAndBySamples", "Audio aDelayByBlocksAndBySamples"] }
 
 [left]
-"test_audio_destructors.DestructorsInside.test_a_plan_that_is_published_while_another_one_is" = "the destructor of its plan changes a static field, which no program with threads may do, and other tests of Audio start threads"
 "test_audio_devices.TwoDeviceTests.test_an_input_on_another_clock_follows_the_output" = "anInputOnAnotherClockFollowsTheOutput: it didn't end in 10s"

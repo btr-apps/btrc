@@ -1,0 +1,7 @@
+# A font that the app brings, in a window of WinUI 3.
+[package]
+name = "WinUIFonts"
+stdlib = ["Library.Core", "Library.System", "Library.UI"]
+
+[dependencies]
+UILook = { path = "../ui_look" }

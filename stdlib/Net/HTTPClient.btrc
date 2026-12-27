@@ -1,14 +1,24 @@
 //! HTTPClient: HTTP requests over TCP or TLS 1.3, with redirects and decompression.
 
 import Library.Net.HTTP;
+import Library.Net.HTTPBody;
+import Library.Net.HTTPBodyDecoder;
 import Library.Net.HTTPCall;
 import Library.Net.HTTPFraming;
-import Library.Net.HTTPReader;
+import Library.Net.HTTPResponseStream;
+import Library.Net.HTTPStatus;
 import Library.Net.HTTPTransportBackend;
 import Library.Net.SocketDeadline;
 import Library.Net.Transport;
 import Library.Net.URL;
 import Library.Net.WebSocket;
+
+/// Says that the program itself has ended an upload.
+class HTTPStopped extends Error {
+	HTTPStopped() {
+		super("the program has ended the upload");
+	}
+}
 
 /// Sends requests over TCP or TLS 1.3, follows redirects and decompresses the answers.
 ///
@@ -32,10 +42,9 @@ import Library.Net.WebSocket;
 ///
 /// Proxy settings, of the system or in the environment, aren't read.
 ///
-/// On the web the browser sends the request as it does for every page, and only a program with threads can wait for the answer. The server
-/// has to allow the page to read it if it's another one than that of the page. The browser follows redirects and checks certificates
-/// itself. So `send` throws a `PlatformError` of kind `Unsupported` in a page without threads, without `followRedirects`, and with a setting
-/// for certificates.
+/// On the web the browser sends the request as it does for every page. The server has to allow the page to read the answer if it's another
+/// one than that of the page. The browser follows redirects and checks certificates itself. So `send` throws a `PlatformError` of kind
+/// `Unsupported` without `followRedirects`, with a setting for certificates, and where the caller can't wait: see `Runtime.canWait`.
 public class HTTPClient {
 	private const HTTPClientRules rules;
 	private const PlatformHTTPTransport transport;
@@ -85,52 +94,254 @@ public class HTTPClient {
 		return method == HTTPMethod.Connect || (headers != null && headers.has("Upgrade"));
 	}
 
-	/// Sends a request to `urlText` (`http` or `https`) and returns the answer, with one `requestTimeoutMs` for everything.
+	/// Sends a request to `urlText` (`http` or `https`) and returns the answer with its whole body, with one `requestTimeoutMs` for everything.
+	/// A body of more than `maxBodyBytes` is an error. For one that doesn't have to be in memory there are `open` and `download`.
 	///
 	/// Redirects are followed as `config` says. One to another server takes no credentials, cookies or client certificate with it, and one
 	/// that `config` doesn't allow is a `PlatformError` of kind `PermissionDenied`.
 	///
 	/// A server that refuses the request, with a status of 300 or more, before it has all of it gets no more of it.
 	@exclusive @send public HTTPResponse send(HTTPMethod method, string urlText, @exclusive MemoryRange<u8>? body = null, @exclusive HTTPHeaders? headers = null) {
+		HTTPResponseStream answer = self.begin(method, urlText, body, headers || HTTPHeaders(), null, true);
+		try {
+			i64 most = self.rules.limits.maxBodyBytes;
+			HTTPResponse response = HTTPResponse(answer.statusCode, answer.reasonPhrase, answer.headers.clone(), answer.readAll(most), answer.version);
+			return answer.isCompressed ? HTTPFraming.decompressIfEncoded(response, most) : response;
+		} finally {
+			answer.close();
+		}
+	}
+
+	/// Sends a request like `send`, but returns the answer as soon as its head is there. Its body is read while it comes, however long it is.
+	/// Whoever has the answer closes it.
+	///
+	/// A body that doesn't have to be in memory comes `from` a file, as `HTTPFileBody`, or from an `IHTTPBody` of the program, and `body` is
+	/// null then. This thread reads it as fast as the server takes it, and the answer is there once all of it is out, or once the server has
+	/// refused it. A redirect can only be followed if it `startAgain`s. If its length isn't known, a server that speaks only HTTP/1.0 won't
+	/// understand it.
+	///
+	/// `requestTimeoutMs` is the time until the head is there, or for a body that comes `from` something, the time from its last byte until
+	/// then. Otherwise only a server is too late that takes nothing for `writeTimeoutMs` or sends nothing for `readTimeoutMs`.
+	/// `maxBodyBytes` doesn't count here, and the body comes as the server sends it: compressed only if `headers` ask for that.
+	@exclusive @send public HTTPResponseStream open(HTTPMethod method, string urlText, @exclusive MemoryRange<u8>? body = null, @exclusive HTTPHeaders? headers = null, @exclusive IHTTPBody? from = null) {
+		return self.begin(method, urlText, body, headers || HTTPHeaders(), from, false);
+	}
+
+	/// Writes what is at `urlText` into the file at `path`, as it comes, and returns whether all of it is there. The file appears, or takes the
+	/// place of the old one, only then. An answer with another status than 200 is an `HTTPError` with that status.
+	///
+	/// `goesOn` hears after each piece how many bytes have come, and how many there are if the server says so. Once it returns false, the
+	/// download ends and nothing of it is left.
+	///
+	/// ```btrc
+	/// import Library.Net.{HTTPClient, HTTPRoutes, HTTPServer, SocketAddr};
+	/// import Library.System.{Directory, File, Path};
+	///
+	/// void main() {
+	/// 	string folder = Directory.makeTempDir("download");
+	/// 	File.writeText(Path.join(folder, "from.txt"), "0123456789");
+	/// 	HTTPRoutes routes = HTTPRoutes();
+	/// 	routes.files("/files", folder);
+	/// 	HTTPServer server = HTTPServer.start(SocketAddr.parse("127.0.0.1:0"), routes);
+	/// 	HTTPClient client = HTTPClient();
+	/// 	string saved = Path.join(folder, "to.txt");
+	/// 	client.download(f"http://{server.address}/files/from.txt", saved, (done, all) => {
+	/// 		Console.print(f"{done} of {all || 0}"); // => 10 of 10
+	/// 		return true;
+	/// 	});
+	/// 	Console.print(File.readText(saved)); // => 0123456789
+	/// 	client.stop();
+	/// 	server.stop();
+	/// 	Directory.removeAll(folder);
+	/// }
+	/// ```
+	@send public bool download(string urlText, string path, @send Function<bool(i64, i64?)>? goesOn = null, @exclusive HTTPHeaders? headers = null) {
+		HTTPResponseStream answer = self.open(HTTPMethod.Get, urlText, null, headers);
+		try {
+			if (answer.statusCode != HTTP_STATUS_OK) {
+				throw HTTPError(answer.statusCode, f"no download of {URL.parse(urlText).withoutSecrets()}: {answer.statusCode} {HTTPStatus.reasonPhrase(answer.statusCode)}");
+			}
+			return answer.saveTo(path, goesOn);
+		} finally {
+			answer.close();
+		}
+	}
+
+	/// Sends the file at `path` to `urlText`, while it's read, and returns the answer with its whole body. Without a `Content-Type` among
+	/// `headers` the file gets the one that goes with the end of its name.
+	///
+	/// `goesOn` hears after each piece how many bytes are out, and how many there are. Once it returns false, the upload ends, and the result
+	/// is null.
+	///
+	/// ```btrc
+	/// import Library.Net.{HTTP, HTTPClient, HTTPRoutes, HTTPServer, HTTPUpload, SocketAddr};
+	/// import Library.System.{Directory, File, Path};
+	///
+	/// void main() {
+	/// 	string folder = Directory.makeTempDir("upload");
+	/// 	File.writeText(Path.join(folder, "from.txt"), "0123456789");
+	/// 	HTTPRoutes routes = HTTPRoutes();
+	/// 	routes.upload(HTTPMethod.Put, "/files/{name}", (request) => HTTPUpload.toFile(folder, request.part("name"), () => HTTPResponse(201)));
+	/// 	HTTPServer server = HTTPServer.start(SocketAddr.parse("127.0.0.1:0"), routes);
+	/// 	HTTPClient client = HTTPClient();
+	/// 	HTTPResponse? answer = client.upload(f"http://{server.address}/files/to.txt", Path.join(folder, "from.txt"), (done, all) => {
+	/// 		Console.print(f"{done} of {all || 0}"); // => 10 of 10
+	/// 		return true;
+	/// 	});
+	/// 	Console.print(answer == null ? "ended" : answer.reasonPhrase); // => Created
+	/// 	Console.print(File.readText(Path.join(folder, "to.txt"))); // => 0123456789
+	/// 	client.stop();
+	/// 	server.stop();
+	/// 	Directory.removeAll(folder);
+	/// }
+	/// ```
+	@exclusive @send public HTTPResponse? upload(string urlText, string path, @send Function<bool(i64, i64?)>? goesOn = null, @exclusive HTTPHeaders? headers = null, HTTPMethod method = HTTPMethod.Put) {
+		HTTPHeaders own = headers || HTTPHeaders();
+		if (!own.has("Content-Type")) {
+			own.set("Content-Type", HTTPFileBody.typeOf(path));
+		}
+		try {
+			HTTPResponseStream answer = self.begin(method, urlText, null, own, HTTPFileBody.open(path), false, goesOn);
+			try {
+				return HTTPResponse(answer.statusCode, answer.reasonPhrase, answer.headers.clone(), answer.readAll(self.rules.limits.maxBodyBytes), answer.version);
+			} finally {
+				answer.close();
+			}
+		} catch (HTTPStopped e) {
+			return null;
+		}
+	}
+
+	/// Sends a request and follows redirects until an answer is there. Its body comes from `source` if there is one, and then `goesOn` hears how
+	/// far that is. `coversBody` says whether the time limit is for the body of the answer too.
+	@exclusive @send private HTTPResponseStream begin(HTTPMethod method, string urlText, @exclusive MemoryRange<u8>? body, @exclusive HTTPHeaders headers, @exclusive IHTTPBody? source, bool coversBody, @send Function<bool(i64, i64?)>? goesOn = null) {
 		var (url, port) = HTTPClient.validateURL(urlText);
 		if (HTTPClient.handsOver(method, headers)) {
 			throw PlatformError("HTTPClient.send", path = url.withoutSecrets(), kind = ErrorKind.Unsupported, detail = "the answer to this call would turn the connection into something else; use sendOverTransport for CONNECT and for an upgrade");
 		}
-		HTTPCall call = HTTPCall(url, port, true, self.newDeadline(), HTTPRequest(method, "", headers, body));
-		for (i64 hops = 0; true; hops += 1) {
-			call = self.transport.run(call);
-			HTTPResponse? response = call.response;
-			if (response == null) {
-				throw StateError("a request without an answer");
+		HTTPRequest request = HTTPRequest(method, "", headers, body);
+		if (source == null) {
+			return self.follow(HTTPCall(url, port, true, self.newDeadline(), null, coversBody), request, 0);
+		}
+		request.isStreamed = true;
+		request.streamedLength = source.length;
+		return self.followStreamed(HTTPCall(url, port, true, null, self.rules.requestTimeoutMs, coversBody), request, source, goesOn);
+	}
+
+	/// Sends `request` after `hops` redirects, and again for each that follows.
+	@exclusive @send private HTTPResponseStream follow(HTTPCall first, @exclusive HTTPRequest request, i64 hops) {
+		HTTPCall call = first;
+		HTTPRequest next = request;
+		for (i64 i = hops; true; i += 1) {
+			bool isCompressed = PlatformHTTPTransport.prepare(call, next, self.rules);
+			HTTPAttempt tried = self.transport.run(call, next);
+			var (statusCode, location) = tried.redirect(self.rules.followRedirects);
+			if (location == null) {
+				return HTTPClient.answerOf(tried, isCompressed);
 			}
-			string location = HTTPReader.trimBlanks(response.headers.get("Location") || "");
-			if (!self.rules.followRedirects || !HTTPFraming.isRedirect(response.statusCode) || location.isEmpty) {
-				return call.takesCompressed ? HTTPFraming.decompressIfEncoded(response, self.rules.limits.maxBodyBytes) : response;
-			}
-			if (hops >= self.rules.maxRedirects) {
-				throw FormatError(f"exceeded maximum HTTP redirect limit ({self.rules.maxRedirects})");
-			}
-			call = HTTPClient.redirected(call, self.rules, response.statusCode, location);
+			self.checkHops(i);
+			next = tried.takeRequest(call);
+			call = HTTPClient.redirected(call, next, self.rules, statusCode, location, isCompressed);
 		}
 		throw StateError("unreachable");
 	}
 
-	/// The call that follows the answer `statusCode` to `call`, which names another address.
-	private static HTTPCall redirected(HTTPCall call, HTTPClientRules rules, i32 statusCode, string location) {
+	/// The same for a request whose body comes from `source`. `goesOn` hears how far that is.
+	@exclusive @send private HTTPResponseStream followStreamed(HTTPCall first, @exclusive HTTPRequest request, @exclusive IHTTPBody source, @send Function<bool(i64, i64?)>? goesOn) {
+		HTTPCall call = first;
+		HTTPRequest next = request;
+		for (i64 i = 0; true; i += 1) {
+			bool isCompressed = PlatformHTTPTransport.prepare(call, next, self.rules);
+			HTTPAttempt tried = HTTPClient.pour(self.transport, call, next, source, goesOn);
+			var (statusCode, location) = tried.redirect(self.rules.followRedirects);
+			if (location == null) {
+				return HTTPClient.answerOf(tried, isCompressed);
+			}
+			self.checkHops(i);
+			next = tried.takeRequest(call);
+			call = HTTPClient.redirected(call, next, self.rules, statusCode, location, isCompressed);
+			if (!next.isStreamed) {
+				return self.follow(call, next, i + 1);
+			}
+			HTTPClient.startAgain(source, call.url.withoutSecrets());
+		}
+		throw StateError("unreachable");
+	}
+
+	@send private void checkHops(i64 hops) {
+		if (hops >= self.rules.maxRedirects) {
+			throw FormatError(f"exceeded maximum HTTP redirect limit ({self.rules.maxRedirects})");
+		}
+	}
+
+	@exclusive private static HTTPResponseStream answerOf(@exclusive HTTPAttempt tried, bool isCompressed) {
+		HTTPResponse? head = tried.head;
+		IHTTPAnswerBody? body = tried.body;
+		if (head == null || body == null) {
+			throw StateError("a request without an answer");
+		}
+		return HTTPResponseStream(head, tried.length, body, isCompressed);
+	}
+
+	private static void startAgain(IHTTPBody source, string url) {
+		if (!source.startAgain()) {
+			throw PlatformError("HTTPClient.open", path = url, kind = ErrorKind.Unsupported, detail = "the request has to go out once more, and its body can't be read twice");
+		}
+	}
+
+	/// Sends a request whose body comes from `source`, and waits for the head of the answer. It goes out again as often as a server that speaks
+	/// HTTP/2 hasn't looked at it.
+	@exclusive private static HTTPAttempt pour(PlatformHTTPTransport transport, HTTPCall call, @exclusive HTTPRequest first, IHTTPBody source, @send Function<bool(i64, i64?)>? goesOn) {
+		HTTPRequest request = first;
+		for (i64 i = 0; i < HTTP_MOST_ATTEMPTS; i += 1) {
+			if (i > 0) {
+				HTTPClient.startAgain(source, call.url.withoutSecrets());
+			}
+			IHTTPBodySink sink = transport.begin(call, request);
+			HTTPAttempt? tried = null;
+			try {
+				i64 done = 0;
+				i64 count = source.read(sink.room());
+				while (count > 0 && sink.send(count)) {
+					done += count;
+					if (goesOn != null && !goesOn(done, source.length)) {
+						throw HTTPStopped();
+					}
+					count = source.read(sink.room());
+				}
+				tried = sink.finish();
+			} catch (IError e) {
+				sink.letGo();
+				throw e;
+			}
+			if (tried.head != null) {
+				return tried;
+			}
+			request = tried.takeRequest(call);
+		}
+		throw noAnswer(call.url.withoutSecrets());
+	}
+
+	/// The call that follows the answer `statusCode`, a redirect to `location`. `request` becomes the one that goes there: another server
+	/// doesn't get to see all of it.
+	private static HTTPCall redirected(HTTPCall call, HTTPRequest request, HTTPClientRules rules, i32 statusCode, string location, bool isCompressed) {
+		HTTPClient.redirect(request, statusCode);
+		if (isCompressed) {
+			// The client has added it, and does so again. Left here it would look like the program's own.
+			request.headers.remove("Accept-Encoding");
+		}
 		var (next, nextPort) = HTTPClient.validateURL(call.url.resolve(location).toString());
 		if (call.url.scheme == "https" && next.scheme == "http" && !rules.followInsecureRedirects) {
-			throw PlatformError("HTTPClient.send", path = next.toString(), kind = ErrorKind.PermissionDenied, detail = "refused a redirect from https to http (see followInsecureRedirects)");
+			throw PlatformError("HTTPClient.send", path = next.withoutSecrets(), kind = ErrorKind.PermissionDenied, detail = "refused a redirect from https to http (see followInsecureRedirects)");
 		}
-		HTTPRequest request = call.request;
-		HTTPClient.redirect(request, statusCode);
 		bool isSame = HTTPClient.isSameOrigin(call.url, call.port, next, nextPort);
 		if (!isSame) {
-			if (request.body.length > 0 && !rules.resendBodyToOtherOrigin) {
-				throw PlatformError("HTTPClient.send", path = next.toString(), kind = ErrorKind.PermissionDenied, detail = "refused to send the body on to another server (see resendBodyToOtherOrigin)");
+			if (request.bodyLength != 0 && !rules.resendBodyToOtherOrigin) {
+				throw PlatformError("HTTPClient.send", path = next.withoutSecrets(), kind = ErrorKind.PermissionDenied, detail = "refused to send the body on to another server (see resendBodyToOtherOrigin)");
 			}
 			HTTPFraming.removeSecrets(request.headers);
 		}
-		return HTTPCall(next, nextPort, call.showsIdentity && isSame, call.deadlineNs, request);
+		return HTTPCall(next, nextPort, call.showsIdentity && isSame, call.deadlineNs, call.answerTimeoutMs, call.coversBody);
 	}
 
 	/// Makes `request` the one that follows a redirect (RFC 9110, 15.4): GET without a body after 303, and for a POST also after 301 and 302.
@@ -143,6 +354,7 @@ public class HTTPClient {
 			request.method = HTTPMethod.Get;
 		}
 		request.body = MemoryRange.allocate<u8>(0);
+		request.isStreamed = false;
 		HTTPFraming.removeBodyHeaders(request.headers);
 	}
 
@@ -184,7 +396,7 @@ public class HTTPClient {
 		}
 		// The opening is an HTTP request: `ws` goes over http, and `wss` over https.
 		var (url, port) = HTTPClient.validateURL(f"http{named.toString().sliceFrom(2)}");
-		return self.transport.openWebSocket(HTTPCall(url, port, true, self.newDeadline(), HTTPRequest(HTTPMethod.Get, "", headers)), listen);
+		return self.transport.openWebSocket(HTTPCall(url, port, true, self.newDeadline(), null, true), HTTPRequest(HTTPMethod.Get, "", headers), listen);
 	}
 
 	/// Ends all connections, and takes no more requests. Those that are under way have up to `graceMillis`. A web socket gets a close frame

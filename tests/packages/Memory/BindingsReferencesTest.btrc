@@ -1,0 +1,42 @@
+//! The references that a list has of its objects.
+//! Written by hand.
+
+import Library.Testing.{Expect, Test};
+
+/// The numbers of the notes that have ended, a digit for each, in their order.
+class Ended {
+	i64 digits = 0;
+}
+
+class Note {
+	public const i64 pitch;
+	private const Ended ended;
+
+	Note(i64 pitch, Ended ended) {
+		self.pitch = pitch;
+		self.ended = ended;
+	}
+
+	~Note() {
+		self.ended.digits = self.ended.digits * 10 + self.pitch;
+	}
+}
+
+void useNotes(Ended ended) {
+	Vector<Note> notes = [];
+	notes.push(Note(1, ended));
+	notes.push(Note(2, ended));
+	Note first = notes[0];
+	notes[0] = Note(3, ended);
+	Expect.equal(first.pitch + notes[0].pitch + notes[1].pitch, 6);
+	Expect.equal(ended.digits, 0, "the first one has another owner still");
+	notes.clear();
+	Expect.equal(ended.digits, 32);
+	Expect.equal(100 + first.pitch, 101);
+}
+
+@test void aListEndsAnObjectOnlyIfNobodyElseHasIt() {
+	Ended ended = Ended();
+	useNotes(ended);
+	Expect.equal(ended.digits, 321);
+}

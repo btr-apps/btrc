@@ -1,0 +1,75 @@
+//! The value of a field and of a parameter that a call leaves out stands outside of every statement. An object that it makes is
+//! from its line all the same, which the report of a debug build shows. The numbers below are lines of this file.
+
+import Library.Testing.Test;
+import ProgramEnds.OwnProgram;
+
+class Ring0 {
+	public Ring0? me = null;
+	public Ring0() {
+		self.me = self;
+	}
+}
+
+class Ring1 {
+	public Ring1? me = null;
+	public Ring1() {
+		self.me = self;
+	}
+}
+
+class Ring2 {
+	public Ring2? me = null;
+	public Ring2() {
+		self.me = self;
+	}
+}
+
+class Ring3 {
+	public Ring3? me = null;
+	public Ring3() {
+		self.me = self;
+	}
+}
+
+class Ring4 {
+	public Ring4? me = null;
+	public Ring4() {
+		self.me = self;
+	}
+}
+
+class Parent {
+	public Ring0 first = Ring0();
+	@weak public Ring1? second = Ring1();
+	public Vector<Ring2> all = [Ring2()];
+}
+
+class Child extends Parent {
+	public i64 more = 0;
+}
+
+struct Part {
+	public Ring3 ring = Ring3();
+}
+
+void take(
+	Ring4 given = Ring4(),
+) {}
+
+@test void whatAnInitialValueMakesIsFromItsLine() {
+	Test.needs(TestNeed.ChildProcesses);
+	if (OwnProgram.part() != null) {
+		Child child = Child();
+		Part part = Part();
+		take();
+		return;
+	}
+	Vector<string> rings = [];
+	Vector<i64> lines = [43, 44, 45, 53, 57];
+	for (i64 ring = 0; ring < lines.length; ring += 1) {
+		rings.push(f"1 x Ring{ring}.me -> Ring{ring}");
+		rings.push(f"made at RingsOfInitialValuesTest.btrc:{lines[ring]}; '@weak' on Ring{ring}.me ends this");
+	}
+	OwnProgram.leaves(rings);
+}

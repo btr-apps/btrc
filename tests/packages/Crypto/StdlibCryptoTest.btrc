@@ -1,4 +1,4 @@
-//! Moved from test_stdlib_crypto_scripting.TestStdlibCrypto.
+//! Comprehensive authoritative vector and sandbox tests for `Library.Crypto` and `Library.Scripting`.
 
 import Library.Core.Bytes.Hex;
 import Library.Core.Bytes.{Base64, Hex};

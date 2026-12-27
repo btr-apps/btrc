@@ -1,0 +1,5 @@
+//! Pointing where there is no Win32. No test comes to it.
+
+void usePointer() {
+	throw StateError("only Windows has Win32");
+}

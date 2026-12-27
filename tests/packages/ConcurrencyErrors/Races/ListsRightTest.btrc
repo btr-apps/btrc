@@ -1,0 +1,378 @@
+//! Lists and items in two threads. In none of these does a thread change what another uses at the same time, so the compiler accepts them.
+
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Concurrency.BlockingQueue;
+import Library.Core.Concurrency.Task;
+
+class Item {
+	public i64 n = 0;
+	public Vector<i64> list = [1];
+	public Item? next = null;
+	public i64 size {
+		get => self.list.length;
+		set {
+			self.list.push(value);
+		}
+	}
+	public void step() {
+		self.n += 1;
+		self.list.push(self.n);
+	}
+	public i64 sum() {
+		return sum(self.list);
+	}
+}
+
+i64 sum(Vector<i64> v) {
+	i64 all = 0;
+	for (i64 k = 0; k < 3000; k += 1) {
+		for each in v {
+			all += each;
+		}
+	}
+	return all;
+}
+
+i64 look(Item b) {
+	return sum(b.list);
+}
+
+void grow(Vector<i64> v) {
+	for (i64 k = 0; k < 3000; k += 1) {
+		v.push(1);
+	}
+}
+
+class Box {
+	public Vector<i64> items = [1];
+	public Task<i64>? task = null;
+	public Item item = Item();
+}
+
+class Count {
+	private const Atomic<i64> n = Atomic<i64>(0);
+	@send public void add() {
+		self.n.add(1);
+	}
+}
+
+class Part {
+	public const Count count;
+	public Part(Count count) {
+		self.count = count;
+	}
+}
+
+class Line {
+	const Count count = Count();
+	public const BlockingQueue<Part> parts = BlockingQueue<Part>(4);
+	public void fill() {
+		Count count = self.count;
+		Part one = Part(count);
+		Part two = Part(self.count);
+		self.parts.push(one);
+		self.parts.push(two);
+		count.add();
+	}
+}
+
+void twoObjectsWithOneCounterAreHandedOver() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Line line = Line();
+	BlockingQueue<Part> parts = line.parts;
+	Task<i64> t = spawn(() => {
+		i64 n = 0;
+		for (i64 k = 0; k < 2; k += 1) {
+			Part? each = parts.pop();
+			if (each != null) {
+				each.count.add();
+				n += 1;
+			}
+		}
+		return n;
+	});
+	line.fill();
+	i64 n = t.join();
+	Console.print("end");
+	Console.print(v.length + b.n);
+}
+
+class Arrival {
+	public const string text;
+	public Arrival(string text) {
+		self.text = text;
+	}
+}
+
+class Lines {
+	i64 at = 0;
+	public string? next() {
+		self.at += 1;
+		return self.at < 3 ? "line" : null;
+	}
+	public void follow(Lines lines, BlockingQueue<Arrival> arrivals) {
+		string? text = lines.next();
+		if (text != null) {
+			arrivals.push(Arrival(text));
+		}
+	}
+}
+
+void anObjectWithATextThatAMethodMayHaveGivenIsHandedOver() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	BlockingQueue<Arrival> arrivals = BlockingQueue<Arrival>(2);
+	Task<i64> t = spawn(() => {
+		Arrival? each = arrivals.pop();
+		return each != null ? each.text.length : 0;
+	});
+	Lines lines = Lines();
+	lines.follow(lines, arrivals);
+	i64 n = t.join();
+	Console.print("end");
+	Console.print(v.length + b.n);
+}
+
+class Block {
+	public Vector<i64> list;
+	public Block(Vector<i64> list) {
+		self.list = list;
+	}
+}
+
+class Source {
+	Vector<i64> list = [1, 2];
+	public void send(BlockingQueue<Block> blocks) {
+		Vector<i64> own = self.list;
+		Block block = Block(own.clone());
+		blocks.push(block);
+		self.list.push(3);
+	}
+}
+
+void anObjectWithACopyOfAFieldsNumbersIsHandedOver() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	BlockingQueue<Block> blocks = BlockingQueue<Block>(2);
+	Task<i64> t = spawn(() => {
+		Block? each = blocks.pop();
+		return each != null ? sum(each.list) : 0;
+	});
+	Source source = Source();
+	source.send(blocks);
+	i64 n = t.join();
+	Console.print("end");
+	Console.print(v.length + b.n);
+}
+
+void joinedThenChanged() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Task<i64> t = spawn(() => sum(v));
+	i64 k = t.join();
+	grow(v);
+	Console.print("end");
+	Console.print(v.length + b.n);
+}
+
+void anotherObject() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Task<i64> t = spawn(() => sum(v));
+	Vector<i64> w = [1];
+	grow(w);
+	t.join();
+	Console.print("end");
+	Console.print(v.length + b.n);
+}
+
+void anotherObjectOfOneTypeBothWereMadeHere() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Item c = Item();
+	Task<i64> t = spawn(() => look(b));
+	c.step();
+	t.join();
+	Console.print("end");
+	Console.print(v.length + b.n);
+}
+
+void aTaskInAnOptionalThatALoopJoinsAndStarts() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Task<i64>? t = null;
+	for (i64 k = 0; k < 3; k += 1) {
+		if (t != null) {
+			t.join();
+		}
+		v.push(1);
+		t = spawn(() => sum(v));
+	}
+	t?.join();
+	Console.print("end");
+	Console.print(v.length + b.n);
+}
+
+void aNewListEachTimeOneThreadReadsTheLast() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	for (i64 k = 0; k < 3; k += 1) {
+		Vector<i64> w = [k];
+		w.push(k);
+		Task<i64> t = spawn(() => sum(w));
+		i64 n = t.join();
+		w.push(n);
+	}
+	Console.print("end");
+	Console.print(v.length + b.n);
+}
+
+class Job {
+	public Vector<i64> v = [1];
+	private Task<i64>? t = null;
+	public void start() {
+		Vector<i64> w = Vector<i64>();
+		for each in self.v {
+			w.push(each);
+		}
+		self.t = spawn(() => sum(w));
+	}
+	public i64 stop() {
+		Task<i64>? t = self.t;
+		return t != null ? t.join() : 0;
+	}
+}
+
+void anObjectWithASnapshotForItsTask() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Job j = Job();
+	j.start();
+	j.v.push(1);
+	i64 n = j.stop();
+	Console.print("end");
+	Console.print(v.length + b.n);
+}
+
+void aCounterBesideAThread() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Task<i64> t = spawn(() => sum(v));
+	i64 k = 0;
+	while (k < 5) {
+		k += 1;
+	}
+	b.n = k;
+	t.join();
+	Console.print("end");
+	Console.print(v.length + b.n);
+}
+
+void aResultThatIsJoinedAndKept() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Task<Vector<i64>> t = spawn(() => {
+		Vector<i64> w = [1];
+		w.push(2);
+		return w;
+	});
+	Vector<i64> w = t.join();
+	w.push(3);
+	v = w;
+	v.push(1);
+	Console.print("end");
+	Console.print(v.length + b.n);
+}
+
+void aProgressInAnAtomic() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Atomic<i64> done = Atomic<i64>(0);
+	Task<i64> t = spawn(() => {
+		i64 n = sum(v);
+		done.set(1);
+		return n;
+	});
+	while (done.get() == 0) {}
+	b.step();
+	t.join();
+	Console.print("end");
+	Console.print(v.length + b.n);
+}
+
+i64 go(Vector<i64> v) {
+	Task<i64> t = spawn(() => sum(v));
+	if (v.length > 5) {
+		return t.join();
+	}
+	i64 n = t.join();
+	v.push(n);
+	return n;
+}
+
+void joinedInBothBranchesAndWithAnEarlyReturn() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	i64 k = go(v);
+	grow(v);
+	Console.print("end");
+	Console.print(v.length + b.n);
+}
+
+void aThreadPerHalfThenBothJoined() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Vector<i64> w = [1, 2];
+	Task<i64> l = spawn(() => sum(v));
+	Task<i64> r = spawn(() => sum(w));
+	i64 n = l.join() + r.join();
+	v.push(n);
+	w.push(n);
+	Console.print("end");
+	Console.print(v.length + b.n);
+}
+
+void oneHalfIsJoinedFirst() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Vector<i64> w = [1, 2];
+	Task<i64> l = spawn(() => sum(v));
+	Task<i64> r = spawn(() => sum(w));
+	i64 n = l.join();
+	v.push(n);
+	n = r.join();
+	w.push(n);
+	Console.print("end");
+	Console.print(v.length + b.n);
+}
+
+void eachThreadHasAnItemOfAListThenAllAreChanged() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Vector<Item> all = [Item(), Item()];
+	Vector<i64> got = [];
+	for each in all {
+		Task<i64> t = spawn(() => look(each));
+		got.push(t.join());
+	}
+	for each in all {
+		each.step();
+	}
+	Console.print("end");
+	Console.print(v.length + b.n);
+}
+
+void aJoinedTasksError() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Task<i64> t = spawn(() => v[9]);
+	try {
+		i64 n = t.join();
+	} catch (IError e) {
+		grow(v);
+	}
+	grow(v);
+	Console.print("end");
+	Console.print(v.length + b.n);
+}

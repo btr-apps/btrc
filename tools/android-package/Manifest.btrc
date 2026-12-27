@@ -14,6 +14,9 @@ const u32 CHANGES = 0x40003FFB & ~0x0200;
 /// The keyboard makes the content shorter.
 const u32 RESIZE = 0x10;
 
+/// What `foregroundServiceType` has for a service that plays music.
+const u32 MEDIA_PLAYBACK = 2;
+
 /// What `usesPermissionFlags` has for a permission that isn't for finding out where a person is.
 const u32 NEVER_FOR_LOCATION = 0x00010000;
 
@@ -42,6 +45,9 @@ Vector<Element> permissionsOf(AppFacts app, bool usesNetwork) {
 		found.push(Element("uses-permission", about));
 	}
 	Vector<string> others = usesNetwork ? ["android.permission.INTERNET"] : [];
+	if (app.hasBackgroundSound) {
+		others.extend(["android.permission.FOREGROUND_SERVICE", "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"]);
+	}
 	others.extend(app.androidPermissions);
 	for name in others {
 		if (!wanted.has(name)) {
@@ -51,8 +57,9 @@ Vector<Element> permissionsOf(AppFacts app, bool usesNetwork) {
 	return found;
 }
 
-/// The manifest of an app that begins with `activity`. `oldest` is the first version of Android that it runs on.
-public MemoryRange<u8> writeManifest(AppFacts app, JavaClass activity, i64 oldest, bool usesNetwork, bool isDebuggable) {
+/// The manifest of an app that begins with `activity`. `oldest` is the first version of Android that it runs on. With `soundService`
+/// its sound goes on when a person puts it away.
+public MemoryRange<u8> writeManifest(AppFacts app, JavaClass activity, JavaClass? soundService, i64 oldest, bool usesNetwork, bool isDebuggable) {
 	Vector<Element> parts = [
 		Element("uses-sdk", [
 			Attribute.ofNumber("minSdkVersion", 0x0101020C, oldest), Attribute.ofNumber("targetSdkVersion", 0x01010270, NEWEST),
@@ -70,8 +77,15 @@ public MemoryRange<u8> writeManifest(AppFacts app, JavaClass activity, i64 oldes
 	inApp.push(Element("property", [
 		nameOf("android.window.PROPERTY_SUPPORTS_MULTI_INSTANCE_SYSTEM_UI"), Attribute.ofTruth("value", 0x01010024, app.hasManyWindows),
 	]));
+	// The running program finds the service here, and no text without one.
+	inApp.push(Element("meta-data", [nameOf("btrc.background-sound"), Attribute.ofText("value", 0x01010024, soundService != null ? classNameOf(soundService) : "")]));
+	if (soundService != null) {
+		inApp.push(Element("service", [
+			nameOf(classNameOf(soundService)), Attribute.ofTruth("exported", 0x01010010, false), Attribute.ofFlags("foregroundServiceType", 0x01010599, MEDIA_PLAYBACK),
+		]));
+	}
 	inApp.push(Element("activity", [
-		nameOf(activity.name.replace("/", ".")), Attribute.ofTruth("exported", 0x01010010, true),
+		nameOf(classNameOf(activity)), Attribute.ofTruth("exported", 0x01010010, true),
 		Attribute.ofFlags("configChanges", 0x0101001F, CHANGES), Attribute.ofFlags("windowSoftInputMode", 0x0101022B, RESIZE), Attribute.ofTruth("resizeableActivity", 0x010104F6, true),
 	], [
 		Element("intent-filter", [], [
@@ -89,6 +103,11 @@ public MemoryRange<u8> writeManifest(AppFacts app, JavaClass activity, i64 oldes
 	return BinaryXML.bytesOf(Element("manifest", [
 		Attribute.ofText("package", 0, app.identifier), Attribute.ofNumber("versionCode", 0x0101021B, app.build), Attribute.ofText("versionName", 0x0101021C, app.version),
 	], parts));
+}
+
+/// `btrc.PlayingService`.
+string classNameOf(JavaClass of) {
+	return of.name.replace("/", ".");
 }
 
 Attribute nameOf(string name) {

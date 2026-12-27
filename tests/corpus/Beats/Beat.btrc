@@ -1,0 +1,17 @@
+//! Beat: a sample that is right, and one that isn't.
+
+/// How many beats there are.
+///
+/// ```btrc
+/// void main() { i64 two = 1 + 1; Console.print(f"{two}"); } // => 2
+/// ```
+public i64 count() {
+	return 2;
+}
+
+/// ```btrc
+/// void main() { i64 two = 1 + 1; Console.print(f"{two}"); } // => 3
+/// ```
+public i64 other() {
+	return 2;
+}

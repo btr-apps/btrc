@@ -1,0 +1,31 @@
+//! Fixed arrays, `T[N]`: values of one type, one after the other, whose number is part of the type.
+
+i32 two() { return 2; }
+
+const i32[2] CALLED = [two(); 2]; // 24: error E0118: the value of a module's constant is made of numbers, texts, operators and other constants
+
+void aConstantWithOneValueForEachElement() {}
+
+void aLoopOverNumbersWithNoTypeIsRefused() {
+	for each in [3, 4] { } // 14: error E0104: can't infer which type this is: write out its type, such as Vector<i64>, or a number's, such as i64(3)
+}
+
+@realtime f32 past(f32[8] values) {
+	f32 total = 0;
+	for (i32 i = 0; i <= values.length; i += 1) { total += values[i]; } // 63: error E0136: this index isn't proven to be in range, and its check has effect 'throws', forbidden here (throws): compare it with the length
+	return total;
+}
+
+@realtime i32 all(Vector<i32> values) {
+	i32 total = 0;
+	for (i32 i = 0; i < values.length; i += 1) { total += values[i]; } // 62: error E0136: 'all' forbids 'throws', reached 'throws' via all > Vector.operator [] > throwOutside
+	return total;
+}
+
+void aLoopUpToALengthNeedsNoCheck() {}
+
+class Holder { public static const u8[4] KEYS = [1, 2, 3, 4]; }
+
+void staticArraysOfAType() {
+	Holder.KEYS[0] = 1; // 8: error E0108: 'KEYS' is a constant, so it can't be assigned
+}

@@ -1,0 +1,188 @@
+//! BackgroundPlace: shows what plays from a job, since every system can take its time for that.
+
+import Library.Audio.NowPlaying.{NowPlayingSystem, Track};
+import Library.Core.Collections.Handle;
+import Library.Core.Concurrency.{AtomicSlot, JobQueue, JobTable, MainQueue, Timer};
+import Library.Core.Time.Clock;
+
+/// What a system is told of a track, without anything that the main thread can still change.
+struct TrackFacts {
+	/// The track's number among those that were shown.
+	const i64 number;
+	const string title;
+	const string artist;
+	const string album;
+	const bool isPlaying;
+	const f64 seconds;
+	const i64 at;
+	const i64 jumps;
+	const f64 duration;
+	const bool canGoNext;
+	const bool canGoBack;
+
+	TrackFacts(ShownTrack track, i64 number) {
+		self.number = number;
+		self.title = track.title;
+		self.artist = track.artist;
+		self.album = track.album;
+		self.isPlaying = track.isPlaying;
+		self.seconds = track.seconds;
+		self.at = track.at;
+		self.jumps = track.jumps;
+		self.duration = track.duration;
+		self.canGoNext = track.canGoNext;
+		self.canGoBack = track.canGoBack;
+	}
+
+	/// The place in seconds now.
+	f64 now { get => placeAt(self.seconds, self.isPlaying, self.at, self.duration, Clock.monotonicNanos()); }
+}
+
+/// Passes on what a person did. It comes on a thread of the system, which has no use for an error.
+@noThrow @send void pass(MainSender<PlayingWish> wishes, PlayingWish wish) {
+	try {
+		wishes.send(wish);
+	} catch (IError noMemory) {}
+}
+
+/// Where a system shows what plays. One job at a time has it, and calls it. What it throws is why nothing can be shown.
+interface IPlayingPlace {
+	/// Shows `track`. `before` is what the call before showed, or null, and `cover` is there with each new track that has one.
+	void show(TrackFacts track, TrackFacts? before, @exclusive MemoryRange<u8>? cover, MainSender<PlayingWish> wishes);
+
+	/// After how many nanoseconds the system wants to hear the place of a track that plays again, or 0 if it goes on by itself.
+	i64 repeatAfter { get; }
+}
+
+/// What a job does.
+enum PlaceRequest {
+	/// The first job that shows a track takes its picture out of `cover`. `queue` is where the place asks to say it again.
+	Show(TrackFacts track, AtomicSlot<MemoryRange<u8>> cover, MainSender<PlayingWish> wishes, UnstartedJobQueue<PlaceRequest> queue),
+	/// Says once more where the track is that plays.
+	Repeat,
+	/// Lets go of the place, and with that of all that it shows. The queue lives until then, which the app may have dropped.
+	End(UnstartedJobQueue<PlaceRequest> queue),
+}
+
+/// A place that shows something.
+class OpenPlace {
+	static JobTable<OpenPlace> all = JobTable<OpenPlace>();
+	private const IPlayingPlace place;
+	private TrackFacts? told = null;
+	private MainSender<PlayingWish>? wishes = null;
+	private Timer? timer = null;
+
+	@send OpenPlace(@exclusive IPlayingPlace place) {
+		self.place = place;
+	}
+
+	/// Does what the main thread asks. `open` makes the place, for the first track.
+	@send static void answer(i64 number, @send Function<IPlayingPlace()> open, @exclusive PlaceRequest request) {
+		switch (request) {
+			case PlaceRequest.Show(track, cover, wishes, queue):
+				try {
+					OpenPlace place = OpenPlace.all.tryTake(number) || OpenPlace(open());
+					place.show(track, cover.tryTake(), wishes);
+					place.repeatLater(queue);
+					OpenPlace.all.put(number, place);
+				} catch (IError error) {
+					// The next track, or the next change of this one, tries it again with a new place.
+					wishes.send(PlayingWish.Failed(error.message()));
+				}
+			case PlaceRequest.Repeat:
+				OpenPlace.sayAgain(number);
+			case PlaceRequest.End(queue):
+				OpenPlace.all.tryTake(number); // Nobody else has it, so this ends it.
+		}
+	}
+
+	@send private static void sayAgain(i64 number) {
+		OpenPlace? place = OpenPlace.all.tryTake(number);
+		if (place != null) {
+			place.repeat();
+			OpenPlace.all.put(number, place);
+		}
+	}
+
+	private void show(TrackFacts track, @exclusive MemoryRange<u8>? cover, MainSender<PlayingWish> wishes) {
+		TrackFacts? before = self.told;
+		if (before == null) {
+			wishes.send(PlayingWish.Failed("")); // Whatever was wrong before. The place can tell of something else now.
+		}
+		self.place.show(track, before, cover, wishes);
+		self.told = track;
+		self.wishes = wishes;
+	}
+
+	/// Sets the time for the next `repeat`, if the system needs one.
+	private void repeatLater(UnstartedJobQueue<PlaceRequest> queue) {
+		TrackFacts? told = self.told;
+		i64 pause = self.place.repeatAfter;
+		if (pause == 0 || told == null || !told.isPlaying || told.duration == 0.0) {
+			self.timer?.clear();
+			return;
+		}
+		Timer timer = self.timer || Timer(() => {
+			queue.add(PlaceRequest.Repeat);
+		});
+		self.timer = timer;
+		timer.setAfter(pause);
+	}
+
+	private void repeat() {
+		TrackFacts? told = self.told;
+		MainSender<PlayingWish>? wishes = self.wishes;
+		if (told != null && wishes != null) {
+			try {
+				self.place.show(told, told, null, wishes);
+				self.timer?.setAfter(self.place.repeatAfter);
+			} catch (IError gone) {} // The next change says what is wrong.
+		}
+	}
+}
+
+/// How many requests there is room for. Only the last one waits, since each takes back the one before.
+const i64 PLACE_ROOM = 4;
+
+/// Shows what plays in a place that can take its time. The main thread only asks for the latest to be shown.
+class BackgroundPlace implements INowPlayingSystem {
+	private const UnstartedJobQueue<PlaceRequest> jobs;
+	private Handle<PlaceRequest>? waiting = null;
+	private ShownTrack? last = null;
+	private i64 number = 0;
+	private AtomicSlot<MemoryRange<u8>> cover = AtomicSlot<MemoryRange<u8>>();
+
+	BackgroundPlace(@send Function<IPlayingPlace()> open) {
+		i64 place = newJobNumber();
+		self.jobs = UnstartedJobQueue<PlaceRequest>(JobGroup(1), PLACE_ROOM, (PlaceRequest request, RunningJob job) => {
+			OpenPlace.answer(place, open, request);
+		});
+	}
+
+	public void show(ShownTrack track, MainSender<PlayingWish> wishes) {
+		ShownTrack? last = self.last;
+		if (last == null || !track.isSameAs(last)) {
+			self.number += 1;
+			self.cover = AtomicSlot<MemoryRange<u8>>();
+			const MemoryRange<u8>? cover = track.cover;
+			if (cover != null) {
+				self.cover.tryPut(cover.clone());
+			}
+		}
+		self.last = track;
+		self.ask(PlaceRequest.Show(TrackFacts(track, self.number), self.cover, wishes, self.jobs));
+	}
+
+	@noThrow public void hide() {
+		self.last = null;
+		self.ask(PlaceRequest.End(self.jobs));
+	}
+
+	@noThrow private void ask(PlaceRequest request) {
+		Handle<PlaceRequest>? before = self.waiting;
+		self.waiting = self.jobs.add(request);
+		if (before != null) {
+			self.jobs.cancel(before);
+		}
+	}
+}

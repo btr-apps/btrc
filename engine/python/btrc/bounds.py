@@ -230,8 +230,8 @@ def check(checker, declaration: Core) -> None:
                 cur.drop(rooted(ml))
             view = settled(cur, node.values, checker)
             for r_idx, lo, hi in fn.get("param_ranges", ()):
-                if r_idx < len(args):
-                    proven(checker, args[r_idx], lo, hi, view, "argument")
+                if r_idx < len(args) and not (isinstance(arg := args[r_idx], Core) and arg.feature.default_argument):
+                    proven(checker, arg, lo, hi, view, "argument")
             orig_proven = fn.get("proven", ())
             if orig_proven and not fn.get("virtual"):
                 owner_t = owner(checker.types, fn)
@@ -377,5 +377,9 @@ def check(checker, declaration: Core) -> None:
                 fitting(checker, each.types[p.of], *said, v, f"range for '{v.text}'")
                 if isinstance(each.values[-1], Core) and not native:
                     proven(checker, each.values[-1], *said, Env(), "value")
+            elif each.feature.default_value and p.takes == "Number" and not native:
+                if said := next(((lo, hi) for idx, lo, hi in own.get("param_ranges", ()) if idx == int(v.text)), None):
+                    val = next(u for q, u in zip(each.feature.parameters, each.values) if q.takes == "value")
+                    proven(checker, val, *said, Env(), "value")
         if each.feature.kind == VALUE and id(each) not in walked:
             walk_expr(each, Env())

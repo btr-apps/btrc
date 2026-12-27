@@ -1,6 +1,7 @@
 //! HTTPSocket: the socket of a connection of an `HTTPServer` or an `HTTPClient`, with TLS over it or without.
 
 import Library.Net.SocketAddr;
+import Library.Net.SocketWatch;
 import Library.Net.TCP;
 import Library.Net.TLS;
 import Library.Net.TLSTerms;
@@ -11,18 +12,19 @@ class HTTPSocket {
 	/// One of these two is null.
 	private TCPStream? tcp;
 	TLSStream? tls { get; private set; }
-	/// The system's number for the socket.
-	const i64 handle;
+	/// The one of the `TCPStream`, also if that belongs to `tls`.
+	const SocketWatch watch;
 
-	HTTPSocket(@closes TCPStream? tcp, @closes TLSStream? tls, i64 handle) {
+	HTTPSocket(@closes TCPStream? tcp, @closes TLSStream? tls, SocketWatch watch) {
 		self.tcp = tcp;
 		self.tls = tls;
-		self.handle = handle;
+		self.watch = watch;
 	}
 
+	/// The other side hears that this is the end, also of a connection that only goes because nobody keeps it: without that word it would have to
+	/// take it for an attack (RFC 8446, 6.1).
 	@send ~HTTPSocket() {
-		// What has TLS over it is closed by that.
-		self.tcp?.close();
+		self.close(false);
 	}
 
 	/// The protocol that both sides have agreed on, or an empty text.
@@ -76,12 +78,10 @@ class HTTPSocket {
 
 	/// Ends the connection. With `waits` that can take as long as the configuration of TLS allows, until the end of what was sent is out.
 	@noThrow void close(bool waits) {
-		TLSStream? tls = self.tls;
-		if (tls != null) {
-			if (!waits) {
-				tls.endsAtOnce();
-			}
-			tls.close();
+		if (waits) {
+			self.tls?.close();
+		} else {
+			self.tls?.closeAtOnce();
 		}
 		self.tcp?.close();
 	}

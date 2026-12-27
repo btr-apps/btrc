@@ -2,21 +2,21 @@
 # stay, with the reason. move.py writes this file.
 
 [moved]
-"test_stdlib_testing.TestLibraryTesting.test_qa_suite_pcg32_and_live_hz_budget" = { digest = "75b8876225e73419", tests = ["Testing qaSuitePcg32AndLiveHzBudget"] }
-"test_stdlib_testing.TestLibraryTesting.test_ui_driver_output_path_drive_traversal_and_ancestor_symlinks" = { digest = "b5480a5155d16a07", tests = ["Testing uiDriverOutputPathDriveTraversalAndAncestorSymlinks"] }
-"test_testing_checks.Input.test_a_click_ends_where_it_began" = { digest = "754442645adb8856", tests = ["Testing aClickEndsWhereItBegan"] }
-"test_testing_checks.Input.test_a_press_ends_with_its_node" = { digest = "70a259071c432653", tests = ["Testing aPressEndsWithItsNode"] }
-"test_testing_checks.Input.test_a_shortcut_on_space_or_return" = { digest = "95da54bcb95fe36b", tests = ["Testing aShortcutOnSpaceOrReturn"] }
-"test_testing_checks.Input.test_the_driver_says_when_nothing_took_the_input" = { digest = "707261ba5ccf3ace", tests = ["Testing theDriverSaysWhenNothingTookTheInput"] }
-"test_testing_checks.Input.test_the_monkey_fails_when_the_app_took_nothing" = { digest = "bb24611516c53781", tests = ["Testing theMonkeyFailsWhenTheAppTookNothing"] }
-"test_testing_checks.Runs.test_a_run_that_did_nothing_fails" = { digest = "317b7068afae0263", tests = ["Testing aRunThatDidNothingFails"] }
-"test_testing_checks.Runs.test_a_stall_says_when_nobody_gave_its_address" = { digest = "a33ddb9e39d1d830", tests = ["Testing aStallSaysWhenNobodyGaveItsAddress"] }
-"test_testing_checks.Runs.test_the_harness_holds_every_part_to_the_budget" = { digest = "45c627b2f7bcea32", tests = ["Testing theHarnessHoldsEveryPartToTheBudget"] }
-"test_testing_checks.Audit.test_an_app_that_shows_nothing_fails" = { digest = "a6dd71b825cbc386", tests = ["Testing anAppThatShowsNothingFails"] }
-"test_testing_checks.Audit.test_every_control_needs_a_name" = { digest = "322c6ac62fa9c7ef", tests = ["Testing everyControlNeedsAName"] }
-"test_testing_checks.Audit.test_text_that_a_control_cuts_off_fails" = { digest = "eb6989179e9ae9f3", tests = ["Testing textThatAControlCutsOffFails"] }
-"test_testing_checks.Audit.test_unknown_colors_are_not_measured" = { digest = "b0c4f7addc57cf9c", tests = ["Testing unknownColorsAreNotMeasured"] }
-"test_testing_checks.Overlay.test_the_overlay_shows_what_was_measured" = { digest = "6f4c71773870e7ef", tests = ["Testing theOverlayShowsWhatWasMeasured"] }
+"test_stdlib_testing.TestLibraryTesting.test_qa_suite_pcg32_and_live_hz_budget" = { digest = "s7e8c4e7409d67b1", tests = ["Testing qaSuitePcg32AndLiveHzBudget"] }
+"test_stdlib_testing.TestLibraryTesting.test_ui_driver_output_path_drive_traversal_and_ancestor_symlinks" = { digest = "s1d5d0a8a48da66c", tests = ["Testing uiDriverOutputPathDriveTraversalAndAncestorSymlinks"] }
+"test_testing_checks.Input.test_a_click_ends_where_it_began" = { digest = "s3aa60404421de91", tests = ["Testing aClickEndsWhereItBegan"] }
+"test_testing_checks.Input.test_a_press_ends_with_its_node" = { digest = "s21d38ff567f3342", tests = ["Testing aPressEndsWithItsNode"] }
+"test_testing_checks.Input.test_a_shortcut_on_space_or_return" = { digest = "sd306b8038166eac", tests = ["Testing aShortcutOnSpaceOrReturn"] }
+"test_testing_checks.Input.test_the_driver_says_when_nothing_took_the_input" = { digest = "sf7509dc8835f949", tests = ["Testing theDriverSaysWhenNothingTookTheInput"] }
+"test_testing_checks.Input.test_the_monkey_fails_when_the_app_took_nothing" = { digest = "s43d8123dadce7a8", tests = ["Testing theMonkeyFailsWhenTheAppTookNothing"] }
+"test_testing_checks.Runs.test_a_run_that_did_nothing_fails" = { digest = "s36df241e169920e", tests = ["Testing aRunThatDidNothingFails"] }
+"test_testing_checks.Runs.test_a_stall_says_when_nobody_gave_its_address" = { digest = "s862c7383fc5ae86", tests = ["Testing aStallSaysWhenNobodyGaveItsAddress"] }
+"test_testing_checks.Runs.test_the_harness_holds_every_part_to_the_budget" = { digest = "sa8d990c6b59d086", tests = ["Testing theHarnessHoldsEveryPartToTheBudget"] }
+"test_testing_checks.Audit.test_an_app_that_shows_nothing_fails" = { digest = "sd7c8f2b3646436e", tests = ["Testing anAppThatShowsNothingFails"] }
+"test_testing_checks.Audit.test_every_control_needs_a_name" = { digest = "sa9bd371e4838ecf", tests = ["Testing everyControlNeedsAName"] }
+"test_testing_checks.Audit.test_text_that_a_control_cuts_off_fails" = { digest = "s2e139a3a1781418", tests = ["Testing textThatAControlCutsOffFails"] }
+"test_testing_checks.Audit.test_unknown_colors_are_not_measured" = { digest = "s304272503021112", tests = ["Testing unknownColorsAreNotMeasured"] }
+"test_testing_checks.Overlay.test_the_overlay_shows_what_was_measured" = { digest = "s4a631280c2ab796", tests = ["Testing theOverlayShowsWhatWasMeasured"] }
 "test_testing_tools.Measurements.test_a_budget_fails_when_what_it_asks_for_was_not_measured" = { digest = "67a4849e9f7dc13e", tests = ["Testing aBudgetFailsWhenWhatItAsksForWasNotMeasured"] }
 "test_testing_tools.Measurements.test_a_heartbeat_never_waits" = { digest = "bd5114cdebd67090", tests = ["Testing aHeartbeatNeverWaits"] }
 "test_testing_tools.Measurements.test_a_process_says_when_nobody_counted_its_allocations" = { digest = "c8df35ba01abf7b9", tests = ["Testing aProcessSaysWhenNobodyCountedItsAllocations"] }
@@ -31,12 +31,19 @@
 "test_testing_tools.Windows.test_a_resize_and_a_captured_frame_allocate_nothing" = { digest = "dcb6c98e1f0a74db", tests = ["Testing aResizeAndACapturedFrameAllocateNothing"] }
 "test_testing_tools.Windows.test_a_view_that_is_built_again_is_counted" = { digest = "629bba5aa42e4a8b", tests = ["Testing aViewThatIsBuiltAgainIsCounted"] }
 "test_testing_tools.Windows.test_every_view_of_items_follows_the_scroll" = { digest = "f54d1efbc1008ab8", tests = ["Testing everyViewOfItemsFollowsTheScroll"] }
-"test_testing_tools.Windows.test_only_the_allocations_of_the_app_are_counted" = { digest = "2ee9c25887f7c726", tests = ["Testing onlyTheAllocationsOfTheAppAreCounted"] }
+"test_testing_tools.Windows.test_only_the_allocations_of_the_app_are_counted" = { digest = "sf4488a52afba75c", tests = ["Testing onlyTheAllocationsOfTheAppAreCounted"] }
 "test_testing_tools.Windows.test_the_audit_sees_unreadable_text_and_buttons_without_a_name" = { digest = "00c69692181dddc9", tests = ["Testing theAuditSeesUnreadableTextAndButtonsWithoutAName"] }
-"test_testing_tools.Windows.test_the_first_key_after_a_change_of_commands_allocates_nothing" = { digest = "45ea8c7d710bcdd5", tests = ["Testing theFirstKeyAfterAChangeOfCommandsAllocatesNothing"] }
+"test_testing_tools.Windows.test_the_first_key_after_a_change_of_commands_allocates_nothing" = { digest = "s0866f7b5783f4ed", tests = ["Testing theFirstKeyAfterAChangeOfCommandsAllocatesNothing"] }
 "test_testing_tools.Windows.test_the_harness_fails_a_goal_nobody_measured_and_an_app_that_did_nothing" = { digest = "d6232663109f150a", tests = ["Testing theHarnessFailsAGoalNobodyMeasuredAndAnAppThatDidNothing"] }
+"test_stdlib_testing.TestLibraryTesting.test_expect_test_runner_and_test_dir" = { digest = "sb6216901504ca5b", tests = ["Testing checksThatHold", "Testing checksThatDoNotHold", "Testing aRunnerCountsAndNamesItsTests", "Testing aFolderThatNothingLeaves", "SystemErrors aFolderOfATest"] }
+"test_stdlib_testing.TestLibraryTesting.test_goals_f64_two_registries_and_cross_target_c11" = { digest = "sf5e38b9acf7c690", tests = ["Testing goalsAreHeldAgainstWhatWasMeasured", "Testing theTypesOfAReportOnThisSystem"] }
+"test_stdlib_testing.TestLibraryTesting.test_vrr_qa_tables_ui_telemetry_and_live_watchdog_with_symbolication" = { digest = "sfc118a6d73c8f5e", tests = ["Testing aFrameLastsOnePeriodOfItsDisplay", "Testing aRingOfFrames", "Testing framesGoToTheFileOfTheEnvironment", "Testing aStandstillIsSeenWithThePlaceInTheProgram", "Testing aWatchdogWithManyStandstills", "SystemErrors aThreadThatWatchesTheFrames"] }
+"test_test_functions.TestFunctions.test_the_list_has_every_test_of_the_package" = { digest = "s70a16d0211bbd7d", tests = ["Testing theListHasEveryTestOfAClass"] }
+"test_testing_checks.Audit.test_voiceover_hears_the_names" = { digest = "sec4d176ec154aa2", tests = ["Testing voiceOverReadsTheNames"] }
+"test_testing_checks.Audit.test_what_is_in_a_popover_does_not_overlap" = { digest = "sa746984bfe958f7", tests = ["Testing onlyWhatIsInTheSamePopoverOverlaps"] }
+"test_testing_checks.Runs.test_a_walk_can_be_repeated_from_its_trace" = { digest = "s870ebf508ec948b", tests = ["Testing aWalkCanBeRepeatedFromItsTrace"] }
+"test_testing_tools.Expectations.test_a_failed_check_shows_the_values" = { digest = "sf734c8d927e4c40", tests = ["Testing aFailedCheckShowsTheValues"] }
+"test_testing_tools.Expectations.test_vectors_are_compared_item_by_item" = { digest = "sdeb74d81fe1291e", tests = ["Testing vectorsAreComparedItemByItem"] }
+"test_testing_tools.Measurements.test_a_suite_holds_its_own_steps_to_its_budget" = { digest = "s960d1de65dafc79", tests = ["Testing aSuiteHoldsItsOwnStepsToItsBudget"] }
 
 [left]
-"test_testing_checks.Audit.test_what_is_in_a_popover_does_not_overlap" = "no main without arguments"
-"test_testing_tools.Expectations.test_a_failed_check_shows_the_values" = "aFailedCheckShowsTheValues: line 1 that it prints is \"assertion failed [equal] at TestingTests.Expectations.AFailedCheckShowsTheValues:31: expected 4, got 3\", not \"assertion failed [equal] at Program.Program:15: expected 4, got 3\""
-"test_testing_tools.Expectations.test_vectors_are_compared_item_by_item" = "vectorsAreComparedItemByItem: line 1 that it prints is \"assertion failed [equalItems] at TestingTests.Expectations.VectorsAreComparedItemByItem:16: expected 5 as item 1, got 2\", not \"assertion failed [equalItems] at Program.Program:8: expected 5 as item 1, got 2\""

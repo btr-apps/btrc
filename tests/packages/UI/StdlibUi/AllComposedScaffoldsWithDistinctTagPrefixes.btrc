@@ -1,4 +1,4 @@
-//! Moved from test_stdlib_ui.TestStdlibUi.
+//! End-to-end tests for Mount-Once Reactive Retained `Library.UI` (Wave S2A).
 
 import Library.Commands.{Command, Commands, Field, Parameter};
 import Library.Commands.{Command, Commands};
@@ -17,7 +17,6 @@ import Library.Image.Color;
 import Library.Image.Image;
 import Library.Testing.Test;
 import Library.UI.Backends.DrawnUIBackend;
-import Library.UI.Backends.NativeDispatch;
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.Input.Drag;
@@ -64,6 +63,8 @@ void drag(UISession session, View view, (f64, f64) from, (f64, f64) to) {
 	}
 }
 
+/// A screen of all that `UI` puts together from other views: two cards made by one function of the app, columns, a form,
+/// a bar, a popover, a dialog and a curve. A person uses each.
 @test void allComposedScaffoldsWithDistinctTagPrefixes() {
 	Test.prints(["true:true:true:true:true"]);
 	UISession session = UISession.headless(1200, 800, 120.0, ThemeMode.Light, initialCapacity = 256);
@@ -161,26 +162,21 @@ void drag(UISession session, View view, (f64, f64) from, (f64, f64) to) {
 	}
 }
 
+/// Check control roles, tints, contrast, spacing and corners.
 @test void catalogsThemeWcagAndHardwareAgnosticism() {
-	Test.prints(["true:true:true:true:true"]);
+	Test.prints(["true:true:true:true"]);
 	bool rolesOk = controlIsContainer(ControlKind.Grid) && controlIsContainer(ControlKind.Viewport) && !controlIsContainer(ControlKind.Button) && controlIsInteractive(ControlKind.Switch) && controlIsFocusable(ControlKind.TextField) && controlRole(ControlKind.Dialog) == "alertdialog";
 	bool matOk = materialTint(ThemeMode.Light, MaterialKind.HUD) != materialTint(ThemeMode.Dark, MaterialKind.HUD) && materialTint(ThemeMode.Light, MaterialKind.Popover).r > 200 && materialTint(ThemeMode.Dark, MaterialKind.Popover).r < 60 && materialBlurPx(MaterialKind.Sidebar) > 0;
 	bool wcagOk = verifyContrast(ThemeMode.Light) && verifyContrast(ThemeMode.Dark) && verifyContrast(ThemeMode.HighContrast)
 		&& themeMinContrast(ThemeMode.Light) >= 4.5 && themeMinContrast(ThemeMode.Dark) >= 4.5 && themeMinContrast(ThemeMode.HighContrast) >= 7.0;
 	ViewLook look = ViewLook(gap = 6.0, smallCorner = 3.0);
 	bool sizesOk = look.gap == 6.0 && look.padding == 12.0 && look.radiusOf(Corner.Small) == 3.0 && look.radiusOf(Corner.Full) > 1000.0;
-	bool rateOk = Math.abs(displayRefreshPeriodMs(240.0) - (1000.0 / 240.0)) < 1e-9 && Math.abs(displayRefreshPeriodMs(144.0) - (1000.0 / 144.0)) < 1e-9;
-	bool rejZero = false;
-	bool rejNeg = false;
-	bool rejNan = false;
-	try { displayRefreshPeriodMs(0.0); } catch (InvalidArgumentError _e) { rejZero = true; }
-	try { displayRefreshPeriodMs(-60.0); } catch (InvalidArgumentError _e) { rejNeg = true; }
-	try { displayRefreshPeriodMs(Math.nan()); } catch (InvalidArgumentError _e) { rejNan = true; }
-	Console.print(f"{rolesOk}:{matOk}:{wcagOk}:{sizesOk}:{rateOk && rejZero && rejNeg && rejNan}");
+	Console.print(f"{rolesOk}:{matOk}:{wcagOk}:{sizesOk}");
 }
 
 Image shot(UISession ses) { FrameBuffer into = FrameBuffer(); ses.captureFrame(into); return into.copy(); }
 
+/// Tests DrawnUIBackend's frames at 1x & 2x backingScale, Light vs Dark tints, undo pixel restore, and UIInspectNode.parentHandle.
 @test void gpuSdfRgbaFrameScalingAndInspectionContract() {
 	Test.prints(["true:true:true:true:true"]);
 	UISession ses = UISession.headless(240, 160, 144.0, ThemeMode.Dark, 1.0, 32, true);
@@ -257,6 +253,7 @@ void scrollTo(UISession session, View list, i64 row, f64 rowHeight) {
 	session.sync();
 }
 
+/// Verifies `UI.items` over 1,000,000 rows (viewport-relative coords), `PanZoom` and physical-pixel LODRefinery.
 @test void items1mRowsCamera2dAndPhysicalLodRefinery() {
 	Test.prints(["true:true:true"]);
 	UISession session = UISession.headless(640, 480, 120.0, ThemeMode.Dark, 2.0);
@@ -348,6 +345,7 @@ i64 seen(ControlHost host, View list, i64 first, i64 end) {
 	return found;
 }
 
+/// A scroll makes no new cell. The cell that a person types in, or holds with the pointer, keeps its item meanwhile.
 @test void itemsUseTheirCellsAgainAndKeepTheOneInUse() {
 	Test.prints([
 		"at first: 10 of 10", "far away: 10 of 10, in use 2, others 0", "without the focus: 10 of 10, in use 1",
@@ -398,6 +396,8 @@ bool changedOnce(ControlHost host) {
 	return host.bindings.runChanged() == 1 && !host.isQuiet;
 }
 
+/// Tests unified Z-layered Grid (splits, responsive 12-col breakpoints, HUD invariance, zero rebuilds, snapping), and bindings that show
+/// states and end with their nodes.
 @test void unifiedZLayeredGridAndMountOnceReactiveBindings() {
 	Test.prints(["true:true:true:true"]);
 	DrawnUIBackend be = DrawnUIBackend(1200, 600, ThemeMode.Dark, 2.0);

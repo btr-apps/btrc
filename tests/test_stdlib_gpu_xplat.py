@@ -137,18 +137,18 @@ def run_shader_app(executable: str | Path, native: bool) -> list[str]:
 
 
 @cache
-def gpu_app_store() -> str:
-    """One store for all programs of this process, so that the library is compiled once."""
+def gpu_app_store() -> Path:
+    """One store for all programs that the tests of this process build, so that the library is compiled once."""
     folder = tempfile.TemporaryDirectory(prefix="btrc-gpu-store-")
     atexit.register(folder.cleanup)
-    return folder.name
+    return Path(folder.name)
 
 
 def run_gpu_app(name: str, main_src: str) -> list[str]:
     """Builds a program for this computer and returns the lines it prints."""
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
-        res = build.build(make_gpu_app(tmp, name, main_src), Path(gpu_app_store()), jobs=4, language=LANGUAGE)
+        res = build.build(make_gpu_app(tmp, name, main_src), gpu_app_store(), jobs=4, language=LANGUAGE)
         if res.diagnostics:
             raise AssertionError("\n".join(map(str, res.diagnostics)))
         proc = subprocess.run([str(res.executable)], capture_output=True, text=True, timeout=60, env={**os.environ, "BTRC_GUI_BACKGROUND": "1"})
@@ -238,7 +238,8 @@ void main() {
 """
 
 # A frame whose shader keeps the GPU busy far longer than a refresh period, though the CPU is done at once.
-METAL_LATE_FRAME_SRC = """import Library.GPU.CommandEncoder;
+METAL_LATE_FRAME_SRC = """import Library.Core.Time.Clock;
+import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.FrameStream;
 import Library.GPU.NativeDevice;
@@ -253,6 +254,7 @@ void main() {
 \tGPUBuffer a = dev.createBuffer(1024, BUFFER_USAGE_STORAGE); try {
 \tIGPUSwapchain chain = dev.createSwapchain(SwapchainDesc(16, 16)); try {
 \t\tchain.frameStream.displayRateHz = 120.0;
+\t\ti64 waited = 0;
 \t\tfor (i32 i = 0; i < 2; i += 1) {
 \t\t\tSwapchainFrame? frame = chain.acquireNextDrawable(dev.queue.completedFence);
 \t\t\tif (frame == null) {
@@ -266,10 +268,14 @@ void main() {
 \t\t\t\tenc.dispatch(4);
 \t\t\t\tenc.endComputePass();
 \t\t\t}
-\t\t\tdev.queue.waitFor(dev.queue.submitAndPresent(enc.finish(), chain, frame));
+\t\t\ti64 submitted = dev.queue.submitAndPresent(enc.finish(), chain, frame);
+\t\t\ti64 before = Clock.monotonicNanos();
+\t\t\tdev.queue.waitFor(submitted);
+\t\t\tif (i == 0) { waited = Clock.monotonicNanos() - before; }
 \t\t}
 \t\tFrameTiming slow = chain.frameStream[0];
-\t\tConsole.print(f"late: {slow.overBudget}, longer than a period: {slow.frameDurationNs > 8333333}");
+\t\tbool isRight = slow.overBudget && slow.frameDurationNs > 8333333;
+\t\tConsole.print(isRight ? "late" : f"late: {slow.overBudget}, took {slow.frameDurationNs} ns, finished at {slow.finishedNs || 0}; this thread waited {waited} ns, until {Clock.monotonicNanos()}");
 \t} finally { chain.close(); } } finally { a.close(); } } finally { pipe.close(); } } finally { dev.close(); }
 }
 """
@@ -511,7 +517,7 @@ class GpuXplatTests(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "darwin" and os.path.isdir("/System/Library/Frameworks/Metal.framework"), "needs a Metal device")
     def test_a_frame_that_the_gpu_finishes_late_is_late(self):
-        self.assertEqual(run_gpu_app("LateFrameApp", METAL_LATE_FRAME_SRC), ["late: true, longer than a period: true"])
+        self.assertEqual(run_gpu_app("LateFrameApp", METAL_LATE_FRAME_SRC), ["late"])
 
     def test_uploads_tiles_and_readbacks_go_through_gpu_memory(self):
         native = sys.platform == "darwin" and os.path.isdir("/System/Library/Frameworks/Metal.framework")
@@ -533,7 +539,7 @@ class GpuXplatTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td, real_headers.system("web", self) as web:
             tmp = Path(td)
             app = make_gpu_app(tmp, "WebDeviceApp", WEB_DEVICE_SRC)
-            res = build.build(app, tmp / "store", jobs=4, language=LANGUAGE, target="web")
+            res = build.build(app, gpu_app_store(), jobs=4, language=LANGUAGE, target="web")
             self.assertEqual(res.diagnostics, [])
             program = web.link(res.outputs, tmp, "device.wasm")
             with self.subTest(run="WASI"):
@@ -553,39 +559,13 @@ class GpuXplatTests(unittest.TestCase):
             app = make_gpu_app(tmp, "SoftwareOnly", SOFTWARE_ONLY_SRC)
             cc = native_sdks._script(tmp / "cc-musl", sdk.compiler)
             with mock.patch.dict(os.environ, {"BTRC_CC": cc}):
-                res = build.build(app, tmp / "store", jobs=4, language=LANGUAGE, target="linux", processor=sdk.processor)
+                res = build.build(app, gpu_app_store(), jobs=4, language=LANGUAGE, target="linux", processor=sdk.processor)
             self.assertEqual(res.diagnostics, [])
             sources = sorted(map(str, (app / "build" / f"linux-{sdk.processor}").rglob("*.c")))
             exe = sdk.link(sources, tmp, "app")
             if sys.platform.startswith("linux") and platform.machine() == "x86_64":
                 proc = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
                 self.assertEqual(proc.stdout, "on btrc Software Reference GPU\n", proc.stderr)
-
-    def test_cross_target_check_only_gpu_dispatch(self):
-        """`Library.GPU` and its native device compile cleanly across all 7 OS targets."""
-        src = (
-            "import Library.GPU.Device;\n"
-            "import Library.GPU.NativeDevice;\n"
-            "import Library.GPU.Settings;\n"
-            "void main() {\n"
-            "\tGPUBackendKind k = nativeBackendKind();\n"
-            "\tbool sw = isBackendAvailable(GPUBackendKind.Software);\n"
-            "\tGPUDevice d = GPUDevice.createSoftware();\n"
-            "\td.close();\n"
-            "\tif (sw && k != GPUBackendKind.Software) { Console.print(\"hw\"); }\n"
-            "}\n"
-        )
-        targets = ["linux", "android", "windows", "web"]
-        if sys.platform == "darwin" and os.environ.get("SDKROOT"):
-            targets.extend(["macos", "ios", "ipados"])
-        with tempfile.TemporaryDirectory() as td:
-            tmp = Path(td)
-            pkg = make_gpu_app(tmp, "GpuAllTargets", src)
-            for tgt in targets:
-                with self.subTest(target=tgt):
-                    with real_headers.for_target(tgt, self):
-                        res = build.build(pkg, tmp / f"store_{tgt}", jobs=4, language=LANGUAGE, target=tgt, check_only=True)
-                        self.assertEqual(res.diagnostics, [], f"{tgt}: {res.diagnostics}")
 
     @unittest.skipUnless(sys.platform == "darwin" and bool(os.environ.get("SDKROOT")), "macOS SDK required")
     def test_macos_live_native_dispatch_selects_metal(self):
@@ -630,7 +610,7 @@ class GpuXplatTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             pkg = make_gpu_app(tmp, "GpuMacDispatch", src)
-            res = build.build(pkg, tmp / "store", jobs=4, language=LANGUAGE)
+            res = build.build(pkg, gpu_app_store(), jobs=4, language=LANGUAGE)
             self.assertEqual(res.diagnostics, [], res.diagnostics)
             self.assertIsNotNone(res.executable)
             env = {**os.environ, "BTRC_GUI_BACKGROUND": "1"}

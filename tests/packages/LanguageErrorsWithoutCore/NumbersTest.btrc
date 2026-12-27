@@ -1,0 +1,16 @@
+//! Numbers: each type says its size, and a narrower one widens by itself.
+
+import Hello.Geometry;
+
+void narrowingIsWrittenOut1() {
+	i32 a = i32(true); // 10: error E0106: no 'i32' takes (bool)
+}
+
+void narrowingIsWrittenOut2() {
+	i32 a = i32(1, 2); // 10: error E0106: no 'i32' takes (a number, a number)
+}
+
+void narrowingIsWrittenOut3() {
+	i32 a = 1;
+	bool b = bool(a); // 11: error E0106: no 'bool' takes (i32)
+}

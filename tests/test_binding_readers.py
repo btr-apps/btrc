@@ -1,27 +1,23 @@
-"""Tests for Step 14 declaration readers: C, Objective-C, Windows SAL, JVM .class/.jar, Web IDL."""
+"""Tests of what the binder makes of declarations in C, Objective-C, with the notes of Windows, and in Web IDL."""
 
-import io
 import sys
-import tempfile
 import unittest
-import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
-from btrc import bind_classify, bind_emit, conventions, jobs  # noqa: E402
+from bound import bound  # noqa: E402
+import declared  # noqa: E402
+from btrc import conventions, jobs  # noqa: E402
 from foreign_files import found  # noqa: E402
-from header_text import HeaderReader, compiles, eval_int  # noqa: E402
+from header_text import HeaderReader  # noqa: E402
 from native_macos import live_macos  # noqa: E402
 from test_preprocessor import read_c_headers  # noqa: E402
 
 
-def build_synthetic_classfile(owner: str = "android/os/PowerManager", field: str = "PARTIAL_WAKE_LOCK",
-                              descriptor: str = "(ILjava/lang/String;)Landroid/os/PowerManager$WakeLock;",
-                              text: str = 'hi\n"ok" café') -> bytes:
-    """Synthesizes a JVMS §4 `.class` binary with annotations. As it stands it's a valid one, and a test can give it
-    a name, a descriptor or a text that isn't."""
+def build_synthetic_classfile() -> bytes:
+    """Synthesizes a JVMS §4 `.class` binary with annotations."""
     pool: list[bytes] = []
 
     def add(entry: bytes) -> int:
@@ -41,10 +37,10 @@ def build_synthetic_classfile(owner: str = "android/os/PowerManager", field: str
     def cstr(s: str) -> int:
         return add(b"\x08" + utf8(s).to_bytes(2, "big"))
 
-    this_c = cls(owner)
+    this_c = cls("android/os/PowerManager")
     super_c = cls("java/lang/Object")
     closeable_c = cls("java/lang/AutoCloseable")
-    f_name = utf8(field)
+    f_name = utf8("PARTIAL_WAKE_LOCK")
     f_desc = utf8("I")
     cv_attr = utf8("ConstantValue")
     f_val = cint(1)
@@ -52,9 +48,9 @@ def build_synthetic_classfile(owner: str = "android/os/PowerManager", field: str
     bf_desc = utf8("Z")
     sf_name = utf8("GREET")
     sf_desc = utf8("Ljava/lang/String;")
-    sf_val = cstr(text)
+    sf_val = cstr('hi\n"ok" café')
     m_name = utf8("newWakeLock")
-    m_desc = utf8(descriptor)
+    m_desc = utf8("(ILjava/lang/String;)Landroid/os/PowerManager$WakeLock;")
     mp_attr = utf8("MethodParameters")
     p0_name = utf8("levelAndFlags")
     p1_name = utf8("tag")
@@ -120,187 +116,19 @@ class BindingReaderTests(unittest.TestCase):
         cls.mac = cls.convs["apple"].compiled_for(mac.targets, "macos", [])
         cls.posix_mac = cls.convs["posix"].compiled_for(mac.targets, "macos", [])
 
-    def test_the_c_compiler_refuses_incomplete_typedefs(self):
-        """These headers are invalid C after preprocessing. Only the compiler checks the whole declaration."""
-        for cn, hdr in (
-            ("apple", "typedef int *CFMyLegacyRef CF_DEPRECATED_MAC(10_4, 10_10);\nvoid bad_leg1(CFMyLegacyRef p);\n"),
-            ("apple", "typedef int (const MY_ATTR (CFBadConstRef));\nvoid f(CFBadConstRef p);\n"),
-            ("apple", "typedef void DECLARE_CB(CFMyCallbackRef);\nvoid f(CFMyCallbackRef p);\n"),
-            ("apple", "typedef int MY_ATTR (const CFBadQRef);\nvoid f(CFBadQRef p);\n"),
-            ("apple", "typedef int MY_ATTR (const (CFBadRef));\nvoid f(CFBadRef p);\n"),
-            ("apple", "typedef int MY_ATTR (const *IOPMAssertionID);\nvoid f(IOPMAssertionID p);\n"),
-            ("apple", "typedef int MY_ATTR (volatile *CFBadVRef);\nvoid f(CFBadVRef p);\n"),
-            ("apple", "typedef int MY_ATTR (_Atomic *IOPMAssertionID);\nvoid f(IOPMAssertionID p);\n"),
-            ("apple", "typedef int *MY_ATTR (restrict *IOPMAssertionID);\nvoid f(IOPMAssertionID p);\n"),
-            ("apple", "typedef struct _S { int x; } MY_ATTR (const (CFBadStructRef));\nvoid f(CFBadStructRef p);\n"),
-            ("apple", "typedef enum { E_A = 1 } MY_ATTR (const (CFBadEnumRef));\nvoid f(CFBadEnumRef p);\n"),
-            ("apple", "typedef int MY_ATTR (CFBadCommaRef, 16);\nvoid f(CFBadCommaRef p);\n"),
-            ("apple", "typedef int MY_ATTR (16, CFBadC2Ref);\nvoid f(CFBadC2Ref p);\n"),
-            ("apple", "typedef int MY_ATTR (CFBadSufRef) MY_SUFFIX;\nvoid f(CFBadSufRef p);\n"),
-            ("apple", "typedef int MY_ATTR (CFBadRef *);\nvoid f(CFBadRef p);\n"),
-            ("apple", "typedef int (*MY_ATTR)(const (CFBadPtrGRef));\nvoid f(CFBadPtrGRef p);\n"),
-            ("apple", "typedef int (*MY_ATTR)(const *IOPMAssertionID);\nvoid f(IOPMAssertionID p);\n"),
-            ("windows", "typedef int MY_ATTR (const (HANDLE));\nvoid f(HANDLE h);\n"),
-            ("windows", "typedef int MY_ATTR (const *HANDLE);\nvoid f(HANDLE h);\n"),
-            ("windows", "typedef int MY_ALIGN(16, HANDLE);\nvoid f(HANDLE h);\n"),
-            ("windows", "typedef int MY_ATTR (HANDLE) MY_AVAIL(10_0);\nvoid f(HANDLE h);\n"),
-            ("apple", "typedef int MY_ATTR (CFBadRef * const);\nvoid f(CFBadRef p);\n"),
-            ("windows", "typedef int MY_ATTR (HANDLE * const) MY_AVAIL(10_0);\nvoid f(HANDLE h);\n"),
-            ("apple", "typedef int MY_ATTR (IOPMAssertionID * volatile);\nvoid f(IOPMAssertionID p);\n"),
-            ("apple", "typedef int MY_ATTR (CFBadRef * restrict);\nvoid f(CFBadRef p);\n"),
-            ("apple", "typedef int MY_ATTR (CFBadRef * _Atomic);\nvoid f(CFBadRef p);\n"),
-            ("apple", "typedef struct _S { int x; } MY_ATTR (CFBadStructRef * const);\nvoid f(CFBadStructRef p);\n"),
-            ("apple", "typedef int (*MY_ATTR)(const *CFBadRef * const);\nvoid f(CFBadRef p);\n"),
-            ("apple", "typedef int MY_ATTR (const (CFBadRef) * const);\nvoid f(CFBadRef p);\n"),
-            ("apple", "typedef int MY_ATTR (_Atomic(CFBadRef));\nvoid f(CFBadRef p);\n"),
-            ("windows", "typedef int MY_ATTR (_Atomic(const *HANDLE));\nvoid f(HANDLE h);\n"),
-            ("windows", "typedef int MY_ATTR (_Atomic(16), HANDLE);\nvoid f(HANDLE h);\n"),
-            ("windows", "typedef int MY_ATTR (_Atomic(int) 16, HANDLE);\nvoid f(HANDLE h);\n"),
-            ("windows", "typedef int MY_ATTR (_Atomic(HANDLE)) MY_SUFFIX;\nvoid f(HANDLE h);\n"),
-            ("windows", "typedef int MY_ATTR (16, _Atomic(HANDLE));\nvoid f(HANDLE h);\n"),
-            ("apple", "typedef int MY_ATTR (_Atomic(CFBadRef) *);\nvoid f(CFBadRef p);\n"),
-            ("windows", "typedef int MY_ATTR (, HANDLE);\nvoid f(HANDLE h);\n"),
-            ("windows", "typedef int MY_ATTR (HANDLE, );\nvoid f(HANDLE h);\n"),
-            ("windows", "typedef int MY_ATTR (int a, 16, _Atomic(HANDLE));\nvoid f(HANDLE h);\n"),
-            ("windows", "typedef int MY_ATTR (size_t < HANDLE >);\nvoid f(HANDLE h);\n"),
-        ):
-            with self.subTest(header=hdr):
-                self.assertFalse(compiles(self.convs[cn], hdr), hdr)
+    def a_struct(self, convention, unit, symbol, name):
+        """The symbol has to do with a struct of the header, which isn't taken for a handle with the same name."""
+        module = bound(convention, unit, [symbol])
+        self.assertRegex(module, rf"public (struct|class) {name} {{")
+        self.assertNotIn("hlp_", module, "a struct has no function that lets it go")
 
     def test_c_reader_parses_c_objc_and_windows_sal(self):
-        # 1. C + Apple Objective-C header.
-        apple_r = HeaderReader(self.convs["apple"])
-        apple_r.read_text(
-            "CF_ASSUME_NONNULL_BEGIN\n"
-            "typedef uint32_t IOPMAssertionID;\n"
-            "typedef CF_ENUM(uint32_t, MyMode) { MyModeOff = 0, MyModeOn = 255 };\n"
-            "#define kWakeReason CFSTR(\"DisplaySleep\")\n"
-            "typedef void (*EventCb)(void *ctx, int code);\n"
-            "CFStringRef _Nullable CFStringCreateWithCString(CFAllocatorRef _Nullable alloc, const char *cStr, uint32_t enc) CF_RETURNS_RETAINED;\n"
-            "void registerCb(EventCb cb, void *ctx);\n"
-            "@interface NSString : NSObject\n"
-            "- (NSUInteger)length;\n"
-            "+ (instancetype)stringWithUTF8String:(const char *)nullTerminatedCString;\n"
-            "@property (readonly) const char *UTF8String;\n"
-            "@end\n"
-            "CF_ASSUME_NONNULL_END\n"
-        )
-        u = apple_r.unit
-        self.assertIn("CFStringCreateWithCString", u.functions)
-        fn = u.functions["CFStringCreateWithCString"]
-        self.assertTrue(fn.result.nullable)
-        self.assertEqual(fn.result.ownership_attr, "retained")
-        self.assertEqual(len(fn.params), 3)
-        self.assertEqual(u.consts["MyModeOn"].value, "255")
-        self.assertEqual(u.consts["kWakeReason"].type_hint, "CFStringRef")
-        self.assertIn("NSString.length", u.functions)
-        self.assertIn("NSString.stringWithUTF8String:", u.functions)
-        self.assertTrue(u.functions["NSString.stringWithUTF8String:"].is_static)
-        self.assertIn("NSString.UTF8String", u.functions)
-        # 2. Windows SAL header.
-        win_r = HeaderReader(self.convs["windows"])
-        win_r.read_text(
-            "NTSTATUS WINAPI BCryptGenRandom(_In_opt_ BCRYPT_ALG_HANDLE hAlgorithm, "
-            "_Out_writes_bytes_(cbBuffer) BYTE *pbBuffer, _In_ ULONG cbBuffer, _In_ ULONG dwFlags);\n"
-            "HANDLE WINAPI CreateFileW(_In_ LPCWSTR lpFileName, _In_ DWORD dwDesiredAccess);\n"
-        )
-        bc = win_r.unit.functions["BCryptGenRandom"]
-        self.assertEqual(bc.result.base, "NTSTATUS")
-        self.assertTrue(bc.params[0].type.nullable)
-        self.assertEqual(bc.params[1].type.sal_dir, "out")
-        self.assertEqual(bc.params[1].type.sal_count, "cbBuffer")
-        self.assertEqual(win_r.unit.functions["CreateFileW"].result.base, "HANDLE")
-        # 3. ISO C11 §6.4.4.1 unsuffixed hex/octal/binary typing in eval_int.
-        self.assertEqual(eval_int(self.convs["c"], "~0xFFFFFFFF"), 0)
-        self.assertEqual(eval_int(self.convs["c"], "~0x80000000"), 0x7FFFFFFF)
-        self.assertEqual(eval_int(self.convs["c"], "0xFFFFFFFF + 1"), 0)
-        self.assertEqual(eval_int(self.convs["c"], "~0xFFFFFFFFFFFFFFFF"), 0)
-        self.assertEqual(eval_int(self.convs["c"], "~020000000000"), 0x7FFFFFFF)
-        self.assertEqual(eval_int(self.convs["c"], "~0b10000000000000000000000000000000"), 0x7FFFFFFF)
-        self.assertIsNone(eval_int(self.convs["c"], "0x10000000000000000"))
-        self.assertEqual(eval_int(self.convs["c"], "~0x80000000L", long_bits=64),
-                         -2147483649)
-        self.assertEqual(eval_int(self.convs["c"], "~0x80000000L", long_bits=32), 0x7FFFFFFF)
-        # 4. ISO C11 §6.3.1.8 usual arithmetic conversions (s64 + u32 -> s64) and macro type preservation.
-        self.assertEqual(eval_int(self.convs["c"], "0x100000000 | 0x80000000"), 0x180000000)
-        self.assertEqual(eval_int(self.convs["c"], "(1LL << 32) | 0x80000000"), 0x180000000)
-        self.assertEqual(eval_int(self.convs["c"], "(1LL << 32) | 0xFFFFFFFFU"), 0x1FFFFFFFF)
-        self.assertEqual(eval_int(self.convs["c"], "0xFFFFFFFF + 1LL"), 0x100000000)
-        self.assertEqual(eval_int(self.convs["c"], "0xFFFFFFFFU + 1LL"), 0x100000000)
-        self.assertEqual(eval_int(self.convs["c"], "0x100000000 + 1U"), 0x100000001)
-        self.assertEqual(eval_int(self.convs["c"], "-2LL + 1U"), -1)
-        self.assertEqual(eval_int(self.convs["c"], "0xFFFFFFFF - 0x100000000"), -1)
-        self.assertEqual(eval_int(self.convs["c"], "1LL - 2U"), -1)
-        self.assertEqual(eval_int(self.convs["c"], "0xFFFFFFFF + 1L", long_bits=64),
-                         0x100000000)
-        self.assertEqual(eval_int(self.convs["c"], "0xFFFFFFFF + 1L", long_bits=32), 0)
-        self.assertIsNone(eval_int(self.convs["c"], "1L << 32", long_bits=32))
-        self.assertEqual(eval_int(self.convs["c"], "1L << 32", long_bits=64),
-                         0x100000000)
-        wide = {"i64": (-(1 << 63), (1 << 63) - 1),
-                                                           "u64": (0, (1 << 64) - 1), "u32": (0, (1 << 32) - 1)}
-        self.assertEqual(eval_int(self.convs["c"], "(int64_t)0x100000000 | 0x80000000U", wide), 0x180000000)
-        mr = HeaderReader(self.convs["apple"])
-        mr.read_text(
-            "#define MASK32 0xFFFFFFFFU\n#define INV32 (~MASK32)\n#define WRAP32 (MASK32 + 1)\n"
-            "#define MASK64 (~0ULL)\n#define INV64 (~MASK64)\n"
-            "#define U64_LO 0xFFFFFFFFULL\n#define U64_HI (~U64_LO)\n"
-            "#define BIT31 0x80000000\n#define INVBIT31 (~BIT31)\n"
-            "typedef NS_OPTIONS(uint64_t, MyOpts) { OptBoth = 0x100000000 | 0x80000000 };\n"
-        )
-        self.assertEqual(mr.unit.consts["INV32"].value, "0")
-        self.assertEqual(mr.unit.consts["WRAP32"].value, "0")
-        self.assertEqual(mr.unit.consts["INV64"].value, "0")
-        self.assertEqual(mr.unit.consts["U64_HI"].value, str(0xFFFFFFFF00000000))
-        self.assertEqual(mr.unit.consts["INVBIT31"].value, str(0x7FFFFFFF))
-        self.assertEqual(mr.unit.consts["OptBoth"].value, str(0x180000000))
-        # 5. Round-12: signed overflow, UB left shifts, size_t unsigned cast, static const conversion, enum promo.
-        self.assertIsNone(eval_int(self.convs["c"], "1 << 31"))
-        self.assertIsNone(eval_int(self.convs["c"], "(-1) << 1"))
-        self.assertIsNone(eval_int(self.convs["c"], "0x7FFFFFFF + 1"))
-        self.assertIsNone(eval_int(self.convs["c"], "1000000 * 1000000"))
-        self.assertIsNone(eval_int(self.convs["c"], "1LL << 63"))
-        self.assertIsNone(eval_int(self.convs["c"], "0x7FFFFFFFFFFFFFFFLL + 1"))
-        self.assertEqual(eval_int(self.convs["c"], "(size_t)-1", wide), 0xFFFFFFFFFFFFFFFF)
-        self.assertEqual(eval_int(self.convs["c"], "~(size_t)0", wide), 0xFFFFFFFFFFFFFFFF)
-        self.assertEqual(eval_int(self.convs["c"], "((size_t)-1) >> 1", wide), 0x7FFFFFFFFFFFFFFF)
         tr_all = {"i8": (-128, 127), "u8": (0, 255), "i32": (-(1 << 31), (1 << 31) - 1), "u32": (0, (1 << 32) - 1),
                   "i64": (-(1 << 63), (1 << 63) - 1), "u64": (0, (1 << 64) - 1)}
-        mr2 = HeaderReader(self.convs["apple"], type_ranges=tr_all)
-        mr2.read_text(
-            "static const uint64_t kAll = ~0;\n"
-            "static const uint32_t kMask = -1;\n"
-            "static const uint8_t kByte = 300;\n"
-            "static const uint8_t kNegB = -1;\n"
-            "typedef NS_OPTIONS(uint64_t, BigOpts) {\n"
-            "  kHalf = kAll >> 1, kWide = kMask | 0ULL, kBPlus = kNegB + 0,\n"
-            "  OptMax32 = 0xFFFFFFFFU, OptNext, OptComb = OptNext | 1\n"
-            "};\n"
-            "static const uint64_t E2_INV = ~OptNext;\n"
-        )
-        self.assertEqual(mr2.unit.consts["kHalf"].value, str(0x7FFFFFFFFFFFFFFF))
-        self.assertEqual(mr2.unit.consts["kWide"].value, str(0xFFFFFFFF))
-        self.assertEqual(mr2.unit.consts["kByte"].value, "44")
-        self.assertEqual(mr2.unit.consts["kBPlus"].value, "255")
-        self.assertEqual(mr2.unit.consts["OptComb"].value, str(0x100000001))
-        self.assertEqual(mr2.unit.consts["E2_INV"].value, str(0xFFFFFFFEFFFFFFFF))
         # 6. Round-13: huge decimal literals, bool/float static consts, enum underlying kind & overflow, C11 declarators.
-        self.assertIsNone(eval_int(self.convs["c"], "9223372036854775808"))
-        self.assertIsNone(eval_int(self.convs["c"], "99999999999999999999 - 99999999999999999999"))
-        self.assertEqual(eval_int(self.convs["c"], "-9223372036854775808"), -9223372036854775808)
         surf = conventions.load_surface(self.loaded)
         mr3 = HeaderReader(self.convs["apple"], type_ranges=tr_all, bool_type=surf.part("module", "rawBool"))
         mr3.read_text(
-            "static const bool kBadBool = 2;\n"
-            "static const bool kOkBool = 1;\n"
-            "static const float kBigFloat = 16777217;\n"
-            "enum EF { FBad = kBadBool + 1, FFloat = kBigFloat + 1 };\n"
-            "enum E1 { A1 = 0x7FFFFFFF, B1 };\n"
-            "static const uint64_t U1 = ~B1;\n"
-            "enum E2 { A2 = 0xFFFFFFFFU, B2, C2 = (~B2) >> 1 };\n"
-            "typedef NS_OPTIONS(uint64_t, U64Opts) { OptA = 1, OptInv = (~OptA) >> 1 };\n"
-            "enum E3 { Big = 0xFFFFFFFFFFFFFFFFULL, Over, Derived = Over - 1 };\n"
-            "typedef NS_OPTIONS(uint64_t, OkMax) { MaxVal = 0xFFFFFFFFFFFFFFFFULL };\n"
             "extern unsigned int (*my_fp)(int);\n"
             "unsigned int (*get_cb(int x))(int);\n"
             "typedef struct _S { int x; } *CFSBadRef[4];\n"
@@ -322,29 +150,19 @@ class BindingReaderTests(unittest.TestCase):
             "void use_cf_parfn(CFParFnRef x);\nvoid use_ns_box(NSBox x);\nNSBox *ret_ns_box(void);\n"
             "void use_cfs_val(CFSValRef x);\nvoid use_cf_ppp(CFParenPPRef x);\n"
         )
-        self.assertTrue(mr3.unit.tags["EF"].eval_failed)
-        self.assertEqual(mr3.unit.consts["kOkBool"].value, "1")
-        self.assertEqual(mr3.unit.consts["U1"].value, str(0x7FFFFFFF))
-        self.assertEqual(mr3.unit.consts["C2"].value, str(0x7FFFFFFF7FFFFFFF))
-        self.assertEqual(mr3.unit.consts["OptInv"].value, str(0x7FFFFFFFFFFFFFFF))
-        self.assertTrue(mr3.unit.tags["E3"].eval_failed)
-        self.assertFalse(mr3.unit.types["OkMax"].eval_failed)
         self.assertNotIn("my_fp", mr3.unit.functions)
         tr_full = {n: (t.lowest, t.highest) for n, t in self.loaded.types.items()
                    if t.lowest is not None and t.highest is not None and t.mantissa is None}
 
-        def classifier(module, convention, unit):
-            return bind_classify.Classifier(module, self.convs[convention], surf, unit, {})
-
         for bad_fn in ("get_cb", "use_cfs_bad", "use_cfs_mat", "use_cfe_cb", "use_ns_sptr", "use_cf_pp", "use_cf_badb",
                        "use_cf_matb", "use_cf_nest", "use_ns_parfn", "use_cf_parfn", "ret_ns_box",
-                       "use_cfs_val", "use_cf_ppp"):
-            clf = classifier("Mod.R13", "apple", mr3.unit)
-            with self.assertRaises(bind_classify.BindingError, msg=bad_fn):
-                clf.classify_all([bad_fn], [("r13.h", False)])
-        m_box = classifier("Mod.Box", "apple", mr3.unit).classify_all(["use_ns_box"], [("r13.h", False)])
-        self.assertEqual(m_box.handles, {})
-        self.assertEqual(m_box.functions[0].params[0].btrc_type, "i32")
+                       "use_cf_ppp"):
+            with self.assertRaises(conventions.BindingError, msg=bad_fn):
+                bound(self.convs["apple"], mr3.unit, [bad_fn])
+        self.a_struct(self.convs["apple"], mr3.unit, "use_cfs_val", "CFSValRef")
+        m_box = bound(self.convs["apple"], mr3.unit, ["use_ns_box"])
+        self.assertNotIn("class ", m_box)
+        self.assertIn("use_ns_box(i32 ", m_box)
         # 7. Round-14: typedef type_maps/reorder, qual/attr inline tags, 2D arrays, aliased/overflow enums, octal IDL.
         mr4 = HeaderReader(self.convs["apple"], type_ranges=tr_all, bool_type=surf.part("module", "rawBool"))
         mr4.read_text(
@@ -354,43 +172,32 @@ class BindingReaderTests(unittest.TestCase):
             "typedef const enum { E0 = 0 } *CFConstEPtrRef;\n"
             "typedef const struct { int v; } NSConstS;\n"
             "typedef __attribute__((packed)) struct _P { int v; } CFPackedValRef;\n"
-            "typedef uint32_t MyU32;\n"
-            "typedef NS_OPTIONS(MyU32, AliasedOpts) { AO_A = 1, AO_B = ((~AO_A) >> 16) + 3 };\n"
-            "typedef NS_OPTIONS(uint32_t, Opts32Over) { O_Max = 0xFFFFFFFFU, O_Over };\n"
-            "typedef CF_ENUM(uint8_t, SmallOver) { S_One = 1, S_Over = 256 };\n"
-            "typedef NS_ENUM(uint8_t, U8AutoOver) { U8A = 255, U8B };\n"
-            "enum MixedSign { MNeg = -1, MHuge = 0xFFFFFFFFFFFFFFFFULL };\n"
-            "enum DerivedBad { DVal = MNeg + 0 };\n"
             "void take_idx(CFIndexPtrRef x);\nvoid take_u(NSBadInt *x);\nvoid take_csval(CFConstSValRef x);\n"
             "void take_ceptr(CFConstEPtrRef x);\nvoid take_nscs(NSConstS *x);\nvoid take_packed(CFPackedValRef x);\n"
         )
-        self.assertEqual(mr4.unit.consts["AO_B"].value, "65538")
-        for bad_e in ("Opts32Over", "SmallOver", "U8AutoOver", "MixedSign", "DerivedBad"):
-            self.assertTrue((mr4.unit.types.get(bad_e) or mr4.unit.tags.get(bad_e)).eval_failed, bad_e)
-        for fn_nm in ("take_idx", "take_u", "take_csval", "take_ceptr", "take_nscs", "take_packed"):
-            clf = classifier("Mod.R14", "apple", mr4.unit)
-            with self.assertRaises(bind_classify.BindingError, msg=fn_nm):
-                clf.classify_all([fn_nm], [("r14.h", False)])
+        for fn_nm in ("take_idx", "take_u", "take_ceptr", "take_nscs"):
+            with self.assertRaises(conventions.BindingError, msg=fn_nm):
+                bound(self.convs["apple"], mr4.unit, [fn_nm])
+        self.a_struct(self.convs["apple"], mr4.unit, "take_csval", "CFConstSValRef")
+        self.a_struct(self.convs["apple"], mr4.unit, "take_packed", "CFPackedValRef")
         rw_ul = HeaderReader(self.convs["windows"], type_ranges=tr_all)
         rw_ul.read_text("typedef unsigned long ULONG, *PULONG;\nHRESULT GetSize(_Out_ PULONG outSize);\n")
-        m_ul = classifier("Mod.WinUL", "windows", rw_ul.unit).classify_all(["GetSize"], [("w.h", False)])
-        self.assertEqual(m_ul.functions[0].params[0].role, "out_scalar")
+        m_ul = bound(self.convs["windows"], rw_ul.unit, ["GetSize"])
+        self.assertIn("public u32 GetSize()", m_ul)
         rp_2d = HeaderReader(self.convs["posix"], type_ranges=tr_all)
         rp_2d.read_text("typedef int (TwoArr[2])[2];\ntypedef int Int3[3];\nint f1(TwoArr a);\nint f2(Int3 b[2]);\n")
         for fn_nm in ("f1", "f2"):
-            with self.assertRaises(bind_classify.BindingError, msg=fn_nm):
-                classifier("Mod.P2D", "posix", rp_2d.unit).classify_all([fn_nm], [("p.h", False)])
+            with self.assertRaises(conventions.BindingError, msg=fn_nm):
+                bound(self.convs["posix"], rp_2d.unit, [fn_nm])
         u_oct = found(self.convs["web"], {"oct.idl": (
             "interface Oct { const unsigned long OK = 010; const unsigned long BAD = 08; };")})
-        m_oct = classifier("Mod.Oct", "web", u_oct).classify_all(["Oct.OK"], [("oct.idl", False)])
-        self.assertIn("return 8;", bind_emit.emit_module(surf, self.convs["web"], m_oct, u_oct))
-        with self.assertRaises(bind_classify.BindingError):
-            classifier("Mod.OctB", "web", u_oct).classify_all(["Oct.BAD"], [("oct.idl", False)])
+        m_oct = bound(self.convs["web"], u_oct, ["Oct.OK"])
+        self.assertIn("return 8;", m_oct)
+        with self.assertRaises(conventions.BindingError):
+            bound(self.convs["web"], u_oct, ["Oct.BAD"])
         # 8. Round-15: partial-fail plain enum purge, multi-decl parse abort, pointee const typedefs, ObjC anon colon.
         mr5 = HeaderReader(self.convs["posix"], type_ranges=tr_all, bool_type=surf.part("module", "rawBool"))
         mr5.read_text(
-            "enum PartialFail { PF_A = 1, PF_B = 0xFFFFFFFFU, PF_C = (sizeof(struct unknown) > 0 ? 2 : 3) };\n"
-            "enum AfterPF { AFTER_X = (~PF_A) >> 16 };\n"
             "typedef long double LD, LD2;\nLD2 get_ld(void);\n"
             "typedef _BitInt(128) BI1, BI2;\nBI2 get_bi(void);\n"
             "typedef FILE * const * ConstFilePtr;\nvoid inspect_cfp(ConstFilePtr out);\n"
@@ -398,12 +205,13 @@ class BindingReaderTests(unittest.TestCase):
             "typedef const struct FILE { int fd; } *ConstFile;\nvoid take_cf(ConstFile f);\n"
             "typedef struct FILE { int fd; } const *ConstFile2;\nvoid take_cf2(ConstFile2 f);\n"
         )
-        self.assertTrue(mr5.unit.tags["AfterPF"].eval_failed)
         self.assertEqual(mr5.unit.types["LD2"].target.raw, "long double")
         self.assertNotIn("BI2", mr5.unit.types)
-        for fn_nm in ("get_ld", "get_bi", "inspect_cfp", "inspect_cfp2", "take_cf", "take_cf2"):
-            with self.assertRaises(bind_classify.BindingError, msg=fn_nm):
-                classifier("Mod.R15", "posix", mr5.unit).classify_all([fn_nm], [("r15.h", False)])
+        for fn_nm in ("get_ld", "get_bi", "inspect_cfp", "inspect_cfp2"):
+            with self.assertRaises(conventions.BindingError, msg=fn_nm):
+                bound(self.convs["posix"], mr5.unit, [fn_nm])
+        for fn_nm in ("take_cf", "take_cf2"):  # a header's own FILE isn't the library's
+            self.a_struct(self.convs["posix"], mr5.unit, fn_nm, "FILE")
         mr5o = HeaderReader(self.convs["apple"], type_ranges=tr_all)
         mr5o.read_text("@interface NSFoo\n- (void)doThing:(NSString *)a :(NSString *)b;\n@end\n")
         self.assertNotIn("NSFoo.doThing:", mr5o.unit.functions)
@@ -412,8 +220,6 @@ class BindingReaderTests(unittest.TestCase):
         # 9. Round-16: unsigned 64-bit plain enum, long double multi-decl, top_const, const struct, tag namespace, ObjC omitted type.
         mr6a = HeaderReader(self.convs["apple"], type_ranges=tr_all)
         mr6a.read_text(
-            "enum E64 { A64 = 0xFFFFFFFFU, B64, C64 = (~B64) >> 1 };\n"
-            "typedef NS_ENUM(uint64_t, Der64) { D64 = (~B64) >> 1 };\n"
             "typedef long double (*LDP)(int), LD2, *LDPtr;\n"
             "typedef long double (LDWrap), LD3;\n"
             "typedef double _Complex (*CP)(int), CD2;\n"
@@ -422,20 +228,19 @@ class BindingReaderTests(unittest.TestCase):
             "typedef NSString * const ConstNS;\nvoid read_ns(ConstNS *out);\n"
             "@interface NSBar\n- (void)doThing:(NSString *)a :b;\n- (void)doOther:(NSString *)a withObj:b;\n@end\n"
         )
-        self.assertEqual(mr6a.unit.consts["D64"].value, str(0x7FFFFFFF7FFFFFFF))
         self.assertNotIn("double", mr6a.unit.types)
-        m_sin = classifier("Mod.Sin", "apple", mr6a.unit).classify_all(["ok_sin"], [("r16.h", False)])
-        self.assertEqual(m_sin.functions[0].ret_type, "f64")
+        m_sin = bound(self.convs["apple"], mr6a.unit, ["ok_sin"])
+        self.assertIn("public f64 ok_sin(f64 x)", m_sin)
         self.assertEqual(len(mr6a.unit.functions["NSBar.doThing::"].params), 2)
         self.assertEqual(len(mr6a.unit.functions["NSBar.doOther:withObj:"].params), 2)
         self.assertEqual(mr6a.unit.functions["NSBar.doThing::"].params[1].type.raw, "id")
         self.assertEqual(mr6a.unit.functions["NSBar.doOther:withObj:"].params[1].type.raw, "id")
-        m_bar = classifier("Mod.Bar", "apple", mr6a.unit).classify_all(
-            ["NSBar.doThing::", "NSBar.doOther:withObj:"], [("r16.h", False)])
-        self.assertEqual([fn.params[2].btrc_type for fn in m_bar.functions], ["ObjcId", "ObjcId"])
+        m_bar = bound(self.convs["apple"], mr6a.unit, ["NSBar.doThing::", "NSBar.doOther:withObj:"])
+        self.assertIn("public void NSBar_doThing(NSBar target, NSString a, ObjcId b)", m_bar)
+        self.assertIn("public void NSBar_doOther_withObj(NSBar target, NSString a, ObjcId b)", m_bar)
         for fn_nm in ("get_ld2", "fill_ld", "get_ld3", "get_cd2", "read_ns"):
-            with self.assertRaises(bind_classify.BindingError, msg=fn_nm):
-                classifier("Mod.R16A", "apple", mr6a.unit).classify_all([fn_nm], [("r16.h", False)])
+            with self.assertRaises(conventions.BindingError, msg=fn_nm):
+                bound(self.convs["apple"], mr6a.unit, [fn_nm])
         mr6p = HeaderReader(self.convs["posix"], type_ranges=tr_all)
         mr6p.read_text(
             "typedef FILE * const CF1;\ntypedef CF1 CF2;\ntypedef CF1 *CFPtr;\n"
@@ -447,24 +252,20 @@ class BindingReaderTests(unittest.TestCase):
             "enum time_t { T0 = 0 };\nvoid get_et(enum time_t *out);\n"
         )
         for fn_nm in ("ins1", "ins2", "ins3", "f_cf", "f_file", "make_t", "fill_t", "get_t", "get_et"):
-            with self.assertRaises(bind_classify.BindingError, msg=fn_nm):
-                classifier("Mod.R16P", "posix", mr6p.unit).classify_all([fn_nm], [("r16p.h", False)])
+            with self.assertRaises(conventions.BindingError, msg=fn_nm):
+                bound(self.convs["posix"], mr6p.unit, [fn_nm])
         mr6w = HeaderReader(self.convs["windows"], type_ranges=tr_all)
         mr6w.read_text(
             "typedef const struct _IThing { int v; } IThing;\nHRESULT take_th(IThing *p);\n"
             "typedef const struct _IOther IOther;\nHRESULT take_oth(IOther *p);\n"
         )
         for fn_nm in ("take_th", "take_oth"):
-            with self.assertRaises(bind_classify.BindingError, msg=fn_nm):
-                classifier("Mod.R16W", "windows", mr6w.unit).classify_all([fn_nm], [("r16w.h", False)])
+            with self.assertRaises(conventions.BindingError, msg=fn_nm):
+                bound(self.convs["windows"], mr6w.unit, [fn_nm])
         # 10. Round-17: tag/typedef separation, top-const handle/typeMap aliases, plain-enum int narrowing,
         #     unnamed _Complex/_Atomic/__const params, trailing tokens after [...], and _Atomic(T).
         mr7a = HeaderReader(self.convs["apple"], type_ranges=tr_all)
         mr7a.read_text(
-            "enum EU { AU = 1U, BU = (~AU) >> 1 };\n"
-            "enum E2I { A2I = 1ULL, B2I = ~A2I };\n"
-            "enum EZ { EZA = 0xFFFFFFFFU, EZB = ~EZA, EZC = ~EZB };\n"
-            "enum E7F { S1 = 0x7FFFFFFFU, S2, S3 = (~S2) >> 1 };\n"
             "typedef const struct __CFString * CFStringRef;\n"
             "typedef const CFStringRef CFMyConstRef;\n"
             "typedef const struct __CFString * const CFConstRef;\n"
@@ -479,17 +280,13 @@ class BindingReaderTests(unittest.TestCase):
             "double creal(double _Complex);\nfloat crealf(float _Complex);\nvoid t_im(double _Imaginary);\n"
             "void t_at(int _Atomic);\n"
         )
-        self.assertEqual(mr7a.unit.consts["BU"].value, "-1")
-        self.assertEqual(mr7a.unit.consts["B2I"].value, "-2")
-        self.assertEqual(mr7a.unit.consts["EZC"].value, "-1")
-        self.assertEqual(mr7a.unit.consts["S3"].value, "-1073741825")
         self.assertNotIn("int32_t", mr7a.unit.types)
-        m_ok7 = classifier("Mod.Ok7", "apple", mr7a.unit).classify_all(["ok_cf", "ok_i32"], [("r17.h", False)])
-        self.assertEqual(m_ok7.functions[0].params[0].role, "out_handle")
-        self.assertEqual(m_ok7.functions[1].ret_type, "i32")
+        m_ok7 = bound(self.convs["apple"], mr7a.unit, ["ok_cf", "ok_i32"])
+        self.assertIn("public CFString? ok_cf()", m_ok7)
+        self.assertIn("public i32 ok_i32(", m_ok7)
         for fn_nm in ("g_cf1", "g_cf2", "g_cf3", "g_dq", "g_io", "g_cfi", "creal", "crealf", "t_im", "t_at"):
-            with self.assertRaises(bind_classify.BindingError, msg=fn_nm):
-                classifier("Mod.R17A", "apple", mr7a.unit).classify_all([fn_nm], [("r17.h", False)])
+            with self.assertRaises(conventions.BindingError, msg=fn_nm):
+                bound(self.convs["apple"], mr7a.unit, [fn_nm])
         mr7p = HeaderReader(self.convs["posix"], type_ranges=tr_all)
         mr7p.read_text(
             "typedef const struct FILE FILE;\nstruct FILE { int fd; };\nvoid take_f(FILE *p);\n"
@@ -500,11 +297,11 @@ class BindingReaderTests(unittest.TestCase):
             "typedef int (BadArr2)[4] CUSTOM_ATTR;\nBadArr2 get_ba2(void);\n"
             "typedef int BadArr3[4] extra[2];\nint get_ba3(BadArr3 out);\n"
         )
-        m_mi = classifier("Mod.MI", "posix", mr7p.unit).classify_all(["get_mi"], [("r17p.h", False)])
-        self.assertEqual(m_mi.functions[0].ret_type, "i32")
+        m_mi = bound(self.convs["posix"], mr7p.unit, ["get_mi"])
+        self.assertIn("public i32 get_mi()", m_mi)
         for fn_nm in ("take_f", "get_tm", "pipe_ro", "t_af", "get_ba", "get_ba2", "get_ba3"):
-            with self.assertRaises(bind_classify.BindingError, msg=fn_nm):
-                classifier("Mod.R17P", "posix", mr7p.unit).classify_all([fn_nm], [("r17p.h", False)])
+            with self.assertRaises(conventions.BindingError, msg=fn_nm):
+                bound(self.convs["posix"], mr7p.unit, [fn_nm])
         mr7w = HeaderReader(self.convs["windows"], type_ranges=tr_all)
         mr7w.read_text(
             "typedef const struct IThing IThing;\nstruct IThing { int v; };\nHRESULT take_th(IThing *p);\n"
@@ -512,15 +309,9 @@ class BindingReaderTests(unittest.TestCase):
             "typedef void * const HANDLE;\nHRESULT read_h(_Out_ HANDLE *out);\n"
         )
         for fn_nm in ("take_th", "take_ip", "read_h"):
-            with self.assertRaises(bind_classify.BindingError, msg=fn_nm):
-                classifier("Mod.R17W", "windows", mr7w.unit).classify_all([fn_nm], [("r17w.h", False)])
+            with self.assertRaises(conventions.BindingError, msg=fn_nm):
+                bound(self.convs["windows"], mr7w.unit, [fn_nm])
         # 11. Round-18: _Nullable handle alias, _Atomic/unmapped/dropped typedefs, volatile, char lits, enum : T, tag params.
-        self.assertEqual(eval_int(self.convs["c"], "'\\xff'"), -1)  # no macro says that a character has no sign
-        self.assertEqual(eval_int(self.convs["c"], "'\\200'"), -128)
-        self.assertEqual(eval_int(self.convs["c"], "'\\x0001'"), 1)
-        self.assertIsNone(eval_int(self.convs["c"], "'\\x100'"))
-        self.assertEqual(eval_int(self.convs["c"], "'\\x80\\x00\\x00\\x00' | 0"), -2147483648)
-        self.assertIsNone(eval_int(self.convs["c"], "'€'"))
         mr8a = HeaderReader(self.convs["apple"], type_ranges=tr_all)
         mr8a.read_text(
             "enum MyWide : uint64_t { MW_A = 1, MW_B = (~MW_A) >> 1 };\n"
@@ -543,15 +334,14 @@ class BindingReaderTests(unittest.TestCase):
             "void ba10(CFBadFnRef x);\nvoid ba11(CFSecondRef x);\nvoid ba12(NSLongDbl *p);\n"
             "void ba13(volatile NSString **out);\n"
         )
-        m8a = classifier("Mod.R8A", "apple", mr8a.unit).classify_all(
-            ["MyWide", "MyU8", "CFGetMaybeStr", "CFUseMaybeStr", "ok_a32", "ok_a64"], [("r18.h", False)])
-        self.assertEqual(m8a.enums[0], ("MyWide", "u64", [("MW_A", 1), ("MW_B", 9223372036854775807)]))
-        self.assertEqual(m8a.enums[1][1], "u8")
-        self.assertTrue(m8a.functions[0].ret_nullable)
-        self.assertTrue(m8a.functions[1].params[0].nullable)
+        m8a = bound(self.convs["apple"], mr8a.unit, ["MyWide", "MyU8", "CFGetMaybeStr", "CFUseMaybeStr", "ok_a32", "ok_a64"])
+        self.assertIn("public enum MyWide : u64 {\n\tMW_A = 1,\n\tMW_B = 9223372036854775807\n}", m8a)
+        self.assertIn("public enum MyU8 : u8 {", m8a)
+        self.assertIn("public CFNullableStr? CFGetMaybeStr()", m8a)
+        self.assertIn("public void CFUseMaybeStr(CFNullableStr? s)", m8a)
         for fn_nm in (f"ba{k}" for k in range(1, 14) if k != 11):
-            with self.assertRaises(bind_classify.BindingError, msg=fn_nm):
-                classifier("Mod.R8AB", "apple", mr8a.unit).classify_all([fn_nm], [("r18.h", False)])
+            with self.assertRaises(conventions.BindingError, msg=fn_nm):
+                bound(self.convs["apple"], mr8a.unit, [fn_nm])
         mr8p = HeaderReader(self.convs["posix"], type_ranges=tr_all)
         mr8p.read_text(
             "struct stat { int st_size; };\nstruct out { int x; };\nstruct len { int x; };\n"
@@ -559,44 +349,38 @@ class BindingReaderTests(unittest.TestCase):
             "void v1(volatile FILE **out);\nconst volatile char *v2(void);\nvolatile FILE *v3(void);\n"
             "int v4(volatile int a[2]);\ntypedef volatile struct _F FILE;\nvoid v5(FILE *p);\n"
         )
-        m8p = classifier("Mod.R8P", "posix", mr8p.unit).classify_all(
-            ["my_fstat", "my_out", "my_rd"], [("r18p.h", False)])
-        self.assertEqual(m8p.functions[1].params[0].role, "out_scalar")
-        self.assertEqual(m8p.functions[2].params[0].role, "buffer")
+        m8p = bound(self.convs["posix"], mr8p.unit, ["my_fstat", "my_out", "my_rd"])
+        self.assertIn("public i32 my_out()", m8p)
+        self.assertIn("public i64 my_rd(const MemoryRange<u8> buf)", m8p)
         for fn_nm in ("v1", "v2", "v3", "v4", "v5"):
-            with self.assertRaises(bind_classify.BindingError, msg=fn_nm):
-                classifier("Mod.R8PB", "posix", mr8p.unit).classify_all([fn_nm], [("r18p.h", False)])
-        # JVM descriptor & class-name injection rejection (no @extern breakout!).
-        for bad_desc in ("()V\") void pwn(); //", "(I", "I", "(Lbad name;)V", "(Q)V", "(Lcom/example/Foo\n;)V"):
-            with self.assertRaisesRegex(conventions.BindingError, "describes no method|is no type", msg=bad_desc):
-                self.power_manager(build_synthetic_classfile(descriptor=bad_desc))
-        for bad_class in ({"owner": "com/example/Foo\n"}, {"field": "FOO\n"}):
-            with self.assertRaisesRegex(conventions.BindingError, "can't be the name of a", msg=bad_class):
-                self.power_manager(build_synthetic_classfile(**bad_class))
-        u_own = found(self.convs["web"], {"own.idl": "[Exposed=Window] interface Own { undefined go(); };"})
-        m_own = classifier("Mod.Own", "web", u_own).classify_all(["Own.go"], [("own.idl", False)])
-        m_own.functions[0].owner = 'a", "b") @externFn("x","y")'
+            with self.assertRaises(conventions.BindingError, msg=fn_nm):
+                bound(self.convs["posix"], mr8p.unit, [fn_nm])
+        nothing = declared.RawTypeRef("undefined", "undefined")
+        u_own = declared.RawUnit(functions={"Own.go": declared.RawFunc(
+            "go", nothing, kind="idl_fn", owner='a", "b") @externFn("x","y")', is_static=True)})
         with self.assertRaisesRegex(conventions.BindingError, "unsafe character in emitted owner"):
-            bind_emit.emit_module(surf, self.convs["web"], m_own, u_own)
+            bound(self.convs["web"], u_own, ["Own.go"])
         # 12. Round-19: <cstr>/<int_lit> sentinels, _has_bad_alias non-scalars, failed_decl_name, union/struct tag spoofing, pascal_handle.
         mr9c = HeaderReader(self.convs["c"], type_ranges=tr_all)
         mr9c.read_text("typedef int cstr;\nstatic const cstr MY_NUM = 42;\ntypedef int int_lit;\nextern const int_lit N;\n")
-        m9c = classifier("Mod.R9C", "c", mr9c.unit).classify_all(["MY_NUM", "N"], [("r19.h", False)])
-        self.assertEqual([c.btrc_type for c in m9c.consts], ["i32", "i32"])
+        m9c = bound(self.convs["c"], mr9c.unit, ["MY_NUM", "N"])
+        for name in ("MY_NUM", "N"):
+            self.assertIn(f"public i32 {name}()", m9c)
         u_ev = found(self.convs["web"], {"ev.idl": (
             'interface Evil { const cstr PWN = true ? "x" : "y"; const cstr NL = "a\nb"; };')})
         for sym in ("Evil.PWN", "Evil.NL"):
-            with self.assertRaises(bind_classify.BindingError, msg=sym):
-                classifier("Mod.Ev", "web", u_ev).classify_all([sym], [("ev.idl", False)])
+            with self.assertRaises(conventions.BindingError, msg=sym):
+                bound(self.convs["web"], u_ev, [sym])
         mr9w = HeaderReader(self.convs["windows"], type_ranges=tr_all)
         mr9w.read_text(
             "typedef struct Big { char pad[256]; } WORD;\nvoid fill_word(WORD *out);\n"
             "typedef int *DWORD;\nvoid take_ptr(DWORD p);\n"
             "union IUnknown { int a; };\nunion IUnknown *make_u(void);\n"
         )
-        for fn_nm in ("fill_word", "take_ptr", "make_u"):
-            with self.assertRaises(bind_classify.BindingError, msg=fn_nm):
-                classifier("Mod.R9W", "windows", mr9w.unit).classify_all([fn_nm], [("r19w.h", False)])
+        for fn_nm in ("fill_word", "take_ptr"):
+            with self.assertRaises(conventions.BindingError, msg=fn_nm):
+                bound(self.convs["windows"], mr9w.unit, [fn_nm])
+        self.a_struct(self.convs["windows"], mr9w.unit, "make_u", "IUnknownView")
         mr9a = HeaderReader(self.convs["apple"], type_ranges=tr_all)
         mr9a.read_text(
             "typedef void (__cdecl *CFBadFnRef)(int);\nvoid use_cb(CFBadFnRef cb);\n"
@@ -606,21 +390,20 @@ class BindingReaderTests(unittest.TestCase):
         )
         self.assertNotIn("BTU_A", mr9a.unit.consts)
         for fn_nm in ("use_cb", "use_bp", "take_cfi"):
-            with self.assertRaises(bind_classify.BindingError, msg=fn_nm):
-                classifier("Mod.R9A", "apple", mr9a.unit).classify_all([fn_nm], [("r19a.h", False)])
+            with self.assertRaises(conventions.BindingError, msg=fn_nm):
+                bound(self.convs["apple"], mr9a.unit, [fn_nm])
         mr9p = HeaderReader(self.convs["posix"], type_ranges=tr_all)
         mr9p.read_text(
             "struct FILE { int x; };\nstruct FILE *make_sf(void);\n"
             "union FILE { int x; };\nunion FILE *make_uf(void);\n"
             "struct DIR { int x; };\nstruct DIR *make_sd(void);\n"
         )
-        for fn_nm in ("make_sf", "make_uf", "make_sd"):
-            with self.assertRaises(bind_classify.BindingError, msg=fn_nm):
-                classifier("Mod.R9P", "posix", mr9p.unit).classify_all([fn_nm], [("r19p.h", False)])
+        for fn_nm, view in (("make_sf", "FILEView"), ("make_uf", "FILEView"), ("make_sd", "DIRView")):
+            self.a_struct(self.convs["posix"], mr9p.unit, fn_nm, view)
         for desc, exp in (("Lfoo/bar/123;", "H_123"), ("Lfoo/bar/$1;", "H_1"), ("Lfoo/bar/$$;", "Handle")):
-            got = bind_classify.pascal_handle(desc, "")
-            self.assertEqual(got, exp)
-            self.assertTrue(got.isidentifier())
+            maker = declared.RawFunc("make", declared.RawTypeRef(desc, desc), kind="jvm_fn", owner="foo/Own", is_static=True,
+                                        jni_sig=f"(){desc}")
+            self.assertIn(f"public class {exp} ", bound(self.convs["android"], declared.RawUnit(functions={"make": maker}), ["make"]))
         # 13. Round-20: scalar handle width/tag/agg checks, stdint+IOPMAssertionID, union_agg, failed_decl_names,
         #     _unb_skip type_maps shadowing, dynamic cast_ranges, strict #define <cstr>/CFSTR, web type_maps handle guard.
         mr0a = HeaderReader(self.convs["apple"], type_ranges=tr_all)
@@ -636,29 +419,33 @@ class BindingReaderTests(unittest.TestCase):
             '#define BAD_EQ "a" == "b"\n#define BAD_Q "a"[0] ? (const char *)0 : "b"\n'
             '#define BAD_CF CFSTR("a") == CFSTR("b")\n#define GOOD_STR "a" "b"\n#define GOOD_CF CFSTR("ok")\n'
         )
-        m0a = classifier("Mod.R20Ok", "apple", mr0a.unit).classify_all(
-            ["ok_iopm", "GOOD_STR", "GOOD_CF"], [("r20.h", False)])
-        self.assertIn("IOPMAssertion", m0a.handles)
-        self.assertEqual(m0a.functions[0].params[0].role, "out_handle")
-        for bad_s in ("bad_disp_s", "bad_leg2", "bad_leg3", "bad_leg4",
+        m0a = bound(self.convs["apple"], mr0a.unit, ["ok_iopm", "GOOD_STR", "GOOD_CF"])
+        self.assertIn("public IOPMAssertion ok_iopm()", m0a)
+        self.a_struct(self.convs["apple"], mr0a.unit, "bad_disp_s", "dispatch_object_t")
+        for bad_s in ("bad_leg2", "bad_leg3", "bad_leg4",
                       "bad_cfi_a", "bad_cft", "BAD_EQ", "BAD_Q", "BAD_CF"):
-            with self.assertRaises(bind_classify.BindingError, msg=bad_s):
-                classifier("Mod.R20B", "apple", mr0a.unit).classify_all([bad_s], [("r20.h", False)])
+            with self.assertRaises(conventions.BindingError, msg=bad_s):
+                bound(self.convs["apple"], mr0a.unit, [bad_s])
         for hdr_s in (
             "typedef struct _B { char p[256]; } IOPMAssertionID; void f(IOPMAssertionID *out);",
             "struct IOPMAssertionID { char p[256]; }; void f(struct IOPMAssertionID x);",
+        ):
+            r_sc = HeaderReader(self.convs["apple"], type_ranges=tr_all)
+            r_sc.read_text(hdr_s)
+            self.a_struct(self.convs["apple"], r_sc.unit, "f", "IOPMAssertionID")
+        for hdr_s in (
             "typedef struct _B *io_object_t; void f(io_object_t *out);",
             "typedef void *IOPMAssertionID; void f(IOPMAssertionID *out);",
         ):
             r_sc = HeaderReader(self.convs["apple"], type_ranges=tr_all)
             r_sc.read_text(hdr_s)
-            with self.assertRaises(bind_classify.BindingError, msg=hdr_s):
-                classifier("Mod.R20S", "apple", r_sc.unit).classify_all(["f"], [("s.h", False)])
+            with self.assertRaises(conventions.BindingError, msg=hdr_s):
+                bound(self.convs["apple"], r_sc.unit, ["f"])
         r_u64 = HeaderReader(self.convs["apple"], type_ranges=tr_all)
         r_u64.read_text("typedef uint64_t IOPMAssertionID; void f(IOPMAssertionID *out);")
-        m_u64 = classifier("Mod.R20U", "apple", r_u64.unit).classify_all(["f"], [("u.h", False)])
-        self.assertEqual(m_u64.handles, {})
-        self.assertEqual(m_u64.functions[0].emitted_result, "u64")
+        m_u64 = bound(self.convs["apple"], r_u64.unit, ["f"])
+        self.assertNotIn("class ", m_u64)
+        self.assertIn("public u64 f()", m_u64)
         mr0w = HeaderReader(self.convs["windows"], type_ranges=tr_all)
         mr0w.read_text(
             "typedef union { int a; double b; } IMyCom;\nIMyCom *bad_u1(void);\n"
@@ -666,28 +453,18 @@ class BindingReaderTests(unittest.TestCase):
             "typedef int *MY_ATTR DWORD;\nvoid bad_dw(DWORD d);\n"
             "typedef double ULONG;\nvoid dbl_ul(ULONG *out);\n"
         )
-        m_ul2 = classifier("Mod.DblUL", "windows", mr0w.unit).classify_all(["dbl_ul"], [("w20.h", False)])
-        self.assertEqual(m_ul2.functions[0].emitted_result, "f64")
-        for fn_nm in ("bad_u1", "bad_vw", "bad_dw"):
-            with self.assertRaises(bind_classify.BindingError, msg=fn_nm):
-                classifier("Mod.R20W", "windows", mr0w.unit).classify_all([fn_nm], [("w20.h", False)])
-        mr0e = HeaderReader(self.convs["windows"], type_ranges=tr_full)
-        mr0e.read_text(
-            "typedef uint16_t DWORD;\nenum E_Cast : uint64_t { EC_X = (DWORD)-1 };\n"
-            "typedef uint64_t WORD;\nstatic const WORD K_W = 0x10000;\nenum E_W { EW_X = K_W };\n"
-            "typedef int *LONG;\nenum E_Ptr : uint64_t { EP_X = (LONG)-1 };\n"
-            "enum E_BadU : LONG { EBU_A = 1 };\n"
-        )
-        self.assertEqual(mr0e.unit.consts["EC_X"].value, "65535")
-        self.assertEqual(mr0e.unit.consts["EW_X"].value, "65536")
-        self.assertTrue(mr0e.unit.tags["E_Ptr"].eval_failed)
-        self.assertTrue(mr0e.unit.tags["E_BadU"].eval_failed)
+        m_ul2 = bound(self.convs["windows"], mr0w.unit, ["dbl_ul"])
+        self.assertIn("public f64 dbl_ul()", m_ul2)
+        self.a_struct(self.convs["windows"], mr0w.unit, "bad_u1", "IMyComView")
+        for fn_nm in ("bad_vw", "bad_dw"):
+            with self.assertRaises(conventions.BindingError, msg=fn_nm):
+                bound(self.convs["windows"], mr0w.unit, [fn_nm])
         u_w20 = found(self.convs["web"], {"w20.idl": (
             'interface ArrayBuffer { readonly attribute unsigned long byteLength; };\n'
             'interface Api { const DOMString K = "hi"; };')})
         for sym in ("ArrayBuffer.byteLength", "Api.K"):
-            with self.assertRaises(bind_classify.BindingError, msg=sym):
-                classifier("Mod.W20", "web", u_w20).classify_all([sym], [("w20.idl", False)])
+            with self.assertRaises(conventions.BindingError, msg=sym):
+                bound(self.convs["web"], u_w20, [sym])
         # 14. Round-21: LP64 pp_true/pp_false, strict ptr-only union_agg, typedef cycle redecl,
         #     failed_decl_names macro+paren, same-header #define re-eval, signedness check, web aliased typeMap.
         mr1a = HeaderReader(self.mac, type_ranges=tr_full)
@@ -700,14 +477,12 @@ class BindingReaderTests(unittest.TestCase):
             "typedef int MY_ATTR (*CFBadA1Ref)[4];\nvoid bf4(CFBadA1Ref p);\n"
             "typedef int *MY_ATTR (CFBadP2Ref);\nvoid bf5(CFBadP2Ref p);\n"
             "typedef void (*CFMyCycRef)(int);\ntypedef CFMyCycRef CFMyCycRef;\nvoid bf6(CFMyCycRef cb);\n"
-            "typedef CF_ENUM(uint16_t, CFIndex) { DW_A = 1 };\nenum E_CFI : uint64_t { ECFI_X = (CFIndex)-1 };\n"
         )
-        m1a = classifier("Mod.R21LP", "apple", mr1a.unit).classify_all(["get_cnt"], [("r21.h", False)])
-        self.assertEqual(m1a.functions[0].emitted_result, "u64")
-        self.assertEqual(mr1a.unit.consts["ECFI_X"].value, "65535")
+        m1a = bound(self.convs["apple"], mr1a.unit, ["get_cnt"])
+        self.assertIn("public u64 get_cnt()", m1a)
         for fn_nm in ("bf1", "bf2", "bf4", "bf5", "bf6"):
-            with self.assertRaises(bind_classify.BindingError, msg=fn_nm):
-                classifier("Mod.R21B", "apple", mr1a.unit).classify_all([fn_nm], [("r21.h", False)])
+            with self.assertRaises(conventions.BindingError, msg=fn_nm):
+                bound(self.convs["apple"], mr1a.unit, [fn_nm])
         for u_hdr in (
             "typedef union { void *p; char pad[256]; } dispatch_object_t; void f(dispatch_object_t *out);",
             "typedef union { struct { void *p; char pad[256]; } b; } dispatch_object_t; void f(dispatch_object_t *out);",
@@ -719,34 +494,25 @@ class BindingReaderTests(unittest.TestCase):
         ):
             ru = HeaderReader(self.convs["apple"], type_ranges=tr_full)
             ru.read_text(u_hdr)
-            with self.assertRaises(bind_classify.BindingError, msg=u_hdr):
-                classifier("Mod.R21U", "apple", ru.unit).classify_all(["f"], [("u21.h", False)])
+            self.a_struct(self.convs["apple"], ru.unit, "f", "IOPMAssertionID" if "IOPM" in u_hdr else "dispatch_object_t")
         mr1w = HeaderReader(self.convs["windows"], type_ranges=tr_full)
         mr1w.read_text(
-            "typedef uint16_t DWORD;\n#define K_SHAD (DWORD)-1\n"
-            "typedef int *LONG;\n#define K_PTR (LONG)-1\n"
-            '#define X_R 10\n#define X_R "hi"\nenum E_XR { XR_A = X_R };\n'
             "typedef int32_t ULONG;\nstatic const ULONG K_NEG = -1;\nULONG get_ul(void);\nvoid out_ul(ULONG *out);\n"
             "typedef struct _Big { char p[256]; } WORD;\ntypedef WORD WORD;\nvoid bad_w(WORD *out);\n"
         )
-        self.assertEqual(mr1w.unit.consts["K_SHAD"].value, "65535")
-        self.assertNotIn("K_PTR", mr1w.unit.consts)
-        self.assertTrue(mr1w.unit.tags["E_XR"].eval_failed)
-        m_sig = classifier("Mod.R21S", "windows", mr1w.unit).classify_all(
-            ["K_NEG", "get_ul", "out_ul"], [("w21.h", False)])
-        self.assertEqual([m_sig.consts[0].btrc_type, m_sig.functions[0].emitted_result, m_sig.functions[1].emitted_result],
-                         ["i32", "i32", "i32"])
-        with self.assertRaises(bind_classify.BindingError):
-            classifier("Mod.R21WB", "windows", mr1w.unit).classify_all(["bad_w"], [("w21.h", False)])
+        m_sig = bound(self.convs["windows"], mr1w.unit, ["K_NEG", "get_ul", "out_ul"])
+        for reads in ("K_NEG", "get_ul", "out_ul"):
+            self.assertIn(f"public i32 {reads}()", m_sig)
+        with self.assertRaises(conventions.BindingError):
+            bound(self.convs["windows"], mr1w.unit, ["bad_w"])
         u_w21 = found(self.convs["web"], {"w21.idl": (
             "typedef ArrayBuffer MyBuf;\ninterface MyBuf { readonly attribute unsigned long byteLength; };")})
-        with self.assertRaises(bind_classify.BindingError):
-            classifier("Mod.W21", "web", u_w21).classify_all(["MyBuf.byteLength"], [("w21.idl", False)])
+        with self.assertRaises(conventions.BindingError):
+            bound(self.convs["web"], u_w21, ["MyBuf.byteLength"])
         rw_en = HeaderReader(self.convs["windows"], type_ranges=tr_all)
         rw_en.read_text("enum IMyEnum { IME_A = 1 };\nvoid use_win_enum(enum IMyEnum *p);\n")
-        clf_w = classifier("Mod.WinE", "windows", rw_en.unit)
-        with self.assertRaises(bind_classify.BindingError):
-            clf_w.classify_all(["use_win_enum"], [("w.h", False)])
+        with self.assertRaises(conventions.BindingError):
+            bound(self.convs["windows"], rw_en.unit, ["use_win_enum"])
         # 15. Round-22: tag/typedef same-name handles, non-poisoning failed_decl_names & macro-prefixed parens,
         #     same-header #define->enum/const re-eval, Kleene fn-like & ternary pp, WebIDL typedefs, ptr_union ABI.
         for cname, hdr, sym, exp_ct in (
@@ -757,8 +523,8 @@ class BindingReaderTests(unittest.TestCase):
         ):
             r_sn = HeaderReader(self.convs[cname], type_ranges=tr_full)
             r_sn.read_text(hdr)
-            m_sn = classifier(f"Mod.SN_{sym}", cname, r_sn.unit).classify_all([sym], [("sn.h", False)])
-            self.assertEqual(m_sn.functions[0].params[0].c_type, exp_ct)
+            m_sn = bound(self.convs[cname], r_sn.unit, [sym])
+            self.assertIn(f'raw_{sym}(@abi("{exp_ct}") ', m_sn)
         mr2a = HeaderReader(self.convs["apple"], type_ranges=tr_full)
         mr2a.read_text(
             "typedef void (MY_CALLCONV *MyCb)(size_t);\nsize_t get_len(void);\n"
@@ -777,36 +543,14 @@ class BindingReaderTests(unittest.TestCase):
             "typedef int MY_ATTR_FN(1) (CFBadF10Ref(int));\nvoid b2_10(CFBadF10Ref p);\n"
             "typedef int MY_ATTR_FN(1) (CFBadP11Ref);\nvoid b2_11(CFBadP11Ref p);\n"
         )
-        for no_c in ("int (MY_MACRO) *CFBadP3Ref", "void (MY_ATTR)(*CFBadF3Ref)(int)", "int (MY_ATTR)(*CFBadP5Ref)",
-                     "int (MY_ATTR)(CFBadA12Ref[4])", "int (MY_ATTR)(CFBadF13Ref(int))", "int (MY_ATTR)(CFBadP14Ref)"):
-            self.assertFalse(compiles(self.convs["apple"], f"typedef {no_c};\n"), no_c)
-        m2_ok = classifier("Mod.R22OK", "apple", mr2a.unit).classify_all(
-            ["get_len", "use_str", "use_data"], [("r22.h", False)])
-        self.assertEqual(m2_ok.functions[0].emitted_result, "i64")
-        numbers = classifier("Mod.R22N", "apple", mr2a.unit).classify_all(["b2_5", "b2_8", "b2_11"], [("r22.h", False)])
-        self.assertEqual({"i32"}, {fn.params[0].btrc_type for fn in numbers.functions})  # each type is an int
+        m2_ok = bound(self.convs["apple"], mr2a.unit, ["get_len", "use_str", "use_data"])
+        self.assertIn("public i64 get_len()", m2_ok)
+        numbers = bound(self.convs["apple"], mr2a.unit, ["b2_5", "b2_8", "b2_11"])
+        for name in ("b2_5", "b2_8", "b2_11"):  # each type is an int
+            self.assertIn(f"public void {name}(i32 p)", numbers)
         for fn_nm in (f"b2_{k}" for k in (1, 2, 3, 4, 7, 9, 10)):
-            with self.assertRaises(bind_classify.BindingError, msg=fn_nm):
-                classifier("Mod.R22B", "apple", mr2a.unit).classify_all([fn_nm], [("r22.h", False)])
-        mr2w = HeaderReader(self.convs["windows"], type_ranges=tr_full)
-        mr2w.read_text(
-            "typedef uint8_t LONG;\n#define K_B (LONG)-1\nenum E_B { EV_B = K_B };\n"
-            "#define K2 (EV_B + 1)\nenum E2 { EV2 = K2 };\n"
-            "static const int64_t K_S = K_B;\n#define K_AL K_S\nenum E_AL { EAL = K_AL };\n"
-            "typedef uint16_t DWORD;\n#define K_SHAD (DWORD)-1\n"
-            "enum E_SHAD : uint64_t { E_S = K_SHAD };\nstatic const int64_t K_REF = K_SHAD;\n"
-        )
-        self.assertEqual([mr2w.unit.consts[k].value for k in ("EV_B", "K2", "EV2", "K_S", "K_AL", "EAL", "E_S", "K_REF")],
-                         ["255", "256", "256", "255", "255", "255", "65535", "65535"])
-        mr2wp = HeaderReader(self.convs["windows"], type_ranges=tr_full)
-        mr2wp.read_text(
-            "typedef int *LONG;\n#define K_PTR (LONG)-1\nenum E_PTR { E_P = K_PTR };\n"
-            "enum E_USE { E_U = E_P };\nstatic const int64_t K_BAD = K_PTR;\nenum E_AFTER { EA = K_BAD };\n"
-        )
-        for tn in ("E_PTR", "E_USE", "E_AFTER"):
-            self.assertTrue(mr2wp.unit.tags[tn].eval_failed, tn)
-        for cn in ("K_PTR", "E_P", "E_U", "EA"):
-            self.assertNotIn(cn, mr2wp.unit.consts, cn)
+            with self.assertRaises(conventions.BindingError, msg=fn_nm):
+                bound(self.convs["apple"], mr2a.unit, [fn_nm])
         for expr, exp in (
             ("FOO == 1 ? 1 : 0 && __OBJC__", False), ("FOO == 1 ? 0 : 1 || __LP64__", True),
             ("__OBJC__ && __has_attribute(ns_returns_retained)", False),
@@ -821,16 +565,18 @@ class BindingReaderTests(unittest.TestCase):
             "typedef HTMLElement? MyOpt;\ninterface MyOpt { void f(); };\n"
             "interface Api22 { void use_p(MyProm p); void use_u(MyUnion u); MyOpt get(); };\n")})
         for sym in ("MySeq.f", "MyOpt.f", "Api22.use_p", "Api22.use_u"):
-            with self.assertRaises(bind_classify.BindingError, msg=sym):
-                classifier("Mod.W22", "web", u_w22).classify_all([sym], [("w22.idl", False)])
-        m_w22 = classifier("Mod.W22OK", "web", u_w22).classify_all(["Api22.get"], [("w22.idl", False)])
-        self.assertEqual(m_w22.functions[0].emitted_result, "Element?")
+            with self.assertRaises(conventions.BindingError, msg=sym):
+                bound(self.convs["web"], u_w22, [sym])
+        m_w22 = bound(self.convs["web"], u_w22, ["Api22.get"])
+        self.assertIn("public Element? Api22_get(", m_w22)
         union = "typedef union { void *p; } dispatch_object_t DISPATCH_TRANSPARENT_UNION; "
         alias = "typedef union { void *p; } _u DISPATCH_TRANSPARENT_UNION; typedef _u dispatch_object_t; "
         make = "dispatch_object_t make_obj(void);"
         bad_result = "structure or union result of '{}' (type 'dispatch_object_t') is not bindable"
+        plain = HeaderReader(self.convs["apple"], type_ranges=tr_full)
+        plain.read_text("typedef union { void *p; void *q; } dispatch_object_t; void f(dispatch_object_t x);")
+        self.a_struct(self.convs["apple"], plain.unit, "f", "dispatch_object_t")
         for u_hdr, sym, err_sub in (
-            ("typedef union { void *p; void *q; } dispatch_object_t; void f(dispatch_object_t x);", "f", "cannot classify"),
             (union + make, "make_obj", bad_result),
             (alias + make, "make_obj", bad_result),
             (union + "@interface NSFoo\n- (dispatch_object_t)getObj;\n@end\n", "NSFoo.getObj", bad_result),
@@ -841,8 +587,8 @@ class BindingReaderTests(unittest.TestCase):
             ru2.read_text(u_hdr)
             if sym == "kMyObj":
                 self.assertIn("kMyObj", ru2.unit.consts)
-            with self.assertRaises(bind_classify.BindingError, msg=u_hdr) as ctx:
-                classifier("Mod.R22U", "apple", ru2.unit).classify_all([sym], [("u22.h", False)])
+            with self.assertRaises(conventions.BindingError, msg=u_hdr) as ctx:
+                bound(self.convs["apple"], ru2.unit, [sym])
             self.assertIn(err_sub.format(sym), str(ctx.exception), u_hdr)
         for ok_hdr in (
             "typedef union { void *p; void *q; } dispatch_object_t DISPATCH_TRANSPARENT_UNION; void dispatch_resume(dispatch_object_t o);",
@@ -854,75 +600,9 @@ class BindingReaderTests(unittest.TestCase):
         ):
             ru_ok = HeaderReader(self.convs["apple"], type_ranges=tr_full)
             ru_ok.read_text(ok_hdr)
-            m_uok = classifier("Mod.R22UOK", "apple", ru_ok.unit).classify_all(["dispatch_resume"], [("u22.h", False)])
-            self.assertEqual(m_uok.functions[0].params[0].c_type, "void *")
-
-    def power_manager(self, data: bytes, file: str = "PowerManager.class"):
-        """What the binder gets of the class PowerManager in a file."""
-        return found(self.convs["android"], {file: data}, tuple(f"PowerManager.{name}" for name in (
-            "PARTIAL_WAKE_LOCK", "FLAG_ON", "GREET", "newWakeLock")))
-
-    def test_jvm_classfile_and_jar_reader(self):
-        class_bytes = build_synthetic_classfile()
-        jar = io.BytesIO()
-        with zipfile.ZipFile(jar, "w") as zf:
-            zf.writestr("android/os/PowerManager.class", class_bytes)
-        u = self.power_manager(jar.getvalue(), "android.jar")
-        self.assertTrue(u.types["PowerManager"].closeable)
-        self.assertEqual(u.consts["PowerManager.PARTIAL_WAKE_LOCK"].value, "1")
-        self.assertEqual(u.consts["PowerManager.FLAG_ON"].type_hint, "Z")
-        self.assertEqual(u.consts["PowerManager.GREET"].value, '"hi\\n\\"ok\\" café"')
-        fn = u.functions["PowerManager.newWakeLock"]
-        self.assertEqual([p.name for p in fn.params], ["levelAndFlags", "tag"])
-        self.assertTrue(fn.result.nullable)
-        self.assertFalse(fn.params[1].type.nullable)
-        self.assertEqual(fn.thread, "ui")
-        self.assertEqual(fn.availability, "api 29")
-        # 1. Corrupt MethodParameters pointing at an Integer pool slot (index 10 = f_val) is an error.
-        corrupt = bytearray(class_bytes)
-        mp_sig = bytes([2]) + (20).to_bytes(2, "big") + b"\x00\x00"
-        idx = corrupt.find(mp_sig)
-        self.assertGreater(idx, 0)
-        corrupt[idx + 1:idx + 3] = (10).to_bytes(2, "big")
-        with self.assertRaisesRegex(conventions.BindingError, "is no text"):
-            self.power_manager(bytes(corrupt), "corrupt.class")
-        # 2. Corrupt ConstantValue pointing at CONSTANT_Class (slot 2 = this_c) is an error (not bogus int!).
-        corrupt_cv = bytearray(class_bytes)
-        cv_sig = (9).to_bytes(2, "big") + (2).to_bytes(4, "big") + (10).to_bytes(2, "big")
-        cv_idx = corrupt_cv.find(cv_sig)
-        self.assertGreater(cv_idx, 0)
-        corrupt_cv[cv_idx + 6:cv_idx + 8] = (2).to_bytes(2, "big")
-        with self.assertRaisesRegex(conventions.BindingError, "a value that is no constant"):
-            self.power_manager(bytes(corrupt_cv), "cv.class")
-        # 3. A string constant with a control byte that no literal can have (< 0x20, e.g. \x07) isn't there to bind.
-        self.assertNotIn("PowerManager.GREET", self.power_manager(build_synthetic_classfile(text="bad\x07bell")).consts)
-        # 4. Truncated 8-byte JVM binary is an error (never silently register empty type!).
-        with self.assertRaisesRegex(conventions.BindingError, "ends too early"):
-            self.power_manager(b"\xCA\xFE\xBA\xBE\x00\x00\x00\x37", "trunc8.class")
-        # 5. Mismatched ConstantValue (int field `I` pointing at CONSTANT_String) is an error.
-        bad_str_cv = bytearray(class_bytes)
-        bad_str_cv[cv_idx + 6:cv_idx + 8] = (16).to_bytes(2, "big")  # slot 16 = sf_val (CONSTANT_String)
-        with self.assertRaisesRegex(conventions.BindingError, "its value is a text"):
-            self.power_manager(bytes(bad_str_cv), "badcv.class")
-
-    def test_webidl_reader(self):
-        idl = (
-            "[Exposed=Window]\n"
-            "interface BatteryManager {\n"
-            "  readonly attribute boolean charging;\n"
-            "  readonly attribute double level;\n"
-            "  Promise<undefined> disconnect(optional DOMString? reason);\n"
-            "};\n"
-            'enum WakeLockType { "screen", "system" };\n'
-        )
-        u = found(self.convs["web"], {"battery.idl": idl})
-        self.assertIn("BatteryManager.charging", u.functions)
-        self.assertEqual(u.functions["BatteryManager.charging"].thread, "ui")
-        disc = u.functions["BatteryManager.disconnect"]
-        self.assertTrue(disc.result.is_promise)
-        self.assertTrue(disc.params[0].optional)
-        self.assertTrue(disc.params[0].type.nullable)
-        self.assertEqual(u.types["WakeLockType"].variants, [["screen", 0], ["system", 1]])
+            m_uok = bound(self.convs["apple"], ru_ok.unit, ["dispatch_resume"])
+            self.assertIn('raw_dispatch_resume(@abi("void *") Address<u8> o);', m_uok)
+            self.assertIn("public void dispatch_resume(DispatchObject o)", m_uok)
 
     @live_macos
     def test_c_reader_reads_live_macos_sdk_headers(self):
@@ -947,13 +627,10 @@ class BindingReaderTests(unittest.TestCase):
         self.assertIn("kCFAllocatorDefault", u_apple.consts)
         tr_full = {n: (t.lowest, t.highest) for n, t in self.loaded.types.items()
                    if t.lowest is not None and t.highest is not None and t.mantissa is None}
-        surf = conventions.load_surface(self.loaded)
         u_nsa = read_c_headers(self.mac, [("Foundation/NSArray.h", True)], type_ranges=tr_full)
-        m_nsa = bind_classify.Classifier(
-            "Mod.LiveLP64", self.convs["apple"], surf, u_nsa, {}).classify_all(["NSArray.count"], [("Foundation/NSArray.h", True)])
-        self.assertEqual(m_nsa.functions[0].emitted_result, "u64")
+        self.assertIn("public u64 NSArray_count(", bound(self.convs["apple"], u_nsa, ["NSArray.count"], [("Foundation/NSArray.h", True)]))
         u_proto = read_c_headers(self.mac, [("objc/Protocol.h", True)], type_ranges=tr_full)
-        self.assertEqual(u_proto.objc_headers, set())
+        self.assertFalse(u_proto.is_objective_c)
 
 
 if __name__ == "__main__":

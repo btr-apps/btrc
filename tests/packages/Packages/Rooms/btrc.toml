@@ -1,0 +1,8 @@
+# A package in a folder of the package that uses it, and which it uses too.
+[package]
+name = "Parts.Rooms"
+stdlib = ["Library.Core"]
+
+[dependencies]
+Deep = { path = "../Deep" }
+PackagesTests = { path = ".." }

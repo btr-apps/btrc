@@ -155,16 +155,8 @@ class QtWindow {
 	void capture(FrameBuffer into) {
 		Size content = self.contentSize;
 		QImage image = self.root.grab(qRectOf(0, 0, i64(content.width), i64(content.height))).toImage();
-		image.convertTo(QImageFormat.Format_RGBA8888, 0);
-		i64 width = i64(image.width());
-		i64 height = i64(image.height());
-		i64 row = i64(image.bytesPerLine());
-		into.resize(width, height, self.scale);
-		i64 stride = into.surface.strideBytes;
-		u64 from = image.bits();
-		for (i64 y = 0; y < height; y += 1) {
-			self.qt.memory.at(from + u64(y * row), width * 4).copyBytesAt(0, into.surface.bytes.subrange(y * stride, width * 4));
-		}
+		into.resize(i64(image.width()), i64(image.height()), self.scale);
+		copyImage(self.qt, image, into, 0, 0);
 	}
 
 	@closes @noThrow void close() {
@@ -184,5 +176,18 @@ class QtWindow {
 
 	~QtWindow() {
 		self.close();
+	}
+}
+
+/// Copies `image` to `into` with its corner at `left`, `top`, and leaves out what is beyond the edges.
+void copyImage(Qt qt, QImage image, FrameBuffer into, i64 left, i64 top) {
+	image.convertTo(QImageFormat.Format_RGBA8888, 0);
+	i64 row = i64(image.bytesPerLine());
+	i64 stride = into.surface.strideBytes;
+	i64 startX = Math.max(0, -left);
+	i64 length = (Math.min(i64(image.width()), into.width - left) - startX) * 4;
+	u64 from = image.bits();
+	for (i64 y = Math.max(0, -top); y < Math.min(i64(image.height()), into.height - top) && length > 0; y += 1) {
+		qt.memory.at(from + u64(y * row + startX * 4), length).copyBytesAt(0, into.surface.bytes.subrange((top + y) * stride + (left + startX) * 4, length));
 	}
 }

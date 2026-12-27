@@ -1,4 +1,6 @@
-//! Moved from test_arc_shared.SharedObjects.
+//! Objects that other threads can reach, and what realtime code lets go of last. That waits until the realtime code is over or, if other
+//! threads could reach the object, until `main`'s thread ends an object that has a destructor, sleeps, or ends a call from C, and has no
+//! mutex locked.
 
 import Library.Core.Collections.{Array, Deque};
 import Library.Core.Concurrency.Atomic;
@@ -148,6 +150,7 @@ void fill(Box box) {
 }
 
 @test void whatAThreadLetsGoOfInRealtimeCodeEndsOnTheThreadOfMain1() {
+	Test.needs(TestNeed.Threads);
 	Test.prints(["0", "262143", "0"]);
 	Mutex<Box> box = Mutex<Box>(Box());
 	MutexGuard<Box> writing = box.lock();
@@ -171,6 +174,7 @@ void fill(Box box) {
 }
 
 @test void whatAThreadLetsGoOfInRealtimeCodeEndsOnTheThreadOfMain2() {
+	Test.needs(TestNeed.Threads);
 	Test.prints(["0", "262143", "0"]);
 	Mutex<Box> box = Mutex<Box>(Box());
 	MutexGuard<Box> writing = box.lock();

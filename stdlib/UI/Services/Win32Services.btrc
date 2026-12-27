@@ -3,9 +3,10 @@
 import Library.Core.Reactive.Background;
 import Library.Core.Text.UTF8;
 import Library.Interop.Windows.WideString;
+import Library.System.PickedFile;
 import Library.UI.Backends.{Win32Constants, Win32Menus, Win32Palette, Win32Program, Win32Window};
 import Library.UI.Win32.{RawClipboard, RawWin32};
-import Library.UI.Services.{FilePicker, PickedFile, UIServices, Win32FileDialog, Win32Tray};
+import Library.UI.Services.{ChosenPaths, FilePicker, UIServices, Win32FileDialog, Win32Tray};
 
 const u32 CF_UNICODETEXT = 13;
 const u32 GMEM_MOVEABLE = 0x0002;
@@ -175,6 +176,9 @@ class Win32Services implements IUIServices {
 		});
 	}
 
+	/// The dialog stays until the person closes it, and its answer doesn't count any more.
+	public void closeAsk() {}
+
 	public void reopen(string kept, @ui Function<void(Vector<PickedFile>)> answer) {
 		answerPaths([kept], true, answer);
 	}
@@ -239,7 +243,7 @@ class Win32Services implements IUIServices {
 				GetCursorPos(at);
 				// Without both, the menu would stay open after a click beside it (Microsoft Learn, "TrackPopupMenu").
 				SetForegroundWindow(bell);
-				program.menus.open(menu, bell, at[0].x, at[0].y, Win32Palette(program.choices.theme, program.choices), scaleOf(bell));
+				program.menus.open(menu, bell, RECT(at[0].x, at[0].y, at[0].x, at[0].y), Win32Palette(program.choices.theme, program.choices), scaleOf(bell));
 				PostMessageW(bell, WM_NULL, 0, 0);
 				return;
 			}

@@ -1,6 +1,7 @@
 //! QOICodec: pure-btrc Quite OK Image (QOI v1.0) lossless encoder and decoder.
 
 import Library.Core.Bytes.{Bytes, ByteWriter};
+import Library.Core.Concurrency.Thread;
 import Library.Image.{Color, ColorSpace, DecodeLimit, DecodedRows, Image, ImageHeaders, PixelFormat};
 
 /// QOI v1.0 wire constants.
@@ -51,6 +52,9 @@ public class QOICodec {
 		Color last = Color.black;
 		i64 run = 0;
 		for (i64 i = 0; i < totalPixels; i += 1) {
+			if ((i & 4095) == 0) {
+				Thread.giveWay();
+			}
 			i64 at = i * ch;
 			Color color = Color(img.bytes[at], img.bytes[at + 1], img.bytes[at + 2], ch == 4 ? img.bytes[at + 3] : u8(255));
 			if (color == last) {
@@ -109,6 +113,9 @@ public class QOICodec {
 	/// Where the end marker of a file is, or `null` if it has none. Bytes after it don't matter.
 	private static i64? endOf(const MemoryRange<u8> bytes) {
 		for (i64 at = bytes.length - QOI_END_BYTES; at >= Bytes.sizeOf<QOIHeader>(); at -= 1) {
+			if ((at & 65535) == 0) {
+				Thread.giveWay();
+			}
 			if (bytes[at + 7] == 1 && Bytes.readU64BE(bytes, at) == QOI_END_MARKER) {
 				return at;
 			}
@@ -157,6 +164,9 @@ public class QOICodec {
 		i64 done = 0;
 
 		while (done < totalPixels) {
+			if ((done & 4095) == 0) {
+				Thread.giveWay();
+			}
 			if (run > 0) {
 				run -= 1;
 			} else {

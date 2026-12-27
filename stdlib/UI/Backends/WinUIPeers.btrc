@@ -3,7 +3,7 @@
 import Library.Core.Collections.Handle;
 import Library.Geometry.Rect;
 import Library.Interop.WindowsRuntime.RuntimeObject;
-import Library.UI.Backends.WinUIViews;
+import Library.UI.Backends.{Win32Text, WinUISliders, WinUIViews};
 import Library.UI.ControlCatalog;
 import Library.UI.Services.Menu;
 import Library.UI.View.View;
@@ -27,6 +27,8 @@ class WinUIScroll {
 	f64 knownY = 0.0;
 	/// The nodes in it, which stay at their places in the document while it scrolls.
 	const Vector<Handle<View>> children = [];
+	/// Whether the document has moved since they got their places in it.
+	bool isMoved = false;
 
 	WinUIScroll(ScrollViewer view, Canvas document) {
 		self.view = view;
@@ -57,6 +59,16 @@ struct WinUIRing {
 	}
 }
 
+/// What WinUI was told of a label, so one that shows another item tells it only what is different.
+class ShownLabel {
+	string text = "";
+	SystemFont? font = null;
+	TextWrapping wrapping = TextWrapping.NoWrap;
+	TextTrimming trimming = TextTrimming.None;
+	i32 mostLines = 0;
+	bool hasEqualDigits = false;
+}
+
 void resizeTo(FrameworkElement view, Rect frame) {
 	view.width = frame.width;
 	view.height = frame.height;
@@ -73,6 +85,11 @@ class WinUIPeer {
 	/// What tells UI Automation of an item of a list, once the node has shown one. The canvas of a cell can't: WinUI shows only
 	/// controls, texts and pictures there.
 	ItemContainer? item = null;
+	/// What the item is called, and whether it gets another name before the next picture.
+	string itemName = "";
+	bool isRenamed = false;
+	/// What it shows as a label, once it has.
+	ShownLabel? label = null;
 	/// Whether it was asked already if it shows an item.
 	bool isAsked = false;
 	/// Whether UI Automation knows it as a list, because the views in it are items, or as a tree.
@@ -98,10 +115,14 @@ class WinUIPeer {
 	FontIcon? sign = null;
 	/// What is behind a dialog and takes the presses there.
 	Canvas? shield = null;
+	/// What says the value of a slider.
+	SpokenSlider? spoken = null;
 	/// The knobs of a slider, once WinUI has made them.
 	Vector<Thumb> knobs = [];
 	/// What a click with the right button opens.
 	KeptMenu? menu = null;
+	/// The menu that WinUI opens for a press on this button, with the rows of `menu`.
+	MenuFlyout? opened = null;
 	/// What the control tells the session.
 	const RuntimeHandlers handlers = RuntimeHandlers();
 	Handle<View> parent = Handle();
@@ -177,13 +198,13 @@ class WinUIPeer {
 }
 
 @realtime bool isWinUIField(ControlKind kind) {
-	return kind == ControlKind.TextField || kind == ControlKind.SearchField;
+	return kind == ControlKind.TextField || kind == ControlKind.SearchField || kind == ControlKind.PasswordField || kind == ControlKind.TextArea;
 }
 
 /// Whether WinUI has a control for `kind` that a person uses.
 @realtime bool isWinUIControl(ControlKind kind) {
 	switch (kind) {
-		case ControlKind.Button, ControlKind.Disclosure, ControlKind.Switch, ControlKind.TextField, ControlKind.SearchField, ControlKind.Slider, ControlKind.Picker, ControlKind.SegmentedControl:
+		case ControlKind.Button, ControlKind.Disclosure, ControlKind.Switch, ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField, ControlKind.TextArea, ControlKind.Slider, ControlKind.Picker, ControlKind.SegmentedControl:
 			return true;
 		default:
 			return false;
@@ -203,8 +224,15 @@ WinUIPeer peerFor(WinUIViews views, ControlKind kind) {
 			return WinUIPeer(kind, views.toggle());
 		case ControlKind.TextField, ControlKind.SearchField:
 			return WinUIPeer(kind, views.field());
+		case ControlKind.PasswordField:
+			return WinUIPeer(kind, views.hiddenField());
+		case ControlKind.TextArea:
+			return WinUIPeer(kind, views.area());
 		case ControlKind.Slider:
-			return WinUIPeer(kind, views.slider());
+			SpokenSlider slider = views.slider();
+			WinUIPeer made = WinUIPeer(kind, slider.slider);
+			made.spoken = slider;
+			return made;
 		case ControlKind.Picker:
 			return WinUIPeer(kind, views.picker());
 		case ControlKind.SegmentedControl:

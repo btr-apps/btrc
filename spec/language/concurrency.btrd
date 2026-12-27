@@ -53,6 +53,10 @@ type Parallel;
 /// another thread, but on one at a time, and until that thread is joined nothing else can use an object that the method
 /// changes. With `@send` beside it, as in `@dsp @send public void process()`, several threads can call it.
 ///
+/// On a destructor `@send` says that any thread may run it, and nothing about who else has what is in the object's fields.
+/// So a destructor that wipes the bytes in its field needs bytes that only the object has, such as a `clone()` or those of
+/// an `@exclusive` parameter: if other code can have them, also only to read, no thread can keep the object.
+///
 /// Memory is the exception: only one thread can have a `MemoryRange` that anything writes to, whatever the function says.
 /// So a function that only reads takes a `const MemoryRange<T>`, which any number of threads can have. `Parallel.forParts`
 /// gives each call of a loop a part of its own to write to. A function with `@send` that keeps a range after it returns

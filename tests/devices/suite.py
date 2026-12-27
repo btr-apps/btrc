@@ -1,13 +1,15 @@
 """Runs test files of this repository on a device: what a test builds is built for the device, and what it starts runs there.
 
-    nix develop -c env PYTHONPATH=.:tests:engine/python python3 -B -m tests.devices.suite android 8 tests.test_crypto_vectors ...
+    nix develop -c env PYTHONPATH=.:tests:engine/python python3 -B -m tests.devices.suite android 8 tests.test_crypto_rsa ...
 
 The number says how many test classes run at once. Without names, all of tests/test_*.py run, so that a new file is
 never forgotten, but none whose tests are all in tests/packages now, and no class again that started nothing on the
 device, until its file changes. A build for this computer becomes one for the device, and the test gets a script in
 place of the program, with the same arguments, input, output and exit status. A test that builds for another system, or
 that looks into the files of the build, checks nothing about the device: it's "here" if it passes and has started no
-program on the device. One line says how each test ended.
+program on the device. One line says how each test ended. A test that has no result is "not run", with the reason, and
+the round fails. From its start `round.tsv`, beside the output of the tests, has a line for every test there is, so that
+one that was stopped also tells what it didn't get to.
 `cannot.toml` names the tests that a device can't run, and why: one of them that passes is a failure.
 A test whose program reached a time limit, or that the device didn't get to run, is "unsettled" and has to run again.
 """
@@ -46,13 +48,14 @@ if __name__ == "__main__" and not __package__:  # a program's script starts this
     os.environ.clear()  # what a test gives its program is for the device, and the file has what the runner itself needs here
     os.environ.update(json.loads(Path(sys.argv[3]).read_text()))
 
-from tests.devices import HOME, ROOT, Missing, Streams, Unsettled, alone, device, preparing, script, started
+from tests.devices import HOME, ROOT, Missing, Streams, Unsettled, alone, device, end_all_of, preparing, script, started
 
 PACKAGES = ["Core", "System", "Crypto", "Net", "Image", "Audio", "GPU", "Testing", "UI"]  # what the tests needn't build again
 LIMIT = 3600  # seconds for a class of tests
+STORE = Path(os.environ.get("BTRC_DEVICES_STORE") or HOME / "store")  # as `made` has it. In memory it's fast, and takes nothing of the disk
 ROOM = 200 << 20  # what the tests may add to the store on a Mac
 KEPT = 1800  # seconds for which what a build has written or used stays there all the same
-FREE = 82e9  # bytes of the disk that stay free
+FREE = 80e9  # bytes of the disk that stay free
 SPARE = 8e9  # bytes of the memory that stay free
 PATIENCE = 300  # seconds that a program may take at least: a test's own limit is for this computer when it does nothing else
 UNSETTLED = 75  # the exit status of a program that the device didn't get to run
@@ -62,6 +65,7 @@ LOOK = 20  # seconds between two looks at that
 WAITED = 76  # the exit status of a class that did so
 LEFT_OUT = "cannot.toml leaves it out"
 MOVED = "its copy in tests/packages runs on the device"
+AS_BEFORE = "started nothing there the last time, and its file is as it was"
 RUNNING: set[int] = set()  # the classes of tests that run now, each a group of processes
 
 
@@ -117,43 +121,47 @@ def end_when_waiting() -> None:
     os._exit(WAITED)
 
 
-def end_all_of(folder: str | Path) -> None:
-    """Ends what still runs from a folder of tests. A program on the simulator isn't a child of the command that started it."""
-    subprocess.run(["pkill", "-KILL", "-f", re.escape(str(folder)) + "/"], check=False)
-
-
 @contextlib.contextmanager
 def scratch():
-    """Gives a function that makes a folder for the temporary files of one class of tests. All of them are gone when this process ends. A
-    process that is killed can't remove its own, so the next one does it."""
-    kept = HOME / "scratch"  # has a file for each such process, which is called by its number and names the folders
-    kept.mkdir(parents=True, exist_ok=True)
+    """Gives a function that has a folder for the temporary files of one class of tests, for `with`. All of them are gone when this process
+    ends. A process that is killed can't remove its own, so the next one does it."""
+    def remove(note: Path) -> None:
+        """The file goes first, since another runner can have a folder of the same name as soon as this one is gone."""
+        with contextlib.suppress(FileNotFoundError):
+            made = Path(note.read_text())
+            note.unlink()
+            end_all_of(made)
+            shutil.rmtree(made, ignore_errors=True)
+
+    kept = HOME / "folders"  # has a folder for each such process, which is called by its number, with a file for each folder that it has now
+    (own := kept / str(os.getpid())).mkdir(parents=True, exist_ok=True)
     for left in kept.iterdir():
         if subprocess.run(["ps", "-p", left.name], stdout=subprocess.DEVNULL).returncode:
-            with contextlib.suppress(FileNotFoundError):  # another runner has just done it
-                for folder in left.read_text().splitlines():
-                    shutil.rmtree(folder, ignore_errors=True)
-            left.unlink(missing_ok=True)
-    own, numbers = kept / str(os.getpid()), itertools.count()
-    own.write_text("")
+            for note in left.iterdir():
+                remove(note)
+            with contextlib.suppress(OSError):  # another runner has just done it
+                left.rmdir()
+    numbers = itertools.count()
 
-    def folder() -> Path:
+    @contextlib.contextmanager
+    def folder():
         while True:  # the name is short, because Chrome puts a socket there, whose path has at most 107 bytes
             with contextlib.suppress(FileExistsError):
                 (made := Path(tempfile.gettempdir(), f"{next(numbers):x}")).mkdir(mode=0o700)
-                with own.open("a") as file:
-                    print(made, file=file)
-                return made
+                break
+        (note := own / made.name).write_text(str(made))
+        try:
+            yield made
+        finally:
+            remove(note)
 
     def end() -> None:
         for tests in list(RUNNING):
-            with contextlib.suppress(ProcessLookupError):
+            with contextlib.suppress(ProcessLookupError, PermissionError):  # macOS says the second when all of them have just ended
                 os.killpg(tests, signal.SIGKILL)
-        for made in own.read_text().splitlines():
-            if Path(made).exists():
-                end_all_of(made)
-                shutil.rmtree(made, ignore_errors=True)
-        own.unlink()
+        for note in own.iterdir():
+            remove(note)
+        own.rmdir()
 
     before = signal.signal(signal.SIGTERM, lambda *_: (end(), os._exit(128 + signal.SIGTERM)))
     try:
@@ -375,7 +383,9 @@ def on_device(here, executable: str, arguments: list[str]) -> int:
         try:
             # A test that reads the number of a port connects to it at once.
             with here.reaching(listening()), here.reached(on_phone) as look, translated(
-                1, words, look if b"TCPListener" in runs.read_bytes() else lambda: None) as output, translated(2, words) as errors:
+                1, words, look if b"TCPListener" in runs.read_bytes() else lambda: None) as output, (
+                    # One pipe for both keeps their order.
+                    contextlib.nullcontext(subprocess.STDOUT) if Streams(0, 1, 2).are_one() else translated(2, words)) as errors:
                 status = here.run(runs, [*map(there, arguments)], 600, room, Streams(0, output, errors),
                                   {key: there(value) for key, value in variables.items()}, place, on_phone)
             if status == 128 + signal.SIGTERM:
@@ -558,6 +568,20 @@ def digest(name: str) -> str:
     return hashlib.sha256(file.read_bytes()).hexdigest() if file.exists() else ""
 
 
+def completed(tests: set[str], lines: list[list[str]]) -> list[list[str]]:
+    """The results of a class, and a line for each of its tests that gave none."""
+    # What happened to the class itself, such as its setUpClass, says why.
+    how, test, why = next((line for line in lines if line[1] not in tests), ("", "", "its class ended before it"))
+    if test:
+        why = f"{test} {how}: {why}"
+    return lines + [[how if how in ("skipped", "can't") else "not run", each, why] for each in sorted(tests - {line[1] for line in lines})]
+
+
+def written(how: str, test: str, why: str) -> str:
+    """The line of a test, with the last line of its reason."""
+    return f"{how}\t{test}\t{next((line for line in reversed(why.splitlines()) if line.strip()), '')[:300]}\n"
+
+
 def clear(store, ours: set[Path]) -> None:
     """Deletes what isn't one of the files `ours` from a store when that is too much. The store does it itself, as after a build: it knows
     which folders are one thing, so a tool is there with all its files or not at all, and others can build beside it."""
@@ -582,7 +606,7 @@ def main(words: list[str]) -> int:
     if words[0] == "store":
         replace_build(words[1])
         import shared_store
-        shared_store.fill(HOME / "store", PACKAGES, os.cpu_count() or 1)
+        shared_store.fill(STORE, PACKAGES, os.cpu_count() or 1)
         return 0
     if words[0] == "tests":
         replace_build(words[1])
@@ -607,25 +631,36 @@ def main(words: list[str]) -> int:
     logs.mkdir(parents=True, exist_ok=True)
     kept_here = logs / "here.json"  # the classes that had nothing for this device, and what their file was
     had_nothing = json.loads(kept_here.read_text()) if kept_here.exists() else {}
-    if names:
-        chosen = list(classes(names))
-    else:
+    every = classes(names or [f"tests.{each.stem}" for each in sorted((ROOT / "tests").glob("test_*.py"))])
+    table = {test: ["not run", test, "the round was stopped before it"] for tests in every.values() for test in tests}
+    chosen = list(every)
+    if not names:
         os.environ["BTRC_DEVICES_PACKAGES"] = " ".join(packages())
-        every = classes([f"tests.{each.stem}" for each in sorted((ROOT / "tests").glob("test_*.py"))])
         left = {each for each, tests in every.items() if tests - set(moved())}
         chosen = [each for each in every if each in left and had_nothing.get(each) != digest(each)]
         print(f"# {len(chosen)} classes of {len(every)}. {len(every) - len(left)} have moved to tests/packages, and "
               f"{len(left) - len(chosen)} started nothing on {name} and are as they were", file=sys.stderr, flush=True)
+        for each in every.keys() - set(chosen):
+            table |= {test: ["here", test, AS_BEFORE] if each in left else ["skipped", test, MOVED] for test in every[each]}
+    before = [line for line in table.values() if line[0] != "not run"]
+
+    def note(lines: list[list[str]]) -> None:
+        table.update({line[1]: line for line in lines})
+        if not names:
+            (new := logs / "round.tsv.new").write_text("".join(written(*line) for line in table.values()))
+            new.replace(logs / "round.tsv")
+
+    note(before)
     os.environ.pop("BTRC_SHARED_STORE", None)
     os.environ["BTRC_TOOL_STORE"] = str(HOME / "tools")
     again = [sys.executable, "-B", "-m", "tests.devices.suite"]
     if child([*again, "store", name], cwd=ROOT, stdout=sys.stderr).wait():
         return 1
-    os.environ["BTRC_SHARED_STORE"] = str(HOME / "store")
+    os.environ["BTRC_SHARED_STORE"] = str(STORE)
 
     from btrc.store import Store
     small = sys.platform == "darwin"  # the Mac's disk. On a PC the store has so many files that a look at each takes minutes
-    whole = Store(HOME / "store")
+    whole = Store(STORE)
     ours = {file for file in whole.root.rglob("*") if file.is_file()} if small else set()
 
     gate, starting, running = threading.Lock(), threading.Lock(), set()
@@ -648,8 +683,7 @@ def main(words: list[str]) -> int:
                 print(f"# {each} waits: {lack}", file=sys.stderr, flush=True)
                 time.sleep(20)
             time.sleep(3 if len(running) > 1 else 0)  # until the one before has some of its memory
-        own = folder()
-        with (logs / f"{each}.txt").open("w") as log:
+        with folder() as own, (logs / f"{each}.txt").open("w") as log:
             tests = child([*again, "tests", name, each], {"TMPDIR": str(own)}, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
             RUNNING.add(tests.pid)
             status = None
@@ -657,35 +691,33 @@ def main(words: list[str]) -> int:
                 ended = f"signal {-status} ended it" if (status := tests.wait(LIMIT)) < -1 else ""
             except subprocess.TimeoutExpired:
                 ended = f"it didn't end in {LIMIT} s"
-            with contextlib.suppress(ProcessLookupError):
+            with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(tests.pid, signal.SIGKILL)
             RUNNING.discard(tests.pid)
             tests.wait()
-        end_all_of(own)
-        shutil.rmtree(own, ignore_errors=True)
         said = (logs / f"{each}.txt").read_text(errors="replace")
         lines = [json.loads(line[7:]) for line in said.splitlines() if line.startswith("RESULT ")]
         if status == WAITED:
             lines.append(["FAILED", each, f"a test waited for something that never came. {each}.txt says where"])
         elif ended or not lines:
             lines.append(["unsettled", each, ended] if ended else ["FAILED", each, f"no result: {said[-500:]}"])
-        lines = [judged(name, *line) for line in lines]
+        lines = completed(every[each], [judged(name, *line) for line in lines])
         with gate:
             had_nothing.pop(each, None)
             if all(how in ("here", "skipped") for how, _, _ in lines):
                 had_nothing[each] = digest(each)
             kept_here.write_text(json.dumps(had_nothing, indent=1, sort_keys=True))
-        for how, test, why in lines:
-            first = next((line for line in reversed(why.splitlines()) if line.strip()), "")
-            print(f"{how}\t{test}\t{first[:300]}", flush=True)
+            note(lines)
+        print("".join(written(*line) for line in lines), end="", flush=True)
         print(f"# {each}: {time.monotonic() - began:.0f} s", file=sys.stderr, flush=True)
         return lines
 
     with scratch() as folder, ThreadPoolExecutor(jobs) as pool:
-        every = [line for lines in pool.map(run, chosen) for line in lines]
-    counts = {how: sum(line[0] == how for line in every) for how in ("passed", "here", "FAILED", "can't", "skipped", "unsettled")}
+        list(pool.map(run, chosen))
+    print("".join(written(*line) for line in before), end="")
+    counts = {how: sum(line[0] == how for line in table.values()) for how in ("passed", "here", "FAILED", "can't", "skipped", "unsettled", "not run")}
     print(f"{name}: " + ", ".join(f"{count} {how}" for how, count in counts.items()) + f". The whole output is in {logs}.")
-    return 1 if counts["FAILED"] or counts["unsettled"] else 0
+    return 1 if counts["FAILED"] or counts["unsettled"] or counts["not run"] else 0
 
 
 if __name__ == "__main__":

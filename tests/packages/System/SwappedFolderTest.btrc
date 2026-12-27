@@ -1,0 +1,58 @@
+//! A folder that another program swaps for a link while it's deleted. Only POSIX has the call that swaps two names.
+
+import Library.Core.Concurrency.{Atomic, Task};
+import Library.System.{Directory, SystemVersion};
+import Library.Testing.{Expect, Test};
+import SystemTests.Room;
+import SystemTests.SwapNames;
+
+/// Android 11, the first one that lets apps swap two names. An older one ends the app for it.
+const i64 SWAPPING_API_LEVEL = 30;
+
+@test(timeoutMs = 120000) void removeAllDoesNotFollowAFolderThatIsSwappedForALink() {
+	Test.needs(TestNeed.POSIX);
+	if ((SystemVersion.androidLevel() || SWAPPING_API_LEVEL) < SWAPPING_API_LEVEL) {
+		Test.needs(TestNeed.Linux);
+	}
+	Room room = Room();
+	Vector<string> names = [];
+	for (i64 i = 0; i < 200; i += 1) {
+		names.push(f"f{i}");
+		room.write(f"outside/f{i}", "outside");
+	}
+	names.sort();
+	string folder = room.at("d/sub");
+	string link = room.at("link");
+	for (i64 round = 0; round < 10; round += 1) {
+		room.link(room.at("outside"), "link");
+		for name in names {
+			room.write(f"d/sub/{name}");
+		}
+		// A system that refuses the call says nothing, and there would be nothing to test.
+		swapNames(folder, link);
+		Expect.isTrue(room.isLink("d/sub"));
+		swapNames(folder, link);
+		Expect.isTrue(room.isLink("link"));
+		Atomic<bool> isDone = Atomic<bool>(false);
+		VoidTask swapping = spawn(() => {
+			while (!isDone.get()) {
+				swapNames(folder, link);
+			}
+		});
+		try {
+			Directory.removeAll(room.at("d"));
+		} catch (PlatformError swapped) {
+			// It may find something else than what it has just seen there.
+		} finally {
+			isDone.set(true);
+			swapping.join();
+		}
+		Expect.equalItems(room.names("outside"), names);
+		for left in ["d", "link"] {
+			if (room.has(left)) {
+				Directory.removeAll(room.at(left));
+			}
+		}
+		Expect.equalItems(room.names("outside"), names);
+	}
+}

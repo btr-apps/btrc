@@ -1,0 +1,17 @@
+//! PlatformPicture on iOS and iPadOS: a picture as an image of UIKit's.
+
+import Library.Audio.NowPlaying.Apple.{RawMediaPlayer, RawPicture};
+
+/// The picture in a file's bytes, or null if they aren't one.
+MediaRef? pictureOf(const MemoryRange<u8> bytes) {
+	MediaRef? data = NSData_dataWithBytes_length(bytes);
+	return data == null ? null : UIImage_imageWithData(data);
+}
+
+f64 widthOf(MediaRef picture) {
+	return UIImage_size(picture).width;
+}
+
+f64 heightOf(MediaRef picture) {
+	return UIImage_size(picture).height;
+}

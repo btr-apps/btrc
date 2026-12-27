@@ -1,0 +1,159 @@
+//! What the system itself says about files, for tests of the library's own answers. Each function here is a call or two of POSIX, so
+//! that these tests also run where no program may start another one.
+
+import Library.Core.Bytes.ByteWriter;
+import SystemTests.RawFiles;
+
+/// The bytes of a file, or what comes out of a pipe until its other end is closed.
+string contentOf(string path) {
+	i32 file = open(path, i32(O_RDONLY()), 0);
+	try {
+		ByteWriter all = ByteWriter();
+		MemoryRange<u8> part = MemoryRange.allocate<u8>(65536);
+		i64 length = read(file, part);
+		while (length > 0) {
+			all.writeBytes(part.sliceTo(length));
+			length = read(file, part);
+		}
+		return string.fromBytes(all.take());
+	} finally {
+		close(file);
+	}
+}
+
+/// Opens a file, or the end of a pipe where one writes, makes a file if there is none, and writes `text`.
+void writeInto(string path, string text) {
+	i32 file = open(path, i32(O_WRONLY() | O_CREAT()), 0o666);
+	try {
+		MemoryRange<u8> rest = text.toBytes();
+		while (rest.length > 0) {
+			rest = rest.sliceFrom(write(file, rest));
+		}
+	} finally {
+		close(file);
+	}
+}
+
+/// What there is at a path. A link is an entry of its own.
+struct Entry {
+	/// The kind and the mode as `ls -l` shows them, such as `-rw-r--r--`. A link has an `l` in front, and a folder a `d`.
+	string mode;
+	i64 size;
+	/// The number of the user to whom it belongs.
+	u32 owner;
+	/// The number of the volume and that of the file.
+	string identity;
+}
+
+/// The entry at a path, or null if there is none.
+Entry? entryAt(string path) {
+	stat found = stat();
+	try {
+		found = lstat(path);
+	} catch (PlatformError error) {
+		if (error.kind != ErrorKind.NotFound) {
+			throw error;
+		}
+		return null;
+	}
+	u32 mode = u32(found.st_mode);
+	Map<u32, string> kinds = {
+		u32(S_IFREG()): "-", u32(S_IFDIR()): "d", u32(S_IFLNK()): "l", u32(S_IFIFO()): "p", u32(S_IFCHR()): "c",
+	};
+	string shown = kinds[mode & u32(S_IFMT())] || "?";
+	for (i64 i = 0; i < 9; i += 1) {
+		shown += (mode >> (8 - i) & 1) == 1 ? "rwxrwxrwx".slice(i, i + 1) : "-";
+	}
+	return Entry(shown, found.st_size, found.st_uid, f"{found.st_dev} {found.st_ino}");
+}
+
+/// The names in a folder, sorted.
+Vector<string> namesIn(string path) {
+	Vector<string> names = [];
+	DirectoryStream folder = opendir(path);
+	try {
+		direntView? entry = readdir(folder);
+		while (entry != null) {
+			string name = entry.d_name;
+			if (name != "." && name != "..") {
+				names.push(name);
+			}
+			entry = readdir(folder);
+		}
+	} finally {
+		folder.close();
+	}
+	names.sort();
+	return names;
+}
+
+/// The number of the user with whose rights this program works.
+u32 effectiveUser() {
+	return geteuid();
+}
+
+/// The number of the user who started this program.
+u32 startingUser() {
+	return getuid();
+}
+
+/// Whether this user may start the program at a path, or enter the folder there.
+bool mayBeRun(string path) {
+	try {
+		access(path, i32(X_OK()));
+		return true;
+	} catch (PlatformError refused) {
+		return false;
+	}
+}
+
+/// Gives the file at `path` a second name.
+void nameToo(string path, string name) {
+	link(path, name);
+}
+
+/// Makes a link to `target` at `path`.
+void linkTo(string target, string path) {
+	symlink(target, path);
+}
+
+void makePipe(string path) {
+	mkfifo(path, 0o600);
+}
+
+/// Makes a file of `length` zeros, which take no space on the disk.
+void makeZeros(string path, i64 length) {
+	i32 file = open(path, i32(O_WRONLY() | O_CREAT()), 0o644);
+	try {
+		ftruncate(file, length);
+	} finally {
+		close(file);
+	}
+}
+
+/// Says when a file was last written to: seconds since 1970 and billionths of a second.
+void setTime(string path, i64 seconds, i64 nanoseconds) {
+	timespec time = timespec();
+	time.tv_sec = seconds;
+	time.tv_nsec = nanoseconds;
+	MemoryRange<timespec> times = MemoryRange.allocate<timespec>(2);
+	times[0] = time;
+	times[1] = time;
+	utimensat(i32(AT_FDCWD()), path, times, 0);
+}
+
+/// From now on new files don't get these bits of a mode.
+void setMask(u32 bits) {
+	umask(bits);
+}
+
+/// The path of the current folder, without links.
+string currentPath() {
+	return getcwd(MemoryRange.allocate<u8>(4096));
+}
+
+/// The bytes of a volume that this user may still fill.
+i64 freeBytesOf(string path) {
+	statvfs volume = volumeAt(path);
+	return i64(volume.f_bavail) * i64(volume.f_frsize);
+}

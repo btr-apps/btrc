@@ -82,10 +82,11 @@ class Embedded:
             data, errors = b"", (yield from self.unsupported(path, [(label, n)], err))
         return [data.decode("latin-1"), errors or elsewhere]
 
-    def all_used(self, query: str, wanted: Iterable[Iterable], seen: set[tuple], *, instances=False, entries=None):
-        """What the requested code uses in turn. A module collects just its generic instances. Virtual
+    def all_used(self, query: str, wanted: Iterable[Iterable], seen: set[tuple], path="", *, instances=False,
+                 entries=None):
+        """What the requested code uses in turn. The module at `path` collects just its generic instances. Virtual
         entries wait until the program knows which calls can reach each slot."""
-        [table], found, parents = (yield [("table",)]), {}, {}
+        found, parents = {}, {}
         direct = {tuple(use): None for use in wanted if not instances or len(use) > 3}
         while True:
             batch = sorted(direct.keys() - seen)
@@ -99,6 +100,10 @@ class Embedded:
                     parents[key] = direct[key]
                     check_growth(key, parents)
             seen.update(batch)
+            if path:
+                table = yield from self.table_of(path, sorted({key[0] for key in batch}))
+            else:
+                [table] = yield [("table",)]
             made = yield [(*self.on, query, table["names"][name], *rest) for name, *rest in batch]
             found.update(zip(batch, made))
             direct = {tuple(use): key for key, each in zip(batch, made) if each for use in each.get("uses", ())
@@ -116,7 +121,7 @@ class Embedded:
     def in_use(self):
         table, modules = yield [("table",), ("reachable",)]
         if self.target.entries:  # only the package's own: a library's are for the packages that use them
-            modules = [path for path in modules if table["owner"][path] == len(table["uses"]) - 1]
+            modules = [path for path in modules if table["owner"][path] == self.package]
         listed = yield [("declarations", path) for path in modules]
         every = [(entry, (table["modules"][path], label, n))
                  for path, each in zip(modules, listed) for label, n, entry in each]
@@ -156,8 +161,14 @@ class Embedded:
             reached = [(module, label, n) for label, n, _ in listed or ()]
         else:
             [reached] = yield [("reached",)]
-        keys = [(table["names"][module], label, n) for module, label, n in reached]
-        made = yield [("check", *key) for key in keys]
-        answers = yield [("on", target, COMPILED, module, *key) for (module, *_), key, each in zip(reached, keys, made)
-                         for target, _, empty in MARKER.findall((each or {}).get("definition", "")) if not empty]
-        return [error for _, errors in answers for error in errors]
+        return [error for errors in (yield from self.errors_in(table, reached)) for error in errors]
+
+    def errors_in(self, table: dict, keys: Iterable[Iterable]):
+        """What another target can't do in each of some declarations."""
+        keys = [(module, table["names"][module], *rest) for module, *rest in keys]
+        made = yield [("check", *key[1:]) for key in keys]
+        asked = [(at, target) for at, each in enumerate(made)
+                 for target, _, empty in MARKER.findall((each or {}).get("definition", "")) if not empty]
+        answers = yield [("on", target, COMPILED, *keys[at]) for at, target in asked]
+        return [[error for (each, _), (_, errors) in zip(asked, answers) if each == at for error in errors]
+                for at in range(len(keys))]

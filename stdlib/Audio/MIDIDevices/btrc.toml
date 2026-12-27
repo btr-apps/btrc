@@ -1,0 +1,51 @@
+# MIDI devices: keyboards, controllers, synthesizers and other programs, to listen to and to play.
+[package]
+name = "Library.Audio.MIDIDevices"
+stdlib = ["Library.Core", "Library.Audio", "Library.Audio.Devices", "Library.Audio.MIDIDevices.Android", "Library.Audio.MIDIDevices.Apple", "Library.Audio.MIDIDevices.Linux", "Library.Audio.MIDIDevices.Web", "Library.Audio.MIDIDevices.Windows", "Library.Interop.Android", "Library.Interop.Posix", "Library.Interop.Web", "Library.System"]
+
+# Which modules each system has, for Library.Audio.MIDIDevices.
+
+[[platform.modules]]
+module = "Library.Audio.MIDIDevices.PlatformMIDI"
+os = ["macos", "ios", "ipados"]
+file = "PlatformMIDIApple.btrc"
+
+[[platform.modules]]
+module = "Library.Audio.MIDIDevices.PlatformMIDI"
+os = ["linux"]
+file = "PlatformMIDILinux.btrc"
+
+[[platform.modules]]
+module = "Library.Audio.MIDIDevices.PlatformMIDI"
+os = ["windows"]
+file = "PlatformMIDIWindows.btrc"
+
+[[platform.modules]]
+module = "Library.Audio.MIDIDevices.PlatformMIDI"
+os = ["android"]
+file = "PlatformMIDIAndroid.btrc"
+
+[[platform.modules]]
+module = "Library.Audio.MIDIDevices.PlatformMIDI"
+os = ["web"]
+file = "PlatformMIDIWeb.btrc"
+
+[[platform.modules]]
+os = ["macos", "ios", "ipados"]
+modules = ["CoreMIDIBackend.btrc"]
+
+[[platform.modules]]
+os = ["linux"]
+modules = ["SequencerBackend.btrc"]
+
+[[platform.modules]]
+os = ["windows"]
+modules = ["WinMMBackend.btrc"]
+
+[[platform.modules]]
+os = ["android"]
+modules = ["MIDIManagerBackend.btrc"]
+
+[[platform.modules]]
+os = ["web"]
+modules = ["WebMIDI.btrc", "WebMIDIBackend.btrc"]

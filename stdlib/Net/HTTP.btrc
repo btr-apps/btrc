@@ -2,7 +2,7 @@
 
 import Library.Core.Bytes.{ASCII, ByteWriter, Hex};
 import Library.Core.Text.UTF8;
-import Library.Net.HTTPFiles;
+import Library.Net.HTTPBody;
 import Library.Net.HTTPRoutes;
 import Library.Net.HTTPReader;
 import Library.Net.HTTPStatus;
@@ -470,6 +470,9 @@ public class HTTPRequest {
 	public string version;
 	public HTTPHeaders headers;
 	public MemoryRange<u8> body;
+	/// Whether a client reads the body while it sends it, in place of `body`, and how long it is then if anybody knows.
+	bool isStreamed = false;
+	i64? streamedLength = null;
 	/// Who is asking, as something that runs before a route has found out.
 	public string? user { get; private set; } = null;
 	/// The address that the request came from, or null for one that didn't come over the network.
@@ -505,6 +508,9 @@ public class HTTPRequest {
 			self.targetBytes = null;
 		}
 	}
+
+	/// How long the body is, or null if nobody knows.
+	i64? bodyLength { get => self.isStreamed ? self.streamedLength : self.body.length; }
 
 	/// The bytes of `target`.
 	@send MemoryRange<u8> targetRange() {
@@ -732,7 +738,8 @@ public class HTTPCodec {
 	/// The part of `encodeRequest` before the body.
 	static MemoryRange<u8> encodeRequestHead(HTTPRequest req) {
 		ByteWriter out = ByteWriter();
-		HTTPCodec.writeHead(out, HTTPCodec.requestLine(req), req.headers, req.body.length, false, true, HTTPCodec.needsLength(req.method));
+		i64? length = req.bodyLength;
+		HTTPCodec.writeHead(out, HTTPCodec.requestLine(req), req.headers, length || 0, length == null, true, HTTPCodec.needsLength(req.method));
 		return out.toMemoryRange();
 	}
 

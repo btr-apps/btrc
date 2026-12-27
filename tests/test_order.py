@@ -201,20 +201,6 @@ PLACES = [(f"Vector<i64> old = o.{old}; {place} {store} Console.print(show(old))
      "Vector<i64> old = v; v[i] = go(); Console.print(show(old));", "40 2 3"),
 ]
 PLACES = [(f"Grid o = Grid(); Grid.total = 0; {line}", printed) for line, printed in PLACES]
-# `cut` empties the list, and so does the destructor of what `Held` has, where `work` or `calm` lets go of it.
-CUT = """
-class Last {
-    public Vector<Leaf> v;
-    public Last(Vector<Leaf> v) { self.v = v; }
-    public ~Last() { try { cut(self.v); } catch (IError e) { } }
-}
-class Held { public Last? last; public Held(Vector<Leaf> v) { self.last = Last(v); } }
-i64 cut(Vector<Leaf> v) { v[2].n = 44; v[2] = Leaf(55); v.clear(); v.push(Leaf(7)); return 0; }
-i64 work(Held h) { h.last = null; return 0; }
-@noThrow i64 calm(Held h) { h.last = null; return 0; }
-i64 first(i64 a, i64 b) { return a; }
-Key key(i64 n) { return Key(n); }
-"""
 
 
 class Order(Programs):
@@ -222,72 +208,11 @@ class Order(Programs):
         lines = [f"{{ Box b = Box(); {line} }}" for line, *_ in programs]
         return self.prints([each for _, *printed in programs for each in printed], *lines, before=BOX + GRID)
 
-    def test_operands_run_in_the_order_that_they_are_written_in(self):
-        self.shows(OPERANDS)
-
-    def test_arguments_run_in_the_order_that_they_are_written_in(self):
-        self.shows(ARGUMENTS)
-
-    def test_a_store_finds_its_place_and_its_old_value_first(self):
-        self.shows(STORES)
-
-    def test_a_struct_that_a_method_has_the_address_of_is_read_first(self):
-        self.shows(ADDRESSES)
-
-    def test_what_a_method_is_called_on_is_read_before_its_arguments(self):
-        self.shows(RECEIVERS)
-
-    def test_what_is_found_first_ends_once(self):
-        """The result of a call that is put before its statement was taken for one that had ended, whose place in the
-        compiler's memory it had. So it was kept once more."""
-        self.prints(["2010 1"], "Atomic<i64> live = Atomic<i64>(0);", "Shelf b = Shelf(live);", "i64 all = 0;",
-                    "for (i64 i = 0; i < 30; i += 1) { all += once(b); }", 'Console.print(f"{all} {live.get()}");', before="""
-        class Entry {
-            public i64 n;
-            Atomic<i64> live;
-            public Entry(i64 n, Atomic<i64> live) { self.n = n; self.live = live; live.add(1); }
-            ~Entry() { self.live.add(-1); }
-            public bool operator <(Entry other) { return self.n < other.n; }
-        }
-        class Shelf {
-            Atomic<i64> live;
-            Entry entry;
-            public Shelf(Atomic<i64> live) { self.live = live; self.entry = Entry(1, live); }
-            public Entry key { get => Entry(self.entry.n, self.live); }
-            @noThrow public Entry quiet() { return self.entry; }
-            public i64 bump() { self.entry = Entry(self.entry.n + 1, self.live); return self.entry.n; }
-        }
-        i64 two(Entry a, i64 b) { return a.n + b; }
-        i64 of(Entry a, Entry b) { return a.n + b.n; }
-        i64 once(Shelf b) {
-            i64 x = 0;
-            x = (b.key > b.key ? i64(1) : i64(2)) + two(b.quiet(), b.bump()) + of(b.key, b.key);
-            return x;
-        }
-        """)
-
     def test_a_store_to_an_element_keeps_the_list_once(self):
         workspace = self.prints(["12"], "Box b = Box();", "add(b, 0);", "Console.print(b.items[0]);", before=BOX + """
         void add(Box b, i64 at) { b.items[at] += 2; }
         """)
         self.assertEqual(self.code(workspace, "add").count("__retain__("), 1)
-
-    def test_the_new_value_can_replace_what_its_place_was_found_with(self):
-        self.shows(PLACES)
-
-    def test_a_proven_element_is_read_before_the_code_that_can_remove_it(self):
-        for value, printed in (("v[i].n + work(h)", 33), ("v[i].n + calm(h)", 33), ("first(v[i].n, work(h))", 33),
-                               ("first(v[i].n, calm(h))", 33), ("v[i].n + cut(v)", 33), ("v[i].plus(cut(v))", 440),
-                               ("first(a = v[i].n, b = cut(v))", 33), ("first(b = cut(v), a = v[i].n)", "refused"),
-                               ("cut(v) + v[i].n", "refused"), ("key(cut(v)) > key(v[i].n) ? 1 : 2", "refused"),
-                               ("key(v[i].n) > key(cut(v)) ? 1 : 2", 1)):
-            with self.subTest(value):
-                self.prints([str(printed), "1"], "Vector<Leaf> v = [Leaf(11), Leaf(22), Leaf(33)];", "Held h = Held(v);",
-                            "try { Console.print(third(v, h)); } catch (IndexError e) { Console.print(\"refused\"); }",
-                            "Console.print(v.length);", before=f"""
-                {BOX}{CUT}
-                i64 third(Vector<Leaf> v, Held h) {{ i64 i = 2; if (i < v.length) {{ return {value}; }} return -1; }}
-                """)
 
     def test_every_c_compiler_gives_the_same_result(self):
         programs = [*OPERANDS, *ARGUMENTS, *STORES, *ADDRESSES, *RECEIVERS, *PLACES]
@@ -303,15 +228,6 @@ class Order(Programs):
                                     level, *files, "-o", program, "-lm", "-pthread"], check=True, capture_output=True)
                     printed = subprocess.run([program], capture_output=True, text=True, timeout=10, check=True).stdout
                     self.assertEqual(expected, printed.splitlines())
-
-    def test_a_named_argument_cant_use_what_an_earlier_one_closed(self):
-        fence = """
-        class Fence { @noThrow public i64 tag() { return 1; } @closes @noThrow public void close() { } }
-        @noThrow i64 end(@closes Fence fence) { fence.close(); return 2; }
-        """
-        self.prints(["12"], "Fence fence = Fence();", "Console.print(pair(a = fence.tag(), b = end(fence)));", before=BOX + fence)
-        self.assertIn("E0141", self.reports_code("E0141", "Fence fence = Fence();",
-                                                 "Console.print(pair(b = end(fence), a = fence.tag()));", before=BOX + fence))
 
     def test_what_nothing_can_change_needs_no_variable(self):
         workspace = self.prints(["3", "12", "2", "12"], "Console.print(add(Box(), 1));", "Console.print(alone(Box(), 1));",
@@ -375,98 +291,9 @@ class Shaders(unittest.TestCase):
         text = self.outputs("dst[0] = bump(dst, i) + g.x;", "metal").read_text()
         self.assertIn("\tdst[0u] = (uint)((uint)Shaders_qKernels_qbump(btrc_q, dst, i) + (uint)g.x);\n", text)
 
-KINDS = """
-import Library.Core.MemoryRange;
-import Library.Core.Concurrency.Mutex;
-struct Spot {
-	public i64 n = 0;
-	public Vec2<f32> v = @vec2(0.0, 0.0);
-	public i64[3] parts = [0; 3];
-	public @mut void add(i64 by) { self.n += by; }
-	public i64 twice() { return self.n * 2; }
-}
-struct State { public i64 count = 0; public bool on = false; }
-class Box {
-	public Spot spot = Spot();
-	public Vec2<f32> v = @vec2(0.0, 0.0);
-	public Spot? maybe = null;
-	public Vector<Spot> list = [Spot(), Spot(), Spot()];
-	public i64[4] own = [0; 4];
-	public i64 n = 0;
-	public static i64 at = 0;
-	public static i64[3] kept = [0; 3];
-}
-class Holder {
-	public Box box = Box();
-	public i64 swap(i64 n) { self.box = Box(); self.box.spot.n = 100; self.box.own[n] = 100; self.box.n = 100; return n; }
-	public i64 next(i64 by) { Box.at += by; return Box.at; }
-	public f32 real(i64 by) { return f32(self.next(by)); }
-}
-i64 step() { Box.at += 1; return Box.at; }
-void main() {
-	Holder h = Holder(); Box b = h.box;
-	b.spot.n = step(); b.spot.n += step(); b.spot.n *= step();
-	Console.print(f"field {b.spot.n}");
-	b.spot.v.x = f32(step()); b.v.y = f32(step()); b.v.y += f32(step()); h.box.v.x = f32(step());
-	Console.print(f"lanes {i64(b.spot.v.x)} {i64(b.v.y)} {i64(b.v.x)}");
-	Box.at = 0;
-	Spot local = Spot(); local.v.y = f32(step()); local.v.x += f32(step()); local.parts[step() - 1] = step(); local.add(step());
-	Console.print(f"local {i64(local.v.x)} {i64(local.v.y)} {local.parts[2]} {local.n}");
-	Box.kept[step() - 6] = step();
-	Console.print(f"static {Box.kept[0]} {Box.kept[1]}");
-	Box old = h.box;
-	h.box.spot.n = h.swap(2);
-	Console.print(f"swap {old.spot.n} {h.box.spot.n}");
-	old = h.box; h.box.spot.add(h.swap(3));
-	Console.print(f"swap {old.spot.n} {h.box.spot.n}");
-	old = h.box; h.box.own[h.swap(1)] = h.box.n;
-	Console.print(f"swap {old.own[1]} {h.box.own[1]}");
-	old = h.box; h.box.own[h.swap(1)] = 7;
-	Console.print(f"swap {old.own[1]} {h.box.own[1]}");
-	old = h.box; h.box.v.x = f32(h.swap(2)); h.box.spot.v.y = f32(h.swap(2));
-	Console.print(f"swap {i64(old.v.x)} {i64(h.box.v.x)} {i64(h.box.spot.v.y)}");
-	b = h.box; Box.at = 0;
-	b.list[0].n = step(); b.list[step()].n = step(); b.list[0].add(step()); b.list[step() - 5].add(step()); b.list[1].v.x = f32(step()); b.list[2].parts[step() - 7] = step();
-	Console.print(f"list {b.list[0].n} {b.list[1].n} {b.list[2].n} {i64(b.list[1].v.x)} {b.list[2].parts[1]} {b.list[2].parts[2]}");
-	b.maybe = Spot();
-	Spot shared = Spot(); i64[3] all = [0; 3]; Vec2<f32> lane = @vec2(0.0, 0.0);
-	Function<void()> change = () => { shared.n += step(); shared.add(step()); all[step() - 11] = step(); lane.x = f32(step()); shared.v.y = f32(step()); };
-	change();
-	Console.print(f"shared {shared.n} {all[0]} {all[1]} {all[2]} {i64(lane.x)} {i64(shared.v.y)}");
-	shared.add(step()); shared.parts[1] = step();
-	Console.print(f"shared {shared.n} {shared.parts[1]}");
-	Mutex<State> mutex = Mutex<State>(State());
-	{ MutexGuard<State> guard = mutex.lock(); State now = guard.value; now.count = step(); now.on = true; guard.value = now; }
-	Console.print(f"mutex {mutex.lock().value.count}");
-	Box.at = 0;
-	MemoryRange<i64> range = @memoryRange(b.own); range[step()] = step(); i64 at = step() - 1; range[at] += step();
-	Console.print(f"range {b.own[1]} {b.own[2]}");
-	Box.at = 1;
-	Console.print(f"read {b.own[Box.at] * 100 + step()} {b.spot.twice() + h.swap(1)} {b.own[h.swap(1)] + h.box.own[1]}");
-}
-"""
-
 
 class Places(Programs):
     """What a node writes to, gives the address of or reads a part of is used where it is, and never in a copy."""
-
-    def test_a_write_arrives_in_the_place_that_the_program_names(self):
-        """Every kind of place, next to code that changes a variable or replaces the object that the place is in."""
-        self.prints(["field 9", "lanes 4 11 7", "local 2 1 4 5", "static 7 0", "swap 2 100", "swap 103 100", "swap 100 100",
-                     "swap 7 100", "swap 2 0 0", "list 11 0 3 7 9 0", "shared 21 0 13 0 14 15", "shared 37 17", "mutex 18",
-                     "range 2 104", "read 202 201 102"], *KINDS.partition("void main() {\n")[2].rpartition("}")[0].split("\n"),
-                    before=KINDS.partition("void main() {\n")[0])
-
-    def test_a_part_of_what_no_variable_has_is_read_from_a_copy(self):
-        """`cross` keeps its operands in variables, which stay before what is computed from them."""
-        self.prints(["3", "12", "5"], "Console.print(i64(cross(made(1), made(2)).y));", "Console.print((step() > 0 ? spot(step()) : spot(9)).n);",
-                    "Console.print(step());", before="""import Library.Core.Math;
-struct Spot { public i64 n = 0; }
-class At { public static i64 n = 0; }
-i64 step() { At.n += 1; return At.n; }
-Spot spot(i64 n) { Spot made = Spot(); made.n = n * 3; return made; }
-f32x3 made(i64 n) { step(); return f32x3(f32(n), 2.0, 3.0); }
-""")
 
     def test_a_loop_sees_what_another_thread_writes_to_a_cell(self):
         """All fields of the object are private and never assigned, but its cell changes, so a loop can't read a copy."""

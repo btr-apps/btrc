@@ -7,6 +7,18 @@ import Library.UI.ControlCatalog;
 import Library.UI.Gtk.RawGtk;
 import Library.UI.View.View;
 
+/// Adds `widget`, and all that is in it, to `found` where a style sheet calls it `name`.
+void collectNamed(GtkObject widget, string name, Vector<GtkObject> found) {
+	if (gtk_widget_get_css_name(widget) == name) {
+		found.push(widget);
+	}
+	GtkObject? part = gtk_widget_get_first_child(widget);
+	while (part != null) {
+		collectNamed(part, name, found);
+		part = gtk_widget_get_next_sibling(part);
+	}
+}
+
 /// Reads the widgets that a `GtkBackend` has made, and uses them as a person does. Null and false stand for a node that has no such
 /// widget.
 public struct GtkReader {
@@ -96,6 +108,73 @@ public struct GtkReader {
 		NodePeer? peer = self.peerOf(handle);
 		i64 role = peer == null ? -1 : i64(gtk_accessible_get_accessible_role(peer.widget));
 		return role == GTK_ACCESSIBLE_ROLE_OPTION() || role == GTK_ACCESSIBLE_ROLE_TREE_ITEM();
+	}
+
+	/// The texts of the question that libadwaita shows, from the top, with those of its buttons. Empty if there is none.
+	public Vector<string> questionTexts {
+		get {
+			Vector<string> texts = [];
+			for label in self.inQuestion("label") {
+				string text = gtk_label_get_text(label) || "";
+				// libadwaita has the title twice, once for a dialog without much room.
+				if (!text.isEmpty && !texts.contains(text)) {
+					texts.push(text);
+				}
+			}
+			return texts;
+		}
+	}
+
+	/// Clicks the button `label` of the question, as Space does. False if there is none.
+	public bool answer(string label) {
+		for button in self.inQuestion("button") {
+			if (gtk_button_get_label(button) == label) {
+				return gtk_widget_activate(button) != 0;
+			}
+		}
+		return false;
+	}
+
+	/// The label of the button of the question that Return presses: the one with the focus, or else the one that is usual. Empty for none.
+	public string returnsTo {
+		get {
+			GtkObject? dialog = self.backend.asked.dialog;
+			GtkWindow? window = self.backend.window;
+			if (dialog == null || window == null) {
+				return "";
+			}
+			GtkObject? focused = gtk_window_get_focus(window.widget);
+			GtkObject? usual = adw_dialog_get_default_widget(dialog);
+			u64 pressed = focused?.rawAddress() || usual?.rawAddress() || 0;
+			for button in self.inQuestion("button") {
+				if (button.rawAddress() == pressed) {
+					return gtk_button_get_label(button) || "";
+				}
+			}
+			return "";
+		}
+	}
+
+	/// Closes the question as Escape does. False if there is none, or if it has to be answered.
+	public bool leaveQuestion() {
+		GtkObject? dialog = self.backend.asked.dialog;
+		return dialog != null && adw_dialog_close(dialog) != 0;
+	}
+
+	/// The widgets of the question that a style sheet calls `name`.
+	private Vector<GtkObject> inQuestion(string name) {
+		Vector<GtkObject> found = [];
+		GtkObject? dialog = self.backend.asked.dialog;
+		if (dialog != null) {
+			collectNamed(dialog, name, found);
+		}
+		return found;
+	}
+
+	/// Whether a screen reader says that the widget of `handle` is a heading.
+	public bool speaksHeading(Handle<View> handle) {
+		NodePeer? peer = self.peerOf(handle);
+		return peer != null && i64(gtk_accessible_get_accessible_role(peer.widget)) == GTK_ACCESSIBLE_ROLE_HEADING();
 	}
 
 	/// Whether the widget of `handle` has GTK's focus, which is where a screen reader reads.

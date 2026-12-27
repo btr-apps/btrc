@@ -1,0 +1,90 @@
+//! MIDIBus: how messages get from the threads of the devices to everybody who listens.
+
+import Library.Audio.MIDIMessage;
+import Library.Core.Concurrency.{Atomic, BroadcastRing};
+
+/// How many messages wait for a reader at most. A MIDI cable carries a thousand notes in a second, so that is a second of four full ones.
+const i64 BUS_ROOM = 4096;
+
+/// Ports of a system's own that give back what programs send to them. They have this bit, so that who hears every keyboard doesn't
+/// hear them.
+const i32 LOOP_PORT = 1 << 30;
+
+/// What all devices of an engine play. The systems' threads put messages in, and each input takes out what it wants. Nobody waits.
+class MIDIBus {
+	private const BroadcastRing ring = BroadcastRing(BUS_ROOM);
+	/// Whether the main thread has read everything and wants to be told of the next message.
+	private const Atomic<bool> asked = Atomic<bool>(false);
+	/// Has the main thread look. It gives a job, and returns false if there was no room for it.
+	private const @realtime @send Function<bool()> tell;
+
+	MIDIBus(@realtime @send Function<bool()> tell) {
+		self.tell = tell;
+	}
+
+	/// Passes on what a device played.
+	@realtime @send void push(MIDIMessage message) {
+		self.ring.tryPush(i64x4(i64(message.first) << 32 | i64(message.second), i64(message.third) << 32 | i64(message.fourth), message.time, i64(message.port)));
+		if (self.asked.get() && self.asked.trySet(true, false) && !self.tell()) {
+			self.asked.set(true);
+		}
+	}
+
+	/// Has the main thread told of the next message.
+	@realtime @send void ask() {
+		self.asked.set(true);
+	}
+
+	/// Doesn't have the main thread told any more.
+	@realtime @send void rest() {
+		self.asked.set(false);
+	}
+
+	@exclusive @send BroadcastReader newReader() {
+		return self.ring.newReader();
+	}
+}
+
+/// The message that `MIDIBus.push` put in.
+@dsp MIDIMessage messageOf(Vec4<i64> item) {
+	MIDIMessage message = MIDIMessage(u32(item.x >> 32 & 0xFFFFFFFF), u32(item.x & 0xFFFFFFFF), u32(item.y >> 32 & 0xFFFFFFFF), u32(item.y & 0xFFFFFFFF));
+	message.time = item.z;
+	message.port = i32(item.w);
+	return message;
+}
+
+/// What an input hears: this port, or one of the others below.
+const i32 EVERY_PORT = 0;
+const i32 NO_PORT = -1;
+const i32 CLOSED_PORT = -2;
+
+/// Which device an input listens to. The jobs change it, and every thread can read it.
+class MIDIChoice {
+	private const Atomic<i32> chosen;
+	/// The port of what the app itself plays into the input. No device has it.
+	const i32 own;
+
+	MIDIChoice(i32 own, i32 port) {
+		self.own = own;
+		self.chosen = Atomic<i32>(port);
+	}
+
+	@noThrow @realtime @send i32 port { get => self.chosen.get(); }
+
+	/// Listens to another port, unless the app has closed the input.
+	@noThrow @realtime @send void set(i32 port) {
+		i32 before = self.chosen.get();
+		@proven("only the app's close comes in between") while (before != CLOSED_PORT && !self.chosen.trySet(before, port)) {
+			before = self.chosen.get();
+		}
+	}
+
+	@noThrow @realtime @send void close() {
+		self.chosen.set(CLOSED_PORT);
+	}
+}
+
+/// Whether an input that listens to `chosen` hears `port`.
+@inline @dsp bool hears(i32 chosen, i32 own, i32 port) {
+	return chosen != CLOSED_PORT && (port == own || chosen == port || chosen == EVERY_PORT && port > 0 && (port & LOOP_PORT) == 0);
+}

@@ -34,7 +34,8 @@ void main(Vector<string> args) {
 	File.writeText(Path.join(args[1], "Info.plist"), writeInfoPlist(app, "songs", "iPhoneOS", "17.0"));
 	File.writeText(Path.join(args[1], "app.desktop"), writeDesktopEntry(app, args[2]));
 	JavaClass activity = JavaClass("btrc/Songs\\nandroid/app/Activity\\nsystem");
-	File.writeBytes(Path.join(args[1], "AndroidManifest.xml"), writeManifest(app, activity, 29, false, false));
+	JavaClass service = JavaClass("btrc/Playing\\nandroid/app/Service\\nsystem");
+	File.writeBytes(Path.join(args[1], "AndroidManifest.xml"), writeManifest(app, activity, app.hasBackgroundSound ? service : null, 29, false, false));
 }
 """
 PACKER = """
@@ -48,7 +49,7 @@ import WindowsApp.WindowsFolder;
 /// What an APK has beside its classes and libraries.
 MemoryRange<u8> partsForAndroid(AppFacts app) {
 	Archive archive = Archive();
-	archive.add("AndroidManifest.xml", writeManifest(app, JavaClass("btrc/Songs\\nandroid/app/Activity\\nsystem"), false, false));
+	archive.add("AndroidManifest.xml", writeManifest(app, JavaClass("btrc/Songs\\nandroid/app/Activity\\nsystem"), null, 29, false, false));
 	addIcon(archive, app.icon);
 	MemoryRange<u8> directory = archive.directory();
 	ByteWriter whole = ByteWriter();
@@ -75,6 +76,7 @@ identifier = "org.example.Songs"
 version = "2.5"
 build = 7
 many-windows = true
+background-sound = true
 
 [app.asks]
 microphone = "Records what you sing & play."
@@ -208,6 +210,22 @@ AppFacts = {{ path = "{ROOT / 'tools/app-facts'}" }}
         self.assertIn(("meta-data", {"name": "btrc.many-windows", "value": "false"}), manifest)
         self.assertIn(("property", {"name": "android.window.PROPERTY_SUPPORTS_MULTI_INSTANCE_SYSTEM_UI", "value": False}), manifest)
 
+    def test_an_app_that_plays_on_when_it_is_put_away_says_so_to_a_phone(self):
+        app = self.files("playing", PLAIN + "[app]\nbackground-sound = true\n")
+        self.assertEqual(plistlib.loads((app / "Info.plist").read_bytes())["UIBackgroundModes"], ["audio"])
+        manifest = elements((app / "AndroidManifest.xml").read_bytes())
+        self.assertIn(("service", {"name": "btrc.Playing", "exported": False, "foregroundServiceType": 2}), manifest)
+        self.assertIn(("meta-data", {"name": "btrc.background-sound", "value": "btrc.Playing"}), manifest)
+        for name in "FOREGROUND_SERVICE", "FOREGROUND_SERVICE_MEDIA_PLAYBACK":
+            self.assertIn(("uses-permission", {"name": f"android.permission.{name}"}), manifest)
+
+    def test_the_sound_of_other_apps_waits_while_they_are_put_away(self):
+        app = self.files("silent", PLAIN)
+        self.assertNotIn("UIBackgroundModes", plistlib.loads((app / "Info.plist").read_bytes()))
+        manifest = elements((app / "AndroidManifest.xml").read_bytes())
+        self.assertIn(("meta-data", {"name": "btrc.background-sound", "value": ""}), manifest)
+        self.assertEqual([values for name, values in manifest if name in ("service", "uses-permission")], [])
+
     def test_an_ipad_turns_in_every_direction_and_a_scene_is_named(self):
         plist = plistlib.loads((self.files("turned", PLAIN) / "Info.plist").read_bytes())
         phone, pad = plist["UISupportedInterfaceOrientations"], plist["UISupportedInterfaceOrientations~ipad"]
@@ -327,6 +345,64 @@ void main() {
 
 def printed(program: str | Path) -> str:
     return subprocess.run([program], capture_output=True, text=True, check=True, timeout=60).stdout
+
+
+READER = """\
+import Figtree.Figtree;
+import Library.System.App;
+
+void main() {
+	Console.print(figtree());
+	Console.print(App.file("Own.otf").readText());
+	try {
+		App.file("Unused/none.ttf").readBytes();
+	} catch (PlatformError error) {
+		Console.print(error.message());
+	}
+}
+"""
+FIGTREE = """\
+import Library.System.App;
+
+public string figtree() {
+	return App.file("Figtree/fonts/Figtree.ttf").readText();
+}
+"""
+
+
+class PackageFilesTests(unittest.TestCase):
+    """A package that an app uses brings files too, such as a font with its licence."""
+
+    def test_an_app_has_the_files_of_the_packages_that_it_has_modules_of(self):
+        with tempfile.TemporaryDirectory() as folder:
+            room = Path(folder)
+            for name, files, source in (("Figtree", ["OFL.txt", "fonts/"], FIGTREE), ("Unused", ["other.ttf"], "public i64 unused() {\n\treturn 1;\n}\n")):
+                (room / name / "fonts").mkdir(parents=True)
+                (room / name / "btrc.toml").write_text(f'[package]\nname = "{name}"\nstdlib = ["Library.Core", "Library.System"]\nfiles = {json.dumps(files)}\n')
+                (room / name / f"{name}.btrc").write_text(source)
+            (room / "Figtree/OFL.txt").write_text("a licence")
+            (room / "Figtree/fonts/Figtree.ttf").write_text("a font of a package")
+            (room / "Unused/other.ttf").write_text("a font that nobody uses")
+            (app := room / "songs").mkdir()
+            (app / "btrc.toml").write_text('[package]\nname = "Songs"\nstdlib = ["Library.Core", "Library.System"]\n\n[app]\nname = "Songs"\nfiles = ["Own.otf"]\n\n'
+                                           '[dependencies]\nFigtree = { path = "../Figtree" }\nUnused = { path = "../Unused" }\n')
+            (app / "Own.otf").write_text("a font of the app")
+            (app / "Main.btrc").write_text(READER)
+            names = {"Figtree/OFL.txt": "a licence", "Figtree/fonts/Figtree.ttf": "a font of a package", "Own.otf": "a font of the app"}
+            said = f"a font of a package\na font of the app\nApp.file 'Unused/none.ttf': the app brings no such file. It has {', '.join(names)}\n"
+            made = build(app, room / "store", jobs=2)
+            self.assertFalse(made.diagnostics, made.diagnostics)
+            self.assertEqual(printed(made.executable), said)
+            self.assertEqual(cli.main(["bundle", str(app), "--store", str(room / "store"), "--identity", "-", "--out", str(room / "out")]), 0)
+            brought = room / "out/Songs.app/Contents/Resources/Files"
+            if sys.platform != "darwin":
+                with tarfile.open(room / "out/Songs.tar.gz") as archive:
+                    archive.extractall(room / "unpacked", filter="data")
+                brought = room / "unpacked/Songs/share/Songs"
+            self.assertEqual({each.relative_to(brought).as_posix(): each.read_text() for each in brought.rglob("*") if each.is_file()}, names)
+            # A package that the app no longer has a module of brings nothing any more.
+            (app / "Main.btrc").write_text(READER.replace("import Figtree.Figtree;\n", "").replace("figtree()", '"none"'))
+            self.assertIn("It has Own.otf\n", printed(build(app, room / "store", jobs=2).executable))
 
 
 @unittest.skipUnless(sys.platform == "darwin", "makes an app from a program for macOS")

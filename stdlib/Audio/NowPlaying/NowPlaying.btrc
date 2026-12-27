@@ -1,0 +1,166 @@
+//! NowPlaying: the system shows what an app plays, and its media keys control it, also while the app is put away.
+
+import Library.Audio.NowPlaying.{NowPlayingSystem, PlatformNowPlaying, Track};
+import Library.Audio.Playback;
+import Library.Commands.{Command, Commands};
+import Library.Core.Concurrency.{JobQueue, MainQueue, WriteWatchers};
+import Library.Core.Reactive.{Bindings, State};
+import Library.Core.Time.Clock;
+
+/// Shows the system what an app plays, with a title, an artist and a picture: on the lock screen, in the controls of the desktop and on a
+/// watch. The media keys of a keyboard and the keys on headphones reach the app through it.
+///
+/// An app makes one of these, and says with a function what plays. Everything that the function reads is followed, so nobody has to tell the
+/// system of a new song. `next` and `previous` are commands of the app, as for a button, and the keys do nothing while those can't run.
+///
+/// ```btrc
+/// import Library.Audio.NowPlaying.{NowPlaying, Track};
+/// import Library.Audio.Playback;
+/// import Library.Commands.Commands;
+/// import Library.Core.Reactive.State;
+///
+/// /// What `main` of a music app keeps beside its window. The songs are its players, such as those that `AudioEngine.openFile` gives.
+/// NowPlaying showSongs(Commands commands, Vector<IPlayback> songs, Vector<string> titles) {
+/// 	State<i64> number = State(0);
+/// 	@ui Function<void(i64)> go = (step) => {
+/// 		songs[number.value].pause();
+/// 		number.value += step;
+/// 		songs[number.value].play();
+/// 	};
+/// 	return NowPlaying(
+/// 		commands, () => Track(songs[number.value], titles[number.value], artist = "Miles Davis"),
+/// 		next = commands.action("song.next", "Next Song", () => { go(1); }, isEnabled = () => number.value < songs.length - 1),
+/// 		previous = commands.action("song.previous", "Previous Song", () => { go(-1); }, isEnabled = () => number.value > 0),
+/// 	);
+/// }
+/// ```
+///
+/// Nothing is shown before the first track plays. Then it stays, also while it's paused, until the function returns null or nothing has the
+/// `NowPlaying` any more. A browser shows a page's track once it's heard, and `failure` says so if it has no place for one.
+///
+/// On a phone the sound goes on while the app is put away if its btrc.toml has `background-sound = true` under `[app]`.
+public class NowPlaying implements IWriteWatcher {
+	private const Commands commands;
+	private const @ui Function<Track?()> track;
+	private const Command? next;
+	private const Command? previous;
+	private const INowPlayingSystem system;
+	private const Bindings bindings = Bindings();
+	private const MainQueue<PlayingWish> wishes;
+	/// Runs the bindings once the main thread is free. A state was written.
+	private const MainQueue<bool> changes;
+	/// Asks for that. A write of a state may not wait, and sending to the main thread could, so a job does it.
+	private const UnstartedJobQueue<bool> asking;
+	private bool isAsked = false;
+	/// Whether something has played since the app last had nothing to show.
+	private bool hasPlayed = false;
+	private Track? current = null;
+	private const State<string> problem = State("");
+
+	/// `system` is for tests. Without it, it's the one that the app runs on.
+	public NowPlaying(Commands commands, @ui Function<Track?()> track, Command? next = null, Command? previous = null, INowPlayingSystem? system = null) {
+		self.commands = commands;
+		self.track = track;
+		self.next = next;
+		self.previous = previous;
+		self.system = system || platformNowPlaying();
+		self.wishes = MainQueue<PlayingWish>((wish) => {
+			@weak(self)?.follow(wish);
+		});
+		MainQueue<bool> changes = MainQueue<bool>((written) => {
+			@weak(self)?.showChanges();
+		});
+		MainSender<bool> sender = changes.sender;
+		self.changes = changes;
+		self.asking = UnstartedJobQueue<bool>(JobGroup(), 1, (bool written, RunningJob job) => {
+			sender.send(written);
+		});
+		self.bindings.add(() => {
+			@weak(self)?.show();
+		});
+		self.bindings.watchWrites(self);
+	}
+
+	public ~NowPlaying() {
+		self.system.hide();
+	}
+
+	/// Why the system can't show anything, in words, or "".
+	public string failure { get => self.problem.value; }
+
+	@noThrow public void onStateWritten() {
+		if (!self.isAsked) {
+			self.isAsked = !self.asking.add(true, JobPriority.Critical).isNone;
+		}
+	}
+
+	private void showChanges() {
+		self.isAsked = false;
+		self.bindings.runChanged();
+	}
+
+	/// Runs again after a change of what it reads. The place isn't among that, since it changes all the time.
+	private void show() {
+		Track? track = self.track();
+		self.hasPlayed = track != null && (self.hasPlayed || track.playback.isPlaying);
+		if (track == null || !self.hasPlayed) {
+			if (self.current != null) {
+				self.system.hide();
+			}
+			self.current = null;
+			return;
+		}
+		self.current = track;
+		self.system.show(ShownTrack(track, track.playback.seconds.peek(), Clock.monotonicNanos(), self.canRun(self.next), self.canRun(self.previous)), self.wishes.sender);
+	}
+
+	private bool canRun(Command? command) {
+		return command != null && self.commands.isEnabled(command.name);
+	}
+
+	private void follow(PlayingWish wish) {
+		switch (wish) {
+			case PlayingWish.Failed(reason):
+				self.problem.value = reason;
+				return;
+			default:
+				break;
+		}
+		Track? track = self.current;
+		if (track == null) {
+			return;
+		}
+		IPlayback playback = track.playback;
+		switch (wish) {
+			case PlayingWish.Play:
+				playback.play();
+			case PlayingWish.Pause:
+				playback.pause();
+			case PlayingWish.Toggle:
+				if (playback.isPlaying) {
+					playback.pause();
+				} else {
+					playback.play();
+				}
+			case PlayingWish.Stop:
+				playback.pause();
+				playback.seconds.value = 0.0;
+			case PlayingWish.Next:
+				self.press(self.next);
+			case PlayingWish.Previous:
+				self.press(self.previous);
+			case PlayingWish.GoTo(seconds):
+				playback.seconds.value = Math.max(seconds, 0.0);
+			case PlayingWish.GoBy(seconds):
+				playback.seconds.value = Math.max(playback.seconds.peek() + seconds, 0.0);
+			case PlayingWish.Failed(_):
+				break;
+		}
+	}
+
+	private void press(Command? command) {
+		if (command != null) {
+			self.commands.press(command.name);
+		}
+	}
+}

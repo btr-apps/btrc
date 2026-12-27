@@ -9,7 +9,7 @@ import Library.Core.Math;
 import Library.Geometry.Point;
 import Library.UI.Backends.{DomBackend, DomControls, DomKeys, DomPeers};
 import Library.UI.ControlCatalog;
-import Library.UI.Input.{HeldKeys, Keymap};
+import Library.UI.Input.{HeldKeys, Keymap, Pointer};
 import Library.UI.Inspection;
 import Library.UI.RawDom;
 import Library.UI.Services.WebMenu;
@@ -172,7 +172,7 @@ class DomInput {
 				return;
 			}
 			try {
-				if (type != "contextmenu" && isMenuOf(event)) {
+				if (type != "contextmenu" && isMenuOf(event) || live.question.hears(session, type, event)) {
 					return;
 				}
 				handle(live, session, event);
@@ -193,7 +193,7 @@ class DomInput {
 			if (!self.isPinching && PointerEvent_pointerType(event) == "touch") {
 				if (self.hasPress) {
 					self.hasPress = false;
-					session.dispatchEvent(UISyntheticEvent.PointerCancel(time));
+					session.dispatchEvent(UISyntheticEvent.PointerCancel(Pointer(time = time, kind = kindIn(event))));
 				}
 				self.isPinching = true;
 				self.second = pointer;
@@ -210,7 +210,7 @@ class DomInput {
 		HeldKeys held = heldIn(event);
 		session.host.held = held;
 		bool isTheirs = live.isControl(session.host.hitTest(at.x, at.y));
-		self.hasPress = !isTheirs && session.dispatchEvent(UISyntheticEvent.PointerDown(at.x, at.y, time, held));
+		self.hasPress = !isTheirs && session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(at, time, held, kindIn(event))));
 		self.pressing = pointer;
 		if (self.hasPress && PointerEvent_pointerType(event) != "touch") {
 			// The page hears of a mouse also outside of the browser then. A finger does that by itself.
@@ -229,7 +229,7 @@ class DomInput {
 		}
 		if (!self.isSwiping && self.hasPress) {
 			self.hasPress = false;
-			session.dispatchEvent(UISyntheticEvent.PointerCancel(timeOf(event)));
+			session.dispatchEvent(UISyntheticEvent.PointerCancel(Pointer(time = timeOf(event), kind = kindIn(event))));
 		}
 		self.isSwiping = true;
 		live.swipe(self.sheet, Math.max(0.0, moved));
@@ -271,7 +271,7 @@ class DomInput {
 			return;
 		}
 		if (PointerEvent_pointerId(event) == self.pressing) {
-			session.dispatchEvent(UISyntheticEvent.PointerMove(at.x, at.y, timeOf(event), heldIn(event)));
+			session.dispatchEvent(UISyntheticEvent.PointerMove(Pointer(at, timeOf(event), heldIn(event), kindIn(event))));
 		}
 	}
 
@@ -292,9 +292,9 @@ class DomInput {
 		}
 		self.hasPress = false;
 		if (isCanceled) {
-			session.dispatchEvent(UISyntheticEvent.PointerCancel(timeOf(event)));
+			session.dispatchEvent(UISyntheticEvent.PointerCancel(Pointer(time = timeOf(event), kind = kindIn(event))));
 		} else {
-			session.dispatchEvent(UISyntheticEvent.PointerUp(PointerEvent_clientX(event), PointerEvent_clientY(event), timeOf(event), heldIn(event)));
+			session.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(Point(PointerEvent_clientX(event), PointerEvent_clientY(event)), timeOf(event), heldIn(event), kindIn(event))));
 		}
 	}
 
@@ -414,6 +414,12 @@ f64 hundredthsOf(string key) {
 		default:
 			return 0.0;
 	}
+}
+
+/// What the person has pointed with.
+PointerKind kindIn(Event event) {
+	string kind = PointerEvent_pointerType(event);
+	return kind == "touch" ? PointerKind.Finger : kind == "pen" ? PointerKind.Pen : PointerKind.Mouse;
 }
 
 /// When `event` happened, on the clock of `Clock.monotonicNanos`.

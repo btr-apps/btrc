@@ -1,0 +1,105 @@
+//! What a view can read and show, and what a backend and an application of a system get and say.
+
+import Library.Commands.{Command, Commands};
+import Library.Core.Collections.Handle;
+import Library.Core.Data.JSON;
+import Library.Core.Reactive.{Selection, State, StateList};
+import Library.Geometry.{Point, Rect};
+import Library.Image.Color;
+import Library.Testing.Test;
+import Library.UI.Backends.{DrawnUIBackend, UIBackend};
+import Library.UI.ControlCatalog;
+import Library.UI.Input.Keymap;
+import Library.UI.Inspection;
+import Library.UI.Items.ItemLayout;
+import Library.UI.Layout.{FormLook, LayoutAlign, TextMeasurer, ViewLook};
+import Library.UI.Services.{FallbackServices, Menu, UIServices};
+import Library.UI.Theme;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.{ControlHost, Session, ViewTree};
+import Library.UI.View.{UI, View, Window};
+
+class Told implements IUIBackend {
+	public Map<Handle<View>, u64> told = {};
+	@weak public UISession? session = null;
+	public Told() {}
+	public UIBackendKind backendKind { get => UIBackendKind.Drawn; }
+	public ITextMeasurer texts { get => DrawnTextMeasurer(); }
+	public void attachSession(UISession? session) { self.session = session; }
+	@noThrow public void askForFrame() {}
+	public void showWindow() {}
+	public void closeWindow() {}
+	public void createNativeNode(Handle<View> _handle, ControlKind _kind) {}
+	public void destroyNativeNode(Handle<View> _handle) {}
+	public void attachChild(Handle<View> _parent, Handle<View> _child) {}
+	public void detachChild(Handle<View> _parent, Handle<View> _child) {}
+	public void setMenu(Handle<View> _handle, @ui Function<Vector<Command>(Point?)>? _shown, Commands _commands) {}
+	public void updateProps(ViewTree _tree, Handle<View> handle, u64 dirtyMask) { self.told[handle] = dirtyMask; }
+	public void beginBatchArrange() {}
+	public void arrangeNode(Handle<View> _handle, f64 _x, f64 _y, f64 _width, f64 _height) {}
+	public void endBatchArrange() {}
+	public void shiftNode(Handle<View> _handle, f64 _x, f64 _y) {}
+	public void setThemeMode(ThemeMode _mode) {}
+	public Color colorOf(Ink ink) { return themeColor(ThemeMode.Dark, ink); }
+	public FormLook formLook { get => desktopFormLook(); }
+	public ViewLook viewLook { get; private set; } = ViewLook();
+	public void lookLike(ViewLook look) { self.viewLook = look; }
+	public bool reducesMotion { get => false; }
+	public bool hasHighContrast { get => false; }
+	public void useTheme(Theme? _theme) {}
+	public void resizeSurface(f64 _width, f64 _height) {}
+	public void setBackingScale(f64 _scale) {}
+}
+
+string placeOf(UISession session, Handle<View> node) {
+	Rect place = session.host.layout.frame.rectOf(session.tree, node) || Rect();
+	return f"{place.x} to {place.right}";
+}
+
+/// Where the first row of a list is that is 200 points wide, and where what it shows is.
+void show(string name, ViewLook look, ItemLayout layout, f64? margin, @ui Function<View()> cell) {
+	Told backend = Told();
+	backend.lookLike(look);
+	UISession session = UISession.withBackend(backend, 200.0, 200.0, 60.0);
+	try {
+		StateList<i64> numbers = StateList<i64>([1, 2, 3]);
+		View list = UI.items<i64>(numbers, (_number) => cell(), layout, Selection(), margin = margin);
+		UI.window("Margins", 200.0, 200.0).body(list).mount(session.host);
+		session.sync();
+		Handle<View> row = session.tree.firstChildOf(list.handle);
+		Handle<View> inside = session.tree.firstChildOf(row);
+		string before = f"{placeOf(session, row)}, {inside.isNone ? "nothing in it" : placeOf(session, inside)}";
+		// The system says another number while the app runs.
+		backend.lookLike(ViewLook(rowMargin = 30.0));
+		session.measureAgain();
+		session.sync();
+		row = session.tree.firstChildOf(list.handle);
+		inside = session.tree.firstChildOf(row);
+		Console.print(f"{name}: {before}; then {placeOf(session, row)}, {inside.isNone ? "nothing in it" : placeOf(session, inside)}");
+	} finally { session.close(); }
+}
+
+/// The system says how far, or the app. What a cell leaves itself counts too, and a grid goes up to the sides.
+@test void theRowsOfAListKeepOffItsSides() {
+	Test.prints([
+		"a text on a phone: 0 to 200, 16 to 184; then 0 to 200, 30 to 170",
+		"a text on a Mac: 10 to 190, 16 to 184; then 0 to 200, 30 to 170",
+		"a row: 10 to 190, 24 to 176; then 0 to 200, 38 to 162",
+		"a row with more room: 10 to 190, 40 to 160; then 0 to 200, 54 to 146",
+		"none: 0 to 200, nothing in it; then 0 to 200, nothing in it",
+		"less than the selection: 4 to 196, 4 to 196; then 0 to 200, 4 to 196",
+		"a grid: 0 to 100, nothing in it; then 0 to 100, nothing in it",
+	]);
+	ViewLook phone = ViewLook(rowMargin = 16.0);
+	ViewLook mac = ViewLook(rowMargin = 16.0, selectionMargin = 10.0);
+	@ui Function<View()> text = () => UI.label("text").grow();
+	@ui Function<View()> padded = () => UI.row([UI.label("text").grow()]).pad(8.0);
+	@ui Function<View()> further = () => UI.row([UI.label("text").grow()]).pad(24.0);
+	show("a text on a phone", phone, ItemLayout.SystemRows, null, text);
+	show("a text on a Mac", mac, ItemLayout.Rows(24.0), null, text);
+	show("a row", mac, ItemLayout.Rows(60.0), null, padded);
+	show("a row with more room", mac, ItemLayout.FittedRows(60.0), null, further);
+	show("none", mac, ItemLayout.Rows(24.0), 0.0, text);
+	show("less than the selection", mac, ItemLayout.Rows(24.0), 4.0, text);
+	show("a grid", mac, ItemLayout.Grid(90.0), null, text);
+}

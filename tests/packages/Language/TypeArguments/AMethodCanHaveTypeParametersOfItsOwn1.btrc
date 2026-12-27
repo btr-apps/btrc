@@ -1,0 +1,93 @@
+//! Type arguments that a call writes out.
+
+import Library.Testing.Test;
+
+class Cell<T> {
+	public T value;
+
+	public Cell(T value) {
+		self.value = value;
+	}
+
+	public Pair<T, U> with<U>(U other) {
+		return Pair(self.value, other);
+	}
+
+	public U twice<U : number>(U other) {
+		return other + other;
+	}
+
+	public static Cell<T> of(T value) {
+		return Cell(value);
+	}
+
+	public static Cell<U> other<U>(U value) {
+		return Cell(value);
+	}
+}
+
+class Pair<A, B> {
+	public A first;
+	public B second;
+
+	public Pair(A first, B second) {
+		self.first = first;
+		self.second = second;
+	}
+
+	public Pair<B, A> swapped() {
+		return Pair(self.second, self.first);
+	}
+}
+
+class Tools {
+	public static T pick<T>(T a, T b) {
+		return b;
+	}
+
+	public T same<T>(T a) {
+		return a;
+	}
+}
+
+/// The object gives the class's type parameters their types. The arguments or the call give the method's.
+@test void aMethodCanHaveTypeParametersOfItsOwn1() {
+	Test.prints(["5", "true", "1.5", "42", "4", "2.5", "3", "true"]);
+	Cell<i64> cell = Cell(5);
+	bool flag = true;
+	Pair<i64, bool> pair = cell.with(flag);
+	Console.print(pair.first);
+	Console.print(pair.second);
+	Console.print(cell.with<f64>(1.5).second);
+	Console.print(cell.twice<i32>(21));
+	i64 n = 3;
+	Console.print(Tools.pick(n, 4));
+	Console.print(Tools.pick<f64>(1, 2.5));
+	Tools tools = Tools();
+	Console.print(tools.same(n));
+	Console.print(tools.same<bool>(true));
+}
+
+bool paired(Cell<i64>? cell) {
+	var pair = cell?.with<bool>(true);
+	return pair != null;
+}
+
+/// It is called the same way through `?.`, and on a variable that had no value and now has one.
+@test void aMethodCanHaveTypeParametersOfItsOwn2() {
+	Test.prints(["true", "false", "false"]);
+	Console.print(paired(Cell(5)));
+	Console.print(paired(null));
+	Cell<i64>? cell = null;
+	cell = Cell(5);
+	Console.print(cell.with<bool>(false).second);
+}
+
+/// A static function takes the class's type parameters first, then its own.
+@test void aMethodCanHaveTypeParametersOfItsOwn3() {
+	Test.prints(["1.5", "true"]);
+	var cell = Cell.other<i64, f64>(1.5);
+	Console.print(cell.value);
+	Cell<i64> other = Cell.other<bool, i64>(5);
+	Console.print(other.value == 5);
+}

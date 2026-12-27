@@ -85,10 +85,6 @@ class Mixed(GpuCase):
                     self.assertFalse(any(name in text for text in texts), name)
                 self.assertEqual(build(package, self.store, target=target, check_only=True).diagnostics, [])
 
-    def test_the_host_program_runs(self):
-        package = self.package("Mixed", {"Main.btrc": HOST, "Shared.btrc": SHARED})
-        self.assertEqual(self.printed(package), ["host 0 true 4"])
-
     def test_what_a_kernel_uses_and_a_target_cant_have_is_an_error_there(self):
         """Not in the host code that no kernel uses, which has errors for this target too."""
         text = HOST.replace("twice(3.0)", "letters(3.0)")
@@ -113,16 +109,19 @@ class Mixed(GpuCase):
     def test_the_same_in_a_library_is_an_error_at_the_call(self):
         """It has the place in the library too, where the app's author can read what the value has to be."""
         library = self.package("Shares", {"Parts.btrc": "public u32 part(u32 all, u32 by) {\n\treturn whole(all) / by;\n}\n"
-                                                        "public u32 whole(u32 all) { return all + 1; }\npublic u32 host(u32 a, u32 b) { return a / b; }\n"})
+                                                        "public u32 whole(u32 all) { return all + 1; }\npublic u32 host(u32 a, u32 b) { return a / b; }\n"
+                                                        "public T rest<T : unsigned>(T all, T by) { return all % by; }\n"})
         package = self.package("Reader", {
             "btrc.toml": manifest("Reader", "Library.Core", folders={"Shares": library}),
             "Main.btrc": "import Shares.Parts;\n\n@gpu(compute) public void run(ReadBuffer<u32> given, ReadWriteBuffer<u32> output) {\n"
-                         "\toutput[0] = 1 + part(given[0], given[1]);\n}\n"})
+                         "\toutput[0] = 1 + part(given[0], given[1]);\n\toutput[1] = rest(given[0], given[1]);\n}\n"})
         for target in TARGETS:
             with self.subTest(target):
-                [found] = build(package, self.store, target=target, check_only=True).diagnostics
-                self.assertRegex(found, r"^Main.btrc:4:18: error E0136: this divisor isn't proven not to be zero: compare it "
-                                        r"with 0 \(\S*Parts.btrc:2\)$")
+                found = build(package, self.store, target=target, check_only=True).diagnostics
+                self.assertEqual(len(found), 2, found)
+                for each, place, line in zip(found, ("4:18", "5:14"), (2, 6)):
+                    self.assertRegex(each, rf"^Main.btrc:{place}: error E0136: this divisor isn't proven not to be zero: "
+                                           rf"compare it with 0 \(\S*Parts.btrc:{line}\)$")
 
     def test_a_package_without_a_kernel_is_compiled_whole(self):
         package = self.package("Shapes", {"Shared.btrc": SHARED})

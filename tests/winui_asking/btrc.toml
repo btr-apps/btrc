@@ -1,0 +1,7 @@
+# The question of a window as the dialog of WinUI 3.
+[package]
+name = "WinUIAsking"
+stdlib = ["Library.Core", "Library.System", "Library.UI"]
+
+[dependencies]
+UILook = { path = "../ui_look" }

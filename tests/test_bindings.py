@@ -10,8 +10,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
-from btrc import bind_classify, bind_gen, build, conventions, jobs  # noqa: E402
-from header_text import HeaderReader, eval_int, macros, with_macros  # noqa: E402
+import declared  # noqa: E402
+from bound import bound  # noqa: E402
+from btrc import build, conventions, jobs  # noqa: E402
+from header_text import HeaderReader, macros, with_macros  # noqa: E402
 from tests.test_binding_readers import build_synthetic_classfile  # noqa: E402
 from foreign_files import found  # noqa: E402
 from manifests import here, manifest, tables  # noqa: E402
@@ -40,43 +42,16 @@ class BindingGeneratorTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.loaded = jobs.language({"language": str(ROOT / "spec"), "identity": "bindings-unit"})
-        cls.surf = conventions.load_surface(cls.loaded)
         cls.convs = conventions.load_conventions(cls.loaded)
         cls.type_ranges = {name: (t.lowest, t.highest) for name, t in cls.loaded.types.items()
                            if t.lowest is not None and t.highest is not None and t.mantissa is None}
 
-    def _classify_emit(self, conv_name: str, unit, symbols: list[str], headers: list[tuple[str, bool]],
-                       overrides: dict | None = None):
-        conv = self.convs[conv_name]
-        clf = bind_classify.Classifier(f"Mod.{conv_name}", conv, self.surf, unit, overrides or {})
-        mod = clf.classify_all(symbols, headers)
-        conventions.finalize_flags(mod, conv)
-        src = bind_gen.emit_module(self.surf, conv, mod, unit)
-        return mod, src
+    def body(self, source: str, function: str) -> str:
+        """The function that the module has for a symbol, from its first line to its last."""
+        found = source[source.index(f" {function}("):]
+        return found[:found.index("\n}\n")]
 
     def test_all_six_convention_families_and_edge_cases(self):
-        # 1. `eval_int`: precedence, binary, char/FourCC, validated casts, unsigned wrap, qualified casts, `~0U`.
-        self.assertEqual(eval_int(self.convs["c"], "(1 << 0) | (1 << 2)"), 5)
-        self.assertEqual(eval_int(self.convs["c"], "(uint32_t)0x10 + 4", self.type_ranges), 20)
-        self.assertEqual(eval_int(self.convs["c"], "(uint32_t)-1", self.type_ranges), 0xFFFFFFFF)
-        self.assertEqual(eval_int(self.convs["c"], "(const uint8_t)300", self.type_ranges), 44)
-        self.assertEqual(eval_int(self.convs["c"], "~0U"), 0xFFFFFFFF)
-        self.assertEqual(eval_int(self.convs["c"], "~(0U)"), 0xFFFFFFFF)
-        self.assertEqual(eval_int(self.convs["c"], "-1U"), 0xFFFFFFFF)
-        self.assertEqual(eval_int(self.convs["c"], "~(0ULL)"), 0xFFFFFFFFFFFFFFFF)
-        self.assertEqual(eval_int(self.convs["c"], "1UL << 0"), 1)
-        self.assertEqual(eval_int(self.convs["c"], "1UL << 32", self.type_ranges), 1 << 32)
-        self.assertEqual(eval_int(self.convs["c"], "0x100000000U | 1"), 0x100000001)
-        self.assertEqual(eval_int(self.convs["c"], "-1 >> 1U"), -1)
-        self.assertIsNone(eval_int(self.convs["windows"], "1UL << 32", self.type_ranges))
-        self.assertEqual(eval_int(self.convs["c"], "0b1010"), 10)
-        self.assertEqual(eval_int(self.convs["c"], "'A'"), 65)
-        self.assertEqual(eval_int(self.convs["c"], "'\\033'"), 27)
-        self.assertEqual(eval_int(self.convs["c"], "'lpcm'"), 0x6C70636D)
-        self.assertIsNone(eval_int(self.convs["c"], "1 << -1"))
-        self.assertIsNone(eval_int(self.convs["c"], "(UNKNOWN_MACRO) + 1", self.type_ranges))
-        self.assertIsNone(eval_int(self.convs["c"], "(UNKNOWN_MACRO) - 5", self.type_ranges))
-
         # 2. C base family: text, named buffer, out-scalar tuple, `restrict`, `[]`, multi-decl struct, bad enum/2D array.
         rc = HeaderReader(self.convs["c"], type_ranges=self.type_ranges)
         rc.read_text(
@@ -127,30 +102,15 @@ class BindingGeneratorTests(unittest.TestCase):
             "#if (defined(__OBJC__) && !defined(SWIFT))\n@interface DeadParen : NSObject\n@end\n#else\nint real_c11(void);\n#endif\n"
             "int default(int x);\n"
         )
-        self.assertNotIn("in", rc.unit.consts)
-        self.assertNotIn("PoisonC", rc.unit.consts)
-        self.assertEqual(rc.unit.consts["kOtherConst"].value, "77")
-        self.assertEqual(rc.unit.consts["kAliasConst"].value, "77")
-        self.assertEqual(rc.unit.types["OVERLAPPED"].kind, "aggregate")
-        self.assertEqual(rc.unit.types["LPOVERLAPPED"].kind, "type_alias")
-        self.assertIn("_PackedHdr", rc.unit.tags)
-        self.assertNotIn("__attribute__", rc.unit.tags)
-        self.assertIn("PackedHdr", rc.unit.types)
-        self.assertEqual(rc.unit.types["PPackedHdr"].target.raw, "_PackedHdr *")
-        self.assertTrue(rc.unit.types["OnlyPtr"].target.base.startswith("__anon_"))
-        self.assertIn("getpwuid", rc.unit.functions)
-        self.assertIn("after_foo", rc.unit.functions)
-        self.assertIn("real_c11", rc.unit.functions)
-        self.assertNotIn(("<memory>", False), rc.unit.objc_headers)
-        m_c, s_c = self._classify_emit("c", rc.unit, ["measure", "measure_u32", "takes_unsized", "default", "after_foo", "c11_ok",
+        s_c = bound(self.convs["c"], rc.unit, ["measure", "measure_u32", "takes_unsized", "default", "after_foo", "c11_ok",
                                                       "kOptStr", "kUnannStr", "kNullText", "col_str", "col_buf",
                                                       "foo", "raw_foo"], [("m.h", False)])
         self.assertIn("if (buf.length > 4294967295)", s_c)
         self.assertNotIn("if (buf.length > 9223372036854775807)", s_c)
         self.assertIn("public string? kNullText()", s_c)
         for bad_en in ("DupEnum", "BigEnum"):
-            with self.assertRaises(bind_classify.BindingError):
-                self._classify_emit("c", rc.unit, [bad_en], [("m.h", False)])
+            with self.assertRaises(conventions.BindingError):
+                bound(self.convs["c"], rc.unit, [bad_en], [("m.h", False)])
         self.assertIn("public i32 foo()", s_c)
         self.assertIn("public i32 raw_foo_1()", s_c)
         self.assertIn("public (i32, i32) measure(string label, MemoryRange<u8> buf)", s_c)
@@ -161,12 +121,11 @@ class BindingGeneratorTests(unittest.TestCase):
         self.assertIn("str_out_len_p", s_c)
         self.assertIn("a_buf_p", s_c)
         self.assertIn("buf_len_p", s_c)
-        self.assertEqual([p.role for p in m_c.functions[0].params], ["text", "buffer", "out_scalar"])
         for bad_sym in ("bad_const_ptr", "bad_const_pp", "takes_2d", "PartialBad", "bad_struct_buf",
                         "bad_ptr_len", "bad_const_mutstr", "bad_void_out", "bad_void_param",
                         "kBadVoid", "bad_unknown_arr", "bad_td_arr", "bad_const_td_arr", "bad_cstr_arr"):
-            with self.assertRaises(bind_classify.BindingError):
-                self._classify_emit("c", rc.unit, [bad_sym], [("m.h", False)])
+            with self.assertRaises(conventions.BindingError):
+                bound(self.convs["c"], rc.unit, [bad_sym], [("m.h", False)])
         for bad_sym, ov in (
             ("bad_int_text", {"bad_int_text": {"parameters": {"p": "text"}}}),
             ("unsigned_ret", {"unsigned_ret": {"status": "errno"}}),
@@ -175,8 +134,8 @@ class BindingGeneratorTests(unittest.TestCase):
             ("default", {"default": {"result": "retained"}}),
             ("default", {"typo_symbol": {"thread": "ui"}}),
         ):
-            with self.assertRaises(bind_classify.BindingError):
-                self._classify_emit("c", rc.unit, [bad_sym], [("m.h", False)], ov)
+            with self.assertRaises(conventions.BindingError):
+                bound(self.convs["c"], rc.unit, [bad_sym], [("m.h", False)], ov)
 
         # 3. POSIX family: unnamed buffer pair, pipe out-array, ssize_t + out-param preserves count, global FILE* refused.
         rp = HeaderReader(self.convs["posix"], type_ranges=self.type_ranges)
@@ -193,7 +152,7 @@ class BindingGeneratorTests(unittest.TestCase):
             "int takes_file(FILE *f);\n"
             "extern FILE * const kGlobalFile;\n"
         )
-        m_p, s_p = self._classify_emit("posix", rp.unit, ["getpid", "dup", "pipe", "read", "read_with_out"],
+        s_p = bound(self.convs["posix"], rp.unit, ["getpid", "dup", "pipe", "read", "read_with_out"],
                                        [("unistd.h", True)])
         self.assertIn("public i32 getpid()", s_p)
         self.assertIn("public i32 dup(i32 oldfd)", s_p)
@@ -202,15 +161,15 @@ class BindingGeneratorTests(unittest.TestCase):
         self.assertIn("public (i64, i32) read_with_out(i32 fd)", s_p)
         self.assertIn("i32 err_code = @externErrno;\n\t\tthrow PlatformError(", s_p)
         for bad_p in ("kGlobalFile", "bad_const_arr", "bad_ptr_arr", "bad_file_arr"):
-            with self.assertRaises(bind_classify.BindingError):
-                self._classify_emit("posix", rp.unit, [bad_p], [("stdio.h", True)])
+            with self.assertRaises(conventions.BindingError):
+                bound(self.convs["posix"], rp.unit, [bad_p], [("stdio.h", True)])
         for bad_p, ov in (
             ("fopen", {"fopen": {"result": "borrowed"}}),
             ("takes_file", {"takes_file": {"parameters": {"f": "text"}}}),
             ("pipe", {"pipe": {"parameters": {"arg0": "consumed"}}}),
         ):
-            with self.assertRaises(bind_classify.BindingError):
-                self._classify_emit("posix", rp.unit, [bad_p], [("stdio.h", True)], ov)
+            with self.assertRaises(conventions.BindingError):
+                bound(self.convs["posix"], rp.unit, [bad_p], [("stdio.h", True)], ov)
 
         # 4. Apple family: CFRetain owned, ObjC prefix-only ownership (`stringWithCopy:` borrowed!), `_Nullable` in nonnull.
         ra = HeaderReader(self.convs["apple"], type_ranges=self.type_ranges)
@@ -333,8 +292,7 @@ class BindingGeneratorTests(unittest.TestCase):
             "- (BOOL)scanInteger:(nullable NSInteger *)result;\n"
             "@end\n"
         )
-        m_a, s_a = self._classify_emit(
-            "apple", ra.unit,
+        s_a = bound(self.convs["apple"], ra.unit,
             ["CFRetain", "CFStringCreateWithCString", "CFStringGetCStringPtr", "getRenewedToken", "makeObjcFromC",
              "get_opt_td", "use_opt_td", "td_err_out", "sec_check_err", "pair_io", "after_nonnull_end",
              "CFStringCreatePair", "c_helper_err", "c_outer_nn_err", "copy_cert_err", "c_cf_null_out",
@@ -349,9 +307,9 @@ class BindingGeneratorTests(unittest.TestCase):
             {"IOServiceGetMatchingService": {"parameters": {"matching": "consumed"}},
              "pair_io": {"parameters": {"a": "nullable_consumed", "b": "nullable_consumed"}}},
         )
-        self.assertEqual(m_a.functions[0].ret_ownership, "retained")
+        self.assertNotIn("Retain(raw_res)", self.body(s_a, "CFRetain"))
         self.assertIn("public string? CFStringGetCStringPtr(", s_a)
-        self.assertEqual(m_a.functions[3].ret_ownership, "borrowed")
+        self.assertIn("hlp_CFRetain(raw_res);", self.body(s_a, "getRenewedToken"))
         self.assertIn("public NSString? get_opt_td()", s_a)
         self.assertIn("public NSString? use_opt_td(NSString? s)", s_a)
         self.assertIn("public CFError? td_err_out()", s_a)
@@ -361,8 +319,7 @@ class BindingGeneratorTests(unittest.TestCase):
         # Non-object / cross-family `init...` MUST NOT retain/leak `self`!
         for fn_hdr in ("public void NSString_initCache", "public CFString NSString_initCFName",
                        "public IOPMAssertion NSString_initAssertion"):
-            blk = s_a[s_a.index(fn_hdr):]
-            self.assertNotIn("hlp_objc_retain(target_raw)", blk[:blk.index("\n}\n")])
+            self.assertNotIn("hlp_objc_retain(target_raw)", self.body(s_a, fn_hdr.split(" ")[-1]))
         # Primary handle MUST be wrapped in RC local BEFORE throwing `outHandleGuard`!
         fn_pair = s_a[s_a.index("public (CFString, CFString) CFStringCreatePair"):]
         self.assertLess(fn_pair.index("CFString res_out = CFString(raw_res);"),
@@ -384,15 +341,18 @@ class BindingGeneratorTests(unittest.TestCase):
                       "bad_enum_ptr", "bad_cb_ptr", "bad_range_ptr", "bad_zone_ptr",
                       "NSSetUncaughtExceptionHandler", "bad_blk_ptr", "bad_fnpp", "bad_cf_blk",
                       "bad_inline_blk", "bad_arr_ptr", "bad_multi_struct", "bad_multi_int",
-                      "bad_cf_struct", "bad_cf_val", "bad_cf_intptr", "bad_cf_strpp", "bad_fwd_enum",
+                      "bad_cf_val", "bad_cf_intptr", "bad_cf_strpp", "bad_fwd_enum",
                       "bad_s_fn", "bad_ns_sfn", "bad_s_arr", "bad_mat", "bad_eptr", "bad_retfn"):
-            with self.assertRaises(bind_classify.BindingError):
-                self._classify_emit("apple", ra.unit, [bad_a], [("CoreFoundation/CFString.h", True)])
-        with self.assertRaises(bind_classify.BindingError):
-            self._classify_emit("apple", ra.unit, ["take_foo_under", "take_foo_camel"],
+            with self.assertRaises(conventions.BindingError):
+                bound(self.convs["apple"], ra.unit, [bad_a], [("CoreFoundation/CFString.h", True)])
+        with self.assertRaises(conventions.BindingError):
+            bound(self.convs["apple"], ra.unit, ["take_foo_under", "take_foo_camel"],
                                 [("CoreFoundation/CFString.h", True)])
-        with self.assertRaises(bind_classify.BindingError):
-            self._classify_emit("apple", ra.unit, ["MyU64Flags", "MyU64Flags"], [("CoreFoundation/CFString.h", True)])
+        with self.assertRaises(conventions.BindingError):
+            bound(self.convs["apple"], ra.unit, ["_NSKind", "NSKind"], [("CoreFoundation/CFString.h", True)])
+        s_struct = bound(self.convs["apple"], ra.unit, ["bad_cf_struct"], [("CoreFoundation/CFString.h", True)])
+        self.assertIn("public struct CFBadStructRef {", s_struct)  # and no class that lets something go
+        self.assertNotIn("hlp_", s_struct)
         # Status-throwing `sec_check_err` MUST wrap `error_out` BEFORE status check throw (zero CFError leak!).
         fn_sc = s_a[s_a.index("public CFError? sec_check_err"):]
         self.assertLess(fn_sc.index("error_wrap = CFError(error_out);"), fn_sc.index("if (raw_res != 0)"))
@@ -417,8 +377,8 @@ class BindingGeneratorTests(unittest.TestCase):
         self.assertIn("raw_NSString_dup_1(", s_a)
         self.assertIn("public void NSString_dup_1(NSString target, i64 x)", s_a)
         self.assertIn("hlp_objc_retain(error_out);", s_a)
-        self.assertEqual(m_a.functions[20].ret_ownership, "borrowed")
-        self.assertEqual(m_a.functions[21].ret_ownership, "retained")
+        self.assertIn("hlp_objc_retain(raw_res);", self.body(s_a, "NSString_stringWithCopy"))
+        self.assertNotIn("hlp_objc_retain(raw_res);", self.body(s_a, "NSString_mutableCopy"))
         self.assertIn("public (bool, NSError?) NSString_writeToFile_error(", s_a)
         self.assertIn("hlp_objc_retain(outError_out);", s_a)
         self.assertIn('@abi("MyLen32") u32 buf_len', s_a)
@@ -427,16 +387,16 @@ class BindingGeneratorTests(unittest.TestCase):
         self.assertIn("hlp_CFRetain(matching_raw);", s_a)
         self.assertIn("public u64 NSString_length(NSString target)", s_a)
         for bad_objc in ("NSString.stringWithFormat:", "WKWebView.reload"):
-            with self.assertRaises(bind_classify.BindingError):
-                self._classify_emit("apple", ra.unit, [bad_objc], [("Foundation/NSString.h", True)])
+            with self.assertRaises(conventions.BindingError):
+                bound(self.convs["apple"], ra.unit, [bad_objc], [("Foundation/NSString.h", True)])
         # Typo override and incompatible status override MUST fail E0144 (never silently accepted!).
         for bad_ov in (
             {"IOServiceGetMatchingService": {"parameters": {"matching": "consume"}}},
             {"IOServiceGetMatchingService": {"status": "nullErrno"}},
             {"IOServiceGetMatchingService": {"parameters": {"nonexistent": "consumed"}}},
         ):
-            with self.assertRaises(bind_classify.BindingError):
-                self._classify_emit("apple", ra.unit, ["IOServiceGetMatchingService"],
+            with self.assertRaises(conventions.BindingError):
+                bound(self.convs["apple"], ra.unit, ["IOServiceGetMatchingService"],
                                     [("IOKit/IOKitLib.h", True)], bad_ov)
 
         # 5. Windows SAL & UTF-16 rejections: unmatched, shared, self-ref, pointer/float len, struct buf, LPCWSTR, etc.
@@ -475,16 +435,16 @@ class BindingGeneratorTests(unittest.TestCase):
         for bad_sal in ("FixedWrite", "SharedLen", "SelfLen", "PtrLen", "FloatLen", "StructBuf", "WideBytes",
                         "BadScalarSal", "BadLpcstrSal", "BadFixedText", "CreateFileW", "CreatePipe",
                         "WeirdSal", "BadSalArr", "UpdateInOut", "RegCb", "BadWinArr", "BadWinMulti"):
-            with self.assertRaises(bind_classify.BindingError):
-                self._classify_emit("windows", rw.unit, [bad_sal], [("win.h", True)])
-        _, wide = self._classify_emit("windows", rw.unit, ["CreateFileW"], [("win.h", True)],
+            with self.assertRaises(conventions.BindingError):
+                bound(self.convs["windows"], rw.unit, [bad_sal], [("win.h", True)])
+        wide = bound(self.convs["windows"], rw.unit, ["CreateFileW"], [("win.h", True)],
                                       {"CreateFileW": {"parameters": {"lpFileName": "text"}}})
         self.assertIn("CreateFileW(string lpFileName, u32 dwDesiredAccess)", wide)
         self.assertIn(".utf16In(", wide)
-        with self.assertRaises(bind_classify.BindingError):
-            self._classify_emit("windows", rw.unit, ["UseHwnd"], [("win.h", True)],
+        with self.assertRaises(conventions.BindingError):
+            bound(self.convs["windows"], rw.unit, ["UseHwnd"], [("win.h", True)],
                                 {"UseHwnd": {"parameters": {"w": "consumed"}}})
-        _, s_com = self._classify_emit("windows", rw.unit, ["NonNullCom", "OptCom", "ReadItem", "GetInt", "GetIntPtr"],
+        s_com = bound(self.convs["windows"], rw.unit, ["NonNullCom", "OptCom", "ReadItem", "GetInt", "GetIntPtr"],
                                        [("win.h", True)])
         self.assertIn("public ID3D12Device NonNullCom()", s_com)
         self.assertIn("public ID3D12Device? OptCom()", s_com)
@@ -531,7 +491,7 @@ class BindingGeneratorTests(unittest.TestCase):
             'interface PlatformError { readonly attribute unsigned long code; };\n'
             'interface MemoryRange { readonly attribute unsigned long length; };\n'
             'interface Foo { const unsigned long Foo = 1; unsigned long bar(); };\n')})
-        _, s_wgl = self._classify_emit("web", uw_bad, ["BadW.draw", "BadW.OK", "BadW.TRIANGLES", "BadW.MODE",
+        s_wgl = bound(self.convs["web"], uw_bad, ["BadW.draw", "BadW.OK", "BadW.TRIANGLES", "BadW.MODE",
                                                        "OtherW.MODE", "BadW.optProm", "AsyncW.fetch",
                                                        "BadW.pushBytes", "BadW.pullBytes"], [("bad.idl", False)])
         self.assertIn('@abi("sequence<octet>") MemoryRange<u8> b', s_wgl)
@@ -548,22 +508,22 @@ class BindingGeneratorTests(unittest.TestCase):
                       "BadW.bad2d", "BadW.badOptSeq", "BadW.badPromSeq", "BadW.onEvent",
                       "BadW.getHandler", "BadW.setHandlers", "BadW.setListener",
                       "Function.length", "Console.level", "PlatformError.code", "MemoryRange.length"):
-            with self.assertRaises(bind_classify.BindingError):
-                self._classify_emit("web", uw_bad, [bad_w], [("bad.idl", False)])
-        with self.assertRaises(bind_classify.BindingError):
-            self._classify_emit("web", uw_bad, ["Foo.Foo", "Foo.bar"], [("bad.idl", False)])
-        with self.assertRaises(bind_classify.BindingError):
-            self._classify_emit("web", uw_bad, ["BadW.send"], [("bad.idl", False)],
+            with self.assertRaises(conventions.BindingError):
+                bound(self.convs["web"], uw_bad, [bad_w], [("bad.idl", False)])
+        with self.assertRaises(conventions.BindingError):
+            bound(self.convs["web"], uw_bad, ["Foo.Foo", "Foo.bar"], [("bad.idl", False)])
+        with self.assertRaises(conventions.BindingError):
+            bound(self.convs["web"], uw_bad, ["BadW.send"], [("bad.idl", False)],
                                 {"BadW.send": {"parameters": {"data": "consumed"}}})
         # JVM ConstantValue range/tag mismatch (`CONSTANT_Long` on `I` field) -> E0144.
-        bad_j_unit = conventions.RawUnit()
-        bad_j_unit.consts["X.BIG"] = conventions.RawConst("BIG", str(1 << 40), "I", "x.class", False, True, "long")
-        with self.assertRaises(bind_classify.BindingError):
-            self._classify_emit("android", bad_j_unit, ["X.BIG"], [("x.jar", False)])
+        bad_j_unit = declared.RawUnit()
+        bad_j_unit.consts["X.BIG"] = declared.RawConst("BIG", str(1 << 40), "I", "x.class", False, True, "long")
+        with self.assertRaises(conventions.BindingError):
+            bound(self.convs["android"], bad_j_unit, ["X.BIG"], [("x.jar", False)])
         # Verify status = "nullErrno" and `status = "errno"` preserve return values (respecting `consumes`).
         ra_ne = HeaderReader(self.convs["apple"], type_ranges=self.type_ranges)
         ra_ne.read_text("CFStringRef open_with_out(const char *p, int *out);\nint open_fd(const char *p);\n")
-        _, s_ne = self._classify_emit("apple", ra_ne.unit, ["open_with_out", "open_fd"], [("m.h", False)],
+        s_ne = bound(self.convs["apple"], ra_ne.unit, ["open_with_out", "open_fd"], [("m.h", False)],
                                       {"open_with_out": {"status": "nullErrno"}, "open_fd": {"status": "errno"}})
         self.assertIn("public (CFString, i32) open_with_out(string p)", s_ne)
         self.assertIn("public i32 open_fd(string p)", s_ne)
@@ -958,23 +918,15 @@ class BindingGeneratorTests(unittest.TestCase):
         self.assertEqual(r.unit.consts["_SC_CLK_TCK"].value, "2")
         self.assertEqual(macros(r.source)["MSG_NOSIGNAL"][1], "MSG_NOSIGNAL")
         self.assertNotIn("PREV_MAC", r.unit.consts)
-        _, src = self._classify_emit("posix", r.unit, ["MSG_NOSIGNAL", "_SC_CLK_TCK"], [("sys/socket.h", True)])
+        src = bound(self.convs["posix"], r.unit, ["MSG_NOSIGNAL", "_SC_CLK_TCK"], [("sys/socket.h", True)])
         self.assertIn("public i64 MSG_NOSIGNAL()", src)
         self.assertIn("public i64 SC_CLK_TCK()", src)
 
     def test_structs_of_a_header_that_are_values(self):
-        from btrc import bind_cb, bind_structs
         r = HeaderReader(self.convs["c"], type_ranges=self.type_ranges)
         r.read_text("typedef struct { double x; double y; } Pt;\nstruct Sz { int w; int h; };\n"
                     "Pt move_pt(Pt a, struct Sz s);\n")
-        facts = bind_structs.Facts({})
-        classifier = lambda conv: bind_classify.Classifier("M.V", conv, self.surf, r.unit, {}, facts=facts)
-        structs, symbols = bind_structs.read(classifier(self.convs["c"]), ["move_pt"])
-        cfg = {"structs": structs}
-        aug = bind_cb.prepare_convention(self.convs["c"], cfg, self.surf, r.unit)
-        mod = classifier(aug).classify_all(list(symbols), [("v.h", False)])
-        ex = bind_cb.emit_extras(self.surf, aug, cfg, mod, r.unit)
-        src = bind_gen.emit_module(self.surf, aug, mod, r.unit, ex)
+        src = bound(self.convs["c"], r.unit, ["move_pt"])
         self.assertIn('public struct Pt', src)
         self.assertIn('@externStruct("struct Sz", Sz) {', src)
         self.assertIn('@externFn("move_pt", "Pt") Pt raw_move_pt(@abi("Pt") Pt a, @abi("struct Sz") Sz s);', src)

@@ -1,4 +1,4 @@
-//! Moved from test_stdlib_media_ml.TestStdlibMedia.
+//! Tests for `Library.Image`.
 
 import Library.Core.Bytes.Bits;
 import Library.Core.Bytes.ByteWriter;

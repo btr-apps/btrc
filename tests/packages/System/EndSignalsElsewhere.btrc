@@ -1,0 +1,3 @@
+//! Non-POSIX placeholder for `resetEndSignals`.
+
+void resetEndSignals() {}

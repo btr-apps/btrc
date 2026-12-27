@@ -81,22 +81,30 @@ public struct AppFile {
 /// The app that this program is.
 public class App {
 	/// The file `name` that the app brings with it: one that `files` under [app] in its btrc.toml names, or one in a folder that is
-	/// named there. `name` is the path from the folder with btrc.toml, with `/` on every system, as in `App.file("help/start.txt")`.
+	/// named there. `name` is the path from the folder with btrc.toml, with `/` on every system, as in `App.file("help/start.txt")`. A
+	/// package that the app uses can bring files too, with `files` under [package], and those have the package's name before the path, as in
+	/// `App.file("Library.Fonts.Figtree/Figtree.ttf")`.
 	/// Upper and lower case count on most systems, so write it as the file's name is. This only names the file, and whatever reads it
 	/// fails with `ErrorKind.NotFound` if the app has no such file, and says which ones it has.
 	///
 	/// A program that `btrc-build` built finds the files, and one that `btrc-build bundle` packed. `load` is there for everything with a
-	/// window. The calls that read wait for the disk, and on the web for the network. A page with one thread can't always wait, and they
-	/// throw `ErrorKind.Unsupported` then.
+	/// window. The calls that read wait for the disk, and on the web for the network. The handler of an event in a page with one thread
+	/// can't wait, and they throw `ErrorKind.Unsupported` there: see `Runtime.canWait`. So does every read on Android before `UI.run`, and
+	/// in a program there that isn't an app.
 	public static AppFile file(string name) {
 		return AppFile(name);
+	}
+
+	/// All files that the app brings, in the order of the alphabet. This looks through its folders, and on the web it asks the server, so
+	/// it can wait as the calls that read do.
+	public static Vector<AppFile> files() {
+		return appFileNames().map<AppFile>((name) => AppFile(name));
 	}
 }
 
 /// The error of a file that the app doesn't have, with the `names` of what it has.
 PlatformError noSuchFile(string name, Vector<string> names) {
 	string more = names.length > NAMED_FILES ? f" and {names.length - NAMED_FILES} more" : "";
-	string brought = names.isEmpty ? "none: `files` under [app] in btrc.toml names the files and folders that it brings"
-		: f"{string.join(names.slice(0, Math.min(names.length, NAMED_FILES)), ", ")}{more}";
+	string brought = names.isEmpty ? "none: `files` under [app] in btrc.toml names the files and folders that it brings" : f"{string.join(names.slice(0, Math.min(names.length, NAMED_FILES)), ", ")}{more}";
 	return PlatformError("App.file", path = name, kind = ErrorKind.NotFound, detail = f"the app brings no such file. It has {brought}");
 }

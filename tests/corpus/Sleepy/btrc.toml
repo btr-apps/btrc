@@ -1,0 +1,4 @@
+# A program that sleeps, and has a child that does so too, for the end of a debugger's session.
+[package]
+name = "Sleepy"
+stdlib = ["Library.Core", "Library.System"]

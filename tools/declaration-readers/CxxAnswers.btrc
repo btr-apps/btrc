@@ -72,6 +72,15 @@ public class CxxAnswers {
 		throw FormatError(f"the compiler's answer has no '{asked}' {part}");
 	}
 
+	private bool has(string asked) {
+		for name in self.data.keys() {
+			if (nameHas(name, asked)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	/// The numbers that a question got.
 	public Vector<i64> numbers(string asked) {
 		return self.answer(asked).map<i64>((each) => each.parseI64() || 0);
@@ -93,7 +102,24 @@ public class CxxAnswers {
 	/// What a pointer to a function has in it. A pointer to one of a class has two words. For a virtual one, they are the place in
 	/// the table and one more on most processors, and on ARM twice what is added to the object, and one more.
 	public CxxPlace place(i64 number) {
-		Vector<string> words = self.answer(f"btrcF{number}");
+		return self.placeIn(f"btrcF{number}");
+	}
+
+	/// The place in the table that the support package has for a function has to be the one of these headers. `fact` is the function and
+	/// that place, and `number` the one of the question. A function that these headers are too old for has no answer.
+	public void check(string fact, i64 number) {
+		var (condition, text) = factIn(fact);
+		if (condition != "" && !self.has(f"btrcP{number}")) {
+			return;
+		}
+		i64 slot = self.placeIn(f"btrcP{number}").slot;
+		if (text.split(" ")[1] != f"{slot}") {
+			throw FormatError(f"'{text}' is what Library.Interop.Qt relies on, but these headers have it at {slot}");
+		}
+	}
+
+	private CxxPlace placeIn(string asked) {
+		Vector<string> words = self.answer(asked);
 		i64? place = words[0].parseI64();
 		if (place == null) {
 			return CxxPlace(words[0], -1);
