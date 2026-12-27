@@ -10,6 +10,7 @@ import Library.Core.Text.UTF8;
 import Library.Core.Time.Clock;
 import Library.System.{ChildPipe, Directory, EndRequest, Env, File, Path, Process, Signal, TargetOS};
 import Library.Testing.{Expect, Test, TestRunner};
+import SystemTests.EndSignals;
 
 /// What the second program does.
 const string ROLE = "BTRC_END_ROLE";
@@ -130,6 +131,7 @@ class Second {
 	/// Ends some time after it was asked to, with a file that isn't there otherwise. The thread that waits for the guard's end is there
 	/// before the listener.
 	void asked() {
+		resetEndSignals();
 		Process.run("sh", ["-c", "exit 0"]);
 		Vector<i64> asked = [];
 		EndRequest.handle(() => {

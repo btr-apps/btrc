@@ -2,3 +2,20 @@
 [package]
 name = "SystemTests"
 stdlib = ["Library.Core", "Library.Crypto", "Library.Hardware", "Library.Interop.Windows", "Library.System", "Library.Testing"]
+
+[platform]
+modules = [
+	{ module = "SystemTests.EndSignals", os = ["macos", "ios", "ipados", "linux", "android"], file = "EndSignals.btrc" },
+	{ module = "SystemTests.EndSignals", os = ["windows", "web"], file = "EndSignalsElsewhere.btrc" },
+]
+
+# Resets SIGINT and SIGHUP to their default actions for the child of EndRequest tests, which may run under nohup or a background shell.
+[[native.bindings]]
+module = "SystemTests.RawEndSignals"
+os = ["macos", "ios", "ipados", "linux", "android"]
+conventions = "posix"
+sdk-header = ["signal.h"]
+symbols = ["setAction", "SIGINT", "SIGHUP"]
+
+[native.bindings.overrides]
+setAction = { of = "sigaction", status = "none", parameters = { arg1 = "handle:sigaction", arg2 = "null" } }
