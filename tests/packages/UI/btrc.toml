@@ -8,4 +8,5 @@ os = ["macos"]
 modules = [
 	"AppKitBarsTest.btrc", "AppKitControlsTest.btrc", "AppKitDisplayTest.btrc", "AppKitFormTest.btrc",
 	"Scrolling/AScrollInARealWindowAllocatesNothingButTheTextOfNewRows.btrc",
+	"Text/ALabelOfAppkitIsAsWideAsItsLongestLine.btrc", "Text/LabelsAreAsHighAsTheirLines.btrc",
 ]
