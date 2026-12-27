@@ -211,7 +211,7 @@ Unit unitOf(HeadersRead read, Reader plain, JSONNode said) {
 	unit.declared = listOf(said["binding"]["declared"]);
 	unit.foreignTypes = setFrom(read.foreignTypes);
 	unit.classes = setFrom(read.classes);
-	for each in said["others"].items {
+	for each in itemsOf(said["others"]) {
 		string name = each.items[0].text;
 		unit.objectiveC.add(each.items[1].boolean ? f"<{name}>" : name);
 	}

@@ -1,7 +1,7 @@
 //! Calls: the callbacks that a manifest declares, and the functions of C that take one.
 
 import Binder.{Bound, Constants, Language, Matching, Methods, Rows, Rules, Templates, Types, Unit, Words};
-import Library.Core.Data.JSONNode;
+import Library.Core.Data.{JSONNode, JSONTape};
 import Library.Core.Text.Regex;
 
 /// An entry of a callback's `calls`: the function that takes it, and in which of its parameters.
@@ -195,7 +195,7 @@ class Calls {
 			if (name != field && (self.matcher.types.functionOf(each) != null || each.base.contains("("))) {
 				silent.push(name);
 				JSONNode? value = call.values[name];
-				if (value == null || value.textOr("") != empty) {
+				if (value == null || textIn(value) != empty) {
 					unnamed.push(f"{name} = \"{empty}\"");
 				}
 			}
@@ -209,10 +209,9 @@ class Calls {
 			}
 			Range? range = self.language.ranges[self.rules.type(type.raw)["to"]];
 			refuse(range == null, () => f"'{name}' of '{record}' is no number");
-			string text = value.textOr("");
-			string said = text.isEmpty ? f"{value.integer}" : text;
+			string said = textIn(value);
 			Constant? known = self.unit.constants[said];
-			Whole? number = wholeIn(text.isEmpty ? said : known == null ? "" : known.value);
+			Whole? number = wholeIn(value.kind == JSONTapeKind.Int ? said : known == null ? "" : known.value);
 			refuse(number == null, () => f"'{said}' is no whole number that the headers define");
 			if (number != null && range != null) {
 				refuse(!number.isIn(range), () => f"{said} doesn't fit in '{name}' of '{record}'");

@@ -2,7 +2,7 @@
 //! No file of this program has a line of the module that it writes: another language can write another one.
 
 import Binder.{Names, Words};
-import Library.Core.Data.JSONNode;
+import Library.Core.Data.{JSONNode, JSONTape};
 import ToolRequests.Requests;
 
 /// What a type of whole numbers has as its highest where the language says nothing, which is more than any length.
@@ -166,6 +166,22 @@ Vector<string> listOf(JSONNode said) {
 
 Set<string> setOf(JSONNode said) {
 	return setFrom(listOf(said));
+}
+
+/// A text of a manifest, or a number there in its digits.
+string textIn(JSONNode said) {
+	return said.kind == JSONTapeKind.Int ? f"{said.integer}" : said.kind == JSONTapeKind.Number ? f"{said.number}" : said.textOr("");
+}
+
+/// The items of a list that can be left out.
+Vector<JSONNode> itemsOf(JSONNode said) {
+	Vector<JSONNode> made = [];
+	if (said.exists) {
+		for each in said.items {
+			made.push(each);
+		}
+	}
+	return made;
 }
 
 /// A template with a value for each `{name}`. Two braces stand for one.

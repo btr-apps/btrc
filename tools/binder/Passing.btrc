@@ -2,12 +2,7 @@
 //! a type for it.
 
 import Binder.{Bound, Handles, Language, Memory, Rows, Rules, Words};
-import Library.Core.Data.{JSONNode, JSONTape};
-
-/// A text of a manifest, or a number there in its digits.
-string textIn(JSONNode said) {
-	return said.kind == JSONTapeKind.Int ? f"{said.integer}" : said.kind == JSONTapeKind.Number ? f"{said.number}" : said.textOr("");
-}
+import Library.Core.Data.JSONNode;
 
 /// What is said of a parameter.
 struct SaidParameter {

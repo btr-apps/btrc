@@ -103,3 +103,32 @@ import Library.Testing.{Expect, Test};
 	Expect.equal(nullOf(found.function("two")["result"]), "never");
 	Expect.equal(nullOf(found.type("Make")["target"]["fn_ptr"]["result"]), "never");
 }
+
+/// The text of headers that the lines of a manifest include, one after the other.
+string includedOf(Vector<(string, string)> headers) {
+	StringBuilder all = StringBuilder();
+	i64 line = 1;
+	for (name, text) in headers {
+		all.append(f"# {line} \"btrc.toml\"\n# 1 \"/sdk/{name}\" 1\n{text}\n");
+		line += 1;
+		all.append(f"# {line} \"btrc.toml\" 2\n");
+	}
+	return all.toString();
+}
+
+/// mmddk.h needs mmsyscom.h before it, and a C compiler only finds that out when it compiles the binding.
+@test void aHeaderNeedsTheOneWithItsTypesBeforeIt() {
+	const (string, string) types = ("mmsyscom.h", "typedef void (*CALLBACK_OF_TIME)(unsigned id);");
+	const (string, string) uses = ("mmddk.h", "unsigned start(unsigned delay, CALLBACK_OF_TIME call);");
+	Expect.equalItems(Found.read(includedOf([types, uses])).functions.keys(), ["start"]);
+	Expect.throws(() => { Found.read(includedOf([uses, types])); }, "mmddk.h uses the type 'CALLBACK_OF_TIME', which none of the headers before it declares");
+}
+
+/// Headers of a system can rely on each other in ways that only the compiler sees, so those that another header includes aren't checked.
+@test void aHeaderThatAnotherOneIncludesIsNotChecked() {
+	Found found = Found.read(linesOf([
+		"# 1 \"btrc.toml\"", "# 1 \"/sdk/outer.h\" 1", "# 1 \"/sdk/inner.h\" 1", "int early(later_t *value);", "# 2 \"/sdk/outer.h\" 2",
+		"typedef int later_t;", "# 2 \"btrc.toml\" 2",
+	]));
+	Expect.isTrue(found.types.has("later_t"));
+}

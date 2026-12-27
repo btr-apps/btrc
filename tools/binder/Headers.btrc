@@ -174,7 +174,7 @@ void readHeaders(HeadersRead read) {
 		Vector<string> hidden = read.hidden.filter((string name) => wanted.contains(name));
 		hidden.sort();
 		refuse(!hidden.isEmpty, () => f"'{hidden[0]}' is local to an Objective-C header");
-	} else if (said["divided"].boolean && (said["others"].items.length > 0 || !hasAll(plain.found, wanted))) {
+	} else if (said["divided"].boolean && (!itemsOf(said["others"]).isEmpty || !hasAll(plain.found, wanted))) {
 		read.answer.set("more", JSONValue.Bool(true));
 		return;
 	}

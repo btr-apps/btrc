@@ -573,17 +573,6 @@ class Closures {
 	}
 }
 
-/// The items of a list that a manifest can leave out.
-Vector<JSONNode> itemsOf(JSONNode said) {
-	Vector<JSONNode> made = [];
-	if (said.exists) {
-		for each in said.items {
-			made.push(each);
-		}
-	}
-	return made;
-}
-
 /// The pairs of a text such as `a:b,c:d`.
 Map<string, string> pairsIn(string text) {
 	Map<string, string> made = {};
