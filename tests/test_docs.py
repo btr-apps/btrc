@@ -4,6 +4,8 @@ import shutil
 import tempfile
 import tomllib
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from itertools import chain
 from pathlib import Path
 
 import tool_commands
@@ -76,9 +78,13 @@ class DocsTests(unittest.TestCase):
             if files:
                 samples[name] = files, data["package"].get("stdlib", [])
         self.assertIn("Library.Testing", samples)
-        for package, (files, needs) in samples.items():
-            deps = [(name, packages[name]) for name in sorted({package, *needs})]
-            for item in tool_commands.run_samples(files, deps=deps):
+
+        def ran(package: str) -> list[dict]:
+            files, needs = samples[package]
+            return tool_commands.run_samples(files, deps=[(name, packages[name]) for name in sorted({package, *needs})])
+
+        with ThreadPoolExecutor(4) as pool:
+            for item in chain.from_iterable(pool.map(ran, samples)):
                 with self.subTest(file=Path(item["file"]).name, line=item["line"]):
                     self.assertEqual((item["mode"], item["message"]), ("run", ""))
 
