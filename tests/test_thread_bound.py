@@ -96,22 +96,32 @@ class ThreadBoundTests(Programs):
 
     def test_a_callback_finds_the_value_in_its_place_and_only_on_its_thread(self):
         self.prints(["false", "true", "false", "false 3", "false"], """
-            Atomic<bool> hasEnded = Atomic<bool>(false);
-            BoundPlace<Numbers> place = BoundPlace<Numbers>();
-            @send Function<bool()> callback = () => {
-                MutexGuard<Numbers>? guard = place.tryLock();
-                if (guard == null) { return false; }
-                guard.value.all.push(1);
-                return true;
-            };
+            BoundPlace<Listener> place = BoundPlace<Listener>();
+            @send Function<bool()> callback = callbackFor(place, 1);
             Console.print(callback());
             {
-                ThreadBound<Numbers> numbers = ThreadBound<Numbers>(Here(), () => { Numbers made = Numbers(hasEnded); made.all.push(2); return made; }, place);
+                ThreadBound<Listener> listener = ThreadBound<Listener>(Here(), () => Listener(place), place);
                 Console.print(callback());
                 Console.print(spawn(() => callback()).join());
-                Console.print(numbers.ask<string>((guard) => { bool inside = callback(); guard.value.all.push(3); return f"{inside} {guard.value.all.length}"; }));
+                Console.print(listener.ask<string>((guard) => { bool inside = callback(); guard.value.hear(3); return f"{inside} {guard.value.heard.length}"; }));
             }
-            Console.print(callback());""", before=WORKER)
+            Console.print(callback());""", before=WORKER + """
+/// A value that makes callbacks itself, and has heard something before it's in its place.
+class Listener {
+    private const BoundPlace<Listener> place;
+    public Vector<i64> heard = [];
+    public Listener(BoundPlace<Listener> place) { self.place = place; self.hear(0); }
+    public void hear(i64 number) { self.heard.push(number); }
+}
+@send Function<bool()> callbackFor(BoundPlace<Listener> place, i64 number) {
+    return () => {
+        MutexGuard<Listener>? guard = place.tryLock();
+        if (guard == null) { return false; }
+        guard.value.hear(number);
+        return true;
+    };
+}
+""")
 
     def test_realtime_code_can_not_reach_the_value(self):
         """The thread that fills the buffers of an audio device must never take the lock, or wait for somebody who has it."""
