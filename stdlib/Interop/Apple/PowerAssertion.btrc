@@ -19,12 +19,12 @@ public class PowerAssertion {
 	@inline @realtime public bool isClosed { get => self.assertion == null; }
 
 	/// Releases the underlying IOKit power assertion immediately. Safe to call more than once.
-	@closes @noThrow public void close() {
+	@closes @noThrow @send public void close() {
 		self.assertion = null;
 	}
 
 	/// Prevents user-idle display sleep for the lifetime of the returned `PowerAssertion`.
-	public static PowerAssertion preventDisplaySleep(string reason) {
+	@send public static PowerAssertion preventDisplaySleep(string reason) {
 		CFString? cfReason = CFStringCreateWithBytes(null, UTF8.encodeUTF16LE(reason), kCFStringEncodingUTF16LE(), false);
 		if (cfReason == null) {
 			throw PlatformError("CFStringCreateWithBytes", -1);

@@ -4,10 +4,11 @@ import Library.Core.Collections.Handle;
 import Library.UI.Backends.{DomPeers, DomStyle};
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
+import Library.UI.Input.Pointer;
 import Library.UI.Inspection;
 import Library.UI.RawDom;
 import Library.UI.Services.Links;
-import Library.UI.Tree.{CanvasParts, TextParts, ValueText, ViewTree};
+import Library.UI.Tree.{CanvasParts, ControlHost, NodeHandlers, PointerTakers, TextParts, ValueText, ViewTree};
 import Library.UI.View.View;
 
 /// Where a meter changes its color, as a part of its length.
@@ -22,6 +23,30 @@ const string HEADING_LEVEL = "2";
 
 @inline @realtime bool isDomField(ControlKind kind) {
 	return kind == ControlKind.TextField || kind == ControlKind.SearchField;
+}
+
+/// Whether a person can only read the text of the label `node`, so they can select it as on any page. In a view that takes presses, drags, keys or
+/// a menu, a press on the text is for that view.
+bool isOnlyRead(ControlHost host, Handle<View> node) {
+	Handle<View> at = node;
+	while (host.tree.isValid(at)) {
+		ControlKind kind = host.tree.kindOf(at);
+		if (kind == ControlKind.Window || kind == ControlKind.Popover || kind == ControlKind.Dialog) {
+			break;
+		}
+		NodeHandlers? own = host.handlers[at];
+		if (isDomControl(kind) || own != null && (own.click != null || own.doubleClick != null || own.hasUse(PointerUse.Press, MouseButton.Primary) || own.hasUse(PointerUse.Drag, MouseButton.Primary) || own.given != null || own.pinch != null || own.key != null || own.menu != null || own.selectItem != null || own.toggle != null)) {
+			return false;
+		}
+		at = host.tree.parentOf(at);
+	}
+	return true;
+}
+
+/// Whether a person has selected text of the page, beside that in a field.
+bool hasSelectedText() {
+	Selection? selected = Window_getSelection();
+	return selected != null && !Selection_isCollapsed(selected);
 }
 
 /// Whether the browser says how large a control of this `kind` likes to be.

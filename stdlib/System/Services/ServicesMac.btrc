@@ -1,0 +1,91 @@
+//! macOS system services: NSWorkspace, NSFileManager and IOKit PowerAssertion.
+
+import Library.Interop.Apple.PowerAssertion;
+import Library.System.Services.RawMacServices;
+
+/// Active macOS display-sleep assertion.
+class AwakeToken {
+	@closes private PowerAssertion? assertion;
+
+	AwakeToken(@closes PowerAssertion assertion) {
+		self.assertion = assertion;
+	}
+
+	~AwakeToken() {
+		self.close();
+	}
+
+	@closes @noThrow @send void close() {
+		self.assertion?.close();
+		self.assertion = null;
+	}
+}
+
+@send MacServiceRef macString(string operation, string text) {
+	MacServiceRef? made = CFStringCreateWithCString(null, text, kCFStringEncodingUTF8());
+	if (made == null) {
+		throw PlatformError(operation, kind = ErrorKind.Other, detail = "couldn't allocate a CFString");
+	}
+	return made;
+}
+
+@send MacServiceRef macWorkspace(string operation) {
+	MacServiceRef? ws = NSWorkspace_sharedWorkspace();
+	if (ws == null) {
+		throw PlatformError(operation, kind = ErrorKind.Unsupported, detail = "NSWorkspace is unavailable");
+	}
+	return ws;
+}
+
+@blocking(io) @send void platformOpenURL(string address, bool isBackground) {
+	if (isBackground) {
+		return;
+	}
+	MacServiceRef? url = NSURL_URLWithString(macString("System.open", address));
+	if (url == null || !NSWorkspace_openURL(macWorkspace("System.open"), url)) {
+		throw PlatformError("System.open", path = address, kind = ErrorKind.Other, detail = f"macOS has no app that opens '{address}'");
+	}
+}
+
+@blocking(io) @send void platformOpenPath(string path, bool isBackground) {
+	if (isBackground) {
+		return;
+	}
+	MacServiceRef? url = NSURL_fileURLWithPath(macString("System.open", path));
+	if (url == null || !NSWorkspace_openURL(macWorkspace("System.open"), url)) {
+		throw PlatformError("System.open", path = path, kind = ErrorKind.Other, detail = f"macOS couldn't open '{path}'");
+	}
+}
+
+@blocking(io) @send void platformShowPath(string path, bool isBackground) {
+	if (isBackground) {
+		return;
+	}
+	MacServiceRef? url = NSURL_fileURLWithPath(macString("System.show", path));
+	MacServiceRef? urls = url == null ? null : NSArray_arrayWithObject(url);
+	if (urls == null) {
+		throw PlatformError("System.show", path = path, kind = ErrorKind.Other, detail = f"macOS couldn't build a file URL for '{path}'");
+	}
+	NSWorkspace_activateFileViewerSelectingURLs(macWorkspace("System.show"), urls);
+}
+
+@blocking(io) @send void platformTrashPaths(Vector<string> paths) {
+	MacServiceRef? fm = NSFileManager_defaultManager();
+	if (fm == null) {
+		throw PlatformError("System.trash", kind = ErrorKind.Unsupported, detail = "NSFileManager is unavailable");
+	}
+	for path in paths {
+		MacServiceRef? url = NSURL_fileURLWithPath(macString("System.trash", path));
+		if (url == null || !NSFileManager_trashItemAtURL_resultingItemURL_error(fm, url, null)) {
+			throw PlatformError("System.trash", path = path, kind = ErrorKind.Other, detail = f"macOS couldn't move '{path}' to the Trash");
+		}
+	}
+}
+
+@noThrow @send AwakeToken? acquireAwakeToken(string reason) {
+	try {
+		return AwakeToken(PowerAssertion.preventDisplaySleep(reason));
+	} catch (IError ignored) {
+		return null;
+	}
+}

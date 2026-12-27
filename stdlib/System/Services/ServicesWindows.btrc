@@ -1,0 +1,115 @@
+//! Windows system services: ShellExecuteExW, SHOpenFolderAndSelectItems, SHFileOperationW (Recycle Bin), and SetThreadExecutionState.
+
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Text.UTF8;
+import Library.System.Services.RawWinServices;
+
+/// Active `AwakeGuard` reference count for `SetThreadExecutionState`.
+class WinAwakeCount {
+	static Atomic<i64> active = Atomic<i64>(0);
+}
+
+/// Active Windows execution-state token preventing display and system sleep.
+class AwakeToken {
+	private bool held = true;
+
+	AwakeToken() {}
+
+	~AwakeToken() {
+		self.close();
+	}
+
+	@closes @noThrow @send void close() {
+		if (!self.held) {
+			return;
+		}
+		self.held = false;
+		i64 remaining = WinAwakeCount.active.sub(1) - 1;
+		if (remaining <= 0) {
+			WinAwakeCount.active.set(0);
+			SetThreadExecutionState(u32(ES_CONTINUOUS()));
+		}
+	}
+}
+
+@blocking(io) @send void shellOpen(string target, bool isBackground) {
+	if (isBackground) {
+		return;
+	}
+	SHELLEXECUTEINFOW info = SHELLEXECUTEINFOW();
+	info.fMask = u32(SEE_MASK_FLAG_NO_UI());
+	info.lpVerb = UTF8.encodeUTF16UnitsNullTerminated("open");
+	info.lpFile = UTF8.encodeUTF16UnitsNullTerminated(target);
+	info.nShow = i32(SW_SHOWNORMAL());
+	ShellExecuteExW(info);
+}
+
+@blocking(io) @send void platformOpenURL(string address, bool isBackground) {
+	shellOpen(address, isBackground);
+}
+
+@blocking(io) @send void platformOpenPath(string path, bool isBackground) {
+	shellOpen(path, isBackground);
+}
+
+@blocking(io) @send void platformShowPath(string path, bool isBackground) {
+	if (isBackground) {
+		return;
+	}
+	i32 comStatus = CoInitializeEx(u32(COINIT_APARTMENTTHREADED()));
+	bool uninit = comStatus == 0 || comStatus == 1;
+	try {
+		WinItemIdList pidl = ILCreateFromPathW(UTF8.encodeUTF16UnitsNullTerminated(path));
+		try {
+			i32 hr = SHOpenFolderAndSelectItems(pidl, 0, 0);
+			if (hr < 0) {
+				throw PlatformError("System.show", hr, path = path, kind = ErrorKind.Other, detail = f"Windows File Explorer couldn't reveal '{path}'");
+			}
+		} finally {
+			ILFree(pidl);
+		}
+	} finally {
+		if (uninit) {
+			CoUninitialize();
+		}
+	}
+}
+
+/// Builds the double-NUL-terminated UTF-16 buffer required by `SHFILEOPSTRUCTW.pFrom`.
+@exclusive @send MemoryRange<u16> doubleNullWidePaths(Vector<string> paths) {
+	Vector<MemoryRange<u16>> encoded = [];
+	i64 total = 1;
+	for path in paths {
+		MemoryRange<u16> units = UTF8.encodeUTF16UnitsNullTerminated(path);
+		encoded.push(units);
+		total += units.length;
+	}
+	MemoryRange<u16> out = MemoryRange.allocate<u16>(total);
+	i64 at = 0;
+	for units in encoded {
+		out.copyRange(at, units, 0, units.length);
+		at += units.length;
+	}
+	out[at] = 0;
+	return out;
+}
+
+@blocking(io) @send void platformTrashPaths(Vector<string> paths) {
+	SHFILEOPSTRUCTW op = SHFILEOPSTRUCTW();
+	op.wFunc = u32(FO_DELETE());
+	op.pFrom = doubleNullWidePaths(paths);
+	op.fFlags = u16(FOF_ALLOWUNDO() | FOF_NOCONFIRMATION() | FOF_NOERRORUI() | FOF_SILENT());
+	i32 status = SHFileOperationW(op);
+	if (status != 0) {
+		throw PlatformError("System.trash", status, kind = ErrorKind.Other, detail = "Windows couldn't move the files to the Recycle Bin");
+	}
+}
+
+@noThrow @send AwakeToken? acquireAwakeToken(string _reason) {
+	u32 flags = u32(ES_CONTINUOUS()) | u32(ES_DISPLAY_REQUIRED()) | u32(ES_SYSTEM_REQUIRED());
+	if (SetThreadExecutionState(flags) == 0) {
+		return null;
+	}
+	WinAwakeCount.active.add(1);
+	return AwakeToken();
+}

@@ -115,6 +115,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		host.display = self.display;
 		host.commands = self.commands;
 		host.isApple = isApple;
+		self.keymap.isWindows = backend.backendKind == UIBackendKind.WinUI3 || backend.backendKind == UIBackendKind.Win32;
 		self.keymap.bindShortcuts(self.commands);
 		self.takeCommands();
 		host.onUsed = () => {
@@ -584,6 +585,14 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		}
 	}
 
+	/// Closes the popovers that a person leaves with a press on `pressed`, or on none, and keeps what was changed in them. A press that the session
+	/// gets does it by itself. A backend calls it for one that a control of the system gets, before the control does something with it.
+	public void closeBeside(Handle<View> pressed) {
+		if (self.host.focus.closeBeside(self.host, pressed)) {
+			self.finishInput();
+		}
+	}
+
 	/// Cancels what a person is doing, as Escape does: a drag, or else the dialog or popover in front with the change of a text
 	/// in it, or the change of a field's text.
 	private bool cancel() {
@@ -666,6 +675,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 
 	private bool useKey(KeyChord pressed) {
 		self.useCommands();
+		self.host.focus.beginInput();
 		switch (self.keymap.press(pressed, self.commands, self.isAppleShortcuts, self.host.hasDialog)) {
 			case KeyDispatchOutcome.FocusNext:
 				return !self.host.focusNext().isNone;
@@ -751,7 +761,8 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 				return self.drops.dropOn(target, at, files, text, source, held);
 			case UISyntheticEvent.Click(target, held):
 				self.host.held = held;
-				return self.host.dispatchClick(target);
+				self.closeBeside(target);
+				return self.pointing.click(target, false, self.gestures.opensWithOneClick);
 			case UISyntheticEvent.DoubleClick(target):
 				if (!self.host.tree.isValid(target)) {
 					return false;

@@ -4,7 +4,7 @@ import Library.Core.Collections.Handle;
 import Library.Core.Math;
 import Library.Geometry.{Point, Rect};
 import Library.UI.ControlCatalog;
-import Library.UI.Input.{Drag, GestureRecognizer, Pinch, Pointer};
+import Library.UI.Input.{Drag, GestureRecognizer, HeldKeys, Pinch, Pointer};
 import Library.UI.Tree.{CanvasParts, ControlHost, FocusScopes, HeldPresses, NodeHandlers, PointerTakers, StrokeInput, ValueText, ViewTree};
 import Library.UI.View.{Canvas, View};
 import Library.UI.Virtual.ViewportMode;
@@ -68,12 +68,21 @@ class PointerInput {
 	bool press(Pointer pointer) {
 		ControlHost host = self.host;
 		self.see(pointer);
-		bool isHeard = self.presses.begin(pointer);
-		if (pointer.button != MouseButton.Primary || pointer.finger != self.pressing.finger && !self.pressedNode.isNone) {
-			return isHeard;
-		}
 		f64 x = pointer.at.x;
 		f64 y = pointer.at.y;
+		bool isOther = pointer.finger != self.pressing.finger && !self.pressedNode.isNone;
+		if (!isOther && host.focus.closeBeside(host, host.hitTest(x, y))) {
+			// The press is for what is there without the popover.
+			host.syncFrame(host.viewportWidth, host.viewportHeight);
+		}
+		bool isHeard = self.presses.begin(pointer);
+		if (pointer.button != MouseButton.Primary) {
+			host.focus.beginInput(); // that isn't a click, so the next one on the same view counts
+			return isHeard;
+		}
+		if (isOther) {
+			return isHeard;
+		}
 		self.pressedAt = pointer.at;
 		Handle<View> hit = host.hitTest(x, y);
 		if (hit.isNone || !host.isInteractable(hit)) {
@@ -288,6 +297,7 @@ class PointerInput {
 		bool dragged = moved && self.drag(DragPhase.Cancel, Pointer(self.dragStart, now.time, now.held, now.kind, finger = now.finger));
 		self.draggedNode = Handle();
 		self.pressedPart = "";
+		self.host.focus.beginInput();
 		bool drawn = self.strokes.cancel();
 		Handle<View> held = self.host.capturedHandle;
 		self.host.capturedHandle = Handle();
@@ -354,10 +364,20 @@ class PointerInput {
 		}
 		Handle<View> taker = host.pressedBy(pressed);
 		if (taker.isNone || over.isNone || host.pressedBy(over) != taker) {
+			host.focus.beginInput(); // no click comes of this press, so the next one on the same view counts
 			return wasHeard || isDrawn;
 		}
-		bool clicked = host.dispatchClick(pressed);
-		bool twice = ended == GestureActionKind.DoubleClick && host.dispatchDoubleClick(pressed);
-		return clicked || twice;
+		return self.click(pressed, ended == GestureActionKind.DoubleClick, self.gestures.opensWithOneClick || pointer.kind == PointerKind.Finger);
+	}
+
+	/// Clicks `target`, and does what a double click is for if `isSecond`. Where `isOneEnough`, the first click opens already what has `View.opens`,
+	/// and the second one opens nothing again. With a key held a click only selects.
+	bool click(Handle<View> target, bool isSecond, bool isOneEnough) {
+		ControlHost host = self.host;
+		bool opens = isOneEnough && host.opensAt(target) ? !isSecond && host.held == HeldKeys() : isSecond;
+		// The press may have closed what this would open again.
+		bool isDue = opens && host.focus.closer.isNone;
+		bool isTaken = host.dispatchClick(target);
+		return isDue && host.dispatchDoubleClick(target) || isTaken;
 	}
 }

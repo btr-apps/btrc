@@ -1,0 +1,146 @@
+# Desktop and mobile system services: opening URLs and files, revealing files, moving files to the trash, and keeping the display awake.
+# It's a package of its own because Linux reaches the desktop portals and file manager over D-Bus.
+[package]
+name = "Library.System.Services"
+stdlib = ["Library.Core", "Library.Interop.Android", "Library.Interop.Apple", "Library.Interop.Web", "Library.Interop.Windows", "Library.System", "Library.System.DBus"]
+
+[platform]
+modules = [
+	{ module = "Library.System.Services.ServicesBackend", os = ["macos"], file = "ServicesMac.btrc" },
+	{ module = "Library.System.Services.ServicesBackend", os = ["ios", "ipados"], file = "ServicesIOS.btrc" },
+	{ module = "Library.System.Services.ServicesBackend", os = ["linux"], file = "ServicesLinux.btrc" },
+	{ module = "Library.System.Services.ServicesBackend", os = ["windows"], file = "ServicesWindows.btrc" },
+	{ module = "Library.System.Services.ServicesBackend", os = ["android"], file = "ServicesAndroid.btrc" },
+	{ module = "Library.System.Services.ServicesBackend", os = ["web"], file = "ServicesWeb.btrc" },
+]
+
+# macOS AppKit / Foundation services (NSWorkspace, NSFileManager).
+[[native.libraries]]
+os = ["macos"]
+modules = ["Library.System.Services.RawMacServices"]
+framework = "AppKit"
+
+[[native.bindings]]
+module = "Library.System.Services.RawMacServices"
+os = ["macos"]
+conventions = "apple"
+sdk-header = [
+	"CoreFoundation/CFString.h",
+	"Foundation/NSArray.h",
+	"Foundation/NSFileManager.h",
+	"Foundation/NSURL.h",
+	"AppKit/NSWorkspace.h",
+]
+symbols = [
+	"CFStringCreateWithCString", "kCFStringEncodingUTF8",
+	"NSURL.URLWithString:", "NSURL.fileURLWithPath:",
+	"NSArray.arrayWithObject:",
+	"NSWorkspace.sharedWorkspace", "NSWorkspace.openURL:", "NSWorkspace.activateFileViewerSelectingURLs:",
+	"NSFileManager.defaultManager", "NSFileManager.trashItemAtURL:resultingItemURL:error:",
+]
+
+[native.bindings.resources]
+MacServiceRef = { types = ["CFTypeRef", "id"], prefixes = ["CF", "NS"] }
+NSErrorPlace = { types = ["NSError **"], ownership = "borrowed", nullable = true }
+
+[native.bindings.overrides]
+"NSWorkspace.activateFileViewerSelectingURLs:".blocking = "spawn"
+"NSFileManager.trashItemAtURL:resultingItemURL:error:".parameters = { outResultingURL = "null", error = "nullable_handle:NSErrorPlace" }
+
+# iOS and iPadOS UIKit services (UIApplication).
+[[native.libraries]]
+os = ["ios", "ipados"]
+modules = ["Library.System.Services.RawIOSServices"]
+framework = "UIKit"
+
+[[native.bindings]]
+module = "Library.System.Services.RawIOSServices"
+os = ["ios", "ipados"]
+conventions = "apple"
+sdk-header = [
+	"CoreFoundation/CFString.h",
+	"Foundation/NSDictionary.h",
+	"Foundation/NSURL.h",
+	"UIKit/UIApplication.h",
+]
+symbols = [
+	"CFStringCreateWithCString", "kCFStringEncodingUTF8",
+	"NSURL.URLWithString:",
+	"NSDictionary.dictionary",
+	"UIApplication.sharedApplication", "UIApplication.setIdleTimerDisabled:", "UIApplication.openURL:options:completionHandler:",
+]
+
+[native.bindings.resources]
+IOSServiceRef = { types = ["CFTypeRef", "id"], prefixes = ["CF", "NS", "UI"] }
+
+[native.bindings.overrides]
+"UIApplication.openURL:options:completionHandler:" = { blocking = "spawn", parameters = { completion = "null" } }
+
+# Windows Shell32 and Power services (ShellExecuteExW, SHFileOperationW, SHOpenFolderAndSelectItems, SetThreadExecutionState).
+[[native.libraries]]
+os = ["windows"]
+modules = ["Library.System.Services.RawWinServices"]
+system = "shell32"
+
+[[native.libraries]]
+os = ["windows"]
+system = "ole32"
+
+[[native.bindings]]
+module = "Library.System.Services.RawWinServices"
+os = ["windows"]
+sdk-header = ["windows.h", "shtypes.h", "shellapi.h", "shlobj.h", "objbase.h"]
+symbols = [
+	"ShellExecuteExW", "SHELLEXECUTEINFOW", "SEE_MASK_FLAG_NO_UI", "SW_SHOWNORMAL",
+	"SHFileOperationW", "SHFILEOPSTRUCTW", "FO_DELETE", "FOF_ALLOWUNDO", "FOF_NOCONFIRMATION", "FOF_NOERRORUI", "FOF_SILENT",
+	"SHOpenFolderAndSelectItems", "ILCreateFromPathW", "ILFree",
+	"CoInitializeEx", "CoUninitialize", "COINIT_APARTMENTTHREADED",
+	"SetThreadExecutionState", "ES_CONTINUOUS", "ES_DISPLAY_REQUIRED", "ES_SYSTEM_REQUIRED",
+]
+
+[native.bindings.resources]
+WinItemIdList = { types = ["LPITEMIDLIST", "LPCITEMIDLIST"], ownership = "borrowed" }
+
+[native.bindings.fields]
+"SHELLEXECUTEINFOW.cbSize" = "size"
+"SHELLEXECUTEINFOW.lpVerb" = "text"
+"SHELLEXECUTEINFOW.lpFile" = "text"
+"SHFILEOPSTRUCTW.pFrom" = "text"
+
+[native.bindings.overrides]
+ShellExecuteExW = { parameters = { arg0 = "handle:SHELLEXECUTEINFOW" } }
+SHFileOperationW = { status = "none", parameters = { arg0 = "handle:SHFILEOPSTRUCTW" } }
+SHOpenFolderAndSelectItems = { blocking = "spawn", status = "none", parameters = { arg2 = "null" } }
+ILCreateFromPathW = { blocking = "io", status = "nullWin", parameters = { arg0 = "wide_text" } }
+ILFree = { status = "none" }
+CoInitializeEx = { status = "none", parameters = { arg0 = "null" } }
+CoUninitialize = { status = "none" }
+SetThreadExecutionState = { status = "none" }
+
+# Android Intent and Window keep-screen-on services.
+[[native.bindings]]
+module = "Library.System.Services.RawAndroidServices"
+os = ["android"]
+sdk-jar = ["platforms/android-36/android.jar"]
+symbols = [
+	"android/net/Uri.parse",
+	"android/content/Intent.new(Ljava/lang/String;Landroid/net/Uri;)V",
+	"android/content/Intent.ACTION_VIEW",
+	"android/content/Intent.FLAG_ACTIVITY_NEW_TASK",
+	"android/content/Intent.addFlags",
+	"android/content/Context.startActivity(Landroid/content/Intent;)V",
+	"android/app/Activity.getWindow",
+	"android/view/Window.addFlags",
+	"android/view/Window.clearFlags",
+	"android/view/WindowManager$LayoutParams.FLAG_KEEP_SCREEN_ON",
+]
+
+[native.bindings.resources]
+Activity = { module = "Library.Interop.Android.RawAndroidApp" }
+Context = { module = "Library.Interop.Android.RawAndroidApp" }
+AndroidUri = { types = ["Landroid/net/Uri;"] }
+AndroidIntent = { types = ["Landroid/content/Intent;"] }
+AndroidWindow = { types = ["Landroid/view/Window;"], send = true }
+
+[native.bindings.overrides]
+"android/content/Context.startActivity(Landroid/content/Intent;)V".blocking = "spawn"

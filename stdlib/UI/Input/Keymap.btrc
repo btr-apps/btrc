@@ -327,7 +327,8 @@ public enum KeyDispatchOutcome : u8 { Unhandled = 0, Command = 1, Undo = 2, Redo
 /// Keyboard shortcut registry that runs commands and moves the focus.
 ///
 /// Who gets a key, first to last: Escape, Tab and Shift+Tab, the app's own bindings, undo and redo, and then the control
-/// with the focus, which Space and Return click. So in an app that binds Space to play and pause, Space does that also when
+/// with the focus, which Space and Return click. Command+period is Escape on a system of Apple's and Ctrl+Y redoes on Windows, unless the app
+/// binds them. So in an app that binds Space to play and pause, Space does that also when
 /// a button has the focus, and Return still clicks the button. In an app that binds neither, both click it. `UISession`
 /// keeps a character that is typed into a field from all of them.
 public class Keymap {
@@ -335,9 +336,14 @@ public class Keymap {
 	private CommandShortcuts shortcuts = CommandShortcuts();
 	KeyChord undoChord;
 	KeyChord redoChord;
+	/// Ctrl+Y, which redoes on Windows as well.
+	private KeyChord otherRedoChord;
+	bool isWindows = false;
 	KeyChord tabChord;
 	KeyChord shiftTabChord;
 	KeyChord escChord;
+	/// Command+period, which does on a Mac and an iPad what Escape does.
+	private KeyChord periodChord;
 	KeyChord spaceChord;
 	KeyChord returnChord;
 	KeyChord enterChord;
@@ -347,9 +353,11 @@ public class Keymap {
 		self.bindings = Vector<KeyBinding>();
 		self.undoChord = KeyChord(KeyName.of("z"), primary = true);
 		self.redoChord = KeyChord(KeyName.of("z"), primary = true, shift = true);
+		self.otherRedoChord = KeyChord(KeyName.of("y"), ctrl = true);
 		self.tabChord = KeyChord(KeyName.of("tab"));
 		self.shiftTabChord = KeyChord(KeyName.of("tab"), shift = true);
 		self.escChord = KeyChord(KeyName.of("escape"));
+		self.periodChord = KeyChord(KeyName.of("."), meta = true);
 		self.spaceChord = KeyChord(KeyName.of("space"));
 		self.returnChord = KeyChord(KeyName.of("return"));
 		self.enterChord = KeyChord(KeyName.of("enter"));
@@ -449,7 +457,10 @@ public class Keymap {
 		if (Keymap.pressOneOf(self.bindings, incoming, commands, isApple, hasDialog) || Keymap.pressOneOf(self.shortcuts.bindings, incoming, commands, isApple, hasDialog)) {
 			return KeyDispatchOutcome.Command;
 		}
-		if (incoming.matches(self.redoChord, isApple)) {
+		if (isApple && incoming.matches(self.periodChord, isApple)) {
+			return KeyDispatchOutcome.Cancel;
+		}
+		if (incoming.matches(self.redoChord, isApple) || self.isWindows && incoming.matches(self.otherRedoChord, isApple)) {
 			return (!hasDialog || commands.isAboutTyping("redo")) && commands.stepFrom(true) ? KeyDispatchOutcome.Redo : KeyDispatchOutcome.Unhandled;
 		}
 		if (incoming.matches(self.undoChord, isApple)) {

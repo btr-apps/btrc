@@ -132,6 +132,7 @@ class DomBackend implements IUIBackend, IUIQuestions {
 		self.session = session;
 		self.jobs.attach(session, self.frames);
 		if (session != null) {
+			session.keymap.isWindows = Navigator_platform().startsWith("Win");
 			self.input.start(self, self.root);
 			for (i64 slot = 0; slot < self.peers.slotCount; slot += 1) {
 				DomPeer? peer = self.peers.valueAt(slot);
@@ -595,8 +596,13 @@ class DomBackend implements IUIBackend, IUIQuestions {
 			if (opened != null && host.tree.ariaLabelOf(node).isEmpty) {
 				Element_setAttribute(peer.element, "aria-labelledby", Element_id(opened.element));
 			}
-		} else if (peer.kind == ControlKind.Label && self.endsRow(host.tree, node, x)) {
-			Element_setAttribute(peer.element, "data-end", "");
+		} else if (peer.kind == ControlKind.Label) {
+			if (self.endsRow(host.tree, node, x)) {
+				Element_setAttribute(peer.element, "data-end", "");
+			}
+			if (isOnlyRead(host, node)) {
+				Element_setAttribute(peer.element, "data-text", "");
+			}
 		}
 	}
 

@@ -185,6 +185,9 @@ class AppKitInput {
 		if (kind == APPKIT_MOUSE_DOWN) {
 			Handle<View> hit = session.host.hitTest(at.x, at.y);
 			bool isTheirs = !window.takesClicks || backend.isControl(hit) || !hit.isNone && isSelectable(session.tree, hit);
+			if (isTheirs && window.takesClicks) {
+				session.closeBeside(hit);
+			}
 			self.hasPress = !isTheirs && session.dispatchEvent(UISyntheticEvent.PointerDown(pointer));
 			self.pressed = isTheirs ? null : at;
 		} else if (kind == APPKIT_MOUSE_DRAGGED && self.dragsOut(session, window, event, at)) {
@@ -285,6 +288,9 @@ class AppKitInput {
 		bool isTyped = editor != null && isEditable && (NSTextInputClient_hasMarkedText(editor) || isPlain && name != "escape" && name != "tab" && (!isReturn || !NSText_isFieldEditor(editor)));
 		if (pressed != null && !isTyped) {
 			if (editor != null && held == HeldKeys(meta = true) && AppKitInput.edit(editor, name)) {
+				return;
+			}
+			if (editor != null && name == "z" && held == HeldKeys(shift = held.shift, meta = true) && backend.takeTypedStep(held.shift)) {
 				return;
 			}
 			NSMenu? menu = held.meta ? NSApplication_mainMenu(app) : null;

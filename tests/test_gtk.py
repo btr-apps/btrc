@@ -143,7 +143,8 @@ void use(GtkWindow window, GtkBackend backend) {
 			Console.print(f"undone: {volume.value}, shown {backend.shown.valueOf(slider.handle)}, spoken as 50%: {backend.shown.speaksValue(slider.handle, "50%")}");
 			Console.print(f"menu bar: {bar.triggerItem("count.add")}, a row that can't run: {bar.triggerItem("count.never")}, menu of the label: {backend.shown.openMenu(label.handle)}");
 			wait(backend, 0.3);
-			Console.print(f"count {count.value}");
+			Console.print(f"count {count.value}, a finger that rests on the label: {backend.shown.rest(label.handle)}, on the button: {backend.shown.rest(button.handle)}");
+			wait(backend, 0.3);
 			Clipboard.writeText("½ of it");
 			Clipboard.readText((text) => { Console.print(f"clipboard: {text || "nothing"}"); });
 			wait(backend, 0.3);
@@ -602,7 +603,8 @@ class GtkTests(test_stdlib_ui.UiProgram):
             "the picture before it's shown is the one after that: true", "a rate of its own: true", "places: true, wrong:",
             "ends: Volume, Output Device, Name, Start Muted, one edge. Headings: Count, Sound", "spoken: true, a wrong name: false",
             "muted true, count 1, shown 'Pressed 1 times'", "slider: 0 steps while it's held, 1 after, at 0.8", "undone: 0.5, shown 0.5, spoken as 50%: true",
-            "menu bar: true, a row that can't run: false, menu of the label: true", "count 2", "clipboard: ½ of it",
+            "menu bar: true, a row that can't run: false, menu of the label: true",
+            "count 2, a finger that rests on the label: true, on the button: false", "clipboard: ½ of it",
             "larger texts: 1.5, places: true, wrong:", "a font of its own, places: true, wrong:",
             "the system's again, places: true, wrong:", "a picture has the change at once: true, and all of it: true", "left true"])
 

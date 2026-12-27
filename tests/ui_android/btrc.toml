@@ -2,7 +2,7 @@
 # any other program would find there.
 [package]
 name = "AndroidUI"
-stdlib = ["Library.Core", "Library.Commands", "Library.Interop.Android", "Library.System", "Library.UI"]
+stdlib = ["Library.Core", "Library.Commands", "Library.Geometry", "Library.Interop.Android", "Library.System", "Library.Testing.UI", "Library.UI"]
 
 [app]
 name = "UI test"
@@ -24,10 +24,12 @@ symbols = [
 	"android/view/View.onCreateInputConnection", "android/view/View.createAccessibilityNodeInfo", "android/view/ViewGroup.getChildAt",
 	"android/widget/TextView.getText", "android/widget/TextView.getLayout", "android/text/Layout.getHeight", "android/text/Layout.getLineCount", "android/widget/AbsSpinner.setSelection(I)V", "android/widget/ProgressBar.getProgress", "android/widget/ProgressBar.getMax",
 	"android/view/MotionEvent.obtain(JJIFFI)Landroid/view/MotionEvent;", "android/os/SystemClock.uptimeMillis",
-	"android/view/inputmethod/EditorInfo.new", "android/view/inputmethod/InputConnection.setSelection",
+	"android/view/MotionEvent.obtain(JJII[I[Landroid/view/MotionEvent$PointerCoords;IFFIIII)Landroid/view/MotionEvent;",
+	"android/view/MotionEvent$PointerCoords.new()V", "android/view/MotionEvent$PointerCoords.setAxisValue",
+	"android/view/inputmethod/EditorInfo.new", "android/view/inputmethod/BaseInputConnection.new(Landroid/view/View;Z)V", "android/view/inputmethod/InputConnection.setSelection",
 	"android/view/inputmethod/InputConnection.setComposingText(Ljava/lang/CharSequence;I)Z", "android/view/inputmethod/InputConnection.finishComposingText",
 	"android/view/inputmethod/InputConnection.performEditorAction", "android/view/inputmethod/InputConnection.sendKeyEvent",
-	"android/view/KeyEvent.new(II)V", "android/view/KeyEvent.KEYCODE_A", "android/view/KeyEvent.KEYCODE_B", "android/view/KeyEvent.KEYCODE_TAB",
+	"android/view/KeyEvent.new(II)V", "android/view/KeyEvent.new(JJIIII)V", "android/view/KeyEvent.KEYCODE_A", "android/view/KeyEvent.KEYCODE_B", "android/view/KeyEvent.KEYCODE_K", "android/view/KeyEvent.KEYCODE_TAB",
 	"android/view/KeyEvent.KEYCODE_ENTER", "android/view/KeyEvent.KEYCODE_DPAD_UP", "android/view/KeyEvent.KEYCODE_DPAD_LEFT", "android/view/KeyEvent.KEYCODE_DPAD_RIGHT",
 	"android/view/KeyEvent.KEYCODE_PAGE_UP", "android/view/KeyEvent.KEYCODE_PAGE_DOWN",
 	"android/view/View.performAccessibilityAction", "android/view/accessibility/AccessibilityNodeInfo.getActions",
@@ -40,6 +42,8 @@ symbols = [
 Activity = { module = "Library.Interop.Android.RawAndroidApp" }
 AppWindow = { types = ["Landroid/view/Window;"] }
 AndroidRect = { types = ["Landroid/graphics/Rect;"] }
+FingerPlaces = { types = ["[Landroid/view/MotionEvent$PointerCoords;"] }
+InputConnection = { types = ["Landroid/view/inputmethod/InputConnection;", "Landroid/view/inputmethod/BaseInputConnection;"] }
 SeenLayout = { types = ["Landroid/text/Layout;"] }
 # What a list of Java holds is an `Object`, and here each is a view.
 SeenView = { types = [

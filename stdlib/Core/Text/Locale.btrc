@@ -1,8 +1,9 @@
-//! Locale: writes the name of a language and region in its usual form: `EN_us` becomes `en-US`.
+//! Locale: parses and normalizes BCP-47 language tags, builds lookup fallback chains, and reports writing direction.
 
 import Library.Core.Bytes.ASCII;
 import Library.Core.MemoryRange;
 import Library.Core.String;
+import Library.Core.Vector;
 
 /// Portable BCP-47 locale tag helpers.
 public class Locale {
@@ -66,5 +67,135 @@ public class Locale {
 			return "";
 		}
 		return string.fromBytes(buf, outPos);
+	}
+
+	private static bool isAllAlpha(string part) {
+		if (part.isEmpty) {
+			return false;
+		}
+		for (i64 i = 0; i < part.length; i += 1) {
+			if (!ASCII.isAlpha(part.byteAt(i))) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private static bool isAllDigits(string part) {
+		if (part.isEmpty) {
+			return false;
+		}
+		for (i64 i = 0; i < part.length; i += 1) {
+			if (!ASCII.isDigit(part.byteAt(i))) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/// Primary language subtag of `tag` in lower case (for example `"de"` for `"de-CH"`), or `""` if empty.
+	public static string languageOf(string tag) {
+		string clean = Locale.normalizeTag(tag);
+		if (clean.isEmpty) {
+			return "";
+		}
+		i64 dash = clean.indexOf("-");
+		return dash >= 0 ? clean.slice(0, dash) : clean;
+	}
+
+	/// 4-letter ISO 15924 script subtag of `tag` in title case (for example `"Hans"` for `"zh-Hans-CN"`), or `""` if absent.
+	public static string scriptOf(string tag) {
+		string clean = Locale.normalizeTag(tag);
+		if (clean.isEmpty) {
+			return "";
+		}
+		Vector<string> parts = clean.split("-");
+		for (i64 i = 1; i < parts.length; i += 1) {
+			string part = parts[i];
+			if (part.length == 1) {
+				break;
+			}
+			if (part.length == 4 && Locale.isAllAlpha(part)) {
+				return part;
+			}
+		}
+		return "";
+	}
+
+	/// Region subtag of `tag` (2-letter ISO 3166-1 alpha-2 in upper case such as `"CH"` or 3-digit UN M.49 such as `"419"`), or `""` if absent.
+	public static string regionOf(string tag) {
+		string clean = Locale.normalizeTag(tag);
+		if (clean.isEmpty) {
+			return "";
+		}
+		Vector<string> parts = clean.split("-");
+		for (i64 i = 1; i < parts.length; i += 1) {
+			string part = parts[i];
+			if (part.length == 1) {
+				break;
+			}
+			if ((part.length == 2 && Locale.isAllAlpha(part)) || (part.length == 3 && Locale.isAllDigits(part))) {
+				return part;
+			}
+		}
+		return "";
+	}
+
+	/// Ordered BCP-47 lookup fallback chain from most specific to primary language.
+	/// For example `"zh-Hant-HK"` yields `["zh-Hant-HK", "zh-Hant", "zh"]`, and `"de-CH"` yields `["de-CH", "de"]`.
+	public static Vector<string> fallbackChain(string tag) {
+		string clean = Locale.normalizeTag(tag);
+		Vector<string> chain = [];
+		if (clean.isEmpty) {
+			return chain;
+		}
+		Vector<string> parts = clean.split("-");
+		for (i64 count = parts.length; count >= 1; count -= 1) {
+			// Skip trailing singleton extension prefixes such as `"en-u"`.
+			if (count > 1 && parts[count - 1].length == 1) {
+				continue;
+			}
+			string candidate = string.join(parts.slice(0, count), "-");
+			if (!chain.contains(candidate)) {
+				chain.push(candidate);
+			}
+		}
+		// Ensure `zh-TW`/`zh-HK`/`zh-MO` also consult `zh-Hant` and `zh-CN`/`zh-SG` consult `zh-Hans`.
+		string lang = Locale.languageOf(clean);
+		string script = Locale.scriptOf(clean);
+		string region = Locale.regionOf(clean);
+		if (lang == "zh" && script.isEmpty) {
+			string inferred = (region == "TW" || region == "HK" || region == "MO") ? "zh-Hant" : (region == "CN" || region == "SG") ? "zh-Hans" : "";
+			if (!inferred.isEmpty && !chain.contains(inferred)) {
+				Vector<string> expanded = [];
+				for each in chain {
+					if (each == "zh") {
+						expanded.push(inferred);
+					}
+					expanded.push(each);
+				}
+				return expanded;
+			}
+		}
+		return chain;
+	}
+
+	/// Whether `tag` uses a right-to-left writing system (Arabic, Hebrew, Persian, Urdu, Pashto, Sindhi, Uyghur, Yiddish, Divehi, Central Kurdish, Syriac, or an explicit RTL script).
+	public static bool isRightToLeft(string tag) {
+		string script = Locale.scriptOf(tag);
+		if (!script.isEmpty) {
+			switch (script) {
+				case "Arab", "Hebr", "Syrc", "Thaa", "Nkoo", "Adlm", "Mend", "Rohg":
+					return true;
+				default:
+					return false;
+			}
+		}
+		switch (Locale.languageOf(tag)) {
+			case "ar", "he", "iw", "fa", "ur", "ps", "sd", "ug", "yi", "dv", "ckb", "syr":
+				return true;
+			default:
+				return false;
+		}
 	}
 }

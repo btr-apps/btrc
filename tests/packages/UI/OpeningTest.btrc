@@ -1,0 +1,72 @@
+//! How a row opens: with a double click, with one tap of a finger, or with one click where the system or the person has it so.
+
+import Library.Commands.{Command, Commands};
+import Library.Core.Reactive.{Selection, State, StateList};
+import Library.Geometry.{Point, Rect};
+import Library.Testing.Test;
+import Library.UI.Input.{HeldKeys, Pointer};
+import Library.UI.Inspection;
+import Library.UI.Items.ItemLayout;
+import Library.UI.Tree.Session;
+import Library.UI.View.{UI, View};
+
+/// Presses at `at`, `milliseconds` after the first click, and lets go 50 milliseconds later.
+void click(UISession session, Point at, i64 milliseconds, HeldKeys held, PointerKind kind) {
+	i64 time = milliseconds * 1000000;
+	session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(at, time, held, kind)));
+	session.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(at, time + 50000000, held, kind)));
+	session.sync();
+}
+
+/// Clicks a photo in a list once, once with a key held, and twice, and says what was opened. A second view counts its double clicks itself.
+void clicksOn(string name, bool opensWithOneClick, PointerKind kind = PointerKind.Mouse) {
+	UISession session = UISession.headless(400, 300, 120.0);
+	try {
+		session.gestures.opensWithOneClick = opensWithOneClick;
+		StateList<string> photos = StateList<string>(["a", "b", "c"]);
+		Selection selection = Selection();
+		i64 opened = 0;
+		i64 resets = 0;
+		string shown = "";
+		Command open = session.commands.action("open", "Open", () => {
+			opened += 1;
+			shown = selection.has<string>(photos.keyAt(1)) ? "b" : "another";
+		});
+		View knob = UI.label("Knob").size(100.0, 40.0);
+		View list = UI.items<string>(photos, (photo) => UI.label(photo.value).opens(open), ItemLayout.Rows(40.0), selection).height(200.0);
+		UI.window("Photos", 400, 300).body(UI.column([knob, list], 0.0)).mount(session.host);
+		session.host.onDoubleClick(knob.handle, (_node) => {
+			resets += 1;
+		});
+		session.sync();
+		Rect rows = session.host.layout.frame.rectOf(session.tree, list.handle) || Rect();
+		f64 y = rows.y + 60.0;
+		click(session, Point(20.0, y), 0, HeldKeys(), kind);
+		string once = f"once {opened} {shown}";
+		click(session, Point(20.0, y), 100, HeldKeys(), kind);
+		string twice = f"twice {opened}";
+		click(session, Point(20.0, y), 5000, HeldKeys(ctrl = true), kind);
+		string held = f"with Control {opened}";
+		click(session, Point(20.0, rows.y - 20.0), 10000, HeldKeys(), kind);
+		string knobOnce = f"the knob once {resets}";
+		click(session, Point(20.0, rows.y - 20.0), 10100, HeldKeys(), kind);
+		Console.print(f"{name}: {once}, {twice}, {held}, {knobOnce}, twice {resets}");
+	} finally {
+		session.close();
+	}
+}
+
+@test void aRowOpensWithOneTapOfAFinger() {
+	Test.prints(["a finger: once 1 b, twice 1, with Control 1, the knob once 0, twice 1", "a pen: once 0 , twice 1, with Control 1, the knob once 0, twice 1"]);
+	clicksOn("a finger", false, PointerKind.Finger);
+	clicksOn("a pen", false, PointerKind.Pen);
+}
+
+@test void aRowOpensWithOneClickWhereThePersonHasItSo() {
+	Test.prints([
+		"a desktop: once 0 , twice 1, with Control 1, the knob once 0, twice 1",
+		"a phone: once 1 b, twice 1, with Control 1, the knob once 0, twice 1",
+	]);
+	clicksOn("a desktop", false);
+	clicksOn("a phone", true);
+}
