@@ -20,6 +20,7 @@ const Way[2] ALL = [Way(1), Way(2, 9)];
 	Console.print(f"{HOME.to} {HOME.cost == null} {ALL[0].name} {ALL[1].cost == null} {ALL[1].open} {ALL[1].mark} {HOME.far}");
 }
 
+/// What the compiler writes for a literal is what the program gets when it converts the same f64.
 @test void the16BitsOfANumber() {
 	Test.prints(["true", "true", "true", "true", "true", "true", "true", "true", "true", "true"]);
 	{

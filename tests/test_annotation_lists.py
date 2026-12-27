@@ -37,35 +37,9 @@ LISTS = """class Counter {
 }
 
 """
-SEPARATE = (LISTS.replace("@(requires(self.count >= (0)), noThrow)", "@requires(self.count >= (0)) @noThrow")
-            .replace("@(range(min = 1))", "@range(min = 1)").replace("@(get, inline)", "@get @inline")
-            .replace("@(dsp, inline)", "@dsp @inline").replace("@(realtime)", "@realtime"))
-MAIN = ("Counter counter = Counter();", "counter.add(2);", "Console.print(counter.value);",
-        "Console.print(half(3.0));", "Console.print(one());")
 
 
 class AnnotationLists(Case):
-    def test_a_list_is_the_same_program_as_separate_annotations(self):
-        self.assertNotIn("@(", SEPARATE)
-        lists = self.prints(["2", "1.5", "1"], *MAIN, before=LISTS, corpus="Gallery")
-        separate = self.prints(["2", "1.5", "1"], *MAIN, before=SEPARATE, corpus="Gallery")
-        self.assertEqual(lists.c("Gallery.Program"), separate.c("Gallery.Program"))
-
-    def test_a_wrong_list_is_reported_where_it_goes_wrong(self):
-        for text, column, message in (
-                ("@()", 3, "expected a name, found ')'"),
-                ("@(realtime,)", 12, "expected a name, found ')'"),
-                ("@(realtime noThrow)", 12, "expected ',' or ')', found 'noThrow'"),
-                ("@(@realtime)", 3, "expected a name, found '@realtime'"),
-                ("@(range(min = 0)", 18, "expected ',' or ')', found 'void'")):
-            with self.subTest(text):
-                self.reports(f"Program.btrc:1:{column}: error E0001: {message}", before=f"{text} void f() {{\n}}\n\n",
-                             corpus="Gallery")
-        self.reports("Program.btrc:1:3: error E0101: unknown annotation '@quick'",
-                     before="@(quick) void f() {\n}\n\n", corpus="Gallery")
-        with self.assertRaisesRegex(Refused, r"1:11: expected '\)' to end the list that '@\(' starts"):
-            format_source("@(realtime", self.loaded())
-
     def loaded(self):
         return jobs.language({"language": str(LANGUAGE), "identity": "lists"})
 

@@ -81,6 +81,7 @@ void f(const MemoryRange<f32> r) {
 	r[0] = 1.0; // 7: error E0108: 'operator []=' writes, and a 'const MemoryRange<f32>' refuses that
 }
 
+/// Each function has one error.
 void codeThatWritesThroughAReadOnlyRange1() {
 	Console.print("1");
 }

@@ -110,6 +110,7 @@ i64 every(Item item, i64 from) {
 	return made * 100 + sum;
 }
 
+/// A public method that another class replaces, here `open`, can keep it.
 @test void aLambdaLastsAsLongAsSomethingCanCallIt() {
 	Test.prints([
 		"twice 30", "pair 70", "text 9", "kept 30", "last 90", "inside 14", "again 15", "passed 23", "absent 12 11 5",

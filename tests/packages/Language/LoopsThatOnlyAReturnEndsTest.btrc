@@ -45,6 +45,7 @@ class Steps {
 	}
 }
 
+/// No `return` is needed behind it, in a function, a getter or a closure, and none for what it leaves open.
 @test void aLoopThatOnlyAReturnEnds() {
 	Test.prints(["4", "3", "closed", "10", "6"]);
 	Console.print(root(10));

@@ -33,6 +33,7 @@ import Library.Testing.Test;
 	Console.print(i);
 }
 
+/// So the name of a variable doesn't depend on which of these functions a build has met before.
 /// The target uses fwrite and fflush, and numbers arguments as a__1, a__2, ...
 @test void aNameFromAFunctionThatTheTargetSuppliesIsReservedBeforeAnythingCallsIt() {
 	Test.prints(["6"]);

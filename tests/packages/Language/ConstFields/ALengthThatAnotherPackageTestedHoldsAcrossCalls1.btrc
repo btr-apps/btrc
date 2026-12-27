@@ -46,6 +46,8 @@ struct Part {
 	@range(min = 0) public const i64 at;
 }
 
+/// What code reads without a check trusts it, so memory that holds other bytes can't be read as such a struct,
+/// and zeros can only if 0 is in the range.
 @test void aStructKeepsTheRangeOfAConstFieldWhateverMakesIt() {
 	Test.prints(["0 3 5 true"]);
 	MemoryRange<Part> parts = MemoryRange.allocate(4);

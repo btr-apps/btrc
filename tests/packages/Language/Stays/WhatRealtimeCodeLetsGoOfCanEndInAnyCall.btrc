@@ -80,6 +80,7 @@ class Box {
 	}
 }
 
+/// Its destructor runs where another object ends, or where the realtime code returns to ordinary code.
 @test void whatRealtimeCodeLetsGoOfCanEndInAnyCall() {
 	Test.prints(["dropping 1 2", "calling 2 3", "ending 3 3", "nested 3 4"]);
 	Box box = Box();
