@@ -236,7 +236,8 @@ class Soundness(Programs):
         class Rows { public Vector<@ui Function<void()>> all = []; @ui public void drop() { self.all.pop(); } }
         """
         rows = 'Shown shown = Shown();', 'Rows rows = Rows();'
-        self.prints(["dropped", "drop"], *rows, "rows.all.push(() => { @weak(shown)?.again = null; });", "rows.drop();",
+        self.prints(["dropped", "drop"], *rows,
+                    "rows.all.push(() => { Shown? it = @weak(shown); if (it != null) { it.again = null; } });", "rows.drop();",
                     'Console.print("dropped");', "shown.loud = null;", before=LOUD + types)
         self.assertIn("via Rows.drop", self.reports_code(
             "E0136", *rows, "rows.all.push(() => { shown.again = null; });", "rows.drop();", before=LOUD + types))
