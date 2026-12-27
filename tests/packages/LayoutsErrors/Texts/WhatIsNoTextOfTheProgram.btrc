@@ -1,0 +1,13 @@
+//! A text that the program has written out is data, so a constant can have it.
+
+string make() { return "a" + "b"; }
+
+struct Row { public string name = ""; public Vector<i32> all = []; }
+
+const string MADE = make(); // 21: error E0118: the value of a module's constant is made of numbers, texts, operators and other constants
+
+const string JOINED = "a" + "b"; // 27: error E0118: the value of a module's constant is made of numbers, texts, operators and other constants
+
+const Row[1] ROWS = [Row("a", [1])]; // 31: error E0118: the value of a module's constant is made of numbers, texts, operators and other constants
+
+void whatIsNoTextOfTheProgram() {}

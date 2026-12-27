@@ -1,0 +1,335 @@
+//! The arithmetic under the public key algorithms against the plain numbers of this package, at the values where carries and special points show.
+
+import Library.Core.Bytes.Hex;
+import Library.Core.Math.Random;
+import Library.Crypto.{BigInt, Ed25519, NISTCurve, X25519};
+import Library.Testing.Expect;
+import CryptoTests.{PlainCiphers, PlainHashes, PlainNumbers};
+
+/// FIPS 186-4, D.1.2.3 and D.1.2.4.
+PlainCurve plainP256() {
+	return PlainCurve("P-256", "ffffffff00000001000000000000000000000000ffffffffffffffffffffffff", "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551", "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296", "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5");
+}
+
+PlainCurve plainP384() {
+	return PlainCurve("P-384", "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff", "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973", "aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7", "3617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f");
+}
+
+NISTCurve libraryCurve(PlainCurve plain) {
+	return plain.field.bytes == 32 ? NISTCurve.p256() : NISTCurve.p384();
+}
+
+/// A number of so many bytes with these bits, in hex.
+string withBits(Vector<i64> bits, i64 bytes) {
+	MemoryRange<u8> made = MemoryRange.allocate<u8>(bytes);
+	for bit in bits {
+		made[bytes - 1 - bit / 8] |= u8(1 << (bit % 8));
+	}
+	return Hex.encode(made);
+}
+
+/// Numbers from 1 up to the one before the order.
+Vector<MemoryRange<u64>> scalars(PlainCurve curve) {
+	i64 bytes = curve.field.bytes;
+	PlainModulus order = curve.order;
+	Vector<MemoryRange<u64>> made = [];
+	for text in ["01", "02", "03", "0f", "10", "11", "0100000000", "ffffffffffffffff", "010000000000000000", withBits([4 * bytes], bytes), withBits([8 * bytes - 1], bytes), "7f" + "ff".repeat(bytes - 1)] {
+		made.push(order.number(text));
+	}
+	MemoryRange<u64> none = order.small(0);
+	// The order less 1, less 2, and half of it.
+	made.push(order.minus(none, order.small(1)));
+	made.push(order.minus(none, order.small(2)));
+	made.push(order.minus(none, order.inverse(order.small(2))));
+	// The library's comb has eight teeth, `bytes` bits apart. Here one bit is in each, and then all are in every other step.
+	Vector<i64> teeth = [];
+	for (i64 tooth = 0; tooth < 8; tooth += 1) {
+		teeth.push(tooth * bytes);
+	}
+	made.push(order.number(withBits(teeth, bytes)));
+	made.push(order.number("00" + "0f".repeat(bytes - 1)));
+	Random random = Random(u64(8 * bytes));
+	for (i64 i = 0; i < 12; i += 1) {
+		made.push(order.any(random));
+	}
+	return made;
+}
+
+void expectMultiplesOfPoints(PlainCurve plain) {
+	NISTCurve curve = libraryCurve(plain);
+	Random random = Random(1);
+	Vector<PlainPoint> others = [plain.base, plain.negative(plain.base), plain.sum(plain.base, plain.base), plain.multiple(plain.order.any(random), plain.base)];
+	i64 number = 0;
+	for scalar in scalars(plain) {
+		MemoryRange<u8> key = Hex.decode(plain.order.text(scalar));
+		Expect.equal(Hex.encode(curve.publicKey(key)), plain.text(plain.multiple(scalar, plain.base)), f"{plain.name} {Hex.encode(key)}");
+		PlainPoint other = others[number % 4];
+		Expect.equal(Hex.encode(curve.sharedSecret(key, Hex.decode(plain.text(other)))), plain.field.text(plain.multiple(scalar, other).x), f"{plain.name} {Hex.encode(key)} and point {number % 4}");
+		number += 1;
+	}
+}
+
+@test(timeoutMs = 120000) void multiplesOfPointsOnP256() {
+	expectMultiplesOfPoints(plainP256());
+}
+
+@test(timeoutMs = 120000) void multiplesOfPointsOnP384() {
+	expectMultiplesOfPoints(plainP384());
+}
+
+/// The library has a table of 15 sums of the base point for the even teeth of its comb and 15 for the odd ones. A key with bits only in the teeth
+/// of one row is that row, so a wrong number in the table shows here.
+void expectTable(PlainCurve plain) {
+	i64 bytes = plain.field.bytes;
+	for (i64 row = 0; row < 32; row += 1) {
+		if (row % 16 == 0) {
+			continue;
+		}
+		Vector<i64> bits = [];
+		for (i64 j = 0; j < 4; j += 1) {
+			if ((row >> j) & 1 == 1) {
+				bits.push(bytes * (row / 16 + 2 * j));
+			}
+		}
+		string key = withBits(bits, bytes);
+		Expect.equal(Hex.encode(libraryCurve(plain).publicKey(Hex.decode(key))), plain.text(plain.multiple(plain.order.number(key), plain.base)), f"{plain.name} row {row}");
+	}
+}
+
+@test(timeoutMs = 120000) void theTablesOfBasePointsAreRight() {
+	expectTable(plainP256());
+	expectTable(plainP384());
+}
+
+/// Ed25519's own table has 32 rows too. A scalar comes from a hash there, so nobody can pick it, but 20 of them look at 1,280 rows.
+@test(timeoutMs = 120000) void ed25519KeysAreMultiplesOfTheBasePoint() {
+	PlainEdwards plain = PlainEdwards();
+	Random random = Random(8032);
+	for (i64 i = 0; i < 20; i += 1) {
+		MemoryRange<u8> seed = Hex.decode(anyHex(random, 32));
+		MemoryRange<u8> half = plainSHA2(64, seed).sliceTo(32).clone();
+		half[0] &= 0xF8;
+		half[31] = (half[31] & 0x7F) | 0x40;
+		string wanted = plain.text(plain.multiple(plain.order.number(turnedAround(Hex.encode(half))), plain.base));
+		Expect.equal(Hex.encode(Ed25519.publicKeyFromSeed(seed)), wanted, Hex.encode(seed));
+	}
+}
+
+/// Private keys, digests and signatures that somebody picks, on one curve.
+class PickedSignatures {
+	public const PlainCurve plain;
+	public const MemoryRange<u64> key;
+	private const string publicKey;
+
+	PickedSignatures(PlainCurve plain, Random random) {
+		self.plain = plain;
+		MemoryRange<u64> key = plain.order.any(random);
+		self.publicKey = plain.text(plain.multiple(key, plain.base));
+		self.key = key;
+	}
+
+	/// `r` of a signature with this secret number.
+	MemoryRange<u64> r(const MemoryRange<u64> nonce) {
+		return self.plain.order.number(self.plain.field.text(self.plain.multiple(nonce, self.plain.base).x));
+	}
+
+	/// `s = (digest + r key) / nonce`. FIPS 186-4, 6.4.
+	MemoryRange<u64> s(const MemoryRange<u64> digest, const MemoryRange<u64> r, const MemoryRange<u64> nonce) {
+		PlainModulus order = self.plain.order;
+		return order.times(order.inverse(nonce), order.plus(digest, order.times(r, self.key)));
+	}
+
+	void expect(string digest, string r, string s, bool isGood) {
+		bool found = libraryCurve(self.plain).verifyDigest(Hex.decode(self.publicKey), Hex.decode(digest), Hex.decode(r + s));
+		Expect.equal(found, isGood, f"{self.plain.name}: digest {digest}, r {r}, s {s}");
+	}
+}
+
+void expectSpecialSignatures(PlainCurve plain) {
+	Random random = Random(186);
+	PlainModulus order = plain.order;
+	PickedSignatures picked = PickedSignatures(plain, random);
+	i64 bytes = order.bytes;
+	MemoryRange<u64> none = order.small(0);
+	MemoryRange<u64> one = order.small(1);
+	string zeros = "00".repeat(bytes);
+	for digest in [zeros, order.text(one), order.text(order.minus(none, one)), order.hex, "ff".repeat(bytes), order.text(order.any(random))] {
+		MemoryRange<u64> nonce = order.any(random);
+		MemoryRange<u64> r = picked.r(nonce);
+		MemoryRange<u64> s = picked.s(order.number(digest), r, nonce);
+		picked.expect(digest, order.text(r), order.text(s), true);
+		picked.expect(digest, order.text(r), order.text(order.minus(none, s)), true);
+		picked.expect(digest, order.text(r), order.text(order.plus(s, one)), false);
+		picked.expect(order.text(order.plus(order.number(digest), one)), order.text(r), order.text(s), false);
+	}
+	// Both products are the same point, so that the sum doubles it.
+	MemoryRange<u64> half = order.any(random);
+	MemoryRange<u64> twice = picked.r(order.plus(half, half));
+	MemoryRange<u64> product = order.times(twice, picked.key);
+	picked.expect(order.text(product), order.text(twice), order.text(order.times(product, order.inverse(half))), true);
+	// The products are opposite points, so that the sum is the point at infinity.
+	MemoryRange<u64> r = order.any(random);
+	picked.expect(order.text(order.minus(none, order.times(r, picked.key))), order.text(r), order.text(order.any(random)), false);
+	string first = order.text(one);
+	for each in [(zeros, first), (first, zeros), (order.hex, first), (first, order.hex), (first, first)] {
+		var (outside, other) = each;
+		picked.expect(first, outside, other, false);
+	}
+}
+
+@test(timeoutMs = 120000) void signaturesThatMeetSpecialPoints() {
+	expectSpecialSignatures(plainP256());
+	expectSpecialSignatures(plainP384());
+}
+
+/// The equation `S B = R + k A` holds for all of these, so only a look at `R` itself refuses the ones where it has no other part.
+@test(timeoutMs = 120000) void ed25519SignaturesWhoseRHasASmallOrder() {
+	PlainEdwards plain = PlainEdwards();
+	PlainModulus field = plain.field;
+	PlainModulus order = plain.order;
+	// A point of order 8: four times it is (0, -1).
+	PlainPoint eighth = PlainPoint(field.number("1fd5b9a006394a28e933993238de4abb5c193c7013e5e238dea14646c545d14a"), field.number("05fc536d880238b13933c6d305acdfd5f098eff289f4c345b027b2c28f95e826"));
+	PlainPoint half = plain.multiple(field.small(4), eighth);
+	Expect.isTrue(isNothing(half.x) && isNothing(field.plus(half.y, field.small(1))));
+	Random random = Random(8);
+	for (i64 i = 0; i < 16; i += 1) {
+		u64 part = u64(i / 2);
+		bool hasMore = i % 2 == 1;
+		MemoryRange<u64> nonce = hasMore ? order.any(random) : order.small(0);
+		MemoryRange<u64> secret = order.any(random);
+		PlainPoint key = plain.sum(plain.multiple(secret, plain.base), eighth);
+		PlainPoint r = plain.sum(plain.multiple(nonce, plain.base), plain.multiple(field.small(part), eighth));
+		string start = plain.text(r) + plain.text(key);
+		// The first text whose hash takes the part of small order away.
+		string message = "";
+		MemoryRange<u64> k = order.small(0);
+		for (i64 text = 0; message == ""; text += 1) {
+			MemoryRange<u8> two = MemoryRange.allocate<u8>(2);
+			two[0] = u8(text >> 8);
+			two[1] = u8(text & 0xFF);
+			string tried = Hex.encode(two);
+			k = order.number(turnedAround(Hex.encode(plainSHA2(64, Hex.decode(start + tried)))));
+			if ((k[0] + part) % 8 == 0) {
+				message = tried;
+			}
+		}
+		MemoryRange<u64> s = order.plus(nonce, order.times(k, secret));
+		Expect.equal(plain.text(plain.multiple(s, plain.base)), plain.text(plain.sum(r, plain.multiple(k, key))), "the equation has to hold");
+		MemoryRange<u8> signature = Hex.decode(plain.text(r) + turnedAround(order.text(s)));
+		Expect.equal(Ed25519.verify(Hex.decode(plain.text(key)), Hex.decode(message), signature), hasMore, f"part {part}");
+	}
+}
+
+/// RFC 7748, 5: the ladder, for a scalar and `u` in hex as they are sent.
+string plainX25519(string scalar, string u) {
+	PlainModulus field = PlainModulus("7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffed");
+	MemoryRange<u8> key = Hex.decode(turnedAround(scalar));
+	key[31] &= 0xF8;
+	key[0] = (key[0] & 0x7F) | 0x40;
+	MemoryRange<u8> point = Hex.decode(turnedAround(u));
+	point[0] &= 0x7F;
+	MemoryRange<u64> x1 = field.number(Hex.encode(point));
+	MemoryRange<u64> x2 = field.small(1);
+	MemoryRange<u64> z2 = field.small(0);
+	MemoryRange<u64> x3 = x1;
+	MemoryRange<u64> z3 = field.small(1);
+	for (i64 bit = 0; bit < 256; bit += 1) {
+		bool isSet = (key[bit / 8] >> (7 - bit % 8)) & 1 == 1;
+		if (isSet) {
+			MemoryRange<u64> x = x2;
+			x2 = x3;
+			x3 = x;
+			MemoryRange<u64> z = z2;
+			z2 = z3;
+			z3 = z;
+		}
+		MemoryRange<u64> da = field.times(field.minus(x3, z3), field.plus(x2, z2));
+		MemoryRange<u64> cb = field.times(field.plus(x3, z3), field.minus(x2, z2));
+		MemoryRange<u64> aa = field.times(field.plus(x2, z2), field.plus(x2, z2));
+		MemoryRange<u64> bb = field.times(field.minus(x2, z2), field.minus(x2, z2));
+		x3 = field.times(field.plus(da, cb), field.plus(da, cb));
+		z3 = field.times(x1, field.times(field.minus(da, cb), field.minus(da, cb)));
+		MemoryRange<u64> e = field.minus(aa, bb);
+		x2 = field.times(aa, bb);
+		z2 = field.times(e, field.plus(aa, field.times(field.small(121665), e)));
+		if (isSet) {
+			MemoryRange<u64> x = x2;
+			x2 = x3;
+			x3 = x;
+			MemoryRange<u64> z = z2;
+			z2 = z3;
+			z3 = z;
+		}
+	}
+	return turnedAround(field.text(field.times(x2, field.inverse(z2))));
+}
+
+/// Hex with zeros in front of it, for 32 bytes.
+string long(string hex) {
+	return "0".repeat(64 - hex.length) + hex;
+}
+
+@test(timeoutMs = 120000) void x25519AtTheEdgesOfTheField() {
+	Random random = Random(7748);
+	// 2, 9, p - 2, p + 2, p + 9, 2^255 - 1, 2^255 + 9, 2^256 - 1, 2^51 - 1, 2^51, 2^204 - 1, 2^204 and 2^255 - 2^51: a limb there has 51 bits.
+	Vector<string> points = [long("02"), long("09"), "7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeb", "7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffef", "7ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff6", "7f" + "ff".repeat(31), "80" + "00".repeat(30) + "09", "ff".repeat(32), long("07ffffffffffff"), long("08000000000000"), "0000000000000fffffffffffffffffffffffffffffffffffffffffffffffffff", "0000000000001000000000000000000000000000000000000000000000000000", "7ffffffffffffffffffffffffffffffffffffffffffffffffff8000000000000"];
+	for (i64 i = 0; i < 20; i += 1) {
+		points.push(anyHex(random, 32));
+	}
+	for point in points {
+		string key = anyHex(random, 32);
+		string u = turnedAround(point);
+		Expect.equal(Hex.encode(X25519.scalarMult(Hex.decode(key), Hex.decode(u))), plainX25519(key, u), f"{key} times {u}");
+	}
+	// 0, 1, p - 1, p and p + 1 have a small order.
+	for point in [long("00"), long("01"), "7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffec", "7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffed", "7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffee"] {
+		Expect.throws(() => {
+			X25519.scalarMult(Hex.decode("07".repeat(32)), Hex.decode(turnedAround(point)));
+		}, "X25519 peer public key produced all-zero low-order shared secret", point);
+	}
+}
+
+/// Both ways to raise a number, against squares and products of plain numbers.
+void expectPower(PlainModulus modulus, string base, string exponent) {
+	PlainModulus wide = PlainModulus("01" + "00".repeat(exponent.length / 2));
+	string wanted = modulus.text(modulus.power(modulus.number(base), wide.number(exponent)));
+	BigInt m = BigInt.fromHex(modulus.hex);
+	BigInt power = BigInt.fromHex(exponent);
+	string what = f"{base} to the power of {exponent} modulo {modulus.hex}";
+	Expect.equal(Hex.encode(BigInt.fromHex(base).modPow(power, m).toBigEndian(modulus.bytes)), wanted, what);
+	Expect.equal(Hex.encode(BigInt.fromHex(base).modPowConstantTime(power, m, Math.max(power.bitLength, 1)).toBigEndian(modulus.bytes)), wanted, what);
+}
+
+/// An odd number with exactly so many bits.
+string anyModulus(Random random, i64 bits) {
+	MemoryRange<u8> made = Hex.decode(anyHex(random, (bits + 7) / 8));
+	i64 top = (bits - 1) % 8;
+	made[0] = u8((i64(made[0]) & ((1 << top) - 1)) | (1 << top));
+	made[made.length - 1] |= 1;
+	return Hex.encode(made);
+}
+
+@test(timeoutMs = 120000) void powersModuloNumbersOfEveryWidth() {
+	Random random = Random(1978);
+	// 3, 5, and numbers around 2^31, 2^32, 2^63, 2^64, 2^127, 2^128 and 2^192, then the primes and orders of the curves, and 2^521 - 1.
+	Vector<string> moduli = ["03", "05", "7fffffff", "fffffffb", "010000000f", "7fffffffffffffe7", "800000000000001d", "ffffffffffffffc5", "ffffffffffffffff", "010000000000000001", "01000000000000000d", "7f" + "ff".repeat(15), "ff".repeat(16), "01" + "00".repeat(15) + "01", "ff".repeat(24), "7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffed", plainP256().field.hex, plainP256().order.hex, plainP384().field.hex, plainP384().order.hex, "01" + "ff".repeat(65)];
+	for bits in [i64(33), 65, 95, 96, 97, 129, 160, 191, 193, 224, 255, 320, 1024, 2048] {
+		moduli.push(anyModulus(random, bits));
+	}
+	for hex in moduli {
+		PlainModulus m = PlainModulus(hex);
+		MemoryRange<u64> none = m.small(0);
+		string less = m.text(m.minus(none, m.small(1)));
+		string lessTwo = m.text(m.minus(none, m.small(2)));
+		MemoryRange<u64> above = m.modulus.clone();
+		addTo(above, m.small(2));
+		for each in [("00", "05"), ("01", "07"), (less, "02"), (less, "03"), (lessTwo, lessTwo), (hex, "02"), (hexOf(above, m.bytes + 1), "03"), ("02", "00"), ("02", "01"), (m.text(m.any(random)), "010001"), (anyHex(random, 2 * m.bytes), m.text(m.any(random)))] {
+			var (base, exponent) = each;
+			expectPower(m, base, exponent);
+		}
+	}
+	// (m - 2^64 + 2) (m + 1) + 2^64 - 1 for m = 2^128 - 1 and 2^192 - 1: its two halves are added as they are, and the carry passes through a limb
+	// whose bits are all 1.
+	expectPower(PlainModulus("ff".repeat(16)), "ffffffffffffffff0000000000000001" + "0000000000000000" + "ffffffffffffffff", "01");
+	expectPower(PlainModulus("ff".repeat(24)), "ffffffffffffffffffffffffffffffff0000000000000001" + "00000000000000000000000000000000" + "ffffffffffffffff", "01");
+}

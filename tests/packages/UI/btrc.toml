@@ -6,5 +6,7 @@ stdlib = ["Library.Commands", "Library.Core", "Library.Geometry", "Library.Image
 [[platform.modules]]
 os = ["macos"]
 modules = [
-	"AppKitControlsTest.btrc", "AppKitDisplayTest.btrc", "Scrolling/AScrollInARealWindowAllocatesNothingButTheTextOfNewRows.btrc",
+	"AppKitBarsTest.btrc", "AppKitControlsTest.btrc", "AppKitDisplayTest.btrc", "AppKitFormTest.btrc",
+	"Scrolling/AScrollInARealWindowAllocatesNothingButTheTextOfNewRows.btrc",
+	"Text/ALabelOfAppkitIsAsWideAsItsLongestLine.btrc", "Text/LabelsAreAsHighAsTheirLines.btrc",
 ]

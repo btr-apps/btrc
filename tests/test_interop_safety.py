@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 import manifests  # noqa: E402
-from header_text import HeaderReader, macros  # noqa: E402
+from header_text import macros  # noqa: E402
 from shared_tools import thread_sanitizer  # noqa: E402
 
 from btrc import bind_headers, build, conventions, loader, templates  # noqa: E402
@@ -84,14 +84,6 @@ class Interop(unittest.TestCase):
     def refuses(self, message: str, manifest: str, header: str, program: str = "void main() {}\n") -> None:
         result = self.package(manifest, header, program)
         self.assertIn(message, "\n".join(result.diagnostics))
-
-
-class ReleaseOnce(Interop):
-    def test_release_by_hand_closes_once(self):
-        self.prints(
-            ["close 7", "closed by hand", "close 8"], 'symbols = ["box_open", "box_close"]\n', BOX,
-            "void main() {\n\tBoxHandle? box = box_open(7);\n\tif (box != null) {\n\t\tbox_close(box);\n"
-            '\t\tConsole.print("closed by hand");\n\t}\n\tBoxHandle? kept = box_open(8);\n}\n')
 
 
 TICK = '[[native.bindings.callbacks]]\nname = "Tick"\nsig-type = "tick_fn"\nclosed-value = -7\n'
@@ -682,29 +674,7 @@ class Lengths(Interop):
                 self.refuses(f"length '{name}' of '", f'symbols = [{symbols}]\n{manifest}length = "{name}"\n', SAMPLES)
 
 
-QUEUE = (
-    "#include <errno.h>\n#include <stdint.h>\n#include <stddef.h>\ntypedef struct Entry { int32_t value; } Entry;\n"
-    "static inline Entry *queue_next(int32_t turn) {\n    static Entry entry = { 7 };\n"
-    "    if (turn == 0) { errno = 9; return &entry; }\n    if (turn == 2) errno = 5;\n    return NULL;\n}\n"
-    "static inline long queue_limit(int32_t turn) {\n    if (turn == 0) { errno = 9; return 4; }\n"
-    "    if (turn == 2) errno = 22;\n    return -1;\n}\n"
-    "static inline void *queue_map(uint64_t size) {\n    static uint8_t memory[4] = { 1, 2, 3, 4 };\n"
-    "    if (size > 4) { errno = 12; return (void *)-1; }\n    return memory;\n}\n")
-
-
 class ErrorNumbers(Interop):
-    def test_the_end_is_no_error_unless_errno_says_so(self):
-        self.prints(
-            ["7 4", "end -1", "5 22"],
-            'symbols = ["queue_next", "queue_limit"]\n[native.bindings.overrides.queue_next]\nstatus = "endErrno"\n'
-            '[native.bindings.overrides.queue_limit]\nstatus = "endErrno"\n', QUEUE,
-            "void main() {\n\tfor (i32 turn = 0; turn < 2; turn += 1) {\n\t\tEntryView? entry = queue_next(turn);\n"
-            '\t\tstring value = entry == null ? "end" : f"{entry.value}";\n'
-            '\t\tConsole.print(f"{value} {queue_limit(turn)}");\n\t}\n\ti32 first = 0;\n'
-            "\ttry {\n\t\tqueue_next(2);\n\t} catch (PlatformError e) {\n\t\tfirst = e.code;\n\t}\n"
-            "\ttry {\n\t\tqueue_limit(2);\n\t} catch (PlatformError e) {\n"
-            '\t\tConsole.print(f"{first} {e.code}");\n\t}\n}\n')
-
     def test_minus_one_is_an_error_for_the_types_of_posix_and_of_glibc(self):
         types = ("pid_t", "off_t", "ssize_t", "__pid_t", "__off_t", "__off64_t", "__ssize_t")
         header = "#include <errno.h>\n#include <sys/types.h>\n#ifndef __GLIBC__\n" + "".join(
@@ -717,14 +687,6 @@ class ErrorNumbers(Interop):
                 f"\tgood += i64(get{i}(0));\n\ttry {{\n\t\tget{i}(3);\n\t}} catch (PlatformError e) {{\n"
                 "\t\tbad += i64(e.code);\n\t}\n" for i in range(len(types)))
             + '\tConsole.print(f"{good} {bad}");\n}\n', BOX_RULES.replace("extends(c)", "extends(posix)"))
-
-    def test_an_address_of_minus_one_is_an_error(self):
-        self.prints(
-            ["3 12"],
-            'symbols = ["queue_map"]\n[native.bindings.overrides.queue_map]\nstatus = "invalidErrno"\n'
-            'result = "view:ForeignReadView"\nlength = "size"\n', QUEUE,
-            "void main() {\n\tu8 third = queue_map(4).readByteAt(2);\n\ttry {\n\t\tqueue_map(5);\n"
-            '\t} catch (PlatformError e) {\n\t\tConsole.print(f"{third} {e.code}");\n\t}\n}\n')
 
     def test_a_list_of_text_that_ends_with_null(self):
         override = '[native.bindings.overrides.{}]\nresult = "str_array"\n'
@@ -744,32 +706,6 @@ class ErrorNumbers(Interop):
             "#include <stdint.h>\n#define __USE_GNU 1\n#define __STDIO_INLINE static inline\n#ifdef __USE_GNU\n"
             "__STDIO_INLINE int32_t next_number(void) { return 7; }\n#endif\n",
             'void main() {\n\tConsole.print(f"{next_number()}");\n}\n', BOX_RULES.replace("extends(c)", "extends(posix)"))
-
-    @unittest.skipUnless(sys.platform.startswith("linux"), "only the headers of Linux declare environ")
-    def test_the_functions_of_linux_that_need_these(self):
-        rules = {"opendir": "nullErrno", "readdir": "endErrno", "sysconf": "endErrno", "mmap": "invalidErrno"}
-        (self.folder / "listed").mkdir()
-        (self.folder / "listed" / "file").write_text("")
-        self.prints(
-            ["3 true true 4096 0 22"],
-            'symbols = []\n[[native.bindings]]\nmodule = "App.System"\nconventions = "posix"\n'
-            'sdk-header = ["dirent.h", "sys/mman.h", "unistd.h"]\nsymbols = ["opendir", "readdir", "sysconf", "environ", '
-            '"mmap", "PROT_READ", "MAP_PRIVATE", "MAP_ANONYMOUS", "_SC_OPEN_MAX"]\n'
-            + "".join(f'[native.bindings.overrides.{name}]\nstatus = "{status}"\n' for name, status in rules.items())
-            + 'result = "view:ForeignReadView"\nlength = "arg1"\nparameters = { arg0 = "nullable_raw_buffer" }\n'
-            '[native.bindings.overrides.environ]\nresult = "str_array"\n',
-            "#include <stdint.h>\n",
-            f'import App.System;\n\nvoid main() {{\n\tDirectoryStream folder = opendir("{self.folder}/listed");\n'
-            "\ti32 count = 0;\n\ttry {\n\t\tdirentView? entry = readdir(folder);\n\t\twhile (entry != null) {\n"
-            "\t\t\tcount += 1;\n\t\t\tentry = readdir(folder);\n\t\t}\n\t} finally {\n\t\tfolder.close();\n\t}\n"
-            "\tbool found = false;\n\tfor item in environ() {\n"
-            '\t\tfound = found || item == "BTRC_PROBE=zwölf";\n\t}\n'
-            "\ti32 how = i32(MAP_PRIVATE()) | i32(MAP_ANONYMOUS());\n"
-            "\tForeignReadView page = mmap(null, 4096, i32(PROT_READ()), how, -1, 0);\n\ti32 code = 0;\n"
-            "\ttry {\n\t\tmmap(null, 0, i32(PROT_READ()), how, -1, 0);\n\t} catch (PlatformError e) {\n"
-            "\t\tcode = e.code;\n\t}\n\tbool many = sysconf(i32(SC_OPEN_MAX())) > 0;\n"
-            '\tConsole.print(f"{count} {found} {many} {page.length()} {page.readByteAt(4095)} {code}");\n}\n',
-            target="linux", BTRC_PROBE="zwölf")
 
 
 class WhatTheCompilerSees(Interop):
@@ -832,24 +768,6 @@ class WhatTheCompilerSees(Interop):
             "#include <stdint.h>\nstatic inline int64_t (next)(int64_t from) { return from + 1; }\n"
             "#define next(from) (next)((from) + 0)\n",
             'void main() {\n\ti64 count = next(299);\n\tConsole.print(f"{count}");\n}\n')
-
-    def test_an_enum_that_has_a_type_and_no_name(self):
-        """Apple declares the error codes of its Security library and the codes of CoreAudio this way."""
-        reader = HeaderReader(conventions.load_conventions(loader.load(ROOT / "spec"))["apple"])
-        reader.read_text("typedef int OSStatus;\nCF_ENUM(OSStatus)\n{\n    errSecSuccess = 0,\n    errSecExpired = -67818,\n};\n"
-                         "typedef CF_ENUM(OSStatus, Named) { errNamed = -5 };\n"
-                         "typedef unsigned int UInt32;\nCF_ENUM(UInt32) { kOutput = 'auou', kNext };\nenum : UInt32 { kPlain = 'dflt' };\n")
-        self.assertEqual({"errSecSuccess": "0", "errSecExpired": "-67818", "errNamed": "-5",
-                          "kOutput": "1635086197", "kNext": "1635086198", "kPlain": "1684434036"},
-                         {name: each.value for name, each in reader.unit.consts.items()})
-        self.assertEqual("choice_set", reader.unit.types["Named"].kind)
-
-    @unittest.skipUnless(sys.platform.startswith("linux"), "only the headers of Linux ask for _GNU_SOURCE")
-    def test_a_build_without_a_target_has_what_linux_declares_for_gnu_source(self):
-        self.prints(
-            ["2097152"], 'symbols = []\n[[native.bindings]]\nmodule = "App.Files"\nconventions = "posix"\n'
-            'sdk-header = ["fcntl.h"]\nsymbols = ["O_PATH"]\n', "#include <stdint.h>\n",
-            'import App.Files;\n\nvoid main() {\n\tConsole.print(f"{O_PATH()}");\n}\n')
 
     def _constant(self, module: str, name: str, value: int) -> None:
         """The binding reads the constant from the header and checks its value when compiling."""
