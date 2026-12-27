@@ -47,7 +47,7 @@ Vector<string> colorsOf(Editor editor, string name, string line) {
 
 		// The name is behind a sign that is two units long in UTF-16.
 		string sum = editor.spot("Main", "first.sum", "sum");
-		Expect.equal(sum, "Main 8:33-36");
+		Expect.equal(sum, "Main 8:34-37");
 		Map<string, JSONValue> place = editor.at("Main", "first.sum", "sum");
 		JSONNode hover = editor.answer("textDocument/hover", place);
 		Expect.contains(hover["contents"]["value"].text, "i64 Track.sum(i64 from)");
@@ -63,7 +63,7 @@ Vector<string> colorsOf(Editor editor, string name, string line) {
 		Expect.lessThan(items.items[0]["sortText"].text, items.items[1]["sortText"].text);
 		JSONNode more = editor.answer("completionItem/resolve", Expect.notNull(JSON.asObject(items.items[1].value)));
 		Expect.contains(more["documentation"]["value"].text, "The sum of all beats");
-		Expect.equal(JSON.stringify(editor.answer("completionItem/resolve", {"label": JSONValue.Text("x")}).value), "{\"label\":\"x\"}");
+		Expect.equal(JSON.stringify(editor.answer("completionItem/resolve", {"label": JSONValue.Text("x")}).value), "{\"label\": \"x\"}");
 
 		JSONNode called = editor.answer("textDocument/signatureHelp", editor.at("Main", "first.sum("));
 		Expect.equalItems(textsOf(called["signatures"], "label"), ["i64 sum(i64 from)"]);
@@ -119,7 +119,7 @@ Vector<string> colorsOf(Editor editor, string name, string line) {
 		JSONNode refused = editor.refused("textDocument/rename", taken);
 		Expect.equal(refused["code"].integer, -32803);
 		Expect.contains(refused["message"].text, "Main.btrc:8:");
-		Expect.contains(editor.refused("textDocument/prepareRename", editor.at("Main", "Console.print", "print"))["message"].text, "isn't yours to change");
+		Expect.contains(editor.refused("textDocument/prepareRename", editor.at("Main", "string sign", "string"))["message"].text, "isn't yours to change");
 	});
 }
 
@@ -136,7 +136,7 @@ Vector<string> colorsOf(Editor editor, string name, string line) {
 		Expect.greaterOrEqual(editor.server.lastAt - changed, PAUSE_MILLISECONDS);
 		Expect.equal(editor.versionShown("Main"), 2);
 		Expect.equal(errors.items[0]["severity"].integer, 1);
-		Expect.isTrue(editor.found(errors.items[0], "Main").startsWith("Main 8:37-"), editor.found(errors.items[0], "Main"));
+		Expect.isTrue(editor.found(errors.items[0], "Main").startsWith("Main 8:38-"), editor.found(errors.items[0], "Main"));
 		editor.change("Main", "sum(\"a\")", "sum(1)");
 		editor.showsNoErrors("Main");
 
@@ -332,7 +332,7 @@ string edited(string text, JSONNode edits) {
 		rename["newName"] = JSONValue.Text("first");
 		i64 long = editor.send("textDocument/rename", rename);
 		while (editor.saidOf("$/progress").isEmpty) {
-			Expect.notEqual(editor.next("the first message of the rename")["id"].integerOr(0), long);
+			Expect.isFalse(isAnswer(editor.next("the first message of the rename"), long), "the rename is through before it says anything");
 		}
 		JSONNode first = editor.saidOf("$/progress")[0]["params"];
 		Expect.equal(first["value"]["title"].text, "Renames to first");

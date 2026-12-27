@@ -14,6 +14,11 @@ JSONValue placeAt(string text, i64 offset) {
 	return JSONValue.Object({"line": JSONValue.Int(before.split("\n").length - 1), "character": JSONValue.Int(UTF8.encodeUTF16Units(before.sliceFrom(start)).length)});
 }
 
+/// Whether a message is the answer to the request with this number. The server's own requests have a number or a name, and a method.
+public bool isAnswer(JSONNode message, i64 number) {
+	return !message["method"].exists && message["id"].integer == number;
+}
+
 /// Sends requests for the files of a package, and keeps what the server says by itself. A file goes by the name of its module, and a
 /// place in it by a text around it, so a test needs no numbers.
 public class Editor {
@@ -77,7 +82,7 @@ public class Editor {
 	public JSONNode wait(i64 number, string method) {
 		while (true) {
 			JSONNode message = self.next(f"the answer to {method}");
-			if (!message["method"].exists && message["id"].integerOr(0) == number) {
+			if (isAnswer(message, number)) {
 				return message;
 			}
 		}
@@ -156,7 +161,7 @@ public class Editor {
 		return made;
 	}
 
-	/// How a test writes a range in a file: `Main 8:31-34`, with the numbers that an editor shows.
+	/// How a test writes a range in a file: `Main 8:34-37`, with the numbers that an editor shows.
 	private string spotOf(string name, JSONNode start, JSONNode end) {
 		string last = start["line"].integer == end["line"].integer ? "" : f"{end["line"].integer + 1}:";
 		return f"{name} {start["line"].integer + 1}:{start["character"].integer + 1}-{last}{end["character"].integer + 1}";

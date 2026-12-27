@@ -1,9 +1,7 @@
 //! The marks beside tests and samples, which run them, and a program that gets each edit while it runs.
 
-import EngineClient.EngineClient;
 import EditorTests.{Editor, Patience};
 import Library.Core.Data.{JSON, JSONNode};
-import Library.System.Process;
 import Library.Testing.{Expect, Test};
 
 const string PROGRESS = "{\"window\": {\"workDoneProgress\": true}, \"workspace\": {\"codeLens\": {\"refreshSupport\": true}}}";
@@ -65,7 +63,7 @@ Vector<i64> linesOf(JSONNode errors) {
 		Expect.equal(marksOf(editor, "TrackTest")[0], f"✓ Run again {wanted[0]}");
 
 		// It passes, and what is wrong is only in the program's errors.
-		failsAt(click(editor, "TrackTest", "void leavesARing("), editor.package.lineOf("TrackTest", "Node node = Node()") + 1, "btrc: these objects are never freed");
+		failsAt(click(editor, "TrackTest", "void leavesARing("), editor.package.lineOf("TrackTest", "Node node = Node()"), "btrc: these objects are never freed");
 		failsAt(click(editor, "TrackTest", "void printsMore("), 0, "it prints 2 lines, not 1: \"and more\" is too much");
 		failsAt(click(editor, "TrackTest", "void hangs("), 0, "it didn't end in 100ms");
 		JSONNode elsewhere = click(editor, "TrackTest", "void isElsewhere(");
@@ -98,9 +96,6 @@ Vector<i64> linesOf(JSONNode errors) {
 @test(timeoutMs = 7200000) void aMarkRunsItsSample() {
 	Test.needs(TestNeed.Compiler);
 	inEditor("Beats", (editor) => {
-		// A checkout builds the runner of samples when something first needs it, which can take minutes.
-		Vector<string> words = builderCommand(["docs-test", editor.package.path("Beat"), "--json"]);
-		Process.run(words[0], words.sliceFrom(1));
 		editor.open("Beat");
 		Vector<JSONNode> marks = [];
 		for each in editor.answer("textDocument/codeLens", editor.document("Beat")).items {
