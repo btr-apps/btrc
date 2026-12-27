@@ -4,9 +4,9 @@
 import Library.Commands.{Command, Commands, Field, Parameter};
 import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
-import Library.Core.Concurrency.{Atomic, MainQueue, Task};
+import Library.Core.Concurrency.{Atomic, AtomicSlot, MainQueue, Task};
 import Library.Core.Math.Curve;
-import Library.Core.Reactive.{Outline, Selection, State, StateList};
+import Library.Core.Reactive.{Background, Outline, Selection, State, StateList};
 import Library.Core.Time.{Clock, Duration};
 import Library.Geometry.{Point, Rect};
 import Library.Image.{Color, Image, PNGCodec};
@@ -47,6 +47,11 @@ const i64 MOVING_MILLISECONDS = 30;
 const i64 STEP_MILLISECONDS = 800;
 /// After which step something moves.
 const i64 MOVING_STEP = 10;
+
+struct SavedShot {
+	const string name;
+	const Image image;
+}
 
 class Folder {
 	public const i64 number;
@@ -123,6 +128,7 @@ public class LookWindow {
 	private i64 coming = 0;
 	private const Atomic<bool> isOver = Atomic<bool>(false);
 	public i64 done { get; private set; } = 0;
+	private Run? saving = null;
 
 	public LookWindow() {
 		Commands commands = Commands();
@@ -518,5 +524,31 @@ public class LookWindow {
 		Console.print(f"the longest step took {self.longest} ms");
 		Console.print(f"{self.done} of {all} steps, {self.pictures.length} pictures");
 		return self.done == all;
+	}
+
+	/// Writes the pictures in the background for a system whose windows an app can't close, and calls `done` with whether all went well.
+	public void finishInBackground(@ui Function<void(bool)> done) {
+		Vector<SavedShot> copy = [];
+		for shot in self.pictures {
+			Image image = Image.allocate(shot.width, shot.height);
+			image.bytes.copyRange(0, shot.pixels, 0, shot.pixels.length);
+			copy.push(SavedShot(shot.name, image));
+		}
+		i64 all = self.steps + MOVING_PICTURES;
+		Console.print(f"the longest step took {self.longest} ms");
+		Console.print(f"{self.done} of {all} steps, {copy.length} pictures");
+		bool ok = self.done == all;
+		AtomicSlot<Vector<SavedShot>> handed = AtomicSlot<Vector<SavedShot>>(copy);
+		self.saving = Run.start<bool>(() => {
+			try {
+				for shot in handed.take() {
+					File.writeBytes(f"{shot.name}.png", PNGCodec.encodeOnThreads(shot.image, PNGFilterMode.Sub));
+				}
+				return ok;
+			} catch (IError error) {
+				Console.printError(error.message());
+				return false;
+			}
+		}, done);
 	}
 }

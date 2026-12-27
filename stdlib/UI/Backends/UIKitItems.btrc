@@ -6,6 +6,7 @@
 //! cost nothing for those who use none.
 
 import Library.Core.Collections.{Handle, HandleMap};
+import Library.Geometry.Rect;
 import Library.UI.Backends.UIKitControls;
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
@@ -72,6 +73,31 @@ class UIKitItems {
 	private HandleMap<View, ItemCell> cells = HandleMap<View, ItemCell>();
 	/// The elements of each list, by the keys of its items.
 	private HandleMap<View, Map<u64, ItemElement>> lists = HandleMap<View, Map<u64, ItemElement>>();
+
+	/// The rows that are seen in the scroll view `list` with these `cells`, as VoiceOver says them after a scroll. Null when it shows no
+	/// items. What lies under a bar isn't seen, and when the title has shrunk, more rows are seen than at rest.
+	string? rowsSeen(Handle<View> list, UIView view, Vector<Handle<View>> cells) {
+		UISession? session = self.session;
+		if (session == null || session.isClosed || !session.host.tree.isValid(list)) {
+			return null;
+		}
+		ControlHost host = session.host;
+		UIEdgeInsets bars = UIScrollView_adjustedContentInset(view);
+		Rect shown = (host.layout.frame.rectOf(host.tree, list) || Rect()).insetBy(Insets(bars.left, bars.top, bars.right, bars.bottom));
+		i64 first = I64_MAX;
+		i64 last = -1;
+		i64 count = 0;
+		for cell in cells {
+			ShownItem? item = shownItemOf(host, cell);
+			Rect? place = host.layout.frame.rectOf(host.tree, cell);
+			if (item != null && place != null && place.bottom > shown.y && place.y < shown.bottom && host.tree.isVisible(cell)) {
+				first = Math.min(first, item.index);
+				last = Math.max(last, item.index);
+				count = item.count;
+			}
+		}
+		return last < 0 ? null : f"Rows {first + 1} to {last + 1} of {count}";
+	}
 
 	UIKitItems() {}
 

@@ -1,6 +1,6 @@
 //! Main: the look window with AppKit's controls.
 
-import Library.UI.Backends.AppKitApplication;
+import Library.UI.Backends.PlatformApplication;
 import Library.UI.ThemeCatalog;
 import UILook.Look;
 

@@ -35,7 +35,7 @@ struct AppKitPlace {
 	}
 }
 
-class AppKitApplication implements IUIApplication, IUIStayAlive {
+public class AppKitApplication implements IUIApplication, IUIStayAlive {
 	private Vector<AppKitPlace> places = [];
 	private Function<void()>? another = null;
 	private Function<void()>? end = null;
@@ -54,6 +54,8 @@ class AppKitApplication implements IUIApplication, IUIStayAlive {
 	/// Window numbers whose `beforeClose` callback already ran during the current quit attempt.
 	private Set<i64> checkedBeforeClose = Set<i64>();
 	public IUIServices services { get; private set; } = AppKitServices();
+
+	public AppKitApplication() {}
 
 	public bool isApple { get => true; }
 	public bool hasManyWindows { get => true; }

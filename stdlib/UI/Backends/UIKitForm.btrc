@@ -154,10 +154,12 @@ class UIKitFormLook {
 	/// Another scene of the app, for a window that has none yet, until the numbers are known.
 	private UIWindowScene? shown;
 	private GroupNumbers? known = null;
+	private FormWidth lastWidth = FormWidth();
 
 	UIKitFormLook(UIKitWindow window, UIWindowScene? shown) {
 		self.window = window;
 		self.shown = shown;
+		self.lastWidth = self.width;
 	}
 
 	GroupNumbers numbers {
@@ -179,11 +181,22 @@ class UIKitFormLook {
 	}
 
 	/// What a window of another size can have otherwise.
-	FormWidth width {
+	private FormWidth width {
 		get {
 			f64 readable = UILayoutGuide_layoutFrame(UIView_readableContentGuide(self.window.root)).size.width;
 			return FormWidth(UIViewController_systemMinimumLayoutMargins(self.window.host).leading, readable > 0.0 ? readable : DEFAULT_MAX_EXTENT);
 		}
+	}
+
+	/// Whether the window has another width for a form than at the last call.
+	bool followWidth() {
+		FormWidth width = self.width;
+		FormWidth before = self.lastWidth;
+		self.lastWidth = width;
+		if (width.margin != before.margin) {
+			self.forget();
+		}
+		return width.margin != before.margin || width.most != before.most;
 	}
 
 	FormLook look {
@@ -232,14 +245,12 @@ class UIKitFormLook {
 	}
 }
 
-/// The ground of a form at `form`, in its coordinates. Where the form ends at the edge of what is free in the window, the ground goes on
-/// below the bars of the system up to the edge of the window.
-Rect groundOf(Rect form, Size window, Insets covered) {
+/// The ground of a form at `form`, in its coordinates. Where the form ends at the edge of what is free in the window, which is `width` points
+/// wide, the ground goes on to the side of the window. At the top and at the bottom the form itself does.
+Rect groundOf(Rect form, f64 width, Insets covered) {
 	f64 left = form.x - covered.left < SAME_LENGTH ? 0.0 : form.x;
-	f64 top = form.y - covered.top < SAME_LENGTH ? 0.0 : form.y;
-	f64 right = form.x + form.width > window.width - covered.right - SAME_LENGTH ? window.width : form.x + form.width;
-	f64 bottom = form.y + form.height > window.height - covered.bottom - SAME_LENGTH ? window.height : form.y + form.height;
-	return Rect(left - form.x, top - form.y, right - left, bottom - top);
+	f64 right = form.x + form.width > width - covered.right - SAME_LENGTH ? width : form.x + form.width;
+	return Rect(left - form.x, 0.0, right - left, form.height);
 }
 
 /// The place that a control at `room` gets in the row of a form at `row`, both in the window: all of its height, so that a finger

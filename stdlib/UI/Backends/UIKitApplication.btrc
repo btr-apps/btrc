@@ -30,7 +30,7 @@ struct UIKitPlace {
 	}
 }
 
-class UIKitApplication implements IUIApplication {
+public class UIKitApplication implements IUIApplication {
 	private Vector<UIKitPlace> places = [];
 	/// A scene that the system has made, until a window has taken it.
 	private UIWindowScene? newScene = null;
@@ -42,7 +42,7 @@ class UIKitApplication implements IUIApplication {
 
 	public IUIServices services { get; private set; } = UIKitServices();
 
-	UIKitApplication() {}
+	public UIKitApplication() {}
 
 	public bool isApple { get => true; }
 
@@ -88,6 +88,13 @@ class UIKitApplication implements IUIApplication {
 		}, (_note) => {
 			for place in self.places {
 				quietly(() => {
+					place.backend.followKeys();
+					place.window.closeInFront();
+				});
+			}
+		}, (_note) => {
+			for place in self.places {
+				quietly(() => {
 					place.backend.followTextSize();
 				});
 			}
@@ -107,6 +114,8 @@ class UIKitApplication implements IUIApplication {
 		try {
 			listenFor(life, "onConnected:", UISceneWillConnectNotification());
 			listenFor(life, "onLost:", UISceneDidDisconnectNotification());
+			listenFor(life, "onSceneActive:", UISceneDidActivateNotification());
+			listenFor(life, "onSceneActive:", UISceneWillDeactivateNotification());
 			listenFor(life, "onTextSize:", UIContentSizeCategoryDidChangeNotification());
 			listenFor(life, "onKeyboard:", UIKeyboardWillChangeFrameNotification());
 			listenFor(life, "onMotion:", UIAccessibilityReduceMotionStatusDidChangeNotification());
