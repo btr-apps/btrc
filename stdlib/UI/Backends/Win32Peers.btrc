@@ -80,9 +80,14 @@ struct SeenNode {
 	}
 }
 
+/// Whether `kind` uses a Windows `EDIT` control for typed or hex input.
+@realtime bool isWin32Field(ControlKind kind) {
+	return controlIsTyped(kind) || kind == ControlKind.ColorField;
+}
+
 /// Whether Windows tells screen readers what the control is: a field with its text, or a list of choices.
 @realtime bool isReadByWindows(ControlKind kind) {
-	return controlIsTyped(kind) || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl;
+	return isWin32Field(kind) || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl;
 }
 
 /// Whether the node is a window that this program draws.

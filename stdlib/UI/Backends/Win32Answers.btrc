@@ -5,16 +5,17 @@
 import Library.Core.Collections.Handle;
 import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
-import Library.UI.Backends.{Win32Areas, Win32Constants, Win32ControlLook, Win32Controls, Win32FieldPrint, Win32Fields, Win32Frames, Win32Input, Win32Keys, Win32Palette, Win32Peers, Win32Picture, Win32Program, Win32Scroll, Win32Text, Win32Touch, Win32Views, Win32Window, Win32WindowMenus};
+import Library.UI.Backends.{Win32Areas, Win32Constants, Win32ControlLook, Win32Controls, Win32FieldPrint, Win32Fields, Win32Frames, Win32Input, Win32Keys, Win32Look, Win32Palette, Win32Peers, Win32Picture, Win32Program, Win32Scroll, Win32Text, Win32Touch, Win32Views, Win32Window, Win32WindowMenus};
 import Library.UI.ControlCatalog;
 import Library.UI.Input.{HeldKeys, Pointer};
 import Library.UI.Inspection;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{ControlHost, Session, ViewTree};
+import Library.UI.Tree.{ControlHost, FormParts, Session, ViewTree};
 import Library.UI.View.View;
 import Library.UI.Win32.RawWin32;
 
 class Win32Answers {
+	private const Win32Program program;
 	private const Win32Views views;
 	private const Win32Picture picture;
 	private const Win32Controls controls;
@@ -26,7 +27,8 @@ class Win32Answers {
 	/// The field in which an input method composes characters now. They count when they're finished.
 	private Handle<View> composed = Handle();
 
-	Win32Answers(Win32Views views, Win32Picture picture, Win32Controls controls, Win32Palette colors, Win32Frames frames, Win32WindowMenus menus, Win32Input input) {
+	Win32Answers(Win32Program program, Win32Views views, Win32Picture picture, Win32Controls controls, Win32Palette colors, Win32Frames frames, Win32WindowMenus menus, Win32Input input) {
+		self.program = program;
 		self.views = views;
 		self.picture = picture;
 		self.controls = controls;
@@ -59,9 +61,9 @@ class Win32Answers {
 	/// Handles a message of a finger or a pen on `window`. Null for one of which Windows makes a click or a gesture.
 	private i64? answerTouch(UISession session, HWND window, ControlKind kind, u32 message, u64 first, i64 second) {
 		if (message == WM_GESTURENOTIFY) {
-			if (!controlIsTyped(kind)) {
+			if (!isWin32Field(kind)) {
 				// Windows selects the text of a field itself.
-				self.touch.chooseGestures(window, kind == ControlKind.Slider);
+				self.touch.chooseGestures(window, kind == ControlKind.Slider || kind == ControlKind.RangeSlider);
 			}
 			return null;
 		}
@@ -120,6 +122,11 @@ class Win32Answers {
 				} else if (message == WM_MOUSELEAVE) {
 					self.takeLeave(session, area.window);
 				}
+				if (message == WM_LBUTTONDOWN && self.pressFieldChrome(session, self.placeIn(area, second))) {
+					area.markAll();
+					self.frames.ask();
+					return 0;
+				}
 				if (self.input.pointer(session, area, message, first, self.placeIn(area, second), self.views.scale)) {
 					area.markAll();
 					self.frames.ask();
@@ -151,9 +158,44 @@ class Win32Answers {
 		}
 	}
 
+	/// Handles clicks on the drawn chrome around a `NumberField` (+/- step buttons) or `ColorField` (swatch opening `ChooseColorW`).
+	private bool pressFieldChrome(UISession session, Point at) {
+		Handle<View> hit = session.host.hitTest(at.x, at.y);
+		if (hit.isNone || !session.host.tree.isValid(hit)) {
+			return false;
+		}
+		Win32Peer? peer = self.views.peers[hit];
+		if (peer == null) {
+			return false;
+		}
+		if (peer.kind == ControlKind.NumberField && peer.rect.width > 64.0) {
+			f64 minusX = peer.rect.right - 2.0 * NUMBER_STEP_WIDTH - 2.0;
+			f64 plusX = peer.rect.right - NUMBER_STEP_WIDTH - 2.0;
+			if (at.x >= plusX && at.x <= peer.rect.right) {
+				session.host.setFocus(hit);
+				return stepControl(session.host, hit, 1);
+			}
+			if (at.x >= minusX && at.x < plusX) {
+				session.host.setFocus(hit);
+				return stepControl(session.host, hit, -1);
+			}
+		} else if (peer.kind == ControlKind.ColorField) {
+			f64 swatchRight = peer.rect.x + Math.max(24.0, peer.rect.height - 4.0) + 4.0;
+			if (at.x >= peer.rect.x && at.x <= swatchRight) {
+				session.host.setFocus(hit);
+				Color? chosen = pickWindowsColor(self.program, self.views.window.handle(), swatchColorOf(session.host.tree, hit));
+				if (chosen != null) {
+					dispatchColor(session.host, hit, chosen);
+				}
+				return true;
+			}
+		}
+		return false;
+	}
+
 	/// Handles a message of the control of `node` before Windows does. What changes how it looks goes to Windows from here.
 	private i64? answerControl(UISession session, Handle<View> node, Win32Peer peer, HWND control, u32 message, u64 first, i64 second) {
-		if (controlIsTyped(peer.kind) && changesField(message, first)) {
+		if (isWin32Field(peer.kind) && changesField(message, first)) {
 			// Windows draws it at once. The picture gets the same with the next one.
 			peer.fieldPrint?.renew();
 			self.views.markControl(node);
@@ -201,10 +243,10 @@ class Win32Answers {
 				self.frames.ask();
 				return 0;
 			case WM_ERASEBKGND, WM_PRINTCLIENT:
-				return controlIsTyped(peer.kind) ? null : 1;
+				return isWin32Field(peer.kind) ? null : 1;
 			case WM_CONTEXTMENU:
 				// A field has a menu of Windows for its text, unless the app has given it one.
-				return controlIsTyped(peer.kind) && self.menus.openMenu(session, node, second) ? 0 : null;
+				return isWin32Field(peer.kind) && self.menus.openMenu(session, node, second) ? 0 : null;
 			case WM_MOUSEMOVE:
 				self.hover(session, node);
 				self.controls.tellLeave(control);
@@ -227,8 +269,17 @@ class Win32Answers {
 				if (!session.host.tree.isValid(node)) {
 					return 0;
 				}
-				if (peer.kind == ControlKind.Slider) {
+				if (peer.kind == ControlKind.Slider || peer.kind == ControlKind.RangeSlider) {
 					self.views.dragged = node;
+					if (peer.kind == ControlKind.RangeSlider) {
+						f64 room = Math.max(1.0, f64(peer.place.width) / self.views.scale - 2.0 * THUMB);
+						f64 part = Math.clamp((f64(lowHalf(second)) / self.views.scale - THUMB) / room, 0.0, 1.0);
+						ViewTree tree = session.host.tree;
+						f64 span = Math.max(1e-9, tree.maxValueOf(node) - tree.minValueOf(node));
+						f64 lo = (tree.valueOf(node) - tree.minValueOf(node)) / span;
+						f64 hi = (highValueOf(tree, node) - tree.minValueOf(node)) / span;
+						self.views.dragHigh = Math.abs(part - hi) < Math.abs(part - lo);
+					}
 					SetFocus(control);
 					SetCapture(control);
 					self.dragSlider(session, node, peer, second, false);
@@ -237,7 +288,7 @@ class Win32Answers {
 				if (peer.kind == ControlKind.SegmentedControl) {
 					SetFocus(control);
 					i64 count = Math.max(1, choicesIn(session.host.tree, node).length || 0);
-					i64 index = Math.clamp(i64(lowHalf(second)) * count / i64(Math.max(1, peer.place.width)), 0, count - 1);
+					i64 index = isChoiceList(session.host.tree, node) ? Math.clamp(i64(highHalf(second)) * count / i64(Math.max(1, peer.place.height)), 0, count - 1) : Math.clamp(i64(lowHalf(second)) * count / i64(Math.max(1, peer.place.width)), 0, count - 1);
 					SendMessageW(control, TCM_SETCURSEL, u64(index), 0);
 					session.host.dispatchSelect(node, index);
 					return 0;
@@ -316,7 +367,7 @@ class Win32Answers {
 			if (index >= 0) {
 				host.dispatchSelect(node, index);
 			}
-		} else if (controlIsTyped(peer.kind) && what == EN_CHANGE && node != self.composed) {
+		} else if (isWin32Field(peer.kind) && what == EN_CHANGE && node != self.composed) {
 			takeText(host, node, control);
 		}
 	}
@@ -351,7 +402,18 @@ class Win32Answers {
 	private void setSlider(UISession session, Handle<View> node, f64 part, bool isEnd) {
 		ViewTree tree = session.host.tree;
 		f64 low = tree.minValueOf(node);
-		session.host.dispatchSlider(node, low + (tree.maxValueOf(node) - low) * part, isEnd);
+		f64 value = low + (tree.maxValueOf(node) - low) * part;
+		if (tree.kindOf(node) == ControlKind.RangeSlider) {
+			f64 curLo = tree.valueOf(node);
+			f64 curHi = highValueOf(tree, node);
+			if (self.views.dragHigh) {
+				dispatchRange(session.host, node, curLo, Math.max(curLo, value), isEnd);
+			} else {
+				dispatchRange(session.host, node, Math.min(value, curHi), curHi, isEnd);
+			}
+			return;
+		}
+		session.host.dispatchSlider(node, value, isEnd);
 	}
 
 	private i64? colorField(ViewTree tree, Handle<View> node, u64 context) {
@@ -380,7 +442,7 @@ class Win32Answers {
 		self.picture.setByKey(self.picture.isByKey || key < 0x10 || key > 0x12);
 		Win32Peer? peer = self.views.peers[self.views.nodeOfWindow(window)];
 		bool isOpen = peer != null && self.views.isListOpen(peer);
-		if (self.input.key(session, peer != null && controlIsTyped(peer.kind) ? peer.control : null, isOpen, key, about)) {
+		if (self.input.key(session, peer != null && isWin32Field(peer.kind) ? peer.control : null, isOpen, key, about)) {
 			return true;
 		}
 		bool hasOwnUse = peer != null && peer.kind != ControlKind.Button && peer.kind != ControlKind.Switch && peer.kind != ControlKind.Disclosure;
@@ -415,6 +477,13 @@ class Win32Answers {
 		}
 		HWND? control = peer.control;
 		bool isPlain = !isAcross && (turn & (MK_SHIFT | MK_CONTROL)) == 0 && !self.input.scroll.isMoving;
+		if (peer != null && control != null && (peer.kind == ControlKind.NumberField || peer.kind == ControlKind.DateField) && isPlain) {
+			i32 delta = highHalf(i64(turn));
+			if (delta != 0 && stepControl(session.host, self.views.nodeOfWindow(window), delta > 0 ? 1 : -1)) {
+				self.frames.ask();
+				return true;
+			}
+		}
 		if (peer != null && control != null && peer.kind == ControlKind.TextArea && isPlain && self.controls.areas.wheel(session.host.tree, self.views.nodeOfWindow(window), peer, control, highHalf(i64(turn)), choices.wheelDown)) {
 			return true;
 		}

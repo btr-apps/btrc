@@ -13,26 +13,28 @@ import Library.Interop.WindowsRuntime.RuntimeObject;
 import Library.UI.Backends.{UIBackend, Win32Backend, Win32Controls, Win32Frames, Win32Look, Win32Menus, Win32Palette, Win32Program, Win32Text, WinUIAccent, WinUIAnswers, WinUIBar, WinUIControls, WinUIFields, WinUIInput, WinUILook, WinUIMeasures, WinUIMenuButtons, WinUIMenus, WinUIPeers, WinUIPictures, WinUIQuestion, WinUIReading, WinUIScrolling, WinUIViews, WinUIWindow};
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
+import Library.UI.Input.Cursor;
 import Library.UI.Inspection;
 import Library.UI.Layout.{FormLook, LayoutAlign, TextMeasurer, ViewLook};
 import Library.UI.Question;
 import Library.UI.Services.Menu;
 import Library.UI.{Person, Theme, ThemeCatalog};
-import Library.UI.Tree.{ControlHost, NodeMenu, Session, ViewTree};
+import Library.UI.Tree.{ControlHost, FormParts, NodeMenu, Session, ViewTree};
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
 import Library.UI.Win32.RawWin32;
 import Library.UI.WinUI.Classes;
 
-const u64 BOX_BITS = PROP_BIT_BACKGROUND | PROP_BIT_BORDER_COLOR | PROP_BIT_BORDER_WIDTH | PROP_BIT_CORNER_RADIUS | PROP_BIT_MATERIAL | PROP_BIT_CHILDREN | PROP_BIT_TITLE;
+const u64 BOX_BITS = PROP_BIT_BACKGROUND | PROP_BIT_BORDER_COLOR | PROP_BIT_BORDER_WIDTH | PROP_BIT_CORNER_RADIUS | PROP_BIT_MATERIAL | PROP_BIT_CHILDREN | PROP_BIT_TITLE | PROP_BIT_WRONG | PROP_BIT_NOTICE;
 const u64 PICTURE_BITS = PROP_BIT_IMAGE | PROP_BIT_ICON | PROP_BIT_FOREGROUND | PROP_BIT_BACKGROUND;
 /// Posted to the hidden bell window so a dialog's answer runs on the next turn of the UI loop.
 const u32 WM_APP_ANSWERED = 0x8014;
 
 /// The views of one window of WinUI.
-public class WinUIBackend implements IUIBackend, IUIQuestions, IUIMenuButtons, IUITextEditing, IUITypedSteps, IFrameCapture {
+public class WinUIBackend implements IUIBackend, IUIQuestions, IUIMenuButtons, IUITextEditing, IUITypedSteps, IFrameCapture, IUIWindowProperties, IUICursors, IUIAnnouncements {
 	const WinUIWindow window;
 	private const Win32Program program;
+	Win32Program programRef { get => self.program; }
 	private const WinUIViews views;
 	private const WinUIAccent accent;
 	private const WinUIMenus menus;
@@ -71,7 +73,7 @@ public class WinUIBackend implements IUIBackend, IUIQuestions, IUIMenuButtons, I
 
 	/// Opens a window whose content is `width` by `height` points large. `bell` gets the refreshes of its display, with `number`.
 	WinUIBackend(Win32Program program, WinUIViews views, WinUIAccent accent, WinUIMenus menus, string title, f64 width, f64 height, ThemeMode theme, HWND bell, u64 number) {
-		WinUIWindow window = WinUIWindow(views, title, width, height);
+		WinUIWindow window = WinUIWindow(program, views, title, width, height);
 		Win32TextMeasurer texts = Win32TextMeasurer(program.fonts);
 		Win32Palette colors = Win32Palette(theme, program.choices);
 		HandleMap<View, WinUIPeer> peers = HandleMap<View, WinUIPeer>();
@@ -101,7 +103,7 @@ public class WinUIBackend implements IUIBackend, IUIQuestions, IUIMenuButtons, I
 		window.onActive = (isActive) => {
 			@weak(self)?.takeActive(isActive);
 		};
-		self.watchRoot(window.root);
+		self.input.watch(window.root, self.handlers, () => @weak(self)?.takeLoaded(), (step, ev) => @weak(self)?.takePointer(step, ev), (ev) => @weak(self)?.takeKey(ev), (ev) => @weak(self)?.takeRequest(ev));
 		self.answers.backend = self;
 		self.menuButtons.backend = self;
 		self.scrolling.backend = self;
@@ -115,6 +117,9 @@ public class WinUIBackend implements IUIBackend, IUIQuestions, IUIMenuButtons, I
 	}
 
 	private void takeActive(bool isActive) {
+		if (!isActive) {
+			self.window.hideTooltip();
+		}
 		self.live?.setActive(isActive);
 	}
 
@@ -152,36 +157,6 @@ public class WinUIBackend implements IUIBackend, IUIQuestions, IUIMenuButtons, I
 			session.sync();
 		});
 		self.settle();
-	}
-
-	private void watchRoot(Canvas root) {
-		root.onLoaded(self.handlers, (RuntimeObject? _sender, RoutedEventArgs? _event) => {
-			@weak(self)?.takeLoaded();
-		});
-		root.onPointerPressed(self.handlers, (RuntimeObject? _sender, PointerRoutedEventArgs? event) => {
-			@weak(self)?.takePointer(PointerStep.Press, event);
-		});
-		root.onPointerMoved(self.handlers, (RuntimeObject? _sender, PointerRoutedEventArgs? event) => {
-			@weak(self)?.takePointer(PointerStep.Move, event);
-		});
-		root.onPointerReleased(self.handlers, (RuntimeObject? _sender, PointerRoutedEventArgs? event) => {
-			@weak(self)?.takePointer(PointerStep.Release, event);
-		});
-		root.onPointerCanceled(self.handlers, (RuntimeObject? _sender, PointerRoutedEventArgs? event) => {
-			@weak(self)?.takePointer(PointerStep.Cancel, event);
-		});
-		root.onPointerCaptureLost(self.handlers, (RuntimeObject? _sender, PointerRoutedEventArgs? event) => {
-			@weak(self)?.takePointer(PointerStep.Cancel, event);
-		});
-		root.onPointerWheelChanged(self.handlers, (RuntimeObject? _sender, PointerRoutedEventArgs? event) => {
-			@weak(self)?.takePointer(PointerStep.Wheel, event);
-		});
-		root.onPreviewKeyDown(self.handlers, (RuntimeObject? _sender, KeyRoutedEventArgs? event) => {
-			@weak(self)?.takeKey(event);
-		});
-		root.onContextRequested(self.handlers, (UIElement? _sender, ContextRequestedEventArgs? event) => {
-			@weak(self)?.takeRequest(event);
-		});
 	}
 
 	private void takePointer(PointerStep step, PointerRoutedEventArgs? event) {
@@ -370,7 +345,46 @@ public class WinUIBackend implements IUIBackend, IUIQuestions, IUIMenuButtons, I
 			self.answers.endDrags(session);
 			session.showFrame(self.frames.seenAt());
 			self.settle();
+			string hint = session.host.hints.shownText;
+			Rect anchor = hint.isEmpty ? Rect() : (self.peers[session.host.hints.shownNode].rect || Rect());
+			self.window.syncTooltip(hint, anchor, self.colors.isDark);
 		}
+	}
+
+	public bool isFullScreen { get => self.window.isFullScreen; }
+	public void setMinSize(Size minSize) {
+		self.ensureOpen();
+		self.window.setMinSize(minSize);
+	}
+	public void setFullScreen(bool isFullScreen) {
+		self.ensureOpen();
+		self.window.setFullScreen(isFullScreen);
+	}
+	public void setAbove(bool isAbove) {
+		self.ensureOpen();
+		self.window.setAbove(isAbove);
+	}
+	public void setQuiet(bool isQuiet) {
+		self.ensureOpen();
+		self.window.setQuiet(isQuiet);
+	}
+	public void setPrivate(bool isPrivate) {
+		self.ensureOpen();
+		self.window.setPrivate(isPrivate);
+	}
+	public void setRepresentedFile(string path, bool isEdited) {
+		self.ensureOpen();
+		self.window.setRepresentedFile(path, isEdited);
+	}
+	public void minimize() {
+		self.ensureOpen();
+		self.window.minimize();
+	}
+	public void setCursor(Cursor cursor) {
+		self.window.setCursor(cursor);
+	}
+	public void announce(string text, AnnouncementPriority priority = AnnouncementPriority.Polite) {
+		self.window.announce(text, priority);
 	}
 
 	public void showWindow() {
@@ -401,6 +415,10 @@ public class WinUIBackend implements IUIBackend, IUIQuestions, IUIMenuButtons, I
 		} else {
 			session.readColorsAgain();
 		}
+		if (now.lessTransparency != before.lessTransparency) {
+			self.showTheme(self.colors.theme);
+		}
+		session.followPerson();
 		self.dressAll();
 		self.askForFrame();
 	}
@@ -480,13 +498,7 @@ public class WinUIBackend implements IUIBackend, IUIQuestions, IUIMenuButtons, I
 	}
 
 	private void showTheme(ThemeMode theme) {
-		bool isOfPerson = theme == ThemeMode.HighContrast && self.program.choices.theme == ThemeMode.HighContrast;
-		self.accent.show(theme == ThemeMode.HighContrast && !isOfPerson ? AppContrast(self.colors.of(Ink.Accent), self.colors.of(Ink.AccentForeground), self.colors.of(Ink.Border)) : null);
-		self.window.setTheme(isOfPerson ? null : self.colors.of(Ink.Canvas).luminance < 0.3);
-		Color? ground = self.colors.ownOf(Ink.Canvas);
-		self.window.paintTitle(ground == null ? null : gdiColor(ground), ground == null ? null : gdiColor(self.colors.of(Ink.TextPrimary)));
-		self.window.root.background = self.views.brushOf(packedColor(self.colors.of(Ink.Canvas)));
-		self.window.setAround(self.views.brushOf(packedColor(self.colors.of(Ink.Canvas))));
+		applyWinUITheme(self.window, self.views, self.accent, self.colors, theme, self.program.choices.theme == ThemeMode.HighContrast);
 	}
 
 	/// Gives all views the colors of now.
@@ -766,51 +778,17 @@ public class WinUIBackend implements IUIBackend, IUIQuestions, IUIMenuButtons, I
 
 	/// Shows the mark around a view that has the keys and is no control of WinUI, or takes it away.
 	private void showRing(Handle<View> node, WinUIPeer peer, bool isShown) {
-		WinUIRing? ring = peer.ring;
-		if (ring == null) {
-			if (!isShown) {
-				return;
-			}
-			UIElementCollection? around = peer.wrap(self.views, self.aroundOf(peer)).children;
-			ring = WinUIRing(self.views.border(), self.views.border());
-			around?.append(ring.outer);
-			around?.append(ring.inner);
-			peer.ring = ring;
-			self.views.move(ring.inner, RING_WIDTH, RING_WIDTH);
+		if (showPeerRing(self.views, self.colors, peer, self.aroundOf(peer), isShown)) {
 			self.placeAgain(node, peer);
-			ring.fit(peer.rect);
+			peer.ring?.fit(peer.rect);
 		}
-		ring.draw(self.views, isShown ? packedColor(self.colors.of(Ink.TextPrimary)) : 0, isShown ? packedColor(self.colors.of(Ink.Canvas)) : 0);
 	}
 
-	/// Shows the box behind `node`, or none.
+	/// Shows the box or validation border behind/around `node`, or none.
 	private void dress(ViewTree tree, Handle<View> node, WinUIPeer peer) {
-		if (isWinUIControl(peer.kind) || peer.kind == ControlKind.ProgressIndicator || peer.kind == ControlKind.LevelIndicator) {
-			return;
+		if (dressPeerBox(self.views, self.colors, self.window, tree, node, peer, self.aroundOf(peer))) {
+			self.placeAgain(node, peer);
 		}
-		if (peer.kind == ControlKind.Window) {
-			self.window.root.background = self.views.brushOf(packedColor(tree.backgroundOf(node) || self.colors.of(Ink.Canvas)));
-			return;
-		}
-		BoxLook look = boxOf(tree, node, peer.kind, self.colors, peer.rect.size);
-		Border? box = peer.box;
-		if (box == null && !look.isSeen) {
-			return;
-		}
-		if (box == null) {
-			box = self.views.border();
-			box.width = Math.max(0.0, peer.frame.width);
-			box.height = Math.max(0.0, peer.frame.height);
-			// The box of a scroll view stays while its content moves.
-			UIElementCollection? inside = peer.scroll == null ? peer.inside : null;
-			if (inside == null) {
-				inside = peer.wrap(self.views, self.aroundOf(peer)).children;
-				self.placeAgain(node, peer);
-			}
-			inside?.insertAt(0, box);
-			peer.box = box;
-		}
-		self.views.dress(box, packedColor(look.fill), packedColor(look.line), look.width, look.radius);
 	}
 
 	private void markPicture(Handle<View> node, WinUIPeer peer) {
@@ -936,7 +914,7 @@ public class WinUIBackend implements IUIBackend, IUIQuestions, IUIMenuButtons, I
 		}
 		ViewTree? tree = self.tree;
 		if (tree != null && tree.isValid(node)) {
-			self.controls.fit(tree, node, peer);
+			self.controls.fit(tree, node, peer, self.aroundOf(peer), (n, d) => @weak(self).answers?.step(n, d), (n) => @weak(self).answers?.pickColor(n));
 		}
 		if (i64(Math.round(peer.rect.width * self.scale)) != peer.drawnWidth || i64(Math.round(peer.rect.height * self.scale)) != peer.drawnHeight) {
 			self.markPicture(node, peer);

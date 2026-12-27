@@ -77,7 +77,7 @@ symbols = [
 	"SetLayeredWindowAttributes", "HideCaret", "ShowCaret", "LoadLibraryExW", "LoadStringW", "CreateMenu", "CreatePopupMenu", "InsertMenuItemW",
 	"DeleteMenu", "GetMenuItemCount", "DestroyMenu", "SetMenu", "DrawMenuBar", "SetMenuInfo", "TrackPopupMenuEx", "ExcludeClipRect",
 	"GetCurrentProcess", "SetForegroundWindow", "AllowSetForegroundWindow", "GetActiveWindow", "RegisterWindowMessageW", "GetCommandLineW",
-	"FindWindowExW", "GetWindowThreadProcessId", "threadOf", "GetConsoleWindow", "GetSystemMetricsForDpi", "CreateIconIndirect", "DestroyIcon", "iconInside", "thisProgram", "RECT", "POINT", "MSG", "PAINTSTRUCT",
+	"FindWindowExW", "GetWindowThreadProcessId", "threadOf", "GetConsoleWindow", "GetSystemMetricsForDpi", "CreateIconIndirect", "DestroyIcon", "iconInside", "thisProgram", "SetWindowDisplayAffinity", "SetCursor", "DestroyCursor", "RECT", "POINT", "MSG", "PAINTSTRUCT",
 	"WNDCLASSEXW", "ACTCTXW", "BITMAPINFO", "MARGINS", "MONITORINFO", "MONITORINFOEXW", "DEVMODEW", "SCROLLINFO", "DWM_TIMING_INFO", "POINTER_INFO", "POINTER_PEN_INFO",
 	"MOUSEMOVEPOINT", "GESTUREINFO", "GESTURECONFIG", "POINTS",
 	"TRACKMOUSEEVENT", "COMBOBOXINFO", "MENUITEMINFOW", "MENUINFO", "ICONINFO", "TPMPARAMS",
@@ -89,6 +89,7 @@ HWND = { ownership = "borrowed", nullable = false, send = true }
 Win32DPIContext = { types = ["DPI_AWARENESS_CONTEXT"], ownership = "borrowed" }
 Win32Menu = { types = ["HMENU"], ownership = "borrowed" }
 Win32Icon = { types = ["HICON"], ownership = "borrowed" }
+Win32Cursor = { types = ["HCURSOR"], ownership = "borrowed" }
 Win32Brush = { types = ["HBRUSH"], ownership = "borrowed" }
 Win32Bitmap = { types = ["HBITMAP"], ownership = "borrowed" }
 Win32Object = { types = ["HGDIOBJ"], ownership = "borrowed" }
@@ -232,6 +233,9 @@ iconInside = { of = "LoadImageW", status = "none", result = "nullable_handle:Win
 thisProgram = { of = "GetModuleHandleW", status = "nullWin", parameters = { arg0 = "null" } }
 CreateIconIndirect = { status = "nullWin", parameters = { arg0 = "handle:ICONINFO" } }
 DestroyIcon = { status = "none" }
+SetWindowDisplayAffinity = { status = "none" }
+SetCursor = { status = "none", result = "nullable_handle:Win32Cursor", parameters = { arg0 = "nullable" } }
+DestroyCursor = { status = "none" }
 GetPointerInfoHistory = { status = "none", parameters = { arg1 = "raw_buffer", arg2 = "handle:POINTER_INFO" } }
 GetPointerPenInfoHistory = { status = "none", parameters = { arg1 = "raw_buffer", arg2 = "handle:POINTER_PEN_INFO" } }
 GetMouseMovePointsEx = { status = "none", parameters = { arg1 = "raw_buffer", arg2 = "raw_buffer" } }
@@ -771,3 +775,59 @@ methods = [
 	{ name = "canAcross", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
 	{ name = "canDown", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
 ]
+
+# UI Automation live announcements (Windows 10 1709+).
+
+[[native.libraries]]
+os = ["windows"]
+modules = ["Library.UI.Win32.RawReaderNotify"]
+system = "uiautomationcore"
+
+[[native.bindings]]
+module = "Library.UI.Win32.RawReaderNotify"
+os = ["windows"]
+sdk-header = ["windows.h", "uiautomation.h"]
+symbols = ["hostNotifyProvider", "UiaRaiseNotificationEvent"]
+
+[native.bindings.resources]
+HWND.module = "Library.UI.Win32.RawWin32"
+ToldText.module = "Library.UI.Win32.RawReader"
+NotifyProvider = { types = ["IRawElementProviderSimple *"], ownership = "counted", retain = "btrc__com_addref_call__", release = "btrc__com_release_call__" }
+
+[native.bindings.overrides]
+hostNotifyProvider = { of = "UiaHostProviderFromHwnd", status = "none", parameters = { elprov = "out_handle:NotifyProvider" } }
+UiaRaiseNotificationEvent = { status = "none" }
+
+# System cursor IDs (`IDC_*` integer resource identifiers passed as `LPCWSTR`).
+
+[[native.bindings]]
+module = "Library.UI.Win32.RawCursors"
+os = ["windows"]
+sdk-header = ["windows.h", "winuser.h"]
+symbols = ["loadSystemCursor"]
+
+[native.bindings.resources]
+Win32Cursor.module = "Library.UI.Win32.RawWin32"
+CursorId = { types = ["LPCWSTR"], ownership = "borrowed" }
+
+[native.bindings.overrides]
+loadSystemCursor = { of = "LoadCursorW", status = "none", result = "nullable_handle:Win32Cursor", parameters = { arg0 = "null", arg1 = "as:u64" } }
+
+# Native color chooser dialog for `ColorField`.
+
+[[native.libraries]]
+os = ["windows"]
+modules = ["Library.UI.Win32.RawColorDialog"]
+system = "comdlg32"
+
+[[native.bindings]]
+module = "Library.UI.Win32.RawColorDialog"
+os = ["windows"]
+sdk-header = ["windows.h", "commdlg.h"]
+symbols = ["ChooseColorW"]
+
+[native.bindings.resources]
+ColorDialogArg = { types = ["LPCHOOSECOLORW"], ownership = "borrowed" }
+
+[native.bindings.overrides]
+ChooseColorW = { status = "none", blocking = "", parameters = { arg0 = "as:u64" } }

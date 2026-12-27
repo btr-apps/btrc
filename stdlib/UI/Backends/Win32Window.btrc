@@ -1,11 +1,13 @@
 //! Win32Window: a window of Windows that a `Win32Backend` fills, and what the display can do that it is on.
 
 import Library.Geometry.{Point, Rect};
+import Library.Image.{Color, Image, PixelFormat};
 import Library.Interop.Windows.WideString;
 import Library.System.Env;
-import Library.UI.Backends.{Win32AppIcon, Win32Constants, Win32Program};
+import Library.UI.Backends.{UIBackend, Win32AppIcon, Win32Constants, Win32Menus, Win32Palette, Win32Program};
 import Library.UI.FrameBuffer;
-import Library.UI.Win32.RawWin32;
+import Library.UI.Input.Cursor;
+import Library.UI.Win32.{RawColorDialog, RawCursors, RawMessageWriting, RawReader, RawReaderNotify, RawWin32};
 import Library.UI.ThemeCatalog;
 
 /// How many pictures a second the display shows that most of `window` is on, or null if Windows doesn't say. The settings of a display
@@ -87,10 +89,10 @@ public class Win32Window {
 	}
 
 	/// Opens a window whose content is `width` by `height` points large. `show` puts it on the display.
-	static Win32Window create(Win32Program program, string title, f64 width, f64 height, ThemeMode theme = ThemeMode.Dark) {
+	static Win32Window create(Win32Program program, string title, f64 width, f64 height, ThemeMode theme = ThemeMode.Dark, bool lessTransparency = false) {
 		Win32Window made = Win32Window(program, title, worksInBackground());
 		try {
-			made.setThemeMode(theme);
+			made.setThemeMode(theme, lessTransparency);
 			made.setContentSize(width, height);
 			made.showIcon();
 		} catch (IError error) {
@@ -193,10 +195,8 @@ public class Win32Window {
 	}
 
 	/// Colors the title bar for `theme`, and lets the desktop shine through it where Windows can.
-	public void setThemeMode(ThemeMode theme) {
-		HWND window = self.handle();
-		setWindowNumber(window, DWMWA_USE_IMMERSIVE_DARK_MODE, theme == ThemeMode.Light ? 0 : 1);
-		setWindowNumber(window, DWMWA_SYSTEMBACKDROP_TYPE, theme == ThemeMode.HighContrast ? DWMSBT_NONE : DWMSBT_MAINWINDOW);
+	public void setThemeMode(ThemeMode theme, bool lessTransparency = false) {
+		applyWindowBackdrop(self.handle(), theme, lessTransparency, false);
 	}
 
 	/// Gives the title bar the colors `ground` and `text`, as GDI has them, or Windows' own for `DWMWA_COLOR_DEFAULT`.
@@ -266,4 +266,317 @@ public class Win32Window {
 	~Win32Window() {
 		self.close();
 	}
+}
+
+/// Applies Windows 11 Fluent DWM frame defaults: immersive dark mode, rounded corners, and Mica/Acrylic backdrop
+/// (falling back cleanly to solid `DWMSBT_NONE` when `lessTransparency` or `ThemeMode.HighContrast` is active).
+void applyWindowBackdrop(HWND window, ThemeMode theme, bool lessTransparency, bool isPopup = false) {
+	setWindowNumber(window, DWMWA_USE_IMMERSIVE_DARK_MODE, theme == ThemeMode.Light ? 0 : 1);
+	if (theme != ThemeMode.HighContrast) {
+		setWindowNumber(window, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND);
+	}
+	u32 backdrop = lessTransparency || theme == ThemeMode.HighContrast ? DWMSBT_NONE : (isPopup ? DWMSBT_TRANSIENTWINDOW : DWMSBT_MAINWINDOW);
+	setWindowNumber(window, DWMWA_SYSTEMBACKDROP_TYPE, backdrop);
+}
+
+/// Shared native Windows `IUIWindowProperties` implementation for both Win32 and WinUI 3 windows.
+class Win32WindowProps {
+	bool isFullScreen { get; private set; } = false;
+	bool isAbove { get; private set; } = false;
+	bool isQuiet { get; private set; } = false;
+	bool isPrivate { get; private set; } = false;
+	Size minSize { get; private set; } = Size();
+	string representedFile { get; private set; } = "";
+	bool isEdited { get; private set; } = false;
+	private string baseTitle = "";
+	private i64 savedStyle = 0;
+	private RECT savedRect = RECT();
+	private bool hasSaved = false;
+
+	Win32WindowProps() {}
+
+	void setMinSize(Size minSize) {
+		self.minSize = Size(Math.max(0.0, minSize.width), Math.max(0.0, minSize.height));
+	}
+
+	/// Applies `minSize` to Windows' `WM_GETMINMAXINFO` struct in physical DPI-scaled pixels.
+	bool applyMinMaxInfo(HWND window, i64 second, bool hasBar) {
+		if (self.minSize.width <= 0.0 && self.minSize.height <= 0.0) {
+			return false;
+		}
+		MemoryRange<u32> words = MemoryRange.allocate<u32>(10);
+		if (!readQuestion(second, words)) {
+			return false;
+		}
+		u32 dpi = GetDpiForWindow(window);
+		f64 scale = dpi > 0 ? f64(dpi) / PIXELS_AN_INCH : 1.0;
+		MemoryRange<RECT> frame = MemoryRange.allocate<RECT>(1);
+		frame[0] = RECT(0, 0, i32(Math.round(self.minSize.width * scale)), i32(Math.round(self.minSize.height * scale)));
+		AdjustWindowRectExForDpi(frame, u32(GetWindowLongPtrW(window, GWL_STYLE)), hasBar ? 1 : 0, WS_EX_CONTROLPARENT, dpi);
+		if (self.minSize.width > 0.0) {
+			words[6] = u32(Math.max(i32(words[6]), frame[0].right - frame[0].left));
+		}
+		if (self.minSize.height > 0.0) {
+			words[7] = u32(Math.max(i32(words[7]), frame[0].bottom - frame[0].top));
+		}
+		WriteProcessMemory(GetCurrentProcess(), u64(second), words.asBytes(), 40);
+		return true;
+	}
+
+	void setPrivate(HWND window, bool isPrivate) {
+		self.isPrivate = isPrivate;
+		SetWindowDisplayAffinity(window, isPrivate ? WDA_EXCLUDEFROMCAPTURE : WDA_NONE);
+	}
+
+	void setAbove(HWND window, bool isAbove) {
+		self.isAbove = isAbove;
+		SetWindowPos(window, isAbove ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+	}
+
+	void setQuiet(HWND _window, bool isQuiet) {
+		self.isQuiet = isQuiet;
+	}
+
+	void setFullScreen(HWND window, bool fullScreen) {
+		if (fullScreen == self.isFullScreen) {
+			return;
+		}
+		self.isFullScreen = fullScreen;
+		if (fullScreen) {
+			self.savedStyle = GetWindowLongPtrW(window, GWL_STYLE);
+			self.savedRect = GetWindowRect(window);
+			self.hasSaved = true;
+			Win32Monitor? monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+			MONITORINFOEXW info = MONITORINFOEXW();
+			if (monitor != null && GetMonitorInfoW(monitor, info) != 0) {
+				SetWindowLongPtrW(window, GWL_STYLE, self.savedStyle & ~i64(WS_CAPTION | WS_THICKFRAME));
+				RECT r = info.rcMonitor;
+				SetWindowPos(window, self.isAbove ? HWND_TOPMOST : HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_FRAMECHANGED | SWP_NOOWNERZORDER);
+			}
+		} else if (self.hasSaved) {
+			self.hasSaved = false;
+			SetWindowLongPtrW(window, GWL_STYLE, self.savedStyle);
+			RECT r = self.savedRect;
+			SetWindowPos(window, self.isAbove ? HWND_TOPMOST : HWND_NOTOPMOST, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_FRAMECHANGED | SWP_NOOWNERZORDER);
+		}
+	}
+
+	/// Formats a window title reflecting unsaved edits (`*` suffix when edited and not already marked).
+	string formatTitle(string title) {
+		self.baseTitle = title;
+		if (!self.isEdited || title.isEmpty || title.endsWith("*")) {
+			return title;
+		}
+		return f"{title} *";
+	}
+
+	string setRepresentedFile(string path, bool isEdited) {
+		self.representedFile = path;
+		self.isEdited = isEdited;
+		return self.formatTitle(self.baseTitle);
+	}
+
+	void minimize(HWND window) {
+		ShowWindow(window, SW_MINIMIZE);
+	}
+}
+
+/// Maps `Cursor` values to native Win32 `IDC_*` system cursor resource IDs.
+@realtime u64 systemCursorId(Cursor cursor) {
+	switch (cursor) {
+		case Cursor.Pointer:
+			return IDC_HAND;
+		case Cursor.Text:
+			return IDC_IBEAM;
+		case Cursor.Crosshair:
+			return IDC_CROSS;
+		case Cursor.Move, Cursor.Grabbing:
+			return IDC_SIZEALL;
+		case Cursor.Grab:
+			return IDC_HAND;
+		case Cursor.ResizeSideways:
+			return IDC_SIZEWE;
+		case Cursor.ResizeUpDown:
+			return IDC_SIZENS;
+		case Cursor.ResizeNWSE:
+			return IDC_SIZENWSE;
+		case Cursor.ResizeNESW:
+			return IDC_SIZENESW;
+		case Cursor.NotAllowed:
+			return IDC_NO;
+		case Cursor.Wait:
+			return IDC_WAIT;
+		default:
+			return IDC_ARROW;
+	}
+}
+
+/// Shared native Win32 pointer cursor host for both Win32 and WinUI 3 windows.
+class Win32CursorHost {
+	Cursor current { get; private set; } = Cursor.Default;
+	private Win32Cursor? active = null;
+	private Win32Icon? ownedCustom = null;
+
+	Win32CursorHost() {}
+
+	void setCursor(Cursor cursor) {
+		if (cursorEquals(cursor, self.current) && self.active != null) {
+			return;
+		}
+		self.releaseCustom();
+		self.current = cursor;
+		Win32Cursor? loaded = loadSystemCursor(systemCursorId(cursor));
+		self.active = loaded;
+		if (loaded != null) {
+			SetCursor(loaded);
+		}
+	}
+
+	/// Handles `WM_SETCURSOR` inside the client area so Windows keeps the active cursor shape.
+	i64? handleSetCursor(i64 second) {
+		if ((second & 0xFFFF) != i64(HTCLIENT)) {
+			return null;
+		}
+		Win32Cursor? active = self.active;
+		if (active == null || cursorEquals(self.current, Cursor.Default)) {
+			return null;
+		}
+		SetCursor(active);
+		return 1;
+	}
+
+	@noThrow private void releaseCustom() {
+		Win32Icon? custom = self.ownedCustom;
+		self.ownedCustom = null;
+		if (custom != null) {
+			try {
+				DestroyIcon(custom);
+			} catch (IError ignored) {}
+		}
+	}
+
+	@noThrow void close() {
+		self.releaseCustom();
+		self.active = null;
+	}
+}
+
+/// Shared native `tooltips_class32` tracked tooltip for `View.hint(...)` and command/icon-button hints.
+class Win32Tooltip {
+	private HWND? tip = null;
+	private bool isAdded = false;
+	private bool isVisible = false;
+	private string lastText = "";
+	private bool isDark = false;
+	private MemoryRange<POINT> corner = MemoryRange.allocate<POINT>(1);
+
+	Win32Tooltip() {}
+
+	void sync(Win32Program program, HWND owner, string text, Rect anchor, f64 scale, bool isDark) {
+		if (text.isEmpty || worksInBackground()) {
+			self.hide(program, owner);
+			return;
+		}
+		HWND tip = self.ensure(owner, isDark, scale);
+		if (self.isDark != isDark) {
+			self.applyTheme(tip, isDark);
+		}
+		i64 info = program.room.holdToolInfo(owner.rawAddress(), TTF_TRACK | TTF_ABSOLUTE, text);
+		if (!self.isAdded) {
+			SendMessageW(tip, TTM_ADDTOOLW, 0, info);
+			self.isAdded = true;
+		} else if (text != self.lastText) {
+			SendMessageW(tip, TTM_UPDATETIPTEXTW, 0, info);
+		}
+		self.lastText = text;
+		self.corner[0] = POINT(i32(Math.round(anchor.x * scale)), i32(Math.round((anchor.bottom + 6.0) * scale)));
+		ClientToScreen(owner, self.corner);
+		i64 xy = i64(self.corner[0].x & 0xFFFF) | (i64(self.corner[0].y & 0xFFFF) << 16);
+		SendMessageW(tip, TTM_TRACKPOSITION, 0, xy);
+		if (!self.isVisible) {
+			SendMessageW(tip, TTM_TRACKACTIVATE, 1, info);
+			self.isVisible = true;
+		}
+	}
+
+	void hide(Win32Program program, HWND owner) {
+		HWND? tip = self.tip;
+		if (tip == null || !self.isVisible) {
+			return;
+		}
+		self.isVisible = false;
+		self.lastText = "";
+		i64 info = program.room.holdToolInfo(owner.rawAddress(), TTF_TRACK | TTF_ABSOLUTE, "");
+		SendMessageW(tip, TTM_TRACKACTIVATE, 0, info);
+	}
+
+	void setDark(bool isDark) {
+		HWND? tip = self.tip;
+		if (tip != null && self.isDark != isDark) {
+			self.applyTheme(tip, isDark);
+		}
+	}
+
+	private HWND ensure(HWND owner, bool isDark, f64 scale) {
+		HWND? existing = self.tip;
+		if (existing != null) {
+			return existing;
+		}
+		HWND made = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, utf8ToWideNullTerminated(TOOLTIPS_CLASS), utf8ToWideNullTerminated(""), WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX, 0, 0, 0, 0, owner);
+		SendMessageW(made, TTM_SETMAXTIPWIDTH, 0, i64(Math.round(320.0 * scale)));
+		setWindowNumber(made, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUNDSMALL);
+		self.applyTheme(made, isDark);
+		self.tip = made;
+		return made;
+	}
+
+	private void applyTheme(HWND tip, bool isDark) {
+		self.isDark = isDark;
+		setWindowNumber(tip, DWMWA_USE_IMMERSIVE_DARK_MODE, isDark ? 1 : 0);
+		SetWindowTheme(tip, isDark ? utf8ToWideNullTerminated("DarkMode_Explorer") : null, null);
+	}
+
+	@noThrow void close() {
+		HWND? tip = self.tip;
+		self.tip = null;
+		self.isAdded = false;
+		self.isVisible = false;
+		if (tip != null) {
+			try {
+				DestroyWindow(tip);
+			} catch (IError ignored) {}
+		}
+	}
+}
+
+/// Raises a UI Automation live notification announcement for `window` when assistive technology is listening.
+void announceUIA(HWND window, string text, AnnouncementPriority priority) {
+	if (text.isEmpty || UiaClientsAreListening() == 0) {
+		return;
+	}
+	try {
+		var (status, provider) = hostNotifyProvider(window);
+		if (status >= 0) {
+			i32 mode = priority == AnnouncementPriority.Assertive ? UIA_NOTIFY_IMPORTANT_ALL : UIA_NOTIFY_MOST_RECENT;
+			UiaRaiseNotificationEvent(provider, UIA_NOTIFY_OTHER, mode, makeToldText(utf8ToWideNullTerminated(text.replace("\0", ""))), makeToldText(utf8ToWideNullTerminated("btrc.ui.announce")));
+		}
+	} catch (IError ignored) {}
+}
+
+/// Opens Windows' native `ChooseColorW` color dialog for `ColorField`, returning the chosen color or null when canceled.
+Color? pickWindowsColor(Win32Program program, HWND owner, Color initial) {
+	if (worksInBackground()) {
+		return null;
+	}
+	u32 rgbIn = u32(initial.r) | (u32(initial.g) << 8) | (u32(initial.b) << 16);
+	u64 addr = program.room.holdColorDialog(owner.rawAddress(), rgbIn, CC_RGBINIT | CC_FULLOPEN);
+	if (ChooseColorW(addr) == 0) {
+		return null;
+	}
+	MemoryRange<u32> out = MemoryRange.allocate<u32>(8);
+	if (!readQuestion(i64(addr), out)) {
+		return null;
+	}
+	u32 rgb = out[6] & 0xFFFFFF;
+	return Color(u8(rgb & 0xFF), u8((rgb >> 8) & 0xFF), u8((rgb >> 16) & 0xFF), 255);
 }

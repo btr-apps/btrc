@@ -9,7 +9,7 @@ import Library.UI.ControlCatalog;
 import Library.UI.Input.TextPurpose;
 import Library.UI.Win32.{RawCommonControls, RawWin32};
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{FieldParts, NodeMenu, ViewTree};
+import Library.UI.Tree.{FieldParts, FormParts, NodeMenu, ViewTree};
 import Library.UI.View.View;
 
 /// Windows knows a control by the slot of its node and this.
@@ -64,7 +64,7 @@ class Win32Controls {
 			return null;
 		}
 		HWND made = self.program.openControl(name, style | WS_CHILD | WS_CLIPSIBLINGS, WS_EX_TRANSPARENT, window, owner, slot, slot + FIRST_CONTROL);
-		if (kind == ControlKind.Slider) {
+		if (kind == ControlKind.Slider || kind == ControlKind.RangeSlider) {
 			SendMessageW(made, TBM_SETRANGEMIN, 0, 0);
 			SendMessageW(made, TBM_SETRANGEMAX, 0, SLIDER_STEPS);
 			SendMessageW(made, TBM_SETLINESIZE, 0, i64(SMALL_STEP));
@@ -78,7 +78,7 @@ class Win32Controls {
 				setWindowNumber(list, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUNDSMALL);
 			}
 		}
-		if (controlIsTyped(kind)) {
+		if (isWin32Field(kind)) {
 			// Otherwise a person can type and paste no more than 30,000 letters.
 			SendMessageW(made, EM_SETLIMITTEXT, 0, 0);
 			SendMessageW(made, EM_SETEXTENDEDSTYLE, ES_EX_CONVERT_EOL_ON_PASTE, i64(ES_EX_CONVERT_EOL_ON_PASTE));
@@ -95,12 +95,12 @@ class Win32Controls {
 	}
 
 	void setFont(ViewTree tree, Handle<View> node, ControlKind kind, HWND control, f64 scale) {
-		if (!controlIsTyped(kind) && kind != ControlKind.Picker) {
+		if (!isWin32Field(kind) && kind != ControlKind.Picker) {
 			return;
 		}
 		i64 margins = SendMessageW(control, EM_GETMARGINS, 0, 0);
 		SendMessageW(control, WM_SETFONT, self.fonts.of(self.program.fonts.of(tree.fontOf(node)), scale).rawAddress(), 1);
-		if (controlIsTyped(kind)) {
+		if (isWin32Field(kind)) {
 			// A field takes other ones with each font.
 			SendMessageW(control, EM_SETMARGINS, EC_BOTHMARGINS, margins);
 		}
@@ -135,13 +135,14 @@ class Win32Controls {
 		}
 		switch (kind) {
 			case ControlKind.Switch:
-				if ((changed & PROP_BIT_CHECKED) != 0) {
-					SendMessageW(control, BM_SETCHECK, tree.isChecked(node) ? 1 : 0, 0);
+				if ((changed & (PROP_BIT_CHECKED | PROP_BIT_MIXED)) != 0) {
+					u64 checkState = isMixed(tree, node) ? BST_INDETERMINATE : (tree.isChecked(node) ? BST_CHECKED : BST_UNCHECKED);
+					SendMessageW(control, BM_SETCHECK, checkState, 0);
 				}
-			case ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField, ControlKind.TextArea:
+			case ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField, ControlKind.TextArea, ControlKind.NumberField, ControlKind.DateField, ControlKind.ColorField:
 				self.tellField(tree, node, kind, control, changed);
-			case ControlKind.Slider:
-				if ((changed & (PROP_BIT_VALUE | PROP_BIT_MIN_VALUE | PROP_BIT_MAX_VALUE)) != 0) {
+			case ControlKind.Slider, ControlKind.RangeSlider:
+				if ((changed & (PROP_BIT_VALUE | PROP_BIT_MIN_VALUE | PROP_BIT_MAX_VALUE | PROP_BIT_RANGE_HIGH)) != 0) {
 					f64 low = tree.minValueOf(node);
 					f64 span = tree.maxValueOf(node) - low;
 					f64 part = span > 0.0 ? Math.clamp((tree.valueOf(node) - low) / span, 0.0, 1.0) : 0.0;
@@ -165,6 +166,9 @@ class Win32Controls {
 			}
 		}
 		TextPurpose purpose = purposeOf(tree, node);
+		if (purpose == TextPurpose.Plain && kind == ControlKind.NumberField) {
+			purpose = TextPurpose.Number;
+		}
 		if (self.program.hasInputScope && (changed & PROP_BIT_PURPOSE) != 0 && (purpose != TextPurpose.Plain || self.hasPurposes)) {
 			self.hasPurposes = true;
 			setPurposeOf(control, purpose);
@@ -199,9 +203,10 @@ class Win32Controls {
 		if (kind == ControlKind.TextArea) {
 			return Rect(rect.x + FIELD_INSET, rect.y + AREA_DOWN, Math.max(0.0, rect.width - FIELD_INSET - AREA_EDGE), Math.max(0.0, rect.height - 2.0 * AREA_DOWN));
 		}
-		f64 before = kind == ControlKind.SearchField ? SEARCH_ROOM : FIELD_INSET;
+		f64 before = kind == ControlKind.SearchField ? SEARCH_ROOM : (kind == ControlKind.ColorField ? Math.max(24.0, rect.height - 4.0) + 6.0 : FIELD_INSET);
+		f64 after = kind == ControlKind.NumberField && rect.width > 64.0 ? 2.0 * NUMBER_STEP_WIDTH + 4.0 : (kind == ControlKind.DateField && rect.width > 56.0 ? SEARCH_ROOM : FIELD_INSET);
 		var (high, top) = self.program.fonts.of(font).placeInField(rect.height);
-		return Rect(rect.x + before, rect.y + top, Math.max(0.0, rect.width - before - FIELD_INSET), high);
+		return Rect(rect.x + before, rect.y + top, Math.max(0.0, rect.width - before - after), high);
 	}
 
 	/// Fits the parts of a control that has another size now.

@@ -42,19 +42,22 @@ struct Win32Choices {
 	const bool isTaskbarLight;
 	/// Whether the person wants less motion.
 	const bool reducesMotion;
+	/// Whether the person has disabled Windows transparency effects (Acrylic/Mica fallback).
+	const bool lessTransparency;
 	/// How many lines a notch of the wheel scrolls, and how many letters to the side.
 	const f64 wheelDown;
 	const f64 wheelAcross;
 
-	Person person { get => Person(moreContrast = self.theme == ThemeMode.HighContrast, lessMotion = self.reducesMotion, textSize = self.textScale); }
+	Person person { get => Person(moreContrast = self.theme == ThemeMode.HighContrast, lessMotion = self.reducesMotion, lessTransparency = self.lessTransparency, textSize = self.textScale); }
 
 	/// Asks Windows. What it doesn't know stays as it is without a choice. Before Windows 10 all apps are light.
 	static Win32Choices read() {
 		MemoryRange<u8>? accents = settingOf(ACCENT_KEY, "AccentPalette", RRF_RT_REG_BINARY, ACCENTS_LENGTH);
 		i64 isLight = numberOf(settingOf(THEME_KEY, "AppsUseLightTheme", RRF_RT_REG_DWORD, 4), 1);
 		i64 percent = numberOf(settingOf(ACCESS_KEY, "TextScaleFactor", RRF_RT_REG_DWORD, 4), 100);
+		bool lessTransparency = numberOf(settingOf(THEME_KEY, "EnableTransparency", RRF_RT_REG_DWORD, 4), 1) == 0;
 		ThemeMode theme = hasHighContrast() ? ThemeMode.HighContrast : (isLight == 0 ? ThemeMode.Dark : ThemeMode.Light);
-		return Win32Choices(theme, accentAt(accents, ACCENT_IN_LIGHT, Color.hex(0x005FB8FF)), accentAt(accents, ACCENT_IN_DARK, Color.hex(0x60CDFFFF)), f64(Math.clamp(percent, 100, 225)) / 100.0, windowsColor(COLOR_WINDOW), windowsColor(COLOR_WINDOWTEXT), windowsColor(COLOR_HIGHLIGHT), windowsColor(COLOR_HIGHLIGHTTEXT), windowsColor(COLOR_HOTLIGHT), numberOf(settingOf(THEME_KEY, "SystemUsesLightTheme", RRF_RT_REG_DWORD, 4), 0) != 0, !hasAnimations(), linesOfNotch(SPI_GETWHEELSCROLLLINES), linesOfNotch(SPI_GETWHEELSCROLLCHARS));
+		return Win32Choices(theme, accentAt(accents, ACCENT_IN_LIGHT, Color.hex(0x005FB8FF)), accentAt(accents, ACCENT_IN_DARK, Color.hex(0x60CDFFFF)), f64(Math.clamp(percent, 100, 225)) / 100.0, windowsColor(COLOR_WINDOW), windowsColor(COLOR_WINDOWTEXT), windowsColor(COLOR_HIGHLIGHT), windowsColor(COLOR_HIGHLIGHTTEXT), windowsColor(COLOR_HOTLIGHT), numberOf(settingOf(THEME_KEY, "SystemUsesLightTheme", RRF_RT_REG_DWORD, 4), 0) != 0, !hasAnimations(), lessTransparency, linesOfNotch(SPI_GETWHEELSCROLLLINES), linesOfNotch(SPI_GETWHEELSCROLLCHARS));
 	}
 }
 
@@ -133,6 +136,19 @@ class Win32Palette {
 	}
 
 	bool isDark { get => self.theme != ThemeMode.Light; }
+
+	/// Whether surfaces must remain solid opaque without Acrylic/Mica translucency.
+	bool lessTransparency { get => self.choices.lessTransparency || self.theme == ThemeMode.HighContrast; }
+
+	/// Fluent Acrylic/Mica translucent surface color for `ink`, falling back cleanly to solid when `lessTransparency` or HighContrast is active.
+	Color glassOf(Ink ink) {
+		Color base = self.of(ink);
+		if (self.lessTransparency || self.isOfPerson) {
+			return base;
+		}
+		u8 alpha = self.isDark ? 0xE2 : 0xEA;
+		return Color(base.r, base.g, base.b, alpha);
+	}
 
 	/// Whether the person has high contrast on for all apps. Windows then draws neither round corners nor a line around a window without a title bar.
 	bool isForAllApps { get => self.choices.theme == ThemeMode.HighContrast; }

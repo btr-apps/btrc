@@ -111,8 +111,13 @@ class WinUIPeer {
 	bool coversWindow = false;
 	/// Whether the control has another color for its text than WinUI's.
 	bool hasOwnColor = false;
-	/// The sign in front of a search field, or the arrow of the button that opens a row.
+	/// The sign in front of a search field, calendar icon of a date field, or the arrow of a disclosure button.
 	FontIcon? sign = null;
+	/// Auxiliary buttons/decorations for `NumberField` (-/+), `ColorField` swatch, or `Notice` accent stripe.
+	Button? stepDown = null;
+	Button? stepUp = null;
+	Button? swatchButton = null;
+	Border? accentBar = null;
 	/// What is behind a dialog and takes the presses there.
 	Canvas? shield = null;
 	/// What says the value of a slider.
@@ -198,13 +203,13 @@ class WinUIPeer {
 }
 
 @realtime bool isWinUIField(ControlKind kind) {
-	return kind == ControlKind.TextField || kind == ControlKind.SearchField || kind == ControlKind.PasswordField || kind == ControlKind.TextArea;
+	return controlIsTyped(kind) || kind == ControlKind.ColorField;
 }
 
 /// Whether WinUI has a control for `kind` that a person uses.
 @realtime bool isWinUIControl(ControlKind kind) {
 	switch (kind) {
-		case ControlKind.Button, ControlKind.Disclosure, ControlKind.Switch, ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField, ControlKind.TextArea, ControlKind.Slider, ControlKind.Picker, ControlKind.SegmentedControl:
+		case ControlKind.Button, ControlKind.Disclosure, ControlKind.Switch, ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField, ControlKind.TextArea, ControlKind.NumberField, ControlKind.DateField, ControlKind.ColorField, ControlKind.Slider, ControlKind.RangeSlider, ControlKind.Picker, ControlKind.SegmentedControl:
 			return true;
 		default:
 			return false;

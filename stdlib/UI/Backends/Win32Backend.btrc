@@ -12,6 +12,7 @@ import Library.Image.Color;
 import Library.UI.Backends.{UIBackend, Win32Answers, Win32Areas, Win32Capture, Win32Constants, Win32Controls, Win32Drawing, Win32FieldPrint, Win32Frames, Win32Input, Win32Look, Win32Menus, Win32Palette, Win32Peers, Win32Picture, Win32Program, Win32Question, Win32Reading, Win32Scroll, Win32Text, Win32TextAreas, Win32Views, Win32Window, Win32WindowMenus};
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
+import Library.UI.Input.Cursor;
 import Library.UI.Inspection;
 import Library.UI.Layout.{FormLook, LayoutAlign, TextMeasurer, ViewLook};
 import Library.UI.Question;
@@ -25,7 +26,7 @@ import Library.UI.Win32.RawWin32;
 const f64 RATE_WITHOUT_DISPLAY = 1.0;
 
 /// The views of one window of Windows.
-public class Win32Backend implements IUIBackend, IUIQuestions, IUIMenuButtons, IUITextEditing, IFrameCapture {
+public class Win32Backend implements IUIBackend, IUIQuestions, IUIMenuButtons, IUITextEditing, IFrameCapture, IUIWindowProperties, IUICursors, IUIAnnouncements {
 	/// The window that it fills, which it closes at the end.
 	const Win32Window window;
 	private const Win32Program program;
@@ -42,6 +43,9 @@ public class Win32Backend implements IUIBackend, IUIQuestions, IUIMenuButtons, I
 	private const Win32Answers answers;
 	private const Win32Reading reading;
 	private const Win32Question asking;
+	private const Win32WindowProps props = Win32WindowProps();
+	private const Win32CursorHost cursors = Win32CursorHost();
+	private const Win32Tooltip tooltip = Win32Tooltip();
 	/// Whether the title bar and the menu bar still have the colors of the theme before. They change right after the picture of the content,
 	/// so that a person sees both at once.
 	private bool isFrameOld = false;
@@ -57,7 +61,7 @@ public class Win32Backend implements IUIBackend, IUIQuestions, IUIMenuButtons, I
 	/// Opens a window whose content is `width` by `height` points large. `bell` gets the refreshes of its display, with `number`.
 	Win32Backend(Win32Program program, string title, f64 width, f64 height, ThemeMode theme, HWND bell, u64 number) {
 		self.program = program;
-		Win32Window window = Win32Window.create(program, title, width, height, theme);
+		Win32Window window = Win32Window.create(program, title, width, height, theme, program.choices.lessTransparency);
 		self.window = window;
 		Win32Frames frames = Win32Frames(bell, number, refreshRateOf(window.handle()) || RATE_WITHOUT_DISPLAY);
 		self.frames = frames;
@@ -79,7 +83,7 @@ public class Win32Backend implements IUIBackend, IUIQuestions, IUIMenuButtons, I
 		self.picture = picture;
 		Win32WindowMenus menus = Win32WindowMenus(views, program, controls, colors);
 		self.menus = menus;
-		self.answers = Win32Answers(views, picture, controls, colors, frames, menus, input);
+		self.answers = Win32Answers(program, views, picture, controls, colors, frames, menus, input);
 		self.reading = Win32Reading(views);
 		self.asking = Win32Question(window.handle(), bell);
 		views.owner = program.follow((window, message, first, second, place) => @weak(self)?.handlePart(window, message, first, second, place));
@@ -129,6 +133,10 @@ public class Win32Backend implements IUIBackend, IUIQuestions, IUIMenuButtons, I
 
 	private i64? answer(UISession session, u64 window, u32 message, u64 first, i64 second) {
 		switch (message) {
+			case WM_GETMINMAXINFO:
+				return self.props.applyMinMaxInfo(self.window.handle(), second, self.window.hasBar) ? 0 : null;
+			case WM_SETCURSOR:
+				return self.cursors.handleSetCursor(second);
 			case WM_SIZE:
 				self.takeSize(first == SIZE_MINIMIZED);
 				return 0;
@@ -186,7 +194,11 @@ public class Win32Backend implements IUIBackend, IUIQuestions, IUIMenuButtons, I
 		bool hasKeys = (first & 0xFFFF) != 0;
 		HWND? front = hasKeys ? null : GetForegroundWindow();
 		bool isOurs = second != 0 && front != null && ownerOf(front.rawAddress()) == self.window.handle().rawAddress();
-		session.setActive(hasKeys || isOurs);
+		bool active = hasKeys || isOurs;
+		if (!active) {
+			self.tooltip.hide(self.program, self.window.handle());
+		}
+		session.setActive(active);
 	}
 
 	/// Handles a message of a control, a scroll view, a popover or a dialog.
@@ -198,6 +210,9 @@ public class Win32Backend implements IUIBackend, IUIQuestions, IUIMenuButtons, I
 			return null;
 		}
 		try {
+			if (message == WM_SETCURSOR) {
+				return self.cursors.handleSetCursor(second);
+			}
 			if (message == WM_GETOBJECT) {
 				return self.reading.answer(node, first, second);
 			}
@@ -252,6 +267,10 @@ public class Win32Backend implements IUIBackend, IUIQuestions, IUIMenuButtons, I
 			session.measureAgain();
 			self.menus.renewBar();
 		}
+		if (now.lessTransparency != before.lessTransparency) {
+			self.isFrameOld = true;
+		}
+		session.followPerson();
 		session.readColorsAgain();
 		self.views.markAll();
 		self.frames.ask();
@@ -343,6 +362,7 @@ public class Win32Backend implements IUIBackend, IUIQuestions, IUIMenuButtons, I
 		self.lastFrame = now;
 		session.showFrame(now);
 		self.picture.show(session);
+		self.syncTooltip(session);
 		self.paintFrame();
 		if (self.input.scroll.isMoving) {
 			self.frames.ask();
@@ -383,6 +403,70 @@ public class Win32Backend implements IUIBackend, IUIQuestions, IUIMenuButtons, I
 			session?.report(failed);
 		}
 		return 0;
+	}
+
+	/// Syncs Windows' native `tooltips_class32` window with the session's active hover/focus hint.
+	private void syncTooltip(UISession session) {
+		string hint = session.host.hints.shownText;
+		if (hint.isEmpty) {
+			self.tooltip.hide(self.program, self.window.handle());
+			return;
+		}
+		Handle<View> owner = session.host.hints.shownNode;
+		Rect anchor = !owner.isNone ? (self.views.peers[owner].rect || Rect()) : Rect();
+		self.tooltip.sync(self.program, self.window.handle(), hint, anchor, self.views.scale, self.colors.isDark);
+	}
+
+	public bool isFullScreen { get => self.props.isFullScreen; }
+
+	public void setMinSize(Size minSize) {
+		self.ensureOpen();
+		self.props.setMinSize(minSize);
+	}
+
+	public void setFullScreen(bool isFullScreen) {
+		self.ensureOpen();
+		self.props.setFullScreen(self.window.handle(), isFullScreen);
+	}
+
+	public void setAbove(bool isAbove) {
+		self.ensureOpen();
+		self.props.setAbove(self.window.handle(), isAbove);
+	}
+
+	public void setQuiet(bool isQuiet) {
+		self.ensureOpen();
+		self.props.setQuiet(self.window.handle(), isQuiet);
+	}
+
+	public void setPrivate(bool isPrivate) {
+		self.ensureOpen();
+		self.props.setPrivate(self.window.handle(), isPrivate);
+	}
+
+	public void setRepresentedFile(string path, bool isEdited) {
+		self.ensureOpen();
+		string next = self.props.setRepresentedFile(path, isEdited);
+		if (!next.isEmpty) {
+			self.window.setTitle(next);
+		}
+	}
+
+	public void minimize() {
+		self.ensureOpen();
+		self.props.minimize(self.window.handle());
+	}
+
+	public void setCursor(Cursor cursor) {
+		if (!self.isClosed) {
+			self.cursors.setCursor(cursor);
+		}
+	}
+
+	public void announce(string text, AnnouncementPriority priority = AnnouncementPriority.Polite) {
+		if (!self.isClosed && !self.window.isClosed) {
+			announceUIA(self.window.handle(), text, priority);
+		}
 	}
 
 	public void closeWindow() {
@@ -432,7 +516,7 @@ public class Win32Backend implements IUIBackend, IUIQuestions, IUIMenuButtons, I
 
 	public bool editText(TextEdit edit) {
 		Win32Peer? peer = self.isClosed ? null : self.views.peers[self.views.focusShown];
-		HWND? field = peer != null && controlIsTyped(peer.kind) ? peer.control : null;
+		HWND? field = peer != null && isWin32Field(peer.kind) ? peer.control : null;
 		if (field == null) {
 			return false;
 		}
@@ -493,7 +577,7 @@ public class Win32Backend implements IUIBackend, IUIQuestions, IUIMenuButtons, I
 			return;
 		}
 		if (peer.kind == ControlKind.Window && (dirtyMask & PROP_BIT_TITLE) != 0) {
-			self.window.setTitle(tree.titleOf(handle));
+			self.window.setTitle(self.props.formatTitle(tree.titleOf(handle)));
 		}
 		UISession? session = self.live;
 		Win32Area? own = peer.area;
@@ -602,7 +686,8 @@ public class Win32Backend implements IUIBackend, IUIQuestions, IUIMenuButtons, I
 			return;
 		}
 		self.isFrameOld = false;
-		self.window.setThemeMode(self.colors.theme);
+		self.window.setThemeMode(self.colors.theme, self.colors.lessTransparency);
+		self.tooltip.setDark(self.colors.isDark);
 		Color? ground = self.colors.titleGround;
 		self.window.paintTitle(ground == null ? DWMWA_COLOR_DEFAULT : gdiColor(ground), ground == null ? DWMWA_COLOR_DEFAULT : gdiColor(self.colors.of(Ink.TextPrimary)));
 		self.menus.renewBar();
@@ -637,6 +722,8 @@ public class Win32Backend implements IUIBackend, IUIQuestions, IUIMenuButtons, I
 		}
 		self.isClosed = true;
 		self.frames.close();
+		self.cursors.close();
+		self.tooltip.close();
 		try {
 			self.reading.end();
 			self.menus.close();

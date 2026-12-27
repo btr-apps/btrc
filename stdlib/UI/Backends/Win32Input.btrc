@@ -10,7 +10,7 @@ import Library.UI.ControlCatalog;
 import Library.UI.Input.{HeldKeys, Keymap, Pointer};
 import Library.UI.Inspection;
 import Library.UI.Win32.RawWin32;
-import Library.UI.Tree.Session;
+import Library.UI.Tree.{FormParts, Session};
 import Library.UI.View.View;
 
 /// How much larger one notch of the wheel with Control makes a content.
@@ -164,8 +164,12 @@ class Win32Input {
 		HeldKeys held = heldKeys();
 		bool isReturn = name == "return" || name == "enter";
 		bool isWriting = held.ctrl == held.alt && !held.meta;
-		bool isArea = session.host.tree.isValid(session.host.focusedHandle) && session.host.tree.kindOf(session.host.focusedHandle) == ControlKind.TextArea;
-		if (isWriting && !isReturn && name != "escape" && name != "tab") {
+		Handle<View> focused = session.host.focusedHandle;
+		ControlKind kind = session.host.tree.isValid(focused) ? session.host.tree.kindOf(focused) : ControlKind.TextField;
+		bool isArea = kind == ControlKind.TextArea;
+		bool isStepKey = (name == "up" || name == "down" || name == "pageup" || name == "pagedown") && (kind == ControlKind.NumberField || kind == ControlKind.DateField || !suggestionsOf(session.host.tree, focused).isEmpty);
+		bool isFunctionShortcut = name == "f6" || name == "f11";
+		if (isWriting && !isReturn && !isStepKey && !isFunctionShortcut && name != "escape" && name != "tab") {
 			return false;
 		}
 		if (held == HeldKeys(ctrl = true)) {

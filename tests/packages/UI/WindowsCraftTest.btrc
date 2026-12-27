@@ -1,0 +1,77 @@
+//! Compile-time and runtime contract tests for Win32 and WinUI 3 native craft parity on Windows.
+
+import Library.Geometry.Rect;
+import Library.Testing.Expect;
+import Library.UI.Backends.{PlatformApplication, UIBackend, Win32Backend, WinUIApplication, WinUIBackend};
+import Library.UI.Input.Cursor;
+
+/// Compile-time witness that `Win32Backend` implements `IUIWindowProperties`, `IUICursors`, and `IUIAnnouncements`.
+void verifyWin32BackendInterfaces(Win32Backend? backend) {
+	IUIWindowProperties? props = backend;
+	IUICursors? cursors = backend;
+	IUIAnnouncements? announcements = backend;
+	if (props != null) {
+		props.setMinSize(Size(320.0, 240.0));
+		props.setPrivate(true);
+		props.setAbove(false);
+		props.setQuiet(false);
+		props.setFullScreen(false);
+		props.setRepresentedFile("doc.txt", true);
+	}
+	if (cursors != null) {
+		cursors.setCursor(Cursor.Pointer);
+		cursors.setCursor(Cursor.ResizeSideways);
+		cursors.setCursor(Cursor.Default);
+	}
+	if (announcements != null) {
+		announcements.announce("Saved", AnnouncementPriority.Polite);
+	}
+}
+
+/// Compile-time witness that `WinUIBackend` implements `IUIWindowProperties`, `IUICursors`, and `IUIAnnouncements`.
+void verifyWinUIBackendInterfaces(WinUIBackend? backend) {
+	IUIWindowProperties? props = backend;
+	IUICursors? cursors = backend;
+	IUIAnnouncements? announcements = backend;
+	if (props != null) {
+		props.setMinSize(Size(320.0, 240.0));
+		props.setPrivate(true);
+		props.setAbove(false);
+		props.setQuiet(false);
+		props.setFullScreen(false);
+		props.setRepresentedFile("doc.txt", true);
+	}
+	if (cursors != null) {
+		cursors.setCursor(Cursor.Text);
+		cursors.setCursor(Cursor.ResizeUpDown);
+		cursors.setCursor(Cursor.Default);
+	}
+	if (announcements != null) {
+		announcements.announce("Alert", AnnouncementPriority.Assertive);
+	}
+}
+
+@test void windowsApplicationsExposeWindowsDefaultsAndBackendInterfaces() {
+	verifyWin32BackendInterfaces(null);
+	verifyWinUIBackendInterfaces(null);
+
+	Win32Application win32 = Win32Application();
+	Expect.isFalse(win32.isApple);
+	Expect.isTrue(win32.hasManyWindows);
+	Expect.isTrue(win32.keepsKeys("Alt+F4"));
+	Expect.isFalse(win32.keepsKeys("Ctrl+Y"));
+	Expect.isFalse(win32.keepsKeys("Ctrl+W"));
+	Expect.isFalse(win32.keepsKeys("Ctrl+F"));
+	Expect.isFalse(win32.keepsKeys("F11"));
+	Expect.isFalse(win32.keepsKeys("F6"));
+
+	WinUIApplication winui = WinUIApplication();
+	Expect.isFalse(winui.isApple);
+	Expect.isTrue(winui.hasManyWindows);
+	Expect.isTrue(winui.keepsKeys("Alt+F4"));
+	Expect.isFalse(winui.keepsKeys("Ctrl+Y"));
+	Expect.isFalse(winui.keepsKeys("Ctrl+W"));
+	Expect.isFalse(winui.keepsKeys("Ctrl+F"));
+	Expect.isFalse(winui.keepsKeys("F11"));
+	Expect.isFalse(winui.keepsKeys("F6"));
+}

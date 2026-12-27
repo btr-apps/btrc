@@ -26,6 +26,8 @@ const i64 FIRST_ROOM = 65536;
 /// How long a `TCITEMW` is, and where its text begins in it.
 const i64 TAB_ITEM_LENGTH = 40;
 const i64 TAB_ITEM_TEXT = 16;
+/// How long a 64-bit `TTTOOLINFOW` is (72 bytes = 9 words) and its text slot offset (48 bytes).
+const i64 TOOL_INFO_LENGTH = 72;
 
 /// What a window does with a message: the number of the window, the message, its two values, and the place of the window among those of the same
 /// owner. Null leaves the message to Windows.
@@ -60,6 +62,31 @@ class MessageRoom {
 	i64 holdWords(MemoryRange<u64> words) {
 		self.room.writeBytesAt(0, words.asBytes());
 		return i64(self.room.rawAddress());
+	}
+
+	/// Writes a 64-bit `TTTOOLINFOW` with `text` for a tracked native Win32 tooltip, returning its address.
+	i64 holdToolInfo(u64 owner, u32 flags, string text) {
+		i64 start = self.holdAt(TOOL_INFO_LENGTH, text.replace("\0", "")) - TOOL_INFO_LENGTH;
+		MemoryRange<u64> info = MemoryRange.allocate<u64>(TOOL_INFO_LENGTH / 8);
+		info[0] = u64(TOOL_INFO_LENGTH) | (u64(flags) << 32);
+		info[1] = owner;
+		info[2] = 1;
+		info[6] = u64(start + TOOL_INFO_LENGTH);
+		self.room.writeBytesAt(0, info.asBytes());
+		return start;
+	}
+
+	/// Writes a 64-bit `CHOOSECOLORW` (72 bytes) followed by 16 custom color slots (64 bytes), returning its address.
+	u64 holdColorDialog(u64 owner, u32 initialRgb, u32 flags) {
+		u64 base = self.room.rawAddress();
+		MemoryRange<u64> words = MemoryRange.allocate<u64>(17);
+		words[0] = 72;
+		words[1] = owner;
+		words[3] = u64(initialRgb);
+		words[4] = base + 72;
+		words[5] = u64(flags);
+		self.room.writeBytesAt(0, words.asBytes());
+		return base;
 	}
 
 	private i64 holdAt(i64 place, string text) {

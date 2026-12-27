@@ -12,7 +12,7 @@ import Library.UI.IconCatalog;
 import Library.UI.Inspection;
 import Library.UI.Layout.TextMeasurer;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{NodeMenu, ViewTree};
+import Library.UI.Tree.{FormParts, NodeMenu, ViewTree};
 import Library.UI.View.View;
 import Library.UI.WinUI.Classes;
 
@@ -79,13 +79,13 @@ class WinUIMeasures implements ITextMeasurer {
 		switch (tree.kindOf(control)) {
 			case ControlKind.Button:
 				return self.sizeOfButton(opensMenu(tree, control) ? self.askedMenuButton : self.askedButton, tree.titleOf(control), tree.iconOf(control), font);
-			case ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField:
+			case ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField, ControlKind.NumberField, ControlKind.DateField, ControlKind.ColorField:
 				// How wide a field is has nothing to do with what is in it.
 				return Size(self.texts.sizeOfControl(tree, control).width, self.heightOfField(font));
 			case ControlKind.Picker:
 				return self.sizeOfPicker(self.widest(tree.optionsOf(control), font), font);
 			case ControlKind.SegmentedControl:
-				return self.sizeOfSegments(tree.optionsOf(control), font);
+				return isChoiceList(tree, control) ? self.texts.sizeOfControl(tree, control) : self.sizeOfSegments(tree.optionsOf(control), font);
 			default:
 				return self.texts.sizeOfControl(tree, control);
 		}
@@ -118,7 +118,11 @@ class WinUIMeasures implements ITextMeasurer {
 		string symbols = self.fonts.symbolsOf(font.size + 2.0).family;
 		self.views.setContent(asked, title, title.isEmpty || icon == IconKind.None ? "" : symbolOf(icon), symbols, font.size);
 		var (width, height) = self.sizeOf(asked);
-		// One with only an icon is as wide as it's high, if it has no arrow.
+		// An icon-only button defaults to a 36x36 Fluent 2 circular button, unless it has a menu arrow.
+		if (title.isEmpty && icon != IconKind.None && asked === self.button) {
+			f64 side = Math.max(36.0, height);
+			return Size(side, side);
+		}
 		return Size(title.isEmpty && asked === self.button ? height : width, height);
 	}
 

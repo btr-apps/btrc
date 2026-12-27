@@ -18,6 +18,7 @@ const u32 WM_SETCURSOR = 0x0020;
 const u32 WM_SYSCOLORCHANGE = 0x0015;
 const u32 WM_SETTINGCHANGE = 0x001A;
 const u32 WM_MOUSEACTIVATE = 0x0021;
+const u32 WM_GETMINMAXINFO = 0x0024;
 const u32 WM_SETFONT = 0x0030;
 const u32 WM_GETFONT = 0x0031;
 const u32 WM_GETOBJECT = 0x003D;
@@ -99,6 +100,8 @@ const u64 MSGF_DIALOGBOX = 0;
 
 // winuser.h: styles of windows.
 const u32 WS_OVERLAPPEDWINDOW = 0x00CF0000;
+const u32 WS_CAPTION = 0x00C00000;
+const u32 WS_THICKFRAME = 0x00040000;
 const u32 WS_POPUP = 0x80000000;
 const u32 WS_CHILD = 0x40000000;
 const u32 WS_VISIBLE = 0x10000000;
@@ -109,10 +112,13 @@ const u32 WS_HSCROLL = 0x00100000;
 const u32 WS_GROUP = 0x00020000;
 const u32 WS_TABSTOP = 0x00010000;
 /// The window around such a one draws below it too, as if it weren't there.
+const u32 WS_EX_TOPMOST = 0x00000008;
 const u32 WS_EX_TRANSPARENT = 0x00000020;
 const u32 WS_EX_TOOLWINDOW = 0x00000080;
 const u32 WS_EX_CONTROLPARENT = 0x00010000;
+const u32 WS_EX_NOACTIVATE = 0x08000000;
 const u32 BS_AUTOCHECKBOX = 0x0003;
+const u32 BS_AUTO3STATE = 0x0006;
 const u32 CS_DBLCLKS = 0x0008;
 const u32 ES_CENTER = 0x0001;
 const u32 ES_RIGHT = 0x0002;
@@ -133,10 +139,17 @@ const u32 SWP_FRAMECHANGED = 0x0020;
 const u32 SWP_SHOWWINDOW = 0x0040;
 const u32 SWP_HIDEWINDOW = 0x0080;
 const u32 SWP_NOCOPYBITS = 0x0100;
+const u32 SWP_NOOWNERZORDER = 0x0200;
 const u64 HWND_TOP = 0;
 const u64 HWND_BOTTOM = 1;
+const u64 HWND_TOPMOST = 0xFFFFFFFFFFFFFFFF;
+const u64 HWND_NOTOPMOST = 0xFFFFFFFFFFFFFFFE;
 const i32 SW_HIDE = 0;
 const i32 SW_SHOW = 5;
+const i32 SW_MINIMIZE = 6;
+const i32 SW_RESTORE = 9;
+const u32 WDA_NONE = 0x00000000;
+const u32 WDA_EXCLUDEFROMCAPTURE = 0x00000011;
 /// Of `GetDCEx`: also what the windows inside cover.
 const u32 DCX_CACHE = 0x0002;
 const i32 SW_SHOWNA = 8;
@@ -175,6 +188,9 @@ const u32 BM_SETCHECK = 0x00F1;
 const u32 BM_GETSTATE = 0x00F2;
 const u32 BM_SETSTATE = 0x00F3;
 const u32 BM_CLICK = 0x00F5;
+const u64 BST_UNCHECKED = 0;
+const u64 BST_CHECKED = 1;
+const u64 BST_INDETERMINATE = 2;
 const u64 BST_PUSHED = 0x0004;
 const u64 BST_HOT = 0x0200;
 const u32 BN_CLICKED = 0;
@@ -300,6 +316,42 @@ const u32 DWMWCP_ROUND = 2;
 const u32 DWMWCP_ROUNDSMALL = 3;
 const u32 DWMSBT_NONE = 1;
 const u32 DWMSBT_MAINWINDOW = 2;
+const u32 DWMSBT_TRANSIENTWINDOW = 3;
+const u32 DWMSBT_TABBEDWINDOW = 4;
+
+// winuser.h: system cursors.
+const u64 IDC_ARROW = 32512;
+const u64 IDC_IBEAM = 32513;
+const u64 IDC_WAIT = 32514;
+const u64 IDC_CROSS = 32515;
+const u64 IDC_SIZENWSE = 32642;
+const u64 IDC_SIZENESW = 32643;
+const u64 IDC_SIZEWE = 32644;
+const u64 IDC_SIZENS = 32645;
+const u64 IDC_SIZEALL = 32646;
+const u64 IDC_NO = 32648;
+const u64 IDC_HAND = 32649;
+const u64 IDC_APPSTARTING = 32650;
+
+// commctrl.h: native tooltips.
+const string TOOLTIPS_CLASS = "tooltips_class32";
+const u32 TTS_ALWAYSTIP = 0x01;
+const u32 TTS_NOPREFIX = 0x02;
+const u32 TTF_IDISHWND = 0x0001;
+const u32 TTF_SUBCLASS = 0x0010;
+const u32 TTF_TRACK = 0x0020;
+const u32 TTF_ABSOLUTE = 0x0080;
+const u32 TTM_ACTIVATE = 0x0401;
+const u32 TTM_TRACKACTIVATE = 0x0411;
+const u32 TTM_TRACKPOSITION = 0x0412;
+const u32 TTM_SETMAXTIPWIDTH = 0x0418;
+const u32 TTM_ADDTOOLW = 0x0432;
+const u32 TTM_DELTOOLW = 0x0433;
+const u32 TTM_UPDATETIPTEXTW = 0x0439;
+
+// commdlg.h: color dialog.
+const u32 CC_RGBINIT = 0x0001;
+const u32 CC_FULLOPEN = 0x0002;
 
 // wingdi.h.
 const u32 SRCCOPY = 0x00CC0020;
@@ -337,7 +389,20 @@ const i32 UIA_IS_CONTROL = 30016;
 const i32 UIA_IS_CONTENT = 30017;
 const i32 UIA_IS_PASSWORD = 30019;
 const i32 UIA_IS_OFFSCREEN = 30022;
+const i32 UIA_HELP_TEXT = 30013;
 const i32 UIA_ARIA_STATES = 30102;
+const i32 UIA_IS_DATA_VALID_FOR_FORM = 30103;
+const i32 UIA_LANDMARK_TYPE = 30157;
+const i32 UIA_LOCALIZED_LANDMARK_TYPE = 30158;
+const i32 UIA_LANDMARK_CUSTOM = 80000;
+const i32 UIA_LANDMARK_MAIN = 80002;
+const i32 UIA_LANDMARK_NAVIGATION = 80004;
+const i32 UIA_NOTIFY_OTHER = 4;
+const i32 UIA_NOTIFY_IMPORTANT_ALL = 0;
+const i32 UIA_NOTIFY_MOST_RECENT = 3;
+const i32 UIA_CONTROL_CHECKBOX = 50002;
+const i32 UIA_CONTROL_RADIO = 50013;
+const i32 UIA_CONTROL_SPINNER = 50016;
 /// The properties of a control whose changes a reader is told.
 const i32 UIA_VALUE_TEXT = 30045;
 const i32 UIA_RANGE_VALUE = 30047;

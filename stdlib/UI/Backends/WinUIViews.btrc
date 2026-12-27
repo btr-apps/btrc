@@ -468,6 +468,10 @@ class WinUIViews {
 		control.padding = Thickness(left, top, right, bottom);
 	}
 
+	void setBorderThickness(Control control, f64 width) {
+		control.borderThickness = Thickness(width, width, width, width);
+	}
+
 	/// Puts `view` at a point of the canvas that it is in.
 	void move(UIElement view, f64 x, f64 y) {
 		self.moves += 1;

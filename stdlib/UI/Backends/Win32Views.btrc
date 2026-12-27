@@ -39,9 +39,10 @@ class Win32Views {
 	f64 scale;
 	/// The node that has the keys in Windows, or none when the window itself has them.
 	Handle<View> focusShown = Handle();
-	/// The control under the pointer, and the slider that is dragged.
+	/// The control under the pointer, the slider that is dragged, and whether the upper thumb of a `RangeSlider` is dragged.
 	Handle<View> hovered = Handle();
 	Handle<View> dragged = Handle();
+	bool dragHigh = false;
 	/// Stands for the order of all windows in the last picture.
 	private u64 order = 0;
 	/// Takes the corner of the window on the desktop, for each picture.
@@ -157,9 +158,9 @@ class Win32Views {
 
 	// Their windows.
 
-	/// Has Windows draw the line and the shadow around a popover or a dialog in the theme.
+	/// Has Windows draw the line, backdrop and shadow around a popover or a dialog in the theme.
 	private void showFrame(HWND window) {
-		setWindowNumber(window, DWMWA_USE_IMMERSIVE_DARK_MODE, self.colors.theme == ThemeMode.Light ? 0 : 1);
+		applyWindowBackdrop(window, self.colors.theme, self.colors.lessTransparency, true);
 		setWindowNumber(window, DWMWA_BORDER_COLOR, self.colors.theme == ThemeMode.HighContrast ? gdiColor(self.colors.of(Ink.Border)) : DWMWA_COLOR_DEFAULT);
 	}
 
@@ -442,7 +443,7 @@ class Win32Views {
 		if (control == null) {
 			return;
 		}
-		Rect inner = controlIsTyped(peer.kind) ? self.controls.fieldRect(peer.kind, tree.fontOf(node), rect) : rect;
+		Rect inner = isWin32Field(peer.kind) ? self.controls.fieldRect(peer.kind, tree.fontOf(node), rect) : rect;
 		PixelPlace place = PixelPlace.of(inner, around.rect.origin, self.scale);
 		if (place.width <= 0 || place.height <= 0) {
 			return;

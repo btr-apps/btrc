@@ -1,0 +1,121 @@
+//! Cross-platform verification of Windows shortcut defaults, mnemonics, transparency fallback, and Section 9c controls.
+
+import Library.Commands.{Command, Commands, Field, Parameter};
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.State;
+import Library.Geometry.Rect;
+import Library.Image.Color;
+import Library.Testing.Expect;
+import Library.UI.Backends.{DrawnUIBackend, UIBackend};
+import Library.UI.ControlCatalog;
+import Library.UI.IconCatalog;
+import Library.UI.Input.{Cursor, Keymap};
+import Library.UI.Services.{Menu, UIServices};
+import Library.UI.Tree.{ControlHost, FormParts, Landmarks, NodeExtras, Session};
+import Library.UI.View.{Notices, UI, View, Window, WindowState};
+import Library.UI.{MaterialCatalog, Person, ThemeCatalog};
+
+@test void windowsDefaultShortcutsAndMnemonicsWorkOutOfTheBox() {
+	// Alt mnemonic labeling uses `&` on Windows.
+	Expect.equal(mnemonicLabel("Save As", "S", "&"), "&Save As");
+	Expect.equal(mnemonicLabel("Copy", "o", "&"), "C&opy");
+	Expect.equal(mnemonicLabel("Save & Exit", "S", "&"), "&Save && Exit");
+
+	// Non-Apple shortcut formatting uses Ctrl+ / Shift+ / Esc / Enter.
+	Expect.equal(KeyChord.shown("Primary+Y", false), "Ctrl+Y");
+	Expect.equal(KeyChord.shown("Primary+W", false), "Ctrl+W");
+	Expect.equal(KeyChord.shown("Primary+F", false), "Ctrl+F");
+	Expect.equal(KeyChord.shown("Alt+F4", false), "Alt+F4");
+	Expect.equal(KeyChord.shown("F11", false), "F11");
+	Expect.equal(KeyChord.shown("Shift+F6", false), "Shift+F6");
+
+	// Windows keymap: Ctrl+Y redoes, Alt+F4 and Ctrl+W close, F11 toggles fullscreen, F6/Shift+F6 cycle regions.
+	Keymap map = Keymap();
+	map.isWindows = true;
+	Commands commands = Commands();
+	Field<bool> flag = commands.flag("flag", "Flag", false);
+	flag.set(true);
+
+	Expect.equal(map.dispatch("Ctrl+Z", commands, false), KeyDispatchOutcome.Undo);
+	Expect.isFalse(flag.peek());
+	Expect.equal(map.dispatch("Ctrl+Y", commands, false), KeyDispatchOutcome.Redo);
+	Expect.isTrue(flag.peek());
+	Expect.equal(map.dispatch("Alt+F4", commands, false), KeyDispatchOutcome.CloseWindow);
+	Expect.equal(map.dispatch("Ctrl+W", commands, false), KeyDispatchOutcome.CloseWindow);
+	Expect.equal(map.dispatch("F11", commands, false), KeyDispatchOutcome.ToggleFullScreen);
+	Expect.equal(map.dispatch("F6", commands, false), KeyDispatchOutcome.FocusNextRegion);
+	Expect.equal(map.dispatch("Shift+F6", commands, false), KeyDispatchOutcome.FocusPrevRegion);
+	Expect.equal(map.dispatch("Escape", commands, false), KeyDispatchOutcome.Cancel);
+}
+
+@test void windowsWindowPropertiesNoticesHintsCursorsAndFormControlsRoundTrip() {
+	UISession session = UISession.headless(800, 600, 120.0);
+	try {
+		DrawnUIBackend? backend = session.backend as DrawnUIBackend?;
+		Expect.isTrue(backend != null);
+		if (backend != null) {
+			backend.person = Person(moreContrast = false, lessMotion = false, lessTransparency = true, textSize = 1.0);
+			session.followPerson();
+			Expect.isTrue(backend.person.lessTransparency);
+		}
+
+		Commands commands = session.commands;
+		Parameter gain = commands.number("gain", "Gain", 50.0, 0.0, 100.0, step = 5.0);
+		Parameter low = commands.number("low", "Low", 20.0, 0.0, 100.0);
+		Parameter high = commands.number("high", "High", 80.0, 0.0, 100.0);
+		State<Color> tint = State<Color>(Color.hex(0x0078D4FF));
+		Field<bool> enabled = commands.flag("enabled", "Enabled", true);
+		Choice mode = commands.choice("mode", "Mode", ["Standard", "Compact", "Touch"]);
+		State<bool> fs = State(false);
+		State<bool> pinned = State(true);
+
+		Command save = commands.action("doc.save", "Save", () => {}, shortcut = "Primary+S");
+		Window win = UI.window("Windows Craft", width = 800.0, height = 600.0).isPrivate(true).above(pinned).fullScreen(fs).atLeast(400.0, 300.0).remembers("windows.craft.test").toolbar([UI.iconButton(save, IconKind.Save).id("save-icon").hint("Save document")]).body(UI.surface(UI.column([
+			UI.number(gain).id("num").wrong("Out of range"),
+			UI.color(tint).id("col"),
+			UI.range(low, high).id("rng"),
+			UI.toggle(enabled, style = ToggleStyle.Check, mixed = () => true).id("chk"),
+			UI.picker(mode, style = PickerStyle.List).id("list"),
+		]), material = MaterialKind.HUD).cursor(Cursor.Pointer));
+
+		win.mount(session.host);
+		session.sync();
+
+		Expect.isTrue(win.privateWindow);
+		Expect.equal(win.minWidth, 400.0);
+		Expect.equal(win.minHeight, 300.0);
+		Expect.equal(win.memoryKey, "windows.craft.test");
+
+		// IUIWindowProperties contract round-trips on the backend.
+		IUIWindowProperties? props = session.backend as IUIWindowProperties?;
+		Expect.isTrue(props != null);
+		if (props != null) {
+			props.setPrivate(true);
+			props.setAbove(true);
+			props.setMinSize(Size(400.0, 300.0));
+			props.setFullScreen(true);
+			Expect.isTrue(props.isFullScreen);
+		}
+
+		// Section 9c control properties exist on the retained ViewTree.
+		Handle<View> num = session.tree.findByTag("num");
+		Handle<View> chk = session.tree.findByTag("chk");
+		Handle<View> lst = session.tree.findByTag("list");
+		Handle<View> iconBtn = session.tree.findByTag("save-icon");
+		Expect.isFalse(num.isNone);
+		Expect.equal(wrongOf(session.tree, num), "Out of range");
+		Expect.equal(toggleStyleOf(session.tree, chk), ToggleStyle.Check);
+		Expect.isTrue(isMixed(session.tree, chk));
+		Expect.isTrue(isChoiceList(session.tree, lst));
+		Expect.equal(hintOf(session.tree, iconBtn), "Save document");
+
+		// Notices announce and render cleanly.
+		clearAnnouncements();
+		NoticeHandle notice = win.tells("Export complete", undo = true);
+		Expect.isTrue(notice.isOpen);
+		Expect.isTrue(recentAnnouncements().contains("Export complete"));
+		notice.dismiss();
+	} finally {
+		session.close();
+	}
+}

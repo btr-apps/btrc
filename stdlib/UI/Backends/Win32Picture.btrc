@@ -7,7 +7,7 @@ import Library.UI.Backends.{Win32Areas, Win32ControlLook, Win32Controls, Win32Dr
 import Library.UI.ControlCatalog;
 import Library.UI.Layout.LayoutFrame;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{ControlHost, NodeStorage, Session, ValueText, ViewTree};
+import Library.UI.Tree.{ControlHost, FormParts, NodeStorage, Session, ValueText, ViewTree};
 import Library.UI.View.View;
 import Library.UI.Win32.RawWin32;
 
@@ -83,12 +83,12 @@ class Win32Picture {
 		Handle<View> node = host.focusedHandle;
 		Win32Peer? peer = node.isNone ? null : self.views.peers[node];
 		bool isWhole = peer != null && (peer.kind == ControlKind.Viewport || peer.kind == ControlKind.Canvas);
-		if (peer != null && (controlIsTyped(peer.kind) || !(!isWhole && self.isByKey || host.tree.showsFocus(node)))) {
+		if (peer != null && (isWin32Field(peer.kind) || !(!isWhole && self.isByKey || host.tree.showsFocus(node)))) {
 			peer = null;
 		}
 		node = peer == null ? Handle() : node;
 		Rect rect = peer == null ? Rect() : (isWhole ? widened(peer.rect, -RING_REACH) : peer.rect);
-		if (peer != null && peer.kind == ControlKind.Switch) {
+		if (peer != null && peer.kind == ControlKind.Switch && toggleStyleOf(host.tree, node) != ToggleStyle.Check) {
 			rect = Rect(rect.x, rect.y, Math.min(rect.width, SWITCH_WIDTH), rect.height);
 		}
 		if (rect == self.ring && node == self.ringed) {
@@ -208,7 +208,7 @@ class Win32Picture {
 	/// it. Returns the field, or null if there is none.
 	private HWND? hideCaret() {
 		Win32Peer? peer = self.views.focusShown.isNone ? null : self.views.peers[self.views.focusShown];
-		HWND? field = peer != null && controlIsTyped(peer.kind) ? peer.control : null;
+		HWND? field = peer != null && isWin32Field(peer.kind) ? peer.control : null;
 		return field != null && HideCaret(field) != 0 ? field : null;
 	}
 
@@ -237,7 +237,7 @@ class Win32Picture {
 		}
 		PixelPlace place = peer.place;
 		Rect rect = Rect(area.rect.x + f64(place.left) / self.views.scale, area.rect.y + f64(place.top) / self.views.scale, f64(place.width) / self.views.scale, f64(place.height) / self.views.scale);
-		if (controlIsTyped(peer.kind)) {
+		if (isWin32Field(peer.kind)) {
 			FieldPrint drawn = peer.fieldPrint || FieldPrint();
 			peer.fieldPrint = drawn;
 			f64 opacity = share * (tree.isEnabled(node) ? 1.0 : DISABLED_OPACITY);

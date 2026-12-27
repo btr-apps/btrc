@@ -2,8 +2,9 @@
 
 import Library.Geometry.{Point, Rect};
 import Library.Interop.WindowsRuntime.RuntimeObject;
-import Library.UI.Backends.{Win32Capture, Win32Constants, Win32Program, Win32Window, WinUIViews};
+import Library.UI.Backends.{UIBackend, Win32Capture, Win32Constants, Win32Program, Win32Window, WinUIViews};
 import Library.UI.FrameBuffer;
+import Library.UI.Input.Cursor;
 import Library.UI.ThemeCatalog;
 import Library.UI.Win32.RawWin32;
 import Library.UI.WinUI.Classes;
@@ -20,6 +21,11 @@ class WinUIWindow {
 	private Canvas? whole = null;
 	/// The window as Windows knows it.
 	private const HWND handle;
+	private const Win32Program program;
+	private i64 owner = -1;
+	const Win32WindowProps props = Win32WindowProps();
+	private const Win32CursorHost cursors = Win32CursorHost();
+	private const Win32Tooltip tooltip = Win32Tooltip();
 	private const bool isInBackground = worksInBackground();
 	private const RuntimeHandlers handlers = RuntimeHandlers();
 	/// The window has another size, another display or another place.
@@ -34,17 +40,22 @@ class WinUIWindow {
 	bool isClosed { get; private set; } = false;
 
 	/// Makes a window whose content is `width` by `height` points large. `show` puts it on the display.
-	WinUIWindow(WinUIViews views, string title, f64 width, f64 height) {
+	WinUIWindow(Win32Program program, WinUIViews views, string title, f64 width, f64 height) {
+		self.program = program;
 		Window native = views.window();
 		Canvas content = views.canvas();
 		// So that the keys have a place to go when no control has them.
 		content.isTabStop = true;
 		content.useSystemFocusVisuals = false;
-		native.title = title.replace("\0", "");
+		string cleanTitle = title.replace("\0", "");
+		native.title = cleanTitle;
 		native.content = content;
 		self.native = native;
 		self.content = content;
 		self.handle = handleOf(native);
+		self.props.formatTitle(cleanTitle);
+		self.owner = program.follow((_w, message, _first, second, _place) => @weak(self)?.takeMessage(message, second));
+		program.watch(self.handle, self.owner, 0, true);
 		AppWindow? frame = native.appWindow;
 		// A program has no sign of its own yet, and Windows would show that of any program. This and the colors of the title bar go to Windows
 		// itself: once a program sets anything of WinUI's `AppWindowTitleBar`, a high contrast shows no title.
@@ -205,26 +216,106 @@ class WinUIWindow {
 		}
 	}
 
+	/// Intercepts `WM_GETMINMAXINFO` and `WM_SETCURSOR` on WinUI's underlying HWND.
+	private i64? takeMessage(u32 message, i64 second) {
+		if (self.isClosed) {
+			return null;
+		}
+		if (message == WM_GETMINMAXINFO) {
+			return self.props.applyMinMaxInfo(self.handle, second, false) ? 0 : null;
+		}
+		if (message == WM_SETCURSOR) {
+			return self.cursors.handleSetCursor(second);
+		}
+		return null;
+	}
+
+	/// The underlying Win32 HWND for native dialogs, DWM attributes, and UIA announcements.
+	HWND hwnd { get => self.handle; }
+
+	bool isFullScreen { get => self.props.isFullScreen; }
+
+	void setMinSize(Size minSize) {
+		self.props.setMinSize(minSize);
+	}
+
+	void setFullScreen(bool fullScreen) {
+		self.props.setFullScreen(self.handle, fullScreen);
+	}
+
+	void setAbove(bool isAbove) {
+		self.props.setAbove(self.handle, isAbove);
+	}
+
+	void setQuiet(bool isQuiet) {
+		self.props.setQuiet(self.handle, isQuiet);
+	}
+
+	void setPrivate(bool isPrivate) {
+		self.props.setPrivate(self.handle, isPrivate);
+	}
+
+	void setRepresentedFile(string path, bool isEdited) {
+		string next = self.props.setRepresentedFile(path, isEdited);
+		if (!next.isEmpty) {
+			Window? native = self.native;
+			if (native != null) {
+				native.title = next.replace("\0", "");
+			}
+		}
+	}
+
+	void minimize() {
+		self.props.minimize(self.handle);
+	}
+
+	void setCursor(Cursor cursor) {
+		if (!self.isClosed) {
+			self.cursors.setCursor(cursor);
+		}
+	}
+
+	void announce(string text, AnnouncementPriority priority) {
+		if (!self.isClosed) {
+			announceUIA(self.handle, text, priority);
+		}
+	}
+
+	void syncTooltip(string text, Rect anchor, bool isDark) {
+		if (self.isClosed) {
+			return;
+		}
+		Rect shifted = Rect(anchor.x, anchor.y + self.top, anchor.width, anchor.height);
+		self.tooltip.sync(self.program, self.handle, text, shifted, self.scale, isDark);
+	}
+
+	void hideTooltip() {
+		if (!self.isClosed) {
+			self.tooltip.hide(self.program, self.handle);
+		}
+	}
+
 	void setTitle(string title) {
 		Window? native = self.native;
 		if (native != null) {
-			native.title = title.replace("\0", "");
+			native.title = self.props.formatTitle(title.replace("\0", ""));
 		}
 	}
 
 	/// Whether its controls are light, dark, or as Windows has it.
 	ElementTheme theme { get => self.root.requestedTheme; }
 
-	/// Shows the title bar and the controls of WinUI in dark or in light colors, or for null in those that the person has chosen for a high
-	/// contrast.
-	void setTheme(bool? isDark) {
+	/// Shows the title bar, DWM Mica backdrop, and controls of WinUI in dark or light colors, or for null in those of a high contrast theme.
+	void setTheme(bool? isDark, bool lessTransparency = false) {
 		ElementTheme wanted = isDark == null ? ElementTheme.Default : (isDark ? ElementTheme.Dark : ElementTheme.Light);
 		self.root.requestedTheme = wanted;
 		Canvas? whole = self.whole;
 		if (whole != null) {
 			whole.requestedTheme = wanted;
 		}
-		setWindowNumber(self.handle, DWMWA_USE_IMMERSIVE_DARK_MODE, isDark == true ? 1 : 0);
+		ThemeMode mode = isDark == null ? ThemeMode.HighContrast : (isDark ? ThemeMode.Dark : ThemeMode.Light);
+		applyWindowBackdrop(self.handle, mode, lessTransparency, false);
+		self.tooltip.setDark(isDark == true);
 	}
 
 	/// Gives the title bar the colors `ground` and `text`, as GDI has them, or Windows' own for null.
@@ -277,6 +368,9 @@ class WinUIWindow {
 		self.onActive = null;
 		self.onLeft = null;
 		self.isLeft = true;
+		self.cursors.close();
+		self.tooltip.close();
+		self.program.forget(self.owner);
 		try {
 			if (native != null && !self.isClosed) {
 				native.close();

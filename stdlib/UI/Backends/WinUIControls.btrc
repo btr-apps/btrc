@@ -3,6 +3,7 @@
 import Library.Core.Collections.Handle;
 import Library.Geometry.Rect;
 import Library.Image.Color;
+import Library.Interop.WindowsRuntime.RuntimeObject;
 import Library.UI.Backends.{Win32Look, Win32ControlLook, Win32Palette, Win32Program, Win32Text, Win32TextLayout, Win32Words, WinUIFields, WinUILook, WinUIPeers, WinUIViews};
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
@@ -10,8 +11,8 @@ import Library.UI.Inspection;
 import Library.UI.Items.ShownItem;
 import Library.UI.Layout.ViewLook;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{NodeStorage, TextParts, ValueText, ViewTree};
-import Library.UI.View.View;
+import Library.UI.Tree.{FormParts, Landmarks, NodeExtras, NodeStorage, TextParts, ValueText, ViewTree};
+import Library.UI.View.{Span, View};
 import Library.UI.WinUI.Classes;
 
 /// How much room WinUI leaves above and below the switch that a person sees.
@@ -68,13 +69,24 @@ class WinUIControls {
 		if ((changed & (PROP_BIT_CORNER_RADIUS | PROP_BIT_TITLE | PROP_BIT_ICON)) != 0 && (peer.kind == ControlKind.Button || isWinUIField(peer.kind))) {
 			self.syncControlCorners(tree, node, peer);
 		}
-		if ((changed & (PROP_BIT_TITLE | PROP_BIT_ARIA_LABEL)) != 0 && peer.kind != ControlKind.Label && peer.kind != ControlKind.Disclosure) {
+		if ((changed & (PROP_BIT_TITLE | PROP_BIT_ARIA_LABEL | PROP_BIT_WRONG | PROP_BIT_REGION | PROP_BIT_MIXED)) != 0 && peer.kind != ControlKind.Label && peer.kind != ControlKind.Disclosure) {
 			string name = spokenNameOf(peer.kind, tree.ariaLabelOf(node), tree.titleOf(node));
+			string landmark = landmarkNameOf(tree, node);
+			if (name.isEmpty && !landmark.isEmpty) {
+				name = landmark;
+			}
+			string err = wrongOf(tree, node);
+			if (!err.isEmpty) {
+				name = name.isEmpty ? err : f"{name}, {err}";
+			}
+			if (peer.kind == ControlKind.Switch && isMixed(tree, node)) {
+				name = name.isEmpty ? "Mixed" : f"{name}, Mixed";
+			}
 			self.views.setName(peer.core, name);
 		}
 		switch (peer.kind) {
 			case ControlKind.Label:
-				if ((changed & (PROP_BIT_TEXT | PROP_BIT_TITLE | PROP_BIT_FONT | PROP_BIT_MOST_LINES)) != 0) {
+				if ((changed & (PROP_BIT_TEXT | PROP_BIT_TITLE | PROP_BIT_FONT | PROP_BIT_MOST_LINES | PROP_BIT_SPANS)) != 0) {
 					self.fitLabel(tree, node, peer);
 				}
 				if ((changed & PROP_BIT_TEXT_ALIGN) != 0) {
@@ -97,10 +109,13 @@ class WinUIControls {
 				}
 			case ControlKind.Switch:
 				self.tellSwitch(tree, node, peer);
-			case ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField, ControlKind.TextArea:
+			case ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField, ControlKind.TextArea, ControlKind.NumberField, ControlKind.DateField, ControlKind.ColorField:
 				self.fields.update(tree, node, peer, changed);
-			case ControlKind.Slider:
-				if ((changed & RANGE_BITS) != 0) {
+				if (peer.kind == ControlKind.ColorField && (changed & (PROP_BIT_VALUE | PROP_BIT_BACKGROUND)) != 0) {
+					self.paintSwatch(tree, node, peer);
+				}
+			case ControlKind.Slider, ControlKind.RangeSlider:
+				if ((changed & (RANGE_BITS | PROP_BIT_RANGE_HIGH)) != 0) {
 					self.tellSlider(tree, node, peer);
 				}
 			case ControlKind.Picker:
@@ -183,7 +198,19 @@ class WinUIControls {
 			return;
 		}
 		string text = tree.textOf(node);
-		text = (text.isEmpty ? tree.titleOf(node) : text).replace("\0", "");
+		if (text.isEmpty) {
+			Vector<Span> spans = spansOf(tree, node);
+			if (!spans.isEmpty) {
+				StringBuilder joined = StringBuilder();
+				for span in spans {
+					joined.append(span.text);
+				}
+				text = joined.toString();
+			} else {
+				text = tree.titleOf(node);
+			}
+		}
+		text = text.replace("\0", "");
 		SetText set = self.texts.setText(node, text, tree.fontOf(node));
 		ShownLabel shown = peer.label || ShownLabel();
 		peer.label = shown;
@@ -233,6 +260,10 @@ class WinUIControls {
 			self.views.setContent(button, tree.titleOf(node), icon == IconKind.None ? "" : symbolOf(icon), self.fonts.symbolsOf(font.size + 2.0).family, font.size);
 			if (tree.titleOf(node).isEmpty) {
 				self.views.setPadding(button, 0.0, 0.0, 0.0, 0.0);
+				if (icon != IconKind.None && tree.backgroundOf(node) == null && tree.borderColorOf(node) == null && self.colors.theme != ThemeMode.HighContrast) {
+					button.background = self.views.brushOf(0);
+					self.views.setBorderThickness(button, 0.0);
+				}
 			}
 		}
 	}
@@ -263,9 +294,15 @@ class WinUIControls {
 
 	private void tellSwitch(ViewTree tree, Handle<View> node, WinUIPeer peer) {
 		ToggleSwitch? toggle = peer.core as ToggleSwitch?;
-		if (toggle != null && toggle.isOn != tree.isChecked(node)) {
-			toggle.isOn = tree.isChecked(node);
+		if (toggle == null) {
+			return;
 		}
+		bool mixed = isMixed(tree, node);
+		bool wanted = tree.isChecked(node);
+		if (toggle.isOn != wanted) {
+			toggle.isOn = wanted;
+		}
+		toggle.opacity = mixed ? 0.72 : 1.0;
 	}
 
 	private void tellSlider(ViewTree tree, Handle<View> node, WinUIPeer peer) {
@@ -386,7 +423,7 @@ class WinUIControls {
 			f64 above = Math.max(0.0, (rect.height - SWITCH_HEIGHT) * 0.5) - SWITCH_ROOM;
 			return Rect(rect.x, rect.y + above, SWITCH_WIDTH, SWITCH_HEIGHT + 2.0 * SWITCH_ROOM);
 		}
-		if (kind == ControlKind.Slider) {
+		if (kind == ControlKind.Slider || kind == ControlKind.RangeSlider) {
 			return Rect(rect.x + SLIDER_MARK, rect.y, Math.max(0.0, rect.width - 2.0 * SLIDER_MARK), rect.height);
 		}
 		return kind == ControlKind.Label ? Rect(rect.x, rect.y, rect.width + TEXT_ROOM, rect.height) : rect;
@@ -406,14 +443,30 @@ class WinUIControls {
 		}
 	}
 
-	/// Fits the parts of a view that has another size now.
-	void fit(ViewTree tree, Handle<View> node, WinUIPeer peer) {
+	/// Updates the color swatch preview inside a `ColorField` peer.
+	private void paintSwatch(ViewTree tree, Handle<View> node, WinUIPeer peer) {
+		Button? swatch = peer.swatchButton;
+		if (swatch != null) {
+			swatch.background = self.views.brushOf(packedColor(swatchColorOf(tree, node)));
+		}
+	}
+
+	/// Fits the parts of a view that has another size now, attaching Fluent chrome for specialized Section 9c controls.
+	void fit(ViewTree tree, Handle<View> node, WinUIPeer peer, UIElementCollection? around = null, @ui Function<void(Handle<View>, i64)>? onStep = null, @ui Function<void(Handle<View>)>? onColor = null) {
 		if (peer.kind == ControlKind.Label) {
 			self.fitLabel(tree, node, peer);
 		} else if (peer.kind == ControlKind.SegmentedControl) {
 			self.fitSegments(peer);
 		} else if (peer.kind == ControlKind.SearchField) {
-			self.fitSearch(peer);
+			self.fitSearch(peer, around);
+		} else if (peer.kind == ControlKind.DateField) {
+			self.fitDate(peer, around);
+		} else if (peer.kind == ControlKind.NumberField) {
+			self.fitNumber(node, peer, around, onStep);
+		} else if (peer.kind == ControlKind.ColorField) {
+			self.fitColor(tree, node, peer, around, onColor);
+		} else if (peer.kind == ControlKind.Notice) {
+			self.fitNotice(tree, node, peer, around);
 		}
 		f64 rawRadius = tree.cornerRadiusOf(node);
 		bool isIconOnly = peer.kind == ControlKind.Button && tree.titleOf(node).isEmpty && tree.iconOf(node) != IconKind.None;
@@ -429,19 +482,115 @@ class WinUIControls {
 		}
 	}
 
-	/// Puts the sign in front of the text of a search field.
-	private void fitSearch(WinUIPeer peer) {
+	/// Puts the magnifying glass sign in front of the text of a search field.
+	private void fitSearch(WinUIPeer peer, UIElementCollection? around) {
 		TextBox? field = peer.core as TextBox?;
 		FontIcon? sign = peer.sign;
 		if (field != null && sign == null) {
 			sign = self.views.icon(symbolOf(IconKind.Search), self.fonts.symbolsOf(SEARCH_SIGN).family, SEARCH_SIGN);
 			sign.foreground = self.views.brushOf(packedColor(self.colors.of(Ink.TextSecondary)));
 			self.views.setPadding(field, SEARCH_ROOM, TEXT_TOP, TEXT_RIGHT, TEXT_BOTTOM);
+			Canvas host = peer.wrap(self.views, around);
+			host.children?.append(sign);
 			peer.sign = sign;
 		}
 		if (sign != null) {
 			self.views.move(sign, FIELD_INSET, Math.max(0.0, (peer.rect.height - SEARCH_SIGN) * 0.5));
 		}
+	}
+
+	/// Places a subtle Fluent calendar icon at the trailing edge of a `DateField`.
+	private void fitDate(WinUIPeer peer, UIElementCollection? around) {
+		TextBox? field = peer.core as TextBox?;
+		FontIcon? sign = peer.sign;
+		if (field != null && sign == null) {
+			sign = self.views.icon(characterOf(DATE_GLYPH), self.fonts.symbolsOf(SEARCH_SIGN).family, SEARCH_SIGN);
+			sign.foreground = self.views.brushOf(packedColor(self.colors.of(Ink.TextSecondary)));
+			self.views.setPadding(field, TEXT_LEFT, TEXT_TOP, SEARCH_ROOM, TEXT_BOTTOM);
+			Canvas host = peer.wrap(self.views, around);
+			host.children?.append(sign);
+			peer.sign = sign;
+		}
+		if (sign != null) {
+			self.views.move(sign, Math.max(0.0, peer.rect.width - SEARCH_SIGN - 8.0), Math.max(0.0, (peer.rect.height - SEARCH_SIGN) * 0.5));
+		}
+	}
+
+	/// Places compact Fluent `-` and `+` step buttons on the trailing edge of a `NumberField`.
+	private void fitNumber(Handle<View> node, WinUIPeer peer, UIElementCollection? around, @ui Function<void(Handle<View>, i64)>? onStep) {
+		TextBox? field = peer.core as TextBox?;
+		if (field == null || peer.rect.width <= 64.0) {
+			return;
+		}
+		Button? down = peer.stepDown;
+		Button? up = peer.stepUp;
+		if (down == null || up == null) {
+			down = self.views.opener();
+			up = self.views.opener();
+			self.views.setContent(down, "-", "", "", 12.0);
+			self.views.setContent(up, "+", "", "", 12.0);
+			self.views.setName(down, "Decrease");
+			self.views.setName(up, "Increase");
+			self.views.setPadding(field, TEXT_LEFT, TEXT_TOP, 2.0 * NUMBER_STEP_WIDTH + 6.0, TEXT_BOTTOM);
+			Canvas host = peer.wrap(self.views, around);
+			host.children?.append(down);
+			host.children?.append(up);
+			if (onStep != null) {
+				@ui Function<void(Handle<View>, i64)> step = onStep;
+				down.onClick(peer.handlers, (RuntimeObject? _s, RoutedEventArgs? _e) => step(node, -1));
+				up.onClick(peer.handlers, (RuntimeObject? _s, RoutedEventArgs? _e) => step(node, 1));
+			}
+			peer.stepDown = down;
+			peer.stepUp = up;
+		}
+		f64 h = Math.max(4.0, peer.rect.height - 6.0);
+		resizeTo(down, Rect(0.0, 0.0, NUMBER_STEP_WIDTH, h));
+		resizeTo(up, Rect(0.0, 0.0, NUMBER_STEP_WIDTH, h));
+		self.views.move(down, Math.max(0.0, peer.rect.width - 2.0 * NUMBER_STEP_WIDTH - 2.0), 3.0);
+		self.views.move(up, Math.max(0.0, peer.rect.width - NUMBER_STEP_WIDTH - 2.0), 3.0);
+	}
+
+	/// Places a clickable color swatch button at the leading edge of a `ColorField`.
+	private void fitColor(ViewTree tree, Handle<View> node, WinUIPeer peer, UIElementCollection? around, @ui Function<void(Handle<View>)>? onColor) {
+		TextBox? field = peer.core as TextBox?;
+		if (field == null) {
+			return;
+		}
+		f64 side = Math.max(14.0, peer.rect.height - 10.0);
+		Button? swatch = peer.swatchButton;
+		if (swatch == null) {
+			swatch = self.views.button();
+			self.views.setPadding(swatch, 0.0, 0.0, 0.0, 0.0);
+			self.views.setCorners(swatch, 3.0);
+			self.views.setName(swatch, "Choose color");
+			self.views.setPadding(field, side + 12.0, TEXT_TOP, TEXT_RIGHT, TEXT_BOTTOM);
+			Canvas host = peer.wrap(self.views, around);
+			host.children?.append(swatch);
+			if (onColor != null) {
+				@ui Function<void(Handle<View>)> pick = onColor;
+				swatch.onClick(peer.handlers, (RuntimeObject? _s, RoutedEventArgs? _e) => pick(node));
+			}
+			peer.swatchButton = swatch;
+		}
+		self.paintSwatch(tree, node, peer);
+		resizeTo(swatch, Rect(0.0, 0.0, side, side));
+		self.views.move(swatch, 5.0, (peer.rect.height - side) * 0.5);
+	}
+
+	/// Places a 3px Fluent InfoBar severity accent bar along the leading edge of a `Notice`.
+	private void fitNotice(ViewTree tree, Handle<View> node, WinUIPeer peer, UIElementCollection? around) {
+		Border? bar = peer.accentBar;
+		if (bar == null) {
+			bar = self.views.border();
+			Canvas host = peer.wrap(self.views, around);
+			host.children?.append(bar);
+			peer.accentBar = bar;
+		}
+		NoticeInfo? info = noticeOf(tree, node);
+		Color stripe = self.colors.of(info != null && info.kind == NoticeKind.Banner && info.persistent ? Ink.Warning : Ink.Accent);
+		self.views.dress(bar, packedColor(stripe), 0, 0.0, 1.5);
+		resizeTo(bar, Rect(0.0, 0.0, 3.0, Math.max(4.0, peer.rect.height - 8.0)));
+		self.views.move(bar, 1.0, 4.0);
 	}
 
 	/// Whether a pointer still moves the slider of `peer`.

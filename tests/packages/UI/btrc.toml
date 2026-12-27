@@ -45,3 +45,7 @@ modules = [
 [[platform.modules]]
 os = ["linux"]
 modules = ["LinuxTrayProtocolTest.btrc"]
+
+[[platform.modules]]
+os = ["windows"]
+modules = ["WindowsCraftTest.btrc"]

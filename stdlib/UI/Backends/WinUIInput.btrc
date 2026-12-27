@@ -9,7 +9,7 @@ import Library.UI.Backends.{UIBackend, Win32Constants, Win32Input, Win32Keys, Wi
 import Library.UI.ControlCatalog;
 import Library.UI.Input.{HeldKeys, Keymap, Pointer};
 import Library.UI.Inspection;
-import Library.UI.Tree.Session;
+import Library.UI.Tree.{FormParts, Session};
 import Library.UI.View.View;
 import Library.UI.WinUI.Classes;
 
@@ -27,6 +27,19 @@ class WinUIInput {
 	bool isByPointer { get; private set; } = true;
 
 	WinUIInput() {}
+
+	/// Wires pointer, wheel, keyboard, load, and context-menu events on `root` into the supplied callbacks.
+	void watch(Canvas root, RuntimeHandlers handlers, @ui Function<void()> onLoaded, @ui Function<void(PointerStep, PointerRoutedEventArgs?)> onPointer, @ui Function<void(KeyRoutedEventArgs?)> onKey, @ui Function<void(ContextRequestedEventArgs?)> onContext) {
+		root.onLoaded(handlers, (RuntimeObject? _s, RoutedEventArgs? _e) => onLoaded());
+		root.onPointerPressed(handlers, (RuntimeObject? _s, PointerRoutedEventArgs? e) => onPointer(PointerStep.Press, e));
+		root.onPointerMoved(handlers, (RuntimeObject? _s, PointerRoutedEventArgs? e) => onPointer(PointerStep.Move, e));
+		root.onPointerReleased(handlers, (RuntimeObject? _s, PointerRoutedEventArgs? e) => onPointer(PointerStep.Release, e));
+		root.onPointerCanceled(handlers, (RuntimeObject? _s, PointerRoutedEventArgs? e) => onPointer(PointerStep.Cancel, e));
+		root.onPointerCaptureLost(handlers, (RuntimeObject? _s, PointerRoutedEventArgs? e) => onPointer(PointerStep.Cancel, e));
+		root.onPointerWheelChanged(handlers, (RuntimeObject? _s, PointerRoutedEventArgs? e) => onPointer(PointerStep.Wheel, e));
+		root.onPreviewKeyDown(handlers, (RuntimeObject? _s, KeyRoutedEventArgs? e) => onKey(e));
+		root.onContextRequested(handlers, (UIElement? _s, ContextRequestedEventArgs? e) => onContext(e));
+	}
 
 	void take(PointerStep step, UISession session, UIElement root, PointerRoutedEventArgs event) {
 		self.isByPointer = true;
@@ -80,12 +93,18 @@ class WinUIInput {
 
 	private void move(UISession session, UIElement root, PointerRoutedEventArgs event) {
 		PointerPoint? point = event.getCurrentPoint(root);
-		if (point.properties.isLeftButtonPressed == false) {
+		if (point == null) {
+			return;
+		}
+		var (x, y, micros) = placeOfPointer(point);
+		bool isPressed = point.properties.isLeftButtonPressed == true;
+		if (!isPressed) {
 			session.host.focus.closer = Handle(); // the press of a control is over, also when it was no click
 		}
-		if (point != null && self.held != null) {
-			var (x, y, micros) = placeOfPointer(point);
+		if (self.held != null) {
 			session.dispatchEvent(UISyntheticEvent.PointerMove(mouseAt(Point(x, y), micros * NANOS_IN_A_MICROSECOND)));
+		} else if (!isPressed) {
+			session.dispatchEvent(UISyntheticEvent.Hover(mouseAt(Point(x, y), micros * NANOS_IN_A_MICROSECOND)));
 		}
 	}
 
@@ -109,13 +128,24 @@ class WinUIInput {
 		}
 	}
 
-	/// A turn of the wheel that no scroll view has taken. With Control it makes a content larger.
+	/// A turn of the wheel that no scroll view has taken. With Control it makes a content larger; over `NumberField`/`DateField` it steps.
 	private void wheel(UISession session, UIElement root, PointerRoutedEventArgs event) {
 		PointerPoint? point = event.getCurrentPoint(root);
-		if (point != null && heldKeys().ctrl) {
-			var (x, y, _micros) = placeOfPointer(point);
-			f64 turn = f64(point.properties.mouseWheelDelta || 0);
+		if (point == null) {
+			return;
+		}
+		var (x, y, micros) = placeOfPointer(point);
+		f64 turn = f64(point.properties.mouseWheelDelta || 0);
+		if (heldKeys().ctrl) {
 			event.handled = session.dispatchEvent(UISyntheticEvent.Pinch(x, y, Math.pow(ZOOM_NOTCH, turn / WHEEL_NOTCH)));
+			return;
+		}
+		if (turn != 0.0) {
+			Handle<View> hit = session.host.hitTest(x, y);
+			ControlKind kind = !hit.isNone && session.host.tree.isValid(hit) ? session.host.tree.kindOf(hit) : ControlKind.Window;
+			if (kind == ControlKind.NumberField || kind == ControlKind.DateField) {
+				event.handled = session.dispatchEvent(UISyntheticEvent.Wheel(mouseAt(Point(x, y), micros * NANOS_IN_A_MICROSECOND), 0.0, -turn));
+			}
 		}
 	}
 
@@ -138,7 +168,10 @@ class WinUIInput {
 		bool isWriting = held.ctrl == held.alt && !held.meta;
 		bool isArea = field.kind == ControlKind.TextArea;
 		bool isReturn = (name == "return" || name == "enter") && !isArea;
-		if (isWriting && !isReturn && name != "escape" && name != "tab") {
+		Handle<View> focused = session.host.focusedHandle;
+		bool isStepKey = (name == "up" || name == "down" || name == "pageup" || name == "pagedown") && (field.kind == ControlKind.NumberField || field.kind == ControlKind.DateField || !focused.isNone && session.host.tree.isValid(focused) && !suggestionsOf(session.host.tree, focused).isEmpty);
+		bool isFunctionShortcut = name == "f6" || name == "f11";
+		if (isWriting && !isReturn && !isStepKey && !isFunctionShortcut && name != "escape" && name != "tab") {
 			return false;
 		}
 		if (held == HeldKeys(ctrl = true) && (name == "a" || name == "c" || name == "v" || name == "x")) {

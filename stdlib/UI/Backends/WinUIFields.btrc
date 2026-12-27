@@ -84,8 +84,9 @@ class WinUIFields {
 		if ((changed & PROP_BIT_TEXT_ALIGN) != 0) {
 			field.textAlignment = alignmentOf(tree, node);
 		}
-		if ((changed & PROP_BIT_PURPOSE) != 0) {
-			self.setPurpose(field, purposeOf(tree, node));
+		if ((changed & PROP_BIT_PURPOSE) != 0 || peer.kind == ControlKind.NumberField && field.inputScope == null) {
+			TextPurpose purpose = purposeOf(tree, node);
+			self.setPurpose(field, purpose == TextPurpose.Plain && peer.kind == ControlKind.NumberField ? TextPurpose.Number : purpose);
 		}
 	}
 

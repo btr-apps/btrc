@@ -8,7 +8,7 @@ import Library.UI.Backends.{Win32Constants, Win32Peers, Win32Read, Win32Reader, 
 import Library.UI.ControlCatalog;
 import Library.UI.Items.ShownItem;
 import Library.UI.Win32.{RawReader, RawReaderValues};
-import Library.UI.Tree.{ControlHost, NodeHandlers, NodeMenu, TextParts, ValueText, ViewTree};
+import Library.UI.Tree.{ControlHost, FormParts, Landmarks, NodeExtras, NodeHandlers, NodeMenu, TextParts, ValueText, ViewTree};
 import Library.UI.View.View;
 
 /// One view, or the whole window when `node` is none. Windows keeps its object for as long as a reader has it, so the object asks
@@ -48,7 +48,8 @@ class Win32Element {
 				(id, result) => @weak(self)?.givePattern(id, result) || IS_GONE,
 				(id, result) => @weak(self)?.giveProperty(id, result) || IS_GONE,
 				(result) => @weak(self)?.giveHost(result) || IS_GONE,
-				(id, result) => @weak(self)?.givePart(result) || HAS_NO_PART);
+				(id, result) => @weak(self)?.givePart(result) || HAS_NO_PART,
+			);
 		}
 	}
 
@@ -107,7 +108,8 @@ class Win32Element {
 			(result) => @weak(self)?.givePlace(result) || IS_GONE,
 			(result) => @weak(self)?.giveNone(result) || IS_GONE,
 			() => @weak(self)?.takeKeys() || IS_GONE,
-			(result) => @weak(self)?.giveRoot(result) || IS_GONE);
+			(result) => @weak(self)?.giveRoot(result) || IS_GONE,
+		);
 		self.fragment = fragment;
 		fragmentPart(fragment, reader.numbers.fragment, result.rawAddress());
 	}
@@ -115,7 +117,8 @@ class Win32Element {
 	void writeRoot(Win32Reader reader, ForeignWriteView result) {
 		RootSink root = self.root || RootSink(
 			(x, y, result) => @weak(self)?.giveAt(x, y, result) || IS_GONE,
-			(result) => @weak(self)?.giveFocused(result) || IS_GONE);
+			(result) => @weak(self)?.giveFocused(result) || IS_GONE,
+		);
 		self.root = root;
 		rootPart(root, reader.numbers.root, result.rawAddress());
 	}
@@ -239,9 +242,28 @@ class Win32Element {
 					}
 				case UIA_IS_PASSWORD:
 					reader.write(result, IS_BOOL, kind == ControlKind.PasswordField ? TRUE_IN_COM : 0);
+				case UIA_IS_DATA_VALID_FOR_FORM:
+					reader.write(result, IS_BOOL, wrongOf(tree, self.node).isEmpty ? TRUE_IN_COM : 0);
+				case UIA_HELP_TEXT:
+					string err = wrongOf(tree, self.node);
+					string tip = !err.isEmpty ? err : hintOf(tree, self.node);
+					if (!tip.isEmpty) {
+						reader.writeText(result, tip);
+					}
+				case UIA_LANDMARK_TYPE:
+					if (isLandmark(tree, self.node)) {
+						reader.write(result, IS_NUMBER, u64(kind == ControlKind.Places ? UIA_LANDMARK_NAVIGATION : UIA_LANDMARK_CUSTOM));
+					}
+				case UIA_LOCALIZED_LANDMARK_TYPE:
+					string landmark = landmarkNameOf(tree, self.node);
+					if (!landmark.isEmpty) {
+						reader.writeText(result, landmark);
+					}
 				case UIA_ARIA_STATES:
 					if (kind == ControlKind.ProgressIndicator && isEndless(tree, self.node)) {
 						reader.writeText(result, "busy=true");
+					} else if (!wrongOf(tree, self.node).isEmpty) {
+						reader.writeText(result, "invalid=true");
 					}
 				case UIA_HEADING:
 					if (kind == ControlKind.Label && isHeading(tree, self.node)) {
@@ -380,14 +402,16 @@ class Win32Element {
 			} else if (id == UIA_TOGGLE && kind == ControlKind.Switch) {
 				ToggleSink turning = self.turning || ToggleSink(
 					() => @weak(self)?.press() || IS_GONE,
-					(state) => @weak(self)?.giveState(state) || IS_GONE);
+					(state) => @weak(self)?.giveState(state) || IS_GONE,
+				);
 				self.turning = turning;
 				turningPart(turning, any, into);
 			} else if (id == UIA_VALUE && kind != ControlKind.PasswordField && (controlIsTyped(kind) || !readerValueOf(host, self.node).isEmpty)) {
 				ValueSink value = self.value || ValueSink(
 					(text) => @weak(self)?.takeText(text) || IS_GONE,
 					(text) => @weak(self)?.giveText(text) || IS_GONE,
-					(isFixed) => @weak(self)?.giveFixed(isFixed, true) || IS_GONE);
+					(isFixed) => @weak(self)?.giveFixed(isFixed, true) || IS_GONE,
+				);
 				self.value = value;
 				valuePart(value, any, into);
 			} else if (id == UIA_RANGE && (kind == ControlKind.Slider || kind == ControlKind.ProgressIndicator && !isEndless(host.tree, self.node) || kind == ControlKind.LevelIndicator)) {
@@ -398,7 +422,8 @@ class Win32Element {
 					(most) => @weak(self)?.giveRange(1, most) || IS_GONE,
 					(least) => @weak(self)?.giveRange(2, least) || IS_GONE,
 					(large) => @weak(self)?.giveRange(3, large) || IS_GONE,
-					(small) => @weak(self)?.giveRange(4, small) || IS_GONE);
+					(small) => @weak(self)?.giveRange(4, small) || IS_GONE,
+				);
 				self.range = range;
 				rangePart(range, any, into);
 			} else if (id == UIA_SCROLL && kind == ControlKind.Viewport) {
@@ -410,7 +435,8 @@ class Win32Element {
 					(part) => @weak(self)?.giveScroll(true, true, part) || IS_GONE,
 					(part) => @weak(self)?.giveScroll(false, true, part) || IS_GONE,
 					(can) => @weak(self)?.giveScrolls(true, can) || IS_GONE,
-					(can) => @weak(self)?.giveScrolls(false, can) || IS_GONE);
+					(can) => @weak(self)?.giveScrolls(false, can) || IS_GONE,
+				);
 				self.scrolling = scrolling;
 				scrollingPart(scrolling, any, into);
 			} else if (id == UIA_SELECTION_ITEM && shownItemOf(host, self.node).isSelected != null) {
@@ -419,14 +445,16 @@ class Win32Element {
 					() => @weak(self)?.choose() || IS_GONE,
 					() => IS_NOT_POSSIBLE,
 					(isChosen) => @weak(self)?.giveChosen(isChosen) || IS_GONE,
-					(result) => @weak(self)?.giveList(result) || IS_GONE);
+					(result) => @weak(self)?.giveList(result) || IS_GONE,
+				);
 				self.choosing = choosing;
 				choosingPart(choosing, any, into);
 			} else if (id == UIA_EXPAND && (kind == ControlKind.Disclosure || opensMenu(host.tree, self.node) || shownItemOf(host, self.node).isOpen != null)) {
 				OpenSink opening = self.opening || OpenSink(
 					() => @weak(self)?.open(true) || IS_GONE,
 					() => @weak(self)?.open(false) || IS_GONE,
-					(state) => @weak(self)?.giveOpen(state) || IS_GONE);
+					(state) => @weak(self)?.giveOpen(state) || IS_GONE,
+				);
 				self.opening = opening;
 				openingPart(opening, any, into);
 			}
@@ -488,7 +516,8 @@ class Win32Element {
 
 	@noThrow private i32 giveState(ForeignWriteView result) {
 		return self.with((reader, host) => {
-			writeWord(result, host.tree.isChecked(self.node) ? 1 : 0);
+			u32 state = isMixed(host.tree, self.node) ? 2 : (host.tree.isChecked(self.node) ? 1 : 0);
+			writeWord(result, state);
 		});
 	}
 

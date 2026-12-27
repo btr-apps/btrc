@@ -3,14 +3,15 @@
 import Library.Core.Collections.Handle;
 import Library.Geometry.Rect;
 import Library.Image.Color;
-import Library.UI.Backends.{Win32Look, Win32Palette, WinUIFields};
+import Library.UI.Backends.{Win32Controls, Win32Look, Win32Palette, WinUIAccent, WinUIFields, WinUIPeers, WinUIViews, WinUIWindow};
 import Library.UI.ControlCatalog;
 import Library.UI.Layout.ViewLook;
 import Library.UI.MaterialCatalog;
 import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.ViewTree;
+import Library.UI.Tree.{FormParts, NodeExtras, ViewTree};
 import Library.UI.View.View;
+import Library.UI.WinUI.Classes;
 
 /// How round a popover and a dialog are. A card is as round as `CARD_RADIUS`.
 const f64 LAYER_RADIUS = 8.0;
@@ -59,6 +60,17 @@ Color layerLine(Win32Palette colors) {
 	return Color.hex(colors.isDark ? 0xFFFFFF1A : 0x0000000F).over(colors.of(Ink.Canvas));
 }
 
+/// Applies theme colors, accent brushes, title bar colors, and DWM Mica backdrop to a WinUI window.
+void applyWinUITheme(WinUIWindow window, WinUIViews views, WinUIAccent accent, Win32Palette colors, ThemeMode theme, bool isSystemHighContrast) {
+	bool isOfPerson = theme == ThemeMode.HighContrast && isSystemHighContrast;
+	accent.show(theme == ThemeMode.HighContrast && !isOfPerson ? AppContrast(colors.of(Ink.Accent), colors.of(Ink.AccentForeground), colors.of(Ink.Border)) : null);
+	window.setTheme(isOfPerson ? null : colors.of(Ink.Canvas).luminance < 0.3, colors.lessTransparency);
+	Color? ground = colors.ownOf(Ink.Canvas);
+	window.paintTitle(ground == null ? null : gdiColor(ground), ground == null ? null : gdiColor(colors.of(Ink.TextPrimary)));
+	window.root.background = views.brushOf(packedColor(colors.of(Ink.Canvas)));
+	window.setAround(views.brushOf(packedColor(colors.of(Ink.Canvas))));
+}
+
 /// The box of `node`, from what the app has said of it and what it is.
 BoxLook boxOf(ViewTree tree, Handle<View> node, ControlKind kind, Win32Palette colors, Size size = Size()) {
 	Color? fill = tree.backgroundOf(node);
@@ -74,17 +86,20 @@ BoxLook boxOf(ViewTree tree, Handle<View> node, ControlKind kind, Win32Palette c
 	}
 	MaterialKind material = tree.materialOf(node);
 	if (material != MaterialKind.None) {
-		// The solid color that WinUI has for its acrylic where nothing may show through.
-		fill = fill || layerColor(colors, Ink.Elevated);
+		// Translucent Fluent Acrylic/Mica tint when transparency is allowed; solid fallback for `Person.lessTransparency` or HighContrast.
+		bool wantsGlass = !colors.lessTransparency && !colors.isOfPerson;
+		fill = fill || (wantsGlass ? colors.glassOf(inkOfMaterial(material)) : layerColor(colors, Ink.Elevated));
 		line = line || layerLine(colors);
 		width = Math.max(1.0, width);
 	}
 	if (kind == ControlKind.Surface) {
 		fill = fill || layerColor(colors, Ink.Surface);
 	} else if (kind == ControlKind.Toolbar) {
-		fill = fill || layerColor(colors, Ink.Elevated);
-	} else if (kind == ControlKind.Popover || kind == ControlKind.Dialog) {
-		fill = fill || layerColor(colors, Ink.Elevated);
+		fill = fill || (colors.lessTransparency ? layerColor(colors, Ink.Elevated) : colors.glassOf(Ink.Elevated));
+		line = line || layerLine(colors);
+		width = Math.max(1.0, width);
+	} else if (kind == ControlKind.Popover || kind == ControlKind.Dialog || kind == ControlKind.Notice) {
+		fill = fill || (colors.lessTransparency ? layerColor(colors, Ink.Elevated) : colors.glassOf(Ink.Elevated));
 		line = line || layerLine(colors);
 		width = Math.max(1.0, width);
 		radius = radius > 0.0 ? radius : LAYER_RADIUS;
@@ -95,5 +110,80 @@ BoxLook boxOf(ViewTree tree, Handle<View> node, ControlKind kind, Win32Palette c
 		width = Math.max(1.0, width);
 		radius = CARD_RADIUS;
 	}
+	if (!wrongOf(tree, node).isEmpty) {
+		line = colors.of(Ink.Danger);
+		width = Math.max(1.5, width);
+		radius = radius > 0.0 ? radius : CONTROL_CORNER;
+	}
 	return BoxLook(fill, line, line == null ? 0.0 : width, clampCornerRadius(radius, size.width, size.height));
+}
+
+/// Shows or hides the keyboard focus ring around a non-control peer, returning true if `peer` was newly wrapped.
+bool showPeerRing(WinUIViews views, Win32Palette colors, WinUIPeer peer, UIElementCollection? around, bool isShown) {
+	WinUIRing? ring = peer.ring;
+	bool wrapped = false;
+	if (ring == null) {
+		if (!isShown) {
+			return false;
+		}
+		UIElementCollection? inside = peer.wrap(views, around).children;
+		ring = WinUIRing(views.border(), views.border());
+		inside?.append(ring.outer);
+		inside?.append(ring.inner);
+		peer.ring = ring;
+		views.move(ring.inner, RING_WIDTH, RING_WIDTH);
+		wrapped = true;
+	}
+	ring.draw(views, isShown ? packedColor(colors.of(Ink.TextPrimary)) : 0, isShown ? packedColor(colors.of(Ink.Canvas)) : 0);
+	return wrapped;
+}
+
+/// Updates the background box or validation border of `peer`, returning true if `peer` was newly wrapped and needs placement.
+bool dressPeerBox(WinUIViews views, Win32Palette colors, WinUIWindow window, ViewTree tree, Handle<View> node, WinUIPeer peer, UIElementCollection? around) {
+	if (peer.kind == ControlKind.ProgressIndicator || peer.kind == ControlKind.LevelIndicator) {
+		return false;
+	}
+	if (isWinUIControl(peer.kind)) {
+		bool isInvalid = !wrongOf(tree, node).isEmpty;
+		Border? errBox = peer.box;
+		if (!isInvalid && errBox == null) {
+			return false;
+		}
+		bool wrapped = false;
+		if (errBox == null) {
+			errBox = views.border();
+			errBox.width = Math.max(0.0, peer.frame.width);
+			errBox.height = Math.max(0.0, peer.frame.height);
+			peer.wrap(views, around).children?.append(errBox);
+			peer.box = errBox;
+			wrapped = true;
+		}
+		views.dress(errBox, 0, isInvalid ? packedColor(colors.of(Ink.Danger)) : 0, isInvalid ? 1.5 : 0.0, CONTROL_CORNER);
+		return wrapped;
+	}
+	if (peer.kind == ControlKind.Window) {
+		window.root.background = views.brushOf(packedColor(tree.backgroundOf(node) || colors.of(Ink.Canvas)));
+		return false;
+	}
+	BoxLook look = boxOf(tree, node, peer.kind, colors, peer.rect.size);
+	Border? box = peer.box;
+	if (box == null && !look.isSeen) {
+		return false;
+	}
+	bool wrapped = false;
+	if (box == null) {
+		box = views.border();
+		box.width = Math.max(0.0, peer.frame.width);
+		box.height = Math.max(0.0, peer.frame.height);
+		// The box of a scroll view stays while its content moves.
+		UIElementCollection? inside = peer.scroll == null ? peer.inside : null;
+		if (inside == null) {
+			inside = peer.wrap(views, around).children;
+			wrapped = true;
+		}
+		inside?.insertAt(0, box);
+		peer.box = box;
+	}
+	views.dress(box, packedColor(look.fill), packedColor(look.line), look.width, look.radius);
+	return wrapped;
 }

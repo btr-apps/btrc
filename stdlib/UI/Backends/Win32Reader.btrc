@@ -11,7 +11,7 @@ import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
 import Library.UI.Items.ShownItem;
 import Library.UI.Win32.{RawReader, RawReaderValues};
-import Library.UI.Tree.{ControlHost, NodeHandlers, TextParts, ValueText, ViewTree};
+import Library.UI.Tree.{ControlHost, FormParts, NodeHandlers, TextParts, ValueText, ViewTree};
 import Library.UI.View.View;
 
 const i32 DONE = 0;
@@ -94,24 +94,28 @@ i32 readerKindOf(ControlHost host, Handle<View> node) {
 		return first.level == null ? UIA_LIST : UIA_TREE;
 	}
 	switch (kind) {
-		case ControlKind.Button, ControlKind.Switch, ControlKind.Disclosure:
-			// A switch is a button that has two states, as in the settings of Windows.
+		case ControlKind.Button, ControlKind.Disclosure:
 			return 50000;
+		case ControlKind.Switch:
+			// Check-style toggles expose CheckBox; immediate switches expose Button with TogglePattern.
+			return toggleStyleOf(host.tree, node) == ToggleStyle.Check ? UIA_CONTROL_CHECKBOX : 50000;
 		case ControlKind.Picker:
 			return 50003;
-		case ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField:
+		case ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField, ControlKind.DateField, ControlKind.ColorField:
 			return 50004;
+		case ControlKind.NumberField:
+			return UIA_CONTROL_SPINNER;
 		case ControlKind.TextArea:
 			return 50030;
 		case ControlKind.Image, ControlKind.Canvas, ControlKind.Stage, ControlKind.Video:
 			return 50006;
 		case ControlKind.ProgressIndicator, ControlKind.LevelIndicator:
 			return 50012;
-		case ControlKind.Slider:
+		case ControlKind.Slider, ControlKind.RangeSlider:
 			return 50015;
 		case ControlKind.SegmentedControl:
 			return 50018;
-		case ControlKind.Label, ControlKind.Row:
+		case ControlKind.Label, ControlKind.Row, ControlKind.Notice:
 			return 50020;
 		case ControlKind.Toolbar:
 			return 50021;

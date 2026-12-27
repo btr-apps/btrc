@@ -10,8 +10,8 @@ import Library.UI.IconCatalog;
 import Library.UI.Inspection;
 import Library.UI.MaterialCatalog;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{CanvasParts, TextParts, ValueText, ViewTree};
-import Library.UI.View.{Canvas, ImageFit, View};
+import Library.UI.Tree.{CanvasParts, FormParts, NodeExtras, TextParts, ValueText, ViewTree};
+import Library.UI.View.{Canvas, ImageFit, Span, View};
 
 /// How far the ring around the view with the keys reaches beyond it.
 const f64 RING_REACH = 3.0;
@@ -56,8 +56,12 @@ class Win32Look {
 			}
 			return;
 		}
-		if (controlIsTyped(kind)) {
+		if (isWin32Field(kind)) {
 			self.drawField(painter, tree, node, kind, area, opacity);
+			return;
+		}
+		if (kind == ControlKind.Notice) {
+			self.drawNotice(painter, tree, node, area, opacity);
 			return;
 		}
 		if (kind == ControlKind.ProgressIndicator || kind == ControlKind.LevelIndicator) {
@@ -87,7 +91,8 @@ class Win32Look {
 			return own;
 		}
 		if (material != MaterialKind.None) {
-			return self.colors.of(inkOfMaterial(material));
+			Ink ink = inkOfMaterial(material);
+			return self.colors.glassOf(ink);
 		}
 		switch (kind) {
 			case ControlKind.Window:
@@ -97,8 +102,8 @@ class Win32Look {
 			case ControlKind.Row:
 				// Each row of a form is a card, as in the settings of Windows. A button there without a text beside it stands by itself.
 				return isLoneButton(tree, node) ? null : self.colors.of(Ink.Elevated);
-			case ControlKind.Toolbar, ControlKind.Popover, ControlKind.Dialog:
-				return self.colors.of(Ink.Elevated);
+			case ControlKind.Toolbar, ControlKind.Popover, ControlKind.Dialog, ControlKind.Notice:
+				return self.colors.glassOf(Ink.Elevated);
 			default:
 				return null;
 		}
@@ -132,12 +137,19 @@ class Win32Look {
 			border = border || self.colors.of(Ink.Border);
 			width = Math.max(1.0, width);
 		}
-		f64 radius = kind == ControlKind.Row ? CARD_RADIUS : tree.cornerRadiusOf(node);
+		if (!wrongOf(tree, node).isEmpty) {
+			border = self.colors.of(Ink.Danger);
+			width = Math.max(1.5, width);
+		}
+		f64 radius = kind == ControlKind.Row ? CARD_RADIUS : (kind == ControlKind.Popover || kind == ControlKind.Dialog ? 8.0 : tree.cornerRadiusOf(node));
 		if (fill != null) {
 			painter.fill(area, radius, fill, opacity);
 		}
 		if (border != null) {
 			painter.outline(area, radius, width, border, opacity);
+		}
+		if (kind == ControlKind.Toolbar) {
+			painter.fill(Rect(area.x, area.bottom - 1.0, area.width, 1.0), 0.0, self.colors.of(Ink.Border), opacity);
 		}
 	}
 
@@ -150,15 +162,48 @@ class Win32Look {
 		painter.outline(widened(area, RING_REACH), radius + RING_REACH, 2.0, strong);
 	}
 
-	/// The frame around a field, whose text Windows shows. The line below it says whether a person types there.
+	/// Draws a Fluent 2 InfoBar / toast notice card with left severity accent strip and crisp hairline border.
+	private void drawNotice(Win32Painter painter, ViewTree tree, Handle<View> node, Rect area, f64 opacity) {
+		NoticeInfo? info = noticeOf(tree, node);
+		bool isBanner = info != null && info.kind == NoticeKind.Banner;
+		f64 radius = tree.cornerRadiusOf(node) > 0.0 ? tree.cornerRadiusOf(node) : 8.0;
+		painter.fill(area, radius, tree.backgroundOf(node) || self.colors.glassOf(Ink.Elevated), opacity);
+		painter.outline(area, radius, 1.0, tree.borderColorOf(node) || self.colors.of(Ink.Border), opacity);
+		Color stripe = self.colors.of(isBanner && info != null && info.persistent ? Ink.Warning : Ink.Accent);
+		painter.fill(Rect(area.x + 1.0, area.y + 4.0, 3.0, Math.max(4.0, area.height - 8.0)), 1.5, stripe, opacity);
+	}
+
+	/// The frame around a field, whose text Windows shows. The line below it says whether a person types there or it has an error.
 	private void drawField(Win32Painter painter, ViewTree tree, Handle<View> node, ControlKind kind, Rect area, f64 opacity) {
 		bool isFocused = tree.isFocused(node);
+		bool isInvalid = !wrongOf(tree, node).isEmpty;
 		painter.fill(area, FIELD_RADIUS, tree.backgroundOf(node) || self.colors.of(Ink.Elevated), opacity);
-		painter.outline(area, FIELD_RADIUS, 1.0, self.colors.of(Ink.Border), opacity);
-		f64 line = isFocused ? 2.0 : 1.0;
-		painter.fill(Rect(area.x + 2.0, area.bottom - line, area.width - 4.0, line), 0.0, self.colors.of(isFocused ? Ink.Accent : Ink.TextSecondary), opacity);
+		painter.outline(area, FIELD_RADIUS, 1.0, isInvalid ? self.colors.of(Ink.Danger) : self.colors.of(Ink.Border), opacity);
+		f64 line = isFocused || isInvalid ? 2.0 : 1.0;
+		Color bottom = self.colors.of(isInvalid ? Ink.Danger : (isFocused ? Ink.Accent : Ink.TextSecondary));
+		painter.fill(Rect(area.x + 2.0, area.bottom - line, Math.max(0.0, area.width - 4.0), line), 0.0, bottom, opacity);
 		if (kind == ControlKind.SearchField) {
 			self.drawIcon(painter, node, IconKind.Search, Rect(area.x + 8.0, area.y + (area.height - SEARCH_SIGN) * 0.5, SEARCH_SIGN, SEARCH_SIGN), self.colors.of(Ink.TextSecondary), opacity);
+		} else if (kind == ControlKind.ColorField) {
+			f64 swatch = Math.max(12.0, area.height - 8.0);
+			Rect box = Rect(area.x + 4.0, area.y + (area.height - swatch) * 0.5, swatch, swatch);
+			painter.fill(box, 3.0, swatchColorOf(tree, node), opacity);
+			painter.outline(box, 3.0, 1.0, self.colors.of(Ink.Border), opacity);
+		} else if (kind == ControlKind.DateField && area.width > 56.0) {
+			SetText cal = self.texts.setPart(node, 0, self.fonts.signOf(DATE_GLYPH), self.fonts.symbolsOf(SEARCH_SIGN));
+			painter.text(cal, Point(area.right - SEARCH_SIGN - 8.0, area.y + (area.height - cal.font.lineHeight) * 0.5), self.colors.of(Ink.TextSecondary), opacity);
+		} else if (kind == ControlKind.NumberField && area.width > 64.0) {
+			f64 stepW = NUMBER_STEP_WIDTH;
+			f64 minusX = area.right - 2.0 * stepW - 2.0;
+			f64 plusX = area.right - stepW - 2.0;
+			Color sep = self.colors.of(Ink.Border);
+			Color glyphInk = self.colors.of(Ink.TextSecondary);
+			painter.fill(Rect(minusX, area.y + 4.0, 1.0, Math.max(4.0, area.height - 8.0)), 0.0, sep, opacity);
+			painter.fill(Rect(plusX, area.y + 4.0, 1.0, Math.max(4.0, area.height - 8.0)), 0.0, sep, opacity);
+			SetText minus = self.texts.setPart(node, 0, "-", self.fonts.of(TextFont.of(Font.Body)));
+			SetText plus = self.texts.setPart(node, 1, "+", self.fonts.of(TextFont.of(Font.Body)));
+			painter.text(minus, Point(minusX + (stepW - minus.naturalWidth) * 0.5, area.y + (area.height - minus.font.lineHeight) * 0.5), glyphInk, opacity);
+			painter.text(plus, Point(plusX + (stepW - plus.naturalWidth) * 0.5, area.y + (area.height - plus.font.lineHeight) * 0.5), glyphInk, opacity);
 		}
 	}
 
@@ -204,7 +249,18 @@ class Win32Look {
 
 	private void drawLabel(Win32Painter painter, ViewTree tree, Handle<View> node, Rect area, f64 opacity) {
 		string text = tree.textOf(node);
-		text = text.isEmpty ? tree.titleOf(node) : text;
+		if (text.isEmpty) {
+			Vector<Span> spans = spansOf(tree, node);
+			if (!spans.isEmpty) {
+				StringBuilder joined = StringBuilder();
+				for span in spans {
+					joined.append(span.text);
+				}
+				text = joined.toString();
+			} else {
+				text = tree.titleOf(node);
+			}
+		}
 		if (text.isEmpty) {
 			return;
 		}
@@ -249,6 +305,8 @@ class Win32Look {
 const f64 FIELD_INSET = 10.0;
 const f64 SEARCH_ROOM = 30.0;
 const f64 SEARCH_SIGN = 14.0;
+const f64 NUMBER_STEP_WIDTH = 22.0;
+const i32 DATE_GLYPH = 0xE787;
 const f64 FIELD_RADIUS = 4.0;
 /// How round the cards of a form are.
 const f64 CARD_RADIUS = 4.0;

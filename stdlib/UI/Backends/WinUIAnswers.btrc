@@ -2,9 +2,9 @@
 
 import Library.Core.Collections.{Handle, HandleMap};
 import Library.Interop.WindowsRuntime.RuntimeObject;
-import Library.UI.Backends.{WinUIBackend, WinUIControls, WinUIFields, WinUIPeers, WinUISliders};
+import Library.UI.Backends.{Win32Window, WinUIBackend, WinUIControls, WinUIFields, WinUIPeers, WinUISliders};
 import Library.UI.ControlCatalog;
-import Library.UI.Tree.{Session, ValueText, ViewTree};
+import Library.UI.Tree.{FormParts, Session, ValueText, ViewTree};
 import Library.UI.View.View;
 import Library.UI.WinUI.Classes;
 
@@ -169,7 +169,35 @@ class WinUIAnswers {
 		});
 	}
 
-	/// Follows a slider that a person moves. A key moves it by one step, and a pointer until it lets go, as `endDrags` finds out.
+	/// Steps a `NumberField` or `DateField` when its WinUI `-`/`+` button is clicked.
+	void step(Handle<View> node, i64 delta) {
+		self.answer((session) => {
+			if (session.host.tree.isValid(node)) {
+				self.backend.input?.useControl(session, node);
+				stepControl(session.host, node, delta);
+			}
+		});
+	}
+
+	/// Opens Windows' native color dialog when a `ColorField`'s swatch button is clicked.
+	void pickColor(Handle<View> node) {
+		WinUIBackend? backend = self.backend;
+		if (backend == null) {
+			return;
+		}
+		self.answer((session) => {
+			if (!session.host.tree.isValid(node)) {
+				return;
+			}
+			self.backend.input?.useControl(session, node);
+			var chosen = pickWindowsColor(backend.programRef, backend.window.hwnd, swatchColorOf(session.host.tree, node));
+			if (chosen != null) {
+				dispatchColor(session.host, node, chosen);
+			}
+		});
+	}
+
+	/// Follows a slider or range slider that a person moves. A key moves it by one step, and a pointer until it lets go, as `endDrags` finds out.
 	private void takeSlider(Handle<View> node, WinUIPeer peer, Slider slider) {
 		self.answer((session) => {
 			ViewTree tree = session.host.tree;
@@ -182,7 +210,12 @@ class WinUIAnswers {
 			}
 			bool isHeld = self.controls.isSliderHeld(peer);
 			self.backend.input?.useControl(session, node);
-			session.host.dispatchSlider(node, slider.value, !isHeld);
+			if (peer.kind == ControlKind.RangeSlider) {
+				f64 hi = Math.max(slider.value, highValueOf(tree, node));
+				dispatchRange(session.host, node, slider.value, hi, !isHeld);
+			} else {
+				session.host.dispatchSlider(node, slider.value, !isHeld);
+			}
 			if (isHeld && !self.dragged.contains(node)) {
 				self.dragged.push(node);
 				self.backend?.askForFrame();
