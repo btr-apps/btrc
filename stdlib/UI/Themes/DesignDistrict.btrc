@@ -47,7 +47,9 @@ const Tone DANGER_HOVER = Tone(0xA3150FFF, 0xF76B4FFF);
 /// The word of a badge that says something has failed.
 const Tone FAILED = Tone(0xB93313FF, 0xF76B4FFF);
 const Tone WRONG = Tone(0xD7251CFF, 0xFFD3CDFF);
+/// The orange below a badge, and the same as words and signs. On light grounds those are darker, so that they can be read down to `FILL`.
 const Tone WARNING = Tone(0xEB6100FF, 0xEB6100FF);
+const Tone WARNING_WORDS = Tone(0xB84B00FF, 0xEB6100FF);
 const Tone SUCCESS = Tone(0x037823FF, 0x4AC473FF);
 const Tone INFO = Tone(0x0D4DAAFF, 0x6BB2FFFF);
 
@@ -148,7 +150,7 @@ public class DesignDistrict extends DrawnTheme {
 		self.color(Ink.AccentForeground, Color.white, Color.hex(0x222222FF));
 		self.color(Ink.Border, Color.hex(LINE.light), Color.hex(LINE.dark));
 		self.color(Ink.Danger, Color.hex(DANGER.light), Color.hex(DANGER.dark));
-		self.color(Ink.Warning, Color.hex(WARNING.light), Color.hex(WARNING.dark));
+		self.color(Ink.Warning, Color.hex(WARNING_WORDS.light), Color.hex(WARNING_WORDS.dark));
 		self.color(Ink.Success, Color.hex(SUCCESS.light), Color.hex(SUCCESS.dark));
 		self.color(Ink.Selection, Color.hex(FILL.light), Color.hex(FILL.dark));
 		self.corner(Corner.Small, 8.0);
