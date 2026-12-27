@@ -13,7 +13,7 @@ const string GTK_PACKAGE = "libgtk-4-1 (>= 4.12)";
 /// The packages that have the libraries a program can be linked with. The C library's has a version instead. Debian 11 and Ubuntu 22.04 have
 /// all of these.
 Map<string, string> linkedPackages() {
-	return { "libgcc_s.so.1": "libgcc-s1", "libstdc++.so.6": "libstdc++6", "libz.so.1": "zlib1g" };
+	return {"libgcc_s.so.1": "libgcc-s1", "libstdc++.so.6": "libstdc++6", "libz.so.1": "zlib1g"};
 }
 
 /// The same for what btrc's library opens if it's there, and does without otherwise. The names with `t64` are those since Debian 13 and Ubuntu
@@ -26,8 +26,7 @@ Map<string, string> openedPackages() {
 }
 
 bool isOfCLibrary(string library) {
-	return ["libc.so", "libc.so.6", "libm.so.6", "libdl.so.2", "libpthread.so.0", "librt.so.1", "libresolv.so.2"].contains(library)
-		|| ["ld-linux-", "ld-musl-", "libc.musl-"].filter((string each) => library.startsWith(each)).length > 0;
+	return ["libc.so", "libc.so.6", "libm.so.6", "libdl.so.2", "libpthread.so.0", "librt.so.1", "libresolv.so.2"].contains(library) || ["ld-linux-", "ld-musl-", "libc.musl-"].filter((string each) => library.startsWith(each)).length > 0;
 }
 
 /// What an app needs of the system, in Debian's words.
