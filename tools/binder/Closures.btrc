@@ -381,7 +381,53 @@ class Closures {
 		], gives ? cResult : result, parameters);
 	}
 
+	/// The class for a block that the system gives the program. The program calls it, at most once, and the class keeps it until then.
+	private void addGiven(JSONNode said) {
+		const Language language = self.language;
+		string name = said["name"].text;
+		string what = f"callback '{name}'";
+		bool isWrong = said["mode"].textOr("") != "objcBlock" || said["calls"].exists || said["realtime"].booleanOr(false) || said["closed-value"].exists;
+		refuse(isWrong, () => f"{what}: with given = true it is a block (mode = \"objcBlock\") that the program calls, so it has no 'calls', 'realtime' or 'closed-value'");
+		CFunction? known = self.types.functionNamed(said["sig-type"].textOr(""));
+		refuse(said["sig-type"].exists && known == null, () => f"{what} sig-type '{said["sig-type"].text}' not found as function pointer");
+		string result = known == null ? said["c-result"].textOr(language.empty) : self.types.resolve(known.result).raw;
+		refuse(result != language.empty, () => f"{what} gives '{result}', and the program can only call a given block without a result");
+		Vector<SaidParameter> listed = [];
+		if (known != null) {
+			listed = self.declared(known, false, what, false).parameters;
+		} else {
+			for each in itemsOf(said["params"]) {
+				listed.push(SaidParameter.read(each, listed.length));
+			}
+		}
+		string before = "";
+		string cTypes = "";
+		string raw = "";
+		string arguments = "";
+		Vector<string> parameters = [];
+		for each in self.passing.parameters(listed, what, false, setFrom(["raw"]), false) {
+			bool isObject = each.role == "handle";
+			refuse(!isObject && each.role != "value", () => f"{what}: a given block gets numbers and objects, not '{each.name}' with the role '{each.role}'");
+			string cType = isObject && each.isPointer ? language.callback("cVoidPtr") : each.cType;
+			parameters.push(f"{isObject ? language.module("optType", {"inner": each.type}) : each.type} {each.name}");
+			cTypes += f", {cType}";
+			raw += language.callback("givenParam", {"c_type": cType, "raw_type": each.rawType, "name": each.name});
+			arguments += isObject ? f", {each.name}_raw" : f", {each.name}";
+			if (isObject) {
+				before += language.callback("givenObject", {"raw_type": each.rawType, "name": each.name, "zero": language.templates.zero(each.rawType)});
+			}
+		}
+		self.module.blocks.push(language.callback("givenClass", {
+			"name": name, "before": before, "c_types": cTypes, "raw_params": raw, "args": arguments, "params": string.join(parameters, ", "),
+		}));
+		self.handles.name(HandleClass(name, "borrowed", language.pointer, self.rules.word("objc_id")));
+	}
+
 	private void addCallback(JSONNode said) {
+		if (said["given"].booleanOr(false)) {
+			self.addGiven(said);
+			return;
+		}
 		Callback callback = Callback(said);
 		const string name = callback.name;
 		string what = f"callback '{name}'";

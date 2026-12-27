@@ -1,0 +1,42 @@
+//! A block that the system gives the program, which calls it to answer. A `completionHandler` of a delegate's method is one too.
+//! Written by hand.
+
+import InteropTests.GivenBlocks;
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Time.Clock;
+import Library.Testing.{Expect, Test};
+
+const string KIND = "public.data";
+
+/// What the program answers comes back to its own block, on any thread, and a second answer never leaves the program.
+@test void aGivenBlockIsCalledOnce() {
+	const Atomic<i64> got = Atomic<i64>(-1);
+	const Atomic<bool> isRefused = Atomic<bool>(false);
+	Any provider = Expect.notNull(NSItemProvider_new());
+	Load load = Load((Answer? answer) => {
+		if (answer != null) {
+			try {
+				answer.call(NSData_dataWithBytes_length("four".toBytes()), null);
+				answer.call(null, null);
+			} catch (Error twice) {
+				isRefused.store(twice.message().contains("called already"));
+			}
+		}
+		return null;
+	});
+	Loaded loaded = Loaded((Any? data, Any? error) => {
+		got.store(data == null || error != null ? -2 : NSData_length(data));
+	});
+	try {
+		NSItemProvider_registerDataRepresentationForTypeIdentifier_visibility_loadHandler(provider, KIND, NSItemProviderRepresentationVisibilityAll(), load);
+		NSItemProvider_loadDataRepresentationForTypeIdentifier_completionHandler(provider, KIND, loaded);
+		for (i64 waited = 0; waited < 1000 && !(got.load() != -1 && isRefused.load()); waited += 1) {
+			Clock.sleepNanos(10000000);
+		}
+	} finally {
+		load.close();
+		loaded.close();
+	}
+	Expect.equal(got.load(), 4);
+	Expect.isTrue(isRefused.load());
+}
