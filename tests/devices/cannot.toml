@@ -427,6 +427,11 @@ why = "a page has no sockets"
 on = ["chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
 	"setUpClass (tests.test_crypto_memory.TestSecretsAreWiped)",
+	"setUpClass (tests.test_net_client_connections.TestClientConnections)",
+	"setUpClass (tests.test_net_http2_client.TestHTTP2Client)",
+	"setUpClass (tests.test_net_http2_server.TestHTTP2Server)",
+	"setUpClass (tests.test_net_http_server.TestHTTPServer)",
+	"setUpClass (tests.test_net_https_server.TestHTTPSServer)",
 	"setUpClass (tests.test_net_limits.TestChannelStream)",
 	"setUpClass (tests.test_net_limits.TestDefaultDeadlines)",
 	"setUpClass (tests.test_net_sockets.TestNames)",
@@ -438,6 +443,9 @@ tests = [
 	"tests.test_crypto_pqc.TestPostQuantumCrypto.test_tls13_hybrid_x25519mlkem768_after_a_second_hello",
 	"tests.test_crypto_pqc.TestPostQuantumCrypto.test_tls13_hybrid_x25519mlkem768_openssl_client",
 	"tests.test_crypto_pqc.TestPostQuantumCrypto.test_tls13_hybrid_x25519mlkem768_openssl_server",
+	"tests.test_net_client_certificates.TestClientCertificates.test_a_request_says_whose_certificate_it_came_with",
+	"tests.test_net_client_certificates.TestClientCertificates.test_a_thousand_connections",
+	"tests.test_net_client_certificates.TestClientCertificates.test_the_thread_sanitizer_finds_nothing",
 	"tests.test_net_limits.TestInsideSpawn.test_channel",
 	"tests.test_net_limits.TestInsideSpawn.test_http",
 	"tests.test_net_limits.TestInsideSpawn.test_tcp",
@@ -447,8 +455,6 @@ tests = [
 	"tests.test_net_limits.TestWriteDeadline.test_tcp_write_to_a_slow_peer_has_one_deadline",
 	"tests.test_net_limits.TestWriteDeadline.test_tls_write_to_a_peer_that_never_reads",
 	"tests.test_net_limits.TestWriteDeadline.test_tls_write_to_a_slow_peer_has_one_deadline",
-	"tests.test_stdlib_system_net.TestLibraryNet.test_live_tcp_udp_loopback_and_dns",
-	"tests.test_stdlib_system_net.TestLibraryNet.test_live_unix_loopback",
 	"tests.test_stdlib_tls.TestStdlibTls13.test_adversarial_memory_transport_tls_and_http_framing",
 	"tests.test_stdlib_tls.TestStdlibTls13.test_closes_obligations_and_cross_target_check_only",
 	"tests.test_stdlib_tls.TestStdlibTls13.test_hello_retry_request_key_share_rules",
@@ -457,8 +463,6 @@ tests = [
 	"tests.test_stdlib_tls_interop.TestStdlibTls13Interop.test_live_openssl3_interop_p384_mtls_https_redirects_gzip_and_s_server",
 	"tests.test_stdlib_tls_protocol.TestTlsProtocol.test_client",
 	"tests.test_stdlib_tls_protocol.TestTlsProtocol.test_server",
-	"tests.test_stdlib_x509.TestStdlibX509AndCrypto.test_asn1_hardening_and_x509_v3_critical_nameconstraints_dfs_and_truststore",
-	"tests.test_stdlib_x509.TestStdlibX509AndCrypto.test_directory_name_constraints_and_distrusted_certificates",
 ]
 
 [[cannot]]
@@ -477,12 +481,18 @@ tests = [
 ]
 
 [[cannot]]
+why = "a browser doesn't tell a page the status with which a server refused its web socket"
+on = ["chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
+tests = [
+	"tests.test_net_error_texts.TestErrorTexts.test_of_a_server_that_gives_no_answer",
+]
+
+[[cannot]]
 why = "a page has no folders, and its files have no links, owners, modes or times"
 on = ["chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
 	"tests.test_stdlib_platform_erg.TestPlatformErgonomicsAndBlake2s.test_mapped_file_normal_empty_errors_and_closes_e0141",
 	"tests.test_stdlib_platform_erg.TestPlatformErgonomicsAndBlake2s.test_system_file_ergonomics_uid_atomic_mode_and_open_read_write",
-	"tests.test_stdlib_system_net.TestLibrarySystem.test_file_and_directory_lifecycle",
 	"tests.test_system_files.TestSystemFiles.test_a_copy_that_fails_keeps_the_old_file",
 	"tests.test_system_files.TestSystemFiles.test_a_file_that_may_not_be_written_is_not_replaced",
 	"tests.test_system_files.TestSystemFiles.test_a_time_before_1970",
@@ -522,7 +532,6 @@ tests = [
 	"setUpClass (tests.test_system_process.TestSystemProcess)",
 	"tests.test_stdlib_platform_erg.TestPlatformErgonomicsAndBlake2s.test_process_find_executable_and_executable_path",
 	"tests.test_stdlib_system_net.TestLibrarySystem.test_process_terminal_and_power",
-	"tests.test_stdlib_system_net.TestLibrarySystem.test_tables_error_path_and_env_clock",
 ]
 
 [[cannot]]
@@ -558,9 +567,7 @@ tests = [
 why = "this page has no threads, so nothing can wait in it"
 on = ["chrome-one-thread"]
 tests = [
-	"tests.test_crypto_threads.TestSharedKeys.test_everything_with_a_secret_ends_on_any_thread",
 	"tests.test_crypto_threads.TestSharedKeys.test_the_thread_sanitizer_finds_nothing",
-	"tests.test_crypto_threads.TestSharedKeys.test_threads_sign_with_the_same_keys",
 ]
 
 [[cannot]]
@@ -616,12 +623,7 @@ tests = [
 	"tests.test_apple_text.AppleText.test_a_control_shows_any_text",
 	"tests.test_stdlib_ui.TestStdlibUi.test_macos_live_appkit_backend",
 	"tests.test_stdlib_ui.TestStdlibUi.test_what_has_to_be_closed_is_not_left_open",
-	"tests.test_stdlib_ui_native.TestStdlibUiNative.test_live_macos_appkit_controls_actions_events_and_capture",
-	"tests.test_stdlib_ui_native.TestStdlibUiNative.test_live_macos_os_services",
 	"tests.test_ui_canvas.Painting.test_appkit_shows_the_same",
-	"tests.test_ui_display.Display.test_a_window_of_appkit_tells_its_session",
-	"tests.test_ui_form.Form.test_a_form_looks_as_in_the_settings_of_macos",
-	"tests.test_ui_scrolling.Scrolling.test_a_scroll_in_a_real_window_allocates_nothing_but_the_text_of_new_rows",
 	"tests.test_ui_text.Text.test_a_label_of_appkit_is_as_wide_as_its_longest_line",
 	"tests.test_ui_text.Text.test_appkit_breaks_where_the_layout_does",
 	"tests.test_ui_text.Text.test_voiceover_hears_what_a_slider_says",
@@ -759,13 +761,6 @@ tests = [
 ]
 
 [[cannot]]
-why = "looks at this computer: gives its C compiler an option, and a build for Windows uses zig"
-on = ["windows"]
-tests = [
-	"tests.test_crypto_stack.TestNothingIsLeftBehind.test_the_address_sanitizer_finds_nothing",
-]
-
-[[cannot]]
 why = "open: Windows has Unix sockets, and btrc doesn't use them there yet"
 on = ["windows"]
 tests = [
@@ -798,23 +793,6 @@ why = "an app has one window on an iPhone"
 on = ["iphone", "iphone27"]
 tests = [
 	"tests.test_main_values.MainValues.test_values_arrive_after_the_first_window_has_closed",
-	"tests.test_ui_run.Run.test_a_person_opens_one_more_window",
-]
-
-[[cannot]]
-why = "iOS keeps an app that has closed its last window, and the test waits for its end"
-on = ["iphone", "iphone27", "ipad"]
-run = false
-tests = [
-	"tests.test_ui_run.Run.test_an_app_shows_a_picture_for_each_refresh_and_rests",
-]
-
-[[cannot]]
-why = "binds the headers of macOS"
-on = ["iphone"]
-tests = [
-	"tests.test_bindings_sdk.BindingSdkAndCacheTests.test_live_macos_sdk_cfstring_alone_iokit_and_real_foundation_nsstring_end_to_end",
-	"tests.test_bindings_sdk.BindingSdkAndCacheTests.test_live_macos_sdk_posix_unistd_and_stdio_restrict_end_to_end",
 ]
 
 [[cannot]]
@@ -822,13 +800,6 @@ why = "qemu gives a child of `vfork` memory of its own, so glibc never hears tha
 on = ["linux-arm64-glibc"]
 tests = [
 	"tests.test_system_process.TestSystemProcess.test_a_script_that_does_not_name_its_program",
-]
-
-[[cannot]]
-why = "the program of the test itself uses functions of POSIX, which Windows doesn't have"
-on = ["windows"]
-tests = [
-	"tests.test_stdlib_system_net.TestLibrarySystem.test_tables_error_path_and_env_clock",
 ]
 
 [[cannot]]
