@@ -5,9 +5,9 @@ import Library.Core.Math.ParameterRange;
 
 /// What the program does at a call.
 class Places {
-	static Function<void()>? change = null;
+	static @noThrow Function<void()>? change = null;
 	static void pass() {
-		Function<void()>? change = Places.change;
+		@noThrow Function<void()>? change = Places.change;
 		if (change != null) {
 			change();
 		}
@@ -16,9 +16,9 @@ class Places {
 
 class HookState implements IAudioProcessorState {
 	HookState() {}
-	~HookState() {
+	~HookState() { // 2: error E0136: Library.Audio.DSP.EffectChain runs this: 'EffectChainPlayer.processBlock' forbids 'sharedMut', reached 'Places.change', which 'Places.pass' changes via HookState.~ > Places.pass > Places.change
 		Places.pass();
-	} // 2: error E0136
+	}
 	@dsp public void reset() {}
 	@dsp public void processBlock(MemoryRange<f32> left, MemoryRange<f32> right, i64 frames) {}
 }

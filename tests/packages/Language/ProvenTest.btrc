@@ -4,118 +4,175 @@
 import Library.Testing.{Expect, Test};
 
 class Block {
-    public MemoryRange<i32> data;
-    public Vector<i32> items = [];
-    public i64 at = 0;
-    public Block? next = null;
-    public Block(MemoryRange<i32> data) { self.data = data; }
-    public i64 shorten() { while (self.items.length > 1) { self.items.pop(); } return 1; }
-    public i64 half { get { self.at = 100; return 1; } }
+	public MemoryRange<i32> data;
+	public Vector<i32> items = [];
+	public i64 at = 0;
+	public Block? next = null;
+	public Block(MemoryRange<i32> data) {
+		self.data = data;
+	}
+	public i64 shorten() {
+		while (self.items.length > 1) {
+			self.items.pop();
+		}
+		return 1;
+	}
+	public i64 half {
+		get {
+			self.at = 100;
+			return 1;
+		}
+	}
 }
 
 struct Cursor {
-    i64 x = 0;
-    @mut void follow(Holder other) {
-        if (self.x < 0 || self.x >= other.data.length) { return; }
-        other.cursor = Cursor(100);
-        other.seen = other.data[self.x];
-    }
-    @mut void lead(Holder other) {
-        if (other.cursor.x < 0 || other.cursor.x >= other.data.length) { return; }
-        self.x = 100;
-        other.seen = other.data[other.cursor.x];
-    }
+	i64 x = 0;
+	@mut void follow(Holder other) {
+		if (self.x < 0 || self.x >= other.data.length) {
+			return;
+		}
+		other.cursor = Cursor(100);
+		other.seen = other.data[self.x];
+	}
+	@mut void lead(Holder other) {
+		if (other.cursor.x < 0 || other.cursor.x >= other.data.length) {
+			return;
+		}
+		self.x = 100;
+		other.seen = other.data[other.cursor.x];
+	}
 }
 
 class Holder {
-    public MemoryRange<i32> data;
-    public Cursor cursor = Cursor(0);
-    public i32 seen = 0;
-    public Holder(MemoryRange<i32> data) { self.data = data; }
+	public MemoryRange<i32> data;
+	public Cursor cursor = Cursor(0);
+	public i32 seen = 0;
+	public Holder(MemoryRange<i32> data) {
+		self.data = data;
+	}
 }
 
 MemoryRange<i32> range(i64 length) {
-    var r = MemoryRange.allocate<i32>(length);
-    for (i64 i = 0; i < r.length; i += 1) { r[i] = i32(i); }
-    return r;
+	var r = MemoryRange.allocate<i32>(length);
+	for (i64 i = 0; i < r.length; i += 1) {
+		r[i] = i32(i);
+	}
+	return r;
 }
 
 @range(min = 0) i64 drop(Vector<i32> v, i64 count) {
-    for (i64 i = 0; i < count; i += 1) { v.pop(); }
-    return 1;
+	for (i64 i = 0; i < count; i += 1) {
+		v.pop();
+	}
+	return 1;
 }
 
-@range(min = 100) i64 emptied(Vector<i32> v) { v.clear(); return 100; }
+@range(min = 100) i64 emptied(Vector<i32> v) {
+	v.clear();
+	return 100;
+}
 
 class Counter {
-    public i64 n = 0;
-    public void add() { self.n += 1; }
+	public i64 n = 0;
+	public void add() {
+		self.n += 1;
+	}
 }
 
 class Cells implements IIterable<i32> {
-    private MemoryRange<i32> held;
-    private i64 extent;
-    public Cells(i64 extent) { self.held = range(extent); self.extent = extent; }
-    @inline @realtime public i64 length { get => self.extent; }
-    i32 getUnchecked(i64 index) { return index >= 0 && index < self.held.length ? self.held[index] : 0; }
-    void setUnchecked(i64 index, i32 value) { self.held.tryFillRange(value, index, 1); }
-    @proven(index < length => getUnchecked) @inline public i32 get(i64 index) { return self[index]; }
-    @proven(index < length => getUnchecked) @inline public i32 operator [](i64 index) {
-        if (index < 0 || index >= self.extent) { throw IndexError(index, self.extent); }
-        return self.getUnchecked(index);
-    }
-    @proven(index < length => setUnchecked) @inline public void operator []=(i64 index, i32 value) {
-        if (index < 0 || index >= self.extent) { throw IndexError(index, self.extent); }
-        self.setUnchecked(index, value);
-    }
+	private MemoryRange<i32> held;
+	private i64 extent;
+	public Cells(i64 extent) {
+		self.held = range(extent);
+		self.extent = extent;
+	}
+	@inline @realtime public i64 length { get => self.extent; }
+	i32 getUnchecked(i64 index) {
+		return index >= 0 && index < self.held.length ? self.held[index] : 0;
+	}
+	void setUnchecked(i64 index, i32 value) {
+		self.held.tryFillRange(value, index, 1);
+	}
+	@proven(index < length => getUnchecked) @inline public i32 get(i64 index) {
+		return self[index];
+	}
+	@proven(index < length => getUnchecked) @inline public i32 operator [](i64 index) {
+		if (index < 0 || index >= self.extent) {
+			throw IndexError(index, self.extent);
+		}
+		return self.getUnchecked(index);
+	}
+	@proven(index < length => setUnchecked) @inline public void operator []=(i64 index, i32 value) {
+		if (index < 0 || index >= self.extent) {
+			throw IndexError(index, self.extent);
+		}
+		self.setUnchecked(index, value);
+	}
 }
 
 class Table {
-    private Cells cells;
-    private Cells sums;
-    private i64 width;
-    public i64 reads = 0;
-    public Table(i64 width) {
-        self.width = width;
-        self.cells = Cells(width * width);
-        self.sums = Cells(width);
-    }
-    @inline @realtime public i64 size { get => self.width; }
-    public i32 total(Counter c) {
-        if (self.cells.length < 16 || self.sums.length < 4) { return -1; }
-        c.add();
-        for (i64 y = 0; y < 4; y += 1) {
-            i32 sum = 0;
-            for (i64 x = 0; x < 4; x += 1) { sum += self.cells[y * 4 + x]; c.add(); self.reads += 1; }
-            self.sums[y] = sum;
-        }
-        c.add();
-        return self.sums[3];
-    }
+	private Cells cells;
+	private Cells sums;
+	private i64 width;
+	public i64 reads = 0;
+	public Table(i64 width) {
+		self.width = width;
+		self.cells = Cells(width * width);
+		self.sums = Cells(width);
+	}
+	@inline @realtime public i64 size { get => self.width; }
+	public i32 total(Counter c) {
+		if (self.cells.length < 16 || self.sums.length < 4) {
+			return -1;
+		}
+		c.add();
+		for (i64 y = 0; y < 4; y += 1) {
+			i32 sum = 0;
+			for (i64 x = 0; x < 4; x += 1) {
+				sum += self.cells[y * 4 + x];
+				c.add();
+				self.reads += 1;
+			}
+			self.sums[y] = sum;
+		}
+		c.add();
+		return self.sums[3];
+	}
 }
 
 i32 upTo(Cells r, i64 n) {
-    i32 sum = 0;
-    for (i64 i = 0; i < n; i += 1) { sum += r[i]; }
-    return sum;
+	i32 sum = 0;
+	for (i64 i = 0; i < n; i += 1) {
+		sum += r[i];
+	}
+	return sum;
 }
 
 Function<i32(i64)> inside(Cells r) {
-    return (n) => {
-        i32 sum = 0;
-        for (i64 i = 0; i < n; i += 1) { sum += r[i]; }
-        return sum;
-    };
+	return (n) => {
+		i32 sum = 0;
+		for (i64 i = 0; i < n; i += 1) {
+			sum += r[i];
+		}
+		return sum;
+	};
 }
 
 i32 left(Cells r, i64 n) {
-    i32 sum = 0;
-    try {
-        for (i64 i = 0; i < n; i += 1) { sum += r[i]; }
-    } finally {
-        for (i64 i = 0; i < 1; i += 1) { if (n == 4) { Console.print("cleaned"); } sum += r[i]; }
-    }
-    return sum;
+	i32 sum = 0;
+	try {
+		for (i64 i = 0; i < n; i += 1) {
+			sum += r[i];
+		}
+	} finally {
+		for (i64 i = 0; i < 1; i += 1) {
+			if (n == 4) {
+				Console.print("cleaned");
+			}
+			sum += r[i];
+		}
+	}
+	return sum;
 }
 
 @test void aLoopInAClosureAndOneThatIsLeftEarly() {
@@ -124,12 +181,18 @@ i32 left(Cells r, i64 n) {
 	Function<i32(i64)> f = (n) => upTo(r, n);
 	Console.print(f(8));
 	Console.print(inside(r)(6));
-	try { left(r, 9); } catch (IError e) { Console.print("caught"); }
+	try {
+		left(r, 9);
+	} catch (IError e) {
+		Console.print("caught");
+	}
 	Console.print(left(r, 4));
 }
 
 /// Its result can be 0, and its parameter can't.
-@range(min = 0) i64 before(@range(min = 1) i64 number = 3) { return number - 1; }
+@range(min = 0) i64 before(@range(min = 1) i64 number = 3) {
+	return number - 1;
+}
 
 @test void anArgumentThatIsLeftOutHasNotTheRangeOfTheResult() {
 	Expect.equal(before(), 2);

@@ -106,7 +106,7 @@ class Soundness(Programs):
         for value, declared in (("Key(1)", "Key"), ("Child()", "Base"), ("Own()", "Own"), ("Holds()", "Holds")):
             for call in ("@hashWith<IHashable>(key)", "any(key)"):
                 with self.subTest(value + call):
-                    self.assertIn("forbids 'allocates'", self.reports_code(
+                    self.assertIn("forbids 'throws'", self.reports_code(
                         "E0136", f"Console.print(hash({value}));", before=KEYS + f"""
         struct Holds {{ public Key key = Key(1); }}
         u64 any<K>(K key) {{ return @hashWith<IHashable>(key); }}
@@ -236,7 +236,9 @@ class Soundness(Programs):
         class Rows { public Vector<@ui Function<void()>> all = []; @ui public void drop() { self.all.pop(); } }
         """
         rows = 'Shown shown = Shown();', 'Rows rows = Rows();'
-        self.prints(["dropped", "drop"], *rows, "rows.all.push(() => { @weak(shown)?.again = null; });", "rows.drop();",
+        self.prints(["dropped", "drop"], *rows,
+                    "rows.all.push(() => { Shown? one = @weak(shown); if (one != null) { one.again = null; } });",
+                    "rows.drop();",
                     'Console.print("dropped");', "shown.loud = null;", before=LOUD + types)
         self.assertIn("via Rows.drop", self.reports_code(
             "E0136", *rows, "rows.all.push(() => { shown.again = null; });", "rows.drop();", before=LOUD + types))

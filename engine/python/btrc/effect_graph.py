@@ -385,12 +385,13 @@ def verify(modules: list[tuple[str, str, dict]], language, package: set[str]) ->
     for place, what, token, code, text in later:
         if holds(what):
             found.setdefault((*place, token, code), (*place, token, code, text))
-    told: set[tuple] = set()  # each place with a restriction that is broken there
+    told, blamed = set(), set()  # places already reported, and package functions already blamed by another package
     ways: dict[tuple, tuple] = {}  # each place with the way on from there: which restriction comes first, and the error
     homes = {(mod, lbl, n): path for path, mod, summary in modules for lbl, n, *_ in summary["items"]}
+    ordered = sorted(starts, key=lambda each: each[3][0] in package)
     for forbid in dict.fromkeys(forbid for _, forbid, *_ in starts):
         ahead = search(forbid, forbid in shared and bool(changes))
-        for what, own, given, (path, lbl, n), who, me, calls in starts:
+        for what, own, given, (path, lbl, n), who, me, calls in ordered:
             if own != forbid or not holds(what):
                 continue
             nexts = [(place, token, (*at, needs)) for key, caught, made, _, has, token in calls
@@ -400,14 +401,14 @@ def verify(modules: list[tuple[str, str, dict]], language, package: set[str]) ->
                 continue
             _, token, at = min(nexts)
             chain, why = [lbl], who[1] if forbid in shared and at[1] is not OWNED else ""
-            mine: list[tuple] = []  # the package's functions on the way, each with where its part of that begins
+            mine: list[tuple] = []  # the package's functions on the way, and where each part begins
             while at is not None:
                 last, at = at, ahead[at[:2]][at[2]][1]
                 key = last[0]
                 step = re.split("[#$@']", key[1])[0] if key[0] else key[1][:-1]
                 chain += [step] * (chain[-1] != step)
-                if path not in package and homes.get((key[0], step, key[2])) in package and not ends(key):
-                    mine.append((homes[key[0], step, key[2]], step, key[2], len(chain) - 1))
+                if (home := homes.get((key[0], step, key[2]))) in package and not ends(key):
+                    mine.append((home, step, key[2], len(chain) - 1))
                 if ends(key) and last[1] is not GIVEN:
                     why = (f": this can drop the last reference to a '{step}', so hand it to code "
                            f"without this restriction and drop it there")
@@ -426,14 +427,15 @@ def verify(modules: list[tuple[str, str, dict]], language, package: set[str]) ->
             itself = forbid[0] == WRITE and forbid not in shared
             text = (f"{who[0].removesuffix(' reaches')} needs itself: {' > '.join(chain[1:])}" if itself else
                     f"{who[0]} {what} via {' > '.join([*chain, *call])}")
-            place, same, rank = (path, lbl, n, token), (*chain, *call), who[2].index(forbid)
-            if mine:
-                (*place, begins), same, rank = (*mine[0][:3], 0, min(mine[0][3], len(chain) - 1)), (), 0
-                text, why = f"{me[0]} runs this: {who[0]} {what} via {' > '.join([*chain[begins:], *call])}", ""
-            elif (*place, forbid) in told:
+            place, same, rank = (path, lbl, n, token), (*chain, *call), (not why, who[2].index(forbid))
+            if path not in package and mine:
+                (*place, at), same, rank = (*mine[0][:3], 0, min(mine[0][3], len(chain) - 1)), (), (False, 0)
+                text, why = f"{me[0]} runs this: {who[0]} {what} via {' > '.join([*chain[at:], *call])}", ""
+                blamed.add((*place[:3], forbid))
+            elif (*place, forbid) in told or any((*each[:3], forbid) in blamed for each in mine):
                 continue
             told.add((*place, forbid))
-            if rank < ways.get((*place, same), (rank + 1,))[0]:
+            if (*place, same) not in ways or rank < ways[*place, same][0]:
                 ways[*place, same] = rank, (*place, "E0136", text + why)
 
     needed = sharing.ways((key, each) for key, (_, reads) in constants.items() for each in reads)

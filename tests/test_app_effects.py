@@ -76,9 +76,10 @@ class AppEffects(Case):
                   "@calm i64 divide(i64 a, i64 b) {\n\treturn a / b;\n}\n\n"
                   "@calm Vector<i64> all() {\n\treturn [1, 2];\n}\n\n")
         errors = self.rules(before=before).build().diagnostics
-        self.assertEqual([error.split(": ")[1] for error in errors], ["error E0136"] * 3)
-        # Dividing can throw, and allocates the error that it throws.
-        self.assertEqual([error.split(":")[1] for error in errors], ["4", "4", "8"])
+        self.assertEqual([error.split(": ")[1] for error in errors], ["error E0136"] * 2)
+        self.assertEqual([error.split(":")[1] for error in errors], ["4", "8"])
+        self.assertIn("forbids 'allocates'", errors[0])
+        self.assertIn("has effect 'allocates'", errors[1])
 
     def test_an_implementation_keeps_the_rule_of_its_interface(self):
         self.refused(IMPORT + "class Loud implements IVoice {\n\tpublic Loud() {}\n\n\tpublic void render() {}\n}\n\n",

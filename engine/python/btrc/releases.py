@@ -307,13 +307,7 @@ def unset(types: Types, place: Core) -> str | None:
     return name if declared and declared[2] else None
 
 
-def borrowed(types: Types, nodes: list[Core]) -> Iterator[Core]:
-    """Each read of a @weak variable or field, which gives a reference that ends after its use."""
-    places = {node.values[place] for node in nodes for place, _ in node.feature.assigns}
-    return (node for node in nodes if node not in places and is_weak_expr(types, node))
-
-
-def lasts(checker, declaration: Core) -> tuple[dict[Core, list], list[Core], list[tuple[str, str]]]:
+def lasts(checker, declaration: Core, shares) -> tuple[dict[Core, list], list[Core], list[tuple[str, str]]]:
     """What can lose its last reference at each node, by the node's id: a call, whose result does, or
     the name of a type, of which any object can. And the calls whose results the declaration returns,
     and each type of an error with the one that a handler catches for it.
@@ -340,8 +334,11 @@ def lasts(checker, declaration: Core) -> tuple[dict[Core, list], list[Core], lis
     results += [call for local in {each for _, names in returned for each in names} for call in got.get(local, ())]
     found: dict[Core, list] = {}
     fields: set[str | None] = {None}  # those that a constructor has set for the first time
+    places = {node.values[place] for node in nodes for place, _ in node.feature.assigns}
     for index, node in enumerate(nodes):
         feature, ends = node.feature, let_go(checker, node)
+        if node not in places and is_weak_expr(types, node) and not shares(checker, node.type):
+            ends += objects(types, node.type)
         for parameter, value in zip(feature.parameters, node.values):
             if isinstance(value, Local):
                 if catches := [each.subtype for each in feature.parameters if each.subtype is not None]:

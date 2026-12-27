@@ -110,7 +110,7 @@ class EffectQueries:
             names = {name for each in made.values() for name in effect_graph.called_modules(each)}
             wanted = sorted({table["names"][name] for name in names & {*table["names"]}} - {*made})
         entries = [(path, each["module"], each) for path, each in made.items() if each["module"]]
-        own = {path for path in made if table["owner"][path] == len(table["uses"]) - 1}
+        own = {path for path in made if table["owner"][path] == self.package}
         by_p: dict[str, list] = {}
         for p, *rest in effect_graph.verify(entries, self.language, own):
             by_p.setdefault(p, []).append(rest)
