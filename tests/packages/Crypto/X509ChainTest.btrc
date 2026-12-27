@@ -1,0 +1,196 @@
+//! Certificates and chains: what is parsed, what a chain may look like, and why one is refused. The rules are those of RFC 5280, and `openssl verify`
+//! gives the same verdicts but for the two that say so.
+
+import Library.Core.Bytes.Hex;
+import Library.Crypto.{ASN1, Digest, Errors, RSA, X509Certificate, X509Chain, X509Identity, X509Key, X509Name};
+import Library.Testing.Expect;
+import CryptoTests.X509Certificates;
+
+/// 1 January 2026.
+const i64 NOW = 1767225600;
+
+/// Why this chain is refused, or `Valid`. The roots may be TRUSTED CERTIFICATE blocks.
+X509VerifyStatus verdict(Vector<string> chain, X509Certificate root, X509Host? host = X509Host.DNS("localhost"), bool forServer = true, bool forClient = false) {
+	return X509Chain.verify(chain.map((body) => certificate(body)), [root], host, NOW, forServer, forClient).status;
+}
+
+void expectVerdict(X509VerifyStatus wanted, Vector<string> chain, string root, X509Host? host = X509Host.DNS("localhost"), bool forServer = true, bool forClient = false) {
+	X509VerifyStatus got = verdict(chain, certificate(root), host, forServer, forClient);
+	Expect.isTrue(got == wanted, f"{certificate(chain[0]).subjectCommonName}: {got}");
+}
+
+X509Certificate rejectedRoot() {
+	return X509Certificate.parsePEM(pem(REJECTED_ROOT, "TRUSTED CERTIFICATE"));
+}
+
+@test void aChainLeadsToItsRoot() {
+	expectVerdict(X509VerifyStatus.Valid, [LEAF, MIDDLE], ROOT);
+	expectVerdict(X509VerifyStatus.Valid, [LEAF, MIDDLE], ROOT, X509Host.DNS("api.btrc.test"));
+	expectVerdict(X509VerifyStatus.Valid, [LEAF, MIDDLE], ROOT, X509Host.IP(Hex.decode("00000000000000000000ffff7f000001")));
+	expectVerdict(X509VerifyStatus.Valid, [P384_LEAF], P384_ROOT);
+	expectVerdict(X509VerifyStatus.Valid, [ED25519_LEAF], ED25519_ROOT);
+	expectVerdict(X509VerifyStatus.Valid, [PSS_LEAF], RSA_ROOT);
+	Expect.isFalse(certificate(LEAF).isFor(X509Host.DNS("*.btrc.test")));
+}
+
+/// The first of the two that could have issued the leaf leads to a root that nobody trusts. OpenSSL stops there.
+@test void aSecondIssuerIsTriedToo() {
+	expectVerdict(X509VerifyStatus.Valid, [LEAF, CROSS_MIDDLE, MIDDLE], ROOT);
+}
+
+@test void aChainIsRefusedForWhatItsCertificatesSay() {
+	expectVerdict(X509VerifyStatus.CriticalExtensionUnsupported, [ODD_CRITICAL], ROOT);
+	expectVerdict(X509VerifyStatus.PathLengthExceeded, [DEEP_LEAF, DEEP, MIDDLE], ROOT);
+	expectVerdict(X509VerifyStatus.ExtendedKeyUsageViolation, [SERVER_OF_CLIENTS, FOR_CLIENTS], ROOT);
+	expectVerdict(X509VerifyStatus.Valid, [CLIENT, FOR_CLIENTS], ROOT, null, false, true);
+	expectVerdict(X509VerifyStatus.ExtendedKeyUsageViolation, [LEAF, MIDDLE], ROOT, null, false, true);
+	Expect.throws(() => {
+		certificate(SMALL_RSA);
+	});
+}
+
+@test void anAuthorityKeepsToItsNames() {
+	expectVerdict(X509VerifyStatus.Valid, [BOUND_GOOD, BOUND], ROOT, X509Host.DNS("ok.btrc.test"));
+	expectVerdict(X509VerifyStatus.NameConstraintsViolation, [BOUND_BAD_NAME, BOUND], ROOT, X509Host.DNS("blocked.btrc.test"));
+	expectVerdict(X509VerifyStatus.NameConstraintsViolation, [BOUND_BAD_ADDRESS, BOUND], ROOT, X509Host.DNS("ok.btrc.test"));
+	expectVerdict(X509VerifyStatus.Valid, [SCHOOL, SCHOOLS], ROOT, X509Host.DNS("www.mit.edu"));
+	// The wildcard would cover the excluded name. OpenSSL lets it through.
+	expectVerdict(X509VerifyStatus.NameConstraintsViolation, [SCHOOL_WILDCARD, SCHOOLS], ROOT, X509Host.DNS("foo.mit.edu"));
+	expectVerdict(X509VerifyStatus.NameConstraintsViolation, [SCHOOL_DOT, SCHOOLS], ROOT, X509Host.DNS("secret.mit.edu"));
+	expectVerdict(X509VerifyStatus.NameConstraintsViolation, [SCHOOL_MAIL, SCHOOLS], ROOT, X509Host.DNS("www.mit.edu"));
+}
+
+/// RFC 5280, 4.2.1.10: such a constraint holds for the subject and for the directory names of every certificate below the authority.
+@test void anAuthorityKeepsToItsSubjects() {
+	for good in [FIRM_GOOD, FIRM_GOOD_NAME, FIRM_NO_SUBJECT] {
+		expectVerdict(X509VerifyStatus.Valid, [good, FIRM], FIRM_ROOT);
+	}
+	for bad in [FIRM_LONGER, FIRM_SHORTER, FIRM_BLOCKED, FIRM_OTHER_NAME] {
+		expectVerdict(X509VerifyStatus.NameConstraintsViolation, [bad, FIRM], FIRM_ROOT);
+	}
+	expectVerdict(X509VerifyStatus.Valid, [UNDER_FIRM_AUTHORITY, FIRM_AUTHORITY, FIRM], FIRM_ROOT);
+	expectVerdict(X509VerifyStatus.NameConstraintsViolation, [UNDER_OTHER_AUTHORITY, FIRM_OTHER_AUTHORITY, FIRM], FIRM_ROOT);
+}
+
+@test void aRejectedCertificateIsNeverTrusted() {
+	Vector<X509Certificate> chain = [certificate(LEAF), certificate(MIDDLE)];
+	X509Host host = X509Host.DNS("localhost");
+	Vector<Vector<X509Certificate>> stores = [[rejectedRoot()], [certificate(ROOT), rejectedRoot()], [rejectedRoot(), certificate(ROOT)]];
+	for roots in stores {
+		Expect.isTrue(X509Chain.verify(chain, roots, host, NOW).status == X509VerifyStatus.ExtendedKeyUsageViolation, f"{roots.length} roots");
+	}
+	X509Certificate leaf = X509Certificate.parsePEM(pem(REJECTED_LEAF, "TRUSTED CERTIFICATE"));
+	Expect.isTrue(X509Chain.verify([certificate(LEAF)], [leaf], host, NOW).status == X509VerifyStatus.ExtendedKeyUsageViolation);
+	// One that is distrusted for everything is refused although nobody asks for a purpose.
+	X509Certificate root = certificate(FIRM_ROOT);
+	root.distrust();
+	Expect.isTrue(verdict([FIRM_GOOD, FIRM], root, null, false, false) == X509VerifyStatus.ExtendedKeyUsageViolation);
+	X509Certificate own = certificate(FIRM_GOOD);
+	own.distrust();
+	Expect.isTrue(verdict([FIRM_GOOD], own, null, false, false) == X509VerifyStatus.ExtendedKeyUsageViolation);
+}
+
+/// A root is trusted for itself, whatever its signature is. Nothing else may be signed with SHA-1.
+@test void onlyARootMayHaveSha1() {
+	X509Certificate root = X509Certificate.parsePEM(pem(SHA1_ROOT), true);
+	Expect.isTrue(verdict([SHA1_ROOTS_LEAF], root) == X509VerifyStatus.Valid);
+	Expect.throws(() => {
+		certificate(SHA1_LEAF);
+	});
+	Expect.isFalse(root.publicKey.verifySignature(X509SignatureAlgorithm.UnsupportedLegacy, root.tbsRaw, root.signatureBytes));
+}
+
+/// These texts with a space between them.
+string allOf(const MemoryRange<string> texts) {
+	string all = "";
+	for text in texts {
+		all = all.isEmpty ? text : f"{all} {text}";
+	}
+	return all;
+}
+
+@test void aNameIsWhatTheCertificateSays() {
+	Expect.isTrue(certificate(MAIL_ONLY).hasSANExtension && !certificate(MAIL_ONLY).isFor(X509Host.DNS("localhost")), "the common name counted");
+	Expect.notEqual(certificate(TWO_PARTS).canonicalSubject, certificate(ONE_PART).canonicalSubject);
+	for address in ["192.168.1.1", "::1"] {
+		Expect.isFalse(certificate(FIRM_GOOD).isFor(X509Host.DNS(address)), address);
+	}
+	X509Certificate every = certificate(EVERY_NAME);
+	Expect.equal(allOf(every.sanDNSNames), "localhost");
+	Expect.equal(allOf(every.sanMailAddresses), "one@example.com two@example.com");
+	Expect.equal(allOf(every.sanURIs), "spiffe://example.com/server");
+	// The kinds of RFC 5280, 4.2.1.6, each once: mail 1, URI 6, DNS 2 and registered number 8, as DER tags.
+	Expect.equal(Hex.encode(every.sanTags), "81868288");
+}
+
+/// Uses the memory again that `from` was read from, and expects that neither its key nor its signature has changed.
+void expectWhole(MemoryRange<u8> read, X509Certificate from, X509PrivateKey key) {
+	string signature = Hex.encode(from.signatureBytes);
+	read.fill(0x41);
+	Expect.isTrue(key.belongsTo(from.publicKey), "the key");
+	Expect.isTrue(certificate(ED25519_ROOT).publicKey.verifySignature(from.signatureAlgorithm, from.tbsRaw, from.signatureBytes), "what was signed");
+	Expect.equal(Hex.encode(from.signatureBytes), signature);
+}
+
+/// Nobody changes a certificate, an identity or a key by using the memory again that they were read from.
+@test void whatWasCheckedKeepsBytesOfItsOwn() {
+	const MemoryRange<u8> der = certificate(ED25519_LEAF).rawDER.clone();
+	MemoryRange<u8> text = pem(ED25519_KEY, "PRIVATE KEY").toBytes();
+	X509PrivateKey key = X509PrivateKey.parsePEM(text);
+	text.wipe();
+	MemoryRange<u8> read = der.clone();
+	expectWhole(read, X509Certificate.parseDER(read), key);
+	read = der.clone();
+	expectWhole(read, X509Certificate.parseTrustedDER(read), key);
+	read = der.clone();
+	Vector<const MemoryRange<u8>> chain = [read];
+	X509Identity identity = X509Identity(chain, key);
+	chain.clear();
+	read.fill(0x41);
+	expectWhole(read, X509Certificate.parseDER(identity.chainDER[0]), key);
+}
+
+/// Object identifiers with a first number of two bytes, and with a number beyond the signed 64 bits: 2^63 + 1 (X.690, 8.19).
+@test void derIsReadStrictly() {
+	for each in [("06028100", "2.48"), ("06028837", "2.999"), ("060b2a81808080808080808001", "1.2.9223372036854775809")] {
+		var (der, text) = each;
+		Expect.equal(ASN1.parseExact(Hex.decode(der)).asOIDString(), text);
+	}
+	Expect.equal(ASN1.parseExact(Hex.decode("1e0400480069")).asTextString(), "Hi");
+	Expect.equal(ASN1.parseExact(Hex.decode("1c080000004f0000004b")).asTextString(), "OK");
+	// 30 February, children of an integer, a NUL in a text, and a length that isn't given.
+	Expect.throws(() => {
+		ASN1.parseExact(Hex.decode("170d3236303233303030303030305a")).asUnixSeconds();
+	});
+	Expect.throws(() => {
+		ASN1.parseExact(Hex.decode("04023000")).children();
+	});
+	Expect.throws(() => {
+		ASN1.parseExact(Hex.decode("0c0461006263")).asTextString();
+	});
+	Expect.throws(() => {
+		ASN1.parseExact(Hex.decode("30800000"));
+	});
+	MemoryRange<u8> deep = MemoryRange.allocate<u8>(0);
+	for (i64 i = 0; i < 70; i += 1) {
+		deep = ASN1.encodeTLV(ASN1_TAG_SEQUENCE, deep);
+	}
+	Expect.throws(() => {
+		ASN1Element inner = ASN1.parseExact(deep);
+		for (i64 i = 0; i < 70; i += 1) {
+			inner = inner.children()[0];
+		}
+	});
+}
+
+@test void signaturesAndMasksHaveNoOddParameters() {
+	// RSASSA-PSS without parameters stands for SHA-1 (RFC 4055, 3.1).
+	Expect.throws(() => {
+		parseX509SignatureAlgorithm(ASN1.parseExact(Hex.decode("300d06092a864886f70d01010a3000")));
+	});
+	Expect.throws(() => {
+		X509NameConstraints.validateContiguousCIDRMask(Hex.decode("ff00ff00"));
+	});
+	RSAPublicKey? key = certificate(PSS_LEAF).publicKey.rsaKey;
+	Expect.isTrue(key != null && !RSA.verifyPSS(key, "m".toBytes(), MemoryRange.allocate<u8>(256), HashAlgorithm.SHA256, -2));
+}

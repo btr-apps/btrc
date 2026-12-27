@@ -1,0 +1,22 @@
+//! A handshake takes each message once, also after it is done.
+
+import Library.Crypto.{Channel, Errors};
+import Library.Testing.Expect;
+import CryptoTests.SecureChannelTest;
+
+@test void aMessageOfTheHandshakeCountsOnce() {
+	Session s = Session();
+	ChannelHandshake a = s.calls();
+	ChannelHandshake b = s.answers();
+	s.run(a, b);
+	End atAlice = End(a);
+	End atBob = End(b);
+	Expect.equal(say(atBob.channel, atAlice.channel.send("pay $100".toBytes())), "pay $100");
+	// The third message has Alice's identity, so an answer to it a second time would open a channel in her name.
+	try {
+		b.receive(s.wire[2]);
+	} catch (StateError refused) {
+		return;
+	}
+	Expect.fail("the message was taken a second time");
+}

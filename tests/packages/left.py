@@ -81,12 +81,18 @@ def reasons(file: str) -> list[tuple[str, int, bool, str]]:
     literal.read = read
     arm(SECONDS)
     found = []
-    for test in literal.every([file]):
+    try:
+        tests = literal.every([file])
+    except Exception as error:  # noqa: BLE001 - in what the file does when it's imported, or in what a class prepares
+        why = str(error) if isinstance(error, TimeoutError) else f"can't be read: {type(error).__name__}: {error}"
+        return [(f"{file}.{kind}.{name}", line, False, why) for (kind, name), line in lines(file).items() if name.startswith("test")]
+    finally:
+        arm(0)
+    for test in tests:
         _, kind, name = test.name.split(".")
         skipped = SKIPPED.get(f"{kind}.{name}") or SKIPPED.get(kind)
         why = [*test.why[:1], *([f"skips itself: {skipped}"] if skipped else [])] if test.why else []
         found.append((test.name, lines(file).get((kind, name), 0), not test.refused and bool(test.made), " | ".join(" ".join(each.split())[:160] for each in why)))
-    arm(0)
     return found
 
 
