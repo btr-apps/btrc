@@ -65,12 +65,14 @@ symbols = [
 	"FillRect", "fillWith", "colorText", "colorGround", "CreateFontW", "GetSysColor", "DwmSetWindowAttribute", "DwmExtendFrameIntoClientArea",
 	"DwmFlush", "DwmGetCompositionTimingInfo", "SetWindowTheme", "SetWindowThemeAttribute", "MonitorFromWindow", "GetMonitorInfoW", "EnumDisplaySettingsW",
 	"SystemParametersInfoW", "GetKeyState", "MapVirtualKeyW", "SetCapture", "ReleaseCapture", "GetCapture", "GetDoubleClickTime", "GetCursorPos",
-	"SetScrollInfo", "GetScrollInfo", "ShowScrollBar", "GetPointerType", "GetPointerInfo", "TrackMouseEvent", "GetComboBoxInfo",
+	"SetScrollInfo", "GetScrollInfo", "ShowScrollBar", "GetPointerInfoHistory", "GetPointerPenInfoHistory", "GetMouseMovePointsEx",
+	"GetMessageExtraInfo", "WindowFromPoint", "SetGestureConfig", "GetGestureInfo", "CloseGestureInfoHandle", "TrackMouseEvent", "GetComboBoxInfo",
 	"SetLayeredWindowAttributes", "HideCaret", "ShowCaret", "LoadLibraryExW", "LoadStringW", "CreateMenu", "CreatePopupMenu", "InsertMenuItemW",
 	"DeleteMenu", "GetMenuItemCount", "DestroyMenu", "SetMenu", "DrawMenuBar", "SetMenuInfo", "TrackPopupMenuEx", "ExcludeClipRect",
 	"GetCurrentProcess", "SetForegroundWindow", "AllowSetForegroundWindow", "GetActiveWindow", "RegisterWindowMessageW", "GetCommandLineW",
 	"FindWindowExW", "GetWindowThreadProcessId", "threadOf", "GetConsoleWindow", "GetSystemMetricsForDpi", "CreateIconIndirect", "DestroyIcon", "iconInside", "thisProgram", "RECT", "POINT", "MSG", "PAINTSTRUCT",
-	"WNDCLASSEXW", "ACTCTXW", "BITMAPINFO", "MARGINS", "MONITORINFO", "MONITORINFOEXW", "DEVMODEW", "SCROLLINFO", "DWM_TIMING_INFO", "POINTER_INFO",
+	"WNDCLASSEXW", "ACTCTXW", "BITMAPINFO", "MARGINS", "MONITORINFO", "MONITORINFOEXW", "DEVMODEW", "SCROLLINFO", "DWM_TIMING_INFO", "POINTER_INFO", "POINTER_PEN_INFO",
+	"MOUSEMOVEPOINT", "GESTUREINFO", "GESTURECONFIG", "POINTS",
 	"TRACKMOUSEEVENT", "COMBOBOXINFO", "MENUITEMINFOW", "MENUINFO", "ICONINFO",
 ]
 
@@ -216,8 +218,14 @@ iconInside = { of = "LoadImageW", status = "none", result = "nullable_handle:Win
 thisProgram = { of = "GetModuleHandleW", status = "nullWin", parameters = { arg0 = "null" } }
 CreateIconIndirect = { status = "nullWin", parameters = { arg0 = "handle:ICONINFO" } }
 DestroyIcon = { status = "none" }
-GetPointerType = { status = "none", parameters = { arg1 = "out" } }
-GetPointerInfo = { status = "none", parameters = { arg1 = "handle:POINTER_INFO" } }
+GetPointerInfoHistory = { status = "none", parameters = { arg1 = "raw_buffer", arg2 = "handle:POINTER_INFO" } }
+GetPointerPenInfoHistory = { status = "none", parameters = { arg1 = "raw_buffer", arg2 = "handle:POINTER_PEN_INFO" } }
+GetMouseMovePointsEx = { status = "none", parameters = { arg1 = "raw_buffer", arg2 = "raw_buffer" } }
+WindowFromPoint = { status = "none", result = "nullable_handle:HWND" }
+SetGestureConfig = { status = "none", parameters = { arg3 = "raw_buffer" } }
+# A message has the number of the gesture in its `LPARAM`.
+GetGestureInfo = { status = "none", parameters = { arg0 = "as:u64", arg1 = "handle:GESTUREINFO" } }
+CloseGestureInfoHandle = { status = "none", parameters = { arg0 = "as:u64" } }
 
 [[native.bindings]]
 module = "Library.UI.Win32.RawWin32Events"

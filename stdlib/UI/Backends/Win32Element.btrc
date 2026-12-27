@@ -377,7 +377,7 @@ class Win32Element {
 					(state) => @weak(self)?.giveState(state) || IS_GONE);
 				self.turning = turning;
 				turningPart(turning, any, into);
-			} else if (id == UIA_VALUE && (isWin32Field(kind) || !readerValueOf(host, self.node).isEmpty)) {
+			} else if (id == UIA_VALUE && (controlIsTyped(kind) || !readerValueOf(host, self.node).isEmpty)) {
 				ValueSink value = self.value || ValueSink(
 					(text) => @weak(self)?.takeText(text) || IS_GONE,
 					(text) => @weak(self)?.giveText(text) || IS_GONE,
@@ -490,7 +490,7 @@ class Win32Element {
 		return self.with((reader, host) => {
 			string wanted = UTF8.decodeUTF16UnitsNullTerminated(text.readWideStringAt(0, MOST_UNITS));
 			ControlKind kind = host.tree.kindOf(self.node);
-			if (isWin32Field(kind)) {
+			if (controlIsTyped(kind)) {
 				host.dispatchSetText(self.node, wanted);
 			} else if (kind == ControlKind.Picker || kind == ControlKind.SegmentedControl) {
 				host.dispatchSelect(self.node, host.tree.optionsOf(self.node).indexOf(wanted));

@@ -338,7 +338,7 @@ public class Win32Application implements IUIApplication {
 			case WM_LBUTTONDOWN, WM_LBUTTONDBLCLK:
 				return backend.takePress(window, next.lParam);
 			default:
-				return isWheel(next.message) && backend.takeWheel(window, lowHalf(next.lParam), highHalf(next.lParam), highHalf(i64(next.wParam)), next.message == WM_MOUSEHWHEEL);
+				return isWheel(next.message) && backend.takeWheel(window, next.wParam, next.lParam, next.message == WM_MOUSEHWHEEL);
 		}
 	}
 

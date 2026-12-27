@@ -13,7 +13,7 @@ import Library.UI.Inspection;
 import Library.UI.Layout.TextMeasurer;
 import Library.UI.Win32.{RawDirectWrite, RawWin32};
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.ViewTree;
+import Library.UI.Tree.{NodeMenu, ValueText, ViewTree};
 import Library.UI.View.View;
 
 const GUID IID_IDWriteFactory = GUID(0xb859ee5a, 0xd838, 0x4b5b, [0xa2, 0xe8, 0x1a, 0xdc, 0x7d, 0x93, 0xdb, 0x48]);
@@ -35,6 +35,8 @@ const f64 TEXT_UNTIL = 20.0;
 const f64 CONTROL_HEIGHT = 32.0;
 const f64 LEAST_BUTTON = 80.0;
 const f64 SWITCH_WIDTH = 40.0;
+/// How wide a slider is that stands for a knob, since Windows has none.
+const f64 KNOB_WIDTH = 72.0;
 const f64 SWITCH_HEIGHT = 20.0;
 const f64 ICON_GAP = 8.0;
 /// How large the arrow of a picker is.
@@ -55,8 +57,9 @@ class SystemFont {
 	const IDWriteTextFormat format;
 	/// What stands at the end of a text that is cut off.
 	const IDWriteInlineObject ellipsis;
-	/// How high one line of it is.
+	/// How high one line of it is, and how far below its top the letters stand.
 	const f64 lineHeight;
+	const f64 baseline;
 	/// How its texts are shaped, or null for the font's own way.
 	const IDWriteTypography? features;
 
@@ -78,6 +81,13 @@ class SystemFont {
 		self.format = format;
 		self.ellipsis = IDWriteFactory_CreateEllipsisTrimmingSign(factory, format);
 		self.lineHeight = lineHeight;
+		self.baseline = f64(about[0].baseline);
+	}
+
+	/// How high the text of a field is in one with the height `room`, and how far below the top of that it begins.
+	@realtime (f64, f64) placeInField(f64 room) {
+		f64 high = Math.min(room, Math.ceil(self.lineHeight) + 1.0);
+		return (high, Math.floor((room - high) * 0.5));
 	}
 }
 
@@ -405,11 +415,12 @@ class Win32TextMeasurer implements ITextMeasurer {
 				string title = tree.titleOf(control);
 				f64 text = title.isEmpty ? 0.0 : self.setText(control, title, tree.fontOf(control)).naturalWidth;
 				f64 icon = tree.iconOf(control) == IconKind.None ? 0.0 : font.size + 2.0 + (title.isEmpty ? 0.0 : ICON_GAP);
-				return Size(title.isEmpty ? high : Math.max(LEAST_BUTTON, text + icon + 24.0), high);
-			case ControlKind.TextField, ControlKind.SearchField:
+				f64 arrow = opensMenu(tree, control) ? ICON_GAP + CHEVRON : 0.0;
+				return Size(title.isEmpty ? high + arrow : Math.max(LEAST_BUTTON, text + icon + arrow + 24.0), high);
+			case ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField:
 				return Size(180.0, high);
 			case ControlKind.Slider:
-				return Size(140.0, CONTROL_HEIGHT);
+				return Size(isKnob(tree, control) ? KNOB_WIDTH : 140.0, CONTROL_HEIGHT);
 			case ControlKind.Switch:
 				return Size(SWITCH_WIDTH, SWITCH_HEIGHT);
 			case ControlKind.Picker:
@@ -439,9 +450,20 @@ class Win32TextMeasurer implements ITextMeasurer {
 		return TextExtent(set.naturalWidth, set.linesIn(f64(ENDLESS)), set.font.lineHeight);
 	}
 
-	/// Not said yet, so the views of a row are in its middle.
-	@ui public f64? baselineOf(ViewTree _tree, Handle<View> _control, f64 _height) {
-		return null;
+	/// A label has its text at the top, and the other controls have it in the middle. GDI writes that of a field, on whole pixels.
+	@ui public f64? baselineOf(ViewTree tree, Handle<View> control, f64 height) {
+		SystemFont font = self.fonts.of(tree.fontOf(control));
+		switch (tree.kindOf(control)) {
+			case ControlKind.Label:
+				return font.baseline;
+			case ControlKind.Button, ControlKind.Picker, ControlKind.SegmentedControl:
+				return (height - font.lineHeight) * 0.5 + font.baseline;
+			case ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField:
+				var (_high, top) = font.placeInField(height);
+				return top + Math.round(font.baseline);
+			default:
+				return null;
+		}
 	}
 
 	@ui public i64 countLines(Handle<View> label, string text, TextFont font, f64 width) {

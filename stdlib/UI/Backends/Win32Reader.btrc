@@ -443,7 +443,7 @@ string readerNameOf(ViewTree tree, Handle<View> node) {
 		return spoken;
 	}
 	string title = tree.titleOf(node);
-	return title.isEmpty && isWin32Field(kind) ? tree.placeholderOf(node) : title;
+	return title.isEmpty && controlIsTyped(kind) ? tree.placeholderOf(node) : title;
 }
 
 /// What a reader says that `node` is set to, or empty.
@@ -462,7 +462,7 @@ string readerValueOf(ControlHost host, Handle<View> node) {
 		f64 whole = tree.maxValueOf(node) - least;
 		return whole <= 0.0 ? "" : f"{i64(Math.round(100.0 * (tree.valueOf(node) - least) / whole))}%";
 	}
-	return isWin32Field(kind) ? tree.textOf(node) : "";
+	return controlIsTyped(kind) ? tree.textOf(node) : "";
 }
 
 /// Whether a reader says `text` with `node`, as its name or its value. Two texts are two elements, also when they are the same.

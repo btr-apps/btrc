@@ -49,7 +49,7 @@ class Win32Look {
 			}
 			return;
 		}
-		if (isWin32Field(kind)) {
+		if (controlIsTyped(kind)) {
 			self.drawField(painter, tree, node, kind, area, opacity);
 			return;
 		}

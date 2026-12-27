@@ -230,10 +230,10 @@ public class Win32Backend implements IUIBackend, IUIQuestions, IFrameCapture {
 		return session != null && self.answers.takePress(session, window, at);
 	}
 
-	/// Takes a turn of the wheel at the place `x`, `y` of the desktop. False if Windows' own control needs it, such as an open list.
-	bool takeWheel(u64 window, i32 x, i32 y, i32 turn, bool isAcross) {
+	/// Takes a turn of the wheel at the place `at` of the desktop. False if Windows' own control needs it, such as an open list.
+	bool takeWheel(u64 window, u64 turn, i64 at, bool isAcross) {
 		UISession? session = self.live;
-		return session != null && self.answers.takeWheel(session, window, x, y, turn, isAcross, self.program.choices);
+		return session != null && self.answers.takeWheel(session, window, turn, at, isAcross, self.program.choices);
 	}
 
 	/// The person has chosen something else for all apps than `before`.

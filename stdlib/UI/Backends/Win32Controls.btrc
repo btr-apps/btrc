@@ -42,6 +42,7 @@ class Win32Controls {
 	/// Windows tells once that the pointer has left a window, if it was asked.
 	private u64 asked = 0;
 	private const PAINTSTRUCT painting = PAINTSTRUCT();
+	private const TRACKMOUSEEVENT leaving = TRACKMOUSEEVENT();
 
 	Win32Controls(Win32Program program, Win32TextMeasurer texts, Win32Palette colors) {
 		self.program = program;
@@ -85,10 +86,10 @@ class Win32Controls {
 	}
 
 	void setFont(ViewTree tree, Handle<View> node, ControlKind kind, HWND control, f64 scale) {
-		if (isWin32Field(kind) || kind == ControlKind.Picker) {
+		if (controlIsTyped(kind) || kind == ControlKind.Picker) {
 			SendMessageW(control, WM_SETFONT, self.fonts.of(self.program.fonts.of(tree.fontOf(node)), scale).rawAddress(), 1);
 		}
-		if (isWin32Field(kind)) {
+		if (controlIsTyped(kind)) {
 			SendMessageW(control, EM_SETMARGINS, 3, 0);
 		}
 	}
@@ -180,8 +181,8 @@ class Win32Controls {
 	/// Where the text of a field is in the field, which is drawn around it.
 	Rect fieldRect(ControlKind kind, TextFont font, Rect rect) {
 		f64 before = kind == ControlKind.SearchField ? SEARCH_ROOM : FIELD_INSET;
-		f64 high = Math.min(rect.height, Math.ceil(self.program.fonts.of(font).lineHeight) + 1.0);
-		return Rect(rect.x + before, rect.y + Math.floor((rect.height - high) * 0.5), Math.max(0.0, rect.width - before - FIELD_INSET), high);
+		var (high, top) = self.program.fonts.of(font).placeInField(rect.height);
+		return Rect(rect.x + before, rect.y + top, Math.max(0.0, rect.width - before - FIELD_INSET), high);
 	}
 
 	/// Fits the parts of a control that has another size now.
@@ -213,10 +214,16 @@ class Win32Controls {
 			return;
 		}
 		self.asked = window.rawAddress();
-		TRACKMOUSEEVENT wanted = TRACKMOUSEEVENT();
-		wanted.dwFlags = TME_LEAVE;
-		wanted.hwndTrack = window;
-		TrackMouseEvent(wanted);
+		self.leaving.dwFlags = TME_LEAVE;
+		self.leaving.hwndTrack = window;
+		TrackMouseEvent(self.leaving);
+	}
+
+	/// The pointer has left `window`, for which Windows has to be asked again.
+	void takeLeave(HWND window) {
+		if (self.asked == window.rawAddress()) {
+			self.asked = 0;
+		}
 	}
 
 	private void paintWith(HWND window, i32 width, i32 height, f64 scale, @ui Function<void(Win32Painter, Rect)> draw) {

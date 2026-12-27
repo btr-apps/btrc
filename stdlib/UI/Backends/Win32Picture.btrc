@@ -82,7 +82,7 @@ class Win32Picture {
 		Handle<View> node = host.focusedHandle;
 		Win32Peer? peer = node.isNone ? null : self.views.peers[node];
 		bool isWhole = peer != null && (peer.kind == ControlKind.Viewport || peer.kind == ControlKind.Canvas);
-		if (peer != null && (isWin32Field(peer.kind) || !(!isWhole && self.isByKey || host.tree.showsFocus(node)))) {
+		if (peer != null && (controlIsTyped(peer.kind) || !(!isWhole && self.isByKey || host.tree.showsFocus(node)))) {
 			peer = null;
 		}
 		node = peer == null ? Handle() : node;
@@ -207,7 +207,7 @@ class Win32Picture {
 	/// it. Returns the field, or null if there is none.
 	private HWND? hideCaret() {
 		Win32Peer? peer = self.views.focusShown.isNone ? null : self.views.peers[self.views.focusShown];
-		HWND? field = peer != null && isWin32Field(peer.kind) ? peer.control : null;
+		HWND? field = peer != null && controlIsTyped(peer.kind) ? peer.control : null;
 		return field != null && HideCaret(field) != 0 ? field : null;
 	}
 
@@ -219,7 +219,7 @@ class Win32Picture {
 		}
 		PixelPlace place = peer.place;
 		Rect rect = Rect(area.rect.x + f64(place.left) / self.views.scale, area.rect.y + f64(place.top) / self.views.scale, f64(place.width) / self.views.scale, f64(place.height) / self.views.scale);
-		if (isWin32Field(peer.kind)) {
+		if (controlIsTyped(peer.kind)) {
 			FieldPrint drawn = peer.fieldPrint || FieldPrint();
 			peer.fieldPrint = drawn;
 			drawn.draw(painter, control, rect, place, share * (tree.isEnabled(node) ? 1.0 : DISABLED_OPACITY));
