@@ -506,7 +506,7 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 		if (peer.isLayer) {
 			self.views.raise(peer.view);
 		}
-		peer.scroll.view?.onViewChanged(peer.handlers, () => {
+		peer.scroll.view?.onViewChanged(peer.handlers, (RuntimeObject? _sender, ScrollViewerViewChangedEventArgs? _event) => {
 			@weak(self).scrolling?.follow(handle);
 		});
 		if (isWinUIControl(kind)) {
